@@ -269,8 +269,8 @@
       },
       "models": [
         {
-          "id": "qwen4-max-preview",
-          "name": "Qwen4 Max Preview",
+          "id": "qwen4-max",
+          "name": "Qwen4 Max",
           "reasoning": true,
           "input": [
             "text",
@@ -282,21 +282,24 @@
             "cacheRead": 0,
             "cacheWrite": 0
           },
-          "contextWindow": 1048576,
-          "maxTokens": 393216,
+          "contextWindow": 1000000,
+          "maxTokens": 65536,
           "compat": {
             "thinkingFormat": "openai",
             "supportsReasoningEffort": true,
-            "supportsDeveloperRole": false
+            "supportsDeveloperRole": false,
+            "supportsStrictMode": true,
+            "supportsUsageInStreaming": true,
+            "maxTokensField": "max_tokens"
           },
           "thinkingLevelMap": {
             "off": "none",
-            "minimal": null,
+            "minimal": "minimal",
             "low": "low",
             "medium": "medium",
-            "high": "xhigh",
+            "high": "high",
             "xhigh": "xhigh",
-            "max": null
+            "max": "max"
           }
         }
       ]
