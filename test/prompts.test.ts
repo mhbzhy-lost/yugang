@@ -133,6 +133,7 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   const files = auditPrompts(PROMPTS).map((f) => f.file);
   assert.ok(files.includes("meme-tags.md"), "auditPrompts 缺少 meme-tags.md");
   assert.ok(files.includes("meme-retag.md"), "auditPrompts 缺少 meme-retag.md");
+  assert.ok(files.includes("slang-extract.md"), "auditPrompts 缺少 slang-extract.md");
 });
 
 test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {

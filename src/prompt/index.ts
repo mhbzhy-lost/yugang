@@ -34,6 +34,8 @@ export interface PromptSet {
   memoryPublicize: string;
   /** 新闻归纳提示词（每日播报管线，外部计划 E7），含 {{topics}} / {{max}}。 */
   newsDigest: string;
+  /** 热梗百科夜间自动提炼与闭环核验提示词，含 {{source_kind}} / {{payload}} / {{today}}。 */
+  slangExtract: string;
   /** 群档案模板，建会话时渲染一次。 */
   groupProfile: string;
   /** 运维书：管理工具（模型切换 / 重启）的使用约束，常驻 section。 */
@@ -57,6 +59,7 @@ export function loadPrompts(root: string): PromptSet {
     memoryExtractReview: read(join(root, "memory-extract-review.md")),
     memoryPublicize: read(join(root, "memory-publicize.md")),
     newsDigest: read(join(root, "news-digest.md")),
+    slangExtract: read(join(root, "slang-extract.md")),
     groupProfile: read(join(root, "group-profile.md")),
     ops: read(join(root, "ops.md")),
     people: read(join(root, "people.md")),
@@ -146,6 +149,7 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "memory-extract-review.md",
     "memory-publicize.md",
     "news-digest.md",
+    "slang-extract.md",
     "group-profile.md",
     "people.md",
     "meme-tags.md",

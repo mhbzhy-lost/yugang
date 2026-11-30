@@ -1,0 +1,341 @@
+/**
+ * 零人工审核全自动 ETL 流水线（S3 + C4 + S7 + S10）。
+ *
+ * 流程：
+ *   1. `miss_log` 批量提炼：单次 `extractJson` 批量处理全部 pending 记录，通过 `guard.ts` 后合并/入库，并标记 `ingested` / `ignored`；
+ *   2. `sixty` 多平台热榜筛梗：拉取并聚类过滤候选标题，单次 `extractJson` 提炼并经 `guard.ts` 准入；
+ *   3. 事务外三视图向量计算与去重合并：若 `embedder` 缺失或失败，传 `vectors = undefined` 让 `SlangStore.upsertEntry` 自动清空旧向量防漂移；
+ *   4. 末尾触发 `store.archiveStale(now())` 与写入 `meta.last_sync_at`。
+ */
+import type { SlangHotlistSourceId } from "../fish-config.ts";
+import { sanitizeExternalText } from "../external/sanitize.ts";
+import { renderTemplate } from "../prompt/index.ts";
+import { localDay } from "../records/usage.ts";
+import type { EmbeddingClient } from "./embed.ts";
+import { mergeSlangEntry, validateAutoSlangCandidate } from "./guard.ts";
+import { fetchSlangHotlistCandidates } from "./hotlist.ts";
+import { normalizeTerm, type SlangStore } from "./store.ts";
+import type {
+  SlangEntry,
+  SlangEntryInput,
+  SlangMissRecord,
+  SlangVectorView,
+} from "./types.ts";
+
+export interface SlangSyncReport {
+  missesProcessed: number;
+  hotlistFetched: number;
+  ingested: number;
+  merged: number;
+  rejected: number;
+  archived: number;
+}
+
+const SEMANTIC_MERGE_THRESHOLD = 0.86;
+
+function toAbortError(reason: unknown): Error {
+  if (reason instanceof Error && reason.name === "AbortError") return reason;
+  const message = reason instanceof Error ? reason.message : "The operation was aborted.";
+  return new DOMException(message, "AbortError");
+}
+
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function buildEntryViewTexts(entry: SlangEntryInput): [string, string, string] {
+  const entityAlias = [entry.canonicalName, ...entry.aliases, ...entry.entities].filter(Boolean).join(" ");
+  const association = [...entry.entities, ...entry.associations, entry.usageHint].filter(Boolean).join(" ");
+  const meaning = `${entry.canonicalName} ${entry.meaning}`.trim();
+  return [entityAlias || entry.canonicalName, association || entry.canonicalName, meaning || entry.canonicalName];
+}
+
+async function computeEntryVectors(
+  embedder: EmbeddingClient | undefined,
+  entry: SlangEntryInput,
+  signal?: AbortSignal,
+): Promise<Partial<Record<SlangVectorView, Float32Array>> | undefined> {
+  if (!embedder) return undefined;
+  try {
+    const texts = buildEntryViewTexts(entry);
+    const vecs = await embedder.embedTexts(texts, signal);
+    if (vecs.length !== 3) return undefined;
+    return {
+      entity_alias: vecs[0],
+      association: vecs[1],
+      meaning: vecs[2],
+    };
+  } catch (err) {
+    if (isAbortError(err, signal)) throw err;
+    return undefined;
+  }
+}
+
+function parseExtractJson(rawText: string): { entries: unknown[] } | undefined {
+  const trimmed = rawText.trim();
+  if (!trimmed) return undefined;
+
+  const tryParse = (text: string): unknown | undefined => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  };
+
+  let parsed = tryParse(trimmed);
+  if (parsed === undefined) {
+    const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+    if (fenceMatch) {
+      parsed = tryParse(fenceMatch[1]!.trim());
+    }
+  }
+  if (parsed === undefined) {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      parsed = tryParse(trimmed.slice(start, end + 1));
+    }
+  }
+  if (parsed === undefined) return undefined;
+
+  if (Array.isArray(parsed)) {
+    return { entries: parsed };
+  }
+  if (parsed && typeof parsed === "object") {
+    const rec = parsed as { entries?: unknown; candidates?: unknown };
+    if (Array.isArray(rec.entries)) return { entries: rec.entries };
+    if (Array.isArray(rec.candidates)) return { entries: rec.candidates };
+    return { entries: [] };
+  }
+  return undefined;
+}
+
+function findSemanticMatch(
+  store: SlangStore,
+  vectors: Partial<Record<SlangVectorView, Float32Array>> | undefined,
+): SlangEntry | undefined {
+  if (!vectors) return undefined;
+  let bestId: string | undefined;
+  let bestScore = -Infinity;
+
+  for (const view of ["meaning", "entity_alias"] as const) {
+    const vec = vectors[view];
+    if (!vec) continue;
+    const hits = store.searchVectors(vec, 3);
+    const top = hits[0];
+    if (top && top.score > bestScore) {
+      bestScore = top.score;
+      bestId = top.entryId;
+    }
+  }
+
+  if (bestId && bestScore >= SEMANTIC_MERGE_THRESHOLD) {
+    return store.getEntry(bestId);
+  }
+  return undefined;
+}
+
+async function upsertWithDedupe(
+  store: SlangStore,
+  embedder: EmbeddingClient | undefined,
+  candidate: SlangEntryInput,
+  reason: "web_feedback" | "hotlist",
+  signal?: AbortSignal,
+): Promise<"ingested" | "merged"> {
+  const initialVectors = await computeEntryVectors(embedder, candidate, signal);
+  const existing = store.findByCanonicalName(candidate.canonicalName) ?? findSemanticMatch(store, initialVectors);
+
+  if (existing) {
+    const merged = mergeSlangEntry(existing, candidate);
+    const mergedVectors = await computeEntryVectors(embedder, merged, signal);
+    store.upsertEntry(merged, mergedVectors, `${reason}_merge`);
+    if (embedder && mergedVectors) {
+      store.setMeta("embedding_model", embedder.modelId);
+      store.setMeta("embedding_dim", String(embedder.dimensions));
+    }
+    return "merged";
+  }
+
+  store.upsertEntry(candidate, initialVectors, reason);
+  if (embedder && initialVectors) {
+    store.setMeta("embedding_model", embedder.modelId);
+    store.setMeta("embedding_dim", String(embedder.dimensions));
+  }
+  return "ingested";
+}
+
+function resolveMissId(raw: unknown): number | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const val = (raw as { miss_id?: unknown; missId?: unknown }).miss_id ?? (raw as { missId?: unknown }).missId;
+  return typeof val === "number" && Number.isInteger(val) ? val : undefined;
+}
+
+function missOverlapsEntry(miss: SlangMissRecord, entry: SlangEntryInput): boolean {
+  const anchors = [entry.canonicalName, ...entry.entities]
+    .map((s) => normalizeTerm(s))
+    .filter((s) => s.length > 0);
+  if (anchors.length === 0) return false;
+  for (const snippet of miss.snippets) {
+    const norm = normalizeTerm(sanitizeExternalText(snippet, { maxLen: 500 }));
+    if (!norm) continue;
+    for (const anchor of anchors) {
+      if (norm.includes(anchor)) return true;
+    }
+  }
+  return false;
+}
+
+export async function runSlangSync(deps: {
+  store: SlangStore;
+  embedder?: EmbeddingClient;
+  extractJson: (prompt: string, signal?: AbortSignal) => Promise<string>;
+  promptTemplate: string;
+  hotlistSources: readonly SlangHotlistSourceId[];
+  maxMissPerSync: number;
+  api60sRoot?: string;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+  signal?: AbortSignal;
+}): Promise<SlangSyncReport> {
+  if (deps.signal?.aborted) {
+    throw toAbortError(deps.signal.reason);
+  }
+
+  const now = deps.now ?? (() => Date.now());
+  const today = localDay(now());
+
+  let missesProcessed = 0;
+  let hotlistFetched = 0;
+  let ingested = 0;
+  let merged = 0;
+  let rejected = 0;
+
+  // 1. 批量处理全部 pending miss_log（单次 extractJson 调用）
+  const pendingMisses = deps.store.listPendingMisses(deps.maxMissPerSync);
+  missesProcessed = pendingMisses.length;
+  if (pendingMisses.length > 0) {
+    const missById = new Map<number, SlangMissRecord>(pendingMisses.map((m) => [m.id, m]));
+    const payload = pendingMisses.map((m) => ({
+      miss_id: m.id,
+      entities: m.entities.map((e) => sanitizeExternalText(e, { maxLen: 80 })).filter(Boolean),
+      clues: m.clues.map((c) => sanitizeExternalText(c, { maxLen: 80 })).filter(Boolean),
+      query: sanitizeExternalText(m.query, { maxLen: 160 }),
+      search_queries: m.searchQueries.map((q) => sanitizeExternalText(q, { maxLen: 160 })).filter(Boolean),
+      snippets: m.snippets.map((s) => sanitizeExternalText(s, { maxLen: 300 })).filter(Boolean),
+    }));
+
+    const prompt = renderTemplate(deps.promptTemplate, {
+      source_kind: "web_feedback",
+      payload: JSON.stringify(payload),
+      today,
+    });
+    const rawOutput = await deps.extractJson(prompt, deps.signal);
+    const parsed = parseExtractJson(rawOutput);
+    const ingestedMissIds = new Set<number>();
+
+    if (parsed) {
+      const allBatchSnippets = pendingMisses.flatMap((m) => m.snippets);
+      for (const rawItem of parsed.entries) {
+        if (deps.signal?.aborted) throw toAbortError(deps.signal.reason);
+        const missId = resolveMissId(rawItem);
+        const targetMiss =
+          missId !== undefined
+            ? missById.get(missId)
+            : pendingMisses.length === 1
+              ? pendingMisses[0]
+              : undefined;
+        const snippets = targetMiss ? targetMiss.snippets : missId === undefined ? allBatchSnippets : [];
+
+        const decision = validateAutoSlangCandidate(rawItem, "web_feedback", { snippets });
+        if (!decision.ok) {
+          rejected += 1;
+          continue;
+        }
+
+        const outcome = await upsertWithDedupe(
+          deps.store,
+          deps.embedder,
+          decision.entry,
+          "web_feedback",
+          deps.signal,
+        );
+        if (outcome === "merged") merged += 1;
+        else ingested += 1;
+
+        if (targetMiss) {
+          ingestedMissIds.add(targetMiss.id);
+        } else {
+          for (const m of pendingMisses) {
+            if (missOverlapsEntry(m, decision.entry)) ingestedMissIds.add(m.id);
+          }
+        }
+      }
+
+      const processedAt = now();
+      for (const miss of pendingMisses) {
+        deps.store.markMissStatus(miss.id, ingestedMissIds.has(miss.id) ? "ingested" : "ignored", processedAt);
+      }
+    }
+  }
+
+  // 2. sixty 多平台热榜筛梗
+  if (deps.hotlistSources.length > 0) {
+    const hotCandidates = await fetchSlangHotlistCandidates({
+      api60sRoot: deps.api60sRoot,
+      sources: deps.hotlistSources,
+      fetchImpl: deps.fetchImpl,
+      signal: deps.signal,
+    });
+    hotlistFetched = hotCandidates.length;
+
+    if (hotCandidates.length > 0) {
+      const payload = hotCandidates.map((c) => ({
+        title: c.title,
+        sources: c.sources,
+        cross_source_count: c.crossSourceCount,
+      }));
+      const prompt = renderTemplate(deps.promptTemplate, {
+        source_kind: "hotlist",
+        payload: JSON.stringify(payload),
+        today,
+      });
+      const rawOutput = await deps.extractJson(prompt, deps.signal);
+      const parsed = parseExtractJson(rawOutput);
+      if (parsed) {
+        for (const rawItem of parsed.entries) {
+          if (deps.signal?.aborted) throw toAbortError(deps.signal.reason);
+          const decision = validateAutoSlangCandidate(rawItem, "hotlist");
+          if (!decision.ok) {
+            rejected += 1;
+            continue;
+          }
+          const outcome = await upsertWithDedupe(
+            deps.store,
+            deps.embedder,
+            decision.entry,
+            "hotlist",
+            deps.signal,
+          );
+          if (outcome === "merged") merged += 1;
+          else ingested += 1;
+        }
+      }
+    }
+  }
+
+  // 3. 末尾触发 Auto-TTL 归档与 miss_log 留存清理
+  const syncAt = now();
+  const archiveRes = deps.store.archiveStale(syncAt);
+  deps.store.setMeta("last_sync_at", String(syncAt));
+
+  return {
+    missesProcessed,
+    hotlistFetched,
+    ingested,
+    merged,
+    rejected,
+    archived: archiveRes.archivedIds.length,
+  };
+}
