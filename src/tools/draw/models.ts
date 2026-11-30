@@ -4,6 +4,7 @@ export const DRAW_MODEL_KEYS = [
   "deltamix-3.8b",
   "2.9v8",
   "2.9v7.5",
+  "miaomiao-2.9b",
   "one-obsession",
   "krea2-anime",
 ] as const;
@@ -35,6 +36,12 @@ const SPECS: readonly DrawModelSpec[] = [
     backendId: "anima2.9b",
     file: "2.9DeMixV7.5.safetensors",
     label: "Anima DeltaMix 2.9B V7.5",
+  },
+  {
+    key: "miaomiao-2.9b",
+    backendId: "anima2.9b",
+    file: "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors",
+    label: "MiaoMiao 3D Anima 2.9B",
   },
   {
     key: "one-obsession",
