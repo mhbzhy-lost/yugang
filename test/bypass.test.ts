@@ -33,7 +33,7 @@ test("bypassAllowed 仅放行主人或名单群", () => {
   assert.equal(bypassAllowed("200", "999", "100", ["888"]), false);
 });
 
-test("krea2Backend 将 bypass 与 pbypass 注入 positive prompt 头部", () => {
+test("krea2Backend 将 bypass 与 pbypass 注入 Capgen 节点 14 的 tags 头部，节点 5 连接 [14, 0]", () => {
   const built = krea2Backend.buildGraph({
     mode: "single",
     fast: false,
@@ -46,7 +46,11 @@ test("krea2Backend 将 bypass 与 pbypass 注入 positive prompt 头部", () => 
     bypass: "bp_head",
     pbypass: "pb_head",
   });
-  assert.equal(built.graph["5"]?.inputs.text, "bp_head, pb_head, a portrait photo, role_tag");
+  assert.equal(built.graph["14"]?.class_type, "Krea2AnimeCapgen");
+  assert.equal(built.graph["14"]?.inputs.tags, "bp_head, pb_head, a portrait photo, role_tag, -white background, -simple background");
+  assert.ok(String(built.graph["14"]?.inputs.tags).startsWith("bp_head, pb_head, "));
+  assert.deepEqual(built.graph["5"]?.inputs.text, ["14", 0]);
+  assert.equal(built.graph["14"]?.inputs.seed, 42);
 });
 
 test("qwen_draw makeQwenGraph 将 bypass 与 pbypass 注入 prompt 头部", () => {

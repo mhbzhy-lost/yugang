@@ -38,7 +38,10 @@
   "5": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "",
+      "text": [
+        "14",
+        0
+      ],
       "clip": [
         "2",
         0
@@ -161,6 +164,18 @@
         "8",
         0
       ]
+    }
+  },
+  "14": {
+    "class_type": "Krea2AnimeCapgen",
+    "inputs": {
+      "tags": "",
+      "length": "long",
+      "seed": 0,
+      "wild": 1.0,
+      "overlay_text": false,
+      "scene_text": true,
+      "mix_look": true
     }
   }
 }

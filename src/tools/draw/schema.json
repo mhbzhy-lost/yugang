@@ -4,7 +4,7 @@
     "properties": {
       "prompt": {
         "type": "string",
-        "description": "画面描述。Anima 系列用英文 danbooru tag/短语、逗号分隔（先查词表拿准词）；krea2-anime 用英文自然语言描述（先定画风媒介如 An anime illustration of...，再写主体/动作/环境/光影/线条质感，不要堆 masterpiece/best quality 等质量词）。一律用英文、不要写中文，也不要在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
+        "description": "画面描述。所有本地底模均用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；krea2-anime 内置 Capgen 自动装配，支持 -tag 行内排除，不要写自然语言长句或堆质量词）。一律用英文、不要写中文，也不要在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
       },
       "model": {
         "type": "string",
@@ -15,7 +15,7 @@
           "one-obsession",
           "krea2-anime"
         ],
-        "description": "可选：指定本地画图底模（不填走默认底模）；与模式（单人/快速/双人/改图）共同自动匹配对应工作流。deltamix-3.8b、2.9v8、2.9v7.5、one-obsession 属 Anima 族（英文 danbooru tag，共享角色与画风 LoRA，one-obsession 不支持双人）；krea2-anime 属 Krea2 族（英文自然语言描述，2 步 Raw + 6 步 Turbo 混合出图，fast 走 8 步纯 Turbo，不支持双人与 style）"
+        "description": "可选：指定本地画图底模（不填走默认底模）；与模式（单人/快速/双人/改图）共同自动匹配对应工作流。deltamix-3.8b、2.9v8、2.9v7.5、one-obsession 属 Anima 族（英文 danbooru tag，共享角色与画风 LoRA，one-obsession 不支持双人）；krea2-anime 属 Krea2 族（英文 danbooru tag/短语，内置 Capgen 自动装配，2 步 Raw + 6 步 Turbo 混合出图，fast 走 8 步纯 Turbo，不支持双人与 style）"
       },
       "style": {
         "type": "string",

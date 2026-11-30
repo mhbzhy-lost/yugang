@@ -50,7 +50,18 @@ test("krea2 能力声明与 Hybrid / fast / ref / hd / role 构图", () => {
   assert.equal(single.graph["3"]?.inputs.vae_name, "qwen_image_vae.safetensors");
   assert.deepEqual([single.graph["4"]?.inputs.width, single.graph["4"]?.inputs.height, single.graph["4"]?.inputs.batch_size], [960, 1280, 1]);
   assert.equal(single.graph["5"]?.class_type, "CLIPTextEncode");
+  assert.deepEqual(single.graph["5"]?.inputs.text, ["14", 0]);
   assert.deepEqual(single.graph["5"]?.inputs.clip, ["2", 0]);
+  // 节点 14：Krea2AnimeCapgen 把 danbooru tags 装配成训练风格 caption，seed 与采样器同步
+  const capgen = single.graph["14"];
+  assert.equal(capgen?.class_type, "Krea2AnimeCapgen");
+  assert.equal(capgen?.inputs.seed, 7);
+  assert.deepEqual(
+    [capgen?.inputs.length, capgen?.inputs.wild, capgen?.inputs.overlay_text, capgen?.inputs.scene_text, capgen?.inputs.mix_look],
+    ["long", 1.0, false, true, true],
+  );
+  assert.equal(capgen?.inputs.tags, "1girl, rooftop, dusk, claude_girl, orange hair, -white background, -simple background");
+
   assert.equal(single.graph["6"]?.class_type, "CLIPTextEncode");
   assert.equal(single.graph["6"]?.inputs.text, "");
   assert.deepEqual(single.graph["6"]?.inputs.clip, ["2", 0]);
@@ -74,8 +85,7 @@ test("krea2 能力声明与 Hybrid / fast / ref / hd / role 构图", () => {
   assert.equal(single.graph["8"]?.inputs.samples?.[0], "13");
   assert.deepEqual(single.graph["8"]?.inputs.vae, ["3", 0]);
   assert.deepEqual(single.graph["9"]?.inputs.images, ["8", 0]);
-  assert.ok(String(single.graph["5"]?.inputs.text).includes("claude_girl, orange hair"));
-  assert.ok(String(single.graph["5"]?.inputs.text).includes("1girl, rooftop, dusk"));
+  assert.equal(single.graph["14"]?.inputs.tags, "1girl, rooftop, dusk, claude_girl, orange hair, -white background, -simple background");
   assert.ok(!Object.values(single.graph).some((n) => n.class_type.includes("Lora") || n.class_type.includes("LoRA")));
 
   // fast：纯 Turbo 8 步 —— 删除 Raw 节点 1 / 11 / 7，节点 13 从空 latent 加噪跑满 8 步；modelFile 覆盖写入 Turbo UNET
@@ -101,6 +111,20 @@ test("krea2 能力声明与 Hybrid / fast / ref / hd / role 构图", () => {
   assert.equal(afterFast.graph["1"]?.inputs.unet_name, KREA2_RAW_MODEL_FILE);
   assert.equal(afterFast.graph["10"]?.inputs.unet_name, "krea2_anime_tuned_turbo_fp8_scaled.safetensors");
   assert.equal(afterFast.graph["7"]?.inputs.noise_seed, afterFast.graph["13"]?.inputs.noise_seed);
+  assert.equal(afterFast.graph["13"]?.inputs.noise_seed, afterFast.graph["14"]?.inputs.seed);
+  assert.equal(fast.graph["14"]?.inputs.seed, 9);
+  assert.equal(fast.graph["14"]?.inputs.tags, "sunset, -white background, -simple background");
+  assert.deepEqual(fast.graph["5"]?.inputs.text, ["14", 0]);
+  assert.deepEqual(fast.graph["13"]?.inputs.positive, ["5", 0]);
+
+  // 角色名 `character (series)` 括号原样保留，供 Capgen 识别
+  const paren = krea2Backend.buildGraph({
+    mode: "single", fast: false, prompt: "1girl, smile", width: 960, height: 1280, hd: false, seed: 1,
+    role: { inject: "hong meiling (touhou), long hair" },
+  });
+  assert.equal(paren.graph["14"]?.inputs.tags, "1girl, smile, hong meiling (touhou), long hair, -white background, -simple background");
+  assert.deepEqual(paren.graph["5"]?.inputs.text, ["14", 0]);
+  assert.equal(paren.graph["14"]?.inputs.seed, 1);
 
   // ref 高强度（默认 strength 0.55 → startStep 4 ≥ 2）：删 4，插 LoadImage + VAEEncode，走纯 Turbo
   const ref = krea2Backend.buildGraph({

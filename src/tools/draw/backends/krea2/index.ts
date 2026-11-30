@@ -19,6 +19,7 @@ const TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["13", "KSamplerAdvanced"],
   ["8", "VAEDecode"],
   ["9", "PreviewImage"],
+  ["14", "Krea2AnimeCapgen"],
 ];
 
 /** Hybrid 方案 Stage 1（Raw）所用模型文件；Stage 2 / fast / 高强度改图只用 Turbo。 */
@@ -45,10 +46,6 @@ export const KREA2_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, num
   "9:16": [1008, 1792],
   "16:9": [1792, 1008],
 };
-
-function escapeInjected(text: string): string {
-  return text.replace(/(?<!\\)([()])/g, "\\$1");
-}
 
 /** 删除 Raw 阶段（节点 1 / 11 / 7），让 Turbo 阶段（节点 13）从 startStep 起加噪独立跑完。 */
 function switchToPureTurbo(g: Graph, opts: { startStep: number; latent: [string, number] }): void {
@@ -100,14 +97,19 @@ export const krea2Backend: DrawBackend = {
     }
     graph["7"].inputs.noise_seed = seed;
     graph["13"].inputs.noise_seed = seed;
+    graph["14"].inputs.seed = seed;
 
+    // 角色名需保留 `character (series)` 原样括号，供 Krea2AnimeCapgen 识别；不转义。
     const parts = [
       request.bypass ?? "",
       request.pbypass ?? "",
       request.prompt,
-      request.role?.inject ? escapeInjected(request.role.inject) : "",
+      request.role?.inject ?? "",
+      "-white background",
+      "-simple background",
     ].filter(Boolean);
-    graph["5"].inputs.text = parts.join(", ");
+    graph["14"].inputs.tags = parts.join(", ");
+    graph["5"].inputs.text = ["14", 0];
 
     if (request.mode === "ref") {
       const inputName = request.refInputName;
