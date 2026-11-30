@@ -5,7 +5,9 @@
  * HTTP 客户端、响应封顶校验与取消信号合成在共享模块 src/external/deepseek-search.ts
  * （bili_search 同源复用）；本文件只保留 search 自己的截断/选优与轮内额度：
  * 标题 cleanSearchText(rawTitle, 80)，brief 保持 summary || snippet 优先序（各 300 字）。
- * 一轮最多一次：请求前原子占位，空结果/失败释放（不计数），成功锁定；缺轮标识 fail closed。
+ * 一轮最多成功 3 次：请求前同步原子占位（inFlight + succeeded >= SEARCH_MAX_PER_ROUND 立即拒），
+ * 空结果/失败仅释放自己占位（不抹掉同轮已成功计数），成功提交计数并触发通用 onSearchSuccess；
+ * 缺轮标识 fail closed。
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
  */
@@ -15,15 +17,18 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
+/** 每会话每轮允许成功搜索的最大次数。 */
+export const SEARCH_MAX_PER_ROUND = 3;
+
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface SearchArgs {
   query: string;
 }
 
-const SEARCHED = new Map<ConversationId, SearchLease>(); // conversationId → 当前轮搜索占位（留在表里即成功锁）
+const SEARCHED = new Map<ConversationId, SearchRoundState>(); // conversationId → 当前轮搜索状态
 
-/** 一次搜索的占位；对象身份用于释放时核对「还是不是自己那次」，避免顶掉别轮的占位。 */
-type SearchLease = { round: unknown };
+/** 当前轮搜索状态：对象身份用于结算时核对仍是本轮实例，避免跨轮误改。 */
+type SearchRoundState = { round: unknown; inFlight: number; succeeded: number };
 
 /** 注入口：fetch 可替换供测试（缺省全局 fetch），行为与线上完全一致。 */
 export interface SearchToolOptions {
@@ -48,23 +53,35 @@ export function createSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, 
         throw new Error(deps.prompts.messages["search_nokey"] ?? "没有配置搜索凭据");
       }
 
-      // 每轮限一次：轮标识与出口工具的轮计数同源。缺轮标识时拒绝联网，避免无法绑定额度。
+      // 每轮限 3 次：轮标识与出口工具的轮计数同源。缺轮标识时拒绝联网，避免无法绑定额度。
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
       const round = live?.run?.inputs?.[0];
       if (round === undefined || round === null) {
         throw new Error(deps.prompts.messages["search_round_missing"] ?? "当前轮次不可用，无法搜索");
       }
 
-      // Map.set 是同步操作：检查与占位之间没有 await，第一次 await 请求前占位已就位，
-      // 因而同一会话/轮的并发调用只有一个能发出请求。
-      const previous = SEARCHED.get(api.conversationId);
-      if (previous !== undefined && Object.is(previous.round, round)) {
-        throw new Error(deps.prompts.messages["search_used"] ?? "这一轮搜过了");
+      // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。
+      let state = SEARCHED.get(api.conversationId);
+      if (state === undefined || !Object.is(state.round, round)) {
+        state = { round, inFlight: 0, succeeded: 0 };
+        SEARCHED.set(api.conversationId, state);
       }
-      const lease: SearchLease = { round };
-      SEARCHED.set(api.conversationId, lease);
-      const release = (): void => {
-        if (SEARCHED.get(api.conversationId) === lease) SEARCHED.delete(api.conversationId);
+      if (state.inFlight + state.succeeded >= SEARCH_MAX_PER_ROUND) {
+        throw new Error(deps.prompts.messages["search_used"] ?? "这一轮搜满了");
+      }
+      state.inFlight += 1;
+      const entry = state;
+      let settled = false;
+      const settle = (ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        if (SEARCHED.get(api.conversationId) !== entry) return;
+        entry.inFlight = Math.max(0, entry.inFlight - 1);
+        if (ok) {
+          entry.succeeded += 1;
+        } else if (entry.inFlight === 0 && entry.succeeded === 0) {
+          SEARCHED.delete(api.conversationId);
+        }
       };
 
       try {
@@ -82,16 +99,26 @@ export function createSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, 
           brief: cleanSearchText(r.rawSummary, 300) || cleanSearchText(r.rawSnippet, 300),
         }));
         if (list.length === 0) {
-          release();
+          settle(false);
           return { output: [{ type: "text", text: "没搜到相关结果" }] };
+        }
+        settle(true);
+        try {
+          deps.onSearchSuccess?.({
+            conversationId: api.conversationId,
+            round,
+            query,
+            results: list,
+          });
+        } catch {
+          // 通用观察回调异常不得影响搜索主返回
         }
         const text = list
           .map((r, i) => `${i + 1}. ${r.title}\n${r.url}\n${r.brief}`)
           .join("\n\n");
-        // 成功：占位留在 SEARCHED 里就是本轮的锁，同轮再搜一律 search_used。
         return { output: [{ type: "text", text }] };
       } catch (error) {
-        release();
+        settle(false);
         // search_used 在请求前抛出；AbortError 与网络异常也必须原样透出，不能伪装成 search_failed。
         if (!(error instanceof SearchResponseError)) throw error;
         throw new Error(renderTemplate(deps.prompts.messages["search_failed"] ?? "搜索没成功，换个说法或直接说不知道", { query }));

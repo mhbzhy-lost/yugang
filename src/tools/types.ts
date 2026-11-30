@@ -102,6 +102,14 @@ export interface ToolManifest {
   readonly path: string;
 }
 
+/** search 成功返回非空结果时的通用事件载荷。 */
+export interface SearchSuccessEvent {
+  conversationId: ConversationId;
+  round: unknown;
+  query: string;
+  results: readonly { title: string; url: string; brief: string }[];
+}
+
 /** 所有工具包共享的运行时依赖：现有 ToolDeps 与出口 say_* 和 react 依赖的并集，字段语义不变。 */
 export interface ToolPackageDeps {
   /** prompt 集合：共享 messages、memeTags 是唯一文案来源。 */
@@ -119,6 +127,8 @@ export interface ToolPackageDeps {
   visionFallbackModel?: { provider: string; modelId: string };
   /** DeepSeek Search API 的 key；有才具备联网搜索能力。 */
   searchKey?: string;
+  /** search 成功返回非空结果后的通用只读观察回调（异常隔离，不影响工具主返回）。 */
+  onSearchSuccess?: (event: SearchSuccessEvent) => void;
   /** 主人 QQ：主人专属工具的身份闸；缺省则这些 factory 返回 undefined。 */
   master?: string;
   /** config/models.json 路径；config 工具写回 models 角色表时用。 */

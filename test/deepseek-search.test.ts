@@ -21,7 +21,8 @@ import {
   cleanSearchText,
   deepseekSearch,
 } from "../src/external/deepseek-search.ts";
-import { createSearchTool } from "../src/tools/search/tool.ts";
+import { SEARCH_MAX_PER_ROUND, createSearchTool } from "../src/tools/search/tool.ts";
+import type { SearchSuccessEvent } from "../src/tools/types.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
@@ -199,7 +200,7 @@ test("deepseekSearch 网络错误、超时与外部 AbortSignal 取消均原样�
 // ── createSearchTool 行为回归 ────────────────────────────────────────────────
 
 let convSeq = 0;
-function setupSearch(over: { noKey?: boolean; round?: unknown } = {}) {
+function setupSearch(over: { noKey?: boolean; round?: unknown; onSearchSuccess?: (event: SearchSuccessEvent) => void } = {}) {
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
@@ -214,11 +215,13 @@ function setupSearch(over: { noKey?: boolean; round?: unknown } = {}) {
     prompts,
     mediaRoot: "/tmp/yg-unused",
     ...(over.noKey ? {} : { searchKey: "k" }),
+    ...(over.onSearchSuccess ? { onSearchSuccess: over.onSearchSuccess } : {}),
   } as never;
   return { prompts, manifests, api, deps, conversationId, round };
 }
 
-test("createSearchTool 行为回归：渲染 1. title\\nurl\\nbrief（summary 优先于 snippet）、成功锁同轮抛 search_used、空结果释放可重试、SearchResponseError 翻为 search_failed", async () => {
+test("createSearchTool 行为回归：渲染 1. title\\nurl\\nbrief（summary 优先于 snippet）、同轮最多成功 3 次、空结果释放可重试、SearchResponseError 翻为 search_failed", async () => {
+  assert.equal(SEARCH_MAX_PER_ROUND, 3);
   const { manifests, api, deps, prompts } = setupSearch();
   const { fn, calls } = mockFetch([
     jsonResponse({
@@ -227,7 +230,8 @@ test("createSearchTool 行为回归：渲染 1. title\\nurl\\nbrief（summary �
         { url: "https://b.example/2", title: "标题二", summary: "", snippet: "片段二" },
       ],
     }),
-    jsonResponse({ results: [] }),
+    jsonResponse({ results: [{ url: "https://a.example/2", title: "二", summary: "摘2" }] }),
+    jsonResponse({ results: [{ url: "https://a.example/3", title: "三", summary: "摘3" }] }),
   ]);
   const tool = createSearchTool(manifests.get("search")!, deps, { fetch: fn });
   const result = (await tool.execute({ query: "测试" } as never, api, ctx)) as { output: { type: string; text: string }[] };
@@ -238,11 +242,18 @@ test("createSearchTool 行为回归：渲染 1. title\\nurl\\nbrief（summary �
   );
   assert.equal(JSON.parse(String(calls[0]!.init.body)).count, 4, "count 固定 4");
 
-  // 成功锁：同轮再搜抛 search_used
+  // 同轮第 2、3 次成功均应放行并返回结果
+  const r2 = (await tool.execute({ query: "再搜2" } as never, api, ctx)) as { output: { text: string }[] };
+  assert.match(r2.output[0]!.text, /https:\/\/a\.example\/2/);
+  const r3 = (await tool.execute({ query: "再搜3" } as never, api, ctx)) as { output: { text: string }[] };
+  assert.match(r3.output[0]!.text, /https:\/\/a\.example\/3/);
+
+  // 同轮第 4 次（已成功 3 次）抛 search_used，且不再触发 fetch
   await assert.rejects(
-    () => tool.execute({ query: "再搜" } as never, api, ctx),
+    () => tool.execute({ query: "再搜4" } as never, api, ctx),
     (error: unknown) => error instanceof Error && error.message === prompts.messages["search_used"],
   );
+  assert.equal(calls.length, 3);
 
   // 空结果释放：另一会话空结果后可同轮重试
   const empty = setupSearch();
@@ -326,4 +337,155 @@ test("deepseekSearch 在 !res.ok 与 content-length 超限路径调用 res.body.
     SearchResponseError,
   );
   assert.equal(oversizedCancelled, true, "content-length 超限应调用 res.body.cancel()");
+});
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test("createSearchTool 并发原子占位与单次失败/空结果精准释放（Review Focus #2）", async () => {
+  const { manifests, api, deps, prompts } = setupSearch();
+  const gates = [deferred<Response>(), deferred<Response>(), deferred<Response>()];
+  const { fn, calls } = mockFetch([
+    () => gates[0]!.promise,
+    () => gates[1]!.promise,
+    () => gates[2]!.promise,
+    jsonResponse({ results: [{ url: "https://ok.example/4", title: "四", summary: "摘4" }] }),
+    jsonResponse({ results: [{ url: "https://ok.example/5", title: "五", summary: "摘5" }] }),
+  ]);
+  const tool = createSearchTool(manifests.get("search")!, deps, { fetch: fn });
+
+  // 同轮并发发起 4 个请求：前 3 个在 fetch 挂起占位，第 4 个必须在首 3 次完成前立刻抛 search_used
+  const p1 = tool.execute({ query: "q1" } as never, api, ctx);
+  const p2 = tool.execute({ query: "q2" } as never, api, ctx);
+  const p3 = tool.execute({ query: "q3" } as never, api, ctx);
+  const p4 = tool.execute({ query: "q4" } as never, api, ctx);
+
+  await assert.rejects(
+    p4,
+    (error: unknown) => error instanceof Error && error.message === prompts.messages["search_used"],
+  );
+  assert.equal(calls.length, 3, "第 4 个并发请求应在 await fetch 前被原子占位拦截");
+
+  // 第 1 个成功，第 2 个空结果，第 3 个 502 失败：后两者只释放各自占位，绝不抹掉第 1 个已成功计数
+  gates[0]!.resolve(jsonResponse({ results: [{ url: "https://ok.example/1", title: "一", summary: "摘1" }] }));
+  gates[1]!.resolve(jsonResponse({ results: [] }));
+  gates[2]!.resolve(jsonResponse({}, 502));
+
+  const r1 = (await p1) as { output: { text: string }[] };
+  assert.match(r1.output[0]!.text, /https:\/\/ok\.example\/1/);
+  const r2 = (await p2) as { output: { text: string }[] };
+  assert.equal(r2.output[0]!.text, "没搜到相关结果");
+  await assert.rejects(
+    p3,
+    (error: unknown) => error instanceof Error && error.message === prompts.messages["search_failed"],
+  );
+
+  // 当前同轮已成功 1 次、inFlight 0，还可再成功 2 次（共 3 次），第 3 次后再搜应抛 search_used
+  const r4 = (await tool.execute({ query: "q5" } as never, api, ctx)) as { output: { text: string }[] };
+  assert.match(r4.output[0]!.text, /https:\/\/ok\.example\/4/);
+  const r5 = (await tool.execute({ query: "q6" } as never, api, ctx)) as { output: { text: string }[] };
+  assert.match(r5.output[0]!.text, /https:\/\/ok\.example\/5/);
+
+  await assert.rejects(
+    () => tool.execute({ query: "q7" } as never, api, ctx),
+    (error: unknown) => error instanceof Error && error.message === prompts.messages["search_used"],
+  );
+  assert.equal(calls.length, 5);
+});
+
+test("createSearchTool 跨轮在途结算隔离：旧轮晚于新轮结算时互不干扰", async () => {
+  let currentRound: unknown = { r: "round-1" };
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const conversationId = `conv-cross-round-${++convSeq}`;
+  const api = {
+    conversationId,
+    callId: "call_test",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [currentRound] } } : undefined),
+  } as never;
+  const deps = { prompts, mediaRoot: "/tmp/yg-unused", searchKey: "k" } as never;
+
+  const r1Gate = deferred<Response>();
+  const { fn } = mockFetch([
+    () => r1Gate.promise,
+    jsonResponse({ results: [{ url: "https://r2.example/1", title: "新轮1", summary: "S1" }] }),
+    jsonResponse({ results: [{ url: "https://r2.example/2", title: "新轮2", summary: "S2" }] }),
+    jsonResponse({ results: [{ url: "https://r2.example/3", title: "新轮3", summary: "S3" }] }),
+  ]);
+  const tool = createSearchTool(manifests.get("search")!, deps, { fetch: fn });
+
+  const oldPending = tool.execute({ query: "old" } as never, api, ctx);
+  // 等待进入 fetch（old 已占位 round-1）
+  await new Promise((r) => setTimeout(r, 0));
+
+  // 切到 round-2 并完成 1 次搜索
+  currentRound = { r: "round-2" };
+  await tool.execute({ query: "new1" } as never, api, ctx);
+
+  // round-1 的请求此刻失败/结算，不得影响 round-2 的计数
+  r1Gate.resolve(jsonResponse({}, 502));
+  await assert.rejects(oldPending);
+
+  // round-2 应仍刚好剩余 2 次额度（总共 3 次）
+  await tool.execute({ query: "new2" } as never, api, ctx);
+  await tool.execute({ query: "new3" } as never, api, ctx);
+  await assert.rejects(
+    () => tool.execute({ query: "new4" } as never, api, ctx),
+    (error: unknown) => error instanceof Error && error.message === prompts.messages["search_used"],
+  );
+});
+
+test("createSearchTool 通用 onSearchSuccess 回调：成功传入结构化结果且异常隔离，空结果与失败不触发", async () => {
+  const events: SearchSuccessEvent[] = [];
+  let shouldThrow = false;
+  const { manifests, api, deps, conversationId, round } = setupSearch({
+    onSearchSuccess: (event) => {
+      events.push(event);
+      if (shouldThrow) throw new Error("boom");
+    },
+  });
+  const { fn } = mockFetch([
+    jsonResponse({
+      results: [
+        { url: "https://cb.example/1", title: "标题1", summary: "摘要1", snippet: "片段1" },
+      ],
+    }),
+    jsonResponse({ results: [] }),
+    jsonResponse({}, 502),
+    jsonResponse({
+      results: [
+        { url: "https://cb.example/2", title: "标题2", summary: "", snippet: "片段2" },
+      ],
+    }),
+  ]);
+  const tool = createSearchTool(manifests.get("search")!, deps, { fetch: fn });
+
+  // 1. 正常成功触发回调
+  await tool.execute({ query: "  关键词一  " } as never, api, ctx);
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0], {
+    conversationId,
+    round,
+    query: "关键词一",
+    results: [{ title: "标题1", url: "https://cb.example/1", brief: "摘要1" }],
+  });
+
+  // 2. 空结果与 502 失败不触发回调
+  await tool.execute({ query: "空结果" } as never, api, ctx);
+  await assert.rejects(() => tool.execute({ query: "服务端失败" } as never, api, ctx));
+  assert.equal(events.length, 1);
+
+  // 3. 回调抛错不影响主返回，且该次仍计入成功配额
+  shouldThrow = true;
+  const out = (await tool.execute({ query: "回调抛错" } as never, api, ctx)) as { output: { text: string }[] };
+  assert.match(out.output[0]!.text, /https:\/\/cb\.example\/2/);
+  assert.equal(events.length, 2);
 });
