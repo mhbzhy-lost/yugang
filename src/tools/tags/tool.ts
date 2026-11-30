@@ -91,21 +91,28 @@ function topByCount(rows: readonly Row[], k: number): Row[] {
   return top;
 }
 
-/** danbooru 行：按精确 / 前缀 / 包含分桶，每桶按热度取前 N，避免全量排序。 */
+/** danbooru 行：按精确 / 前缀 / 包含 / 多词全包含分桶，每桶按热度取前 N，避免全量排序。 */
 function related(rows: readonly Row[], keyword: string, limit: number): Row[] {
   const kw = keyword.toLowerCase().replace(/\s+/g, "_");
   if (!kw || limit <= 0) return [];
+  const tokens = Array.from(new Set(keyword.toLowerCase().split(/[\s_():,]+/).filter(Boolean)));
+  const useMultiToken = tokens.length >= 2;
   const exact: Row[] = [];
   const prefix: Row[] = [];
   const contains: Row[] = [];
+  const tokenMatch: Row[] = [];
   for (const row of rows) {
     if (row.nameLower === kw) exact.push(row);
     else if (row.nameLower.startsWith(kw)) prefix.push(row);
     else if (row.nameLower.includes(kw) || row.aliasesLower.includes(kw)) contains.push(row);
+    else if (useMultiToken && tokens.every((t) => row.nameLower.includes(t) || row.aliasesLower.includes(t))) {
+      tokenMatch.push(row);
+    }
   }
   const out = topByCount(exact, limit);
   if (out.length < limit) out.push(...topByCount(prefix, limit - out.length));
   if (out.length < limit) out.push(...topByCount(contains, limit - out.length));
+  if (out.length < limit && tokenMatch.length > 0) out.push(...topByCount(tokenMatch, limit - out.length));
   return out;
 }
 
