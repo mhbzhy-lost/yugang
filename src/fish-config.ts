@@ -31,6 +31,10 @@ export interface EngageConfig {
    *  设了 = 锚点前最近 N 条再剔已读，截断外的未读按主人裁定视为已读丢弃。已读标记本身
    *  不受它影响（每次唤醒轮无条件推满到最新消息）。 */
   answerContextSize?: number;
+  /** @ 轮额外补读 @ 发起者本人的最近 N 条历史（0–20，可选）：0/不设 = 不补读；补读不受
+   *  answerContextSize 截断影响，但同受已读标记过滤（不输入早于 flag 的消息），与群背景
+   *  去重后按真实到达顺序合并进同一条时间线。 */
+  answerSenderHistorySize?: number;
   /** 按群覆盖（群号 → 差异化参数）：命中键覆盖全局缺省，未命中键/群用全局值。
    *  大群降频的专用旋钮（如 freeSeconds 拉到 1200 = 20 分钟看一眼）。 */
   byGroup?: Record<string, EngageGroupOverride>;
@@ -42,6 +46,7 @@ export interface EngageGroupOverride {
   freeBrowseChance?: number;
   freeBatchMax?: number;
   answerContextSize?: number;
+  answerSenderHistorySize?: number;
 }
 
 /** engage 参数的运行侧合并视图（消费点统一走它，不各自读 config.engage）。 */
@@ -50,6 +55,7 @@ export interface EngageSettings {
   freeBrowseChance: number;
   freeBatchMax: number;
   answerContextSize?: number;
+  answerSenderHistorySize?: number;
 }
 
 /** chatKey（含 #人格 后缀也认前缀）→ engage 参数：按群覆盖命中优先，未命中用全局缺省。 */
@@ -62,6 +68,9 @@ export function engageSettingsOf(config: { engage: EngageConfig }, chatKey: stri
     freeBatchMax: override?.freeBatchMax ?? config.engage.freeBatchMax,
     ...(override?.answerContextSize !== undefined || config.engage.answerContextSize !== undefined
       ? { answerContextSize: override?.answerContextSize ?? config.engage.answerContextSize }
+      : {}),
+    ...(override?.answerSenderHistorySize !== undefined || config.engage.answerSenderHistorySize !== undefined
+      ? { answerSenderHistorySize: override?.answerSenderHistorySize ?? config.engage.answerSenderHistorySize }
       : {}),
   };
 }
@@ -657,12 +666,14 @@ function checkEngageBlock(raw: unknown): FieldCheck {
     ["freeBrowseChance", "freeBrowseChance 必须是 0–1"],
     ["freeBatchMax", "freeBatchMax 必须在 1–200"],
     ["answerContextSize", "answerContextSize 必须在 1–100"],
+    ["answerSenderHistorySize", "answerSenderHistorySize 必须在 0–20"],
   ];
   const ranges: Record<string, [number, number]> = {
     freeSeconds: [15, 3600],
     freeBrowseChance: [0, 1],
     freeBatchMax: [1, 200],
     answerContextSize: [1, 100],
+    answerSenderHistorySize: [0, 20],
   };
   const parsed: Partial<EngageConfig> = {};
   const problems: string[] = [];
@@ -682,7 +693,7 @@ function checkEngageBlock(raw: unknown): FieldCheck {
     }
   }
   // byGroup：按群覆盖。键必须纯数字群号，值按与全局同款范围逐键校验（非法键剔除并告警，
-  // 覆盖块整体非法则丢弃该群覆盖）；answerContextSize 同语义（undefined = 不覆盖，回落全局）
+  // 覆盖块整体非法则丢弃该群覆盖）；answerContextSize / answerSenderHistorySize 同语义（undefined = 不覆盖，回落全局）
   if (e["byGroup"] !== undefined) {
     const rawBy = e["byGroup"];
     if (!rawBy || typeof rawBy !== "object" || Array.isArray(rawBy)) {

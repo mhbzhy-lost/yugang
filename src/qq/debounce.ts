@@ -302,6 +302,33 @@ export function backgroundFor(
 }
 
 /**
+ * @ 发起者（anchor.userId）在锚点之前的最近 `limit` 条历史：只认这个人的话，且不受
+ * backgroundLimit 影响（被群刷屏挤出最近 N 条的本人未读话也能补回来）；当前整组里的不重复。
+ * 已读标记（seenSeq）不在这里过滤——由 withContext 对合并后的背景统一过滤。limit 未设或 ≤ 0 返回空。
+ */
+export function senderHistoryFor(
+  anchor: IncomingMessage,
+  source: readonly RecentChatMessage[],
+  burst: readonly BurstMessage[],
+  limit?: number,
+): RecentChatMessage[] {
+  if (limit === undefined || limit <= 0) return [];
+  const before = anchor.arrivalSeq !== undefined && source.some((line) => line.arrivalSeq !== undefined)
+    ? source.filter((line) => line.arrivalSeq !== undefined && line.arrivalSeq < (anchor.arrivalSeq as number))
+    : source.slice(0, Math.max(0, anchorIndex(anchor, source)));
+  const inBurst = burstMatcher(burst);
+  return before.filter((line) => String(line.userId) === String(anchor.userId) && !inBurst(line)).slice(-limit);
+}
+
+/** 两条流水是否同一条消息：先认 arrivalSeq / messageId（任一侧有且相等），都没有才按同人同时同话兜底。 */
+function sameLine(a: RecentChatMessage, b: RecentChatMessage): boolean {
+  if (a.arrivalSeq !== undefined && b.arrivalSeq !== undefined) return a.arrivalSeq === b.arrivalSeq;
+  if (a.messageId !== undefined && b.messageId !== undefined) return String(a.messageId) === String(b.messageId);
+  if (a.arrivalSeq !== undefined || b.arrivalSeq !== undefined || a.messageId !== undefined || b.messageId !== undefined) return false;
+  return String(a.userId) === String(b.userId) && a.at === b.at && a.text === b.text;
+}
+
+/**
  * 整组里最近一条非空载荷（bypass 段）：它可能落在中间（画图指令后面又跟了两句普通闲聊），
  * 只取最后一条会当成没有指令，整个 draw 就静默失效了。
  */
@@ -320,6 +347,12 @@ export interface ContextOptions {
   messages: MessageTable;
   /** 背景板条数上限：undefined = 不限（全量未读，@ 轮缺省）；数值 = 取最近 N 条再剔已读。 */
   backgroundLimit?: number;
+  /** @ 发起者本人最近 N 条历史（engage.answerSenderHistorySize）：0/undefined = 关闭。
+   *  补读不受 backgroundLimit 截断，但同受 seenSeq 过滤（不输入早于 flag 的消息）；
+   *  与群背景去重后按真实到达顺序合并进同一条时间线。 */
+  senderHistoryLimit?: number;
+  /** 发送者历史源（宿主的 recentBySender）；缺省回落到群流水 bucket。 */
+  senderHistory?: readonly RecentChatMessage[];
   /** 已读标记（决策 20）：背景板先取上限再剔除 arrivalSeq ≤ 它的行（已进过模型的不重复注入）；缺省不去重。 */
   seenSeq?: number;
   /** 特别关注判定（宿主现读 watchedByChat）：命中的行打 [特别关注] 标签（[主人] 行不重复打）。 */
@@ -375,7 +408,8 @@ interface ListSlot {
  * 真实时间线位置，不为「锚点」重排或特殊渲染）；标签（[m:id][回复了][转发合集]
  * [@了你][主人]/[特别关注]）由 renderMessageLine 机械拼装。引用原文与合集附件是
  * 列表后的附加段（先引用原文、再合集附件；最近合集补展开与图片段由宿主接在
- * 后面），不参与时间线排序。背景先取上限 N 再剔除已进过模型的（seenSeq）；
+ * 后面），不参与时间线排序。背景先取上限 N，并入 @ 发起者历史（去重）后统一剔除
+ * 已进过模型的（seenSeq）；
  * 锚点集（seen）随返回值现算，宿主据此登记 quoteIds，顺序与渲染顺序一致。
  */
 export function withContext(
@@ -414,9 +448,21 @@ export function withContext(
   }
 
   // 背景板（2026-11-06 合并）：answer 轮缺省全量（backgroundLimit 不传 = 不截），
-  // answerContextSize 设了才取最近 N 条；先取条数再剔除已进过模型的（arrivalSeq ≤ seenSeq；
-  // 旧流水没有序号的没法判已读，保守保留）。不传 seenSeq = 整段不去重。
+  // answerContextSize 设了才取最近 N 条；已进过模型的（arrivalSeq ≤ seenSeq）在合并发送者
+  // 历史之后统一剔除（见下）。不传 seenSeq = 整段不去重。
   let background = backgroundFor(anchor, bucket, burst, options.backgroundLimit);
+
+  // @ 发起者本人历史补读（engage.answerSenderHistorySize）：不受 backgroundLimit 截断
+  //（否则被群刷屏挤出最近 N 条的本人未读话补不回来），但同受 seenSeq 过滤（见下）；
+  // 与背景去重后一起进 slots，由 orderByArrival 排回真实到达顺序。
+  if (options.senderHistoryLimit !== undefined && options.senderHistoryLimit > 0) {
+    const extra = senderHistoryFor(anchor, options.senderHistory ?? bucket, burst, options.senderHistoryLimit);
+    for (const line of extra) {
+      if (!background.some((existing) => sameLine(existing, line))) background = [...background, line];
+    }
+  }
+  // 已读标记硬规则（主人裁定 2026-11-30）：合并后的背景（含发送者历史）统一再按 seenSeq
+  // 过滤，arrivalSeq ≤ seenSeq 的一条都不进模型；旧流水没有序号的没法判已读，保守保留。
   if (options.seenSeq !== undefined) {
     const seenSeq = options.seenSeq;
     background = background.filter((line) => line.arrivalSeq === undefined || line.arrivalSeq > seenSeq);

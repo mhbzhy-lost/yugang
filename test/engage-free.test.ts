@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { createEngageNext, type EngageShardItem } from "../src/qq/engage-next.ts";
+import { isCurfewAt } from "../src/qq/curfew.ts";
 import { engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,6 +81,62 @@ test("宵禁拍：有消息也不提交，消息保留到白天第一拍（2026-
   assert.equal(r.submits.length, 1, "白天第一拍要把夜里攒的消息提交");
   assert.deepEqual(r.submits[0]?.items.map((m) => m.arrivalSeq), [1, 2], "夜里保留的消息不能丢");
   r.stop();
+});
+
+test("禁言时段边界：宵禁 00:00–08:00、午休 12:00–14:00、晚饭 18:00–19:00", () => {
+  assert.equal(isCurfewAt(localAt(0, 0)), true);
+  assert.equal(isCurfewAt(localAt(7, 59)), true);
+  assert.equal(isCurfewAt(localAt(8, 0)), false);
+  assert.equal(isCurfewAt(localAt(11, 59)), false);
+  assert.equal(isCurfewAt(localAt(12, 0)), true);
+  assert.equal(isCurfewAt(localAt(13, 59)), true);
+  assert.equal(isCurfewAt(localAt(14, 0)), false);
+  assert.equal(isCurfewAt(localAt(17, 59)), false);
+  assert.equal(isCurfewAt(localAt(18, 0)), true);
+  assert.equal(isCurfewAt(localAt(18, 59)), true);
+  assert.equal(isCurfewAt(localAt(19, 0)), false);
+});
+
+test("午休与晚饭禁言拍：不提交自由拍也不掷空拍自主门，解禁第一拍顺延提交", () => {
+  for (const [label, startHour, endHour] of [
+    ["午休", 12, 14],
+    ["晚饭", 18, 19],
+  ] as const) {
+    const clock = fakeClock(localAt(startHour, 10));
+    const submits: { chatKey: string; items: readonly EngageShardItem[] }[] = [];
+    let idleCount = 0;
+    const engage = createEngageNext({
+      groups: () => [GROUP],
+      busy: () => false,
+      onShard: (chatKey, items) => {
+        submits.push({ chatKey, items });
+      },
+      onFreeIdle: () => {
+        idleCount += 1;
+      },
+      config: () => ({ freeSeconds: 60, freeBrowseChance: 1, freeBatchMax: 50 }),
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      tickMs: 1_000,
+      random: () => 0,
+    });
+    engage.start();
+    // 空拍不掷自主门
+    clock.advance(61_000);
+    assert.equal(idleCount, 0, `${label}空拍不得触发自主门`);
+    // 有消息也不提交自由拍
+    engage.collectShard(GROUP, shardItem(1));
+    engage.collectShard(GROUP, shardItem(2));
+    clock.advance(60_000);
+    assert.equal(submits.length, 0, `${label}内不得提交自由拍`);
+    // 推进到解禁时刻（endHour:00）后再走一拍
+    const remainMs = localAt(endHour, 0) - clock.now();
+    clock.advance(remainMs + 60_000);
+    assert.equal(submits.length, 1, `${label}解禁后第一拍应提交攒下的消息`);
+    assert.deepEqual(submits[0]?.items.map((m) => m.arrivalSeq), [1, 2]);
+    engage.stop();
+  }
 });
 
 test("flag 推满：answer 与 ambient 轮都推进到 recent 末条（源码形态断言）", () => {
@@ -172,6 +229,43 @@ test("engage.byGroup：按群覆盖校验与运行侧合并（engageSettingsOf�
   // 超长拍长合法（大群降频旋钮）
   write({ engage: { freeSeconds: 1200 } });
   assert.equal(load().config.engage.freeSeconds, 1200, "freeSeconds 全局也放宽到 3600");
+});
+
+test("engage.answerSenderHistorySize：全局与 byGroup 合法范围 0–20、越界告警剔除、engageSettingsOf 合并", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yugang-sender-history-"));
+  const path = join(dir, "fish.config.json");
+  const write = (value: unknown): void => writeFileSync(path, JSON.stringify(value));
+  const load = () => loadFishConfig({ path });
+
+  // 两端都合法，向下取整
+  write({ engage: { answerSenderHistorySize: 0 } });
+  let loaded = load();
+  assert.equal(loaded.config.engage.answerSenderHistorySize, 0, "0 = 关闭，合法");
+  assert.ok(!loaded.problems.some((p) => p.includes("answerSenderHistorySize")), `0 不该告警：${loaded.problems}`);
+
+  write({ engage: { answerSenderHistorySize: 7.9, byGroup: { "174408629": { answerSenderHistorySize: 20 }, "659976571": { answerSenderHistorySize: 3.2 } } } });
+  loaded = load();
+  assert.equal(loaded.config.engage.answerSenderHistorySize, 7, "向下取整");
+  assert.equal(loaded.config.engage.byGroup?.["174408629"]?.answerSenderHistorySize, 20, "上界 20 合法");
+  assert.equal(loaded.config.engage.byGroup?.["659976571"]?.answerSenderHistorySize, 3, "byGroup 同样向下取整");
+
+  // 越界：全局回默认（不设）并告警；byGroup 越界只剔该键并告警
+  write({ engage: { answerSenderHistorySize: 21, byGroup: { "174408629": { answerSenderHistorySize: -1 } } } });
+  loaded = load();
+  assert.equal(loaded.config.engage.answerSenderHistorySize, undefined, "越界全局不生效");
+  assert.ok(loaded.problems.some((p) => p.includes("answerSenderHistorySize 必须在 0–20")), `越界要有告警：${loaded.problems}`);
+  assert.equal(loaded.config.engage.byGroup?.["174408629"], undefined, "覆盖块全部非法则丢弃该群覆盖");
+  assert.ok(loaded.problems.some((p) => p.includes("174408629") && p.includes("answerSenderHistorySize")), "byGroup 越界告警要带群号");
+
+  // 合并：命中群覆盖优先，未覆盖回落全局；两边都不设则不带键
+  write({ engage: { answerSenderHistorySize: 4, byGroup: { "174408629": { answerSenderHistorySize: 0 }, "659976571": {} } } });
+  loaded = load();
+  const settings = (chatKey: string) => engageSettingsOf(loaded.config, chatKey);
+  assert.equal(settings("qq:group:174408629").answerSenderHistorySize, 0, "群覆盖 0 优先于全局 4");
+  assert.equal(settings("qq:group:174408629#长征机").answerSenderHistorySize, 0, "人格后缀也认");
+  assert.equal(settings("qq:group:659976571").answerSenderHistorySize, 4, "未覆盖键回落全局");
+  write({ engage: { freeSeconds: 60 } });
+  assert.ok(!("answerSenderHistorySize" in engageSettingsOf(load().config, "qq:group:42")), "两边都不设不带键");
 });
 
 test("按群拍长驱动状态机：byGroup 群按覆盖拍长提交，其它群按全局", () => {

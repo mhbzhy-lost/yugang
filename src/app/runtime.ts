@@ -1298,13 +1298,18 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
     // 标签与 image block；fallback 保留 [图片 inbound/…] 路径并提示 look。GIF 与缺失
     // 文件不 inline（也不占额度），普通轮 ≤2 张，压缩失败的跳过不占编号。
     const plan = await planRoundImages(anchor, burst.messages, config.mediaRoot, inlineVisionOn(), fish.prompts.messages);
+    const engageSettings = engageSettingsOf(fishConfig().config, anchor.chatKey);
     const roundContext = withContext(anchor, recent.get(anchor.chatKey) ?? [], plan.messages, {
       master: config.master,
       messages: fish.prompts.messages,
       // @（answer）轮背景（2026-11-06 合并）：engage.answerContextSize 不设 = 全量未读
       //（补到 lastmsg flag，recent 30 条是天然上限）；设了 = 取最近 N 条再剔已读（热加载）；
       // byGroup 按群覆盖命中优先。[主人]/[特别关注] 标签由渲染器逐行机械打（master 优先互斥）
-      backgroundLimit: engageSettingsOf(fishConfig().config, anchor.chatKey).answerContextSize,
+      backgroundLimit: engageSettings.answerContextSize,
+      // @ 发起者本人最近 N 条历史（engage.answerSenderHistorySize，0/不设 = 关闭）：不受
+      // answerContextSize 截断，但同受 seenSeq 过滤，与群背景去重后按真实到达顺序合并
+      senderHistoryLimit: engageSettings.answerSenderHistorySize,
+      senderHistory: recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId)),
       seenSeq: seenSeqOf(conv.id),
       // inline 编号表：引用原文里的图也要跟 [图片#N] 对齐（回复一张图说「收图」的场景）
       imageNumbers: plan.numbers,
@@ -2214,6 +2219,28 @@ function startWeekly(): void {
 // userId 是背景行里「昵称(QQ号)」的来源，模型主动 @ 只从可信上下文抄号码。
 export const recent = new Map<string, RecentChatMessage[]>();
 
+// 按群 + 发送者的轻量内存流水（engage.answerSenderHistorySize 消费源）：recent 只有 30 条，
+// 大群里 @ 鱼的人自己前面说的话可能早被刷掉；这里按人另存一份，@ 轮按配置补读。
+// 单人上限 20（= 配置上限），总 key 上限 2000（写入时 delete 再 set 保持 LRU，超限删最旧群+人）。
+export const recentBySender = new Map<string, RecentChatMessage[]>();
+const SENDER_HISTORY_CAP = 20;
+const SENDER_HISTORY_MAX_KEYS = 2000;
+/** 流水 key：群 chatKey + 发送者，中间用 NUL 分隔（chatKey 里不含 NUL）。 */
+export function senderHistoryKey(chatKey: string, userId: number | string): string {
+  return `${chatKey}\0${userId}`;
+}
+function rememberBySender(chatKey: string, userId: number | string, line: RecentChatMessage): void {
+  const key = senderHistoryKey(chatKey, userId);
+  const lines = orderByArrival([...(recentBySender.get(key) ?? []), line]);
+  if (lines.length > SENDER_HISTORY_CAP) lines.splice(0, lines.length - SENDER_HISTORY_CAP);
+  recentBySender.delete(key);
+  recentBySender.set(key, lines);
+  if (recentBySender.size > SENDER_HISTORY_MAX_KEYS) {
+    const oldest = recentBySender.keys().next();
+    if (!oldest.done) recentBySender.delete(oldest.value);
+  }
+}
+
 // 流水上限：固定 30。
 // recent 同时是 @ 轮背景的天然上限（F2：answerContextSize 全量模式最多注入 30 条）。
 const recentCap = () => 30;
@@ -2292,28 +2319,27 @@ export const normalizeInbound: Middleware<MessageCtx> = async (ctx, next) => {
     }
   }
 
-  const bucket = orderByArrival([
-    ...(recent.get(msg.chatKey) ?? []),
-    {
-      userId: msg.userId,
-      nickname: msg.nickname,
-      text: backgroundTextOf(msg, fish.prompts.messages),
-      ...(msg.videos?.length ? { videoRefs: msg.videos.map((v) => v.ref) } : {}),
-      at: Date.now(),
-      ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
-      ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
-      ...(msg.mediaOnly ? { mediaOnly: msg.mediaOnly } : {}),
-      ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
-      // 背景/收图历史的指向性判断需要引用作者（只存作者与是否自己，不存完整 quoted：
-      // 完整引用原文只给锚点后置，背景里不该跟着膨胀）
-      ...(msg.quoted !== undefined ? { quotedAuthor: msg.quoted.nickname } : {}),
-      ...(msg.quoted?.fromSelf === true ? { quotedAuthorIsSelf: true } : {}),
-    },
-  ]);
+  const recentEntry: RecentChatMessage = {
+    userId: msg.userId,
+    nickname: msg.nickname,
+    text: backgroundTextOf(msg, fish.prompts.messages),
+    ...(msg.videos?.length ? { videoRefs: msg.videos.map((v) => v.ref) } : {}),
+    at: Date.now(),
+    ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
+    ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
+    ...(msg.mediaOnly ? { mediaOnly: msg.mediaOnly } : {}),
+    ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
+    // 背景/收图历史的指向性判断需要引用作者（只存作者与是否自己，不存完整 quoted：
+    // 完整引用原文只给锚点后置，背景里不该跟着膨胀）
+    ...(msg.quoted !== undefined ? { quotedAuthor: msg.quoted.nickname } : {}),
+    ...(msg.quoted?.fromSelf === true ? { quotedAuthorIsSelf: true } : {}),
+  };
+  const bucket = orderByArrival([...(recent.get(msg.chatKey) ?? []), recentEntry]);
   const cap = recentCap();
   if (bucket.length > cap) bucket.splice(0, bucket.length - cap);
   recent.set(msg.chatKey, bucket);
   ctx.bucket = bucket;
+  if (msg.chatKey.startsWith("qq:group:")) rememberBySender(msg.chatKey, msg.userId, recentEntry);
 
   // 昵称 → QQ 映射：每条入站消息（含被闸挡掉的）都登记，memory scope 靠它把背景
   // 里最近发言的人映射成 subject（Later 从 name: 得到 QQ 时也靠它对齐），单群封顶 2000

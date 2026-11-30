@@ -14,10 +14,13 @@ import {
   createDebouncer,
   backgroundFor,
   lastPayload,
+  senderHistoryFor,
+  withContext,
   type BurstMessage,
   type PendingBurst,
 } from "../src/qq/debounce.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";
+import type { RecentChatMessage } from "../src/qq/round-input.ts";
 
 const CHAT = "qq:group:42";
 
@@ -201,4 +204,95 @@ test("会话/人格在首次 push 时绑住，后续 push 改不动", () => {
 
   clock.fireAll();
   assert.equal(flushed[0].binding, "persona-A");
+});
+
+/** @ 发起者历史补读（engage.answerSenderHistorySize）：锁的是「补读不受背景上限约束、
+ *  但绝不越过已读标记、与群背景去重、不重复整组、排回真实时间线」。 */
+function line(seq: number, userId: number, text: string): RecentChatMessage {
+  return { arrivalSeq: seq, messageId: seq, userId, nickname: `u${userId}`, text, at: seq };
+}
+
+test("senderHistoryFor：只取 @ 发起者本人在锚点前的最近 N 条，整组内与他人的都不算", () => {
+  const source = [line(1, 7, "早"), line(2, 8, "插话"), line(3, 7, "甲一"), line(4, 7, "甲二"), line(5, 7, "@鱼 看这个")];
+  const anchor = msg({ userId: 7, text: "@鱼 看这个", mentionsBot: true, messageId: 5, arrivalSeq: 5 });
+  const burst: BurstMessage[] = [
+    { userId: 7, nickname: "u7", text: "@鱼 看这个", at: 5, mentionsBot: true, replyIds: [], messageId: 5, arrivalSeq: 5 },
+  ];
+  assert.deepEqual(senderHistoryFor(anchor, source, burst, 2).map((l) => l.text), ["甲一", "甲二"]);
+  assert.deepEqual(senderHistoryFor(anchor, source, burst, 10).map((l) => l.text), ["早", "甲一", "甲二"], "整组内那条不重复");
+  assert.deepEqual(senderHistoryFor(anchor, source, burst, 0), [], "0 = 关闭");
+  assert.deepEqual(senderHistoryFor(anchor, source, burst), [], "未设 = 关闭");
+});
+
+test("withContext：未读的发送者历史落在 backgroundLimit 之外，补出最近 3 条并按 arrivalSeq 排入群消息顺序", () => {
+  // flag 在 seq 2：甲（7）seq 3/5/8 三句都未读，但背景只给最近 5 条（seq 7–11）时全被挤出
+  // 群友 userId 各不相同，昵称 u<seq> 唯一，便于按行断言顺序与条数
+  const bucket = [
+    line(1, 7, "甲-已读"), line(2, 902, "乙"), line(3, 7, "甲-a"), line(4, 904, "乙"), line(5, 7, "甲-b"),
+    line(6, 906, "乙"), line(7, 907, "乙"), line(8, 7, "甲-c"), line(9, 909, "乙"), line(10, 910, "乙"),
+    line(11, 7, "@鱼 你说呢"),
+  ];
+  const anchor = msg({ userId: 7, nickname: "u7", text: "@鱼 你说呢", mentionsBot: true, messageId: 11, arrivalSeq: 11 });
+  const burst: BurstMessage[] = [
+    { userId: 7, nickname: "u7", text: "@鱼 你说呢", at: 11, mentionsBot: true, replyIds: [], messageId: 11, arrivalSeq: 11 },
+  ];
+  const without = withContext(anchor, bucket, burst, { master: "", messages: {}, backgroundLimit: 5, seenSeq: 2 }).content;
+  assert.ok(!without.includes("甲-a") && !without.includes("甲-b"), `未开补读时背景上限外的甲的话不出现：\n${without}`);
+
+  const content = withContext(anchor, bucket, burst, { master: "", messages: {}, backgroundLimit: 5, seenSeq: 2, senderHistoryLimit: 3 }).content;
+  const order = ["甲-a", "甲-b", "u906", "甲-c", "u909", "u910", "@鱼 你说呢"].map((t) => content.indexOf(t));
+  assert.ok(order.every((i) => i >= 0), `三句未读历史都要出现：\n${content}`);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), "按 arrivalSeq 排回群消息真实到达顺序");
+  assert.ok(!content.includes("甲-已读"), "早于 flag 的绝不注入");
+  // 背景最近 5 条（seq 6–10）加发送者历史补回的 seq 3/5，合并去重后恰为 seq 3/5/6–10 + 整组
+  const seqs = [...content.matchAll(/^\[m:(\d+)\]/gm)].map((m) => Number(m[1]));
+  assert.deepEqual(seqs, [3, 5, 6, 7, 8, 9, 10, 11], "严格按到达顺序，一条不多一条不少");
+
+  // 独立发送者历史源（宿主 recentBySender）同样生效
+  const content2 = withContext(anchor, bucket, burst, {
+    master: "", messages: {}, backgroundLimit: 5, seenSeq: 2, senderHistoryLimit: 3,
+    senderHistory: [line(1, 7, "甲-已读"), line(3, 7, "甲-a"), line(5, 7, "甲-b"), line(8, 7, "甲-c"), line(11, 7, "@鱼 你说呢")],
+  }).content;
+  assert.equal(content2, content, "独立历史源与群流水取到的一致");
+});
+
+test("withContext：早于或等于 seenSeq（flag）的发送者历史绝不被注入", () => {
+  const bucket = [line(1, 7, "甲-a"), line(2, 7, "甲-b"), line(3, 7, "甲-c"), line(4, 7, "甲-d"), line(5, 9, "乙"), line(6, 7, "@鱼 嗯")];
+  const anchor = msg({ userId: 7, nickname: "u7", text: "@鱼 嗯", mentionsBot: true, messageId: 6, arrivalSeq: 6 });
+  const burst: BurstMessage[] = [
+    { userId: 7, nickname: "u7", text: "@鱼 嗯", at: 6, mentionsBot: true, replyIds: [], messageId: 6, arrivalSeq: 6 },
+  ];
+  const history = [line(1, 7, "甲-a"), line(2, 7, "甲-b"), line(3, 7, "甲-c"), line(4, 7, "甲-d")];
+  const all = withContext(anchor, bucket, burst, { master: "", messages: {}, backgroundLimit: 1, senderHistoryLimit: 4, senderHistory: history }).content;
+  assert.ok(all.includes("甲-a") && all.includes("甲-d"), `不传 seenSeq 时全补：\n${all}`);
+
+  // flag 已推到 seq 3：甲只剩 seq 4 那句可补
+  const content = withContext(anchor, bucket, burst, { master: "", messages: {}, backgroundLimit: 1, seenSeq: 3, senderHistoryLimit: 4, senderHistory: history }).content;
+  assert.ok(!content.includes("甲-a") && !content.includes("甲-b") && !content.includes("甲-c"), `≤ flag 的绝不注入：\n${content}`);
+  const idx = ["甲-d", "乙", "@鱼 嗯"].map((t) => content.indexOf(t));
+  assert.ok(idx.every((i) => i >= 0) && idx.every((i, n) => n === 0 || i > idx[n - 1]!), `剩余按真实到达顺序：\n${content}`);
+  assert.equal((content.match(/u7\(7\)/g) ?? []).length, 2, "甲-d 一次 + 整组一次");
+});
+
+test("withContext：发送者历史与群背景重叠去重，0 或未设不注入", () => {
+  const bucket = [line(1, 7, "甲-a"), line(2, 7, "甲-b"), line(3, 7, "甲-c"), line(4, 7, "甲-d"), line(5, 9, "乙")];
+  // 锚点（seq 6）已被刷出 recent：背景取锚点前最近 3 条（甲-c/甲-d/乙），发送者历史取最近 3 条
+  //（甲-b/甲-c/甲-d），各剔整组后合并去重 = 甲-b/甲-c/甲-d/乙
+  // 锚点 seq 6 不在 bucket 里（已被刷出 recent）
+  const anchor = msg({ userId: 7, nickname: "u7", text: "@鱼 嗯", mentionsBot: true, messageId: 6, arrivalSeq: 6 });
+  const burst: BurstMessage[] = [
+    { userId: 7, nickname: "u7", text: "@鱼 嗯", at: 6, mentionsBot: true, replyIds: [], messageId: 6, arrivalSeq: 6 },
+  ];
+  const history = [line(1, 7, "甲-a"), line(2, 7, "甲-b"), line(3, 7, "甲-c"), line(4, 7, "甲-d")];
+  const content = withContext(anchor, bucket, burst, { master: "", messages: {}, backgroundLimit: 3, senderHistoryLimit: 3, senderHistory: history }).content;
+  const order = ["甲-b", "甲-c", "甲-d", "乙", "@鱼 嗯"].map((t) => content.indexOf(t));
+  assert.ok(order.every((i) => i >= 0), `都要出现：\n${content}`);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), "合并后仍是真实时间线顺序");
+  assert.deepEqual([...content.matchAll(/^\[m:(\d+)\]/gm)].map((m) => Number(m[1])), [2, 3, 4, 5, 6], "甲-c 两边都有只渲染一次；整组内那条（m:6）不重复进历史");
+  assert.equal((content.match(/u9\(9\)/g) ?? []).length, 1);
+
+  for (const limit of [0, undefined]) {
+    const off = withContext(anchor, bucket, burst, { master: "", messages: {}, backgroundLimit: 1, senderHistoryLimit: limit, senderHistory: history }).content;
+    assert.ok(!off.includes("甲-b"), `limit=${limit} 不额外补读（甲-b 只能来自发送者历史）：\n${off}`);
+  }
 });
