@@ -29,7 +29,7 @@ import {
 } from "../src/model/config.ts";
 import { assertModelExists, createFishModels, providerProxyHosts } from "../src/model/models.ts";
 import { probeModelConfig } from "../src/model/probe.ts";
-import { DATA_HOME, SLANG_DB_PATH } from "../src/paths.ts";
+import { DATA_HOME, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../src/paths.ts";
 
 const EXAMPLE_MODELS = fileURLToPath(new URL("../config/models.example.json", import.meta.url));
 const FAKE_KEY = "test-key-0123456789abcdef";
@@ -669,4 +669,10 @@ test("SLANG_DB_PATH 默认派生自 DATA_HOME 且 .env.example 已登记", () =>
   assert.equal(SLANG_DB_PATH, join(DATA_HOME, "slang.db"));
   const envExample = readFileSync(fileURLToPath(new URL("../.env.example", import.meta.url)), "utf8");
   assert.match(envExample, /SLANG_DB_PATH=/);
+});
+
+test("SLANG_SYNC_LOG_PATH 默认派生自 DATA_HOME 且 .env.example 已登记", () => {
+  assert.equal(SLANG_SYNC_LOG_PATH, join(DATA_HOME, "slang-sync.jsonl"));
+  const envExample = readFileSync(fileURLToPath(new URL("../.env.example", import.meta.url)), "utf8");
+  assert.match(envExample, /SLANG_SYNC_LOG_PATH=/);
 });

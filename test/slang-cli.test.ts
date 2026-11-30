@@ -281,7 +281,10 @@ test("子进程 CLI：--probe、--seed（带向量）、--sync 与 --rollback（
           return { index, embedding: vec };
         });
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ data }));
+        res.end(JSON.stringify({
+          data,
+          usage: { prompt_tokens: parsed.input.length * 3, total_tokens: parsed.input.length * 3 },
+        }));
       });
       return;
     }
@@ -319,6 +322,7 @@ test("子进程 CLI：--probe、--seed（带向量）、--sync 与 --rollback（
         object: "chat.completion.chunk",
         model: "mock-chat",
         choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
       };
       res.write(`data: ${JSON.stringify(first)}\n\n`);
       res.write(`data: ${JSON.stringify(done)}\n\n`);
@@ -359,7 +363,7 @@ test("子进程 CLI：--probe、--seed（带向量）、--sync 与 --rollback（
           mock: {
             api: "openai-completions",
             baseUrl: `http://127.0.0.1:${addr.port}/v1`,
-            models: [{ id: "mock-chat", input: ["text"] }],
+            models: [{ id: "mock-chat", input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
           },
           dashscope: { api: "openai-completions", baseUrl: `http://127.0.0.1:${addr.port}/v1`, models: [{ id: "text-embedding-v4" }] },
         },
@@ -379,10 +383,12 @@ test("子进程 CLI：--probe、--seed（带向量）、--sync 与 --rollback（
     writeFileSync(miniSeedPath, JSON.stringify(seedEntries, null, 2));
 
     const dbPath = join(tempRoot, "var", "slang.db");
+    const syncLogPath = join(tempRoot, "var", "slang-sync.jsonl");
     const env = {
       YUGANG_ROOT: tempRoot,
       PROMPT_ROOT: join(ROOT, "prompt"),
       SLANG_DB_PATH: dbPath,
+      SLANG_SYNC_LOG_PATH: syncLogPath,
       SIXTY_BASE_URL: `http://127.0.0.1:${addr.port}`,
     };
 
@@ -418,6 +424,43 @@ test("子进程 CLI：--probe、--seed（带向量）、--sync 与 --rollback（
     assert.match(syncRes.stdout, /SlangSyncReport/);
     assert.match(syncRes.stdout, /ingested:\s*1/);
     assert.match(syncRes.stdout, /docker compose exec fish node scripts\/slang\.ts/);
+
+    // --sync 终端必须打印 token 消耗汇总（mock LLM usage: in=100 out=20 total=120；embedding 3 token/条）
+    assert.match(syncRes.stdout, /slang sync 完成：/);
+    assert.match(syncRes.stdout, /llm\(req=1 in=100 out=20 cache=\d+ total=120\) embed\(req=\d+ texts=\d+ tokens=\d+\) \d+ms/);
+
+    // 同步历史日志：trigger=cli、ok=true、report 与 token 消耗落盘留痕
+    const syncRecords = readFileSync(syncLogPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const lastSync = syncRecords.at(-1);
+    assert.equal(lastSync.trigger, "cli");
+    assert.equal(lastSync.ok, true);
+    assert.equal(lastSync.report.ingested, 1);
+    assert.equal(lastSync.tokens.llm.requests, 1);
+    assert.equal(lastSync.tokens.llm.total, 120);
+    assert.ok(lastSync.tokens.embed.requests >= 1);
+    assert.ok(lastSync.tokens.embed.totalTokens > 0);
+    assert.equal(lastSync.tokens.embed.totalTokens, lastSync.tokens.embed.texts * 3);
+
+    // 日账本：system:slang 与 system:slang-embed 桶均写入 tempRoot/var/usage/<day>/usage.jsonl
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const usageRows = readFileSync(join(tempRoot, "var", "usage", day, "usage.jsonl"), "utf8")
+      .trim().split("\n").map((l) => JSON.parse(l));
+    const slangRows = usageRows.filter((r) => r.chat === "system:slang");
+    const embedRows = usageRows.filter((r) => r.chat === "system:slang-embed");
+    assert.ok(slangRows.length >= 1, "--sync 应写 system:slang 日账本");
+    assert.equal(slangRows.reduce((s, r) => s + r.total, 0), 120);
+    assert.ok(embedRows.length >= 1, "--sync 应写 system:slang-embed 日账本");
+    assert.equal(
+      embedRows.reduce((s, r) => s + r.total, 0),
+      lastSync.tokens.embed.totalTokens,
+    );
+
+    // --stats 展示最近一次同步的 token 消耗摘要
+    const statsRes2 = await runSlangCliAsync(["--stats"], env);
+    assert.equal(statsRes2.status, 0, statsRes2.stderr);
+    assert.match(statsRes2.stdout, /lastSyncTokens: day=\d{4}-\d{2}-\d{2} llmTotal=120 embedTokens=\d+ \(trigger=cli, ok=true\)/);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

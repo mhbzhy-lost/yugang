@@ -17,7 +17,7 @@ import { mkdirSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, WORKSPACE_ROOT } from "../paths.ts";
+import { DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, WORKSPACE_ROOT } from "../paths.ts";
 import { addFishProvider, createFishModels } from "../model/models.ts";
 import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } from "../model/config.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
@@ -52,7 +52,7 @@ import { absorbSecrets } from "../egress/absorb.ts";
 import { createChatlog } from "../records/chatlog.ts";
 import { localDay } from "../records/usage.ts";
 import { weeklyStatsAsync, renderWeekly } from "../records/stats.ts";
-import { createUsageLedger, sumUsage } from "../records/usage.ts";
+import { createUsageLedger, sumUsage, type UsageSnapshot } from "../records/usage.ts";
 import { bypassAllowed, splitBypass, BYPASS_RE, PBYPASS_RE } from "../qq/bypass.ts";
 import { ChatsDoc, MemoryPendingDoc, OutboxDoc, WatchDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
@@ -71,10 +71,18 @@ import { UsageDoc } from "@earendil-works/pi-durable";
 // 视频浏览门与 viewed 登记见 src/external/video-browse.ts。
 import { createScheduler, jobsHandleOf, nodeTimers, type Scheduler } from "../external/scheduler.ts";
 import { SlangStore } from "../slang/store.ts";
-import { createEmbeddingClient, type EmbeddingClient } from "../slang/embed.ts";
+import {
+  addEmbedUsage,
+  addLlmUsage,
+  appendSlangSyncLog,
+  createEmptyTokenSummary,
+  formatSyncLogLine,
+  type SlangSyncLogRecord,
+} from "../slang/sync-log.ts";
+import { createEmbeddingClient, type EmbeddingClient, type EmbeddingUsageEvent } from "../slang/embed.ts";
 import { retrieveSlang } from "../slang/retrieve.ts";
 import { createSlangFeedbackTracker, type SlangFeedbackTracker } from "../slang/feedback.ts";
-import { runSlangSync } from "../slang/etl.ts";
+import { runSlangSync, type SlangSyncReport } from "../slang/etl.ts";
 import { createNewsClient, type NewsTopicFeed } from "../external/news-client.ts";
 import { getBiliClient } from "../external/bili-client.ts";
 import { clearViewedVideos } from "../external/video-browse.ts";
@@ -484,7 +492,7 @@ export async function bootRuntime(): Promise<void> {
   slangStopped = false;
   slangStore = tryOpenSlangStore(SLANG_DB_PATH);
   slangEmbedder = modelSelection.embedding?.apiKey.trim()
-    ? createEmbeddingClient(modelSelection.embedding)
+    ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendSlangEmbedUsage })
     : undefined;
   slangFeedback = slangStore ? createSlangFeedbackTracker(slangStore) : undefined;
   fish = await openFish({
@@ -2668,8 +2676,22 @@ export function stopNews(): void {
   newsJob?.stop();
 }
 
+/** 热梗 embedding 消耗记入日账本 system:slang-embed 桶（日常 lookup 与每次 sync 共用同一记账口径）。 */
+function appendSlangEmbedUsage(event: EmbeddingUsageEvent): void {
+  usage.append(
+    "system:slang-embed",
+    { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
+    Date.now(),
+    `slang-embed-${Date.now()}-${++slangUsageSeq}`,
+  );
+}
+
 /** 热梗百科夜间提炼单次 LLM 请求（复用 models.main，不写入群会话，记入系统用量并合并停机取消信号）。 */
-async function extractSlangJson(prompt: string, signal?: AbortSignal): Promise<string> {
+async function extractSlangJson(
+  prompt: string,
+  signal?: AbortSignal,
+  onUsage?: (usage: UsageSnapshot) => void,
+): Promise<string> {
   const model = models.getModel(mainModel.provider, mainModel.modelId);
   if (!model) throw new Error(`找不到热梗提炼用的模型：${mainModel.provider}/${mainModel.modelId}`);
 
@@ -2701,6 +2723,7 @@ async function extractSlangJson(prompt: string, signal?: AbortSignal): Promise<s
       Date.now(),
       `slang-${Date.now()}-${++slangUsageSeq}`,
     );
+    onUsage?.({ input, output, cacheRead, cacheWrite, total, cost });
   }
   if (message.stopReason === "error" || message.stopReason === "aborted") {
     if (mergedSignal.aborted) {
@@ -2747,21 +2770,53 @@ export function startSlang(): void {
         const cfg = fishConfig().config.slang;
         let task!: Promise<void>;
         const runTask = async (): Promise<void> => {
+          const startedAt = Date.now();
+          const tokens = createEmptyTokenSummary();
+          // 本次 sync 专属 embedding client：token 累加精确隔离，不与日常 slang_lookup 混账；
+          // 消耗同时照常记入日账本 system:slang-embed 桶
+          const syncEmbedder = modelSelection.embedding?.apiKey.trim()
+            ? createEmbeddingClient(modelSelection.embedding, {
+                onUsage: (event) => {
+                  addEmbedUsage(tokens, event);
+                  appendSlangEmbedUsage(event);
+                },
+              })
+            : undefined;
+          let report: SlangSyncReport | undefined;
+          let errorMessage: string | undefined;
           try {
-            const report = await runSlangSync({
+            report = await runSlangSync({
               store: slangStore!,
-              embedder: slangEmbedder,
-              extractJson: (prompt, sig) => extractSlangJson(prompt, sig),
+              embedder: syncEmbedder,
+              extractJson: (prompt, sig) => extractSlangJson(prompt, sig, (u) => addLlmUsage(tokens, u)),
               promptTemplate: fish.prompts.slangExtract,
               hotlistSources: cfg.hotlistSources,
               maxMissPerSync: cfg.maxMissPerSync,
               api60sRoot: process.env.SIXTY_BASE_URL,
               signal,
             });
-            console.log(
-              `[鱼缸] slang sync 完成：miss=${report.missesProcessed} hotlist=${report.hotlistFetched} +${report.ingested} ~${report.merged} -${report.rejected} archived=${report.archived}`,
-            );
+          } catch (error) {
+            errorMessage = error instanceof Error ? error.message : String(error);
+            throw error;
           } finally {
+            // 成功失败都留痕：控制台汇总 + var/slang-sync.jsonl 同步历史
+            const at = Date.now();
+            const record: SlangSyncLogRecord = {
+              at,
+              day: localDay(at),
+              trigger: "scheduled",
+              ok: report !== undefined,
+              durationMs: Math.max(0, at - startedAt),
+              llmModel: `${mainModel.provider}/${mainModel.modelId}`,
+              ...(modelSelection.embedding
+                ? { embedModel: `${modelSelection.embedding.provider}/${modelSelection.embedding.modelId}` }
+                : {}),
+              ...(report ? { report } : {}),
+              tokens,
+              ...(errorMessage !== undefined ? { error: errorMessage } : {}),
+            };
+            console.log(formatSyncLogLine(record));
+            appendSlangSyncLog(SLANG_SYNC_LOG_PATH, record);
             if (slangSyncAbort === controller) slangSyncAbort = undefined;
             if (slangSyncInFlight === task) slangSyncInFlight = undefined;
           }

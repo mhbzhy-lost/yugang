@@ -73,6 +73,16 @@ const { SlangStore } = await import("../src/slang/store.ts");
 const { retrieveSlang } = await import("../src/slang/retrieve.ts");
 const { createSlangFeedbackTracker } = await import("../src/slang/feedback.ts");
 const { runSlangSync } = await import("../src/slang/etl.ts");
+const { createEmbeddingClient } = await import("../src/slang/embed.ts");
+const {
+  addEmbedUsage,
+  addLlmUsage,
+  appendSlangSyncLog,
+  createEmptyTokenSummary,
+  formatSyncLogLine,
+  readLastSlangSyncLog,
+} = await import("../src/slang/sync-log.ts");
+const { createUsageLedger, localDay } = await import("../src/records/usage.ts");
 const { tryOpenSlangStore } = await import("../src/app/runtime.ts");
 
 for (const [k, v] of Object.entries(savedEnv)) {
@@ -514,6 +524,203 @@ test("5. 端到端闭环：slang_lookup 未命中 → search 查证 → miss_log
   } finally {
     globalThis.fetch = origFetch;
     await fish.close();
+    store.close();
+  }
+});
+
+test("6. 同步日志：formatSyncLogLine 成功/失败格式与 appendSlangSyncLog 落盘留痕、写失败仅 warn 不抛错", () => {
+  const tokens = createEmptyTokenSummary();
+  addLlmUsage(tokens, { input: 1600, output: 240, cacheRead: 0, cacheWrite: 0, total: 1840, cost: 0.001 });
+  addLlmUsage(tokens, { input: 1600, output: 240, cacheRead: 0, cacheWrite: 0, total: 1840, cost: 0.001 });
+  addEmbedUsage(tokens, { provider: "dashscope", modelId: "text-embedding-v4", batchCount: 6, promptTokens: 185, totalTokens: 185 });
+  assert.equal(tokens.llm.requests, 2);
+  assert.equal(tokens.llm.total, 3680);
+  assert.equal(tokens.embed.texts, 6);
+  assert.equal(tokens.embed.totalTokens, 185);
+
+  const okRecord = {
+    at: 1764400000000,
+    day: "2026-11-30",
+    trigger: "scheduled" as const,
+    ok: true,
+    durationMs: 4210,
+    llmModel: "mock/mock-1",
+    embedModel: "dashscope/text-embedding-v4",
+    report: { missesProcessed: 1, hotlistFetched: 24, ingested: 2, merged: 0, rejected: 0, archived: 0 },
+    tokens,
+  };
+  const okLine = formatSyncLogLine(okRecord);
+  assert.match(okLine, /slang sync 完成：miss=1 hotlist=24 \+2 ~0 -0 archived=0/);
+  assert.match(okLine, /llm\(req=2 in=3200 out=480 cache=0 total=3680\)/);
+  assert.match(okLine, /embed\(req=1 texts=6 tokens=185\)/);
+  assert.match(okLine, /4210ms$/);
+
+  const failRecord = {
+    at: 1764400004210,
+    day: "2026-11-30",
+    trigger: "scheduled" as const,
+    ok: false,
+    durationMs: 120,
+    tokens: createEmptyTokenSummary(),
+    error: "slang_extract_error",
+  };
+  const failLine = formatSyncLogLine(failRecord);
+  assert.match(failLine, /slang sync 失败：slang_extract_error/);
+  assert.match(failLine, /llm\(req=0 in=0 out=0 cache=0 total=0\) embed\(req=0 texts=0 tokens=0\) 120ms$/);
+
+  // 成功与失败都追加留痕（目录自动创建）
+  const logPath = join(WORK, "sync-log", "slang-sync.jsonl");
+  appendSlangSyncLog(logPath, okRecord);
+  appendSlangSyncLog(logPath, failRecord);
+  const lines = readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].trigger, "scheduled");
+  assert.equal(lines[0].ok, true);
+  assert.equal(lines[0].tokens.llm.total, 3680);
+  assert.equal(lines[0].tokens.embed.totalTokens, 185);
+  assert.equal(lines[0].report.ingested, 2);
+  assert.equal(lines[1].ok, false);
+  assert.equal(lines[1].error, "slang_extract_error");
+
+  // readLastSlangSyncLog：取最后一条；缺失文件静默 undefined
+  const last = readLastSlangSyncLog(logPath);
+  assert.equal(last?.ok, false);
+  assert.equal(readLastSlangSyncLog(join(WORK, "no-such-sync-log.jsonl")), undefined);
+
+  // 写失败（父目录是普通文件）只 warn，不抛错阻断主流程
+  const blocker = join(WORK, "sync-log-blocker");
+  writeFileSync(blocker, "not-a-dir");
+  appendSlangSyncLog(join(blocker, "sub", "slang-sync.jsonl"), okRecord);
+});
+
+test("7. 端到端同步 token 统计：llm/embed 精确累计并写入 system:slang 与 system:slang-embed 桶，与日常 lookup embedding 分账", async () => {
+  const dbPath = join(WORK, "token-sync.db");
+  const store = new SlangStore(dbPath);
+  const usageRoot = join(WORK, "token-usage");
+  const usage = createUsageLedger(usageRoot);
+  const tokens = createEmptyTokenSummary();
+  let usageSeq = 0;
+
+  const embedConfig = {
+    provider: "dashscope",
+    modelId: "text-embedding-v4",
+    baseUrl: "https://dashscope.example.invalid/compatible-mode/v1",
+    apiKey: "sk-token-sync-test",
+    dimensions: 4,
+  };
+  const fakeFetch: typeof fetch = async (_input, init) => {
+    const parsed = JSON.parse(String(init?.body)) as { input: string[] };
+    return new Response(
+      JSON.stringify({
+        data: parsed.input.map((_, index) => ({ index, embedding: [1, 0, 0, 0] })),
+        usage: { prompt_tokens: parsed.input.length * 5, total_tokens: parsed.input.length * 5 },
+      }),
+      { status: 200 },
+    );
+  };
+  const appendEmbed = (event: { promptTokens: number; totalTokens: number }): void => {
+    usage.append(
+      "system:slang-embed",
+      { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
+      Date.now(),
+      `slang-embed-${Date.now()}-${++usageSeq}`,
+    );
+  };
+  // 本次 sync 专属 client（累加 + 记账）与日常 lookup client（只记账）——同一配置两个实例
+  const syncEmbedder = createEmbeddingClient(embedConfig, {
+    fetch: fakeFetch,
+    onUsage: (event) => {
+      addEmbedUsage(tokens, event);
+      appendEmbed(event);
+    },
+  });
+  const dailyEmbedder = createEmbeddingClient(embedConfig, { fetch: fakeFetch, onUsage: appendEmbed });
+
+  try {
+    const missId = store.appendMissLog({
+      entities: ["金正恩"],
+      clues: ["升温"],
+      query: "金正恩 升温",
+      searchQueries: ["金正恩 太阳 什么梗"],
+      snippets: ["金正恩与升温太阳梗拼贴"],
+    });
+
+    // 日常 slang_lookup 的 embedding 消耗发生在 sync 之前：只进日账本，不得混入本次 tokens
+    await dailyEmbedder.embedTexts(["日常查询"]);
+    assert.equal(tokens.embed.requests, 0);
+    assert.equal(tokens.embed.totalTokens, 0);
+
+    const report = await runSlangSync({
+      store,
+      embedder: syncEmbedder,
+      extractJson: async () => {
+        // 模拟 runtime extractSlangJson 的单次 LLM usage 快照：累加本次 tokens + 写 system:slang 桶
+        const snapshot = { input: 1600, output: 240, cacheRead: 0, cacheWrite: 0, total: 1840, cost: 0.001 };
+        addLlmUsage(tokens, snapshot);
+        usage.append("system:slang", snapshot, Date.now(), `slang-${Date.now()}-${++usageSeq}`);
+        return JSON.stringify({
+          entries: [
+            {
+              miss_id: missId,
+              canonical_name: "朝鲜太阳梗",
+              kind: "entity_trope",
+              aliases: ["将军的恩情"],
+              entities: ["金正恩", "朝鲜"],
+              associations: ["太阳", "升温", "放晴"],
+              meaning: "将金正恩与太阳、升温、放晴等天气意象联动反讽玩梗",
+              usage_hint: "将朝鲜新闻与天气升温新闻拼贴调侃",
+              confidence: 0.9,
+            },
+          ],
+        });
+      },
+      promptTemplate: loadPrompts(PROMPTS).slangExtract,
+      hotlistSources: [],
+      maxMissPerSync: 20,
+    });
+    assert.equal(report.ingested, 1);
+
+    // 本次 sync 精确消耗：1 次 LLM 请求；三视图 3 条文本一个 embedding 分片（5 token/条）
+    assert.equal(tokens.llm.requests, 1);
+    assert.equal(tokens.llm.input, 1600);
+    assert.equal(tokens.llm.output, 240);
+    assert.equal(tokens.llm.total, 1840);
+    assert.equal(tokens.embed.requests, 1);
+    assert.equal(tokens.embed.texts, 3);
+    assert.equal(tokens.embed.promptTokens, 15);
+    assert.equal(tokens.embed.totalTokens, 15);
+
+    const at = Date.now();
+    const record = {
+      at,
+      day: localDay(at),
+      trigger: "scheduled" as const,
+      ok: true,
+      durationMs: 5,
+      llmModel: "mock/mock-1",
+      embedModel: "dashscope/text-embedding-v4",
+      report,
+      tokens,
+    };
+    const logPath = join(WORK, "token-sync-log", "slang-sync.jsonl");
+    appendSlangSyncLog(logPath, record);
+    const persisted = JSON.parse(readFileSync(logPath, "utf8").trim());
+    assert.equal(persisted.tokens.llm.total, 1840);
+    assert.equal(persisted.tokens.embed.totalTokens, 15);
+    assert.equal(persisted.report.ingested, 1);
+
+    // 日账本：system:slang 1 条 1840；system:slang-embed 2 条（日常 5 + sync 15），互不混账
+    const usageFile = join(usageRoot, localDay(at), "usage.jsonl");
+    const rows = readFileSync(usageFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const slangRows = rows.filter((r) => r.chat === "system:slang");
+    const embedRows = rows.filter((r) => r.chat === "system:slang-embed");
+    assert.equal(slangRows.length, 1);
+    assert.equal(slangRows[0].total, 1840);
+    assert.equal(slangRows[0].input, 1600);
+    assert.equal(embedRows.length, 2);
+    assert.deepEqual(embedRows.map((r) => r.total).sort((a, b) => a - b), [5, 15]);
+    assert.equal(embedRows.reduce((sum, r) => sum + r.total, 0), 20);
+  } finally {
     store.close();
   }
 });

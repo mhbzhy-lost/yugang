@@ -18,6 +18,7 @@ import {
   EmbeddingUnavailableError,
   createEmbeddingClient,
   l2Normalize,
+  type EmbeddingUsageEvent,
 } from "../src/slang/embed.ts";
 
 const TEST_KEY = "sk-dashscope-secret-test-9876543210";
@@ -367,4 +368,81 @@ test("代理支持：config.proxy 非空时经 createProxyFetch 走 CONNECT 隧�
   );
   assert.equal(connectTarget, "dashscope.example.invalid:443");
   assert.equal(process.env.NODE_USE_ENV_PROXY, beforeEnv);
+});
+
+test("usage 上报：/embeddings 返回 usage 时按成功分片逐批触发 onUsage（含 provider/modelId/batchCount）", async () => {
+  const events: EmbeddingUsageEvent[] = [];
+  const fakeFetch: typeof fetch = async (_input, init) => {
+    const parsed = JSON.parse(String(init?.body)) as { input: string[] };
+    return new Response(
+      JSON.stringify({
+        data: parsed.input.map((_, index) => ({ index, embedding: [1, 0] })),
+        usage: { prompt_tokens: parsed.input.length * 4, total_tokens: parsed.input.length * 4 },
+      }),
+      { status: 200 },
+    );
+  };
+
+  const client = createEmbeddingClient(makeConfig(), {
+    fetch: fakeFetch,
+    batchSize: 2,
+    onUsage: (event) => events.push(event),
+  });
+  const vectors = await client.embedTexts(["a", "b", "c"]);
+  assert.equal(vectors.length, 3);
+  assert.deepEqual(events, [
+    { provider: "dashscope", modelId: "text-embedding-v4", batchCount: 2, promptTokens: 8, totalTokens: 8 },
+    { provider: "dashscope", modelId: "text-embedding-v4", batchCount: 1, promptTokens: 4, totalTokens: 4 },
+  ]);
+});
+
+test("usage 上报：缺 total_tokens 回退 prompt_tokens；缺失 / 非法 / 全零 usage 安全跳过", async () => {
+  const cases: { usage: unknown; expected: { promptTokens: number; totalTokens: number } | undefined }[] = [
+    { usage: { prompt_tokens: 7 }, expected: { promptTokens: 7, totalTokens: 7 } },
+    { usage: { total_tokens: 9 }, expected: { promptTokens: 0, totalTokens: 9 } },
+    { usage: undefined, expected: undefined },
+    { usage: { prompt_tokens: -3, total_tokens: "9" }, expected: undefined },
+    { usage: { prompt_tokens: 0, total_tokens: 0 }, expected: undefined },
+    { usage: "broken", expected: undefined },
+  ];
+  for (const { usage, expected } of cases) {
+    const events: EmbeddingUsageEvent[] = [];
+    const client = createEmbeddingClient(makeConfig(), {
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ data: [{ index: 0, embedding: [1, 0] }], ...(usage !== undefined ? { usage } : {}) }),
+          { status: 200 },
+        ),
+      onUsage: (event) => events.push(event),
+    });
+    const vectors = await client.embedTexts(["a"]);
+    assert.equal(vectors.length, 1);
+    if (expected) {
+      assert.equal(events.length, 1);
+      assert.equal(events[0]!.promptTokens, expected.promptTokens);
+      assert.equal(events[0]!.totalTokens, expected.totalTokens);
+      assert.equal(events[0]!.batchCount, 1);
+    } else {
+      assert.equal(events.length, 0, `usage=${JSON.stringify(usage)} 不应上报`);
+    }
+  }
+});
+
+test("usage 回调抛错被隔离：onUsage 异常绝不影响向量主返回", async () => {
+  const client = createEmbeddingClient(makeConfig(), {
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ index: 0, embedding: [3, 4] }],
+          usage: { prompt_tokens: 5, total_tokens: 5 },
+        }),
+        { status: 200 },
+      ),
+    onUsage: () => {
+      throw new Error("usage sink exploded");
+    },
+  });
+  const vectors = await client.embedTexts(["a"]);
+  assert.equal(vectors.length, 1);
+  assert.ok(Math.abs(l2Norm(vectors[0]!) - 1) < 1e-5);
 });

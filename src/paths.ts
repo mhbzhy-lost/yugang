@@ -23,6 +23,9 @@ export const DATA_HOME = resolve(process.env.YUGANG_HOME ?? join(REPO_ROOT, "var
 /** 热梗百科库（与 fish.db 物理隔离，由 node:sqlite 独占）。 */
 export const SLANG_DB_PATH = resolve(process.env.SLANG_DB_PATH ?? join(DATA_HOME, "slang.db"));
 
+/** 热梗百科同步历史日志（定时 / 手动 --sync 每次一行 JSON，含 LLM 与 embedding token 消耗）。 */
+export const SLANG_SYNC_LOG_PATH = resolve(process.env.SLANG_SYNC_LOG_PATH ?? join(DATA_HOME, "slang-sync.jsonl"));
+
 /** 媒体根（inbound / gen / personas / memes / meme-inbox）。 */
 export const MEDIA_ROOT = resolve(process.env.MEDIA_ROOT ?? join(DATA_HOME, "media"));
 

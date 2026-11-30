@@ -17,14 +17,24 @@ import { DatabaseSync } from "node:sqlite";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { loadFishModels, type EmbeddingModelConfig } from "../src/model/config.ts";
 import { assertModelExists, createFishModels } from "../src/model/models.ts";
-import { PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH } from "../src/paths.ts";
+import { DATA_HOME, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import {
   createEmbeddingClient,
   EmbeddingUnavailableError,
   type EmbeddingClient,
 } from "../src/slang/embed.ts";
-import { runSlangSync } from "../src/slang/etl.ts";
+import { runSlangSync, type SlangSyncReport } from "../src/slang/etl.ts";
+import { createUsageLedger, localDay, type UsageSnapshot } from "../src/records/usage.ts";
+import {
+  addEmbedUsage,
+  addLlmUsage,
+  appendSlangSyncLog,
+  createEmptyTokenSummary,
+  formatSyncLogLine,
+  readLastSlangSyncLog,
+  type SlangSyncLogRecord,
+} from "../src/slang/sync-log.ts";
 import { parseChimeDataset, importWikiDataset, type WikiImportReport } from "../src/slang/wiki-import.ts";
 import { fetchMoegirlDataset } from "../src/slang/moegirl.ts";
 import { retrieveSlang } from "../src/slang/retrieve.ts";
@@ -316,17 +326,39 @@ async function cmdSearch(args: readonly string[]): Promise<number> {
 
 async function cmdSync(): Promise<number> {
   const selection = loadFishModels();
-  const extractJson = createMainExtractJson();
   const prompts = loadPrompts(PROMPT_ROOT);
   const slangConfig = loadFishConfig().config.slang;
+  const usage = createUsageLedger(join(DATA_HOME, "usage"));
+  const tokens = createEmptyTokenSummary();
+  const startedAt = Date.now();
+  let usageSeq = 0;
+
+  // 本次 sync 专属 embedding client：token 累加与日常 lookup 分账，消耗同时写日账本 system:slang-embed 桶
   const embedder =
     selection.embedding && selection.embedding.apiKey.trim()
-      ? createEmbeddingClient(selection.embedding)
+      ? createEmbeddingClient(selection.embedding, {
+          onUsage: (event) => {
+            addEmbedUsage(tokens, event);
+            usage.append(
+              "system:slang-embed",
+              { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
+              Date.now(),
+              `slang-embed-${Date.now()}-${++usageSeq}`,
+            );
+          },
+        })
       : undefined;
 
+  const extractJson = createMainExtractJson((u) => {
+    addLlmUsage(tokens, u);
+    usage.append("system:slang", u, Date.now(), `slang-${Date.now()}-${++usageSeq}`);
+  });
+
   const store = new SlangStore(SLANG_DB_PATH);
+  let report: SlangSyncReport | undefined;
+  let errorMessage: string | undefined;
   try {
-    const report = await runSlangSync({
+    report = await runSlangSync({
       store,
       embedder,
       extractJson,
@@ -343,13 +375,34 @@ async function cmdSync(): Promise<number> {
     console.log(`  archived:        ${report.archived}`);
     console.log(OPS_WRITE_HINT);
     return 0;
+  } catch (error) {
+    errorMessage = error instanceof Error ? error.message : String(error);
+    throw error;
   } finally {
     store.close();
+    // 成功失败都留痕：终端 token 消耗汇总 + var/slang-sync.jsonl 同步历史
+    const at = Date.now();
+    const record: SlangSyncLogRecord = {
+      at,
+      day: localDay(at),
+      trigger: "cli",
+      ok: report !== undefined,
+      durationMs: Math.max(0, at - startedAt),
+      llmModel: `${selection.main.providerId}/${selection.main.modelId}`,
+      ...(selection.embedding
+        ? { embedModel: `${selection.embedding.provider}/${selection.embedding.modelId}` }
+        : {}),
+      ...(report ? { report } : {}),
+      tokens,
+      ...(errorMessage !== undefined ? { error: errorMessage } : {}),
+    };
+    console.log(formatSyncLogLine(record));
+    appendSlangSyncLog(SLANG_SYNC_LOG_PATH, record);
   }
 }
 
-/** models.main 纯文本 JSON 调用器（--sync 与 --import-chime 共用）。 */
-function createMainExtractJson(): (prompt: string, signal?: AbortSignal) => Promise<string> {
+/** models.main 纯文本 JSON 调用器（--sync 与 --import-chime 共用；onUsage 仅 --sync 传入记账）。 */
+function createMainExtractJson(onUsage?: (usage: UsageSnapshot) => void): (prompt: string, signal?: AbortSignal) => Promise<string> {
   const selection = loadFishModels();
   const models = createFishModels(selection.main);
   assertModelExists(models, selection.main.providerId, selection.main.modelId);
@@ -362,6 +415,15 @@ function createMainExtractJson(): (prompt: string, signal?: AbortSignal) => Prom
       { signal: effectiveSignal },
     );
     const message = await stream.result();
+    if (message.usage && onUsage) {
+      const input = message.usage.input ?? 0;
+      const output = message.usage.output ?? 0;
+      const cacheRead = message.usage.cacheRead ?? 0;
+      const cacheWrite = message.usage.cacheWrite ?? 0;
+      const total = message.usage.totalTokens ?? input + output;
+      const cost = message.usage.cost?.total ?? 0;
+      onUsage({ input, output, cacheRead, cacheWrite, total, cost });
+    }
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       throw new Error(`slang_sync_${message.stopReason}`);
     }
@@ -555,6 +617,13 @@ function cmdStats(): number {
       for (const hit of s.topHits) {
         console.log(`  - ${hit.canonicalName} [${hit.id}] hits=${hit.hitCount}`);
       }
+    }
+    // 最近一次同步的 token 消耗摘要（同步日志缺失/为空时静默略过）
+    const lastSync = readLastSlangSyncLog(SLANG_SYNC_LOG_PATH);
+    if (lastSync) {
+      console.log(
+        `lastSyncTokens: day=${lastSync.day} llmTotal=${lastSync.tokens.llm.total} embedTokens=${lastSync.tokens.embed.totalTokens} (trigger=${lastSync.trigger}, ok=${lastSync.ok})`,
+      );
     }
     return 0;
   } finally {

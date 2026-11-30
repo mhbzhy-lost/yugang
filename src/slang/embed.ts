@@ -73,6 +73,15 @@ export interface EmbeddingClient {
   probe(signal?: AbortSignal): Promise<{ ok: true; dimensions: number; latencyMs: number } | { ok: false; reason: string }>;
 }
 
+/** 单次 /embeddings 成功分片的 token 消耗事件（供调用方记账；回调异常绝不影响主返回）。 */
+export interface EmbeddingUsageEvent {
+  provider: string;
+  modelId: string;
+  batchCount: number;
+  promptTokens: number;
+  totalTokens: number;
+}
+
 export function l2Normalize(values: readonly number[]): Float32Array {
   let sumSq = 0;
   for (let i = 0; i < values.length; i++) {
@@ -165,7 +174,10 @@ async function readResponseTextCapped(res: Response, maxBytes: number): Promise<
   return new TextDecoder("utf-8").decode(merged);
 }
 
-function parseEmbeddingsResponse(bodyText: string, expectedCount: number): Float32Array[] {
+function parseEmbeddingsResponse(
+  bodyText: string,
+  expectedCount: number,
+): { vectors: Float32Array[]; promptTokens: number; totalTokens: number } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(bodyText);
@@ -212,12 +224,32 @@ function parseEmbeddingsResponse(bodyText: string, expectedCount: number): Float
   if (seen.size !== expectedCount) {
     throw new EmbeddingUnavailableError("bad_response", "Embedding 响应缺少部分 index");
   }
-  return ordered;
+
+  // usage 为可选字段：只认非负有限数，缺 total_tokens 回退 prompt_tokens；缺失/非法一律记 0
+  let promptTokens = 0;
+  let totalTokens = 0;
+  const rawUsage = (parsed as { usage?: unknown }).usage;
+  if (rawUsage && typeof rawUsage === "object" && !Array.isArray(rawUsage)) {
+    const usage = rawUsage as { prompt_tokens?: unknown; total_tokens?: unknown };
+    if (typeof usage.prompt_tokens === "number" && Number.isFinite(usage.prompt_tokens) && usage.prompt_tokens >= 0) {
+      promptTokens = usage.prompt_tokens;
+    }
+    totalTokens =
+      typeof usage.total_tokens === "number" && Number.isFinite(usage.total_tokens) && usage.total_tokens >= 0
+        ? usage.total_tokens
+        : promptTokens;
+  }
+  return { vectors: ordered, promptTokens, totalTokens };
 }
 
 export function createEmbeddingClient(
   config: EmbeddingModelConfig,
-  options?: { fetch?: typeof fetch; timeoutMs?: number; batchSize?: number },
+  options?: {
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+    batchSize?: number;
+    onUsage?: (event: EmbeddingUsageEvent) => void;
+  },
 ): EmbeddingClient {
   const timeoutMs =
     typeof options?.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
@@ -273,7 +305,21 @@ export function createEmbeddingClient(
       }
 
       const bodyText = await readResponseTextCapped(res, MAX_RESPONSE_BYTES);
-      return parseEmbeddingsResponse(bodyText, batch.length);
+      const { vectors, promptTokens, totalTokens } = parseEmbeddingsResponse(bodyText, batch.length);
+      if (options?.onUsage && (promptTokens > 0 || totalTokens > 0)) {
+        try {
+          options.onUsage({
+            provider: config.provider,
+            modelId: config.modelId,
+            batchCount: batch.length,
+            promptTokens,
+            totalTokens,
+          });
+        } catch {
+          // 用量回调异常隔离：绝不影响向量主返回
+        }
+      }
+      return vectors;
     } catch (error) {
       if (externalSignal?.aborted) {
         throw toAbortError(externalSignal.reason);
