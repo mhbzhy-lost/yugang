@@ -112,6 +112,7 @@ import {
   SHARD_GIF_MAX_FRAMES,
   SHARD_INLINE_IMAGE_MAX,
 } from "../qq/round-images.ts";
+import { SlangPreMatcher, formatSlangPreMatchHint } from "../slang/prematch.ts";
 import { assembleRoundContent, backgroundTextOf, renderBrowseOpportunity, renderOpenMessageList, renderOpenQuotedText, submitContentOf } from "../qq/round-input.ts";
 import { buildNewsCandidateInput, renderNewsBroadcast, validateNewsDigest, type NewsCandidateInput, type NewsDigest } from "../external/news-broadcast.ts";
 import { createNewsJob, type NewsJob } from "../external/news-job.ts";
@@ -440,6 +441,7 @@ const conversationLoading = new Map<string, Promise<Conversation>>();
 
 let fish!: Fish;
 let slangStore: SlangStore | undefined;
+let slangPreMatcher: SlangPreMatcher | undefined;
 let slangEmbedder: EmbeddingClient | undefined;
 let slangFeedback: SlangFeedbackTracker | undefined;
 let slangScheduler: Scheduler | undefined;
@@ -463,6 +465,23 @@ export function tryOpenSlangStore(
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     warn(`[鱼缸] 热梗百科库打开失败（已降级，主服务照常启动）：${dbPath} — ${detail}`);
+    return undefined;
+  }
+}
+
+/**
+ * 本轮热梗预匹配尾段：仅 slang.enabled 开启且本地库可用时执行；只收本轮新消息正文与引用原文
+ * （不扫旧背景）。任何异常只告警并返回 undefined，绝不阻断回话。
+ */
+function slangPreMatchHint(texts: readonly (string | undefined)[]): string | undefined {
+  try {
+    const matcher = slangStore && slangPreMatcher && !slangStopped ? slangPreMatcher : undefined;
+    if (!matcher || !fishConfig().config.slang.enabled) return undefined;
+    const hits = matcher.match(texts.filter((item): item is string => typeof item === "string"));
+    const hint = formatSlangPreMatchHint(hits, fish.prompts.messages["slang_hint_header"] ?? "");
+    return hint.length > 0 ? hint : undefined;
+  } catch (error) {
+    console.warn(`[鱼缸] 热梗预匹配失败（已跳过）：${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
 }
@@ -491,6 +510,7 @@ export async function bootRuntime(): Promise<void> {
   }
   slangStopped = false;
   slangStore = tryOpenSlangStore(SLANG_DB_PATH);
+  slangPreMatcher = slangStore ? new SlangPreMatcher(slangStore) : undefined;
   slangEmbedder = modelSelection.embedding?.apiKey.trim()
     ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendSlangEmbedUsage })
     : undefined;
@@ -1342,6 +1362,7 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
     const content = assembleRoundContent(roundContext.content, {
       ...(recentForward ? { recentForward } : {}),
       tags: plan.tags,
+      slangHint: slangPreMatchHint(burst.messages.flatMap((m) => [m.text, m.quoted?.text])),
       lookHint: plan.lookHint,
     }, fish.prompts.messages);
 
@@ -1490,6 +1511,9 @@ async function submitShardRound(chatKey: string, items: readonly EngageShardItem
     const sections = [list];
     if (quoted.length > 0) sections.push(quoted);
     if (imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
+    // 热梗预匹配用换编前的原文（词面不受图片标签影响），只收本拍新消息与引用原文
+    const slangHint = slangPreMatchHint(fresh.flatMap((item) => [item.text, item.quoted?.text]));
+    if (slangHint !== undefined) sections.push(slangHint);
     if (!inline && imagePlan.numbers.size < refs.length) {
       // fallback 模式有没编上号的图才提示 look；inline 模式 look 已锁死，不提示
       sections.push(fish.prompts.messages["image_look_hint"] ?? "");
@@ -2866,6 +2890,7 @@ export async function stopSlang(): Promise<void> {
   }
   const store = slangStore;
   slangStore = undefined;
+  slangPreMatcher = undefined;
   slangFeedback = undefined;
   try {
     store?.close();

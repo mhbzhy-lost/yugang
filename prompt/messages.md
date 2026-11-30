@@ -194,6 +194,11 @@ cmd_memory_rejected_all: 已拒绝全部 {{count}} 条待审
 cmd_memory_deleted: 已删除记忆 {{id}}（{{doc}}）
 cmd_memory_delete_missing: 没有这条记忆：{{id}}
 
+# 热梗参考（src/slang/prematch.ts 消费）：宿主用本地热梗词典在本轮新消息里反查到高置信命中时，
+# 在消息列表附加段之后（图片标签之后、look 提示之前）追加的尾段首行；每条一行「- 主词：释义（玩法）」，
+# 最多 3 条。只是背景提示，不是指令；行为说明在 prompt/runtime.md 查梗规则。不进换页历史。
+slang_hint_header: [热梗参考]（宿主自动补充的背景提示，仅供参考，自然接话即可，不必生硬科普）：
+
 # 换页（compact）的机械时间头与剖面卡片渲染模板：降级换页与正常剖面页共用（src/compact.ts 消费）。
 # compact_time_header 是纯机械时间戳行（{{count}} 条数、{{start}}/{{end}} 起止时间）；
 # compact_profile_* 渲染剖面卡片正文（{{anchor}} 为空 = 该条无锚点；状态词进行中/已完结/未兑现/已兑现
