@@ -11,7 +11,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 test("内置 5 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
-  assert.deepEqual([...DRAW_MODEL_KEYS], ["deltamix-3.8b", "2.9v8", "2.9v7.5", "one-obsession", "moody-krea2"]);
+  assert.deepEqual([...DRAW_MODEL_KEYS], ["deltamix-3.8b", "2.9v8", "2.9v7.5", "one-obsession", "krea2-anime"]);
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
 
   assert.deepEqual(resolveDrawModel("deltamix-3.8b"), {
@@ -38,11 +38,11 @@ test("内置 5 个底模全部可解析且精确映射到对应后端族与模�
     file: "oneObsessionAnima_v40.safetensors",
     label: "OneObsession Anima 2B",
   });
-  assert.deepEqual(resolveDrawModel("moody-krea2"), {
-    key: "moody-krea2",
+  assert.deepEqual(resolveDrawModel("krea2-anime"), {
+    key: "krea2-anime",
     backendId: "krea2",
-    file: "Moody-Krea2-Mix-v7-fp8.safetensors",
-    label: "Moody Krea2 Mix v7",
+    file: "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
+    label: "Krea 2 Anime-tuned",
   });
 });
 

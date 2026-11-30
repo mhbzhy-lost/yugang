@@ -705,17 +705,18 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
   await run({ prompt: "smile", model: "2.9v7.5", fast: true });
   assert.equal(graphs[1]!["1"]?.inputs.unet_name, "2.9DeMixV7.5.safetensors");
 
-  // 2. moody-krea2 走 krea2 单阶段管线，拒绝 multi/style，角色降级纯 tag 不插 LoRA
-  await run({ prompt: "a girl at dusk", model: "moody-krea2", character: "claude", fast: true });
-  assert.equal(graphs[2]!["1"]?.inputs.unet_name, "Moody-Krea2-Mix-v7-fp8.safetensors");
+  // 2. krea2-anime 走 krea2 Hybrid 管线（fast 纯 Turbo），拒绝 multi/style，角色降级纯 tag 不插 LoRA
+  await run({ prompt: "1girl, dusk, rooftop", model: "krea2-anime", character: "claude", fast: true });
+  assert.equal(graphs[2]!["1"], undefined);
+  assert.equal(graphs[2]!["10"]?.inputs.unet_name, "krea2_anime_tuned_turbo_fp8_scaled.safetensors");
   assert.equal(graphs[2]!["2"]?.inputs.type, "krea2");
   assert.ok(!Object.values(graphs[2]!).some((n) => n.class_type.includes("Lora") || n.class_type.includes("LoRA")));
   await assert.rejects(
-    () => run({ prompt: "park", model: "moody-krea2", characters: [{ description: "a" }, { description: "b" }] }),
+    () => run({ prompt: "park", model: "krea2-anime", characters: [{ description: "a" }, { description: "b" }] }),
     /双人同框模式/,
   );
   await assert.rejects(
-    () => run({ prompt: "a girl", model: "moody-krea2", style: "hsr", fast: true }),
+    () => run({ prompt: "1girl", model: "krea2-anime", style: "hsr", fast: true }),
     new RegExp(prompts.messages["draw_style_mode_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
   );
 
@@ -733,9 +734,12 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
   await run({ prompt: "smile", fast: true });
   assert.equal(graphs[4]!["1"]?.inputs.unet_name, "2.9V8.safetensors");
 
-  // 5. moody-krea2 改图（ref）沿用 krea2 自身默认 denoise=0.55（不被 tool.ts 硬编码 0.45 覆盖）
+  // 5. krea2-anime 改图（ref）沿用 krea2 自身默认 strength=0.55（不被 tool.ts 硬编码 0.45 覆盖）：
+  //    startStep = round(8 × 0.45) = 4 ≥ 2 → 纯 Turbo 从第 4 步起加噪
   mkdirSync(join(WORK, "inbound"), { recursive: true });
   writeFileSync(join(WORK, "inbound", "krea-ref.png"), PNG);
-  await run({ prompt: "make it night", model: "moody-krea2", ref: "inbound/krea-ref.png" });
-  assert.equal(graphs[5]!["7"]?.inputs.denoise, 0.55);
+  await run({ prompt: "night, 1girl", model: "krea2-anime", ref: "inbound/krea-ref.png" });
+  assert.equal(graphs[5]!["7"], undefined);
+  assert.equal(graphs[5]!["13"]?.inputs.start_at_step, 4);
+  assert.equal(graphs[5]!["13"]?.inputs.add_noise, "enable");
 });

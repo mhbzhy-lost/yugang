@@ -7,15 +7,24 @@ const TEMPLATE = JSON.parse(readFileSync(new URL("./workflow.json", import.meta.
 
 const TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["1", "UNETLoader"],
+  ["10", "UNETLoader"],
   ["2", "CLIPLoader"],
   ["3", "VAELoader"],
   ["4", "EmptyLatentImage"],
   ["5", "CLIPTextEncode"],
-  ["6", "ConditioningZeroOut"],
-  ["7", "KSampler"],
+  ["6", "CLIPTextEncode"],
+  ["11", "ModelSamplingFlux"],
+  ["12", "ModelSamplingFlux"],
+  ["7", "KSamplerAdvanced"],
+  ["13", "KSamplerAdvanced"],
   ["8", "VAEDecode"],
   ["9", "PreviewImage"],
 ];
+
+/** Hybrid 方案 Stage 1（Raw）所用模型文件；Stage 2 / fast / 高强度改图只用 Turbo。 */
+export const KREA2_RAW_MODEL_FILE = "krea2_anime_tuned_raw_fp8_scaled.safetensors";
+const HYBRID_SPLIT_STEP = 2;
+const TOTAL_STEPS = 8;
 
 export function validateKrea2Template(template: Graph = TEMPLATE): void {
   for (const [id, cls] of TEMPLATE_CONTRACT) {
@@ -41,6 +50,19 @@ function escapeInjected(text: string): string {
   return text.replace(/(?<!\\)([()])/g, "\\$1");
 }
 
+/** 删除 Raw 阶段（节点 1 / 11 / 7），让 Turbo 阶段（节点 13）从 startStep 起加噪独立跑完。 */
+function switchToPureTurbo(g: Graph, opts: { startStep: number; latent: [string, number] }): void {
+  delete g["1"];
+  delete g["11"];
+  delete g["7"];
+  const turbo = g["13"].inputs;
+  turbo.add_noise = "enable";
+  turbo.start_at_step = opts.startStep;
+  turbo.end_at_step = TOTAL_STEPS;
+  turbo.latent_image = opts.latent;
+  turbo.return_with_leftover_noise = "disable";
+}
+
 function applyHd(g: Graph, hd: boolean, outNode: string): void {
   if (!hd) return;
   const image = g[outNode].inputs.images;
@@ -53,7 +75,7 @@ function applyHd(g: Graph, hd: boolean, outNode: string): void {
 export const krea2Backend: DrawBackend = {
   id: "krea2",
   loraFamily: "krea",
-  defaultModelFile: "Moody-Krea2-Mix-v7-fp8.safetensors",
+  defaultModelFile: "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
   ratioSizes: KREA2_RATIO_SIZES,
   capabilities: {
     modes: { single: true, fast: true, ref: true, multi: false },
@@ -70,11 +92,14 @@ export const krea2Backend: DrawBackend = {
       throw new Error(`unsupported draw mode: ${String(request.mode)}`);
     }
     const graph = structuredClone(TEMPLATE);
-    graph["1"].inputs.unet_name = request.modelFile ?? krea2Backend.defaultModelFile;
-    graph["4"].inputs.width = request.width;
-    graph["4"].inputs.height = request.height;
-    graph["7"].inputs.seed = request.seed ?? randomBytes(4).readUInt32BE();
-    graph["7"].inputs.steps = request.fast ? 8 : 12;
+    graph["10"].inputs.unet_name = request.modelFile ?? krea2Backend.defaultModelFile;
+    const seed = request.seed ?? randomBytes(4).readUInt32BE();
+    for (const id of ["4", "11", "12"]) {
+      graph[id].inputs.width = request.width;
+      graph[id].inputs.height = request.height;
+    }
+    graph["7"].inputs.noise_seed = seed;
+    graph["13"].inputs.noise_seed = seed;
 
     const parts = [
       request.bypass ?? "",
@@ -91,9 +116,18 @@ export const krea2Backend: DrawBackend = {
       }
       graph["19"] = { class_type: "LoadImage", inputs: { image: inputName } };
       graph["20"] = { class_type: "VAEEncode", inputs: { pixels: ["19", 0], vae: ["3", 0] } };
-      graph["7"].inputs.latent_image = ["20", 0];
-      graph["7"].inputs.denoise = request.refStrength ?? 0.55;
       delete graph["4"];
+      const strength = request.refStrength ?? 0.55;
+      const startStep = Math.max(0, Math.min(TOTAL_STEPS - 1, Math.round(TOTAL_STEPS * (1 - strength))));
+      if (startStep >= HYBRID_SPLIT_STEP) {
+        switchToPureTurbo(graph, { startStep, latent: ["20", 0] });
+      } else {
+        graph["7"].inputs.start_at_step = startStep;
+        graph["7"].inputs.end_at_step = HYBRID_SPLIT_STEP;
+        graph["7"].inputs.latent_image = ["20", 0];
+      }
+    } else if (request.fast) {
+      switchToPureTurbo(graph, { startStep: 0, latent: ["4", 0] });
     }
 
     applyHd(graph, request.hd, "9");

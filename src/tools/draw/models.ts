@@ -5,7 +5,7 @@ export const DRAW_MODEL_KEYS = [
   "2.9v8",
   "2.9v7.5",
   "one-obsession",
-  "moody-krea2",
+  "krea2-anime",
 ] as const;
 
 export type DrawModelKey = (typeof DRAW_MODEL_KEYS)[number];
@@ -43,10 +43,10 @@ const SPECS: readonly DrawModelSpec[] = [
     label: "OneObsession Anima 2B",
   },
   {
-    key: "moody-krea2",
+    key: "krea2-anime",
     backendId: "krea2",
-    file: "Moody-Krea2-Mix-v7-fp8.safetensors",
-    label: "Moody Krea2 Mix v7",
+    file: "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
+    label: "Krea 2 Anime-tuned",
   },
 ];
 
