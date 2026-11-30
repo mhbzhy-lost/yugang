@@ -5,11 +5,11 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 
 用本地显卡画一张图（出图后自动发出）：快、免费，但机器关机或排队超时会失败。
 用户消息里出现 **qwen-image** 关键词（或明确要「Qwen 画的」）时改用 qwen_draw——那是另一条
-自然语言管线；本地底模（Anima 族与 `krea2-anime`）一律吃英文 danbooru tag，别写成自然语言长句。
+自然语言管线；本地底模（Anima 族与 `Krea 2 Anime-tuned`）一律吃英文 danbooru tag，别写成自然语言长句。
 
 画图工作流由你选择的 **底模（`model`）与模式（默认单人 / `fast` 快速 / `characters` 双人 / `ref` 改图 / 空 prompt 自定义）共同自动匹配**，无需关心底层 ComfyUI 节点。不传 `model` 时沿用主人在 `fish.config.json` 中 `drawBackend` 配置的默认底模。内置可选底模：
-- Anima 族（`deltamix-3.8b` 默认、`2.9v8`、`2.9v7.5`、`MiaoMiao_Anima_LH3D2.9B_1.0`、`NovaAnimeAMV70`、`one-obsession`）：吃英文 danbooru tag，共享角色与画风 LoRA；其中 `MiaoMiao_Anima_LH3D2.9B_1.0` 偏 3D/2.5D 渲染质感，`one-obsession` 仅支持单人/快速/改图，不支持双人 `characters`。
-- Krea2 族（`krea2-anime`，Krea 2 Anime-tuned）：吃英文 danbooru tag/短语（逗号分隔，支持 `-tag` 行内排除，后端内置 Capgen 自动装配为模型训练风格长句）；默认 2 步 Raw + 6 步 Turbo 混合出图，`fast` 走 8 步纯 Turbo；支持单人/快速/改图/高清，不支持双人 `characters` 与 `style`（传 `character` 时仅注入外观描述、不挂 LoRA）。
+- Anima 族（`DeltaMix 3.8B V8` 默认、`Anima DeltaMix 2.9B V8`、`MiaoMiao_Anima_LH3D2.9B_1.0`、`NovaAnimeAMV70`、`oneObsessionAnima_v40`）：吃英文 danbooru tag，共享角色与画风 LoRA；其中 `MiaoMiao_Anima_LH3D2.9B_1.0` 偏 3D/2.5D 渲染质感，`oneObsessionAnima_v40` 仅支持单人/快速/改图，不支持双人 `characters`。
+- Krea2 族（`Krea 2 Anime-tuned`，Krea 2 Anime-tuned）：吃英文 danbooru tag/短语（逗号分隔，支持 `-tag` 行内排除，后端内置 Capgen 自动装配为模型训练风格长句）；默认 2 步 Raw + 6 步 Turbo 混合出图，`fast` 走 8 步纯 Turbo；支持单人/快速/改图/高清，不支持双人 `characters` 与 `style`（传 `character` 时仅注入外观描述、不挂 LoRA）。
 
 不同底模支持的模式与能力不同；若所选底模不支持某项模式或参数（如快速模式、改图、高清、双人同框、某模式下的 style 或双人构图参数），工具会在提交前直接返回明确拒绝原因，不会静默降级——按提示换底模、去掉对应参数或调整写法后重试即可。
 
@@ -37,7 +37,7 @@ character；双人填 characters[].character。本工具不列角色清单，也
 
 ## 画面与风格
 
-prompt 写画面本身：全部本地底模都用英文 danbooru tag/短语、逗号分隔（普通 tag 如 cat_ears 查 tags 词表拿准写法和热度；`krea2-anime` 由后端 Capgen 自动装配，支持 `-tag` 排除，无需手写自然语言长句，也不要堆质量词）。
+prompt 写画面本身：全部本地底模都用英文 danbooru tag/短语、逗号分隔（普通 tag 如 cat_ears 查 tags 词表拿准写法和热度；`Krea 2 Anime-tuned` 由后端 Capgen 自动装配，支持 `-tag` 排除，无需手写自然语言长句，也不要堆质量词）。
 **进本工具的全部文本（prompt 与 characters[].description）一律使用英文，不要写中文**：本地文本编码器对中文条件化极弱，两句相近中文会互相吞并，写中文等于没写。
 质量地板与负向词表都由工具后端内置、自动拼进采样，**prompt 只写画面内容，不要重复质量词，也不要在 prompt 写负向**。
 

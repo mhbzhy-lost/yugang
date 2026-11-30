@@ -9,28 +9,29 @@ import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/dra
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-test("内置 7 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
+test("内置 6 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
-  assert.deepEqual([...DRAW_MODEL_KEYS], ["deltamix-3.8b", "2.9v8", "2.9v7.5", "MiaoMiao_Anima_LH3D2.9B_1.0", "NovaAnimeAMV70", "one-obsession", "krea2-anime"]);
+  assert.deepEqual([...DRAW_MODEL_KEYS], [
+    "DeltaMix 3.8B V8",
+    "Anima DeltaMix 2.9B V8",
+    "MiaoMiao_Anima_LH3D2.9B_1.0",
+    "NovaAnimeAMV70",
+    "oneObsessionAnima_v40",
+    "Krea 2 Anime-tuned",
+  ]);
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
 
-  assert.deepEqual(resolveDrawModel("deltamix-3.8b"), {
-    key: "deltamix-3.8b",
+  assert.deepEqual(resolveDrawModel("DeltaMix 3.8B V8"), {
+    key: "DeltaMix 3.8B V8",
     backendId: "anima3.8b",
     file: "DeltaMix 3.8B V8.safetensors",
-    label: "DeltaMix 3.8B",
+    label: "DeltaMix 3.8B V8",
   });
-  assert.deepEqual(resolveDrawModel("2.9v8"), {
-    key: "2.9v8",
+  assert.deepEqual(resolveDrawModel("Anima DeltaMix 2.9B V8"), {
+    key: "Anima DeltaMix 2.9B V8",
     backendId: "anima2.9b",
     file: "2.9V8.safetensors",
     label: "Anima DeltaMix 2.9B V8",
-  });
-  assert.deepEqual(resolveDrawModel("2.9v7.5"), {
-    key: "2.9v7.5",
-    backendId: "anima2.9b",
-    file: "2.9DeMixV7.5.safetensors",
-    label: "Anima DeltaMix 2.9B V7.5",
   });
   assert.deepEqual(resolveDrawModel("MiaoMiao_Anima_LH3D2.9B_1.0"), {
     key: "MiaoMiao_Anima_LH3D2.9B_1.0",
@@ -44,14 +45,14 @@ test("内置 7 个底模全部可解析且精确映射到对应后端族与模�
     file: "NovaAnimeAMV70.safetensors",
     label: "Nova Anime AM v7.0 (2.9B)",
   });
-  assert.deepEqual(resolveDrawModel("one-obsession"), {
-    key: "one-obsession",
+  assert.deepEqual(resolveDrawModel("oneObsessionAnima_v40"), {
+    key: "oneObsessionAnima_v40",
     backendId: "anima2b",
     file: "oneObsessionAnima_v40.safetensors",
     label: "OneObsession Anima 2B",
   });
-  assert.deepEqual(resolveDrawModel("krea2-anime"), {
-    key: "krea2-anime",
+  assert.deepEqual(resolveDrawModel("Krea 2 Anime-tuned"), {
+    key: "Krea 2 Anime-tuned",
     backendId: "krea2",
     file: "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
     label: "Krea 2 Anime-tuned",
@@ -59,12 +60,14 @@ test("内置 7 个底模全部可解析且精确映射到对应后端族与模�
 });
 
 test("同族多模型共享同一后端 ID，未知或大小写不匹配 key 返回 undefined", () => {
-  assert.equal(resolveDrawModel("2.9v8")?.backendId, resolveDrawModel("2.9v7.5")?.backendId);
-  assert.notEqual(resolveDrawModel("2.9v8")?.file, resolveDrawModel("2.9v7.5")?.file);
-  assert.equal(resolveDrawModel("  2.9v8  ")?.key, "2.9v8");
+  assert.equal(resolveDrawModel("Anima DeltaMix 2.9B V8")?.backendId, resolveDrawModel("NovaAnimeAMV70")?.backendId);
+  assert.notEqual(resolveDrawModel("Anima DeltaMix 2.9B V8")?.file, resolveDrawModel("NovaAnimeAMV70")?.file);
+  assert.equal(resolveDrawModel("  Anima DeltaMix 2.9B V8  ")?.key, "Anima DeltaMix 2.9B V8");
   assert.equal(resolveDrawModel("sdxl-base"), undefined);
   assert.equal(resolveDrawModel(""), undefined);
-  assert.equal(resolveDrawModel("2.9V8"), undefined);
+  assert.equal(resolveDrawModel("2.9v8"), undefined);
+  assert.equal(resolveDrawModel("krea2-anime"), undefined);
+  assert.equal(resolveDrawModel("krea2 anime-tuned"), undefined);
 });
 
 test("每个底模声明的 backendId 都已登记在 DRAW_BACKEND_IDS 中", () => {

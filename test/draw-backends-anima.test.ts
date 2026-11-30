@@ -42,21 +42,21 @@ test("anima3.8b 默认使用 DeltaMix 3.8B V8，支持四模式 modelFile 覆盖
   assert.equal(afterSingle.graph["1"]?.inputs.unet_name, "DeltaMix 3.8B V8.safetensors");
 });
 
-test("anima2.9b 默认 2.9V8、可切 2.9DeMixV7.5 且仍使用 AnimaLoRARemapTagLoader", () => {
+test("anima2.9b 默认 2.9V8、可切 MiaoMiao 且仍使用 AnimaLoRARemapTagLoader", () => {
   assert.equal(anima29bBackend.id, "anima2.9b");
   assert.equal(anima29bBackend.loraFamily, "anima");
   assert.equal(anima29bBackend.defaultModelFile, "2.9V8.safetensors");
   assert.equal(anima29bBackend.capabilities.modes.multi, true);
 
-  const g75 = anima29bBackend.buildGraph({
+  const gMiao = anima29bBackend.buildGraph({
     mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false,
-    modelFile: "2.9DeMixV7.5.safetensors",
+    modelFile: "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors",
     role: ROLE,
     style: STYLE,
   });
-  assert.equal(g75.graph["1"]?.inputs.unet_name, "2.9DeMixV7.5.safetensors");
-  assert.equal(g75.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.equal(g75.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.equal(gMiao.graph["1"]?.inputs.unet_name, "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors");
+  assert.equal(gMiao.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.equal(gMiao.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
 
   const gDefault = anima29bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, role: ROLE });
   assert.equal(gDefault.graph["1"]?.inputs.unet_name, "2.9V8.safetensors");

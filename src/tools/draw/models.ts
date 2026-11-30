@@ -1,13 +1,12 @@
 import type { DrawBackendId } from "./backends/ids.ts";
 
 export const DRAW_MODEL_KEYS = [
-  "deltamix-3.8b",
-  "2.9v8",
-  "2.9v7.5",
+  "DeltaMix 3.8B V8",
+  "Anima DeltaMix 2.9B V8",
   "MiaoMiao_Anima_LH3D2.9B_1.0",
   "NovaAnimeAMV70",
-  "one-obsession",
-  "krea2-anime",
+  "oneObsessionAnima_v40",
+  "Krea 2 Anime-tuned",
 ] as const;
 
 export type DrawModelKey = (typeof DRAW_MODEL_KEYS)[number];
@@ -21,22 +20,16 @@ export interface DrawModelSpec {
 
 const SPECS: readonly DrawModelSpec[] = [
   {
-    key: "deltamix-3.8b",
+    key: "DeltaMix 3.8B V8",
     backendId: "anima3.8b",
     file: "DeltaMix 3.8B V8.safetensors",
-    label: "DeltaMix 3.8B",
+    label: "DeltaMix 3.8B V8",
   },
   {
-    key: "2.9v8",
+    key: "Anima DeltaMix 2.9B V8",
     backendId: "anima2.9b",
     file: "2.9V8.safetensors",
     label: "Anima DeltaMix 2.9B V8",
-  },
-  {
-    key: "2.9v7.5",
-    backendId: "anima2.9b",
-    file: "2.9DeMixV7.5.safetensors",
-    label: "Anima DeltaMix 2.9B V7.5",
   },
   {
     key: "MiaoMiao_Anima_LH3D2.9B_1.0",
@@ -51,13 +44,13 @@ const SPECS: readonly DrawModelSpec[] = [
     label: "Nova Anime AM v7.0 (2.9B)",
   },
   {
-    key: "one-obsession",
+    key: "oneObsessionAnima_v40",
     backendId: "anima2b",
     file: "oneObsessionAnima_v40.safetensors",
     label: "OneObsession Anima 2B",
   },
   {
-    key: "krea2-anime",
+    key: "Krea 2 Anime-tuned",
     backendId: "krea2",
     file: "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
     label: "Krea 2 Anime-tuned",
