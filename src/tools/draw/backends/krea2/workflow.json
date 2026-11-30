@@ -30,8 +30,8 @@
   "4": {
     "class_type": "EmptyLatentImage",
     "inputs": {
-      "width": 960,
-      "height": 1280,
+      "width": 1248,
+      "height": 1664,
       "batch_size": 1
     }
   },
@@ -64,8 +64,8 @@
       ],
       "max_shift": 1.15,
       "base_shift": 1.15,
-      "width": 960,
-      "height": 1280
+      "width": 1248,
+      "height": 1664
     }
   },
   "12": {
@@ -77,8 +77,8 @@
       ],
       "max_shift": 1.15,
       "base_shift": 1.15,
-      "width": 960,
-      "height": 1280
+      "width": 1248,
+      "height": 1664
     }
   },
   "7": {

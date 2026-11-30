@@ -37,13 +37,13 @@ export function validateKrea2Template(template: Graph = TEMPLATE): void {
 validateKrea2Template();
 
 export const KREA2_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>> = {
-  "1:1": [1024, 1024],
-  "3:4": [960, 1280],
-  "4:3": [1280, 960],
-  "2:3": [832, 1248],
-  "3:2": [1248, 832],
-  "9:16": [768, 1344],
-  "16:9": [1344, 768],
+  "1:1": [1440, 1440],
+  "3:4": [1248, 1664],
+  "4:3": [1664, 1248],
+  "2:3": [1152, 1728],
+  "3:2": [1728, 1152],
+  "9:16": [1008, 1792],
+  "16:9": [1792, 1008],
 };
 
 function escapeInjected(text: string): string {
@@ -68,7 +68,7 @@ function applyHd(g: Graph, hd: boolean, outNode: string): void {
   const image = g[outNode].inputs.images;
   g["95"] = { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } };
   g["96"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["95", 0], image } };
-  g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 } };
+  g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.5 } };
   g[outNode].inputs.images = ["97", 0];
 }
 

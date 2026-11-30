@@ -151,7 +151,7 @@ test("krea2 能力声明与 Hybrid / fast / ref / hd / role 构图", () => {
   assert.equal(hd.graph["96"]?.class_type, "ImageUpscaleWithModel");
   assert.deepEqual(hd.graph["96"]?.inputs.image, ["8", 0]);
   assert.equal(hd.graph["97"]?.class_type, "ImageScaleBy");
-  assert.equal(hd.graph["97"]?.inputs.scale_by, 0.375);
+  assert.equal(hd.graph["97"]?.inputs.scale_by, 0.5);
   assert.deepEqual(hd.graph["9"]?.inputs.images, ["97", 0]);
   assert.equal(hd.graph["7"]?.inputs.end_at_step, 2);
 
