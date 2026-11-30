@@ -12,11 +12,12 @@
           "deltamix-3.8b",
           "2.9v8",
           "2.9v7.5",
-          "miaomiao-2.9b",
+          "MiaoMiao_Anima_LH3D2.9B_1.0",
+          "NovaAnimeAMV70",
           "one-obsession",
           "krea2-anime"
         ],
-        "description": "可选：指定本地画图底模（不填走默认底模）；与模式（单人/快速/双人/改图）共同自动匹配对应工作流。deltamix-3.8b、2.9v8、2.9v7.5、miaomiao-2.9b、one-obsession 属 Anima 族（英文 danbooru tag，共享角色与画风 LoRA，miaomiao-2.9b 偏 3D/2.5D 质感，one-obsession 不支持双人）；krea2-anime 属 Krea2 族（英文 danbooru tag/短语，内置 Capgen 自动装配，2 步 Raw + 6 步 Turbo 混合出图，fast 走 8 步纯 Turbo，不支持双人与 style）"
+        "description": "可选：指定本地画图底模（不填走默认底模）；与模式（单人/快速/双人/改图）共同自动匹配对应工作流。deltamix-3.8b、2.9v8、2.9v7.5、MiaoMiao_Anima_LH3D2.9B_1.0、NovaAnimeAMV70、one-obsession 属 Anima 族（英文 danbooru tag，共享角色与画风 LoRA，MiaoMiao_Anima_LH3D2.9B_1.0 偏 3D/2.5D 质感，one-obsession 不支持双人）；krea2-anime 属 Krea2 族（英文 danbooru tag/短语，内置 Capgen 自动装配，2 步 Raw + 6 步 Turbo 混合出图，fast 走 8 步纯 Turbo，不支持双人与 style）"
       },
       "style": {
         "type": "string",

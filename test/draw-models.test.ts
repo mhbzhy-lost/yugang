@@ -9,9 +9,9 @@ import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/dra
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-test("内置 6 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
+test("内置 7 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
-  assert.deepEqual([...DRAW_MODEL_KEYS], ["deltamix-3.8b", "2.9v8", "2.9v7.5", "miaomiao-2.9b", "one-obsession", "krea2-anime"]);
+  assert.deepEqual([...DRAW_MODEL_KEYS], ["deltamix-3.8b", "2.9v8", "2.9v7.5", "MiaoMiao_Anima_LH3D2.9B_1.0", "NovaAnimeAMV70", "one-obsession", "krea2-anime"]);
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
 
   assert.deepEqual(resolveDrawModel("deltamix-3.8b"), {
@@ -32,11 +32,17 @@ test("内置 6 个底模全部可解析且精确映射到对应后端族与模�
     file: "2.9DeMixV7.5.safetensors",
     label: "Anima DeltaMix 2.9B V7.5",
   });
-  assert.deepEqual(resolveDrawModel("miaomiao-2.9b"), {
-    key: "miaomiao-2.9b",
+  assert.deepEqual(resolveDrawModel("MiaoMiao_Anima_LH3D2.9B_1.0"), {
+    key: "MiaoMiao_Anima_LH3D2.9B_1.0",
     backendId: "anima2.9b",
     file: "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors",
     label: "MiaoMiao 3D Anima 2.9B",
+  });
+  assert.deepEqual(resolveDrawModel("NovaAnimeAMV70"), {
+    key: "NovaAnimeAMV70",
+    backendId: "anima2.9b",
+    file: "NovaAnimeAMV70.safetensors",
+    label: "Nova Anime AM v7.0 (2.9B)",
   });
   assert.deepEqual(resolveDrawModel("one-obsession"), {
     key: "one-obsession",
