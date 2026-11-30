@@ -1,0 +1,58 @@
+/** 内置底模注册表与多族后端 ID 契约测试。 */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
+import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
+
+test("内置 5 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
+  assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
+  assert.deepEqual([...DRAW_MODEL_KEYS], ["deltamix-3.8b", "2.9v8", "2.9v7.5", "one-obsession", "moody-krea2"]);
+  assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
+
+  assert.deepEqual(resolveDrawModel("deltamix-3.8b"), {
+    key: "deltamix-3.8b",
+    backendId: "anima3.8b",
+    file: "DeltaMix 3.8B V8.safetensors",
+    label: "DeltaMix 3.8B",
+  });
+  assert.deepEqual(resolveDrawModel("2.9v8"), {
+    key: "2.9v8",
+    backendId: "anima2.9b",
+    file: "2.9V8.safetensors",
+    label: "Anima DeltaMix 2.9B V8",
+  });
+  assert.deepEqual(resolveDrawModel("2.9v7.5"), {
+    key: "2.9v7.5",
+    backendId: "anima2.9b",
+    file: "2.9DeMixV7.5.safetensors",
+    label: "Anima DeltaMix 2.9B V7.5",
+  });
+  assert.deepEqual(resolveDrawModel("one-obsession"), {
+    key: "one-obsession",
+    backendId: "anima2b",
+    file: "oneObsessionAnima_v40.safetensors",
+    label: "OneObsession Anima 2B",
+  });
+  assert.deepEqual(resolveDrawModel("moody-krea2"), {
+    key: "moody-krea2",
+    backendId: "krea2",
+    file: "Moody-Krea2-Mix-v7-fp8.safetensors",
+    label: "Moody Krea2 Mix v7",
+  });
+});
+
+test("同族多模型共享同一后端 ID，未知或大小写不匹配 key 返回 undefined", () => {
+  assert.equal(resolveDrawModel("2.9v8")?.backendId, resolveDrawModel("2.9v7.5")?.backendId);
+  assert.notEqual(resolveDrawModel("2.9v8")?.file, resolveDrawModel("2.9v7.5")?.file);
+  assert.equal(resolveDrawModel("  2.9v8  ")?.key, "2.9v8");
+  assert.equal(resolveDrawModel("sdxl-base"), undefined);
+  assert.equal(resolveDrawModel(""), undefined);
+  assert.equal(resolveDrawModel("2.9V8"), undefined);
+});
+
+test("每个底模声明的 backendId 都已登记在 DRAW_BACKEND_IDS 中", () => {
+  const allowed = new Set<string>(DRAW_BACKEND_IDS);
+  for (const spec of DRAW_MODELS.values()) {
+    assert.ok(allowed.has(spec.backendId), `unknown backendId: ${spec.backendId}`);
+  }
+});

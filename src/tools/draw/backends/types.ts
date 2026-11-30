@@ -38,6 +38,8 @@ export interface DrawBuildRequest {
   readonly width: number;
   readonly height: number;
   readonly hd: boolean;
+  /** 可选：同族内覆盖模板默认的底模文件名（UNETLoader.unet_name / CheckpointLoaderSimple.ckpt_name） */
+  readonly modelFile?: string;
   readonly seed?: number;
   readonly role?: DrawRoleInput;
   readonly style?: DrawLoraRef;
@@ -66,6 +68,8 @@ export interface DrawBackend {
   readonly id: string;
   /** LoRA 兼容族（如 "anima" / "sdxl" / "krea"）；Anima 2B / 2.9B / 3.8B 共享 "anima" 族 */
   readonly loraFamily: string;
+  /** 本后端缺省使用的底模文件名（未显式传 modelFile 时使用） */
+  readonly defaultModelFile: string;
   /** 本底模的 7 种比例对应宽高（像素，必须为 8 的倍数） */
   readonly ratioSizes: Readonly<Record<DrawRatio, readonly [number, number]>>;
   readonly capabilities: DrawCapabilities;
