@@ -1,0 +1,497 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { LiveDoc, MemoryStorage } from "@earendil-works/pi-durable";
+import { openFish } from "../src/harness.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { createSlangFeedbackTracker } from "../src/slang/feedback.ts";
+import { retrieveSlang } from "../src/slang/retrieve.ts";
+import { SlangStore } from "../src/slang/store.ts";
+import type { SlangLookupResult, SlangQueryInput } from "../src/slang/types.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { createSearchTool } from "../src/tools/search/tool.ts";
+import { createSlangLookupTool, SLANG_MAX_PER_ROUND } from "../src/tools/slang_lookup/tool.ts";
+import type { ToolPackageDeps } from "../src/tools/types.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const PROMPTS = join(ROOT, "prompt");
+const TOOL_ROOT = join(ROOT, "src", "tools");
+const WORK = mkdtempSync(join(tmpdir(), "yg-slang-lookup-"));
+after(() => rmSync(WORK, { recursive: true, force: true }));
+
+let seq = 0;
+
+function makeDbPath(name: string): string {
+  return join(WORK, `${name}-${++seq}.db`);
+}
+
+function loadMerged() {
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  return { prompts, manifests };
+}
+
+function makeApi(conversationId: string, round: unknown) {
+  return {
+    conversationId,
+    callId: `call-${++seq}`,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: round === undefined ? [] : [round] } } : undefined),
+  } as never;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test("C1 恒注册契约：openFish 未注 slangLookup 时仍注册 slang_lookup (deferred: true)，执行期抛 slang_unavailable / slang_disabled", async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const fish = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0].id },
+    promptRoot: PROMPTS,
+    mediaRoot: mkdtempSync(join(WORK, "media-")),
+    workspaceRoot: mkdtempSync(join(WORK, "ws-")),
+    emit: () => {},
+    react: () => {},
+  });
+  try {
+    const root = await fish.harness.root(ctx);
+    const agent = await root.agent(ctx);
+    assert.ok(!agent.tools.some((t) => t.name === "slang_lookup"), "slang_lookup 不得在 eager tools 中");
+    assert.ok(agent.deferred.some((t) => t.name === "slang_lookup"), "slang_lookup 必须恒注册在 deferred 中");
+  } finally {
+    await fish.close();
+  }
+
+  const { prompts, manifests } = loadMerged();
+  const manifest = manifests.get("slang_lookup")!;
+  const api = makeApi("conv-c1", { r: 1 });
+
+  const unavailTool = createSlangLookupTool(manifest, {
+    prompts,
+    mediaRoot: WORK,
+    react: () => {},
+  });
+  await assert.rejects(
+    () => unavailTool.execute({ query: "哈基米" } as never, api, ctx),
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_unavailable"],
+  );
+
+  let lookupCalled = 0;
+  const disabledTool = createSlangLookupTool(manifest, {
+    prompts,
+    mediaRoot: WORK,
+    react: () => {},
+    slangEnabled: () => false,
+    slangLookup: async () => {
+      lookupCalled++;
+      return { hits: [], matchLevel: "none", bridgeMatched: false, suggestedSearchQueries: [], degraded: false };
+    },
+  });
+  await assert.rejects(
+    () => disabledTool.execute({ query: "哈基米" } as never, api, ctx),
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_disabled"],
+  );
+  assert.equal(lookupCalled, 0, "slangEnabled() === false 时不得调用 slangLookup");
+});
+
+test("参数校验、轮次标识缺失、同轮 3 次配额与并发占位释放", async () => {
+  assert.equal(SLANG_MAX_PER_ROUND, 3);
+  const { prompts, manifests } = loadMerged();
+  const manifest = manifests.get("slang_lookup")!;
+
+  let lookupCalls = 0;
+  const gates = [deferred<SlangLookupResult>(), deferred<SlangLookupResult>(), deferred<SlangLookupResult>()];
+  const emptyResult: SlangLookupResult = {
+    hits: [],
+    matchLevel: "none",
+    bridgeMatched: false,
+    suggestedSearchQueries: ["测试 什么梗 出处"],
+    degraded: false,
+  };
+
+  let seenSignal: AbortSignal | undefined;
+  const deps: ToolPackageDeps = {
+    prompts,
+    mediaRoot: WORK,
+    react: () => {},
+    slangLookup: async (_input, signal) => {
+      seenSignal = signal;
+      const idx = lookupCalls++;
+      if (idx < gates.length) return await gates[idx]!.promise;
+      if (idx === 3) throw new Error("transient_fail");
+      return emptyResult;
+    },
+  };
+  const tool = createSlangLookupTool(manifest, deps);
+
+  const round1 = { id: "r1" };
+  const api = makeApi("conv-quota", round1);
+
+  // 1. 空查询拒绝
+  await assert.rejects(
+    () => tool.execute({ entities: ["  "], clues: [], query: "   " } as never, api, ctx),
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_empty_query"],
+  );
+
+  // 2. 缺轮标识拒绝
+  await assert.rejects(
+    () => tool.execute({ query: "哈基米" } as never, makeApi("conv-no-round", undefined), ctx),
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_round_missing"],
+  );
+
+  // 3. 并发 4 次：前 3 次挂起占位，第 4 次在 await 前立即抛 slang_limit
+  const p1 = tool.execute({ query: "q1" } as never, api, ctx);
+  const p2 = tool.execute({ query: "q2" } as never, api, ctx);
+  const p3 = tool.execute({ query: "q3" } as never, api, ctx);
+  const p4 = tool.execute({ query: "q4" } as never, api, ctx);
+  await assert.rejects(
+    p4,
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_limit"],
+  );
+  assert.equal(lookupCalls, 3);
+
+  gates[0]!.resolve(emptyResult);
+  gates[1]!.resolve(emptyResult);
+  gates[2]!.reject(new Error("boom_2"));
+  await p1;
+  await p2;
+  await assert.rejects(p3, /boom_2/);
+
+  // 第 3 次失败已释放占位，第 4 次仍失败释放，第 5 次应可占用第 3 个成功名额
+  await assert.rejects(() => tool.execute({ query: "q5" } as never, api, ctx), /transient_fail/);
+
+  const ac = new AbortController();
+  await tool.execute({ query: "q6" } as never, api, { abortSignal: ac.signal } as never);
+  assert.equal(seenSignal, ac.signal);
+
+  // 已成功 3 次，再调抛 slang_limit
+  await assert.rejects(
+    () => tool.execute({ query: "q7" } as never, api, ctx),
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_limit"],
+  );
+
+  // 切到新轮次恢复配额
+  const apiRound2 = makeApi("conv-quota", { id: "r2" });
+  await tool.execute({ query: "q8" } as never, apiRound2, ctx);
+});
+
+test("命中格式化与未闭环 gap 诊断回调（含桥接断裂与异常隔离）", async () => {
+  const { prompts, manifests } = loadMerged();
+  const manifest = manifests.get("slang_lookup")!;
+  const gaps: Array<{ conversationId: unknown; round: unknown; input: SlangQueryInput; result: SlangLookupResult }> = [];
+  let mode: "high" | "entity_only_high" | "bridge_gap" | "miss" = "high";
+  let throwInGapCb = false;
+
+  const sampleEntry = {
+    id: "korea-sun",
+    canonicalName: "朝鲜太阳梗",
+    kind: "entity_trope" as const,
+    aliases: ["将军的恩情"],
+    entities: ["金正恩", "朝鲜"],
+    associations: ["太阳", "升温", "放晴"],
+    meaning: "网民常将朝鲜领导人与太阳、升温、放晴等意象做反讽关联",
+    usageHint: "将朝鲜领导人新闻与升温/放晴新闻拼图调侃",
+    volatility: "evergreen" as const,
+    firstSeen: "2020s",
+    confidence: 0.95,
+    sourceKind: "seed" as const,
+    archived: false,
+    hitCount: 1,
+    lastHitAt: 1000,
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+
+  const tool = createSlangLookupTool(manifest, {
+    prompts,
+    mediaRoot: WORK,
+    react: () => {},
+    onSlangLookupGap: (ev) => {
+      gaps.push(ev);
+      if (throwInGapCb) throw new Error("gap cb boom");
+    },
+    slangLookup: async () => {
+      if (mode === "high") {
+        return {
+          hits: [{ entry: sampleEntry, score: 0.9, entityMatched: true, bridgeMatched: true, matchedAssociations: ["升温"], sources: ["entity", "association"] }],
+          matchLevel: "high",
+          bridgeMatched: true,
+          suggestedSearchQueries: [],
+          degraded: false,
+        };
+      }
+      if (mode === "entity_only_high") {
+        return {
+          hits: [{ entry: sampleEntry, score: 0.7, entityMatched: true, bridgeMatched: false, matchedAssociations: [], sources: ["entity"] }],
+          matchLevel: "high",
+          bridgeMatched: false,
+          suggestedSearchQueries: [],
+          degraded: true,
+          degradedReason: "embedding_not_configured",
+        };
+      }
+      if (mode === "bridge_gap") {
+        return {
+          hits: [{ entry: sampleEntry, score: 0.4, entityMatched: true, bridgeMatched: false, matchedAssociations: [], sources: ["entity"] }],
+          matchLevel: "medium",
+          bridgeMatched: false,
+          suggestedSearchQueries: ["金正恩 未知联名鞋 什么梗", "金正恩 外号 梗 调侃"],
+          degraded: true,
+        };
+      }
+      return {
+        hits: [],
+        matchLevel: "none",
+        bridgeMatched: false,
+        suggestedSearchQueries: ["某全新抽象词 什么梗 出处"],
+        degraded: false,
+      };
+    },
+  });
+
+  // 1. high 命中：不触发 onSlangLookupGap
+  const resHigh = (await tool.execute(
+    { entities: ["金正恩"], clues: ["升温"] } as never,
+    makeApi("conv-fmt", { r: 1 }),
+    ctx,
+  )) as { output: { text: string }[] };
+  assert.match(resHigh.output[0]!.text, /朝鲜太阳梗/);
+  assert.match(resHigh.output[0]!.text, /将军的恩情/);
+  assert.match(resHigh.output[0]!.text, /已桥接/);
+  assert.equal(gaps.length, 0);
+
+  // 2. 纯实体无 clues 的 high 命中：即使 bridgeMatched=false 也不触发 gap，且体现降级标记
+  mode = "entity_only_high";
+  const resEntityHigh = (await tool.execute(
+    { entities: ["金正恩"] } as never,
+    makeApi("conv-fmt", { r: 2 }),
+    ctx,
+  )) as { output: { text: string }[] };
+  assert.match(resEntityHigh.output[0]!.text, /向量已降级为词面检索/);
+  assert.equal(gaps.length, 0);
+
+  // 3. 桥接断裂：返回词条 + 推荐搜词，触发 onSlangLookupGap
+  mode = "bridge_gap";
+  const round3 = { r: 3 };
+  const resGap = (await tool.execute(
+    { entities: ["金正恩"], clues: ["未知联名鞋"] } as never,
+    makeApi("conv-fmt", round3),
+    ctx,
+  )) as { output: { text: string }[] };
+  assert.match(resGap.output[0]!.text, /未桥接/);
+  assert.match(resGap.output[0]!.text, /金正恩 未知联名鞋 什么梗/);
+  assert.equal(gaps.length, 1);
+  assert.equal(gaps[0]!.conversationId, "conv-fmt");
+  assert.equal(gaps[0]!.round, round3);
+
+  // 4. 完全未命中 + 回调抛错隔离
+  mode = "miss";
+  throwInGapCb = true;
+  const resMiss = (await tool.execute(
+    { query: "某全新抽象词" } as never,
+    makeApi("conv-fmt", { r: 4 }),
+    ctx,
+  )) as { output: { text: string }[] };
+  assert.match(resMiss.output[0]!.text, /未直接闭环/);
+  assert.match(resMiss.output[0]!.text, /某全新抽象词 什么梗 出处/);
+  assert.equal(gaps.length, 2);
+});
+
+test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺、跨会话/跨轮隔离、清洗与 TTL/256 上限淘汰", () => {
+  let now = 1_760_000_000_000;
+  const store = new SlangStore(makeDbPath("feedback"), { now: () => now });
+  try {
+    const tracker = createSlangFeedbackTracker(store, { now: () => now });
+    const roundA1 = { r: "A1" };
+    const roundA2 = { r: "A2" };
+    const missResult: SlangLookupResult = {
+      hits: [],
+      matchLevel: "none",
+      bridgeMatched: false,
+      suggestedSearchQueries: ["新梗 什么梗 出处"],
+      degraded: false,
+    };
+
+    // 非 gap 结果忽略
+    tracker.recordLookupGap({
+      conversationId: "conv-A",
+      round: roundA1,
+      input: { entities: ["金正恩"], clues: ["升温"] },
+      result: { hits: [], matchLevel: "high", bridgeMatched: true, suggestedSearchQueries: [], degraded: false },
+    });
+    assert.equal(tracker.pendingGapCount(), 0);
+
+    // 记录 conv-A roundA1 缺口（含不可见字符，验证入库清洗）
+    tracker.recordLookupGap({
+      conversationId: "conv-A",
+      round: roundA1,
+      input: { entities: ["实体\u200B甲"], clues: ["线\u202E索"], query: "生造\n词" },
+      result: missResult,
+    });
+    assert.equal(tracker.pendingGapCount(), 1);
+
+    // 跨会话 conv-B 调 search：绝不写 miss_log
+    tracker.onSearchSuccess({
+      conversationId: "conv-B",
+      round: roundA1,
+      query: "无关搜索",
+      results: [{ title: "标题", url: "https://x.test/1", brief: "摘要" }],
+    });
+    assert.equal(store.listPendingMisses(10).length, 0);
+
+    // 同会话跨轮 roundA2（与 roundA1 非 Object.is）调 search：绝不写 miss_log
+    tracker.onSearchSuccess({
+      conversationId: "conv-A",
+      round: roundA2,
+      query: "下一轮普通搜索",
+      results: [{ title: "标题", url: "https://x.test/2", brief: "摘要" }],
+    });
+    assert.equal(store.listPendingMisses(10).length, 0);
+
+    // 重新记录 conv-A roundA1 并同轮命中：写入 1 条已清洗的 miss_log
+    tracker.recordLookupGap({
+      conversationId: "conv-A",
+      round: roundA1,
+      input: { entities: ["实体\u200B甲"], clues: ["线\u202E索"], query: "生造\n词" },
+      result: missResult,
+    });
+    tracker.onSearchSuccess({
+      conversationId: "conv-A",
+      round: roundA1,
+      query: "实体甲\u200B 线索 什么梗",
+      results: [
+        { title: "百科\u202E条目", url: "https://x.test/3", brief: "这是\u200B梗的\t解释" },
+      ],
+    });
+    const misses = store.listPendingMisses(10);
+    assert.equal(misses.length, 1);
+    assert.deepEqual(misses[0]!.entities, ["实体甲"]);
+    assert.deepEqual(misses[0]!.clues, ["线索"]);
+    assert.equal(misses[0]!.query, "生造 词");
+    assert.deepEqual(misses[0]!.searchQueries, ["实体甲 线索 什么梗"]);
+    assert.ok(!misses[0]!.snippets[0]!.includes("\u200B"));
+    assert.ok(!misses[0]!.snippets[0]!.includes("\u202E"));
+    assert.match(misses[0]!.snippets[0]!, /百科条目.*这是梗的 解释/);
+
+    // 15 分钟 TTL 淘汰
+    now += 15 * 60_000 + 1;
+    assert.equal(tracker.pendingGapCount(), 0);
+    tracker.onSearchSuccess({
+      conversationId: "conv-A",
+      round: roundA1,
+      query: "过期后搜索",
+      results: [{ title: "T", url: "https://x.test/4", brief: "B" }],
+    });
+    assert.equal(store.listPendingMisses(10).length, 1, "TTL 过期后不得再触发反哺");
+
+    // 256 上限自动淘汰最旧记录
+    for (let i = 0; i < 260; i++) {
+      tracker.recordLookupGap({
+        conversationId: `conv-cap-${i}`,
+        round: roundA1,
+        input: { query: `q-${i}` },
+        result: missResult,
+      });
+    }
+    assert.equal(tracker.pendingGapCount(), 256);
+
+    // 最旧的 0..3 已被淘汰，不写 miss_log；最新的 259 仍在表内，可写 miss_log
+    tracker.onSearchSuccess({
+      conversationId: "conv-cap-0",
+      round: roundA1,
+      query: "被淘汰会话搜索",
+      results: [{ title: "旧", url: "https://x.test/old", brief: "旧" }],
+    });
+    assert.equal(store.listPendingMisses(10).length, 1);
+
+    tracker.onSearchSuccess({
+      conversationId: "conv-cap-259",
+      round: roundA1,
+      query: "保留会话搜索",
+      results: [{ title: "新", url: "https://x.test/new", brief: "新" }],
+    });
+    assert.equal(store.listPendingMisses(10).length, 2);
+  } finally {
+    store.close();
+  }
+});
+
+test("端到端集成：slang_lookup 未命中 → search 成功 → 自动落入 miss_log", async () => {
+  const store = new SlangStore(makeDbPath("e2e"));
+  try {
+    const tracker = createSlangFeedbackTracker(store);
+    const { prompts, manifests } = loadMerged();
+    const round = { id: "e2e-r1" };
+    const api = makeApi("conv-e2e", round);
+
+    const deps: ToolPackageDeps = {
+      prompts,
+      mediaRoot: WORK,
+      react: () => {},
+      searchKey: "test-key",
+      slangLookup: (input, signal) => retrieveSlang(store, undefined, input, { signal }),
+      onSlangLookupGap: (ev) => tracker.recordLookupGap(ev),
+      onSearchSuccess: (ev) => tracker.onSearchSuccess(ev),
+    };
+
+    const slangTool = createSlangLookupTool(manifests.get("slang_lookup")!, deps);
+    const searchTool = createSearchTool(manifests.get("search")!, deps, {
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                url: "https://meme.example/1",
+                title: "某全新抽象词是什么意思",
+                summary: "源于近期直播切片的调侃黑话",
+                snippet: "",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+
+    await slangTool.execute({ query: "某全新抽象词" } as never, api, ctx);
+    assert.equal(tracker.pendingGapCount(), 1);
+
+    await searchTool.execute({ query: "某全新抽象词 什么梗 出处" } as never, api, ctx);
+    const pending = store.listPendingMisses(10);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]!.query, "某全新抽象词");
+    assert.deepEqual(pending[0]!.searchQueries, ["某全新抽象词 什么梗 出处"]);
+    assert.match(pending[0]!.snippets[0]!, /源于近期直播切片/);
+  } finally {
+    store.close();
+  }
+});
+
+test("TOOL.md 与 prompt/runtime.md 文案契约检查", () => {
+  const toolMd = readFileSync(join(TOOL_ROOT, "slang_lookup", "TOOL.md"), "utf8");
+  assert.match(toolMd, /entities/);
+  assert.match(toolMd, /clues/);
+  assert.match(toolMd, /search/);
+  assert.match(toolMd, /谐音梗/);
+
+  const runtimeMd = readFileSync(join(PROMPTS, "runtime.md"), "utf8");
+  assert.match(runtimeMd, /slang_lookup/);
+});

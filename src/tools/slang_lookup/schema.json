@@ -1,0 +1,37 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "entities": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "maxItems": 5,
+        "description": "人名、国家、作品、平台、角色等核心实体或外号（最多 5 项）"
+      },
+      "clues": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "maxItems": 6,
+        "description": "关联意象、动作、反常现象、拼贴元素或语境线索（最多 6 项）"
+      },
+      "query": {
+        "type": "string",
+        "maxLength": 128,
+        "description": "整体黑话、生造词、缩写或台词片段（最多 128 字）"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 5,
+        "description": "返回词条上限（1 到 5，缺省 3）"
+      }
+    },
+    "additionalProperties": false
+  }
+}

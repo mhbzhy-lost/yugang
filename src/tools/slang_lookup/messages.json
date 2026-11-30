@@ -1,0 +1,12 @@
+{
+  "slang_disabled": "热梗百科当前已关闭",
+  "slang_unavailable": "热梗百科暂时不可用（本地库未就绪）",
+  "slang_empty_query": "至少填写 entities、clues 或 query 中的一项",
+  "slang_limit": "这一轮已经查过 3 次热梗了，先用已知结果或改用 search 核实",
+  "slang_round_missing": "当前轮次不可用，无法查询热梗百科",
+  "slang_degraded_note": "，向量已降级为词面检索",
+  "slang_hit_header": "热梗百科命中（置信度：{{matchLevel}}，桥接：{{bridgeStatus}}{{degradedNote}}）：",
+  "slang_hit_entry": "{{index}}. {{canonicalName}}（{{kind}}）\n   别名：{{aliases}}\n   关联实体：{{entities}}\n   关联意象：{{associations}}\n   释义：{{meaning}}\n   玩法：{{usageHint}}",
+  "slang_miss_header": "热梗百科未直接闭环（置信度：{{matchLevel}}{{degradedNote}}）。",
+  "slang_suggest_header": "建议改用 search 核实，参考搜词："
+}

@@ -11,6 +11,7 @@ import type { AnyTask, ConversationId, ToolRegistration } from "@earendil-works/
 import type { PromptSet } from "../prompt/index.ts";
 import type { DrawRemoteConfig } from "../fish-config.ts";
 import type { runDrawRemote } from "../media/draw-remote/index.ts";
+import type { SlangLookupResult, SlangQueryInput } from "../slang/types.ts";
 
 /** TOOL.md Schema 里受控的动态枚举扩展键；x-yugang-* 是保留命名空间，其它键一律拒绝。 */
 export const ENUM_FROM_KEY = "x-yugang-enum-from";
@@ -108,6 +109,14 @@ export interface SearchSuccessEvent {
   round: unknown;
   query: string;
   results: readonly { title: string; url: string; brief: string }[];
+}
+
+/** slang_lookup 出现知识缺口时的只读观察事件载荷。 */
+export interface SlangLookupGapEvent {
+  conversationId: ConversationId;
+  round: unknown;
+  input: SlangQueryInput;
+  result: SlangLookupResult;
 }
 
 /** 所有工具包共享的运行时依赖：现有 ToolDeps 与出口 say_* 和 react 依赖的并集，字段语义不变。 */
@@ -222,6 +231,12 @@ export interface ToolPackageDeps {
   reminderTask?: AnyTask;
   /** 主模型直读图的宿主事实（vision==main 且白名单且未 /关看图）：look 与 meme_import 消费；缺省 = fallback。 */
   inlineVisionOn?: () => boolean;
+  /** 热梗百科总开关（fish.config.json 的 slang.enabled，热加载）；缺省视为开启。 */
+  slangEnabled?: () => boolean;
+  /** 热梗百科结构化检索实现；缺失时执行期报 slang_unavailable（工具本身恒注册）。 */
+  slangLookup?: (input: SlangQueryInput, signal?: AbortSignal) => Promise<SlangLookupResult>;
+  /** slang_lookup 未闭环（none/low 或桥接未命中）时的只读观察回调（异常隔离）。 */
+  onSlangLookupGap?: (event: SlangLookupGapEvent) => void;
 }
 
 /** 工具包工厂：manifest + 依赖 → 注册对象；依赖不齐时返回 undefined，由 loader 跳过。 */

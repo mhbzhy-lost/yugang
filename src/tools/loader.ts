@@ -55,6 +55,7 @@ import { createSayMemeTool } from "./say_meme/tool.ts";
 import { createSayVoiceTool } from "./say_voice/tool.ts";
 import { createSayWordsTool } from "./say_words/tool.ts";
 import { createSearchTool } from "./search/tool.ts";
+import { createSlangLookupTool } from "./slang_lookup/tool.ts";
 import { createTagsTool } from "./tags/tool.ts";
 import { createToolSearchTool } from "./tool_search/tool.ts";
 import { createTreeTool } from "./tree/tool.ts";
@@ -63,7 +64,7 @@ import { createWatchTool } from "./watch/tool.ts";
 import { createWriteTool } from "./write/tool.ts";
 import { createWanGifTool } from "./wan_gif/tool.ts";
 
-/** 31 个工具包的 Node factory；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
+/** 32 个工具包的 Node factory；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   ammo_list: createAmmoListTool,
   ammo_submit: createAmmoSubmitTool,
@@ -89,6 +90,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   say_voice: createSayVoiceTool,
   say_words: createSayWordsTool,
   search: createSearchTool,
+  slang_lookup: createSlangLookupTool,
   tags: createTagsTool,
   tool_search: createToolSearchTool,
   tree: createTreeTool,
