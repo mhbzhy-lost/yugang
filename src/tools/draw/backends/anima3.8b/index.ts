@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Graph, Link, Node } from "../../engine.ts";
-import { DEFAULT_DRAW_BACKEND } from "../ids.ts";
+import { DEFAULT_DRAW_BACKEND, type DrawBackendId } from "../ids.ts";
 import type {
   DrawBackend,
   DrawBuildRequest,
@@ -44,11 +44,12 @@ const SINGLE_TEMPLATE_CONTRACT: Array<[string, string]> = [
 /** 纯函数结构契约校验：代码 rewiring 的角色节点必须在场且 class 正确，缺任何一个启动即拒。 */
 export function validateAnima38bTemplates(
   templates: Anima38bTemplates = { main: TEMPLATE, interaction: INTERACTION_TEMPLATE, single: SINGLE_TEMPLATE },
+  expectedUnet = "DeltaMix 3.8B V8.safetensors",
 ): void {
   for (const [id, cls] of TEMPLATE_CONTRACT) {
     if (templates.main[id]?.class_type !== cls) throw new Error(`draw workflow contract mismatch: node ${id} != ${cls}`);
   }
-  if (templates.main["1"]?.inputs.unet_name !== "DeltaMix 3.8B V8.safetensors") {
+  if (templates.main["1"]?.inputs.unet_name !== expectedUnet) {
     throw new Error("draw workflow contract mismatch: unet");
   }
   for (const [id, cls] of INTERACTION_TEMPLATE_CONTRACT) {
@@ -87,9 +88,23 @@ function assertValidLora(file: string, weight: number, errorMessage: string): vo
   }
 }
 
-/** 角色/风格 LoRA 重映射节点（28→52 层）。file/weight 机械校验，缺文件由 requireGraphLoras 提交前拒绝。 */
-function loraLoader(model: Link, clip: Link, file: string, weight: number): Node {
+export type AnimaLoraMode = "remap" | "native";
+
+/** 角色/风格 LoRA 加载节点：remap 走 AnimaLoRARemapTagLoader（28→52 层），native 走原生 LoraLoader（2B 原生 28 层）。 */
+function loraLoader(model: Link, clip: Link, file: string, weight: number, mode: AnimaLoraMode = "remap"): Node {
   assertValidLora(file, weight, "invalid draw lora");
+  if (mode === "native") {
+    return {
+      class_type: "LoraLoader",
+      inputs: {
+        model,
+        clip,
+        lora_name: file,
+        strength_model: weight,
+        strength_clip: weight,
+      },
+    };
+  }
   return {
     class_type: "AnimaLoRARemapTagLoader",
     inputs: {
@@ -173,11 +188,15 @@ interface DirectBuildInput {
   seed?: number;
   role?: DrawRoleInput;
   ref?: { strength: number; inputName?: string };
+  modelFile?: string;
+  loraMode?: AnimaLoraMode;
 }
 
 /** 内部直出/fast/ref/ref+fast 构图器：支持仅 inject 降级角色（role.lora 为 undefined）。 */
 function buildDirectGraph(args: DirectBuildInput): Graph {
   const graph = structuredClone(TEMPLATE);
+  if (args.modelFile) graph["1"].inputs.unet_name = args.modelFile;
+  const loraMode = args.loraMode ?? "remap";
   graph["7"].inputs.seed = args.seed ?? randomBytes(4).readUInt32BE();
   graph["72"].inputs.seed = randomBytes(4).readUInt32BE();
   graph["7"].inputs.cfg = args.cfg ?? 4.5;
@@ -188,13 +207,13 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["4"].inputs.text = String(graph["4"].inputs.text) + inject + normalizeTagForm(args.prompt) + suffix;
   graph["71"].inputs.text = String(graph["71"].inputs.text) + inject + normalizeTagForm(args.prompt) + suffix;
   if (args.style) {
-    graph["88"] = loraLoader(["1", 0], ["2", 0], args.style.file, args.style.weight);
+    graph["88"] = loraLoader(["1", 0], ["2", 0], args.style.file, args.style.weight, loraMode);
     for (const id of ["7", "72"]) graph[id].inputs.model = ["88", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["88", 1];
   }
   if (args.role?.lora) {
     const up: { model: Link; clip: Link } = args.style ? { model: ["88", 0], clip: ["88", 1] } : { model: ["1", 0], clip: ["2", 0] };
-    graph["93"] = loraLoader(up.model, up.clip, args.role.lora.file, args.role.lora.weight);
+    graph["93"] = loraLoader(up.model, up.clip, args.role.lora.file, args.role.lora.weight, loraMode);
     for (const id of ["7", "72"]) graph[id].inputs.model = ["93", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["93", 1];
   }
@@ -269,6 +288,8 @@ interface MultiBuildInput {
   pbypass?: string;
   framing?: "normal" | "wide";
   spacing?: "together" | "apart";
+  modelFile?: string;
+  loraMode?: AnimaLoraMode;
 }
 
 function buildMultiGraph(args: MultiBuildInput): Graph {
@@ -277,6 +298,8 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     throw new Error("invalid interaction canvas");
   }
   const g = structuredClone(INTERACTION_TEMPLATE);
+  if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
+  const loraMode = args.loraMode ?? "remap";
   const floorPos = String(INTERACTION_TEMPLATE["11"].inputs.prompt);
   const neg = INTERACTION_NEGATIVE;
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
@@ -325,7 +348,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   let chainId = 93;
   for (const p of args.parts) {
     if (!p.role?.lora) continue;
-    g[String(chainId)] = loraLoader(passModel, passClip, p.role.lora.file, p.role.lora.weight);
+    g[String(chainId)] = loraLoader(passModel, passClip, p.role.lora.file, p.role.lora.weight, loraMode);
     passModel = [String(chainId), 0];
     passClip = [String(chainId), 1];
     chainId++;
@@ -364,6 +387,8 @@ interface SingleBuildInput {
   hd?: boolean;
   bypass?: string;
   pbypass?: string;
+  modelFile?: string;
+  loraMode?: AnimaLoraMode;
 }
 
 function buildSingleGraph(args: SingleBuildInput): Graph {
@@ -373,6 +398,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     throw new Error("invalid single canvas");
   }
   const g = structuredClone(SINGLE_TEMPLATE);
+  if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
+  const loraMode = args.loraMode ?? "remap";
   const floorPos = String(INTERACTION_TEMPLATE["11"].inputs.prompt);
   const neg = INTERACTION_NEGATIVE;
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
@@ -383,7 +410,7 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const positive = `${floorPos}${INTERACTION_STYLE}${normalizeTagForm(commonPrompt)}${desc ? `, ${desc}` : ""}${suffix}`;
   const passPositive = `${floorPos}${INTERACTION_STYLE}${normalizeTagForm(commonPrompt)}, ${desc}${suffix}`;
   const hasLora = args.part.role?.lora !== undefined;
-  if (hasLora) g["4"] = loraLoader(["1", 0], ["2", 0], args.part.role!.lora!.file, args.part.role!.lora!.weight);
+  if (hasLora) g["4"] = loraLoader(["1", 0], ["2", 0], args.part.role!.lora!.file, args.part.role!.lora!.weight, loraMode);
   else delete g["4"];
   const modelOut: Link = hasLora ? ["4", 0] : ["1", 0];
   const clipOut: Link = hasLora ? ["4", 1] : ["2", 0];
@@ -422,116 +449,143 @@ function getRequiredPreset(name: string): InteractionPreset {
   return preset;
 }
 
-export const anima38bBackend: DrawBackend = {
+export interface AnimaFamilyBackendOptions {
+  readonly id: DrawBackendId;
+  readonly defaultModelFile: string;
+  readonly loraMode: AnimaLoraMode;
+  readonly allowMulti: boolean;
+}
+
+export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): DrawBackend {
+  return {
+    id: options.id,
+    loraFamily: "anima",
+    defaultModelFile: options.defaultModelFile,
+    ratioSizes: ANIMA38B_RATIO_SIZES,
+    capabilities: {
+      modes: { single: true, fast: true, ref: true, multi: options.allowMulti },
+      hd: true,
+      styleModes: ["fast", "ref"],
+      framing: options.allowMulti,
+      spacing: options.allowMulti,
+    },
+    validateStartup(): void {
+      validateAnima38bTemplates();
+      getRequiredPreset("single-haystack");
+      getRequiredPreset("sit-haystack");
+    },
+    buildGraph(request: DrawBuildRequest): DrawBuiltGraph {
+      const modelFile = request.modelFile ?? options.defaultModelFile;
+      if (request.mode === "single") {
+        const preset = getRequiredPreset("single-haystack");
+        const graph = buildSingleGraph({
+          prompt: request.prompt,
+          width: request.width,
+          height: request.height,
+          seed: request.seed,
+          preset,
+          part: { text: "", ...(request.role ? { role: request.role } : {}) },
+          label: "single-haystack",
+          hd: request.hd,
+          bypass: request.bypass,
+          pbypass: request.pbypass,
+          modelFile,
+          loraMode: options.loraMode,
+        });
+        return {
+          graph,
+          outputNode: "38",
+          outputType: "output",
+          deadline: 1_500_000,
+          workingVariant: "draw_interaction",
+          stageNodes: undefined,
+        };
+      }
+      if (request.mode === "multi") {
+        if (!options.allowMulti) throw new Error(`unsupported draw mode: ${String(request.mode)}`);
+        const preset = getRequiredPreset("sit-haystack");
+        const graph = buildMultiGraph({
+          prompt: request.prompt,
+          width: request.width,
+          height: request.height,
+          seed: request.seed,
+          preset,
+          parts: request.parts ?? [],
+          label: "sit-haystack",
+          hd: request.hd,
+          bypass: request.bypass,
+          pbypass: request.pbypass,
+          framing: request.framing,
+          spacing: request.spacing,
+          modelFile,
+          loraMode: options.loraMode,
+        });
+        return {
+          graph,
+          outputNode: "38",
+          outputType: "output",
+          deadline: 1_500_000,
+          workingVariant: "draw_interaction",
+          stageNodes: undefined,
+        };
+      }
+      if (request.mode === "fast") {
+        const graph = buildDirectGraph({
+          prompt: request.prompt,
+          width: request.width,
+          height: request.height,
+          hd: request.hd,
+          fast: true,
+          seed: request.seed,
+          role: request.role,
+          style: request.style,
+          bypass: request.bypass,
+          bypassP: request.pbypass,
+          modelFile,
+          loraMode: options.loraMode,
+        });
+        return {
+          graph,
+          outputNode: "9",
+          outputType: "temp",
+          deadline: 240_000,
+          workingVariant: "draw_fast",
+          stageNodes: ["43", "91"],
+        };
+      }
+      if (request.mode === "ref") {
+        const graph = buildDirectGraph({
+          prompt: request.prompt,
+          width: request.width,
+          height: request.height,
+          hd: request.hd,
+          fast: request.fast,
+          seed: request.seed,
+          role: request.role,
+          style: request.style,
+          ref: { strength: request.refStrength ?? 0.45, inputName: request.refInputName },
+          bypass: request.bypass,
+          bypassP: request.pbypass,
+          modelFile,
+          loraMode: options.loraMode,
+        });
+        return {
+          graph,
+          outputNode: "9",
+          outputType: "temp",
+          deadline: 240_000,
+          workingVariant: request.fast ? "draw_fast" : "draw",
+          stageNodes: ["43", "91"],
+        };
+      }
+      throw new Error(`unsupported draw mode: ${String(request.mode)}`);
+    },
+  };
+}
+
+export const anima38bBackend: DrawBackend = createAnimaFamilyBackend({
   id: DEFAULT_DRAW_BACKEND,
-  loraFamily: "anima",
-  ratioSizes: ANIMA38B_RATIO_SIZES,
-  capabilities: {
-    modes: { single: true, fast: true, ref: true, multi: true },
-    hd: true,
-    styleModes: ["fast", "ref"],
-    framing: true,
-    spacing: true,
-  },
-  validateStartup(): void {
-    validateAnima38bTemplates();
-    getRequiredPreset("single-haystack");
-    getRequiredPreset("sit-haystack");
-  },
-  buildGraph(request: DrawBuildRequest): DrawBuiltGraph {
-    if (request.mode === "single") {
-      const preset = getRequiredPreset("single-haystack");
-      const graph = buildSingleGraph({
-        prompt: request.prompt,
-        width: request.width,
-        height: request.height,
-        seed: request.seed,
-        preset,
-        part: { text: "", ...(request.role ? { role: request.role } : {}) },
-        label: "single-haystack",
-        hd: request.hd,
-        bypass: request.bypass,
-        pbypass: request.pbypass,
-      });
-      return {
-        graph,
-        outputNode: "38",
-        outputType: "output",
-        deadline: 1_500_000,
-        workingVariant: "draw_interaction",
-        stageNodes: undefined,
-      };
-    }
-    if (request.mode === "multi") {
-      const preset = getRequiredPreset("sit-haystack");
-      const graph = buildMultiGraph({
-        prompt: request.prompt,
-        width: request.width,
-        height: request.height,
-        seed: request.seed,
-        preset,
-        parts: request.parts ?? [],
-        label: "sit-haystack",
-        hd: request.hd,
-        bypass: request.bypass,
-        pbypass: request.pbypass,
-        framing: request.framing,
-        spacing: request.spacing,
-      });
-      return {
-        graph,
-        outputNode: "38",
-        outputType: "output",
-        deadline: 1_500_000,
-        workingVariant: "draw_interaction",
-        stageNodes: undefined,
-      };
-    }
-    if (request.mode === "fast") {
-      const graph = buildDirectGraph({
-        prompt: request.prompt,
-        width: request.width,
-        height: request.height,
-        hd: request.hd,
-        fast: true,
-        seed: request.seed,
-        role: request.role,
-        style: request.style,
-        bypass: request.bypass,
-        bypassP: request.pbypass,
-      });
-      return {
-        graph,
-        outputNode: "9",
-        outputType: "temp",
-        deadline: 240_000,
-        workingVariant: "draw_fast",
-        stageNodes: ["43", "91"],
-      };
-    }
-    if (request.mode === "ref") {
-      const graph = buildDirectGraph({
-        prompt: request.prompt,
-        width: request.width,
-        height: request.height,
-        hd: request.hd,
-        fast: request.fast,
-        seed: request.seed,
-        role: request.role,
-        style: request.style,
-        ref: { strength: request.refStrength ?? 0.45, inputName: request.refInputName },
-        bypass: request.bypass,
-        bypassP: request.pbypass,
-      });
-      return {
-        graph,
-        outputNode: "9",
-        outputType: "temp",
-        deadline: 240_000,
-        workingVariant: request.fast ? "draw_fast" : "draw",
-        stageNodes: ["43", "91"],
-      };
-    }
-    throw new Error(`unsupported draw mode: ${String(request.mode)}`);
-  },
-};
+  defaultModelFile: "DeltaMix 3.8B V8.safetensors",
+  loraMode: "remap",
+  allowMulti: true,
+});

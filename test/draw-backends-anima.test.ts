@@ -1,0 +1,142 @@
+/** Anima 多族共享管线后端（anima3.8b / anima2.9b / anima2b）测试。 */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { execGraph } from "../src/tools/draw/engine.ts";
+import { anima38bBackend } from "../src/tools/draw/backends/anima3.8b/index.ts";
+import { anima29bBackend } from "../src/tools/draw/backends/anima2.9b/index.ts";
+import { anima2bBackend } from "../src/tools/draw/backends/anima2b/index.ts";
+
+const ROLE = {
+  inject: "claude_girl, orange hair",
+  lora: { file: "claude_girl_anima_lora_clean.safetensors", weight: 1.0 },
+};
+
+const STYLE = { file: "HSR Anima.safetensors", weight: 0.7 };
+
+test("anima3.8b 默认使用 DeltaMix 3.8B V8，支持四模式 modelFile 覆盖且不污染模板", () => {
+  assert.equal(anima38bBackend.defaultModelFile, "DeltaMix 3.8B V8.safetensors");
+  const baseSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });
+  assert.equal(baseSingle.graph["1"]?.inputs.unet_name, "DeltaMix 3.8B V8.safetensors");
+
+  const overrideFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false, modelFile: "custom38.safetensors" });
+  assert.equal(overrideFast.graph["1"]?.inputs.unet_name, "custom38.safetensors");
+
+  const overrideRef = anima38bBackend.buildGraph({
+    mode: "ref", fast: false, prompt: "smile", width: 912, height: 1216, hd: false,
+    refInputName: "yugang-ref-11111111-2222-3333-4444-555555555555.png",
+    modelFile: "custom38_ref.safetensors",
+  });
+  assert.equal(overrideRef.graph["1"]?.inputs.unet_name, "custom38_ref.safetensors");
+
+  const overrideMulti = anima38bBackend.buildGraph({
+    mode: "multi", fast: false, prompt: "holding hands", width: 1024, height: 768, hd: false,
+    parts: [{ text: "left" }, { text: "right" }],
+    modelFile: "custom38_multi.safetensors",
+  });
+  assert.equal(overrideMulti.graph["8"]?.inputs.unet_name, "custom38_multi.safetensors");
+
+  // 后续不传 modelFile 仍回到默认，模板未被污染
+  const afterSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });
+  assert.equal(afterSingle.graph["1"]?.inputs.unet_name, "DeltaMix 3.8B V8.safetensors");
+});
+
+test("anima2.9b 默认 2.9V8、可切 2.9DeMixV7.5 且仍使用 AnimaLoRARemapTagLoader", () => {
+  assert.equal(anima29bBackend.id, "anima2.9b");
+  assert.equal(anima29bBackend.loraFamily, "anima");
+  assert.equal(anima29bBackend.defaultModelFile, "2.9V8.safetensors");
+  assert.equal(anima29bBackend.capabilities.modes.multi, true);
+
+  const g75 = anima29bBackend.buildGraph({
+    mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false,
+    modelFile: "2.9DeMixV7.5.safetensors",
+    role: ROLE,
+    style: STYLE,
+  });
+  assert.equal(g75.graph["1"]?.inputs.unet_name, "2.9DeMixV7.5.safetensors");
+  assert.equal(g75.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.equal(g75.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
+
+  const gDefault = anima29bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, role: ROLE });
+  assert.equal(gDefault.graph["1"]?.inputs.unet_name, "2.9V8.safetensors");
+  assert.equal(gDefault.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.ok(Number(gDefault.graph["27"]?.inputs.denoise) <= 0.25);
+});
+
+test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA 不可控）", () => {
+  assert.equal(anima2bBackend.id, "anima2b");
+  assert.equal(anima2bBackend.loraFamily, "anima");
+  assert.equal(anima2bBackend.defaultModelFile, "oneObsessionAnima_v40.safetensors");
+  assert.deepEqual(anima2bBackend.capabilities.modes, { single: true, fast: true, ref: true, multi: false });
+  assert.equal(anima2bBackend.capabilities.framing, false);
+  assert.equal(anima2bBackend.capabilities.spacing, false);
+
+  const gFast = anima2bBackend.buildGraph({
+    mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false,
+    role: ROLE,
+    style: STYLE,
+  });
+  assert.equal(gFast.graph["1"]?.inputs.unet_name, "oneObsessionAnima_v40.safetensors");
+  assert.equal(gFast.graph["88"]?.class_type, "LoraLoader");
+  assert.equal(gFast.graph["88"]?.inputs.lora_name, STYLE.file);
+  assert.equal(gFast.graph["88"]?.inputs.strength_model, STYLE.weight);
+  assert.equal(gFast.graph["88"]?.inputs.strength_clip, STYLE.weight);
+  assert.equal(gFast.graph["93"]?.class_type, "LoraLoader");
+  assert.equal(gFast.graph["93"]?.inputs.lora_name, ROLE.lora.file);
+  assert.ok(Number(gFast.graph["72"]?.inputs.denoise) <= 0.25);
+
+  const gSingle = anima2bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, role: ROLE });
+  assert.equal(gSingle.graph["1"]?.inputs.unet_name, "oneObsessionAnima_v40.safetensors");
+  assert.equal(gSingle.graph["4"]?.class_type, "LoraLoader");
+  assert.equal(gSingle.graph["4"]?.inputs.lora_name, ROLE.lora.file);
+  assert.ok(Number(gSingle.graph["27"]?.inputs.denoise) <= 0.25);
+
+  assert.throws(
+    () => anima2bBackend.buildGraph({ mode: "multi", fast: false, prompt: "hi", width: 1024, height: 768, hd: false, parts: [{ text: "a" }, { text: "b" }] }),
+    /unsupported draw mode/,
+  );
+});
+
+test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺失的覆盖 unet_name", async () => {
+  anima38bBackend.validateStartup();
+  anima29bBackend.validateStartup();
+  anima2bBackend.validateStartup();
+
+  const srv = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/queue") {
+      res.end(JSON.stringify({ queue_running: [], queue_pending: [] }));
+      return;
+    }
+    if (req.url === "/object_info/UNETLoader") {
+      res.end(JSON.stringify({ UNETLoader: { input: { required: { unet_name: [["DeltaMix 3.8B V8.safetensors"], {}] } } } }));
+      return;
+    }
+    if (req.url === "/object_info/CLIPLoader") {
+      res.end(JSON.stringify({ CLIPLoader: { input: { required: { clip_name: [["qwen_3_06b_base.safetensors"], {}] } } } }));
+      return;
+    }
+    if (req.url === "/object_info/VAELoader") {
+      res.end(JSON.stringify({ VAELoader: { input: { required: { vae_name: [["qwen_image_vae.safetensors"], {}] } } } }));
+      return;
+    }
+    if (req.url === "/object_info/UpscaleModelLoader") {
+      res.end(JSON.stringify({ UpscaleModelLoader: { input: { required: { model_name: [["4x-AnimeSharp.safetensors"], {}] } } } }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address() as AddressInfo;
+  try {
+    const built = anima29bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
+    await assert.rejects(
+      () => execGraph(`http://127.0.0.1:${port}`, built.graph, { deadline: 5000, outputNode: built.outputNode, outputType: built.outputType }),
+      /ComfyUI model files missing:.*2\.9V8\.safetensors/,
+    );
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});
