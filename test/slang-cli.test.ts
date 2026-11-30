@@ -1,0 +1,424 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { l2Normalize } from "../src/slang/embed.ts";
+import { SlangStore } from "../src/slang/store.ts";
+import type { SlangEntryInput } from "../src/slang/types.ts";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const CLI_PATH = join(ROOT, "scripts", "slang.ts");
+const SEED_PATH = join(ROOT, "config", "slang-seed.json");
+const PKG_PATH = join(ROOT, "package.json");
+
+const WORK = mkdtempSync(join(tmpdir(), "yg-slang-cli-"));
+after(() => rmSync(WORK, { recursive: true, force: true }));
+
+const BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+const ZERO_WIDTH_RE = /[\u00AD\u200B\u200C\u200D\u2060\uFEFF]/;
+const URL_RE = /https?:\/\/|\bwww\.[a-z0-9-]+\.[a-z]{2,}/i;
+const PRIVACY_NUMBER_RE = /(?<!\d)\d{7,11}(?!\d)/;
+const VALID_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const VALID_KINDS = new Set(["slang", "entity_trope", "template", "event"]);
+const VALID_VOLATILITY = new Set(["evergreen", "seasonal", "ephemeral"]);
+
+function codepointLength(text: string): number {
+  return [...text].length;
+}
+
+function runSlangCli(
+  args: string[],
+  envOverrides: Record<string, string | undefined> = {},
+): { status: number | null; stdout: string; stderr: string } {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const [k, v] of Object.entries(envOverrides)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
+  const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
+    cwd: ROOT,
+    env,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  return { status: res.status, stdout: res.stdout, stderr: res.stderr };
+}
+
+function runSlangCliAsync(
+  args: string[],
+  envOverrides: Record<string, string | undefined> = {},
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const [k, v] of Object.entries(envOverrides)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_PATH, ...args], {
+      cwd: ROOT,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`CLI timed out: ${args.join(" ")}`));
+    }, 30_000);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ status: code, stdout, stderr });
+    });
+  });
+}
+
+test("package.json 登记 slang 脚本且 engines.node >= 22.13", () => {
+  const pkg = JSON.parse(readFileSync(PKG_PATH, "utf8")) as {
+    engines?: { node?: string };
+    scripts?: Record<string, string>;
+  };
+  assert.equal(pkg.scripts?.slang, "node --env-file-if-exists=.env scripts/slang.ts");
+  assert.equal(pkg.engines?.node, ">=22.13");
+});
+
+test("config/slang-seed.json 未被 gitignore、合法且含 >= 60 条完整实体隐喻与经典梗", () => {
+  const gitBin = (() => {
+    try {
+      execFileSync("git1", ["--version"], { stdio: "ignore" });
+      return "git1";
+    } catch {
+      return "git";
+    }
+  })();
+  const ignoreCheck = spawnSync(gitBin, ["check-ignore", "config/slang-seed.json"], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  assert.notEqual(ignoreCheck.status, 0, "config/slang-seed.json 不得被 .gitignore 屏蔽");
+
+  const raw = readFileSync(SEED_PATH, "utf8");
+  const entries = JSON.parse(raw) as SlangEntryInput[];
+  assert.ok(Array.isArray(entries), "slang-seed.json 根必须是数组");
+  assert.ok(entries.length >= 60, `种子数量应 >= 60，实际 ${entries.length}`);
+
+  const ids = new Set<string>();
+  const canonicalNames = new Set<string>();
+
+  for (const entry of entries) {
+    assert.equal(typeof entry.id, "string");
+    assert.match(entry.id, VALID_SLUG_RE, `非法 id: ${entry.id}`);
+    assert.ok(!ids.has(entry.id), `重复 id: ${entry.id}`);
+    ids.add(entry.id);
+
+    assert.equal(typeof entry.canonicalName, "string");
+    assert.ok(entry.canonicalName.length > 0 && codepointLength(entry.canonicalName) <= 20, `非法 canonicalName: ${entry.canonicalName}`);
+    assert.ok(!canonicalNames.has(entry.canonicalName), `重复 canonicalName: ${entry.canonicalName}`);
+    canonicalNames.add(entry.canonicalName);
+
+    assert.ok(VALID_KINDS.has(entry.kind), `非法 kind: ${entry.kind}`);
+    assert.ok(VALID_VOLATILITY.has(entry.volatility), `非法 volatility: ${entry.volatility}`);
+    assert.equal(entry.sourceKind, "seed", `sourceKind 必须为 seed: ${entry.id}`);
+    assert.ok(typeof entry.confidence === "number" && entry.confidence >= 0 && entry.confidence <= 1);
+
+    assert.ok(Array.isArray(entry.aliases) && entry.aliases.length >= 1 && entry.aliases.length <= 12, `${entry.id} aliases 数量超界或为空`);
+    assert.ok(Array.isArray(entry.entities) && entry.entities.length >= 1 && entry.entities.length <= 10, `${entry.id} entities 数量超界或为空`);
+    assert.ok(Array.isArray(entry.associations) && entry.associations.length >= 2 && entry.associations.length <= 16, `${entry.id} associations 数量超界或为空`);
+
+    assert.ok(typeof entry.meaning === "string" && entry.meaning.length > 0 && codepointLength(entry.meaning) <= 120, `${entry.id} meaning 超长或为空`);
+    assert.ok(typeof entry.usageHint === "string" && entry.usageHint.length > 0 && codepointLength(entry.usageHint) <= 80, `${entry.id} usageHint 超长或为空`);
+    if (entry.firstSeen !== undefined && entry.firstSeen !== null) {
+      assert.ok(typeof entry.firstSeen === "string" && codepointLength(entry.firstSeen) <= 20, `${entry.id} firstSeen 超长`);
+    }
+
+    const fieldsToScan = [
+      entry.id,
+      entry.canonicalName,
+      entry.meaning,
+      entry.usageHint,
+      ...entry.aliases,
+      ...entry.entities,
+      ...entry.associations,
+    ];
+    for (const val of fieldsToScan) {
+      assert.ok(!BIDI_RE.test(val) && !ZERO_WIDTH_RE.test(val), `${entry.id} 含隐藏符`);
+      assert.ok(!URL_RE.test(val), `${entry.id} 含 URL`);
+      assert.ok(!PRIVACY_NUMBER_RE.test(val), `${entry.id} 含疑似隐私数字`);
+    }
+  }
+
+  const requiredNames = [
+    "朝鲜太阳梗",
+    "科比直升机",
+    "丁真雪豹电子烟",
+    "雷军爽文",
+    "蔡徐坤两年半",
+    "哈基米",
+    "红温",
+    "草台班子",
+    "牢大",
+    "抽象圣经",
+    "疯狂星期四",
+    "遥遥领先",
+    "尊嘟假嘟",
+    "小镇做题家",
+    "电子木鱼",
+  ];
+  for (const name of requiredNames) {
+    assert.ok(canonicalNames.has(name), `缺少必需核心种子词条：${name}`);
+  }
+
+  const koreaSun = entries.find((e) => e.canonicalName === "朝鲜太阳梗")!;
+  assert.ok(koreaSun.entities.includes("金正恩") && koreaSun.entities.includes("朝鲜"));
+  for (const assoc of ["太阳", "升温", "放晴", "恩情"]) {
+    assert.ok(koreaSun.associations.includes(assoc), `朝鲜太阳梗缺少关联意象：${assoc}`);
+  }
+});
+
+test("子进程 CLI：--seed --no-embed 幂等、--stats 准确、--search 命中朝鲜太阳梗 high、--rollback 恢复快照", () => {
+  const dbPath = join(WORK, "cli-basic.db");
+
+  const helpRes = runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
+  assert.equal(helpRes.status, 0);
+  assert.match(helpRes.stdout, /--probe/);
+  assert.match(helpRes.stdout, /--seed/);
+  assert.match(helpRes.stdout, /--search/);
+  assert.match(helpRes.stdout, /--sync/);
+  assert.match(helpRes.stdout, /--stats/);
+  assert.match(helpRes.stdout, /--rollback/);
+
+  const seed1 = runSlangCli(["--seed", "--no-embed"], { SLANG_DB_PATH: dbPath });
+  assert.equal(seed1.status, 0, seed1.stderr);
+  assert.match(seed1.stdout, /docker compose exec fish node scripts\/slang\.ts/);
+  assert.match(seed1.stdout, /meta\.vectors_rev/);
+
+  const seed2 = runSlangCli(["--seed", "--no-embed"], { SLANG_DB_PATH: dbPath });
+  assert.equal(seed2.status, 0, seed2.stderr);
+
+  const seedEntries = JSON.parse(readFileSync(SEED_PATH, "utf8")) as SlangEntryInput[];
+  const statsRes = runSlangCli(["--stats"], { SLANG_DB_PATH: dbPath });
+  assert.equal(statsRes.status, 0, statsRes.stderr);
+  assert.ok(statsRes.stdout.includes(String(seedEntries.length)), `stats 应包含总数 ${seedEntries.length}:\n${statsRes.stdout}`);
+
+  const searchOut = execFileSync(
+    process.execPath,
+    [CLI_PATH, "--search", "金正恩访华 华北普遍升温", "--entities", "金正恩", "--clues", "访华,升温"],
+    {
+      cwd: ROOT,
+      env: { ...process.env, SLANG_DB_PATH: dbPath },
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
+  assert.match(searchOut, /朝鲜太阳梗/);
+  assert.match(searchOut, /matchLevel:\s*high/);
+  assert.match(searchOut, /bridgeMatched:\s*true/);
+
+  // 制造一条修改历史并通过子进程 --rollback 回滚
+  const store = new SlangStore(dbPath);
+  const original = store.findByCanonicalName("朝鲜太阳梗")!;
+  store.upsertEntry(
+    {
+      ...original,
+      meaning: "临时被改坏的释义",
+    },
+    {
+      entity_alias: l2Normalize([1, 0, 0, 0]),
+      association: l2Normalize([1, 0, 0, 0]),
+      meaning: l2Normalize([1, 0, 0, 0]),
+    },
+    "test_mutation",
+  );
+  store.close();
+
+  const rollbackRes = runSlangCli(["--rollback", original.id], { SLANG_DB_PATH: dbPath });
+  assert.equal(rollbackRes.status, 0, rollbackRes.stderr);
+  assert.match(rollbackRes.stdout, /docker compose exec fish node scripts\/slang\.ts/);
+
+  const verifyStore = new SlangStore(dbPath);
+  try {
+    const restored = verifyStore.getEntry(original.id)!;
+    assert.equal(restored.meaning, original.meaning);
+    // 无 embedding key 时 rollback 不传 vectors，store 清空旧向量防漂移 (C4)
+    assert.equal(verifyStore.searchVectors(l2Normalize([1, 0, 0, 0]), 5).length, 0);
+  } finally {
+    verifyStore.close();
+  }
+});
+
+test("子进程 CLI：--probe、--seed（带向量）、--sync 与 --rollback（重算向量）脱敏且事务外算向量", async () => {
+  const secretKey = "sk-slang-test-secret-do-not-leak-987654";
+  const server = createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/v1/embeddings") {
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(body) as { input: string[]; dimensions?: number };
+        const dim = parsed.dimensions ?? 64;
+        const data = parsed.input.map((text, index) => {
+          const isSyncNew = text.includes("抽象新词测试");
+          const vec = Array.from({ length: dim }, (_, i) =>
+            isSyncNew ? (i === 1 ? 1 : 0) : (i === 0 ? 1 : 0),
+          );
+          return { index, embedding: vec };
+        });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data }));
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/chat/completions") {
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        connection: "close",
+      });
+      const payload = JSON.stringify({
+        entries: [
+          {
+            canonical_name: "抽象新词测试",
+            kind: "slang",
+            aliases: ["测试黑话"],
+            entities: ["测试实体"],
+            associations: ["测试", "玩梗"],
+            meaning: "用于子进程同步测试的互联网黑话释义",
+            usage_hint: "测试场景调侃使用",
+            volatility: "ephemeral",
+            first_seen: "2026-11",
+            confidence: 0.9,
+          },
+        ],
+        ignored_miss_ids: [],
+      });
+      const first = {
+        id: "sync-test-1",
+        object: "chat.completion.chunk",
+        model: "mock-chat",
+        choices: [{ index: 0, delta: { role: "assistant", content: payload }, finish_reason: null }],
+      };
+      const done = {
+        id: "sync-test-1",
+        object: "chat.completion.chunk",
+        model: "mock-chat",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      };
+      res.write(`data: ${JSON.stringify(first)}\n\n`);
+      res.write(`data: ${JSON.stringify(done)}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && req.url?.startsWith("/v2/")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          code: 200,
+          message: "ok",
+          data: [{ title: "测试实体什么梗爆火" }],
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+
+  const tempRoot = mkdtempSync(join(WORK, "fake-root-"));
+  try {
+    mkdirSync(join(tempRoot, "config"), { recursive: true });
+    writeFileSync(
+      join(tempRoot, "config", "models.json"),
+      JSON.stringify({
+        models: {
+          main: { provider: "mock", model: "mock-chat" },
+          embedding: { provider: "dashscope", model: "text-embedding-v4", dimensions: 64 },
+        },
+        providers: {
+          mock: {
+            api: "openai-completions",
+            baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+            models: [{ id: "mock-chat", input: ["text"] }],
+          },
+          dashscope: { api: "openai-completions", baseUrl: `http://127.0.0.1:${addr.port}/v1`, models: [{ id: "text-embedding-v4" }] },
+        },
+      }),
+    );
+    writeFileSync(
+      join(tempRoot, "config", "auth.json"),
+      JSON.stringify({
+        mock: { type: "api_key", key: "sk-mock-chat-key" },
+        dashscope: { type: "api_key", key: secretKey },
+      }),
+      { mode: 0o600 },
+    );
+
+    const miniSeedPath = join(tempRoot, "mini-seed.json");
+    const seedEntries = (JSON.parse(readFileSync(SEED_PATH, "utf8")) as SlangEntryInput[]).slice(0, 3);
+    writeFileSync(miniSeedPath, JSON.stringify(seedEntries, null, 2));
+
+    const dbPath = join(tempRoot, "var", "slang.db");
+    const env = {
+      YUGANG_ROOT: tempRoot,
+      PROMPT_ROOT: join(ROOT, "prompt"),
+      SLANG_DB_PATH: dbPath,
+      SIXTY_BASE_URL: `http://127.0.0.1:${addr.port}`,
+    };
+
+    const probeRes = await runSlangCliAsync(["--probe"], env);
+    assert.equal(probeRes.status, 0, probeRes.stderr);
+    assert.match(probeRes.stdout, /text-embedding-v4/);
+    assert.match(probeRes.stdout, /64/);
+    assert.ok(!probeRes.stdout.includes(secretKey) && !probeRes.stderr.includes(secretKey), "--probe 不得泄露 key");
+
+    const seedRes = await runSlangCliAsync(["--seed", miniSeedPath], env);
+    assert.equal(seedRes.status, 0, seedRes.stderr);
+
+    const store = new SlangStore(dbPath);
+    const first = store.getEntry(seedEntries[0]!.id)!;
+    assert.equal(store.stats().vectorizedEntries, 3);
+    store.upsertEntry({ ...first, meaning: "被改动待回滚" }, undefined, "mutation");
+    assert.equal(store.stats().vectorizedEntries, 2);
+    store.close();
+
+    const rollbackRes = await runSlangCliAsync(["--rollback", first.id], env);
+    assert.equal(rollbackRes.status, 0, rollbackRes.stderr);
+
+    const afterRollback = new SlangStore(dbPath);
+    try {
+      assert.equal(afterRollback.getEntry(first.id)!.meaning, first.meaning);
+      assert.equal(afterRollback.stats().vectorizedEntries, 3, "有 embedder 时 rollback 应重算并写回三视图向量");
+    } finally {
+      afterRollback.close();
+    }
+
+    const syncRes = await runSlangCliAsync(["--sync"], env);
+    assert.equal(syncRes.status, 0, syncRes.stderr);
+    assert.match(syncRes.stdout, /SlangSyncReport/);
+    assert.match(syncRes.stdout, /ingested:\s*1/);
+    assert.match(syncRes.stdout, /docker compose exec fish node scripts\/slang\.ts/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

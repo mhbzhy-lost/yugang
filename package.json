@@ -5,7 +5,7 @@
   "type": "module",
   "description": "鱼缸：基于 pi-durable 的 QQ 群「群员」，出口即能力",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "scripts": {
     "test": "node --test \"test/*.test.ts\"",
@@ -24,6 +24,7 @@
     "token": "node --env-file-if-exists=.env scripts/token.ts",
     "memes": "node --env-file-if-exists=.env scripts/memes.ts",
     "memory": "node --env-file-if-exists=.env scripts/memory.ts",
+    "slang": "node --env-file-if-exists=.env scripts/slang.ts",
     "tts": "node --env-file-if-exists=.env scripts/tts.ts",
     "deps": "node --env-file-if-exists=.env scripts/deps.ts",
     "smoke:news": "node scripts/news-real-model-smoke.ts && node scripts/news-runtime-smoke.ts",
