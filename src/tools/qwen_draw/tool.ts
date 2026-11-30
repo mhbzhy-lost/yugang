@@ -85,6 +85,7 @@ export function createQwenDrawTool(manifest: ToolManifest, deps: ToolPackageDeps
         deps.onLongWork?.("qwen_draw", round);
       };
       try {
+        const bp = deps.bypassOf?.(round);
         const png = await runQwenDraw(deps.comfyUrl, {
           prompt,
           ratio: args.ratio ?? "1:1",
@@ -92,6 +93,8 @@ export function createQwenDrawTool(manifest: ToolManifest, deps: ToolPackageDeps
           fast: args.fast === true,
           ...(ref ? { ref: { name: "", bytes: ref.bytes, ext: ref.ext } } : {}),
           ...(args.seed !== undefined ? { seed: args.seed } : {}),
+          ...(bp?.bypass !== undefined ? { bypass: bp.bypass } : {}),
+          ...(bp?.pbypass !== undefined ? { pbypass: bp.pbypass } : {}),
         }, onSubmitted, context.abortSignal);
         context.abortSignal?.throwIfAborted();
         const dir = join(root, "gen");

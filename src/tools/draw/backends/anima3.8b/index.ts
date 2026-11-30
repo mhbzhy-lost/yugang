@@ -82,6 +82,10 @@ function normalizeTagForm(text: string): string {
   return text.replace(/([A-Za-z0-9]+)_\(([^()]*)\)/g, (_m, head: string, inner: string) => `${head} \\(${inner.replace(/_/g, " ")}\\)`);
 }
 
+function stripTrailingComma(text: string): string {
+  return text.trim().replace(/,\s*$/, "");
+}
+
 function assertValidLora(file: string, weight: number, errorMessage: string): void {
   if (!/^[\w .@()-]+\.safetensors$/.test(file) || !Number.isFinite(weight) || weight < 0.4 || weight > 1.1) {
     throw new Error(errorMessage);
@@ -202,10 +206,12 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["7"].inputs.cfg = args.cfg ?? 4.5;
   graph["6"].inputs.width = args.width ?? 912;
   graph["6"].inputs.height = args.height ?? 1216;
-  const suffix = (args.bypass ? `, ${args.bypass}` : "") + (args.bypassP ? `, ${args.bypassP}` : "");
-  const inject = args.role?.inject ? `${escapeInjected(normalizeTagForm(args.role.inject))}, ` : "";
-  graph["4"].inputs.text = String(graph["4"].inputs.text) + inject + normalizeTagForm(args.prompt) + suffix;
-  graph["71"].inputs.text = String(graph["71"].inputs.text) + inject + normalizeTagForm(args.prompt) + suffix;
+  const inject = args.role?.inject ? escapeInjected(normalizeTagForm(args.role.inject)) : "";
+  const promptText = normalizeTagForm(args.prompt);
+  const quality4 = stripTrailingComma(String(graph["4"].inputs.text));
+  const quality71 = stripTrailingComma(String(graph["71"].inputs.text));
+  graph["4"].inputs.text = [args.bypass, args.bypassP, promptText, inject, quality4].filter(Boolean).join(", ");
+  graph["71"].inputs.text = [args.bypass, args.bypassP, promptText, inject, quality71].filter(Boolean).join(", ");
   if (args.style) {
     graph["88"] = loraLoader(["1", 0], ["2", 0], args.style.file, args.style.weight, loraMode);
     for (const id of ["7", "72"]) graph[id].inputs.model = ["88", 0];
@@ -266,7 +272,7 @@ function multiRoleTags(part: DrawMultiPart): string {
 }
 
 function partDesc(part: DrawMultiPart, pbypass?: string): string {
-  return [part.role ? escapeInjected(normalizeTagForm(multiRoleTags(part))) : "", normalizeTagForm(part.text), pbypass].filter(Boolean).join(", ");
+  return [pbypass, normalizeTagForm(part.text), part.role ? escapeInjected(normalizeTagForm(multiRoleTags(part))) : ""].filter(Boolean).join(", ");
 }
 
 // 姿态线初采样＝质量地板(含anime)+真实感细节词（无四轴/赛璐璐）；负向去 lips；
@@ -305,8 +311,8 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^2girls(?:\s|,)/i.test(args.prompt) ? args.prompt : `2girls, ${args.prompt}`;
-  const fullPrompt = floorPos + INTERACTION_STYLE + normalizeTagForm(commonPrompt) + (args.bypass ? `, ${args.bypass}` : "");
-  const initialPrompt = floorPos + INTERACTION_STYLE + normalizeTagForm(commonPrompt) + (args.bypass ? `, ${args.bypass}` : "");
+  const quality = [stripTrailingComma(floorPos), stripTrailingComma(INTERACTION_STYLE)].filter(Boolean).join(", ");
+  const initialPrompt = [args.bypass, normalizeTagForm(commonPrompt), quality].filter(Boolean).join(", ");
   for (let i = 0; i < 2; i++) {
     const part = args.parts[i];
     g["1"].inputs[`character${i + 1}`] = partDesc(part, args.pbypass);
@@ -353,7 +359,8 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     passClip = [String(chainId), 1];
     chainId++;
   }
-  g["71"].inputs = { text: `${fullPrompt}, ${passDesc}`, clip: passClip };
+  const passPositive = [args.bypass, normalizeTagForm(commonPrompt), passDesc, quality].filter(Boolean).join(", ");
+  g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
   Object.assign(g["72"].inputs, { model: passModel, seed: passSeed });
   applyHd(g, args.hd, "38");
@@ -405,10 +412,11 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^1girl(?:\s|,)/i.test(args.prompt) ? args.prompt : `1girl, solo, ${args.prompt}`;
-  const desc = [args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "", normalizeTagForm(args.part.text)].filter(Boolean).join(", ");
-  const suffix = (args.bypass ? `, ${args.bypass}` : "") + (args.pbypass ? `, ${args.pbypass}` : "");
-  const positive = `${floorPos}${INTERACTION_STYLE}${normalizeTagForm(commonPrompt)}${desc ? `, ${desc}` : ""}${suffix}`;
-  const passPositive = `${floorPos}${INTERACTION_STYLE}${normalizeTagForm(commonPrompt)}, ${desc}${suffix}`;
+  const partText = normalizeTagForm(args.part.text);
+  const roleInject = args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "";
+  const quality = [stripTrailingComma(floorPos), stripTrailingComma(INTERACTION_STYLE)].filter(Boolean).join(", ");
+  const positive = [args.bypass, args.pbypass, normalizeTagForm(commonPrompt), partText, roleInject, quality].filter(Boolean).join(", ");
+  const passPositive = positive;
   const hasLora = args.part.role?.lora !== undefined;
   if (hasLora) g["4"] = loraLoader(["1", 0], ["2", 0], args.part.role!.lora!.file, args.part.role!.lora!.weight, loraMode);
   else delete g["4"];

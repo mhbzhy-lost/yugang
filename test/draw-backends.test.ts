@@ -181,7 +181,9 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.deadline, 1_500_000);
   assert.equal(singleWithLora.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.deepEqual(singleWithLora.graph["11"]?.inputs.model, ["4", 0]);
-  assert.ok(String(singleWithLora.graph["7"]?.inputs.text).includes("claude_girl, orange hair"));
+  const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
+  assert.ok(singlePos.startsWith("bp1, bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, masterpiece, "));
+  assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
 
   const singleDegraded = anima38bBackend.buildGraph({
     mode: "single",
@@ -211,7 +213,11 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     seed: 202,
     role: { inject: "claude_girl, orange hair", lora: { file: "claude.safetensors", weight: 1 } },
     style: { file: "hsr.safetensors", weight: 0.7 },
+    bypass: "bp_fast",
+    pbypass: "pb_fast",
   });
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair, masterpiece, "));
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair, masterpiece, "));
   assert.equal(fastWithLora.workingVariant, "draw_fast");
   assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
   assert.equal(fastWithLora.outputNode, "9");
@@ -305,8 +311,9 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(multiWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(multiWithLora.graph["94"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(multiWithLora.graph["95"]?.class_type, "UpscaleModelLoader");
-  assert.ok(String(multiWithLora.graph["60"]?.inputs.base_prompt).includes("bp_common"));
-  assert.ok(String(multiWithLora.graph["1"]?.inputs.character1).includes("bp_part"));
+  assert.ok(String(multiWithLora.graph["60"]?.inputs.base_prompt).startsWith("bp_common, 2girls, talking in cafe, masterpiece, "));
+  assert.ok(String(multiWithLora.graph["71"]?.inputs.text).startsWith("bp_common, 2girls, talking in cafe, bp_part, on left, smiling, claude_girl, orange hair, bp_part, on right, waving, aigirls, blue hair, masterpiece, "));
+  assert.equal(String(multiWithLora.graph["1"]?.inputs.character1), "bp_part, on left, smiling, claude_girl, orange hair");
 
   const multiDegraded = anima38bBackend.buildGraph({
     mode: "multi",

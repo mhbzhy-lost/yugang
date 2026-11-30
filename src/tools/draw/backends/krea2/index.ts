@@ -77,10 +77,10 @@ export const krea2Backend: DrawBackend = {
     graph["7"].inputs.steps = request.fast ? 8 : 12;
 
     const parts = [
-      request.role?.inject ? escapeInjected(request.role.inject) : "",
-      request.prompt,
       request.bypass ?? "",
       request.pbypass ?? "",
+      request.prompt,
+      request.role?.inject ? escapeInjected(request.role.inject) : "",
     ].filter(Boolean);
     graph["5"].inputs.text = parts.join(", ");
 
