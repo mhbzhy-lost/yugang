@@ -882,3 +882,100 @@ test("S4 回归: 非 JSON 输出 missesProcessed === 0、字符串 miss_id 兼�
     store.close();
   }
 });
+
+test("Hotlist 调优: 跨平台不同措辞标题按 CJK 2-gram 词元重叠模糊聚类", async () => {
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/v2/bili")) {
+      return new Response(
+        JSON.stringify({ code: 200, data: [{ title: "12月超级大回暖将至" }] }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/v2/zhihu")) {
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: [{ title: "12月初全国多地将迎大回暖，湖北、湖南等地最高气温将超30℃" }],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 });
+  };
+
+  const candidates = await fetchSlangHotlistCandidates({
+    api60sRoot: "http://sixty.local",
+    sources: ["weibo_hot", "baidu_hot", "zhihu_hot", "bili_hot"],
+    fetchImpl: fakeFetch,
+  });
+
+  const merged = candidates.find((c) => c.crossSourceCount === 2);
+  assert.ok(merged, "不同措辞的同一事件应模糊聚类为跨平台簇");
+  assert.ok(merged!.sources.includes("bili_hot"));
+  assert.ok(merged!.sources.includes("zhihu_hot"));
+  assert.equal(candidates.length, 1, "两平台标题应合入同一簇而非各留一条");
+});
+
+test("Hotlist 调优: B 站真实玩梗标题过筛、硬新闻过滤与短标题保底", async () => {
+  const longDailyTitle = "今天天气很好我和朋友一起出门散步顺便买了一杯奶茶和一份炸鸡当作下午茶";
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/v2/bili")) {
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: [
+            { title: "看许飞厉娜互动我的内心belike" },
+            { title: "绝区零fes现场COS梦露蹲" },
+            { title: "神舟23号载人飞船返回纪实" },
+            { title: "用高水平法治护航新质生产力发展" },
+            { title: "猫咪第一次看到雪愣住不动" },
+            { title: longDailyTitle },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 });
+  };
+
+  const candidates = await fetchSlangHotlistCandidates({
+    api60sRoot: "http://sixty.local",
+    sources: ["bili_hot"],
+    fetchImpl: fakeFetch,
+  });
+  const titles = candidates.map((c) => c.title);
+  assert.ok(titles.includes("看许飞厉娜互动我的内心belike"), "belike 信号应过筛");
+  assert.ok(titles.includes("绝区零fes现场COS梦露蹲"), "COS/蹲 信号应过筛（i 标志）");
+  assert.ok(!titles.includes("神舟23号载人飞船返回纪实"), "硬新闻不得进入候选");
+  assert.ok(!titles.includes("用高水平法治护航新质生产力发展"), "硬新闻不得进入候选");
+  assert.ok(titles.includes("猫咪第一次看到雪愣住不动"), "B 站短标题保底应进入 LLM 二筛");
+  assert.ok(!titles.includes(longDailyTitle), "超过 26 字的无信号日常标题不保底");
+});
+
+test("Hotlist 调优: 同一来源内相似标题不计跨平台", async () => {
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/v2/bili")) {
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: [{ title: "某主播直播翻车现场" }, { title: "某主播直播翻车现场合集" }],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 });
+  };
+
+  const candidates = await fetchSlangHotlistCandidates({
+    api60sRoot: "http://sixty.local",
+    sources: ["bili_hot"],
+    fetchImpl: fakeFetch,
+  });
+  assert.ok(candidates.length >= 1);
+  for (const c of candidates) {
+    assert.equal(c.crossSourceCount, 1, "同源相似标题不得虚增跨平台计数");
+  }
+});

@@ -45,7 +45,16 @@ const HOTLIST_TITLE_MAX = 200;
 const MAX_HOTLIST_CANDIDATES = 40;
 
 const MEME_SIGNAL_RE =
-  /(?:什么梗|啥梗|热梗|玩梗|新梗|老梗|烂梗|地狱|外号|绰号|黑话|黑称|抽象|二创|鬼畜|名场面|整活|梗图|表情包|出处|什么意思|啥意思|为什么叫|怎么火的|破防|红温|绷不住|难绷|草台班子|神人|逆天|典中典)/;
+  /(?:什么梗|啥梗|热梗|玩梗|新梗|老梗|烂梗|地狱|外号|绰号|黑话|黑称|抽象|二创|鬼畜|名场面|整活|整大活|梗图|表情包|出处|什么意思|啥意思|为什么叫|怎么火的|破防|红温|绷不住|难绷|草台班子|神人|逆天|典中典|belike|爆火|出圈|名言|玩坏|翻车|模仿|变装|配音|弹幕|cos|蹲|热议|火了|名梗)/i;
+
+/** 硬新闻特征词：B 站短标题保底通道的排除闸（时政/航天/天气预警等无玩梗可能的标题）。 */
+const HARD_NEWS_RE =
+  /(?:法治|生产力|国资委|载人飞船|调查组|经济衰退|GDP|核爆|大屠杀|财政|国务院|航天员|气象|预警)/i;
+
+/** B 站短标题保底：只扫描前 12 条，长度 4–26 字且无硬新闻特征的无信号标题送 LLM 二筛。 */
+const BILI_FALLBACK_SCAN = 12;
+const BILI_FALLBACK_MIN_LEN = 4;
+const BILI_FALLBACK_MAX_LEN = 26;
 
 const defaultHealthStates = new Map<SlangHotlistSourceId, HotlistHealthState>();
 
@@ -64,6 +73,54 @@ function normalizeClusterKey(title: string): string {
     .normalize("NFKC")
     .toLowerCase()
     .replace(/[\s\p{P}\p{S}]/gu, "");
+}
+
+/** 模糊聚类词元：CJK 连续段切 2-gram（单字段保留单字）+ ASCII 词元（小写字母/数字串）。 */
+function clusterTokens(key: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const match of key.matchAll(/[a-z0-9]+/g)) tokens.add(match[0]);
+  for (const match of key.matchAll(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+/g)) {
+    const chars = [...match[0]];
+    if (chars.length === 1) {
+      tokens.add(chars[0]!);
+      continue;
+    }
+    for (let i = 0; i < chars.length - 1; i++) tokens.add(chars[i]! + chars[i + 1]!);
+  }
+  return tokens;
+}
+
+interface TitleCluster {
+  title: string;
+  key: string;
+  sources: Set<SlangHotlistSourceId>;
+  tokens: Set<string>;
+  mergedInto?: TitleCluster;
+}
+
+/**
+ * 跨平台相似判定：共享有效词元 >= 3 且 intersection / min(sizeA, sizeB) >= 0.35，
+ * 或较短规范串长度 >= 4 且被另一平台规范串包含。
+ */
+function clustersSimilar(a: TitleCluster, b: TitleCluster): boolean {
+  const [shortKey, longKey] = a.key.length <= b.key.length ? [a.key, b.key] : [b.key, a.key];
+  if (shortKey.length >= 4 && longKey.includes(shortKey)) return true;
+  const [small, large] = a.tokens.size <= b.tokens.size ? [a.tokens, b.tokens] : [b.tokens, a.tokens];
+  if (small.size === 0) return false;
+  let intersection = 0;
+  for (const token of small) if (large.has(token)) intersection += 1;
+  return intersection >= 3 && intersection / small.size >= 0.35;
+}
+
+function sourcesDisjoint(a: Set<SlangHotlistSourceId>, b: Set<SlangHotlistSourceId>): boolean {
+  for (const source of a) if (b.has(source)) return false;
+  return true;
+}
+
+function clusterRoot(cluster: TitleCluster): TitleCluster {
+  let current = cluster;
+  while (current.mergedInto) current = current.mergedInto;
+  return current;
 }
 
 function cleanHotlistTitle(rawTitle: string): string {
@@ -242,14 +299,15 @@ export async function fetchSlangHotlistCandidates(options: {
     }),
   );
 
-  const clusters = new Map<string, { title: string; sources: Set<SlangHotlistSourceId> }>();
+  // 第一遍：精确归一化聚类
+  const clusters = new Map<string, TitleCluster>();
   for (const { source, titles } of fetchedBySource) {
     for (const title of titles) {
       const key = normalizeClusterKey(title);
       if (!key) continue;
       let cluster = clusters.get(key);
       if (!cluster) {
-        cluster = { title, sources: new Set([source]) };
+        cluster = { title, key, sources: new Set([source]), tokens: clusterTokens(key) };
         clusters.set(key, cluster);
       } else {
         cluster.sources.add(source);
@@ -257,17 +315,55 @@ export async function fetchSlangHotlistCandidates(options: {
     }
   }
 
+  // 第二遍：跨平台模糊聚类（仅合并来源不相交的簇，同源相似标题不计跨平台）
+  const uniqueClusters = [...clusters.values()];
+  for (let i = 0; i < uniqueClusters.length; i++) {
+    const a = uniqueClusters[i]!;
+    if (a.mergedInto) continue;
+    for (let j = i + 1; j < uniqueClusters.length; j++) {
+      const b = uniqueClusters[j]!;
+      if (b.mergedInto) continue;
+      if (!sourcesDisjoint(a.sources, b.sources)) continue;
+      if (!clustersSimilar(a, b)) continue;
+      for (const source of b.sources) a.sources.add(source);
+      b.mergedInto = a;
+    }
+  }
+
   const kept: HotlistCandidate[] = [];
-  for (const cluster of clusters.values()) {
-    const sources = Array.from(cluster.sources);
-    const crossSourceCount = sources.length;
+  const keptClusters = new Set<TitleCluster>();
+  for (const cluster of uniqueClusters) {
+    if (cluster.mergedInto) continue;
+    const crossSourceCount = cluster.sources.size;
     if (crossSourceCount >= 2 || MEME_SIGNAL_RE.test(cluster.title)) {
       kept.push({
         title: cluster.title,
-        sources,
+        sources: Array.from(cluster.sources),
         crossSourceCount,
       });
+      keptClusters.add(cluster);
     }
+  }
+
+  // B 站短标题保底：中文热梗主阵地前 12 条中，未命中正则但长度 4–26 字、
+  // 无硬新闻特征的标题也作候选送 LLM 二筛（由 slang-extract 四道防污染闸门把关）。
+  const biliTitles = fetchedBySource.find((entry) => entry.source === "bili_hot")?.titles ?? [];
+  for (const title of biliTitles.slice(0, BILI_FALLBACK_SCAN)) {
+    const exact = clusters.get(normalizeClusterKey(title));
+    if (!exact) continue;
+    const cluster = clusterRoot(exact);
+    if (keptClusters.has(cluster)) continue;
+    if (!MEME_SIGNAL_RE.test(title)) {
+      const len = [...title].length;
+      if (len < BILI_FALLBACK_MIN_LEN || len > BILI_FALLBACK_MAX_LEN) continue;
+      if (HARD_NEWS_RE.test(title)) continue;
+    }
+    kept.push({
+      title,
+      sources: Array.from(cluster.sources),
+      crossSourceCount: cluster.sources.size,
+    });
+    keptClusters.add(cluster);
   }
 
   kept.sort((a, b) => b.crossSourceCount - a.crossSourceCount);
