@@ -5,6 +5,7 @@ export const DRAW_MODEL_KEYS = [
   "Anima DeltaMix 2.9B V8",
   "MiaoMiao_Anima_LH3D2.9B_1.0",
   "NovaAnimeAMV70",
+  "HoocH_Hentai_v20",
   "oneObsessionAnima_v40",
   "Krea 2 Anime-tuned",
 ] as const;
@@ -42,6 +43,12 @@ const SPECS: readonly DrawModelSpec[] = [
     backendId: "anima2.9b",
     file: "NovaAnimeAMV70.safetensors",
     label: "Nova Anime AM v7.0 (2.9B)",
+  },
+  {
+    key: "HoocH_Hentai_v20",
+    backendId: "anima2.9b",
+    file: "HoocH_Hentai_v20.safetensors",
+    label: "Hooch Anima v2.0 (2.9B)",
   },
   {
     key: "oneObsessionAnima_v40",
