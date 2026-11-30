@@ -18,6 +18,7 @@ const CONFIG_PATH = join(WORK, "fish.config.json");
 process.env.YUGANG_FISH_CONFIG = CONFIG_PATH;
 
 const { FISH_CONFIG_FIELDS, createConfigLoader, loadFishConfig } = await import("../src/fish-config.ts");
+const { DRAW_BACKEND_IDS } = await import("../src/tools/draw/backends/ids.ts");
 const { FISH_CONFIG_PATH } = await import("../src/paths.ts");
 const { loadPrompts } = await import("../src/prompt/index.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
@@ -174,7 +175,7 @@ test("文档、模板与分层约束：TOOL.md 与 fish.config.example 同步登
   const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
   const row = toolMd.split("\n").find((line) => line.startsWith("| drawBackend |"));
   assert.ok(row, "config 的 TOOL.md 字段表缺 drawBackend 行");
-  for (const word of ["字符串", "热加载", "anima3.8b", "显存驻留", "it/s"]) {
+  for (const word of ["字符串", "热加载", "anima3.8b", "显存驻留", "it/s", ...DRAW_BACKEND_IDS]) {
     assert.ok(row.includes(word), `drawBackend 行缺「${word}」：${row}`);
   }
 
@@ -183,7 +184,9 @@ test("文档、模板与分层约束：TOOL.md 与 fish.config.example 同步登
     _drawBackend?: unknown;
   };
   assert.equal(example.drawBackend, "anima3.8b");
-  assert.ok(typeof example._drawBackend === "string" && example._drawBackend.includes("anima3.8b"), "fish.config.example 缺 _drawBackend 注释");
+  for (const id of DRAW_BACKEND_IDS) {
+    assert.ok(typeof example._drawBackend === "string" && example._drawBackend.includes(id), `fish.config.example _drawBackend 注释缺 ${id}`);
+  }
   const checkRes = spec().check(example.drawBackend);
   assert.ok(checkRes.ok);
 

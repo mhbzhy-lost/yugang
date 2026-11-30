@@ -82,7 +82,7 @@ function sendJson(res: ServerResponse, data: unknown, status = 200): void {
 test("零 IO ids.ts 与分层红线：不含 fs / fish-config 依赖", async () => {
   const ids = await import("../src/tools/draw/backends/ids.ts");
   assert.equal(ids.DEFAULT_DRAW_BACKEND, "anima3.8b");
-  assert.deepEqual(ids.DRAW_BACKEND_IDS, ["anima3.8b"]);
+  assert.deepEqual(ids.DRAW_BACKEND_IDS, ["anima3.8b", "anima2.9b", "anima2b", "krea2"]);
 
   const idsSource = readFileSync(join(ROOT, "src/tools/draw/backends/ids.ts"), "utf8");
   assert.ok(!/from\s+["']node:/.test(idsSource), "ids.ts 不应引入 node:* 模块");
@@ -90,9 +90,13 @@ test("零 IO ids.ts 与分层红线：不含 fs / fish-config 依赖", async () 
 
   for (const rel of [
     "src/tools/draw/engine.ts",
+    "src/tools/draw/models.ts",
     "src/tools/draw/backends/types.ts",
     "src/tools/draw/backends/registry.ts",
     "src/tools/draw/backends/anima3.8b/index.ts",
+    "src/tools/draw/backends/anima2.9b/index.ts",
+    "src/tools/draw/backends/anima2b/index.ts",
+    "src/tools/draw/backends/krea2/index.ts",
   ]) {
     const src = readFileSync(join(ROOT, rel), "utf8");
     assert.ok(!src.includes("fish-config"), `${rel} 严禁 import fish-config.ts`);

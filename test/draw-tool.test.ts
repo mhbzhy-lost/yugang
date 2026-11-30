@@ -337,6 +337,12 @@ test("全部 7 类严格能力预检：均在 onLongWork / onSubmitted 前拒绝
   const styleBackendErr = await h.expectReject({ prompt: "1girl", style: "hsr" }, "conv-r1", "r1");
   assert.match(styleBackendErr, /没有「hsr」对应的画风 LoRA/);
 
+  // 5. model 类型错误（第 1 段校验）与未知 model key（第 3 段校验）
+  const modelTypeErr = await h.expectReject({ prompt: "1girl", model: 123 }, "conv-r1", "r1");
+  assert.equal(modelTypeErr, h.prompts.messages["draw_model_type"]);
+  const modelUnknownErr = await h.expectReject({ prompt: "1girl", model: "sdxl-missing" }, "conv-r1", "r1");
+  assert.match(modelUnknownErr, /sdxl-missing/);
+
   // 上述全部拒绝均未触发 onLongWork 与 execGraph，且同轮未锁死可重试成功
   assert.equal(h.longWorks.length, 0);
   assert.equal(h.execCalls.length, 0);
@@ -471,6 +477,8 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
   }
   for (const added of [
     "draw_backend_unknown",
+    "draw_model_type",
+    "draw_model_unknown",
     "draw_mode_unsupported",
     "draw_hd_unsupported",
     "draw_style_mode_unsupported",
@@ -651,4 +659,72 @@ test("qwen_draw 参数非法时不触发 onLongWork", async () => {
   await assert.rejects(() => tool.execute({ prompt: "a cat", ratio: "99:1" } as never, api, {} as never));
   await assert.rejects(() => tool.execute({ prompt: "a cat", ref: "inbound/missing.png" } as never, api, {} as never));
   assert.equal(longWorkCalls, 0, "参数或 ref 非法时不得触发 onLongWork");
+});
+
+test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨族隔离与省略回退", async () => {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const graphs: Array<Record<string, { class_type: string; inputs: Record<string, unknown> }>> = [];
+  let defaultBackend = "anima3.8b";
+
+  const tool = createDrawTool(manifests.get("draw")!, {
+    prompts,
+    mediaRoot: WORK,
+    comfyUrl: "http://127.0.0.1:18190/",
+    drawBackend: () => defaultBackend,
+    drawExec: async (_url, graph, opts) => {
+      graphs.push(graph);
+      opts.onSubmitted();
+      return PNG;
+    },
+    react: () => {},
+  });
+
+  let seq = 0;
+  const run = async (args: Record<string, unknown>) => {
+    seq += 1;
+    const conv = `conv-real-model-${seq}`;
+    const api = {
+      conversationId: conv,
+      callId: `c-${seq}`,
+      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [`r-${seq}`] } } : undefined),
+      commit: async () => {},
+    } as never;
+    return await tool.execute(args as never, api, {} as never);
+  };
+
+  // 1. 同族切换：2.9v8 与 2.9v7.5 共享 anima2.9b workflow 仅换 unet_name
+  await run({ prompt: "smile", model: "2.9v8", fast: true });
+  assert.equal(graphs[0]!["1"]?.inputs.unet_name, "2.9V8.safetensors");
+  await run({ prompt: "smile", model: "2.9v7.5", fast: true });
+  assert.equal(graphs[1]!["1"]?.inputs.unet_name, "2.9DeMixV7.5.safetensors");
+
+  // 2. moody-krea2 走 krea2 单阶段管线，拒绝 multi/style，角色降级纯 tag 不插 LoRA
+  await run({ prompt: "a girl at dusk", model: "moody-krea2", character: "claude", fast: true });
+  assert.equal(graphs[2]!["1"]?.inputs.unet_name, "Moody-Krea2-Mix-v7-fp8.safetensors");
+  assert.equal(graphs[2]!["2"]?.inputs.type, "krea2");
+  assert.ok(!Object.values(graphs[2]!).some((n) => n.class_type.includes("Lora") || n.class_type.includes("LoRA")));
+  await assert.rejects(
+    () => run({ prompt: "park", model: "moody-krea2", characters: [{ description: "a" }, { description: "b" }] }),
+    /双人同框模式/,
+  );
+  await assert.rejects(
+    () => run({ prompt: "a girl", model: "moody-krea2", style: "hsr", fast: true }),
+    new RegExp(prompts.messages["draw_style_mode_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+  );
+
+  // 3. one-obsession 走 anima2b 原生 LoraLoader，拒绝 multi
+  await run({ prompt: "smile", model: "one-obsession", character: "claude", fast: true });
+  assert.equal(graphs[3]!["1"]?.inputs.unet_name, "oneObsessionAnima_v40.safetensors");
+  assert.equal(graphs[3]!["93"]?.class_type, "LoraLoader");
+  await assert.rejects(
+    () => run({ prompt: "park", model: "one-obsession", characters: [{ description: "a" }, { description: "b" }] }),
+    /双人同框模式/,
+  );
+
+  // 4. 省略 model 时回退到 drawBackend 默认底模
+  defaultBackend = "anima2.9b";
+  await run({ prompt: "smile", fast: true });
+  assert.equal(graphs[4]!["1"]?.inputs.unet_name, "2.9V8.safetensors");
 });

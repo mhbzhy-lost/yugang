@@ -14,10 +14,12 @@ import { enqueueOutbound, isQuoteForced, type OutboundPayload } from "../say-sha
 import { ComfyBusy, ComfyExecutionFailed, execGraph, runExclusive, uploadRefImage, type DrawStage } from "./engine.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend, validateAllDrawBackends } from "./backends/registry.ts";
+import { resolveDrawModel } from "./models.ts";
 import type { DrawLoraRef, DrawMode, DrawMultiPart, DrawRatio, DrawRoleInput } from "./backends/types.ts";
 
 interface DrawArgs {
   prompt: string;
+  model?: string;
   style?: string;
   ratio?: string;
   hd?: boolean;
@@ -87,6 +89,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (!deps.comfyUrl) throw new Error(deps.prompts.messages["draw_off"] ?? "draw_off");
       if (args.hd !== undefined && typeof args.hd !== "boolean") throw new Error(deps.prompts.messages["draw_hd"] ?? "draw_hd");
       if (args.fast !== undefined && typeof args.fast !== "boolean") throw new Error(deps.prompts.messages["draw_fast"] ?? "draw_fast");
+      if (args.model !== undefined && typeof args.model !== "string") throw new Error(deps.prompts.messages["draw_model_type"] ?? "draw_model_type");
       if (args.character !== undefined && typeof args.character !== "string") throw new Error(deps.prompts.messages["draw_character_type"] ?? "draw_character_type");
       if (args.style !== undefined && typeof args.style !== "string") throw new Error(deps.prompts.messages["draw_style_type"] ?? "draw_style_type");
       if (args.ref !== undefined && typeof args.ref !== "string") throw new Error(renderTemplate(deps.prompts.messages["draw_ref_type"] ?? "{{ref}}", { ref: String(args.ref) }));
@@ -115,10 +118,22 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       };
       assertRoundAvailable();
 
-      // 3. 热读后端
-      const backendId = deps.drawBackend?.() ?? DEFAULT_DRAW_BACKEND;
+      // 3. 解析模型与后端（传了 model 则按注册表自动匹配族后端与底模文件；省略则沿用 drawBackend 默认底模）
+      let backendId: string;
+      let modelFile: string | undefined;
+      if (args.model !== undefined) {
+        const spec = resolveDrawModel(args.model);
+        if (!spec) {
+          throw new Error(renderTemplate(deps.prompts.messages["draw_model_unknown"] ?? "{{key}}", { key: args.model }));
+        }
+        backendId = spec.backendId;
+        modelFile = spec.file;
+      } else {
+        backendId = deps.drawBackend?.() ?? DEFAULT_DRAW_BACKEND;
+      }
       const backend = getDrawBackend(backendId, deps.drawBackends);
       if (!backend) throw new Error(deps.prompts.messages["draw_backend_unknown"] ?? "draw_backend_unknown");
+      const resolvedModelFile = modelFile ?? backend.defaultModelFile;
 
       // 4. 推导 mode 与 fast
       const mode: DrawMode = args.characters !== undefined ? "multi" : args.ref !== undefined ? "ref" : args.fast === true ? "fast" : "single";
@@ -197,6 +212,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             width,
             height,
             hd: args.hd === true,
+            ...(resolvedModelFile ? { modelFile: resolvedModelFile } : {}),
             ...(role ? { role } : {}),
             ...(style ? { style } : {}),
             ...(parts ? { parts } : {}),

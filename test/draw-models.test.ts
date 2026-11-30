@@ -1,8 +1,13 @@
 /** 内置底模注册表与多族后端 ID 契约测试。 */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 test("内置 5 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
@@ -55,4 +60,11 @@ test("每个底模声明的 backendId 都已登记在 DRAW_BACKEND_IDS 中", () 
   for (const spec of DRAW_MODELS.values()) {
     assert.ok(allowed.has(spec.backendId), `unknown backendId: ${spec.backendId}`);
   }
+});
+
+test("draw/schema.json 的 model.enum 与 DRAW_MODEL_KEYS 严格同步", () => {
+  const schema = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "schema.json"), "utf8")) as {
+    parameters?: { properties?: { model?: { enum?: unknown } } };
+  };
+  assert.deepEqual(schema.parameters?.properties?.model?.enum, [...DRAW_MODEL_KEYS]);
 });

@@ -7,7 +7,11 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 用户消息里出现 **qwen-image** 关键词（或明确要「Qwen 画的」）时改用 qwen_draw——那是另一条
 自然语言管线；本工具只吃 danbooru tag，别把两种写法混着用。
 
-当前使用的本地底模由主人在 `fish.config.json` 中通过 `drawBackend` 热配置控制（模型侧不指定也不感知具体底模名）。不同底模支持的模式与能力可能不同；若当前底模不支持某项模式或参数（如快速模式、改图、高清、双人同框、某模式下的 style 或双人构图参数），工具会在提交前直接返回明确拒绝原因，不会静默降级——按提示去掉对应参数或调整写法后重试即可。
+画图工作流由你选择的 **底模（`model`）与模式（默认单人 / `fast` 快速 / `characters` 双人 / `ref` 改图 / 空 prompt 自定义）共同自动匹配**，无需关心底层 ComfyUI 节点。不传 `model` 时沿用主人在 `fish.config.json` 中 `drawBackend` 配置的默认底模。内置可选底模：
+- Anima 族（`deltamix-3.8b` 默认、`2.9v8`、`2.9v7.5`、`one-obsession`）：吃英文 danbooru tag，共享角色与画风 LoRA；其中 `one-obsession` 仅支持单人/快速/改图，不支持双人 `characters`。
+- Krea2 族（`moody-krea2`）：吃英文自然语言长句（场景+人物+动作+光影），单阶段出图极快；支持单人/快速/改图/高清，不支持双人 `characters` 与 `style`（传 `character` 时仅注入外观描述、不挂 LoRA）。
+
+不同底模支持的模式与能力不同；若所选底模不支持某项模式或参数（如快速模式、改图、高清、双人同框、某模式下的 style 或双人构图参数），工具会在提交前直接返回明确拒绝原因，不会静默降级——按提示换底模、去掉对应参数或调整写法后重试即可。
 
 画法两种：
 - 从零画：不填 ref，按 prompt 画；ratio 选横图/方图/竖图，默认 3:4。

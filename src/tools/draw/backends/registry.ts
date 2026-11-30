@@ -1,9 +1,15 @@
 import { DRAW_BACKEND_IDS } from "./ids.ts";
 import type { DrawBackend } from "./types.ts";
 import { anima38bBackend } from "./anima3.8b/index.ts";
+import { anima29bBackend } from "./anima2.9b/index.ts";
+import { anima2bBackend } from "./anima2b/index.ts";
+import { krea2Backend } from "./krea2/index.ts";
 
 export const DRAW_BACKENDS: ReadonlyMap<string, DrawBackend> = new Map<string, DrawBackend>([
   [anima38bBackend.id, anima38bBackend],
+  [anima29bBackend.id, anima29bBackend],
+  [anima2bBackend.id, anima2bBackend],
+  [krea2Backend.id, krea2Backend],
 ]);
 
 const expectedIds = new Set<string>(DRAW_BACKEND_IDS);

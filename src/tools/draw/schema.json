@@ -4,7 +4,18 @@
     "properties": {
       "prompt": {
         "type": "string",
-        "description": "画面描述。一律英文 danbooru tag/短语、逗号分隔（先查词表拿准词，不要写中文）；负向词表是内置预设，不要在这里写「不要出现什么」。用户明确要「自定义画图」时传空字符串，内容交给角色词表与机械前缀。非人物题材（风景/动物/物品）建议传 fast=true"
+        "description": "画面描述。Anima 系列底模用英文 danbooru tag/短语、逗号分隔（先查词表拿准词，不要写中文）；moody-krea2 底模用英文自然语言长句描述画面与光影；负向词表是内置预设，不要在这里写「不要出现什么」。用户明确要「自定义画图」时传空字符串，内容交给角色词表与机械前缀。非人物题材（风景/动物/物品）建议传 fast=true"
+      },
+      "model": {
+        "type": "string",
+        "enum": [
+          "deltamix-3.8b",
+          "2.9v8",
+          "2.9v7.5",
+          "one-obsession",
+          "moody-krea2"
+        ],
+        "description": "可选：指定本地画图底模（不填走默认底模）；与模式（单人/快速/双人/改图）共同自动匹配对应工作流。deltamix-3.8b、2.9v8、2.9v7.5、one-obsession 属 Anima 族（英文 danbooru tag，共享角色与画风 LoRA，one-obsession 不支持双人）；moody-krea2 属 Krea2 族（英文自然语言长句、出图快，不支持双人与 style）"
       },
       "style": {
         "type": "string",
