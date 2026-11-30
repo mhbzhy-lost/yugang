@@ -404,7 +404,7 @@ async function cmdRollback(args: readonly string[]): Promise<number> {
 
   // 在写事务外先读取上一版历史快照并按需计算向量，防止长事务持锁或旧向量漂移 (C4 + S11)
   let snapshot: SlangEntryInput | undefined;
-  const ro = new DatabaseSync(SLANG_DB_PATH, { readOnly: true });
+  const ro = new DatabaseSync(SLANG_DB_PATH, { readOnly: true, timeout: 5000 });
   try {
     const row = ro
       .prepare("SELECT snapshot_json FROM entry_history WHERE entry_id = ? ORDER BY id DESC LIMIT 1")

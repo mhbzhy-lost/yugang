@@ -382,6 +382,9 @@ export class SlangStore {
           )
           .run(entry.id, JSON.stringify(prev), reason, now);
 
+        const nextCreatedAt = prev.archived ? now : prev.createdAt;
+        const nextLastHitAt = prev.archived ? null : prev.lastHitAt;
+
         this.db
           .prepare(
             `UPDATE entries SET
@@ -397,6 +400,8 @@ export class SlangStore {
               confidence = ?,
               source_kind = ?,
               archived = 0,
+              last_hit_at = ?,
+              created_at = ?,
               updated_at = ?
             WHERE id = ?`,
           )
@@ -412,6 +417,8 @@ export class SlangStore {
             entry.firstSeen ?? null,
             entry.confidence,
             entry.sourceKind,
+            nextLastHitAt,
+            nextCreatedAt,
             now,
             entry.id,
           );
@@ -526,15 +533,18 @@ export class SlangStore {
   searchVectors(
     queryVec: Float32Array,
     limit = 20,
+    options?: { views?: readonly SlangVectorView[] },
   ): { entryId: string; score: number; bestView: SlangVectorView }[] {
     if (limit <= 0 || queryVec.length === 0) return [];
     this.ensureCacheFresh();
+    const allowedViews =
+      options?.views && options.views.length > 0 ? options.views : SLANG_VECTOR_VIEWS;
 
     const results: { entryId: string; score: number; bestView: SlangVectorView }[] = [];
     for (const [entryId, views] of this.vectorCache) {
       let bestScore = -Infinity;
       let bestView: SlangVectorView | undefined;
-      for (const view of SLANG_VECTOR_VIEWS) {
+      for (const view of allowedViews) {
         const vec = views[view];
         if (!vec || vec.length !== queryVec.length) continue;
         const score = cosineSimilarity(queryVec, vec);
@@ -550,6 +560,18 @@ export class SlangStore {
 
     results.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.entryId.localeCompare(b.entryId)));
     return results.slice(0, limit);
+  }
+
+  scoreEntryView(
+    entryId: string,
+    view: SlangVectorView,
+    queryVec: Float32Array,
+  ): number | undefined {
+    if (queryVec.length === 0) return undefined;
+    this.ensureCacheFresh();
+    const vec = this.vectorCache.get(entryId)?.[view];
+    if (!vec || vec.length !== queryVec.length) return undefined;
+    return cosineSimilarity(queryVec, vec);
   }
 
   listActiveEntries(): SlangEntry[] {
@@ -833,7 +855,12 @@ export class SlangStore {
     const nextTerms = new Map<string, Set<string>>();
 
     const activeRows = this.db
-      .prepare("SELECT id, canonical_name, aliases_json, entities_json FROM entries WHERE archived = 0")
+      .prepare(
+        `SELECT id, canonical_name, aliases_json, entities_json
+         FROM entries
+         WHERE archived = 0
+         ORDER BY CASE WHEN source_kind = 'seed' THEN 0 ELSE 1 END, updated_at DESC, id ASC`,
+      )
       .all() as unknown as {
       id: string;
       canonical_name: string;

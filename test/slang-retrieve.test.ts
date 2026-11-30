@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EmbeddingUnavailableError, l2Normalize, type EmbeddingClient } from "../src/slang/embed.ts";
+import { isSlangLookupGap } from "../src/slang/feedback.ts";
 import { retrieveSlang, suggestSearchQueries } from "../src/slang/retrieve.ts";
 import { SlangStore } from "../src/slang/store.ts";
 import type { SlangEntryInput, SlangVectorView } from "../src/slang/types.ts";
@@ -451,6 +452,72 @@ test("纯词面规范名/别名直查 high、纯弱 FTS 低分、已归档过滤
     assert.ok(q1.length <= 2);
     assert.deepEqual(q1, ["甲方 画饼 什么梗", "甲方 外号 梗 调侃"]);
     assert.deepEqual(suggestSearchQueries({}), []);
+  } finally {
+    store.close();
+  }
+});
+
+test("C2 回归: 库外实体不误判 bridgeMatched 且路 B 仅比对 association 视图（不被 Top-20 截断）", async () => {
+  const baseNow = 1_760_000_000_000;
+  const store = new SlangStore(makeDbPath("c2-bridge"), { now: () => baseNow });
+  try {
+    seedKoreaSunAndDistractor(store, {
+      entity_alias: l2Normalize([1, 0, 0, 0]),
+      association: l2Normalize([0, 1, 0, 0]),
+      meaning: l2Normalize([0, 0, 1, 0]),
+    });
+
+    // 1. 库外实体“马斯克”+ 库内关联词“升温”：不得因为词面命中升温而置 bridgeMatched = true
+    const muskInput = { entities: ["马斯克"], clues: ["升温"], query: "马斯克 升温" };
+    const muskRes = await retrieveSlang(store, undefined, muskInput, { now: () => baseNow + 100 });
+    assert.equal(muskRes.bridgeMatched, false);
+    assert.notEqual(muskRes.matchLevel, "high");
+    assert.ok(muskRes.suggestedSearchQueries.length > 0, "必须返回推荐搜词");
+    assert.equal(isSlangLookupGap(muskInput, muskRes), true, "缺口判定必须为 true");
+
+    // 2. 实体/别名放在 clues 中（金正恩 + clues:["朝鲜"]），embed("朝鲜") 与 entity_alias 同向 [1,0,0,0]、与 association 正交：
+    //    路 B 仅比对 association 视图，不得假阳性触发向量桥接
+    const aliasInClueEmbedder = makeFakeEmbedder((texts) =>
+      texts.map((t) => (t === "朝鲜" ? l2Normalize([1, 0, 0, 0]) : l2Normalize([0.5, 0, 0, 0.5]))),
+    );
+    const aliasInput = { entities: ["金正恩"], clues: ["朝鲜"] };
+    const aliasRes = await retrieveSlang(store, aliasInClueEmbedder, aliasInput, { now: () => baseNow + 200 });
+    assert.equal(aliasRes.bridgeMatched, false);
+    assert.equal(aliasRes.matchLevel, "medium");
+    assert.ok(aliasRes.suggestedSearchQueries.length > 0);
+    assert.equal(isSlangLookupGap(aliasInput, aliasRes), true);
+
+    // 3. 超过 20 条高分干扰词条占满全局 Top-20 时，已锚定实体候选仍应通过 scoreEntryView 命中 association 向量桥接
+    const clueVec = l2Normalize([0, 0.8, 0.6, 0]); // 与 korea-sun association [0,1,0,0] 相似度 0.8 >= 0.68
+    const distractorHigherVec = l2Normalize([0, 0.8, 0.6, 0]); // 与 clueVec 相似度 1.0 > 0.8
+    for (let i = 0; i < 25; i++) {
+      store.upsertEntry(
+        makeEntry({
+          id: `distractor-${i}`,
+          canonicalName: `干扰词-${i}`,
+          entities: [`干扰实体-${i}`],
+          associations: [`干扰意象-${i}`],
+        }),
+        {
+          entity_alias: l2Normalize([0, 0, 0, 1]),
+          association: distractorHigherVec,
+          meaning: l2Normalize([0, 0, 0, 1]),
+        },
+      );
+    }
+    // clueVec 与 distractor association 相似度 1.0，与 korea-sun association [0,1,0,0] 相似度 0.8 >= 0.68
+    const top20BypassEmbedder = makeFakeEmbedder((texts) =>
+      texts.map((t) => (t === "暖意袭来" ? clueVec : l2Normalize([0, 0, 0, 1]))),
+    );
+    const bypassRes = await retrieveSlang(
+      store,
+      top20BypassEmbedder,
+      { entities: ["金正恩"], clues: ["暖意袭来"] },
+      { now: () => baseNow + 300 },
+    );
+    assert.equal(bypassRes.hits[0]?.entry.id, "korea-sun");
+    assert.equal(bypassRes.bridgeMatched, true);
+    assert.equal(bypassRes.matchLevel, "high");
   } finally {
     store.close();
   }

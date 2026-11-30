@@ -483,7 +483,9 @@ export async function bootRuntime(): Promise<void> {
   }
   slangStopped = false;
   slangStore = tryOpenSlangStore(SLANG_DB_PATH);
-  slangEmbedder = modelSelection.embedding ? createEmbeddingClient(modelSelection.embedding) : undefined;
+  slangEmbedder = modelSelection.embedding?.apiKey.trim()
+    ? createEmbeddingClient(modelSelection.embedding)
+    : undefined;
   slangFeedback = slangStore ? createSlangFeedbackTracker(slangStore) : undefined;
   fish = await openFish({
   storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
@@ -2769,7 +2771,7 @@ export async function stopSlang(): Promise<void> {
     ]);
     if (timer !== undefined) clearTimeout(timer);
   }
-  await Promise.resolve();
+  await new Promise<void>((r) => setImmediate(r));
   if (slangJobWriteInFlight) {
     let writeTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([

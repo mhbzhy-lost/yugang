@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { LiveDoc, MemoryStorage } from "@earendil-works/pi-durable";
+import { LiveDoc, MemoryStorage, type ConversationId } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
-import { createSlangFeedbackTracker } from "../src/slang/feedback.ts";
+import { createSlangFeedbackTracker, isSlangLookupGap } from "../src/slang/feedback.ts";
 import { retrieveSlang } from "../src/slang/retrieve.ts";
 import { SlangStore } from "../src/slang/store.ts";
 import type { SlangLookupResult, SlangQueryInput } from "../src/slang/types.ts";
@@ -39,6 +39,8 @@ function loadMerged() {
   mergeToolMessages(manifests, prompts.messages);
   return { prompts, manifests };
 }
+
+const convId = (n: number): ConversationId => n as unknown as ConversationId;
 
 function makeApi(conversationId: string, round: unknown) {
   return {
@@ -279,13 +281,15 @@ test("命中格式化与未闭环 gap 诊断回调（含桥接断裂与异常隔
   assert.match(resHigh.output[0]!.text, /已桥接/);
   assert.equal(gaps.length, 0);
 
-  // 2. 纯实体无 clues 的 high 命中：即使 bridgeMatched=false 也不触发 gap，且体现降级标记
+  // 2. 纯实体无 clues 的 high 命中：即使 bridgeMatched=false 也不触发 gap，且输出“无需桥接”与降级标记
   mode = "entity_only_high";
   const resEntityHigh = (await tool.execute(
     { entities: ["金正恩"] } as never,
     makeApi("conv-fmt", { r: 2 }),
     ctx,
   )) as { output: { text: string }[] };
+  assert.match(resEntityHigh.output[0]!.text, /无需桥接/);
+  assert.doesNotMatch(resEntityHigh.output[0]!.text, /未桥接/);
   assert.match(resEntityHigh.output[0]!.text, /向量已降级为词面检索/);
   assert.equal(gaps.length, 0);
 
@@ -333,7 +337,7 @@ test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺�
 
     // 非 gap 结果忽略
     tracker.recordLookupGap({
-      conversationId: "conv-A",
+      conversationId: convId(1),
       round: roundA1,
       input: { entities: ["金正恩"], clues: ["升温"] },
       result: { hits: [], matchLevel: "high", bridgeMatched: true, suggestedSearchQueries: [], degraded: false },
@@ -342,7 +346,7 @@ test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺�
 
     // 记录 conv-A roundA1 缺口（含不可见字符，验证入库清洗）
     tracker.recordLookupGap({
-      conversationId: "conv-A",
+      conversationId: convId(1),
       round: roundA1,
       input: { entities: ["实体\u200B甲"], clues: ["线\u202E索"], query: "生造\n词" },
       result: missResult,
@@ -351,7 +355,7 @@ test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺�
 
     // 跨会话 conv-B 调 search：绝不写 miss_log
     tracker.onSearchSuccess({
-      conversationId: "conv-B",
+      conversationId: convId(2),
       round: roundA1,
       query: "无关搜索",
       results: [{ title: "标题", url: "https://x.test/1", brief: "摘要" }],
@@ -360,7 +364,7 @@ test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺�
 
     // 同会话跨轮 roundA2（与 roundA1 非 Object.is）调 search：绝不写 miss_log
     tracker.onSearchSuccess({
-      conversationId: "conv-A",
+      conversationId: convId(1),
       round: roundA2,
       query: "下一轮普通搜索",
       results: [{ title: "标题", url: "https://x.test/2", brief: "摘要" }],
@@ -369,13 +373,13 @@ test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺�
 
     // 重新记录 conv-A roundA1 并同轮命中：写入 1 条已清洗的 miss_log
     tracker.recordLookupGap({
-      conversationId: "conv-A",
+      conversationId: convId(1),
       round: roundA1,
       input: { entities: ["实体\u200B甲"], clues: ["线\u202E索"], query: "生造\n词" },
       result: missResult,
     });
     tracker.onSearchSuccess({
-      conversationId: "conv-A",
+      conversationId: convId(1),
       round: roundA1,
       query: "实体甲\u200B 线索 什么梗",
       results: [
@@ -396,7 +400,7 @@ test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺�
     now += 15 * 60_000 + 1;
     assert.equal(tracker.pendingGapCount(), 0);
     tracker.onSearchSuccess({
-      conversationId: "conv-A",
+      conversationId: convId(1),
       round: roundA1,
       query: "过期后搜索",
       results: [{ title: "T", url: "https://x.test/4", brief: "B" }],
@@ -406,7 +410,7 @@ test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺�
     // 256 上限自动淘汰最旧记录
     for (let i = 0; i < 260; i++) {
       tracker.recordLookupGap({
-        conversationId: `conv-cap-${i}`,
+        conversationId: convId(1000 + i),
         round: roundA1,
         input: { query: `q-${i}` },
         result: missResult,
@@ -416,7 +420,7 @@ test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺�
 
     // 最旧的 0..3 已被淘汰，不写 miss_log；最新的 259 仍在表内，可写 miss_log
     tracker.onSearchSuccess({
-      conversationId: "conv-cap-0",
+      conversationId: convId(1000),
       round: roundA1,
       query: "被淘汰会话搜索",
       results: [{ title: "旧", url: "https://x.test/old", brief: "旧" }],
@@ -424,12 +428,28 @@ test("Review Focus #5 createSlangFeedbackTracker：同会话同轮精准反哺�
     assert.equal(store.listPendingMisses(10).length, 1);
 
     tracker.onSearchSuccess({
-      conversationId: "conv-cap-259",
+      conversationId: convId(1259),
       round: roundA1,
       query: "保留会话搜索",
       results: [{ title: "新", url: "https://x.test/new", brief: "新" }],
     });
     assert.equal(store.listPendingMisses(10).length, 2);
+
+    // C2 回归：isSlangLookupGap 收紧校验（medium 即使 bridgeMatched=true 也为缺口，无 clues 的 high 返回 false）
+    assert.equal(
+      isSlangLookupGap(
+        { entities: ["金正恩"] },
+        { hits: [], matchLevel: "high", bridgeMatched: false, suggestedSearchQueries: [], degraded: false },
+      ),
+      false,
+    );
+    assert.equal(
+      isSlangLookupGap(
+        { entities: ["马斯克"], clues: ["升温"], query: "马斯克 升温" },
+        { hits: [], matchLevel: "medium", bridgeMatched: true, suggestedSearchQueries: [], degraded: false },
+      ),
+      true,
+    );
   } finally {
     store.close();
   }

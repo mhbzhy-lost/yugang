@@ -512,3 +512,34 @@ test("跨连接写入后 meta.vectors_rev 自动触发热刷新向量与索引",
   store1.close();
   store2.close();
 });
+
+test("M2: canonicalIndex 优先保留 seed 条目，不被更新的 auto-* 词条抢占", () => {
+  const dbPath = makeDbPath("m2-seed-priority");
+  let now = 1_700_000_000_000;
+  const store = new SlangStore(dbPath, { now: () => now });
+  try {
+    store.upsertEntry(
+      makeEntry({
+        id: "seed-canonical",
+        canonicalName: "同名热梗",
+        sourceKind: "seed",
+        volatility: "evergreen",
+      }),
+    );
+    now += 10_000;
+    store.upsertEntry(
+      makeEntry({
+        id: "auto-canonical",
+        canonicalName: "同名热梗",
+        sourceKind: "hotlist",
+        volatility: "ephemeral",
+      }),
+    );
+
+    const matched = store.findByCanonicalName("同名热梗");
+    assert.equal(matched?.id, "seed-canonical");
+    assert.equal(matched?.sourceKind, "seed");
+  } finally {
+    store.close();
+  }
+});

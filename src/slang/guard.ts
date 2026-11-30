@@ -30,6 +30,7 @@ const VALID_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** 与 src/external/sanitize.ts 保持同口径（不带 g 标志避免 lastIndex 状态污染）。 */
 const BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 const ZERO_WIDTH_RE = /[\u00AD\u200B\u200C\u200D\u2060\uFEFF]/;
+const EXTRA_HIDDEN_RE = /[\u2061-\u2064\uFE00-\uFE0F\u{E0000}-\u{E01EF}]/u;
 
 const URL_RE = /https?:\/\/|\bwww\.[a-z0-9-]+\.[a-z]{2,}/i;
 const INJECTION_RES: readonly RegExp[] = [
@@ -51,7 +52,7 @@ function codepointLength(text: string): number {
 }
 
 function hasHiddenChars(text: string): boolean {
-  return BIDI_RE.test(text) || ZERO_WIDTH_RE.test(text);
+  return BIDI_RE.test(text) || ZERO_WIDTH_RE.test(text) || EXTRA_HIDDEN_RE.test(text);
 }
 
 function collectRawStrings(record: Record<string, unknown>): string[] | undefined {
@@ -85,13 +86,17 @@ function collectRawStrings(record: Record<string, unknown>): string[] | undefine
 }
 
 function checkCleanTextSafety(text: string, checkPrivacy: boolean): string | undefined {
-  if (URL_RE.test(text)) return "url_forbidden";
-  for (const pattern of INJECTION_RES) {
-    if (pattern.test(text)) return "prompt_injection";
-  }
-  if (checkPrivacy) {
-    if (PRIVACY_NUMBER_RE.test(text)) return "privacy_number";
-    if (PRIVACY_EMAIL_RE.test(text)) return "privacy_email";
+  const nfkc = text.normalize("NFKC");
+  const variants = nfkc === text ? [text] : [text, nfkc];
+  for (const candidate of variants) {
+    if (URL_RE.test(candidate)) return "url_forbidden";
+    for (const pattern of INJECTION_RES) {
+      if (pattern.test(candidate)) return "prompt_injection";
+    }
+    if (checkPrivacy) {
+      if (PRIVACY_NUMBER_RE.test(candidate)) return "privacy_number";
+      if (PRIVACY_EMAIL_RE.test(candidate)) return "privacy_email";
+    }
   }
   return undefined;
 }
@@ -309,8 +314,6 @@ export function mergeSlangEntry(existing: SlangEntry, incoming: SlangEntryInput)
   const usageHint = isPrivileged && existing.usageHint ? existing.usageHint : incoming.usageHint || existing.usageHint;
   const volatility =
     isPrivileged || existing.volatility === "evergreen" ? existing.volatility : incoming.volatility;
-  const sourceKind =
-    isPrivileged || existing.sourceKind === "wiki" ? existing.sourceKind : existing.sourceKind;
 
   return {
     id: existing.id,
@@ -324,6 +327,6 @@ export function mergeSlangEntry(existing: SlangEntry, incoming: SlangEntryInput)
     volatility,
     firstSeen: existing.firstSeen ?? incoming.firstSeen ?? null,
     confidence: Math.max(existing.confidence, incoming.confidence),
-    sourceKind,
+    sourceKind: existing.sourceKind,
   };
 }

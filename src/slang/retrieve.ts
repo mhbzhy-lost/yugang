@@ -135,7 +135,9 @@ function computeMatchLevel(
   }
 
   const exactLexicalHit =
-    hasExactNameOrAliasInQuery(top1.entry, normalizedQuery) && (clues.length === 0 || top1.bridgeMatched);
+    hasExactNameOrAliasInQuery(top1.entry, normalizedQuery) &&
+    (entities.length === 0 || top1.entityMatched) &&
+    (clues.length === 0 || top1.bridgeMatched);
 
   if (
     (top1.entityMatched && (top1.bridgeMatched || clues.length === 0)) ||
@@ -322,16 +324,28 @@ export async function retrieveSlang(
           state.sources.add("vector");
         }
 
+        const clueVectors: Float32Array[] = [];
         for (let idx = 1; idx < vectors.length; idx++) {
           const clueVec = vectors[idx];
           if (!clueVec || clueVec.length === 0) continue;
-          const bridgeHits = store.searchVectors(clueVec, RECALL_TOP_K);
+          clueVectors.push(clueVec);
+          const bridgeHits = store.searchVectors(clueVec, RECALL_TOP_K, { views: ["association"] });
           for (const hit of bridgeHits) {
             const entry = store.getEntry(hit.entryId);
             if (!entry || entry.archived) continue;
             const state = ensureCandidate(entry);
             if (hit.score > state.bridgeVectorScore) {
               state.bridgeVectorScore = hit.score;
+            }
+          }
+        }
+
+        // 确保已被其他路召回的候选不因路 B 全局 Top-20 截断而漏掉 association 视图向量比对
+        for (const state of candidates.values()) {
+          for (const clueVec of clueVectors) {
+            const score = store.scoreEntryView(state.entry.id, "association", clueVec);
+            if (score !== undefined && score > state.bridgeVectorScore) {
+              state.bridgeVectorScore = score;
             }
           }
         }
@@ -358,7 +372,12 @@ export async function retrieveSlang(
     const matchedAssociations = matchLexicalAssociations(state.entry, normalizedClues);
     state.matchedAssociations = matchedAssociations;
 
-    if (matchedAssociations.length > 0 || state.bridgeVectorScore >= BRIDGE_VECTOR_THRESHOLD) {
+    const rawBridgeHit =
+      matchedAssociations.length > 0 || state.bridgeVectorScore >= BRIDGE_VECTOR_THRESHOLD;
+    const entitySideReady =
+      entities.length === 0 || state.entityMatched || state.vectorScore >= HIGH_VECTOR_THRESHOLD;
+
+    if (rawBridgeHit && entitySideReady) {
       state.bridgeMatched = true;
       state.sources.add("association");
     }

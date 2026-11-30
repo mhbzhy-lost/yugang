@@ -129,7 +129,13 @@ export function createSlangLookupTool(manifest: ToolManifest, deps: ToolPackageD
         }
 
         const degradedNote = result.degraded ? (messages["slang_degraded_note"] ?? "，向量已降级为词面检索") : "";
-        const bridgeStatus = result.bridgeMatched ? "已桥接" : "未桥接";
+        const bridgeStatus =
+          clues.length === 0
+            ? (messages["slang_bridge_not_needed"] ?? "无需桥接")
+            : result.bridgeMatched
+              ? (messages["slang_bridge_matched"] ?? "已桥接")
+              : (messages["slang_bridge_unmatched"] ?? "未桥接");
+        const emptyField = messages["slang_empty_field"] ?? "无";
         const lines: string[] = [];
 
         if (result.hits.length > 0) {
@@ -150,11 +156,11 @@ export function createSlangLookupTool(manifest: ToolManifest, deps: ToolPackageD
                   index: String(i + 1),
                   canonicalName: hit.entry.canonicalName,
                   kind: hit.entry.kind,
-                  aliases: hit.entry.aliases.length > 0 ? hit.entry.aliases.join("、") : "无",
-                  entities: hit.entry.entities.length > 0 ? hit.entry.entities.join("、") : "无",
-                  associations: hit.entry.associations.length > 0 ? hit.entry.associations.join("、") : "无",
+                  aliases: hit.entry.aliases.length > 0 ? hit.entry.aliases.join("、") : emptyField,
+                  entities: hit.entry.entities.length > 0 ? hit.entry.entities.join("、") : emptyField,
+                  associations: hit.entry.associations.length > 0 ? hit.entry.associations.join("、") : emptyField,
                   meaning: hit.entry.meaning,
-                  usageHint: hit.entry.usageHint || "无",
+                  usageHint: hit.entry.usageHint || emptyField,
                 },
               ),
             );

@@ -35,13 +35,11 @@ interface PendingGap {
 
 /**
  * 判定一次 `slang_lookup` 是否存在知识缺口：
- * `none`/`low`，或有线索/非高置信度时 `bridgeMatched === false`。
+ * 非 `high` 置信度（`none`/`low`/`medium`），或有 `clues` 但 `bridgeMatched === false`。
  */
 export function isSlangLookupGap(input: SlangQueryInput, result: SlangLookupResult): boolean {
-  if (result.matchLevel === "none" || result.matchLevel === "low") return true;
   const hasClues = input.clues?.some((c) => c.trim().length > 0) ?? false;
-  if (!result.bridgeMatched && (hasClues || result.matchLevel !== "high")) return true;
-  return false;
+  return result.matchLevel !== "high" || (hasClues && !result.bridgeMatched);
 }
 
 function sanitizeTerms(values: readonly string[] | undefined, maxLen: number): string[] {

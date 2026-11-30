@@ -169,10 +169,40 @@ async function upsertWithDedupe(
 function resolveMissId(raw: unknown): number | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const val = (raw as { miss_id?: unknown; missId?: unknown }).miss_id ?? (raw as { missId?: unknown }).missId;
-  return typeof val === "number" && Number.isInteger(val) ? val : undefined;
+  if (typeof val === "number" && Number.isInteger(val) && val >= 0) return val;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed)) return parsed;
+    }
+  }
+  return undefined;
 }
 
-function missOverlapsEntry(miss: SlangMissRecord, entry: SlangEntryInput): boolean {
+function extractRawAnchors(raw: unknown): Pick<SlangEntryInput, "canonicalName" | "entities"> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const rawCanonical = rec.canonical_name ?? rec.canonicalName;
+  if (typeof rawCanonical !== "string") return undefined;
+  const canonicalName = sanitizeExternalText(rawCanonical, { maxLen: 200 });
+  if (!canonicalName) return undefined;
+  const entities: string[] = [];
+  if (Array.isArray(rec.entities)) {
+    for (const item of rec.entities) {
+      if (typeof item === "string") {
+        const cleaned = sanitizeExternalText(item, { maxLen: 200 });
+        if (cleaned) entities.push(cleaned);
+      }
+    }
+  }
+  return { canonicalName, entities };
+}
+
+function missOverlapsEntry(
+  miss: SlangMissRecord,
+  entry: Pick<SlangEntryInput, "canonicalName" | "entities">,
+): boolean {
   const anchors = [entry.canonicalName, ...entry.entities]
     .map((s) => normalizeTerm(s))
     .filter((s) => s.length > 0);
@@ -214,7 +244,6 @@ export async function runSlangSync(deps: {
 
   // 1. 批量处理全部 pending miss_log（单次 extractJson 调用）
   const pendingMisses = deps.store.listPendingMisses(deps.maxMissPerSync);
-  missesProcessed = pendingMisses.length;
   if (pendingMisses.length > 0) {
     const missById = new Map<number, SlangMissRecord>(pendingMisses.map((m) => [m.id, m]));
     const payload = pendingMisses.map((m) => ({
@@ -236,17 +265,26 @@ export async function runSlangSync(deps: {
     const ingestedMissIds = new Set<number>();
 
     if (parsed) {
-      const allBatchSnippets = pendingMisses.flatMap((m) => m.snippets);
       for (const rawItem of parsed.entries) {
         if (deps.signal?.aborted) throw toAbortError(deps.signal.reason);
         const missId = resolveMissId(rawItem);
-        const targetMiss =
-          missId !== undefined
-            ? missById.get(missId)
-            : pendingMisses.length === 1
-              ? pendingMisses[0]
-              : undefined;
-        const snippets = targetMiss ? targetMiss.snippets : missId === undefined ? allBatchSnippets : [];
+        let targetMiss: SlangMissRecord | undefined;
+        let matchedMisses: SlangMissRecord[] = [];
+        if (missId !== undefined) {
+          targetMiss = missById.get(missId);
+        } else if (pendingMisses.length === 1) {
+          targetMiss = pendingMisses[0];
+        } else {
+          const rawAnchors = extractRawAnchors(rawItem);
+          if (rawAnchors) {
+            matchedMisses = pendingMisses.filter((m) => missOverlapsEntry(m, rawAnchors));
+          }
+        }
+        const snippets = targetMiss
+          ? targetMiss.snippets
+          : matchedMisses.length > 0
+            ? matchedMisses.flatMap((m) => m.snippets)
+            : [];
 
         const decision = validateAutoSlangCandidate(rawItem, "web_feedback", { snippets });
         if (!decision.ok) {
@@ -267,7 +305,7 @@ export async function runSlangSync(deps: {
         if (targetMiss) {
           ingestedMissIds.add(targetMiss.id);
         } else {
-          for (const m of pendingMisses) {
+          for (const m of matchedMisses) {
             if (missOverlapsEntry(m, decision.entry)) ingestedMissIds.add(m.id);
           }
         }
@@ -276,6 +314,7 @@ export async function runSlangSync(deps: {
       const processedAt = now();
       for (const miss of pendingMisses) {
         deps.store.markMissStatus(miss.id, ingestedMissIds.has(miss.id) ? "ingested" : "ignored", processedAt);
+        missesProcessed += 1;
       }
     }
   }
