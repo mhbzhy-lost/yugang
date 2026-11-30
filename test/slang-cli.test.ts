@@ -422,3 +422,51 @@ test("子进程 CLI：--probe、--seed（带向量）、--sync 与 --rollback（
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("CLI --import-chime: 本地数据集 --no-embed --skip-llm 子进程导入与断点续传", () => {
+  const dbPath = join(WORK, "cli-chime.db");
+  const dataPath = join(WORK, "chime-mini.json");
+  writeFileSync(
+    dataPath,
+    JSON.stringify([
+      { meme: "哈基米", meaning: "可爱小猫的代称，源自动画插曲空耳", origin: "赛马娘", examples: ["哈基米哈基米"], type: "动物" },
+      { meme: "栓Q", meaning: "thank you 的谐音空耳，表示无语", origin: "短视频博主", examples: ["我真的栓Q"] },
+      { meme: "哈基米", meaning: "重复条目应被去重" },
+    ]),
+    "utf8",
+  );
+
+  const helpRes = runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
+  assert.equal(helpRes.status, 0);
+  assert.match(helpRes.stdout, /--import-chime/);
+
+  const res = runSlangCli(["--import-chime", dataPath, "--no-embed", "--skip-llm"], {
+    SLANG_DB_PATH: dbPath,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /WikiImportReport:/);
+  assert.match(res.stdout, /total:\s+2/);
+  assert.match(res.stdout, /ingested:\s+2/);
+  assert.match(res.stdout, /meta\.vectors_rev/);
+
+  const store = new SlangStore(dbPath);
+  try {
+    const entry = store.findByCanonicalName("哈基米");
+    assert.ok(entry);
+    assert.match(entry!.id, /^wiki-chime-[0-9a-f]{12}$/);
+    assert.equal(entry!.sourceKind, "wiki");
+    assert.equal(entry!.volatility, "evergreen");
+    assert.equal(entry!.confidence, 0.85);
+    assert.ok(store.findByCanonicalName("栓Q"));
+  } finally {
+    store.close();
+  }
+
+  // 再次运行：--no-embed 下已有 wiki 条目视为完整，秒级断点续传全部跳过
+  const rerun = runSlangCli(["--import-chime", dataPath, "--no-embed", "--skip-llm"], {
+    SLANG_DB_PATH: dbPath,
+  });
+  assert.equal(rerun.status, 0, rerun.stderr);
+  assert.match(rerun.stdout, /skipped:\s+2/);
+  assert.match(rerun.stdout, /ingested:\s+0/);
+});

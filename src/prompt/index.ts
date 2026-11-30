@@ -36,6 +36,8 @@ export interface PromptSet {
   newsDigest: string;
   /** 热梗百科夜间自动提炼与闭环核验提示词，含 {{source_kind}} / {{payload}} / {{today}}。 */
   slangExtract: string;
+  /** 开源梗百科（CHIME 等）批量结构化补全提示词，含 {{payload}} / {{today}}。 */
+  slangWikiEnrich: string;
   /** 群档案模板，建会话时渲染一次。 */
   groupProfile: string;
   /** 运维书：管理工具（模型切换 / 重启）的使用约束，常驻 section。 */
@@ -60,6 +62,7 @@ export function loadPrompts(root: string): PromptSet {
     memoryPublicize: read(join(root, "memory-publicize.md")),
     newsDigest: read(join(root, "news-digest.md")),
     slangExtract: read(join(root, "slang-extract.md")),
+    slangWikiEnrich: read(join(root, "slang-wiki-enrich.md")),
     groupProfile: read(join(root, "group-profile.md")),
     ops: read(join(root, "ops.md")),
     people: read(join(root, "people.md")),
@@ -150,6 +153,7 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "memory-publicize.md",
     "news-digest.md",
     "slang-extract.md",
+    "slang-wiki-enrich.md",
     "group-profile.md",
     "people.md",
     "meme-tags.md",

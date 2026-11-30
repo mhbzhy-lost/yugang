@@ -574,6 +574,14 @@ export class SlangStore {
     return cosineSimilarity(queryVec, vec);
   }
 
+  /** 该活跃词条是否已有任意三视图向量（wiki 批量导入断点续传用）。 */
+  hasVectors(entryId: string): boolean {
+    this.ensureCacheFresh();
+    const views = this.vectorCache.get(entryId);
+    if (!views) return false;
+    return SLANG_VECTOR_VIEWS.some((view) => (views[view]?.length ?? 0) > 0);
+  }
+
   listActiveEntries(): SlangEntry[] {
     const rows = this.db
       .prepare("SELECT * FROM entries WHERE archived = 0 ORDER BY updated_at DESC, id ASC")

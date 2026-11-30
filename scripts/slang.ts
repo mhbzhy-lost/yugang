@@ -6,6 +6,8 @@
  *   npm run slang -- --seed [path] [--no-embed]
  *   npm run slang -- --search "<query>" [--entities a,b] [--clues c,d] [--limit 3]
  *   npm run slang -- --sync
+ *   npm run slang -- --import-chime [pathOrUrl] [--limit N] [--batch-size N] [--concurrency N] [--no-embed] [--force] [--skip-llm]
+ *   npm run slang -- --import-moegirl [--categories a,b] [--api <url>] [--limit N] [--batch-size N] [--concurrency N] [--no-embed] [--force] [--skip-llm]
  *   npm run slang -- --stats
  *   npm run slang -- --rollback <entryId>
  */
@@ -23,6 +25,8 @@ import {
   type EmbeddingClient,
 } from "../src/slang/embed.ts";
 import { runSlangSync } from "../src/slang/etl.ts";
+import { parseChimeDataset, importWikiDataset, type WikiImportReport } from "../src/slang/wiki-import.ts";
+import { fetchMoegirlDataset } from "../src/slang/moegirl.ts";
 import { retrieveSlang } from "../src/slang/retrieve.ts";
 import { SlangStore } from "../src/slang/store.ts";
 import type {
@@ -49,6 +53,10 @@ function printHelp(): void {
   --search "<query>" [--entities a,b] [--clues c,d] [--limit N]
                                          本地调试四路混合召回与诊断
   --sync                                 手动执行一次全自动 ETL 同步（miss_log + 热榜）
+  --import-chime [pathOrUrl]             批量分析导入开源梗百科（默认 yuboxie/chime 全量 JSON）
+                                         可选：--limit N --batch-size N --concurrency N --no-embed --force --skip-llm
+  --import-moegirl                       抓取萌娘百科（moegirl.uk）8 大梗分类并批量分析导入
+                                         可选：--categories a,b --api <url> --limit N --batch-size N --concurrency N --no-embed --force --skip-llm
   --stats                                查看词条总数、向量覆盖率、待处理 miss_log 与 Top 命中
   --rollback <entryId>                   回滚词条至上一版 entry_history 快照`);
 }
@@ -308,32 +316,13 @@ async function cmdSearch(args: readonly string[]): Promise<number> {
 
 async function cmdSync(): Promise<number> {
   const selection = loadFishModels();
-  const models = createFishModels(selection.main);
-  assertModelExists(models, selection.main.providerId, selection.main.modelId);
-  const mainModel = models.getModel(selection.main.providerId, selection.main.modelId)!;
+  const extractJson = createMainExtractJson();
   const prompts = loadPrompts(PROMPT_ROOT);
   const slangConfig = loadFishConfig().config.slang;
   const embedder =
     selection.embedding && selection.embedding.apiKey.trim()
       ? createEmbeddingClient(selection.embedding)
       : undefined;
-
-  const extractJson = async (prompt: string, signal?: AbortSignal): Promise<string> => {
-    const effectiveSignal = signal ?? AbortSignal.timeout(180_000);
-    const stream = models.streamSimple(
-      mainModel,
-      { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
-      { signal: effectiveSignal },
-    );
-    const message = await stream.result();
-    if (message.stopReason === "error" || message.stopReason === "aborted") {
-      throw new Error(`slang_sync_${message.stopReason}`);
-    }
-    return message.content
-      .filter((block): block is { type: "text"; text: string } => block.type === "text")
-      .map((block) => block.text)
-      .join("\n");
-  };
 
   const store = new SlangStore(SLANG_DB_PATH);
   try {
@@ -353,6 +342,188 @@ async function cmdSync(): Promise<number> {
     console.log(`  rejected:        ${report.rejected}`);
     console.log(`  archived:        ${report.archived}`);
     console.log(OPS_WRITE_HINT);
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+/** models.main 纯文本 JSON 调用器（--sync 与 --import-chime 共用）。 */
+function createMainExtractJson(): (prompt: string, signal?: AbortSignal) => Promise<string> {
+  const selection = loadFishModels();
+  const models = createFishModels(selection.main);
+  assertModelExists(models, selection.main.providerId, selection.main.modelId);
+  const mainModel = models.getModel(selection.main.providerId, selection.main.modelId)!;
+  return async (prompt, signal) => {
+    const effectiveSignal = signal ?? AbortSignal.timeout(180_000);
+    const stream = models.streamSimple(
+      mainModel,
+      { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
+      { signal: effectiveSignal },
+    );
+    const message = await stream.result();
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
+      throw new Error(`slang_sync_${message.stopReason}`);
+    }
+    return message.content
+      .filter((block): block is { type: "text"; text: string } => block.type === "text")
+      .map((block) => block.text)
+      .join("\n");
+  };
+}
+
+const CHIME_DEFAULT_URL = "https://raw.githubusercontent.com/yuboxie/chime/main/data/chime_full.json";
+
+function positiveIntFlag(args: readonly string[], flag: string): number | undefined {
+  const raw = flagValue(args, flag);
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error(`${flag} 需要正整数，收到：${raw}`);
+  }
+  return value;
+}
+
+function printWikiImportReport(report: WikiImportReport): void {
+  console.log("WikiImportReport:");
+  console.log(`  total:         ${report.total}`);
+  console.log(`  batches:       ${report.batches}`);
+  console.log(`  ingested:      ${report.ingested}`);
+  console.log(`  merged:        ${report.merged}`);
+  console.log(`  skipped:       ${report.skipped}`);
+  console.log(`  rejected:      ${report.rejected}`);
+  console.log(`  failedBatches: ${report.failedBatches}`);
+  console.log(`  vectorized:    ${report.vectorized}`);
+  console.log(OPS_WRITE_HINT);
+}
+
+async function cmdImportChime(args: readonly string[]): Promise<number> {
+  const source = flagValue(args, "--import-chime") ?? CHIME_DEFAULT_URL;
+  const skipLlm = args.includes("--skip-llm");
+  const noEmbed = args.includes("--no-embed");
+  const force = args.includes("--force");
+  const limit = positiveIntFlag(args, "--limit");
+  const batchSize = positiveIntFlag(args, "--batch-size");
+  const concurrency = positiveIntFlag(args, "--concurrency");
+
+  let rawJson: unknown;
+  if (/^https?:\/\//i.test(source)) {
+    const res = await fetch(source, {
+      signal: AbortSignal.timeout(60_000),
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) {
+      console.error(`拉取 CHIME 数据集失败：HTTP ${res.status} ${source}`);
+      return 1;
+    }
+    rawJson = await res.json();
+  } else {
+    const filePath = resolve(source);
+    if (!existsSync(filePath)) {
+      console.error(`找不到 CHIME 数据集文件：${filePath}`);
+      return 1;
+    }
+    rawJson = JSON.parse(readFileSync(filePath, "utf8"));
+  }
+  const dataset = parseChimeDataset(rawJson);
+  if (dataset.length === 0) {
+    console.error("CHIME 数据集为空或无合法词条");
+    return 1;
+  }
+  console.log(`数据集就绪：${dataset.length} 条（去重后），来源 ${source}`);
+
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const enrichBatch = skipLlm ? undefined : createMainExtractJson();
+  let embedder: EmbeddingClient | undefined;
+  if (!noEmbed) {
+    const loaded = tryCreateEmbedder();
+    if (!loaded.embedder) {
+      console.warn(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面导入`);
+    } else {
+      embedder = loaded.embedder;
+    }
+  }
+
+  const store = new SlangStore(SLANG_DB_PATH);
+  try {
+    const report = await importWikiDataset({
+      store,
+      dataset,
+      promptTemplate: prompts.slangWikiEnrich,
+      ...(enrichBatch ? { enrichBatch } : {}),
+      ...(embedder ? { embedder } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(batchSize !== undefined ? { batchSize } : {}),
+      ...(concurrency !== undefined ? { concurrency } : {}),
+      force,
+      skipLlm,
+      onProgress: (line) => console.log(line),
+    });
+    printWikiImportReport(report);
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function cmdImportMoegirl(args: readonly string[]): Promise<number> {
+  const skipLlm = args.includes("--skip-llm");
+  const noEmbed = args.includes("--no-embed");
+  const force = args.includes("--force");
+  const limit = positiveIntFlag(args, "--limit");
+  const batchSize = positiveIntFlag(args, "--batch-size");
+  const concurrency = positiveIntFlag(args, "--concurrency");
+  const categories = splitCsv(flagValue(args, "--categories"));
+  const api = flagValue(args, "--api");
+
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const enrichBatch = skipLlm ? undefined : createMainExtractJson();
+  let embedder: EmbeddingClient | undefined;
+  if (!noEmbed) {
+    const loaded = tryCreateEmbedder();
+    if (!loaded.embedder) {
+      console.warn(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面导入`);
+    } else {
+      embedder = loaded.embedder;
+    }
+  }
+
+  const store = new SlangStore(SLANG_DB_PATH);
+  try {
+    // 断点续传前置闸：已完整导入的标题根本不发 revisions 正文请求，保护公益镜像站
+    const dataset = await fetchMoegirlDataset({
+      ...(api ? { api } : {}),
+      ...(categories.length > 0 ? { categories } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      skipTitle: (title) => {
+        if (force) return false;
+        const existing = store.findByCanonicalName(title);
+        return (
+          existing !== undefined &&
+          existing.sourceKind === "wiki" &&
+          (embedder ? store.hasVectors(existing.id) : true)
+        );
+      },
+    });
+    if (dataset.length === 0) {
+      console.log("萌娘百科：无需要导入的新词条（已完整导入的标题均在拉取正文前跳过）");
+      return 0;
+    }
+    console.log(`数据集就绪：${dataset.length} 条（去重与残页过滤后），来源 ${api ?? "moegirl.uk"}`);
+    const report = await importWikiDataset({
+      store,
+      dataset,
+      promptTemplate: prompts.slangWikiEnrich,
+      ...(enrichBatch ? { enrichBatch } : {}),
+      ...(embedder ? { embedder } : {}),
+      ...(batchSize !== undefined ? { batchSize } : {}),
+      ...(concurrency !== undefined ? { concurrency } : {}),
+      force,
+      skipLlm,
+      idPrefix: "moegirl",
+      onProgress: (line) => console.log(line),
+    });
+    printWikiImportReport(report);
     return 0;
   } finally {
     store.close();
@@ -465,9 +636,9 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
-  const modes = (["--probe", "--seed", "--search", "--sync", "--stats", "--rollback"] as const).filter((m) =>
-    args.includes(m),
-  );
+  const modes = (
+    ["--probe", "--seed", "--search", "--sync", "--import-chime", "--import-moegirl", "--stats", "--rollback"] as const
+  ).filter((m) => args.includes(m));
   if (modes.length === 0) {
     printHelp();
     process.exit(1);
@@ -491,6 +662,12 @@ async function main(): Promise<void> {
       break;
     case "--sync":
       code = await cmdSync();
+      break;
+    case "--import-chime":
+      code = await cmdImportChime(args);
+      break;
+    case "--import-moegirl":
+      code = await cmdImportMoegirl(args);
       break;
     case "--stats":
       code = cmdStats();

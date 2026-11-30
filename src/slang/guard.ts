@@ -6,6 +6,10 @@
  *   2. 使用 `sanitizeExternalText` 清洗并按 Schema 校验类型与长度上限；
  *   3. 再检清洗后字段是否含 URL（`url_forbidden`）、提示词注入短语（`prompt_injection`）或疑似隐私号码（`privacy_number` / `privacy_email`，`first_seen` 不参与数字正则）；
  *   4. 执行来源差异化阈值与机械佐证（`web_feedback` 须有 `snippets` 词面重叠且 `confidence >= 0.75`；`hotlist` 须 `confidence >= 0.80`、`associations >= 2`、`usage_hint` 非空），并一律强制 `volatility = "ephemeral"`。
+ *
+ * wiki 批量导入（validateWikiSlangCandidate）复用同一套 1–3 步清洗与安全审查，
+ * 但无需 snippets 佐证与模型 confidence：固定 `confidence = 0.85`、`volatility = "evergreen"`、
+ * `sourceKind = "wiki"`，`canonical_name` 与 `meaning` 必填。
  */
 import { createHash } from "node:crypto";
 import { sanitizeExternalText } from "../external/sanitize.ts";
@@ -146,6 +150,112 @@ export function validateAutoSlangCandidate(
   sourceKind: "web_feedback" | "hotlist",
   context?: { snippets?: readonly string[] },
 ): GuardDecision {
+  const screened = screenSlangCandidate(raw, { requireConfidence: true });
+  if (!screened.ok) return screened;
+  const {
+    canonicalName,
+    kind,
+    meaning,
+    usageHint,
+    firstSeen,
+    cleanId,
+    aliases,
+    entities,
+    associations,
+    confidence,
+  } = screened.fields;
+  const rawConfidence = confidence as number;
+
+  // 4. 来源门槛与机械佐证 + 强制 volatility = "ephemeral"
+  if (sourceKind === "web_feedback") {
+    if (rawConfidence < 0.75) {
+      return { ok: false, reason: "low_confidence_web_feedback" };
+    }
+    const snippets = context?.snippets;
+    if (!snippets || snippets.length === 0) {
+      return { ok: false, reason: "missing_snippets" };
+    }
+    if (!hasSnippetOverlap(canonicalName, entities, snippets)) {
+      return { ok: false, reason: "no_snippet_corroboration" };
+    }
+  } else {
+    if (rawConfidence < 0.80) {
+      return { ok: false, reason: "low_confidence_hotlist" };
+    }
+    if (associations.length < 2) {
+      return { ok: false, reason: "insufficient_associations" };
+    }
+    if (usageHint.length === 0) {
+      return { ok: false, reason: "missing_usage_hint" };
+    }
+  }
+
+  return {
+    ok: true,
+    entry: {
+      id: makeAutoSlug(canonicalName, cleanId),
+      canonicalName,
+      kind,
+      aliases,
+      entities,
+      associations,
+      meaning,
+      usageHint,
+      volatility: "ephemeral",
+      firstSeen,
+      confidence: rawConfidence,
+      sourceKind,
+    },
+  };
+}
+
+/**
+ * wiki 批量导入准入闸（CHIME 等开源梗百科）：复用同一套隐藏符→清洗→NFKC 安全检
+ * 与长度校验；无需 snippets 佐证，`canonical_name` 与 `meaning` 必填（screen 已强制），
+ * 固定 `sourceKind: "wiki"`、`volatility: "evergreen"`、`confidence: 0.85`。
+ */
+export function validateWikiSlangCandidate(raw: unknown): GuardDecision {
+  const screened = screenSlangCandidate(raw, { requireConfidence: false });
+  if (!screened.ok) return screened;
+  const { canonicalName, kind, meaning, usageHint, firstSeen, cleanId, aliases, entities, associations } =
+    screened.fields;
+  return {
+    ok: true,
+    entry: {
+      id: makeAutoSlug(canonicalName, cleanId),
+      canonicalName,
+      kind,
+      aliases,
+      entities,
+      associations,
+      meaning,
+      usageHint,
+      volatility: "evergreen",
+      firstSeen,
+      confidence: 0.85,
+      sourceKind: "wiki",
+    },
+  };
+}
+
+interface ScreenedFields {
+  canonicalName: string;
+  kind: SlangKind;
+  meaning: string;
+  usageHint: string;
+  firstSeen: string | null;
+  cleanId: string | undefined;
+  aliases: string[];
+  entities: string[];
+  associations: string[];
+  confidence: number | undefined;
+}
+
+/** 共享的 1–3 步：先检原始隐藏符 → 清洗与长度校验 → NFKC 安全审查（URL/注入/隐私）。 */
+function screenSlangCandidate(
+  raw: unknown,
+  options: { requireConfidence: boolean },
+): { ok: true; fields: ScreenedFields } | { ok: false; reason: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, reason: "invalid_shape" };
   }
@@ -177,8 +287,10 @@ export function validateAutoSlangCandidate(
   if (!VALID_KINDS.has(rawKind as SlangKind)) {
     return { ok: false, reason: "invalid_kind" };
   }
-  if (typeof rawConfidence !== "number" || !Number.isFinite(rawConfidence) || rawConfidence < 0 || rawConfidence > 1) {
-    return { ok: false, reason: "invalid_confidence" };
+  if (options.requireConfidence) {
+    if (typeof rawConfidence !== "number" || !Number.isFinite(rawConfidence) || rawConfidence < 0 || rawConfidence > 1) {
+      return { ok: false, reason: "invalid_confidence" };
+    }
   }
   if (rawUsageHint !== undefined && typeof rawUsageHint !== "string") {
     return { ok: false, reason: "invalid_usage_hint" };
@@ -256,45 +368,19 @@ export function validateAutoSlangCandidate(
   const entities = dedupeAndCap(entitiesClean, MAX_ENTITIES);
   const associations = dedupeAndCap(associationsClean, MAX_ASSOCIATIONS);
 
-  // 4. 来源门槛与机械佐证 + 强制 volatility = "ephemeral"
-  if (sourceKind === "web_feedback") {
-    if (rawConfidence < 0.75) {
-      return { ok: false, reason: "low_confidence_web_feedback" };
-    }
-    const snippets = context?.snippets;
-    if (!snippets || snippets.length === 0) {
-      return { ok: false, reason: "missing_snippets" };
-    }
-    if (!hasSnippetOverlap(canonicalName, entities, snippets)) {
-      return { ok: false, reason: "no_snippet_corroboration" };
-    }
-  } else {
-    if (rawConfidence < 0.80) {
-      return { ok: false, reason: "low_confidence_hotlist" };
-    }
-    if (associations.length < 2) {
-      return { ok: false, reason: "insufficient_associations" };
-    }
-    if (usageHint.length === 0) {
-      return { ok: false, reason: "missing_usage_hint" };
-    }
-  }
-
   return {
     ok: true,
-    entry: {
-      id: makeAutoSlug(canonicalName, cleanId),
+    fields: {
       canonicalName,
       kind: rawKind as SlangKind,
+      meaning,
+      usageHint,
+      firstSeen,
+      cleanId,
       aliases,
       entities,
       associations,
-      meaning,
-      usageHint,
-      volatility: "ephemeral",
-      firstSeen,
-      confidence: rawConfidence,
-      sourceKind,
+      confidence: typeof rawConfidence === "number" ? rawConfidence : undefined,
     },
   };
 }

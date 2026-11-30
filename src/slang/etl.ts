@@ -44,7 +44,8 @@ function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
-function buildEntryViewTexts(entry: SlangEntryInput): [string, string, string] {
+/** 三视图向量化文本（entity_alias / association / meaning）；wiki 批量导入复用同一份。 */
+export function buildEntryViewTexts(entry: SlangEntryInput): [string, string, string] {
   const entityAlias = [entry.canonicalName, ...entry.aliases, ...entry.entities].filter(Boolean).join(" ");
   const association = [...entry.entities, ...entry.associations, entry.usageHint].filter(Boolean).join(" ");
   const meaning = `${entry.canonicalName} ${entry.meaning}`.trim();
