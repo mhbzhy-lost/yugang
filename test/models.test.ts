@@ -29,6 +29,7 @@ import {
 } from "../src/model/config.ts";
 import { assertModelExists, createFishModels, providerProxyHosts } from "../src/model/models.ts";
 import { probeModelConfig } from "../src/model/probe.ts";
+import { DATA_HOME, SLANG_DB_PATH } from "../src/paths.ts";
 
 const EXAMPLE_MODELS = fileURLToPath(new URL("../config/models.example.json", import.meta.url));
 const FAKE_KEY = "test-key-0123456789abcdef";
@@ -546,4 +547,126 @@ test("scripts/creds.ts：损坏的 auth.json 不得在 stderr 回显明文 key �
   assert.ok(!res.stderr.includes("sk-SECRET-LEAK-CHECK-9999"), `stderr 不得泄露密钥：${res.stderr}`);
   assert.ok(!res.stdout.includes("sk-SECRET-LEAK-CHECK-9999"), `stdout 不得泄露密钥：${res.stdout}`);
   assert.match(res.stderr, /JSON 损坏/);
+});
+
+test("models.example.json 包含 dashscope provider 与可选 embedding 角色，缺凭据不拒启", () => {
+  const selection = loadFishModels({ modelsPath: EXAMPLE_MODELS, credentialsPath: "/nonexistent" });
+  assert.ok(selection.embedding, "models.example.json 应配置可选 embedding 角色");
+  assert.equal(selection.embedding.provider, "dashscope");
+  assert.equal(selection.embedding.modelId, "text-embedding-v4");
+  assert.equal(selection.embedding.baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  assert.equal(selection.embedding.dimensions, 512);
+  assert.equal(selection.embedding.apiKey, "");
+
+  const dashscope = loadProviderConfig("dashscope", { modelsPath: EXAMPLE_MODELS, credentialsPath: "/nonexistent" });
+  assert.equal(dashscope.baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  assert.ok(dashscope.models.some((m) => m.id === "text-embedding-v4"));
+
+  const authExample = JSON.parse(
+    readFileSync(fileURLToPath(new URL("../config/auth.example.json", import.meta.url)), "utf8"),
+  ) as Record<string, unknown>;
+  assert.ok("dashscope" in authExample, "config/auth.example.json 应包含 dashscope 占位条目");
+});
+
+test("models.embedding：正确读取 auth.json 的 .key、缺省 dimensions=512、校验越界与缺失 provider", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "fish-embedding-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const modelsPath = join(dir, "models.json");
+  const authPath = join(dir, "auth.json");
+  writeFileSync(
+    authPath,
+    JSON.stringify({
+      gw: { type: "api_key", key: FAKE_KEY },
+      dashscope: { type: "api_key", key: "sk-test-embedding-001" },
+    }),
+    { mode: 0o600 },
+  );
+
+  const baseProviders = {
+    gw: { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", models: [{ id: "Fast" }] },
+    dashscope: {
+      api: "openai-completions",
+      baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      proxy: "http://127.0.0.1:7897",
+      models: [{ id: "text-embedding-v4" }],
+    },
+  };
+
+  writeFileSync(
+    modelsPath,
+    JSON.stringify({
+      models: {
+        main: { provider: "gw", model: "Fast" },
+        embedding: { provider: "dashscope", model: "text-embedding-v4" },
+      },
+      providers: baseProviders,
+    }),
+  );
+  const loaded = loadFishModels({ modelsPath, credentialsPath: authPath });
+  assert.deepEqual(loaded.embedding, {
+    provider: "dashscope",
+    modelId: "text-embedding-v4",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    apiKey: "sk-test-embedding-001",
+    dimensions: 512,
+    proxy: "http://127.0.0.1:7897",
+  });
+
+  for (const badDim of [63, 2049, 512.5, 0, -1, "512"]) {
+    writeFileSync(
+      modelsPath,
+      JSON.stringify({
+        models: {
+          main: { provider: "gw", model: "Fast" },
+          embedding: { provider: "dashscope", model: "text-embedding-v4", dimensions: badDim },
+        },
+        providers: baseProviders,
+      }),
+    );
+    assert.throws(
+      () => loadFishModels({ modelsPath, credentialsPath: authPath }),
+      /dimensions/,
+      `非法 dimensions=${String(badDim)} 必须报错`,
+    );
+  }
+
+  writeFileSync(
+    modelsPath,
+    JSON.stringify({
+      models: {
+        main: { provider: "gw", model: "Fast" },
+        embedding: { provider: "missing-provider", model: "text-embedding-v4" },
+      },
+      providers: baseProviders,
+    }),
+  );
+  assert.throws(
+    () => loadFishModels({ modelsPath, credentialsPath: authPath }),
+    /models\.embedding.*provider/,
+  );
+
+  writeFileSync(
+    modelsPath,
+    JSON.stringify({
+      models: {
+        main: { provider: "gw", model: "Fast" },
+        embedding: { provider: "dashscope", model: "text-embedding-v4" },
+      },
+      providers: {
+        ...baseProviders,
+        dashscope: { api: "openai-completions", baseUrl: "", models: [{ id: "text-embedding-v4" }] },
+      },
+    }),
+  );
+  assert.throws(
+    () => loadFishModels({ modelsPath, credentialsPath: authPath }),
+    /baseUrl/,
+  );
+});
+
+test("SLANG_DB_PATH 默认派生自 DATA_HOME 且 .env.example 已登记", () => {
+  assert.equal(SLANG_DB_PATH, join(DATA_HOME, "slang.db"));
+  const envExample = readFileSync(fileURLToPath(new URL("../.env.example", import.meta.url)), "utf8");
+  assert.match(envExample, /SLANG_DB_PATH=/);
 });

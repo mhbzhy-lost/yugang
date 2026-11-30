@@ -20,6 +20,9 @@ export const REPO_ROOT = resolve(process.env.YUGANG_ROOT ?? join(import.meta.dir
 /** 数据目录（fish.db / chatlog / media / usage / sent.json 都在这里）。 */
 export const DATA_HOME = resolve(process.env.YUGANG_HOME ?? join(REPO_ROOT, "var"));
 
+/** 热梗百科库（与 fish.db 物理隔离，由 node:sqlite 独占）。 */
+export const SLANG_DB_PATH = resolve(process.env.SLANG_DB_PATH ?? join(DATA_HOME, "slang.db"));
+
 /** 媒体根（inbound / gen / personas / memes / meme-inbox）。 */
 export const MEDIA_ROOT = resolve(process.env.MEDIA_ROOT ?? join(DATA_HOME, "media"));
 

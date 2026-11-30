@@ -60,15 +60,19 @@ export interface ProviderConfig {
   models: ProviderModelConfig[];
 }
 
-export type ModelRole = "main" | "vision" | "image" | "wan_image" | "vision_fallback";
+export type ModelRole = "main" | "vision" | "image" | "wan_image" | "vision_fallback" | "embedding";
 
 export interface RoleRef {
   provider: string;
   model: string;
 }
 
+export interface EmbeddingRoleRef extends RoleRef {
+  dimensions?: number; // 64–2048，缺省 512
+}
+
 export interface ModelsFile {
-  models?: Partial<Record<ModelRole, RoleRef>>;
+  models?: Partial<Record<ModelRole, RoleRef>> & { embedding?: EmbeddingRoleRef };
   providers: Record<string, ProviderConfig>;
 }
 
@@ -151,6 +155,16 @@ export function thinkingOffWarning(config: FishModelConfig): string | undefined 
   return undefined;
 }
 
+export interface EmbeddingModelConfig {
+  provider: string;
+  modelId: string;
+  baseUrl: string;
+  /** 从 auth.json 的 `{ type: "api_key", key }` 读取 `.key`；缺失凭据时为空串，不阻断启动；只驻留内存，绝不打印。 */
+  apiKey: string;
+  dimensions: number;
+  proxy?: string;
+}
+
 export interface FishModelsSelection {
   /** 主对话模型；必填。 */
   main: FishModelConfig;
@@ -165,6 +179,8 @@ export interface FishModelsSelection {
   image?: { provider: string; modelId: string; proxy?: string };
   /** 百炼 Token Plan Wan 通道（models.wan_image）：wan_gif（视频转 GIF）消费；省略 = wan_gif 不可用。 */
   wanImage?: { provider: string; modelId: string; apiKey: string; baseUrl: string; proxy?: string };
+  /** 向量检索模型（models.embedding）：热梗百科（slang）可选消费；省略或无 key 时降级为词面/FTS5 检索。 */
+  embedding?: EmbeddingModelConfig;
 }
 
 export interface LoadOptions {
@@ -179,7 +195,7 @@ export interface ProviderLoadOptions extends LoadOptions {
   modelId?: string;
 }
 
-const ROLES: readonly ModelRole[] = ["main", "vision", "image", "wan_image", "vision_fallback"];
+const ROLES: readonly ModelRole[] = ["main", "vision", "image", "wan_image", "vision_fallback", "embedding"];
 
 function defaultModelsPath(): string {
   return MODELS_CONFIG_PATH;
@@ -260,7 +276,37 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     image = { provider: imageRef.provider, modelId: imageRef.model, ...(imageProvider.proxy ? { proxy: imageProvider.proxy } : {}) };
   }
 
-  return { main, vision, ...(visionFallback ? { visionFallback } : {}), ...(image ? { image } : {}), ...(wanImage ? { wanImage } : {}) };
+  let embedding: FishModelsSelection["embedding"];
+  if (roles.embedding) {
+    const embRef = roleRef(roles, "embedding") as EmbeddingRoleRef;
+    const embProvider = file.providers[embRef.provider];
+    if (!embProvider) throw new Error(`models.embedding 的 provider 不在 providers 里：${embRef.provider}`);
+    const baseUrl = typeof embProvider.baseUrl === "string" ? embProvider.baseUrl.trim() : "";
+    if (!baseUrl) throw new Error(`models.embedding 的 provider「${embRef.provider}」缺少 baseUrl`);
+    const dimensions = embRef.dimensions === undefined ? 512 : embRef.dimensions;
+    if (!Number.isInteger(dimensions) || dimensions < 64 || dimensions > 2048) {
+      throw new Error(`models.embedding.dimensions 必须为 64..2048 的整数（收到 ${String(embRef.dimensions)}）`);
+    }
+    const stored = readCredentialFile(credentialsPath, embRef.provider);
+    const apiKey = stored?.type === "api_key" ? stored.key : "";
+    embedding = {
+      provider: embRef.provider,
+      modelId: embRef.model,
+      baseUrl,
+      apiKey,
+      dimensions,
+      ...(embProvider.proxy ? { proxy: embProvider.proxy } : {}),
+    };
+  }
+
+  return {
+    main,
+    vision,
+    ...(visionFallback ? { visionFallback } : {}),
+    ...(image ? { image } : {}),
+    ...(wanImage ? { wanImage } : {}),
+    ...(embedding ? { embedding } : {}),
+  };
 }
 
 /**
