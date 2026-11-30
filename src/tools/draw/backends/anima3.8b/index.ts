@@ -31,7 +31,7 @@ const TEMPLATE_CONTRACT: Array<[string, string]> = [
 ];
 
 const INTERACTION_TEMPLATE_CONTRACT: Array<[string, string]> = [
-  ["1", "RSMultiCharacterPrompt"], ["4", "RSMultiCharacterPose3D"], ["11", "RSMultiCharacterSampler"],
+  ["1", "RSMultiCharacterPrompt"], ["4", "RSMultiCharacterPose3D"], ["8", "UNETLoader"], ["11", "RSMultiCharacterSampler"],
   ["22", "ImageUpscaleWithModel"], ["23", "ImageScaleBy"],
   ["35", "YugangStudyCameraProject"], ["70", "VAEEncode"], ["72", "KSampler"], ["73", "VAEDecode"], ["38", "SaveImage"],
 ];

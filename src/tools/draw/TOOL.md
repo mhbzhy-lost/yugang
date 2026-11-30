@@ -5,7 +5,7 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 
 用本地显卡画一张图（出图后自动发出）：快、免费，但机器关机或排队超时会失败。
 用户消息里出现 **qwen-image** 关键词（或明确要「Qwen 画的」）时改用 qwen_draw——那是另一条
-自然语言管线；本工具只吃 danbooru tag，别把两种写法混着用。
+自然语言管线；本工具按所选底模区分提示词风格（Anima 族吃英文 danbooru tag，moody-krea2 吃英文自然语言长句），别把两种写法混着用。
 
 画图工作流由你选择的 **底模（`model`）与模式（默认单人 / `fast` 快速 / `characters` 双人 / `ref` 改图 / 空 prompt 自定义）共同自动匹配**，无需关心底层 ComfyUI 节点。不传 `model` 时沿用主人在 `fish.config.json` 中 `drawBackend` 配置的默认底模。内置可选底模：
 - Anima 族（`deltamix-3.8b` 默认、`2.9v8`、`2.9v7.5`、`one-obsession`）：吃英文 danbooru tag，共享角色与画风 LoRA；其中 `one-obsession` 仅支持单人/快速/改图，不支持双人 `characters`。
@@ -37,9 +37,8 @@ character；双人填 characters[].character。本工具不列角色清单，也
 
 ## 画面与风格
 
-prompt 写画面本身，用 danbooru tag 为主；普通 tag（cat_ears 之类）查 tags 词表拿准写法和热度。
-**进本工具的全部文本（prompt 与 characters[].description）一律英文 tag/短语、逗号分隔**：本地模型只吃英文 tag 分布，
-中文句子虽能被文本编码器编码，却条件化极弱且两句相近中文会互相吞并；写中文等于没写。
+prompt 写画面本身：选 Anima 族底模时用英文 danbooru tag/短语、逗号分隔（普通 tag 如 cat_ears 查 tags 词表拿准写法和热度）；选 `moody-krea2` 时用英文自然语言长句描述画面、动作与光影。
+**进本工具的全部文本（prompt 与 characters[].description）一律使用英文，不要写中文**：本地文本编码器对中文条件化极弱，两句相近中文会互相吞并，写中文等于没写。
 质量地板与负向词表都由工具后端内置、自动拼进采样，**prompt 只写画面内容，不要重复质量词，也不要在 prompt 写负向**。
 
 用户明确说「自定义画图」时 prompt 传空字符串（内容交给角色词表/内置前缀）。

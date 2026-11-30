@@ -121,11 +121,18 @@ test("execGraph 在 /object_info/CLIPLoader 缺少 qwen3vl_4b_fp8_scaled.safeten
   await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
   const { port } = srv.address() as AddressInfo;
   try {
+    let submitted = false;
     const built = krea2Backend.buildGraph({ mode: "fast", fast: true, prompt: "sky", width: 1024, height: 1024, hd: false });
     await assert.rejects(
-      () => execGraph(`http://127.0.0.1:${port}`, built.graph, { deadline: 5000, outputNode: built.outputNode, outputType: built.outputType }),
+      () => execGraph(`http://127.0.0.1:${port}`, built.graph, {
+        deadline: 5000,
+        outputNode: built.outputNode,
+        outputType: built.outputType,
+        onSubmitted: () => { submitted = true; },
+      }),
       /ComfyUI model files missing:.*qwen3vl_4b_fp8_scaled\.safetensors/,
     );
+    assert.equal(submitted, false);
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }

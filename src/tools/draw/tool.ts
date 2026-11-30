@@ -55,7 +55,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
   // 画图总开关（fish.config.json 的 drawEnabled，热加载，资源闸）：缺省视为开；每次现读，
   // 入口与提交前各复核一次，关闭期间让出 GPU。
   const enabled = () => (deps.drawEnabled?.() ?? true) !== false;
-  const prepareRef = async (raw: string, signal?: AbortSignal): Promise<{ png: Buffer; strength: number }> => {
+  const prepareRef = async (raw: string, signal?: AbortSignal): Promise<{ png: Buffer }> => {
     const ref = raw.trim().replace(/^\[|\]$/g, "");
     const full = resolve(root, ref);
     const rel = relative(root, full).split(sep).join("/");
@@ -71,7 +71,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
     if (st.size > 20 * 1024 * 1024) throw err(deps.prompts.messages["draw_ref_big"]);
     const png = await normalizeInitImage(real, signal);
     if (!png) throw err(deps.prompts.messages["draw_ref_broken"]);
-    return { png, strength: 0.45 };
+    return { png };
   };
 
   return defineTool({
@@ -216,7 +216,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(role ? { role } : {}),
             ...(style ? { style } : {}),
             ...(parts ? { parts } : {}),
-            ...(refInputName ? { refInputName, refStrength: ref!.strength } : {}),
+            ...(refInputName ? { refInputName } : {}),
             ...(args.framing !== undefined ? { framing: args.framing } : {}),
             ...(args.spacing !== undefined ? { spacing: args.spacing } : {}),
             ...(bp?.bypass !== undefined ? { bypass: bp.bypass } : {}),

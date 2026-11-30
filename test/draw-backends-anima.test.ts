@@ -131,11 +131,18 @@ test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺�
   await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
   const { port } = srv.address() as AddressInfo;
   try {
+    let submitted = false;
     const built = anima29bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
     await assert.rejects(
-      () => execGraph(`http://127.0.0.1:${port}`, built.graph, { deadline: 5000, outputNode: built.outputNode, outputType: built.outputType }),
+      () => execGraph(`http://127.0.0.1:${port}`, built.graph, {
+        deadline: 5000,
+        outputNode: built.outputNode,
+        outputType: built.outputType,
+        onSubmitted: () => { submitted = true; },
+      }),
       /ComfyUI model files missing:.*2\.9V8\.safetensors/,
     );
+    assert.equal(submitted, false);
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }

@@ -64,6 +64,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
   const fakeAnima2b: DrawBackend = {
     id: "fake_anima2b",
     loraFamily: "anima",
+    defaultModelFile: "fake-anima2b.safetensors",
     ratioSizes: makeRatios(1),
     capabilities: {
       modes: { single: true, fast: true, ref: false, multi: false },
@@ -89,6 +90,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
   const fakeSdxl: DrawBackend = {
     id: "fake_sdxl",
     loraFamily: "sdxl",
+    defaultModelFile: "fake-sdxl.safetensors",
     ratioSizes: makeRatios(2),
     capabilities: {
       modes: { single: true, fast: true, ref: true, multi: true },
@@ -115,6 +117,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
   const fakeLimited: DrawBackend = {
     id: "fake_limited",
     loraFamily: "anima",
+    defaultModelFile: "fake-limited.safetensors",
     ratioSizes: makeRatios(1),
     capabilities: {
       modes: { single: true, fast: false, ref: true, multi: true },
@@ -510,6 +513,7 @@ test("createDrawTool 启动期必调后端 validateStartup，坏契约后端立�
   const brokenBackend: DrawBackend = {
     id: "broken_backend",
     loraFamily: "anima",
+    defaultModelFile: "broken.safetensors",
     ratioSizes: makeRatios(1),
     capabilities: {
       modes: { single: true, fast: false, ref: false, multi: false },
@@ -673,6 +677,7 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
     mediaRoot: WORK,
     comfyUrl: "http://127.0.0.1:18190/",
     drawBackend: () => defaultBackend,
+    drawUploadRef: async () => "yugang-ref-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png",
     drawExec: async (_url, graph, opts) => {
       graphs.push(graph);
       opts.onSubmitted();
@@ -727,4 +732,10 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
   defaultBackend = "anima2.9b";
   await run({ prompt: "smile", fast: true });
   assert.equal(graphs[4]!["1"]?.inputs.unet_name, "2.9V8.safetensors");
+
+  // 5. moody-krea2 改图（ref）沿用 krea2 自身默认 denoise=0.55（不被 tool.ts 硬编码 0.45 覆盖）
+  mkdirSync(join(WORK, "inbound"), { recursive: true });
+  writeFileSync(join(WORK, "inbound", "krea-ref.png"), PNG);
+  await run({ prompt: "make it night", model: "moody-krea2", ref: "inbound/krea-ref.png" });
+  assert.equal(graphs[5]!["7"]?.inputs.denoise, 0.55);
 });
