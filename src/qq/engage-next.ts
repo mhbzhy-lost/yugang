@@ -13,7 +13,7 @@
  * 单拍超限（engage.freeBatchMax，缺省 50）在收集时丢最旧并计数，flush 时留一行日志
  * ——这是唯一的有损点（防爆闸）。
  *
- * 空拍不提交；只在空拍、会话不忙、宵禁（本地 00:00–08:00）外时掷一次自主门
+ * 空拍不提交；只在空拍、会话不忙、禁言时段（本地 00:00–08:00 / 12:00–14:00 / 18:00–19:00）外时掷一次自主门
  * （engage.freeBrowseChance，缺省 0.03，严格 random() < 概率：0 永不开放），门开才
  * 回调 onFreeIdle（宿主提交「主动交流机会」轮）。windowId 用 free- 前缀
  * （chatKey+拍时刻 sha256 派生），语义只是「本拍的浏览授权」，下一拍作废；
@@ -208,8 +208,8 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
   /** 一拍（由 1 秒 tick 比对 lastBeatAt 驱动，热改下一拍生效）：
    *  - 在途（轮 / 换页 / 收图）→ 本拍作废，消息留到下一拍，不掷门；
    *  - 有正在攒的 @ 组 → 让行，不提交不掷门；
-   *  - 宵禁（本地 00:00–08:00）→ 不提交拍（消息留收集器顺延到早上第一拍；
-   *    拍间可能超上限丢最旧——夜间高流量群的接受损耗），也不掷门；
+   *  - 禁言时段（本地 00:00–08:00 宵禁 / 12:00–14:00 午休 / 18:00–19:00 晚饭）→ 不提交拍
+   *    （消息留收集器顺延到解禁第一拍；拍间可能超上限丢最旧），也不掷门；
    *    @ 必答不经这里，照常；
    *  - 有消息 → 提交一拍 ambient（背压与失败回收沿用 flushShard），超限丢弃条数留日志；
    *  - 空拍 → 掷一次自主门，门开才回调 onFreeIdle。 */
@@ -218,7 +218,7 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     if (deps.busy(chatKey)) return;
     if (deps.yieldTo?.(chatKey) === true) return;
     clearBrowseGate(state);
-    // 宵禁：夜里不主动起 ambient 轮、不自起话题；@ 必答与 pending 组合并不受影响
+    // 禁言时段（宵禁/午休/晚饭）：不主动起 ambient 轮、不自起话题；@ 必答与 pending 组合并不受影响
     if (isCurfewAt(at)) return;
     if ((state.shard?.messages.length ?? 0) > 0) {
       const dropped = state.droppedSinceBeat ?? 0;
