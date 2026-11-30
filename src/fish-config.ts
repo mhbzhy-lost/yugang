@@ -268,6 +268,35 @@ export const DRAW_REMOTE_DEFAULTS: DrawRemoteConfig = Object.freeze<DrawRemoteCo
   }),
 });
 
+/** 互联网热梗百科（slang）热榜筛梗来源枚举。 */
+export type SlangHotlistSourceId = "weibo_hot" | "baidu_hot" | "zhihu_hot" | "bili_hot";
+
+export const SLANG_HOTLIST_SOURCES: readonly SlangHotlistSourceId[] = [
+  "weibo_hot",
+  "baidu_hot",
+  "zhihu_hot",
+  "bili_hot",
+];
+
+/** 互联网热梗百科（slang）热配置：总开关、同步时点、热榜来源与单次 miss_log 批量上限。 */
+export interface SlangConfig {
+  /** 总开关：false 时 slang_lookup 入口即拒，热生效。 */
+  enabled: boolean;
+  /** 每天定时同步时点（HH:MM 数组，空数组 = 关闭定时同步）。 */
+  syncSlots: string[];
+  /** 热榜筛梗来源（weibo_hot / baidu_hot / zhihu_hot / bili_hot）。 */
+  hotlistSources: SlangHotlistSourceId[];
+  /** 每次同步批量处理的 pending miss_log 上限（1–50）。 */
+  maxMissPerSync: number;
+}
+
+export const SLANG_DEFAULTS: SlangConfig = Object.freeze<SlangConfig>({
+  enabled: true,
+  syncSlots: Object.freeze(["03:30"]) as unknown as string[],
+  hotlistSources: Object.freeze([...SLANG_HOTLIST_SOURCES]) as unknown as SlangHotlistSourceId[],
+  maxMissPerSync: 20,
+});
+
 export interface FishConfig {
   /** next 搭话开窗参数：closed/open 节拍、积压与背景上限、nudge 阈值。 */
   engage: EngageConfig;
@@ -313,6 +342,8 @@ export interface FishConfig {
    * 改完即生效不重启；端点与凭据不在这里（仍读 config/models.json 与 config/auth.json），写进来整块拒绝。
    */
   drawRemote: DrawRemoteConfig;
+  /** 互联网热梗百科（slang）热配置：总开关、同步时点、热榜来源与单次 miss_log 批量上限。 */
+  slang: SlangConfig;
   /** 按人格配置的语音：人格名 → 单实例热切配置。缺字段时该音色 fail closed。 */
   voices: Record<string, VoiceConfig>;
   /** 周报发到哪个群；空 = 不发。 */
@@ -925,6 +956,116 @@ function checkNewsBlock(raw: unknown): FieldCheck {
   return { ok: true, value: { ...NEWS_DEFAULTS, ...parsed }, ...(problems.length > 0 ? { problems } : {}) };
 }
 
+function mergeSlang(override: Partial<SlangConfig> | undefined): SlangConfig {
+  if (override === undefined) return SLANG_DEFAULTS;
+  return Object.freeze<SlangConfig>({
+    enabled: override.enabled ?? SLANG_DEFAULTS.enabled,
+    syncSlots: Object.freeze([...(override.syncSlots ?? SLANG_DEFAULTS.syncSlots)]) as unknown as string[],
+    hotlistSources: Object.freeze([...(override.hotlistSources ?? SLANG_DEFAULTS.hotlistSources)]) as unknown as SlangHotlistSourceId[],
+    maxMissPerSync: override.maxMissPerSync ?? SLANG_DEFAULTS.maxMissPerSync,
+  });
+}
+
+/**
+ * slang 块的校验（config 工具 set 与 parseFile 共用这一份）：
+ *  - 凭据红线先于一切形状校验：块内任何一层出现凭据样键名就整块拒绝；
+ *  - syncSlots 复用 checkTimeOfDay，允许空数组 []（关闭定时同步）；
+ *  - 非法子值告警并回默认（告警带完整点路径以配合 config 工具 targetProblem 拦截），全部非法才整块拒绝。
+ */
+export function checkSlangBlock(raw: unknown): FieldCheck {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "slang 必须是对象" };
+  const s = raw as Record<string, unknown>;
+  const leak = findCredentialKey(s, "slang", 0);
+  if (leak !== undefined) {
+    return { ok: false, reason: `${leak} 不得写入 fish.config.json，凭据放 config/auth.json` };
+  }
+
+  const parsed: Partial<SlangConfig> = {};
+  const problems: string[] = [];
+  let any = false;
+
+  if (s["enabled"] !== undefined) {
+    if (typeof s["enabled"] === "boolean") {
+      parsed.enabled = s["enabled"];
+      any = true;
+    } else problems.push("slang.enabled 必须是 true/false");
+  }
+
+  if (s["syncSlots"] !== undefined) {
+    const list = s["syncSlots"];
+    if (!Array.isArray(list)) {
+      problems.push("slang.syncSlots 必须是 HH:MM 数组，已回默认");
+    } else if (list.length === 0) {
+      parsed.syncSlots = [];
+      any = true;
+    } else {
+      const times: string[] = [];
+      const check = checkTimeOfDay("slang.syncSlots");
+      const slotProblems: string[] = [];
+      for (const item of list) {
+        const r = check(item);
+        if (r.ok) times.push(r.value as string);
+        else slotProblems.push(`${r.reason}，该时点已忽略`);
+      }
+      if (times.length > 0) {
+        parsed.syncSlots = [...new Set(times)];
+        any = true;
+        problems.push(...slotProblems);
+      } else {
+        problems.push("slang.syncSlots 必须是 HH:MM 时点，已回默认");
+      }
+    }
+  }
+
+  if (s["hotlistSources"] !== undefined) {
+    const list = s["hotlistSources"];
+    if (!Array.isArray(list)) {
+      problems.push("slang.hotlistSources 必须是来源枚举数组，已回默认");
+    } else {
+      const valid = [...new Set(
+        list.filter((item): item is SlangHotlistSourceId =>
+          typeof item === "string" && (SLANG_HOTLIST_SOURCES as readonly string[]).includes(item)),
+      )];
+      if (valid.length === 0) {
+        problems.push("slang.hotlistSources 仅支持 weibo_hot / baidu_hot / zhihu_hot / bili_hot，已回默认");
+      } else {
+        parsed.hotlistSources = valid;
+        any = true;
+        const hasInvalid = list.some(
+          (item) => typeof item !== "string" || !(SLANG_HOTLIST_SOURCES as readonly string[]).includes(item),
+        );
+        if (hasInvalid) problems.push("slang.hotlistSources 有来源不在枚举内，已剔除");
+      }
+    }
+  }
+
+  if (s["maxMissPerSync"] !== undefined) {
+    const r = numberIn("slang.maxMissPerSync 必须在 1–50", 1, 50, true)(s["maxMissPerSync"]);
+    if (r.ok) {
+      parsed.maxMissPerSync = r.value as number;
+      any = true;
+    } else {
+      problems.push(`${r.reason}，已回默认`);
+    }
+  }
+
+  const known = new Set(["enabled", "syncSlots", "hotlistSources", "maxMissPerSync"]);
+  for (const key of Object.keys(s)) {
+    if (known.has(key)) continue;
+    problems.push(`slang.${key} 不是受控字段，已忽略`);
+  }
+
+  if (!any) {
+    return {
+      ok: false,
+      reason: problems.length > 0
+        ? `slang 至少要有一个合法字段（${problems.join("；")}）`
+        : "slang 至少要有一个合法字段（enabled / syncSlots / hotlistSources / maxMissPerSync）",
+    };
+  }
+  return { ok: true, value: mergeSlang(parsed), ...(problems.length > 0 ? { problems } : {}) };
+}
+
 export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "engage", effect: "hot", check: checkEngageBlock },
   { name: "ammo", effect: "hot", check: checkAmmoBlock },
@@ -939,6 +1080,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "drawEnabled", effect: "hot", check: checkDrawEnabled },
   { name: "drawBackend", effect: "hot", check: checkDrawBackend },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
+  { name: "slang", effect: "hot", check: checkSlangBlock },
   { name: "voices", effect: "hot", check: checkVoices },
   { name: "weeklyGroupId", effect: "hot", check: checkWeeklyGroup },
 ];
@@ -996,6 +1138,7 @@ const DEFAULTS: FishConfig = {
   drawEnabled: true,
   drawBackend: DEFAULT_DRAW_BACKEND,
   drawRemote: DRAW_REMOTE_DEFAULTS,
+  slang: SLANG_DEFAULTS,
 };
 
 /** 读一次（不缓存），供热加载与启动各取所需。 */
@@ -1025,6 +1168,7 @@ export function loadFishConfig(options: { path?: string } = {}): ConfigLoadResul
     news: { ...DEFAULTS.news, ...(fromFile.news ?? {}) },
     // drawRemote：块内没写的子字段与没写的通道回落默认（models 浅合并）；整块缺席时就是共享默认对象
     drawRemote: mergeDrawRemote(fromFile.drawRemote),
+    slang: fromFile.slang ?? SLANG_DEFAULTS,
   };
 
   // 旧 ammo.dailyBudget 回退（2026-11-04 模型输入计划 T3）：文件里没给新的 video.dailyBudget

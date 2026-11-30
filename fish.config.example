@@ -98,5 +98,12 @@
       "gemini": "gemini-3.1-flash-image"
     }
   },
-  "_drawRemote": "注释：远程生图（draw_remote）配置，热生效不重启。enabled=总开关（true 缺省；false 时入口即拒、提交前再复核一次）；provider=当前通道（仅支持 gpt / wan / qwen / gemini，缺省 qwen，改完下一次调用就生效）；models=各通道模型名（只认 gpt / wan / qwen / gemini 四个键，值必须是非空字符串；只写一个通道不会冲掉其它通道的默认值）。各通道的端点与凭据仍读 config/models.json 与 config/auth.json，严禁把 apiKey / key / token / access / refresh / secret 之类的键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝"
+  "_drawRemote": "注释：远程生图（draw_remote）配置，热生效不重启。enabled=总开关（true 缺省；false 时入口即拒、提交前再复核一次）；provider=当前通道（仅支持 gpt / wan / qwen / gemini，缺省 qwen，改完下一次调用就生效）；models=各通道模型名（只认 gpt / wan / qwen / gemini 四个键，值必须是非空字符串；只写一个通道不会冲掉其它通道的默认值）。各通道的端点与凭据仍读 config/models.json 与 config/auth.json，严禁把 apiKey / key / token / access / refresh / secret 之类的键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝",
+  "slang": {
+    "enabled": true,
+    "syncSlots": ["03:30"],
+    "hotlistSources": ["weibo_hot", "baidu_hot", "zhihu_hot", "bili_hot"],
+    "maxMissPerSync": 20
+  },
+  "_slang": "注释：互联网热梗百科（slang）热配置，改完下一轮/下次定时即生效不重启。enabled=总开关（true 缺省；false 时 slang_lookup 入口即拒）；syncSlots=每天定时同步时点（HH:MM 数组，缺省 [\"03:30\"]，空数组 [] = 关闭定时同步）；hotlistSources=热榜筛梗来源枚举（weibo_hot / baidu_hot / zhihu_hot / bili_hot，缺省全选）；maxMissPerSync=每次同步批量处理待提炼 miss_log 上限（1–50，缺省 20）。严禁把 apiKey / key / token / access / refresh / secret 之类的凭据键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝"
 }
