@@ -36,8 +36,10 @@ import {
   setFlushSink,
   startEngage,
   startNews,
+  startSlang,
   stopEngage,
   stopNews,
+  stopSlang,
   type MessageCtx,
 } from "./app/runtime.ts";
 import type { PendingBurst } from "./qq/debounce.ts";
@@ -59,16 +61,18 @@ setFlushSink((burst) => app.flush(burst));
 // —— 启动（正序）——
 app.onStart(startEngage);
 app.onStart(startNews);
+app.onStart(startSlang);
 app.onStart(listenMessages(app));
 app.onStart(connectOnebot);
 app.onStart(restoreSessions);
 app.onStart(printBanner);
 
-// —— 退出（逆序：停新闻 → 停开窗 → 冲刷 → 断 WS → 关库）——
+// —— 退出（逆序：停新闻 → 停热梗 → 停开窗 → 冲刷 → 断 WS → 关库）——
 app.onStop(closeFish);
 app.onStop(closeOnebot);
 app.onStop(drainOnStop);
 app.onStop(stopEngage);
+app.onStop(stopSlang);
 app.onStop(stopNews);
 
 await bootRuntime();

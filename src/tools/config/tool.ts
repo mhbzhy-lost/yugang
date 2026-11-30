@@ -92,11 +92,15 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       const ref = file.models?.[role];
       return ref ? `${role}=${ref.provider}/${ref.model}` : `${role}=(未配置)`;
     }).join("; ");
+    const emb = file.models?.embedding;
+    const embText = emb
+      ? `embedding=${emb.provider}/${emb.model} (dims ${emb.dimensions ?? 512})`
+      : "embedding=(未配置)";
     const available = Object.entries(file.providers ?? {}).map(
       ([name, provider]) => `- ${name}: ${(provider.models ?? []).map((m) => m.id).join(", ") || "(空)"}`,
     );
     return [
-      `${p.messages["models_list_prefix"] ?? ""}${current}`,
+      `${p.messages["models_list_prefix"] ?? ""}${current}; ${embText}`,
       p.messages["models_list_available"] ?? "",
       ...available,
       p.messages["models_image_hint"] ?? "",

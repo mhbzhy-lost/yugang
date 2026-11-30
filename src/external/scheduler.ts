@@ -31,6 +31,8 @@ export const JOBS_TTL_DAYS = 8;
 export type ExternalJobState = "pending" | "running" | "done" | "failed" | "skipped";
 
 export interface ExternalJobRecord {
+  /** 可选调度器命名空间（如 "slang"），用于隔离不同调度器的幂等 key。 */
+  name?: string;
   /** 本地日（localDay，"YYYY-MM-DD"），幂等 key 的一半。 */
   date: string;
   /** 触发时点（"HH:MM"），幂等 key 的另一半。 */
@@ -43,7 +45,7 @@ export interface ExternalJobRecord {
 }
 
 export interface ExternalJobsState {
-  /** key = jobKeyOf(date, slot)。 */
+  /** key = jobKeyOf(date, slot, name)。 */
   jobs: Record<string, ExternalJobRecord>;
 }
 
@@ -56,9 +58,10 @@ export const ExternalJobsDoc = defineDoc<ExternalJobsState>({
   checkpointWhen: () => true,
 });
 
-/** 幂等 key 的唯一拼法（date + slot），读写两边都走这里。 */
-export function jobKeyOf(date: string, slot: string): string {
-  return `${date} ${slot}`;
+/** 幂等 key 的唯一拼法（可选 name + date + slot），读写两边都走这里。 */
+export function jobKeyOf(date: string, slot: string, name?: string): string {
+  const ns = name?.trim();
+  return ns ? `${ns}:${date} ${slot}` : `${date} ${slot}`;
 }
 
 /** 读整份作业账（今天及 TTL 内的条目）；生产接 fish.harness。 */
@@ -79,7 +82,7 @@ export async function writeJob(
   await harness.commit(async (tx) => {
     const doc = await tx.doc(ExternalJobsDoc);
     doc.jobs ??= {};
-    doc.jobs[jobKeyOf(record.date, record.slot)] = record;
+    doc.jobs[jobKeyOf(record.date, record.slot, record.name)] = record;
     const horizon = Date.now() - JOBS_TTL_DAYS * 86_400_000;
     for (const [key, job] of Object.entries(doc.jobs)) {
       if ((job.finishedAt ?? job.startedAt) < horizon) delete doc.jobs[key];
@@ -108,6 +111,8 @@ export const nodeTimers = {
 };
 
 export interface SchedulerDeps {
+  /** 可选调度器命名空间（如 "slang"）：设置后幂等 key 为 `${name}:${date} ${slot}`，避免多调度器撞 key。 */
+  name?: string;
   /** 时点表（"HH:MM"），热读：每次排程/巡检都现取，改配置不用重启。 */
   slots: () => readonly string[];
   /** 作业体：slot 到点调用，date 为触发当日 localDay；超 jobTimeoutMs() 未返回即收束。 */
@@ -155,6 +160,7 @@ function messageOf(error: unknown): string {
 }
 
 export function createScheduler(deps: SchedulerDeps): Scheduler {
+  const namespace = deps.name?.trim() || undefined;
   const memory = new Map<string, ExternalJobRecord>();
   const warnedSlots = new Set<string>();
   let started = false;
@@ -211,11 +217,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
 
   async function writeRecord(record: ExternalJobRecord): Promise<void> {
+    const tagged: ExternalJobRecord = namespace && !record.name ? { ...record, name: namespace } : record;
     if (deps.jobs) {
-      await deps.jobs.write(record);
+      await deps.jobs.write(tagged);
       return;
     }
-    memory.set(jobKeyOf(record.date, record.slot), record);
+    memory.set(jobKeyOf(tagged.date, tagged.slot, tagged.name ?? namespace), tagged);
     const horizon = deps.now().getTime() - JOBS_TTL_DAYS * 86_400_000;
     for (const [key, job] of memory) {
       if ((job.finishedAt ?? job.startedAt) < horizon) memory.delete(key);
@@ -288,7 +295,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     for (const { day, date, entry } of candidates) {
       const at = slotTimeOn(day, entry.minutes);
       if (at.getTime() > nowMs) continue;
-      if (settled(jobs[jobKeyOf(date, entry.slot)], nowMs, Math.max(1, deps.jobTimeoutMs()))) continue;
+      if (settled(jobs[jobKeyOf(date, entry.slot, namespace)], nowMs, Math.max(1, deps.jobTimeoutMs()))) continue;
       if (nowMs - at.getTime() <= windowMs) due.push({ entry, date });
       else expired.push({ slot: entry.slot, date });
     }

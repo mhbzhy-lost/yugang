@@ -17,7 +17,7 @@ import { mkdirSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, WORKSPACE_ROOT } from "../paths.ts";
+import { DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, WORKSPACE_ROOT } from "../paths.ts";
 import { addFishProvider, createFishModels } from "../model/models.ts";
 import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } from "../model/config.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
@@ -69,7 +69,12 @@ import { UsageDoc } from "@earendil-works/pi-durable";
 // src/external/bili-client.ts（仍 active 的 video 工具共用，每日预算改由 video.dailyBudget 灌入），
 // 不可信文本清洗见 src/external/sanitize.ts，新闻取料客户端见 src/external/news-client.ts，
 // 视频浏览门与 viewed 登记见 src/external/video-browse.ts。
-import { createScheduler, nodeTimers } from "../external/scheduler.ts";
+import { createScheduler, jobsHandleOf, nodeTimers, type Scheduler } from "../external/scheduler.ts";
+import { SlangStore } from "../slang/store.ts";
+import { createEmbeddingClient, type EmbeddingClient } from "../slang/embed.ts";
+import { retrieveSlang } from "../slang/retrieve.ts";
+import { createSlangFeedbackTracker, type SlangFeedbackTracker } from "../slang/feedback.ts";
+import { runSlangSync } from "../slang/etl.ts";
 import { createNewsClient, type NewsTopicFeed } from "../external/news-client.ts";
 import { getBiliClient } from "../external/bili-client.ts";
 import { clearViewedVideos } from "../external/video-browse.ts";
@@ -426,6 +431,33 @@ const conversations = new Map<string, Conversation>();
 const conversationLoading = new Map<string, Promise<Conversation>>();
 
 let fish!: Fish;
+let slangStore: SlangStore | undefined;
+let slangEmbedder: EmbeddingClient | undefined;
+let slangFeedback: SlangFeedbackTracker | undefined;
+let slangScheduler: Scheduler | undefined;
+let slangSyncAbort: AbortController | undefined;
+let slangSyncInFlight: Promise<void> | undefined;
+let slangJobWriteInFlight: Promise<void> | undefined;
+let slangStopped = false;
+let slangUsageSeq = 0;
+
+const SLANG_JOB_TIMEOUT_MS = 10 * 60_000;
+const SLANG_EXTRACT_TIMEOUT_MS = 180_000;
+const SLANG_STOP_TIMEOUT_MS = 5_000;
+
+/** 容错打开热梗百科库：损坏或权限异常仅打告警并返回 undefined，绝不阻断鱼缸主服务启动（C5）。 */
+export function tryOpenSlangStore(
+  dbPath: string,
+  warn: (message: string) => void = (message) => console.warn(message),
+): SlangStore | undefined {
+  try {
+    return new SlangStore(dbPath);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    warn(`[鱼缸] 热梗百科库打开失败（已降级，主服务照常启动）：${dbPath} — ${detail}`);
+    return undefined;
+  }
+}
 
 /** 已装配的运行时 Fish：本地生产宿主 smoke 与运维适配共用，不增加第二个实例。 */
 export function runtimeFish(): Fish {
@@ -449,6 +481,10 @@ export async function bootRuntime(): Promise<void> {
       break;
     }
   }
+  slangStopped = false;
+  slangStore = tryOpenSlangStore(SLANG_DB_PATH);
+  slangEmbedder = modelSelection.embedding ? createEmbeddingClient(modelSelection.embedding) : undefined;
+  slangFeedback = slangStore ? createSlangFeedbackTracker(slangStore) : undefined;
   fish = await openFish({
   storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
   models,
@@ -712,6 +748,23 @@ export async function bootRuntime(): Promise<void> {
     if (messageId === undefined) return;
     await onebot.react(messageId, emoji);
   },
+  slangEnabled: () => fishConfig().config.slang.enabled,
+  ...(slangStore
+    ? {
+        slangLookup: (input, signal) => {
+          if (slangStopped || !slangStore) {
+            throw new Error(fish.prompts.messages["slang_unavailable"] ?? "slang_unavailable");
+          }
+          return retrieveSlang(slangStore, slangEmbedder, input, { signal });
+        },
+        onSlangLookupGap: (event) => {
+          if (!slangStopped) slangFeedback?.recordLookupGap(event);
+        },
+        onSearchSuccess: (event) => {
+          if (!slangStopped) slangFeedback?.onSearchSuccess(event);
+        },
+      }
+    : {}),
   });
 
   installNewsJob();
@@ -2585,6 +2638,157 @@ export async function startNews(): Promise<void> {
 export function stopNews(): void {
   newsScheduler.stop();
   newsJob?.stop();
+}
+
+/** 热梗百科夜间提炼单次 LLM 请求（复用 models.main，不写入群会话，记入系统用量并合并停机取消信号）。 */
+async function extractSlangJson(prompt: string, signal?: AbortSignal): Promise<string> {
+  const model = models.getModel(mainModel.provider, mainModel.modelId);
+  if (!model) throw new Error(`找不到热梗提炼用的模型：${mainModel.provider}/${mainModel.modelId}`);
+
+  const timeoutSignal = AbortSignal.timeout(SLANG_EXTRACT_TIMEOUT_MS);
+  const stopSignal = slangSyncAbort?.signal;
+  const signals = [
+    timeoutSignal,
+    ...(signal ? [signal] : []),
+    ...(stopSignal && stopSignal !== signal ? [stopSignal] : []),
+  ];
+  const mergedSignal = AbortSignal.any(signals);
+
+  const stream = models.streamSimple(
+    model,
+    { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
+    { signal: mergedSignal },
+  );
+  const message = await stream.result();
+  if (message.usage) {
+    const input = message.usage.input ?? 0;
+    const output = message.usage.output ?? 0;
+    const cacheRead = message.usage.cacheRead ?? 0;
+    const cacheWrite = message.usage.cacheWrite ?? 0;
+    const total = message.usage.totalTokens ?? input + output;
+    const cost = message.usage.cost?.total ?? 0;
+    usage.append(
+      "system:slang",
+      { input, output, cacheRead, cacheWrite, total, cost },
+      Date.now(),
+      `slang-${Date.now()}-${++slangUsageSeq}`,
+    );
+  }
+  if (message.stopReason === "error" || message.stopReason === "aborted") {
+    if (mergedSignal.aborted) {
+      throw mergedSignal.reason instanceof Error
+        ? mergedSignal.reason
+        : new DOMException("Aborted", "AbortError");
+    }
+    throw new Error(`slang_extract_${message.stopReason}`);
+  }
+  return message.content
+    .filter((block): block is { type: "text"; text: string } => block.type === "text")
+    .map((block) => block.text)
+    .join("\n");
+}
+
+export function startSlang(): void {
+  if (!slangStore) return;
+  slangStopped = false;
+  if (!slangScheduler) {
+    const baseJobs = jobsHandleOf(fish.harness);
+    const slangJobs = {
+      read: () => baseJobs.read(),
+      write: (record: Parameters<typeof baseJobs.write>[0]) => {
+        const op = baseJobs.write(record)
+          .catch((error: unknown) => {
+            if (!slangStopped) throw error;
+          })
+          .finally(() => {
+            if (slangJobWriteInFlight === op) slangJobWriteInFlight = undefined;
+          });
+        slangJobWriteInFlight = op;
+        return op;
+      },
+    };
+    slangScheduler = createScheduler({
+      name: "slang",
+      slots: () => (fishConfig().config.slang.enabled ? fishConfig().config.slang.syncSlots : []),
+      onJob: async () => {
+        if (!slangStore || slangStopped) return;
+        const controller = new AbortController();
+        slangSyncAbort = controller;
+        const jobTimeoutSignal = AbortSignal.timeout(SLANG_JOB_TIMEOUT_MS);
+        const signal = AbortSignal.any([controller.signal, jobTimeoutSignal]);
+        const cfg = fishConfig().config.slang;
+        let task!: Promise<void>;
+        const runTask = async (): Promise<void> => {
+          try {
+            const report = await runSlangSync({
+              store: slangStore!,
+              embedder: slangEmbedder,
+              extractJson: (prompt, sig) => extractSlangJson(prompt, sig),
+              promptTemplate: fish.prompts.slangExtract,
+              hotlistSources: cfg.hotlistSources,
+              maxMissPerSync: cfg.maxMissPerSync,
+              api60sRoot: process.env.SIXTY_BASE_URL,
+              signal,
+            });
+            console.log(
+              `[鱼缸] slang sync 完成：miss=${report.missesProcessed} hotlist=${report.hotlistFetched} +${report.ingested} ~${report.merged} -${report.rejected} archived=${report.archived}`,
+            );
+          } finally {
+            if (slangSyncAbort === controller) slangSyncAbort = undefined;
+            if (slangSyncInFlight === task) slangSyncInFlight = undefined;
+          }
+        };
+        task = runTask();
+        slangSyncInFlight = task;
+        await task;
+      },
+      now: () => new Date(),
+      ...nodeTimers,
+      jobs: slangJobs,
+      jobTimeoutMs: () => SLANG_JOB_TIMEOUT_MS,
+      log: (message) => console.log(`[鱼缸] slang ${message}`),
+    });
+  }
+  slangScheduler.start();
+}
+
+export async function stopSlang(): Promise<void> {
+  slangStopped = true;
+  slangScheduler?.stop();
+  slangScheduler = undefined;
+  slangSyncAbort?.abort(new DOMException("Slang stopped", "AbortError"));
+  const pending = slangSyncInFlight;
+  if (pending) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      pending.catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SLANG_STOP_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  await Promise.resolve();
+  if (slangJobWriteInFlight) {
+    let writeTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      slangJobWriteInFlight.catch(() => {}),
+      new Promise<void>((resolve) => {
+        writeTimer = setTimeout(resolve, 1000);
+        writeTimer.unref?.();
+      }),
+    ]);
+    if (writeTimer !== undefined) clearTimeout(writeTimer);
+  }
+  const store = slangStore;
+  slangStore = undefined;
+  slangFeedback = undefined;
+  try {
+    store?.close();
+  } catch (error) {
+    console.warn("[鱼缸] 关闭热梗百科库失败", error instanceof Error ? error.message : error);
+  }
 }
 
 /** 退出前中止在途异步远程生图并冲刷 outbox（先于 closeOnebot 切断新入队，避免断 WS 后留 sending 队首卡死）。 */

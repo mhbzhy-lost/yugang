@@ -65,6 +65,10 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.drawBackend ? { drawBackend: options.drawBackend } : {}),
     ...(options.reminderTask ? { reminderTask: options.reminderTask } : {}),
     ...(options.inlineVisionOn ? { inlineVisionOn: options.inlineVisionOn } : {}),
+    ...(options.slangEnabled ? { slangEnabled: options.slangEnabled } : {}),
+    ...(options.slangLookup ? { slangLookup: options.slangLookup } : {}),
+    ...(options.onSlangLookupGap ? { onSlangLookupGap: options.onSlangLookupGap } : {}),
+    ...(options.onSearchSuccess ? { onSearchSuccess: options.onSearchSuccess } : {}),
     // 宿主侧 limits 与 react 是 FishOptions 硬性要求，这里只是统一交给 factory
     react: options.react,
   };
