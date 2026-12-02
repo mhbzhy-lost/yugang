@@ -9,6 +9,7 @@
  *   npm run slang -- --import-chime [pathOrUrl] [--limit N] [--batch-size N] [--concurrency N] [--no-embed] [--force] [--skip-llm]
  *   npm run slang -- --import-moegirl [--categories a,b] [--api <url>] [--limit N] [--batch-size N] [--concurrency N] [--no-embed] [--force] [--skip-llm]
  *   npm run slang -- --stats
+ *   npm run slang -- --report [--days N] [--json]
  *   npm run slang -- --clean-broad-tags [--dry-run] [--no-embed]
  *   npm run slang -- --re-enrich-broken [--dry-run] [--limit N] [--batch-size N] [--no-embed]
  *   npm run slang -- --rebuild-edges
@@ -50,6 +51,7 @@ import {
 } from "../src/slang/wiki-import.ts";
 import { fetchMoegirlDataset } from "../src/slang/moegirl.ts";
 import { retrieveSlang } from "../src/slang/retrieve.ts";
+import { buildSlangReport, formatSlangReport } from "../src/slang/report.ts";
 import { SlangStore } from "../src/slang/store.ts";
 import type {
   SlangEntryInput,
@@ -80,6 +82,8 @@ function printHelp(): void {
   --import-moegirl                       抓取萌娘百科（moegirl.uk）8 大梗分类并批量分析导入
                                          可选：--categories a,b --api <url> --limit N --batch-size N --concurrency N --no-embed --force --skip-llm
   --stats                                查看词条总数、向量覆盖率、待处理 miss_log 与 Top 命中
+  --report [--days N] [--json]           召回效果评估报表（严格只读 fish.db + slang.db；默认近 3 天，N 限 1–30）
+                                         含词库底盘 / 按天召回总览 / 预匹配误报抽样 / lookup 与 search 明细 / 最近 sync
   --clean-broad-tags [--dry-run] [--no-embed]
                                          清理存量词条里的泛化平台/元描述 tag、裸扩展名与 entity/association 重叠项
                                          默认建议先带 --dry-run 预览；写库后自动重算变更词条三视图向量（--no-embed 跳过）并重建关联边
@@ -649,6 +653,39 @@ function cmdStats(): number {
   }
 }
 
+function cmdReport(args: readonly string[]): number {
+  const daysRaw = flagValue(args, "--days");
+  let days: number | undefined;
+  if (args.includes("--days") && daysRaw === undefined) {
+    console.error("--days 需要一个 1–30 的整数值");
+    return 1;
+  }
+  if (daysRaw !== undefined) {
+    days = Number(daysRaw);
+    if (!Number.isInteger(days) || days < 1 || days > 30) {
+      console.error(`--days 需要 1–30 的整数，收到：${daysRaw}`);
+      return 1;
+    }
+  }
+  try {
+    const report = buildSlangReport({
+      fishDbPath: join(DATA_HOME, "fish.db"),
+      slangDbPath: SLANG_DB_PATH,
+      syncLogPath: SLANG_SYNC_LOG_PATH,
+      ...(days !== undefined ? { days } : {}),
+    });
+    if (args.includes("--json")) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(formatSlangReport(report));
+    }
+    return 0;
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
+}
+
 async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
   const dryRun = args.includes("--dry-run");
   const noEmbed = args.includes("--no-embed");
@@ -936,7 +973,7 @@ async function main(): Promise<void> {
   }
 
   const modes = (
-    ["--probe", "--seed", "--search", "--sync", "--import-chime", "--import-moegirl", "--stats", "--clean-broad-tags", "--re-enrich-broken", "--rebuild-edges", "--rollback"] as const
+    ["--probe", "--seed", "--search", "--sync", "--import-chime", "--import-moegirl", "--stats", "--report", "--clean-broad-tags", "--re-enrich-broken", "--rebuild-edges", "--rollback"] as const
   ).filter((m) => args.includes(m));
   if (modes.length === 0) {
     printHelp();
@@ -970,6 +1007,9 @@ async function main(): Promise<void> {
       break;
     case "--stats":
       code = cmdStats();
+      break;
+    case "--report":
+      code = cmdReport(args);
       break;
     case "--clean-broad-tags":
       code = await cmdCleanBroadTags(args);

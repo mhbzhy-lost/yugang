@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { l2Normalize } from "../src/slang/embed.ts";
 import { SlangStore } from "../src/slang/store.ts";
@@ -762,4 +763,124 @@ test("子进程 CLI：--re-enrich-broken --dry-run 只扫描不调 LLM 不写库
   } finally {
     after.close();
   }
+});
+
+// ── --report：召回评估报表（严格只读）──────────────────────────────────────
+
+function buildReportFixture(name: string): { home: string; slangDbPath: string; fishDbPath: string } {
+  const home = join(WORK, name);
+  mkdirSync(home, { recursive: true });
+  const slangDbPath = join(home, "slang.db");
+  const fishDbPath = join(home, "fish.db");
+  const store = new SlangStore(slangDbPath);
+  store.upsertEntry({
+    id: "rpt-a",
+    canonicalName: "泰酷辣",
+    kind: "slang",
+    aliases: [],
+    entities: ["演唱会"],
+    associations: [],
+    meaning: "太酷了的谐音",
+    usageHint: "夸人",
+    volatility: "evergreen",
+    confidence: 0.9,
+    sourceKind: "seed",
+  });
+  store.close();
+  const db = new DatabaseSync(fishDbPath);
+  db.exec(`CREATE TABLE entries (
+    id INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL,
+    head INTEGER,
+    commit_seq INTEGER NOT NULL,
+    record TEXT NOT NULL CHECK (json_valid(record))
+  ) STRICT`);
+  const msg = {
+    role: "user",
+    content: "泰酷辣是什么意思\n[热梗参考]（宿主自动补充的背景提示，仅供参考，自然接话即可，不必生硬科普）：\n- 泰酷辣：太酷了的谐音（夸人）",
+    timestamp: Date.now(),
+  };
+  db.prepare("INSERT INTO entries (id, conversation_id, head, commit_seq, record) VALUES (1, 1, NULL, 1, ?)").run(
+    JSON.stringify({ model: [msg] }),
+  );
+  db.close();
+  return { home, slangDbPath, fishDbPath };
+}
+
+test("--report --json 输出结构化报表且不改任何 DB 文件", () => {
+  const { home, slangDbPath, fishDbPath } = buildReportFixture("report-json");
+  const fishBefore = readFileSync(fishDbPath);
+  const slangBefore = readFileSync(slangDbPath);
+  const res = runSlangCli(["--report", "--json"], {
+    YUGANG_HOME: home,
+    SLANG_DB_PATH: slangDbPath,
+    SLANG_SYNC_LOG_PATH: join(home, "slang-sync.jsonl"),
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const report = JSON.parse(res.stdout) as {
+    days: number;
+    daily: unknown[];
+    totals: { userRounds: number; prematchRounds: number; prematchEntries: number };
+    prematchTerms: { term: string; count: number; sample: string }[];
+    library: { activeEntries: number };
+    window: { fromDay: string; toDay: string };
+  };
+  assert.equal(report.days, 3);
+  assert.equal(report.daily.length, 3);
+  assert.equal(report.totals.userRounds, 1);
+  assert.equal(report.totals.prematchRounds, 1);
+  assert.equal(report.totals.prematchEntries, 1);
+  assert.equal(report.prematchTerms[0]!.term, "泰酷辣");
+  assert.equal(report.prematchTerms[0]!.sample, "泰酷辣是什么意思");
+  assert.equal(report.library.activeEntries, 1);
+  assert.deepEqual(readFileSync(fishDbPath), fishBefore, "--report 不得写 fish.db");
+  assert.deepEqual(readFileSync(slangDbPath), slangBefore, "--report 不得写 slang.db");
+});
+
+test("--report 文本报表与 --days 生效", () => {
+  const { home, slangDbPath } = buildReportFixture("report-text");
+  const env = {
+    YUGANG_HOME: home,
+    SLANG_DB_PATH: slangDbPath,
+    SLANG_SYNC_LOG_PATH: join(home, "slang-sync.jsonl"),
+  };
+  const res = runSlangCli(["--report", "--days", "1"], env);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /热梗百科召回评估（近 1 天/);
+  assert.match(res.stdout, /【词库底盘】/);
+  assert.match(res.stdout, /【按天召回总览】/);
+  assert.match(res.stdout, /泰酷辣 ×1/);
+});
+
+test("--report 非法 --days 与缺库均以退出码 1 明确报错", () => {
+  const { home, slangDbPath } = buildReportFixture("report-errors");
+  const env = {
+    YUGANG_HOME: home,
+    SLANG_DB_PATH: slangDbPath,
+    SLANG_SYNC_LOG_PATH: join(home, "slang-sync.jsonl"),
+  };
+  for (const days of ["0", "31", "abc"]) {
+    const res = runSlangCli(["--report", "--days", days], env);
+    assert.equal(res.status, 1, `--days ${days} 应拒绝`);
+    assert.match(res.stderr, /--days/);
+  }
+  const noValue = runSlangCli(["--report", "--days"], env);
+  assert.equal(noValue.status, 1);
+  assert.match(noValue.stderr, /--days/);
+
+  const emptyHome = join(WORK, "report-no-fish");
+  mkdirSync(emptyHome, { recursive: true });
+  const noFish = runSlangCli(["--report"], { ...env, YUGANG_HOME: emptyHome });
+  assert.equal(noFish.status, 1);
+  assert.match(noFish.stderr, /fish\.db 不存在/);
+
+  const noSlang = runSlangCli(["--report"], { ...env, SLANG_DB_PATH: join(home, "absent-slang.db") });
+  assert.equal(noSlang.status, 1);
+  assert.match(noSlang.stderr, /slang\.db 不存在/);
+});
+
+test("--help 登记 --report 子命令", () => {
+  const res = runSlangCli(["--help"]);
+  assert.equal(res.status, 0);
+  assert.match(res.stdout, /--report \[--days N\] \[--json\]/);
 });
