@@ -580,3 +580,186 @@ test("子进程 CLI：--clean-broad-tags --dry-run 只预览不写库，去掉 -
     after.close();
   }
 });
+
+test("子进程 CLI：--rebuild-edges 建边并输出枢纽词条样例", () => {
+  const dbPath = join(WORK, "cli-edges.db");
+  const store = new SlangStore(dbPath);
+  store.upsertEntry({
+    id: "edge-a",
+    canonicalName: "哈基米",
+    kind: "slang",
+    aliases: [],
+    entities: [],
+    associations: ["可爱"],
+    meaning: "猫咪代称。相关条目：蜂蜜猫",
+    usageHint: "称呼可爱的猫",
+    volatility: "evergreen",
+    firstSeen: null,
+    confidence: 0.9,
+    sourceKind: "manual",
+  });
+  store.upsertEntry({
+    id: "edge-b",
+    canonicalName: "蜂蜜猫",
+    kind: "slang",
+    aliases: [],
+    entities: [],
+    associations: [],
+    meaning: "哈基米的别称",
+    usageHint: "同哈基米",
+    volatility: "evergreen",
+    firstSeen: null,
+    confidence: 0.9,
+    sourceKind: "manual",
+  });
+  store.close();
+
+  const helpRes = runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
+  assert.equal(helpRes.status, 0);
+  assert.match(helpRes.stdout, /--rebuild-edges/);
+  assert.match(helpRes.stdout, /--re-enrich-broken/);
+
+  const res = runSlangCli(["--rebuild-edges"], { SLANG_DB_PATH: dbPath });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /edges:\s*2/);
+  assert.match(res.stdout, /entriesWithEdges:\s*2/);
+  assert.match(res.stdout, /枢纽词条（边数 Top 10）/);
+  assert.match(res.stdout, /哈基米 \[edge-a\] edges=1/);
+  assert.match(res.stdout, /蜂蜜猫 \[edge-b\] edges=1/);
+  assert.match(res.stdout, /docker compose exec fish node scripts\/slang\.ts/);
+
+  const verify = new SlangStore(dbPath);
+  try {
+    assert.equal(verify.stats().edgeCount, 2);
+  } finally {
+    verify.close();
+  }
+});
+
+test("子进程 CLI：--clean-broad-tags --no-embed 清 tag、清旧向量、保命中计数并重建边", () => {
+  const dbPath = join(WORK, "cli-clean-noembed.db");
+  const store = new SlangStore(dbPath);
+  store.upsertEntry(
+    {
+      id: "dirty-entry",
+      canonicalName: "哈基米",
+      kind: "slang",
+      aliases: ["哔哩哔哩", ".jpg", "蜂蜜猫"],
+      entities: ["B站", "猫", "蜂蜜猫"],
+      associations: ["猫", "表情包", "可爱"],
+      meaning: "猫咪代称",
+      usageHint: "称呼可爱的猫",
+      volatility: "seasonal",
+      firstSeen: "2024-05",
+      confidence: 0.9,
+      sourceKind: "seed",
+    },
+    {
+      entity_alias: l2Normalize([1, 0, 0, 0]),
+      association: l2Normalize([1, 0, 0, 0]),
+      meaning: l2Normalize([1, 0, 0, 0]),
+    },
+    "test_seed",
+  );
+  store.upsertEntry({
+    id: "target-entry",
+    canonicalName: "蜂蜜猫",
+    kind: "slang",
+    aliases: [],
+    entities: [],
+    associations: [],
+    meaning: "哈基米的别称",
+    usageHint: "同哈基米",
+    volatility: "evergreen",
+    firstSeen: null,
+    confidence: 0.9,
+    sourceKind: "manual",
+  });
+  store.recordHit("dirty-entry");
+  store.recordHit("dirty-entry");
+  assert.equal(store.hasVectors("dirty-entry"), true);
+  store.close();
+
+  const res = runSlangCli(["--clean-broad-tags", "--no-embed"], { SLANG_DB_PATH: dbPath });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /变更条数：1/);
+  assert.match(res.stdout, /清理 tag 总数：5/);
+  assert.match(res.stdout, /旧向量已清空防漂移/);
+  assert.match(res.stdout, /边重建：edges=2 entriesWithEdges=2/);
+
+  const after = new SlangStore(dbPath);
+  try {
+    const cleaned = after.getEntry("dirty-entry")!;
+    assert.deepEqual(cleaned.aliases, ["蜂蜜猫"]);
+    assert.deepEqual(cleaned.entities, ["猫", "蜂蜜猫"]);
+    assert.deepEqual(cleaned.associations, ["可爱"]);
+    assert.equal(cleaned.confidence, 0.9);
+    assert.equal(cleaned.sourceKind, "seed");
+    assert.equal(cleaned.volatility, "seasonal");
+    assert.equal(cleaned.firstSeen, "2024-05");
+    assert.equal(cleaned.hitCount, 2, "清洗不得丢命中计数");
+    assert.equal(after.hasVectors("dirty-entry"), false, "--no-embed 应清空旧向量防漂移");
+    assert.equal(after.stats().edgeCount, 2, "清洗后 entities 引用蜂蜜猫应建双向边");
+  } finally {
+    after.close();
+  }
+});
+
+test("子进程 CLI：--re-enrich-broken --dry-run 只扫描不调 LLM 不写库", () => {
+  const dbPath = join(WORK, "cli-re-enrich-dry.db");
+  const base = {
+    kind: "slang" as const,
+    aliases: [],
+    volatility: "evergreen" as const,
+    firstSeen: null,
+    confidence: 0.85,
+    sourceKind: "wiki" as const,
+  };
+  const store = new SlangStore(dbPath);
+  store.upsertEntry({
+    ...base,
+    id: "broken-empty",
+    canonicalName: "空字段梗",
+    entities: [],
+    associations: [],
+    meaning: "正常释义",
+    usageHint: "有用法",
+  });
+  store.upsertEntry({
+    ...base,
+    id: "broken-noise",
+    canonicalName: "模板噪声梗",
+    entities: ["实体"],
+    associations: ["意象"],
+    meaning: "【用语信息】欢迎正在阅读这个条目的您协助编辑",
+    usageHint: "有用法",
+  });
+  store.upsertEntry({
+    ...base,
+    id: "healthy",
+    canonicalName: "完整梗",
+    entities: ["实体"],
+    associations: ["意象"],
+    meaning: "完整释义",
+    usageHint: "有用法",
+  });
+  store.close();
+
+  const res = runSlangCli(["--re-enrich-broken", "--dry-run"], { SLANG_DB_PATH: dbPath });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /--dry-run，不调 LLM、不写库/);
+  assert.match(res.stdout, /扫描总数：3/);
+  assert.match(res.stdout, /半成品条数：2/);
+  assert.match(res.stdout, /空字段梗 \[broken-empty\]：entities\/associations 全空/);
+  assert.match(res.stdout, /模板噪声梗 \[broken-noise\]：meaning 含 wiki 模板噪声/);
+  assert.doesNotMatch(res.stdout, /完整梗 \[healthy\]/);
+
+  const after = new SlangStore(dbPath);
+  try {
+    assert.equal(after.getEntry("broken-noise")!.meaning, "【用语信息】欢迎正在阅读这个条目的您协助编辑", "dry-run 不得写库");
+    assert.deepEqual(after.getEntry("broken-empty")!.entities, []);
+    assert.equal(after.stats().edgeCount, 0, "dry-run 不得建边");
+  } finally {
+    after.close();
+  }
+});

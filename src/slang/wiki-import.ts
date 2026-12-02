@@ -21,7 +21,7 @@ import type { EmbeddingClient } from "./embed.ts";
 import { buildEntryViewTexts } from "./etl.ts";
 import { mergeSlangEntry, validateWikiSlangCandidate } from "./guard.ts";
 import { normalizeTerm, type SlangStore } from "./store.ts";
-import type { SlangEntryInput, SlangVectorView } from "./types.ts";
+import type { SlangEntry, SlangEntryInput, SlangVectorView } from "./types.ts";
 
 export interface RawWikiMeme {
   meme: string;
@@ -152,6 +152,76 @@ function buildSkipLlmCandidate(item: RawWikiMeme): Record<string, unknown> {
   };
 }
 
+/** 原始 wiki 模板噪声（半成品词条识别用，命中即需重富化）。 */
+export const BROKEN_MEANING_NOISE_RE =
+  /【用语信息】|格式与同类条目不符|内容中立性存疑|本条目需要|欢迎正在阅读这个条目的您|重定向/;
+
+/** 半成品词条判定：entities/associations 全空、usageHint 为空，或 meaning 含原始 wiki 模板噪声。 */
+export function isBrokenSlangEntry(
+  entry: Pick<SlangEntryInput, "entities" | "associations" | "usageHint" | "meaning">,
+): boolean {
+  if (entry.entities.length === 0 && entry.associations.length === 0) return true;
+  if (entry.usageHint.trim().length === 0) return true;
+  return BROKEN_MEANING_NOISE_RE.test(entry.meaning);
+}
+
+/** 单批 LLM 富化（失败自动重试 1 次）：导入与重富化共用同一套 payload / 提示词 / 宽容解析。 */
+async function enrichWikiBatchWithRetry(
+  enrichBatch: (prompt: string, signal?: AbortSignal) => Promise<string>,
+  promptTemplate: string,
+  batch: readonly RawWikiMeme[],
+  now: () => number,
+  signal?: AbortSignal,
+): Promise<unknown[] | undefined> {
+  const payload = batch.map((item, index) => ({
+    id: String(index),
+    meme: item.meme,
+    meaning: item.meaning,
+    origin: item.origin,
+    examples: item.examples,
+    ...(item.type ? { type: item.type } : {}),
+    ...(item.infoboxAliases && item.infoboxAliases.length > 0 ? { infoboxAliases: item.infoboxAliases } : {}),
+    ...(item.sourceCategory ? { sourceCategory: item.sourceCategory } : {}),
+  }));
+  const prompt = renderTemplate(promptTemplate, {
+    payload: JSON.stringify(payload),
+    today: localDay(now()),
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal?.aborted) throw toAbortError(signal.reason);
+    try {
+      const text = await enrichBatch(prompt, signal);
+      const parsed = parseWikiJson(text);
+      if (parsed) return parsed;
+    } catch (err) {
+      if (isAbortError(err, signal)) throw err;
+    }
+  }
+  return undefined;
+}
+
+/** LLM 输出按批内 id / 归一化梗名双通道映射回输入词条。 */
+function indexWikiOutputs(outputs: readonly unknown[]): {
+  byId: Map<string, Record<string, unknown>>;
+  byName: Map<string, Record<string, unknown>>;
+} {
+  const byId = new Map<string, Record<string, unknown>>();
+  const byName = new Map<string, Record<string, unknown>>();
+  for (const output of outputs) {
+    if (!output || typeof output !== "object" || Array.isArray(output)) continue;
+    const rec = output as Record<string, unknown>;
+    if (typeof rec.id === "string" || typeof rec.id === "number") {
+      byId.set(String(rec.id), rec);
+    }
+    const rawName = rec.canonical_name ?? rec.canonicalName ?? rec.meme;
+    if (typeof rawName === "string") {
+      const norm = normalizeTerm(rawName);
+      if (norm && !byName.has(norm)) byName.set(norm, rec);
+    }
+  }
+  return { byId, byName };
+}
+
 export async function importWikiDataset(deps: {
   store: SlangStore;
   dataset: readonly RawWikiMeme[];
@@ -214,33 +284,8 @@ export async function importWikiDataset(deps: {
     );
   };
 
-  const enrichWithRetry = async (batch: readonly RawWikiMeme[]): Promise<unknown[] | undefined> => {
-    const payload = batch.map((item, index) => ({
-      id: String(index),
-      meme: item.meme,
-      meaning: item.meaning,
-      origin: item.origin,
-      examples: item.examples,
-      ...(item.type ? { type: item.type } : {}),
-      ...(item.infoboxAliases && item.infoboxAliases.length > 0 ? { infoboxAliases: item.infoboxAliases } : {}),
-      ...(item.sourceCategory ? { sourceCategory: item.sourceCategory } : {}),
-    }));
-    const prompt = renderTemplate(deps.promptTemplate, {
-      payload: JSON.stringify(payload),
-      today: localDay(now()),
-    });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (signal?.aborted) throw toAbortError(signal.reason);
-      try {
-        const text = await deps.enrichBatch!(prompt, signal);
-        const parsed = parseWikiJson(text);
-        if (parsed) return parsed;
-      } catch (err) {
-        if (isAbortError(err, signal)) throw err;
-      }
-    }
-    return undefined;
-  };
+  const enrichWithRetry = (batch: readonly RawWikiMeme[]): Promise<unknown[] | undefined> =>
+    enrichWikiBatchWithRetry(deps.enrichBatch!, deps.promptTemplate, batch, now, signal);
 
   const processBatch = async (batch: readonly RawWikiMeme[]): Promise<void> => {
     let outputs: unknown[] | undefined;
@@ -253,20 +298,7 @@ export async function importWikiDataset(deps: {
     }
 
     // LLM 输出按批内 id / 归一化梗名双通道映射回输入词条
-    const byId = new Map<string, Record<string, unknown>>();
-    const byName = new Map<string, Record<string, unknown>>();
-    for (const output of outputs ?? []) {
-      if (!output || typeof output !== "object" || Array.isArray(output)) continue;
-      const rec = output as Record<string, unknown>;
-      if (typeof rec.id === "string" || typeof rec.id === "number") {
-        byId.set(String(rec.id), rec);
-      }
-      const rawName = rec.canonical_name ?? rec.canonicalName ?? rec.meme;
-      if (typeof rawName === "string") {
-        const norm = normalizeTerm(rawName);
-        if (norm && !byName.has(norm)) byName.set(norm, rec);
-      }
-    }
+    const { byId, byName } = indexWikiOutputs(outputs ?? []);
 
     const finals: { entry: SlangEntryInput; isMerge: boolean }[] = [];
     for (let i = 0; i < batch.length; i++) {
@@ -361,4 +393,126 @@ export async function importWikiDataset(deps: {
     failedBatches: counters.failedBatches,
     vectorized: counters.vectorized,
   };
+}
+
+export interface SlangReEnrichReport {
+  batches: number;
+  fixed: number;
+  rejected: number;
+  failedBatches: number;
+  vectorized: number;
+}
+
+/**
+ * 存量半成品词条重富化（--re-enrich-broken 引擎）：把已有词条的现有文本重新喂给
+ * 同一套 wiki 富化提示词 + 安全闸门，经 mergeSlangEntry 保留 id / sourceKind / firstSeen /
+ * 命中计数等身份与高优先级字段；单批失败记录并继续下一批，不中断全局。
+ * 向量在写事务外批量计算（embedTexts 绝不持有 BEGIN IMMEDIATE）。
+ */
+export async function reEnrichSlangEntries(deps: {
+  store: SlangStore;
+  entries: readonly SlangEntry[];
+  promptTemplate: string;
+  enrichBatch: (prompt: string, signal?: AbortSignal) => Promise<string>;
+  embedder?: EmbeddingClient;
+  batchSize?: number;
+  now?: () => number;
+  signal?: AbortSignal;
+  onProgress?: (line: string) => void;
+}): Promise<SlangReEnrichReport> {
+  const { store, embedder, signal } = deps;
+  const batchSize = Math.max(1, Math.floor(deps.batchSize ?? 10));
+  const now = deps.now ?? Date.now;
+
+  const batches: SlangEntry[][] = [];
+  for (let i = 0; i < deps.entries.length; i += batchSize) {
+    batches.push(deps.entries.slice(i, i + batchSize));
+  }
+
+  const counters = { fixed: 0, rejected: 0, failedBatches: 0, vectorized: 0 };
+  let doneBatches = 0;
+  const reportProgress = (): void => {
+    deps.onProgress?.(
+      `[${doneBatches}/${batches.length}] fixed=${counters.fixed} rejected=${counters.rejected} failedBatches=${counters.failedBatches}`,
+    );
+  };
+
+  for (const batch of batches) {
+    if (signal?.aborted) throw toAbortError(signal.reason);
+    const rawBatch: RawWikiMeme[] = batch.map((entry) => ({
+      meme: entry.canonicalName,
+      meaning: entry.meaning,
+      origin: "",
+      examples: entry.usageHint.trim() ? [entry.usageHint] : [],
+      ...(entry.aliases.length > 0 ? { infoboxAliases: entry.aliases } : {}),
+    }));
+    const outputs = await enrichWikiBatchWithRetry(
+      deps.enrichBatch,
+      deps.promptTemplate,
+      rawBatch,
+      now,
+      signal,
+    );
+    if (!outputs) {
+      counters.failedBatches += 1;
+      doneBatches += 1;
+      reportProgress();
+      continue;
+    }
+
+    const { byId, byName } = indexWikiOutputs(outputs);
+    const finals: SlangEntryInput[] = [];
+    for (let i = 0; i < batch.length; i++) {
+      const entry = batch[i]!;
+      const rec =
+        byId.get(String(i)) ??
+        byName.get(normalizeTerm(entry.canonicalName)) ??
+        (batch.length === 1 && outputs.length === 1 && outputs[0] && typeof outputs[0] === "object" && !Array.isArray(outputs[0])
+          ? (outputs[0] as Record<string, unknown>)
+          : undefined);
+      if (!rec) {
+        counters.rejected += 1;
+        continue;
+      }
+      // canonical_name 锚定为库内主词，LLM 改写主词不影响身份
+      const decision = validateWikiSlangCandidate({ ...rec, canonical_name: entry.canonicalName });
+      if (!decision.ok) {
+        counters.rejected += 1;
+        continue;
+      }
+      finals.push(mergeSlangEntry(entry, decision.entry));
+    }
+
+    // 事务外批量重算三视图向量；失败降级为纯词面写回（upsert 自动清旧向量防漂移）
+    let flatVectors: Float32Array[] | undefined;
+    if (embedder && finals.length > 0) {
+      try {
+        const vecs = await embedder.embedTexts(finals.flatMap(buildEntryViewTexts), signal);
+        if (vecs.length === finals.length * 3) flatVectors = vecs;
+      } catch (err) {
+        if (isAbortError(err, signal)) throw err;
+      }
+    }
+
+    for (let k = 0; k < finals.length; k++) {
+      const vectors: Partial<Record<SlangVectorView, Float32Array>> | undefined = flatVectors
+        ? {
+            entity_alias: flatVectors[k * 3]!,
+            association: flatVectors[k * 3 + 1]!,
+            meaning: flatVectors[k * 3 + 2]!,
+          }
+        : undefined;
+      store.upsertEntry(finals[k]!, vectors, "re_enrich");
+      counters.fixed += 1;
+      if (vectors) counters.vectorized += 1;
+    }
+    if (embedder && flatVectors) {
+      store.setMeta("embedding_model", embedder.modelId);
+      store.setMeta("embedding_dim", String(embedder.dimensions));
+    }
+    doneBatches += 1;
+    reportProgress();
+  }
+
+  return { batches: batches.length, ...counters };
 }

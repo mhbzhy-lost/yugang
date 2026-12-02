@@ -9,7 +9,9 @@
  *   npm run slang -- --import-chime [pathOrUrl] [--limit N] [--batch-size N] [--concurrency N] [--no-embed] [--force] [--skip-llm]
  *   npm run slang -- --import-moegirl [--categories a,b] [--api <url>] [--limit N] [--batch-size N] [--concurrency N] [--no-embed] [--force] [--skip-llm]
  *   npm run slang -- --stats
- *   npm run slang -- --clean-broad-tags [--dry-run]
+ *   npm run slang -- --clean-broad-tags [--dry-run] [--no-embed]
+ *   npm run slang -- --re-enrich-broken [--dry-run] [--limit N] [--batch-size N] [--no-embed]
+ *   npm run slang -- --rebuild-edges
  *   npm run slang -- --rollback <entryId>
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -38,7 +40,14 @@ import {
   readLastSlangSyncLog,
   type SlangSyncLogRecord,
 } from "../src/slang/sync-log.ts";
-import { parseChimeDataset, importWikiDataset, type WikiImportReport } from "../src/slang/wiki-import.ts";
+import {
+  parseChimeDataset,
+  importWikiDataset,
+  isBrokenSlangEntry,
+  reEnrichSlangEntries,
+  BROKEN_MEANING_NOISE_RE,
+  type WikiImportReport,
+} from "../src/slang/wiki-import.ts";
 import { fetchMoegirlDataset } from "../src/slang/moegirl.ts";
 import { retrieveSlang } from "../src/slang/retrieve.ts";
 import { SlangStore } from "../src/slang/store.ts";
@@ -71,8 +80,12 @@ function printHelp(): void {
   --import-moegirl                       抓取萌娘百科（moegirl.uk）8 大梗分类并批量分析导入
                                          可选：--categories a,b --api <url> --limit N --batch-size N --concurrency N --no-embed --force --skip-llm
   --stats                                查看词条总数、向量覆盖率、待处理 miss_log 与 Top 命中
-  --clean-broad-tags [--dry-run]         清理存量词条里的泛化平台/元描述 tag、裸扩展名与 entity/association 重叠项
-                                         默认建议先带 --dry-run 预览；变更词条旧向量会被清空防漂移
+  --clean-broad-tags [--dry-run] [--no-embed]
+                                         清理存量词条里的泛化平台/元描述 tag、裸扩展名与 entity/association 重叠项
+                                         默认建议先带 --dry-run 预览；写库后自动重算变更词条三视图向量（--no-embed 跳过）并重建关联边
+  --re-enrich-broken [--dry-run] [--limit N] [--batch-size N] [--no-embed]
+                                         重富化半成品词条（entities/associations 全空、usageHint 为空或 meaning 含 wiki 模板噪声）
+  --rebuild-edges                        重建轻量 1 跳关联词条边（entry_edges）并输出枢纽词条样例
   --rollback <entryId>                   回滚词条至上一版 entry_history 快照`);
 }
 
@@ -638,6 +651,7 @@ function cmdStats(): number {
 
 async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
   const dryRun = args.includes("--dry-run");
+  const noEmbed = args.includes("--no-embed");
   if (!existsSync(SLANG_DB_PATH)) {
     console.error(`热梗库不存在：${SLANG_DB_PATH}`);
     return 1;
@@ -645,9 +659,9 @@ async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
   const store = new SlangStore(SLANG_DB_PATH);
   try {
     const entries = store.listActiveEntries();
-    let changed = 0;
     let removedTotal = 0;
     const samples: string[] = [];
+    const changedEntries: SlangEntryInput[] = [];
     for (const entry of entries) {
       const aliases = filterBroadSlangTags(entry.aliases, {
         excludeCanonical: entry.canonicalName,
@@ -668,16 +682,52 @@ async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
         ...entry.associations.filter((x) => !associations.includes(x)),
       ];
       if (removed.length === 0) continue;
-      changed += 1;
       removedTotal += removed.length;
       if (samples.length < 10) {
         samples.push(`  - ${entry.canonicalName} [${entry.id}] 剔除 ${removed.length} 项：${removed.join("、")}`);
       }
-      if (!dryRun) {
-        // 不传向量：upsertEntry 检测到词面变更会自动清空旧向量防漂移（同 --rollback 降级口径）
-        store.upsertEntry({ ...entry, aliases, entities, associations }, undefined, "clean-broad-tags");
+      changedEntries.push({ ...entry, aliases, entities, associations });
+    }
+    const changed = changedEntries.length;
+
+    // S11：写事务外批量重算变更词条三视图向量；--no-embed / 无 embedder / 失败时降级清旧向量防漂移 (C4)
+    let vectorsByIndex: (Partial<Record<SlangVectorView, Float32Array>> | undefined)[] | undefined;
+    let usedEmbedder: EmbeddingClient | undefined;
+    if (!dryRun && !noEmbed && changed > 0) {
+      const loaded = tryCreateEmbedder();
+      if (!loaded.embedder) {
+        console.warn(`[slang] 未启用向量重算（${loaded.note ?? "无可用 embedding"}），变更词条将清空旧向量防漂移`);
+      } else {
+        usedEmbedder = loaded.embedder;
+        try {
+          const flatVectors = await loaded.embedder.embedTexts(changedEntries.flatMap(buildEntryViewTexts));
+          if (flatVectors.length === changed * 3) {
+            vectorsByIndex = changedEntries.map((_entry, idx) => ({
+              entity_alias: flatVectors[idx * 3]!,
+              association: flatVectors[idx * 3 + 1]!,
+              meaning: flatVectors[idx * 3 + 2]!,
+            }));
+          }
+        } catch (err) {
+          const reason = err instanceof EmbeddingUnavailableError ? `${err.reason}: ${err.message}` : "向量请求失败";
+          console.warn(`[slang] 向量批量重算失败（${reason}），降级为清空旧向量防漂移`);
+        }
       }
     }
+
+    let vectorized = 0;
+    if (!dryRun) {
+      for (let i = 0; i < changedEntries.length; i++) {
+        const vectors = vectorsByIndex?.[i];
+        store.upsertEntry(changedEntries[i]!, vectors, "clean-broad-tags");
+        if (vectors) vectorized += 1;
+      }
+      if (usedEmbedder && vectorized > 0) {
+        store.setMeta("embedding_model", usedEmbedder.modelId);
+        store.setMeta("embedding_dim", String(usedEmbedder.dimensions));
+      }
+    }
+
     console.log(`泛化 tag 清理${dryRun ? "预览（--dry-run，未写库）" : "完成"}：`);
     console.log(`  扫描条数：${entries.length}`);
     console.log(`  变更条数：${changed}`);
@@ -686,10 +736,125 @@ async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
       console.log(`  样例（前 ${samples.length} 条）：`);
       for (const line of samples) console.log(line);
     }
-    if (!dryRun && changed > 0) {
-      console.log("变更词条的旧向量已清空防漂移，可经 --seed / 重新导入重建；vectors_rev 已自增，容器侧零重启热刷新。");
-      console.log(OPS_WRITE_HINT);
+    if (!dryRun) {
+      if (changed > 0) {
+        if (vectorized > 0) {
+          console.log(`已重算 ${vectorized}/${changed} 条变更词条的三视图向量（未重算的旧向量已清空防漂移）；vectors_rev 已自增，容器侧零重启热刷新。`);
+        } else {
+          console.log("变更词条的旧向量已清空防漂移，可经 --seed / 重新导入重建；vectors_rev 已自增，容器侧零重启热刷新。");
+        }
+      }
+      const edgeStats = store.rebuildEdges();
+      console.log(`边重建：edges=${edgeStats.edges} entriesWithEdges=${edgeStats.entriesWithEdges}`);
+      if (changed > 0) console.log(OPS_WRITE_HINT);
     }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function cmdReEnrichBroken(args: readonly string[]): Promise<number> {
+  const dryRun = args.includes("--dry-run");
+  const noEmbed = args.includes("--no-embed");
+  const limit = positiveIntFlag(args, "--limit");
+  const batchSize = positiveIntFlag(args, "--batch-size");
+  if (!existsSync(SLANG_DB_PATH)) {
+    console.error(`热梗库不存在：${SLANG_DB_PATH}`);
+    return 1;
+  }
+  const store = new SlangStore(SLANG_DB_PATH);
+  try {
+    const entries = store.listActiveEntries();
+    const broken = entries.filter(isBrokenSlangEntry);
+
+    if (dryRun) {
+      console.log("半成品词条重富化预览（--dry-run，不调 LLM、不写库）：");
+      console.log(`  扫描总数：${entries.length}`);
+      console.log(`  半成品条数：${broken.length}`);
+      const samples = broken.slice(0, 15);
+      if (samples.length > 0) {
+        console.log(`  样例（前 ${samples.length} 条）：`);
+        for (const entry of samples) {
+          const reasons: string[] = [];
+          if (entry.entities.length === 0 && entry.associations.length === 0) reasons.push("entities/associations 全空");
+          if (entry.usageHint.trim().length === 0) reasons.push("usageHint 为空");
+          if (BROKEN_MEANING_NOISE_RE.test(entry.meaning)) reasons.push("meaning 含 wiki 模板噪声");
+          console.log(`  - ${entry.canonicalName} [${entry.id}]：${reasons.join("；")}`);
+        }
+      }
+      return 0;
+    }
+
+    const selected = limit !== undefined ? broken.slice(0, limit) : broken;
+    let fixed = 0;
+    let rejected = 0;
+    let failedBatches = 0;
+    let vectorized = 0;
+    if (selected.length > 0) {
+      const prompts = loadPrompts(PROMPT_ROOT);
+      const enrichBatch = createMainExtractJson();
+      let embedder: EmbeddingClient | undefined;
+      if (!noEmbed) {
+        const loaded = tryCreateEmbedder();
+        if (!loaded.embedder) {
+          console.warn(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面重富化`);
+        } else {
+          embedder = loaded.embedder;
+        }
+      }
+      const report = await reEnrichSlangEntries({
+        store,
+        entries: selected,
+        promptTemplate: prompts.slangWikiEnrich,
+        enrichBatch,
+        ...(embedder ? { embedder } : {}),
+        batchSize: batchSize ?? 10,
+        onProgress: (line) => console.log(line),
+      });
+      fixed = report.fixed;
+      rejected = report.rejected;
+      failedBatches = report.failedBatches;
+      vectorized = report.vectorized;
+    }
+
+    const edgeStats = store.rebuildEdges();
+    console.log("半成品词条重富化完成：");
+    console.log(`  scanned: ${entries.length}`);
+    console.log(`  broken: ${broken.length}`);
+    console.log(`  selected: ${selected.length}`);
+    console.log(`  fixed: ${fixed}`);
+    console.log(`  rejected: ${rejected}`);
+    console.log(`  failed: ${failedBatches}`);
+    console.log(`  vectorized: ${vectorized}`);
+    console.log(`  edges: ${edgeStats.edges}`);
+    console.log(`  entriesWithEdges: ${edgeStats.entriesWithEdges}`);
+    console.log(OPS_WRITE_HINT);
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+function cmdRebuildEdges(): number {
+  if (!existsSync(SLANG_DB_PATH)) {
+    console.error(`热梗库不存在：${SLANG_DB_PATH}`);
+    return 1;
+  }
+  const store = new SlangStore(SLANG_DB_PATH);
+  try {
+    const res = store.rebuildEdges();
+    console.log("关联词条边重建完成：");
+    console.log(`  edges: ${res.edges}`);
+    console.log(`  entriesWithEdges: ${res.entriesWithEdges}`);
+    const hubs = store.topEdgeHubs(10);
+    if (hubs.length > 0) {
+      console.log("枢纽词条（边数 Top 10）：");
+      for (const hub of hubs) {
+        console.log(`  - ${hub.canonicalName} [${hub.id}] edges=${hub.edgeCount}`);
+      }
+    }
+    console.log(OPS_WRITE_HINT);
     return 0;
   } finally {
     store.close();
@@ -771,7 +936,7 @@ async function main(): Promise<void> {
   }
 
   const modes = (
-    ["--probe", "--seed", "--search", "--sync", "--import-chime", "--import-moegirl", "--stats", "--clean-broad-tags", "--rollback"] as const
+    ["--probe", "--seed", "--search", "--sync", "--import-chime", "--import-moegirl", "--stats", "--clean-broad-tags", "--re-enrich-broken", "--rebuild-edges", "--rollback"] as const
   ).filter((m) => args.includes(m));
   if (modes.length === 0) {
     printHelp();
@@ -808,6 +973,12 @@ async function main(): Promise<void> {
       break;
     case "--clean-broad-tags":
       code = await cmdCleanBroadTags(args);
+      break;
+    case "--re-enrich-broken":
+      code = await cmdReEnrichBroken(args);
+      break;
+    case "--rebuild-edges":
+      code = cmdRebuildEdges();
       break;
     case "--rollback":
       code = await cmdRollback(args);

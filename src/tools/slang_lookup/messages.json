@@ -9,6 +9,7 @@
   "slang_hit_entry": "{{index}}. {{canonicalName}}（{{kind}}）\n   别名：{{aliases}}\n   关联实体：{{entities}}\n   关联意象：{{associations}}\n   释义：{{meaning}}\n   玩法：{{usageHint}}",
   "slang_miss_header": "热梗百科未直接闭环（置信度：{{matchLevel}}{{degradedNote}}）。",
   "slang_suggest_header": "建议改用 search 核实，参考搜词：",
+  "slang_related_line": "关联词条（可按需继续查询）：{{entries}}",
   "slang_bridge_matched": "已桥接",
   "slang_bridge_unmatched": "未桥接",
   "slang_bridge_not_needed": "无需桥接",

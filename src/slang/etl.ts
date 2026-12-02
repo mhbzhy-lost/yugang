@@ -370,6 +370,11 @@ export async function runSlangSync(deps: {
   const archiveRes = deps.store.archiveStale(syncAt);
   deps.store.setMeta("last_sync_at", String(syncAt));
 
+  // 词条有新增/合并/归档时同步重建 1 跳关联边，保持 entry_edges 与活跃词条一致
+  if (ingested > 0 || merged > 0 || archiveRes.archivedIds.length > 0) {
+    deps.store.rebuildEdges();
+  }
+
   return {
     missesProcessed,
     hotlistFetched,

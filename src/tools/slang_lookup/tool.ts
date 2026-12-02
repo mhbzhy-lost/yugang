@@ -174,6 +174,14 @@ export function createSlangLookupTool(manifest: ToolManifest, deps: ToolPackageD
           );
         }
 
+        if (result.relatedEntries && result.relatedEntries.length > 0) {
+          lines.push(
+            renderTemplate(messages["slang_related_line"] ?? "关联词条（可按需继续查询）：{{entries}}", {
+              entries: result.relatedEntries.join("、"),
+            }),
+          );
+        }
+
         if (result.suggestedSearchQueries.length > 0) {
           lines.push(messages["slang_suggest_header"] ?? "建议改用 search 核实，参考搜词：");
           for (const q of result.suggestedSearchQueries) {

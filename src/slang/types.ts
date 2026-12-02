@@ -78,6 +78,8 @@ export interface SlangLookupResult {
   suggestedSearchQueries: string[];
   degraded: boolean;
   degradedReason?: string;
+  /** 命中词条的 1 跳关联词条名（entry_edges，已排除命中自身，最多 5 个）。 */
+  relatedEntries?: string[];
 }
 
 export interface SlangStats {
@@ -90,6 +92,7 @@ export interface SlangStats {
   ingestedMisses: number;
   ignoredMisses: number;
   vectorsRev: number;
+  edgeCount?: number;
   embeddingModel?: string;
   embeddingDim?: number;
   lastSyncAt?: number;

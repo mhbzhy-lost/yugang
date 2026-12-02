@@ -10,6 +10,8 @@ import { validateWikiSlangCandidate } from "../src/slang/guard.ts";
 import {
   parseChimeDataset,
   importWikiDataset,
+  isBrokenSlangEntry,
+  reEnrichSlangEntries,
   type RawWikiMeme,
 } from "../src/slang/wiki-import.ts";
 
@@ -377,6 +379,128 @@ test("importWikiDataset: skipLlm 直接结构化入库与 limit 截断", async (
     assert.equal([...long.meaning].length, 120);
     assert.equal([...long.usageHint].length, 80);
     assert.equal(store.findByCanonicalName("被截断梗"), undefined);
+  } finally {
+    store.close();
+  }
+});
+test("reEnrichSlangEntries: 半成品重富化写回、单批失败继续、向量与身份保真", async () => {
+  const store = new SlangStore(makeDbPath("re-enrich"));
+  try {
+    const brokenInput = (id: string, name: string, meaning: string) => ({
+      id,
+      canonicalName: name,
+      kind: "slang" as const,
+      aliases: [],
+      entities: [],
+      associations: [],
+      meaning,
+      usageHint: "",
+      volatility: "evergreen" as const,
+      firstSeen: "2024-01",
+      confidence: 0.85,
+      sourceKind: "wiki" as const,
+    });
+    store.upsertEntry(brokenInput("wiki-a", "半成品甲", "【用语信息】本条目需要改进"), undefined, "wiki_import");
+    store.upsertEntry(brokenInput("wiki-b", "半成品乙", "正常释义但缺字段"), undefined, "wiki_import");
+    store.upsertEntry(brokenInput("wiki-c", "半成品丙", "另一个缺字段"), undefined, "wiki_import");
+    store.recordHit("wiki-a");
+    store.recordHit("wiki-a");
+
+    const entries = store.listActiveEntries().filter(isBrokenSlangEntry);
+    assert.equal(entries.length, 3);
+    entries.sort((x, y) => x.id.localeCompare(y.id));
+
+    const calls = new Map<string, number>();
+    const enrich = async (prompt: string): Promise<string> => {
+      const item = entries.find((e) => prompt.includes(e.canonicalName))!;
+      calls.set(item.id, (calls.get(item.id) ?? 0) + 1);
+      if (item.id === "wiki-a") throw new Error("模拟持续失败");
+      const raw: RawWikiMeme = { meme: item.canonicalName, meaning: item.meaning, origin: "", examples: [] };
+      return makeEnrich([raw])(prompt);
+    };
+    const embedCalls: number[] = [];
+    const embedder = makeFakeEmbedder((texts) => embedCalls.push(texts.length));
+    const progress: string[] = [];
+    const report = await reEnrichSlangEntries({
+      store,
+      entries,
+      promptTemplate: loadPromptTemplate(),
+      enrichBatch: enrich,
+      embedder,
+      batchSize: 1,
+      onProgress: (line) => progress.push(line),
+    });
+
+    assert.equal(report.batches, 3);
+    assert.equal(report.failedBatches, 1);
+    assert.equal(report.fixed, 2);
+    assert.equal(report.rejected, 0);
+    assert.equal(report.vectorized, 2);
+    assert.equal(calls.get("wiki-a"), 2, "失败批自动重试 1 次后放弃");
+    assert.deepEqual(embedCalls, [3, 3], "每成功批一次批量 embedTexts，每条 3 视图");
+    assert.match(progress.at(-1)!, /\[3\/3\] fixed=2 rejected=0 failedBatches=1/);
+
+    // 失败批原词条原样保留（含命中计数）
+    const a = store.getEntry("wiki-a")!;
+    assert.equal(a.meaning, "【用语信息】本条目需要改进");
+    assert.equal(a.hitCount, 2);
+    assert.equal(store.hasVectors("wiki-a"), false);
+
+    // 成功批：字段补全、身份/firstSeen/confidence/sourceKind 保真、向量写回
+    const b = store.getEntry("wiki-b")!;
+    assert.deepEqual(b.entities, ["测试实体"]);
+    assert.deepEqual(b.associations, ["关联一", "关联二"]);
+    assert.equal(b.usageHint, "测试场景调侃使用");
+    assert.equal(b.meaning, "正常释义但缺字段");
+    assert.equal(b.id, "wiki-b");
+    assert.equal(b.sourceKind, "wiki");
+    assert.equal(b.firstSeen, "2024-01");
+    assert.equal(b.confidence, 0.85);
+    assert.ok(store.hasVectors("wiki-b"));
+    assert.ok(store.hasVectors("wiki-c"));
+    assert.equal(isBrokenSlangEntry(b), false);
+  } finally {
+    store.close();
+  }
+});
+
+test("reEnrichSlangEntries: seed 半成品走 mergeSlangEntry 保留权威释义与身份", async () => {
+  const store = new SlangStore(makeDbPath("re-enrich-seed"));
+  try {
+    store.upsertEntry({
+      id: "seed-broken",
+      canonicalName: "种子半成品",
+      kind: "slang",
+      aliases: ["种子别名"],
+      entities: [],
+      associations: [],
+      meaning: "种子权威释义",
+      usageHint: "",
+      volatility: "evergreen",
+      firstSeen: "2020-01",
+      confidence: 0.95,
+      sourceKind: "seed",
+    });
+    const entries = store.listActiveEntries().filter(isBrokenSlangEntry);
+    assert.equal(entries.length, 1);
+    const raw: RawWikiMeme = { meme: "种子半成品", meaning: "自动补全释义", origin: "", examples: [] };
+    const report = await reEnrichSlangEntries({
+      store,
+      entries,
+      promptTemplate: loadPromptTemplate(),
+      enrichBatch: makeEnrich([raw]),
+      batchSize: 10,
+    });
+    assert.equal(report.fixed, 1);
+    const merged = store.getEntry("seed-broken")!;
+    assert.equal(merged.id, "seed-broken");
+    assert.equal(merged.sourceKind, "seed");
+    assert.equal(merged.meaning, "种子权威释义", "seed 权威释义不得被 LLM 覆盖");
+    assert.equal(merged.confidence, 0.95);
+    assert.equal(merged.firstSeen, "2020-01");
+    assert.deepEqual(merged.entities, ["测试实体"]);
+    assert.equal(merged.usageHint, "测试场景调侃使用");
+    assert.ok(merged.aliases.includes("种子别名"));
   } finally {
     store.close();
   }

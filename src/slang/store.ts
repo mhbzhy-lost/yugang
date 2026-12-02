@@ -14,6 +14,7 @@ import {
   type SlangVectorView,
   type SlangVolatility,
 } from "./types.ts";
+import { isBroadSlangTag } from "./broad-tags.ts";
 
 const DAY_MS = 86_400_000;
 const EPHEMERAL_TTL_DAYS = 30;
@@ -274,6 +275,15 @@ export class SlangStore {
         saved_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_entry_history_entry_id ON entry_history(entry_id, id DESC);
+
+      CREATE TABLE IF NOT EXISTS entry_edges (
+        src_id TEXT NOT NULL,
+        dst_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        weight REAL NOT NULL DEFAULT 1.0,
+        PRIMARY KEY (src_id, dst_id, kind)
+      );
+      CREATE INDEX IF NOT EXISTS idx_entry_edges_src ON entry_edges(src_id, weight DESC, dst_id ASC);
 
       CREATE TABLE IF NOT EXISTS miss_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -589,6 +599,154 @@ export class SlangStore {
     return rows.map(rowToEntry);
   }
 
+  /**
+   * 重建轻量 1 跳关联词条边（entry_edges，kind = "related"，双向对称）：
+   *   - 显式相关条目（meaning 内 `相关条目：A、B`）weight = 1.0；
+   *   - entities 命中目标词面 weight = 0.85，associations 命中 weight = 0.7；
+   *   - 目标锚点 = 归一化 canonicalName 精确命中优先，否则低歧义 alias（映射活跃词条数 <= 3）；
+   *   - 泛化 tag 与长度 < 2 的词不建边，忽略自环，同一 (src, dst) 保留最大 weight。
+   * 纯内存遍历活跃词条后在单次写事务中清空重建，不影响 entries / 向量 / 历史。
+   */
+  rebuildEdges(): { edges: number; entriesWithEdges: number } {
+    const entries = this.listActiveEntries();
+    const surfaceTargets = new Map<string, Set<string>>();
+    const canonicalTargets = new Map<string, Set<string>>();
+    const addTarget = (map: Map<string, Set<string>>, norm: string, id: string): void => {
+      let set = map.get(norm);
+      if (!set) {
+        set = new Set<string>();
+        map.set(norm, set);
+      }
+      set.add(id);
+    };
+
+    for (const entry of entries) {
+      const canonNorm = normalizeTerm(entry.canonicalName);
+      if (canonNorm) {
+        addTarget(surfaceTargets, canonNorm, entry.id);
+        addTarget(canonicalTargets, canonNorm, entry.id);
+      }
+      for (const alias of entry.aliases) {
+        if (isBroadSlangTag(alias)) continue;
+        const norm = normalizeTerm(alias);
+        if (!norm || [...norm].length < 2) continue;
+        addTarget(surfaceTargets, norm, entry.id);
+      }
+    }
+
+    const emptyTargets: ReadonlySet<string> = new Set();
+    const resolveTargets = (raw: string): ReadonlySet<string> => {
+      const norm = normalizeTerm(raw);
+      if (!norm) return emptyTargets;
+      const exact = canonicalTargets.get(norm);
+      if (exact && exact.size > 0) return exact;
+      const surface = surfaceTargets.get(norm);
+      if (surface && surface.size <= 3) return surface;
+      return emptyTargets;
+    };
+
+    const edges = new Map<string, Map<string, number>>();
+    const addEdge = (src: string, dst: string, weight: number): void => {
+      if (src === dst) return;
+      for (const [from, to] of [
+        [src, dst],
+        [dst, src],
+      ] as const) {
+        let dsts = edges.get(from);
+        if (!dsts) {
+          dsts = new Map<string, number>();
+          edges.set(from, dsts);
+        }
+        if ((dsts.get(to) ?? -Infinity) < weight) dsts.set(to, weight);
+      }
+    };
+
+    for (const entry of entries) {
+      const explicit = /相关条目[：:]([^；;。\n]+)/.exec(entry.meaning);
+      if (explicit) {
+        for (const rawName of explicit[1]!.split(/[、，,\/]/)) {
+          const name = rawName.trim();
+          if (!name) continue;
+          for (const dst of resolveTargets(name)) addEdge(entry.id, dst, 1.0);
+        }
+      }
+      const structured: [readonly string[], number][] = [
+        [entry.entities, 0.85],
+        [entry.associations, 0.7],
+      ];
+      for (const [terms, weight] of structured) {
+        for (const term of terms) {
+          if (isBroadSlangTag(term)) continue;
+          const norm = normalizeTerm(term);
+          if (!norm || [...norm].length < 2) continue;
+          for (const dst of resolveTargets(norm)) addEdge(entry.id, dst, weight);
+        }
+      }
+    }
+
+    return this.withWriteTx(() => {
+      this.db.exec("DELETE FROM entry_edges");
+      const insert = this.db.prepare(
+        "INSERT INTO entry_edges (src_id, dst_id, kind, weight) VALUES (?, ?, 'related', ?)",
+      );
+      let edgeCount = 0;
+      for (const [src, dsts] of edges) {
+        for (const [dst, weight] of dsts) {
+          insert.run(src, dst, weight);
+          edgeCount += 1;
+        }
+      }
+      return { edges: edgeCount, entriesWithEdges: edges.size };
+    });
+  }
+
+  /** 从若干命中词条出发做 1 跳关联扩展：同一 dst 取最大 weight，按 weight/confidence/词面排序。 */
+  getRelatedEntries(
+    entryIds: readonly string[],
+    options?: { limit?: number; excludeIds?: ReadonlySet<string> },
+  ): { id: string; canonicalName: string; weight: number }[] {
+    if (entryIds.length === 0) return [];
+    const limit = options?.limit ?? 5;
+    if (limit <= 0) return [];
+    const exclude = options?.excludeIds ? Array.from(options.excludeIds) : [];
+    const srcPlaceholders = entryIds.map(() => "?").join(", ");
+    const excludeClause =
+      exclude.length > 0 ? `AND edge.dst_id NOT IN (${exclude.map(() => "?").join(", ")})` : "";
+    const rows = this.db
+      .prepare(
+        `SELECT edge.dst_id AS id, e.canonical_name AS canonical_name, MAX(edge.weight) AS weight
+         FROM entry_edges edge
+         JOIN entries e ON e.id = edge.dst_id
+         WHERE edge.src_id IN (${srcPlaceholders}) AND e.archived = 0 ${excludeClause}
+         GROUP BY edge.dst_id, e.canonical_name, e.confidence
+         ORDER BY weight DESC, e.confidence DESC, e.canonical_name ASC
+         LIMIT ?`,
+      )
+      .all(...(entryIds as SQLInputValue[]), ...(exclude as SQLInputValue[]), limit) as unknown as {
+      id: string;
+      canonical_name: string;
+      weight: number;
+    }[];
+    return rows.map((r) => ({ id: r.id, canonicalName: r.canonical_name, weight: r.weight }));
+  }
+
+  /** 边数最多的活跃枢纽词条（--rebuild-edges 运维样例输出用）。 */
+  topEdgeHubs(limit = 10): { id: string; canonicalName: string; edgeCount: number }[] {
+    if (limit <= 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT edge.src_id AS id, e.canonical_name AS canonical_name, COUNT(*) AS edge_count
+         FROM entry_edges edge
+         JOIN entries e ON e.id = edge.src_id
+         WHERE e.archived = 0
+         GROUP BY edge.src_id, e.canonical_name
+         ORDER BY edge_count DESC, e.canonical_name ASC
+         LIMIT ?`,
+      )
+      .all(limit) as unknown as { id: string; canonical_name: string; edge_count: number }[];
+    return rows.map((r) => ({ id: r.id, canonicalName: r.canonical_name, edgeCount: r.edge_count }));
+  }
+
   recordHit(entryId: string, atMs?: number): void {
     const ts = atMs ?? this.now();
     this.db
@@ -828,6 +986,10 @@ export class SlangStore {
       last_hit_at: number | null;
     }[];
 
+    const edgeCountRow = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM entry_edges")
+      .get() as { cnt: number };
+
     const embeddingModel = this.getMeta("embedding_model");
     const embeddingDimRaw = this.getMeta("embedding_dim");
     const lastSyncAtRaw = this.getMeta("last_sync_at");
@@ -844,6 +1006,7 @@ export class SlangStore {
       ingestedMisses: missCounts.ingested ?? 0,
       ignoredMisses: missCounts.ignored ?? 0,
       vectorsRev: this.readVectorsRev(),
+      edgeCount: edgeCountRow.cnt,
       ...(embeddingModel !== undefined ? { embeddingModel } : {}),
       ...(embeddingDim !== undefined && Number.isFinite(embeddingDim) ? { embeddingDim } : {}),
       ...(lastSyncAt !== undefined && Number.isFinite(lastSyncAt) ? { lastSyncAt } : {}),

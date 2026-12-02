@@ -431,6 +431,13 @@ export async function retrieveSlang(
     matchLevel === "low" ||
     (entities.length > 0 && clues.length > 0 && !bridgeMatched);
 
+  // 1 跳关联词条提示：不影响 hits 排序与 matchLevel / recordHit 语义
+  const hitIds = hits.map((h) => h.entry.id);
+  const related =
+    hitIds.length > 0
+      ? store.getRelatedEntries(hitIds, { limit: 5, excludeIds: new Set(hitIds) })
+      : [];
+
   return {
     hits,
     matchLevel,
@@ -438,5 +445,6 @@ export async function retrieveSlang(
     suggestedSearchQueries: needsSearchSuggestion ? suggestSearchQueries(input) : [],
     degraded,
     ...(degradedReason !== undefined ? { degradedReason } : {}),
+    ...(related.length > 0 ? { relatedEntries: related.map((r) => r.canonicalName) } : {}),
   };
 }
