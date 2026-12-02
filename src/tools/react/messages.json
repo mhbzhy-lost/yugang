@@ -1,5 +1,8 @@
 {
   "react_ok": "贴上了",
   "react_bad": "那不是一个表情编号",
-  "react_cooling": "刚贴过，别连着贴"
+  "react_cooling": "刚贴过，别连着贴",
+  "react_msg_invalid": "quoteMsgId 对不上这一轮里的任何消息（要用 [m:…] 里的数字），没贴上",
+  "react_need_msg_id": "这一轮有多条消息，请传 quoteMsgId（填 [m:…] 里的数字）指明要给哪一条贴表情",
+  "react_no_target": "这一轮没有可贴表情的目标消息，没贴上"
 }

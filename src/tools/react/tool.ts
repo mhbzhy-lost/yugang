@@ -15,6 +15,13 @@ import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface ReactArgs {
   emoji: string;
+  quoteMsgId?: string;
+}
+
+/** 剥离 [m:123] 包装，与 say-shared.ts 的 resolveQuoteArg 保持同口径。 */
+function normalizeMsgId(raw: unknown): string {
+  const trimmed = (typeof raw === "string" ? raw : raw == null ? "" : String(raw)).trim();
+  return trimmed.startsWith("[m:") && trimmed.endsWith("]") ? trimmed.slice(3, -1).trim() : trimmed;
 }
 
 /** 依赖不齐（缺贴表情实现）时返回 undefined，由注册方跳过。 */
@@ -40,14 +47,33 @@ export function createReactTool(manifest: ToolManifest, deps: ToolPackageDeps): 
         throw new Error(renderTemplate(deps.prompts.messages["react_cooling"] ?? "", {}));
       }
 
-      // 要贴哪一条：本轮触发消息（轮级绑定）。会话级 lastMessageId 会被后到的消息顶掉，
-      // 那一下就会贴到别人刚发的话上。
+      // 要贴哪一条：轮级绑定，禁止回落到会话级 lastMessageId（会被后到消息顶掉）。
+      // 自由拍一轮可能有多条消息：显式 quoteMsgId 须在本轮 quoteIds 白名单内；
+      // 未传时优先用 trigger.messageId（@ 必答/私聊轮），其次若本轮 quoteIds 恰有一条则直接选它；
+      // 多条未指定或无目标消息（空拍/主动轮）明确报错，不再静默假成功。
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
       const round = live?.run?.inputs?.[0];
       const trigger = round === undefined ? undefined : deps.triggerOf?.(round);
+      const explicitId = normalizeMsgId(args.quoteMsgId);
 
+      let targetId: number | string | undefined;
+      if (explicitId.length > 0) {
+        if (!trigger?.quoteIds?.has(explicitId)) {
+          throw new Error(deps.prompts.messages["react_msg_invalid"] ?? "invalid quoteMsgId");
+        }
+        targetId = explicitId;
+      } else if (trigger?.messageId !== undefined) {
+        targetId = trigger.messageId;
+      } else if (trigger?.quoteIds && trigger.quoteIds.size === 1) {
+        targetId = trigger.quoteIds.values().next().value;
+      } else if (trigger?.quoteIds && trigger.quoteIds.size > 1) {
+        throw new Error(deps.prompts.messages["react_need_msg_id"] ?? "quoteMsgId required");
+      } else if (deps.triggerOf !== undefined) {
+        throw new Error(deps.prompts.messages["react_no_target"] ?? "no target message");
+      }
+
+      await react(api.conversationId, emoji, targetId);
       recordReact(api.conversationId, emoji, ts);
-      await react(api.conversationId, emoji, trigger?.messageId);
       return { output: [{ type: "text", text: deps.prompts.messages["react_ok"] ?? "ok" }] };
     },
   });

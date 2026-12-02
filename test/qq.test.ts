@@ -173,6 +173,65 @@ test("react 只贴本轮触发的那条，不拿会话级最后一条消息", as
   }
 });
 
+test("react 自由拍多条消息：未传 quoteMsgId 报错且不占冷却，传合法 quoteMsgId 精准贴对应消息", async () => {
+  const { faux, reactCalls, fish } = boot({
+    triggerOf: () => ({
+      mentionsBot: false,
+      kind: "ambient",
+      quoteIds: new Set(["1001", "1002"]),
+    }),
+  });
+  const open = await fish;
+  try {
+    const root = await open.harness.root(ctx, {
+      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
+    });
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("react", { emoji: "178" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("react", { emoji: "178", quoteMsgId: "9999" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("react", { emoji: "178", quoteMsgId: "[m:1002]" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("贴好了"),
+    ]);
+    await (await root.submit({ type: "input", content: "[m:1001] A\n[m:1002] B" }, ctx)).wait(ctx);
+    assert.deepEqual(reactCalls, [{ emoji: "178", messageId: "1002" }]);
+  } finally {
+    await open.close();
+  }
+});
+
+test("react 自由拍单条消息未传 quoteMsgId 时自动贴唯一消息；空拍无目标时报错不假成功", async () => {
+  let currentTrigger: { mentionsBot: boolean; kind: "ambient" | "injection"; quoteIds?: Set<string> } = {
+    mentionsBot: false,
+    kind: "ambient",
+    quoteIds: new Set(["2001"]),
+  };
+  const { faux, reactCalls, fish } = boot({
+    triggerOf: () => currentTrigger,
+  });
+  const open = await fish;
+  try {
+    const root = await open.harness.root(ctx, {
+      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
+    });
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("react", { emoji: "182" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("贴了"),
+    ]);
+    await (await root.submit({ type: "input", content: "[m:2001] 只有一条" }, ctx)).wait(ctx);
+    assert.deepEqual(reactCalls, [{ emoji: "182", messageId: "2001" }]);
+
+    currentTrigger = { mentionsBot: false, kind: "injection" };
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("react", { emoji: "187" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("贴不上"),
+    ]);
+    await (await root.submit({ type: "input", content: "空拍主动轮" }, ctx)).wait(ctx);
+    assert.deepEqual(reactCalls, [{ emoji: "182", messageId: "2001" }], "无目标消息时不应调用底层 react");
+  } finally {
+    await open.close();
+  }
+});
+
 test("发送失败后队首保持 sending：不重试、不重复、不跳过它发后面的", async () => {
   let emitCalls = 0;
   const { fish } = boot({

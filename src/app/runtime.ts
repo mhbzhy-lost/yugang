@@ -773,9 +773,10 @@ export async function bootRuntime(): Promise<void> {
     return sentIds;
   },
   react: async (conversationId, emoji, messageId) => {
-    // 轮级绑定：只贴本轮触发的那条。会话级 lastMessageId 会被后到的消息顶掉，
-    // 那一下就会贴到别人刚发的话上。本轮没绑到消息（例如静默轮）就不贴。
-    if (messageId === undefined) return;
+    // 轮级绑定：只贴本轮有效目标消息，拿不到目标时明确报错，杜绝静默假成功。
+    if (messageId === undefined) {
+      throw new Error(fish.prompts.messages["react_no_target"] ?? "no target message");
+    }
     await onebot.react(messageId, emoji);
   },
   slangEnabled: () => fishConfig().config.slang.enabled,
