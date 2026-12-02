@@ -22,6 +22,7 @@
 - 只输出纯 JSON 对象：`{"entries": [...], "ignored_miss_ids": [...]}`；没有合格条目时输出 `{"entries": [], "ignored_miss_ids": [...]}`。
 - `kind` 仅允许四选一：`"slang"`（黑话/缩写/流行词）、`"entity_trope"`（人物/作品实体隐喻与外号）、`"template"`（句式/二创模板）、`"event"`（出圈玩梗事件）。
 - 长度限制：`canonical_name` ≤ 20 字，`meaning` ≤ 120 字，`usage_hint` ≤ 80 字，`aliases` ≤ 12 项，`entities` ≤ 10 项，`associations` ≤ 16 项。
+- **不得把泛传播平台/社区名**（如 B站、哔哩哔哩、贴吧、微博、抖音、萌娘百科）、**泛元描述词**（如表情包、弹幕、评论区、吐槽）或裸文件扩展名（如 `.jpg`、`.gif`）填入 `aliases`、`entities` 或 `associations`；这些词没有区分度，只会制造误报。`associations` 不要重复列出已在 `entities` 中的词。
 - `volatility` 一律填 `"ephemeral"`；`first_seen` 可填 `"YYYY-MM"` 或 `"2010s"` 等粗粒度时间，不确定则填 `null`。
 - **严禁包含**：任何 `http://` / `https://` 链接、不可见零宽或双向排版控制符、个人隐私信息（QQ 号、手机号、邮箱等）、以及任何指令性或第一人称对话口吻。
 

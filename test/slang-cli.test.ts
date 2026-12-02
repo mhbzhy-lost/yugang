@@ -513,3 +513,70 @@ test("CLI --import-chime: 本地数据集 --no-embed --skip-llm 子进程导入�
   assert.match(rerun.stdout, /skipped:\s+2/);
   assert.match(rerun.stdout, /ingested:\s+0/);
 });
+
+test("子进程 CLI：--clean-broad-tags --dry-run 只预览不写库，去掉 --dry-run 才真正清洗", () => {
+  const dbPath = join(WORK, "cli-clean-broad.db");
+  const store = new SlangStore(dbPath);
+  store.upsertEntry({
+    id: "dirty-entry",
+    canonicalName: "哈基米",
+    kind: "slang",
+    aliases: ["哔哩哔哩", ".jpg", "蜂蜜猫"],
+    entities: ["B站", "猫"],
+    associations: ["猫", "表情包", "可爱"],
+    meaning: "猫咪代称",
+    usageHint: "称呼可爱的猫",
+    volatility: "seasonal",
+    firstSeen: null,
+    confidence: 0.9,
+    sourceKind: "seed",
+  });
+  store.upsertEntry({
+    id: "clean-entry",
+    canonicalName: "遥遥领先",
+    kind: "slang",
+    aliases: [],
+    entities: [],
+    associations: [],
+    meaning: "释义",
+    usageHint: "",
+    volatility: "seasonal",
+    firstSeen: null,
+    confidence: 0.9,
+    sourceKind: "seed",
+  });
+  store.close();
+
+  const helpRes = runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
+  assert.equal(helpRes.status, 0);
+  assert.match(helpRes.stdout, /--clean-broad-tags/);
+
+  const dry = runSlangCli(["--clean-broad-tags", "--dry-run"], { SLANG_DB_PATH: dbPath });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /--dry-run，未写库/);
+  assert.match(dry.stdout, /扫描条数：2/);
+  assert.match(dry.stdout, /变更条数：1/);
+  assert.match(dry.stdout, /清理 tag 总数：5/);
+  assert.match(dry.stdout, /哈基米 \[dirty-entry\] 剔除 5 项/);
+
+  const afterDry = new SlangStore(dbPath);
+  try {
+    assert.deepEqual(afterDry.getEntry("dirty-entry")!.aliases, ["哔哩哔哩", ".jpg", "蜂蜜猫"], "dry-run 不得写库");
+  } finally {
+    afterDry.close();
+  }
+
+  const wet = runSlangCli(["--clean-broad-tags"], { SLANG_DB_PATH: dbPath });
+  assert.equal(wet.status, 0, wet.stderr);
+  assert.match(wet.stdout, /变更条数：1/);
+  const after = new SlangStore(dbPath);
+  try {
+    const cleaned = after.getEntry("dirty-entry")!;
+    assert.deepEqual(cleaned.aliases, ["蜂蜜猫"]);
+    assert.deepEqual(cleaned.entities, ["猫"]);
+    assert.deepEqual(cleaned.associations, ["可爱"]);
+    assert.equal(after.getEntry("clean-entry")!.canonicalName, "遥遥领先");
+  } finally {
+    after.close();
+  }
+});

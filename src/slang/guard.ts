@@ -13,6 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import { sanitizeExternalText } from "../external/sanitize.ts";
+import { filterBroadSlangTags } from "./broad-tags.ts";
 import { normalizeTerm } from "./store.ts";
 import type { SlangEntry, SlangEntryInput, SlangKind } from "./types.ts";
 
@@ -103,6 +104,29 @@ function checkCleanTextSafety(text: string, checkPrivacy: boolean): string | und
     }
   }
   return undefined;
+}
+
+/**
+ * 泛化 tag 准入清洗：剔除平台/社区词与元描述泛词（主词自身豁免），aliases 额外剔除
+ * 裸文件扩展名；associations 再剔除与 entities 归一化重复的项，防止自重叠线索。
+ * 在 dedupeAndCap 之前执行，避免泛词挤占数量上限名额。
+ */
+function cleanBroadLists(
+  canonicalName: string,
+  aliasesClean: readonly string[],
+  entitiesClean: readonly string[],
+  associationsClean: readonly string[],
+): { aliases: string[]; entities: string[]; associations: string[] } {
+  const aliases = filterBroadSlangTags(aliasesClean, {
+    excludeCanonical: canonicalName,
+    dropBareExtensions: true,
+  });
+  const entities = filterBroadSlangTags(entitiesClean, { excludeCanonical: canonicalName });
+  const entityNorms = new Set(entities.map((item) => normalizeTerm(item)));
+  const associations = filterBroadSlangTags(associationsClean, { excludeCanonical: canonicalName }).filter(
+    (item) => !entityNorms.has(normalizeTerm(item)),
+  );
+  return { aliases, entities, associations };
 }
 
 function dedupeAndCap(items: readonly string[], cap: number): string[] {
@@ -364,9 +388,10 @@ function screenSlangCandidate(
     if (violation) return { ok: false, reason: violation };
   }
 
-  const aliases = dedupeAndCap(aliasesClean, MAX_ALIASES);
-  const entities = dedupeAndCap(entitiesClean, MAX_ENTITIES);
-  const associations = dedupeAndCap(associationsClean, MAX_ASSOCIATIONS);
+  const cleaned = cleanBroadLists(canonicalName, aliasesClean, entitiesClean, associationsClean);
+  const aliases = dedupeAndCap(cleaned.aliases, MAX_ALIASES);
+  const entities = dedupeAndCap(cleaned.entities, MAX_ENTITIES);
+  const associations = dedupeAndCap(cleaned.associations, MAX_ASSOCIATIONS);
 
   return {
     ok: true,
@@ -391,9 +416,15 @@ export function mergeSlangEntry(existing: SlangEntry, incoming: SlangEntryInput)
   const extraAlias =
     incomingCanonicalNorm && incomingCanonicalNorm !== canonicalNorm ? [incoming.canonicalName] : [];
 
-  const aliases = dedupeAndCap([...existing.aliases, ...incoming.aliases, ...extraAlias], MAX_ALIASES);
-  const entities = dedupeAndCap([...existing.entities, ...incoming.entities], MAX_ENTITIES);
-  const associations = dedupeAndCap([...existing.associations, ...incoming.associations], MAX_ASSOCIATIONS);
+  const cleaned = cleanBroadLists(
+    existing.canonicalName,
+    [...existing.aliases, ...incoming.aliases, ...extraAlias],
+    [...existing.entities, ...incoming.entities],
+    [...existing.associations, ...incoming.associations],
+  );
+  const aliases = dedupeAndCap(cleaned.aliases, MAX_ALIASES);
+  const entities = dedupeAndCap(cleaned.entities, MAX_ENTITIES);
+  const associations = dedupeAndCap(cleaned.associations, MAX_ASSOCIATIONS);
 
   const isPrivileged = existing.sourceKind === "seed" || existing.sourceKind === "manual";
   const meaning = isPrivileged && existing.meaning ? existing.meaning : incoming.meaning || existing.meaning;

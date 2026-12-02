@@ -478,6 +478,9 @@ function slangPreMatchHint(texts: readonly (string | undefined)[]): string | und
     const matcher = slangStore && slangPreMatcher && !slangStopped ? slangPreMatcher : undefined;
     if (!matcher || !fishConfig().config.slang.enabled) return undefined;
     const hits = matcher.match(texts.filter((item): item is string => typeof item === "string"));
+    if (hits.length > 0) {
+      console.log(`[鱼缸] slang prematch: ${hits.map((h) => `${h.entry.canonicalName}(${h.level})`).join(", ")}`);
+    }
     const hint = formatSlangPreMatchHint(hits, fish.prompts.messages["slang_hint_header"] ?? "");
     return hint.length > 0 ? hint : undefined;
   } catch (error) {

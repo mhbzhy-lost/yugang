@@ -9,6 +9,7 @@
  *   npm run slang -- --import-chime [pathOrUrl] [--limit N] [--batch-size N] [--concurrency N] [--no-embed] [--force] [--skip-llm]
  *   npm run slang -- --import-moegirl [--categories a,b] [--api <url>] [--limit N] [--batch-size N] [--concurrency N] [--no-embed] [--force] [--skip-llm]
  *   npm run slang -- --stats
+ *   npm run slang -- --clean-broad-tags [--dry-run]
  *   npm run slang -- --rollback <entryId>
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -25,6 +26,8 @@ import {
   type EmbeddingClient,
 } from "../src/slang/embed.ts";
 import { runSlangSync, type SlangSyncReport } from "../src/slang/etl.ts";
+import { filterBroadSlangTags } from "../src/slang/broad-tags.ts";
+import { normalizeTerm } from "../src/slang/store.ts";
 import { createUsageLedger, localDay, type UsageSnapshot } from "../src/records/usage.ts";
 import {
   addEmbedUsage,
@@ -68,6 +71,8 @@ function printHelp(): void {
   --import-moegirl                       抓取萌娘百科（moegirl.uk）8 大梗分类并批量分析导入
                                          可选：--categories a,b --api <url> --limit N --batch-size N --concurrency N --no-embed --force --skip-llm
   --stats                                查看词条总数、向量覆盖率、待处理 miss_log 与 Top 命中
+  --clean-broad-tags [--dry-run]         清理存量词条里的泛化平台/元描述 tag、裸扩展名与 entity/association 重叠项
+                                         默认建议先带 --dry-run 预览；变更词条旧向量会被清空防漂移
   --rollback <entryId>                   回滚词条至上一版 entry_history 快照`);
 }
 
@@ -631,6 +636,66 @@ function cmdStats(): number {
   }
 }
 
+async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
+  const dryRun = args.includes("--dry-run");
+  if (!existsSync(SLANG_DB_PATH)) {
+    console.error(`热梗库不存在：${SLANG_DB_PATH}`);
+    return 1;
+  }
+  const store = new SlangStore(SLANG_DB_PATH);
+  try {
+    const entries = store.listActiveEntries();
+    let changed = 0;
+    let removedTotal = 0;
+    const samples: string[] = [];
+    for (const entry of entries) {
+      const aliases = filterBroadSlangTags(entry.aliases, {
+        excludeCanonical: entry.canonicalName,
+        dropBareExtensions: true,
+      });
+      const entities = filterBroadSlangTags(entry.entities, {
+        excludeCanonical: entry.canonicalName,
+        dropBareExtensions: true,
+      });
+      const entityNorms = new Set(entities.map((item) => normalizeTerm(item)));
+      const associations = filterBroadSlangTags(entry.associations, {
+        excludeCanonical: entry.canonicalName,
+        dropBareExtensions: true,
+      }).filter((item) => !entityNorms.has(normalizeTerm(item)));
+      const removed = [
+        ...entry.aliases.filter((x) => !aliases.includes(x)),
+        ...entry.entities.filter((x) => !entities.includes(x)),
+        ...entry.associations.filter((x) => !associations.includes(x)),
+      ];
+      if (removed.length === 0) continue;
+      changed += 1;
+      removedTotal += removed.length;
+      if (samples.length < 10) {
+        samples.push(`  - ${entry.canonicalName} [${entry.id}] 剔除 ${removed.length} 项：${removed.join("、")}`);
+      }
+      if (!dryRun) {
+        // 不传向量：upsertEntry 检测到词面变更会自动清空旧向量防漂移（同 --rollback 降级口径）
+        store.upsertEntry({ ...entry, aliases, entities, associations }, undefined, "clean-broad-tags");
+      }
+    }
+    console.log(`泛化 tag 清理${dryRun ? "预览（--dry-run，未写库）" : "完成"}：`);
+    console.log(`  扫描条数：${entries.length}`);
+    console.log(`  变更条数：${changed}`);
+    console.log(`  清理 tag 总数：${removedTotal}`);
+    if (samples.length > 0) {
+      console.log(`  样例（前 ${samples.length} 条）：`);
+      for (const line of samples) console.log(line);
+    }
+    if (!dryRun && changed > 0) {
+      console.log("变更词条的旧向量已清空防漂移，可经 --seed / 重新导入重建；vectors_rev 已自增，容器侧零重启热刷新。");
+      console.log(OPS_WRITE_HINT);
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
 async function cmdRollback(args: readonly string[]): Promise<number> {
   const entryId = flagValue(args, "--rollback")?.trim();
   if (!entryId) {
@@ -706,7 +771,7 @@ async function main(): Promise<void> {
   }
 
   const modes = (
-    ["--probe", "--seed", "--search", "--sync", "--import-chime", "--import-moegirl", "--stats", "--rollback"] as const
+    ["--probe", "--seed", "--search", "--sync", "--import-chime", "--import-moegirl", "--stats", "--clean-broad-tags", "--rollback"] as const
   ).filter((m) => args.includes(m));
   if (modes.length === 0) {
     printHelp();
@@ -740,6 +805,9 @@ async function main(): Promise<void> {
       break;
     case "--stats":
       code = cmdStats();
+      break;
+    case "--clean-broad-tags":
+      code = await cmdCleanBroadTags(args);
       break;
     case "--rollback":
       code = await cmdRollback(args);

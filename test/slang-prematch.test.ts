@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPrompts } from "../src/prompt/index.ts";
-import { formatSlangPreMatchHint, SlangPreMatcher } from "../src/slang/prematch.ts";
+import { formatSlangPreMatchHint, SlangPreMatcher, stripHostNoise } from "../src/slang/prematch.ts";
 import { assembleRoundContent } from "../src/qq/round-input.ts";
 import { SlangStore } from "../src/slang/store.ts";
 import type { SlangEntryInput } from "../src/slang/types.ts";
@@ -191,4 +191,115 @@ test("[热梗参考] 尾段不在换页历史附件白名单内（只认引用�
     .map((part) => part.trim())
     .filter((part) => part.startsWith("[引用原文]") || part.startsWith("[转发合集"));
   assert.deepEqual(attachments, [`[引用原文][m:1] 某人：「原话」`]);
+});
+
+test("pair 自重叠：同词或子串重叠的 entity/association 只算一个线索，两个独立线索才触发", () => {
+  const store = openStore([
+    entry("自重叠梗", { entities: ["御坂美琴"], associations: ["御坂美琴", "御坂美琴的视频"] }),
+    entry("独立梗", { entities: ["下水道"], associations: ["打工人"] }),
+  ]);
+  const matcher = new SlangPreMatcher(store);
+  // 同词自重叠 / 子串包含（「御坂美琴」⊂「御坂美琴的视频」）都不再误触发 pair
+  assert.deepEqual(names(matcher, ["御坂美琴来了"]), []);
+  assert.deepEqual(names(matcher, ["在看御坂美琴的视频"]), []);
+  // 两个词面独立的线索共现才触发
+  assert.deepEqual(names(matcher, ["下水道里的打工人"]), ["独立梗"]);
+  store.close();
+});
+
+test("short 自重叠：短词与自身相同/子串包含的线索不再误触发，独立线索才命中", () => {
+  const store = openStore([
+    entry("急了", { entities: ["急了"], associations: ["急了的表情"] }),
+    entry("牢大", { entities: ["科比"], associations: ["直升机"] }),
+  ]);
+  const matcher = new SlangPreMatcher(store);
+  assert.deepEqual(names(matcher, ["他急了"]), []); // 线索与短词同词
+  assert.deepEqual(names(matcher, ["急了的表情包"]), []); // 线索包含短词
+  assert.deepEqual(names(matcher, ["牢大坐直升机"]), ["牢大"]); // 独立线索正常命中
+  store.close();
+});
+
+test("stripHostNoise 剥离宿主占位标签、URL 与 B 站分享标题后缀", () => {
+  assert.equal(stripHostNoise("[图片 inbound/xxx.jpg]"), " ");
+  assert.equal(stripHostNoise("[视频 a.mp4][语音 x][文件 y][B站视频卡片][转发合集 3 条]"), "     ");
+  assert.equal(stripHostNoise("看这个 https://b23.tv/Av123 挺好"), "看这个   挺好");
+  assert.equal(stripHostNoise("【标题-哔哩哔哩】"), "【标题 ");
+  assert.equal(stripHostNoise("标题 - 哔哩哔哩"), "标题 ");
+  // 非贪婪：不吞掉两个占位标签之间的真实正文
+  assert.equal(stripHostNoise("[图片 a.jpg]哈基米[图片 b.png]"), " 哈基米 ");
+});
+
+test("宿主标记与链接噪声不触发 Oo.jpg / C站 / 御坂美琴；真实正文命中不受影响", () => {
+  const store = openStore([
+    entry("Oo.jpg", { aliases: [".jpg", ".gif"] }),
+    entry("C站", { entities: ["B站"], associations: ["B站视频"] }),
+    entry("御坂美琴", { aliases: ["哔哩哔哩", "misaka"] }),
+    entry("哈基米", { entities: ["猫"], associations: ["可爱"] }),
+  ]);
+  const matcher = new SlangPreMatcher(store);
+  assert.deepEqual(names(matcher, ["[图片 inbound/ooo.jpg]"]), []);
+  assert.deepEqual(names(matcher, ["[B站视频卡片]"]), []);
+  assert.deepEqual(names(matcher, ["https://b23.tv/Av12345"]), []);
+  assert.deepEqual(names(matcher, ["【某科学的超电磁炮-哔哩哔哩】"]), []);
+  assert.deepEqual(names(matcher, ["https://space.bilibili.com/misaka"]), []);
+  assert.deepEqual(names(matcher, ["[视频 inbound/御坂美琴.mp4]"]), []);
+  // 占位标签剥离后，真实正文里的有效命中不受影响
+  assert.deepEqual(names(matcher, ["[图片 inbound/cat.jpg] 这猫也太哈基米了"]), ["哈基米"]);
+  store.close();
+});
+
+test("裸文件扩展名 .jpg/.gif/.png/.moe 不进 longTerms；带词干的扩展名词面不受影响", () => {
+  const store = openStore([
+    entry("文件梗", { aliases: [".jpg", ".gif", ".png", ".moe", ".avi"] }),
+    entry("Oo.jpg"),
+  ]);
+  const matcher = new SlangPreMatcher(store);
+  assert.deepEqual(names(matcher, ["发个 .jpg 和 .gif 还有 .png .moe .avi"]), []);
+  // 「Oo.jpg」不是裸扩展名，仍正常直出
+  assert.deepEqual(names(matcher, ["看这个 oo.jpg"]), ["Oo.jpg"]);
+  store.close();
+});
+
+test("泛化平台/元描述 tag 被过滤（含主词自身），有效命中不受影响", () => {
+  const store = openStore([
+    entry("哈基米", { aliases: ["表情包", "B站", "哔哩哔哩", "吐槽"], entities: ["猫"], associations: ["可爱"] }),
+    entry("型月帝国", { entities: ["fate"], associations: ["月世界"] }),
+    entry("表情包", { entities: ["熊猫头"], associations: ["斗图"] }),
+  ]);
+  const matcher = new SlangPreMatcher(store);
+  assert.deepEqual(names(matcher, ["表情包 B站 哔哩哔哩 吐槽"]), []);
+  assert.deepEqual(names(matcher, ["哈基米"]), ["哈基米"]);
+  assert.deepEqual(names(matcher, ["型月帝国"]), ["型月帝国"]);
+  // 泛化主词不直出，但独立线索共现仍可 pair 命中
+  assert.deepEqual(names(matcher, ["熊猫头斗图"]), ["表情包"]);
+  store.close();
+});
+
+test("非主词别名 DF 兜底：过热别名不直出，主词自身豁免（df 统计含低置信活跃词条）", () => {
+  const store = openStore([
+    ...Array.from({ length: 3 }, (_, i) => entry(`冷门${i}`, { aliases: ["高频别名"], confidence: 0.5 })),
+    entry("高频梗", { aliases: ["高频别名"] }),
+    entry("高频别名"),
+  ]);
+  // df=4（3 条低置信 + 高频梗）≥ 3：别名不直出，只剩主词自身豁免的那条
+  const strict = new SlangPreMatcher(store, { aliasDfLimit: 3 });
+  assert.deepEqual(names(strict, ["高频别名"]), ["高频别名"]);
+  // 阈值放宽到 5：别名恢复直出
+  const loose = new SlangPreMatcher(store, { aliasDfLimit: 5 });
+  assert.deepEqual(names(loose, ["高频别名"]).sort(), ["高频别名", "高频梗"]);
+  store.close();
+});
+
+test("默认 DF 阈值 25：达到即过滤，未达保留", () => {
+  const mk = (n: number) =>
+    openStore([
+      ...Array.from({ length: n }, (_, i) => entry(`甲${i}`, { aliases: ["大众别名"], confidence: 0.5 })),
+      entry("大众梗", { aliases: ["大众别名"] }),
+    ]);
+  const atLimit = mk(24); // df=25
+  assert.deepEqual(names(new SlangPreMatcher(atLimit), ["大众别名"]), []);
+  atLimit.close();
+  const below = mk(23); // df=24
+  assert.deepEqual(names(new SlangPreMatcher(below), ["大众别名"]), ["大众梗"]);
+  below.close();
 });
