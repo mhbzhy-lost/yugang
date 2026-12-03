@@ -17,6 +17,8 @@ export interface Ledger {
   lastReact?: { emoji: string; at: number };
   /** 上一次发表情包的时间：跨轮共用的冷却，防止每句话都配图。 */
   lastMemeAt?: number;
+  /** 最近发过的表情包文件（按发送时间升序，尾部最新），供选图降权避重。 */
+  recentMemes?: { file: string; at: number }[];
 }
 
 const ledgers = new Map<string, Ledger>();
@@ -38,6 +40,25 @@ export function recordSent(conversationId: string, texts: readonly string[], now
 
 export function recordReact(conversationId: string, emoji: string, now: number): void {
   ledgerOf(conversationId).lastReact = { emoji, at: now };
+}
+
+/** 记录本群刚发出的一张表情包文件名：同文件去重并移到尾部，超限时淘汰最旧项。 */
+export function recordMemeSent(conversationId: string, file: string, now: number, keep = 12): void {
+  const clean = file.trim();
+  if (!clean || keep <= 0) return;
+  const l = ledgerOf(conversationId);
+  const list = l.recentMemes ?? (l.recentMemes = []);
+  const idx = list.findIndex((item) => item.file === clean);
+  if (idx >= 0) list.splice(idx, 1);
+  list.push({ file: clean, at: now });
+  if (list.length > keep) list.splice(0, list.length - keep);
+}
+
+/** 返回本群近期发过的表情包文件名（最近发出的在前）。 */
+export function recentMemeFiles(conversationId: string): readonly string[] {
+  const list = ledgerOf(conversationId).recentMemes;
+  if (!list || list.length === 0) return [];
+  return [...list].reverse().map((item) => item.file);
 }
 
 /** 把本轮的思考 / 工具结果记进 secrets。只保留最近若干段，避免无界增长。 */
