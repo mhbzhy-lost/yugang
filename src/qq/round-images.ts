@@ -168,6 +168,7 @@ export async function planRoundImages(
   messages: MessageTable,
   shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
   gifFramesOf?: (file: string, maxFrames: number) => GifFramePlan | null | Promise<GifFramePlan | null>,
+  backgroundLines?: readonly { text: string }[],
 ): Promise<RoundImagePlan> {
   const distinct: string[] = [];
   const seen = new Set<string>();
@@ -187,6 +188,10 @@ export async function planRoundImages(
       if (!attachment) continue;
       for (const child of attachment.children) for (const ref of child.images) push(ref);
     }
+  }
+  // 本轮一并注入的未读背景消息里的图（先发图、下一条再 @鱼）：排在直发图之后，保证直发图优先占额
+  for (const line of backgroundLines ?? []) {
+    for (const match of line.text.matchAll(IMAGE_REF_PATTERN)) push(match[1] ?? "");
   }
 
   const { numbers, blocks, tags, gifFrames } = await planInlineImages(distinct, mediaRoot, inline, messages, shrink, gifFramesOf);
@@ -211,6 +216,12 @@ export async function planRoundImages(
             if (ref && !ref.toLowerCase().endsWith(".gif") && !numbers.has(ref)) lookHint = true;
           }
         }
+      }
+    }
+    for (const line of backgroundLines ?? []) {
+      for (const match of line.text.matchAll(IMAGE_REF_PATTERN)) {
+        const ref = match[1] ?? "";
+        if (ref && !ref.toLowerCase().endsWith(".gif") && !numbers.has(ref)) lookHint = true;
       }
     }
   }

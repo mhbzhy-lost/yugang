@@ -208,3 +208,29 @@ test("自由拍接线契约：submitShardRound 传入 SHARD_INLINE_IMAGE_MAX 与
   const snippet = runtimeSrc.slice(start, start + 1800);
   assert.match(snippet, /planInlineImages\([\s\S]*SHARD_INLINE_IMAGE_MAX[\s\S]*SHARD_GIF_MAX_FRAMES/);
 });
+
+test("先发图（不@进背景）再 @鱼：inline 模式把未读背景图纳入编号与压缩附图", async () => {
+  const bgLine = {
+    messageId: "m-img",
+    arrivalSeq: 1,
+    userId: "2928390812",
+    nickname: "主人",
+    text: `[图片 ${JPG}]`,
+  };
+  const atMsg = anchor({ messageId: "m-at", arrivalSeq: 2, text: "你什么时候学会", mentionsBot: true });
+  const burst = [{ ...burstLine(), messageId: "m-at", arrivalSeq: 2, text: "你什么时候学会", mentionsBot: true }];
+
+  const plan = await planRoundImages(atMsg, burst, mediaRoot, true, messages, shrink, undefined, [bgLine]);
+  assert.equal(plan.numbers.get(JPG), 1, "未读背景图应被编号为 #1");
+  assert.equal(plan.blocks.length, 1, "未读背景图应产出 inline 压缩图 block");
+  assert.equal(plan.lookHint, false);
+
+  const round = withContext(atMsg, [bgLine], plan.messages, {
+    master: "2928390812",
+    messages,
+    imageNumbers: plan.numbers,
+    gifFrames: plan.gifFrames,
+  });
+  assert.match(round.content, /\[图片#1 inbound\/replied\.jpg\]/, "背景行中的图片标签应同步改写为 [图片#1 ...]");
+  assert.doesNotMatch(round.content, /\[图片 inbound\/replied\.jpg\]/, "不应残留未编号的 [图片 ...] 标签");
+});

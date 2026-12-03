@@ -17,6 +17,8 @@
  */
 import type { MessageTable } from "./gate.ts";
 import {
+  gifTagOf,
+  imageTagOf,
   mentionTargetsOf,
   renderForwardAttachment,
   renderMessageList,
@@ -412,6 +414,56 @@ interface ListSlot {
  * 已进过模型的（seenSeq）；
  * 锚点集（seen）随返回值现算，宿主据此登记 quoteIds，顺序与渲染顺序一致。
  */
+/** 选出本轮要注入的背景消息（群流水上限 + @ 发起者历史补读去重 + seenSeq 已读剔除）。 */
+export function selectBackgroundMessages(
+  anchor: IncomingMessage,
+  bucket: readonly RecentChatMessage[],
+  burst: readonly BurstMessage[],
+  options: Pick<ContextOptions, "backgroundLimit" | "senderHistoryLimit" | "senderHistory" | "seenSeq">,
+): RecentChatMessage[] {
+  if (!anchor.chatKey.startsWith("qq:group:")) return [];
+  // 背景板（2026-11-06 合并）：answer 轮缺省全量（backgroundLimit 不传 = 不截），
+  // answerContextSize 设了才取最近 N 条；已进过模型的（arrivalSeq ≤ seenSeq）在合并发送者
+  // 历史之后统一剔除（见下）。不传 seenSeq = 整段不去重。
+  let background = backgroundFor(anchor, bucket, burst, options.backgroundLimit);
+
+  // @ 发起者本人历史补读（engage.answerSenderHistorySize）：不受 backgroundLimit 截断
+  //（否则被群刷屏挤出最近 N 条的本人未读话补不回来），但同受 seenSeq 过滤（见下）；
+  // 与背景去重后一起进 slots，由 orderByArrival 排回真实到达顺序。
+  if (options.senderHistoryLimit !== undefined && options.senderHistoryLimit > 0) {
+    const extra = senderHistoryFor(anchor, options.senderHistory ?? bucket, burst, options.senderHistoryLimit);
+    for (const line of extra) {
+      if (!background.some((existing) => sameLine(existing, line))) background = [...background, line];
+    }
+  }
+  // 已读标记硬规则（主人裁定 2026-11-30）：合并后的背景（含发送者历史）统一再按 seenSeq
+  // 过滤，arrivalSeq ≤ seenSeq 的一条都不进模型；旧流水没有序号的没法判已读，保守保留。
+  if (options.seenSeq !== undefined) {
+    const seenSeq = options.seenSeq;
+    background = background.filter((line) => line.arrivalSeq === undefined || line.arrivalSeq > seenSeq);
+  }
+  return background;
+}
+
+/** 把文本里的 `[图片 ref]` 替换为已编号的 inline 标签 `[图片#N ref]`（或 GIF 帧数标签）。 */
+function rewriteInlineImageTags(
+  text: string,
+  imageNumbers: ReadonlyMap<string, number> | undefined,
+  gifFrames: ReadonlyMap<string, number> | undefined,
+  messages: MessageTable,
+): string {
+  if (!imageNumbers || imageNumbers.size === 0 || !text.includes("[图片 ")) return text;
+  let out = text;
+  for (const [ref, n] of imageNumbers) {
+    const needle = `[图片 ${ref}]`;
+    if (!out.includes(needle)) continue;
+    const frames = gifFrames?.get(ref);
+    const tag = frames !== undefined ? gifTagOf(n, ref, frames, messages) : imageTagOf(n, ref, messages);
+    out = out.split(needle).join(tag);
+  }
+  return out;
+}
+
 export function withContext(
   anchor: IncomingMessage,
   bucket: readonly RecentChatMessage[],
@@ -447,26 +499,7 @@ export function withContext(
     return { content: parts.join("\n\n"), seen: [seenOf(anchor)] };
   }
 
-  // 背景板（2026-11-06 合并）：answer 轮缺省全量（backgroundLimit 不传 = 不截），
-  // answerContextSize 设了才取最近 N 条；已进过模型的（arrivalSeq ≤ seenSeq）在合并发送者
-  // 历史之后统一剔除（见下）。不传 seenSeq = 整段不去重。
-  let background = backgroundFor(anchor, bucket, burst, options.backgroundLimit);
-
-  // @ 发起者本人历史补读（engage.answerSenderHistorySize）：不受 backgroundLimit 截断
-  //（否则被群刷屏挤出最近 N 条的本人未读话补不回来），但同受 seenSeq 过滤（见下）；
-  // 与背景去重后一起进 slots，由 orderByArrival 排回真实到达顺序。
-  if (options.senderHistoryLimit !== undefined && options.senderHistoryLimit > 0) {
-    const extra = senderHistoryFor(anchor, options.senderHistory ?? bucket, burst, options.senderHistoryLimit);
-    for (const line of extra) {
-      if (!background.some((existing) => sameLine(existing, line))) background = [...background, line];
-    }
-  }
-  // 已读标记硬规则（主人裁定 2026-11-30）：合并后的背景（含发送者历史）统一再按 seenSeq
-  // 过滤，arrivalSeq ≤ seenSeq 的一条都不进模型；旧流水没有序号的没法判已读，保守保留。
-  if (options.seenSeq !== undefined) {
-    const seenSeq = options.seenSeq;
-    background = background.filter((line) => line.arrivalSeq === undefined || line.arrivalSeq > seenSeq);
-  }
+  const background = selectBackgroundMessages(anchor, bucket, burst, options);
 
   const slots: ListSlot[] = [];
   for (const line of background) {
@@ -474,6 +507,7 @@ export function withContext(
     //（旧数据/测试 fixture）；完整 quoted 不往下传，避免引用原文附加段跟着膨胀
     const quoteAuthor = line.quotedAuthor ?? line.quoted?.nickname;
     const quoteSelf = line.quotedAuthorIsSelf === true || line.quoted?.fromSelf === true;
+    const text = rewriteInlineImageTags(line.text, options.imageNumbers, options.gifFrames, messages);
     // 背景行只陈述事实：不带 @/回复标签（流水没存这些字段），合集在入站记账时
     // 已折叠成短标记（forward_collapsed），不渲染附加段。
     slots.push({
@@ -482,7 +516,7 @@ export function withContext(
         ...(line.messageId !== undefined ? { messageId: line.messageId } : {}),
         userId: String(line.userId),
         nickname: line.nickname,
-        text: line.text,
+        text,
         mentionsBot: false,
         replyIds: [],
         master: masterOf(line.userId),

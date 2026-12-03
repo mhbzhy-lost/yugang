@@ -34,6 +34,7 @@ import { engageGroupsIncludes, createEngageNext, type EngageShardItem } from "..
 import { engageModeOf } from "../qq/engage-mode.ts";
 import {
   createDebouncer,
+  selectBackgroundMessages,
   withContext,
   DEBOUNCE_WINDOW_MS,
   lastPayload,
@@ -1330,12 +1331,29 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
     preRegistered = true;
   }
   try {
-    // 图片输入（decisions §5.4）：inline 模式把本轮图换成 [图片#N] 编号 + 末尾压缩图
-    // 标签与 image block；fallback 保留 [图片 inbound/…] 路径并提示 look。GIF 与缺失
-    // 文件不 inline（也不占额度），普通轮 ≤2 张，压缩失败的跳过不占编号。
-    const plan = await planRoundImages(anchor, burst.messages, config.mediaRoot, inlineVisionOn(), fish.prompts.messages);
+    // 图片输入（decisions §5.4）：inline 模式把本轮图与即将注入的未读背景图（先发图再 @鱼）
+    // 统一换成 [图片#N] 编号 + 末尾压缩图标签与 image block；fallback 保留 [图片 inbound/…] 并提示 look。
     const engageSettings = engageSettingsOf(fishConfig().config, anchor.chatKey);
-    const roundContext = withContext(anchor, recent.get(anchor.chatKey) ?? [], plan.messages, {
+    const recentBucket = recent.get(anchor.chatKey) ?? [];
+    const senderHistory = recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId));
+    const seenSeq = seenSeqOf(conv.id);
+    const background = selectBackgroundMessages(anchor, recentBucket, burst.messages, {
+      backgroundLimit: engageSettings.answerContextSize,
+      senderHistoryLimit: engageSettings.answerSenderHistorySize,
+      senderHistory,
+      seenSeq,
+    });
+    const plan = await planRoundImages(
+      anchor,
+      burst.messages,
+      config.mediaRoot,
+      inlineVisionOn(),
+      fish.prompts.messages,
+      undefined,
+      undefined,
+      background,
+    );
+    const roundContext = withContext(anchor, recentBucket, plan.messages, {
       master: config.master,
       messages: fish.prompts.messages,
       // @（answer）轮背景（2026-11-06 合并）：engage.answerContextSize 不设 = 全量未读
@@ -1345,10 +1363,11 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
       // @ 发起者本人最近 N 条历史（engage.answerSenderHistorySize，0/不设 = 关闭）：不受
       // answerContextSize 截断，但同受 seenSeq 过滤，与群背景去重后按真实到达顺序合并
       senderHistoryLimit: engageSettings.answerSenderHistorySize,
-      senderHistory: recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId)),
-      seenSeq: seenSeqOf(conv.id),
-      // inline 编号表：引用原文里的图也要跟 [图片#N] 对齐（回复一张图说「收图」的场景）
+      senderHistory,
+      seenSeq,
+      // inline 编号表：背景消息与引用原文里的图都跟 [图片#N] 对齐
       imageNumbers: plan.numbers,
+      gifFrames: plan.gifFrames,
       watched: (userId) => watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(userId)) === true,
     });
     // @ 鱼 + 文字里提到合集/转发：把这个群最近一条没展开的合集拉出来（10 分钟内有效）。
