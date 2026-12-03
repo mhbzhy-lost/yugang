@@ -6,10 +6,14 @@
  * fish.memory.private（key=人格名@chatKey，仅该人格在来源会话可见）。写入入口只有
  * 审批通道（/记忆 指令与 scripts/memory.ts 的 --approve/--reject/--delete）：压缩链路只把
  * 抽取 patch 写进待审库 fish.memory.pending，未批准内容不进任何记忆 doc。
- * 渲染入口只有 system section（harness.ts）：公共 + 本会话私有两层合并渲染。
+ * 渲染冷热分层（2026-12-03）：头部稳定块（feedback）经会话级 MemorySnapshotDoc → system
+ * section "memory" 注入，整页冻结、仅在建会话与 compact 换页后刷新；轮内动态块
+ * （people/lore/cards）按 RoundScope 现算，作为 [记忆参考] 尾段拼入当轮 user content。
  *
  * 安全边界（改动 section 或 transcript 白名单前必读）：
- *   - 记忆只经 system section 注入，绝不进 user message；
+ *   - 头部稳定记忆只经 system section 注入；轮内 [记忆参考] 尾段在记忆抽取
+ *     （renderMemoryTranscriptFromView）、剖面摘要（stripHostRecallTail）与换页尾巴
+ *     （historyInputProjection）三重排除，绝不回流成记忆；
  *   - 抽取只读结构化原始 entry（fish.inbound / fish.outbound），
  *     必须继续排除 pi.system、宿主任务文案和工具结果，否则自我污染闭环会复活；
  *   - renderMemory 只读，不写回任何字段（不写 lastUsedAt，不改 hits）；

@@ -134,6 +134,8 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 | 人物档 | `prompt/people.md` → system section `people` | 永久（手工维护） |
 | 对话 | transcript | 到下一次换页 |
 | 换页剖面 | `prompt/handoff.md` 生成的剖面卡片 + 被压缩页尾部原文 | 跨换页 |
+| 长期记忆·头部稳定块 | `fish.memory.snapshot`（会话级快照，主人评价等）→ system section `memory` | 整页冻结：建会话 / 换页时刷新（保护前缀缓存） |
+| 长期记忆·轮内动态召回 | 按本轮在场人物与话题现算 → 当轮 user content 尾部 `[记忆参考]` | 仅当轮；不进摘要 / 抽取 / 换页尾巴 |
 
 ## 上下文压缩：换页 + 剖面卡片（2026-11 重构）
 

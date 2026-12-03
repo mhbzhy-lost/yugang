@@ -11,7 +11,9 @@
  *
  * 安全边界：
  *   - transcript 由 compact.ts 的 renderMemoryTranscript 产生，只含
- *     fish.inbound / fish.eval / fish.outbound 白名单；宿主拼装的 user content 不在这里；
+ *     fish.inbound / fish.eval / fish.outbound 白名单；宿主拼装的 user content 不在这里，
+ *     包括尾部的 [记忆参考] 轮内动态召回段（记忆渲染不得再被抽成记忆）；
+ *     剖面摘要一路由 stripHostRecallTail 剥离同一段，换页尾巴由 historyInputProjection 白名单排除；
  *   - 模型输出全部当不可信数据：先机械解析 JSON（ExtractOutcome 三态：ok / empty /
  *     parse_failed——解析失败单独上报，不静默归零、不计零提取），再逐条 sanitize 过滤
  *     字段、主体、敏感模式与控制字符，最后按本次允许主体做第二道白名单过滤；

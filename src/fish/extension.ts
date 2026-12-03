@@ -52,12 +52,14 @@ export function makeFishExtension(
         const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
         return [header, ...lines].filter((line) => line.length > 0).join("\n");
       }, { tag: true }),
-      // 长期记忆头部稳定块：只读会话级快照 MemorySnapshotDoc（整页冻结，仅在建会话与 compact
-      // 换页后刷新），保护头部前缀缓存；快照为空时不占位。轮内动态召回（[记忆参考]）由宿主经
-      // fish.recallMemoryHint 拼在当轮 user content 尾部，不在这里渲染。worker:* 会话无 memoryKey
-      // → 不注入。改动这里或 renderMemoryTranscript 的白名单前必读 src/memory/model.ts 的安全边界
-      // 注释：记忆抽取只读结构化原始 entry，必须继续排除 pi.system、宿主任务文案和工具结果，
-      // 否则「记忆 → 抽取 → 记忆」的自我污染闭环会复活。
+      // 长期记忆头部稳定块（主人评价等）：只读会话级快照 MemorySnapshotDoc，整页冻结、仅在
+      // 建会话与 compact 换页后刷新（保护头部前缀缓存）；快照为空时不占位。轮内动态召回
+      // （在场人物/说法/卡片）由宿主经 fish.recallMemoryHint 拼在当轮 user content 尾部的
+      // [记忆参考] 段，不在这里渲染。worker:* 会话无 memoryKey → 不注入。改动这里或
+      // renderMemoryTranscript 的白名单前必读 src/memory/model.ts 的安全边界注释：记忆抽取只读
+      // 结构化原始 entry，必须继续排除 pi.system、宿主任务文案和工具结果；[记忆参考] 尾段在
+      // 记忆抽取、剖面摘要（stripHostRecallTail）与换页尾巴三重排除，否则「记忆 → 抽取/摘要
+      // → 记忆」的自我污染闭环会复活。
       section("memory", async (input, context) => {
         const convId = String(input.conversationId);
         if (!parts.memoryKeyOf(convId)) return undefined;
