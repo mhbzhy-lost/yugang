@@ -29,20 +29,20 @@ const TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["7", "KSampler"], ["9", "PreviewImage"],
   ["71", "CLIPTextEncode"], ["72", "KSampler"],
   ["91", "ImageUpscaleWithModel"], ["92", "ImageScaleBy"],
-  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"],
+  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"], ["101", "HaDeSAnimaAttentionGuidance"],
 ];
 
 const INTERACTION_TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["1", "RSMultiCharacterPrompt"], ["4", "RSMultiCharacterPose3D"], ["8", "UNETLoader"], ["11", "RSMultiCharacterSampler"],
   ["22", "ImageUpscaleWithModel"], ["23", "ImageScaleBy"],
   ["35", "YugangStudyCameraProject"], ["70", "VAEEncode"], ["72", "KSampler"], ["73", "VAEDecode"], ["38", "SaveImage"],
-  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"],
+  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"], ["101", "HaDeSAnimaAttentionGuidance"],
 ];
 
 const SINGLE_TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["1", "UNETLoader"],
   ["11", "KSampler"], ["27", "KSampler"], ["22", "ImageUpscaleWithModel"], ["23", "ImageScaleBy"], ["38", "SaveImage"],
-  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"],
+  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"], ["101", "HaDeSAnimaAttentionGuidance"],
 ];
 
 /** 纯函数结构契约校验：代码 rewiring 的角色节点必须在场且 class 正确，缺任何一个启动即拒。 */
@@ -314,6 +314,8 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   if (args.fast === true) {
     graph["92"].inputs.scale_by = 0.3;
     graph["7"].inputs.steps = 28;
+    graph["7"].inputs.sampler_name = "er_sde";
+    graph["7"].inputs.scheduler = "simple";
     graph["72"].inputs.steps = 8;
     graph["72"].inputs.denoise = 0.25;
   } else {
@@ -524,7 +526,7 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const clipOut: Link = hasLora ? ["4", 1] : ["2", 0];
   g["98"].inputs.model = modelOut;
   g["99"].inputs.model = modelOut;
-  g["11"].inputs.model = ["98", 0];
+  g["11"].inputs.model = ["101", 0];
   g["27"].inputs.model = ["99", 0];
   for (const id of ["7", "8", "25", "26"]) g[id].inputs.clip = clipOut;
   g["7"].inputs.text = positive;

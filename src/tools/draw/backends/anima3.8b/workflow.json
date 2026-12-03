@@ -54,11 +54,11 @@
       "seed": 1234567,
       "steps": 40,
       "cfg": 4.5,
-      "sampler_name": "er_sde",
-      "scheduler": "simple",
+      "sampler_name": "res_2s",
+      "scheduler": "beta57",
       "denoise": 1,
       "model": [
-        "98",
+        "101",
         0
       ],
       "positive": [
@@ -208,6 +208,22 @@
         0
       ],
       "shift": 3.5
+    }
+  },
+  "101": {
+    "class_type": "HaDeSAnimaAttentionGuidance",
+    "inputs": {
+      "model": [
+        "98",
+        0
+      ],
+      "guidance_preset": "Custom",
+      "nag_scale": 3.0,
+      "nag_alpha": 0.35,
+      "nag_tau": 2.5,
+      "start_percent": 0.0,
+      "end_percent": 0.65,
+      "only_anima": true
     }
   }
 }

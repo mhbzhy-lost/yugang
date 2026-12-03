@@ -93,7 +93,8 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   assert.equal(gSingle.graph["4"]?.inputs.lora_name, ROLE.lora.file);
   assert.deepEqual(gSingle.graph["98"]?.inputs.model, ["4", 0]);
   assert.deepEqual(gSingle.graph["99"]?.inputs.model, ["4", 0]);
-  assert.deepEqual(gSingle.graph["11"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(gSingle.graph["101"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(gSingle.graph["11"]?.inputs.model, ["101", 0]);
   assert.ok(Number(gSingle.graph["27"]?.inputs.denoise) <= 0.4);
   assert.ok(Number(gSingle.graph["199"]?.inputs.denoise) <= 0.28);
 
