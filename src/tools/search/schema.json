@@ -5,6 +5,11 @@
       "query": {
         "type": "string",
         "description": "搜索关键词，1 到 128 字，支持 site: / lang: 等搜索算子"
+      },
+      "scope": {
+        "type": "string",
+        "enum": ["cn", "global"],
+        "description": "搜索范围：cn（缺省，国内/内网搜索，走 DeepSeek，适合中文热点、国内新闻、知乎/微博/B站）；global（外网搜索，走 Google，适合海外新闻、英文/日文资料、GitHub、Reddit、官方文档）"
       }
     },
     "required": [

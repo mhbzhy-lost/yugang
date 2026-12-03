@@ -13,16 +13,18 @@
  */
 import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SearchResponseError, cleanSearchText, deepseekSearch } from "../../external/deepseek-search.ts";
+import { geminiGoogleSearch } from "../../external/x-search.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
-/** 每会话每轮允许成功搜索的最大次数。 */
+/** 每会话每轮允许成功搜索的最大次数（cn 与 global 共享）。 */
 export const SEARCH_MAX_PER_ROUND = 3;
 
-/** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
+/** args 静态类型：与 schema.json 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface SearchArgs {
   query: string;
+  scope?: "cn" | "global";
 }
 
 const SEARCHED = new Map<ConversationId, SearchRoundState>(); // conversationId → 当前轮搜索状态
@@ -30,14 +32,17 @@ const SEARCHED = new Map<ConversationId, SearchRoundState>(); // conversationId 
 /** 当前轮搜索状态：对象身份用于结算时核对仍是本轮实例，避免跨轮误改。 */
 type SearchRoundState = { round: unknown; inFlight: number; succeeded: number };
 
-/** 注入口：fetch 可替换供测试（缺省全局 fetch），行为与线上完全一致。 */
+/** 注入口：fetch / redirectFetch / proxyUrl 可替换供测试，线上未注入时由底层客户端按配置走直连或 7897 代理。 */
 export interface SearchToolOptions {
   fetch?: typeof fetch;
+  redirectFetch?: typeof fetch;
+  proxyUrl?: string;
 }
 
 export function createSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, options: SearchToolOptions = {}): ToolRegistration {
   const count = 4;
   const timeoutMs = 20_000;
+  const proxyUrl = options.proxyUrl ?? deps.xSearchProxy;
 
   return defineTool({
     name: manifest.name,
@@ -49,8 +54,15 @@ export function createSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, 
       if (!query || query.length > 128) {
         throw new Error(deps.prompts.messages["search_query"] ?? "query 长度不对");
       }
-      if (!deps.searchKey) {
+      const scope = args.scope ?? "cn";
+      if (scope !== "cn" && scope !== "global") {
+        throw new Error(deps.prompts.messages["search_scope"] ?? "scope 只能填 cn 或 global");
+      }
+      if (scope === "cn" && !deps.searchKey) {
         throw new Error(deps.prompts.messages["search_nokey"] ?? "没有配置搜索凭据");
+      }
+      if (scope === "global" && !deps.geminiSearch) {
+        throw new Error(deps.prompts.messages["search_global_noconfig"] ?? "没有配置外网 Google 搜索通道");
       }
 
       // 每轮限 3 次：轮标识与出口工具的轮计数同源。缺轮标识时拒绝联网，避免无法绑定额度。
@@ -85,8 +97,43 @@ export function createSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, 
       };
 
       try {
+        if (scope === "global") {
+          const searched = await geminiGoogleSearch({
+            config: deps.geminiSearch!,
+            query,
+            mode: "web",
+            timeoutMs,
+            signal: context?.abortSignal,
+            ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+            ...(options.redirectFetch !== undefined ? { redirectFetch: options.redirectFetch } : {}),
+            ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+          });
+          const sources = searched.sources.slice(0, 5);
+          if (searched.summary.length === 0 && sources.length === 0) {
+            settle(false);
+            return { output: [{ type: "text", text: "没搜到相关结果" }] };
+          }
+          settle(true);
+          try {
+            deps.onSearchSuccess?.({
+              conversationId: api.conversationId,
+              round,
+              query,
+              results: sources.map((s) => ({ title: s.title, url: s.url, brief: "" })),
+            });
+          } catch {
+            // 通用观察回调异常不得影响搜索主返回
+          }
+          const parts: string[] = [];
+          if (searched.summary.length > 0) parts.push(searched.summary);
+          if (sources.length > 0) {
+            parts.push(sources.map((s, i) => `${i + 1}. ${s.title}\n${s.url}`).join("\n\n"));
+          }
+          return { output: [{ type: "text", text: parts.join("\n\n") }] };
+        }
+
         const results = await deepseekSearch({
-          apiKey: deps.searchKey,
+          apiKey: deps.searchKey!,
           query,
           count,
           timeoutMs,

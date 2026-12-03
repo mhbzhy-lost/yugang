@@ -687,3 +687,63 @@ test("createXSearchTool：未注入 proxyFetch 时三条分支都强制走代理
   const keyword = createXSearchTool(manifest, { ...badProxy, geminiSearch: { ...GEMINI, baseUrl: "https://gemini.example/v1beta", proxy: "bad" } });
   await assert.rejects(keyword.execute({ query: "q" } as never, makeApi("c-proxy-3"), ctx), /Gemini 代理地址不合法/);
 });
+
+test("createSearchTool：内网 cn（DeepSeek）与外网 global（Google）双通道、共享 3 次额度与参数校验", async () => {
+  const { createSearchTool } = await import("../src/tools/search/tool.ts");
+  const searchManifest = manifests.get("search")!;
+  const observed: unknown[] = [];
+  let lastGeminiBody = "";
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("generateContent")) {
+      lastGeminiBody = String(init?.body ?? "");
+      return json({
+        candidates: [{
+          content: { parts: [{ text: "Rust 2026 新特性总结 https://fake.example/bad" }] },
+          groundingMetadata: {
+            groundingChunks: [
+              { web: { title: "Rust Blog", uri: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/r1" } },
+            ],
+          },
+        }],
+      });
+    }
+    return json({
+      results: [{ title: "国内新闻", url: "https://news.example.cn/1", snippet: "摘要" }],
+    });
+  }) as typeof fetch;
+  const mockRedirect = (async () => new Response(null, { status: 302, headers: { location: "https://blog.rust-lang.org/2026/" } })) as typeof fetch;
+
+  const tool = createSearchTool(
+    searchManifest,
+    makeDeps({
+      searchKey: "ds-key",
+      geminiSearch: GEMINI,
+      onSearchSuccess: (e) => observed.push(e),
+    }),
+    { fetch: mockFetch, redirectFetch: mockRedirect },
+  );
+  const api = makeApi("c-search-dual", "r-dual");
+
+  // 1) 缺省走 cn（DeepSeek）
+  const cnOut = textOf(await tool.execute({ query: "国内热点" } as never, api, ctx) as never);
+  assert.match(cnOut, /国内新闻/);
+  assert.match(cnOut, /https:\/\/news\.example\.cn\/1/);
+
+  // 2) scope=global 走 Gemini Google Search（mode=web，不强偏 X），摘要剥 URL，来源解真链接
+  const globalOut = textOf(await tool.execute({ query: "Rust 2026", scope: "global" } as never, api, ctx) as never);
+  assert.doesNotMatch(lastGeminiBody, /X \(Twitter\)/);
+  assert.match(globalOut, /Rust 2026 新特性总结/);
+  assert.doesNotMatch(globalOut, /fake\.example/);
+  assert.match(globalOut, /https:\/\/blog\.rust-lang\.org\/2026\//);
+  assert.equal(observed.length, 2);
+
+  // 3) 共享每轮 3 次上限：第 3 次成功，第 4 次拒
+  await tool.execute({ query: "第三次", scope: "global" } as never, api, ctx);
+  await assert.rejects(tool.execute({ query: "第四次", scope: "cn" } as never, api, ctx), /3 次/);
+
+  // 4) 非法 scope 与缺 geminiSearch 校验
+  await assert.rejects(tool.execute({ query: "q", scope: "mars" } as never, makeApi("c-search-bad"), ctx), /cn 或 global/);
+  const noGlobal = createSearchTool(searchManifest, makeDeps({ searchKey: "ds-key", geminiSearch: undefined }), { fetch: mockFetch });
+  await assert.rejects(noGlobal.execute({ query: "q", scope: "global" } as never, makeApi("c-search-noglobal"), ctx), /外网 Google 搜索通道/);
+});

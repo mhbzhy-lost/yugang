@@ -609,6 +609,8 @@ export interface GeminiXSearchResult {
 export interface GeminiGoogleSearchOptions {
   config: GeminiSearchConfig;
   query: string;
+  /** 检索模式：x=偏向 X/Twitter 推文与讨论（缺省，供 x_search）；web=通用外网 Google 搜索（供 search scope=global）。 */
+  mode?: "x" | "web";
   /** 时间范围提示（天）；0 / 缺省不限。 */
   days?: number;
   timeoutMs?: number;
@@ -707,9 +709,13 @@ export async function geminiGoogleSearch(options: GeminiGoogleSearchOptions): Pr
 
   const days = options.days ?? 0;
   const afterHint = days > 0 ? `重点关注最近 ${days} 天（${utc8DateOf((options.now ?? Date.now)() - days * DAY_MS)} 之后）的内容。` : "";
+  const lead =
+    options.mode === "web"
+      ? `用 Google Search 检索与「${options.query}」相关的外网最新信息、事实与资料。${afterHint}`
+      : `用 Google Search 检索与「${options.query}」相关的 X (Twitter) 推文和外网最新讨论。${afterHint}`;
   const prompt = [
-    `用 Google Search 检索与「${options.query}」相关的 X (Twitter) 推文和外网最新讨论。${afterHint}`,
-    "用简洁中文总结关键事实（谁、说了什么、何时），分点列出。",
+    lead,
+    "用简洁中文总结关键事实（核心结论、关键细节与时间），分点列出。",
     "严禁编造任何 URL 或推文 ID；正文里不要写链接，来源由系统另行附带。",
   ].join("\n");
 
