@@ -743,3 +743,37 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
   assert.equal(graphs[5]!["13"]?.inputs.start_at_step, 4);
   assert.equal(graphs[5]!["13"]?.inputs.add_noise, "enable");
 });
+
+test("省略 args.model 走默认 drawBackend 时仍按 resolvedModelFile 反查透传 promptProfile", async () => {
+  const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const captured: Array<{ modelFile?: string; promptProfile?: unknown }> = [];
+  const spyBackend = {
+    ...anima38bBackend,
+    buildGraph(req: Parameters<typeof anima38bBackend.buildGraph>[0]) {
+      captured.push({ modelFile: req.modelFile, promptProfile: req.promptProfile });
+      return anima38bBackend.buildGraph(req);
+    },
+  };
+  const tool = createDrawTool(manifests.get("draw")!, {
+    prompts,
+    mediaRoot: WORK,
+    comfyUrl: "http://127.0.0.1:18191/",
+    drawBackend: () => "anima3.8b",
+    drawBackends: new Map([["anima3.8b", spyBackend]]),
+    drawExec: async (_url, _graph, opts) => { opts.onSubmitted(); return PNG; },
+    react: () => {},
+  });
+  const api = {
+    conversationId: "conv-default-profile",
+    callId: "c-default-profile",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r-default-profile"] } } : undefined),
+    commit: async () => {},
+  } as never;
+  await tool.execute({ prompt: "smile", fast: true } as never, api, {} as never);
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0]!.modelFile, "DeltaMix 3.8B V8.safetensors");
+  assert.deepEqual(captured[0]!.promptProfile, { stripScoreTags: false });
+});

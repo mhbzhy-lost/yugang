@@ -11,7 +11,8 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { REPO_ROOT } from "../../src/paths.ts";
+import { fileURLToPath } from "node:url";
+import { DATA_HOME } from "../../src/paths.ts";
 import { execGraph, type Graph } from "../../src/tools/draw/engine.ts";
 import { anima38bBackend } from "../../src/tools/draw/backends/anima3.8b/index.ts";
 import { resolveDrawModelByFile } from "../../src/tools/draw/models.ts";
@@ -132,7 +133,7 @@ async function main(): Promise<void> {
     .split(",")
     .map((s) => Number(s.trim()))
     .filter((n) => Number.isInteger(n) && n >= 0);
-  const outDir = resolve(parseArg(argv, "--out") ?? join(REPO_ROOT, "var", "experiments", "anima-quality-ab"));
+  const outDir = resolve(parseArg(argv, "--out") ?? join(DATA_HOME, "experiments", "anima-quality-ab"));
 
   if (dryRun) {
     const pairs = seeds.map((seed) => buildQualityAbGraphs({ prompt, seed, hd }).summary);
@@ -145,13 +146,19 @@ async function main(): Promise<void> {
   const records: Array<Record<string, unknown>> = [];
   for (const seed of seeds) {
     const { baseline, candidate, summary } = buildQualityAbGraphs({ prompt, seed, hd });
-    const basePng = await execGraph(comfy, baseline, { deadline: 1_500_000, outputNode: "38", outputType: "output" });
+    const basePng = await execGraph(comfy, baseline, {
+      deadline: 1_500_000,
+      outputNode: "38",
+      outputType: "output",
+      onSubmitted: () => {},
+    });
     writeFileSync(join(outDir, `seed-${seed}-baseline.png`), basePng);
     const candPng = await execGraph(comfy, candidate, {
       deadline: 1_500_000,
       outputNode: "38",
       outputType: "output",
       extraModelFileFields: anima38bBackend.extraModelFileFields,
+      onSubmitted: () => {},
     });
     writeFileSync(join(outDir, `seed-${seed}-candidate.png`), candPng);
     records.push(summary);
@@ -160,6 +167,6 @@ async function main(): Promise<void> {
   console.log(`saved ${records.length} A/B pairs to ${outDir}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
   await main();
 }

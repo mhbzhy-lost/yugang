@@ -553,10 +553,8 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     vaeLink: ["10", 0],
     outNode: "38",
   });
-  const multiRoleInject = args.parts
-    .map((p) => (p.role ? escapeInjected(normalizeTagForm(multiRoleTags(p))) : ""))
-    .filter(Boolean)
-    .join(", ");
+  // 双人模式初采样 RSMultiCharacterSampler 保留 dpmpp_2m/sgm_uniform（待真机 /object_info 确认支持 er_sde/simple 后再切换）；
+  // 双人 FaceDetailer 局部正向严禁混入两个角色冲突的外貌 tag（避免瞳色/发色互串），仅保留质量前缀与面部细节词。
   applyConditionalFaceDetailer(g, {
     width: args.width,
     height: args.height,
@@ -565,7 +563,6 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     vaeLink: ["10", 0],
     outNode: "38",
     qualityPrefix,
-    roleInject: multiRoleInject,
   });
   applyHd(g, args.hd, "38");
   return g;

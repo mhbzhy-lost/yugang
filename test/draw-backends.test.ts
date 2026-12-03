@@ -520,6 +520,23 @@ test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、
   assert.equal(gSingle.graph["213"]?.inputs.feather, 32);
   assert.deepEqual(gSingle.graph["96"]?.inputs.image, ["213", 0]);
 
+  const gMulti = anima38bBackend.buildGraph({
+    mode: "multi",
+    fast: false,
+    prompt: "cafe",
+    width: 1216,
+    height: 912,
+    hd: false,
+    parts: [
+      { text: "smiling", role: { inject: "claude_girl, orange hair, blue eyes", lora: undefined } },
+      { text: "waving", role: { inject: "aigirls, blue hair, red eyes", lora: undefined } },
+    ],
+  });
+  const multiLocalPos = String(gMulti.graph["212"]?.inputs.text);
+  assert.ok(multiLocalPos.includes("detailed eyes, detailed face"));
+  assert.ok(!multiLocalPos.includes("orange hair"));
+  assert.ok(!multiLocalPos.includes("red eyes"));
+
   const gRef = anima38bBackend.buildGraph({
     mode: "ref",
     fast: false,

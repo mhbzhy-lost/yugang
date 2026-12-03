@@ -131,6 +131,10 @@ test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺�
       res.end(JSON.stringify({ UpscaleModelLoader: { input: { required: { model_name: [["4x-AnimeSharp.safetensors"], {}] } } } }));
       return;
     }
+    if (req.url === "/object_info/UltralyticsDetectorProvider") {
+      res.end(JSON.stringify({ UltralyticsDetectorProvider: { input: { required: { model_name: [[], {}] } } } }));
+      return;
+    }
     res.statusCode = 404;
     res.end("{}");
   });
@@ -160,7 +164,7 @@ test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺�
         extraModelFileFields: anima38bBackend.extraModelFileFields,
         onSubmitted: () => { submitted = true; },
       }),
-      /ComfyUI HTTP 404|ComfyUI model files missing:.*face_yolov8m\.pt/,
+      /ComfyUI model files missing:.*face_yolov8m\.pt/,
     );
     assert.equal(submitted, false);
   } finally {
