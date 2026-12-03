@@ -197,7 +197,7 @@
     "class_type": "RSMultiCharacterSampler",
     "inputs": {
       "model": [
-        "8",
+        "101",
         0
       ],
       "clip": [
@@ -212,7 +212,7 @@
         "7",
         0
       ],
-      "steps": 30,
+      "steps": 40,
       "cfg": 4.5,
       "sampler_name": "dpmpp_2m",
       "scheduler": "sgm_uniform",
@@ -286,7 +286,7 @@
         0
       ],
       "upscale_method": "lanczos",
-      "scale_by": 0.5
+      "scale_by": 0.35
     }
   },
   "35": {
@@ -343,7 +343,7 @@
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "8",
+        "99",
         0
       ],
       "positive": [
@@ -358,11 +358,11 @@
         "70",
         0
       ],
-      "steps": 16,
+      "steps": 22,
       "cfg": 4.5,
-      "sampler_name": "dpmpp_2m",
-      "scheduler": "sgm_uniform",
-      "denoise": 0.25,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "denoise": 0.36,
       "seed": 0
     }
   },
@@ -377,6 +377,42 @@
         "10",
         0
       ]
+    }
+  },
+  "98": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "8",
+        0
+      ],
+      "shift": 6
+    }
+  },
+  "99": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "8",
+        0
+      ],
+      "shift": 3.5
+    }
+  },
+  "101": {
+    "class_type": "HaDeSAnimaAttentionGuidance",
+    "inputs": {
+      "model": [
+        "98",
+        0
+      ],
+      "guidance_preset": "Custom",
+      "nag_scale": 3.0,
+      "nag_alpha": 0.35,
+      "nag_tau": 2.5,
+      "start_percent": 0.0,
+      "end_percent": 0.65,
+      "only_anima": true
     }
   }
 }

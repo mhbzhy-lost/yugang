@@ -61,7 +61,8 @@ test("anima2.9b 默认 2.9V8、可切 MiaoMiao 且仍使用 AnimaLoRARemapTagLoa
   const gDefault = anima29bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, role: ROLE });
   assert.equal(gDefault.graph["1"]?.inputs.unet_name, "2.9V8.safetensors");
   assert.equal(gDefault.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.ok(Number(gDefault.graph["27"]?.inputs.denoise) <= 0.25);
+  assert.ok(Number(gDefault.graph["27"]?.inputs.denoise) <= 0.4);
+  assert.ok(Number(gDefault.graph["199"]?.inputs.denoise) <= 0.28);
 });
 
 test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA 不可控）", () => {
@@ -90,7 +91,12 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   assert.equal(gSingle.graph["1"]?.inputs.unet_name, "oneObsessionAnima_v40.safetensors");
   assert.equal(gSingle.graph["4"]?.class_type, "LoraLoader");
   assert.equal(gSingle.graph["4"]?.inputs.lora_name, ROLE.lora.file);
-  assert.ok(Number(gSingle.graph["27"]?.inputs.denoise) <= 0.25);
+  assert.deepEqual(gSingle.graph["98"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSingle.graph["99"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSingle.graph["101"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(gSingle.graph["11"]?.inputs.model, ["101", 0]);
+  assert.ok(Number(gSingle.graph["27"]?.inputs.denoise) <= 0.4);
+  assert.ok(Number(gSingle.graph["199"]?.inputs.denoise) <= 0.28);
 
   assert.throws(
     () => anima2bBackend.buildGraph({ mode: "multi", fast: false, prompt: "hi", width: 1024, height: 768, hd: false, parts: [{ text: "a" }, { text: "b" }] }),
@@ -125,6 +131,10 @@ test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺�
       res.end(JSON.stringify({ UpscaleModelLoader: { input: { required: { model_name: [["4x-AnimeSharp.safetensors"], {}] } } } }));
       return;
     }
+    if (req.url === "/object_info/UltralyticsDetectorProvider") {
+      res.end(JSON.stringify({ UltralyticsDetectorProvider: { input: { required: { model_name: [[], {}] } } } }));
+      return;
+    }
     res.statusCode = 404;
     res.end("{}");
   });
@@ -141,6 +151,20 @@ test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺�
         onSubmitted: () => { submitted = true; },
       }),
       /ComfyUI model files missing:.*2\.9V8\.safetensors/,
+    );
+    assert.equal(submitted, false);
+
+    // single 模式启用 UltralyticsDetectorProvider，缺失 face_yolov8m.pt 提交前即拒绝
+    const builtSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });
+    await assert.rejects(
+      () => execGraph(`http://127.0.0.1:${port}`, builtSingle.graph, {
+        deadline: 5000,
+        outputNode: builtSingle.outputNode,
+        outputType: builtSingle.outputType,
+        extraModelFileFields: anima38bBackend.extraModelFileFields,
+        onSubmitted: () => { submitted = true; },
+      }),
+      /ComfyUI model files missing:.*face_yolov8m\.pt/,
     );
     assert.equal(submitted, false);
   } finally {

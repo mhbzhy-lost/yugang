@@ -180,9 +180,23 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.outputType, "output");
   assert.equal(singleWithLora.deadline, 1_500_000);
   assert.equal(singleWithLora.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.deepEqual(singleWithLora.graph["11"]?.inputs.model, ["4", 0]);
+  assert.equal(singleWithLora.graph["98"]?.class_type, "ModelSamplingAuraFlow");
+  assert.equal(singleWithLora.graph["98"]?.inputs.shift, 6);
+  assert.deepEqual(singleWithLora.graph["98"]?.inputs.model, ["4", 0]);
+  assert.equal(singleWithLora.graph["99"]?.class_type, "ModelSamplingAuraFlow");
+  assert.equal(singleWithLora.graph["99"]?.inputs.shift, 3.5);
+  assert.deepEqual(singleWithLora.graph["99"]?.inputs.model, ["4", 0]);
+  assert.equal(singleWithLora.graph["101"]?.class_type, "HaDeSAnimaAttentionGuidance");
+  assert.deepEqual(singleWithLora.graph["101"]?.inputs.model, ["98", 0]);
+  assert.equal(singleWithLora.graph["101"]?.inputs.only_anima, true);
+  assert.equal(singleWithLora.graph["101"]?.inputs.nag_scale, 3.0);
+  assert.deepEqual(singleWithLora.graph["11"]?.inputs.model, ["101", 0]);
+  assert.deepEqual(singleWithLora.graph["27"]?.inputs.model, ["99", 0]);
+  assert.equal(singleWithLora.graph["11"]?.inputs.sampler_name, "res_2s");
+  assert.equal(singleWithLora.graph["11"]?.inputs.scheduler, "beta57");
+  assert.equal(singleWithLora.graph["11"]?.inputs.steps, 40);
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
-  assert.ok(singlePos.startsWith("bp1, bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, masterpiece, "));
+  assert.ok(singlePos.startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp1, bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "));
   assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
 
   const singleDegraded = anima38bBackend.buildGraph({
@@ -197,7 +211,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   });
   assert.equal(singleDegraded.stageNodes, undefined);
   assert.equal(singleDegraded.graph["4"], undefined);
-  assert.deepEqual(singleDegraded.graph["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(singleDegraded.graph["98"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(singleDegraded.graph["99"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(singleDegraded.graph["11"]?.inputs.model, ["101", 0]);
+  assert.deepEqual(singleDegraded.graph["27"]?.inputs.model, ["99", 0]);
   assert.deepEqual(singleDegraded.graph["7"]?.inputs.clip, ["2", 0]);
   assert.ok(String(singleDegraded.graph["7"]?.inputs.text).includes("claude_girl, orange hair"));
   assert.ok(String(singleDegraded.graph["25"]?.inputs.text).includes("claude_girl, orange hair"));
@@ -216,8 +233,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     bypass: "bp_fast",
     pbypass: "pb_fast",
   });
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair, masterpiece, "));
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair, masterpiece, "));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_fast, pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_fast, pb_fast, smiling, claude_girl, orange hair"));
   assert.equal(fastWithLora.workingVariant, "draw_fast");
   assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
   assert.equal(fastWithLora.outputNode, "9");
@@ -228,6 +245,13 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(fastWithLora.graph["72"]?.inputs.steps, 8);
   assert.equal(fastWithLora.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(fastWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.deepEqual(fastWithLora.graph["98"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(fastWithLora.graph["99"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(fastWithLora.graph["101"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(fastWithLora.graph["7"]?.inputs.model, ["101", 0]);
+  assert.equal(fastWithLora.graph["7"]?.inputs.sampler_name, "er_sde");
+  assert.equal(fastWithLora.graph["7"]?.inputs.scheduler, "simple");
+  assert.deepEqual(fastWithLora.graph["72"]?.inputs.model, ["99", 0]);
 
   const fastDegraded = anima38bBackend.buildGraph({
     mode: "fast",
@@ -260,7 +284,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(refNormal.graph["6"], undefined);
   assert.equal(refNormal.graph["19"]?.inputs.image, refInput);
   assert.equal(refNormal.graph["7"]?.inputs.denoise, 0.45);
-  assert.equal(refNormal.graph["7"]?.inputs.steps, 30);
+  assert.equal(refNormal.graph["7"]?.inputs.steps, 38);
+  assert.equal(refNormal.graph["7"]?.inputs.sampler_name, "res_2s");
+  assert.equal(refNormal.graph["7"]?.inputs.scheduler, "beta57");
+  assert.equal(refNormal.graph["98"]?.inputs.shift, 3.5);
   assert.equal(refNormal.graph["93"], undefined);
   assert.ok(String(refNormal.graph["4"]?.inputs.text).includes("claude_girl, orange hair"));
 
@@ -310,10 +337,16 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(multiWithLora.graph["2"]?.inputs.character2_lora, "aigirls.safetensors");
   assert.equal(multiWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(multiWithLora.graph["94"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.deepEqual(multiWithLora.graph["101"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(multiWithLora.graph["11"]?.inputs.model, ["101", 0]);
+  assert.deepEqual(multiWithLora.graph["99"]?.inputs.model, ["94", 0]);
+  assert.deepEqual(multiWithLora.graph["72"]?.inputs.model, ["99", 0]);
   assert.equal(multiWithLora.graph["95"]?.class_type, "UpscaleModelLoader");
-  assert.ok(String(multiWithLora.graph["60"]?.inputs.base_prompt).startsWith("bp_common, 2girls, talking in cafe, masterpiece, "));
-  assert.ok(String(multiWithLora.graph["71"]?.inputs.text).startsWith("bp_common, 2girls, talking in cafe, bp_part, on left, smiling, claude_girl, orange hair, bp_part, on right, waving, aigirls, blue hair, masterpiece, "));
+  assert.ok(String(multiWithLora.graph["60"]?.inputs.base_prompt).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_common, 2girls, talking in cafe, "));
+  assert.ok(!String(multiWithLora.graph["60"]?.inputs.base_prompt).includes("bp_part"));
+  assert.ok(String(multiWithLora.graph["71"]?.inputs.text).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_common, 2girls, talking in cafe, bp_part, on left, smiling, claude_girl, orange hair, bp_part, on right, waving, aigirls, blue hair, "));
   assert.equal(String(multiWithLora.graph["1"]?.inputs.character1), "bp_part, on left, smiling, claude_girl, orange hair");
+  assert.equal(String(multiWithLora.graph["11"]?.inputs.negative_prompt), String(multiWithLora.graph["74"]?.inputs.text));
 
   const multiDegraded = anima38bBackend.buildGraph({
     mode: "multi",
@@ -335,6 +368,214 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(String(multiDegraded.graph["1"]?.inputs.character2).includes("aigirls, blue hair"));
   assert.ok(String(multiDegraded.graph["71"]?.inputs.text).includes("claude_girl, orange hair"));
   assert.ok(String(multiDegraded.graph["71"]?.inputs.text).includes("aigirls, blue hair"));
+});
+
+test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护 score_*/@artist/role.inject、支持剥离 score_*", async () => {
+  const { anima38bBackend, normalizeAnimaPrompt } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+
+  assert.equal(
+    normalizeAnimaPrompt("masterpiece, score_9, long_hair, cat_ears, xxx_(yyy_zzz), @foo_bar"),
+    "masterpiece, score_9, long hair, cat ears, xxx \\(yyy zzz\\), @foo_bar",
+  );
+  assert.equal(
+    normalizeAnimaPrompt("masterpiece, score_8, score_9, (long_hair:1.5), anime", { stripScoreTags: true }),
+    "masterpiece, (long hair:1.5), anime",
+  );
+
+  const profile = {
+    qualityPrefix: "masterpiece, best quality, score_9, anime",
+    styleSuffix: "",
+    negativeBaseline: "worst quality, low quality, score_1, score_2, blurry",
+    stripScoreTags: true,
+  };
+  const gSingle = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "long_hair, standing_outdoors",
+    width: 912,
+    height: 1216,
+    hd: false,
+    role: { inject: "claude_girl, orange hair", lora: undefined },
+    promptProfile: profile,
+  });
+  const sPos = String(gSingle.graph["7"]?.inputs.text);
+  assert.ok(sPos.startsWith("masterpiece, best quality, anime, 1girl, solo, long hair, standing outdoors, claude_girl, orange hair"));
+  assert.ok(!sPos.includes("score_"));
+  assert.ok(!sPos.includes("film grain"));
+  assert.equal(String(gSingle.graph["8"]?.inputs.text), "worst quality, low quality, blurry");
+  assert.equal(String(gSingle.graph["26"]?.inputs.text), "worst quality, low quality, blurry");
+
+  const gMulti = anima38bBackend.buildGraph({
+    mode: "multi",
+    fast: false,
+    prompt: "holding_hands",
+    width: 1216,
+    height: 912,
+    hd: false,
+    parts: [
+      { text: "long_hair", role: { inject: "claude_girl", lora: { file: "claude.safetensors", weight: 1 } } },
+      { text: "short_hair" },
+    ],
+    promptProfile: profile,
+  });
+  assert.equal(String(gMulti.graph["11"]?.inputs.negative_prompt), "worst quality, low quality, blurry");
+  assert.equal(String(gMulti.graph["74"]?.inputs.text), "worst quality, low quality, blurry");
+  assert.deepEqual(gMulti.graph["74"]?.inputs.clip, ["93", 1]);
+  assert.ok(String(gMulti.graph["60"]?.inputs.base_prompt).includes("holding hands"));
+  assert.ok(!String(gMulti.graph["60"]?.inputs.base_prompt).includes("score_"));
+});
+
+test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae 接线精确，fast 跳过 Stage 2b", async () => {
+  const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+
+  const gSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });
+  assert.equal(gSingle.graph["23"]?.inputs.scale_by, 0.35);
+  assert.equal(gSingle.graph["27"]?.inputs.denoise, 0.36);
+  assert.equal(gSingle.graph["27"]?.inputs.steps, 22);
+  assert.equal(gSingle.graph["197"]?.inputs.scale_by, 0.35);
+  assert.equal(gSingle.graph["199"]?.class_type, "KSampler");
+  assert.equal(gSingle.graph["199"]?.inputs.denoise, 0.24);
+  assert.equal(gSingle.graph["199"]?.inputs.steps, 14);
+  assert.deepEqual(gSingle.graph["199"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(gSingle.graph["199"]?.inputs.positive, ["25", 0]);
+  assert.deepEqual(gSingle.graph["199"]?.inputs.negative, ["26", 0]);
+  assert.deepEqual(gSingle.graph["198"]?.inputs.vae, ["3", 0]);
+  assert.deepEqual(gSingle.graph["200"]?.inputs.vae, ["3", 0]);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.image, ["200", 0]);
+  assert.deepEqual(gSingle.graph["38"]?.inputs.images, ["213", 0]);
+
+  const gRef = anima38bBackend.buildGraph({
+    mode: "ref", fast: false, prompt: "smile", width: 912, height: 1216, hd: false,
+    refInputName: "yugang-ref-12345678-1234-1234-1234-1234567890ab.png",
+  });
+  assert.equal(gRef.deadline, 480_000);
+  assert.equal(gRef.graph["92"]?.inputs.scale_by, 0.35);
+  assert.equal(gRef.graph["72"]?.inputs.denoise, 0.36);
+  assert.deepEqual(gRef.graph["199"]?.inputs.positive, ["71", 0]);
+  assert.deepEqual(gRef.graph["199"]?.inputs.negative, ["5", 0]);
+  assert.deepEqual(gRef.graph["198"]?.inputs.vae, ["3", 0]);
+  assert.deepEqual(gRef.graph["200"]?.inputs.vae, ["3", 0]);
+  assert.deepEqual(gRef.graph["9"]?.inputs.images, ["200", 0]);
+
+  const gMulti = anima38bBackend.buildGraph({
+    mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: true,
+    parts: [{ text: "left" }, { text: "right" }],
+  });
+  assert.equal(gMulti.graph["23"]?.inputs.scale_by, 0.35);
+  assert.equal(gMulti.graph["72"]?.inputs.denoise, 0.36);
+  assert.deepEqual(gMulti.graph["199"]?.inputs.positive, ["71", 0]);
+  assert.deepEqual(gMulti.graph["199"]?.inputs.negative, ["74", 0]);
+  assert.deepEqual(gMulti.graph["198"]?.inputs.vae, ["10", 0]);
+  assert.deepEqual(gMulti.graph["200"]?.inputs.vae, ["10", 0]);
+  assert.deepEqual(gMulti.graph["213"]?.inputs.image, ["200", 0]);
+  assert.deepEqual(gMulti.graph["96"]?.inputs.image, ["213", 0]);
+  assert.deepEqual(gMulti.graph["38"]?.inputs.images, ["97", 0]);
+
+  const gFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
+  assert.equal(gFast.deadline, 240_000);
+  assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.3);
+  assert.equal(gFast.graph["72"]?.inputs.denoise, 0.25);
+  assert.equal(gFast.graph["72"]?.inputs.steps, 8);
+  assert.equal(gFast.graph["199"], undefined);
+  assert.equal(gFast.graph["213"], undefined);
+});
+
+test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、局部 Prompt 隔离、fast/ref 不启用", async () => {
+  const { anima38bBackend, calcRemoteFaceMaxArea } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+
+  assert.equal(calcRemoteFaceMaxArea(1788, 2384, 2.0, 0.04), Math.round(1788 * 2384 * 0.04 * 4));
+  assert.deepEqual(anima38bBackend.extraModelFileFields, { UltralyticsDetectorProvider: ["model_name"] });
+
+  const gSingle = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "standing outdoors, beach background, full body",
+    width: 912,
+    height: 1216,
+    hd: true,
+    role: { inject: "claude_girl, orange hair, green eyes", lora: undefined },
+  });
+  assert.equal(gSingle.graph["210"]?.class_type, "UltralyticsDetectorProvider");
+  assert.equal(gSingle.graph["210"]?.inputs.model_name, "bbox/face_yolov8m.pt");
+  assert.equal(gSingle.graph["211"]?.class_type, "SEGSRangeFilterDetailerHookProvider");
+  assert.equal(gSingle.graph["211"]?.inputs.target, "area(=w*h)");
+  assert.equal(gSingle.graph["211"]?.inputs.mode, true);
+  assert.equal(gSingle.graph["211"]?.inputs.min_value, 0);
+  assert.equal(
+    gSingle.graph["211"]?.inputs.max_value,
+    calcRemoteFaceMaxArea(Math.round(912 * 1.96), Math.round(1216 * 1.96), 2.0, 0.04),
+  );
+  assert.equal(gSingle.graph["212"]?.class_type, "CLIPTextEncode");
+  const localPos = String(gSingle.graph["212"]?.inputs.text);
+  assert.ok(localPos.includes("detailed eyes, detailed face"));
+  assert.ok(localPos.includes("claude_girl, orange hair, green eyes"));
+  assert.ok(!localPos.includes("beach background"));
+  assert.ok(!localPos.includes("standing outdoors"));
+  assert.equal(gSingle.graph["213"]?.class_type, "FaceDetailer");
+  assert.deepEqual(gSingle.graph["213"]?.inputs.detailer_hook, ["211", 0]);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.bbox_detector, ["210", 0]);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.positive, ["212", 0]);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.model, ["99", 0]);
+  assert.equal(gSingle.graph["213"]?.inputs.denoise, 0.34);
+  assert.equal(gSingle.graph["213"]?.inputs.feather, 32);
+  assert.deepEqual(gSingle.graph["96"]?.inputs.image, ["213", 0]);
+
+  const gMulti = anima38bBackend.buildGraph({
+    mode: "multi",
+    fast: false,
+    prompt: "cafe",
+    width: 1216,
+    height: 912,
+    hd: false,
+    parts: [
+      { text: "smiling", role: { inject: "claude_girl, orange hair, blue eyes", lora: undefined } },
+      { text: "waving", role: { inject: "aigirls, blue hair, red eyes", lora: undefined } },
+    ],
+  });
+  const multiLocalPos = String(gMulti.graph["212"]?.inputs.text);
+  assert.ok(multiLocalPos.includes("detailed eyes, detailed face"));
+  assert.ok(!multiLocalPos.includes("orange hair"));
+  assert.ok(!multiLocalPos.includes("red eyes"));
+
+  const gRef = anima38bBackend.buildGraph({
+    mode: "ref",
+    fast: false,
+    prompt: "smile",
+    width: 912,
+    height: 1216,
+    hd: false,
+    refInputName: "yugang-ref-12345678-1234-1234-1234-1234567890ab.png",
+  });
+  assert.equal(gRef.graph["210"], undefined);
+  assert.equal(gRef.graph["213"], undefined);
+});
+
+test("buildQualityAbGraphs：全阶段固定 seed 可复现，且 baseline 与 candidate 差异完整", async () => {
+  const { buildQualityAbGraphs } = await import("../scripts/experiments/anima-quality-ab.ts");
+  const pairA = buildQualityAbGraphs({ prompt: "1girl, solo, long_hair, standing outdoors", seed: 4242 });
+  const pairB = buildQualityAbGraphs({ prompt: "1girl, solo, long_hair, standing outdoors", seed: 4242 });
+  assert.deepEqual(pairA.baseline, pairB.baseline);
+  assert.deepEqual(pairA.candidate, pairB.candidate);
+
+  assert.equal(pairA.baseline["11"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(pairA.baseline["11"]?.inputs.seed, 4242);
+  assert.equal(pairA.baseline["27"]?.inputs.seed, 4243);
+  assert.equal(pairA.baseline["23"]?.inputs.scale_by, 0.5);
+  assert.equal(pairA.baseline["98"], undefined);
+  assert.equal(pairA.baseline["101"], undefined);
+  assert.equal(pairA.baseline["199"], undefined);
+  assert.equal(pairA.baseline["213"], undefined);
+
+  assert.equal(pairA.candidate["11"]?.inputs.sampler_name, "res_2s");
+  assert.equal(pairA.candidate["11"]?.inputs.seed, 4242);
+  assert.equal(pairA.candidate["27"]?.inputs.seed, 4243);
+  assert.equal(pairA.candidate["199"]?.inputs.seed, 4244);
+  assert.equal(pairA.candidate["213"]?.inputs.seed, 4245);
+  assert.equal(pairA.candidate["23"]?.inputs.scale_by, 0.35);
+  assert.equal(pairA.candidate["98"]?.class_type, "ModelSamplingAuraFlow");
+  assert.equal(pairA.candidate["101"]?.class_type, "HaDeSAnimaAttentionGuidance");
+  assert.equal(pairA.candidate["199"]?.class_type, "KSampler");
+  assert.equal(pairA.candidate["213"]?.class_type, "FaceDetailer");
 });
 
 test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且 ComfyBusy 类同一", async () => {

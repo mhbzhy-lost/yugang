@@ -8,6 +8,7 @@ import type {
   DrawBuiltGraph,
   DrawLoraRef,
   DrawMultiPart,
+  DrawPromptProfile,
   DrawRatio,
   DrawRoleInput,
 } from "../types.ts";
@@ -28,17 +29,20 @@ const TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["7", "KSampler"], ["9", "PreviewImage"],
   ["71", "CLIPTextEncode"], ["72", "KSampler"],
   ["91", "ImageUpscaleWithModel"], ["92", "ImageScaleBy"],
+  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"], ["101", "HaDeSAnimaAttentionGuidance"],
 ];
 
 const INTERACTION_TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["1", "RSMultiCharacterPrompt"], ["4", "RSMultiCharacterPose3D"], ["8", "UNETLoader"], ["11", "RSMultiCharacterSampler"],
   ["22", "ImageUpscaleWithModel"], ["23", "ImageScaleBy"],
   ["35", "YugangStudyCameraProject"], ["70", "VAEEncode"], ["72", "KSampler"], ["73", "VAEDecode"], ["38", "SaveImage"],
+  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"], ["101", "HaDeSAnimaAttentionGuidance"],
 ];
 
 const SINGLE_TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["1", "UNETLoader"],
   ["11", "KSampler"], ["27", "KSampler"], ["22", "ImageUpscaleWithModel"], ["23", "ImageScaleBy"], ["38", "SaveImage"],
+  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"], ["101", "HaDeSAnimaAttentionGuidance"],
 ];
 
 /** 纯函数结构契约校验：代码 rewiring 的角色节点必须在场且 class 正确，缺任何一个启动即拒。 */
@@ -77,13 +81,48 @@ function escapeInjected(text: string): string {
   return text.replace(/(?<!\\)([()])/g, "\\$1");
 }
 
-/** 只把 danbooru 形状 `xxx_(yyy_zzz)` 改成 `xxx \(yyy zzz\)`；触发词下划线与刻意加权不动。 */
+/** 只把 danbooru 形状 `xxx_(yyy_zzz)` 改成 `xxx \(yyy zzz\)`；用于 role.inject，保留触发词下划线。 */
 function normalizeTagForm(text: string): string {
   return text.replace(/([A-Za-z0-9]+)_\(([^()]*)\)/g, (_m, head: string, inner: string) => `${head} \\(${inner.replace(/_/g, " ")}\\)`);
 }
 
+/** Anima 用户 Prompt 规范化：普通 tag 下划线转空格，严格保护 score_*、@artist、danbooru 括号；可选剥离 score_*。 */
+export function normalizeAnimaPrompt(text: string, opts?: { stripScoreTags?: boolean }): string {
+  const withParens = normalizeTagForm(text);
+  const parts = withParens.split(",").map((raw) => raw.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const part of parts) {
+    if (/^score_\d+$/i.test(part)) {
+      if (opts?.stripScoreTags === true) continue;
+      out.push(part);
+      continue;
+    }
+    if (part.startsWith("@")) {
+      out.push(part);
+      continue;
+    }
+    out.push(part.replace(/_/g, " "));
+  }
+  return out.join(", ");
+}
+
 function stripTrailingComma(text: string): string {
   return text.trim().replace(/,\s*$/, "");
+}
+
+function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile): string {
+  const base = profile?.negativeBaseline ?? defaultNegative;
+  if (profile?.stripScoreTags !== true) return stripTrailingComma(base);
+  return base
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p && !/^score_\d+$/i.test(p))
+    .join(", ");
+}
+
+function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
+  const base = profile?.qualityPrefix ?? defaultQuality;
+  return normalizeAnimaPrompt(base, { stripScoreTags: profile?.stripScoreTags });
 }
 
 function assertValidLora(file: string, weight: number, errorMessage: string): void {
@@ -126,7 +165,131 @@ function loraLoader(model: Link, clip: Link, file: string, weight: number, mode:
   };
 }
 
-/** 高清只在 pass 解码后净放大 1.5 倍（4x × lanczos 0.375）；扩散始终留在 2 倍域。 */
+interface Stage2bOptions {
+  readonly upscaleLoaderId: string;
+  readonly positiveLink: Link;
+  readonly negativeLink: Link;
+  readonly vaeLink: Link;
+  readonly outNode: string;
+  readonly seed?: number;
+}
+
+/** 默认二阶小步精修：在 Stage 2a (1.4x) 解码图上再放大 1.4x（累计边长 1.96x，远离 3x latent 红线）+ 低降噪 0.24 扩散精修。 */
+function applyStage2b(g: Graph, opts: Stage2bOptions): void {
+  const image = g[opts.outNode].inputs.images;
+  g["196"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: [opts.upscaleLoaderId, 0], image } };
+  g["197"] = { class_type: "ImageScaleBy", inputs: { image: ["196", 0], upscale_method: "lanczos", scale_by: 0.35 } };
+  g["198"] = { class_type: "VAEEncode", inputs: { pixels: ["197", 0], vae: opts.vaeLink } };
+  g["199"] = {
+    class_type: "KSampler",
+    inputs: {
+      model: ["99", 0],
+      positive: opts.positiveLink,
+      negative: opts.negativeLink,
+      latent_image: ["198", 0],
+      seed: opts.seed ?? randomBytes(4).readUInt32BE(),
+      steps: 14,
+      cfg: 4.5,
+      sampler_name: "er_sde",
+      scheduler: "simple",
+      denoise: 0.24,
+    },
+  };
+  g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: opts.vaeLink } };
+  g[opts.outNode].inputs.images = ["200", 0];
+}
+
+const DETAILER_CROP_FACTOR = 2.0;
+const DETAILER_MAX_FACE_RATIO = 0.04;
+const STAGE2B_CUMULATIVE_SCALE = 1.96;
+
+/** Impact-Pack SEGSRangeFilter 的 area(=w*h) 为外扩后 crop_region 的绝对像素面积，按画布像素与 crop_factor² 换算。 */
+export function calcRemoteFaceMaxArea(
+  width: number,
+  height: number,
+  cropFactor = DETAILER_CROP_FACTOR,
+  areaRatio = DETAILER_MAX_FACE_RATIO,
+): number {
+  return Math.round(width * height * areaRatio * cropFactor * cropFactor);
+}
+
+interface FaceDetailerOptions {
+  readonly width: number;
+  readonly height: number;
+  readonly clipLink: Link;
+  readonly negativeLink: Link;
+  readonly vaeLink: Link;
+  readonly outNode: string;
+  readonly qualityPrefix: string;
+  readonly roleInject?: string;
+  readonly seed?: number;
+}
+
+/** 仅对远景小脸（面积 < 4%）触发局部低降噪重绘，特写大脸自动跳过；局部正向严禁混入全身/背景 tag。 */
+function applyConditionalFaceDetailer(g: Graph, opts: FaceDetailerOptions): void {
+  const image = g[opts.outNode].inputs.images;
+  const stage2bW = Math.round(opts.width * STAGE2B_CUMULATIVE_SCALE);
+  const stage2bH = Math.round(opts.height * STAGE2B_CUMULATIVE_SCALE);
+  const localPositive = [opts.qualityPrefix, "detailed eyes, detailed face", opts.roleInject].filter(Boolean).join(", ");
+  g["210"] = {
+    class_type: "UltralyticsDetectorProvider",
+    inputs: { model_name: "bbox/face_yolov8m.pt" },
+  };
+  g["211"] = {
+    class_type: "SEGSRangeFilterDetailerHookProvider",
+    inputs: {
+      target: "area(=w*h)",
+      mode: true,
+      min_value: 0,
+      max_value: calcRemoteFaceMaxArea(stage2bW, stage2bH),
+    },
+  };
+  g["212"] = {
+    class_type: "CLIPTextEncode",
+    inputs: { text: localPositive, clip: opts.clipLink },
+  };
+  g["213"] = {
+    class_type: "FaceDetailer",
+    inputs: {
+      image,
+      model: ["99", 0],
+      clip: opts.clipLink,
+      vae: opts.vaeLink,
+      guide_size: 512,
+      guide_size_for: true,
+      max_size: 768,
+      seed: opts.seed ?? randomBytes(4).readUInt32BE(),
+      steps: 18,
+      cfg: 4.5,
+      sampler_name: "er_sde",
+      scheduler: "simple",
+      positive: ["212", 0],
+      negative: opts.negativeLink,
+      denoise: 0.34,
+      feather: 32,
+      noise_mask: true,
+      force_inpaint: true,
+      bbox_threshold: 0.5,
+      bbox_dilation: 10,
+      bbox_crop_factor: DETAILER_CROP_FACTOR,
+      sam_detection_hint: "center-1",
+      sam_dilation: 0,
+      sam_threshold: 0.93,
+      sam_bbox_expansion: 0,
+      sam_mask_hint_threshold: 0.7,
+      sam_mask_hint_use_negative: "False",
+      drop_size: 16,
+      bbox_detector: ["210", 0],
+      detailer_hook: ["211", 0],
+      wildcard: "",
+      cycle: 1,
+      noise_mask_feather: 20,
+    },
+  };
+  g[opts.outNode].inputs.images = ["213", 0];
+}
+
+/** 高清只在 Stage 2b 解码后净像素超分 1.5 倍（累计边长 ~2.94x ≈ 3x）；扩散严格留在 1.96x 域，严禁触碰 3x latent 扩散。 */
 function applyHd(g: Graph, hd: boolean | undefined, outNode: string): void {
   if (hd !== true) return;
   const image = g[outNode].inputs.images;
@@ -194,6 +357,7 @@ interface DirectBuildInput {
   ref?: { strength: number; inputName?: string };
   modelFile?: string;
   loraMode?: AnimaLoraMode;
+  promptProfile?: DrawPromptProfile;
 }
 
 /** 内部直出/fast/ref/ref+fast 构图器：支持仅 inject 降级角色（role.lora 为 undefined）。 */
@@ -207,20 +371,22 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["6"].inputs.width = args.width ?? 912;
   graph["6"].inputs.height = args.height ?? 1216;
   const inject = args.role?.inject ? escapeInjected(normalizeTagForm(args.role.inject)) : "";
-  const promptText = normalizeTagForm(args.prompt);
-  const quality4 = stripTrailingComma(String(graph["4"].inputs.text));
-  const quality71 = stripTrailingComma(String(graph["71"].inputs.text));
-  graph["4"].inputs.text = [args.bypass, args.bypassP, promptText, inject, quality4].filter(Boolean).join(", ");
-  graph["71"].inputs.text = [args.bypass, args.bypassP, promptText, inject, quality71].filter(Boolean).join(", ");
+  const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
+  const quality4 = resolveQualityPrefix(String(graph["4"].inputs.text), args.promptProfile);
+  const quality71 = resolveQualityPrefix(String(graph["71"].inputs.text), args.promptProfile);
+  const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile);
+  graph["4"].inputs.text = [quality4, args.bypass, args.bypassP, promptText, inject].filter(Boolean).join(", ");
+  graph["71"].inputs.text = [quality71, args.bypass, args.bypassP, promptText, inject].filter(Boolean).join(", ");
+  graph["5"].inputs.text = neg;
   if (args.style) {
     graph["88"] = loraLoader(["1", 0], ["2", 0], args.style.file, args.style.weight, loraMode);
-    for (const id of ["7", "72"]) graph[id].inputs.model = ["88", 0];
+    for (const id of ["98", "99"]) graph[id].inputs.model = ["88", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["88", 1];
   }
   if (args.role?.lora) {
     const up: { model: Link; clip: Link } = args.style ? { model: ["88", 0], clip: ["88", 1] } : { model: ["1", 0], clip: ["2", 0] };
     graph["93"] = loraLoader(up.model, up.clip, args.role.lora.file, args.role.lora.weight, loraMode);
-    for (const id of ["7", "72"]) graph[id].inputs.model = ["93", 0];
+    for (const id of ["98", "99"]) graph[id].inputs.model = ["93", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["93", 1];
   }
   if (args.ref) {
@@ -230,12 +396,26 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     graph["20"] = { class_type: "VAEEncode", inputs: { pixels: ["19", 0], vae: ["3", 0] } };
     graph["7"].inputs.latent_image = ["20", 0];
     graph["7"].inputs.denoise = args.ref.strength;
+    // ref 模式初采样 shift 标定为 3.5，防止 shift=6 把 denoise=0.45 的起始 σ 推高导致偏离参考图
+    graph["98"].inputs.shift = 3.5;
+    if (args.fast !== true) graph["7"].inputs.steps = 38;
     delete graph["6"];
   }
   if (args.fast === true) {
     graph["92"].inputs.scale_by = 0.3;
     graph["7"].inputs.steps = 28;
+    graph["7"].inputs.sampler_name = "er_sde";
+    graph["7"].inputs.scheduler = "simple";
     graph["72"].inputs.steps = 8;
+    graph["72"].inputs.denoise = 0.25;
+  } else {
+    applyStage2b(graph, {
+      upscaleLoaderId: "90",
+      positiveLink: ["71", 0],
+      negativeLink: ["5", 0],
+      vaeLink: ["3", 0],
+      outNode: "9",
+    });
   }
   applyHd(graph, args.hd, "9");
   return graph;
@@ -271,8 +451,8 @@ function multiRoleTags(part: DrawMultiPart): string {
   return (part.role?.inject ?? "").split(",").map((t) => t.trim()).filter((t) => t && !/^(?:1girl|solo)$/i.test(t)).join(", ");
 }
 
-function partDesc(part: DrawMultiPart, pbypass?: string): string {
-  return [pbypass, normalizeTagForm(part.text), part.role ? escapeInjected(normalizeTagForm(multiRoleTags(part))) : ""].filter(Boolean).join(", ");
+function partDesc(part: DrawMultiPart, pbypass?: string, stripScoreTags?: boolean): string {
+  return [pbypass, normalizeAnimaPrompt(part.text, { stripScoreTags }), part.role ? escapeInjected(normalizeTagForm(multiRoleTags(part))) : ""].filter(Boolean).join(", ");
 }
 
 // 姿态线初采样＝质量地板(含anime)+真实感细节词（无四轴/赛璐璐）；负向去 lips；
@@ -296,6 +476,7 @@ interface MultiBuildInput {
   spacing?: "together" | "apart";
   modelFile?: string;
   loraMode?: AnimaLoraMode;
+  promptProfile?: DrawPromptProfile;
 }
 
 function buildMultiGraph(args: MultiBuildInput): Graph {
@@ -306,16 +487,17 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const g = structuredClone(INTERACTION_TEMPLATE);
   if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
   const loraMode = args.loraMode ?? "remap";
-  const floorPos = String(INTERACTION_TEMPLATE["11"].inputs.prompt);
-  const neg = INTERACTION_NEGATIVE;
+  const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
+  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
+  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^2girls(?:\s|,)/i.test(args.prompt) ? args.prompt : `2girls, ${args.prompt}`;
-  const quality = [stripTrailingComma(floorPos), stripTrailingComma(INTERACTION_STYLE)].filter(Boolean).join(", ");
-  const initialPrompt = [args.bypass, normalizeTagForm(commonPrompt), quality].filter(Boolean).join(", ");
+  const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
+  const initialPrompt = [qualityPrefix, args.bypass, normCommon, styleSuffix].filter(Boolean).join(", ");
   for (let i = 0; i < 2; i++) {
     const part = args.parts[i];
-    g["1"].inputs[`character${i + 1}`] = partDesc(part, args.pbypass);
+    g["1"].inputs[`character${i + 1}`] = partDesc(part, args.pbypass, args.promptProfile?.stripScoreTags);
     g["2"].inputs[`character${i + 1}_lora`] = part.role?.lora?.file ?? "None";
     g["2"].inputs[`character${i + 1}_lora_strength`] = part.role?.lora?.weight ?? 1;
     g["2"].inputs[`character${i + 1}_lora_clip_strength`] = part.role?.lora?.weight ?? 1;
@@ -348,7 +530,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     },
   };
   Object.assign(g["11"].inputs, { character_pipe: ["60", 0], prompt: ["60", 1] });
-  const passDesc = args.parts.map((p) => partDesc(p, args.pbypass)).join(", ");
+  const passDesc = args.parts.map((p) => partDesc(p, args.pbypass, args.promptProfile?.stripScoreTags)).join(", ");
   let passModel: Link = ["8", 0];
   let passClip: Link = ["9", 0];
   let chainId = 93;
@@ -359,10 +541,29 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     passClip = [String(chainId), 1];
     chainId++;
   }
-  const passPositive = [args.bypass, normalizeTagForm(commonPrompt), passDesc, quality].filter(Boolean).join(", ");
+  const passPositive = [qualityPrefix, args.bypass, normCommon, passDesc, styleSuffix].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
-  Object.assign(g["72"].inputs, { model: passModel, seed: passSeed });
+  g["99"].inputs.model = passModel;
+  Object.assign(g["72"].inputs, { model: ["99", 0], seed: passSeed });
+  applyStage2b(g, {
+    upscaleLoaderId: "21",
+    positiveLink: ["71", 0],
+    negativeLink: ["74", 0],
+    vaeLink: ["10", 0],
+    outNode: "38",
+  });
+  // 双人模式初采样 RSMultiCharacterSampler 保留 dpmpp_2m/sgm_uniform（待真机 /object_info 确认支持 er_sde/simple 后再切换）；
+  // 双人 FaceDetailer 局部正向严禁混入两个角色冲突的外貌 tag（避免瞳色/发色互串），仅保留质量前缀与面部细节词。
+  applyConditionalFaceDetailer(g, {
+    width: args.width,
+    height: args.height,
+    clipLink: passClip,
+    negativeLink: ["74", 0],
+    vaeLink: ["10", 0],
+    outNode: "38",
+    qualityPrefix,
+  });
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -396,6 +597,7 @@ interface SingleBuildInput {
   pbypass?: string;
   modelFile?: string;
   loraMode?: AnimaLoraMode;
+  promptProfile?: DrawPromptProfile;
 }
 
 function buildSingleGraph(args: SingleBuildInput): Graph {
@@ -407,23 +609,26 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const g = structuredClone(SINGLE_TEMPLATE);
   if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
   const loraMode = args.loraMode ?? "remap";
-  const floorPos = String(INTERACTION_TEMPLATE["11"].inputs.prompt);
-  const neg = INTERACTION_NEGATIVE;
+  const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
+  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
+  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^1girl(?:\s|,)/i.test(args.prompt) ? args.prompt : `1girl, solo, ${args.prompt}`;
-  const partText = normalizeTagForm(args.part.text);
+  const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
+  const partText = normalizeAnimaPrompt(args.part.text, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const roleInject = args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "";
-  const quality = [stripTrailingComma(floorPos), stripTrailingComma(INTERACTION_STYLE)].filter(Boolean).join(", ");
-  const positive = [args.bypass, args.pbypass, normalizeTagForm(commonPrompt), partText, roleInject, quality].filter(Boolean).join(", ");
+  const positive = [qualityPrefix, args.bypass, args.pbypass, normCommon, partText, roleInject, styleSuffix].filter(Boolean).join(", ");
   const passPositive = positive;
   const hasLora = args.part.role?.lora !== undefined;
   if (hasLora) g["4"] = loraLoader(["1", 0], ["2", 0], args.part.role!.lora!.file, args.part.role!.lora!.weight, loraMode);
   else delete g["4"];
   const modelOut: Link = hasLora ? ["4", 0] : ["1", 0];
   const clipOut: Link = hasLora ? ["4", 1] : ["2", 0];
-  g["11"].inputs.model = modelOut;
-  g["27"].inputs.model = modelOut;
+  g["98"].inputs.model = modelOut;
+  g["99"].inputs.model = modelOut;
+  g["11"].inputs.model = ["101", 0];
+  g["27"].inputs.model = ["99", 0];
   for (const id of ["7", "8", "25", "26"]) g[id].inputs.clip = clipOut;
   g["7"].inputs.text = positive;
   g["8"].inputs.text = neg;
@@ -435,6 +640,23 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   g["26"].inputs.text = neg;
   g["12"].inputs.filename_prefix = `interaction/${args.label}/initial`;
   g["38"].inputs.filename_prefix = `interaction/${args.label}/final`;
+  applyStage2b(g, {
+    upscaleLoaderId: "21",
+    positiveLink: ["25", 0],
+    negativeLink: ["26", 0],
+    vaeLink: ["3", 0],
+    outNode: "38",
+  });
+  applyConditionalFaceDetailer(g, {
+    width: args.width,
+    height: args.height,
+    clipLink: clipOut,
+    negativeLink: ["26", 0],
+    vaeLink: ["3", 0],
+    outNode: "38",
+    qualityPrefix,
+    roleInject,
+  });
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -477,6 +699,9 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
       framing: options.allowMulti,
       spacing: options.allowMulti,
     },
+    extraModelFileFields: {
+      UltralyticsDetectorProvider: ["model_name"],
+    },
     validateStartup(): void {
       validateAnima38bTemplates();
       getRequiredPreset("single-haystack");
@@ -499,6 +724,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           pbypass: request.pbypass,
           modelFile,
           loraMode: options.loraMode,
+          promptProfile: request.promptProfile,
         });
         return {
           graph,
@@ -527,6 +753,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           spacing: request.spacing,
           modelFile,
           loraMode: options.loraMode,
+          promptProfile: request.promptProfile,
         });
         return {
           graph,
@@ -551,6 +778,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           bypassP: request.pbypass,
           modelFile,
           loraMode: options.loraMode,
+          promptProfile: request.promptProfile,
         });
         return {
           graph,
@@ -576,12 +804,13 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           bypassP: request.pbypass,
           modelFile,
           loraMode: options.loraMode,
+          promptProfile: request.promptProfile,
         });
         return {
           graph,
           outputNode: "9",
           outputType: "temp",
-          deadline: 240_000,
+          deadline: request.fast ? 240_000 : 480_000,
           workingVariant: request.fast ? "draw_fast" : "draw",
           stageNodes: ["43", "91"],
         };

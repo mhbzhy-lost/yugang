@@ -9,6 +9,13 @@ export interface DrawLoraRef {
   readonly weight: number;
 }
 
+export interface DrawPromptProfile {
+  readonly qualityPrefix?: string;
+  readonly styleSuffix?: string;
+  readonly negativeBaseline?: string;
+  readonly stripScoreTags?: boolean;
+}
+
 export interface DrawRoleInput {
   readonly inject: string;
   /** 当前后端族无匹配 LoRA 时为 undefined（角色自动降级为仅注入外观 tag） */
@@ -50,6 +57,7 @@ export interface DrawBuildRequest {
   readonly spacing?: "together" | "apart";
   readonly bypass?: string;
   readonly pbypass?: string;
+  readonly promptProfile?: DrawPromptProfile;
 }
 
 export interface DrawBuiltGraph {
