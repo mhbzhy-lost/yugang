@@ -54,7 +54,7 @@
 
 ## 6. 媒体与领域关键不变量
 
-- **本地画图（`draw`）**：采用 `src/tools/draw/{tool.ts, engine.ts, backends/*}` 三层架构，启动时 `validateAllDrawBackends()` 强校验后端节点；热开关为 `drawEnabled` / `drawBackend`，`COMFYUI_URL` 仅接受 `127.0.0.1` 连接地址；Stage 2a（1.4×@shift3.5）`denoise` 不得超 `0.40`，Stage 2b（1.96×@shift3.5）`denoise` 不得超 `0.28`，严禁在 3 倍 latent 上做扩散，当前无脸修/手修。
+- **本地画图（`draw`）**：采用 `src/tools/draw/{tool.ts, engine.ts, backends/*}` 三层架构，启动时 `validateAllDrawBackends()` 强校验后端节点；热开关为 `drawEnabled` / `drawBackend`，`COMFYUI_URL` 仅接受 `127.0.0.1` 连接地址；Stage 2a（1.4×@shift3.5）`denoise` 不得超 `0.40`，Stage 2b（1.96×@shift3.5）`denoise` 不得超 `0.28`，严禁在 3 倍 latent 上做扩散；仅 `single`/`multi` 启用远景小脸（面积 `<4%`）条件式 FaceDetailer（特写自动跳过，局部独立 Prompt，`denoise ≤ 0.38`），无手修。
 - **角色与风格 LoRA 唯一事实源**：`src/tools/characters.ts` + `src/tools/tags/*.json`（禁止写第二份常量）；不重加“手写表内角色 tag 没传 `character` 就拦截”的机械闸。
 - **表情包**：一级情绪词表唯一事实源为 `prompt/meme-tags.md`，`meme_add` 必须含至少一个一级词；禁止往 system prompt 注入动态表情包库存（会破坏前缀缓存）。
 - **语音（`say_voice`）**：音色只认 `fish.config.json` 的 `voices[人格名]`，无兜底、缺字段 fail closed；`qwen-tts` 凭据现读 `config/auth.json`，严禁把 `apiKey` 写入 `fish.config.json`；台词硬上限 200 字。

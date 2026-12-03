@@ -149,6 +149,20 @@ test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺�
       /ComfyUI model files missing:.*2\.9V8\.safetensors/,
     );
     assert.equal(submitted, false);
+
+    // single 模式启用 UltralyticsDetectorProvider，缺失 face_yolov8m.pt 提交前即拒绝
+    const builtSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });
+    await assert.rejects(
+      () => execGraph(`http://127.0.0.1:${port}`, builtSingle.graph, {
+        deadline: 5000,
+        outputNode: builtSingle.outputNode,
+        outputType: builtSingle.outputType,
+        extraModelFileFields: anima38bBackend.extraModelFileFields,
+        onSubmitted: () => { submitted = true; },
+      }),
+      /ComfyUI HTTP 404|ComfyUI model files missing:.*face_yolov8m\.pt/,
+    );
+    assert.equal(submitted, false);
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }

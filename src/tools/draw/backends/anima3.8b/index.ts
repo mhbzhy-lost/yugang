@@ -199,6 +199,96 @@ function applyStage2b(g: Graph, opts: Stage2bOptions): void {
   g[opts.outNode].inputs.images = ["200", 0];
 }
 
+const DETAILER_CROP_FACTOR = 2.0;
+const DETAILER_MAX_FACE_RATIO = 0.04;
+const STAGE2B_CUMULATIVE_SCALE = 1.96;
+
+/** Impact-Pack SEGSRangeFilter 的 area(=w*h) 为外扩后 crop_region 的绝对像素面积，按画布像素与 crop_factor² 换算。 */
+export function calcRemoteFaceMaxArea(
+  width: number,
+  height: number,
+  cropFactor = DETAILER_CROP_FACTOR,
+  areaRatio = DETAILER_MAX_FACE_RATIO,
+): number {
+  return Math.round(width * height * areaRatio * cropFactor * cropFactor);
+}
+
+interface FaceDetailerOptions {
+  readonly width: number;
+  readonly height: number;
+  readonly clipLink: Link;
+  readonly negativeLink: Link;
+  readonly vaeLink: Link;
+  readonly outNode: string;
+  readonly qualityPrefix: string;
+  readonly roleInject?: string;
+  readonly seed?: number;
+}
+
+/** 仅对远景小脸（面积 < 4%）触发局部低降噪重绘，特写大脸自动跳过；局部正向严禁混入全身/背景 tag。 */
+function applyConditionalFaceDetailer(g: Graph, opts: FaceDetailerOptions): void {
+  const image = g[opts.outNode].inputs.images;
+  const stage2bW = Math.round(opts.width * STAGE2B_CUMULATIVE_SCALE);
+  const stage2bH = Math.round(opts.height * STAGE2B_CUMULATIVE_SCALE);
+  const localPositive = [opts.qualityPrefix, "detailed eyes, detailed face", opts.roleInject].filter(Boolean).join(", ");
+  g["210"] = {
+    class_type: "UltralyticsDetectorProvider",
+    inputs: { model_name: "bbox/face_yolov8m.pt" },
+  };
+  g["211"] = {
+    class_type: "SEGSRangeFilterDetailerHookProvider",
+    inputs: {
+      target: "area(=w*h)",
+      mode: true,
+      min_value: 0,
+      max_value: calcRemoteFaceMaxArea(stage2bW, stage2bH),
+    },
+  };
+  g["212"] = {
+    class_type: "CLIPTextEncode",
+    inputs: { text: localPositive, clip: opts.clipLink },
+  };
+  g["213"] = {
+    class_type: "FaceDetailer",
+    inputs: {
+      image,
+      model: ["99", 0],
+      clip: opts.clipLink,
+      vae: opts.vaeLink,
+      guide_size: 512,
+      guide_size_for: true,
+      max_size: 768,
+      seed: opts.seed ?? randomBytes(4).readUInt32BE(),
+      steps: 18,
+      cfg: 4.5,
+      sampler_name: "er_sde",
+      scheduler: "simple",
+      positive: ["212", 0],
+      negative: opts.negativeLink,
+      denoise: 0.34,
+      feather: 32,
+      noise_mask: true,
+      force_inpaint: true,
+      bbox_threshold: 0.5,
+      bbox_dilation: 10,
+      bbox_crop_factor: DETAILER_CROP_FACTOR,
+      sam_detection_hint: "center-1",
+      sam_dilation: 0,
+      sam_threshold: 0.93,
+      sam_bbox_expansion: 0,
+      sam_mask_hint_threshold: 0.7,
+      sam_mask_hint_use_negative: "False",
+      drop_size: 16,
+      bbox_detector: ["210", 0],
+      detailer_hook: ["211", 0],
+      wildcard: "",
+      cycle: 1,
+      noise_mask_feather: 20,
+    },
+  };
+  g[opts.outNode].inputs.images = ["213", 0];
+}
+
 /** 高清只在 Stage 2b 解码后净像素超分 1.5 倍（累计边长 ~2.94x ≈ 3x）；扩散严格留在 1.96x 域，严禁触碰 3x latent 扩散。 */
 function applyHd(g: Graph, hd: boolean | undefined, outNode: string): void {
   if (hd !== true) return;
@@ -463,6 +553,20 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     vaeLink: ["10", 0],
     outNode: "38",
   });
+  const multiRoleInject = args.parts
+    .map((p) => (p.role ? escapeInjected(normalizeTagForm(multiRoleTags(p))) : ""))
+    .filter(Boolean)
+    .join(", ");
+  applyConditionalFaceDetailer(g, {
+    width: args.width,
+    height: args.height,
+    clipLink: passClip,
+    negativeLink: ["74", 0],
+    vaeLink: ["10", 0],
+    outNode: "38",
+    qualityPrefix,
+    roleInject: multiRoleInject,
+  });
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -546,6 +650,16 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     vaeLink: ["3", 0],
     outNode: "38",
   });
+  applyConditionalFaceDetailer(g, {
+    width: args.width,
+    height: args.height,
+    clipLink: clipOut,
+    negativeLink: ["26", 0],
+    vaeLink: ["3", 0],
+    outNode: "38",
+    qualityPrefix,
+    roleInject,
+  });
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -587,6 +701,9 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
       styleModes: ["fast", "ref"],
       framing: options.allowMulti,
       spacing: options.allowMulti,
+    },
+    extraModelFileFields: {
+      UltralyticsDetectorProvider: ["model_name"],
     },
     validateStartup(): void {
       validateAnima38bTemplates();

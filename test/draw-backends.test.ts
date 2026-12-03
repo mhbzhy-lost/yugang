@@ -441,7 +441,8 @@ test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae �
   assert.deepEqual(gSingle.graph["199"]?.inputs.negative, ["26", 0]);
   assert.deepEqual(gSingle.graph["198"]?.inputs.vae, ["3", 0]);
   assert.deepEqual(gSingle.graph["200"]?.inputs.vae, ["3", 0]);
-  assert.deepEqual(gSingle.graph["38"]?.inputs.images, ["200", 0]);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.image, ["200", 0]);
+  assert.deepEqual(gSingle.graph["38"]?.inputs.images, ["213", 0]);
 
   const gRef = anima38bBackend.buildGraph({
     mode: "ref", fast: false, prompt: "smile", width: 912, height: 1216, hd: false,
@@ -466,7 +467,8 @@ test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae �
   assert.deepEqual(gMulti.graph["199"]?.inputs.negative, ["74", 0]);
   assert.deepEqual(gMulti.graph["198"]?.inputs.vae, ["10", 0]);
   assert.deepEqual(gMulti.graph["200"]?.inputs.vae, ["10", 0]);
-  assert.deepEqual(gMulti.graph["96"]?.inputs.image, ["200", 0]);
+  assert.deepEqual(gMulti.graph["213"]?.inputs.image, ["200", 0]);
+  assert.deepEqual(gMulti.graph["96"]?.inputs.image, ["213", 0]);
   assert.deepEqual(gMulti.graph["38"]?.inputs.images, ["97", 0]);
 
   const gFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
@@ -475,6 +477,60 @@ test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae �
   assert.equal(gFast.graph["72"]?.inputs.denoise, 0.25);
   assert.equal(gFast.graph["72"]?.inputs.steps, 8);
   assert.equal(gFast.graph["199"], undefined);
+  assert.equal(gFast.graph["213"], undefined);
+});
+
+test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、局部 Prompt 隔离、fast/ref 不启用", async () => {
+  const { anima38bBackend, calcRemoteFaceMaxArea } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+
+  assert.equal(calcRemoteFaceMaxArea(1788, 2384, 2.0, 0.04), Math.round(1788 * 2384 * 0.04 * 4));
+  assert.deepEqual(anima38bBackend.extraModelFileFields, { UltralyticsDetectorProvider: ["model_name"] });
+
+  const gSingle = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "standing outdoors, beach background, full body",
+    width: 912,
+    height: 1216,
+    hd: true,
+    role: { inject: "claude_girl, orange hair, green eyes", lora: undefined },
+  });
+  assert.equal(gSingle.graph["210"]?.class_type, "UltralyticsDetectorProvider");
+  assert.equal(gSingle.graph["210"]?.inputs.model_name, "bbox/face_yolov8m.pt");
+  assert.equal(gSingle.graph["211"]?.class_type, "SEGSRangeFilterDetailerHookProvider");
+  assert.equal(gSingle.graph["211"]?.inputs.target, "area(=w*h)");
+  assert.equal(gSingle.graph["211"]?.inputs.mode, true);
+  assert.equal(gSingle.graph["211"]?.inputs.min_value, 0);
+  assert.equal(
+    gSingle.graph["211"]?.inputs.max_value,
+    calcRemoteFaceMaxArea(Math.round(912 * 1.96), Math.round(1216 * 1.96), 2.0, 0.04),
+  );
+  assert.equal(gSingle.graph["212"]?.class_type, "CLIPTextEncode");
+  const localPos = String(gSingle.graph["212"]?.inputs.text);
+  assert.ok(localPos.includes("detailed eyes, detailed face"));
+  assert.ok(localPos.includes("claude_girl, orange hair, green eyes"));
+  assert.ok(!localPos.includes("beach background"));
+  assert.ok(!localPos.includes("standing outdoors"));
+  assert.equal(gSingle.graph["213"]?.class_type, "FaceDetailer");
+  assert.deepEqual(gSingle.graph["213"]?.inputs.detailer_hook, ["211", 0]);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.bbox_detector, ["210", 0]);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.positive, ["212", 0]);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.model, ["99", 0]);
+  assert.equal(gSingle.graph["213"]?.inputs.denoise, 0.34);
+  assert.equal(gSingle.graph["213"]?.inputs.feather, 32);
+  assert.deepEqual(gSingle.graph["96"]?.inputs.image, ["213", 0]);
+
+  const gRef = anima38bBackend.buildGraph({
+    mode: "ref",
+    fast: false,
+    prompt: "smile",
+    width: 912,
+    height: 1216,
+    hd: false,
+    refInputName: "yugang-ref-12345678-1234-1234-1234-1234567890ab.png",
+  });
+  assert.equal(gRef.graph["210"], undefined);
+  assert.equal(gRef.graph["213"], undefined);
 });
 
 test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且 ComfyBusy 类同一", async () => {
