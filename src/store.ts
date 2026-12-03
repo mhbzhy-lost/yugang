@@ -7,6 +7,7 @@
  *   fish.memory          长期记忆公共层（keyed family：key 是人格名，一个人格一份）
  *   fish.memory.private  长期记忆私有层（keyed family：key 是 人格名@chatKey）
  *   fish.memory.pending  记忆待审库（keyed family：key 是人格名；压缩只进、批准才出的审批闸）
+ *   fish.memory.snapshot 会话级头部记忆快照（稳定块整页冻结，仅在建会话与 compact 换页后刷新）
  *
  * 文档都是小 JSON，checkpointWhen 一律返回 true：每次存整份，不做增量。
  */
@@ -109,6 +110,30 @@ export const MemoryPrivateDoc = defineDocFamily<MemoryState, string>({
   family: true,
   scope: "session",
   initial: (_key) => emptyMemory(),
+  checkpointWhen: () => true,
+});
+
+/** 会话级头部记忆快照：当前已批准稳定块（主人评价）的渲染文本与刷新时刻。 */
+export interface MemorySnapshotState {
+  /** renderStableMemorySection 的输出；无稳定块时为空串（section 不占位）。 */
+  text: string;
+  /** 最近一次刷新的本地时刻；0 = 尚未初始化（存量会话升级后首次复用时幂等补一次）。 */
+  refreshedAt: number;
+}
+
+/**
+ * 长期记忆头部快照：conversation 级文档（人格之间、会话之间天然隔离），换页（compact）
+ * 只在 reset 成功后由宿主刷新，自身不随 entries 重置。它的存在是为了保护 openai-completions
+ * 头部前缀缓存：批准新记忆、跨轮人员/话题切换都不再改动 system section，只有建会话与
+ * compact 换页两个时机刷新。禁用 compact 时头部评价将冻结在建会话时刻。
+ */
+export const MemorySnapshotDoc = defineDoc<MemorySnapshotState>({
+  kind: "fish.memory.snapshot",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "current",
+  initial: () => ({ text: "", refreshedAt: 0 }),
   checkpointWhen: () => true,
 });
 

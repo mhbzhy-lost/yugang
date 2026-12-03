@@ -21,6 +21,7 @@ import type { RoundTrigger, ToolPackageDeps } from "../tools/types.ts";
 import type { runDrawRemote } from "../media/draw-remote/index.ts";
 import type { CompactResult } from "../compact.ts";
 import type { MemoryApprovalPreparation, MemoryCommand, PendingMemoryEntry } from "../memory/index.ts";
+import type { RoundScope } from "../memory/scope.ts";
 import type { WatchedPerson } from "../store.ts";
 import type { TtsConfig } from "../tts.ts";
 
@@ -197,6 +198,11 @@ export interface Fish {
   memoryCommandReply(chatKey: string, command: MemoryCommand, preparation?: MemoryApprovalPreparation): Promise<string>;
   /** 取（或创建）某个群在指定人格下的会话；映射持久化，重启后还是同一个会话。未注册人格回退默认。 */
   group(groupKey: string, profile?: GroupProfile, persona?: string): Promise<Conversation>;
+  /**
+   * 轮内动态记忆召回（[记忆参考]）：按本轮在场人物与正文现算，只读不写库；宿主拼在当轮
+   * user content 尾部。无 memoryKey（worker:* 会话）或无命中返回 undefined。
+   */
+  recallMemoryHint(conversationId: ConversationId, scope: RoundScope): Promise<string | undefined>;
   /** 把 outbox 里排队的消息发出去；返回实际发了几条。队首卡在 sending 的会话会被跳过（不重发）。 */
   drain(extra?: readonly ConversationId[]): Promise<number>;
   /** 不经模型直接往 outbox 里排队一条（宿主侧机械回复专用，同样走唯一出口）；recordTranscript=true 时同事务写入 fish.outbound。 */

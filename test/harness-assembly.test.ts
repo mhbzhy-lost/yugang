@@ -19,6 +19,7 @@ test("harness.ts 的 install 顺序就是装配依赖顺序", () => {
     "installExtensions",
     "installHarness",
     "installStartupMigrations",
+    "installMemorySnapshot",
     "installCompactor",
     "installDrain",
     "installMemoryAdmin",

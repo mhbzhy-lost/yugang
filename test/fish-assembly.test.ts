@@ -12,8 +12,371 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFishAssembly } from "../src/fish/assembly.ts";
 import { makeFishExtension } from "../src/fish/extension.ts";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { defineEntry, MemoryStorage } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { createCompactor } from "../src/compact.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
-import { pushScope, shiftScope } from "../src/memory/scope.ts";
+import { openFish, type Fish } from "../src/harness.ts";
+import { buildFeedbackPending, type MemoryInbound, type PendingMemoryEntry } from "../src/memory/index.ts";
+import { MEMORY_RECALL_PREFIX } from "../src/memory/render.ts";
+import { privateMemoryKeyOf } from "../src/memory/scope.ts";
+import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../src/store.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
+const GROUP = "qq:group:42";
+const PERSONA = "默认";
+const INBOUND_KIND = "fish.inbound";
+const ENGAGE_KIND = "fish.engage_tick";
+
+async function boot(options: { dbPath?: string; compact?: { maxTokens: number } } = {}) {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const fish = openFish({
+    storage: options.dbPath ? await openNodeSqliteStorage(options.dbPath) : new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0].id },
+    promptRoot: PROMPTS,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-fa-media-")),
+    workspaceRoot: mkdtempSync(join(tmpdir(), "yg-fa-work-")),
+    ...(options.compact ? { compact: options.compact } : {}),
+    emit: () => {},
+    react: () => {},
+  });
+  return { faux, fish };
+}
+
+async function seed(fish: Fish, entry: PendingMemoryEntry): Promise<void> {
+  await fish.harness.commit(async (tx) => {
+    const pending = await tx.doc(MemoryPendingDoc, PERSONA, PERSONA);
+    pending.entries.push(entry);
+  }, ctx);
+}
+
+/** 造一条 /评 待审（主人评价包），批准后进 feedback 通道。 */
+function feedbackEntry(id: string, masterText: string): PendingMemoryEntry {
+  const entry = buildFeedbackPending({
+    direction: "好",
+    targetSummary: "群聊",
+    statsLine: "3 条",
+    context: [],
+    originChatKey: GROUP,
+    chatKey: GROUP,
+    persona: PERSONA,
+    day: "2026-12-03",
+    masterText,
+    at: 1,
+  });
+  // 固定 id 便于断言（buildFeedbackPending 内部随机）
+  return { ...entry, id, items: entry.items.map((item, index) => ({ ...item, id: `${id}#${String(index + 1).padStart(2, "0")}` })) };
+}
+
+async function approvePrivate(fish: Fish, entry: PendingMemoryEntry): Promise<void> {
+  const result = await fish.memoryCommandReply("qq:private:master", { kind: "approve", id: `${entry.id}#01`, track: "私有" });
+  assert.match(result, /剩余 0 项/);
+}
+
+/** 经扩展的 memory section 渲染（read.snapshot 代理到 fish.harness.snapshot）。 */
+async function renderMemorySection(fish: Fish, conversationId: Fish["harness"] extends never ? never : Awaited<ReturnType<Fish["group"]>>["id"]): Promise<string | undefined> {
+  const section = fish.settings.extensions[0]!.sections.find((s) => s.key === "memory");
+  assert.ok(section, "没有 memory section");
+  return section.render(
+    { conversationId, read: { snapshot: (doc: never, key: never) => fish.harness.snapshot(doc, key, ctx) } } as never,
+    ctx as never,
+  ) as Promise<string | undefined>;
+}
+
+async function snapshotOf(fish: Fish, conversationId: Awaited<ReturnType<Fish["group"]>>["id"]) {
+  return fish.harness.snapshot(MemorySnapshotDoc, conversationId, ctx);
+}
+
+/** 群会话里跑一轮：群友原话写 fish.inbound，faux 回 say_words + 文本。 */
+async function chatRound(fish: Fish, faux: ReturnType<typeof fauxProvider>, conversation: Awaited<ReturnType<Fish["group"]>>, text: string, inbound?: Partial<MemoryInbound>): Promise<void> {
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("say_words", { text: "在的" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("好了"),
+  ]);
+  await (await conversation.submit(
+    { type: "input", content: `> 消息起始\n[m:1] 群友: ${text}\n> 消息结束`, entry: { kind: INBOUND_KIND, data: { chatKey: GROUP, userId: "10001", nickname: "小明", text, ...inbound } } },
+    ctx,
+  )).wait(ctx);
+}
+
+test("Fish 暴露 recallMemoryHint 接口", async () => {
+  const { fish } = await boot();
+  const open = await fish;
+  try {
+    assert.equal(typeof open.recallMemoryHint, "function");
+  } finally {
+    await open.close();
+  }
+});
+
+test("批准新 feedback 后当页头部 section(memory) 冻结，直到换页才出现", async () => {
+  const { faux, fish } = await boot();
+  const open = await fish;
+  try {
+    await seed(open, feedbackEntry("p-fb-1", "回答很稳"));
+    const conv = await open.group(GROUP);
+    await approvePrivate(open, feedbackEntry("p-fb-1", "回答很稳"));
+    // 建会话时快照为空（当时没有已批准评价）；批准后未换页 → 仍为空
+    assert.equal(await renderMemorySection(open, conv.id), undefined);
+    assert.equal(await open.recallMemoryHint(conv.id, { speakers: [{ subject: "10001", name: "小明" }], text: "吃辣" }), undefined, "feedback 不得进动态召回");
+
+    await seed(open, feedbackEntry("p-fb-2", "再接再厉"));
+    await open.recallMemoryHint(conv.id, { speakers: [], text: "" });
+    await approvePrivate(open, feedbackEntry("p-fb-2", "再接再厉"));
+    const frozen = await renderMemorySection(open, conv.id);
+    assert.equal(frozen, undefined, "未换页时不得出现新批准的评价");
+    // 建会话时快照已初始化（当时没有已批准评价 → 空文本），批准后未换页仍保持空快照
+    const snap = await snapshotOf(open, conv.id);
+    assert.ok(snap && snap.refreshedAt > 0, "建会话时应初始化快照");
+    assert.equal(snap.text, "");
+
+    await chatRound(open, faux, conv, "今晚吃什么");
+    const stillFrozen = await renderMemorySection(open, conv.id);
+    assert.equal(stillFrozen, undefined, "聊天后未换页仍应冻结");
+  } finally {
+    await open.close();
+  }
+});
+
+test("compact 正常剖面换页后刷新记忆快照", async () => {
+  const { faux, fish } = await boot({ compact: { maxTokens: 1 } });
+  const open = await fish;
+  try {
+    await seed(open, feedbackEntry("p-fb-1", "初版评价"));
+    const conv = await open.group(GROUP);
+    await approvePrivate(open, feedbackEntry("p-fb-1", "初版评价"));
+    await seed(open, feedbackEntry("p-fb-2", "换页后评价"));
+    await approvePrivate(open, feedbackEntry("p-fb-2", "换页后评价"));
+    await chatRound(open, faux, conv, "今晚吃什么");
+
+    faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[{"quote":"在的","status":"open"}],"mood":"闲聊"}')]);
+    const done = await open.compact(conv, true);
+    assert.equal(done.compacted, true, JSON.stringify(done));
+    assert.equal(done.fallback, undefined, "正常路径不应回退");
+
+    const snap = await snapshotOf(open, conv.id);
+    assert.ok(snap && snap.refreshedAt > 0, "快照未刷新");
+    const rendered = await renderMemorySection(open, conv.id);
+    assert.match(rendered ?? "", /初版评价/);
+    assert.match(rendered ?? "", /换页后评价/);
+  } finally {
+    await open.close();
+  }
+});
+
+test("compact 无文本降级换页与剖面失败降级换页后同样刷新快照", async () => {
+  // 分支一：页里只有 engage_tick（无文本）→ no_summary_text 降级
+  {
+    const { fish } = await boot({ compact: { maxTokens: 1 } });
+    const open = await fish;
+    try {
+      await seed(open, feedbackEntry("p-fb-a", "降级评价甲"));
+      const conv = await open.group(GROUP);
+      await approvePrivate(open, feedbackEntry("p-fb-a", "降级评价甲"));
+      await open.harness.commit(async (tx) => {
+        await tx.appendEntry(defineEntry(ENGAGE_KIND), conv.id, { model: [{ role: "user", content: "", timestamp: 1 }] });
+      }, ctx);
+      const done = await open.compact(conv, true);
+      assert.equal(done.compacted, true, JSON.stringify(done));
+      assert.equal(done.fallback, true);
+      assert.equal(done.detail, "no_summary_text");
+      assert.match((await snapshotOf(open, conv.id))?.text ?? "", /降级评价甲/);
+    } finally {
+      await open.close();
+    }
+  }
+  // 分支二：剖面有界重试全败 → 机械降级
+  {
+    const { faux, fish } = await boot({ compact: { maxTokens: 1 } });
+    const open = await fish;
+    try {
+      await seed(open, feedbackEntry("p-fb-b", "降级评价乙"));
+      const conv = await open.group(GROUP);
+      await approvePrivate(open, feedbackEntry("p-fb-b", "降级评价乙"));
+      await chatRound(open, faux, conv, "随便聊聊");
+      faux.setResponses([fauxAssistantMessage("不是 JSON"), fauxAssistantMessage("还是不行"), fauxAssistantMessage("{}")]);
+      const done = await open.compact(conv, true);
+      assert.equal(done.compacted, true, JSON.stringify(done));
+      assert.equal(done.fallback, true);
+      assert.match((await snapshotOf(open, conv.id))?.text ?? "", /降级评价乙/);
+    } finally {
+      await open.close();
+    }
+  }
+});
+
+test("onAfterReset 与 onError 同时抛错不触发二次 reset、不回退 failed", async () => {
+  const { faux, fish } = await boot({ compact: { maxTokens: 1 } });
+  const open = await fish;
+  try {
+    const conv = await open.group(GROUP);
+    await chatRound(open, faux, conv, "随便聊聊");
+    faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[],"mood":"闲聊"}')]);
+    let resets = 0;
+    const reset = conv.reset.bind(conv);
+    (conv as { reset: unknown }).reset = async (...args: Parameters<typeof conv.reset>) => {
+      resets += 1;
+      return reset(...args);
+    };
+    const errors: unknown[] = [];
+    const compactor = createCompactor({
+      models: open.models,
+      model: { provider: faux.provider.id, modelId: faux.models[0].id },
+      prompts: open.prompts,
+      maxTokens: 1,
+      onError: (error) => {
+        errors.push(error);
+        throw new Error("onError 自己也炸了");
+      },
+      onAfterReset: async () => {
+        throw new Error("快照刷新失败");
+      },
+    });
+    const done = await compactor.maybeCompact(conv, true);
+    assert.deepEqual([done.compacted, done.fallback, resets], [true, undefined, 1], JSON.stringify({ done, resets }));
+    assert.equal(errors.length, 1, "onAfterReset 的错误应交给 onError 记录一次");
+  } finally {
+    await open.close();
+  }
+});
+
+test("存量会话首次复用幂等初始化快照，重启后已初始化快照不被覆盖", async () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "yg-fa-db-")), "fish.db");
+  // 场景 A：旧库升级——会话已存在但快照 refreshedAt === 0
+  {
+    const { fish } = await boot({ dbPath });
+    const open = await fish;
+    try {
+      await seed(open, feedbackEntry("p-fb-1", "存量评价"));
+      const conv = await open.group(GROUP);
+      await approvePrivate(open, feedbackEntry("p-fb-1", "存量评价"));
+      // 模拟旧会话：清掉快照（等价于升级前尚无 MemorySnapshotDoc）
+      await open.harness.commit(async (tx) => {
+        const snap = await tx.doc(MemorySnapshotDoc, conv.id);
+        snap.text = "";
+        snap.refreshedAt = 0;
+      }, ctx);
+      assert.equal(await renderMemorySection(open, conv.id), undefined);
+      await open.close();
+    } catch (error) {
+      await open.close();
+      throw error;
+    }
+  }
+  {
+    const { fish } = await boot({ dbPath });
+    const open = await fish;
+    try {
+      const conv = await open.group(GROUP);
+      const snap = await snapshotOf(open, conv.id);
+      assert.ok(snap && snap.refreshedAt > 0, "旧会话首次复用应初始化快照");
+      assert.match(snap.text, /存量评价/);
+      // 场景 B：批准新评价后重启，已初始化的快照不被覆盖
+      await seed(open, feedbackEntry("p-fb-2", "重启后新评价"));
+      await approvePrivate(open, feedbackEntry("p-fb-2", "重启后新评价"));
+      const before = await snapshotOf(open, conv.id);
+      assert.doesNotMatch(before?.text ?? "", /重启后新评价/);
+      await open.close();
+    } catch (error) {
+      await open.close();
+      throw error;
+    }
+  }
+  {
+    const { fish } = await boot({ dbPath });
+    const open = await fish;
+    try {
+      const conv = await open.group(GROUP);
+      const after = await snapshotOf(open, conv.id);
+      assert.ok(after, "快照丢失");
+      assert.equal(after.text, await (async () => (await snapshotOf(open, conv.id))?.text)());
+      assert.doesNotMatch(after.text, /重启后新评价/, "重启复用不得覆盖已初始化快照");
+      assert.match(after.text, /存量评价/);
+      assert.ok(after.refreshedAt > 0);
+    } finally {
+      await open.close();
+    }
+  }
+});
+
+test("group() 内快照写入异常不拖垮本轮聊天", async () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "yg-fa-db-")), "fish.db");
+  const first = await (await boot({ dbPath })).fish;
+  try {
+    const conv = await first.group(GROUP);
+    // 模拟存量会话：快照尚未初始化，复用时走 ensure → refresh 的写入路径
+    await first.harness.commit(async (tx) => {
+      const snap = await tx.doc(MemorySnapshotDoc, conv.id);
+      snap.refreshedAt = 0;
+    }, ctx);
+  } finally {
+    await first.close();
+  }
+  const open = await (await boot({ dbPath })).fish;
+  const warnings: unknown[] = [];
+  const warn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
+  try {
+    const commit = open.harness.commit.bind(open.harness);
+    let snapshotCommits = 0;
+    (open.harness as { commit: unknown }).commit = async (fn: unknown, c: unknown) => {
+      if (String(fn).includes("MemorySnapshotDoc")) {
+        snapshotCommits += 1;
+        throw new Error("sqlite locked");
+      }
+      return commit(fn as never, c as never);
+    };
+    const conv = await open.group(GROUP);
+    assert.ok(conv, "快照写入失败不得让 group() reject");
+    assert.ok(snapshotCommits > 0, "复用路径应尝试初始化快照");
+    assert.ok(warnings.some((args) => String(args[0]).includes("记忆快照")), "应 console.warn 提示快照初始化失败");
+  } finally {
+    console.warn = warn;
+    await open.close();
+  }
+});
+
+test("worker:* 会话 fail-closed；群会话 recallMemoryHint 合并公共层与本会话私有层且不泄露", async () => {
+  const { fish } = await boot();
+  const open = await fish;
+  try {
+    await seed(open, { id: "p-priv", patch: { people: [{ subject: "10001", names: ["小明"], facts: [{ text: "喜欢吃辣", source: "stated" }] }] }, originChatKey: GROUP, at: 2 });
+    await seed(open, { id: "p-other", patch: { lore: [{ keys: ["火锅"], text: "别群的私有说法", kind: "word" }] }, originChatKey: "qq:group:99", at: 3 });
+    assert.equal((await open.approveMemory("p-priv", "私有")).status, "ok");
+    assert.equal((await open.approveMemory("p-other", "私有")).status, "ok");
+
+    const worker = await open.group("worker:demo");
+    assert.equal(await renderMemorySection(open, worker.id), undefined, "worker 会话不注入 memory section");
+    assert.equal(await open.recallMemoryHint(worker.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" }), undefined, "worker 会话不召回");
+
+    const conv = await open.group(GROUP);
+    const hint = await open.recallMemoryHint(conv.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" });
+    assert.ok(hint?.startsWith(MEMORY_RECALL_PREFIX), hint);
+    assert.match(hint ?? "", /- 小明：喜欢吃辣/);
+    assert.doesNotMatch(hint ?? "", /别群的私有说法/);
+    // 公共层：人格公共 doc 直接写入后可见
+    await open.harness.commit(async (tx) => {
+      const pub = await tx.doc(MemoryDoc, PERSONA, PERSONA);
+      pub.lore.push({ id: "l-pub", keys: ["火锅"], text: "公共层说法", kind: "word", at: 5, hits: 1 });
+    }, ctx);
+    const merged = await open.recallMemoryHint(conv.id, { speakers: [], text: "火锅" });
+    assert.match(merged ?? "", /公共层说法/);
+    assert.doesNotMatch(merged ?? "", /别群的私有说法/);
+    // 只读：调用前后 doc 字段不变
+    const privBefore = await open.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(PERSONA, GROUP), ctx);
+    await open.recallMemoryHint(conv.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" });
+    assert.deepEqual(await open.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(PERSONA, GROUP), ctx), privBefore);
+  } finally {
+    await open.close();
+  }
+});
 
 test("install 只登记，build 才按顺序执行并合并返回值", async () => {
   const log: string[] = [];
@@ -79,56 +442,4 @@ test("base 不会被 installer 原地改写", async () => {
   assert.equal(base.seed, 1, "base 被原地改写了");
   assert.equal(state.seed, 99);
   assert.equal(state.added, true);
-});
-
-test("section(memory) 无 scope 时不触发 MemoryDoc 快照读取", async () => {
-  const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
-  const prompts = loadPrompts(PROMPTS);
-  const ext = makeFishExtension("fish", prompts.persona, {
-    tools: [],
-    prompts,
-    manifests: [],
-    memoryKeyOf: () => "默认",
-    chatKeyOf: () => "qq:group:42",
-    engagementOf: () => "legacy",
-  });
-  const memSection = ext.sections.find((s) => s.key === "memory");
-  assert.ok(memSection);
-
-  let snapshotCalls = 0;
-  const rendered = await memSection.render(
-    {
-      conversationId: "conv-no-scope" as never,
-      read: {
-        snapshot: async () => {
-          snapshotCalls += 1;
-          return undefined;
-        },
-      } as never,
-    } as never,
-    {} as never,
-  );
-  assert.equal(rendered, undefined);
-  assert.equal(snapshotCalls, 0, "无 scope 时不应读取 MemoryDoc 快照");
-
-  // 有 scope 时正常读取 MemoryDoc
-  const token = pushScope("conv-with-scope", { speakers: [{ subject: "qq:1", name: "甲" }], text: "hi" });
-  try {
-    let scopedCalls = 0;
-    await memSection.render(
-      {
-        conversationId: "conv-with-scope" as never,
-        read: {
-          snapshot: async () => {
-            scopedCalls += 1;
-            return undefined;
-          },
-        } as never,
-      } as never,
-      {} as never,
-    );
-    assert.ok(scopedCalls > 0);
-  } finally {
-    shiftScope("conv-with-scope", token);
-  }
 });

@@ -9,6 +9,7 @@ import type { DrainParts } from "./drain.ts";
 import type { ExtensionParts } from "./extensions.ts";
 import type { GroupParts } from "./group.ts";
 import type { MemoryAdminParts } from "./memory-admin.ts";
+import type { MemorySnapshotParts } from "./memory-snapshot.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
 import { DEFAULT_PERSONA, type Fish } from "./types.ts";
 
@@ -19,6 +20,7 @@ export type FishParts = FishBase
   & DrainParts
   & MemoryAdminParts
   & GroupParts
+  & Pick<MemorySnapshotParts, "recallMemoryHint">
   & Pick<Fish, "compact" | "enqueue" | "close">;
 
 export function buildFish(state: FishParts): Fish {
@@ -36,6 +38,7 @@ export function buildFish(state: FishParts): Fish {
     rejectMemory: state.rejectMemory,
     memoryCommandReply: state.memoryCommandReply,
     group: state.group,
+    recallMemoryHint: state.recallMemoryHint,
     drain: state.drain,
     enqueue: state.enqueue,
     close: state.close,

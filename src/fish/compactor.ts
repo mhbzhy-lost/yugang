@@ -10,9 +10,10 @@ import { aggregatePendingItems, isPatchEmpty, mergeMemoryStates, monthAnchor, ne
 import { privateMemoryKeyOf } from "../memory/scope.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
+import type { MemorySnapshotParts } from "./memory-snapshot.ts";
 
 export function installCompactor(
-  state: FishBase & { harness: Harness },
+  state: FishBase & { harness: Harness } & Pick<MemorySnapshotParts, "refreshMemorySnapshot">,
 ): { compactor: Compactor | undefined } {
   const { options, models, prompts, harness, ctx, now } = state;
   if (!options.compact) return { compactor: undefined };
@@ -28,6 +29,8 @@ export function installCompactor(
       if (error instanceof MemoryExtractError) console.error("[鱼缸] 记忆抽取失败", error.message);
       else console.error("[鱼缸] 压缩失败", error instanceof Error ? error.message : error);
     },
+    // 换页成功后刷新会话级头部记忆快照（三条 reset 分支全覆盖；compact.ts 负责双层容错）
+    onAfterReset: (conversationId) => state.refreshMemorySnapshot(conversationId),
     // 记忆抽取与 handoff 各自的模型；缺省都落在 handoff 模型上（比主模型便宜一档即可）
     extract: {
       models,

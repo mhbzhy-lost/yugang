@@ -2,7 +2,8 @@
  * installGroup：群/私聊 → 会话（按人格隔离）的创建与复用（2026-11-05 从 harness.ts 拆出）。
  *
  * 映射键：默认人格 = 原键（存量零迁移）；人格 X = 原键#X。会话创建后同时登记
- * memoryKey（人格名）与原始 chatKey（人格名@chatKey 的私有层 key 由它现算）。
+ * memoryKey（人格名）与原始 chatKey（人格名@chatKey 的私有层 key 由它现算），并刷新 /
+ * 幂等初始化会话级头部记忆快照（MemorySnapshotDoc；写入异常只告警，不让 group() reject）。
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -18,14 +19,21 @@ export interface GroupParts {
   group(groupKey: string, profile?: GroupProfile, persona?: string): Promise<Conversation>;
 }
 
+/** group() 对头部记忆快照的依赖（由 installMemorySnapshot 提供）。 */
+export interface GroupMemorySnapshotDeps {
+  refreshMemorySnapshot(conversationId: Conversation["id"]): Promise<void>;
+  ensureMemorySnapshot(conversationId: Conversation["id"]): Promise<void>;
+}
+
 function safeName(key: string): string {
   return key.replace(/[^A-Za-z0-9._-]+/g, "_");
 }
 
 export function installGroup(
-  state: FishBase & { harness: Harness; personaExtensions: Map<string, Extension> },
+  state: FishBase & { harness: Harness; personaExtensions: Map<string, Extension> } & GroupMemorySnapshotDeps,
 ): GroupParts {
   const { harness, options, prompts, ctx, now, groups, workspaceRoot, personaExtensions } = state;
+  const { refreshMemorySnapshot, ensureMemorySnapshot } = state;
 
   function group(groupKey: string, profile?: GroupProfile, persona: string = DEFAULT_PERSONA): Promise<Conversation> {
     let effective = persona;
@@ -38,13 +46,17 @@ export function installGroup(
     const key = effective === DEFAULT_PERSONA ? groupKey : `${groupKey}#${effective}`;
     let existing = groups.get(key);
     if (!existing) {
+      let reusedConversation = false;
       existing = (async () => {
         // 先按持久化的映射找回来；找不到才建新的
         const snapshot = await harness.snapshot(ChatsDoc, ctx);
         const known = snapshot?.chats?.[key];
         if (typeof known === "number") {
           const reused = await harness.conversation(known, ctx);
-          if (reused) return reused;
+          if (reused) {
+            reusedConversation = true;
+            return reused;
+          }
         }
         const extension = effective === DEFAULT_PERSONA ? undefined : personaExtensions.get(effective);
         const cwd = join(workspaceRoot, safeName(groupKey) + (extension ? `#${effective}` : ""));
@@ -83,7 +95,7 @@ export function installGroup(
           chats.chats[key] = created.id;
         }, ctx);
         return created;
-      })().then((conversation) => {
+      })().then(async (conversation) => {
         // 创建与复用两条路径都在这里登记：key 是映射键（chatKey 或 chatKey#人格），
         // memoryKeyOf 提取人格名（无后缀 = 默认）——同一个人格的所有会话
         // （各群、私聊）都指向同一个公共 family member；原始 chatKey 另存一份，
@@ -95,6 +107,14 @@ export function installGroup(
           state.memoryKeyByConversation.set(String(conversation.id), memoryKeyOf(key));
         }
         state.chatKeyByConversation.set(String(conversation.id), groupKey);
+        // 头部记忆快照：新建会话直接刷新；复用旧会话只在未初始化（refreshedAt === 0）时幂等补一次。
+        // 快照只是 system section 的缓存，写失败不该让 group() reject 丢掉本轮消息
+        try {
+          if (reusedConversation) await ensureMemorySnapshot(conversation.id);
+          else await refreshMemorySnapshot(conversation.id);
+        } catch (err) {
+          console.warn("[鱼缸] 记忆快照初始化失败", err instanceof Error ? err.message : err);
+        }
         return conversation;
       });
       groups.set(key, existing);

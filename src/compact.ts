@@ -65,6 +65,9 @@ export interface CompactorOptions {
   /** conversation → 当前人格的鱼昵称与真实 self QQ；拿不到 QQ 时留空，不伪造。 */
   selfOf?: (conversationId: ConversationId) => { nickname: string; userId: string };
   onError?: (error: unknown) => void;
+  /** 换页 reset 成功后的宿主回调（刷新会话级头部记忆快照）；三条 reset 分支全覆盖，
+   *  回调自身与 onError 抛错都被吞掉，不影响已完成的换页、不触发二次 reset。 */
+  onAfterReset?: (conversationId: ConversationId) => Promise<void>;
   /** 记忆抽取用的模型与提示词；不给就不拍取。 */
   extract?: { models: Models; model: { provider: string; modelId: string }; prompts: PromptSet };
   /** conversation → 该会话当前人格名（memory doc key）。未找到时跳过记忆抽取但照常 reset。 */
@@ -99,6 +102,23 @@ export interface Compactor {
   maybeCompact(conversation: Conversation, force?: boolean): Promise<CompactResult>;
 }
 
+/**
+ * 换页成功后通知宿主（刷新头部记忆快照）。依赖 compactQueue / conversationBusy 保证换页时
+ * 该会话不忙，回调可以安全 commit。双层容错：回调抛错交给 onError 记录；onError 自己抛错也
+ * 吞掉——记录失败不能影响已完成的 reset，更不能让异常落回外层 catch 触发二次 reset。
+ */
+async function notifyAfterReset(options: CompactorOptions, conversationId: ConversationId): Promise<void> {
+  try {
+    await options.onAfterReset?.(conversationId);
+  } catch (error) {
+    try {
+      options.onError?.(error);
+    } catch {
+      /* 记录失败不能影响已完成的 reset */
+    }
+  }
+}
+
 export function createCompactor(options: CompactorOptions): Compactor {
   return {
     async maybeCompact(conversation, force = false) {
@@ -128,6 +148,7 @@ export function createCompactor(options: CompactorOptions): Compactor {
       if (transcript.trim().length === 0) {
         try {
           await conversation.reset(mechanicalHandoff(counted, options.prompts.messages), ctx);
+          await notifyAfterReset(options, conversation.id);
           return { compacted: true, ...measured, fallback: true, detail: "no_summary_text" };
         } catch (error) {
           options.onError?.(error);
@@ -209,6 +230,7 @@ export function createCompactor(options: CompactorOptions): Compactor {
         }
 
         await conversation.reset(handoff, ctx);
+        await notifyAfterReset(options, conversation.id);
         return { compacted: true, ...measured };
       } catch (error) {
         // 剖面生成有界重试全败（含逐字校验/JSON 形状不过）：机械降级换页——换页必须总能
@@ -216,6 +238,7 @@ export function createCompactor(options: CompactorOptions): Compactor {
         // 原文（顺序与格式照旧），照常 reset；reset 失败则保持原行为：报错、保留原页。
         try {
           await conversation.reset(mechanicalHandoff(counted, options.prompts.messages), ctx);
+          await notifyAfterReset(options, conversation.id);
         } catch {
           options.onError?.(error);
           return { compacted: false, reason: "failed", ...measured };

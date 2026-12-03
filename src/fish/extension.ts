@@ -10,9 +10,7 @@ import type { ToolManifest } from "../tools/types.ts";
 import type { EngagementMode } from "../fish-config.ts";
 import { runtimeTextOf } from "../qq/runtime-text.ts";
 import { renderToolCatalog } from "../tools/catalog.ts";
-import { MemoryDoc, MemoryPrivateDoc, WatchDoc } from "../store.ts";
-import { mergeMemoryStates, renderMemorySection } from "../memory/index.ts";
-import { peekScope, privateMemoryKeyOf } from "../memory/scope.ts";
+import { MemorySnapshotDoc, WatchDoc } from "../store.ts";
 
 export function makeFishExtension(
   name: string,
@@ -54,27 +52,17 @@ export function makeFishExtension(
         const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
         return [header, ...lines].filter((line) => line.length > 0).join("\n");
       }, { tag: true }),
-      // 长期记忆：只经这一个 system section 注入，绝不进 user message。只读 session
-      // family（不 commit、不写 lastUsedAt）；当前会话可见 = 公共 doc + 本会话私有 doc
-      // 合并渲染（mergeMemoryStates，总预算 ≤900 字不变）；私有层绝不注入非来源会话。
-      // 没有可渲染内容时不占位。改动这里或 renderMemoryTranscript 的白名单前必读
-      // src/memory/model.ts 的安全边界注释：记忆抽取只读结构化原始 entry，必须继续排除
-      // pi.system、宿主任务文案和工具结果，否则「记忆 → 抽取 → 记忆」的自我污染闭环会复活。
+      // 长期记忆头部稳定块：只读会话级快照 MemorySnapshotDoc（整页冻结，仅在建会话与 compact
+      // 换页后刷新），保护头部前缀缓存；快照为空时不占位。轮内动态召回（[记忆参考]）由宿主经
+      // fish.recallMemoryHint 拼在当轮 user content 尾部，不在这里渲染。worker:* 会话无 memoryKey
+      // → 不注入。改动这里或 renderMemoryTranscript 的白名单前必读 src/memory/model.ts 的安全边界
+      // 注释：记忆抽取只读结构化原始 entry，必须继续排除 pi.system、宿主任务文案和工具结果，
+      // 否则「记忆 → 抽取 → 记忆」的自我污染闭环会复活。
       section("memory", async (input, context) => {
         const convId = String(input.conversationId);
-        const scope = peekScope(convId);
-        if (!scope) return undefined;
-        const memoryKey = parts.memoryKeyOf(convId);
-        if (!memoryKey) return undefined;
-        const chatKey = parts.chatKeyOf(convId);
-        const [pub, priv] = await Promise.all([
-          input.read.snapshot(MemoryDoc, memoryKey, context),
-          chatKey === undefined
-            ? Promise.resolve(undefined)
-            : input.read.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(memoryKey, chatKey), context),
-        ]);
-        if (!pub && !priv) return undefined;
-        return renderMemorySection(mergeMemoryStates(pub, priv), scope, parts.prompts.messages);
+        if (!parts.memoryKeyOf(convId)) return undefined;
+        const snap = await input.read.snapshot(MemorySnapshotDoc, input.conversationId, context);
+        return snap?.text || undefined;
       }, { tag: true }),
     ],
   });
