@@ -14,9 +14,34 @@
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { RoundScope } from "../memory/scope.ts";
 import { mergeMemoryStates, renderDynamicMemoryHint, renderStableMemorySection, type MemoryState } from "../memory/index.ts";
-import { privateMemoryKeyOf } from "../memory/scope.ts";
-import { MemoryDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../store.ts";
+import { memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.ts";
+import { ChatsDoc, MemoryDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
+
+/** ChatsDoc 映射键（chatKey 或 chatKey#人格）→ 原始 chatKey（剥 #人格 后缀）；与 memory-admin.ts 同口径。 */
+export function baseChatKeyOf(mappingKey: string): string {
+  const mark = mappingKey.lastIndexOf("#");
+  return mark > 0 ? mappingKey.slice(0, mark) : mappingKey;
+}
+
+/**
+ * 启动期预热：从 ChatsDoc.chats 回填 conversationId → memoryKey / chatKey 映射。早报恢复
+ * （bindExisting）与定时提醒（fish.reminder）直接 harness.conversation() 打开旧会话、不经
+ * group()，映射为空会让 section("memory") 打穿前缀缓存、recallMemoryHint 失效、compactor 跳过
+ * 抽取。worker:* 键不登记。返回已登记的 conversationId 列表（供幂等补刷快照）。
+ */
+export async function warmMemoryMappings(state: FishBase & { harness: Harness }): Promise<string[]> {
+  const chats = await state.harness.snapshot(ChatsDoc, state.ctx);
+  const ids: string[] = [];
+  for (const [mappingKey, id] of Object.entries(chats?.chats ?? {})) {
+    if (mappingKey.startsWith("worker:") || typeof id !== "number") continue;
+    const conversationId = String(id);
+    state.memoryKeyByConversation.set(conversationId, memoryKeyOf(mappingKey));
+    state.chatKeyByConversation.set(conversationId, baseChatKeyOf(mappingKey));
+    ids.push(conversationId);
+  }
+  return ids;
+}
 
 export interface MemorySnapshotParts {
   /** 重算稳定块并写入快照（建会话 / compact 换页后）。无 memoryKey 时直接返回。 */
@@ -27,9 +52,9 @@ export interface MemorySnapshotParts {
   recallMemoryHint(conversationId: ConversationId, scope: RoundScope): Promise<string | undefined>;
 }
 
-export function installMemorySnapshot(
+export async function installMemorySnapshot(
   state: FishBase & { harness: Harness },
-): MemorySnapshotParts {
+): Promise<MemorySnapshotParts> {
   const { harness, prompts, ctx, now } = state;
 
   /** 公共层 + 本会话私有层合并（私有层绝不进非来源会话）。无 memoryKey 返回 undefined。 */
@@ -54,7 +79,8 @@ export function installMemorySnapshot(
     await harness.commit(async (tx) => {
       const snap = await tx.doc(MemorySnapshotDoc, conversationId);
       snap.text = text;
-      snap.refreshedAt = now();
+      // 下限 1：假时钟 now() === 0 不得被当成「尚未初始化」
+      snap.refreshedAt = Math.max(1, now());
     }, ctx);
   }
 
@@ -70,5 +96,18 @@ export function installMemorySnapshot(
     return renderDynamicMemoryHint(merged, scope, prompts.messages);
   }
 
-  return { refreshMemorySnapshot, ensureMemorySnapshot, recallMemoryHint };
+  // 启动期预热：installHarness 已打开会话，早报恢复 / 定时提醒可绕过 group() 直接用旧会话
+  const parts = { refreshMemorySnapshot, ensureMemorySnapshot, recallMemoryHint };
+  try {
+    for (const id of await warmMemoryMappings(state)) {
+      try {
+        await ensureMemorySnapshot(id as ConversationId);
+      } catch (err) {
+        console.warn("[鱼缸] 记忆快照启动补刷失败", err instanceof Error ? err.message : err);
+      }
+    }
+  } catch (err) {
+    console.warn("[鱼缸] 记忆映射预热失败", err instanceof Error ? err.message : err);
+  }
+  return parts;
 }

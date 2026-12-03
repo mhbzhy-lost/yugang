@@ -23,7 +23,7 @@ import { openFish, type Fish } from "../src/harness.ts";
 import { buildFeedbackPending, type MemoryInbound, type PendingMemoryEntry } from "../src/memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "../src/memory/render.ts";
 import { privateMemoryKeyOf } from "../src/memory/scope.ts";
-import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../src/store.ts";
+import { ChatsDoc, MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../src/store.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -339,6 +339,72 @@ test("group() 内快照写入异常不拖垮本轮聊天", async () => {
     assert.ok(warnings.some((args) => String(args[0]).includes("记忆快照")), "应 console.warn 提示快照初始化失败");
   } finally {
     console.warn = warn;
+    await open.close();
+  }
+});
+
+test("重启后未经 group() 的已登记会话仍能渲染快照与召回（启动期预热 ChatsDoc 映射）", async () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "yg-fa-db-")), "fish.db");
+  const { faux, fish } = await boot({ dbPath, compact: { maxTokens: 1 } });
+  const open = await fish;
+  let convId: Awaited<ReturnType<Fish["group"]>>["id"];
+  let workerId: Awaited<ReturnType<Fish["group"]>>["id"];
+  try {
+    await seed(open, feedbackEntry("p-fb-1", "重启前评价"));
+    await seed(open, { id: "p-lore", patch: { lore: [{ keys: ["火锅"], text: "火锅要配油碟", kind: "word" }] }, originChatKey: GROUP, at: 1 });
+    const conv = await open.group(GROUP);
+    await approvePrivate(open, feedbackEntry("p-fb-1", "重启前评价"));
+    assert.equal((await open.approveMemory("p-lore", "私有")).status, "ok");
+    const worker = await open.group("worker:demo");
+    await chatRound(open, faux, conv, "今晚吃什么");
+    faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[],"mood":"闲聊"}')]);
+    assert.equal((await open.compact(conv, true)).compacted, true);
+    convId = conv.id;
+    workerId = worker.id;
+  } finally {
+    await open.close();
+  }
+  // 第二次 openFish：不调用 group()，直接用原 conversationId 访问
+  const { fish: second } = await boot({ dbPath });
+  const reopened = await second;
+  try {
+    const rendered = await renderMemorySection(reopened, convId);
+    assert.match(rendered ?? "", /重启前评价/, "未经 group() 的会话 section(memory) 不应为空");
+    const hint = await reopened.recallMemoryHint(convId, { speakers: [], text: "火锅" });
+    assert.match(hint ?? "", /火锅要配油碟/, "未经 group() 的会话召回失效");
+    // worker:* 与未登记 root 会话仍严格 undefined
+    assert.equal(await renderMemorySection(reopened, workerId), undefined, "worker 会话不得注入");
+    assert.equal(await reopened.recallMemoryHint(workerId, { speakers: [], text: "火锅" }), undefined);
+    const root = await reopened.harness.root(ctx, { agent: { model: { provider: "x" as never, modelId: "y" } } });
+    assert.equal(await reopened.recallMemoryHint(root.id, { speakers: [], text: "火锅" }), undefined);
+    assert.equal(await renderMemorySection(reopened, root.id), undefined, "未登记 root 会话不得注入");
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("section(memory) 在映射尚未预热时回退查 ChatsDoc，worker 与未登记会话仍 undefined", async () => {
+  const { fish } = await boot();
+  const open = await fish;
+  try {
+    // 两个会话直接写进 ChatsDoc（不经 group()）：内存映射里没有它们，模拟预热尚未完成的过期任务触发
+    const newId = () => open.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "x", modelId: "y" } } }, ctx);
+    const chat = await newId();
+    const worker = await newId();
+    await open.harness.commit(async (tx) => {
+      const chats = await tx.doc(ChatsDoc);
+      chats.chats[GROUP] = chat.id;
+      chats.chats["worker:demo"] = worker.id;
+      const snap = await tx.doc(MemorySnapshotDoc, chat.id);
+      snap.text = "登记会话的评价";
+      snap.refreshedAt = 1;
+    }, ctx);
+    const section = open.settings.extensions[0]!.sections.find((s) => s.key === "memory")!;
+    const render = (id: unknown) => section.render({ conversationId: id, read: { snapshot: (doc: never, key: never) => open.harness.snapshot(doc, key, ctx) } } as never, ctx as never);
+    assert.equal(await render(chat.id), "登记会话的评价", "应回退 ChatsDoc 放行已登记会话");
+    assert.equal(await render("unregistered" as never), undefined, "未登记会话不得注入");
+    assert.equal(await render(worker.id), undefined, "worker 会话即使登记在 ChatsDoc 也不得注入");
+  } finally {
     await open.close();
   }
 });

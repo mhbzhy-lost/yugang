@@ -213,9 +213,9 @@ function hit(text: string, key: string): boolean {
 }
 
 /**
- * section 整体（标题 + 正文）：body 为空或没有 scope 时不注入（undefined）。
- * 标题拼装也在这里：harness 的 memory section 只调这一个函数，四处文案 key
- * 的引用都留在本文件，messages.md 不会出现死文案。
+ * section 整体（兼容入口，标题 + 稳定块 + 动态块）：body 为空或没有 scope 时不注入（undefined）。
+ * 生产装配已改走 renderStableMemorySection（快照）+ renderDynamicMemoryHint（尾段）；
+ * 标题拼装仍只在本文件，四处文案 key 的引用都留在这里，messages.md 不会出现死文案。
  */
 export function renderMemorySection(
   state: MemoryState,
@@ -234,7 +234,10 @@ export function renderMemorySection(
  */
 function sectionSafe(text: string): string {
   return stripInvisible(text)
+    // 换行/制表折叠为空格：每条渲染行严格单行。群名片等外部文本若带 \n\n 会切裂 [记忆参考]
+    // 段的空行分段，让 stripHostRecallTail / historyInputProjection 漏出后半段召回记忆
+    .replace(/[\r\n\t]+/g, " ")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
-    .replace(/<[^<>\n]*>/g, "")
+    .replace(/<[^<>]*>/g, "")
     .trim();
 }

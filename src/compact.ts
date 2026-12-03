@@ -697,7 +697,7 @@ export interface CountedEntry {
  * 旧格式没有统一边界时只保留带真实 [m:id] 的可读行，旧窗口说明/footer/任务提示不进场。
  * 附加段只认引用原文与合集附件；[本轮要求]、图片标签和工具过程不进历史尾。
  */
-function historyInputProjection(text: string): { messages: string[]; attachments: string[] } {
+export function historyInputProjection(text: string): { messages: string[]; attachments: string[] } {
   const lines = text.split("\n");
   const start = lines.indexOf("> 消息起始");
   const end = start >= 0 ? lines.indexOf("> 消息结束", start + 1) : -1;

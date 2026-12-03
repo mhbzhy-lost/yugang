@@ -10,7 +10,13 @@ import type { ToolManifest } from "../tools/types.ts";
 import type { EngagementMode } from "../fish-config.ts";
 import { runtimeTextOf } from "../qq/runtime-text.ts";
 import { renderToolCatalog } from "../tools/catalog.ts";
-import { MemorySnapshotDoc, WatchDoc } from "../store.ts";
+import { ChatsDoc, MemorySnapshotDoc, WatchDoc } from "../store.ts";
+
+/** conversationId 是否登记在 ChatsDoc.chats 且映射键非 worker:*。 */
+async function isRegisteredChat(read: { snapshot(doc: typeof ChatsDoc, context: unknown): Promise<unknown> }, conversationId: string, context: unknown): Promise<boolean> {
+  const chats = (await read.snapshot(ChatsDoc, context)) as { chats?: Record<string, unknown> } | undefined;
+  return Object.entries(chats?.chats ?? {}).some(([key, id]) => !key.startsWith("worker:") && String(id) === conversationId);
+}
 
 export function makeFishExtension(
   name: string,
@@ -62,7 +68,9 @@ export function makeFishExtension(
       // → 记忆」的自我污染闭环会复活。
       section("memory", async (input, context) => {
         const convId = String(input.conversationId);
-        if (!parts.memoryKeyOf(convId)) return undefined;
+        // 映射尚未预热（installHarness 早于预热触发过期任务）时回退查 ChatsDoc：只有登记在册且
+        // 非 worker:* 的会话才放行；worker:* 与未登记 root 会话仍严格 undefined
+        if (!parts.memoryKeyOf(convId) && !(await isRegisteredChat(input.read, convId, context))) return undefined;
         const snap = await input.read.snapshot(MemorySnapshotDoc, input.conversationId, context);
         return snap?.text || undefined;
       }, { tag: true }),

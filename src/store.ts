@@ -87,8 +87,8 @@ export const WatchDoc = defineDoc<WatchState>({
  * 与对话 transcript 物理分离：换页（compact）只重置 entries，不动它；
  * 一个人格在所有会话（各群、私聊）的批准结果（公共轨道）并入同一个 doc，
  * 模拟「一个个体的公共记忆」；不同人格互不可见。写入入口只有审批通道
- * （/记忆 同意 与 scripts/memory.ts --approve）；读取入口只有 memory section
- * （harness.ts，与私有层合并渲染）与 scripts/memory.ts。
+ * （/记忆 同意 与 scripts/memory.ts --approve）；读取入口只有记忆快照刷新
+ * （fish/memory-snapshot.ts，公共 + 私有合并渲染进 fish.memory.snapshot）与 scripts/memory.ts。
  */
 export const MemoryDoc = defineDocFamily<MemoryState, string>({
   kind: "fish.memory",
@@ -102,7 +102,7 @@ export const MemoryDoc = defineDocFamily<MemoryState, string>({
 /**
  * 长期记忆私有层：session 级 keyed family，key = 人格名@chatKey
  * （privateMemoryKeyOf 是 key 派生的唯一实现）。只承载「同意为私有」的批准结果，
- * 只在该人格的来源会话注入（memory section 按会话现算 key）；公共层照旧跨会话共享。
+ * 只在该人格的来源会话可见（fish/memory-snapshot.ts 按会话现算 key，合并进 fish.memory.snapshot）；公共层照旧跨会话共享。
  */
 export const MemoryPrivateDoc = defineDocFamily<MemoryState, string>({
   kind: "fish.memory.private",
