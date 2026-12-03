@@ -533,6 +533,34 @@ test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、
   assert.equal(gRef.graph["213"], undefined);
 });
 
+test("buildQualityAbGraphs：全阶段固定 seed 可复现，且 baseline 与 candidate 差异完整", async () => {
+  const { buildQualityAbGraphs } = await import("../scripts/experiments/anima-quality-ab.ts");
+  const pairA = buildQualityAbGraphs({ prompt: "1girl, solo, long_hair, standing outdoors", seed: 4242 });
+  const pairB = buildQualityAbGraphs({ prompt: "1girl, solo, long_hair, standing outdoors", seed: 4242 });
+  assert.deepEqual(pairA.baseline, pairB.baseline);
+  assert.deepEqual(pairA.candidate, pairB.candidate);
+
+  assert.equal(pairA.baseline["11"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(pairA.baseline["11"]?.inputs.seed, 4242);
+  assert.equal(pairA.baseline["27"]?.inputs.seed, 4243);
+  assert.equal(pairA.baseline["23"]?.inputs.scale_by, 0.5);
+  assert.equal(pairA.baseline["98"], undefined);
+  assert.equal(pairA.baseline["101"], undefined);
+  assert.equal(pairA.baseline["199"], undefined);
+  assert.equal(pairA.baseline["213"], undefined);
+
+  assert.equal(pairA.candidate["11"]?.inputs.sampler_name, "res_2s");
+  assert.equal(pairA.candidate["11"]?.inputs.seed, 4242);
+  assert.equal(pairA.candidate["27"]?.inputs.seed, 4243);
+  assert.equal(pairA.candidate["199"]?.inputs.seed, 4244);
+  assert.equal(pairA.candidate["213"]?.inputs.seed, 4245);
+  assert.equal(pairA.candidate["23"]?.inputs.scale_by, 0.35);
+  assert.equal(pairA.candidate["98"]?.class_type, "ModelSamplingAuraFlow");
+  assert.equal(pairA.candidate["101"]?.class_type, "HaDeSAnimaAttentionGuidance");
+  assert.equal(pairA.candidate["199"]?.class_type, "KSampler");
+  assert.equal(pairA.candidate["213"]?.class_type, "FaceDetailer");
+});
+
 test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且 ComfyBusy 类同一", async () => {
   const comfy = await import("../src/tools/draw/comfy.ts");
   const engine = await import("../src/tools/draw/engine.ts");
