@@ -18,6 +18,7 @@ import { loadToolManifests, parseToolManifest, toolFullDescription } from "../sr
 import { mergeToolMessages, DISABLED_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { REJECTION_CODES } from "../src/egress/policy.ts";
+import { runtimeTextOf } from "../src/qq/runtime-text.ts";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -346,6 +347,17 @@ test("schema.json：parameters 顶层拒绝 oneOf/allOf/anyOf，允许属性内�
     messagesPath: "demo/messages.json",
   });
   assert.equal(nested.name, "demo");
+});
+
+test("runtime.md 收口通用群聊行为守则并保留自由活动群稳定锚", () => {
+  const prompts = loadPrompts(PROMPTS);
+  assert.match(prompts.runtime, /不用 markdown/);
+  assert.match(prompts.runtime, /主人的话.*同一套标准/);
+  assert.match(prompts.runtime, /能不看就不看/);
+  assert.match(prompts.runtime, /群里.*不汇报过程|群里做完直接说结果/);
+  assert.match(prompts.runtime, /干完活必报|正经交代的实事/);
+  assert.match(runtimeTextOf(prompts.runtime, "free"), /^自由活动群：/m);
+  assert.doesNotMatch(runtimeTextOf(prompts.runtime, "legacy"), /^自由活动群：/m);
 });
 
 function sourceLiterals(dir: string): string[] {
