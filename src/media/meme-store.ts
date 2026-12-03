@@ -186,13 +186,6 @@ export type AddMemeResult =
   | { status: "duplicate"; entry: MemeEntry }
   | { status: "rejected"; code: MemeSourceCode };
 
-/**
- * 收一张图：来源校验 → 按 md5 去重 → 读成内存 → 写进 memes/ → 原子替换 index.json。
- * 整个过程在串行队列里完成，所以并发收图不会丢条目。
- *
- * 校验放在队列里、内容以同一次读取的 bytes 为准：工具层扫过一遍之后再被换掉（TOCTOU）
- * 也没用——写进库的就是校验过的那份字节。
- */
 /** 大小写无关去重（保留首次出现的写法），同时去掉空白项。 */
 export function dedupeMemeTags(tags: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -208,6 +201,13 @@ export function dedupeMemeTags(tags: readonly string[]): string[] {
   return out;
 }
 
+/**
+ * 收一张图：来源校验 → 按 md5 去重 → 读成内存 → 写进 memes/ → 原子替换 index.json。
+ * 整个过程在串行队列里完成，所以并发收图不会丢条目。
+ *
+ * 校验放在队列里、内容以同一次读取的 bytes 为准：工具层扫过一遍之后再被换掉（TOCTOU）
+ * 也没用——写进库的就是校验过的那份字节。
+ */
 export function addMeme(input: AddMemeInput): Promise<AddMemeResult> {
   return withMemeStore(input.mediaRoot, () => {
     const root = resolve(input.mediaRoot);

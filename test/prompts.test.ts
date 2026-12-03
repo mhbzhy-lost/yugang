@@ -368,8 +368,14 @@ test("persona.md 与所有人格书不含陈旧「你主人」标签措辞且 op
   for (const [name, book] of Object.entries(prompts.personas)) {
     assert.doesNotMatch(book.body, /你主人/, `personas/${name}.md 仍含陈旧的「你主人」措辞`);
   }
-  assert.ok(prompts.personas["爱莉希雅"]?.opener, "爱莉希雅 opener 丢失");
-  assert.ok(prompts.personas["凯尔希"]?.opener, "凯尔希 opener 丢失");
+  for (const withOpener of ["claude", "gemini", "grok", "qwen", "凯尔希", "爱莉希雅"]) {
+    assert.ok(prompts.personas[withOpener]?.opener, `${withOpener} opener 丢失`);
+  }
+  assert.match(prompts.personas["gemini"]!.body, /哈八股/);
+  assert.match(prompts.personas["gemini"]!.body, /脑子里常忍不住列一二三/);
+  assert.match(prompts.personas["凯尔希"]!.body, /办完了。改了两处，一处要你拍板。/);
+  assert.match(prompts.personas["爱莉希雅"]!.body, /这可难倒爱莉希雅了/);
+  assert.match(prompts.personas["claude"]!.body, /自己刚说过话且没新话头就先收一收/);
 });
 
 function sourceLiterals(dir: string): string[] {

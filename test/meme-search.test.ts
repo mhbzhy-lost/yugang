@@ -304,6 +304,7 @@ test("meme 工具: 二级滤空返回 mood_fallback 且标记 USED，真正空�
     {},
   );
   const fbText = fbRes.output[0].text as string;
+  assert.match(fbText, /档里没找到带「爱莉」的图/);
   assert.match(fbText, /memes\/cute1\.png/);
   assert.doesNotMatch(fbText, /这一档还没有图/);
 
@@ -360,11 +361,78 @@ test("say_meme & say_media: 发图回执附 caption、语义兜底、近期降�
   assert.match(sem.output[0].text as string, /小猫热烈鼓掌/);
   assert.equal(recentMemeFiles(conv)[0], "m3.png");
 
-  // 4) say_media 发送 memes/m1.png 时也应同步记入 recentMemeFiles
+  // 4) say_media 发送 memes/m1.png 时也应同步记入 recentMemeFiles；非 memes/ 路径不记账
   await (sayMedia as unknown as { execute: Function }).execute(
     { media: "memes/m1.png" },
     makeFakeApi(conv, "r4", "c4").api,
     {},
   );
   assert.equal(recentMemeFiles(conv)[0], "m1.png");
+
+  mkdirSync(join(root, "inbound"), { recursive: true });
+  writeFileSync(join(root, "inbound", "other.png"), TINY_PNG);
+  await (sayMedia as unknown as { execute: Function }).execute(
+    { media: "inbound/other.png" },
+    makeFakeApi(conv, "r5", "c5").api,
+    {},
+  );
+  assert.equal(recentMemeFiles(conv)[0], "m1.png");
+});
+
+test("meme-search: 按批 checkpoint 落盘、维度变更重建、孤儿清理与单条坏缓存自愈", async () => {
+  const entries: MemeEntry[] = Array.from({ length: 12 }, (_, i) => ({
+    file: `f${i}.png`,
+    caption: `表情说明${i}`,
+    tags: ["开心"],
+    at: i + 1,
+  }));
+  const root = makeTempMemeLib(entries);
+
+  // 第 1 批（10 条）成功，第 2 批（2 条）模拟超时抛错：第 1 批结果应已 checkpoint 落盘
+  let batchNo = 0;
+  const partialEmbedder: EmbeddingClient = {
+    modelId: "m-v1",
+    dimensions: 3,
+    async embedTexts(texts) {
+      if (texts.length === 1) return [new Float32Array([1, 0, 0])];
+      batchNo++;
+      if (batchNo >= 2) throw new Error("timeout on batch 2");
+      return texts.map(() => new Float32Array([1, 0, 0]));
+    },
+    async probe() {
+      return { ok: true, dimensions: 3, latencyMs: 1 };
+    },
+  };
+  const firstTry = await pickMemeMatch({ mediaRoot: root, keyword: "完全不匹配词面", embedder: partialEmbedder });
+  assert.equal(firstTry, undefined);
+  const checkpointed = JSON.parse(readFileSync(join(root, "memes", "vectors.json"), "utf8")) as {
+    items: Record<string, unknown>;
+  };
+  assert.equal(Object.keys(checkpointed.items).length, 10, "首批 10 条应已 checkpoint 落盘");
+
+  // 切换模型维度（3→4）且写入孤儿 key + 单条 vec:null：应重建并清理孤儿
+  writeFileSync(
+    join(root, "memes", "vectors.json"),
+    JSON.stringify({
+      version: 1,
+      modelId: "m-v2",
+      dimensions: 4,
+      items: {
+        "gone.png": { hash: "old", vec: [1, 0, 0, 0] },
+        "f0.png": { hash: "bad", vec: null },
+      },
+    }),
+  );
+  const embedV2 = fakeEmbedder(() => [1, 0, 0, 0], { modelId: "m-v2", dimensions: 4 });
+  const rebuilt = await pickMemeMatch({ mediaRoot: root, keyword: "完全不匹配词面", embedder: embedV2 });
+  assert.equal(rebuilt?.mode, "semantic");
+  const savedV2 = JSON.parse(readFileSync(join(root, "memes", "vectors.json"), "utf8")) as {
+    modelId: string;
+    dimensions: number;
+    items: Record<string, { vec: number[] }>;
+  };
+  assert.equal(savedV2.modelId, "m-v2");
+  assert.equal(savedV2.dimensions, 4);
+  assert.equal(savedV2.items["gone.png"], undefined);
+  assert.equal(savedV2.items["f0.png"]?.vec.length, 4);
 });

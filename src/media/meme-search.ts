@@ -46,6 +46,7 @@ interface VectorCacheFile {
 
 const DEFAULT_SEMANTIC_THRESHOLD = 0.45;
 const SEMANTIC_TIE_EPSILON = 0.03;
+const EMBED_CHUNK_SIZE = 10;
 
 const memoryCaches = new Map<string, VectorCacheFile>();
 const vectorLocks = new Map<string, Promise<unknown>>();
@@ -110,11 +111,23 @@ function loadVectorCache(rootKey: string, modelId: string, dimensions: number): 
         parsed.items &&
         typeof parsed.items === "object"
       ) {
+        const cleanItems: Record<string, VectorCacheItem> = {};
+        for (const [k, v] of Object.entries(parsed.items)) {
+          if (
+            v &&
+            typeof v === "object" &&
+            typeof (v as VectorCacheItem).hash === "string" &&
+            Array.isArray((v as VectorCacheItem).vec) &&
+            (v as VectorCacheItem).vec.length === dimensions
+          ) {
+            cleanItems[k] = v as VectorCacheItem;
+          }
+        }
         const clean: VectorCacheFile = {
           version: 1,
           modelId,
           dimensions,
-          items: { ...parsed.items },
+          items: cleanItems,
         };
         memoryCaches.set(rootKey, clean);
         return clean;
@@ -170,22 +183,26 @@ async function ensureEntryVectors(
       }
     }
 
-    if (missing.length > 0) {
-      const vectors = await embedder.embedTexts(
-        missing.map((m) => entryEmbedText(m.entry)),
-        signal,
-      );
-      for (let i = 0; i < missing.length; i++) {
-        const vec = vectors[i];
-        if (!vec || vec.length !== embedder.dimensions) continue;
-        cache.items[missing[i]!.entry.file] = { hash: missing[i]!.hash, vec: roundVec(vec) };
-        dirty = true;
+    try {
+      for (let offset = 0; offset < missing.length; offset += EMBED_CHUNK_SIZE) {
+        const chunk = missing.slice(offset, offset + EMBED_CHUNK_SIZE);
+        const vectors = await embedder.embedTexts(
+          chunk.map((m) => entryEmbedText(m.entry)),
+          signal,
+        );
+        for (let i = 0; i < chunk.length; i++) {
+          const vec = vectors[i];
+          if (!vec || vec.length !== embedder.dimensions) continue;
+          cache.items[chunk[i]!.entry.file] = { hash: chunk[i]!.hash, vec: roundVec(vec) };
+          dirty = true;
+        }
       }
-    }
-
-    if (dirty) {
-      memoryCaches.set(rootKey, cache);
-      writeVectorCacheAtomic(rootKey, cache);
+    } finally {
+      // 按批 checkpoint：即使冷启动中途超时/abort，已完成批次也落盘保留，下轮只需增量补齐
+      if (dirty) {
+        memoryCaches.set(rootKey, cache);
+        writeVectorCacheAtomic(rootKey, cache);
+      }
     }
 
     const result = new Map<string, readonly number[]>();
@@ -242,7 +259,9 @@ function rankWithRecencyAndShuffle(
   // 按 (score 降序, recencyPriority 降序) 分桶，每桶内部 Fisher-Yates 打散
   const sorted = [...scored].sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return recencyPriority(b.entry.file, recentIndex) - recencyPriority(a.entry.file, recentIndex);
+    const ra = recencyPriority(a.entry.file, recentIndex);
+    const rb = recencyPriority(b.entry.file, recentIndex);
+    return ra === rb ? 0 : rb - ra;
   });
 
   const out: MemeEntry[] = [];
