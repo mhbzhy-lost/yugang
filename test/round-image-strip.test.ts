@@ -389,13 +389,13 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
   assert.match(body, /shouldFallbackContinueToInput\(/, "应处理 continue 的 nothing_to_answer 回退");
   assert.match(body, /runSubmission\("input",\s*submitContentOf\(nudgeText,\s*\[\]\)/, "zero_egress_nudge 必须固定使用 input 模式");
 
-  // 验证 finally 块内顺序：shiftScope -> stripRoundImages -> releaseTrackedInFlight
-  const innerFinally = body.indexOf("} finally {\n    // scope 队列满");
+  // 验证 finally 块内顺序：stripRoundImages -> releaseTrackedInFlight；跨层 scope 队列已移除
+  const innerFinally = body.indexOf("} finally {\n    // 当轮结算立刻剥离");
   assert.notEqual(innerFinally, -1, "未找到内层 finally 块");
   const finallyBlock = body.slice(innerFinally, innerFinally + 800);
-  const idxShift = finallyBlock.indexOf("shiftScope(");
   const idxStrip = finallyBlock.indexOf("stripRoundImages(");
   const idxRelease = finallyBlock.indexOf("releaseTrackedInFlight()");
-  assert.ok(idxShift !== -1 && idxStrip !== -1 && idxRelease !== -1, "finally 块缺少关键清理调用");
-  assert.ok(idxShift < idxStrip && idxStrip < idxRelease, "finally 顺序必须为 shiftScope → stripRoundImages → releaseTrackedInFlight");
+  assert.ok(idxStrip !== -1 && idxRelease !== -1, "finally 块缺少关键清理调用");
+  assert.ok(idxStrip < idxRelease, "finally 顺序必须为 stripRoundImages → releaseTrackedInFlight");
+  assert.doesNotMatch(body, /pushScope|shiftScope|scopeToken/, "动态记忆召回已改为 recallMemoryHint，submitRound 不应再操作 scope 队列");
 });

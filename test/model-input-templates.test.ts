@@ -56,6 +56,7 @@ import {
   type RoundContentBlock,
 } from "../src/qq/round-input.ts";
 import { buildNewsCandidateInput } from "../src/external/news-broadcast.ts";
+import { MEMORY_RECALL_PREFIX } from "../src/memory/render.ts";
 import { createEngageNext, type EngageShardItem } from "../src/qq/engage-next.ts";
 import type { ShrinkResult } from "../src/media/shrink-image.ts";
 import { openFish } from "../src/harness.ts";
@@ -804,4 +805,41 @@ for (const scene of loadAuthoritativeScenes() as readonly AuthoritativeScene[]) 
       assert.equal(typeof actual.submit, "string", `${scene.scene} 不该带 blocks`);
     }
   });
+}
+
+test("assembleRoundContent 段序：base → recentForward → tags → slangHint → memoryHint → lookHint", () => {
+  const hint = `${MEMORY_RECALL_PREFIX} 下面是召回：\n关于在场的人\n- 小明：喜欢吃辣`;
+  const forward: ForwardAttachment = { id: "f1", children: [{ text: "合集子条" }] } as ForwardAttachment;
+  const full = assembleRoundContent("列表", { recentForward: forward, tags: ["[图片#1 a]"], slangHint: "[热梗参考] xx", memoryHint: hint, lookHint: true }, messages);
+  const order = ["列表", "[转发合集", "[图片#1 a]", "[热梗参考]", MEMORY_RECALL_PREFIX, messages["image_look_hint"]].map((token) => full.indexOf(token));
+  assert.ok(order.every((index) => index >= 0), `缺少段落：${JSON.stringify(order)}\n${full}`);
+  assert.deepEqual([...order].sort((a, b) => a - b), order, `段序错误：\n${full}`);
+
+  // memoryHint 为 undefined 或空串时不产生多余空行
+  for (const empty of [undefined, ""]) {
+    const content = assembleRoundContent("列表", { slangHint: "[热梗参考] xx", memoryHint: empty, lookHint: true }, messages);
+    assert.equal(content.split("\n\n").length, 3, JSON.stringify(content));
+    assert.doesNotMatch(content, /\n{3,}/);
+  }
+});
+
+test("私聊内容经 assembleRoundContent 拼 memoryHint：有则附尾，无则与原文完全一致", () => {
+  const dmBase = withContext(dmMessage(), [], [], { master: "10000", messages }).content;
+  const hint = `${MEMORY_RECALL_PREFIX} 召回：\n群里的说法\n- 火锅：要配油碟`;
+  const withHint = assembleRoundContent(dmBase, { memoryHint: hint }, messages);
+  assert.equal(withHint, `${dmBase}\n\n${hint}`);
+  assert.equal(assembleRoundContent(dmBase, { memoryHint: undefined }, messages), dmBase);
+  assert.equal(assembleRoundContent(dmBase, {}, messages), dmBase);
+});
+
+function dmMessage(): BurstMessage {
+  return {
+    messageId: 7,
+    userId: "10000",
+    nickname: "主人",
+    text: "在吗",
+    chatKey: "qq:private:10000",
+    timestamp: 1,
+    mentionsBot: false,
+  } as BurstMessage;
 }

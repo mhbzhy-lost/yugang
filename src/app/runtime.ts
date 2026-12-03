@@ -58,7 +58,7 @@ import { bypassAllowed, splitBypass, BYPASS_RE, PBYPASS_RE } from "../qq/bypass.
 import { ChatsDoc, MemoryPendingDoc, OutboxDoc, WatchDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { MEMORY_INBOUND_KIND, MEMORY_PENDING_CAP, MemoryEvalEntry, buildFeedbackPending, findPendingSelection, fingerprintPatch, type EvalEventData, type EvalTargetSnapshot, type FeedbackContextItem, type MemoryApprovalPreparation, type MemoryInbound, parseMemoryCommand, publicizePatch } from "../memory/index.ts";
-import { memoryKeyOf, pushScope, shiftScope } from "../memory/scope.ts";
+import { memoryKeyOf } from "../memory/scope.ts";
 import { OutboundEntry, type OutboundPayload } from "../tools/say-shared.ts";
 import { compactTokenLimitOf, createConfigLoader, engageSettingsOf } from "../fish-config.ts";
 import { UsageDoc } from "@earendil-works/pi-durable";
@@ -999,9 +999,8 @@ export async function submitRound(input: {
   const imageBlocks = [...(input.imageBlocks ?? [])];
   const submitContent = submitContentOf(content, imageBlocks);
 
-  const scopeToken = input.memory !== undefined
-    ? pushScope(String(conv.id), { speakers: input.memory.speakers, text: input.memory.inbound.text })
-    : undefined;
+  // 动态记忆召回（[记忆参考]）由宿主在拼 content 时经 fish.recallMemoryHint 现算并附尾；
+  // submitRound 只负责把 input.memory 原样落进 fish.inbound entry（抽取与摘要的数据源）
   const entryKind = input.entryKind ?? MEMORY_INBOUND_KIND;
   let settled: SettledSubmissionRecord;
   // 轮内自愈：模型错误（如内容拦截 1301）时自动重试，第三次尝试前强制换页——
@@ -1157,8 +1156,6 @@ export async function submitRound(input: {
       }
     }
   } finally {
-    // scope 队列满（scopeToken undefined）时本轮没压过 scope，不能弹掉别人的队首
-    if (scopeToken !== undefined) shiftScope(String(conv.id), scopeToken);
     // 当轮结算立刻剥离本轮落盘的 image block（不动更早历史以保前缀缓存；忙态入队不阻塞）
     if (placedImageEntries.length > 0) {
       try {
@@ -1389,13 +1386,6 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
       }
     }
 
-    const content = assembleRoundContent(roundContext.content, {
-      ...(recentForward ? { recentForward } : {}),
-      tags: plan.tags,
-      slangHint: slangPreMatchHint(burst.messages.flatMap((m) => [m.text, m.quoted?.text])),
-      lookHint: plan.lookHint,
-    }, fish.prompts.messages);
-
     // 整组里最近一条非空 bypass 段：指令后面又跟了两句普通闲聊时，只取最后一条会让 draw 静默失效
     const payload = lastPayload(burst.messages);
     // 记忆的原始输入与在场人物：entry 只存卡片渲染 / bypass 剥离之前的群友原话，
@@ -1412,6 +1402,16 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
       const qq = nameToQq.get(anchor.chatKey)?.get(name);
       if (qq && !speakers.some((s) => s.subject === `qq:${qq}`)) speakers.push({ subject: `qq:${qq}`, name });
     }
+    // 轮内动态记忆召回：按在场人物与本轮正文现算（只读），作为 [记忆参考] 尾段附在 content 末尾
+    const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text });
+    const content = assembleRoundContent(roundContext.content, {
+      ...(recentForward ? { recentForward } : {}),
+      tags: plan.tags,
+      slangHint: slangPreMatchHint(burst.messages.flatMap((m) => [m.text, m.quoted?.text])),
+      ...(memoryHint ? { memoryHint } : {}),
+      lookHint: plan.lookHint,
+    }, fish.prompts.messages);
+
     await submitRound({
       chatKey: anchor.chatKey,
       conv,
@@ -2586,10 +2586,13 @@ export const privateChatStage: Middleware<MessageCtx> = async (ctx, next) => {
 
   // 主人私聊手动逛轮窄口已随弹药管线停用摘除（T3）：ammo_submit 已进 disabled 包，
   // 不再有任何轮钉 manualAmmoRun 上下文
+  // 轮内动态记忆召回（[记忆参考]）：私聊同样接入，拼在 withContext 内容末尾
+  const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text });
+  const dmBase = withContext(msg, ctx.bucket, [], { master: config.master, messages: fish.prompts.messages }).content;
   await submitRound({
     chatKey: msg.chatKey,
     conv,
-    content: withContext(msg, ctx.bucket, [], { master: config.master, messages: fish.prompts.messages }).content,
+    content: assembleRoundContent(dmBase, { ...(memoryHint ? { memoryHint } : {}) }, fish.prompts.messages),
     trigger: {
       messageId: msg.messageId,
       mentionsBot: msg.mentionsBot,

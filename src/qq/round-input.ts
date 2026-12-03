@@ -79,7 +79,7 @@ export function renderBrowseOpportunity(messages: MessageTable): string {
   ].join("\n");
 }
 
-/** answer 列表后的附加段统一顺序：最近合集 → 压缩图标签 → [热梗参考] → look 提示。 */
+/** answer 列表后的附加段统一顺序：最近合集 → 压缩图标签 → [热梗参考] → [记忆参考] → look 提示。 */
 export function assembleRoundContent(
   base: string,
   options: {
@@ -87,6 +87,8 @@ export function assembleRoundContent(
     tags?: readonly string[];
     /** 宿主热梗预匹配尾段（已含首行 header）；空或不传不插段。 */
     slangHint?: string;
+    /** 宿主轮内动态记忆召回尾段（fish.recallMemoryHint，已含 [记忆参考] 首行）；空或不传不插段。 */
+    memoryHint?: string;
     lookHint?: boolean;
   },
   messages: MessageTable,
@@ -95,6 +97,7 @@ export function assembleRoundContent(
   if (options.recentForward) sections.push(renderForwardAttachment(options.recentForward, messages));
   if ((options.tags?.length ?? 0) > 0) sections.push((options.tags ?? []).join("\n"));
   if (options.slangHint && options.slangHint.length > 0) sections.push(options.slangHint);
+  if (options.memoryHint && options.memoryHint.length > 0) sections.push(options.memoryHint);
   if (options.lookHint) sections.push(messages["image_look_hint"] ?? "");
   return sections.filter((section) => section.length > 0).join("\n\n");
 }
