@@ -180,7 +180,17 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.outputType, "output");
   assert.equal(singleWithLora.deadline, 1_500_000);
   assert.equal(singleWithLora.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.deepEqual(singleWithLora.graph["11"]?.inputs.model, ["4", 0]);
+  assert.equal(singleWithLora.graph["98"]?.class_type, "ModelSamplingAuraFlow");
+  assert.equal(singleWithLora.graph["98"]?.inputs.shift, 6);
+  assert.deepEqual(singleWithLora.graph["98"]?.inputs.model, ["4", 0]);
+  assert.equal(singleWithLora.graph["99"]?.class_type, "ModelSamplingAuraFlow");
+  assert.equal(singleWithLora.graph["99"]?.inputs.shift, 3.5);
+  assert.deepEqual(singleWithLora.graph["99"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(singleWithLora.graph["11"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(singleWithLora.graph["27"]?.inputs.model, ["99", 0]);
+  assert.equal(singleWithLora.graph["11"]?.inputs.sampler_name, "er_sde");
+  assert.equal(singleWithLora.graph["11"]?.inputs.scheduler, "simple");
+  assert.equal(singleWithLora.graph["11"]?.inputs.steps, 40);
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
   assert.ok(singlePos.startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp1, bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "));
   assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
@@ -197,7 +207,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   });
   assert.equal(singleDegraded.stageNodes, undefined);
   assert.equal(singleDegraded.graph["4"], undefined);
-  assert.deepEqual(singleDegraded.graph["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(singleDegraded.graph["98"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(singleDegraded.graph["99"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(singleDegraded.graph["11"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(singleDegraded.graph["27"]?.inputs.model, ["99", 0]);
   assert.deepEqual(singleDegraded.graph["7"]?.inputs.clip, ["2", 0]);
   assert.ok(String(singleDegraded.graph["7"]?.inputs.text).includes("claude_girl, orange hair"));
   assert.ok(String(singleDegraded.graph["25"]?.inputs.text).includes("claude_girl, orange hair"));
@@ -228,6 +241,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(fastWithLora.graph["72"]?.inputs.steps, 8);
   assert.equal(fastWithLora.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(fastWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.deepEqual(fastWithLora.graph["98"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(fastWithLora.graph["99"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(fastWithLora.graph["7"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(fastWithLora.graph["72"]?.inputs.model, ["99", 0]);
 
   const fastDegraded = anima38bBackend.buildGraph({
     mode: "fast",
@@ -260,7 +277,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(refNormal.graph["6"], undefined);
   assert.equal(refNormal.graph["19"]?.inputs.image, refInput);
   assert.equal(refNormal.graph["7"]?.inputs.denoise, 0.45);
-  assert.equal(refNormal.graph["7"]?.inputs.steps, 30);
+  assert.equal(refNormal.graph["7"]?.inputs.steps, 38);
+  assert.equal(refNormal.graph["98"]?.inputs.shift, 3.5);
   assert.equal(refNormal.graph["93"], undefined);
   assert.ok(String(refNormal.graph["4"]?.inputs.text).includes("claude_girl, orange hair"));
 
@@ -310,6 +328,9 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(multiWithLora.graph["2"]?.inputs.character2_lora, "aigirls.safetensors");
   assert.equal(multiWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(multiWithLora.graph["94"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.deepEqual(multiWithLora.graph["11"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(multiWithLora.graph["99"]?.inputs.model, ["94", 0]);
+  assert.deepEqual(multiWithLora.graph["72"]?.inputs.model, ["99", 0]);
   assert.equal(multiWithLora.graph["95"]?.class_type, "UpscaleModelLoader");
   assert.ok(String(multiWithLora.graph["60"]?.inputs.base_prompt).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_common, 2girls, talking in cafe, "));
   assert.ok(!String(multiWithLora.graph["60"]?.inputs.base_prompt).includes("bp_part"));

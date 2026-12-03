@@ -29,17 +29,20 @@ const TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["7", "KSampler"], ["9", "PreviewImage"],
   ["71", "CLIPTextEncode"], ["72", "KSampler"],
   ["91", "ImageUpscaleWithModel"], ["92", "ImageScaleBy"],
+  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"],
 ];
 
 const INTERACTION_TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["1", "RSMultiCharacterPrompt"], ["4", "RSMultiCharacterPose3D"], ["8", "UNETLoader"], ["11", "RSMultiCharacterSampler"],
   ["22", "ImageUpscaleWithModel"], ["23", "ImageScaleBy"],
   ["35", "YugangStudyCameraProject"], ["70", "VAEEncode"], ["72", "KSampler"], ["73", "VAEDecode"], ["38", "SaveImage"],
+  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"],
 ];
 
 const SINGLE_TEMPLATE_CONTRACT: Array<[string, string]> = [
   ["1", "UNETLoader"],
   ["11", "KSampler"], ["27", "KSampler"], ["22", "ImageUpscaleWithModel"], ["23", "ImageScaleBy"], ["38", "SaveImage"],
+  ["98", "ModelSamplingAuraFlow"], ["99", "ModelSamplingAuraFlow"],
 ];
 
 /** 纯函数结构契约校验：代码 rewiring 的角色节点必须在场且 class 正确，缺任何一个启动即拒。 */
@@ -253,13 +256,13 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["5"].inputs.text = neg;
   if (args.style) {
     graph["88"] = loraLoader(["1", 0], ["2", 0], args.style.file, args.style.weight, loraMode);
-    for (const id of ["7", "72"]) graph[id].inputs.model = ["88", 0];
+    for (const id of ["98", "99"]) graph[id].inputs.model = ["88", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["88", 1];
   }
   if (args.role?.lora) {
     const up: { model: Link; clip: Link } = args.style ? { model: ["88", 0], clip: ["88", 1] } : { model: ["1", 0], clip: ["2", 0] };
     graph["93"] = loraLoader(up.model, up.clip, args.role.lora.file, args.role.lora.weight, loraMode);
-    for (const id of ["7", "72"]) graph[id].inputs.model = ["93", 0];
+    for (const id of ["98", "99"]) graph[id].inputs.model = ["93", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["93", 1];
   }
   if (args.ref) {
@@ -269,6 +272,9 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     graph["20"] = { class_type: "VAEEncode", inputs: { pixels: ["19", 0], vae: ["3", 0] } };
     graph["7"].inputs.latent_image = ["20", 0];
     graph["7"].inputs.denoise = args.ref.strength;
+    // ref 模式初采样 shift 标定为 3.5，防止 shift=6 把 denoise=0.45 的起始 σ 推高导致偏离参考图
+    graph["98"].inputs.shift = 3.5;
+    if (args.fast !== true) graph["7"].inputs.steps = 38;
     delete graph["6"];
   }
   if (args.fast === true) {
@@ -403,7 +409,8 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const passPositive = [qualityPrefix, args.bypass, normCommon, passDesc, styleSuffix].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
-  Object.assign(g["72"].inputs, { model: passModel, seed: passSeed });
+  g["99"].inputs.model = passModel;
+  Object.assign(g["72"].inputs, { model: ["99", 0], seed: passSeed });
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -465,8 +472,10 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   else delete g["4"];
   const modelOut: Link = hasLora ? ["4", 0] : ["1", 0];
   const clipOut: Link = hasLora ? ["4", 1] : ["2", 0];
-  g["11"].inputs.model = modelOut;
-  g["27"].inputs.model = modelOut;
+  g["98"].inputs.model = modelOut;
+  g["99"].inputs.model = modelOut;
+  g["11"].inputs.model = ["98", 0];
+  g["27"].inputs.model = ["99", 0];
   for (const id of ["7", "8", "25", "26"]) g[id].inputs.clip = clipOut;
   g["7"].inputs.text = positive;
   g["8"].inputs.text = neg;

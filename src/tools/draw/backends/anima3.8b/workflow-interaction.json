@@ -197,7 +197,7 @@
     "class_type": "RSMultiCharacterSampler",
     "inputs": {
       "model": [
-        "8",
+        "98",
         0
       ],
       "clip": [
@@ -212,10 +212,10 @@
         "7",
         0
       ],
-      "steps": 30,
+      "steps": 40,
       "cfg": 4.5,
-      "sampler_name": "dpmpp_2m",
-      "scheduler": "sgm_uniform",
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
       "width": 1024,
       "height": 768,
       "seed": 0,
@@ -343,7 +343,7 @@
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "8",
+        "99",
         0
       ],
       "positive": [
@@ -360,8 +360,8 @@
       ],
       "steps": 16,
       "cfg": 4.5,
-      "sampler_name": "dpmpp_2m",
-      "scheduler": "sgm_uniform",
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
       "denoise": 0.25,
       "seed": 0
     }
@@ -377,6 +377,26 @@
         "10",
         0
       ]
+    }
+  },
+  "98": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "8",
+        0
+      ],
+      "shift": 6
+    }
+  },
+  "99": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "8",
+        0
+      ],
+      "shift": 3.5
     }
   }
 }
