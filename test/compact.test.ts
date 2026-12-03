@@ -15,7 +15,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { AssistantEntry, MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
-import { createCompactor, latestRequestTokens, renderTranscript } from "../src/compact.ts";
+import { createCompactor, latestRequestTokens, renderMemoryTranscript, renderTranscript, stripHostRecallTail } from "../src/compact.ts";
+import { MEMORY_RECALL_PREFIX } from "../src/memory/render.ts";
 import { compactTokenLimitOf, loadFishConfig } from "../src/fish-config.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { localDay } from "../src/records/usage.ts";
@@ -406,4 +407,87 @@ test("weeklyStatsAsync 流式统计与 weeklyStats 结果一致", async () => {
     const { rmSync } = await import("node:fs");
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+
+test("[记忆参考] 尾段三重隔离：不进记忆抽取、不进剖面摘要、不进换页尾巴", async () => {
+  const { faux, fish } = boot({ maxTokens: 1 });
+  const open = await fish;
+  try {
+    const root = await open.harness.root(ctx, {
+      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
+    });
+    const messages = loadPrompts(PROMPTS).messages;
+    assert.ok(messages["memory_recall_header"].startsWith(MEMORY_RECALL_PREFIX));
+    const text = "今晚吃什么";
+    // 宿主当轮拼装的 user content：标准边界 → 引用原文 / 转发合集附件 → [记忆参考] 尾段
+    const content = [
+      "> 消息起始",
+      "[m:1] 小明(10001): 今晚吃什么",
+      "> 消息结束",
+      "[引用原文] [m:0] 阿蓝: 昨天那家火锅",
+      "[转发合集 2 条]",
+      `${messages["memory_recall_header"]}\n关于在场的人\n- 小明：喜欢吃辣（2026-11）`,
+    ].join("\n\n");
+    faux.setResponses([fauxAssistantMessage("好的")]);
+    await (await root.submit(
+      { type: "input", content, entry: { kind: "fish.inbound", data: { chatKey: "qq:group:42", userId: "10001", nickname: "小明", text } } },
+      ctx,
+    )).wait(ctx);
+
+    // ① 记忆抽取转录（compact 之前）：只有群友原话，不含宿主附注
+    const extraction = await renderMemoryTranscript(root);
+    assert.match(extraction.transcript, /今晚吃什么/);
+    assert.doesNotMatch(extraction.transcript, /记忆参考|喜欢吃辣/);
+
+    // ② 剖面摘要模型看到的 transcript
+    let summaryInput = "";
+    // 用 factory 捕获喂给剖面模型的上下文
+    faux.setResponses([(context) => {
+      summaryInput = JSON.stringify(context);
+      return fauxAssistantMessage('{"threads":[],"promises":[],"mood":"闲聊"}');
+    }]);
+    const done = await open.compact(root, true);
+    assert.equal(done.compacted, true, JSON.stringify(done));
+    assert.equal(done.fallback, undefined, "剖面成功不应走降级");
+    assert.match(summaryInput, /今晚吃什么/);
+    assert.doesNotMatch(summaryInput, /记忆参考|喜欢吃辣/, "剖面摘要输入混入了 [记忆参考]");
+
+    // ③ 换页尾巴：保留引用原文 / 转发合集附件，不含 [记忆参考]
+    const view = await root.context(ctx);
+    const reset = view.entries.find((entry) => entry.kind === "pi.reset");
+    assert.ok(reset, "没有写入 pi.reset");
+    const resetText = JSON.stringify(reset.model ?? "");
+    assert.match(resetText, /\[引用原文\]/);
+    assert.match(resetText, /\[转发合集/);
+    assert.doesNotMatch(resetText, /记忆参考|喜欢吃辣/, "换页尾巴混入了 [记忆参考]");
+  } finally {
+    await open.close();
+  }
+});
+
+test("stripHostRecallTail 只剥 > 消息结束 之后的 [记忆参考] 段，不误删边界内群友原话", () => {
+  const messages = loadPrompts(PROMPTS).messages;
+  const header = messages["memory_recall_header"];
+  const content = [
+    "> 消息起始",
+    `[m:1] 小明(10001): ${MEMORY_RECALL_PREFIX} 这是我自己打的`,
+    "[m:2] 阿蓝(10002): 今晚吃什么",
+    "> 消息结束",
+    "[引用原文] [m:0] 阿蓝: 昨天那家火锅",
+    `${header}\n关于在场的人\n- 小明：喜欢吃辣（2026-11）`,
+  ].join("\n\n");
+  const stripped = stripHostRecallTail(content);
+  assert.match(stripped, /小明\(10001\): \[记忆参考\] 这是我自己打的/, "边界内的群友原话被误删");
+  assert.match(stripped, /今晚吃什么/);
+  assert.match(stripped, /\[引用原文\]/, "附件段被误删");
+  assert.doesNotMatch(stripped, /喜欢吃辣|下面是按本轮在场人物/, "尾段未被剥离");
+  assert.ok(!stripped.endsWith("\n"), "剥离后不该留尾部空行");
+
+  // 旧格式（无统一边界标记）：按空行分段过滤以 [记忆参考] 开头的段
+  const legacy = `[m:1] 小明: 今晚吃什么\n\n${header}\n- 小明：喜欢吃辣\n\n[m:2] 阿蓝: 火锅`;
+  assert.equal(stripHostRecallTail(legacy), `[m:1] 小明: 今晚吃什么\n\n[m:2] 阿蓝: 火锅`);
+  // 没有尾段时原样返回
+  assert.equal(stripHostRecallTail("[m:1] 小明: 今晚吃什么"), "[m:1] 小明: 今晚吃什么");
+  assert.equal(stripHostRecallTail(""), "");
 });

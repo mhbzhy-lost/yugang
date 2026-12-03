@@ -26,6 +26,7 @@ import { renderTemplate, type PromptSet } from "./prompt/index.ts";
 import { renderMessageList, type ModelMessage } from "./qq/model-input.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
 import { MEMORY_EVAL_KIND, MEMORY_INBOUND_KIND, MEMORY_ZERO_EXTRACT_PAGES, type EvalEventData, type MemoryInbound } from "./memory/index.ts";
+import { MEMORY_RECALL_PREFIX } from "./memory/render.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -715,6 +716,31 @@ function historyInputProjection(text: string): { messages: string[]; attachments
   return { messages, attachments: [] };
 }
 
+/**
+ * 剥离宿主拼在 user content 尾部的 [记忆参考] 段（轮内动态记忆召回）：该段是历史记忆的
+ * 渲染，不是群友说的话——喂给剖面摘要会让「记忆 → 摘要 → 记忆」的自我污染闭环复活。
+ * 规则：有 `> 消息起始` … `> 消息结束` 边界时边界内原话一字不动（群友自己手打
+ * [记忆参考] 也不删），只处理边界之后的尾部；无边界（旧格式）则全文按空行分段过滤。
+ * 记忆抽取（renderMemoryTranscriptFromView 只读 data.text）与换页尾巴
+ * （historyInputProjection 白名单）各自已排除，这是剖面摘要这一路的隔离。
+ */
+export function stripHostRecallTail(text: string): string {
+  const lines = text.split("\n");
+  const start = lines.indexOf("> 消息起始");
+  const end = start >= 0 ? lines.indexOf("> 消息结束", start + 1) : -1;
+  const dropRecall = (tail: string): string =>
+    tail
+      .split(/\n\s*\n/)
+      .filter((part) => !part.trimStart().startsWith(MEMORY_RECALL_PREFIX))
+      .join("\n\n");
+  if (start >= 0 && end > start) {
+    const head = lines.slice(0, end + 1).join("\n");
+    const rest = dropRecall(lines.slice(end + 1).join("\n").replace(/^\n+/, ""));
+    return rest.trim().length > 0 ? `${head}\n\n${rest}` : head;
+  }
+  return dropRecall(text);
+}
+
 /** entry 时间戳：pi.user / fish.inbound 取首条 user message，fish.outbound 取 payload 的 at。 */
 function entryTimestamp(entry: { kind: string; model?: unknown; data?: unknown }): number | undefined {
   if (entry.kind === "fish.outbound") {
@@ -775,7 +801,7 @@ function renderCountedEntriesFromView(view: ContextView, self: { nickname: strin
   for (const entry of view.entries) {
       if (isEmptyErrorAssistant(entry)) continue;
       if (entry.kind === "pi.user" || entry.kind === MEMORY_INBOUND_KIND) {
-        const text = entryText(entry.model);
+        const text = stripHostRecallTail(entryText(entry.model));
         const projection = historyInputProjection(text);
         const data = entry.kind === MEMORY_INBOUND_KIND ? (entry.data as Partial<MemoryInbound> | undefined) : undefined;
         const speaker =
