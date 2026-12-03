@@ -675,7 +675,12 @@ export async function bootRuntime(): Promise<void> {
   onDrawStage: (round, stage) => {
     const key = String(round);
     const conv = round === undefined || round === null ? undefined : roundConv.get(key);
-    const text = fish.prompts.messages["draw_stage_sketch"] ?? "";
+    const msgKey = stage === "refine"
+      ? "draw_stage_refine"
+      : stage === "detail"
+        ? "draw_stage_detail"
+        : "draw_stage_sketch";
+    const text = fish.prompts.messages[msgKey] ?? "";
     if (!key || conv === undefined || !text) return;
     if (!shouldSendWorkingReceipt(triggerOf.get(key)?.kind, "draw")) return;
     const sent = drawStageSent.get(key);

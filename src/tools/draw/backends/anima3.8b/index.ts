@@ -743,6 +743,11 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           deadline: 1_500_000,
           workingVariant: "draw_interaction",
           stageNodes: undefined,
+          stageMap: {
+            sketch: ["14", "22"],
+            refine: ["196", "199"],
+            detail: request.hd ? ["213", "96"] : ["213"],
+          },
         };
       }
       if (request.mode === "multi") {
@@ -772,6 +777,11 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           deadline: 1_500_000,
           workingVariant: "draw_interaction",
           stageNodes: undefined,
+          stageMap: {
+            sketch: ["14", "22"],
+            refine: ["196", "199"],
+            detail: request.hd ? ["213", "96"] : ["213"],
+          },
         };
       }
       if (request.mode === "fast") {
@@ -823,6 +833,13 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           deadline: request.fast ? 240_000 : 480_000,
           workingVariant: request.fast ? "draw_fast" : "draw",
           stageNodes: ["43", "91"],
+          ...(request.fast ? {} : {
+            stageMap: {
+              sketch: ["43", "91"],
+              refine: ["196", "199"],
+              ...(request.hd ? { detail: ["96"] } : {}),
+            },
+          }),
         };
       }
       throw new Error(`unsupported draw mode: ${String(request.mode)}`);

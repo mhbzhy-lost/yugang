@@ -1,4 +1,4 @@
-import type { Graph } from "../engine.ts";
+import type { DrawStageNodeMap, Graph } from "../engine.ts";
 
 export type DrawMode = "single" | "fast" | "ref" | "multi";
 export type DrawRatio = "1:1" | "3:4" | "4:3" | "2:3" | "3:2" | "9:16" | "16:9";
@@ -70,6 +70,8 @@ export interface DrawBuiltGraph {
   readonly workingVariant: DrawWorkingVariant;
   /** 可选：触发 onDrawStage("sketch") 的 ComfyUI 节点 ID 集合；未声明时不挂 WS 阶段跟踪 */
   readonly stageNodes?: readonly string[];
+  /** 可选：多阶段进度节点映射（sketch / refine / detail）；声明后触发对应阶段机械回执 */
+  readonly stageMap?: DrawStageNodeMap;
 }
 
 export interface DrawBackend {

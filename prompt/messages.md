@@ -101,12 +101,14 @@ tool_timeout: 这个工具卡住超过半分钟了，先别重试，换个办法
 working_video: 我去把这个视频翻出来看看，稍等
 working_draw: 在画了，单人一张大概两分钟，稍等一下下
 working_draw_fast: 快速模式起笔，一分钟出头就好，稍等
-working_draw_interaction: 这张要先摆姿势构图，工序多，大概四分钟，稍等哦
+working_draw_interaction: 在画了，精修工序比较多，大概两分钟，稍等一下下
 working_qwen_draw: Qwen 在画了，分辨率高的话要一分钟上下，稍等
 working_meme_import: 新表情到货，我一张张过目
 working_meme_add: 正在把新表情收进柜子，一张张来
 working_restart: 我去重启一下，马上回来
-draw_stage_sketch: 线稿画好了，正在放大，别急
+draw_stage_sketch: 初稿画好了，正在一阶放大细化，别急
+draw_stage_refine: 一阶细化完成，正在二阶精修光影和纹理
+draw_stage_detail: 精修差不多了，正在做最后细节收尾，马上出图
 
 # 工具目录 section（tool_catalog）的渲染文案；行为说明在 prompt/runtime.md，这里只留标签与行格式
 tool_catalog_header: 当前可用的能力目录（按名字排序）：

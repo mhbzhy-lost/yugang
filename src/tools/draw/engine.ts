@@ -19,7 +19,8 @@ export async function runExclusive<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-export type DrawStage = "sketch";
+export type DrawStage = "sketch" | "refine" | "detail";
+export type DrawStageNodeMap = Partial<Readonly<Record<DrawStage, readonly string[]>>>;
 
 const DEFAULT_STAGE_NODES: readonly string[] = ["43", "91"];
 
@@ -56,8 +57,12 @@ export function comfyUrl(value: string): string {
   return url.origin;
 }
 
-function makeStageTracker(promptId: string, stageNodes: ReadonlySet<string>, onStage: (s: DrawStage) => void): (m: unknown) => void {
-  let stage = 0;
+function makeStageTracker(
+  promptId: string,
+  nodeToStage: ReadonlyMap<string, DrawStage>,
+  onStage: (s: DrawStage) => void,
+): (m: unknown) => void {
+  const fired = new Set<DrawStage>();
   return (message) => {
     if (typeof message !== "string") return;
     try {
@@ -65,16 +70,41 @@ function makeStageTracker(promptId: string, stageNodes: ReadonlySet<string>, onS
       if (event.type !== "executing" || event.data?.prompt_id !== promptId) return;
       const node = event.data?.node;
       if (typeof node !== "string") return;
-      if (stage < 1 && stageNodes.has(node)) { stage = 1; onStage("sketch"); }
+      const hit = nodeToStage.get(node);
+      if (hit && !fired.has(hit)) {
+        fired.add(hit);
+        onStage(hit);
+      }
     } catch { /* 非 JSON 帧忽略 */ }
   };
 }
 
-function openStageSocket(base: string, clientId: string, promptId: string, stageNodes: ReadonlySet<string>, onStage: (s: DrawStage) => void, signal?: AbortSignal): { close: () => void } {
+function buildNodeStageMap(stageNodes?: readonly string[], stageMap?: DrawStageNodeMap): Map<string, DrawStage> {
+  const map = new Map<string, DrawStage>();
+  if (stageMap) {
+    for (const [stage, nodes] of Object.entries(stageMap) as Array<[DrawStage, readonly string[] | undefined]>) {
+      if (!nodes) continue;
+      for (const n of nodes) map.set(n, stage);
+    }
+    return map;
+  }
+  const nodes = stageNodes ?? DEFAULT_STAGE_NODES;
+  for (const n of nodes) map.set(n, "sketch");
+  return map;
+}
+
+function openStageSocket(
+  base: string,
+  clientId: string,
+  promptId: string,
+  nodeToStage: ReadonlyMap<string, DrawStage>,
+  onStage: (s: DrawStage) => void,
+  signal?: AbortSignal,
+): { close: () => void } {
   try {
     const ws = new WebSocket(`${base.replace("http", "ws")}/ws?clientId=${clientId}`);
     ws.binaryType = "arraybuffer";
-    const onMessage = makeStageTracker(promptId, stageNodes, onStage);
+    const onMessage = makeStageTracker(promptId, nodeToStage, onStage);
     ws.addEventListener("message", (e) => onMessage((e as MessageEvent).data));
     ws.addEventListener("error", () => {});
     const shut = () => { try { ws.close(); } catch { /* closed */ } };
@@ -325,6 +355,8 @@ export interface ExecOpts {
   onStage?: (s: DrawStage) => void;
   /** 可选：触发 onStage("sketch") 的节点 ID；省略时兼容默认 ["43", "91"]，空数组不触发。 */
   stageNodes?: readonly string[];
+  /** 可选：多阶段节点映射（sketch / refine / detail）；声明后优先于 stageNodes。 */
+  stageMap?: DrawStageNodeMap;
   /** 可选：额外自定义加载节点的模型清单映射，与 DEFAULT_MODEL_FILE_FIELDS 合并。 */
   extraModelFileFields?: Readonly<Record<string, readonly string[]>>;
   /** 工具超时/宿主取消的合并信号；提交前取消 = 未提交（可重试），提交后取消 = 状态不明（不重 POST）。 */
@@ -343,9 +375,9 @@ export async function execGraph(url: string, graph: Graph, opts: ExecOpts): Prom
   await requireGraphModelFiles(base, graph, opts.extraModelFileFields, opts.signal);
   const id = randomUUID();
   const clientId = randomUUID();
-  const stageNodes = opts.stageNodes ?? DEFAULT_STAGE_NODES;
-  const sock = opts.onStage && stageNodes.length > 0
-    ? openStageSocket(base, clientId, id, new Set(stageNodes), opts.onStage, opts.signal)
+  const nodeToStage = buildNodeStageMap(opts.stageNodes, opts.stageMap);
+  const sock = opts.onStage && nodeToStage.size > 0
+    ? openStageSocket(base, clientId, id, nodeToStage, opts.onStage, opts.signal)
     : undefined;
   try {
     // 提交前最后一道取消闸：已取消就不 POST（onSubmitted 不执行，submitted 保持 false 可重试）

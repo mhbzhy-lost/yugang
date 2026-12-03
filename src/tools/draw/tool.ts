@@ -236,12 +236,19 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             state.submitted = true;
             deps.onLongWork?.(built.workingVariant, round);
           };
+          const hasStageTracking = Boolean(
+            stageCb && (built.stageNodes?.length || (built.stageMap && Object.keys(built.stageMap).length > 0)),
+          );
           return await exec(deps.comfyUrl!, built.graph, {
             deadline: built.deadline,
             outputNode: built.outputNode,
             outputType: built.outputType,
             onSubmitted,
-            ...(stageCb && built.stageNodes?.length ? { onStage: stageCb, stageNodes: built.stageNodes } : {}),
+            ...(hasStageTracking ? {
+              onStage: stageCb,
+              ...(built.stageNodes?.length ? { stageNodes: built.stageNodes } : {}),
+              ...(built.stageMap ? { stageMap: built.stageMap } : {}),
+            } : {}),
             ...(backend.extraModelFileFields ? { extraModelFileFields: backend.extraModelFileFields } : {}),
             signal: context.abortSignal,
           });

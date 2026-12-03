@@ -176,6 +176,11 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   });
   assert.equal(singleWithLora.workingVariant, "draw_interaction");
   assert.equal(singleWithLora.stageNodes, undefined);
+  assert.deepEqual(singleWithLora.stageMap, {
+    sketch: ["14", "22"],
+    refine: ["196", "199"],
+    detail: ["213"],
+  });
   assert.equal(singleWithLora.outputNode, "38");
   assert.equal(singleWithLora.outputType, "output");
   assert.equal(singleWithLora.deadline, 1_500_000);
@@ -909,6 +914,70 @@ test("execGraph 多架构模型与 LoRA 清单核对、未注册节点区分及 
       onStage: (s) => emptyStages.push(s),
     });
     assert.deepEqual(emptyStages, []);
+  } finally {
+    await server.close();
+  }
+});
+
+test("execGraph stageMap：多阶段顺序触发 sketch/refine/detail 且同阶段去重", async () => {
+  const { execGraph } = await import("../src/tools/draw/engine.ts");
+  let lastId = "";
+  let pushWs: ((payload: unknown) => void) | undefined;
+  let polls = 0;
+
+  const server = await withMockComfy((req, res, body) => {
+    const url = req.url ?? "";
+    if (url === "/queue") { sendJson(res, { queue_running: [], queue_pending: [] }); return; }
+    if (url === "/object_info/CheckpointLoaderSimple") {
+      sendJson(res, { CheckpointLoaderSimple: { input: { required: { ckpt_name: [["sdxl.safetensors"], {}] } } } });
+      return;
+    }
+    if (url === "/prompt") {
+      const parsed = JSON.parse(body) as { prompt_id: string };
+      lastId = parsed.prompt_id;
+      polls = 0;
+      sendJson(res, { prompt_id: lastId });
+      setTimeout(() => {
+        for (const node of ["14", "22", "196", "199", "213", "96"]) {
+          pushWs?.({ type: "executing", data: { prompt_id: lastId, node } });
+        }
+      }, 15);
+      return;
+    }
+    if (url.startsWith("/history/")) {
+      polls += 1;
+      if (polls < 3) { sendJson(res, {}); return; }
+      sendJson(res, {
+        [lastId]: {
+          status: { status_str: "success", completed: true },
+          outputs: { "9": { images: [{ filename: "ok.png", type: "temp", subfolder: "" }] } },
+        },
+      });
+      return;
+    }
+    if (url.startsWith("/view?")) {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(PNG);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  }, (send) => { pushWs = send; });
+
+  try {
+    const fired: string[] = [];
+    await execGraph(server.url, {
+      "1": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: "sdxl.safetensors" } },
+    }, {
+      deadline: 5000,
+      pollIntervalMs: 25,
+      outputNode: "9",
+      outputType: "temp",
+      stageMap: { sketch: ["14", "22"], refine: ["196", "199"], detail: ["213", "96"] },
+      onSubmitted: () => {},
+      onStage: (s) => fired.push(s),
+    });
+    assert.deepEqual(fired, ["sketch", "refine", "detail"]);
   } finally {
     await server.close();
   }
