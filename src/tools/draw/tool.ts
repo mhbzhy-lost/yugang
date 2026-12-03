@@ -43,6 +43,9 @@ const MODE_LABELS: Readonly<Record<DrawMode, string>> = {
   multi: "双人同框",
 };
 
+/** 暂时在 tool 入口屏蔽双人专用管线（后端代码保留，待 RSMultiCharacterSampler 真机验证后再放开）。 */
+const MULTI_PIPELINE_ENABLED = false;
+
 /** 提交前二次复核发现画图已被热关闭：在 onSubmitted 回调里抛出，阻止真正 POST，且不置 submitted。 */
 class DrawDisabledError extends Error {}
 
@@ -143,7 +146,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       const isFast = args.fast === true;
 
       // 5. 按 backend.capabilities 严格能力校验（不做隐式降级）
-      if (!backend.capabilities.modes[mode]) {
+      if ((!MULTI_PIPELINE_ENABLED && mode === "multi") || !backend.capabilities.modes[mode]) {
         throw new Error(renderTemplate(deps.prompts.messages["draw_mode_unsupported"] ?? "{{mode}}", { mode: MODE_LABELS[mode] }));
       }
       if (isFast && !backend.capabilities.modes.fast) {

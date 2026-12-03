@@ -423,6 +423,29 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
   assert.deepEqual(gMulti.graph["74"]?.inputs.clip, ["93", 1]);
   assert.ok(String(gMulti.graph["60"]?.inputs.base_prompt).includes("holding hands"));
   assert.ok(!String(gMulti.graph["60"]?.inputs.base_prompt).includes("score_"));
+
+  // single 管线直出 2girls / no humans 时不强加 "1girl, solo"
+  const gTwoGirls = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "2girls, holding hands, sunset",
+    width: 912,
+    height: 1216,
+    hd: false,
+  });
+  const twoPos = String(gTwoGirls.graph["7"]?.inputs.text);
+  assert.ok(twoPos.includes("2girls, holding hands, sunset"));
+  assert.ok(!twoPos.includes("1girl, solo"));
+
+  const gScenery = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "no humans, mountain lake at dawn",
+    width: 1216,
+    height: 912,
+    hd: false,
+  });
+  assert.ok(!String(gScenery.graph["7"]?.inputs.text).includes("1girl, solo"));
 });
 
 test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae 接线精确，fast 跳过 Stage 2b", async () => {

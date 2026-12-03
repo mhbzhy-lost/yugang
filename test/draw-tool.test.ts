@@ -326,14 +326,14 @@ test("全部 7 类严格能力预检：均在 onLongWork / onSubmitted 前拒绝
     characters: [{ description: "a" }, { description: "b" }],
     framing: "wide",
   }, "conv-r1", "r1");
-  assert.equal(framingErr, h.prompts.messages["draw_composition_unsupported"]);
+  assert.match(framingErr, /双人同框模式/);
 
   const spacingErr = await h.expectReject({
     prompt: "park",
     characters: [{ description: "a" }, { description: "b" }],
     spacing: "apart",
   }, "conv-r1", "r1");
-  assert.equal(spacingErr, h.prompts.messages["draw_composition_unsupported"]);
+  assert.match(spacingErr, /双人同框模式/);
 
   // 4. fake_sdxl 跨族无画风 LoRA
   h.setBackend("fake_sdxl");
@@ -374,18 +374,16 @@ test("跨模型族角色 LoRA 自动降级纯 tag，同族带 LoRA，ref + fast 
   assert.ok(sdxlSingle.role?.inject.length);
   assert.equal(sdxlSingle.role?.lora, undefined);
 
-  await h.run({
+  // 双人专用管线当前在 tool 入口暂时屏蔽，即使后端允许 multi 也会直接拒绝
+  const multiBlockedErr = await h.expectReject({
     prompt: "cafe",
     characters: [{ character: "claude", description: "sitting left" }, { description: "standing right" }],
   }, "conv-fam-3", "r1");
-  const sdxlMulti = h.builds[2]!.request;
-  assert.equal(sdxlMulti.mode, "multi");
-  assert.ok(sdxlMulti.parts?.[0]?.role?.inject.length);
-  assert.equal(sdxlMulti.parts?.[0]?.role?.lora, undefined);
+  assert.match(multiBlockedErr, /双人同框模式/);
 
   // fake_sdxl 传 ref + fast: true → mode === "ref" 且 fast === true
   await h.run({ prompt: "redraw", ref: "inbound/ref.png", fast: true }, "conv-fam-4", "r1");
-  const sdxlRefFast = h.builds[3]!.request;
+  const sdxlRefFast = h.builds[2]!.request;
   assert.equal(sdxlRefFast.mode, "ref");
   assert.equal(sdxlRefFast.fast, true);
   assert.equal(h.uploadCalls.length, 1);

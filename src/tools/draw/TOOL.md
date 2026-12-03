@@ -7,9 +7,11 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 用户消息里出现 **qwen-image** 关键词（或明确要「Qwen 画的」）时改用 qwen_draw——那是另一条
 自然语言管线；本地底模（Anima 族与 `Krea 2 Anime-tuned`）一律吃英文 danbooru tag，别写成自然语言长句。
 
-画图工作流由你选择的 **底模（`model`）与模式（默认单人 / `fast` 快速 / `characters` 双人 / `ref` 改图 / 空 prompt 自定义）共同自动匹配**，无需关心底层 ComfyUI 节点。不传 `model` 时沿用主人在 `fish.config.json` 中 `drawBackend` 配置的默认底模。内置可选底模：
-- Anima 族（`DeltaMix 3.8B V8` 默认、`Anima DeltaMix 2.9B V8`、`MiaoMiao_Anima_LH3D2.9B_1.0`、`NovaAnimeAMV70`、`HoocH_Hentai_v20`、`oneObsessionAnima_v40`）：吃英文 danbooru tag，共享角色与画风 LoRA；其中 `MiaoMiao_Anima_LH3D2.9B_1.0` 偏 3D/2.5D 渲染质感，`oneObsessionAnima_v40` 仅支持单人/快速/改图，不支持双人 `characters`。
-- Krea2 族（`Krea 2 Anime-tuned`，Krea 2 Anime-tuned）：吃英文 danbooru tag/短语（逗号分隔，支持 `-tag` 行内排除，后端内置 Capgen 自动装配为模型训练风格长句）；默认 2 步 Raw + 6 步 Turbo 混合出图，`fast` 走 8 步纯 Turbo；支持单人/快速/改图/高清，不支持双人 `characters` 与 `style`（传 `character` 时仅注入外观描述、不挂 LoRA）。
+画图工作流由你选择的 **底模（`model`）与模式（默认新画质管线 / `fast` 快速 / `ref` 改图 / 空 prompt 自定义）共同自动匹配**，无需关心底层 ComfyUI 节点。不传 `model` 时沿用主人在 `fish.config.json` 中 `drawBackend` 配置的默认底模。内置可选底模：
+- Anima 族（`DeltaMix 3.8B V8` 默认、`Anima DeltaMix 2.9B V8`、`MiaoMiao_Anima_LH3D2.9B_1.0`、`NovaAnimeAMV70`、`HoocH_Hentai_v20`、`oneObsessionAnima_v40`）：吃英文 danbooru tag，共享角色与画风 LoRA；其中 `MiaoMiao_Anima_LH3D2.9B_1.0` 偏 3D/2.5D 渲染质感。
+- Krea2 族（`Krea 2 Anime-tuned`，Krea 2 Anime-tuned）：吃英文 danbooru tag/短语（逗号分隔，支持 `-tag` 行内排除，后端内置 Capgen 自动装配为模型训练风格长句）；默认 2 步 Raw + 6 步 Turbo 混合出图，`fast` 走 8 步纯 Turbo；支持单人/快速/改图/高清，不支持 `style`（传 `character` 时仅注入外观描述、不挂 LoRA）。
+
+**重要（双人/多人诉求）**：双人专用管线（`characters` / `framing` / `spacing`）当前已在入口暂时屏蔽，**切勿传 `characters`**。任何单人、双人、多人或场景诉求都一律直接走默认已验证的新画质管线——双人/多人时在 `prompt` 里明确写出人数与各自外貌、站位和互动即可（如 `2girls, ...`、`1girl, 1boy, ...`）。
 
 不同底模支持的模式与能力不同；若所选底模不支持某项模式或参数（如快速模式、改图、高清、双人同框、某模式下的 style 或双人构图参数），工具会在提交前直接返回明确拒绝原因，不会静默降级——按提示换底模、去掉对应参数或调整写法后重试即可。
 
@@ -18,7 +20,7 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 - 改图：填 ref，整张图按 prompt 重画。ref 认媒体目录内的 inbound/… 或 gen/…；
   改图沿用参考图比例，ratio 不生效。
 
-非人物题材（风景/动物/物品）建议传 `fast: true`；有明确人物或双人互动需求时用默认单人从零画或双人 `characters`。
+非人物题材（风景/动物/物品）建议传 `fast: true` 或在 `prompt` 写 `no humans`；人物、双人或多人互动需求一律走默认新画质管线（不传 `characters`）。
 
 看不到图的内容就别猜原图长什么样。失败时把错误告诉用户、可以改描述重试，
 不要换别的工具、也不要假装画好了。用户点名云端/在线画图时不在此处。
@@ -55,27 +57,9 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 
 用户明确要「快一点 / 赶时间 / 随便画画」时传 `fast: true`（速度更快、细节略少）；平时不传。`fast` 不能与 `hd`、双人 `characters` 同时传。
 
-## 双人
+## 双人 / 多人（当前走默认新管线）
 
-双人同框必须传 `characters`，恰好两项。每项写 description（英文 tag/短语，规则同 prompt）：挂了角色的只写动作、表情、服装；普通人写清外貌。人数不用写。命名角色默认传 `characters[].character`；仅当用户明确说「不挂 LoRA / 用 tag 直出」时才省去 `character` 键、自己在 description 写外观特征。
-双人不支持顶层 `character`、`style`、`ref`；`hd` 是否可用取决于当前底模能力。
-
-两人的 description 必须互相区分：姿态、朝向、所在侧（左/右、前/后）或服装至少一项不同，
-并写明谁对谁做什么（A 牵着 B、B 靠在 A 肩上）。禁止两人写近乎相同的动作与朝向
-（如都「坐着仰头看天」）——两人特征容易发生融合。
-两人做同一件事时也要给各自不同的身体锚点：如一人盘腿坐左侧仰头、一人跪坐右侧扶膝。
-
-双人只需选景别和间距，不传坐标或矩形尺寸；这两项只用于 `characters`（且部分底模不支持时会在预检拒绝）。
-
-- framing 默认 normal：普通画面、中景或近景在 prompt 自然描述，人物动作和互动也可写入。
-  用户没有明确要求远景时保持默认；近景用提示词表达。
-- 用户明确要求远景、环境为主时传 framing: wide。此时 prompt 只写场景、环境与光照；
-  两个人的动作、前后关系和互动写各自 description，避免公共描述再次生成一组人物。
-  不额外手写 wide shot、very wide shot 或 distant small figures；远景效果由工具提供，
-  不承诺人物缩到精确比例。
-- spacing 默认 together：两人靠近，牵手、拥抱、依偎等接触动作保持这个选项。
-  只有用户明确要求两人隔开且无身体接触动作时才传 apart；远景不等于两人彼此远离。
-  默认时可省略这两个参数。
+双人专用参数 `characters`、`framing`、`spacing` 当前已暂时屏蔽，传入会被入口拒绝。画双人或多人时直接走默认管线：在 `prompt` 开头写明人数（如 `2girls`、`1girl, 1boy`），分别写清两人的发色、瞳色、服装、左右站位与互动关系（用 `and` 显式绑定特征防串味）；若需指定一名角色 LoRA，仍可传顶层 `character`。
 
 出图后宿主自动经 outbox 发出，不用再调 say_media 重发；只有回执说自动发送失败时，才用 say_media 把 gen/ 图补发。
 一轮最多画一次；确认提交失败或预检被拒不消耗次数，提交状态不明时本轮不能重试。
