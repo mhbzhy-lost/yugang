@@ -30,15 +30,15 @@ export function baseChatKeyOf(mappingKey: string): string {
  * group()，映射为空会让 section("memory") 打穿前缀缓存、recallMemoryHint 失效、compactor 跳过
  * 抽取。worker:* 键不登记。返回已登记的 conversationId 列表（供幂等补刷快照）。
  */
-export async function warmMemoryMappings(state: FishBase & { harness: Harness }): Promise<string[]> {
+export async function warmMemoryMappings(state: FishBase & { harness: Harness }): Promise<ConversationId[]> {
   const chats = await state.harness.snapshot(ChatsDoc, state.ctx);
-  const ids: string[] = [];
+  const ids: ConversationId[] = [];
   for (const [mappingKey, id] of Object.entries(chats?.chats ?? {})) {
     if (mappingKey.startsWith("worker:") || typeof id !== "number") continue;
     const conversationId = String(id);
     state.memoryKeyByConversation.set(conversationId, memoryKeyOf(mappingKey));
     state.chatKeyByConversation.set(conversationId, baseChatKeyOf(mappingKey));
-    ids.push(conversationId);
+    ids.push(id as ConversationId);
   }
   return ids;
 }
@@ -101,7 +101,7 @@ export async function installMemorySnapshot(
   try {
     for (const id of await warmMemoryMappings(state)) {
       try {
-        await ensureMemorySnapshot(id as ConversationId);
+        await ensureMemorySnapshot(id);
       } catch (err) {
         console.warn("[鱼缸] 记忆快照启动补刷失败", err instanceof Error ? err.message : err);
       }

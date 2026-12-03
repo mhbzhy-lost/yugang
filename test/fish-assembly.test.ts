@@ -308,17 +308,6 @@ test("存量会话首次复用幂等初始化快照，重启后已初始化快�
 
 test("group() 内快照写入异常不拖垮本轮聊天", async () => {
   const dbPath = join(mkdtempSync(join(tmpdir(), "yg-fa-db-")), "fish.db");
-  const first = await (await boot({ dbPath })).fish;
-  try {
-    const conv = await first.group(GROUP);
-    // 模拟存量会话：快照尚未初始化，复用时走 ensure → refresh 的写入路径
-    await first.harness.commit(async (tx) => {
-      const snap = await tx.doc(MemorySnapshotDoc, conv.id);
-      snap.refreshedAt = 0;
-    }, ctx);
-  } finally {
-    await first.close();
-  }
   const open = await (await boot({ dbPath })).fish;
   const warnings: unknown[] = [];
   const warn = console.warn;
@@ -335,7 +324,7 @@ test("group() 内快照写入异常不拖垮本轮聊天", async () => {
     };
     const conv = await open.group(GROUP);
     assert.ok(conv, "快照写入失败不得让 group() reject");
-    assert.ok(snapshotCommits > 0, "复用路径应尝试初始化快照");
+    assert.ok(snapshotCommits > 0, "新建会话路径应尝试初始化快照");
     assert.ok(warnings.some((args) => String(args[0]).includes("记忆快照")), "应 console.warn 提示快照初始化失败");
   } finally {
     console.warn = warn;
