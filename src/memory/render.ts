@@ -19,30 +19,34 @@ const FEEDBACK_BUDGET = 300;
  *  （锚点发送者 + 最近背景发言者，顺序即优先级），这里再机械封顶。 */
 const PRESENCE_SPEAKERS_CAP = 5;
 
-export function renderMemory(state: MemoryState, scope: RoundScope | undefined, messages: Record<string, string>): string | undefined {
-  if (!scope) return undefined;
-  const loreHeader = sectionSafe(messages["memory_lore_header"] ?? "");
-  const peopleHeader = sectionSafe(messages["memory_people_header"] ?? "");
-  const cardsHeader = sectionSafe(messages["memory_cards_header"] ?? "");
+/** 轮内动态召回段落（[记忆参考]）的固定前缀；compact.ts 据此剥离该尾段，文案 key
+ *  memory_recall_header 必须以它开头。 */
+export const MEMORY_RECALL_PREFIX = "[记忆参考]";
 
-  const blocks: string[][] = [];
-
-  // 主人评价（/评 批准落地的 feedback fact）：机械加权置顶——本块永远排在 section
-  // 最前（feedback 加权是 at+hits 之外的额外机械规则；块内排序仍照 at+hits 组合：
-  // 零命中沉底、更新的在前）；renderChars 裁剪从后往前，评价块因此最后才被裁。
-  // 渲染只读（零写入），一行摘要 = meta（方向/日期/被评摘要/统计）与 text（主人原话）
-  const feedbackLines: string[] = [];
+/** 头部稳定块：只渲染有效 feedback（/评 批准落地的评价 fact）。机械加权置顶（at+hits
+ *  排序：零命中沉底、更新的在前），≤ FEEDBACK_BUDGET。渲染只读（零写入）。 */
+function renderFeedbackLines(state: MemoryState): string[] {
   const topFeedback = [...(state.feedback ?? [])]
     .filter((fact): fact is MemoryFact & { kind: "feedback"; meta: FeedbackFactMeta } =>
       fact.invalidAt === undefined && fact.kind === "feedback" && fact.meta !== undefined)
     .sort((a, b) => byAgeHits(b, a))
     .slice(0, MEMORY_CAPS.feedbackRender);
+  const feedbackLines: string[] = [];
   for (const fact of topFeedback) {
     const line = `- 主人评价${fact.meta.direction}（${fact.meta.day}）：${sectionSafe(fact.text)}｜针对：${sectionSafe(fact.meta.targetSummary)}｜${sectionSafe(fact.meta.statsLine)}`;
     if (feedbackLines.join("\n").length + line.length + 1 > FEEDBACK_BUDGET) break;
     feedbackLines.push(line);
   }
-  if (feedbackLines.length > 0) blocks.push(feedbackLines);
+  return feedbackLines;
+}
+
+/** 轮内动态块：按 scope 命中的 people / lore / cards，顺序即裁剪优先级（从后往前裁，
+ *  在场画像最先保住）。各块自限 PERSON_BUDGET / LORE_BUDGET / CARDS_BUDGET。 */
+function renderDynamicBlocks(state: MemoryState, scope: RoundScope, messages: Record<string, string>): string[][] {
+  const loreHeader = sectionSafe(messages["memory_lore_header"] ?? "");
+  const peopleHeader = sectionSafe(messages["memory_people_header"] ?? "");
+  const cardsHeader = sectionSafe(messages["memory_cards_header"] ?? "");
+  const blocks: string[][] = [];
 
   // 关于在场的人（画像在场优先，T10）：scope.speakers 顺序 = 注入优先级（锚点发送者
   // 在前、最近背景发言者其后），机械封顶 PRESENCE_SPEAKERS_CAP 位；每人 ≤240 字
@@ -88,13 +92,59 @@ export function renderMemory(state: MemoryState, scope: RoundScope | undefined, 
     cardLines.push(line);
   }
   if (cardLines.length > (cardsHeader ? 1 : 0)) blocks.push(cardLines);
+  return blocks;
+}
 
-  const headers = new Set([loreHeader, peopleHeader, cardsHeader].filter((line) => line.length > 0));
-  const lines = blocks.flat();
-  // 总长超 renderChars：按完整行从后往前裁，不截断标记
-  while (lines.length > 0 && lines.join("\n").length > MEMORY_CAPS.renderChars) lines.pop();
-  // 裁完只剩标题的行也一并去掉，避免空 section
-  while (lines.length > 0 && headers.has(lines[lines.length - 1])) lines.pop();
+/** 小标题集合：裁剪后末尾若只剩孤立小标题则一并去掉，避免空 section。 */
+function dynamicHeaders(messages: Record<string, string>): Set<string> {
+  return new Set(
+    ["memory_lore_header", "memory_people_header", "memory_cards_header"]
+      .map((key) => sectionSafe(messages[key] ?? ""))
+      .filter((line) => line.length > 0),
+  );
+}
+
+/** 超预算按完整行从后往前裁（不截断行、不切碎标记），再清掉末尾孤立小标题。 */
+function trimLinesFromTail(lines: string[], budget: number, headers: Set<string>): string[] {
+  const kept = [...lines];
+  while (kept.length > 0 && kept.join("\n").length > budget) kept.pop();
+  while (kept.length > 0 && headers.has(kept[kept.length - 1])) kept.pop();
+  return kept;
+}
+
+/** 头部稳定记忆 section（整页冻结，仅在建会话与 compact 换页后刷新，保护前缀缓存）：
+ *  只有有效 feedback 时才返回，否则 undefined。 */
+export function renderStableMemorySection(state: MemoryState, messages: Record<string, string>): string | undefined {
+  const feedbackLines = renderFeedbackLines(state);
+  if (feedbackLines.length === 0) return undefined;
+  const header = messages["memory_section_header"] ?? "";
+  return [header, ...feedbackLines].filter((line) => line.length > 0).join("\n");
+}
+
+/** 轮内动态召回（[记忆参考]）：只渲染命中 scope 的 people/lore/cards，不含 feedback。
+ *  正文总预算 MEMORY_CAPS.dynamicRenderChars（按完整行从后往前裁，在场人物优先保住），
+ *  裁完后再拼 memory_recall_header。无 scope 或无命中返回 undefined。 */
+export function renderDynamicMemoryHint(
+  state: MemoryState,
+  scope: RoundScope | undefined,
+  messages: Record<string, string>,
+): string | undefined {
+  if (!scope) return undefined;
+  const headers = dynamicHeaders(messages);
+  const lines = trimLinesFromTail(renderDynamicBlocks(state, scope, messages).flat(), MEMORY_CAPS.dynamicRenderChars, headers);
+  if (lines.length === 0) return undefined;
+  return `${messages["memory_recall_header"] ?? ""}\n${lines.join("\n")}`;
+}
+
+/** 兼容入口：稳定块（feedback，不带 section 标题）+ 轮内动态块，总长受 MEMORY_CAPS.renderChars。 */
+export function renderMemory(state: MemoryState, scope: RoundScope | undefined, messages: Record<string, string>): string | undefined {
+  if (!scope) return undefined;
+  const headers = dynamicHeaders(messages);
+  const lines = trimLinesFromTail(
+    [renderFeedbackLines(state), ...renderDynamicBlocks(state, scope, messages)].flat(),
+    MEMORY_CAPS.renderChars,
+    headers,
+  );
   if (lines.length === 0) return undefined;
   return lines.join("\n");
 }

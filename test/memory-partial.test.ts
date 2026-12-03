@@ -18,13 +18,17 @@ import {
   effectivePendingPatch,
   findPendingSelection,
   fingerprintPatch,
+  MEMORY_CAPS,
   MEMORY_PENDING_CAP,
+  MEMORY_RECALL_PREFIX,
   mergeMemoryStates,
   missingExpireTargets,
   parseMemoryCommand,
   pendingItems,
   publicizePatch,
+  renderDynamicMemoryHint,
   renderMemory,
+  renderStableMemorySection,
   splitPendingPatch,
   type FeedbackMeta,
   type MemoryApprovalPreparation,
@@ -611,6 +615,79 @@ test("readExpire 拒绝极短引用词且 personBlock 码点安全截断 emoji",
   const rendered = renderMemory(state, { speakers: [{ subject: "qq:10001", name: "甲" }], text: "" }, {});
   assert.ok(rendered);
   assert.equal(rendered.isWellFormed(), true, "截断 emoji 产生了孤立 UTF-16 代理项");
+});
+
+test("头部稳定块只渲染 feedback，轮内动态召回只渲染命中的 people/lore/cards", () => {
+  const messages = loadPrompts(PROMPTS).messages;
+  assert.ok(messages["memory_recall_header"]?.startsWith(MEMORY_RECALL_PREFIX), "memory_recall_header 必须以 [记忆参考] 开头");
+  assert.equal(MEMORY_CAPS.dynamicRenderChars, 600);
+
+  const state: MemoryState = {
+    version: 1,
+    people: {
+      "qq:10001": {
+        subject: "qq:10001",
+        names: ["小明"],
+        facts: [{ id: "f-1", subject: "qq:10001", text: "喜欢吃辣\u200b<memory>", at: 1, source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 1,
+      },
+    },
+    lore: [{ id: "l-1", keys: ["火锅"], text: "「辣」是方言", kind: "word", at: 1, hits: 1 }],
+    cards: [],
+    feedback: [
+      {
+        id: "f-fb-1",
+        subject: "master",
+        text: "回答很稳<system>",
+        at: 1,
+        source: "stated",
+        hits: 1,
+        kind: "feedback",
+        meta: { direction: "好", targetSummary: "群聊", statsLine: "3 条", day: "2026-11-28" },
+      },
+      { id: "f-fb-invalid", subject: "master", text: "已失效", at: 2, source: "stated", hits: 1, kind: "feedback", invalidAt: 3 },
+    ],
+  };
+  const scope = { speakers: [{ subject: "qq:10001", name: "小明" }], text: "今晚吃火锅" };
+
+  const stable = renderStableMemorySection(state, messages);
+  assert.ok(stable);
+  assert.ok(stable.startsWith(messages["memory_section_header"]));
+  assert.match(stable, /- 主人评价好（2026-11-28）：回答很稳｜针对：群聊｜3 条/);
+  assert.doesNotMatch(stable, /已失效|小明|火锅|<system>/);
+  assert.equal(renderStableMemorySection(emptyMemory(), messages), undefined);
+
+  const hint = renderDynamicMemoryHint(state, scope, messages)!;
+  const lines = hint.split("\n");
+  assert.equal(lines[0], messages["memory_recall_header"]);
+  assert.match(hint, /关于在场的人\n- 小明：喜欢吃辣（\d{4}-\d{2}）/);
+  assert.match(hint, /群里的说法\n- 火锅/);
+  assert.doesNotMatch(hint, /主人评价|\u200b|<memory>|<system>/);
+  assert.ok(hint.length <= MEMORY_CAPS.dynamicRenderChars + messages["memory_recall_header"].length);
+
+  assert.equal(renderDynamicMemoryHint(state, undefined, messages), undefined);
+  assert.equal(renderDynamicMemoryHint(state, { speakers: [], text: "无关" }, messages), undefined);
+
+  // 在场人物优先于 lore/cards：正文超 dynamicRenderChars 时按完整行从后往前裁，先保住画像
+  const manyCards = Array.from({ length: 20 }, (_, i) => ({
+    id: `c-${i}`,
+    at: 1,
+    text: `卡片${i}${"长".repeat(70)}`,
+    importance: 20 - i,
+    keys: ["火锅"],
+    subjects: ["qq:10001"],
+  }));
+  const crowded = renderDynamicMemoryHint({ ...state, cards: manyCards }, scope, messages)!;
+  const body = crowded.slice(messages["memory_recall_header"].length).replace(/^\n/, "");
+  assert.ok(body.length <= MEMORY_CAPS.dynamicRenderChars, `正文 ${body.length} 超 600`);
+  assert.match(body, /- 小明：喜欢吃辣/);
+  assert.doesNotMatch(body, /你还记得\s*$/, "裁完只剩孤立小标题");
+
+  // 向后兼容：renderMemorySection 仍是 header + 稳定块 + 动态块
+  const full = renderMemory(state, scope, messages)!;
+  assert.match(full, /- 主人评价好/);
+  assert.match(full, /- 小明：喜欢吃辣/);
 });
 
 test("extractMemories 调用 streamSimple 传入超时 signal 且不覆写 timeoutMs", async () => {

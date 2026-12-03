@@ -135,7 +135,8 @@ export const FEEDBACK_MASTER_TEXT_CHARS = 200;
 
 /**
  * 硬上限：写死在代码里，机械执行。
- * renderChars 是单次 section 渲染总长；knownChars 是喂给抽取器的已知记忆输入上限。
+ * renderChars 是单次 section 渲染总长；dynamicRenderChars 是轮内动态召回正文总长；
+ * knownChars 是喂给抽取器的已知记忆输入上限。
  */
 export const MEMORY_CAPS: {
   people: number;
@@ -160,6 +161,8 @@ export const MEMORY_CAPS: {
   feedbackTargetSummaryChars: number;
   feedbackStatsLineChars: number;
   feedbackRender: number;
+  /** 轮内动态召回（[记忆参考]）正文总预算，不含标题；按完整行从后往前裁。 */
+  dynamicRenderChars: number;
 } = {
   people: 12,
   factsPerPerson: 8,
@@ -184,6 +187,7 @@ export const MEMORY_CAPS: {
   feedbackTargetSummaryChars: FEEDBACK_TARGET_SUMMARY_CHARS,
   feedbackStatsLineChars: 120,
   feedbackRender: 3,
+  dynamicRenderChars: 600,
 };
 
 /** 单条 fact 文本上限（抽取提示词同值：facts 每条一句话）。 */
