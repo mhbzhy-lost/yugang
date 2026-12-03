@@ -41,8 +41,8 @@ const CATEGORY: Record<number, string> = { 0: "通用", 1: "画师", 3: "作品"
 /** 总表触发词：模型想挑 LoRA 时不需要猜类别，直接查空或这些词。 */
 const LIST_WORDS = new Set(["", "lora", "lora表", "词表", "列表", "list"]);
 const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "style"];
-const LIST_BUDGET = 700;
-const DETAIL_BUDGET = 1200;
+const LIST_BUDGET = 2400;
+const DETAIL_BUDGET = 1400;
 const RELATED_LIMIT = 3;
 const SIBLING_LIMIT = 4;
 const MAX_KEYWORD_LENGTH = 200;
@@ -138,7 +138,20 @@ function renderList(deps: ToolPackageDeps, entries: readonly CharacterEntry[]): 
   return `${compact.slice(0, LIST_BUDGET - 1)}…`;
 }
 
-/** 条目详情：头部元数据 + 分段（总预算），叠加 danbooru 参考、hint 与同系列。 */
+function isSameCharacterVariant(a: CharacterEntry, b: CharacterEntry): boolean {
+  if (a.lora === b.lora) return true;
+  const baseA = a.key.split("_")[0]!;
+  const baseB = b.key.split("_")[0]!;
+  return baseA.length >= 3 && baseA === baseB;
+}
+
+function pickSiblings(entry: CharacterEntry): CharacterEntry[] {
+  const others = listCharacters(entry.group).filter((item) => item.key !== entry.key);
+  const variants = others.filter((item) => isSameCharacterVariant(entry, item));
+  if (variants.length >= SIBLING_LIMIT) return variants;
+  const rest = others.filter((item) => !isSameCharacterVariant(entry, item)).slice(0, SIBLING_LIMIT - variants.length);
+  return [...variants, ...rest];
+}
 function renderDetail(deps: ToolPackageDeps, rows: readonly Row[], entry: CharacterEntry, keyword: string): string {
   const messages = deps.prompts.messages;
   const isStyle = entry.group === "style";
@@ -163,7 +176,7 @@ function renderDetail(deps: ToolPackageDeps, rows: readonly Row[], entry: Charac
   }
   const hintKey = isStyle ? messages["tags_style_hint"] : messages["tags_character_hint"];
   trailer.push(renderTemplate(hintKey ?? "{{key}}", { key: entry.key }));
-  const siblings = listCharacters(entry.group).filter((item) => item.key !== entry.key).slice(0, SIBLING_LIMIT);
+  const siblings = pickSiblings(entry);
   if (siblings.length > 0) {
     trailer.push(renderTemplate(messages["tags_siblings"] ?? "{{list}}", {
       list: siblings.map((item) => `${item.key} · ${item.name}`).join(" · "),
