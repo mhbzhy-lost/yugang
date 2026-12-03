@@ -4,6 +4,7 @@
  * `harness.ts` 继续 re-export 这些名字，外部 importer 不用改。
  */
 import type { Models } from "@earendil-works/pi-ai/models";
+import type { GeminiSearchConfig } from "../external/x-search.ts";
 import type {
   AnyTask,
   Conversation,
@@ -55,6 +56,10 @@ export interface FishOptions {
   mediaRoot: string;
   /** DeepSeek Search API 的 key；给了才有联网搜索能力。 */
   searchKey?: string;
+  /** x_search 拉推文（FxTwitter / Syndication / grounding 解跳转）用的 7897 代理地址；未传时默认由 resolveXSearchProxy() 自动适配。 */
+  xSearchProxy?: string;
+  /** x_search 关键词分支的 Gemini Google Search 通道；缺了关键词分支报 x_search_noconfig。 */
+  geminiSearch?: GeminiSearchConfig;
   /** 百炼 Token Plan Wan 通道（models.wan_image）：apiKey 只在内存中使用；wan_gif（视频转 GIF）消费，远程静态生图已收归 draw_remote。 */
   wanImage?: {
     apiKey: string;

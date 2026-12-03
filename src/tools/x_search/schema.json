@@ -1,0 +1,28 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "搜索关键词（1–80 字，自由中文/英文；不要手写 site:/after:/before: 算子），或单条 X/Twitter 推文链接（直接拉该条详情）。传了 author 时可省略，直接看该账号最新推文"
+      },
+      "author": {
+        "type": "string",
+        "description": "可选：X 用户名（1–15 位字母数字下划线，带不带 @ 都行）。传了就直接拉该账号最新推文；同时传 query 时按关键词过滤。传推文链接时不要传 author"
+      },
+      "days": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3650,
+        "description": "只看最近 N 天内发布的内容；缺省 30，0 为不限时间（关键词搜索时作时间范围提示）"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8,
+        "description": "返回条数；缺省 5"
+      }
+    },
+    "additionalProperties": false
+  }
+}

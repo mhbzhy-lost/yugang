@@ -1,0 +1,14 @@
+{
+  "x_search_query": "query 与 author 至少得给一个：搜索词 1 到 80 字，或传 author 直接看某账号的推文",
+  "x_search_author": "author 得是 X 用户名（1–15 位字母数字下划线）；传了推文链接时不要再传 author",
+  "x_search_bad_days": "days 必须是 0 到 3650 之间的整数",
+  "x_search_bad_limit": "limit 必须是 1 到 8 之间的整数",
+  "x_search_noconfig": "没有配置 Gemini 搜索通道，搜不了 X；有推文链接的话直接把链接当 query 传进来，或传 author 看某账号的推文",
+  "x_search_round_missing": "当前轮次不可用，无法搜索",
+  "x_search_used": "这一轮已经搜过三次 X 了，直接从刚拿到的推文里挑就行",
+  "x_search_failed": "X 检索没成功（{{query}}）：{{reason}}",
+  "x_search_empty": "这轮没搜到相关的推文，换个关键词或放宽时间窗再试",
+  "x_search_timeline_empty": "@{{author}} 最近没有符合条件的推文",
+  "x_search_timeline_nofilter": "@{{author}} 最近没有提到「{{query}}」的推文，以下是该账号最新推文：",
+  "x_search_summary_header": "没检索到具体推文链接，以下是 Google Search 的检索摘要与真实来源（未拉取推文详情）："
+}

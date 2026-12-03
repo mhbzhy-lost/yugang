@@ -71,6 +71,7 @@ import { UsageDoc } from "@earendil-works/pi-durable";
 // 不可信文本清洗见 src/external/sanitize.ts，新闻取料客户端见 src/external/news-client.ts，
 // 视频浏览门与 viewed 登记见 src/external/video-browse.ts。
 import { createScheduler, jobsHandleOf, nodeTimers, type Scheduler } from "../external/scheduler.ts";
+import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { SlangStore } from "../slang/store.ts";
 import {
   addEmbedUsage,
@@ -561,6 +562,8 @@ export async function bootRuntime(): Promise<void> {
       return undefined;
     }
   })(),
+  // x_search 关键词搜索：Gemini 订阅渠道（cliproxyapi-gemini 优先）走 google_search；apiKey 只驻内存，缺了关键词分支报 x_search_noconfig
+  geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
   // wan_gif 通道：models.wan_image 省略 = wan_gif 不可用（不隐式兜底模型名）
   wanImage: modelSelection.wanImage
     ? {

@@ -136,6 +136,10 @@ export interface ToolPackageDeps {
   visionFallbackModel?: { provider: string; modelId: string };
   /** DeepSeek Search API 的 key；有才具备联网搜索能力。 */
   searchKey?: string;
+  /** x_search 拉 FxTwitter 推文详情用的代理地址；未传时默认由 resolveXSearchProxy() 自动适配（容器 → host.docker.internal:7897，宿主 → 127.0.0.1:7897）。 */
+  xSearchProxy?: string;
+  /** x_search 关键词分支的 Gemini Google Search 通道（resolveGeminiSearchConfig 现读 models.json + auth.json）；缺了关键词分支报 x_search_noconfig。 */
+  geminiSearch?: import("../external/x-search.ts").GeminiSearchConfig;
   /** search 成功返回非空结果后的通用只读观察回调（异常隔离，不影响工具主返回）。 */
   onSearchSuccess?: (event: SearchSuccessEvent) => void;
   /** 主人 QQ：主人专属工具的身份闸；缺省则这些 factory 返回 undefined。 */

@@ -35,6 +35,9 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     visionModel: options.visionModel ?? options.model,
     ...(options.visionFallbackModel ? { visionFallbackModel: options.visionFallbackModel } : {}),
     ...(options.searchKey === undefined ? {} : { searchKey: options.searchKey }),
+    // x_search 融合版：境外请求统一经 xSearchProxy（7897），关键词搜索走 Gemini Google Search 通道
+    ...(options.xSearchProxy === undefined ? {} : { xSearchProxy: options.xSearchProxy }),
+    ...(options.geminiSearch ? { geminiSearch: options.geminiSearch } : {}),
     ...(options.master === undefined ? {} : { master: options.master }),
     ...(options.modelsPath === undefined ? {} : { modelsPath: options.modelsPath }),
     ...(options.chatKeyOf ? { chatKeyOf: options.chatKeyOf } : {}),
