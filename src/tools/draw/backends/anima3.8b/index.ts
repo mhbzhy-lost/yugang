@@ -81,6 +81,15 @@ function escapeInjected(text: string): string {
   return text.replace(/(?<!\\)([()])/g, "\\$1");
 }
 
+/** 剥离角色 LoRA inject 中的人数限制词（如 1girl/1boy/solo/2girls），避免覆盖用户多角色或非单人构图。 */
+function stripRoleSubjectTags(text: string): string {
+  return text
+    .split(",")
+    .map((t) => t.trim())
+    .filter((t) => t && !/^(?:\d+(?:girl|boy)s?|solo|multiple\s+(?:girls|boys))$/i.test(t))
+    .join(", ");
+}
+
 /** 只把 danbooru 形状 `xxx_(yyy_zzz)` 改成 `xxx \(yyy zzz\)`；用于 role.inject，保留触发词下划线。 */
 function normalizeTagForm(text: string): string {
   return text.replace(/([A-Za-z0-9]+)_\(([^()]*)\)/g, (_m, head: string, inner: string) => `${head} \\(${inner.replace(/_/g, " ")}\\)`);
@@ -370,7 +379,7 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["7"].inputs.cfg = args.cfg ?? 4.5;
   graph["6"].inputs.width = args.width ?? 912;
   graph["6"].inputs.height = args.height ?? 1216;
-  const inject = args.role?.inject ? escapeInjected(normalizeTagForm(args.role.inject)) : "";
+  const inject = args.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(args.role.inject))) : "";
   const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const quality4 = resolveQualityPrefix(String(graph["4"].inputs.text), args.promptProfile);
   const quality71 = resolveQualityPrefix(String(graph["71"].inputs.text), args.promptProfile);
@@ -448,7 +457,7 @@ function validateParts(parts: readonly DrawMultiPart[]): void {
 }
 
 function multiRoleTags(part: DrawMultiPart): string {
-  return (part.role?.inject ?? "").split(",").map((t) => t.trim()).filter((t) => t && !/^(?:1girl|solo)$/i.test(t)).join(", ");
+  return stripRoleSubjectTags(part.role?.inject ?? "");
 }
 
 function partDesc(part: DrawMultiPart, pbypass?: string, stripScoreTags?: boolean): string {

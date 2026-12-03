@@ -99,12 +99,18 @@ export const krea2Backend: DrawBackend = {
     graph["13"].inputs.noise_seed = seed;
     graph["14"].inputs.seed = seed;
 
+    const roleInject = (request.role?.inject ?? "")
+      .split(",")
+      .map((t) => t.trim())
+      .filter((t) => t && !/^(?:\d+(?:girl|boy)s?|solo|multiple\s+(?:girls|boys))$/i.test(t))
+      .join(", ");
+
     // 角色名需保留 `character (series)` 原样括号，供 Krea2AnimeCapgen 识别；不转义。
     const parts = [
       request.bypass ?? "",
       request.pbypass ?? "",
       request.prompt,
-      request.role?.inject ?? "",
+      roleInject,
       "-white background",
       "-simple background",
     ].filter(Boolean);

@@ -446,6 +446,33 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
     hd: false,
   });
   assert.ok(!String(gScenery.graph["7"]?.inputs.text).includes("1girl, solo"));
+
+  // 跟随 LoRA 注入的 role.inject 自动解除人数限制（1girl/solo/1boy），在 single 与 fast 下均不污染多角色 prompt
+  const gFastTwo = anima38bBackend.buildGraph({
+    mode: "fast",
+    fast: true,
+    prompt: "2girls, holding hands",
+    width: 912,
+    height: 1216,
+    hd: false,
+    role: { inject: "aigirls, 1girl, solo, blue hair, blue eyes", lora: { file: "aigirls.safetensors", weight: 1 } },
+  });
+  const fastTwoPos = String(gFastTwo.graph["4"]?.inputs.text);
+  assert.ok(fastTwoPos.includes("2girls, holding hands, aigirls, blue hair, blue eyes"));
+  assert.ok(!/\b(?:1girl|solo)\b/i.test(fastTwoPos));
+
+  const gSingleTwo = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "1girl, 1boy, walking together",
+    width: 912,
+    height: 1216,
+    hd: false,
+    role: { inject: "aigirls, 1girl, solo, blue hair", lora: { file: "aigirls.safetensors", weight: 1 } },
+  });
+  const singleTwoPos = String(gSingleTwo.graph["7"]?.inputs.text);
+  assert.ok(singleTwoPos.includes("1girl, 1boy, walking together, aigirls, blue hair"));
+  assert.ok(!/\bsolo\b/i.test(singleTwoPos));
 });
 
 test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae 接线精确，fast 跳过 Stage 2b", async () => {
