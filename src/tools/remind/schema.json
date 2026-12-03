@@ -23,6 +23,10 @@
         "type": "string",
         "description": "add 用：谁让设的（昵称），到点提醒里说明出处"
       },
+      "target": {
+        "type": "string",
+        "description": "add 可选：被提醒的对象（昵称或「昵称（QQ号）」）；若定时任务有明确的人物指向性则填上，到点提醒时会要求 @ 对应的人"
+      },
       "repeat": {
         "type": "string",
         "enum": ["daily", "weekly"],

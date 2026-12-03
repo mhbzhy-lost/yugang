@@ -28,6 +28,8 @@ export interface ReminderItem {
   repeat: "none" | "daily" | "weekly";
   /** 谁让设的（展示用昵称；主人私聊里就是主人）。 */
   by: string;
+  /** 可选：有明确人物指向时的被提醒对象（昵称/QQ号），到点在提醒文案中软约束 @ 对应的人。 */
+  target?: string;
   /** 创建时间（epoch ms）。 */
   createdAt: number;
   /** 取消时间（epoch ms）；没有 = 还活着。 */
@@ -62,6 +64,7 @@ export interface ReminderInput {
   at: number;
   repeat: "none" | "daily" | "weekly";
   by: string;
+  target?: string;
 }
 
 /** 相位：wait=睡到 at；due=触发（周期任务触发后再睡回 due）。 */
@@ -91,6 +94,27 @@ export function nextDueAt(at: number, repeat: "daily" | "weekly", now: number): 
   let next = at;
   while (next <= now) next += period;
   return next;
+}
+
+/** 渲染定时任务到点注入轮的文案：有 target 时走 reminder_due_targeted 附带 @ 软约束。 */
+export function renderReminderDue(
+  messages: Record<string, string>,
+  input: Pick<ReminderInput, "note" | "by" | "target">,
+): string {
+  const by = input.by.length > 0 ? input.by : "大家";
+  const target = (input.target ?? "").trim();
+  const raw =
+    target.length > 0
+      ? renderTemplate(messages["reminder_due_targeted"] ?? "[定时任务到点] {{note}}（请 @ {{target}}）", {
+          note: input.note,
+          by,
+          target,
+        })
+      : renderTemplate(messages["reminder_due"] ?? "[定时任务到点] {{note}}", {
+          note: input.note,
+          by,
+        });
+  return raw.replaceAll("\\n", "\n");
 }
 
 /**
@@ -127,11 +151,7 @@ export function makeReminderTask(host: ReminderHost): Task<ReminderInput, Remind
         }
 
         // 到点注入一轮：文案模板来自 prompt/messages.md，缺了用硬兜底（不阻塞触发）
-        const messages = host.messages();
-        const content = renderTemplate(messages["reminder_due"] ?? "[定时任务到点] {{note}}", {
-          note: input.note,
-          by: input.by.length > 0 ? input.by : "大家",
-        }).replaceAll("\\n", "\n");
+        const content = renderReminderDue(host.messages(), input);
         const conv = await runtime.conversation(runtime.conversationId, context);
         if (!conv) {
           host.log(`[鱼缸] reminder ${selfId} no conversation`);

@@ -111,7 +111,6 @@ export async function assertMentions(
     throw new Error(deps.prompts.messages["say_mention_bad"] ?? "say_mention_bad");
   }
   if (list.length > 3) throw new Error(deps.prompts.messages["say_mention_too_many"] ?? "say_mention_too_many");
-  if (trigger === undefined) throw new Error(deps.prompts.messages["say_mention_no_trigger"] ?? "say_mention_no_trigger");
   // 群成员名单核对（拿不到名单拒）
   const members = deps.membersOf ? await deps.membersOf(String(api.conversationId)) : undefined;
   if (!members || members.length === 0) {

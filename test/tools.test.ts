@@ -366,3 +366,61 @@ test("wan_gif 传错参考图返 wan_gif_ref_bad 且不触发 onLongWork / 不�
   );
   assert.equal(memeLongWork, 0, "meme_add 非主人不得触发 onLongWork");
 });
+
+test("remind target 人物指向记录、到点文案软约束与无 trigger 时允许群内 mentions", async () => {
+  const { createRemindTool } = await import("../src/tools/remind/tool.ts");
+  const { makeReminderTask, renderReminderDue, RemindersDoc } = await import("../src/tools/remind/task.ts");
+  const { assertMentions } = await import("../src/tools/say-shared.ts");
+  const { prompts, manifests } = loadMergedManifests();
+  const createdInputs: unknown[] = [];
+  const state = { items: [] as Array<Record<string, unknown>> };
+  const task = makeReminderTask({
+    messages: () => prompts.messages,
+    drain: async () => {},
+    log: () => {},
+  });
+  const remind = createRemindTool(manifests.get("remind")!, {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-rem-target-")),
+    now: () => 1_700_000_000_000,
+    reminderTask: task,
+    react: () => {},
+  })!;
+  const api = {
+    conversationId: 1,
+    snapshot: async (doc: unknown) => (doc === RemindersDoc ? state : undefined),
+    commit: async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn({
+        doc: async () => state,
+        createTask: async (_t: unknown, input: unknown) => {
+          createdInputs.push(input);
+          return 42;
+        },
+      }),
+  } as never;
+
+  await remind.execute({ action: "add", offset_minutes: 10, note: "收衣服", by: "小明", target: "大肥鱼（123456）" } as never, api, ctx);
+  assert.equal((createdInputs[0] as { target?: string }).target, "大肥鱼（123456）");
+  const listed = await remind.execute({ action: "list" } as never, api, ctx) as { output: { text: string }[] };
+  assert.match(listed.output[0]!.text, /提醒对象：大肥鱼（123456）/);
+
+  // 到点文案渲染：有 target 时走 reminder_due_targeted（附带 mentions 软约束），无 target 走原模板
+  const targetedText = renderReminderDue(prompts.messages, createdInputs[0] as { note: string; by: string; target?: string });
+  assert.match(targetedText, /大肥鱼（123456）/);
+  assert.match(targetedText, /mentions @ 对应的人/);
+  const plainText = renderReminderDue(prompts.messages, { note: "开会", by: "小明" });
+  assert.doesNotMatch(plainText, /mentions @/);
+
+  // assertMentions：无 trigger 时放行合法群成员，仍拦截不在群里的号码
+  const deps = {
+    prompts,
+    mediaRoot: "",
+    membersOf: async () => [{ nickname: "大肥鱼", userId: "123456" }],
+    react: () => {},
+  };
+  await assertMentions(deps, { conversationId: "1", callId: "c1" } as never, undefined, ["123456"]);
+  await assert.rejects(
+    () => assertMentions(deps, { conversationId: "1", callId: "c2" } as never, undefined, ["999999"]),
+    /不在这个群里/,
+  );
+});

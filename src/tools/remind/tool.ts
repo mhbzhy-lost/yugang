@@ -25,6 +25,8 @@ interface RemindArgs {
   note?: string;
   /** 谁让设的（昵称，add 用）：到点提醒里说明出处。 */
   by?: string;
+  /** 可选：被提醒的对象（昵称/QQ号），到点在提醒文案里软约束 @ 对应的人。 */
+  target?: string;
   repeat?: "daily" | "weekly";
   id?: string;
 }
@@ -70,6 +72,7 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
           throw new Error(messages["remind_note_bad"] ?? "remind_note_bad");
         }
         const by = (args.by ?? "").trim().slice(0, 24);
+        const target = (args.target ?? "").trim().slice(0, 48);
         const repeat: "none" | "daily" | "weekly" = args.repeat ?? "none";
         // 时间语义只有两种，当前时间由宿主注入（deps.now），模型侧不存在「传当前时间」的入口：
         //   clock_time  钟面 HH:MM（今天，已过顺延明天）——「固定什么时候提醒」
@@ -93,10 +96,10 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
           }
           const taskId = await tx.createTask(
             task,
-            { note, at, repeat, by },
+            { note, at, repeat, by, ...(target.length > 0 ? { target } : {}) },
             { ownership: { kind: "conversation" }, conversationId: convId, background: true },
           );
-          doc.items.push({ id: String(taskId), at, note, repeat, by, createdAt: now });
+          doc.items.push({ id: String(taskId), at, note, repeat, by, ...(target.length > 0 ? { target } : {}), createdAt: now });
           return String(taskId);
         }, context);
         return {
@@ -120,7 +123,8 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
           const left = i.repeat === "none"
             ? `（还有 ${Math.max(1, Math.round((i.at - now) / 60_000))} 分钟）`
             : "";
-          return renderTemplate(messages["remind_list_item"] ?? "remind_list_item", { id: i.id, when, note: i.note, left });
+          const noteText = i.target ? `${i.note}（提醒对象：${i.target}）` : i.note;
+          return renderTemplate(messages["remind_list_item"] ?? "remind_list_item", { id: i.id, when, note: noteText, left });
         });
         return {
           output: [{ type: "text", text: (messages["remind_list_header"] ?? "remind_list_header") + "\n" + lines.join("\n") }],
