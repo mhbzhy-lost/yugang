@@ -360,6 +360,18 @@ test("runtime.md 收口通用群聊行为守则并保留自由活动群稳定锚
   assert.doesNotMatch(runtimeTextOf(prompts.runtime, "legacy"), /^自由活动群：/m);
 });
 
+test("persona.md 与所有人格书不含陈旧「你主人」标签措辞且 opener 完好", () => {
+  const prompts = loadPrompts(PROMPTS);
+  assert.doesNotMatch(prompts.persona, /你主人/, "persona.md 仍含陈旧的「你主人」措辞");
+  const expectedNames = ["claude", "gemini", "grok", "qwen", "凯尔希", "爱莉希雅", "长征机", "鲸鱼娘"];
+  assert.deepEqual(Object.keys(prompts.personas).sort(), expectedNames.sort());
+  for (const [name, book] of Object.entries(prompts.personas)) {
+    assert.doesNotMatch(book.body, /你主人/, `personas/${name}.md 仍含陈旧的「你主人」措辞`);
+  }
+  assert.ok(prompts.personas["爱莉希雅"]?.opener, "爱莉希雅 opener 丢失");
+  assert.ok(prompts.personas["凯尔希"]?.opener, "凯尔希 opener 丢失");
+});
+
 function sourceLiterals(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
