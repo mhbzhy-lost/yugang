@@ -464,7 +464,7 @@ function partDesc(part: DrawMultiPart, pbypass?: string, stripScoreTags?: boolea
   return [pbypass, normalizeAnimaPrompt(part.text, { stripScoreTags }), part.role ? escapeInjected(normalizeTagForm(multiRoleTags(part))) : ""].filter(Boolean).join(", ");
 }
 
-// 姿态线初采样＝质量地板(含anime)+真实感细节词（无四轴/赛璐璐）；负向去 lips；
+// 姿态线初采样＝质量地板(含anime)+真实感细节词（无四轴/赛璐璐）；负向含 lips；
 // pass 同挂风格词（2026-11-17 E24b A/B 定罪：裸地板词 pass 吃背景虚化+漂瞳色，风格词 pass 保留）。
 const INTERACTION_NEGATIVE = String(INTERACTION_TEMPLATE["11"].inputs.negative_prompt);
 const INTERACTION_STYLE = "detailed, intricate, film grain, depth of field, ";
