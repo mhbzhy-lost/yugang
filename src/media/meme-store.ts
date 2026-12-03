@@ -193,6 +193,21 @@ export type AddMemeResult =
  * 校验放在队列里、内容以同一次读取的 bytes 为准：工具层扫过一遍之后再被换掉（TOCTOU）
  * 也没用——写进库的就是校验过的那份字节。
  */
+/** 大小写无关去重（保留首次出现的写法），同时去掉空白项。 */
+export function dedupeMemeTags(tags: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 export function addMeme(input: AddMemeInput): Promise<AddMemeResult> {
   return withMemeStore(input.mediaRoot, () => {
     const root = resolve(input.mediaRoot);
@@ -214,7 +229,7 @@ export function addMeme(input: AddMemeInput): Promise<AddMemeResult> {
     const file = `${md5.slice(0, 10)}${ext}`;
     mkdirSync(memesDir, { recursive: true });
     writeFileSync(join(memesDir, file), bytes);
-    const entry: MemeEntry = { file, md5, caption: input.caption, tags: [...input.tags], at: input.now ?? Date.now() };
+    const entry: MemeEntry = { file, md5, caption: input.caption, tags: dedupeMemeTags(input.tags), at: input.now ?? Date.now() };
     entries.push(entry);
     writeIndexAtomic(root, entries);
     return { status: "added" as const, entry, count: entries.length };

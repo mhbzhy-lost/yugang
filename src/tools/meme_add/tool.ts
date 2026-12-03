@@ -21,7 +21,7 @@
 import { extname, relative, resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { LiveDoc } from "@earendil-works/pi-durable";
-import { addMeme } from "../../media/meme-store.ts";
+import { addMeme, dedupeMemeTags } from "../../media/meme-store.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
 import { memeImportHas, memeImportLooked } from "../meme_import/shared.ts";
 import { renderTemplate } from "../../prompt/index.ts";
@@ -89,7 +89,7 @@ export function createMemeAddTool(manifest: ToolManifest, deps: ToolPackageDeps)
 
       const caption = args.caption.trim().slice(0, 60);
       if (!caption) throw new Error(deps.prompts.messages["meme_add_caption"] ?? "meme_add_caption");
-      const tags = args.tags.map((t) => t.trim()).filter(Boolean).slice(0, 8);
+      const tags = dedupeMemeTags(args.tags).slice(0, 8);
       if (tags.length === 0) throw new Error(deps.prompts.messages["meme_add_caption"] ?? "meme_add_caption");
       // 一级情绪词：必须至少有一个，否则以后检索不到（自由词随便加，不强制用）
       const moods = deps.prompts.memeTags;
@@ -121,7 +121,7 @@ export function createMemeAddTool(manifest: ToolManifest, deps: ToolPackageDeps)
         };
       }
 
-      console.log(`[鱼缸] meme_add ${result.entry.file} ${caption} [${tags.join(" ")}]`);
+      console.log(`[鱼缸] meme_add ${result.entry.file} ${caption} [${result.entry.tags.join(" ")}]`);
       return {
         output: [
           {
