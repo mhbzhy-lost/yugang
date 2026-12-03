@@ -41,8 +41,6 @@ const CATEGORY: Record<number, string> = { 0: "通用", 1: "画师", 3: "作品"
 /** 总表触发词：模型想挑 LoRA 时不需要猜类别，直接查空或这些词。 */
 const LIST_WORDS = new Set(["", "lora", "lora表", "词表", "列表", "list"]);
 const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "style"];
-const LIST_BUDGET = 2400;
-const DETAIL_BUDGET = 1400;
 const RELATED_LIMIT = 3;
 const SIBLING_LIMIT = 4;
 const MAX_KEYWORD_LENGTH = 200;
@@ -116,26 +114,19 @@ function related(rows: readonly Row[], keyword: string, limit: number): Row[] {
   return out;
 }
 
-/** 平铺总表：每条 `key · name · weight`，按宽度折行；超预算先降级去掉 weight，再截断。 */
+/** 平铺总表：完整列出全部受控词表条目（`key · name · weight`），按宽度折行，不做截断。 */
 function renderList(deps: ToolPackageDeps, entries: readonly CharacterEntry[]): string {
   const head = renderTemplate(deps.prompts.messages["tags_list_head"] ?? "{{n}}", { n: entries.length });
   const hint = deps.prompts.messages["tags_list_hint"] ?? "";
-  const build = (withWeight: boolean) => {
-    const lines: string[] = [];
-    let line = "";
-    for (const entry of entries) {
-      const item = withWeight ? `${entry.key} · ${entry.name} · ${entry.weight.toFixed(1)}` : `${entry.key} · ${entry.name}`;
-      if (line && line.length + item.length + 3 > 74) { lines.push(line); line = ""; }
-      line = line ? `${line} | ${item}` : item;
-    }
-    if (line) lines.push(line);
-    return [head, ...lines, hint].filter(Boolean).join("\n");
-  };
-  const full = build(true);
-  if (full.length <= LIST_BUDGET) return full;
-  const compact = build(false);
-  if (compact.length <= LIST_BUDGET) return compact;
-  return `${compact.slice(0, LIST_BUDGET - 1)}…`;
+  const lines: string[] = [];
+  let line = "";
+  for (const entry of entries) {
+    const item = `${entry.key} · ${entry.name} · ${entry.weight.toFixed(1)}`;
+    if (line && line.length + item.length + 3 > 74) { lines.push(line); line = ""; }
+    line = line ? `${line} | ${item}` : item;
+  }
+  if (line) lines.push(line);
+  return [head, ...lines, hint].filter(Boolean).join("\n");
 }
 
 function isSameCharacterVariant(a: CharacterEntry, b: CharacterEntry): boolean {
@@ -165,43 +156,25 @@ function renderDetail(deps: ToolPackageDeps, rows: readonly Row[], entry: Charac
   const sections = targeted ? [targeted] : entry.sections;
   const sectionTpl = messages["tags_character_section"] ?? "{{title}} {{tags}}";
 
-  // 先算尾部（danbooru + hint + 同系列），给正文留出预算，保证整条回执不超 DETAIL_BUDGET。
-  const trailer: string[] = [];
+  for (const section of sections) {
+    lines.push(renderTemplate(sectionTpl, { title: section.title, tags: section.tags.replace(/,\s*$/, "") }));
+  }
+
   for (const row of related(rows, keyword, RELATED_LIMIT)) {
-    trailer.push(renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
+    lines.push(renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
       tag: row.name,
       category: CATEGORY[row.category] ?? "?",
       count: row.count.toLocaleString(),
     }));
   }
   const hintKey = isStyle ? messages["tags_style_hint"] : messages["tags_character_hint"];
-  trailer.push(renderTemplate(hintKey ?? "{{key}}", { key: entry.key }));
+  lines.push(renderTemplate(hintKey ?? "{{key}}", { key: entry.key }));
   const siblings = pickSiblings(entry);
   if (siblings.length > 0) {
-    trailer.push(renderTemplate(messages["tags_siblings"] ?? "{{list}}", {
+    lines.push(renderTemplate(messages["tags_siblings"] ?? "{{list}}", {
       list: siblings.map((item) => `${item.key} · ${item.name}`).join(" · "),
     }));
   }
-  const trailerSize = trailer.reduce((sum, line) => sum + line.length + 1, 0);
-
-  let budget = lines.join("\n").length + trailerSize;
-  let shown = 0;
-  let skipped = 0;
-  for (const section of sections) {
-    const line = renderTemplate(sectionTpl, { title: section.title, tags: section.tags.replace(/,\s*$/, "") });
-    if (budget + line.length + 1 > DETAIL_BUDGET) { skipped += 1; continue; }
-    lines.push(line);
-    budget += line.length + 1;
-    shown += 1;
-  }
-  if (shown === 0 && sections.length > 0) {
-    // 预算连一段都放不下时，至少给出首段的前 300 字符，避免「有分段却没内容」。
-    const first = sections[0];
-    lines.push(renderTemplate(sectionTpl, { title: first.title, tags: first.tags.slice(0, 300) }));
-  }
-  if (skipped > 0) lines.push(renderTemplate(messages["tags_character_more"] ?? "{{n}}", { n: skipped }));
-
-  lines.push(...trailer);
   return lines.join("\n");
 }
 

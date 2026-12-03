@@ -71,4 +71,9 @@ test("tags 总表不截断后端角色，且单条详情置顶展示同 LoRA/同
   // 3. 其他同 LoRA 多形态角色同样置顶展示变体
   const hyacineDetail = await run("hyacine");
   assert.match(hyacineDetail, /hyacine_cotton/);
+
+  // 4. 多服装角色（如爱莉希雅 16 套）完整输出全部分段，不做预算截断
+  const elysiaDetail = await run("elysia");
+  assert.doesNotMatch(elysiaDetail, /另有.*段/);
+  assert.match(elysiaDetail, /真我·人之律者|人之律者|Miss Pink/);
 });
