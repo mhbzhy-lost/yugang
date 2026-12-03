@@ -85,7 +85,7 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   assert.equal(gFast.graph["88"]?.inputs.strength_clip, STYLE.weight);
   assert.equal(gFast.graph["93"]?.class_type, "LoraLoader");
   assert.equal(gFast.graph["93"]?.inputs.lora_name, ROLE.lora.file);
-  assert.ok(Number(gFast.graph["72"]?.inputs.denoise) <= 0.25);
+  assert.ok(Number(gFast.graph["72"]?.inputs.denoise) <= 0.4);
 
   const gSingle = anima2bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, role: ROLE });
   assert.equal(gSingle.graph["1"]?.inputs.unet_name, "oneObsessionAnima_v40.safetensors");

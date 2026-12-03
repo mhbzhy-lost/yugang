@@ -245,18 +245,20 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(fastWithLora.outputNode, "9");
   assert.equal(fastWithLora.outputType, "temp");
   assert.equal(fastWithLora.deadline, 240_000);
-  assert.equal(fastWithLora.graph["92"]?.inputs.scale_by, 0.3);
-  assert.equal(fastWithLora.graph["7"]?.inputs.steps, 28);
-  assert.equal(fastWithLora.graph["72"]?.inputs.steps, 8);
+  assert.equal(fastWithLora.graph["92"]?.inputs.scale_by, 0.35);
+  assert.equal(fastWithLora.graph["7"]?.inputs.steps, 20);
+  assert.equal(fastWithLora.graph["72"]?.inputs.steps, 14);
+  assert.equal(fastWithLora.graph["72"]?.inputs.denoise, 0.34);
   assert.equal(fastWithLora.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(fastWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.deepEqual(fastWithLora.graph["98"]?.inputs.model, ["93", 0]);
   assert.deepEqual(fastWithLora.graph["99"]?.inputs.model, ["93", 0]);
   assert.deepEqual(fastWithLora.graph["101"]?.inputs.model, ["98", 0]);
   assert.deepEqual(fastWithLora.graph["7"]?.inputs.model, ["101", 0]);
-  assert.equal(fastWithLora.graph["7"]?.inputs.sampler_name, "er_sde");
-  assert.equal(fastWithLora.graph["7"]?.inputs.scheduler, "simple");
+  assert.equal(fastWithLora.graph["7"]?.inputs.sampler_name, "res_2s");
+  assert.equal(fastWithLora.graph["7"]?.inputs.scheduler, "beta57");
   assert.deepEqual(fastWithLora.graph["72"]?.inputs.model, ["99", 0]);
+  assert.ok(String(fastWithLora.graph["5"]?.inputs.text).includes("sketch"));
 
   const fastDegraded = anima38bBackend.buildGraph({
     mode: "fast",
@@ -311,9 +313,9 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(refFast.graph["6"], undefined);
   assert.equal(refFast.graph["19"]?.inputs.image, refInput);
   assert.equal(refFast.graph["7"]?.inputs.denoise, 0.45);
-  assert.equal(refFast.graph["7"]?.inputs.steps, 28);
-  assert.equal(refFast.graph["72"]?.inputs.steps, 8);
-  assert.equal(refFast.graph["92"]?.inputs.scale_by, 0.3);
+  assert.equal(refFast.graph["7"]?.inputs.steps, 20);
+  assert.equal(refFast.graph["72"]?.inputs.steps, 14);
+  assert.equal(refFast.graph["92"]?.inputs.scale_by, 0.35);
 
   // 4. multi（有 LoRA+wide+apart+hd vs 跨族降级）
   const multiWithLora = anima38bBackend.buildGraph({
@@ -528,9 +530,9 @@ test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae �
 
   const gFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
   assert.equal(gFast.deadline, 240_000);
-  assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.3);
-  assert.equal(gFast.graph["72"]?.inputs.denoise, 0.25);
-  assert.equal(gFast.graph["72"]?.inputs.steps, 8);
+  assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.35);
+  assert.equal(gFast.graph["72"]?.inputs.denoise, 0.34);
+  assert.equal(gFast.graph["72"]?.inputs.steps, 14);
   assert.equal(gFast.graph["199"], undefined);
   assert.equal(gFast.graph["213"], undefined);
 });
@@ -659,7 +661,7 @@ test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且
 
   // 兼容构图函数 smoke check
   const g1 = comfy.makeGraph({ prompt: "1girl", fast: true, lora: { file: "a.safetensors", weight: 1, inject: "tag1" } });
-  assert.equal(g1["7"]?.inputs.steps, 28);
+  assert.equal(g1["7"]?.inputs.steps, 20);
   const g2 = comfy.makeInteractionGraph({
     prompt: "talking",
     width: 1216,

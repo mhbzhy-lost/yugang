@@ -411,12 +411,12 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     delete graph["6"];
   }
   if (args.fast === true) {
-    graph["92"].inputs.scale_by = 0.3;
-    graph["7"].inputs.steps = 28;
-    graph["7"].inputs.sampler_name = "er_sde";
-    graph["7"].inputs.scheduler = "simple";
-    graph["72"].inputs.steps = 8;
-    graph["72"].inputs.denoise = 0.25;
+    graph["92"].inputs.scale_by = 0.35;
+    graph["7"].inputs.steps = 20;
+    graph["7"].inputs.sampler_name = "res_2s";
+    graph["7"].inputs.scheduler = "beta57";
+    graph["72"].inputs.steps = 14;
+    graph["72"].inputs.denoise = 0.34;
   } else {
     applyStage2b(graph, {
       upscaleLoaderId: "90",
