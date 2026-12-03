@@ -182,7 +182,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.deepEqual(singleWithLora.graph["11"]?.inputs.model, ["4", 0]);
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
-  assert.ok(singlePos.startsWith("bp1, bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, masterpiece, "));
+  assert.ok(singlePos.startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp1, bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "));
   assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
 
   const singleDegraded = anima38bBackend.buildGraph({
@@ -216,8 +216,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     bypass: "bp_fast",
     pbypass: "pb_fast",
   });
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair, masterpiece, "));
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair, masterpiece, "));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_fast, pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_fast, pb_fast, smiling, claude_girl, orange hair"));
   assert.equal(fastWithLora.workingVariant, "draw_fast");
   assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
   assert.equal(fastWithLora.outputNode, "9");
@@ -311,9 +311,11 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(multiWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(multiWithLora.graph["94"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(multiWithLora.graph["95"]?.class_type, "UpscaleModelLoader");
-  assert.ok(String(multiWithLora.graph["60"]?.inputs.base_prompt).startsWith("bp_common, 2girls, talking in cafe, masterpiece, "));
-  assert.ok(String(multiWithLora.graph["71"]?.inputs.text).startsWith("bp_common, 2girls, talking in cafe, bp_part, on left, smiling, claude_girl, orange hair, bp_part, on right, waving, aigirls, blue hair, masterpiece, "));
+  assert.ok(String(multiWithLora.graph["60"]?.inputs.base_prompt).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_common, 2girls, talking in cafe, "));
+  assert.ok(!String(multiWithLora.graph["60"]?.inputs.base_prompt).includes("bp_part"));
+  assert.ok(String(multiWithLora.graph["71"]?.inputs.text).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_common, 2girls, talking in cafe, bp_part, on left, smiling, claude_girl, orange hair, bp_part, on right, waving, aigirls, blue hair, "));
   assert.equal(String(multiWithLora.graph["1"]?.inputs.character1), "bp_part, on left, smiling, claude_girl, orange hair");
+  assert.equal(String(multiWithLora.graph["11"]?.inputs.negative_prompt), String(multiWithLora.graph["74"]?.inputs.text));
 
   const multiDegraded = anima38bBackend.buildGraph({
     mode: "multi",
@@ -335,6 +337,61 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(String(multiDegraded.graph["1"]?.inputs.character2).includes("aigirls, blue hair"));
   assert.ok(String(multiDegraded.graph["71"]?.inputs.text).includes("claude_girl, orange hair"));
   assert.ok(String(multiDegraded.graph["71"]?.inputs.text).includes("aigirls, blue hair"));
+});
+
+test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护 score_*/@artist/role.inject、支持剥离 score_*", async () => {
+  const { anima38bBackend, normalizeAnimaPrompt } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+
+  assert.equal(
+    normalizeAnimaPrompt("masterpiece, score_9, long_hair, cat_ears, xxx_(yyy_zzz), @foo_bar"),
+    "masterpiece, score_9, long hair, cat ears, xxx \\(yyy zzz\\), @foo_bar",
+  );
+  assert.equal(
+    normalizeAnimaPrompt("masterpiece, score_8, score_9, (long_hair:1.5), anime", { stripScoreTags: true }),
+    "masterpiece, (long hair:1.5), anime",
+  );
+
+  const profile = {
+    qualityPrefix: "masterpiece, best quality, score_9, anime",
+    styleSuffix: "",
+    negativeBaseline: "worst quality, low quality, score_1, score_2, blurry",
+    stripScoreTags: true,
+  };
+  const gSingle = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "long_hair, standing_outdoors",
+    width: 912,
+    height: 1216,
+    hd: false,
+    role: { inject: "claude_girl, orange hair", lora: undefined },
+    promptProfile: profile,
+  });
+  const sPos = String(gSingle.graph["7"]?.inputs.text);
+  assert.ok(sPos.startsWith("masterpiece, best quality, anime, 1girl, solo, long hair, standing outdoors, claude_girl, orange hair"));
+  assert.ok(!sPos.includes("score_"));
+  assert.ok(!sPos.includes("film grain"));
+  assert.equal(String(gSingle.graph["8"]?.inputs.text), "worst quality, low quality, blurry");
+  assert.equal(String(gSingle.graph["26"]?.inputs.text), "worst quality, low quality, blurry");
+
+  const gMulti = anima38bBackend.buildGraph({
+    mode: "multi",
+    fast: false,
+    prompt: "holding_hands",
+    width: 1216,
+    height: 912,
+    hd: false,
+    parts: [
+      { text: "long_hair", role: { inject: "claude_girl", lora: { file: "claude.safetensors", weight: 1 } } },
+      { text: "short_hair" },
+    ],
+    promptProfile: profile,
+  });
+  assert.equal(String(gMulti.graph["11"]?.inputs.negative_prompt), "worst quality, low quality, blurry");
+  assert.equal(String(gMulti.graph["74"]?.inputs.text), "worst quality, low quality, blurry");
+  assert.deepEqual(gMulti.graph["74"]?.inputs.clip, ["93", 1]);
+  assert.ok(String(gMulti.graph["60"]?.inputs.base_prompt).includes("holding hands"));
+  assert.ok(!String(gMulti.graph["60"]?.inputs.base_prompt).includes("score_"));
 });
 
 test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且 ComfyBusy 类同一", async () => {

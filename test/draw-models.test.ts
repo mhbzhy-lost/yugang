@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
-import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
+import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel, resolveDrawModelByFile } from "../src/tools/draw/models.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -27,36 +27,42 @@ test("内置 6 个底模全部可解析且精确映射到对应后端族与模�
     backendId: "anima3.8b",
     file: "DeltaMix 3.8B V8.safetensors",
     label: "DeltaMix 3.8B V8",
+    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("Anima DeltaMix 2.9B V8"), {
     key: "Anima DeltaMix 2.9B V8",
     backendId: "anima2.9b",
     file: "2.9V8.safetensors",
     label: "Anima DeltaMix 2.9B V8",
+    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("MiaoMiao_Anima_LH3D2.9B_1.0"), {
     key: "MiaoMiao_Anima_LH3D2.9B_1.0",
     backendId: "anima2.9b",
     file: "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors",
     label: "MiaoMiao 3D Anima 2.9B",
+    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("NovaAnimeAMV70"), {
     key: "NovaAnimeAMV70",
     backendId: "anima2.9b",
     file: "NovaAnimeAMV70.safetensors",
     label: "Nova Anime AM v7.0 (2.9B)",
+    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("HoocH_Hentai_v20"), {
     key: "HoocH_Hentai_v20",
     backendId: "anima2.9b",
     file: "HoocH_Hentai_v20.safetensors",
     label: "Hooch Anima v2.0 (2.9B)",
+    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("oneObsessionAnima_v40"), {
     key: "oneObsessionAnima_v40",
     backendId: "anima2b",
     file: "oneObsessionAnima_v40.safetensors",
     label: "OneObsession Anima 2B",
+    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("Krea 2 Anime-tuned"), {
     key: "Krea 2 Anime-tuned",
@@ -64,6 +70,8 @@ test("内置 6 个底模全部可解析且精确映射到对应后端族与模�
     file: "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
     label: "Krea 2 Anime-tuned",
   });
+  assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.key, "DeltaMix 3.8B V8");
+  assert.equal(resolveDrawModelByFile("missing.safetensors"), undefined);
 });
 
 test("同族多模型共享同一后端 ID，未知或大小写不匹配 key 返回 undefined", () => {

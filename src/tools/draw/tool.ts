@@ -14,7 +14,7 @@ import { enqueueOutbound, isQuoteForced, type OutboundPayload } from "../say-sha
 import { ComfyBusy, ComfyExecutionFailed, execGraph, runExclusive, uploadRefImage, type DrawStage } from "./engine.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend, validateAllDrawBackends } from "./backends/registry.ts";
-import { resolveDrawModel } from "./models.ts";
+import { resolveDrawModel, resolveDrawModelByFile } from "./models.ts";
 import type { DrawLoraRef, DrawMode, DrawMultiPart, DrawRatio, DrawRoleInput } from "./backends/types.ts";
 
 interface DrawArgs {
@@ -121,11 +121,13 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       // 3. 解析模型与后端（传了 model 则按注册表自动匹配族后端与底模文件；省略则沿用 drawBackend 默认底模）
       let backendId: string;
       let modelFile: string | undefined;
+      let resolvedSpec: ReturnType<typeof resolveDrawModel>;
       if (args.model !== undefined) {
         const spec = resolveDrawModel(args.model);
         if (!spec) {
           throw new Error(renderTemplate(deps.prompts.messages["draw_model_unknown"] ?? "{{key}}", { key: args.model }));
         }
+        resolvedSpec = spec;
         backendId = spec.backendId;
         modelFile = spec.file;
       } else {
@@ -134,6 +136,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       const backend = getDrawBackend(backendId, deps.drawBackends);
       if (!backend) throw new Error(deps.prompts.messages["draw_backend_unknown"] ?? "draw_backend_unknown");
       const resolvedModelFile = modelFile ?? backend.defaultModelFile;
+      const promptProfile = (resolvedSpec ?? resolveDrawModelByFile(resolvedModelFile))?.promptProfile;
 
       // 4. 推导 mode 与 fast
       const mode: DrawMode = args.characters !== undefined ? "multi" : args.ref !== undefined ? "ref" : args.fast === true ? "fast" : "single";
@@ -221,6 +224,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(args.spacing !== undefined ? { spacing: args.spacing } : {}),
             ...(bp?.bypass !== undefined ? { bypass: bp.bypass } : {}),
             ...(bp?.pbypass !== undefined ? { pbypass: bp.pbypass } : {}),
+            ...(promptProfile ? { promptProfile } : {}),
           });
           // 提交前二次复核：execGraph 在真正 POST 前同步调 onSubmitted（其间无 await），
           // 关闭则抛 DrawDisabledError 阻止 POST，且 submitted 保持 false（可重试）；正常放行再同步发 onLongWork。

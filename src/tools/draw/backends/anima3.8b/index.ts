@@ -8,6 +8,7 @@ import type {
   DrawBuiltGraph,
   DrawLoraRef,
   DrawMultiPart,
+  DrawPromptProfile,
   DrawRatio,
   DrawRoleInput,
 } from "../types.ts";
@@ -77,13 +78,48 @@ function escapeInjected(text: string): string {
   return text.replace(/(?<!\\)([()])/g, "\\$1");
 }
 
-/** 只把 danbooru 形状 `xxx_(yyy_zzz)` 改成 `xxx \(yyy zzz\)`；触发词下划线与刻意加权不动。 */
+/** 只把 danbooru 形状 `xxx_(yyy_zzz)` 改成 `xxx \(yyy zzz\)`；用于 role.inject，保留触发词下划线。 */
 function normalizeTagForm(text: string): string {
   return text.replace(/([A-Za-z0-9]+)_\(([^()]*)\)/g, (_m, head: string, inner: string) => `${head} \\(${inner.replace(/_/g, " ")}\\)`);
 }
 
+/** Anima 用户 Prompt 规范化：普通 tag 下划线转空格，严格保护 score_*、@artist、danbooru 括号；可选剥离 score_*。 */
+export function normalizeAnimaPrompt(text: string, opts?: { stripScoreTags?: boolean }): string {
+  const withParens = normalizeTagForm(text);
+  const parts = withParens.split(",").map((raw) => raw.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const part of parts) {
+    if (/^score_\d+$/i.test(part)) {
+      if (opts?.stripScoreTags === true) continue;
+      out.push(part);
+      continue;
+    }
+    if (part.startsWith("@")) {
+      out.push(part);
+      continue;
+    }
+    out.push(part.replace(/_/g, " "));
+  }
+  return out.join(", ");
+}
+
 function stripTrailingComma(text: string): string {
   return text.trim().replace(/,\s*$/, "");
+}
+
+function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile): string {
+  const base = profile?.negativeBaseline ?? defaultNegative;
+  if (profile?.stripScoreTags !== true) return stripTrailingComma(base);
+  return base
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p && !/^score_\d+$/i.test(p))
+    .join(", ");
+}
+
+function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
+  const base = profile?.qualityPrefix ?? defaultQuality;
+  return normalizeAnimaPrompt(base, { stripScoreTags: profile?.stripScoreTags });
 }
 
 function assertValidLora(file: string, weight: number, errorMessage: string): void {
@@ -194,6 +230,7 @@ interface DirectBuildInput {
   ref?: { strength: number; inputName?: string };
   modelFile?: string;
   loraMode?: AnimaLoraMode;
+  promptProfile?: DrawPromptProfile;
 }
 
 /** 内部直出/fast/ref/ref+fast 构图器：支持仅 inject 降级角色（role.lora 为 undefined）。 */
@@ -207,11 +244,13 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["6"].inputs.width = args.width ?? 912;
   graph["6"].inputs.height = args.height ?? 1216;
   const inject = args.role?.inject ? escapeInjected(normalizeTagForm(args.role.inject)) : "";
-  const promptText = normalizeTagForm(args.prompt);
-  const quality4 = stripTrailingComma(String(graph["4"].inputs.text));
-  const quality71 = stripTrailingComma(String(graph["71"].inputs.text));
-  graph["4"].inputs.text = [args.bypass, args.bypassP, promptText, inject, quality4].filter(Boolean).join(", ");
-  graph["71"].inputs.text = [args.bypass, args.bypassP, promptText, inject, quality71].filter(Boolean).join(", ");
+  const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
+  const quality4 = resolveQualityPrefix(String(graph["4"].inputs.text), args.promptProfile);
+  const quality71 = resolveQualityPrefix(String(graph["71"].inputs.text), args.promptProfile);
+  const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile);
+  graph["4"].inputs.text = [quality4, args.bypass, args.bypassP, promptText, inject].filter(Boolean).join(", ");
+  graph["71"].inputs.text = [quality71, args.bypass, args.bypassP, promptText, inject].filter(Boolean).join(", ");
+  graph["5"].inputs.text = neg;
   if (args.style) {
     graph["88"] = loraLoader(["1", 0], ["2", 0], args.style.file, args.style.weight, loraMode);
     for (const id of ["7", "72"]) graph[id].inputs.model = ["88", 0];
@@ -271,8 +310,8 @@ function multiRoleTags(part: DrawMultiPart): string {
   return (part.role?.inject ?? "").split(",").map((t) => t.trim()).filter((t) => t && !/^(?:1girl|solo)$/i.test(t)).join(", ");
 }
 
-function partDesc(part: DrawMultiPart, pbypass?: string): string {
-  return [pbypass, normalizeTagForm(part.text), part.role ? escapeInjected(normalizeTagForm(multiRoleTags(part))) : ""].filter(Boolean).join(", ");
+function partDesc(part: DrawMultiPart, pbypass?: string, stripScoreTags?: boolean): string {
+  return [pbypass, normalizeAnimaPrompt(part.text, { stripScoreTags }), part.role ? escapeInjected(normalizeTagForm(multiRoleTags(part))) : ""].filter(Boolean).join(", ");
 }
 
 // 姿态线初采样＝质量地板(含anime)+真实感细节词（无四轴/赛璐璐）；负向去 lips；
@@ -296,6 +335,7 @@ interface MultiBuildInput {
   spacing?: "together" | "apart";
   modelFile?: string;
   loraMode?: AnimaLoraMode;
+  promptProfile?: DrawPromptProfile;
 }
 
 function buildMultiGraph(args: MultiBuildInput): Graph {
@@ -306,16 +346,17 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const g = structuredClone(INTERACTION_TEMPLATE);
   if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
   const loraMode = args.loraMode ?? "remap";
-  const floorPos = String(INTERACTION_TEMPLATE["11"].inputs.prompt);
-  const neg = INTERACTION_NEGATIVE;
+  const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
+  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
+  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^2girls(?:\s|,)/i.test(args.prompt) ? args.prompt : `2girls, ${args.prompt}`;
-  const quality = [stripTrailingComma(floorPos), stripTrailingComma(INTERACTION_STYLE)].filter(Boolean).join(", ");
-  const initialPrompt = [args.bypass, normalizeTagForm(commonPrompt), quality].filter(Boolean).join(", ");
+  const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
+  const initialPrompt = [qualityPrefix, args.bypass, normCommon, styleSuffix].filter(Boolean).join(", ");
   for (let i = 0; i < 2; i++) {
     const part = args.parts[i];
-    g["1"].inputs[`character${i + 1}`] = partDesc(part, args.pbypass);
+    g["1"].inputs[`character${i + 1}`] = partDesc(part, args.pbypass, args.promptProfile?.stripScoreTags);
     g["2"].inputs[`character${i + 1}_lora`] = part.role?.lora?.file ?? "None";
     g["2"].inputs[`character${i + 1}_lora_strength`] = part.role?.lora?.weight ?? 1;
     g["2"].inputs[`character${i + 1}_lora_clip_strength`] = part.role?.lora?.weight ?? 1;
@@ -348,7 +389,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     },
   };
   Object.assign(g["11"].inputs, { character_pipe: ["60", 0], prompt: ["60", 1] });
-  const passDesc = args.parts.map((p) => partDesc(p, args.pbypass)).join(", ");
+  const passDesc = args.parts.map((p) => partDesc(p, args.pbypass, args.promptProfile?.stripScoreTags)).join(", ");
   let passModel: Link = ["8", 0];
   let passClip: Link = ["9", 0];
   let chainId = 93;
@@ -359,7 +400,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     passClip = [String(chainId), 1];
     chainId++;
   }
-  const passPositive = [args.bypass, normalizeTagForm(commonPrompt), passDesc, quality].filter(Boolean).join(", ");
+  const passPositive = [qualityPrefix, args.bypass, normCommon, passDesc, styleSuffix].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
   Object.assign(g["72"].inputs, { model: passModel, seed: passSeed });
@@ -396,6 +437,7 @@ interface SingleBuildInput {
   pbypass?: string;
   modelFile?: string;
   loraMode?: AnimaLoraMode;
+  promptProfile?: DrawPromptProfile;
 }
 
 function buildSingleGraph(args: SingleBuildInput): Graph {
@@ -407,15 +449,16 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const g = structuredClone(SINGLE_TEMPLATE);
   if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
   const loraMode = args.loraMode ?? "remap";
-  const floorPos = String(INTERACTION_TEMPLATE["11"].inputs.prompt);
-  const neg = INTERACTION_NEGATIVE;
+  const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
+  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
+  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^1girl(?:\s|,)/i.test(args.prompt) ? args.prompt : `1girl, solo, ${args.prompt}`;
-  const partText = normalizeTagForm(args.part.text);
+  const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
+  const partText = normalizeAnimaPrompt(args.part.text, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const roleInject = args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "";
-  const quality = [stripTrailingComma(floorPos), stripTrailingComma(INTERACTION_STYLE)].filter(Boolean).join(", ");
-  const positive = [args.bypass, args.pbypass, normalizeTagForm(commonPrompt), partText, roleInject, quality].filter(Boolean).join(", ");
+  const positive = [qualityPrefix, args.bypass, args.pbypass, normCommon, partText, roleInject, styleSuffix].filter(Boolean).join(", ");
   const passPositive = positive;
   const hasLora = args.part.role?.lora !== undefined;
   if (hasLora) g["4"] = loraLoader(["1", 0], ["2", 0], args.part.role!.lora!.file, args.part.role!.lora!.weight, loraMode);
@@ -499,6 +542,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           pbypass: request.pbypass,
           modelFile,
           loraMode: options.loraMode,
+          promptProfile: request.promptProfile,
         });
         return {
           graph,
@@ -527,6 +571,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           spacing: request.spacing,
           modelFile,
           loraMode: options.loraMode,
+          promptProfile: request.promptProfile,
         });
         return {
           graph,
@@ -551,6 +596,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           bypassP: request.pbypass,
           modelFile,
           loraMode: options.loraMode,
+          promptProfile: request.promptProfile,
         });
         return {
           graph,
@@ -576,6 +622,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           bypassP: request.pbypass,
           modelFile,
           loraMode: options.loraMode,
+          promptProfile: request.promptProfile,
         });
         return {
           graph,
