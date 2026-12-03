@@ -5,9 +5,10 @@
  * 每轮开口计数在共享实现里。
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest。
  */
+import { relative, resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { validateOutbound } from "../../egress/policy.ts";
-import { ledgerOf } from "../../egress/ledger.ts";
+import { ledgerOf, recordMemeSent } from "../../egress/ledger.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import {
@@ -82,6 +83,15 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
         key: `${api.conversationId}:${api.callId}`,
       };
       await enqueueOutbound(api, payload, context);
+      // meme → say_media 闭环记账：发的是表情包库里的图时记入近期发送队列，供后续选图避重（不改 say_media 无冷却语义）
+      const memesDir = resolve(limits.mediaRoot, "memes");
+      const fullMedia = resolve(limits.mediaRoot, media);
+      if (fullMedia.startsWith(memesDir + sep)) {
+        const relFile = relative(memesDir, fullMedia);
+        if (relFile && !relFile.startsWith("..")) {
+          recordMemeSent(String(api.conversationId), relFile, ts);
+        }
+      }
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
     },
   });

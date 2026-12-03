@@ -1,13 +1,15 @@
 /**
  * say_meme 工具包 —— 表情包出口。
  *
- * meme 关键词经 pickMeme 从库里挑图（命中权重与 meme 工具一致），挂成 media 发出去；
- * 频次三道闸：一轮最多一条附件（任何来源）、跨轮冷却（默认 8 分钟）、库里得有贴题的。
+ * meme 关键词经统一检索底座 pickMemeMatch 挑图（词面优先 + 语义向量兜底 + 近期发图降权），
+ * 挂成 media 发出去，并在成功回执里返回该图的 caption 缓解盲抽黑盒感。
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { validateOutbound } from "../../egress/policy.ts";
-import { ledgerOf } from "../../egress/ledger.ts";
+import { ledgerOf, recentMemeFiles, recordMemeSent } from "../../egress/ledger.ts";
+import { pickMemeMatch } from "../../media/meme-search.ts";
+import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import {
@@ -16,7 +18,7 @@ import {
   enqueueOutbound,
   inMemeInbox,
   isQuoteForced,
-  pickMeme,
+  peekSayRound,
   resolveQuoteArg,
   resolveSayContext,
   throwSayRejection,
@@ -46,29 +48,44 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
     parameters: manifestParameters<SayMemeArgs>(manifest),
     execute: async (args, api, context) => {
       const { round, trigger } = await resolveSayContext(api, deps, context);
+      const convId = String(api.conversationId);
+      const ledger = ledgerOf(convId);
 
-      const ts = now();
-      const ledger = ledgerOf(api.conversationId);
-      // 跨轮冷却：防止每句话都配图
-      const cooldownMs = (typeof deps.memeCooldownMs === "function" ? deps.memeCooldownMs() : deps.memeCooldownMs) ?? 8 * 60_000;
-      if (ledger.lastMemeAt !== undefined && ts - ledger.lastMemeAt < cooldownMs) {
-        throw new Error(deps.prompts.messages["say_meme_cooldown"] ?? "say_meme_cooldown");
-      }
-      const picked = pickMeme(limits.mediaRoot, args.meme);
-      if (!picked) throw new Error(deps.prompts.messages["say_meme_nomatch"] ?? "say_meme_nomatch");
-      const media = `memes/${picked}`;
+      // 前置校验：额度已满、参数非法或处于冷却期时尽早拒绝，避免白发远端 embedding
+      peekSayRound(convId, round, deps.prompts.messages["say_once"] ?? "already said this round");
+      const quoteArg = resolveQuoteArg(deps, trigger, args.quoteMsgId, args.quote);
+      const mentions = [...new Set((args.mentions ?? []).map((qq) => qq.trim()))];
+      await assertMentions(deps, api, trigger, mentions);
+
+      const getCooldownMs = () =>
+        (typeof deps.memeCooldownMs === "function" ? deps.memeCooldownMs() : deps.memeCooldownMs) ?? 8 * 60_000;
+      const checkCooldown = (t: number) => {
+        const cooldownMs = getCooldownMs();
+        if (ledger.lastMemeAt !== undefined && t - ledger.lastMemeAt < cooldownMs) {
+          throw new Error(deps.prompts.messages["say_meme_cooldown"] ?? "say_meme_cooldown");
+        }
+      };
+      checkCooldown(now());
+
+      const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
+      const matched = await pickMemeMatch({
+        mediaRoot: limits.mediaRoot,
+        keyword: args.meme,
+        embedder: deps.memeEmbedder,
+        recentFiles: recentMemeFiles(convId),
+        ...(signal ? { signal } : {}),
+      });
+      if (!matched) throw new Error(deps.prompts.messages["say_meme_nomatch"] ?? "say_meme_nomatch");
+
+      const media = `memes/${matched.entry.file}`;
       // 挑出来的路径也过一遍 inbox 围栏：索引被污染（file 带 ../ 逃逸）时不给直达出口
       if (inMemeInbox(limits.mediaRoot, media)) {
         throw new Error(deps.prompts.messages["say_media_inbox"] ?? "say_media_inbox");
       }
 
-      // 引用参数（决策 6）：quoteMsgId 属本轮 quoteIds 窗口才有效，无效在开口计数前拒绝
-      // 不占额度；旧 quote:true 运行时容忍（引用本轮锚点），机械必答引用链（quoteForce）
-      // 不受模型参数影响
-      const quoteArg = resolveQuoteArg(deps, trigger, args.quoteMsgId, args.quote);
-
-      const mentions = [...new Set((args.mentions ?? []).map((qq) => qq.trim()))];
-      await assertMentions(deps, api, trigger, mentions);
+      // 异步挑图返回后重取时间戳并复核冷却
+      const ts = now();
+      checkCooldown(ts);
 
       const rejection = validateOutbound(
         { messages: [], media },
@@ -76,7 +93,7 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       );
       if (rejection) throwSayRejection(deps.prompts.messages, rejection);
 
-      chargeSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
+      chargeSayRound(convId, round, deps.prompts.messages["say_once"] ?? "already said this round");
 
       const payload: OutboundPayload = {
         items: [],
@@ -90,7 +107,11 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       };
       await enqueueOutbound(api, payload, context);
       ledger.lastMemeAt = ts;
-      return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
+      recordMemeSent(convId, matched.entry.file, ts);
+      const text = renderTemplate(deps.prompts.messages["say_meme_sent"] ?? "已发到群里（{{caption}}）", {
+        caption: matched.entry.caption,
+      });
+      return { output: [{ type: "text", text }] };
     },
   });
 }

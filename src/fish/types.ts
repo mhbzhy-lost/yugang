@@ -108,6 +108,8 @@ export interface FishOptions {
   onWatchChanged?: (conversationId: string, people: WatchedPerson[]) => void;
   /** 表情包跨轮冷却（毫秒）；传函数则每次现取，改配置立即生效。 */
   memeCooldownMs?: number | (() => number);
+  /** 表情包语义召回兜底客户端（models.embedding）；缺失或失败时自动降级词面匹配。 */
+  memeEmbedder?: ToolPackageDeps["memeEmbedder"];
   /** GIF 自动收图豁免开关（fish.config.json 的 gifAutoCollect，热加载）；传函数每次现取。 */
   gifAutoCollect?: () => boolean;
   /** 本地画图总开关（fish.config.json 的 drawEnabled，热加载，资源闸）；传函数每次现取，缺省视为开。 */

@@ -517,6 +517,9 @@ export async function bootRuntime(): Promise<void> {
   slangEmbedder = modelSelection.embedding?.apiKey.trim()
     ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendSlangEmbedUsage })
     : undefined;
+  const memeEmbedder = modelSelection.embedding?.apiKey.trim()
+    ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendMemeEmbedUsage })
+    : undefined;
   slangFeedback = slangStore ? createSlangFeedbackTracker(slangStore) : undefined;
   fish = await openFish({
   storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
@@ -532,6 +535,7 @@ export async function bootRuntime(): Promise<void> {
   toolTimeoutOverrides: { say_voice: 250, video: 90, draw: 1800, qwen_draw: 600, wan_gif: 1200 },
   // 表情包跨轮冷却：每个人格会话独立计时
   memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
+  ...(memeEmbedder ? { memeEmbedder } : {}),
   // GIF 自动收图豁免（fish.config.json 的 gifAutoCollect，热加载）：false（缺省）= 动图同静态图，
   // ambient 轮不附双边收录标记，meme_add 只在主人点头的轮里收
   gifAutoCollect: () => fishConfig().config.gifAutoCollect,
@@ -2711,6 +2715,16 @@ function appendSlangEmbedUsage(event: EmbeddingUsageEvent): void {
     { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
     Date.now(),
     `slang-embed-${Date.now()}-${++slangUsageSeq}`,
+  );
+}
+
+/** 表情包语义检索 embedding 消耗记入独立日账本 system:meme-embed 桶，避免与热梗账本混淆。 */
+function appendMemeEmbedUsage(event: EmbeddingUsageEvent): void {
+  usage.append(
+    "system:meme-embed",
+    { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
+    Date.now(),
+    `meme-embed-${Date.now()}-${++slangUsageSeq}`,
   );
 }
 

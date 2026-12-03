@@ -60,6 +60,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.onLongWork ? { onLongWork: options.onLongWork } : {}),
     ...(options.onDrawStage ? { onDrawStage: options.onDrawStage } : {}),
     ...(options.memeCooldownMs !== undefined ? { memeCooldownMs: options.memeCooldownMs } : {}),
+    ...(options.memeEmbedder ? { memeEmbedder: options.memeEmbedder } : {}),
     ...(options.gifAutoCollect ? { gifAutoCollect: options.gifAutoCollect } : {}),
     ...(options.drawEnabled ? { drawEnabled: options.drawEnabled } : {}),
     ...(options.drawBackend ? { drawBackend: options.drawBackend } : {}),

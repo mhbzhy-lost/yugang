@@ -214,6 +214,8 @@ export interface ToolPackageDeps {
   onDrawStage?: (roundId: unknown, stage: "sketch") => void;
   /** 表情包跨轮冷却（毫秒）；给函数是每次现取。 */
   memeCooldownMs?: number | (() => number);
+  /** 表情包语义召回兜底客户端（models.embedding）；缺失或失败时自动降级词面匹配。 */
+  memeEmbedder?: import("../slang/embed.ts").EmbeddingClient;
 
   /** GIF 自动收图豁免开关（fish.config.json 的 gifAutoCollect，热加载）：true 才允许 meme_add 在非主人轮收 inbound/ 动图。 */
   gifAutoCollect?: () => boolean;

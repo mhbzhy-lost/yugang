@@ -6,7 +6,7 @@
         "anyOf": [
           {
             "x-yugang-enum-from": "memeTags",
-            "description": "一级情绪词：先想这句话想传递什么情绪，从受控词表里挑一个最贴近的（词表以系统提示里的表情包词表为准）"
+            "description": "一级情绪词：先想这句话想传递什么情绪，从当前参数 enum 受控词表里挑一个最贴近的"
           },
           {
             "enum": [

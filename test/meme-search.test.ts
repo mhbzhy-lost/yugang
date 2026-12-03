@@ -3,9 +3,18 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { recentMemeFiles, recordMemeSent } from "../src/egress/ledger.ts";
+import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { addMeme, type MemeEntry } from "../src/media/meme-store.ts";
 import { pickMemeMatch, searchMemesByMood } from "../src/media/meme-search.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import { createMemeTool } from "../src/tools/meme/tool.ts";
+import { createSayMemeTool } from "../src/tools/say_meme/tool.ts";
+import { createSayMediaTool } from "../src/tools/say_media/tool.ts";
+import type { ToolPackageDeps } from "../src/tools/types.ts";
 import type { EmbeddingClient } from "../src/slang/embed.ts";
 
 test("ledger: recordMemeSent 按最近优先去重记录并按 keep 截断且分群隔离", () => {
@@ -218,4 +227,144 @@ test("pickMemeMatch: 语义兜底、非 abort 异常 fail-open、外部 abort �
     () => pickMemeMatch({ mediaRoot: root, keyword: "炫酷", embedder: goodEmbedder, signal: ac.signal }),
     (err: unknown) => err instanceof Error && err.name === "AbortError",
   );
+});
+
+const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const PROMPT_ROOT = join(REPO_ROOT, "prompt");
+const TOOL_ROOT = join(REPO_ROOT, "src", "tools");
+
+function makeToolEnv(mediaRoot: string, opts?: { memeEmbedder?: EmbeddingClient; now?: () => number; memeCooldownMs?: number }) {
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const deps: ToolPackageDeps = {
+    prompts,
+    mediaRoot,
+    limits: { ...DEFAULT_LIMITS, mediaRoot },
+    now: opts?.now ?? (() => 10_000),
+    memeCooldownMs: opts?.memeCooldownMs ?? 0,
+    ...(opts?.memeEmbedder ? { memeEmbedder: opts.memeEmbedder } : {}),
+  };
+  return { prompts, manifests, deps };
+}
+
+function makeFakeApi(conversationId: string, round: string, callId = "c1") {
+  const queued: unknown[] = [];
+  return {
+    queued,
+    api: {
+      conversationId,
+      callId,
+      async snapshot() {
+        return { run: { inputs: [round] } };
+      },
+      async commit(change: (tx: { appendEntry: () => Promise<void>; doc: () => Promise<{ queue: unknown[] }> }) => Promise<void>) {
+        await change({
+          async appendEntry() {},
+          async doc() {
+            return { queue: queued };
+          },
+        });
+      },
+    },
+  };
+}
+
+test("say_meme/TOOL.md 包含 prompt/meme-tags.md 全部 13 个一级情绪词", () => {
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  const guide = manifests.get("say_meme")!.guide;
+  for (const mood of prompts.memeTags) {
+    assert.ok(guide.includes(mood), `say_meme/TOOL.md 缺少一级情绪词：${mood}`);
+  }
+});
+
+test("meme 工具: 二级滤空返回 mood_fallback 且标记 USED，真正空档返回 meme_no_mood 且不占 USED", async () => {
+  const root = makeTempMemeLib([
+    { file: "cute1.png", caption: "猫猫歪头卖萌", tags: ["卖萌", "猫"], at: 1 },
+  ]);
+  writeFileSync(join(root, "memes", "cute1.png"), TINY_PNG);
+  const { manifests, deps } = makeToolEnv(root);
+  const tool = createMemeTool(manifests.get("meme")!, deps);
+  const conv = `conv-meme-tool-${Date.now()}`;
+
+  // 一级池彻底为空：返回 meme_no_mood，且不占本轮 USED
+  const emptyRes = await (tool as unknown as { execute: Function }).execute(
+    { mood: "嘲讽" },
+    makeFakeApi(conv, "r1").api,
+    {},
+  );
+  const emptyText = emptyRes.output[0].text as string;
+  assert.match(emptyText, /这一档还没有图/);
+
+  // 同一轮 r1 再搜「卖萌 + 不存在的词」：应返回 mood_fallback（含 memes/cute1.png），不误报「这一档还没有图」
+  const fbRes = await (tool as unknown as { execute: Function }).execute(
+    { mood: "卖萌", tags: ["爱莉"] },
+    makeFakeApi(conv, "r1").api,
+    {},
+  );
+  const fbText = fbRes.output[0].text as string;
+  assert.match(fbText, /memes\/cute1\.png/);
+  assert.doesNotMatch(fbText, /这一档还没有图/);
+
+  // 同一轮 r1 第三次调用应被 USED 拦截
+  await assert.rejects(
+    () => (tool as unknown as { execute: Function }).execute({ mood: "卖萌" }, makeFakeApi(conv, "r1").api, {}),
+    /这一轮挑过了/,
+  );
+});
+
+test("say_meme & say_media: 发图回执附 caption、语义兜底、近期降权与 say_media 闭环记账", async () => {
+  const root = makeTempMemeLib([
+    { file: "m1.png", caption: "猫猫摊手无语", tags: ["无语", "猫"], at: 1 },
+    { file: "m2.png", caption: "企鹅沉默无语", tags: ["无语", "企鹅"], at: 2 },
+    { file: "m3.png", caption: "小猫热烈鼓掌", tags: ["赞同", "猫"], at: 3 },
+  ]);
+  for (const f of ["m1.png", "m2.png", "m3.png"]) {
+    writeFileSync(join(root, "memes", f), TINY_PNG);
+  }
+  const embedder = fakeEmbedder((text) => (text.includes("鼓掌") || text.includes("拍手") ? [1, 0, 0] : [0, 1, 0]));
+  let tick = 10_000;
+  const { manifests, deps } = makeToolEnv(root, { memeEmbedder: embedder, now: () => (tick += 1000), memeCooldownMs: 0 });
+  const sayMeme = createSayMemeTool(manifests.get("say_meme")!, deps)!;
+  const sayMedia = createSayMediaTool(manifests.get("say_media")!, deps)!;
+  const conv = `conv-say-meme-${Date.now()}`;
+
+  // 1) say_meme 词面命中：回执应附 caption，且写入 recentMemeFiles
+  const first = await (sayMeme as unknown as { execute: Function }).execute(
+    { meme: "无语" },
+    makeFakeApi(conv, "r1", "c1").api,
+    {},
+  );
+  const firstText = first.output[0].text as string;
+  assert.match(firstText, /已发到群里（.*无语.*）/);
+  const sent1 = recentMemeFiles(conv)[0];
+  assert.ok(sent1 === "m1.png" || sent1 === "m2.png");
+
+  // 2) 再发一次同词「无语」：近期降权应挑另一张
+  const second = await (sayMeme as unknown as { execute: Function }).execute(
+    { meme: "无语" },
+    makeFakeApi(conv, "r2", "c2").api,
+    {},
+  );
+  const sent2 = recentMemeFiles(conv)[0];
+  assert.notEqual(sent2, sent1);
+  assert.match(second.output[0].text as string, /已发到群里（.*无语.*）/);
+
+  // 3) 词面未中但语义命中：say_meme("拍手") 命中 m3.png 并返回其 caption
+  const sem = await (sayMeme as unknown as { execute: Function }).execute(
+    { meme: "拍手" },
+    makeFakeApi(conv, "r3", "c3").api,
+    {},
+  );
+  assert.match(sem.output[0].text as string, /小猫热烈鼓掌/);
+  assert.equal(recentMemeFiles(conv)[0], "m3.png");
+
+  // 4) say_media 发送 memes/m1.png 时也应同步记入 recentMemeFiles
+  await (sayMedia as unknown as { execute: Function }).execute(
+    { media: "memes/m1.png" },
+    makeFakeApi(conv, "r4", "c4").api,
+    {},
+  );
+  assert.equal(recentMemeFiles(conv)[0], "m1.png");
 });
