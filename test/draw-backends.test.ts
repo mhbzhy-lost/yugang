@@ -415,6 +415,58 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
   assert.ok(!String(gMulti.graph["60"]?.inputs.base_prompt).includes("score_"));
 });
 
+test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae 接线精确，fast 跳过 Stage 2b", async () => {
+  const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+
+  const gSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });
+  assert.equal(gSingle.graph["23"]?.inputs.scale_by, 0.35);
+  assert.equal(gSingle.graph["27"]?.inputs.denoise, 0.36);
+  assert.equal(gSingle.graph["27"]?.inputs.steps, 22);
+  assert.equal(gSingle.graph["197"]?.inputs.scale_by, 0.35);
+  assert.equal(gSingle.graph["199"]?.class_type, "KSampler");
+  assert.equal(gSingle.graph["199"]?.inputs.denoise, 0.24);
+  assert.equal(gSingle.graph["199"]?.inputs.steps, 14);
+  assert.deepEqual(gSingle.graph["199"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(gSingle.graph["199"]?.inputs.positive, ["25", 0]);
+  assert.deepEqual(gSingle.graph["199"]?.inputs.negative, ["26", 0]);
+  assert.deepEqual(gSingle.graph["198"]?.inputs.vae, ["3", 0]);
+  assert.deepEqual(gSingle.graph["200"]?.inputs.vae, ["3", 0]);
+  assert.deepEqual(gSingle.graph["38"]?.inputs.images, ["200", 0]);
+
+  const gRef = anima38bBackend.buildGraph({
+    mode: "ref", fast: false, prompt: "smile", width: 912, height: 1216, hd: false,
+    refInputName: "yugang-ref-12345678-1234-1234-1234-1234567890ab.png",
+  });
+  assert.equal(gRef.deadline, 480_000);
+  assert.equal(gRef.graph["92"]?.inputs.scale_by, 0.35);
+  assert.equal(gRef.graph["72"]?.inputs.denoise, 0.36);
+  assert.deepEqual(gRef.graph["199"]?.inputs.positive, ["71", 0]);
+  assert.deepEqual(gRef.graph["199"]?.inputs.negative, ["5", 0]);
+  assert.deepEqual(gRef.graph["198"]?.inputs.vae, ["3", 0]);
+  assert.deepEqual(gRef.graph["200"]?.inputs.vae, ["3", 0]);
+  assert.deepEqual(gRef.graph["9"]?.inputs.images, ["200", 0]);
+
+  const gMulti = anima38bBackend.buildGraph({
+    mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: true,
+    parts: [{ text: "left" }, { text: "right" }],
+  });
+  assert.equal(gMulti.graph["23"]?.inputs.scale_by, 0.35);
+  assert.equal(gMulti.graph["72"]?.inputs.denoise, 0.36);
+  assert.deepEqual(gMulti.graph["199"]?.inputs.positive, ["71", 0]);
+  assert.deepEqual(gMulti.graph["199"]?.inputs.negative, ["74", 0]);
+  assert.deepEqual(gMulti.graph["198"]?.inputs.vae, ["10", 0]);
+  assert.deepEqual(gMulti.graph["200"]?.inputs.vae, ["10", 0]);
+  assert.deepEqual(gMulti.graph["96"]?.inputs.image, ["200", 0]);
+  assert.deepEqual(gMulti.graph["38"]?.inputs.images, ["97", 0]);
+
+  const gFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
+  assert.equal(gFast.deadline, 240_000);
+  assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.3);
+  assert.equal(gFast.graph["72"]?.inputs.denoise, 0.25);
+  assert.equal(gFast.graph["72"]?.inputs.steps, 8);
+  assert.equal(gFast.graph["199"], undefined);
+});
+
 test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且 ComfyBusy 类同一", async () => {
   const comfy = await import("../src/tools/draw/comfy.ts");
   const engine = await import("../src/tools/draw/engine.ts");

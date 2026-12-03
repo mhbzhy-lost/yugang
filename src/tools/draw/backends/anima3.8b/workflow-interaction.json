@@ -286,7 +286,7 @@
         0
       ],
       "upscale_method": "lanczos",
-      "scale_by": 0.5
+      "scale_by": 0.35
     }
   },
   "35": {
@@ -358,11 +358,11 @@
         "70",
         0
       ],
-      "steps": 16,
+      "steps": 22,
       "cfg": 4.5,
       "sampler_name": "er_sde",
       "scheduler": "simple",
-      "denoise": 0.25,
+      "denoise": 0.36,
       "seed": 0
     }
   },

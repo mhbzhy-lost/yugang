@@ -165,7 +165,41 @@ function loraLoader(model: Link, clip: Link, file: string, weight: number, mode:
   };
 }
 
-/** 高清只在 pass 解码后净放大 1.5 倍（4x × lanczos 0.375）；扩散始终留在 2 倍域。 */
+interface Stage2bOptions {
+  readonly upscaleLoaderId: string;
+  readonly positiveLink: Link;
+  readonly negativeLink: Link;
+  readonly vaeLink: Link;
+  readonly outNode: string;
+  readonly seed?: number;
+}
+
+/** 默认二阶小步精修：在 Stage 2a (1.4x) 解码图上再放大 1.4x（累计边长 1.96x，远离 3x latent 红线）+ 低降噪 0.24 扩散精修。 */
+function applyStage2b(g: Graph, opts: Stage2bOptions): void {
+  const image = g[opts.outNode].inputs.images;
+  g["196"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: [opts.upscaleLoaderId, 0], image } };
+  g["197"] = { class_type: "ImageScaleBy", inputs: { image: ["196", 0], upscale_method: "lanczos", scale_by: 0.35 } };
+  g["198"] = { class_type: "VAEEncode", inputs: { pixels: ["197", 0], vae: opts.vaeLink } };
+  g["199"] = {
+    class_type: "KSampler",
+    inputs: {
+      model: ["99", 0],
+      positive: opts.positiveLink,
+      negative: opts.negativeLink,
+      latent_image: ["198", 0],
+      seed: opts.seed ?? randomBytes(4).readUInt32BE(),
+      steps: 14,
+      cfg: 4.5,
+      sampler_name: "er_sde",
+      scheduler: "simple",
+      denoise: 0.24,
+    },
+  };
+  g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: opts.vaeLink } };
+  g[opts.outNode].inputs.images = ["200", 0];
+}
+
+/** 高清只在 Stage 2b 解码后净像素超分 1.5 倍（累计边长 ~2.94x ≈ 3x）；扩散严格留在 1.96x 域，严禁触碰 3x latent 扩散。 */
 function applyHd(g: Graph, hd: boolean | undefined, outNode: string): void {
   if (hd !== true) return;
   const image = g[outNode].inputs.images;
@@ -281,6 +315,15 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     graph["92"].inputs.scale_by = 0.3;
     graph["7"].inputs.steps = 28;
     graph["72"].inputs.steps = 8;
+    graph["72"].inputs.denoise = 0.25;
+  } else {
+    applyStage2b(graph, {
+      upscaleLoaderId: "90",
+      positiveLink: ["71", 0],
+      negativeLink: ["5", 0],
+      vaeLink: ["3", 0],
+      outNode: "9",
+    });
   }
   applyHd(graph, args.hd, "9");
   return graph;
@@ -411,6 +454,13 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   g["74"].inputs = { text: neg, clip: passClip };
   g["99"].inputs.model = passModel;
   Object.assign(g["72"].inputs, { model: ["99", 0], seed: passSeed });
+  applyStage2b(g, {
+    upscaleLoaderId: "21",
+    positiveLink: ["71", 0],
+    negativeLink: ["74", 0],
+    vaeLink: ["10", 0],
+    outNode: "38",
+  });
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -487,6 +537,13 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   g["26"].inputs.text = neg;
   g["12"].inputs.filename_prefix = `interaction/${args.label}/initial`;
   g["38"].inputs.filename_prefix = `interaction/${args.label}/final`;
+  applyStage2b(g, {
+    upscaleLoaderId: "21",
+    positiveLink: ["25", 0],
+    negativeLink: ["26", 0],
+    vaeLink: ["3", 0],
+    outNode: "38",
+  });
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -637,7 +694,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           graph,
           outputNode: "9",
           outputType: "temp",
-          deadline: 240_000,
+          deadline: request.fast ? 240_000 : 480_000,
           workingVariant: request.fast ? "draw_fast" : "draw",
           stageNodes: ["43", "91"],
         };

@@ -61,7 +61,8 @@ test("anima2.9b 默认 2.9V8、可切 MiaoMiao 且仍使用 AnimaLoRARemapTagLoa
   const gDefault = anima29bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, role: ROLE });
   assert.equal(gDefault.graph["1"]?.inputs.unet_name, "2.9V8.safetensors");
   assert.equal(gDefault.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.ok(Number(gDefault.graph["27"]?.inputs.denoise) <= 0.25);
+  assert.ok(Number(gDefault.graph["27"]?.inputs.denoise) <= 0.4);
+  assert.ok(Number(gDefault.graph["199"]?.inputs.denoise) <= 0.28);
 });
 
 test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA 不可控）", () => {
@@ -93,7 +94,8 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   assert.deepEqual(gSingle.graph["98"]?.inputs.model, ["4", 0]);
   assert.deepEqual(gSingle.graph["99"]?.inputs.model, ["4", 0]);
   assert.deepEqual(gSingle.graph["11"]?.inputs.model, ["98", 0]);
-  assert.ok(Number(gSingle.graph["27"]?.inputs.denoise) <= 0.25);
+  assert.ok(Number(gSingle.graph["27"]?.inputs.denoise) <= 0.4);
+  assert.ok(Number(gSingle.graph["199"]?.inputs.denoise) <= 0.28);
 
   assert.throws(
     () => anima2bBackend.buildGraph({ mode: "multi", fast: false, prompt: "hi", width: 1024, height: 768, hd: false, parts: [{ text: "a" }, { text: "b" }] }),
