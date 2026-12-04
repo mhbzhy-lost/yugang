@@ -35,7 +35,27 @@ test("anima3.8b 默认使用 DeltaMix 3.8B V8，支持四模式 modelFile 覆盖
     parts: [{ text: "left" }, { text: "right" }],
     modelFile: "custom38_multi.safetensors",
   });
-  assert.equal(overrideMulti.graph["8"]?.inputs.unet_name, "custom38_multi.safetensors");
+  assert.equal(overrideMulti.graph["1"]?.inputs.unet_name, "custom38_multi.safetensors");
+
+  const overrideMultiTwoLora = anima38bBackend.buildGraph({
+    mode: "multi", fast: false, prompt: "holding hands", width: 1024, height: 768, hd: false,
+    parts: [
+      { text: "left", role: ROLE },
+      { text: "right", role: { inject: "aigirls", lora: { file: "aigirls.safetensors", weight: 0.9 } } },
+    ],
+    modelFile: "custom38_multi_2lora.safetensors",
+  });
+  assert.equal(overrideMultiTwoLora.graph["1"]?.inputs.unet_name, "custom38_multi_2lora.safetensors");
+
+  const overrideMultiSameLora = anima38bBackend.buildGraph({
+    mode: "multi", fast: false, prompt: "holding hands", width: 1024, height: 768, hd: false,
+    parts: [
+      { text: "left", role: ROLE },
+      { text: "right", role: ROLE },
+    ],
+    modelFile: "custom38_multi_samelora.safetensors",
+  });
+  assert.equal(overrideMultiSameLora.graph["1"]?.inputs.unet_name, "custom38_multi_samelora.safetensors");
 
   // 后续不传 modelFile 仍回到默认，模板未被污染
   const afterSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });

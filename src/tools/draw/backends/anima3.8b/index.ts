@@ -7,11 +7,18 @@ import type {
   DrawBuildRequest,
   DrawBuiltGraph,
   DrawLoraRef,
+  DrawMultiLayout,
   DrawMultiPart,
   DrawPromptProfile,
   DrawRatio,
   DrawRoleInput,
 } from "../types.ts";
+import {
+  buildDualBasePrompt,
+  buildRegionalMultiGraph,
+  type DualPromptDeps,
+  type RegionalMultiDeps,
+} from "./regional-multi.ts";
 
 export interface Anima38bTemplates {
   readonly main: Graph;
@@ -649,12 +656,16 @@ interface SingleBuildInput {
   modelFile?: string;
   loraMode?: AnimaLoraMode;
   promptProfile?: DrawPromptProfile;
+  precompiledBody?: string;
+  sharedLora?: DrawLoraRef;
+  forceMultiSubject?: boolean;
 }
 
 function buildSingleGraph(args: SingleBuildInput): Graph {
-  if (args.part.text.length > 800) throw new Error("invalid single part text");
+  if (args.precompiledBody === undefined && args.part.text.length > 800) throw new Error("invalid single part text");
   if (args.style !== undefined) assertValidLora(args.style.file, args.style.weight, "invalid single style");
-  if (args.part.role?.lora !== undefined) assertValidLora(args.part.role.lora.file, args.part.role.lora.weight, "invalid single role");
+  const effectiveRoleLora = args.sharedLora ?? args.part.role?.lora;
+  if (effectiveRoleLora !== undefined) assertValidLora(effectiveRoleLora.file, effectiveRoleLora.weight, "invalid single role");
   if (!Number.isInteger(args.width) || !Number.isInteger(args.height) || args.width % 8 !== 0 || args.height % 8 !== 0) {
     throw new Error("invalid single canvas");
   }
@@ -666,15 +677,23 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
-  const hasSubjectCount = /\b(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys)|no\s+humans)\b/i.test(args.prompt);
-  const commonPrompt = hasSubjectCount ? args.prompt : `1girl, solo, ${args.prompt}`;
-  const multiSubject = isMultiSubjectPrompt(commonPrompt);
-  const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
-  const partText = normalizeAnimaPrompt(args.part.text, { stripScoreTags: args.promptProfile?.stripScoreTags });
-  const roleInject = args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "";
-  const positive = multiSubject
-    ? joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, styleSuffix])
-    : joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, normCommon, partText, roleInject, styleSuffix]);
+  let multiSubject: boolean;
+  let roleInject = "";
+  let positive: string;
+  if (args.precompiledBody !== undefined) {
+    multiSubject = args.forceMultiSubject ?? true;
+    positive = joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, args.precompiledBody, styleSuffix]);
+  } else {
+    const hasSubjectCount = /\b(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys)|no\s+humans)\b/i.test(args.prompt);
+    const commonPrompt = hasSubjectCount ? args.prompt : `1girl, solo, ${args.prompt}`;
+    multiSubject = args.forceMultiSubject === true || isMultiSubjectPrompt(commonPrompt);
+    const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
+    const partText = normalizeAnimaPrompt(args.part.text, { stripScoreTags: args.promptProfile?.stripScoreTags });
+    roleInject = args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "";
+    positive = multiSubject
+      ? joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, styleSuffix])
+      : joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, normCommon, partText, roleInject, styleSuffix]);
+  }
   const passPositive = positive;
   let modelOut: Link = ["1", 0];
   let clipOut: Link = ["2", 0];
@@ -683,9 +702,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     modelOut = ["88", 0];
     clipOut = ["88", 1];
   }
-  const hasLora = args.part.role?.lora !== undefined;
-  if (hasLora) {
-    g["4"] = loraLoader(modelOut, clipOut, args.part.role!.lora!.file, args.part.role!.lora!.weight, loraMode);
+  if (effectiveRoleLora) {
+    g["4"] = loraLoader(modelOut, clipOut, effectiveRoleLora.file, effectiveRoleLora.weight, loraMode);
     modelOut = ["4", 0];
     clipOut = ["4", 1];
   } else {
@@ -722,11 +740,35 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     outNode: "38",
     qualityPrefix,
     // 多主体（双人/多人）传单一角色 LoRA 时，绝不把单角色特征词刷进所有检出人脸（防另一人变同脸）
-    roleInject: multiSubject ? undefined : roleInject,
+    roleInject: (multiSubject || args.forceMultiSubject) ? undefined : roleInject,
   });
   applyHd(g, args.hd, "38");
   return g;
 }
+
+const DUAL_PROMPT_DEPS: DualPromptDeps = {
+  normalizeAnimaPrompt,
+  joinPromptSegments,
+  stripRoleSubjectTags,
+  normalizeTagForm,
+  escapeInjected,
+};
+
+const REGIONAL_MULTI_DEPS: RegionalMultiDeps = {
+  ...DUAL_PROMPT_DEPS,
+  singleTemplate: SINGLE_TEMPLATE,
+  defaultQualityPrefix: String(INTERACTION_TEMPLATE["11"].inputs.prompt),
+  defaultNegative: INTERACTION_NEGATIVE,
+  defaultStyleSuffix: INTERACTION_STYLE,
+  validateParts,
+  loraLoader,
+  resolveQualityPrefix,
+  resolveNegative,
+  stripTrailingComma,
+  applyStage2b,
+  applyConditionalFaceDetailer,
+  applyHd,
+};
 
 /** 单人姿态：workflow-interaction-single.json 模板 + 注入（兼容旧签名）。 */
 export function makeInteractionSingleGraph(args: {
@@ -810,24 +852,71 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
       }
       if (request.mode === "multi") {
         if (!options.allowMulti) throw new Error(`unsupported draw mode: ${String(request.mode)}`);
-        const preset = getRequiredPreset("sit-haystack");
-        const graph = buildMultiGraph({
-          prompt: request.prompt,
-          width: request.width,
-          height: request.height,
-          seed: request.seed,
-          preset,
-          parts: request.parts ?? [],
-          label: "sit-haystack",
-          hd: request.hd,
-          bypass: request.bypass,
-          pbypass: request.pbypass,
-          framing: request.framing,
-          spacing: request.spacing,
-          modelFile,
-          loraMode: options.loraMode,
-          promptProfile: request.promptProfile,
-        });
+        const parts = request.parts ?? [];
+        validateParts(parts);
+        if (
+          !Number.isInteger(request.width) ||
+          !Number.isInteger(request.height) ||
+          request.width < 64 ||
+          request.height < 64 ||
+          request.width % 8 !== 0 ||
+          request.height % 8 !== 0
+        ) {
+          throw new Error("invalid interaction canvas");
+        }
+        const layout: DrawMultiLayout = request.layout ?? "left_right";
+        const lora0 = parts[0]?.role?.lora;
+        const lora1 = parts[1]?.role?.lora;
+        const sameOrZeroLora = (!lora0 && !lora1) || (lora0 !== undefined && lora1 !== undefined && lora0.file === lora1.file);
+        const graph = sameOrZeroLora
+          ? buildSingleGraph({
+              prompt: request.prompt,
+              width: request.width,
+              height: request.height,
+              seed: request.seed,
+              preset: getRequiredPreset("sit-haystack"),
+              part: { text: "" },
+              label: "sit-haystack",
+              hd: request.hd,
+              bypass: request.bypass,
+              pbypass: request.pbypass,
+              modelFile,
+              loraMode: options.loraMode,
+              promptProfile: request.promptProfile,
+              precompiledBody: buildDualBasePrompt(
+                {
+                  prompt: request.prompt,
+                  parts,
+                  layout,
+                  framing: request.framing,
+                  spacing: request.spacing,
+                  stripScoreTags: request.promptProfile?.stripScoreTags,
+                },
+                DUAL_PROMPT_DEPS,
+              ),
+              sharedLora: lora0 && lora1 ? { file: lora0.file, weight: Math.max(lora0.weight, lora1.weight) } : undefined,
+              forceMultiSubject: true,
+            })
+          : buildRegionalMultiGraph(
+              {
+                prompt: request.prompt,
+                width: request.width,
+                height: request.height,
+                seed: request.seed,
+                parts,
+                label: "sit-haystack",
+                layout,
+                hd: request.hd,
+                bypass: request.bypass,
+                pbypass: request.pbypass,
+                framing: request.framing,
+                spacing: request.spacing,
+                modelFile,
+                loraMode: options.loraMode,
+                promptProfile: request.promptProfile,
+              },
+              REGIONAL_MULTI_DEPS,
+            );
         return {
           graph,
           outputNode: "38",
