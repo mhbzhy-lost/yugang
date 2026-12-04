@@ -61,7 +61,7 @@
         },
         "minItems": 2,
         "maxItems": 2,
-        "description": "双人同框专用参数，恰好两项；每项写 description，可选 character 挂角色 LoRA。characters[0] 为左/左下前/左前景，characters[1] 为右/右上后/右后景；后端自动对 1-LoRA/2-LoRA 走 2A-Clean 互斥分区、对同 LoRA/0-LoRA 走单管线预编译分流。默认两人靠近；明确相隔且没有身体接触时才传 spacing=apart。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style、ref 和 fast"
+        "description": "双人同框专用参数，恰好两项；每项写 description，可选 character 挂角色 LoRA。characters[0] 为左/左下前/左前景，characters[1] 为右/右上后/右后景；全双人统一走 RS 注意力区域隔离：1-LoRA/2-LoRA 交叠框隔离，同 LoRA/0-LoRA 共享权重注意力隔离。默认两人靠近；明确相隔且没有身体接触时才传 spacing=apart。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style、ref 和 fast"
       },
       "layout": {
         "type": "string",

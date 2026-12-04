@@ -13,8 +13,9 @@ import {
 import {
   buildDualBasePrompt,
   buildRegionalMultiGraph,
-  computeDisjointRects,
+  computeRsLayoutConfig,
   type RegionalMultiDeps,
+  type RsRegionBox,
 } from "../src/tools/draw/backends/anima3.8b/regional-multi.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -109,21 +110,6 @@ function makeDeps(): RegionalMultiDeps {
       g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: opts.vaeLink } };
       g[opts.outNode].inputs.images = ["200", 0];
     },
-    applyConditionalFaceDetailer(g: Graph, opts): void {
-      const image = g[opts.outNode].inputs.images;
-      const localPositive = [opts.qualityPrefix, "detailed eyes, detailed face", opts.roleInject].filter(Boolean).join(", ");
-      g["210"] = { class_type: "UltralyticsDetectorProvider", inputs: { model_name: "bbox/face_yolov8m.pt" } };
-      g["211"] = { class_type: "SEGSRangeFilterDetailerHookProvider", inputs: { target: "area(=w*h)", mode: true, min_value: 0, max_value: 100 } };
-      g["212"] = { class_type: "CLIPTextEncode", inputs: { text: localPositive, clip: opts.clipLink } };
-      g["213"] = {
-        class_type: "FaceDetailer",
-        inputs: {
-          image, model: ["99", 0], clip: opts.clipLink, vae: opts.vaeLink,
-          positive: ["212", 0], negative: opts.negativeLink, bbox_detector: ["210", 0], detailer_hook: ["211", 0],
-        },
-      };
-      g[opts.outNode].inputs.images = ["213", 0];
-    },
     applyHd(g: Graph, hd: boolean | undefined, outNode: string): void {
       if (hd !== true) return;
       const image = g[outNode].inputs.images;
@@ -135,71 +121,132 @@ function makeDeps(): RegionalMultiDeps {
   };
 }
 
-test("computeDisjointRects：全 7 种比例 × 3 布局边界与互斥合法，小画布和非法尺寸抛错", () => {
-  const layouts: DrawMultiLayout[] = ["left_right", "top_bottom", "foreground_background"];
-  const sizes = [...Object.values(ANIMA38B_RATIO_SIZES), [64, 64] as const];
+function boxMetrics(a: RsRegionBox, b: RsRegionBox) {
+  const ax0 = Math.max(0, a.x - a.width / 2);
+  const ax1 = Math.min(1, a.x + a.width / 2);
+  const ay0 = Math.max(0, a.y - a.height / 2);
+  const ay1 = Math.min(1, a.y + a.height / 2);
+  const bx0 = Math.max(0, b.x - b.width / 2);
+  const bx1 = Math.min(1, b.x + b.width / 2);
+  const by0 = Math.max(0, b.y - b.height / 2);
+  const by1 = Math.min(1, b.y + b.height / 2);
+  const ow = Math.max(0, Math.min(ax1, bx1) - Math.max(ax0, bx0));
+  const oh = Math.max(0, Math.min(ay1, by1) - Math.max(ay0, by0));
+  const areaA = Math.max(0, ax1 - ax0) * Math.max(0, ay1 - ay0);
+  const areaB = Math.max(0, bx1 - bx0) * Math.max(0, by1 - by0);
+  const overlapArea = ow * oh;
+  return { areaA, areaB, overlapArea, exclusiveA: areaA - overlapArea, exclusiveB: areaB - overlapArea };
+}
 
-  for (const [w, h] of sizes) {
-    for (const layout of layouts) {
-      const { rect0, rect1, subtractFrom } = computeDisjointRects(w, h, layout);
-      for (const r of [rect0, rect1]) {
-        assert.ok(r.x >= 0 && r.y >= 0, `negative origin for ${w}x${h} ${layout}`);
-        assert.ok(r.w >= 8 && r.h >= 8, `too small rect for ${w}x${h} ${layout}`);
-        assert.ok(r.x + r.w <= w && r.y + r.h <= h, `out of bounds for ${w}x${h} ${layout}`);
-        assert.equal(r.x % 8, 0);
-        assert.equal(r.y % 8, 0);
-        assert.equal(r.w % 8, 0);
-        assert.equal(r.h % 8, 0);
-      }
-      if (layout === "left_right") {
-        assert.equal(rect0.x + rect0.w, rect1.x);
-        assert.equal(subtractFrom, 0);
-      } else {
-        assert.equal(subtractFrom, 2);
-      }
+test("computeRsLayoutConfig：3 布局 × together/apart × 同/异 LoRA 全覆盖与交叠/互斥几何验证", () => {
+  // 1. left_right + isSharedOrZeroLora = true
+  const lrSharedTogether = computeRsLayoutConfig("left_right", "together", true);
+  assert.deepEqual(lrSharedTogether, {
+    geometry: "point",
+    pos0: { x: 0.25, y: 0.5, width: 0.48, height: 0.94 },
+    pos1: { x: 0.75, y: 0.5, width: 0.48, height: 0.94 },
+    interactionPreset: "baseline",
+    spatialSeparation: 0.95,
+    boundaryHoldSteps: 5,
+  });
+  const lrSharedApart = computeRsLayoutConfig("left_right", "apart", true);
+  assert.deepEqual(lrSharedApart, {
+    geometry: "point",
+    pos0: { x: 0.2, y: 0.5, width: 0.44, height: 0.94 },
+    pos1: { x: 0.8, y: 0.5, width: 0.44, height: 0.94 },
+    interactionPreset: "baseline",
+    spatialSeparation: 0.95,
+    boundaryHoldSteps: 5,
+  });
+  assert.equal(boxMetrics(lrSharedApart.pos0, lrSharedApart.pos1).overlapArea, 0);
 
-      const cols = w / 8;
-      const rows = h / 8;
-      const inRect = (r: { x: number; y: number; w: number; h: number }, x: number, y: number) =>
-        x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-      let area0 = 0;
-      let area1 = 0;
-      let overlap = 0;
-      for (let gy = 0; gy < rows; gy++) {
-        for (let gx = 0; gx < cols; gx++) {
-          const x = gx * 8;
-          const y = gy * 8;
-          const raw0 = inRect(rect0, x, y);
-          const raw1 = inRect(rect1, x, y);
-          const m0 = subtractFrom === 1 ? raw0 && !raw1 : raw0;
-          const m1 = subtractFrom === 2 ? raw1 && !raw0 : raw1;
-          if (m0) area0++;
-          if (m1) area1++;
-          if (m0 && m1) overlap++;
-        }
-      }
-      assert.ok(area0 > 0, `empty mask0 for ${w}x${h} ${layout}`);
-      assert.ok(area1 > 0, `empty mask1 for ${w}x${h} ${layout}`);
-      assert.equal(overlap, 0, `non-zero overlap for ${w}x${h} ${layout}`);
+  // 2. left_right + isSharedOrZeroLora = false（1-LoRA / 2-LoRA）
+  const lrDiffTogether = computeRsLayoutConfig("left_right", "together", false);
+  assert.deepEqual(lrDiffTogether, {
+    geometry: "box",
+    pos0: { x: 0.33, y: 0.56, width: 0.58, height: 0.88 },
+    pos1: { x: 0.67, y: 0.46, width: 0.58, height: 0.88 },
+    interactionPreset: "delay6",
+    spatialSeparation: 0.9,
+    boundaryHoldSteps: 3,
+  });
+  const lrDiffMetrics = boxMetrics(lrDiffTogether.pos0, lrDiffTogether.pos1);
+  assert.ok(lrDiffMetrics.overlapArea > 0, "left_right together 异 LoRA 应有正交叠区");
+  assert.ok(lrDiffMetrics.exclusiveA > 0 && lrDiffMetrics.exclusiveB > 0, "left_right together 异 LoRA 应各有非重叠独占区");
+
+  const lrDiffApart = computeRsLayoutConfig("left_right", "apart", false);
+  assert.deepEqual(lrDiffApart, {
+    geometry: "box",
+    pos0: { x: 0.24, y: 0.5, width: 0.44, height: 0.9 },
+    pos1: { x: 0.76, y: 0.5, width: 0.44, height: 0.9 },
+    interactionPreset: "delay6",
+    spatialSeparation: 0.9,
+    boundaryHoldSteps: 3,
+  });
+  assert.equal(boxMetrics(lrDiffApart.pos0, lrDiffApart.pos1).overlapArea, 0, "apart 必须互斥无交叠");
+
+  // 3. top_bottom（同/异 LoRA × together/apart）
+  for (const spacing of ["together", "apart"] as const) {
+    for (const shared of [true, false]) {
+      const tb = computeRsLayoutConfig("top_bottom", spacing, shared);
+      assert.deepEqual(tb, {
+        geometry: "box",
+        pos0: { x: 0.36, y: 0.62, width: 0.62, height: 0.76 },
+        pos1: { x: 0.62, y: 0.36, width: 0.64, height: 0.72 },
+        interactionPreset: "delay6",
+        spatialSeparation: shared ? 0.95 : 0.9,
+        boundaryHoldSteps: shared ? 5 : 3,
+      });
+      const m = boxMetrics(tb.pos0, tb.pos1);
+      assert.ok(m.overlapArea > 0 && m.exclusiveA > 0 && m.exclusiveB > 0);
     }
   }
 
-  for (const [badW, badH] of [[0, 64], [-8, 64], [32, 64], [64, 56], [910, 1216], [100.5, 128]]) {
-    assert.throws(() => computeDisjointRects(badW, badH, "left_right"), /invalid interaction canvas/);
+  // 4. foreground_background（同/异 LoRA × together/apart）
+  for (const spacing of ["together", "apart"] as const) {
+    for (const shared of [true, false]) {
+      const fg = computeRsLayoutConfig("foreground_background", spacing, shared);
+      assert.deepEqual(fg, {
+        geometry: "box",
+        pos0: { x: 0.36, y: 0.6, width: 0.64, height: 0.78 },
+        pos1: { x: 0.64, y: 0.4, width: 0.64, height: 0.78 },
+        interactionPreset: "delay6",
+        spatialSeparation: shared ? 0.95 : 0.9,
+        boundaryHoldSteps: shared ? 5 : 3,
+      });
+      const m = boxMetrics(fg.pos0, fg.pos1);
+      assert.ok(m.overlapArea > 0 && m.exclusiveA > 0 && m.exclusiveB > 0);
+    }
+  }
+
+  // 5. 全部 7 种比例尺寸均为 16 的倍数
+  for (const [w, h] of Object.values(ANIMA38B_RATIO_SIZES)) {
+    assert.equal(w % 16, 0);
+    assert.equal(h % 16, 0);
   }
 });
 
-test("buildRegionalMultiGraph：先校验再钳制 LoRA 权重且非法画布抛错", () => {
+test("buildRegionalMultiGraph：先校验再钳制 LoRA 权重且非法画布（%16 / <64 / >4096）抛错", () => {
   const deps = makeDeps();
-  assert.throws(
-    () => buildRegionalMultiGraph({
-      prompt: "cafe",
-      width: 910,
-      height: 1216,
-      parts: [{ text: "left" }, { text: "right" }],
-    }, deps),
-    /invalid interaction canvas/,
-  );
+  for (const [badW, badH] of [
+    [904, 1216],
+    [912, 1208],
+    [48, 64],
+    [64, 48],
+    [4112, 1024],
+    [1024, 4112],
+    [912.5, 1216],
+  ]) {
+    assert.throws(
+      () => buildRegionalMultiGraph({
+        prompt: "cafe",
+        width: badW,
+        height: badH,
+        parts: [{ text: "left" }, { text: "right" }],
+      }, deps),
+      /invalid interaction canvas/,
+    );
+  }
 
   for (const badWeight of [0.2, 1.5]) {
     assert.throws(
@@ -217,7 +264,7 @@ test("buildRegionalMultiGraph：先校验再钳制 LoRA 权重且非法画布抛
   }
 });
 
-test("buildRegionalMultiGraph：2-LoRA 拓扑清理、2A-Clean 节点参数、互斥 mask 与权限钳制", () => {
+test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/2b 参数、无 NAG/FaceDetailer 与权重钳制", () => {
   const deps = makeDeps();
   const gLeft = buildRegionalMultiGraph({
     prompt: "talking in cafe",
@@ -234,113 +281,230 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、2A-Clean 节点参数、�
     ],
   }, deps);
 
-  // 残留清理
-  assert.equal(gLeft["4"], undefined);
-  for (const id of ["7", "8", "25", "26"]) {
+  // 单人模板无用节点与 NAG/FaceDetailer/旧节点清理
+  for (const deletedId of ["4", "7", "8", "10", "14", "101", "210", "211", "212", "213"]) {
+    assert.equal(gLeft[deletedId], undefined, `不应存在节点 ${deletedId}`);
+  }
+  for (const node of Object.values(gLeft)) {
+    assert.notEqual(node.class_type, "RegionalSampler");
+    assert.notEqual(node.class_type, "FeatherMask");
+    assert.notEqual(node.class_type, "YugangPoseLayout");
+    assert.notEqual(node.class_type, "RSMultiCharacterPose3D");
+    assert.notEqual(node.class_type, "HaDeSAnimaAttentionGuidance");
+    assert.notEqual(node.class_type, "FaceDetailer");
+  }
+
+  assert.deepEqual(gLeft["98"]?.inputs.model, ["1", 0]);
+  assert.equal(gLeft["98"]?.inputs.shift, 6);
+  assert.deepEqual(gLeft["99"]?.inputs.model, ["1", 0]);
+  assert.equal(gLeft["99"]?.inputs.shift, 3.5);
+  for (const id of ["25", "26"]) {
     assert.deepEqual(gLeft[id]?.inputs.clip, ["2", 0]);
   }
-  assert.deepEqual(gLeft["98"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(gLeft["99"]?.inputs.model, ["1", 0]);
+
+  // RS 节点链 301 -> 302 -> 303 -> 304 -> 305
+  assert.equal(gLeft["301"]?.class_type, "RSMultiCharacterPrompt");
+  assert.equal(gLeft["301"]?.inputs.character_count, 2);
+  assert.equal(gLeft["301"]?.inputs.character1_enable, true);
+  assert.equal(gLeft["301"]?.inputs.character2_enable, true);
+  for (let i = 3; i <= 10; i++) {
+    assert.equal(gLeft["301"]?.inputs[`character${i}_enable`], false);
+  }
+  for (let i = 1; i <= 10; i++) {
+    assert.equal(gLeft["301"]?.inputs[`character${i}_kind`], "character");
+  }
+  const c1 = String(gLeft["301"]?.inputs.character1);
+  const c2 = String(gLeft["301"]?.inputs.character2);
+  assert.equal(c1, "bp_part, claude_girl, orange hair, smiling");
+  assert.equal(c2, "bp_part, aigirls, blue hair, waving");
+  assert.ok(!c1.includes("aigirls") && !c2.includes("claude_girl"));
+
+  assert.equal(gLeft["302"]?.class_type, "RSMultiCharacterLoRA");
+  assert.deepEqual(gLeft["302"]?.inputs.building_pipe, ["301", 0]);
+  assert.equal(gLeft["302"]?.inputs.lora_application_mode, "normal");
+  assert.equal(gLeft["302"]?.inputs.character1_lora, "claude.safetensors");
+  assert.equal(gLeft["302"]?.inputs.character1_lora_strength, 0.9);
+  assert.equal(gLeft["302"]?.inputs.character1_lora_clip_strength, 0.9);
+  assert.equal(gLeft["302"]?.inputs.character2_lora, "aigirls.safetensors");
+  assert.equal(gLeft["302"]?.inputs.character2_lora_strength, 0.85);
+  assert.equal(gLeft["302"]?.inputs.character2_lora_clip_strength, 0.85);
+  for (let i = 3; i <= 10; i++) {
+    assert.equal(gLeft["302"]?.inputs[`character${i}_lora`], "None");
+    assert.equal(gLeft["302"]?.inputs[`character${i}_lora_strength`], 1);
+    assert.equal(gLeft["302"]?.inputs[`character${i}_lora_clip_strength`], 1);
+  }
+
+  assert.equal(gLeft["303"]?.class_type, "RSMultiCharacterPosition");
+  assert.deepEqual(gLeft["303"]?.inputs.building_pipe, ["302", 0]);
+  assert.equal(gLeft["303"]?.inputs.character1_geometry, "box");
+  assert.equal(gLeft["303"]?.inputs.character1_x, 0.33);
+  assert.equal(gLeft["303"]?.inputs.character1_y, 0.56);
+  assert.equal(gLeft["303"]?.inputs.character1_width, 0.58);
+  assert.equal(gLeft["303"]?.inputs.character1_height, 0.88);
+  assert.equal(gLeft["303"]?.inputs.character2_geometry, "box");
+  assert.equal(gLeft["303"]?.inputs.character2_x, 0.67);
+  assert.equal(gLeft["303"]?.inputs.character2_y, 0.46);
+  for (let i = 3; i <= 10; i++) {
+    assert.equal(gLeft["303"]?.inputs[`character${i}_geometry`], "point");
+    assert.equal(gLeft["303"]?.inputs[`character${i}_x`], 0.5);
+    assert.equal(gLeft["303"]?.inputs[`character${i}_y`], 0.5);
+    assert.equal(gLeft["303"]?.inputs[`character${i}_width`], 0.4);
+    assert.equal(gLeft["303"]?.inputs[`character${i}_height`], 0.8);
+  }
+
+  assert.equal(gLeft["304"]?.class_type, "RSMultiCharacterInteraction");
+  assert.deepEqual(gLeft["304"]?.inputs, {
+    preset: "delay6",
+    delay_steps: 6,
+    decrement: 0.2,
+    building_pipe: ["303", 0],
+  });
+
+  assert.equal(gLeft["305"]?.class_type, "RSMultiCharacterFinalize");
+  assert.deepEqual(gLeft["305"]?.inputs, { building_pipe: ["304", 0] });
+
+  // Stage 1 RSMultiCharacterSampler 仅公共场景词 + 精确参数
+  assert.equal(gLeft["11"]?.class_type, "RSMultiCharacterSampler");
+  const stage1Prompt = String(gLeft["11"]?.inputs.prompt);
+  assert.ok(stage1Prompt.includes("2girls, talking in cafe"));
+  assert.ok(stage1Prompt.includes("bp_common"));
+  assert.ok(!stage1Prompt.includes("bp_part"));
+  assert.ok(!stage1Prompt.includes("claude_girl"));
+  assert.ok(!stage1Prompt.includes("aigirls"));
+  assert.ok(!stage1Prompt.includes("smiling"));
+  assert.ok(!stage1Prompt.includes("waving"));
+  assert.deepEqual(gLeft["11"]?.inputs, {
+    model: ["98", 0],
+    clip: ["2", 0],
+    vae: ["3", 0],
+    character_pipe: ["305", 0],
+    prompt: stage1Prompt,
+    negative_prompt: String(gLeft["26"]?.inputs.text),
+    width: 1216,
+    height: 912,
+    seed: 101,
+    steps: 30,
+    cfg: 4.5,
+    sampler_name: "euler_ancestral",
+    scheduler: "sgm_uniform",
+    autosave: false,
+    save_format: "PNG",
+    webp_quality: 90,
+    prompt_syntax: "ComfyUI",
+    use_image_settings: false,
+    region_feather: 0.04,
+    initial_common_prior: 0.05,
+    common_after_step3_boost: 0.1,
+    initial_character_gain: 1.7,
+    initial_spatial_separation: 0.9,
+    boundary_hold_steps: 3,
+    boundary_decrement: 0.2,
+    layout_method: "regional",
+  });
+  assert.deepEqual(gLeft["12"]?.inputs.images, ["11", 0]);
+  assert.equal(gLeft["12"]?.inputs.filename_prefix, "interaction/sit-haystack/initial");
+
+  // Stage 2a / 2b 锁瞳色轻精修
+  assert.deepEqual(gLeft["22"]?.inputs.image, ["11", 0]);
   const text25 = String(gLeft["25"]?.inputs.text);
   assert.ok(!text25.includes("deepseek"));
   assert.ok(!text25.includes("cetacean tail"));
   assert.ok(text25.includes("masterpiece"));
   assert.ok(text25.includes("bp_common"));
   assert.ok(text25.includes("bp_part"));
-  assert.ok(text25.includes("claude_girl, orange hair"));
-  assert.ok(text25.includes("aigirls, blue hair"));
+  assert.ok(text25.includes("2girls, talking in cafe. On the left, claude_girl, orange hair, smiling. On the right, aigirls, blue hair, waving."));
   assert.ok(text25.includes("film grain"));
 
-  // 无 FeatherMask / RSMultiCharacter*
-  for (const node of Object.values(gLeft)) {
-    assert.notEqual(node.class_type, "FeatherMask");
-    assert.ok(!node.class_type.startsWith("RSMultiCharacter"));
-  }
+  assert.equal(gLeft["27"]?.inputs.seed, 202);
+  assert.equal(gLeft["27"]?.inputs.steps, 14);
+  assert.equal(gLeft["27"]?.inputs.cfg, 4.2);
+  assert.equal(gLeft["27"]?.inputs.sampler_name, "er_sde");
+  assert.equal(gLeft["27"]?.inputs.scheduler, "simple");
+  assert.equal(gLeft["27"]?.inputs.denoise, 0.12);
 
-  // RegionalSampler 精确参数
-  assert.equal(gLeft["11"]?.class_type, "RegionalSampler");
-  assert.deepEqual(gLeft["11"]?.inputs, {
-    seed: 101,
-    seed_2nd: 0,
-    seed_2nd_mode: "ignore",
-    steps: 34,
-    base_only_steps: 10,
-    denoise: 1.0,
-    samples: ["10", 0],
-    base_sampler: ["401", 0],
-    regional_prompts: ["450", 0],
-    overlap_factor: 16,
-    restore_latent: true,
-    additional_mode: "DISABLE",
-    additional_sampler: "AUTO",
-    additional_sigma_ratio: 0.3,
-  });
-
-  // Base + 2 Regions pipe/provider/LoRA 钳制
-  for (const id of ["400", "415", "435"]) assert.equal(gLeft[id]?.class_type, "ToBasicPipe");
-  for (const id of ["401", "416", "436"]) {
-    assert.equal(gLeft[id]?.class_type, "KSamplerAdvancedProvider");
-    assert.equal(gLeft[id]?.inputs.cfg, 4.8);
-    assert.equal(gLeft[id]?.inputs.sampler_name, "euler");
-    assert.equal(gLeft[id]?.inputs.scheduler, "sgm_uniform");
-    assert.equal(gLeft[id]?.inputs.sigma_factor, 1.0);
-  }
-  assert.equal(gLeft["410"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.equal(gLeft["410"]?.inputs.text, "<lora:claude.safetensors:0.9>");
-  assert.equal(gLeft["411"]?.class_type, "ModelSamplingAuraFlow");
-  assert.equal(gLeft["411"]?.inputs.shift, 6);
-  assert.equal(gLeft["412"]?.class_type, "HaDeSAnimaAttentionGuidance");
-  assert.equal(gLeft["430"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.equal(gLeft["430"]?.inputs.text, "<lora:aigirls.safetensors:0.85>");
-  assert.equal(gLeft["431"]?.class_type, "ModelSamplingAuraFlow");
-  assert.equal(gLeft["432"]?.class_type, "HaDeSAnimaAttentionGuidance");
-
-  // 全画布互斥 SolidMask + MaskComposite(or)
-  assert.equal(gLeft["420"]?.class_type, "SolidMask");
-  assert.equal(gLeft["420"]?.inputs.value, 0);
-  assert.equal(gLeft["420"]?.inputs.width, 1216);
-  assert.equal(gLeft["420"]?.inputs.height, 912);
-  assert.equal(gLeft["421"]?.class_type, "SolidMask");
-  assert.equal(gLeft["421"]?.inputs.value, 1);
-  assert.equal(gLeft["422"]?.class_type, "MaskComposite");
-  assert.equal(gLeft["422"]?.inputs.operation, "or");
-  assert.equal(gLeft["445"], undefined);
-
-  // Stage 2a / 2b / FaceDetailer 隔离参数
-  assert.equal(gLeft["27"]?.inputs.denoise, 0.28);
-  assert.equal(gLeft["199"]?.inputs.denoise, 0.18);
-  assert.ok(!String(gLeft["212"]?.inputs.text).includes("claude_girl"));
-  assert.ok(!String(gLeft["212"]?.inputs.text).includes("aigirls"));
-
-  // top_bottom 与 foreground_background 生成 g["445"] subtract
-  for (const layout of ["top_bottom", "foreground_background"] as const) {
-    const gSub = buildRegionalMultiGraph({
-      prompt: "hugging",
-      width: 912,
-      height: 1216,
-      layout,
-      parts: [
-        { text: "girl a", role: { inject: "claude_girl", lora: { file: "claude.safetensors", weight: 0.9 } } },
-        { text: "girl b", role: { inject: "aigirls", lora: { file: "aigirls.safetensors", weight: 0.9 } } },
-      ],
-    }, deps);
-    assert.equal(gSub["445"]?.class_type, "MaskComposite");
-    assert.equal(gSub["445"]?.inputs.operation, "subtract");
-    assert.deepEqual(gSub["445"]?.inputs.destination, ["442", 0]);
-    assert.deepEqual(gSub["445"]?.inputs.source, ["422", 0]);
-    assert.deepEqual(gSub["437"]?.inputs.mask, ["445", 0]);
-  }
+  assert.equal(gLeft["199"]?.inputs.steps, 10);
+  assert.equal(gLeft["199"]?.inputs.cfg, 4.2);
+  assert.equal(gLeft["199"]?.inputs.sampler_name, "er_sde");
+  assert.equal(gLeft["199"]?.inputs.scheduler, "simple");
+  assert.equal(gLeft["199"]?.inputs.denoise, 0.08);
+  assert.deepEqual(gLeft["38"]?.inputs.images, ["200", 0]);
+  assert.equal(gLeft["38"]?.inputs.filename_prefix, "interaction/sit-haystack/final");
 });
 
-test("buildRegionalMultiGraph：1-LoRA + 普通人、hd、modelFile 覆盖与 stripScoreTags", () => {
+test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA（含 native LoraLoader）、1-LoRA、hd 与 promptProfile", () => {
   const deps = makeDeps();
+
+  // 1. 0-LoRA
+  const gZero = buildRegionalMultiGraph({
+    prompt: "walking",
+    width: 912,
+    height: 1216,
+    layout: "left_right",
+    spacing: "apart",
+    parts: [
+      { text: "red hair, red eyes", role: { inject: "1girl, girl_a" } },
+      { text: "blue hair, blue eyes", role: { inject: "1girl, girl_b" } },
+    ],
+  }, deps);
+  assert.equal(gZero["4"], undefined);
+  assert.deepEqual(gZero["98"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gZero["99"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gZero["11"]?.inputs.clip, ["2", 0]);
+  assert.deepEqual(gZero["25"]?.inputs.clip, ["2", 0]);
+  for (let i = 1; i <= 10; i++) assert.equal(gZero["302"]?.inputs[`character${i}_lora`], "None");
+  assert.equal(gZero["303"]?.inputs.character1_geometry, "point");
+  assert.equal(gZero["303"]?.inputs.character1_x, 0.2);
+  assert.equal(gZero["304"]?.inputs.preset, "baseline");
+  assert.equal(gZero["11"]?.inputs.initial_spatial_separation, 0.95);
+  assert.equal(gZero["11"]?.inputs.boundary_hold_steps, 5);
+
+  // 2. 同文件共享 LoRA（remap + native）
+  const gSameRemap = buildRegionalMultiGraph({
+    prompt: "standing",
+    width: 1216,
+    height: 912,
+    layout: "left_right",
+    parts: [
+      { text: "crimson eyes", role: { inject: "deepseek_girl", lora: { file: "aigrilsV1.0.safetensors", weight: 0.8 } } },
+      { text: "amber eyes", role: { inject: "glm_girl", lora: { file: "aigrilsV1.0.safetensors", weight: 1.05 } } },
+    ],
+  }, deps);
+  assert.equal(gSameRemap["4"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.equal(gSameRemap["4"]?.inputs.text, "<lora:aigrilsV1.0.safetensors:1>");
+  assert.deepEqual(gSameRemap["98"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSameRemap["99"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSameRemap["11"]?.inputs.clip, ["4", 1]);
+  assert.deepEqual(gSameRemap["25"]?.inputs.clip, ["4", 1]);
+  assert.deepEqual(gSameRemap["26"]?.inputs.clip, ["4", 1]);
+  for (let i = 1; i <= 10; i++) assert.equal(gSameRemap["302"]?.inputs[`character${i}_lora`], "None");
+  assert.equal(gSameRemap["303"]?.inputs.character1_geometry, "point");
+  assert.equal(gSameRemap["304"]?.inputs.preset, "baseline");
+  assert.equal(gSameRemap["11"]?.inputs.initial_spatial_separation, 0.95);
+  assert.equal(gSameRemap["11"]?.inputs.boundary_hold_steps, 5);
+
+  const gSameNative = buildRegionalMultiGraph({
+    prompt: "standing",
+    width: 1216,
+    height: 912,
+    loraMode: "native",
+    parts: [
+      { text: "left", role: { inject: "a", lora: { file: "shared.safetensors", weight: 0.7 } } },
+      { text: "right", role: { inject: "b", lora: { file: "shared.safetensors", weight: 0.85 } } },
+    ],
+  }, deps);
+  assert.equal(gSameNative["4"]?.class_type, "LoraLoader");
+  assert.equal(gSameNative["4"]?.inputs.lora_name, "shared.safetensors");
+  assert.equal(gSameNative["4"]?.inputs.strength_model, 0.85);
+  assert.equal(gSameNative["4"]?.inputs.strength_clip, 0.85);
+
+  // 3. 1-LoRA + 普通人、hd、modelFile 覆盖与 stripScoreTags
   const profile: DrawPromptProfile = {
     qualityPrefix: "masterpiece, best quality, score_9, anime",
     styleSuffix: "",
     negativeBaseline: "worst quality, score_1, blurry",
     stripScoreTags: true,
   };
-  const g = buildRegionalMultiGraph({
+  const g1Lora = buildRegionalMultiGraph({
     prompt: "",
     width: 912,
     height: 1216,
@@ -355,27 +519,30 @@ test("buildRegionalMultiGraph：1-LoRA + 普通人、hd、modelFile 覆盖与 st
     ],
   }, deps);
 
-  assert.equal(g["1"]?.inputs.unet_name, "custom_38b.safetensors");
-  assert.equal(g["410"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.equal(g["410"]?.inputs.text, "<lora:castorice.safetensors:0.9>");
-  assert.equal(g["430"], undefined);
-  assert.deepEqual(g["435"]?.inputs.model, ["101", 0]);
-  assert.deepEqual(g["435"]?.inputs.clip, ["2", 0]);
-  assert.equal(g["95"]?.class_type, "UpscaleModelLoader");
-  assert.deepEqual(g["38"]?.inputs.images, ["97", 0]);
+  assert.equal(g1Lora["1"]?.inputs.unet_name, "custom_38b.safetensors");
+  assert.equal(g1Lora["4"], undefined);
+  assert.equal(g1Lora["302"]?.inputs.character1_lora, "castorice.safetensors");
+  assert.equal(g1Lora["302"]?.inputs.character1_lora_strength, 0.9);
+  assert.equal(g1Lora["302"]?.inputs.character2_lora, "None");
+  assert.equal(g1Lora["302"]?.inputs.character2_lora_strength, 1);
+  assert.equal(g1Lora["95"]?.class_type, "UpscaleModelLoader");
+  assert.deepEqual(g1Lora["38"]?.inputs.images, ["97", 0]);
 
-  const pos7 = String(g["7"]?.inputs.text);
-  const pos25 = String(g["25"]?.inputs.text);
-  assert.equal(pos7, pos25);
-  assert.ok(!pos7.includes("2girls, ."));
-  assert.ok(!pos7.includes("score_"));
-  assert.ok(pos7.includes("bp_scene"));
-  assert.ok(pos7.includes("pb_char"));
-  assert.ok(pos7.includes("castorice_hsr"));
-  assert.equal(String(g["8"]?.inputs.text), "worst quality, blurry");
+  const pos11 = String(g1Lora["11"]?.inputs.prompt);
+  const pos25 = String(g1Lora["25"]?.inputs.text);
+  assert.ok(!pos11.includes("castorice_hsr"));
+  assert.ok(!pos11.includes("pb_char"));
+  assert.ok(!pos11.includes("score_"));
+  assert.ok(!pos25.includes("2girls, ."));
+  assert.ok(!pos25.includes("score_"));
+  assert.ok(pos25.includes("bp_scene"));
+  assert.ok(pos25.includes("pb_char"));
+  assert.ok(pos25.includes("castorice_hsr"));
+  assert.equal(String(g1Lora["26"]?.inputs.text), "worst quality, blurry");
+  assert.equal(String(g1Lora["11"]?.inputs.negative_prompt), "worst quality, blurry");
 });
 
-test("buildDualBasePrompt：人数词保留、framing/spacing 注入、方位去重与下划线保护", () => {
+test("buildDualBasePrompt：人数词保留、framing/spacing 注入、方位去重与句末标点保护", () => {
   const deps = makeDeps();
 
   const pBoyGirl = buildDualBasePrompt({
@@ -391,25 +558,26 @@ test("buildDualBasePrompt：人数词保留、framing/spacing 注入、方位去
   assert.ok(pBoyGirl.includes("1girl, 1boy, walking in park"));
   assert.ok(!pBoyGirl.includes("2girls"));
   assert.ok(pBoyGirl.includes("wide shot, full body"));
-  assert.ok(pBoyGirl.includes("standing apart"));
-  assert.ok(pBoyGirl.includes("On the left,"));
+  assert.ok(pBoyGirl.includes("standing apart."));
+  assert.ok(pBoyGirl.includes("On the left, claude_girl, orange hair, wearing jacket."));
   assert.equal(pBoyGirl.match(/On the right,/gi)?.length, 1);
-  assert.ok(pBoyGirl.includes("claude_girl"));
+  assert.ok(pBoyGirl.endsWith("On the right, wearing hoodie."));
 
   const pBoys = buildDualBasePrompt({
     prompt: "2boys, sparring",
     layout: "top_bottom",
     parts: [
       { text: "In the lower-left foreground, crouching" },
-      { text: "jumping" },
+      { text: "jumping!" },
     ],
   }, deps);
   assert.ok(!pBoys.includes("2girls"));
   assert.equal(pBoys.match(/In the lower-left foreground,/gi)?.length, 1);
-  assert.ok(pBoys.includes("In the upper-right,"));
+  assert.ok(pBoys.includes("In the upper-right, jumping!"));
+  assert.ok(!pBoys.includes("jumping!."));
 
   const pTopBottomCompat = buildDualBasePrompt({
-    prompt: "2girls, piggyback",
+    prompt: "2girls, piggyback?",
     layout: "top_bottom",
     parts: [
       { text: "In the lower front, carrying", role: { inject: "claude_girl, orange hair" } },
@@ -420,23 +588,21 @@ test("buildDualBasePrompt：人数词保留、framing/spacing 注入、方位去
   assert.equal(pTopBottomCompat.match(/In the lower front,/gi)?.length, 1);
   assert.equal(pTopBottomCompat.match(/In the upper-right,/gi), null);
   assert.equal(pTopBottomCompat.match(/Above,/gi)?.length, 1);
-  assert.ok(pTopBottomCompat.includes("In the lower front, claude_girl, orange hair, carrying"));
-  assert.ok(pTopBottomCompat.includes("Above, aigirls, blue hair, riding"));
+  assert.ok(pTopBottomCompat.includes("2girls, piggyback? In the lower front, claude_girl, orange hair, carrying. Above, aigirls, blue hair, riding."));
 
   const pFgBg = buildDualBasePrompt({
     prompt: "",
     layout: "foreground_background",
     parts: [
-      { text: "looking back", role: { inject: "claude_girl, orange hair" } },
+      { text: "looking back,", role: { inject: "claude_girl, orange hair" } },
       { text: "In the right background, waving", role: { inject: "aigirls, blue hair" } },
     ],
   }, deps);
-  assert.ok(pFgBg.startsWith("2girls,"));
+  assert.ok(pFgBg.startsWith("2girls."));
   assert.ok(!pFgBg.includes("2girls, ."));
-  assert.ok(pFgBg.includes("In the left foreground,"));
+  assert.ok(pFgBg.includes("In the left foreground, claude_girl, orange hair, looking back."));
   assert.equal(pFgBg.match(/In the right background,/gi)?.length, 1);
-  assert.ok(pFgBg.includes("claude_girl"));
-  assert.ok(pFgBg.includes("aigirls"));
+  assert.ok(pFgBg.includes("In the right background, aigirls, blue hair, waving."));
 });
 
 test("buildDualBasePrompt：命中起手方位词时 roleInject 置于方位之后且句末标点不串句", () => {
@@ -471,7 +637,7 @@ test("buildDualBasePrompt：多人人数词识别（下划线/10-19/other）及�
     layout: "left_right",
     parts: [{ text: "punching" }, { text: "blocking" }],
   }, deps);
-  assert.ok(pMultipleBoys.startsWith("multiple boys, sparring,"));
+  assert.ok(pMultipleBoys.startsWith("multiple boys, sparring."));
   assert.ok(!pMultipleBoys.includes("2girls"));
 
   const pBoyOther = buildDualBasePrompt({
@@ -479,7 +645,7 @@ test("buildDualBasePrompt：多人人数词识别（下划线/10-19/other）及�
     layout: "left_right",
     parts: [{ text: "smiling" }, { text: "waving" }],
   }, deps);
-  assert.ok(pBoyOther.startsWith("1boy, 1other, standing,"));
+  assert.ok(pBoyOther.startsWith("1boy, 1other, standing."));
   assert.ok(!pBoyOther.includes("2girls"));
 
   const pTenBoys = buildDualBasePrompt({
@@ -487,7 +653,7 @@ test("buildDualBasePrompt：多人人数词识别（下划线/10-19/other）及�
     layout: "left_right",
     parts: [{ text: "left group" }, { text: "right group" }],
   }, deps);
-  assert.ok(pTenBoys.startsWith("10boys, cheering,"));
+  assert.ok(pTenBoys.startsWith("10boys, cheering."));
   assert.ok(!pTenBoys.includes("2girls"));
 
   const pTwoBoysInferred = buildDualBasePrompt({
@@ -498,7 +664,7 @@ test("buildDualBasePrompt：多人人数词识别（下划线/10-19/other）及�
       { text: "waving", role: { inject: "1boy, silver hair" } },
     ],
   }, deps);
-  assert.ok(pTwoBoysInferred.startsWith("2boys,"));
+  assert.ok(pTwoBoysInferred.startsWith("2boys."));
   assert.ok(!pTwoBoysInferred.includes("2girls"));
 
   const pMixedInferred = buildDualBasePrompt({
@@ -509,6 +675,6 @@ test("buildDualBasePrompt：多人人数词识别（下划线/10-19/other）及�
       { text: "1girl, waving" },
     ],
   }, deps);
-  assert.ok(pMixedInferred.startsWith("1girl, 1boy,"));
+  assert.ok(pMixedInferred.startsWith("1girl, 1boy."));
   assert.ok(!pMixedInferred.includes("2girls"));
 });

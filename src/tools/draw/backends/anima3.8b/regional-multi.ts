@@ -6,11 +6,20 @@ import type {
   DrawPromptProfile,
 } from "../types.ts";
 
-export interface MaskRect {
+export interface RsRegionBox {
   readonly x: number;
   readonly y: number;
-  readonly w: number;
-  readonly h: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface RsLayoutConfig {
+  readonly geometry: "point" | "box";
+  readonly pos0: RsRegionBox;
+  readonly pos1: RsRegionBox;
+  readonly interactionPreset: "baseline" | "delay6";
+  readonly spatialSeparation: number;
+  readonly boundaryHoldSteps: number;
 }
 
 export interface DualPromptDeps {
@@ -42,20 +51,6 @@ export interface RegionalMultiDeps extends DualPromptDeps {
       readonly seed?: number;
     },
   ) => void;
-  readonly applyConditionalFaceDetailer: (
-    g: Graph,
-    opts: {
-      readonly width: number;
-      readonly height: number;
-      readonly clipLink: Link;
-      readonly negativeLink: Link;
-      readonly vaeLink: Link;
-      readonly outNode: string;
-      readonly qualityPrefix: string;
-      readonly roleInject?: string;
-      readonly seed?: number;
-    },
-  ) => void;
   readonly applyHd: (g: Graph, hd: boolean | undefined, outNode: string) => void;
 }
 
@@ -79,7 +74,8 @@ export interface RegionalMultiInput {
 }
 
 const MAX_REGIONAL_LORA_WEIGHT = 0.9;
-const r8 = (n: number): number => Math.round(n / 8) * 8;
+const MAX_SHARED_LORA_WEIGHT = 1;
+const DELETED_SINGLE_NODES = ["7", "8", "10", "14", "101"] as const;
 
 const LAYOUT_SPECS: Readonly<
   Record<
@@ -122,47 +118,71 @@ function assertValidCanvas(width: number, height: number): void {
     !Number.isInteger(height) ||
     width < 64 ||
     height < 64 ||
-    width % 8 !== 0 ||
-    height % 8 !== 0
+    width > 4096 ||
+    height > 4096 ||
+    width % 16 !== 0 ||
+    height % 16 !== 0
   ) {
     throw new Error("invalid interaction canvas");
   }
 }
 
-/** 计算 2A-Clean 三种布局的 8px 对齐区域矩形及相减方向（0 无重叠，2 从区域 1 扣去区域 0）。 */
-export function computeDisjointRects(
-  width: number,
-  height: number,
+/** 计算轻量化 RS 注意力隔离布局参数：同/0-LoRA 走共享权重软引导，异文件 1/2-LoRA 走交叠框+delay6 隔离。 */
+export function computeRsLayoutConfig(
   layout: DrawMultiLayout,
-): { rect0: MaskRect; rect1: MaskRect; subtractFrom: 0 | 1 | 2 } {
-  assertValidCanvas(width, height);
+  spacing: "together" | "apart",
+  isSharedOrZeroLora: boolean,
+): RsLayoutConfig {
+  const spatialSeparation = isSharedOrZeroLora ? 0.95 : 0.9;
+  const boundaryHoldSteps = isSharedOrZeroLora ? 5 : 3;
+
   if (layout === "left_right") {
-    const splitX = Math.floor(width / 16) * 8;
+    if (isSharedOrZeroLora) {
+      return {
+        geometry: "point",
+        pos0: spacing === "apart"
+          ? { x: 0.2, y: 0.5, width: 0.44, height: 0.94 }
+          : { x: 0.25, y: 0.5, width: 0.48, height: 0.94 },
+        pos1: spacing === "apart"
+          ? { x: 0.8, y: 0.5, width: 0.44, height: 0.94 }
+          : { x: 0.75, y: 0.5, width: 0.48, height: 0.94 },
+        interactionPreset: "baseline",
+        spatialSeparation,
+        boundaryHoldSteps,
+      };
+    }
     return {
-      rect0: { x: 0, y: 0, w: splitX, h: height },
-      rect1: { x: splitX, y: 0, w: width - splitX, h: height },
-      subtractFrom: 0,
+      geometry: "box",
+      pos0: spacing === "apart"
+        ? { x: 0.24, y: 0.5, width: 0.44, height: 0.9 }
+        : { x: 0.33, y: 0.56, width: 0.58, height: 0.88 },
+      pos1: spacing === "apart"
+        ? { x: 0.76, y: 0.5, width: 0.44, height: 0.9 }
+        : { x: 0.67, y: 0.46, width: 0.58, height: 0.88 },
+      interactionPreset: "delay6",
+      spatialSeparation,
+      boundaryHoldSteps,
     };
   }
+
   if (layout === "top_bottom") {
-    const y0 = Math.max(8, Math.min(height - 8, r8(height * 0.25)));
-    const w0 = Math.max(8, Math.min(width - 8, r8(width * 0.58)));
-    const x1 = Math.max(8, Math.min(width - 8, r8(width * 0.22)));
-    const h1 = Math.max(8, Math.min(height, r8(height * 0.72)));
     return {
-      rect0: { x: 0, y: y0, w: w0, h: height - y0 },
-      rect1: { x: x1, y: 0, w: width - x1, h: h1 },
-      subtractFrom: 2,
+      geometry: "box",
+      pos0: { x: 0.36, y: 0.62, width: 0.62, height: 0.76 },
+      pos1: { x: 0.62, y: 0.36, width: 0.64, height: 0.72 },
+      interactionPreset: "delay6",
+      spatialSeparation,
+      boundaryHoldSteps,
     };
   }
-  const y0 = Math.max(8, Math.min(height - 8, r8(height * 0.26)));
-  const w0 = Math.max(8, Math.min(width - 8, r8(width * 0.6)));
-  const x1 = Math.max(8, Math.min(width - 8, r8(width * 0.3)));
-  const h1 = Math.max(8, Math.min(height, r8(height * 0.7)));
+
   return {
-    rect0: { x: 0, y: y0, w: w0, h: height - y0 },
-    rect1: { x: x1, y: 0, w: width - x1, h: h1 },
-    subtractFrom: 2,
+    geometry: "box",
+    pos0: { x: 0.36, y: 0.6, width: 0.64, height: 0.78 },
+    pos1: { x: 0.64, y: 0.4, width: 0.64, height: 0.78 },
+    interactionPreset: "delay6",
+    spatialSeparation,
+    boundaryHoldSteps,
   };
 }
 
@@ -196,27 +216,16 @@ function formatRoleInject(part: DrawMultiPart, deps: DualPromptDeps): string {
   return deps.escapeInjected(deps.normalizeTagForm(deps.stripRoleSubjectTags(part.role.inject)));
 }
 
-function formatPartClause(
-  part: DrawMultiPart,
-  spec: { readonly prefix: string; readonly starter: RegExp },
-  stripScoreTags: boolean | undefined,
-  deps: DualPromptDeps,
-): string {
-  const normText = deps.normalizeAnimaPrompt(part.text, { stripScoreTags });
-  const roleInject = formatRoleInject(part, deps);
-  const m = spec.starter.exec(normText);
-  const prefix = m ? `${m[0].trim().replace(/,\s*$/, "")},` : spec.prefix;
-  const rest = m ? normText.slice(m[0].length).trim() : normText;
-  const body = deps.joinPromptSegments([roleInject, rest]);
-  return body ? `${prefix} ${body}` : prefix;
+function ensureSentenceEnd(text: string): string {
+  const cleaned = text.trim().replace(/,\s*$/, "");
+  if (!cleaned) return "";
+  return /[.!?]$/.test(cleaned) ? cleaned : `${cleaned}.`;
 }
 
-/** 生成 2A-Clean 与同 LoRA / 0-LoRA 预编译双人路径共用的结构化双人正文。 */
-export function buildDualBasePrompt(
+function buildSceneSegment(
   args: {
     prompt: string;
     parts: readonly DrawMultiPart[];
-    layout: DrawMultiLayout;
     framing?: "normal" | "wide";
     spacing?: "together" | "apart";
     stripScoreTags?: boolean;
@@ -244,117 +253,163 @@ export function buildDualBasePrompt(
     args.spacing === "apart" && !/\bstanding\s+apart\b/i.test(normScene)
       ? "standing apart"
       : undefined;
-  const sceneSegment = deps.joinPromptSegments([normScene, ...framingExtra, spacingExtra]);
+  return deps.joinPromptSegments([normScene, ...framingExtra, spacingExtra]);
+}
+
+function formatPartClause(
+  part: DrawMultiPart,
+  spec: { readonly prefix: string; readonly starter: RegExp },
+  stripScoreTags: boolean | undefined,
+  deps: DualPromptDeps,
+): string {
+  const normText = deps.normalizeAnimaPrompt(part.text, { stripScoreTags });
+  const roleInject = formatRoleInject(part, deps);
+  const m = spec.starter.exec(normText);
+  const prefix = m ? `${m[0].trim().replace(/,\s*$/, "")},` : spec.prefix;
+  const rest = m ? normText.slice(m[0].length).trim() : normText;
+  const body = deps.joinPromptSegments([roleInject, rest]);
+  return body ? `${prefix} ${body}` : prefix;
+}
+
+/** 生成句号分句的双人正文（供 Stage 2 全局轻精修锁定各角色瞳色/服饰，避免 Qwen3 跨体串色）。 */
+export function buildDualBasePrompt(
+  args: {
+    prompt: string;
+    parts: readonly DrawMultiPart[];
+    layout: DrawMultiLayout;
+    framing?: "normal" | "wide";
+    spacing?: "together" | "apart";
+    stripScoreTags?: boolean;
+  },
+  deps: DualPromptDeps,
+): string {
+  const sceneSegment = buildSceneSegment(args, deps);
   const specs = LAYOUT_SPECS[args.layout];
   const clauses = [0, 1].map((i) => formatPartClause(args.parts[i]!, specs[i]!, args.stripScoreTags, deps));
-  return deps.joinPromptSegments([sceneSegment, ...clauses]);
+  return deps.joinPromptSegments([ensureSentenceEnd(sceneSegment), ...clauses.map(ensureSentenceEnd)]);
 }
 
-function buildMaskNodes(
-  g: Graph,
-  baseId: number,
-  width: number,
-  height: number,
-  rect: MaskRect,
-): Link {
-  const bgId = String(baseId);
-  const fgId = String(baseId + 1);
-  const compId = String(baseId + 2);
-  g[bgId] = { class_type: "SolidMask", inputs: { value: 0, width, height } };
-  g[fgId] = { class_type: "SolidMask", inputs: { value: 1, width: rect.w, height: rect.h } };
-  g[compId] = {
-    class_type: "MaskComposite",
-    inputs: { destination: [bgId, 0], source: [fgId, 0], x: rect.x, y: rect.y, operation: "or" },
-  };
-  return [compId, 0];
-}
-
-function buildRegionChain(
-  g: Graph,
-  opts: {
-    readonly baseId: number;
-    readonly part: DrawMultiPart;
-    readonly maskLink: Link;
-    readonly qualityPrefix: string;
-    readonly styleSuffix: string;
-    readonly negative: string;
-    readonly pbypass?: string;
-    readonly stripScoreTags?: boolean;
-    readonly loraMode: "remap" | "native";
-  },
-  deps: RegionalMultiDeps,
-): Link {
-  const { baseId, part, loraMode } = opts;
-  let modelLink: Link = ["101", 0];
-  let clipLink: Link = ["2", 0];
-  if (part.role?.lora) {
-    const loraId = String(baseId);
-    const auraId = String(baseId + 1);
-    const nagId = String(baseId + 2);
-    const clampedWeight = Math.min(part.role.lora.weight, MAX_REGIONAL_LORA_WEIGHT);
-    g[loraId] = deps.loraLoader(["1", 0], ["2", 0], part.role.lora.file, clampedWeight, loraMode);
-    g[auraId] = { class_type: "ModelSamplingAuraFlow", inputs: { model: [loraId, 0], shift: 6 } };
-    g[nagId] = {
-      class_type: "HaDeSAnimaAttentionGuidance",
-      inputs: {
-        model: [auraId, 0],
-        guidance_preset: "Custom",
-        nag_scale: 3.0,
-        nag_alpha: 0.35,
-        nag_tau: 2.5,
-        start_percent: 0.0,
-        end_percent: 0.65,
-        only_anima: true,
-      },
-    };
-    modelLink = [nagId, 0];
-    clipLink = [loraId, 1];
+function buildRsPromptNode(
+  parts: readonly DrawMultiPart[],
+  pbypass: string | undefined,
+  stripScoreTags: boolean | undefined,
+  deps: DualPromptDeps,
+): Node {
+  const inputs: Record<string, unknown> = { character_count: 2 };
+  for (let i = 0; i < 2; i++) {
+    const part = parts[i]!;
+    const roleInject = formatRoleInject(part, deps);
+    const normText = deps.normalizeAnimaPrompt(part.text, { stripScoreTags });
+    inputs[`character${i + 1}_enable`] = true;
+    inputs[`character${i + 1}_kind`] = "character";
+    inputs[`character${i + 1}`] = deps.joinPromptSegments([pbypass, roleInject, normText]);
   }
-
-  const posId = String(baseId + 3);
-  const negId = String(baseId + 4);
-  const pipeId = String(baseId + 5);
-  const provId = String(baseId + 6);
-  const regId = String(baseId + 7);
-  const normPart = deps.normalizeAnimaPrompt(part.text, { stripScoreTags: opts.stripScoreTags });
-  const roleInject = formatRoleInject(part, deps);
-  const regPositive = deps.joinPromptSegments([opts.qualityPrefix, opts.pbypass, roleInject, normPart, opts.styleSuffix]);
-
-  g[posId] = { class_type: "CLIPTextEncode", inputs: { text: regPositive, clip: clipLink } };
-  g[negId] = { class_type: "CLIPTextEncode", inputs: { text: opts.negative, clip: clipLink } };
-  g[pipeId] = {
-    class_type: "ToBasicPipe",
-    inputs: { model: modelLink, clip: clipLink, vae: ["3", 0], positive: [posId, 0], negative: [negId, 0] },
-  };
-  g[provId] = {
-    class_type: "KSamplerAdvancedProvider",
-    inputs: { cfg: 4.8, sampler_name: "euler", scheduler: "sgm_uniform", sigma_factor: 1.0, basic_pipe: [pipeId, 0] },
-  };
-  g[regId] = {
-    class_type: "RegionalPrompt",
-    inputs: { mask: opts.maskLink, advanced_sampler: [provId, 0] },
-  };
-  return [regId, 0];
+  for (let idx = 3; idx <= 10; idx++) {
+    inputs[`character${idx}_enable`] = false;
+    inputs[`character${idx}_kind`] = "character";
+  }
+  return { class_type: "RSMultiCharacterPrompt", inputs };
 }
 
-/** 构造基于 Impact-Pack RegionalSampler 的 2A-Clean 零重叠互斥分区双人图。 */
+function buildRsLoraNode(
+  parts: readonly DrawMultiPart[],
+  isSharedOrZeroLora: boolean,
+): Node {
+  const inputs: Record<string, unknown> = {
+    character_count: 2,
+    lora_application_mode: "normal",
+    building_pipe: ["301", 0],
+  };
+  for (let idx = 1; idx <= 10; idx++) {
+    const lora = !isSharedOrZeroLora && idx <= 2 ? parts[idx - 1]?.role?.lora : undefined;
+    const strength = lora ? Math.min(lora.weight, MAX_REGIONAL_LORA_WEIGHT) : 1;
+    inputs[`character${idx}_lora`] = lora?.file ?? "None";
+    inputs[`character${idx}_lora_strength`] = strength;
+    inputs[`character${idx}_lora_clip_strength`] = strength;
+  }
+  return { class_type: "RSMultiCharacterLoRA", inputs };
+}
+
+function buildRsPositionNode(layoutCfg: RsLayoutConfig): Node {
+  const inputs: Record<string, unknown> = {
+    character_count: 2,
+    building_pipe: ["302", 0],
+  };
+  const boxes = [layoutCfg.pos0, layoutCfg.pos1];
+  for (let i = 0; i < 2; i++) {
+    const box = boxes[i]!;
+    inputs[`character${i + 1}_geometry`] = layoutCfg.geometry;
+    inputs[`character${i + 1}_x`] = box.x;
+    inputs[`character${i + 1}_y`] = box.y;
+    inputs[`character${i + 1}_width`] = box.width;
+    inputs[`character${i + 1}_height`] = box.height;
+  }
+  for (let idx = 3; idx <= 10; idx++) {
+    inputs[`character${idx}_geometry`] = "point";
+    inputs[`character${idx}_x`] = 0.5;
+    inputs[`character${idx}_y`] = 0.5;
+    inputs[`character${idx}_width`] = 0.4;
+    inputs[`character${idx}_height`] = 0.8;
+  }
+  return { class_type: "RSMultiCharacterPosition", inputs };
+}
+
+/** 构造轻量化 RSMultiCharacterSampler + RSMultiCharacterInteraction + 锁瞳色轻精修 Stage 2 双人图。 */
 export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: RegionalMultiDeps): Graph {
   deps.validateParts(input.parts);
+  assertValidCanvas(input.width, input.height);
+
   const layout: DrawMultiLayout = input.layout ?? "left_right";
-  const { rect0, rect1, subtractFrom } = computeDisjointRects(input.width, input.height, layout);
+  const spacing = input.spacing ?? "together";
+  const lora0 = input.parts[0]?.role?.lora;
+  const lora1 = input.parts[1]?.role?.lora;
+  const isSameLora = lora0 !== undefined && lora1 !== undefined && lora0.file === lora1.file;
+  const isSharedOrZeroLora = (!lora0 && !lora1) || isSameLora;
+  const layoutCfg = computeRsLayoutConfig(layout, spacing, isSharedOrZeroLora);
 
   const g = structuredClone(deps.singleTemplate);
   if (input.modelFile) g["1"].inputs.unet_name = input.modelFile;
-  delete g["4"];
-
-  g["98"].inputs.model = ["1", 0];
-  g["99"].inputs.model = ["1", 0];
-  for (const id of ["7", "8", "25", "26"]) g[id].inputs.clip = ["2", 0];
+  for (const id of DELETED_SINGLE_NODES) delete g[id];
 
   const loraMode = input.loraMode ?? "remap";
+  let baseModel: Link;
+  let baseClip: Link;
+  let s2ModelSrc: Link;
+  let s2ClipSrc: Link;
+  if (isSameLora) {
+    const sharedWeight = Math.min(Math.max(lora0.weight, lora1.weight), MAX_SHARED_LORA_WEIGHT);
+    g["4"] = deps.loraLoader(["1", 0], ["2", 0], lora0.file, sharedWeight, loraMode);
+    baseModel = ["4", 0];
+    baseClip = ["4", 1];
+    s2ModelSrc = ["4", 0];
+    s2ClipSrc = ["4", 1];
+  } else {
+    delete g["4"];
+    baseModel = ["1", 0];
+    baseClip = ["2", 0];
+    s2ModelSrc = ["1", 0];
+    s2ClipSrc = ["2", 0];
+  }
+
+  g["98"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: baseModel, shift: 6 } };
+  g["99"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: s2ModelSrc, shift: 3.5 } };
+
+  const stripScoreTags = input.promptProfile?.stripScoreTags;
   const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile);
   const styleSuffix = deps.stripTrailingComma(input.promptProfile?.styleSuffix ?? deps.defaultStyleSuffix);
   const negative = deps.resolveNegative(deps.defaultNegative, input.promptProfile);
+
+  const sceneSegment = buildSceneSegment(
+    {
+      prompt: input.prompt,
+      parts: input.parts,
+      framing: input.framing,
+      spacing: input.spacing,
+      stripScoreTags,
+    },
+    deps,
+  );
+  const stage1Prompt = deps.joinPromptSegments([qualityPrefix, input.bypass, sceneSegment, styleSuffix]);
   const dualBody = buildDualBasePrompt(
     {
       prompt: input.prompt,
@@ -362,113 +417,88 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       layout,
       framing: input.framing,
       spacing: input.spacing,
-      stripScoreTags: input.promptProfile?.stripScoreTags,
+      stripScoreTags,
     },
     deps,
   );
-  const basePositive = deps.joinPromptSegments([qualityPrefix, input.bypass, input.pbypass, dualBody, styleSuffix]);
+  const stage2Positive = deps.joinPromptSegments([qualityPrefix, input.bypass, input.pbypass, dualBody, styleSuffix]);
 
-  g["7"].inputs.text = basePositive;
-  g["8"].inputs.text = negative;
-  g["25"].inputs.text = basePositive;
-  g["26"].inputs.text = negative;
-  g["10"].inputs.width = input.width;
-  g["10"].inputs.height = input.height;
-
-  g["400"] = {
-    class_type: "ToBasicPipe",
-    inputs: { model: ["101", 0], clip: ["2", 0], vae: ["3", 0], positive: ["7", 0], negative: ["8", 0] },
+  g["301"] = buildRsPromptNode(input.parts, input.pbypass, stripScoreTags, deps);
+  g["302"] = buildRsLoraNode(input.parts, isSharedOrZeroLora);
+  g["303"] = buildRsPositionNode(layoutCfg);
+  g["304"] = {
+    class_type: "RSMultiCharacterInteraction",
+    inputs: {
+      preset: layoutCfg.interactionPreset,
+      delay_steps: 6,
+      decrement: 0.2,
+      building_pipe: ["303", 0],
+    },
   };
-  g["401"] = {
-    class_type: "KSamplerAdvancedProvider",
-    inputs: { cfg: 4.8, sampler_name: "euler", scheduler: "sgm_uniform", sigma_factor: 1.0, basic_pipe: ["400", 0] },
-  };
-
-  const rawMask0 = buildMaskNodes(g, 420, input.width, input.height, rect0);
-  const rawMask1 = buildMaskNodes(g, 440, input.width, input.height, rect1);
-  let mask0Link = rawMask0;
-  let mask1Link = rawMask1;
-  if (subtractFrom === 2) {
-    g["445"] = {
-      class_type: "MaskComposite",
-      inputs: { destination: rawMask1, source: rawMask0, x: 0, y: 0, operation: "subtract" },
-    };
-    mask1Link = ["445", 0];
-  } else if (subtractFrom === 1) {
-    g["445"] = {
-      class_type: "MaskComposite",
-      inputs: { destination: rawMask0, source: rawMask1, x: 0, y: 0, operation: "subtract" },
-    };
-    mask0Link = ["445", 0];
-  }
-
-  const reg0Link = buildRegionChain(
-    g,
-    {
-      baseId: 410,
-      part: input.parts[0]!,
-      maskLink: mask0Link,
-      qualityPrefix,
-      styleSuffix,
-      negative,
-      pbypass: input.pbypass,
-      stripScoreTags: input.promptProfile?.stripScoreTags,
-      loraMode,
-    },
-    deps,
-  );
-  const reg1Link = buildRegionChain(
-    g,
-    {
-      baseId: 430,
-      part: input.parts[1]!,
-      maskLink: mask1Link,
-      qualityPrefix,
-      styleSuffix,
-      negative,
-      pbypass: input.pbypass,
-      stripScoreTags: input.promptProfile?.stripScoreTags,
-      loraMode,
-    },
-    deps,
-  );
-
-  g["450"] = {
-    class_type: "CombineRegionalPrompts",
-    inputs: { regional_prompts1: reg0Link, regional_prompts2: reg1Link },
+  g["305"] = {
+    class_type: "RSMultiCharacterFinalize",
+    inputs: { building_pipe: ["304", 0] },
   };
 
   const seed = input.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = input.passSeed ?? randomBytes(4).readUInt32BE(0);
+  const label = input.label ?? "sit-haystack";
+
   g["11"] = {
-    class_type: "RegionalSampler",
+    class_type: "RSMultiCharacterSampler",
     inputs: {
+      model: ["98", 0],
+      clip: baseClip,
+      vae: ["3", 0],
+      character_pipe: ["305", 0],
+      prompt: stage1Prompt,
+      negative_prompt: negative,
+      width: input.width,
+      height: input.height,
       seed,
-      seed_2nd: 0,
-      seed_2nd_mode: "ignore",
-      steps: 34,
-      base_only_steps: 10,
-      denoise: 1.0,
-      samples: ["10", 0],
-      base_sampler: ["401", 0],
-      regional_prompts: ["450", 0],
-      overlap_factor: 16,
-      restore_latent: true,
-      additional_mode: "DISABLE",
-      additional_sampler: "AUTO",
-      additional_sigma_ratio: 0.3,
+      steps: 30,
+      cfg: 4.5,
+      sampler_name: "euler_ancestral",
+      scheduler: "sgm_uniform",
+      autosave: false,
+      save_format: "PNG",
+      webp_quality: 90,
+      prompt_syntax: "ComfyUI",
+      use_image_settings: false,
+      region_feather: 0.04,
+      initial_common_prior: 0.05,
+      common_after_step3_boost: 0.1,
+      initial_character_gain: 1.7,
+      initial_spatial_separation: layoutCfg.spatialSeparation,
+      boundary_hold_steps: layoutCfg.boundaryHoldSteps,
+      boundary_decrement: 0.2,
+      layout_method: "regional",
     },
   };
+  g["12"] = {
+    class_type: "SaveImage",
+    inputs: { images: ["11", 0], filename_prefix: `interaction/${label}/initial` },
+  };
 
-  const label = input.label ?? "sit-haystack";
-  g["12"].inputs.filename_prefix = `interaction/${label}/initial`;
+  g["22"].inputs.image = ["11", 0];
+  g["25"] = { class_type: "CLIPTextEncode", inputs: { text: stage2Positive, clip: s2ClipSrc } };
+  g["26"] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: s2ClipSrc } };
+  g["27"] = {
+    class_type: "KSampler",
+    inputs: {
+      model: ["99", 0],
+      positive: ["25", 0],
+      negative: ["26", 0],
+      latent_image: ["24", 0],
+      seed: passSeed,
+      steps: 14,
+      cfg: 4.2,
+      sampler_name: "er_sde",
+      scheduler: "simple",
+      denoise: 0.12,
+    },
+  };
   g["38"].inputs.filename_prefix = `interaction/${label}/final`;
-
-  g["27"].inputs.model = ["99", 0];
-  g["27"].inputs.positive = ["25", 0];
-  g["27"].inputs.negative = ["26", 0];
-  g["27"].inputs.seed = passSeed;
-  g["27"].inputs.denoise = 0.28;
 
   deps.applyStage2b(g, {
     upscaleLoaderId: "21",
@@ -477,17 +507,10 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     vaeLink: ["3", 0],
     outNode: "38",
   });
-  g["199"].inputs.denoise = 0.18;
+  g["199"].inputs.steps = 10;
+  g["199"].inputs.cfg = 4.2;
+  g["199"].inputs.denoise = 0.08;
 
-  deps.applyConditionalFaceDetailer(g, {
-    width: input.width,
-    height: input.height,
-    clipLink: ["2", 0],
-    negativeLink: ["26", 0],
-    vaeLink: ["3", 0],
-    outNode: "38",
-    qualityPrefix,
-  });
   deps.applyHd(g, input.hd, "38");
   return g;
 }

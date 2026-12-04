@@ -83,6 +83,31 @@ test("anima2.9b 默认 2.9V8、可切 MiaoMiao 且仍使用 AnimaLoRARemapTagLoa
   assert.equal(gDefault.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.ok(Number(gDefault.graph["27"]?.inputs.denoise) <= 0.4);
   assert.ok(Number(gDefault.graph["199"]?.inputs.denoise) <= 0.28);
+
+  const gMultiSame = anima29bBackend.buildGraph({
+    mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: false,
+    parts: [
+      { text: "smiling", role: ROLE },
+      { text: "waving", role: { inject: "other", lora: ROLE.lora } },
+    ],
+  });
+  assert.equal(gMultiSame.graph["11"]?.class_type, "RSMultiCharacterSampler");
+  assert.equal(gMultiSame.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.equal(gMultiSame.graph["302"]?.inputs.character1_lora, "None");
+
+  const gMultiTwo = anima29bBackend.buildGraph({
+    mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: false,
+    parts: [
+      { text: "smiling", role: ROLE },
+      { text: "waving", role: { inject: "aigirls", lora: { file: "aigirls.safetensors", weight: 0.95 } } },
+    ],
+  });
+  assert.equal(gMultiTwo.graph["11"]?.class_type, "RSMultiCharacterSampler");
+  assert.equal(gMultiTwo.graph["4"], undefined);
+  assert.equal(gMultiTwo.graph["302"]?.inputs.character1_lora, ROLE.lora.file);
+  assert.equal(gMultiTwo.graph["302"]?.inputs.character1_lora_strength, 0.9);
+  assert.equal(gMultiTwo.graph["302"]?.inputs.character2_lora, "aigirls.safetensors");
+  assert.equal(gMultiTwo.graph["302"]?.inputs.character2_lora_strength, 0.9);
 });
 
 test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA 不可控）", () => {

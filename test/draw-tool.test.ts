@@ -786,10 +786,12 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
     ],
     layout: "foreground_background",
   });
-  assert.equal(graphs[6]!["11"]?.class_type, "RegionalSampler");
-  assert.equal(graphs[6]!["410"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.equal(graphs[6]!["430"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.equal(graphs[6]!["445"]?.inputs.operation, "subtract");
+  assert.equal(graphs[6]!["11"]?.class_type, "RSMultiCharacterSampler");
+  assert.equal(graphs[6]!["302"]?.class_type, "RSMultiCharacterLoRA");
+  assert.equal(graphs[6]!["302"]?.inputs.character1_lora, "claude_girl_anima_lora_clean.safetensors");
+  assert.equal(graphs[6]!["302"]?.inputs.character2_lora, "castorice_anima_v2.safetensors");
+  assert.equal(graphs[6]!["303"]?.class_type, "RSMultiCharacterPosition");
+  assert.equal(graphs[6]!["304"]?.class_type, "RSMultiCharacterInteraction");
 
   await assert.rejects(
     () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], style: "hsr" }),

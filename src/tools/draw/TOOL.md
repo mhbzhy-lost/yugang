@@ -12,7 +12,7 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 - Krea2 族（`Krea 2 Anime-tuned`，Krea 2 Anime-tuned）：吃英文 danbooru tag/短语（逗号分隔，支持 `-tag` 行内排除，后端内置 Capgen 自动装配为模型训练风格长句）；默认 2 步 Raw + 6 步 Turbo 混合出图，`fast` 走 8 步纯 Turbo；支持单人/快速/改图/高清，不支持 `characters` 双人与 `style`（传 `character` 时仅注入外观描述、不挂 LoRA）。
 
 **重要（双人 vs 3+ 人/风格双人）**：
-- **Anima 族双人同框（默认首选）**：直接传 `characters`（恰好 2 项）与可选 `layout`（`left_right` / `top_bottom` / `foreground_background`）、`framing`、`spacing`。后端会按 LoRA 组合自动路由：1-LoRA 或 2-LoRA 异文件走 `2A-Clean` 互斥分区隔离，同 LoRA（如 `deepseek` + `glm`）或 0-LoRA 自动走单管线预编译双人模式。
+- **Anima 族双人同框（默认首选）**：直接传 `characters`（恰好 2 项）与可选 `layout`（`left_right` / `top_bottom` / `foreground_background`）、`framing`、`spacing`。全双人统一走 RS 注意力区域隔离：1-LoRA/2-LoRA 交叠框隔离，同 LoRA/0-LoRA 共享权重注意力隔离。
 - **3+ 人或带全局 `style` 画双人**：因 `characters` 限 2 项且与 `style` 互斥，改走默认单管线并在 `prompt` 写 4 段式结构（详见下方「双人 / 多人」章节）。
 
 不同底模支持的模式与能力不同；若所选底模不支持某项模式或参数（如快速模式、改图、高清、双人同框、某模式下的 style 或双人构图参数），工具会在提交前直接返回明确拒绝原因，不会静默降级——按提示换底模、去掉对应参数或调整写法后重试即可。
@@ -70,7 +70,7 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 `characters` 调用规则：
 1. **顶层 `prompt` 不双写外貌**：只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 互动动作/视角 + 公共场景与光线；单人动作、表情、服装与普通人外貌只写进各自 `characters[].description`。
 2. **角色 LoRA 填写**：有 LoRA 的角色填 `characters[i].character=<key>`（无需在 description 重复官方发色/瞳色），普通人或跨族降级角色省略 `character` 并把外貌写进 `description`。
-3. **自动分流**：1-LoRA / 2-LoRA 异文件自动走 `2A-Clean` 互斥分区隔离；同 LoRA（如 `deepseek` + `glm`）或 0-LoRA 自动走单管线预编译双人模式。`characters` 与顶层 `character`、`style`、`ref`、`fast` 互斥。
+3. **统一 RS 注意力区域隔离**：全双人统一走 RS 注意力区域隔离（1-LoRA/2-LoRA 交叠框隔离，同 LoRA/0-LoRA 共享权重注意力隔离）。`characters` 与顶层 `character`、`style`、`ref`、`fast` 互斥。
 
 ### 方式 B：3+ 人、挂 `style` 画双人，或不支持 `characters` 的底模（4 段式 `prompt`）
 当画 3+ 人、需要挂全局 `style` 画双人、或所选底模不支持 `characters` 时，不传 `characters`，**不要把两个人的外貌词混成一锅逗号 tag 汤**，严格按以下 4 段式英文结构写 `prompt`：
@@ -89,7 +89,7 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 
 **1-LoRA 与单 LoRA 多角色写法要点（方式 B 顶层 `character=<key>` 仅适用于 3+ 人或不支持 `characters` 的底模；Anima 3.8B / 2.9B 双人首选方式 A 的 `characters[i].character=<key> + layout`）**：
 - **① 角色 LoRA + 普通/无 LoRA 角色**：Anima 3.8B / 2.9B 双人首选方式 A（仅给该人填 `characters[i].character=<key>`）；若走方式 B 单管线（3+ 人或不支持 `characters` 的底模），传顶层 `character=<该角色 key>`（后端会自动把触发词与基础外观前置到人数 tag 之后），在对应侧句首显式点名该角色名与位置（如 `On the left, castorice_(honkai:_star_rail), the girl on the left wears ...`），另一侧独立整句写清**与 LoRA 角色反差明确**的发色、瞳色与服装。
-- **② 单 LoRA 多角色（同 `.safetensors` 靠触发词区分）**：先查 `tags` 确认两名角色是否共用同一 `.safetensors`（如 `ai-girls` 里的 `deepseek` 与 `kimi`，或同角色双形态）。Anima 3.8B / 2.9B 双人首选方式 A，可都填各自 `characters[i].character=<key>`（后端自动合并为单管线分流）；若走方式 B 单管线，任选一人填进顶层 `character` 加载该共享 LoRA，**把另一人的触发词与外观从 `tags` 抄进另一侧独立整句**，两侧句首各自点名对应触发词与位置，不要混写在同一句里。
+- **② 单 LoRA 多角色（同 `.safetensors` 靠触发词区分）**：先查 `tags` 确认两名角色是否共用同一 `.safetensors`（如 `ai-girls` 里的 `deepseek` 与 `kimi`，或同角色双形态）。Anima 3.8B / 2.9B 双人首选方式 A，可都填各自 `characters[i].character=<key>`（后端自动走共享权重 RS 注意力区域隔离）；若走方式 B 单管线，任选一人填进顶层 `character` 加载该共享 LoRA，**把另一人的触发词与外观从 `tags` 抄进另一侧独立整句**，两侧句首各自点名对应触发词与位置，不要混写在同一句里。
 - **③ 风格化 LoRA + 双人（不带角色信息）**：传顶层 `style=<风格 key>`（不传 `character`），`prompt` 仍按上方 4 段式左右独立整句，分别写清两人的角色名（若为底模原生认识的角色）及各自完整外貌与服装。
 - 构图原则：优先左右横向分离或前中后景分离站位，避免把两人的衣饰或动作词混写在同一句里；紧贴或重度遮挡会显著抬高串色风险。
 
