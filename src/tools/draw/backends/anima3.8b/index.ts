@@ -115,6 +115,45 @@ export function normalizeAnimaPrompt(text: string, opts?: { stripScoreTags?: boo
   return out.join(", ");
 }
 
+/** 检测 prompt 是否显式描述双人/多人主体（2girls/3girls/2boys/multiple girls/同时含 1girl 与 1boy 等）。 */
+export function isMultiSubjectPrompt(text: string): boolean {
+  if (/\b(?:[2-9]\d*(?:girl|boy)s?|multiple\s+(?:girls|boys))\b/i.test(text)) return true;
+  return /\b1girl\b/i.test(text) && /\b1boy\b/i.test(text);
+}
+
+const SUBJECT_COUNT_TOKEN = /^(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys))$/i;
+
+/** 拼接正向 prompt 段落：上一段以英文句末标点（.!?）结尾时用单空格衔接，避免产生 `., ` 双标点。 */
+export function joinPromptSegments(segments: ReadonlyArray<string | undefined>): string {
+  let out = "";
+  for (const raw of segments) {
+    const seg = raw?.trim();
+    if (!seg) continue;
+    if (!out) {
+      out = seg;
+      continue;
+    }
+    const cleanPrev = out.replace(/,\s*$/, "");
+    out = /[.!?]$/.test(cleanPrev) ? `${cleanPrev} ${seg}` : `${cleanPrev}, ${seg}`;
+  }
+  return out;
+}
+
+/**
+ * 多主体 + 单角色 LoRA 场景按 Anima 官方顺序 [quality][人数][character][场景与左右分句] 拼装，
+ * 避免把单一角色的 roleInject 堆在另一名非 LoRA 角色外貌句之后导致跨体串色。
+ */
+function insertRoleAfterSubjectCount(common: string, roleInject: string): string {
+  if (!roleInject) return common;
+  const parts = common.split(",").map((p) => p.trim()).filter(Boolean);
+  let cut = 0;
+  while (cut < parts.length && SUBJECT_COUNT_TOKEN.test(parts[cut]!)) cut++;
+  if (cut === 0) return joinPromptSegments([roleInject, common]);
+  const counts = parts.slice(0, cut).join(", ");
+  const rest = parts.slice(cut).join(", ");
+  return joinPromptSegments([counts, roleInject, rest]);
+}
+
 function stripTrailingComma(text: string): string {
   return text.trim().replace(/,\s*$/, "");
 }
@@ -384,8 +423,10 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   const quality4 = resolveQualityPrefix(String(graph["4"].inputs.text), args.promptProfile);
   const quality71 = resolveQualityPrefix(String(graph["71"].inputs.text), args.promptProfile);
   const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile);
-  graph["4"].inputs.text = [quality4, args.bypass, args.bypassP, promptText, inject].filter(Boolean).join(", ");
-  graph["71"].inputs.text = [quality71, args.bypass, args.bypassP, promptText, inject].filter(Boolean).join(", ");
+  const multiSubject = isMultiSubjectPrompt(promptText);
+  const directBody = multiSubject ? insertRoleAfterSubjectCount(promptText, inject) : joinPromptSegments([promptText, inject]);
+  graph["4"].inputs.text = joinPromptSegments([quality4, args.bypass, args.bypassP, directBody]);
+  graph["71"].inputs.text = joinPromptSegments([quality71, args.bypass, args.bypassP, directBody]);
   graph["5"].inputs.text = neg;
   if (args.style) {
     graph["88"] = loraLoader(["1", 0], ["2", 0], args.style.file, args.style.weight, loraMode);
@@ -602,6 +643,7 @@ interface SingleBuildInput {
   part: DrawMultiPart;
   label: string;
   hd?: boolean;
+  style?: DrawLoraRef;
   bypass?: string;
   pbypass?: string;
   modelFile?: string;
@@ -611,6 +653,7 @@ interface SingleBuildInput {
 
 function buildSingleGraph(args: SingleBuildInput): Graph {
   if (args.part.text.length > 800) throw new Error("invalid single part text");
+  if (args.style !== undefined) assertValidLora(args.style.file, args.style.weight, "invalid single style");
   if (args.part.role?.lora !== undefined) assertValidLora(args.part.role.lora.file, args.part.role.lora.weight, "invalid single role");
   if (!Number.isInteger(args.width) || !Number.isInteger(args.height) || args.width % 8 !== 0 || args.height % 8 !== 0) {
     throw new Error("invalid single canvas");
@@ -625,16 +668,29 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const hasSubjectCount = /\b(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys)|no\s+humans)\b/i.test(args.prompt);
   const commonPrompt = hasSubjectCount ? args.prompt : `1girl, solo, ${args.prompt}`;
+  const multiSubject = isMultiSubjectPrompt(commonPrompt);
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const partText = normalizeAnimaPrompt(args.part.text, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const roleInject = args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "";
-  const positive = [qualityPrefix, args.bypass, args.pbypass, normCommon, partText, roleInject, styleSuffix].filter(Boolean).join(", ");
+  const positive = multiSubject
+    ? joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, styleSuffix])
+    : joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, normCommon, partText, roleInject, styleSuffix]);
   const passPositive = positive;
+  let modelOut: Link = ["1", 0];
+  let clipOut: Link = ["2", 0];
+  if (args.style) {
+    g["88"] = loraLoader(modelOut, clipOut, args.style.file, args.style.weight, loraMode);
+    modelOut = ["88", 0];
+    clipOut = ["88", 1];
+  }
   const hasLora = args.part.role?.lora !== undefined;
-  if (hasLora) g["4"] = loraLoader(["1", 0], ["2", 0], args.part.role!.lora!.file, args.part.role!.lora!.weight, loraMode);
-  else delete g["4"];
-  const modelOut: Link = hasLora ? ["4", 0] : ["1", 0];
-  const clipOut: Link = hasLora ? ["4", 1] : ["2", 0];
+  if (hasLora) {
+    g["4"] = loraLoader(modelOut, clipOut, args.part.role!.lora!.file, args.part.role!.lora!.weight, loraMode);
+    modelOut = ["4", 0];
+    clipOut = ["4", 1];
+  } else {
+    delete g["4"];
+  }
   g["98"].inputs.model = modelOut;
   g["99"].inputs.model = modelOut;
   g["11"].inputs.model = ["101", 0];
@@ -665,7 +721,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     vaeLink: ["3", 0],
     outNode: "38",
     qualityPrefix,
-    roleInject,
+    // 多主体（双人/多人）传单一角色 LoRA 时，绝不把单角色特征词刷进所有检出人脸（防另一人变同脸）
+    roleInject: multiSubject ? undefined : roleInject,
   });
   applyHd(g, args.hd, "38");
   return g;
@@ -705,7 +762,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
     capabilities: {
       modes: { single: true, fast: true, ref: true, multi: options.allowMulti },
       hd: true,
-      styleModes: ["fast", "ref"],
+      styleModes: ["single", "fast", "ref"],
       framing: options.allowMulti,
       spacing: options.allowMulti,
     },
@@ -730,6 +787,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           part: { text: "", ...(request.role ? { role: request.role } : {}) },
           label: "single-haystack",
           hd: request.hd,
+          style: request.style,
           bypass: request.bypass,
           pbypass: request.pbypass,
           modelFile,

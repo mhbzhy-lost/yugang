@@ -152,7 +152,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.deepEqual(anima38bBackend.capabilities, {
     modes: { single: true, fast: true, ref: true, multi: true },
     hd: true,
-    styleModes: ["fast", "ref"],
+    styleModes: ["single", "fast", "ref"],
     framing: true,
     spacing: true,
   });
@@ -454,7 +454,7 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
   });
   assert.ok(!String(gScenery.graph["7"]?.inputs.text).includes("1girl, solo"));
 
-  // 跟随 LoRA 注入的 role.inject 自动解除人数限制（1girl/solo/1boy），在 single 与 fast 下均不污染多角色 prompt
+  // 跟随 LoRA 注入的 role.inject 自动解除人数限制（1girl/solo/1boy），且多主体时前置到人数 tag 之后、不污染另一名角色
   const gFastTwo = anima38bBackend.buildGraph({
     mode: "fast",
     fast: true,
@@ -465,7 +465,7 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
     role: { inject: "aigirls, 1girl, solo, blue hair, blue eyes", lora: { file: "aigirls.safetensors", weight: 1 } },
   });
   const fastTwoPos = String(gFastTwo.graph["4"]?.inputs.text);
-  assert.ok(fastTwoPos.includes("2girls, holding hands, aigirls, blue hair, blue eyes"));
+  assert.ok(fastTwoPos.includes("2girls, aigirls, blue hair, blue eyes, holding hands"));
   assert.ok(!/\b(?:1girl|solo)\b/i.test(fastTwoPos));
 
   const gSingleTwo = anima38bBackend.buildGraph({
@@ -478,8 +478,66 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
     role: { inject: "aigirls, 1girl, solo, blue hair", lora: { file: "aigirls.safetensors", weight: 1 } },
   });
   const singleTwoPos = String(gSingleTwo.graph["7"]?.inputs.text);
-  assert.ok(singleTwoPos.includes("1girl, 1boy, walking together, aigirls, blue hair"));
+  assert.ok(singleTwoPos.includes("1girl, 1boy, aigirls, blue hair, walking together"));
   assert.ok(!/\bsolo\b/i.test(singleTwoPos));
+  // 多主体传单一角色 LoRA 时，FaceDetailer 局部正向严禁注入该单角色特征词（防另一人被刷成同脸）
+  const singleTwoFacePos = String(gSingleTwo.graph["212"]?.inputs.text);
+  assert.ok(singleTwoFacePos.includes("detailed eyes, detailed face"));
+  assert.ok(!singleTwoFacePos.includes("aigirls"));
+  assert.ok(!singleTwoFacePos.includes("blue hair"));
+
+  // 单人模式 FaceDetailer 照常保留 roleInject
+  assert.ok(String(gSingle.graph["212"]?.inputs.text).includes("claude_girl, orange hair"));
+
+  // 双人自然语言分句 + 1-LoRA：句末句号后不产生 `., ` 双标点，且角色触发词紧接人数 tag 之后
+  const gSingleTwoNl = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "2girls, standing in a sunlit cafe. On the left, castorice_(honkai:_star_rail), the girl on the left wears a white cardigan. On the right, the girl on the right has short black hair and wears a red jacket. They are smiling.",
+    width: 1216,
+    height: 912,
+    hd: false,
+    role: { inject: "1girl, solo, castorice_(honkai:_star_rail), lavender hair", lora: { file: "castorice_anima_v2.safetensors", weight: 0.9 } },
+  });
+  const nlPos = String(gSingleTwoNl.graph["7"]?.inputs.text);
+  assert.ok(nlPos.includes("2girls, castorice \\(honkai: star rail\\), lavender hair, standing in a sunlit cafe."));
+  assert.ok(!nlPos.includes("., "));
+  assert.ok(nlPos.includes("They are smiling. detailed, intricate"));
+  assert.ok(!String(gSingleTwoNl.graph["212"]?.inputs.text).includes("lavender hair"));
+
+  // single 模式支持风格化 LoRA（仅 style，以及 style + role 串联）
+  const gSingleStyleOnly = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "2girls, walking in a park. On the left, a girl with red hair. On the right, a girl with blue hair.",
+    width: 1216,
+    height: 912,
+    hd: false,
+    style: { file: "HSR Anima.safetensors", weight: 0.7 },
+  });
+  assert.equal(gSingleStyleOnly.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.equal(gSingleStyleOnly.graph["88"]?.inputs.text, "<lora:HSR Anima.safetensors:0.7>");
+  assert.equal(gSingleStyleOnly.graph["4"], undefined);
+  assert.deepEqual(gSingleStyleOnly.graph["98"]?.inputs.model, ["88", 0]);
+  assert.deepEqual(gSingleStyleOnly.graph["99"]?.inputs.model, ["88", 0]);
+  assert.deepEqual(gSingleStyleOnly.graph["7"]?.inputs.clip, ["88", 1]);
+  assert.deepEqual(gSingleStyleOnly.graph["212"]?.inputs.clip, ["88", 1]);
+
+  const gSingleStyleAndRole = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "smile",
+    width: 912,
+    height: 1216,
+    hd: false,
+    style: { file: "HSR Anima.safetensors", weight: 0.7 },
+    role: { inject: "claude_girl", lora: { file: "claude.safetensors", weight: 0.9 } },
+  });
+  assert.equal(gSingleStyleAndRole.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.deepEqual(gSingleStyleAndRole.graph["4"]?.inputs.model, ["88", 0]);
+  assert.deepEqual(gSingleStyleAndRole.graph["4"]?.inputs.clip, ["88", 1]);
+  assert.deepEqual(gSingleStyleAndRole.graph["98"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSingleStyleAndRole.graph["7"]?.inputs.clip, ["4", 1]);
 });
 
 test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae 接线精确，fast 跳过 Stage 2b", async () => {

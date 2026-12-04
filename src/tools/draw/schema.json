@@ -4,7 +4,7 @@
     "properties": {
       "prompt": {
         "type": "string",
-        "description": "画面描述。所有本地底模均用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；Krea 2 Anime-tuned 内置 Capgen 自动装配，支持 -tag 行内排除，不要写自然语言长句或堆质量词）。一律用英文、不要写中文，也不要在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
+        "description": "画面描述。单人及 Krea 2 Anime-tuned 用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；Krea 2 内置 Capgen，支持 -tag 行内排除，禁止写自然语言长句）；Anima 族双人/多人推荐以 danbooru 人数 tag（如 2girls、1girl, 1boy）开头，再按左右用独立英文整句分别绑定各自外貌、角色名与互动以防串色。一律用英文、不要写中文，也不要堆质量词或在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
       },
       "model": {
         "type": "string",
