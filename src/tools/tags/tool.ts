@@ -1,11 +1,17 @@
 /**
- * tags —— 查 danbooru tag 词表 + 角色/风格 LoRA 词表。
+ * tags —— 查 danbooru tag 词表 + 角色/风格 LoRA 词表 + Anima 双人/遮挡构图速查。
  *
- * 三条路径：
- * 1. 不带 keyword（或 lora/词表/列表）：平铺总表，模型据此挑 LoRA；
- * 2. 命中角色/风格条目：返回 LoRA 文件名、建议权重、底模、来源、触发词/外观/服装分段，
+ * 单条查询的优先级（逐级短路）：
+ * 1. 不带 keyword（或 lora/词表/列表）或直接给组名：平铺总表，模型据此挑 LoRA；
+ * 2. 命中角色/风格条目（findCharacter）：返回 LoRA 文件名、建议权重、底模、来源、触发词/外观/服装分段，
  *    并叠加最多 3 条 danbooru 同名词条作参考；
- * 3. 未命中：走 danbooru CSV；CSV 也没有时给「相近的条目」候选，绝不死路。
+ * 3. 命中构图主题词（lookupGuide，排在角色条目之后，绝不误拦角色/风格 key）：返回 Anima 双人/遮挡构图速查；
+ * 4. danbooru CSV：中文动作/视角词先经 expandDanbooruAliases 映射成标准 tag、其精确命中置于最前，再按
+ *    精确 → 词段边界 → 前缀 → 子串/别名 → 多词全包含 五桶补足；可按 category 过滤分类；
+ * 5. 仍无结果时给「相近的条目」候选（suggestCharacters），绝不死路。
+ *
+ * keywords 批量：逐项复用单条逻辑（danbooru 每项最多 5 条），以【<词>】分段汇总；与 keyword 同传时
+ * 合并去重（keyword 在最前，总数 ≤ 10）。参数在入口严格校验，失败以 tool 错误返回模型，不静默丢弃。
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md / schema.json / messages.json（factory 只消费 manifest）。
  */
@@ -22,11 +28,17 @@ import {
 } from "../characters.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { expandDanbooruAliases, lookupGuide } from "./guides.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface TagsArgs {
   keyword?: string;
+  keywords?: readonly string[];
+  category?: DanbooruCategory;
 }
+
+/** danbooru 词表分类（CSV 第 2 列的数字码；2 已废弃不对外）。 */
+export type DanbooruCategory = "general" | "artist" | "copyright" | "character" | "meta";
 
 interface Row {
   name: string;
@@ -37,14 +49,27 @@ interface Row {
   aliasesLower: string;
 }
 
+const CATEGORY_CODES: Readonly<Record<DanbooruCategory, number>> = { general: 0, artist: 1, copyright: 3, character: 4, meta: 5 };
 const CATEGORY: Record<number, string> = { 0: "通用", 1: "画师", 3: "作品", 4: "角色", 5: "风格" };
 /** 总表触发词：模型想挑 LoRA 时不需要猜类别，直接查空或这些词。 */
 const LIST_WORDS = new Set(["", "lora", "lora表", "词表", "列表", "list"]);
 const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "style"];
 const RELATED_LIMIT = 3;
+const SINGLE_DANBOORU_LIMIT = 10;
+const BATCH_DANBOORU_LIMIT = 5;
 const SIBLING_LIMIT = 4;
 const MAX_KEYWORD_LENGTH = 200;
+const MAX_BATCH_ITEMS = 10;
+const MAX_BATCH_ITEM_LENGTH = 80;
 const cache = new Map<string, Row[]>();
+
+/** 词表文件缺失（danbooru.csv 没读到）：单条查询直接抛给模型；批量查询只在对应分段里回执。 */
+class TagsCsvMissingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TagsCsvMissingError";
+  }
+}
 
 function load(csvPath: string): Row[] {
   const cached = cache.get(csvPath);
@@ -89,34 +114,58 @@ function topByCount(rows: readonly Row[], k: number): Row[] {
   return top;
 }
 
-/** danbooru 行：按精确 / 前缀 / 包含 / 多词全包含分桶，每桶按热度取前 N，避免全量排序。 */
-function related(rows: readonly Row[], keyword: string, limit: number): Row[] {
+/**
+ * danbooru 行：别名映射的标准词精确命中（按映射表顺序）置顶，其余按
+ * 精确 / 词段边界（按非字母数字切开后的完整词段）/ 前缀 / 子串或别名 / 多词全包含 分桶，
+ * 每桶按热度取前 N 补足，避免全量排序。category 给了就只在该分类内召回。
+ */
+function related(rows: readonly Row[], keyword: string, limit: number, category?: DanbooruCategory): Row[] {
   const kw = keyword.toLowerCase().replace(/\s+/g, "_");
   if (!kw || limit <= 0) return [];
+  const categoryCode = category === undefined ? undefined : CATEGORY_CODES[category];
+  const mapped = expandDanbooruAliases(keyword);
+  const mappedSet = new Set(mapped.map((tag) => tag.toLowerCase()));
+  const mappedRows = new Map<string, Row>();
   const tokens = Array.from(new Set(keyword.toLowerCase().split(/[\s_():,]+/).filter(Boolean)));
   const useMultiToken = tokens.length >= 2;
   const exact: Row[] = [];
+  const wordBoundary: Row[] = [];
   const prefix: Row[] = [];
   const contains: Row[] = [];
   const tokenMatch: Row[] = [];
   for (const row of rows) {
-    if (row.nameLower === kw) exact.push(row);
+    if (categoryCode !== undefined && row.category !== categoryCode) continue;
+    if (mappedSet.size > 0 && mappedSet.has(row.nameLower)) mappedRows.set(row.nameLower, row);
+    else if (row.nameLower === kw) exact.push(row);
+    else if (row.nameLower.includes(kw) && row.nameLower.split(/[^a-z0-9]+/).includes(kw)) wordBoundary.push(row);
     else if (row.nameLower.startsWith(kw)) prefix.push(row);
     else if (row.nameLower.includes(kw) || row.aliasesLower.includes(kw)) contains.push(row);
     else if (useMultiToken && tokens.every((t) => row.nameLower.includes(t) || row.aliasesLower.includes(t))) {
       tokenMatch.push(row);
     }
   }
-  const out = topByCount(exact, limit);
-  if (out.length < limit) out.push(...topByCount(prefix, limit - out.length));
-  if (out.length < limit) out.push(...topByCount(contains, limit - out.length));
-  if (out.length < limit && tokenMatch.length > 0) out.push(...topByCount(tokenMatch, limit - out.length));
+  const out: Row[] = [];
+  for (const tag of mapped) {
+    const row = mappedRows.get(tag.toLowerCase());
+    if (row === undefined) continue;
+    if (out.length >= limit) break;
+    out.push(row);
+  }
+  const fill = (bucket: readonly Row[]): void => {
+    if (out.length >= limit || bucket.length === 0) return;
+    for (const row of topByCount(bucket, limit - out.length)) out.push(row);
+  };
+  fill(exact);
+  fill(wordBoundary);
+  fill(prefix);
+  fill(contains);
+  fill(tokenMatch);
   return out;
 }
 
 /** 平铺总表：完整列出全部受控词表条目（`key · name · weight`），按宽度折行，不做截断。 */
 function renderList(deps: ToolPackageDeps, entries: readonly CharacterEntry[]): string {
-  const head = renderTemplate(deps.prompts.messages["tags_list_head"] ?? "{{n}}", { n: entries.length });
+  const head = renderTemplate(deps.prompts.messages["tags_list_head"] ?? "{{n}}", { n: String(entries.length) });
   const hint = deps.prompts.messages["tags_list_hint"] ?? "";
   const lines: string[] = [];
   let line = "";
@@ -143,7 +192,13 @@ function pickSiblings(entry: CharacterEntry): CharacterEntry[] {
   const rest = others.filter((item) => !isSameCharacterVariant(entry, item)).slice(0, SIBLING_LIMIT - variants.length);
   return [...variants, ...rest];
 }
-function renderDetail(deps: ToolPackageDeps, rows: readonly Row[], entry: CharacterEntry, keyword: string): string {
+function renderDetail(
+  deps: ToolPackageDeps,
+  rows: readonly Row[],
+  entry: CharacterEntry,
+  keyword: string,
+  category?: DanbooruCategory,
+): string {
   const messages = deps.prompts.messages;
   const isStyle = entry.group === "style";
   const kind = isStyle ? (messages["tags_kind_style"] ?? entry.group) : (messages["tags_kind_character"] ?? entry.group);
@@ -160,7 +215,7 @@ function renderDetail(deps: ToolPackageDeps, rows: readonly Row[], entry: Charac
     lines.push(renderTemplate(sectionTpl, { title: section.title, tags: section.tags.replace(/,\s*$/, "") }));
   }
 
-  for (const row of related(rows, keyword, RELATED_LIMIT)) {
+  for (const row of related(rows, keyword, RELATED_LIMIT, category)) {
     lines.push(renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
       tag: row.name,
       category: CATEGORY[row.category] ?? "?",
@@ -178,6 +233,92 @@ function renderDetail(deps: ToolPackageDeps, rows: readonly Row[], entry: Charac
   return lines.join("\n");
 }
 
+function renderDanbooru(rows: readonly Row[]): string {
+  return rows.map((r) => `${r.name}（${CATEGORY[r.category] ?? "?"}，热度${r.count.toLocaleString()}）`).join("\n");
+}
+
+/**
+ * 单条查询（keyword 已通过长度校验、已 trim）：总表 / 组名 → 角色 / 风格条目 → 构图速查 → danbooru
+ * → 相近条目 → 没有。findCharacter 排在 lookupGuide 之前，已有角色 / 风格 key 绝不被构图主题词拦截。
+ */
+function queryOne(
+  deps: ToolPackageDeps,
+  rows: readonly Row[],
+  keyword: string,
+  danbooruLimit: number,
+  category?: DanbooruCategory,
+): string {
+  const messages = deps.prompts.messages;
+  const lowered = keyword.toLowerCase().replace(/\s+/g, "_");
+
+  // 1) 总表：不带 keyword、或 lora/词表/列表，或直接给组名。
+  if (LIST_WORDS.has(lowered)) {
+    return renderList(deps, listCharacters());
+  }
+  const group = GROUPS.find((item) => item === lowered);
+  if (group) {
+    const label = group === "aigirls"
+      ? (messages["tags_group_aigirls"] ?? group)
+      : group === "honkai3rd"
+        ? (messages["tags_group_honkai3rd"] ?? group)
+        : (messages["tags_group_style"] ?? group);
+    return `${label}\n${renderList(deps, listCharacters(group))}`;
+  }
+
+  // 2) 角色/风格条目。
+  const entry = findCharacter(keyword);
+  if (entry) {
+    return renderDetail(deps, rows, entry, keyword, category);
+  }
+
+  // 3) 构图主题：双人 / 多人 / 互动 / 遮挡 / 视角 / 构图 / 姿势 等 → Anima 双人/遮挡构图速查。
+  const guide = lookupGuide(keyword);
+  if (guide) return guide;
+
+  // 4) danbooru 词表；仍无结果时给候选，不直接说「没有」。
+  if (rows.length === 0) throw new TagsCsvMissingError(messages["tags_empty"] ?? "tags_empty");
+  const top = related(rows, keyword, danbooruLimit, category);
+  if (top.length > 0) return renderDanbooru(top);
+  const candidates = suggestCharacters(keyword);
+  if (candidates.length > 0) {
+    return renderTemplate(messages["tags_suggest"] ?? "{{keyword}}", {
+      keyword,
+      list: candidates.map((item) => `${item.name}（${item.key}）`).join(" · "),
+    });
+  }
+  return renderTemplate(messages["tags_none"] ?? "tags_none", { keyword });
+}
+
+/** category 运行时校验：缺省 / 空串 = 不过滤；其余必须是五个合法值之一（大小写不敏感）。 */
+function parseCategory(raw: unknown, messages: Record<string, string>): DanbooruCategory | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") throw new Error(messages["tags_category_invalid"] ?? "tags_category_invalid");
+  const text = raw.trim().toLowerCase();
+  if (text === "") return undefined;
+  if (!Object.hasOwn(CATEGORY_CODES, text)) throw new Error(messages["tags_category_invalid"] ?? "tags_category_invalid");
+  return text as DanbooruCategory;
+}
+
+/** keywords 运行时校验：非空字符串数组，每项 trim 后非空且 ≤ 80 字符；缺省 = 不走批量。 */
+function parseBatch(raw: unknown, messages: Record<string, string>): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const invalid = (): never => {
+    throw new Error(messages["tags_keywords_invalid"] ?? "tags_keywords_invalid");
+  };
+  if (!Array.isArray(raw) || raw.length === 0) return invalid();
+  const items: string[] = [];
+  for (const item of raw as readonly unknown[]) {
+    if (typeof item !== "string") return invalid();
+    const text = item.trim();
+    if (!text) return invalid();
+    if ([...text].length > MAX_BATCH_ITEM_LENGTH) {
+      throw new Error(messages["tags_keyword_too_long"] ?? "tags_keyword_too_long");
+    }
+    items.push(text);
+  }
+  return items;
+}
+
 export function createTagsTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   return defineTool({
     name: manifest.name,
@@ -186,55 +327,46 @@ export function createTagsTool(manifest: ToolManifest, deps: ToolPackageDeps): T
     parameters: manifestParameters<TagsArgs>(manifest),
     execute: async (args) => {
       const messages = deps.prompts.messages;
-      const keyword = (args.keyword ?? "").trim();
-      if ([...keyword].length > MAX_KEYWORD_LENGTH) {
+      const category = parseCategory(args.category, messages);
+      const single = (args.keyword ?? "").trim();
+      if ([...single].length > MAX_KEYWORD_LENGTH) {
         throw new Error(messages["tags_keyword_too_long"] ?? "tags_keyword_too_long");
       }
-      const lowered = keyword.toLowerCase().replace(/\s+/g, "_");
-
-      // 1) 总表：不带 keyword、或 lora/词表/列表，或直接给组名。
-      if (LIST_WORDS.has(lowered)) {
-        return { output: [{ type: "text", text: renderList(deps, listCharacters()) }] };
-      }
-      const group = GROUPS.find((item) => item === lowered);
-      if (group) {
-        const label = group === "aigirls"
-          ? (messages["tags_group_aigirls"] ?? group)
-          : group === "honkai3rd"
-            ? (messages["tags_group_honkai3rd"] ?? group)
-            : (messages["tags_group_style"] ?? group);
-        return { output: [{ type: "text", text: `${label}\n${renderList(deps, listCharacters(group))}` }] };
-      }
-
+      const batch = parseBatch(args.keywords, messages);
       const rows = deps.tagsCsv ? load(deps.tagsCsv) : [];
 
-      // 2) 角色/风格条目。
-      const entry = findCharacter(keyword);
-      if (entry) {
-        return { output: [{ type: "text", text: renderDetail(deps, rows, entry, keyword) }] };
+      // 单条：保持原有路径与回执。
+      if (batch === undefined) {
+        return { output: [{ type: "text", text: queryOne(deps, rows, single, SINGLE_DANBOORU_LIMIT, category) }] };
       }
 
-      // 3) danbooru 词表；仍无结果时给候选，不直接说「没有」。
-      if (rows.length === 0) throw new Error(messages["tags_empty"] ?? "tags_empty");
-      const top = related(rows, keyword, 10);
-      if (top.length > 0) {
-        return {
-          output: [{ type: "text", text: top.map((r) => `${r.name}（${CATEGORY[r.category] ?? "?"}，热度${r.count.toLocaleString()}）`).join("\n") }],
-        };
+      // 批量：keyword 在最前，与 keywords 合并去重（大小写 / 空白不敏感），总数上限 10。
+      const list: string[] = [];
+      const seen = new Set<string>();
+      const push = (text: string): void => {
+        const key = text.toLowerCase().replace(/\s+/g, " ").trim();
+        if (seen.has(key)) return;
+        seen.add(key);
+        list.push(text);
+      };
+      if (single) push(single);
+      for (const item of batch) push(item);
+      if (list.length > MAX_BATCH_ITEMS) {
+        throw new Error(messages["tags_too_many_keywords"] ?? "tags_too_many_keywords");
       }
-      const candidates = suggestCharacters(keyword);
-      if (candidates.length > 0) {
-        return {
-          output: [{
-            type: "text",
-            text: renderTemplate(messages["tags_suggest"] ?? "{{keyword}}", {
-              keyword,
-              list: candidates.map((item) => `${item.name}（${item.key}）`).join(" · "),
-            }),
-          }],
-        };
+
+      const sections: string[] = [];
+      for (const item of list) {
+        sections.push(renderTemplate(messages["tags_batch_head"] ?? "{{keyword}}", { keyword: item }));
+        try {
+          sections.push(queryOne(deps, rows, item, BATCH_DANBOORU_LIMIT, category));
+        } catch (error) {
+          // 词表缺失只影响走到 danbooru 那一级的分段：在对应分段里如实回执，其余分段照常返回。
+          if (!(error instanceof TagsCsvMissingError)) throw error;
+          sections.push(error.message);
+        }
       }
-      return { output: [{ type: "text", text: renderTemplate(messages["tags_none"] ?? "tags_none", { keyword }) }] };
+      return { output: [{ type: "text", text: sections.join("\n") }] };
     },
   });
 }

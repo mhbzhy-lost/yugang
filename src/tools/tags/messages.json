@@ -9,7 +9,6 @@
   "tags_character_source": "来源：{{source}}",
   "tags_character_section": "[{{title}}] {{tags}}",
   "tags_character_danbooru": "[danbooru] {{tag}}（{{category}}，热度{{count}}）",
-  "tags_character_more": "[其余 {{n}} 段] 见来源页",
   "tags_character_hint": "draw 传 character={{key}} 会自动挂 LoRA 并注入上面第一段；服装段想用就自己抄进 prompt",
   "tags_style_hint": "draw 传 style={{key}} 会挂上这个风格 LoRA，不会改 prompt",
   "tags_siblings": "同系列：{{list}}",
@@ -18,5 +17,9 @@
   "tags_suggest": "没找到「{{keyword}}」，相近的条目：{{list}}",
   "tags_group_aigirls": "【AI 娘】",
   "tags_group_honkai3rd": "【崩坏3rd】",
-  "tags_group_style": "【风格】"
+  "tags_group_style": "【风格】",
+  "tags_batch_head": "【{{keyword}}】",
+  "tags_keywords_invalid": "keywords 必须是 1–10 个非空字符串的数组（每项一个角色名、LoRA key 或 danbooru tag）",
+  "tags_too_many_keywords": "一次最多查 10 个词，请精简后重试",
+  "tags_category_invalid": "category 只能是 general / artist / copyright / character / meta 之一"
 }

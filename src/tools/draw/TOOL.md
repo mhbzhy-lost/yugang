@@ -66,6 +66,13 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 3. **每人独立整句 + 左右空间定位**：分别用 `On the left, ...` 和 `On the right, ...` 起句，每人独占一条完整英文句，各自绑定明确且互相区分的主导发色、瞳色与服装（如 `On the left, the girl on the left has long lavender hair and wears a dark gothic dress. On the right, the boy on the right has short black hair and wears a white shirt and dark jacket.`）。
 4. **互动一句话**：最后用一句英文写两人的动作、视线与表情（如 `They are holding hands and smiling warmly at each other.`）。
 
+**空间锚定按遮挡关系选**：左右并排或对坐用 `On the left / On the right`；遇到背人、背后抱、床上侧卧这类大面积前后 / 上下遮挡时，`On the left / On the right` 会把两人拉成并排，改用对应的相对空间锚定（`Carrying her in front / Riding on her back`、`Standing in front / Hugging her from behind`、`In the foreground / Behind her`），并在人数 tag 后紧跟动作与视角词：
+- 背人 `piggyback`：`Carrying her in front, ... / Riding on her back, ...`
+- 微侧背后抱 `hug_from_behind, three-quarter view`：`Standing in front, ... / Hugging her from behind, partially visible behind her shoulder, wrapping arms around her waist, ...`
+- 床上侧卧 `lying, on_side, from_side, cuddling`：`In the foreground closer to the viewer, ... / Lying closely behind her, ...`
+
+被遮住的人也要写全主导发色、瞳色与服装。画复杂双人互动 / 遮挡前，先调 `tags(keyword="双人")`（或 `tags(keywords=[...])` 一次查多个动作 / 视角词）核准标准 Danbooru 动作与视角词，再按上面的句式写 prompt。
+
 **1-LoRA 双人三种场景写法要点**：
 - **① 角色 LoRA + 普通/无 LoRA 角色**：传顶层 `character=<该角色 key>`（后端会自动把触发词与基础外观前置到人数 tag 之后），在对应侧句首显式点名该角色名与位置（如 `On the left, castorice_(honkai:_star_rail), the girl on the left wears ...`）；另一侧独立整句写清**与 LoRA 角色反差明确**的发色、瞳色与服装。
 - **② 单 LoRA 多角色（同文件靠触发词区分）**：先查 `tags` 确认两名角色是否共用同一 `.safetensors`（如 `ai-girls` 里的 `deepseek` 与 `kimi`，或同角色双形态）；若是，任选一人填进顶层 `character` 加载该共享 LoRA，**把另一人的触发词与外观从 `tags` 抄进另一侧独立整句**，两侧句首各自点名对应触发词与位置，不要混写在同一句里。

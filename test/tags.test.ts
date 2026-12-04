@@ -1,12 +1,42 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
+import { findCharacter, listCharacters } from "../src/tools/characters.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
 import { createTagsTool } from "../src/tools/tags/tool.ts";
+import { expandDanbooruAliases, lookupGuide } from "../src/tools/tags/guides.ts";
+
+/**
+ * 带临时 danbooru.csv 的 tags 工具夹具：messages 与 loader 同款合并（工具专属回执 key 可断言）。
+ * text() 返回拼接后的回执正文；names() 抽出 danbooru 行的 tag 名（按输出顺序）。
+ */
+function makeTags(csvLines: readonly string[] | null) {
+  const dir = csvLines === null ? null : mkdtempSync(join(tmpdir(), "yugang-tags-"));
+  const csvPath = csvLines === null ? join(tmpdir(), "nonexistent-danbooru.csv") : join(dir!, "danbooru.csv");
+  if (csvLines !== null) writeFileSync(csvPath, csvLines.join("\n"), "utf8");
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const manifest = loadToolManifests(join(REPO_ROOT, "src", "tools"), { memeTags: prompts.memeTags }).get("tags")!;
+  mergeToolMessages(new Map([["tags", manifest]]), prompts.messages);
+  const reg = createTagsTool(manifest, { prompts, tagsCsv: csvPath } as never);
+  const exec = (args: Record<string, unknown>): Promise<string> =>
+    reg.execute(args as never, {} as never, {} as never).then((res) => (res.output ?? []).map((b) => ("text" in b ? b.text : "")).join("\n"));
+  const names = (text: string): string[] =>
+    text.split("\n").filter((line) => /（[^（）]*，热度[\d,]+）$/.test(line)).map((line) => line.replace(/（[^（）]*，热度[\d,]+）$/, "").replace(/^\[danbooru\] /, ""));
+  const cleanup = (): void => {
+    if (dir !== null) rmSync(dir, { recursive: true, force: true });
+  };
+  return { reg, prompts, csvPath, exec, names, cleanup };
+}
+
+const escapeRe = (text: string): string => text.replace(/[.*+?^{}()|[\]\\]/g, "\\$&");
+/** 批量回执里的段头（【词】独占一行）；速查手册自己的标题行不算段头。 */
+const heads = (text: string): string[] =>
+  text.split("\n").filter((line) => /^【.+?】$/.test(line) && line !== "【Anima 双人 / 遮挡构图速查】").map((line) => line.slice(1, -1));
 
 test("tags 工具支持多词 token 全包含匹配（覆盖带括号/换词序的 Danbooru 角色 tag）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "yugang-tags-"));
@@ -76,4 +106,274 @@ test("tags 总表不截断后端角色，且单条详情置顶展示同 LoRA/同
   const elysiaDetail = await run("elysia");
   assert.doesNotMatch(elysiaDetail, /另有.*段/);
   assert.match(elysiaDetail, /真我·人之律者|人之律者|Miss Pink/);
+});
+
+test("tags：category 过滤 danbooru 分类（general 过滤掉 character / artist / copyright / meta），非法值以 tool 错误返回", async () => {
+  // wing 不在任何角色 / 风格 key 或别名里，保证走 danbooru 路径
+  assert.equal(findCharacter("wing"), undefined);
+  const t = makeTags([
+    'wing_(artist),1,20000,""',
+    'wing_hair_ornament,0,40000,""',
+    'wing_(series),3,8000,""',
+    'hoshino_(wing),4,30000,""',
+    'wing,5,600,""',
+  ]);
+  try {
+    // 不过滤：精确 → 词段边界（按热度）→ 其余
+    assert.deepEqual(t.names(await t.exec({ keyword: "wing" })), ["wing", "wing_hair_ornament", "hoshino_(wing)", "wing_(artist)", "wing_(series)"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "wing", category: "general" })), ["wing_hair_ornament"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "wing", category: "character" })), ["hoshino_(wing)"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "wing", category: "artist" })), ["wing_(artist)"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "wing", category: "copyright" })), ["wing_(series)"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "wing", category: "meta" })), ["wing"]);
+    // 大小写 / 首尾空白不敏感；空串等于不过滤
+    assert.deepEqual(t.names(await t.exec({ keyword: "wing", category: " General " })), ["wing_hair_ornament"]);
+    assert.equal(t.names(await t.exec({ keyword: "wing", category: "" })).length, 5);
+    // 非法分类：以 tool 错误返回模型，不静默当成不过滤
+    await assert.rejects(() => t.exec({ keyword: "wing", category: "generalx" }), new RegExp(escapeRe(t.prompts.messages["tags_category_invalid"]!)));
+    await assert.rejects(() => t.exec({ keyword: "wing", category: 0 }), new RegExp(escapeRe(t.prompts.messages["tags_category_invalid"]!)));
+    // category 只作用于 danbooru：LoRA 条目照常命中
+    const elysia = await t.exec({ keyword: "elysia", category: "general" });
+    assert.match(elysia, /Elysia_Hi3_Part01_Anima-01\.safetensors/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("tags：按 _ 切分的完整词段命中排在子串 / 前缀命中之前（查 side：from_side 在 outside、sidelocks 之前）", async () => {
+  assert.equal(findCharacter("side"), undefined);
+  const t = makeTags([
+    'outside,0,90000,""',
+    'sidelocks,0,80000,""',
+    'inside,0,70000,""',
+    'from_side,0,5000,""',
+    'on_side,0,4000,""',
+    'side_view,0,300,""',
+    'countryside,0,100000,""',
+    'profile,0,60000,"side face"',
+  ]);
+  try {
+    // 词段边界桶（from_side / on_side / side_view）整体排在更热的前缀桶（sidelocks）与
+    // 子串 / 别名桶（countryside / outside / inside / profile←别名 side face）之前；各桶内按热度
+    assert.deepEqual(t.names(await t.exec({ keyword: "side" })), ["from_side", "on_side", "side_view", "sidelocks", "countryside", "outside", "inside", "profile"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "side", category: "general" })), ["from_side", "on_side", "side_view", "sidelocks", "countryside", "outside", "inside", "profile"]);
+    // 精确命中仍排最前
+    assert.equal(t.names(await t.exec({ keyword: "from_side" }))[0], "from_side");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("tags：中文 / 直译习语自动映射到标准 danbooru tag 并按映射顺序置于最前（背人→piggyback、背后抱→hug_from_behind、侧视图→from_side）", async () => {
+  const t = makeTags([
+    'arm_hugging,0,30000,""',
+    'backpack,0,70000,""',
+    'back,0,60000,""',
+    'profile,0,50000,""',
+    'on_side,0,40000,""',
+    'hug_from_behind,0,15000,""',
+    'piggyback,0,12000,""',
+    'from_side,0,90000,""',
+    'side,0,99000,""',
+    'sidecar,0,80000,""',
+  ]);
+  try {
+    // 背人 → piggyback（CSV 里没有「背人」字面，全靠映射）
+    assert.deepEqual(t.names(await t.exec({ keyword: "背人" })), ["piggyback"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "背着" })), ["piggyback"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "carry on back" })), ["piggyback"]);
+    // 背后抱 → hug_from_behind 在前、arm_hugging 在后：按映射表顺序（主概念在前），不按热度（arm_hugging 更热）
+    assert.deepEqual(t.names(await t.exec({ keyword: "背后抱" })), ["hug_from_behind", "arm_hugging"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "从背后抱" })), ["hug_from_behind", "arm_hugging"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "back hug" })), ["hug_from_behind", "arm_hugging"]);
+    // 侧视图 → from_side / profile / on_side 置顶，再补足常规召回
+    assert.deepEqual(t.names(await t.exec({ keyword: "侧视图" })), ["from_side", "profile", "on_side"]);
+    assert.deepEqual(t.names(await t.exec({ keyword: "side view" })), ["from_side", "profile", "on_side"]);
+    // 映射词去重后补足常规召回：查 profile（本身就是精确命中）不重复出现
+    assert.deepEqual(t.names(await t.exec({ keyword: "侧脸" })), ["from_side", "profile", "on_side"]);
+    // 映射了但 CSV 里没有该 tag：退回常规召回 / 没有的回执，不报错
+    assert.match(await t.exec({ keyword: "公主抱" }), new RegExp(escapeRe(t.prompts.messages["tags_none"]!).replace("\\{\\{keyword\\}\\}", "公主抱")));
+    // 未映射、也不是角色别名的中文词照常走常规路径（没有就回 tags_none）
+    assert.equal(findCharacter("围巾"), undefined);
+    assert.match(await t.exec({ keyword: "围巾" }), /词表里没有「围巾」/);
+    // expandDanbooruAliases 纯函数：英文不做子串、空串无命中、中文子串命中、输出已去重且顺序稳定
+    assert.deepEqual(expandDanbooruAliases("side"), []);
+    assert.deepEqual(expandDanbooruAliases(""), []);
+    assert.deepEqual(expandDanbooruAliases("   "), []);
+    assert.deepEqual(expandDanbooruAliases("公主抱她"), ["princess_carry"]);
+    assert.deepEqual(expandDanbooruAliases("３/４"), ["three-quarter_view", "from_side"]);
+    assert.deepEqual(expandDanbooruAliases("依偎"), ["cuddling", "spooning", "lying", "on_side"]);
+    assert.deepEqual(expandDanbooruAliases("贴身相拥"), ["spooning"]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("tags：keywords 批量查词分段汇总（LoRA 角色 + 中文动作词 + 英文 tag），合并去重；超 10 项 / 单项超长 / 非法类型以 tool 错误返回", async () => {
+  const t = makeTags([
+    'outside,0,90000,""',
+    'sidelocks,0,80000,""',
+    'inside,0,70000,""',
+    'from_side,0,5000,""',
+    'on_side,0,4000,""',
+    'side_view,0,300,""',
+    'piggyback,0,12000,""',
+    'cat_ears,0,30000,""',
+  ]);
+  const tooLong = new RegExp(escapeRe(t.prompts.messages["tags_keyword_too_long"]!));
+  const tooMany = new RegExp(escapeRe(t.prompts.messages["tags_too_many_keywords"]!));
+  const invalid = new RegExp(escapeRe(t.prompts.messages["tags_keywords_invalid"]!));
+  try {
+    // 一轮返回三段，顺序 = 传入顺序，段头为【词】
+    const batch = await t.exec({ keywords: ["elysia", "背人", "side"] });
+    assert.deepEqual(heads(batch), ["elysia", "背人", "side"]);
+    const [elysiaPart, piggyPart, sidePart] = batch.split(/^【.+?】$/m).slice(1);
+    assert.match(elysiaPart!, /Elysia_Hi3_Part01_Anima-01\.safetensors/);
+    assert.match(elysiaPart!, /同系列/);
+    assert.deepEqual(t.names(piggyPart!), ["piggyback"]);
+    // 每段 danbooru 最多 5 条，保持输出精炼
+    assert.equal(t.names(sidePart!).length, 5);
+    assert.deepEqual(t.names(sidePart!), ["from_side", "on_side", "side_view", "sidelocks", "outside"]);
+    // 单条 keyword 仍是 10 条上限（向后兼容）
+    assert.equal(t.names(await t.exec({ keyword: "side" })).length, 6);
+
+    // keyword 与 keywords 同传：合并去重（大小写 / 空白不敏感），keyword 排最前
+    const merged = await t.exec({ keyword: "elysia", keywords: ["Elysia ", "背人", "side"] });
+    assert.deepEqual(heads(merged), ["elysia", "背人", "side"]);
+    const merged2 = await t.exec({ keyword: "cat_ears", keywords: ["elysia"] });
+    assert.deepEqual(heads(merged2), ["cat_ears", "elysia"]);
+    // 列表词 / 构图主题 / 空结果在批量里同样按段返回
+    const mixed = await t.exec({ keywords: ["双人", "lora", "zzz_no_such_tag_xyz"] });
+    assert.deepEqual(heads(mixed), ["双人", "lora", "zzz_no_such_tag_xyz"]);
+    assert.match(mixed, /【Anima 双人 \/ 遮挡构图速查】/);
+    assert.match(mixed, /【LoRA 总表】/);
+    // category 对批量每段生效
+    const general = await t.exec({ keywords: ["side", "背人"], category: "general" });
+    assert.equal(t.names(general).length, 6);
+
+    // 超过 10 项（含与 keyword 合并后超过）：tool 错误
+    await assert.rejects(() => t.exec({ keywords: Array.from({ length: 11 }, (_, i) => `tag_${i}`) }), tooMany);
+    await assert.rejects(() => t.exec({ keyword: "elysia", keywords: Array.from({ length: 10 }, (_, i) => `tag_${i}`) }), tooMany);
+    // 恰好 10 项可用
+    assert.equal(heads(await t.exec({ keywords: Array.from({ length: 10 }, (_, i) => `tag_${i}`) })).length, 10);
+    // 单项超长（> 80）：原 tags_keyword_too_long；恰好 80 可用
+    await assert.rejects(() => t.exec({ keywords: ["x".repeat(81)] }), tooLong);
+    await assert.rejects(() => t.exec({ keywords: ["elysia", "x".repeat(81)] }), tooLong);
+    assert.match(await t.exec({ keywords: ["x".repeat(80)] }), /词表里没有/);
+    // 非法类型 / 空数组 / 空串项 / 非字符串项：tool 错误，不静默丢弃
+    await assert.rejects(() => t.exec({ keywords: "elysia" }), invalid);
+    await assert.rejects(() => t.exec({ keywords: [] }), invalid);
+    await assert.rejects(() => t.exec({ keywords: ["  "] }), invalid);
+    await assert.rejects(() => t.exec({ keywords: ["elysia", 42] }), invalid);
+    await assert.rejects(() => t.exec({ keywords: [null] }), invalid);
+    await assert.rejects(() => t.exec({ keywords: {} }), invalid);
+    // keyword 自身长度规则不变（200）
+    await assert.rejects(() => t.exec({ keyword: "x".repeat(201) }), tooLong);
+    assert.match(await t.exec({ keyword: "x".repeat(200) }), /词表里没有/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("tags：批量模式下 danbooru.csv 缺失只影响走到词表那一级的分段（LoRA 条目 / 构图速照常返回），单条仍抛 tags_empty", async () => {
+  const t = makeTags(null);
+  const text = await t.exec({ keywords: ["elysia", "双人", "cat_ears"] });
+  assert.deepEqual(heads(text), ["elysia", "双人", "cat_ears"]);
+  assert.match(text, /Elysia_Hi3_Part01_Anima-01\.safetensors/);
+  assert.match(text, /【Anima 双人 \/ 遮挡构图速查】/);
+  assert.match(text, new RegExp(escapeRe(t.prompts.messages["tags_empty"]!)));
+  await assert.rejects(() => t.exec({ keyword: "cat_ears" }), /danbooru\.csv/);
+  // keyword 与 keywords 合并后去重：elysia 只出现一段
+  const merged = await t.exec({ keyword: "elysia", keywords: ["elysia"] });
+  assert.equal([...merged.matchAll(/^【elysia】$/gm)].length, 1);
+});
+
+test("tags：双人 / 遮挡等构图主题返回 Anima 双人/遮挡构图速查，且绝不误拦任何现有角色 / 风格 key", async () => {
+  const t = makeTags(null);
+  const topics = ["双人", "多人", "两人", "同框", "互动", "遮挡", "视角", "构图", "构图指南", "双人构图", "多人构图", "双人互动", "双人构图指南", "姿势", "动作", "站位", "dual", "duo", "couple", "occlusion", "overlap", "pose", "camera", "view", "angle", "framing", "composition", "interaction", "multi", "multiple"];
+  const needles = [
+    "【Anima 双人 / 遮挡构图速查】",
+    "人数 tag → 场景与视角 → 每人独立英文整句 + 空间锚定 → 互动收尾",
+    "standing_side_by_side, looking_at_another, holding_hands → On the left, ... / On the right, ...",
+    "piggyback → Carrying her in front, ... / Riding on her back, ...",
+    "hug_from_behind, three-quarter view",
+    "Standing in front, ... / Hugging her from behind, partially visible behind her shoulder, wrapping arms around her waist, ...",
+    "lying, on_side, from_side, cuddling, spooning → In the foreground closer to the viewer, ... / Lying closely behind her, ...",
+    "princess_carry（公主抱）", "lap_pillow（膝枕）", "arm_hugging（挽手）", "forehead-to-forehead（额头相抵）", "spooning（贴身相拥卧）", "interlocked_fingers（十指相扣）",
+    "1-LoRA 三类用法", "① 角色 LoRA + 普通人", "② 单 LoRA 多角色", "③ 风格 LoRA + 双人",
+  ];
+  // 1. 每个主题词都返回同一份手册，不依赖 danbooru.csv
+  for (const topic of topics) {
+    const text = await t.exec({ keyword: topic });
+    for (const needle of needles) assert.ok(text.includes(needle), `主题「${topic}」的速查缺段落：${needle}`);
+  }
+  // 2. 纯函数：精确 / 归一化匹配（全角、大小写、首尾空白、下划线折空格），不做子串 / 模糊
+  assert.ok(lookupGuide("ＰＯＳＥ"));
+  assert.ok(lookupGuide(" Camera "));
+  assert.ok(lookupGuide("Couple"));
+  assert.ok(lookupGuide("双人"));
+  assert.equal(lookupGuide("cat_ears"), null);
+  assert.equal(lookupGuide("双"), null);
+  assert.equal(lookupGuide("双人xxxx"), null);
+  assert.equal(lookupGuide("camera_holder"), null);
+  assert.equal(lookupGuide(""), null);
+  assert.equal(lookupGuide("   "), null);
+  // 3. 主题词与角色 / 风格词表的 key、match 别名零交集：任何现有条目都不会被构图主题词拦截
+  for (const entry of listCharacters()) {
+    assert.equal(lookupGuide(entry.key), null, `构图主题词撞了角色 key：${entry.key}`);
+    for (const alias of entry.match) assert.equal(lookupGuide(alias), null, `构图主题词撞了 ${entry.key} 的别名：${alias}`);
+    const detail = await t.exec({ keyword: entry.key });
+    assert.doesNotMatch(detail, /构图速查/, `查 ${entry.key} 被构图指南误拦`);
+    assert.match(detail, /\.safetensors/, `查 ${entry.key} 应返回 LoRA 条目`);
+  }
+  // findCharacter 在 lookupGuide 之前：中文名 / 英文 key 查询照旧
+  assert.match(await t.exec({ keyword: "爱莉希雅" }), /Elysia_Hi3_Part01_Anima-01\.safetensors/);
+  assert.match(await t.exec({ keyword: "hsr" }), /HSR Anima\.safetensors/);
+  assert.doesNotMatch(await t.exec({ keyword: "hsr" }), /构图速查/);
+  // 4. 构图主题在 keywords 批量里同样按段返回
+  const batch = await t.exec({ keywords: ["双人", "遮挡"] });
+  assert.deepEqual(heads(batch), ["双人", "遮挡"]);
+  assert.equal([...batch.matchAll(/【Anima 双人 \/ 遮挡构图速查】/g)].length, 2);
+});
+
+test("tags 文档与 Schema 契约：keyword 向后兼容，keywords / category 为可选新参；文案同步且无过时说法", () => {
+  const schema = JSON.parse(readFileSync(join(REPO_ROOT, "src", "tools", "tags", "schema.json"), "utf8")) as {
+    parameters: { type: string; required?: string[]; properties: Record<string, Record<string, unknown>> };
+  };
+  assert.equal(schema.parameters.type, "object");
+  assert.equal(schema.parameters.required, undefined, "三个参数都必须可选");
+  const props = schema.parameters.properties;
+  assert.deepEqual(Object.keys(props), ["keyword", "keywords", "category"]);
+  const keyword = props["keyword"] ?? {};
+  assert.equal(keyword["type"], "string");
+  assert.equal(keyword["maxLength"], 200);
+  const keywords = props["keywords"] ?? {};
+  assert.equal(keywords["type"], "array");
+  assert.equal(keywords["minItems"], 1);
+  assert.equal(keywords["maxItems"], 10);
+  assert.deepEqual(keywords["items"], { type: "string", maxLength: 80 });
+  const category = props["category"] ?? {};
+  assert.equal(category["type"], "string");
+  assert.deepEqual(category["enum"], ["general", "artist", "copyright", "character", "meta"]);
+  // 四个新回执 key 都有文案（且都被 tool.ts 引用，死文案由 prompts.test 守卫）
+  for (const key of ["tags_batch_head", "tags_keywords_invalid", "tags_too_many_keywords", "tags_category_invalid"]) {
+    assert.match(readFileSync(join(REPO_ROOT, "src", "tools", "tags", "messages.json"), "utf8"), new RegExp(`"${key}"\\s*:`));
+  }
+  // TOOL.md：过时文案已修正，新能力与构图速查用法有说明
+  const toolMd = readFileSync(join(REPO_ROOT, "src", "tools", "tags", "TOOL.md"), "utf8");
+  assert.doesNotMatch(toolMd, /姿态线忽略|fast\/ref 直出生效/);
+  assert.match(toolMd, /draw 默认新画质管线、fast 与 ref 均生效/);
+  for (const needle of ["keywords=[...]", "`category`", "背人→piggyback", "背后抱→hug_from_behind", "侧视图→from_side", 'tags(keyword="双人")', 'tags(keyword="遮挡")', "Anima 双人 / 遮挡构图速查"]) {
+    assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺说明：${needle}`);
+  }
+  // draw/TOOL.md：双人章节补充相对空间锚定与先查 tags 的提示
+  const drawMd = readFileSync(join(REPO_ROOT, "src", "tools", "draw", "TOOL.md"), "utf8");
+  for (const needle of [
+    "On the left / On the right", "Carrying her in front, ... / Riding on her back, ...", "Hugging her from behind, partially visible behind her shoulder",
+    "In the foreground closer to the viewer, ... / Lying closely behind her, ...", "Standing in front", "Behind her",
+    'tags(keyword="双人")', "tags(keywords=[...])",
+  ]) {
+    assert.ok(drawMd.includes(needle), `draw/TOOL.md 双人章节缺：${needle}`);
+  }
+  assert.doesNotMatch(drawMd, /姿态线忽略/);
 });
