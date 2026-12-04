@@ -125,7 +125,7 @@ export function computeDisjointRects(
 ): { rect0: MaskRect; rect1: MaskRect; subtractFrom: 0 | 1 | 2 } {
   assertValidCanvas(width, height);
   if (layout === "left_right") {
-    const splitX = r8(width / 2);
+    const splitX = Math.floor(width / 16) * 8;
     return {
       rect0: { x: 0, y: 0, w: splitX, h: height },
       rect1: { x: splitX, y: 0, w: width - splitX, h: height },
@@ -133,20 +133,23 @@ export function computeDisjointRects(
     };
   }
   if (layout === "top_bottom") {
-    const splitY = r8(height * 0.45);
-    const upperH = Math.min(height, Math.max(splitY + 8, r8(height * 0.65)));
+    const y0 = Math.max(8, Math.min(height - 8, r8(height * 0.25)));
+    const w0 = Math.max(8, Math.min(width - 8, r8(width * 0.58)));
+    const x1 = Math.max(8, Math.min(width - 8, r8(width * 0.22)));
+    const h1 = Math.max(8, Math.min(height, r8(height * 0.72)));
     return {
-      rect0: { x: 0, y: splitY, w: width, h: height - splitY },
-      rect1: { x: 0, y: 0, w: width, h: upperH },
+      rect0: { x: 0, y: y0, w: w0, h: height - y0 },
+      rect1: { x: x1, y: 0, w: width - x1, h: h1 },
       subtractFrom: 2,
     };
   }
-  const fgX = Math.max(8, r8(width * 0.2));
-  const fgW = Math.min(width - fgX - 8, Math.max(8, r8(width * 0.6)));
-  const fgY = Math.max(8, r8(height * 0.2));
+  const y0 = Math.max(8, Math.min(height - 8, r8(height * 0.26)));
+  const w0 = Math.max(8, Math.min(width - 8, r8(width * 0.6)));
+  const x1 = Math.max(8, Math.min(width - 8, r8(width * 0.3)));
+  const h1 = Math.max(8, Math.min(height, r8(height * 0.7)));
   return {
-    rect0: { x: fgX, y: fgY, w: fgW, h: height - fgY },
-    rect1: { x: 0, y: 0, w: width, h: height },
+    rect0: { x: 0, y: y0, w: w0, h: height - y0 },
+    rect1: { x: x1, y: 0, w: width - x1, h: h1 },
     subtractFrom: 2,
   };
 }
