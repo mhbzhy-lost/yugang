@@ -253,7 +253,12 @@ function buildSceneSegment(
     args.spacing === "apart" && !/\bstanding\s+apart\b/i.test(normScene)
       ? "standing apart"
       : undefined;
-  return deps.joinPromptSegments([normScene, ...framingExtra, spacingExtra]);
+  const extras = [...framingExtra, spacingExtra].filter((s): s is string => Boolean(s));
+  if (extras.length === 0) return normScene;
+  const punctMatch = normScene.match(/([.!?]+)$/);
+  const stem = punctMatch ? normScene.slice(0, -punctMatch[1].length).trimEnd() : normScene;
+  const trailingPunct = punctMatch ? punctMatch[1] : "";
+  return `${deps.joinPromptSegments([stem, ...extras])}${trailingPunct}`;
 }
 
 function formatPartClause(

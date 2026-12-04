@@ -340,10 +340,11 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(multiWithLora.workingVariant, "draw_interaction");
   assert.equal(multiWithLora.stageNodes, undefined);
   assert.deepEqual(multiWithLora.stageMap, {
-    sketch: ["11", "22"],
+    sketch: ["12", "22"],
     refine: ["196", "199"],
     detail: ["96"],
   });
+  assert.ok(!multiWithLora.stageMap?.sketch?.includes("11"));
   for (const ids of Object.values(multiWithLora.stageMap)) {
     for (const id of ids ?? []) assert.ok(multiWithLora.graph[id], `stageMap 引用了不存在的节点 ${id}`);
   }
@@ -393,9 +394,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     ],
   });
   assert.deepEqual(multiSameLora.stageMap, {
-    sketch: ["11", "22"],
+    sketch: ["12", "22"],
     refine: ["196", "199"],
   });
+  assert.ok(!multiSameLora.stageMap?.sketch?.includes("11"));
   for (const ids of Object.values(multiSameLora.stageMap)) {
     for (const id of ids ?? []) assert.ok(multiSameLora.graph[id], `stageMap 引用了不存在的节点 ${id}`);
   }
@@ -664,7 +666,7 @@ test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae �
   assert.equal(gFast.graph["213"], undefined);
 });
 
-test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、局部 Prompt 隔离、fast/ref 不启用", async () => {
+test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、局部 Prompt 隔离、fast/ref/multi 不启用", async () => {
   const { anima38bBackend, calcRemoteFaceMaxArea } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
 
   assert.equal(calcRemoteFaceMaxArea(1788, 2384, 2.0, 0.04), Math.round(1788 * 2384 * 0.04 * 4));
@@ -710,15 +712,30 @@ test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、
     prompt: "cafe",
     width: 1216,
     height: 912,
-    hd: false,
+    hd: true,
     parts: [
       { text: "smiling", role: { inject: "claude_girl, orange hair, blue eyes", lora: undefined } },
       { text: "waving", role: { inject: "aigirls, blue hair, red eyes", lora: undefined } },
     ],
   });
   assert.equal(gMulti.graph["210"], undefined);
+  assert.equal(gMulti.graph["211"], undefined);
   assert.equal(gMulti.graph["212"], undefined);
   assert.equal(gMulti.graph["213"], undefined);
+  assert.ok(!gMulti.stageMap?.detail?.includes("213"));
+
+  const gFast = anima38bBackend.buildGraph({
+    mode: "fast",
+    fast: true,
+    prompt: "smile",
+    width: 912,
+    height: 1216,
+    hd: false,
+  });
+  assert.equal(gFast.graph["210"], undefined);
+  assert.equal(gFast.graph["211"], undefined);
+  assert.equal(gFast.graph["212"], undefined);
+  assert.equal(gFast.graph["213"], undefined);
 
   const gRef = anima38bBackend.buildGraph({
     mode: "ref",
@@ -730,6 +747,8 @@ test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、
     refInputName: "yugang-ref-12345678-1234-1234-1234-1234567890ab.png",
   });
   assert.equal(gRef.graph["210"], undefined);
+  assert.equal(gRef.graph["211"], undefined);
+  assert.equal(gRef.graph["212"], undefined);
   assert.equal(gRef.graph["213"], undefined);
 });
 

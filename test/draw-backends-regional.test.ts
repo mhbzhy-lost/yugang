@@ -678,3 +678,69 @@ test("buildDualBasePrompt：多人人数词识别（下划线/10-19/other）及�
   assert.ok(pMixedInferred.startsWith("1girl, 1boy."));
   assert.ok(!pMixedInferred.includes("2girls"));
 });
+
+test("buildSceneSegment：场景句末带 . / ! 时 framing/spacing 逗号并入第一句并在句末还原标点", () => {
+  const deps = makeDeps();
+
+  const pDot = buildDualBasePrompt({
+    prompt: "2girls, standing in a sunlit park.",
+    layout: "left_right",
+    framing: "wide",
+    spacing: "apart",
+    parts: [
+      { text: "smiling" },
+      { text: "waving" },
+    ],
+  }, deps);
+  assert.equal(
+    pDot,
+    "2girls, standing in a sunlit park, wide shot, full body, standing apart. On the left, smiling. On the right, waving.",
+  );
+
+  const pBang = buildDualBasePrompt({
+    prompt: "2girls, standing in a sunlit park!",
+    layout: "left_right",
+    framing: "wide",
+    spacing: "apart",
+    parts: [
+      { text: "smiling" },
+      { text: "waving" },
+    ],
+  }, deps);
+  assert.equal(
+    pBang,
+    "2girls, standing in a sunlit park, wide shot, full body, standing apart! On the left, smiling. On the right, waving.",
+  );
+
+  const pNoPrefix = buildDualBasePrompt({
+    prompt: "A sunlit cherry blossom park.",
+    layout: "left_right",
+    framing: "wide",
+    spacing: "apart",
+    parts: [
+      { text: "smiling" },
+      { text: "waving" },
+    ],
+  }, deps);
+  assert.equal(
+    pNoPrefix,
+    "2girls, A sunlit cherry blossom park, wide shot, full body, standing apart. On the left, smiling. On the right, waving.",
+  );
+
+  const gDot = buildRegionalMultiGraph({
+    prompt: "2girls, standing in a sunlit park.",
+    width: 1216,
+    height: 912,
+    framing: "wide",
+    spacing: "apart",
+    parts: [
+      { text: "smiling" },
+      { text: "waving" },
+    ],
+  }, deps);
+  const pos11 = String(gDot["11"]?.inputs.prompt);
+  const pos25 = String(gDot["25"]?.inputs.text);
+  assert.ok(pos11.includes("2girls, standing in a sunlit park, wide shot, full body, standing apart."));
+  assert.ok(!pos11.includes("park. wide shot"));
+  assert.ok(pos25.includes("2girls, standing in a sunlit park, wide shot, full body, standing apart. On the left, smiling. On the right, waving."));
+});

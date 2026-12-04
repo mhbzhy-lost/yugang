@@ -865,7 +865,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           workingVariant: "draw_interaction",
           stageNodes: undefined,
           stageMap: {
-            sketch: ["11", "22"],
+            sketch: ["12", "22"],
             refine: ["196", "199"],
             ...(request.hd ? { detail: ["96"] } : {}),
           },
