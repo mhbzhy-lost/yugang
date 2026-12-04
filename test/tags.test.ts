@@ -375,5 +375,8 @@ test("tags 文档与 Schema 契约：keyword 向后兼容，keywords / category 
   ]) {
     assert.ok(drawMd.includes(needle), `draw/TOOL.md 双人章节缺：${needle}`);
   }
-  assert.doesNotMatch(drawMd, /姿态线忽略/);
+  assert.doesNotMatch(drawMd, /姿态线忽略|暂时屏蔽|切勿传 `characters`/);
+  assert.ok(drawMd.includes("characters") && drawMd.includes("layout"));
+  const guideText = lookupGuide("双人")!;
+  assert.ok(guideText.includes("characters") && guideText.includes("layout"));
 });

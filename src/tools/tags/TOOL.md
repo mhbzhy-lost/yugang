@@ -14,9 +14,10 @@ LoRA 文件名、建议权重、适配底模、来源、触发词、基础外观
 
 draw 的用法：
 
-- 角色：`character=<key>`，自动挂角色 LoRA 并注入该角色的触发词与基础外观；
-- 画风：`style=<key>`，只挂风格 LoRA，不改 prompt；draw 默认新画质管线、fast 与 ref 均生效；
-- 服装：回执里的服装段不会自动注入，想穿哪套就抄进 prompt。
+- 单人角色：`character=<key>`，自动挂角色 LoRA 并注入该角色的触发词与基础外观；
+- 双人角色：Anima 3.8B / 2.9B 首选 `characters`（两项分别写 `description` 与可选 `character`）+ `layout`（`left_right` / `top_bottom` / `foreground_background`），后端自动路由 2A-Clean 分区或同 LoRA/0-LoRA 单管线；
+- 画风：`style=<key>`，只挂风格 LoRA，不改 prompt；draw 默认新画质管线、fast 与 ref 均生效（不支持与 `characters` 同传）；
+- 服装：回执里的服装段不会自动注入，想穿哪套就抄进 prompt 或 `characters[].description`。
 
 查不到时回执会给「相近的条目」，照着换关键词再查，不要凭记忆编 key。
 

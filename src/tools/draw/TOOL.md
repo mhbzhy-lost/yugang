@@ -7,11 +7,13 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 用户消息里出现 **qwen-image** 关键词（或明确要「Qwen 画的」）时改用 qwen_draw——那是另一条
 自然语言管线；本地底模单人构图与 `Krea 2 Anime-tuned` 一律用英文 danbooru tag/短语（`Krea 2` 禁止自然语言长句）；**Anima 族画双人/多人时推荐用「danbooru 人数 tag + 英文自然语言分句」混合写法**（见下方「双人 / 多人」章节）。
 
-画图工作流由你选择的 **底模（`model`）与模式（默认新画质管线 / `fast` 快速 / `ref` 改图 / 空 prompt 自定义）共同自动匹配**，无需关心底层 ComfyUI 节点。不传 `model` 时沿用主人在 `fish.config.json` 中 `drawBackend` 配置的默认底模。内置可选底模：
-- Anima 族（`DeltaMix 3.8B V8` 默认、`Anima DeltaMix 2.9B V8`、`MiaoMiao_Anima_LH3D2.9B_1.0`、`NovaAnimeAMV70`、`HoocH_Hentai_v20`、`oneObsessionAnima_v40`）：单人用英文 danbooru tag，双人/多人推荐「人数 tag + 左右独立英文整句」，共享角色与画风 LoRA；其中 `MiaoMiao_Anima_LH3D2.9B_1.0` 偏 3D/2.5D 渲染质感。
-- Krea2 族（`Krea 2 Anime-tuned`，Krea 2 Anime-tuned）：吃英文 danbooru tag/短语（逗号分隔，支持 `-tag` 行内排除，后端内置 Capgen 自动装配为模型训练风格长句）；默认 2 步 Raw + 6 步 Turbo 混合出图，`fast` 走 8 步纯 Turbo；支持单人/快速/改图/高清，不支持 `style`（传 `character` 时仅注入外观描述、不挂 LoRA）。
+画图工作流由你选择的 **底模（`model`）与模式（默认单人 / `fast` 快速 / `characters` 双人 / `ref` 改图 / 空 prompt 自定义）共同自动匹配**，无需关心底层 ComfyUI 节点。不传 `model` 时沿用主人在 `fish.config.json` 中 `drawBackend` 配置的默认底模。内置可选底模：
+- Anima 族（`DeltaMix 3.8B V8` 默认、`Anima DeltaMix 2.9B V8`、`MiaoMiao_Anima_LH3D2.9B_1.0`、`NovaAnimeAMV70`、`HoocH_Hentai_v20`、`oneObsessionAnima_v40`）：单人用英文 danbooru tag，双人推荐用 `characters` + `layout`（支持 2-LoRA / 1-LoRA / 同 LoRA / 0-LoRA），3+ 人或挂 `style` 画双人用「人数 tag + 左右独立英文整句」，共享角色与画风 LoRA；其中 `MiaoMiao_Anima_LH3D2.9B_1.0` 偏 3D/2.5D 渲染质感，`oneObsessionAnima_v40` 不支持 `characters` 双人。
+- Krea2 族（`Krea 2 Anime-tuned`，Krea 2 Anime-tuned）：吃英文 danbooru tag/短语（逗号分隔，支持 `-tag` 行内排除，后端内置 Capgen 自动装配为模型训练风格长句）；默认 2 步 Raw + 6 步 Turbo 混合出图，`fast` 走 8 步纯 Turbo；支持单人/快速/改图/高清，不支持 `characters` 双人与 `style`（传 `character` 时仅注入外观描述、不挂 LoRA）。
 
-**重要（双人/多人诉求）**：双人专用管线（`characters` / `framing` / `spacing`）当前已在入口暂时屏蔽，**切勿传 `characters`**。任何单人、双人、多人或场景诉求都一律直接走默认已验证的新画质管线——Anima 画双人/多人时，在 `prompt` 开头写明 danbooru 人数 tag（如 `2girls`、`1girl, 1boy`），再用左右独立英文整句分别锚定每人外貌与互动（详见下方「双人 / 多人」章节）。
+**重要（双人 vs 3+ 人/风格双人）**：
+- **Anima 族双人同框（默认首选）**：直接传 `characters`（恰好 2 项）与可选 `layout`（`left_right` / `top_bottom` / `foreground_background`）、`framing`、`spacing`。后端会按 LoRA 组合自动路由：1-LoRA 或 2-LoRA 异文件走 `2A-Clean` 互斥分区隔离，同 LoRA（如 `deepseek` + `glm`）或 0-LoRA 自动走单管线预编译双人模式。
+- **3+ 人或带全局 `style` 画双人**：因 `characters` 限 2 项且与 `style` 互斥，改走默认单管线并在 `prompt` 写 4 段式结构（详见下方「双人 / 多人」章节）。
 
 不同底模支持的模式与能力不同；若所选底模不支持某项模式或参数（如快速模式、改图、高清、双人同框、某模式下的 style 或双人构图参数），工具会在提交前直接返回明确拒绝原因，不会静默降级——按提示换底模、去掉对应参数或调整写法后重试即可。
 
@@ -20,7 +22,7 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 - 改图：填 ref，整张图按 prompt 重画。ref 认媒体目录内的 inbound/… 或 gen/…；
   改图沿用参考图比例，ratio 不生效。
 
-非人物题材（风景/动物/物品）建议传 `fast: true` 或在 `prompt` 写 `no humans`；人物、双人或多人互动需求一律走默认新画质管线（不传 `characters`）。
+非人物题材（风景/动物/物品）建议传 `fast: true` 或在 `prompt` 写 `no humans`；双人同框（Anima 3.8B / 2.9B）用 `characters` + `layout`，3+ 人或挂 `style` 画双人走默认单管线。
 
 看不到图的内容就别猜原图长什么样。失败时把错误告诉用户、可以改描述重试，
 不要换别的工具、也不要假装画好了。用户点名云端/在线画图时不在此处。
@@ -57,9 +59,21 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 
 用户明确要「快一点 / 赶时间 / 随便画画」时传 `fast: true`（速度更快、细节略少）；平时不传。`fast` 不能与 `hd`、双人 `characters` 同时传。
 
-## 双人 / 多人（当前走默认新管线）
+## 双人 / 多人（`characters` + `layout` 与 4 段式写法）
 
-双人专用参数 `characters`、`framing`、`spacing` 当前已暂时屏蔽，传入会被入口拒绝。画双人或多人时直接走默认管线，**不要把两个人的外貌词混成一锅逗号 tag 汤**，严格按以下 4 段式英文结构写 `prompt`：
+### 方式 A：双人同框 `characters` + `layout`（Anima 3.8B / 2.9B 首选）
+传 `characters`（恰好 2 项，`characters[0]` 对应左 / 下前 / 前景，`characters[1]` 对应右 / 上 / 后景）与 `layout`：
+- `layout: "left_right"`（默认）：左右并排 / 对坐（`On the left, ... / On the right, ...`）。
+- `layout: "top_bottom"`：上下 / 背人（`characters[0]` 在下前 `In the lower front, ...`，`characters[1]` 在上 `Above, ...`）。
+- `layout: "foreground_background"`：前后景 / 背后抱 / 侧卧遮挡（`characters[0]` 在前景 `In the foreground, ...`，`characters[1]` 在后景 `In the background, ...`）。
+
+`characters` 调用规则：
+1. **顶层 `prompt` 不双写外貌**：只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 互动动作/视角 + 公共场景与光线；单人动作、表情、服装与普通人外貌只写进各自 `characters[].description`。
+2. **角色 LoRA 填写**：有 LoRA 的角色填 `characters[i].character=<key>`（无需在 description 重复官方发色/瞳色），普通人或跨族降级角色省略 `character` 并把外貌写进 `description`。
+3. **自动分流**：1-LoRA / 2-LoRA 异文件自动走 `2A-Clean` 互斥分区隔离；同 LoRA（如 `deepseek` + `glm`）或 0-LoRA 自动走单管线预编译双人模式。`characters` 与顶层 `character`、`style`、`ref`、`fast` 互斥。
+
+### 方式 B：3+ 人、挂 `style` 画双人，或不支持 `characters` 的底模（4 段式 `prompt`）
+当画 3+ 人、需要挂全局 `style` 画双人、或所选底模不支持 `characters` 时，不传 `characters`，**不要把两个人的外貌词混成一锅逗号 tag 汤**，严格按以下 4 段式英文结构写 `prompt`：
 
 1. **人数 tag 开头**：必须以 danbooru 人数 tag 开头（如 `2girls,`、`1girl, 1boy,`、`2boys,`），确保后端不补 `1girl, solo`。
 2. **场景一句话**：用一句简短英文交代场景与光线（如 `standing together in a sunlit cafe.`）。

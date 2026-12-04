@@ -15,7 +15,7 @@ import { ComfyBusy, ComfyExecutionFailed, execGraph, runExclusive, uploadRefImag
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend, validateAllDrawBackends } from "./backends/registry.ts";
 import { resolveDrawModel, resolveDrawModelByFile } from "./models.ts";
-import type { DrawLoraRef, DrawMode, DrawMultiPart, DrawRatio, DrawRoleInput } from "./backends/types.ts";
+import type { DrawLoraRef, DrawMode, DrawMultiLayout, DrawMultiPart, DrawRatio, DrawRoleInput } from "./backends/types.ts";
 
 interface DrawArgs {
   prompt: string;
@@ -27,6 +27,7 @@ interface DrawArgs {
   ref?: string;
   character?: string;
   characters?: Array<{ character?: string; description: string }>;
+  layout?: DrawMultiLayout;
   framing?: "normal" | "wide";
   spacing?: "together" | "apart";
 }
@@ -42,9 +43,6 @@ const MODE_LABELS: Readonly<Record<DrawMode, string>> = {
   ref: "改图",
   multi: "双人同框",
 };
-
-/** 暂时在 tool 入口屏蔽双人专用管线（后端代码保留，待 RSMultiCharacterSampler 真机验证后再放开）。 */
-const MULTI_PIPELINE_ENABLED = false;
 
 /** 提交前二次复核发现画图已被热关闭：在 onSubmitted 回调里抛出，阻止真正 POST，且不置 submitted。 */
 class DrawDisabledError extends Error {}
@@ -97,8 +95,16 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (args.style !== undefined && typeof args.style !== "string") throw new Error(deps.prompts.messages["draw_style_type"] ?? "draw_style_type");
       if (args.ref !== undefined && typeof args.ref !== "string") throw new Error(renderTemplate(deps.prompts.messages["draw_ref_type"] ?? "{{ref}}", { ref: String(args.ref) }));
       if (args.fast === true && (args.hd === true || args.characters !== undefined)) throw new Error(deps.prompts.messages["draw_fast_scope"] ?? "draw_fast_scope");
-      if ((args.framing !== undefined && !["normal", "wide"].includes(args.framing)) || (args.spacing !== undefined && !["together", "apart"].includes(args.spacing))) throw new Error(deps.prompts.messages["draw_composition"] ?? "draw_composition");
-      if (args.characters === undefined && (args.framing !== undefined || args.spacing !== undefined)) throw new Error(deps.prompts.messages["draw_composition_multi"] ?? "draw_composition_multi");
+      if (
+        (args.framing !== undefined && !["normal", "wide"].includes(args.framing)) ||
+        (args.spacing !== undefined && !["together", "apart"].includes(args.spacing)) ||
+        (args.layout !== undefined && !["left_right", "top_bottom", "foreground_background"].includes(args.layout))
+      ) {
+        throw new Error(deps.prompts.messages["draw_composition"] ?? "draw_composition");
+      }
+      if (args.characters === undefined && (args.framing !== undefined || args.spacing !== undefined || args.layout !== undefined)) {
+        throw new Error(deps.prompts.messages["draw_composition_multi"] ?? "draw_composition_multi");
+      }
       if (args.characters !== undefined) {
         if (args.character !== undefined) throw new Error(deps.prompts.messages["draw_characters_conflict"] ?? "draw_characters_conflict");
         if (args.style !== undefined || args.ref !== undefined) throw new Error(deps.prompts.messages["draw_multi_unsupported"] ?? "draw_multi_unsupported");
@@ -146,7 +152,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       const isFast = args.fast === true;
 
       // 5. 按 backend.capabilities 严格能力校验（不做隐式降级）
-      if ((!MULTI_PIPELINE_ENABLED && mode === "multi") || !backend.capabilities.modes[mode]) {
+      if (!backend.capabilities.modes[mode]) {
         throw new Error(renderTemplate(deps.prompts.messages["draw_mode_unsupported"] ?? "{{mode}}", { mode: MODE_LABELS[mode] }));
       }
       if (isFast && !backend.capabilities.modes.fast) {
@@ -222,6 +228,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(role ? { role } : {}),
             ...(style ? { style } : {}),
             ...(parts ? { parts } : {}),
+            ...(args.layout !== undefined ? { layout: args.layout } : {}),
             ...(refInputName ? { refInputName } : {}),
             ...(args.framing !== undefined ? { framing: args.framing } : {}),
             ...(args.spacing !== undefined ? { spacing: args.spacing } : {}),

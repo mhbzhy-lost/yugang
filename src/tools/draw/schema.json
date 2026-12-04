@@ -4,7 +4,7 @@
     "properties": {
       "prompt": {
         "type": "string",
-        "description": "画面描述。单人及 Krea 2 Anime-tuned 用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；Krea 2 内置 Capgen，支持 -tag 行内排除，禁止写自然语言长句）；Anima 族双人/多人推荐以 danbooru 人数 tag（如 2girls、1girl, 1boy）开头，再按左右用独立英文整句分别绑定各自外貌、角色名与互动以防串色。一律用英文、不要写中文，也不要堆质量词或在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
+        "description": "画面描述。单人及 Krea 2 Anime-tuned 用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；Krea 2 内置 Capgen，支持 -tag 行内排除，禁止写自然语言长句）。传双人 characters 时，顶层 prompt 只写人数（非 2girls 时注明，如 1girl, 1boy 或 2boys）+ 互动动作/视角 + 公共场景与光影，单人外貌服饰只写进 characters[].description（勿在顶层 prompt 重复双写）。3+ 人或挂 style 画双人不传 characters 时，在 prompt 按「人数 tag + 场景 + 左右独立英文整句 + 互动」4 段式写。一律用英文、不要写中文，也不要堆质量词或在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
       },
       "model": {
         "type": "string",
@@ -61,7 +61,16 @@
         },
         "minItems": 2,
         "maxItems": 2,
-        "description": "双人同框必须传，恰好两项；每项写 description，可选 character 挂角色 LoRA。默认两人靠近；明确相隔且没有身体接触时才传 spacing=apart。人数自动处理。与顶层 character 互斥，双人不支持 style 和 ref"
+        "description": "双人同框专用参数，恰好两项；每项写 description，可选 character 挂角色 LoRA。characters[0] 为左/下/前景，characters[1] 为右/上/后景；后端自动对 1-LoRA/2-LoRA 走 2A-Clean 互斥分区、对同 LoRA/0-LoRA 走单管线预编译分流。默认两人靠近；明确相隔且没有身体接触时才传 spacing=apart。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style、ref 和 fast"
+      },
+      "layout": {
+        "type": "string",
+        "enum": [
+          "left_right",
+          "top_bottom",
+          "foreground_background"
+        ],
+        "description": "仅双人 characters 可用。分区构图布局：left_right（左右并排/对坐，默认）、top_bottom（上下/背人，characters[0] 在下前、characters[1] 在上）、foreground_background（前后景/背后抱/侧卧遮挡，characters[0] 在前景、characters[1] 在后景）"
       },
       "ref": {
         "type": "string",

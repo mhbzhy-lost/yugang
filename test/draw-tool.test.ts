@@ -326,14 +326,29 @@ test("全部 7 类严格能力预检：均在 onLongWork / onSubmitted 前拒绝
     characters: [{ description: "a" }, { description: "b" }],
     framing: "wide",
   }, "conv-r1", "r1");
-  assert.match(framingErr, /双人同框模式/);
+  assert.equal(framingErr, h.prompts.messages["draw_composition_unsupported"]);
 
   const spacingErr = await h.expectReject({
     prompt: "park",
     characters: [{ description: "a" }, { description: "b" }],
     spacing: "apart",
   }, "conv-r1", "r1");
-  assert.match(spacingErr, /双人同框模式/);
+  assert.equal(spacingErr, h.prompts.messages["draw_composition_unsupported"]);
+
+  const badLayoutErr = await h.expectReject({
+    prompt: "park",
+    characters: [{ description: "a" }, { description: "b" }],
+    layout: "diagonal",
+  }, "conv-r1", "r1");
+  assert.equal(badLayoutErr, h.prompts.messages["draw_composition"]);
+  assert.match(badLayoutErr, /layout/);
+
+  const orphanLayoutErr = await h.expectReject({
+    prompt: "park",
+    layout: "left_right",
+  }, "conv-r1", "r1");
+  assert.equal(orphanLayoutErr, h.prompts.messages["draw_composition_multi"]);
+  assert.match(orphanLayoutErr, /layout/);
 
   // 4. fake_sdxl 跨族无画风 LoRA
   h.setBackend("fake_sdxl");
@@ -374,16 +389,26 @@ test("跨模型族角色 LoRA 自动降级纯 tag，同族带 LoRA，ref + fast 
   assert.ok(sdxlSingle.role?.inject.length);
   assert.equal(sdxlSingle.role?.lora, undefined);
 
-  // 双人专用管线当前在 tool 入口暂时屏蔽，即使后端允许 multi 也会直接拒绝
-  const multiBlockedErr = await h.expectReject({
+  // fake_sdxl 传 characters + layout → mode === "multi"、透传 layout 与跨族降级 parts
+  await h.run({
     prompt: "cafe",
     characters: [{ character: "claude", description: "sitting left" }, { description: "standing right" }],
+    layout: "foreground_background",
+    framing: "wide",
+    spacing: "apart",
   }, "conv-fam-3", "r1");
-  assert.match(multiBlockedErr, /双人同框模式/);
+  const sdxlMulti = h.builds[2]!.request;
+  assert.equal(sdxlMulti.mode, "multi");
+  assert.equal(sdxlMulti.layout, "foreground_background");
+  assert.equal(sdxlMulti.framing, "wide");
+  assert.equal(sdxlMulti.spacing, "apart");
+  assert.equal(sdxlMulti.parts?.length, 2);
+  assert.ok(sdxlMulti.parts?.[0]?.role?.inject.length);
+  assert.equal(sdxlMulti.parts?.[0]?.role?.lora, undefined);
 
   // fake_sdxl 传 ref + fast: true → mode === "ref" 且 fast === true
   await h.run({ prompt: "redraw", ref: "inbound/ref.png", fast: true }, "conv-fam-4", "r1");
-  const sdxlRefFast = h.builds[2]!.request;
+  const sdxlRefFast = h.builds[3]!.request;
   assert.equal(sdxlRefFast.mode, "ref");
   assert.equal(sdxlRefFast.fast, true);
   assert.equal(h.uploadCalls.length, 1);
@@ -464,11 +489,12 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
   const uncertain = await hAbort.expectReject({ prompt: "1girl" }, "conv-abort", "r1");
   assert.equal(uncertain, hAbort.prompts.messages["draw_uncertain"]);
 
-  // 4. draw manifest 不含 placement_x/placement_y；interaction-presets.json 已删；messages.json 清理
+  // 4. draw manifest 不含 placement_x/placement_y，含 layout；interaction-presets.json 已删；messages.json 清理
   const drawManifest = hOk.manifests.get("draw")!;
   const props = (drawManifest.parameters as { properties: Record<string, unknown> }).properties;
   assert.equal(Object.hasOwn(props, "placement_x"), false);
   assert.equal(Object.hasOwn(props, "placement_y"), false);
+  assert.equal(Object.hasOwn(props, "layout"), true);
   assert.equal(existsSync(join(ROOT, "src", "tools", "draw", "interaction-presets.json")), false);
 
   const msgs = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "messages.json"), "utf8")) as Record<string, string>;
@@ -739,7 +765,36 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
   await run({ prompt: "night, 1girl", model: "Krea 2 Anime-tuned", ref: "inbound/krea-ref.png" });
   assert.equal(graphs[5]!["7"], undefined);
   assert.equal(graphs[5]!["13"]?.inputs.start_at_step, 4);
-  assert.equal(graphs[5]!["13"]?.inputs.add_noise, "enable");
+  // 6. anima3.8b 开放双人 characters + layout 透传，且互斥参数仍严格拒绝
+  await run({
+    prompt: "2girls, hugging in bedroom",
+    characters: [
+      { character: "claude", description: "standing in front, smiling" },
+      { character: "castorice", description: "hugging from behind" },
+    ],
+    layout: "foreground_background",
+  });
+  assert.equal(graphs[6]!["11"]?.class_type, "RegionalSampler");
+  assert.equal(graphs[6]!["410"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.equal(graphs[6]!["430"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.equal(graphs[6]!["445"]?.inputs.operation, "subtract");
+
+  await assert.rejects(
+    () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], style: "hsr" }),
+    new RegExp(prompts.messages["draw_multi_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+  );
+  await assert.rejects(
+    () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], ref: "inbound/ref.png" }),
+    new RegExp(prompts.messages["draw_multi_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+  );
+  await assert.rejects(
+    () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], fast: true }),
+    new RegExp(prompts.messages["draw_fast_scope"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+  );
+  await assert.rejects(
+    () => run({ prompt: "cafe", character: "claude", characters: [{ description: "a" }, { description: "b" }] }),
+    new RegExp(prompts.messages["draw_characters_conflict"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+  );
 });
 
 test("省略 args.model 走默认 drawBackend 时仍按 resolvedModelFile 反查透传 promptProfile", async () => {
