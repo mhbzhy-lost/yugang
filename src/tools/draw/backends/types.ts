@@ -36,6 +36,7 @@ export interface DrawCapabilities {
   readonly styleModes: readonly DrawMode[];
   readonly framing: boolean;
   readonly spacing: boolean;
+  readonly layout: boolean;
 }
 
 export interface DrawBuildRequest {

@@ -45,7 +45,7 @@ const COMPOSITION_GUIDE: string = [
   "其它常用双人互动词：princess_carry（公主抱）、lap_pillow（膝枕）、arm_hugging（挽手）、forehead-to-forehead（额头相抵）、spooning（贴身相拥卧）、interlocked_fingers（十指相扣）、sitting_on_lap（坐腿上）、headpat（摸头）、kabedon（壁咚）、sharing_umbrella（共伞）、looking_at_another（对视）、looking_back（回头）。",
   "常用视角词：from_above（俯视）、from_below（仰视）、from_behind（背影）、from_side（侧视）、three-quarter view（微侧）、portrait（特写）、full_body（全身）、wide_shot（远景）、pov（第一人称）。",
   "",
-  "双人推荐调用：draw 传 characters（2 项，[0]=左/下前/前景，[1]=右/上/后景）+ layout（left_right / top_bottom / foreground_background）；顶层 prompt 只写人数（非 2girls 时写如 1girl, 1boy）+ 互动/视角 + 场景光影，单人外貌服饰只写各自 description；1-LoRA/2-LoRA 自动走 2A-Clean 互斥分区，同 LoRA/0-LoRA 自动走单管线预编译分流。",
+  "双人推荐调用：draw 传 characters（2 项，[0]=左/左下前/左前景，[1]=右/右上后/右后景）+ layout（left_right / top_bottom / foreground_background）；顶层 prompt 只写人数（非 2girls 时写如 1girl, 1boy）+ 互动/视角 + 场景光影，单人外貌服饰只写各自 description；1-LoRA/2-LoRA 自动走 2A-Clean 互斥分区，同 LoRA/0-LoRA 自动走单管线预编译分流。",
   "",
   "1-LoRA 三类用法（及 3+ 人 / 风格双人）：",
   "① 角色 LoRA + 普通人：首选 characters[i].character=<key> + layout；若走单管线可传 character=<key>，另一人写与 LoRA 角色反差明确的发色 / 瞳色 / 服装；",

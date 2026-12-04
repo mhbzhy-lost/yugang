@@ -62,10 +62,10 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 ## 双人 / 多人（`characters` + `layout` 与 4 段式写法）
 
 ### 方式 A：双人同框 `characters` + `layout`（Anima 3.8B / 2.9B 首选）
-传 `characters`（恰好 2 项，`characters[0]` 对应左 / 下前 / 前景，`characters[1]` 对应右 / 上 / 后景）与 `layout`：
+传 `characters`（恰好 2 项，`characters[0]` 对应左 / 左下前 / 左前景，`characters[1]` 对应右 / 右上后 / 右后景）与 `layout`：
 - `layout: "left_right"`（默认）：左右并排 / 对坐（`On the left, ... / On the right, ...`）。
-- `layout: "top_bottom"`：上下 / 背人（`characters[0]` 在下前 `In the lower front, ...`，`characters[1]` 在上 `Above, ...`）。
-- `layout: "foreground_background"`：前后景 / 背后抱 / 侧卧遮挡（`characters[0]` 在前景 `In the foreground, ...`，`characters[1]` 在后景 `In the background, ...`）。
+- `layout: "top_bottom"`：上下 / 背人（`characters[0]` 在左下前 `In the lower-left foreground, ...`，`characters[1]` 在右上后 `In the upper-right, ...`）。
+- `layout: "foreground_background"`：前后景 / 背后抱 / 侧卧遮挡（`characters[0]` 在左前景 `In the left foreground, ...`，`characters[1]` 在右后景 `In the right background, ...`）。
 
 `characters` 调用规则：
 1. **顶层 `prompt` 不双写外貌**：只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 互动动作/视角 + 公共场景与光线；单人动作、表情、服装与普通人外貌只写进各自 `characters[].description`。
@@ -87,9 +87,9 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 
 被遮住的人也要写全主导发色、瞳色与服装。画复杂双人互动 / 遮挡前，先调 `tags(keyword="双人")`（或 `tags(keywords=[...])` 一次查多个动作 / 视角词）核准标准 Danbooru 动作与视角词，再按上面的句式写 prompt。
 
-**1-LoRA 双人三种场景写法要点**：
-- **① 角色 LoRA + 普通/无 LoRA 角色**：传顶层 `character=<该角色 key>`（后端会自动把触发词与基础外观前置到人数 tag 之后），在对应侧句首显式点名该角色名与位置（如 `On the left, castorice_(honkai:_star_rail), the girl on the left wears ...`）；另一侧独立整句写清**与 LoRA 角色反差明确**的发色、瞳色与服装。
-- **② 单 LoRA 多角色（同文件靠触发词区分）**：先查 `tags` 确认两名角色是否共用同一 `.safetensors`（如 `ai-girls` 里的 `deepseek` 与 `kimi`，或同角色双形态）；若是，任选一人填进顶层 `character` 加载该共享 LoRA，**把另一人的触发词与外观从 `tags` 抄进另一侧独立整句**，两侧句首各自点名对应触发词与位置，不要混写在同一句里。
+**1-LoRA 与单 LoRA 多角色写法要点（方式 B 顶层 `character=<key>` 仅适用于 3+ 人或不支持 `characters` 的底模；Anima 3.8B / 2.9B 双人首选方式 A 的 `characters[i].character=<key> + layout`）**：
+- **① 角色 LoRA + 普通/无 LoRA 角色**：Anima 3.8B / 2.9B 双人首选方式 A（仅给该人填 `characters[i].character=<key>`）；若走方式 B 单管线（3+ 人或不支持 `characters` 的底模），传顶层 `character=<该角色 key>`（后端会自动把触发词与基础外观前置到人数 tag 之后），在对应侧句首显式点名该角色名与位置（如 `On the left, castorice_(honkai:_star_rail), the girl on the left wears ...`），另一侧独立整句写清**与 LoRA 角色反差明确**的发色、瞳色与服装。
+- **② 单 LoRA 多角色（同 `.safetensors` 靠触发词区分）**：先查 `tags` 确认两名角色是否共用同一 `.safetensors`（如 `ai-girls` 里的 `deepseek` 与 `kimi`，或同角色双形态）。Anima 3.8B / 2.9B 双人首选方式 A，可都填各自 `characters[i].character=<key>`（后端自动合并为单管线分流）；若走方式 B 单管线，任选一人填进顶层 `character` 加载该共享 LoRA，**把另一人的触发词与外观从 `tags` 抄进另一侧独立整句**，两侧句首各自点名对应触发词与位置，不要混写在同一句里。
 - **③ 风格化 LoRA + 双人（不带角色信息）**：传顶层 `style=<风格 key>`（不传 `character`），`prompt` 仍按上方 4 段式左右独立整句，分别写清两人的角色名（若为底模原生认识的角色）及各自完整外貌与服装。
 - 构图原则：优先左右横向分离或前中后景分离站位，避免把两人的衣饰或动作词混写在同一句里；紧贴或重度遮挡会显著抬高串色风险。
 

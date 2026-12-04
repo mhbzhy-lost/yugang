@@ -164,7 +164,11 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (args.style !== undefined && !backend.capabilities.styleModes.includes(mode)) {
         throw new Error(deps.prompts.messages["draw_style_mode_unsupported"] ?? "draw_style_mode_unsupported");
       }
-      if ((args.framing !== undefined && !backend.capabilities.framing) || (args.spacing !== undefined && !backend.capabilities.spacing)) {
+      if (
+        (args.framing !== undefined && !backend.capabilities.framing) ||
+        (args.spacing !== undefined && !backend.capabilities.spacing) ||
+        (args.layout !== undefined && !backend.capabilities.layout)
+      ) {
         throw new Error(deps.prompts.messages["draw_composition_unsupported"] ?? "draw_composition_unsupported");
       }
 

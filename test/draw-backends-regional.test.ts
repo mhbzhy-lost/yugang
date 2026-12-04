@@ -157,6 +157,30 @@ test("computeDisjointRects：全 7 种比例 × 3 布局边界与互斥合法，
       } else {
         assert.equal(subtractFrom, 2);
       }
+
+      const cols = w / 8;
+      const rows = h / 8;
+      const inRect = (r: { x: number; y: number; w: number; h: number }, x: number, y: number) =>
+        x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+      let area0 = 0;
+      let area1 = 0;
+      let overlap = 0;
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const x = gx * 8;
+          const y = gy * 8;
+          const raw0 = inRect(rect0, x, y);
+          const raw1 = inRect(rect1, x, y);
+          const m0 = subtractFrom === 1 ? raw0 && !raw1 : raw0;
+          const m1 = subtractFrom === 2 ? raw1 && !raw0 : raw1;
+          if (m0) area0++;
+          if (m1) area1++;
+          if (m0 && m1) overlap++;
+        }
+      }
+      assert.ok(area0 > 0, `empty mask0 for ${w}x${h} ${layout}`);
+      assert.ok(area1 > 0, `empty mask1 for ${w}x${h} ${layout}`);
+      assert.equal(overlap, 0, `non-zero overlap for ${w}x${h} ${layout}`);
     }
   }
 
@@ -376,26 +400,115 @@ test("buildDualBasePrompt：人数词保留、framing/spacing 注入、方位去
     prompt: "2boys, sparring",
     layout: "top_bottom",
     parts: [
-      { text: "In the lower front, crouching" },
+      { text: "In the lower-left foreground, crouching" },
       { text: "jumping" },
     ],
   }, deps);
   assert.ok(!pBoys.includes("2girls"));
-  assert.equal(pBoys.match(/In the lower front,/gi)?.length, 1);
-  assert.ok(pBoys.includes("Above,"));
+  assert.equal(pBoys.match(/In the lower-left foreground,/gi)?.length, 1);
+  assert.ok(pBoys.includes("In the upper-right,"));
+
+  const pTopBottomCompat = buildDualBasePrompt({
+    prompt: "2girls, piggyback",
+    layout: "top_bottom",
+    parts: [
+      { text: "In the lower front, carrying", role: { inject: "claude_girl, orange hair" } },
+      { text: "Above, riding", role: { inject: "aigirls, blue hair" } },
+    ],
+  }, deps);
+  assert.equal(pTopBottomCompat.match(/In the lower-left foreground,/gi), null);
+  assert.equal(pTopBottomCompat.match(/In the lower front,/gi)?.length, 1);
+  assert.equal(pTopBottomCompat.match(/In the upper-right,/gi), null);
+  assert.equal(pTopBottomCompat.match(/Above,/gi)?.length, 1);
+  assert.ok(pTopBottomCompat.includes("In the lower front, claude_girl, orange hair, carrying"));
+  assert.ok(pTopBottomCompat.includes("Above, aigirls, blue hair, riding"));
 
   const pFgBg = buildDualBasePrompt({
     prompt: "",
     layout: "foreground_background",
     parts: [
       { text: "looking back", role: { inject: "claude_girl, orange hair" } },
-      { text: "In the background, waving", role: { inject: "aigirls, blue hair" } },
+      { text: "In the right background, waving", role: { inject: "aigirls, blue hair" } },
     ],
   }, deps);
   assert.ok(pFgBg.startsWith("2girls,"));
   assert.ok(!pFgBg.includes("2girls, ."));
-  assert.ok(pFgBg.includes("In the foreground,"));
-  assert.equal(pFgBg.match(/In the background,/gi)?.length, 1);
+  assert.ok(pFgBg.includes("In the left foreground,"));
+  assert.equal(pFgBg.match(/In the right background,/gi)?.length, 1);
   assert.ok(pFgBg.includes("claude_girl"));
   assert.ok(pFgBg.includes("aigirls"));
+});
+
+test("buildDualBasePrompt：命中起手方位词时 roleInject 置于方位之后且句末标点不串句", () => {
+  const deps = makeDeps();
+  const res = buildDualBasePrompt({
+    prompt: "2girls, standing in a cafe.",
+    layout: "left_right",
+    parts: [
+      {
+        text: "On the left, wearing a white dress and smiling.",
+        role: { inject: "aigirls, aigirls（deepseek）, blue hair" },
+      },
+      {
+        text: "On the right, wearing a black blouse.",
+      },
+    ],
+  }, deps);
+
+  const idxLeft = res.indexOf("On the left,");
+  const idxInject = res.indexOf("aigirls（deepseek）");
+  const idxRest = res.indexOf("wearing a white dress and smiling.");
+  const idxRight = res.indexOf("On the right,");
+  assert.ok(idxLeft >= 0 && idxInject > idxLeft && idxRest > idxInject && idxRight > idxRest);
+  assert.ok(res.includes("wearing a white dress and smiling. On the right, wearing a black blouse."));
+});
+
+test("buildDualBasePrompt：多人人数词识别（下划线/10-19/other）及按 parts 性别词推断默认前缀", () => {
+  const deps = makeDeps();
+
+  const pMultipleBoys = buildDualBasePrompt({
+    prompt: "multiple_boys, sparring",
+    layout: "left_right",
+    parts: [{ text: "punching" }, { text: "blocking" }],
+  }, deps);
+  assert.ok(pMultipleBoys.startsWith("multiple boys, sparring,"));
+  assert.ok(!pMultipleBoys.includes("2girls"));
+
+  const pBoyOther = buildDualBasePrompt({
+    prompt: "1boy, 1other, standing",
+    layout: "left_right",
+    parts: [{ text: "smiling" }, { text: "waving" }],
+  }, deps);
+  assert.ok(pBoyOther.startsWith("1boy, 1other, standing,"));
+  assert.ok(!pBoyOther.includes("2girls"));
+
+  const pTenBoys = buildDualBasePrompt({
+    prompt: "10boys, cheering",
+    layout: "left_right",
+    parts: [{ text: "left group" }, { text: "right group" }],
+  }, deps);
+  assert.ok(pTenBoys.startsWith("10boys, cheering,"));
+  assert.ok(!pTenBoys.includes("2girls"));
+
+  const pTwoBoysInferred = buildDualBasePrompt({
+    prompt: "",
+    layout: "left_right",
+    parts: [
+      { text: "1boy, smiling", role: { inject: "1boy, short black hair" } },
+      { text: "waving", role: { inject: "1boy, silver hair" } },
+    ],
+  }, deps);
+  assert.ok(pTwoBoysInferred.startsWith("2boys,"));
+  assert.ok(!pTwoBoysInferred.includes("2girls"));
+
+  const pMixedInferred = buildDualBasePrompt({
+    prompt: "",
+    layout: "left_right",
+    parts: [
+      { text: "smiling", role: { inject: "1boy, short black hair" } },
+      { text: "1girl, waving" },
+    ],
+  }, deps);
+  assert.ok(pMixedInferred.startsWith("1girl, 1boy,"));
+  assert.ok(!pMixedInferred.includes("2girls"));
 });

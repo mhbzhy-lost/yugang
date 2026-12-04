@@ -61,7 +61,7 @@
         },
         "minItems": 2,
         "maxItems": 2,
-        "description": "双人同框专用参数，恰好两项；每项写 description，可选 character 挂角色 LoRA。characters[0] 为左/下/前景，characters[1] 为右/上/后景；后端自动对 1-LoRA/2-LoRA 走 2A-Clean 互斥分区、对同 LoRA/0-LoRA 走单管线预编译分流。默认两人靠近；明确相隔且没有身体接触时才传 spacing=apart。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style、ref 和 fast"
+        "description": "双人同框专用参数，恰好两项；每项写 description，可选 character 挂角色 LoRA。characters[0] 为左/左下前/左前景，characters[1] 为右/右上后/右后景；后端自动对 1-LoRA/2-LoRA 走 2A-Clean 互斥分区、对同 LoRA/0-LoRA 走单管线预编译分流。默认两人靠近；明确相隔且没有身体接触时才传 spacing=apart。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style、ref 和 fast"
       },
       "layout": {
         "type": "string",
@@ -70,7 +70,7 @@
           "top_bottom",
           "foreground_background"
         ],
-        "description": "仅双人 characters 可用。分区构图布局：left_right（左右并排/对坐，默认）、top_bottom（上下/背人，characters[0] 在下前、characters[1] 在上）、foreground_background（前后景/背后抱/侧卧遮挡，characters[0] 在前景、characters[1] 在后景）"
+        "description": "仅双人 characters 可用。分区构图布局：left_right（左右并排/对坐，默认）、top_bottom（上下/背人，characters[0] 在左下前、characters[1] 在右上后）、foreground_background（前后景/背后抱/侧卧遮挡，characters[0] 在左前景、characters[1] 在右后景）"
       },
       "ref": {
         "type": "string",

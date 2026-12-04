@@ -38,5 +38,5 @@
   "draw_hd_unsupported": "当前本地画图模型暂不支持高清模式（hd），去掉 hd 后可重试",
   "draw_style_mode_unsupported": "当前模式不支持全局画风（style），请去掉 style 或切换支持画风的模式（如 fast / ref）",
   "draw_style_backend_unsupported": "当前本地画图模型没有「{{key}}」对应的画风 LoRA，请去掉 style 或在 prompt 中用英文画风词描述",
-  "draw_composition_unsupported": "当前本地画图模型暂不支持双人构图参数（framing / spacing），去掉后再试"
+  "draw_composition_unsupported": "当前本地画图模型暂不支持双人构图参数（framing / spacing / layout），去掉后再试"
 }

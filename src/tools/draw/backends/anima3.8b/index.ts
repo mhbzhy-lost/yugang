@@ -807,6 +807,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
       styleModes: ["single", "fast", "ref"],
       framing: options.allowMulti,
       spacing: options.allowMulti,
+      layout: options.allowMulti,
     },
     extraModelFileFields: {
       UltralyticsDetectorProvider: ["model_name"],

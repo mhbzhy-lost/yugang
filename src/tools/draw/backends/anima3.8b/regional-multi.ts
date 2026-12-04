@@ -91,16 +91,28 @@ const LAYOUT_SPECS: Readonly<
   >
 > = {
   left_right: [
-    { prefix: "On the left,", starter: /^(?:on\s+(?:the\s+)?left\b|left\s+side\b)/i },
-    { prefix: "On the right,", starter: /^(?:on\s+(?:the\s+)?right\b|right\s+side\b)/i },
+    { prefix: "On the left,", starter: /^(?:on\s+(?:the\s+)?left|left\s+side)\b(?:,\s*|\s+)?/i },
+    { prefix: "On the right,", starter: /^(?:on\s+(?:the\s+)?right|right\s+side)\b(?:,\s*|\s+)?/i },
   ],
   top_bottom: [
-    { prefix: "In the lower front,", starter: /^(?:in\s+the\s+lower\s+front\b|in\s+the\s+lower\b|on\s+the\s+bottom\b|at\s+the\s+bottom\b|below\b)/i },
-    { prefix: "Above,", starter: /^(?:above\b|on\s+top\b|at\s+the\s+top\b|in\s+the\s+upper\b)/i },
+    {
+      prefix: "In the lower-left foreground,",
+      starter: /^(?:in\s+the\s+lower[\s-]+left(?:\s+foreground)?|in\s+the\s+lower\s+front|in\s+the\s+lower|on\s+the\s+bottom|at\s+the\s+bottom|below)\b(?:,\s*|\s+)?/i,
+    },
+    {
+      prefix: "In the upper-right,",
+      starter: /^(?:in\s+the\s+upper[\s-]+right|in\s+the\s+upper|above|on\s+(?:the\s+)?top|at\s+the\s+top)\b(?:,\s*|\s+)?/i,
+    },
   ],
   foreground_background: [
-    { prefix: "In the foreground,", starter: /^(?:in\s+(?:the\s+)?foreground\b|foreground\b)/i },
-    { prefix: "In the background,", starter: /^(?:in\s+(?:the\s+)?background\b|background\b)/i },
+    {
+      prefix: "In the left foreground,",
+      starter: /^(?:in\s+(?:the\s+)?(?:left\s+)?foreground|foreground)\b(?:,\s*|\s+)?/i,
+    },
+    {
+      prefix: "In the right background,",
+      starter: /^(?:in\s+(?:the\s+)?(?:right\s+)?background|background)\b(?:,\s*|\s+)?/i,
+    },
   ],
 };
 
@@ -155,8 +167,28 @@ export function computeDisjointRects(
 }
 
 function hasExplicitMultiSubject(text: string): boolean {
-  if (/\b(?:[2-9]\d*(?:girl|boy)s?|multiple\s+(?:girls|boys))\b/i.test(text)) return true;
-  return /\b1girl\b/i.test(text) && /\b1boy\b/i.test(text);
+  if (/\b(?:(?:[2-9]|\d{2,})(?:girl|boy|other)s?|multiple[\s_]+(?:girls|boys|others))\b/i.test(text)) return true;
+  const singleTypes = [
+    /\b1girl\b/i.test(text),
+    /\b1boy\b/i.test(text),
+    /\b1other\b/i.test(text),
+  ].filter(Boolean).length;
+  return singleTypes >= 2;
+}
+
+function inferDefaultMultiSubject(parts: readonly DrawMultiPart[]): string {
+  let boys = 0;
+  let girls = 0;
+  for (const part of parts.slice(0, 2)) {
+    const combined = `${part.text}\n${part.role?.inject ?? ""}`;
+    const hasBoy = /\b1boy\b/i.test(combined);
+    const hasGirl = /\b1girl\b/i.test(combined);
+    if (hasBoy && !hasGirl) boys++;
+    else if (hasGirl && !hasBoy) girls++;
+  }
+  if (boys === 2) return "2boys";
+  if (boys === 1 && girls === 1) return "1girl, 1boy";
+  return "2girls";
 }
 
 function formatRoleInject(part: DrawMultiPart, deps: DualPromptDeps): string {
@@ -172,11 +204,11 @@ function formatPartClause(
 ): string {
   const normText = deps.normalizeAnimaPrompt(part.text, { stripScoreTags });
   const roleInject = formatRoleInject(part, deps);
-  if (spec.starter.test(normText)) {
-    return deps.joinPromptSegments([normText, roleInject]);
-  }
-  const body = deps.joinPromptSegments([roleInject, normText]);
-  return body ? `${spec.prefix} ${body}` : spec.prefix;
+  const m = spec.starter.exec(normText);
+  const prefix = m ? `${m[0].trim().replace(/,\s*$/, "")},` : spec.prefix;
+  const rest = m ? normText.slice(m[0].length).trim() : normText;
+  const body = deps.joinPromptSegments([roleInject, rest]);
+  return body ? `${prefix} ${body}` : prefix;
 }
 
 /** 生成 2A-Clean 与同 LoRA / 0-LoRA 预编译双人路径共用的结构化双人正文。 */
@@ -192,12 +224,15 @@ export function buildDualBasePrompt(
   deps: DualPromptDeps,
 ): string {
   const trimmedPrompt = args.prompt.trim();
-  const baseScene = hasExplicitMultiSubject(trimmedPrompt)
-    ? trimmedPrompt
-    : trimmedPrompt
-      ? `2girls, ${trimmedPrompt}`
-      : "2girls";
-  const normScene = deps.normalizeAnimaPrompt(baseScene, { stripScoreTags: args.stripScoreTags });
+  const normPrompt = trimmedPrompt
+    ? deps.normalizeAnimaPrompt(trimmedPrompt, { stripScoreTags: args.stripScoreTags })
+    : "";
+  const defaultSubject = inferDefaultMultiSubject(args.parts);
+  const normScene = hasExplicitMultiSubject(normPrompt)
+    ? normPrompt
+    : normPrompt
+      ? `${defaultSubject}, ${normPrompt}`
+      : defaultSubject;
   const framingExtra =
     args.framing === "wide"
       ? [

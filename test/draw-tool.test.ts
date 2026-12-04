@@ -72,6 +72,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
       styleModes: ["single", "fast"],
       framing: false,
       spacing: false,
+      layout: false,
     },
     validateStartup() {},
     buildGraph(request): DrawBuiltGraph {
@@ -98,6 +99,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
       styleModes: ["single", "fast", "ref"],
       framing: true,
       spacing: true,
+      layout: true,
     },
     extraModelFileFields: { CustomSDXLLoader: ["ckpt"] },
     validateStartup() {},
@@ -125,6 +127,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
       styleModes: ["fast", "ref"],
       framing: false,
       spacing: false,
+      layout: false,
     },
     validateStartup() {},
     buildGraph(request): DrawBuiltGraph {
@@ -334,6 +337,14 @@ test("全部 7 类严格能力预检：均在 onLongWork / onSubmitted 前拒绝
     spacing: "apart",
   }, "conv-r1", "r1");
   assert.equal(spacingErr, h.prompts.messages["draw_composition_unsupported"]);
+
+  const layoutErr = await h.expectReject({
+    prompt: "park",
+    characters: [{ description: "a" }, { description: "b" }],
+    layout: "top_bottom",
+  }, "conv-r1", "r1");
+  assert.equal(layoutErr, h.prompts.messages["draw_composition_unsupported"]);
+  assert.match(layoutErr, /layout/);
 
   const badLayoutErr = await h.expectReject({
     prompt: "park",
@@ -545,6 +556,7 @@ test("createDrawTool 启动期必调后端 validateStartup，坏契约后端立�
       styleModes: [],
       framing: false,
       spacing: false,
+      layout: false,
     },
     validateStartup() {
       throw new Error("draw workflow contract mismatch: tampered node");

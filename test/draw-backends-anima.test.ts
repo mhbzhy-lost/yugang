@@ -92,6 +92,7 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   assert.deepEqual(anima2bBackend.capabilities.modes, { single: true, fast: true, ref: true, multi: false });
   assert.equal(anima2bBackend.capabilities.framing, false);
   assert.equal(anima2bBackend.capabilities.spacing, false);
+  assert.equal(anima2bBackend.capabilities.layout, false);
 
   const gFast = anima2bBackend.buildGraph({
     mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false,

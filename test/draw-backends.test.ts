@@ -156,6 +156,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     styleModes: ["single", "fast", "ref"],
     framing: true,
     spacing: true,
+    layout: true,
   });
   for (const [w, h] of Object.values(anima38bBackend.ratioSizes)) {
     assert.equal(w % 8, 0);
