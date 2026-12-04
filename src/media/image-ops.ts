@@ -9,15 +9,18 @@
  *
  * 后端选择：
  *   - darwin  → 走 sips（spawnCapture 异步子进程）
- *   - 其它    → 一个 node + sharp 的 worker 子进程（spawnCapture 异步调度，支持取消信号）
+ *   - 其它    → 按需拉起单 `worker_threads` 常驻线程（`image-worker.ts` + sharp），
+ *               有在途请求时 `ref()` 保活，空闲 30s 自动 `terminate()` 回收内存，
+ *               空闲期 `unref()` 不阻挡进程退出，异常退出后下次请求懒重建。
  *
  * 输出字节不可能与 sips 逐字节相同（编码器不同），保证的是语义等价：
  * 格式正确、尺寸边界正确、质量档位正确、失败形状正确。
  */
 import { closeSync, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { Worker } from "node:worker_threads";
 import { join } from "node:path";
-import { spawnCapture } from "./spawn-capture.ts";
+import type { WorkerOp, WorkerRequestMessage, WorkerResponseMessage } from "./image-worker.ts";
 
 /** 与 shrink-image.ts 共用同一套规格常量，两个后端不许各写一份。 */
 export const IMAGE_SPEC = {
@@ -35,66 +38,276 @@ export type WorkerResult =
   | { ok: true; b64: string; floor?: true }
   | { ok: false; reason: string };
 
-const WORKER = join(import.meta.dirname, "image-worker.ts");
+type RawWorkerResult =
+  | { ok: true; buffer: Buffer; floor?: true }
+  | { ok: false; reason: string };
+
+const WORKER_URL = new URL("./image-worker.ts", import.meta.url);
+const JOB_TIMEOUT_MS = 60_000;
+const DEFAULT_IDLE_MS = 30_000;
+
+interface PendingJob {
+  op: WorkerOp;
+  tempDir: string;
+  timer: ReturnType<typeof setTimeout>;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+  resolve: (result: RawWorkerResult) => void;
+}
+
+interface WorkerInstance {
+  worker: Worker;
+  pending: Map<number, PendingJob>;
+  /** 已提前 settle（超时/取消）但 worker 可能尚未收尾的临时目录，待收到迟到 result 时再兜底清理一次。 */
+  deferredCleanup: Map<number, string>;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+let activeInstance: WorkerInstance | null = null;
+let nextJobId = 1;
+let idleMs = DEFAULT_IDLE_MS;
+let workerStarts = 0;
 
 /** 是否走 sips 后端。容器判定不用平台（见 YUGANG_CONTAINER），但图像后端确实按平台选实现。 */
 export function usesSips(): boolean {
   return process.platform === "darwin";
 }
 
-/**
- * 异步调 worker 完成一次图像操作：父进程创建调用级临时目录并在 finally 兜底清理，
- * 避免 worker 跑 heif-convert 期间被 SIGKILL 遗留临时 PNG。
- */
-async function runWorkerAsync(
-  op: string,
-  args: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<WorkerResult> {
-  if (signal?.aborted) return { ok: false, reason: "aborted" };
-  const tempDir = mkdtempSync(join(tmpdir(), "yugang-img-"));
+function cleanupTempDir(dir: string): void {
   try {
-    const res = await spawnCapture(
-      process.execPath,
-      [WORKER, op, JSON.stringify({ ...args, tempDir })],
-      { timeoutMs: 60_000, maxBytes: 64 * 1024 * 1024, signal },
-    );
-    if (res.status !== 0) {
-      console.error(`[鱼缸] 图像处理失败 op=${op} rc=${res.status} ${res.stderr.toString("utf8").slice(0, 200)}`);
-      return { ok: false, reason: "worker" };
-    }
-    const parsed = JSON.parse(res.stdout.toString("utf8")) as WorkerResult;
-    if (!parsed.ok) console.error(`[鱼缸] 图像处理未产出 op=${op} reason=${parsed.reason}`);
-    return parsed;
-  } catch (err) {
-    console.error(`[鱼缸] 图像处理异常 op=${op} ${err instanceof Error ? err.message : "unknown"}`);
-    return { ok: false, reason: "worker" };
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // 临时目录已删或权限异常不阻断主流程
   }
 }
 
+function clearIdleTimer(inst: WorkerInstance): void {
+  if (inst.idleTimer !== null) {
+    clearTimeout(inst.idleTimer);
+    inst.idleTimer = null;
+  }
+}
+
+function scheduleIdleShutdown(inst: WorkerInstance): void {
+  clearIdleTimer(inst);
+  if (inst !== activeInstance || inst.pending.size > 0) return;
+  inst.worker.unref();
+  const timer = setTimeout(() => {
+    inst.idleTimer = null;
+    if (inst !== activeInstance || inst.pending.size > 0) return;
+    activeInstance = null;
+    void inst.worker.terminate().catch(() => {});
+  }, idleMs);
+  timer.unref();
+  inst.idleTimer = timer;
+}
+
+function settlePendingJob(inst: WorkerInstance, id: number, result: RawWorkerResult, keepDeferredCleanup = false): void {
+  const job = inst.pending.get(id);
+  if (!job) return;
+  inst.pending.delete(id);
+  clearTimeout(job.timer);
+  if (job.signal && job.onAbort) {
+    job.signal.removeEventListener("abort", job.onAbort);
+  }
+  cleanupTempDir(job.tempDir);
+  if (keepDeferredCleanup) {
+    inst.deferredCleanup.set(id, job.tempDir);
+  }
+  job.resolve(result);
+  if (inst.pending.size === 0) {
+    scheduleIdleShutdown(inst);
+  }
+}
+
+function failAllPending(inst: WorkerInstance, reason: string): void {
+  clearIdleTimer(inst);
+  if (activeInstance === inst) {
+    activeInstance = null;
+  }
+  for (const id of [...inst.pending.keys()]) {
+    settlePendingJob(inst, id, { ok: false, reason });
+  }
+  for (const dir of inst.deferredCleanup.values()) {
+    cleanupTempDir(dir);
+  }
+  inst.deferredCleanup.clear();
+}
+
+function ensureWorker(): WorkerInstance {
+  if (activeInstance) return activeInstance;
+  // 显式传空 argv，避免 worker 继承父进程 CLI 参数
+  const worker = new Worker(WORKER_URL, { argv: [] });
+  workerStarts += 1;
+  const inst: WorkerInstance = {
+    worker,
+    pending: new Map(),
+    deferredCleanup: new Map(),
+    idleTimer: null,
+  };
+  activeInstance = inst;
+
+  worker.on("message", (msg: WorkerResponseMessage) => {
+    if (!msg || msg.type !== "result") return;
+    const deferredDir = inst.deferredCleanup.get(msg.id);
+    if (deferredDir !== undefined) {
+      inst.deferredCleanup.delete(msg.id);
+      cleanupTempDir(deferredDir);
+      return;
+    }
+    const job = inst.pending.get(msg.id);
+    if (!job) return;
+    if (msg.ok) {
+      const buffer = Buffer.from(msg.data.buffer, msg.data.byteOffset, msg.data.byteLength);
+      settlePendingJob(
+        inst,
+        msg.id,
+        msg.floor ? { ok: true, buffer, floor: true } : { ok: true, buffer },
+      );
+    } else {
+      console.error(`[鱼缸] 图像处理未产出 op=${job.op} reason=${msg.reason}`);
+      settlePendingJob(inst, msg.id, { ok: false, reason: msg.reason });
+    }
+  });
+
+  worker.on("error", (err) => {
+    console.error(`[鱼缸] 图像工作线程异常 ${err instanceof Error ? err.message : "unknown"}`);
+    failAllPending(inst, "worker");
+    void worker.terminate().catch(() => {});
+  });
+
+  worker.on("exit", (code) => {
+    if (inst.pending.size > 0) {
+      console.error(`[鱼缸] 图像工作线程提前退出 code=${code}`);
+    }
+    failAllPending(inst, "worker");
+  });
+
+  return inst;
+}
+
+/** 主动关闭当前常驻图像工作线程（用于停机或测试清理）。 */
+export async function shutdownImageWorker(): Promise<void> {
+  const inst = activeInstance;
+  if (!inst) return;
+  activeInstance = null;
+  clearIdleTimer(inst);
+  for (const id of [...inst.pending.keys()]) {
+    settlePendingJob(inst, id, { ok: false, reason: "aborted" });
+  }
+  await inst.worker.terminate().catch(() => {});
+  for (const dir of inst.deferredCleanup.values()) {
+    cleanupTempDir(dir);
+  }
+  inst.deferredCleanup.clear();
+}
+
+/** 仅供测试观测常驻线程复用与空闲回收行为。 */
+export function getImageWorkerStateForTest(): { active: boolean; starts: number; pending: number } {
+  return {
+    active: activeInstance !== null,
+    starts: workerStarts,
+    pending: activeInstance?.pending.size ?? 0,
+  };
+}
+
+/** 仅供测试缩短空闲回收时长，传 undefined 恢复默认 30s。 */
+export function setImageWorkerIdleMsForTest(ms?: number): void {
+  idleMs = ms ?? DEFAULT_IDLE_MS;
+}
+
+/**
+ * 异步通过常驻工作线程完成一次图像操作：
+ * 父线程创建调用级临时目录并在收尾兜底清理，避免 heif-convert 期间被取消/超时遗留临时 PNG。
+ */
+async function runWorkerRawAsync(
+  op: WorkerOp,
+  file: string,
+  signal?: AbortSignal,
+): Promise<RawWorkerResult> {
+  if (signal?.aborted) return { ok: false, reason: "aborted" };
+  const tempDir = mkdtempSync(join(tmpdir(), "yugang-img-"));
+  let inst: WorkerInstance;
+  try {
+    inst = ensureWorker();
+  } catch (err) {
+    cleanupTempDir(tempDir);
+    console.error(`[鱼缸] 图像工作线程启动失败 op=${op} ${err instanceof Error ? err.message : "unknown"}`);
+    return { ok: false, reason: "worker" };
+  }
+
+  clearIdleTimer(inst);
+  inst.worker.ref();
+  const id = nextJobId++;
+
+  return new Promise<RawWorkerResult>((resolve) => {
+    const cancelInWorker = () => {
+      try {
+        const cancelMsg: WorkerRequestMessage = { type: "cancel", id };
+        inst.worker.postMessage(cancelMsg);
+      } catch {
+        // 线程已退出则无需再发取消消息
+      }
+    };
+
+    const timer = setTimeout(() => {
+      console.error(`[鱼缸] 图像处理超时 op=${op} timeoutMs=${JOB_TIMEOUT_MS}`);
+      cancelInWorker();
+      settlePendingJob(inst, id, { ok: false, reason: "timeout" }, true);
+      // 若此时没有其他在途请求，终止可能卡死的线程让下次请求干净重建
+      if (activeInstance === inst && inst.pending.size === 0) {
+        activeInstance = null;
+        clearIdleTimer(inst);
+        void inst.worker.terminate().catch(() => {});
+      }
+    }, JOB_TIMEOUT_MS);
+    timer.unref();
+
+    const onAbort = () => {
+      cancelInWorker();
+      settlePendingJob(inst, id, { ok: false, reason: "aborted" }, true);
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    inst.pending.set(id, { op, tempDir, timer, signal, onAbort, resolve });
+
+    try {
+      const req: WorkerRequestMessage = { type: "run", id, op, file, tempDir };
+      inst.worker.postMessage(req);
+    } catch (err) {
+      console.error(`[鱼缸] 图像任务投递失败 op=${op} ${err instanceof Error ? err.message : "unknown"}`);
+      settlePendingJob(inst, id, { ok: false, reason: "worker" });
+    }
+  });
+}
+
 /** inline 附图压图异步版（≤50KB，含阶梯下探）。 */
-export function shrinkViaWorkerAsync(file: string, signal?: AbortSignal): Promise<WorkerResult> {
-  return runWorkerAsync("shrink", { file }, signal);
+export async function shrinkViaWorkerAsync(file: string, signal?: AbortSignal): Promise<WorkerResult> {
+  const r = await runWorkerRawAsync("shrink", file, signal);
+  if (!r.ok) return r;
+  return r.floor
+    ? { ok: true, b64: r.buffer.toString("base64"), floor: true }
+    : { ok: true, b64: r.buffer.toString("base64") };
 }
 
 /** look 转述前压图异步版：长边 ≤1280、JPEG q70。 */
 export async function lookShrinkViaWorkerAsync(file: string, signal?: AbortSignal): Promise<Buffer | null> {
-  const r = await runWorkerAsync("look", { file }, signal);
-  return r.ok ? Buffer.from(r.b64, "base64") : null;
+  const r = await runWorkerRawAsync("look", file, signal);
+  return r.ok ? r.buffer : null;
 }
 
 /** draw 的 ref 初图归一化异步版：受限像素预算 + 16 对齐 + PNG。 */
 export async function normalizeInitViaWorkerAsync(file: string, signal?: AbortSignal): Promise<Buffer | null> {
-  const r = await runWorkerAsync("init", { file }, signal);
-  return r.ok ? Buffer.from(r.b64, "base64") : null;
+  const r = await runWorkerRawAsync("init", file, signal);
+  return r.ok ? r.buffer : null;
 }
 
 /** 入站 HEIC/HEIF/BMP/TIFF → JPEG 异步版（不缩放，默认质量）。 */
 export async function toJpegViaWorkerAsync(file: string, signal?: AbortSignal): Promise<Buffer | null> {
-  const r = await runWorkerAsync("jpeg", { file }, signal);
-  return r.ok ? Buffer.from(r.b64, "base64") : null;
+  const r = await runWorkerRawAsync("jpeg", file, signal);
+  return r.ok ? r.buffer : null;
 }
 
 /** 只读文件前 bytes 字节（魔数嗅探专用，避免为看 16B 头把 32MB 大图整份读入内存）。 */

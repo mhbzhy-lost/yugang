@@ -16,10 +16,13 @@ import { join } from "node:path";
 import sharp from "sharp";
 import { describeImage } from "../src/media/describe.ts";
 import {
+  getImageWorkerStateForTest,
   lookShrinkViaWorkerAsync,
   normalizeInitViaWorkerAsync,
   readFileHead,
+  setImageWorkerIdleMsForTest,
   shrinkViaWorkerAsync,
+  shutdownImageWorker,
   toJpegViaWorkerAsync,
 } from "../src/media/image-ops.ts";
 import { InboundVideoStore } from "../src/media/inbound-video.ts";
@@ -497,4 +500,129 @@ test("异步图像底座：shrinkViaWorkerAsync / inlineImageOfAsync 正常出�
 
   const afterTmp = readdirSync(tmpdir()).filter((n) => n.startsWith("yugang-img-") && !beforeTmp.has(n));
   assert.deepEqual(afterTmp, [], "所有调用级临时目录必须在 finally 中清理");
+});
+
+test("图像工作线程：EXIF orientation 自动转正覆盖全 op，小图带旋转禁止原字节直通，无旋转仍直通", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-exif-img-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // 造 200x100 左半红、右半蓝原始图，并写入 EXIF orientation=6（顺时针 90° 后应为 100x200、上半红下半蓝）
+  const W = 200;
+  const H = 100;
+  const raw = Buffer.alloc(W * H * 3);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = (y * W + x) * 3;
+      if (x < W / 2) {
+        raw[idx] = 230;
+        raw[idx + 1] = 20;
+        raw[idx + 2] = 20;
+      } else {
+        raw[idx] = 20;
+        raw[idx + 1] = 20;
+        raw[idx + 2] = 230;
+      }
+    }
+  }
+
+  const rotatedPath = join(dir, "orient6.jpg");
+  const rotatedBytes = await sharp(raw, { raw: { width: W, height: H, channels: 3 } })
+    .withMetadata({ orientation: 6 })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+  writeFileSync(rotatedPath, rotatedBytes);
+  assert.ok(rotatedBytes.length < 50 * 1024, "测试原图应 <50KB 以验证直通闸门");
+
+  const assertTopRedBottomBlue = async (buf: Buffer, label: string, expectedW: number, expectedH: number) => {
+    const meta = await sharp(buf).metadata();
+    assert.equal(meta.width, expectedW, `${label}: 转正后宽度应为 ${expectedW}`);
+    assert.equal(meta.height, expectedH, `${label}: 转正后高度应为 ${expectedH}`);
+    assert.ok(!meta.orientation || meta.orientation === 1, `${label}: 输出应剥离 EXIF orientation`);
+    const { data, info } = await sharp(buf).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const midX = Math.floor(info.width / 2);
+    const topY = Math.floor(info.height * 0.25);
+    const botY = Math.floor(info.height * 0.75);
+    const topOff = (topY * info.width + midX) * info.channels;
+    const botOff = (botY * info.width + midX) * info.channels;
+    assert.ok(data[topOff]! > 180 && data[topOff + 2]! < 80, `${label}: 顶部像素应偏红`);
+    assert.ok(data[botOff + 2]! > 180 && data[botOff]! < 80, `${label}: 底部像素应偏蓝`);
+  };
+
+  // 1) shrink：即使 <50KB，带 orientation=6 也不得直通原字节，必须转正
+  const shrunk = await shrinkViaWorkerAsync(rotatedPath);
+  assert.equal(shrunk.ok, true);
+  if (shrunk.ok) {
+    const outBuf = Buffer.from(shrunk.b64, "base64");
+    assert.equal(outBuf.equals(rotatedBytes), false, "带 EXIF 旋转的小 JPEG 不得原字节直通");
+    await assertTopRedBottomBlue(outBuf, "shrink", 100, 200);
+  }
+
+  // 2) look：长边归 1280，竖图比例应为 640x1280
+  const looked = await lookShrinkViaWorkerAsync(rotatedPath);
+  assert.ok(looked);
+  await assertTopRedBottomBlue(looked, "look", 640, 1280);
+
+  // 3) init：按转正后 100x200 做 16 像素向下对齐 → 96x192 PNG
+  const inited = await normalizeInitViaWorkerAsync(rotatedPath);
+  assert.ok(inited && inited.subarray(0, 8).equals(PNG_HEAD));
+  await assertTopRedBottomBlue(inited, "init", 96, 192);
+
+  // 4) jpeg：不缩放转正 → 100x200
+  const jpeged = await toJpegViaWorkerAsync(rotatedPath);
+  assert.ok(jpeged);
+  await assertTopRedBottomBlue(jpeged, "jpeg", 100, 200);
+
+  // 5) 无旋转小 JPEG 仍原字节直通
+  const normalPath = join(dir, "normal.jpg");
+  const normalBytes = await sharp(raw, { raw: { width: W, height: H, channels: 3 } })
+    .jpeg({ quality: 80 })
+    .toBuffer();
+  writeFileSync(normalPath, normalBytes);
+  const passThrough = await shrinkViaWorkerAsync(normalPath);
+  assert.equal(passThrough.ok, true);
+  if (passThrough.ok) {
+    assert.equal(Buffer.from(passThrough.b64, "base64").equals(normalBytes), true, "无旋转小 JPEG 应原字节直通");
+  }
+});
+
+test("图像工作线程：常驻复用同一 worker_threads、空闲超时自动回收且下次请求懒重建", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-worker-idle-"));
+  t.after(async () => {
+    setImageWorkerIdleMsForTest(undefined);
+    await shutdownImageWorker();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const imgPath = join(dir, "tiny.png");
+  writeFileSync(
+    imgPath,
+    await sharp({
+      create: { width: 120, height: 80, channels: 4, background: { r: 80, g: 160, b: 90, alpha: 1 } },
+    })
+      .png()
+      .toBuffer(),
+  );
+
+  await shutdownImageWorker();
+  setImageWorkerIdleMsForTest(120);
+  const startBase = getImageWorkerStateForTest().starts;
+  assert.equal(getImageWorkerStateForTest().active, false);
+
+  // 连续两次调用应复用同一个常驻线程（starts 只 +1）
+  const r1 = await shrinkViaWorkerAsync(imgPath);
+  const r2 = await toJpegViaWorkerAsync(imgPath);
+  assert.equal(r1.ok, true);
+  assert.ok(r2 && r2.length > 0);
+  assert.equal(getImageWorkerStateForTest().starts, startBase + 1, "连续请求应复用同一工作线程");
+  assert.equal(getImageWorkerStateForTest().active, true);
+  assert.equal(getImageWorkerStateForTest().pending, 0);
+
+  // 等待超过空闲回收窗口，线程应自动退出释放
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  assert.equal(getImageWorkerStateForTest().active, false, "空闲超时后工作线程应自动回收");
+
+  // 回收后再次请求应懒重建并正常出图
+  const r3 = await lookShrinkViaWorkerAsync(imgPath);
+  assert.ok(r3 && r3.length > 0);
+  assert.equal(getImageWorkerStateForTest().starts, startBase + 2, "回收后再次请求应按需重建新工作线程");
 });
