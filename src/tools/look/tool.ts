@@ -242,7 +242,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
  * 魔数核对扩展名。任何一环不过都以 tool 错误拒绝，绝不把越界/超限/伪装文件读进来。
  * 返回的 real 是解算后的真实路径，调用方以它继续压图/读取。
  */
-function readLookImage(
+export function readLookImage(
   root: string,
   full: string,
   ref: string,
@@ -574,7 +574,7 @@ export function extractPositivePrompt(entries: readonly PngTextEntry[]): string 
 
 /** 拆成出站条目：单条 ≤1800、最多 8 条；优先在换行处切，保留可读换行。
  *  总长已在 formatPngMetadata 把住（≤12000），8×1800 足够容纳，不会丢尾。 */
-function splitOutboundText(text: string): string[] {
+export function splitOutboundText(text: string): string[] {
   const chunks: string[] = [];
   let rest = text;
   while (rest.length > 0 && chunks.length < OUTBOUND_MAX_ITEMS) {

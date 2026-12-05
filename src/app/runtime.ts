@@ -21,7 +21,7 @@ import { DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYN
 import { addFishProvider, createFishModels } from "../model/models.ts";
 import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } from "../model/config.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
-import { isLookDisabled } from "../tools/look/tool.ts";
+import { isLookDisabled, formatPngMetadata, readLookImage, splitOutboundText } from "../tools/look/tool.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
 import { parseDrawCommand, runLocalDrawCommand, scrubRecentMessageFromMaps } from "./local-draw-command.ts";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -1880,7 +1880,9 @@ async function runEvalCommand(
 }
 
 async function handleCommand(msg: IncomingMessage): Promise<string | null> {
-  if (!msg.text.startsWith("/")) return null;
+  const textWithoutImgTags = msg.text.replace(/\[图片\s+[^\]]+\]/g, "").trim();
+  const isMetaCmd = /^\/meta$/i.test(textWithoutImgTags);
+  if (!msg.text.startsWith("/") && !isMetaCmd) return null;
   const isMaster = String(msg.userId) === config.master;
   // /评 特判（master 判定之前，T6 决策 11）：群内非主人回 eval_rejected；私聊非主人静默
   //（返回 null 落回闸前链路，gate 对陌生人私聊零回应，不违反私聊硬约束）
@@ -1901,6 +1903,50 @@ async function handleCommand(msg: IncomingMessage): Promise<string | null> {
   }
   if (!isMaster) return null;
   const conv = await conversationFor(msg.chatKey); // 切换前先定回执落点
+  // /meta 机械命令（仅主人，闸前纯本地提取 PNG 正向 prompt，不进云端主模型、零 base64 注入）：
+  if (isMetaCmd) {
+    scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+    const refs: string[] = [];
+    for (const ref of msg.quoted?.images ?? []) {
+      if (ref && !refs.includes(ref)) refs.push(ref);
+    }
+    if (refs.length === 0) {
+      for (const match of msg.text.matchAll(IMAGE_REF_PATTERN)) {
+        const ref = match[1] ?? "";
+        if (ref && !refs.includes(ref)) refs.push(ref);
+      }
+    }
+    let items: string[];
+    if (refs.length === 0) {
+      items = [fish.prompts.messages["cmd_meta_usage"] ?? "请引用一张 PNG 图片发 /meta"];
+    } else {
+      const targetRef = refs[0]!;
+      const root = resolve(config.mediaRoot);
+      const full = resolve(root, targetRef);
+      try {
+        const { bytes } = readLookImage(root, full, targetRef, 25 * 1024 * 1024, fish.prompts.messages, true);
+        const extracted = formatPngMetadata(
+          bytes,
+          targetRef,
+          fish.prompts.messages["look_metadata_empty"] ?? "这张 PNG 没有可读的正向 prompt",
+          fish.prompts.messages["look_metadata_invalid"] ?? "这不是可解析的 PNG 文件",
+        );
+        items = splitOutboundText(extracted);
+      } catch (err) {
+        items = [err instanceof Error ? err.message : (fish.prompts.messages["look_metadata_invalid"] ?? "无法解析 PNG")];
+      }
+    }
+    await fish.enqueue(conv.id, {
+      items,
+      quote: true,
+      quoteId: msg.messageId,
+      quoteForce: true,
+      at: Date.now(),
+      key: `cmd-meta:${msg.messageId ?? Date.now()}`,
+    });
+    await drainLoop();
+    return items[0] ?? "[meta]";
+  }
   // /draw 机械命令（仅主人，闸前直通本地无审查 Anima 链路，不进云端主模型）：
   // 命中后立即从 recent / recentBySender 剔除原文，防止后续群聊把敏感描述带给云端模型。
   const drawCommand = parseDrawCommand(msg.text);

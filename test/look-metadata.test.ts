@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { extractPositivePrompt, formatPngMetadata } from "../src/tools/look/tool.ts";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 /** 构造最小合法 PNG（含指定 tEXt 块，CRC 占位，decodePngText 不验 CRC）。 */
 function makePngWithText(entries: Array<{ keyword: string; text: string }>): Buffer {
@@ -93,4 +98,14 @@ test("formatPngMetadata：仅输出正向 Prompt，无正向或仅 workflow 时�
   const notPng = Buffer.from("not a png");
   const textInvalid = formatPngMetadata(notPng, "inbound/c.jpg", "EMPTY", "INVALID");
   assert.match(textInvalid, /^INVALID/);
+});
+
+test("runtime.ts /meta 接线守卫：位于 isMaster 之后、支持引用与带图并剔除 recent", () => {
+  const src = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+  const masterIdx = src.indexOf("if (!isMaster) return null;");
+  const metaIdx = src.indexOf("if (isMetaCmd)");
+  assert.ok(masterIdx > 0);
+  assert.ok(metaIdx > masterIdx, "/meta 必须在 isMaster 判定之后");
+  assert.match(src, /cmd_meta_usage/);
+  assert.match(src, /cmd-meta:/);
 });
