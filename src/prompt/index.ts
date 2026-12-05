@@ -46,6 +46,12 @@ export interface PromptSet {
   people: string;
   /** 表情包一级情绪词表（prompt/meme-tags.md 里一行一个词），打标与检索都只认这些。 */
   memeTags: string[];
+  /** 本地轻量画图模型专用系统提示词（/draw 机械命令，含 {{models}}/{{characters}}/{{styles}}）。 */
+  drawLlm: string;
+  /** 本地轻量画图模型参数校验失败自纠提示词（含 {{error}}）。 */
+  drawLlmRetry: string;
+  /** 本地轻量画图模型专用的 Anima draw 工具参数 Schema（来自 prompt/draw-llm-tool.json）。 */
+  drawLlmToolSchema: Record<string, unknown>;
   messages: Record<string, string>;
   /** 人格书：key 是人格名（prompt/personas/<名>.md 的文件名）。目录缺失/为空 → 空。 */
   personas: Record<string, PersonaBook>;
@@ -67,6 +73,9 @@ export function loadPrompts(root: string): PromptSet {
     ops: read(join(root, "ops.md")),
     people: read(join(root, "people.md")),
     memeTags: loadWordList(join(root, "meme-tags.md")),
+    drawLlm: read(join(root, "draw-llm.md")),
+    drawLlmRetry: read(join(root, "draw-llm-retry.md")),
+    drawLlmToolSchema: parseJsonObject(read(join(root, "draw-llm-tool.json")), join(root, "draw-llm-tool.json")),
     messages: parseMessageTable(read(join(root, "messages.md")), join(root, "messages.md")),
     personas: loadPersonas(join(root, "personas")),
   };
@@ -119,6 +128,14 @@ function read(path: string): string {
   return text;
 }
 
+function parseJsonObject(text: string, path: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${path} 必须是 JSON 对象`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
 /** `key: text` 一行一条，`#` 开头是注释。 */
 export function parseMessageTable(text: string, path = "messages.md"): Record<string, string> {
   const table: Record<string, string> = {};
@@ -158,6 +175,9 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "people.md",
     "meme-tags.md",
     "meme-retag.md",
+    "draw-llm.md",
+    "draw-llm-retry.md",
+    "draw-llm-tool.json",
     "messages.md",
   ];
   const personasDir = join(root, "personas");

@@ -17,6 +17,8 @@ import { auditPrompts, loadPrompts, parseMessageTable, renderTemplate } from "..
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, DISABLED_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
+import { DRAW_MODELS } from "../src/tools/draw/models.ts";
+import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
 import { REJECTION_CODES } from "../src/egress/policy.ts";
 import { runtimeTextOf } from "../src/qq/runtime-text.ts";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
@@ -136,6 +138,30 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   assert.ok(files.includes("meme-retag.md"), "auditPrompts 缺少 meme-retag.md");
   assert.ok(files.includes("slang-extract.md"), "auditPrompts 缺少 slang-extract.md");
   assert.ok(files.includes("slang-wiki-enrich.md"), "auditPrompts 缺少 slang-wiki-enrich.md");
+  assert.ok(files.includes("draw-llm.md"), "auditPrompts 缺少 draw-llm.md");
+  assert.ok(files.includes("draw-llm-retry.md"), "auditPrompts 缺少 draw-llm-retry.md");
+  assert.ok(files.includes("draw-llm-tool.json"), "auditPrompts 缺少 draw-llm-tool.json");
+});
+
+test("本地画图轻量模型提示词与工具 Schema 符合 Anima 专属约束", () => {
+  const prompts = loadPrompts(PROMPTS);
+  assert.match(prompts.drawLlm, /\{\{models\}\}/);
+  assert.match(prompts.drawLlm, /\{\{characters\}\}/);
+  assert.match(prompts.drawLlm, /\{\{styles\}\}/);
+  assert.match(prompts.drawLlmRetry, /\{\{error\}\}/);
+
+  const schema = prompts.drawLlmToolSchema as {
+    properties?: Record<string, { enum?: string[]; minItems?: number; maxItems?: number }>;
+  };
+  assert.ok(schema && typeof schema === "object" && schema.properties);
+  assert.equal(Object.hasOwn(schema.properties, "ref"), false, "Anima 本地画图 Schema 不得包含 ref");
+  assert.equal(schema.properties.characters?.minItems, 2);
+  assert.equal(schema.properties.characters?.maxItems, 2);
+
+  const expectedAnimaModels = [...DRAW_MODELS.values()]
+    .filter((spec) => getDrawBackend(spec.backendId)?.loraFamily === "anima")
+    .map((spec) => spec.key);
+  assert.deepEqual(schema.properties.model?.enum, expectedAnimaModels);
 });
 
 test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
