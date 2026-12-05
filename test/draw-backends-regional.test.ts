@@ -1108,4 +1108,43 @@ test("very_wide 提示词注入、多句并入首句、短语级 placement 去�
   }, deps);
   assert.ok(pTbCenter.includes("In the lower-left foreground, carrying."));
   assert.ok(pTbCenter.includes("In the upper-right, riding."));
+
+  // 5. SHIFTED_LAYOUT_PREFIXES 中性前缀与偏置同侧起手词均完整匹配去重，不截断也不双写
+  const pTbNeutralStarter = buildDualBasePrompt({
+    prompt: "2girls, piggyback",
+    layout: "top_bottom",
+    placement: "right",
+    parts: [
+      { text: "In the lower foreground, carrying", role: { inject: "claude_girl" } },
+      { text: "In the upper part, riding", role: { inject: "aigirls" } },
+    ],
+  }, deps);
+  assert.ok(pTbNeutralStarter.includes("In the lower foreground, claude_girl, carrying."));
+  assert.ok(pTbNeutralStarter.includes("In the upper part, aigirls, riding."));
+
+  const pTbSameSideStarter = buildDualBasePrompt({
+    prompt: "2girls, piggyback",
+    layout: "top_bottom",
+    placement: "right",
+    parts: [
+      { text: "In the lower-right foreground, carrying", role: { inject: "claude_girl" } },
+      { text: "In the upper-left, riding", role: { inject: "aigirls" } },
+    ],
+  }, deps);
+  assert.ok(pTbSameSideStarter.includes("In the lower-right foreground, claude_girl, carrying."));
+  assert.ok(pTbSameSideStarter.includes("In the upper-left, aigirls, riding."));
+  assert.ok(!pTbSameSideStarter.includes(", -right"));
+
+  const pFgSameSideStarter = buildDualBasePrompt({
+    prompt: "2girls, hug from behind",
+    layout: "foreground_background",
+    placement: "right",
+    parts: [
+      { text: "In the right foreground, standing", role: { inject: "claude_girl" } },
+      { text: "In the left background, hugging", role: { inject: "aigirls" } },
+    ],
+  }, deps);
+  assert.ok(pFgSameSideStarter.includes("In the right foreground, claude_girl, standing."));
+  assert.ok(pFgSameSideStarter.includes("In the left background, aigirls, hugging."));
+  assert.ok(!pFgSameSideStarter.includes("In the foreground, claude_girl, In the right foreground"));
 });

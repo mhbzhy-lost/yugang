@@ -7,7 +7,6 @@ import type {
   DrawBuildRequest,
   DrawBuiltGraph,
   DrawLoraRef,
-  DrawMultiFraming,
   DrawMultiLayout,
   DrawMultiPart,
   DrawPromptProfile,
@@ -392,7 +391,7 @@ export interface InteractionDraw {
   hd?: boolean;
   bypass?: string;
   pbypass?: string;
-  framing?: DrawMultiFraming;
+  framing?: "normal" | "wide";
   spacing?: "together" | "apart";
 }
 
@@ -528,7 +527,7 @@ interface MultiBuildInput {
   hd?: boolean;
   bypass?: string;
   pbypass?: string;
-  framing?: DrawMultiFraming;
+  framing?: "normal" | "wide";
   spacing?: "together" | "apart";
   modelFile?: string;
   loraMode?: AnimaLoraMode;

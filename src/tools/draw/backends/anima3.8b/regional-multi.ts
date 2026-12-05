@@ -96,21 +96,21 @@ const LAYOUT_SPECS: Readonly<
   top_bottom: [
     {
       prefix: "In the lower-left foreground,",
-      starter: /^(?:in\s+the\s+lower[\s-]+left(?:\s+foreground)?|in\s+the\s+lower\s+front|in\s+the\s+lower|on\s+the\s+bottom|at\s+the\s+bottom|below)\b(?:,\s*|\s+)?/i,
+      starter: /^(?:in\s+the\s+lower[\s-]+(?:left|right)(?:\s+foreground)?|in\s+the\s+lower\s+(?:foreground|front|part)|in\s+the\s+lower|on\s+the\s+bottom|at\s+the\s+bottom|below)\b(?:,\s*|\s+)?/i,
     },
     {
       prefix: "In the upper-right,",
-      starter: /^(?:in\s+the\s+upper[\s-]+right|in\s+the\s+upper|above|on\s+(?:the\s+)?top|at\s+the\s+top)\b(?:,\s*|\s+)?/i,
+      starter: /^(?:in\s+the\s+upper[\s-]+(?:left|right)(?:\s+(?:part|background))?|in\s+the\s+upper\s+(?:part|foreground|background)|in\s+the\s+upper|above|on\s+(?:the\s+)?top|at\s+the\s+top)\b(?:,\s*|\s+)?/i,
     },
   ],
   foreground_background: [
     {
       prefix: "In the left foreground,",
-      starter: /^(?:in\s+(?:the\s+)?(?:left\s+)?foreground|foreground)\b(?:,\s*|\s+)?/i,
+      starter: /^(?:in\s+(?:the\s+)?(?:(?:left|right)\s+)?foreground|foreground)\b(?:,\s*|\s+)?/i,
     },
     {
       prefix: "In the right background,",
-      starter: /^(?:in\s+(?:the\s+)?(?:right\s+)?background|background)\b(?:,\s*|\s+)?/i,
+      starter: /^(?:in\s+(?:the\s+)?(?:(?:left|right)\s+)?background|background)\b(?:,\s*|\s+)?/i,
     },
   ],
 };
