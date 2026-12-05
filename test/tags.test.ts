@@ -379,4 +379,22 @@ test("tags 文档与 Schema 契约：keyword 向后兼容，keywords / category 
   assert.ok(drawMd.includes("characters") && drawMd.includes("layout"));
   const guideText = lookupGuide("双人")!;
   assert.ok(guideText.includes("characters") && guideText.includes("layout"));
+
+  // schema.json / draw/TOOL.md / guides.ts 四向构图（placement + framing + spacing）与 prompt 分工一致性断言
+  const drawSchema = JSON.parse(readFileSync(join(REPO_ROOT, "src", "tools", "draw", "schema.json"), "utf8")) as {
+    parameters: { properties: Record<string, { enum?: unknown; description?: string }> };
+  };
+  const placementProp = drawSchema.parameters.properties["placement"];
+  assert.deepEqual(placementProp?.enum, ["center", "left", "right"]);
+  assert.match(placementProp?.description ?? "", /left/);
+  assert.match(placementProp?.description ?? "", /right/);
+  assert.match(placementProp?.description ?? "", /center/);
+  assert.match(drawSchema.parameters.properties["prompt"]?.description ?? "", /placement/);
+  assert.match(drawSchema.parameters.properties["framing"]?.description ?? "", /placement/);
+  assert.match(drawSchema.parameters.properties["spacing"]?.description ?? "", /placement/);
+  for (const needle of ['placement="left"', 'placement="right"', 'placement="center"', 'framing="wide"', 'spacing="apart"']) {
+    assert.ok(drawMd.includes(needle), `draw/TOOL.md 缺四向构图说明：${needle}`);
+  }
+  assert.ok(guideText.includes("placement") && guideText.includes("framing") && guideText.includes("spacing"));
+  assert.ok(guideText.includes("left") && guideText.includes("right") && guideText.includes("center"));
 });

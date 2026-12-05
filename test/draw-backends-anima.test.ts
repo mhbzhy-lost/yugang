@@ -67,6 +67,7 @@ test("anima2.9b 默认 2.9V8、可切 MiaoMiao 且仍使用 AnimaLoRARemapTagLoa
   assert.equal(anima29bBackend.loraFamily, "anima");
   assert.equal(anima29bBackend.defaultModelFile, "2.9V8.safetensors");
   assert.equal(anima29bBackend.capabilities.modes.multi, true);
+  assert.equal(anima29bBackend.capabilities.placement, true);
 
   const gMiao = anima29bBackend.buildGraph({
     mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false,
@@ -118,6 +119,7 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   assert.equal(anima2bBackend.capabilities.framing, false);
   assert.equal(anima2bBackend.capabilities.spacing, false);
   assert.equal(anima2bBackend.capabilities.layout, false);
+  assert.equal(anima2bBackend.capabilities.placement, false);
 
   const gFast = anima2bBackend.buildGraph({
     mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false,

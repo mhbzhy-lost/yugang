@@ -12,7 +12,7 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 - Krea2 族（`Krea 2 Anime-tuned`，Krea 2 Anime-tuned）：吃英文 danbooru tag/短语（逗号分隔，支持 `-tag` 行内排除，后端内置 Capgen 自动装配为模型训练风格长句）；默认 2 步 Raw + 6 步 Turbo 混合出图，`fast` 走 8 步纯 Turbo；支持单人/快速/改图/高清，不支持 `characters` 双人与 `style`（传 `character` 时仅注入外观描述、不挂 LoRA）。
 
 **重要（双人 vs 3+ 人/风格双人）**：
-- **Anima 族双人同框（默认首选）**：直接传 `characters`（恰好 2 项）与可选 `layout`（`left_right` / `top_bottom` / `foreground_background`）、`framing`、`spacing`。全双人统一走 RS 注意力区域隔离：1-LoRA/2-LoRA 交叠框隔离，同 LoRA/0-LoRA 共享权重注意力隔离。
+- **Anima 族双人同框（默认首选）**：直接传 `characters`（恰好 2 项）与可选 `layout`（`left_right` / `top_bottom` / `foreground_background`）、`framing`、`spacing`、`placement`。全双人统一走 RS 交叠框 + delay6 注意力隔离，同/0-LoRA 共享权重。
 - **3+ 人或带全局 `style` 画双人**：因 `characters` 限 2 项且与 `style` 互斥，改走默认单管线并在 `prompt` 写 4 段式结构（详见下方「双人 / 多人」章节）。
 
 不同底模支持的模式与能力不同；若所选底模不支持某项模式或参数（如快速模式、改图、高清、双人同框、某模式下的 style 或双人构图参数），工具会在提交前直接返回明确拒绝原因，不会静默降级——按提示换底模、去掉对应参数或调整写法后重试即可。
@@ -68,9 +68,16 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 - `layout: "foreground_background"`：前后景 / 背后抱 / 侧卧遮挡（`characters[0]` 在左前景 `In the left foreground, ...`，`characters[1]` 在右后景 `In the right background, ...`）。
 
 `characters` 调用规则：
-1. **顶层 `prompt` 不双写外貌**：只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 互动动作/视角 + 公共场景与光线；单人动作、表情、服装与普通人外貌只写进各自 `characters[].description`。
+1. **顶层 `prompt` 与 `description` 分工**：公共互动（如 `holding hands, walking together`）与大环境主写顶层 `prompt`（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）；每人 `description` 只聚焦本人外貌（无 LoRA 时）/ 服饰 / 神态 / 简短姿态，不要抄写背景或构图词，也不要在两人里堆砌长段重复互动动作（防止宽屏生出第三人）。
 2. **角色 LoRA 填写**：有 LoRA 的角色填 `characters[i].character=<key>`（无需在 description 重复官方发色/瞳色），普通人或跨族降级角色省略 `character` 并把外貌写进 `description`。
-3. **统一 RS 注意力区域隔离**：全双人统一走 RS 注意力区域隔离（1-LoRA/2-LoRA 交叠框隔离，同 LoRA/0-LoRA 共享权重注意力隔离）。`characters` 与顶层 `character`、`style`、`ref`、`fast` 互斥。
+3. **统一 RS 注意力隔离**：全双人统一走 RS 交叠框 + delay6 注意力隔离（同/0-LoRA 共享权重）。`characters` 与顶层 `character`、`style`、`ref`、`fast` 互斥。
+
+**四向构图速查（`framing` × `spacing` × `placement`）**：
+- **居中贴近/互动（默认）**：`framing="normal"` + `spacing="together"` + `placement="center"`（均可省略）。
+- **居中远景**：`framing="wide"` + `spacing="together"` + `placement="center"`。
+- **整体偏左 / 偏右（另一侧大景留白）**：必传 `placement="left"` 或 `placement="right"`（不可只写在 prompt 里不传 `placement`，大景配合 `framing="wide"`）；顶层 `prompt` 写清另一侧大片环境并注明空旷/少人（如 `wide quiet street`），不要写 `centered`、`symmetrical` 或 `crowd` / `pedestrians`（防留白区长路人）。
+- **分列画面两边（中间留景）**：`spacing="apart"`（`placement="center"` 保持默认），大景配合 `framing="wide"`。
+- **正例（16:9 偏右牵手逛街）**：`ratio="16:9"`, `framing="wide"`, `spacing="together"`, `placement="right"`, `prompt: "2girls, holding hands, walking together, wide quiet street taking up the left side of the frame, girls on the right side, warm sunlight"`, `characters: [{ character: "...", description: "white cardigan, gentle smile" }, { character: "...", description: "dark jacket, looking at partner" }]`。
 
 ### 方式 B：3+ 人、挂 `style` 画双人，或不支持 `characters` 的底模（4 段式 `prompt`）
 当画 3+ 人、需要挂全局 `style` 画双人、或所选底模不支持 `characters` 时，不传 `characters`，**不要把两个人的外貌词混成一锅逗号 tag 汤**，严格按以下 4 段式英文结构写 `prompt`：

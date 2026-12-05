@@ -15,7 +15,7 @@ import { ComfyBusy, ComfyExecutionFailed, execGraph, runExclusive, uploadRefImag
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend, validateAllDrawBackends } from "./backends/registry.ts";
 import { resolveDrawModel, resolveDrawModelByFile } from "./models.ts";
-import type { DrawLoraRef, DrawMode, DrawMultiLayout, DrawMultiPart, DrawRatio, DrawRoleInput } from "./backends/types.ts";
+import type { DrawLoraRef, DrawMode, DrawMultiLayout, DrawMultiPart, DrawMultiPlacement, DrawRatio, DrawRoleInput } from "./backends/types.ts";
 
 interface DrawArgs {
   prompt: string;
@@ -30,6 +30,7 @@ interface DrawArgs {
   layout?: DrawMultiLayout;
   framing?: "normal" | "wide";
   spacing?: "together" | "apart";
+  placement?: DrawMultiPlacement;
 }
 
 type RoundState = { round: unknown; pending: boolean; submitted: boolean; used: boolean };
@@ -98,11 +99,12 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (
         (args.framing !== undefined && !["normal", "wide"].includes(args.framing)) ||
         (args.spacing !== undefined && !["together", "apart"].includes(args.spacing)) ||
-        (args.layout !== undefined && !["left_right", "top_bottom", "foreground_background"].includes(args.layout))
+        (args.layout !== undefined && !["left_right", "top_bottom", "foreground_background"].includes(args.layout)) ||
+        (args.placement !== undefined && !["center", "left", "right"].includes(args.placement))
       ) {
         throw new Error(deps.prompts.messages["draw_composition"] ?? "draw_composition");
       }
-      if (args.characters === undefined && (args.framing !== undefined || args.spacing !== undefined || args.layout !== undefined)) {
+      if (args.characters === undefined && (args.framing !== undefined || args.spacing !== undefined || args.layout !== undefined || args.placement !== undefined)) {
         throw new Error(deps.prompts.messages["draw_composition_multi"] ?? "draw_composition_multi");
       }
       if (args.characters !== undefined) {
@@ -167,7 +169,8 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (
         (args.framing !== undefined && !backend.capabilities.framing) ||
         (args.spacing !== undefined && !backend.capabilities.spacing) ||
-        (args.layout !== undefined && !backend.capabilities.layout)
+        (args.layout !== undefined && !backend.capabilities.layout) ||
+        (args.placement !== undefined && !backend.capabilities.placement)
       ) {
         throw new Error(deps.prompts.messages["draw_composition_unsupported"] ?? "draw_composition_unsupported");
       }
@@ -236,6 +239,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(refInputName ? { refInputName } : {}),
             ...(args.framing !== undefined ? { framing: args.framing } : {}),
             ...(args.spacing !== undefined ? { spacing: args.spacing } : {}),
+            ...(args.placement !== undefined ? { placement: args.placement } : {}),
             ...(bp?.bypass !== undefined ? { bypass: bp.bypass } : {}),
             ...(bp?.pbypass !== undefined ? { pbypass: bp.pbypass } : {}),
             ...(promptProfile ? { promptProfile } : {}),

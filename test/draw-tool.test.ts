@@ -73,6 +73,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
       framing: false,
       spacing: false,
       layout: false,
+      placement: false,
     },
     validateStartup() {},
     buildGraph(request): DrawBuiltGraph {
@@ -100,6 +101,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
       framing: true,
       spacing: true,
       layout: true,
+      placement: true,
     },
     extraModelFileFields: { CustomSDXLLoader: ["ckpt"] },
     validateStartup() {},
@@ -128,6 +130,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
       framing: false,
       spacing: false,
       layout: false,
+      placement: false,
     },
     validateStartup() {},
     buildGraph(request): DrawBuiltGraph {
@@ -361,6 +364,29 @@ test("全部 7 类严格能力预检：均在 onLongWork / onSubmitted 前拒绝
   assert.equal(orphanLayoutErr, h.prompts.messages["draw_composition_multi"]);
   assert.match(orphanLayoutErr, /layout/);
 
+  const placementUnsupportedErr = await h.expectReject({
+    prompt: "park",
+    characters: [{ description: "a" }, { description: "b" }],
+    placement: "right",
+  }, "conv-r1", "r1");
+  assert.equal(placementUnsupportedErr, h.prompts.messages["draw_composition_unsupported"]);
+  assert.match(placementUnsupportedErr, /placement/);
+
+  const badPlacementErr = await h.expectReject({
+    prompt: "park",
+    characters: [{ description: "a" }, { description: "b" }],
+    placement: "top",
+  }, "conv-r1", "r1");
+  assert.equal(badPlacementErr, h.prompts.messages["draw_composition"]);
+  assert.match(badPlacementErr, /placement/);
+
+  const orphanPlacementErr = await h.expectReject({
+    prompt: "park",
+    placement: "left",
+  }, "conv-r1", "r1");
+  assert.equal(orphanPlacementErr, h.prompts.messages["draw_composition_multi"]);
+  assert.match(orphanPlacementErr, /placement/);
+
   // 4. fake_sdxl 跨族无画风 LoRA
   h.setBackend("fake_sdxl");
   const styleBackendErr = await h.expectReject({ prompt: "1girl", style: "hsr" }, "conv-r1", "r1");
@@ -407,12 +433,14 @@ test("跨模型族角色 LoRA 自动降级纯 tag，同族带 LoRA，ref + fast 
     layout: "foreground_background",
     framing: "wide",
     spacing: "apart",
+    placement: "right",
   }, "conv-fam-3", "r1");
   const sdxlMulti = h.builds[2]!.request;
   assert.equal(sdxlMulti.mode, "multi");
   assert.equal(sdxlMulti.layout, "foreground_background");
   assert.equal(sdxlMulti.framing, "wide");
   assert.equal(sdxlMulti.spacing, "apart");
+  assert.equal(sdxlMulti.placement, "right");
   assert.equal(sdxlMulti.parts?.length, 2);
   assert.ok(sdxlMulti.parts?.[0]?.role?.inject.length);
   assert.equal(sdxlMulti.parts?.[0]?.role?.lora, undefined);
@@ -506,6 +534,8 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
   assert.equal(Object.hasOwn(props, "placement_x"), false);
   assert.equal(Object.hasOwn(props, "placement_y"), false);
   assert.equal(Object.hasOwn(props, "layout"), true);
+  assert.equal(Object.hasOwn(props, "placement"), true);
+  assert.deepEqual((props["placement"] as { enum?: unknown }).enum, ["center", "left", "right"]);
   assert.equal(existsSync(join(ROOT, "src", "tools", "draw", "interaction-presets.json")), false);
 
   const msgs = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "messages.json"), "utf8")) as Record<string, string>;
@@ -557,6 +587,7 @@ test("createDrawTool 启动期必调后端 validateStartup，坏契约后端立�
       framing: false,
       spacing: false,
       layout: false,
+      placement: false,
     },
     validateStartup() {
       throw new Error("draw workflow contract mismatch: tampered node");

@@ -2,6 +2,7 @@ import type { DrawStageNodeMap, Graph } from "../engine.ts";
 
 export type DrawMode = "single" | "fast" | "ref" | "multi";
 export type DrawMultiLayout = "left_right" | "top_bottom" | "foreground_background";
+export type DrawMultiPlacement = "center" | "left" | "right";
 export type DrawRatio = "1:1" | "3:4" | "4:3" | "2:3" | "3:2" | "9:16" | "16:9";
 export type DrawWorkingVariant = "draw" | "draw_fast" | "draw_interaction";
 
@@ -37,6 +38,7 @@ export interface DrawCapabilities {
   readonly framing: boolean;
   readonly spacing: boolean;
   readonly layout: boolean;
+  readonly placement: boolean;
 }
 
 export interface DrawBuildRequest {
@@ -58,6 +60,7 @@ export interface DrawBuildRequest {
   readonly refStrength?: number;
   readonly framing?: "normal" | "wide";
   readonly spacing?: "together" | "apart";
+  readonly placement?: DrawMultiPlacement;
   readonly bypass?: string;
   readonly pbypass?: string;
   readonly promptProfile?: DrawPromptProfile;

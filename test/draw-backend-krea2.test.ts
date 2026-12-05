@@ -29,6 +29,7 @@ test("krea2 能力声明与 Hybrid / fast / ref / hd / role 构图", () => {
     framing: false,
     spacing: false,
     layout: false,
+    placement: false,
   });
 
   // single（fast: false）：完整 Hybrid —— 2 步 Raw（cfg 2.5）+ 6 步 Turbo（cfg 1）

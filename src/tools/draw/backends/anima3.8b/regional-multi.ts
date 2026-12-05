@@ -3,6 +3,7 @@ import type { Graph, Link, Node } from "../../engine.ts";
 import type {
   DrawMultiLayout,
   DrawMultiPart,
+  DrawMultiPlacement,
   DrawPromptProfile,
 } from "../types.ts";
 
@@ -68,6 +69,7 @@ export interface RegionalMultiInput {
   readonly pbypass?: string;
   readonly framing?: "normal" | "wide";
   readonly spacing?: "together" | "apart";
+  readonly placement?: DrawMultiPlacement;
   readonly modelFile?: string;
   readonly loraMode?: "remap" | "native";
   readonly promptProfile?: DrawPromptProfile;
@@ -127,45 +129,87 @@ function assertValidCanvas(width: number, height: number): void {
   }
 }
 
-/** 计算轻量化 RS 注意力隔离布局参数：全模式统一交叠框+delay6（apart 互斥框），同/0-LoRA 适当提高隔离强度防同权重串件。 */
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+/** 计算轻量化 RS 注意力隔离布局参数：全模式统一交叠框+delay6（apart 互斥框），同/0-LoRA 适当提高隔离强度防同权重串件；wide 或偏置落位改用紧凑框避免宽屏生第三人。 */
 export function computeRsLayoutConfig(
   layout: DrawMultiLayout,
   spacing: "together" | "apart",
   isSharedOrZeroLora: boolean,
+  framing: "normal" | "wide" = "normal",
+  placement: DrawMultiPlacement = "center",
+  aspectRatio = 4 / 3,
 ): RsLayoutConfig {
   const spatialSeparation = isSharedOrZeroLora ? 0.95 : 0.9;
   const boundaryHoldSteps = isSharedOrZeroLora ? 4 : 3;
+  const isWideOrShifted = framing === "wide" || placement !== "center";
+  const isPortrait = aspectRatio < 1;
+
+  let pos0: RsRegionBox;
+  let pos1: RsRegionBox;
 
   if (layout === "left_right") {
-    return {
-      geometry: "box",
-      pos0: spacing === "apart"
-        ? { x: 0.24, y: 0.5, width: 0.44, height: 0.9 }
-        : { x: 0.33, y: 0.56, width: 0.58, height: 0.88 },
-      pos1: spacing === "apart"
-        ? { x: 0.76, y: 0.5, width: 0.44, height: 0.9 }
-        : { x: 0.67, y: 0.46, width: 0.58, height: 0.88 },
-      interactionPreset: "delay6",
-      spatialSeparation,
-      boundaryHoldSteps,
-    };
-  }
-
-  if (layout === "top_bottom") {
-    return {
-      geometry: "box",
-      pos0: { x: 0.36, y: 0.62, width: 0.62, height: 0.76 },
-      pos1: { x: 0.62, y: 0.36, width: 0.64, height: 0.72 },
-      interactionPreset: "delay6",
-      spatialSeparation,
-      boundaryHoldSteps,
-    };
+    if (spacing === "apart") {
+      if (placement === "left") {
+        pos0 = { x: 0.16, y: 0.52, width: 0.24, height: 0.84 };
+        pos1 = { x: 0.42, y: 0.52, width: 0.24, height: 0.84 };
+      } else if (placement === "right") {
+        pos0 = { x: 0.58, y: 0.52, width: 0.24, height: 0.84 };
+        pos1 = { x: 0.84, y: 0.52, width: 0.24, height: 0.84 };
+      } else if (framing === "wide") {
+        const w = isPortrait ? 0.36 : 0.32;
+        pos0 = { x: 0.2, y: 0.52, width: w, height: 0.84 };
+        pos1 = { x: 0.8, y: 0.52, width: w, height: 0.84 };
+      } else {
+        pos0 = { x: 0.24, y: 0.5, width: 0.44, height: 0.9 };
+        pos1 = { x: 0.76, y: 0.5, width: 0.44, height: 0.9 };
+      }
+    } else if (!isWideOrShifted) {
+      pos0 = { x: 0.33, y: 0.56, width: 0.58, height: 0.88 };
+      pos1 = { x: 0.67, y: 0.46, width: 0.58, height: 0.88 };
+    } else {
+      const w = isPortrait ? 0.36 : 0.28;
+      const h = 0.84;
+      const dx = isPortrait ? 0.11 : 0.085;
+      const cx = placement === "left"
+        ? (isPortrait ? 0.32 : 0.25)
+        : placement === "right"
+          ? (isPortrait ? 0.68 : 0.75)
+          : 0.5;
+      const y0 = placement === "left" ? 0.5 : 0.54;
+      const y1 = placement === "left" ? 0.54 : 0.5;
+      pos0 = { x: round3(cx - dx), y: y0, width: w, height: h };
+      pos1 = { x: round3(cx + dx), y: y1, width: w, height: h };
+    }
+  } else if (!isWideOrShifted) {
+    if (layout === "top_bottom") {
+      pos0 = { x: 0.36, y: 0.62, width: 0.62, height: 0.76 };
+      pos1 = { x: 0.62, y: 0.36, width: 0.64, height: 0.72 };
+    } else {
+      pos0 = { x: 0.36, y: 0.6, width: 0.64, height: 0.78 };
+      pos1 = { x: 0.64, y: 0.4, width: 0.64, height: 0.78 };
+    }
+  } else {
+    const w = isPortrait ? 0.44 : 0.34;
+    const dx = isPortrait ? 0.08 : 0.06;
+    const cx = placement === "left"
+      ? (isPortrait ? 0.33 : 0.26)
+      : placement === "right"
+        ? (isPortrait ? 0.67 : 0.74)
+        : 0.5;
+    if (layout === "top_bottom") {
+      pos0 = { x: round3(cx - dx), y: 0.62, width: w, height: 0.68 };
+      pos1 = { x: round3(cx + dx), y: 0.38, width: w, height: 0.64 };
+    } else {
+      pos0 = { x: round3(cx - dx), y: 0.58, width: w, height: 0.72 };
+      pos1 = { x: round3(cx + dx), y: 0.42, width: w, height: 0.72 };
+    }
   }
 
   return {
     geometry: "box",
-    pos0: { x: 0.36, y: 0.6, width: 0.64, height: 0.78 },
-    pos1: { x: 0.64, y: 0.4, width: 0.64, height: 0.78 },
+    pos0,
+    pos1,
     interactionPreset: "delay6",
     spatialSeparation,
     boundaryHoldSteps,
@@ -214,6 +258,7 @@ function buildSceneSegment(
     parts: readonly DrawMultiPart[];
     framing?: "normal" | "wide";
     spacing?: "together" | "apart";
+    placement?: DrawMultiPlacement;
     stripScoreTags?: boolean;
   },
   deps: DualPromptDeps,
@@ -239,7 +284,13 @@ function buildSceneSegment(
     args.spacing === "apart" && !/\bstanding\s+apart\b/i.test(normScene)
       ? "standing apart"
       : undefined;
-  const extras = [...framingExtra, spacingExtra].filter((s): s is string => Boolean(s));
+  const placementExtra =
+    args.placement === "left" && !/\bon\s+the\s+left\s+side\b|\bleft\s+side\s+of\s+the\s+frame\b/i.test(normScene)
+      ? "on the left side of the frame"
+      : args.placement === "right" && !/\bon\s+the\s+right\s+side\b|\bright\s+side\s+of\s+the\s+frame\b/i.test(normScene)
+        ? "on the right side of the frame"
+        : undefined;
+  const extras = [...framingExtra, spacingExtra, placementExtra].filter((s): s is string => Boolean(s));
   if (extras.length === 0) return normScene;
   const punctMatch = normScene.match(/([.!?]+)$/);
   const stem = punctMatch ? normScene.slice(0, -punctMatch[1].length).trimEnd() : normScene;
@@ -270,6 +321,7 @@ export function buildDualBasePrompt(
     layout: DrawMultiLayout;
     framing?: "normal" | "wide";
     spacing?: "together" | "apart";
+    placement?: DrawMultiPlacement;
     stripScoreTags?: boolean;
   },
   deps: DualPromptDeps,
@@ -356,7 +408,14 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   const lora1 = input.parts[1]?.role?.lora;
   const isSameLora = lora0 !== undefined && lora1 !== undefined && lora0.file === lora1.file;
   const isSharedOrZeroLora = (!lora0 && !lora1) || isSameLora;
-  const layoutCfg = computeRsLayoutConfig(layout, spacing, isSharedOrZeroLora);
+  const layoutCfg = computeRsLayoutConfig(
+    layout,
+    spacing,
+    isSharedOrZeroLora,
+    input.framing ?? "normal",
+    input.placement ?? "center",
+    input.width / input.height,
+  );
 
   const g = structuredClone(deps.singleTemplate);
   if (input.modelFile) g["1"].inputs.unet_name = input.modelFile;
@@ -396,6 +455,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       parts: input.parts,
       framing: input.framing,
       spacing: input.spacing,
+      placement: input.placement,
       stripScoreTags,
     },
     deps,
@@ -408,6 +468,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       layout,
       framing: input.framing,
       spacing: input.spacing,
+      placement: input.placement,
       stripScoreTags,
     },
     deps,

@@ -229,6 +229,124 @@ test("computeRsLayoutConfig：3 布局 × together/apart × 同/异 LoRA 全覆�
   }
 });
 
+test("computeRsLayoutConfig：normal/wide × center/left/right × together/apart × 横竖屏(16:9/4:3/9:16) × 3 布局全矩阵验证", () => {
+  const layouts: readonly DrawMultiLayout[] = ["left_right", "top_bottom", "foreground_background"];
+  const framings = ["normal", "wide"] as const;
+  const placements = ["center", "left", "right"] as const;
+  const spacings = ["together", "apart"] as const;
+  const ratios = [
+    { name: "16:9", value: 16 / 9, isPortrait: false },
+    { name: "4:3", value: 4 / 3, isPortrait: false },
+    { name: "9:16", value: 9 / 16, isPortrait: true },
+  ] as const;
+
+  for (const layout of layouts) {
+    for (const framing of framings) {
+      for (const placement of placements) {
+        for (const spacing of spacings) {
+          for (const ratio of ratios) {
+            for (const shared of [true, false]) {
+              const cfg = computeRsLayoutConfig(layout, spacing, shared, framing, placement, ratio.value);
+              const tag = `${layout}/${framing}/${placement}/${spacing}/${ratio.name}/shared=${shared}`;
+              assert.equal(cfg.geometry, "box", tag);
+              assert.equal(cfg.interactionPreset, "delay6", tag);
+              assert.equal(cfg.spatialSeparation, shared ? 0.95 : 0.9, tag);
+              assert.equal(cfg.boundaryHoldSteps, shared ? 4 : 3, tag);
+
+              for (const [idx, box] of [cfg.pos0, cfg.pos1].entries()) {
+                const left = box.x - box.width / 2;
+                const right = box.x + box.width / 2;
+                const top = box.y - box.height / 2;
+                const bottom = box.y + box.height / 2;
+                assert.ok(left >= -1e-9 && right <= 1 + 1e-9, `${tag} pos${idx} x越界 [${left}, ${right}]`);
+                assert.ok(top >= -1e-9 && bottom <= 1 + 1e-9, `${tag} pos${idx} y越界 [${top}, ${bottom}]`);
+                assert.ok(left >= 0.02 - 1e-9 && right <= 0.98 + 1e-9, `${tag} pos${idx} 左右留白不足 [${left}, ${right}]`);
+              }
+
+              const m = boxMetrics(cfg.pos0, cfg.pos1);
+              if (layout === "left_right" && spacing === "apart") {
+                assert.equal(m.overlapArea, 0, `${tag} apart 下必须严格无交叠`);
+                if (placement === "left") {
+                  assert.ok(cfg.pos1.x < 0.5 && cfg.pos1.x + cfg.pos1.width / 2 <= 0.55, `${tag} left/apart 应位于左半区`);
+                } else if (placement === "right") {
+                  assert.ok(cfg.pos0.x > 0.5 && cfg.pos0.x - cfg.pos0.width / 2 >= 0.45, `${tag} right/apart 应位于右半区`);
+                }
+              } else {
+                assert.ok(m.overlapArea > 0, `${tag} 应有正交叠区`);
+                assert.ok(m.exclusiveA > 0 && m.exclusiveB > 0, `${tag} 应各有独占区`);
+              }
+
+              // 横屏 together 时偏置必须让另一半区严格干净
+              if (!ratio.isPortrait && spacing === "together") {
+                if (placement === "right") {
+                  assert.ok(cfg.pos0.x - cfg.pos0.width / 2 >= 0.5, `${tag} 横屏偏右时左半区必须干净`);
+                } else if (placement === "left") {
+                  assert.ok(cfg.pos1.x + cfg.pos1.width / 2 <= 0.5, `${tag} 横屏偏左时右半区必须干净`);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // wide + center + together 的交叠区宽度显著小于 normal + center + together（消除宽屏第三人）
+  for (const ratio of [16 / 9, 4 / 3, 9 / 16]) {
+    const normalCfg = computeRsLayoutConfig("left_right", "together", false, "normal", "center", ratio);
+    const wideCfg = computeRsLayoutConfig("left_right", "together", false, "wide", "center", ratio);
+    const overlapW = (cfg: ReturnType<typeof computeRsLayoutConfig>) =>
+      Math.max(0, Math.min(cfg.pos0.x + cfg.pos0.width / 2, cfg.pos1.x + cfg.pos1.width / 2) - Math.max(cfg.pos0.x - cfg.pos0.width / 2, cfg.pos1.x - cfg.pos1.width / 2));
+    assert.ok(overlapW(wideCfg) < overlapW(normalCfg) * 0.7, `ratio=${ratio} wide 交叠宽度应显著小于 normal`);
+  }
+
+  // 关键档位精确值校验
+  assert.deepEqual(
+    computeRsLayoutConfig("left_right", "apart", false, "wide", "center", 16 / 9),
+    {
+      geometry: "box",
+      pos0: { x: 0.2, y: 0.52, width: 0.32, height: 0.84 },
+      pos1: { x: 0.8, y: 0.52, width: 0.32, height: 0.84 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.9,
+      boundaryHoldSteps: 3,
+    },
+  );
+  assert.deepEqual(
+    computeRsLayoutConfig("left_right", "apart", false, "normal", "left", 16 / 9),
+    {
+      geometry: "box",
+      pos0: { x: 0.16, y: 0.52, width: 0.24, height: 0.84 },
+      pos1: { x: 0.42, y: 0.52, width: 0.24, height: 0.84 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.9,
+      boundaryHoldSteps: 3,
+    },
+  );
+  assert.deepEqual(
+    computeRsLayoutConfig("left_right", "apart", false, "normal", "right", 16 / 9),
+    {
+      geometry: "box",
+      pos0: { x: 0.58, y: 0.52, width: 0.24, height: 0.84 },
+      pos1: { x: 0.84, y: 0.52, width: 0.24, height: 0.84 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.9,
+      boundaryHoldSteps: 3,
+    },
+  );
+  assert.deepEqual(
+    computeRsLayoutConfig("left_right", "together", false, "wide", "right", 16 / 9),
+    {
+      geometry: "box",
+      pos0: { x: 0.665, y: 0.54, width: 0.28, height: 0.84 },
+      pos1: { x: 0.835, y: 0.5, width: 0.28, height: 0.84 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.9,
+      boundaryHoldSteps: 3,
+    },
+  );
+});
+
 test("buildRegionalMultiGraph：先校验再钳制 LoRA 权重且非法画布（%16 / <64 / >4096）抛错", () => {
   const deps = makeDeps();
   for (const [badW, badH] of [
@@ -748,4 +866,77 @@ test("buildSceneSegment：场景句末带 . / ! 时 framing/spacing 逗号并入
   assert.ok(pos11.includes("2girls, standing in a sunlit park, wide shot, full body, standing apart."));
   assert.ok(!pos11.includes("park. wide shot"));
   assert.ok(pos25.includes("2girls, standing in a sunlit park, wide shot, full body, standing apart. On the left, smiling. On the right, waving."));
+});
+
+test("buildDualBasePrompt & buildRegionalMultiGraph：placement left/right 方位词注入、去重、句末标点与 RS 框联动", () => {
+  const deps = makeDeps();
+
+  // 1. placement="right" / "left" 自动追加方位短语并保留句末标点
+  const pRightDot = buildDualBasePrompt({
+    prompt: "2girls, holding hands, walking on wide quiet street.",
+    layout: "left_right",
+    framing: "wide",
+    placement: "right",
+    parts: [{ text: "smiling" }, { text: "looking at viewer" }],
+  }, deps);
+  assert.equal(
+    pRightDot,
+    "2girls, holding hands, walking on wide quiet street, wide shot, full body, on the right side of the frame. On the left, smiling. On the right, looking at viewer.",
+  );
+
+  const pLeftBang = buildDualBasePrompt({
+    prompt: "2girls, sitting on a bench!",
+    layout: "left_right",
+    placement: "left",
+    parts: [{ text: "reading" }, { text: "drinking tea" }],
+  }, deps);
+  assert.equal(
+    pLeftBang,
+    "2girls, sitting on a bench, on the left side of the frame! On the left, reading. On the right, drinking tea.",
+  );
+
+  // 2. 已有方位表达时不重复追加；center/undefined 不追加
+  const pRightDedup = buildDualBasePrompt({
+    prompt: "2girls, wide street on the left, girls on the right side.",
+    layout: "left_right",
+    placement: "right",
+    parts: [{ text: "a" }, { text: "b" }],
+  }, deps);
+  assert.ok(!pRightDedup.includes("on the right side of the frame"));
+  assert.equal(pRightDedup.match(/right side/gi)?.length, 1);
+
+  const pLeftDedup = buildDualBasePrompt({
+    prompt: "2girls, girls on the left side of the frame.",
+    layout: "left_right",
+    placement: "left",
+    parts: [{ text: "a" }, { text: "b" }],
+  }, deps);
+  assert.equal(pLeftDedup.match(/left side/gi)?.length, 1);
+
+  const pCenter = buildDualBasePrompt({
+    prompt: "2girls, walking.",
+    layout: "left_right",
+    placement: "center",
+    parts: [{ text: "a" }, { text: "b" }],
+  }, deps);
+  assert.ok(!pCenter.includes("side of the frame"));
+
+  // 3. buildRegionalMultiGraph 联动 16:9 + wide + right 到 RS 框与 Stage 1/2 prompt
+  const gRight = buildRegionalMultiGraph({
+    prompt: "2girls, holding hands, wide quiet street.",
+    width: 1280,
+    height: 720,
+    framing: "wide",
+    spacing: "together",
+    placement: "right",
+    parts: [{ text: "silver hair" }, { text: "black hair" }],
+  }, deps);
+  assert.equal(gRight["303"]?.inputs.character1_x, 0.665);
+  assert.equal(gRight["303"]?.inputs.character1_y, 0.54);
+  assert.equal(gRight["303"]?.inputs.character1_width, 0.28);
+  assert.equal(gRight["303"]?.inputs.character2_x, 0.835);
+  assert.equal(gRight["303"]?.inputs.character2_y, 0.5);
+  assert.equal(gRight["303"]?.inputs.character2_width, 0.28);
+  assert.ok(String(gRight["11"]?.inputs.prompt).includes("wide shot, full body, on the right side of the frame."));
+  assert.ok(String(gRight["25"]?.inputs.text).includes("wide shot, full body, on the right side of the frame. On the left, silver hair. On the right, black hair."));
 });

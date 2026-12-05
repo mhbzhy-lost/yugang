@@ -81,6 +81,7 @@ export const krea2Backend: DrawBackend = {
     framing: false,
     spacing: false,
     layout: false,
+    placement: false,
   },
   validateStartup(): void {
     validateKrea2Template();

@@ -4,7 +4,7 @@
     "properties": {
       "prompt": {
         "type": "string",
-        "description": "画面描述。单人及 Krea 2 Anime-tuned 用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；Krea 2 内置 Capgen，支持 -tag 行内排除，禁止写自然语言长句）。传双人 characters 时，顶层 prompt 只写人数（非 2girls 时注明，如 1girl, 1boy 或 2boys）+ 互动动作/视角 + 公共场景与光影，单人外貌服饰只写进 characters[].description（勿在顶层 prompt 重复双写）。3+ 人或挂 style 画双人不传 characters 时，在 prompt 按「人数 tag + 场景 + 左右独立英文整句 + 互动」4 段式写。一律用英文、不要写中文，也不要堆质量词或在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
+        "description": "画面描述。单人及 Krea 2 Anime-tuned 用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；Krea 2 内置 Capgen，支持 -tag 行内排除，禁止写自然语言长句）。传双人 characters 时，顶层 prompt 只写人数（非 2girls 时注明，如 1girl, 1boy 或 2boys）+ 公共互动动作/视角 + 公共场景与光影；开启 framing=\"wide\" 或 placement=\"left\"/\"right\" 时，顶层 prompt 要写清另一侧大片留白场景主体（如 wide quiet street taking up the left side of the frame, girls on the right side）+ 公共互动（如 holding hands, walking together），不要写 crowd / pedestrians / centered / symmetrical（以免留白区长路人或与偏置打架）；单人外貌服饰只写进 characters[].description，勿在顶层重复双写。3+ 人或挂 style 画双人不传 characters 时，在 prompt 按「人数 tag + 场景 + 左右独立英文整句 + 互动」4 段式写。一律用英文、不要写中文，也不要堆质量词或在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
       },
       "model": {
         "type": "string",
@@ -51,7 +51,7 @@
             },
             "description": {
               "type": "string",
-              "description": "此人的动作、表情和服装（≤800 字）；普通人物还需描述外貌"
+              "description": "此人的外貌（无 LoRA 时）、服装、表情与简短姿态（≤800 字）；不要抄写场景、背景或构图词，也不要堆砌长段重复互动动作（公共互动主写顶层 prompt，避免宽屏生第三人）"
             }
           },
           "required": [
@@ -61,7 +61,7 @@
         },
         "minItems": 2,
         "maxItems": 2,
-        "description": "双人同框专用参数，恰好两项；每项写 description，可选 character 挂角色 LoRA。characters[0] 为左/左下前/左前景，characters[1] 为右/右上后/右后景；全双人统一走 RS 注意力区域隔离：1-LoRA/2-LoRA 交叠框隔离，同 LoRA/0-LoRA 共享权重注意力隔离。默认两人靠近；明确相隔且没有身体接触时才传 spacing=apart。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style、ref 和 fast"
+        "description": "双人同框专用参数，恰好两项；每项只写该角色本人的外貌/服装/表情/简短姿态，可选 character 挂角色 LoRA。characters[0] 为左/左下前/左前景，characters[1] 为右/右上后/右后景；全双人统一走 RS 交叠框 + delay6 注意力隔离，同/0-LoRA 共享权重。默认两人靠近；明确相隔且没有身体接触时传 spacing=apart；整体偏左/偏右必传 placement。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style、ref 和 fast"
       },
       "layout": {
         "type": "string",
@@ -90,7 +90,7 @@
           "normal",
           "wide"
         ],
-        "description": "仅双人可用。默认 normal：普通、中景或近景都在提示词描述。用户明确要求远景、全景环境为主时选 wide；此时 prompt 只写场景、光照和环境，两人的动作与关系写各自 description。不额外手写 wide shot 或 very wide shot"
+        "description": "仅双人可用。默认 normal：普通、中景或近景都在提示词描述。用户明确要求远景、全景或大景留白时选 wide（常配合 placement=\"left\"/\"right\" 或 spacing=\"apart\"）；此时顶层 prompt 写清另一侧大片留白环境主体（忌 crowd/pedestrians）与公共互动，每人 description 只写本人外貌服饰神态。不额外手写 wide shot 或 very wide shot"
       },
       "spacing": {
         "type": "string",
@@ -98,7 +98,16 @@
           "together",
           "apart"
         ],
-        "description": "仅双人可用。默认 together：两人靠近，适合牵手、拥抱、依偎。只有用户明确要求两人相隔且无身体接触动作时选 apart；不得把远景误解为两人彼此远离"
+        "description": "仅双人可用。默认 together：两人靠近，适合牵手、拥抱、依偎。只有用户明确要求两人分列画面两边（中间留景，配合 placement=\"center\"）或相隔且无身体接触动作时选 apart；不得把单纯远景或整体偏左/偏右（用 placement）误用为 apart"
+      },
+      "placement": {
+        "type": "string",
+        "enum": [
+          "center",
+          "left",
+          "right"
+        ],
+        "description": "仅双人 characters 可用，控制两人整体在画幅中的水平落位：默认 center（居中）；用户要求「人物偏左 / 右侧留大景」必传 left；要求「人物偏右 / 左侧留大景」必传 right（不可只写在 prompt 里不传 placement，否则区域框仍会强行居中）；要求「两人分列画面左右两边、中间留景」用 spacing=\"apart\" + placement=\"center\""
       }
     },
     "required": [

@@ -157,6 +157,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     framing: true,
     spacing: true,
     layout: true,
+    placement: true,
   });
   for (const [w, h] of Object.values(anima38bBackend.ratioSizes)) {
     assert.equal(w % 8, 0);
@@ -438,6 +439,28 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(String(multiDegraded.graph["301"]?.inputs.character2).includes("aigirls, blue hair"));
   assert.ok(String(multiDegraded.graph["25"]?.inputs.text).includes("claude_girl, orange hair"));
   assert.ok(String(multiDegraded.graph["25"]?.inputs.text).includes("aigirls, blue hair"));
+
+  // 16:9 wide + placement="right" 透传到 RS 框坐标与阶段提示词
+  const multiWideRight = anima38bBackend.buildGraph({
+    mode: "multi",
+    fast: false,
+    prompt: "2girls, holding hands, walking on wide quiet street",
+    width: 1280,
+    height: 720,
+    hd: false,
+    framing: "wide",
+    spacing: "together",
+    placement: "right",
+    parts: [
+      { text: "silver hair, smile" },
+      { text: "black hair, ponytail" },
+    ],
+  });
+  assert.equal(multiWideRight.graph["303"]?.inputs.character1_x, 0.665);
+  assert.equal(multiWideRight.graph["303"]?.inputs.character2_x, 0.835);
+  assert.equal(multiWideRight.graph["303"]?.inputs.character1_width, 0.28);
+  assert.ok(String(multiWideRight.graph["11"]?.inputs.prompt).includes("on the right side of the frame"));
+  assert.ok(String(multiWideRight.graph["25"]?.inputs.text).includes("on the right side of the frame."));
 });
 
 test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护 score_*/@artist/role.inject、支持剥离 score_*", async () => {

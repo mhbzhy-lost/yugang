@@ -790,6 +790,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
       framing: options.allowMulti,
       spacing: options.allowMulti,
       layout: options.allowMulti,
+      placement: options.allowMulti,
     },
     extraModelFileFields: {
       UltralyticsDetectorProvider: ["model_name"],
@@ -851,6 +852,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
             pbypass: request.pbypass,
             framing: request.framing,
             spacing: request.spacing,
+            placement: request.placement,
             modelFile,
             loraMode: options.loraMode,
             promptProfile: request.promptProfile,
