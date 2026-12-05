@@ -12,7 +12,7 @@
           "view",
           "metadata"
         ],
-        "description": "默认 view：调用视觉描述图片内容；明确要求提取 PNG prompt/workflow/管线等元数据时传 metadata，此模式只读 PNG 头并由宿主直接发到 QQ，不走视觉模型"
+        "description": "默认 view：调用视觉描述图片内容；明确要求提取 PNG 正向 prompt/提示词时传 metadata，此模式只读 PNG 头并提取正向 prompt 由宿主直接发到 QQ，不走视觉模型"
       }
     },
     "required": [

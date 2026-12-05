@@ -393,51 +393,183 @@ function maskSensitiveText(text: string): string {
     .replace(/\\\\[^\s"'<>|]*/g, "[path]");
 }
 
-function safeMetadataValue(value: unknown, depth = 0): unknown {
-  if (depth > 6) return "[depth omitted]";
-  if (typeof value === "string") {
-    const masked = maskSensitiveText(value);
-    return masked.length > 1200 ? `${masked.slice(0, 1200)}…[truncated]` : masked;
+function isNodeLink(value: unknown): value is [string, number] {
+  return Array.isArray(value) && value.length >= 2 && (typeof value[0] === "string" || typeof value[0] === "number");
+}
+
+function extractA1111Positive(text: string): string | null {
+  const cleaned = text.trim();
+  if (!cleaned) return null;
+  let cut = cleaned;
+  const negIdx = cut.search(/\r?\nNegative prompt:/i);
+  if (negIdx >= 0) cut = cut.slice(0, negIdx);
+  const stepsIdx = cut.search(/\r?\nSteps:\s*\d+/i);
+  if (stepsIdx >= 0) cut = cut.slice(0, stepsIdx);
+  const out = cut.trim();
+  return out.length > 0 ? out : null;
+}
+
+function extractNovelAiPositive(commentJson: string): string | null {
+  try {
+    const obj = JSON.parse(commentJson) as Record<string, unknown>;
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+    if (typeof obj.prompt === "string" && obj.prompt.trim()) return obj.prompt.trim();
+    const v4 = obj.v4_prompt as { caption?: { base_caption?: unknown } } | undefined;
+    if (typeof v4?.caption?.base_caption === "string" && v4.caption.base_caption.trim()) {
+      return v4.caption.base_caption.trim();
+    }
+  } catch { /* 非 JSON 忽略 */ }
+  return null;
+}
+
+const COMFY_SAMPLER_CLASSES = new Set([
+  "KSampler",
+  "KSamplerAdvanced",
+  "SamplerCustom",
+  "SamplerCustomAdvanced",
+  "CFGGuider",
+  "DualCFGGuider",
+  "BasicGuider",
+]);
+
+function extractComfyPositive(promptJson: string): string | null {
+  let graph: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(promptJson) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    graph = parsed as Record<string, unknown>;
+  } catch {
+    return null;
   }
-  if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
-  if (Array.isArray(value)) {
-    if (value.length > 80) return [...value.slice(0, 80).map((item) => safeMetadataValue(item, depth + 1)), "…[items truncated]"];
-    return value.map((item) => safeMetadataValue(item, depth + 1));
+
+  type ComfyNode = { class_type?: string; inputs?: Record<string, unknown>; _meta?: { title?: string } };
+  const nodeOf = (id: string | number): ComfyNode | undefined => {
+    const raw = graph[String(id)];
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as ComfyNode) : undefined;
+  };
+
+  // 从采样器/引导器的 positive（或 guider）入口反向追踪所有正向文本节点，严禁走 negative 边
+  const queue: string[] = [];
+  for (const raw of Object.values(graph)) {
+    const node = raw as ComfyNode;
+    if (!node || typeof node !== "object" || !node.inputs) continue;
+    const ct = node.class_type ?? "";
+    const isSampler = COMFY_SAMPLER_CLASSES.has(ct) || /sampler|guider/i.test(ct);
+    if (!isSampler) continue;
+    for (const key of ["positive", "guider", "conditioning"]) {
+      const val = node.inputs[key];
+      if (isNodeLink(val)) queue.push(String(val[0]));
+    }
   }
-  if (typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      if (isSensitiveKey(key)) {
-        out[key] = "[masked]";
-      } else if (["data", "mask", "character_masks"].includes(key) && typeof child === "string" && child.length > 200) {
-        out[key] = `[${child.length} chars omitted]`;
-      } else if (key === "character_masks" && Array.isArray(child)) {
-        out[key] = `[${child.length} masks omitted]`;
-      } else {
-        out[key] = safeMetadataValue(child, depth + 1);
+
+  const visited = new Set<string>();
+  const positives: string[] = [];
+  const pushUnique = (s: string) => {
+    const trimmed = s.trim();
+    if (!trimmed) return;
+    if (!positives.includes(trimmed)) positives.push(trimmed);
+  };
+
+  const resolveStringInput = (val: unknown, depth = 0): void => {
+    if (depth > 8) return;
+    if (typeof val === "string") {
+      pushUnique(val);
+      return;
+    }
+    if (isNodeLink(val)) {
+      const targetId = String(val[0]);
+      if (visited.has(targetId)) return;
+      visited.add(targetId);
+      const target = nodeOf(targetId);
+      if (!target?.inputs) return;
+      for (const [k, v] of Object.entries(target.inputs)) {
+        if (/negative|neg/i.test(k)) continue;
+        if (typeof v === "string" && /^(text|prompt|positive|string|value|clip_l|t5xxl|caption|string_[a-z0-9]+)$/i.test(k)) {
+          pushUnique(v);
+        } else if (isNodeLink(v) && !/model|clip|vae|latent|image|mask/i.test(k)) {
+          resolveStringInput(v, depth + 1);
+        }
       }
     }
-    return out;
+  };
+
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const node = nodeOf(id);
+    if (!node?.inputs) continue;
+    const ct = node.class_type ?? "";
+    const isTextNode = /TextEncode|Prompt|String|Capgen/i.test(ct);
+    for (const [k, v] of Object.entries(node.inputs)) {
+      if (/negative|neg/i.test(k)) continue;
+      if (isTextNode && /^(text|prompt|positive|clip_l|t5xxl|caption|string|value|text_[a-z0-9]+)$/i.test(k)) {
+        resolveStringInput(v, 0);
+      } else if (isNodeLink(v) && /^(conditioning|conditioning_\d+|positive|guider|text|prompt|string|string_[a-z0-9]+)$/i.test(k)) {
+        queue.push(String(v[0]));
+      }
+    }
   }
-  return String(value);
+
+  // 兜底：无标准采样器边时，扫描标题或字段明确标示 positive 的文本节点
+  if (positives.length === 0) {
+    for (const raw of Object.values(graph)) {
+      const node = raw as ComfyNode;
+      if (!node || typeof node !== "object" || !node.inputs) continue;
+      const title = node._meta?.title ?? "";
+      if (/negative|负向/i.test(title)) continue;
+      if (typeof node.inputs.positive === "string") pushUnique(node.inputs.positive);
+      else if (/CLIPTextEncode/i.test(node.class_type ?? "") && /positive|正向/i.test(title) && typeof node.inputs.text === "string") {
+        pushUnique(node.inputs.text);
+      }
+    }
+  }
+
+  return positives.length > 0 ? positives.join("\n") : null;
 }
 
-function summarizeMetadataValue(text: string): string {
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return JSON.stringify(safeMetadataValue(parsed), null, 2);
-  } catch {
-    return text;
+/** 从 PNG 文本块中仅提取正向 prompt（兼容 ComfyUI / A1111 / NovelAI / 通用 prompt 块）。 */
+export function extractPositivePrompt(entries: readonly PngTextEntry[]): string | null {
+  const byKey = new Map<string, string[]>();
+  for (const e of entries) {
+    const k = e.keyword.trim().toLowerCase();
+    const list = byKey.get(k);
+    if (list) list.push(e.text);
+    else byKey.set(k, [e.text]);
   }
-}
 
-/** 单个文本块渲染成一条可读元数据：清洗 + 遮蔽后按块上限截断（保留换行）。 */
-function renderMetadataEntry(keyword: string, text: string): string {
-  const value = maskSensitiveText(sanitizeMetadataText(summarizeMetadataValue(text)));
-  const head = `${keyword || "(unnamed)"}:\n`;
-  const room = Math.max(0, PNG_TEXT_LIMIT - head.length);
-  const body = value.length > room ? `${value.slice(0, room)}…[truncated]` : value;
-  return `${head}${body}`;
+  // 1. A1111 / WebUI / Forge
+  for (const text of byKey.get("parameters") ?? []) {
+    const pos = extractA1111Positive(text);
+    if (pos) return pos;
+  }
+
+  // 2. ComfyUI prompt graph（明确跳过 workflow 块）
+  for (const text of byKey.get("prompt") ?? []) {
+    const pos = extractComfyPositive(text);
+    if (pos) return pos;
+  }
+
+  // 3. NovelAI（Comment JSON / Description）
+  for (const text of byKey.get("comment") ?? []) {
+    const pos = extractNovelAiPositive(text);
+    if (pos) return pos;
+  }
+  for (const text of byKey.get("description") ?? []) {
+    if (text.trim()) return text.trim();
+  }
+
+  // 4. 通用正向 prompt 块（非 JSON 且非 negative）
+  for (const { keyword, text } of entries) {
+    const k = keyword.trim().toLowerCase();
+    if (/negative|neg|workflow/i.test(k)) continue;
+    if (/^(positive|positive_prompt|prompt)$/.test(k)) {
+      const trimmed = text.trim();
+      if (trimmed && !trimmed.startsWith("{")) return trimmed;
+    }
+  }
+
+  return null;
 }
 
 /** 拆成出站条目：单条 ≤1800、最多 8 条；优先在换行处切，保留可读换行。
@@ -464,25 +596,17 @@ function splitOutboundText(text: string): string[] {
   return chunks.length > 0 ? chunks : [text];
 }
 
-function formatPngMetadata(bytes: Buffer, ref: string, emptyText: string, invalidText: string): string {
+export function formatPngMetadata(bytes: Buffer, ref: string, emptyText: string, invalidText: string): string {
   const entries = decodePngText(bytes);
   const safeRef = sanitizeMetadataText(ref);
   if (entries === null) return `${invalidText}\nref: ${safeRef}`;
-  if (entries.length === 0) return `${emptyText}\nref: ${safeRef}`;
-  const parts: string[] = [`PNG 元数据（机械提取）\nref: ${safeRef}`];
-  let used = parts[0]!.length;
-  let dropped = 0;
-  for (const { keyword, text } of entries) {
-    const body = renderMetadataEntry(keyword, text);
-    if (used + body.length + 2 > PNG_METADATA_TOTAL) {
-      dropped++;
-      continue;
-    }
-    parts.push(body);
-    used += body.length + 2;
-  }
-  if (dropped > 0) parts.push(`…[还有 ${dropped} 块元数据超出长度上限，已省略]`);
-  return parts.join("\n\n").slice(0, PNG_METADATA_TOTAL);
+  const positive = extractPositivePrompt(entries);
+  if (!positive) return `${emptyText}\nref: ${safeRef}`;
+  const cleaned = maskSensitiveText(sanitizeMetadataText(positive));
+  const head = `正向 Prompt：\n`;
+  const room = Math.max(0, PNG_METADATA_TOTAL - head.length);
+  const body = cleaned.length > room ? `${cleaned.slice(0, room)}…[truncated]` : cleaned;
+  return `${head}${body}`;
 }
 
 /** 转述前压图：GIF 取首帧、长边归 1280px，输出 JPEG；失败返回 null。
