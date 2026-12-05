@@ -1906,6 +1906,8 @@ async function handleCommand(msg: IncomingMessage): Promise<string | null> {
   const drawCommand = parseDrawCommand(msg.text);
   if (drawCommand) {
     scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+    const cmdKey = String(msg.messageId ?? Date.now());
+    const sentStages = new Set<string>();
     const drawResult = await runLocalDrawCommand(
       {
         mediaRoot: config.mediaRoot,
@@ -1915,6 +1917,28 @@ async function handleCommand(msg: IncomingMessage): Promise<string | null> {
         drawBackend: () => fishConfig().config.drawBackend,
         comfyUrl: process.env.COMFYUI_URL,
         localDrawLlmUrl: process.env.LOCAL_DRAW_LLM_URL,
+        onWorking: (variant) => {
+          if (drawRemoteAbort.signal.aborted) return;
+          const workText = workingTextOf(variant);
+          if (!workText) return;
+          void fish.enqueue(conv.id, { items: [workText], at: Date.now(), key: `cmd-draw-work:${cmdKey}` })
+            .then(() => drainLoop())
+            .catch((error: unknown) => console.error("[fish] /draw working drain failed", error instanceof Error ? error.message : error));
+        },
+        onStage: (stage) => {
+          if (drawRemoteAbort.signal.aborted || sentStages.has(stage)) return;
+          sentStages.add(stage);
+          const stageKey = stage === "refine"
+            ? "draw_stage_refine"
+            : stage === "detail"
+              ? "draw_stage_detail"
+              : "draw_stage_sketch";
+          const stageText = fish.prompts.messages[stageKey] ?? "";
+          if (!stageText) return;
+          void fish.enqueue(conv.id, { items: [stageText], at: Date.now(), key: `cmd-draw-stage:${cmdKey}:${stage}` })
+            .then(() => drainLoop())
+            .catch((error: unknown) => console.error("[fish] /draw stage drain failed", error instanceof Error ? error.message : error));
+        },
         signal: drawRemoteAbort.signal,
       },
       { chatKey: msg.chatKey, command: drawCommand },

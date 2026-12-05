@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PromptSet } from "../prompt/index.ts";
-import { ComfyBusy, comfyUrl as normalizeComfyUrl, execGraph, runExclusive } from "../tools/draw/engine.ts";
-import type { DrawBackend } from "../tools/draw/backends/types.ts";
+import { ComfyBusy, comfyUrl as normalizeComfyUrl, execGraph, runExclusive, type DrawStage } from "../tools/draw/engine.ts";
+import type { DrawBackend, DrawWorkingVariant } from "../tools/draw/backends/types.ts";
 import {
   LocalDrawLlmError,
   LocalDrawSessionStore,
@@ -76,6 +76,10 @@ export interface LocalDrawCommandDeps {
   localDrawLlmUrl: string | undefined;
   fetchImpl?: typeof fetch;
   drawExec?: typeof execGraph;
+  /** 提交 ComfyUI 成功后触发起笔回执（对应 working_draw / working_draw_fast / working_draw_interaction）。 */
+  onWorking?: (variant: DrawWorkingVariant) => void;
+  /** ComfyUI WS 阶段进度回调（sketch / refine / detail）。 */
+  onStage?: (stage: DrawStage) => void;
   signal?: AbortSignal;
   log?: (msg: string) => void;
 }
@@ -148,13 +152,22 @@ export async function runLocalDrawCommand(
     const png = await runExclusive(async () => {
       if (!deps.drawEnabled()) throw new DrawDisabledBeforeSubmitError();
       const built = buildDrawGraph(plan.resolved);
+      const hasStageTracking = Boolean(
+        deps.onStage && (built.stageNodes?.length || (built.stageMap && Object.keys(built.stageMap).length > 0)),
+      );
       return await exec(comfyEndpoint, built.graph, {
         deadline: built.deadline,
         outputNode: built.outputNode,
         outputType: built.outputType,
         onSubmitted: () => {
           if (!deps.drawEnabled()) throw new DrawDisabledBeforeSubmitError();
+          deps.onWorking?.(built.workingVariant);
         },
+        ...(hasStageTracking ? {
+          onStage: deps.onStage,
+          ...(built.stageNodes?.length ? { stageNodes: built.stageNodes } : {}),
+          ...(built.stageMap ? { stageMap: built.stageMap } : {}),
+        } : {}),
         ...(plan.resolved.backend.extraModelFileFields
           ? { extraModelFileFields: plan.resolved.backend.extraModelFileFields }
           : {}),

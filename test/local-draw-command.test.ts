@@ -285,6 +285,42 @@ test("runLocalDrawCommand：规划期间热关 drawEnabled 拦截、在途 reset
   assert.equal(store.snapshot("c-err").turns.length, 0);
 });
 
+test("runLocalDrawCommand：提交 ComfyUI 时触发 onWorking 并透传 stageMap/onStage 进度回执", async () => {
+  const store = new LocalDrawSessionStore();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ldraw-stage-"));
+  const workingEvents: string[] = [];
+  const stageEvents: string[] = [];
+  let sawStageMap = false;
+
+  const res = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => true,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      fetchImpl: async () => okToolResponse({ prompt: "1girl, solo, silver hair", ratio: "3:4" }),
+      onWorking: (variant) => workingEvents.push(variant),
+      onStage: (stage) => stageEvents.push(stage),
+      drawExec: async (_base, _graph, opts) => {
+        opts?.onSubmitted?.();
+        sawStageMap = Boolean(opts?.stageMap && Object.keys(opts.stageMap).length > 0);
+        opts?.onStage?.("sketch");
+        opts?.onStage?.("refine");
+        opts?.onStage?.("detail");
+        return FAKE_PNG;
+      },
+    },
+    { chatKey: "c-stage", command: { kind: "draw", text: "银发少女" } },
+  );
+
+  assert.match(res.media ?? "", /^gen\/.+\.png$/);
+  assert.deepEqual(workingEvents, ["draw_interaction"]);
+  assert.equal(sawStageMap, true);
+  assert.deepEqual(stageEvents, ["sketch", "refine", "detail"]);
+});
+
 test("scrubRecentMessageFromMaps：按 messageId 与 arrivalSeq 精确剔除两表目标条目并保留其它消息", () => {
   const recentMap = new Map([
     ["qq:group:1", [
