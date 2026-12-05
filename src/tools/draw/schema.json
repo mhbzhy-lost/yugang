@@ -91,7 +91,7 @@
           "wide",
           "very_wide"
         ],
-        "description": "仅双人可用，三级景别微调：normal（默认中近景/特写，具体近景构图在提示词描述）、wide（初次要求远景/全景/大环境的默认档，全身+大景且脸部清晰，常配合 placement=\"left\"/\"right\" 或 spacing=\"apart\"）、very_wide（超远景/风景占绝对主体，用户明确要求「再远一点 / 人再小一点 / 风景更大 / 超远景」时使用）。开启 wide / very_wide 时顶层 prompt 写清另一侧大片留白环境主体（忌 crowd/pedestrians）与公共互动，每人 description 只写本人外貌服饰神态；不要额外手写 wide shot、very wide shot 或 close-up"
+        "description": "仅双人可用，三级景别微调：normal（默认中近景/特写，具体近景构图在提示词描述）、wide（初次要求远景/全景/大环境的默认档，全身+大景且脸部清晰，常配合 placement=\"left\"/\"right\" 或 spacing=\"apart\"）、very_wide（超远景/风景占绝对主体，用户明确要求「再远一点 / 人再小一点 / 风景更大 / 超远景」时使用）。开启 wide / very_wide 时顶层 prompt 写清另一侧大片留白环境主体（忌 crowd/pedestrians）与公共互动，每人 description 只写本人外貌服饰神态；注意 very_wide 容易默认出背影，若要正面露脸或朝镜头走来须把 looking at viewer, front view（或 three-quarter view / walking towards viewer）写进顶层 prompt（只写在单人 description 拧不过背影先验），要背影再写 from behind；不要额外手写 wide shot、very wide shot 或 close-up"
       },
       "spacing": {
         "type": "string",
