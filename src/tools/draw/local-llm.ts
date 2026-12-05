@@ -306,6 +306,21 @@ async function requestCompletion(
   }
 }
 
+const HAN_RE = /\p{Script=Han}/u;
+
+function assertPureEnglishTags(args: DrawArgs): void {
+  if (typeof args.prompt === "string" && HAN_RE.test(args.prompt)) {
+    throw new Error("prompt contains Chinese characters; translate all descriptions into pure English Danbooru tags");
+  }
+  if (Array.isArray(args.characters)) {
+    for (const part of args.characters) {
+      if (part && typeof part.description === "string" && HAN_RE.test(part.description)) {
+        throw new Error("characters[].description contains Chinese characters; translate into pure English Danbooru tags");
+      }
+    }
+  }
+}
+
 /** 将中文自然语言描述经本地轻量 LLM 规划为通过预检的 Anima 画图请求（不提前写 store）。 */
 export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDrawPlanResult> {
   const baseUrl = localDrawLlmUrl(input.llmUrl);
@@ -338,6 +353,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
       lastError = extracted.error;
     } else {
       try {
+        assertPureEnglishTags(extracted.args);
         const resolved = resolveDrawRequest(extracted.args, {
           messages: input.prompts.messages,
           drawBackend: input.drawBackend,
