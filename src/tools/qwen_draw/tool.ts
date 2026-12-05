@@ -117,6 +117,7 @@ export function createQwenDrawTool(manifest: ToolManifest, deps: ToolPackageDeps
             key: `${api.conversationId}:qwengen:${String(round)}`,
           };
           await enqueueOutbound(api, payload, context);
+          try { deps.onOutboundEnqueued?.(api.conversationId); } catch { /* 冲刷异常不影响出图结果 */ }
           return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["qwen_done"] ?? "gen/{{file}}", { file }) }] };
         } catch (sendError) {
           console.error("[fish] qwen_draw auto-send failed", sendError instanceof Error ? sendError.message : sendError);

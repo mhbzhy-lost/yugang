@@ -691,6 +691,12 @@ export async function bootRuntime(): Promise<void> {
       .then(() => drainLoop())
       .catch((error: unknown) => console.error("[fish] draw stage send failed", error instanceof Error ? error.message : error));
   },
+  // draw / qwen_draw 出图已写入 outbox 后的立即冲刷（fire-and-forget）：不再等模型再跑一轮 + onFlush，
+  // 图从 ComfyUI 画完到 QQ 看到少等 3–8 秒。发送仍唯一经 fish.drain → emit（两阶段幂等），
+  // 失败只打日志不阻塞工具返回；轮末 onFlush 还会再冲一次兜底。
+  onOutboundEnqueued: (conversationId) => {
+    void drainLoop().catch(() => {});
+  },
   // watch 的号码校验：从会话映射回群号，再拉全量成员（不要 limit，要能校验到每个人）
   onWatchChanged: (conversationId, people) => {
     const chatKey = chatKeyFor(conversationId);

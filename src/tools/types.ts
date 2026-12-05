@@ -216,6 +216,11 @@ export interface ToolPackageDeps {
    *  宿主经 outbox 发拟人文案（prompt/messages.md 的 draw_stage_*），幂等键 stage:draw:<round>:<stage>；
    *  缺省时不发（ws 不可用/测试环境），不影响出图。 */
   onDrawStage?: (roundId: unknown, stage: "sketch" | "refine" | "detail") => void;
+  /**
+   * 工具已把出站消息写入 outbox（enqueueOutbound 成功）后的宿主回调：宿主应立刻异步冲一次该会话的 drain，
+   * 不等模型下一轮/onFlush。fire-and-forget：实现内部自行 catch，返回值不被 await；缺省时沿用轮末冲刷。
+   */
+  onOutboundEnqueued?: (conversationId: ConversationId) => void;
   /** 表情包跨轮冷却（毫秒）；给函数是每次现取。 */
   memeCooldownMs?: number | (() => number);
   /** 表情包语义召回兜底客户端（models.embedding）；缺失或失败时自动降级词面匹配。 */

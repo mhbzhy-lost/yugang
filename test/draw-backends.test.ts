@@ -1187,3 +1187,202 @@ test("execGraph stageMap：多阶段顺序触发 sketch/refine/detail 且同阶�
     await server.close();
   }
 });
+
+test("execGraph WS 完成事件即时唤醒：pollIntervalMs=5000 时 execution_success 到达即查 /history 返回，不等间隔", async () => {
+  const { execGraph } = await import("../src/tools/draw/engine.ts");
+  let lastId = "";
+  let pushWs: ((payload: unknown) => void) | undefined;
+  let historyPolls = 0;
+  let submittedAt = 0;
+  let wsDone = false;
+
+  const server = await withMockComfy((req, res, body) => {
+    const url = req.url ?? "";
+    if (url === "/queue") { sendJson(res, { queue_running: [], queue_pending: [] }); return; }
+    if (url === "/prompt") {
+      lastId = (JSON.parse(body) as { prompt_id: string }).prompt_id;
+      historyPolls = 0;
+      submittedAt = Date.now();
+      sendJson(res, { prompt_id: lastId });
+      // 模拟 ComfyUI：提交后 40ms 经 WS 推完成事件，/history 此时才可查到（之前一律空）
+      setTimeout(() => { wsDone = true; pushWs?.({ type: "execution_success", data: { prompt_id: lastId } }); }, 40);
+      return;
+    }
+    if (url.startsWith("/history/")) {
+      historyPolls += 1;
+      if (!wsDone) { sendJson(res, {}); return; }
+      sendJson(res, {
+        [lastId]: {
+          status: { status_str: "success", completed: true },
+          outputs: { "9": { images: [{ filename: "ok.png", type: "temp", subfolder: "" }] } },
+        },
+      });
+      return;
+    }
+    if (url.startsWith("/view?")) {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(PNG);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  }, (send) => { pushWs = send; });
+
+  try {
+    const t0 = Date.now();
+    const out = await execGraph(server.url, {}, {
+      deadline: 10_000,
+      pollIntervalMs: 5000,
+      outputNode: "9",
+      outputType: "temp",
+      onSubmitted: () => {},
+    });
+    const elapsed = Date.now() - t0;
+    assert.ok(out.equals(PNG));
+    assert.ok(elapsed < 2_000, `WS 唤醒应在远小于 5000ms 轮询间隔内完成，实际 ${elapsed}ms`);
+    assert.equal(historyPolls, 2, "提交后立刻查一次为空，WS 唤醒后再查一次命中");
+    assert.ok(submittedAt > 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test("execGraph WS 输出节点 executed 事件同样即时唤醒；其它 promptId 的事件不唤醒", async () => {
+  const { execGraph } = await import("../src/tools/draw/engine.ts");
+  let lastId = "";
+  let pushWs: ((payload: unknown) => void) | undefined;
+  let historyPolls = 0;
+  let wsDone = false;
+
+  const server = await withMockComfy((req, res, body) => {
+    const url = req.url ?? "";
+    if (url === "/queue") { sendJson(res, { queue_running: [], queue_pending: [] }); return; }
+    if (url === "/prompt") {
+      lastId = (JSON.parse(body) as { prompt_id: string }).prompt_id;
+      historyPolls = 0;
+      sendJson(res, { prompt_id: lastId });
+      setTimeout(() => {
+        // 别的作业的终止事件：不得唤醒
+        pushWs?.({ type: "execution_success", data: { prompt_id: "someone-else" } });
+        pushWs?.({ type: "executed", data: { node: "5", prompt_id: lastId } });
+        // 本作业输出节点 executed：唤醒
+        pushWs?.({ type: "executed", data: { node: "9", prompt_id: lastId } });
+        wsDone = true;
+      }, 40);
+      return;
+    }
+    if (url.startsWith("/history/")) {
+      historyPolls += 1;
+      if (!wsDone) { sendJson(res, {}); return; }
+      sendJson(res, {
+        [lastId]: {
+          status: { status_str: "success", completed: true },
+          outputs: { "9": { images: [{ filename: "ok.png", type: "temp", subfolder: "" }] } },
+        },
+      });
+      return;
+    }
+    if (url.startsWith("/view?")) {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(PNG);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  }, (send) => { pushWs = send; });
+
+  try {
+    const t0 = Date.now();
+    const out = await execGraph(server.url, {}, {
+      deadline: 10_000,
+      pollIntervalMs: 5000,
+      outputNode: "9",
+      outputType: "temp",
+      onSubmitted: () => {},
+    });
+    assert.ok(out.equals(PNG));
+    assert.ok(Date.now() - t0 < 2_000);
+    assert.equal(historyPolls, 2);
+  } finally {
+    await server.close();
+  }
+});
+
+test("execGraph WS 不可用时退化为纯轮询；noWsWake 不建连；取消时立即结束等待", async () => {
+  const { execGraph, ComfyExecutionFailed } = await import("../src/tools/draw/engine.ts");
+  let lastId = "";
+  let historyPolls = 0;
+
+  // 不注册 upgrade 处理：WS 握手失败（连接被服务端挂断），只能靠 /history 轮询
+  const server = await withMockComfy((req, res, body) => {
+    const url = req.url ?? "";
+    if (url === "/queue") { sendJson(res, { queue_running: [], queue_pending: [] }); return; }
+    if (url === "/prompt") {
+      lastId = (JSON.parse(body) as { prompt_id: string }).prompt_id;
+      historyPolls = 0;
+      sendJson(res, { prompt_id: lastId });
+      return;
+    }
+    if (url.startsWith("/history/")) {
+      historyPolls += 1;
+      if (historyPolls < 3) { sendJson(res, {}); return; }
+      sendJson(res, {
+        [lastId]: {
+          status: { status_str: "success", completed: true },
+          outputs: { "9": { images: [{ filename: "ok.png", type: "temp", subfolder: "" }] } },
+        },
+      });
+      return;
+    }
+    if (url.startsWith("/view?")) {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(PNG);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    const out = await execGraph(server.url, {}, {
+      deadline: 10_000,
+      pollIntervalMs: 20,
+      outputNode: "9",
+      outputType: "temp",
+      onSubmitted: () => {},
+    });
+    assert.ok(out.equals(PNG));
+    assert.ok(historyPolls >= 3, "WS 不可用时靠轮询多次查 /history 才拿到结果");
+
+    // noWsWake：同样能纯轮询完成
+    historyPolls = 0;
+    const out2 = await execGraph(server.url, {}, {
+      deadline: 10_000,
+      pollIntervalMs: 20,
+      noWsWake: true,
+      outputNode: "9",
+      outputType: "temp",
+      onSubmitted: () => {},
+    });
+    assert.ok(out2.equals(PNG));
+
+    // 取消：等待中 abort 立刻 reject（不等 pollIntervalMs 5000）
+    const ac = new AbortController();
+    const t0 = Date.now();
+    await assert.rejects(
+      () => execGraph(server.url, {}, {
+        deadline: 10_000,
+        pollIntervalMs: 5000,
+        noWsWake: true,
+        outputNode: "9",
+        outputType: "temp",
+        onSubmitted: () => { setTimeout(() => ac.abort(new Error("timeout")), 20); },
+        signal: ac.signal,
+      }),
+      (err: unknown) => err instanceof Error && /timeout/.test(err.message) && !(err instanceof ComfyExecutionFailed),
+    );
+    assert.ok(Date.now() - t0 < 1_000, "取消应立刻结束轮询等待");
+  } finally {
+    await server.close();
+  }
+});

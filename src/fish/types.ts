@@ -148,6 +148,8 @@ export interface FishOptions {
   onLongWork?: (tool: string, submissionId: unknown) => void | Promise<void>;
   /** draw 阶段进度机械提示（不过模型）：sketch=初采样完成、refine=二阶精修、detail=细节收尾；宿主经 outbox 立即发出。 */
   onDrawStage?: (roundId: unknown, stage: "sketch" | "refine" | "detail") => void;
+  /** 工具入队 outbox 成功后的宿主回调：立即异步 drain 该会话（draw / qwen_draw 出图即发，不等轮末）。 */
+  onOutboundEnqueued?: ToolPackageDeps["onOutboundEnqueued"];
   /** submissionId → 本轮触发消息自带的 bypass 段；仅 draw 消费，轮结束失效。 */
   bypassOf?: (roundId: unknown) => { bypass?: string; pbypass?: string } | undefined;
   /** 每个群的工作目录根；实际 cwd 是 <workspaceRoot>/<groupKey>。 */

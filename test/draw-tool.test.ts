@@ -158,6 +158,8 @@ function createHarness(opts: {
   initialEnabled?: boolean;
   failEnqueue?: boolean;
   execImpl?: (url: string, graph: Graph, execOpts: ExecOpts) => Promise<Buffer>;
+  /** onOutboundEnqueued 回调抛错（验证回调异常被隔离，不影响 draw 返回） */
+  enqueuedThrows?: boolean;
 } = {}) {
   const mediaRoot = mkdtempSync(join(WORK, "media-"));
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
@@ -175,6 +177,7 @@ function createHarness(opts: {
   const longWorks: Array<{ variant: string; round: unknown }> = [];
   const stageEvents: Array<{ round: unknown; stage: string }> = [];
   const outbox: Array<Record<string, unknown>> = [];
+  const enqueued: string[] = [];
   const outboundEntries: Array<Record<string, unknown>> = [];
   const backends = makeFixtureBackends(builds);
 
@@ -200,6 +203,10 @@ function createHarness(opts: {
     },
     onDrawStage: (round, stage) => {
       stageEvents.push({ round, stage });
+    },
+    onOutboundEnqueued: (conversationId) => {
+      enqueued.push(String(conversationId));
+      if (opts.enqueuedThrows) throw new Error("drain boom");
     },
     triggerOf: (round) => ({ kind: "answer", mentionsBot: true, messageId: Number(String(round).replace(/\D/g, "")) || 101 }),
     react: () => {},
@@ -261,6 +268,7 @@ function createHarness(opts: {
     longWorks,
     stageEvents,
     outbox,
+    enqueued,
     outboundEntries,
     setBackend: (id: string) => { backendId = id; },
     setEnabled: (flag: boolean) => { enabled = flag; },
@@ -523,12 +531,22 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
   assert.equal(hOk.outboundEntries.length, 1);
   assert.match(String(hOk.outbox[0]!.media), /^gen\/.*\.png$/);
   assert.equal(hOk.outbox[0]!.key, "conv-out-1:drawimg:r1");
+  // 入队成功后立即触发宿主冲刷回调（不等模型下一轮 / onFlush）；一次出图只触发一次
+  assert.deepEqual(hOk.enqueued, ["conv-out-1"]);
 
-  // 2. enqueueOutbound 失败回退 say_media
+  // 2. enqueueOutbound 失败回退 say_media：没入队就不触发冲刷
   const hFallback = createHarness({ initialBackend: "fake_anima2b", failEnqueue: true });
   const fbMsg = await hFallback.run({ prompt: "1girl" }, "conv-out-2", "r1");
   assert.match(fbMsg, /say_media/);
   assert.equal(readdirSync(join(hFallback.mediaRoot, "gen")).length, 1);
+  assert.deepEqual(hFallback.enqueued, []);
+
+  // 2b. 回调本身抛错不得影响 draw 返回与已入队的图
+  const hThrow = createHarness({ initialBackend: "fake_anima2b", enqueuedThrows: true });
+  const throwMsg = await hThrow.run({ prompt: "1girl" }, "conv-out-3", "r1");
+  assert.match(throwMsg, /^gen\/.*\.png — 画好了/);
+  assert.equal(hThrow.outbox.length, 1);
+  assert.deepEqual(hThrow.enqueued, ["conv-out-3"]);
 
   // 3. 出图后已 abort：零落盘零入队，submitted 保持 true，重试吃 draw_uncertain
   const ac = new AbortController();

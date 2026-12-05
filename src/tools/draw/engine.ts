@@ -41,13 +41,31 @@ export const DEFAULT_MODEL_FILE_FIELDS: Readonly<Record<string, readonly string[
 const MAX_IMAGE = 25 * 1024 * 1024;
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
-/** 可取消的轮询间隔：取消时立刻 reject（清掉 timer 与监听），不再白等。 */
-const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+/** WS 完成事件的唤醒信号名（EventTarget 上派发，供 pause 提前结束轮询等待）。 */
+const WAKE_EVENT = "comfy-done";
+
+/** 可取消的轮询间隔：取消时立刻 reject（清掉 timer 与监听），不再白等。
+ *  传入 wake 时，WS 完成事件可提前结束等待（零延迟轮询）；wake 与取消都清干净，不留监听。 */
+const pause = (ms: number, signal?: AbortSignal, wake?: EventTarget): Promise<void> => new Promise<void>((resolve, reject) => {
   if (signal?.aborted) { reject(signal.reason); return; }
-  const onAbort = () => { clearTimeout(timer); reject(signal!.reason); };
-  const timer = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, ms);
+  const clean = () => { clearTimeout(timer); wake?.removeEventListener(WAKE_EVENT, onWake); };
+  const onWake = () => { clean(); signal?.removeEventListener("abort", onAbort); resolve(); };
+  const onAbort = () => { clean(); reject(signal!.reason); };
+  const timer = setTimeout(() => { wake?.removeEventListener(WAKE_EVENT, onWake); signal?.removeEventListener("abort", onAbort); resolve(); }, ms);
+  wake?.addEventListener(WAKE_EVENT, onWake, { once: true });
   signal?.addEventListener("abort", onAbort, { once: true });
 });
+
+/** 属于本 promptId 的 WS 终止事件：成功 / 出错 / 中断，或输出节点已执行完（executed），或执行链走到 null。 */
+function isTerminalEvent(event: { type?: string; data?: { node?: string | null; prompt_id?: string } }, promptId: string, outputNode: string): boolean {
+  if (event.type === "execution_success" || event.type === "execution_error" || event.type === "execution_interrupted") {
+    return event.data?.prompt_id === undefined || event.data?.prompt_id === promptId;
+  }
+  if (event.data?.prompt_id !== promptId) return false;
+  if (event.type === "executed") return event.data?.node === outputNode;
+  if (event.type === "executing") return event.data?.node === null;
+  return false;
+}
 
 export function comfyUrl(value: string): string {
   const url = new URL(value);
@@ -98,15 +116,32 @@ function openStageSocket(
   clientId: string,
   promptId: string,
   nodeToStage: ReadonlyMap<string, DrawStage>,
-  onStage: (s: DrawStage) => void,
+  onStage: ((s: DrawStage) => void) | undefined,
+  outputNode: string,
+  onDone: () => void,
   signal?: AbortSignal,
 ): { close: () => void } {
   try {
     const ws = new WebSocket(`${base.replace("http", "ws")}/ws?clientId=${clientId}`);
     ws.binaryType = "arraybuffer";
-    const onMessage = makeStageTracker(promptId, nodeToStage, onStage);
-    ws.addEventListener("message", (e) => onMessage((e as MessageEvent).data));
+    const onStageMessage = onStage ? makeStageTracker(promptId, nodeToStage, onStage) : undefined;
+    let done = false;
+    ws.addEventListener("message", (e) => {
+      const raw = (e as MessageEvent).data;
+      if (typeof raw !== "string") return;
+      try {
+        if (isTerminalEvent(JSON.parse(raw) as { type?: string; data?: { node?: string | null; prompt_id?: string } }, promptId, outputNode)) {
+          done = true;
+          onDone();
+        }
+      } catch { /* 非 JSON 帧忽略 */ }
+      onStageMessage?.(raw);
+    });
     ws.addEventListener("error", () => {});
+    ws.addEventListener("close", () => {
+      // WS 断连：唤醒一次让轮询提前接管（后续全靠 /history + /queue 轮询兜底）；已收到终止事件则无需
+      if (!done) { done = true; onDone(); }
+    });
     const shut = () => { try { ws.close(); } catch { /* closed */ } };
     // 取消时主动关 WS：进度监听不留在已取消的调用上
     if (signal) {
@@ -285,6 +320,7 @@ async function submitAndWait(
   deadline: number,
   signal?: AbortSignal,
   pollIntervalMs = 1500,
+  wake?: EventTarget,
 ): Promise<ComfyHistoryJob> {
   // POST 只发一次：已被接受的作业不重投；提交后取消只停本地等待，
   // 服务端作业照跑（submitted 保持 true，本轮 draw_uncertain 不可重试）。
@@ -332,7 +368,8 @@ async function submitAndWait(
         if (misses >= 3) throw new ComfyExecutionFailed("ComfyUI job vanished from queue");
       }
     }
-    await pause(pollIntervalMs, signal);
+    // 等「轮询间隔到期」或「WS 终止事件唤醒」二者先到者；WS 不可用/断连时退化为纯轮询。
+    await pause(pollIntervalMs, signal, wake);
   }
   throw new Error("ComfyUI history timeout");
 }
@@ -361,8 +398,10 @@ export interface ExecOpts {
   extraModelFileFields?: Readonly<Record<string, readonly string[]>>;
   /** 工具超时/宿主取消的合并信号；提交前取消 = 未提交（可重试），提交后取消 = 状态不明（不重 POST）。 */
   signal?: AbortSignal;
-  /** 可选：history 轮询间隔（默认 1500ms；测试可调小）。 */
+  /** 可选：history 轮询间隔（默认 1500ms；测试可调小）。WS 完成事件会立即唤醒轮询，不等间隔到期。 */
   pollIntervalMs?: number;
+  /** 可选：关闭 WS 完成事件即时唤醒（仅纯轮询）；缺省开启。 */
+  noWsWake?: boolean;
 }
 
 /** 统一执行：queue 闸 + 模型清单核对（LoRA 与模型文件）+ 提交 + 轮询 + 取图。busy 由调用方通过 runExclusive 持有。 */
@@ -376,14 +415,28 @@ export async function execGraph(url: string, graph: Graph, opts: ExecOpts): Prom
   const id = randomUUID();
   const clientId = randomUUID();
   const nodeToStage = buildNodeStageMap(opts.stageNodes, opts.stageMap);
-  const sock = opts.onStage && nodeToStage.size > 0
-    ? openStageSocket(base, clientId, id, nodeToStage, opts.onStage, opts.signal)
-    : undefined;
+  // 提交前统一打开 ComfyUI WS（静默降级：连不上/被关都不影响提交与轮询）：
+  //  · 阶段事件（executing 命中节点表）→ onStage 进度提示（仅在声明了节点表时）；
+  //  · 终止事件（execution_success / error / interrupted / 输出节点 executed / executing null）
+  //    → 经 wake 立刻唤醒 submitAndWait 的 /history 轮询，完成感知从 0–pollIntervalMs 降到几乎 0；
+  //  · WS 断连也唤醒一次，之后完全靠 /history + /queue 轮询兜底。
+  const stageCb = opts.onStage && nodeToStage.size > 0 ? opts.onStage : undefined;
+  const wake = new EventTarget();
+  const sock = opts.noWsWake ? undefined : openStageSocket(
+    base,
+    clientId,
+    id,
+    nodeToStage,
+    stageCb,
+    opts.outputNode,
+    () => wake.dispatchEvent(new Event(WAKE_EVENT)),
+    opts.signal,
+  );
   try {
     // 提交前最后一道取消闸：已取消就不 POST（onSubmitted 不执行，submitted 保持 false 可重试）
     opts.signal?.throwIfAborted();
     opts.onSubmitted();
-    const job = await submitAndWait(base, graph, id, clientId, Date.now() + opts.deadline, opts.signal, opts.pollIntervalMs);
+    const job = await submitAndWait(base, graph, id, clientId, Date.now() + opts.deadline, opts.signal, opts.pollIntervalMs, wake);
     return await fetchImage(base, job, opts.outputNode, opts.outputType, opts.signal);
   } finally { sock?.close(); }
 }

@@ -290,6 +290,8 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             key: `${api.conversationId}:drawimg:${String(round)}`,
           };
           await enqueueOutbound(api, payload, context);
+          // 入队即冲：不等模型下一轮 / onFlush，图立刻经 fish.drain 发出（宿主回调自行 catch）
+          try { deps.onOutboundEnqueued?.(api.conversationId); } catch { /* 冲刷异常不影响出图结果 */ }
           return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["draw_done"] ?? "gen/{{file}}", { file }) }] };
         } catch (sendError) {
           console.error("[fish] draw auto-send failed", sendError instanceof Error ? sendError.message : sendError);
