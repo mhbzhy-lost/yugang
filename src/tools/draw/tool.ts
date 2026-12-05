@@ -100,7 +100,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         (args.framing !== undefined && !["normal", "wide", "very_wide"].includes(args.framing)) ||
         (args.spacing !== undefined && !["together", "apart"].includes(args.spacing)) ||
         (args.layout !== undefined && !["left_right", "top_bottom", "foreground_background"].includes(args.layout)) ||
-        (args.placement !== undefined && !["center", "left", "right"].includes(args.placement))
+        (args.placement !== undefined && !["center", "left", "center_left", "center_right", "right"].includes(args.placement))
       ) {
         throw new Error(deps.prompts.messages["draw_composition"] ?? "draw_composition");
       }

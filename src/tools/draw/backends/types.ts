@@ -3,7 +3,8 @@ import type { DrawStageNodeMap, Graph } from "../engine.ts";
 export type DrawMode = "single" | "fast" | "ref" | "multi";
 export type DrawMultiLayout = "left_right" | "top_bottom" | "foreground_background";
 export type DrawMultiFraming = "normal" | "wide" | "very_wide";
-export type DrawMultiPlacement = "center" | "left" | "right";
+/** 双人整体水平落位 5 档阶梯：left ↔ center_left ↔ center ↔ center_right ↔ right */
+export type DrawMultiPlacement = "left" | "center_left" | "center" | "center_right" | "right";
 export type DrawRatio = "1:1" | "3:4" | "4:3" | "2:3" | "3:2" | "9:16" | "16:9";
 export type DrawWorkingVariant = "draw" | "draw_fast" | "draw_interaction";
 

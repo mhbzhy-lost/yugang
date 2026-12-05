@@ -106,9 +106,11 @@
         "enum": [
           "center",
           "left",
+          "center_left",
+          "center_right",
           "right"
         ],
-        "description": "仅双人 characters 可用，控制两人整体在画幅中的水平落位：默认 center（居中）；用户要求「人物偏左 / 右侧留大景」必传 left；要求「人物偏右 / 左侧留大景」必传 right（不可只写在 prompt 里不传 placement，否则区域框仍会强行居中）；要求「两人分列画面左右两边、中间留景」用 spacing=\"apart\" + placement=\"center\""
+        "description": "仅双人 characters 可用，控制两人整体在画幅中的水平落位 5 档阶梯：默认 center（居中）；「靠左 / 左侧，右侧留大景」必传 left；「居中偏左 / 稍微偏左」传 center_left；「居中偏右 / 稍微偏右」传 center_right；「靠右 / 右侧，左侧留大景」必传 right（不可只写在 prompt 里不传 placement，否则区域框仍会强行居中）。用户后续说「再靠左一点 / 再靠右一点」时沿 left ↔ center_left ↔ center ↔ center_right ↔ right 阶梯移动一格，而不是直接跳到两端；要求「两人分列画面左右两边、中间留景」用 spacing=\"apart\" + placement=\"center\""
       }
     },
     "required": [

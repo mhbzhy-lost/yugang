@@ -5,7 +5,7 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 
 用本地显卡画一张图（出图后自动发出）：快、免费，但机器关机或排队超时会失败。
 用户消息里出现 **qwen-image** 关键词（或明确要「Qwen 画的」）时改用 qwen_draw——那是另一条
-自然语言管线；本地底模单人构图与 `Krea 2 Anime-tuned` 一律用英文 danbooru tag/短语（`Krea 2` 禁止自然语言长句）；**Anima 族画双人/多人时推荐用「danbooru 人数 tag + 英文自然语言分句」混合写法**（见下方「双人 / 多人」章节）。
+自然语言管线；`Krea 2 Anime-tuned` 一律用英文 danbooru tag/短语（禁止自然语言长句）；**Anima 族单人以英文 danbooru tag 为主，涉及偏左/偏右、大景留白等空间构图时可在 tag 后补 1 句简短英文自然语言描述构图与留白**；画双人/多人时推荐用「danbooru 人数 tag + 英文自然语言分句」混合写法（见下方「双人 / 多人」章节）。
 
 画图工作流由你选择的 **底模（`model`）与模式（默认单人 / `fast` 快速 / `characters` 双人 / `ref` 改图 / 空 prompt 自定义）共同自动匹配**，无需关心底层 ComfyUI 节点。不传 `model` 时沿用主人在 `fish.config.json` 中 `drawBackend` 配置的默认底模。内置可选底模：
 - Anima 族（`DeltaMix 3.8B V8` 默认、`Anima DeltaMix 2.9B V8`、`MiaoMiao_Anima_LH3D2.9B_1.0`、`NovaAnimeAMV70`、`HoocH_Hentai_v20`、`oneObsessionAnima_v40`）：单人用英文 danbooru tag，双人推荐用 `characters` + `layout`（支持 2-LoRA / 1-LoRA / 同 LoRA / 0-LoRA），3+ 人或挂 `style` 画双人用「人数 tag + 左右独立英文整句」，共享角色与画风 LoRA；其中 `MiaoMiao_Anima_LH3D2.9B_1.0` 偏 3D/2.5D 渲染质感，`oneObsessionAnima_v40` 不支持 `characters` 双人。
@@ -41,7 +41,7 @@ character（双人/多人见下方「双人 / 多人」章节）。本工具不�
 
 ## 画面与风格
 
-prompt 写画面本身：单人构图与 `Krea 2 Anime-tuned` 用英文 danbooru tag/短语、逗号分隔（普通 tag 如 cat_ears 查 tags 词表拿准写法和热度；`Krea 2 Anime-tuned` 由后端 Capgen 自动装配，支持 `-tag` 排除，不要写自然语言长句，也不要堆质量词）；Anima 族双人/多人改用下方「人数 tag + 左右独立英文整句」结构以防串色。
+prompt 写画面本身：`Krea 2 Anime-tuned` 一律用英文 danbooru tag/短语、逗号分隔（后端 Capgen 自动装配，支持 `-tag` 排除，不要写自然语言长句，也不要堆质量词）；Anima 族单人以英文 danbooru tag/短语为主（普通 tag 如 cat_ears 查 tags 词表拿准写法和热度），**若用户明确要求单人偏左/偏右或大面积环境留白，可在 tag 末尾补 1 句简短英文自然语言点明人物落位与留白方向**（如 `On the right side of the frame, she stands alone by the railing; a vast empty sunlit street stretches across the left side.`），但不宜写多段长文以免注意力发散；Anima 族双人/多人改用下方「人数 tag + 左右独立英文整句」结构以防串色。
 **进本工具的全部文本（prompt 与 characters[].description）一律使用英文，不要写中文**：本地文本编码器对中文条件化极弱，两句相近中文会互相吞并，写中文等于没写。
 质量地板与负向词表都由工具后端内置、自动拼进采样，**prompt 只写画面内容，不要重复质量词，也不要在 prompt 写负向**。
 
@@ -75,8 +75,9 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 **四向构图速查（`framing` × `spacing` × `placement`）**：
 - **景别三级递进（`framing`）**：`normal`（默认中近景）→ `wide`（初次要求远景/全景/大景时的默认档，全身+大景且脸部清晰）→ `very_wide`（追问「再远一点 / 人更小 / 风景更大 / 超远景」时微调升级，风景占绝对主体，勿额外手写 `very wide shot` / `close-up`）。注意 `very_wide` 易默认出背影，要正面露脸/朝镜头走来须把 `looking at viewer, front view`（或 `three-quarter view` / `walking towards viewer`）写进**顶层 `prompt`**（只写在单人 `description` 拧不过超远景背影先验）；明确要背影才写 `from behind`。
 - **居中贴近/互动（默认）**：`framing="normal"` + `spacing="together"` + `placement="center"`（均可省略）。
-- **居中远景 / 超远景**：`framing="wide"`（初次远景）或 `framing="very_wide"`（更远）+ `spacing="together"` + `placement="center"`。
-- **整体偏左 / 偏右（另一侧大景留白）**：必传 `placement="left"` 或 `placement="right"`（不可只写在 prompt 里不传 `placement`，大景配合 `framing="wide"`，要再远切 `framing="very_wide"`）；顶层 `prompt` 写清另一侧大片环境并注明空旷/少人（如 `wide quiet street`），不要写 `centered`、`symmetrical` 或 `crowd` / `pedestrians`（防留白区长路人）。
+- **居中远景 / 超远景**：`framing="wide"`（初次远景）或 `framing="very_wide"`（更远，人物压到画面下方约 1/3 高、头顶自动压顶空景）+ `spacing="together"` + `placement="center"`。
+- **水平落位 5 档阶梯（`placement`）**：`left`（靠左 / 左侧）↔ `center_left`（居中偏左 / 稍微偏左）↔ `center`（居中，默认）↔ `center_right`（居中偏右 / 稍微偏右）↔ `right`（靠右 / 右侧）。用户说「再靠左一点 / 再靠右一点」时沿阶梯移动一格（如 `placement="center"` → `placement="center_left"`、`placement="center_left"` → `placement="left"`、`placement="center_right"` → `placement="right"`），不要直接跳到两端；不可只写在 prompt 里不传 `placement`（区域框仍会强行居中）。
+- **整体偏左 / 偏右（另一侧大景留白）**：必传 `placement="left"` 或 `placement="right"`（大景配合 `framing="wide"`，要再远切 `framing="very_wide"`）；非居中落位时另一侧会自动铺空景留白框，顶层 `prompt` 写清另一侧大片环境并注明空旷/少人（如 `wide quiet street`），不要写 `centered`、`symmetrical` 或 `crowd` / `pedestrians`（防留白区长路人）。
 - **分列画面两边（中间留景）**：`spacing="apart"`（`placement="center"` 保持默认），大景配合 `framing="wide"` 或 `framing="very_wide"`。
 - **正例（16:9 偏右牵手逛街）**：`ratio="16:9"`, `framing="wide"`, `spacing="together"`, `placement="right"`, `prompt: "2girls, holding hands, walking together, wide quiet street taking up the left side of the frame, girls on the right side, warm sunlight"`, `characters: [{ character: "...", description: "white cardigan, gentle smile" }, { character: "...", description: "dark jacket, looking at partner" }]`。
 

@@ -249,16 +249,16 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(fastWithLora.outputType, "temp");
   assert.equal(fastWithLora.deadline, 240_000);
   assert.equal(fastWithLora.graph["92"]?.inputs.scale_by, 0.35);
-  assert.equal(fastWithLora.graph["7"]?.inputs.steps, 20);
-  assert.equal(fastWithLora.graph["72"]?.inputs.steps, 14);
-  assert.equal(fastWithLora.graph["72"]?.inputs.denoise, 0.34);
+  assert.equal(fastWithLora.graph["7"]?.inputs.steps, 28);
+  assert.equal(fastWithLora.graph["72"]?.inputs.steps, 10);
+  assert.equal(fastWithLora.graph["72"]?.inputs.denoise, 0.32);
   assert.equal(fastWithLora.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(fastWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.deepEqual(fastWithLora.graph["98"]?.inputs.model, ["93", 0]);
   assert.deepEqual(fastWithLora.graph["99"]?.inputs.model, ["93", 0]);
   assert.deepEqual(fastWithLora.graph["101"]?.inputs.model, ["98", 0]);
   assert.deepEqual(fastWithLora.graph["7"]?.inputs.model, ["101", 0]);
-  assert.equal(fastWithLora.graph["7"]?.inputs.sampler_name, "res_2s");
+  assert.equal(fastWithLora.graph["7"]?.inputs.sampler_name, "er_sde");
   assert.equal(fastWithLora.graph["7"]?.inputs.scheduler, "beta57");
   assert.deepEqual(fastWithLora.graph["72"]?.inputs.model, ["99", 0]);
   assert.ok(String(fastWithLora.graph["5"]?.inputs.text).includes("sketch"));
@@ -316,8 +316,9 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(refFast.graph["6"], undefined);
   assert.equal(refFast.graph["19"]?.inputs.image, refInput);
   assert.equal(refFast.graph["7"]?.inputs.denoise, 0.45);
-  assert.equal(refFast.graph["7"]?.inputs.steps, 20);
-  assert.equal(refFast.graph["72"]?.inputs.steps, 14);
+  assert.equal(refFast.graph["7"]?.inputs.sampler_name, "er_sde");
+  assert.equal(refFast.graph["7"]?.inputs.steps, 28);
+  assert.equal(refFast.graph["72"]?.inputs.steps, 10);
   assert.equal(refFast.graph["92"]?.inputs.scale_by, 0.35);
 
   // 4. multi（全双人统一走 RS 注意力区域隔离：1-LoRA/2-LoRA 交叠框隔离，同 LoRA/0-LoRA 共享权重注意力隔离）
@@ -459,7 +460,9 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(multiWideRight.graph["303"]?.inputs.character1_x, 0.665);
   assert.equal(multiWideRight.graph["303"]?.inputs.character2_x, 0.835);
   assert.equal(multiWideRight.graph["303"]?.inputs.character1_width, 0.28);
-  assert.ok(String(multiWideRight.graph["11"]?.inputs.prompt).includes("on the right side of the frame"));
+  assert.ok(String(multiWideRight.graph["11"]?.inputs.prompt).includes("walking on wide quiet street, wide shot"), "Stage 1 common 已去人物词，仅保留景别与场景");
+  assert.ok(!String(multiWideRight.graph["11"]?.inputs.prompt).includes("full body"), "偏置时 full body 回填角色槽而非 common");
+  assert.ok(String(multiWideRight.graph["301"]?.inputs.character1).includes("full body"));
   assert.ok(String(multiWideRight.graph["25"]?.inputs.text).includes("on the right side of the frame."));
 
   // 16:9 very_wide + placement="right" 透传到 RS 缩小框与阶段提示词（不注入 distant）
@@ -478,14 +481,16 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
       { text: "black hair, ponytail" },
     ],
   });
-  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_x, 0.705);
-  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_y, 0.64);
-  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_width, 0.22);
-  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_height, 0.58);
-  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character2_x, 0.855);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_x, 0.765);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_y, 0.78);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_width, 0.14);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_height, 0.34);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character2_x, 0.875);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character_count, 4, "压顶 + 左侧空景框；右侧留白 < 0.08 不占槽");
   const vwPos11 = String(multiVeryWideRight.graph["11"]?.inputs.prompt);
   const vwPos25 = String(multiVeryWideRight.graph["25"]?.inputs.text);
-  assert.ok(vwPos11.includes("very wide shot, full body, scenery, on the right side of the frame. Wide riverside park on the left."));
+  assert.ok(vwPos11.includes("walking along river, very wide shot, scenery. Wide riverside park on the left."), `Stage 1 已去人物词：${vwPos11}`);
+  assert.ok(!/\bholding hands\b|full body|right side of the frame/i.test(vwPos11));
   assert.ok(!/\bdistant\b/i.test(vwPos11));
   assert.ok(vwPos25.includes("very wide shot, full body, scenery, on the right side of the frame. Wide riverside park on the left. On the left, silver hair, smile. On the right, black hair, ponytail."));
 });
@@ -710,8 +715,10 @@ test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae �
   const gFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
   assert.equal(gFast.deadline, 240_000);
   assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.35);
-  assert.equal(gFast.graph["72"]?.inputs.denoise, 0.34);
-  assert.equal(gFast.graph["72"]?.inputs.steps, 14);
+  assert.equal(gFast.graph["7"]?.inputs.sampler_name, "er_sde");
+  assert.equal(gFast.graph["7"]?.inputs.steps, 28);
+  assert.equal(gFast.graph["72"]?.inputs.denoise, 0.32);
+  assert.equal(gFast.graph["72"]?.inputs.steps, 10);
   assert.equal(gFast.graph["199"], undefined);
   assert.equal(gFast.graph["213"], undefined);
 });
@@ -856,7 +863,8 @@ test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且
 
   // 兼容构图函数 smoke check
   const g1 = comfy.makeGraph({ prompt: "1girl", fast: true, lora: { file: "a.safetensors", weight: 1, inject: "tag1" } });
-  assert.equal(g1["7"]?.inputs.steps, 20);
+  assert.equal(g1["7"]?.inputs.steps, 28);
+  assert.equal(g1["7"]?.inputs.sampler_name, "er_sde");
   const g2 = comfy.makeInteractionGraph({
     prompt: "talking",
     width: 1216,

@@ -115,6 +115,23 @@ const LAYOUT_SPECS: Readonly<
   ],
 };
 
+/** 水平落位 5 档阶梯（left ↔ center_left ↔ center ↔ center_right ↔ right）对应的水平中心 cx，按横/竖图分别给值。 */
+function steppedCx(
+  placement: DrawMultiPlacement,
+  landscape: readonly [number, number, number, number, number],
+  portrait: readonly [number, number, number, number, number],
+  isPortrait: boolean,
+): number {
+  const ladder = isPortrait ? portrait : landscape;
+  switch (placement) {
+    case "left": return ladder[0];
+    case "center_left": return ladder[1];
+    case "center_right": return ladder[3];
+    case "right": return ladder[4];
+    default: return ladder[2];
+  }
+}
+
 const SHIFTED_LAYOUT_PREFIXES: Partial<Record<DrawMultiLayout, readonly [string, string]>> = {
   top_bottom: ["In the lower foreground,", "In the upper part,"],
   foreground_background: ["In the foreground,", "In the background,"],
@@ -137,6 +154,7 @@ function assertValidCanvas(width: number, height: number): void {
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
+/** very_wide 超远景：双人框缩到画面高度约 1/3 并下沉到底部，头顶留给压顶空景框（经实测 38%–48% 画面高度仍保五官清晰）。 */
 function computeVeryWideBoxes(
   layout: DrawMultiLayout,
   spacing: "together" | "apart",
@@ -145,60 +163,51 @@ function computeVeryWideBoxes(
 ): readonly [RsRegionBox, RsRegionBox] {
   if (layout === "left_right") {
     if (spacing === "apart") {
+      const w = isPortrait ? 0.22 : 0.19;
+      const h = isPortrait ? 0.3 : 0.34;
+      const y = isPortrait ? 0.79 : 0.78;
       if (placement === "left") {
         return [
-          { x: 0.14, y: 0.64, width: 0.19, height: 0.58 },
-          { x: 0.37, y: 0.64, width: 0.19, height: 0.58 },
+          { x: 0.14, y, width: w, height: h },
+          { x: 0.37, y, width: w, height: h },
         ];
       }
       if (placement === "right") {
         return [
-          { x: 0.63, y: 0.64, width: 0.19, height: 0.58 },
-          { x: 0.86, y: 0.64, width: 0.19, height: 0.58 },
+          { x: 0.63, y, width: w, height: h },
+          { x: 0.86, y, width: w, height: h },
         ];
       }
-      const w = isPortrait ? 0.28 : 0.24;
-      const h = isPortrait ? 0.5 : 0.58;
+      const shift = placement === "center_left" ? -(isPortrait ? 0.03 : 0.06) : placement === "center_right" ? (isPortrait ? 0.03 : 0.06) : 0;
       return [
-        { x: 0.18, y: 0.64, width: w, height: h },
-        { x: 0.82, y: 0.64, width: w, height: h },
+        { x: round3(0.18 + shift), y, width: w, height: h },
+        { x: round3(0.82 + shift), y, width: w, height: h },
       ];
     }
-    const w = isPortrait ? 0.28 : 0.22;
-    const h = isPortrait ? 0.5 : 0.58;
-    const dx = isPortrait ? 0.09 : 0.075;
-    const cx = placement === "left"
-      ? (isPortrait ? 0.28 : 0.22)
-      : placement === "right"
-        ? (isPortrait ? 0.72 : 0.78)
-        : 0.5;
-    const y0 = isPortrait
-      ? (placement === "left" ? 0.64 : 0.66)
-      : (placement === "left" ? 0.62 : 0.64);
-    const y1 = isPortrait
-      ? (placement === "left" ? 0.66 : 0.64)
-      : (placement === "left" ? 0.64 : 0.62);
+    const w = isPortrait ? 0.2 : 0.14;
+    const h = isPortrait ? 0.3 : 0.34;
+    const dx = isPortrait ? 0.07 : 0.055;
+    const cx = steppedCx(placement, [0.18, 0.34, 0.5, 0.66, 0.82], [0.2, 0.35, 0.5, 0.65, 0.8], isPortrait);
+    const y0 = isPortrait ? 0.79 : 0.78;
+    const y1 = isPortrait ? 0.78 : 0.77;
     return [
       { x: round3(cx - dx), y: y0, width: w, height: h },
       { x: round3(cx + dx), y: y1, width: w, height: h },
     ];
   }
-  const w = isPortrait ? 0.34 : 0.26;
-  const dx = isPortrait ? 0.06 : 0.045;
-  const cx = placement === "left"
-    ? (isPortrait ? 0.29 : 0.23)
-    : placement === "right"
-      ? (isPortrait ? 0.71 : 0.77)
-      : 0.5;
+  const w = isPortrait ? 0.22 : 0.18;
+  const h = 0.34;
+  const dx = isPortrait ? 0.07 : 0.055;
+  const cx = steppedCx(placement, [0.17, 0.335, 0.5, 0.665, 0.83], [0.21, 0.355, 0.5, 0.645, 0.79], isPortrait);
   if (layout === "top_bottom") {
     return [
-      { x: round3(cx - dx), y: 0.72, width: w, height: 0.48 },
-      { x: round3(cx + dx), y: 0.52, width: w, height: 0.46 },
+      { x: round3(cx - dx), y: 0.76, width: w, height: h },
+      { x: round3(cx + dx), y: 0.7, width: w, height: h },
     ];
   }
   return [
-    { x: round3(cx - dx), y: 0.68, width: w, height: 0.52 },
-    { x: round3(cx + dx), y: 0.56, width: w, height: 0.52 },
+    { x: round3(cx - dx), y: 0.75, width: w, height: h },
+    { x: round3(cx + dx), y: 0.72, width: w, height: h },
   ];
 }
 
@@ -239,6 +248,12 @@ export function computeRsLayoutConfig(
       } else if (placement === "right") {
         pos0 = { x: 0.58, y: 0.52, width: 0.24, height: 0.84 };
         pos1 = { x: 0.84, y: 0.52, width: 0.24, height: 0.84 };
+      } else if (placement === "center_left" || placement === "center_right") {
+        const w = isPortrait ? 0.36 : 0.32;
+        const half = w / 2 + 0.01;
+        const pcx = 0.5 + (placement === "center_left" ? -1 : 1) * (isPortrait ? 0.09 : 0.13);
+        pos0 = { x: round3(pcx - half), y: 0.52, width: w, height: 0.84 };
+        pos1 = { x: round3(pcx + half), y: 0.52, width: w, height: 0.84 };
       } else if (framing === "wide") {
         const w = isPortrait ? 0.36 : 0.32;
         pos0 = { x: 0.2, y: 0.52, width: w, height: 0.84 };
@@ -254,11 +269,7 @@ export function computeRsLayoutConfig(
       const w = isPortrait ? 0.36 : 0.28;
       const h = 0.84;
       const dx = isPortrait ? 0.11 : 0.085;
-      const cx = placement === "left"
-        ? (isPortrait ? 0.32 : 0.25)
-        : placement === "right"
-          ? (isPortrait ? 0.68 : 0.75)
-          : 0.5;
+      const cx = steppedCx(placement, [0.25, 0.37, 0.5, 0.63, 0.75], [0.32, 0.41, 0.5, 0.59, 0.68], isPortrait);
       const y0 = placement === "left" ? 0.5 : 0.54;
       const y1 = placement === "left" ? 0.54 : 0.5;
       pos0 = { x: round3(cx - dx), y: y0, width: w, height: h };
@@ -275,11 +286,7 @@ export function computeRsLayoutConfig(
   } else {
     const w = isPortrait ? 0.44 : 0.34;
     const dx = isPortrait ? 0.08 : 0.06;
-    const cx = placement === "left"
-      ? (isPortrait ? 0.33 : 0.26)
-      : placement === "right"
-        ? (isPortrait ? 0.67 : 0.74)
-        : 0.5;
+    const cx = steppedCx(placement, [0.26, 0.38, 0.5, 0.62, 0.74], [0.33, 0.415, 0.5, 0.585, 0.67], isPortrait);
     if (layout === "top_bottom") {
       pos0 = { x: round3(cx - dx), y: 0.62, width: w, height: 0.68 };
       pos1 = { x: round3(cx + dx), y: 0.38, width: w, height: 0.64 };
@@ -436,22 +443,168 @@ export function buildDualBasePrompt(
   return deps.joinPromptSegments([ensureSentenceEnd(sceneSegment), ...clauses.map(ensureSentenceEnd)]);
 }
 
+/** Stage 1 `common` 清洗结果：纯净场景词 + 剥离出的互动/朝向词（回填到角色槽）+ 是否含 full body。 */
+export interface Stage1SceneSplit {
+  readonly cleanScene: string;
+  readonly interactionTags: readonly string[];
+  readonly fullBody: boolean;
+}
+
+const STAGE1_SUBJECT_COUNT = /^(?:\d+\s*(?:girl|boy|other)s?|multiple\s+(?:girls|boys|others)|solo)$/i;
+const STAGE1_FULL_BODY = /^full[\s-]*body$/i;
+/** 纯方位短语（含 placement 自动补的 on the right side of the frame），仅描述人物位置，空景/场景不需要。 */
+const STAGE1_POSITION_ONLY = /^(?:on\s+)?(?:the\s+)?(?:left|right)(?:\s+side)?(?:\s+of\s+the\s+(?:frame|image|picture|canvas))?$/i;
+/** 仅剥离不回填角色槽的布局词（apart 布局由区域框表达）。 */
+const STAGE1_LAYOUT_ONLY = /^(?:standing\s+apart|apart|separate|far\s+apart\s+from\s+each\s+other)$/i;
+const STAGE1_PERSON_WORD = /\b(?:girls?|boys?|women?|men|person|people|they|both|characters?|figures?|others)\b/i;
+const STAGE1_SIDE_PHRASE = /\b(?:left|right)\b/i;
+const STAGE1_INTERACTION = /\b(?:holding\s+(?:hands?|each\s+other'?s?\s+hand)|hand\s+in\s+hand|hands\s+held|walking\s+together|standing\s+together|sitting\s+together|running\s+together|dancing\s+together|walking\s+(?:towards?|to)\s+(?:the\s+)?(?:viewer|camera)|looking\s+at\s+(?:the\s+)?viewer|looking\s+at\s+(?:each\s+other|one\s+another|partner)|front\s+view|three-quarter\s+view|from\s+behind|back\s+view|rear\s+view|facing\s+(?:the\s+)?viewer|facing\s+(?:each\s+other|one\s+another)|hugging|embracing|kissing|cuddling|arm\s+in\s+arm|linking\s+arms|interlocked\s+(?:fingers|arms)|piggyback|carrying|looking\s+back|waving|gazing\s+at\s+(?:each\s+other|one\s+another)|side\s+view|profile\s+view)\b/i;
+
+/**
+ * 把 Stage 1 `common` 顶层 prompt 拆成「纯净场景/光照/镜头词」与「人物相关词」：
+ * RS routing.py 会让 background cell 吃到 common 里的人物词并把人拉回居中，
+ * 所以人数词、full body、人物方位短语、互动/朝向短语全部剥离（后两类回填到角色槽）。
+ */
+export function splitSceneForRegionalStage1(scene: string): Stage1SceneSplit {
+  const kept: string[] = [];
+  const interactionTags: string[] = [];
+  let fullBody = false;
+  // 先按句子再按逗号切 token，保证句尾标点跟随句子而不是把下一句吞进同一 token。
+  const sentences = scene.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  for (const sentence of sentences) {
+    const sentencePunct = sentence.match(/[.!?]+$/)?.[0] ?? "";
+    const tokens = sentence.split(/,\s*/).map((t) => t.trim()).filter(Boolean);
+    const keptInSentence: string[] = [];
+    let carryPunct = "";
+    for (const raw of tokens) {
+      const punct = raw.match(/[.!?]+$/)?.[0] ?? "";
+      const body = punct ? raw.slice(0, -punct.length).trimEnd() : raw;
+      if (!body) continue;
+      let kind: "keep" | "drop" | "interaction" = "keep";
+      if (STAGE1_SUBJECT_COUNT.test(body) || STAGE1_POSITION_ONLY.test(body) || STAGE1_LAYOUT_ONLY.test(body)) {
+        kind = "drop";
+      } else if (STAGE1_FULL_BODY.test(body)) {
+        fullBody = true;
+        kind = "drop";
+      } else if (STAGE1_INTERACTION.test(body)) {
+        kind = "interaction";
+      } else if (STAGE1_PERSON_WORD.test(body) && STAGE1_SIDE_PHRASE.test(body)) {
+        kind = "drop";
+      }
+      if (kind === "keep") {
+        keptInSentence.push(body);
+        carryPunct = punct || carryPunct;
+      } else {
+        if (kind === "interaction") interactionTags.push(body);
+        if (punct) carryPunct = punct;
+      }
+    }
+    if (keptInSentence.length === 0) continue;
+    keptInSentence[keptInSentence.length - 1] = `${keptInSentence[keptInSentence.length - 1]}${carryPunct || sentencePunct}`;
+    kept.push(keptInSentence.join(", "));
+  }
+  const seen = new Set<string>();
+  const uniqueInteractions = interactionTags.filter((tag) => {
+    const key = tag.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return { cleanScene: kept.join(" "), interactionTags: uniqueInteractions, fullBody };
+}
+
+function enrichSlotText(base: string, tags: readonly string[]): string {
+  const lower = base.toLowerCase();
+  const add = tags.filter((t) => !lower.includes(t.toLowerCase()));
+  return add.length > 0 ? `${base}, ${add.join(", ")}` : base;
+}
+
+export interface RsScenerySlot {
+  readonly box: RsRegionBox;
+  readonly text: string;
+}
+
+/** RS 框安全边距：所有生成的 box 的四边都必须离画幅至少这么多，防 RSMultiCharacterFinalize 报 box outside image。 */
+const BOX_MARGIN = 0.005;
+/** 左/右空景框最小宽度，低于此值不值得单独占槽。 */
+const MIN_SIDE_SCENERY_WIDTH = 0.08;
+/** 角色头顶离画顶至少这么高才值得压顶。 */
+const MIN_TOP_SCENERY_HEIGHT = 0.15;
+
+function edgesToBox(left: number, top: number, right: number, bottom: number): RsRegionBox {
+  const width = round3(right - left);
+  const height = round3(bottom - top);
+  let x = round3((left + right) / 2);
+  let y = round3((top + bottom) / 2);
+  // round3 四舍五入可能把中心进位到边距之外（如 0.7375 → 0.738 使右缘 0.9955），按 0.001 步长夹回安全区。
+  const hi = 1 - BOX_MARGIN;
+  const floor3 = (v: number) => Math.floor(v * 1000 + 1e-9) / 1000;
+  const ceil3 = (v: number) => Math.ceil(v * 1000 - 1e-9) / 1000;
+  if (x - width / 2 < BOX_MARGIN - 1e-9) x = ceil3(BOX_MARGIN + width / 2);
+  if (x + width / 2 > hi + 1e-9) x = floor3(hi - width / 2);
+  if (y - height / 2 < BOX_MARGIN - 1e-9) y = ceil3(BOX_MARGIN + height / 2);
+  if (y + height / 2 > hi + 1e-9) y = floor3(hi - height / 2);
+  return { x, y, width, height };
+}
+
+/**
+ * 偏置/超远景时在双人联合外接矩形之外铺空景框：左侧、右侧（覆盖角色高度带）与压顶（全宽），
+ * 文本为 no humans + 纯净场景词，彻底锁死留白区不长人、头顶不被拉高。
+ */
+export function computeSceneryBoxes(pos0: RsRegionBox, pos1: RsRegionBox, cleanScene: string): readonly RsScenerySlot[] {
+  const leftEdge = Math.min(pos0.x - pos0.width / 2, pos1.x - pos1.width / 2);
+  const rightEdge = Math.max(pos0.x + pos0.width / 2, pos1.x + pos1.width / 2);
+  const topEdge = Math.min(pos0.y - pos0.height / 2, pos1.y - pos1.height / 2);
+  const scene = cleanScene.trim();
+  const slots: RsScenerySlot[] = [];
+  const hasTop = topEdge - BOX_MARGIN >= MIN_TOP_SCENERY_HEIGHT;
+  if (hasTop) {
+    slots.push({
+      box: edgesToBox(BOX_MARGIN, BOX_MARGIN, 1 - BOX_MARGIN, topEdge - BOX_MARGIN),
+      text: `no humans, sky, upper scenery${scene ? `, ${scene}` : ""}`,
+    });
+  }
+  const sideTop = hasTop ? topEdge : BOX_MARGIN;
+  if (leftEdge - BOX_MARGIN >= MIN_SIDE_SCENERY_WIDTH) {
+    slots.push({
+      box: edgesToBox(BOX_MARGIN, sideTop, leftEdge - BOX_MARGIN, 1 - BOX_MARGIN),
+      text: `no humans, empty scenery${scene ? `, ${scene}` : ""}`,
+    });
+  }
+  if (1 - BOX_MARGIN - rightEdge >= MIN_SIDE_SCENERY_WIDTH) {
+    slots.push({
+      box: edgesToBox(rightEdge + BOX_MARGIN, sideTop, 1 - BOX_MARGIN, 1 - BOX_MARGIN),
+      text: `no humans, empty scenery${scene ? `, ${scene}` : ""}`,
+    });
+  }
+  return slots;
+}
+
 function buildRsPromptNode(
   parts: readonly DrawMultiPart[],
+  slotExtra: readonly string[],
+  scenery: readonly RsScenerySlot[],
   pbypass: string | undefined,
   stripScoreTags: boolean | undefined,
   deps: DualPromptDeps,
 ): Node {
-  const inputs: Record<string, unknown> = { character_count: 2 };
+  const total = 2 + scenery.length;
+  const inputs: Record<string, unknown> = { character_count: total };
   for (let i = 0; i < 2; i++) {
     const part = parts[i]!;
     const roleInject = formatRoleInject(part, deps);
-    const normText = deps.normalizeAnimaPrompt(part.text, { stripScoreTags });
+    const normText = enrichSlotText(deps.normalizeAnimaPrompt(part.text, { stripScoreTags }), slotExtra);
     inputs[`character${i + 1}_enable`] = true;
     inputs[`character${i + 1}_kind`] = "character";
     inputs[`character${i + 1}`] = deps.joinPromptSegments([pbypass, roleInject, normText]);
   }
-  for (let idx = 3; idx <= 10; idx++) {
+  scenery.forEach((slot, idx) => {
+    const n = idx + 3;
+    inputs[`character${n}_enable`] = true;
+    inputs[`character${n}_kind`] = "character";
+    inputs[`character${n}`] = slot.text;
+  });
+  for (let idx = total + 1; idx <= 10; idx++) {
     inputs[`character${idx}_enable`] = false;
     inputs[`character${idx}_kind`] = "character";
   }
@@ -461,9 +614,11 @@ function buildRsPromptNode(
 function buildRsLoraNode(
   parts: readonly DrawMultiPart[],
   isSharedOrZeroLora: boolean,
+  sceneryCount: number,
 ): Node {
+  const total = 2 + sceneryCount;
   const inputs: Record<string, unknown> = {
-    character_count: 2,
+    character_count: total,
     lora_application_mode: "normal",
     building_pipe: ["301", 0],
   };
@@ -477,21 +632,22 @@ function buildRsLoraNode(
   return { class_type: "RSMultiCharacterLoRA", inputs };
 }
 
-function buildRsPositionNode(layoutCfg: RsLayoutConfig): Node {
+function buildRsPositionNode(layoutCfg: RsLayoutConfig, scenery: readonly RsScenerySlot[]): Node {
+  const total = 2 + scenery.length;
   const inputs: Record<string, unknown> = {
-    character_count: 2,
+    character_count: total,
     building_pipe: ["302", 0],
   };
-  const boxes = [layoutCfg.pos0, layoutCfg.pos1];
-  for (let i = 0; i < 2; i++) {
+  const boxes: RsRegionBox[] = [layoutCfg.pos0, layoutCfg.pos1, ...scenery.map((s) => s.box)];
+  for (let i = 0; i < boxes.length; i++) {
     const box = boxes[i]!;
-    inputs[`character${i + 1}_geometry`] = layoutCfg.geometry;
+    inputs[`character${i + 1}_geometry`] = "box";
     inputs[`character${i + 1}_x`] = box.x;
     inputs[`character${i + 1}_y`] = box.y;
     inputs[`character${i + 1}_width`] = box.width;
     inputs[`character${i + 1}_height`] = box.height;
   }
-  for (let idx = 3; idx <= 10; idx++) {
+  for (let idx = total + 1; idx <= 10; idx++) {
     inputs[`character${idx}_geometry`] = "point";
     inputs[`character${idx}_x`] = 0.5;
     inputs[`character${idx}_y`] = 0.5;
@@ -564,7 +720,20 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     },
     deps,
   );
-  const stage1Prompt = deps.joinPromptSegments([qualityPrefix, input.bypass, sceneSegment, styleSuffix]);
+  // 偏置落位或超远景：Stage 1 common 去人物词 + 偏置侧铺空景框；普通居中保持 2 槽向后兼容。
+  const placement = input.placement ?? "center";
+  const framing = input.framing ?? "normal";
+  const needsSceneryIsolation = placement !== "center" || framing === "very_wide";
+  const stage1Split = needsSceneryIsolation ? splitSceneForRegionalStage1(sceneSegment) : undefined;
+  const stage1Scene = stage1Split ? stage1Split.cleanScene : sceneSegment;
+  const slotExtra = stage1Split
+    ? [
+        ...stage1Split.interactionTags,
+        ...(stage1Split.fullBody && framing !== "normal" ? ["full body"] : []),
+      ]
+    : [];
+  const scenery = needsSceneryIsolation ? computeSceneryBoxes(layoutCfg.pos0, layoutCfg.pos1, stage1Scene) : [];
+  const stage1Prompt = deps.joinPromptSegments([qualityPrefix, input.bypass, stage1Scene, styleSuffix]);
   const dualBody = buildDualBasePrompt(
     {
       prompt: input.prompt,
@@ -579,9 +748,9 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   );
   const stage2Positive = deps.joinPromptSegments([qualityPrefix, input.bypass, input.pbypass, dualBody, styleSuffix]);
 
-  g["301"] = buildRsPromptNode(input.parts, input.pbypass, stripScoreTags, deps);
-  g["302"] = buildRsLoraNode(input.parts, isSharedOrZeroLora);
-  g["303"] = buildRsPositionNode(layoutCfg);
+  g["301"] = buildRsPromptNode(input.parts, slotExtra, scenery, input.pbypass, stripScoreTags, deps);
+  g["302"] = buildRsLoraNode(input.parts, isSharedOrZeroLora, scenery.length);
+  g["303"] = buildRsPositionNode(layoutCfg, scenery);
   g["304"] = {
     class_type: "RSMultiCharacterInteraction",
     inputs: {

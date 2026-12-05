@@ -554,7 +554,7 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
   assert.equal(Object.hasOwn(props, "layout"), true);
   assert.equal(Object.hasOwn(props, "placement"), true);
   assert.deepEqual((props["framing"] as { enum?: unknown }).enum, ["normal", "wide", "very_wide"]);
-  assert.deepEqual((props["placement"] as { enum?: unknown }).enum, ["center", "left", "right"]);
+  assert.deepEqual((props["placement"] as { enum?: unknown }).enum, ["center", "left", "center_left", "center_right", "right"]);
   assert.equal(existsSync(join(ROOT, "src", "tools", "draw", "interaction-presets.json")), false);
 
   const msgs = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "messages.json"), "utf8")) as Record<string, string>;

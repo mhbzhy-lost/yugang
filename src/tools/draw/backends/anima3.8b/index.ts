@@ -458,11 +458,11 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   }
   if (args.fast === true) {
     graph["92"].inputs.scale_by = 0.35;
-    graph["7"].inputs.steps = 20;
-    graph["7"].inputs.sampler_name = "res_2s";
+    graph["7"].inputs.steps = 28;
+    graph["7"].inputs.sampler_name = "er_sde";
     graph["7"].inputs.scheduler = "beta57";
-    graph["72"].inputs.steps = 14;
-    graph["72"].inputs.denoise = 0.34;
+    graph["72"].inputs.steps = 10;
+    graph["72"].inputs.denoise = 0.32;
   } else {
     applyStage2b(graph, {
       upscaleLoaderId: "90",
