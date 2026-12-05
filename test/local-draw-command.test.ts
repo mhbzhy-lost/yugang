@@ -321,6 +321,37 @@ test("runLocalDrawCommand：提交 ComfyUI 时触发 onWorking 并透传 stageMa
   assert.deepEqual(stageEvents, ["sketch", "refine", "detail"]);
 });
 
+test("runLocalDrawCommand：透传 bypass 与 pbypass 到最终 ComfyUI graph", async () => {
+  const store = new LocalDrawSessionStore();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ldraw-bp-"));
+  let capturedGraphJson = "";
+
+  const res = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => true,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      fetchImpl: async () => okToolResponse({ prompt: "1girl, solo, silver hair", ratio: "3:4" }),
+      drawExec: async (_base, graph) => {
+        capturedGraphJson = JSON.stringify(graph);
+        return FAKE_PNG;
+      },
+    },
+    {
+      chatKey: "c-bp",
+      command: { kind: "draw", text: "银发少女" },
+      bypass: { bypass: "custom_bypass_tag_xyz", pbypass: "custom_pbypass_tag_abc" },
+    },
+  );
+
+  assert.match(res.media ?? "", /^gen\/.+\.png$/);
+  assert.match(capturedGraphJson, /custom_bypass_tag_xyz/);
+  assert.match(capturedGraphJson, /custom_pbypass_tag_abc/);
+});
+
 test("scrubRecentMessageFromMaps：按 messageId 与 arrivalSeq 精确剔除两表目标条目并保留其它消息", () => {
   const recentMap = new Map([
     ["qq:group:1", [

@@ -1879,7 +1879,7 @@ async function runEvalCommand(
   return degraded ? receipt + "\n" + (fish.prompts.messages["eval_unknown_target"] ?? "") : receipt;
 }
 
-async function handleCommand(msg: IncomingMessage): Promise<string | null> {
+async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof splitBypass> | null): Promise<string | null> {
   const textWithoutImgTags = msg.text.replace(/\[图片\s+[^\]]+\]/g, "").trim();
   const isMetaCmd = /^\/meta$/i.test(textWithoutImgTags);
   if (!msg.text.startsWith("/") && !isMetaCmd) return null;
@@ -1987,7 +1987,7 @@ async function handleCommand(msg: IncomingMessage): Promise<string | null> {
         },
         signal: drawRemoteAbort.signal,
       },
-      { chatKey: msg.chatKey, command: drawCommand },
+      { chatKey: msg.chatKey, command: drawCommand, bypass },
     );
     if (drawRemoteAbort.signal.aborted) return "[draw-aborted]";
     if (drawResult.media && !drawResult.text) {
@@ -2580,7 +2580,7 @@ void gifIngestRetired;
 
 /** ③ 主人 `/` 指令：bypass 剥离后、闸前机械拦截，不进 gate、不进 conversation。 */
 export const commandsStage: Middleware<MessageCtx> = async (ctx, next) => {
-  if ((await handleCommand(ctx.msg)) !== null) return;
+  if ((await handleCommand(ctx.msg, ctx.bypass)) !== null) return;
   await next();
 };
 

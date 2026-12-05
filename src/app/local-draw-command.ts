@@ -93,9 +93,14 @@ const defaultInFlightChats = new Set<string>();
 
 class DrawDisabledBeforeSubmitError extends Error {}
 
+export interface LocalDrawBypass {
+  readonly bypass?: string;
+  readonly pbypass?: string;
+}
+
 export async function runLocalDrawCommand(
   deps: LocalDrawCommandDeps,
-  ctx: { chatKey: string; command: DrawCommand },
+  ctx: { chatKey: string; command: DrawCommand; bypass?: LocalDrawBypass | null },
 ): Promise<LocalDrawCommandResult> {
   const messages = deps.prompts.messages;
   const log = deps.log ?? ((m: string) => console.error(m));
@@ -151,7 +156,10 @@ export async function runLocalDrawCommand(
     const exec = deps.drawExec ?? execGraph;
     const png = await runExclusive(async () => {
       if (!deps.drawEnabled()) throw new DrawDisabledBeforeSubmitError();
-      const built = buildDrawGraph(plan.resolved);
+      const built = buildDrawGraph(plan.resolved, {
+        ...(ctx.bypass?.bypass !== undefined ? { bypass: ctx.bypass.bypass } : {}),
+        ...(ctx.bypass?.pbypass !== undefined ? { pbypass: ctx.bypass.pbypass } : {}),
+      });
       const hasStageTracking = Boolean(
         deps.onStage && (built.stageNodes?.length || (built.stageMap && Object.keys(built.stageMap).length > 0)),
       );
