@@ -66,6 +66,7 @@ export interface RegionalMultiInput {
   readonly label?: string;
   readonly layout?: DrawMultiLayout;
   readonly hd?: boolean;
+  readonly fast?: boolean;
   readonly bypass?: string;
   readonly pbypass?: string;
   readonly framing?: DrawMultiFraming;
@@ -657,7 +658,7 @@ function buildRsPositionNode(layoutCfg: RsLayoutConfig, scenery: readonly RsScen
   return { class_type: "RSMultiCharacterPosition", inputs };
 }
 
-/** 构造轻量化 RSMultiCharacterSampler + RSMultiCharacterInteraction + 锁瞳色轻精修 Stage 2 双人图。 */
+/** 构造轻量化 RSMultiCharacterSampler + RSMultiCharacterInteraction + 锁瞳色轻精修 Stage 2 双人图；`fast` 时跳过 Stage 2b 并降步数/放大倍率（与单人 fast 对齐）。 */
 export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: RegionalMultiDeps): Graph {
   deps.validateParts(input.parts);
   assertValidCanvas(input.width, input.height);
@@ -781,7 +782,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       width: input.width,
       height: input.height,
       seed,
-      steps: 30,
+      steps: input.fast === true ? 22 : 30,
       cfg: 4.5,
       sampler_name: "euler_ancestral",
       scheduler: "sgm_uniform",
@@ -805,7 +806,11 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     inputs: { images: ["11", 0], filename_prefix: `interaction/${label}/initial` },
   };
 
+  const fast = input.fast === true;
   g["22"].inputs.image = ["11", 0];
+  // 模板默认 27 → 28(VAEDecode) → 38，fast 跳过 Stage 2b 时该链直接作为最终输出。
+  g["38"].inputs.images = ["28", 0];
+  g["23"].inputs.scale_by = fast ? 0.3 : 0.35;
   g["25"] = { class_type: "CLIPTextEncode", inputs: { text: stage2Positive, clip: s2ClipSrc } };
   g["26"] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: s2ClipSrc } };
   g["27"] = {
@@ -816,7 +821,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       negative: ["26", 0],
       latent_image: ["24", 0],
       seed: passSeed,
-      steps: 14,
+      steps: fast ? 8 : 14,
       cfg: 4.2,
       sampler_name: "er_sde",
       scheduler: "simple",
@@ -825,16 +830,18 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   };
   g["38"].inputs.filename_prefix = `interaction/${label}/final`;
 
-  deps.applyStage2b(g, {
-    upscaleLoaderId: "21",
-    positiveLink: ["25", 0],
-    negativeLink: ["26", 0],
-    vaeLink: ["3", 0],
-    outNode: "38",
-  });
-  g["199"].inputs.steps = 10;
-  g["199"].inputs.cfg = 4.2;
-  g["199"].inputs.denoise = 0.08;
+  if (!fast) {
+    deps.applyStage2b(g, {
+      upscaleLoaderId: "21",
+      positiveLink: ["25", 0],
+      negativeLink: ["26", 0],
+      vaeLink: ["3", 0],
+      outNode: "38",
+    });
+    g["199"].inputs.steps = 10;
+    g["199"].inputs.cfg = 4.2;
+    g["199"].inputs.denoise = 0.08;
+  }
 
   deps.applyHd(g, input.hd, "38");
   return g;

@@ -112,7 +112,7 @@ export function validateDrawArgs(
       throw new Error(renderTemplate(messages["draw_ref_type"] ?? "{{ref}}", { ref: String(args.ref) }));
     }
   }
-  if (args.fast === true && (args.hd === true || args.characters !== undefined)) {
+  if (args.fast === true && args.hd === true) {
     throw new Error(messages["draw_fast_scope"] ?? "draw_fast_scope");
   }
   if (

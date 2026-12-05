@@ -848,6 +848,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
             label: "sit-haystack",
             layout,
             hd: request.hd,
+            fast: request.fast,
             bypass: request.bypass,
             pbypass: request.pbypass,
             framing: request.framing,
@@ -859,6 +860,17 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           },
           REGIONAL_MULTI_DEPS,
         );
+        if (request.fast === true) {
+          return {
+            graph,
+            outputNode: "38",
+            outputType: "output",
+            deadline: 600_000,
+            workingVariant: "draw_fast",
+            stageNodes: undefined,
+            stageMap: { sketch: ["12", "22"] },
+          };
+        }
         return {
           graph,
           outputNode: "38",

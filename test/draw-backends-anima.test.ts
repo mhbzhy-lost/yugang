@@ -30,6 +30,15 @@ test("anima3.8b 默认使用 DeltaMix 3.8B V8，支持四模式 modelFile 覆盖
   });
   assert.equal(overrideRef.graph["1"]?.inputs.unet_name, "custom38_ref.safetensors");
 
+  const fastMulti = anima38bBackend.buildGraph({
+    mode: "multi", fast: true, prompt: "holding hands", width: 1024, height: 768, hd: false,
+    parts: [{ text: "left" }, { text: "right" }],
+  });
+  assert.equal(fastMulti.workingVariant, "draw_fast");
+  assert.deepEqual(fastMulti.stageMap, { sketch: ["12", "22"] });
+  assert.equal(fastMulti.graph["199"], undefined);
+  assert.deepEqual(fastMulti.graph["38"]?.inputs.images, ["28", 0]);
+
   const overrideMulti = anima38bBackend.buildGraph({
     mode: "multi", fast: false, prompt: "holding hands", width: 1024, height: 768, hd: false,
     parts: [{ text: "left" }, { text: "right" }],

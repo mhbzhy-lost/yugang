@@ -22,7 +22,7 @@ description: 本地 Stable Diffusion 画图/改图，快且免费；出图后自
 - 改图：填 ref，整张图按 prompt 重画。ref 认媒体目录内的 inbound/… 或 gen/…；
   改图沿用参考图比例，ratio 不生效。
 
-非人物题材（风景/动物/物品）建议传 `fast: true` 或在 `prompt` 写 `no humans`；双人同框（Anima 3.8B / 2.9B）用 `characters` + `layout`，3+ 人或挂 `style` 画双人走默认单管线。
+非人物题材（风景/动物/物品）建议传 `fast: true` 或在 `prompt` 写 `no humans`；双人同框（Anima 3.8B / 2.9B）用 `characters` + `layout`，3+ 人或挂 `style` 画双人走默认单管线；双人赶时间可加 `fast: true`（双人快速 RS 管线）。
 
 看不到图的内容就别猜原图长什么样。失败时把错误告诉用户、可以改描述重试，
 不要换别的工具、也不要假装画好了。用户点名云端/在线画图时不在此处。
@@ -57,7 +57,7 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 用户明确要「高清大图 / 超级清楚 / 分辨率大点 / 当壁纸」时传 `hd: true`（更高分辨率输出，
 明显更慢）；平时不传。
 
-用户明确要「快一点 / 赶时间 / 随便画画」时传 `fast: true`（速度更快、细节略少）；平时不传。`fast` 不能与 `hd`、双人 `characters` 同时传。
+用户明确要「快一点 / 赶时间 / 随便画画」时传 `fast: true`（速度更快、细节略少）；平时不传。`fast` 不能与 `hd` 同时传；双人 `characters` 也可叠加 `fast: true`，走双人快速 RS 管线（跳过二段精修、速度大幅提升）。
 
 ## 双人 / 多人（`characters` + `layout` 与 4 段式写法）
 
@@ -70,7 +70,7 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 `characters` 调用规则：
 1. **顶层 `prompt` 与 `description` 分工**：公共互动（如 `holding hands, walking together`）与大环境主写顶层 `prompt`（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）；每人 `description` 只聚焦本人外貌（无 LoRA 时）/ 服饰 / 神态 / 简短姿态，不要抄写背景或构图词，也不要在两人里堆砌长段重复互动动作（防止宽屏生出第三人）。
 2. **角色 LoRA 填写**：有 LoRA 的角色填 `characters[i].character=<key>`（无需在 description 重复官方发色/瞳色），普通人或跨族降级角色省略 `character` 并把外貌写进 `description`。
-3. **统一 RS 注意力隔离**：全双人统一走 RS 交叠框 + delay6 注意力隔离（同/0-LoRA 共享权重）。`characters` 与顶层 `character`、`style`、`ref`、`fast` 互斥。
+3. **统一 RS 注意力隔离**：全双人统一走 RS 交叠框 + delay6 注意力隔离（同/0-LoRA 共享权重）。`characters` 与顶层 `character`、`style`、`ref` 互斥；可与 `fast` 叠加走双人快速 RS 管线（跳过二段精修、速度大幅提升），但仍不能与 `hd` 同时传。
 
 **四向构图速查（`framing` × `spacing` × `placement`）**：
 - **景别三级递进（`framing`）**：`normal`（默认中近景）→ `wide`（初次要求远景/全景/大景时的默认档，全身+大景且脸部清晰）→ `very_wide`（追问「再远一点 / 人更小 / 风景更大 / 超远景」时微调升级，风景占绝对主体，勿额外手写 `very wide shot` / `close-up`）。注意 `very_wide` 易默认出背影，要正面露脸/朝镜头走来须把 `looking at viewer, front view`（或 `three-quarter view` / `walking towards viewer`）写进**顶层 `prompt`**（只写在单人 `description` 拧不过超远景背影先验）；明确要背影才写 `from behind`。

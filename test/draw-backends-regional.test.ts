@@ -1311,3 +1311,51 @@ test("偏置/超远景空景框拓扑：left 补右侧框、right 补左侧框�
     assert.ok(box.y - box.height / 2 >= 0.005 - 1e-9 && box.y + box.height / 2 <= 0.995 + 1e-9);
   }
 });
+
+test("buildRegionalMultiGraph：fast 跳过 Stage 2b、Stage 1 22 步、Stage 2a 1.2x/8 步；非 fast 保持原样", () => {
+  const deps = makeDeps();
+  const base = {
+    prompt: "talking in cafe",
+    width: 1216,
+    height: 912,
+    seed: 101,
+    passSeed: 202,
+    parts: [
+      { text: "smiling", role: { inject: "claude_girl, orange hair", lora: { file: "claude.safetensors", weight: 1.0 } } },
+      { text: "waving", role: { inject: "aigirls, blue hair", lora: { file: "aigirls.safetensors", weight: 0.85 } } },
+    ],
+  } as const;
+
+  const gFast = buildRegionalMultiGraph({ ...base, fast: true }, deps);
+  // Stage 1：仅降步数，RS 隔离参数完整保留
+  assert.equal(gFast["11"]?.inputs.steps, 22);
+  assert.equal(gFast["11"]?.inputs.cfg, 4.5);
+  assert.equal(gFast["304"]?.inputs.preset, "delay6");
+  assert.equal(gFast["304"]?.inputs.delay_steps, 6);
+  // Stage 2a：1.2x + 8 步，锁瞳色轻精修参数不变
+  assert.equal(gFast["23"]?.inputs.scale_by, 0.3);
+  assert.equal(gFast["27"]?.inputs.steps, 8);
+  assert.equal(gFast["27"]?.inputs.cfg, 4.2);
+  assert.equal(gFast["27"]?.inputs.sampler_name, "er_sde");
+  assert.equal(gFast["27"]?.inputs.scheduler, "simple");
+  assert.equal(gFast["27"]?.inputs.denoise, 0.12);
+  // 跳过 Stage 2b：无 196–200 链，38 直接接 Stage 2a 的 VAEDecode(28)
+  for (const id of ["196", "197", "198", "199", "200"]) assert.equal(gFast[id], undefined, `fast 不应存在 Stage 2b 节点 ${id}`);
+  assert.equal(gFast["28"]?.class_type, "VAEDecode");
+  assert.deepEqual(gFast["28"]?.inputs.samples, ["27", 0]);
+  assert.deepEqual(gFast["38"]?.inputs.images, ["28", 0]);
+  assert.equal(gFast["38"]?.inputs.filename_prefix, "interaction/sit-haystack/final");
+
+  const gSlow = buildRegionalMultiGraph({ ...base }, deps);
+  assert.equal(gSlow["11"]?.inputs.steps, 30);
+  assert.equal(gSlow["23"]?.inputs.scale_by, 0.35);
+  assert.equal(gSlow["27"]?.inputs.steps, 14);
+  assert.equal(gSlow["199"]?.class_type, "KSampler");
+  assert.equal(gSlow["199"]?.inputs.steps, 10);
+  assert.equal(gSlow["199"]?.inputs.denoise, 0.08);
+  assert.equal(gSlow["200"]?.class_type, "VAEDecode");
+  assert.deepEqual(gSlow["38"]?.inputs.images, ["200", 0]);
+
+  const gExplicitFalse = buildRegionalMultiGraph({ ...base, fast: false }, deps);
+  assert.deepEqual(gExplicitFalse, gSlow);
+});

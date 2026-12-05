@@ -870,9 +870,16 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
     new RegExp(prompts.messages["draw_multi_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
   );
   await assert.rejects(
-    () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], fast: true }),
+    () => run({ prompt: "cafe", hd: true, fast: true }),
     new RegExp(prompts.messages["draw_fast_scope"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
   );
+  // fast + characters 放行：走双人快速 RS 管线（Stage 1 22 步、无 Stage 2b、38 直出）
+  const graphsBefore = graphs.length;
+  await run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], fast: true });
+  const gFastDual = graphs[graphsBefore]!;
+  assert.equal(gFastDual["11"]?.inputs.steps, 22);
+  assert.equal(gFastDual["199"], undefined);
+  assert.deepEqual(gFastDual["38"]?.inputs.images, ["28", 0]);
   await assert.rejects(
     () => run({ prompt: "cafe", character: "claude", characters: [{ description: "a" }, { description: "b" }] }),
     new RegExp(prompts.messages["draw_characters_conflict"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),

@@ -51,7 +51,7 @@
           "required": ["description"],
           "additionalProperties": false
         },
-        "description": "双人同框专用，恰好 2 项（[0]左/[1]右）；单人严禁传此字段；与顶层 character、style、fast 互斥"
+        "description": "双人同框专用，恰好 2 项（[0]左/[1]右）；单人严禁传此字段；与顶层 character、style 互斥，可叠加 fast"
       },
       "layout": {
         "type": "string",
@@ -64,7 +64,7 @@
       },
       "fast": {
         "type": "boolean",
-        "description": "单人快速模式，不能与 hd 或 characters 同时传"
+        "description": "快速模式（单人/双人均支持），不能与 hd 同时传"
       },
       "framing": {
         "type": "string",

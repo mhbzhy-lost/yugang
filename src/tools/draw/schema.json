@@ -61,7 +61,7 @@
         },
         "minItems": 2,
         "maxItems": 2,
-        "description": "双人同框专用参数，恰好两项；每项只写该角色本人的外貌/服装/表情/简短姿态，可选 character 挂角色 LoRA。characters[0] 为左/左下前/左前景，characters[1] 为右/右上后/右后景；全双人统一走 RS 交叠框 + delay6 注意力隔离，同/0-LoRA 共享权重。默认两人靠近；明确相隔且没有身体接触时传 spacing=apart；整体偏左/偏右必传 placement。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style、ref 和 fast"
+        "description": "双人同框专用参数，恰好两项；每项只写该角色本人的外貌/服装/表情/简短姿态，可选 character 挂角色 LoRA。characters[0] 为左/左下前/左前景，characters[1] 为右/右上后/右后景；全双人统一走 RS 交叠框 + delay6 注意力隔离，同/0-LoRA 共享权重。默认两人靠近；明确相隔且没有身体接触时传 spacing=apart；整体偏左/偏右必传 placement。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style 和 ref；可叠加 fast=true 走双人快速 RS 管线（跳过二段精修）"
       },
       "layout": {
         "type": "string",
@@ -82,7 +82,7 @@
       },
       "fast": {
         "type": "boolean",
-        "description": "单人快速模式，默认 false。传 true 时走快速生成管线，速度更快、细节略少；不能与 hd、双人 characters 同时传。若当前底模不支持快速模式会以回执告知"
+        "description": "快速模式，默认 false。传 true 时走快速生成管线（单人直出 / 双人快速 RS 管线均支持），速度更快、细节略少；不能与 hd 同时传。若当前底模不支持快速模式会以回执告知"
       },
       "framing": {
         "type": "string",
