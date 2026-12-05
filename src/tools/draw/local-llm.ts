@@ -284,7 +284,7 @@ async function requestCompletion(
         ],
         tool_choice: "required",
         temperature: 0.4,
-        max_tokens: 1536,
+        max_tokens: 3072,
         chat_template_kwargs: { enable_thinking: true },
       }),
       signal: controller.signal,
