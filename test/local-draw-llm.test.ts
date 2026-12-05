@@ -125,7 +125,7 @@ test("planLocalDraw：标准请求形状、静态目录注入、多轮上下文�
   };
   assert.equal(b1.model, "local-draw");
   assert.equal(b1.tool_choice, "required");
-  assert.equal(b1.chat_template_kwargs.enable_thinking, false);
+  assert.equal(b1.chat_template_kwargs.enable_thinking, true);
   assert.equal(b1.tools[0].function.name, "draw");
   assert.match(b1.messages[0].content, /DeltaMix 3\.8B V8/);
   assert.match(b1.messages[0].content, /oneObsessionAnima_v40.*不支持双人/);

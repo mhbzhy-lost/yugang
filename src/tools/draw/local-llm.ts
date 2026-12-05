@@ -283,9 +283,9 @@ async function requestCompletion(
           },
         ],
         tool_choice: "required",
-        temperature: 0.3,
-        max_tokens: 1024,
-        chat_template_kwargs: { enable_thinking: false },
+        temperature: 0.4,
+        max_tokens: 1536,
+        chat_template_kwargs: { enable_thinking: true },
       }),
       signal: controller.signal,
     });
