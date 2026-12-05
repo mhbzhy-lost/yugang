@@ -1,0 +1,168 @@
+/** 仅主人可用的 /draw 机械命令解析与执行器（本地轻量 LLM → Anima ComfyUI，出图直接返回 media）。 */
+import { randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { PromptSet } from "../prompt/index.ts";
+import { ComfyBusy, comfyUrl as normalizeComfyUrl, execGraph, runExclusive } from "../tools/draw/engine.ts";
+import type { DrawBackend } from "../tools/draw/backends/types.ts";
+import {
+  LocalDrawLlmError,
+  LocalDrawSessionStore,
+  localDrawLlmUrl as normalizeLlmUrl,
+  planLocalDraw,
+} from "../tools/draw/local-llm.ts";
+import { buildDrawGraph } from "../tools/draw/prepare.ts";
+
+export type DrawCommand =
+  | { kind: "usage" }
+  | { kind: "reset" }
+  | { kind: "draw"; text: string };
+
+const RESET_TOKENS = new Set(["reset", "重置", "新图", "清空"]);
+
+/**
+ * 解析 /draw 机械命令：
+ * - 大小写不敏感（/draw / /DRAW），支持全角空格与多行正文；
+ * - 不误拦截 /drawing 等前缀相似词；
+ * - 仅当命令体恰好为 reset/重置/新图/清空（无后续正文）时判为 reset。
+ */
+export function parseDrawCommand(raw: string): DrawCommand | null {
+  const match = /^\/draw(?=$|[\s\u3000])([\s\S]*)$/i.exec(raw);
+  if (!match) return null;
+  const body = match[1].replace(/^[\s\u3000]+|[\s\u3000]+$/g, "");
+  if (!body) return { kind: "usage" };
+  if (RESET_TOKENS.has(body.toLowerCase())) return { kind: "reset" };
+  return { kind: "draw", text: body };
+}
+
+export interface LocalDrawCommandDeps {
+  mediaRoot: string;
+  prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages">;
+  store: LocalDrawSessionStore;
+  inFlightChats?: Set<string>;
+  drawEnabled: () => boolean;
+  drawBackend?: () => string;
+  drawBackends?: ReadonlyMap<string, DrawBackend>;
+  comfyUrl: string | undefined;
+  localDrawLlmUrl: string | undefined;
+  fetchImpl?: typeof fetch;
+  drawExec?: typeof execGraph;
+  signal?: AbortSignal;
+  log?: (msg: string) => void;
+}
+
+export interface LocalDrawCommandResult {
+  readonly text?: string;
+  readonly media?: string;
+}
+
+const defaultInFlightChats = new Set<string>();
+
+class DrawDisabledBeforeSubmitError extends Error {}
+
+export async function runLocalDrawCommand(
+  deps: LocalDrawCommandDeps,
+  ctx: { chatKey: string; command: DrawCommand },
+): Promise<LocalDrawCommandResult> {
+  const messages = deps.prompts.messages;
+  const log = deps.log ?? ((m: string) => console.error(m));
+
+  if (ctx.command.kind === "usage") {
+    return { text: messages["cmd_draw_usage"] ?? "用法：/draw <画面描述>；/draw reset 清空上下文" };
+  }
+  if (ctx.command.kind === "reset") {
+    deps.store.reset(ctx.chatKey);
+    return { text: messages["cmd_draw_reset"] ?? "已清空当前会话的 /draw 画图上下文。" };
+  }
+
+  if (!deps.drawEnabled()) {
+    return { text: messages["cmd_draw_disabled"] ?? "本地画图已关闭。" };
+  }
+
+  let comfyEndpoint: string;
+  let llmEndpoint: string;
+  try {
+    if (!deps.comfyUrl?.trim() || !deps.localDrawLlmUrl?.trim()) {
+      return { text: messages["cmd_draw_unconfigured"] ?? "未配置本地画图服务。" };
+    }
+    comfyEndpoint = normalizeComfyUrl(deps.comfyUrl.trim());
+    llmEndpoint = normalizeLlmUrl(deps.localDrawLlmUrl.trim());
+  } catch (err) {
+    log(`[fish] /draw invalid endpoint: ${err instanceof Error ? err.message : String(err)}`);
+    return { text: messages["cmd_draw_unconfigured"] ?? "未配置本地画图服务。" };
+  }
+
+  const inFlight = deps.inFlightChats ?? defaultInFlightChats;
+  if (inFlight.has(ctx.chatKey)) {
+    return { text: messages["cmd_draw_busy"] ?? "当前已有画图任务进行中。" };
+  }
+  inFlight.add(ctx.chatKey);
+
+  try {
+    const plan = await planLocalDraw({
+      chatKey: ctx.chatKey,
+      userText: ctx.command.text,
+      llmUrl: llmEndpoint,
+      prompts: deps.prompts,
+      drawBackend: deps.drawBackend,
+      drawBackends: deps.drawBackends,
+      store: deps.store,
+      fetchImpl: deps.fetchImpl,
+      signal: deps.signal,
+    });
+
+    if (!deps.drawEnabled()) {
+      return { text: messages["cmd_draw_disabled"] ?? "本地画图已关闭。" };
+    }
+
+    const exec = deps.drawExec ?? execGraph;
+    const png = await runExclusive(async () => {
+      if (!deps.drawEnabled()) throw new DrawDisabledBeforeSubmitError();
+      const built = buildDrawGraph(plan.resolved);
+      return await exec(comfyEndpoint, built.graph, {
+        deadline: built.deadline,
+        outputNode: built.outputNode,
+        outputType: built.outputType,
+        onSubmitted: () => {
+          if (!deps.drawEnabled()) throw new DrawDisabledBeforeSubmitError();
+        },
+        ...(plan.resolved.backend.extraModelFileFields
+          ? { extraModelFileFields: plan.resolved.backend.extraModelFileFields }
+          : {}),
+        signal: deps.signal,
+      });
+    });
+
+    if (deps.signal?.aborted) {
+      return { text: messages["cmd_draw_comfy_failed"] ?? "出图已中断。" };
+    }
+
+    const dir = join(deps.mediaRoot, "gen");
+    mkdirSync(dir, { recursive: true });
+    const file = `${Date.now()}-${randomUUID()}.png`;
+    writeFileSync(join(dir, file), png, { flag: "wx" });
+
+    // 仅在出图成功且 generation 未被并发 reset 推进时落库增量上下文
+    deps.store.append(ctx.chatKey, { user: ctx.command.text, argsJson: plan.argsJson, at: Date.now() }, plan.generation);
+
+    return { media: `gen/${file}` };
+  } catch (err) {
+    if (err instanceof DrawDisabledBeforeSubmitError) {
+      return { text: messages["cmd_draw_disabled"] ?? "本地画图已关闭。" };
+    }
+    if (err instanceof ComfyBusy) {
+      return { text: messages["cmd_draw_busy"] ?? "当前已有画图任务进行中。" };
+    }
+    if (err instanceof LocalDrawLlmError) {
+      log(`[fish] /draw llm failed (${err.code}): ${err.message}`);
+      if (err.code === "unreachable") return { text: messages["cmd_draw_llm_unreachable"] ?? "本地画图模型不可达。" };
+      if (err.code === "timeout") return { text: messages["cmd_draw_llm_timeout"] ?? "本地画图模型超时。" };
+      if (err.code === "invalid_args") return { text: messages["cmd_draw_invalid_args"] ?? "本地画图模型未能生成合法参数。" };
+      return { text: messages["cmd_draw_llm_unreachable"] ?? "本地画图模型调用失败。" };
+    }
+    log(`[fish] /draw comfy failed: ${err instanceof Error ? err.message : String(err)}`);
+    return { text: messages["cmd_draw_comfy_failed"] ?? "本地 ComfyUI 出图失败。" };
+  } finally {
+    inFlight.delete(ctx.chatKey);
+  }
+}

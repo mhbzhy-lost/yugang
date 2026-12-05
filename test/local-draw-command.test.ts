@@ -1,0 +1,295 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { runExclusive } from "../src/tools/draw/engine.ts";
+import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
+import { parseDrawCommand, runLocalDrawCommand } from "../src/app/local-draw-command.ts";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const PROMPTS = loadPrompts(join(ROOT, "prompt"));
+const FAKE_PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+
+function okToolResponse(args: unknown): Response {
+  return new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            tool_calls: [{ id: "c1", type: "function", function: { name: "draw", arguments: JSON.stringify(args) } }],
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+test("parseDrawCommand：支持空参、reset/重置/新图/清空、大小写、全角空格与多行，不误拦截 /drawing", () => {
+  assert.deepEqual(parseDrawCommand("/draw"), { kind: "usage" });
+  assert.deepEqual(parseDrawCommand("/DRAW   "), { kind: "usage" });
+  assert.deepEqual(parseDrawCommand("/draw reset"), { kind: "reset" });
+  assert.deepEqual(parseDrawCommand("/draw　RESET"), { kind: "reset" });
+  assert.deepEqual(parseDrawCommand("/draw 重置"), { kind: "reset" });
+  assert.deepEqual(parseDrawCommand("/draw 新图"), { kind: "reset" });
+  assert.deepEqual(parseDrawCommand("/draw 清空"), { kind: "reset" });
+  assert.deepEqual(parseDrawCommand("/draw reset 银发少女"), { kind: "draw", text: "reset 银发少女" });
+  assert.deepEqual(parseDrawCommand("/draw\n竖图\n银发少女"), { kind: "draw", text: "竖图\n银发少女" });
+  assert.deepEqual(parseDrawCommand("/draw　银发少女"), { kind: "draw", text: "银发少女" });
+  assert.equal(parseDrawCommand("/drawing 银发"), null);
+  assert.equal(parseDrawCommand("普通消息 /draw 银发"), null);
+});
+
+test("runLocalDrawCommand：usage / reset（不受 drawEnabled 限制）/ 未配置 / 总开关关闭", async () => {
+  const store = new LocalDrawSessionStore();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ldraw-"));
+  const s = store.snapshot("c1", 100);
+  store.append("c1", { user: "old", argsJson: '{"prompt":"old"}', at: 100 }, s.generation, 100);
+
+  // usage
+  const rUsage = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => false,
+      comfyUrl: undefined,
+      localDrawLlmUrl: undefined,
+    },
+    { chatKey: "c1", command: { kind: "usage" } },
+  );
+  assert.equal(rUsage.text, PROMPTS.messages["cmd_draw_usage"]);
+  assert.equal(rUsage.media, undefined);
+
+  // reset 不受 drawEnabled=false 限制
+  const rReset = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => false,
+      comfyUrl: undefined,
+      localDrawLlmUrl: undefined,
+    },
+    { chatKey: "c1", command: { kind: "reset" } },
+  );
+  assert.equal(rReset.text, PROMPTS.messages["cmd_draw_reset"]);
+  assert.equal(store.snapshot("c1", 200).turns.length, 0);
+
+  // drawEnabled=false
+  const rDisabled = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => false,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+    },
+    { chatKey: "c1", command: { kind: "draw", text: "银发少女" } },
+  );
+  assert.equal(rDisabled.text, PROMPTS.messages["cmd_draw_disabled"]);
+
+  // 未配置 URL
+  const rUnconf = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => true,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: undefined,
+    },
+    { chatKey: "c1", command: { kind: "draw", text: "银发少女" } },
+  );
+  assert.equal(rUnconf.text, PROMPTS.messages["cmd_draw_unconfigured"]);
+});
+
+test("runLocalDrawCommand：成功直接出图无多余文字并落盘写历史；在途重入与真 runExclusive 占锁均回 busy", async () => {
+  const store = new LocalDrawSessionStore();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ldraw-ok-"));
+
+  let releaseExec!: () => void;
+  const execGate = new Promise<void>((resolve) => { releaseExec = resolve; });
+
+  const inFlight = new Set<string>();
+  const p1 = runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      inFlightChats: inFlight,
+      drawEnabled: () => true,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      fetchImpl: async () => okToolResponse({ prompt: "1girl, solo, silver hair", ratio: "3:4" }),
+      drawExec: async () => {
+        await execGate;
+        return FAKE_PNG;
+      },
+    },
+    { chatKey: "qq:private:1", command: { kind: "draw", text: "银发少女" } },
+  );
+
+  // 等待进入 exec
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 同 chatKey 重入 -> busy
+  const rReenter = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      inFlightChats: inFlight,
+      drawEnabled: () => true,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+    },
+    { chatKey: "qq:private:1", command: { kind: "draw", text: "再画一张" } },
+  );
+  assert.equal(rReenter.text, PROMPTS.messages["cmd_draw_busy"]);
+
+  // 不同 chatKey 但撞上真 runExclusive 锁 -> busy 且不写历史
+  const rLocked = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      inFlightChats: inFlight,
+      drawEnabled: () => true,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      fetchImpl: async () => okToolResponse({ prompt: "1girl, solo, black hair" }),
+      drawExec: async () => FAKE_PNG,
+    },
+    { chatKey: "qq:group:2", command: { kind: "draw", text: "黑发少女" } },
+  );
+  assert.equal(rLocked.text, PROMPTS.messages["cmd_draw_busy"]);
+  assert.equal(store.snapshot("qq:group:2").turns.length, 0);
+
+  releaseExec();
+  const res1 = await p1;
+  assert.equal(res1.text, undefined);
+  assert.match(res1.media ?? "", /^gen\/.+\.png$/);
+  assert.equal(existsSync(join(mediaRoot, res1.media!)), true);
+  assert.equal(store.snapshot("qq:private:1").turns.length, 1);
+
+  // 外部直接占真 runExclusive 锁验证
+  await runExclusive(async () => {
+    const rBusy2 = await runLocalDrawCommand(
+      {
+        mediaRoot,
+        prompts: PROMPTS,
+        store,
+        inFlightChats: inFlight,
+        drawEnabled: () => true,
+        comfyUrl: "http://127.0.0.1:18190",
+        localDrawLlmUrl: "http://127.0.0.1:8895",
+        fetchImpl: async () => okToolResponse({ prompt: "1girl, solo" }),
+        drawExec: async () => FAKE_PNG,
+      },
+      { chatKey: "qq:group:3", command: { kind: "draw", text: "测试锁" } },
+    );
+    assert.equal(rBusy2.text, PROMPTS.messages["cmd_draw_busy"]);
+  });
+});
+
+test("runLocalDrawCommand：规划期间热关 drawEnabled 拦截、在途 reset 不回写、分类报错不透上游原文", async () => {
+  const store = new LocalDrawSessionStore();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ldraw-edge-"));
+
+  // 1. LLM 规划期间 drawEnabled 翻转为 false → 提交前拦截，不调 drawExec
+  let enabled = true;
+  let execCalled = false;
+  const rFlipped = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => enabled,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      fetchImpl: async () => {
+        enabled = false;
+        return okToolResponse({ prompt: "1girl, solo" });
+      },
+      drawExec: async () => {
+        execCalled = true;
+        return FAKE_PNG;
+      },
+    },
+    { chatKey: "c-flip", command: { kind: "draw", text: "测试热关" } },
+  );
+  assert.equal(execCalled, false);
+  assert.equal(rFlipped.text, PROMPTS.messages["cmd_draw_disabled"]);
+
+  // 2. 在途期间 reset → 出图仍返回，但旧设定不回写 store
+  const rResetRace = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => true,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      fetchImpl: async () => okToolResponse({ prompt: "1girl, solo, old" }),
+      drawExec: async () => {
+        store.reset("c-race");
+        return FAKE_PNG;
+      },
+    },
+    { chatKey: "c-race", command: { kind: "draw", text: "旧图" } },
+  );
+  assert.match(rResetRace.media ?? "", /^gen\/.+\.png$/);
+  assert.equal(store.snapshot("c-race").turns.length, 0);
+
+  // 3. LLM 不可达 / ComfyUI 报错 → 返回固定分类文案，绝不泄漏上游错误正文
+  const rUnreach = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => true,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      fetchImpl: async () => {
+        throw new TypeError("SECRET_TOKEN_XYZ http://evil.example/leak");
+      },
+    },
+    { chatKey: "c-err", command: { kind: "draw", text: "测试报错" } },
+  );
+  assert.equal(rUnreach.text, PROMPTS.messages["cmd_draw_llm_unreachable"]);
+  assert.doesNotMatch(rUnreach.text ?? "", /SECRET_TOKEN_XYZ|evil\.example/);
+
+  const rComfyErr = await runLocalDrawCommand(
+    {
+      mediaRoot,
+      prompts: PROMPTS,
+      store,
+      drawEnabled: () => true,
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      fetchImpl: async () => okToolResponse({ prompt: "1girl, solo" }),
+      drawExec: async () => {
+        throw new Error("INTERNAL_COMFY_STACK_LEAK");
+      },
+    },
+    { chatKey: "c-err", command: { kind: "draw", text: "测试Comfy报错" } },
+  );
+  assert.equal(rComfyErr.text, PROMPTS.messages["cmd_draw_comfy_failed"]);
+  assert.doesNotMatch(rComfyErr.text ?? "", /INTERNAL_COMFY_STACK_LEAK/);
+  assert.equal(store.snapshot("c-err").turns.length, 0);
+});
+
+test("runtime.ts 接线守卫：/draw 仅在 isMaster 之后处理，且命中后剔除 recent/recentBySender", () => {
+  const src = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+  const masterIdx = src.indexOf("if (!isMaster) return null;");
+  const parseIdx = src.indexOf("parseDrawCommand(msg.text)");
+  assert.ok(masterIdx > 0, "runtime.ts 应存在 isMaster 闸");
+  assert.ok(parseIdx > masterIdx, "/draw 必须在 isMaster 判定之后解析（非主人返回 null）");
+  assert.match(src, /scrubRecentMessage\(/, "命中 /draw 后必须调用 scrubRecentMessage 剔除 recent/recentBySender");
+});

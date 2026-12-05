@@ -221,3 +221,12 @@ compact_fallback_log: 换页摘要失败，降级机械换页 {{chatKey}} {{reas
 # 必答轮（@ / 私聊）零出口补跑提醒（src/app/runtime.ts 消费）：
 # 模型仅输出裸文本、未调用任何 say_* 时追加给模型补跑 1 次，避免必答轮漏回（正文绝不兜底直发）。
 zero_egress_nudge: [宿主提醒] 你刚才只输出了普通正文，没有调用出口工具，对方什么都没收到。这一轮必须回复，请立刻调用 say_words（或其它 say_* 出口工具）把要说的话发出去。
+cmd_draw_usage: 用法：/draw <自然语言描述>（本地无审查 Anima 直出，支持多轮增量精调）；发 /draw reset（或 /draw 重置 / /draw 新图）可清空本会话上下文。
+cmd_draw_reset: 已清空本会话的 /draw 画图上下文，下一条将从全新画面开始。
+cmd_draw_disabled: 本地画图总开关已关闭，暂不可用。
+cmd_draw_unconfigured: 未配置本地画图服务（需在 .env 配置合法的 127.0.0.1 COMFYUI_URL 与 LOCAL_DRAW_LLM_URL）。
+cmd_draw_busy: 当前已有画图任务进行中，请稍后再试。
+cmd_draw_llm_unreachable: 本地画图模型服务不可达，请检查 llama-server 与本机隧道状态。
+cmd_draw_llm_timeout: 本地画图模型响应超时，请稍后重试。
+cmd_draw_invalid_args: 本地画图模型未能生成合法的 Anima 画图参数，请换种描述或 /draw reset 后重试。
+cmd_draw_comfy_failed: 本地 ComfyUI 出图失败，请查看鱼日志排查。

@@ -22,6 +22,8 @@ import { addFishProvider, createFishModels } from "../model/models.ts";
 import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } from "../model/config.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
+import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
+import { parseDrawCommand, runLocalDrawCommand } from "./local-draw-command.ts";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ConversationBusy, type Conversation, type ConversationId, type EntryId, type SettledSubmissionRecord } from "@earendil-works/pi-durable";
 import { openFish, SentmapDoc, type Fish, type GroupProfile } from "../harness.ts";
@@ -1899,6 +1901,49 @@ async function handleCommand(msg: IncomingMessage): Promise<string | null> {
   }
   if (!isMaster) return null;
   const conv = await conversationFor(msg.chatKey); // 切换前先定回执落点
+  // /draw 机械命令（仅主人，闸前直通本地无审查 Anima 链路，不进云端主模型）：
+  // 命中后立即从 recent / recentBySender 剔除原文，防止后续群聊把敏感描述带给云端模型。
+  const drawCommand = parseDrawCommand(msg.text);
+  if (drawCommand) {
+    scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+    const drawResult = await runLocalDrawCommand(
+      {
+        mediaRoot: config.mediaRoot,
+        prompts: fish.prompts,
+        store: localDrawStore,
+        drawEnabled: () => fishConfig().config.drawEnabled !== false,
+        drawBackend: () => fishConfig().config.drawBackend,
+        comfyUrl: process.env.COMFYUI_URL,
+        localDrawLlmUrl: process.env.LOCAL_DRAW_LLM_URL,
+        signal: drawRemoteAbort.signal,
+      },
+      { chatKey: msg.chatKey, command: drawCommand },
+    );
+    if (drawRemoteAbort.signal.aborted) return "[draw-aborted]";
+    if (drawResult.media && !drawResult.text) {
+      await fish.enqueue(conv.id, {
+        items: [],
+        media: drawResult.media,
+        quote: false,
+        ...(msg.messageId !== undefined ? { quoteId: msg.messageId } : {}),
+        at: Date.now(),
+        key: `cmd-draw:${msg.messageId ?? Date.now()}`,
+      });
+      await drainLoop();
+      return "[draw]";
+    }
+    const replyText = drawResult.text ?? "";
+    await fish.enqueue(conv.id, {
+      items: [replyText],
+      quote: true,
+      quoteId: msg.messageId,
+      quoteForce: true,
+      at: Date.now(),
+      key: `cmd-draw:${msg.messageId ?? Date.now()}`,
+    });
+    await drainLoop();
+    return replyText;
+  }
   const list = fish.personas.join("、");
   const target = /^\/切换人格\s+(\S+)/.exec(msg.text);
   let text: string;
@@ -2311,6 +2356,30 @@ function rememberBySender(chatKey: string, userId: number | string, line: Recent
   if (recentBySender.size > SENDER_HISTORY_MAX_KEYS) {
     const oldest = recentBySender.keys().next();
     if (!oldest.done) recentBySender.delete(oldest.value);
+  }
+}
+
+const localDrawStore = new LocalDrawSessionStore();
+
+function scrubRecentMessage(
+  chatKey: string,
+  userId: number | string,
+  messageId?: string | number,
+  arrivalSeq?: number,
+): void {
+  const matches = (item: RecentChatMessage): boolean =>
+    (messageId !== undefined && item.messageId === messageId) ||
+    (messageId === undefined && arrivalSeq !== undefined && item.arrivalSeq === arrivalSeq);
+  const bucket = recent.get(chatKey);
+  if (bucket) {
+    const filtered = bucket.filter((item) => !matches(item));
+    if (filtered.length !== bucket.length) recent.set(chatKey, filtered);
+  }
+  const sKey = senderHistoryKey(chatKey, userId);
+  const sLines = recentBySender.get(sKey);
+  if (sLines) {
+    const filtered = sLines.filter((item) => !matches(item));
+    if (filtered.length !== sLines.length) recentBySender.set(sKey, filtered);
   }
 }
 

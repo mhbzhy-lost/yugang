@@ -74,6 +74,9 @@ if (inContainer) {
   // 功能级而非 TCP：socat 无条件 accept，上游隧道断了 TCP 也连得上（旧实现因此假绿）。
   // 必须经转发拿到真实 HTTP 应答，才说明 Windows 那侧的 ComfyUI 真的活着。
   check(await comfyAlive("http://127.0.0.1:18190"), "ComfyUI 经 socat→宿主隧道可用", "查宿主 SSH 隧道与 Windows 侧 ComfyUI（socat 在听不代表上游通）");
+  if (process.env.LOCAL_DRAW_LLM_URL) {
+    check(await localDrawLlmAlive(process.env.LOCAL_DRAW_LLM_URL), "Local Draw LLM 经 socat→宿主隧道可用", "查宿主 SSH 隧道与 WSL 侧 llama-server（/health）");
+  }
 }
 
 for (const [ok, label, fix] of rows) {
@@ -90,6 +93,17 @@ async function comfyAlive(base: string): Promise<boolean> {
     if (!res.ok) return false;
     const body = await res.json() as { system?: { comfyui_version?: string } };
     return typeof body?.system?.comfyui_version === "string";
+  } catch {
+    return false;
+  }
+}
+
+async function localDrawLlmAlive(raw: string): Promise<boolean> {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" || u.hostname !== "127.0.0.1") return false;
+    const res = await fetch(`${u.origin}/health`, { signal: AbortSignal.timeout(6000) });
+    return res.ok;
   } catch {
     return false;
   }

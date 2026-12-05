@@ -58,6 +58,17 @@ else
   log "未设 COMFYUI_URL，draw 不可用（跳过转发）"
 fi
 
+if [ -n "${LOCAL_DRAW_LLM_URL:-}" ]; then
+  llm_port="${LOCAL_DRAW_LLM_URL##*:}"
+  llm_port="${llm_port%%/*}"
+  case "$llm_port" in
+    ''|*[!0-9]*) llm_port=18195 ;;
+  esac
+  socat TCP-LISTEN:"$llm_port",bind=127.0.0.1,fork,reuseaddr \
+        TCP:host.docker.internal:"$llm_port" &
+  log "Local Draw LLM 转发 127.0.0.1:$llm_port → host.docker.internal:$llm_port"
+fi
+
 # ── 3. 等协议端 ────────────────────────────────────────────────────
 ws_url="${ONEBOT_WS_URL:-ws://napcat:3001}"
 log "等协议端就绪：$ws_url"
