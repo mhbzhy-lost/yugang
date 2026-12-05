@@ -139,24 +139,27 @@ function boxMetrics(a: RsRegionBox, b: RsRegionBox) {
 }
 
 test("computeRsLayoutConfig：3 布局 × together/apart × 同/异 LoRA 全覆盖与交叠/互斥几何验证", () => {
-  // 1. left_right + isSharedOrZeroLora = true
+  // 1. left_right + isSharedOrZeroLora = true（统一交叠框 + delay6 贴近互动，sep=0.95/hold=4 防同权重串件）
   const lrSharedTogether = computeRsLayoutConfig("left_right", "together", true);
   assert.deepEqual(lrSharedTogether, {
-    geometry: "point",
-    pos0: { x: 0.25, y: 0.5, width: 0.48, height: 0.94 },
-    pos1: { x: 0.75, y: 0.5, width: 0.48, height: 0.94 },
-    interactionPreset: "baseline",
+    geometry: "box",
+    pos0: { x: 0.33, y: 0.56, width: 0.58, height: 0.88 },
+    pos1: { x: 0.67, y: 0.46, width: 0.58, height: 0.88 },
+    interactionPreset: "delay6",
     spatialSeparation: 0.95,
-    boundaryHoldSteps: 5,
+    boundaryHoldSteps: 4,
   });
+  const lrSharedMetrics = boxMetrics(lrSharedTogether.pos0, lrSharedTogether.pos1);
+  assert.ok(lrSharedMetrics.overlapArea > 0, "left_right together 同/0-LoRA 应有正交叠区支持亲密贴近");
+  assert.ok(lrSharedMetrics.exclusiveA > 0 && lrSharedMetrics.exclusiveB > 0, "left_right together 同/0-LoRA 应各有非重叠独占区");
   const lrSharedApart = computeRsLayoutConfig("left_right", "apart", true);
   assert.deepEqual(lrSharedApart, {
-    geometry: "point",
-    pos0: { x: 0.2, y: 0.5, width: 0.44, height: 0.94 },
-    pos1: { x: 0.8, y: 0.5, width: 0.44, height: 0.94 },
-    interactionPreset: "baseline",
+    geometry: "box",
+    pos0: { x: 0.24, y: 0.5, width: 0.44, height: 0.9 },
+    pos1: { x: 0.76, y: 0.5, width: 0.44, height: 0.9 },
+    interactionPreset: "delay6",
     spatialSeparation: 0.95,
-    boundaryHoldSteps: 5,
+    boundaryHoldSteps: 4,
   });
   assert.equal(boxMetrics(lrSharedApart.pos0, lrSharedApart.pos1).overlapArea, 0);
 
@@ -195,7 +198,7 @@ test("computeRsLayoutConfig：3 布局 × together/apart × 同/异 LoRA 全覆�
         pos1: { x: 0.62, y: 0.36, width: 0.64, height: 0.72 },
         interactionPreset: "delay6",
         spatialSeparation: shared ? 0.95 : 0.9,
-        boundaryHoldSteps: shared ? 5 : 3,
+        boundaryHoldSteps: shared ? 4 : 3,
       });
       const m = boxMetrics(tb.pos0, tb.pos1);
       assert.ok(m.overlapArea > 0 && m.exclusiveA > 0 && m.exclusiveB > 0);
@@ -212,7 +215,7 @@ test("computeRsLayoutConfig：3 布局 × together/apart × 同/异 LoRA 全覆�
         pos1: { x: 0.64, y: 0.4, width: 0.64, height: 0.78 },
         interactionPreset: "delay6",
         spatialSeparation: shared ? 0.95 : 0.9,
-        boundaryHoldSteps: shared ? 5 : 3,
+        boundaryHoldSteps: shared ? 4 : 3,
       });
       const m = boxMetrics(fg.pos0, fg.pos1);
       assert.ok(m.overlapArea > 0 && m.exclusiveA > 0 && m.exclusiveB > 0);
@@ -452,11 +455,11 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA（含 native LoraL
   assert.deepEqual(gZero["11"]?.inputs.clip, ["2", 0]);
   assert.deepEqual(gZero["25"]?.inputs.clip, ["2", 0]);
   for (let i = 1; i <= 10; i++) assert.equal(gZero["302"]?.inputs[`character${i}_lora`], "None");
-  assert.equal(gZero["303"]?.inputs.character1_geometry, "point");
-  assert.equal(gZero["303"]?.inputs.character1_x, 0.2);
-  assert.equal(gZero["304"]?.inputs.preset, "baseline");
+  assert.equal(gZero["303"]?.inputs.character1_geometry, "box");
+  assert.equal(gZero["303"]?.inputs.character1_x, 0.24);
+  assert.equal(gZero["304"]?.inputs.preset, "delay6");
   assert.equal(gZero["11"]?.inputs.initial_spatial_separation, 0.95);
-  assert.equal(gZero["11"]?.inputs.boundary_hold_steps, 5);
+  assert.equal(gZero["11"]?.inputs.boundary_hold_steps, 4);
 
   // 2. 同文件共享 LoRA（remap + native）
   const gSameRemap = buildRegionalMultiGraph({
@@ -477,10 +480,12 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA（含 native LoraL
   assert.deepEqual(gSameRemap["25"]?.inputs.clip, ["4", 1]);
   assert.deepEqual(gSameRemap["26"]?.inputs.clip, ["4", 1]);
   for (let i = 1; i <= 10; i++) assert.equal(gSameRemap["302"]?.inputs[`character${i}_lora`], "None");
-  assert.equal(gSameRemap["303"]?.inputs.character1_geometry, "point");
-  assert.equal(gSameRemap["304"]?.inputs.preset, "baseline");
+  assert.equal(gSameRemap["303"]?.inputs.character1_geometry, "box");
+  assert.equal(gSameRemap["303"]?.inputs.character1_x, 0.33);
+  assert.equal(gSameRemap["303"]?.inputs.character2_x, 0.67);
+  assert.equal(gSameRemap["304"]?.inputs.preset, "delay6");
   assert.equal(gSameRemap["11"]?.inputs.initial_spatial_separation, 0.95);
-  assert.equal(gSameRemap["11"]?.inputs.boundary_hold_steps, 5);
+  assert.equal(gSameRemap["11"]?.inputs.boundary_hold_steps, 4);
 
   const gSameNative = buildRegionalMultiGraph({
     prompt: "standing",

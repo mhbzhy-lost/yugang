@@ -14,10 +14,10 @@ export interface RsRegionBox {
 }
 
 export interface RsLayoutConfig {
-  readonly geometry: "point" | "box";
+  readonly geometry: "box";
   readonly pos0: RsRegionBox;
   readonly pos1: RsRegionBox;
-  readonly interactionPreset: "baseline" | "delay6";
+  readonly interactionPreset: "delay6";
   readonly spatialSeparation: number;
   readonly boundaryHoldSteps: number;
 }
@@ -127,30 +127,16 @@ function assertValidCanvas(width: number, height: number): void {
   }
 }
 
-/** 计算轻量化 RS 注意力隔离布局参数：同/0-LoRA 走共享权重软引导，异文件 1/2-LoRA 走交叠框+delay6 隔离。 */
+/** 计算轻量化 RS 注意力隔离布局参数：全模式统一交叠框+delay6（apart 互斥框），同/0-LoRA 适当提高隔离强度防同权重串件。 */
 export function computeRsLayoutConfig(
   layout: DrawMultiLayout,
   spacing: "together" | "apart",
   isSharedOrZeroLora: boolean,
 ): RsLayoutConfig {
   const spatialSeparation = isSharedOrZeroLora ? 0.95 : 0.9;
-  const boundaryHoldSteps = isSharedOrZeroLora ? 5 : 3;
+  const boundaryHoldSteps = isSharedOrZeroLora ? 4 : 3;
 
   if (layout === "left_right") {
-    if (isSharedOrZeroLora) {
-      return {
-        geometry: "point",
-        pos0: spacing === "apart"
-          ? { x: 0.2, y: 0.5, width: 0.44, height: 0.94 }
-          : { x: 0.25, y: 0.5, width: 0.48, height: 0.94 },
-        pos1: spacing === "apart"
-          ? { x: 0.8, y: 0.5, width: 0.44, height: 0.94 }
-          : { x: 0.75, y: 0.5, width: 0.48, height: 0.94 },
-        interactionPreset: "baseline",
-        spatialSeparation,
-        boundaryHoldSteps,
-      };
-    }
     return {
       geometry: "box",
       pos0: spacing === "apart"
