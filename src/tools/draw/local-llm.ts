@@ -1,0 +1,371 @@
+/** 本地轻量画图 LLM 客户端（/draw 机械命令用）：loopback 校验、分会话增量上下文与 Anima 参数规划。 */
+import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
+import { listCharacters } from "../characters.ts";
+import { getDrawBackend } from "./backends/registry.ts";
+import type { DrawBackend } from "./backends/types.ts";
+import { DRAW_MODELS } from "./models.ts";
+import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
+
+export type LocalDrawErrorCode = "unreachable" | "timeout" | "invalid_args" | "http_error" | "aborted";
+
+export class LocalDrawLlmError extends Error {
+  readonly code: LocalDrawErrorCode;
+  constructor(code: LocalDrawErrorCode, message: string) {
+    super(message);
+    this.name = "LocalDrawLlmError";
+    this.code = code;
+  }
+}
+
+/** 仅接受 127.0.0.1 的 HTTP loopback 根地址（同 comfyUrl 安全边界）。 */
+export function localDrawLlmUrl(value: string): string {
+  const url = new URL(value);
+  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("invalid local draw LLM endpoint");
+  }
+  return url.origin;
+}
+
+export interface LocalDrawTurn {
+  readonly user: string;
+  readonly argsJson: string;
+  readonly at: number;
+}
+
+export interface LocalDrawSessionOptions {
+  maxTurns?: number;
+  maxChars?: number;
+  ttlMs?: number;
+  maxChats?: number;
+}
+
+export interface LocalDrawSnapshot {
+  readonly generation: number;
+  readonly turns: readonly LocalDrawTurn[];
+}
+
+interface SessionEntry {
+  generation: number;
+  turns: LocalDrawTurn[];
+  lastAt: number;
+}
+
+const DEFAULT_MAX_TURNS = 8;
+const DEFAULT_MAX_CHARS = 6000;
+const DEFAULT_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_MAX_CHATS = 64;
+
+/** 按 chatKey 隔离的 /draw 增量上下文存储（内存态，进程重启清空）。 */
+export class LocalDrawSessionStore {
+  private readonly maxTurns: number;
+  private readonly maxChars: number;
+  private readonly ttlMs: number;
+  private readonly maxChats: number;
+  private readonly sessions = new Map<string, SessionEntry>();
+
+  constructor(opts: LocalDrawSessionOptions = {}) {
+    this.maxTurns = opts.maxTurns ?? DEFAULT_MAX_TURNS;
+    this.maxChars = opts.maxChars ?? DEFAULT_MAX_CHARS;
+    this.ttlMs = opts.ttlMs ?? DEFAULT_TTL_MS;
+    this.maxChats = opts.maxChats ?? DEFAULT_MAX_CHATS;
+  }
+
+  private getOrCreate(chatKey: string, now: number): SessionEntry {
+    const existing = this.sessions.get(chatKey);
+    if (existing) {
+      if (existing.turns.length > 0 && now - existing.lastAt > this.ttlMs) {
+        existing.turns = [];
+        existing.generation += 1;
+      }
+      return existing;
+    }
+    const created: SessionEntry = { generation: 0, turns: [], lastAt: now };
+    this.sessions.set(chatKey, created);
+    return created;
+  }
+
+  snapshot(chatKey: string, now = Date.now()): LocalDrawSnapshot {
+    const entry = this.sessions.get(chatKey);
+    if (!entry) return { generation: 0, turns: [] };
+    if (entry.turns.length > 0 && now - entry.lastAt > this.ttlMs) {
+      entry.turns = [];
+      entry.generation += 1;
+    }
+    return { generation: entry.generation, turns: [...entry.turns] };
+  }
+
+  append(chatKey: string, turn: LocalDrawTurn, expectedGen: number, now = Date.now()): boolean {
+    const entry = this.getOrCreate(chatKey, now);
+    if (entry.generation !== expectedGen) return false;
+    entry.turns.push(turn);
+    entry.lastAt = now;
+    while (entry.turns.length > this.maxTurns) entry.turns.shift();
+    while (entry.turns.length > 1 && totalChars(entry.turns) > this.maxChars) entry.turns.shift();
+    // 维护插入序作为简单 LRU，超出 maxChats 驱逐最老会话
+    this.sessions.delete(chatKey);
+    this.sessions.set(chatKey, entry);
+    while (this.sessions.size > this.maxChats) {
+      const oldest = this.sessions.keys().next().value;
+      if (oldest === undefined) break;
+      this.sessions.delete(oldest);
+    }
+    return true;
+  }
+
+  reset(chatKey: string): void {
+    const entry = this.sessions.get(chatKey);
+    if (!entry) {
+      this.sessions.set(chatKey, { generation: 1, turns: [], lastAt: 0 });
+      return;
+    }
+    entry.turns = [];
+    entry.generation += 1;
+  }
+}
+
+function totalChars(turns: readonly LocalDrawTurn[]): number {
+  let sum = 0;
+  for (const t of turns) sum += t.user.length + t.argsJson.length;
+  return sum;
+}
+
+/** 从现有单一事实源动态构造静态目录变量（供 renderTemplate 注入，保护前缀缓存）。 */
+export function buildAnimaCatalogVars(drawBackends?: ReadonlyMap<string, DrawBackend>): {
+  models: string;
+  characters: string;
+  styles: string;
+} {
+  const modelLines: string[] = [];
+  for (const spec of DRAW_MODELS.values()) {
+    const backend = getDrawBackend(spec.backendId, drawBackends);
+    if (!backend || backend.loraFamily !== "anima") continue;
+    const caps: string[] = [];
+    caps.push(backend.capabilities.modes.multi ? "支持双人" : "不支持双人");
+    if (backend.capabilities.hd) caps.push("支持高清");
+    if (backend.capabilities.modes.fast) caps.push("支持快速");
+    modelLines.push(`- ${spec.key}（${caps.join("、")}）`);
+  }
+
+  const all = listCharacters();
+  const charLines: string[] = [];
+  const styleLines: string[] = [];
+  for (const entry of all) {
+    const aliases = entry.match.slice(0, 4).join("/");
+    if (entry.group === "style") {
+      styleLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
+    } else {
+      const outfits = entry.sections.slice(0, 3).map((s) => s.title).join("/");
+      const extra = [aliases, outfits ? `服装:${outfits}` : ""].filter(Boolean).join("；");
+      charLines.push(`- ${entry.key} | ${entry.name}${extra ? ` (${extra})` : ""}`);
+    }
+  }
+
+  return {
+    models: modelLines.join("\n") || "- DeltaMix 3.8B V8（默认）",
+    characters: charLines.join("\n") || "（无）",
+    styles: styleLines.join("\n") || "（无）",
+  };
+}
+
+export interface PlanLocalDrawInput {
+  chatKey: string;
+  userText: string;
+  llmUrl: string;
+  prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages">;
+  drawBackend?: () => string;
+  drawBackends?: ReadonlyMap<string, DrawBackend>;
+  store: LocalDrawSessionStore;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  now?: () => number;
+  signal?: AbortSignal;
+}
+
+export interface LocalDrawPlanResult {
+  readonly args: DrawArgs;
+  readonly resolved: ResolvedDrawRequest;
+  readonly argsJson: string;
+  readonly generation: number;
+}
+
+type ChatMsg = { role: "system" | "user" | "assistant"; content: string };
+
+const DEFAULT_TIMEOUT_MS = 60_000;
+const LOCAL_DRAW_MODEL_ALIAS = "local-draw";
+
+function buildBaseMessages(systemPrompt: string, turns: readonly LocalDrawTurn[], userText: string): ChatMsg[] {
+  const msgs: ChatMsg[] = [{ role: "system", content: systemPrompt }];
+  for (const turn of turns) {
+    msgs.push({ role: "user", content: turn.user });
+    msgs.push({ role: "assistant", content: turn.argsJson });
+  }
+  msgs.push({ role: "user", content: userText });
+  return msgs;
+}
+
+function extractToolArgs(data: unknown): { ok: true; args: DrawArgs; raw: string } | { ok: false; error: string } {
+  const choice = (data as { choices?: Array<{ message?: { tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }>; content?: unknown } }> })?.choices?.[0];
+  const msg = choice?.message;
+  if (!msg) return { ok: false, error: "empty assistant message" };
+
+  const tc = Array.isArray(msg.tool_calls) ? msg.tool_calls[0] : undefined;
+  let candidate: unknown = tc?.function?.arguments;
+  if (candidate === undefined && typeof msg.content === "string" && msg.content.trim()) {
+    const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(msg.content);
+    candidate = fenced ? fenced[1].trim() : msg.content.trim();
+  }
+  if (candidate === undefined) {
+    return { ok: false, error: "missing draw tool call" };
+  }
+
+  let parsed: unknown;
+  let raw: string;
+  if (typeof candidate === "string") {
+    raw = candidate.trim();
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { ok: false, error: "tool arguments is not valid JSON" };
+    }
+  } else if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+    parsed = candidate;
+    raw = JSON.stringify(candidate);
+  } else {
+    return { ok: false, error: "tool arguments must be a JSON object" };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "tool arguments must be a JSON object" };
+  }
+  return { ok: true, args: parsed as DrawArgs, raw };
+}
+
+async function requestCompletion(
+  baseUrl: string,
+  messages: ChatMsg[],
+  toolSchema: Record<string, unknown>,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ status: number; data?: unknown; text?: string }> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) throw new LocalDrawLlmError("aborted", "aborted");
+    signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("timeout"));
+  }, timeoutMs);
+
+  try {
+    const resp = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: LOCAL_DRAW_MODEL_ALIAS,
+        messages,
+        tools: [
+          {
+            type: "function",
+            function: {
+              name: "draw",
+              description: "调用本地 Anima ComfyUI 生成二次元图片",
+              parameters: toolSchema,
+            },
+          },
+        ],
+        tool_choice: "required",
+        temperature: 0.3,
+        max_tokens: 1024,
+        chat_template_kwargs: { enable_thinking: false },
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      return { status: resp.status, text };
+    }
+    const data: unknown = await resp.json();
+    return { status: resp.status, data };
+  } catch (err) {
+    if (err instanceof LocalDrawLlmError) throw err;
+    if (timedOut) throw new LocalDrawLlmError("timeout", "local draw LLM request timed out");
+    if (signal?.aborted) throw new LocalDrawLlmError("aborted", "local draw LLM request aborted");
+    throw new LocalDrawLlmError("unreachable", err instanceof Error ? err.message : String(err));
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onExternalAbort);
+  }
+}
+
+/** 将中文自然语言描述经本地轻量 LLM 规划为通过预检的 Anima 画图请求（不提前写 store）。 */
+export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDrawPlanResult> {
+  const baseUrl = localDrawLlmUrl(input.llmUrl);
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const now = (input.now ?? Date.now)();
+  const snap = input.store.snapshot(input.chatKey, now);
+
+  const systemPrompt = renderTemplate(input.prompts.drawLlm, buildAnimaCatalogVars(input.drawBackends));
+  let messages = buildBaseMessages(systemPrompt, snap.turns, input.userText);
+
+  const callOnce = async (msgs: ChatMsg[]): Promise<unknown> => {
+    let res = await requestCompletion(baseUrl, msgs, input.prompts.drawLlmToolSchema, fetchImpl, timeoutMs, input.signal);
+    // HTTP 400（常见于 8k 上下文溢出）且携带了历史时：自动清历史重试 1 次
+    if (res.status === 400 && snap.turns.length > 0 && msgs.length > 2) {
+      messages = buildBaseMessages(systemPrompt, [], input.userText);
+      res = await requestCompletion(baseUrl, messages, input.prompts.drawLlmToolSchema, fetchImpl, timeoutMs, input.signal);
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new LocalDrawLlmError("http_error", `local draw LLM HTTP ${res.status}: ${(res.text ?? "").slice(0, 200)}`);
+    }
+    return res.data;
+  };
+
+  let lastError = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const data = await callOnce(messages);
+    const extracted = extractToolArgs(data);
+    if (!extracted.ok) {
+      lastError = extracted.error;
+    } else {
+      try {
+        const resolved = resolveDrawRequest(extracted.args, {
+          messages: input.prompts.messages,
+          drawBackend: input.drawBackend,
+          drawBackends: input.drawBackends,
+          animaOnly: true,
+          allowRef: false,
+        });
+        const normalizedJson = JSON.stringify(extracted.args);
+        return {
+          args: extracted.args,
+          resolved,
+          argsJson: normalizedJson,
+          generation: snap.generation,
+        };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+        if (attempt === 0) {
+          messages = [
+            ...messages,
+            { role: "assistant", content: extracted.raw },
+            { role: "user", content: renderTemplate(input.prompts.drawLlmRetry, { error: lastError }) },
+          ];
+          continue;
+        }
+      }
+    }
+    if (attempt === 0) {
+      messages = [
+        ...messages,
+        { role: "user", content: renderTemplate(input.prompts.drawLlmRetry, { error: lastError }) },
+      ];
+    }
+  }
+
+  throw new LocalDrawLlmError("invalid_args", lastError || "invalid draw arguments");
+}

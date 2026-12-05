@@ -1,0 +1,318 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadPrompts } from "../src/prompt/index.ts";
+import {
+  LocalDrawLlmError,
+  LocalDrawSessionStore,
+  localDrawLlmUrl,
+  planLocalDraw,
+} from "../src/tools/draw/local-llm.ts";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const PROMPTS = loadPrompts(join(ROOT, "prompt"));
+
+function okToolResponse(args: unknown, asObject = false): Response {
+  return new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            tool_calls: [
+              {
+                id: "call_1",
+                type: "function",
+                function: {
+                  name: "draw",
+                  arguments: asObject ? args : JSON.stringify(args),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+test("localDrawLlmUrl：仅接受 127.0.0.1 HTTP 地址，拒绝外网/HTTPS/路径/凭据", () => {
+  assert.equal(localDrawLlmUrl("http://127.0.0.1:8895"), "http://127.0.0.1:8895");
+  assert.equal(localDrawLlmUrl("http://127.0.0.1:18195/"), "http://127.0.0.1:18195");
+  assert.throws(() => localDrawLlmUrl("https://127.0.0.1:8895"));
+  assert.throws(() => localDrawLlmUrl("http://0.0.0.0:8895"));
+  assert.throws(() => localDrawLlmUrl("http://192.168.1.2:8895"));
+  assert.throws(() => localDrawLlmUrl("http://127.0.0.1:8895/v1"));
+  assert.throws(() => localDrawLlmUrl("http://user:pass@127.0.0.1:8895"));
+  assert.throws(() => localDrawLlmUrl("http://127.0.0.1:8895/?a=1"));
+});
+
+test("LocalDrawSessionStore：分会话隔离、滑窗与字符预算裁剪、TTL 过期与 generation 防竞态", () => {
+  const store = new LocalDrawSessionStore({ maxTurns: 3, maxChars: 200, ttlMs: 1000, maxChats: 2 });
+
+  // 隔离与 generation
+  const snapA0 = store.snapshot("qq:group:1", 100);
+  assert.equal(snapA0.turns.length, 0);
+  assert.equal(store.append("qq:group:1", { user: "图1", argsJson: '{"prompt":"a"}', at: 100 }, snapA0.generation, 100), true);
+  assert.equal(store.snapshot("qq:group:2", 100).turns.length, 0);
+
+  // 在途 reset 后，旧 generation 的 append 必须被拒绝
+  const snapInflight = store.snapshot("qq:group:1", 150);
+  store.reset("qq:group:1");
+  assert.equal(store.append("qq:group:1", { user: "旧图", argsJson: '{"prompt":"stale"}', at: 200 }, snapInflight.generation, 200), false);
+  assert.equal(store.snapshot("qq:group:1", 200).turns.length, 0);
+
+  // maxTurns 滑窗裁剪
+  for (let i = 1; i <= 4; i++) {
+    const s = store.snapshot("qq:group:1", 200 + i * 10);
+    store.append("qq:group:1", { user: `u${i}`, argsJson: `{"prompt":"p${i}"}`, at: 200 + i * 10 }, s.generation, 200 + i * 10);
+  }
+  const afterSlide = store.snapshot("qq:group:1", 300);
+  assert.deepEqual(afterSlide.turns.map((t) => t.user), ["u2", "u3", "u4"]);
+
+  // maxChars 裁剪
+  const sBig = store.snapshot("qq:group:1", 310);
+  store.append("qq:group:1", { user: "big", argsJson: `{"prompt":"${"x".repeat(185)}"}`, at: 310 }, sBig.generation, 310);
+  assert.equal(store.snapshot("qq:group:1", 320).turns.length, 1);
+
+  // TTL 从最后一次 append（310）起算 1000ms
+  assert.equal(store.snapshot("qq:group:1", 1311).turns.length, 0);
+
+  // maxChats 上限（maxChats = 2）
+  for (const key of ["c1", "c2", "c3"]) {
+    const s = store.snapshot(key, 2000);
+    store.append(key, { user: key, argsJson: "{}", at: 2000 }, s.generation, 2000);
+  }
+  assert.equal(store.snapshot("c1", 2000).turns.length, 0);
+  assert.equal(store.snapshot("c2", 2000).turns.length, 1);
+  assert.equal(store.snapshot("c3", 2000).turns.length, 1);
+});
+
+test("planLocalDraw：标准请求形状、静态目录注入、多轮上下文透传且不提前写 store", async () => {
+  const store = new LocalDrawSessionStore();
+  const capturedBodies: Array<Record<string, unknown>> = [];
+
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    capturedBodies.push(JSON.parse(String(init?.body)));
+    return okToolResponse({ prompt: "1girl, solo, silver hair, red eyes", ratio: "3:4" });
+  };
+
+  // 第一轮
+  const r1 = await planLocalDraw({
+    chatKey: "qq:private:1",
+    userText: "竖图，银发红瞳少女",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl,
+    now: () => 1000,
+  });
+  assert.equal(r1.resolved.mode, "single");
+  assert.equal(r1.resolved.backend.loraFamily, "anima");
+  // planLocalDraw 不应提前写 store
+  assert.equal(store.snapshot("qq:private:1", 1000).turns.length, 0);
+
+  // 核对第一轮请求体
+  const b1 = capturedBodies[0] as {
+    model: string;
+    tool_choice: string;
+    temperature: number;
+    chat_template_kwargs: { enable_thinking: boolean };
+    messages: Array<{ role: string; content: string }>;
+    tools: Array<{ function: { name: string } }>;
+  };
+  assert.equal(b1.model, "local-draw");
+  assert.equal(b1.tool_choice, "required");
+  assert.equal(b1.chat_template_kwargs.enable_thinking, false);
+  assert.equal(b1.tools[0].function.name, "draw");
+  assert.match(b1.messages[0].content, /DeltaMix 3\.8B V8/);
+  assert.match(b1.messages[0].content, /oneObsessionAnima_v40.*不支持双人/);
+
+  // 模拟出图成功后由调用方写入 store，再发第二轮增量精调
+  assert.equal(store.append("qq:private:1", { user: "竖图，银发红瞳少女", argsJson: r1.argsJson, at: 1000 }, r1.generation, 1000), true);
+
+  await planLocalDraw({
+    chatKey: "qq:private:1",
+    userText: "换成双马尾",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl,
+    now: () => 2000,
+  });
+
+  const b2 = capturedBodies[1] as { messages: Array<{ role: string; content: string }> };
+  assert.equal(b2.messages.length, 4);
+  assert.equal(b2.messages[1].role, "user");
+  assert.equal(b2.messages[1].content, "竖图，银发红瞳少女");
+  assert.equal(b2.messages[2].role, "assistant");
+  assert.match(b2.messages[2].content, /silver hair/);
+  assert.equal(b2.messages[3].role, "user");
+  assert.equal(b2.messages[3].content, "换成双马尾");
+});
+
+test("planLocalDraw：容错解析（对象 arguments / content 裸 JSON）与预检失败自动自纠 1 次", async () => {
+  const store = new LocalDrawSessionStore();
+
+  // 1. arguments 直接是对象
+  const rObj = await planLocalDraw({
+    chatKey: "c1",
+    userText: "银发少女",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async () => okToolResponse({ prompt: "1girl, solo, silver hair" }, true),
+  });
+  assert.equal(rObj.args.prompt, "1girl, solo, silver hair");
+
+  // 2. 无 tool_calls，但 content 里裸写 JSON
+  const rRaw = await planLocalDraw({
+    chatKey: "c1",
+    userText: "黑发少女",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: '```json\n{"prompt":"1girl, solo, black hair"}\n```' } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  assert.equal(rRaw.args.prompt, "1girl, solo, black hair");
+
+  // 3. 第 1 次传非法 1 项 characters（或非 Anima 底模）→ 自动带错自纠 → 第 2 次通过
+  let calls = 0;
+  const retryBodies: Array<Record<string, unknown>> = [];
+  const rRetry = await planLocalDraw({
+    chatKey: "c2",
+    userText: "画一个少女",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async (_url, init) => {
+      calls++;
+      retryBodies.push(JSON.parse(String(init?.body)));
+      if (calls === 1) {
+        return okToolResponse({ prompt: "1girl", model: "Krea 2 Anime-tuned" });
+      }
+      return okToolResponse({ prompt: "1girl, solo, smiling" });
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(rRetry.args.prompt, "1girl, solo, smiling");
+  const retryMsgs = (retryBodies[1] as { messages: Array<{ role: string; content: string }> }).messages;
+  assert.match(retryMsgs[retryMsgs.length - 1].content, /Krea 2 Anime-tuned/);
+
+  // 4. 两次均失败 → 抛 invalid_args
+  await assert.rejects(
+    () =>
+      planLocalDraw({
+        chatKey: "c3",
+        userText: "画一个少女",
+        llmUrl: "http://127.0.0.1:8895",
+        prompts: PROMPTS,
+        store,
+        fetchImpl: async () => okToolResponse({ prompt: "1girl", characters: [{ description: "only one" }] }),
+      }),
+    (err: unknown) => err instanceof LocalDrawLlmError && err.code === "invalid_args",
+  );
+});
+
+test("planLocalDraw：HTTP 400 上下文溢出自动清历史重试；5xx / 断连 / 超时 / abort 分类报错", async () => {
+  const store = new LocalDrawSessionStore();
+  const s = store.snapshot("c4", 100);
+  store.append("c4", { user: "old", argsJson: '{"prompt":"old"}', at: 100 }, s.generation, 100);
+
+  let attempt = 0;
+  const seenMsgCounts: number[] = [];
+  const r400 = await planLocalDraw({
+    chatKey: "c4",
+    userText: "新要求",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async (_url, init) => {
+      attempt++;
+      const body = JSON.parse(String(init?.body)) as { messages: unknown[] };
+      seenMsgCounts.push(body.messages.length);
+      if (attempt === 1) return new Response("exceeds context size", { status: 400 });
+      return okToolResponse({ prompt: "1girl, solo" });
+    },
+    now: () => 200,
+  });
+  assert.equal(attempt, 2);
+  assert.deepEqual(seenMsgCounts, [4, 2]);
+  assert.equal(r400.args.prompt, "1girl, solo");
+
+  // 5xx -> http_error
+  await assert.rejects(
+    () =>
+      planLocalDraw({
+        chatKey: "c5",
+        userText: "hi",
+        llmUrl: "http://127.0.0.1:8895",
+        prompts: PROMPTS,
+        store,
+        fetchImpl: async () => new Response("server down", { status: 503 }),
+      }),
+    (err: unknown) => err instanceof LocalDrawLlmError && err.code === "http_error",
+  );
+
+  // 网络不可达 -> unreachable
+  await assert.rejects(
+    () =>
+      planLocalDraw({
+        chatKey: "c5",
+        userText: "hi",
+        llmUrl: "http://127.0.0.1:8895",
+        prompts: PROMPTS,
+        store,
+        fetchImpl: async () => {
+          throw new TypeError("fetch failed");
+        },
+      }),
+    (err: unknown) => err instanceof LocalDrawLlmError && err.code === "unreachable",
+  );
+
+  // 外部中止 -> aborted
+  const ac = new AbortController();
+  ac.abort(new Error("shutdown"));
+  await assert.rejects(
+    () =>
+      planLocalDraw({
+        chatKey: "c5",
+        userText: "hi",
+        llmUrl: "http://127.0.0.1:8895",
+        prompts: PROMPTS,
+        store,
+        signal: ac.signal,
+        fetchImpl: async (_u, init) => {
+          if (init?.signal?.aborted) throw new DOMException("aborted", "AbortError");
+          return okToolResponse({ prompt: "1girl" });
+        },
+      }),
+    (err: unknown) => err instanceof LocalDrawLlmError && err.code === "aborted",
+  );
+
+  // 内部超时 -> timeout
+  await assert.rejects(
+    () =>
+      planLocalDraw({
+        chatKey: "c5",
+        userText: "hi",
+        llmUrl: "http://127.0.0.1:8895",
+        prompts: PROMPTS,
+        store,
+        timeoutMs: 20,
+        fetchImpl: async (_u, init) =>
+          await new Promise((_res, rej) => {
+            init?.signal?.addEventListener("abort", () => rej(new DOMException("timeout", "AbortError")), { once: true });
+          }),
+      }),
+    (err: unknown) => err instanceof LocalDrawLlmError && err.code === "timeout",
+  );
+});
