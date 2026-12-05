@@ -321,6 +321,42 @@ function assertPureEnglishTags(args: DrawArgs): void {
   }
 }
 
+/** 快速模式强制走单管线：若 9B 同时传了 fast=true 与双人字段，自动把双人描述并回 prompt 并剥除双人构图参数。 */
+function normalizeFastArgs(args: DrawArgs): DrawArgs {
+  if (args.fast !== true) return args;
+  const hasMultiFields =
+    args.characters !== undefined ||
+    args.layout !== undefined ||
+    args.framing !== undefined ||
+    args.spacing !== undefined ||
+    args.placement !== undefined;
+  if (!hasMultiFields) return args;
+
+  const extraDescs = Array.isArray(args.characters)
+    ? args.characters
+        .map((p) => (p && typeof p.description === "string" ? p.description.trim() : ""))
+        .filter(Boolean)
+    : [];
+  const mergedPrompt = [typeof args.prompt === "string" ? args.prompt.trim() : "", ...extraDescs]
+    .filter(Boolean)
+    .join(", ");
+  const charKeys = Array.isArray(args.characters)
+    ? args.characters
+        .map((p) => (p && typeof p.character === "string" ? p.character.trim() : ""))
+        .filter(Boolean)
+    : [];
+  const next: DrawArgs = { ...args, prompt: mergedPrompt };
+  delete next.characters;
+  delete next.layout;
+  delete next.framing;
+  delete next.spacing;
+  delete next.placement;
+  if (!next.character && charKeys.length === 1) {
+    next.character = charKeys[0];
+  }
+  return next;
+}
+
 /** 将中文自然语言描述经本地轻量 LLM 规划为通过预检的 Anima 画图请求（不提前写 store）。 */
 export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDrawPlanResult> {
   const baseUrl = localDrawLlmUrl(input.llmUrl);
@@ -354,16 +390,17 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
     } else {
       try {
         assertPureEnglishTags(extracted.args);
-        const resolved = resolveDrawRequest(extracted.args, {
+        const normalizedArgs = normalizeFastArgs(extracted.args);
+        const resolved = resolveDrawRequest(normalizedArgs, {
           messages: input.prompts.messages,
           drawBackend: input.drawBackend,
           drawBackends: input.drawBackends,
           animaOnly: true,
           allowRef: false,
         });
-        const normalizedJson = JSON.stringify(extracted.args);
+        const normalizedJson = JSON.stringify(normalizedArgs);
         return {
-          args: extracted.args,
+          args: normalizedArgs,
           resolved,
           argsJson: normalizedJson,
           generation: snap.generation,
