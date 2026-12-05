@@ -1,85 +1,88 @@
 {
-  "type": "object",
-  "properties": {
-    "prompt": {
-      "type": "string",
-      "description": "纯英文 Danbooru tag（逗号分隔，无中文、无质量词、无负向词）。双人时只写人数 + 公共互动 + 公共场景与留白环境，单人外貌服饰写进 characters[].description"
-    },
-    "model": {
-      "type": "string",
-      "enum": [
-        "DeltaMix 3.8B V8",
-        "Anima DeltaMix 2.9B V8",
-        "MiaoMiao_Anima_LH3D2.9B_1.0",
-        "NovaAnimeAMV70",
-        "HoocH_Hentai_v20",
-        "oneObsessionAnima_v40"
-      ],
-      "description": "可选：指定 Anima 族底模，不填走默认 DeltaMix 3.8B V8；oneObsessionAnima_v40 不支持双人"
-    },
-    "style": {
-      "type": "string",
-      "description": "可选：画风 LoRA key（仅单人可用，与 characters 双人互斥）"
-    },
-    "ratio": {
-      "type": "string",
-      "enum": ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9"],
-      "description": "画面宽高比，默认 3:4"
-    },
-    "character": {
-      "type": "string",
-      "description": "可选：单人角色 LoRA key（与 characters 双人互斥）"
-    },
-    "characters": {
-      "type": "array",
-      "minItems": 2,
-      "maxItems": 2,
-      "items": {
-        "type": "object",
-        "properties": {
-          "character": {
-            "type": "string",
-            "description": "可选：该角色的 LoRA key"
-          },
-          "description": {
-            "type": "string",
-            "description": "纯英文 Danbooru tag，仅写该角色本人的外貌/服装/表情/简短姿态（≤800 字）"
-          }
-        },
-        "required": ["description"],
-        "additionalProperties": false
+  "description": "调用本地 Anima ComfyUI 生成二次元图片",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "纯英文 Danbooru tag（逗号分隔，无中文、无质量词、无负向词）。双人时只写人数 + 公共互动 + 公共场景与留白环境，单人外貌服饰写进 characters[].description"
       },
-      "description": "双人同框专用，恰好 2 项（[0]左/[1]右）；单人严禁传此字段；与顶层 character、style、fast 互斥"
+      "model": {
+        "type": "string",
+        "enum": [
+          "DeltaMix 3.8B V8",
+          "Anima DeltaMix 2.9B V8",
+          "MiaoMiao_Anima_LH3D2.9B_1.0",
+          "NovaAnimeAMV70",
+          "HoocH_Hentai_v20",
+          "oneObsessionAnima_v40"
+        ],
+        "description": "可选：指定 Anima 族底模，不填走默认 DeltaMix 3.8B V8；oneObsessionAnima_v40 不支持双人"
+      },
+      "style": {
+        "type": "string",
+        "description": "可选：画风 LoRA key（仅单人可用，与 characters 双人互斥）"
+      },
+      "ratio": {
+        "type": "string",
+        "enum": ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9"],
+        "description": "画面宽高比，默认 3:4"
+      },
+      "character": {
+        "type": "string",
+        "description": "可选：单人角色 LoRA key（与 characters 双人互斥）"
+      },
+      "characters": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {
+          "type": "object",
+          "properties": {
+            "character": {
+              "type": "string",
+              "description": "可选：该角色的 LoRA key"
+            },
+            "description": {
+              "type": "string",
+              "description": "纯英文 Danbooru tag，仅写该角色本人的外貌/服装/表情/简短姿态（≤800 字）"
+            }
+          },
+          "required": ["description"],
+          "additionalProperties": false
+        },
+        "description": "双人同框专用，恰好 2 项（[0]左/[1]右）；单人严禁传此字段；与顶层 character、style、fast 互斥"
+      },
+      "layout": {
+        "type": "string",
+        "enum": ["left_right", "top_bottom", "foreground_background"],
+        "description": "仅双人可用：左右并排/牵手默认 left_right，上下/背人用 top_bottom，前后遮挡用 foreground_background"
+      },
+      "hd": {
+        "type": "boolean",
+        "description": "3 倍高清放大，用户明确要求高清/大图/壁纸时传 true"
+      },
+      "fast": {
+        "type": "boolean",
+        "description": "单人快速模式，不能与 hd 或 characters 同时传"
+      },
+      "framing": {
+        "type": "string",
+        "enum": ["normal", "wide", "very_wide"],
+        "description": "仅双人可用：景别（默认 normal，远景/大景 wide，超远景 very_wide）"
+      },
+      "spacing": {
+        "type": "string",
+        "enum": ["together", "apart"],
+        "description": "仅双人可用：默认 together，明确分列左右两边中间留景时传 apart"
+      },
+      "placement": {
+        "type": "string",
+        "enum": ["center", "left", "center_left", "center_right", "right"],
+        "description": "仅双人可用：整体水平落位 5 档阶梯（默认 center）"
+      }
     },
-    "layout": {
-      "type": "string",
-      "enum": ["left_right", "top_bottom", "foreground_background"],
-      "description": "仅双人可用：左右并排/牵手默认 left_right，上下/背人用 top_bottom，前后遮挡用 foreground_background"
-    },
-    "hd": {
-      "type": "boolean",
-      "description": "3 倍高清放大，用户明确要求高清/大图/壁纸时传 true"
-    },
-    "fast": {
-      "type": "boolean",
-      "description": "单人快速模式，不能与 hd 或 characters 同时传"
-    },
-    "framing": {
-      "type": "string",
-      "enum": ["normal", "wide", "very_wide"],
-      "description": "仅双人可用：景别（默认 normal，远景/大景 wide，超远景 very_wide）"
-    },
-    "spacing": {
-      "type": "string",
-      "enum": ["together", "apart"],
-      "description": "仅双人可用：默认 together，明确分列左右两边中间留景时传 apart"
-    },
-    "placement": {
-      "type": "string",
-      "enum": ["center", "left", "center_left", "center_right", "right"],
-      "description": "仅双人可用：整体水平落位 5 档阶梯（默认 center）"
-    }
-  },
-  "required": ["prompt"],
-  "additionalProperties": false
+    "required": ["prompt"],
+    "additionalProperties": false
+  }
 }

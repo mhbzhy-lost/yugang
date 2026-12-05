@@ -260,6 +260,11 @@ async function requestCompletion(
     controller.abort(new Error("timeout"));
   }, timeoutMs);
 
+  const description = typeof toolSchema.description === "string" ? toolSchema.description : "";
+  const parameters = (toolSchema.parameters && typeof toolSchema.parameters === "object"
+    ? toolSchema.parameters
+    : toolSchema) as Record<string, unknown>;
+
   try {
     const resp = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
@@ -272,8 +277,8 @@ async function requestCompletion(
             type: "function",
             function: {
               name: "draw",
-              description: "调用本地 Anima ComfyUI 生成二次元图片",
-              parameters: toolSchema,
+              description,
+              parameters,
             },
           },
         ],

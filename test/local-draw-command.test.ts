@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { runExclusive } from "../src/tools/draw/engine.ts";
 import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
-import { parseDrawCommand, runLocalDrawCommand } from "../src/app/local-draw-command.ts";
+import { parseDrawCommand, runLocalDrawCommand, scrubRecentMessageFromMaps } from "../src/app/local-draw-command.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = loadPrompts(join(ROOT, "prompt"));
@@ -283,6 +283,31 @@ test("runLocalDrawCommand：规划期间热关 drawEnabled 拦截、在途 reset
   assert.equal(rComfyErr.text, PROMPTS.messages["cmd_draw_comfy_failed"]);
   assert.doesNotMatch(rComfyErr.text ?? "", /INTERNAL_COMFY_STACK_LEAK/);
   assert.equal(store.snapshot("c-err").turns.length, 0);
+});
+
+test("scrubRecentMessageFromMaps：按 messageId 与 arrivalSeq 精确剔除两表目标条目并保留其它消息", () => {
+  const recentMap = new Map([
+    ["qq:group:1", [
+      { messageId: "m1", arrivalSeq: 1, text: "普通群聊" },
+      { messageId: "m2", arrivalSeq: 2, text: "/draw 敏感词" },
+      { arrivalSeq: 3, text: "/draw 无 messageId 兜底" },
+    ]],
+  ]);
+  const senderMap = new Map([
+    ["qq:group:1\0u1", [
+      { messageId: "m1", arrivalSeq: 1, text: "普通群聊" },
+      { messageId: "m2", arrivalSeq: 2, text: "/draw 敏感词" },
+      { arrivalSeq: 3, text: "/draw 无 messageId 兜底" },
+    ]],
+  ]);
+
+  scrubRecentMessageFromMaps(recentMap, senderMap, "qq:group:1", "qq:group:1\0u1", "m2", 2);
+  assert.deepEqual(recentMap.get("qq:group:1")?.map((x) => x.arrivalSeq), [1, 3]);
+  assert.deepEqual(senderMap.get("qq:group:1\0u1")?.map((x) => x.arrivalSeq), [1, 3]);
+
+  scrubRecentMessageFromMaps(recentMap, senderMap, "qq:group:1", "qq:group:1\0u1", undefined, 3);
+  assert.deepEqual(recentMap.get("qq:group:1")?.map((x) => x.arrivalSeq), [1]);
+  assert.deepEqual(senderMap.get("qq:group:1\0u1")?.map((x) => x.arrivalSeq), [1]);
 });
 
 test("runtime.ts 接线守卫：/draw 仅在 isMaster 之后处理，且命中后剔除 recent/recentBySender", () => {

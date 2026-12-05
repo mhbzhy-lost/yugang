@@ -18,6 +18,35 @@ export type DrawCommand =
   | { kind: "reset" }
   | { kind: "draw"; text: string };
 
+export interface RecentScrubEntry {
+  readonly messageId?: string | number;
+  readonly arrivalSeq?: number;
+}
+
+/** 从 recent 与 recentBySender 两张内存流水表中剔除命中 /draw 的原消息，杜绝泄入云端背景。 */
+export function scrubRecentMessageFromMaps<T extends RecentScrubEntry>(
+  recentMap: Map<string, T[]>,
+  recentBySenderMap: Map<string, T[]>,
+  chatKey: string,
+  senderKey: string,
+  messageId?: string | number,
+  arrivalSeq?: number,
+): void {
+  const matches = (item: T): boolean =>
+    (messageId !== undefined && item.messageId === messageId) ||
+    (messageId === undefined && arrivalSeq !== undefined && item.arrivalSeq === arrivalSeq);
+  const bucket = recentMap.get(chatKey);
+  if (bucket) {
+    const filtered = bucket.filter((item) => !matches(item));
+    if (filtered.length !== bucket.length) recentMap.set(chatKey, filtered);
+  }
+  const sLines = recentBySenderMap.get(senderKey);
+  if (sLines) {
+    const filtered = sLines.filter((item) => !matches(item));
+    if (filtered.length !== sLines.length) recentBySenderMap.set(senderKey, filtered);
+  }
+}
+
 const RESET_TOKENS = new Set(["reset", "重置", "新图", "清空"]);
 
 /**

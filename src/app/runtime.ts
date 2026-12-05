@@ -23,7 +23,7 @@ import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } fr
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
-import { parseDrawCommand, runLocalDrawCommand } from "./local-draw-command.ts";
+import { parseDrawCommand, runLocalDrawCommand, scrubRecentMessageFromMaps } from "./local-draw-command.ts";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ConversationBusy, type Conversation, type ConversationId, type EntryId, type SettledSubmissionRecord } from "@earendil-works/pi-durable";
 import { openFish, SentmapDoc, type Fish, type GroupProfile } from "../harness.ts";
@@ -2367,20 +2367,7 @@ function scrubRecentMessage(
   messageId?: string | number,
   arrivalSeq?: number,
 ): void {
-  const matches = (item: RecentChatMessage): boolean =>
-    (messageId !== undefined && item.messageId === messageId) ||
-    (messageId === undefined && arrivalSeq !== undefined && item.arrivalSeq === arrivalSeq);
-  const bucket = recent.get(chatKey);
-  if (bucket) {
-    const filtered = bucket.filter((item) => !matches(item));
-    if (filtered.length !== bucket.length) recent.set(chatKey, filtered);
-  }
-  const sKey = senderHistoryKey(chatKey, userId);
-  const sLines = recentBySender.get(sKey);
-  if (sLines) {
-    const filtered = sLines.filter((item) => !matches(item));
-    if (filtered.length !== sLines.length) recentBySender.set(sKey, filtered);
-  }
+  scrubRecentMessageFromMaps(recent, recentBySender, chatKey, senderHistoryKey(chatKey, userId), messageId, arrivalSeq);
 }
 
 // 流水上限：固定 30。

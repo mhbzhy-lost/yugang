@@ -151,17 +151,21 @@ test("本地画图轻量模型提示词与工具 Schema 符合 Anima 专属约�
   assert.match(prompts.drawLlmRetry, /\{\{error\}\}/);
 
   const schema = prompts.drawLlmToolSchema as {
-    properties?: Record<string, { enum?: string[]; minItems?: number; maxItems?: number }>;
+    description?: string;
+    parameters?: {
+      properties?: Record<string, { enum?: string[]; minItems?: number; maxItems?: number }>;
+    };
   };
-  assert.ok(schema && typeof schema === "object" && schema.properties);
-  assert.equal(Object.hasOwn(schema.properties, "ref"), false, "Anima 本地画图 Schema 不得包含 ref");
-  assert.equal(schema.properties.characters?.minItems, 2);
-  assert.equal(schema.properties.characters?.maxItems, 2);
+  assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
+  assert.ok(schema.parameters && schema.parameters.properties);
+  assert.equal(Object.hasOwn(schema.parameters.properties, "ref"), false, "Anima 本地画图 Schema 不得包含 ref");
+  assert.equal(schema.parameters.properties.characters?.minItems, 2);
+  assert.equal(schema.parameters.properties.characters?.maxItems, 2);
 
   const expectedAnimaModels = [...DRAW_MODELS.values()]
     .filter((spec) => getDrawBackend(spec.backendId)?.loraFamily === "anima")
     .map((spec) => spec.key);
-  assert.deepEqual(schema.properties.model?.enum, expectedAnimaModels);
+  assert.deepEqual(schema.parameters.properties.model?.enum, expectedAnimaModels);
 });
 
 test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
