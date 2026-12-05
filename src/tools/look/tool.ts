@@ -280,9 +280,10 @@ export function readLookImage(
 
 type PngTextEntry = { keyword: string; text: string };
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-/** 输出边界：总长约 12000 字、单条 ≤1800、最多 8 条；单块文本与解压展开各有上限。 */
+/** 输出边界：总长约 12000 字、单条 ≤1800、最多 8 条；原始块解码上限 512KB（容下完整 ComfyUI prompt JSON 同时防 zip bomb）。 */
 const PNG_METADATA_TOTAL = 12_000;
-const PNG_TEXT_LIMIT = 1_600;
+const PNG_RAW_CHUNK_LIMIT = 512_000;
+const PNG_RAW_TOTAL_LIMIT = 1_048_576;
 const PNG_MAX_ENTRIES = 8;
 const PNG_MAX_CHUNKS = 4096;
 const OUTBOUND_ITEM_LIMIT = 1_800;
@@ -290,7 +291,7 @@ const OUTBOUND_MAX_ITEMS = 8;
 
 /** 解压展开上限：zTXt/iTXt 的 inflate 带 maxOutputLength，zip bomb 撑不爆内存（超限抛错→跳过该块）。 */
 function inflateBounded(data: Buffer): Buffer {
-  return inflateSync(data, { maxOutputLength: PNG_TEXT_LIMIT });
+  return inflateSync(data, { maxOutputLength: PNG_RAW_CHUNK_LIMIT });
 }
 
 function decodePngText(bytes: Buffer): PngTextEntry[] | null {
@@ -312,7 +313,7 @@ function decodePngText(bytes: Buffer): PngTextEntry[] | null {
       const split = data.indexOf(0);
       if (split > 0) {
         const keyword = sanitizeMetadataText(data.subarray(0, split).toString("latin1")).slice(0, 79);
-        const text = sanitizeMetadataText(data.subarray(split + 1).toString("utf8")).slice(0, PNG_TEXT_LIMIT);
+        const text = sanitizeMetadataText(data.subarray(split + 1).toString("utf8")).slice(0, PNG_RAW_CHUNK_LIMIT);
         entries.push({ keyword, text });
         total += text.length;
       }
@@ -321,7 +322,7 @@ function decodePngText(bytes: Buffer): PngTextEntry[] | null {
       if (split > 0 && data[split + 1] === 0) {
         try {
           const keyword = sanitizeMetadataText(data.subarray(0, split).toString("latin1")).slice(0, 79);
-          const text = sanitizeMetadataText(inflateBounded(data.subarray(split + 2)).toString("utf8")).slice(0, PNG_TEXT_LIMIT);
+          const text = sanitizeMetadataText(inflateBounded(data.subarray(split + 2)).toString("utf8")).slice(0, PNG_RAW_CHUNK_LIMIT);
           entries.push({ keyword, text });
           total += text.length;
         } catch {
@@ -342,7 +343,7 @@ function decodePngText(bytes: Buffer): PngTextEntry[] | null {
           const compressed = fields[1][0] === 1;
           const raw = compressed ? inflateBounded(data.subarray(cursor)) : data.subarray(cursor);
           const keyword = sanitizeMetadataText(fields[0].toString("latin1")).slice(0, 79);
-          const text = sanitizeMetadataText(raw.toString("utf8")).slice(0, PNG_TEXT_LIMIT);
+          const text = sanitizeMetadataText(raw.toString("utf8")).slice(0, PNG_RAW_CHUNK_LIMIT);
           entries.push({ keyword, text });
           total += text.length;
         } catch {
@@ -350,7 +351,7 @@ function decodePngText(bytes: Buffer): PngTextEntry[] | null {
         }
       }
     }
-    if (total > PNG_METADATA_TOTAL || type === "IEND") break;
+    if (total > PNG_RAW_TOTAL_LIMIT || type === "IEND") break;
   }
   return entries;
 }

@@ -100,6 +100,22 @@ test("formatPngMetadata：仅输出正向 Prompt，无正向或仅 workflow 时�
   assert.match(textInvalid, /^INVALID/);
 });
 
+test("formatPngMetadata：超过 1600 字节的大型 ComfyUI prompt JSON 不再被解码上限截断", () => {
+  const bigGraph: Record<string, unknown> = {};
+  for (let i = 100; i < 140; i++) {
+    bigGraph[String(i)] = { class_type: "DummyPadNode", inputs: { note: "x".repeat(60) } };
+  }
+  bigGraph["4"] = { class_type: "CLIPTextEncode", inputs: { text: "1girl, solo, large graph positive prompt" } };
+  bigGraph["5"] = { class_type: "CLIPTextEncode", inputs: { text: "worst quality, negative" } };
+  bigGraph["7"] = { class_type: "KSampler", inputs: { positive: ["4", 0], negative: ["5", 0] } };
+  const rawJson = JSON.stringify(bigGraph);
+  assert.ok(rawJson.length > 3000);
+
+  const png = makePngWithText([{ keyword: "prompt", text: rawJson }]);
+  const out = formatPngMetadata(png, "inbound/big.png", "EMPTY", "INVALID");
+  assert.equal(out, "正向 Prompt：\n1girl, solo, large graph positive prompt");
+});
+
 test("runtime.ts /meta 接线守卫：位于 isMaster 之后、支持引用与带图并剔除 recent", () => {
   const src = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
   const masterIdx = src.indexOf("if (!isMaster) return null;");
