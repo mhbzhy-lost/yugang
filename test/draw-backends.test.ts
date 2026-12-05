@@ -248,10 +248,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(fastWithLora.outputNode, "9");
   assert.equal(fastWithLora.outputType, "temp");
   assert.equal(fastWithLora.deadline, 240_000);
-  assert.equal(fastWithLora.graph["92"]?.inputs.scale_by, 0.35);
+  assert.equal(fastWithLora.graph["92"]?.inputs.scale_by, 0.3);
   assert.equal(fastWithLora.graph["7"]?.inputs.steps, 28);
-  assert.equal(fastWithLora.graph["72"]?.inputs.steps, 10);
-  assert.equal(fastWithLora.graph["72"]?.inputs.denoise, 0.32);
+  assert.equal(fastWithLora.graph["72"]?.inputs.steps, 6);
+  assert.equal(fastWithLora.graph["72"]?.inputs.denoise, 0.28);
   assert.equal(fastWithLora.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(fastWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.deepEqual(fastWithLora.graph["98"]?.inputs.model, ["93", 0]);
@@ -318,8 +318,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(refFast.graph["7"]?.inputs.denoise, 0.45);
   assert.equal(refFast.graph["7"]?.inputs.sampler_name, "er_sde");
   assert.equal(refFast.graph["7"]?.inputs.steps, 28);
-  assert.equal(refFast.graph["72"]?.inputs.steps, 10);
-  assert.equal(refFast.graph["92"]?.inputs.scale_by, 0.35);
+  assert.equal(refFast.graph["72"]?.inputs.steps, 6);
+  assert.equal(refFast.graph["92"]?.inputs.scale_by, 0.3);
 
   // 4. multi（全双人统一走 RS 注意力区域隔离：1-LoRA/2-LoRA 交叠框隔离，同 LoRA/0-LoRA 共享权重注意力隔离）
   const multiWithLora = anima38bBackend.buildGraph({
@@ -714,11 +714,11 @@ test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae �
 
   const gFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
   assert.equal(gFast.deadline, 240_000);
-  assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.35);
+  assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.3);
   assert.equal(gFast.graph["7"]?.inputs.sampler_name, "er_sde");
   assert.equal(gFast.graph["7"]?.inputs.steps, 28);
-  assert.equal(gFast.graph["72"]?.inputs.denoise, 0.32);
-  assert.equal(gFast.graph["72"]?.inputs.steps, 10);
+  assert.equal(gFast.graph["72"]?.inputs.denoise, 0.28);
+  assert.equal(gFast.graph["72"]?.inputs.steps, 6);
   assert.equal(gFast.graph["199"], undefined);
   assert.equal(gFast.graph["213"], undefined);
 });
