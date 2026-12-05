@@ -380,6 +380,14 @@ test("全部 7 类严格能力预检：均在 onLongWork / onSubmitted 前拒绝
   assert.equal(badPlacementErr, h.prompts.messages["draw_composition"]);
   assert.match(badPlacementErr, /placement/);
 
+  const badFramingErr = await h.expectReject({
+    prompt: "park",
+    characters: [{ description: "a" }, { description: "b" }],
+    framing: "ultra_wide",
+  }, "conv-r1", "r1");
+  assert.equal(badFramingErr, h.prompts.messages["draw_composition"]);
+  assert.match(badFramingErr, /very_wide/);
+
   const orphanPlacementErr = await h.expectReject({
     prompt: "park",
     placement: "left",
@@ -452,6 +460,16 @@ test("跨模型族角色 LoRA 自动降级纯 tag，同族带 LoRA，ref + fast 
   assert.equal(sdxlRefFast.fast, true);
   assert.equal(h.uploadCalls.length, 1);
   assert.ok(sdxlRefFast.refInputName?.startsWith("yugang-ref-"));
+
+  // fake_sdxl 放行 framing="very_wide"
+  await h.run({
+    prompt: "riverside",
+    characters: [{ description: "left girl" }, { description: "right girl" }],
+    framing: "very_wide",
+    placement: "right",
+  }, "conv-fam-5", "r1");
+  assert.equal(h.builds.at(-1)?.request.framing, "very_wide");
+  assert.equal(h.builds.at(-1)?.request.placement, "right");
 });
 
 test("drawEnabled 双复核、onLongWork 时序与 stageNodes 透传", async () => {
@@ -535,6 +553,7 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
   assert.equal(Object.hasOwn(props, "placement_y"), false);
   assert.equal(Object.hasOwn(props, "layout"), true);
   assert.equal(Object.hasOwn(props, "placement"), true);
+  assert.deepEqual((props["framing"] as { enum?: unknown }).enum, ["normal", "wide", "very_wide"]);
   assert.deepEqual((props["placement"] as { enum?: unknown }).enum, ["center", "left", "right"]);
   assert.equal(existsSync(join(ROOT, "src", "tools", "draw", "interaction-presets.json")), false);
 

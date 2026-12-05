@@ -231,7 +231,7 @@ test("computeRsLayoutConfig：3 布局 × together/apart × 同/异 LoRA 全覆�
 
 test("computeRsLayoutConfig：normal/wide × center/left/right × together/apart × 横竖屏(16:9/4:3/9:16) × 3 布局全矩阵验证", () => {
   const layouts: readonly DrawMultiLayout[] = ["left_right", "top_bottom", "foreground_background"];
-  const framings = ["normal", "wide"] as const;
+  const framings = ["normal", "wide", "very_wide"] as const;
   const placements = ["center", "left", "right"] as const;
   const spacings = ["together", "apart"] as const;
   const ratios = [
@@ -283,6 +283,13 @@ test("computeRsLayoutConfig：normal/wide × center/left/right × together/apart
                 } else if (placement === "left") {
                   assert.ok(cfg.pos1.x + cfg.pos1.width / 2 <= 0.5, `${tag} 横屏偏左时右半区必须干净`);
                 }
+              }
+
+              // very_wide 高度显著小于 wide（留足大景天空/街道空间）
+              if (framing === "very_wide") {
+                const wideCfg = computeRsLayoutConfig(layout, spacing, shared, "wide", placement, ratio.value);
+                assert.ok(cfg.pos0.height < wideCfg.pos0.height, `${tag} pos0 height 应小于 wide`);
+                assert.ok(cfg.pos1.height < wideCfg.pos1.height, `${tag} pos1 height 应小于 wide`);
               }
             }
           }
@@ -340,6 +347,74 @@ test("computeRsLayoutConfig：normal/wide × center/left/right × together/apart
       geometry: "box",
       pos0: { x: 0.665, y: 0.54, width: 0.28, height: 0.84 },
       pos1: { x: 0.835, y: 0.5, width: 0.28, height: 0.84 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.9,
+      boundaryHoldSteps: 3,
+    },
+  );
+
+  // very_wide 关键档位精确值校验
+  assert.deepEqual(
+    computeRsLayoutConfig("left_right", "together", false, "very_wide", "right", 16 / 9),
+    {
+      geometry: "box",
+      pos0: { x: 0.705, y: 0.64, width: 0.22, height: 0.58 },
+      pos1: { x: 0.855, y: 0.62, width: 0.22, height: 0.58 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.9,
+      boundaryHoldSteps: 3,
+    },
+  );
+  assert.deepEqual(
+    computeRsLayoutConfig("left_right", "together", true, "very_wide", "left", 9 / 16),
+    {
+      geometry: "box",
+      pos0: { x: 0.19, y: 0.64, width: 0.28, height: 0.5 },
+      pos1: { x: 0.37, y: 0.66, width: 0.28, height: 0.5 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.95,
+      boundaryHoldSteps: 4,
+    },
+  );
+  assert.deepEqual(
+    computeRsLayoutConfig("left_right", "apart", false, "very_wide", "left", 16 / 9),
+    {
+      geometry: "box",
+      pos0: { x: 0.14, y: 0.64, width: 0.19, height: 0.58 },
+      pos1: { x: 0.37, y: 0.64, width: 0.19, height: 0.58 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.9,
+      boundaryHoldSteps: 3,
+    },
+  );
+  assert.deepEqual(
+    computeRsLayoutConfig("left_right", "apart", false, "very_wide", "right", 16 / 9),
+    {
+      geometry: "box",
+      pos0: { x: 0.63, y: 0.64, width: 0.19, height: 0.58 },
+      pos1: { x: 0.86, y: 0.64, width: 0.19, height: 0.58 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.9,
+      boundaryHoldSteps: 3,
+    },
+  );
+  assert.deepEqual(
+    computeRsLayoutConfig("top_bottom", "together", false, "very_wide", "center", 16 / 9),
+    {
+      geometry: "box",
+      pos0: { x: 0.455, y: 0.72, width: 0.26, height: 0.48 },
+      pos1: { x: 0.545, y: 0.52, width: 0.26, height: 0.46 },
+      interactionPreset: "delay6",
+      spatialSeparation: 0.9,
+      boundaryHoldSteps: 3,
+    },
+  );
+  assert.deepEqual(
+    computeRsLayoutConfig("foreground_background", "together", false, "very_wide", "right", 9 / 16),
+    {
+      geometry: "box",
+      pos0: { x: 0.65, y: 0.68, width: 0.34, height: 0.52 },
+      pos1: { x: 0.77, y: 0.56, width: 0.34, height: 0.52 },
       interactionPreset: "delay6",
       spatialSeparation: 0.9,
       boundaryHoldSteps: 3,
@@ -939,4 +1014,98 @@ test("buildDualBasePrompt & buildRegionalMultiGraph：placement left/right 方�
   assert.equal(gRight["303"]?.inputs.character2_width, 0.28);
   assert.ok(String(gRight["11"]?.inputs.prompt).includes("wide shot, full body, on the right side of the frame."));
   assert.ok(String(gRight["25"]?.inputs.text).includes("wide shot, full body, on the right side of the frame. On the left, silver hair. On the right, black hair."));
+});
+
+test("very_wide 提示词注入、多句并入首句、短语级 placement 去重与偏置中性上下/前后前缀", () => {
+  const deps = makeDeps();
+
+  // 1. very_wide 注入 very wide shot, full body, scenery，且不注入 distant
+  const pVeryWide = buildDualBasePrompt({
+    prompt: "2girls, holding hands, walking along a riverside",
+    layout: "left_right",
+    framing: "very_wide",
+    parts: [{ text: "smiling" }, { text: "waving" }],
+  }, deps);
+  assert.ok(pVeryWide.includes("very wide shot, full body, scenery."));
+  assert.ok(!/\bdistant\b/i.test(pVeryWide));
+
+  // 2. 多句 prompt：extras 并入第一句末尾标点前，保留后续留白句不变
+  const pMultiSent = buildDualBasePrompt({
+    prompt: "2girls, holding hands, walking together. Wide quiet street taking up the left side of the frame.",
+    layout: "left_right",
+    framing: "very_wide",
+    placement: "right",
+    parts: [{ text: "white dress" }, { text: "black jacket" }],
+  }, deps);
+  assert.equal(
+    pMultiSent,
+    "2girls, holding hands, walking together, very wide shot, full body, scenery, on the right side of the frame. Wide quiet street taking up the left side of the frame. On the left, white dress. On the right, black jacket.",
+  );
+
+  // 3. placement 去重：已有 "girls on the right" 不重复补；只有反侧 "wide street on the left" 时仍补目标侧
+  const pDedupRight = buildDualBasePrompt({
+    prompt: "2girls, wide street on the left, girls on the right.",
+    layout: "left_right",
+    placement: "right",
+    parts: [{ text: "a" }, { text: "b" }],
+  }, deps);
+  assert.ok(!pDedupRight.includes("on the right side of the frame"));
+
+  const pOppositeOnly = buildDualBasePrompt({
+    prompt: "2girls, wide street on the left, walking together",
+    layout: "left_right",
+    placement: "right",
+    parts: [{ text: "a" }, { text: "b" }],
+  }, deps);
+  assert.ok(pOppositeOnly.includes("on the right side of the frame"));
+
+  // 4. placement !== "center" 时 top_bottom / foreground_background 改用中性前缀（保留 starter 去重），center 保持原样
+  const pTbRight = buildDualBasePrompt({
+    prompt: "2girls, piggyback",
+    layout: "top_bottom",
+    placement: "right",
+    parts: [{ text: "carrying" }, { text: "riding" }],
+  }, deps);
+  assert.ok(pTbRight.includes("In the lower foreground, carrying."));
+  assert.ok(pTbRight.includes("In the upper part, riding."));
+  assert.ok(!pTbRight.includes("lower-left"));
+  assert.ok(!pTbRight.includes("upper-right"));
+
+  const pTbStarter = buildDualBasePrompt({
+    prompt: "2girls, piggyback",
+    layout: "top_bottom",
+    placement: "left",
+    parts: [{ text: "In the lower front, carrying" }, { text: "Above, riding" }],
+  }, deps);
+  assert.ok(pTbStarter.includes("In the lower front, carrying."));
+  assert.ok(pTbStarter.includes("Above, riding."));
+
+  const pFgLeft = buildDualBasePrompt({
+    prompt: "2girls, hug from behind",
+    layout: "foreground_background",
+    placement: "left",
+    parts: [{ text: "standing" }, { text: "hugging" }],
+  }, deps);
+  assert.ok(pFgLeft.includes("In the foreground, standing."));
+  assert.ok(pFgLeft.includes("In the background, hugging."));
+  assert.ok(!pFgLeft.includes("left foreground"));
+  assert.ok(!pFgLeft.includes("right background"));
+
+  const pFgStarter = buildDualBasePrompt({
+    prompt: "2girls, hug from behind",
+    layout: "foreground_background",
+    placement: "right",
+    parts: [{ text: "In the foreground, standing" }, { text: "In the background, hugging" }],
+  }, deps);
+  assert.equal(pFgStarter.match(/In the foreground,/gi)?.length, 1);
+  assert.equal(pFgStarter.match(/In the background,/gi)?.length, 1);
+
+  const pTbCenter = buildDualBasePrompt({
+    prompt: "2girls, piggyback",
+    layout: "top_bottom",
+    placement: "center",
+    parts: [{ text: "carrying" }, { text: "riding" }],
+  }, deps);
+  assert.ok(pTbCenter.includes("In the lower-left foreground, carrying."));
+  assert.ok(pTbCenter.includes("In the upper-right, riding."));
 });

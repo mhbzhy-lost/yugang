@@ -389,12 +389,19 @@ test("tags 文档与 Schema 契约：keyword 向后兼容，keywords / category 
   assert.match(placementProp?.description ?? "", /left/);
   assert.match(placementProp?.description ?? "", /right/);
   assert.match(placementProp?.description ?? "", /center/);
+  const framingProp = drawSchema.parameters.properties["framing"];
+  assert.deepEqual(framingProp?.enum, ["normal", "wide", "very_wide"]);
+  assert.match(framingProp?.description ?? "", /very_wide/);
   assert.match(drawSchema.parameters.properties["prompt"]?.description ?? "", /placement/);
-  assert.match(drawSchema.parameters.properties["framing"]?.description ?? "", /placement/);
+  assert.match(framingProp?.description ?? "", /placement/);
   assert.match(drawSchema.parameters.properties["spacing"]?.description ?? "", /placement/);
-  for (const needle of ['placement="left"', 'placement="right"', 'placement="center"', 'framing="wide"', 'spacing="apart"']) {
+  for (const needle of ['placement="left"', 'placement="right"', 'placement="center"', 'framing="wide"', 'framing="very_wide"', 'spacing="apart"']) {
     assert.ok(drawMd.includes(needle), `draw/TOOL.md 缺四向构图说明：${needle}`);
   }
   assert.ok(guideText.includes("placement") && guideText.includes("framing") && guideText.includes("spacing"));
   assert.ok(guideText.includes("left") && guideText.includes("right") && guideText.includes("center"));
+  assert.ok(guideText.includes("very_wide"));
+  for (const needle of ["framing", "very_wide", "spacing", "placement", "delay6"]) {
+    assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺双人构图参数同步说明：${needle}`);
+  }
 });

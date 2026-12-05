@@ -46,7 +46,7 @@ const COMPOSITION_GUIDE: string = [
   "常用视角词：from_above（俯视）、from_below（仰视）、from_behind（背影）、from_side（侧视）、three-quarter view（微侧）、portrait（特写）、full_body（全身）、wide_shot（远景）、pov（第一人称）。",
   "",
   "双人推荐调用：draw 传 characters（2 项，[0]=左/左下前/左前景，[1]=右/右上后/右后景）+ layout（left_right / top_bottom / foreground_background）；全双人统一走 RS 交叠框 + delay6 注意力隔离（同/0-LoRA 共享权重）。",
-  "四向构图参数（framing / spacing / placement）：默认 normal + together + center 居中互动；远景传 framing=wide；分列两边中间留景传 spacing=apart（placement 保持 center）；整体偏左/偏右且另一侧大景留白必传 placement=left/right（配 framing=wide）。",
+  "四向构图参数（framing / spacing / placement）：默认 normal + together + center 居中互动；景别 framing 支持 normal / wide / very_wide（初次远景用 wide，用户要求再远一点/人更小/风景更大时切 very_wide）；分列两边中间留景传 spacing=apart（placement 保持 center）；整体偏左/偏右且另一侧大景留白必传 placement=left/right（配 framing=wide 或 very_wide）。",
   "提示词分工：顶层 prompt 写人数（非 2girls 时写如 1girl, 1boy）+ 公共互动 + 大环境（偏置/远景时写清另一侧空旷留白主体，勿写 crowd/pedestrians/centered/symmetrical）；各自 description 只写本人外貌（无 LoRA 时）/服饰/神态/简短姿态，不抄背景也不堆砌长段重复互动。",
   "",
   "1-LoRA 三类用法（及 3+ 人 / 风格双人）：",

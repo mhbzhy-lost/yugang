@@ -73,10 +73,11 @@ light particles 会把整图压成 pastel 洗白；detailed skin shading、subtl
 3. **统一 RS 注意力隔离**：全双人统一走 RS 交叠框 + delay6 注意力隔离（同/0-LoRA 共享权重）。`characters` 与顶层 `character`、`style`、`ref`、`fast` 互斥。
 
 **四向构图速查（`framing` × `spacing` × `placement`）**：
+- **景别三级递进（`framing`）**：`normal`（默认中近景）→ `wide`（初次要求远景/全景/大景时的默认档，全身+大景且脸部清晰）→ `very_wide`（追问「再远一点 / 人更小 / 风景更大 / 超远景」时微调升级，风景占绝对主体，勿额外手写 `very wide shot` / `close-up`）。
 - **居中贴近/互动（默认）**：`framing="normal"` + `spacing="together"` + `placement="center"`（均可省略）。
-- **居中远景**：`framing="wide"` + `spacing="together"` + `placement="center"`。
-- **整体偏左 / 偏右（另一侧大景留白）**：必传 `placement="left"` 或 `placement="right"`（不可只写在 prompt 里不传 `placement`，大景配合 `framing="wide"`）；顶层 `prompt` 写清另一侧大片环境并注明空旷/少人（如 `wide quiet street`），不要写 `centered`、`symmetrical` 或 `crowd` / `pedestrians`（防留白区长路人）。
-- **分列画面两边（中间留景）**：`spacing="apart"`（`placement="center"` 保持默认），大景配合 `framing="wide"`。
+- **居中远景 / 超远景**：`framing="wide"`（初次远景）或 `framing="very_wide"`（更远）+ `spacing="together"` + `placement="center"`。
+- **整体偏左 / 偏右（另一侧大景留白）**：必传 `placement="left"` 或 `placement="right"`（不可只写在 prompt 里不传 `placement`，大景配合 `framing="wide"`，要再远切 `framing="very_wide"`）；顶层 `prompt` 写清另一侧大片环境并注明空旷/少人（如 `wide quiet street`），不要写 `centered`、`symmetrical` 或 `crowd` / `pedestrians`（防留白区长路人）。
+- **分列画面两边（中间留景）**：`spacing="apart"`（`placement="center"` 保持默认），大景配合 `framing="wide"` 或 `framing="very_wide"`。
 - **正例（16:9 偏右牵手逛街）**：`ratio="16:9"`, `framing="wide"`, `spacing="together"`, `placement="right"`, `prompt: "2girls, holding hands, walking together, wide quiet street taking up the left side of the frame, girls on the right side, warm sunlight"`, `characters: [{ character: "...", description: "white cardigan, gentle smile" }, { character: "...", description: "dark jacket, looking at partner" }]`。
 
 ### 方式 B：3+ 人、挂 `style` 画双人，或不支持 `characters` 的底模（4 段式 `prompt`）

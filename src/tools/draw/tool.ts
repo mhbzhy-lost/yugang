@@ -15,7 +15,7 @@ import { ComfyBusy, ComfyExecutionFailed, execGraph, runExclusive, uploadRefImag
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend, validateAllDrawBackends } from "./backends/registry.ts";
 import { resolveDrawModel, resolveDrawModelByFile } from "./models.ts";
-import type { DrawLoraRef, DrawMode, DrawMultiLayout, DrawMultiPart, DrawMultiPlacement, DrawRatio, DrawRoleInput } from "./backends/types.ts";
+import type { DrawLoraRef, DrawMode, DrawMultiFraming, DrawMultiLayout, DrawMultiPart, DrawMultiPlacement, DrawRatio, DrawRoleInput } from "./backends/types.ts";
 
 interface DrawArgs {
   prompt: string;
@@ -28,7 +28,7 @@ interface DrawArgs {
   character?: string;
   characters?: Array<{ character?: string; description: string }>;
   layout?: DrawMultiLayout;
-  framing?: "normal" | "wide";
+  framing?: DrawMultiFraming;
   spacing?: "together" | "apart";
   placement?: DrawMultiPlacement;
 }
@@ -97,7 +97,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (args.ref !== undefined && typeof args.ref !== "string") throw new Error(renderTemplate(deps.prompts.messages["draw_ref_type"] ?? "{{ref}}", { ref: String(args.ref) }));
       if (args.fast === true && (args.hd === true || args.characters !== undefined)) throw new Error(deps.prompts.messages["draw_fast_scope"] ?? "draw_fast_scope");
       if (
-        (args.framing !== undefined && !["normal", "wide"].includes(args.framing)) ||
+        (args.framing !== undefined && !["normal", "wide", "very_wide"].includes(args.framing)) ||
         (args.spacing !== undefined && !["together", "apart"].includes(args.spacing)) ||
         (args.layout !== undefined && !["left_right", "top_bottom", "foreground_background"].includes(args.layout)) ||
         (args.placement !== undefined && !["center", "left", "right"].includes(args.placement))

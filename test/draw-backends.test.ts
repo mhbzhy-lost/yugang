@@ -461,6 +461,33 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(multiWideRight.graph["303"]?.inputs.character1_width, 0.28);
   assert.ok(String(multiWideRight.graph["11"]?.inputs.prompt).includes("on the right side of the frame"));
   assert.ok(String(multiWideRight.graph["25"]?.inputs.text).includes("on the right side of the frame."));
+
+  // 16:9 very_wide + placement="right" 透传到 RS 缩小框与阶段提示词（不注入 distant）
+  const multiVeryWideRight = anima38bBackend.buildGraph({
+    mode: "multi",
+    fast: false,
+    prompt: "2girls, holding hands, walking along river. Wide riverside park on the left.",
+    width: 1280,
+    height: 720,
+    hd: false,
+    framing: "very_wide",
+    spacing: "together",
+    placement: "right",
+    parts: [
+      { text: "silver hair, smile" },
+      { text: "black hair, ponytail" },
+    ],
+  });
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_x, 0.705);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_y, 0.64);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_width, 0.22);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character1_height, 0.58);
+  assert.equal(multiVeryWideRight.graph["303"]?.inputs.character2_x, 0.855);
+  const vwPos11 = String(multiVeryWideRight.graph["11"]?.inputs.prompt);
+  const vwPos25 = String(multiVeryWideRight.graph["25"]?.inputs.text);
+  assert.ok(vwPos11.includes("very wide shot, full body, scenery, on the right side of the frame. Wide riverside park on the left."));
+  assert.ok(!/\bdistant\b/i.test(vwPos11));
+  assert.ok(vwPos25.includes("very wide shot, full body, scenery, on the right side of the frame. Wide riverside park on the left. On the left, silver hair, smile. On the right, black hair, ponytail."));
 });
 
 test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护 score_*/@artist/role.inject、支持剥离 score_*", async () => {

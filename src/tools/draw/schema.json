@@ -4,7 +4,7 @@
     "properties": {
       "prompt": {
         "type": "string",
-        "description": "画面描述。单人及 Krea 2 Anime-tuned 用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；Krea 2 内置 Capgen，支持 -tag 行内排除，禁止写自然语言长句）。传双人 characters 时，顶层 prompt 只写人数（非 2girls 时注明，如 1girl, 1boy 或 2boys）+ 公共互动动作/视角 + 公共场景与光影；开启 framing=\"wide\" 或 placement=\"left\"/\"right\" 时，顶层 prompt 要写清另一侧大片留白场景主体（如 wide quiet street taking up the left side of the frame, girls on the right side）+ 公共互动（如 holding hands, walking together），不要写 crowd / pedestrians / centered / symmetrical（以免留白区长路人或与偏置打架）；单人外貌服饰只写进 characters[].description，勿在顶层重复双写。3+ 人或挂 style 画双人不传 characters 时，在 prompt 按「人数 tag + 场景 + 左右独立英文整句 + 互动」4 段式写。一律用英文、不要写中文，也不要堆质量词或在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
+        "description": "画面描述。单人及 Krea 2 Anime-tuned 用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；Krea 2 内置 Capgen，支持 -tag 行内排除，禁止写自然语言长句）。传双人 characters 时，顶层 prompt 只写人数（非 2girls 时注明，如 1girl, 1boy 或 2boys）+ 公共互动动作/视角 + 公共场景与光影；开启 framing=\"wide\" / \"very_wide\" 或 placement=\"left\"/\"right\" 时，顶层 prompt 要写清另一侧大片留白场景主体（如 wide quiet street taking up the left side of the frame, girls on the right side）+ 公共互动（如 holding hands, walking together），不要写 crowd / pedestrians / centered / symmetrical（以免留白区长路人或与偏置打架）；单人外貌服饰只写进 characters[].description，勿在顶层重复双写。3+ 人或挂 style 画双人不传 characters 时，在 prompt 按「人数 tag + 场景 + 左右独立英文整句 + 互动」4 段式写。一律用英文、不要写中文，也不要堆质量词或在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
       },
       "model": {
         "type": "string",
@@ -88,9 +88,10 @@
         "type": "string",
         "enum": [
           "normal",
-          "wide"
+          "wide",
+          "very_wide"
         ],
-        "description": "仅双人可用。默认 normal：普通、中景或近景都在提示词描述。用户明确要求远景、全景或大景留白时选 wide（常配合 placement=\"left\"/\"right\" 或 spacing=\"apart\"）；此时顶层 prompt 写清另一侧大片留白环境主体（忌 crowd/pedestrians）与公共互动，每人 description 只写本人外貌服饰神态。不额外手写 wide shot 或 very wide shot"
+        "description": "仅双人可用，三级景别微调：normal（默认中近景/特写，具体近景构图在提示词描述）、wide（初次要求远景/全景/大环境的默认档，全身+大景且脸部清晰，常配合 placement=\"left\"/\"right\" 或 spacing=\"apart\"）、very_wide（超远景/风景占绝对主体，用户明确要求「再远一点 / 人再小一点 / 风景更大 / 超远景」时使用）。开启 wide / very_wide 时顶层 prompt 写清另一侧大片留白环境主体（忌 crowd/pedestrians）与公共互动，每人 description 只写本人外貌服饰神态；不要额外手写 wide shot、very wide shot 或 close-up"
       },
       "spacing": {
         "type": "string",

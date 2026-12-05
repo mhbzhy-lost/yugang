@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Graph, Link, Node } from "../../engine.ts";
 import type {
+  DrawMultiFraming,
   DrawMultiLayout,
   DrawMultiPart,
   DrawMultiPlacement,
@@ -67,7 +68,7 @@ export interface RegionalMultiInput {
   readonly hd?: boolean;
   readonly bypass?: string;
   readonly pbypass?: string;
-  readonly framing?: "normal" | "wide";
+  readonly framing?: DrawMultiFraming;
   readonly spacing?: "together" | "apart";
   readonly placement?: DrawMultiPlacement;
   readonly modelFile?: string;
@@ -114,6 +115,11 @@ const LAYOUT_SPECS: Readonly<
   ],
 };
 
+const SHIFTED_LAYOUT_PREFIXES: Partial<Record<DrawMultiLayout, readonly [string, string]>> = {
+  top_bottom: ["In the lower foreground,", "In the upper part,"],
+  foreground_background: ["In the foreground,", "In the background,"],
+};
+
 function assertValidCanvas(width: number, height: number): void {
   if (
     !Number.isInteger(width) ||
@@ -131,12 +137,77 @@ function assertValidCanvas(width: number, height: number): void {
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
-/** 计算轻量化 RS 注意力隔离布局参数：全模式统一交叠框+delay6（apart 互斥框），同/0-LoRA 适当提高隔离强度防同权重串件；wide 或偏置落位改用紧凑框避免宽屏生第三人。 */
+function computeVeryWideBoxes(
+  layout: DrawMultiLayout,
+  spacing: "together" | "apart",
+  placement: DrawMultiPlacement,
+  isPortrait: boolean,
+): readonly [RsRegionBox, RsRegionBox] {
+  if (layout === "left_right") {
+    if (spacing === "apart") {
+      if (placement === "left") {
+        return [
+          { x: 0.14, y: 0.64, width: 0.19, height: 0.58 },
+          { x: 0.37, y: 0.64, width: 0.19, height: 0.58 },
+        ];
+      }
+      if (placement === "right") {
+        return [
+          { x: 0.63, y: 0.64, width: 0.19, height: 0.58 },
+          { x: 0.86, y: 0.64, width: 0.19, height: 0.58 },
+        ];
+      }
+      const w = isPortrait ? 0.28 : 0.24;
+      const h = isPortrait ? 0.5 : 0.58;
+      return [
+        { x: 0.18, y: 0.64, width: w, height: h },
+        { x: 0.82, y: 0.64, width: w, height: h },
+      ];
+    }
+    const w = isPortrait ? 0.28 : 0.22;
+    const h = isPortrait ? 0.5 : 0.58;
+    const dx = isPortrait ? 0.09 : 0.075;
+    const cx = placement === "left"
+      ? (isPortrait ? 0.28 : 0.22)
+      : placement === "right"
+        ? (isPortrait ? 0.72 : 0.78)
+        : 0.5;
+    const y0 = isPortrait
+      ? (placement === "left" ? 0.64 : 0.66)
+      : (placement === "left" ? 0.62 : 0.64);
+    const y1 = isPortrait
+      ? (placement === "left" ? 0.66 : 0.64)
+      : (placement === "left" ? 0.64 : 0.62);
+    return [
+      { x: round3(cx - dx), y: y0, width: w, height: h },
+      { x: round3(cx + dx), y: y1, width: w, height: h },
+    ];
+  }
+  const w = isPortrait ? 0.34 : 0.26;
+  const dx = isPortrait ? 0.06 : 0.045;
+  const cx = placement === "left"
+    ? (isPortrait ? 0.29 : 0.23)
+    : placement === "right"
+      ? (isPortrait ? 0.71 : 0.77)
+      : 0.5;
+  if (layout === "top_bottom") {
+    return [
+      { x: round3(cx - dx), y: 0.72, width: w, height: 0.48 },
+      { x: round3(cx + dx), y: 0.52, width: w, height: 0.46 },
+    ];
+  }
+  return [
+    { x: round3(cx - dx), y: 0.68, width: w, height: 0.52 },
+    { x: round3(cx + dx), y: 0.56, width: w, height: 0.52 },
+  ];
+}
+
+/** 计算轻量化 RS 注意力隔离布局参数：全模式统一交叠框+delay6（apart 互斥框），同/0-LoRA 适当提高隔离强度防同权重串件；wide/very_wide 或偏置落位改用紧凑框避免宽屏生第三人。 */
 export function computeRsLayoutConfig(
   layout: DrawMultiLayout,
   spacing: "together" | "apart",
   isSharedOrZeroLora: boolean,
-  framing: "normal" | "wide" = "normal",
+  framing: DrawMultiFraming = "normal",
   placement: DrawMultiPlacement = "center",
   aspectRatio = 4 / 3,
 ): RsLayoutConfig {
@@ -144,6 +215,18 @@ export function computeRsLayoutConfig(
   const boundaryHoldSteps = isSharedOrZeroLora ? 4 : 3;
   const isWideOrShifted = framing === "wide" || placement !== "center";
   const isPortrait = aspectRatio < 1;
+
+  if (framing === "very_wide") {
+    const [pos0, pos1] = computeVeryWideBoxes(layout, spacing, placement, isPortrait);
+    return {
+      geometry: "box",
+      pos0,
+      pos1,
+      interactionPreset: "delay6",
+      spatialSeparation,
+      boundaryHoldSteps,
+    };
+  }
 
   let pos0: RsRegionBox;
   let pos1: RsRegionBox;
@@ -256,7 +339,7 @@ function buildSceneSegment(
   args: {
     prompt: string;
     parts: readonly DrawMultiPart[];
-    framing?: "normal" | "wide";
+    framing?: DrawMultiFraming;
     spacing?: "together" | "apart";
     placement?: DrawMultiPlacement;
     stripScoreTags?: boolean;
@@ -274,24 +357,38 @@ function buildSceneSegment(
       ? `${defaultSubject}, ${normPrompt}`
       : defaultSubject;
   const framingExtra =
-    args.framing === "wide"
+    args.framing === "very_wide"
       ? [
-          !/\bwide\s+shot\b/i.test(normScene) ? "wide shot" : undefined,
+          !/\bvery\s+wide\s+shot\b/i.test(normScene) ? "very wide shot" : undefined,
           !/\bfull\s+body\b/i.test(normScene) ? "full body" : undefined,
+          !/\bscenery\b/i.test(normScene) ? "scenery" : undefined,
         ]
-      : [];
+      : args.framing === "wide"
+        ? [
+            !/\bwide\s+shot\b/i.test(normScene) ? "wide shot" : undefined,
+            !/\bfull\s+body\b/i.test(normScene) ? "full body" : undefined,
+          ]
+        : [];
   const spacingExtra =
     args.spacing === "apart" && !/\bstanding\s+apart\b/i.test(normScene)
       ? "standing apart"
       : undefined;
   const placementExtra =
-    args.placement === "left" && !/\bon\s+the\s+left\s+side\b|\bleft\s+side\s+of\s+the\s+frame\b/i.test(normScene)
+    args.placement === "left" && !/\b(?:on\s+the\s+left(?:\s+side)?|left\s+side\s+of\s+the\s+frame)\b/i.test(normScene)
       ? "on the left side of the frame"
-      : args.placement === "right" && !/\bon\s+the\s+right\s+side\b|\bright\s+side\s+of\s+the\s+frame\b/i.test(normScene)
+      : args.placement === "right" && !/\b(?:on\s+the\s+right(?:\s+side)?|right\s+side\s+of\s+the\s+frame)\b/i.test(normScene)
         ? "on the right side of the frame"
         : undefined;
   const extras = [...framingExtra, spacingExtra, placementExtra].filter((s): s is string => Boolean(s));
   if (extras.length === 0) return normScene;
+  const sentBreak = /([.!?]+)(\s+)(?=\S)/.exec(normScene);
+  if (sentBreak) {
+    const firstStem = normScene.slice(0, sentBreak.index).trimEnd();
+    const firstPunct = sentBreak[1]!;
+    const ws = sentBreak[2]!;
+    const rest = normScene.slice(sentBreak.index + sentBreak[0].length);
+    return `${deps.joinPromptSegments([firstStem, ...extras])}${firstPunct}${ws}${rest}`;
+  }
   const punctMatch = normScene.match(/([.!?]+)$/);
   const stem = punctMatch ? normScene.slice(0, -punctMatch[1].length).trimEnd() : normScene;
   const trailingPunct = punctMatch ? punctMatch[1] : "";
@@ -319,7 +416,7 @@ export function buildDualBasePrompt(
     prompt: string;
     parts: readonly DrawMultiPart[];
     layout: DrawMultiLayout;
-    framing?: "normal" | "wide";
+    framing?: DrawMultiFraming;
     spacing?: "together" | "apart";
     placement?: DrawMultiPlacement;
     stripScoreTags?: boolean;
@@ -327,7 +424,14 @@ export function buildDualBasePrompt(
   deps: DualPromptDeps,
 ): string {
   const sceneSegment = buildSceneSegment(args, deps);
-  const specs = LAYOUT_SPECS[args.layout];
+  const baseSpecs = LAYOUT_SPECS[args.layout];
+  const shiftedPrefixes = args.placement && args.placement !== "center" ? SHIFTED_LAYOUT_PREFIXES[args.layout] : undefined;
+  const specs = shiftedPrefixes
+    ? ([
+        { prefix: shiftedPrefixes[0], starter: baseSpecs[0].starter },
+        { prefix: shiftedPrefixes[1], starter: baseSpecs[1].starter },
+      ] as const)
+    : baseSpecs;
   const clauses = [0, 1].map((i) => formatPartClause(args.parts[i]!, specs[i]!, args.stripScoreTags, deps));
   return deps.joinPromptSegments([ensureSentenceEnd(sceneSegment), ...clauses.map(ensureSentenceEnd)]);
 }
