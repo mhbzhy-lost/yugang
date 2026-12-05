@@ -7,43 +7,19 @@ import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-d
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { resolveCharacter, resolveStyle } from "../characters.ts";
 import { normalizeInitViaWorkerAsync, usesSips } from "../../media/image-ops.ts";
 import { spawnCapture } from "../../media/spawn-capture.ts";
 import { enqueueOutbound, isQuoteForced, type OutboundPayload } from "../say-shared.ts";
 import { ComfyBusy, ComfyExecutionFailed, execGraph, runExclusive, uploadRefImage, type DrawStage } from "./engine.ts";
-import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
-import { getDrawBackend, validateAllDrawBackends } from "./backends/registry.ts";
-import { resolveDrawModel, resolveDrawModelByFile } from "./models.ts";
-import type { DrawLoraRef, DrawMode, DrawMultiFraming, DrawMultiLayout, DrawMultiPart, DrawMultiPlacement, DrawRatio, DrawRoleInput } from "./backends/types.ts";
+import { validateAllDrawBackends } from "./backends/registry.ts";
+import { buildDrawGraph, resolveDrawRequest, validateDrawArgs, type DrawArgs } from "./prepare.ts";
 
-interface DrawArgs {
-  prompt: string;
-  model?: string;
-  style?: string;
-  ratio?: string;
-  hd?: boolean;
-  fast?: boolean;
-  ref?: string;
-  character?: string;
-  characters?: Array<{ character?: string; description: string }>;
-  layout?: DrawMultiLayout;
-  framing?: DrawMultiFraming;
-  spacing?: "together" | "apart";
-  placement?: DrawMultiPlacement;
-}
+export type { DrawArgs };
 
 type RoundState = { round: unknown; pending: boolean; submitted: boolean; used: boolean };
 const rounds = new Map<string, RoundState>();
 const REF_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif"]);
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-
-const MODE_LABELS: Readonly<Record<DrawMode, string>> = {
-  single: "单人从零画",
-  fast: "快速",
-  ref: "改图",
-  multi: "双人同框",
-};
 
 /** 提交前二次复核发现画图已被热关闭：在 onSubmitted 回调里抛出，阻止真正 POST，且不置 submitted。 */
 class DrawDisabledError extends Error {}
@@ -89,35 +65,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       const positive = typeof args.prompt === "string" ? args.prompt.trim() : "";
       if (typeof args.prompt !== "string" || positive.length > 1000) throw new Error(deps.prompts.messages["draw_prompt"] ?? "draw_prompt");
       if (!deps.comfyUrl) throw new Error(deps.prompts.messages["draw_off"] ?? "draw_off");
-      if (args.hd !== undefined && typeof args.hd !== "boolean") throw new Error(deps.prompts.messages["draw_hd"] ?? "draw_hd");
-      if (args.fast !== undefined && typeof args.fast !== "boolean") throw new Error(deps.prompts.messages["draw_fast"] ?? "draw_fast");
-      if (args.model !== undefined && typeof args.model !== "string") throw new Error(deps.prompts.messages["draw_model_type"] ?? "draw_model_type");
-      if (args.character !== undefined && typeof args.character !== "string") throw new Error(deps.prompts.messages["draw_character_type"] ?? "draw_character_type");
-      if (args.style !== undefined && typeof args.style !== "string") throw new Error(deps.prompts.messages["draw_style_type"] ?? "draw_style_type");
-      if (args.ref !== undefined && typeof args.ref !== "string") throw new Error(renderTemplate(deps.prompts.messages["draw_ref_type"] ?? "{{ref}}", { ref: String(args.ref) }));
-      if (args.fast === true && (args.hd === true || args.characters !== undefined)) throw new Error(deps.prompts.messages["draw_fast_scope"] ?? "draw_fast_scope");
-      if (
-        (args.framing !== undefined && !["normal", "wide", "very_wide"].includes(args.framing)) ||
-        (args.spacing !== undefined && !["together", "apart"].includes(args.spacing)) ||
-        (args.layout !== undefined && !["left_right", "top_bottom", "foreground_background"].includes(args.layout)) ||
-        (args.placement !== undefined && !["center", "left", "center_left", "center_right", "right"].includes(args.placement))
-      ) {
-        throw new Error(deps.prompts.messages["draw_composition"] ?? "draw_composition");
-      }
-      if (args.characters === undefined && (args.framing !== undefined || args.spacing !== undefined || args.layout !== undefined || args.placement !== undefined)) {
-        throw new Error(deps.prompts.messages["draw_composition_multi"] ?? "draw_composition_multi");
-      }
-      if (args.characters !== undefined) {
-        if (args.character !== undefined) throw new Error(deps.prompts.messages["draw_characters_conflict"] ?? "draw_characters_conflict");
-        if (args.style !== undefined || args.ref !== undefined) throw new Error(deps.prompts.messages["draw_multi_unsupported"] ?? "draw_multi_unsupported");
-        if (!Array.isArray(args.characters) || args.characters.length !== 2) throw new Error(deps.prompts.messages["draw_characters_count"] ?? "draw_characters_count");
-        if (args.characters.some((part) => !part || typeof part !== "object" || typeof part.description !== "string" || !part.description.trim())) throw new Error(deps.prompts.messages["draw_multi_sides"] ?? "draw_multi_sides");
-        for (const part of args.characters) {
-          if (Object.hasOwn(part, "region")) throw new Error(deps.prompts.messages["draw_region_retired"] ?? "draw_region_retired");
-          if (part.character !== undefined && typeof part.character !== "string") throw new Error(deps.prompts.messages["draw_character_type"] ?? "draw_character_type");
-          if (part.description.length > 800) throw new Error(deps.prompts.messages["draw_multi_length"] ?? "draw_multi_length");
-        }
-      }
+      validateDrawArgs(args, deps.prompts.messages);
 
       // 2. 轮状态检查
       if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
@@ -129,91 +77,15 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       };
       assertRoundAvailable();
 
-      // 3. 解析模型与后端（传了 model 则按注册表自动匹配族后端与底模文件；省略则沿用 drawBackend 默认底模）
-      let backendId: string;
-      let modelFile: string | undefined;
-      let resolvedSpec: ReturnType<typeof resolveDrawModel>;
-      if (args.model !== undefined) {
-        const spec = resolveDrawModel(args.model);
-        if (!spec) {
-          throw new Error(renderTemplate(deps.prompts.messages["draw_model_unknown"] ?? "{{key}}", { key: args.model }));
-        }
-        resolvedSpec = spec;
-        backendId = spec.backendId;
-        modelFile = spec.file;
-      } else {
-        backendId = deps.drawBackend?.() ?? DEFAULT_DRAW_BACKEND;
-      }
-      const backend = getDrawBackend(backendId, deps.drawBackends);
-      if (!backend) throw new Error(deps.prompts.messages["draw_backend_unknown"] ?? "draw_backend_unknown");
-      const resolvedModelFile = modelFile ?? backend.defaultModelFile;
-      const promptProfile = (resolvedSpec ?? resolveDrawModelByFile(resolvedModelFile))?.promptProfile;
-
-      // 4. 推导 mode 与 fast
-      const mode: DrawMode = args.characters !== undefined ? "multi" : args.ref !== undefined ? "ref" : args.fast === true ? "fast" : "single";
-      const isFast = args.fast === true;
-
-      // 5. 按 backend.capabilities 严格能力校验（不做隐式降级）
-      if (!backend.capabilities.modes[mode]) {
-        throw new Error(renderTemplate(deps.prompts.messages["draw_mode_unsupported"] ?? "{{mode}}", { mode: MODE_LABELS[mode] }));
-      }
-      if (isFast && !backend.capabilities.modes.fast) {
-        throw new Error(renderTemplate(deps.prompts.messages["draw_mode_unsupported"] ?? "{{mode}}", { mode: MODE_LABELS.fast }));
-      }
-      if (args.hd === true && !backend.capabilities.hd) {
-        throw new Error(deps.prompts.messages["draw_hd_unsupported"] ?? "draw_hd_unsupported");
-      }
-      if (args.style !== undefined && !backend.capabilities.styleModes.includes(mode)) {
-        throw new Error(deps.prompts.messages["draw_style_mode_unsupported"] ?? "draw_style_mode_unsupported");
-      }
-      if (
-        (args.framing !== undefined && !backend.capabilities.framing) ||
-        (args.spacing !== undefined && !backend.capabilities.spacing) ||
-        (args.layout !== undefined && !backend.capabilities.layout) ||
-        (args.placement !== undefined && !backend.capabilities.placement)
-      ) {
-        throw new Error(deps.prompts.messages["draw_composition_unsupported"] ?? "draw_composition_unsupported");
-      }
-
-      // 6. 比例解析
-      const ratio = args.ratio ?? "3:4";
-      if (typeof ratio !== "string" || !Object.hasOwn(backend.ratioSizes, ratio)) {
-        throw new Error(deps.prompts.messages["draw_ratio"] ?? "draw_ratio");
-      }
-      const [width, height] = backend.ratioSizes[ratio as DrawRatio];
-
-      // 7. 词表解析（按 backendId + loraFamily）
-      const target = { backendId: backend.id, loraFamily: backend.loraFamily };
-      let role: DrawRoleInput | undefined;
-      if (args.character !== undefined) {
-        const resolved = resolveCharacter(args.character, target);
-        if (!resolved) throw new Error(renderTemplate(deps.prompts.messages["draw_character"] ?? "{{key}}", { key: args.character }));
-        role = resolved;
-      }
-      let parts: DrawMultiPart[] | undefined;
-      if (args.characters !== undefined) {
-        parts = args.characters.map((part) => {
-          let partRole: DrawRoleInput | undefined;
-          if (part.character !== undefined) {
-            const resolved = resolveCharacter(part.character, target);
-            if (!resolved) throw new Error(renderTemplate(deps.prompts.messages["draw_character"] ?? "{{key}}", { key: part.character }));
-            partRole = resolved;
-          }
-          return { text: part.description.trim(), ...(partRole ? { role: partRole } : {}) };
-        });
-      }
-      let style: DrawLoraRef | undefined;
-      if (args.style !== undefined) {
-        const resolved = resolveStyle(args.style, target);
-        if (!resolved) throw new Error(renderTemplate(deps.prompts.messages["draw_style"] ?? "{{key}}", { key: args.style }));
-        if (!resolved.lora) {
-          throw new Error(renderTemplate(deps.prompts.messages["draw_style_backend_unsupported"] ?? "{{key}}", { key: args.style }));
-        }
-        style = resolved.lora;
-      }
+      // 3-7. 模型、后端、能力、比例与词表解析（共享纯函数）
+      const resolved = resolveDrawRequest(args, {
+        messages: deps.prompts.messages,
+        drawBackend: deps.drawBackend,
+        drawBackends: deps.drawBackends,
+      });
 
       // 8. 参考图预处理与单飞执行
-      const ref = mode === "ref" && args.ref !== undefined ? await prepareRef(args.ref, context.abortSignal) : undefined;
+      const ref = resolved.mode === "ref" && args.ref !== undefined ? await prepareRef(args.ref, context.abortSignal) : undefined;
       assertRoundAvailable();
       const state: RoundState = { round, pending: true, submitted: false, used: false };
       rounds.set(api.conversationId, state);
@@ -224,25 +96,10 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         const bp = deps.bypassOf?.(round);
         const png = await runExclusive(async () => {
           const refInputName = ref ? await uploadRef(deps.comfyUrl!, ref.png, "png", context.abortSignal) : undefined;
-          const built = backend.buildGraph({
-            mode,
-            fast: isFast,
-            prompt: positive,
-            width,
-            height,
-            hd: args.hd === true,
-            ...(resolvedModelFile ? { modelFile: resolvedModelFile } : {}),
-            ...(role ? { role } : {}),
-            ...(style ? { style } : {}),
-            ...(parts ? { parts } : {}),
-            ...(args.layout !== undefined ? { layout: args.layout } : {}),
+          const built = buildDrawGraph(resolved, {
             ...(refInputName ? { refInputName } : {}),
-            ...(args.framing !== undefined ? { framing: args.framing } : {}),
-            ...(args.spacing !== undefined ? { spacing: args.spacing } : {}),
-            ...(args.placement !== undefined ? { placement: args.placement } : {}),
             ...(bp?.bypass !== undefined ? { bypass: bp.bypass } : {}),
             ...(bp?.pbypass !== undefined ? { pbypass: bp.pbypass } : {}),
-            ...(promptProfile ? { promptProfile } : {}),
           });
           // 提交前二次复核：execGraph 在真正 POST 前同步调 onSubmitted（其间无 await），
           // 关闭则抛 DrawDisabledError 阻止 POST，且 submitted 保持 false（可重试）；正常放行再同步发 onLongWork。
@@ -264,7 +121,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
               ...(built.stageNodes?.length ? { stageNodes: built.stageNodes } : {}),
               ...(built.stageMap ? { stageMap: built.stageMap } : {}),
             } : {}),
-            ...(backend.extraModelFileFields ? { extraModelFileFields: backend.extraModelFileFields } : {}),
+            ...(resolved.backend.extraModelFileFields ? { extraModelFileFields: resolved.backend.extraModelFileFields } : {}),
             signal: context.abortSignal,
           });
         });
