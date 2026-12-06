@@ -17,7 +17,7 @@ import { mkdirSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, WORKSPACE_ROOT } from "../paths.ts";
+import { DATA_HOME, MEDIA_ROOT, MEMORY_VECTORS_PATH, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, WORKSPACE_ROOT } from "../paths.ts";
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } from "../model/config.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
@@ -59,7 +59,7 @@ import { createUsageLedger, sumUsage, type UsageSnapshot } from "../records/usag
 import { bypassAllowed, splitBypass, BYPASS_RE, PBYPASS_RE } from "../qq/bypass.ts";
 import { ChatsDoc, MemoryPendingDoc, OutboxDoc, WatchDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
-import { MEMORY_INBOUND_KIND, MEMORY_PENDING_CAP, MemoryEvalEntry, buildFeedbackPending, findPendingSelection, fingerprintPatch, type EvalEventData, type EvalTargetSnapshot, type FeedbackContextItem, type MemoryApprovalPreparation, type MemoryInbound, parseMemoryCommand, publicizePatch } from "../memory/index.ts";
+import { MEMORY_INBOUND_KIND, MEMORY_PENDING_CAP, MemoryEvalEntry, buildFeedbackPending, buildRecallQueryText, buildShardRecallScope, findPendingSelection, fingerprintPatch, type EvalEventData, type EvalTargetSnapshot, type FeedbackContextItem, type MemoryApprovalPreparation, type MemoryInbound, parseMemoryCommand, publicizePatch } from "../memory/index.ts";
 import { memoryKeyOf } from "../memory/scope.ts";
 import { OutboundEntry, type OutboundPayload } from "../tools/say-shared.ts";
 import { compactTokenLimitOf, createConfigLoader, engageSettingsOf } from "../fish-config.ts";
@@ -534,6 +534,9 @@ export async function bootRuntime(): Promise<void> {
   const memeEmbedder = modelSelection.embedding?.apiKey.trim()
     ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendMemeEmbedUsage })
     : undefined;
+  const memoryEmbedder = modelSelection.embedding?.apiKey.trim()
+    ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendMemoryEmbedUsage })
+    : undefined;
   slangFeedback = slangStore ? createSlangFeedbackTracker(slangStore) : undefined;
   fish = await openFish({
   storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
@@ -550,6 +553,8 @@ export async function bootRuntime(): Promise<void> {
   // 表情包跨轮冷却：每个人格会话独立计时
   memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
   ...(memeEmbedder ? { memeEmbedder } : {}),
+  ...(memoryEmbedder ? { memoryEmbedder } : {}),
+  memoryVectorsPath: MEMORY_VECTORS_PATH,
   // GIF 自动收图豁免（fish.config.json 的 gifAutoCollect，热加载）：false（缺省）= 动图同静态图，
   // ambient 轮不附双边收录标记，meme_add 只在主人点头的轮里收
   gifAutoCollect: () => fishConfig().config.gifAutoCollect,
@@ -1427,8 +1432,11 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
       const qq = nameToQq.get(anchor.chatKey)?.get(name);
       if (qq && !speakers.some((s) => s.subject === `qq:${qq}`)) speakers.push({ subject: `qq:${qq}`, name });
     }
-    // 轮内动态记忆召回：按在场人物与本轮正文现算（只读），作为 [记忆参考] 尾段附在 content 末尾
-    const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text });
+    // 轮内动态记忆召回：聚合整批消息原话与引用原文（尾部 800 码点）现算（只读），作为 [记忆参考] 尾段附在 content 末尾
+    const recallText = buildRecallQueryText(
+      burst.messages.flatMap((m) => [rawMemoryText.get(m) ?? memoryTextOf(m.text), m.quoted?.text]),
+    ) || memoryInbound.text;
+    const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: recallText });
     const content = assembleRoundContent(roundContext.content, {
       ...(recentForward ? { recentForward } : {}),
       tags: plan.tags,
@@ -1569,6 +1577,10 @@ async function submitShardRound(chatKey: string, items: readonly EngageShardItem
     // 热梗预匹配用换编前的原文（词面不受图片标签影响），只收本拍新消息与引用原文
     const slangHint = slangPreMatchHint(fresh.flatMap((item) => [item.text, item.quoted?.text]));
     if (slangHint !== undefined) sections.push(slangHint);
+    // 自由拍长期记忆动态召回（ambient 紧凑模式：仅召回 lore/cards/提及人物，不重复贴在场画像，预算 350 字）
+    const shardScope = buildShardRecallScope(fresh, memoryTextOf);
+    const memoryHint = await fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" });
+    if (memoryHint !== undefined) sections.push(memoryHint);
     if (!inline && imagePlan.numbers.size < refs.length) {
       // fallback 模式有没编上号的图才提示 look；inline 模式 look 已锁死，不提示
       sections.push(fish.prompts.messages["image_look_hint"] ?? "");
@@ -2899,6 +2911,16 @@ function appendMemeEmbedUsage(event: EmbeddingUsageEvent): void {
     { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
     Date.now(),
     `meme-embed-${Date.now()}-${++slangUsageSeq}`,
+  );
+}
+
+/** 长期记忆语义召回 embedding 消耗记入独立日账本 system:memory-embed 桶。 */
+function appendMemoryEmbedUsage(event: EmbeddingUsageEvent): void {
+  usage.append(
+    "system:memory-embed",
+    { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
+    Date.now(),
+    `memory-embed-${Date.now()}-${++slangUsageSeq}`,
   );
 }
 

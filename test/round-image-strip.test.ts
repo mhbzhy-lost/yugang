@@ -399,3 +399,22 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
   assert.ok(idxStrip < idxRelease, "finally 顺序必须为 stripRoundImages → releaseTrackedInFlight");
   assert.doesNotMatch(body, /pushScope|shiftScope|scopeToken/, "动态记忆召回已改为 recallMemoryHint，submitRound 不应再操作 scope 队列");
 });
+
+test("runtime 源码接线守卫：memoryEmbedder 记账、flushBurst 整批文本与 submitShardRound ambient 召回", () => {
+  const source = readFileSync(new URL("../src/app/runtime.ts", import.meta.url), "utf8");
+  assert.match(source, /"system:memory-embed"/, "应将长期记忆 embedding 消耗记入 system:memory-embed");
+  assert.match(source, /memoryEmbedder/, "应构造并向 openFish 透传 memoryEmbedder");
+  assert.match(source, /memoryVectorsPath:\s*MEMORY_VECTORS_PATH/, "应向 openFish 透传 MEMORY_VECTORS_PATH");
+
+  const burstStart = source.indexOf("async function flushBurst(");
+  const shardStart = source.indexOf("async function submitShardRound(");
+  assert.ok(burstStart !== -1 && shardStart !== -1 && burstStart < shardStart);
+
+  const burstBody = source.slice(burstStart, shardStart);
+  assert.match(burstBody, /buildRecallQueryText\(/, "flushBurst 应使用 buildRecallQueryText 聚合整批消息与引用原文");
+
+  const shardEnd = source.indexOf("\nasync function ", shardStart + 1);
+  const shardBody = source.slice(shardStart, shardEnd === -1 ? source.length : shardEnd);
+  assert.match(shardBody, /buildShardRecallScope\(/, "submitShardRound 应使用 buildShardRecallScope 构造自由拍作用域");
+  assert.match(shardBody, /recallMemoryHint\(conv\.id,.*mode:\s*"ambient"/, "submitShardRound 应以 ambient 模式调用 recallMemoryHint");
+});
