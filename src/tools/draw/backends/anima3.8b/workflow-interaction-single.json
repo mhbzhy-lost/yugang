@@ -91,8 +91,8 @@
       "seed": 1,
       "steps": 40,
       "cfg": 4.5,
-      "sampler_name": "res_2s",
-      "scheduler": "beta57",
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "sgm_uniform",
       "denoise": 1
     }
   },
@@ -204,8 +204,8 @@
       "seed": 2,
       "steps": 22,
       "cfg": 4.5,
-      "sampler_name": "er_sde",
-      "scheduler": "simple",
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "sgm_uniform",
       "denoise": 0.36
     }
   },

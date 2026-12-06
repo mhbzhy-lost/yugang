@@ -158,8 +158,8 @@ function applyStage2b(g: Graph, opts: Stage2bOptions): void {
       seed: opts.seed ?? randomBytes(4).readUInt32BE(),
       steps: 14,
       cfg: 4.5,
-      sampler_name: "er_sde",
-      scheduler: "simple",
+      sampler_name: "dpmpp_2m",
+      scheduler: "sgm_uniform",
       denoise: 0.24,
     },
   };
@@ -236,8 +236,8 @@ function applyConditionalFaceDetailer(g: Graph, opts: FaceDetailerOptions): void
       seed: opts.seed ?? randomBytes(4).readUInt32BE(),
       steps: 18,
       cfg: 4.5,
-      sampler_name: "er_sde",
-      scheduler: "simple",
+      sampler_name: "dpmpp_2m",
+      scheduler: "sgm_uniform",
       positive: ["212", 0],
       negative: opts.negativeLink,
       denoise: 0.34,
@@ -380,8 +380,8 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   if (args.fast === true) {
     graph["92"].inputs.scale_by = 0.3;
     graph["7"].inputs.steps = 28;
-    graph["7"].inputs.sampler_name = "er_sde";
-    graph["7"].inputs.scheduler = "beta57";
+    graph["7"].inputs.sampler_name = "dpmpp_2m";
+    graph["7"].inputs.scheduler = "sgm_uniform";
     graph["72"].inputs.steps = 6;
     graph["72"].inputs.denoise = 0.28;
   } else {

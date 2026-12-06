@@ -200,8 +200,8 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
   assert.deepEqual(cases.single.graph["27"]?.inputs.model, ["4", 0]);
   assert.deepEqual(cases.single.graph["199"]?.inputs.model, ["4", 0]);
   assert.deepEqual(cases.single.graph["213"]?.inputs.model, ["4", 0]);
-  assert.equal(cases.single.graph["11"]?.inputs.sampler_name, "res_2s");
-  assert.equal(cases.single.graph["11"]?.inputs.scheduler, "beta57");
+  assert.equal(cases.single.graph["11"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.single.graph["11"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(cases.single.graph["11"]?.inputs.steps, 40);
   assert.equal(cases.single.graph["11"]?.inputs.cfg, 4.5);
   assert.equal(cases.single.graph["10"]?.inputs.width, 912);
@@ -211,7 +211,8 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
   // fast：HaDeS 与 pass 直连；ref：直连且 denoise=0.45 / steps=38 不变
   assert.deepEqual(cases.fast.graph["101"]?.inputs.model, ["93", 0]);
   assert.deepEqual(cases.fast.graph["72"]?.inputs.model, ["93", 0]);
-  assert.equal(cases.fast.graph["7"]?.inputs.sampler_name, "er_sde");
+  assert.equal(cases.fast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.fast.graph["7"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(cases.fast.graph["7"]?.inputs.steps, 28);
   assert.equal(cases.fast.graph["7"]?.inputs.cfg, 4.5);
   assert.equal(cases.fast.graph["6"]?.inputs.width, 912);
@@ -220,8 +221,8 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
   assert.deepEqual(cases.ref.graph["72"]?.inputs.model, ["93", 0]);
   assert.equal(cases.ref.graph["7"]?.inputs.denoise, 0.45);
   assert.equal(cases.ref.graph["7"]?.inputs.steps, 38);
-  assert.equal(cases.ref.graph["7"]?.inputs.sampler_name, "res_2s");
-  assert.equal(cases.ref.graph["7"]?.inputs.scheduler, "beta57");
+  assert.equal(cases.ref.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.ref.graph["7"]?.inputs.scheduler, "sgm_uniform");
   // multi：RS 采样器直连 baseModel，pass / Stage 2b 直连 s2ModelSrc
   assert.equal(cases.multi.graph["11"]?.class_type, "RSMultiCharacterSampler");
   assert.deepEqual(cases.multi.graph["11"]?.inputs.model, ["1", 0]);
