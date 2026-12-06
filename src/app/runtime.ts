@@ -1969,7 +1969,17 @@ async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof sp
         },
         signal: drawRemoteAbort.signal,
       },
-      { chatKey: msg.chatKey, sessionKey, command: drawCommand, bypass },
+      {
+        chatKey: msg.chatKey,
+        sessionKey,
+        command: drawCommand,
+        bypass: bypass
+          ? {
+            ...(bypass.stash ? { bypass: bypass.stash } : {}),
+            ...(bypass.pstash ? { pbypass: bypass.pstash } : {}),
+          }
+          : null,
+      },
     );
     if (drawRemoteAbort.signal.aborted) return "[draw-aborted]";
     if (drawResult.media && !drawResult.text) {

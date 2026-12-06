@@ -434,4 +434,6 @@ test("runtime.ts 接线守卫：/draw 经 drawCommandAllowed 守卫（放行主�
   assert.ok(parseIdx > 0, "runtime.ts 应解析 /draw");
   assert.ok(allowIdx > parseIdx && allowIdx < masterIdx, "/draw 应在 isMaster 闸前经 drawCommandAllowed 校验");
   assert.match(src, /scrubRecentMessage\(/, "命中 /draw 后必须调用 scrubRecentMessage 剔除 recent/recentBySender");
+  assert.match(src, /bypass\.stash/, "runtime.ts 必须把 splitBypass 的 stash 映射为 LocalDrawBypass.bypass");
+  assert.match(src, /bypass\.pstash/, "runtime.ts 必须把 splitBypass 的 pstash 映射为 LocalDrawBypass.pbypass");
 });
