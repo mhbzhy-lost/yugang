@@ -3,16 +3,19 @@ import {
   MEMORY_CAPS,
   stripInvisible,
   type FeedbackFactMeta,
+  type MemoryCard,
   type MemoryFact,
+  type MemoryLore,
   type MemoryPerson,
   type MemoryState,
 } from "./model.ts";
 import { byAgeHits } from "./patch.ts";
 
-/** 渲染段预算：群里的说法 ≤200，单人 ≤240，卡片 ≤240，主人评价 ≤300。 */
+/** 渲染段预算：群里的说法 ≤200，单人 ≤240，卡片 ≤240，提到的其他人 ≤200，主人评价 ≤300。 */
 const LORE_BUDGET = 200;
 const PERSON_BUDGET = 240;
 const CARDS_BUDGET = 240;
+const MENTIONED_PEOPLE_BUDGET = 200;
 const FEEDBACK_BUDGET = 300;
 
 /** 在场画像最多渲染几位说话人（T10 画像在场优先）：scope.speakers 由宿主构造
@@ -40,65 +43,93 @@ function renderFeedbackLines(state: MemoryState): string[] {
   return feedbackLines;
 }
 
-/** 轮内动态块：按 scope 命中的 people / lore / cards，顺序即裁剪优先级（从后往前裁，
- *  在场画像最先保住）。各块自限 PERSON_BUDGET / LORE_BUDGET / CARDS_BUDGET。 */
-function renderDynamicBlocks(state: MemoryState, scope: RoundScope, messages: Record<string, string>): string[][] {
-  const loreHeader = sectionSafe(messages["memory_lore_header"] ?? "");
-  const peopleHeader = sectionSafe(messages["memory_people_header"] ?? "");
-  const cardsHeader = sectionSafe(messages["memory_cards_header"] ?? "");
-  const blocks: string[][] = [];
+export interface DynamicMemorySelection {
+  presentPeople: readonly { person: MemoryPerson; display: string }[];
+  lore: readonly MemoryLore[];
+  cards: readonly MemoryCard[];
+  mentionedPeople?: readonly { person: MemoryPerson; display: string }[];
+}
 
-  // 关于在场的人（画像在场优先，T10）：scope.speakers 顺序 = 注入优先级（锚点发送者
-  // 在前、最近背景发言者其后），机械封顶 PRESENCE_SPEAKERS_CAP 位；每人 ≤240 字
-  // （最近 3 条有效事实 + style + 口头禅，personBlock 自限 PERSON_BUDGET，事实带
-  // YYYY-MM 锚点）。本块排在说法/卡片之前：renderChars 从后往前裁时，先保住的正是在场画像
+/** 纯规则匹配：在场人物（≤5）、词面 lore（≤5）、规则 cards（≤2）；供 renderDynamicMemoryHint 与混合召回共用。 */
+export function selectRuleDynamicMemory(state: MemoryState, scope: RoundScope): DynamicMemorySelection {
   const speakers = scope.speakers.slice(0, PRESENCE_SPEAKERS_CAP);
-  const peopleLines: string[] = [];
-  if (peopleHeader) peopleLines.push(peopleHeader);
+  const presentPeople: { person: MemoryPerson; display: string }[] = [];
   for (const speaker of speakers) {
     const person = matchPerson(state.people, speaker);
     if (!person) continue;
-    const block = personBlock(person, speaker.name);
+    presentPeople.push({ person, display: speaker.name });
+  }
+
+  const lore = state.lore
+    .filter((item) => item.keys.some((key) => hit(scope.text, key)))
+    .sort((a, b) => recencyRank(b) - recencyRank(a) || b.at - a.at || b.hits - a.hits)
+    .slice(0, 5);
+
+  const speakerSubjects = new Set(scope.speakers.map((speaker) => speaker.subject));
+  const cards = state.cards
+    .filter((card) => card.keys.some((key) => hit(scope.text, key)) || card.subjects.some((subject) => speakerSubjects.has(subject)))
+    .sort((a, b) => b.importance - a.importance || b.at - a.at)
+    .slice(0, 2);
+
+  return { presentPeople, lore, cards };
+}
+
+/** 轮内动态块：按严格顺序渲染 在场人物 → 群里的说法 → 你还记得 → 提到的其他人（尾裁先丢后面的块）。 */
+function renderBlocksFromSelection(selection: DynamicMemorySelection, messages: Record<string, string>): string[][] {
+  const loreHeader = sectionSafe(messages["memory_lore_header"] ?? "");
+  const peopleHeader = sectionSafe(messages["memory_people_header"] ?? "");
+  const mentionedHeader = sectionSafe(messages["memory_mentioned_people_header"] ?? "");
+  const cardsHeader = sectionSafe(messages["memory_cards_header"] ?? "");
+  const blocks: string[][] = [];
+
+  const peopleLines: string[] = [];
+  if (peopleHeader) peopleLines.push(peopleHeader);
+  for (const { person, display } of selection.presentPeople) {
+    const block = personBlock(person, display);
     if (block) peopleLines.push(block);
   }
   if (peopleLines.length > (peopleHeader ? 1 : 0)) blocks.push(peopleLines);
 
-  // 群里的说法：scope.text 命中任一 keys，最多 5 条，≤200 字。排序与淘汰同口径：
-  // 零命中的沉底（at+hits 组合），其余更新在前
   const loreLines: string[] = [];
   if (loreHeader) loreLines.push(loreHeader);
-  const hitLore = state.lore
-    .filter((item) => item.keys.some((key) => hit(scope.text, key)))
-    .sort((a, b) => recencyRank(b) - recencyRank(a) || b.at - a.at || b.hits - a.hits)
-    .slice(0, 5);
-  for (const item of hitLore) {
+  for (const item of selection.lore) {
     const line = `- ${item.keys.map(sectionSafe).join("/")}：${sectionSafe(item.text)}`;
     if (loreLines.join("\n").length + line.length + 1 > LORE_BUDGET) break;
     loreLines.push(line);
   }
   if (loreLines.length > (loreHeader ? 1 : 0)) blocks.push(loreLines);
 
-  // 你还记得：只取当前 text/subject 相关的 cards，importance 降序最多 2 条，≤240 字
   const cardLines: string[] = [];
   if (cardsHeader) cardLines.push(cardsHeader);
-  const speakerSubjects = new Set(scope.speakers.map((speaker) => speaker.subject));
-  const hitCards = state.cards
-    .filter((card) => card.keys.some((key) => hit(scope.text, key)) || card.subjects.some((subject) => speakerSubjects.has(subject)))
-    .sort((a, b) => b.importance - a.importance || b.at - a.at)
-    .slice(0, 2);
-  for (const card of hitCards) {
+  for (const card of selection.cards) {
     const line = `- （${monthAnchor(card.at)}）${sectionSafe(card.text)}`;
     if (cardLines.join("\n").length + line.length + 1 > CARDS_BUDGET) break;
     cardLines.push(line);
   }
   if (cardLines.length > (cardsHeader ? 1 : 0)) blocks.push(cardLines);
+
+  if (selection.mentionedPeople && selection.mentionedPeople.length > 0) {
+    const mentionedLines: string[] = [];
+    if (mentionedHeader) mentionedLines.push(mentionedHeader);
+    for (const { person, display } of selection.mentionedPeople) {
+      const block = personBlock(person, display);
+      if (!block) continue;
+      if (mentionedLines.join("\n").length + block.length + 1 > MENTIONED_PEOPLE_BUDGET) break;
+      mentionedLines.push(block);
+    }
+    if (mentionedLines.length > (mentionedHeader ? 1 : 0)) blocks.push(mentionedLines);
+  }
   return blocks;
+}
+
+function renderDynamicBlocks(state: MemoryState, scope: RoundScope, messages: Record<string, string>): string[][] {
+  return renderBlocksFromSelection(selectRuleDynamicMemory(state, scope), messages);
 }
 
 /** 小标题集合：裁剪后末尾若只剩孤立小标题则一并去掉，避免空 section。 */
 function dynamicHeaders(messages: Record<string, string>): Set<string> {
   return new Set(
-    ["memory_lore_header", "memory_people_header", "memory_cards_header"]
+    ["memory_lore_header", "memory_people_header", "memory_mentioned_people_header", "memory_cards_header"]
       .map((key) => sectionSafe(messages[key] ?? ""))
       .filter((line) => line.length > 0),
   );
@@ -121,6 +152,18 @@ export function renderStableMemorySection(state: MemoryState, messages: Record<s
   return [header, ...feedbackLines].filter((line) => line.length > 0).join("\n");
 }
 
+/** 共享动态尾段渲染入口：按预算从后往前裁行并拼装 [记忆参考] 标题。 */
+export function renderDynamicSelection(
+  selection: DynamicMemorySelection,
+  messages: Record<string, string>,
+  budgetChars: number = MEMORY_CAPS.dynamicRenderChars,
+): string | undefined {
+  const headers = dynamicHeaders(messages);
+  const lines = trimLinesFromTail(renderBlocksFromSelection(selection, messages).flat(), budgetChars, headers);
+  if (lines.length === 0) return undefined;
+  return `${messages["memory_recall_header"] ?? ""}\n${lines.join("\n")}`;
+}
+
 /** 轮内动态召回（[记忆参考]）：只渲染命中 scope 的 people/lore/cards，不含 feedback。
  *  正文总预算 MEMORY_CAPS.dynamicRenderChars（按完整行从后往前裁，在场人物优先保住），
  *  裁完后再拼 memory_recall_header。无 scope 或无命中返回 undefined。 */
@@ -130,10 +173,7 @@ export function renderDynamicMemoryHint(
   messages: Record<string, string>,
 ): string | undefined {
   if (!scope) return undefined;
-  const headers = dynamicHeaders(messages);
-  const lines = trimLinesFromTail(renderDynamicBlocks(state, scope, messages).flat(), MEMORY_CAPS.dynamicRenderChars, headers);
-  if (lines.length === 0) return undefined;
-  return `${messages["memory_recall_header"] ?? ""}\n${lines.join("\n")}`;
+  return renderDynamicSelection(selectRuleDynamicMemory(state, scope), messages, MEMORY_CAPS.dynamicRenderChars);
 }
 
 /** 兼容入口：稳定块（feedback，不带 section 标题）+ 轮内动态块，总长受 MEMORY_CAPS.renderChars。 */

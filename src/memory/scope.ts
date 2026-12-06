@@ -36,3 +36,48 @@ export function memoryKeyOf(input: string): string {
 export function privateMemoryKeyOf(persona: string, chatKey: string): string {
   return `${persona}@${chatKey}`;
 }
+
+/** 召回查询文本保留的尾部码点上限（低于 embed.ts 的 1000 码点上限，确保最新发言不被截掉）。 */
+export const MEMORY_RECALL_QUERY_TAIL_CHARS = 800;
+
+/** 剥除群消息中的图片/视频等媒体占位标记，避免噪声污染语义查询文本。 */
+export function stripMediaMarkersForRecall(text: string): string {
+  return text
+    .replace(/\[(?:图片|动图|视频)\s+[^\]]+\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 将多段消息/引用拼装为召回查询文本，并保留尾部最近 MEMORY_RECALL_QUERY_TAIL_CHARS 码点。 */
+export function buildRecallQueryText(parts: readonly (string | undefined)[]): string {
+  const joined = parts
+    .map((part) => (part ? stripMediaMarkersForRecall(part) : ""))
+    .filter((part) => part.length > 0)
+    .join("\n");
+  if (joined.length <= MEMORY_RECALL_QUERY_TAIL_CHARS) return joined;
+  const codepoints = [...joined];
+  if (codepoints.length <= MEMORY_RECALL_QUERY_TAIL_CHARS) return joined;
+  return codepoints.slice(-MEMORY_RECALL_QUERY_TAIL_CHARS).join("");
+}
+
+/** 为自由拍（ambient shard）构造 RoundScope：倒序去重取最多 5 名发言者 + 尾部清洗查询文本。 */
+export function buildShardRecallScope(
+  items: readonly { userId: number; nickname: string; text: string; quoted?: { text?: string } }[],
+  cleanText: (raw: string) => string,
+): RoundScope {
+  const speakers: { subject: string; name: string }[] = [];
+  const seen = new Set<string>();
+  for (let i = items.length - 1; i >= 0 && speakers.length < 5; i--) {
+    const item = items[i]!;
+    const subject = `qq:${item.userId}`;
+    if (seen.has(subject)) continue;
+    seen.add(subject);
+    speakers.push({ subject, name: item.nickname });
+  }
+  const parts: (string | undefined)[] = [];
+  for (const item of items) {
+    parts.push(cleanText(item.text));
+    if (item.quoted?.text) parts.push(cleanText(item.quoted.text));
+  }
+  return { speakers, text: buildRecallQueryText(parts) };
+}
