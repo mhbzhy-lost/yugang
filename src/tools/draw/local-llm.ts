@@ -345,15 +345,26 @@ async function requestCompletion(
 }
 
 const HAN_RE = /\p{Script=Han}/u;
+const HAS_ENGLISH_WORD_RE = /[a-zA-Z]{2,}/;
 
 export function assertPureEnglishTags(args: DrawArgs): void {
-  if (typeof args.prompt === "string" && HAN_RE.test(args.prompt)) {
-    throw new Error("prompt contains Chinese characters; translate all descriptions into pure English Danbooru tags");
+  if (typeof args.prompt === "string") {
+    if (HAN_RE.test(args.prompt)) {
+      throw new Error("prompt contains Chinese characters; translate all descriptions into pure English Danbooru tags");
+    }
+    if (!HAS_ENGLISH_WORD_RE.test(args.prompt)) {
+      throw new Error("prompt must contain complete English Danbooru tags (not empty or '...' placeholder); translate the full scene and characters into English");
+    }
   }
   if (Array.isArray(args.characters)) {
     for (const part of args.characters) {
-      if (part && typeof part.description === "string" && HAN_RE.test(part.description)) {
-        throw new Error("characters[].description contains Chinese characters; translate into pure English Danbooru tags");
+      if (part && typeof part.description === "string") {
+        if (HAN_RE.test(part.description)) {
+          throw new Error("characters[].description contains Chinese characters; translate into pure English Danbooru tags");
+        }
+        if (!HAS_ENGLISH_WORD_RE.test(part.description)) {
+          throw new Error("characters[].description must contain English Danbooru tags (not empty or placeholder)");
+        }
       }
     }
   }

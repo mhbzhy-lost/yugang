@@ -418,3 +418,22 @@ test("buildAnimaCatalogVars(queryText)：按本轮与历史按需召回角色，
   assert.match(capturedSystem, /- yuuka \|/);
   assert.doesNotMatch(capturedSystem, /- miyabi \|/);
 });
+
+test("planLocalDraw：拦截本地 LLM 输出的占位符 prompt（如 '...'）并自动触发自纠重试", async () => {
+  const store = new LocalDrawSessionStore();
+  let calls = 0;
+  const res = await planLocalDraw({
+    chatKey: "placeholder-retry",
+    userText: "竖图，温泉少女",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) return okToolResponse({ prompt: "...", fast: true, ratio: "9:16" });
+      return okToolResponse({ prompt: "1girl, solo, onsen, steam, warm lighting", fast: true, ratio: "9:16" });
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(res.args.prompt, "1girl, solo, onsen, steam, warm lighting");
+});
