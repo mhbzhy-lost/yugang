@@ -1,4 +1,4 @@
-/** 仅主人可用的 /draw 机械命令解析与执行器（本地轻量 LLM → Anima ComfyUI，出图直接返回 media）。 */
+/** /draw 机械命令解析与执行器（主人与 DRAW_GROUPS 白名单群可用；本地轻量 LLM → Anima ComfyUI，出图直接返回 media）。 */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -48,6 +48,18 @@ export function scrubRecentMessageFromMaps<T extends RecentScrubEntry>(
 }
 
 const RESET_TOKENS = new Set(["reset", "重置", "新图", "清空"]);
+
+/** 主人（MASTER_QQ）或 DRAW_GROUPS 白名单内的群成员才有权使用 /draw 机械命令。 */
+export function drawCommandAllowed(
+  userId: unknown,
+  groupId: unknown,
+  master: string,
+  groups: readonly string[],
+): boolean {
+  if (master && String(userId ?? "") === master) return true;
+  const gid = String(groupId ?? "");
+  return Boolean(gid) && groups.includes(gid);
+}
 
 /**
  * 解析 /draw 机械命令：
@@ -100,16 +112,17 @@ export interface LocalDrawBypass {
 
 export async function runLocalDrawCommand(
   deps: LocalDrawCommandDeps,
-  ctx: { chatKey: string; command: DrawCommand; bypass?: LocalDrawBypass | null },
+  ctx: { chatKey: string; sessionKey?: string; command: DrawCommand; bypass?: LocalDrawBypass | null },
 ): Promise<LocalDrawCommandResult> {
   const messages = deps.prompts.messages;
   const log = deps.log ?? ((m: string) => console.error(m));
+  const sessionKey = ctx.sessionKey ?? ctx.chatKey;
 
   if (ctx.command.kind === "usage") {
     return { text: messages["cmd_draw_usage"] ?? "用法：/draw <画面描述>；/draw reset 清空上下文" };
   }
   if (ctx.command.kind === "reset") {
-    deps.store.reset(ctx.chatKey);
+    deps.store.reset(sessionKey);
     return { text: messages["cmd_draw_reset"] ?? "已清空当前会话的 /draw 画图上下文。" };
   }
 
@@ -138,7 +151,7 @@ export async function runLocalDrawCommand(
 
   try {
     const plan = await planLocalDraw({
-      chatKey: ctx.chatKey,
+      chatKey: sessionKey,
       userText: ctx.command.text,
       llmUrl: llmEndpoint,
       prompts: deps.prompts,
@@ -193,7 +206,7 @@ export async function runLocalDrawCommand(
     writeFileSync(join(dir, file), png, { flag: "wx" });
 
     // 仅在出图成功且 generation 未被并发 reset 推进时落库增量上下文
-    deps.store.append(ctx.chatKey, { user: ctx.command.text, argsJson: plan.argsJson, at: Date.now() }, plan.generation);
+    deps.store.append(sessionKey, { user: ctx.command.text, argsJson: plan.argsJson, at: Date.now() }, plan.generation);
 
     return { media: `gen/${file}` };
   } catch (err) {

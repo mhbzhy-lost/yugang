@@ -23,7 +23,7 @@ import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } fr
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled, formatPngMetadata, readLookImage, splitOutboundText } from "../tools/look/tool.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
-import { parseDrawCommand, runLocalDrawCommand, scrubRecentMessageFromMaps } from "./local-draw-command.ts";
+import { drawCommandAllowed, parseDrawCommand, runLocalDrawCommand, scrubRecentMessageFromMaps } from "./local-draw-command.ts";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ConversationBusy, type Conversation, type ConversationId, type EntryId, type SettledSubmissionRecord } from "@earendil-works/pi-durable";
 import { openFish, SentmapDoc, type Fish, type GroupProfile } from "../harness.ts";
@@ -243,6 +243,7 @@ const config = {
   master: process.env.MASTER_QQ ?? "",
   groups: (process.env.GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   bypassGroups: (process.env.BYPASS_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  drawGroups: (process.env.DRAW_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   // 周报群：每周日 21 点把这一周的群画像发到这个群（留空 = 不发）
   weeklyGroupId: process.env.WEEKLY_GROUP_ID ?? "",
 };
@@ -1925,6 +1926,76 @@ async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof sp
     await drainLoop();
     return rejected;
   }
+  // /draw 机械命令（主人或 DRAW_GROUPS 白名单群，闸前直通本地无审查 Anima 链路，不进云端主模型）：
+  // 命中后立即从 recent / recentBySender 剔除原文，防止后续群聊把敏感描述带给云端模型。
+  const drawCommand = parseDrawCommand(msg.text);
+  if (drawCommand) {
+    if (!drawCommandAllowed(msg.userId, msg.groupId, config.master, config.drawGroups)) return null;
+    const conv = await conversationFor(msg.chatKey);
+    scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+    const cmdKey = String(msg.messageId ?? Date.now());
+    const sentStages = new Set<string>();
+    const sessionKey = msg.chatKey.startsWith("qq:group:") ? `${msg.chatKey}:${msg.userId}` : msg.chatKey;
+    const drawResult = await runLocalDrawCommand(
+      {
+        mediaRoot: config.mediaRoot,
+        prompts: fish.prompts,
+        store: localDrawStore,
+        drawEnabled: () => fishConfig().config.drawEnabled !== false,
+        drawBackend: () => fishConfig().config.drawBackend,
+        comfyUrl: process.env.COMFYUI_URL,
+        localDrawLlmUrl: process.env.LOCAL_DRAW_LLM_URL,
+        onWorking: (variant) => {
+          if (drawRemoteAbort.signal.aborted) return;
+          const workText = workingTextOf(variant);
+          if (!workText) return;
+          void fish.enqueue(conv.id, { items: [workText], at: Date.now(), key: `cmd-draw-work:${cmdKey}` })
+            .then(() => drainLoop())
+            .catch((error: unknown) => console.error("[fish] /draw working drain failed", error instanceof Error ? error.message : error));
+        },
+        onStage: (stage) => {
+          if (drawRemoteAbort.signal.aborted || sentStages.has(stage)) return;
+          sentStages.add(stage);
+          const stageKey = stage === "refine"
+            ? "draw_stage_refine"
+            : stage === "detail"
+              ? "draw_stage_detail"
+              : "draw_stage_sketch";
+          const stageText = fish.prompts.messages[stageKey] ?? "";
+          if (!stageText) return;
+          void fish.enqueue(conv.id, { items: [stageText], at: Date.now(), key: `cmd-draw-stage:${cmdKey}:${stage}` })
+            .then(() => drainLoop())
+            .catch((error: unknown) => console.error("[fish] /draw stage drain failed", error instanceof Error ? error.message : error));
+        },
+        signal: drawRemoteAbort.signal,
+      },
+      { chatKey: msg.chatKey, sessionKey, command: drawCommand, bypass },
+    );
+    if (drawRemoteAbort.signal.aborted) return "[draw-aborted]";
+    if (drawResult.media && !drawResult.text) {
+      await fish.enqueue(conv.id, {
+        items: [],
+        media: drawResult.media,
+        quote: false,
+        ...(msg.messageId !== undefined ? { quoteId: msg.messageId } : {}),
+        at: Date.now(),
+        key: `cmd-draw:${msg.messageId ?? Date.now()}`,
+      });
+      await drainLoop();
+      return "[draw]";
+    }
+    const replyText = drawResult.text ?? "";
+    await fish.enqueue(conv.id, {
+      items: [replyText],
+      quote: true,
+      quoteId: msg.messageId,
+      quoteForce: true,
+      at: Date.now(),
+      key: `cmd-draw:${msg.messageId ?? Date.now()}`,
+    });
+    await drainLoop();
+    return replyText;
+  }
   if (!isMaster) return null;
   const conv = await conversationFor(msg.chatKey); // 切换前先定回执落点
   // /meta 机械命令（仅主人，闸前纯本地提取 PNG 正向 prompt，不进云端主模型、零 base64 注入）：
@@ -1970,73 +2041,6 @@ async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof sp
     });
     await drainLoop();
     return items[0] ?? "[meta]";
-  }
-  // /draw 机械命令（仅主人，闸前直通本地无审查 Anima 链路，不进云端主模型）：
-  // 命中后立即从 recent / recentBySender 剔除原文，防止后续群聊把敏感描述带给云端模型。
-  const drawCommand = parseDrawCommand(msg.text);
-  if (drawCommand) {
-    scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
-    const cmdKey = String(msg.messageId ?? Date.now());
-    const sentStages = new Set<string>();
-    const drawResult = await runLocalDrawCommand(
-      {
-        mediaRoot: config.mediaRoot,
-        prompts: fish.prompts,
-        store: localDrawStore,
-        drawEnabled: () => fishConfig().config.drawEnabled !== false,
-        drawBackend: () => fishConfig().config.drawBackend,
-        comfyUrl: process.env.COMFYUI_URL,
-        localDrawLlmUrl: process.env.LOCAL_DRAW_LLM_URL,
-        onWorking: (variant) => {
-          if (drawRemoteAbort.signal.aborted) return;
-          const workText = workingTextOf(variant);
-          if (!workText) return;
-          void fish.enqueue(conv.id, { items: [workText], at: Date.now(), key: `cmd-draw-work:${cmdKey}` })
-            .then(() => drainLoop())
-            .catch((error: unknown) => console.error("[fish] /draw working drain failed", error instanceof Error ? error.message : error));
-        },
-        onStage: (stage) => {
-          if (drawRemoteAbort.signal.aborted || sentStages.has(stage)) return;
-          sentStages.add(stage);
-          const stageKey = stage === "refine"
-            ? "draw_stage_refine"
-            : stage === "detail"
-              ? "draw_stage_detail"
-              : "draw_stage_sketch";
-          const stageText = fish.prompts.messages[stageKey] ?? "";
-          if (!stageText) return;
-          void fish.enqueue(conv.id, { items: [stageText], at: Date.now(), key: `cmd-draw-stage:${cmdKey}:${stage}` })
-            .then(() => drainLoop())
-            .catch((error: unknown) => console.error("[fish] /draw stage drain failed", error instanceof Error ? error.message : error));
-        },
-        signal: drawRemoteAbort.signal,
-      },
-      { chatKey: msg.chatKey, command: drawCommand, bypass },
-    );
-    if (drawRemoteAbort.signal.aborted) return "[draw-aborted]";
-    if (drawResult.media && !drawResult.text) {
-      await fish.enqueue(conv.id, {
-        items: [],
-        media: drawResult.media,
-        quote: false,
-        ...(msg.messageId !== undefined ? { quoteId: msg.messageId } : {}),
-        at: Date.now(),
-        key: `cmd-draw:${msg.messageId ?? Date.now()}`,
-      });
-      await drainLoop();
-      return "[draw]";
-    }
-    const replyText = drawResult.text ?? "";
-    await fish.enqueue(conv.id, {
-      items: [replyText],
-      quote: true,
-      quoteId: msg.messageId,
-      quoteForce: true,
-      at: Date.now(),
-      key: `cmd-draw:${msg.messageId ?? Date.now()}`,
-    });
-    await drainLoop();
-    return replyText;
   }
   const list = fish.personas.join("、");
   const target = /^\/切换人格\s+(\S+)/.exec(msg.text);

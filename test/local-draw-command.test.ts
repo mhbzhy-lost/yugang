@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { runExclusive } from "../src/tools/draw/engine.ts";
 import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
-import { parseDrawCommand, runLocalDrawCommand, scrubRecentMessageFromMaps } from "../src/app/local-draw-command.ts";
+import { drawCommandAllowed, parseDrawCommand, runLocalDrawCommand, scrubRecentMessageFromMaps } from "../src/app/local-draw-command.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = loadPrompts(join(ROOT, "prompt"));
@@ -377,11 +377,61 @@ test("scrubRecentMessageFromMaps：按 messageId 与 arrivalSeq 精确剔除两�
   assert.deepEqual(senderMap.get("qq:group:1\0u1")?.map((x) => x.arrivalSeq), [1]);
 });
 
-test("runtime.ts 接线守卫：/draw 仅在 isMaster 之后处理，且命中后剔除 recent/recentBySender", () => {
+test("drawCommandAllowed：主人始终放行，白名单群群友放行，非白名单群与非主人私聊拒绝", () => {
+  assert.equal(drawCommandAllowed("10001", undefined, "10001", []), true);
+  assert.equal(drawCommandAllowed(10001, 99999, "10001", []), true);
+  assert.equal(drawCommandAllowed("20002", "659976571", "10001", ["659976571"]), true);
+  assert.equal(drawCommandAllowed(20002, 659976571, "10001", ["659976571"]), true);
+  assert.equal(drawCommandAllowed("20002", "888888", "10001", ["659976571"]), false);
+  assert.equal(drawCommandAllowed("20002", undefined, "10001", ["659976571", ""]), false);
+  assert.equal(drawCommandAllowed("20002", "659976571", "10001", []), false);
+});
+
+test("runLocalDrawCommand：群内传 sessionKey 时按人隔离增量上下文与 reset，同时保留群级单飞", async () => {
+  const store = new LocalDrawSessionStore();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ldraw-sess-"));
+  const deps = {
+    mediaRoot,
+    prompts: PROMPTS,
+    store,
+    inFlightChats: new Set<string>(),
+    drawEnabled: () => true,
+    comfyUrl: "http://127.0.0.1:18190",
+    localDrawLlmUrl: "http://127.0.0.1:18195",
+    fetchImpl: (async () => okToolResponse({ prompt: "1girl, solo, silver hair" })) as typeof fetch,
+    drawExec: (async () => FAKE_PNG) as typeof import("../src/tools/draw/engine.ts").execGraph,
+  };
+
+  const rA = await runLocalDrawCommand(deps, {
+    chatKey: "qq:group:659976571",
+    sessionKey: "qq:group:659976571:userA",
+    command: { kind: "draw", text: "银发少女" },
+  });
+  const rB = await runLocalDrawCommand(deps, {
+    chatKey: "qq:group:659976571",
+    sessionKey: "qq:group:659976571:userB",
+    command: { kind: "draw", text: "黑发少女" },
+  });
+  assert.match(rA.media ?? "", /^gen\/.+\.png$/);
+  assert.match(rB.media ?? "", /^gen\/.+\.png$/);
+  assert.equal(store.snapshot("qq:group:659976571:userA").turns.length, 1);
+  assert.equal(store.snapshot("qq:group:659976571:userB").turns.length, 1);
+
+  await runLocalDrawCommand(deps, {
+    chatKey: "qq:group:659976571",
+    sessionKey: "qq:group:659976571:userA",
+    command: { kind: "reset" },
+  });
+  assert.equal(store.snapshot("qq:group:659976571:userA").turns.length, 0);
+  assert.equal(store.snapshot("qq:group:659976571:userB").turns.length, 1);
+});
+
+test("runtime.ts 接线守卫：/draw 经 drawCommandAllowed 守卫（放行主人与 DRAW_GROUPS），且命中后剔除 recent/recentBySender", () => {
   const src = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
-  const masterIdx = src.indexOf("if (!isMaster) return null;");
   const parseIdx = src.indexOf("parseDrawCommand(msg.text)");
-  assert.ok(masterIdx > 0, "runtime.ts 应存在 isMaster 闸");
-  assert.ok(parseIdx > masterIdx, "/draw 必须在 isMaster 判定之后解析（非主人返回 null）");
+  const allowIdx = src.indexOf("drawCommandAllowed(msg.userId, msg.groupId, config.master, config.drawGroups)");
+  const masterIdx = src.indexOf("if (!isMaster) return null;");
+  assert.ok(parseIdx > 0, "runtime.ts 应解析 /draw");
+  assert.ok(allowIdx > parseIdx && allowIdx < masterIdx, "/draw 应在 isMaster 闸前经 drawCommandAllowed 校验");
   assert.match(src, /scrubRecentMessage\(/, "命中 /draw 后必须调用 scrubRecentMessage 剔除 recent/recentBySender");
 });
