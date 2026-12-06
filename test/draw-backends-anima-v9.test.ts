@@ -12,7 +12,7 @@ import {
 } from "../src/tools/draw/backends/anima3.8b-v9/index.ts";
 import { listCharacters } from "../src/tools/characters.ts";
 
-const BASE = { width: 1104, height: 1472, hd: false, prompt: "1girl, solo, smile" } as const;
+const BASE = { width: 1152, height: 1536, hd: false, prompt: "1girl, solo, smile" } as const;
 const ROLE = { inject: "ElysiaHi3, long pink hair, 1girl", lora: { file: "elysia.safetensors", weight: 0.9 } } as const;
 const STYLE = { file: "watercolor.safetensors", weight: 0.8 } as const;
 
@@ -35,20 +35,20 @@ test("anima3.8b-v9 元数据：id / anima 族 / 默认底模 / 能力 / 比例�
   });
   assert.deepEqual(anima38bV9Backend.extraModelFileFields, { UltralyticsDetectorProvider: ["model_name"] });
   assert.deepEqual(ANIMA38B_V9_RATIO_SIZES, {
-    "1:1": [1280, 1280],
-    "3:4": [1104, 1472],
-    "4:3": [1472, 1104],
-    "2:3": [1040, 1520],
-    "3:2": [1520, 1040],
-    "9:16": [928, 1648],
-    "16:9": [1648, 928],
-    "9:21": [800, 1856],
+    "1:1": [1344, 1344],
+    "3:4": [1152, 1536],
+    "4:3": [1536, 1152],
+    "2:3": [1088, 1632],
+    "3:2": [1632, 1088],
+    "9:16": [1008, 1792],
+    "16:9": [1792, 1008],
+    "9:21": [864, 2016],
   });
   for (const [w, h] of Object.values(ANIMA38B_V9_RATIO_SIZES)) {
-    assert.equal(w % 8, 0);
-    assert.equal(h % 8, 0);
+    assert.equal(w % 16, 0);
+    assert.equal(h % 16, 0);
   }
-  assert.notEqual(anima38bV9Backend.ratioSizes["3:4"], anima38bBackend.ratioSizes["3:4"], "V9 比例表独立于 V8");
+  assert.notEqual(anima38bV9Backend.ratioSizes, anima38bBackend.ratioSizes, "V9 比例表对象独立于 V8");
   assert.doesNotThrow(() => anima38bV9Backend.validateStartup());
 });
 
@@ -112,7 +112,7 @@ test("V9 正向：默认 0 质量前缀、0 styleSuffix，按 [bypass, pbypass, 
   assert.ok(!/masterpiece|best quality|film grain|depth of field/.test(String(g["4"]?.inputs.text)));
 });
 
-test("V9 Stage 1：euler_ancestral / simple / cfg 5.0；single 40 步、fast 28 步、ref 38/28 步且 denoise=refStrength", () => {
+test("V9 Stage 1：euler_ancestral / simple / cfg 5.0；single 40 步、fast 22 步、ref 38/22 步且 denoise=refStrength", () => {
   const single = anima38bV9Backend.buildGraph({ ...BASE, mode: "single", fast: false, seed: 7 });
   assert.deepEqual(
     (({ steps, cfg, sampler_name, scheduler, denoise }) => ({ steps, cfg, sampler_name, scheduler, denoise }))(single.graph["7"]!.inputs as never),
@@ -120,12 +120,14 @@ test("V9 Stage 1：euler_ancestral / simple / cfg 5.0；single 40 步、fast 28 
   );
   assert.equal(single.graph["7"]?.inputs.seed, 7);
   assert.equal(single.workingVariant, "draw_interaction");
-  assert.deepEqual(single.graph["6"]?.inputs, { width: 1104, height: 1472, batch_size: 1 });
+  assert.deepEqual(single.graph["6"]?.inputs, { width: 1152, height: 1536, batch_size: 1 });
 
   const fast = anima38bV9Backend.buildGraph({ ...BASE, mode: "fast", fast: true });
-  assert.equal(fast.graph["7"]?.inputs.steps, 28);
+  assert.equal(fast.graph["7"]?.inputs.steps, 22);
   assert.equal(fast.graph["7"]?.inputs.denoise, 1);
   assert.equal(fast.workingVariant, "draw_fast");
+  assert.deepEqual(fast.stageNodes, ["72"]);
+  assert.equal(fast.stageMap, undefined);
 
   const ref = anima38bV9Backend.buildGraph({ ...BASE, mode: "ref", fast: false, refInputName: `yugang-ref-${"b".repeat(36)}.png` });
   assert.equal(ref.graph["7"]?.inputs.steps, 38);
@@ -136,39 +138,53 @@ test("V9 Stage 1：euler_ancestral / simple / cfg 5.0；single 40 步、fast 28 
   assert.equal(ref.graph["6"], undefined);
   assert.equal(ref.workingVariant, "draw");
   const refFast = anima38bV9Backend.buildGraph({ ...BASE, mode: "ref", fast: true, refInputName: `yugang-ref-${"b".repeat(36)}.png`, refStrength: 0.6 });
-  assert.equal(refFast.graph["7"]?.inputs.steps, 28);
+  assert.equal(refFast.graph["7"]?.inputs.steps, 22);
   assert.equal(refFast.graph["7"]?.inputs.denoise, 0.6);
   assert.equal(refFast.workingVariant, "draw_fast");
+  assert.deepEqual(refFast.stageNodes, ["72"]);
+  assert.equal(refFast.stageMap, undefined);
   assert.throws(
     () => anima38bV9Backend.buildGraph({ ...BASE, mode: "ref", fast: false, refInputName: "../../etc/passwd.png" }),
     /invalid draw input name/,
   );
 });
 
-test("V9 Stage 2a：4x-AnimeSharp → 1.4×(fast 1.2×) → 精修 denoise ≤ 0.40（fast 0.25 / 常规 0.30），euler_ancestral/normal/cfg 3.5，无 shift", () => {
-  for (const fast of [false, true]) {
-    const built = anima38bV9Backend.buildGraph({ ...BASE, mode: fast ? "fast" : "single", fast });
-    const g = built.graph;
-    assert.equal(g["90"]?.class_type, "UpscaleModelLoader");
-    assert.equal(g["90"]?.inputs.model_name, "4x-AnimeSharp.safetensors");
-    assert.equal(g["91"]?.class_type, "ImageUpscaleWithModel");
-    assert.equal(g["92"]?.class_type, "ImageScaleBy");
-    assert.equal(g["92"]?.inputs.scale_by, fast ? 0.3 : 0.35);
-    assert.equal(g["70"]?.class_type, "VAEEncode");
-    const s2 = g["72"]!.inputs;
-    assert.equal(s2.steps, fast ? 8 : 18);
-    assert.equal(s2.cfg, 3.0);
-    assert.equal(s2.sampler_name, "euler_ancestral");
-    assert.equal(s2.scheduler, "normal");
-    assert.equal(s2.denoise, fast ? 0.25 : 0.3);
-    assert.ok(Number(s2.denoise) <= 0.4);
-    assert.deepEqual(s2.latent_image, ["70", 0]);
-    assert.deepEqual(s2.positive, ["4", 0]);
-    assert.deepEqual(s2.negative, ["5", 0]);
-    assert.equal(g["73"]?.class_type, "VAEDecode");
-    assert.deepEqual(built.stageMap?.sketch, ["43", "91"]);
-    assert.deepEqual(built.stageMap?.refine, fast ? undefined : ["91", "72"]);
+test("V9 Stage 2a：常规 4x-AnimeSharp → 1.4× 精修（denoise 0.30）；fast 原分辨率 latent 8 步二次采样（denoise 0.28，无超分）", () => {
+  const normal = anima38bV9Backend.buildGraph({ ...BASE, mode: "single", fast: false });
+  const gn = normal.graph;
+  assert.equal(gn["90"]?.class_type, "UpscaleModelLoader");
+  assert.equal(gn["90"]?.inputs.model_name, "4x-AnimeSharp.safetensors");
+  assert.equal(gn["91"]?.class_type, "ImageUpscaleWithModel");
+  assert.equal(gn["92"]?.class_type, "ImageScaleBy");
+  assert.equal(gn["92"]?.inputs.scale_by, 0.35);
+  assert.equal(gn["70"]?.class_type, "VAEEncode");
+  assert.equal(gn["72"]?.inputs.steps, 18);
+  assert.equal(gn["72"]?.inputs.cfg, 3.0);
+  assert.equal(gn["72"]?.inputs.sampler_name, "euler_ancestral");
+  assert.equal(gn["72"]?.inputs.scheduler, "normal");
+  assert.equal(gn["72"]?.inputs.denoise, 0.3);
+  assert.ok(Number(gn["72"]?.inputs.denoise) <= 0.4);
+  assert.deepEqual(gn["72"]?.inputs.latent_image, ["70", 0]);
+  assert.deepEqual(gn["72"]?.inputs.positive, ["4", 0]);
+  assert.deepEqual(gn["72"]?.inputs.negative, ["5", 0]);
+  assert.equal(gn["73"]?.class_type, "VAEDecode");
+  assert.equal(gn["196"], undefined, "正常模式不挂 Stage 2b");
+  assert.equal(gn["199"], undefined);
+  assert.deepEqual(normal.stageMap, { sketch: ["43", "91"], refine: ["91", "72"], detail: ["213"] });
+
+  const fast = anima38bV9Backend.buildGraph({ ...BASE, mode: "fast", fast: true });
+  const gf = fast.graph;
+  for (const id of ["43", "90", "91", "92", "70", "196", "199", "95", "96", "97"]) {
+    assert.equal(gf[id], undefined, `fast 不应包含节点 ${id}`);
   }
+  assert.equal(gf["72"]?.inputs.steps, 8);
+  assert.equal(gf["72"]?.inputs.cfg, 3.0);
+  assert.equal(gf["72"]?.inputs.sampler_name, "euler_ancestral");
+  assert.equal(gf["72"]?.inputs.scheduler, "normal");
+  assert.equal(gf["72"]?.inputs.denoise, 0.28);
+  assert.deepEqual(gf["72"]?.inputs.latent_image, ["7", 0]);
+  assert.equal(gf["73"]?.class_type, "VAEDecode");
+  assert.deepEqual(gf["9"]?.inputs.images, ["73", 0]);
 });
 
 test("V9 远景小脸 FaceDetailer：仅 single 非 fast 启用，面积 <4% 阈值、denoise ≤ 0.38，局部正向独立且含 roleInject；多主体不带单角色词", () => {
@@ -177,8 +193,8 @@ test("V9 远景小脸 FaceDetailer：仅 single 非 fast 启用，面积 <4% 阈
   assert.equal(withRole.graph["210"]?.class_type, "UltralyticsDetectorProvider");
   assert.equal(withRole.graph["210"]?.inputs.model_name, "bbox/face_yolov8m.pt");
   assert.equal(withRole.graph["211"]?.class_type, "SEGSRangeFilterDetailerHookProvider");
-  // Stage 2a 累计 1.4×，面积阈值 = w*h*0.04*(crop_factor 2)²
-  assert.equal(withRole.graph["211"]?.inputs.max_value, calcRemoteFaceMaxArea(1546, 2061), "复用 V8 同款远景小脸面积 <4% 阈值");
+  // Stage 2a 累计 1.4×（1152×1536 → 1613×2150），面积阈值 = w*h*0.04*(crop_factor 2)²
+  assert.equal(withRole.graph["211"]?.inputs.max_value, calcRemoteFaceMaxArea(1613, 2150), "复用 V8 同款远景小脸面积 <4% 阈值");
   assert.equal(withRole.graph["212"]?.inputs.text, "detailed eyes, detailed face, ElysiaHi3, long pink hair \\(braid\\)");
   assert.equal(d.denoise, 0.35);
   assert.ok(Number(d.denoise) <= 0.38);
@@ -241,17 +257,37 @@ test("V9 Anima LoRA 正常挂接：style → role 链式 AnimaLoRARemapTagLoader
   assert.ok(checked >= 90, `应覆盖全部 Anima 角色 LoRA，实际 ${checked}`);
 });
 
-test("V9 HD：最终解码图后净 1.5× 像素超分（4x × 0.375），严禁在 3× latent 上扩散", () => {
-  const g = anima38bV9Backend.buildGraph({ ...BASE, mode: "single", fast: false, hd: true }).graph;
-  assert.equal(g["95"]?.inputs.model_name, "4x-AnimeSharp.safetensors");
-  assert.equal((g["96"]?.inputs.image as unknown[])[0], "213", "HD 接在 FaceDetailer 之后");
-  assert.equal(g["97"]?.inputs.scale_by, 0.375);
-  assert.deepEqual(g["9"]?.inputs.images, ["97", 0]);
-  const samplers = Object.values(g).filter((n) => n.class_type === "KSampler");
-  assert.equal(samplers.length, 2, "HD 不引入额外扩散节点");
-  const fast = anima38bV9Backend.buildGraph({ ...BASE, mode: "fast", fast: true, hd: true }).graph;
-  assert.equal((fast["96"]?.inputs.image as unknown[])[0], "73");
-  assert.deepEqual(fast["9"]?.inputs.images, ["97", 0]);
+test("V9 HD：Stage 2a + Stage 2b 两次 1.4× 扩散精修（累计 1.96×，denoise 0.24 ≤ 0.28），移除 1.5× 纯像素超分", () => {
+  const built = anima38bV9Backend.buildGraph({ ...BASE, mode: "single", fast: false, hd: true });
+  const g = built.graph;
+  for (const id of ["95", "96", "97"]) assert.equal(g[id], undefined, `HD 不再附加纯像素超分节点 ${id}`);
+  assert.equal(g["196"]?.class_type, "ImageUpscaleWithModel");
+  assert.deepEqual(g["196"]?.inputs.upscale_model, ["90", 0]);
+  assert.deepEqual(g["196"]?.inputs.image, ["73", 0]);
+  assert.equal(g["197"]?.inputs.scale_by, 0.35);
+  assert.equal(g["198"]?.class_type, "VAEEncode");
+  assert.equal(g["199"]?.class_type, "KSampler");
+  assert.equal(g["199"]?.inputs.steps, 14);
+  assert.equal(g["199"]?.inputs.cfg, 3.0);
+  assert.equal(g["199"]?.inputs.sampler_name, "euler_ancestral");
+  assert.equal(g["199"]?.inputs.scheduler, "normal");
+  assert.equal(g["199"]?.inputs.denoise, 0.24);
+  assert.ok(Number(g["199"]?.inputs.denoise) <= 0.28);
+  assert.deepEqual(g["199"]?.inputs.latent_image, ["198", 0]);
+  assert.equal(g["200"]?.class_type, "VAEDecode");
+  assert.deepEqual(g["213"]?.inputs.image, ["200", 0], "FaceDetailer 接在 Stage 2b 之后");
+  assert.equal(g["211"]?.inputs.max_value, calcRemoteFaceMaxArea(Math.round(1152 * 1.96), Math.round(1536 * 1.96)), "HD 面积阈值按 1.96× 对齐");
+  assert.deepEqual(g["9"]?.inputs.images, ["213", 0]);
+  assert.deepEqual(built.stageMap, { sketch: ["43", "91"], refine: ["196", "199"], detail: ["213"] });
+
+  const refHd = anima38bV9Backend.buildGraph({ ...BASE, mode: "ref", fast: false, hd: true, refInputName: `yugang-ref-${"e".repeat(36)}.png` });
+  assert.equal(refHd.graph["199"]?.class_type, "KSampler");
+  assert.deepEqual(refHd.graph["9"]?.inputs.images, ["200", 0]);
+  assert.deepEqual(refHd.stageMap, { sketch: ["43", "91"], refine: ["196", "199"] });
+
+  const fastHd = anima38bV9Backend.buildGraph({ ...BASE, mode: "fast", fast: true, hd: true }).graph;
+  for (const id of ["196", "199", "95", "96", "97"]) assert.equal(fastHd[id], undefined, "fast 模式忽略 hd");
+  assert.deepEqual(fastHd["9"]?.inputs.images, ["73", 0]);
 });
 
 test("V9 拒收 multi，且 modelFile 覆盖不污染默认底模", () => {

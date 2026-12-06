@@ -4,9 +4,11 @@
  * 与 V8 同属 anima LoRA 族（AnimaLoRARemapTagLoader），但构图管线完全独立、不 import anima3.8b 目录（仅复用 anima-primitives.ts 无状态纯函数）：
  * - 严禁挂 ModelSamplingAuraFlow shift 节点与 HaDeS 注意力引导：UNETLoader 直连采样器；
  * - 正向默认 0 质量前缀 / 0 styleSuffix，负向默认作者基线；仅 qualityBoost === true 时前置作者推荐质量起手词；
- * - Stage 1 作者参数（euler_ancestral / simple / cfg 5.0）→ Stage 2a 1.4× 像素超分精修（denoise ≤ 0.40）
- *   → 仅 single 非 fast 启用远景小脸条件式 FaceDetailer（denoise ≤ 0.38）；
- * - HD 只在最终解码图后净 1.5× 像素超分，扩散绝不触碰 3× latent。
+ * - Stage 1 作者参数（euler_ancestral / simple / cfg 5.0）；
+ * - 快速模式（fast）：22 步初采样 + 原分辨率 latent 8 步二次采样（不做超分）；
+ * - 正常模式（hd=false）：Stage 2a 一次 1.4× 像素超分精修（denoise ≤ 0.40）；
+ * - HD 模式（hd=true）：Stage 2a + Stage 2b 两次 1.4× 扩散精修（累计 1.96×，Stage 2b denoise ≤ 0.28），不再叠加净像素超分；
+ * - 仅 single 非 fast 启用远景小脸条件式 FaceDetailer（denoise ≤ 0.38，面积阈值按 1.4×/1.96× 对齐）；
  * - 不支持 multi（传入即明确抛错）。
  */
 import { randomBytes } from "node:crypto";
@@ -47,26 +49,29 @@ export const ANIMA38B_V9_NEGATIVE =
 const STAGE1_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "simple", cfg: 5.0 } as const;
 /** Stage 2a 精修采样参数；denoise 严格 ≤ 0.40 且无 shift 节点。 */
 const STAGE2A_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.0 } as const;
+/** Stage 2b（HD 专属）精修采样参数；denoise 严格 ≤ 0.28 且无 shift 节点。 */
+const STAGE2B_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.0, steps: 14, denoise: 0.24 } as const;
 /** 远景小脸 FaceDetailer；denoise 严格 ≤ 0.38。 */
 const DETAILER_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.0, denoise: 0.35, steps: 18 } as const;
 
-const STAGE1_STEPS = { single: 40, fast: 28, ref: 38, refFast: 28 } as const;
+const STAGE1_STEPS = { single: 40, fast: 22, ref: 38, refFast: 22 } as const;
 const STAGE2A_STEPS = { normal: 18, fast: 8 } as const;
-const STAGE2A_DENOISE = { normal: 0.3, fast: 0.25 } as const;
-const STAGE2A_SCALE = { normal: 0.35, fast: 0.3 } as const;
-/** 4x 模型 × 0.35 = 1.4×（作者档）；fast 档 1.2×。 */
-const STAGE2A_CUMULATIVE_SCALE = 4 * STAGE2A_SCALE.normal;
-const HD_NET_SCALE = 0.375;
+const STAGE2A_DENOISE = { normal: 0.3, fast: 0.28 } as const;
+const STAGE2_SCALE_BY = 0.35;
+/** 4x 模型 × 0.35 = 1.4×（Stage 2a）；两次累计 1.96×（Stage 2b，HD 专属）。 */
+const STAGE2A_CUMULATIVE_SCALE = 4 * STAGE2_SCALE_BY;
+const STAGE2B_CUMULATIVE_SCALE = STAGE2A_CUMULATIVE_SCALE * STAGE2A_CUMULATIVE_SCALE;
 
 export const ANIMA38B_V9_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>> = {
-  "1:1": [1280, 1280],
-  "3:4": [1104, 1472],
-  "4:3": [1472, 1104],
-  "2:3": [1040, 1520],
-  "3:2": [1520, 1040],
-  "9:16": [928, 1648],
-  "16:9": [1648, 928],
-  "9:21": [800, 1856],
+  /** ~1.8 MP 档位，全部为 16 的倍数。 */
+  "1:1": [1344, 1344],
+  "3:4": [1152, 1536],
+  "4:3": [1536, 1152],
+  "2:3": [1088, 1632],
+  "3:2": [1632, 1088],
+  "9:16": [1008, 1792],
+  "16:9": [1792, 1008],
+  "9:21": [864, 2016],
 };
 
 export function resolveV9QualityPrefix(profile?: DrawPromptProfile, qualityBoost?: boolean): string {
@@ -170,37 +175,78 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
       denoise,
     },
   };
-  g["43"] = { class_type: "VAEDecode", inputs: { samples: ["7", 0], vae: ["3", 0] } };
-
-  // Stage 2a：1.4× 像素超分 + 精修（严格 ≤ 0.40，无 shift）
-  g["90"] = { class_type: "UpscaleModelLoader", inputs: { model_name: ANIMA38B_V9_UPSCALER } };
-  g["91"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["90", 0], image: ["43", 0] } };
-  g["92"] = {
-    class_type: "ImageScaleBy",
-    inputs: { image: ["91", 0], upscale_method: "lanczos", scale_by: fast ? STAGE2A_SCALE.fast : STAGE2A_SCALE.normal },
-  };
-  g["70"] = { class_type: "VAEEncode", inputs: { pixels: ["92", 0], vae: ["3", 0] } };
-  g["72"] = {
-    class_type: "KSampler",
-    inputs: {
-      model: modelOut,
-      positive: ["4", 0],
-      negative: ["5", 0],
-      latent_image: ["70", 0],
-      seed: randomBytes(4).readUInt32BE(),
-      steps: fast ? STAGE2A_STEPS.fast : STAGE2A_STEPS.normal,
-      ...STAGE2A_SAMPLER,
-      denoise: fast ? STAGE2A_DENOISE.fast : STAGE2A_DENOISE.normal,
-    },
-  };
+  const hd = !fast && request.hd === true;
+  if (fast) {
+    // fast：Stage 2 不做像素超分，直接在 Stage 1 latent 上原分辨率低降噪二次采样
+    g["72"] = {
+      class_type: "KSampler",
+      inputs: {
+        model: modelOut,
+        positive: ["4", 0],
+        negative: ["5", 0],
+        latent_image: ["7", 0],
+        seed: randomBytes(4).readUInt32BE(),
+        steps: STAGE2A_STEPS.fast,
+        ...STAGE2A_SAMPLER,
+        denoise: STAGE2A_DENOISE.fast,
+      },
+    };
+  } else {
+    g["43"] = { class_type: "VAEDecode", inputs: { samples: ["7", 0], vae: ["3", 0] } };
+    // Stage 2a：1.4× 像素超分 + 精修（严格 ≤ 0.40，无 shift）
+    g["90"] = { class_type: "UpscaleModelLoader", inputs: { model_name: ANIMA38B_V9_UPSCALER } };
+    g["91"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["90", 0], image: ["43", 0] } };
+    g["92"] = {
+      class_type: "ImageScaleBy",
+      inputs: { image: ["91", 0], upscale_method: "lanczos", scale_by: STAGE2_SCALE_BY },
+    };
+    g["70"] = { class_type: "VAEEncode", inputs: { pixels: ["92", 0], vae: ["3", 0] } };
+    g["72"] = {
+      class_type: "KSampler",
+      inputs: {
+        model: modelOut,
+        positive: ["4", 0],
+        negative: ["5", 0],
+        latent_image: ["70", 0],
+        seed: randomBytes(4).readUInt32BE(),
+        steps: STAGE2A_STEPS.normal,
+        ...STAGE2A_SAMPLER,
+        denoise: STAGE2A_DENOISE.normal,
+      },
+    };
+  }
   g["73"] = { class_type: "VAEDecode", inputs: { samples: ["72", 0], vae: ["3", 0] } };
   g["9"] = { class_type: "PreviewImage", inputs: { images: ["73", 0] } };
+
+  // HD：Stage 2b 再放大 1.4×（累计 1.96×）+ 低降噪扩散精修（denoise ≤ 0.28），严禁触碰 3× latent
+  if (hd) {
+    g["196"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["90", 0], image: ["73", 0] } };
+    g["197"] = {
+      class_type: "ImageScaleBy",
+      inputs: { image: ["196", 0], upscale_method: "lanczos", scale_by: STAGE2_SCALE_BY },
+    };
+    g["198"] = { class_type: "VAEEncode", inputs: { pixels: ["197", 0], vae: ["3", 0] } };
+    g["199"] = {
+      class_type: "KSampler",
+      inputs: {
+        model: modelOut,
+        positive: ["4", 0],
+        negative: ["5", 0],
+        latent_image: ["198", 0],
+        seed: randomBytes(4).readUInt32BE(),
+        ...STAGE2B_SAMPLER,
+      },
+    };
+    g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: ["3", 0] } };
+    g["9"].inputs.images = ["200", 0];
+  }
 
   // 条件式远景小脸：仅 single 且非 fast；面积 < 4% 才局部重绘，特写大脸自动跳过
   const detail = request.mode === "single" && !fast;
   if (detail) {
-    const w = Math.round(request.width * STAGE2A_CUMULATIVE_SCALE);
-    const h = Math.round(request.height * STAGE2A_CUMULATIVE_SCALE);
+    const scale = hd ? STAGE2B_CUMULATIVE_SCALE : STAGE2A_CUMULATIVE_SCALE;
+    const w = Math.round(request.width * scale);
+    const h = Math.round(request.height * scale);
     const localPositive = joinPromptSegments([
       resolveV9QualityPrefix(request.promptProfile, request.qualityBoost),
       "detailed eyes, detailed face",
@@ -217,7 +263,7 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
     g["213"] = {
       class_type: "FaceDetailer",
       inputs: {
-        image: ["73", 0],
+        image: g["9"].inputs.images,
         model: modelOut,
         clip: clipOut,
         vae: ["3", 0],
@@ -251,31 +297,28 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
     g["9"].inputs.images = ["213", 0];
   }
 
-  // HD：最终解码图后净 1.5× 像素超分，严禁在 3× latent 上扩散
-  if (request.hd === true) {
-    const prev = g["9"].inputs.images;
-    g["95"] = { class_type: "UpscaleModelLoader", inputs: { model_name: ANIMA38B_V9_UPSCALER } };
-    g["96"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["95", 0], image: prev } };
-    g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: HD_NET_SCALE } };
-    g["9"].inputs.images = ["97", 0];
-  }
-
   return { graph: g, outNode: "9" };
 }
 
 function build(request: DrawBuildRequest, modelFile: string): DrawBuiltGraph {
   const { graph, outNode } = buildGraph({ request, modelFile });
   const fast = request.fast === true;
+  const hd = !fast && request.hd === true;
+  const stageNodes = fast ? ["72"] : ["43", "91"];
   const stageMap = fast
-    ? { sketch: ["43", "91"] }
-    : { sketch: ["43", "91"], refine: ["91", "72"], ...(request.hd ? { detail: ["213", "97"] } : {}) };
+    ? undefined
+    : {
+      sketch: ["43", "91"],
+      refine: hd ? ["196", "199"] : ["91", "72"],
+      ...(request.mode === "single" ? { detail: ["213"] } : {}),
+    };
   const deadline = request.mode === "single" ? 1_500_000 : request.mode === "ref" ? (fast ? 240_000 : 480_000) : 240_000;
   const workingVariant = request.mode === "single"
     ? "draw_interaction"
     : request.mode === "ref" && !fast
       ? "draw"
       : "draw_fast";
-  return { graph, outputNode: outNode, outputType: "temp", deadline, workingVariant, stageNodes: ["43", "91"], stageMap };
+  return { graph, outputNode: outNode, outputType: "temp", deadline, workingVariant, stageNodes, ...(stageMap ? { stageMap } : {}) };
 }
 
 /** 纯函数结构契约自检：全部模式均不得出现 ModelSamplingAuraFlow / HaDeS，且降噪阈值不越线。 */
@@ -289,6 +332,9 @@ export function validateV9GraphInvariants(graph: Graph): void {
     const latentSrc = Array.isArray(node.inputs.latent_image) ? node.inputs.latent_image[0] : undefined;
     if (latentSrc === "70" && Number(node.inputs.denoise) > 0.4) {
       throw new Error("draw v9 workflow contract mismatch: stage2a denoise > 0.40");
+    }
+    if (latentSrc === "198" && Number(node.inputs.denoise) > 0.28) {
+      throw new Error("draw v9 workflow contract mismatch: stage2b denoise > 0.28");
     }
   }
   if (graph["213"] && Number(graph["213"].inputs.denoise) > 0.38) {
