@@ -291,7 +291,7 @@ export function reconcileCandidates(
 interface AccPerson {
   subject: string;
   names: string[];
-  facts: { text: string; source: FactSource; by?: string }[];
+  facts: { text: string; source: FactSource; by?: string; supersedes?: string }[];
   style?: string;
   catchphrases: string[];
 }
@@ -332,7 +332,7 @@ function readFact(
   candidate: Record<string, unknown>,
   action: string,
   known: KnownIndex,
-): { person: { subject: string }; fact: { text: string; source: FactSource; by?: string }; factId: string; signalPeople: boolean } | undefined {
+): { person: { subject: string }; fact: { text: string; source: FactSource; by?: string; supersedes?: string }; factId: string; signalPeople: boolean } | undefined {
   const text = safeShort(candidate["text"], FACT_TEXT_CHARS, MEMORY_FACT_INJECTION_RES);
   if (text === undefined) return undefined;
   const factSource = candidate["source"];
@@ -356,7 +356,8 @@ function readFact(
     const resolved = known.idToSubject.get(factId.trim());
     if (resolved === undefined) return undefined;
     subject = resolved;
-    return { person: { subject }, fact, factId: factId.trim(), signalPeople: known.people.has(subject) };
+    const trimmedId = factId.trim();
+    return { person: { subject }, fact: { ...fact, supersedes: trimmedId }, factId: trimmedId, signalPeople: known.people.has(subject) };
   }
   const rawSubject = candidate["subject"];
   if (typeof rawSubject !== "string" || !SUBJECT_RE.test(rawSubject.trim())) return undefined;

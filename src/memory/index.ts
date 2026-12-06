@@ -21,5 +21,6 @@ export * from "./query.ts";
 export * from "./merge.ts";
 export * from "./render.ts";
 export * from "./known.ts";
+export * from "./reconcile.ts";
 export { recallDynamicMemoryHint, type HybridRecallOptions } from "./recall.ts";
 export { buildRecallQueryText, buildShardRecallScope } from "./scope.ts";

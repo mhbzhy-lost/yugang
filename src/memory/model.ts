@@ -105,10 +105,16 @@ export interface MemoryState {
   // 旧库可能残留已废弃的 zeroStreak 字段，读取时自动忽略、落库时不再透传
 }
 
+export interface LoreUpdateOp {
+  id: string;
+  keys: string[];
+  text: string;
+}
+
 export interface MemoryPatchPerson {
   subject: string;
   names?: string[];
-  facts?: { text: string; source: FactSource; by?: string }[];
+  facts?: { text: string; source: FactSource; by?: string; supersedes?: string }[];
   style?: string;
   catchphrases?: string[];
 }
@@ -116,6 +122,8 @@ export interface MemoryPatchPerson {
 export interface MemoryPatch {
   people?: MemoryPatchPerson[];
   lore?: { keys: string[]; text: string; kind: "word" | "meme" | "rule" }[];
+  /** 按已有 lore.id 精准更新（合并 keys、覆盖 text、hits+1）；由去重/矛盾裁判产出。 */
+  loreUpdates?: LoreUpdateOp[];
   cards?: { text: string; importance: number; keys: string[]; subjects: string[] }[];
   supersede?: { subject: string; ids: string[] }[];
   /** 时效性淘汰（EXPIRE）：命中同 subject 的有效 fact 就置 invalidAt，不新增事实、不写 supersededBy。 */
