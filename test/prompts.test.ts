@@ -17,7 +17,7 @@ import { auditPrompts, loadPrompts, parseMessageTable, renderTemplate } from "..
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, DISABLED_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
-import { DRAW_MODELS } from "../src/tools/draw/models.ts";
+import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
 import { REJECTION_CODES } from "../src/egress/policy.ts";
 import { runtimeTextOf } from "../src/qq/runtime-text.ts";
@@ -141,6 +141,35 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   assert.ok(files.includes("draw-llm.md"), "auditPrompts 缺少 draw-llm.md");
   assert.ok(files.includes("draw-llm-retry.md"), "auditPrompts 缺少 draw-llm-retry.md");
   assert.ok(files.includes("draw-llm-tool.json"), "auditPrompts 缺少 draw-llm-tool.json");
+  assert.ok(files.includes("drawer.md"), "auditPrompts 缺少 drawer.md");
+  assert.ok(files.includes("drawer-retry.md"), "auditPrompts 缺少 drawer-retry.md");
+  assert.ok(files.includes("drawer-tool.json"), "auditPrompts 缺少 drawer-tool.json");
+});
+
+test("云端专职画图 Agent 提示词与工具 Schema 覆盖全底模", () => {
+  const prompts = loadPrompts(PROMPTS);
+  assert.match(prompts.drawer, /\{\{models\}\}/);
+  assert.match(prompts.drawer, /\{\{characters\}\}/);
+  assert.match(prompts.drawer, /\{\{styles\}\}/);
+  assert.match(prompts.drawerRetry, /\{\{error\}\}/);
+
+  const schema = prompts.drawerToolSchema as {
+    description?: string;
+    parameters?: {
+      properties?: Record<string, { enum?: string[]; minItems?: number; maxItems?: number }>;
+      required?: string[];
+    };
+  };
+  assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
+  assert.ok(schema.parameters && schema.parameters.properties);
+  assert.deepEqual(schema.parameters.properties.model?.enum, [...DRAW_MODEL_KEYS]);
+  assert.ok(schema.parameters.required?.includes("prompt"));
+  assert.ok(schema.parameters.required?.includes("model"));
+  assert.ok(Object.hasOwn(schema.parameters.properties, "ref"), "云端画图 Schema 必须包含 ref 改图参数");
+  assert.equal(schema.parameters.properties.characters?.minItems, 2);
+  assert.equal(schema.parameters.properties.characters?.maxItems, 2);
+  assert.ok(DRAW_MODEL_KEYS.includes("Krea 2 Anime-tuned" as never));
+  assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
 });
 
 test("本地画图轻量模型提示词与工具 Schema 符合 Anima 专属约束", () => {

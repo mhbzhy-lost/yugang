@@ -52,6 +52,12 @@ export interface PromptSet {
   drawLlmRetry: string;
   /** 本地轻量画图模型专用的 Anima draw 工具参数 Schema（来自 prompt/draw-llm-tool.json）。 */
   drawLlmToolSchema: Record<string, unknown>;
+  /** 云端专职画图 Agent 系统提示词（models.drawer；/draw 机械命令不用），含 {{models}}/{{characters}}/{{styles}}。 */
+  drawer: string;
+  /** 云端专职画图 Agent 参数校验失败自纠提示词（含 {{error}}）。 */
+  drawerRetry: string;
+  /** 云端专职画图 Agent 专用的全底模 draw 工具 Schema（来自 prompt/drawer-tool.json）。 */
+  drawerToolSchema: Record<string, unknown>;
   messages: Record<string, string>;
   /** 人格书：key 是人格名（prompt/personas/<名>.md 的文件名）。目录缺失/为空 → 空。 */
   personas: Record<string, PersonaBook>;
@@ -76,6 +82,9 @@ export function loadPrompts(root: string): PromptSet {
     drawLlm: read(join(root, "draw-llm.md")),
     drawLlmRetry: read(join(root, "draw-llm-retry.md")),
     drawLlmToolSchema: parseJsonObject(read(join(root, "draw-llm-tool.json")), join(root, "draw-llm-tool.json")),
+    drawer: read(join(root, "drawer.md")),
+    drawerRetry: read(join(root, "drawer-retry.md")),
+    drawerToolSchema: parseJsonObject(read(join(root, "drawer-tool.json")), join(root, "drawer-tool.json")),
     messages: parseMessageTable(read(join(root, "messages.md")), join(root, "messages.md")),
     personas: loadPersonas(join(root, "personas")),
   };
@@ -178,6 +187,9 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "draw-llm.md",
     "draw-llm-retry.md",
     "draw-llm-tool.json",
+    "drawer.md",
+    "drawer-retry.md",
+    "drawer-tool.json",
     "messages.md",
   ];
   const personasDir = join(root, "personas");
