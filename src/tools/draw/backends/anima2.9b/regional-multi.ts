@@ -739,7 +739,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       ]
     : [];
   const scenery = needsSceneryIsolation ? computeSceneryBoxes(layoutCfg.pos0, layoutCfg.pos1, stage1Scene) : [];
-  const stage1Prompt = deps.joinPromptSegments([qualityPrefix, input.bypass, stage1Scene, styleSuffix]);
+  const stage1Prompt = deps.joinPromptSegments([qualityPrefix, stage1Scene, styleSuffix, input.bypass]);
   const dualBody = buildDualBasePrompt(
     {
       prompt: input.prompt,
@@ -752,7 +752,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     },
     deps,
   );
-  const stage2Positive = deps.joinPromptSegments([qualityPrefix, input.bypass, input.pbypass, dualBody, styleSuffix]);
+  const stage2Positive = deps.joinPromptSegments([qualityPrefix, input.pbypass, dualBody, styleSuffix, input.bypass]);
 
   g["301"] = buildRsPromptNode(input.parts, slotExtra, scenery, input.pbypass, stripScoreTags, deps);
   g["302"] = buildRsLoraNode(input.parts, isSharedOrZeroLora, scenery.length);

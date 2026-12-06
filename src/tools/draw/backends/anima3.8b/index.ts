@@ -4,7 +4,7 @@
  * 「一模型一独立管线」：本目录（index.ts / regional-multi.ts / *.json）自包含 V8 的全部构图与采样参数，
  * 严禁被其它后端 import，也严禁 import 其它后端目录；仅允许复用 `../anima-primitives.ts` 的无状态纯函数。
  * - 无 ModelSamplingAuraFlow shift 节点：HaDeS / 采样器直连角色 LoRA 输出；
- * - 作者 V8 正负向词（res_2s/beta57，fast 走 er_sde/beta57）；
+ * - 作者 V8 正负向词（res_2s/beta57，fast 走 dpmpp_2m/sgm_uniform）；
  * - 正常模式：Stage 2a（1.4x 超分精修）一次；HD 模式：Stage 2a + Stage 2b（累计 1.96x），不再叠加像素超分；
  * - single（远景小脸 FaceDetailer）/ fast / ref / multi（RS 注意力区域隔离）。
  */
@@ -353,8 +353,8 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile, args.nbypass);
   const multiSubject = isMultiSubjectPrompt(promptText);
   const directBody = multiSubject ? insertRoleAfterSubjectCount(promptText, inject) : joinPromptSegments([promptText, inject]);
-  graph["4"].inputs.text = joinPromptSegments([quality4, args.bypass, args.bypassP, directBody]);
-  graph["71"].inputs.text = joinPromptSegments([quality71, args.bypass, args.bypassP, directBody]);
+  graph["4"].inputs.text = joinPromptSegments([quality4, args.bypassP, directBody, args.bypass]);
+  graph["71"].inputs.text = joinPromptSegments([quality71, args.bypassP, directBody, args.bypass]);
   graph["5"].inputs.text = neg;
   let modelOut: Link = ["1", 0];
   if (args.style) {
@@ -380,7 +380,7 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   }
   if (args.fast === true) {
     graph["7"].inputs.steps = 22;
-    graph["7"].inputs.sampler_name = "er_sde";
+    graph["7"].inputs.sampler_name = "dpmpp_2m";
     graph["7"].inputs.scheduler = "sgm_uniform";
     // fast：Stage 2 不做像素超分，直接在 Stage 1 latent 上原分辨率低降噪二次采样；删除无用超分与中间编解码节点防断链。
     Object.assign(graph["72"].inputs, {
@@ -388,7 +388,7 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
       steps: 8,
       cfg: 3.0,
       denoise: 0.28,
-      sampler_name: "er_sde",
+      sampler_name: "dpmpp_2m",
       scheduler: "sgm_uniform",
     });
     for (const id of ["43", "90", "91", "92", "70"]) delete graph[id];
@@ -478,7 +478,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^2girls(?:\s|,)/i.test(args.prompt) ? args.prompt : `2girls, ${args.prompt}`;
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
-  const initialPrompt = [qualityPrefix, args.bypass, normCommon, styleSuffix].filter(Boolean).join(", ");
+  const initialPrompt = [qualityPrefix, normCommon, styleSuffix, args.bypass].filter(Boolean).join(", ");
   for (let i = 0; i < 2; i++) {
     const part = args.parts[i];
     g["1"].inputs[`character${i + 1}`] = partDesc(part, args.pbypass, args.promptProfile?.stripScoreTags);
@@ -525,7 +525,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     passClip = [String(chainId), 1];
     chainId++;
   }
-  const passPositive = [qualityPrefix, args.bypass, normCommon, passDesc, styleSuffix].filter(Boolean).join(", ");
+  const passPositive = [qualityPrefix, normCommon, passDesc, styleSuffix, args.bypass].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
   const passModelLink: Link = passModel;
@@ -614,8 +614,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const partText = normalizeAnimaPrompt(args.part.text, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const roleInject = args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "";
   const positive = multiSubject
-    ? joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, styleSuffix])
-    : joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, normCommon, partText, roleInject, styleSuffix]);
+    ? joinPromptSegments([qualityPrefix, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, styleSuffix, args.bypass])
+    : joinPromptSegments([qualityPrefix, args.pbypass, normCommon, partText, roleInject, styleSuffix, args.bypass]);
   const passPositive = positive;
   let modelOut: Link = ["1", 0];
   let clipOut: Link = ["2", 0];

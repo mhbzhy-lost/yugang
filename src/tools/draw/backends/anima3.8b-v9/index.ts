@@ -97,7 +97,7 @@ export function resolveV9Positive(
   const body = isMultiSubjectPrompt(promptText)
     ? insertRoleAfterSubjectCount(promptText, roleInject)
     : joinPromptSegments([promptText, roleInject]);
-  return joinPromptSegments([qualityPrefix, opts.bypass, opts.pbypass, body]);
+  return joinPromptSegments([qualityPrefix, opts.pbypass, body, opts.bypass]);
 }
 
 function roleInjectOf(inject: string | undefined): string {

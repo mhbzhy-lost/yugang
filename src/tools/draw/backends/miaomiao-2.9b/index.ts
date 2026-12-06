@@ -328,8 +328,8 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile, args.nbypass);
   const multiSubject = isMultiSubjectPrompt(promptText);
   const directBody = multiSubject ? insertRoleAfterSubjectCount(promptText, inject) : joinPromptSegments([promptText, inject]);
-  graph["4"].inputs.text = joinPromptSegments([quality4, args.bypass, args.bypassP, directBody]);
-  graph["71"].inputs.text = joinPromptSegments([quality71, args.bypass, args.bypassP, directBody]);
+  graph["4"].inputs.text = joinPromptSegments([quality4, args.bypassP, directBody, args.bypass]);
+  graph["71"].inputs.text = joinPromptSegments([quality71, args.bypassP, directBody, args.bypass]);
   graph["5"].inputs.text = neg;
   let modelOut: Link = ["1", 0];
   if (args.style) {
@@ -447,7 +447,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^2girls(?:\s|,)/i.test(args.prompt) ? args.prompt : `2girls, ${args.prompt}`;
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
-  const initialPrompt = [qualityPrefix, args.bypass, normCommon, styleSuffix].filter(Boolean).join(", ");
+  const initialPrompt = [qualityPrefix, normCommon, styleSuffix, args.bypass].filter(Boolean).join(", ");
   for (let i = 0; i < 2; i++) {
     const part = args.parts[i];
     g["1"].inputs[`character${i + 1}`] = partDesc(part, args.pbypass, args.promptProfile?.stripScoreTags);
@@ -494,7 +494,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     passClip = [String(chainId), 1];
     chainId++;
   }
-  const passPositive = [qualityPrefix, args.bypass, normCommon, passDesc, styleSuffix].filter(Boolean).join(", ");
+  const passPositive = [qualityPrefix, normCommon, passDesc, styleSuffix, args.bypass].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
   g["99"].inputs.model = passModel;
@@ -580,8 +580,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const partText = normalizeAnimaPrompt(args.part.text, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const roleInject = args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "";
   const positive = multiSubject
-    ? joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, styleSuffix])
-    : joinPromptSegments([qualityPrefix, args.bypass, args.pbypass, normCommon, partText, roleInject, styleSuffix]);
+    ? joinPromptSegments([qualityPrefix, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, styleSuffix, args.bypass])
+    : joinPromptSegments([qualityPrefix, args.pbypass, normCommon, partText, roleInject, styleSuffix, args.bypass]);
   const passPositive = positive;
   let modelOut: Link = ["1", 0];
   let clipOut: Link = ["2", 0];

@@ -110,12 +110,12 @@ export const krea2Backend: DrawBackend = {
 
     // 角色名需保留 `character (series)` 原样括号，供 Krea2AnimeCapgen 识别；不转义。
     const parts = [
-      request.bypass ?? "",
       request.pbypass ?? "",
       request.prompt,
       roleInject,
       "-white background",
       "-simple background",
+      request.bypass ?? "",
     ].filter(Boolean);
     graph["14"].inputs.tags = parts.join(", ");
     graph["5"].inputs.text = ["14", 0];

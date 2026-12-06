@@ -78,10 +78,10 @@ test("V9 全模式无 ModelSamplingAuraFlow / HaDeS：UNETLoader 直连（经 Lo
   assert.equal((plain["4"]?.inputs.clip as unknown[])[0], "2");
 });
 
-test("V9 正向：默认 0 质量前缀、0 styleSuffix，按 [bypass, pbypass, 正文/角色注入] 拼装；负向为作者基线 + nbypass", () => {
+test("V9 正向：默认 0 质量前缀、0 styleSuffix，按 [pbypass, 正文/角色注入, bypass] 拼装；负向为作者基线 + nbypass", () => {
   assert.equal(
     resolveV9Positive("1girl, solo, smile", { bypass: "night", pbypass: "rain", roleInject: "red eyes" }),
-    "night, rain, 1girl, solo, smile, red eyes",
+    "rain, 1girl, solo, smile, red eyes, night",
   );
   assert.equal(resolveV9Positive("1girl, solo, smile", {}), "1girl, solo, smile");
   assert.equal(
@@ -107,7 +107,7 @@ test("V9 正向：默认 0 质量前缀、0 styleSuffix，按 [bypass, pbypass, 
     nbypass: "extra fingers",
     role: { inject: "ElysiaHi3, long pink hair, 1girl" },
   }).graph;
-  assert.equal(g["4"]?.inputs.text, "night, rain, 1girl, solo, smile, ElysiaHi3, long pink hair");
+  assert.equal(g["4"]?.inputs.text, "rain, 1girl, solo, smile, ElysiaHi3, long pink hair, night");
   assert.equal(g["5"]?.inputs.text, `${ANIMA38B_V9_NEGATIVE}, extra fingers`);
   assert.ok(!/masterpiece|best quality|film grain|depth of field/.test(String(g["4"]?.inputs.text)));
 });
