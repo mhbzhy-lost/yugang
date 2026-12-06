@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { extractPositivePrompt, formatPngMetadata } from "../src/tools/look/tool.ts";
+import { extractNegativePrompt, extractPositivePrompt, formatPngMetadata } from "../src/tools/look/tool.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -80,16 +80,21 @@ test("extractPositivePrompt：NovelAI Comment JSON / v4_prompt / Description", (
   );
 });
 
-test("formatPngMetadata：仅输出正向 Prompt，无正向或仅 workflow 时返回 emptyText，非 PNG 返回 invalidText", () => {
+test("formatPngMetadata：输出正向与负向 Prompt，无 prompt 或仅 workflow 时返回 emptyText，非 PNG 返回 invalidText", () => {
   const pngOk = makePngWithText([
     {
       keyword: "parameters",
-      text: "1girl, solo, silver hair\nNegative prompt: lowres\nSteps: 28, Model: secret.safetensors",
+      text: "1girl, solo, silver hair\nNegative prompt: lowres, bad hands\nSteps: 28, Model: secret.safetensors",
     },
   ]);
   const textOk = formatPngMetadata(pngOk, "inbound/a.png", "EMPTY", "INVALID");
-  assert.equal(textOk, "正向 Prompt：\n1girl, solo, silver hair");
-  assert.doesNotMatch(textOk, /Negative prompt|Steps:|secret\.safetensors/);
+  assert.equal(textOk, "正向 Prompt：\n1girl, solo, silver hair\n\n负向 Prompt：\nlowres, bad hands");
+  assert.doesNotMatch(textOk, /Steps:|secret\.safetensors/);
+
+  const pngPosOnly = makePngWithText([
+    { keyword: "parameters", text: "1girl, solo, blue dress\nSteps: 20" },
+  ]);
+  assert.equal(formatPngMetadata(pngPosOnly, "inbound/p.png", "EMPTY", "INVALID"), "正向 Prompt：\n1girl, solo, blue dress");
 
   const pngWorkflowOnly = makePngWithText([{ keyword: "workflow", text: '{"nodes":[]}' }]);
   const textEmpty = formatPngMetadata(pngWorkflowOnly, "inbound/b.png", "EMPTY", "INVALID");
@@ -98,6 +103,28 @@ test("formatPngMetadata：仅输出正向 Prompt，无正向或仅 workflow 时�
   const notPng = Buffer.from("not a png");
   const textInvalid = formatPngMetadata(notPng, "inbound/c.jpg", "EMPTY", "INVALID");
   assert.match(textInvalid, /^INVALID/);
+});
+
+test("extractNegativePrompt：兼容 A1111、ComfyUI KSampler/RS 直填、NovelAI uc/v4", () => {
+  assert.equal(
+    extractNegativePrompt([{ keyword: "parameters", text: "1girl\nNegative prompt: worst quality, sepia\nSteps: 30" }]),
+    "worst quality, sepia",
+  );
+  const rsGraph = {
+    "11": { class_type: "RSMultiCharacterSampler", inputs: { prompt: "2girls", negative_prompt: "worst quality, low quality, sepia" } },
+  };
+  assert.equal(
+    extractNegativePrompt([{ keyword: "prompt", text: JSON.stringify(rsGraph) }]),
+    "worst quality, low quality, sepia",
+  );
+  assert.equal(
+    extractNegativePrompt([{ keyword: "Comment", text: JSON.stringify({ prompt: "1girl", uc: "bad anatomy" }) }]),
+    "bad anatomy",
+  );
+  assert.equal(
+    extractNegativePrompt([{ keyword: "Comment", text: JSON.stringify({ v4_negative_prompt: { caption: { base_caption: "lowres, blurry" } } }) }]),
+    "lowres, blurry",
+  );
 });
 
 test("formatPngMetadata：超过 1600 字节的大型 ComfyUI prompt JSON 不再被解码上限截断", () => {
@@ -113,7 +140,7 @@ test("formatPngMetadata：超过 1600 字节的大型 ComfyUI prompt JSON 不再
 
   const png = makePngWithText([{ keyword: "prompt", text: rawJson }]);
   const out = formatPngMetadata(png, "inbound/big.png", "EMPTY", "INVALID");
-  assert.equal(out, "正向 Prompt：\n1girl, solo, large graph positive prompt");
+  assert.equal(out, "正向 Prompt：\n1girl, solo, large graph positive prompt\n\n负向 Prompt：\nworst quality, negative");
 });
 
 test("runtime.ts /meta 接线守卫：位于 isMaster 之后、支持引用与带图并剔除 recent", () => {

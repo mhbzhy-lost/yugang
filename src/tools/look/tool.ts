@@ -410,12 +410,32 @@ function extractA1111Positive(text: string): string | null {
   return out.length > 0 ? out : null;
 }
 
+function extractA1111Negative(text: string): string | null {
+  const match = /\r?\nNegative prompt:\s*([\s\S]*?)(?=\r?\nSteps:\s*\d+|$)/i.exec(text);
+  if (!match) return null;
+  const out = (match[1] ?? "").trim();
+  return out.length > 0 ? out : null;
+}
+
 function extractNovelAiPositive(commentJson: string): string | null {
   try {
     const obj = JSON.parse(commentJson) as Record<string, unknown>;
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
     if (typeof obj.prompt === "string" && obj.prompt.trim()) return obj.prompt.trim();
     const v4 = obj.v4_prompt as { caption?: { base_caption?: unknown } } | undefined;
+    if (typeof v4?.caption?.base_caption === "string" && v4.caption.base_caption.trim()) {
+      return v4.caption.base_caption.trim();
+    }
+  } catch { /* 非 JSON 忽略 */ }
+  return null;
+}
+
+function extractNovelAiNegative(commentJson: string): string | null {
+  try {
+    const obj = JSON.parse(commentJson) as Record<string, unknown>;
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+    if (typeof obj.uc === "string" && obj.uc.trim()) return obj.uc.trim();
+    const v4 = obj.v4_negative_prompt as { caption?: { base_caption?: unknown } } | undefined;
     if (typeof v4?.caption?.base_caption === "string" && v4.caption.base_caption.trim()) {
       return v4.caption.base_caption.trim();
     }
@@ -529,6 +549,143 @@ function extractComfyPositive(promptJson: string): string | null {
   return positives.length > 0 ? positives.join("\n") : null;
 }
 
+function extractComfyNegative(promptJson: string): string | null {
+  let graph: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(promptJson) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    graph = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  type ComfyNode = { class_type?: string; inputs?: Record<string, unknown>; _meta?: { title?: string } };
+  const nodeOf = (id: string | number): ComfyNode | undefined => {
+    const raw = graph[String(id)];
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as ComfyNode) : undefined;
+  };
+
+  const queue: string[] = [];
+  const negatives: string[] = [];
+  const pushUnique = (s: string) => {
+    const trimmed = s.trim();
+    if (!trimmed) return;
+    if (!negatives.includes(trimmed)) negatives.push(trimmed);
+  };
+
+  for (const raw of Object.values(graph)) {
+    const node = raw as ComfyNode;
+    if (!node || typeof node !== "object" || !node.inputs) continue;
+    const ct = node.class_type ?? "";
+    const isSampler = COMFY_SAMPLER_CLASSES.has(ct) || /sampler|guider/i.test(ct);
+    if (!isSampler) continue;
+    for (const key of ["negative", "negative_prompt"]) {
+      const val = node.inputs[key];
+      if (isNodeLink(val)) queue.push(String(val[0]));
+      else if (typeof val === "string") pushUnique(val);
+    }
+  }
+
+  const visited = new Set<string>();
+  const resolveStringInput = (val: unknown, depth = 0): void => {
+    if (depth > 8) return;
+    if (typeof val === "string") {
+      pushUnique(val);
+      return;
+    }
+    if (isNodeLink(val)) {
+      const targetId = String(val[0]);
+      if (visited.has(targetId)) return;
+      visited.add(targetId);
+      const target = nodeOf(targetId);
+      if (!target?.inputs) return;
+      for (const [k, v] of Object.entries(target.inputs)) {
+        if (/positive|pos/i.test(k)) continue;
+        if (typeof v === "string" && /^(text|prompt|negative|negative_prompt|string|value|clip_l|t5xxl|caption|string_[a-z0-9]+)$/i.test(k)) {
+          pushUnique(v);
+        } else if (isNodeLink(v) && !/model|clip|vae|latent|image|mask/i.test(k)) {
+          resolveStringInput(v, depth + 1);
+        }
+      }
+    }
+  };
+
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const node = nodeOf(id);
+    if (!node?.inputs) continue;
+    const ct = node.class_type ?? "";
+    const isTextNode = /TextEncode|Prompt|String|Capgen/i.test(ct);
+    for (const [k, v] of Object.entries(node.inputs)) {
+      if (/positive|pos/i.test(k)) continue;
+      if (isTextNode && /^(text|prompt|negative|negative_prompt|clip_l|t5xxl|caption|string|value|text_[a-z0-9]+)$/i.test(k)) {
+        resolveStringInput(v, 0);
+      } else if (isNodeLink(v) && /^(conditioning|conditioning_\d+|negative|text|prompt|string|string_[a-z0-9]+)$/i.test(k)) {
+        queue.push(String(v[0]));
+      }
+    }
+  }
+
+  if (negatives.length === 0) {
+    for (const raw of Object.values(graph)) {
+      const node = raw as ComfyNode;
+      if (!node || typeof node !== "object" || !node.inputs) continue;
+      const title = node._meta?.title ?? "";
+      if (/positive|正向/i.test(title)) continue;
+      if (typeof node.inputs.negative === "string") pushUnique(node.inputs.negative);
+      else if (typeof node.inputs.negative_prompt === "string") pushUnique(node.inputs.negative_prompt);
+      else if (/CLIPTextEncode/i.test(node.class_type ?? "") && /negative|负向/i.test(title) && typeof node.inputs.text === "string") {
+        pushUnique(node.inputs.text);
+      }
+    }
+  }
+
+  return negatives.length > 0 ? negatives.join("\n") : null;
+}
+
+/** 从 PNG 文本块中提取负向 prompt（兼容 ComfyUI / A1111 / NovelAI / 通用 negative 块）。 */
+export function extractNegativePrompt(entries: readonly PngTextEntry[]): string | null {
+  const byKey = new Map<string, string[]>();
+  for (const e of entries) {
+    const k = e.keyword.trim().toLowerCase();
+    const list = byKey.get(k);
+    if (list) list.push(e.text);
+    else byKey.set(k, [e.text]);
+  }
+
+  // 1. A1111 / WebUI / Forge
+  for (const text of byKey.get("parameters") ?? []) {
+    const neg = extractA1111Negative(text);
+    if (neg) return neg;
+  }
+
+  // 2. ComfyUI prompt graph
+  for (const text of byKey.get("prompt") ?? []) {
+    const neg = extractComfyNegative(text);
+    if (neg) return neg;
+  }
+
+  // 3. NovelAI（Comment JSON）
+  for (const text of byKey.get("comment") ?? []) {
+    const neg = extractNovelAiNegative(text);
+    if (neg) return neg;
+  }
+
+  // 4. 通用负向 prompt 块
+  for (const { keyword, text } of entries) {
+    const k = keyword.trim().toLowerCase();
+    if (/workflow/i.test(k)) continue;
+    if (/^(negative|negative_prompt)$/.test(k)) {
+      const trimmed = text.trim();
+      if (trimmed && !trimmed.startsWith("{")) return trimmed;
+    }
+  }
+
+  return null;
+}
+
 /** 从 PNG 文本块中仅提取正向 prompt（兼容 ComfyUI / A1111 / NovelAI / 通用 prompt 块）。 */
 export function extractPositivePrompt(entries: readonly PngTextEntry[]): string | null {
   const byKey = new Map<string, string[]>();
@@ -602,12 +759,17 @@ export function formatPngMetadata(bytes: Buffer, ref: string, emptyText: string,
   const safeRef = sanitizeMetadataText(ref);
   if (entries === null) return `${invalidText}\nref: ${safeRef}`;
   const positive = extractPositivePrompt(entries);
-  if (!positive) return `${emptyText}\nref: ${safeRef}`;
-  const cleaned = maskSensitiveText(sanitizeMetadataText(positive));
-  const head = `正向 Prompt：\n`;
-  const room = Math.max(0, PNG_METADATA_TOTAL - head.length);
-  const body = cleaned.length > room ? `${cleaned.slice(0, room)}…[truncated]` : cleaned;
-  return `${head}${body}`;
+  const negative = extractNegativePrompt(entries);
+  if (!positive && !negative) return `${emptyText}\nref: ${safeRef}`;
+  const blocks: string[] = [];
+  if (positive) {
+    blocks.push(`正向 Prompt：\n${maskSensitiveText(sanitizeMetadataText(positive))}`);
+  }
+  if (negative) {
+    blocks.push(`负向 Prompt：\n${maskSensitiveText(sanitizeMetadataText(negative))}`);
+  }
+  const full = blocks.join("\n\n");
+  return full.length > PNG_METADATA_TOTAL ? `${full.slice(0, PNG_METADATA_TOTAL)}…[truncated]` : full;
 }
 
 /** 转述前压图：GIF 取首帧、长边归 1280px，输出 JPEG；失败返回 null。
