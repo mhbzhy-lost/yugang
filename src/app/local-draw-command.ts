@@ -108,6 +108,7 @@ class DrawDisabledBeforeSubmitError extends Error {}
 export interface LocalDrawBypass {
   readonly bypass?: string;
   readonly pbypass?: string;
+  readonly nbypass?: string;
 }
 
 export async function runLocalDrawCommand(
@@ -172,6 +173,7 @@ export async function runLocalDrawCommand(
       const built = buildDrawGraph(plan.resolved, {
         ...(ctx.bypass?.bypass !== undefined ? { bypass: ctx.bypass.bypass } : {}),
         ...(ctx.bypass?.pbypass !== undefined ? { pbypass: ctx.bypass.pbypass } : {}),
+        ...(ctx.bypass?.nbypass !== undefined ? { nbypass: ctx.bypass.nbypass } : {}),
       });
       const hasStageTracking = Boolean(
         deps.onStage && (built.stageNodes?.length || (built.stageMap && Object.keys(built.stageMap).length > 0)),

@@ -187,7 +187,7 @@ export interface ToolPackageDeps {
   /** QQ 视频只经宿主校验当前会话/轮次的已见附件后下载；不接受任意 URL 或路径。 */
   downloadVideo?: (conversationId: string, roundId: string, ref: string, directory: string, signal?: AbortSignal) => Promise<{ file: string; name: string }>;
   /** submissionId → 本轮触发消息自带的 bypass 段；仅 draw 在单飞锁内经 buildDrawGraph 注入，绝不进入云端 drawer 规划输入。 */
-  bypassOf?: (roundId: unknown) => { bypass?: string; pbypass?: string } | undefined;
+  bypassOf?: (roundId: unknown) => { bypass?: string; pbypass?: string; nbypass?: string } | undefined;
   /** draw 规划器注入钩子（仅测试用）：缺省走 planCloudDraw（要求 models + drawerModel 齐备）。 */
   drawPlan?: (input: import("./draw/cloud-drawer.ts").PlanCloudDrawInput) => Promise<import("./draw/cloud-drawer.ts").CloudDrawPlanResult>;
   /** 贴表情实现；react 必需，缺省时 factory 返回 undefined。 */

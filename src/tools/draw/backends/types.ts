@@ -65,6 +65,7 @@ export interface DrawBuildRequest {
   readonly placement?: DrawMultiPlacement;
   readonly bypass?: string;
   readonly pbypass?: string;
+  readonly nbypass?: string;
   readonly promptProfile?: DrawPromptProfile;
 }
 

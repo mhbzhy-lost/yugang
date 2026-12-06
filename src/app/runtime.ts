@@ -415,7 +415,7 @@ function quoteIdsOf(messages: readonly { messageId?: number | string }[]): Set<s
 // settle 的 finally 里随轮清除。
 const triggerOf = new Map<string, RoundTrigger>();
 // submissionId → 本轮触发消息自带的 bypass 段；仅该轮 draw 可见，轮 settle 即删
-const bypassOf = new Map<string, { bypass?: string; pbypass?: string }>();
+const bypassOf = new Map<string, { bypass?: string; pbypass?: string; nbypass?: string }>();
 // submissionId → 本轮 say_* 被调用的次数：识别「零出口轮」（模型裸文本回复，正文不出境，聊天对象零输出）。
 // 与 triggerOf 同生命周期：submit 后置 0，settle 的 finally 里删，成功/失败/抛错都不泄漏；
 // 只累计已登记的轮，收图轮等不经 submitRound 的提交不会留下孤儿条目。
@@ -1077,9 +1077,9 @@ export async function submitRound(input: {
     // 重耗时工具的机械提示要落回本轮会话：登记轮的会话，settle 的 finally 里删
     roundConv.set(subId, conv);
     if (input.bypass !== undefined) {
-      // 三条提交路径可能传 string（旧形态）或对象（含 stash/pstash），统一归一
+      // 三条提交路径可能传 string（旧形态）或对象（含 stash/pstash/nstash），统一归一
       const bp = typeof input.bypass === "string" ? { stash: input.bypass } : input.bypass;
-      bypassOf.set(subId, { bypass: bp.stash || undefined, pbypass: bp.pstash });
+      bypassOf.set(subId, { bypass: bp.stash || undefined, pbypass: bp.pstash, nbypass: bp.nstash });
     }
     // 零出口轮观测：本轮出口计数清零登记，与 triggerOf 同生命周期（见下方 finally）
     sayCalled.set(subId, 0);
@@ -1977,6 +1977,7 @@ async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof sp
           ? {
             ...(bypass.stash ? { bypass: bypass.stash } : {}),
             ...(bypass.pstash ? { pbypass: bypass.pstash } : {}),
+            ...(bypass.nstash ? { nbypass: bypass.nstash } : {}),
           }
           : null,
       },

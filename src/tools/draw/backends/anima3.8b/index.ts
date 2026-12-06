@@ -164,14 +164,16 @@ function stripTrailingComma(text: string): string {
   return text.trim().replace(/,\s*$/, "");
 }
 
-function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile): string {
+function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string): string {
   const base = profile?.negativeBaseline ?? defaultNegative;
-  if (profile?.stripScoreTags !== true) return stripTrailingComma(base);
-  return base
-    .split(",")
-    .map((p) => p.trim())
-    .filter((p) => p && !/^score_\d+$/i.test(p))
-    .join(", ");
+  const cleanedBase = profile?.stripScoreTags === true
+    ? base
+      .split(",")
+      .map((p) => p.trim())
+      .filter((p) => p && !/^score_\d+$/i.test(p))
+      .join(", ")
+    : stripTrailingComma(base);
+  return joinPromptSegments([cleanedBase, nbypass]);
 }
 
 function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
@@ -402,6 +404,7 @@ interface DirectBuildInput {
   prompt: string;
   bypass?: string;
   bypassP?: string;
+  nbypass?: string;
   style?: DrawLoraRef;
   width?: number;
   height?: number;
@@ -428,7 +431,7 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const quality4 = resolveQualityPrefix(String(graph["4"].inputs.text), args.promptProfile);
   const quality71 = resolveQualityPrefix(String(graph["71"].inputs.text), args.promptProfile);
-  const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile);
+  const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile, args.nbypass);
   const multiSubject = isMultiSubjectPrompt(promptText);
   const directBody = multiSubject ? insertRoleAfterSubjectCount(promptText, inject) : joinPromptSegments([promptText, inject]);
   graph["4"].inputs.text = joinPromptSegments([quality4, args.bypass, args.bypassP, directBody]);
@@ -545,7 +548,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const loraMode = args.loraMode ?? "remap";
   const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
   const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
-  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
+  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^2girls(?:\s|,)/i.test(args.prompt) ? args.prompt : `2girls, ${args.prompt}`;
@@ -652,6 +655,7 @@ interface SingleBuildInput {
   style?: DrawLoraRef;
   bypass?: string;
   pbypass?: string;
+  nbypass?: string;
   modelFile?: string;
   loraMode?: AnimaLoraMode;
   promptProfile?: DrawPromptProfile;
@@ -670,7 +674,7 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const loraMode = args.loraMode ?? "remap";
   const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
   const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
-  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
+  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const hasSubjectCount = /\b(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys)|no\s+humans)\b/i.test(args.prompt);
@@ -817,6 +821,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           style: request.style,
           bypass: request.bypass,
           pbypass: request.pbypass,
+          nbypass: request.nbypass,
           modelFile,
           loraMode: options.loraMode,
           promptProfile: request.promptProfile,
@@ -852,6 +857,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
             fast: request.fast,
             bypass: request.bypass,
             pbypass: request.pbypass,
+            nbypass: request.nbypass,
             framing: request.framing,
             spacing: request.spacing,
             placement: request.placement,
@@ -898,6 +904,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           style: request.style,
           bypass: request.bypass,
           bypassP: request.pbypass,
+          nbypass: request.nbypass,
           modelFile,
           loraMode: options.loraMode,
           promptProfile: request.promptProfile,
@@ -924,6 +931,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           ref: { strength: request.refStrength ?? 0.45, inputName: request.refInputName },
           bypass: request.bypass,
           bypassP: request.pbypass,
+          nbypass: request.nbypass,
           modelFile,
           loraMode: options.loraMode,
           promptProfile: request.promptProfile,

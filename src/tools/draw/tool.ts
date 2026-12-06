@@ -173,6 +173,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(refInputName ? { refInputName } : {}),
             ...(bp?.bypass !== undefined ? { bypass: bp.bypass } : {}),
             ...(bp?.pbypass !== undefined ? { pbypass: bp.pbypass } : {}),
+            ...(bp?.nbypass !== undefined ? { nbypass: bp.nbypass } : {}),
           });
           // 提交前二次复核：execGraph 在真正 POST 前同步调 onSubmitted（其间无 await），
           // 关闭则抛 DrawDisabledError 阻止 POST，且 submitted 保持 false（可重试）；正常放行再同步发 onLongWork。

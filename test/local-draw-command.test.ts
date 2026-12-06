@@ -343,13 +343,17 @@ test("runLocalDrawCommand：透传 bypass 与 pbypass 到最终 ComfyUI graph", 
     {
       chatKey: "c-bp",
       command: { kind: "draw", text: "银发少女" },
-      bypass: { bypass: "custom_bypass_tag_xyz", pbypass: "custom_pbypass_tag_abc" },
+      bypass: { bypass: "custom_bypass_tag_xyz", pbypass: "custom_pbypass_tag_abc", nbypass: "custom_nbypass_tag_999" },
     },
   );
 
   assert.match(res.media ?? "", /^gen\/.+\.png$/);
   assert.match(capturedGraphJson, /custom_bypass_tag_xyz/);
   assert.match(capturedGraphJson, /custom_pbypass_tag_abc/);
+  assert.match(capturedGraphJson, /custom_nbypass_tag_999/);
+  const parsedGraph = JSON.parse(capturedGraphJson) as Record<string, { inputs?: { text?: string } }>;
+  assert.match(parsedGraph["8"]?.inputs?.text ?? "", /custom_nbypass_tag_999/);
+  assert.match(parsedGraph["26"]?.inputs?.text ?? "", /custom_nbypass_tag_999/);
 });
 
 test("scrubRecentMessageFromMaps：按 messageId 与 arrivalSeq 精确剔除两表目标条目并保留其它消息", () => {
@@ -436,4 +440,5 @@ test("runtime.ts 接线守卫：/draw 经 drawCommandAllowed 守卫（放行主�
   assert.match(src, /scrubRecentMessage\(/, "命中 /draw 后必须调用 scrubRecentMessage 剔除 recent/recentBySender");
   assert.match(src, /bypass\.stash/, "runtime.ts 必须把 splitBypass 的 stash 映射为 LocalDrawBypass.bypass");
   assert.match(src, /bypass\.pstash/, "runtime.ts 必须把 splitBypass 的 pstash 映射为 LocalDrawBypass.pbypass");
+  assert.match(src, /bypass\.nstash/, "runtime.ts 必须把 splitBypass 的 nstash 映射为 LocalDrawBypass.nbypass");
 });

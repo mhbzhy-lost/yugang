@@ -40,7 +40,7 @@ export interface RegionalMultiDeps extends DualPromptDeps {
   readonly validateParts: (parts: readonly DrawMultiPart[]) => void;
   readonly loraLoader: (model: Link, clip: Link, file: string, weight: number, mode?: "remap" | "native") => Node;
   readonly resolveQualityPrefix: (defaultQuality: string, profile?: DrawPromptProfile) => string;
-  readonly resolveNegative: (defaultNegative: string, profile?: DrawPromptProfile) => string;
+  readonly resolveNegative: (defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string) => string;
   readonly stripTrailingComma: (text: string) => string;
   readonly applyStage2b: (
     g: Graph,
@@ -69,6 +69,7 @@ export interface RegionalMultiInput {
   readonly fast?: boolean;
   readonly bypass?: string;
   readonly pbypass?: string;
+  readonly nbypass?: string;
   readonly framing?: DrawMultiFraming;
   readonly spacing?: "together" | "apart";
   readonly placement?: DrawMultiPlacement;
@@ -708,7 +709,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   const stripScoreTags = input.promptProfile?.stripScoreTags;
   const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile);
   const styleSuffix = deps.stripTrailingComma(input.promptProfile?.styleSuffix ?? deps.defaultStyleSuffix);
-  const negative = deps.resolveNegative(deps.defaultNegative, input.promptProfile);
+  const negative = deps.resolveNegative(deps.defaultNegative, input.promptProfile, input.nbypass);
 
   const sceneSegment = buildSceneSegment(
     {
