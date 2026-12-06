@@ -197,7 +197,7 @@ export function buildAnimaCatalogVars(
   }
 
   return {
-    models: modelLines.join("\n") || "- DeltaMix 3.8B V9（默认）",
+    models: modelLines.join("\n") || "- DeltaMix 3.8B V8（默认）",
     characters:
       charLines.join("\n") ||
       (filterByQuery ? "（本次未点名内置角色，直接用英文外貌 tag 描述人物，不要填 character）" : "（无）"),

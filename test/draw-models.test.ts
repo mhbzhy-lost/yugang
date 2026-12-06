@@ -9,9 +9,10 @@ import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel, resolveDrawModelByFile 
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-test("内置 6 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
+test("内置 8 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
   assert.deepEqual([...DRAW_MODEL_KEYS], [
+    "DeltaMix 3.8B V8",
     "DeltaMix 3.8B V9",
     "Anima DeltaMix 2.9B V8",
     "MiaoMiao_Anima_LH3D2.9B_1.0",
@@ -22,17 +23,22 @@ test("内置 6 个底模全部可解析且精确映射到对应后端族与模�
   ]);
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
 
+  const v8 = resolveDrawModel("DeltaMix 3.8B V8");
+  assert.equal(v8?.key, "DeltaMix 3.8B V8");
+  assert.equal(v8?.backendId, "anima3.8b");
+  assert.equal(v8?.file, "DeltaMix 3.8B V8.safetensors");
+  assert.equal(v8?.label, "DeltaMix 3.8B V8");
+  assert.deepEqual(v8?.promptProfile, { stripScoreTags: false });
+
   const v9 = resolveDrawModel("DeltaMix 3.8B V9");
   assert.equal(v9?.key, "DeltaMix 3.8B V9");
-  assert.equal(v9?.backendId, "anima3.8b");
+  assert.equal(v9?.backendId, "anima3.8b-v9");
   assert.equal(v9?.file, "DeltaMix 3.8B V9.safetensors");
   assert.equal(v9?.label, "DeltaMix 3.8B V9");
-  assert.equal(v9?.promptProfile?.stripScoreTags, false);
-  assert.match(v9?.promptProfile?.qualityPrefix ?? "", /cinematic dramatic lighting/);
-  assert.equal(
-    v9?.promptProfile?.negativeBaseline,
-    "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia",
-  );
+  assert.deepEqual(v9?.promptProfile, { stripScoreTags: false });
+  assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V9.safetensors")?.key, "DeltaMix 3.8B V9");
+  assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.key, "DeltaMix 3.8B V8");
+  assert.equal(DRAW_MODEL_KEYS[0], "DeltaMix 3.8B V8", "默认底模必须为 V8");
   assert.deepEqual(resolveDrawModel("Anima DeltaMix 2.9B V8"), {
     key: "Anima DeltaMix 2.9B V8",
     backendId: "anima2.9b",

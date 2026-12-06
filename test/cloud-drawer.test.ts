@@ -128,7 +128,7 @@ test("标准 toolCall 路径：Krea 2 底模经 resolveDrawRequest 路由到 kre
   assert.equal(calls.length, 1);
   assert.equal(calls[0].tools?.length, 1);
   assert.equal((calls[0].tools[0] as { name: string }).name, "draw");
-  assert.match(String(calls[0].systemPrompt), /DeltaMix 3\.8B V9/);
+  assert.match(String(calls[0].systemPrompt), /DeltaMix 3\.8B V8/);
   assert.equal((calls[0].messages as unknown[]).length, 1, "无历史时只有当轮 user 消息");
 });
 

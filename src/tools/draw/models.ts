@@ -2,6 +2,7 @@ import type { DrawBackendId } from "./backends/ids.ts";
 import type { DrawPromptProfile } from "./backends/types.ts";
 
 export const DRAW_MODEL_KEYS = [
+  "DeltaMix 3.8B V8",
   "DeltaMix 3.8B V9",
   "Anima DeltaMix 2.9B V8",
   "MiaoMiao_Anima_LH3D2.9B_1.0",
@@ -23,17 +24,19 @@ export interface DrawModelSpec {
 
 const SPECS: readonly DrawModelSpec[] = [
   {
-    key: "DeltaMix 3.8B V9",
+    key: "DeltaMix 3.8B V8",
     backendId: "anima3.8b",
+    file: "DeltaMix 3.8B V8.safetensors",
+    label: "DeltaMix 3.8B V8",
+    promptProfile: { stripScoreTags: false },
+  },
+  {
+    key: "DeltaMix 3.8B V9",
+    backendId: "anima3.8b-v9",
     file: "DeltaMix 3.8B V9.safetensors",
     label: "DeltaMix 3.8B V9",
-    promptProfile: {
-      stripScoreTags: false,
-      qualityPrefix:
-        "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
-      negativeBaseline:
-        "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia",
-    },
+    // V9 管线默认 0 质量前缀 / 0 styleSuffix / 作者负向词，均由 anima3.8b-v9 后端内置
+    promptProfile: { stripScoreTags: false },
   },
   {
     key: "Anima DeltaMix 2.9B V8",
