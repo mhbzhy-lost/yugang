@@ -14,7 +14,7 @@
 ### Anima 族（DeltaMix 3.8B V8 / DeltaMix 3.8B V9 / Anima DeltaMix 2.9B V8 / MiaoMiao_Anima_LH3D2.9B_1.0 / NovaAnimeAMV70 / HoocH_Hentai_v20 / oneObsessionAnima_v40）
 - `prompt` 与 `characters[].description` 一律**纯英文**：核心元素用标准英文 Danbooru tag（人数、外貌、衣着、核心姿势、场景、光线，逗号分隔），复杂动作、肢体互动、主谓宾关系与空间构图补 1–3 句简洁英文自然语言。严禁中文、严禁任何质量/美学词、严禁未经要求的画风/画师词、严禁负向词。
 - 涉及温泉、沐浴、混浴、裸体或亲密场景时，必须显式补全 `nude, completely nude` 等准确衣着/身体状态 tag，不要省略。
-- 支持单人（`prompt` + 可选 `character`/`style`/`ratio`/`hd`/`fast`）、单人快速（`fast: true`）、双人 RS 构图（`characters` + 可选 `layout`/`framing`/`spacing`/`placement`）与双人快速（`characters` + `fast: true`）、改图（`ref`）、高清（`hd: true`）与全局画风（`style`，仅单人/快速/改图）。
+- 支持单人（`prompt` + 可选 `character`/`style`/`ratio`/`hd`/`fast`）、快速（`fast: true`，仅单管线，画多人走纯 `prompt`）、双人 RS 构图（`characters` + 可选 `layout`/`framing`/`spacing`/`placement`，不与 `fast` 同用）、改图（`ref`）、高清（`hd: true`）与全局画风（`style`，仅单人/快速/改图）。
 - `oneObsessionAnima_v40` 不支持双人：需要双人时换其它 Anima 底模。
 
 ### Krea2 族（`Krea 2 Anime-tuned`）
@@ -23,14 +23,14 @@
 
 ## 单人与双人规则
 - **单人**：严禁传 `characters`、`layout`、`framing`、`spacing`、`placement`。只填 `prompt` 和所需的可选字段。
-- **双人**：必须传 `characters`（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）。
+- **双人（仅非快速模式）**：需要挂两个不同角色 LoRA 或严格左右/前后分位时，传 `characters`（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）；若是快速模式、单角色+路人、紧密重叠互动或不支持双人管线的底模（如 V9），不传 `characters`，直接用单管线纯 `prompt` 表达多人关系。
   - 顶层 `prompt` 只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 公共互动动作 + 公共大环境与光影；单人外貌、服饰、表情、简短姿态只写进各自 `characters[i].description`，不要双写。
-  - **互斥铁律**：传 `characters` 时绝对不能同时传顶层 `character` 或 `style`（`fast` 可以）。从单人切到双人时，删掉顶层 `character` 与 `style`，把角色 key 挪进对应 `characters[i].character`。
+  - **互斥铁律**：传 `characters` 时绝对不能同时传顶层 `character`、`style` 或 `fast: true`。从单人/快速切到双人时，删掉顶层 `character`、`style` 与 `fast`，把角色 key 挪进对应 `characters[i].character`；从双人切到快速时，删掉 `characters` 与构图参数，改用纯 `prompt` 描述。
   - `layout`：左右并排、牵手、对坐默认 `left_right`；上下/背人 `top_bottom`；前后景/背后抱/侧卧遮挡 `foreground_background`。
   - `placement`：整体靠左/靠右留大景必传（`left`/`center_left`/`center`/`center_right`/`right`），且顶层 `prompt` 写明另一侧留白环境（忌 `crowd`/`pedestrians`/`centered`）。
   - `framing`：远景/大景 `wide`，超远景 `very_wide`（要正面露脸须在顶层 `prompt` 写 `looking at viewer, front view`）。
   - `spacing`：分列两边中间留景传 `apart` + `placement: "center"`。
-- `fast` 不能与 `hd` 同时传。
+- `fast` 不能与 `hd` 或 `characters`（双人管线）同时传；快速模式画多人直接走单管线纯 `prompt`。
 - `quality_boost`（可选布尔）：DeltaMix 3.8B V8 / V9 默认 **0 质量前缀**（不拼任何质量词，直接从主体起手），所以默认**不传**该字段；仅当用户明确说「添加质量词 / 加上质量词 / 开质量词 / 用作者质量词」等时才传 `quality_boost: true`，此时才前置作者推荐质量起手词。其它底模忽略该字段。
 
 ## `ref` 改图规则

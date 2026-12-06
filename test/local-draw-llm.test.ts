@@ -239,26 +239,36 @@ test("planLocalDraw：容错解析（对象 arguments / content 裸 JSON）与�
   assert.equal(cjkCalls, 2);
   assert.equal(rCjk.args.prompt, "1girl, solo, onsen, steam");
 
-  // 6. fast=true 同时传双人 characters → 保留双人字段，走双人快速 RS 管线（mode=multi, isFast）
+  // 6. fast=true 同时传双人 characters → 互斥拒收并触发自纠，重试去掉 characters/layout 后走单管线纯 prompt（mode=fast）
+  let fastDualCalls = 0;
   const rFastDual = await planLocalDraw({
     chatKey: "c3-fast-dual",
     userText: "快速模式，一男一女在温泉",
     llmUrl: "http://127.0.0.1:8895",
     prompts: PROMPTS,
     store,
-    fetchImpl: async () =>
-      okToolResponse({
-        prompt: "1girl, 1boy, onsen, steam",
+    fetchImpl: async () => {
+      fastDualCalls += 1;
+      if (fastDualCalls === 1) {
+        return okToolResponse({
+          prompt: "1girl, 1boy, onsen, steam",
+          fast: true,
+          layout: "left_right",
+          characters: [{ description: "silver hair, smiling" }, { description: "short black hair" }],
+        });
+      }
+      return okToolResponse({
+        prompt: "1girl, 1boy, onsen, steam. A silver-haired girl smiles beside a short-haired boy in the hot spring.",
         fast: true,
-        layout: "left_right",
-        characters: [{ description: "silver hair, smiling" }, { description: "short black hair" }],
-      }),
+      });
+    },
   });
-  assert.equal(rFastDual.resolved.mode, "multi");
+  assert.equal(fastDualCalls, 2);
+  assert.equal(rFastDual.resolved.mode, "fast");
   assert.equal(rFastDual.resolved.isFast, true);
-  assert.equal(rFastDual.args.layout, "left_right");
-  assert.equal(rFastDual.args.characters?.length, 2);
-  assert.equal(rFastDual.args.prompt, "1girl, 1boy, onsen, steam");
+  assert.equal(rFastDual.args.characters, undefined);
+  assert.equal(rFastDual.args.layout, undefined);
+  assert.match(rFastDual.args.prompt, /1girl, 1boy, onsen, steam/);
 });
 
 test("planLocalDraw：HTTP 400 上下文溢出自动清历史重试；5xx / 断连 / 超时 / abort 分类报错", async () => {
