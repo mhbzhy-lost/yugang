@@ -184,8 +184,8 @@ export interface Fish {
   harness: Harness;
   models: Models;
   prompts: PromptSet;
-  /** 实际的 harness settings，便于审查（compaction 必须为 false；extensions 钉住默认人格）。 */
-  settings: { compaction: { enabled: boolean }; extensions: readonly Extension[] };
+  /** 实际的 harness settings，便于审查（compaction 必须为 false；extensions 钉住默认人格；afterFailedRun 必须 continue 防队列搁浅）。 */
+  settings: { compaction: { enabled: boolean }; extensions: readonly Extension[]; restartLimit: number; afterFailedRun: "continue" };
   /** 注册的人格名单：["默认", ...人格书文件名]。 */
   personas: string[];
   /** 有人格书 frontmatter 开场白的人格：名 → opener 文本；宿主切换成功后机械补发，不进模型。 */

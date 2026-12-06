@@ -57,7 +57,7 @@ voice_with_media: 语音不能和图片、表情包一起发，选一个
 quote_msg_invalid: quoteMsgId 对不上这一轮里的任何消息（要用 [m:…] 里的数字），这次没发出去，也不占这轮开口额度
 say_silent: 这一轮是收图用的，不用说话
 say_link_not_allowed: 这个链接不是你这轮工具结果里出现过的（{{url}}），不要自己编链接；要看某个视频就先用 video 打开，链接会由它返回
-busy_reply: 正在整理记忆，稍等一下再叫我
+busy_reply: 正在忙，稍等一下再叫我
 
 # fs 工具共用（read / grep / tree / write）的拒绝文案
 fs_locked: 这些工具只在主人让你动手改自己时可用

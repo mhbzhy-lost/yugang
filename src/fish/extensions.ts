@@ -18,6 +18,7 @@ export interface ExtensionParts {
     compaction: { enabled: boolean };
     extensions: readonly Extension[];
     restartLimit: number;
+    afterFailedRun: "continue";
   };
 }
 
@@ -77,6 +78,8 @@ export function installExtensions(
     extensions: [fishExtension],
     // 中断的轮不恢复重跑：重启后针对陈年消息的迟到回复很怪（主人定案丢了就丢）
     restartLimit: 0,
+    // 失败轮终结后立即推进排在后面的 queued submission，防止默认 "keep" 与宿主内存 inFlight 锁互锁
+    afterFailedRun: "continue" as const,
   };
 
   return { fishExtension, personaExtensions, openers, registry, settings };
