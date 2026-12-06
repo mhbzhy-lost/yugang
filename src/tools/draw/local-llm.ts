@@ -180,6 +180,22 @@ export function buildAnimaCatalogVars(
   const filterByQuery = queryText !== undefined;
   const rawLower = filterByQuery ? queryText.normalize("NFKC").toLowerCase() : "";
   const normQuery = filterByQuery ? normalizeKey(queryText) : "";
+  const matchedKeys = new Set<string>();
+  if (filterByQuery) {
+    for (const entry of all) {
+      if (entry.group !== "style" && entryMatchesQuery(entry, rawLower, normQuery)) {
+        matchedKeys.add(entry.key);
+      }
+    }
+  }
+  const isRecalled = (key: string): boolean => {
+    if (!filterByQuery) return true;
+    if (matchedKeys.has(key)) return true;
+    for (const mk of matchedKeys) {
+      if (key.startsWith(`${mk}_`) || mk.startsWith(`${key}_`)) return true;
+    }
+    return false;
+  };
   const charLines: string[] = [];
   const styleLines: string[] = [];
   for (const entry of all) {
@@ -187,7 +203,7 @@ export function buildAnimaCatalogVars(
     if (entry.group === "style") {
       styleLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
     } else {
-      if (filterByQuery && !entryMatchesQuery(entry, rawLower, normQuery)) continue;
+      if (!isRecalled(entry.key)) continue;
       if (filterByQuery && charLines.length >= LOCAL_CATALOG_MAX_CHARACTERS) continue;
       // 列出该角色全部服装名（跳过基础身份段），让规划器看到完整 17 套爱莉 / 7 套伊甸，且不浪费 token 塞英文触发词
       const outfits = outfitNames(entry).join("/");

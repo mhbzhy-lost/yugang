@@ -397,6 +397,17 @@ test("buildAnimaCatalogVars(queryText)：按本轮与历史按需召回角色，
   const empty = buildAnimaCatalogVars(undefined, "画一张海边日落风景");
   assert.match(empty.characters, /未点名内置角色/);
 
+  // 同角色多皮肤独立条目（如 castorice / castorice_gossamer）：点名基础角色时自动连带召回派生二套，不误拉无关合集角色
+  const castorice = buildAnimaCatalogVars(undefined, "画遐蝶第二套");
+  assert.match(castorice.characters, /- castorice \|/);
+  assert.match(castorice.characters, /- castorice_gossamer \|/);
+  assert.doesNotMatch(castorice.characters, /- aglaea \|/);
+
+  // 反向：点名派生条目时也会连带召回基础条目
+  const castoriceRev = buildAnimaCatalogVars(undefined, "gossamer flutter 换回默认");
+  assert.match(castoriceRev.characters, /- castorice \|/);
+  assert.match(castoriceRev.characters, /- castorice_gossamer \|/);
+
   // 多轮增量修改（第二轮不重复角色名，仍从历史召回）
   const store = new LocalDrawSessionStore();
   const s0 = store.snapshot("recall-chat", 1000);
