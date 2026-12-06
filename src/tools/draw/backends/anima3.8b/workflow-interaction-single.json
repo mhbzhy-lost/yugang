@@ -64,8 +64,8 @@
   "10": {
     "class_type": "EmptySD3LatentImage",
     "inputs": {
-      "width": 912,
-      "height": 1216,
+      "width": 1152,
+      "height": 1536,
       "batch_size": 1
     }
   },

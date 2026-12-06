@@ -96,14 +96,15 @@ export function validateAnima38bTemplates(
 validateAnima38bTemplates();
 
 export const ANIMA38B_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>> = {
-  "1:1": [1056, 1056],
-  "3:4": [912, 1216],
-  "4:3": [1216, 912],
-  "2:3": [832, 1248],
-  "3:2": [1248, 832],
-  "9:16": [720, 1280],
-  "16:9": [1280, 720],
-  "9:21": [672, 1568],
+  /** 作者 V8 档位（~1.8 MP），全部为 16 的倍数以兼容双人 RS 画布校验。 */
+  "1:1": [1344, 1344],
+  "3:4": [1152, 1536],
+  "4:3": [1536, 1152],
+  "2:3": [1088, 1632],
+  "3:2": [1632, 1088],
+  "9:16": [1008, 1792],
+  "16:9": [1792, 1008],
+  "9:21": [864, 2016],
 };
 
 function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string): string {
@@ -343,8 +344,8 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["7"].inputs.seed = args.seed ?? randomBytes(4).readUInt32BE();
   graph["72"].inputs.seed = randomBytes(4).readUInt32BE();
   graph["7"].inputs.cfg = args.cfg ?? 4.5;
-  graph["6"].inputs.width = args.width ?? 912;
-  graph["6"].inputs.height = args.height ?? 1216;
+  graph["6"].inputs.width = args.width ?? 1152;
+  graph["6"].inputs.height = args.height ?? 1536;
   const inject = args.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(args.role.inject))) : "";
   const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const quality4 = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
@@ -378,12 +379,19 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     delete graph["6"];
   }
   if (args.fast === true) {
-    graph["92"].inputs.scale_by = 0.3;
-    graph["7"].inputs.steps = 28;
+    graph["7"].inputs.steps = 22;
     graph["7"].inputs.sampler_name = "dpmpp_2m";
     graph["7"].inputs.scheduler = "sgm_uniform";
-    graph["72"].inputs.steps = 6;
-    graph["72"].inputs.denoise = 0.28;
+    // fast：Stage 2 不做像素超分，直接在 Stage 1 latent 上原分辨率低降噪二次采样；删除无用超分与中间编解码节点防断链。
+    Object.assign(graph["72"].inputs, {
+      latent_image: ["7", 0] as Link,
+      steps: 8,
+      cfg: 3.0,
+      denoise: 0.28,
+      sampler_name: "dpmpp_2m",
+      scheduler: "sgm_uniform",
+    });
+    for (const id of ["43", "90", "91", "92", "70"]) delete graph[id];
   } else {
     applyStage2b(graph, {
       upscaleLoaderId: "90",
@@ -829,7 +837,7 @@ export const anima38bBackend: DrawBackend = {
         outputType: "temp",
         deadline: 240_000,
         workingVariant: "draw_fast",
-        stageNodes: ["43", "91"],
+        stageNodes: ["7", "72"],
       };
     }
     if (request.mode === "ref") {
@@ -856,7 +864,7 @@ export const anima38bBackend: DrawBackend = {
         outputType: "temp",
         deadline: request.fast ? 240_000 : 480_000,
         workingVariant: request.fast ? "draw_fast" : "draw",
-        stageNodes: ["43", "91"],
+        stageNodes: request.fast ? ["7", "72"] : ["43", "91"],
         ...(request.fast ? {} : {
           stageMap: {
             sketch: ["43", "91"],

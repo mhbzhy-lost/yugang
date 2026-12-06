@@ -213,8 +213,13 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
   assert.deepEqual(cases.fast.graph["72"]?.inputs.model, ["93", 0]);
   assert.equal(cases.fast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(cases.fast.graph["7"]?.inputs.scheduler, "sgm_uniform");
-  assert.equal(cases.fast.graph["7"]?.inputs.steps, 28);
+  assert.equal(cases.fast.graph["7"]?.inputs.steps, 22);
   assert.equal(cases.fast.graph["7"]?.inputs.cfg, 4.5);
+  assert.deepEqual(cases.fast.graph["72"]?.inputs.latent_image, ["7", 0]);
+  assert.equal(cases.fast.graph["72"]?.inputs.steps, 8);
+  assert.equal(cases.fast.graph["72"]?.inputs.cfg, 3.0);
+  assert.equal(cases.fast.graph["72"]?.inputs.denoise, 0.28);
+  assert.equal(cases.fast.graph["91"], undefined);
   assert.equal(cases.fast.graph["6"]?.inputs.width, 912);
   assert.equal(cases.fast.graph["6"]?.inputs.height, 1216);
   assert.deepEqual(cases.ref.graph["101"]?.inputs.model, ["93", 0]);

@@ -51,8 +51,8 @@ test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装
       { prompt: "1girl, solo, phone wallpaper", ratio: "9:21", ...(model ? { model } : {}) },
       { messages: MESSAGES, animaOnly: !model, allowRef: false },
     );
-    assert.equal(portrait.width, model ? 864 : 672, model ?? "anima");
-    assert.equal(portrait.height, model ? 2016 : 1568, model ?? "anima");
+    assert.equal(portrait.width, 864, model ?? "anima");
+    assert.equal(portrait.height, 2016, model ?? "anima");
   }
   assert.throws(
     () => resolveDrawRequest({ prompt: "1girl", ratio: "21:9" }, { messages: MESSAGES, animaOnly: true, allowRef: false }),

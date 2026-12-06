@@ -175,13 +175,24 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     assert.equal(w % 8, 0);
     assert.equal(h % 8, 0);
   }
-  // 9:21（手机竖屏壁纸）：精确 9:21、32 倍数、1.054MP 与 2:3 / 1:1 同档；Anima 2.9B / 2B 复用同一张表
-  assert.deepEqual(ANIMA38B_RATIO_SIZES["9:21"], [672, 1568]);
-  assert.equal(ANIMA38B_RATIO_SIZES["9:21"][0] % 32, 0);
-  assert.equal(ANIMA38B_RATIO_SIZES["9:21"][1] % 32, 0);
+  // V8 作者档位（~1.8 MP）：全部 16 的倍数（兼容双人 RS 画布），且精确保持各自比例
+  assert.deepEqual(ANIMA38B_RATIO_SIZES, {
+    "1:1": [1344, 1344],
+    "3:4": [1152, 1536],
+    "4:3": [1536, 1152],
+    "2:3": [1088, 1632],
+    "3:2": [1632, 1088],
+    "9:16": [1008, 1792],
+    "16:9": [1792, 1008],
+    "9:21": [864, 2016],
+  });
+  for (const [w, h] of Object.values(ANIMA38B_RATIO_SIZES)) {
+    assert.equal(w % 16, 0);
+    assert.equal(h % 16, 0);
+    assert.ok(w * h >= 1_700_000 && w * h <= 1_870_000, `${w}x${h}`);
+  }
   assert.equal(ANIMA38B_RATIO_SIZES["9:21"][0] * 21, ANIMA38B_RATIO_SIZES["9:21"][1] * 9);
-  assert.equal(ANIMA38B_RATIO_SIZES["9:21"][0] * ANIMA38B_RATIO_SIZES["9:21"][1], 1_053_696);
-  assert.ok(Math.abs(ANIMA38B_RATIO_SIZES["9:21"][0] * ANIMA38B_RATIO_SIZES["9:21"][1] / 1e6 - 1.054) < 0.01);
+  assert.equal(ANIMA38B_RATIO_SIZES["3:4"][0] * 4, ANIMA38B_RATIO_SIZES["3:4"][1] * 3);
 
   // 1. single（有 LoRA vs 跨族降级）
   const singleWithLora = anima38bBackend.buildGraph({
@@ -259,13 +270,15 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair"));
   assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair"));
   assert.equal(fastWithLora.workingVariant, "draw_fast");
-  assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
+  assert.deepEqual(fastWithLora.stageNodes, ["7", "72"]);
   assert.equal(fastWithLora.outputNode, "9");
   assert.equal(fastWithLora.outputType, "temp");
   assert.equal(fastWithLora.deadline, 240_000);
-  assert.equal(fastWithLora.graph["92"]?.inputs.scale_by, 0.3);
-  assert.equal(fastWithLora.graph["7"]?.inputs.steps, 28);
-  assert.equal(fastWithLora.graph["72"]?.inputs.steps, 6);
+  assert.equal(fastWithLora.graph["7"]?.inputs.steps, 22);
+  assert.equal(fastWithLora.graph["7"]?.inputs.cfg, 4.5);
+  assert.deepEqual(fastWithLora.graph["72"]?.inputs.latent_image, ["7", 0]);
+  assert.equal(fastWithLora.graph["72"]?.inputs.steps, 8);
+  assert.equal(fastWithLora.graph["72"]?.inputs.cfg, 3.0);
   assert.equal(fastWithLora.graph["72"]?.inputs.denoise, 0.28);
   assert.equal(fastWithLora.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(fastWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
@@ -328,14 +341,29 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     refStrength: 0.45,
   });
   assert.equal(refFast.workingVariant, "draw_fast");
-  assert.deepEqual(refFast.stageNodes, ["43", "91"]);
+  assert.deepEqual(refFast.stageNodes, ["7", "72"]);
   assert.equal(refFast.graph["6"], undefined);
   assert.equal(refFast.graph["19"]?.inputs.image, refInput);
+  assert.deepEqual(refFast.graph["7"]?.inputs.latent_image, ["20", 0]);
   assert.equal(refFast.graph["7"]?.inputs.denoise, 0.45);
   assert.equal(refFast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
-  assert.equal(refFast.graph["7"]?.inputs.steps, 28);
-  assert.equal(refFast.graph["72"]?.inputs.steps, 6);
-  assert.equal(refFast.graph["92"]?.inputs.scale_by, 0.3);
+  assert.equal(refFast.graph["7"]?.inputs.steps, 22);
+  assert.deepEqual(refFast.graph["72"]?.inputs.latent_image, ["7", 0]);
+  assert.equal(refFast.graph["72"]?.inputs.steps, 8);
+  assert.equal(refFast.graph["72"]?.inputs.cfg, 3.0);
+  assert.equal(refFast.graph["72"]?.inputs.denoise, 0.28);
+  for (const id of ["43", "90", "91", "92", "70"]) assert.equal(refFast.graph[id], undefined, `fast 不应保留节点 ${id}`);
+  for (const built of [fastWithLora, fastDegraded, refFast]) {
+    for (const id of built.stageNodes ?? []) assert.ok(built.graph[id], `stageNodes ${id} 必须存在`);
+    for (const [id, node] of Object.entries(built.graph)) {
+      for (const value of Object.values(node.inputs)) {
+        if (Array.isArray(value) && typeof value[0] === "string") assert.ok(built.graph[value[0]], `节点 ${id} 断链 → ${value[0]}`);
+      }
+    }
+    assert.deepEqual(built.graph["9"]?.inputs.images, ["73", 0]);
+    assert.deepEqual(built.graph["73"]?.inputs.samples, ["72", 0]);
+    assert.equal(built.stageMap, undefined);
+  }
 
   // 4. multi（全双人统一走 RS 注意力区域隔离：1-LoRA/2-LoRA 交叠框隔离，同 LoRA/0-LoRA 共享权重注意力隔离）
   const multiWithLora = anima38bBackend.buildGraph({
@@ -729,12 +757,17 @@ test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae �
 
   const gFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
   assert.equal(gFast.deadline, 240_000);
-  assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.3);
+  // fast：Stage 2 为原分辨率 latent 二次采样（不超分），超分与中间编解码节点全部删除
+  assert.equal(gFast.graph["92"], undefined);
   assert.equal(gFast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(gFast.graph["7"]?.inputs.scheduler, "sgm_uniform");
-  assert.equal(gFast.graph["7"]?.inputs.steps, 28);
+  assert.equal(gFast.graph["7"]?.inputs.steps, 22);
+  assert.deepEqual(gFast.graph["72"]?.inputs.latent_image, ["7", 0]);
+  assert.equal(gFast.graph["72"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(gFast.graph["72"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(gFast.graph["72"]?.inputs.denoise, 0.28);
-  assert.equal(gFast.graph["72"]?.inputs.steps, 6);
+  assert.equal(gFast.graph["72"]?.inputs.steps, 8);
+  assert.equal(gFast.graph["72"]?.inputs.cfg, 3.0);
   assert.equal(gFast.graph["199"], undefined);
   assert.equal(gFast.graph["213"], undefined);
 });
@@ -882,7 +915,9 @@ test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且
 
   // 兼容构图函数 smoke check
   const g1 = comfy.makeGraph({ prompt: "1girl", fast: true, lora: { file: "a.safetensors", weight: 1, inject: "tag1" } });
-  assert.equal(g1["7"]?.inputs.steps, 28);
+  assert.equal(g1["7"]?.inputs.steps, 22);
+  assert.deepEqual(g1["72"]?.inputs.latent_image, ["7", 0]);
+  assert.equal(g1["91"], undefined);
   assert.equal(g1["7"]?.inputs.sampler_name, "dpmpp_2m");
   const g2 = comfy.makeInteractionGraph({
     prompt: "talking",
