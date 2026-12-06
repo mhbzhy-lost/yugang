@@ -278,7 +278,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair"));
   assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair"));
   assert.equal(fastWithLora.workingVariant, "draw_fast");
-  assert.deepEqual(fastWithLora.stageNodes, ["7", "72"]);
+  assert.deepEqual(fastWithLora.stageNodes, ["72"]);
   assert.equal(fastWithLora.outputNode, "9");
   assert.equal(fastWithLora.outputType, "temp");
   assert.equal(fastWithLora.deadline, 240_000);
@@ -349,7 +349,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     refStrength: 0.45,
   });
   assert.equal(refFast.workingVariant, "draw_fast");
-  assert.deepEqual(refFast.stageNodes, ["7", "72"]);
+  assert.deepEqual(refFast.stageNodes, ["72"]);
   assert.equal(refFast.graph["6"], undefined);
   assert.equal(refFast.graph["19"]?.inputs.image, refInput);
   assert.deepEqual(refFast.graph["7"]?.inputs.latent_image, ["20", 0]);

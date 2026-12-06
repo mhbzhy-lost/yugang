@@ -840,7 +840,7 @@ export const anima38bBackend: DrawBackend = {
         outputType: "temp",
         deadline: 240_000,
         workingVariant: "draw_fast",
-        stageNodes: ["7", "72"],
+        stageNodes: ["72"],
       };
     }
     if (request.mode === "ref") {
@@ -867,7 +867,7 @@ export const anima38bBackend: DrawBackend = {
         outputType: "temp",
         deadline: request.fast ? 240_000 : 480_000,
         workingVariant: request.fast ? "draw_fast" : "draw",
-        stageNodes: request.fast ? ["7", "72"] : ["43", "91"],
+        stageNodes: request.fast ? ["72"] : ["43", "91"],
         ...(request.fast ? {} : {
           stageMap: {
             sketch: ["43", "91"],
