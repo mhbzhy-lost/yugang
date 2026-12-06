@@ -5,7 +5,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CHARACTERS,
+  isFootwearSection,
+  listCharacters,
   loraBook,
+  outfitSections,
   styleBook,
   normalizeLoraFamily,
   parseCharacterEntry,
@@ -218,4 +221,27 @@ test("parseCharacterEntry 对 loras 的合法边界与非法输入校验", () =>
       `应当拒绝非法 loras: ${JSON.stringify(loras)}`,
     );
   }
+});
+
+test("碧蓝档案与明日方舟词表加载正常，且人物特征、服饰与鞋三块严格分离", () => {
+  const ba = listCharacters("bluearchive");
+  const ak = listCharacters("arknights");
+  assert.equal(ba.length, 14);
+  assert.equal(ak.length, 29);
+
+  const footwearRe = /\b(shoes?|boots?|heels?|sneakers?|sandals?|slippers?|footwear)\b/i;
+  for (const entry of [...ba, ...ak]) {
+    assert.doesNotMatch(entry.inject, footwearRe, `${entry.key}.inject 不得混入鞋类词`);
+    for (const sec of outfitSections(entry)) {
+      assert.equal(isFootwearSection(sec), false, `${entry.key} 的鞋段不应进入 outfitSections`);
+      assert.doesNotMatch(sec.tags, footwearRe, `${entry.key}/${sec.title} 服饰段不得混入鞋类词`);
+    }
+  }
+
+  const hasumi = resolveCharacter("hasumi", { backendId: "anima3.8b", loraFamily: "anima" }, "默认服装");
+  assert.ok(hasumi?.lora);
+  assert.doesNotMatch(hasumi.inject, footwearRe);
+  const wisadel = resolveCharacter("wisadel", { backendId: "anima3.8b", loraFamily: "anima" }, "Supernova");
+  assert.ok(wisadel?.lora);
+  assert.doesNotMatch(wisadel.inject, footwearRe);
 });

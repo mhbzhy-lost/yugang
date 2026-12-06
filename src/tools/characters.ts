@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 
-export type EntryGroup = "aigirls" | "honkai3rd" | "style";
+export type EntryGroup = "aigirls" | "honkai3rd" | "bluearchive" | "arknights" | "style";
 
 export interface CharacterSection {
   readonly title: string;
@@ -61,13 +61,19 @@ export interface CharacterEntry {
   readonly loras?: Readonly<Record<string, LoraVariant>>;
 }
 
-const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "style"];
+const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "style"];
 const KEY_RE = /^[a-z][a-z0-9_]*$/;
 const LORA_KEY_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const LORA_FILE_RE = /^[\w .@()-]+\.safetensors$/;
 const WEIGHT_MIN = 0.4;
 const WEIGHT_MAX = 1.1;
-const FILES = ["./tags/ai-girls.json", "./tags/honkai3rd.json", "./tags/styles.json"] as const;
+const FILES = [
+  "./tags/ai-girls.json",
+  "./tags/honkai3rd.json",
+  "./tags/blue-archive.json",
+  "./tags/arknights.json",
+  "./tags/styles.json",
+] as const;
 
 /** 归一化：全角转半角、小写、下划线/连字符/空白统一成单个空格。 */
 export function normalizeKey(raw: string): string {
@@ -235,12 +241,14 @@ function scored(raw: string): Array<{ entry: CharacterEntry; score: number }> {
   return CHARACTERS.map((entry) => {
     const hay = [entry.key, entry.name, ...entry.match].map(normalizeKey).filter((item) => item.length >= 2);
     const coverage = tokens.length === 0 ? 0 : tokens.filter((token) => hay.some((item) => item.includes(token))).length / tokens.length;
-    // 近似匹配只接受 1–2 个编辑（错字/缩写）；否则短词会互相误配（garden 与 eden 只差 3 步也不算）。
+    // 近似匹配只接受少量编辑（≤4 字最多 1 步，≥5 字最多 2 步），防止短词互相误配（如 wing 误配 hina、garden 误配 eden）。
     const closest = normalized.length < 2 || hay.length === 0
       ? 0
       : Math.max(...hay.map((item) => {
+        const maxLen = Math.max(normalized.length, item.length);
+        const maxDist = maxLen <= 4 ? 1 : 2;
         const distance = levenshtein(normalized, item);
-        return distance <= 2 ? 1 - distance / Math.max(normalized.length, item.length) : 0;
+        return distance <= maxDist ? 1 - distance / maxLen : 0;
       }));
     return { entry, score: Math.max(coverage, closest) };
   }).sort((a, b) => b.score - a.score);
@@ -277,9 +285,14 @@ export function isBaseSection(section: CharacterSection): boolean {
   return /^(触发词|基础外观)/.test(normalizeSectionKey(section.title));
 }
 
-/** 可选服装 / 形态段：跳过基础身份段，保持词表顺序。 */
+/** 仅承载鞋 / 脚部提示词的独立段（标题以「鞋」开头），避免强制拼进服饰段导致构图锁死全身。 */
+export function isFootwearSection(section: CharacterSection): boolean {
+  return /^鞋/.test(normalizeSectionKey(section.title));
+}
+
+/** 可选服装 / 形态段：跳过基础身份段与独立鞋段，保持词表顺序。 */
 export function outfitSections(entry: CharacterEntry): readonly CharacterSection[] {
-  return entry.sections.filter((section) => !isBaseSection(section));
+  return entry.sections.filter((section) => !isBaseSection(section) && !isFootwearSection(section));
 }
 
 /** 可选服装名列表（标题原样，保留 ♪ ♥ 等装饰）。 */

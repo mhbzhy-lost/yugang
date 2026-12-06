@@ -1,0 +1,829 @@
+[
+  {
+    "key": "kaltsit",
+    "group": "arknights",
+    "name": "凯尔希·思衡托（明日方舟）",
+    "lora": "kaltsit_esperanta.safetensors",
+    "inject": "arknights:kal'tsit_esperanta, cat ears, grey hair, long hair, green eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2585162?modelVersionId=3116788",
+    "match": [
+      "kaltsit",
+      "kal'tsit",
+      "凯尔希",
+      "凯尔希思衡托",
+      "思衡托",
+      "ケルシー",
+      "kal'tsit (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "arknights:kal'tsit_esperanta, cat ears, grey hair, long hair, green eyes"
+      },
+      {
+        "title": "思衡托皮肤",
+        "alias": ["esperanta", "默认", "默认服装", "原皮"],
+        "tags": "white coat, black dress, green accents, collar, long sleeves"
+      }
+    ]
+  },
+  {
+    "key": "wisadel",
+    "group": "arknights",
+    "name": "维什戴尔（明日方舟 · 2 套）",
+    "lora": "wisadel_anima_v1.safetensors",
+    "inject": "wisadelak, short silver-white hair, red horns, orange eyes, demon tail, black wings",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2924684?modelVersionId=3309402",
+    "match": [
+      "wisadel",
+      "wiš'adel",
+      "wis'adel",
+      "维什戴尔",
+      "ウィシャデル",
+      "wisadelak"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "wisadelak, short silver-white hair, red horns, orange eyes, demon tail, black wings"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "baseout", "默认", "原皮"],
+        "tags": "baseout, red jacket, open jacket, crop top, black shorts, belt"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "black boots"
+      },
+      {
+        "title": "Supernova",
+        "alias": ["novaout", "超新星", "皮肤"],
+        "tags": "novaout, black dress, black shirt, short sleeves, torn clothes, fingerless gloves, torn pantyhose"
+      },
+      {
+        "title": "鞋 / Supernova",
+        "tags": "black boots"
+      }
+    ]
+  },
+  {
+    "key": "surtr",
+    "group": "arknights",
+    "name": "史尔特尔（明日方舟）",
+    "lora": "Surtr_(Arknights)-Arknights-variant-277-anima-v1.safetensors",
+    "inject": "surtr (arknights), red hair, long hair, hair between eyes, purple eyes, horns, demon horns",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2812183?modelVersionId=3171419",
+    "match": [
+      "surtr",
+      "史尔特尔",
+      "42姐",
+      "スルト",
+      "surtr (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "surtr (arknights), red hair, long hair, hair between eyes, purple eyes, horns, demon horns"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black dress, long sleeves, black gloves, detached collar, shirt, detached sleeves, black jacket, black thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "suzuran",
+    "group": "arknights",
+    "name": "铃兰（明日方舟）",
+    "lora": "Suzuran_(Arknights)-Arknights-variant-273-anima-v1.safetensors",
+    "inject": "suzuran (arknights), animal ears, fox ears, fox girl, tail, fox tail, blonde hair, green eyes",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2812192?modelVersionId=3171428",
+    "match": [
+      "suzuran",
+      "铃兰",
+      "スズラン",
+      "suzuran (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "suzuran (arknights), animal ears, fox ears, fox girl, tail, fox tail, blonde hair, green eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "long sleeves, skirt, white shirt, dress, black gloves, neck ribbon, white pantyhose, red ribbon"
+      }
+    ]
+  },
+  {
+    "key": "exusiai",
+    "group": "arknights",
+    "name": "能天使（明日方舟）",
+    "lora": "Exusiai_(Arknights)-Arknights-variant-276-anima-v1.safetensors",
+    "inject": "exusiai (arknights), red hair, short hair, hair over one eye, orange eyes, yellow eyes",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2812185?modelVersionId=3171421",
+    "match": [
+      "exusiai",
+      "能天使",
+      "阿能",
+      "エクシア",
+      "exusiai (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "exusiai (arknights), red hair, short hair, hair over one eye, orange eyes, yellow eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black gloves, fingerless gloves, white jacket, long sleeves, black jacket, black pantyhose, shorts, white shirt"
+      }
+    ]
+  },
+  {
+    "key": "ines",
+    "group": "arknights",
+    "name": "伊内丝（明日方舟 · 3 套）",
+    "lora": "ines_anima_v1.safetensors",
+    "inject": "inesak, very long black hair, yellow eyes, black horns, red-tipped horns",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2938289?modelVersionId=3326346",
+    "match": [
+      "ines",
+      "伊内丝",
+      "イネス",
+      "inesak",
+      "ines (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "inesak, very long black hair, yellow eyes, black horns, red-tipped horns"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "baseout", "默认", "原皮"],
+        "tags": "baseout, black dress, black skirt, detached sleeves, bare shoulders, belt"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "black knee boots"
+      },
+      {
+        "title": "Melodic Flutter",
+        "alias": ["melodicout", "旋律", "礼服"],
+        "tags": "melodicout, black dress, off-shoulder dress, black gloves, elbow gloves, veil"
+      },
+      {
+        "title": "Under the Flaming Dome",
+        "alias": ["flamingout", "燃穹", "战甲"],
+        "tags": "flamingout, armor, shoulder armor, navel cutout, red choker, white skirt, white gloves"
+      }
+    ]
+  },
+  {
+    "key": "w_arknights",
+    "group": "arknights",
+    "name": "W（明日方舟）",
+    "lora": "W_(Arknights)-Arknights-variant-279-anima-v1.safetensors",
+    "inject": "w (arknights), grey hair, short hair, antenna hair, ahoge, horns, demon horns, tail",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2812180?modelVersionId=3171414",
+    "match": [
+      "w arknights",
+      "w (arknights)",
+      "明日方舟w",
+      "w 明日方舟"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "w (arknights), grey hair, short hair, antenna hair, ahoge, horns, demon horns, tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black jacket, black gloves, fingerless gloves, open jacket, long sleeves, grey shirt, black pantyhose, black skirt"
+      }
+    ]
+  },
+  {
+    "key": "vulpisfoglia",
+    "group": "arknights",
+    "name": "忍冬（明日方舟）",
+    "lora": "vulpisfoglia_anima.safetensors",
+    "inject": "vulpisfoglia, fox ears, fox tail, blonde hair, long hair, green eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3001217?modelVersionId=3404438",
+    "match": [
+      "vulpisfoglia",
+      "忍冬",
+      "スイカズラ",
+      "vulpisfoglia (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "vulpisfoglia, fox ears, fox tail, blonde hair, long hair, green eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black coat, white shirt, black gloves, belt, dark skirt"
+      }
+    ]
+  },
+  {
+    "key": "angelina_wish",
+    "group": "arknights",
+    "name": "安洁莉娜·予愿（明日方舟）",
+    "lora": "Angelina the mellow wish_v1.safetensors",
+    "inject": "Angelina the mellow wish \\(arknights\\), fox tail, brown hair, long hair, green eyes",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2817330?modelVersionId=3177700",
+    "match": [
+      "angelina",
+      "angelina wish",
+      "安洁莉娜",
+      "予愿安洁莉娜",
+      "洁哥",
+      "アンジェリーナ",
+      "angelina (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "Angelina the mellow wish \\(arknights\\), fox tail, brown hair, long hair, green eyes"
+      },
+      {
+        "title": "予愿服装",
+        "alias": ["mellow wish", "默认", "默认服装", "予愿"],
+        "tags": "hairband, black gloves, white dress, red jacket, black thighhighs"
+      },
+      {
+        "title": "鞋 / 予愿服装",
+        "tags": "black footwear"
+      }
+    ]
+  },
+  {
+    "key": "typhoeus",
+    "group": "arknights",
+    "name": "提丰·终末地 / Typhoeus（终末地）",
+    "lora": "typhoeus_anima_v3.safetensors",
+    "inject": "typhoeus \\(arknights: endfield\\), lavender hair, twin drills, pink eyes, curved black horns, tail",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2880431?modelVersionId=3405521",
+    "match": [
+      "typhoeus",
+      "蒂芙奥斯",
+      "ティフォロス",
+      "typhoeus (arknights: endfield)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "typhoeus \\(arknights: endfield\\), lavender hair, twin drills, pink eyes, curved black horns, tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black hairband, headgear, bare shoulders, shirt, detached sleeves, long sleeves, black gloves, black overskirt, shorts, black thighhighs"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "boots"
+      }
+    ]
+  },
+  {
+    "key": "si_endfield",
+    "group": "arknights",
+    "name": "司 / Si（终末地）",
+    "lora": "si_anima_v2.safetensors",
+    "inject": "si \\(arknights: endfield\\), long green hair, black hair streak, double bun, blue eyes, pointy ears, dragon horns, dragon tail",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2834394?modelVersionId=3405526",
+    "match": [
+      "si endfield",
+      "スー",
+      "si (arknights: endfield)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "si \\(arknights: endfield\\), long green hair, black hair streak, double bun, blue eyes, pointy ears, dragon horns, dragon tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "hairband, hair ornament, earrings, jewelry, white dress, sleeveless dress, bare shoulders, cleavage, clothing cutout, detached sleeves, gloves"
+      }
+    ]
+  },
+  {
+    "key": "mifu",
+    "group": "arknights",
+    "name": "弥芙 / Mi Fu（终末地）",
+    "lora": "mifu_anima_v3.safetensors",
+    "inject": "mifuendfield, blue horns, pointy ears, pink hair, pink eyes, hair over one eye, hair intakes, mole under eye, mole on breast, tail",
+    "weight": 0.95,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2682502?modelVersionId=3219148",
+    "match": [
+      "mifu",
+      "mi fu",
+      "弥芙",
+      "ミ・フ",
+      "mifuendfield",
+      "mi fu (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "mifuendfield, blue horns, pointy ears, pink hair, pink eyes, hair over one eye, hair intakes, mole under eye, mole on breast, tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "white jacket, red shirt, black skirt, green thighhighs, red gloves, fingerless gloves"
+      }
+    ]
+  },
+  {
+    "key": "zhuangfangyi",
+    "group": "arknights",
+    "name": "庄方宜（终末地）",
+    "lora": "zhuangfangyi_anima_v1.safetensors",
+    "inject": "zhuangfangyi, red dragon horns, pointy ears, green eyes, long black hair, dragon tail",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2843506?modelVersionId=3210194",
+    "match": [
+      "zhuangfangyi",
+      "zhuang fangyi",
+      "庄方宜",
+      "ゾアン・ファンイ",
+      "zhuang fangyi (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "zhuangfangyi, red dragon horns, pointy ears, green eyes, long black hair, dragon tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "bare shoulders, black gloves, elbow gloves, detached sleeves, green pants, hair ornament"
+      }
+    ]
+  },
+  {
+    "key": "liino",
+    "group": "arknights",
+    "name": "莉诺 / Liino（终末地）",
+    "lora": "liino_anima_v1.safetensors",
+    "inject": "liinoendfield, star-shaped pupils, purple eyes, horns, pointy ears, demon tail",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2841248?modelVersionId=3207342",
+    "match": [
+      "liino",
+      "莉诺",
+      "リーノ",
+      "liinoendfield",
+      "liino (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "liinoendfield, star-shaped pupils, purple eyes, horns, pointy ears, demon tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "舞台服"],
+        "tags": "blue dress, strapless bustier, orange strap, brown thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "arcane_endfield",
+    "group": "arknights",
+    "name": "奥克吉 / 李知言（终末地）",
+    "lora": "arcane_anima_v2.safetensors",
+    "inject": "arcaneendfield, forehead mark, head wings, bird ears, white-grey hair, blue eyes",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2696000?modelVersionId=3201375",
+    "match": [
+      "arcane",
+      "arcane endfield",
+      "奥克吉",
+      "李知言",
+      "オクギ",
+      "arcaneendfield"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "arcaneendfield, forehead mark, head wings, bird ears, white-grey hair, blue eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮", "战术服"],
+        "tags": "black clothes, long coat, red thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "perlica",
+    "group": "arknights",
+    "name": "佩丽卡（终末地）",
+    "lora": "perlica_anima_v1.safetensors",
+    "inject": "perlicaendfield, pale blonde hair, long hair, blunt bangs, bird ears, blue eyes",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2982519?modelVersionId=3381110",
+    "match": [
+      "perlica",
+      "佩丽卡",
+      "ペリカ",
+      "perlicaendfield",
+      "perlica (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "perlicaendfield, pale blonde hair, long hair, blunt bangs, bird ears, blue eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "white dress, sleeveless dress, white jacket, open jacket, off shoulder, long sleeves, black gloves, black pantyhose, belt"
+      }
+    ]
+  },
+  {
+    "key": "yvonne",
+    "group": "arknights",
+    "name": "伊冯（终末地）",
+    "lora": "yvonne_anima_v1.safetensors",
+    "inject": "yvonneendfield, very long pink hair, hair intakes, dragon horns, pointy ears, blue eyes, dragon tail",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2929999?modelVersionId=3315985",
+    "match": [
+      "yvonne",
+      "伊冯",
+      "イヴォンヌ",
+      "yvonneendfield",
+      "yvonne (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "yvonneendfield, very long pink hair, hair intakes, dragon horns, pointy ears, blue eyes, dragon tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "crop top, bare shoulders, detached sleeves, black gloves, white pants, midriff"
+      }
+    ]
+  },
+  {
+    "key": "endministrator_f",
+    "group": "arknights",
+    "name": "女管理员（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "female endministrator \\(arknights\\), black hair, long hair, grey eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "female endministrator",
+      "女管理员",
+      "终末地女管",
+      "女管",
+      "female endministrator (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "female endministrator \\(arknights\\), black hair, long hair, grey eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black mask, black jacket, yellow accents, black shorts, black thighhighs, black gloves"
+      }
+    ]
+  },
+  {
+    "key": "chen_qianyu",
+    "group": "arknights",
+    "name": "陈千语（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "chen qianyu \\(arknights\\), dark blue hair, ponytail, dragon horns, dragon tail, amber eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "chen qianyu",
+      "陈千语",
+      "千语",
+      "chen qianyu (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "chen qianyu \\(arknights\\), dark blue hair, ponytail, dragon horns, dragon tail, amber eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "white jacket, black shirt, red accents, black shorts, black gloves, belt"
+      }
+    ]
+  },
+  {
+    "key": "laevatain",
+    "group": "arknights",
+    "name": "莱万汀（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "laevatain \\(arknights\\), red hair, long hair, purple eyes, demon horns",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "laevatain",
+      "莱万汀",
+      "laevatain (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "laevatain \\(arknights\\), red hair, long hair, purple eyes, demon horns"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black jacket, black dress, red accents, black gloves, black thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "gilberta",
+    "group": "arknights",
+    "name": "洁尔佩塔（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "gilberta \\(arknights\\), brown hair, long hair, fox ears, fox tail, green eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "gilberta",
+      "洁尔佩塔",
+      "gilberta (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "gilberta \\(arknights\\), brown hair, long hair, fox ears, fox tail, green eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "white jacket, yellow accents, black skirt, black thighhighs, gloves"
+      }
+    ]
+  },
+  {
+    "key": "avywenna",
+    "group": "arknights",
+    "name": "艾维文娜（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "avywenna \\(arknights\\), blonde hair, long hair, rabbit ears, blue eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "avywenna",
+      "艾维文娜",
+      "avywenna (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "avywenna \\(arknights\\), blonde hair, long hair, rabbit ears, blue eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "white coat, black bodysuit, yellow accents, gloves, black thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "xaihi",
+    "group": "arknights",
+    "name": "赛希（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "xaihi \\(arknights\\), white hair, short hair, purple eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "xaihi",
+      "赛希",
+      "xaihi (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "xaihi \\(arknights\\), white hair, short hair, purple eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "hood, white cloak, black dress, detached sleeves, thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "snowshine",
+    "group": "arknights",
+    "name": "昼雪（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "snowshine \\(arknights\\), white hair, bear ears, blue eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "snowshine",
+      "昼雪",
+      "snowshine (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "snowshine \\(arknights\\), white hair, bear ears, blue eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "yellow jacket, fur trim, white shirt, black pants, gloves"
+      }
+    ]
+  },
+  {
+    "key": "ardelia",
+    "group": "arknights",
+    "name": "艾尔黛拉（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "ardelia \\(arknights\\), pink hair, long hair, sheep horns, green eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "ardelia",
+      "艾尔黛拉",
+      "ardelia (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "ardelia \\(arknights\\), pink hair, long hair, sheep horns, green eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "white dress, cardigan, floral ornaments, pantyhose"
+      }
+    ]
+  },
+  {
+    "key": "last_rite",
+    "group": "arknights",
+    "name": "别礼（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "last rite \\(arknights\\), blue hair, long hair, horns, pale skin, blue eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "last rite",
+      "别礼",
+      "last rite (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "last rite \\(arknights\\), blue hair, long hair, horns, pale skin, blue eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "dark coat, white dress, fur trim, gloves, thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "tangtang",
+    "group": "arknights",
+    "name": "汤汤（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "tangtang \\(arknights\\), black hair, hair buns, horns, tail",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "tangtang",
+      "汤汤",
+      "tangtang (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "tangtang \\(arknights\\), black hair, hair buns, horns, tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "chinese clothes, jacket, shorts, belt"
+      }
+    ]
+  },
+  {
+    "key": "rossi",
+    "group": "arknights",
+    "name": "罗茜（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "rossi \\(arknights\\), red hair, wolf ears, wolf tail, amber eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "rossi",
+      "罗茜",
+      "rossi (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "rossi \\(arknights\\), red hair, wolf ears, wolf tail, amber eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "jacket, shirt, shorts, gloves, belt"
+      }
+    ]
+  },
+  {
+    "key": "nefarith",
+    "group": "arknights",
+    "name": "内法里斯（终末地 · 合集）",
+    "lora": "anima_arknights_endfield_v4.safetensors",
+    "inject": "nefarith \\(arknights\\), white hair, long hair, horns, yellow eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
+    "match": [
+      "nefarith",
+      "内法里斯",
+      "nefarith (arknights)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "nefarith \\(arknights\\), white hair, long hair, horns, yellow eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "dark dress, cloak, gloves, belt"
+      }
+    ]
+  }
+]

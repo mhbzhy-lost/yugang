@@ -1,0 +1,591 @@
+[
+  {
+    "key": "hasumi",
+    "group": "bluearchive",
+    "name": "羽川莲见（碧蓝档案 · 3 套）",
+    "lora": "Hoseki_BlueArchive_HasumiHanekawa_AnimaBaseV1_v1.safetensors",
+    "inject": "1girl, huge breasts, mole under eye, red halo, low wings, large wings, black wings, red eyes, black hair, hair between eyes, very long hair",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/1139135?modelVersionId=3470107",
+    "match": [
+      "hasumi",
+      "hasumi hanekawa",
+      "羽川莲见",
+      "莲见",
+      "羽川ハスミ",
+      "ハスミ",
+      "hasumi (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "1girl, huge breasts, mole under eye, red halo, low wings, large wings, black wings, red eyes, black hair, hair between eyes, very long hair"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮", "制服"],
+        "tags": "black choker, white sailor collar, black serafuku, red neckerchief, long sleeves, midriff peek, black skirt, pleated skirt, long skirt, side slit, half gloves, black gloves, black garter belt, black thighhighs, lace-trimmed thighhighs"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "black shoes, block heels"
+      },
+      {
+        "title": "泳装",
+        "alias": ["swimsuit", "水着", "比基尼"],
+        "tags": "single side bun, pendant choker, black bikini, highleg bikini, front-tie bikini top, side-tie bikini bottom, thigh strap"
+      },
+      {
+        "title": "体操服",
+        "alias": ["gym", "track", "运动服"],
+        "tags": "ponytail, black choker, two-tone jacket, blue jacket, white jacket, open jacket, partially unzipped, white shirt, short shorts, two-tone shorts, blue shorts, white shorts"
+      },
+      {
+        "title": "体操服（无外套）",
+        "alias": ["gym no jacket", "体操服无外套", "运动服无外套"],
+        "tags": "ponytail, black choker, white shirt, short shorts, two-tone shorts, blue shorts, white shorts"
+      },
+      {
+        "title": "鞋 / 体操服",
+        "tags": "black sneakers"
+      }
+    ]
+  },
+  {
+    "key": "yukari_ba",
+    "group": "bluearchive",
+    "name": "勘解由小路紫（碧蓝档案 · 2 套）",
+    "lora": "Hoseki_BlueArchive_YukariKadenokouji_AnimaBaseV1_v1.safetensors",
+    "inject": "1girl, large breasts, skin fang, purple halo, red eyeshadow, short eyebrows, purple eyes, purple hair, parted bangs, very long hair",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/1424433?modelVersionId=3418186",
+    "match": [
+      "yukari ba",
+      "yukari kadenokouji",
+      "勘解由小路紫",
+      "勘解由小路 ユカリ",
+      "ユカリ",
+      "yukari (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "1girl, large breasts, skin fang, purple halo, red eyeshadow, short eyebrows, purple eyes, purple hair, parted bangs, very long hair"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "hair flower, blue haori, wide sleeves, white sailor collar, red neckerchief, white shirt, midriff peek, blue skirt, pleated skirt, white socks"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "blue sandals"
+      },
+      {
+        "title": "泳装",
+        "alias": ["swimsuit", "水着", "比基尼"],
+        "tags": "high ponytail, hair ornament, teardrop earrings, eyewear on head, purple-framed eyewear, swimsuit cover-up, see-through, halterneck, criss-cross halter, o-ring bikini, black bikini, thigh strap, multiple bracelets"
+      }
+    ]
+  },
+  {
+    "key": "yuuka",
+    "group": "bluearchive",
+    "name": "早濑优香（碧蓝档案 · 6 套）",
+    "lora": "Hoseki_BlueArchive_YuukaHayase_AnimaBaseV1_v1.safetensors",
+    "inject": "1girl, black halo, mechanical halo, medium breasts, blue eyes, red pupils, blue hair, parted bangs, sidelocks, long hair",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2835907?modelVersionId=3200660",
+    "match": [
+      "yuuka",
+      "yuuka hayase",
+      "早濑优香",
+      "优香",
+      "早瀬ユウカ",
+      "ユウカ",
+      "yuuka (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "1girl, black halo, mechanical halo, medium breasts, blue eyes, red pupils, blue hair, parted bangs, sidelocks, long hair"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮", "制服"],
+        "tags": "two side up, triangle hair ornament, hooded jacket, two-sided jacket, white jacket, blue jacket, off-shoulder jacket, open jacket, id card, white belt, belt pouch, black blazer, blue necktie, white shirt, collared shirt, black skirt, pleated skirt, miniskirt, black half gloves"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "black ankle boots"
+      },
+      {
+        "title": "体操服",
+        "alias": ["track", "gym", "运动服"],
+        "tags": "half updo, ponytail, sticker on face, star sticker, blue track jacket, partially unzipped, off-shoulder jacket, lanyard, id card, blue shirt, blue buruma"
+      },
+      {
+        "title": "鞋 / 体操服",
+        "tags": "blue sneakers"
+      },
+      {
+        "title": "睡衣",
+        "alias": ["pajamas", "居家服"],
+        "tags": "messy hair, cowlick, white bow hairband, print pajamas, cat print, blue shirt, short sleeves, blue shorts"
+      },
+      {
+        "title": "鞋 / 睡衣",
+        "tags": "footwear bow, white slippers"
+      },
+      {
+        "title": "C108 泳装",
+        "alias": ["c108 swimsuit", "swimsuit", "泳装", "比基尼"],
+        "tags": "folded ponytail, layered bikini, polka dot bikini, ruffle bikini, two-tone bikini, white bikini, black bikini, side-tie bikini bottom"
+      },
+      {
+        "title": "偶像装",
+        "alias": ["idol", "mischievous straight", "偶像"],
+        "tags": "two side up, triangle hair ornament, ribbon choker, blue choker, blue sailor collar, white cropped shirt, sleeveless shirt, double-breasted, blue corset, blue waist ribbon, layered skirt, pleated skirt, frilled skirt, two-tone skirt, white skirt, blue skirt, sleeve ribbon, detached sleeves, white sleeves"
+      },
+      {
+        "title": "鞋 / 偶像装",
+        "tags": "two-tone boots, footwear ribbon, white boots, blue boots"
+      },
+      {
+        "title": "舰长服",
+        "alias": ["utnapishtim operator", "operator", "舰长"],
+        "tags": "two side up, triangle hair ornament, garrison cap, two-tone hat, black hat, white hat, black necktie, short necktie, white sailor dress, collared dress, pencil dress, short dress, puffy short sleeves, half gloves, two-sided gloves, white gloves, black gloves"
+      },
+      {
+        "title": "鞋 / 舰长服",
+        "tags": "white boots, high heel boots"
+      }
+    ]
+  },
+  {
+    "key": "mika",
+    "group": "bluearchive",
+    "name": "圣园未花（碧蓝档案 · 3 套）",
+    "lora": "Misono_Mika_-_Blue_Archive_Anima_epoch_10.safetensors",
+    "inject": "1girl, solo, long pink hair, single side hair bun, bangs, hair ornament, hair flower, yellow eyes, wings, halo",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2234156?modelVersionId=3033442",
+    "match": [
+      "mika",
+      "misono mika",
+      "圣园未花",
+      "未花",
+      "聖園ミカ",
+      "ミカ",
+      "mika (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "1girl, solo, long pink hair, single side hair bun, bangs, hair ornament, hair flower, yellow eyes, wings, halo"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮", "礼服"],
+        "tags": "white dress, white capelet, sleeveless, wrist scrunchie, white pantyhose, crescent, blue bow, frills"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "high heels"
+      },
+      {
+        "title": "体操服",
+        "alias": ["gym", "gym clothes", "运动服"],
+        "tags": "jacket, track jacket, shorts, scrunchie, double bun, long sleeves, sidelocks, bare legs, alternate costume"
+      },
+      {
+        "title": "鞋 / 体操服",
+        "tags": "shoes, sneakers"
+      },
+      {
+        "title": "泳装",
+        "alias": ["swimsuit", "水着", "比基尼"],
+        "tags": "swimsuit, white frilled bikini, white choker"
+      }
+    ]
+  },
+  {
+    "key": "hina",
+    "group": "bluearchive",
+    "name": "空崎日奈（碧蓝档案）",
+    "lora": "Sorasaki_Hina-Blue_Archive-anima-v1.safetensors",
+    "inject": "hina (blue archive), long hair, very long hair, white hair, purple eyes, horns, demon horns, demon girl",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2790332?modelVersionId=3144402",
+    "match": [
+      "hina",
+      "sorasaki hina",
+      "空崎日奈",
+      "日奈",
+      "空崎ヒナ",
+      "ヒナ",
+      "hina (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "hina (blue archive), long hair, very long hair, white hair, purple eyes, horns, demon horns, demon girl"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮", "制服"],
+        "tags": "long sleeves, dress, black gloves, black skirt, coat, white shirt, black thighhighs, jacket"
+      }
+    ]
+  },
+  {
+    "key": "seia",
+    "group": "bluearchive",
+    "name": "百合园圣娅（碧蓝档案）",
+    "lora": "Seia_(Blue_Archive)-Blue_Archive-variant-10476-anima-v1.safetensors",
+    "inject": "seia (blue archive), animal ears, fox ears, fox girl, animal ear fluff, extra ears, blonde hair, long hair",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2924214?modelVersionId=3308824",
+    "match": [
+      "seia",
+      "yurizono seia",
+      "百合园圣娅",
+      "圣娅",
+      "百合園セイア",
+      "セイア",
+      "seia (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "seia (blue archive), animal ears, fox ears, fox girl, animal ear fluff, extra ears, blonde hair, long hair"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "visor cap, detached sleeves, white dress, long sleeves, sleeves past wrists, sleeves past fingers, yellow jacket, pantyhose"
+      }
+    ]
+  },
+  {
+    "key": "nagisa",
+    "group": "bluearchive",
+    "name": "桐藤渚（碧蓝档案 · 2 套）",
+    "lora": "Kirifuji Nagisa - Blue Archive_Epoch_10.safetensors",
+    "inject": "1girl, solo, wings, braids, yellow eyes, halo, long hair, bangs, hair flower, hair ornaments",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/1966296?modelVersionId=3062010",
+    "match": [
+      "nagisa",
+      "kirifuji nagisa",
+      "桐藤渚",
+      "渚",
+      "桐藤ナギサ",
+      "ナギサ",
+      "nagisa (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "1girl, solo, wings, braids, yellow eyes, halo, long hair, bangs, hair flower, hair ornaments"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮", "制服"],
+        "tags": "school uniform, sailor collar, long sleeves, neckerchief, pantyhose, dress"
+      },
+      {
+        "title": "泳装",
+        "alias": ["swimsuit", "水着"],
+        "tags": "black one-piece swimsuit, necklace, bracelet, ponytail, sunglasses"
+      }
+    ]
+  },
+  {
+    "key": "hifumi",
+    "group": "bluearchive",
+    "name": "阿慈谷日步美（碧蓝档案 · 3 套）",
+    "lora": "hifumi_anima_v1.safetensors",
+    "inject": "hifumi \\(blue archive\\), light brown hair, long hair, amber eyes, yellow halo, winged halo",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3022131?modelVersionId=3431678",
+    "match": [
+      "hifumi",
+      "ajitani hifumi",
+      "阿慈谷日步美",
+      "日步美",
+      "阿慈谷ヒフミ",
+      "ヒフミ",
+      "hifumi (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "hifumi \\(blue archive\\), light brown hair, long hair, amber eyes, yellow halo, winged halo"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮", "制服"],
+        "tags": "low twintails, hair ornament, school uniform, serafuku, white cardigan, blue sailor collar, yellow bow, pleated skirt, blue skirt, black pantyhose, backpack"
+      },
+      {
+        "title": "泳装",
+        "alias": ["swimsuit", "水着", "比基尼"],
+        "tags": "hifumi \\(swimsuit\\) \\(blue archive\\), low twintails, eyewear on head, sunglasses, round eyewear, white bikini, frilled bikini, ribbon-trimmed bikini, off-shoulder bikini, side-tie bikini bottom"
+      },
+      {
+        "title": "赛车女郎",
+        "alias": ["racing", "race queen", "赛车服"],
+        "tags": "hifumi \\(racing\\) \\(blue archive\\), black hairband, race queen, black dress, short dress, black gloves, elbow gloves, asymmetrical gloves, choker, armband, headset, thighhighs, mismatched legwear"
+      }
+    ]
+  },
+  {
+    "key": "rio",
+    "group": "bluearchive",
+    "name": "调月莉音（碧蓝档案 · 2 套）",
+    "lora": "rio_(winter)_(blue_archive)_anima_uma_v1.safetensors",
+    "inject": "rio \\(blue archive\\), black halo, long hair, straight hair, black hair, red eyes",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2706539?modelVersionId=3413107",
+    "match": [
+      "rio",
+      "tsukatsuki rio",
+      "调月莉音",
+      "莉音",
+      "調月リオ",
+      "リオ",
+      "rio (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "rio \\(blue archive\\), black halo, long hair, straight hair, black hair, red eyes"
+      },
+      {
+        "title": "冬装",
+        "alias": ["winter", "默认", "默认服装"],
+        "tags": "rio \\(winter\\) \\(blue archive\\), black coat, white turtleneck, black gloves, black pantyhose"
+      },
+      {
+        "title": "鞋 / 冬装",
+        "tags": "black boots"
+      },
+      {
+        "title": "临战",
+        "alias": ["armed", "紧身衣", "战斗服"],
+        "tags": "rio \\(armed\\) \\(blue archive\\), black bodysuit, skin tight, cleavage"
+      }
+    ]
+  },
+  {
+    "key": "arisu",
+    "group": "bluearchive",
+    "name": "天童爱丽丝（碧蓝档案 · 3 套）",
+    "lora": "aris_(winter)_(blue_archive)_anima_uma_v1.safetensors",
+    "inject": "aris \\(blue archive\\), very long hair, black hair, blue eyes, blue halo",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2778657?modelVersionId=3332978",
+    "match": [
+      "arisu",
+      "aris",
+      "tendou arisu",
+      "天童爱丽丝",
+      "爱丽丝",
+      "天童アリス",
+      "アリス",
+      "aris (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "aris \\(blue archive\\), very long hair, black hair, blue eyes, blue halo"
+      },
+      {
+        "title": "冬装",
+        "alias": ["winter", "默认", "默认服装"],
+        "tags": "aris \\(winter\\) \\(blue archive\\), single braid, earmuffs, plaid scarf, beige coat, white skirt, black bag, beige mittens, black pantyhose"
+      },
+      {
+        "title": "鞋 / 冬装",
+        "tags": "beige boots"
+      },
+      {
+        "title": "临战",
+        "alias": ["armed", "战斗服"],
+        "tags": "aris \\(armed\\) \\(blue archive\\), halo, headgear, leotard, black thighhighs, two-tone gloves, mechanical arms, mechanical legs, mechanical wings"
+      },
+      {
+        "title": "C108 泳装",
+        "alias": ["c108 swimsuit", "swimsuit", "泳装"],
+        "tags": "aris \\(c108 swimsuit\\) \\(blue archive\\), mechanical halo, low double bun, one-piece swimsuit"
+      }
+    ]
+  },
+  {
+    "key": "toki",
+    "group": "bluearchive",
+    "name": "飞鸟马时（碧蓝档案 · 临战）",
+    "lora": "toki_armed_v1.safetensors",
+    "inject": "toki \\(armed\\) \\(blue archive\\), blonde hair, blue eyes, halo",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2706708?modelVersionId=3040060",
+    "match": [
+      "toki",
+      "asuma toki",
+      "飞鸟马时",
+      "时",
+      "飛鳥馬トキ",
+      "トキ",
+      "toki (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "toki \\(armed\\) \\(blue archive\\), blonde hair, blue eyes, halo"
+      },
+      {
+        "title": "临战服装",
+        "alias": ["armed", "默认", "默认服装", "战斗服"],
+        "tags": "blue gloves, blue bodysuit, hooded jacket"
+      },
+      {
+        "title": "临战（脱外套）",
+        "alias": ["no jacket", "脱外套", "紧身衣"],
+        "tags": "blue gloves, blue bodysuit"
+      }
+    ]
+  },
+  {
+    "key": "kei",
+    "group": "bluearchive",
+    "name": "凯伊·新躯体（碧蓝档案 · 5 套）",
+    "lora": "kei_blue_archive.safetensors",
+    "inject": "kei \\(new body\\) \\(blue archive\\), white absurdly long hair, pink eyes, pink halo, black headband, black ribbons",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2653638?modelVersionId=2979694",
+    "match": [
+      "kei",
+      "kei new body",
+      "凯伊",
+      "柯伊",
+      "ケイ",
+      "kei (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "kei \\(new body\\) \\(blue archive\\), white absurdly long hair, pink eyes, pink halo, black headband, black ribbons"
+      },
+      {
+        "title": "校服",
+        "alias": ["school uniform", "默认", "默认服装", "制服"],
+        "tags": "kei \\(new body\\) \\(blue archive\\) \\(school uniform\\), white absurdly long hair, pink eyes, pink halo, black headband, black ribbons, blazer, suit, white jacket, pink jacket lining, open clothes, black vest, blue necktie, black bow, pleated skirt, black thighhighs"
+      },
+      {
+        "title": "鞋 / 校服",
+        "tags": "shoes"
+      },
+      {
+        "title": "睡衣",
+        "alias": ["pajamas", "居家服"],
+        "tags": "kei \\(new body\\) \\(blue archive\\) \\(pajamas\\), white absurdly long hair, pink eyes, pink halo, black headband, hair bow, black bow, pink pajamas"
+      },
+      {
+        "title": "女仆装",
+        "alias": ["maid", "女仆"],
+        "tags": "kei \\(new body\\) \\(blue archive\\) \\(maid\\), white absurdly long hair, pink eyes, pink halo, black headband, blue ribbon, black bow, maid outfit, pleated skirt, white thighhighs"
+      },
+      {
+        "title": "运动服",
+        "alias": ["sportswear", "体操服"],
+        "tags": "kei \\(new body\\) \\(blue archive\\) \\(sportswear\\), white absurdly long hair, pink eyes, pink halo, black bow, crop top, sports bra, white bra, dolphin shorts, bare legs, sportswear"
+      },
+      {
+        "title": "地雷系",
+        "alias": ["jirai kei", "私服"],
+        "tags": "kei \\(new body\\) \\(blue archive\\) \\(jirai kei\\), long white hair, red eyes, black headband, pink halo, pink blouse, black skirt, suspenders, carrying shoulder bag, casual outfit"
+      }
+    ]
+  },
+  {
+    "key": "hibiki",
+    "group": "bluearchive",
+    "name": "猫冢响（碧蓝档案）",
+    "lora": "NekozukaHibikiBlueArchive_ANIMAv1_v2.safetensors",
+    "inject": "h1b1k1, purple eyes, black hair, long hair, dog ears, dog tail, halo",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/753684?modelVersionId=3380170",
+    "match": [
+      "hibiki",
+      "nekozuka hibiki",
+      "猫冢响",
+      "响",
+      "猫塚ヒビキ",
+      "ヒビキ",
+      "hibiki (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "h1b1k1, purple eyes, black hair, long hair, dog ears, dog tail, halo"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black shirt, white jacket, open jacket, off-shoulder, black shorts, fishnet pantyhose, dog tags"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "boots"
+      }
+    ]
+  },
+  {
+    "key": "nozomi",
+    "group": "bluearchive",
+    "name": "橘望（碧蓝档案 · 抽签堂睡衣）",
+    "lora": "Nozomi - Kujibikido Anima Sqq V1.safetensors",
+    "inject": "nozomi \\(kujibikido\\) \\(blue archive\\), demon girl, demon tail, green halo",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2682693?modelVersionId=3012272",
+    "match": [
+      "nozomi",
+      "tachibana nozomi",
+      "橘望",
+      "望",
+      "橘ノゾミ",
+      "ノゾミ",
+      "nozomi (blue archive)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "nozomi \\(kujibikido\\) \\(blue archive\\), demon girl, demon tail, green halo"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "睡衣", "kujibikido"],
+        "tags": "hair scrunchie, blue ribbon, plaid shawl, blue nightgown"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "slippers"
+      }
+    ]
+  }
+]
