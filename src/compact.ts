@@ -73,9 +73,13 @@ export interface CompactorOptions {
   extract?: { models: Models; model: { provider: string; modelId: string }; prompts: PromptSet };
   /** conversation → 该会话当前人格名（memory doc key）。未找到时跳过记忆抽取但照常 reset。 */
   memoryKeyOf?: (conversationId: ConversationId) => string | undefined;
-  /** 人格名 + 会话 → 已知记忆（公共 doc 与该会话私有 doc 的合并渲染，事实行带 YYYY-MM 锚点，
- *  附 factId→subject 机械解析所需的行结构）；不给就当空白。 */
-  knownMemory?: (memoryKey: string, conversationId: ConversationId) => Promise<{ text: string; subjects: { subject: string; name: string }[] }>;
+  /** 人格名 + 会话 + 本页在场主体 → 已知记忆（公共 doc 与该会话私有 doc 的合并渲染，在场主体优先，
+   *  含人物事实、已记说法与已记卡片）；不给就当空白。 */
+  knownMemory?: (
+    memoryKey: string,
+    conversationId: ConversationId,
+    activeSubjects?: readonly string[],
+  ) => Promise<{ text: string; subjects: { subject: string; name: string }[] }>;
   /** 记忆落库入口（携带来源人格 + 经 harness 映射解析的来源 chatKey）。 */
   savePendingMemories?: (
     memoryKey: string,
@@ -176,10 +180,14 @@ export function createCompactor(options: CompactorOptions): Compactor {
         }
         if (memoryKey && options.extract && options.savePendingMemories) {
           try {
-            const known = options.knownMemory
-              ? await options.knownMemory(memoryKey, conversation.id)
-              : { text: "", subjects: [] };
             const memoryTranscript = renderMemoryTranscriptFromView(view);
+            const known = options.knownMemory
+              ? await options.knownMemory(
+                  memoryKey,
+                  conversation.id,
+                  memoryTranscript.subjects.map((entry) => entry.subject),
+                )
+              : { text: "", subjects: [] };
             const extractInput = {
               transcript: memoryTranscript.transcript,
               known: known.text,

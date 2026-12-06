@@ -6,7 +6,7 @@
  */
 import type { Harness } from "@earendil-works/pi-durable";
 import { createCompactor, MemoryExtractError, type Compactor } from "../compact.ts";
-import { aggregatePendingItems, isPatchEmpty, mergeMemoryStates, monthAnchor, newPendingId, splitPendingPatch, MEMORY_CAPS, MEMORY_PENDING_CAP } from "../memory/index.ts";
+import { aggregatePendingItems, isPatchEmpty, mergeMemoryStates, newPendingId, renderKnownMemoryForExtract, splitPendingPatch, MEMORY_PENDING_CAP } from "../memory/index.ts";
 import { privateMemoryKeyOf } from "../memory/scope.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
@@ -42,26 +42,13 @@ export function installCompactor(
     // 同主体事实去重），行格式与抽取器的机械解析同构：主体行「subject 昵称/昵称」、
     // 事实行「f-id YYYY-MM 事实」——SUPERSEDE 的 factId→subject 解析与 people 信号
     // 都从这份结构里机械读出。known 只喂给一次内部抽取请求，不写入会话。
-    knownMemory: async (memoryKey, conversationId) => {
+    knownMemory: async (memoryKey, conversationId, activeSubjects) => {
       const originChatKey = state.chatKeyByConversation.get(String(conversationId));
       const privKey = originChatKey ? privateMemoryKeyOf(memoryKey, originChatKey) : undefined;
       const pubSnap = await harness.snapshot(MemoryDoc, memoryKey, ctx);
       const privSnap = privKey !== undefined ? await harness.snapshot(MemoryPrivateDoc, privKey, ctx) : undefined;
       const merged = mergeMemoryStates(pubSnap, privSnap);
-      const subjects = Object.values(merged.people).map((person) => ({
-        subject: person.subject,
-        name: person.names[0] ?? person.subject,
-      }));
-      // 已知记忆只喂给一次内部抽取请求；总长封顶 knownChars；不写入 conversation、pi.user 或 handoff
-      const lines = Object.values(merged.people).flatMap((person) => [
-        `${person.subject} ${person.names.join("/")}`,
-        ...person.facts.filter((fact) => fact.invalidAt === undefined).map((fact) => `${fact.id} ${monthAnchor(fact.at)} ${fact.text}`),
-      ]);
-      const text = lines.reduce(
-        (out, line) => (out.length + line.length + 1 <= MEMORY_CAPS.knownChars ? `${out}${out ? "\n" : ""}${line}` : out),
-        "",
-      );
-      return { text, subjects };
+      return renderKnownMemoryForExtract(merged, activeSubjects);
     },
     // 只入待审库：patch 不直接 apply，主人批准后才进公共/私有 doc（审批闸硬约束）。
     // originChatKey 由 harness 的 conversation→chatKey 映射解析；同一 commit 内读改

@@ -141,7 +141,9 @@ function indexKnown(known: string): KnownIndex {
   const idToSubject = new Map<string, string>();
   let current: string | undefined;
   for (const line of known.split(/\r?\n/)) {
-    const first = line.trim().split(/\s+/)[0] ?? "";
+    const trimmed = line.trim();
+    if (trimmed === "[已记说法]" || trimmed === "[已记卡片]") break;
+    const first = trimmed.split(/\s+/)[0] ?? "";
     if (FACT_ID_RE.test(first)) {
       if (current !== undefined) idToSubject.set(first, current);
     } else if (SUBJECT_RE.test(first)) {
