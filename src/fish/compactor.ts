@@ -70,7 +70,6 @@ export function installCompactor(
     // 计数驱动压缩链路的复查模式（达 MEMORY_ZERO_EXTRACT_PAGES 重跑本页一次）
     savePendingMemories: async (memoryKey, outcome, conversationId) => {
       const originChatKey = state.chatKeyByConversation.get(String(conversationId)) ?? "";
-      let zeroStreak = 0;
       await harness.commit(async (tx) => {
         const extractedAt = now();
         if (outcome.status === "ok" && !isPatchEmpty(outcome.patch)) {
@@ -86,22 +85,16 @@ export function installCompactor(
             // 抽取信号（T11）：机械重算的计数，只进待审列表展示；两类都为零时不占字段
             ...(outcome.signals.people > 0 || outcome.signals.conflict > 0 ? { signals: outcome.signals } : {}),
           });
-          // 待审淘汰：超上限挤掉最旧（观察期 MEMORY_PENDING_CAP=Infinity 不生效）。
-          // 只打 id 与人格名，被淘汰条目的内容不进日志（隐私）
+          // 待审淘汰：超上限挤掉最旧。只打 id 与人格名，被淘汰条目的内容不进日志（隐私）
           while (pending.entries.length > MEMORY_PENDING_CAP) {
             const evicted = pending.entries.shift();
             if (evicted !== undefined) console.log(`[鱼缸] 记忆待审淘汰 ${evicted.id} ${memoryKey}`);
           }
         }
-        // 空 patch 不进待审，但 lastExtractAt 照样推进（待审写入即推进）；
-        // 零提取累计 / 命中清零（解析失败不进这里，不计零提取）
+        // 空 patch 不进待审，但 lastExtractAt 照样推进
         const doc = await tx.doc(MemoryDoc, memoryKey, memoryKey);
         doc.lastExtractAt = extractedAt;
-        const previous = typeof doc.zeroStreak === "number" ? doc.zeroStreak : 0;
-        zeroStreak = outcome.status === "empty" ? previous + 1 : 0;
-        doc.zeroStreak = zeroStreak;
       }, ctx);
-      return { zeroStreak };
     },
   });
 

@@ -75,12 +75,11 @@ export async function extractMemories(
     subjects: readonly { subject: string; name: string }[];
     inboundTexts: readonly string[];
   },
-  mode: { review: boolean } = { review: false },
 ): Promise<ExtractOutcome> {
   const model = options.models.getModel(options.model.provider, options.model.modelId);
   if (!model) throw new Error(`找不到记忆抽取用的模型：${options.model.provider}/${options.model.modelId}`);
 
-  const prompt = renderTemplate(mode.review ? options.prompts.memoryExtractReview : options.prompts.memoryExtract, {
+  const prompt = renderTemplate(options.prompts.memoryExtract, {
     transcript: input.transcript,
     known: input.known,
     subjects: input.subjects.map((entry) => entry.subject).join("\n"),
@@ -110,7 +109,7 @@ export async function extractMemories(
     return { status: "parse_failed", reason: "bad_json" };
   }
 
-  const result = reconcileCandidates(parsed, input, mode);
+  const result = reconcileCandidates(parsed, input);
   if (result === undefined) return { status: "parse_failed", reason: "bad_shape" };
   const { patch, skipped, signals } = result;
   // 非空判定必须覆盖全部通道：只数 people/lore/cards 会把「纯 supersede」和「纯 expire」
@@ -182,7 +181,6 @@ export function reconcileCandidates(
      *  outbound 与主人评价——否则鱼可以拿自己的推测自证「这条事实过期了」。 */
     inboundTexts: readonly string[];
   },
-  mode: { review: boolean },
 ): Reconciled | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const source = raw as Record<string, unknown>;
@@ -212,10 +210,9 @@ export function reconcileCandidates(
     if (typeof action !== "string" || !CANDIDATE_ACTIONS.includes(action as (typeof CANDIDATE_ACTIONS)[number])) continue;
     if (typeof type !== "string" || !CANDIDATE_TYPES.includes(type as (typeof CANDIDATE_TYPES)[number])) continue;
     const confidence = candidate["confidence"];
-    // confidence 加严（终审 #3）：只认枚举值，缺失/未知值弃该条；
-    // low 正常轮机械丢弃（试金石的机械兜底）；复查轮放宽：low 也收，交主人筛
+    // confidence 加严（终审 #3）：只认枚举值，缺失/未知值弃该条；low 机械丢弃
     if (typeof confidence !== "string" || !CONFIDENCE_LEVELS.includes(confidence as (typeof CONFIDENCE_LEVELS)[number])) continue;
-    if (confidence === "low" && !mode.review) continue;
+    if (confidence === "low") continue;
     // SUPERSEDE / EXPIRE 只允许 type=fact：profile/lore/card 没有可被取代/失效的 id，
     // 越权标注一律丢弃、不降级成 ADD
     if ((action === "SUPERSEDE" || action === "EXPIRE") && type !== "fact") continue;

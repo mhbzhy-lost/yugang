@@ -28,8 +28,6 @@ export interface PromptSet {
   handoff: string;
   /** 记忆抽取提示词（压缩链路用），含 {{transcript}} / {{known}} / {{subjects}} / {{today}}。 */
   memoryExtract: string;
-  /** 记忆抽取的复查提示词（T11 零提取兜底：连续零提取达阈值时用宽松标准重跑本页一次），变量同上。 */
-  memoryExtractReview: string;
   /** 记忆公共化脱敏提示词（批准闸公共轨道用），含 {{patch}}。 */
   memoryPublicize: string;
   /** 新闻归纳提示词（每日播报管线，外部计划 E7），含 {{topics}} / {{max}}。 */
@@ -70,7 +68,6 @@ export function loadPrompts(root: string): PromptSet {
     persona: read(join(root, "persona.md")),
     handoff: read(join(root, "handoff.md")),
     memoryExtract: read(join(root, "memory-extract.md")),
-    memoryExtractReview: read(join(root, "memory-extract-review.md")),
     memoryPublicize: read(join(root, "memory-publicize.md")),
     newsDigest: read(join(root, "news-digest.md")),
     slangExtract: read(join(root, "slang-extract.md")),
@@ -175,7 +172,6 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "ops.md",
     "handoff.md",
     "memory-extract.md",
-    "memory-extract-review.md",
     "memory-publicize.md",
     "news-digest.md",
     "slang-extract.md",

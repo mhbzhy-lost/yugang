@@ -23,7 +23,6 @@ import {
   summarizePatch,
   summarizePendingItem,
   MEMORY_PENDING_CAP,
-  MEMORY_ZERO_EXTRACT_PAGES,
   type MemoryApprovalPreparation,
   type MemoryCommand,
   type PendingMemoryEntry,
@@ -254,18 +253,8 @@ export function installMemoryAdmin(state: FishBase & { harness: Harness }): Memo
     const entries = views
       .flatMap((view) => view.entries.map((entry) => ({ entry, persona: view.persona })))
       .sort((a, b) => a.entry.at - b.entry.at);
-    // 零提取头部提示（T11）：全部注册人格里，连续零提取达阈值（常量 5）的在汇总头部
-    // 各打一行——抽取器长期零产出时主人应该第一眼看到（哪怕当前没有待审条目）
-    const zeroHints: string[] = [];
-    for (const persona of personaKeys) {
-      const snapshot = await harness.snapshot(MemoryDoc, persona, ctx);
-      const streak = snapshot?.zeroStreak ?? 0;
-      if (streak >= MEMORY_ZERO_EXTRACT_PAGES) {
-        zeroHints.push(renderTemplate(messages["cmd_memory_zero_extract"] ?? "", { pages: String(streak), persona }));
-      }
-    }
     if (entries.length === 0) {
-      return zeroHints.length > 0 ? [...zeroHints, messages["cmd_memory_empty"] ?? ""].join("\n") : messages["cmd_memory_empty"] ?? "";
+      return messages["cmd_memory_empty"] ?? "";
     }
     const header = renderTemplate(messages["cmd_memory_list_header"] ?? "", {
       count: String(entries.length),
@@ -306,7 +295,6 @@ export function installMemoryAdmin(state: FishBase & { harness: Harness }): Memo
     const rest = entries.length - shown.length;
     return [
       header,
-      ...zeroHints,
       ...lines,
       ...(rest > 0 ? [renderTemplate(messages["cmd_memory_more"] ?? "", { count: String(rest) })] : []),
     ].join("\n");

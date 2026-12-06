@@ -102,10 +102,7 @@ export interface MemoryState {
   /** 主人评价 fact（/评 批准落地）：自指记忆，独立于 people；渲染加权置顶。 */
   feedback?: MemoryFact[];
   lastExtractAt?: number;
-  /** 连续零提取页数（T11 抽取评价）：成功抽取出候选即清零，解析失败不动它。
-   *  计数持久化在公共 doc（key=人格名），达 MEMORY_ZERO_EXTRACT_PAGES 触发一次复查
-   *  与 /记忆 头部提示；由压缩链路的 savePendingMemories 读写。 */
-  zeroStreak?: number;
+  // 旧库可能残留已废弃的 zeroStreak 字段，读取时自动忽略、落库时不再透传
 }
 
 export interface MemoryPatchPerson {
@@ -196,13 +193,6 @@ export const MEMORY_CAPS: {
 
 /** 单条 fact 文本上限（抽取提示词同值：facts 每条一句话）。 */
 export const FACT_TEXT_CHARS = 40;
-
-/**
- * 连续零提取页数阈值（T11，决策 17）：按人格累计，达阈值触发一次复查模式
- * （宽松提示词重跑本页，只一次不循环；失败不清计数、不阻塞换页）与
- * /记忆 待审头部的「近 N 页零提取」提示。常量写死，暂不配置化。
- */
-export const MEMORY_ZERO_EXTRACT_PAGES = 5;
 
 /**
  * 待审条目携带的抽取信号（T11）：两类机械可得项的计数——代码从 known 与候选

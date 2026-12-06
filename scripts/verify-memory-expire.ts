@@ -79,8 +79,8 @@ const KNOWLEDGE = {
   inboundTexts: ["我早不玩机械动力了", "Rust 也不学了", "猫送人了", "搬去上海了", "毕业设计黄了", "驾照不考了"],
 };
 
-function reconcile(raw: unknown, mode: { review: boolean } = { review: false }) {
-  return reconcileCandidates(raw, KNOWLEDGE, mode);
+function reconcile(raw: unknown) {
+  return reconcileCandidates(raw, KNOWLEDGE);
 }
 
 const exp = (factId: string, quote: string, extra: Record<string, unknown> = {}) => ({
@@ -150,7 +150,7 @@ const exp = (factId: string, quote: string, extra: Record<string, unknown> = {})
 // ── F5：防误杀与限额 ──────────────────────────────────────────────────
 {
   const medium = reconcile({ candidates: [exp(FACT_A, "我早不玩机械动力了", { confidence: "medium" })], skipped: 0 });
-  const lowReview = reconcile({ candidates: [exp(FACT_A, "我早不玩机械动力了", { confidence: "low" })], skipped: 0 }, { review: true });
+  const low = reconcile({ candidates: [exp(FACT_A, "我早不玩机械动力了", { confidence: "low" })], skipped: 0 });
   const dupId = reconcile({
     candidates: [exp(FACT_A, "我早不玩机械动力了"), exp(FACT_A, "Rust 也不学了")],
     skipped: 0,
@@ -173,7 +173,7 @@ const exp = (factId: string, quote: string, extra: Record<string, unknown> = {})
   check(
     "F5",
     (medium?.patch.expire?.length ?? 0) === 0 &&
-      (lowReview?.patch.expire?.length ?? 0) === 0 &&
+      (low?.patch.expire?.length ?? 0) === 0 &&
       (dupId?.patch.expire?.length ?? 0) === 1 &&
       (oneQuote?.patch.expire?.length ?? 0) === 1 &&
       (many?.patch.expire?.length ?? 0) === MEMORY_EXPIRE_PER_PAGE,
@@ -261,7 +261,7 @@ const exp = (factId: string, quote: string, extra: Record<string, unknown> = {})
   const read = (name: string): string => readFileSync(join(REPO_ROOT, "prompt", name), "utf8");
   const rules = (text: string): boolean =>
     text.includes("EXPIRE") && text.includes("quote") && text.includes("逐字") && text.includes("high");
-  check("F9", rules(read("memory-extract.md")) && rules(read("memory-extract-review.md")), "extract/review 关键片段");
+  check("F9", rules(read("memory-extract.md")), "extract 关键片段");
 }
 
 for (const line of results) console.log(line);

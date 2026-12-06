@@ -25,7 +25,7 @@ import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { renderTemplate, type PromptSet } from "./prompt/index.ts";
 import { renderMessageList, type ModelMessage } from "./qq/model-input.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
-import { MEMORY_EVAL_KIND, MEMORY_INBOUND_KIND, MEMORY_ZERO_EXTRACT_PAGES, type EvalEventData, type MemoryInbound } from "./memory/index.ts";
+import { MEMORY_EVAL_KIND, MEMORY_INBOUND_KIND, type EvalEventData, type MemoryInbound } from "./memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "./memory/render.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -76,14 +76,12 @@ export interface CompactorOptions {
   /** 人格名 + 会话 → 已知记忆（公共 doc 与该会话私有 doc 的合并渲染，事实行带 YYYY-MM 锚点，
  *  附 factId→subject 机械解析所需的行结构）；不给就当空白。 */
   knownMemory?: (memoryKey: string, conversationId: ConversationId) => Promise<{ text: string; subjects: { subject: string; name: string }[] }>;
-  /** 只入待审库（携带来源人格 + 经 harness 映射解析的来源 chatKey）；批准时才由审批通道 apply
- *  进公共或私有 doc。返回更新后的连续零提取页数（驱动复查模式：达 MEMORY_ZERO_EXTRACT_PAGES
- *  时用宽松提示词重跑本页一次）。 */
+  /** 记忆落库入口（携带来源人格 + 经 harness 映射解析的来源 chatKey）。 */
   savePendingMemories?: (
     memoryKey: string,
     outcome: ExtractSaved,
     conversationId: ConversationId,
-  ) => Promise<{ zeroStreak: number }>;
+  ) => Promise<void>;
 }
 
 export interface CompactResult {
@@ -194,32 +192,14 @@ export function createCompactor(options: CompactorOptions): Compactor {
               throw new Error(`memory_extract_${outcome.status}:${outcome.reason}`);
             }
             // 只入待审库，不直接 apply：未批准的 patch 不进任何记忆 doc；
-            // 空 patch 也推进 lastExtractAt（在待审写入的同一个 commit 里），并累计零提取页数
-            const saved = await options.savePendingMemories(memoryKey, outcome, conversation.id);
+            // 空 patch 也推进 lastExtractAt（在待审写入的同一个 commit 里）
+            await options.savePendingMemories(memoryKey, outcome, conversation.id);
             if (outcome.status === "ok") {
               console.log(
                 `[鱼缸] 抽取 人${outcome.patch.people?.length ?? 0} 说法${outcome.patch.lore?.length ?? 0} 卡${outcome.patch.cards?.length ?? 0} 淘汰${outcome.patch.expire?.length ?? 0} skip${outcome.skipped}`,
               );
-            } else if (saved.zeroStreak >= MEMORY_ZERO_EXTRACT_PAGES) {
-              // 复查模式：连续零提取达阈值，宽松提示词重跑本页一次；失败不清计数、不阻塞换页
-              console.log(`[鱼缸] 记忆复查 零提取${saved.zeroStreak}页`);
-              try {
-                const review = await extractMemories(options.extract, extractInput, { review: true });
-                if (review.status === "ok") {
-                  await options.savePendingMemories(memoryKey, review, conversation.id);
-                  console.log(
-                    `[鱼缸] 复查 人${review.patch.people?.length ?? 0} 说法${review.patch.lore?.length ?? 0} 卡${review.patch.cards?.length ?? 0} 淘汰${review.patch.expire?.length ?? 0}`,
-                  );
-                } else if (review.status === "parse_failed") {
-                  console.error(`[鱼缸] 记忆复查失败 ${review.reason}`);
-                } else {
-                  console.log("[鱼缸] 记忆复查仍零提取");
-                }
-              } catch (error) {
-                console.error("[鱼缸] 记忆复查异常", error instanceof Error ? error.message : error);
-              }
             } else {
-              console.log(`[鱼缸] 记忆零提取 连续${saved.zeroStreak}页`);
+              console.log("[鱼缸] 记忆无新候选");
             }
           } catch (error) {
             try {

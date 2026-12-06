@@ -347,7 +347,6 @@ test("maybeCompact 单次读取 conversation.context：未达阈值直接短路�
       memoryKeyOf: () => "elysia",
       savePendingMemories: async () => {
         savedPending++;
-        return { zeroStreak: 0 };
       },
     });
     faux.setResponses([
@@ -514,4 +513,71 @@ test("stripHostRecallTail 只剥 > 消息结束 之后的 [记忆参考] 段，�
   // 没有尾段时原样返回
   assert.equal(stripHostRecallTail("[m:1] 小明: 今晚吃什么"), "[m:1] 小明: 今晚吃什么");
   assert.equal(stripHostRecallTail(""), "");
+});
+
+test("compact_empty_extract_never_retries_review: 连续空提取不触发复查重跑", async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-m-"));
+  const workspaceRoot = mkdtempSync(join(tmpdir(), "yg-w-"));
+  const open = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0].id },
+    promptRoot: PROMPTS,
+    mediaRoot,
+    workspaceRoot,
+    emit: () => {},
+    react: () => {},
+  });
+  try {
+    const root = await open.harness.root(ctx, {
+      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
+    });
+    const prompts = loadPrompts(PROMPTS);
+    const errors: unknown[] = [];
+    let extractCalls = 0;
+    let streak = 0;
+    const origStreamSimple = models.streamSimple.bind(models);
+    models.streamSimple = ((model, context, options) => {
+      const first = context.messages[0];
+      const text = typeof first?.content === "string" ? first.content : "";
+      if (text.includes("不可信对话记录")) extractCalls += 1;
+      return origStreamSimple(model, context, options);
+    }) as typeof models.streamSimple;
+
+    const compactor = createCompactor({
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0].id },
+      prompts,
+      maxTokens: 1,
+      extract: { models, model: { provider: faux.provider.id, modelId: faux.models[0].id }, prompts },
+      memoryKeyOf: () => "elysia",
+      onError: (err) => errors.push(err),
+      savePendingMemories: async () => {
+        streak += 1;
+      },
+    });
+
+    for (let i = 1; i <= 6; i++) {
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("say_words", { text: `回复${i}` })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("好了"),
+      ]);
+      await (await root.submit({ type: "input", content: `> 消息起始\n[m:${i}] 群友: 闲聊${i}\n> 消息结束` }, ctx)).wait(ctx);
+      faux.setResponses([
+        fauxAssistantMessage(`{"threads":[],"promises":[{"quote":"回复${i}","status":"open"}],"mood":"闲聊"}`),
+        fauxAssistantMessage('{"candidates":[],"skipped":0}'),
+        fauxAssistantMessage('{"candidates":[],"skipped":0}'),
+      ]);
+      const res = await compactor.maybeCompact(root, true);
+      assert.equal(res.compacted, true);
+    }
+
+    assert.equal(errors.length, 0, `不应产生抽取错误: ${errors.map(String).join("; ")}`);
+    assert.equal(extractCalls, 6, "连续 6 页空提取应恰好只调 6 次抽取，不应触发复查重跑");
+  } finally {
+    await open.close();
+  }
 });

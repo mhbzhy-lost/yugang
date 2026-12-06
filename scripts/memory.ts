@@ -47,7 +47,7 @@ import { loadFishModels } from "../src/model/config.ts";
 import { createFishModels } from "../src/model/models.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { DEFAULT_PERSONA_KEY, memoryKeyOf, privateMemoryKeyOf } from "../src/memory/scope.ts";
-import { approvePending, rejectPending, deleteFactById, effectivePendingPatch, findPendingSelection, fingerprintPatch, hasFact, MemoryApprovalAbort, pendingItemHasReplacement, pendingItems, summarizePatch, summarizePendingItem, formatAgeShort, signalsSuffix, MEMORY_ZERO_EXTRACT_PAGES, publicizePatch, type MemoryApprovalPreparation, type MemoryState, type PendingMemoryState } from "../src/memory/index.ts";
+import { approvePending, rejectPending, deleteFactById, effectivePendingPatch, findPendingSelection, fingerprintPatch, hasFact, MemoryApprovalAbort, pendingItemHasReplacement, pendingItems, summarizePatch, summarizePendingItem, formatAgeShort, signalsSuffix, publicizePatch, type MemoryApprovalPreparation, type MemoryState, type PendingMemoryState } from "../src/memory/index.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../src/store.ts";
 
 
@@ -455,10 +455,7 @@ if (rawDeleteId !== undefined) {
       console.log(`待审队列（上限 MEMORY_PENDING_CAP，当前观察期不设限）：`);
       for (const { persona, state } of docs) {
         const entries = [...state.entries].sort((a, b) => a.at - b.at);
-        // 零提取头部提示（T11）：与 /记忆 同款文案语义，达阈值（常量 5）才显示
-        const pub = publicMemories.find((m) => m.persona === persona);
-        const streak = pub?.state.zeroStreak ?? 0;
-        console.log(`${persona}  ${entries.length} 条  最早 ${formatAgeShort(Date.now() - entries[0].at)}前${streak >= MEMORY_ZERO_EXTRACT_PAGES ? `  近 ${streak} 页压缩零提取` : ""}`);
+        console.log(`${persona}  ${entries.length} 条  最早 ${formatAgeShort(Date.now() - entries[0].at)}前`);
         for (const entry of entries) {
           // 建议轨道只看来源：私聊来的最小可见面默认私有，群聊来的公共也合理（最终由主人定）；
           // signal 标签（T11）是机械重算的计数：已知人物/事实冲突

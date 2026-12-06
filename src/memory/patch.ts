@@ -208,7 +208,6 @@ export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, 
     cards,
     ...(feedback.length > 0 ? { feedback } : {}),
     ...(state.lastExtractAt !== undefined ? { lastExtractAt: state.lastExtractAt } : {}),
-    ...(state.zeroStreak !== undefined ? { zeroStreak: state.zeroStreak } : {}),
   };
 }
 
