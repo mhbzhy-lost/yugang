@@ -15,10 +15,10 @@ const ROLE = {
 
 const STYLE = { file: "HSR Anima.safetensors", weight: 0.7 };
 
-test("anima3.8b 默认使用 DeltaMix 3.8B V8，支持四模式 modelFile 覆盖且不污染模板", () => {
-  assert.equal(anima38bBackend.defaultModelFile, "DeltaMix 3.8B V8.safetensors");
+test("anima3.8b 默认使用 DeltaMix 3.8B V9，支持四模式 modelFile 覆盖且不污染模板", () => {
+  assert.equal(anima38bBackend.defaultModelFile, "DeltaMix 3.8B V9.safetensors");
   const baseSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });
-  assert.equal(baseSingle.graph["1"]?.inputs.unet_name, "DeltaMix 3.8B V8.safetensors");
+  assert.equal(baseSingle.graph["1"]?.inputs.unet_name, "DeltaMix 3.8B V9.safetensors");
 
   const overrideFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false, modelFile: "custom38.safetensors" });
   assert.equal(overrideFast.graph["1"]?.inputs.unet_name, "custom38.safetensors");
@@ -68,7 +68,7 @@ test("anima3.8b 默认使用 DeltaMix 3.8B V8，支持四模式 modelFile 覆盖
 
   // 后续不传 modelFile 仍回到默认，模板未被污染
   const afterSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });
-  assert.equal(afterSingle.graph["1"]?.inputs.unet_name, "DeltaMix 3.8B V8.safetensors");
+  assert.equal(afterSingle.graph["1"]?.inputs.unet_name, "DeltaMix 3.8B V9.safetensors");
 });
 
 test("anima2.9b 默认 2.9V8、可切 MiaoMiao 且仍使用 AnimaLoRARemapTagLoader", () => {
@@ -173,7 +173,7 @@ test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺�
       return;
     }
     if (req.url === "/object_info/UNETLoader") {
-      res.end(JSON.stringify({ UNETLoader: { input: { required: { unet_name: [["DeltaMix 3.8B V8.safetensors"], {}] } } } }));
+      res.end(JSON.stringify({ UNETLoader: { input: { required: { unet_name: [["DeltaMix 3.8B V9.safetensors"], {}] } } } }));
       return;
     }
     if (req.url === "/object_info/CLIPLoader") {

@@ -2,7 +2,7 @@ import type { DrawBackendId } from "./backends/ids.ts";
 import type { DrawPromptProfile } from "./backends/types.ts";
 
 export const DRAW_MODEL_KEYS = [
-  "DeltaMix 3.8B V8",
+  "DeltaMix 3.8B V9",
   "Anima DeltaMix 2.9B V8",
   "MiaoMiao_Anima_LH3D2.9B_1.0",
   "NovaAnimeAMV70",
@@ -23,10 +23,10 @@ export interface DrawModelSpec {
 
 const SPECS: readonly DrawModelSpec[] = [
   {
-    key: "DeltaMix 3.8B V8",
+    key: "DeltaMix 3.8B V9",
     backendId: "anima3.8b",
-    file: "DeltaMix 3.8B V8.safetensors",
-    label: "DeltaMix 3.8B V8",
+    file: "DeltaMix 3.8B V9.safetensors",
+    label: "DeltaMix 3.8B V9",
     promptProfile: { stripScoreTags: false },
   },
   {

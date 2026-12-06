@@ -128,7 +128,7 @@ test("planLocalDraw：标准请求形状、静态目录注入、多轮上下文�
   assert.equal(b1.tool_choice, "required");
   assert.equal(b1.chat_template_kwargs.enable_thinking, true);
   assert.equal(b1.tools[0].function.name, "draw");
-  assert.match(b1.messages[0].content, /DeltaMix 3\.8B V8/);
+  assert.match(b1.messages[0].content, /DeltaMix 3\.8B V9/);
   assert.match(b1.messages[0].content, /oneObsessionAnima_v40.*不支持双人/);
 
   // 模拟出图成功后由调用方写入 store，再发第二轮增量精调

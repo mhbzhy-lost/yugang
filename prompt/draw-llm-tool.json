@@ -10,14 +10,14 @@
       "model": {
         "type": "string",
         "enum": [
-          "DeltaMix 3.8B V8",
+          "DeltaMix 3.8B V9",
           "Anima DeltaMix 2.9B V8",
           "MiaoMiao_Anima_LH3D2.9B_1.0",
           "NovaAnimeAMV70",
           "HoocH_Hentai_v20",
           "oneObsessionAnima_v40"
         ],
-        "description": "可选：指定 Anima 族底模，不填走默认 DeltaMix 3.8B V8；oneObsessionAnima_v40 不支持双人"
+        "description": "可选：指定 Anima 族底模，不填走默认 DeltaMix 3.8B V9；oneObsessionAnima_v40 不支持双人"
       },
       "style": {
         "type": "string",

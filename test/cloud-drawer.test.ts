@@ -99,7 +99,7 @@ test("cloud-drawer：规划器传 character+outfit → 宿主机械注入整套�
   const prompts = loadPrompts(join(ROOT, "prompt"));
   mergeToolMessages(loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags }), prompts.messages);
   const { models, calls } = makeModels([
-    toolCall({ prompt: "1girl, solo, sitting on a throne", model: "DeltaMix 3.8B V8", character: "elysia", outfit: "Herrscher of Human: Ego" }),
+    toolCall({ prompt: "1girl, solo, sitting on a throne", model: "DeltaMix 3.8B V9", character: "elysia", outfit: "Herrscher of Human: Ego" }),
   ]);
   const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { instruction: "画爱莉的人之律者形态坐在王座上", prompts }));
   assert.match(plan.resolved.role!.inject, /^ElysiaHi3, Ely_Fiv, /);
@@ -107,8 +107,8 @@ test("cloud-drawer：规划器传 character+outfit → 宿主机械注入整套�
   assert.equal(calls.length, 1);
 
   const { models: m2, calls: calls2 } = makeModels([
-    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8", character: "eden", outfit: "nope" }),
-    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8", character: "eden", outfit: "Golden Diva" }),
+    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "eden", outfit: "nope" }),
+    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "eden", outfit: "Golden Diva" }),
   ]);
   const fixed = await planCloudDraw(baseInput(m2, new LocalDrawSessionStore(), { instruction: "画伊甸黄金璀耀之歌", prompts }));
   assert.match(fixed.resolved.role!.inject, /^EdenHi3, Edn_1, /);
@@ -128,7 +128,7 @@ test("标准 toolCall 路径：Krea 2 底模经 resolveDrawRequest 路由到 kre
   assert.equal(calls.length, 1);
   assert.equal(calls[0].tools?.length, 1);
   assert.equal((calls[0].tools[0] as { name: string }).name, "draw");
-  assert.match(String(calls[0].systemPrompt), /DeltaMix 3\.8B V8/);
+  assert.match(String(calls[0].systemPrompt), /DeltaMix 3\.8B V9/);
   assert.equal((calls[0].messages as unknown[]).length, 1, "无历史时只有当轮 user 消息");
 });
 

@@ -53,7 +53,7 @@ const SINGLE_TEMPLATE_CONTRACT: Array<[string, string]> = [
 /** 纯函数结构契约校验：代码 rewiring 的角色节点必须在场且 class 正确，缺任何一个启动即拒。 */
 export function validateAnima38bTemplates(
   templates: Anima38bTemplates = { main: TEMPLATE, interaction: INTERACTION_TEMPLATE, single: SINGLE_TEMPLATE },
-  expectedUnet = "DeltaMix 3.8B V8.safetensors",
+  expectedUnet = "DeltaMix 3.8B V9.safetensors",
 ): void {
   for (const [id, cls] of TEMPLATE_CONTRACT) {
     if (templates.main[id]?.class_type !== cls) throw new Error(`draw workflow contract mismatch: node ${id} != ${cls}`);
@@ -951,7 +951,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
 
 export const anima38bBackend: DrawBackend = createAnimaFamilyBackend({
   id: DEFAULT_DRAW_BACKEND,
-  defaultModelFile: "DeltaMix 3.8B V8.safetensors",
+  defaultModelFile: "DeltaMix 3.8B V9.safetensors",
   loraMode: "remap",
   allowMulti: true,
 });

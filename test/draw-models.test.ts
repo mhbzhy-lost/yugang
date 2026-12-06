@@ -12,7 +12,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 test("内置 6 个底模全部可解析且精确映射到对应后端族与模型文件", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
   assert.deepEqual([...DRAW_MODEL_KEYS], [
-    "DeltaMix 3.8B V8",
+    "DeltaMix 3.8B V9",
     "Anima DeltaMix 2.9B V8",
     "MiaoMiao_Anima_LH3D2.9B_1.0",
     "NovaAnimeAMV70",
@@ -22,11 +22,11 @@ test("内置 6 个底模全部可解析且精确映射到对应后端族与模�
   ]);
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
 
-  assert.deepEqual(resolveDrawModel("DeltaMix 3.8B V8"), {
-    key: "DeltaMix 3.8B V8",
+  assert.deepEqual(resolveDrawModel("DeltaMix 3.8B V9"), {
+    key: "DeltaMix 3.8B V9",
     backendId: "anima3.8b",
-    file: "DeltaMix 3.8B V8.safetensors",
-    label: "DeltaMix 3.8B V8",
+    file: "DeltaMix 3.8B V9.safetensors",
+    label: "DeltaMix 3.8B V9",
     promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("Anima DeltaMix 2.9B V8"), {
@@ -70,7 +70,7 @@ test("内置 6 个底模全部可解析且精确映射到对应后端族与模�
     file: "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
     label: "Krea 2 Anime-tuned",
   });
-  assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.key, "DeltaMix 3.8B V8");
+  assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V9.safetensors")?.key, "DeltaMix 3.8B V9");
   assert.equal(resolveDrawModelByFile("missing.safetensors"), undefined);
 });
 

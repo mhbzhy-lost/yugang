@@ -164,7 +164,7 @@ export function buildAnimaCatalogVars(drawBackends?: ReadonlyMap<string, DrawBac
   }
 
   return {
-    models: modelLines.join("\n") || "- DeltaMix 3.8B V8（默认）",
+    models: modelLines.join("\n") || "- DeltaMix 3.8B V9（默认）",
     characters: charLines.join("\n") || "（无）",
     styles: styleLines.join("\n") || "（无）",
   };
