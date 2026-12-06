@@ -1,4 +1,8 @@
 import { randomBytes } from "node:crypto";
+/**
+ * anima3.8b（DeltaMix 3.8B V8）专属双人 RS 区域构图管线：仅与本目录 index.ts 协作，严禁被其它后端 import。
+ * V8 无 ModelSamplingAuraFlow shift 节点，采样器直连 baseModel / s2ModelSrc。
+ */
 import type { Graph, Link, Node } from "../../engine.ts";
 import type {
   DrawMultiFraming,
@@ -38,7 +42,7 @@ export interface RegionalMultiDeps extends DualPromptDeps {
   readonly defaultNegative: string;
   readonly defaultStyleSuffix: string;
   readonly validateParts: (parts: readonly DrawMultiPart[]) => void;
-  readonly loraLoader: (model: Link, clip: Link, file: string, weight: number, mode?: "remap" | "native") => Node;
+  readonly loraLoader: (model: Link, clip: Link, file: string, weight: number) => Node;
   readonly resolveQualityPrefix: (defaultQuality: string, profile?: DrawPromptProfile) => string;
   readonly resolveNegative: (defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string) => string;
   readonly stripTrailingComma: (text: string) => string;
@@ -75,10 +79,7 @@ export interface RegionalMultiInput {
   readonly spacing?: "together" | "apart";
   readonly placement?: DrawMultiPlacement;
   readonly modelFile?: string;
-  readonly loraMode?: "remap" | "native";
   readonly promptProfile?: DrawPromptProfile;
-  /** true：不挂 ModelSamplingAuraFlow "98"/"99"，采样器直连 baseModel / s2ModelSrc。 */
-  readonly disableShift?: boolean;
 }
 
 const MAX_REGIONAL_LORA_WEIGHT = 0.9;
@@ -686,14 +687,13 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   if (input.modelFile) g["1"].inputs.unet_name = input.modelFile;
   for (const id of DELETED_SINGLE_NODES) delete g[id];
 
-  const loraMode = input.loraMode ?? "remap";
   let baseModel: Link;
   let baseClip: Link;
   let s2ModelSrc: Link;
   let s2ClipSrc: Link;
   if (isSameLora) {
     const sharedWeight = Math.min(Math.max(lora0.weight, lora1.weight), MAX_SHARED_LORA_WEIGHT);
-    g["4"] = deps.loraLoader(["1", 0], ["2", 0], lora0.file, sharedWeight, loraMode);
+    g["4"] = deps.loraLoader(["1", 0], ["2", 0], lora0.file, sharedWeight);
     baseModel = ["4", 0];
     baseClip = ["4", 1];
     s2ModelSrc = ["4", 0];
@@ -706,15 +706,9 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     s2ClipSrc = ["2", 0];
   }
 
-  const disableShift = input.disableShift === true;
-  if (disableShift) {
-    // 单人模板自带 98/99，disableShift 时删除，采样器直连 baseModel / s2ModelSrc
-    delete g["98"];
-    delete g["99"];
-  } else {
-    g["98"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: baseModel, shift: 6 } };
-    g["99"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: s2ModelSrc, shift: 3.5 } };
-  }
+  // V8 无 shift：删除单人模板自带的 ModelSamplingAuraFlow "98"/"99"，采样器直连 baseModel / s2ModelSrc
+  delete g["98"];
+  delete g["99"];
 
   const stripScoreTags = input.promptProfile?.stripScoreTags;
   const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile);
@@ -784,7 +778,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["11"] = {
     class_type: "RSMultiCharacterSampler",
     inputs: {
-      model: disableShift ? baseModel : ["98", 0],
+      model: baseModel,
       clip: baseClip,
       vae: ["3", 0],
       character_pipe: ["305", 0],
@@ -827,7 +821,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["27"] = {
     class_type: "KSampler",
     inputs: {
-      model: disableShift ? s2ModelSrc : ["99", 0],
+      model: s2ModelSrc,
       positive: ["25", 0],
       negative: ["26", 0],
       latent_image: ["24", 0],
@@ -848,7 +842,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       negativeLink: ["26", 0],
       vaeLink: ["3", 0],
       outNode: "38",
-      modelLink: disableShift ? s2ModelSrc : undefined,
+      modelLink: s2ModelSrc,
     });
     g["199"].inputs.steps = 10;
     g["199"].inputs.cfg = 4.2;

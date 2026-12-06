@@ -1,0 +1,136 @@
+/**
+ * Anima 族无状态纯原语：只放纯函数与静态数据节点构造器，供 8 个独立后端各自 import。
+ *
+ * 红线：本文件严禁出现 workflow 模板、采样器与任何采样/构图参数、默认正负向词或构图管线工厂
+ * （旧的 Anima 家族工厂已彻底删除）。所有管线参数必须内聚在 `src/tools/draw/backends/<id>/` 各自目录内。
+ */
+import type { Link, Node } from "../engine.ts";
+
+/** 角色/风格 LoRA 加载方式：remap 走 AnimaLoRARemapTagLoader（28→52 层），native 走原生 LoraLoader（2B 原生 28 层）。 */
+export type AnimaLoraMode = "remap" | "native";
+
+/** CLIPTextEncode 把半角括号当权重语法；注入的 danbooru tag 括号必须转义，用户 prompt 不动。幂等。 */
+export function escapeInjected(text: string): string {
+  return text.replace(/(?<!\\)([()])/g, "\\$1");
+}
+
+/** 剥离角色 LoRA inject 中的人数限制词（如 1girl/1boy/solo/2girls），避免覆盖用户多角色或非单人构图。 */
+export function stripRoleSubjectTags(text: string): string {
+  return text
+    .split(",")
+    .map((t) => t.trim())
+    .filter((t) => t && !/^(?:\d+(?:girl|boy)s?|solo|multiple\s+(?:girls|boys))$/i.test(t))
+    .join(", ");
+}
+
+/** 只把 danbooru 形状 `xxx_(yyy_zzz)` 改成 `xxx \(yyy zzz\)`；用于 role.inject，保留触发词下划线。 */
+export function normalizeTagForm(text: string): string {
+  return text.replace(/([A-Za-z0-9]+)_\(([^()]*)\)/g, (_m, head: string, inner: string) => `${head} \\(${inner.replace(/_/g, " ")}\\)`);
+}
+
+/** Anima 用户 Prompt 规范化：普通 tag 下划线转空格，严格保护 score_*、@artist、danbooru 括号；可选剥离 score_*。 */
+export function normalizeAnimaPrompt(text: string, opts?: { stripScoreTags?: boolean }): string {
+  const withParens = normalizeTagForm(text);
+  const parts = withParens.split(",").map((raw) => raw.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const part of parts) {
+    if (/^score_\d+$/i.test(part)) {
+      if (opts?.stripScoreTags === true) continue;
+      out.push(part);
+      continue;
+    }
+    if (part.startsWith("@")) {
+      out.push(part);
+      continue;
+    }
+    out.push(part.replace(/_/g, " "));
+  }
+  return out.join(", ");
+}
+
+/** 检测 prompt 是否显式描述双人/多人主体（2girls/3girls/2boys/multiple girls/同时含 1girl 与 1boy 等）。 */
+export function isMultiSubjectPrompt(text: string): boolean {
+  if (/\b(?:[2-9]\d*(?:girl|boy)s?|multiple\s+(?:girls|boys))\b/i.test(text)) return true;
+  return /\b1girl\b/i.test(text) && /\b1boy\b/i.test(text);
+}
+
+/** 拼接正向 prompt 段落：上一段以英文句末标点（.!?）结尾时用单空格衔接，避免产生 `., ` 双标点。 */
+export function joinPromptSegments(segments: ReadonlyArray<string | undefined>): string {
+  let out = "";
+  for (const raw of segments) {
+    const seg = raw?.trim();
+    if (!seg) continue;
+    if (!out) {
+      out = seg;
+      continue;
+    }
+    const cleanPrev = out.replace(/,\s*$/, "");
+    out = /[.!?]$/.test(cleanPrev) ? `${cleanPrev} ${seg}` : `${cleanPrev}, ${seg}`;
+  }
+  return out;
+}
+
+const SUBJECT_COUNT_TOKEN = /^(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys))$/i;
+
+/**
+ * 多主体 + 单角色 LoRA 场景按 Anima 官方顺序 [quality][人数][character][场景与左右分句] 拼装，
+ * 避免把单一角色的 roleInject 堆在另一名非 LoRA 角色外貌句之后导致跨体串色。
+ */
+export function insertRoleAfterSubjectCount(common: string, roleInject: string): string {
+  if (!roleInject) return common;
+  const parts = common.split(",").map((p) => p.trim()).filter(Boolean);
+  let cut = 0;
+  while (cut < parts.length && SUBJECT_COUNT_TOKEN.test(parts[cut]!)) cut++;
+  if (cut === 0) return joinPromptSegments([roleInject, common]);
+  const counts = parts.slice(0, cut).join(", ");
+  const rest = parts.slice(cut).join(", ");
+  return joinPromptSegments([counts, roleInject, rest]);
+}
+
+export function stripTrailingComma(text: string): string {
+  return text.trim().replace(/,\s*$/, "");
+}
+
+/** LoRA 文件名与权重硬闸：文件名仅允许安全字符 + `.safetensors`，权重限定 0.4–1.1。 */
+export function assertValidAnimaLora(file: string, weight: number, errorMessage: string): void {
+  if (!/^[\w .@()-]+\.safetensors$/.test(file) || !Number.isFinite(weight) || weight < 0.4 || weight > 1.1) {
+    throw new Error(errorMessage);
+  }
+}
+
+/** 静态 LoRA 加载节点构造器：只产出单个节点数据，不含任何链路 / 采样参数。 */
+export function createAnimaLoraNode(model: Link, clip: Link, file: string, weight: number, mode: AnimaLoraMode = "remap"): Node {
+  assertValidAnimaLora(file, weight, "invalid draw lora");
+  if (mode === "native") {
+    return {
+      class_type: "LoraLoader",
+      inputs: {
+        model,
+        clip,
+        lora_name: file,
+        strength_model: weight,
+        strength_clip: weight,
+      },
+    };
+  }
+  return {
+    class_type: "AnimaLoRARemapTagLoader",
+    inputs: {
+      model,
+      clip,
+      text: `<lora:${file}:${weight}>`,
+      default_weight: 1,
+      weight_multiplier: 1,
+      auto_remap: true,
+      save_remapped: false,
+      extend_to_new_layers: false,
+      extend_strength: 0.5,
+      manifest: "Auto (Recommended)",
+    },
+  };
+}
+
+/** Impact-Pack SEGSRangeFilter 的 area(=w*h) 为外扩后 crop_region 的绝对像素面积，按画布像素与 crop_factor² 换算。 */
+export function calcRemoteFaceMaxArea(width: number, height: number, cropFactor = 2.0, areaRatio = 0.04): number {
+  return Math.round(width * height * areaRatio * cropFactor * cropFactor);
+}

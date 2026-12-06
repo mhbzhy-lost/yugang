@@ -10,6 +10,7 @@ import {
   joinPromptSegments,
   normalizeAnimaPrompt,
 } from "../src/tools/draw/backends/anima3.8b/index.ts";
+// 本文件覆盖 anima3.8b（V8）专属 RS 区域管线；2.9B 族（保留 shift 98/99）的独立副本经各后端 buildGraph 覆盖（见 draw-backends-anima.test.ts）。
 import {
   buildDualBasePrompt,
   buildRegionalMultiGraph,
@@ -507,10 +508,11 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
     assert.notEqual(node.class_type, "FaceDetailer");
   }
 
-  assert.deepEqual(gLeft["98"]?.inputs.model, ["1", 0]);
-  assert.equal(gLeft["98"]?.inputs.shift, 6);
-  assert.deepEqual(gLeft["99"]?.inputs.model, ["1", 0]);
-  assert.equal(gLeft["99"]?.inputs.shift, 3.5);
+  // V8 无 shift 节点：采样器直连 baseModel / s2ModelSrc
+  assert.equal(gLeft["98"], undefined, "V8 不挂 ModelSamplingAuraFlow 98");
+  assert.equal(gLeft["99"], undefined, "V8 不挂 ModelSamplingAuraFlow 99");
+  assert.deepEqual(gLeft["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gLeft["27"]?.inputs.model, ["1", 0]);
   for (const id of ["25", "26"]) {
     assert.deepEqual(gLeft[id]?.inputs.clip, ["2", 0]);
   }
@@ -587,7 +589,7 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.ok(!stage1Prompt.includes("smiling"));
   assert.ok(!stage1Prompt.includes("waving"));
   assert.deepEqual(gLeft["11"]?.inputs, {
-    model: ["98", 0],
+    model: ["1", 0],
     clip: ["2", 0],
     vae: ["3", 0],
     character_pipe: ["305", 0],
@@ -644,7 +646,7 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.equal(gLeft["38"]?.inputs.filename_prefix, "interaction/sit-haystack/final");
 });
 
-test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA（含 native LoraLoader）、1-LoRA、hd 与 promptProfile", () => {
+test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 promptProfile", () => {
   const deps = makeDeps();
 
   // 1. 0-LoRA
@@ -660,8 +662,8 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA（含 native LoraL
     ],
   }, deps);
   assert.equal(gZero["4"], undefined);
-  assert.deepEqual(gZero["98"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(gZero["99"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gZero["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gZero["27"]?.inputs.model, ["1", 0]);
   assert.deepEqual(gZero["11"]?.inputs.clip, ["2", 0]);
   assert.deepEqual(gZero["25"]?.inputs.clip, ["2", 0]);
   for (let i = 1; i <= 10; i++) assert.equal(gZero["302"]?.inputs[`character${i}_lora`], "None");
@@ -684,8 +686,8 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA（含 native LoraL
   }, deps);
   assert.equal(gSameRemap["4"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(gSameRemap["4"]?.inputs.text, "<lora:aigrilsV1.0.safetensors:1>");
-  assert.deepEqual(gSameRemap["98"]?.inputs.model, ["4", 0]);
-  assert.deepEqual(gSameRemap["99"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSameRemap["11"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSameRemap["27"]?.inputs.model, ["4", 0]);
   assert.deepEqual(gSameRemap["11"]?.inputs.clip, ["4", 1]);
   assert.deepEqual(gSameRemap["25"]?.inputs.clip, ["4", 1]);
   assert.deepEqual(gSameRemap["26"]?.inputs.clip, ["4", 1]);
@@ -697,20 +699,8 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA（含 native LoraL
   assert.equal(gSameRemap["11"]?.inputs.initial_spatial_separation, 0.95);
   assert.equal(gSameRemap["11"]?.inputs.boundary_hold_steps, 4);
 
-  const gSameNative = buildRegionalMultiGraph({
-    prompt: "standing",
-    width: 1216,
-    height: 912,
-    loraMode: "native",
-    parts: [
-      { text: "left", role: { inject: "a", lora: { file: "shared.safetensors", weight: 0.7 } } },
-      { text: "right", role: { inject: "b", lora: { file: "shared.safetensors", weight: 0.85 } } },
-    ],
-  }, deps);
-  assert.equal(gSameNative["4"]?.class_type, "LoraLoader");
-  assert.equal(gSameNative["4"]?.inputs.lora_name, "shared.safetensors");
-  assert.equal(gSameNative["4"]?.inputs.strength_model, 0.85);
-  assert.equal(gSameNative["4"]?.inputs.strength_clip, 0.85);
+  // V8 固定 remap（AnimaLoRARemapTagLoader），不再有 native 开关；native 仅 anima2b 后端自带
+  assert.notEqual(gSameRemap["4"]?.class_type, "LoraLoader", "V8 RS 共享 LoRA 不走 native LoraLoader");
 
   // 3. 1-LoRA + 普通人、hd、modelFile 覆盖与 stripScoreTags
   const profile: DrawPromptProfile = {
@@ -1299,7 +1289,7 @@ test("偏置/超远景空景框拓扑：left 补右侧框、right 补左侧框�
   assert.equal(vwCenter["27"]?.inputs.denoise, 0.12, "Stage 2a 保持 0.12");
   assert.equal(vwCenter["199"]?.inputs.sampler_name, "er_sde");
   assert.equal(vwCenter["27"]?.inputs.sampler_name, "er_sde");
-  assert.equal(vwCenter["99"]?.inputs.shift, 3.5);
+  assert.equal(vwCenter["99"], undefined, "V8 不挂 ModelSamplingAuraFlow 99");
 
   // computeSceneryBoxes 直接几何：小框偏右 → 左侧框 + 压顶框，均留 0.005 边距
   const slots = computeSceneryBoxes({ x: 0.8, y: 0.78, width: 0.14, height: 0.34 }, { x: 0.91, y: 0.78, width: 0.14, height: 0.34 }, "sunset");

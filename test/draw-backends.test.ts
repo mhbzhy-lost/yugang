@@ -82,7 +82,9 @@ function sendJson(res: ServerResponse, data: unknown, status = 200): void {
 test("零 IO ids.ts 与分层红线：不含 fs / fish-config 依赖", async () => {
   const ids = await import("../src/tools/draw/backends/ids.ts");
   assert.equal(ids.DEFAULT_DRAW_BACKEND, "anima3.8b");
-  assert.deepEqual(ids.DRAW_BACKEND_IDS, ["anima3.8b", "anima3.8b-v9", "anima2.9b", "anima2b", "krea2"]);
+  assert.deepEqual(ids.DRAW_BACKEND_IDS, [
+  "anima3.8b", "anima3.8b-v9", "anima2.9b", "miaomiao-2.9b", "nova-2.9b", "hooch-2.9b", "anima2b", "krea2",
+]);
 
   const idsSource = readFileSync(join(ROOT, "src/tools/draw/backends/ids.ts"), "utf8");
   assert.ok(!/from\s+["']node:/.test(idsSource), "ids.ts 不应引入 node:* 模块");
@@ -96,8 +98,17 @@ test("零 IO ids.ts 与分层红线：不含 fs / fish-config 依赖", async () 
     "src/tools/draw/backends/anima3.8b/index.ts",
     "src/tools/draw/backends/anima3.8b/regional-multi.ts",
     "src/tools/draw/backends/anima3.8b-v9/index.ts",
+    "src/tools/draw/backends/anima-primitives.ts",
     "src/tools/draw/backends/anima2.9b/index.ts",
+    "src/tools/draw/backends/anima2.9b/regional-multi.ts",
+    "src/tools/draw/backends/miaomiao-2.9b/index.ts",
+    "src/tools/draw/backends/miaomiao-2.9b/regional-multi.ts",
+    "src/tools/draw/backends/nova-2.9b/index.ts",
+    "src/tools/draw/backends/nova-2.9b/regional-multi.ts",
+    "src/tools/draw/backends/hooch-2.9b/index.ts",
+    "src/tools/draw/backends/hooch-2.9b/regional-multi.ts",
     "src/tools/draw/backends/anima2b/index.ts",
+    "src/tools/draw/backends/krea2/index.ts",
     "src/tools/draw/backends/krea2/index.ts",
   ]) {
     const src = readFileSync(join(ROOT, rel), "utf8");

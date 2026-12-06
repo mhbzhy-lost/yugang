@@ -1,7 +1,7 @@
 /**
  * DeltaMix 3.8B V9 独立后端（anima3.8b-v9）。
  *
- * 与 V8 共享 anima LoRA 族（AnimaLoRARemapTagLoader），但构图管线完全独立：
+ * 与 V8 同属 anima LoRA 族（AnimaLoRARemapTagLoader），但构图管线完全独立、不 import anima3.8b 目录（仅复用 anima-primitives.ts 无状态纯函数）：
  * - 严禁挂 ModelSamplingAuraFlow shift 节点与 HaDeS 注意力引导：UNETLoader 直连采样器；
  * - 正向默认 0 质量前缀 / 0 styleSuffix，负向默认作者基线；
  * - Stage 1 作者参数（euler_ancestral / simple / cfg 5.0）→ Stage 2a 1.4× 像素超分精修（denoise ≤ 0.40）
@@ -10,9 +10,18 @@
  * - 不支持 multi（传入即明确抛错）。
  */
 import { randomBytes } from "node:crypto";
-import type { Graph, Link, Node } from "../../engine.ts";
-import { calcRemoteFaceMaxArea } from "../anima3.8b/index.ts";
-import { isMultiSubjectPrompt, joinPromptSegments, normalizeAnimaPrompt } from "../anima3.8b/index.ts";
+import type { Graph, Link } from "../../engine.ts";
+import {
+  calcRemoteFaceMaxArea,
+  createAnimaLoraNode,
+  escapeInjected,
+  insertRoleAfterSubjectCount,
+  isMultiSubjectPrompt,
+  joinPromptSegments,
+  normalizeAnimaPrompt,
+  normalizeTagForm,
+  stripRoleSubjectTags,
+} from "../anima-primitives.ts";
 import type {
   DrawBackend,
   DrawBuildRequest,
@@ -56,61 +65,6 @@ export const ANIMA38B_V9_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [numbe
   "16:9": [1648, 928],
   "9:21": [800, 1856],
 };
-
-/** CLIPTextEncode 把半角括号当权重语法；注入的 danbooru tag 括号必须转义，用户 prompt 不动。幂等。 */
-function escapeInjected(text: string): string {
-  return text.replace(/(?<!\\)([()])/g, "\\$1");
-}
-
-/** 剥离角色 LoRA inject 中的人数限制词（如 1girl/1boy/solo/2girls），避免覆盖用户多角色或非单人构图。 */
-function stripRoleSubjectTags(text: string): string {
-  return text
-    .split(",")
-    .map((t) => t.trim())
-    .filter((t) => t && !/^(?:\d+(?:girl|boy)s?|solo|multiple\s+(?:girls|boys))$/i.test(t))
-    .join(", ");
-}
-
-/** 只把 danbooru 形状 `xxx_(yyy_zzz)` 改成 `xxx \(yyy zzz\)`；用于 role.inject，保留触发词下划线。 */
-function normalizeTagForm(text: string): string {
-  return text.replace(/([A-Za-z0-9]+)_\(([^()]*)\)/g, (_m, head: string, inner: string) => `${head} \\(${inner.replace(/_/g, " ")}\\)`);
-}
-
-const SUBJECT_COUNT_TOKEN = /^(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys))$/i;
-
-/** 多主体 + 单角色 LoRA 场景按 [人数][character][场景] 拼装，避免把单一角色的 inject 堆到另一名角色外貌句之后导致跨体串色。 */
-function insertRoleAfterSubjectCount(common: string, roleInject: string): string {
-  if (!roleInject) return common;
-  const parts = common.split(",").map((p) => p.trim()).filter(Boolean);
-  let cut = 0;
-  while (cut < parts.length && SUBJECT_COUNT_TOKEN.test(parts[cut]!)) cut++;
-  if (cut === 0) return joinPromptSegments([roleInject, common]);
-  const counts = parts.slice(0, cut).join(", ");
-  const rest = parts.slice(cut).join(", ");
-  return joinPromptSegments([counts, roleInject, rest]);
-}
-
-/** Anima LoRA：与 V8 同款 AnimaLoRARemapTagLoader（28→52 层）。 */
-function animaLoraLoader(model: Link, clip: Link, file: string, weight: number): Node {
-  if (!/^[\w .@()-]+\.safetensors$/.test(file) || !Number.isFinite(weight) || weight < 0.4 || weight > 1.1) {
-    throw new Error("invalid draw lora");
-  }
-  return {
-    class_type: "AnimaLoRARemapTagLoader",
-    inputs: {
-      model,
-      clip,
-      text: `<lora:${file}:${weight}>`,
-      default_weight: 1,
-      weight_multiplier: 1,
-      auto_remap: true,
-      save_remapped: false,
-      extend_to_new_layers: false,
-      extend_strength: 0.5,
-      manifest: "Auto (Recommended)",
-    },
-  };
-}
 
 export function resolveV9Negative(profile?: DrawPromptProfile, nbypass?: string): string {
   const base = (profile?.negativeBaseline ?? ANIMA38B_V9_NEGATIVE).trim().replace(/,\s*$/, "");
@@ -156,13 +110,13 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
   let modelOut: Link = ["1", 0];
   let clipOut: Link = ["2", 0];
   if (request.style) {
-    g["88"] = animaLoraLoader(modelOut, clipOut, request.style.file, request.style.weight);
+    g["88"] = createAnimaLoraNode(modelOut, clipOut, request.style.file, request.style.weight, "remap");
     modelOut = ["88", 0];
     clipOut = ["88", 1];
   }
   const roleInject = roleInjectOf(request.role?.inject);
   if (request.role?.lora) {
-    g["93"] = animaLoraLoader(modelOut, clipOut, request.role.lora.file, request.role.lora.weight);
+    g["93"] = createAnimaLoraNode(modelOut, clipOut, request.role.lora.file, request.role.lora.weight, "remap");
     modelOut = ["93", 0];
     clipOut = ["93", 1];
   }

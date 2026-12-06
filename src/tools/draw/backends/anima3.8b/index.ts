@@ -1,7 +1,29 @@
+/**
+ * DeltaMix 3.8B V8 独立后端（anima3.8b，默认底模）。
+ *
+ * 「一模型一独立管线」：本目录（index.ts / regional-multi.ts / *.json）自包含 V8 的全部构图与采样参数，
+ * 严禁被其它后端 import，也严禁 import 其它后端目录；仅允许复用 `../anima-primitives.ts` 的无状态纯函数。
+ * - 无 ModelSamplingAuraFlow shift 节点：HaDeS / 采样器直连角色 LoRA 输出；
+ * - 作者 V8 正负向词（res_2s/beta57，fast 走 er_sde/beta57）；
+ * - single（Stage 2a + 远景小脸 FaceDetailer + Stage 2b）/ fast / ref / multi（RS 注意力区域隔离）。
+ */
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Graph, Link, Node } from "../../engine.ts";
-import { DEFAULT_DRAW_BACKEND, type DrawBackendId } from "../ids.ts";
+import { DEFAULT_DRAW_BACKEND } from "../ids.ts";
+import {
+  assertValidAnimaLora,
+  calcRemoteFaceMaxArea,
+  createAnimaLoraNode,
+  escapeInjected,
+  insertRoleAfterSubjectCount,
+  isMultiSubjectPrompt,
+  joinPromptSegments,
+  normalizeAnimaPrompt,
+  normalizeTagForm,
+  stripRoleSubjectTags,
+  stripTrailingComma,
+} from "../anima-primitives.ts";
 import type {
   DrawBackend,
   DrawBuildRequest,
@@ -17,6 +39,8 @@ import {
   buildRegionalMultiGraph,
   type RegionalMultiDeps,
 } from "./regional-multi.ts";
+
+export { calcRemoteFaceMaxArea, isMultiSubjectPrompt, joinPromptSegments, normalizeAnimaPrompt };
 
 export interface Anima38bTemplates {
   readonly main: Graph;
@@ -82,88 +106,6 @@ export const ANIMA38B_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, 
   "9:21": [672, 1568],
 };
 
-/** CLIPTextEncode 把半角括号当权重语法；注入的 danbooru tag 括号必须转义，用户 prompt 不动。幂等。 */
-function escapeInjected(text: string): string {
-  return text.replace(/(?<!\\)([()])/g, "\\$1");
-}
-
-/** 剥离角色 LoRA inject 中的人数限制词（如 1girl/1boy/solo/2girls），避免覆盖用户多角色或非单人构图。 */
-function stripRoleSubjectTags(text: string): string {
-  return text
-    .split(",")
-    .map((t) => t.trim())
-    .filter((t) => t && !/^(?:\d+(?:girl|boy)s?|solo|multiple\s+(?:girls|boys))$/i.test(t))
-    .join(", ");
-}
-
-/** 只把 danbooru 形状 `xxx_(yyy_zzz)` 改成 `xxx \(yyy zzz\)`；用于 role.inject，保留触发词下划线。 */
-function normalizeTagForm(text: string): string {
-  return text.replace(/([A-Za-z0-9]+)_\(([^()]*)\)/g, (_m, head: string, inner: string) => `${head} \\(${inner.replace(/_/g, " ")}\\)`);
-}
-
-/** Anima 用户 Prompt 规范化：普通 tag 下划线转空格，严格保护 score_*、@artist、danbooru 括号；可选剥离 score_*。 */
-export function normalizeAnimaPrompt(text: string, opts?: { stripScoreTags?: boolean }): string {
-  const withParens = normalizeTagForm(text);
-  const parts = withParens.split(",").map((raw) => raw.trim()).filter(Boolean);
-  const out: string[] = [];
-  for (const part of parts) {
-    if (/^score_\d+$/i.test(part)) {
-      if (opts?.stripScoreTags === true) continue;
-      out.push(part);
-      continue;
-    }
-    if (part.startsWith("@")) {
-      out.push(part);
-      continue;
-    }
-    out.push(part.replace(/_/g, " "));
-  }
-  return out.join(", ");
-}
-
-/** 检测 prompt 是否显式描述双人/多人主体（2girls/3girls/2boys/multiple girls/同时含 1girl 与 1boy 等）。 */
-export function isMultiSubjectPrompt(text: string): boolean {
-  if (/\b(?:[2-9]\d*(?:girl|boy)s?|multiple\s+(?:girls|boys))\b/i.test(text)) return true;
-  return /\b1girl\b/i.test(text) && /\b1boy\b/i.test(text);
-}
-
-const SUBJECT_COUNT_TOKEN = /^(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys))$/i;
-
-/** 拼接正向 prompt 段落：上一段以英文句末标点（.!?）结尾时用单空格衔接，避免产生 `., ` 双标点。 */
-export function joinPromptSegments(segments: ReadonlyArray<string | undefined>): string {
-  let out = "";
-  for (const raw of segments) {
-    const seg = raw?.trim();
-    if (!seg) continue;
-    if (!out) {
-      out = seg;
-      continue;
-    }
-    const cleanPrev = out.replace(/,\s*$/, "");
-    out = /[.!?]$/.test(cleanPrev) ? `${cleanPrev} ${seg}` : `${cleanPrev}, ${seg}`;
-  }
-  return out;
-}
-
-/**
- * 多主体 + 单角色 LoRA 场景按 Anima 官方顺序 [quality][人数][character][场景与左右分句] 拼装，
- * 避免把单一角色的 roleInject 堆在另一名非 LoRA 角色外貌句之后导致跨体串色。
- */
-function insertRoleAfterSubjectCount(common: string, roleInject: string): string {
-  if (!roleInject) return common;
-  const parts = common.split(",").map((p) => p.trim()).filter(Boolean);
-  let cut = 0;
-  while (cut < parts.length && SUBJECT_COUNT_TOKEN.test(parts[cut]!)) cut++;
-  if (cut === 0) return joinPromptSegments([roleInject, common]);
-  const counts = parts.slice(0, cut).join(", ");
-  const rest = parts.slice(cut).join(", ");
-  return joinPromptSegments([counts, roleInject, rest]);
-}
-
-function stripTrailingComma(text: string): string {
-  return text.trim().replace(/,\s*$/, "");
-}
-
 function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string): string {
   const base = profile?.negativeBaseline ?? defaultNegative;
   const cleanedBase = profile?.stripScoreTags === true
@@ -181,46 +123,6 @@ function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfil
   return normalizeAnimaPrompt(base, { stripScoreTags: profile?.stripScoreTags });
 }
 
-function assertValidLora(file: string, weight: number, errorMessage: string): void {
-  if (!/^[\w .@()-]+\.safetensors$/.test(file) || !Number.isFinite(weight) || weight < 0.4 || weight > 1.1) {
-    throw new Error(errorMessage);
-  }
-}
-
-export type AnimaLoraMode = "remap" | "native";
-
-/** 角色/风格 LoRA 加载节点：remap 走 AnimaLoRARemapTagLoader（28→52 层），native 走原生 LoraLoader（2B 原生 28 层）。 */
-function loraLoader(model: Link, clip: Link, file: string, weight: number, mode: AnimaLoraMode = "remap"): Node {
-  assertValidLora(file, weight, "invalid draw lora");
-  if (mode === "native") {
-    return {
-      class_type: "LoraLoader",
-      inputs: {
-        model,
-        clip,
-        lora_name: file,
-        strength_model: weight,
-        strength_clip: weight,
-      },
-    };
-  }
-  return {
-    class_type: "AnimaLoRARemapTagLoader",
-    inputs: {
-      model,
-      clip,
-      text: `<lora:${file}:${weight}>`,
-      default_weight: 1,
-      weight_multiplier: 1,
-      auto_remap: true,
-      save_remapped: false,
-      extend_to_new_layers: false,
-      extend_strength: 0.5,
-      manifest: "Auto (Recommended)",
-    },
-  };
-}
-
 interface Stage2bOptions {
   readonly upscaleLoaderId: string;
   readonly positiveLink: Link;
@@ -228,7 +130,7 @@ interface Stage2bOptions {
   readonly vaeLink: Link;
   readonly outNode: string;
   readonly seed?: number;
-  /** Stage 2b 采样器模型来源；默认取 shift=3.5 的 "99"，disableShift 时由调用方传直连模型。 */
+  /** Stage 2b 采样器模型来源（V8 无 shift 节点，由调用方传直连模型）。 */
   readonly modelLink?: Link;
 }
 
@@ -257,9 +159,8 @@ function applyStage2b(g: Graph, opts: Stage2bOptions): void {
   g[opts.outNode].inputs.images = ["200", 0];
 }
 
-/** disableShift：删除 ModelSamplingAuraFlow "98"/"99"，所有下游 model 改直连 modelLink；不动任何采样器参数。 */
-function bypassShiftNodes(g: Graph, disableShift: boolean | undefined, modelLink: Link): void {
-  if (disableShift !== true) return;
+/** V8 无 shift 节点：删除模板 ModelSamplingAuraFlow "98"/"99"，所有下游 model 改直连 modelLink；不动任何采样器参数。 */
+function stripShiftNodes(g: Graph, modelLink: Link): void {
   for (const node of Object.values(g)) {
     for (const [key, value] of Object.entries(node.inputs)) {
       if (Array.isArray(value) && (value[0] === "98" || value[0] === "99") && value[1] === 0) node.inputs[key] = modelLink;
@@ -274,13 +175,8 @@ const DETAILER_MAX_FACE_RATIO = 0.04;
 const STAGE2B_CUMULATIVE_SCALE = 1.96;
 
 /** Impact-Pack SEGSRangeFilter 的 area(=w*h) 为外扩后 crop_region 的绝对像素面积，按画布像素与 crop_factor² 换算。 */
-export function calcRemoteFaceMaxArea(
-  width: number,
-  height: number,
-  cropFactor = DETAILER_CROP_FACTOR,
-  areaRatio = DETAILER_MAX_FACE_RATIO,
-): number {
-  return Math.round(width * height * areaRatio * cropFactor * cropFactor);
+function remoteFaceMaxArea(width: number, height: number): number {
+  return calcRemoteFaceMaxArea(width, height, DETAILER_CROP_FACTOR, DETAILER_MAX_FACE_RATIO);
 }
 
 interface FaceDetailerOptions {
@@ -312,7 +208,7 @@ function applyConditionalFaceDetailer(g: Graph, opts: FaceDetailerOptions): void
       target: "area(=w*h)",
       mode: true,
       min_value: 0,
-      max_value: calcRemoteFaceMaxArea(stage2bW, stage2bH),
+      max_value: remoteFaceMaxArea(stage2bW, stage2bH),
     },
   };
   g["212"] = {
@@ -428,16 +324,13 @@ interface DirectBuildInput {
   role?: DrawRoleInput;
   ref?: { strength: number; inputName?: string };
   modelFile?: string;
-  loraMode?: AnimaLoraMode;
   promptProfile?: DrawPromptProfile;
-  disableShift?: boolean;
 }
 
 /** 内部直出/fast/ref/ref+fast 构图器：支持仅 inject 降级角色（role.lora 为 undefined）。 */
 function buildDirectGraph(args: DirectBuildInput): Graph {
   const graph = structuredClone(TEMPLATE);
   if (args.modelFile) graph["1"].inputs.unet_name = args.modelFile;
-  const loraMode = args.loraMode ?? "remap";
   graph["7"].inputs.seed = args.seed ?? randomBytes(4).readUInt32BE();
   graph["72"].inputs.seed = randomBytes(4).readUInt32BE();
   graph["7"].inputs.cfg = args.cfg ?? 4.5;
@@ -455,18 +348,15 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["5"].inputs.text = neg;
   let modelOut: Link = ["1", 0];
   if (args.style) {
-    graph["88"] = loraLoader(["1", 0], ["2", 0], args.style.file, args.style.weight, loraMode);
+    graph["88"] = createAnimaLoraNode(["1", 0], ["2", 0], args.style.file, args.style.weight, "remap");
     modelOut = ["88", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["88", 1];
   }
   if (args.role?.lora) {
     const up: { model: Link; clip: Link } = args.style ? { model: ["88", 0], clip: ["88", 1] } : { model: ["1", 0], clip: ["2", 0] };
-    graph["93"] = loraLoader(up.model, up.clip, args.role.lora.file, args.role.lora.weight, loraMode);
+    graph["93"] = createAnimaLoraNode(up.model, up.clip, args.role.lora.file, args.role.lora.weight, "remap");
     modelOut = ["93", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["93", 1];
-  }
-  if (args.disableShift !== true) {
-    for (const id of ["98", "99"]) graph[id].inputs.model = modelOut;
   }
   if (args.ref) {
     const inputName = args.ref.inputName;
@@ -475,8 +365,6 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     graph["20"] = { class_type: "VAEEncode", inputs: { pixels: ["19", 0], vae: ["3", 0] } };
     graph["7"].inputs.latent_image = ["20", 0];
     graph["7"].inputs.denoise = args.ref.strength;
-    // ref 模式初采样 shift 标定为 3.5，防止 shift=6 把 denoise=0.45 的起始 σ 推高导致偏离参考图
-    if (args.disableShift !== true) graph["98"].inputs.shift = 3.5;
     if (args.fast !== true) graph["7"].inputs.steps = 38;
     delete graph["6"];
   }
@@ -494,10 +382,10 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
       negativeLink: ["5", 0],
       vaeLink: ["3", 0],
       outNode: "9",
-      modelLink: args.disableShift === true ? modelOut : undefined,
+      modelLink: modelOut,
     });
   }
-  bypassShiftNodes(graph, args.disableShift, modelOut);
+  stripShiftNodes(graph, modelOut);
   applyHd(graph, args.hd, "9");
   return graph;
 }
@@ -524,7 +412,7 @@ function validateParts(parts: readonly DrawMultiPart[]): void {
   if (parts.length !== 2) throw new Error("invalid multi parts count");
   for (const p of parts) {
     if (!p.text || p.text.length > 800) throw new Error("invalid multi part text");
-    if (p.role?.lora !== undefined) assertValidLora(p.role.lora.file, p.role.lora.weight, "invalid multi role");
+    if (p.role?.lora !== undefined) assertValidAnimaLora(p.role.lora.file, p.role.lora.weight, "invalid multi role");
   }
 }
 
@@ -556,9 +444,7 @@ interface MultiBuildInput {
   framing?: "normal" | "wide";
   spacing?: "together" | "apart";
   modelFile?: string;
-  loraMode?: AnimaLoraMode;
   promptProfile?: DrawPromptProfile;
-  disableShift?: boolean;
 }
 
 function buildMultiGraph(args: MultiBuildInput): Graph {
@@ -568,10 +454,9 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   }
   const g = structuredClone(INTERACTION_TEMPLATE);
   if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
-  const loraMode = args.loraMode ?? "remap";
   const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
   const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
-  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
+  const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^2girls(?:\s|,)/i.test(args.prompt) ? args.prompt : `2girls, ${args.prompt}`;
@@ -618,7 +503,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   let chainId = 93;
   for (const p of args.parts) {
     if (!p.role?.lora) continue;
-    g[String(chainId)] = loraLoader(passModel, passClip, p.role.lora.file, p.role.lora.weight, loraMode);
+    g[String(chainId)] = createAnimaLoraNode(passModel, passClip, p.role.lora.file, p.role.lora.weight, "remap");
     passModel = [String(chainId), 0];
     passClip = [String(chainId), 1];
     chainId++;
@@ -626,8 +511,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const passPositive = [qualityPrefix, args.bypass, normCommon, passDesc, styleSuffix].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
-  const passModelLink: Link = args.disableShift === true ? passModel : ["99", 0];
-  if (args.disableShift !== true) g["99"].inputs.model = passModel;
+  const passModelLink: Link = passModel;
   Object.assign(g["72"].inputs, { model: passModelLink, seed: passSeed });
   applyStage2b(g, {
     upscaleLoaderId: "21",
@@ -649,7 +533,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     qualityPrefix,
     modelLink: passModelLink,
   });
-  bypassShiftNodes(g, args.disableShift, passModel);
+  stripShiftNodes(g, passModel);
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -684,22 +568,19 @@ interface SingleBuildInput {
   pbypass?: string;
   nbypass?: string;
   modelFile?: string;
-  loraMode?: AnimaLoraMode;
   promptProfile?: DrawPromptProfile;
-  disableShift?: boolean;
 }
 
 function buildSingleGraph(args: SingleBuildInput): Graph {
   if (args.part.text.length > 800) throw new Error("invalid single part text");
-  if (args.style !== undefined) assertValidLora(args.style.file, args.style.weight, "invalid single style");
+  if (args.style !== undefined) assertValidAnimaLora(args.style.file, args.style.weight, "invalid single style");
   const effectiveRoleLora = args.part.role?.lora;
-  if (effectiveRoleLora !== undefined) assertValidLora(effectiveRoleLora.file, effectiveRoleLora.weight, "invalid single role");
+  if (effectiveRoleLora !== undefined) assertValidAnimaLora(effectiveRoleLora.file, effectiveRoleLora.weight, "invalid single role");
   if (!Number.isInteger(args.width) || !Number.isInteger(args.height) || args.width % 8 !== 0 || args.height % 8 !== 0) {
     throw new Error("invalid single canvas");
   }
   const g = structuredClone(SINGLE_TEMPLATE);
   if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
-  const loraMode = args.loraMode ?? "remap";
   const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
   const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
@@ -718,22 +599,18 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   let modelOut: Link = ["1", 0];
   let clipOut: Link = ["2", 0];
   if (args.style) {
-    g["88"] = loraLoader(modelOut, clipOut, args.style.file, args.style.weight, loraMode);
+    g["88"] = createAnimaLoraNode(modelOut, clipOut, args.style.file, args.style.weight, "remap");
     modelOut = ["88", 0];
     clipOut = ["88", 1];
   }
   if (effectiveRoleLora) {
-    g["4"] = loraLoader(modelOut, clipOut, effectiveRoleLora.file, effectiveRoleLora.weight, loraMode);
+    g["4"] = createAnimaLoraNode(modelOut, clipOut, effectiveRoleLora.file, effectiveRoleLora.weight, "remap");
     modelOut = ["4", 0];
     clipOut = ["4", 1];
   } else {
     delete g["4"];
   }
-  if (args.disableShift !== true) {
-    g["98"].inputs.model = modelOut;
-    g["99"].inputs.model = modelOut;
-  }
-  const passModelLink: Link = args.disableShift === true ? modelOut : ["99", 0];
+  const passModelLink: Link = modelOut;
   g["11"].inputs.model = ["101", 0];
   g["27"].inputs.model = passModelLink;
   for (const id of ["7", "8", "25", "26"]) g[id].inputs.clip = clipOut;
@@ -767,7 +644,7 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     // 多主体（双人/多人）传单一角色 LoRA 时，绝不把单角色特征词刷进所有检出人脸（防另一人变同脸）
     roleInject: multiSubject ? undefined : roleInject,
   });
-  bypassShiftNodes(g, args.disableShift, modelOut);
+  stripShiftNodes(g, modelOut);
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -783,7 +660,7 @@ const REGIONAL_MULTI_DEPS: RegionalMultiDeps = {
   defaultNegative: INTERACTION_NEGATIVE,
   defaultStyleSuffix: INTERACTION_STYLE,
   validateParts,
-  loraLoader,
+  loraLoader: createAnimaLoraNode,
   resolveQualityPrefix,
   resolveNegative,
   stripTrailingComma,
@@ -809,198 +686,171 @@ function getRequiredPreset(name: string): InteractionPreset {
   return preset;
 }
 
-export interface AnimaFamilyBackendOptions {
-  readonly id: DrawBackendId;
-  readonly defaultModelFile: string;
-  readonly loraMode: AnimaLoraMode;
-  readonly allowMulti: boolean;
-  /** 仅 anima3.8b 为 true：去掉 ModelSamplingAuraFlow shift 节点，模型直连采样器；2.9b / 2b 保持模板 98/99。 */
-  readonly disableShift?: boolean;
-}
-
-export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): DrawBackend {
-  return {
-    id: options.id,
-    loraFamily: "anima",
-    defaultModelFile: options.defaultModelFile,
-    ratioSizes: ANIMA38B_RATIO_SIZES,
-    capabilities: {
-      modes: { single: true, fast: true, ref: true, multi: options.allowMulti },
-      hd: true,
-      styleModes: ["single", "fast", "ref"],
-      framing: options.allowMulti,
-      spacing: options.allowMulti,
-      layout: options.allowMulti,
-      placement: options.allowMulti,
-    },
-    extraModelFileFields: {
-      UltralyticsDetectorProvider: ["model_name"],
-    },
-    validateStartup(): void {
-      validateAnima38bTemplates();
-      getRequiredPreset("single-haystack");
-      getRequiredPreset("sit-haystack");
-    },
-    buildGraph(request: DrawBuildRequest): DrawBuiltGraph {
-      const modelFile = request.modelFile ?? options.defaultModelFile;
-      if (request.mode === "single") {
-        const preset = getRequiredPreset("single-haystack");
-        const graph = buildSingleGraph({
+/** V8 专属后端实例：所有构图与采样参数内聚于本目录，不与任何其它模型共用。 */
+export const anima38bBackend: DrawBackend = {
+  id: DEFAULT_DRAW_BACKEND,
+  loraFamily: "anima",
+  defaultModelFile: "DeltaMix 3.8B V8.safetensors",
+  ratioSizes: ANIMA38B_RATIO_SIZES,
+  capabilities: {
+    modes: { single: true, fast: true, ref: true, multi: true },
+    hd: true,
+    styleModes: ["single", "fast", "ref"],
+    framing: true,
+    spacing: true,
+    layout: true,
+    placement: true,
+  },
+  extraModelFileFields: {
+    UltralyticsDetectorProvider: ["model_name"],
+  },
+  validateStartup(): void {
+    validateAnima38bTemplates();
+    getRequiredPreset("single-haystack");
+    getRequiredPreset("sit-haystack");
+  },
+  buildGraph(request: DrawBuildRequest): DrawBuiltGraph {
+    const modelFile = request.modelFile ?? "DeltaMix 3.8B V8.safetensors";
+    if (request.mode === "single") {
+      const preset = getRequiredPreset("single-haystack");
+      const graph = buildSingleGraph({
+        prompt: request.prompt,
+        width: request.width,
+        height: request.height,
+        seed: request.seed,
+        preset,
+        part: { text: "", ...(request.role ? { role: request.role } : {}) },
+        label: "single-haystack",
+        hd: request.hd,
+        style: request.style,
+        bypass: request.bypass,
+        pbypass: request.pbypass,
+        nbypass: request.nbypass,
+        modelFile,
+        promptProfile: request.promptProfile,
+      });
+      return {
+        graph,
+        outputNode: "38",
+        outputType: "output",
+        deadline: 1_500_000,
+        workingVariant: "draw_interaction",
+        stageNodes: undefined,
+        stageMap: {
+          sketch: ["14", "22"],
+          refine: ["196", "199"],
+          detail: request.hd ? ["213", "96"] : ["213"],
+        },
+      };
+    }
+    if (request.mode === "multi") {
+      const parts = request.parts ?? [];
+      const layout: DrawMultiLayout = request.layout ?? "left_right";
+      const graph = buildRegionalMultiGraph(
+        {
           prompt: request.prompt,
           width: request.width,
           height: request.height,
           seed: request.seed,
-          preset,
-          part: { text: "", ...(request.role ? { role: request.role } : {}) },
-          label: "single-haystack",
+          parts,
+          label: "sit-haystack",
+          layout,
           hd: request.hd,
-          style: request.style,
+          fast: request.fast,
           bypass: request.bypass,
           pbypass: request.pbypass,
           nbypass: request.nbypass,
+          framing: request.framing,
+          spacing: request.spacing,
+          placement: request.placement,
           modelFile,
-          loraMode: options.loraMode,
           promptProfile: request.promptProfile,
-          disableShift: options.disableShift,
-        });
+        },
+        REGIONAL_MULTI_DEPS,
+      );
+      if (request.fast === true) {
         return {
           graph,
           outputNode: "38",
           outputType: "output",
-          deadline: 1_500_000,
-          workingVariant: "draw_interaction",
+          deadline: 600_000,
+          workingVariant: "draw_fast",
           stageNodes: undefined,
-          stageMap: {
-            sketch: ["14", "22"],
-            refine: ["196", "199"],
-            detail: request.hd ? ["213", "96"] : ["213"],
-          },
+          stageMap: { sketch: ["12", "22"] },
         };
       }
-      if (request.mode === "multi") {
-        if (!options.allowMulti) throw new Error(`unsupported draw mode: ${String(request.mode)}`);
-        const parts = request.parts ?? [];
-        const layout: DrawMultiLayout = request.layout ?? "left_right";
-        const graph = buildRegionalMultiGraph(
-          {
-            prompt: request.prompt,
-            width: request.width,
-            height: request.height,
-            seed: request.seed,
-            parts,
-            label: "sit-haystack",
-            layout,
-            hd: request.hd,
-            fast: request.fast,
-            bypass: request.bypass,
-            pbypass: request.pbypass,
-            nbypass: request.nbypass,
-            framing: request.framing,
-            spacing: request.spacing,
-            placement: request.placement,
-            modelFile,
-            loraMode: options.loraMode,
-            promptProfile: request.promptProfile,
-            disableShift: options.disableShift,
-          },
-          REGIONAL_MULTI_DEPS,
-        );
-        if (request.fast === true) {
-          return {
-            graph,
-            outputNode: "38",
-            outputType: "output",
-            deadline: 600_000,
-            workingVariant: "draw_fast",
-            stageNodes: undefined,
-            stageMap: { sketch: ["12", "22"] },
-          };
-        }
-        return {
-          graph,
-          outputNode: "38",
-          outputType: "output",
-          deadline: 1_500_000,
-          workingVariant: "draw_interaction",
-          stageNodes: undefined,
+      return {
+        graph,
+        outputNode: "38",
+        outputType: "output",
+        deadline: 1_500_000,
+        workingVariant: "draw_interaction",
+        stageNodes: undefined,
+        stageMap: {
+          sketch: ["12", "22"],
+          refine: ["196", "199"],
+          ...(request.hd ? { detail: ["96"] } : {}),
+        },
+      };
+    }
+    if (request.mode === "fast") {
+      const graph = buildDirectGraph({
+        prompt: request.prompt,
+        width: request.width,
+        height: request.height,
+        hd: request.hd,
+        fast: true,
+        seed: request.seed,
+        role: request.role,
+        style: request.style,
+        bypass: request.bypass,
+        bypassP: request.pbypass,
+        nbypass: request.nbypass,
+        modelFile,
+        promptProfile: request.promptProfile,
+      });
+      return {
+        graph,
+        outputNode: "9",
+        outputType: "temp",
+        deadline: 240_000,
+        workingVariant: "draw_fast",
+        stageNodes: ["43", "91"],
+      };
+    }
+    if (request.mode === "ref") {
+      const graph = buildDirectGraph({
+        prompt: request.prompt,
+        width: request.width,
+        height: request.height,
+        hd: request.hd,
+        fast: request.fast,
+        seed: request.seed,
+        role: request.role,
+        style: request.style,
+        ref: { strength: request.refStrength ?? 0.45, inputName: request.refInputName },
+        bypass: request.bypass,
+        bypassP: request.pbypass,
+        nbypass: request.nbypass,
+        modelFile,
+        promptProfile: request.promptProfile,
+      });
+      return {
+        graph,
+        outputNode: "9",
+        outputType: "temp",
+        deadline: request.fast ? 240_000 : 480_000,
+        workingVariant: request.fast ? "draw_fast" : "draw",
+        stageNodes: ["43", "91"],
+        ...(request.fast ? {} : {
           stageMap: {
-            sketch: ["12", "22"],
+            sketch: ["43", "91"],
             refine: ["196", "199"],
             ...(request.hd ? { detail: ["96"] } : {}),
           },
-        };
-      }
-      if (request.mode === "fast") {
-        const graph = buildDirectGraph({
-          prompt: request.prompt,
-          width: request.width,
-          height: request.height,
-          hd: request.hd,
-          fast: true,
-          seed: request.seed,
-          role: request.role,
-          style: request.style,
-          bypass: request.bypass,
-          bypassP: request.pbypass,
-          nbypass: request.nbypass,
-          modelFile,
-          loraMode: options.loraMode,
-          promptProfile: request.promptProfile,
-          disableShift: options.disableShift,
-        });
-        return {
-          graph,
-          outputNode: "9",
-          outputType: "temp",
-          deadline: 240_000,
-          workingVariant: "draw_fast",
-          stageNodes: ["43", "91"],
-        };
-      }
-      if (request.mode === "ref") {
-        const graph = buildDirectGraph({
-          prompt: request.prompt,
-          width: request.width,
-          height: request.height,
-          hd: request.hd,
-          fast: request.fast,
-          seed: request.seed,
-          role: request.role,
-          style: request.style,
-          ref: { strength: request.refStrength ?? 0.45, inputName: request.refInputName },
-          bypass: request.bypass,
-          bypassP: request.pbypass,
-          nbypass: request.nbypass,
-          modelFile,
-          loraMode: options.loraMode,
-          promptProfile: request.promptProfile,
-          disableShift: options.disableShift,
-        });
-        return {
-          graph,
-          outputNode: "9",
-          outputType: "temp",
-          deadline: request.fast ? 240_000 : 480_000,
-          workingVariant: request.fast ? "draw_fast" : "draw",
-          stageNodes: ["43", "91"],
-          ...(request.fast ? {} : {
-            stageMap: {
-              sketch: ["43", "91"],
-              refine: ["196", "199"],
-              ...(request.hd ? { detail: ["96"] } : {}),
-            },
-          }),
-        };
-      }
-      throw new Error(`unsupported draw mode: ${String(request.mode)}`);
-    },
-  };
-}
-
-export const anima38bBackend: DrawBackend = createAnimaFamilyBackend({
-  id: DEFAULT_DRAW_BACKEND,
-  defaultModelFile: "DeltaMix 3.8B V8.safetensors",
-  loraMode: "remap",
-  allowMulti: true,
-  disableShift: true,
-});
+        }),
+      };
+    }
+    throw new Error(`unsupported draw mode: ${String(request.mode)}`);
+  },
+};

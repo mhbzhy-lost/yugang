@@ -1,4 +1,4 @@
-/** Anima 多族共享管线后端（anima3.8b / anima2.9b / anima2b）测试。 */
+/** Anima 独立管线后端测试（anima3.8b / anima2.9b / anima2b 及 2.9B 族专属后端 miaomiao / nova / hooch）。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -7,6 +7,10 @@ import { execGraph } from "../src/tools/draw/engine.ts";
 import { anima38bBackend } from "../src/tools/draw/backends/anima3.8b/index.ts";
 import { anima29bBackend } from "../src/tools/draw/backends/anima2.9b/index.ts";
 import { anima2bBackend } from "../src/tools/draw/backends/anima2b/index.ts";
+import { miaomiao29bBackend } from "../src/tools/draw/backends/miaomiao-2.9b/index.ts";
+import { nova29bBackend } from "../src/tools/draw/backends/nova-2.9b/index.ts";
+import { hooch29bBackend } from "../src/tools/draw/backends/hooch-2.9b/index.ts";
+import { DRAW_BACKENDS, validateAllDrawBackends } from "../src/tools/draw/backends/registry.ts";
 
 const ROLE = {
   inject: "claude_girl, orange hair",
@@ -161,7 +165,7 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   );
 });
 
-test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9b / anima2b 仍保留 shift=6 / 3.5", () => {
+test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9b / anima2b 独立管线仍保留 shift=6 / 3.5", () => {
   const hasBrokenLinks = (g: Record<string, { class_type: string; inputs: Record<string, unknown> }>): string[] => {
     const broken: string[] = [];
     for (const [id, node] of Object.entries(g)) {
@@ -227,7 +231,7 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
   assert.equal(cases.multi.graph["11"]?.inputs.height, 912);
   assert.equal(cases.multi.graph["11"]?.inputs.cfg, 4.5);
 
-  // 2.9b / 2b 不传 disableShift：模板 98/99 仍在，shift=6 / 3.5 原样
+  // 2.9b / 2b 独立管线保留模板 98/99，shift=6 / 3.5 原样
   for (const backend of [anima29bBackend, anima2bBackend]) {
     const single = backend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, role: ROLE });
     assert.deepEqual(shiftNodes(single.graph), ["98", "99"], `${backend.id} single 应保留 98/99`);
@@ -264,7 +268,8 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
   anima38bBackend.validateStartup();
 });
 
-test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺失的覆盖 unet_name", async () => {
+test("全部 8 个后端均通过 validateStartup（各自目录模板契约 + 专属底模名），且 execGraph 会拒绝缺失的覆盖 unet_name", async () => {
+  validateAllDrawBackends();
   anima38bBackend.validateStartup();
   anima29bBackend.validateStartup();
   anima2bBackend.validateStartup();
@@ -329,5 +334,69 @@ test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺�
     assert.equal(submitted, false);
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});
+
+test("2.9B 族专属后端 miaomiao / nova / hooch：各自默认底模、remap LoRA、single/fast/multi 保留 shift 98/99，初始出图与 anima2.9b 同构", () => {
+  const hasBrokenLinks = (g: Record<string, { class_type: string; inputs: Record<string, unknown> }>): string[] => {
+    const broken: string[] = [];
+    for (const [id, node] of Object.entries(g)) {
+      for (const [key, value] of Object.entries(node.inputs)) {
+        if (Array.isArray(value) && typeof value[0] === "string" && g[value[0]] === undefined) broken.push(`${id}.${key} -> ${value[0]}`);
+      }
+    }
+    return broken;
+  };
+  const shiftNodes = (g: Record<string, { class_type: string }>): string[] =>
+    Object.entries(g).filter(([, n]) => n.class_type === "ModelSamplingAuraFlow").map(([id]) => id);
+  const mask = (g: Record<string, { inputs: Record<string, unknown> }>): Record<string, { class_type: string; inputs: Record<string, unknown> }> => {
+    const out = structuredClone(g);
+    for (const node of Object.values(out)) {
+      for (const key of Object.keys(node.inputs)) if (key === "unet_name" || key === "seed") node.inputs[key] = "<x>";
+    }
+    return out;
+  };
+  const base = { fast: false, prompt: "smile", width: 912, height: 1216, hd: false, seed: 11, role: ROLE };
+  const multiReq = { fast: false, prompt: "cafe", width: 1216, height: 912, hd: false, seed: 3, mode: "multi" as const, layout: "left_right" as const, parts: [{ text: "a", role: ROLE }, { text: "b" }] };
+  const family = [
+    [miaomiao29bBackend, "miaomiao-2.9b", "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors"],
+    [nova29bBackend, "nova-2.9b", "NovaAnimeAMV70.safetensors"],
+    [hooch29bBackend, "hooch-2.9b", "HoocH_Hentai_v20.safetensors"],
+  ] as const;
+  for (const [backend, id, file] of family) {
+    assert.equal(backend.id, id);
+    assert.equal(backend.loraFamily, "anima");
+    assert.equal(backend.defaultModelFile, file);
+    assert.equal(DRAW_BACKENDS.get(id), backend, "注册表必须挂的是本目录实例");
+    assert.deepEqual(backend.capabilities, anima29bBackend.capabilities);
+    assert.deepEqual(backend.ratioSizes, anima29bBackend.ratioSizes);
+    assert.notEqual(backend, anima29bBackend, "必须是独立后端实例");
+    const single = backend.buildGraph({ ...base, mode: "single" });
+    assert.equal(single.graph["1"]?.inputs.unet_name, file);
+    assert.equal(single.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
+    assert.deepEqual(shiftNodes(single.graph), ["98", "99"]);
+    assert.equal(single.graph["98"]?.inputs.shift, 6);
+    assert.equal(single.graph["99"]?.inputs.shift, 3.5);
+    assert.deepEqual(single.graph["101"]?.inputs.model, ["98", 0]);
+    assert.deepEqual(single.graph["27"]?.inputs.model, ["99", 0]);
+    assert.deepEqual(single.graph["199"]?.inputs.model, ["99", 0]);
+    assert.deepEqual(hasBrokenLinks(single.graph), []);
+    // 初始参数沿用原 2.9B 行为：除底模名/随机种子外与 anima2.9b 同构（后续各自独立调优时可放宽）
+    const ref29Single = anima29bBackend.buildGraph({ ...base, mode: "single" });
+    assert.deepEqual(mask(single.graph), mask(ref29Single.graph), `${id} single`);
+    const multi = backend.buildGraph(multiReq);
+    assert.equal(multi.graph["1"]?.inputs.unet_name, file);
+    assert.equal(multi.graph["4"], undefined, "双 LoRA 不挂共享节点");
+    assert.equal(multi.graph["302"]?.inputs.character1_lora, ROLE.lora.file);
+    assert.equal(multi.graph["301"]?.class_type, "RSMultiCharacterPrompt");
+    assert.deepEqual(shiftNodes(multi.graph), ["98", "99"]);
+    assert.deepEqual(multi.graph["11"]?.inputs.model, ["98", 0]);
+    assert.deepEqual(multi.graph["27"]?.inputs.model, ["99", 0]);
+    assert.deepEqual(multi.graph["199"]?.inputs.model, ["99", 0]);
+    assert.deepEqual(hasBrokenLinks(multi.graph), []);
+    assert.deepEqual(mask(multi.graph), mask(anima29bBackend.buildGraph(multiReq).graph), `${id} multi`);
+    const ref = backend.buildGraph({ ...base, mode: "ref", refInputName: `yugang-ref-${"b".repeat(36)}.png` });
+    assert.equal(ref.graph["98"]?.inputs.shift, 3.5, "ref 初采样 shift 3.5");
+    assert.deepEqual(hasBrokenLinks(ref.graph), []);
   }
 });

@@ -22,6 +22,7 @@ export interface DrawModelSpec {
   readonly promptProfile?: DrawPromptProfile;
 }
 
+/** 一模型一独立管线：每个模型 key 映射到各自专属 backendId，任意两个模型不得共用同一后端（test/draw-models.test.ts 守卫）。 */
 const SPECS: readonly DrawModelSpec[] = [
   {
     key: "DeltaMix 3.8B V8",
@@ -53,21 +54,21 @@ const SPECS: readonly DrawModelSpec[] = [
   },
   {
     key: "MiaoMiao_Anima_LH3D2.9B_1.0",
-    backendId: "anima2.9b",
+    backendId: "miaomiao-2.9b",
     file: "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors",
     label: "MiaoMiao 3D Anima 2.9B",
     promptProfile: { stripScoreTags: false },
   },
   {
     key: "NovaAnimeAMV70",
-    backendId: "anima2.9b",
+    backendId: "nova-2.9b",
     file: "NovaAnimeAMV70.safetensors",
     label: "Nova Anime AM v7.0 (2.9B)",
     promptProfile: { stripScoreTags: false },
   },
   {
     key: "HoocH_Hentai_v20",
-    backendId: "anima2.9b",
+    backendId: "hooch-2.9b",
     file: "HoocH_Hentai_v20.safetensors",
     label: "Hooch Anima v2.0 (2.9B)",
     promptProfile: { stripScoreTags: false },

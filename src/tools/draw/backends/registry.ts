@@ -3,13 +3,20 @@ import type { DrawBackend } from "./types.ts";
 import { anima38bBackend } from "./anima3.8b/index.ts";
 import { anima38bV9Backend } from "./anima3.8b-v9/index.ts";
 import { anima29bBackend } from "./anima2.9b/index.ts";
+import { miaomiao29bBackend } from "./miaomiao-2.9b/index.ts";
+import { nova29bBackend } from "./nova-2.9b/index.ts";
+import { hooch29bBackend } from "./hooch-2.9b/index.ts";
 import { anima2bBackend } from "./anima2b/index.ts";
 import { krea2Backend } from "./krea2/index.ts";
 
+/** 一模型一独立管线：8 个后端各自自包含，互不 import 构图逻辑。 */
 export const DRAW_BACKENDS: ReadonlyMap<string, DrawBackend> = new Map<string, DrawBackend>([
   [anima38bBackend.id, anima38bBackend],
   [anima38bV9Backend.id, anima38bV9Backend],
   [anima29bBackend.id, anima29bBackend],
+  [miaomiao29bBackend.id, miaomiao29bBackend],
+  [nova29bBackend.id, nova29bBackend],
+  [hooch29bBackend.id, hooch29bBackend],
   [anima2bBackend.id, anima2bBackend],
   [krea2Backend.id, krea2Backend],
 ]);
