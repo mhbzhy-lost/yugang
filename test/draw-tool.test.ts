@@ -972,7 +972,8 @@ test("省略 args.model 走默认 drawBackend 时仍按 resolvedModelFile 反查
   await tool.execute(legacy({ prompt: "smile", fast: true }) as never, api, {} as never);
   assert.equal(captured.length, 1);
   assert.equal(captured[0]!.modelFile, "DeltaMix 3.8B V9.safetensors");
-  assert.deepEqual(captured[0]!.promptProfile, { stripScoreTags: false });
+  const { resolveDrawModel } = await import("../src/tools/draw/models.ts");
+  assert.deepEqual(captured[0]!.promptProfile, resolveDrawModel("DeltaMix 3.8B V9")?.promptProfile);
 });
 
 test("端到端：fauxProvider 扮演 drawer，instruction → planCloudDraw → 出图落盘 → 写入含 genRef 的增量历史", async () => {

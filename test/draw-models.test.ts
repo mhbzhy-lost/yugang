@@ -22,13 +22,14 @@ test("内置 6 个底模全部可解析且精确映射到对应后端族与模�
   ]);
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
 
-  assert.deepEqual(resolveDrawModel("DeltaMix 3.8B V9"), {
-    key: "DeltaMix 3.8B V9",
-    backendId: "anima3.8b",
-    file: "DeltaMix 3.8B V9.safetensors",
-    label: "DeltaMix 3.8B V9",
-    promptProfile: { stripScoreTags: false },
-  });
+  const v9 = resolveDrawModel("DeltaMix 3.8B V9");
+  assert.equal(v9?.key, "DeltaMix 3.8B V9");
+  assert.equal(v9?.backendId, "anima3.8b");
+  assert.equal(v9?.file, "DeltaMix 3.8B V9.safetensors");
+  assert.equal(v9?.label, "DeltaMix 3.8B V9");
+  assert.equal(v9?.promptProfile?.stripScoreTags, false);
+  assert.match(v9?.promptProfile?.qualityPrefix ?? "", /cinematic dramatic lighting/);
+  assert.match(v9?.promptProfile?.negativeBaseline ?? "", /flat color/);
   assert.deepEqual(resolveDrawModel("Anima DeltaMix 2.9B V8"), {
     key: "Anima DeltaMix 2.9B V8",
     backendId: "anima2.9b",

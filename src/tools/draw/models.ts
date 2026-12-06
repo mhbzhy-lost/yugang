@@ -27,7 +27,13 @@ const SPECS: readonly DrawModelSpec[] = [
     backendId: "anima3.8b",
     file: "DeltaMix 3.8B V9.safetensors",
     label: "DeltaMix 3.8B V9",
-    promptProfile: { stripScoreTags: false },
+    promptProfile: {
+      stripScoreTags: false,
+      qualityPrefix:
+        "anime, masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
+      negativeBaseline:
+        "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair, flat color, flat shading",
+    },
   },
   {
     key: "Anima DeltaMix 2.9B V8",
