@@ -134,6 +134,8 @@ export interface ToolPackageDeps {
   visionModel?: { provider: string; modelId: string };
   /** 视觉描述的兜底模型；省略 = 无兜底（describeImage 行为不变）。 */
   visionFallbackModel?: { provider: string; modelId: string };
+  /** draw 工具的云端专职画图 Agent；省略时与 main 相同。 */
+  drawerModel?: { provider: string; modelId: string };
   /** DeepSeek Search API 的 key；有才具备联网搜索能力。 */
   searchKey?: string;
   /** x_search 拉 FxTwitter 推文详情用的代理地址；未传时默认由 resolveXSearchProxy() 自动适配（容器 → host.docker.internal:7897，宿主 → 127.0.0.1:7897）。 */

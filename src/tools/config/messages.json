@@ -19,7 +19,7 @@
   "models_probe_ok": "{{provider}}/{{model}} 通了：{{elapsedMs}}ms，stop={{stopReason}}，回复={{text}}，用量 in={{input}} / out={{output}} / 计费={{cost}}",
   "models_probe_failed": "{{provider}}/{{model}} 探测失败：{{reason}}；不要切换到这个模型",
   "models_switch_missing": "models_switch 需要 role、provider、model 三个参数",
-  "models_bad_role": "role 只能是 main / vision / vision_fallback / image",
+  "models_bad_role": "role 只能是 main / vision / vision_fallback / drawer / image",
   "models_unknown_provider": "providers 里没有 {{provider}}；现有：{{providers}}",
   "models_unknown_model": "{{provider}} 没有模型 {{model}}；可用：{{models}}",
   "models_write_failed": "写 config/models.json 失败：{{error}}",

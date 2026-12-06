@@ -1,6 +1,6 @@
 ---
 name: config
-description: 查看、探测或修改自己的运行配置：fish.config.json 受控字段与 config/models.json 四角色表；只有主人在私聊里能用，标「需重启」的改动要重启进程才生效。
+description: 查看、探测或修改自己的运行配置：fish.config.json 受控字段与 config/models.json 五角色表；只有主人在私聊里能用，标「需重启」的改动要重启进程才生效。
 ---
 
 查看和修改你自己的运行配置，两个能力：fish.config.json 的行为参数、config/models.json 的模型角色表。
@@ -13,11 +13,12 @@ description: 查看、探测或修改自己的运行配置：fish.config.json �
   对象 value 直接传对象或 JSON 字符串都可以，例如 field=`video`、value=`{"dailyBudget":300}`，
   或 field=`video.dailyBudget`、value=300。
 - `models_list` / `models_probe` / `models_switch`：看、真实探测或切 models 角色表
-  （main / vision / vision_fallback / image）；provider 与 model 必须来自 `models_list` 的结果，别自己拼
+  （main / vision / vision_fallback / drawer / image）；provider 与 model 必须来自 `models_list` 的结果，别自己拼
   一个不存在的名字。切 main / vision / vision_fallback 前先用 models_probe 探测目标，成功才切换；
   它会发一次最小真实请求，不改角色表，失败就不要切。image 是图片透传通道，不用这个对话探测。
   vision_fallback 是主视觉失败后的兜底，image 切换时模型名不校验。image 只是兼容保留的旧图片透传角色，
-  切它不影响现在的远程生图：draw_remote 用哪条通道、哪个模型由 fish.config.json 的 `drawRemote` 热配置决定
+  drawer 是本地 `draw` 工具背后云端专职画图 Agent 用的模型（只负责把自然语言翻成画图参数，不画图本身），
+  省略即回退 main；切它不影响现在的远程生图：draw_remote 用哪条通道、哪个模型由 fish.config.json 的 `drawRemote` 热配置决定
   （见下面字段表），主人要换远程生图通道就 `set drawRemote.provider`，要换模型就 `set drawRemote.models.<通道>`，
   不要用 models_switch 去切 image。另外 `embedding` 角色仅作只读展示，不支持通过 `models_switch` 切换，
   如需修改请手动编辑 `config/models.json` 后重启。

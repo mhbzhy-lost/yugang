@@ -18,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, WORKSPACE_ROOT } from "../paths.ts";
-import { addFishProvider, createFishModels } from "../model/models.ts";
+import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } from "../model/config.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled, formatPngMetadata, readLookImage, splitOutboundText } from "../tools/look/tool.ts";
@@ -269,6 +269,16 @@ if (modelSelection.visionFallback
   addFishProvider(models, modelSelection.visionFallback);
   console.log(`[鱼缸] 视觉兜底 provider 已挂载：${modelSelection.visionFallback.providerId}/${modelSelection.visionFallback.modelId}`);
 }
+// 云端专职画图 Agent（models.drawer，缺省回退 main）同理；启动即核对模型确实在池里，缺了直接拒启
+const { providerId: drawerProviderId } = modelSelection.drawer;
+if (drawerProviderId !== modelSelection.main.providerId
+  && drawerProviderId !== modelSelection.vision.providerId
+  && drawerProviderId !== modelSelection.visionFallback?.providerId) {
+  addFishProvider(models, modelSelection.drawer);
+  console.log(`[鱼缸] 画图规划 provider 已挂载：${drawerProviderId}/${modelSelection.drawer.modelId}`);
+}
+const drawerModel = { provider: modelSelection.drawer.providerId, modelId: modelSelection.drawer.modelId };
+assertModelExists(models, drawerModel.provider, drawerModel.modelId);
 const mainModel = { provider: modelSelection.main.providerId, modelId: modelSelection.main.modelId };
 const visionModel = { provider: modelSelection.vision.providerId, modelId: modelSelection.vision.modelId };
 const visionFallbackModel = modelSelection.visionFallback
@@ -554,6 +564,8 @@ export async function bootRuntime(): Promise<void> {
   visionModel,
   // 视觉兜底：models.vision_fallback；省略 = 无兜底
   ...(visionFallbackModel ? { visionFallbackModel } : {}),
+  // 云端专职画图 Agent：models.drawer；省略时与 main 相同
+  drawerModel,
   promptRoot: config.promptRoot,
   mediaRoot: config.mediaRoot,
   // 搜索凭据：与主模型凭据同源（modelSelection.main.credentialsPath 的 deepseek 条目），缺了工具会以可读错误回应
@@ -2828,7 +2840,7 @@ export function printBanner(): void {
   const shown = describeModel(config.modelConfig);
   console.log(`[鱼缸] 已连接，模型 ${shown.provider}/${shown.model}，工具 ${fish.toolNames.join("、")}`);
   const remote = fishConfig().config.drawRemote;
-  console.log(`[鱼缸] 视觉 ${visionModel.provider}/${visionModel.modelId}，兜底 ${visionFallbackModel ? `${visionFallbackModel.provider}/${visionFallbackModel.modelId}` : "无"}，远程生图 ${remote.enabled ? `${remote.provider}/${remote.models[remote.provider]}` : "已关闭（drawRemote.enabled=false）"}`);
+  console.log(`[鱼缸] 视觉 ${visionModel.provider}/${visionModel.modelId}，兜底 ${visionFallbackModel ? `${visionFallbackModel.provider}/${visionFallbackModel.modelId}` : "无"}，画图规划 ${drawerModel.provider}/${drawerModel.modelId}，远程生图 ${remote.enabled ? `${remote.provider}/${remote.models[remote.provider]}` : "已关闭（drawRemote.enabled=false）"}`);
   console.log(`[鱼缸] 凭据 ${shown.key}（${shown.keySource}）`);
 }
 

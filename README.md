@@ -241,13 +241,14 @@ config/auth.example.json   模板，说明格式                                
 }
 ```
 
-四个角色：
+角色表：
 
 | 角色 | 用途 | 省略时 |
 |---|---|---|
 | `main` | 主对话模型；压缩/备忘也用它 | 必填，缺了启动报错 |
 | `vision` | `look` / `video` 的识图模型 | 与 `main` 完全相同 |
 | `vision_fallback` | 识图兜底：主视觉失败或被内容审核拒时用它再试一轮 | 无兜底（不隐式兜底） |
+| `drawer` | 本地 `draw` 工具背后的云端专职画图 Agent（可选角色）：把主模型的自然语言 `instruction` 规划成全底模（Anima 族 / `Krea 2 Anime-tuned`）画图参数，含 `ref` 改图、角色/风格 LoRA 与双人构图决策；只做规划，出图仍走本地 ComfyUI，`/draw` 机械命令不用它（继续走本地模型）。写法同上：`"drawer": { "provider": "...", "model": "..." }`，改完需重启 | 与 `main` 完全相同 |
 | `image` | 远程生图角色，**兼容保留**：自 2026-11-25 起运行时不再消费（画图模型改由 `fish.config.json` 的 `drawRemote` 选，见下） | 无影响 |
 
 远程生图（`draw_remote`）不在这里选模型：通道（gpt / wan / qwen / gemini）、各通道模型与总开关在 `fish.config.json` 的
@@ -260,7 +261,7 @@ config/auth.example.json   模板，说明格式                                
 订阅制渠道（Codex / Claude / Gemini）统一经 `compose.yaml` 内的 `cliproxyapi` sidecar（内网 `http://cliproxyapi:8317`，模板 `config/cliproxyapi.example.yaml`）承接。
 `providers.<name>.proxy`（只认 http/https）让这一个 provider 的全部请求走隧道（模型流与 `draw_remote`），其它 provider 仍直连。
 
-鱼自己能 `read` 这个文件；主人可以让它用 `config` 工具切换四个角色，改完用 `restart` 生效。
+鱼自己能 `read` 这个文件；主人可以让它用 `config` 工具切换这些角色，改完用 `restart` 生效。
 切换对话模型前可先用 `config` 的 `models_probe` 对目标 provider/model 发一次最小真实请求；它不改角色表，
 返回停止原因、耗时和用量，错误、中止或空文本都判失败。
 

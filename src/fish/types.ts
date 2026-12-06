@@ -168,6 +168,8 @@ export interface FishOptions {
   visionModel?: ModelRef;
   /** look / video 视觉描述的兜底模型（models.vision_fallback）；省略 = 无兜底。 */
   visionFallbackModel?: ModelRef;
+  /** draw 工具的云端专职画图 Agent（models.drawer）；省略时与 main 相同。 */
+  drawerModel?: ModelRef;
   emit: (conversationId: ConversationId, payload: OutboundPayload) => void | SentMessageIds | Promise<void | SentMessageIds>;
   /** 贴表情回应，只带表情编号；目标消息由本轮触发绑定（不取会话级 lastMessageId）。 */
   react: (conversationId: ConversationId, emoji: string, messageId?: number | string) => void | Promise<void>;

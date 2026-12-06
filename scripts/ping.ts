@@ -3,7 +3,7 @@
  *
  *   npm run ping
  *
- * 模型选择只认 config/models.json 的 models.main / models.vision / models.vision_fallback / models.image，
+ * 模型选择只认 config/models.json 的 models.main / models.vision / models.vision_fallback / models.drawer / models.image，
  * 没有环境变量、没有启动参数。凭据只在进程内存里，输出里只有"已加载 / N 字符"和来源路径。
  */
 import { createFishModels, assertModelExists } from "../src/model/models.ts";
