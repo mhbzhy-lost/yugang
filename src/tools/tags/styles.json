@@ -19,5 +19,28 @@
       "star rail style"
     ],
     "sections": []
+  },
+  {
+    "key": "zzz_style",
+    "group": "style",
+    "name": "绝区零画风（ZZZ Style）",
+    "lora": "zzz_style_anima.safetensors",
+    "inject": "",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/565272?modelVersionId=3197320",
+    "match": [
+      "zzz style",
+      "绝区零画风",
+      "绝区零风格",
+      "zzz画风",
+      "zenless zone zero style"
+    ],
+    "sections": [
+      {
+        "title": "触发词",
+        "tags": "@zzzstyle"
+      }
+    ]
   }
 ]

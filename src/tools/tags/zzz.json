@@ -1,0 +1,950 @@
+[
+  {
+    "key": "evelyn",
+    "group": "zzz",
+    "name": "伊芙琳（绝区零）",
+    "lora": "Hoseki_ZenlessZoneZero_EvelynChevalier_AnimaBaseV1_v1.safetensors",
+    "inject": "1girl, purple eyes, mole under eye, blonde hair, sidelocks, uneven bangs, braided bun",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/1080122?modelVersionId=3023556",
+    "match": [
+      "evelyn",
+      "evelyn chevalier",
+      "伊芙琳",
+      "伊芙琳舒瓦利耶",
+      "イヴリン",
+      "evelyn (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "1girl, purple eyes, mole under eye, blonde hair, sidelocks, uneven bangs, braided bun"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "ring hair ornament, hair ornament, hair ribbon, black ribbon, long ribbon, black choker, two-sided jacket, black jacket, red jacket, jacket on shoulders, tight clothes, white collared shirt, sleeveless shirt, see-through cleavage, ring necklace, yellow necktie, chest harness, o-ring, tassel, zipper, high-waist pants, black pants, thigh strap, arm strap, uneven gloves, elbow glove, black gloves"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "two-tone shoes, black shoes, gold shoes, high heels"
+      }
+    ]
+  },
+  {
+    "key": "belle",
+    "group": "zzz",
+    "name": "铃 / Belle（绝区零）",
+    "lora": "JN_Belle_ZZZ_Anima.safetensors",
+    "inject": "Belle ZZZ, blue hair, short hair, green eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/1443745?modelVersionId=3340988",
+    "match": [
+      "belle",
+      "belle zzz",
+      "铃",
+      "法厄同铃",
+      "リン",
+      "belle (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "Belle ZZZ, blue hair, short hair, green eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["main outfit", "default", "默认", "原皮"],
+        "tags": "Main Outfit, hairclip, orange jacket, black dress, white shirt, black thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "ellen",
+    "group": "zzz",
+    "name": "艾莲·乔（绝区零 · 2 套）",
+    "lora": "ellenjoe_anima_v1.safetensors",
+    "inject": "ellen joe \\(zenless zone zero\\), black hair, red inner hair, short hair, bob cut, red eyes, sharp teeth, shark tail",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2997107?modelVersionId=3399297",
+    "match": [
+      "ellen",
+      "ellen joe",
+      "艾莲",
+      "艾莲乔",
+      "鲨鱼妹",
+      "エレン",
+      "ellen joe (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "ellen joe \\(zenless zone zero\\), black hair, red inner hair, short hair, bob cut, red eyes, sharp teeth, shark tail"
+      },
+      {
+        "title": "女仆装",
+        "alias": ["maid", "default", "默认", "原皮", "默认服装"],
+        "tags": "maid headdress, maid, black dress, short sleeves, puffy sleeves, apron, wrist cuffs, black pantyhose, argyle pantyhose, metal hairband, hair ornament, red nails"
+      },
+      {
+        "title": "校服",
+        "alias": ["on campus", "school", "校园", "制服"],
+        "tags": "ellen joe \\(on campus\\) \\(zenless zone zero\\), white shirt, collared shirt, black choker, pleated skirt, black skirt, black pantyhose, hair ornament, x hair ornament, red nails"
+      }
+    ]
+  },
+  {
+    "key": "miyabi",
+    "group": "zzz",
+    "name": "星见雅（绝区零 · 2 套）",
+    "lora": "miyabi_anima_v1.safetensors",
+    "inject": "miyabizzz, very long black hair, blunt bangs, fox ears, red eyes",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2945613?modelVersionId=3335398",
+    "match": [
+      "miyabi",
+      "hoshimi miyabi",
+      "星见雅",
+      "雅",
+      "星見雅",
+      "miyabizzz",
+      "hoshimi miyabi (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "miyabizzz, very long black hair, blunt bangs, fox ears, red eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "baseout", "默认", "原皮", "制服"],
+        "tags": "baseout, white shirt, black necktie, aqua jacket, black skirt, long skirt, pleated skirt, high-waist skirt, black pantyhose"
+      },
+      {
+        "title": "Dignified Blossom",
+        "alias": ["blossomout", "blossom", "花嫁", "礼服"],
+        "tags": "blossomout, two-tone dress, black dress, white dress, bare shoulders, wide sleeves, hair flower"
+      }
+    ]
+  },
+  {
+    "key": "astra_yao",
+    "group": "zzz",
+    "name": "耀嘉音（绝区零 · 2 套）",
+    "lora": "astrayao_anima_v1.safetensors",
+    "inject": "astra yao \\(zenless zone zero\\), very long black hair, straight bangs, red eyes, white hairband, earrings",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2998388?modelVersionId=3400930",
+    "match": [
+      "astra yao",
+      "astra",
+      "耀嘉音",
+      "嘉音",
+      "アストラ",
+      "astra yao (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "astra yao \\(zenless zone zero\\), very long black hair, straight bangs, red eyes, white hairband, earrings"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮", "演出服"],
+        "tags": "pearl necklace, white dress, red shrug, long sleeves, thigh beads"
+      },
+      {
+        "title": "Chandelier",
+        "alias": ["chandelier", "礼服", "黑礼服"],
+        "tags": "astra yao \\(chandelier\\) \\(zenless zone zero\\), white hairband, earrings, pearl necklace, bare shoulders, black dress, detached sleeves, bow, thigh beads"
+      }
+    ]
+  },
+  {
+    "key": "vivian",
+    "group": "zzz",
+    "name": "薇薇安（绝区零 · 2 套）",
+    "lora": "vivian_anima_v1.safetensors",
+    "inject": "vivianzzz, very long purple hair, twin drills, ahoge, red eyes, pointy ears, mole under eye",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2948860?modelVersionId=3339569",
+    "match": [
+      "vivian",
+      "vivian banshee",
+      "薇薇安",
+      "ビビアン",
+      "vivianzzz",
+      "vivian (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "vivianzzz, very long purple hair, twin drills, ahoge, red eyes, pointy ears, mole under eye"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "baseout", "默认", "原皮"],
+        "tags": "baseout, black corset, white shirt, purple ascot, black skirt, pantyhose"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "high heels"
+      },
+      {
+        "title": "Iris 泳装",
+        "alias": ["iris", "irisout", "swimsuit", "泳装"],
+        "tags": "irisout, frilled one-piece swimsuit, stomach cutout, purple bow, wrist cuffs"
+      }
+    ]
+  },
+  {
+    "key": "jufufu",
+    "group": "zzz",
+    "name": "橘福福（绝区零）",
+    "lora": "jufufu_anima_v1.safetensors",
+    "inject": "jufufuzzz, very long blonde hair, tiger ears, tiger tail, green eyes, fang",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2925338?modelVersionId=3310178",
+    "match": [
+      "jufufu",
+      "ju fufu",
+      "橘福福",
+      "福福",
+      "jufufuzzz",
+      "ju fufu (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "jufufuzzz, very long blonde hair, tiger ears, tiger tail, green eyes, fang"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "grey shirt, collared shirt, yellow jacket, open jacket, black shorts, fingerless gloves, elbow gloves, thigh strap"
+      }
+    ]
+  },
+  {
+    "key": "alice_zzz",
+    "group": "zzz",
+    "name": "爱丽丝·泰姆菲尔德（绝区零 · 2 套）",
+    "lora": "alice_anima_v1.safetensors",
+    "inject": "alicezzz, very long blonde hair, braided twintails, rabbit ears, rabbit tail, heterochromia, ahoge",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2948851?modelVersionId=3339559",
+    "match": [
+      "alice zzz",
+      "alice thymefield",
+      "爱丽丝 绝区零",
+      "泰姆菲尔德",
+      "alicezzz",
+      "alice thymefield (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "alicezzz, very long blonde hair, braided twintails, rabbit ears, rabbit tail, heterochromia, ahoge"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "baseout", "默认", "原皮"],
+        "tags": "baseout, white shirt, puffy sleeves, black bow, green skirt, pantyhose, black gloves, sphere hair ornament"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "white shoes"
+      },
+      {
+        "title": "海滨泳装",
+        "alias": ["sea", "seaout", "swimsuit", "泳装"],
+        "tags": "seaout, white one-piece swimsuit, dress swimsuit, clothing cutout, white headband, thigh strap, sphere hair ornament"
+      }
+    ]
+  },
+  {
+    "key": "yanagi",
+    "group": "zzz",
+    "name": "月城柳（绝区零）",
+    "lora": "yanagi_anima_v1.safetensors",
+    "inject": "yngzzz, long pink hair, pink eyes",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2974656?modelVersionId=3371275",
+    "match": [
+      "yanagi",
+      "tsukishiro yanagi",
+      "月城柳",
+      "柳",
+      "yngzzz",
+      "tsukishiro yanagi (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "yngzzz, long pink hair, pink eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮", "制服"],
+        "tags": "glasses, semi-rimless eyewear, white shirt, collared shirt, long sleeves, black gloves, neck ribbon, black ribbon, underbust, black belt, black skirt, pencil skirt, id card, shoulder armor, earpiece, earrings"
+      }
+    ]
+  },
+  {
+    "key": "yuzuha",
+    "group": "zzz",
+    "name": "浮波柚叶（绝区零 · 2 套）",
+    "lora": "yuzuha_anima_v1.safetensors",
+    "inject": "yuzuhazzz, very long red hair, twin braids, green eyes",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2948868?modelVersionId=3339579",
+    "match": [
+      "yuzuha",
+      "ukinami yuzuha",
+      "浮波柚叶",
+      "柚叶",
+      "浮波柚葉",
+      "yuzuhazzz",
+      "ukinami yuzuha (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "yuzuhazzz, very long red hair, twin braids, green eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "baseout", "默认", "原皮"],
+        "tags": "baseout, pink cardigan, black sailor collar, pleated skirt, striped thighhighs, single thighhigh, tanuki, animal on back"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "black boots"
+      },
+      {
+        "title": "泳装",
+        "alias": ["tanuki", "tanukiout", "swimsuit", "水着"],
+        "tags": "tanukiout, pink one-piece swimsuit, white one-piece swimsuit, heart-shaped eyewear, camera around neck, tanuki, animal on back"
+      }
+    ]
+  },
+  {
+    "key": "burnice",
+    "group": "zzz",
+    "name": "柏妮思（绝区零 · 2 套）",
+    "lora": "burnice_anima_v1.safetensors",
+    "inject": "burnice white \\(zenless zone zero\\), blonde hair, short twintails, red eyes",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3060783?modelVersionId=3483338",
+    "match": [
+      "burnice",
+      "burnice white",
+      "柏妮思",
+      "バーニス",
+      "burnice white (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "burnice white \\(zenless zone zero\\), blonde hair, short twintails, red eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "red-tinted eyewear, eyewear on head, hair ornament, red choker, black tube top, crop top, black jacket, cropped jacket, spiked jacket, open jacket, black gloves, fingerless gloves, black belt, spiked belt, black skirt, pleated skirt, black thighhighs"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "thigh boots"
+      },
+      {
+        "title": "Operation Yum 女仆装",
+        "alias": ["operation yum", "maid", "女仆", "女仆装"],
+        "tags": "burnice white \\(operation yum\\) \\(zenless zone zero\\), maid headdress, hair ornament, black choker, red shirt, striped shirt, crop top, puffy sleeves, short sleeves, white apron, waist apron, black skirt, frilled shorts, thigh strap"
+      }
+    ]
+  },
+  {
+    "key": "nekomata",
+    "group": "zzz",
+    "name": "猫又 / 猫宫又奈（绝区零）",
+    "lora": "nekomata_anima_v1.safetensors",
+    "inject": "nekomiya mana \\(zenless zone zero\\), black hair, long ponytail, cat ears, twin tails, red eyes, forehead mark",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3043284?modelVersionId=3459358",
+    "match": [
+      "nekomata",
+      "nekomiya mana",
+      "猫又",
+      "猫宫又奈",
+      "nekomiya mana (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "nekomiya mana \\(zenless zone zero\\), black hair, long ponytail, cat ears, twin tails, red eyes, forehead mark"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "red hairband, neck bell, jingle bell, detached sleeves, red sleeves, paw print, red corset, fingerless gloves, black gloves, black shorts, black thighhighs"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "red boots, knee boots"
+      }
+    ]
+  },
+  {
+    "key": "anby",
+    "group": "zzz",
+    "name": "安比（绝区零 · 2 套）",
+    "lora": "anby_anima_v1.safetensors",
+    "inject": "anby demara \\(zenless zone zero\\), short silver hair, small braids, amber eyes",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3043301?modelVersionId=3459378",
+    "match": [
+      "anby",
+      "anby demara",
+      "安比",
+      "零号安比",
+      "アンビー",
+      "anby demara (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "anby demara \\(zenless zone zero\\), short silver hair, small braids, amber eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "headphones, black choker, green jacket, black jacket, detached sleeves, green sleeves, crop top, black skirt, pleated skirt, belt, fingerless gloves, black gloves, black thighhighs, thigh strap"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "sneakers, green footwear"
+      },
+      {
+        "title": "零号·银兵",
+        "alias": ["silver soldier", "银兵", "零号"],
+        "tags": "anby demara \\(silver soldier\\) \\(zenless zone zero\\), black hairband, hair ornament, short sleeves, white dress, white skirt, orange ascot, white gloves, fingerless gloves, bike shorts, black thighhighs"
+      },
+      {
+        "title": "鞋 / 零号·银兵",
+        "tags": "armored boots"
+      }
+    ]
+  },
+  {
+    "key": "qingyi",
+    "group": "zzz",
+    "name": "青衣（绝区零）",
+    "lora": "zzz-qingyi-ingame-anima-lora-nochekaiser.safetensors",
+    "inject": "qingyi, qingyi (zenless zone zero), android, green eyes, green hair, long hair, twintails, very long hair, sphere hair ornament, small breasts",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2705629?modelVersionId=3038651",
+    "match": [
+      "qingyi",
+      "青衣",
+      "青衣 绝区零",
+      "qingyi (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "qingyi, qingyi (zenless zone zero), android, green eyes, green hair, long hair, twintails, very long hair, sphere hair ornament, small breasts"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black choker, black gloves, crop top, fingerless gloves, midriff, shorts, short shorts, vambraces"
+      }
+    ]
+  },
+  {
+    "key": "phoenix_zzz",
+    "group": "zzz",
+    "name": "菲欧妮（绝区零 · 3 套）",
+    "lora": "phoenix_anima_v3_s1284.safetensors",
+    "inject": "phoenix reffaella \\(zenless zone zero\\), long hair, pale hair, heterochromia",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2899694?modelVersionId=3426383",
+    "match": [
+      "phoenix reffaella",
+      "菲欧妮",
+      "フィオニー",
+      "phoenix reffaella (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "phoenix reffaella \\(zenless zone zero\\), long hair, pale hair, heterochromia"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "white leotard, white dress, puffy short sleeves, detached sleeves, white thighhighs, white garter straps, bandaid on chest, hairclip"
+      },
+      {
+        "title": "空想症候群",
+        "alias": ["daydream complex", "daydream"],
+        "tags": "phoenix reffaella \\(daydream complex\\) \\(zenless zone zero\\), medical eyepatch, white shirt, cropped shirt, blue sailor collar, red bow, blue one-piece swimsuit, swimsuit under clothes, pom pom hair ornament, white choker, white thighhighs"
+      },
+      {
+        "title": "病名为生",
+        "alias": ["the illness called life", "illness"],
+        "tags": "phoenix reffaella \\(the illness called life\\) \\(zenless zone zero\\), medical eyepatch, black shirt, cropped shirt, red sailor collar, red bow, white one-piece swimsuit, swimsuit under clothes, pom pom hair ornament, white choker, white thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "velina",
+    "group": "zzz",
+    "name": "维莉娜（绝区零 · 2 套）",
+    "lora": "velina_anima_v2_1.safetensors",
+    "inject": "velinazzz, silver hair, long hair, pointy ears, mole",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2695911?modelVersionId=3288584",
+    "match": [
+      "velina",
+      "velina airgid",
+      "维莉娜",
+      "ヴェリナ",
+      "velinazzz"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "velinazzz, silver hair, long hair, pointy ears, mole"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "baseout", "默认", "原皮"],
+        "tags": "baseout, blue dress, yellow ascot, bare shoulders, clothing cutout, white thighhighs, black gloves, earrings, hand fan"
+      },
+      {
+        "title": "Shade of Leisure",
+        "alias": ["shadeout", "shade", "暗影皮肤"],
+        "tags": "shadeout, official alternate costume, black shirt, white skirt, necklace, earrings, blue nails, hand fan"
+      },
+      {
+        "title": "鞋 / Shade of Leisure",
+        "tags": "black boots"
+      }
+    ]
+  },
+  {
+    "key": "sunna",
+    "group": "zzz",
+    "name": "千夏 / Sunna（绝区零 · 3 套）",
+    "lora": "sunna_anima_v3_s1404.safetensors",
+    "inject": "sunna \\(zenless zone zero\\), multicolored eyes, pink hair, long hair",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2891142?modelVersionId=3426388",
+    "match": [
+      "sunna",
+      "千夏",
+      "sunna (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "sunna \\(zenless zone zero\\), multicolored eyes, pink hair, long hair"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "white shirt, collared shirt, red necktie, striped arm warmers, pink arm warmers, winged bag, pink bag, black skirt, fur-trimmed skirt, black choker, striped leg warmers, multiple hairclips, bandaid hair ornament, musical note earrings"
+      },
+      {
+        "title": "午后茶歇",
+        "alias": ["afternoon tea break", "maid", "女仆装"],
+        "tags": "sunna \\(afternoon tea break\\) \\(zenless zone zero\\), maid, maid headdress, cat ears, animal ear hairband, black dress, frilled dress, neck bell, ghost hair ornament, red bag, winged bag, black garter straps, white thighhighs"
+      },
+      {
+        "title": "Delusions in Business",
+        "alias": ["delusions in business", "delusions", "私服"],
+        "tags": "sunna \\(delusions in business\\) \\(zenless zone zero\\), pink shirt, character print, blue shorts, short shorts, striped arm warmers, pink bag, winged bag, black choker, white thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "remielle",
+    "group": "zzz",
+    "name": "蕾米埃尔·丹（绝区零）",
+    "lora": "remielle_anima_lora_clean.safetensors",
+    "inject": "remielle \\(zenless zone zero\\), 1girl, solo, pink hair, short hair, bob cut, swept bangs, pink eyes, white wings, feathered wings",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2719831?modelVersionId=3056395",
+    "match": [
+      "remielle",
+      "remielle dan",
+      "蕾米埃尔",
+      "蕾米埃尔丹",
+      "remielle (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "remielle \\(zenless zone zero\\), 1girl, solo, pink hair, short hair, bob cut, swept bangs, pink eyes, white wings, feathered wings"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "blue headband, hair ornament, star-shaped hair ornament, hair ribbon, purple neck ribbon, white halterneck dress, off shoulder outfit, detached sleeves, frilled sleeves, corset, white thighhighs"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "high heels"
+      }
+    ]
+  },
+  {
+    "key": "lindverne",
+    "group": "zzz",
+    "name": "林德维尔纳·挽昼（绝区零 · 2 套）",
+    "lora": "lindverne_sunbringer_anima_v3.safetensors",
+    "inject": "lindverne sunbringer, heterochromia, silver-white twintails, mechanical horns",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2844249?modelVersionId=3501072",
+    "match": [
+      "lindverne",
+      "lindverne sunbringer",
+      "林德维尔纳",
+      "リンドヴェルヌ"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "lindverne sunbringer, heterochromia, silver-white twintails, mechanical horns"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "blue dress, bare shoulders, detached sleeves, clothing cutout, navel cutout, black gloves, elbow gloves, thigh strap"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "black boots, high heels"
+      },
+      {
+        "title": "Moonlit Promenade",
+        "alias": ["moonlit promenade", "moonlit", "月下漫步"],
+        "tags": "lindverne sunbringer \\(moonlit promenade\\), heterochromia, red shirt, striped shirt, crop top, bare shoulders, detached sleeves, detached collar, black skirt, midriff, navel, thigh strap, fishnets"
+      },
+      {
+        "title": "鞋 / Moonlit Promenade",
+        "tags": "black boots, knee boots"
+      }
+    ]
+  },
+  {
+    "key": "nangong_yu",
+    "group": "zzz",
+    "name": "南宫羽（绝区零 · 3 套）",
+    "lora": "nangong_anima_v5_final.safetensors",
+    "inject": "nangong yu \\(zenless zone zero\\), white wings, crosshair pupils",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2695197?modelVersionId=3426858",
+    "match": [
+      "nangong yu",
+      "南宫羽",
+      "南宮羽",
+      "nangong yu (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "nangong yu \\(zenless zone zero\\), white wings, crosshair pupils"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "white dress, navel cutout, detached sleeves, fur-trimmed sleeves, green bow, hair bow, green halo, red necktie, black choker, black thighhighs"
+      },
+      {
+        "title": "Rhapsody's Muse",
+        "alias": ["rhapsody", "rhapsodys muse", "舞台服"],
+        "tags": "nangong yu \\(rhapsody's muse\\) \\(zenless zone zero\\), black shirt, chest bow, black skirt, detached sleeves, purple halo, hairclip, black choker, black thighhighs, midriff, white wings, crosshair pupils"
+      },
+      {
+        "title": "鞋 / Rhapsody's Muse",
+        "tags": "black boots"
+      },
+      {
+        "title": "Heartfelt Support",
+        "alias": ["heartfelt support", "heartfelt", "应援服"],
+        "tags": "nangong yu \\(heartfelt support\\) \\(zenless zone zero\\), pink shirt, character print, black shorts, short shorts, striped arm warmers, hair bow, white wings, black choker, white thighhighs, crosshair pupils"
+      }
+    ]
+  },
+  {
+    "key": "eldreda",
+    "group": "zzz",
+    "name": "大挽昼·艾尔妲（绝区零）",
+    "lora": "Eldreda Sunbringer12138_v2.safetensors",
+    "inject": "Eldreda Sunbringer, heterochromia, yellow eyes, blue eyes, horns, long hair, grey hair, white hair, hair between eyes, large breasts",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3023439?modelVersionId=3434483",
+    "match": [
+      "eldreda",
+      "eldreda sunbringer",
+      "大挽昼",
+      "艾尔妲"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "Eldreda Sunbringer, heterochromia, yellow eyes, blue eyes, horns, long hair, grey hair, white hair, hair between eyes, large breasts"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "headgear, earrings, cross earrings, jewelry, blue dress, black cape, cloak, cleavage"
+      }
+    ]
+  },
+  {
+    "key": "dracaene",
+    "group": "zzz",
+    "name": "德拉凯娜·挽昼（绝区零 · 2 套）",
+    "lora": "dracaene_anima_v2_s1332.safetensors",
+    "inject": "dracaene sunbringer \\(zenless zone zero\\), heterochromia, slit pupils, short hair, low twintails",
+    "weight": 1.0,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2988593?modelVersionId=3426405",
+    "match": [
+      "dracaene",
+      "dracaene sunbringer",
+      "德拉凯娜",
+      "ドラキナ"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "dracaene sunbringer \\(zenless zone zero\\), heterochromia, slit pupils, short hair, low twintails"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black dress, blue dress, two-tone dress, partially fingerless gloves, blue gloves, bare shoulders"
+      },
+      {
+        "title": "Moonlit",
+        "alias": ["moonlit", "月夜"],
+        "tags": "dracaene sunbringer \\(moonlit\\) \\(zenless zone zero\\), beret, brown headwear, black jacket, yellow dress, frilled dress, heterochromia, slit pupils"
+      },
+      {
+        "title": "鞋 / Moonlit",
+        "tags": "brown boots"
+      }
+    ]
+  },
+  {
+    "key": "yixuan",
+    "group": "zzz",
+    "name": "仪玄（绝区零）",
+    "lora": "yixuanExpAnima.safetensors",
+    "inject": "yixuan \\(zenless zone zero\\), white hair, long hair, gold eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2767696?modelVersionId=3115533",
+    "match": [
+      "yixuan",
+      "仪玄",
+      "仪玄师父",
+      "yixuan (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "yixuan \\(zenless zone zero\\), white hair, long hair, gold eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black bodysuit, yellow jacket, open jacket, chinese clothes, gloves, belt"
+      }
+    ]
+  },
+  {
+    "key": "cecilia_zzz",
+    "group": "zzz",
+    "name": "塞西莉亚·罗蕾（绝区零）",
+    "lora": "cecilia lorei 12138.safetensors",
+    "inject": "cecilia lorei, purple eyes, aqua hair, long hair, mole under mouth, fins, head fins",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3069478?modelVersionId=3496033",
+    "match": [
+      "cecilia lorei",
+      "塞西莉亚",
+      "塞西莉亚罗蕾"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "cecilia lorei, purple eyes, aqua hair, long hair, mole under mouth, fins, head fins"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "green hairband, hair ornament, hairband, shrug (clothing), long sleeves, dress, white skirt, jewelry, bracelet"
+      }
+    ]
+  },
+  {
+    "key": "orphie",
+    "group": "zzz",
+    "name": "奥菲丝（绝区零 · 奥波勒斯小队）",
+    "lora": "Obol Squad all in one 12138.safetensors",
+    "inject": "orphie magnusson, orange hair, long hair, twintails, green eyes, orange pupils, pointy ears, dragon horns, black horns, mechanical horns, mechanical tail",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
+    "match": [
+      "orphie",
+      "orphie magnusson",
+      "奥菲丝",
+      "鬼火"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "orphie magnusson, orange hair, long hair, twintails, green eyes, orange pupils, pointy ears, dragon horns, black horns, mechanical horns, mechanical tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "black hat, black jacket, zipper dress, thighhighs, asymmetrical gloves, black gloves, yellow gloves, fingerless gloves"
+      }
+    ]
+  },
+  {
+    "key": "isolde_zzz",
+    "group": "zzz",
+    "name": "伊索尔德（绝区零 · 奥波勒斯小队）",
+    "lora": "Obol Squad all in one 12138.safetensors",
+    "inject": "isolde (zenless zone zero), green hair, long hair, blue eyes, mole under eye, mole on cheek",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
+    "match": [
+      "isolde zzz",
+      "伊索尔德",
+      "isolde (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "isolde (zenless zone zero), green hair, long hair, blue eyes, mole under eye, mole on cheek"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "hair flower, white flower, black flower, necklace, bracelet, black dress, long sleeves, black gloves, fingerless gloves, black nails"
+      }
+    ]
+  },
+  {
+    "key": "seed_zzz",
+    "group": "zzz",
+    "name": "席德（绝区零 · 奥波勒斯小队）",
+    "lora": "Obol Squad all in one 12138.safetensors",
+    "inject": "seed (zenless zone zero), blue hair, long hair, green eyes, mole on shoulder",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
+    "match": [
+      "seed zzz",
+      "席德",
+      "seed (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "seed (zenless zone zero), blue hair, long hair, green eyes, mole on shoulder"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "hair ornament, flower hairpin, white suit, bare shoulders, white gloves, elbow gloves, white pantyhose, latex pants"
+      }
+    ]
+  },
+  {
+    "key": "soldier_11",
+    "group": "zzz",
+    "name": "11 号（绝区零 · 奥波勒斯小队）",
+    "lora": "Obol Squad all in one 12138.safetensors",
+    "inject": "soldier 11 (zenless zone zero), white hair, short hair, ponytail",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
+    "match": [
+      "soldier 11",
+      "11号",
+      "十一号",
+      "soldier 11 (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "soldier 11 (zenless zone zero), white hair, short hair, ponytail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "goggles, jacket, sleeveless, bare shoulders, detached sleeves, black gloves, bag"
+      }
+    ]
+  },
+  {
+    "key": "trigger_zzz",
+    "group": "zzz",
+    "name": "扳机（绝区零 · 奥波勒斯小队）",
+    "lora": "Obol Squad all in one 12138.safetensors",
+    "inject": "trigger (zenless zone zero), blonde hair, long hair, ponytail",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
+    "match": [
+      "trigger zzz",
+      "扳机",
+      "trigger (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "trigger (zenless zone zero), blonde hair, long hair, ponytail"
+      },
+      {
+        "title": "默认服装",
+        "alias": ["default", "默认", "原皮"],
+        "tags": "blindfold mask, hair ornament, jacket, navel, black gloves, fingerless gloves, black pants, latex pants"
+      }
+    ]
+  }
+]

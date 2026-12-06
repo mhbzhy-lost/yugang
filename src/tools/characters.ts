@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 
-export type EntryGroup = "aigirls" | "honkai3rd" | "bluearchive" | "arknights" | "style";
+export type EntryGroup = "aigirls" | "honkai3rd" | "bluearchive" | "arknights" | "zzz" | "style";
 
 export interface CharacterSection {
   readonly title: string;
@@ -61,7 +61,7 @@ export interface CharacterEntry {
   readonly loras?: Readonly<Record<string, LoraVariant>>;
 }
 
-const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "style"];
+const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "zzz", "style"];
 const KEY_RE = /^[a-z][a-z0-9_]*$/;
 const LORA_KEY_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const LORA_FILE_RE = /^[\w .@()-]+\.safetensors$/;
@@ -72,6 +72,7 @@ const FILES = [
   "./tags/honkai3rd.json",
   "./tags/blue-archive.json",
   "./tags/arknights.json",
+  "./tags/zzz.json",
   "./tags/styles.json",
 ] as const;
 

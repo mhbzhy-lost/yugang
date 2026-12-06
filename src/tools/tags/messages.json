@@ -19,6 +19,7 @@
   "tags_group_honkai3rd": "【崩坏3rd】",
   "tags_group_bluearchive": "【碧蓝档案】",
   "tags_group_arknights": "【明日方舟 / 终末地】",
+  "tags_group_zzz": "【绝区零】",
   "tags_group_style": "【风格】",
   "tags_batch_head": "【{{keyword}}】",
   "tags_keywords_invalid": "keywords 必须是 1–10 个非空字符串的数组（每项一个角色名、LoRA key 或 danbooru tag）",
