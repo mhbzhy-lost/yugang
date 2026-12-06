@@ -46,9 +46,9 @@ export const ANIMA38B_V9_NEGATIVE =
 /** 作者 Stage 1 采样参数（三模式共用）。 */
 const STAGE1_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "simple", cfg: 5.0 } as const;
 /** Stage 2a 精修采样参数；denoise 严格 ≤ 0.40 且无 shift 节点。 */
-const STAGE2A_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.5 } as const;
+const STAGE2A_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.0 } as const;
 /** 远景小脸 FaceDetailer；denoise 严格 ≤ 0.38。 */
-const DETAILER_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 4.0, denoise: 0.35, steps: 18 } as const;
+const DETAILER_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.0, denoise: 0.35, steps: 18 } as const;
 
 const STAGE1_STEPS = { single: 40, fast: 28, ref: 38, refFast: 28 } as const;
 const STAGE2A_STEPS = { normal: 18, fast: 8 } as const;

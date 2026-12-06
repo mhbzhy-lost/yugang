@@ -203,7 +203,7 @@
       ],
       "seed": 2,
       "steps": 22,
-      "cfg": 4.5,
+      "cfg": 3.0,
       "sampler_name": "dpmpp_2m",
       "scheduler": "sgm_uniform",
       "denoise": 0.36

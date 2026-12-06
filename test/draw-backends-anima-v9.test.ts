@@ -157,7 +157,7 @@ test("V9 Stage 2a：4x-AnimeSharp → 1.4×(fast 1.2×) → 精修 denoise ≤ 0
     assert.equal(g["70"]?.class_type, "VAEEncode");
     const s2 = g["72"]!.inputs;
     assert.equal(s2.steps, fast ? 8 : 18);
-    assert.equal(s2.cfg, 3.5);
+    assert.equal(s2.cfg, 3.0);
     assert.equal(s2.sampler_name, "euler_ancestral");
     assert.equal(s2.scheduler, "normal");
     assert.equal(s2.denoise, fast ? 0.25 : 0.3);
@@ -182,7 +182,7 @@ test("V9 远景小脸 FaceDetailer：仅 single 非 fast 启用，面积 <4% 阈
   assert.equal(withRole.graph["212"]?.inputs.text, "detailed eyes, detailed face, ElysiaHi3, long pink hair \\(braid\\)");
   assert.equal(d.denoise, 0.35);
   assert.ok(Number(d.denoise) <= 0.38);
-  assert.equal(d.cfg, 4.0);
+  assert.equal(d.cfg, 3.0);
   assert.equal(d.sampler_name, "euler_ancestral");
   assert.equal(d.scheduler, "normal");
   assert.deepEqual(d.positive, ["212", 0]);
