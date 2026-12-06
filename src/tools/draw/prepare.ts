@@ -34,6 +34,8 @@ export interface DrawArgs {
   framing?: DrawMultiFraming;
   spacing?: "together" | "apart";
   placement?: DrawMultiPlacement;
+  /** 可选：用户明确要求「添加质量词」时传 true，V8/V9 前置作者推荐质量起手词；默认 0 质量前缀 */
+  quality_boost?: boolean;
 }
 
 export interface ValidateDrawArgsOptions {
@@ -66,6 +68,7 @@ export interface ResolvedDrawRequest {
   readonly framing?: DrawMultiFraming;
   readonly spacing?: "together" | "apart";
   readonly placement?: DrawMultiPlacement;
+  readonly qualityBoost: boolean;
 }
 
 export interface BuildDrawGraphRuntime {
@@ -97,6 +100,9 @@ export function validateDrawArgs(
   }
   if (args.fast !== undefined && typeof args.fast !== "boolean") {
     throw new Error(messages["draw_fast"] ?? "draw_fast");
+  }
+  if (args.quality_boost !== undefined && typeof args.quality_boost !== "boolean") {
+    throw new Error(messages["draw_quality_boost"] ?? "draw_quality_boost");
   }
   if (args.model !== undefined && typeof args.model !== "string") {
     throw new Error(messages["draw_model_type"] ?? "draw_model_type");
@@ -266,6 +272,7 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
     backend,
     mode,
     isFast,
+    qualityBoost: args.quality_boost === true,
     positive,
     width,
     height,
@@ -304,5 +311,6 @@ export function buildDrawGraph(resolved: ResolvedDrawRequest, runtime: BuildDraw
     ...(runtime.pbypass !== undefined ? { pbypass: runtime.pbypass } : {}),
     ...(runtime.nbypass !== undefined ? { nbypass: runtime.nbypass } : {}),
     ...(resolved.promptProfile ? { promptProfile: resolved.promptProfile } : {}),
+    qualityBoost: resolved.qualityBoost,
   });
 }

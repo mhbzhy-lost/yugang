@@ -118,8 +118,16 @@ function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, n
   return joinPromptSegments([cleanedBase, nbypass]);
 }
 
-function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
-  const base = profile?.qualityPrefix ?? defaultQuality;
+/** 作者推荐质量起手词：仅在 request.qualityBoost === true 时前置（promptProfile.qualityBoostPrefix 可覆写）。 */
+export const ANIMA38B_QUALITY_BOOST_PREFIX =
+  "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ";
+/** V8 默认 0 质量前缀：模板自带的旧起手词不再使用。 */
+const DEFAULT_QUALITY_PREFIX = "";
+
+function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile, qualityBoost?: boolean): string {
+  const base = qualityBoost === true
+    ? (profile?.qualityBoostPrefix ?? ANIMA38B_QUALITY_BOOST_PREFIX)
+    : (profile?.qualityPrefix ?? defaultQuality);
   return normalizeAnimaPrompt(base, { stripScoreTags: profile?.stripScoreTags });
 }
 
@@ -325,6 +333,7 @@ interface DirectBuildInput {
   ref?: { strength: number; inputName?: string };
   modelFile?: string;
   promptProfile?: DrawPromptProfile;
+  qualityBoost?: boolean;
 }
 
 /** 内部直出/fast/ref/ref+fast 构图器：支持仅 inject 降级角色（role.lora 为 undefined）。 */
@@ -338,8 +347,8 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["6"].inputs.height = args.height ?? 1216;
   const inject = args.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(args.role.inject))) : "";
   const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
-  const quality4 = resolveQualityPrefix(String(graph["4"].inputs.text), args.promptProfile);
-  const quality71 = resolveQualityPrefix(String(graph["71"].inputs.text), args.promptProfile);
+  const quality4 = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
+  const quality71 = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
   const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile, args.nbypass);
   const multiSubject = isMultiSubjectPrompt(promptText);
   const directBody = multiSubject ? insertRoleAfterSubjectCount(promptText, inject) : joinPromptSegments([promptText, inject]);
@@ -445,6 +454,7 @@ interface MultiBuildInput {
   spacing?: "together" | "apart";
   modelFile?: string;
   promptProfile?: DrawPromptProfile;
+  qualityBoost?: boolean;
 }
 
 function buildMultiGraph(args: MultiBuildInput): Graph {
@@ -454,7 +464,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   }
   const g = structuredClone(INTERACTION_TEMPLATE);
   if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
-  const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
+  const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
   const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
@@ -569,6 +579,7 @@ interface SingleBuildInput {
   nbypass?: string;
   modelFile?: string;
   promptProfile?: DrawPromptProfile;
+  qualityBoost?: boolean;
 }
 
 function buildSingleGraph(args: SingleBuildInput): Graph {
@@ -581,7 +592,7 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   }
   const g = structuredClone(SINGLE_TEMPLATE);
   if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
-  const qualityPrefix = resolveQualityPrefix(String(INTERACTION_TEMPLATE["11"].inputs.prompt), args.promptProfile);
+  const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
   const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
@@ -656,7 +667,7 @@ const REGIONAL_MULTI_DEPS: RegionalMultiDeps = {
   normalizeTagForm,
   escapeInjected,
   singleTemplate: SINGLE_TEMPLATE,
-  defaultQualityPrefix: String(INTERACTION_TEMPLATE["11"].inputs.prompt),
+  defaultQualityPrefix: DEFAULT_QUALITY_PREFIX,
   defaultNegative: INTERACTION_NEGATIVE,
   defaultStyleSuffix: INTERACTION_STYLE,
   validateParts,
@@ -728,6 +739,7 @@ export const anima38bBackend: DrawBackend = {
         nbypass: request.nbypass,
         modelFile,
         promptProfile: request.promptProfile,
+        qualityBoost: request.qualityBoost,
       });
       return {
         graph,
@@ -765,6 +777,7 @@ export const anima38bBackend: DrawBackend = {
           placement: request.placement,
           modelFile,
           promptProfile: request.promptProfile,
+          qualityBoost: request.qualityBoost,
         },
         REGIONAL_MULTI_DEPS,
       );
@@ -808,6 +821,7 @@ export const anima38bBackend: DrawBackend = {
         nbypass: request.nbypass,
         modelFile,
         promptProfile: request.promptProfile,
+        qualityBoost: request.qualityBoost,
       });
       return {
         graph,
@@ -834,6 +848,7 @@ export const anima38bBackend: DrawBackend = {
         nbypass: request.nbypass,
         modelFile,
         promptProfile: request.promptProfile,
+        qualityBoost: request.qualityBoost,
       });
       return {
         graph,

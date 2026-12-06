@@ -122,6 +122,10 @@
       "fast": {
         "type": "boolean",
         "description": "快速模式（单人/双人均支持），不能与 hd 同时传"
+      },
+      "quality_boost": {
+        "type": "boolean",
+        "description": "质量词开关（可选，默认不传）：DeltaMix 3.8B V8/V9 默认 0 质量前缀；仅当用户明确说「添加质量词 / 加上质量词 / 开质量词 / 用作者质量词」时传 true，才前置作者推荐质量起手词"
       }
     },
     "required": [

@@ -31,6 +31,7 @@
   - `framing`：远景/大景 `wide`，超远景 `very_wide`（要正面露脸须在顶层 `prompt` 写 `looking at viewer, front view`）。
   - `spacing`：分列两边中间留景传 `apart` + `placement: "center"`。
 - `fast` 不能与 `hd` 同时传。
+- `quality_boost`（可选布尔）：DeltaMix 3.8B V8 / V9 默认 **0 质量前缀**（不拼任何质量词，直接从主体起手），所以默认**不传**该字段；仅当用户明确说「添加质量词 / 加上质量词 / 开质量词 / 用作者质量词」等时才传 `quality_boost: true`，此时才前置作者推荐质量起手词。其它底模忽略该字段。
 
 ## `ref` 改图规则
 - 上层在指示里注明「已提供参考图」时按改图处理：`model` 选支持改图的底模，**忽略 `ratio`**（比例沿用参考图），`prompt` 写清要在参考图基础上改什么、保留什么。

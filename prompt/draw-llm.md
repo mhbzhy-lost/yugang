@@ -14,6 +14,7 @@
 ## 单人与双人规则
 - **快速模式**：`fast: true` 不能与 `hd` 同时传；单人快速走单管线，双人快速同样传 `characters` + `layout`（走双人快速 RS 管线，跳过二段精修）。
 - **单人画图**：严禁传 `characters`、`layout`、`framing`、`spacing`、`placement`。只填 `prompt` 和所需的可选字段（`ratio`、`character`、`style`、`model`、`hd`、`fast`）。
+- **质量词开关 `quality_boost`**：DeltaMix 3.8B V8 / V9 默认 **0 质量前缀**（不拼任何质量词），所以默认**不传**该字段；仅当用户明确说「添加质量词 / 加上质量词 / 开质量词 / 用作者质量词」等时才传 `quality_boost: true`，此时才前置作者推荐质量起手词。其它底模忽略该字段。
 - **双人同框**：必须传 `characters`（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）。
   - 顶层 `prompt` 只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 公共互动动作 + 公共大环境与光影；单人外貌、服饰、表情、简短姿态只写进各自 `characters[i].description`，不要重复双写。
   - **互斥铁律**：传 `characters`（双人）时，**绝对不能**同时传顶层 `character` 或 `style`（`fast` 可以）；从单人增量切到双人时，必须删掉顶层 `character` 与 `style`，把角色 key 挪进对应 `characters[i].character`。

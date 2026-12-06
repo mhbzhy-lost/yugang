@@ -6,6 +6,7 @@ const MESSAGES: Record<string, string> = {
   draw_prompt: "prompt 不合法",
   draw_hd: "hd 必须布尔",
   draw_fast: "fast 必须布尔",
+  draw_quality_boost: "质量词开关（quality_boost）必须是 true 或 false",
   draw_model_type: "model 必须字符串",
   draw_character_type: "character 必须字符串",
   draw_style_type: "style 必须字符串",
@@ -189,4 +190,48 @@ test("outfit 机械注入：单人 character+outfit 与双人 characters[i].outf
   assert.throws(() => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "elysia", outfit: ["x"], description: "a" }, { description: "b" }] } as never, opts), /outfit 必须字符串/);
   // 空白 outfit 视为不传
   assert.equal(resolveDrawRequest({ prompt: "1girl", character: "elysia", outfit: "  " }, opts).role!.inject, base.role!.inject);
+});
+
+test("quality_boost：缺省/false 为 0 质量前缀，true 透传到 backend.buildGraph；非布尔明确报错", () => {
+  const opts = { messages: MESSAGES, animaOnly: true, allowRef: false };
+  assert.equal(resolveDrawRequest({ prompt: "1girl, solo" }, opts).qualityBoost, false);
+  assert.equal(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: false }, opts).qualityBoost, false);
+  assert.equal(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: true }, opts).qualityBoost, true);
+
+  // 透传到 buildGraph：默认图不含任何质量词，true 时前置作者质量起手词
+  const NO_QUALITY = /masterpiece|best quality|absurdres|chiaroscuro/i;
+  const dflt = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo" }, opts));
+  const boosted = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: true }, opts));
+  const t = String(dflt.graph["7"]?.inputs.text);
+  const bt = String(boosted.graph["7"]?.inputs.text);
+  assert.ok(t.startsWith("1girl, solo"), `默认 0 质量前缀：${t}`);
+  assert.ok(!NO_QUALITY.test(t));
+  assert.ok(bt.startsWith("masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, 1girl, solo"), bt);
+
+  for (const bad of ["true", 1, null, []]) {
+    assert.throws(
+      () => validateDrawArgs({ prompt: "1girl, solo", quality_boost: bad } as never, MESSAGES),
+      /质量词开关（quality_boost）必须是 true 或 false/,
+      `quality_boost=${JSON.stringify(bad)} 应报错`,
+    );
+    assert.throws(
+      () => validateDrawArgs({ prompt: "1girl, solo", quality_boost: bad } as never, {}),
+      /draw_quality_boost/,
+      "缺文案时回落 key",
+    );
+  }
+});
+
+test("drawer-tool.json 与 draw-llm-tool.json 均登记 quality_boost 布尔属性", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = new URL("..", import.meta.url);
+  for (const file of ["drawer-tool.json", "draw-llm-tool.json"]) {
+    const schema = JSON.parse(readFileSync(join(root.pathname, "prompt", file), "utf8")) as {
+      parameters?: { properties?: Record<string, { type?: string; description?: string }> };
+    };
+    const prop = schema.parameters?.properties?.quality_boost;
+    assert.equal(prop?.type, "boolean", `${file} 缺 quality_boost 布尔属性`);
+    assert.ok(prop?.description?.includes("添加质量词"), `${file} quality_boost 说明须点明触发词「添加质量词」`);
+  }
 });

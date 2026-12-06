@@ -3,7 +3,7 @@
  *
  * 与 V8 同属 anima LoRA 族（AnimaLoRARemapTagLoader），但构图管线完全独立、不 import anima3.8b 目录（仅复用 anima-primitives.ts 无状态纯函数）：
  * - 严禁挂 ModelSamplingAuraFlow shift 节点与 HaDeS 注意力引导：UNETLoader 直连采样器；
- * - 正向默认 0 质量前缀 / 0 styleSuffix，负向默认作者基线；
+ * - 正向默认 0 质量前缀 / 0 styleSuffix，负向默认作者基线；仅 qualityBoost === true 时前置作者推荐质量起手词；
  * - Stage 1 作者参数（euler_ancestral / simple / cfg 5.0）→ Stage 2a 1.4× 像素超分精修（denoise ≤ 0.40）
  *   → 仅 single 非 fast 启用远景小脸条件式 FaceDetailer（denoise ≤ 0.38）；
  * - HD 只在最终解码图后净 1.5× 像素超分，扩散绝不触碰 3× latent。
@@ -36,6 +36,9 @@ export const ANIMA38B_V9_CLIP_FILE = "qwen_3_06b_base.safetensors";
 export const ANIMA38B_V9_VAE_FILE = "qwen_image_vae.safetensors";
 export const ANIMA38B_V9_UPSCALER = "4x-AnimeSharp.safetensors";
 
+/** 作者推荐质量起手词：仅 qualityBoost === true 时前置（promptProfile.qualityBoostPrefix 可覆写）；默认 0 质量前缀。 */
+export const ANIMA38B_V9_QUALITY_BOOST_PREFIX =
+  "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ";
 /** 作者推荐负向基线；可被 promptProfile.negativeBaseline 整体覆写。 */
 export const ANIMA38B_V9_NEGATIVE =
   "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands";
@@ -66,6 +69,13 @@ export const ANIMA38B_V9_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [numbe
   "9:21": [800, 1856],
 };
 
+export function resolveV9QualityPrefix(profile?: DrawPromptProfile, qualityBoost?: boolean): string {
+  const base = qualityBoost === true
+    ? (profile?.qualityBoostPrefix ?? ANIMA38B_V9_QUALITY_BOOST_PREFIX)
+    : (profile?.qualityPrefix ?? "");
+  return base.trim().replace(/,\s*$/, "");
+}
+
 export function resolveV9Negative(profile?: DrawPromptProfile, nbypass?: string): string {
   const base = (profile?.negativeBaseline ?? ANIMA38B_V9_NEGATIVE).trim().replace(/,\s*$/, "");
   return joinPromptSegments([base, nbypass]);
@@ -73,10 +83,10 @@ export function resolveV9Negative(profile?: DrawPromptProfile, nbypass?: string)
 
 export function resolveV9Positive(
   prompt: string,
-  opts: { bypass?: string; pbypass?: string; roleInject?: string; profile?: DrawPromptProfile },
+  opts: { bypass?: string; pbypass?: string; roleInject?: string; profile?: DrawPromptProfile; qualityBoost?: boolean },
 ): string {
   const profile = opts.profile;
-  const qualityPrefix = (profile?.qualityPrefix ?? "").trim().replace(/,\s*$/, "");
+  const qualityPrefix = resolveV9QualityPrefix(profile, opts.qualityBoost);
   const promptText = normalizeAnimaPrompt(prompt, { stripScoreTags: profile?.stripScoreTags });
   const roleInject = opts.roleInject ?? "";
   const body = isMultiSubjectPrompt(promptText)
@@ -126,6 +136,7 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
     pbypass: request.pbypass,
     roleInject,
     profile: request.promptProfile,
+    qualityBoost: request.qualityBoost,
   });
   const negative = resolveV9Negative(request.promptProfile, request.nbypass);
   g["4"] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: clipOut } };
@@ -191,7 +202,7 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
     const w = Math.round(request.width * STAGE2A_CUMULATIVE_SCALE);
     const h = Math.round(request.height * STAGE2A_CUMULATIVE_SCALE);
     const localPositive = joinPromptSegments([
-      (request.promptProfile?.qualityPrefix ?? "").trim().replace(/,\s*$/, ""),
+      resolveV9QualityPrefix(request.promptProfile, request.qualityBoost),
       "detailed eyes, detailed face",
       isMultiSubjectPrompt(normalizeAnimaPrompt(request.prompt, { stripScoreTags: request.promptProfile?.stripScoreTags }))
         ? undefined

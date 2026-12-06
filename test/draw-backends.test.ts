@@ -221,7 +221,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.graph["11"]?.inputs.scheduler, "beta57");
   assert.equal(singleWithLora.graph["11"]?.inputs.steps, 40);
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
-  assert.ok(singlePos.startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp1, bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "));
+  assert.ok(singlePos.startsWith("bp1, bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 默认 0 质量前缀：${singlePos}`);
   assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
 
   const singleDegraded = anima38bBackend.buildGraph({
@@ -256,8 +256,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     bypass: "bp_fast",
     pbypass: "pb_fast",
   });
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_fast, pb_fast, smiling, claude_girl, orange hair"));
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_fast, pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("bp_fast, pb_fast, smiling, claude_girl, orange hair"));
   assert.equal(fastWithLora.workingVariant, "draw_fast");
   assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
   assert.equal(fastWithLora.outputNode, "9");
@@ -393,7 +393,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(!multiPos11.includes("claude_girl"));
   assert.ok(!multiPos11.includes("aigirls"));
   assert.ok(multiPos11.includes("2girls, talking in cafe, wide shot, full body, standing apart"));
-  assert.ok(multiPos25.startsWith("masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, bp_common, bp_part, 2girls, talking in cafe, wide shot, full body, standing apart. "));
+  assert.ok(multiPos25.startsWith("bp_common, bp_part, 2girls, talking in cafe, wide shot, full body, standing apart. "));
   assert.ok(multiPos25.includes("claude_girl, orange hair"));
   assert.ok(multiPos25.includes("aigirls, blue hair"));
   assert.equal(String(multiWithLora.graph["11"]?.inputs.negative_prompt), String(multiWithLora.graph["26"]?.inputs.text));
@@ -1417,5 +1417,49 @@ test("qwen_draw：9:21（手机竖屏壁纸）1024 / 2048 档尺寸精确 9:21�
     const g = makeQwenGraph({ prompt: "手机壁纸", ratio: "9:21", resolution, fast: true });
     assert.equal(g["10"]?.inputs.width, w);
     assert.equal(g["10"]?.inputs.height, h);
+  }
+});
+
+const BOOST_PREFIX = "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ";
+const NO_QUALITY = /masterpiece|best quality|absurdres|score_\d|chiaroscuro/i;
+
+test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默认 0 质量前缀，qualityBoost=true 才前置作者质量起手词", async () => {
+  const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+  const common = { width: 912, height: 1216, hd: false, seed: 7 } as const;
+  const refInputName = `yugang-ref-${"c".repeat(36)}.png`;
+  const multiExtra = {
+    layout: "left_right" as const,
+    parts: [
+      { text: "on left, smiling", role: { inject: "claude_girl, orange hair", lora: undefined } },
+      { text: "on right, waving", role: { inject: "aigirls, blue hair", lora: undefined } },
+    ],
+  };
+  const cases: Array<{ name: string; mode: "single" | "fast" | "ref" | "multi"; extra: object; nodes: string[] }> = [
+    { name: "single", mode: "single", extra: { fast: false, bypass: "bp1" }, nodes: ["7", "25"] },
+    { name: "fast", mode: "fast", extra: { fast: true, bypass: "bp_fast" }, nodes: ["4", "71"] },
+    { name: "ref", mode: "ref", extra: { fast: false, refInputName, refStrength: 0.45 }, nodes: ["4", "71"] },
+    { name: "multi", mode: "multi", extra: { ...multiExtra, fast: false }, nodes: ["25"] },
+  ];
+  for (const c of cases) {
+    const prompt = c.mode === "multi" ? "2girls, talking in cafe" : "1girl, solo, standing outdoors";
+    const dflt = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra } as never);
+    const boosted = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: true } as never);
+    const boostedNoProfile = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: true, promptProfile: { qualityPrefix: "" } } as never);
+    const explicitOff = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: false } as never);
+    for (const n of c.nodes) {
+      const t = String(dflt.graph[n]?.inputs.text);
+      assert.ok(t && !NO_QUALITY.test(t), `${c.name} 节点 ${n} 默认应 0 质量前缀：${t}`);
+      assert.ok(String(explicitOff.graph[n]?.inputs.text) === t, `${c.name} 节点 ${n} qualityBoost=false 等同默认`);
+      const bt = String(boosted.graph[n]?.inputs.text);
+      assert.ok(bt.startsWith(BOOST_PREFIX), `${c.name} 节点 ${n} qualityBoost 应前置作者质量词：${bt}`);
+      assert.ok(bt.slice(BOOST_PREFIX.length) === t, `${c.name} 节点 ${n} 质量词之外正文不变：${bt}`);
+      assert.ok(String(boostedNoProfile.graph[n]?.inputs.text).startsWith(BOOST_PREFIX), `${c.name} 节点 ${n} 无 profile 时用内置作者词兜底`);
+    }
+    if (c.mode === "multi") {
+      const s1 = String(dflt.graph["11"]?.inputs.prompt);
+      assert.ok(!NO_QUALITY.test(s1), `multi Stage 1 默认 0 质量前缀：${s1}`);
+      const s1b = String(boosted.graph["11"]?.inputs.prompt);
+      assert.ok(s1b.startsWith(BOOST_PREFIX) && s1b.slice(BOOST_PREFIX.length) === s1, `multi Stage 1 同样响应 qualityBoost：${s1b}`);
+    }
   }
 });

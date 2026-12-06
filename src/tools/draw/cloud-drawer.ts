@@ -105,7 +105,7 @@ export interface PlanCloudDrawInput {
 const DEFAULT_TIMEOUT_MS = 90_000;
 const MAX_ATTEMPTS = 2;
 /** drawer 允许输出的顶层键（与 DrawArgs 一一对应）；其余键一律剔除。 */
-const KNOWN_KEYS = ["prompt", "model", "style", "ratio", "hd", "fast", "ref", "character", "outfit", "characters", "layout", "framing", "spacing", "placement"] as const;
+const KNOWN_KEYS = ["prompt", "model", "style", "ratio", "hd", "fast", "ref", "character", "outfit", "characters", "layout", "framing", "spacing", "placement", "quality_boost"] as const;
 
 type PlanMessage = AssistantMessage | ToolResultMessage | { role: "user"; content: string; timestamp: number };
 

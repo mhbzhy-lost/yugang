@@ -29,9 +29,10 @@ const SPECS: readonly DrawModelSpec[] = [
     backendId: "anima3.8b",
     file: "DeltaMix 3.8B V8.safetensors",
     label: "DeltaMix 3.8B V8",
-    // 按作者 V8 示例图对齐：无 styleSuffix 叠加、作者负向词、保留 score tag
+    // 默认 0 质量前缀（无 styleSuffix 叠加、作者负向词、保留 score tag）；qualityBoost 时才前置作者推荐质量起手词
     promptProfile: {
-      qualityPrefix: "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
+      qualityPrefix: "",
+      qualityBoostPrefix: "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
       styleSuffix: "",
       negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands",
       stripScoreTags: false,
@@ -42,8 +43,12 @@ const SPECS: readonly DrawModelSpec[] = [
     backendId: "anima3.8b-v9",
     file: "DeltaMix 3.8B V9.safetensors",
     label: "DeltaMix 3.8B V9",
-    // V9 管线默认 0 质量前缀 / 0 styleSuffix / 作者负向词，均由 anima3.8b-v9 后端内置
-    promptProfile: { stripScoreTags: false },
+    // V9 管线默认 0 质量前缀 / 0 styleSuffix / 作者负向词，均由 anima3.8b-v9 后端内置；qualityBoost 时才前置作者推荐质量起手词
+    promptProfile: {
+      qualityPrefix: "",
+      qualityBoostPrefix: "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
+      stripScoreTags: false,
+    },
   },
   {
     key: "Anima DeltaMix 2.9B V8",
