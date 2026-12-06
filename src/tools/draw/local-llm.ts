@@ -1,6 +1,6 @@
 /** 本地轻量画图 LLM 客户端（/draw 机械命令用）：loopback 校验、分会话增量上下文与 Anima 参数规划。 */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
-import { listCharacters, outfitNames } from "../characters.ts";
+import { listCharacters, normalizeKey, outfitNames, type CharacterEntry } from "../characters.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { DRAW_MODELS } from "./models.ts";
@@ -131,8 +131,36 @@ function totalChars(turns: readonly LocalDrawTurn[]): number {
   return sum;
 }
 
-/** 从现有单一事实源动态构造静态目录变量（供 renderTemplate 注入，保护前缀缓存）。 */
-export function buildAnimaCatalogVars(drawBackends?: ReadonlyMap<string, DrawBackend>): {
+const LOCAL_CATALOG_MAX_CHARACTERS = 16;
+const CJK_CHAR_RE = /[\u3400-\u9fff\u3040-\u30ff]/;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function entryMatchesQuery(entry: CharacterEntry, rawLower: string, normQuery: string): boolean {
+  const candidates = [entry.key, entry.name, ...entry.match];
+  for (const raw of candidates) {
+    const aliasLower = raw.normalize("NFKC").toLowerCase().trim();
+    if (!aliasLower) continue;
+    if (CJK_CHAR_RE.test(aliasLower)) {
+      if (rawLower.includes(aliasLower)) return true;
+      continue;
+    }
+    const aliasNorm = normalizeKey(aliasLower);
+    if (aliasNorm.length < 2) continue;
+    if (new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(aliasNorm)}(?:$|[^a-z0-9])`).test(normQuery)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 从现有单一事实源动态构造目录变量；传入 queryText 时按本轮与历史按需召回角色，避免角色表膨胀撑爆本地 8k 上下文。 */
+export function buildAnimaCatalogVars(
+  drawBackends?: ReadonlyMap<string, DrawBackend>,
+  queryText?: string,
+): {
   models: string;
   characters: string;
   styles: string;
@@ -149,6 +177,9 @@ export function buildAnimaCatalogVars(drawBackends?: ReadonlyMap<string, DrawBac
   }
 
   const all = listCharacters();
+  const filterByQuery = queryText !== undefined;
+  const rawLower = filterByQuery ? queryText.normalize("NFKC").toLowerCase() : "";
+  const normQuery = filterByQuery ? normalizeKey(queryText) : "";
   const charLines: string[] = [];
   const styleLines: string[] = [];
   for (const entry of all) {
@@ -156,6 +187,8 @@ export function buildAnimaCatalogVars(drawBackends?: ReadonlyMap<string, DrawBac
     if (entry.group === "style") {
       styleLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
     } else {
+      if (filterByQuery && !entryMatchesQuery(entry, rawLower, normQuery)) continue;
+      if (filterByQuery && charLines.length >= LOCAL_CATALOG_MAX_CHARACTERS) continue;
       // 列出该角色全部服装名（跳过基础身份段），让规划器看到完整 17 套爱莉 / 7 套伊甸，且不浪费 token 塞英文触发词
       const outfits = outfitNames(entry).join("/");
       const extra = [aliases, outfits ? `服装:${outfits}` : ""].filter(Boolean).join("；");
@@ -165,7 +198,9 @@ export function buildAnimaCatalogVars(drawBackends?: ReadonlyMap<string, DrawBac
 
   return {
     models: modelLines.join("\n") || "- DeltaMix 3.8B V9（默认）",
-    characters: charLines.join("\n") || "（无）",
+    characters:
+      charLines.join("\n") ||
+      (filterByQuery ? "（本次未点名内置角色，直接用英文外貌 tag 描述人物，不要填 character）" : "（无）"),
     styles: styleLines.join("\n") || "（无）",
   };
 }
@@ -332,7 +367,8 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
   const now = (input.now ?? Date.now)();
   const snap = input.store.snapshot(input.chatKey, now);
 
-  const systemPrompt = renderTemplate(input.prompts.drawLlm, buildAnimaCatalogVars(input.drawBackends));
+  const recallQuery = [input.userText, ...snap.turns.flatMap((t) => [t.user, t.argsJson])].join(" ");
+  const systemPrompt = renderTemplate(input.prompts.drawLlm, buildAnimaCatalogVars(input.drawBackends, recallQuery));
   let messages = buildBaseMessages(systemPrompt, snap.turns, input.userText);
 
   const callOnce = async (msgs: ChatMsg[]): Promise<unknown> => {

@@ -386,3 +386,35 @@ test("buildAnimaCatalog / planLocalDraw：目录列全 17 套爱莉，outfit 经
 function buildFullCatalog(): { models: string; characters: string; styles: string } {
   return buildAnimaCatalogVars();
 }
+
+test("buildAnimaCatalogVars(queryText)：按本轮与历史按需召回角色，避免全量角色表撑爆本地 8k 上下文", async () => {
+  const full = buildAnimaCatalogVars();
+  const scoped = buildAnimaCatalogVars(undefined, "画星见雅穿默认服装");
+  assert.match(scoped.characters, /- miyabi \|/);
+  assert.doesNotMatch(scoped.characters, /- hasumi \|/);
+  assert.ok(scoped.characters.length < full.characters.length / 5, "按需召回后字符数应大幅缩小");
+
+  const empty = buildAnimaCatalogVars(undefined, "画一张海边日落风景");
+  assert.match(empty.characters, /未点名内置角色/);
+
+  // 多轮增量修改（第二轮不重复角色名，仍从历史召回）
+  const store = new LocalDrawSessionStore();
+  const s0 = store.snapshot("recall-chat", 1000);
+  store.append("recall-chat", { user: "画早濑优香", argsJson: '{"prompt":"1girl","character":"yuuka"}', at: 1000 }, s0.generation, 1000);
+  let capturedSystem = "";
+  await planLocalDraw({
+    chatKey: "recall-chat",
+    userText: "换成体操服",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    now: () => 2000,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+      capturedSystem = body.messages[0]!.content;
+      return okToolResponse({ prompt: "1girl, solo", character: "yuuka", outfit: "体操服" });
+    },
+  });
+  assert.match(capturedSystem, /- yuuka \|/);
+  assert.doesNotMatch(capturedSystem, /- miyabi \|/);
+});
