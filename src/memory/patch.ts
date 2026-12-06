@@ -65,6 +65,7 @@ export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, 
   }
 
   const newFactIds = new Map<string, string>();
+  const supersededByOldId = new Map<string, string>();
   for (const incoming of patch.people ?? []) {
     const person: MemoryPerson = people[incoming.subject] ?? {
       subject: incoming.subject,
@@ -93,6 +94,7 @@ export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, 
       }
       const id = newId("f");
       if (!newFactIds.has(person.subject)) newFactIds.set(person.subject, id);
+      if (raw.supersedes && !supersededByOldId.has(raw.supersedes)) supersededByOldId.set(raw.supersedes, id);
       person.facts.push({
         id,
         subject: person.subject,
@@ -120,11 +122,29 @@ export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, 
     person.updatedAt = now;
   }
 
-  // 审计链回填：被 supersede 的旧 fact 记下取代它的新 fact id（同 subject 首条新 fact）。
-  // patch 只 supersede 不新增时无链可记，invalidAt 照样生效。
+  // 审计链回填：优先按 raw.supersedes 精确匹配，兼容无 supersedes 的旧调用方回退同 subject 首条新 fact。
   for (const fact of superseded) {
-    const replacement = newFactIds.get(fact.subject);
+    const replacement = supersededByOldId.get(fact.id) ?? newFactIds.get(fact.subject);
     if (replacement !== undefined) fact.supersededBy = replacement;
+  }
+
+  for (const incoming of patch.loreUpdates ?? []) {
+    const target = lore.find((item) => item.id === incoming.id);
+    if (!target) continue;
+    const seen = new Set<string>();
+    const mergedKeys: string[] = [];
+    for (const rawKey of [...target.keys, ...incoming.keys]) {
+      const k = cleanText(rawKey).slice(0, MEMORY_CAPS.loreKeyChars);
+      const norm = normalizeText(k);
+      if (!k || !norm || seen.has(norm)) continue;
+      seen.add(norm);
+      mergedKeys.push(k);
+      if (mergedKeys.length >= MEMORY_CAPS.loreKeys) break;
+    }
+    if (mergedKeys.length > 0) target.keys = mergedKeys;
+    const text = cleanText(incoming.text).slice(0, MEMORY_CAPS.loreTextChars);
+    if (text) target.text = text;
+    target.hits += 1;
   }
 
   for (const incoming of patch.lore ?? []) {

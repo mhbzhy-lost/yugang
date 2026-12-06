@@ -75,10 +75,15 @@ export function sanitizeMemoryText(
 export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, signal?: AbortSignal): Promise<PublicizeOutcome> {
   const inPeople = patch.people ?? [];
   const inLore = patch.lore ?? [];
+  const inLoreUpdates = patch.loreUpdates ?? [];
   const inCards = patch.cards ?? [];
+  const combinedLore = [
+    ...inLore.map((item) => ({ keys: item.keys, text: item.text })),
+    ...inLoreUpdates.map((item) => ({ keys: item.keys, text: item.text })),
+  ];
   const input = {
     people: inPeople.map((person) => ({ subject: person.subject, facts: (person.facts ?? []).map((fact) => fact.text) })),
-    lore: inLore.map((item) => ({ keys: item.keys, text: item.text })),
+    lore: combinedLore,
     cards: inCards.map((card) => ({ text: card.text })),
   };
   const hasTexts =
@@ -109,7 +114,7 @@ export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, si
   const outCards = source["cards"];
   if (
     !Array.isArray(outPeople) || !Array.isArray(outLore) || !Array.isArray(outCards) ||
-    outPeople.length !== inPeople.length || outLore.length !== inLore.length || outCards.length !== inCards.length
+    outPeople.length !== inPeople.length || outLore.length !== combinedLore.length || outCards.length !== inCards.length
   ) {
     return { status: "failed", reason: "shape_mismatch" };
   }
@@ -130,11 +135,11 @@ export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, si
     factTexts.push(row);
   }
   const loreTexts: string[] = [];
-  for (let i = 0; i < inLore.length; i++) {
+  for (let i = 0; i < combinedLore.length; i++) {
     const outItem = outLore[i];
     if (typeof outItem !== "object" || outItem === null) return { status: "failed", reason: "shape_mismatch" };
     const record = outItem as Record<string, unknown>;
-    if (JSON.stringify(record["keys"]) !== JSON.stringify(inLore[i].keys)) return { status: "failed", reason: "shape_mismatch" };
+    if (JSON.stringify(record["keys"]) !== JSON.stringify(combinedLore[i]!.keys)) return { status: "failed", reason: "shape_mismatch" };
     if (typeof record["text"] !== "string") return { status: "failed", reason: "shape_mismatch" };
     loreTexts.push(record["text"]);
   }
@@ -169,12 +174,24 @@ export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, si
     status: "ok",
     patch: {
       ...patch,
-      people: inPeople.map((person, i) => ({
-        ...person,
-        facts: (person.facts ?? []).map((fact, j) => ({ ...fact, text: factTexts[i][j] })),
-      })),
-      lore: inLore.map((item, i) => ({ ...item, text: loreTexts[i] })),
-      cards: inCards.map((card, i) => ({ ...card, text: cardTexts[i] })),
+      ...(inPeople.length > 0
+        ? {
+            people: inPeople.map((person, i) => ({
+              ...person,
+              facts: (person.facts ?? []).map((fact, j) => ({ ...fact, text: factTexts[i]![j]! })),
+            })),
+          }
+        : {}),
+      ...(inLore.length > 0 ? { lore: inLore.map((item, i) => ({ ...item, text: loreTexts[i]! })) } : {}),
+      ...(inLoreUpdates.length > 0
+        ? {
+            loreUpdates: inLoreUpdates.map((item, i) => ({
+              ...item,
+              text: loreTexts[inLore.length + i]!,
+            })),
+          }
+        : {}),
+      ...(inCards.length > 0 ? { cards: inCards.map((card, i) => ({ ...card, text: cardTexts[i]! })) } : {}),
     },
   };
 }

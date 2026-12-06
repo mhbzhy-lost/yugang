@@ -199,6 +199,7 @@ export function splitPendingPatch(entryId: string, patch: MemoryPatch): PendingM
     }
   }
   for (const item of patch.lore ?? []) add({ lore: [item] });
+  for (const item of patch.loreUpdates ?? []) add({ loreUpdates: [item] });
   for (const item of patch.cards ?? []) add({ cards: [item] });
   for (const note of patch.supersede ?? []) if (!bound.has(note)) add({ supersede: [note] });
   for (const item of patch.expire ?? []) add({ expire: [item] });
@@ -221,6 +222,7 @@ function clonePatch(patch: MemoryPatch): MemoryPatch {
   const out: MemoryPatch = {};
   if (patch.people !== undefined) out.people = patch.people.map(clonePatchPerson);
   if (patch.lore !== undefined) out.lore = patch.lore.map((item) => ({ keys: [...item.keys], text: item.text, kind: item.kind }));
+  if (patch.loreUpdates !== undefined) out.loreUpdates = patch.loreUpdates.map((item) => ({ id: item.id, keys: [...item.keys], text: item.text }));
   if (patch.cards !== undefined) {
     out.cards = patch.cards.map((card) => ({
       text: card.text,
@@ -242,6 +244,9 @@ export function aggregatePendingItems(items: PendingMemoryItem[]): MemoryPatch {
     for (const value of item.patch.people ?? []) (patch.people ??= []).push(clonePatchPerson(value));
     for (const value of item.patch.lore ?? []) {
       (patch.lore ??= []).push({ keys: [...value.keys], text: value.text, kind: value.kind });
+    }
+    for (const value of item.patch.loreUpdates ?? []) {
+      (patch.loreUpdates ??= []).push({ id: value.id, keys: [...value.keys], text: value.text });
     }
     for (const value of item.patch.cards ?? []) {
       (patch.cards ??= []).push({
@@ -307,16 +312,45 @@ function canonicalValue(value: unknown): unknown {
   return value;
 }
 
-/** 四个候选数组全空 = 空 patch：不进待审库，但 lastExtractAt 照样推进。 */
+/** 所有候选通道均无实质内容 = 空 patch：不进待审库，但 lastExtractAt 照样推进。 */
 export function isPatchEmpty(patch: MemoryPatch): boolean {
+  const hasPeople = (patch.people ?? []).some(
+    (person) =>
+      (person.names?.length ?? 0) > 0 ||
+      (person.facts?.length ?? 0) > 0 ||
+      (typeof person.style === "string" && person.style.length > 0) ||
+      (person.catchphrases?.length ?? 0) > 0,
+  );
   return (
-    (patch.people?.length ?? 0) === 0 &&
+    !hasPeople &&
     (patch.lore?.length ?? 0) === 0 &&
+    (patch.loreUpdates?.length ?? 0) === 0 &&
     (patch.cards?.length ?? 0) === 0 &&
     (patch.supersede?.length ?? 0) === 0 &&
     (patch.expire?.length ?? 0) === 0 &&
     (patch.feedback?.length ?? 0) === 0
   );
+}
+
+/**
+ * 原地替换待审队列中某个子项（带指纹乐观锁，兼容存量无 items 条目）。
+ * 返回 false 表示目标已不存在或已被并发修改，调用方应将新 patch 退回 pendingAdd 入队。
+ */
+export function replacePendingItem(
+  pending: PendingMemoryState,
+  replacement: { entryId: string; itemId: string; expectedFingerprint: string; patch: MemoryPatch },
+): boolean {
+  const entry = pending.entries.find((e) => e.id === replacement.entryId);
+  if (!entry) return false;
+  const items = pendingItems(entry);
+  const idx = items.findIndex((item) => item.id === replacement.itemId);
+  if (idx < 0) return false;
+  const target = items[idx]!;
+  if (fingerprintPatch(target.patch) !== replacement.expectedFingerprint) return false;
+  items[idx] = { ...target, patch: clonePatch(replacement.patch) };
+  entry.items = items;
+  entry.patch = aggregatePendingItems(items);
+  return true;
 }
 
 /**
