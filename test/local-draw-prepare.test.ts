@@ -27,6 +27,9 @@ const MESSAGES: Record<string, string> = {
   draw_composition_unsupported: "该底模不支持双人构图参数",
   draw_ratio: "比例不合法",
   draw_character: "未知角色：{{key}}",
+  draw_outfit_type: "outfit 必须字符串",
+  draw_outfit_requires_character: "outfit 必须搭配 character",
+  draw_outfit: "角色 {{key}} 没有这套服装：{{outfit}}；可用：{{list}}",
   draw_style: "未知画风：{{key}}",
   draw_style_backend_unsupported: "该底模不支持画风：{{key}}",
 };
@@ -126,4 +129,49 @@ test("参数校验：单人传构图参数、characters 仅 1 项、双人挂 st
     ),
     /未知画风：definitely_nonexistent_style_xyz/,
   );
+});
+
+test("outfit 机械注入：单人 character+outfit 与双人 characters[i].outfit 注入该套完整服装触发词；未知 outfit / 类型错误 / 缺 character 均报错", () => {
+  const opts = { messages: MESSAGES, animaOnly: true };
+  // 1. 单人：爱莉 · 真我人之律者（中文别名）→ 注入 Ely_Fiv 整套，不混入 Ely_One 基础段
+  const ego = resolveDrawRequest({ prompt: "1girl, solo, sitting on throne", character: "elysia", outfit: "人之律者" }, opts);
+  assert.match(ego.role!.inject, /^ElysiaHi3, Ely_Fiv, elysia \(herrscher of human: ego\) \(honkai impact\)/);
+  assert.ok(ego.role!.inject.length > 300, "完整服装触发词应远超旧 300 字符上限");
+  assert.doesNotMatch(ego.role!.inject, /Ely_One/);
+  // 不传 outfit 沿用精简基础身份词
+  const base = resolveDrawRequest({ prompt: "1girl, solo", character: "elysia" }, opts);
+  assert.equal(base.role!.inject, "ElysiaHi3, elysia (honkai impact), pointy elf ears");
+  // 不含主触发词的分部位段：前置基础 inject
+  const cas = resolveDrawRequest({ prompt: "1girl, solo", character: "castorice", outfit: "默认服装" }, opts);
+  assert.ok(cas.role!.inject.startsWith("castorice \\(honkai: star rail\\), black tiara, hair flower, hair ornament, white dress"), cas.role!.inject);
+  // 2. 双人：characters[i].outfit 各自生效
+  const dual = resolveDrawRequest(
+    {
+      prompt: "2girls, holding hands",
+      characters: [
+        { character: "elysia", outfit: "Ely_Fiv", description: "smiling" },
+        { character: "eden", outfit: "edn_1", description: "singing" },
+      ],
+    },
+    opts,
+  );
+  assert.match(dual.parts![0]!.role!.inject, /^ElysiaHi3, Ely_Fiv, /);
+  assert.match(dual.parts![1]!.role!.inject, /^EdenHi3, Edn_1, /);
+  // 3. 未知 outfit：明确报错并列出可用服装名供规划器自纠（单人 / 双人均如此）
+  assert.throws(
+    () => resolveDrawRequest({ prompt: "1girl, solo", character: "elysia", outfit: "不存在的衣服" }, opts),
+    (err: unknown) => err instanceof Error && /没有这套服装：不存在的衣服/.test(err.message) && /Miss Pink Elf♪/.test(err.message) && /Golden Courtyard/.test(err.message),
+  );
+  assert.throws(
+    () => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "eden", outfit: "nope", description: "a" }, { description: "b" }] }, opts),
+    /没有这套服装：nope.*Golden Diva/,
+  );
+  // 4. 类型与搭配校验：outfit 非字符串 / 未传 character 单独传 outfit（顶层与双人项）
+  assert.throws(() => resolveDrawRequest({ prompt: "1girl", character: "elysia", outfit: 1 } as never, opts), /outfit 必须字符串/);
+  assert.throws(() => resolveDrawRequest({ prompt: "1girl", outfit: "ely_one" } as never, opts), /outfit 必须搭配 character/);
+  assert.throws(() => validateDrawArgs({ prompt: "1girl", outfit: "ely_one" }, MESSAGES), /outfit 必须搭配 character/);
+  assert.throws(() => resolveDrawRequest({ prompt: "2girls", characters: [{ outfit: "ely_one", description: "a" }, { description: "b" }] } as never, opts), /outfit 必须搭配 character/);
+  assert.throws(() => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "elysia", outfit: ["x"], description: "a" }, { description: "b" }] } as never, opts), /outfit 必须字符串/);
+  // 空白 outfit 视为不传
+  assert.equal(resolveDrawRequest({ prompt: "1girl", character: "elysia", outfit: "  " }, opts).role!.inject, base.role!.inject);
 });

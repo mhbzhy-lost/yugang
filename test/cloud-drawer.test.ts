@@ -15,6 +15,8 @@ import type { Models } from "@earendil-works/pi-ai";
 import { DRAW_MODEL_KEYS } from "../src/tools/draw/models.ts";
 import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
 import { CloudDrawerError, buildFullDrawCatalogVars, normalizeRefInput, planCloudDraw } from "../src/tools/draw/cloud-drawer.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = loadPrompts(join(ROOT, "prompt"));
@@ -78,6 +80,42 @@ test("buildFullDrawCatalogVars：覆盖全部底模并标明族与能力", async
   assert.ok(vars.styles.length > 0);
   // 系统提示词模板变量齐全可渲染
   assert.doesNotMatch(renderTemplate(PROMPTS.drawer, vars), /\{\{/);
+  // 服装目录不再只列前 3 套，且只列真实服装段（跳过基础身份段），不塞英文触发词
+  const elysiaLine = vars.characters.split("\n").find((l) => l.startsWith("- elysia |"))!;
+  for (const outfit of ["Miss Pink Elf♪", "Herrscher of Human: Ego", "Summer 2026", "Golden Courtyard"]) {
+    assert.ok(elysiaLine.includes(outfit), `爱莉目录缺第 16/17 套：${outfit}`);
+  }
+  assert.doesNotMatch(elysiaLine, /触发词|ElysiaHi3, /);
+  assert.equal((elysiaLine.match(/\//g) ?? []).length >= 16, true);
+  const edenLine = vars.characters.split("\n").find((l) => l.startsWith("- eden |"))!;
+  assert.match(edenLine, /Evening Gown/);
+  const castoriceLine = vars.characters.split("\n").find((l) => l.startsWith("- castorice |"))!;
+  assert.doesNotMatch(castoriceLine, /触发词/, "只有基础段 + 默认服装的角色不应把基础身份段列为服装");
+  assert.match(castoriceLine, /服装:默认服装/);
+});
+
+test("cloud-drawer：规划器传 character+outfit → 宿主机械注入整套服装触发词；未知 outfit 自纠报错带出可用服装名", async () => {
+  // 并入 draw 工具专属文案，draw_outfit 等回执有真实文案
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  mergeToolMessages(loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags }), prompts.messages);
+  const { models, calls } = makeModels([
+    toolCall({ prompt: "1girl, solo, sitting on a throne", model: "DeltaMix 3.8B V8", character: "elysia", outfit: "Herrscher of Human: Ego" }),
+  ]);
+  const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { instruction: "画爱莉的人之律者形态坐在王座上", prompts }));
+  assert.match(plan.resolved.role!.inject, /^ElysiaHi3, Ely_Fiv, /);
+  assert.doesNotMatch(plan.resolved.role!.inject, /Ely_One/);
+  assert.equal(calls.length, 1);
+
+  const { models: m2, calls: calls2 } = makeModels([
+    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8", character: "eden", outfit: "nope" }),
+    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8", character: "eden", outfit: "Golden Diva" }),
+  ]);
+  const fixed = await planCloudDraw(baseInput(m2, new LocalDrawSessionStore(), { instruction: "画伊甸黄金璀耀之歌", prompts }));
+  assert.match(fixed.resolved.role!.inject, /^EdenHi3, Edn_1, /);
+  assert.equal(calls2.length, 2);
+  const retryUser = JSON.stringify((calls2[1]!.messages as unknown[]).at(-1));
+  assert.match(retryUser, /没有这套服装：nope/);
+  assert.match(retryUser, /Golden Diva/);
 });
 
 test("标准 toolCall 路径：Krea 2 底模经 resolveDrawRequest 路由到 krea2", async () => {

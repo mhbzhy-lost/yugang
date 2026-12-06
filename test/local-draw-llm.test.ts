@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadPrompts } from "../src/prompt/index.ts";
+import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import {
   LocalDrawLlmError,
   LocalDrawSessionStore,
+  buildAnimaCatalogVars,
   localDrawLlmUrl,
   planLocalDraw,
 } from "../src/tools/draw/local-llm.ts";
@@ -354,3 +355,34 @@ test("planLocalDraw：HTTP 400 上下文溢出自动清历史重试；5xx / 断�
     (err: unknown) => err instanceof LocalDrawLlmError && err.code === "timeout",
   );
 });
+
+test("buildAnimaCatalog / planLocalDraw：目录列全 17 套爱莉，outfit 经 /draw 机械注入", async () => {
+  const vars = buildAnimaCatalogVars();
+  const elysiaLine = vars.characters.split("\n").find((l) => l.startsWith("- elysia |"))!;
+  for (const outfit of ["Miss Pink Elf♪", "Summer 2026", "Golden Courtyard"]) assert.ok(elysiaLine.includes(outfit), `缺 ${outfit}`);
+  assert.doesNotMatch(elysiaLine, /触发词|ElysiaHi3, /);
+  assert.match(vars.characters.split("\n").find((l) => l.startsWith("- eden |"))!, /Evening Gown/);
+  assert.doesNotMatch(renderTemplate(PROMPTS.drawer, buildFullCatalog()), /\{\{/);
+
+  const store = new LocalDrawSessionStore();
+  const r = await planLocalDraw({
+    chatKey: "outfit",
+    userText: "画穿黄金庭院的爱莉",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async () => okToolResponse({ prompt: "1girl, solo, garden", character: "elysia", outfit: "黄金庭院" }),
+  });
+  assert.match(r.resolved.role!.inject, /Ely_Svt/);
+  assert.doesNotMatch(r.resolved.role!.inject, /Ely_One/);
+  // schema 与提示词都登记了 outfit
+  assert.equal((PROMPTS.drawerToolSchema as { parameters: { properties: Record<string, unknown> } }).parameters.properties.outfit !== undefined, true);
+  assert.match(PROMPTS.drawer, /outfit/);
+  assert.match(PROMPTS.drawLlm, /outfit/);
+  const animaSchema = (PROMPTS.drawLlmToolSchema as { parameters: { properties: Record<string, { items?: { properties: Record<string, unknown> } }> } }).parameters;
+  assert.ok(animaSchema.properties.outfit && animaSchema.properties.characters!.items!.properties.outfit);
+});
+
+function buildFullCatalog(): { models: string; characters: string; styles: string } {
+  return buildAnimaCatalogVars();
+}

@@ -65,8 +65,6 @@ const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "style"];
 const KEY_RE = /^[a-z][a-z0-9_]*$/;
 const LORA_KEY_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const LORA_FILE_RE = /^[\w .@()-]+\.safetensors$/;
-const SECTION_LIMIT = 300;
-const INJECT_LIMIT = 300;
 const WEIGHT_MIN = 0.4;
 const WEIGHT_MAX = 1.1;
 const FILES = ["./tags/ai-girls.json", "./tags/honkai3rd.json", "./tags/styles.json"] as const;
@@ -74,6 +72,11 @@ const FILES = ["./tags/ai-girls.json", "./tags/honkai3rd.json", "./tags/styles.j
 /** 归一化：全角转半角、小写、下划线/连字符/空白统一成单个空格。 */
 export function normalizeKey(raw: string): string {
   return raw.normalize("NFKC").toLowerCase().replace(/[\s_-]+/g, " ").trim();
+}
+
+/** 段名归一化：在 normalizeKey 基础上去掉装饰符号（♪ ♥ ♬ 等）与标点，供服装名 / 别名精确比对。 */
+function normalizeSectionKey(raw: string): string {
+  return normalizeKey(raw).replace(/[^\p{L}\p{N} ]+/gu, "").replace(/\s+/g, " ").trim();
 }
 
 function fail(message: string): never {
@@ -127,7 +130,7 @@ export function parseCharacterEntry(raw: unknown, where: string): CharacterEntry
   const lora = raw["lora"];
   if (typeof lora !== "string" || !lora.endsWith(".safetensors")) fail(`${where} lora 必须是 .safetensors 文件名`);
   const inject = raw["inject"];
-  if (typeof inject !== "string" || inject.length > INJECT_LIMIT) fail(`${where} inject 超过 ${INJECT_LIMIT} 字符`);
+  if (typeof inject !== "string") fail(`${where} inject 必须是字符串`);
   if (group !== "style" && !inject.trim()) fail(`${where} 角色条目 inject 不能为空`);
   const weight = raw["weight"];
   if (!isValidWeight(weight)) {
@@ -149,9 +152,7 @@ export function parseCharacterEntry(raw: unknown, where: string): CharacterEntry
     const title = section["title"];
     const tags = section["tags"];
     if (typeof title !== "string" || !title.trim()) fail(`${where} sections[${index}].title 为空`);
-    if (typeof tags !== "string" || !tags.trim() || tags.length > SECTION_LIMIT) {
-      fail(`${where} sections[${index}].tags 为空或超过 ${SECTION_LIMIT} 字符`);
-    }
+    if (typeof tags !== "string" || !tags.trim()) fail(`${where} sections[${index}].tags 为空`);
     const alias = section["alias"];
     if (alias !== undefined && (!Array.isArray(alias) || alias.some((a) => typeof a !== "string" || !a.trim()))) {
       fail(`${where} sections[${index}].alias 必须是非空字符串数组`);
@@ -271,19 +272,36 @@ export function suggestCharacters(raw: string, limit = 3): readonly CharacterEnt
     .map((row) => row.entry);
 }
 
-/** 命中条目内的某一段服装：先比 alias，再比标题包含关系。 */
+/** 仅承载角色基础身份 / 头部外观的段（标题以「触发词」或「基础外观」开头），不算一套可选服装。 */
+export function isBaseSection(section: CharacterSection): boolean {
+  return /^(触发词|基础外观)/.test(normalizeSectionKey(section.title));
+}
+
+/** 可选服装 / 形态段：跳过基础身份段，保持词表顺序。 */
+export function outfitSections(entry: CharacterEntry): readonly CharacterSection[] {
+  return entry.sections.filter((section) => !isBaseSection(section));
+}
+
+/** 可选服装名列表（标题原样，保留 ♪ ♥ 等装饰）。 */
+export function outfitNames(entry: CharacterEntry): readonly string[] {
+  return outfitSections(entry).map((section) => section.title);
+}
+
+/** 命中条目内的某一段服装：先精确比标题（去装饰符号）与 alias，再按 token 覆盖率匹配；歧义时不猜。 */
 export function findSection(entry: CharacterEntry, raw: string): CharacterSection | undefined {
-  const normalized = normalizeKey(raw);
+  const normalized = normalizeSectionKey(raw);
   if (normalized.length < 2) return undefined;
-  const byAlias = entry.sections.find((section) => section.alias?.some((alias) => normalizeKey(alias) === normalized));
+  const byTitle = entry.sections.find((section) => normalizeSectionKey(section.title) === normalized);
+  if (byTitle) return byTitle;
+  const byAlias = entry.sections.find((section) => section.alias?.some((alias) => normalizeSectionKey(alias) === normalized));
   if (byAlias) return byAlias;
   const tokens = normalized.split(" ").filter((token) => token.length >= 3);
-  if (tokens.length === 0) return entry.sections.find((section) => normalizeKey(section.title).includes(normalized));
+  if (tokens.length === 0) return entry.sections.find((section) => normalizeSectionKey(section.title).includes(normalized));
   let best: CharacterSection | undefined;
   let bestHits = 0;
   let tie = false;
   for (const section of entry.sections) {
-    const hay = normalizeKey([section.title, ...(section.alias ?? [])].join(" "));
+    const hay = normalizeSectionKey([section.title, ...(section.alias ?? [])].join(" "));
     const hits = tokens.filter((token) => hay.includes(token)).length;
     if (hits > bestHits) { best = section; bestHits = hits; tie = false; }
     else if (hits === bestHits && hits > 0) tie = true;
@@ -312,12 +330,50 @@ export function resolveEntryLora(entry: CharacterEntry, target: LoraTarget): Res
   return undefined;
 }
 
-/** draw 用：按目标后端/模型族解析角色注入词与可选 LoRA；未知或 style 组返回 undefined。 */
-export function resolveCharacter(key: string, target: LoraTarget): ResolvedCharacter | undefined {
+/** 去掉 tags 串尾部多余逗号 / 空白。 */
+function trimTags(tags: string): string {
+  return tags.replace(/[,\s]+$/, "").trim();
+}
+
+/** 角色主触发词（inject 第一段），如 ElysiaHi3 / EdenHi3。 */
+function mainTrigger(entry: CharacterEntry): string {
+  return (entry.inject.split(",")[0] ?? "").trim().toLowerCase();
+}
+
+/**
+ * 指定服装段的机械注入串：
+ *  - 该段 tags 已以角色主触发词开头（如 `ElysiaHi3, Ely_Fiv, …`）→ 直接用整段，避免默认外观与该套服装冲突；
+ *  - 否则（分部位 / 默认服装段）→ `${entry.inject}, ${section.tags}`。
+ */
+export function sectionInject(entry: CharacterEntry, section: CharacterSection): string {
+  const tags = trimTags(section.tags);
+  const trigger = mainTrigger(entry);
+  if (trigger && tags.toLowerCase().startsWith(trigger)) return tags;
+  return `${trimTags(entry.inject)}, ${tags}`;
+}
+
+export type CharacterLookup =
+  | { readonly ok: true; readonly entry: CharacterEntry; readonly resolved: ResolvedCharacter }
+  | { readonly ok: false; readonly reason: "character" | "outfit"; readonly entry?: CharacterEntry };
+
+/** draw 用：解析角色 + 可选服装；未知 key 与未知 outfit 分别标识，绝不静默回退到默认外观。 */
+export function resolveCharacterOrOutfit(key: string, target: LoraTarget, outfit?: string): CharacterLookup {
   const entry = byKey(key);
-  if (!entry || entry.group === "style") return undefined;
+  if (!entry || entry.group === "style") return { ok: false, reason: "character" };
   const lora = resolveEntryLora(entry, target);
-  return lora === undefined ? { inject: entry.inject } : { inject: entry.inject, lora };
+  if (outfit !== undefined && outfit.trim()) {
+    const section = findSection(entry, outfit);
+    if (!section) return { ok: false, reason: "outfit", entry };
+    const inject = sectionInject(entry, section);
+    return { ok: true, entry, resolved: lora === undefined ? { inject } : { inject, lora } };
+  }
+  return { ok: true, entry, resolved: lora === undefined ? { inject: entry.inject } : { inject: entry.inject, lora } };
+}
+
+/** draw 用：按目标后端/模型族解析角色注入词与可选 LoRA（可指定服装段）；未知角色、未知 outfit 或 style 组返回 undefined。 */
+export function resolveCharacter(key: string, target: LoraTarget, outfit?: string): ResolvedCharacter | undefined {
+  const lookup = resolveCharacterOrOutfit(key, target, outfit);
+  return lookup.ok ? lookup.resolved : undefined;
 }
 
 /** draw 用：按目标后端/模型族解析风格可选 LoRA；未知或角色组返回 undefined。 */

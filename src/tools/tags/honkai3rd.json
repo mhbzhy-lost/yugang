@@ -4,7 +4,7 @@
     "group": "honkai3rd",
     "name": "伊甸（崩坏3 · 7 套）",
     "lora": "Eden_Hi3_Anima-01.safetensors",
-    "inject": "EdenHi3, eden (honkai impact), long brown hair, yellow eyes with white pupils, gold diamond earring, gold hairclip, gold-trimmed dark brown choker",
+    "inject": "EdenHi3, eden (honkai impact), yellow eyes with white pupils",
     "weight": 1.0,
     "base": "Anima",
     "source": "https://civitai.com/models/550077",
@@ -24,18 +24,77 @@
         "title": "Golden Diva",
         "alias": [
           "golden diva",
+          "黄金璀耀之歌",
           "edn_1"
         ],
-        "tags": "EdenHi3, Edn_1, eden (golden diva) (honkai impact), long brown hair, yellow eyes with white pupils, gold diamond earring on left ear, gold hairclip on left side, gold-trimmed dark brown choker, dark brown halterneck straps, gold-trimmed dark brown bowtie with a pink gem…"
+        "tags": "EdenHi3, Edn_1, eden (golden diva) (honkai impact), long brown hair, yellow eyes with white pupils, gold diamond earring on left ear, gold hairclip on left side, gold-trimmed dark brown choker, dark brown halterneck straps, gold-trimmed dark brown bowtie with a pink gem, dark brown fishnet mesh covering both shoulders, dark-brown-and-white halter long dress with red interior lining, upper chest cutouts, gold metallic accents, cleavage, center chest cutout revealing dark brown mesh covering cleavage, waist side cutouts, separate dark brown juliet long sleeves with white flared cuffs, dark brown bracelet on right wrist, single dark brown wrist-leng glove on right hand, brown pantyhose, front slit, asymmetrical legwear, complex dark brown cross-straps with a gold emblem on left thigh, dark brown leather thigh-high stocking on left leg, black-trimmed dark brown ankle boots with heel cutouts revealing the pantyhose, gold soles"
+      },
+      {
+        "title": "Crimson Carol",
+        "alias": [
+          "crimson carol",
+          "绯红颂歌",
+          "edn_2"
+        ],
+        "tags": "EdenHi3, Edn_2, eden (crimson carol) (honkai impact), long brown hair, yellow eyes with white pupils, gold diamond earring on left ear, gold hairclip on left side, gold-trimmed red choker, dark brown halterneck straps, gold-trimmed dark brown bowtie with a red gem, bare shoulders, red strapless long dress with dark brown interior lining, upper chest cutout, gold metallic accents, cleavage, center chest cutout revealing dark brown mesh covering cleavage, waist side cutouts, detached red juliet long sleeves with quilted top cuffs, white flared wrist cuffs, dark brown bracelet on right wrist, single dark brown wrist-leng glove on right hand, brown pantyhose, front slit, asymmetrical legwear, complex gold-trimmed dark-brown-and-red cross-straps with a gold emblem on left thigh, dark brown leather thigh-high stocking on left leg, black-trimmed dark brown ankle boots with heel cutouts revealing the pantyhose, gold soles"
+      },
+      {
+        "title": "Flowing Rhyme",
+        "alias": [
+          "flowing rhyme",
+          "流韵",
+          "edn_3"
+        ],
+        "tags": "EdenHi3, Edn_3, eden (flowing rhyme) (honkai impact), long brown hair, yellow eyes with white pupils, gold drop earring on left ear, gold-framed sunglasses, eyewear on head, black choker with blue gem pendant, black-and-gold necklace, thin black halterneck straps, light-blue-and-black ruffled halter bikini top, center chest cutout revealing dark brown sheer mesh covering chest, cleavage, black ribbon on center chest, transparent dark brown mesh wrapped around midriff, navel, transparent seperate dark brown puffy short sleeves with ruffled cuffs, black ruffled wrist cuffs with gold bracelets, black highleg bikini straps peeking over waistband, black micro shorts, light blue open waist belt, gold-trimmed light blue flower on right hip, transaprent thin blue mesh wrapped around hips, asymmetrical black sarong split waist cape with light blue lining, black cross-straps with brown sheer mesh and a gold emblem on left thigh, black strappy high-heeled sandals, black ankle straps, brown sheer mesh covering ankle sides"
+      },
+      {
+        "title": "Summer 2024",
+        "alias": [
+          "eden summer 2024",
+          "2024泳装",
+          "2024 夏日",
+          "edn_4"
+        ],
+        "tags": "EdenHi3, Edn_4, eden (summer 2024) (honkai impact), short brown hair styled into a back hair bun tied with a gold hairclip, yellow eyes with white pupils, gold diamond earring on left ear, white sun hat with a red ribbon band and red lining, bare shoulders, dark brown strapless bandeau high-low bikini top with large half-transparent dark-brown-and-red ruffled top hem, midriff, navel, dark brown multi-strapped bikini bottom, gold high-heeled open-toe sandals with a dark-brown-and-white front strap, dark brown ribbon on left ankle"
+      },
+      {
+        "title": "Golden Courtyard - Biker",
+        "alias": [
+          "golden courtyard biker",
+          "biker",
+          "机车",
+          "edn_5"
+        ],
+        "tags": "EdenHi3, Edn_5, eden (biker) (honkai impact), long brown hair, yellow eyes with white pupils, red scarf, gold spade necklace, brown halterneck straps, brown cropped camisole shirt, midriff peek, dark brown long-sleeved open jacket with red flared collar and red lining, black pants, black waist belt, brown leather knee boots"
+      },
+      {
+        "title": "Golden Courtyard - Dress",
+        "alias": [
+          "golden courtyard dress",
+          "dress",
+          "礼服",
+          "edn_6"
+        ],
+        "tags": "EdenHi3, Edn_6, eden (dress) (honkai impact), long brown hair, yellow eyes with white pupils, gold diamond earring on left ear, bare shoulders, dark brown halter straps, dark-brown-and-red pleated halter long dress with red interior lining, dark brown elbow-length bridal gauntlets, 2 thin gold waist belts, side slit, black high-heeled pumps, black ankle straps"
+      },
+      {
+        "title": "Evening Gown",
+        "alias": [
+          "evening gown",
+          "gown",
+          "晚礼服",
+          "edn_7"
+        ],
+        "tags": "EdenHi3, Edn_7, eden (gown) (honkai impact), long brown hair, yellow eyes with white pupils, gold diamond earring on left ear, gold necklace, red pinstripe top hat with black brim and lace sheer veil, bare shoulders, brown fishnet sheer mesh covering waist and upper chest, dark brown strapless bustier, grey armlet on left upper arm, white forearm-length gloves, red-and-dark-brown tiered ruffled underbust long dress, waist side and center chest cutouts revealing the fishnet mesh, gold leaf pattern on right waist side, brown pantyhose, low front slit revealing pantyhose beneath, red pumps, red ankle straps"
       }
     ]
   },
   {
     "key": "elysia",
     "group": "honkai3rd",
-    "name": "爱莉希雅（崩坏3 · 16 套）",
+    "name": "爱莉希雅（崩坏3 · 17 套）",
     "lora": "Elysia_Hi3_Part01_Anima-01.safetensors",
-    "inject": "ElysiaHi3, Ely_One, elysia (honkai impact), blue eyes with pink pupils, long pink hair, low ponytail, pointy elf ears, feather hair ornament",
+    "inject": "ElysiaHi3, elysia (honkai impact), pointy elf ears",
     "weight": 1.0,
     "base": "Anima",
     "source": "https://civitai.com/models/570873",
@@ -50,32 +109,174 @@
     "sections": [
       {
         "title": "触发词 / 基础外观",
-        "tags": "ElysiaHi3, Ely_One, elysia (honkai impact), blue eyes with pink pupils, long pink hair, low ponytail, pointy elf ears, feather hair ornament"
+        "tags": "ElysiaHi3, elysia (honkai impact), blue eyes with pink pupils, long pink hair, low ponytail, pointy elf ears"
       },
       {
         "title": "Miss Pink Elf♪",
         "alias": [
           "miss pink elf",
-          "ely_one"
+          "粉红妖精小姐",
+          "ely_one",
+          "妖精小姐"
         ],
-        "tags": "ElysiaHi3, Ely_One, elysia (honkai impact), blue eyes with pink pupils, long pink hair styled in a low ponytail, pointy elf ears, intricate black-to-purple feather hair ornament with a gold metallic feather plate, gold-trimmed dark brown collar neck wrap with an embedded aqua gemstone…"
+        "tags": "ElysiaHi3, Ely_One, elysia (honkai impact), blue eyes with pink pupils, long pink hair styled in a low ponytail, pointy elf ears, intricate black-to-purple feather hair ornament with a gold metallic feather plate, gold-trimmed dark brown collar neck wrap with an embedded aqua gemstone, dark brown shrug extending behind into a split dark brown back capelet with purple interior lining, purple bowtie with a dangling purple tassel pinned to right upper chest, cleavage, gold diamond-shaped chain draped horizontally across upper chest cutout, asymmetrical white strapless cross-wrap shirt bodice with overlapping fabric angles, asymmetrical armwear, single dark brown long sleeve with a purple wide trumpet ruffled cuff on right arm, uncovered right hand, dark brown elbow-length glove with a white top cuff on left arm, white wrist guard on left forearm, intricate gold-and-purple pauldron on left upper arm, high-waist cutout on the left side, purple belt looping around left upper waist, tight dark brown short shorts, elongated white-and-gold thigh guard armor plate with a purple upper bracket on left hip, white-and-purple split waist cape with black fur trim on bottom hemline, black strap wrapped around left upper thigh, form-fitting dark brown thigh-high boots with intricate filigree black-and-white top cuffs, gold Y-shaped bracket frame with an embedded aqua gemstone on the front insteps, white toe boxes, gold block heels and soles"
+      },
+      {
+        "title": "Summer Miss Elf♪",
+        "alias": [
+          "summer miss elf",
+          "夏日妖精小姐",
+          "夏日泳装",
+          "ely_two"
+        ],
+        "tags": "ElysiaHi3, Ely_Two, elysia (summer miss elf) (honkai impact), blue eyes with pink pupils, long pink hair styled in a low ponytail, pointy elf ears, white lace-trimmed hairband, white pearl necklace with a white seashell pendant, cleavage, thin white spaghetti straps, thin black straps cross-lacing over upper chest, white ruffled frilly bikini top bodice with black underlining, black bow ribbon pinned beneath bikini top center, midriff exposed, navel, transparent light blue short-sleeved cropped open jacket, white scrunchie on right wrist, white-and-purple bead bracelet paired with gold cross-stitched bracelets on left wrist, thin white bikini bottom straps peeking over the waistband, white-and-black layered bikini skirt with black lace-trimmed top hemline, tiny white bow on center waist, complex white-and-black strap wrapped around left upper thigh, black open-toe strappy sandals with white fabric lace-trimmed front strap, white four-sided fabric flower pinned to both front ankle cross-straps, white ribbon bows on back heels"
+      },
+      {
+        "title": "Miss Pink♪",
+        "alias": [
+          "miss pink",
+          "粉色甜心小姐",
+          "ely_thr"
+        ],
+        "tags": "ElysiaHi3, Ely_Thr, elysia (miss pink) (honkai impact), blue eyes with pink pupils, long pink hair styled in a low ponytail, pointy elf ears, single sidelock with a gold butterfly ornament draped over left shoulder, white ruffled maid headdress, black curved horns flanking head, thin black choker with a gold pointy pendant, thin black halterneck straps, white fabric lotus flower with dangling dark purple fabric stole pinned to right upper chest, cleavage, white busiter with frilly top trim, black underbust corset with gold double-breasted buttons, side waist cutouts, large white back bow, separate white short puffy sleeves with ruffled top cuffs, white elbow-length gloves with ruffled top cuffs, white maid waist apron with ruffled bottom hemline, black-and-white layered ruffled skirt, white fabric flower pinned to left hip, white garter straps looping over both upper thighs, white thighhigh stockings with intricate pattern print on top cuffs, black high-heeled mary jane shoes, black strap on right ankle"
+      },
+      {
+        "title": "Faded Miss Elf♬",
+        "alias": [
+          "faded miss elf",
+          "faded",
+          "ely_for"
+        ],
+        "tags": "ElysiaHi3, Ely_For, elysia (faded miss elf) (honkai impact), pink-to-orange gradient eyes with orange pupils, long light blue hair styled in a low ponytail, pointy elf ears, intricate black-to-blue feather hair ornament with a gold metallic feather plate, gold-trimmed black collar neck wrap with an embedded aqua gemstone, black shrug extending behind into a split black back capelet with blue interior lining, blue butterfly ornament with a dangling blue tassel pinned to right upper chest, cleavage, gold diamond-shaped chain draped horizontally across upper chest cutout, asymmetrical dark-blue-to-black gradient strapless cross-wrap shirt bodice, red eye symbol on left upper chest, asymmetrical armwear, single black long sleeve with a light blue wide trumpet ruffled cuff on right arm, glowing light blue wavy accent stripes on clothes, uncovered right hand, black elbow-length glove with a light blue top cuff on left arm, black wrist guard on left forearm, intricate gold-and-blue pauldron on left upper arm, high-waist cutout on the left side, light blue belt looping around left upper waist, tight black short shorts, elongated black-and-gold thigh guard armor plate with a light blue upper bracket on left hip, blue-and-dark-blue split waist cape with black fur trim on bottom hemline, black strap wrapped around left upper thigh, form-fitting black-to-dark-blue gradient thigh-high boots with intricate filigree black-and-white top cuffs, gold Y-shaped bracket frame with an embedded aqua gemstone on the front insteps, white toe boxes, gold block heels and soles"
       },
       {
         "title": "Herrscher of Human: Ego",
         "alias": [
           "herrscher of human",
+          "herrscher of human ego",
           "ego",
+          "真我人之律者",
+          "人之律者",
           "ely_fiv"
         ],
-        "tags": "ElysiaHi3, Ely_Fiv, elysia (herrscher of human: ego) (honkai impact), purple eyes with pink diamond-shaped pupils, very long pink hair with white hair streaks, pointy elf ears, white vertical-striped veil cascading on right hair side…"
+        "tags": "ElysiaHi3, Ely_Fiv, elysia (herrscher of human: ego) (honkai impact), purple eyes with pink diamond-shaped pupils, very long pink hair with white hair streaks, pointy elf ears, white vertical-striped veil cascading on right hair side, pink-and-gold heart hair ornament with white feathers on right side, white-and-gold collar neck wrap with a three-pointed gold-trimmed pink gemstone, single sheer purple-and-gold leaf-like halterneck strap on right side, bare shoulders, white strapless sideless leotard bodice with intricate pattern design layered over shorts, blue-to-purple gradient fabric feather with gold base pinned to right upper chest, black micro shorts, intricate gold filigree underbust ornament with a large dangling white-and-purple fabric stole on left side, high-waist side cutouts, detached white short sleeves with purple fabric fins attached to the back of the sleeves, white forearm-length gloves with a wrist cutout, large pink crystal thighlets on both legs, white knee-length boots, purple cross-straps with a purple ribbon on front ankles, gold block heels and soles"
+      },
+      {
+        "title": "Peachy Spring",
+        "alias": [
+          "peachy spring",
+          "春好桃夭",
+          "ely_six"
+        ],
+        "tags": "ElysiaHi3, Ely_Six, elysia (peachy spring) (honkai impact), purple eyes with pink diamond-shaped pupils, very long pink hair with white hair streaks, hair styled into two low twintails tied with gold tubes, pointy elf ears, single side braid on left side, single hair ring loop on top right side tied with a red ribbon bow, flower cluster hair ornament with two dangling golden bells on left side, red collar neck wrap with a gold flower pendant, chinese clothes, gold-trimmed white sheer shrug with armpit cutouts, transparent white puffy long sleeves with dark brown cuffs, dark-brown-and-white color-blocked strapless bustier bodice, gold-and-red framed diamong emblem on center chest, tiny diamond-shaped cutouts on center chest and stomach, cleavage, dual dark brown underbust straps, gold-trimmed magenta-red-and-white color-blocked high-waist high-low layered skirt, pink flowing split waist cape, gold orb ornament with a dangling gold tassel on left waist side, red cord wrapped around left thigh, gold metallic branch anklet with tiny white flowers wrapped around left ankle, white high-heeled pumps, gold high heels and soles"
       },
       {
         "title": "Hi♪ Love Elf♥",
         "alias": [
           "hi love elf",
+          "嗨爱愿妖精",
           "ely_svn"
         ],
-        "tags": "ElysiaHi3, Ely_Svn, elysia (hi love elf) (honkai impact), purple eyes with pink diamond-shaped pupils, long pink hair with white hair streaks, pointy elf ears hair styled into a low ponytail, single left side braid, white beret hat with pink brim and a white feather…"
+        "tags": "ElysiaHi3, Ely_Svn, elysia (hi love elf) (honkai impact), purple eyes with pink diamond-shaped pupils, long pink hair with white hair streaks, pointy elf ears hair styled into a low ponytail, single left side braid, white beret hat with pink brim and a white feather, white rose with aqua-and-pink fabric feathers attached to the hat brim, frilled red heart hair ornament on right side, gold-trimmed red heart drop earring on left ear, red fabric choker with a white rose ornament, white fabric wrap covering the left shoulder, uncovered right shoulder, asymmetrical red-white-and-pink color-blocked strapless layered dress bodice with gold-and-pink accent lines, tiny pink ribbon bow on center chest, magenta-and-aqua fabric feather bow on center chest, two magenta roses on left upper chest, detached white short sleeves with red fabric fins attached to the back of the sleeves, asymmetrical handwear, white fabric arm warmers, pink crystal bracelet on right forearm, uncovered right hand, white-and-pink wrist-length glove with flared cuff and a red ribbon on left hand, gold-trimmed white-and-pink split waist cape, asymmetrical legwear, uneven hosiery heights, white vertical-striped upper-thigh-high stocking with a large heart pattern print on the top cuff on right leg, white mid-thigh-high stocking with a pink bow on left leg, red cross-straps on right ankle, red strappy high-heeled pumps, pink butterfly bow heel accents"
+      },
+      {
+        "title": "Lunar Grace",
+        "alias": [
+          "lunar grace",
+          "月华",
+          "ely_eit"
+        ],
+        "tags": "ElysiaHi3, Ely_Eit, elysia (lunar grace) (honkai impact), purple eyes with pink diamond-shaped pupils, long pink-to-yellow gradient hair, pointy elf ears hair styled into two low twintails and feixianji hairstyle, multiple gold-and-orange star hair ornaments, golden bell drop earrings, gold hairstick with two dangling golden bells, chinese clothes, large gold flower neck ornament with a matching metallic collar, gold-trimmed white open-front capelet draped over shoulders, separate white sleeves pushing past elbows with pink-to-yellow gradient fabric fins attached to the back of the sleeves, thin red spaghetti straps, pink-and-magenta overhang crop top bodice with a white pom-pom on center chest, cleavage, deep pink underbust sash, multi-layered gold-trimmed white split overskirt with a central white patterned pelvic curtain panel, white fabric arm warmer on left forearm, gold beaded bracelet on right wrist, gold dangling tassel on center waist, bare legs, bare feet, pink-and-gold anklet on right ankle"
+      },
+      {
+        "title": "Summer 2024",
+        "alias": [
+          "elysia summer 2024",
+          "2024泳装",
+          "2024 夏日",
+          "ely_nin"
+        ],
+        "tags": "ElysiaHi3, Ely_Nin, elysia (summer 2024) (honkai impact), purple eyes with pink diamond-shaped pupils, long pink hair with white hair streaks, hair styled into a braided low ponytail, pointy elf ears, purple-and-white color-blocked short-sleeved tied shirt bodice, black text spelling \"EFCS\" on center chest, midriff exposed, midriff, purple bracelet on left wrist, translucent light purple jacket wrapped around waist like sarong, purple-and-white color-blocked bikini bottom, white socks with purple-and-pink horizontal accent stripes on the cuffs, light purple platform sandals"
+      },
+      {
+        "title": "Coco - Cafe Collab",
+        "alias": [
+          "coco",
+          "cafe collab",
+          "联动咖啡厅",
+          "ely_ten"
+        ],
+        "tags": "ElysiaHi3, Ely_Ten, elysia (coco) (honkai impact), blue eyes with pink pupils, long pink hair styled in a low ponytail tied with a large black bow, pointy elf ears, white lace-trimmed hairband, white long-sleeved button-up shirt bodice with center frills, black bowtie with a center button accent, black overall straps looping over shoulders, dark blue double-breasted high-waist miniskirt with a ruffled hemline, transparent blue-to-orange-to-pink gradient shawl with fringe trim, black opaque thigh-high stockings, black leather loafer shoes"
+      },
+      {
+        "title": "Sweet Memeries - Cafe Collab",
+        "alias": [
+          "sweet memories",
+          "sweet memeries",
+          "cafe collab",
+          "ely_elv"
+        ],
+        "tags": "ElysiaHi3, Ely_Elv, elysia (sweet memories) (honkai impact), blue eyes with pink pupils, long pink hair styled in a low ponytail, pointy elf ears, white tilted boater hat with a black ribbon band, black headband, bare shoulders, white fabric capelet collar, black ruffled ascot tie, white strapless long dress bodice with a ruffled chest panel, cleavage peek, detached white puffy slit sleeves with ruffled top cuffs pushing past elbows, white fabric wrap on left wrist, black underbust corset extending with front cross-lacing straps extending into hip flaps, layered white and purple long dress skirt with a ruffled hemline, black vinyl record bag with a white strap slung over the right shoulder, black leather loafer shoes"
+      },
+      {
+        "title": "Summer 2023",
+        "alias": [
+          "elysia summer 2023",
+          "2023泳装",
+          "2023 夏日",
+          "ely_twl"
+        ],
+        "tags": "ElysiaHi3, Ely_Twl, elysia (summer 2023) (honkai impact), purple eyes with pink diamond-shaped pupils, very long pink hair with white hair streaks, pointy elf ears, pink gemstone heart hair ornament with white fabric feathers on right side, gold chain necklace with a gold hollow heart pendant, thin light purple halterneck straps, light purple bikini bodice with white ruffled top rim, cleavage, bare shoulders, white ruffled string shawl with a gold chain connector looped around upper body, white wristband on right wrist, exposed midriff, navel, light purple multi-strapped bikini bottom with a white front-tie ribbon bow, translucent light-purple-and-white tiered bikini miniskirt, bare legs, white cross-laced sandals with hollow block heels, light purple bow on the front of ankles"
+      },
+      {
+        "title": "Xmas Cottage",
+        "alias": [
+          "xmas cottage",
+          "xmas",
+          "christmas",
+          "圣诞",
+          "elysia xmas"
+        ],
+        "tags": "ElysiaHi3, Ely_Thr, elysia (xmas cottage) (honkai impact), blue eyes with pink pupils, long pink hair styled in a low ponytail, red tilted santa hat with a green bow on right side, pointy elf ears, white fur collar capelet with a green bowtie and a gold jingle bell, red open-front bolero shrug jacket, red juliet sleeves with white shoulder inserts and tiered wide ruffled cuffs, white strapless shirt bodice with red vertical pinstripes and an asymmetrical pointed front hemline, cleavage, three green bows on left waist side, red pleated skirt with a gold chevron border pattern, red thigh-high boots with white fur-trimmed top cuffs, white toe boxes, gold block heels and soles"
+      },
+      {
+        "title": "Hoyoland 2026",
+        "alias": [
+          "hoyoland",
+          "hoyoland 2026",
+          "崩坏国记",
+          "ely_frt"
+        ],
+        "tags": "ElysiaHi3, Ely_Frt, elysia (hoyoland 2026) (honkai impact), purple eyes with pink diamond-shaped pupils, very long pink hair with white hair streaks, hair styled into a low ponytail, single left side braid, gold-trimmed red heart drop earring on left ear, pointy elf ears, pink rose hair ornament with a red ribbon on right side, black necktie with a red rose, white collared shirt bodice with vertical center frills, pink-and-white plaid cropped open jacket with gold-trimmed lapels, pink long plaid sleeves with wide flared cuffs and white undersleeves, asymmetrical black-and-white layered wrap skirt with a ruffled hemline, black short shorts peeking under skirt hemline, pinkish-brown split coattail waist cape, red-and-white bow on left waist side, large pink back bow, thin black strap on left thigh, asymmetrical legwear, white opaque thigh-high stocking on left leg, black opaque thigh-high stocking on right leg, white ankle boots with ruffled top cuffs, white high heels, gold soles"
+      },
+      {
+        "title": "Summer 2025",
+        "alias": [
+          "elysia summer 2025",
+          "2025泳装",
+          "2025 夏日",
+          "ely_fvt"
+        ],
+        "tags": "ElysiaHi3, Ely_Fvt, elysia (summer 2025) (honkai impact), purple eyes with pink diamond-shaped pupils, very long pink hair with white hair streaks, pointy elf ears, hair styled into a low ponytail, white wide-brimmed sun hat with a light purple ribbon band and a side bow, pink heart pendant necklace, light purple spaghetti straps, light purple camisole base layer, triangular chest cutout window, cleavage, bare shoulders, white off-shoulder long-sleeved long dress bodice with ruffled neckline layered over the camisole, long blue ribbon bow on center chest, long white flowing pleated maxi dress skirt, puffy sleeves with ruffled cuffs, white anklets, brown sandals with white front strap and a light purple ribbon bow"
+      },
+      {
+        "title": "Summer 2026",
+        "alias": [
+          "elysia summer 2026",
+          "2026泳装",
+          "2026 夏日",
+          "ely_sxt"
+        ],
+        "tags": "ElysiaHi3, Ely_Sxt, elysia (summer 2026) (honkai impact), purple eyes with pink diamond-shaped pupils, very long pink hair with white hair streaks, pointy elf ears, hair styled into a low ponytail, pink heart hair ornament with pink fabric feathers, red heart drop earring on left ear, red choker with a tiny dangling red tassel pendant, bare shoulders, collarbone, red one-piece swimsuit with white tiered ruffled off-shoulder sleeves, cross-lacing design on the waist sides with small orange ribbon bows, transparent pink long puffy sleeves with pearl wrist straps, light blue plaid checkered shawl, red strap with a large red bow on left thigh, white open-toe wedge sandals"
+      },
+      {
+        "title": "Golden Courtyard",
+        "alias": [
+          "golden courtyard",
+          "黄金庭院",
+          "ely_svt"
+        ],
+        "tags": "ElysiaHi3, Ely_Svt, elysia (golden courtyard) (honkai impact), blue eyes with pink pupils, long pink hair styled in a low ponytail tied with a white bow, white lace-trimmed hairband, white fabric hair ribbon on right side, white sleeveless frilled dress shirt bodice, black split necktie with a gold geometric emblem, black suspender straps looping over shoulders, loose beige shawl draped over arms, black bracelet on right wrist, black waist belt, black high-waist skirt with black-and-white ruffled hemline, white opaque pantyhose"
       }
     ]
   },

@@ -20,7 +20,6 @@ import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
 import {
   findCharacter,
-  findSection,
   listCharacters,
   suggestCharacters,
   type CharacterEntry,
@@ -29,6 +28,7 @@ import {
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { expandDanbooruAliases, lookupGuide } from "./guides.ts";
+import { outfitSections } from "../characters.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface TagsArgs {
@@ -207,12 +207,20 @@ function renderDetail(
   lines.push(renderTemplate(messages["tags_character_meta"] ?? "{{lora}}", { lora: entry.lora, weight: entry.weight.toFixed(1), base: entry.base }));
   if (entry.source) lines.push(renderTemplate(messages["tags_character_source"] ?? "{{source}}", { source: entry.source }));
 
-  const targeted = findSection(entry, keyword);
-  const sections = targeted ? [targeted] : entry.sections;
-  const sectionTpl = messages["tags_character_section"] ?? "{{title}} {{tags}}";
-
-  for (const section of sections) {
-    lines.push(renderTemplate(sectionTpl, { title: section.title, tags: section.tags.replace(/,\s*$/, "") }));
+  if (isStyle) {
+    // 风格条目没有服装段概念，保持原样列出触发词段
+    for (const section of entry.sections) {
+      lines.push(`[${section.title}] ${section.tags.replace(/,\s*$/, "")}`);
+    }
+  } else {
+    // 角色条目：触发词与服装词均由宿主在画图时机械注入，只向主模型报服装 / 形态名清单，不吐大段英文 tag
+    const outfits = outfitSections(entry);
+    if (outfits.length > 0) {
+      lines.push(renderTemplate(messages["tags_character_outfits"] ?? "{{list}}", {
+        n: String(outfits.length),
+        list: outfits.map((section) => section.title).join(" · "),
+      }));
+    }
   }
 
   for (const row of related(rows, keyword, RELATED_LIMIT, category)) {

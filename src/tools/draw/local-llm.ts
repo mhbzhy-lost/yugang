@@ -1,6 +1,6 @@
 /** 本地轻量画图 LLM 客户端（/draw 机械命令用）：loopback 校验、分会话增量上下文与 Anima 参数规划。 */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
-import { listCharacters } from "../characters.ts";
+import { listCharacters, outfitNames } from "../characters.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { DRAW_MODELS } from "./models.ts";
@@ -156,7 +156,8 @@ export function buildAnimaCatalogVars(drawBackends?: ReadonlyMap<string, DrawBac
     if (entry.group === "style") {
       styleLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
     } else {
-      const outfits = entry.sections.slice(0, 3).map((s) => s.title).join("/");
+      // 列出该角色全部服装名（跳过基础身份段），让规划器看到完整 17 套爱莉 / 7 套伊甸，且不浪费 token 塞英文触发词
+      const outfits = outfitNames(entry).join("/");
       const extra = [aliases, outfits ? `服装:${outfits}` : ""].filter(Boolean).join("；");
       charLines.push(`- ${entry.key} | ${entry.name}${extra ? ` (${extra})` : ""}`);
     }

@@ -32,6 +32,10 @@
         "type": "string",
         "description": "可选：单人角色 LoRA key（与 characters 双人互斥）"
       },
+      "outfit": {
+        "type": "string",
+        "description": "可选：character 的服装 / 形态名（填系统提示目录里列出的服装名或别名），宿主自动机械注入该套完整服装触发词，prompt 里不必手抄服装词"
+      },
       "characters": {
         "type": "array",
         "minItems": 2,
@@ -42,6 +46,10 @@
             "character": {
               "type": "string",
               "description": "可选：该角色的 LoRA key"
+            },
+            "outfit": {
+              "type": "string",
+              "description": "可选：该角色的服装 / 形态名（目录里列出的服装名或别名），宿主自动机械注入完整服装触发词；必须与该项的 character 搭配"
             },
             "description": {
               "type": "string",

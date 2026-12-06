@@ -1,6 +1,6 @@
 /** 共享的画图参数校验、模型/词表解析与 ComfyUI 图装配（供 draw 工具与 /draw 机械命令共用）。 */
 import { renderTemplate } from "../../prompt/index.ts";
-import { resolveCharacter, resolveStyle } from "../characters.ts";
+import { outfitNames, resolveCharacterOrOutfit, resolveStyle } from "../characters.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type {
@@ -27,7 +27,9 @@ export interface DrawArgs {
   fast?: boolean;
   ref?: string;
   character?: string;
-  characters?: Array<{ character?: string; description: string }>;
+  /** 可选：character 的服装 / 形态名（词表里的段标题或别名），宿主机械注入该套完整触发词。 */
+  outfit?: string;
+  characters?: Array<{ character?: string; outfit?: string; description: string }>;
   layout?: DrawMultiLayout;
   framing?: DrawMultiFraming;
   spacing?: "together" | "apart";
@@ -101,6 +103,12 @@ export function validateDrawArgs(
   if (args.character !== undefined && typeof args.character !== "string") {
     throw new Error(messages["draw_character_type"] ?? "draw_character_type");
   }
+  if (args.outfit !== undefined && typeof args.outfit !== "string") {
+    throw new Error(messages["draw_outfit_type"] ?? "draw_outfit_type");
+  }
+  if (args.outfit !== undefined && args.outfit.trim() && args.character === undefined) {
+    throw new Error(messages["draw_outfit_requires_character"] ?? "draw_outfit_requires_character");
+  }
   if (args.style !== undefined && typeof args.style !== "string") {
     throw new Error(messages["draw_style_type"] ?? "draw_style_type");
   }
@@ -139,6 +147,10 @@ export function validateDrawArgs(
     for (const part of args.characters) {
       if (Object.hasOwn(part, "region")) throw new Error(messages["draw_region_retired"] ?? "draw_region_retired");
       if (part.character !== undefined && typeof part.character !== "string") throw new Error(messages["draw_character_type"] ?? "draw_character_type");
+      if (part.outfit !== undefined && typeof part.outfit !== "string") throw new Error(messages["draw_outfit_type"] ?? "draw_outfit_type");
+      if (part.outfit !== undefined && part.outfit.trim() && part.character === undefined) {
+        throw new Error(messages["draw_outfit_requires_character"] ?? "draw_outfit_requires_character");
+      }
       if (part.description.length > 800) throw new Error(messages["draw_multi_length"] ?? "draw_multi_length");
     }
   }
@@ -211,20 +223,30 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   const [width, height] = backend.ratioSizes[ratio as DrawRatio];
 
   const target = { backendId: backend.id, loraFamily: backend.loraFamily };
+  const lookupRole = (key: string, outfit: string | undefined): DrawRoleInput => {
+    const lookup = resolveCharacterOrOutfit(key, target, outfit);
+    if (!lookup.ok) {
+      if (lookup.reason === "outfit") {
+        throw new Error(renderTemplate(messages["draw_outfit"] ?? "{{key}} {{outfit}} {{list}}", {
+          key,
+          outfit: outfit!.trim(),
+          list: outfitNames(lookup.entry!).join(" · "),
+        }));
+      }
+      throw new Error(renderTemplate(messages["draw_character"] ?? "{{key}}", { key }));
+    }
+    return lookup.resolved;
+  };
   let role: DrawRoleInput | undefined;
   if (args.character !== undefined) {
-    const resolved = resolveCharacter(args.character, target);
-    if (!resolved) throw new Error(renderTemplate(messages["draw_character"] ?? "{{key}}", { key: args.character }));
-    role = resolved;
+    role = lookupRole(args.character, args.outfit);
   }
   let parts: DrawMultiPart[] | undefined;
   if (args.characters !== undefined) {
     parts = args.characters.map((part) => {
       let partRole: DrawRoleInput | undefined;
       if (part.character !== undefined) {
-        const resolved = resolveCharacter(part.character, target);
-        if (!resolved) throw new Error(renderTemplate(messages["draw_character"] ?? "{{key}}", { key: part.character }));
-        partRole = resolved;
+        partRole = lookupRole(part.character, part.outfit);
       }
       return { text: part.description.trim(), ...(partRole ? { role: partRole } : {}) };
     });

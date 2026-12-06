@@ -37,6 +37,10 @@
         "type": "string",
         "description": "可选：单人角色 LoRA key（必须来自系统提示目录；与 characters 双人互斥）"
       },
+      "outfit": {
+        "type": "string",
+        "description": "可选：character 的服装 / 形态名（填系统提示目录里列出的服装名或别名，如 \"Herrscher of Human: Ego\"），宿主自动机械注入该套完整服装触发词，prompt 里不必手抄服装词"
+      },
       "style": {
         "type": "string",
         "description": "可选：画风 LoRA key（必须来自系统提示目录；仅单人/快速/改图可用，与 characters 双人互斥；Krea 2 Anime-tuned 不支持）"
@@ -55,6 +59,10 @@
             "description": {
               "type": "string",
               "description": "纯英文 Danbooru tag，仅写该角色本人的外貌/服装/表情/简短姿态（≤800 字）"
+            },
+            "outfit": {
+              "type": "string",
+              "description": "可选：该角色的服装 / 形态名（目录里列出的服装名或别名），宿主自动机械注入该套完整服装触发词；必须与该项的 character 搭配"
             }
           },
           "required": [

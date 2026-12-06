@@ -6,9 +6,26 @@ import { join } from "node:path";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
-import { findCharacter, listCharacters } from "../src/tools/characters.ts";
+import { CHARACTERS, findCharacter, listCharacters } from "../src/tools/characters.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { createTagsTool } from "../src/tools/tags/tool.ts";
+import { outfitNames, outfitSections, parseCharacterEntry, resolveCharacter, resolveCharacterOrOutfit } from "../src/tools/characters.ts";
+
+function validRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    key: "test_char",
+    group: "aigirls",
+    name: "测试角色",
+    lora: "test_legacy.safetensors",
+    inject: "test_char, silver hair",
+    weight: 1.0,
+    base: "Anima",
+    source: "",
+    match: ["test_char"],
+    sections: [{ title: "基础外观", tags: "test_char, silver hair" }],
+    ...overrides,
+  };
+}
 import { expandDanbooruAliases, lookupGuide } from "../src/tools/tags/guides.ts";
 
 /**
@@ -102,10 +119,105 @@ test("tags 总表不截断后端角色，且单条详情置顶展示同 LoRA/同
   const hyacineDetail = await run("hyacine");
   assert.match(hyacineDetail, /hyacine_cotton/);
 
-  // 4. 多服装角色（如爱莉希雅 16 套）完整输出全部分段，不做预算截断
+  // 4. 多服装角色（如爱莉希雅 17 套）完整列出全部服装名，不腰斩；且不再逐段吐英文触发词
   const elysiaDetail = await run("elysia");
-  assert.doesNotMatch(elysiaDetail, /另有.*段/);
-  assert.match(elysiaDetail, /真我·人之律者|人之律者|Miss Pink/);
+  assert.doesNotMatch(elysiaDetail, /另有.*段|…/);
+  // 该夹具未并入工具专属文案，服装清单行退回模板原文（只列名字）；并入后的文案在下方 makeTags 用例断言
+  assert.doesNotMatch(elysiaDetail, /ElysiaHi3, Ely_Fiv/);
+  for (const outfit of ["Miss Pink Elf♪", "Herrscher of Human: Ego", "Golden Courtyard", "Summer 2026"]) {
+    assert.ok(elysiaDetail.includes(outfit), `爱莉详情缺服装：${outfit}`);
+  }
+  assert.doesNotMatch(elysiaDetail, /gold geometric emblem|ElysiaHi3, Ely_Fiv/, "角色详情不应再吐大段英文触发词");
+  assert.doesNotMatch((await run("爱莉")), /gold geometric emblem/, "中文名查爱莉同样不吐英文触发词");
+  const edenDetail = await run("伊甸");
+  assert.match(edenDetail, /Summer 2024/);
+  assert.doesNotMatch(edenDetail, /gold-trimmed dark brown collar|…/);
+});
+
+test("tags 角色详情（并入工具文案后）：只列服装名与套数，不吐英文触发词；hint 教主模型把服装名写进 instruction", async () => {
+  const t = makeTags(null);
+  try {
+    const elysia = await t.exec({ keyword: "爱莉" });
+    assert.match(elysia, /可选服装（17 套）：Miss Pink Elf♪ · Summer Miss Elf♪ ·/);
+    assert.match(elysia, / · Golden Courtyard/);
+    assert.doesNotMatch(elysia, /gold geometric emblem|ElysiaHi3, Ely_|\{\{/);
+    assert.match(elysia, /机械注入/);
+    const eden = await t.exec({ keyword: "eden" });
+    assert.match(eden, /可选服装（7 套）：Golden Diva · Crimson Carol · Flowing Rhyme · Summer 2024 · Golden Courtyard - Biker · Golden Courtyard - Dress · Evening Gown/);
+    const castorice = await t.exec({ keyword: "castorice" });
+    assert.match(castorice, /可选服装（1 套）：默认服装/);
+    assert.doesNotMatch(castorice, /black tiara/);
+    // 普通 danbooru 词 / 总表 / 构图速查行为不变
+    assert.match(await t.exec({ keyword: "双人" }), /【Anima 双人 \/ 遮挡构图速查】/);
+    assert.match(await t.exec({ keyword: "" }), /【LoRA 总表】/);
+    await assert.rejects(() => t.exec({ keyword: "牵手" }), /danbooru\.csv/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("词表去截断：爱莉 17 套 / 伊甸 7 套完整服装段，零 … 残留，长 inject / tags 不再被 300 字符上限拒收", () => {
+  const elysia = CHARACTERS.find((e) => e.key === "elysia")!;
+  const eden = CHARACTERS.find((e) => e.key === "eden")!;
+  assert.equal(elysia.name, "爱莉希雅（崩坏3 · 17 套）");
+  assert.equal(eden.name, "伊甸（崩坏3 · 7 套）");
+  // 第 0 段为基础外观，其后 17 / 7 套完整服装
+  assert.equal(outfitSections(elysia).length, 17);
+  assert.equal(outfitSections(eden).length, 7);
+  assert.equal(elysia.inject, "ElysiaHi3, elysia (honkai impact), pointy elf ears");
+  assert.equal(eden.inject, "EdenHi3, eden (honkai impact), yellow eyes with white pupils");
+  // 全部词表文件零截断
+  for (const entry of CHARACTERS) {
+    for (const section of entry.sections) assert.doesNotMatch(section.tags, /…/, `${entry.key} / ${section.title} 仍有截断`);
+  }
+  // 超过 300 字符的 inject 与 tags 均可通过解析
+  const long = parseCharacterEntry(
+    validRaw({
+      inject: "x".repeat(400),
+      sections: [
+        { title: "基础外观", tags: "y".repeat(400) },
+        { title: "A", tags: "z".repeat(1200) },
+      ],
+    }),
+    "long[0]",
+  );
+  assert.equal(long.inject.length, 400);
+  assert.equal(long.sections[1]!.tags.length, 1200);
+  // 空 inject / 空 tags 仍拒绝
+  assert.throws(() => parseCharacterEntry(validRaw({ inject: "  " }), "e[0]"), /inject/);
+  assert.throws(() => parseCharacterEntry(validRaw({ sections: [{ title: "A", tags: " " }] }), "e[1]"), /tags/);
+  assert.throws(() => parseCharacterEntry(validRaw({ inject: 1 }), "e[2]"), /inject/);
+});
+
+test("resolveCharacter 的 outfit：命中服装段时机械注入该套完整触发词，不混入默认外观；未知 outfit 明确报错", () => {
+  const target = { backendId: "anima3.8b", loraFamily: "anima" };
+  const ego = resolveCharacter("elysia", target, "Herrscher of Human: Ego")!;
+  assert.ok(ego.lora);
+  assert.match(ego.inject, /^ElysiaHi3, Ely_Fiv, elysia \(herrscher of human: ego\)/);
+  assert.doesNotMatch(ego.inject, /Ely_One|low ponytail, pointy elf ears, feather hair ornament$/);
+  // 别名（编号 / 中文 / 去符号）与大小写、首尾空白不敏感
+  for (const name of ["Ely_Fiv", "ely_fiv ", "人之律者", "HERRSCHER OF HUMAN", "miss pink elf", "Miss Pink Elf♪", "夏日泳装", "Golden Courtyard", "黄金庭院", "ely_svt"]) {
+    const hit = resolveCharacter("elysia", target, name);
+    assert.ok(hit, `爱莉 outfit「${name}」应命中`);
+    assert.notEqual(hit.inject, resolveCharacter("elysia", target)!.inject);
+  }
+  assert.match(resolveCharacter("elysia", target, "Miss Pink Elf♪")!.inject, /^ElysiaHi3, Ely_One, /);
+  assert.match(resolveCharacter("elysia", target, "黄金庭院")!.inject, /Ely_Svt/);
+  assert.match(resolveCharacter("eden", target, "Golden Diva")!.inject, /^EdenHi3, Edn_1, /);
+  assert.match(resolveCharacter("eden", target, "机车")!.inject, /Edn_5|biker/i);
+  // 不含角色主触发词的分部位段：前置 entry.inject
+  const head = resolveCharacter("castorice", target, "默认服装")!;
+  assert.equal(head.inject, `${findCharacter("castorice")!.inject}, ${outfitSections(findCharacter("castorice")!)[0]!.tags}`);
+  // 未知 outfit：显式标识而非静默回退
+  const miss = resolveCharacterOrOutfit("elysia", target, "不存在的衣服");
+  assert.equal(miss.ok, false);
+  if (!miss.ok) {
+    assert.equal(miss.reason, "outfit");
+    assert.deepEqual(outfitNames(miss.entry!).slice(0, 2), ["Miss Pink Elf♪", "Summer Miss Elf♪"]);
+  }
+  assert.equal(resolveCharacter("elysia", target, "不存在的衣服"), undefined);
+  assert.equal(resolveCharacterOrOutfit("no_such_key", target, undefined).ok, false);
+  assert.equal(resolveCharacterOrOutfit("elysia", target, "").ok, true, "空 outfit 等同不传");
 });
 
 test("tags：category 过滤 danbooru 分类（general 过滤掉 character / artist / copyright / meta），非法值以 tool 错误返回", async () => {
@@ -356,7 +468,7 @@ test("tags 文档与 Schema 契约：keyword 向后兼容，keywords / category 
   assert.equal(category["type"], "string");
   assert.deepEqual(category["enum"], ["general", "artist", "copyright", "character", "meta"]);
   // 四个新回执 key 都有文案（且都被 tool.ts 引用，死文案由 prompts.test 守卫）
-  for (const key of ["tags_batch_head", "tags_keywords_invalid", "tags_too_many_keywords", "tags_category_invalid"]) {
+  for (const key of ["tags_batch_head", "tags_keywords_invalid", "tags_too_many_keywords", "tags_category_invalid", "tags_character_outfits"]) {
     assert.match(readFileSync(join(REPO_ROOT, "src", "tools", "tags", "messages.json"), "utf8"), new RegExp(`"${key}"\\s*:`));
   }
   // TOOL.md：过时文案已修正，新能力与构图速查用法有说明
@@ -365,6 +477,7 @@ test("tags 文档与 Schema 契约：keyword 向后兼容，keywords / category 
   // draw 已收敛为自然语言 instruction：tags 文档教的是把角色名/画风名写进 instruction，不再教主模型传 13 个 draw 参数
   assert.match(toolMd, /draw 只收自然语言 `instruction`/);
   assert.doesNotMatch(toolMd, /`characters\[i\]\.character=<key>`|`style=<key>`|`layout`（`left_right`/);
+  assert.match(toolMd, /机械注入/, "tags/TOOL.md 须说明触发词与服装词由宿主机械注入");
   for (const needle of ["keywords=[...]", "`category`", "背人→piggyback", "背后抱→hug_from_behind", "侧视图→from_side", 'tags(keyword="双人")', 'tags(keyword="遮挡")', "Anima 双人 / 遮挡构图速查"]) {
     assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺说明：${needle}`);
   }

@@ -18,7 +18,8 @@
   - **落位与景别**：整体靠左/靠右留大景必传 `placement`（`left`/`center_left`/`center`/`center_right`/`right`），且顶层 `prompt` 写明另一侧留白环境（忌 `crowd`/`pedestrians`/`centered`）；远景/大景传 `framing: "wide"`，超远景传 `framing: "very_wide"`（要正面露脸须在顶层 `prompt` 写 `looking at viewer, front view`）；分列两边中间留景传 `spacing: "apart"` + `placement: "center"`。
 
 ## 角色与画风 LoRA
-- 命中下方角色清单时，将准确的 `key` 填入 `character`（单人）或 `characters[i].character`（双人），不要重复手写该角色的官方发色/瞳色；如需官方服装可参考清单里的服装提示。
+- 命中下方角色清单时，将准确的 `key` 填入 `character`（单人）或 `characters[i].character`（双人），不要重复手写该角色的官方发色/瞳色。
+- **服装只填名字**：要画清单里列出的某套皮肤 / 服装时，只需填 `character` + `outfit`（双人放 `characters[i].character` + `characters[i].outfit`），`outfit` 填清单列出的服装名或别名；宿主会机械注入该套完整服装触发词，`prompt` / `description` 里只写动作、表情、构图与场景，不必手抄大段服装词。
 - 命中下方画风清单且为单人模式时，将准确的 `key` 填入 `style`；双人模式不能挂 `style`，改在 `prompt` 里写英文画风词。
 - 不确定或用户未指定底模时省略 `model`（默认使用 `DeltaMix 3.8B V8`）；注意标注不支持双人的底模不可传 `characters`。
 
