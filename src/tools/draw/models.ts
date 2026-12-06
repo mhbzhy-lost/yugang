@@ -30,9 +30,9 @@ const SPECS: readonly DrawModelSpec[] = [
     promptProfile: {
       stripScoreTags: false,
       qualityPrefix:
-        "anime, masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
+        "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
       negativeBaseline:
-        "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts",
+        "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia",
     },
   },
   {
