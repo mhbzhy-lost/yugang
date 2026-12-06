@@ -362,48 +362,45 @@ test("tags 文档与 Schema 契约：keyword 向后兼容，keywords / category 
   // TOOL.md：过时文案已修正，新能力与构图速查用法有说明
   const toolMd = readFileSync(join(REPO_ROOT, "src", "tools", "tags", "TOOL.md"), "utf8");
   assert.doesNotMatch(toolMd, /姿态线忽略|fast\/ref 直出生效/);
-  assert.match(toolMd, /draw 默认新画质管线、fast 与 ref 均生效/);
+  // draw 已收敛为自然语言 instruction：tags 文档教的是把角色名/画风名写进 instruction，不再教主模型传 13 个 draw 参数
+  assert.match(toolMd, /draw 只收自然语言 `instruction`/);
+  assert.doesNotMatch(toolMd, /`characters\[i\]\.character=<key>`|`style=<key>`|`layout`（`left_right`/);
   for (const needle of ["keywords=[...]", "`category`", "背人→piggyback", "背后抱→hug_from_behind", "侧视图→from_side", 'tags(keyword="双人")', 'tags(keyword="遮挡")', "Anima 双人 / 遮挡构图速查"]) {
     assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺说明：${needle}`);
   }
-  // draw/TOOL.md：双人章节补充相对空间锚定与先查 tags 的提示
+  // draw/TOOL.md：只教自然语言 instruction / ref / reset 三参数，不再教 13 个底层参数；保留先查 tags 的提示
   const drawMd = readFileSync(join(REPO_ROOT, "src", "tools", "draw", "TOOL.md"), "utf8");
-  for (const needle of [
-    "On the left / On the right", "Carrying her in front, ... / Riding on her back, ...", "Hugging her from behind, partially visible behind her shoulder",
-    "In the foreground closer to the viewer, ... / Lying closely behind her, ...", "Standing in front", "Behind her",
-    'tags(keyword="双人")', "tags(keywords=[...])",
-  ]) {
-    assert.ok(drawMd.includes(needle), `draw/TOOL.md 双人章节缺：${needle}`);
+  for (const needle of ["`instruction`", "`ref`", "`reset`", "先用 tags", "原样保留群友点名的要求", "不要编"]) {
+    assert.ok(drawMd.includes(needle), `draw/TOOL.md 缺：${needle}`);
   }
-  assert.doesNotMatch(drawMd, /姿态线忽略|暂时屏蔽|切勿传 `characters`/);
-  assert.ok(drawMd.includes("characters") && drawMd.includes("layout"));
+  assert.doesNotMatch(drawMd, /`characters\[i\]`|`placement="left"`|4 段式|On the left \/ On the right|姿态线忽略|暂时屏蔽|切勿传 `characters`/);
   const guideText = lookupGuide("双人")!;
   assert.ok(guideText.includes("characters") && guideText.includes("layout"));
 
-  // schema.json / draw/TOOL.md / guides.ts 四向构图（placement + framing + spacing）与 prompt 分工一致性断言
-  const drawSchema = JSON.parse(readFileSync(join(REPO_ROOT, "src", "tools", "draw", "schema.json"), "utf8")) as {
+  // prompt/drawer-tool.json / prompt/drawer.md / guides.ts 四向构图（placement + framing + spacing）与 prompt 分工一致性断言
+  // （主模型 draw/schema.json 只剩 instruction / ref / reset，底层参数全部由云端 drawer 承载）
+  const drawerSchema = JSON.parse(readFileSync(join(REPO_ROOT, "prompt", "drawer-tool.json"), "utf8")) as {
     parameters: { properties: Record<string, { enum?: unknown; description?: string }> };
   };
-  const placementProp = drawSchema.parameters.properties["placement"];
+  const placementProp = drawerSchema.parameters.properties["placement"];
   assert.deepEqual(placementProp?.enum, ["center", "left", "center_left", "center_right", "right"]);
   assert.match(placementProp?.description ?? '', /center_left/);
   assert.match(placementProp?.description ?? '', /center_right/);
-  assert.match(placementProp?.description ?? "", /left/);
-  assert.match(placementProp?.description ?? "", /right/);
-  assert.match(placementProp?.description ?? "", /center/);
-  const framingProp = drawSchema.parameters.properties["framing"];
+  const framingProp = drawerSchema.parameters.properties["framing"];
   assert.deepEqual(framingProp?.enum, ["normal", "wide", "very_wide"]);
   assert.match(framingProp?.description ?? "", /very_wide/);
-  assert.match(drawSchema.parameters.properties["prompt"]?.description ?? "", /placement/);
+  assert.match(drawerSchema.parameters.properties["prompt"]?.description ?? "", /人数/);
   assert.match(framingProp?.description ?? "", /placement/);
-  assert.match(drawSchema.parameters.properties["spacing"]?.description ?? "", /placement/);
-  for (const needle of ['placement="left"', 'placement="right"', 'placement="center"', 'placement="center_left"', 'placement="center_right"', 'framing="wide"', 'framing="very_wide"', 'spacing="apart"']) {
-    assert.ok(drawMd.includes(needle), `draw/TOOL.md 缺四向构图说明：${needle}`);
+  assert.match(drawerSchema.parameters.properties["spacing"]?.description ?? "", /placement/);
+  const drawerMd = readFileSync(join(REPO_ROOT, "prompt", "drawer.md"), "utf8");
+  for (const needle of ["`layout`", "`framing`", "`spacing`", "`placement`", "`left_right`", "`top_bottom`", "`foreground_background`", "`wide`", "`very_wide`", "`apart`", "另一侧留白环境"]) {
+    assert.ok(drawerMd.includes(needle), `prompt/drawer.md 缺四向构图说明：${needle}`);
   }
   assert.ok(guideText.includes("placement") && guideText.includes("framing") && guideText.includes("spacing"));
   assert.ok(guideText.includes("left") && guideText.includes("right") && guideText.includes("center"));
   assert.ok(guideText.includes("very_wide"));
-  for (const needle of ["framing", "very_wide", "spacing", "placement", "delay6"]) {
-    assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺双人构图参数同步说明：${needle}`);
+  // tags/TOOL.md：不再教主模型传构图参数，只教把构图拓扑用中文写进 instruction，并保留构图速查入口
+  for (const needle of ["双人 / 遮挡构图速查", "背人", "背后抱", "靠左留白", "tags(keyword=\"遮挡\")"]) {
+    assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺双人构图同步说明：${needle}`);
   }
 });

@@ -2,119 +2,21 @@
   "parameters": {
     "type": "object",
     "properties": {
-      "prompt": {
+      "instruction": {
         "type": "string",
-        "description": "画面描述。单人及 Krea 2 Anime-tuned 用英文 danbooru tag/短语、逗号分隔（先查词表拿准词；Krea 2 内置 Capgen，支持 -tag 行内排除，禁止写自然语言长句）。传双人 characters 时，顶层 prompt 只写人数（非 2girls 时注明，如 1girl, 1boy 或 2boys）+ 公共互动动作/视角 + 公共场景与光影；开启 framing=\"wide\" / \"very_wide\" 或 placement=\"left\"/\"right\" 时，顶层 prompt 要写清另一侧大片留白场景主体（如 wide quiet street taking up the left side of the frame, girls on the right side）+ 公共互动（如 holding hands, walking together），不要写 crowd / pedestrians / centered / symmetrical（以免留白区长路人或与偏置打架）；单人外貌服饰只写进 characters[].description，勿在顶层重复双写。3+ 人或挂 style 画双人不传 characters 时，在 prompt 按「人数 tag + 场景 + 左右独立英文整句 + 互动」4 段式写。一律用英文、不要写中文，也不要堆质量词或在正向里写「不要出现什么」。用户明确要「自定义画图」时传空字符串。非人物题材（风景/动物/物品）建议传 fast=true"
-      },
-      "model": {
-        "type": "string",
-        "enum": [
-          "DeltaMix 3.8B V8",
-          "Anima DeltaMix 2.9B V8",
-          "MiaoMiao_Anima_LH3D2.9B_1.0",
-          "NovaAnimeAMV70",
-          "HoocH_Hentai_v20",
-          "oneObsessionAnima_v40",
-          "Krea 2 Anime-tuned"
-        ],
-        "description": "可选：指定本地画图底模（不填走默认底模）；与模式（单人/快速/双人/改图）共同自动匹配对应工作流。DeltaMix 3.8B V8、Anima DeltaMix 2.9B V8、MiaoMiao_Anima_LH3D2.9B_1.0、NovaAnimeAMV70、HoocH_Hentai_v20、oneObsessionAnima_v40 属 Anima 族（英文 danbooru tag，共享角色与画风 LoRA，MiaoMiao_Anima_LH3D2.9B_1.0 偏 3D/2.5D 质感，oneObsessionAnima_v40 不支持双人）；Krea 2 Anime-tuned 属 Krea2 族（英文 danbooru tag/短语，内置 Capgen 自动装配，2 步 Raw + 6 步 Turbo 混合出图，fast 走 8 步纯 Turbo，不支持双人与 style）"
-      },
-      "style": {
-        "type": "string",
-        "description": "风格 LoRA 键：用户要某种画风时，先用 tags 查（不传关键词拿总表），把风格条目的 key 填这里；挂在全局、不注入任何 tag。不填不挂。部分模式或底模不支持画风，会以回执告知"
-      },
-      "ratio": {
-        "type": "string",
-        "enum": [
-          "1:1",
-          "3:4",
-          "4:3",
-          "2:3",
-          "3:2",
-          "9:16",
-          "16:9"
-        ],
-        "description": "从零画的画面宽高比：方图 1:1、竖图 3:4/2:3/9:16、横图 4:3/3:2/16:9；不填默认 3:4。改图忽略，沿用参考图比例（尺寸对齐可能略有偏差）"
-      },
-      "character": {
-        "type": "string",
-        "description": "角色 LoRA 键：先用 tags 查角色（不传关键词拿总表），把角色的 key 填这里；挂 LoRA 并自动注入该角色的触发词与基础外观。不填不挂。角色白名单以 tags 返回为准，本工具不列清单"
-      },
-      "characters": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "character": {
-              "type": "string",
-              "description": "此人的角色 LoRA 键，先查 tags；仅普通人物或用户明确要求不挂 LoRA 时省略"
-            },
-            "description": {
-              "type": "string",
-              "description": "此人的外貌（无 LoRA 时）、服装、表情与简短姿态（≤800 字）；不要抄写场景、背景或构图词，也不要堆砌长段重复互动动作（公共互动主写顶层 prompt，避免宽屏生第三人）"
-            }
-          },
-          "required": [
-            "description"
-          ],
-          "additionalProperties": false
-        },
-        "minItems": 2,
-        "maxItems": 2,
-        "description": "双人同框专用参数，恰好两项；每项只写该角色本人的外貌/服装/表情/简短姿态，可选 character 挂角色 LoRA。characters[0] 为左/左下前/左前景，characters[1] 为右/右上后/右后景；全双人统一走 RS 交叠框 + delay6 注意力隔离，同/0-LoRA 共享权重。默认两人靠近；明确相隔且没有身体接触时传 spacing=apart；整体偏左/偏右必传 placement。人数默认补 2girls（非 2girls 时在顶层 prompt 注明）。与顶层 character 互斥，双人不支持 style 和 ref；可叠加 fast=true 走双人快速 RS 管线（跳过二段精修）"
-      },
-      "layout": {
-        "type": "string",
-        "enum": [
-          "left_right",
-          "top_bottom",
-          "foreground_background"
-        ],
-        "description": "仅双人 characters 可用。分区构图布局：left_right（左右并排/对坐，默认）、top_bottom（上下/背人，characters[0] 在左下前、characters[1] 在右上后）、foreground_background（前后景/背后抱/侧卧遮挡，characters[0] 在左前景、characters[1] 在右后景）"
+        "description": "清晰的自然语言画图要求（中文即可）：画面内容、人物与动作、场景与氛围，并原样保留群友点名的要求——底模（如 Krea 2 Anime-tuned / DeltaMix 3.8B V8）、画面比例（横图/竖图/方图或具体比例）、角色名、画风、快速、高清大图、双人构图（左右并排/上下/前后景、靠左靠右留大景、远景、分列两边）等。不用自己写 danbooru tag 或挑参数，专职画图模型会据此规划"
       },
       "ref": {
         "type": "string",
-        "description": "要重画的初图：填媒体目录内的 inbound/… 或 gen/…；不填就是从零画"
+        "description": "可选：改图用的参考图，填媒体目录内的 inbound/… 或你自己画过的 gen/… 路径（只认本轮群里的图或历史回执里出现过的路径，不要编）。填了就按改图处理，比例沿用参考图"
       },
-      "hd": {
+      "reset": {
         "type": "boolean",
-        "description": "高清模式，默认 false（2 倍放大出图）。用户明确要高清大图、超级清楚、分辨率大点、要当壁纸这类要求时传 true：3 倍放大，图更大更清晰，但明显更慢；用户没提就不要开"
-      },
-      "fast": {
-        "type": "boolean",
-        "description": "快速模式，默认 false。传 true 时走快速生成管线（单人直出 / 双人快速 RS 管线均支持），速度更快、细节略少；不能与 hd 同时传。若当前底模不支持快速模式会以回执告知"
-      },
-      "framing": {
-        "type": "string",
-        "enum": [
-          "normal",
-          "wide",
-          "very_wide"
-        ],
-        "description": "仅双人可用，三级景别微调：normal（默认中近景/特写，具体近景构图在提示词描述）、wide（初次要求远景/全景/大环境的默认档，全身+大景且脸部清晰，常配合 placement=\"left\"/\"right\" 或 spacing=\"apart\"）、very_wide（超远景/风景占绝对主体，用户明确要求「再远一点 / 人再小一点 / 风景更大 / 超远景」时使用）。开启 wide / very_wide 时顶层 prompt 写清另一侧大片留白环境主体（忌 crowd/pedestrians）与公共互动，每人 description 只写本人外貌服饰神态；注意 very_wide 容易默认出背影，若要正面露脸或朝镜头走来须把 looking at viewer, front view（或 three-quarter view / walking towards viewer）写进顶层 prompt（只写在单人 description 拧不过背影先验），要背影再写 from behind；不要额外手写 wide shot、very wide shot 或 close-up"
-      },
-      "spacing": {
-        "type": "string",
-        "enum": [
-          "together",
-          "apart"
-        ],
-        "description": "仅双人可用。默认 together：两人靠近，适合牵手、拥抱、依偎。只有用户明确要求两人分列画面两边（中间留景，配合 placement=\"center\"）或相隔且无身体接触动作时选 apart；不得把单纯远景或整体偏左/偏右（用 placement）误用为 apart"
-      },
-      "placement": {
-        "type": "string",
-        "enum": [
-          "center",
-          "left",
-          "center_left",
-          "center_right",
-          "right"
-        ],
-        "description": "仅双人 characters 可用，控制两人整体在画幅中的水平落位 5 档阶梯：默认 center（居中）；「靠左 / 左侧，右侧留大景」必传 left；「居中偏左 / 稍微偏左」传 center_left；「居中偏右 / 稍微偏右」传 center_right；「靠右 / 右侧，左侧留大景」必传 right（不可只写在 prompt 里不传 placement，否则区域框仍会强行居中）。用户后续说「再靠左一点 / 再靠右一点」时沿 left ↔ center_left ↔ center ↔ center_right ↔ right 阶梯移动一格，而不是直接跳到两端；要求「两人分列画面左右两边、中间留景」用 spacing=\"apart\" + placement=\"center\""
+        "description": "可选：画全新画面时传 true，不带上一次的画图设定（默认在上一次基础上增量修改）"
       }
     },
     "required": [
-      "prompt"
+      "instruction"
     ],
     "additionalProperties": false
   }

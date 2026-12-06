@@ -1,4 +1,8 @@
-/** 统一 danbooru 本地画图工具面：能力预检 + 词表解析 + 共享 ComfyUI 执行；出图经 outbox 机械直发。 */
+/**
+ * 本地画图工具面（主模型入口）：主模型只传自然语言 instruction（+ 可选 ref / reset），
+ * 由云端专职画图 Agent（models.drawer，cloud-drawer.ts）规划成全底模画图参数，再做 ref 安全围栏 +
+ * 单飞锁内 ComfyUI 执行；出图经 outbox 机械直发。bypass 只在锁内经 buildDrawGraph 注入，不进规划输入。
+ */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,12 +16,27 @@ import { spawnCapture } from "../../media/spawn-capture.ts";
 import { enqueueOutbound, isQuoteForced, type OutboundPayload } from "../say-shared.ts";
 import { ComfyBusy, ComfyExecutionFailed, execGraph, runExclusive, uploadRefImage, type DrawStage } from "./engine.ts";
 import { validateAllDrawBackends } from "./backends/registry.ts";
-import { buildDrawGraph, resolveDrawRequest, validateDrawArgs, type DrawArgs } from "./prepare.ts";
+import { CloudDrawerError, normalizeRefInput, planCloudDraw, type CloudDrawPlanResult, type PlanCloudDrawInput } from "./cloud-drawer.ts";
+import { LocalDrawSessionStore } from "./local-llm.ts";
+import { buildDrawGraph, type DrawArgs } from "./prepare.ts";
 
 export type { DrawArgs };
 
-type RoundState = { round: unknown; pending: boolean; submitted: boolean; used: boolean };
+/** 主模型可见的 draw 入参：自然语言 instruction + 可选参考图 + 可选全新画面标记。 */
+export interface DrawToolArgs {
+  instruction: string;
+  ref?: string;
+  reset?: boolean;
+}
+
+const MAX_INSTRUCTION_CHARS = 2000;
+/** 单轮规划失败上限：超过即拒绝本轮再画（避免 drawer 反复失败时模型无休止重试）。 */
+const MAX_PLAN_FAILURES_PER_ROUND = 2;
+
+type RoundState = { round: unknown; pending: boolean; submitted: boolean; used: boolean; planFailures: number };
 const rounds = new Map<string, RoundState>();
+/** 云端 drawer 的增量上下文（按 conversationId 隔离；与 /draw 机械命令的 localDrawStore 互不相干）。 */
+const drawSessions = new LocalDrawSessionStore();
 const REF_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif"]);
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -56,38 +75,80 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
-    parameters: manifestParameters<DrawArgs>(manifest),
+    parameters: manifestParameters<DrawToolArgs>(manifest),
     execute: async (args, api, context) => {
-      // 1. 入口总闸与基础参数校验（原序保持零回归）
+      // 1. 入口总闸与基础参数校验
       if (!enabled()) throw new Error(deps.prompts.messages["draw_disabled"] ?? "draw_disabled");
-      const live = await api.snapshot(LiveDoc, api.conversationId, context);
-      const round = live?.run?.inputs?.[0];
-      const positive = typeof args.prompt === "string" ? args.prompt.trim() : "";
-      if (typeof args.prompt !== "string" || positive.length > 1000) throw new Error(deps.prompts.messages["draw_prompt"] ?? "draw_prompt");
+      const instruction = typeof args.instruction === "string" ? args.instruction.trim() : "";
+      if (!instruction || instruction.length > MAX_INSTRUCTION_CHARS) throw new Error(deps.prompts.messages["draw_instruction"] ?? "draw_instruction");
       if (!deps.comfyUrl) throw new Error(deps.prompts.messages["draw_off"] ?? "draw_off");
-      validateDrawArgs(args, deps.prompts.messages);
 
       // 2. 轮状态检查
+      const live = await api.snapshot(LiveDoc, api.conversationId, context);
+      const round = live?.run?.inputs?.[0];
       if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
-      const assertRoundAvailable = () => {
-        const previous = rounds.get(api.conversationId);
-        if (previous?.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
-        if (previous?.round === round && previous.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
-        if (previous?.round === round && previous.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
-      };
-      assertRoundAvailable();
+      const previous = rounds.get(api.conversationId);
+      const state: RoundState = previous?.round === round
+        ? previous
+        : { round, pending: false, submitted: false, used: false, planFailures: 0 };
+      if (state.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
+      if (state.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
+      if (state.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
+      if (state.planFailures >= MAX_PLAN_FAILURES_PER_ROUND) throw new Error(deps.prompts.messages["draw_plan_limit"] ?? "draw_plan_limit");
+      // 规划前即置 pending（finally 复位）：防止同条消息并行重入
+      state.pending = true;
+      rounds.set(api.conversationId, state);
 
-      // 3-7. 模型、后端、能力、比例与词表解析（共享纯函数）
-      const resolved = resolveDrawRequest(args, {
-        messages: deps.prompts.messages,
-        drawBackend: deps.drawBackend,
-        drawBackends: deps.drawBackends,
-      });
+      let plan: CloudDrawPlanResult;
+      try {
+        // 3. 云端专职画图规划（bypass 绝不进入规划输入）
+        if (deps.drawPlan) {
+          plan = await deps.drawPlan({
+            sessionKey: api.conversationId,
+            instruction,
+            ...(args.ref !== undefined ? { explicitRef: normalizeRefInput(args.ref) } : {}),
+            ...(args.reset !== undefined ? { reset: args.reset } : {}),
+            models: deps.models!,
+            modelRef: deps.drawerModel!,
+            prompts: deps.prompts,
+            ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
+            ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
+            store: drawSessions,
+            signal: context.abortSignal,
+          } as PlanCloudDrawInput);
+        } else {
+          if (!deps.models || !deps.drawerModel) throw new CloudDrawerError("model_missing", "drawer not configured");
+          plan = await planCloudDraw({
+            sessionKey: api.conversationId,
+            instruction,
+            ...(args.ref !== undefined ? { explicitRef: normalizeRefInput(args.ref) } : {}),
+            ...(args.reset !== undefined ? { reset: args.reset } : {}),
+            models: deps.models,
+            modelRef: deps.drawerModel,
+            prompts: deps.prompts,
+            ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
+            ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
+            store: drawSessions,
+            signal: context.abortSignal,
+          });
+        }
+      } catch (error) {
+        if (error instanceof CloudDrawerError) {
+          // 规划失败：递增本轮计数并抛固定文案（不透上游原文、不置 submitted/used）
+          state.planFailures += 1;
+          console.error(`[fish] draw plan failed (${error.code}): ${error.message}`.slice(0, 300));
+          throw new Error(deps.prompts.messages["draw_plan_failed"] ?? "draw_plan_failed");
+        }
+        throw error;
+      } finally {
+        state.pending = false;
+      }
+      const resolved = plan.resolved;
 
-      // 8. 参考图预处理与单飞执行
-      const ref = resolved.mode === "ref" && args.ref !== undefined ? await prepareRef(args.ref, context.abortSignal) : undefined;
-      assertRoundAvailable();
-      const state: RoundState = { round, pending: true, submitted: false, used: false };
+      // 4. 参考图预处理（安全围栏：只认媒体目录内 inbound/… 或 gen/…）与单飞执行
+      const ref = resolved.mode === "ref" && plan.args.ref !== undefined ? await prepareRef(plan.args.ref, context.abortSignal) : undefined;
+      if (state.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
+      state.pending = true;
       rounds.set(api.conversationId, state);
       const uploadRef = deps.drawUploadRef ?? uploadRefImage;
       const exec = deps.drawExec ?? execGraph;
@@ -133,6 +194,11 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         const file = `${Date.now()}-${randomUUID()}.png`;
         writeFileSync(join(dir, file), png, { flag: "wx" });
         state.used = true;
+        // 增量历史：reset 在出图成功后才清旧写新（规划失败不动历史）；genRef 供下一轮改图引用
+        const genRef = `gen/${file}`;
+        if (args.reset === true) drawSessions.reset(api.conversationId);
+        const snap = drawSessions.snapshot(api.conversationId);
+        drawSessions.append(api.conversationId, { user: instruction, argsJson: plan.argsJson, at: Date.now(), genRef }, args.reset === true ? snap.generation : plan.generation);
         // 机械发图（主人裁定 2026-11-13）：出图即经 outbox 直发，不再让模型调 say_media。
         const trigger = deps.triggerOf?.(round);
         const ts = Date.now();

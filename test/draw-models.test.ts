@@ -92,9 +92,15 @@ test("每个底模声明的 backendId 都已登记在 DRAW_BACKEND_IDS 中", () 
   }
 });
 
-test("draw/schema.json 的 model.enum 与 DRAW_MODEL_KEYS 严格同步", () => {
-  const schema = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "schema.json"), "utf8")) as {
+test("主模型 draw/schema.json 收敛为三参数；全底模 model.enum 由 prompt/drawer-tool.json 承载并与 DRAW_MODEL_KEYS 严格同步", () => {
+  const toolSchema = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "schema.json"), "utf8")) as {
+    parameters?: { properties?: Record<string, unknown>; required?: string[] };
+  };
+  assert.deepEqual(Object.keys(toolSchema.parameters?.properties ?? {}).sort(), ["instruction", "ref", "reset"]);
+  assert.deepEqual(toolSchema.parameters?.required, ["instruction"]);
+
+  const drawerSchema = JSON.parse(readFileSync(join(ROOT, "prompt", "drawer-tool.json"), "utf8")) as {
     parameters?: { properties?: { model?: { enum?: unknown } } };
   };
-  assert.deepEqual(schema.parameters?.properties?.model?.enum, [...DRAW_MODEL_KEYS]);
+  assert.deepEqual(drawerSchema.parameters?.properties?.model?.enum, [...DRAW_MODEL_KEYS]);
 });

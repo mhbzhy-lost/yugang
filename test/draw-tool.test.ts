@@ -14,7 +14,11 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { createDrawTool } from "../src/tools/draw/tool.ts";
+import { CloudDrawerError, type PlanCloudDrawInput } from "../src/tools/draw/cloud-drawer.ts";
+import { resolveDrawRequest, type DrawArgs } from "../src/tools/draw/prepare.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../src/tools/draw/backends/types.ts";
 import type { ExecOpts, Graph } from "../src/tools/draw/engine.ts";
 import { OutboundEntry } from "../src/tools/say-shared.ts";
@@ -153,10 +157,49 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
   ]);
 }
 
+/**
+ * 测试注入钩子：把 JSON 化的旧 13 参数 instruction 直接当 drawer 规划结果，
+ * 仍走 resolveDrawRequest 的全序能力预检（保留原有 7 类拒绝、多族路由与 promptProfile 覆盖用例）。
+ */
+function makeJsonPlan(
+  prompts: { messages: Record<string, string> },
+  backend: () => string,
+  backends?: ReadonlyMap<string, DrawBackend>,
+  onInput?: (input: PlanCloudDrawInput) => void,
+) {
+  return async (input: PlanCloudDrawInput) => {
+    onInput?.(input);
+    const args = JSON.parse(input.instruction) as DrawArgs;
+    const bound = input.explicitRef !== undefined ? { ...args, ref: input.explicitRef } : args;
+    const resolved = resolveDrawRequest(bound, { messages: prompts.messages, drawBackend: backend, drawBackends: backends });
+    return { args: bound, resolved, argsJson: input.instruction, generation: input.store.snapshot(input.sessionKey).generation };
+  };
+}
+
+/** 固定规划结果（自然语言 instruction 用）：单人以默认底模出图，可注入失败开关。 */
+function makeTextPlan(prompts: { messages: Record<string, string> }, opts: { code?: CloudDrawerError["code"]; fail?: () => boolean; onInput?: (input: PlanCloudDrawInput) => void } = {}) {
+  return async (input: PlanCloudDrawInput) => {
+    opts.onInput?.(input);
+    if (opts.fail?.()) throw new CloudDrawerError(opts.code ?? "upstream", "secret upstream body <html>");
+    const args: DrawArgs = { prompt: "1girl, smile" };
+    const resolved = resolveDrawRequest(args, { messages: prompts.messages, drawBackend: input.drawBackend, drawBackends: input.drawBackends });
+    return { args, resolved, argsJson: JSON.stringify(args), generation: input.store.snapshot(input.sessionKey).generation };
+  };
+}
+
+/** 旧参数写法 → 新三参数接口：instruction 以 JSON 承载（仅测试钩子 makeJsonPlan 能解析）。 */
+function legacy(args: Record<string, unknown>): Record<string, unknown> {
+  if (Object.keys(args).length === 0 || Object.hasOwn(args, "instruction")) return args;
+  const { ref, reset, ...drawArgs } = args;
+  return { instruction: JSON.stringify(drawArgs), ...(ref !== undefined ? { ref } : {}), ...(reset !== undefined ? { reset } : {}) };
+}
+
 function createHarness(opts: {
+  planImpl?: (input: PlanCloudDrawInput) => Promise<ReturnType<typeof makeJsonPlan> extends Promise<infer T> ? T : never>;
   initialBackend?: string;
   initialEnabled?: boolean;
   failEnqueue?: boolean;
+  bypassOf?: (round: unknown) => { bypass?: string; pbypass?: string } | undefined;
   execImpl?: (url: string, graph: Graph, execOpts: ExecOpts) => Promise<Buffer>;
   /** onOutboundEnqueued 回调抛错（验证回调异常被隔离，不影响 draw 返回） */
   enqueuedThrows?: boolean;
@@ -176,6 +219,7 @@ function createHarness(opts: {
   const uploadCalls: Array<{ url: string; ext: string }> = [];
   const longWorks: Array<{ variant: string; round: unknown }> = [];
   const stageEvents: Array<{ round: unknown; stage: string }> = [];
+  const planInputs: PlanCloudDrawInput[] = [];
   const outbox: Array<Record<string, unknown>> = [];
   const enqueued: string[] = [];
   const outboundEntries: Array<Record<string, unknown>> = [];
@@ -188,6 +232,8 @@ function createHarness(opts: {
     drawEnabled: () => enabled,
     drawBackend: () => backendId,
     drawBackends: backends,
+    bypassOf: opts.bypassOf,
+    drawPlan: opts.planImpl ?? makeJsonPlan(prompts, () => backendId, backends, (input) => planInputs.push(input)),
     drawUploadRef: async (url, _buf, ext) => {
       uploadCalls.push({ url, ext });
       return "yugang-ref-11111111-1111-1111-1111-111111111111.png";
@@ -233,11 +279,12 @@ function createHarness(opts: {
   });
 
   const run = async (
-    args: Record<string, unknown>,
+    rawArgs: Record<string, unknown>,
     conv = "conv-default",
     round: string | undefined = "round-1",
     signal?: AbortSignal,
   ) => {
+    const args = legacy(rawArgs);
     const res = (await tool.execute(args as never, apiFor(conv, round) as never, { abortSignal: signal } as never)) as {
       output: Array<{ type: string; text: string }>;
     };
@@ -264,6 +311,7 @@ function createHarness(opts: {
     tool,
     builds,
     execCalls,
+    planInputs,
     uploadCalls,
     longWorks,
     stageEvents,
@@ -564,15 +612,12 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
   const uncertain = await hAbort.expectReject({ prompt: "1girl" }, "conv-abort", "r1");
   assert.equal(uncertain, hAbort.prompts.messages["draw_uncertain"]);
 
-  // 4. draw manifest 不含 placement_x/placement_y，含 layout；interaction-presets.json 已删；messages.json 清理
+  // 4. draw manifest 只剩 instruction / ref / reset 三参数（旧 13 参数全部下沉到云端 drawer）；messages.json 清理
   const drawManifest = hOk.manifests.get("draw")!;
   const props = (drawManifest.parameters as { properties: Record<string, unknown> }).properties;
-  assert.equal(Object.hasOwn(props, "placement_x"), false);
-  assert.equal(Object.hasOwn(props, "placement_y"), false);
-  assert.equal(Object.hasOwn(props, "layout"), true);
-  assert.equal(Object.hasOwn(props, "placement"), true);
-  assert.deepEqual((props["framing"] as { enum?: unknown }).enum, ["normal", "wide", "very_wide"]);
-  assert.deepEqual((props["placement"] as { enum?: unknown }).enum, ["center", "left", "center_left", "center_right", "right"]);
+  assert.deepEqual(Object.keys(props).sort(), ["instruction", "ref", "reset"]);
+  assert.equal((drawManifest.parameters as { required?: string[] }).required?.includes("instruction"), true);
+  assert.equal((drawManifest.parameters as { additionalProperties?: unknown }).additionalProperties, false);
   assert.equal(existsSync(join(ROOT, "src", "tools", "draw", "interaction-presets.json")), false);
 
   const msgs = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "messages.json"), "utf8")) as Record<string, string>;
@@ -581,6 +626,9 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
     assert.ok(typeof msgs[shared] === "string" && msgs[shared].length > 0, `缺少共用 key: ${shared}`);
   }
   for (const added of [
+    "draw_instruction",
+    "draw_plan_failed",
+    "draw_plan_limit",
     "draw_backend_unknown",
     "draw_model_type",
     "draw_model_unknown",
@@ -781,6 +829,7 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
     mediaRoot: WORK,
     comfyUrl: "http://127.0.0.1:18190/",
     drawBackend: () => defaultBackend,
+    drawPlan: makeJsonPlan(prompts, () => defaultBackend),
     drawUploadRef: async () => "yugang-ref-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png",
     drawExec: async (_url, graph, opts) => {
       graphs.push(graph);
@@ -800,7 +849,7 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
       snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [`r-${seq}`] } } : undefined),
       commit: async () => {},
     } as never;
-    return await tool.execute(args as never, api, {} as never);
+    return await tool.execute(legacy(args) as never, api, {} as never);
   };
 
   // 1. 同族切换：Anima DeltaMix 2.9B V8 与 MiaoMiao 共享 anima2.9b workflow 仅换 unet_name
@@ -905,6 +954,7 @@ test("省略 args.model 走默认 drawBackend 时仍按 resolvedModelFile 反查
     comfyUrl: "http://127.0.0.1:18191/",
     drawBackend: () => "anima3.8b",
     drawBackends: new Map([["anima3.8b", spyBackend]]),
+    drawPlan: makeJsonPlan(prompts, () => "anima3.8b", new Map([["anima3.8b", spyBackend]])),
     drawExec: async (_url, _graph, opts) => { opts.onSubmitted(); return PNG; },
     react: () => {},
   });
@@ -914,8 +964,146 @@ test("省略 args.model 走默认 drawBackend 时仍按 resolvedModelFile 反查
     snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r-default-profile"] } } : undefined),
     commit: async () => {},
   } as never;
-  await tool.execute({ prompt: "smile", fast: true } as never, api, {} as never);
+  await tool.execute(legacy({ prompt: "smile", fast: true }) as never, api, {} as never);
   assert.equal(captured.length, 1);
   assert.equal(captured[0]!.modelFile, "DeltaMix 3.8B V8.safetensors");
   assert.deepEqual(captured[0]!.promptProfile, { stripScoreTags: false });
+});
+
+test("端到端：fauxProvider 扮演 drawer，instruction → planCloudDraw → 出图落盘 → 写入含 genRef 的增量历史", async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const mediaRoot = mkdtempSync(join(WORK, "e2e-"));
+  let seenMessages: unknown[] = [];
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("draw", { prompt: "1girl, solo, black hair, smile", model: "Krea 2 Anime-tuned" })]),
+    (context) => {
+      seenMessages = context.messages as unknown[];
+      return fauxAssistantMessage([fauxToolCall("draw", { prompt: "1girl, solo, black hair, night, city lights", model: "Krea 2 Anime-tuned" })]);
+    },
+  ]);
+  const tool = createDrawTool(manifests.get("draw")!, {
+    prompts,
+    mediaRoot,
+    comfyUrl: "http://127.0.0.1:18190/",
+    models,
+    drawerModel: { provider: faux.provider.id, modelId: faux.models[0].id },
+    drawExec: async (_url, _graph, opts) => { opts.onSubmitted(); return PNG; },
+    react: () => {},
+  });
+  const conv = "conv-e2e-drawer";
+  const api = {
+    conversationId: conv,
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+    commit: async () => {},
+  } as never;
+
+  const res = (await tool.execute({ instruction: "画一个黑发少女，微笑" } as never, api, {} as never)) as { output: Array<{ type: string; text: string }> };
+  const text = res.output.map((o) => o.text).join("\n");
+  const file = /gen\/[^\s]+\.png/.exec(text)?.[0];
+  assert.ok(file, `回执应含 gen/ 路径：${text}`);
+  assert.ok(existsSync(join(mediaRoot, file!)), "出图应落盘到 gen/");
+  assert.equal(faux.state.callCount, 1);
+
+  // 第二轮：历史上下文（含 genRef）以纯文本块拼入当轮 user 消息，供增量改图
+  const api2 = { ...api, snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r2"] } } : undefined) } as never;
+  await tool.execute({ instruction: "改成夜景" } as never, api2, {} as never);
+  assert.equal(faux.state.callCount, 2);
+  const serialized = JSON.stringify(seenMessages);
+  assert.match(serialized, /画一个黑发少女，微笑/);
+  assert.ok(serialized.includes(file!), "历史应带上出图路径 genRef");
+  assert.match(serialized, /改成夜景/);
+  assert.equal((seenMessages as Array<{ role: string }>).filter((m) => m.role === "assistant").length, 0, "不得伪造 assistant 历史消息");
+});
+
+test("规划失败：固定 draw_plan_failed 不透上游原文、不锁轮、不计 submitted；单轮超 2 次被拒；下一轮恢复", async () => {
+  let fail = true;
+  const h = createHarness({ planImpl: makeTextPlan(loadPrompts(join(ROOT, "prompt")), { fail: () => fail }) });
+  const first = await h.expectReject({ instruction: "画只猫" }, "conv-plan-fail", "r1");
+  assert.equal(first, h.prompts.messages["draw_plan_failed"]);
+  assert.ok(!/secret upstream/.test(first), "不得透上游原文");
+  assert.equal(h.execCalls.length, 0);
+  assert.equal(h.longWorks.length, 0);
+  await h.expectReject({ instruction: "画只猫" }, "conv-plan-fail", "r1");
+  const third = await h.expectReject({ instruction: "画只猫" }, "conv-plan-fail", "r1");
+  assert.equal(third, h.prompts.messages["draw_plan_limit"]);
+
+  // 规划失败不置 submitted/used：下一轮计数清零，恢复后可正常出图
+  fail = false;
+  const ok = await h.run({ instruction: "画只猫" }, "conv-plan-fail", "r2");
+  assert.match(ok, /^gen\/.*\.png/);
+  assert.equal(h.execCalls.length, 1);
+});
+
+test("reset 竞态：规划成功后才清写历史；规划失败不破坏既有历史；bypass 不进入 drawer 规划输入", async () => {
+  let fail = false;
+  let snapshotTurns = -1;
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const h = createHarness({
+    bypassOf: (round) => ({ bypass: `BP-${String(round)}`, pbypass: `PBP-${String(round)}` }),
+    planImpl: makeTextPlan(prompts, {
+      code: "invalid_args",
+      fail: () => fail,
+      onInput: (input) => { snapshotTurns = input.store.snapshot(input.sessionKey).turns.length; },
+    }),
+  });
+  const conv = "conv-reset";
+  await h.run({ instruction: "第一张" }, conv, "r1");
+  await h.run({ instruction: "第二张" }, conv, "r2");
+  assert.equal(snapshotTurns, 1, "增量模式应看到 1 轮历史");
+  assert.equal(h.builds.at(-1)?.request.bypass, "BP-r2", "bypass 只在单飞锁内经 buildDrawGraph 注入图");
+  assert.equal(h.builds.at(-1)?.request.pbypass, "PBP-r2");
+
+  // reset 规划期仍带旧历史（规划成功后由工具 reset+append）；失败则旧历史完好
+  await h.run({ instruction: "全新画面", reset: true }, conv, "r3");
+  assert.equal(snapshotTurns, 2, "规划期 store 尚未清空");
+  fail = true;
+  const failed = await h.expectReject({ instruction: "再来一张全新的", reset: true }, conv, "r4");
+  assert.equal(failed, h.prompts.messages["draw_plan_failed"]);
+  fail = false;
+  await h.run({ instruction: "第三张" }, conv, "r5");
+  assert.equal(snapshotTurns, 1, "reset 成功后只剩 1 轮；失败的 reset 不动历史");
+
+  // bypass / pbypass 严禁进入 drawer 规划输入
+  assert.ok(!JSON.stringify(h.planInputs).includes("BP-"), "规划输入不得含 bypass");
+  assert.ok(!JSON.stringify(h.planInputs).includes("PBP-"), "规划输入不得含 pbypass");
+});
+
+test("入口校验：instruction 必填且 ≤2000 字；未配 models/drawerModel 时 fail closed 抛 draw_plan_failed", async () => {
+  const h = createHarness();
+  assert.equal(await h.expectReject({}, "conv-instr", "r1"), h.prompts.messages["draw_instruction"]);
+  assert.equal(await h.expectReject({ instruction: "   " }, "conv-instr", "r1"), h.prompts.messages["draw_instruction"]);
+  assert.equal(await h.expectReject({ instruction: "x".repeat(2001) }, "conv-instr", "r1"), h.prompts.messages["draw_instruction"]);
+  assert.equal(h.planInputs.length, 0, "入口拒绝不得进入规划");
+  const reached: PlanCloudDrawInput[] = [];
+  const hText = createHarness({ planImpl: makeTextPlan(h.prompts, { onInput: (input) => reached.push(input) }) });
+  const ok = await hText.run({ instruction: "x".repeat(2000) }, "conv-instr", "r1");
+  assert.match(ok, /^gen\/.*\.png/);
+  assert.equal(reached.length, 1, "2000 字边界放行进入规划");
+
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const tool = createDrawTool(manifests.get("draw")!, {
+    prompts,
+    mediaRoot: WORK,
+    comfyUrl: "http://127.0.0.1:18190/",
+    drawExec: async (_url, _graph, opts) => { opts.onSubmitted(); return PNG; },
+    react: () => {},
+  });
+  const api = {
+    conversationId: "conv-no-drawer",
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+    commit: async () => {},
+  } as never;
+  await assert.rejects(
+    () => tool.execute({ instruction: "画只猫" } as never, api, {} as never),
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_plan_failed"],
+  );
 });
