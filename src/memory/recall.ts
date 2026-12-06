@@ -50,8 +50,8 @@ function isNameMentioned(text: string, person: MemoryPerson): boolean {
   return false;
 }
 
-function hasAnyMemoryContent(state: MemoryState): boolean {
-  return Object.keys(state.people).length > 0 || state.lore.length > 0 || state.cards.length > 0;
+function hasAnySemanticCandidate(state: MemoryState): boolean {
+  return state.lore.length > 0 || state.cards.length > 0;
 }
 
 export async function recallDynamicMemoryHint(
@@ -87,14 +87,14 @@ export async function recallDynamicMemoryHint(
   const lore: MemoryLore[] = [...rule.lore];
   const cards: MemoryCard[] = [...rule.cards];
 
-  // 2. 语义补位（fail-open）：仅当有 embedder、cachePath、非空记忆且查询文本 ≥2 码点时触发
+  // 2. 语义补位（fail-open）：仅对 lore/cards 做话题语义补位（「提到的其他人」严格仅限字面提及，防止跨群误标）
   const queryText = scope.text.trim();
   const needSemantic =
     options?.embedder !== undefined &&
     options?.cachePath !== undefined &&
     [...queryText].length >= 2 &&
-    hasAnyMemoryContent(state) &&
-    (lore.length < LORE_CAP || cards.length < CARDS_CAP || mentionedPeople.length < MEMORY_MENTIONED_PEOPLE_CAP);
+    hasAnySemanticCandidate(state) &&
+    (lore.length < LORE_CAP || cards.length < CARDS_CAP);
 
   if (needSemantic) {
     const embedder = options.embedder!;
@@ -150,25 +150,6 @@ export async function recallDynamicMemoryHint(
         for (const entry of semCards) {
           if (cards.length >= CARDS_CAP) break;
           cards.push(entry.card);
-        }
-      }
-
-      // 2c. 缺席人物语义补位（独立「提到的其他人」小节，最多 2 人，不挤掉 lore/cards）
-      if (mentionedPeople.length < MEMORY_MENTIONED_PEOPLE_CAP && vecSnap.people.size > 0) {
-        const semPeople: { person: MemoryPerson; display: string; score: number }[] = [];
-        for (const person of Object.values(state.people)) {
-          if (excludedSubjects.has(person.subject) || mentionedSubjects.has(person.subject)) continue;
-          const display = latestDisplayName(person);
-          if (!display) continue;
-          const vec = vecSnap.people.get(person.subject);
-          if (!vec) continue;
-          const score = cosineDot(queryVec, vec);
-          if (score >= MEMORY_PERSON_SEMANTIC_THRESHOLD) semPeople.push({ person, display, score });
-        }
-        semPeople.sort((a, b) => b.score - a.score || b.person.updatedAt - a.person.updatedAt);
-        for (const entry of semPeople) {
-          if (mentionedPeople.length >= MEMORY_MENTIONED_PEOPLE_CAP) break;
-          mentionedPeople.push({ person: entry.person, display: entry.display });
         }
       }
     }

@@ -21,6 +21,8 @@ export const MEMORY_VECTOR_CACHE_MAX_ITEMS = 4_000;
 const BG_WARM_TIMEOUT_MS = 10_000;
 const EMBED_BATCH_SIZE = 10;
 const WARN_THROTTLE_MS = 10 * 60 * 1_000;
+const CIRCUIT_FAILURE_THRESHOLD = 3;
+const CIRCUIT_COOLDOWN_MS = 5 * 60 * 1_000;
 
 export type MemoryVectorKind = "person" | "lore" | "card";
 
@@ -41,6 +43,31 @@ const memoryCaches = new Map<string, VectorCacheFile>();
 const touchedMaps = new Map<string, Map<string, number>>();
 const vectorLocks = new Map<string, Promise<unknown>>();
 const warnThrottle = new Map<string, { lastAt: number; suppressed: number }>();
+let circuitStates = new WeakMap<EmbeddingClient, { failures: number; openUntil: number }>();
+
+function isCircuitOpen(embedder: EmbeddingClient): boolean {
+  const st = circuitStates.get(embedder);
+  if (!st || st.openUntil === 0) return false;
+  if (Date.now() >= st.openUntil) {
+    st.openUntil = 0;
+    st.failures = Math.max(0, CIRCUIT_FAILURE_THRESHOLD - 1);
+    return false;
+  }
+  return true;
+}
+
+function recordEmbedSuccess(embedder: EmbeddingClient): void {
+  circuitStates.delete(embedder);
+}
+
+function recordEmbedFailure(embedder: EmbeddingClient): void {
+  const st = circuitStates.get(embedder) ?? { failures: 0, openUntil: 0 };
+  st.failures += 1;
+  if (st.failures >= CIRCUIT_FAILURE_THRESHOLD) {
+    st.openUntil = Date.now() + CIRCUIT_COOLDOWN_MS;
+  }
+  circuitStates.set(embedder, st);
+}
 
 function withVectorLock<T>(key: string, task: () => Promise<T>): Promise<T> {
   const previous = vectorLocks.get(key) ?? Promise.resolve();
@@ -301,9 +328,11 @@ async function warmMissingEntries(
 
     let added = false;
     for (let i = 0; i < toCompute.length; i += EMBED_BATCH_SIZE) {
+      if (isCircuitOpen(embedder)) break;
       const remaining = options.deadline - Date.now();
       if (remaining <= 0) {
         logDegradedThrottled("timeout");
+        recordEmbedFailure(embedder);
         break;
       }
       const batch = toCompute.slice(i, i + EMBED_BATCH_SIZE);
@@ -313,17 +342,27 @@ async function warmMissingEntries(
       );
       if (!result.ok) {
         logDegradedThrottled(classifyErrorReason(result.error, result.timedOut));
+        recordEmbedFailure(embedder);
         break;
       }
       const now = Date.now();
+      let dimMismatch = false;
       for (let j = 0; j < batch.length; j++) {
         const vec = result.value[j];
         if (vec && vec.length === embedder.dimensions) {
           cache.items[batch[j]!.key] = roundVec(vec);
           touched.set(batch[j]!.key, now);
           added = true;
+        } else {
+          dimMismatch = true;
         }
       }
+      if (dimMismatch) {
+        logDegradedThrottled("dimension_mismatch");
+        recordEmbedFailure(embedder);
+        break;
+      }
+      recordEmbedSuccess(embedder);
     }
     if (added) {
       evictOverflow(cache, touched);
@@ -381,6 +420,7 @@ export async function embedRecallQuery(
 ): Promise<Float32Array | undefined> {
   const trimmed = text.trim();
   if (trimmed.length === 0) return undefined;
+  if (isCircuitOpen(embedder)) return undefined;
   const timeoutMs = options?.timeoutMs ?? MEMORY_RECALL_EMBED_TIMEOUT_MS;
   const result = await runWithTimeout(
     (sig) => embedder.embedTexts([trimmed], sig),
@@ -388,10 +428,16 @@ export async function embedRecallQuery(
   );
   if (!result.ok) {
     logDegradedThrottled(classifyErrorReason(result.error, result.timedOut));
+    recordEmbedFailure(embedder);
     return undefined;
   }
   const vec = result.value[0];
-  if (!vec || vec.length !== embedder.dimensions) return undefined;
+  if (!vec || vec.length !== embedder.dimensions) {
+    logDegradedThrottled("dimension_mismatch");
+    recordEmbedFailure(embedder);
+    return undefined;
+  }
+  recordEmbedSuccess(embedder);
   return vec;
 }
 
@@ -400,4 +446,5 @@ export function resetMemoryVectorCacheForTest(): void {
   touchedMaps.clear();
   vectorLocks.clear();
   warnThrottle.clear();
+  circuitStates = new WeakMap();
 }

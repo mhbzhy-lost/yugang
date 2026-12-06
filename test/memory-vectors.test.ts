@@ -141,3 +141,38 @@ test("内部超时与上游异常 fail-open（不抛 AbortError），外部 abor
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("维度不匹配与连续失败触发熔断冷却，避免每轮反复重算或空等", async () => {
+  resetMemoryVectorCacheForTest();
+  const dir = mkdtempSync(join(tmpdir(), "mem-vec-cb-"));
+  try {
+    const cachePath = join(dir, "memory-vectors.json");
+    const calls: string[][] = [];
+    const mismatchEmbedder: EmbeddingClient = {
+      modelId: "bad-dim-v1",
+      dimensions: 3,
+      async embedTexts(texts) {
+        calls.push([...texts]);
+        // 故意返回错误维度（2 维 != 3 维）
+        return texts.map(() => new Float32Array([1, 0]));
+      },
+      async probe() { return { ok: true, dimensions: 2, latencyMs: 1 }; },
+    };
+    const state: MemoryState = {
+      ...emptyMemory(),
+      lore: [{ id: "l-1", keys: ["测试"], text: "正文", kind: "word", at: 100, hits: 0 }],
+    };
+
+    // 触发 3 次维度不匹配后进入熔断冷却
+    for (let i = 0; i < 3; i++) {
+      assert.equal(await embedRecallQuery("测试查询", mismatchEmbedder), undefined);
+    }
+    const callsAfterTrip = calls.length;
+    // 熔断期内不再发远端请求
+    assert.equal(await embedRecallQuery("测试查询", mismatchEmbedder), undefined);
+    await readOrWarmMemoryVectors({ cachePath, state, embedder: mismatchEmbedder, awaitWarm: true });
+    assert.equal(calls.length, callsAfterTrip);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

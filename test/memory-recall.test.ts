@@ -147,8 +147,10 @@ test("混合召回：5 个高相似缺席人物不会挤掉词面 lore，低于�
     assert.equal(hint.includes("石油勘探打井梗"), true);
     assert.equal(hint.includes("测试AI生图数鸡蛋翻车"), true);
     assert.equal(hint.includes("低相似度噪声"), false);
+    // F-344748524ab1: 未字面提及的缺席人物不按话题相似度塞进「提到的其他人」
+    assert.equal(hint.includes("【提到的其他人】"), false);
+    assert.equal(hint.includes("缺席人1"), false);
     assert.ok(hint.indexOf("字面命中说法") < hint.indexOf("石油勘探打井梗"));
-    assert.ok(hint.indexOf("字面命中说法") < (hint.includes("【提到的其他人】") ? hint.indexOf("【提到的其他人】") : Infinity));
     assert.ok(hint.split("\n").slice(1).join("\n").length <= 600);
 
     // ambient 模式不贴在场发言者画像，且预算 ≤ 350 字
