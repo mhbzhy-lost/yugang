@@ -13,8 +13,9 @@
  */
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { RoundScope } from "../memory/scope.ts";
-import { mergeMemoryStates, renderDynamicMemoryHint, renderStableMemorySection, type MemoryState } from "../memory/index.ts";
+import { mergeMemoryStates, recallDynamicMemoryHint, renderStableMemorySection, type MemoryState } from "../memory/index.ts";
 import { memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.ts";
+import { MEMORY_VECTORS_PATH } from "../paths.ts";
 import { ChatsDoc, MemoryDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
 
@@ -48,8 +49,12 @@ export interface MemorySnapshotParts {
   refreshMemorySnapshot(conversationId: ConversationId): Promise<void>;
   /** 仅当快照不存在或 refreshedAt === 0（存量会话升级）时刷新一次；已初始化的绝不覆盖。 */
   ensureMemorySnapshot(conversationId: ConversationId): Promise<void>;
-  /** 轮内动态召回（[记忆参考]）：纯只读，不写任何 doc。 */
-  recallMemoryHint(conversationId: ConversationId, scope: RoundScope): Promise<string | undefined>;
+  /** 轮内动态召回（[记忆参考]）：纯只读记忆 doc，支持可选语义混合召回与 ambient 紧凑模式。 */
+  recallMemoryHint(
+    conversationId: ConversationId,
+    scope: RoundScope,
+    options?: { mode?: "answer" | "ambient"; awaitWarm?: boolean },
+  ): Promise<string | undefined>;
 }
 
 export async function installMemorySnapshot(
@@ -90,10 +95,19 @@ export async function installMemorySnapshot(
     await refreshMemorySnapshot(conversationId);
   }
 
-  async function recallMemoryHint(conversationId: ConversationId, scope: RoundScope): Promise<string | undefined> {
+  async function recallMemoryHint(
+    conversationId: ConversationId,
+    scope: RoundScope,
+    recallOptions?: { mode?: "answer" | "ambient"; awaitWarm?: boolean },
+  ): Promise<string | undefined> {
     const merged = await readMergedMemory(conversationId);
     if (merged === undefined) return undefined;
-    return renderDynamicMemoryHint(merged, scope, prompts.messages);
+    return recallDynamicMemoryHint(merged, scope, prompts.messages, {
+      embedder: state.options.memoryEmbedder,
+      cachePath: state.options.memoryVectorsPath ?? MEMORY_VECTORS_PATH,
+      mode: recallOptions?.mode,
+      awaitWarm: recallOptions?.awaitWarm,
+    });
   }
 
   // 启动期预热：installHarness 已打开会话，早报恢复 / 定时提醒可绕过 group() 直接用旧会话

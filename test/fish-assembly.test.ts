@@ -23,6 +23,8 @@ import { openFish, type Fish } from "../src/harness.ts";
 import { buildFeedbackPending, type MemoryInbound, type PendingMemoryEntry } from "../src/memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "../src/memory/render.ts";
 import { privateMemoryKeyOf } from "../src/memory/scope.ts";
+import { resetMemoryVectorCacheForTest } from "../src/memory/vectors.ts";
+import type { EmbeddingClient } from "../src/slang/embed.ts";
 import { ChatsDoc, MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../src/store.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -32,7 +34,12 @@ const PERSONA = "默认";
 const INBOUND_KIND = "fish.inbound";
 const ENGAGE_KIND = "fish.engage_tick";
 
-async function boot(options: { dbPath?: string; compact?: { maxTokens: number } } = {}) {
+async function boot(options: {
+  dbPath?: string;
+  compact?: { maxTokens: number };
+  memoryEmbedder?: EmbeddingClient;
+  memoryVectorsPath?: string;
+} = {}) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -44,6 +51,8 @@ async function boot(options: { dbPath?: string; compact?: { maxTokens: number } 
     mediaRoot: mkdtempSync(join(tmpdir(), "yg-fa-media-")),
     workspaceRoot: mkdtempSync(join(tmpdir(), "yg-fa-work-")),
     ...(options.compact ? { compact: options.compact } : {}),
+    ...(options.memoryEmbedder ? { memoryEmbedder: options.memoryEmbedder } : {}),
+    ...(options.memoryVectorsPath ? { memoryVectorsPath: options.memoryVectorsPath } : {}),
     emit: () => {},
     react: () => {},
   });
@@ -428,6 +437,51 @@ test("worker:* 会话 fail-closed；群会话 recallMemoryHint 合并公共层�
     const privBefore = await open.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(PERSONA, GROUP), ctx);
     await open.recallMemoryHint(conv.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" });
     assert.deepEqual(await open.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(PERSONA, GROUP), ctx), privBefore);
+  } finally {
+    await open.close();
+  }
+});
+
+test("装配层透传 memoryEmbedder：支持语义召回、故障 fail-open 且不刷新头部冻结快照", async () => {
+  resetMemoryVectorCacheForTest();
+  const cachePath = join(mkdtempSync(join(tmpdir(), "yg-fa-vec-")), "memory-vectors.json");
+  let failEmbed = false;
+  const stubEmbedder: EmbeddingClient = {
+    modelId: "stub-v1",
+    dimensions: 3,
+    async embedTexts(texts) {
+      if (failEmbed) throw new Error("embed boom");
+      return texts.map((t) => (t.includes("钻井") || t.includes("石油") ? new Float32Array([1, 0, 0]) : new Float32Array([0, 1, 0])));
+    },
+    async probe() { return { ok: true, dimensions: 3, latencyMs: 1 }; },
+  };
+
+  const { fish } = await boot({ memoryEmbedder: stubEmbedder, memoryVectorsPath: cachePath });
+  const open = await fish;
+  try {
+    const conv = await open.group(GROUP);
+    const snapBefore = await open.harness.snapshot(MemorySnapshotDoc, conv.id, ctx);
+
+    await seed(open, {
+      id: "p-sem-lore",
+      patch: { lore: [{ keys: ["钻井"], text: "岚月挖煤梗", kind: "meme" }] },
+      originChatKey: GROUP,
+      at: 10,
+    });
+    assert.equal((await open.approveMemory("p-sem-lore", "私有")).status, "ok");
+
+    // 字面不命中“钻井”，语义命中“石油”
+    const semHint = await open.recallMemoryHint(conv.id, { speakers: [], text: "最近石油价格" }, { awaitWarm: true });
+    assert.ok(semHint?.startsWith(MEMORY_RECALL_PREFIX), semHint);
+    assert.match(semHint ?? "", /岚月挖煤梗/);
+
+    // embedder 故障时 fail-open 仍返回字面命中
+    failEmbed = true;
+    const fallbackHint = await open.recallMemoryHint(conv.id, { speakers: [], text: "聊聊钻井" }, { awaitWarm: true });
+    assert.match(fallbackHint ?? "", /岚月挖煤梗/);
+
+    // 头部冻结快照未被改动
+    assert.deepEqual(await open.harness.snapshot(MemorySnapshotDoc, conv.id, ctx), snapBefore);
   } finally {
     await open.close();
   }

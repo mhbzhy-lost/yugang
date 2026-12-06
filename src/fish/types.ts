@@ -116,6 +116,10 @@ export interface FishOptions {
   memeCooldownMs?: number | (() => number);
   /** 表情包语义召回兜底客户端（models.embedding）；缺失或失败时自动降级词面匹配。 */
   memeEmbedder?: ToolPackageDeps["memeEmbedder"];
+  /** 长期记忆轮内语义召回客户端（models.embedding）；缺失或失败时自动降级纯规则召回。 */
+  memoryEmbedder?: import("../slang/embed.ts").EmbeddingClient;
+  /** 长期记忆向量缓存文件路径；缺省走 src/paths.ts 的 MEMORY_VECTORS_PATH。 */
+  memoryVectorsPath?: string;
   /** GIF 自动收图豁免开关（fish.config.json 的 gifAutoCollect，热加载）；传函数每次现取。 */
   gifAutoCollect?: () => boolean;
   /** 本地画图总开关（fish.config.json 的 drawEnabled，热加载，资源闸）；传函数每次现取，缺省视为开。 */
@@ -206,7 +210,11 @@ export interface Fish {
    * 轮内动态记忆召回（[记忆参考]）：按本轮在场人物与正文现算，只读不写库；宿主拼在当轮
    * user content 尾部。无 memoryKey（worker:* 会话）或无命中返回 undefined。
    */
-  recallMemoryHint(conversationId: ConversationId, scope: RoundScope): Promise<string | undefined>;
+  recallMemoryHint(
+    conversationId: ConversationId,
+    scope: RoundScope,
+    options?: { mode?: "answer" | "ambient"; awaitWarm?: boolean },
+  ): Promise<string | undefined>;
   /** 把 outbox 里排队的消息发出去；返回实际发了几条。队首卡在 sending 的会话会被跳过（不重发）。 */
   drain(extra?: readonly ConversationId[]): Promise<number>;
   /** 不经模型直接往 outbox 里排队一条（宿主侧机械回复专用，同样走唯一出口）；recordTranscript=true 时同事务写入 fish.outbound。 */
