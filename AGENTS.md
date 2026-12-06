@@ -48,7 +48,7 @@
 
 - **严禁双进程写同一 `var/fish.db`**：`pi-durable` 的 ID 计数器在进程内存中，容器鱼运行时宿主机不得起第二条鱼，外部 CLI 写库（`npm run memory -- --approve/--reject/--delete`）后必须重启鱼；线上审批优先走主人私聊 `/记忆`。
 - **禁用 pi-durable 内置 compaction**：换页只走 `src/compact.ts` + `prompt/handoff.md`，按最近一次真实请求 `input + cacheRead` 达 `compact` 阈值后在完整轮结束触发；摘要只收群友原话与 `fish.outbound`，逐字校验不过走机械降级换页，禁止死循环。
-- **长期记忆审批闸与双轨隔离**：压缩抽取只入待审 `fish.memory.pending`，未批准永不生效；批准分私有层（`fish.memory.private`，默认，仅来源会话可见）与公共层（`fish.memory`，同人格共享，入库前必须经 AI 脱敏，失败 fail closed）；不同人格严禁共享。注入分冷热两层（渲染均只读，不写库）：头部稳定记忆（主人评价等）经会话级 `fish.memory.snapshot`（`MemorySnapshotDoc`）→ `memory` system section 注入，整页冻结、仅在建会话（存量会话首次复用幂等初始化）与 `compact` 换页 `reset` 成功后刷新（保护前缀缓存）；轮内动态召回（在场人物/说法/卡片）经 `[记忆参考]` 尾部附注拼入当轮 user content，并在记忆抽取（`renderMemoryTranscriptFromView`）、剖面摘要（`stripHostRecallTail`）与换页尾巴（`historyInputProjection`）三重排除，严禁复活「记忆 → 摘要/抽取 → 记忆」自我污染闭环。
+- **长期记忆审批闸与双轨隔离**：压缩抽取经去重与撞车四分类裁判后，纯新记忆（`ADD`）只入待审 `fish.memory.pending`，未批准永不生效；同群未审待审撞车原地替换；已批准记忆的更新（`SUPERSEDE` / `loreUpdates`）与淘汰（`EXPIRE`）经机械校验与事务内 TOCTOU 重验后自动按所在层生效（公共层文本更新须先在事务外过 AI 脱敏，失败 fail closed）。批准分私有层（`fish.memory.private`，默认，仅来源会话可见）与公共层（`fish.memory`，同人格共享，入库前必须经 AI 脱敏，失败 fail closed）；不同人格严禁共享。注入分冷热两层（渲染均只读，不写库）：头部稳定记忆（主人评价等）经会话级 `fish.memory.snapshot`（`MemorySnapshotDoc`）→ `memory` system section 注入，整页冻结、仅在建会话（存量会话首次复用幂等初始化）与 `compact` 换页 `reset` 成功后刷新（保护前缀缓存）；轮内动态召回（在场人物/说法/卡片）经 `[记忆参考]` 尾部附注拼入当轮 user content，并在记忆抽取（`renderMemoryTranscriptFromView`）、剖面摘要（`stripHostRecallTail`）与换页尾巴（`historyInputProjection`）三重排除，严禁复活「记忆 → 摘要/抽取 → 记忆」自我污染闭环。
 - **画图单飞与幂等**：本地 `draw` 与 `qwen_draw` 共用单飞锁；`draw_remote` 每群同时最多 1 个在途；提交状态不明（超时/5xx/断网）的画图请求在当前轮禁止重 POST。
 - **时区统一**：原话簿、用量增量（`var/usage/<day>/`）与宵禁（00:00–08:00）统一按 `localDay()` 本地时区切日。
 

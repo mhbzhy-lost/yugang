@@ -3,9 +3,10 @@
  *
  * 记忆存成 session 级 keyed document family（见 store.ts）：公共层 fish.memory
  * （key=人格名，默认人格为「默认」，见 memory-scope.ts 的 memoryKeyOf）与私有层
- * fish.memory.private（key=人格名@chatKey，仅该人格在来源会话可见）。写入入口只有
- * 审批通道（/记忆 指令与 scripts/memory.ts 的 --approve/--reject/--delete）：压缩链路只把
- * 抽取 patch 写进待审库 fish.memory.pending，未批准内容不进任何记忆 doc。
+ * fish.memory.private（key=人格名@chatKey，仅该人格在来源会话可见）。纯新记忆（ADD）
+ * 只经待审库 fish.memory.pending 审批入库（/记忆 指令与 scripts/memory.ts）；已批准
+ * 记忆的更新（SUPERSEDE / loreUpdates）与淘汰（EXPIRE）经机械校验与事务内重验后自动
+ * 按所在层生效（公共层文本更新须先在事务外过 AI 脱敏，失败 fail closed）。
  * 渲染冷热分层（2026-12-03）：头部稳定块（feedback）经会话级 MemorySnapshotDoc → system
  * section "memory" 注入，整页冻结、仅在建会话与 compact 换页后刷新；轮内动态块
  * （people/lore/cards）按 RoundScope 现算，作为 [记忆参考] 尾段拼入当轮 user content。

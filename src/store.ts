@@ -6,7 +6,7 @@
  *   fish.watch           该会话的特别关注名单（主人点名要留意的群友 + 自由备注）
  *   fish.memory          长期记忆公共层（keyed family：key 是人格名，一个人格一份）
  *   fish.memory.private  长期记忆私有层（keyed family：key 是 人格名@chatKey）
- *   fish.memory.pending  记忆待审库（keyed family：key 是人格名；压缩只进、批准才出的审批闸）
+ *   fish.memory.pending  记忆待审库（keyed family：key 是人格名；纯新 ADD 进审、批准才出）
  *   fish.memory.snapshot 会话级头部记忆快照（稳定块整页冻结，仅在建会话与 compact 换页后刷新）
  *
  * 文档都是小 JSON，checkpointWhen 一律返回 true：每次存整份，不做增量。
@@ -86,8 +86,9 @@ export const WatchDoc = defineDoc<WatchState>({
  * 长期记忆公共层：session 级 keyed family，key = 人格名（默认人格为「默认」）。
  * 与对话 transcript 物理分离：换页（compact）只重置 entries，不动它；
  * 一个人格在所有会话（各群、私聊）的批准结果（公共轨道）并入同一个 doc，
- * 模拟「一个个体的公共记忆」；不同人格互不可见。写入入口只有审批通道
- * （/记忆 同意 与 scripts/memory.ts --approve）；读取入口只有记忆快照刷新
+ * 模拟「一个个体的公共记忆」；不同人格互不可见。新增记忆走审批通道
+ * （/记忆 同意 与 scripts/memory.ts --approve），已批准记忆的更新/淘汰可由压缩裁判
+ * 经事务外 AI 脱敏（fail closed）与事务内重验自动生效；读取入口只有记忆快照刷新
  * （fish/memory-snapshot.ts，公共 + 私有合并渲染进 fish.memory.snapshot）与 scripts/memory.ts。
  */
 export const MemoryDoc = defineDocFamily<MemoryState, string>({
