@@ -584,7 +584,6 @@ test("readExpire 拒绝极短引用词且 personBlock 码点安全截断 emoji",
       subjects: [{ subject: "qq:10001", name: "甲" }],
       inboundTexts: ["已经变了"],
     },
-    { review: false },
   );
   assert.ok(reconciled);
   assert.deepEqual(reconciled.patch.expire, []);

@@ -395,3 +395,47 @@ test("reconcile_fail_open_on_embedder_judge_or_hallucinated_target: 异常与幻
   assert.equal(plan2.pendingAdd.people?.[0]?.facts?.[0]?.text, "改学 Go 了");
   assert.equal(plan2.autoPrivate.people?.[0]?.facts?.[0]?.text, "改学 Zig 了");
 });
+
+test("reconcile_ignores_orphan_supersede_when_reported_by_filtered: SUPERSEDE 替代事实被 by 白名单过滤或孤立时绝不自动失效旧事实", async () => {
+  const known = "qq:1001 小明\nf-old111111111 2026-10 在学 Rust";
+  // 1) 上游 extract.ts restrictSubjects 应剔除失去替代 fact 的孤立 supersede
+  const extracted = reconcileCandidates(
+    {
+      candidates: [
+        {
+          action: "SUPERSEDE",
+          type: "fact",
+          factId: "f-old111111111",
+          text: "改学 Go 了",
+          source: "reported",
+          by: "qq:999999",
+          confidence: "medium",
+        },
+      ],
+      skipped: 0,
+    },
+    { known, subjects: [{ subject: "qq:1001", name: "小明" }], inboundTexts: [] },
+  );
+  assert.ok(extracted);
+  assert.equal(extracted.patch.supersede?.length ?? 0, 0, "restrictSubjects 不应保留失去绑定替代 fact 的孤立 supersede");
+
+  // 2) 即使直接传孤立 supersede 给 reconcileExtractedPatch，也不应自动路由到 autoPrivate/autoPublic
+  const privateState = makeState({
+    people: {
+      "qq:1001": {
+        subject: "qq:1001",
+        names: ["小明"],
+        facts: [makeFact("f-old111111111", "qq:1001", "在学 Rust")],
+        catchphrases: [],
+        updatedAt: 1,
+      },
+    },
+  });
+  const plan = await reconcileExtractedPatch(
+    { supersede: [{ subject: "qq:1001", ids: ["f-old111111111"] }] },
+    { publicState: emptyMemory(), privateState, pendingEntries: [], originChatKey: "qq:group:100" },
+    { template: TEMPLATE, complete: async () => '{"decisions":[]}' },
+  );
+  assert.equal(plan.autoPrivate.supersede, undefined, "孤立 supersede 绝不可自动失效已批准事实");
+  assert.equal(plan.autoPublic.supersede, undefined);
+});

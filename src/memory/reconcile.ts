@@ -392,7 +392,7 @@ export async function reconcileExtractedPatch(
   };
 
   // ── 第 1 步：精确分流直接 SUPERSEDE（按 fact.supersedes）与 EXPIRE ─────────
-  const handledSupersedeIds = new Set<string>();
+  // 孤立 supersede（无绑定替代 fact）不自动失效已批准事实：无替代的失效只能经带 quote 证据的 EXPIRE 通道。
   const addCandidates: CandidateItem[] = [];
 
   for (const person of patch.people ?? []) {
@@ -403,7 +403,6 @@ export async function reconcileExtractedPatch(
           const targetAcc = layer === "private" ? autoPrivate : autoPublic;
           addSupersedeToAcc(targetAcc, person.subject, fact.supersedes);
           addFactToAcc(targetAcc, person.subject, fact);
-          handledSupersedeIds.add(fact.supersedes);
           stats.autoUpdated += 1;
           continue;
         }
@@ -413,18 +412,6 @@ export async function reconcileExtractedPatch(
         continue;
       }
       addCandidates.push({ kind: "fact", subject: person.subject, fact });
-    }
-  }
-
-  // 无绑定 fact 的孤立 supersede（极少见）：按 factId 分流
-  for (const note of patch.supersede ?? []) {
-    for (const id of note.ids) {
-      if (handledSupersedeIds.has(id)) continue;
-      const layer = findFactLayer(note.subject, id, pool, hasPrivate);
-      if (layer !== undefined) {
-        addSupersedeToAcc(layer === "private" ? autoPrivate : autoPublic, note.subject, id);
-        stats.autoUpdated += 1;
-      }
     }
   }
 

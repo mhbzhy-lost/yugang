@@ -452,9 +452,19 @@ function restrictSubjects(patch: MemoryPatch, allowed: ReadonlySet<string>): Mem
       ...person,
       facts: (person.facts ?? []).filter((fact) => fact.by === undefined || allowed.has(fact.by)),
     }));
+  const boundSupersedeIds = new Set<string>();
+  for (const person of people) {
+    for (const fact of person.facts ?? []) {
+      if (fact.supersedes) boundSupersedeIds.add(fact.supersedes);
+    }
+  }
   const lore = patch.lore ?? [];
   const cards = (patch.cards ?? []).map((card) => ({ ...card, subjects: card.subjects.filter((subject) => allowed.has(subject)) }));
-  const supersede = (patch.supersede ?? []).filter((entry) => allowed.has(entry.subject));
+  // 剔除失去绑定替代 fact 的孤立 supersede，防止无替代/无 quote 的静默失效
+  const supersede = (patch.supersede ?? [])
+    .filter((entry) => allowed.has(entry.subject))
+    .map((entry) => ({ ...entry, ids: entry.ids.filter((id) => boundSupersedeIds.has(id)) }))
+    .filter((entry) => entry.ids.length > 0);
   // 新字段必须显式带上：这个函数是「重建 patch」，漏一个字段就等于整条通道失效
   const expire = (patch.expire ?? []).filter((entry) => allowed.has(entry.subject));
   return { people, lore, cards, supersede, expire };
