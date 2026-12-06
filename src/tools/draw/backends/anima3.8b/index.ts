@@ -342,8 +342,9 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile, args.nbypass);
   const multiSubject = isMultiSubjectPrompt(promptText);
   const directBody = multiSubject ? insertRoleAfterSubjectCount(promptText, inject) : joinPromptSegments([promptText, inject]);
-  graph["4"].inputs.text = joinPromptSegments([quality4, args.bypassP, directBody, args.bypass]);
-  graph["71"].inputs.text = joinPromptSegments([quality71, args.bypassP, directBody, args.bypass]);
+  const qualitySuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? DEFAULT_QUALITY_SUFFIX);
+  graph["4"].inputs.text = joinPromptSegments([quality4, args.bypassP, directBody, args.bypass, qualitySuffix]);
+  graph["71"].inputs.text = joinPromptSegments([quality71, args.bypassP, directBody, args.bypass, qualitySuffix]);
   graph["5"].inputs.text = neg;
   let modelOut: Link = ["1", 0];
   if (args.style) {
@@ -435,7 +436,8 @@ function partDesc(part: DrawMultiPart, pbypass?: string, stripScoreTags?: boolea
 // 姿态线初采样＝质量地板(含anime)+真实感细节词（无四轴/赛璐璐）；负向含 lips；
 // pass 同挂风格词（2026-11-17 E24b A/B 定罪：裸地板词 pass 吃背景虚化+漂瞳色，风格词 pass 保留）。
 const INTERACTION_NEGATIVE = String(INTERACTION_TEMPLATE["11"].inputs.negative_prompt);
-const INTERACTION_STYLE = "detailed, intricate, film grain, depth of field, ";
+/** V8 默认尾部质量词：拼在所有正向词最后（正文 / 角色注入 / bypass 之后），promptProfile.styleSuffix 显式传入（含 ""）时以其为准。 */
+const DEFAULT_QUALITY_SUFFIX = "masterpiece, best quality, absurdres, score_7";
 
 interface MultiBuildInput {
   prompt: string;
@@ -464,13 +466,13 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const g = structuredClone(INTERACTION_TEMPLATE);
   if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
   const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
-  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
+  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? DEFAULT_QUALITY_SUFFIX);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
   const commonPrompt = /^2girls(?:\s|,)/i.test(args.prompt) ? args.prompt : `2girls, ${args.prompt}`;
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
-  const initialPrompt = [qualityPrefix, normCommon, styleSuffix, args.bypass].filter(Boolean).join(", ");
+  const initialPrompt = [qualityPrefix, normCommon, args.bypass, styleSuffix].filter(Boolean).join(", ");
   for (let i = 0; i < 2; i++) {
     const part = args.parts[i];
     g["1"].inputs[`character${i + 1}`] = partDesc(part, args.pbypass, args.promptProfile?.stripScoreTags);
@@ -517,7 +519,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     passClip = [String(chainId), 1];
     chainId++;
   }
-  const passPositive = [qualityPrefix, normCommon, passDesc, styleSuffix, args.bypass].filter(Boolean).join(", ");
+  const passPositive = [qualityPrefix, normCommon, passDesc, args.bypass, styleSuffix].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
   g["98"].inputs.model = passModel;
@@ -596,7 +598,7 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const g = structuredClone(SINGLE_TEMPLATE);
   if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
   const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
-  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? INTERACTION_STYLE);
+  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? DEFAULT_QUALITY_SUFFIX);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
@@ -607,8 +609,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const partText = normalizeAnimaPrompt(args.part.text, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const roleInject = args.part.role ? escapeInjected(normalizeTagForm(multiRoleTags(args.part))) : "";
   const positive = multiSubject
-    ? joinPromptSegments([qualityPrefix, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, styleSuffix, args.bypass])
-    : joinPromptSegments([qualityPrefix, args.pbypass, normCommon, partText, roleInject, styleSuffix, args.bypass]);
+    ? joinPromptSegments([qualityPrefix, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, args.bypass, styleSuffix])
+    : joinPromptSegments([qualityPrefix, args.pbypass, normCommon, partText, roleInject, args.bypass, styleSuffix]);
   const passPositive = positive;
   let modelOut: Link = ["1", 0];
   let clipOut: Link = ["2", 0];
@@ -676,7 +678,7 @@ const REGIONAL_MULTI_DEPS: RegionalMultiDeps = {
   singleTemplate: SINGLE_TEMPLATE,
   defaultQualityPrefix: DEFAULT_QUALITY_PREFIX,
   defaultNegative: INTERACTION_NEGATIVE,
-  defaultStyleSuffix: INTERACTION_STYLE,
+  defaultStyleSuffix: DEFAULT_QUALITY_SUFFIX,
   validateParts,
   loraLoader: createAnimaLoraNode,
   resolveQualityPrefix,

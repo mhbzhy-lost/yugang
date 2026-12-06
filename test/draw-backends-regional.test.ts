@@ -621,6 +621,7 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.ok(text25.includes("bp_part"));
   assert.ok(text25.includes("2girls, talking in cafe. On the left, claude_girl, orange hair, smiling. On the right, aigirls, blue hair, waving."));
   assert.ok(text25.includes("film grain"));
+  assert.ok(text25.includes("bp_common, detailed, intricate, film grain, depth of field"), `styleSuffix 置于 bypass 之后的最后：${text25}`);
 
   assert.equal(gLeft["27"]?.inputs.seed, 202);
   assert.equal(gLeft["27"]?.inputs.steps, 14);
