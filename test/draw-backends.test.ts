@@ -294,7 +294,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(fastWithLora.graph["99"], undefined);
   assert.deepEqual(fastWithLora.graph["101"]?.inputs.model, ["93", 0]);
   assert.deepEqual(fastWithLora.graph["7"]?.inputs.model, ["101", 0]);
-  assert.equal(fastWithLora.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(fastWithLora.graph["7"]?.inputs.sampler_name, "er_sde");
   assert.equal(fastWithLora.graph["7"]?.inputs.scheduler, "sgm_uniform");
   assert.deepEqual(fastWithLora.graph["72"]?.inputs.model, ["93", 0]);
   assert.ok(String(fastWithLora.graph["5"]?.inputs.text).includes("sketch"));
@@ -354,7 +354,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(refFast.graph["19"]?.inputs.image, refInput);
   assert.deepEqual(refFast.graph["7"]?.inputs.latent_image, ["20", 0]);
   assert.equal(refFast.graph["7"]?.inputs.denoise, 0.45);
-  assert.equal(refFast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(refFast.graph["7"]?.inputs.sampler_name, "er_sde");
   assert.equal(refFast.graph["7"]?.inputs.steps, 22);
   assert.deepEqual(refFast.graph["72"]?.inputs.latent_image, ["7", 0]);
   assert.equal(refFast.graph["72"]?.inputs.steps, 8);
@@ -826,11 +826,11 @@ test("V8 HD 模式 Stage 2a + Stage 2b（累计 1.96x）三模式 pos/neg/vae �
   assert.equal(gFast.deadline, 240_000);
   // fast：Stage 2 为原分辨率 latent 二次采样（不超分），超分与中间编解码节点全部删除
   assert.equal(gFast.graph["92"], undefined);
-  assert.equal(gFast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(gFast.graph["7"]?.inputs.sampler_name, "er_sde");
   assert.equal(gFast.graph["7"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(gFast.graph["7"]?.inputs.steps, 22);
   assert.deepEqual(gFast.graph["72"]?.inputs.latent_image, ["7", 0]);
-  assert.equal(gFast.graph["72"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(gFast.graph["72"]?.inputs.sampler_name, "er_sde");
   assert.equal(gFast.graph["72"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(gFast.graph["72"]?.inputs.denoise, 0.28);
   assert.equal(gFast.graph["72"]?.inputs.steps, 8);
@@ -1006,7 +1006,7 @@ test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且
   assert.equal(g1["7"]?.inputs.steps, 22);
   assert.deepEqual(g1["72"]?.inputs.latent_image, ["7", 0]);
   assert.equal(g1["91"], undefined);
-  assert.equal(g1["7"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(g1["7"]?.inputs.sampler_name, "er_sde");
   const g2 = comfy.makeInteractionGraph({
     prompt: "talking",
     width: 1216,

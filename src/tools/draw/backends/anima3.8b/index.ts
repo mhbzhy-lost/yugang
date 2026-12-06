@@ -380,7 +380,7 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   }
   if (args.fast === true) {
     graph["7"].inputs.steps = 22;
-    graph["7"].inputs.sampler_name = "dpmpp_2m";
+    graph["7"].inputs.sampler_name = "er_sde";
     graph["7"].inputs.scheduler = "sgm_uniform";
     // fast：Stage 2 不做像素超分，直接在 Stage 1 latent 上原分辨率低降噪二次采样；删除无用超分与中间编解码节点防断链。
     Object.assign(graph["72"].inputs, {
@@ -388,7 +388,7 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
       steps: 8,
       cfg: 3.0,
       denoise: 0.28,
-      sampler_name: "dpmpp_2m",
+      sampler_name: "er_sde",
       scheduler: "sgm_uniform",
     });
     for (const id of ["43", "90", "91", "92", "70"]) delete graph[id];

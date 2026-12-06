@@ -221,7 +221,7 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
   // fast：HaDeS 与 pass 直连；ref：直连且 denoise=0.45 / steps=38 不变
   assert.deepEqual(cases.fast.graph["101"]?.inputs.model, ["93", 0]);
   assert.deepEqual(cases.fast.graph["72"]?.inputs.model, ["93", 0]);
-  assert.equal(cases.fast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.fast.graph["7"]?.inputs.sampler_name, "er_sde");
   assert.equal(cases.fast.graph["7"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(cases.fast.graph["7"]?.inputs.steps, 22);
   assert.equal(cases.fast.graph["7"]?.inputs.cfg, 4.5);
