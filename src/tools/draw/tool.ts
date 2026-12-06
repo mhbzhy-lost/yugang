@@ -82,6 +82,13 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       const instruction = typeof args.instruction === "string" ? args.instruction.trim() : "";
       if (!instruction || instruction.length > MAX_INSTRUCTION_CHARS) throw new Error(deps.prompts.messages["draw_instruction"] ?? "draw_instruction");
       if (!deps.comfyUrl) throw new Error(deps.prompts.messages["draw_off"] ?? "draw_off");
+      // 主模型显式传了 ref：非字符串 / 空白归一后为空一律拒绝，绝不静默退化成从零画图
+      let explicitRef: string | undefined;
+      if (args.ref !== undefined) {
+        if (typeof args.ref !== "string") throw new Error(deps.prompts.messages["draw_ref_type"] ?? "draw_ref_type");
+        explicitRef = normalizeRefInput(args.ref);
+        if (explicitRef === undefined) throw new Error(renderTemplate(deps.prompts.messages["draw_ref_outside"] ?? "{{ref}}", { ref: String(args.ref) }));
+      }
 
       // 2. 轮状态检查
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
@@ -100,13 +107,16 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       rounds.set(api.conversationId, state);
 
       let plan: CloudDrawPlanResult;
+      let refBuffer: { png: Buffer } | undefined;
       try {
-        // 3. 云端专职画图规划（bypass 绝不进入规划输入）
+        // 3. 主模型显式传的参考图先过 prepareRef 围栏：越界/缺失不白消耗云端规划；预读的缓冲在单飞锁内直接复用
+        if (explicitRef !== undefined) refBuffer = await prepareRef(explicitRef, context.abortSignal);
+        // 4. 云端专职画图规划（bypass 绝不进入规划输入）
         if (deps.drawPlan) {
           plan = await deps.drawPlan({
             sessionKey: api.conversationId,
             instruction,
-            ...(args.ref !== undefined ? { explicitRef: normalizeRefInput(args.ref) } : {}),
+            ...(explicitRef !== undefined ? { explicitRef } : {}),
             ...(args.reset !== undefined ? { reset: args.reset } : {}),
             models: deps.models!,
             modelRef: deps.drawerModel!,
@@ -121,7 +131,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           plan = await planCloudDraw({
             sessionKey: api.conversationId,
             instruction,
-            ...(args.ref !== undefined ? { explicitRef: normalizeRefInput(args.ref) } : {}),
+            ...(explicitRef !== undefined ? { explicitRef } : {}),
             ...(args.reset !== undefined ? { reset: args.reset } : {}),
             models: deps.models,
             modelRef: deps.drawerModel,
@@ -145,8 +155,10 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       }
       const resolved = plan.resolved;
 
-      // 4. 参考图预处理（安全围栏：只认媒体目录内 inbound/… 或 gen/…）与单飞执行
-      const ref = resolved.mode === "ref" && plan.args.ref !== undefined ? await prepareRef(plan.args.ref, context.abortSignal) : undefined;
+      // 5. 无 explicitRef 但 drawer 选了历史 genRef：规划后再过 prepareRef 围栏；已有预读缓冲则直接复用
+      const ref = resolved.mode === "ref" && plan.args.ref !== undefined
+        ? (refBuffer ?? await prepareRef(plan.args.ref, context.abortSignal))
+        : undefined;
       if (state.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
       state.pending = true;
       rounds.set(api.conversationId, state);

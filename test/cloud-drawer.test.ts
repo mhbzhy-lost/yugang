@@ -21,19 +21,23 @@ const PROMPTS = loadPrompts(join(ROOT, "prompt"));
 const MODEL_REF = { provider: "gw", modelId: "Planner" };
 const FAKE_MODEL = { id: "Planner", provider: "gw", api: "openai-completions" };
 
-type Call = { systemPrompt?: string; messages: unknown[]; tools: unknown[] };
+type Call = { systemPrompt?: string; messages: unknown[]; tools: unknown[]; options?: Record<string, unknown> };
 
 function makeModels(replies: unknown[]): { models: Models; calls: Call[] } {
   const calls: Call[] = [];
   const models = {
     getModel: (provider: string, modelId: string) => (provider === "gw" && modelId === "Planner" ? FAKE_MODEL : undefined),
-    streamSimple: (_model: unknown, context: Call) => {
-      calls.push(context);
+    streamSimple: (_model: unknown, context: Call, options?: Record<string, unknown>) => {
+      calls.push({ ...context, options });
       const reply = replies.shift();
       return { result: async () => reply };
     },
   } as never;
   return { models, calls };
+}
+
+function stopAs(stopReason: string): Record<string, unknown> {
+  return { ...assistant([]), stopReason };
 }
 
 function assistant(content: unknown[], stopReason = "toolUse"): Record<string, unknown> {
@@ -126,6 +130,37 @@ test("stopReason 分流：error / aborted 立即抛且不自纠（只调 1 次�
     planCloudDraw(baseInput(cancelled.models, store, { signal: controller.signal })),
     (err: unknown) => err instanceof CloudDrawerError && err.code === "aborted",
   );
+});
+
+test("streamSimple 以 maxTokens=8192 调用；stopReason=length 截断直接抛 invalid_args 不二次调用", async () => {
+  const { models, calls } = makeModels([toolCall(KREA_SINGLE)]);
+  await planCloudDraw(baseInput(models, new LocalDrawSessionStore()));
+  assert.equal(calls[0].options?.maxTokens, 8192);
+
+  const truncated = makeModels([stopAs("length"), toolCall(KREA_SINGLE)]);
+  await assert.rejects(
+    planCloudDraw(baseInput(truncated.models, new LocalDrawSessionStore())),
+    (err: unknown) => err instanceof CloudDrawerError && err.code === "invalid_args" && /truncated/.test(err.message),
+  );
+  assert.equal(truncated.calls.length, 1, "截断不得用原样长消息再跑一次");
+});
+
+test("explicitRef：user 消息标注改图模式；写入历史的 argsJson 剥掉 ref", async () => {
+  const { models, calls } = makeModels([toolCall({ ...KREA_SINGLE, ref: "inbound/a.png", ratio: "1:1" })]);
+  const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { explicitRef: "inbound/a.png" }));
+  const user = JSON.stringify(calls[0].messages[0]);
+  assert.match(user, /参考图/);
+  assert.match(user, /改图/);
+  assert.match(user, /不要传 characters|不要传 `characters`/);
+  assert.match(user, /忽略 ratio|ratio/);
+  assert.equal(plan.args.ref, "inbound/a.png", "提交参数保留 ref");
+  assert.equal(Object.hasOwn(JSON.parse(plan.argsJson), "ref"), false, "argsJson 不带 ref");
+  assert.equal(JSON.parse(plan.argsJson).model, "Krea 2 Anime-tuned");
+
+  // 无 explicitRef：不标注改图模式；历史 genRef 被采用时 argsJson 同样剥掉 ref
+  const plain = makeModels([toolCall(KREA_SINGLE)]);
+  await planCloudDraw(baseInput(plain.models, new LocalDrawSessionStore()));
+  assert.doesNotMatch(JSON.stringify(plain.calls[0].messages[0]), /参考图/);
 });
 
 test("toolCall.argumentsError 非空视为非法，走一次自纠", async () => {

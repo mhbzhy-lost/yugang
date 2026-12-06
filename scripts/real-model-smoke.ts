@@ -331,6 +331,8 @@ try {
     models,
     model: { provider: selection.main.providerId, modelId: selection.main.modelId },
     visionModel: { provider: selection.vision.providerId, modelId: selection.vision.modelId },
+    // 本地 draw（s21）背后的云端专职画图 Agent：models.drawer（未配置时 loadFishModels 回退 main）
+    drawerModel: { provider: selection.drawer.providerId, modelId: selection.drawer.modelId },
     promptRoot: join(REPO, "prompt"),
     mediaRoot: MEDIA,
     workspaceRoot: join(ROOT, "ws"),

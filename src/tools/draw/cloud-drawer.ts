@@ -109,8 +109,12 @@ const KNOWN_KEYS = ["prompt", "model", "style", "ratio", "hd", "fast", "ref", "c
 type PlanMessage = AssistantMessage | ToolResultMessage | { role: "user"; content: string; timestamp: number };
 
 /** 历史上下文以纯文本结构化块拼入当轮 user 消息（不伪造 AssistantMessage）。 */
-function buildUserContent(instruction: string, turns: readonly LocalDrawTurn[], reset: boolean): string {
-  const head = reset ? `${instruction.trim()}\n\n（本次为全新画面：忽略历史上下文，完整重写）` : instruction.trim();
+function buildUserContent(instruction: string, turns: readonly LocalDrawTurn[], reset: boolean, explicitRef: string | undefined): string {
+  let head = instruction.trim();
+  if (reset) head += "\n\n（本次为全新画面：忽略历史上下文，完整重写）";
+  if (explicitRef !== undefined) {
+    head += "\n\n（上层已提供参考图，本次为改图模式：按单管线改图规划，不要传 characters，忽略 ratio；不要照搬历史里旧文生图的设定，只写清在参考图基础上改什么、保留什么，ref 必须原样填入给定的参考图路径）";
+  }
   if (reset || turns.length === 0) return head;
   const lines = turns.map((turn, index) => {
     const ref = turn.genRef ? `，出图路径 ${turn.genRef}` : "";
@@ -184,8 +188,8 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
     description: typeof schema.description === "string" ? schema.description : "",
     parameters: (schema.parameters ?? {}) as Tool["parameters"],
   };
-  const messages: PlanMessage[] = [{ role: "user", content: buildUserContent(input.instruction, turns, input.reset === true), timestamp: Date.now() }];
   const explicitRef = normalizeRefInput(input.explicitRef);
+  const messages: PlanMessage[] = [{ role: "user", content: buildUserContent(input.instruction, turns, input.reset === true, explicitRef), timestamp: Date.now() }];
 
   let lastError = "";
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -198,7 +202,8 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
       message = await input.models.streamSimple(
         model,
         { systemPrompt, messages: messages as never, tools: [drawTool] },
-        { signal: mergedSignal, reasoning: "low", maxTokens: 2048 },
+        // maxTokens 8192：Gemini reasoning:"low" 的 thinkingBudget 会先吃掉约 2048，再留足复杂双人构图输出余量
+        { signal: mergedSignal, reasoning: "low", maxTokens: 8192 },
       ).result();
     } catch (error) {
       if (input.signal?.aborted || mergedSignal.aborted) throw new CloudDrawerError("aborted", "drawer aborted");
@@ -212,6 +217,10 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
     }
     if (message.stopReason === "aborted" || input.signal?.aborted || mergedSignal.aborted) {
       throw new CloudDrawerError("aborted", "drawer aborted");
+    }
+    if (message.stopReason === "length") {
+      // 截断：原样长消息再跑一次只会再被截断，直接报错不二次调用
+      throw new CloudDrawerError("invalid_args", "drawer response truncated (length)");
     }
 
     const extracted = extractToolArgs(message);
@@ -228,7 +237,10 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
           animaOnly: false,
           allowRef: true,
         });
-        return { args, resolved, argsJson: JSON.stringify(args), generation: snap.generation };
+        // 写入增量历史的 argsJson 剥掉 ref：只留画面内容/底模/角色等设定，避免 inbound/… 混入历史
+        // 被下一轮只认 genRef 的 bindRef 拒绝
+        const { ref: _ref, ...historyArgs } = args;
+        return { args, resolved, argsJson: JSON.stringify(historyArgs), generation: snap.generation };
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);
       }

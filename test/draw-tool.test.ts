@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LiveDoc } from "@earendil-works/pi-durable";
-import { loadPrompts } from "../src/prompt/index.ts";
+import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -914,6 +914,9 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
     () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], style: "hsr" }),
     new RegExp(prompts.messages["draw_multi_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
   );
+  // 主模型显式传的 ref 现在先过 prepareRef 围栏（规划前预读），再进能力预检
+  mkdirSync(join(WORK, "inbound"), { recursive: true });
+  writeFileSync(join(WORK, "inbound", "ref.png"), PNG);
   await assert.rejects(
     () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], ref: "inbound/ref.png" }),
     new RegExp(prompts.messages["draw_multi_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
@@ -1072,6 +1075,31 @@ test("reset 竞态：规划成功后才清写历史；规划失败不破坏既�
   // bypass / pbypass 严禁进入 drawer 规划输入
   assert.ok(!JSON.stringify(h.planInputs).includes("BP-"), "规划输入不得含 bypass");
   assert.ok(!JSON.stringify(h.planInputs).includes("PBP-"), "规划输入不得含 pbypass");
+});
+
+test("主模型显式传 ref：空白/非法类型/越界路径一律拒绝，且越界 ref 不调 drawPlan、不消耗规划", async () => {
+  const reached: PlanCloudDrawInput[] = [];
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const h = createHarness({ planImpl: makeTextPlan(prompts, { onInput: (input) => reached.push(input) }) });
+  const outside = (ref: string) => renderTemplate(h.prompts.messages["draw_ref_outside"]!, { ref });
+  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "" }, "conv-ref-blank", "r1"), outside(""));
+  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "   " }, "conv-ref-blank", "r1"), outside("   "));
+  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "[]" }, "conv-ref-blank", "r1"), outside("[]"));
+  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: 123 }, "conv-ref-blank", "r1"), h.prompts.messages["draw_ref_type"]);
+  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "../etc/passwd" }, "conv-ref-outside", "r1"), outside("../etc/passwd"));
+  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "gen/not-exist.png" }, "conv-ref-missing", "r1"), renderTemplate(h.prompts.messages["draw_ref_missing"]!, { ref: "gen/not-exist.png" }));
+  assert.equal(reached.length, 0, "ref 预检失败不得进入 drawPlan");
+  assert.equal(h.uploadCalls.length, 0);
+
+  // 合法 inbound ref：规划前已预读（explicitRef 传入规划），改图出图正常
+  const hJson = createHarness({ initialBackend: "fake_sdxl" });
+  mkdirSync(join(hJson.mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(hJson.mediaRoot, "inbound", "a.png"), PNG);
+  const ok = await hJson.run({ prompt: "1girl, smile", ref: "inbound/a.png" }, "conv-ref-ok", "r1");
+  assert.match(ok, /^gen\/.*\.png/);
+  assert.equal(hJson.planInputs.length, 1);
+  assert.equal(hJson.planInputs[0].explicitRef, "inbound/a.png");
+  assert.equal(hJson.builds[0].request.mode, "ref");
 });
 
 test("入口校验：instruction 必填且 ≤2000 字；未配 models/drawerModel 时 fail closed 抛 draw_plan_failed", async () => {

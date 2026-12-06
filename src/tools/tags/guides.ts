@@ -45,14 +45,14 @@ const COMPOSITION_GUIDE: string = [
   "其它常用双人互动词：princess_carry（公主抱）、lap_pillow（膝枕）、arm_hugging（挽手）、forehead-to-forehead（额头相抵）、spooning（贴身相拥卧）、interlocked_fingers（十指相扣）、sitting_on_lap（坐腿上）、headpat（摸头）、kabedon（壁咚）、sharing_umbrella（共伞）、looking_at_another（对视）、looking_back（回头）。",
   "常用视角词：from_above（俯视）、from_below（仰视）、from_behind（背影）、from_side（侧视）、three-quarter view（微侧）、portrait（特写）、full_body（全身）、wide_shot（远景）、pov（第一人称）。",
   "",
-  "双人推荐调用：draw 传 characters（2 项，[0]=左/左下前/左前景，[1]=右/右上后/右后景）+ layout（left_right / top_bottom / foreground_background）；全双人统一走 RS 交叠框 + delay6 注意力隔离（同/0-LoRA 共享权重）。",
-  "四向构图参数（framing / spacing / placement）：默认 normal + together + center 居中互动；景别 framing 支持 normal / wide / very_wide（初次远景用 wide，用户要求再远一点/人更小/风景更大时切 very_wide）；分列两边中间留景传 spacing=apart（placement 保持 center）；整体偏左/偏右且另一侧大景留白必传 placement=left/right（配 framing=wide 或 very_wide）；placement 共 5 档阶梯 left / center_left / center / center_right / right，用户说再靠左/右一点时沿阶梯移一格。",
-  "提示词分工：顶层 prompt 写人数（非 2girls 时写如 1girl, 1boy）+ 公共互动与全局朝向 + 大环境（偏置/远景时写清另一侧空旷留白主体，勿写 crowd/pedestrians/centered/symmetrical；very_wide 易默认出背影，正面露脸须把 looking at viewer, front view 或 three-quarter view 写进顶层 prompt，要背影才写 from behind）；各自 description 只写本人外貌（无 LoRA 时）/服饰/神态/简短姿态，不抄背景也不堆砌长段重复互动。",
+  "双人用法：在 draw 的 instruction 里用中文说清两人各自是谁（角色名 / 发色瞳色 / 服装）、相对位置（左右并排、上下、前后景）、整体靠左靠右留大景、远景还是近景、两人是否分列两边中间留景；专职画图模型据此选构图方式（left_right / top_bottom / foreground_background、wide / very_wide、apart、left / center / right 五档落位）。",
+  "构图怎么说：默认居中近景互动；初次远景说「远景 / 大景」，再远一点说「超远景 / 人更小风景更大」；两人分列两边中间留景说「两人分列两边，中间留景」；整体偏左 / 偏右且另一侧大景留白必须明说「人整体靠左（或靠右），另一边留大片景」，用户说再靠左 / 右一点就照说。",
+  "提示词分工：公共的互动动作、朝向和大环境属于整体画面（偏置 / 远景时要说明另一侧空旷留白的是什么，不要人群 / 行人 / 居中对称；超远景易默认出背影，要正面露脸得说「正面看镜头」，要背影才说背影）；各自的外貌 / 服饰 / 神态 / 简短姿态只属于各自那个人，不抄背景也不堆砌长段重复互动。",
   "",
   "1-LoRA 三类用法（及 3+ 人 / 风格双人）：",
-  "① 角色 LoRA + 普通人：首选 characters[i].character=<key> + layout；若走单管线可传 character=<key>，另一人写与 LoRA 角色反差明确的发色 / 瞳色 / 服装；",
-  "② 单 LoRA 多角色：两人共用同一 .safetensors 时可都填各自 character=<key>（后端自动走共享权重 RS 注意力隔离），或任选一人传 character 并将另一人触发词与外观写进其独立整句；",
-  "③ 风格 LoRA + 双人：characters 不支持 style，只传 style=<key> 并在 prompt 用 4 段式各自写全角色名与外貌。",
+  "① 角色 LoRA + 普通人：在 instruction 里点明谁是 角色名（有 LoRA 的那位），另一人写与 LoRA 角色反差明确的发色 / 瞳色 / 服装；",
+  "② 单 LoRA 多角色：两人共用同一 .safetensors 时，在 instruction 里把两人都写成该角色名（后端自动走共享权重 RS 注意力隔离），或只点一人、把另一人的触发词与外观也写清；",
+  "③ 风格 LoRA + 双人：在 instruction 里同时说明风格（画风名）与两人各自的角色名和外貌，由专职画图模型决定怎么挂。",
 ].join("\n");
 
 /** 命中构图主题词（精确 / 归一化）时返回速查手册，否则 null。 */
