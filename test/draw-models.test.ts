@@ -29,7 +29,10 @@ test("内置 6 个底模全部可解析且精确映射到对应后端族与模�
   assert.equal(v9?.label, "DeltaMix 3.8B V9");
   assert.equal(v9?.promptProfile?.stripScoreTags, false);
   assert.match(v9?.promptProfile?.qualityPrefix ?? "", /cinematic dramatic lighting/);
-  assert.match(v9?.promptProfile?.negativeBaseline ?? "", /flat color/);
+  assert.equal(
+    v9?.promptProfile?.negativeBaseline,
+    "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts",
+  );
   assert.deepEqual(resolveDrawModel("Anima DeltaMix 2.9B V8"), {
     key: "Anima DeltaMix 2.9B V8",
     backendId: "anima2.9b",

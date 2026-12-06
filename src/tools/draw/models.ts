@@ -32,7 +32,7 @@ const SPECS: readonly DrawModelSpec[] = [
       qualityPrefix:
         "anime, masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
       negativeBaseline:
-        "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair, flat color, flat shading",
+        "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts",
     },
   },
   {
