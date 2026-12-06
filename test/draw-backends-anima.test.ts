@@ -188,17 +188,24 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
       mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: false, seed: 1,
       parts: [{ text: "reading", role }, { text: "tea", role: { inject: "aigirls", lora: { file: "aigirls.safetensors", weight: 1 } } }],
     }),
+    // V8 HD：Stage 2b 直连模型输出，且不再叠加像素超分
+    singleHd: anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: true, seed: 1, role }),
+    multiHd: anima38bBackend.buildGraph({
+      mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: true, seed: 1,
+      parts: [{ text: "reading", role }, { text: "tea", role: { inject: "aigirls", lora: { file: "aigirls.safetensors", weight: 1 } } }],
+    }),
   } as const;
   for (const [mode, built] of Object.entries(cases)) {
     assert.deepEqual(shiftNodes(built.graph), [], `anima3.8b ${mode} 不应含 ModelSamplingAuraFlow`);
     assert.deepEqual(hasBrokenLinks(built.graph), [], `anima3.8b ${mode} 存在断链`);
     for (const id of built.stageMap ? Object.values(built.stageMap).flat() : built.stageNodes ?? []) assert.ok(built.graph[id!], `stageMap 引用了不存在的节点 ${id}`);
+    for (const id of ["95", "96", "97"]) assert.equal(built.graph[id], undefined, `anima3.8b ${mode} 不应含像素超分节点 ${id}`);
   }
-  // single：HaDeS / pass / Stage 2b / FaceDetailer 直连角色 LoRA 输出，采样参数未变
+  // single：HaDeS / pass / FaceDetailer 直连角色 LoRA 输出，采样参数未变；正常模式无 Stage 2b，HD 才挂 Stage 2b
   assert.deepEqual(cases.single.graph["101"]?.inputs.model, ["4", 0]);
   assert.deepEqual(cases.single.graph["11"]?.inputs.model, ["101", 0]);
   assert.deepEqual(cases.single.graph["27"]?.inputs.model, ["4", 0]);
-  assert.deepEqual(cases.single.graph["199"]?.inputs.model, ["4", 0]);
+  assert.equal(cases.single.graph["199"], undefined);
   assert.deepEqual(cases.single.graph["213"]?.inputs.model, ["4", 0]);
   assert.equal(cases.single.graph["11"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(cases.single.graph["11"]?.inputs.scheduler, "sgm_uniform");
@@ -207,7 +214,10 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
   assert.equal(cases.single.graph["10"]?.inputs.width, 912);
   assert.equal(cases.single.graph["10"]?.inputs.height, 1216);
   assert.equal(cases.single.graph["27"]?.inputs.denoise, 0.36);
-  assert.equal(cases.single.graph["199"]?.inputs.denoise, 0.24);
+  assert.deepEqual(cases.singleHd.graph["199"]?.inputs.model, ["4", 0]);
+  assert.equal(cases.singleHd.graph["199"]?.inputs.denoise, 0.24);
+  assert.deepEqual(cases.singleHd.graph["213"]?.inputs.image, ["200", 0]);
+  assert.deepEqual(cases.single.graph["213"]?.inputs.image, ["28", 0]);
   // fast：HaDeS 与 pass 直连；ref：直连且 denoise=0.45 / steps=38 不变
   assert.deepEqual(cases.fast.graph["101"]?.inputs.model, ["93", 0]);
   assert.deepEqual(cases.fast.graph["72"]?.inputs.model, ["93", 0]);
@@ -228,11 +238,14 @@ test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9
   assert.equal(cases.ref.graph["7"]?.inputs.steps, 38);
   assert.equal(cases.ref.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(cases.ref.graph["7"]?.inputs.scheduler, "sgm_uniform");
-  // multi：RS 采样器直连 baseModel，pass / Stage 2b 直连 s2ModelSrc
+  // multi：RS 采样器直连 baseModel，pass 直连 s2ModelSrc；HD 的 Stage 2b 直连 s2ModelSrc
   assert.equal(cases.multi.graph["11"]?.class_type, "RSMultiCharacterSampler");
   assert.deepEqual(cases.multi.graph["11"]?.inputs.model, ["1", 0]);
   assert.deepEqual(cases.multi.graph["27"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(cases.multi.graph["199"]?.inputs.model, ["1", 0]);
+  assert.equal(cases.multi.graph["199"], undefined);
+  assert.deepEqual(cases.multi.graph["38"]?.inputs.images, ["28", 0]);
+  assert.deepEqual(cases.multiHd.graph["199"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(cases.multiHd.graph["38"]?.inputs.images, ["200", 0]);
   assert.equal(cases.multi.graph["11"]?.inputs.width, 1216);
   assert.equal(cases.multi.graph["11"]?.inputs.height, 912);
   assert.equal(cases.multi.graph["11"]?.inputs.cfg, 4.5);

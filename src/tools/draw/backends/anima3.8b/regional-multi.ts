@@ -58,7 +58,6 @@ export interface RegionalMultiDeps extends DualPromptDeps {
       readonly modelLink?: Link;
     },
   ) => void;
-  readonly applyHd: (g: Graph, hd: boolean | undefined, outNode: string) => void;
 }
 
 export interface RegionalMultiInput {
@@ -836,7 +835,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   };
   g["38"].inputs.filename_prefix = `interaction/${label}/final`;
 
-  if (!fast) {
+  if (!fast && input.hd === true) {
     deps.applyStage2b(g, {
       upscaleLoaderId: "21",
       positiveLink: ["25", 0],
@@ -849,7 +848,5 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     g["199"].inputs.cfg = 4.2;
     g["199"].inputs.denoise = 0.08;
   }
-
-  deps.applyHd(g, input.hd, "38");
   return g;
 }

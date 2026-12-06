@@ -80,12 +80,8 @@ export function buildQualityAbGraphs(opts: QualityAbOptions): QualityAbPair {
   baseline["27"].inputs.scheduler = "sgm_uniform";
   baseline["27"].inputs.denoise = 0.25;
   baseline["27"].inputs.seed = opts.seed + 1;
-  if (hd && baseline["96"]) {
-    baseline["96"].inputs.image = ["28", 0];
-    baseline["38"].inputs.images = ["97", 0];
-  } else {
-    baseline["38"].inputs.images = ["28", 0];
-  }
+  // V8 已无 1.5x 像素超分节点（HD = 额外 Stage 2b，已随 196–200 删除）：基线输出固定接 Stage 2a 解码图
+  baseline["38"].inputs.images = ["28", 0];
 
   return {
     baseline,

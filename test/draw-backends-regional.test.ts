@@ -104,20 +104,12 @@ function makeDeps(): RegionalMultiDeps {
       g["199"] = {
         class_type: "KSampler",
         inputs: {
-          model: ["99", 0], positive: opts.positiveLink, negative: opts.negativeLink, latent_image: ["198", 0],
+          model: opts.modelLink ?? ["99", 0], positive: opts.positiveLink, negative: opts.negativeLink, latent_image: ["198", 0],
           seed: opts.seed ?? 123, steps: 14, cfg: 4.5, sampler_name: "er_sde", scheduler: "simple", denoise: 0.24,
         },
       };
       g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: opts.vaeLink } };
       g[opts.outNode].inputs.images = ["200", 0];
-    },
-    applyHd(g: Graph, hd: boolean | undefined, outNode: string): void {
-      if (hd !== true) return;
-      const image = g[outNode].inputs.images;
-      g["95"] = { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } };
-      g["96"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["95", 0], image } };
-      g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 } };
-      g[outNode].inputs.images = ["97", 0];
     },
   };
 }
@@ -637,13 +629,43 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.equal(gLeft["27"]?.inputs.scheduler, "simple");
   assert.equal(gLeft["27"]?.inputs.denoise, 0.12);
 
-  assert.equal(gLeft["199"]?.inputs.steps, 10);
-  assert.equal(gLeft["199"]?.inputs.cfg, 4.2);
-  assert.equal(gLeft["199"]?.inputs.sampler_name, "er_sde");
-  assert.equal(gLeft["199"]?.inputs.scheduler, "simple");
-  assert.equal(gLeft["199"]?.inputs.denoise, 0.08);
-  assert.deepEqual(gLeft["38"]?.inputs.images, ["200", 0]);
-  assert.equal(gLeft["38"]?.inputs.filename_prefix, "interaction/sit-haystack/final");
+  // 正常模式（hd !== true）：仅 Stage 2a，38 直接接 Stage 2a 解码图；无 Stage 2b / 像素超分节点
+  for (const id of ["196", "197", "198", "199", "200", "95", "96", "97"]) assert.equal(gLeft[id], undefined, `正常模式不应存在节点 ${id}`);
+  assert.equal(gLeft["28"]?.class_type, "VAEDecode");
+  assert.deepEqual(gLeft["38"]?.inputs.images, ["28", 0]);
+
+  // HD 模式：Stage 2b 锁瞳色轻精修（累计 1.96x），不再叠加 1.5x 像素超分
+  const gLeftHd = buildRegionalMultiGraph({
+    prompt: "talking in cafe",
+    width: 1216,
+    height: 912,
+    seed: 101,
+    passSeed: 202,
+    hd: true,
+    layout: "left_right",
+    bypass: "bp_common",
+    pbypass: "bp_part",
+    parts: [
+      { text: "smiling", role: { inject: "claude_girl, orange hair", lora: { file: "claude.safetensors", weight: 1.0 } } },
+      { text: "waving", role: { inject: "aigirls, blue hair", lora: { file: "aigirls.safetensors", weight: 0.85 } } },
+    ],
+  }, deps);
+  assert.deepEqual(gLeftHd["196"]?.inputs.image, ["28", 0]);
+  assert.equal(gLeftHd["199"]?.inputs.steps, 10);
+  assert.equal(gLeftHd["199"]?.inputs.cfg, 4.2);
+  assert.equal(gLeftHd["199"]?.inputs.sampler_name, "er_sde");
+  assert.equal(gLeftHd["199"]?.inputs.scheduler, "simple");
+  assert.equal(gLeftHd["199"]?.inputs.denoise, 0.08);
+  assert.deepEqual(gLeftHd["38"]?.inputs.images, ["200", 0]);
+  for (const id of ["95", "96", "97"]) assert.equal(gLeftHd[id], undefined, `HD 不应叠加像素超分节点 ${id}`);
+  for (const g of [gLeft, gLeftHd]) {
+    for (const [id, node] of Object.entries(g)) {
+      for (const value of Object.values(node.inputs)) {
+        if (Array.isArray(value) && typeof value[0] === "string") assert.ok(g[value[0]], `节点 ${id} 断链 → ${value[0]}`);
+      }
+    }
+  }
+  assert.equal(gLeftHd["38"]?.inputs.filename_prefix, "interaction/sit-haystack/final");
 });
 
 test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 promptProfile", () => {
@@ -730,8 +752,9 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 
   assert.equal(g1Lora["302"]?.inputs.character1_lora_strength, 0.9);
   assert.equal(g1Lora["302"]?.inputs.character2_lora, "None");
   assert.equal(g1Lora["302"]?.inputs.character2_lora_strength, 1);
-  assert.equal(g1Lora["95"]?.class_type, "UpscaleModelLoader");
-  assert.deepEqual(g1Lora["38"]?.inputs.images, ["97", 0]);
+  assert.equal(g1Lora["95"], undefined, "V8 HD 不再叠加像素超分");
+  assert.equal(g1Lora["199"]?.class_type, "KSampler");
+  assert.deepEqual(g1Lora["38"]?.inputs.images, ["200", 0]);
 
   const pos11 = String(g1Lora["11"]?.inputs.prompt);
   const pos25 = String(g1Lora["25"]?.inputs.text);
@@ -1285,9 +1308,8 @@ test("偏置/超远景空景框拓扑：left 补右侧框、right 补左侧框�
   // Stage 2 轻精修不变
   const s2 = String(vwCenter["25"]?.inputs.text);
   assert.ok(s2.includes("On the left, silver hair, smile") && s2.includes("On the right, black hair, ponytail"));
-  assert.equal(vwCenter["199"]?.inputs.denoise, 0.08, "Stage 2b 保持 0.08");
+  assert.equal(vwCenter["199"], undefined, "正常模式无 Stage 2b");
   assert.equal(vwCenter["27"]?.inputs.denoise, 0.12, "Stage 2a 保持 0.12");
-  assert.equal(vwCenter["199"]?.inputs.sampler_name, "er_sde");
   assert.equal(vwCenter["27"]?.inputs.sampler_name, "er_sde");
   assert.equal(vwCenter["99"], undefined, "V8 不挂 ModelSamplingAuraFlow 99");
 
@@ -1340,11 +1362,16 @@ test("buildRegionalMultiGraph：fast 跳过 Stage 2b、Stage 1 22 步、Stage 2a
   assert.equal(gSlow["11"]?.inputs.steps, 30);
   assert.equal(gSlow["23"]?.inputs.scale_by, 0.35);
   assert.equal(gSlow["27"]?.inputs.steps, 14);
-  assert.equal(gSlow["199"]?.class_type, "KSampler");
-  assert.equal(gSlow["199"]?.inputs.steps, 10);
-  assert.equal(gSlow["199"]?.inputs.denoise, 0.08);
-  assert.equal(gSlow["200"]?.class_type, "VAEDecode");
-  assert.deepEqual(gSlow["38"]?.inputs.images, ["200", 0]);
+  // 非 fast 正常模式：同样只有 Stage 2a，无 Stage 2b
+  for (const id of ["196", "197", "198", "199", "200"]) assert.equal(gSlow[id], undefined, `正常模式不应存在 Stage 2b 节点 ${id}`);
+  assert.deepEqual(gSlow["38"]?.inputs.images, ["28", 0]);
+
+  const gHd = buildRegionalMultiGraph({ ...base, hd: true }, deps);
+  assert.equal(gHd["199"]?.class_type, "KSampler");
+  assert.equal(gHd["199"]?.inputs.steps, 10);
+  assert.equal(gHd["199"]?.inputs.denoise, 0.08);
+  assert.equal(gHd["200"]?.class_type, "VAEDecode");
+  assert.deepEqual(gHd["38"]?.inputs.images, ["200", 0]);
 
   const gExplicitFalse = buildRegionalMultiGraph({ ...base, fast: false }, deps);
   assert.deepEqual(gExplicitFalse, gSlow);
