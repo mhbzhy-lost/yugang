@@ -1,0 +1,240 @@
+/**
+ * 云端专职画图规划器（models.drawer）：
+ *  - toolCall / 纯文本 JSON 两条提取路径
+ *  - pi-ai stopReason 分流：error / aborted 立即抛、不自纠
+ *  - ref 归一化与白名单硬绑定（explicitRef 强覆写；无 explicitRef 时只放行本会话历史 genRef）
+ *  - 自纠保留原样 AssistantMessage + toolResult(isError)
+ *  - reset 不提前清 store；未知顶层键剔除；纯英文硬闸
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
+import type { Models } from "@earendil-works/pi-ai";
+import { DRAW_MODEL_KEYS } from "../src/tools/draw/models.ts";
+import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
+import { CloudDrawerError, buildFullDrawCatalogVars, normalizeRefInput, planCloudDraw } from "../src/tools/draw/cloud-drawer.ts";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const PROMPTS = loadPrompts(join(ROOT, "prompt"));
+const MODEL_REF = { provider: "gw", modelId: "Planner" };
+const FAKE_MODEL = { id: "Planner", provider: "gw", api: "openai-completions" };
+
+type Call = { systemPrompt?: string; messages: unknown[]; tools: unknown[] };
+
+function makeModels(replies: unknown[]): { models: Models; calls: Call[] } {
+  const calls: Call[] = [];
+  const models = {
+    getModel: (provider: string, modelId: string) => (provider === "gw" && modelId === "Planner" ? FAKE_MODEL : undefined),
+    streamSimple: (_model: unknown, context: Call) => {
+      calls.push(context);
+      const reply = replies.shift();
+      return { result: async () => reply };
+    },
+  } as never;
+  return { models, calls };
+}
+
+function assistant(content: unknown[], stopReason = "toolUse"): Record<string, unknown> {
+  return { role: "assistant", content, stopReason, timestamp: 1_700_000_000_000 };
+}
+
+function toolCall(args: unknown, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return assistant([{ type: "toolCall", id: "tc1", name: "draw", arguments: args, ...extra }]);
+}
+
+function baseInput(models: Models, store: LocalDrawSessionStore, extra: Record<string, unknown> = {}) {
+  return {
+    sessionKey: "qq:group:1",
+    instruction: "画一个黑发少女",
+    models,
+    modelRef: MODEL_REF,
+    prompts: PROMPTS,
+    store,
+    ...extra,
+  } as never;
+}
+
+const KREA_SINGLE = { prompt: "1girl, solo, black hair, smile", model: "Krea 2 Anime-tuned" };
+
+test("normalizeRefInput：trim 并去首尾方括号，空值归一为 undefined", () => {
+  assert.equal(normalizeRefInput(" [inbound/a.png] "), "inbound/a.png");
+  assert.equal(normalizeRefInput("  "), undefined);
+  assert.equal(normalizeRefInput(undefined), undefined);
+});
+
+test("buildFullDrawCatalogVars：覆盖全部底模并标明族与能力", async () => {
+  const vars = buildFullDrawCatalogVars();
+  for (const key of DRAW_MODEL_KEYS) assert.ok(vars.models.includes(key), `底模目录缺 ${key}`);
+  assert.match(vars.models, /Krea2/);
+  assert.match(vars.models, /Anima/);
+  assert.match(vars.models, /不支持双人/);
+  assert.ok(vars.characters.length > 0);
+  assert.ok(vars.styles.length > 0);
+  // 系统提示词模板变量齐全可渲染
+  assert.doesNotMatch(renderTemplate(PROMPTS.drawer, vars), /\{\{/);
+});
+
+test("标准 toolCall 路径：Krea 2 底模经 resolveDrawRequest 路由到 krea2", async () => {
+  const { models, calls } = makeModels([toolCall(KREA_SINGLE)]);
+  const store = new LocalDrawSessionStore();
+  const plan = await planCloudDraw(baseInput(models, store));
+  assert.equal(plan.resolved.backend.id, "krea2");
+  assert.equal(plan.args.model, "Krea 2 Anime-tuned");
+  assert.equal(plan.resolved.mode, "single");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].tools?.length, 1);
+  assert.equal((calls[0].tools[0] as { name: string }).name, "draw");
+  assert.match(String(calls[0].systemPrompt), /DeltaMix 3\.8B V8/);
+  assert.equal((calls[0].messages as unknown[]).length, 1, "无历史时只有当轮 user 消息");
+});
+
+test("纯文本 JSON 容错：忽略 thinking 块，从 ```json 围栏提取", async () => {
+  const { models } = makeModels([
+    assistant([{ type: "thinking", thinking: "让我想想" }, { type: "text", text: "```json\n" + JSON.stringify(KREA_SINGLE) + "\n```" }], "stop"),
+  ]);
+  const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore()));
+  assert.equal(plan.resolved.backend.id, "krea2");
+  assert.equal(plan.argsJson, JSON.stringify(plan.args));
+});
+
+test("stopReason 分流：error / aborted 立即抛且不自纠（只调 1 次）", async () => {
+  const store = new LocalDrawSessionStore();
+  const errored = makeModels([assistant([], "error"), toolCall(KREA_SINGLE)]);
+  await assert.rejects(
+    planCloudDraw(baseInput(errored.models, store)),
+    (err: unknown) => err instanceof CloudDrawerError && err.code === "upstream" && !/secret upstream body/.test(err.message),
+  );
+  assert.equal(errored.calls.length, 1, "error 不得自纠");
+
+  const aborted = makeModels([assistant([], "aborted"), toolCall(KREA_SINGLE)]);
+  await assert.rejects(planCloudDraw(baseInput(aborted.models, store)), (err: unknown) => err instanceof CloudDrawerError && err.code === "aborted");
+  assert.equal(aborted.calls.length, 1, "aborted 不得自纠");
+
+  const erroredWithBody = makeModels([{ ...assistant([], "error"), errorMessage: "secret upstream body" }]);
+  await assert.rejects(
+    planCloudDraw(baseInput(erroredWithBody.models, store)),
+    (err: unknown) => err instanceof CloudDrawerError && err.code === "upstream" && !/secret upstream body/.test(err.message),
+  );
+
+  // 外部 signal 已取消：直接 aborted
+  const controller = new AbortController();
+  controller.abort();
+  const cancelled = makeModels([toolCall(KREA_SINGLE)]);
+  await assert.rejects(
+    planCloudDraw(baseInput(cancelled.models, store, { signal: controller.signal })),
+    (err: unknown) => err instanceof CloudDrawerError && err.code === "aborted",
+  );
+});
+
+test("toolCall.argumentsError 非空视为非法，走一次自纠", async () => {
+  const { models, calls } = makeModels([toolCall({}, { argumentsError: "not json" }), toolCall(KREA_SINGLE)]);
+  const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore()));
+  assert.equal(plan.resolved.backend.id, "krea2");
+  assert.equal(calls.length, 2);
+});
+
+test("ref 白名单：explicitRef 强覆写；无 explicitRef 时编造路径被拒、本会话历史 genRef 放行", async () => {
+  // 1. explicitRef 归一化 + drawer 漏传 ref → 强覆写为改图
+  const missing = makeModels([toolCall({ ...KREA_SINGLE })]);
+  const plan = await planCloudDraw(baseInput(missing.models, new LocalDrawSessionStore(), { explicitRef: "[inbound/a.png]" }));
+  assert.equal(plan.args.ref, "inbound/a.png");
+  assert.equal(plan.resolved.mode, "ref");
+
+  // 2. explicitRef 下 drawer 篡改 ref → 仍被强覆写
+  const tampered = makeModels([toolCall({ ...KREA_SINGLE, ref: "gen/evil.png" })]);
+  const plan2 = await planCloudDraw(baseInput(tampered.models, new LocalDrawSessionStore(), { explicitRef: "inbound/a.png" }));
+  assert.equal(plan2.args.ref, "inbound/a.png");
+  assert.equal(tampered.calls.length, 1);
+
+  // 3. 无 explicitRef 且编造路径 → 拒绝并自纠；第二次不带 ref 通过
+  const forged = makeModels([toolCall({ ...KREA_SINGLE, ref: "inbound/secret.png" }), toolCall(KREA_SINGLE)]);
+  const plan3 = await planCloudDraw(baseInput(forged.models, new LocalDrawSessionStore()));
+  assert.equal(plan3.args.ref, undefined);
+  assert.equal(forged.calls.length, 2);
+  const retry = forged.calls[1].messages as Array<{ role: string; isError?: boolean; content: unknown }>;
+  assert.equal(retry[2].role, "toolResult");
+  assert.equal(retry[2].isError, true);
+
+  // 4. 引用本会话历史 turn.genRef → 放行
+  const store = new LocalDrawSessionStore();
+  const snap = store.snapshot("qq:group:1");
+  store.append("qq:group:1", { user: "画一张", argsJson: "{}", at: Date.now(), genRef: "gen/prev.png" }, snap.generation);
+  const historic = makeModels([toolCall({ ...KREA_SINGLE, ref: "gen/prev.png" })]);
+  const plan4 = await planCloudDraw(baseInput(historic.models, store));
+  assert.equal(plan4.args.ref, "gen/prev.png");
+  assert.equal(historic.calls.length, 1);
+  // 历史以纯文本块拼入当轮 user 消息，而不是伪造 assistant 消息
+  const historyMessages = historic.calls[0].messages as Array<{ role: string; content: unknown }>;
+  assert.equal(historyMessages.length, 1);
+  assert.match(JSON.stringify(historyMessages[0].content), /gen\/prev\.png/);
+});
+
+test("自纠保留原样 AssistantMessage + toolResult(isError)，两次仍非法抛 invalid_args", async () => {
+  // Krea2 不支持双人：第一次非法 → 自纠 → 第二次修正
+  const bad = { prompt: "2girls", model: "Krea 2 Anime-tuned", characters: [{ description: "a" }, { description: "b" }] };
+  const { models, calls } = makeModels([toolCall(bad), toolCall(KREA_SINGLE)]);
+  const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore()));
+  assert.equal(plan.resolved.backend.id, "krea2");
+  assert.equal(calls.length, 2);
+  const second = calls[1].messages as Array<{ role: string; toolCallId?: string; isError?: boolean; content: unknown[] }>;
+  assert.equal(second.length, 3);
+  assert.equal(second[1].role, "assistant");
+  assert.deepEqual(second[1].content, [{ type: "toolCall", id: "tc1", name: "draw", arguments: bad }]);
+  assert.equal(second[2].role, "toolResult");
+  assert.equal(second[2].toolCallId, "tc1");
+  assert.equal(second[2].isError, true);
+  assert.match(JSON.stringify(second[2].content), /报错原因/);
+
+  // 两次仍非法
+  const { models: twice, calls: twiceCalls } = makeModels([toolCall(bad), toolCall(bad), toolCall(KREA_SINGLE)]);
+  await assert.rejects(
+    planCloudDraw(baseInput(twice, new LocalDrawSessionStore())),
+    (err: unknown) => err instanceof CloudDrawerError && err.code === "invalid_args",
+  );
+  assert.equal(twiceCalls.length, 2, "最多自纠 1 次");
+});
+
+test("reset: true 不提前清 store：本次不带历史，规划失败后原历史完好", async () => {
+  const store = new LocalDrawSessionStore();
+  const snap = store.snapshot("qq:group:1");
+  store.append("qq:group:1", { user: "旧图", argsJson: '{"prompt":"old"}', at: Date.now(), genRef: "gen/old.png" }, snap.generation);
+
+  const { models, calls } = makeModels([toolCall(KREA_SINGLE)]);
+  await planCloudDraw(baseInput(models, store, { reset: true }));
+  assert.equal((calls[0].messages as unknown[]).length, 1);
+  assert.doesNotMatch(JSON.stringify(calls[0].messages), /gen\/old\.png/, "reset 时历史不得进入请求");
+
+  const failing = makeModels([toolCall(badTwice()), toolCall(badTwice())]);
+  await assert.rejects(planCloudDraw(baseInput(failing.models, store)), (err: unknown) => err instanceof CloudDrawerError);
+  const after = store.snapshot("qq:group:1");
+  assert.equal(after.turns.length, 1);
+  assert.equal(after.turns[0].genRef, "gen/old.png");
+});
+
+function badTwice(): Record<string, unknown> {
+  return { prompt: "含中文", model: "Krea 2 Anime-tuned" };
+}
+
+test("未知顶层键剔除 + 纯英文硬闸触发自纠", async () => {
+  const { models, calls } = makeModels([toolCall({ ...KREA_SINGLE, nonsense: 1, seed: "x" })]);
+  const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore()));
+  assert.equal(plan.args.model, "Krea 2 Anime-tuned");
+  assert.equal(Object.hasOwn(plan.args, "nonsense"), false);
+  assert.equal(Object.hasOwn(plan.args, "seed"), false);
+  assert.equal(calls.length, 1);
+
+  const chinese = makeModels([toolCall({ ...KREA_SINGLE, prompt: "一个黑发少女" }), toolCall(KREA_SINGLE)]);
+  const plan2 = await planCloudDraw(baseInput(chinese.models, new LocalDrawSessionStore()));
+  assert.equal(plan2.args.prompt, KREA_SINGLE.prompt);
+  assert.equal(chinese.calls.length, 2);
+});
+
+test("model_missing：models 里没有 drawer 角色 → fail closed", async () => {
+  const { models } = makeModels([toolCall(KREA_SINGLE)]);
+  await assert.rejects(
+    planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { modelRef: { provider: "gw", modelId: "Nobody" } })),
+    (err: unknown) => err instanceof CloudDrawerError && err.code === "model_missing",
+  );
+});

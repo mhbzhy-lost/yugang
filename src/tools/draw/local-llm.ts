@@ -30,6 +30,8 @@ export interface LocalDrawTurn {
   readonly user: string;
   readonly argsJson: string;
   readonly at: number;
+  /** 可选：该轮出图落盘后的 gen/… 相对路径（云端 drawer 增量改图时作为 ref 白名单来源；/draw 不写）。 */
+  readonly genRef?: string;
 }
 
 export interface LocalDrawSessionOptions {
@@ -308,7 +310,7 @@ async function requestCompletion(
 
 const HAN_RE = /\p{Script=Han}/u;
 
-function assertPureEnglishTags(args: DrawArgs): void {
+export function assertPureEnglishTags(args: DrawArgs): void {
   if (typeof args.prompt === "string" && HAN_RE.test(args.prompt)) {
     throw new Error("prompt contains Chinese characters; translate all descriptions into pure English Danbooru tags");
   }
