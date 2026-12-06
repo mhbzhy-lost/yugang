@@ -15,6 +15,10 @@ test("krea2 模板契约校验与 16 倍数比例尺寸约束", () => {
     assert.equal(w % 16, 0, `${ratio} width ${w} must be multiple of 16`);
     assert.equal(h % 16, 0, `${ratio} height ${h} must be multiple of 16`);
   }
+  // 9:21（手机竖屏壁纸）：精确 9:21、16 倍数、1.742MP 与 9:16 同档、单边 ≤ 2048
+  assert.deepEqual(KREA2_RATIO_SIZES["9:21"], [864, 2016]);
+  assert.equal(KREA2_RATIO_SIZES["9:21"][0] * 21, KREA2_RATIO_SIZES["9:21"][1] * 9);
+  assert.ok(KREA2_RATIO_SIZES["9:21"][1] <= 2048 && KREA2_RATIO_SIZES["9:21"][0] <= 2048);
 });
 
 test("krea2 能力声明与 Hybrid / fast / ref / hd / role 构图", () => {

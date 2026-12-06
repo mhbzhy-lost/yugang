@@ -11,7 +11,7 @@ const TURBO_STEPS = 8;
 type Node = { class_type: string; inputs: Record<string, unknown> };
 type Link = [string, number];
 
-/** 比例 × 分辨率档 → 生成尺寸（像素，32 的倍数，贴 2.1 官方支持列表）。
+/** 比例 × 分辨率档 → 生成尺寸（像素，32 的倍数，贴 2.1 官方支持列表；9:21 为额外的手机竖屏壁纸档）。
  *  1024 档 ≈1MP 标准域；2048 档为官方 2K 原值。ref 模式不走此表（latent 沿参考图比例）。 */
 export const RATIO_SIZES: Record<string, [number, number, number, number]> = {
   "1:1": [1024, 1024, 2048, 2048],
@@ -21,6 +21,7 @@ export const RATIO_SIZES: Record<string, [number, number, number, number]> = {
   "2:3": [832, 1248, 1696, 2520],
   "16:9": [1376, 768, 2752, 1536],
   "9:16": [768, 1376, 1536, 2752],
+  "9:21": [672, 1568, 1344, 3136],
 };
 
 const TEMPLATE = JSON.parse(readFileSync(new URL("./workflow.json", import.meta.url)).toString("utf8")) as Graph;

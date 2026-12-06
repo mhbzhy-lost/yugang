@@ -32,6 +32,9 @@ const MIN_IMAGE_BYTES = 1024;
 const DEFAULT_TIMEOUT_MS = DRAW_REMOTE_TIMEOUT_MS;
 const GEMINI = "gemini" as const;
 
+/** gemini 通道对 9:21 的确定性拒绝文案（工具层同步预检与通道内共用同一份）。 */
+export const GEMINI_UNSUPPORTED_RATIO_MESSAGE = "gemini 通道不支持 9:21（手机竖屏壁纸）比例，可改用 9:16 或换 qwen / wan 通道";
+
 export interface GeminiImageRequest {
   /** 标准 Gemini API 基址（含 /v1beta，如 http://cliproxyapi:8317/v1beta）。尾斜杠自动剥除。 */
   baseUrl: string;
@@ -83,6 +86,10 @@ function textOf(value: unknown): string {
 export async function generateGeminiImage(request: GeminiImageRequest): Promise<string[]> {
   const prepareStart = Date.now();
   const signal = request.signal;
+  // gemini 不支持 9:21：在任何 HTTP 请求与 onSubmitted 之前确定性拒绝（submitted=false，不锁轮）
+  if (request.aspectRatio === "9:21") {
+    throw new DrawRemoteError(GEMINI, "prompt", GEMINI_UNSUPPORTED_RATIO_MESSAGE, false);
+  }
   signal?.throwIfAborted();
 
   const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;

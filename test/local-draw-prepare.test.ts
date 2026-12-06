@@ -44,6 +44,21 @@ test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装
   const singleGraph = buildDrawGraph(single);
   assert.ok(Object.keys(singleGraph.graph).length > 5);
 
+  // 9:21（手机竖屏壁纸）合法透传：Anima 与 Krea 2 均认，宽高取各自比例表
+  for (const model of [undefined, "Krea 2 Anime-tuned"]) {
+    const portrait = resolveDrawRequest(
+      { prompt: "1girl, solo, phone wallpaper", ratio: "9:21", ...(model ? { model } : {}) },
+      { messages: MESSAGES, animaOnly: !model, allowRef: false },
+    );
+    assert.equal(portrait.width, model ? 864 : 672, model ?? "anima");
+    assert.equal(portrait.height, model ? 2016 : 1568, model ?? "anima");
+  }
+  assert.throws(
+    () => resolveDrawRequest({ prompt: "1girl", ratio: "21:9" }, { messages: MESSAGES, animaOnly: true, allowRef: false }),
+    /比例不合法/,
+    "21:9 横屏不在枚举内",
+  );
+
   const multi = resolveDrawRequest(
     {
       prompt: "2girls, holding hands, wide quiet street",

@@ -45,6 +45,7 @@ export const KREA2_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, num
   "3:2": [1728, 1152],
   "9:16": [1008, 1792],
   "16:9": [1792, 1008],
+  "9:21": [864, 2016],
 };
 
 /** 删除 Raw 阶段（节点 1 / 11 / 7），让 Turbo 阶段（节点 13）从 startStep 起加噪独立跑完。 */

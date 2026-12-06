@@ -14,7 +14,7 @@
  */
 
 export type DrawRemoteProviderId = "gpt" | "wan" | "qwen" | "gemini";
-export type DrawRemoteAspectRatio = "1:1" | "3:4" | "4:3" | "9:16" | "16:9";
+export type DrawRemoteAspectRatio = "1:1" | "3:4" | "4:3" | "9:16" | "16:9" | "9:21";
 
 /** 单次远程生图 HTTP 请求默认超时（10 分钟）。 */
 export const DRAW_REMOTE_TIMEOUT_MS = 600_000;
@@ -37,6 +37,8 @@ export interface DrawRemotePreflightRequest {
   provider: DrawRemoteProviderId;
   prompt: string;
   imagesCount: number;
+  /** 可选：画面比例；传入时顺带校验该通道是否支持（gemini 不支持 9:21）。 */
+  aspectRatio?: DrawRemoteAspectRatio;
   modelsPath: string;
   credentialsPath?: string;
 }
@@ -70,7 +72,7 @@ export interface DrawRemoteRunRequest {
   model: string;
   prompt: string;
   images?: readonly DrawRemoteReferenceImage[];
-  /** 画面比例；gpt 后端没有这个字段，安全忽略。 */
+  /** 画面比例；gpt 后端没有这个字段，安全忽略；gemini 不支持 9:21（提交前确定性拒绝）。 */
   aspectRatio?: DrawRemoteAspectRatio;
   /** 媒体根目录；成品落 `<mediaRoot>/gen/`。 */
   mediaRoot: string;

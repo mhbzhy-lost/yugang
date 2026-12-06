@@ -79,6 +79,7 @@ export const ANIMA38B_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, 
   "3:2": [1248, 832],
   "9:16": [720, 1280],
   "16:9": [1280, 720],
+  "9:21": [672, 1568],
 };
 
 /** CLIPTextEncode 把半角括号当权重语法；注入的 danbooru tag 括号必须转义，用户 prompt 不动。幂等。 */

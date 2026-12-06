@@ -146,7 +146,7 @@ test("validateAnima38bTemplates 纯函数：篡改模板关键节点或底模名
 });
 
 test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级矩阵", async () => {
-  const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+  const { anima38bBackend, ANIMA38B_RATIO_SIZES } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
 
   assert.equal(anima38bBackend.id, "anima3.8b");
   assert.equal(anima38bBackend.loraFamily, "anima");
@@ -163,6 +163,13 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     assert.equal(w % 8, 0);
     assert.equal(h % 8, 0);
   }
+  // 9:21（手机竖屏壁纸）：精确 9:21、32 倍数、1.054MP 与 2:3 / 1:1 同档；Anima 2.9B / 2B 复用同一张表
+  assert.deepEqual(ANIMA38B_RATIO_SIZES["9:21"], [672, 1568]);
+  assert.equal(ANIMA38B_RATIO_SIZES["9:21"][0] % 32, 0);
+  assert.equal(ANIMA38B_RATIO_SIZES["9:21"][1] % 32, 0);
+  assert.equal(ANIMA38B_RATIO_SIZES["9:21"][0] * 21, ANIMA38B_RATIO_SIZES["9:21"][1] * 9);
+  assert.equal(ANIMA38B_RATIO_SIZES["9:21"][0] * ANIMA38B_RATIO_SIZES["9:21"][1], 1_053_696);
+  assert.ok(Math.abs(ANIMA38B_RATIO_SIZES["9:21"][0] * ANIMA38B_RATIO_SIZES["9:21"][1] / 1e6 - 1.054) < 0.01);
 
   // 1. single（有 LoRA vs 跨族降级）
   const singleWithLora = anima38bBackend.buildGraph({
@@ -1384,5 +1391,20 @@ test("execGraph WS 不可用时退化为纯轮询；noWsWake 不建连；取消�
     assert.ok(Date.now() - t0 < 1_000, "取消应立刻结束轮询等待");
   } finally {
     await server.close();
+  }
+});
+
+test("qwen_draw：9:21（手机竖屏壁纸）1024 / 2048 档尺寸精确 9:21、32 倍数且分别为 1.05MP / 4.22MP", async () => {
+  const { RATIO_SIZES, makeQwenGraph } = await import("../src/tools/qwen_draw/comfy.ts");
+  assert.deepEqual(RATIO_SIZES["9:21"], [672, 1568, 1344, 3136]);
+  for (const n of RATIO_SIZES["9:21"]!) assert.equal(n % 32, 0);
+  assert.equal(672 * 21, 1568 * 9);
+  assert.equal(1344 * 21, 3136 * 9);
+  assert.ok(Math.abs((672 * 1568) / 1e6 - 1.054) < 0.01);
+  assert.ok(Math.abs((1344 * 3136) / 1e6 - 4.215) < 0.01);
+  for (const [resolution, [w, h]] of [[1024, [672, 1568]], [2048, [1344, 3136]]] as const) {
+    const g = makeQwenGraph({ prompt: "手机壁纸", ratio: "9:21", resolution, fast: true });
+    assert.equal(g["10"]?.inputs.width, w);
+    assert.equal(g["10"]?.inputs.height, h);
   }
 });

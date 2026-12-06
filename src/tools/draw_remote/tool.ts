@@ -21,6 +21,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig, type DrawRemoteProvider } from "../../fish-config.ts";
 import { MODELS_CONFIG_PATH } from "../../paths.ts";
 import {
+  assertAspectRatioSupported,
   DRAW_REMOTE_JOB_TIMEOUT_MS,
   DRAW_REMOTE_TIMEOUT_MS,
   DrawRemoteError,
@@ -110,6 +111,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
     used: messages["draw_remote_used"] ?? "draw_remote_used",
     prompt: messages["draw_remote_prompt"] ?? "draw_remote_prompt",
     bad_ref: messages["draw_remote_bad_ref"] ?? "draw_remote_bad_ref",
+    bad_ratio: messages["draw_remote_bad_ratio"] ?? "draw_remote_bad_ratio",
     unconfigured: messages["draw_remote_unconfigured"] ?? "draw_remote_unconfigured",
     accepted: messages["draw_remote_accepted"] ?? "draw_remote_accepted",
   };
@@ -179,6 +181,16 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
       const images = prepareReferences(provider, args.images ?? []);
       const modelsPath = deps.modelsPath ?? MODELS_CONFIG_PATH;
 
+      // 比例白名单与通道能力：gemini 不支持 9:21，同步阶段即拒（不进后台队列、不锁轮，同轮可改 9:16 重试）；gpt 忽略比例
+      const aspectRatio = args.aspect_ratio;
+      if (aspectRatio !== undefined) {
+        try {
+          assertAspectRatioSupported(provider, aspectRatio);
+        } catch {
+          throw new Error(say("bad_ratio", { provider, aspect_ratio: aspectRatio }));
+        }
+      }
+
       // 同步预检（始终执行，不按是否注入 drawRemoteRun 分支）：校验 prompt、models.json 与 auth.json
       const preflight = deps.drawRemotePreflight ?? preflightDrawRemote;
       let cleanedPrompt: string;
@@ -187,6 +199,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
           provider,
           prompt: rawPrompt,
           imagesCount: images.length,
+          ...(aspectRatio !== undefined ? { aspectRatio } : {}),
           modelsPath,
         });
       } catch (error) {
@@ -215,7 +228,6 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
       const trigger = deps.triggerOf?.(round);
       const snapshotQuoteId = trigger?.messageId;
       const snapshotQuoteForce = trigger ? isQuoteForced(trigger) : undefined;
-      const aspectRatio = args.aspect_ratio;
       const started = now();
       const run = deps.drawRemoteRun ?? runDrawRemote;
       const jobController = new AbortController();

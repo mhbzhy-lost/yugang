@@ -50,6 +50,7 @@ function makeRatios(scale: number): Readonly<Record<DrawRatio, readonly [number,
     "3:2": [576 * scale, 384 * scale],
     "9:16": [320 * scale, 576 * scale],
     "16:9": [576 * scale, 320 * scale],
+    "9:21": [276 * scale, 644 * scale],
   };
 }
 
@@ -813,6 +814,7 @@ test("qwen_draw 参数非法时不触发 onLongWork", async () => {
 
   await assert.rejects(() => tool.execute({ prompt: "" } as never, api, {} as never));
   await assert.rejects(() => tool.execute({ prompt: "a cat", ratio: "99:1" } as never, api, {} as never));
+  await assert.rejects(() => tool.execute({ prompt: "a cat", ratio: "9:21", ref: "inbound/missing.png" } as never, api, {} as never), /missing/);
   await assert.rejects(() => tool.execute({ prompt: "a cat", ref: "inbound/missing.png" } as never, api, {} as never));
   assert.equal(longWorkCalls, 0, "参数或 ref 非法时不得触发 onLongWork");
 });

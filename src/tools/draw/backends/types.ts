@@ -5,7 +5,7 @@ export type DrawMultiLayout = "left_right" | "top_bottom" | "foreground_backgrou
 export type DrawMultiFraming = "normal" | "wide" | "very_wide";
 /** 双人整体水平落位 5 档阶梯：left ↔ center_left ↔ center ↔ center_right ↔ right */
 export type DrawMultiPlacement = "left" | "center_left" | "center" | "center_right" | "right";
-export type DrawRatio = "1:1" | "3:4" | "4:3" | "2:3" | "3:2" | "9:16" | "16:9";
+export type DrawRatio = "1:1" | "3:4" | "4:3" | "2:3" | "3:2" | "9:16" | "16:9" | "9:21";
 export type DrawWorkingVariant = "draw" | "draw_fast" | "draw_interaction";
 
 export interface DrawLoraRef {
@@ -88,7 +88,7 @@ export interface DrawBackend {
   readonly loraFamily: string;
   /** 本后端缺省使用的底模文件名（未显式传 modelFile 时使用） */
   readonly defaultModelFile: string;
-  /** 本底模的 7 种比例对应宽高（像素，必须为 8 的倍数） */
+  /** 本底模的 8 种比例对应宽高（像素，必须为 8 的倍数） */
   readonly ratioSizes: Readonly<Record<DrawRatio, readonly [number, number]>>;
   readonly capabilities: DrawCapabilities;
   /** 可选：本后端额外自定义加载节点的模型清单映射（class_type → required 字段名数组），与内置默认表合并 */

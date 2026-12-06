@@ -14,10 +14,11 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readCredentialFile, type ModelsFile, type ProviderConfig } from "../../model/config.ts";
-import { runGeminiChannel } from "./gemini.ts";
+import { GEMINI_UNSUPPORTED_RATIO_MESSAGE, runGeminiChannel } from "./gemini.ts";
 import { runGptChannel } from "./gpt.ts";
 import { DrawRemoteError, isValidHttpUrl } from "./types.ts";
 import type {
+  DrawRemoteAspectRatio,
   DrawRemoteChannelRequest,
   DrawRemotePreflightRequest,
   DrawRemoteProviderId,
@@ -71,6 +72,13 @@ export function validateDrawRemoteInput(provider: DrawRemoteProviderId, rawPromp
   return prompt;
 }
 
+/** gemini 不支持 9:21：同步阶段即拒（submitted=false，不锁轮）；gpt 忽略比例，wan / qwen 支持。 */
+export function assertAspectRatioSupported(provider: DrawRemoteProviderId, aspectRatio: DrawRemoteAspectRatio): void {
+  if (provider === "gemini" && aspectRatio === "9:21") {
+    throw new DrawRemoteError(provider, "prompt", GEMINI_UNSUPPORTED_RATIO_MESSAGE, false);
+  }
+}
+
 /**
  * 同步预检（不发任何网络请求）：四通道统一校验 prompt/参考图上限、models.json provider 与合法 baseUrl，
  * 以及 auth.json 存在非空 API key。所有 JSON 读取异常均吞掉原文统一报 unconfigured。
@@ -78,6 +86,7 @@ export function validateDrawRemoteInput(provider: DrawRemoteProviderId, rawPromp
 export function preflightDrawRemote(request: DrawRemotePreflightRequest): string {
   const { provider } = request;
   const prompt = validateDrawRemoteInput(provider, request.prompt, request.imagesCount);
+  if (request.aspectRatio !== undefined) assertAspectRatioSupported(provider, request.aspectRatio);
   const providerId = DRAW_REMOTE_PROVIDER_IDS[provider];
   const config = readProviderConfig(request.modelsPath, providerId, provider);
   const authPath = request.credentialsPath ?? join(dirname(request.modelsPath), "auth.json");

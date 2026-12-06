@@ -521,6 +521,31 @@ test("DRAW_REMOTE_PROVIDER_IDS：gpt 指向 cliproxyapi-codex，gemini 指向 cl
 // gemini：标准 Gemini Generative Language API 契约
 // =====================================================================
 
+test("gemini：9:21 在任何 HTTP 请求与 onSubmitted 之前 fail-closed（DrawRemoteError submitted=false，不调 fetch）", async (t) => {
+  const ws = workspace();
+  t.after(() => ws.cleanup());
+  const submitted = submitTracker();
+  const fetch = fakeFetch(() => jsonResponse({ candidates: [{ content: { parts: [] } }] }));
+  await assert.rejects(
+    generateGeminiImage({ ...geminiBase(ws), aspectRatio: "9:21", onSubmitted: submitted.hook, fetchImpl: fetch.impl }),
+    (error: unknown) => {
+      assert.ok(error instanceof DrawRemoteError);
+      assert.equal(error.provider, "gemini");
+      assert.equal(error.submitted, false);
+      assert.match(error.message, /9:21/);
+      return true;
+    },
+  );
+  assert.equal(submitted.count(), 0);
+  assert.equal(fetch.calls.length, 0);
+  // 经 runDrawRemote 的 gemini 通道同样在请求前被拒
+  await assert.rejects(
+    runDrawRemote(runRequest(ws, { provider: "gemini", model: "gemini-3.1-flash-image", aspectRatio: "9:21", fetchImpl: fetch.impl })),
+    (error: unknown) => error instanceof DrawRemoteError && error.submitted === false,
+  );
+  assert.equal(fetch.calls.length, 0);
+});
+
 test("gemini：标准 /models/<model>:generateContent + x-goog-api-key，支持 inlineData/inline_data、去尾斜杠与前导 models/ 剥除", async (t) => {
   const ws = workspace();
   t.after(() => ws.cleanup());
@@ -1121,6 +1146,7 @@ test("qwen / wan：aspect_ratio 映射成 1K 计费档内的高清像素 size（
     "4:3": "1440*1080",
     "9:16": "1080*1920",
     "16:9": "1920*1080",
+    "9:21": "864*2016",
   };
   const fetch = dashScopeOk();
   const generations = () => fetch.calls.filter((call) => call.url === WAN_GENERATION);
