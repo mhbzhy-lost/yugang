@@ -54,8 +54,8 @@
       "seed": 1234567,
       "steps": 40,
       "cfg": 4.5,
-      "sampler_name": "dpmpp_2m",
-      "scheduler": "sgm_uniform",
+      "sampler_name": "res_2s",
+      "scheduler": "beta57",
       "denoise": 1,
       "model": [
         "101",
@@ -172,8 +172,8 @@
       "seed": 0,
       "steps": 22,
       "cfg": 3.0,
-      "sampler_name": "dpmpp_2m",
-      "scheduler": "sgm_uniform",
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
       "denoise": 0.36
     }
   },

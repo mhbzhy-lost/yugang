@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 /**
  * anima3.8b（DeltaMix 3.8B V8）专属双人 RS 区域构图管线：仅与本目录 index.ts 协作，严禁被其它后端 import。
- * V8 无 ModelSamplingAuraFlow shift 节点，采样器直连 baseModel / s2ModelSrc。
+ * 保留 ModelSamplingAuraFlow "98"(shift 6) / "99"(shift 3.5)，采样器经 shift 节点取模型。
  */
 import type { Graph, Link, Node } from "../../engine.ts";
 import type {
@@ -706,9 +706,8 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     s2ClipSrc = ["2", 0];
   }
 
-  // V8 无 shift：删除单人模板自带的 ModelSamplingAuraFlow "98"/"99"，采样器直连 baseModel / s2ModelSrc
-  delete g["98"];
-  delete g["99"];
+  g["98"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: baseModel, shift: 6 } };
+  g["99"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: s2ModelSrc, shift: 3.5 } };
 
   const stripScoreTags = input.promptProfile?.stripScoreTags;
   const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile, input.qualityBoost);
@@ -778,7 +777,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["11"] = {
     class_type: "RSMultiCharacterSampler",
     inputs: {
-      model: baseModel,
+      model: ["98", 0],
       clip: baseClip,
       vae: ["3", 0],
       character_pipe: ["305", 0],
@@ -821,7 +820,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["27"] = {
     class_type: "KSampler",
     inputs: {
-      model: s2ModelSrc,
+      model: ["99", 0],
       positive: ["25", 0],
       negative: ["26", 0],
       latent_image: ["24", 0],
@@ -842,7 +841,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       negativeLink: ["26", 0],
       vaeLink: ["3", 0],
       outNode: "38",
-      modelLink: s2ModelSrc,
+      modelLink: ["99", 0],
     });
     g["199"].inputs.steps = 10;
     g["199"].inputs.cfg = 4.2;

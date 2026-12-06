@@ -3,8 +3,8 @@
  *
  * 「一模型一独立管线」：本目录（index.ts / regional-multi.ts / *.json）自包含 V8 的全部构图与采样参数，
  * 严禁被其它后端 import，也严禁 import 其它后端目录；仅允许复用 `../anima-primitives.ts` 的无状态纯函数。
- * - 无 ModelSamplingAuraFlow shift 节点：HaDeS / 采样器直连角色 LoRA 输出；
- * - 作者 V8 正负向词（res_2s/beta57，fast 走 dpmpp_2m/sgm_uniform）；
+ * - ModelSamplingAuraFlow shift 节点 "98"(shift 6) / "99"(shift 3.5)：HaDeS 与初采样经 "98"，Stage 2 / fast 二次采样 / Stage 2b / FaceDetailer 经 "99"；
+ * - 作者 V8 正负向词（res_2s/beta57；fast 初采样 er_sde/beta57，精修一律 er_sde/simple）；
  * - 正常模式：Stage 2a（1.4x 超分精修）一次；HD 模式：Stage 2a + Stage 2b（累计 1.96x），不再叠加像素超分；
  * - single（远景小脸 FaceDetailer）/ fast / ref / multi（RS 注意力区域隔离）。
  */
@@ -140,7 +140,7 @@ interface Stage2bOptions {
   readonly vaeLink: Link;
   readonly outNode: string;
   readonly seed?: number;
-  /** Stage 2b 采样器模型来源（V8 无 shift 节点，由调用方传直连模型）。 */
+  /** Stage 2b 采样器模型来源；默认取 shift=3.5 的 "99"。 */
   readonly modelLink?: Link;
 }
 
@@ -163,24 +163,13 @@ function applyStage2b(g: Graph, opts: Stage2bOptions): void {
       seed: opts.seed ?? randomBytes(4).readUInt32BE(),
       steps: 14,
       cfg: 3.0,
-      sampler_name: "dpmpp_2m",
-      scheduler: "sgm_uniform",
+      sampler_name: "er_sde",
+      scheduler: "simple",
       denoise: 0.24,
     },
   };
   g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: opts.vaeLink } };
   g[opts.outNode].inputs.images = ["200", 0];
-}
-
-/** V8 无 shift 节点：删除模板 ModelSamplingAuraFlow "98"/"99"，所有下游 model 改直连 modelLink；不动任何采样器参数。 */
-function stripShiftNodes(g: Graph, modelLink: Link): void {
-  for (const node of Object.values(g)) {
-    for (const [key, value] of Object.entries(node.inputs)) {
-      if (Array.isArray(value) && (value[0] === "98" || value[0] === "99") && value[1] === 0) node.inputs[key] = modelLink;
-    }
-  }
-  delete g["98"];
-  delete g["99"];
 }
 
 const DETAILER_CROP_FACTOR = 2.0;
@@ -246,8 +235,8 @@ function applyConditionalFaceDetailer(g: Graph, opts: FaceDetailerOptions): void
       seed: opts.seed ?? randomBytes(4).readUInt32BE(),
       steps: 18,
       cfg: 3.0,
-      sampler_name: "dpmpp_2m",
-      scheduler: "sgm_uniform",
+      sampler_name: "er_sde",
+      scheduler: "simple",
       positive: ["212", 0],
       negative: opts.negativeLink,
       denoise: 0.34,
@@ -380,16 +369,16 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   }
   if (args.fast === true) {
     graph["7"].inputs.steps = 22;
-    graph["7"].inputs.sampler_name = "dpmpp_2m";
-    graph["7"].inputs.scheduler = "sgm_uniform";
+    graph["7"].inputs.sampler_name = "er_sde";
+    graph["7"].inputs.scheduler = "beta57";
     // fast：Stage 2 不做像素超分，直接在 Stage 1 latent 上原分辨率低降噪二次采样；删除无用超分与中间编解码节点防断链。
     Object.assign(graph["72"].inputs, {
       latent_image: ["7", 0] as Link,
       steps: 8,
       cfg: 3.0,
       denoise: 0.28,
-      sampler_name: "dpmpp_2m",
-      scheduler: "sgm_uniform",
+      sampler_name: "er_sde",
+      scheduler: "simple",
     });
     for (const id of ["43", "90", "91", "92", "70"]) delete graph[id];
   } else if (args.hd === true) {
@@ -399,10 +388,13 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
       negativeLink: ["5", 0],
       vaeLink: ["3", 0],
       outNode: "9",
-      modelLink: modelOut,
+      modelLink: ["99", 0],
     });
   }
-  stripShiftNodes(graph, modelOut);
+  graph["98"].inputs.model = modelOut;
+  graph["99"].inputs.model = modelOut;
+  graph["101"].inputs.model = ["98", 0];
+  graph["72"].inputs.model = ["99", 0];
   return graph;
 }
 
@@ -528,7 +520,9 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const passPositive = [qualityPrefix, normCommon, passDesc, styleSuffix, args.bypass].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
-  const passModelLink: Link = passModel;
+  g["98"].inputs.model = passModel;
+  g["99"].inputs.model = passModel;
+  const passModelLink: Link = ["99", 0];
   Object.assign(g["72"].inputs, { model: passModelLink, seed: passSeed });
   const hd = args.hd === true;
   if (hd) {
@@ -554,7 +548,6 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     modelLink: passModelLink,
     imageScale: hd ? STAGE2B_CUMULATIVE_SCALE : STAGE2A_CUMULATIVE_SCALE,
   });
-  stripShiftNodes(g, passModel);
   return g;
 }
 
@@ -631,7 +624,9 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   } else {
     delete g["4"];
   }
-  const passModelLink: Link = modelOut;
+  g["98"].inputs.model = modelOut;
+  g["99"].inputs.model = modelOut;
+  const passModelLink: Link = ["99", 0];
   g["11"].inputs.model = ["101", 0];
   g["27"].inputs.model = passModelLink;
   for (const id of ["7", "8", "25", "26"]) g[id].inputs.clip = clipOut;
@@ -669,7 +664,6 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     roleInject: multiSubject ? undefined : roleInject,
     imageScale: hd ? STAGE2B_CUMULATIVE_SCALE : STAGE2A_CUMULATIVE_SCALE,
   });
-  stripShiftNodes(g, modelOut);
   return g;
 }
 
