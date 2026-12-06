@@ -28,7 +28,12 @@ test("内置 8 个底模全部可解析且精确映射到对应后端族与模�
   assert.equal(v8?.backendId, "anima3.8b");
   assert.equal(v8?.file, "DeltaMix 3.8B V8.safetensors");
   assert.equal(v8?.label, "DeltaMix 3.8B V8");
-  assert.deepEqual(v8?.promptProfile, { stripScoreTags: false });
+  assert.deepEqual(v8?.promptProfile, {
+    qualityPrefix: "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
+    styleSuffix: "",
+    negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands",
+    stripScoreTags: false,
+  });
 
   const v9 = resolveDrawModel("DeltaMix 3.8B V9");
   assert.equal(v9?.key, "DeltaMix 3.8B V9");

@@ -228,6 +228,8 @@ interface Stage2bOptions {
   readonly vaeLink: Link;
   readonly outNode: string;
   readonly seed?: number;
+  /** Stage 2b 采样器模型来源；默认取 shift=3.5 的 "99"，disableShift 时由调用方传直连模型。 */
+  readonly modelLink?: Link;
 }
 
 /** 默认二阶小步精修：在 Stage 2a (1.4x) 解码图上再放大 1.4x（累计边长 1.96x，远离 3x latent 红线）+ 低降噪 0.24 扩散精修。 */
@@ -239,7 +241,7 @@ function applyStage2b(g: Graph, opts: Stage2bOptions): void {
   g["199"] = {
     class_type: "KSampler",
     inputs: {
-      model: ["99", 0],
+      model: opts.modelLink ?? ["99", 0],
       positive: opts.positiveLink,
       negative: opts.negativeLink,
       latent_image: ["198", 0],
@@ -253,6 +255,18 @@ function applyStage2b(g: Graph, opts: Stage2bOptions): void {
   };
   g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: opts.vaeLink } };
   g[opts.outNode].inputs.images = ["200", 0];
+}
+
+/** disableShift：删除 ModelSamplingAuraFlow "98"/"99"，所有下游 model 改直连 modelLink；不动任何采样器参数。 */
+function bypassShiftNodes(g: Graph, disableShift: boolean | undefined, modelLink: Link): void {
+  if (disableShift !== true) return;
+  for (const node of Object.values(g)) {
+    for (const [key, value] of Object.entries(node.inputs)) {
+      if (Array.isArray(value) && (value[0] === "98" || value[0] === "99") && value[1] === 0) node.inputs[key] = modelLink;
+    }
+  }
+  delete g["98"];
+  delete g["99"];
 }
 
 const DETAILER_CROP_FACTOR = 2.0;
@@ -279,6 +293,7 @@ interface FaceDetailerOptions {
   readonly qualityPrefix: string;
   readonly roleInject?: string;
   readonly seed?: number;
+  readonly modelLink?: Link;
 }
 
 /** 仅对远景小脸（面积 < 4%）触发局部低降噪重绘，特写大脸自动跳过；局部正向严禁混入全身/背景 tag。 */
@@ -308,7 +323,7 @@ function applyConditionalFaceDetailer(g: Graph, opts: FaceDetailerOptions): void
     class_type: "FaceDetailer",
     inputs: {
       image,
-      model: ["99", 0],
+      model: opts.modelLink ?? ["99", 0],
       clip: opts.clipLink,
       vae: opts.vaeLink,
       guide_size: 512,
@@ -415,6 +430,7 @@ interface DirectBuildInput {
   modelFile?: string;
   loraMode?: AnimaLoraMode;
   promptProfile?: DrawPromptProfile;
+  disableShift?: boolean;
 }
 
 /** 内部直出/fast/ref/ref+fast 构图器：支持仅 inject 降级角色（role.lora 为 undefined）。 */
@@ -437,16 +453,20 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["4"].inputs.text = joinPromptSegments([quality4, args.bypass, args.bypassP, directBody]);
   graph["71"].inputs.text = joinPromptSegments([quality71, args.bypass, args.bypassP, directBody]);
   graph["5"].inputs.text = neg;
+  let modelOut: Link = ["1", 0];
   if (args.style) {
     graph["88"] = loraLoader(["1", 0], ["2", 0], args.style.file, args.style.weight, loraMode);
-    for (const id of ["98", "99"]) graph[id].inputs.model = ["88", 0];
+    modelOut = ["88", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["88", 1];
   }
   if (args.role?.lora) {
     const up: { model: Link; clip: Link } = args.style ? { model: ["88", 0], clip: ["88", 1] } : { model: ["1", 0], clip: ["2", 0] };
     graph["93"] = loraLoader(up.model, up.clip, args.role.lora.file, args.role.lora.weight, loraMode);
-    for (const id of ["98", "99"]) graph[id].inputs.model = ["93", 0];
+    modelOut = ["93", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["93", 1];
+  }
+  if (args.disableShift !== true) {
+    for (const id of ["98", "99"]) graph[id].inputs.model = modelOut;
   }
   if (args.ref) {
     const inputName = args.ref.inputName;
@@ -456,7 +476,7 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     graph["7"].inputs.latent_image = ["20", 0];
     graph["7"].inputs.denoise = args.ref.strength;
     // ref 模式初采样 shift 标定为 3.5，防止 shift=6 把 denoise=0.45 的起始 σ 推高导致偏离参考图
-    graph["98"].inputs.shift = 3.5;
+    if (args.disableShift !== true) graph["98"].inputs.shift = 3.5;
     if (args.fast !== true) graph["7"].inputs.steps = 38;
     delete graph["6"];
   }
@@ -474,8 +494,10 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
       negativeLink: ["5", 0],
       vaeLink: ["3", 0],
       outNode: "9",
+      modelLink: args.disableShift === true ? modelOut : undefined,
     });
   }
+  bypassShiftNodes(graph, args.disableShift, modelOut);
   applyHd(graph, args.hd, "9");
   return graph;
 }
@@ -536,6 +558,7 @@ interface MultiBuildInput {
   modelFile?: string;
   loraMode?: AnimaLoraMode;
   promptProfile?: DrawPromptProfile;
+  disableShift?: boolean;
 }
 
 function buildMultiGraph(args: MultiBuildInput): Graph {
@@ -603,14 +626,16 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const passPositive = [qualityPrefix, args.bypass, normCommon, passDesc, styleSuffix].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
-  g["99"].inputs.model = passModel;
-  Object.assign(g["72"].inputs, { model: ["99", 0], seed: passSeed });
+  const passModelLink: Link = args.disableShift === true ? passModel : ["99", 0];
+  if (args.disableShift !== true) g["99"].inputs.model = passModel;
+  Object.assign(g["72"].inputs, { model: passModelLink, seed: passSeed });
   applyStage2b(g, {
     upscaleLoaderId: "21",
     positiveLink: ["71", 0],
     negativeLink: ["74", 0],
     vaeLink: ["10", 0],
     outNode: "38",
+    modelLink: passModelLink,
   });
   // 双人模式初采样 RSMultiCharacterSampler 保留 dpmpp_2m/sgm_uniform（待真机 /object_info 确认支持 er_sde/simple 后再切换）；
   // 双人 FaceDetailer 局部正向严禁混入两个角色冲突的外貌 tag（避免瞳色/发色互串），仅保留质量前缀与面部细节词。
@@ -622,7 +647,9 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     vaeLink: ["10", 0],
     outNode: "38",
     qualityPrefix,
+    modelLink: passModelLink,
   });
+  bypassShiftNodes(g, args.disableShift, passModel);
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -659,6 +686,7 @@ interface SingleBuildInput {
   modelFile?: string;
   loraMode?: AnimaLoraMode;
   promptProfile?: DrawPromptProfile;
+  disableShift?: boolean;
 }
 
 function buildSingleGraph(args: SingleBuildInput): Graph {
@@ -701,10 +729,13 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   } else {
     delete g["4"];
   }
-  g["98"].inputs.model = modelOut;
-  g["99"].inputs.model = modelOut;
+  if (args.disableShift !== true) {
+    g["98"].inputs.model = modelOut;
+    g["99"].inputs.model = modelOut;
+  }
+  const passModelLink: Link = args.disableShift === true ? modelOut : ["99", 0];
   g["11"].inputs.model = ["101", 0];
-  g["27"].inputs.model = ["99", 0];
+  g["27"].inputs.model = passModelLink;
   for (const id of ["7", "8", "25", "26"]) g[id].inputs.clip = clipOut;
   g["7"].inputs.text = positive;
   g["8"].inputs.text = neg;
@@ -722,11 +753,13 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     negativeLink: ["26", 0],
     vaeLink: ["3", 0],
     outNode: "38",
+    modelLink: passModelLink,
   });
   applyConditionalFaceDetailer(g, {
     width: args.width,
     height: args.height,
     clipLink: clipOut,
+    modelLink: passModelLink,
     negativeLink: ["26", 0],
     vaeLink: ["3", 0],
     outNode: "38",
@@ -734,6 +767,7 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     // 多主体（双人/多人）传单一角色 LoRA 时，绝不把单角色特征词刷进所有检出人脸（防另一人变同脸）
     roleInject: multiSubject ? undefined : roleInject,
   });
+  bypassShiftNodes(g, args.disableShift, modelOut);
   applyHd(g, args.hd, "38");
   return g;
 }
@@ -780,6 +814,8 @@ export interface AnimaFamilyBackendOptions {
   readonly defaultModelFile: string;
   readonly loraMode: AnimaLoraMode;
   readonly allowMulti: boolean;
+  /** 仅 anima3.8b 为 true：去掉 ModelSamplingAuraFlow shift 节点，模型直连采样器；2.9b / 2b 保持模板 98/99。 */
+  readonly disableShift?: boolean;
 }
 
 export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): DrawBackend {
@@ -825,6 +861,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           modelFile,
           loraMode: options.loraMode,
           promptProfile: request.promptProfile,
+          disableShift: options.disableShift,
         });
         return {
           graph,
@@ -864,6 +901,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
             modelFile,
             loraMode: options.loraMode,
             promptProfile: request.promptProfile,
+            disableShift: options.disableShift,
           },
           REGIONAL_MULTI_DEPS,
         );
@@ -908,6 +946,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           modelFile,
           loraMode: options.loraMode,
           promptProfile: request.promptProfile,
+          disableShift: options.disableShift,
         });
         return {
           graph,
@@ -935,6 +974,7 @@ export function createAnimaFamilyBackend(options: AnimaFamilyBackendOptions): Dr
           modelFile,
           loraMode: options.loraMode,
           promptProfile: request.promptProfile,
+          disableShift: options.disableShift,
         });
         return {
           graph,
@@ -962,4 +1002,5 @@ export const anima38bBackend: DrawBackend = createAnimaFamilyBackend({
   defaultModelFile: "DeltaMix 3.8B V8.safetensors",
   loraMode: "remap",
   allowMulti: true,
+  disableShift: true,
 });

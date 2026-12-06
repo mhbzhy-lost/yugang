@@ -196,18 +196,16 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.outputType, "output");
   assert.equal(singleWithLora.deadline, 1_500_000);
   assert.equal(singleWithLora.graph["4"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.equal(singleWithLora.graph["98"]?.class_type, "ModelSamplingAuraFlow");
-  assert.equal(singleWithLora.graph["98"]?.inputs.shift, 6);
-  assert.deepEqual(singleWithLora.graph["98"]?.inputs.model, ["4", 0]);
-  assert.equal(singleWithLora.graph["99"]?.class_type, "ModelSamplingAuraFlow");
-  assert.equal(singleWithLora.graph["99"]?.inputs.shift, 3.5);
-  assert.deepEqual(singleWithLora.graph["99"]?.inputs.model, ["4", 0]);
+  // anima3.8b 已去掉 ModelSamplingAuraFlow shift 节点：HaDeS 直连角色 LoRA 输出
+  assert.equal(singleWithLora.graph["98"], undefined);
+  assert.equal(singleWithLora.graph["99"], undefined);
   assert.equal(singleWithLora.graph["101"]?.class_type, "HaDeSAnimaAttentionGuidance");
-  assert.deepEqual(singleWithLora.graph["101"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(singleWithLora.graph["101"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(singleWithLora.graph["27"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(singleWithLora.graph["199"]?.inputs.model, ["4", 0]);
   assert.equal(singleWithLora.graph["101"]?.inputs.only_anima, true);
   assert.equal(singleWithLora.graph["101"]?.inputs.nag_scale, 3.0);
   assert.deepEqual(singleWithLora.graph["11"]?.inputs.model, ["101", 0]);
-  assert.deepEqual(singleWithLora.graph["27"]?.inputs.model, ["99", 0]);
   assert.equal(singleWithLora.graph["11"]?.inputs.sampler_name, "res_2s");
   assert.equal(singleWithLora.graph["11"]?.inputs.scheduler, "beta57");
   assert.equal(singleWithLora.graph["11"]?.inputs.steps, 40);
@@ -227,10 +225,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   });
   assert.equal(singleDegraded.stageNodes, undefined);
   assert.equal(singleDegraded.graph["4"], undefined);
-  assert.deepEqual(singleDegraded.graph["98"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(singleDegraded.graph["99"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(singleDegraded.graph["11"]?.inputs.model, ["101", 0]);
-  assert.deepEqual(singleDegraded.graph["27"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(singleDegraded.graph["101"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(singleDegraded.graph["27"]?.inputs.model, ["1", 0]);
   assert.deepEqual(singleDegraded.graph["7"]?.inputs.clip, ["2", 0]);
   assert.ok(String(singleDegraded.graph["7"]?.inputs.text).includes("claude_girl, orange hair"));
   assert.ok(String(singleDegraded.graph["25"]?.inputs.text).includes("claude_girl, orange hair"));
@@ -262,13 +258,13 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(fastWithLora.graph["72"]?.inputs.denoise, 0.28);
   assert.equal(fastWithLora.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(fastWithLora.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
-  assert.deepEqual(fastWithLora.graph["98"]?.inputs.model, ["93", 0]);
-  assert.deepEqual(fastWithLora.graph["99"]?.inputs.model, ["93", 0]);
-  assert.deepEqual(fastWithLora.graph["101"]?.inputs.model, ["98", 0]);
+  assert.equal(fastWithLora.graph["98"], undefined);
+  assert.equal(fastWithLora.graph["99"], undefined);
+  assert.deepEqual(fastWithLora.graph["101"]?.inputs.model, ["93", 0]);
   assert.deepEqual(fastWithLora.graph["7"]?.inputs.model, ["101", 0]);
   assert.equal(fastWithLora.graph["7"]?.inputs.sampler_name, "er_sde");
   assert.equal(fastWithLora.graph["7"]?.inputs.scheduler, "beta57");
-  assert.deepEqual(fastWithLora.graph["72"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(fastWithLora.graph["72"]?.inputs.model, ["93", 0]);
   assert.ok(String(fastWithLora.graph["5"]?.inputs.text).includes("sketch"));
 
   const fastDegraded = anima38bBackend.buildGraph({
@@ -305,7 +301,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(refNormal.graph["7"]?.inputs.steps, 38);
   assert.equal(refNormal.graph["7"]?.inputs.sampler_name, "res_2s");
   assert.equal(refNormal.graph["7"]?.inputs.scheduler, "beta57");
-  assert.equal(refNormal.graph["98"]?.inputs.shift, 3.5);
+  assert.equal(refNormal.graph["98"], undefined);
+  assert.deepEqual(refNormal.graph["101"]?.inputs.model, ["1", 0]);
   assert.equal(refNormal.graph["93"], undefined);
   assert.ok(String(refNormal.graph["4"]?.inputs.text).includes("claude_girl, orange hair"));
 
@@ -650,8 +647,7 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
   assert.equal(gSingleStyleOnly.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(gSingleStyleOnly.graph["88"]?.inputs.text, "<lora:HSR Anima.safetensors:0.7>");
   assert.equal(gSingleStyleOnly.graph["4"], undefined);
-  assert.deepEqual(gSingleStyleOnly.graph["98"]?.inputs.model, ["88", 0]);
-  assert.deepEqual(gSingleStyleOnly.graph["99"]?.inputs.model, ["88", 0]);
+  assert.deepEqual(gSingleStyleOnly.graph["101"]?.inputs.model, ["88", 0]);
   assert.deepEqual(gSingleStyleOnly.graph["7"]?.inputs.clip, ["88", 1]);
   assert.deepEqual(gSingleStyleOnly.graph["212"]?.inputs.clip, ["88", 1]);
 
@@ -668,7 +664,7 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
   assert.equal(gSingleStyleAndRole.graph["88"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.deepEqual(gSingleStyleAndRole.graph["4"]?.inputs.model, ["88", 0]);
   assert.deepEqual(gSingleStyleAndRole.graph["4"]?.inputs.clip, ["88", 1]);
-  assert.deepEqual(gSingleStyleAndRole.graph["98"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSingleStyleAndRole.graph["101"]?.inputs.model, ["4", 0]);
   assert.deepEqual(gSingleStyleAndRole.graph["7"]?.inputs.clip, ["4", 1]);
 });
 
@@ -683,7 +679,7 @@ test("非 fast 模式接入 Stage 2b 1.4x 二段扩散且三模式 pos/neg/vae �
   assert.equal(gSingle.graph["199"]?.class_type, "KSampler");
   assert.equal(gSingle.graph["199"]?.inputs.denoise, 0.24);
   assert.equal(gSingle.graph["199"]?.inputs.steps, 14);
-  assert.deepEqual(gSingle.graph["199"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(gSingle.graph["199"]?.inputs.model, ["1", 0]);
   assert.deepEqual(gSingle.graph["199"]?.inputs.positive, ["25", 0]);
   assert.deepEqual(gSingle.graph["199"]?.inputs.negative, ["26", 0]);
   assert.deepEqual(gSingle.graph["198"]?.inputs.vae, ["3", 0]);
@@ -766,7 +762,7 @@ test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、
   assert.deepEqual(gSingle.graph["213"]?.inputs.detailer_hook, ["211", 0]);
   assert.deepEqual(gSingle.graph["213"]?.inputs.bbox_detector, ["210", 0]);
   assert.deepEqual(gSingle.graph["213"]?.inputs.positive, ["212", 0]);
-  assert.deepEqual(gSingle.graph["213"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.model, ["1", 0]);
   assert.equal(gSingle.graph["213"]?.inputs.denoise, 0.34);
   assert.equal(gSingle.graph["213"]?.inputs.feather, 32);
   assert.deepEqual(gSingle.graph["96"]?.inputs.image, ["213", 0]);
@@ -839,8 +835,11 @@ test("buildQualityAbGraphs：全阶段固定 seed 可复现，且 baseline 与 c
   assert.equal(pairA.candidate["199"]?.inputs.seed, 4244);
   assert.equal(pairA.candidate["213"]?.inputs.seed, 4245);
   assert.equal(pairA.candidate["23"]?.inputs.scale_by, 0.35);
-  assert.equal(pairA.candidate["98"]?.class_type, "ModelSamplingAuraFlow");
+  // anima3.8b 不挂 shift 节点：HaDeS 直连 UNETLoader
+  assert.equal(pairA.candidate["98"], undefined);
+  assert.equal(pairA.candidate["99"], undefined);
   assert.equal(pairA.candidate["101"]?.class_type, "HaDeSAnimaAttentionGuidance");
+  assert.deepEqual(pairA.candidate["101"]?.inputs.model, ["1", 0]);
   assert.equal(pairA.candidate["199"]?.class_type, "KSampler");
   assert.equal(pairA.candidate["213"]?.class_type, "FaceDetailer");
 });

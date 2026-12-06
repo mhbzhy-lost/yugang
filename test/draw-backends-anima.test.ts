@@ -161,6 +161,109 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   );
 });
 
+test("anima3.8b 四模式均不挂 ModelSamplingAuraFlow 且无断链；anima2.9b / anima2b 仍保留 shift=6 / 3.5", () => {
+  const hasBrokenLinks = (g: Record<string, { class_type: string; inputs: Record<string, unknown> }>): string[] => {
+    const broken: string[] = [];
+    for (const [id, node] of Object.entries(g)) {
+      for (const [key, value] of Object.entries(node.inputs)) {
+        if (Array.isArray(value) && typeof value[0] === "string" && g[value[0]] === undefined) broken.push(`${id}.${key} -> ${value[0]}`);
+      }
+    }
+    return broken;
+  };
+  const shiftNodes = (g: Record<string, { class_type: string }>): string[] =>
+    Object.entries(g).filter(([, n]) => n.class_type === "ModelSamplingAuraFlow").map(([id]) => id);
+
+  const role = { inject: "claude_girl", lora: { file: "claude.safetensors", weight: 1 } };
+  const refInputName = "yugang-ref-12345678-1234-1234-1234-1234567890ab.png";
+  const cases = {
+    single: anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, seed: 1, role }),
+    fast: anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false, seed: 1, role }),
+    ref: anima38bBackend.buildGraph({ mode: "ref", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, seed: 1, refInputName, role }),
+    multi: anima38bBackend.buildGraph({
+      mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: false, seed: 1,
+      parts: [{ text: "reading", role }, { text: "tea", role: { inject: "aigirls", lora: { file: "aigirls.safetensors", weight: 1 } } }],
+    }),
+  } as const;
+  for (const [mode, built] of Object.entries(cases)) {
+    assert.deepEqual(shiftNodes(built.graph), [], `anima3.8b ${mode} 不应含 ModelSamplingAuraFlow`);
+    assert.deepEqual(hasBrokenLinks(built.graph), [], `anima3.8b ${mode} 存在断链`);
+    for (const id of built.stageMap ? Object.values(built.stageMap).flat() : built.stageNodes ?? []) assert.ok(built.graph[id!], `stageMap 引用了不存在的节点 ${id}`);
+  }
+  // single：HaDeS / pass / Stage 2b / FaceDetailer 直连角色 LoRA 输出，采样参数未变
+  assert.deepEqual(cases.single.graph["101"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(cases.single.graph["11"]?.inputs.model, ["101", 0]);
+  assert.deepEqual(cases.single.graph["27"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(cases.single.graph["199"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(cases.single.graph["213"]?.inputs.model, ["4", 0]);
+  assert.equal(cases.single.graph["11"]?.inputs.sampler_name, "res_2s");
+  assert.equal(cases.single.graph["11"]?.inputs.scheduler, "beta57");
+  assert.equal(cases.single.graph["11"]?.inputs.steps, 40);
+  assert.equal(cases.single.graph["11"]?.inputs.cfg, 4.5);
+  assert.equal(cases.single.graph["10"]?.inputs.width, 912);
+  assert.equal(cases.single.graph["10"]?.inputs.height, 1216);
+  assert.equal(cases.single.graph["27"]?.inputs.denoise, 0.36);
+  assert.equal(cases.single.graph["199"]?.inputs.denoise, 0.24);
+  // fast：HaDeS 与 pass 直连；ref：直连且 denoise=0.45 / steps=38 不变
+  assert.deepEqual(cases.fast.graph["101"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(cases.fast.graph["72"]?.inputs.model, ["93", 0]);
+  assert.equal(cases.fast.graph["7"]?.inputs.sampler_name, "er_sde");
+  assert.equal(cases.fast.graph["7"]?.inputs.steps, 28);
+  assert.equal(cases.fast.graph["7"]?.inputs.cfg, 4.5);
+  assert.equal(cases.fast.graph["6"]?.inputs.width, 912);
+  assert.equal(cases.fast.graph["6"]?.inputs.height, 1216);
+  assert.deepEqual(cases.ref.graph["101"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(cases.ref.graph["72"]?.inputs.model, ["93", 0]);
+  assert.equal(cases.ref.graph["7"]?.inputs.denoise, 0.45);
+  assert.equal(cases.ref.graph["7"]?.inputs.steps, 38);
+  assert.equal(cases.ref.graph["7"]?.inputs.sampler_name, "res_2s");
+  assert.equal(cases.ref.graph["7"]?.inputs.scheduler, "beta57");
+  // multi：RS 采样器直连 baseModel，pass / Stage 2b 直连 s2ModelSrc
+  assert.equal(cases.multi.graph["11"]?.class_type, "RSMultiCharacterSampler");
+  assert.deepEqual(cases.multi.graph["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(cases.multi.graph["27"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(cases.multi.graph["199"]?.inputs.model, ["1", 0]);
+  assert.equal(cases.multi.graph["11"]?.inputs.width, 1216);
+  assert.equal(cases.multi.graph["11"]?.inputs.height, 912);
+  assert.equal(cases.multi.graph["11"]?.inputs.cfg, 4.5);
+
+  // 2.9b / 2b 不传 disableShift：模板 98/99 仍在，shift=6 / 3.5 原样
+  for (const backend of [anima29bBackend, anima2bBackend]) {
+    const single = backend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, role: ROLE });
+    assert.deepEqual(shiftNodes(single.graph), ["98", "99"], `${backend.id} single 应保留 98/99`);
+    assert.equal(single.graph["98"]?.inputs.shift, 6);
+    assert.equal(single.graph["99"]?.inputs.shift, 3.5);
+    assert.deepEqual(single.graph["101"]?.inputs.model, ["98", 0]);
+    assert.deepEqual(single.graph["27"]?.inputs.model, ["99", 0]);
+    assert.deepEqual(single.graph["199"]?.inputs.model, ["99", 0]);
+    assert.deepEqual(hasBrokenLinks(single.graph), []);
+    const fast = backend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false, role: ROLE });
+    assert.deepEqual(shiftNodes(fast.graph), ["98", "99"], `${backend.id} fast 应保留 98/99`);
+    assert.equal(fast.graph["98"]?.inputs.shift, 6);
+    assert.equal(fast.graph["99"]?.inputs.shift, 3.5);
+    assert.deepEqual(fast.graph["72"]?.inputs.model, ["99", 0]);
+    assert.deepEqual(hasBrokenLinks(fast.graph), []);
+  }
+  const multi29 = anima29bBackend.buildGraph({
+    mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: false,
+    parts: [{ text: "a" }, { text: "b" }],
+  });
+  assert.deepEqual(shiftNodes(multi29.graph), ["98", "99"]);
+  assert.equal(multi29.graph["98"]?.inputs.shift, 6);
+  assert.equal(multi29.graph["99"]?.inputs.shift, 3.5);
+  assert.deepEqual(multi29.graph["11"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(multi29.graph["27"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(multi29.graph["199"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(hasBrokenLinks(multi29.graph), []);
+  const ref29 = anima29bBackend.buildGraph({
+    mode: "ref", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, refInputName, role: ROLE,
+  });
+  assert.equal(ref29.graph["98"]?.inputs.shift, 3.5);
+  assert.deepEqual(hasBrokenLinks(ref29.graph), []);
+  // 模板本身的启动校验仍覆盖 98/99
+  anima38bBackend.validateStartup();
+});
+
 test("三个 Anima 后端均通过 validateStartup，且 execGraph 会拒绝缺失的覆盖 unet_name", async () => {
   anima38bBackend.validateStartup();
   anima29bBackend.validateStartup();

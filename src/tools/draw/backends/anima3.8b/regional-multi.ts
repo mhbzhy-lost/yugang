@@ -51,6 +51,7 @@ export interface RegionalMultiDeps extends DualPromptDeps {
       readonly vaeLink: Link;
       readonly outNode: string;
       readonly seed?: number;
+      readonly modelLink?: Link;
     },
   ) => void;
   readonly applyHd: (g: Graph, hd: boolean | undefined, outNode: string) => void;
@@ -76,6 +77,8 @@ export interface RegionalMultiInput {
   readonly modelFile?: string;
   readonly loraMode?: "remap" | "native";
   readonly promptProfile?: DrawPromptProfile;
+  /** true：不挂 ModelSamplingAuraFlow "98"/"99"，采样器直连 baseModel / s2ModelSrc。 */
+  readonly disableShift?: boolean;
 }
 
 const MAX_REGIONAL_LORA_WEIGHT = 0.9;
@@ -703,8 +706,15 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     s2ClipSrc = ["2", 0];
   }
 
-  g["98"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: baseModel, shift: 6 } };
-  g["99"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: s2ModelSrc, shift: 3.5 } };
+  const disableShift = input.disableShift === true;
+  if (disableShift) {
+    // 单人模板自带 98/99，disableShift 时删除，采样器直连 baseModel / s2ModelSrc
+    delete g["98"];
+    delete g["99"];
+  } else {
+    g["98"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: baseModel, shift: 6 } };
+    g["99"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: s2ModelSrc, shift: 3.5 } };
+  }
 
   const stripScoreTags = input.promptProfile?.stripScoreTags;
   const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile);
@@ -774,7 +784,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["11"] = {
     class_type: "RSMultiCharacterSampler",
     inputs: {
-      model: ["98", 0],
+      model: disableShift ? baseModel : ["98", 0],
       clip: baseClip,
       vae: ["3", 0],
       character_pipe: ["305", 0],
@@ -817,7 +827,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["27"] = {
     class_type: "KSampler",
     inputs: {
-      model: ["99", 0],
+      model: disableShift ? s2ModelSrc : ["99", 0],
       positive: ["25", 0],
       negative: ["26", 0],
       latent_image: ["24", 0],
@@ -838,6 +848,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       negativeLink: ["26", 0],
       vaeLink: ["3", 0],
       outNode: "38",
+      modelLink: disableShift ? s2ModelSrc : undefined,
     });
     g["199"].inputs.steps = 10;
     g["199"].inputs.cfg = 4.2;
