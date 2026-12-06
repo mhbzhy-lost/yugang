@@ -34,7 +34,7 @@ const SPECS: readonly DrawModelSpec[] = [
       qualityPrefix: "",
       qualityBoostPrefix: "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
       styleSuffix: "",
-      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands",
+      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips",
       stripScoreTags: false,
     },
   },
