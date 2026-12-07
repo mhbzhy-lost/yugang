@@ -125,6 +125,8 @@ export interface ToolPackageDeps {
   prompts: PromptSet;
   /** 媒体根目录：look / draw / meme 系工具的路径围栏。 */
   mediaRoot: string;
+  /** danbooru.csv 路径；给了才能查 Danbooru 角色 / 作品 / 画师名。 */
+  tagsCsv?: string;
   /** 出口限额；say_* 必需，缺省时出口 factory 返回 undefined。 */
   limits?: import("../egress/policy.ts").EgressLimits;
   now?: () => number;
@@ -180,8 +182,6 @@ export interface ToolPackageDeps {
   onDrawRemoteSettled?: (event: { conversationId: string; status: "ok" | "failed" | "aborted"; files?: string[]; error?: unknown }) => void;
   /** ComfyUI 环回隧道地址；给了才有本地画图。 */
   comfyUrl?: string;
-  /** danbooru.csv 路径；给了才能查 tag 词表。 */
-  tagsCsv?: string;
   /** submissionId → 本轮触发消息（轮类型 + quoteIds 窗口）；出口工具的引用绑定与各工具身份闸同源。 */
   triggerOf?: (roundId: unknown) => RoundTrigger | undefined;
   /** QQ 视频只经宿主校验当前会话/轮次的已见附件后下载；不接受任意 URL 或路径。 */

@@ -1,6 +1,5 @@
 {
-  "tags_empty": "词表还没就绪（danbooru.csv 没读到），稍后再试",
-  "tags_keyword_too_long": "关键词太长了，请只传一个角色名、LoRA key 或 danbooru tag，不要把上一条回执整段拼回来",
+  "tags_keyword_too_long": "关键词太长了，请只传一个角色名、LoRA key、画师名或构图主题词，不要把上一条回执整段拼回来",
   "tags_none": "词表里没有「{{keyword}}」；想挑 LoRA 就不传关键词，直接查空或查 lora",
   "tags_kind_character": "角色",
   "tags_kind_style": "风格",
@@ -8,12 +7,13 @@
   "tags_character_meta": "LoRA: {{lora}} · 建议权重 {{weight}} · 底模 {{base}}",
   "tags_character_source": "来源：{{source}}",
   "tags_character_outfits": "可选服装（{{n}} 套）：{{list}}",
-  "tags_character_danbooru": "[danbooru] {{tag}}（{{category}}，热度{{count}}）",
   "tags_character_hint": "把 {{key}} 这个角色名写进 draw 的 instruction（如「画 {{key}} 站在花园里」），想穿哪套就把上面列出的服装名也一起写上（如「画 {{key}} 穿 Herrscher of Human: Ego」）；触发词与服装词均由宿主机械注入，不用自己抄英文 tag",
   "tags_style_hint": "在 draw 的 instruction 里说明要「{{key}}」这个风格，专职画图模型会挂上这个风格 LoRA",
   "tags_siblings": "同系列：{{list}}",
   "tags_list_head": "【LoRA 总表】共 {{n}} 条",
   "tags_list_hint": "查具体条目用 key 或中文名；要画就把角色名或画风名写进 draw 的 instruction，不用自己挑 LoRA 参数",
+  "tags_empty": "Danbooru 词表还没就绪（danbooru.csv 没读到），LoRA 与构图速查照常可查",
+  "tags_character_danbooru": "[danbooru] {{tag}}（{{category}}，热度{{count}}）",
   "tags_suggest": "没找到「{{keyword}}」，相近的条目：{{list}}",
   "tags_group_aigirls": "【AI 娘】",
   "tags_group_honkai3rd": "【崩坏3rd】",
@@ -22,7 +22,7 @@
   "tags_group_zzz": "【绝区零】",
   "tags_group_style": "【风格】",
   "tags_batch_head": "【{{keyword}}】",
-  "tags_keywords_invalid": "keywords 必须是 1–10 个非空字符串的数组（每项一个角色名、LoRA key 或 danbooru tag）",
+  "tags_keywords_invalid": "keywords 必须是 1–10 个非空字符串的数组（每项一个角色名、LoRA key、画师名或构图主题词）",
   "tags_too_many_keywords": "一次最多查 10 个词，请精简后重试",
-  "tags_category_invalid": "category 只能是 general / artist / copyright / character / meta 之一"
+  "tags_category_invalid": "category 只能是 character / artist / copyright 之一（不查通用 tag 与元信息）"
 }

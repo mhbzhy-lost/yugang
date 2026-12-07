@@ -589,6 +589,7 @@ export async function bootRuntime(): Promise<void> {
   drawerModel,
   promptRoot: config.promptRoot,
   mediaRoot: config.mediaRoot,
+  tagsCsv: join(HOME, "danbooru.csv"),
   // 搜索凭据：与主模型凭据同源（modelSelection.main.credentialsPath 的 deepseek 条目），缺了工具会以可读错误回应
   searchKey: (() => {
     try {
@@ -635,7 +636,6 @@ export async function bootRuntime(): Promise<void> {
     };
   },
   comfyUrl: process.env.COMFYUI_URL,
-  tagsCsv: join(HOME, "danbooru.csv"),
   master: config.master,
   // 定时任务底座：fish.reminder durable task（pi-durable 的 sleepUntil 定时唤醒，
   // 到点往本会话注入一轮）。宿主回调懒取：messages/drain 都在 openFish 之后才可用。

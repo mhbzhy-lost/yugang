@@ -5,7 +5,7 @@
       "keyword": {
         "type": "string",
         "maxLength": 200,
-        "description": "英文 danbooru tag，或角色/风格名（中英文都行，如 elysia / 爱莉希雅 / 小昔涟 / hsr）。不填或填 lora 时列出全部 LoRA 总表（角色 + 风格混排），要挑 LoRA 就用这种方式"
+        "description": "角色 / 画风 / 画师名（中英文都行，如 elysia / 爱莉希雅 / hsr / wlop / @wlop），或构图主题词（双人 / 遮挡）。不填或填 lora 时列出全部 LoRA 总表（角色 + 风格混排），要挑 LoRA 就用这种方式"
       },
       "keywords": {
         "type": "array",
@@ -15,12 +15,16 @@
         },
         "minItems": 1,
         "maxItems": 10,
-        "description": "批量查词：一次查多个角色、动作、视角或服装词（≤10 项），省去多次调用。按【词】分段返回，每段规则同 keyword（danbooru 每段最多 5 条）；与 keyword 同传时合并去重，keyword 排最前"
+        "description": "批量查词：一次查多个角色、画风、画师或构图主题词（≤10 项），省去多次调用。按【词】分段返回，每段规则同 keyword（Danbooru 实体名每段最多 5 条）；与 keyword 同传时合并去重，keyword 排最前"
       },
       "category": {
         "type": "string",
-        "enum": ["general", "artist", "copyright", "character", "meta"],
-        "description": "可选：仅过滤 danbooru 词表的指定分类（general 通用动作/服装/视角、character 角色、artist 画师、copyright 作品、meta 风格/元信息）。只作用于 danbooru 词表，不影响 LoRA 条目与构图速查"
+        "enum": [
+          "character",
+          "artist",
+          "copyright"
+        ],
+        "description": "可选：只看 Danbooru 词表的指定实体类别——artist 画师（回执自动带 @ 前缀）、copyright 作品、character 角色；不查通用 tag 与元信息。不影响 LoRA 条目与构图速查"
       }
     }
   }

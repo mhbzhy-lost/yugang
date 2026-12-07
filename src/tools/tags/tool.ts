@@ -1,34 +1,35 @@
 /**
- * tags —— 查 danbooru tag 词表 + 角色/风格 LoRA 词表 + Anima 双人/遮挡构图速查。
+ * tags —— 角色 / 画风 LoRA 词表（含可选服装名清单）+ Danbooru 实体名（画师 / 作品 / 角色）+ Anima 双人/遮挡构图速查。
  *
  * 单条查询的优先级（逐级短路）：
  * 1. 不带 keyword（或 lora/词表/列表）或直接给组名：平铺总表，模型据此挑 LoRA；
- * 2. 命中角色/风格条目（findCharacter）：返回 LoRA 文件名、建议权重、底模、来源、触发词/外观/服装分段，
- *    并叠加最多 3 条 danbooru 同名词条作参考；
+ * 2. 命中角色/风格条目（findCharacter）：返回 LoRA 文件名、建议权重、底模、来源与可选服装名清单；
  * 3. 命中构图主题词（lookupGuide，排在角色条目之后，绝不误拦角色/风格 key）：返回 Anima 双人/遮挡构图速查；
- * 4. danbooru CSV：中文动作/视角词先经 expandDanbooruAliases 映射成标准 tag、其精确命中置于最前，再按
- *    精确 → 词段边界 → 前缀 → 子串/别名 → 多词全包含 五桶补足；可按 category 过滤分类；
- * 5. 仍无结果时给「相近的条目」候选（suggestCharacters），绝不死路。
+ * 4. Danbooru CSV：加载期只保留 cat=1 画师 / cat=3 作品 / cat=4 角色（cat=0 通用 tag 与 cat=5 元信息直接丢弃），
+ *    按 精确 → 词段边界 → 前缀 → 子串/别名 → 多词全包含 分桶按热度补足；画师词条渲染为 `@<tag>`（Anima 系画师词
+ *    必须带 @ 才生效），查询词带前导 @ 也会 strip 后命中；
+ * 5. 仍无结果时给「相近的条目」候选（suggestCharacters），没有就回 tags_none，绝不死路。
  *
- * keywords 批量：逐项复用单条逻辑（danbooru 每项最多 5 条），以【<词>】分段汇总；与 keyword 同传时
- * 合并去重（keyword 在最前，总数 ≤ 10）。参数在入口严格校验，失败以 tool 错误返回模型，不静默丢弃。
+ * keywords 批量：逐项复用单条逻辑（Danbooru 每项最多 5 条），以【<词>】分段汇总；与 keyword 同传时
+ * 合并去重（keyword 在最前，总数 ≤ 10）。
+ * 参数在入口严格校验，失败以 tool 错误返回模型，不静默丢弃。
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md / schema.json / messages.json（factory 只消费 manifest）。
  */
-import { existsSync, readFileSync } from "node:fs";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { existsSync, readFileSync } from "node:fs";
 import { renderTemplate } from "../../prompt/index.ts";
 import {
   findCharacter,
   listCharacters,
+  outfitSections,
   suggestCharacters,
   type CharacterEntry,
   type EntryGroup,
 } from "../characters.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { expandDanbooruAliases, lookupGuide } from "./guides.ts";
-import { outfitSections } from "../characters.ts";
+import { lookupGuide } from "./guides.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface TagsArgs {
@@ -37,8 +38,8 @@ interface TagsArgs {
   category?: DanbooruCategory;
 }
 
-/** danbooru 词表分类（CSV 第 2 列的数字码；2 已废弃不对外）。 */
-export type DanbooruCategory = "general" | "artist" | "copyright" | "character" | "meta";
+/** Danbooru 词表对外分类：只开放三类实体名（画师 / 作品 / 角色）；general 与 meta 在加载期已丢弃，不可查。 */
+export type DanbooruCategory = "artist" | "copyright" | "character";
 
 interface Row {
   name: string;
@@ -49,18 +50,18 @@ interface Row {
   aliasesLower: string;
 }
 
-const CATEGORY_CODES: Readonly<Record<DanbooruCategory, number>> = { general: 0, artist: 1, copyright: 3, character: 4, meta: 5 };
-const CATEGORY: Record<number, string> = { 0: "通用", 1: "画师", 3: "作品", 4: "角色", 5: "风格" };
+const CATEGORY_CODES: Readonly<Record<DanbooruCategory, number>> = { artist: 1, copyright: 3, character: 4 };
+const CATEGORY: Record<number, string> = { 1: "画师", 3: "作品", 4: "角色" };
+/** 加载期白名单：只保留这三类实体名；cat=0 通用 tag 与 cat=5 元信息不进索引。 */
+const ALLOWED_CATEGORIES: ReadonlySet<number> = new Set([1, 3, 4]);
+
 /** 总表触发词：模型想挑 LoRA 时不需要猜类别，直接查空或这些词。 */
 const LIST_WORDS = new Set(["", "lora", "lora表", "词表", "列表", "list"]);
 const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "zzz", "style"];
+const SIBLING_LIMIT = 4;
 const RELATED_LIMIT = 3;
 const SINGLE_DANBOORU_LIMIT = 10;
 const BATCH_DANBOORU_LIMIT = 5;
-const SIBLING_LIMIT = 4;
-const MAX_KEYWORD_LENGTH = 200;
-const MAX_BATCH_ITEMS = 10;
-const MAX_BATCH_ITEM_LENGTH = 80;
 const cache = new Map<string, Row[]>();
 
 /** 词表文件缺失（danbooru.csv 没读到）：单条查询直接抛给模型；批量查询只在对应分段里回执。 */
@@ -71,7 +72,8 @@ class TagsCsvMissingError extends Error {
   }
 }
 
-function load(csvPath: string): Row[] {
+/** 读取 danbooru.csv（`name,category,count,aliases`），加载期只保留画师 / 作品 / 角色三类，按路径缓存。 */
+export function load(csvPath: string): Row[] {
   const cached = cache.get(csvPath);
   if (cached) return cached;
   if (!existsSync(csvPath)) return [];
@@ -81,12 +83,14 @@ function load(csvPath: string): Row[] {
       if (!line.trim()) continue;
       const m = line.match(/^([^,]+),(\d+),(\d+),(.*)$/);
       if (!m) continue;
+      const category = Number(m[2]);
+      if (!ALLOWED_CATEGORIES.has(category)) continue;
       const name = m[1];
       const aliases = m[4].replace(/^"|"$/g, "");
       rows.push({
         name,
         nameLower: name.toLowerCase(),
-        category: Number(m[2]),
+        category,
         count: Number(m[3]),
         aliases,
         aliasesLower: aliases.toLowerCase(),
@@ -99,6 +103,7 @@ function load(csvPath: string): Row[] {
   }
 }
 
+/** 按热度取前 k（小 k 线性插入，避免全量排序）。 */
 function topByCount(rows: readonly Row[], k: number): Row[] {
   if (k <= 0 || rows.length === 0) return [];
   if (rows.length <= k) return [...rows].sort((a, b) => b.count - a.count);
@@ -114,19 +119,20 @@ function topByCount(rows: readonly Row[], k: number): Row[] {
   return top;
 }
 
+/** 查询词规范化：strip 前导 `@`（画师词 Anima 写法）→ 小写 → 空白统一成下划线。 */
+export function normalizeKeyword(raw: string): string {
+  return raw.trim().replace(/^@+/, "").toLowerCase().replace(/\s+/g, "_");
+}
+
 /**
- * danbooru 行：别名映射的标准词精确命中（按映射表顺序）置顶，其余按
- * 精确 / 词段边界（按非字母数字切开后的完整词段）/ 前缀 / 子串或别名 / 多词全包含 分桶，
- * 每桶按热度取前 N 补足，避免全量排序。category 给了就只在该分类内召回。
+ * Danbooru 召回：按 精确 / 词段边界（按非字母数字切开后的完整词段）/ 前缀 / 子串或别名 / 多词全包含 分桶，
+ * 每桶按热度取前 N 补足，避免全量排序。category 给了就只在该分类内召回（加载期已不含 general / meta）。
  */
 function related(rows: readonly Row[], keyword: string, limit: number, category?: DanbooruCategory): Row[] {
-  const kw = keyword.toLowerCase().replace(/\s+/g, "_");
+  const kw = normalizeKeyword(keyword);
   if (!kw || limit <= 0) return [];
   const categoryCode = category === undefined ? undefined : CATEGORY_CODES[category];
-  const mapped = expandDanbooruAliases(keyword);
-  const mappedSet = new Set(mapped.map((tag) => tag.toLowerCase()));
-  const mappedRows = new Map<string, Row>();
-  const tokens = Array.from(new Set(keyword.toLowerCase().split(/[\s_():,]+/).filter(Boolean)));
+  const tokens = Array.from(new Set(kw.split(/[ _():,]+/).filter(Boolean)));
   const useMultiToken = tokens.length >= 2;
   const exact: Row[] = [];
   const wordBoundary: Row[] = [];
@@ -135,8 +141,7 @@ function related(rows: readonly Row[], keyword: string, limit: number, category?
   const tokenMatch: Row[] = [];
   for (const row of rows) {
     if (categoryCode !== undefined && row.category !== categoryCode) continue;
-    if (mappedSet.size > 0 && mappedSet.has(row.nameLower)) mappedRows.set(row.nameLower, row);
-    else if (row.nameLower === kw) exact.push(row);
+    if (row.nameLower === kw) exact.push(row);
     else if (row.nameLower.includes(kw) && row.nameLower.split(/[^a-z0-9]+/).includes(kw)) wordBoundary.push(row);
     else if (row.nameLower.startsWith(kw)) prefix.push(row);
     else if (row.nameLower.includes(kw) || row.aliasesLower.includes(kw)) contains.push(row);
@@ -145,12 +150,6 @@ function related(rows: readonly Row[], keyword: string, limit: number, category?
     }
   }
   const out: Row[] = [];
-  for (const tag of mapped) {
-    const row = mappedRows.get(tag.toLowerCase());
-    if (row === undefined) continue;
-    if (out.length >= limit) break;
-    out.push(row);
-  }
   const fill = (bucket: readonly Row[]): void => {
     if (out.length >= limit || bucket.length === 0) return;
     for (const row of topByCount(bucket, limit - out.length)) out.push(row);
@@ -162,6 +161,34 @@ function related(rows: readonly Row[], keyword: string, limit: number, category?
   fill(tokenMatch);
   return out;
 }
+
+/** 词条展示名：画师（cat=1）一律带 `@` 前缀（Anima 系模型画师词必须 `@name` 才生效），其余原样。 */
+export function displayTag(row: Pick<Row, "name" | "category">): string {
+  return row.category === 1 ? `@${row.name}` : row.name;
+}
+
+function renderDanbooru(messages: Record<string, string>, rows: readonly Row[]): string {
+  return rows
+    .map((r) => renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
+      tag: displayTag(r),
+      category: CATEGORY[r.category] ?? "?",
+      count: r.count.toLocaleString(),
+    }))
+    .join("\n");
+}
+
+/** category 运行时校验：缺省 / 空串 = 不过滤；其余必须是三个合法值之一（大小写不敏感），general / meta 一律拒绝。 */
+function parseCategory(raw: unknown, messages: Record<string, string>): DanbooruCategory | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") throw new Error(messages["tags_category_invalid"] ?? "tags_category_invalid");
+  const text = raw.trim().toLowerCase();
+  if (text === "") return undefined;
+  if (!Object.hasOwn(CATEGORY_CODES, text)) throw new Error(messages["tags_category_invalid"] ?? "tags_category_invalid");
+  return text as DanbooruCategory;
+}
+const MAX_KEYWORD_LENGTH = 200;
+const MAX_BATCH_ITEMS = 10;
+const MAX_BATCH_ITEM_LENGTH = 80;
 
 /** 平铺总表：完整列出全部受控词表条目（`key · name · weight`），按宽度折行，不做截断。 */
 function renderList(deps: ToolPackageDeps, entries: readonly CharacterEntry[]): string {
@@ -223,13 +250,15 @@ function renderDetail(
     }
   }
 
+  // 叠加最多 3 条 Danbooru 同名实体词条（画师 / 作品 / 角色）作参考；词表缺失时静默跳过
   for (const row of related(rows, keyword, RELATED_LIMIT, category)) {
     lines.push(renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
-      tag: row.name,
+      tag: displayTag(row),
       category: CATEGORY[row.category] ?? "?",
       count: row.count.toLocaleString(),
     }));
   }
+
   const hintKey = isStyle ? messages["tags_style_hint"] : messages["tags_character_hint"];
   lines.push(renderTemplate(hintKey ?? "{{key}}", { key: entry.key }));
   const siblings = pickSiblings(entry);
@@ -241,13 +270,10 @@ function renderDetail(
   return lines.join("\n");
 }
 
-function renderDanbooru(rows: readonly Row[]): string {
-  return rows.map((r) => `${r.name}（${CATEGORY[r.category] ?? "?"}，热度${r.count.toLocaleString()}）`).join("\n");
-}
-
 /**
- * 单条查询（keyword 已通过长度校验、已 trim）：总表 / 组名 → 角色 / 风格条目 → 构图速查 → danbooru
- * → 相近条目 → 没有。findCharacter 排在 lookupGuide 之前，已有角色 / 风格 key 绝不被构图主题词拦截。
+ * 单条查询（keyword 已通过长度校验、已 trim）：总表 / 组名 → 角色 / 风格条目 → 构图速查
+ * → Danbooru 实体名（画师 / 作品 / 角色）→ 相近条目 → 没有。
+ * findCharacter 排在 lookupGuide 之前，已有角色 / 风格 key 绝不被构图主题词拦截。
  */
 function queryOne(
   deps: ToolPackageDeps,
@@ -257,7 +283,7 @@ function queryOne(
   category?: DanbooruCategory,
 ): string {
   const messages = deps.prompts.messages;
-  const lowered = keyword.toLowerCase().replace(/\s+/g, "_");
+  const lowered = normalizeKeyword(keyword);
 
   // 1) 总表：不带 keyword、或 lora/词表/列表，或直接给组名。
   if (LIST_WORDS.has(lowered)) {
@@ -289,10 +315,10 @@ function queryOne(
   const guide = lookupGuide(keyword);
   if (guide) return guide;
 
-  // 4) danbooru 词表；仍无结果时给候选，不直接说「没有」。
+  // 4) Danbooru 实体名（画师 / 作品 / 角色）；仍无结果时给候选，不直接说「没有」。
   if (rows.length === 0) throw new TagsCsvMissingError(messages["tags_empty"] ?? "tags_empty");
   const top = related(rows, keyword, danbooruLimit, category);
-  if (top.length > 0) return renderDanbooru(top);
+  if (top.length > 0) return renderDanbooru(messages, top);
   const candidates = suggestCharacters(keyword);
   if (candidates.length > 0) {
     return renderTemplate(messages["tags_suggest"] ?? "{{keyword}}", {
@@ -301,16 +327,6 @@ function queryOne(
     });
   }
   return renderTemplate(messages["tags_none"] ?? "tags_none", { keyword });
-}
-
-/** category 运行时校验：缺省 / 空串 = 不过滤；其余必须是五个合法值之一（大小写不敏感）。 */
-function parseCategory(raw: unknown, messages: Record<string, string>): DanbooruCategory | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string") throw new Error(messages["tags_category_invalid"] ?? "tags_category_invalid");
-  const text = raw.trim().toLowerCase();
-  if (text === "") return undefined;
-  if (!Object.hasOwn(CATEGORY_CODES, text)) throw new Error(messages["tags_category_invalid"] ?? "tags_category_invalid");
-  return text as DanbooruCategory;
 }
 
 /** keywords 运行时校验：非空字符串数组，每项 trim 后非空且 ≤ 80 字符；缺省 = 不走批量。 */
@@ -341,13 +357,13 @@ export function createTagsTool(manifest: ToolManifest, deps: ToolPackageDeps): T
     parameters: manifestParameters<TagsArgs>(manifest),
     execute: async (args) => {
       const messages = deps.prompts.messages;
-      const category = parseCategory(args.category, messages);
       const single = (args.keyword ?? "").trim();
       if ([...single].length > MAX_KEYWORD_LENGTH) {
         throw new Error(messages["tags_keyword_too_long"] ?? "tags_keyword_too_long");
       }
       const batch = parseBatch(args.keywords, messages);
-      const rows = deps.tagsCsv ? load(deps.tagsCsv) : [];
+      const category = parseCategory(args.category, messages);
+      const rows = deps.tagsCsv === undefined ? [] : load(deps.tagsCsv);
 
       // 单条：保持原有路径与回执。
       if (batch === undefined) {
@@ -375,7 +391,7 @@ export function createTagsTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         try {
           sections.push(queryOne(deps, rows, item, BATCH_DANBOORU_LIMIT, category));
         } catch (error) {
-          // 词表缺失只影响走到 danbooru 那一级的分段：在对应分段里如实回执，其余分段照常返回。
+          // 词表缺失只影响走到 Danbooru 那一级的分段：在对应分段里如实回执，其余分段照常返回。
           if (!(error instanceof TagsCsvMissingError)) throw error;
           sections.push(error.message);
         }

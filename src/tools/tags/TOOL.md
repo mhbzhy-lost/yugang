@@ -1,16 +1,16 @@
 ---
 name: tags
-description: 查 danbooru tag 的写法与热度，以及角色/画风 LoRA 词表；支持批量查词、分类过滤、中文动作/视角词自动映射与双人/遮挡构图速查；画图前先查这里。
+description: 查角色 / 画风 LoRA 词表（含可选服装名清单）、Danbooru 画师 / 作品 / 角色名（画师自动带 @ 前缀）与双人 / 遮挡构图速查；支持批量查词与类别过滤；画图前先查这里。
 ---
 
-## 查 LoRA（角色 / 画风）
+## 查 LoRA（角色 / 画风 / 可选服装名）
 
 不传 keyword（或传 lora）返回一张**平铺总表**：`key · 名字 · 建议权重`。角色、画风、
 以后新增的 LoRA 都在同一张表里 —— 要挑 LoRA 就直接查空，不要猜「风格」「角色」这类分类词。
 
 想画某个角色或某种画风，再用它的 key 或中文名查一次，回执会给出：
 LoRA 文件名、建议权重、适配底模、来源、**可选服装名清单**（该角色全部皮肤 / 形态，如爱莉 17 套），
-以及几条 danbooru 同名词条作参考。触发词与服装 tag 不会回给主模型——它们由宿主在画图时机械注入。
+并附几条 Danbooru 同名实体词条（角色 / 作品 / 画师）作参考。触发词与服装 tag 不会回给主模型——它们由宿主在画图时机械注入。
 
 draw 的用法（draw 只收自然语言 `instruction`，不收 key 或构图参数）：
 
@@ -23,23 +23,22 @@ draw 的用法（draw 只收自然语言 `instruction`，不收 key 或构图参
 
 查不到时回执会给「相近的条目」，照着换关键词再查，不要凭记忆编 key。
 
-## 查 danbooru tag
+## 批量查词与类别过滤
 
-查 tag 的准确写法和热度。英文 tag 直接查。常见的中文动作 / 视角 / 遮挡词会自动映射成标准
-danbooru tag 并排在最前（如 背人→piggyback、背后抱→hug_from_behind、公主抱→princess_carry、
-膝枕→lap_pillow、牵手→holding_hands、依偎→cuddling、侧视图→from_side、俯视→from_above、
-仰视→from_below、背影→from_behind、特写→portrait、全身→full_body、远景→wide_shot）；
-其它中文概念先自己翻成英文再来查（比如「猫耳」→ cat_ears）。
-按 `_` 切开后完整词段命中的 tag 排在子串命中之前（查 side 时 from_side / on_side 排在 outside 之前）。
-返回最热的十条，热度越高越有效。查到的标准写法可以直接用中文说法写进 draw 的 instruction，不必自己拼 tag。查不到就换近义词。
-
-## 批量查词与分类过滤
-
-- `keywords=[...]`：一次查多个角色、动作、视角或服装词（≤10 项），省去多次调用；按 `【词】` 分段返回，
-  每段规则与单个 keyword 相同（LoRA 条目 / 构图速查原样给出，danbooru 每段最多 5 条）。
+- `keywords=[...]`：一次查多个角色、画风、画师或构图主题词（≤10 项），省去多次调用；按 `【词】` 分段返回，
+  每段规则与单个 keyword 相同（LoRA 条目 / 构图速查原样给出，Danbooru 实体名每段最多 5 条）。
   与 `keyword` 同传时合并去重，`keyword` 排最前。
-- `category`：只看 danbooru 词表的指定分类——`general`（动作 / 服装 / 视角）、`character`（角色）、
-  `artist`（画师）、`copyright`（作品）、`meta`（风格 / 元信息）；不影响 LoRA 条目与构图速查。
+- `category`：只看 Danbooru 词表的指定实体类别——`artist`（画师）、`copyright`（作品）、`character`（角色）；
+  不影响 LoRA 条目与构图速查。通用 tag 与元信息已屏蔽，传 `general` / `meta` 会报错。
+
+## 查 Danbooru 画师 / 作品 / 角色名
+
+词表只保留三类实体名：**画师**（如 wlop、ask_(askzy)）、**作品**（如 honkai_(series)）、**角色**（如 elysia_(honkai)）；
+通用动作 / 服装 / 视角 tag 与元信息已屏蔽，这些直接用中文写进 draw 的 `instruction` 或按画图模型的速查表处理。
+内置 LoRA 角色直接传中文或 key 即可；查非内置的 Danbooru 角色 / 作品 / 画师名时，先自行译成英文或日文罗马音再查（如「芙莉莲」→ `frieren`、「米山舞」→ `yoneyama_mai`）；按 `_` 切开后完整词段命中的排在子串命中之前；返回最热的十条，热度越高越有效。
+
+**画师名回执已自动带 `@` 前缀（如 `@wlop`、`@ask_(askzy)`）**——Anima 系模型里画师词必须写成 `@名字` 才生效，
+把回执原样写进 draw 的 `instruction` 即可；查画师时带不带前导 `@` 都能命中。查不到就换近义词。
 
 ## 双人 / 遮挡构图速查
 

@@ -55,6 +55,8 @@ export interface FishOptions {
   promptRoot: string;
   /** 媒体白名单根目录（发图只能发这里面的）。 */
   mediaRoot: string;
+  /** danbooru.csv 路径；给了才能查 Danbooru 角色 / 作品 / 画师名。 */
+  tagsCsv?: string;
   /** DeepSeek Search API 的 key；给了才有联网搜索能力。 */
   searchKey?: string;
   /** x_search 拉推文（FxTwitter / Syndication / grounding 解跳转）用的 7897 代理地址；未传时默认由 resolveXSearchProxy() 自动适配。 */
@@ -83,8 +85,6 @@ export interface FishOptions {
   modelsPath?: string;
   /** ComfyUI 环回隧道地址；给了才有本地画图。 */
   comfyUrl?: string;
-  /** danbooru.csv 路径；给了才能查 tag 词表。 */
-  tagsCsv?: string;
   /** 主人 QQ：fs/config/restart 自改工具的身份闸，给了才注册这些工具。 */
   master?: string;
   /** submissionId → 本轮触发消息（轮类型 + quoteIds 窗口）；把回复引用绑在轮上，防串线。 */

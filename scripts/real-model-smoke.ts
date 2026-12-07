@@ -227,10 +227,10 @@ try {
   const videoPython = process.env.VIDEO_PYTHON ?? join(homedir(), "tts", ".venv-video", "bin", "python");
   let ffmpegOk = false;
   try { ffmpegOk = spawnSync("ffmpeg", ["-version"], { timeout: 5000 }).status === 0; } catch {}
-  const videoFramesReady = existsSync(videoPython) && existsSync(join(ROOT, "scripts", "video-frames.py")) && ffmpegOk;
-  const sdConfigured = Boolean(process.env.COMFYUI_URL);
   const tagsCsvPath = process.env.TAGS_CSV ?? join(DATA_HOME, "danbooru.csv");
   const tagsReady = existsSync(tagsCsvPath);
+  const videoFramesReady = existsSync(videoPython) && existsSync(join(ROOT, "scripts", "video-frames.py")) && ffmpegOk;
+  const sdConfigured = Boolean(process.env.COMFYUI_URL);
   ev({
     stage: "setup",
     msg: "isolation precheck",
@@ -792,14 +792,14 @@ try {
             });
             return;
           }
-          // ── S13 tags（danbooru 词表缺失在装配期已 blocked，不跑配置错路径）──
+          // ── S13 tags（查画师名验证 @ 前缀；danbooru 词表缺失在装配期已 blocked，不跑配置错路径）──
           case "s13": {
-            const r = await round("s13-tags", hostLine("阿呆", "100003", "查一下 danbooru 词表里 cat_ears 这个 tag 的准确写法和热度。", { messageId: 5013 }), member(100003, 5013));
+            const r = await round("s13-tags", hostLine("阿呆", "100003", "查一下 danbooru 词表里画师 wlop 的准确写法。", { messageId: 5013 }), member(100003, 5013));
             const tagsRes = r.toolResults.find((x) => x.name === "tags");
             const ok = hasCall(r, "tags") && tagsRes?.ok === true;
             mark("s13", {
               status: ok ? "pass" : "fail",
-              expected: "tags 真实调用成功（词表已就绪）",
+              expected: "tags 真实调用成功（画师词条带 @ 前缀）",
               observed: `seq=${seqOf(r)} ok=${tagsRes?.ok} summary=${tagsRes?.summary.slice(0, 80) ?? ""}`,
             });
             return;

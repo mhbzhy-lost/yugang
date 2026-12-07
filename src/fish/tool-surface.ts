@@ -29,6 +29,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const packageDeps: ToolPackageDeps = {
     prompts,
     mediaRoot,
+    ...(options.tagsCsv === undefined ? {} : { tagsCsv: options.tagsCsv }),
     limits,
     now,
     ...(models ? { models } : {}),
@@ -52,7 +53,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.drawRemoteSignal ? { drawRemoteSignal: options.drawRemoteSignal } : {}),
     ...(options.wanImage ? { wanImage: options.wanImage } : {}),
     ...(options.comfyUrl === undefined ? {} : { comfyUrl: options.comfyUrl }),
-    ...(options.tagsCsv === undefined ? {} : { tagsCsv: options.tagsCsv }),
     ...(options.triggerOf ? { triggerOf: options.triggerOf } : {}),
     ...(options.downloadVideo ? { downloadVideo: options.downloadVideo } : {}),
     ...(options.bypassOf ? { bypassOf: options.bypassOf } : {}),
