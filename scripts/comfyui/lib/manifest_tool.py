@@ -43,13 +43,13 @@ def cmd_render_extra_paths(args: argparse.Namespace) -> int:
     mapped: dict[str, list[str]] = {}
 
     def add_path(key: str, path: Path) -> None:
-        resolved = str(path)
+        resolved = str(path.expanduser().resolve())
         bucket = mapped.setdefault(key, [])
         if resolved not in bucket:
             bucket.append(resolved)
 
     for raw_dir in args.models_dir or []:
-        base = Path(raw_dir).expanduser()
+        base = Path(raw_dir).expanduser().resolve()
         if not base.is_dir():
             print(f"error: --models-dir does not exist: {base}", file=sys.stderr)
             return 2
@@ -74,7 +74,7 @@ def cmd_render_extra_paths(args: argparse.Namespace) -> int:
             return 2
         key, raw_path = spec.split("=", 1)
         key = key.strip()
-        p = Path(raw_path.strip()).expanduser()
+        p = Path(raw_path.strip()).expanduser().resolve()
         if not key:
             print(f"error: empty key in --model-path: {spec}", file=sys.stderr)
             return 2
@@ -237,34 +237,95 @@ def git_head_sha(repo_dir: Path) -> str | None:
     return r.stdout.strip()
 
 
+def git_is_clean_tracked(repo_dir: Path) -> bool:
+    r = subprocess.run(
+        ["git", "-C", str(repo_dir), "diff", "--quiet", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    return r.returncode == 0
+
+
+def dir_file_hashes(base: Path) -> tuple[dict[str, str], list[Path]]:
+    """Collect relative file sha256 hashes (ignoring __pycache__/*.pyc) and any symlinks inside base."""
+    hashes: dict[str, str] = {}
+    symlinks: list[Path] = []
+    for root_str, dirs, files in os.walk(base, followlinks=False):
+        root_p = Path(root_str)
+        kept_dirs: list[str] = []
+        for d in dirs:
+            if d == "__pycache__":
+                continue
+            dp = root_p / d
+            if dp.is_symlink():
+                symlinks.append(dp)
+            else:
+                kept_dirs.append(d)
+        dirs[:] = sorted(kept_dirs)
+        for fn in sorted(files):
+            if fn.endswith(".pyc"):
+                continue
+            fp = root_p / fn
+            if fp.is_symlink():
+                symlinks.append(fp)
+                continue
+            rel = str(fp.relative_to(base))
+            hashes[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+    return hashes, symlinks
+
+
 def cmd_verify_offline(args: argparse.Namespace) -> int:
     manifest = load_json(Path(args.manifest))
     root = Path(args.root).resolve()
     errors: list[str] = []
 
-    # 1. Self-developed nodes must be real directories, never symlinks
+    # 1. Self-developed nodes must be real directories with no inner symlinks and identical content to .yugang-nodes
     custom_nodes_dir = root / "ComfyUI" / "custom_nodes"
+    yugang_repo = root / ".yugang-nodes"
     for name in manifest["yugangNodes"]["dirs"]:
         p = custom_nodes_dir / name
         if p.is_symlink():
             errors.append(f"yugang node must not be a symlink (breaks rs_runtime.py): {p}")
-        elif not p.is_dir():
+            continue
+        if not p.is_dir():
             errors.append(f"yugang node directory missing: {p}")
+            continue
+        dst_hashes, dst_syms = dir_file_hashes(p)
+        if dst_syms:
+            errors.append(f"yugang node {name} contains inner symlink(s): {[str(s) for s in dst_syms[:3]]}")
+        src_dir = yugang_repo / "nodes" / name
+        if src_dir.is_dir() and not src_dir.is_symlink():
+            src_hashes, _ = dir_file_hashes(src_dir)
+            if dst_hashes != src_hashes:
+                errors.append(
+                    f"yugang node {name} content mismatch vs {src_dir}: "
+                    f"missing={sorted(set(src_hashes) - set(dst_hashes))[:3]} "
+                    f"extra={sorted(set(dst_hashes) - set(src_hashes))[:3]} "
+                    f"modified={sorted(k for k in set(src_hashes) & set(dst_hashes) if src_hashes[k] != dst_hashes[k])[:3]}"
+                )
 
-    # 2. Check git SHAs
-    yugang_repo = root / ".yugang-nodes"
+    # 2. Check git SHAs, non-symlink directories, and clean tracked files
+    if yugang_repo.is_symlink():
+        errors.append(f".yugang-nodes must not be a symlink: {yugang_repo}")
     if git_head_sha(yugang_repo) != manifest["yugangNodes"]["sha"]:
         errors.append(
             f".yugang-nodes SHA mismatch: got={git_head_sha(yugang_repo)} expected={manifest['yugangNodes']['sha']}"
         )
 
     comfy_dir = root / "ComfyUI"
+    if comfy_dir.is_symlink():
+        errors.append(f"ComfyUI directory must not be a symlink: {comfy_dir}")
     if git_head_sha(comfy_dir) != manifest["comfyui"]["sha"]:
         errors.append(f"ComfyUI SHA mismatch: got={git_head_sha(comfy_dir)} expected={manifest['comfyui']['sha']}")
+    elif not git_is_clean_tracked(comfy_dir):
+        errors.append(f"ComfyUI has dirty tracked files: {comfy_dir}")
 
     for node in manifest["customNodes"]:
         ndir = custom_nodes_dir / node["name"]
-        if node.get("optional") and args.skip_optional and not ndir.exists():
+        if node.get("optional") and args.skip_optional and not ndir.exists() and not ndir.is_symlink():
+            continue
+        if ndir.is_symlink():
+            errors.append(f"custom node {node['name']} must not be a symlink: {ndir}")
             continue
         actual = git_head_sha(ndir)
         if actual != node["sha"]:
@@ -281,6 +342,8 @@ def cmd_verify_offline(args: argparse.Namespace) -> int:
                 )
                 if pr.returncode != 0:
                     errors.append(f"patch check failed for {node['name']}: {(pr.stderr or pr.stdout).strip()}")
+        elif actual == node["sha"] and not git_is_clean_tracked(ndir):
+            errors.append(f"custom node {node['name']} has dirty tracked files: {ndir}")
 
     # 3. Python venv, torch cu130, comfy_kitchen CUDA backend, lockfile check
     if not args.skip_python:
@@ -376,13 +439,31 @@ def extract_combo_options(node_def: dict[str, Any], field: str) -> set[str]:
     return set()
 
 
-def collect_tag_loras(tags_dir: Path) -> set[str]:
+def collect_tag_loras(tags_dir: Path) -> tuple[set[str], int, list[str]]:
     found: set[str] = set()
-    for fp in sorted(tags_dir.glob("*.json")):
-        raw = fp.read_text(encoding="utf-8")
-        for m in re.finditer(r'"([\w .@()-]+\.safetensors)"', raw):
-            found.add(m.group(1))
-    return found
+    json_files = sorted(tags_dir.glob("*.json"))
+    parse_errors: list[str] = []
+    for fp in json_files:
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+        except Exception as exc:
+            parse_errors.append(f"failed to parse tag json {fp}: {exc}")
+            continue
+        entries = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            lora = entry.get("lora")
+            if isinstance(lora, str) and lora.endswith(".safetensors"):
+                found.add(lora)
+            loras_map = entry.get("loras")
+            if isinstance(loras_map, dict):
+                for variant in loras_map.values():
+                    if isinstance(variant, dict):
+                        vf = variant.get("file")
+                        if isinstance(vf, str) and vf.endswith(".safetensors"):
+                            found.add(vf)
+    return found, len(json_files), parse_errors
 
 
 def cmd_verify_online(args: argparse.Namespace) -> int:
@@ -469,20 +550,28 @@ def cmd_verify_online(args: argparse.Namespace) -> int:
             else:
                 errors.append(msg)
 
-    # Check tag LoRAs if --tags-dir supplied
+    # Check tag LoRAs if --tags-dir supplied (fail closed on missing/empty dir)
     if args.tags_dir:
-        tags_path = Path(args.tags_dir)
+        tags_path = Path(os.path.abspath(os.path.expanduser(args.tags_dir)))
         lora_def = class_cache.get("LoraLoader")
-        if tags_path.is_dir() and lora_def:
-            expected_loras = collect_tag_loras(tags_path)
-            opts = extract_combo_options(lora_def, "lora_name")
-            missing_loras = sorted(expected_loras - opts)
-            if missing_loras:
-                msg = f"LoraLoader missing {len(missing_loras)} tag LoRAs (first 5): {missing_loras[:5]}"
-                if args.allow_missing_models:
-                    warnings.append(msg)
-                else:
-                    errors.append(msg)
+        if not tags_path.is_dir():
+            errors.append(f"--tags-dir does not exist or is not a directory: {tags_path}")
+        elif not lora_def:
+            errors.append("cannot verify --tags-dir LoRAs because LoraLoader class is missing")
+        else:
+            expected_loras, json_count, parse_errors = collect_tag_loras(tags_path)
+            errors.extend(parse_errors)
+            if json_count == 0 or not expected_loras:
+                errors.append(f"--tags-dir contains no valid LoRA entries: {tags_path}")
+            else:
+                opts = extract_combo_options(lora_def, "lora_name")
+                missing_loras = sorted(expected_loras - opts)
+                if missing_loras:
+                    msg = f"LoraLoader missing {len(missing_loras)} tag LoRAs (first 5): {missing_loras[:5]}"
+                    if args.allow_missing_models:
+                        warnings.append(msg)
+                    else:
+                        errors.append(msg)
 
     for w in warnings:
         print(f"WARN: {w}", file=sys.stderr)

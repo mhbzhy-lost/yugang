@@ -94,6 +94,21 @@ find_uv() {
   return 1
 }
 
+normalize_root() {
+  python3 -c 'import os, sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "$1"
+}
+
+probe_host_for_listen() {
+  local listen="${1:-0.0.0.0}"
+  case "${listen}" in
+    ""|"0.0.0.0") printf '%s\n' "127.0.0.1" ;;
+    "::") printf '%s\n' "[::1]" ;;
+    \[*\]) printf '%s\n' "${listen}" ;;
+    *:*) printf '[%s]\n' "${listen}" ;;
+    *) printf '%s\n' "${listen}" ;;
+  esac
+}
+
 ensure_uv() {
   local want_ver="$1"
   local bin=""
@@ -101,8 +116,8 @@ ensure_uv() {
     printf '%s\n' "${bin}"
     return 0
   fi
-  log "uv not found; installing uv ${want_ver} into ~/.local/bin ..."
-  curl -LsSf "https://astral.sh/uv/${want_ver}/install.sh" | sh
+  log "uv not found; installing uv ${want_ver} into ~/.local/bin ..." >&2
+  curl -LsSf "https://astral.sh/uv/${want_ver}/install.sh" | sh >&2
   if bin="$(find_uv)"; then
     printf '%s\n' "${bin}"
     return 0
@@ -112,26 +127,35 @@ ensure_uv() {
 
 is_valid_git_repo() {
   local dir="$1"
-  [[ -d "${dir}/.git" ]] && git -C "${dir}" rev-parse --verify HEAD >/dev/null 2>&1
+  [[ ! -L "${dir}" && -d "${dir}/.git" ]] && git -C "${dir}" rev-parse --verify HEAD >/dev/null 2>&1
 }
 
 # 幂等同步单个 git 仓库到精确 40 位 SHA。
 # 参数：$1=repo_url  $2=dest_dir  $3=sha  $4=optional_patch_script_path
+# 注意：在 `if sync_git_repo ...` 下 Bash 会递归抑制 set -e，因此所有关键步骤均显式 `|| return 1`。
 sync_git_repo() {
   local url="$1"
   local dest="$2"
   local sha="$3"
   local patch_script="${4:-}"
 
-  mkdir -p "$(dirname "${dest}")"
+  local parent base
+  parent="$(dirname "${dest}")"
+  base="$(basename "${dest}")"
+  mkdir -p "${parent}" || return 1
 
-  if [[ -e "${dest}" ]] && ! is_valid_git_repo "${dest}"; then
+  if [[ -L "${dest}" ]]; then
+    log "Removing symlink at ${dest} (real directory required)"
+    rm -f "${dest}" || return 1
+  elif [[ -e "${dest}" ]] && ! is_valid_git_repo "${dest}"; then
     log "Removing incomplete clone at ${dest}"
-    rm -rf "${dest}"
+    rm -rf "${dest}" || return 1
   fi
 
   if [[ ! -d "${dest}" ]]; then
-    local tmp_dir="${dest}.tmp-clone-$$"
+    # 清理同名历史隐藏临时目录，避免中断残留
+    rm -rf "${parent}/.tmp-clone-${base}-"* 2>/dev/null || true
+    local tmp_dir="${parent}/.tmp-clone-${base}-$$"
     rm -rf "${tmp_dir}"
     log "Cloning ${url} -> ${dest}"
     if ! git clone "${url}" "${tmp_dir}"; then
@@ -139,20 +163,25 @@ sync_git_repo() {
       return 1
     fi
     if ! git -C "${tmp_dir}" checkout --detach "${sha}"; then
-      git -C "${tmp_dir}" fetch --all --tags
-      git -C "${tmp_dir}" checkout --detach "${sha}"
+      if ! git -C "${tmp_dir}" fetch --all --tags || ! git -C "${tmp_dir}" checkout --detach "${sha}"; then
+        rm -rf "${tmp_dir}"
+        return 1
+      fi
     fi
-    mv "${tmp_dir}" "${dest}"
+    if ! mv "${tmp_dir}" "${dest}"; then
+      rm -rf "${tmp_dir}"
+      return 1
+    fi
   else
     local cur_url=""
     cur_url="$(git -C "${dest}" remote get-url origin 2>/dev/null || true)"
     if [[ "${cur_url}" != "${url}" ]]; then
       log "Updating origin URL for ${dest}: ${cur_url} -> ${url}"
-      git -C "${dest}" remote set-url origin "${url}"
+      git -C "${dest}" remote set-url origin "${url}" || return 1
     fi
 
     local cur_sha=""
-    cur_sha="$(git -C "${dest}" rev-parse HEAD)"
+    cur_sha="$(git -C "${dest}" rev-parse HEAD)" || return 1
 
     if [[ -n "${patch_script}" ]]; then
       if [[ "${cur_sha}" == "${sha}" ]] && python3 "${patch_script}" "${dest}" --check >/dev/null 2>&1; then
@@ -161,10 +190,10 @@ sync_git_repo() {
       fi
       log "Resetting patched repo ${dest} to ${sha:0:8} before re-applying patch"
       if ! git -C "${dest}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
-        git -C "${dest}" fetch --all --tags
+        git -C "${dest}" fetch --all --tags || return 1
       fi
-      git -C "${dest}" reset --hard "${sha}"
-      git -C "${dest}" clean -fd
+      git -C "${dest}" reset --hard "${sha}" || return 1
+      git -C "${dest}" clean -fd || return 1
     else
       # 仅检查已跟踪文件是否脏改，忽略 ComfyUI 运行期产生的 untracked 文件
       if ! git -C "${dest}" diff --quiet HEAD; then
@@ -175,16 +204,17 @@ sync_git_repo() {
         return 0
       fi
       if ! git -C "${dest}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
-        git -C "${dest}" fetch --all --tags
+        git -C "${dest}" fetch --all --tags || return 1
       fi
-      git -C "${dest}" checkout --detach "${sha}"
+      git -C "${dest}" checkout --detach "${sha}" || return 1
     fi
   fi
 
   if [[ -n "${patch_script}" ]]; then
     log "Applying patch ${patch_script} to ${dest}"
-    python3 "${patch_script}" "${dest}"
+    python3 "${patch_script}" "${dest}" || return 1
   fi
+  return 0
 }
 
 sync_yugang_nodes_repo() {
@@ -227,38 +257,81 @@ copy_yugang_node_dir() {
   fi
 }
 
+is_positive_int() {
+  [[ "${1:-}" =~ ^[1-9][0-9]*$ ]]
+}
+
+is_pid_owned_by_root() {
+  local pid="$1"
+  local root="$2"
+  is_positive_int "${pid}" || return 1
+  kill -0 "${pid}" 2>/dev/null || return 1
+  local needle="${root}/ComfyUI/main.py"
+  if [[ -r "/proc/${pid}/cmdline" ]]; then
+    tr '\0' ' ' < "/proc/${pid}/cmdline" | grep -Fq "${needle}"
+    return $?
+  fi
+  local cmdline=""
+  cmdline="$(ps -o command= -p "${pid}" 2>/dev/null || true)"
+  [[ -n "${cmdline}" ]] && printf '%s\n' "${cmdline}" | grep -Fq "${needle}"
+}
+
 is_root_comfy_running() {
   local root="$1"
   local pid_file="${root}/comfyui.pid"
   if [[ ! -f "${pid_file}" ]]; then
     return 1
   fi
-  local pid
-  pid="$(cat "${pid_file}" 2>/dev/null || true)"
-  if [[ -z "${pid}" ]] || ! kill -0 "${pid}" 2>/dev/null; then
-    return 1
+  local pid=""
+  pid="$(tr -d '[:space:]' < "${pid_file}" 2>/dev/null || true)"
+  is_pid_owned_by_root "${pid}" "${root}"
+}
+
+send_signal_safely() {
+  local sig="$1"
+  local pid="$2"
+  is_positive_int "${pid}" || return 1
+  local pgid=""
+  pgid="$(ps -o pgid= -p "${pid}" 2>/dev/null | tr -d '[:space:]' || true)"
+  # 仅当目标进程确为独立会话/进程组组长（start_new_session=True）时才对整个进程组发信号
+  if is_positive_int "${pgid}" && [[ "${pgid}" == "${pid}" ]]; then
+    kill "-${sig}" -- "-${pgid}" 2>/dev/null || kill "-${sig}" "${pid}" 2>/dev/null || true
+  else
+    kill "-${sig}" "${pid}" 2>/dev/null || true
   fi
-  if [[ -r "/proc/${pid}/cmdline" ]]; then
-    if tr '\0' ' ' < "/proc/${pid}/cmdline" | grep -Fq "${root}/ComfyUI/main.py"; then
-      return 0
+}
+
+terminate_pid_gracefully() {
+  local pid="$1"
+  local pid_file="$2"
+  if is_positive_int "${pid}" && kill -0 "${pid}" 2>/dev/null; then
+    send_signal_safely TERM "${pid}"
+    local i
+    for i in $(seq 1 20); do
+      if ! kill -0 "${pid}" 2>/dev/null; then
+        break
+      fi
+      sleep 0.5
+    done
+    if kill -0 "${pid}" 2>/dev/null; then
+      send_signal_safely KILL "${pid}"
     fi
-    return 1
   fi
-  return 0
+  rm -f "${pid_file}"
 }
 
 is_port_busy() {
-  local port="$1"
-  python3 - "$port" <<'PY'
+  local host="$1"
+  local port="$2"
+  python3 - "$host" "$port" <<'PY'
 import socket, sys
-port = int(sys.argv[1])
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.settimeout(0.5)
+host = sys.argv[1].strip("[]")
+port = int(sys.argv[2])
 try:
-    busy = (s.connect_ex(("127.0.0.1", port)) == 0)
-finally:
-    s.close()
-sys.exit(0 if busy else 1)
+    with socket.create_connection((host, port), timeout=0.5):
+        sys.exit(0)
+except OSError:
+    sys.exit(1)
 PY
 }
 
@@ -311,13 +384,42 @@ install_python_deps() {
   want_fp="$(python3 "${MANIFEST_TOOL}" fingerprint "${fp_args[@]}")"
   local stamp_file="${root}/.install-stamp.json"
 
+  local expected_torch=""
+  local p_tok
+  for p_tok in ${pytorch_pkgs}; do
+    case "${p_tok}" in
+      torch==*) expected_torch="${p_tok#torch==}"; break ;;
+    esac
+  done
+  [[ -n "${expected_torch}" ]] || die "manifest pytorch.packages missing torch==<version>: ${pytorch_pkgs}"
+
   if [[ "${force_deps}" != "1" && -f "${stamp_file}" ]]; then
     local cur_fp=""
     cur_fp="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("fingerprint",""))' "${stamp_file}" 2>/dev/null || true)"
     if [[ "${cur_fp}" == "${want_fp}" ]]; then
-      if "${vpy}" -c 'import torch, cv2; assert torch.__version__.endswith("+cu130")' >/dev/null 2>&1; then
-        log "Python dependencies fingerprint matched (${want_fp:0:12}); skipping install"
-        return 0
+      if "${vpy}" -c 'import sys, torch, cv2; assert torch.__version__ == sys.argv[1]' "${expected_torch}" >/dev/null 2>&1; then
+        local lock_matches="1"
+        if [[ -n "${lock_path}" ]]; then
+          if ! python3 - "${uv_bin}" "${vpy}" "${lock_path}" <<'PY' >/dev/null 2>&1
+import subprocess, sys
+from pathlib import Path
+uv_bin, vpy, lock_path = sys.argv[1:4]
+r = subprocess.run([uv_bin, "pip", "freeze", "--python", vpy], capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit(1)
+actual = [l.strip() for l in r.stdout.splitlines() if l.strip() and not l.startswith("#")]
+want = [l.strip() for l in Path(lock_path).read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")]
+sys.exit(0 if actual == want else 1)
+PY
+          then
+            lock_matches="0"
+            log "Venv packages drifted from ${lock_path}; re-syncing via uv pip sync"
+          fi
+        fi
+        if [[ "${lock_matches}" == "1" ]]; then
+          log "Python dependencies fingerprint matched (${want_fp:0:12}); skipping install"
+          return 0
+        fi
       fi
     fi
   fi
@@ -416,7 +518,7 @@ PY
 
   log "Checking dependency consistency (uv pip check) & cv2/torch/comfy_kitchen"
   "${uv_bin}" pip check --python "${vpy}"
-  "${vpy}" -c 'import cv2, torch; assert torch.__version__ == "2.11.0+cu130", torch.__version__'
+  "${vpy}" -c 'import sys, cv2, torch; assert torch.__version__ == sys.argv[1], (torch.__version__, sys.argv[1])' "${expected_torch}"
   (cd "${root}/ComfyUI" && PYTHONPATH="${root}/ComfyUI" "${vpy}" "${MANIFEST_TOOL}" check-kitchen-cuda)
 
   python3 - "${stamp_file}" "${want_fp}" <<'PY'
@@ -427,6 +529,32 @@ Path(sys.argv[1]).write_text(
     encoding="utf-8",
 )
 PY
+}
+
+render_extra_paths_if_needed() {
+  local out_yaml=""
+  local models_dirs=()
+  local model_paths=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --out) out_yaml="$2"; shift 2 ;;
+      --models-dir) models_dirs+=("$2"); shift 2 ;;
+      --model-path) model_paths+=("$2"); shift 2 ;;
+      *) die "Unknown render_extra_paths_if_needed option: $1" ;;
+    esac
+  done
+  if [[ ${#models_dirs[@]} -eq 0 && ${#model_paths[@]} -eq 0 ]]; then
+    return 0
+  fi
+  local ren_args=(--manifest "${MANIFEST_FILE}" --out "${out_yaml}")
+  local md mp
+  if [[ ${#models_dirs[@]} -gt 0 ]]; then
+    for md in "${models_dirs[@]}"; do ren_args+=(--models-dir "${md}"); done
+  fi
+  if [[ ${#model_paths[@]} -gt 0 ]]; then
+    for mp in "${model_paths[@]}"; do ren_args+=(--model-path "${mp}"); done
+  fi
+  python3 "${MANIFEST_TOOL}" render-extra-paths "${ren_args[@]}"
 }
 
 cmd_install() {
@@ -455,6 +583,8 @@ cmd_install() {
       *) die "Unknown install option: $1" ;;
     esac
   done
+
+  root="$(normalize_root "${root}")"
 
   local meta
   meta="$(python3 "${MANIFEST_TOOL}" dump-plan --manifest "${MANIFEST_FILE}" --kind meta)"
@@ -520,13 +650,17 @@ cmd_install() {
     "${sam2_repo}" "${sam2_sha}" "${opencv_pref}" "${no_build_iso}" "${lock_rel}" \
     "${force_deps}" "${re_resolve}" "${skip_optional}"
 
-  # 6. 生成 extra_model_paths.yaml（若传入了目录参数）
+  # 6. 生成 extra_model_paths.yaml（若传入了目录参数，兼容 Bash 3.2 set -u 空数组）
   if [[ ${#models_dirs[@]} -gt 0 || ${#model_paths[@]} -gt 0 ]]; then
-    local ren_args=(--manifest "${MANIFEST_FILE}" --out "${root}/ComfyUI/extra_model_paths.yaml")
+    local extra_call=(--out "${root}/ComfyUI/extra_model_paths.yaml")
     local md mp
-    for md in "${models_dirs[@]}"; do ren_args+=(--models-dir "${md}"); done
-    for mp in "${model_paths[@]}"; do ren_args+=(--model-path "${mp}"); done
-    python3 "${MANIFEST_TOOL}" render-extra-paths "${ren_args[@]}"
+    if [[ ${#models_dirs[@]} -gt 0 ]]; then
+      for md in "${models_dirs[@]}"; do extra_call+=(--models-dir "${md}"); done
+    fi
+    if [[ ${#model_paths[@]} -gt 0 ]]; then
+      for mp in "${model_paths[@]}"; do extra_call+=(--model-path "${mp}"); done
+    fi
+    render_extra_paths_if_needed "${extra_call[@]}"
   fi
 
   # 7. 离线收口验收
@@ -560,12 +694,18 @@ cmd_start() {
     esac
   done
 
+  root="$(normalize_root "${root}")"
+
   local meta
   meta="$(python3 "${MANIFEST_TOOL}" dump-plan --manifest "${MANIFEST_FILE}" --kind meta)"
   local _a _b _c _d _e _f _g _h _i _j def_listen def_port def_args _rest
   IFS='|' read -r _a _b _c _d _e _f _g _h _i _j def_listen def_port def_args _rest <<< "${meta}"
   listen="${listen:-${def_listen}}"
   port="${port:-${def_port}}"
+
+  local probe_host probe_url
+  probe_host="$(probe_host_for_listen "${listen}")"
+  probe_url="http://${probe_host}:${port}"
 
   local launch_argv=(--listen "${listen}" --port "${port}")
   local tok
@@ -576,15 +716,20 @@ cmd_start() {
 
   python3 "${MANIFEST_TOOL}" check-launch-args --manifest "${MANIFEST_FILE}" -- "${launch_argv[@]}"
 
+  local on_args=(--manifest "${MANIFEST_FILE}" --url "${probe_url}" --root "${root}")
+  [[ -n "${tags_dir}" ]] && on_args+=(--tags-dir "${tags_dir}")
+  [[ "${allow_missing_models}" == "1" ]] && on_args+=(--allow-missing-models)
+
   if is_root_comfy_running "${root}"; then
     local running_pid
-    running_pid="$(cat "${root}/comfyui.pid")"
-    log "ComfyUI under ${root} is already running (PID=${running_pid})"
+    running_pid="$(tr -d '[:space:]' < "${root}/comfyui.pid")"
+    log "ComfyUI under ${root} is already running (PID=${running_pid}); verifying online health ..."
+    python3 "${MANIFEST_TOOL}" verify-online "${on_args[@]}"
     return 0
   fi
 
-  if is_port_busy "${port}"; then
-    die "Port ${port} is already occupied by another process; stop it first before starting ${root}"
+  if is_port_busy "${probe_host}" "${port}"; then
+    die "Port ${probe_host}:${port} is already occupied by another process; stop it first before starting ${root}"
   fi
 
   local vpy="${root}/.venv/bin/python"
@@ -616,7 +761,7 @@ with open(pid_file, "w", encoding="utf-8") as pf:
 PY
 
   local new_pid
-  new_pid="$(cat "${pid_file}")"
+  new_pid="$(tr -d '[:space:]' < "${pid_file}")"
   local ready="0"
   local i
   for i in $(seq 1 60); do
@@ -625,7 +770,7 @@ PY
       rm -f "${pid_file}"
       die "ComfyUI process ${new_pid} exited prematurely"
     fi
-    if python3 - "http://127.0.0.1:${port}/system_stats" "${root}" <<'PY' >/dev/null 2>&1
+    if python3 - "${probe_url}/system_stats" "${root}" <<'PY' >/dev/null 2>&1
 import json, os, sys, urllib.request
 from pathlib import Path
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -644,24 +789,28 @@ PY
 
   if [[ "${ready}" != "1" ]]; then
     tail -n 40 "${log_file}" >&2 || true
-    die "ComfyUI failed to become ready on 127.0.0.1:${port} within 30s"
+    terminate_pid_gracefully "${new_pid}" "${pid_file}"
+    die "ComfyUI failed to become ready on ${probe_url} within 30s (process cleaned up)"
   fi
 
   log "ComfyUI ready (PID=${new_pid}, log=${log_file}); running online verification ..."
-  local on_args=(--manifest "${MANIFEST_FILE}" --url "http://127.0.0.1:${port}" --root "${root}")
-  [[ -n "${tags_dir}" ]] && on_args+=(--tags-dir "${tags_dir}")
-  [[ "${allow_missing_models}" == "1" ]] && on_args+=(--allow-missing-models)
-  python3 "${MANIFEST_TOOL}" verify-online "${on_args[@]}"
+  if ! python3 "${MANIFEST_TOOL}" verify-online "${on_args[@]}"; then
+    log "Online verification failed for PID=${new_pid}; cleaning up started process" >&2
+    terminate_pid_gracefully "${new_pid}" "${pid_file}"
+    die "ComfyUI online verification failed (process cleaned up)"
+  fi
 }
 
 cmd_stop() {
   local root="${HOME}/comfyui"
   local wait_idle="0"
-  local port="8188"
+  local listen=""
+  local port=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --root) root="$2"; shift 2 ;;
+      --listen) listen="$2"; shift 2 ;;
       --port) port="$2"; shift 2 ;;
       --wait-idle) wait_idle="1"; shift ;;
       -h|--help) usage; exit 0 ;;
@@ -669,31 +818,39 @@ cmd_stop() {
     esac
   done
 
+  root="$(normalize_root "${root}")"
+
+  local meta _a _b _c _d _e _f _g _h _i _j def_listen def_port _rest
+  meta="$(python3 "${MANIFEST_TOOL}" dump-plan --manifest "${MANIFEST_FILE}" --kind meta)"
+  IFS='|' read -r _a _b _c _d _e _f _g _h _i _j def_listen def_port _rest <<< "${meta}"
+  listen="${listen:-${def_listen}}"
+  port="${port:-${def_port}}"
+  local probe_host
+  probe_host="$(probe_host_for_listen "${listen}")"
+
   local pid_file="${root}/comfyui.pid"
   if [[ ! -f "${pid_file}" ]]; then
     log "No pid file at ${pid_file}; nothing to stop"
     return 0
   fi
-  local pid
-  pid="$(cat "${pid_file}" 2>/dev/null || true)"
-  if [[ -z "${pid}" ]] || ! kill -0 "${pid}" 2>/dev/null; then
+  local pid=""
+  pid="$(tr -d '[:space:]' < "${pid_file}" 2>/dev/null || true)"
+  if ! is_positive_int "${pid}" || ! kill -0 "${pid}" 2>/dev/null; then
     rm -f "${pid_file}"
-    log "Process ${pid:-unknown} not running; cleaned stale pid file"
+    log "Process ${pid:-unknown} not running or invalid PID; cleaned stale pid file"
     return 0
   fi
 
-  if [[ -r "/proc/${pid}/cmdline" ]]; then
-    if ! tr '\0' ' ' < "/proc/${pid}/cmdline" | grep -Fq "${root}/ComfyUI/main.py"; then
-      rm -f "${pid_file}"
-      die "PID ${pid} does not belong to ${root}/ComfyUI/main.py; refusing to kill"
-    fi
+  if ! is_pid_owned_by_root "${pid}" "${root}"; then
+    rm -f "${pid_file}"
+    die "PID ${pid} does not belong to ${root}/ComfyUI/main.py; refusing to kill"
   fi
 
   if [[ "${wait_idle}" == "1" ]]; then
-    log "Waiting for ComfyUI queue on 127.0.0.1:${port} to become idle ..."
+    log "Waiting for ComfyUI queue on http://${probe_host}:${port} to become idle ..."
     local w
     for w in $(seq 1 120); do
-      if python3 - "http://127.0.0.1:${port}/queue" <<'PY' >/dev/null 2>&1
+      if python3 - "http://${probe_host}:${port}/queue" <<'PY' >/dev/null 2>&1
 import json, sys, urllib.request
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 with opener.open(sys.argv[1], timeout=2.0) as r:
@@ -707,14 +864,8 @@ PY
     done
   fi
 
-  local pgid=""
-  pgid="$(ps -o pgid= -p "${pid}" 2>/dev/null | tr -d ' ' || true)"
-  log "Stopping ComfyUI PID=${pid} (pgid=${pgid:-none})"
-  if [[ -n "${pgid}" && "${pgid}" != "0" ]]; then
-    kill -TERM -- "-${pgid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
-  else
-    kill -TERM "${pid}" 2>/dev/null || true
-  fi
+  log "Stopping ComfyUI PID=${pid}"
+  send_signal_safely TERM "${pid}"
 
   local i
   for i in $(seq 1 30); do
@@ -727,18 +878,55 @@ PY
   done
 
   log "Process ${pid} did not exit after SIGTERM; sending SIGKILL"
-  if [[ -n "${pgid}" && "${pgid}" != "0" ]]; then
-    kill -KILL -- "-${pgid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
-  else
-    kill -KILL "${pid}" 2>/dev/null || true
-  fi
+  send_signal_safely KILL "${pid}"
   rm -f "${pid_file}"
+}
+
+cmd_restart() {
+  local root="${HOME}/comfyui"
+  local listen=""
+  local port=""
+  local extra_args=""
+  local tags_dir=""
+  local allow_missing_models="0"
+  local wait_idle="0"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --root) root="$2"; shift 2 ;;
+      --listen) listen="$2"; shift 2 ;;
+      --port) port="$2"; shift 2 ;;
+      --extra-args) extra_args="$2"; shift 2 ;;
+      --tags-dir) tags_dir="$2"; shift 2 ;;
+      --allow-missing-models) allow_missing_models="1"; shift ;;
+      --wait-idle) wait_idle="1"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "Unknown restart option: $1" ;;
+    esac
+  done
+
+  root="$(normalize_root "${root}")"
+
+  local stop_args=(--root "${root}")
+  [[ -n "${listen}" ]] && stop_args+=(--listen "${listen}")
+  [[ -n "${port}" ]] && stop_args+=(--port "${port}")
+  [[ "${wait_idle}" == "1" ]] && stop_args+=(--wait-idle)
+
+  local start_args=(--root "${root}")
+  [[ -n "${listen}" ]] && start_args+=(--listen "${listen}")
+  [[ -n "${port}" ]] && start_args+=(--port "${port}")
+  [[ -n "${extra_args}" ]] && start_args+=(--extra-args "${extra_args}")
+  [[ -n "${tags_dir}" ]] && start_args+=(--tags-dir "${tags_dir}")
+  [[ "${allow_missing_models}" == "1" ]] && start_args+=(--allow-missing-models)
+
+  cmd_stop "${stop_args[@]}"
+  cmd_start "${start_args[@]}"
 }
 
 cmd_verify() {
   local root="${HOME}/comfyui"
   local url=""
-  local port="8188"
+  local port=""
   local tags_dir=""
   local offline="0"
   local skip_optional="0"
@@ -757,6 +945,13 @@ cmd_verify() {
       *) die "Unknown verify option: $1" ;;
     esac
   done
+
+  root="$(normalize_root "${root}")"
+
+  local meta _a _b _c _d _e _f _g _h _i _j _def_listen def_port _rest
+  meta="$(python3 "${MANIFEST_TOOL}" dump-plan --manifest "${MANIFEST_FILE}" --kind meta)"
+  IFS='|' read -r _a _b _c _d _e _f _g _h _i _j _def_listen def_port _rest <<< "${meta}"
+  port="${port:-${def_port}}"
 
   local uv_bin=""
   uv_bin="$(find_uv || true)"
@@ -790,10 +985,7 @@ main() {
     install) cmd_install "$@" ;;
     start) cmd_start "$@" ;;
     stop) cmd_stop "$@" ;;
-    restart)
-      cmd_stop "$@"
-      cmd_start "$@"
-      ;;
+    restart) cmd_restart "$@" ;;
     verify) cmd_verify "$@" ;;
     -h|--help|help) usage ;;
     *) die "Unknown subcommand: ${sub} (run with --help)" ;;

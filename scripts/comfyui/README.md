@@ -23,22 +23,13 @@ sudo apt update && sudo apt install -y git curl libgl1 libglib2.0-0
 ```bash
 bash scripts/comfyui/setup.sh install \
   --root ~/comfyui \
-  --models-dir /path/to/models \
+  --models-dir ~/comfyui/models \
   --proxy http://127.0.0.1:7897   # 需要代理时传入；直连省略即可
 ```
 
-在当前 WSL 主机上复用既有模型目录：
+推荐将全部模型文件统一收口在 `~/comfyui/models/`（含 `diffusion_models/`、`text_encoders/`、`vae/`、`loras/`、`upscale_models/`、`model_patches/`、`ultralytics/bbox/`、`ultralytics/segm/`、`capgen/`、`sams/` 等标准子目录），使整个 ComfyUI 运行时与模型完全自包含于 `~/comfyui/` 内。如需额外挂载其它位置，可重复传入 `--models-dir <dir>` 或 `--model-path <key>=<leaf_dir>`。
 
-```bash
-bash scripts/comfyui/setup.sh install \
-  --root ~/comfyui \
-  --models-dir /home/mhbzhy/anima-prod/models \
-  --models-dir /home/mhbzhy/anima-lab/models \
-  --model-path model_patches=/home/mhbzhy/anima-lab/models_patches \
-  --proxy http://127.0.0.1:7897
-```
-
-> **重要提醒（当前 WSL 主机）**：`~/anima-prod/models`、`~/anima-lab/models`、`~/anima-lab/models_patches` 仍是新环境 `~/comfyui` 的只读模型源，**不可当作旧备份直接删除**。如 Windows 侧存在历史计划任务（开机自启 ComfyUI 或定期清理 `input/yugang-ref-*` / `output/interaction/`），请同步将其指向 `~/comfyui`。
+> 如需在宿主侧配置自动拉起脚本（例如 `~/.config/comfy-start.sh`），可直接调用 `bash <yugang>/scripts/comfyui/setup.sh start --root ~/comfyui`，避免另行维护一套硬编码的启动参数。
 
 ### 3. 启动、验收与重启
 

@@ -235,7 +235,7 @@ test("yugang 仓库 scripts/ 下不存在自研 ComfyUI 节点源码或第三方
   assert.deepEqual(violations, [], `scripts/ must not contain ComfyUI custom nodes or patches: ${violations.join("; ")}`);
 });
 
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
@@ -600,6 +600,274 @@ test("setup.sh sync_git_repo 离线 file:// bare repo 覆盖 5 种同步场景",
     const rRecover = callSync(`file://${bare2}`, sha1);
     assert.equal(rRecover.status, 0, rRecover.stderr + rRecover.stdout);
     assert.equal(runCmd("git", ["-C", dest, "rev-parse", "HEAD"]).stdout.trim(), sha1);
+
+    // 7. 目标为软链（悬空或指向外部仓库）时移除软链并不篡改外部仓
+    const externalRepo = join(tmp, "external_repo");
+    assert.equal(runCmd("git", ["clone", `file://${bare}`, externalRepo], { env: gitEnv }).status, 0);
+    rmSync(dest, { recursive: true, force: true });
+    symlinkSync(externalRepo, dest);
+    const rSymLive = callSync(`file://${bare2}`, sha1);
+    assert.equal(rSymLive.status, 0, rSymLive.stderr + rSymLive.stdout);
+    assert.ok(!runCmd("test", ["-L", dest]).status || runCmd("test", ["-L", dest]).status !== 0);
+    assert.equal(runCmd("test", ["-L", dest]).status, 1, "dest must not remain a symlink");
+    assert.equal(
+      runCmd("git", ["-C", externalRepo, "remote", "get-url", "origin"]).stdout.trim(),
+      `file://${bare}`,
+      "external repo behind symlink must not be mutated",
+    );
+
+    rmSync(dest, { recursive: true, force: true });
+    symlinkSync(join(tmp, "nonexistent_target"), dest);
+    const rSymDangling = callSync(`file://${bare2}`, sha1);
+    assert.equal(rSymDangling.status, 0, rSymDangling.stderr + rSymDangling.stdout);
+    assert.equal(runCmd("test", ["-L", dest]).status, 1);
+
+    // 8. checkout 失败（不存在 SHA）必须返回非 0 且不残留非隐藏 .tmp-clone-* 目录
+    rmSync(dest, { recursive: true, force: true });
+    const badSha = "0000000000000000000000000000000000000000";
+    const rBadSha = callSync(`file://${bare}`, badSha);
+    assert.notEqual(rBadSha.status, 0, "checkout of nonexistent SHA must fail");
+    const leftovers = readdirSync(tmp).filter((n) => n.includes("tmp-clone"));
+    assert.deepEqual(leftovers, [], `must not leave tmp-clone dirs behind: ${leftovers.join(", ")}`);
+
+    // 9. sync_yugang_nodes_repo 在已有仓库升级 SHA 且 SSH 不可达时必须回退 HTTPS 成功
+    writeFileSync(join(work, "a.txt"), "v2\n");
+    assert.equal(runCmd("git", ["-C", work, "commit", "-am", "v2"], { env: gitEnv }).status, 0);
+    const sha2 = runCmd("git", ["-C", work, "rev-parse", "HEAD"], { env: gitEnv }).stdout.trim();
+    assert.equal(runCmd("git", ["-C", work, "push", "origin", "HEAD:refs/heads/main"], { env: gitEnv }).status, 0);
+    const ynDest = join(tmp, "yn_dest");
+    const callYn = (sshUrl: string, httpsUrl: string, sha: string) =>
+      runCmd(
+        "bash",
+        ["-c", `source "${SETUP_SH}"; sync_yugang_nodes_repo "$1" "$2" "$3" "$4"`, "_", sshUrl, httpsUrl, ynDest, sha],
+        { env: { ...gitEnv, YUGANG_NODES_REPO: "" } },
+      );
+    assert.equal(callYn(`file://${join(tmp, "no-such-ssh.git")}`, `file://${bare}`, sha1).status, 0);
+    const rYnUpgrade = callYn(`file://${join(tmp, "no-such-ssh.git")}`, `file://${bare}`, sha2);
+    assert.equal(rYnUpgrade.status, 0, rYnUpgrade.stderr + rYnUpgrade.stdout);
+    assert.equal(runCmd("git", ["-C", ynDest, "rev-parse", "HEAD"]).stdout.trim(), sha2);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("setup.sh 回归守卫：ensure_uv stdout 洁净、--root 归一、PID 校验、restart 分流与 Bash 3.2 空数组", { skip: !PYTHON_BIN }, () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yg-comfy-reg-"));
+  try {
+    // 1. ensure_uv 首次安装时 stdout 只能输出二进制路径，不能混入 log 或 curl/sh 横幅
+    const fakeBin = join(tmp, "fakebin");
+    const fakeHome = join(tmp, "home");
+    mkdirSync(fakeBin, { recursive: true });
+    mkdirSync(fakeHome, { recursive: true });
+    writeFileSync(
+      join(fakeBin, "curl"),
+      [
+        "#!/bin/sh",
+        "cat <<'SH'",
+        "echo 'downloading uv installer banner to stdout'",
+        "mkdir -p \"$HOME/.local/bin\"",
+        "printf '#!/bin/sh\\nexit 0\\n' > \"$HOME/.local/bin/uv\"",
+        "chmod +x \"$HOME/.local/bin/uv\"",
+        "SH",
+      ].join("\n"),
+    );
+    chmodSync(join(fakeBin, "curl"), 0o755);
+    const rUv = runCmd("bash", ["-c", `source "${SETUP_SH}"; ensure_uv "0.11.7"`], {
+      env: { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: fakeHome },
+    });
+    assert.equal(rUv.status, 0, rUv.stderr + rUv.stdout);
+    assert.equal(rUv.stdout.trim(), join(fakeHome, ".local", "bin", "uv"));
+
+    // 2. normalize_root 规范化相对路径与尾斜杠
+    const relRoot = "./sub/comfy///";
+    const rNorm = runCmd("bash", ["-c", `source "${SETUP_SH}"; normalize_root "$1"`, "_", relRoot], { cwd: tmp });
+    assert.equal(rNorm.status, 0, rNorm.stderr);
+    assert.equal(rNorm.stdout.trim(), join(realpathSync(tmp), "sub", "comfy"));
+
+    // 3. probe_host_for_listen 正确映射 0.0.0.0 / :: / 具体 IP
+    const rProbe = runCmd(
+      "bash",
+      [
+        "-c",
+        `source "${SETUP_SH}"; printf '%s|%s|%s\\n' "$(probe_host_for_listen 0.0.0.0)" "$(probe_host_for_listen ::)" "$(probe_host_for_listen 192.168.1.9)"`,
+      ],
+    );
+    assert.equal(rProbe.status, 0, rProbe.stderr);
+    assert.equal(rProbe.stdout.trim(), "127.0.0.1|[::1]|192.168.1.9");
+
+    // 4. cmd_stop 拒绝非正整数 PID（0 / -1）与非本 root 进程（不误杀）
+    const stopRoot = join(tmp, "stop_root");
+    mkdirSync(stopRoot, { recursive: true });
+    for (const badPid of ["0", "-1", "notanumber"]) {
+      writeFileSync(join(stopRoot, "comfyui.pid"), `${badPid}\n`);
+      const rStopBad = runCmd("bash", [SETUP_SH, "stop", "--root", `${stopRoot}/`]);
+      assert.equal(rStopBad.status, 0, rStopBad.stderr + rStopBad.stdout);
+    }
+    // 放入当前存在但非 ComfyUI 的进程（sleep 30）PID，cmd_stop 必须拒绝杀停并返回非 0
+    const sleeper = spawn("sleep", ["30"]);
+    try {
+      assert.ok(sleeper.pid && sleeper.pid > 0);
+      writeFileSync(join(stopRoot, "comfyui.pid"), `${sleeper.pid}\n`);
+      const rStopOther = runCmd("bash", [SETUP_SH, "stop", "--root", `${stopRoot}/`]);
+      assert.notEqual(rStopOther.status, 0, "cmd_stop must refuse to kill unrelated process");
+      assert.equal(runCmd("kill", ["-0", String(sleeper.pid)]).status, 0, "unrelated process must stay alive");
+    } finally {
+      sleeper.kill("SIGKILL");
+    }
+
+    // 5. restart --wait-idle 正确分流参数，不再向 cmd_start 透传 --wait-idle
+    const rRestart = runCmd(
+      "bash",
+      [
+        "-c",
+        `source "${SETUP_SH}"
+         cmd_stop() { printf 'STOP:%s\\n' "$*"; }
+         cmd_start() { printf 'START:%s\\n' "$*"; }
+         cmd_restart --root "${stopRoot}/" --port 8199 --wait-idle --listen 127.0.0.1 --tags-dir /tmp/t --allow-missing-models`,
+      ],
+    );
+    assert.equal(rRestart.status, 0, rRestart.stderr + rRestart.stdout);
+    const stopLine = rRestart.stdout.split("\n").find((l) => l.startsWith("STOP:")) ?? "";
+    const startLine = rRestart.stdout.split("\n").find((l) => l.startsWith("START:")) ?? "";
+    assert.ok(stopLine.includes("--root") && stopLine.includes("--wait-idle") && stopLine.includes("--listen 127.0.0.1"), rRestart.stdout);
+    assert.ok(!stopLine.includes("--tags-dir") && !stopLine.includes("--allow-missing-models"), rRestart.stdout);
+    assert.ok(!startLine.includes("--wait-idle"), rRestart.stdout);
+    assert.ok(startLine.includes("--listen 127.0.0.1") && startLine.includes("--tags-dir /tmp/t") && startLine.includes("--allow-missing-models"), rRestart.stdout);
+
+    // 6. Bash 3.2 set -u 下仅传 --models-dir（model_paths 为空）渲染 extra_model_paths.yaml 不得报 unbound variable
+    const mDir = join(tmp, "models_only");
+    mkdirSync(join(mDir, "loras"), { recursive: true });
+    const outYaml = join(tmp, "out_extra.yaml");
+    const rArr = runCmd(
+      "bash",
+      [
+        "-c",
+        `source "${SETUP_SH}"
+         render_extra_paths_if_needed --out "${outYaml}" --models-dir "${mDir}"`,
+      ],
+    );
+    assert.equal(rArr.status, 0, rArr.stderr + rArr.stdout);
+    assert.ok(readFileSync(outYaml, "utf8").includes(join(mDir, "loras")));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("manifest_tool.py 回归守卫：相对模型路径绝对化、verify-offline 内部软链/漂移/脏仓、verify-online --tags-dir 闭门与结构化解析", { skip: !PYTHON_BIN }, async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yg-comfy-mtreg-"));
+  const m = loadManifest();
+  try {
+    // 1. render-extra-paths 相对路径转为规范绝对路径并去重
+    const mRel = join(tmp, "rel_models");
+    mkdirSync(join(mRel, "loras"), { recursive: true });
+    const outYaml = join(tmp, "extra.yaml");
+    const rRel = runCmd(
+      PYTHON_BIN,
+      [
+        MANIFEST_TOOL, "render-extra-paths",
+        "--manifest", MANIFEST_PATH,
+        "--models-dir", "./rel_models",
+        "--models-dir", mRel,
+        "--model-path", "model_patches=./rel_models/loras",
+        "--out", outYaml,
+      ],
+      { cwd: tmp },
+    );
+    assert.equal(rRel.status, 0, rRel.stderr + rRel.stdout);
+    const yaml = readFileSync(outYaml, "utf8");
+    const realLoras = join(realpathSync(mRel), "loras");
+    assert.ok(yaml.includes(`loras: "${realLoras}"`), `expected absolute deduplicated single path in yaml:\n${yaml}`);
+    assert.ok(!yaml.includes("./rel_models"), `must not emit relative path:\n${yaml}`);
+
+    // 2. verify-offline 检测自研节点内部子文件软链与源码漂移
+    const root = join(tmp, "root");
+    const ynSrc = join(root, ".yugang-nodes", "nodes");
+    const cnDir = join(root, "ComfyUI", "custom_nodes");
+    for (const d of m.yugangNodes.dirs) {
+      mkdirSync(join(ynSrc, d), { recursive: true });
+      writeFileSync(join(ynSrc, d, "node.py"), "v=1\n");
+      mkdirSync(join(cnDir, d), { recursive: true });
+      writeFileSync(join(cnDir, d, "node.py"), "v=1\n");
+    }
+    // 替换一个内部文件为软链 + 改坏另一个文件内容
+    const innerTarget = join(tmp, "outside.py");
+    writeFileSync(innerTarget, "v=1\n");
+    rmSync(join(cnDir, m.yugangNodes.dirs[0], "node.py"));
+    symlinkSync(innerTarget, join(cnDir, m.yugangNodes.dirs[0], "node.py"));
+    writeFileSync(join(cnDir, m.yugangNodes.dirs[1], "node.py"), "v=STALE\n");
+    const rOff = runCmd(PYTHON_BIN, [MANIFEST_TOOL, "verify-offline", "--manifest", MANIFEST_PATH, "--root", root, "--skip-python"]);
+    assert.notEqual(rOff.status, 0);
+    assert.ok(rOff.stderr.includes("symlink"), rOff.stderr);
+    assert.ok(rOff.stderr.includes("content mismatch") || rOff.stderr.includes("differs"), rOff.stderr);
+
+    // 3. verify-online 显式传不存在或空 --tags-dir 必须 fail closed，且支持特殊字符 LoRA 文件名（如 + / [ ]）
+    const specialLora = "char+v1[test].safetensors";
+    const emptyTags = join(tmp, "empty_tags");
+    const specialTags = join(tmp, "special_tags");
+    mkdirSync(emptyTags, { recursive: true });
+    mkdirSync(specialTags, { recursive: true });
+    writeFileSync(
+      join(specialTags, "custom.json"),
+      JSON.stringify([{ key: "c1", lora: specialLora, loras: { v9: { file: "alt'v2.safetensors" } } }]),
+    );
+
+    const server = createServer((req, res) => {
+      const url = req.url ?? "/";
+      res.setHeader("content-type", "application/json");
+      if (url === "/system_stats") {
+        res.end(JSON.stringify({
+          system: {
+            pytorch_version: "2.11.0+cu130",
+            argv: ["/opt/test/ComfyUI/main.py", "--highvram"],
+          },
+        }));
+        return;
+      }
+      if (url.startsWith("/object_info/")) {
+        const cls = decodeURIComponent(url.slice("/object_info/".length));
+        const required: Record<string, unknown> = {};
+        if (cls === "UNETLoader") required.unet_name = [m.requiredModels.UNETLoader];
+        if (cls === "CLIPLoader") {
+          required.clip_name = [m.requiredModels.CLIPLoader];
+          required.type = [m.requiredNodeEnums.CLIPLoader.type];
+        }
+        if (cls === "VAELoader") required.vae_name = [m.requiredModels.VAELoader];
+        if (cls === "UpscaleModelLoader") required.model_name = [m.requiredModels.UpscaleModelLoader];
+        if (cls === "UltralyticsDetectorProvider") required.model_name = [m.requiredModels.UltralyticsDetectorProvider];
+        if (cls === "KSampler") {
+          required.sampler_name = [m.requiredNodeEnums.KSampler.sampler_name];
+          required.scheduler = [m.requiredNodeEnums.KSampler.scheduler];
+        }
+        if (cls === "LoraLoader") required.lora_name = [[specialLora]]; // 故意缺少 alt'v2.safetensors
+        res.end(JSON.stringify({ [cls]: { input: { required } } }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    try {
+      const rMissingDir = await runCmdAsync(PYTHON_BIN, [
+        MANIFEST_TOOL, "verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl, "--tags-dir", join(tmp, "nope"),
+      ]);
+      assert.notEqual(rMissingDir.status, 0, "missing --tags-dir must fail closed");
+
+      const rEmptyDir = await runCmdAsync(PYTHON_BIN, [
+        MANIFEST_TOOL, "verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl, "--tags-dir", emptyTags,
+      ]);
+      assert.notEqual(rEmptyDir.status, 0, "empty --tags-dir must fail closed");
+
+      const rSpecial = await runCmdAsync(PYTHON_BIN, [
+        MANIFEST_TOOL, "verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl, "--tags-dir", specialTags,
+      ]);
+      assert.notEqual(rSpecial.status, 0, "missing alt'v2.safetensors from structured loras must fail");
+      assert.ok(rSpecial.stderr.includes("alt'v2.safetensors"), rSpecial.stderr);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

@@ -84,6 +84,12 @@
     ],
     "capgen": [
       "capgen"
+    ],
+    "sams": [
+      "sams"
+    ],
+    "vae_approx": [
+      "vae_approx"
     ]
   },
   "customNodes": [
