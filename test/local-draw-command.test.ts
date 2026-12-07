@@ -585,8 +585,8 @@ test("runLocalDrawDirectCommand：neg 经 nbypass 追加在 negativeBaseline 之
   const positives = texts.filter((t) => t.includes("SECRETPOS"));
   assert.ok(positives.length > 0);
   for (const p of positives) {
-    assert.match(p, /\(official art, illustration, anime, :1\.3\)/, "保留 V8 默认头部锚点");
-    assert.ok(p.indexOf("(official art") < p.indexOf("SECRETPOS"), "pos 直通词在头部锚点之后");
+    assert.ok(p.endsWith("anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9"), "保留 V8 默认尾部二次元锚点与质量词");
+    assert.ok(p.indexOf("SECRETPOS") < p.indexOf("anime, official art, illustration"), "pos 直通词在尾部锚点与质量词之前");
     assert.doesNotMatch(p, /SECRETNEG/, "neg 不得混进正向");
   }
   assert.equal(existsSync(join(directDeps().mediaRoot, "x")), false);

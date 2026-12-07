@@ -248,11 +248,11 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.graph["213"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(singleWithLora.graph["11"]?.inputs.steps, 40);
   assert.equal(singleWithLora.graph["11"]?.inputs.cfg, 4.5);
+  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9";
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
-  assert.ok(singlePos.startsWith("(official art, illustration, anime, :1.3), bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 默认头部二次元域锚点：${singlePos}`);
+  assert.ok(singlePos.startsWith("bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 无头部锚点：${singlePos}`);
   assert.ok(singlePos.includes("bp1"), `V8 场景 bypass 保留在正向词内：${singlePos}`);
-  assert.ok(singlePos.endsWith(", bp1"), `V8 默认 0 质量词、以 bypass 收尾：${singlePos}`);
-  assert.ok(!/masterpiece|best quality|absurdres|score_\d/i.test(singlePos), `V8 默认正向词 0 质量词：${singlePos}`);
+  assert.ok(singlePos.endsWith(`, bp1${V8_TAIL}`), `V8 默认以尾部二次元锚点与质量词收尾：${singlePos}`);
   assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
 
   const singleDegraded = anima38bBackend.buildGraph({
@@ -290,8 +290,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     bypass: "bp_fast",
     pbypass: "pb_fast",
   });
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("(official art, illustration, anime, :1.3), pb_fast, smiling, claude_girl, orange hair"));
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("(official art, illustration, anime, :1.3), pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).endsWith(V8_TAIL));
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).endsWith(V8_TAIL));
   assert.equal(fastWithLora.workingVariant, "draw_fast");
   assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
   assert.equal(fastWithLora.outputNode, "9");
@@ -461,7 +463,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(!multiPos11.includes("claude_girl"));
   assert.ok(!multiPos11.includes("aigirls"));
   assert.ok(multiPos11.includes("2girls, talking in cafe, wide shot, full body, standing apart"));
-  assert.ok(multiPos25.startsWith("(official art, illustration, anime, :1.3), bp_part, 2girls, talking in cafe, wide shot, full body, standing apart. "));
+  assert.ok(multiPos25.startsWith("bp_part, 2girls, talking in cafe, wide shot, full body, standing apart. "));
+  assert.ok(multiPos25.endsWith(V8_TAIL));
   assert.ok(multiPos25.includes("claude_girl, orange hair"));
   assert.ok(multiPos25.includes("aigirls, blue hair"));
   assert.equal(String(multiWithLora.graph["11"]?.inputs.negative_prompt), String(multiWithLora.graph["26"]?.inputs.text));
@@ -712,7 +715,7 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
   const nlPos = String(gSingleTwoNl.graph["7"]?.inputs.text);
   assert.ok(nlPos.includes("2girls, castorice \\(honkai: star rail\\), lavender hair, standing in a sunlit cafe."));
   assert.ok(!nlPos.includes("., "));
-  assert.ok(nlPos.endsWith("They are smiling."), `无 profile 时默认 0 尾部质量词：${nlPos}`);
+  assert.ok(nlPos.endsWith("They are smiling. anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9"), `默认末尾追加 V8 二次元锚点与质量词：${nlPos}`);
   assert.ok(!String(gSingleTwoNl.graph["212"]?.inputs.text).includes("lavender hair"));
 
   // single 模式支持风格化 LoRA（仅 style，以及 style + role 串联）
@@ -1624,35 +1627,35 @@ test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默�
     { name: "ref", mode: "ref", extra: { fast: false, refInputName, refStrength: 0.45 }, nodes: ["4", "71"] },
     { name: "multi", mode: "multi", extra: { ...multiExtra, fast: false, bypass: "bp_scene" }, nodes: ["25"] },
   ];
+  const DEFAULT_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9";
   for (const c of cases) {
     const prompt = c.mode === "multi" ? "2girls, talking in cafe" : "1girl, solo, standing outdoors";
     const dflt = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra } as never);
     const boosted = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: true } as never);
-    const boostedNoProfile = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: true, promptProfile: { qualityPrefix: "" } } as never);
+    const boostedNoSuffix = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: true, promptProfile: { styleSuffix: "" } } as never);
     const explicitOff = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: false } as never);
     for (const n of c.nodes) {
       const t = String(dflt.graph[n]?.inputs.text);
       assert.ok(t, `${c.name} 节点 ${n} 应有正向词`);
-      assert.ok(!NO_QUALITY.test(t), `${c.name} 节点 ${n} 默认正向词 0 质量词：${t}`);
-      assert.ok(String(explicitOff.graph[n]?.inputs.text) === t, `${c.name} 节点 ${n} qualityBoost=false 等同默认`);
-      const bt = String(boosted.graph[n]?.inputs.text);
-      assert.ok(bt.endsWith(BOOST_SUFFIX), `${c.name} 节点 ${n} qualityBoost 应以尾部质量词收尾：${bt}`);
-      assert.ok(bt.slice(0, -BOOST_SUFFIX.length) === t, `${c.name} 节点 ${n} 尾部质量词之外正文与默认完全一致：${bt}`);
-      assert.ok(!NO_QUALITY.test(bt.slice(0, -BOOST_SUFFIX.length)), `${c.name} 节点 ${n} qualityBoost 不在开头前置质量词：${bt}`);
-      assert.ok(String(boostedNoProfile.graph[n]?.inputs.text).endsWith(BOOST_SUFFIX), `${c.name} 节点 ${n} 显式空前缀时仍用内置作者尾部质量词兜底`);
-      assert.ok(!String(boostedNoProfile.graph[n]?.inputs.text).startsWith("(official art, illustration, anime, :1.3)"), `${c.name} 节点 ${n} 显式 qualityPrefix="" 可关闭头部锚点`);
+      assert.ok(!t.startsWith("(official art"), `${c.name} 节点 ${n} 不再前置头部二次元锚点：${t}`);
+      assert.ok(t.endsWith(DEFAULT_TAIL), `${c.name} 节点 ${n} 默认以尾部二次元锚点与质量词收尾：${t}`);
+      assert.ok(!NO_QUALITY.test(t.slice(0, -DEFAULT_TAIL.length)), `${c.name} 节点 ${n} 头部正文不含质量词：${t}`);
+      assert.equal(String(explicitOff.graph[n]?.inputs.text), t, `${c.name} 节点 ${n} qualityBoost=false 等同默认`);
+      // 默认尾部已包含 masterpiece/best quality/absurdres/score_7，开 qualityBoost 去重不重复拼接
+      assert.equal(String(boosted.graph[n]?.inputs.text), t, `${c.name} 节点 ${n} qualityBoost=true 去重不重复拼接尾部质量词`);
+      assert.ok(String(boostedNoSuffix.graph[n]?.inputs.text).endsWith(BOOST_SUFFIX), `${c.name} 节点 ${n} 显式清空 styleSuffix 时 qualityBoost 仍追加作者尾部质量词`);
     }
     if (c.mode === "multi") {
       const s1 = String(dflt.graph["11"]?.inputs.prompt);
-      assert.ok(!NO_QUALITY.test(s1), `multi Stage 1 默认 0 质量词：${s1}`);
+      assert.ok(s1.endsWith(DEFAULT_TAIL), `multi Stage 1 默认以尾部锚点与质量词收尾：${s1}`);
       const s1b = String(boosted.graph["11"]?.inputs.prompt);
-      assert.ok(s1b.endsWith(BOOST_SUFFIX) && s1b.slice(0, -BOOST_SUFFIX.length) === s1, `multi Stage 1 同样在最末尾追加质量词：${s1b}`);
+      assert.equal(s1b, s1, `multi Stage 1 qualityBoost 去重不重复拼接：${s1b}`);
     }
   }
 
-  // FaceDetailer 局部正向带头部二次元域锚点且无尾部质量词
+  // FaceDetailer 局部正向无头部锚点且无尾部质量词
   const single = anima38bBackend.buildGraph({ ...common, mode: "single", prompt: "1girl, solo", fast: false, hd: true } as never);
   const singleBoosted = anima38bBackend.buildGraph({ ...common, mode: "single", prompt: "1girl, solo", fast: false, hd: true, qualityBoost: true } as never);
-  assert.equal(single.graph["212"]?.inputs.text, "(official art, illustration, anime, :1.3), detailed eyes, detailed face");
-  assert.equal(singleBoosted.graph["212"]?.inputs.text, "(official art, illustration, anime, :1.3), detailed eyes, detailed face");
+  assert.equal(single.graph["212"]?.inputs.text, "detailed eyes, detailed face");
+  assert.equal(singleBoosted.graph["212"]?.inputs.text, "detailed eyes, detailed face");
 });

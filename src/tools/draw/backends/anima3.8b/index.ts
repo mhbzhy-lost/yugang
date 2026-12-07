@@ -123,22 +123,32 @@ function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, n
   return joinPromptSegments([cleanedBase, nbypass]);
 }
 
-/** 作者推荐质量词：仅在 request.qualityBoost === true 时追加在所有正向词最末尾（promptProfile.qualityBoostPrefix 可覆写），绝不前置。 */
+/** 作者推荐质量词：仅在显式关闭默认尾部词且 request.qualityBoost === true 时追加（或去重合并）。 */
 export const ANIMA38B_QUALITY_BOOST_PREFIX = "masterpiece, best quality, absurdres, score_7";
-/** V8 默认头部二次元域锚点（带权重括号）；promptProfile.qualityPrefix 显式传 "" 时可关闭。 */
-const DEFAULT_QUALITY_PREFIX = "(official art, illustration, anime, :1.3)";
+/** V8 默认无头部质量/二次元前缀（promptProfile.qualityPrefix 显式传入时可覆写）。 */
+const DEFAULT_QUALITY_PREFIX = "";
 
-/** 正向开头质量前缀：只认 promptProfile.qualityPrefix，与 qualityBoost 无关（V8 不再前置质量词）。 */
+/** 正向开头质量前缀：只认 promptProfile.qualityPrefix，与 qualityBoost 无关。 */
 function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
   return normalizeAnimaPrompt(profile?.qualityPrefix ?? defaultQuality, { stripScoreTags: profile?.stripScoreTags });
 }
 
-/** 正向尾部：显式 styleSuffix（非空时仍注入）+ qualityBoost === true 时追加作者质量词（去尾逗号），拼在正文 / 角色注入 / bypass 之后。 */
-const DEFAULT_QUALITY_SUFFIX = "";
+/** V8 默认尾部二次元锚点与质量词：拼在正向词最末尾（正文 / 角色注入 / bypass 之后）；promptProfile.styleSuffix 显式传 "" 可关闭。 */
+export const ANIMA38B_DEFAULT_STYLE_SUFFIX =
+  "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9";
+const DEFAULT_QUALITY_SUFFIX = ANIMA38B_DEFAULT_STYLE_SUFFIX;
 function resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile, qualityBoost?: boolean): string {
   const base = stripTrailingComma(profile?.styleSuffix ?? defaultSuffix);
-  const boost = qualityBoost === true ? stripTrailingComma(profile?.qualityBoostPrefix ?? ANIMA38B_QUALITY_BOOST_PREFIX) : "";
-  return joinPromptSegments([base, boost]);
+  if (qualityBoost !== true) return base;
+  const boostRaw = stripTrailingComma(profile?.qualityBoostPrefix ?? ANIMA38B_QUALITY_BOOST_PREFIX);
+  if (!base) return boostRaw;
+  const existing = new Set(base.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const extra = boostRaw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s && !existing.has(s.toLowerCase()))
+    .join(", ");
+  return joinPromptSegments([base, extra]);
 }
 
 /** Stage 2a 累计边长倍率（模板自带 4x 超分 × 0.35）。 */

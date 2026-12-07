@@ -198,17 +198,14 @@ test("quality_boost：缺省/false 为 0 质量词，true 透传到 backend.buil
   assert.equal(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: false }, opts).qualityBoost, false);
   assert.equal(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: true }, opts).qualityBoost, true);
 
-  // 透传到 buildGraph：默认图 0 质量词，true 时把作者质量词追加在正向词最末尾（不前置）
-  const NO_QUALITY = /masterpiece|best quality|absurdres|chiaroscuro/i;
-  const V8_QUALITY_SUFFIX = ", masterpiece, best quality, absurdres, score_7";
+  // 透传到 buildGraph：V8 无头部锚点，默认末尾追加二次元锚点与质量词；quality_boost=true 去重不重复拼接
+  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9";
   const dflt = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo" }, opts));
   const boosted = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: true }, opts));
   const t = String(dflt.graph["7"]?.inputs.text);
   const bt = String(boosted.graph["7"]?.inputs.text);
-  assert.ok(t.startsWith("(official art, illustration, anime, :1.3), 1girl, solo"), `默认带头部二次元域锚点：${t}`);
-  assert.ok(!NO_QUALITY.test(t), `默认 0 质量词：${t}`);
-  assert.ok(bt.endsWith(V8_QUALITY_SUFFIX), `quality_boost=true 以 V8 质量词收尾：${bt}`);
-  assert.ok(bt.slice(0, -V8_QUALITY_SUFFIX.length) === t, `质量词之外正文不变：${bt}`);
+  assert.equal(t, `1girl, solo${V8_TAIL}`, `无头部锚点、末尾追加默认二次元与质量词：${t}`);
+  assert.equal(bt, t, `quality_boost=true 去重不重复拼接尾部质量词：${bt}`);
 
   for (const bad of ["true", 1, null, []]) {
     assert.throws(

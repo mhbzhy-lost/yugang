@@ -29,9 +29,9 @@ test("内置 8 个底模全部可解析且精确映射到各自专属后端与�
   assert.equal(v8?.file, "DeltaMix 3.8B V8.safetensors");
   assert.equal(v8?.label, "DeltaMix 3.8B V8");
   assert.deepEqual(v8?.promptProfile, {
-    qualityPrefix: "(official art, illustration, anime, :1.3)",
+    qualityPrefix: "",
     qualityBoostPrefix: "masterpiece, best quality, absurdres, score_7",
-    styleSuffix: "",
+    styleSuffix: "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9",
     negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, mature female, mother, grandmother",
     stripScoreTags: false,
   });
