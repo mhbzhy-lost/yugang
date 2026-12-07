@@ -34,7 +34,7 @@ const SPECS: readonly DrawModelSpec[] = [
       qualityPrefix: "",
       qualityBoostPrefix: "masterpiece, best quality, absurdres, score_7",
       styleSuffix: "",
-      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, monochrome, greyscale",
+      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, monochrome, greyscale, mature female, mother, grandmother",
       stripScoreTags: false,
     },
   },
