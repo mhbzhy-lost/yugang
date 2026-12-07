@@ -31,19 +31,15 @@
       },
       "character": {
         "type": "string",
-        "description": "可选：单人角色 LoRA key（与 characters 双人互斥）"
-      },
-      "variant": {
-        "type": "string",
-        "description": "可选：character 的变体 / 皮肤名，只填系统提示目录里列出的名字或别名（如 \"泳装\"、\"体操服\"、\"Miss Pink Elf♪\"）；省略 = 默认服装。variant 只决定 clothes / shoes 用哪套皮肤，自己不注衣服：要穿该套衣服须同时传 clothes: true；非空时必须搭配 character"
+        "description": "可选：单人角色皮肤 LoRA key（必须来自系统提示角色清单；每个皮肤为独立 key；与 characters 双人互斥）"
       },
       "clothes": {
         "type": "boolean",
-        "description": "可选：true = 注入该角色的衣服段（有 variant 用该变体，否则用默认服装 / 原皮）；永远默认 false = 只注人物特征、不注衣服和鞋（换便服 / 温泉 / 裸体时必须省略；只传 variant 不会自动穿衣）；必须搭配 character。只要衣服不要鞋（半身 / 赤脚）就只传 clothes"
+        "description": "可选：true = 注入该角色皮肤自带的衣服段（默认服装）；永远默认 false = 只注人物特征、不注衣服和鞋（换便服 / 温泉 / 裸体时必须省略）；必须搭配 character。只要衣服不要鞋（半身 / 赤脚）就只传 clothes"
       },
       "shoes": {
         "type": "boolean",
-        "description": "可选：true = 注入对应服装的鞋段（有 variant 找「鞋 / <变体>」，否则「鞋 / 默认服装」或首个鞋段，没有独立鞋段则自动跳过）；永远默认 false；必须搭配 character。全身原皮传 clothes + shoes；只要原皮鞋只传 shoes"
+        "description": "可选：true = 注入该角色皮肤自带的鞋段（没有独立鞋段则自动跳过）；永远默认 false；必须搭配 character。全身原皮传 clothes + shoes；只要原皮鞋只传 shoes"
       },
       "characters": {
         "type": "array",
@@ -54,19 +50,15 @@
           "properties": {
             "character": {
               "type": "string",
-              "description": "可选：该角色的 LoRA key"
-            },
-            "variant": {
-              "type": "string",
-              "description": "可选：该角色的变体 / 皮肤名（目录里列出的名字或别名）；只决定 clothes / shoes 用哪套皮肤，要穿该套衣服须同时传 clothes: true；必须与该项的 character 搭配"
+              "description": "可选：该角色皮肤的 LoRA key（每个皮肤为独立 key）"
             },
             "clothes": {
               "type": "boolean",
-              "description": "可选：true = 注入该角色的衣服段（有 variant 用该变体，否则用默认服装）；永远默认 false 只注人物特征；必须与该项的 character 搭配"
+              "description": "可选：true = 注入该角色皮肤自带的衣服段；永远默认 false 只注人物特征；必须与该项的 character 搭配"
             },
             "shoes": {
               "type": "boolean",
-              "description": "可选：true = 注入该角色对应变体的鞋段（没有独立鞋段则自动跳过）；永远默认 false；必须与该项的 character 搭配"
+              "description": "可选：true = 注入该角色皮肤自带的鞋段（没有独立鞋段则自动跳过）；永远默认 false；必须与该项的 character 搭配"
             },
             "description": {
               "type": "string",

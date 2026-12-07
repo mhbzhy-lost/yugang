@@ -6,23 +6,22 @@ import assert from "node:assert/strict";
 import {
   CHARACTERS,
   defaultClothesSection,
+  findCharacters,
   findShoeSection,
-  findVariantSection,
   isFootwearSection,
   listCharacters,
   loraBook,
-  outfitNames,
   outfitSections,
   resolveCharacter,
   resolveCharacterParts,
   resolveStyle,
+  sameCharacterSkins,
   sectionInject,
   sectionsInject,
   styleBook,
   normalizeLoraFamily,
   parseCharacterEntry,
   resolveEntryLora,
-  variantNames,
 } from "../src/tools/characters.ts";
 
 function validRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -231,31 +230,37 @@ test("parseCharacterEntry 对 loras 的合法边界与非法输入校验", () =>
   }
 });
 
-test("碧蓝档案、明日方舟与绝区零词表加载正常，且人物特征、服饰与鞋三块严格分离", () => {
+test("全量词表严格遵循「1 皮肤 = 1 条目」，且人物特征、服饰与鞋三块严格分离", () => {
   const ba = listCharacters("bluearchive");
   const ak = listCharacters("arknights");
   const zzz = listCharacters("zzz");
-  assert.equal(ba.length, 23);
-  assert.equal(ak.length, 29);
-  assert.equal(zzz.length, 41);
+  const h3 = listCharacters("honkai3rd");
+  const ai = listCharacters("aigirls");
+  assert.equal(ai.length, 9);
+  assert.equal(h3.length, 47);
+  assert.equal(ba.length, 36);
+  assert.equal(ak.length, 32);
+  assert.equal(zzz.length, 46);
 
   const zzzStyle = styleBook("zzz_style");
   assert.equal(zzzStyle?.file, "zzz_style_anima.safetensors");
   assert.equal(zzzStyle?.weight, 0.8);
 
   const footwearRe = /\b(shoes?|boots?|heels?|sneakers?|sandals?|slippers?|footwear)\b/i;
-  for (const entry of [...ba, ...ak, ...zzz]) {
+  for (const entry of [...ai, ...h3, ...ba, ...ak, ...zzz]) {
+    const outfits = outfitSections(entry);
+    const shoes = entry.sections.filter(isFootwearSection);
+    assert.equal(outfits.length, 1, `${entry.key} 应恰有 1 套服装段`);
+    assert.ok(shoes.length <= 1, `${entry.key} 最多 1 个鞋段`);
+    if (shoes.length === 1) assert.equal(shoes[0]!.title, "鞋 / 默认服装", `${entry.key} 鞋段标题须为 鞋 / 默认服装`);
     assert.doesNotMatch(entry.inject, footwearRe, `${entry.key}.inject 不得混入鞋类词`);
-    for (const sec of outfitSections(entry)) {
-      assert.equal(isFootwearSection(sec), false, `${entry.key} 的鞋段不应进入 outfitSections`);
-      assert.doesNotMatch(sec.tags, footwearRe, `${entry.key}/${sec.title} 服饰段不得混入鞋类词`);
-    }
+    assert.doesNotMatch(outfits[0]!.tags, footwearRe, `${entry.key}/${outfits[0]!.title} 服饰段不得混入鞋类词`);
   }
 
   const hasumi = resolveCharacter("hasumi", { backendId: "anima3.8b", loraFamily: "anima" }, { clothes: true });
   assert.ok(hasumi?.lora);
   assert.doesNotMatch(hasumi.inject, footwearRe);
-  const wisadel = resolveCharacter("wisadel", { backendId: "anima3.8b", loraFamily: "anima" }, { variant: "Supernova" });
+  const wisadel = resolveCharacter("wisadel_supernova", { backendId: "anima3.8b", loraFamily: "anima" }, { clothes: true });
   assert.ok(wisadel?.lora);
   assert.doesNotMatch(wisadel.inject, footwearRe);
   const evelyn = resolveCharacter("evelyn", { backendId: "anima3.8b", loraFamily: "anima" }, { clothes: true });
@@ -263,7 +268,7 @@ test("碧蓝档案、明日方舟与绝区零词表加载正常，且人物特�
   assert.doesNotMatch(evelyn.inject, footwearRe);
 });
 
-test("resolveCharacterParts 默认只注人物特征：clothes / shoes 永远默认 false，只传 variant（或 clothes: false）也不注衣服和鞋；省略、空白 variant 与非法类型的开关同样只注人物", () => {
+test("resolveCharacterParts 默认只注人物特征：clothes / shoes 永远默认 false，非法类型的开关视为未传", () => {
   const target = { backendId: "anima3.8b", loraFamily: "anima" };
   const yuuka = listCharacters("bluearchive").find((e) => e.key === "yuuka")!;
   const base = resolveCharacter("yuuka", target)!;
@@ -272,17 +277,9 @@ test("resolveCharacterParts 默认只注人物特征：clothes / shoes 永远默
   // 显式 false 与省略等价
   assert.deepEqual(resolveCharacter("yuuka", target, { clothes: false, shoes: false }), base);
   assert.deepEqual(resolveCharacter("yuuka", target, {}), base);
-  // 只传 variant 不自动穿衣：clothes 缺省 / 显式 false 都只注人物特征（variant 仍会被校验，见「未知 variant」用例）
-  assert.deepEqual(resolveCharacter("yuuka", target, { variant: "体操服" }), base, "只传 variant 不注衣服");
-  assert.deepEqual(resolveCharacter("yuuka", target, { variant: "泳装", clothes: false }), base);
-  assert.deepEqual(resolveCharacter("yuuka", target, { variant: "体操服", clothes: false, shoes: false }), base);
-  // 空白 variant 等同不传
-  assert.deepEqual(resolveCharacter("yuuka", target, { variant: "  " }), base);
-  assert.deepEqual(resolveCharacter("yuuka", target, { variant: "", shoes: false }), base);
   // 非布尔的 clothes / shoes（LLM 偶发输出）在词表层视为未传，类型校验由 prepare 负责
   assert.deepEqual(resolveCharacter("yuuka", target, { clothes: "true" as never }), base);
   assert.deepEqual(resolveCharacter("yuuka", target, { shoes: 1 as never }), base);
-  assert.deepEqual(resolveCharacter("yuuka", target, { variant: "体操服", clothes: "true" as never }), base);
   // 仍然带 LoRA
   const lookup = resolveCharacterParts("yuuka", target);
   assert.equal(lookup.ok, true);
@@ -290,163 +287,72 @@ test("resolveCharacterParts 默认只注人物特征：clothes / shoes 永远默
     assert.equal(lookup.entry, yuuka);
     assert.ok(lookup.resolved.lora);
   }
+  // 未知角色 / 风格 key
+  assert.deepEqual(resolveCharacterParts("no_such_key", target), { ok: false, reason: "character" });
+  assert.deepEqual(resolveCharacterParts("hsr", target, { clothes: true }), { ok: false, reason: "character" });
+  assert.equal(resolveCharacter("no_such_key", target), undefined);
 });
 
-test("clothes: true 注默认衣服、shoes: true 注对应鞋、两者同传注人物 + 衣服 + 鞋（顺序固定：衣服段 → 鞋段）", () => {
+test("clothes / shoes 开关正交组合，每套独立皮肤自带人物、衣服、鞋三块触发词", () => {
   const target = { backendId: "anima3.8b", loraFamily: "anima" };
   const yuuka = listCharacters("bluearchive").find((e) => e.key === "yuuka")!;
-  const sec = (title: string) => yuuka.sections.find((s) => s.title === title)!;
+  const sec = (entry: typeof yuuka, title: string) => entry.sections.find((s) => s.title === title)!;
   const trim = (s: string) => s.replace(/,\s*$/, "");
 
   // 只要衣服：人物特征 + 默认服装，不注鞋
   const only = resolveCharacter("yuuka", target, { clothes: true })!;
-  assert.equal(only.inject, `${yuuka.inject}, ${trim(sec("默认服装").tags)}`);
+  assert.equal(only.inject, `${yuuka.inject}, ${trim(sec(yuuka, "默认服装").tags)}`);
   assert.doesNotMatch(only.inject, /boots|shoes|sneakers/);
   assert.ok(only.lora);
-  // 只要鞋：人物特征 + 「鞋 / 默认服装」（无 variant 时按默认服装找鞋）
-  assert.equal(resolveCharacter("yuuka", target, { shoes: true })!.inject, `${yuuka.inject}, ${trim(sec("鞋 / 默认服装").tags)}`);
+  // 只要鞋：人物特征 + 「鞋 / 默认服装」
+  assert.equal(resolveCharacter("yuuka", target, { shoes: true })!.inject, `${yuuka.inject}, ${trim(sec(yuuka, "鞋 / 默认服装").tags)}`);
   assert.doesNotMatch(resolveCharacter("yuuka", target, { shoes: true })!.inject, /black jacket|school uniform/i);
   // 衣服 + 鞋：人物特征 + 默认服装 + 鞋 / 默认服装（原皮全身）
   const full = resolveCharacter("yuuka", target, { clothes: true, shoes: true })!;
-  assert.equal(full.inject, `${yuuka.inject}, ${trim(sec("默认服装").tags)}, ${trim(sec("鞋 / 默认服装").tags)}`);
+  assert.equal(full.inject, `${yuuka.inject}, ${trim(sec(yuuka, "默认服装").tags)}, ${trim(sec(yuuka, "鞋 / 默认服装").tags)}`);
   assert.ok(full.inject.endsWith("black ankle boots"), full.inject);
   // sectionsInject 空列表回退 entry.inject；sectionInject 为其单段特例
   assert.equal(sectionsInject(yuuka, []), yuuka.inject);
-  assert.equal(sectionInject(yuuka, sec("鞋 / 默认服装")), `${yuuka.inject}, ${trim(sec("鞋 / 默认服装").tags)}`);
+  assert.equal(sectionInject(yuuka, sec(yuuka, "鞋 / 默认服装")), `${yuuka.inject}, ${trim(sec(yuuka, "鞋 / 默认服装").tags)}`);
 
-  // 独立二套角色：不穿衣服时也自带独立触发词，穿衣服时不重复原皮触发词
-  const astraChandelier = listCharacters("zzz").find((e) => e.key === "astra_yao_chandelier")!;
+  // 优香体操服独立皮肤：带独立发型与蓝色球鞋
+  const yuukaGym = listCharacters("bluearchive").find((e) => e.key === "yuuka_gym")!;
+  assert.equal(resolveCharacter("yuuka_gym", target, { clothes: true, shoes: true })!.inject, `${yuukaGym.inject}, ${trim(sec(yuukaGym, "默认服装").tags)}, ${trim(sec(yuukaGym, "鞋 / 默认服装").tags)}`);
+  assert.ok(resolveCharacter("yuuka_gym", target, { shoes: true })!.inject.endsWith("blue sneakers"));
+  // 无鞋段的皮肤（优香泳装）：shoes: true 静默跳过
+  const yuukaSwim = listCharacters("bluearchive").find((e) => e.key === "yuuka_swimsuit")!;
+  assert.equal(resolveCharacter("yuuka_swimsuit", target, { clothes: true, shoes: true })!.inject, `${yuukaSwim.inject}, ${trim(sec(yuukaSwim, "默认服装").tags)}`);
+  assert.equal(resolveCharacter("yuuka_swimsuit", target, { shoes: true })!.inject, yuukaSwim.inject);
+
+  // 耀嘉音二套：不穿衣服自带独立触发词，穿衣服不重复原皮触发词
   assert.match(resolveCharacter("astra_yao_chandelier", target)!.inject, /^astra yao \\\(chandelier\\\) \\\(zenless zone zero\\\)/);
   assert.doesNotMatch(resolveCharacter("astra_yao_chandelier", target, { clothes: true })!.inject, /astra yao \\\(zenless zone zero\\\)/);
-  // 独立皮肤带鞋段：clothes / shoes 各自正交
-  const rio = listCharacters("bluearchive").find((e) => e.key === "rio")!;
-  const rioSec = (title: string) => rio.sections.find((s) => s.title === title)!;
-  assert.equal(resolveCharacter("rio", target, { clothes: true })!.inject, `${rio.inject}, ${trim(rioSec("默认服装").tags)}`);
-  assert.equal(resolveCharacter("rio", target, { shoes: true })!.inject, `${rio.inject}, ${trim(rioSec("鞋 / 默认服装").tags)}`);
-  assert.equal(resolveCharacter("rio", target, { clothes: true, shoes: true })!.inject, `${rio.inject}, ${trim(rioSec("默认服装").tags)}, ${trim(rioSec("鞋 / 默认服装").tags)}`);
-  // 没有「鞋 / 默认服装」的角色：shoes: true 退到首个鞋段
-  const velina = listCharacters("zzz").find((e) => e.key === "velina")!;
-  const velinaSec = (title: string) => velina.sections.find((s) => s.title === title)!;
-  assert.equal(resolveCharacter("velina", target, { shoes: true })!.inject, `${velina.inject}, ${trim(velinaSec("鞋 / Shade of Leisure").tags)}`);
-  assert.equal(resolveCharacter("velina", target, { clothes: true, shoes: true })!.inject, `${velina.inject}, ${trim(velinaSec("默认服装").tags)}, ${trim(velinaSec("鞋 / Shade of Leisure").tags)}`);
-  // 不含主触发词的分部位段：前置基础 inject
-  const castorice = listCharacters("honkai3rd").find((e) => e.key === "castorice")!;
-  assert.equal(resolveCharacter("castorice", target, { clothes: true })!.inject, `${castorice.inject}, ${trim(outfitSections(castorice)[0]!.tags)}`);
-});
 
-test("variant 只选定皮肤：variant + clothes: true 才注该套衣服，variant + clothes: true + shoes: true 再配「鞋 / <变体>」；只传 variant + shoes: true 只注该变体的鞋；无独立鞋段静默跳过", () => {
-  const target = { backendId: "anima3.8b", loraFamily: "anima" };
-  const yuuka = listCharacters("bluearchive").find((e) => e.key === "yuuka")!;
-  const sec = (title: string) => yuuka.sections.find((s) => s.title === title)!;
-  const trim = (s: string) => s.replace(/,\s*$/, "");
-
-  // 只传 variant：不注衣服、不注鞋（只注人物特征）
-  assert.equal(resolveCharacter("yuuka", target, { variant: "体操服" })!.inject, yuuka.inject);
-  // variant + clothes: true：穿上该套衣服，不注鞋
-  const gym = resolveCharacter("yuuka", target, { variant: "体操服", clothes: true })!;
-  assert.equal(gym.inject, `${yuuka.inject}, ${trim(sec("体操服").tags)}`);
-  assert.doesNotMatch(gym.inject, /sneakers/);
-  // variant + clothes: true + shoes: true → 该套衣服 + 「鞋 / 体操服」
-  const gymShoes = resolveCharacter("yuuka", target, { variant: "体操服", clothes: true, shoes: true })!;
-  assert.equal(gymShoes.inject, `${yuuka.inject}, ${trim(sec("体操服").tags)}, ${trim(sec("鞋 / 体操服").tags)}`);
-  assert.ok(gymShoes.inject.endsWith("blue sneakers"), gymShoes.inject);
-  // 只传 variant + shoes: true（clothes 缺省 / false）：只注人物 + 该变体的鞋，不注衣服
-  assert.equal(resolveCharacter("yuuka", target, { variant: "体操服", shoes: true })!.inject, `${yuuka.inject}, ${trim(sec("鞋 / 体操服").tags)}`);
-  assert.equal(resolveCharacter("yuuka", target, { variant: "体操服", clothes: false, shoes: true })!.inject, `${yuuka.inject}, ${trim(sec("鞋 / 体操服").tags)}`);
-  // 变体名 / 别名 / 大小写 / 首尾空白不敏感
-  for (const name of ["泳装", "C108 泳装", "c108 swimsuit", "比基尼", " idol ", "舰长服", "utnapishtim operator"]) {
-    const hit = resolveCharacter("yuuka", target, { variant: name, clothes: true });
-    assert.ok(hit, `优香 variant「${name}」应命中`);
-    assert.notEqual(hit.inject, yuuka.inject);
-    assert.doesNotMatch(hit.inject, /blue track jacket/, `「${name}」不应混入别的变体`);
-  }
-  assert.equal(resolveCharacter("yuuka", target, { variant: "泳装", clothes: true })!.inject, `${yuuka.inject}, ${trim(sec("C108 泳装").tags)}`);
-  // 没有独立鞋段的变体：shoes: true 静默跳过、不报错，也不乱配默认鞋
-  assert.equal(resolveCharacter("yuuka", target, { variant: "泳装", clothes: true, shoes: true })!.inject, `${yuuka.inject}, ${trim(sec("C108 泳装").tags)}`);
-  assert.equal(resolveCharacter("yuuka", target, { variant: "泳装", shoes: true })!.inject, yuuka.inject);
-  const hasumi = listCharacters("bluearchive").find((e) => e.key === "hasumi")!;
-  const hasumiSwim = resolveCharacter("hasumi", target, { variant: "泳装", clothes: true, shoes: true })!;
-  assert.equal(hasumiSwim.inject, `${hasumi.inject}, ${trim(hasumi.sections.find((s) => s.title === "泳装")!.tags)}`);
-  // 崩坏 3：首段以主触发词起手 → 以该段起手、不重复拼 entry.inject；没有鞋段，shoes: true 静默跳过
-  const elysia = listCharacters("honkai3rd").find((e) => e.key === "elysia")!;
-  const eSec = (title: string) => elysia.sections.find((s) => s.title === title)!;
-  const ego = resolveCharacter("elysia", target, { variant: "人之律者", clothes: true, shoes: true })!;
+  // 爱莉希雅人之律者独立条目：不穿衣也带 Ely_Fiv 人物特征，穿衣带完整服装，不混入 Ely_One
+  const ego = resolveCharacter("elysia_herrscher_of_human", target, { clothes: true })!;
   assert.match(ego.inject, /^ElysiaHi3, Ely_Fiv, elysia \(herrscher of human: ego\) \(honkai impact\)/);
-  assert.ok(ego.lora);
   assert.ok(ego.inject.length > 300, "完整服装触发词应远超旧 300 字符上限");
-  assert.doesNotMatch(ego.inject, /Ely_One|elysia \(honkai impact\), pointy elf ears$/);
-  assert.deepEqual(resolveCharacter("elysia", target, { variant: "Herrscher of Human: Ego", clothes: true }), ego);
-  assert.equal(resolveCharacter("elysia", target, { variant: "人之律者" })!.inject, elysia.inject, "只传 variant 只注人物特征");
-  assert.equal(resolveCharacter("elysia", target, { variant: "人之律者", shoes: true })!.inject, elysia.inject, "崩坏 3 没有鞋段，variant + shoes 也只注人物特征");
-  for (const name of ["Ely_Fiv", "ely_fiv ", "HERRSCHER OF HUMAN", "miss pink elf", "Miss Pink Elf♪", "夏日泳装", "Golden Courtyard", "黄金庭院", "ely_svt"]) {
-    const hit = resolveCharacter("elysia", target, { variant: name, clothes: true });
-    assert.ok(hit, `爱莉 variant「${name}」应命中`);
-    assert.notEqual(hit.inject, resolveCharacter("elysia", target)!.inject);
-  }
-  assert.match(resolveCharacter("elysia", target, { variant: "Miss Pink Elf♪", clothes: true })!.inject, /^ElysiaHi3, Ely_One, /);
-  assert.match(resolveCharacter("elysia", target, { variant: "黄金庭院", clothes: true })!.inject, /Ely_Svt/);
-  // 没有「默认服装」段的角色：clothes: true（无 variant）落到第一套变体
-  assert.equal(resolveCharacter("elysia", target, { clothes: true })!.inject, trim(eSec("Miss Pink Elf♪").tags));
-  const eden = listCharacters("honkai3rd").find((e) => e.key === "eden")!;
-  assert.match(resolveCharacter("eden", target, { variant: "Golden Diva", clothes: true })!.inject, /^EdenHi3, Edn_1, /);
-  assert.match(resolveCharacter("eden", target, { variant: "机车", clothes: true })!.inject, /Edn_5|biker/i);
-});
+  assert.doesNotMatch(ego.inject, /Ely_One/);
 
-test("未知 variant 明确标识（reason: variant）且附带条目；人物基础段与鞋段不能当 variant；未知角色 reason: character", () => {
-  const target = { backendId: "anima3.8b", loraFamily: "anima" };
-  const yuuka = listCharacters("bluearchive").find((e) => e.key === "yuuka")!;
-  for (const name of ["不存在的衣服", "鞋 / 默认服装", "鞋", "触发词", "人物特征"]) {
-    const miss = resolveCharacterParts("yuuka", target, { variant: name });
-    assert.equal(miss.ok, false, `「${name}」不应命中变体`);
-    if (!miss.ok) {
-      assert.equal(miss.reason, "variant", `「${name}」应报 variant 错误`);
-      assert.equal(miss.entry, yuuka);
-    }
-    assert.equal(resolveCharacter("yuuka", target, { variant: name }), undefined);
-    assert.equal(findVariantSection(yuuka, name), undefined);
-  }
-  // 变体 + 开关同传时，未知变体优先报错
-  const miss = resolveCharacterParts("yuuka", target, { variant: "不存在的衣服", clothes: true, shoes: true });
-  assert.equal(miss.ok, false);
-  if (!miss.ok) assert.equal(miss.reason, "variant");
-  // 未知角色 / 风格 key
-  assert.deepEqual(resolveCharacterParts("no_such_key", target, { variant: "默认服装" }), { ok: false, reason: "character" });
-  assert.deepEqual(resolveCharacterParts("hsr", target, { clothes: true }), { ok: false, reason: "character" });
-  assert.equal(resolveCharacter("no_such_key", target, { variant: "默认服装" }), undefined);
-});
-
-test("variantNames / outfitNames 只列纯服装 / 变体名（不含人物基础段与「鞋 / …」鞋段）；defaultClothesSection 与 findShoeSection 按规则定位", () => {
-  const yuuka = listCharacters("bluearchive").find((e) => e.key === "yuuka")!;
-  assert.deepEqual(variantNames(yuuka), ["默认服装", "体操服", "睡衣", "C108 泳装", "偶像装", "舰长服"]);
-  assert.deepEqual(outfitNames(yuuka), variantNames(yuuka), "outfitNames 为 variantNames 的兼容别名");
-  assert.doesNotMatch(variantNames(yuuka).join("|"), /鞋/, "鞋段不再进入变体清单");
-  for (const entry of listCharacters()) {
-    if (entry.group === "style") continue;
-    const names = variantNames(entry);
-    assert.equal(names.length, outfitSections(entry).length, `${entry.key} 变体清单应与 outfitSections 一一对应`);
-    assert.doesNotMatch(names.join("|"), /^触发词|\|触发词|基础外观/, `${entry.key} 的变体清单不得混入人物基础段`);
-    for (const section of entry.sections) {
-      if (isFootwearSection(section)) assert.equal(names.includes(section.title), false, `${entry.key} 的鞋段 ${section.title} 不应出现在变体清单`);
-    }
-    // 默认服装：优先「默认服装」标题，否则第一套服装段
-    const expected = entry.sections.find((s) => s.title === "默认服装" && !isFootwearSection(s)) ?? outfitSections(entry)[0];
-    assert.equal(defaultClothesSection(entry), expected, `${entry.key} 的默认服装段`);
-    // 鞋段：有服装段严格匹配「鞋 / <标题>」，没匹配返回 undefined；没服装段依次「鞋 / 默认服装」→ 首个鞋段
-    const shoes = entry.sections.filter(isFootwearSection);
-    for (const clothes of outfitSections(entry)) {
-      const hit = shoes.find((s) => s.title === `鞋 / ${clothes.title}`);
-      assert.equal(findShoeSection(entry, clothes), hit, `${entry.key} 鞋段 / ${clothes.title}`);
-    }
-    assert.equal(findShoeSection(entry), shoes.find((s) => s.title === "鞋 / 默认服装") ?? shoes[0]);
-  }
-  const castorice = listCharacters("honkai3rd").find((e) => e.key === "castorice")!;
-  assert.deepEqual(variantNames(castorice), ["默认服装"]);
-  const elysia = listCharacters("honkai3rd").find((e) => e.key === "elysia")!;
-  assert.deepEqual(variantNames(elysia).slice(0, 2), ["Miss Pink Elf♪", "Summer Miss Elf♪"]);
-  assert.equal(variantNames(elysia).length, 17);
-  assert.equal(findShoeSection(elysia, defaultClothesSection(elysia)), undefined, "崩坏 3 没有独立鞋段");
-  // 独立二套角色的鞋段匹配
+  // 独立皮肤带鞋段：rio / anby_silver
+  const rio = listCharacters("bluearchive").find((e) => e.key === "rio")!;
+  assert.equal(resolveCharacter("rio", target, { clothes: true, shoes: true })!.inject, `${rio.inject}, ${trim(sec(rio, "默认服装").tags)}, ${trim(sec(rio, "鞋 / 默认服装").tags)}`);
   const anbySilver = listCharacters("zzz").find((e) => e.key === "anby_silver")!;
-  assert.equal(findShoeSection(anbySilver, defaultClothesSection(anbySilver))?.title, "鞋 / 默认服装");
+  assert.equal(findShoeSection(anbySilver)?.title, "鞋 / 默认服装");
+});
+
+test("findCharacters / sameCharacterSkins：搜基础角色名返回全部皮肤，搜具体非基础皮肤只返回该条", () => {
+  assert.deepEqual(findCharacters("遐蝶").map((e) => e.key), ["castorice", "castorice_gossamer"]);
+  assert.deepEqual(findCharacters("castorice_gossamer").map((e) => e.key), ["castorice_gossamer"]);
+  assert.deepEqual(findCharacters("耀嘉音").map((e) => e.key), ["astra_yao", "astra_yao_chandelier"]);
+  assert.deepEqual(findCharacters("astra_yao_chandelier").map((e) => e.key), ["astra_yao_chandelier"]);
+  assert.equal(findCharacters("爱莉").length, 17);
+  assert.equal(findCharacters("伊甸").length, 7);
+  assert.equal(findCharacters("优香").length, 6);
+  // AI 娘同用合集 LoRA 时按前缀归组，不互相串联
+  assert.deepEqual(sameCharacterSkins(listCharacters("aigirls").find((e) => e.key === "qwen")!).map((e) => e.key), ["qwen"]);
+  assert.deepEqual(sameCharacterSkins(listCharacters("aigirls").find((e) => e.key === "deepseek")!).map((e) => e.key), ["deepseek", "deepseek_winter"]);
+  assert.deepEqual(findCharacters("hsr").map((e) => e.key), ["hsr"]);
+  assert.deepEqual(findCharacters("no_such_key"), []);
 });
 

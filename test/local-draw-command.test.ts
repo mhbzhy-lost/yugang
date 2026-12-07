@@ -595,7 +595,7 @@ test("runLocalDrawDirectCommand：neg 经 nbypass 追加在 negativeBaseline 之
   assert.equal(store.snapshot("c-direct").turns.length, 0);
 });
 
-test("runLocalDrawDirectCommand：header 经本地 LLM 选 character + variant + clothes + shoes，宿主机械注入衣服与鞋触发词（不含默认鞋）", async () => {
+test("runLocalDrawDirectCommand：header 经本地 LLM 选独立皮肤 character + clothes + shoes，宿主机械注入衣服与鞋触发词", async () => {
   let captured = "";
   const res = await runLocalDrawDirectCommand(
     directDeps({
@@ -607,8 +607,9 @@ test("runLocalDrawDirectCommand：header 经本地 LLM 选 character + variant +
         assert.equal(body.messages[1].content, "优香 穿体操服 要鞋 16:9");
         const props = body.tools[0]!.function.parameters.properties;
         assert.equal(Object.hasOwn(props, "outfit"), false, "draw-direct Schema 不再有 outfit");
-        for (const k of ["character", "variant", "clothes", "shoes"]) assert.ok(k in props, k);
-        return okToolResponse({ character: "yuuka", variant: "体操服", clothes: true, shoes: true, ratio: "16:9" });
+        assert.equal(Object.hasOwn(props, "variant"), false, "draw-direct Schema 不再有 variant");
+        for (const k of ["character", "clothes", "shoes"]) assert.ok(k in props, k);
+        return okToolResponse({ character: "yuuka_gym", clothes: true, shoes: true, ratio: "16:9" });
       },
       drawExec: async (_base, graph) => {
         captured = JSON.stringify(graph);
@@ -622,8 +623,8 @@ test("runLocalDrawDirectCommand：header 经本地 LLM 选 character + variant +
   const positives = Object.values(graph).flatMap((n) => (typeof n?.inputs?.text === "string" && n.inputs.text.includes("1girl, solo, standing") ? [n.inputs.text] : []));
   assert.ok(positives.length > 0, "pos 应进入正向");
   for (const p of positives) {
-    assert.match(p, /blue track jacket, partially unzipped/, "variant + clothes: true 应注入体操服的衣服段");
-    assert.match(p, /blue sneakers/, "shoes: true 应注入「鞋 / 体操服」");
+    assert.match(p, /blue track jacket, partially unzipped/, "clothes: true 应注入体操服的衣服段");
+    assert.match(p, /blue sneakers/, "shoes: true 应注入体操服的鞋段");
     assert.doesNotMatch(p, /black ankle boots|hooded jacket/, "不得混入默认服装与默认鞋");
     assert.match(p, /^1girl, solo, standing, black halo, mechanical halo/, "主人写的 pos 在前，角色触发词紧随其后（重复的 1girl 去重）");
   }

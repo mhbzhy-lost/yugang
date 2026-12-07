@@ -1,6 +1,6 @@
 /** 共享的画图参数校验、模型/词表解析与 ComfyUI 图装配（供 draw 工具与 /draw 机械命令共用）。 */
 import { renderTemplate } from "../../prompt/index.ts";
-import { resolveCharacterParts, resolveStyle, variantNames, type CharacterPartsOptions } from "../characters.ts";
+import { resolveCharacterParts, resolveStyle, type CharacterPartsOptions } from "../characters.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type {
@@ -27,11 +27,9 @@ export interface DrawArgs {
   fast?: boolean;
   ref?: string;
   character?: string;
-  /** 可选：角色的变体 / 皮肤名（角色目录里列出的名字或别名，如 `"泳装"`、`"体操服"`、`"Miss Pink Elf♪"`）；只决定 clothes / shoes 用哪套皮肤，自己不注衣服；非空时必须搭配 character。 */
-  variant?: string;
-  /** 可选：true = 注入该角色的衣服段（有 variant 用该变体，否则用默认服装）；永远默认 false，只注人物特征（传了 variant 也不会自动变 true）。必须搭配 character。 */
+  /** 可选：true = 注入该角色皮肤的衣服段（默认服装）；永远默认 false，只注人物特征。必须搭配 character。 */
   clothes?: boolean;
-  /** 可选：true = 注入对应变体的鞋段（无 variant 时找「鞋 / 默认服装」或首个鞋段）；默认 false。必须搭配 character。 */
+  /** 可选：true = 注入该角色皮肤的鞋段（无独立鞋段静默跳过）；默认 false。必须搭配 character。 */
   shoes?: boolean;
   characters?: DrawMultiPartInput[];
   layout?: DrawMultiLayout;
@@ -40,7 +38,7 @@ export interface DrawArgs {
   placement?: DrawMultiPlacement;
 }
 
-/** 双人管线单侧输入：可选角色 key + 可选 variant / clothes / shoes + 必填外貌描述。 */
+/** 双人管线单侧输入：可选角色 key + 可选 clothes / shoes + 必填外貌描述。 */
 export interface DrawMultiPartInput extends CharacterPartsOptions {
   character?: string;
   description: string;
@@ -163,32 +161,26 @@ export function validateDrawArgs(
 }
 
 /**
- * 角色部件形态与搭配校验（顶层与双人项共用）：variant 只接受字符串，clothes / shoes 只接受布尔；
- * 空白 variant 等同未传；非空 variant 或显式传了 clothes / shoes 却没传 character 直接报错。
+ * 角色部件形态与搭配校验（顶层与双人项共用）：clothes / shoes 只接受布尔；
+ * 显式传了 clothes / shoes 却没传 character 直接报错。
  */
 function assertCharacterParts(parts: CharacterPartsOptions & { character?: string }, messages: Record<string, string>): void {
-  const { character, variant, clothes, shoes } = parts;
-  if (variant !== undefined && typeof variant !== "string") {
-    throw new Error(messages["draw_variant_type"] ?? "draw_variant_type");
-  }
+  const { character, clothes, shoes } = parts;
   if (clothes !== undefined && typeof clothes !== "boolean") {
     throw new Error(messages["draw_clothes_type"] ?? "draw_clothes_type");
   }
   if (shoes !== undefined && typeof shoes !== "boolean") {
     throw new Error(messages["draw_shoes_type"] ?? "draw_shoes_type");
   }
-  if (character === undefined) {
-    if (variant?.trim()) throw new Error(messages["draw_variant_requires_character"] ?? "draw_variant_requires_character");
-    if (clothes !== undefined || shoes !== undefined) {
-      throw new Error(messages["draw_part_requires_character"] ?? "draw_part_requires_character");
-    }
+  if (character === undefined && (clothes !== undefined || shoes !== undefined)) {
+    throw new Error(messages["draw_part_requires_character"] ?? "draw_part_requires_character");
   }
 }
 
-/** 取出 variant / clothes / shoes 三个角色部件字段（去掉 character / description 等无关键）。 */
+/** 取出 clothes / shoes 两个角色部件字段（去掉 character / description 等无关键）。 */
 function characterPartsOf<T extends CharacterPartsOptions>(source: T): CharacterPartsOptions {
-  const { variant, clothes, shoes } = source;
-  return { ...(variant !== undefined ? { variant } : {}), ...(clothes !== undefined ? { clothes } : {}), ...(shoes !== undefined ? { shoes } : {}) };
+  const { clothes, shoes } = source;
+  return { ...(clothes !== undefined ? { clothes } : {}), ...(shoes !== undefined ? { shoes } : {}) };
 }
 
 /** 完整解析并校验画图请求（模型/后端/能力/比例/角色/画风），不执行网络与锁操作。 */
@@ -260,13 +252,6 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   const lookupRole = (key: string, parts: CharacterPartsOptions): DrawRoleInput => {
     const lookup = resolveCharacterParts(key, target, parts);
     if (!lookup.ok) {
-      if (lookup.reason === "variant") {
-        throw new Error(renderTemplate(messages["draw_variant"] ?? "{{key}} {{variant}} {{list}}", {
-          key,
-          variant: parts.variant?.trim() ?? "",
-          list: variantNames(lookup.entry!).join(" · "),
-        }));
-      }
       throw new Error(renderTemplate(messages["draw_character"] ?? "{{key}}", { key }));
     }
     return lookup.resolved;

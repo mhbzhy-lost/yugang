@@ -281,7 +281,35 @@ export function suggestCharacters(raw: string, limit = 3): readonly CharacterEnt
     .map((row) => row.entry);
 }
 
-/** 仅承载角色基础身份 / 头部外观的段（标题以「触发词」或「基础外观」开头），不算一套可选服装。 */
+/** 同角色皮肤判断：AI 娘同用合集 LoRA 按 key 前缀归组，其余按同组同 LoRA 或同前缀归组。 */
+export function isSameCharacterSkin(a: CharacterEntry, b: CharacterEntry): boolean {
+  if (a.group !== b.group || a.group === "style") return false;
+  if (a.group !== "aigirls" && a.lora === b.lora) return true;
+  const baseA = a.key.split("_")[0]!;
+  const baseB = b.key.split("_")[0]!;
+  return baseA.length >= 3 && baseA === baseB;
+}
+
+/** 同一角色的所有皮肤条目（保持词表顺序，含自身）。 */
+export function sameCharacterSkins(entry: CharacterEntry): readonly CharacterEntry[] {
+  if (entry.group === "style") return [entry];
+  return CHARACTERS.filter((item) => isSameCharacterSkin(entry, item));
+}
+
+/**
+ * 搜角色 / 皮肤：命中基础皮肤（或同角色首个条目）时返回该角色全部皮肤；命中特定非基础皮肤或画风时只返回该条。
+ */
+export function findCharacters(raw: string): readonly CharacterEntry[] {
+  const entry = findCharacter(raw);
+  if (!entry) return [];
+  if (entry.group === "style") return [entry];
+  const skins = sameCharacterSkins(entry);
+  if (skins.length <= 1) return [entry];
+  // 用户明确搜具体非基础皮肤（如 astra_yao_chandelier / 遐蝶 幻蝶）时只返该皮肤；搜基础名（如 遐蝶 / 耀嘉音 / 优香）时返回全部皮肤
+  return entry.key === skins[0]!.key ? skins : [entry];
+}
+
+/** 仅承载角色基础身份 / 头部外观的段（标题以「触发词」或「基础外观」开头），不算服装。 */
 export function isBaseSection(section: CharacterSection): boolean {
   return /^(触发词|基础外观)/.test(normalizeSectionKey(section.title));
 }
@@ -291,41 +319,22 @@ export function isFootwearSection(section: CharacterSection): boolean {
   return /^鞋/.test(normalizeSectionKey(section.title));
 }
 
-/** 可选服装 / 形态段：跳过基础身份段与独立鞋段，保持词表顺序。 */
+/** 服装段：跳过基础身份段与独立鞋段，保持词表顺序。 */
 export function outfitSections(entry: CharacterEntry): readonly CharacterSection[] {
   return entry.sections.filter((section) => !isBaseSection(section) && !isFootwearSection(section));
 }
 
-/**
- * 变体 / 服装名清单（给目录与报错用）：只列 outfitSections 的标题——跳过「触发词 / 基础外观」人物基础段，
- * 也不含「鞋 / …」独立鞋段（鞋由 `shoes: true` 单独控制，不再是可点名的变体）。标题原样列出，保留 ♪ ♥ 等装饰。
- */
-export function variantNames(entry: CharacterEntry): readonly string[] {
-  return outfitSections(entry).map((section) => section.title);
-}
-
-/** `variantNames` 的兼容别名：语义相同（只列纯服装 / 变体名，不再塞鞋段）。 */
-export function outfitNames(entry: CharacterEntry): readonly string[] {
-  return variantNames(entry);
-}
-
-/** 默认服装段：优先标题为「默认服装」的段，否则第一套服装 / 变体段；角色没有任何服装段时为 undefined。 */
+/** 默认服装段：优先标题为「默认服装」的段，否则首个服装段；角色没有任何服装段时为 undefined。 */
 export function defaultClothesSection(entry: CharacterEntry): CharacterSection | undefined {
   const outfits = outfitSections(entry);
   return outfits.find((section) => normalizeSectionKey(section.title) === "默认服装") ?? outfits[0];
 }
 
-/**
- * 独立鞋段查找：给了变体段就严格匹配「鞋 / <该段标题>」，匹配不到返回 undefined（崩坏 3、泳装等没有独立鞋段，静默跳过）；
- * 没给变体段时依次尝试「鞋 / 默认服装」→ 首个鞋段。
- */
-export function findShoeSection(entry: CharacterEntry, variantSection?: CharacterSection): CharacterSection | undefined {
+/** 独立鞋段查找：优先「鞋 / 默认服装」，否则首个鞋段；无独立鞋段返回 undefined。 */
+export function findShoeSection(entry: CharacterEntry): CharacterSection | undefined {
   const shoes = entry.sections.filter(isFootwearSection);
   if (shoes.length === 0) return undefined;
-  const byVariant = (title: string) =>
-    shoes.find((section) => normalizeSectionKey(section.title) === normalizeSectionKey(`鞋 / ${title}`));
-  if (variantSection) return byVariant(variantSection.title);
-  return byVariant("默认服装") ?? shoes[0];
+  return shoes.find((section) => normalizeSectionKey(section.title) === normalizeSectionKey("鞋 / 默认服装")) ?? shoes[0];
 }
 
 /** 在给定段列表里命中一段：先精确比标题（去装饰符号）与 alias，再按 token 覆盖率匹配；歧义时不猜。 */
@@ -350,17 +359,9 @@ function matchSection(sections: readonly CharacterSection[], raw: string): Chara
   return bestHits > 0 && !tie ? best : undefined;
 }
 
-/** 命中条目内的某一段（含人物基础段与鞋段）；draw 的 variant 请用 findVariantSection。 */
+/** 命中条目内的某一段（含人物基础段与鞋段）。 */
 export function findSection(entry: CharacterEntry, raw: string): CharacterSection | undefined {
   return matchSection(entry.sections, raw);
-}
-
-/** 命中某个变体 / 服装段：人物基础段与「鞋 / …」鞋段不可作为 variant（它们本就不在变体清单里）。 */
-export function findVariantSection(entry: CharacterEntry, raw: string): CharacterSection | undefined {
-  // 「鞋 / …」是独立鞋段（由 shoes: true 控制）：直接拒绝，免得 fuzzy 兜底把「鞋 / 默认服装」吸到默认服装段上
-  const normalized = normalizeSectionKey(raw);
-  if (normalized === "鞋" || normalized.startsWith("鞋 ")) return undefined;
-  return matchSection(outfitSections(entry), raw);
 }
 
 /** 底模名归一化（trim + lower-case），用于与后端 loraFamily 对齐。 */
@@ -414,37 +415,33 @@ export function sectionInject(entry: CharacterEntry, section: CharacterSection):
   return sectionsInject(entry, [section]);
 }
 
-/** draw 的角色部件选项：`variant` 选变体 / 皮肤名（只决定 clothes / shoes 用哪套皮肤），`clothes` / `shoes` 各自独立开关（永远默认 false = 只注人物特征）。 */
+/** draw 的角色部件选项：`clothes` / `shoes` 各自独立开关（永远默认 false = 只注人物特征）。 */
 export interface CharacterPartsOptions {
-  readonly variant?: string;
   readonly clothes?: boolean;
   readonly shoes?: boolean;
 }
 
 export type CharacterPartsLookup =
   | { readonly ok: true; readonly entry: CharacterEntry; readonly resolved: ResolvedCharacter }
-  | { readonly ok: false; readonly reason: "character" | "variant"; readonly entry?: CharacterEntry };
+  | { readonly ok: false; readonly reason: "character" };
 
 /**
- * draw 用：解析角色 + 可选「变体 / 衣服 / 鞋」；未知 key 与未知 variant 分别标识，绝不静默回退到默认外观。
- *  - 三项全省略 = 只注 entry.inject（人物特征），不注衣服和鞋；
- *  - `variant` 非空 → 必须命中该角色的某个服装 / 变体段（reason: "variant"）；它只负责选定 clothes / shoes 用哪套皮肤，自己不注入任何段；
- *  - `clothes: true` → 注入衣服段（有 variant 用该变体，否则用默认服装段；角色没有服装段时静默跳过）；缺省 false，传了 variant 也不会自动变 true；
- *  - `shoes: true` → 注入「鞋 / <variant>」，无 variant 时找「鞋 / 默认服装」或首个鞋段；没有独立鞋段静默跳过。
+ * draw 用：解析角色实体 + 可选「衣服 / 鞋」；每个皮肤都是独立角色条目（1 皮肤 = 1 条目，含人物 / 衣服 / 鞋三套触发词）。
+ *  - 两项全省略 = 只注 entry.inject（人物特征），不注衣服和鞋；
+ *  - `clothes: true` → 注入该条目的「默认服装」段（无服装段静默跳过）；缺省 false；
+ *  - `shoes: true` → 注入该条目的「鞋 / 默认服装」段（无鞋段静默跳过）；缺省 false。
  * 注入顺序固定为 [衣服段?, 鞋段?]，经 sectionsInject 合并。
  */
 export function resolveCharacterParts(key: string, target: LoraTarget, opts: CharacterPartsOptions = {}): CharacterPartsLookup {
   const entry = byKey(key);
   if (!entry || entry.group === "style") return { ok: false, reason: "character" };
-  const variantName = opts.variant?.trim() || undefined;
-  const variantSection = variantName === undefined ? undefined : findVariantSection(entry, variantName);
-  if (variantName !== undefined && !variantSection) return { ok: false, reason: "variant", entry };
-  const clothesWanted = opts.clothes === true;
-  const clothesSection = clothesWanted ? (variantSection ?? defaultClothesSection(entry)) : undefined;
   const sections: CharacterSection[] = [];
-  if (clothesSection) sections.push(clothesSection);
+  if (opts.clothes === true) {
+    const clothesSection = defaultClothesSection(entry);
+    if (clothesSection) sections.push(clothesSection);
+  }
   if (opts.shoes === true) {
-    const shoeSection = findShoeSection(entry, variantSection);
+    const shoeSection = findShoeSection(entry);
     if (shoeSection) sections.push(shoeSection);
   }
   const inject = sectionsInject(entry, sections);
@@ -452,7 +449,7 @@ export function resolveCharacterParts(key: string, target: LoraTarget, opts: Cha
   return { ok: true, entry, resolved: lora === undefined ? { inject } : { inject, lora } };
 }
 
-/** draw 用：按目标后端/模型族解析角色注入词与可选 LoRA（可带 variant / clothes / shoes）；未知角色、未知 variant 或 style 组返回 undefined。 */
+/** draw 用：按目标后端/模型族解析角色注入词与可选 LoRA（可带 clothes / shoes）；未知角色或 style 组返回 undefined。 */
 export function resolveCharacter(key: string, target: LoraTarget, opts?: CharacterPartsOptions): ResolvedCharacter | undefined {
   const lookup = resolveCharacterParts(key, target, opts);
   return lookup.ok ? lookup.resolved : undefined;

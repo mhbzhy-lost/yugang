@@ -20,9 +20,10 @@ import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { existsSync, readFileSync } from "node:fs";
 import { renderTemplate } from "../../prompt/index.ts";
 import {
-  findCharacter,
+  findCharacters,
+  findShoeSection,
+  isSameCharacterSkin,
   listCharacters,
-  outfitSections,
   suggestCharacters,
   type CharacterEntry,
   type EntryGroup,
@@ -205,20 +206,43 @@ function renderList(deps: ToolPackageDeps, entries: readonly CharacterEntry[]): 
   return [head, ...lines, hint].filter(Boolean).join("\n");
 }
 
-function isSameCharacterVariant(a: CharacterEntry, b: CharacterEntry): boolean {
-  if (a.lora === b.lora) return true;
-  const baseA = a.key.split("_")[0]!;
-  const baseB = b.key.split("_")[0]!;
-  return baseA.length >= 3 && baseA === baseB;
-}
-
 function pickSiblings(entry: CharacterEntry): CharacterEntry[] {
   const others = listCharacters(entry.group).filter((item) => item.key !== entry.key);
-  const variants = others.filter((item) => isSameCharacterVariant(entry, item));
+  const variants = others.filter((item) => isSameCharacterSkin(entry, item));
   if (variants.length >= SIBLING_LIMIT) return variants;
-  const rest = others.filter((item) => !isSameCharacterVariant(entry, item)).slice(0, SIBLING_LIMIT - variants.length);
+  const rest = others.filter((item) => !isSameCharacterSkin(entry, item)).slice(0, SIBLING_LIMIT - variants.length);
   return [...variants, ...rest];
 }
+
+function renderMultiSkins(
+  deps: ToolPackageDeps,
+  rows: readonly Row[],
+  entries: readonly CharacterEntry[],
+  keyword: string,
+  category?: DanbooruCategory,
+): string {
+  const messages = deps.prompts.messages;
+  const first = entries[0]!;
+  const lines: string[] = [
+    renderTemplate(messages["tags_multi_head"] ?? "{{keyword}} ({{n}})", { keyword, n: String(entries.length) }),
+    renderTemplate(messages["tags_character_meta"] ?? "{{lora}}", { lora: first.lora, weight: first.weight.toFixed(1), base: first.base }),
+  ];
+  if (first.source) lines.push(renderTemplate(messages["tags_character_source"] ?? "{{source}}", { source: first.source }));
+  for (const entry of entries) {
+    const parts = findShoeSection(entry) ? "人物 / 衣服 / 鞋" : "人物 / 衣服";
+    lines.push(`- ${entry.key} · ${entry.name}（${parts}）`);
+  }
+  for (const row of related(rows, keyword, RELATED_LIMIT, category)) {
+    lines.push(renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
+      tag: displayTag(row),
+      category: CATEGORY[row.category] ?? "?",
+      count: row.count.toLocaleString(),
+    }));
+  }
+  lines.push(renderTemplate(messages["tags_multi_hint"] ?? "{{key}}", { key: first.key }));
+  return lines.join("\n");
+}
+
 function renderDetail(
   deps: ToolPackageDeps,
   rows: readonly Row[],
@@ -240,14 +264,8 @@ function renderDetail(
       lines.push(`[${section.title}] ${section.tags.replace(/,\s*$/, "")}`);
     }
   } else {
-    // 角色条目：触发词与服装词均由宿主在画图时机械注入，只向主模型报服装 / 形态名清单，不吐大段英文 tag
-    const outfits = outfitSections(entry);
-    if (outfits.length > 0) {
-      lines.push(renderTemplate(messages["tags_character_outfits"] ?? "{{list}}", {
-        n: String(outfits.length),
-        list: outfits.map((section) => section.title).join(" · "),
-      }));
-    }
+    const parts = findShoeSection(entry) ? "人物 / 衣服 / 鞋" : "人物 / 衣服";
+    lines.push(renderTemplate(messages["tags_character_parts"] ?? "{{parts}}", { parts }));
   }
 
   // 叠加最多 3 条 Danbooru 同名实体词条（画师 / 作品 / 角色）作参考；词表缺失时静默跳过
@@ -305,10 +323,13 @@ function queryOne(
     return `${label}\n${renderList(deps, listCharacters(group))}`;
   }
 
-  // 2) 角色/风格条目。
-  const entry = findCharacter(keyword);
-  if (entry) {
-    return renderDetail(deps, rows, entry, keyword, category);
+  // 2) 角色/风格条目（同角色多皮肤时一起列出）。
+  const matched = findCharacters(keyword);
+  if (matched.length > 1) {
+    return renderMultiSkins(deps, rows, matched, keyword, category);
+  }
+  if (matched.length === 1) {
+    return renderDetail(deps, rows, matched[0]!, keyword, category);
   }
 
   // 3) 构图主题：双人 / 多人 / 互动 / 遮挡 / 视角 / 构图 / 姿势 等 → Anima 双人/遮挡构图速查。

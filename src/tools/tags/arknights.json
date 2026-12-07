@@ -24,7 +24,12 @@
       },
       {
         "title": "思衡托皮肤",
-        "alias": ["esperanta", "默认", "默认服装", "原皮"],
+        "alias": [
+          "esperanta",
+          "默认",
+          "默认服装",
+          "原皮"
+        ],
         "tags": "white coat, black dress, green accents, collar, long sleeves"
       }
     ]
@@ -32,7 +37,7 @@
   {
     "key": "wisadel",
     "group": "arknights",
-    "name": "维什戴尔（明日方舟 · 2 套）",
+    "name": "维什戴尔（明日方舟 · 默认）",
     "lora": "wisadel_anima_v1.safetensors",
     "inject": "wisadelak, short silver-white hair, red horns, orange eyes, demon tail, black wings",
     "weight": 0.8,
@@ -53,20 +58,39 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "baseout", "默认", "原皮"],
         "tags": "baseout, red jacket, open jacket, crop top, black shorts, belt"
       },
       {
         "title": "鞋 / 默认服装",
         "tags": "black boots"
+      }
+    ]
+  },
+  {
+    "key": "wisadel_supernova",
+    "group": "arknights",
+    "name": "维什戴尔·Supernova（明日方舟 · 二套）",
+    "lora": "wisadel_anima_v1.safetensors",
+    "inject": "wisadelak, short silver-white hair, red horns, orange eyes, demon tail, black wings",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2924684?modelVersionId=3309402",
+    "match": [
+      "wisadel supernova",
+      "维什戴尔 超新星",
+      "novaout"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "wisadelak, short silver-white hair, red horns, orange eyes, demon tail, black wings"
       },
       {
-        "title": "Supernova",
-        "alias": ["novaout", "超新星", "皮肤"],
+        "title": "默认服装",
         "tags": "novaout, black dress, black shirt, short sleeves, torn clothes, fingerless gloves, torn pantyhose"
       },
       {
-        "title": "鞋 / Supernova",
+        "title": "鞋 / 默认服装",
         "tags": "black boots"
       }
     ]
@@ -94,7 +118,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black dress, long sleeves, black gloves, detached collar, shirt, detached sleeves, black jacket, black thighhighs"
       }
     ]
@@ -121,7 +149,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "long sleeves, skirt, white shirt, dress, black gloves, neck ribbon, white pantyhose, red ribbon"
       }
     ]
@@ -149,7 +181,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black gloves, fingerless gloves, white jacket, long sleeves, black jacket, black pantyhose, shorts, white shirt"
       }
     ]
@@ -157,7 +193,7 @@
   {
     "key": "ines",
     "group": "arknights",
-    "name": "伊内丝（明日方舟 · 3 套）",
+    "name": "伊内丝（明日方舟 · 默认）",
     "lora": "ines_anima_v1.safetensors",
     "inject": "inesak, very long black hair, yellow eyes, black horns, red-tipped horns",
     "weight": 0.8,
@@ -177,21 +213,62 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "baseout", "默认", "原皮"],
         "tags": "baseout, black dress, black skirt, detached sleeves, bare shoulders, belt"
       },
       {
         "title": "鞋 / 默认服装",
         "tags": "black knee boots"
+      }
+    ]
+  },
+  {
+    "key": "ines_melodic",
+    "group": "arknights",
+    "name": "伊内丝·Melodic Flutter（明日方舟 · 二套）",
+    "lora": "ines_anima_v1.safetensors",
+    "inject": "inesak, very long black hair, yellow eyes, black horns, red-tipped horns",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2938289?modelVersionId=3326346",
+    "match": [
+      "ines melodic flutter",
+      "伊内丝 旋律",
+      "伊内丝 礼服",
+      "melodicout"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "inesak, very long black hair, yellow eyes, black horns, red-tipped horns"
       },
       {
-        "title": "Melodic Flutter",
-        "alias": ["melodicout", "旋律", "礼服"],
+        "title": "默认服装",
         "tags": "melodicout, black dress, off-shoulder dress, black gloves, elbow gloves, veil"
+      }
+    ]
+  },
+  {
+    "key": "ines_flaming",
+    "group": "arknights",
+    "name": "伊内丝·Under the Flaming Dome（明日方舟 · 三套）",
+    "lora": "ines_anima_v1.safetensors",
+    "inject": "inesak, very long black hair, yellow eyes, black horns, red-tipped horns",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2938289?modelVersionId=3326346",
+    "match": [
+      "ines flaming dome",
+      "伊内丝 燃穹",
+      "伊内丝 战甲",
+      "flamingout"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "inesak, very long black hair, yellow eyes, black horns, red-tipped horns"
       },
       {
-        "title": "Under the Flaming Dome",
-        "alias": ["flamingout", "燃穹", "战甲"],
+        "title": "默认服装",
         "tags": "flamingout, armor, shoulder armor, navel cutout, red choker, white skirt, white gloves"
       }
     ]
@@ -218,7 +295,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black jacket, black gloves, fingerless gloves, open jacket, long sleeves, grey shirt, black pantyhose, black skirt"
       }
     ]
@@ -245,7 +326,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black coat, white shirt, black gloves, belt, dark skirt"
       }
     ]
@@ -274,12 +359,11 @@
         "tags": "Angelina the mellow wish \\(arknights\\), fox tail, brown hair, long hair, green eyes"
       },
       {
-        "title": "予愿服装",
-        "alias": ["mellow wish", "默认", "默认服装", "予愿"],
+        "title": "默认服装",
         "tags": "hairband, black gloves, white dress, red jacket, black thighhighs"
       },
       {
-        "title": "鞋 / 予愿服装",
+        "title": "鞋 / 默认服装",
         "tags": "black footwear"
       }
     ]
@@ -306,7 +390,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black hairband, headgear, bare shoulders, shirt, detached sleeves, long sleeves, black gloves, black overskirt, shorts, black thighhighs"
       },
       {
@@ -336,7 +424,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "hairband, hair ornament, earrings, jewelry, white dress, sleeveless dress, bare shoulders, cleavage, clothing cutout, detached sleeves, gloves"
       }
     ]
@@ -365,7 +457,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "white jacket, red shirt, black skirt, green thighhighs, red gloves, fingerless gloves"
       }
     ]
@@ -393,7 +489,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "bare shoulders, black gloves, elbow gloves, detached sleeves, green pants, hair ornament"
       }
     ]
@@ -421,7 +521,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "舞台服"],
+        "alias": [
+          "default",
+          "默认",
+          "舞台服"
+        ],
         "tags": "blue dress, strapless bustier, orange strap, brown thighhighs"
       }
     ]
@@ -450,7 +554,12 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮", "战术服"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮",
+          "战术服"
+        ],
         "tags": "black clothes, long coat, red thighhighs"
       }
     ]
@@ -478,7 +587,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "white dress, sleeveless dress, white jacket, open jacket, off shoulder, long sleeves, black gloves, black pantyhose, belt"
       }
     ]
@@ -506,7 +619,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "crop top, bare shoulders, detached sleeves, black gloves, white pants, midriff"
       }
     ]
@@ -534,7 +651,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black mask, black jacket, yellow accents, black shorts, black thighhighs, black gloves"
       }
     ]
@@ -561,7 +682,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "white jacket, black shirt, red accents, black shorts, black gloves, belt"
       }
     ]
@@ -587,7 +712,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black jacket, black dress, red accents, black gloves, black thighhighs"
       }
     ]
@@ -613,7 +742,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "white jacket, yellow accents, black skirt, black thighhighs, gloves"
       }
     ]
@@ -639,7 +772,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "white coat, black bodysuit, yellow accents, gloves, black thighhighs"
       }
     ]
@@ -665,7 +802,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "hood, white cloak, black dress, detached sleeves, thighhighs"
       }
     ]
@@ -691,7 +832,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "yellow jacket, fur trim, white shirt, black pants, gloves"
       }
     ]
@@ -717,7 +862,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "white dress, cardigan, floral ornaments, pantyhose"
       }
     ]
@@ -743,7 +892,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "dark coat, white dress, fur trim, gloves, thighhighs"
       }
     ]
@@ -769,7 +922,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "chinese clothes, jacket, shorts, belt"
       }
     ]
@@ -795,7 +952,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "jacket, shirt, shorts, gloves, belt"
       }
     ]
@@ -821,7 +982,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "dark dress, cloak, gloves, belt"
       }
     ]

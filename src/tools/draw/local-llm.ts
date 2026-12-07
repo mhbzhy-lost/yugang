@@ -1,6 +1,6 @@
 /** 本地轻量画图 LLM 客户端（/draw 机械命令用）：loopback 校验、分会话增量上下文与 Anima 参数规划。 */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
-import { listCharacters, normalizeKey, variantNames, type CharacterEntry } from "../characters.ts";
+import { listCharacters, normalizeKey, type CharacterEntry } from "../characters.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { DRAW_MODELS } from "./models.ts";
@@ -205,12 +205,7 @@ export function buildAnimaCatalogVars(
     } else {
       if (!isRecalled(entry.key)) continue;
       if (filterByQuery && charLines.length >= LOCAL_CATALOG_MAX_CHARACTERS) continue;
-      // 列出该角色的可选变体名（跳过人物基础段与「鞋 / …」鞋段：鞋由 shoes: true 单独控制）：规划器据此填 variant；
-      // 只有一套「默认服装」的角色不列（clothes: true 即可）；段名用「、」分隔，且不浪费 token 塞英文触发词
-      const variants = variantNames(entry);
-      const variantLabel = variants.length > 1 || (variants.length === 1 && variants[0] !== "默认服装") ? `变体:${variants.join("、")}` : "";
-      const extra = [aliases, variantLabel].filter(Boolean).join("；");
-      charLines.push(`- ${entry.key} | ${entry.name}${extra ? ` (${extra})` : ""}`);
+      charLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
     }
   }
 
@@ -463,7 +458,6 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
 /** /draw-direct 直通画图允许本地 LLM 挑选的全部参数键；prompt / characters 等一律机械丢弃。 */
 export const DRAW_DIRECT_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "character",
-  "variant",
   "clothes",
   "shoes",
   "style",

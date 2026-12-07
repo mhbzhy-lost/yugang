@@ -16,27 +16,23 @@
     ],
     "sections": [
       {
-        "title": "[Identity / 正面或三分之四视角]",
+        "title": "触发词 / 人物特征",
         "tags": "claude_girl, orange hair, very long hair, wavy hair, bangs, orange eyes, hair flower, hair bow, black bow"
       },
       {
-        "title": "[Main outfit / 正面全身]",
-        "tags": "white dress, long dress, frills, long sleeves, puffy sleeves, capelet, corset, brooch, chain, tassel, white boots, lace-up boots"
+        "title": "默认服装",
+        "tags": "white dress, long dress, frills, long sleeves, puffy sleeves, capelet, corset, brooch, chain, tassel"
       },
       {
-        "title": "[Main outfit / 正面腰上]",
-        "tags": "white dress, frills, long sleeves, puffy sleeves, capelet, corset, brooch, chain"
-      },
-      {
-        "title": "[Main outfit / 纯背面]",
-        "tags": "white dress, long dress, frills, long sleeves, puffy sleeves, capelet, tassel, white boots"
+        "title": "鞋 / 默认服装",
+        "tags": "white boots, lace-up boots"
       }
     ]
   },
   {
     "key": "deepseek",
     "group": "aigirls",
-    "name": "鲸鱼娘（DeepSeek 娘）",
+    "name": "鲸鱼娘（DeepSeek 娘 · 日常女仆装）",
     "lora": "aigrilsV1.0.safetensors",
     "inject": "aigirls, aigirls（deepseek）, 1girl, solo, blue hair, gradient hair, very long hair, wavy hair, ahoge, blue eyes, fins, cetacean tail, maid headdress, blue ribbon",
     "weight": 0.8,
@@ -48,32 +44,37 @@
     ],
     "sections": [
       {
-        "title": "触发词",
-        "tags": "aigirls, aigirls（deepseek）,"
+        "title": "触发词 / 人物特征",
+        "tags": "aigirls, aigirls（deepseek）, 1girl, solo, blue hair, gradient hair, very long hair, wavy hair, ahoge, blue eyes, fins, cetacean tail, maid headdress, blue ribbon"
       },
       {
-        "title": "基础外观（常规）",
-        "tags": "1girl, solo, blue hair, gradient hair, very long hair, wavy hair, ahoge, blue eyes, fins, cetacean tail, medium breasts,"
+        "title": "默认服装",
+        "tags": "white blouse, frilled collar, black bowtie, blue gem, blue corset, buttons, white detached sleeves, maid apron, whale"
+      }
+    ]
+  },
+  {
+    "key": "deepseek_winter",
+    "group": "aigirls",
+    "name": "鲸鱼娘·Q版冬装（DeepSeek 娘）",
+    "lora": "aigrilsV1.0.safetensors",
+    "inject": "aigirls, aigirls（deepseek）, 1girl, solo, blue hair, gradient hair, very long hair, wavy hair, ahoge, blue eyes, fins, cetacean tail, whale hood, earmuffs, snowflake hair ornament, blue ribbon hair bow, stuffed toy, fur trim",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "",
+    "match": [
+      "deepseek winter",
+      "鲸鱼娘 冬装",
+      "鲸鱼娘 Q版冬装"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "aigirls, aigirls（deepseek）, 1girl, solo, blue hair, gradient hair, very long hair, wavy hair, ahoge, blue eyes, fins, cetacean tail, whale hood, earmuffs, snowflake hair ornament, blue ribbon hair bow, stuffed toy, fur trim"
       },
       {
-        "title": "日常女仆装·头饰",
-        "tags": "maid headdress, blue ribbon,"
-      },
-      {
-        "title": "基础外观（Q版）",
-        "tags": "white blouse, frilled collar, black bowtie, blue gem, blue corset, buttons, white detached sleeves, maid apron, whale,"
-      },
-      {
-        "title": "Q版冬装·耳罩·头饰",
-        "tags": "earmuffs, snowflake hair ornament, blue ribbon hair bow,"
-      },
-      {
-        "title": "Q版冬装·鲸鱼帽·头饰",
-        "tags": "whale hood, whale, stuffed toy, fur trim,"
-      },
-      {
-        "title": "Q版冬装·鲸鱼帽·上身服装",
-        "tags": "striped scarf, winter dress, snowflakes, whale, pom pom (clothes),"
+        "title": "默认服装",
+        "tags": "striped scarf, winter dress, snowflakes, whale, pom pom (clothes)"
       }
     ]
   },
@@ -92,24 +93,12 @@
     ],
     "sections": [
       {
-        "title": "触发词",
-        "tags": "aigirls, aigirls（qwen）,"
+        "title": "触发词 / 人物特征",
+        "tags": "aigirls, aigirls（qwen）, 1girl, solo, blue hair, purple hair, gradient hair, very long hair, single braid, purple eyes, mini hat, hat ornament, braid bow, blue tassel, gold earrings"
       },
       {
-        "title": "基础外观",
-        "tags": "1girl, solo, blue hair, purple hair, gradient hair, very long hair, single braid, purple eyes, medium breasts,"
-      },
-      {
-        "title": "头饰",
-        "tags": "mini hat, hat ornament, braid bow, blue tassel, gold earrings,"
-      },
-      {
-        "title": "上身服装",
-        "tags": "white mandarin collar shirt, china dress, chinese knot, blue purple shawl, wide sleeves, blue gem pendant, white gloves,"
-      },
-      {
-        "title": "下身服装",
-        "tags": "white long skirt, blue purple overskirt,"
+        "title": "默认服装",
+        "tags": "white mandarin collar shirt, china dress, chinese knot, blue purple shawl, wide sleeves, blue gem pendant, white gloves, white long skirt, blue purple overskirt"
       }
     ]
   },
@@ -128,24 +117,12 @@
     ],
     "sections": [
       {
-        "title": "触发词",
-        "tags": "aigirls, aigirls（glm）,"
+        "title": "触发词 / 人物特征",
+        "tags": "aigirls, aigirls（glm）, 1girl, solo, black hair, very long hair, black eyes, fox ears, fox tail, sleep mask, Z hair ornament, hair bell, white lace headdress, tassel"
       },
       {
-        "title": "基础外观",
-        "tags": "1girl, solo, black hair, very long hair, black eyes, fox ears, fox tail, small breasts,"
-      },
-      {
-        "title": "头饰",
-        "tags": "sleep mask, Z hair ornament, hair bell, white lace headdress, tassel,"
-      },
-      {
-        "title": "上身服装",
-        "tags": "white blouse, frilled sleeves, frilled collar, black ribbon, black corset, white gem, chain,"
-      },
-      {
-        "title": "下身服装",
-        "tags": "black long skirt, frills, white pleated skirt,"
+        "title": "默认服装",
+        "tags": "white blouse, frilled sleeves, frilled collar, black ribbon, black corset, white gem, chain, black long skirt, frills, white pleated skirt"
       }
     ]
   },
@@ -164,24 +141,12 @@
     ],
     "sections": [
       {
-        "title": "触发词",
-        "tags": "aigirls, aigirls（kimi）,"
+        "title": "触发词 / 人物特征",
+        "tags": "aigirls, aigirls（kimi）, 1girl, solo, white hair, light blue hair, gradient hair, very long hair, blue eyes, white frilled headdress, navy hair bow, silver crescent, rainbow triangle, musical note, K hair ornament"
       },
       {
-        "title": "基础外观",
-        "tags": "1girl, solo, white hair, light blue hair, gradient hair, very long hair, blue eyes, medium breasts,"
-      },
-      {
-        "title": "头饰",
-        "tags": "white frilled headdress, navy hair bow, silver crescent, rainbow triangle, musical note, K hair ornament,"
-      },
-      {
-        "title": "上身服装",
-        "tags": "white high-collar blouse, collar, K pendant, silver chain,"
-      },
-      {
-        "title": "下身服装",
-        "tags": "star print, cape, frilled skirt, rainbow, book pendant, flute,"
+        "title": "默认服装",
+        "tags": "white high-collar blouse, collar, K pendant, silver chain, star print, cape, frilled skirt, rainbow, book pendant, flute"
       }
     ]
   },
@@ -200,24 +165,12 @@
     ],
     "sections": [
       {
-        "title": "触发词",
-        "tags": "aigirls, aigirls（gpt）,"
+        "title": "触发词 / 人物特征",
+        "tags": "aigirls, aigirls（gpt）, 1girl, solo, white hair, very long hair, ahoge, purple eyes, dragon horns, dragon wings, dragon tail, flower knot, tassel, earrings"
       },
       {
-        "title": "基础外观",
-        "tags": "1girl, solo, white hair, very long hair, ahoge, purple eyes, dragon horns, dragon wings, dragon tail, scales, medium breasts,"
-      },
-      {
-        "title": "头饰",
-        "tags": "flower knot, tassel, earrings,"
-      },
-      {
-        "title": "上身服装",
-        "tags": "white dress, off shoulder, bare shoulders, flower knot, gem, detached sleeves,"
-      },
-      {
-        "title": "下身服装",
-        "tags": "long dress, side slit, frills,"
+        "title": "默认服装",
+        "tags": "white dress, off shoulder, bare shoulders, flower knot, gem, detached sleeves, long dress, side slit, frills"
       }
     ]
   },
@@ -236,24 +189,12 @@
     ],
     "sections": [
       {
-        "title": "触发词",
-        "tags": "aigirls, aigirls（gemini）,"
+        "title": "触发词 / 人物特征",
+        "tags": "aigirls, aigirls（gemini）, 1girl, solo, blue hair, purple hair, gradient hair, very long hair, hair bun, double bun, ahoge, heterochromia, red eyes, yellow eyes, cat ears, cat tail, star hair ornament, star earrings"
       },
       {
-        "title": "基础外观",
-        "tags": "1girl, solo, blue hair, purple hair, gradient hair, very long hair, hair bun, double bun, ahoge, heterochromia, red eyes, yellow eyes, cat ears, cat tail, small breasts,"
-      },
-      {
-        "title": "头饰",
-        "tags": "star hair ornament, star earrings,"
-      },
-      {
-        "title": "上身服装",
-        "tags": "crop top, star ornament, white wide sleeves, purple belt,"
-      },
-      {
-        "title": "下身服装",
-        "tags": "shorts, frills, star thigh strap,"
+        "title": "默认服装",
+        "tags": "crop top, star ornament, white wide sleeves, purple belt, shorts, frills, star thigh strap"
       }
     ]
   },
@@ -272,24 +213,12 @@
     ],
     "sections": [
       {
-        "title": "触发词",
-        "tags": "aigirls, aigirls（grok）,"
+        "title": "触发词 / 人物特征",
+        "tags": "aigirls, aigirls（grok）, 1girl, solo, blonde hair, very long hair, twintails, ahoge, blue eyes, slit pupils, pointy ears, fangs, vampire, black crown, gold crescent, bat wings, black hair bow"
       },
       {
-        "title": "基础外观",
-        "tags": "1girl, solo, blonde hair, very long hair, twintails, ahoge, blue eyes, slit pupils, pointy ears, fangs, vampire, medium breasts,"
-      },
-      {
-        "title": "头饰",
-        "tags": "black crown, gold crescent, bat wings, black hair bow,"
-      },
-      {
-        "title": "上身服装",
-        "tags": "black dress, wine red high collar, black lace choker, off shoulder, gold chain,"
-      },
-      {
-        "title": "下身服装",
-        "tags": "high-low skirt, red lining, frills, thigh strap,"
+        "title": "默认服装",
+        "tags": "black dress, wine red high collar, black lace choker, off shoulder, gold chain, high-low skirt, red lining, frills, thigh strap"
       }
     ]
   }

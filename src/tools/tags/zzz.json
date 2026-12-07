@@ -23,7 +23,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "ring hair ornament, hair ornament, hair ribbon, black ribbon, long ribbon, black choker, two-sided jacket, black jacket, red jacket, jacket on shoulders, tight clothes, white collared shirt, sleeveless shirt, see-through cleavage, ring necklace, yellow necktie, chest harness, o-ring, tassel, zipper, high-waist pants, black pants, thigh strap, arm strap, uneven gloves, elbow glove, black gloves"
       },
       {
@@ -56,7 +60,12 @@
       },
       {
         "title": "默认服装",
-        "alias": ["main outfit", "default", "默认", "原皮"],
+        "alias": [
+          "main outfit",
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "Main Outfit, hairclip, orange jacket, black dress, white shirt, black thighhighs"
       }
     ]
@@ -86,7 +95,13 @@
       },
       {
         "title": "默认服装",
-        "alias": ["maid", "女仆装", "default", "默认", "原皮"],
+        "alias": [
+          "maid",
+          "女仆装",
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "maid headdress, maid, black dress, short sleeves, puffy sleeves, apron, wrist cuffs, black pantyhose, argyle pantyhose, metal hairband, hair ornament, red nails"
       }
     ]
@@ -114,7 +129,15 @@
       },
       {
         "title": "默认服装",
-        "alias": ["on campus", "school", "校服", "校园", "制服", "default", "默认"],
+        "alias": [
+          "on campus",
+          "school",
+          "校服",
+          "校园",
+          "制服",
+          "default",
+          "默认"
+        ],
         "tags": "white shirt, collared shirt, black choker, pleated skirt, black skirt, black pantyhose, red nails"
       }
     ]
@@ -122,7 +145,7 @@
   {
     "key": "miyabi",
     "group": "zzz",
-    "name": "星见雅（绝区零 · 2 套）",
+    "name": "星见雅（绝区零 · 默认）",
     "lora": "miyabi_anima_v1.safetensors",
     "inject": "miyabizzz, very long black hair, blunt bangs, fox ears, red eyes",
     "weight": 0.8,
@@ -144,12 +167,33 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "baseout", "默认", "原皮", "制服"],
         "tags": "baseout, white shirt, black necktie, aqua jacket, black skirt, long skirt, pleated skirt, high-waist skirt, black pantyhose"
+      }
+    ]
+  },
+  {
+    "key": "miyabi_blossom",
+    "group": "zzz",
+    "name": "星见雅·Dignified Blossom（绝区零 · 二套）",
+    "lora": "miyabi_anima_v1.safetensors",
+    "inject": "miyabizzz, very long black hair, blunt bangs, fox ears, red eyes",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2945613?modelVersionId=3335398",
+    "match": [
+      "miyabi blossom",
+      "miyabi dignified blossom",
+      "星见雅 花嫁",
+      "星见雅 礼服",
+      "blossomout"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "miyabizzz, very long black hair, blunt bangs, fox ears, red eyes"
       },
       {
-        "title": "Dignified Blossom",
-        "alias": ["blossomout", "blossom", "花嫁", "礼服"],
+        "title": "默认服装",
         "tags": "blossomout, two-tone dress, black dress, white dress, bare shoulders, wide sleeves, hair flower"
       }
     ]
@@ -178,7 +222,12 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮", "演出服"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮",
+          "演出服"
+        ],
         "tags": "pearl necklace, white dress, red shrug, long sleeves, thigh beads"
       }
     ]
@@ -208,7 +257,13 @@
       },
       {
         "title": "默认服装",
-        "alias": ["chandelier", "礼服", "黑礼服", "default", "默认"],
+        "alias": [
+          "chandelier",
+          "礼服",
+          "黑礼服",
+          "default",
+          "默认"
+        ],
         "tags": "pearl necklace, bare shoulders, black dress, detached sleeves, bow, thigh beads"
       }
     ]
@@ -216,7 +271,7 @@
   {
     "key": "vivian",
     "group": "zzz",
-    "name": "薇薇安（绝区零 · 2 套）",
+    "name": "薇薇安（绝区零 · 默认）",
     "lora": "vivian_anima_v1.safetensors",
     "inject": "vivianzzz, very long purple hair, twin drills, ahoge, red eyes, pointy ears, mole under eye",
     "weight": 0.8,
@@ -237,16 +292,36 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "baseout", "默认", "原皮"],
         "tags": "baseout, black corset, white shirt, purple ascot, black skirt, pantyhose"
       },
       {
         "title": "鞋 / 默认服装",
         "tags": "high heels"
+      }
+    ]
+  },
+  {
+    "key": "vivian_iris",
+    "group": "zzz",
+    "name": "薇薇安·Iris 泳装（绝区零 · 二套）",
+    "lora": "vivian_anima_v1.safetensors",
+    "inject": "vivianzzz, very long purple hair, twin drills, ahoge, red eyes, pointy ears, mole under eye",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2948860?modelVersionId=3339569",
+    "match": [
+      "vivian iris",
+      "vivian swimsuit",
+      "薇薇安 泳装",
+      "irisout"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "vivianzzz, very long purple hair, twin drills, ahoge, red eyes, pointy ears, mole under eye"
       },
       {
-        "title": "Iris 泳装",
-        "alias": ["iris", "irisout", "swimsuit", "泳装"],
+        "title": "默认服装",
         "tags": "irisout, frilled one-piece swimsuit, stomach cutout, purple bow, wrist cuffs"
       }
     ]
@@ -275,7 +350,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "grey shirt, collared shirt, yellow jacket, open jacket, black shorts, fingerless gloves, elbow gloves, thigh strap"
       }
     ]
@@ -283,7 +362,7 @@
   {
     "key": "alice_zzz",
     "group": "zzz",
-    "name": "爱丽丝·泰姆菲尔德（绝区零 · 2 套）",
+    "name": "爱丽丝·泰姆菲尔德（绝区零 · 默认）",
     "lora": "alice_anima_v1.safetensors",
     "inject": "alicezzz, very long blonde hair, braided twintails, rabbit ears, rabbit tail, heterochromia, ahoge",
     "weight": 0.8,
@@ -304,16 +383,36 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "baseout", "默认", "原皮"],
         "tags": "baseout, white shirt, puffy sleeves, black bow, green skirt, pantyhose, black gloves, sphere hair ornament"
       },
       {
         "title": "鞋 / 默认服装",
         "tags": "white shoes"
+      }
+    ]
+  },
+  {
+    "key": "alice_zzz_swimsuit",
+    "group": "zzz",
+    "name": "爱丽丝·泰姆菲尔德·海滨泳装（绝区零 · 二套）",
+    "lora": "alice_anima_v1.safetensors",
+    "inject": "alicezzz, very long blonde hair, braided twintails, rabbit ears, rabbit tail, heterochromia, ahoge",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2948851?modelVersionId=3339559",
+    "match": [
+      "alice zzz swimsuit",
+      "爱丽丝 绝区零 泳装",
+      "泰姆菲尔德 泳装",
+      "seaout"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "alicezzz, very long blonde hair, braided twintails, rabbit ears, rabbit tail, heterochromia, ahoge"
       },
       {
-        "title": "海滨泳装",
-        "alias": ["sea", "seaout", "swimsuit", "泳装"],
+        "title": "默认服装",
         "tags": "seaout, white one-piece swimsuit, dress swimsuit, clothing cutout, white headband, thigh strap, sphere hair ornament"
       }
     ]
@@ -342,7 +441,12 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮", "制服"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮",
+          "制服"
+        ],
         "tags": "glasses, semi-rimless eyewear, white shirt, collared shirt, long sleeves, black gloves, neck ribbon, black ribbon, underbust, black belt, black skirt, pencil skirt, id card, shoulder armor, earpiece, earrings"
       }
     ]
@@ -350,7 +454,7 @@
   {
     "key": "yuzuha",
     "group": "zzz",
-    "name": "浮波柚叶（绝区零 · 2 套）",
+    "name": "浮波柚叶（绝区零 · 默认）",
     "lora": "yuzuha_anima_v1.safetensors",
     "inject": "yuzuhazzz, very long red hair, twin braids, green eyes",
     "weight": 0.8,
@@ -372,16 +476,36 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "baseout", "默认", "原皮"],
         "tags": "baseout, pink cardigan, black sailor collar, pleated skirt, striped thighhighs, single thighhigh, tanuki, animal on back"
       },
       {
         "title": "鞋 / 默认服装",
         "tags": "black boots"
+      }
+    ]
+  },
+  {
+    "key": "yuzuha_swimsuit",
+    "group": "zzz",
+    "name": "浮波柚叶·泳装（绝区零 · 二套）",
+    "lora": "yuzuha_anima_v1.safetensors",
+    "inject": "yuzuhazzz, very long red hair, twin braids, green eyes",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2948868?modelVersionId=3339579",
+    "match": [
+      "yuzuha swimsuit",
+      "浮波柚叶 泳装",
+      "柚叶 泳装",
+      "tanukiout"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "yuzuhazzz, very long red hair, twin braids, green eyes"
       },
       {
-        "title": "泳装",
-        "alias": ["tanuki", "tanukiout", "swimsuit", "水着"],
+        "title": "默认服装",
         "tags": "tanukiout, pink one-piece swimsuit, white one-piece swimsuit, heart-shaped eyewear, camera around neck, tanuki, animal on back"
       }
     ]
@@ -409,7 +533,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "red-tinted eyewear, eyewear on head, hair ornament, red choker, black tube top, crop top, black jacket, cropped jacket, spiked jacket, open jacket, black gloves, fingerless gloves, black belt, spiked belt, black skirt, pleated skirt, black thighhighs"
       },
       {
@@ -442,7 +570,14 @@
       },
       {
         "title": "默认服装",
-        "alias": ["operation yum", "maid", "女仆", "女仆装", "default", "默认"],
+        "alias": [
+          "operation yum",
+          "maid",
+          "女仆",
+          "女仆装",
+          "default",
+          "默认"
+        ],
         "tags": "black choker, red shirt, striped shirt, crop top, puffy sleeves, short sleeves, white apron, waist apron, black skirt, frilled shorts, thigh strap"
       }
     ]
@@ -470,7 +605,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "red hairband, neck bell, jingle bell, detached sleeves, red sleeves, paw print, red corset, fingerless gloves, black gloves, black shorts, black thighhighs"
       },
       {
@@ -502,7 +641,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "headphones, black choker, green jacket, black jacket, detached sleeves, green sleeves, crop top, black skirt, pleated skirt, belt, fingerless gloves, black gloves, black thighhighs, thigh strap"
       },
       {
@@ -535,7 +678,13 @@
       },
       {
         "title": "默认服装",
-        "alias": ["silver soldier", "银兵", "零号", "default", "默认"],
+        "alias": [
+          "silver soldier",
+          "银兵",
+          "零号",
+          "default",
+          "默认"
+        ],
         "tags": "short sleeves, white dress, white skirt, orange ascot, white gloves, fingerless gloves, bike shorts, black thighhighs"
       },
       {
@@ -566,7 +715,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black choker, black gloves, crop top, fingerless gloves, midriff, shorts, short shorts, vambraces"
       }
     ]
@@ -593,7 +746,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "white leotard, white dress, puffy short sleeves, detached sleeves, white thighhighs, white garter straps, bandaid on chest, hairclip"
       }
     ]
@@ -621,7 +778,13 @@
       },
       {
         "title": "默认服装",
-        "alias": ["daydream complex", "daydream", "空想症候群", "default", "默认"],
+        "alias": [
+          "daydream complex",
+          "daydream",
+          "空想症候群",
+          "default",
+          "默认"
+        ],
         "tags": "white shirt, cropped shirt, blue sailor collar, red bow, blue one-piece swimsuit, swimsuit under clothes, white choker, white thighhighs"
       }
     ]
@@ -649,7 +812,13 @@
       },
       {
         "title": "默认服装",
-        "alias": ["the illness called life", "illness", "病名为生", "default", "默认"],
+        "alias": [
+          "the illness called life",
+          "illness",
+          "病名为生",
+          "default",
+          "默认"
+        ],
         "tags": "black shirt, cropped shirt, red sailor collar, red bow, white one-piece swimsuit, swimsuit under clothes, white choker, white thighhighs"
       }
     ]
@@ -657,7 +826,7 @@
   {
     "key": "velina",
     "group": "zzz",
-    "name": "维莉娜（绝区零 · 2 套）",
+    "name": "维莉娜（绝区零 · 默认）",
     "lora": "velina_anima_v2_1.safetensors",
     "inject": "velinazzz, silver hair, long hair, pointy ears, mole",
     "weight": 0.8,
@@ -677,16 +846,36 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "baseout", "默认", "原皮"],
         "tags": "baseout, blue dress, yellow ascot, bare shoulders, clothing cutout, white thighhighs, black gloves, earrings, hand fan"
+      }
+    ]
+  },
+  {
+    "key": "velina_shade",
+    "group": "zzz",
+    "name": "维莉娜·Shade of Leisure（绝区零 · 二套）",
+    "lora": "velina_anima_v2_1.safetensors",
+    "inject": "velinazzz, silver hair, long hair, pointy ears, mole",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2695911?modelVersionId=3288584",
+    "match": [
+      "velina shade",
+      "velina shade of leisure",
+      "维莉娜 暗影皮肤",
+      "shadeout"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "velinazzz, silver hair, long hair, pointy ears, mole"
       },
       {
-        "title": "Shade of Leisure",
-        "alias": ["shadeout", "shade", "暗影皮肤"],
+        "title": "默认服装",
         "tags": "shadeout, official alternate costume, black shirt, white skirt, necklace, earrings, blue nails, hand fan"
       },
       {
-        "title": "鞋 / Shade of Leisure",
+        "title": "鞋 / 默认服装",
         "tags": "black boots"
       }
     ]
@@ -712,7 +901,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "white shirt, collared shirt, red necktie, striped arm warmers, pink arm warmers, winged bag, pink bag, black skirt, fur-trimmed skirt, black choker, striped leg warmers, multiple hairclips, bandaid hair ornament, musical note earrings"
       }
     ]
@@ -741,7 +934,14 @@
       },
       {
         "title": "默认服装",
-        "alias": ["afternoon tea break", "maid", "女仆装", "午后茶歇", "default", "默认"],
+        "alias": [
+          "afternoon tea break",
+          "maid",
+          "女仆装",
+          "午后茶歇",
+          "default",
+          "默认"
+        ],
         "tags": "maid, black dress, frilled dress, neck bell, red bag, winged bag, black garter straps, white thighhighs"
       }
     ]
@@ -769,7 +969,13 @@
       },
       {
         "title": "默认服装",
-        "alias": ["delusions in business", "delusions", "私服", "default", "默认"],
+        "alias": [
+          "delusions in business",
+          "delusions",
+          "私服",
+          "default",
+          "默认"
+        ],
         "tags": "pink shirt, character print, blue shorts, short shorts, striped arm warmers, pink bag, winged bag, black choker, white thighhighs"
       }
     ]
@@ -797,7 +1003,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "blue headband, hair ornament, star-shaped hair ornament, hair ribbon, purple neck ribbon, white halterneck dress, off shoulder outfit, detached sleeves, frilled sleeves, corset, white thighhighs"
       },
       {
@@ -828,7 +1038,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "blue dress, bare shoulders, detached sleeves, clothing cutout, navel cutout, black gloves, elbow gloves, thigh strap"
       },
       {
@@ -860,7 +1074,13 @@
       },
       {
         "title": "默认服装",
-        "alias": ["moonlit promenade", "moonlit", "月下漫步", "default", "默认"],
+        "alias": [
+          "moonlit promenade",
+          "moonlit",
+          "月下漫步",
+          "default",
+          "默认"
+        ],
         "tags": "red shirt, striped shirt, crop top, bare shoulders, detached sleeves, detached collar, black skirt, midriff, navel, thigh strap, fishnets"
       },
       {
@@ -891,7 +1111,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "white dress, navel cutout, detached sleeves, fur-trimmed sleeves, green bow, hair bow, green halo, red necktie, black choker, black thighhighs"
       }
     ]
@@ -918,7 +1142,13 @@
       },
       {
         "title": "默认服装",
-        "alias": ["rhapsody", "rhapsodys muse", "舞台服", "default", "默认"],
+        "alias": [
+          "rhapsody",
+          "rhapsodys muse",
+          "舞台服",
+          "default",
+          "默认"
+        ],
         "tags": "black shirt, chest bow, black skirt, detached sleeves, black choker, black thighhighs, midriff"
       },
       {
@@ -949,7 +1179,13 @@
       },
       {
         "title": "默认服装",
-        "alias": ["heartfelt support", "heartfelt", "应援服", "default", "默认"],
+        "alias": [
+          "heartfelt support",
+          "heartfelt",
+          "应援服",
+          "default",
+          "默认"
+        ],
         "tags": "pink shirt, character print, black shorts, short shorts, striped arm warmers, black choker, white thighhighs"
       }
     ]
@@ -976,7 +1212,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "headgear, earrings, cross earrings, jewelry, blue dress, black cape, cloak, cleavage"
       }
     ]
@@ -1003,7 +1243,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black dress, blue dress, two-tone dress, partially fingerless gloves, blue gloves, bare shoulders"
       }
     ]
@@ -1029,7 +1273,12 @@
       },
       {
         "title": "默认服装",
-        "alias": ["moonlit", "月夜", "default", "默认"],
+        "alias": [
+          "moonlit",
+          "月夜",
+          "default",
+          "默认"
+        ],
         "tags": "black jacket, yellow dress, frilled dress"
       },
       {
@@ -1060,7 +1309,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black bodysuit, yellow jacket, open jacket, chinese clothes, gloves, belt"
       }
     ]
@@ -1086,7 +1339,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "green hairband, hair ornament, hairband, shrug (clothing), long sleeves, dress, white skirt, jewelry, bracelet"
       }
     ]
@@ -1113,7 +1370,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "black hat, black jacket, zipper dress, thighhighs, asymmetrical gloves, black gloves, yellow gloves, fingerless gloves"
       }
     ]
@@ -1139,7 +1400,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "hair flower, white flower, black flower, necklace, bracelet, black dress, long sleeves, black gloves, fingerless gloves, black nails"
       }
     ]
@@ -1165,7 +1430,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "hair ornament, flower hairpin, white suit, bare shoulders, white gloves, elbow gloves, white pantyhose, latex pants"
       }
     ]
@@ -1192,7 +1461,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "goggles, jacket, sleeveless, bare shoulders, detached sleeves, black gloves, bag"
       }
     ]
@@ -1218,7 +1491,11 @@
       },
       {
         "title": "默认服装",
-        "alias": ["default", "默认", "原皮"],
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
         "tags": "blindfold mask, hair ornament, jacket, navel, black gloves, fingerless gloves, black pants, latex pants"
       }
     ]
