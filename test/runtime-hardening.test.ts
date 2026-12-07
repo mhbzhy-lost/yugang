@@ -330,5 +330,11 @@ test("源码回归守卫：零 spawnSync 图像模块、runtime 竞态与泄露�
   assert.match(rt, /weeklyStatsAsync\(/, "周报必须改用 weeklyStatsAsync");
   assert.match(rt, /cleanupExpiredMedia\(/, "必须接入 cleanupExpiredMedia 定时清理");
   assert.match(rt, /conversationLoading/, "conversationFor 必须使用 conversationLoading 单飞防重");
-  assert.match(rt, /msg\.text === "\/压缩"[\s\S]*?conversationBusy\(conv\.id\)[\s\S]*?busy_reply/, "/压缩 遇忙必须复用 busy_reply 拒绝");
+  // /压缩 已迁入 src/commands/admin.ts（runtime.ts 只做懒依赖装配）；遇忙仍必须复用 busy_reply 拒绝
+  const admin = readFileSync(join(ROOT, "src/commands/admin.ts"), "utf8");
+  assert.match(admin, /msg\.text === "\/压缩"[\s\S]*?conversationBusy\(conv\.id\)[\s\S]*?busy_reply/, "/压缩 遇忙必须复用 busy_reply 拒绝");
+  assert.match(rt, /conversationBusy,\s*\n\s*compactWithGuard,/, "runtime.ts 必须把 conversationBusy / compactWithGuard 注入机械命令路由器");
+  for (const leftover of ["parseEvalCommand(", "parseMemoryCommand(", "parseDrawCommand(", "parseDrawDirectCommand(", "isMetaCommand(", "if (isMetaCmd)"]) {
+    assert.equal(rt.includes(leftover), false, `机械命令解析不得回流 runtime.ts：${leftover}`);
+  }
 });

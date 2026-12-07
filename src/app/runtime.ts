@@ -23,15 +23,8 @@ import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } fr
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
-import {
-  drawCommandAllowed,
-  parseDrawCommand,
-  parseDrawDirectCommand,
-  runLocalDrawCommand,
-  runLocalDrawDirectCommand,
-  scrubRecentMessageFromMaps,
-} from "../commands/draw.ts";
-import { extractMetaReplyItems, isMetaCommand } from "../commands/meta.ts";
+import { scrubRecentMessageFromMaps } from "../commands/draw.ts";
+import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ConversationBusy, type Conversation, type ConversationId, type EntryId, type SettledSubmissionRecord } from "@earendil-works/pi-durable";
 import { openFish, SentmapDoc, type Fish, type GroupProfile } from "../harness.ts";
@@ -65,11 +58,9 @@ import { localDay } from "../records/usage.ts";
 import { weeklyStatsAsync, renderWeekly } from "../records/stats.ts";
 import { createUsageLedger, sumUsage, type UsageSnapshot } from "../records/usage.ts";
 import { bypassAllowed, splitBypass, BYPASS_RE, PBYPASS_RE } from "../qq/bypass.ts";
-import { ChatsDoc, MemoryPendingDoc, OutboxDoc, WatchDoc } from "../store.ts";
+import { ChatsDoc, OutboxDoc, WatchDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
-import { MEMORY_INBOUND_KIND, MEMORY_PENDING_CAP, MemoryEvalEntry, buildFeedbackPending, buildRecallQueryText, buildShardRecallScope, findPendingSelection, fingerprintPatch, type EvalEventData, type EvalTargetSnapshot, type FeedbackContextItem, type MemoryApprovalPreparation, type MemoryInbound, parseMemoryCommand, publicizePatch } from "../memory/index.ts";
-import { memoryKeyOf } from "../memory/scope.ts";
-import { OutboundEntry, type OutboundPayload } from "../tools/say-shared.ts";
+import { MEMORY_INBOUND_KIND, buildRecallQueryText, buildShardRecallScope, findPendingSelection, fingerprintPatch, type MemoryApprovalPreparation, type MemoryInbound, publicizePatch } from "../memory/index.ts";
 import { compactTokenLimitOf, createConfigLoader, engageSettingsOf } from "../fish-config.ts";
 import { UsageDoc } from "@earendil-works/pi-durable";
 // —— 外部信息源基础设施（docs/plans/2026-11-02-external-ammo.md；2026-11-04 模型输入计划 T3）——
@@ -1679,521 +1670,6 @@ async function publicizePendingForApproval(
   };
 }
 
-// ── /评 指令（T6，决策 11b）：sentmap 定位、评价包装配与待审管道 ────────────────
-
-/** /评 指令的形状（严格解析，方向必填）：/评 好|差 <文字>；不匹配返回 undefined（落入未知指令）。 */
-function parseEvalCommand(text: string): { direction: "好" | "差"; masterText: string } | undefined {
-  const hit = /^\/评\s+(好|差)\s+([\s\S]+)$/.exec(text.trim());
-  if (!hit) return undefined;
-  return { direction: hit[1] as "好" | "差", masterText: hit[2].trim() };
-}
-
-/** 会话结构化历史的一条：/评 评价包的上下文来源（只取结构化 entry，不从渲染文本反解析）。 */
-interface StructuredTurn {
-  entryId: number;
-  role: "fish" | "member";
-  qq: string;
-  nickname: string;
-  text: string;
-  at?: number;
-}
-
-/** 会话的结构化历史：fish.inbound（群友原话）+ fish.outbound（鱼发的话），文本截 200 字。 */
-async function structuredHistoryOf(conv: Conversation): Promise<StructuredTurn[]> {
-  const view = await conv.context(ctx);
-  const turns: StructuredTurn[] = [];
-  for (const entry of view.entries) {
-      if (entry.kind === MEMORY_INBOUND_KIND) {
-        const data = entry.data as Partial<MemoryInbound> | undefined;
-        const text = typeof data?.text === "string" ? data.text.trim().slice(0, 200) : "";
-        if (!text) continue;
-        turns.push({
-          entryId: entry.id as number,
-          role: "member",
-          qq: typeof data?.userId === "string" ? data.userId : "",
-          nickname: typeof data?.nickname === "string" ? data.nickname : "",
-          text,
-        });
-      } else if (entry.kind === "fish.outbound") {
-        const data = entry.data as Partial<OutboundPayload> | undefined;
-        const text = (data?.items ?? [])
-          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-          .join(" / ")
-          .slice(0, 200);
-        if (!text) continue;
-        turns.push({
-          entryId: entry.id as number,
-          role: "fish",
-          qq: "",
-          nickname: "",
-          text,
-          at: typeof data?.at === "number" ? data.at : undefined,
-        });
-      }
-    }
-  return turns;
-}
-
-/** 最近一条 fish.outbound（/评 指向型的降级目标）：从 transcript 尾部倒找。 */
-async function lastOutboundOf(conv: Conversation): Promise<{ entryId: number; data: OutboundPayload } | undefined> {
-  const view = await conv.context(ctx);
-  for (let index = view.entries.length - 1; index >= 0; index--) {
-      const entry = view.entries[index];
-      if (entry?.kind === "fish.outbound") {
-        return { entryId: entry.id as number, data: entry.data as OutboundPayload };
-      }
-    }
-  return undefined;
-}
-
-/** 当日该会话的 chatlog 总条数（in+out，含鱼）：/评 范围型统计口径之一。 */
-function chatlogCountToday(chatKey: string): number {
-  const file = join(HOME, "chatlog", localDay(Date.now()), `${chatKey.replace(/[^A-Za-z0-9._-]+/g, "_")}.jsonl`);
-  try {
-    return readFileSync(file, "utf8").split("\n").filter((line) => line.trim().length > 0).length;
-  } catch {
-    return 0;
-  }
-}
-
-/** outbound payload → 评价包的被评条目快照。 */
-function outboundSnapshotOf(entryId: number, data: OutboundPayload): EvalTargetSnapshot {
-  return {
-    entryId,
-    at: data.at,
-    items: data.items,
-    ...(data.media !== undefined ? { media: data.media } : {}),
-    ...(data.voice !== undefined ? { voice: data.voice } : {}),
-    ...(data.quoteId !== undefined ? { quoteId: data.quoteId } : {}),
-  };
-}
-
-/**
- * /评 好|差 <文字>（主人，闸前机械通道）：装配评价包（决策 11b，好差同构）——被评条目
- * （含引用链）+ 前 20 条会话摘要（结构化快照）+ 涉及群员清单 + 群/人格/日期 + 主人原文，
- * 写入待审（同待审管道，不直接落库）；评价事件写 fish.eval entry（进抽取白名单、排除摘要）。
- * 指向型（回复引用鱼的消息）经 fish.sentmap 定位，查不到降级「最近一条 fish.outbound」
- * 并在回执注明 eval_unknown_target；范围型附当日统计（口径写进回执）。
- * 回执由 handleCommand 的通用尾部经 fish.enqueue 发出（不产生 outbound entry、不进 transcript）。
- */
-async function runEvalCommand(
-  conv: Conversation,
-  msg: IncomingMessage,
-  cmd: { direction: "好" | "差"; masterText: string },
-): Promise<string> {
-  const pointed = (msg.replyIds?.length ?? 0) > 0;
-
-  // ① 定位：指向型经 sentmap → outbound entry（tx.entry 按 id 直取，换页后仍可回溯）；
-  //    未命中（引的不是鱼的消息 / 机械消息 / 超出 30 天窗口）降级最近一条并标注
-  let degraded = false;
-  let target: { conv: Conversation; snapshot: EvalTargetSnapshot } | undefined;
-  if (pointed) {
-    const sentmap = await fish.harness.snapshot(SentmapDoc, ctx);
-    const replyId = String(msg.replyIds?.[0] ?? "");
-    const hit = replyId ? sentmap?.map[replyId] : undefined;
-    if (hit) {
-      const entry = await fish.harness.commit(
-        (tx) => tx.entry(OutboundEntry, Number(hit.entryId) as EntryId),
-        ctx,
-      );
-      const targetConv = await fish.harness.conversation(Number(hit.conversationId) as ConversationId, ctx);
-      if (entry && targetConv) target = { conv: targetConv, snapshot: outboundSnapshotOf(Number(hit.entryId), entry.data) };
-    }
-    if (!target) {
-      degraded = true;
-      const last = await lastOutboundOf(conv);
-      if (last) target = { conv, snapshot: outboundSnapshotOf(last.entryId, last.data) };
-    }
-  }
-
-  // ② 评价发生的会话与人格：指向型 = 被评条目所在会话；范围型 = 指令所在会话
-  const evalConv = target?.conv ?? conv;
-  const evalChatKey = chatKeyFor(evalConv.id) ?? msg.chatKey;
-  const persona = memoryKeyOf(mappingKeys.get(String(evalConv.id)) ?? evalChatKey);
-  const at = Date.now();
-  const day = localDay(at);
-
-  // ③ 前 20 条会话摘要（结构化快照）：指向型以被评条目收尾，范围型取最近 20 条
-  const history = await structuredHistoryOf(evalConv);
-  const anchor = target !== undefined
-    ? history.findIndex((turn) => turn.entryId === target!.snapshot.entryId)
-    : -1;
-  const window = target !== undefined && anchor >= 0
-    ? history.slice(Math.max(0, anchor - 19), anchor + 1)
-    : history.slice(-20);
-  const context: FeedbackContextItem[] = window.map((turn) => ({
-    ref: String(turn.entryId),
-    role: turn.role,
-    ...(turn.role === "member" ? { qq: turn.qq, nickname: turn.nickname } : {}),
-    text: turn.text,
-  }));
-
-  // ④ 引用链：鱼当时回的那条原始消息（quoteId 从 recent 流水解析）。不可得时不静默省略：
-  // 事件里用 quotedFromMissing 显式标注（终审 #6）。sentmap 覆盖口径（现状，本期不扩）：
-  // sentmap 只记群内 say_* 出口的发送记录，私聊与语音出口不在内——指向型评价私聊/语音
-  // 消息时按「未命中降级最近一条」走，引用链多数不可得，按缺失标注呈现
-  const quoteTarget = target?.snapshot.quoteId;
-  const quotedFrom = quoteTarget !== undefined
-    ? (() => {
-        const source = (recent.get(baseChatKey(evalChatKey)) ?? [])
-          .find((item) => item.messageId !== undefined && String(item.messageId) === String(quoteTarget));
-        return source
-          ? { qq: String(source.userId), nickname: source.nickname, text: source.text.slice(0, 200) }
-          : undefined;
-      })()
-    : undefined;
-
-  // ⑤ 涉及群员清单（结构化快照，新到旧去重）：上下文成员 + 被引消息作者
-  const members: { qq: string; nickname: string }[] = [];
-  for (const turn of [...window].reverse()) {
-    if (turn.role !== "member" || !turn.qq) continue;
-    if (!members.some((member) => member.qq === turn.qq)) members.push({ qq: turn.qq, nickname: turn.nickname });
-  }
-  if (quotedFrom && !members.some((member) => member.qq === quotedFrom.qq)) {
-    members.push({ qq: quotedFrom.qq, nickname: quotedFrom.nickname });
-  }
-
-  // ⑥ 当日统计（口径写进回执）：本会话（当前人格）今日发言条数 + chatlog 当日总条数
-  const fishToday = history.filter((turn) => turn.role === "fish" && turn.at !== undefined && localDay(turn.at) === day).length;
-  const statsLine = ["今日发言 " + fishToday + " 条（本会话）", "会话流水 " + chatlogCountToday(evalChatKey) + " 条（含自己）"].join(" · ");
-
-  // ⑦ 摘要与事件装配（好差同构，方向只是字段；截断在 buildFeedbackPending 里机械执行）
-  const targetSummary = target
-    ? (target.snapshot.items.find((item) => item.trim().length > 0)?.slice(0, 20)
-      ?? (target.snapshot.media !== undefined ? "[图]" : target.snapshot.voice !== undefined ? "[语音]" : ""))
-    : (pointed ? "最近无可评发言" : "当日整体表现");
-  const event: EvalEventData = {
-    direction: cmd.direction,
-    masterText: cmd.masterText,
-    targetSummary,
-    degraded,
-    ...(target ? { target: target.snapshot } : {}),
-    // 引用链缺失的显式标注：对象展开不会被多余属性检查拒绝，也避免了在 event 类型上撒谎的强转；
-    // 下游用 quotedFromMissing === true 区分「没有引用链」与「引用链查不到」
-    ...(quotedFrom ? { quotedFrom } : { quotedFromMissing: true }),
-    context,
-    members,
-    chatKey: evalChatKey,
-    persona,
-    day,
-  };
-  const pendingEntry = buildFeedbackPending({
-    direction: cmd.direction,
-    targetSummary,
-    statsLine,
-    // 引用链摘要与缺失标注互斥（终验 #6）：待审 feedback 结构保留 quotedFromMissing，
-    // /记忆 列表据此补「被引消息不可回溯」
-    ...(quotedFrom ? { quotedFrom: `${quotedFrom.nickname}：${quotedFrom.text.slice(0, 24)}` } : { quotedFromMissing: true as const }),
-    context,
-    originChatKey: baseChatKey(evalChatKey),
-    chatKey: evalChatKey,
-    persona,
-    day,
-    masterText: cmd.masterText,
-    at,
-  });
-
-  // ⑧ 同一次提交落两处：待审 patch（跨人格唯一 id，同待审管道，未批准不落库）+ fish.eval
-  // entry（书记性 entry，不进模型上下文；进抽取白名单、排除摘要）。待审淘汰与压缩链路同口径。
-  await fish.harness.commit(async (tx) => {
-    await tx.appendEntry(MemoryEvalEntry, evalConv.id, { data: event });
-    const pending = await tx.doc(MemoryPendingDoc, persona, persona);
-    pending.entries.push(pendingEntry);
-    while (pending.entries.length > MEMORY_PENDING_CAP) {
-      const evicted = pending.entries.shift();
-      if (evicted !== undefined) console.log(`[鱼缸] 记忆待审淘汰 ${evicted.id} ${persona}`);
-    }
-  }, ctx);
-
-  // ⑨ 回执文本（eval_receipt / eval_unknown_target 在 prompt/messages.md）；发送在 handleCommand 尾部
-  const receipt = renderTemplate(fish.prompts.messages["eval_receipt"] ?? "", {
-    direction: cmd.direction === "好" ? "好评" : "差评",
-    type: pointed ? "指向型" : "范围型",
-    target: pointed ? `「${targetSummary}」` : statsLine,
-  });
-  // 拼接式而非模板字面量（\n 在模板内会破坏 prompt-lint 的栅栏号配对）
-  return degraded ? receipt + "\n" + (fish.prompts.messages["eval_unknown_target"] ?? "") : receipt;
-}
-
-async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof splitBypass> | null): Promise<string | null> {
-  const isMetaCmd = isMetaCommand(msg.text);
-  if (!msg.text.startsWith("/") && !isMetaCmd) return null;
-  const isMaster = String(msg.userId) === config.master;
-  // /评 特判（master 判定之前，T6 决策 11）：群内非主人回 eval_rejected；私聊非主人静默
-  //（返回 null 落回闸前链路，gate 对陌生人私聊零回应，不违反私聊硬约束）
-  if (!isMaster && (msg.text === "/评" || msg.text.startsWith("/评 "))) {
-    if (!msg.chatKey.startsWith("qq:group:")) return null;
-    const conv = await conversationFor(msg.chatKey);
-    const rejected = fish.prompts.messages["eval_rejected"] ?? "";
-    await fish.enqueue(conv.id, {
-      items: [rejected],
-      quote: true,
-      quoteId: msg.messageId,
-      quoteForce: true,
-      at: Date.now(),
-      key: `eval-rej:${msg.messageId ?? Date.now()}`, // 幂等键：崩溃重放不重复发
-    });
-    await drainLoop();
-    return rejected;
-  }
-  // /draw 机械命令（主人或 DRAW_GROUPS 白名单群，闸前直通本地无审查 Anima 链路，不进云端主模型）：
-  // 命中后立即从 recent / recentBySender 剔除原文，防止后续群聊把敏感描述带给云端模型。
-  const drawCommand = parseDrawCommand(msg.text);
-  if (drawCommand) {
-    if (!drawCommandAllowed(msg.userId, msg.groupId, config.master, config.drawGroups)) return null;
-    const conv = await conversationFor(msg.chatKey);
-    scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
-    const cmdKey = String(msg.messageId ?? Date.now());
-    const sentStages = new Set<string>();
-    const sessionKey = msg.chatKey.startsWith("qq:group:") ? `${msg.chatKey}:${msg.userId}` : msg.chatKey;
-    const drawResult = await runLocalDrawCommand(
-      {
-        mediaRoot: config.mediaRoot,
-        prompts: fish.prompts,
-        store: localDrawStore,
-        drawEnabled: () => fishConfig().config.drawEnabled !== false,
-        drawBackend: () => fishConfig().config.drawBackend,
-        comfyUrl: process.env.COMFYUI_URL,
-        localDrawLlmUrl: process.env.LOCAL_DRAW_LLM_URL,
-        onWorking: (variant) => {
-          if (drawRemoteAbort.signal.aborted) return;
-          const workText = workingTextOf(variant);
-          if (!workText) return;
-          void fish.enqueue(conv.id, { items: [workText], at: Date.now(), key: `cmd-draw-work:${cmdKey}` })
-            .then(() => drainLoop())
-            .catch((error: unknown) => console.error("[fish] /draw working drain failed", error instanceof Error ? error.message : error));
-        },
-        onStage: (stage) => {
-          if (drawRemoteAbort.signal.aborted || sentStages.has(stage)) return;
-          sentStages.add(stage);
-          const stageText = drawStageTextOf(stage);
-          if (!stageText) return;
-          void fish.enqueue(conv.id, { items: [stageText], at: Date.now(), key: `cmd-draw-stage:${cmdKey}:${stage}` })
-            .then(() => drainLoop())
-            .catch((error: unknown) => console.error("[fish] /draw stage drain failed", error instanceof Error ? error.message : error));
-        },
-        signal: drawRemoteAbort.signal,
-      },
-      {
-        chatKey: msg.chatKey,
-        sessionKey,
-        command: drawCommand,
-        bypass: bypass
-          ? {
-            ...(bypass.stash ? { bypass: bypass.stash } : {}),
-            ...(bypass.pstash ? { pbypass: bypass.pstash } : {}),
-            ...(bypass.nstash ? { nbypass: bypass.nstash } : {}),
-          }
-          : null,
-      },
-    );
-    if (drawRemoteAbort.signal.aborted) return "[draw-aborted]";
-    if (drawResult.media && !drawResult.text) {
-      await fish.enqueue(conv.id, {
-        items: [],
-        media: drawResult.media,
-        quote: false,
-        ...(msg.messageId !== undefined ? { quoteId: msg.messageId } : {}),
-        at: Date.now(),
-        key: `cmd-draw:${msg.messageId ?? Date.now()}`,
-      });
-      await drainLoop();
-      return "[draw]";
-    }
-    const replyText = drawResult.text ?? "";
-    await fish.enqueue(conv.id, {
-      items: [replyText],
-      quote: true,
-      quoteId: msg.messageId,
-      quoteForce: true,
-      at: Date.now(),
-      key: `cmd-draw:${msg.messageId ?? Date.now()}`,
-    });
-    await drainLoop();
-    return replyText;
-  }
-  if (!isMaster) return null;
-  const conv = await conversationFor(msg.chatKey); // 切换前先定回执落点
-  // /draw-direct 直通画图（仅主人：上面 isMaster 闸已拦截非主人，非主人静默忽略且不剔除 recent）：
-  // prompt 由主人直给、闸前直通本地 Anima 链路，本地轻量 LLM 只按前置参数挑 LoRA / 比例 / 底模 / 档位；
-  // 与 /draw 共用同一单飞锁（defaultInFlightChats）、热开关、进度回执、落盘与 outbox 发图。
-  const drawDirectCommand = parseDrawDirectCommand(msg.text);
-  if (drawDirectCommand) {
-    scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
-    const cmdKey = String(msg.messageId ?? Date.now());
-    const sentStages = new Set<string>();
-    const drawResult = await runLocalDrawDirectCommand(
-      {
-        mediaRoot: config.mediaRoot,
-        prompts: fish.prompts,
-        drawEnabled: () => fishConfig().config.drawEnabled !== false,
-        drawBackend: () => fishConfig().config.drawBackend,
-        comfyUrl: process.env.COMFYUI_URL,
-        localDrawLlmUrl: process.env.LOCAL_DRAW_LLM_URL,
-        onWorking: (variant) => {
-          if (drawRemoteAbort.signal.aborted) return;
-          const workText = workingTextOf(variant);
-          if (!workText) return;
-          void fish.enqueue(conv.id, { items: [workText], at: Date.now(), key: `cmd-draw-direct-work:${cmdKey}` })
-            .then(() => drainLoop())
-            .catch((error: unknown) => console.error("[fish] /draw-direct working drain failed", error instanceof Error ? error.message : error));
-        },
-        onStage: (stage) => {
-          if (drawRemoteAbort.signal.aborted || sentStages.has(stage)) return;
-          sentStages.add(stage);
-          const stageText = drawStageTextOf(stage);
-          if (!stageText) return;
-          void fish.enqueue(conv.id, { items: [stageText], at: Date.now(), key: `cmd-draw-direct-stage:${cmdKey}:${stage}` })
-            .then(() => drainLoop())
-            .catch((error: unknown) => console.error("[fish] /draw-direct stage drain failed", error instanceof Error ? error.message : error));
-        },
-        signal: drawRemoteAbort.signal,
-      },
-      {
-        chatKey: msg.chatKey,
-        command: drawDirectCommand,
-        bypass: bypass
-          ? {
-            ...(bypass.stash ? { bypass: bypass.stash } : {}),
-            ...(bypass.pstash ? { pbypass: bypass.pstash } : {}),
-            ...(bypass.nstash ? { nbypass: bypass.nstash } : {}),
-          }
-          : null,
-      },
-    );
-    if (drawRemoteAbort.signal.aborted) return "[draw-aborted]";
-    if (drawResult.media && !drawResult.text) {
-      await fish.enqueue(conv.id, {
-        items: [],
-        media: drawResult.media,
-        quote: false,
-        ...(msg.messageId !== undefined ? { quoteId: msg.messageId } : {}),
-        at: Date.now(),
-        key: `cmd-draw-direct:${msg.messageId ?? Date.now()}`,
-      });
-      await drainLoop();
-      return "[draw]";
-    }
-    const replyText = drawResult.text ?? "";
-    await fish.enqueue(conv.id, {
-      items: [replyText],
-      quote: true,
-      quoteId: msg.messageId,
-      quoteForce: true,
-      at: Date.now(),
-      key: `cmd-draw-direct:${msg.messageId ?? Date.now()}`,
-    });
-    await drainLoop();
-    return replyText;
-  }
-  // /meta 机械命令（仅主人，闸前纯本地提取 PNG 正向 prompt，不进云端主模型、零 base64 注入）：
-  // 识别与提取在 src/commands/meta.ts；这里只负责剔除 recent 与经 outbox 发回执。
-  if (isMetaCmd) {
-    scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
-    const items = extractMetaReplyItems({
-      text: msg.text,
-      quotedImages: msg.quoted?.images,
-      mediaRoot: config.mediaRoot,
-      messages: fish.prompts.messages,
-    });
-    await fish.enqueue(conv.id, {
-      items,
-      quote: true,
-      quoteId: msg.messageId,
-      quoteForce: true,
-      at: Date.now(),
-      key: `cmd-meta:${msg.messageId ?? Date.now()}`,
-    });
-    await drainLoop();
-    return items[0] ?? "[meta]";
-  }
-  const list = fish.personas.join("、");
-  const target = /^\/切换人格\s+(\S+)/.exec(msg.text);
-  let text: string;
-  let media: string | undefined;
-  let opener: string | undefined;
-  // /评 指令（主人，闸前机械通道，不进模型）：评价包装配见 runEvalCommand（决策 11b）
-  const evalCommand = parseEvalCommand(msg.text);
-  // /记忆 审批（闸前机械通道）：解析在 memory.ts 的 parseMemoryCommand，执行与文案装配
-  // 都在 harness 的 memoryCommandReply（群内只回引导语；私聊全局单视图列表/同意/拒绝）
-  const memoryCommand = parseMemoryCommand(msg.text);
-  if (evalCommand) {
-    text = await runEvalCommand(conv, msg, evalCommand);
-  } else if (memoryCommand) {
-    // 公共批准先过 AI 脱敏（仅私聊通道；群内 /记忆 无副作用，照旧只回引导语）。
-    // 准备结果不写 pending，随命令进入最终事务；失败 fail closed，直接回错误文案。
-    if (memoryCommand.kind === "approve" && memoryCommand.track === "公共" && !msg.chatKey.startsWith("qq:group:")) {
-      const prepared = await publicizePendingForApproval(memoryCommand.id);
-      if (prepared.status === "failed") {
-        text = renderTemplate(fish.prompts.messages["cmd_memory_publicize_failed"] ?? "", { id: memoryCommand.id });
-      } else {
-        text = await fish.memoryCommandReply(msg.chatKey, memoryCommand, prepared.status === "ok" ? prepared.preparation : undefined);
-      }
-    } else {
-      text = await fish.memoryCommandReply(msg.chatKey, memoryCommand);
-    }
-  } else if (msg.text === "/查询可用人格") {
-    text = renderTemplate(fish.prompts.messages["cmd_personas"] ?? "", { list });
-  } else if (msg.text === "/关看图") {
-    setLookDisabled(true);
-    text = fish.prompts.messages["cmd_look_off"] ?? "";
-  } else if (msg.text === "/开看图") {
-    setLookDisabled(false);
-    text = fish.prompts.messages["cmd_look_on"] ?? "";
-  } else if (msg.text === "/压缩") {
-    // 强制换页当前会话（无视阈值）：混入的重内容（图块等）立即清掉。
-    // 会话在途或正在换页时以 busy_reply 拒绝，避免并发压坏活跃页。
-    if (conversationBusy(conv.id)) {
-      text = String(fish.prompts.messages["busy_reply"] ?? "[busy]");
-    } else {
-      const result = await compactWithGuard(conv, true, msg.chatKey);
-      text = result.compacted
-        ? renderTemplate(fish.prompts.messages["cmd_compacted"] ?? "", { entries: String(result.entries), chars: String(result.chars), tokens: String(result.tokens ?? "-") })
-        : (fish.prompts.messages["cmd_compact_skip"] ?? "");
-    }
-  } else if (target) {
-    const persona = target[1];
-    if (fish.personas.includes(persona)) {
-      // 切换只写状态：后续 conversationFor 按映射键换会话，不新建/不删除会话
-      await fish.harness.commit(async (tx) => {
-        const doc = await tx.doc(ChatsDoc);
-        doc.personas ??= {};
-        doc.personas[msg.chatKey] = persona;
-      }, ctx);
-      text = renderTemplate(fish.prompts.messages["cmd_switched"] ?? "", { persona });
-      // 人设图存在才带（相对 mediaRoot 引用，无 media/ 层）；默认人格不配图
-      media = existsSync(join(config.mediaRoot, "personas", `${persona}.png`)) ? `personas/${persona}.png` : undefined;
-      // 人格书 frontmatter 里的开场白：回执之后由宿主机械补发，不进模型
-      opener = fish.openers[persona];
-    } else {
-      text = renderTemplate(fish.prompts.messages["cmd_bad_persona"] ?? "", { persona, list });
-    }
-  } else {
-    text = renderTemplate(fish.prompts.messages["cmd_unknown"] ?? "", { cmd: msg.text.split(/\s+/)[0] });
-  }
-  await fish.enqueue(conv.id, {
-    items: [text],
-    ...(media ? { media } : {}),
-    quote: true,
-    quoteId: msg.messageId,
-    quoteForce: true,
-    at: Date.now(),
-    key: `cmd:${msg.messageId ?? Date.now()}`, // 幂等键：崩溃重放不重复发
-  });
-  // 开场白紧随回执（同一会话、同一 outbox，顺序即发送顺序）；无 opener 的人格不増发。
-  // 不带图不引用；幂等键前缀区别于回执。
-  if (opener) {
-    await fish.enqueue(conv.id, {
-      items: [opener],
-      quote: false,
-      at: Date.now(),
-      key: `opener:${msg.messageId ?? Date.now()}`,
-    });
-  }
-  await drainLoop();
-  return text;
-}
-
 // 启动先把上次没发出去的消息补发掉
 async function drainLoop(): Promise<void> {
   try {
@@ -2672,6 +2148,47 @@ export const gifIngestRetired = true;
 void gifIngestRetired;
 
 /** ③ 主人 `/` 指令：bypass 剥离后、闸前机械拦截，不进 gate、不进 conversation。 */
+
+// 机械命令的解析、权限闸与回执全部在 src/commands/（统一路由器 createCommandHandler）；
+// 这里只做依赖装配，且全部懒取值：fish 要到 bootRuntime 才赋值，localDrawStore / recent /
+// scrubRecentMessage 声明在本文件后方，装配期一律不解引用。路由器本身也在首条消息到达时
+// 才实例化（模块装载期零 TDZ 风险），之后复用同一实例。
+let commandHandler: CommandHandler | undefined;
+
+function handleCommand(msg: IncomingMessage, bypass?: CommandBypass): Promise<string | null> {
+  commandHandler ??= createCommandHandler({
+    // ── 身份与公共依赖 ──
+    getFish: () => fish,
+    ctx,
+    master: config.master,
+    drawGroups: new Set(config.drawGroups),
+    conversationFor,
+    drainLoop,
+    scrubRecentMessage,
+    // ── /draw 与 /draw-direct（本地 Anima 链路）──
+    getLocalDrawStore: () => localDrawStore,
+    drawEnabled: () => fishConfig().config.drawEnabled !== false,
+    drawBackend: () => fishConfig().config.drawBackend,
+    comfyUrl: () => process.env.COMFYUI_URL,
+    localDrawLlmUrl: () => process.env.LOCAL_DRAW_LLM_URL,
+    drawRemoteAbort: () => drawRemoteAbort,
+    workingTextOf,
+    drawStageTextOf,
+    // ── /评（sentmap 定位 / 引用链 / 当日 chatlog 统计）──
+    homeDir: HOME,
+    chatKeyFor,
+    mappingKeys,
+    recent,
+    // ── /记忆（私聊公共批准前置脱敏）与管理命令 ──
+    publicizePendingForApproval,
+    mediaRoot: config.mediaRoot,
+    setLookDisabled,
+    conversationBusy,
+    compactWithGuard,
+  });
+  return commandHandler(msg, bypass);
+}
+
 export const commandsStage: Middleware<MessageCtx> = async (ctx, next) => {
   if ((await handleCommand(ctx.msg, ctx.bypass)) !== null) return;
   await next();

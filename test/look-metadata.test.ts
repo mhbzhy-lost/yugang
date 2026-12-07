@@ -143,16 +143,21 @@ test("formatPngMetadata：超过 1600 字节的大型 ComfyUI prompt JSON 不再
   assert.equal(out, "正向 Prompt：\n1girl, solo, large graph positive prompt\n\n负向 Prompt：\nworst quality, negative");
 });
 
-test("/meta 接线守卫：runtime.ts 中的分派位于 isMaster 之后并发 cmd-meta 回执；识别与文案在 src/commands/meta.ts", () => {
-  const src = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+test("/meta 接线守卫：路由器中的分派位于 isMaster 之后并发 cmd-meta 回执；识别与文案在 src/commands/meta.ts；runtime.ts 只装配", () => {
+  const src = readFileSync(join(ROOT, "src/commands/index.ts"), "utf8");
   const masterIdx = src.indexOf("if (!isMaster) return null;");
   const metaIdx = src.indexOf("if (isMetaCmd)");
   assert.ok(masterIdx > 0);
   assert.ok(metaIdx > masterIdx, "/meta 必须在 isMaster 判定之后");
   assert.match(src, /cmd-meta:/);
-  // /meta 的识别与回执装配已迁出到 src/commands/meta.ts（runtime.ts 只留权限闸与 outbox 发送）
+  // /meta 的识别与回执装配在 src/commands/meta.ts（路由器只留权限闸与 outbox 发送）
   const metaSrc = readFileSync(join(ROOT, "src", "commands", "meta.ts"), "utf8");
   assert.match(metaSrc, /cmd_meta_usage/);
   assert.match(src, /extractMetaReplyItems\(/);
   assert.doesNotMatch(metaSrc, /(\bimport\s+["'][^"']*runtime\.ts["'])|(\bfrom\s+["'][^"']*runtime\.ts["'])/, "meta.ts 不得反向 import runtime.ts（会成环）");
+  // runtime.ts 只做懒依赖装配：/meta 分派与提取不得回流
+  const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+  assert.match(runtimeSrc, /createCommandHandler\(\{/, "runtime.ts 必须经 createCommandHandler 装配机械命令");
+  assert.equal(runtimeSrc.includes("if (isMetaCmd)"), false, "/meta 分派不得回流 runtime.ts");
+  assert.equal(runtimeSrc.includes("extractMetaReplyItems("), false, "/meta 提取不得回流 runtime.ts");
 });

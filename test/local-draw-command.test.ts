@@ -437,17 +437,23 @@ test("runLocalDrawCommand：群内传 sessionKey 时按人隔离增量上下文�
   assert.equal(store.snapshot("qq:group:659976571:userB").turns.length, 1);
 });
 
-test("runtime.ts 接线守卫：/draw 经 drawCommandAllowed 守卫（放行主人与 DRAW_GROUPS），且命中后剔除 recent/recentBySender", () => {
-  const src = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+test("接线守卫：/draw 经 drawCommandAllowed 守卫（放行主人与 DRAW_GROUPS），且命中后剔除 recent/recentBySender；runtime.ts 只注入依赖", () => {
+  const src = readFileSync(join(ROOT, "src/commands/index.ts"), "utf8");
   const parseIdx = src.indexOf("parseDrawCommand(msg.text)");
-  const allowIdx = src.indexOf("drawCommandAllowed(msg.userId, msg.groupId, config.master, config.drawGroups)");
+  const allowIdx = src.indexOf("drawCommandAllowed(msg.userId, msg.groupId, deps.master, Array.from(deps.drawGroups))");
   const masterIdx = src.indexOf("if (!isMaster) return null;");
-  assert.ok(parseIdx > 0, "runtime.ts 应解析 /draw");
+  assert.ok(parseIdx > 0, "路由器应解析 /draw");
   assert.ok(allowIdx > parseIdx && allowIdx < masterIdx, "/draw 应在 isMaster 闸前经 drawCommandAllowed 校验");
-  assert.match(src, /scrubRecentMessage\(/, "命中 /draw 后必须调用 scrubRecentMessage 剔除 recent/recentBySender");
-  assert.match(src, /bypass\.stash/, "runtime.ts 必须把 splitBypass 的 stash 映射为 LocalDrawBypass.bypass");
-  assert.match(src, /bypass\.pstash/, "runtime.ts 必须把 splitBypass 的 pstash 映射为 LocalDrawBypass.pbypass");
-  assert.match(src, /bypass\.nstash/, "runtime.ts 必须把 splitBypass 的 nstash 映射为 LocalDrawBypass.nbypass");
+  const scrubIdx = src.indexOf("scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq)", parseIdx);
+  assert.ok(scrubIdx > parseIdx && scrubIdx < masterIdx, "命中 /draw 后必须在闸前调用 scrubRecentMessage 剔除 recent/recentBySender");
+  assert.match(src, /bypass\.stash/, "必须把 splitBypass 的 stash 映射为 LocalDrawBypass.bypass");
+  assert.match(src, /bypass\.pstash/, "必须把 splitBypass 的 pstash 映射为 LocalDrawBypass.pbypass");
+  assert.match(src, /bypass\.nstash/, "必须把 splitBypass 的 nstash 映射为 LocalDrawBypass.nbypass");
+  // runtime.ts 只做懒依赖装配：/draw 解析与白名单判定不得回流
+  const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+  assert.match(runtimeSrc, /createCommandHandler\(\{/, "runtime.ts 必须经 createCommandHandler 装配机械命令");
+  assert.equal(runtimeSrc.includes("parseDrawCommand("), false, "/draw 解析不得回流 runtime.ts");
+  assert.equal(runtimeSrc.includes("drawCommandAllowed("), false, "/draw 白名单判定不得回流 runtime.ts");
 });
 
 test("parseDrawDirectCommand：命令名边界（不误匹配 /draw-directx、不与 /draw 冲突）、空体与缺 pos 回 usage", () => {
@@ -669,20 +675,37 @@ test("runLocalDrawDirectCommand：单飞 busy、与 /draw 共用同一 inFlightC
   assert.doesNotMatch(rComfyErr.text ?? "", /INTERNAL_COMFY_STACK_LEAK/);
 });
 
-test("runtime.ts 接线守卫：/draw-direct 仅在 isMaster 闸之后解析，命中后剔除 recent，且共用 /draw 的热开关 / bypass / 发图链路", () => {
-  const src = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+test("接线守卫：/draw-direct 仅在 isMaster 闸之后解析，命中后剔除 recent，且共用 /draw 的热开关 / bypass / 发图链路", () => {
+  const src = readFileSync(join(ROOT, "src/commands/index.ts"), "utf8");
   const masterIdx = src.indexOf("if (!isMaster) return null;");
   const parseIdx = src.indexOf("parseDrawDirectCommand(msg.text)");
   const scrubIdx = src.indexOf("scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq)", parseIdx);
-  const runIdx = src.indexOf("runLocalDrawDirectCommand(", parseIdx);
+  const runIdx = src.indexOf("runLocalDrawDirectCommand", parseIdx);
   assert.ok(parseIdx > masterIdx && masterIdx > 0, "/draw-direct 必须在 isMaster 闸之后解析（非主人静默忽略）");
   assert.ok(scrubIdx > parseIdx && scrubIdx < runIdx, "命中 /draw-direct 后必须先 scrubRecentMessage 再执行");
-  assert.equal(src.includes("drawCommandAllowed(msg.userId, msg.groupId, config.master, config.drawGroups)", parseIdx), false, "/draw-direct 不得走 DRAW_GROUPS 白名单放行");
-  const block = src.slice(parseIdx, src.indexOf("isMetaCmd", parseIdx));
-  assert.match(block, /drawEnabled: \(\) => fishConfig\(\)\.config\.drawEnabled !== false/);
-  assert.match(block, /bypass\.nstash/);
-  assert.match(block, /media: drawResult\.media/);
-  assert.match(block, /onWorking: /);
-  assert.match(block, /onStage: /);
-  assert.match(block, /signal: drawRemoteAbort\.signal/);
+  assert.equal(src.includes("drawCommandAllowed(", parseIdx), false, "/draw-direct 不得走 DRAW_GROUPS 白名单放行");
+  const block = src.slice(parseIdx, src.indexOf("if (isMetaCmd)", parseIdx));
+  assert.match(block, /"cmd-draw-direct"/);
+  // 热开关 / 端点 / 起笔与阶段回执 / 中止信号走统一装配（drawDepsOf），/draw 与 /draw-direct 同一份
+  const shared = src.slice(src.indexOf("function drawDepsOf("), src.indexOf("async function sendDrawResult("));
+  assert.match(shared, /drawEnabled: deps\.drawEnabled/);
+  assert.match(shared, /signal: deps\.drawRemoteAbort\(\)\.signal/);
+  assert.match(shared, /onWorking: /);
+  assert.match(shared, /onStage: /);
+  assert.match(shared, /-work:\$\{cmdKey\}/);
+  assert.match(shared, /-stage:\$\{cmdKey\}:\$\{stage\}/);
+  // bypass 映射（stash / pstash / nstash）在 toLocalDrawBypass，两条命令共用
+  assert.match(src.slice(src.indexOf("function toLocalDrawBypass("), src.indexOf("function drawDepsOf(")), /bypass\.nstash/);
+  // 发图链路（纯图不引用 / 文字强引用 / 停机中止）在 sendDrawResult，两条命令共用
+  const send = src.slice(src.indexOf("async function sendDrawResult("), src.indexOf("export function createCommandHandler("));
+  assert.match(send, /media: drawResult\.media/);
+  assert.match(send, /quoteForce: true/);
+  assert.match(send, /"\[draw\]"/);
+  assert.match(send, /"\[draw-aborted\]"/);
+  // runtime.ts 注入热开关：/draw 与 /draw-direct 共用 fish.config.json 的 drawEnabled / drawBackend 与停机中止控制器
+  const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+  assert.match(runtimeSrc, /drawEnabled: \(\) => fishConfig\(\)\.config\.drawEnabled !== false/);
+  assert.match(runtimeSrc, /drawBackend: \(\) => fishConfig\(\)\.config\.drawBackend/);
+  assert.match(runtimeSrc, /drawRemoteAbort: \(\) => drawRemoteAbort/);
+  assert.equal(runtimeSrc.includes("parseDrawDirectCommand("), false, "/draw-direct 解析不得回流 runtime.ts");
 });
