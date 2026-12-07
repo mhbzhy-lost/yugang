@@ -8,7 +8,7 @@
  * 解析顺序：
  * - `YUGANG_ROOT`：仓库根（推荐在 .env 里显式写死；不写则按本文件位置推导 —— src/paths.ts 的上一级）
  * - `YUGANG_HOME`：只覆盖数据目录（历史开关，保留）；不写 = `<仓库根>/var`
- * - 其余（media / workspace / prompt / 配置文件）都从上面两个派生，单项目录仍可用同名环境变量覆盖
+ * - 其余（media / workspace / prompt / agents / 配置文件）都从上面两个派生，单项目录仍可用同名环境变量覆盖
  *
  * 常量在进程启动时求值：改环境变量要重启进程（与 .env 的语义一致）。
  */
@@ -35,8 +35,11 @@ export const MEDIA_ROOT = resolve(process.env.MEDIA_ROOT ?? join(DATA_HOME, "med
 /** 每个（群 × 人格）一个工作目录。 */
 export const WORKSPACE_ROOT = resolve(process.env.WORKSPACE_ROOT ?? join(DATA_HOME, "workspace"));
 
-/** prompt 目录（人格书、共享文案、工具说明的源）。 */
+/** prompt 目录（人格书、共享文案、压缩/抽取提示词的源；纯 Markdown，不放 .json）。 */
 export const PROMPT_ROOT = resolve(process.env.PROMPT_ROOT ?? join(REPO_ROOT, "prompt"));
+
+/** agents 目录（独立子 Agent 的 system.md / retry.md / tool.json，与 PROMPT_ROOT 对等；由 loadPrompts 单独读取）。 */
+export const AGENTS_ROOT = resolve(process.env.AGENTS_ROOT ?? join(REPO_ROOT, "agents"));
 
 /** 行为配置（热加载）。容器形态下该文件要可写挂载，故允许独立覆盖。 */
 export const FISH_CONFIG_PATH = resolve(process.env.YUGANG_FISH_CONFIG ?? join(REPO_ROOT, "fish.config.json"));

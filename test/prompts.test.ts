@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -13,7 +13,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
-import { auditPrompts, loadPrompts, parseMessageTable, renderTemplate } from "../src/prompt/index.ts";
+import { AGENTS_ROOT } from "../src/paths.ts";
+import { auditAgents, auditPrompts, loadPrompts, parseMessageTable, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, DISABLED_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
@@ -28,6 +29,30 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = join(ROOT, "prompt");
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const ctx = BACKGROUND_CONTEXT;
+
+/** 独立画图 Agent 的 8 个文件（agents/<name>/ 下的 system.md / retry.md / tool.json）。 */
+const AGENT_FILES = [
+  "drawer/system.md",
+  "drawer/retry.md",
+  "drawer/tool.json",
+  "local-draw/system.md",
+  "local-draw/retry.md",
+  "local-draw/tool.json",
+  "local-draw/direct-system.md",
+  "local-draw/direct-tool.json",
+];
+
+/** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
+const MIGRATED_PROMPT_FILES = [
+  "drawer.md",
+  "drawer-retry.md",
+  "drawer-tool.json",
+  "draw-llm.md",
+  "draw-llm-retry.md",
+  "draw-llm-tool.json",
+  "draw-direct-llm.md",
+  "draw-direct-tool.json",
+];
 
 test("每个 prompt 文件都存在且非空", () => {
   const files = auditPrompts(PROMPTS);
@@ -138,14 +163,54 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   assert.ok(files.includes("meme-retag.md"), "auditPrompts 缺少 meme-retag.md");
   assert.ok(files.includes("slang-extract.md"), "auditPrompts 缺少 slang-extract.md");
   assert.ok(files.includes("slang-wiki-enrich.md"), "auditPrompts 缺少 slang-wiki-enrich.md");
-  assert.ok(files.includes("draw-llm.md"), "auditPrompts 缺少 draw-llm.md");
-  assert.ok(files.includes("draw-llm-retry.md"), "auditPrompts 缺少 draw-llm-retry.md");
-  assert.ok(files.includes("draw-llm-tool.json"), "auditPrompts 缺少 draw-llm-tool.json");
-  assert.ok(files.includes("drawer.md"), "auditPrompts 缺少 drawer.md");
-  assert.ok(files.includes("drawer-retry.md"), "auditPrompts 缺少 drawer-retry.md");
-  assert.ok(files.includes("drawer-tool.json"), "auditPrompts 缺少 drawer-tool.json");
-  assert.ok(files.includes("draw-direct-llm.md"), "auditPrompts 缺少 draw-direct-llm.md");
-  assert.ok(files.includes("draw-direct-tool.json"), "auditPrompts 缺少 draw-direct-tool.json");
+  // 画图 Agent 的 8 个文件已迁出到 agents/（见下方「独立画图 Agent」测试），auditPrompts 只审 prompt/
+});
+
+test("prompt/ 下（含子目录）零 .json：独立画图 Agent 的 Schema 只住 agents/，prompt/ 回归纯 Markdown", () => {
+  const jsonFiles: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(join(dir, entry.name), relPath);
+      else if (entry.name.endsWith(".json")) jsonFiles.push(relPath);
+    }
+  };
+  walk(PROMPTS, "");
+  assert.deepEqual(jsonFiles, [], `prompt/ 不得混入 .json 文件：${jsonFiles.join(", ")}`);
+});
+
+test("独立画图 Agent 的 8 个文件迁入 agents/：auditAgents 列全且非空，auditPrompts 不再包含旧文件", () => {
+  assert.equal(AGENTS_ROOT, join(ROOT, "agents"), "AGENTS_ROOT 缺省应为 <仓库根>/agents（与 PROMPT_ROOT 对等）");
+  const agents = auditAgents(AGENTS_ROOT);
+  assert.deepEqual(agents.map((f) => f.file).sort(), [...AGENT_FILES].sort());
+  for (const file of agents) assert.ok(file.bytes > 0, `${file.file} 是空的`);
+  const prompts = auditPrompts(PROMPTS).map((f) => f.file);
+  for (const file of MIGRATED_PROMPT_FILES) {
+    assert.equal(existsSync(join(PROMPTS, file)), false, `prompt/${file} 应已迁出到 agents/`);
+    assert.equal(prompts.includes(file), false, `auditPrompts 仍包含已迁出的 ${file}`);
+  }
+});
+
+test("loadPrompts(root) 只传 promptRoot 时独立 Agent 回落 AGENTS_ROOT（不盲拼 root/../agents）", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yg-prompt-only-"));
+  const tmpPromptDir = join(tmp, "prompt");
+  cpSync(PROMPTS, tmpPromptDir, { recursive: true });
+  assert.equal(existsSync(join(tmp, "agents")), false, "临时目录旁不应存在 agents/");
+  const prompts = loadPrompts(tmpPromptDir);
+  assert.equal(prompts.root, tmpPromptDir);
+  assert.match(prompts.drawer, /\{\{models\}\}/);
+  assert.match(prompts.drawerRetry, /\{\{error\}\}/);
+  assert.match(prompts.drawLlm, /\{\{models\}\}/);
+  assert.match(prompts.drawLlmRetry, /\{\{error\}\}/);
+  assert.match(prompts.drawDirectLlm, /\{\{models\}\}/);
+  for (const [name, schema] of [
+    ["drawerToolSchema", prompts.drawerToolSchema],
+    ["drawLlmToolSchema", prompts.drawLlmToolSchema],
+    ["drawDirectToolSchema", prompts.drawDirectToolSchema],
+  ] as const) {
+    assert.ok(schema && typeof schema === "object" && !Array.isArray(schema), `${name} 应为 JSON 对象`);
+    assert.ok(Object.keys(schema.parameters as object).length > 0, `${name} 缺 parameters`);
+  }
 });
 
 test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含 prompt / characters", () => {

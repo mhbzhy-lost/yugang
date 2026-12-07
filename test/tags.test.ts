@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
+import { AGENTS_ROOT, PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { CHARACTERS, findCharacter, listCharacters } from "../src/tools/characters.ts";
@@ -426,9 +426,9 @@ test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，c
   assert.match(guideText, /instruction/);
   assert.match(guideText, /left_right/);
 
-  // prompt/drawer-tool.json / prompt/drawer.md / guides.ts 四向构图（placement + framing + spacing）与 prompt 分工一致性断言
+  // agents/drawer/tool.json / agents/drawer/system.md / guides.ts 四向构图（placement + framing + spacing）与 prompt 分工一致性断言
   // （主模型 draw/schema.json 只剩 instruction / ref / reset，底层参数全部由云端 drawer 承载）
-  const drawerSchema = JSON.parse(readFileSync(join(REPO_ROOT, "prompt", "drawer-tool.json"), "utf8")) as {
+  const drawerSchema = JSON.parse(readFileSync(join(AGENTS_ROOT, "drawer", "tool.json"), "utf8")) as {
     parameters: { properties: Record<string, { enum?: unknown; description?: string }> };
   };
   const placementProp = drawerSchema.parameters.properties["placement"];
@@ -441,9 +441,9 @@ test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，c
   assert.match(drawerSchema.parameters.properties["prompt"]?.description ?? "", /人数/);
   assert.match(framingProp?.description ?? "", /placement/);
   assert.match(drawerSchema.parameters.properties["spacing"]?.description ?? "", /placement/);
-  const drawerMd = readFileSync(join(REPO_ROOT, "prompt", "drawer.md"), "utf8");
+  const drawerMd = readFileSync(join(AGENTS_ROOT, "drawer", "system.md"), "utf8");
   for (const needle of ["`layout`", "`framing`", "`spacing`", "`placement`", "`left_right`", "`top_bottom`", "`foreground_background`", "`wide`", "`very_wide`", "`apart`", "另一侧留白环境"]) {
-    assert.ok(drawerMd.includes(needle), `prompt/drawer.md 缺四向构图说明：${needle}`);
+    assert.ok(drawerMd.includes(needle), `agents/drawer/system.md 缺四向构图说明：${needle}`);
   }
   // 手册把四向构图讲成中文说法 + 括注底层档位，主模型只需写进 instruction
   for (const needle of ["left_right", "very_wide", "apart", "靠左", "靠右", "分列两边", "超远景"]) {

@@ -15,10 +15,11 @@
  *        SIXTY_BASE_URL/BILI_BASE_URL → faux 60s / faux B 站；
  *        AMBIENT_CHANCE/COOLDOWN_MS/DAILY_QUOTA/QUIET_HOURS/THINKING_LEVEL 等沿用 parity 脱敏值；
  *        YUGANG_HOME/MEDIA_ROOT/WORKSPACE_ROOT → sandbox 内路径；PROMPT_ROOT → runtime/prompt；
+ *        AGENTS_ROOT 不显式注入，缺省由 YUGANG_ROOT 派生为 runtime/agents（软链到仓库 agents/）；
  *        token 类（MODELSCOPE_KEY 等）parity 里是占位符，不注入、不落 sandbox——不把真实
  *        token 复制进 sandbox。
  *   4. 启动顺序：先四个 faux 服务（含确定性模型，等 /health 全绿，仍从仓库根起）再 spawn `npm start`。
- *      鱼的 cwd 是 <sandbox>/runtime：里面只有符号链接（package.json/src/prompt/
+ *      鱼的 cwd 是 <sandbox>/runtime：里面只有符号链接（package.json/src/prompt/agents/
  *      node_modules → 仓库本体；var → sandbox/var）与生成的 fish.config.json、faux config，零复制——
  *      凭据/模型配置只经 config/ 链接按需读取；不放 .env，--env-file-if-exists 直接跳过，
  *      仓库真实 token 不进鱼进程。npm run 把脚本 cwd 固定在 package.json 所在目录且不
@@ -331,13 +332,14 @@ async function main(): Promise<number> {
   const fishLogPath = join(SANDBOX_DIR, "logs", "fish.log");
 
   // —— 0.5 runtime 隔离层：<sandbox>/runtime 作为鱼的 cwd，仓库本体全走符号链接（零复制）——
-  // 链接清单是闭合白名单：package.json/src/config/prompt/node_modules → 仓库本体、var → sandbox/var；
+  // 链接清单是闭合白名单：package.json/src/config/prompt/agents/node_modules → 仓库本体、var → sandbox/var；
   // 不放 .env（--env-file-if-exists 跳过，真实 token 不进鱼进程），凭据只经 config/ 链接按需读取。
   const runtimeDir = join(SANDBOX_DIR, "runtime");
   mkdirSync(runtimeDir, { recursive: true });
   symlinkSync(join(REPO_ROOT, "package.json"), join(runtimeDir, "package.json"), "file");
   mkdirSync(join(runtimeDir, "config"), { recursive: true });
-  for (const name of ["src", "prompt", "node_modules"]) {
+  // agents 与 prompt 同步软链：YUGANG_ROOT=runtime 时 AGENTS_ROOT 缺省落 runtime/agents，缺了就报缺 agent 文件
+  for (const name of ["src", "prompt", "agents", "node_modules"]) {
     symlinkSync(join(REPO_ROOT, name), join(runtimeDir, name), "dir");
   }
   writeFileSync(join(runtimeDir, "config", "models.json"), `${JSON.stringify({

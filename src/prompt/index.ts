@@ -1,5 +1,10 @@
 /**
- * 所有 prompt 都在 prompt/ 下的 markdown 里，代码里一个字都不内嵌。
+ * 所有 prompt 都在磁盘上的文件里，代码里一个字都不内嵌。
+ *
+ * 文案分两个目录（工具包在 src/tools/ 下，不在这里）：
+ *  - prompt/：主鱼的人格书、共享文案与压缩/抽取提示词，纯 Markdown，不混 .json；
+ *  - agents/<name>/：独立子 Agent 的 system.md / retry.md / tool.json（目前是云端 drawer 与本地
+ *    local-draw 两个画图 Agent），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取。
  *
  * 这样做的代价是多一层加载和一堆「文件不存在就报错」的分支，
  * 换来的是：改一句话不需要读代码，审查时 diff 一眼能看出来。
@@ -10,6 +15,19 @@
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
+import { AGENTS_ROOT } from "../paths.ts";
+
+/** 两个独立画图 Agent 的全部文件（相对 agentsRoot）：审查与加载都只认这份清单。 */
+const AGENT_FILES = [
+  "drawer/system.md",
+  "drawer/retry.md",
+  "drawer/tool.json",
+  "local-draw/system.md",
+  "local-draw/retry.md",
+  "local-draw/tool.json",
+  "local-draw/direct-system.md",
+  "local-draw/direct-tool.json",
+];
 
 /** 人格书：frontmatter 属性 + 正文。frontmatter 只认单行 `key: value`（目前用 opener）。 */
 export interface PersonaBook {
@@ -50,24 +68,29 @@ export interface PromptSet {
   drawLlm: string;
   /** 本地轻量画图模型参数校验失败自纠提示词（含 {{error}}）。 */
   drawLlmRetry: string;
-  /** 本地轻量画图模型专用的 Anima draw 工具参数 Schema（来自 prompt/draw-llm-tool.json）。 */
+  /** 本地轻量画图模型专用的 Anima draw 工具参数 Schema（来自 agents/local-draw/tool.json）。 */
   drawLlmToolSchema: Record<string, unknown>;
-  /** /draw-direct 直通画图的本地轻量参数选择器系统提示词（主人自写 prompt，LLM 只选参，含 {{models}}/{{characters}}/{{styles}}）。 */
+  /** /draw-direct 直通画图的本地轻量参数选择器系统提示词（主人自写 prompt，LLM 只选参，含 {{models}}/{{characters}}/{{styles}}；来自 agents/local-draw/direct-system.md）。 */
   drawDirectLlm: string;
-  /** /draw-direct 直通画图的参数 Schema（来自 prompt/draw-direct-tool.json；机械不含 prompt / characters 字段）。 */
+  /** /draw-direct 直通画图的参数 Schema（来自 agents/local-draw/direct-tool.json；机械不含 prompt / characters 字段）。 */
   drawDirectToolSchema: Record<string, unknown>;
-  /** 云端专职画图 Agent 系统提示词（models.drawer；/draw 机械命令不用），含 {{models}}/{{characters}}/{{styles}}。 */
+  /** 云端专职画图 Agent 系统提示词（models.drawer；/draw 机械命令不用），含 {{models}}/{{characters}}/{{styles}}；来自 agents/drawer/system.md。 */
   drawer: string;
-  /** 云端专职画图 Agent 参数校验失败自纠提示词（含 {{error}}）。 */
+  /** 云端专职画图 Agent 参数校验失败自纠提示词（含 {{error}}；来自 agents/drawer/retry.md）。 */
   drawerRetry: string;
-  /** 云端专职画图 Agent 专用的全底模 draw 工具 Schema（来自 prompt/drawer-tool.json）。 */
+  /** 云端专职画图 Agent 专用的全底模 draw 工具 Schema（来自 agents/drawer/tool.json）。 */
   drawerToolSchema: Record<string, unknown>;
   messages: Record<string, string>;
   /** 人格书：key 是人格名（prompt/personas/<名>.md 的文件名）。目录缺失/为空 → 空。 */
   personas: Record<string, PersonaBook>;
 }
 
-export function loadPrompts(root: string): PromptSet {
+/**
+ * 加载全部模型可见文案：主鱼从 `root`（prompt/），独立画图 Agent 从 `agentsRoot`（agents/）。
+ * `agentsRoot` 缺省回落到 paths.ts 的 AGENTS_ROOT —— 只覆盖 promptRoot（测试/脚本把 prompt/ 拷到临时目录）时
+ * 不会盲拼 `root/../agents`，也就不会因临时目录旁没有 agents/ 而报缺文件。
+ */
+export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): PromptSet {
   return {
     root,
     runtime: read(join(root, "runtime.md")),
@@ -83,14 +106,14 @@ export function loadPrompts(root: string): PromptSet {
     ops: read(join(root, "ops.md")),
     people: read(join(root, "people.md")),
     memeTags: loadWordList(join(root, "meme-tags.md")),
-    drawLlm: read(join(root, "draw-llm.md")),
-    drawLlmRetry: read(join(root, "draw-llm-retry.md")),
-    drawLlmToolSchema: parseJsonObject(read(join(root, "draw-llm-tool.json")), join(root, "draw-llm-tool.json")),
-    drawDirectLlm: read(join(root, "draw-direct-llm.md")),
-    drawDirectToolSchema: parseJsonObject(read(join(root, "draw-direct-tool.json")), join(root, "draw-direct-tool.json")),
-    drawer: read(join(root, "drawer.md")),
-    drawerRetry: read(join(root, "drawer-retry.md")),
-    drawerToolSchema: parseJsonObject(read(join(root, "drawer-tool.json")), join(root, "drawer-tool.json")),
+    drawLlm: readAgent(join(agentsRoot, "local-draw", "system.md")),
+    drawLlmRetry: readAgent(join(agentsRoot, "local-draw", "retry.md")),
+    drawLlmToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "tool.json")), join(agentsRoot, "local-draw", "tool.json")),
+    drawDirectLlm: readAgent(join(agentsRoot, "local-draw", "direct-system.md")),
+    drawDirectToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "direct-tool.json")), join(agentsRoot, "local-draw", "direct-tool.json")),
+    drawer: readAgent(join(agentsRoot, "drawer", "system.md")),
+    drawerRetry: readAgent(join(agentsRoot, "drawer", "retry.md")),
+    drawerToolSchema: parseJsonObject(readAgent(join(agentsRoot, "drawer", "tool.json")), join(agentsRoot, "drawer", "tool.json")),
     messages: parseMessageTable(read(join(root, "messages.md")), join(root, "messages.md")),
     personas: loadPersonas(join(root, "personas")),
   };
@@ -137,9 +160,18 @@ export function parsePersonaBook(text: string): PersonaBook {
 }
 
 function read(path: string): string {
-  if (!existsSync(path)) throw new Error(`缺少 prompt 文件：${path}`);
+  return readLabeled(path, "prompt");
+}
+
+function readAgent(path: string): string {
+  return readLabeled(path, "agent");
+}
+
+/** 缺失/空文件直接报错，并在文案里点明是 prompt/ 还是 agent 文件，排查时不用猜目录。 */
+function readLabeled(path: string, label: "prompt" | "agent"): string {
+  if (!existsSync(path)) throw new Error(`缺少 ${label} 文件：${path}`);
   const text = readFileSync(path, "utf8").trim();
-  if (text.length === 0) throw new Error(`prompt 文件是空的：${path}`);
+  if (text.length === 0) throw new Error(`${label} 文件是空的：${path}`);
   return text;
 }
 
@@ -173,7 +205,7 @@ export function renderTemplate(template: string, vars: Record<string, string>): 
   });
 }
 
-/** 审查用：列出所有 prompt 文件、大小与 sha256。工具说明在 src/tools/<name>/TOOL.md，不在 prompt/ 下。 */
+/** 审查用：列出 prompt/ 下所有文件、大小与 sha256（纯 Markdown；独立画图 Agent 在 agents/，见 auditAgents；工具说明在 src/tools/<name>/TOOL.md）。 */
 export function auditPrompts(root: string): { file: string; bytes: number; sha256: string }[] {
   const files = [
     "runtime.md",
@@ -190,14 +222,6 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "people.md",
     "meme-tags.md",
     "meme-retag.md",
-    "draw-llm.md",
-    "draw-llm-retry.md",
-    "draw-llm-tool.json",
-    "draw-direct-llm.md",
-    "draw-direct-tool.json",
-    "drawer.md",
-    "drawer-retry.md",
-    "drawer-tool.json",
     "messages.md",
   ];
   const personasDir = join(root, "personas");
@@ -206,9 +230,18 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
       if (entry.endsWith(".md")) files.push(join("personas", entry));
     }
   }
+  return auditFiles(root, files, "prompt");
+}
+
+/** 审查用：列出 agents/ 下独立画图 Agent 的全部文件、大小与 sha256（与 auditPrompts 同形）。 */
+export function auditAgents(agentsRoot: string = AGENTS_ROOT): { file: string; bytes: number; sha256: string }[] {
+  return auditFiles(agentsRoot, AGENT_FILES, "agent");
+}
+
+function auditFiles(root: string, files: string[], label: "prompt" | "agent"): { file: string; bytes: number; sha256: string }[] {
   return files.map((file) => {
     const path = join(root, file);
-    const content = read(path);
+    const content = readLabeled(path, label);
     return {
       file: relative(root, path),
       bytes: Buffer.byteLength(content),

@@ -388,6 +388,8 @@ test("子进程 CLI：--probe、--seed（带向量）、--sync 与 --rollback（
     const env = {
       YUGANG_ROOT: tempRoot,
       PROMPT_ROOT: join(ROOT, "prompt"),
+      // tempRoot 下没有 agents/，独立画图 Agent 显式指回仓库本体（否则 AGENTS_ROOT 缺省落 tempRoot/agents 报缺文件）
+      AGENTS_ROOT: join(ROOT, "agents"),
       SLANG_DB_PATH: dbPath,
       SLANG_SYNC_LOG_PATH: syncLogPath,
       SIXTY_BASE_URL: `http://127.0.0.1:${addr.port}`,

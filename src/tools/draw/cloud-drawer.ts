@@ -2,7 +2,7 @@
  * 云端专职画图规划器（models.drawer）：把主模型的自然语言 instruction 经云端模型规划为通过预检的全底模画图请求。
  *
  * 与 local-llm.ts（/draw 机械命令，本地轻量模型、仅 Anima）平行存在、互不替代：
- *  - 走 pi-ai `streamSimple`（四大标准协议），同一份 prompt/drawer.md 系统提示 + prompt/drawer-tool.json 工具 Schema；
+ *  - 走 pi-ai `streamSimple`（四大标准协议），同一份 agents/drawer/system.md 系统提示 + agents/drawer/tool.json 工具 Schema；
  *  - 历史上下文以纯文本结构化块拼入当轮 user 消息（不伪造 AssistantMessage，保护前缀缓存）；
  *  - 严格按 stopReason 分流：error / aborted 立即抛、不自纠；上游错误正文绝不回显给主模型；
  *  - `ref` 白名单硬绑定：explicitRef 强覆写，否则只放行本会话历史 turn.genRef，杜绝路径编造；
@@ -44,7 +44,7 @@ export function normalizeRefInput(raw: string | undefined): string | undefined {
 
 const FAMILY_LABELS: Readonly<Record<string, string>> = { anima: "Anima 族", krea: "Krea2 族" };
 
-/** 全底模目录（Anima 族 + Krea2 族）+ 角色/画风 LoRA 目录，供 renderTemplate 注入 drawer.md。 */
+/** 全底模目录（Anima 族 + Krea2 族）+ 角色/画风 LoRA 目录，供 renderTemplate 注入 agents/drawer/system.md。 */
 export function buildFullDrawCatalogVars(drawBackends?: ReadonlyMap<string, DrawBackend>): {
   models: string;
   characters: string;

@@ -51,6 +51,7 @@ const savedEnv = {
   YUGANG_FISH_CONFIG: process.env.YUGANG_FISH_CONFIG,
   SLANG_DB_PATH: process.env.SLANG_DB_PATH,
   PROMPT_ROOT: process.env.PROMPT_ROOT,
+  AGENTS_ROOT: process.env.AGENTS_ROOT,
   MEDIA_ROOT: process.env.MEDIA_ROOT,
   WORKSPACE_ROOT: process.env.WORKSPACE_ROOT,
 };
@@ -60,6 +61,8 @@ process.env.YUGANG_HOME = RT_HOME;
 process.env.YUGANG_FISH_CONFIG = join(RT_ROOT, "fish.config.json");
 process.env.SLANG_DB_PATH = join(RT_HOME, "slang.db");
 process.env.PROMPT_ROOT = PROMPTS;
+// YUGANG_ROOT 指向没有 agents/ 的临时根，独立画图 Agent 必须显式指回仓库本体（loadPrompts 的缺省回落）
+process.env.AGENTS_ROOT = join(ROOT, "agents");
 process.env.MEDIA_ROOT = join(RT_HOME, "media");
 process.env.WORKSPACE_ROOT = join(RT_HOME, "workspace");
 
