@@ -193,7 +193,7 @@ test("outfit 机械注入：单人 character+outfit 与双人 characters[i].outf
 
 test("V8 默认无头部锚点、末尾追加二次元锚点与质量词", () => {
   const opts = { messages: MESSAGES, animaOnly: true, allowRef: false };
-  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9";
+  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
   const t = String(buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo" }, opts)).graph["7"]?.inputs.text);
   assert.equal(t, `1girl, solo${V8_TAIL}`, `无头部锚点、末尾追加默认二次元与质量词：${t}`);
 });

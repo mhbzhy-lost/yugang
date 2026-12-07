@@ -32,7 +32,7 @@ const SPECS: readonly DrawModelSpec[] = [
     // 默认无头部锚点，正向词最末尾统一追加二次元锚点与质量词（作者负向词、保留 score tag）
     promptProfile: {
       qualityPrefix: "",
-      styleSuffix: "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9",
+      styleSuffix: "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
       negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, mature female, mother, grandmother",
       stripScoreTags: false,
     },

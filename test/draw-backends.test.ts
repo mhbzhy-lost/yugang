@@ -248,7 +248,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.graph["213"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(singleWithLora.graph["11"]?.inputs.steps, 40);
   assert.equal(singleWithLora.graph["11"]?.inputs.cfg, 4.5);
-  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9";
+  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
   assert.ok(singlePos.startsWith("bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 无头部锚点：${singlePos}`);
   assert.ok(singlePos.includes("bp1"), `V8 场景 bypass 保留在正向词内：${singlePos}`);
@@ -715,7 +715,7 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
   const nlPos = String(gSingleTwoNl.graph["7"]?.inputs.text);
   assert.ok(nlPos.includes("2girls, castorice \\(honkai: star rail\\), lavender hair, standing in a sunlit cafe."));
   assert.ok(!nlPos.includes("., "));
-  assert.ok(nlPos.endsWith("They are smiling. anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9"), `默认末尾追加 V8 二次元锚点与质量词：${nlPos}`);
+  assert.ok(nlPos.endsWith("They are smiling. anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"), `默认末尾追加 V8 二次元锚点与质量词：${nlPos}`);
   assert.ok(!String(gSingleTwoNl.graph["212"]?.inputs.text).includes("lavender hair"));
 
   // single 模式支持风格化 LoRA（仅 style，以及 style + role 串联）
@@ -1626,7 +1626,7 @@ test("V8 single / fast / ref / multi（Stage 1 与 Stage 2）默认 0 头部质�
     { name: "ref", mode: "ref", extra: { fast: false, refInputName, refStrength: 0.45 }, nodes: ["4", "71"] },
     { name: "multi", mode: "multi", extra: { ...multiExtra, fast: false, bypass: "bp_scene" }, nodes: ["25"] },
   ];
-  const DEFAULT_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9";
+  const DEFAULT_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
   for (const c of cases) {
     const prompt = c.mode === "multi" ? "2girls, talking in cafe" : "1girl, solo, standing outdoors";
     const dflt = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra } as never);

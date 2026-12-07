@@ -133,7 +133,7 @@ function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfil
 
 /** V8 默认尾部二次元锚点与质量词：拼在正向词最末尾（正文 / 角色注入 / bypass 之后）；promptProfile.styleSuffix 显式传 "" 可关闭。 */
 export const ANIMA38B_DEFAULT_STYLE_SUFFIX =
-  "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9";
+  "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
 const DEFAULT_QUALITY_SUFFIX = ANIMA38B_DEFAULT_STYLE_SUFFIX;
 function resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile): string {
   return stripTrailingComma(profile?.styleSuffix ?? defaultSuffix);
