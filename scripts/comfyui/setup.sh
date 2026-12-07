@@ -375,7 +375,7 @@ for rp in req_paths:
         if not s or s.startswith("#"):
             continue
         if "github.com/facebookresearch/sam2" in s:
-            lines.append(f"sam2 @ git+{sam2_repo}@{sam2_sha}")
+            lines.append(f"sam-2 @ git+{sam2_repo}@{sam2_sha}")
             continue
         lines.append(s)
 out_file.write_text("\n".join(lines) + "\n", encoding="utf-8")

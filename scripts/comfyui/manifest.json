@@ -21,7 +21,7 @@
     "sam2Sha": "2b90b9f5ceec907a1c18123530e92e794ad901a4",
     "opencvPreference": "opencv-python-headless",
     "noBuildIsolationPackages": [
-      "sam2"
+      "sam-2"
     ]
   },
   "comfyui": {
