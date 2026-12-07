@@ -32,7 +32,7 @@ contourpy==1.4.0
 cuda-bindings==13.5.0
 cuda-pathfinder==1.9.1
 cuda-toolkit==13.0.2
-cycler==1.1.0
+cycler==0.12.1
 dill==0.4.1
 einops==0.8.2
 filelock==4.3.3
