@@ -323,13 +323,23 @@ install_python_deps() {
   fi
 
   if [[ -n "${lock_path}" ]]; then
+    if ! "${vpy}" -c 'import torch, setuptools' >/dev/null 2>&1; then
+      log "Pre-installing PyTorch cu130 suite before --no-build-isolation sync"
+      # shellcheck disable=SC2086
+      "${uv_bin}" pip install \
+        --python "${vpy}" \
+        --index-url "${pytorch_index}" \
+        --extra-index-url https://pypi.org/simple \
+        --index-strategy unsafe-best-match \
+        ${pytorch_pkgs}
+    fi
     log "Syncing locked Python dependencies via uv pip sync (${lock_path})"
     SAM2_BUILD_CUDA=0 "${uv_bin}" pip sync \
       --python "${vpy}" \
       --index-url "${pytorch_index}" \
       --extra-index-url https://pypi.org/simple \
       --index-strategy unsafe-best-match \
-      --no-build-isolation-package "${no_build_iso}" \
+      --no-build-isolation \
       "${lock_path}"
     local cv_ver
     cv_ver="$(grep -E "^${opencv_pref}==" "${lock_path}" | head -n 1 || true)"
