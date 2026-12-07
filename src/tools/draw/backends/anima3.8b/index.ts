@@ -123,12 +123,10 @@ function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, n
   return joinPromptSegments([cleanedBase, nbypass]);
 }
 
-/** 作者推荐质量词：仅在显式关闭默认尾部词且 request.qualityBoost === true 时追加（或去重合并）。 */
-export const ANIMA38B_QUALITY_BOOST_PREFIX = "masterpiece, best quality, absurdres, score_7";
 /** V8 默认无头部质量/二次元前缀（promptProfile.qualityPrefix 显式传入时可覆写）。 */
 const DEFAULT_QUALITY_PREFIX = "";
 
-/** 正向开头质量前缀：只认 promptProfile.qualityPrefix，与 qualityBoost 无关。 */
+/** 正向开头质量前缀：只认 promptProfile.qualityPrefix。 */
 function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
   return normalizeAnimaPrompt(profile?.qualityPrefix ?? defaultQuality, { stripScoreTags: profile?.stripScoreTags });
 }
@@ -137,18 +135,8 @@ function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfil
 export const ANIMA38B_DEFAULT_STYLE_SUFFIX =
   "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9";
 const DEFAULT_QUALITY_SUFFIX = ANIMA38B_DEFAULT_STYLE_SUFFIX;
-function resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile, qualityBoost?: boolean): string {
-  const base = stripTrailingComma(profile?.styleSuffix ?? defaultSuffix);
-  if (qualityBoost !== true) return base;
-  const boostRaw = stripTrailingComma(profile?.qualityBoostPrefix ?? ANIMA38B_QUALITY_BOOST_PREFIX);
-  if (!base) return boostRaw;
-  const existing = new Set(base.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
-  const extra = boostRaw
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => s && !existing.has(s.toLowerCase()))
-    .join(", ");
-  return joinPromptSegments([base, extra]);
+function resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile): string {
+  return stripTrailingComma(profile?.styleSuffix ?? defaultSuffix);
 }
 
 /** Stage 2a 累计边长倍率（模板自带 4x 超分 × 0.35）。 */
@@ -317,7 +305,6 @@ interface DirectBuildInput {
   ref?: { strength: number; inputName?: string };
   modelFile?: string;
   promptProfile?: DrawPromptProfile;
-  qualityBoost?: boolean;
 }
 
 /** 内部直出/fast/ref/ref+fast 构图器：支持仅 inject 降级角色（role.lora 为 undefined）。 */
@@ -336,7 +323,7 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile, args.nbypass);
   const multiSubject = isMultiSubjectPrompt(promptText);
   const directBody = multiSubject ? insertRoleAfterSubjectCount(promptText, inject) : joinPromptSegments([promptText, inject]);
-  const qualitySuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile, args.qualityBoost);
+  const qualitySuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile);
   graph["4"].inputs.text = joinPromptSegments([quality4, args.bypassP, directBody, args.bypass, qualitySuffix]);
   graph["71"].inputs.text = joinPromptSegments([quality71, args.bypassP, directBody, args.bypass, qualitySuffix]);
   graph["5"].inputs.text = neg;
@@ -453,7 +440,6 @@ interface MultiBuildInput {
   spacing?: "together" | "apart";
   modelFile?: string;
   promptProfile?: DrawPromptProfile;
-  qualityBoost?: boolean;
 }
 
 function buildMultiGraph(args: MultiBuildInput): Graph {
@@ -464,7 +450,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const g = structuredClone(INTERACTION_TEMPLATE);
   if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
   const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
-  const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile, args.qualityBoost);
+  const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
@@ -574,7 +560,6 @@ interface SingleBuildInput {
   nbypass?: string;
   modelFile?: string;
   promptProfile?: DrawPromptProfile;
-  qualityBoost?: boolean;
 }
 
 function buildSingleGraph(args: SingleBuildInput): Graph {
@@ -588,7 +573,7 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   const g = structuredClone(SINGLE_TEMPLATE);
   if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
   const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
-  const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile, args.qualityBoost);
+  const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
@@ -730,7 +715,6 @@ export const anima38bBackend: DrawBackend = {
         nbypass: request.nbypass,
         modelFile,
         promptProfile: request.promptProfile,
-        qualityBoost: request.qualityBoost,
       });
       return {
         graph,
@@ -768,7 +752,6 @@ export const anima38bBackend: DrawBackend = {
           placement: request.placement,
           modelFile,
           promptProfile: request.promptProfile,
-          qualityBoost: request.qualityBoost,
         },
         REGIONAL_MULTI_DEPS,
       );
@@ -812,7 +795,6 @@ export const anima38bBackend: DrawBackend = {
         nbypass: request.nbypass,
         modelFile,
         promptProfile: request.promptProfile,
-        qualityBoost: request.qualityBoost,
       });
       return {
         graph,
@@ -839,7 +821,6 @@ export const anima38bBackend: DrawBackend = {
         nbypass: request.nbypass,
         modelFile,
         promptProfile: request.promptProfile,
-        qualityBoost: request.qualityBoost,
       });
       return {
         graph,

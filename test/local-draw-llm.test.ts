@@ -514,7 +514,7 @@ test("planLocalDrawDirect：非空 header 只把 header 发给本地 LLM，pos /
   const props = body.tools[0].function.parameters.properties ?? {};
   assert.equal(Object.hasOwn(props, "prompt"), false);
   assert.equal(Object.hasOwn(props, "characters"), false);
-  for (const k of ["character", "outfit", "style", "ratio", "model", "fast", "hd", "quality_boost"]) assert.ok(k in props, k);
+  for (const k of ["character", "outfit", "style", "ratio", "model", "fast", "hd"]) assert.ok(k in props, k);
   // 参数解析与 LoRA / 词表注入
   assert.equal(r.args.prompt, "1girl, SECRET_POS_XYZ, standing");
   assert.equal(r.args.character, "claude");
@@ -528,14 +528,13 @@ test("planLocalDrawDirect：非空 header 只把 header 发给本地 LLM，pos /
 test("planLocalDrawDirect：LLM 企图塞 prompt / characters / layout 被机械剔除，prompt 恒等于 pos 原文", async () => {
   const r = await planLocalDrawDirect(
     {
-      header: "加质量词",
+      header: "加高清",
       llmUrl: "http://127.0.0.1:8895",
       prompts: PROMPTS,
       fetchImpl: async () => okToolResponse({
         prompt: "1boy, hacked by llm",
         characters: [{ description: "x" }, { description: "y" }],
         layout: "left_right",
-        quality_boost: true,
         fast: false,
         style: "",
         model: null,
@@ -546,12 +545,10 @@ test("planLocalDrawDirect：LLM 企图塞 prompt / characters / layout 被机械
   assert.equal(r.args.prompt, "1girl, solo");
   assert.equal(r.args.characters, undefined);
   assert.equal(r.args.layout, undefined);
-  assert.equal(r.args.quality_boost, true);
   assert.equal(r.args.fast, false, "fast:false 原样保留（合法布尔）");
   assert.equal(r.args.style, undefined);
   assert.equal(r.args.model, undefined);
   assert.equal(r.resolved.mode, "single");
-  assert.equal(r.resolved.qualityBoost, true);
   assert.deepEqual(pickDrawDirectArgs({ prompt: "x", characters: [], character: "claude", hd: true }), { character: "claude", hd: true });
 });
 

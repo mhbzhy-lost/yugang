@@ -5,7 +5,7 @@
     "properties": {
       "prompt": {
         "type": "string",
-        "description": "纯英文提示词，只控内容、动作、场景光影与镜头构图（Danbooru tag + 1-3 句简短英文自然语言描述动作互动与构图，无中文、无质量/美学词、无未经要求的画风/画师词、无负向词）。双人 characters 模式时只写人数 + 公共互动 + 公共场景与留白环境，单人外貌服饰写进 characters[].description"
+        "description": "纯英文提示词，按 Anima 官方槽位模板写：[分级(可选)], [人数], [角色名], [作品名], [@画师名], [核心视觉 tag]. [1–3 句英文自然语言]（分级按需 safe/sensitive/nsfw/explicit；画师名前必须加 @ 才生效；句号后用自然英文写动作、互动、表情、光影、镜头、背景），只控内容、动作、场景光影与镜头构图（无中文、无质量/美学词、无未经要求的画风/画师词、无负向词）。双人 characters 模式时只写人数 + 公共互动 + 公共场景与留白环境，单人外貌服饰写进 characters[].description"
       },
       "model": {
         "type": "string",
@@ -60,7 +60,7 @@
           "required": ["description"],
           "additionalProperties": false
         },
-        "description": "双人同框专用，恰好 2 项（[0]左/[1]右）；单人严禁传此字段；与顶层 character、style 互斥，可叠加 fast"
+        "description": "仅用户明确要求「双人模式 / 双人管线」时才传（默认一律单人管线，画面多人也用纯 prompt 表达，严禁自动切双人）；恰好 2 项（[0]左/[1]右）；未要求双人模式时严禁传；与顶层 character、style 互斥，可叠加 fast"
       },
       "layout": {
         "type": "string",
@@ -74,10 +74,6 @@
       "fast": {
         "type": "boolean",
         "description": "快速模式（单人/双人均支持），不能与 hd 同时传"
-      },
-      "quality_boost": {
-        "type": "boolean",
-        "description": "质量词开关（可选，默认不传）：DeltaMix 3.8B V8/V9 默认 0 质量前缀；仅当用户明确说「添加质量词 / 加上质量词 / 开质量词 / 用作者质量词」时传 true，才前置作者推荐质量起手词"
       },
       "framing": {
         "type": "string",

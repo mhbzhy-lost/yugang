@@ -1607,10 +1607,9 @@ test("qwen_draw：9:21（手机竖屏壁纸）1024 / 2048 档尺寸精确 9:21�
   }
 });
 
-const BOOST_SUFFIX = ", masterpiece, best quality, absurdres, score_7";
 const NO_QUALITY = /masterpiece|best quality|absurdres|score_\d|chiaroscuro|ultra detailed|sharp focus|intricate details/i;
 
-test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默认 0 质量词，qualityBoost=true 才把作者质量词追加在正向词最末尾", async () => {
+test("V8 single / fast / ref / multi（Stage 1 与 Stage 2）默认 0 头部质量词、末尾统一追加二次元锚点与质量词", async () => {
   const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
   const common = { width: 912, height: 1216, hd: false, seed: 7 } as const;
   const refInputName = `yugang-ref-${"c".repeat(36)}.png`;
@@ -1631,31 +1630,22 @@ test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默�
   for (const c of cases) {
     const prompt = c.mode === "multi" ? "2girls, talking in cafe" : "1girl, solo, standing outdoors";
     const dflt = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra } as never);
-    const boosted = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: true } as never);
-    const boostedNoSuffix = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: true, promptProfile: { styleSuffix: "" } } as never);
-    const explicitOff = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, qualityBoost: false } as never);
     for (const n of c.nodes) {
       const t = String(dflt.graph[n]?.inputs.text);
       assert.ok(t, `${c.name} 节点 ${n} 应有正向词`);
       assert.ok(!t.startsWith("(official art"), `${c.name} 节点 ${n} 不再前置头部二次元锚点：${t}`);
       assert.ok(t.endsWith(DEFAULT_TAIL), `${c.name} 节点 ${n} 默认以尾部二次元锚点与质量词收尾：${t}`);
       assert.ok(!NO_QUALITY.test(t.slice(0, -DEFAULT_TAIL.length)), `${c.name} 节点 ${n} 头部正文不含质量词：${t}`);
-      assert.equal(String(explicitOff.graph[n]?.inputs.text), t, `${c.name} 节点 ${n} qualityBoost=false 等同默认`);
-      // 默认尾部已包含 masterpiece/best quality/absurdres/score_7，开 qualityBoost 去重不重复拼接
-      assert.equal(String(boosted.graph[n]?.inputs.text), t, `${c.name} 节点 ${n} qualityBoost=true 去重不重复拼接尾部质量词`);
-      assert.ok(String(boostedNoSuffix.graph[n]?.inputs.text).endsWith(BOOST_SUFFIX), `${c.name} 节点 ${n} 显式清空 styleSuffix 时 qualityBoost 仍追加作者尾部质量词`);
+      const noSuffix = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, promptProfile: { styleSuffix: "" } } as never);
+      assert.ok(!String(noSuffix.graph[n]?.inputs.text).endsWith(DEFAULT_TAIL), `${c.name} 节点 ${n} promptProfile.styleSuffix 显式传 \"\" 可关闭尾部锚点`);
     }
     if (c.mode === "multi") {
       const s1 = String(dflt.graph["11"]?.inputs.prompt);
       assert.ok(s1.endsWith(DEFAULT_TAIL), `multi Stage 1 默认以尾部锚点与质量词收尾：${s1}`);
-      const s1b = String(boosted.graph["11"]?.inputs.prompt);
-      assert.equal(s1b, s1, `multi Stage 1 qualityBoost 去重不重复拼接：${s1b}`);
     }
   }
 
   // FaceDetailer 局部正向无头部锚点且无尾部质量词
   const single = anima38bBackend.buildGraph({ ...common, mode: "single", prompt: "1girl, solo", fast: false, hd: true } as never);
-  const singleBoosted = anima38bBackend.buildGraph({ ...common, mode: "single", prompt: "1girl, solo", fast: false, hd: true, qualityBoost: true } as never);
   assert.equal(single.graph["212"]?.inputs.text, "detailed eyes, detailed face");
-  assert.equal(singleBoosted.graph["212"]?.inputs.text, "detailed eyes, detailed face");
 });

@@ -45,7 +45,7 @@ export interface RegionalMultiDeps extends DualPromptDeps {
   readonly validateParts: (parts: readonly DrawMultiPart[]) => void;
   readonly loraLoader: (model: Link, clip: Link, file: string, weight: number) => Node;
   readonly resolveQualityPrefix: (defaultQuality: string, profile?: DrawPromptProfile) => string;
-  readonly resolveQualitySuffix: (defaultSuffix: string, profile?: DrawPromptProfile, qualityBoost?: boolean) => string;
+  readonly resolveQualitySuffix: (defaultSuffix: string, profile?: DrawPromptProfile) => string;
   readonly resolveNegative: (defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string) => string;
   readonly stripTrailingComma: (text: string) => string;
   /** HD 纯像素超分：在 outNode 当前输入图之后接 95/96/97（4x-AnimeSharp × 0.375），hd !== true 时无操作。 */
@@ -71,7 +71,6 @@ export interface RegionalMultiInput {
   readonly placement?: DrawMultiPlacement;
   readonly modelFile?: string;
   readonly promptProfile?: DrawPromptProfile;
-  readonly qualityBoost?: boolean;
 }
 
 const MAX_REGIONAL_LORA_WEIGHT = 0.9;
@@ -700,7 +699,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
 
   const stripScoreTags = input.promptProfile?.stripScoreTags;
   const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile);
-  const styleSuffix = deps.resolveQualitySuffix(deps.defaultStyleSuffix, input.promptProfile, input.qualityBoost);
+  const styleSuffix = deps.resolveQualitySuffix(deps.defaultStyleSuffix, input.promptProfile);
   const negative = deps.resolveNegative(deps.defaultNegative, input.promptProfile, input.nbypass);
 
   const sceneSegment = buildSceneSegment(

@@ -40,10 +40,6 @@
       "hd": {
         "type": "boolean",
         "description": "高清放大：主人说「高清 / 大图 / 放大 / 壁纸级」时传 true；与 fast 互斥"
-      },
-      "quality_boost": {
-        "type": "boolean",
-        "description": "质量词开关（默认不传）：仅当主人明确说「添加质量词 / 加上质量词 / 开质量词 / 用作者质量词」时传 true，DeltaMix 3.8B V8/V9 前置作者推荐质量起手词"
       }
     },
     "additionalProperties": false

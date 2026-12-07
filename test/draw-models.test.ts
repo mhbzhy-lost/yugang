@@ -30,7 +30,6 @@ test("内置 8 个底模全部可解析且精确映射到各自专属后端与�
   assert.equal(v8?.label, "DeltaMix 3.8B V8");
   assert.deepEqual(v8?.promptProfile, {
     qualityPrefix: "",
-    qualityBoostPrefix: "masterpiece, best quality, absurdres, score_7",
     styleSuffix: "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9",
     negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, mature female, mother, grandmother",
     stripScoreTags: false,
@@ -43,7 +42,6 @@ test("内置 8 个底模全部可解析且精确映射到各自专属后端与�
   assert.equal(v9?.label, "DeltaMix 3.8B V9");
   assert.deepEqual(v9?.promptProfile, {
     qualityPrefix: "",
-    qualityBoostPrefix: "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
     stripScoreTags: false,
   });
   assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V9.safetensors")?.key, "DeltaMix 3.8B V9");

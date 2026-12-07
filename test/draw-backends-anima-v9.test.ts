@@ -315,33 +315,16 @@ test("V9 拒收 multi，且 modelFile 覆盖不污染默认底模", () => {
   assert.equal(anima38bV9Backend.defaultModelFile, "DeltaMix 3.8B V9.safetensors");
 });
 
-test("V9 qualityBoost：single / fast / ref 默认 0 质量前缀，qualityBoost=true 才前置作者质量起手词", () => {
-  const BOOST_PREFIX = "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ";
-  const NO_QUALITY = /masterpiece|best quality|absurdres|score_\d|chiaroscuro/i;
+test("V9 single / fast / ref 默认 0 质量前缀，qualityPrefix 显式传入时才前置", () => {
+  const NO_QUALITY = /masterpiece|best quality|absurdres|score_\d|chiaroscuro|ultra detailed|sharp focus|intricate details/i;
   for (const mode of [
     { mode: "single" as const, fast: false },
     { mode: "fast" as const, fast: true },
     { mode: "ref" as const, fast: false, refInputName: `yugang-ref-${"d".repeat(36)}.png` },
   ]) {
-    const dflt = anima38bV9Backend.buildGraph({ ...BASE, ...mode }).graph;
-    const off = anima38bV9Backend.buildGraph({ ...BASE, ...mode, qualityBoost: false }).graph;
-    const boosted = anima38bV9Backend.buildGraph({ ...BASE, ...mode, qualityBoost: true }).graph;
-    const t = String(dflt["4"]?.inputs.text);
+    const t = String(anima38bV9Backend.buildGraph({ ...BASE, ...mode }).graph["4"]?.inputs.text);
     assert.ok(!NO_QUALITY.test(t), `V9 ${mode.mode} 默认应 0 质量前缀：${t}`);
-    assert.equal(String(off["4"]?.inputs.text), t);
-    const bt = String(boosted["4"]?.inputs.text);
-    assert.ok(bt.startsWith(BOOST_PREFIX), `V9 ${mode.mode} qualityBoost 应前置作者质量词：${bt}`);
-    assert.equal(bt.slice(BOOST_PREFIX.length), t);
-    const s2 = String(boosted["14"]?.inputs.text ?? boosted["13"]?.inputs.text ?? "");
-    assert.ok(s2 === "" || !NO_QUALITY.test(s2) || s2.startsWith(BOOST_PREFIX), "Stage 2 不混入其它质量词");
   }
-  assert.equal(
-    resolveV9Positive("1girl, solo, smile", { profile: { qualityPrefix: "" }, qualityBoost: true }),
-    `${BOOST_PREFIX.trimEnd()} 1girl, solo, smile`,
-  );
-  assert.equal(
-    resolveV9Positive("1girl, solo, smile", { profile: { qualityBoostPrefix: "hq, " }, qualityBoost: true }),
-    "hq, 1girl, solo, smile",
-    "promptProfile.qualityBoostPrefix 可覆写内置作者词",
-  );
+  assert.equal(resolveV9Positive("1girl, solo, smile"), "1girl, solo, smile");
+  assert.equal(resolveV9Positive("1girl, solo, smile", { profile: { qualityPrefix: "hq, " } }), "hq, 1girl, solo, smile", "promptProfile.qualityPrefix 显式传入时前置");
 });

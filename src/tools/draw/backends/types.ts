@@ -15,8 +15,6 @@ export interface DrawLoraRef {
 
 export interface DrawPromptProfile {
   readonly qualityPrefix?: string;
-  /** 仅在 request.qualityBoost === true 时启用的作者推荐质量词（V8 追加在正向词最末尾、V9 前置）；缺省时后端用内置作者词兜底 */
-  readonly qualityBoostPrefix?: string;
   readonly styleSuffix?: string;
   readonly negativeBaseline?: string;
   readonly stripScoreTags?: boolean;
@@ -69,8 +67,6 @@ export interface DrawBuildRequest {
   readonly pbypass?: string;
   readonly nbypass?: string;
   readonly promptProfile?: DrawPromptProfile;
-  /** 用户明确要求「添加质量词」时为 true；V8/V9 默认 0 质量前缀，其它后端忽略此字段 */
-  readonly qualityBoost?: boolean;
 }
 
 export interface DrawBuiltGraph {

@@ -467,7 +467,6 @@ export const DRAW_DIRECT_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "model",
   "fast",
   "hd",
-  "quality_boost",
 ]);
 
 /** 只保留白名单键；LLM 擅自塞入的 prompt / characters / layout 等一律静默丢弃（prompt 由宿主机械注入 pos）。 */

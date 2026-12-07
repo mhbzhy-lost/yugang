@@ -90,10 +90,8 @@ function makeDeps(): RegionalMultiDeps {
     resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
       return normalizeAnimaPrompt(profile?.qualityPrefix ?? defaultQuality, { stripScoreTags: profile?.stripScoreTags });
     },
-    resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile, qualityBoost?: boolean): string {
-      const base = stripTrailingComma(profile?.styleSuffix ?? defaultSuffix);
-      const boost = qualityBoost === true ? stripTrailingComma(profile?.qualityBoostPrefix ?? "masterpiece, best quality, absurdres, score_7") : "";
-      return joinPromptSegments([base, boost]);
+    resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile): string {
+      return stripTrailingComma(profile?.styleSuffix ?? defaultSuffix);
     },
     resolveNegative(defaultNegative: string, profile?: DrawPromptProfile): string {
       const base = profile?.negativeBaseline ?? defaultNegative;

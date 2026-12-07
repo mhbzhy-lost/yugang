@@ -32,7 +32,6 @@ const SPECS: readonly DrawModelSpec[] = [
     // 默认无头部锚点，正向词最末尾统一追加二次元锚点与质量词（作者负向词、保留 score tag）
     promptProfile: {
       qualityPrefix: "",
-      qualityBoostPrefix: "masterpiece, best quality, absurdres, score_7",
       styleSuffix: "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, score_8, score_9",
       negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, mature female, mother, grandmother",
       stripScoreTags: false,
@@ -43,10 +42,9 @@ const SPECS: readonly DrawModelSpec[] = [
     backendId: "anima3.8b-v9",
     file: "DeltaMix 3.8B V9.safetensors",
     label: "DeltaMix 3.8B V9",
-    // V9 管线默认 0 质量前缀 / 0 styleSuffix / 作者负向词，均由 anima3.8b-v9 后端内置；qualityBoost 时才前置作者推荐质量起手词
+    // V9 管线默认 0 质量前缀 / 0 styleSuffix / 作者负向词，均由 anima3.8b-v9 后端内置
     promptProfile: {
       qualityPrefix: "",
-      qualityBoostPrefix: "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
       stripScoreTags: false,
     },
   },

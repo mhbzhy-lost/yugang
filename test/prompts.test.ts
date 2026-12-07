@@ -162,7 +162,7 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   };
   assert.ok(schema && typeof schema.description === "string" && schema.description.length > 0);
   const props = schema.parameters?.properties ?? {};
-  assert.deepEqual(Object.keys(props).sort(), ["character", "fast", "hd", "model", "outfit", "quality_boost", "ratio", "style"]);
+  assert.deepEqual(Object.keys(props).sort(), ["character", "fast", "hd", "model", "outfit", "ratio", "style"]);
   for (const forbidden of ["prompt", "characters", "ref", "layout", "framing", "spacing", "placement"]) {
     assert.equal(Object.hasOwn(props, forbidden), false, `/draw-direct Schema 不得包含 ${forbidden}`);
   }
