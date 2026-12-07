@@ -205,7 +205,7 @@ test("quality_boost：缺省/false 为 0 质量词，true 透传到 backend.buil
   const boosted = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: true }, opts));
   const t = String(dflt.graph["7"]?.inputs.text);
   const bt = String(boosted.graph["7"]?.inputs.text);
-  assert.ok(t.startsWith("(official art, illustration, anime, :1.2), 1girl, solo"), `默认带头部二次元域锚点：${t}`);
+  assert.ok(t.startsWith("(official art, illustration, anime), 1girl, solo"), `默认带头部二次元域锚点：${t}`);
   assert.ok(!NO_QUALITY.test(t), `默认 0 质量词：${t}`);
   assert.ok(bt.endsWith(V8_QUALITY_SUFFIX), `quality_boost=true 以 V8 质量词收尾：${bt}`);
   assert.ok(bt.slice(0, -V8_QUALITY_SUFFIX.length) === t, `质量词之外正文不变：${bt}`);

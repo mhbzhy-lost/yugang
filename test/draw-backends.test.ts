@@ -249,7 +249,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.graph["11"]?.inputs.steps, 40);
   assert.equal(singleWithLora.graph["11"]?.inputs.cfg, 4.5);
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
-  assert.ok(singlePos.startsWith("(official art, illustration, anime, :1.2), bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 默认头部二次元域锚点：${singlePos}`);
+  assert.ok(singlePos.startsWith("(official art, illustration, anime), bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 默认头部二次元域锚点：${singlePos}`);
   assert.ok(singlePos.includes("bp1"), `V8 场景 bypass 保留在正向词内：${singlePos}`);
   assert.ok(singlePos.endsWith(", bp1"), `V8 默认 0 质量词、以 bypass 收尾：${singlePos}`);
   assert.ok(!/masterpiece|best quality|absurdres|score_\d/i.test(singlePos), `V8 默认正向词 0 质量词：${singlePos}`);
@@ -290,8 +290,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     bypass: "bp_fast",
     pbypass: "pb_fast",
   });
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("(official art, illustration, anime, :1.2), pb_fast, smiling, claude_girl, orange hair"));
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("(official art, illustration, anime, :1.2), pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("(official art, illustration, anime), pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("(official art, illustration, anime), pb_fast, smiling, claude_girl, orange hair"));
   assert.equal(fastWithLora.workingVariant, "draw_fast");
   assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
   assert.equal(fastWithLora.outputNode, "9");
@@ -461,7 +461,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(!multiPos11.includes("claude_girl"));
   assert.ok(!multiPos11.includes("aigirls"));
   assert.ok(multiPos11.includes("2girls, talking in cafe, wide shot, full body, standing apart"));
-  assert.ok(multiPos25.startsWith("(official art, illustration, anime, :1.2), bp_part, 2girls, talking in cafe, wide shot, full body, standing apart. "));
+  assert.ok(multiPos25.startsWith("(official art, illustration, anime), bp_part, 2girls, talking in cafe, wide shot, full body, standing apart. "));
   assert.ok(multiPos25.includes("claude_girl, orange hair"));
   assert.ok(multiPos25.includes("aigirls, blue hair"));
   assert.equal(String(multiWithLora.graph["11"]?.inputs.negative_prompt), String(multiWithLora.graph["26"]?.inputs.text));
@@ -1640,7 +1640,7 @@ test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默�
       assert.ok(bt.slice(0, -BOOST_SUFFIX.length) === t, `${c.name} 节点 ${n} 尾部质量词之外正文与默认完全一致：${bt}`);
       assert.ok(!NO_QUALITY.test(bt.slice(0, -BOOST_SUFFIX.length)), `${c.name} 节点 ${n} qualityBoost 不在开头前置质量词：${bt}`);
       assert.ok(String(boostedNoProfile.graph[n]?.inputs.text).endsWith(BOOST_SUFFIX), `${c.name} 节点 ${n} 显式空前缀时仍用内置作者尾部质量词兜底`);
-      assert.ok(!String(boostedNoProfile.graph[n]?.inputs.text).startsWith("(official art, illustration, anime, :1.2)"), `${c.name} 节点 ${n} 显式 qualityPrefix="" 可关闭头部锚点`);
+      assert.ok(!String(boostedNoProfile.graph[n]?.inputs.text).startsWith("(official art, illustration, anime)"), `${c.name} 节点 ${n} 显式 qualityPrefix="" 可关闭头部锚点`);
     }
     if (c.mode === "multi") {
       const s1 = String(dflt.graph["11"]?.inputs.prompt);
@@ -1653,6 +1653,6 @@ test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默�
   // FaceDetailer 局部正向带头部二次元域锚点且无尾部质量词
   const single = anima38bBackend.buildGraph({ ...common, mode: "single", prompt: "1girl, solo", fast: false, hd: true } as never);
   const singleBoosted = anima38bBackend.buildGraph({ ...common, mode: "single", prompt: "1girl, solo", fast: false, hd: true, qualityBoost: true } as never);
-  assert.equal(single.graph["212"]?.inputs.text, "(official art, illustration, anime, :1.2), detailed eyes, detailed face");
-  assert.equal(singleBoosted.graph["212"]?.inputs.text, "(official art, illustration, anime, :1.2), detailed eyes, detailed face");
+  assert.equal(single.graph["212"]?.inputs.text, "(official art, illustration, anime), detailed eyes, detailed face");
+  assert.equal(singleBoosted.graph["212"]?.inputs.text, "(official art, illustration, anime), detailed eyes, detailed face");
 });
