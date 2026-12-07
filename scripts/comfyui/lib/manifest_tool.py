@@ -502,7 +502,7 @@ def cmd_dump_plan(args: argparse.Namespace) -> int:
     kind = args.kind
     if kind == "meta":
         print(
-            "\t".join(
+            "|".join(
                 [
                     manifest["python"]["version"],
                     manifest["uv"]["version"],
@@ -529,7 +529,7 @@ def cmd_dump_plan(args: argparse.Namespace) -> int:
     if kind == "nodes":
         for n in manifest["customNodes"]:
             print(
-                "\t".join(
+                "|".join(
                     [
                         n["name"],
                         n["repo"],

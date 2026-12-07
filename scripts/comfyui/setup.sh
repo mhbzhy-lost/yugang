@@ -445,7 +445,7 @@ cmd_install() {
   meta="$(python3 "${MANIFEST_TOOL}" dump-plan --manifest "${MANIFEST_FILE}" --kind meta)"
   local py_ver uv_ver pt_idx pt_pkgs comfy_repo comfy_sha yn_ssh yn_https yn_sha yn_dirs
   local def_listen def_port def_args sam2_repo sam2_sha opencv_pref no_build_iso lock_rel
-  IFS=$'\t' read -r py_ver uv_ver pt_idx pt_pkgs comfy_repo comfy_sha yn_ssh yn_https yn_sha yn_dirs \
+  IFS='|' read -r py_ver uv_ver pt_idx pt_pkgs comfy_repo comfy_sha yn_ssh yn_https yn_sha yn_dirs \
     def_listen def_port def_args sam2_repo sam2_sha opencv_pref no_build_iso lock_rel <<< "${meta}"
 
   if [[ "${dry_run}" == "1" ]]; then
@@ -455,7 +455,7 @@ cmd_install() {
     log "[dry-run] yugangNodes=${yn_ssh}@${yn_sha} dirs=(${yn_dirs})"
     log "[dry-run] launch=--listen ${def_listen} --port ${def_port} ${def_args}"
     log "[dry-run] customNodes:"
-    python3 "${MANIFEST_TOOL}" dump-plan --manifest "${MANIFEST_FILE}" --kind nodes | while IFS=$'\t' read -r n_name n_repo n_sha n_req n_patch n_opt; do
+    python3 "${MANIFEST_TOOL}" dump-plan --manifest "${MANIFEST_FILE}" --kind nodes | while IFS='|' read -r n_name n_repo n_sha n_req n_patch n_opt; do
       [[ "${skip_optional}" == "1" && "${n_opt}" == "1" ]] && continue
       log "[dry-run]   - ${n_name} @ ${n_sha} (patch=${n_patch:-none}, optional=${n_opt})"
     done
@@ -480,7 +480,7 @@ cmd_install() {
 
   # 3. 同步外部 custom_nodes（按 name 建目录；带 patchedBy 的用系统 python3 校验/打补丁）
   mkdir -p "${root}/ComfyUI/custom_nodes"
-  while IFS=$'\t' read -r n_name n_repo n_sha n_req n_patch n_opt; do
+  while IFS='|' read -r n_name n_repo n_sha n_req n_patch n_opt; do
     if [[ "${skip_optional}" == "1" && "${n_opt}" == "1" ]]; then
       log "Skipping optional node: ${n_name}"
       continue
@@ -548,7 +548,7 @@ cmd_start() {
   local meta
   meta="$(python3 "${MANIFEST_TOOL}" dump-plan --manifest "${MANIFEST_FILE}" --kind meta)"
   local _a _b _c _d _e _f _g _h _i _j def_listen def_port def_args _rest
-  IFS=$'\t' read -r _a _b _c _d _e _f _g _h _i _j def_listen def_port def_args _rest <<< "${meta}"
+  IFS='|' read -r _a _b _c _d _e _f _g _h _i _j def_listen def_port def_args _rest <<< "${meta}"
   listen="${listen:-${def_listen}}"
   port="${port:-${def_port}}"
 

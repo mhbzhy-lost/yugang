@@ -291,6 +291,9 @@ test("setup.sh install --dry-run 零副作用（假 PATH 拦截 git/uv/curl 且�
     });
     assert.equal(res.status, 0, res.stderr + res.stdout);
     assert.deepEqual(readdirSync(rootDir), [], "dry-run must not write anything into root");
+    // 防止 IFS 空列塌缩：Impact-Pack 无补丁时 patch 必须为 none、optional 必须为 0
+    assert.ok(res.stdout.includes("ComfyUI-Impact-Pack @ eace4a9059908330936c6514f35f5e0c84935394 (patch=none, optional=0)"), res.stdout);
+    assert.ok(res.stdout.includes("comfyui-rs-multicharacter-sampler @ 721d57ab98e80dc6854d4f49758bc9c456bb925c (patch=patches/comfyui-rs-multicharacter-sampler/apply.py, optional=0)"), res.stdout);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
