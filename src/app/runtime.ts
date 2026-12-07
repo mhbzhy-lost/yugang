@@ -27,7 +27,7 @@ import { scrubRecentMessageFromMaps } from "../commands/draw.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ConversationBusy, type Conversation, type ConversationId, type EntryId, type SettledSubmissionRecord } from "@earendil-works/pi-durable";
-import { openFish, SentmapDoc, type Fish, type GroupProfile } from "../harness.ts";
+import { openFish, type Fish, type GroupProfile } from "../harness.ts";
 import { OneBot, orderByArrival, type IncomingMessage, type OneBotSendFailure } from "../qq/onebot.ts";
 import { DEFAULT_PERSONA_NAME, personaOf, pickVoice } from "../qq/voice-route.ts";
 import { createGate, type GateDecision } from "../qq/gate.ts";

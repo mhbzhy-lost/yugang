@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, ConversationId, EntryId } from "@earendil-works/pi-durable";
-import type { Fish, SentmapDoc } from "../harness.ts";
+import { SentmapDoc, type Fish } from "../harness.ts";
 import type { IncomingMessage } from "../qq/onebot.ts";
 import type { RecentChatMessage } from "../qq/debounce.ts";
 import { baseChatKeyOf } from "../fish/memory-snapshot.ts";

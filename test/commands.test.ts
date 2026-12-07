@@ -416,6 +416,14 @@ test("主人 /评（范围型）：同一提交写 fish.eval entry 与待审 pat
   assert.equal((rig.appended[0]!.data as { direction: string }).direction, "好");
   assert.equal(rig.pending.entries.length, 1, "评价包进待审管道（未批准不落库）");
   assert.deepEqual(lastOf(rig, "cmd:100").items, [result]);
+
+  // 指向型 /评（带非空 replyIds）：访问 SentmapDoc，未命中时降级并附 eval_unknown_target（防 import type 擦除 ReferenceError）
+  const pointed = makeRig();
+  const pointedResult = await pointed.handler(makeMsg("/评 差 这句跑偏了", { userId: MASTER, replyIds: ["m-99"] }));
+  assert.match(pointedResult ?? "", /指向型/);
+  assert.ok((pointedResult ?? "").includes(messages["eval_unknown_target"] ?? ""), "sentmap 未命中时应降级并附 eval_unknown_target");
+  assert.equal(pointed.appended.length, 1);
+  assert.equal((pointed.appended[0]!.data as { degraded?: boolean }).degraded, true);
 });
 
 test("主人 /记忆：群内只经 memoryCommandReply 回引导语；私聊公共批准先过 AI 脱敏，失败 fail closed 回 cmd_memory_publicize_failed", async () => {
