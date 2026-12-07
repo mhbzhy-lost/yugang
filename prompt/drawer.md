@@ -22,7 +22,6 @@
 ## 分族写法
 ### Anima 族（DeltaMix 3.8B V8 / DeltaMix 3.8B V9 / Anima DeltaMix 2.9B V8 / MiaoMiao_Anima_LH3D2.9B_1.0 / NovaAnimeAMV70 / HoocH_Hentai_v20 / oneObsessionAnima_v40）
 - `prompt` 与 `characters[].description` 一律**纯英文**（无中文、无负向词、无质量/美学词、无未经要求的画风/画师词）：先写上表挑出的定位 tag（逗号分隔），再用 1–3 句简洁英文自然语言补清动作、互动、主谓宾关系与空间构图。
-- 涉及温泉、沐浴、混浴、裸体或亲密场景时，必须显式写 `nude, completely nude`，不要省略。
 - 支持单人（`prompt` + 可选 `character`/`style`/`ratio`/`hd`/`fast`）、快速（`fast: true`，仅单管线，画多人走纯 `prompt`）、双人 RS 构图（`characters` + 可选 `layout`/`framing`/`spacing`/`placement`，不与 `fast` 同用）、改图（`ref`）、高清（`hd: true`）与全局画风（`style`，仅单人/快速/改图）。
 - `oneObsessionAnima_v40` 不支持双人：需要双人时换其它 Anima 底模。
 
