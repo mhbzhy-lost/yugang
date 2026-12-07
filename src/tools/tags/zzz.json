@@ -64,7 +64,7 @@
   {
     "key": "ellen",
     "group": "zzz",
-    "name": "艾莲·乔（绝区零 · 2 套）",
+    "name": "艾莲·乔（绝区零 · 女仆装）",
     "lora": "ellenjoe_anima_v1.safetensors",
     "inject": "ellen joe \\(zenless zone zero\\), black hair, red inner hair, short hair, bob cut, red eyes, sharp teeth, shark tail",
     "weight": 0.8,
@@ -85,14 +85,37 @@
         "tags": "ellen joe \\(zenless zone zero\\), black hair, red inner hair, short hair, bob cut, red eyes, sharp teeth, shark tail"
       },
       {
-        "title": "女仆装",
-        "alias": ["maid", "default", "默认", "原皮", "默认服装"],
+        "title": "默认服装",
+        "alias": ["maid", "女仆装", "default", "默认", "原皮"],
         "tags": "maid headdress, maid, black dress, short sleeves, puffy sleeves, apron, wrist cuffs, black pantyhose, argyle pantyhose, metal hairband, hair ornament, red nails"
+      }
+    ]
+  },
+  {
+    "key": "ellen_campus",
+    "group": "zzz",
+    "name": "艾莲·乔·校服（绝区零 · 二套）",
+    "lora": "ellenjoe_anima_v1.safetensors",
+    "inject": "ellen joe \\(on campus\\) \\(zenless zone zero\\), black hair, red inner hair, short hair, bob cut, red eyes, sharp teeth, shark tail, hair ornament, x hair ornament",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2997107?modelVersionId=3399297",
+    "match": [
+      "ellen on campus",
+      "ellen school",
+      "艾莲 校服",
+      "艾莲校服",
+      "ellen joe (on campus) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "ellen joe \\(on campus\\) \\(zenless zone zero\\), black hair, red inner hair, short hair, bob cut, red eyes, sharp teeth, shark tail, hair ornament, x hair ornament"
       },
       {
-        "title": "校服",
-        "alias": ["on campus", "school", "校园", "制服"],
-        "tags": "ellen joe \\(on campus\\) \\(zenless zone zero\\), white shirt, collared shirt, black choker, pleated skirt, black skirt, black pantyhose, hair ornament, x hair ornament, red nails"
+        "title": "默认服装",
+        "alias": ["on campus", "school", "校服", "校园", "制服", "default", "默认"],
+        "tags": "white shirt, collared shirt, black choker, pleated skirt, black skirt, black pantyhose, red nails"
       }
     ]
   },
@@ -134,7 +157,7 @@
   {
     "key": "astra_yao",
     "group": "zzz",
-    "name": "耀嘉音（绝区零 · 2 套）",
+    "name": "耀嘉音（绝区零 · 默认）",
     "lora": "astrayao_anima_v1.safetensors",
     "inject": "astra yao \\(zenless zone zero\\), very long black hair, straight bangs, red eyes, white hairband, earrings",
     "weight": 0.8,
@@ -157,11 +180,36 @@
         "title": "默认服装",
         "alias": ["default", "默认", "原皮", "演出服"],
         "tags": "pearl necklace, white dress, red shrug, long sleeves, thigh beads"
+      }
+    ]
+  },
+  {
+    "key": "astra_yao_chandelier",
+    "group": "zzz",
+    "name": "耀嘉音·Chandelier（绝区零 · 二套）",
+    "lora": "astrayao_anima_v1.safetensors",
+    "inject": "astra yao \\(chandelier\\) \\(zenless zone zero\\), very long black hair, straight bangs, red eyes, white hairband, earrings",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2998388?modelVersionId=3400930",
+    "match": [
+      "astra yao chandelier",
+      "耀嘉音 礼服",
+      "耀嘉音 黑礼服",
+      "耀嘉音 chandelier",
+      "耀嘉音二套",
+      "chandelier",
+      "astra yao (chandelier) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "astra yao \\(chandelier\\) \\(zenless zone zero\\), very long black hair, straight bangs, red eyes, white hairband, earrings"
       },
       {
-        "title": "Chandelier",
-        "alias": ["chandelier", "礼服", "黑礼服"],
-        "tags": "astra yao \\(chandelier\\) \\(zenless zone zero\\), white hairband, earrings, pearl necklace, bare shoulders, black dress, detached sleeves, bow, thigh beads"
+        "title": "默认服装",
+        "alias": ["chandelier", "礼服", "黑礼服", "default", "默认"],
+        "tags": "pearl necklace, bare shoulders, black dress, detached sleeves, bow, thigh beads"
       }
     ]
   },
@@ -341,7 +389,7 @@
   {
     "key": "burnice",
     "group": "zzz",
-    "name": "柏妮思（绝区零 · 2 套）",
+    "name": "柏妮思（绝区零 · 默认）",
     "lora": "burnice_anima_v1.safetensors",
     "inject": "burnice white \\(zenless zone zero\\), blonde hair, short twintails, red eyes",
     "weight": 0.8,
@@ -367,11 +415,35 @@
       {
         "title": "鞋 / 默认服装",
         "tags": "thigh boots"
+      }
+    ]
+  },
+  {
+    "key": "burnice_maid",
+    "group": "zzz",
+    "name": "柏妮思·Operation Yum 女仆装（绝区零 · 二套）",
+    "lora": "burnice_anima_v1.safetensors",
+    "inject": "burnice white \\(operation yum\\) \\(zenless zone zero\\), blonde hair, short twintails, red eyes, maid headdress, hair ornament",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3060783?modelVersionId=3483338",
+    "match": [
+      "burnice operation yum",
+      "burnice maid",
+      "柏妮思 女仆装",
+      "柏妮思女仆",
+      "operation yum",
+      "burnice white (operation yum) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "burnice white \\(operation yum\\) \\(zenless zone zero\\), blonde hair, short twintails, red eyes, maid headdress, hair ornament"
       },
       {
-        "title": "Operation Yum 女仆装",
-        "alias": ["operation yum", "maid", "女仆", "女仆装"],
-        "tags": "burnice white \\(operation yum\\) \\(zenless zone zero\\), maid headdress, hair ornament, black choker, red shirt, striped shirt, crop top, puffy sleeves, short sleeves, white apron, waist apron, black skirt, frilled shorts, thigh strap"
+        "title": "默认服装",
+        "alias": ["operation yum", "maid", "女仆", "女仆装", "default", "默认"],
+        "tags": "black choker, red shirt, striped shirt, crop top, puffy sleeves, short sleeves, white apron, waist apron, black skirt, frilled shorts, thigh strap"
       }
     ]
   },
@@ -410,7 +482,7 @@
   {
     "key": "anby",
     "group": "zzz",
-    "name": "安比（绝区零 · 2 套）",
+    "name": "安比（绝区零 · 默认）",
     "lora": "anby_anima_v1.safetensors",
     "inject": "anby demara \\(zenless zone zero\\), short silver hair, small braids, amber eyes",
     "weight": 0.8,
@@ -420,7 +492,6 @@
       "anby",
       "anby demara",
       "安比",
-      "零号安比",
       "アンビー",
       "anby demara (zenless zone zero)"
     ],
@@ -437,14 +508,38 @@
       {
         "title": "鞋 / 默认服装",
         "tags": "sneakers, green footwear"
+      }
+    ]
+  },
+  {
+    "key": "anby_silver",
+    "group": "zzz",
+    "name": "安比·零号·银兵（绝区零 · 二套）",
+    "lora": "anby_anima_v1.safetensors",
+    "inject": "anby demara \\(silver soldier\\) \\(zenless zone zero\\), short silver hair, small braids, amber eyes, black hairband, hair ornament",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/3043301?modelVersionId=3459378",
+    "match": [
+      "anby silver soldier",
+      "零号安比",
+      "安比 银兵",
+      "零号银兵",
+      "silver soldier",
+      "anby demara (silver soldier) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "anby demara \\(silver soldier\\) \\(zenless zone zero\\), short silver hair, small braids, amber eyes, black hairband, hair ornament"
       },
       {
-        "title": "零号·银兵",
-        "alias": ["silver soldier", "银兵", "零号"],
-        "tags": "anby demara \\(silver soldier\\) \\(zenless zone zero\\), black hairband, hair ornament, short sleeves, white dress, white skirt, orange ascot, white gloves, fingerless gloves, bike shorts, black thighhighs"
+        "title": "默认服装",
+        "alias": ["silver soldier", "银兵", "零号", "default", "默认"],
+        "tags": "short sleeves, white dress, white skirt, orange ascot, white gloves, fingerless gloves, bike shorts, black thighhighs"
       },
       {
-        "title": "鞋 / 零号·银兵",
+        "title": "鞋 / 默认服装",
         "tags": "armored boots"
       }
     ]
@@ -479,7 +574,7 @@
   {
     "key": "phoenix_zzz",
     "group": "zzz",
-    "name": "菲欧妮（绝区零 · 3 套）",
+    "name": "菲欧妮（绝区零 · 默认）",
     "lora": "phoenix_anima_v3_s1284.safetensors",
     "inject": "phoenix reffaella \\(zenless zone zero\\), long hair, pale hair, heterochromia",
     "weight": 0.8,
@@ -500,16 +595,62 @@
         "title": "默认服装",
         "alias": ["default", "默认", "原皮"],
         "tags": "white leotard, white dress, puffy short sleeves, detached sleeves, white thighhighs, white garter straps, bandaid on chest, hairclip"
+      }
+    ]
+  },
+  {
+    "key": "phoenix_zzz_daydream",
+    "group": "zzz",
+    "name": "菲欧妮·空想症候群（绝区零 · 二套）",
+    "lora": "phoenix_anima_v3_s1284.safetensors",
+    "inject": "phoenix reffaella \\(daydream complex\\) \\(zenless zone zero\\), long hair, pale hair, heterochromia, medical eyepatch, pom pom hair ornament",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2899694?modelVersionId=3426383",
+    "match": [
+      "phoenix daydream complex",
+      "菲欧妮 空想症候群",
+      "空想症候群",
+      "daydream complex",
+      "phoenix reffaella (daydream complex) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "phoenix reffaella \\(daydream complex\\) \\(zenless zone zero\\), long hair, pale hair, heterochromia, medical eyepatch, pom pom hair ornament"
       },
       {
-        "title": "空想症候群",
-        "alias": ["daydream complex", "daydream"],
-        "tags": "phoenix reffaella \\(daydream complex\\) \\(zenless zone zero\\), medical eyepatch, white shirt, cropped shirt, blue sailor collar, red bow, blue one-piece swimsuit, swimsuit under clothes, pom pom hair ornament, white choker, white thighhighs"
+        "title": "默认服装",
+        "alias": ["daydream complex", "daydream", "空想症候群", "default", "默认"],
+        "tags": "white shirt, cropped shirt, blue sailor collar, red bow, blue one-piece swimsuit, swimsuit under clothes, white choker, white thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "phoenix_zzz_illness",
+    "group": "zzz",
+    "name": "菲欧妮·病名为生（绝区零 · 三套）",
+    "lora": "phoenix_anima_v3_s1284.safetensors",
+    "inject": "phoenix reffaella \\(the illness called life\\) \\(zenless zone zero\\), long hair, pale hair, heterochromia, medical eyepatch, pom pom hair ornament",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2899694?modelVersionId=3426383",
+    "match": [
+      "phoenix the illness called life",
+      "菲欧妮 病名为生",
+      "病名为生",
+      "the illness called life",
+      "phoenix reffaella (the illness called life) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "phoenix reffaella \\(the illness called life\\) \\(zenless zone zero\\), long hair, pale hair, heterochromia, medical eyepatch, pom pom hair ornament"
       },
       {
-        "title": "病名为生",
-        "alias": ["the illness called life", "illness"],
-        "tags": "phoenix reffaella \\(the illness called life\\) \\(zenless zone zero\\), medical eyepatch, black shirt, cropped shirt, red sailor collar, red bow, white one-piece swimsuit, swimsuit under clothes, pom pom hair ornament, white choker, white thighhighs"
+        "title": "默认服装",
+        "alias": ["the illness called life", "illness", "病名为生", "default", "默认"],
+        "tags": "black shirt, cropped shirt, red sailor collar, red bow, white one-piece swimsuit, swimsuit under clothes, white choker, white thighhighs"
       }
     ]
   },
@@ -553,7 +694,7 @@
   {
     "key": "sunna",
     "group": "zzz",
-    "name": "千夏 / Sunna（绝区零 · 3 套）",
+    "name": "千夏 / Sunna（绝区零 · 默认）",
     "lora": "sunna_anima_v3_s1404.safetensors",
     "inject": "sunna \\(zenless zone zero\\), multicolored eyes, pink hair, long hair",
     "weight": 0.8,
@@ -573,16 +714,63 @@
         "title": "默认服装",
         "alias": ["default", "默认", "原皮"],
         "tags": "white shirt, collared shirt, red necktie, striped arm warmers, pink arm warmers, winged bag, pink bag, black skirt, fur-trimmed skirt, black choker, striped leg warmers, multiple hairclips, bandaid hair ornament, musical note earrings"
+      }
+    ]
+  },
+  {
+    "key": "sunna_maid",
+    "group": "zzz",
+    "name": "千夏·午后茶歇（绝区零 · 二套）",
+    "lora": "sunna_anima_v3_s1404.safetensors",
+    "inject": "sunna \\(afternoon tea break\\) \\(zenless zone zero\\), multicolored eyes, pink hair, long hair, maid headdress, cat ears, animal ear hairband, ghost hair ornament",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2891142?modelVersionId=3426388",
+    "match": [
+      "sunna afternoon tea break",
+      "sunna maid",
+      "千夏 午后茶歇",
+      "千夏 女仆装",
+      "午后茶歇",
+      "sunna (afternoon tea break) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "sunna \\(afternoon tea break\\) \\(zenless zone zero\\), multicolored eyes, pink hair, long hair, maid headdress, cat ears, animal ear hairband, ghost hair ornament"
       },
       {
-        "title": "午后茶歇",
-        "alias": ["afternoon tea break", "maid", "女仆装"],
-        "tags": "sunna \\(afternoon tea break\\) \\(zenless zone zero\\), maid, maid headdress, cat ears, animal ear hairband, black dress, frilled dress, neck bell, ghost hair ornament, red bag, winged bag, black garter straps, white thighhighs"
+        "title": "默认服装",
+        "alias": ["afternoon tea break", "maid", "女仆装", "午后茶歇", "default", "默认"],
+        "tags": "maid, black dress, frilled dress, neck bell, red bag, winged bag, black garter straps, white thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "sunna_delusions",
+    "group": "zzz",
+    "name": "千夏·Delusions in Business（绝区零 · 三套）",
+    "lora": "sunna_anima_v3_s1404.safetensors",
+    "inject": "sunna \\(delusions in business\\) \\(zenless zone zero\\), multicolored eyes, pink hair, long hair",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2891142?modelVersionId=3426388",
+    "match": [
+      "sunna delusions in business",
+      "千夏 delusions in business",
+      "千夏 私服",
+      "delusions in business",
+      "sunna (delusions in business) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "sunna \\(delusions in business\\) \\(zenless zone zero\\), multicolored eyes, pink hair, long hair"
       },
       {
-        "title": "Delusions in Business",
-        "alias": ["delusions in business", "delusions", "私服"],
-        "tags": "sunna \\(delusions in business\\) \\(zenless zone zero\\), pink shirt, character print, blue shorts, short shorts, striped arm warmers, pink bag, winged bag, black choker, white thighhighs"
+        "title": "默认服装",
+        "alias": ["delusions in business", "delusions", "私服", "default", "默认"],
+        "tags": "pink shirt, character print, blue shorts, short shorts, striped arm warmers, pink bag, winged bag, black choker, white thighhighs"
       }
     ]
   },
@@ -621,7 +809,7 @@
   {
     "key": "lindverne",
     "group": "zzz",
-    "name": "林德维尔纳·挽昼（绝区零 · 2 套）",
+    "name": "林德维尔纳·挽昼（绝区零 · 默认）",
     "lora": "lindverne_sunbringer_anima_v3.safetensors",
     "inject": "lindverne sunbringer, heterochromia, silver-white twintails, mechanical horns",
     "weight": 0.8,
@@ -646,14 +834,37 @@
       {
         "title": "鞋 / 默认服装",
         "tags": "black boots, high heels"
+      }
+    ]
+  },
+  {
+    "key": "lindverne_moonlit",
+    "group": "zzz",
+    "name": "林德维尔纳·Moonlit Promenade（绝区零 · 二套）",
+    "lora": "lindverne_sunbringer_anima_v3.safetensors",
+    "inject": "lindverne sunbringer \\(moonlit promenade\\), heterochromia, silver-white twintails, mechanical horns",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2844249?modelVersionId=3501072",
+    "match": [
+      "lindverne moonlit promenade",
+      "林德维尔纳 月下漫步",
+      "月下漫步",
+      "moonlit promenade",
+      "lindverne sunbringer (moonlit promenade)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "lindverne sunbringer \\(moonlit promenade\\), heterochromia, silver-white twintails, mechanical horns"
       },
       {
-        "title": "Moonlit Promenade",
-        "alias": ["moonlit promenade", "moonlit", "月下漫步"],
-        "tags": "lindverne sunbringer \\(moonlit promenade\\), heterochromia, red shirt, striped shirt, crop top, bare shoulders, detached sleeves, detached collar, black skirt, midriff, navel, thigh strap, fishnets"
+        "title": "默认服装",
+        "alias": ["moonlit promenade", "moonlit", "月下漫步", "default", "默认"],
+        "tags": "red shirt, striped shirt, crop top, bare shoulders, detached sleeves, detached collar, black skirt, midriff, navel, thigh strap, fishnets"
       },
       {
-        "title": "鞋 / Moonlit Promenade",
+        "title": "鞋 / 默认服装",
         "tags": "black boots, knee boots"
       }
     ]
@@ -661,7 +872,7 @@
   {
     "key": "nangong_yu",
     "group": "zzz",
-    "name": "南宫羽（绝区零 · 3 套）",
+    "name": "南宫羽（绝区零 · 默认）",
     "lora": "nangong_anima_v5_final.safetensors",
     "inject": "nangong yu \\(zenless zone zero\\), white wings, crosshair pupils",
     "weight": 0.8,
@@ -682,20 +893,64 @@
         "title": "默认服装",
         "alias": ["default", "默认", "原皮"],
         "tags": "white dress, navel cutout, detached sleeves, fur-trimmed sleeves, green bow, hair bow, green halo, red necktie, black choker, black thighhighs"
+      }
+    ]
+  },
+  {
+    "key": "nangong_yu_rhapsody",
+    "group": "zzz",
+    "name": "南宫羽·Rhapsody's Muse（绝区零 · 二套）",
+    "lora": "nangong_anima_v5_final.safetensors",
+    "inject": "nangong yu \\(rhapsody's muse\\) \\(zenless zone zero\\), white wings, crosshair pupils, purple halo, hairclip",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2695197?modelVersionId=3426858",
+    "match": [
+      "nangong yu rhapsody",
+      "南宫羽 舞台服",
+      "rhapsody's muse",
+      "nangong yu (rhapsody's muse) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "nangong yu \\(rhapsody's muse\\) \\(zenless zone zero\\), white wings, crosshair pupils, purple halo, hairclip"
       },
       {
-        "title": "Rhapsody's Muse",
-        "alias": ["rhapsody", "rhapsodys muse", "舞台服"],
-        "tags": "nangong yu \\(rhapsody's muse\\) \\(zenless zone zero\\), black shirt, chest bow, black skirt, detached sleeves, purple halo, hairclip, black choker, black thighhighs, midriff, white wings, crosshair pupils"
+        "title": "默认服装",
+        "alias": ["rhapsody", "rhapsodys muse", "舞台服", "default", "默认"],
+        "tags": "black shirt, chest bow, black skirt, detached sleeves, black choker, black thighhighs, midriff"
       },
       {
-        "title": "鞋 / Rhapsody's Muse",
+        "title": "鞋 / 默认服装",
         "tags": "black boots"
+      }
+    ]
+  },
+  {
+    "key": "nangong_yu_heartfelt",
+    "group": "zzz",
+    "name": "南宫羽·Heartfelt Support（绝区零 · 三套）",
+    "lora": "nangong_anima_v5_final.safetensors",
+    "inject": "nangong yu \\(heartfelt support\\) \\(zenless zone zero\\), white wings, crosshair pupils, hair bow",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2695197?modelVersionId=3426858",
+    "match": [
+      "nangong yu heartfelt",
+      "南宫羽 应援服",
+      "heartfelt support",
+      "nangong yu (heartfelt support) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "nangong yu \\(heartfelt support\\) \\(zenless zone zero\\), white wings, crosshair pupils, hair bow"
       },
       {
-        "title": "Heartfelt Support",
-        "alias": ["heartfelt support", "heartfelt", "应援服"],
-        "tags": "nangong yu \\(heartfelt support\\) \\(zenless zone zero\\), pink shirt, character print, black shorts, short shorts, striped arm warmers, hair bow, white wings, black choker, white thighhighs, crosshair pupils"
+        "title": "默认服装",
+        "alias": ["heartfelt support", "heartfelt", "应援服", "default", "默认"],
+        "tags": "pink shirt, character print, black shorts, short shorts, striped arm warmers, black choker, white thighhighs"
       }
     ]
   },
@@ -729,7 +984,7 @@
   {
     "key": "dracaene",
     "group": "zzz",
-    "name": "德拉凯娜·挽昼（绝区零 · 2 套）",
+    "name": "德拉凯娜·挽昼（绝区零 · 默认）",
     "lora": "dracaene_anima_v2_s1332.safetensors",
     "inject": "dracaene sunbringer \\(zenless zone zero\\), heterochromia, slit pupils, short hair, low twintails",
     "weight": 0.8,
@@ -750,14 +1005,35 @@
         "title": "默认服装",
         "alias": ["default", "默认", "原皮"],
         "tags": "black dress, blue dress, two-tone dress, partially fingerless gloves, blue gloves, bare shoulders"
+      }
+    ]
+  },
+  {
+    "key": "dracaene_moonlit",
+    "group": "zzz",
+    "name": "德拉凯娜·Moonlit（绝区零 · 二套）",
+    "lora": "dracaene_anima_v2_s1332.safetensors",
+    "inject": "dracaene sunbringer \\(moonlit\\) \\(zenless zone zero\\), heterochromia, slit pupils, short hair, low twintails, beret, brown headwear",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.red/models/2988593?modelVersionId=3426405",
+    "match": [
+      "dracaene moonlit",
+      "德拉凯娜 月夜",
+      "dracaene sunbringer (moonlit) (zenless zone zero)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "dracaene sunbringer \\(moonlit\\) \\(zenless zone zero\\), heterochromia, slit pupils, short hair, low twintails, beret, brown headwear"
       },
       {
-        "title": "Moonlit",
-        "alias": ["moonlit", "月夜"],
-        "tags": "dracaene sunbringer \\(moonlit\\) \\(zenless zone zero\\), beret, brown headwear, black jacket, yellow dress, frilled dress, heterochromia, slit pupils"
+        "title": "默认服装",
+        "alias": ["moonlit", "月夜", "default", "默认"],
+        "tags": "black jacket, yellow dress, frilled dress"
       },
       {
-        "title": "鞋 / Moonlit",
+        "title": "鞋 / 默认服装",
         "tags": "brown boots"
       }
     ]

@@ -235,9 +235,9 @@ test("碧蓝档案、明日方舟与绝区零词表加载正常，且人物特�
   const ba = listCharacters("bluearchive");
   const ak = listCharacters("arknights");
   const zzz = listCharacters("zzz");
-  assert.equal(ba.length, 14);
+  assert.equal(ba.length, 23);
   assert.equal(ak.length, 29);
-  assert.equal(zzz.length, 29);
+  assert.equal(zzz.length, 41);
 
   const zzzStyle = styleBook("zzz_style");
   assert.equal(zzzStyle?.file, "zzz_style_anima.safetensors");
@@ -314,12 +314,16 @@ test("clothes: true 注默认衣服、shoes: true 注对应鞋、两者同传注
   assert.equal(sectionsInject(yuuka, []), yuuka.inject);
   assert.equal(sectionInject(yuuka, sec("鞋 / 默认服装")), `${yuuka.inject}, ${trim(sec("鞋 / 默认服装").tags)}`);
 
-  // 没有「默认服装」标题的角色：默认服装 = 第一套服装段（冬装），鞋按「鞋 / 默认服装」找不到时退到首个鞋段
+  // 独立二套角色：不穿衣服时也自带独立触发词，穿衣服时不重复原皮触发词
+  const astraChandelier = listCharacters("zzz").find((e) => e.key === "astra_yao_chandelier")!;
+  assert.match(resolveCharacter("astra_yao_chandelier", target)!.inject, /^astra yao \\\(chandelier\\\) \\\(zenless zone zero\\\)/);
+  assert.doesNotMatch(resolveCharacter("astra_yao_chandelier", target, { clothes: true })!.inject, /astra yao \\\(zenless zone zero\\\)/);
+  // 独立皮肤带鞋段：clothes / shoes 各自正交
   const rio = listCharacters("bluearchive").find((e) => e.key === "rio")!;
   const rioSec = (title: string) => rio.sections.find((s) => s.title === title)!;
-  assert.equal(resolveCharacter("rio", target, { clothes: true })!.inject, `${rio.inject}, ${trim(rioSec("冬装").tags)}`);
-  assert.equal(resolveCharacter("rio", target, { shoes: true })!.inject, `${rio.inject}, ${trim(rioSec("鞋 / 冬装").tags)}`);
-  assert.equal(resolveCharacter("rio", target, { clothes: true, shoes: true })!.inject, `${rio.inject}, ${trim(rioSec("冬装").tags)}, ${trim(rioSec("鞋 / 冬装").tags)}`);
+  assert.equal(resolveCharacter("rio", target, { clothes: true })!.inject, `${rio.inject}, ${trim(rioSec("默认服装").tags)}`);
+  assert.equal(resolveCharacter("rio", target, { shoes: true })!.inject, `${rio.inject}, ${trim(rioSec("鞋 / 默认服装").tags)}`);
+  assert.equal(resolveCharacter("rio", target, { clothes: true, shoes: true })!.inject, `${rio.inject}, ${trim(rioSec("默认服装").tags)}, ${trim(rioSec("鞋 / 默认服装").tags)}`);
   // 没有「鞋 / 默认服装」的角色：shoes: true 退到首个鞋段
   const velina = listCharacters("zzz").find((e) => e.key === "velina")!;
   const velinaSec = (title: string) => velina.sections.find((s) => s.title === title)!;
@@ -441,8 +445,8 @@ test("variantNames / outfitNames 只列纯服装 / 变体名（不含人物基�
   assert.deepEqual(variantNames(elysia).slice(0, 2), ["Miss Pink Elf♪", "Summer Miss Elf♪"]);
   assert.equal(variantNames(elysia).length, 17);
   assert.equal(findShoeSection(elysia, defaultClothesSection(elysia)), undefined, "崩坏 3 没有独立鞋段");
-  // 装饰符号与标点不影响鞋段匹配（♪ ♥ · ＇ 等）
-  const anby = listCharacters("zzz").find((e) => e.key === "anby")!;
-  assert.equal(findShoeSection(anby, outfitSections(anby)[1])?.title, "鞋 / 零号·银兵");
+  // 独立二套角色的鞋段匹配
+  const anbySilver = listCharacters("zzz").find((e) => e.key === "anby_silver")!;
+  assert.equal(findShoeSection(anbySilver, defaultClothesSection(anbySilver))?.title, "鞋 / 默认服装");
 });
 
