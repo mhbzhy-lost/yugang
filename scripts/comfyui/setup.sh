@@ -331,6 +331,11 @@ install_python_deps() {
       --index-strategy unsafe-best-match \
       --no-build-isolation-package "${no_build_iso}" \
       "${lock_path}"
+    local cv_ver
+    cv_ver="$(grep -E "^${opencv_pref}==" "${lock_path}" | head -n 1 || true)"
+    if [[ -n "${cv_ver}" ]]; then
+      "${uv_bin}" pip install --python "${vpy}" --no-deps --reinstall-package "${opencv_pref}" "${cv_ver}"
+    fi
   else
     log "Installing PyTorch cu130 suite into ${root}/.venv"
     # shellcheck disable=SC2086
@@ -344,7 +349,6 @@ install_python_deps() {
     # 构建一次性解析所需的合并 requirements 与 constraints（钉死 torch cu130 与 sam2 SHA）
     local tmp_dir="${root}/.tmp-pip-$$"
     mkdir -p "${tmp_dir}"
-    trap 'rm -rf "${tmp_dir}"' RETURN
 
     local constraints="${tmp_dir}/constraints.txt"
     : > "${constraints}"
@@ -397,6 +401,7 @@ PY
       --reinstall-package "${opencv_pref}" \
       --constraint "${constraints}" \
       "${opencv_pref}"
+    rm -rf "${tmp_dir}"
   fi
 
   log "Checking dependency consistency (uv pip check) & cv2/torch/comfy_kitchen"
