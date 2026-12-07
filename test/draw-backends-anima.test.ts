@@ -165,7 +165,7 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   );
 });
 
-test("anima3.8b 四模式保留 ModelSamplingAuraFlow 98/99 且无断链；anima2.9b / anima2b 独立管线仍保留 shift=6 / 3.5", () => {
+test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_2m/sgm_uniform）且无断链；anima2.9b / anima2b 独立管线仍保留 shift=6 / 3.5", () => {
   const hasBrokenLinks = (g: Record<string, { class_type: string; inputs: Record<string, unknown> }>): string[] => {
     const broken: string[] = [];
     for (const [id, node] of Object.entries(g)) {
@@ -188,7 +188,7 @@ test("anima3.8b 四模式保留 ModelSamplingAuraFlow 98/99 且无断链；anima
       mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: false, seed: 1,
       parts: [{ text: "reading", role }, { text: "tea", role: { inject: "aigirls", lora: { file: "aigirls.safetensors", weight: 1 } } }],
     }),
-    // V8 HD：Stage 2b 经 shift=3.5 的 "99" 取模型，且不再叠加像素超分
+    // V8 HD：Stage 2b 直连角色 LoRA 输出（无 shift），且不再叠加像素超分
     singleHd: anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: true, seed: 1, role }),
     multiHd: anima38bBackend.buildGraph({
       mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: true, seed: 1,
@@ -196,41 +196,45 @@ test("anima3.8b 四模式保留 ModelSamplingAuraFlow 98/99 且无断链；anima
     }),
   } as const;
   for (const [mode, built] of Object.entries(cases)) {
-    if (mode === "fast") {
-      assert.deepEqual(shiftNodes(built.graph), [], `anima3.8b fast 走作者无 shift 方案，不应含 98/99`);
-    } else {
-      assert.deepEqual(shiftNodes(built.graph), ["98", "99"], `anima3.8b ${mode} 应保留 98/99`);
-      assert.equal(built.graph["98"]?.inputs.shift, 6);
-      assert.equal(built.graph["99"]?.inputs.shift, 3.5);
+    assert.deepEqual(shiftNodes(built.graph), [], `anima3.8b ${mode} 走作者无 shift 方案（原生 3.0），不应含 98/99`);
+    for (const [id, node] of Object.entries(built.graph)) {
+      if (node.class_type === "KSampler" || node.class_type === "RSMultiCharacterSampler" || node.class_type === "FaceDetailer") {
+        assert.equal(node.inputs.sampler_name, "dpmpp_2m", `anima3.8b ${mode} 节点 ${id} 采样器`);
+        assert.equal(node.inputs.scheduler, "sgm_uniform", `anima3.8b ${mode} 节点 ${id} 调度器`);
+      }
     }
     assert.deepEqual(hasBrokenLinks(built.graph), [], `anima3.8b ${mode} 存在断链`);
     for (const id of built.stageMap ? Object.values(built.stageMap).flat() : built.stageNodes ?? []) assert.ok(built.graph[id!], `stageMap 引用了不存在的节点 ${id}`);
     for (const id of ["95", "96", "97"]) assert.equal(built.graph[id], undefined, `anima3.8b ${mode} 不应含像素超分节点 ${id}`);
   }
-  // single：98/99 同接角色 LoRA 输出，HaDeS 经 98、pass / FaceDetailer 经 99；正常模式无 Stage 2b，HD 才挂 Stage 2b
-  assert.deepEqual(cases.single.graph["98"]?.inputs.model, ["4", 0]);
-  assert.deepEqual(cases.single.graph["99"]?.inputs.model, ["4", 0]);
-  assert.deepEqual(cases.single.graph["101"]?.inputs.model, ["98", 0]);
+  // single：HaDeS / pass / FaceDetailer 直连角色 LoRA 输出；正常模式无 Stage 2b，HD 才挂 Stage 2b（Stage 2a 对齐 NL2：20 步 / cfg 3.0 / denoise 0.32）
+  assert.equal(cases.single.graph["98"], undefined);
+  assert.equal(cases.single.graph["99"], undefined);
+  assert.deepEqual(cases.single.graph["101"]?.inputs.model, ["4", 0]);
   assert.deepEqual(cases.single.graph["11"]?.inputs.model, ["101", 0]);
-  assert.deepEqual(cases.single.graph["27"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(cases.single.graph["27"]?.inputs.model, ["4", 0]);
   assert.equal(cases.single.graph["199"], undefined);
-  assert.deepEqual(cases.single.graph["213"]?.inputs.model, ["99", 0]);
-  assert.equal(cases.single.graph["11"]?.inputs.sampler_name, "res_2s");
-  assert.equal(cases.single.graph["11"]?.inputs.scheduler, "beta57");
-  assert.equal(cases.single.graph["27"]?.inputs.sampler_name, "er_sde");
-  assert.equal(cases.single.graph["27"]?.inputs.scheduler, "simple");
+  assert.deepEqual(cases.single.graph["213"]?.inputs.model, ["4", 0]);
+  assert.equal(cases.single.graph["213"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.single.graph["213"]?.inputs.scheduler, "sgm_uniform");
+  assert.equal(cases.single.graph["11"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.single.graph["11"]?.inputs.scheduler, "sgm_uniform");
+  assert.equal(cases.single.graph["27"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.single.graph["27"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(cases.single.graph["11"]?.inputs.steps, 40);
   assert.equal(cases.single.graph["11"]?.inputs.cfg, 4.5);
   assert.equal(cases.single.graph["10"]?.inputs.width, 912);
   assert.equal(cases.single.graph["10"]?.inputs.height, 1216);
-  assert.equal(cases.single.graph["27"]?.inputs.denoise, 0.36);
-  assert.deepEqual(cases.singleHd.graph["199"]?.inputs.model, ["99", 0]);
-  assert.equal(cases.singleHd.graph["199"]?.inputs.sampler_name, "er_sde");
-  assert.equal(cases.singleHd.graph["199"]?.inputs.scheduler, "simple");
+  assert.equal(cases.single.graph["27"]?.inputs.steps, 20);
+  assert.equal(cases.single.graph["27"]?.inputs.cfg, 3.0);
+  assert.equal(cases.single.graph["27"]?.inputs.denoise, 0.32);
+  assert.deepEqual(cases.singleHd.graph["199"]?.inputs.model, ["4", 0]);
+  assert.equal(cases.singleHd.graph["199"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.singleHd.graph["199"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(cases.singleHd.graph["199"]?.inputs.denoise, 0.24);
   assert.deepEqual(cases.singleHd.graph["213"]?.inputs.image, ["200", 0]);
   assert.deepEqual(cases.single.graph["213"]?.inputs.image, ["28", 0]);
-  // fast：无 shift（原生 3.0）+ dpmpp_2m/sgm_uniform，基础分辨率降到 1/1.4 再 1.4× 4x-AnimeSharp 超分精修；ref：denoise=0.45 / steps=38 不变
+  // fast：无 shift（原生 3.0）+ dpmpp_2m/sgm_uniform，基础分辨率降到 1/1.4 再 1.4× 4x-AnimeSharp 超分精修（10 步 / denoise 0.34 不变）；ref：denoise=0.45 / steps=38 不变
   assert.equal(cases.fast.graph["98"], undefined);
   assert.equal(cases.fast.graph["99"], undefined);
   assert.deepEqual(cases.fast.graph["101"]?.inputs.model, ["93", 0]);
@@ -248,19 +252,25 @@ test("anima3.8b 四模式保留 ModelSamplingAuraFlow 98/99 且无断链；anima
   assert.equal(cases.fast.graph["92"]?.inputs.scale_by, 0.35);
   assert.equal(cases.fast.graph["6"]?.inputs.width, Math.round(912 / 1.4 / 16) * 16);
   assert.equal(cases.fast.graph["6"]?.inputs.height, Math.round(1216 / 1.4 / 16) * 16);
-  assert.deepEqual(cases.ref.graph["101"]?.inputs.model, ["98", 0]);
-  assert.deepEqual(cases.ref.graph["72"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(cases.ref.graph["101"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(cases.ref.graph["72"]?.inputs.model, ["93", 0]);
   assert.equal(cases.ref.graph["7"]?.inputs.denoise, 0.45);
   assert.equal(cases.ref.graph["7"]?.inputs.steps, 38);
-  assert.equal(cases.ref.graph["7"]?.inputs.sampler_name, "res_2s");
-  assert.equal(cases.ref.graph["7"]?.inputs.scheduler, "beta57");
-  // multi：RS 采样器经 "98" 取 baseModel，pass / HD Stage 2b 经 "99" 取 s2ModelSrc
+  assert.equal(cases.ref.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.ref.graph["7"]?.inputs.scheduler, "sgm_uniform");
+  assert.equal(cases.ref.graph["72"]?.inputs.steps, 20);
+  assert.equal(cases.ref.graph["72"]?.inputs.denoise, 0.32);
+  // multi（RS 区域管线）：不同角色 LoRA 挂在 RS 节点上，RS 采样器 / Stage 2a / HD Stage 2b 直连底模，无 shift 节点
   assert.equal(cases.multi.graph["11"]?.class_type, "RSMultiCharacterSampler");
-  assert.deepEqual(cases.multi.graph["11"]?.inputs.model, ["98", 0]);
-  assert.deepEqual(cases.multi.graph["27"]?.inputs.model, ["99", 0]);
+  assert.equal(cases.multi.graph["98"], undefined);
+  assert.equal(cases.multi.graph["99"], undefined);
+  assert.deepEqual(cases.multi.graph["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(cases.multi.graph["27"]?.inputs.model, ["1", 0]);
+  assert.equal(cases.multi.graph["11"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.multi.graph["27"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(cases.multi.graph["199"], undefined);
   assert.deepEqual(cases.multi.graph["38"]?.inputs.images, ["28", 0]);
-  assert.deepEqual(cases.multiHd.graph["199"]?.inputs.model, ["99", 0]);
+  assert.deepEqual(cases.multiHd.graph["199"]?.inputs.model, ["1", 0]);
   assert.deepEqual(cases.multiHd.graph["38"]?.inputs.images, ["200", 0]);
   assert.equal(cases.multi.graph["11"]?.inputs.width, 1216);
   assert.equal(cases.multi.graph["11"]?.inputs.height, 912);

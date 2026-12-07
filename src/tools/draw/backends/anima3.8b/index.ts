@@ -3,8 +3,10 @@
  *
  * 「一模型一独立管线」：本目录（index.ts / regional-multi.ts / *.json）自包含 V8 的全部构图与采样参数，
  * 严禁被其它后端 import，也严禁 import 其它后端目录；仅允许复用 `../anima-primitives.ts` 的无状态纯函数。
- * - ModelSamplingAuraFlow shift 节点 "98"(shift 6) / "99"(shift 3.5)：HaDeS 与初采样经 "98"，Stage 2 / fast 二次采样 / Stage 2b / FaceDetailer 经 "99"；
- * - 作者 V8 正负向词（res_2s/beta57；fast 初采样 er_sde/beta57，精修一律 er_sde/simple）；
+ * - 全模式（single / fast / ref / multi / FaceDetailer / Stage 2b）无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：
+ *   模板中的 "98"/"99" 仅作占位，构图时统一删除并将 HaDeS "101" 与各 KSampler 直连 LoRA 链输出的 model；
+ * - 采样器统一 dpmpp_2m / sgm_uniform（初采样 40 步 cfg 4.5；Stage 2a 1.4x 精修对齐 NL2：20 步 cfg 3.0 denoise 0.32；
+ *   fast 二次采样 10 步 denoise 0.34；HD Stage 2b 14 步 denoise 0.24；FaceDetailer 18 步 denoise 0.34）；
  * - 正常模式：Stage 2a（1.4x 超分精修）一次；HD 模式：Stage 2a + Stage 2b（累计 1.96x），不再叠加像素超分；
  * - single（远景小脸 FaceDetailer）/ fast / ref / multi（RS 注意力区域隔离）。
  */
@@ -145,8 +147,8 @@ interface Stage2bOptions {
   readonly vaeLink: Link;
   readonly outNode: string;
   readonly seed?: number;
-  /** Stage 2b 采样器模型来源；默认取 shift=3.5 的 "99"。 */
-  readonly modelLink?: Link;
+  /** Stage 2b 采样器模型来源（LoRA 链输出，无 shift 节点）。 */
+  readonly modelLink: Link;
 }
 
 /** Stage 2a 累计边长倍率（模板自带 4x 超分 × 0.35）。 */
@@ -161,15 +163,15 @@ function applyStage2b(g: Graph, opts: Stage2bOptions): void {
   g["199"] = {
     class_type: "KSampler",
     inputs: {
-      model: opts.modelLink ?? ["99", 0],
+      model: opts.modelLink,
       positive: opts.positiveLink,
       negative: opts.negativeLink,
       latent_image: ["198", 0],
       seed: opts.seed ?? randomBytes(4).readUInt32BE(),
       steps: 14,
       cfg: 3.0,
-      sampler_name: "er_sde",
-      scheduler: "simple",
+      sampler_name: "dpmpp_2m",
+      scheduler: "sgm_uniform",
       denoise: 0.24,
     },
   };
@@ -198,7 +200,8 @@ interface FaceDetailerOptions {
   /** FaceDetailer 输入图相对原画布的累计边长倍率（1.4 = Stage 2a 解码图，1.96 = Stage 2b 解码图）。 */
   readonly imageScale: number;
   readonly seed?: number;
-  readonly modelLink?: Link;
+  /** FaceDetailer 模型来源（LoRA 链输出，无 shift 节点）。 */
+  readonly modelLink: Link;
 }
 
 /** 仅对远景小脸（面积 < 4%）触发局部低降噪重绘，特写大脸自动跳过；局部正向严禁混入全身/背景 tag。 */
@@ -231,7 +234,7 @@ function applyConditionalFaceDetailer(g: Graph, opts: FaceDetailerOptions): void
     class_type: "FaceDetailer",
     inputs: {
       image,
-      model: opts.modelLink ?? ["99", 0],
+      model: opts.modelLink,
       clip: opts.clipLink,
       vae: opts.vaeLink,
       guide_size: 512,
@@ -240,8 +243,8 @@ function applyConditionalFaceDetailer(g: Graph, opts: FaceDetailerOptions): void
       seed: opts.seed ?? randomBytes(4).readUInt32BE(),
       steps: 18,
       cfg: 3.0,
-      sampler_name: "er_sde",
-      scheduler: "simple",
+      sampler_name: "dpmpp_2m",
+      scheduler: "sgm_uniform",
       positive: ["212", 0],
       negative: opts.negativeLink,
       denoise: 0.34,
@@ -405,13 +408,14 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
       negativeLink: ["5", 0],
       vaeLink: ["3", 0],
       outNode: "9",
-      modelLink: ["99", 0],
+      modelLink: modelOut,
     });
   }
-  graph["98"].inputs.model = modelOut;
-  graph["99"].inputs.model = modelOut;
-  graph["101"].inputs.model = ["98", 0];
-  graph["72"].inputs.model = ["99", 0];
+  // 无 shift：HaDeS 与 Stage 2a 直连 LoRA 链输出，删除占位 shift 节点。
+  graph["101"].inputs.model = modelOut;
+  graph["72"].inputs.model = modelOut;
+  delete graph["98"];
+  delete graph["99"];
   return graph;
 }
 
@@ -536,9 +540,11 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const passPositive = [qualityPrefix, normCommon, passDesc, args.bypass, styleSuffix].filter(Boolean).join(", ");
   g["71"].inputs = { text: passPositive, clip: passClip };
   g["74"].inputs = { text: neg, clip: passClip };
-  g["98"].inputs.model = passModel;
-  g["99"].inputs.model = passModel;
-  const passModelLink: Link = ["99", 0];
+  // 无 shift：HaDeS / Stage 2a / Stage 2b / FaceDetailer 直连 LoRA 链输出，删除占位 shift 节点。
+  const passModelLink: Link = passModel;
+  g["101"].inputs.model = passModel;
+  delete g["98"];
+  delete g["99"];
   Object.assign(g["72"].inputs, { model: passModelLink, seed: passSeed });
   const hd = args.hd === true;
   if (hd) {
@@ -551,7 +557,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
       modelLink: passModelLink,
     });
   }
-  // 双人模式初采样 RSMultiCharacterSampler 保留 dpmpp_2m/sgm_uniform（待真机 /object_info 确认支持 er_sde/simple 后再切换）；
+  // 双人模式初采样 RSMultiCharacterSampler 走 dpmpp_2m/sgm_uniform（与全模式无 shift 方案一致）；
   // 双人 FaceDetailer 局部正向严禁混入两个角色冲突的外貌 tag（避免瞳色/发色互串），仅保留面部细节词（局部不加质量词）。
   applyConditionalFaceDetailer(g, {
     width: args.width,
@@ -640,11 +646,13 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   } else {
     delete g["4"];
   }
-  g["98"].inputs.model = modelOut;
-  g["99"].inputs.model = modelOut;
-  const passModelLink: Link = ["99", 0];
+  // 无 shift：HaDeS / Stage 2a / Stage 2b / FaceDetailer 直连 LoRA 链输出，删除占位 shift 节点。
+  const passModelLink: Link = modelOut;
+  g["101"].inputs.model = modelOut;
   g["11"].inputs.model = ["101", 0];
   g["27"].inputs.model = passModelLink;
+  delete g["98"];
+  delete g["99"];
   for (const id of ["7", "8", "25", "26"]) g[id].inputs.clip = clipOut;
   g["7"].inputs.text = positive;
   g["8"].inputs.text = neg;

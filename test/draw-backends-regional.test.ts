@@ -110,7 +110,7 @@ function makeDeps(): RegionalMultiDeps {
         class_type: "KSampler",
         inputs: {
           model: opts.modelLink ?? ["99", 0], positive: opts.positiveLink, negative: opts.negativeLink, latent_image: ["198", 0],
-          seed: opts.seed ?? 123, steps: 14, cfg: 4.5, sampler_name: "er_sde", scheduler: "simple", denoise: 0.24,
+          seed: opts.seed ?? 123, steps: 14, cfg: 4.5, sampler_name: "dpmpp_2m", scheduler: "sgm_uniform", denoise: 0.24,
         },
       };
       g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: opts.vaeLink } };
@@ -505,11 +505,13 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
     assert.notEqual(node.class_type, "FaceDetailer");
   }
 
-  // V8 shift 节点：RS 采样器经 "98"(shift 6)，Stage 2a 经 "99"(shift 3.5)
-  assert.deepEqual(gLeft["98"], { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: 6 } });
-  assert.deepEqual(gLeft["99"], { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: 3.5 } });
-  assert.deepEqual(gLeft["11"]?.inputs.model, ["98", 0]);
-  assert.deepEqual(gLeft["27"]?.inputs.model, ["99", 0]);
+  // V8 无 shift 节点：RS 采样器与 Stage 2a 直连 baseModel / s2ModelSrc，采样器统一 dpmpp_2m / sgm_uniform
+  assert.equal(gLeft["98"], undefined);
+  assert.equal(gLeft["99"], undefined);
+  assert.deepEqual(gLeft["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gLeft["27"]?.inputs.model, ["1", 0]);
+  assert.equal(gLeft["11"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(gLeft["11"]?.inputs.scheduler, "sgm_uniform");
   for (const id of ["25", "26"]) {
     assert.deepEqual(gLeft[id]?.inputs.clip, ["2", 0]);
   }
@@ -586,7 +588,7 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.ok(!stage1Prompt.includes("smiling"));
   assert.ok(!stage1Prompt.includes("waving"));
   assert.deepEqual(gLeft["11"]?.inputs, {
-    model: ["98", 0],
+    model: ["1", 0],
     clip: ["2", 0],
     vae: ["3", 0],
     character_pipe: ["305", 0],
@@ -597,7 +599,7 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
     seed: 101,
     steps: 30,
     cfg: 4.5,
-    sampler_name: "euler_ancestral",
+    sampler_name: "dpmpp_2m",
     scheduler: "sgm_uniform",
     autosave: false,
     save_format: "PNG",
@@ -631,8 +633,8 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.equal(gLeft["27"]?.inputs.seed, 202);
   assert.equal(gLeft["27"]?.inputs.steps, 14);
   assert.equal(gLeft["27"]?.inputs.cfg, 4.2);
-  assert.equal(gLeft["27"]?.inputs.sampler_name, "er_sde");
-  assert.equal(gLeft["27"]?.inputs.scheduler, "simple");
+  assert.equal(gLeft["27"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(gLeft["27"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(gLeft["27"]?.inputs.denoise, 0.12);
 
   // 正常模式（hd !== true）：仅 Stage 2a，38 直接接 Stage 2a 解码图；无 Stage 2b / 像素超分节点
@@ -659,8 +661,9 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.deepEqual(gLeftHd["196"]?.inputs.image, ["28", 0]);
   assert.equal(gLeftHd["199"]?.inputs.steps, 10);
   assert.equal(gLeftHd["199"]?.inputs.cfg, 4.2);
-  assert.equal(gLeftHd["199"]?.inputs.sampler_name, "er_sde");
-  assert.equal(gLeftHd["199"]?.inputs.scheduler, "simple");
+  assert.equal(gLeftHd["199"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(gLeftHd["199"]?.inputs.scheduler, "sgm_uniform");
+  assert.deepEqual(gLeftHd["199"]?.inputs.model, ["1", 0]);
   assert.equal(gLeftHd["199"]?.inputs.denoise, 0.08);
   assert.deepEqual(gLeftHd["38"]?.inputs.images, ["200", 0]);
   for (const id of ["95", "96", "97"]) assert.equal(gLeftHd[id], undefined, `HD 不应叠加像素超分节点 ${id}`);
@@ -690,10 +693,10 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 
     ],
   }, deps);
   assert.equal(gZero["4"], undefined);
-  assert.deepEqual(gZero["11"]?.inputs.model, ["98", 0]);
-  assert.deepEqual(gZero["27"]?.inputs.model, ["99", 0]);
-  assert.deepEqual(gZero["98"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(gZero["99"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gZero["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gZero["27"]?.inputs.model, ["1", 0]);
+  assert.equal(gZero["98"], undefined);
+  assert.equal(gZero["99"], undefined);
   assert.deepEqual(gZero["11"]?.inputs.clip, ["2", 0]);
   assert.deepEqual(gZero["25"]?.inputs.clip, ["2", 0]);
   for (let i = 1; i <= 10; i++) assert.equal(gZero["302"]?.inputs[`character${i}_lora`], "None");
@@ -716,10 +719,10 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 
   }, deps);
   assert.equal(gSameRemap["4"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(gSameRemap["4"]?.inputs.text, "<lora:aigrilsV1.0.safetensors:1>");
-  assert.deepEqual(gSameRemap["11"]?.inputs.model, ["98", 0]);
-  assert.deepEqual(gSameRemap["27"]?.inputs.model, ["99", 0]);
-  assert.deepEqual(gSameRemap["98"]?.inputs.model, ["4", 0]);
-  assert.deepEqual(gSameRemap["99"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSameRemap["11"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSameRemap["27"]?.inputs.model, ["4", 0]);
+  assert.equal(gSameRemap["98"], undefined);
+  assert.equal(gSameRemap["99"], undefined);
   assert.deepEqual(gSameRemap["11"]?.inputs.clip, ["4", 1]);
   assert.deepEqual(gSameRemap["25"]?.inputs.clip, ["4", 1]);
   assert.deepEqual(gSameRemap["26"]?.inputs.clip, ["4", 1]);
@@ -1320,9 +1323,9 @@ test("偏置/超远景空景框拓扑：left 补右侧框、right 补左侧框�
   assert.ok(s2.includes("On the left, silver hair, smile") && s2.includes("On the right, black hair, ponytail"));
   assert.equal(vwCenter["199"], undefined, "正常模式无 Stage 2b");
   assert.equal(vwCenter["27"]?.inputs.denoise, 0.12, "Stage 2a 保持 0.12");
-  assert.equal(vwCenter["27"]?.inputs.sampler_name, "er_sde");
-  assert.deepEqual(vwCenter["99"]?.inputs, { model: ["1", 0], shift: 3.5 });
-  assert.deepEqual(vwCenter["27"]?.inputs.model, ["99", 0]);
+  assert.equal(vwCenter["27"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(vwCenter["99"], undefined);
+  assert.deepEqual(vwCenter["27"]?.inputs.model, ["1", 0]);
 
   // computeSceneryBoxes 直接几何：小框偏右 → 左侧框 + 压顶框，均留 0.005 边距
   const slots = computeSceneryBoxes({ x: 0.8, y: 0.78, width: 0.14, height: 0.34 }, { x: 0.91, y: 0.78, width: 0.14, height: 0.34 }, "sunset");
@@ -1359,8 +1362,8 @@ test("buildRegionalMultiGraph：fast 跳过 Stage 2b、Stage 1 22 步、Stage 2a
   assert.equal(gFast["23"]?.inputs.scale_by, 0.3);
   assert.equal(gFast["27"]?.inputs.steps, 8);
   assert.equal(gFast["27"]?.inputs.cfg, 4.2);
-  assert.equal(gFast["27"]?.inputs.sampler_name, "er_sde");
-  assert.equal(gFast["27"]?.inputs.scheduler, "simple");
+  assert.equal(gFast["27"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(gFast["27"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(gFast["27"]?.inputs.denoise, 0.12);
   // 跳过 Stage 2b：无 196–200 链，38 直接接 Stage 2a 的 VAEDecode(28)
   for (const id of ["196", "197", "198", "199", "200"]) assert.equal(gFast[id], undefined, `fast 不应存在 Stage 2b 节点 ${id}`);

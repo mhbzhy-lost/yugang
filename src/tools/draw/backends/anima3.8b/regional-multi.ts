@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 /**
  * anima3.8b（DeltaMix 3.8B V8）专属双人 RS 区域构图管线：仅与本目录 index.ts 协作，严禁被其它后端 import。
- * 保留 ModelSamplingAuraFlow "98"(shift 6) / "99"(shift 3.5)，采样器经 shift 节点取模型。
+ * 无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：RS 初采样 "11" 直连 baseModel，Stage 2a "27" 与 Stage 2b 直连 s2ModelSrc，采样器统一 dpmpp_2m / sgm_uniform。
  */
 import type { Graph, Link, Node } from "../../engine.ts";
 import type {
@@ -85,7 +85,7 @@ export interface RegionalMultiInput {
 
 const MAX_REGIONAL_LORA_WEIGHT = 0.9;
 const MAX_SHARED_LORA_WEIGHT = 1;
-const DELETED_SINGLE_NODES = ["7", "8", "10", "14", "101"] as const;
+const DELETED_SINGLE_NODES = ["7", "8", "10", "14", "98", "99", "101"] as const;
 
 const LAYOUT_SPECS: Readonly<
   Record<
@@ -707,9 +707,6 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     s2ClipSrc = ["2", 0];
   }
 
-  g["98"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: baseModel, shift: 6 } };
-  g["99"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: s2ModelSrc, shift: 3.5 } };
-
   const stripScoreTags = input.promptProfile?.stripScoreTags;
   const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile);
   const styleSuffix = deps.resolveQualitySuffix(deps.defaultStyleSuffix, input.promptProfile, input.qualityBoost);
@@ -778,7 +775,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["11"] = {
     class_type: "RSMultiCharacterSampler",
     inputs: {
-      model: ["98", 0],
+      model: baseModel,
       clip: baseClip,
       vae: ["3", 0],
       character_pipe: ["305", 0],
@@ -789,7 +786,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       seed,
       steps: input.fast === true ? 22 : 30,
       cfg: 4.5,
-      sampler_name: "euler_ancestral",
+      sampler_name: "dpmpp_2m",
       scheduler: "sgm_uniform",
       autosave: false,
       save_format: "PNG",
@@ -821,15 +818,15 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["27"] = {
     class_type: "KSampler",
     inputs: {
-      model: ["99", 0],
+      model: s2ModelSrc,
       positive: ["25", 0],
       negative: ["26", 0],
       latent_image: ["24", 0],
       seed: passSeed,
       steps: fast ? 8 : 14,
       cfg: 4.2,
-      sampler_name: "er_sde",
-      scheduler: "simple",
+      sampler_name: "dpmpp_2m",
+      scheduler: "sgm_uniform",
       denoise: 0.12,
     },
   };
@@ -842,7 +839,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       negativeLink: ["26", 0],
       vaeLink: ["3", 0],
       outNode: "38",
-      modelLink: ["99", 0],
+      modelLink: s2ModelSrc,
     });
     g["199"].inputs.steps = 10;
     g["199"].inputs.cfg = 4.2;
