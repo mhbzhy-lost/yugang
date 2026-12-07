@@ -1,13 +1,6 @@
 /** 共享的画图参数校验、模型/词表解析与 ComfyUI 图装配（供 draw 工具与 /draw 机械命令共用）。 */
 import { renderTemplate } from "../../prompt/index.ts";
-import {
-  isOutfitInput,
-  normalizeOutfitList,
-  outfitNames,
-  resolveCharacterOrOutfit,
-  resolveStyle,
-  type OutfitInput,
-} from "../characters.ts";
+import { resolveCharacterParts, resolveStyle, variantNames, type CharacterPartsOptions } from "../characters.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type {
@@ -34,11 +27,12 @@ export interface DrawArgs {
   fast?: boolean;
   ref?: string;
   character?: string;
-  /**
-   * 可选：character 的衣服 / 鞋段名（词表里的段标题或别名）。单个名字字符串，或名字数组（如 `["默认服装", "鞋 / 默认服装"]`，按序合并注入）；
-   * 省略 = 只注人物特征。宿主机械注入对应触发词。
-   */
-  outfit?: OutfitInput;
+  /** 可选：角色的变体 / 皮肤名（角色目录里列出的名字或别名，如 `"泳装"`、`"体操服"`、`"Miss Pink Elf♪"`）；非空时必须搭配 character，且自动穿上该套衣服。 */
+  variant?: string;
+  /** 可选：true = 注入该角色的衣服段（有 variant 用该变体，否则用默认服装）；默认 false 只注人物特征。必须搭配 character。 */
+  clothes?: boolean;
+  /** 可选：true = 注入对应服装的鞋段（优先「鞋 / <已选服装段>」）；默认 false。必须搭配 character。 */
+  shoes?: boolean;
   characters?: DrawMultiPartInput[];
   layout?: DrawMultiLayout;
   framing?: DrawMultiFraming;
@@ -46,10 +40,9 @@ export interface DrawArgs {
   placement?: DrawMultiPlacement;
 }
 
-/** 双人管线单侧输入：可选角色 key + 可选「衣服 / 鞋」名字（字符串或数组）+ 必填外貌描述。 */
-export interface DrawMultiPartInput {
+/** 双人管线单侧输入：可选角色 key + 可选 variant / clothes / shoes + 必填外貌描述。 */
+export interface DrawMultiPartInput extends CharacterPartsOptions {
   character?: string;
-  outfit?: OutfitInput;
   description: string;
 }
 
@@ -123,7 +116,7 @@ export function validateDrawArgs(
   if (args.character !== undefined && typeof args.character !== "string") {
     throw new Error(messages["draw_character_type"] ?? "draw_character_type");
   }
-  assertOutfitInput(args.outfit, args.character, messages);
+  assertCharacterParts(args, messages);
   if (args.style !== undefined && typeof args.style !== "string") {
     throw new Error(messages["draw_style_type"] ?? "draw_style_type");
   }
@@ -162,7 +155,7 @@ export function validateDrawArgs(
     for (const part of args.characters) {
       if (Object.hasOwn(part, "region")) throw new Error(messages["draw_region_retired"] ?? "draw_region_retired");
       if (part.character !== undefined && typeof part.character !== "string") throw new Error(messages["draw_character_type"] ?? "draw_character_type");
-      assertOutfitInput(part.outfit, part.character, messages);
+      assertCharacterParts(part, messages);
       if (part.description.length > 800) throw new Error(messages["draw_multi_length"] ?? "draw_multi_length");
     }
   }
@@ -170,20 +163,32 @@ export function validateDrawArgs(
 }
 
 /**
- * outfit 形态与搭配校验（顶层与双人项共用）：只接受字符串，或非空且元素全为非空字符串的数组（如 `["默认服装", "鞋 / 默认服装"]`）；
- * 规范化后为空的字符串（如 `"  "`）等同未传；有名字却没传 character 直接报错。
+ * 角色部件形态与搭配校验（顶层与双人项共用）：variant 只接受字符串，clothes / shoes 只接受布尔；
+ * 空白 variant 等同未传；非空 variant 或显式传了 clothes / shoes 却没传 character 直接报错。
  */
-function assertOutfitInput(outfit: unknown, character: string | undefined, messages: Record<string, string>): void {
-  if (outfit === undefined) return;
-  if (!isOutfitInput(outfit)) throw new Error(messages["draw_outfit_type"] ?? "draw_outfit_type");
-  if ((normalizeOutfitList(outfit) ?? []).length > 0 && character === undefined) {
-    throw new Error(messages["draw_outfit_requires_character"] ?? "draw_outfit_requires_character");
+function assertCharacterParts(parts: CharacterPartsOptions & { character?: string }, messages: Record<string, string>): void {
+  const { character, variant, clothes, shoes } = parts;
+  if (variant !== undefined && typeof variant !== "string") {
+    throw new Error(messages["draw_variant_type"] ?? "draw_variant_type");
+  }
+  if (clothes !== undefined && typeof clothes !== "boolean") {
+    throw new Error(messages["draw_clothes_type"] ?? "draw_clothes_type");
+  }
+  if (shoes !== undefined && typeof shoes !== "boolean") {
+    throw new Error(messages["draw_shoes_type"] ?? "draw_shoes_type");
+  }
+  if (character === undefined) {
+    if (variant?.trim()) throw new Error(messages["draw_variant_requires_character"] ?? "draw_variant_requires_character");
+    if (clothes !== undefined || shoes !== undefined) {
+      throw new Error(messages["draw_part_requires_character"] ?? "draw_part_requires_character");
+    }
   }
 }
 
-/** 报错用：把 outfit 入参格式化为单个名字串（数组按 `、` 连接，如 `默认服装、鞋 / 默认服装`）。 */
-export function formatOutfit(outfit: OutfitInput | undefined): string {
-  return normalizeOutfitList(outfit)?.join("、") ?? "";
+/** 取出 variant / clothes / shoes 三个角色部件字段（去掉 character / description 等无关键）。 */
+function characterPartsOf<T extends CharacterPartsOptions>(source: T): CharacterPartsOptions {
+  const { variant, clothes, shoes } = source;
+  return { ...(variant !== undefined ? { variant } : {}), ...(clothes !== undefined ? { clothes } : {}), ...(shoes !== undefined ? { shoes } : {}) };
 }
 
 /** 完整解析并校验画图请求（模型/后端/能力/比例/角色/画风），不执行网络与锁操作。 */
@@ -252,14 +257,14 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   const [width, height] = backend.ratioSizes[ratio as DrawRatio];
 
   const target = { backendId: backend.id, loraFamily: backend.loraFamily };
-  const lookupRole = (key: string, outfit: OutfitInput | undefined): DrawRoleInput => {
-    const lookup = resolveCharacterOrOutfit(key, target, outfit);
+  const lookupRole = (key: string, parts: CharacterPartsOptions): DrawRoleInput => {
+    const lookup = resolveCharacterParts(key, target, parts);
     if (!lookup.ok) {
-      if (lookup.reason === "outfit") {
-        throw new Error(renderTemplate(messages["draw_outfit"] ?? "{{key}} {{outfit}} {{list}}", {
+      if (lookup.reason === "variant") {
+        throw new Error(renderTemplate(messages["draw_variant"] ?? "{{key}} {{variant}} {{list}}", {
           key,
-          outfit: formatOutfit(outfit),
-          list: outfitNames(lookup.entry!).join(" · "),
+          variant: parts.variant?.trim() ?? "",
+          list: variantNames(lookup.entry!).join(" · "),
         }));
       }
       throw new Error(renderTemplate(messages["draw_character"] ?? "{{key}}", { key }));
@@ -268,14 +273,14 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   };
   let role: DrawRoleInput | undefined;
   if (args.character !== undefined) {
-    role = lookupRole(args.character, args.outfit);
+    role = lookupRole(args.character, characterPartsOf(args));
   }
   let parts: DrawMultiPart[] | undefined;
   if (args.characters !== undefined) {
     parts = args.characters.map((part) => {
       let partRole: DrawRoleInput | undefined;
       if (part.character !== undefined) {
-        partRole = lookupRole(part.character, part.outfit);
+        partRole = lookupRole(part.character, characterPartsOf(part));
       }
       return { text: part.description.trim(), ...(partRole ? { role: partRole } : {}) };
     });

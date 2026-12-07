@@ -595,6 +595,40 @@ test("runLocalDrawDirectCommand：neg 经 nbypass 追加在 negativeBaseline 之
   assert.equal(store.snapshot("c-direct").turns.length, 0);
 });
 
+test("runLocalDrawDirectCommand：header 经本地 LLM 选 character + variant + clothes + shoes，宿主机械注入衣服与鞋触发词（不含默认鞋）", async () => {
+  let captured = "";
+  const res = await runLocalDrawDirectCommand(
+    directDeps({
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          messages: Array<{ content: string }>;
+          tools: Array<{ function: { parameters: { properties: Record<string, unknown> } } }>;
+        };
+        assert.equal(body.messages[1].content, "优香 换体操服 要鞋 16:9");
+        const props = body.tools[0]!.function.parameters.properties;
+        assert.equal(Object.hasOwn(props, "outfit"), false, "draw-direct Schema 不再有 outfit");
+        for (const k of ["character", "variant", "clothes", "shoes"]) assert.ok(k in props, k);
+        return okToolResponse({ character: "yuuka", variant: "体操服", shoes: true, ratio: "16:9" });
+      },
+      drawExec: async (_base, graph) => {
+        captured = JSON.stringify(graph);
+        return FAKE_PNG;
+      },
+    }),
+    { chatKey: "c-direct-parts", command: { kind: "draw-direct", header: "优香 换体操服 要鞋 16:9", pos: "1girl, solo, standing" } },
+  );
+  assert.match(res.media ?? "", /^gen\/.+\.png$/);
+  const graph = JSON.parse(captured) as Record<string, { inputs?: { text?: string } }>;
+  const positives = Object.values(graph).flatMap((n) => (typeof n?.inputs?.text === "string" && n.inputs.text.includes("1girl, solo, standing") ? [n.inputs.text] : []));
+  assert.ok(positives.length > 0, "pos 应进入正向");
+  for (const p of positives) {
+    assert.match(p, /blue track jacket, partially unzipped/, "variant 体操服的衣服段应注入");
+    assert.match(p, /blue sneakers/, "shoes: true 应注入「鞋 / 体操服」");
+    assert.doesNotMatch(p, /black ankle boots|hooded jacket/, "不得混入默认服装与默认鞋");
+    assert.match(p, /^1girl, solo, standing, black halo, mechanical halo/, "主人写的 pos 在前，角色触发词紧随其后（重复的 1girl 去重）");
+  }
+});
+
 test("runLocalDrawDirectCommand：单飞 busy、与 /draw 共用同一 inFlightChats、报错回执不透上游原文", async () => {
   const inFlight = new Set<string>();
   let releaseExec!: () => void;

@@ -162,7 +162,12 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   };
   assert.ok(schema && typeof schema.description === "string" && schema.description.length > 0);
   const props = schema.parameters?.properties ?? {};
-  assert.deepEqual(Object.keys(props).sort(), ["character", "fast", "hd", "model", "outfit", "ratio", "style"]);
+  // 角色部件为 variant / clothes / shoes 三个干净标量（outfit 已下线）
+  assert.deepEqual(Object.keys(props).sort(), ["character", "clothes", "fast", "hd", "model", "ratio", "shoes", "style", "variant"]);
+  for (const [key, type] of [["variant", "string"], ["clothes", "boolean"], ["shoes", "boolean"]] as const) {
+    assert.equal(props[key]?.type, type, `/draw-direct Schema 的 ${key} 必须是 ${type}`);
+    assert.equal(Object.hasOwn(props[key]!, "anyOf"), false);
+  }
   for (const forbidden of ["prompt", "characters", "ref", "layout", "framing", "spacing", "placement"]) {
     assert.equal(Object.hasOwn(props, forbidden), false, `/draw-direct Schema 不得包含 ${forbidden}`);
   }
@@ -199,6 +204,10 @@ test("云端专职画图 Agent 提示词与工具 Schema 覆盖全底模", () =>
   assert.ok(schema.parameters.required?.includes("prompt"));
   assert.ok(schema.parameters.required?.includes("model"));
   assert.ok(Object.hasOwn(schema.parameters.properties, "ref"), "云端画图 Schema 必须包含 ref 改图参数");
+  assert.equal(Object.hasOwn(schema.parameters.properties, "outfit"), false);
+  for (const [key, type] of [["variant", "string"], ["clothes", "boolean"], ["shoes", "boolean"]] as const) {
+    assert.equal(schema.parameters.properties[key]?.type, type, `云端画图 Schema 的 ${key} 必须是 ${type}`);
+  }
   assert.equal(schema.parameters.properties.characters?.minItems, 2);
   assert.equal(schema.parameters.properties.characters?.maxItems, 2);
   assert.ok(DRAW_MODEL_KEYS.includes("Krea 2 Anime-tuned" as never));
@@ -221,6 +230,10 @@ test("本地画图轻量模型提示词与工具 Schema 符合 Anima 专属约�
   assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
   assert.ok(schema.parameters && schema.parameters.properties);
   assert.equal(Object.hasOwn(schema.parameters.properties, "ref"), false, "Anima 本地画图 Schema 不得包含 ref");
+  assert.equal(Object.hasOwn(schema.parameters.properties, "outfit"), false);
+  for (const [key, type] of [["variant", "string"], ["clothes", "boolean"], ["shoes", "boolean"]] as const) {
+    assert.equal(schema.parameters.properties[key]?.type, type, `Anima 本地画图 Schema 的 ${key} 必须是 ${type}`);
+  }
   assert.equal(schema.parameters.properties.characters?.minItems, 2);
   assert.equal(schema.parameters.properties.characters?.maxItems, 2);
 

@@ -11,7 +11,7 @@
  */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
 import type { AssistantMessage, Models, Tool, ToolResultMessage } from "@earendil-works/pi-ai";
-import { listCharacters, outfitNames } from "../characters.ts";
+import { listCharacters, variantNames } from "../characters.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
@@ -71,10 +71,11 @@ export function buildFullDrawCatalogVars(drawBackends?: ReadonlyMap<string, Draw
     if (entry.group === "style") {
       styleLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
     } else {
-      // 列出该角色全部可选段名（跳过基础身份段，保留「鞋 / …」独立鞋段）：规划器据此按「人物 / 衣服 / 鞋」自由组合 outfit 数组；
-      // 段名用「、」分隔（鞋段标题自带「 / 」），让规划器看到完整 17 套爱莉 / 7 套伊甸，且不浪费 token 塞英文触发词
-      const outfits = outfitNames(entry).join("、");
-      const extra = [aliases, outfits ? `服装:${outfits}` : ""].filter(Boolean).join("；");
+      // 列出该角色的可选变体名（跳过人物基础段与「鞋 / …」鞋段：鞋由 shoes: true 单独控制）：规划器据此填 variant；
+      // 只有一套「默认服装」的角色不列（clothes: true 即可）；段名用「、」分隔，且不浪费 token 塞英文触发词
+      const variants = variantNames(entry);
+      const variantLabel = variants.length > 1 || (variants.length === 1 && variants[0] !== "默认服装") ? `变体:${variants.join("、")}` : "";
+      const extra = [aliases, variantLabel].filter(Boolean).join("；");
       charLines.push(`- ${entry.key} | ${entry.name}${extra ? ` (${extra})` : ""}`);
     }
   }
@@ -106,7 +107,7 @@ export interface PlanCloudDrawInput {
 const DEFAULT_TIMEOUT_MS = 90_000;
 const MAX_ATTEMPTS = 2;
 /** drawer 允许输出的顶层键（与 DrawArgs 一一对应）；其余键一律剔除。 */
-const KNOWN_KEYS = ["prompt", "model", "style", "ratio", "hd", "fast", "ref", "character", "outfit", "characters", "layout", "framing", "spacing", "placement"] as const;
+const KNOWN_KEYS = ["prompt", "model", "style", "ratio", "hd", "fast", "ref", "character", "variant", "clothes", "shoes", "characters", "layout", "framing", "spacing", "placement"] as const;
 
 type PlanMessage = AssistantMessage | ToolResultMessage | { role: "user"; content: string; timestamp: number };
 

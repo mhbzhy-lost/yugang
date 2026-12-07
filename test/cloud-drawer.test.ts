@@ -80,28 +80,30 @@ test("buildFullDrawCatalogVars：覆盖全部底模并标明族与能力", async
   assert.ok(vars.styles.length > 0);
   // 系统提示词模板变量齐全可渲染
   assert.doesNotMatch(renderTemplate(PROMPTS.drawer, vars), /\{\{/);
-  // 服装目录不再只列前 3 套，且只列真实服装段（跳过基础身份段），不塞英文触发词
+  // 变体目录只列真实服装 / 变体段（跳过基础身份段与「鞋 / …」鞋段），不塞英文触发词；17 套全部列出
   const elysiaLine = vars.characters.split("\n").find((l) => l.startsWith("- elysia |"))!;
-  for (const outfit of ["Miss Pink Elf♪", "Herrscher of Human: Ego", "Summer 2026", "Golden Courtyard"]) {
-    assert.ok(elysiaLine.includes(outfit), `爱莉目录缺第 16/17 套：${outfit}`);
+  for (const variant of ["Miss Pink Elf♪", "Herrscher of Human: Ego", "Summer 2026", "Golden Courtyard"]) {
+    assert.ok(elysiaLine.includes(variant), `爱莉目录缺第 16/17 套：${variant}`);
   }
   assert.doesNotMatch(elysiaLine, /触发词|ElysiaHi3, /);
-  // 段名用「、」分隔（鞋段标题自带「 / 」），17 套全部列出
   assert.equal((elysiaLine.match(/、/g) ?? []).length >= 16, true);
   assert.doesNotMatch(elysiaLine, /鞋 \/ /, "爱莉词表无独立鞋段");
   const edenLine = vars.characters.split("\n").find((l) => l.startsWith("- eden |"))!;
   assert.match(edenLine, /Evening Gown/);
+  // 只有一套「默认服装」的角色不列变体（clothes: true 即可），且绝不把基础身份段列为变体
   const castoriceLine = vars.characters.split("\n").find((l) => l.startsWith("- castorice |"))!;
-  assert.doesNotMatch(castoriceLine, /触发词/, "只有基础段 + 默认服装的角色不应把基础身份段列为服装");
-  assert.match(castoriceLine, /服装:默认服装/);
+  assert.doesNotMatch(castoriceLine, /触发词|变体:/);
+  // 没有「默认服装」标题的单变体角色（凯尔希 · 思衡托皮肤）仍列出，规划器才知道默认是哪套
+  const kaltsitLine = vars.characters.split("\n").find((l) => l.startsWith("- kaltsit |"))!;
+  assert.match(kaltsitLine, /变体:思衡托皮肤/);
 });
 
-test("cloud-drawer：规划器传 character+outfit → 宿主机械注入整套服装触发词；未知 outfit 自纠报错带出可用服装名", async () => {
-  // 并入 draw 工具专属文案，draw_outfit 等回执有真实文案
+test("cloud-drawer：规划器传 character+variant → 宿主机械注入整套皮肤触发词；未知 variant 自纠报错带出可用变体名", async () => {
+  // 并入 draw 工具专属文案，draw_variant 等回执有真实文案
   const prompts = loadPrompts(join(ROOT, "prompt"));
   mergeToolMessages(loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags }), prompts.messages);
   const { models, calls } = makeModels([
-    toolCall({ prompt: "1girl, solo, sitting on a throne", model: "DeltaMix 3.8B V9", character: "elysia", outfit: "Herrscher of Human: Ego" }),
+    toolCall({ prompt: "1girl, solo, sitting on a throne", model: "DeltaMix 3.8B V9", character: "elysia", variant: "Herrscher of Human: Ego" }),
   ]);
   const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { instruction: "画爱莉的人之律者形态坐在王座上", prompts }));
   assert.match(plan.resolved.role!.inject, /^ElysiaHi3, Ely_Fiv, /);
@@ -109,55 +111,64 @@ test("cloud-drawer：规划器传 character+outfit → 宿主机械注入整套�
   assert.equal(calls.length, 1);
 
   const { models: m2, calls: calls2 } = makeModels([
-    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "eden", outfit: "nope" }),
-    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "eden", outfit: "Golden Diva" }),
+    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "eden", variant: "nope" }),
+    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "eden", variant: "Golden Diva" }),
   ]);
   const fixed = await planCloudDraw(baseInput(m2, new LocalDrawSessionStore(), { instruction: "画伊甸黄金璀耀之歌", prompts }));
   assert.match(fixed.resolved.role!.inject, /^EdenHi3, Edn_1, /);
   assert.equal(calls2.length, 2);
   const retryUser = JSON.stringify((calls2[1]!.messages as unknown[]).at(-1));
-  assert.match(retryUser, /没有这套服装：nope/);
+  assert.match(retryUser, /没有这个变体：nope/);
   assert.match(retryUser, /Golden Diva/);
 });
 
-test("cloud-drawer：目录列出衣服段与鞋段名；规划器传 outfit 数组按序合并「人物 + 衣服 + 鞋」；未知段名按 、 连接报错并带出鞋段名", async () => {
-  // 1. 目录：碧蓝档案角色的独立鞋段（鞋 / …）与衣服段一起列出，跳过「触发词 / 人物特征」基础段
+test("cloud-drawer：目录只列变体名不含鞋段；规划器用 clothes / shoes 开关组合「人物 + 衣服 + 鞋」；未知 variant 报错带出可用变体名", async () => {
+  // 1. 目录：碧蓝档案角色只列衣服 / 变体段，跳过「触发词 / 人物特征」基础段与「鞋 / …」独立鞋段
   const vars = buildFullDrawCatalogVars();
   const yuukaLine = vars.characters.split("\n").find((l) => l.startsWith("- yuuka |"))!;
-  assert.match(yuukaLine, /服装:默认服装、鞋 \/ 默认服装、体操服、鞋 \/ 体操服、睡衣、鞋 \/ 睡衣、C108 泳装、偶像装、鞋 \/ 偶像装、舰长服、鞋 \/ 舰长服/);
+  assert.match(yuukaLine, /变体:默认服装、体操服、睡衣、C108 泳装、偶像装、舰长服/);
+  assert.doesNotMatch(yuukaLine, /鞋 \/ /, "鞋段不再进入变体清单（由 shoes: true 控制）");
   assert.doesNotMatch(yuukaLine, /触发词|1girl, black halo/);
   const hasumiLine = vars.characters.split("\n").find((l) => l.startsWith("- hasumi |"))!;
-  assert.match(hasumiLine, /服装:默认服装、鞋 \/ 默认服装、泳装、体操服、体操服（无外套）、鞋 \/ 体操服/);
+  assert.match(hasumiLine, /变体:默认服装、泳装、体操服、体操服（无外套）/);
+  assert.doesNotMatch(hasumiLine, /鞋 \/ /);
 
-  // 2. 规划器传数组：人物 + 默认服装 + 默认鞋 一次规划到位，不触发自纠
+  // 2. 规划器传 clothes + shoes：人物 + 默认服装 + 默认鞋 一次规划到位，不触发自纠
   const prompts = loadPrompts(join(ROOT, "prompt"));
   mergeToolMessages(loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags }), prompts.messages);
   const { models, calls } = makeModels([
-    toolCall({ prompt: "1girl, solo, full body", model: "DeltaMix 3.8B V8", character: "yuuka", outfit: ["默认服装", "鞋 / 默认服装"] }),
+    toolCall({ prompt: "1girl, solo, full body", model: "DeltaMix 3.8B V8", character: "yuuka", clothes: true, shoes: true }),
   ]);
   const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { instruction: "画优香穿默认服装和默认的鞋，全身", prompts }));
   assert.match(plan.resolved.role!.inject, /^1girl, black halo, mechanical halo/);
   assert.ok(plan.resolved.role!.inject!.endsWith("black ankle boots"), plan.resolved.role!.inject);
   assert.equal(calls.length, 1);
-  // 工具 Schema：顶层与 characters[].outfit 均为 string | string[]（属性内嵌 anyOf + minItems 1）
+  // 工具 Schema：顶层与 characters[] 的 variant / clothes / shoes 均为干净标量（string / boolean / boolean），无 anyOf
   const schema = (calls[0]!.tools![0] as { parameters: { properties: Record<string, Record<string, unknown>> } }).parameters.properties;
-  const outfitAnyOf = [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }];
-  assert.deepEqual(schema["outfit"]!["anyOf"], outfitAnyOf);
-  assert.deepEqual((schema["characters"]!["items"] as { properties: Record<string, Record<string, unknown>> }).properties["outfit"]!["anyOf"], outfitAnyOf);
+  assert.equal(Object.hasOwn(schema, "outfit"), false);
+  assert.deepEqual(schema["variant"]!.type, "string");
+  assert.deepEqual(schema["clothes"]!.type, "boolean");
+  assert.deepEqual(schema["shoes"]!.type, "boolean");
+  assert.equal(Object.hasOwn(schema["clothes"]!, "anyOf"), false);
+  const itemProps = (schema["characters"]!["items"] as { properties: Record<string, Record<string, unknown>> }).properties;
+  assert.equal(Object.hasOwn(itemProps, "outfit"), false);
+  assert.deepEqual([itemProps["variant"]!.type, itemProps["clothes"]!.type, itemProps["shoes"]!.type], ["string", "boolean", "boolean"]);
 
-  // 3. 数组含未知段名：按「、」连接报错并带出可用鞋段名，自纠后只传鞋段名也合法
+  // 3. 未知 variant：报错并带出可用变体名（不含鞋段），自纠后只传 shoes: true 也合法
   const { models: m2, calls: calls2 } = makeModels([
-    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8", character: "yuuka", outfit: ["默认服装", "不存在的鞋"] }),
-    toolCall({ prompt: "1girl, solo, feet", model: "DeltaMix 3.8B V8", character: "yuuka", outfit: "鞋 / 默认服装" }),
+    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8", character: "yuuka", variant: "不存在的鞋" }),
+    toolCall({ prompt: "1girl, solo, feet", model: "DeltaMix 3.8B V8", character: "yuuka", shoes: true }),
   ]);
-  const fixed = await planCloudDraw(baseInput(m2, new LocalDrawSessionStore(), { instruction: "画优香穿默认服装和鞋", prompts }));
+  const fixed = await planCloudDraw(baseInput(m2, new LocalDrawSessionStore(), { instruction: "画优香穿默认的鞋", prompts }));
   assert.match(fixed.resolved.role!.inject, /^1girl, black halo, mechanical halo.*black ankle boots$/);
   assert.doesNotMatch(fixed.resolved.role!.inject, /hooded jacket/, "只要鞋时不注衣服");
   assert.equal(calls2.length, 2);
   const retryUser = JSON.stringify((calls2[1]!.messages as unknown[]).at(-1));
-  assert.match(retryUser, /没有这套服装：默认服装、不存在的鞋/);
-  assert.match(retryUser, /鞋 \/ 默认服装/);
+  assert.match(retryUser, /没有这个变体：不存在的鞋/);
+  assert.match(retryUser, /可用变体：默认服装 · 体操服/);
+  assert.doesNotMatch(retryUser, /鞋 \/ /, "可用变体清单不含鞋段");
 });
+
 
 test("标准 toolCall 路径：Krea 2 底模经 resolveDrawRequest 路由到 krea2", async () => {
   const { models, calls } = makeModels([toolCall(KREA_SINGLE)]);

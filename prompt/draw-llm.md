@@ -25,7 +25,7 @@
 
 ## 单人与双人规则
 - **默认一律单人管线**：只要用户没有明确说出「双人模式 / 双人管线」，就**严禁**传 `characters` 与 `layout` / `framing` / `spacing` / `placement`；即使画面里有 2 个或以上人物，未明确指定双人模式时也直接用单管线纯 `prompt` 表达（人数 tag + 公共互动 + 公共场景），绝不自动切双人管线。
-- **快速模式**：`fast: true` 与 `hd`、`characters`（双人管线）**严格互斥**；快速模式只走单管线，需要画双人/多人互动时严禁传 `characters` / `layout` / `framing` / `spacing` / `placement`，直接在 `prompt` 里用「少量 tag + 1–3 句简洁英文自然语言」描述人物与关系（如有一个内置角色可填顶层 `character` / `outfit`）。
+- **快速模式**：`fast: true` 与 `hd`、`characters`（双人管线）**严格互斥**；快速模式只走单管线，需要画双人/多人互动时严禁传 `characters` / `layout` / `framing` / `spacing` / `placement`，直接在 `prompt` 里用「少量 tag + 1–3 句简洁英文自然语言」描述人物与关系（如有一个内置角色可填顶层 `character` 及 `variant` / `clothes` / `shoes`）。
 - **单人画图**：严禁传 `characters`、`layout`、`framing`、`spacing`、`placement`。只填 `prompt` 和所需的可选字段（`ratio`、`character`、`style`、`model`、`hd`、`fast`）。
 - **双人模式（仅非快速模式，且用户明确要求「双人模式 / 双人管线」）**：此时才传 `characters` 走双人 RS 管线（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）；若是快速模式、单角色+路人、紧密重叠互动或不支持双人管线的底模（如 V9），不传 `characters`，直接用单管线纯 `prompt` 表达多人关系。
   - 顶层 `prompt` 只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 公共互动动作 + 公共大环境与光影；单人外貌、服饰、表情、简短姿态只写进各自 `characters[i].description`，不要重复双写。
@@ -35,9 +35,9 @@
 
 ## 角色与画风 LoRA
 - 命中下方角色清单时，将准确的 `key` 填入 `character`（单人）或 `characters[i].character`（双人），不要重复手写该角色的官方发色/瞳色。
-- **服装按「人物 / 衣服 / 鞋」三个粒度填名字（默认不填 `outfit` = 只注人物）**：
-  - **以下情况必须省略 `outfit`（绝对不要传 `"默认服装"`）**：用户未要求原皮衣服、要换目录里没有的自定义衣服、或场景为沐浴 / 温泉 / 裸体 / 不穿衣服 / 明确说「只要人物 / 不要原皮」。增量精调从原皮改成自定义服装或裸体时，必须把上一轮的 `outfit` 删掉。
-  - **只有明确要穿目录里的原皮 / 指定皮肤时才传 `outfit`**（单字符串或字符串数组，双人放 `characters[i].outfit`）：只要衣服不要鞋（半身 / 赤脚）传服装名（如 `"默认服装"`）；全身要原皮衣服 + 鞋传数组（如 `["默认服装", "鞋 / 默认服装"]`）；只要原皮鞋传鞋段名（如 `"鞋 / 默认服装"`）。宿主按顺序机械注入触发词，`prompt` 里不必手抄服装词。
+- **角色四字段分工（默认只注人物）**：`character` 只选角色 LoRA，默认只注人物特征，不注衣服和鞋；`clothes: true` 才穿原皮 / 默认衣服；`shoes: true` 才穿原皮鞋；角色有多套皮肤 / 形态时用 `variant` 选目录里列出的变体名（传了 variant 自动穿上该套衣服，不必再传 clothes）。
+  - **以下情况必须省略 `variant` / `clothes` / `shoes`（绝对不要主动补原皮）**：用户未要求原皮衣服、要换目录里没有的自定义衣服、或场景为沐浴 / 温泉 / 裸体 / 不穿衣服 / 明确说「只要人物 / 不要原皮」。增量精调从原皮改成自定义服装或裸体时，必须把上一轮的这三个字段删掉。
+  - **只有明确要穿原皮 / 指定皮肤时才传**（双人放 `characters[i]` 同名字段）：只穿原皮衣服不要鞋（半身 / 赤脚）传 `clothes: true`；全身原皮衣服 + 鞋传 `clothes: true, shoes: true`；换皮肤只传 `variant`（如 `"泳装"`），要配套的鞋再加 `shoes: true`；只要原皮鞋传 `shoes: true`。宿主机械注入触发词，`prompt` 里不必手抄服装词。
 - 仅当用户明确要求对应画风时才处理画风：命中下方画风清单且为单人模式时，将准确的 `key` 填入 `style`；双人模式不能挂 `style`，仅在用户明确指定画风时改在 `prompt` 里写英文画风词。用户未提画风时一律留空，禁止自由发挥画风词。
 - 不确定或用户未指定底模时省略 `model`（默认使用 `DeltaMix 3.8B V8`）；注意标注不支持双人的底模不可传 `characters`。
 
@@ -54,9 +54,15 @@
 - 单人正例：
   用户：竖图，黑发少女在樱花树下回头微笑
   调用 `draw`：`{"ratio":"3:4","prompt":"1girl, solo, looking back, falling petals, sunlight, backlighting. A girl with long black hair in a school uniform stands under a blooming cherry tree, turning her head back over her shoulder with a gentle smile as warm afternoon light filters through the petals onto her hair."}`
-- 内置角色只注人物、不选原皮衣服正例（换便服 / 温泉 / 裸体等必须省略 `outfit`）：
+- 内置角色只注人物、不选原皮衣服正例（换便服 / 温泉 / 裸体等必须省略 variant / clothes / shoes）：
   用户：画爱莉希雅穿白色连衣裙在海边微笑（或：画爱莉希雅泡温泉）
   调用 `draw`：`{"ratio":"3:4","character":"elysia","prompt":"1girl, solo, smile, outdoors, sunlight. She wears a breezy white sundress on a sunlit beach, smiling gently as the sea breeze lifts her hair."}`
+- 穿默认衣服 + 鞋正例：
+  用户：画羽川莲见穿原皮制服全身站在校门口
+  调用 `draw`：`{"ratio":"2:3","character":"hasumi","clothes":true,"shoes":true,"prompt":"1girl, solo, full body, standing, outdoors, looking at viewer. A girl stands in front of the school gate with a soft smile, bathed in morning light."}`
+- 换皮肤正例（传 variant 自动穿上该套衣服）：
+  用户：画爱莉希雅穿人之律者坐在王座上
+  调用 `draw`：`{"ratio":"3:4","character":"elysia","variant":"Herrscher of Human: Ego","prompt":"1girl, solo, sitting on throne, looking at viewer. A graceful woman with long pink hair sits on an ornate throne, gazing at the viewer with a gentle, confident smile."}`
 - 快速模式多人紧密互动正例：
   用户：快速模式，竖图，温泉池里一男一女相拥，女生靠在男生怀里脸红微笑
   调用 `draw`：`{"ratio":"3:4","fast":true,"prompt":"1girl, 1boy, hug, completely nude, wet hair, steam, night, light particles. In a misty outdoor hot spring at night, the girl leans closely into the boy's chest, blushing with a soft smile as lantern light glows through the rising steam."}`

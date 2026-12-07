@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildDrawGraph, formatOutfit, resolveDrawRequest, validateDrawArgs } from "../src/tools/draw/prepare.ts";
+import { buildDrawGraph, resolveDrawRequest, validateDrawArgs } from "../src/tools/draw/prepare.ts";
 import { listCharacters } from "../src/tools/characters.ts";
 
 const MESSAGES: Record<string, string> = {
@@ -28,9 +28,12 @@ const MESSAGES: Record<string, string> = {
   draw_composition_unsupported: "该底模不支持双人构图参数",
   draw_ratio: "比例不合法",
   draw_character: "未知角色：{{key}}",
-  draw_outfit_type: "outfit 必须字符串",
-  draw_outfit_requires_character: "outfit 必须搭配 character",
-  draw_outfit: "角色 {{key}} 没有这套服装：{{outfit}}；可用：{{list}}",
+  draw_variant_type: "variant 必须是变体名字符串",
+  draw_variant_requires_character: "variant 必须搭配 character",
+  draw_clothes_type: "clothes 开关必须是 true 或 false",
+  draw_shoes_type: "shoes 开关必须是 true 或 false",
+  draw_part_requires_character: "clothes / shoes 必须搭配 character",
+  draw_variant: "角色 {{key}} 没有这个变体：{{variant}}；可用变体：{{list}}",
   draw_style: "未知画风：{{key}}",
   draw_style_backend_unsupported: "该底模不支持画风：{{key}}",
 };
@@ -147,136 +150,128 @@ test("参数校验：单人传构图参数、characters 仅 1 项、双人挂 st
   );
 });
 
-test("outfit 机械注入：单人 character+outfit 与双人 characters[i].outfit 注入该套完整服装触发词；未知 outfit / 类型错误 / 缺 character 均报错", () => {
+test("角色四字段机械注入：默认只注人物；clothes / shoes 各自独立；双人 characters[i] 同样支持；未知 variant 报错并列出可用变体", () => {
   const opts = { messages: MESSAGES, animaOnly: true };
-  // 1. 单人：爱莉 · 真我人之律者（中文别名）→ 注入 Ely_Fiv 整套，不混入 Ely_One 基础段
-  const ego = resolveDrawRequest({ prompt: "1girl, solo, sitting on throne", character: "elysia", outfit: "人之律者" }, opts);
+  // 1. 默认只注人物特征（不传 variant / clothes / shoes）
+  const base = resolveDrawRequest({ prompt: "1girl, solo", character: "elysia" }, opts);
+  assert.equal(base.role!.inject, "ElysiaHi3, elysia (honkai impact), pointy elf ears");
+  assert.equal(resolveDrawRequest({ prompt: "1girl, solo", character: "elysia", clothes: false, shoes: false }, opts).role!.inject, base.role!.inject);
+  assert.equal(resolveDrawRequest({ prompt: "1girl, solo", character: "elysia", variant: "  " }, opts).role!.inject, base.role!.inject, "空白 variant 视为不传");
+  // 2. variant：爱莉 · 真我人之律者（中文别名）→ 自动穿上 Ely_Fiv 整套，不混入 Ely_One 基础段
+  const ego = resolveDrawRequest({ prompt: "1girl, solo, sitting on throne", character: "elysia", variant: "人之律者" }, opts);
   assert.match(ego.role!.inject, /^ElysiaHi3, Ely_Fiv, elysia \(herrscher of human: ego\) \(honkai impact\)/);
   assert.ok(ego.role!.inject.length > 300, "完整服装触发词应远超旧 300 字符上限");
   assert.doesNotMatch(ego.role!.inject, /Ely_One/);
-  // 不传 outfit 沿用精简基础身份词
-  const base = resolveDrawRequest({ prompt: "1girl, solo", character: "elysia" }, opts);
-  assert.equal(base.role!.inject, "ElysiaHi3, elysia (honkai impact), pointy elf ears");
   // 不含主触发词的分部位段：前置基础 inject
-  const cas = resolveDrawRequest({ prompt: "1girl, solo", character: "castorice", outfit: "默认服装" }, opts);
+  const cas = resolveDrawRequest({ prompt: "1girl, solo", character: "castorice", clothes: true }, opts);
   assert.ok(cas.role!.inject.startsWith("castorice \\(honkai: star rail\\), black tiara, hair flower, hair ornament, white dress"), cas.role!.inject);
-  // 2. 双人：characters[i].outfit 各自生效
+  // 3. 双人：characters[i] 的 variant / clothes / shoes 各自生效
   const dual = resolveDrawRequest(
     {
       prompt: "2girls, holding hands",
       characters: [
-        { character: "elysia", outfit: "Ely_Fiv", description: "smiling" },
-        { character: "eden", outfit: "edn_1", description: "singing" },
+        { character: "elysia", variant: "Ely_Fiv", description: "smiling" },
+        { character: "eden", variant: "edn_1", description: "singing" },
       ],
     },
     opts,
   );
   assert.match(dual.parts![0]!.role!.inject, /^ElysiaHi3, Ely_Fiv, /);
   assert.match(dual.parts![1]!.role!.inject, /^EdenHi3, Edn_1, /);
-  // 3. 未知 outfit：明确报错并列出可用服装名供规划器自纠（单人 / 双人均如此）
-  assert.throws(
-    () => resolveDrawRequest({ prompt: "1girl, solo", character: "elysia", outfit: "不存在的衣服" }, opts),
-    (err: unknown) => err instanceof Error && /没有这套服装：不存在的衣服/.test(err.message) && /Miss Pink Elf♪/.test(err.message) && /Golden Courtyard/.test(err.message),
-  );
-  assert.throws(
-    () => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "eden", outfit: "nope", description: "a" }, { description: "b" }] }, opts),
-    /没有这套服装：nope.*Golden Diva/,
-  );
-  // 4. 类型与搭配校验：outfit 非字符串 / 非字符串元素 / 未传 character 单独传 outfit（顶层与双人项）
-  assert.throws(() => resolveDrawRequest({ prompt: "1girl", character: "elysia", outfit: 1 } as never, opts), /outfit 必须字符串/);
-  assert.throws(() => resolveDrawRequest({ prompt: "1girl", outfit: "ely_one" } as never, opts), /outfit 必须搭配 character/);
-  assert.throws(() => validateDrawArgs({ prompt: "1girl", outfit: "ely_one" }, MESSAGES), /outfit 必须搭配 character/);
-  assert.throws(() => resolveDrawRequest({ prompt: "2girls", characters: [{ outfit: "ely_one", description: "a" }, { description: "b" }] } as never, opts), /outfit 必须搭配 character/);
-  assert.throws(() => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "elysia", outfit: [123], description: "a" }, { description: "b" }] } as never, opts), /outfit 必须字符串/);
-  // 单元素字符串数组是合法 outfit：命中与否走「未知 outfit」而非类型错误（详见下方数组用例）
-  assert.throws(
-    () => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "elysia", outfit: ["x"], description: "a" }, { description: "b" }] }, opts),
-    /没有这套服装：x；可用：Miss Pink Elf♪/,
-  );
-  // 空白 outfit 视为不传
-  assert.equal(resolveDrawRequest({ prompt: "1girl", character: "elysia", outfit: "  " }, opts).role!.inject, base.role!.inject);
-});
-
-test("outfit 数组：单人 / 双人 characters[i].outfit 支持 string[]，按序合并「人物 + 衣服 + 鞋」；去重；空数组 / 空白元素 / 非字符串元素报错；未知段名按 、 格式化", () => {
-  const opts = { messages: MESSAGES, animaOnly: true };
   const yuuka = listCharacters("bluearchive").find((e) => e.key === "yuuka")!;
   const sec = (title: string) => yuuka.sections.find((s) => s.title === title)!;
-  const footwearRe = /shoes?|boots?|sneakers?|sandals?|slippers?|heels?/i;
-
-  // 1. 单人数组：人物特征 + 默认服装 + 默认鞋，按传入顺序追加（原皮全身）
-  const full = resolveDrawRequest({ prompt: "1girl, solo, full body", character: "yuuka", outfit: ["默认服装", "鞋 / 默认服装"] }, opts);
-  assert.equal(full.role!.inject, `${yuuka.inject}, ${sec("默认服装").tags}, ${sec("鞋 / 默认服装").tags}`);
-  assert.ok(full.role!.inject.endsWith("black ankle boots"), full.role!.inject);
-  // 顺序自由：鞋在前、衣服在后也按传入顺序拼接
-  assert.equal(
-    resolveDrawRequest({ prompt: "1girl", character: "yuuka", outfit: ["鞋 / 默认服装", "默认服装"] }, opts).role!.inject,
-    `${yuuka.inject}, ${sec("鞋 / 默认服装").tags}, ${sec("默认服装").tags}`,
-  );
-  // 2. 单字符串向后兼容：只注衣服、不注鞋；单元素数组与字符串等价
-  const only = resolveDrawRequest({ prompt: "1girl, solo", character: "yuuka", outfit: "默认服装" }, opts);
-  assert.equal(only.role!.inject, `${yuuka.inject}, ${sec("默认服装").tags}`);
-  assert.doesNotMatch(only.role!.inject, footwearRe);
-  assert.deepEqual(resolveDrawRequest({ prompt: "1girl, solo", character: "yuuka", outfit: ["默认服装"] }, opts).role, only.role);
-  // 只要原皮鞋
-  assert.equal(resolveDrawRequest({ prompt: "1girl, feet", character: "yuuka", outfit: "鞋 / 默认服装" }, opts).role!.inject, `${yuuka.inject}, ${sec("鞋 / 默认服装").tags}`);
-  // 3. 省略 outfit = 只注人物特征（不注衣服和鞋）
-  const bare = resolveDrawRequest({ prompt: "1girl, solo", character: "yuuka" }, opts);
-  assert.equal(bare.role!.inject, yuuka.inject);
-  assert.doesNotMatch(bare.role!.inject, /jacket|boots/);
-  // 4. 去重：重复项与别名指向同一段时只拼一次
-  assert.equal(
-    resolveDrawRequest({ prompt: "1girl", character: "yuuka", outfit: ["默认服装", "默认服装", "原皮", "鞋 / 默认服装", "鞋 / 默认服装"] }, opts).role!.inject,
-    full.role!.inject,
-  );
-  // 5. 双人：characters[i].outfit 数组同样生效且各侧独立（优香体操服 + 运动鞋；爱莉两整套皮肤以主触发词起手、不重复拼 entry.inject）
-  const dual = resolveDrawRequest(
+  const dualParts = resolveDrawRequest(
     {
       prompt: "2girls",
       characters: [
-        { character: "yuuka", outfit: ["体操服", "鞋 / 体操服"], description: "smiling" },
-        { character: "elysia", outfit: ["Miss Pink Elf♪", "Golden Courtyard"], description: "sitting" },
+        { character: "yuuka", variant: "体操服", shoes: true, description: "smiling" },
+        { character: "yuuka", clothes: true, description: "standing" },
       ],
     },
     opts,
   );
-  assert.equal(dual.parts![0]!.role!.inject, `${yuuka.inject}, ${sec("体操服").tags}, ${sec("鞋 / 体操服").tags}`);
-  assert.ok(dual.parts![0]!.role!.inject.endsWith("blue sneakers"), dual.parts![0]!.role!.inject);
-  const elysia = listCharacters("honkai3rd").find((e) => e.key === "elysia")!;
-  const elysiaSec = (title: string) => elysia.sections.find((s) => s.title === title)!;
-  assert.equal(
-    dual.parts![1]!.role!.inject,
-    `${elysiaSec("Miss Pink Elf♪").tags.replace(/,\s*$/, "")}, ${elysiaSec("Golden Courtyard").tags.replace(/,\s*$/, "")}`,
-  );
-  assert.match(dual.parts![1]!.role!.inject, /^ElysiaHi3, Ely_One, /);
-  assert.doesNotMatch(dual.parts![1]!.role!.inject, /ElysiaHi3, elysia \(honkai impact\), pointy elf ears$/);
-  // 6. 未知段名：数组整体按「、」连接进报错，且可用清单里能看到鞋段名（单人与双人均如此）
+  assert.equal(dualParts.parts![0]!.role!.inject, `${yuuka.inject}, ${sec("体操服").tags}, ${sec("鞋 / 体操服").tags}`);
+  assert.equal(dualParts.parts![1]!.role!.inject, `${yuuka.inject}, ${sec("默认服装").tags}`);
+  // 4. 未知 variant：明确报错并列出可用变体名供规划器自纠（单人 / 双人均如此）；清单不含鞋段
   assert.throws(
-    () => resolveDrawRequest({ prompt: "1girl", character: "yuuka", outfit: ["默认服装", "不存在的鞋"] }, opts),
-    (err: unknown) => err instanceof Error && /没有这套服装：默认服装、不存在的鞋；可用：/.test(err.message) && /鞋 \/ 默认服装/.test(err.message) && !/不存在的鞋；可用：[^；]*不存在的鞋/.test(err.message),
+    () => resolveDrawRequest({ prompt: "1girl, solo", character: "elysia", variant: "不存在的皮肤" }, opts),
+    (err: unknown) =>
+      err instanceof Error && /没有这个变体：不存在的皮肤/.test(err.message) && /Miss Pink Elf♪/.test(err.message) && /Golden Courtyard/.test(err.message),
   );
   assert.throws(
-    () => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "yuuka", outfit: ["体操服", "nope"], description: "a" }, { description: "b" }] }, opts),
-    /没有这套服装：体操服、nope；可用：[^；]*鞋 \/ 体操服/,
+    () => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "yuuka", variant: "nope", description: "a" }, { description: "b" }] }, opts),
+    (err: unknown) => err instanceof Error && /没有这个变体：nope/.test(err.message) && /可用变体：默认服装 · 体操服/.test(err.message) && !/鞋/.test(err.message),
   );
-  // 7. 非法形态（顶层与双人项一致）：空数组、空白元素、非字符串元素、非数组非字符串一律报错，不静默丢弃
-  for (const bad of [[], ["  "], [123], ["默认服装", null], ["默认服装", {}], 123, {}, true]) {
-    assert.throws(() => validateDrawArgs({ prompt: "1girl", character: "yuuka", outfit: bad }, MESSAGES), /outfit 必须字符串/, JSON.stringify(bad));
-    assert.throws(() => resolveDrawRequest({ prompt: "1girl", character: "yuuka", outfit: bad } as never, opts), /outfit 必须字符串/, JSON.stringify(bad));
+  // 鞋段不能当 variant
+  assert.throws(() => resolveDrawRequest({ prompt: "1girl", character: "yuuka", variant: "鞋 / 默认服装" }, opts), /没有这个变体：鞋 \/ 默认服装/);
+});
+
+test("clothes / shoes 开关：clothes 注默认衣服、shoes 注对应鞋、同传注人物 + 衣服 + 鞋；variant 自动匹配配套鞋、无独立鞋段静默跳过；类型错误 / 缺 character 均报错", () => {
+  const opts = { messages: MESSAGES, animaOnly: true };
+  const yuuka = listCharacters("bluearchive").find((e) => e.key === "yuuka")!;
+  const sec = (title: string) => yuuka.sections.find((s) => s.title === title)!;
+  const inject = (args: Parameters<typeof resolveDrawRequest>[0]) => resolveDrawRequest(args, opts).role!.inject;
+
+  // 1. 只注人物
+  const bare = inject({ prompt: "1girl, solo", character: "yuuka" });
+  assert.equal(bare, yuuka.inject);
+  assert.doesNotMatch(bare, /jacket|boots|sneakers/);
+  // 2. 只要原皮衣服（半身 / 赤脚）
+  assert.equal(inject({ prompt: "1girl, upper body", character: "yuuka", clothes: true }), `${yuuka.inject}, ${sec("默认服装").tags}`);
+  // 3. 只要原皮鞋
+  assert.equal(inject({ prompt: "1girl, feet", character: "yuuka", shoes: true }), `${yuuka.inject}, ${sec("鞋 / 默认服装").tags}`);
+  // 4. 原皮全身：人物特征 + 默认服装 + 鞋 / 默认服装（顺序固定：衣服 → 鞋）
+  const full = inject({ prompt: "1girl, full body", character: "yuuka", clothes: true, shoes: true });
+  assert.equal(full, `${yuuka.inject}, ${sec("默认服装").tags}, ${sec("鞋 / 默认服装").tags}`);
+  assert.ok(full.endsWith("black ankle boots"), full);
+  // 5. 变体自动穿衣服；shoes: true 自动匹配「鞋 / <变体>」；clothes: false 只注人物 + 该变体的鞋
+  assert.equal(inject({ prompt: "1girl", character: "yuuka", variant: "体操服" }), `${yuuka.inject}, ${sec("体操服").tags}`);
+  const gym = inject({ prompt: "1girl", character: "yuuka", variant: "体操服", shoes: true });
+  assert.equal(gym, `${yuuka.inject}, ${sec("体操服").tags}, ${sec("鞋 / 体操服").tags}`);
+  assert.ok(gym.endsWith("blue sneakers"), gym);
+  assert.equal(inject({ prompt: "1girl", character: "yuuka", variant: "体操服", clothes: false, shoes: true }), `${yuuka.inject}, ${sec("鞋 / 体操服").tags}`);
+  // 6. 没有独立鞋段的变体 / 角色：shoes: true 静默跳过、不报错，也不乱配别的鞋
+  assert.equal(inject({ prompt: "1girl", character: "yuuka", variant: "泳装", shoes: true }), `${yuuka.inject}, ${sec("C108 泳装").tags}`);
+  assert.equal(inject({ prompt: "1girl", character: "elysia", variant: "人之律者", shoes: true }), egoInject());
+  assert.equal(inject({ prompt: "1girl", character: "elysia", clothes: true, shoes: true }), inject({ prompt: "1girl", character: "elysia", clothes: true }));
+  // 7. 类型校验：variant 非字符串、clothes / shoes 非布尔（顶层与双人项一致）
+  assert.throws(() => resolveDrawRequest({ prompt: "1girl", character: "yuuka", variant: ["体操服"] } as never, opts), /variant 必须是变体名字符串/);
+  assert.throws(() => validateDrawArgs({ prompt: "1girl", character: "yuuka", variant: 1 }, MESSAGES), /variant 必须是变体名字符串/);
+  for (const bad of ["true", 1, null, [], {}]) {
+    assert.throws(() => resolveDrawRequest({ prompt: "1girl", character: "yuuka", clothes: bad } as never, opts), /clothes 开关必须是 true 或 false/, JSON.stringify(bad));
+    assert.throws(() => resolveDrawRequest({ prompt: "1girl", character: "yuuka", shoes: bad } as never, opts), /shoes 开关必须是 true 或 false/, JSON.stringify(bad));
+    assert.throws(() => validateDrawArgs({ prompt: "1girl", character: "yuuka", clothes: bad }, MESSAGES), /clothes 开关必须是 true 或 false/, JSON.stringify(bad));
+    assert.throws(() => validateDrawArgs({ prompt: "1girl", character: "yuuka", shoes: bad }, MESSAGES), /shoes 开关必须是 true 或 false/, JSON.stringify(bad));
     assert.throws(
-      () => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "yuuka", outfit: bad, description: "a" }, { description: "b" }] } as never, opts),
-      /outfit 必须字符串/,
+      () => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "yuuka", clothes: bad, description: "a" }, { description: "b" }] } as never, opts),
+      /clothes 开关必须是 true 或 false/,
+      JSON.stringify(bad),
+    );
+    assert.throws(
+      () => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "yuuka", shoes: bad, description: "a" }, { description: "b" }] } as never, opts),
+      /shoes 开关必须是 true 或 false/,
       JSON.stringify(bad),
     );
   }
-  // 8. 数组 outfit 仍要求搭配 character
-  assert.throws(() => validateDrawArgs({ prompt: "1girl", outfit: ["默认服装"] }, MESSAGES), /outfit 必须搭配 character/);
-  assert.throws(() => resolveDrawRequest({ prompt: "1girl", outfit: ["默认服装", "鞋 / 默认服装"] } as never, opts), /outfit 必须搭配 character/);
-  assert.throws(() => resolveDrawRequest({ prompt: "2girls", characters: [{ outfit: ["默认服装"], description: "a" }, { description: "b" }] }, opts), /outfit 必须搭配 character/);
-  // 9. 报错格式化：trim + 去重 + 「、」连接
-  assert.equal(formatOutfit(" 默认服装 "), "默认服装");
-  assert.equal(formatOutfit(["默认服装", "默认服装", " 鞋 / 默认服装"]), "默认服装、鞋 / 默认服装");
-  assert.equal(formatOutfit(undefined), "");
+  assert.throws(() => resolveDrawRequest({ prompt: "2girls", characters: [{ character: "yuuka", variant: true, description: "a" }, { description: "b" }] } as never, opts), /variant 必须是变体名字符串/);
+  // 8. 搭配校验：未传 character 却单独传 variant / clothes / shoes（顶层与双人项一致）；空白 variant 不算传
+  assert.throws(() => resolveDrawRequest({ prompt: "1girl", variant: "体操服" } as never, opts), /variant 必须搭配 character/);
+  assert.throws(() => validateDrawArgs({ prompt: "1girl", variant: "体操服" }, MESSAGES), /variant 必须搭配 character/);
+  assert.equal(validateDrawArgs({ prompt: "1girl", variant: "  " }, MESSAGES).positive, "1girl", "空白 variant 等同未传，不要求 character");
+  for (const flag of ["clothes", "shoes"] as const) {
+    assert.throws(() => resolveDrawRequest({ prompt: "1girl", [flag]: true } as never, opts), /clothes \/ shoes 必须搭配 character/);
+    assert.throws(() => resolveDrawRequest({ prompt: "1girl", [flag]: false } as never, opts), /clothes \/ shoes 必须搭配 character/, "显式 false 也要求搭配 character");
+    assert.throws(() => validateDrawArgs({ prompt: "1girl", [flag]: true }, MESSAGES), /clothes \/ shoes 必须搭配 character/);
+    assert.throws(() => resolveDrawRequest({ prompt: "2girls", characters: [{ [flag]: true, description: "a" }, { description: "b" }] } as never, opts), /clothes \/ shoes 必须搭配 character/);
+  }
+  assert.throws(() => resolveDrawRequest({ prompt: "2girls", characters: [{ variant: "体操服", description: "a" }, { description: "b" }] } as never, opts), /variant 必须搭配 character/);
 });
+
+/** 爱莉「人之律者」整套皮肤的注入串（主触发词起手，不重复拼 entry.inject），供上方用例对照。 */
+function egoInject(): string {
+  const elysia = listCharacters("honkai3rd").find((e) => e.key === "elysia")!;
+  return elysia.sections.find((s) => s.title === "Herrscher of Human: Ego")!.tags.replace(/,\s*$/, "");
+}
 
 test("V8 默认无头部锚点、末尾追加二次元锚点与质量词", () => {
   const opts = { messages: MESSAGES, animaOnly: true, allowRef: false };

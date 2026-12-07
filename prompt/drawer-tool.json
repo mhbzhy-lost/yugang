@@ -39,9 +39,17 @@
         "type": "string",
         "description": "可选：单人角色 LoRA key（必须来自系统提示目录；与 characters 双人互斥）"
       },
-      "outfit": {
-        "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" }, "minItems": 1 }],
-        "description": "可选：character 的衣服 / 鞋段名，只填系统提示目录里列出的名字或别名，可传单个名字（如 \"Herrscher of Human: Ego\"）或名字数组（如 [\"默认服装\", \"鞋 / 默认服装\"]）。三个粒度自由组合：省略 = 只注人物特征（不注衣服和鞋，适合自定义换装）；只要衣服不要鞋（半身 / 赤脚）传服装名；全身要原皮衣服 + 鞋传数组；只要原皮鞋传鞋段名（如 \"鞋 / 默认服装\"）。宿主按序机械注入对应触发词，prompt 里不必手抄服装词"
+      "variant": {
+        "type": "string",
+        "description": "可选：character 的变体 / 皮肤名，只填系统提示目录里列出的名字或别名（如 \"泳装\"、\"体操服\"、\"Herrscher of Human: Ego\"）；省略 = 默认服装。传了变体会自动穿上该套衣服（不必再传 clothes）；非空时必须搭配 character"
+      },
+      "clothes": {
+        "type": "boolean",
+        "description": "可选：true = 注入该角色的衣服段（有 variant 用该变体，否则用默认服装 / 原皮）；默认 false = 只注人物特征、不注衣服和鞋（换便服 / 温泉 / 裸体时必须省略）；必须搭配 character。只要衣服不要鞋（半身 / 赤脚）就只传 clothes"
+      },
+      "shoes": {
+        "type": "boolean",
+        "description": "可选：true = 注入对应服装的鞋段（优先「鞋 / <已选服装>」，没有独立鞋段则自动跳过）；默认 false；必须搭配 character。全身原皮传 clothes + shoes；只要原皮鞋只传 shoes"
       },
       "style": {
         "type": "string",
@@ -58,13 +66,21 @@
               "type": "string",
               "description": "可选：该角色的 LoRA key（必须来自系统提示目录）"
             },
+            "variant": {
+              "type": "string",
+              "description": "可选：该角色的变体 / 皮肤名（目录里列出的名字或别名）；传了自动穿上该套衣服；必须与该项的 character 搭配"
+            },
+            "clothes": {
+              "type": "boolean",
+              "description": "可选：true = 注入该角色的衣服段（有 variant 用该变体，否则用默认服装）；默认 false 只注人物特征；必须与该项的 character 搭配"
+            },
+            "shoes": {
+              "type": "boolean",
+              "description": "可选：true = 注入该角色对应服装的鞋段（没有独立鞋段则自动跳过）；默认 false；必须与该项的 character 搭配"
+            },
             "description": {
               "type": "string",
               "description": "纯英文 Danbooru tag，仅写该角色本人的外貌/服装/表情/简短姿态（≤800 字；禁质量/美学词与未经要求的画风/画师词）"
-            },
-            "outfit": {
-              "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" }, "minItems": 1 }],
-              "description": "可选：该角色的衣服 / 鞋段名（目录里列出的名字或别名），单个名字字符串或名字数组（如 [\"默认服装\", \"鞋 / 默认服装\"]）：省略 = 只注人物特征；只要衣服不要鞋传服装名；全身要原皮衣服 + 鞋传数组；只要原皮鞋传鞋段名。宿主按序机械注入对应触发词；必须与该项的 character 搭配"
             }
           },
           "required": [

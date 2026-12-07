@@ -9,7 +9,7 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { CHARACTERS, findCharacter, listCharacters } from "../src/tools/characters.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { createTagsTool, displayTag, load, normalizeKeyword } from "../src/tools/tags/tool.ts";
-import { outfitNames, outfitSections, parseCharacterEntry, resolveCharacter, resolveCharacterOrOutfit } from "../src/tools/characters.ts";
+import { outfitSections, parseCharacterEntry, resolveCharacter, resolveCharacterParts, variantNames } from "../src/tools/characters.ts";
 
 function validRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -260,35 +260,37 @@ test("词表去截断：爱莉 17 套 / 伊甸 7 套完整服装段，零 … �
   assert.throws(() => parseCharacterEntry(validRaw({ inject: 1 }), "e[2]"), /inject/);
 });
 
-test("resolveCharacter 的 outfit：命中服装段时机械注入该套完整触发词，不混入默认外观；未知 outfit 明确报错", () => {
+test("resolveCharacter 的角色部件：variant 命中变体段时机械注入该套完整触发词，不混入默认外观；未知 variant 明确报错", () => {
   const target = { backendId: "anima3.8b", loraFamily: "anima" };
-  const ego = resolveCharacter("elysia", target, "Herrscher of Human: Ego")!;
+  const ego = resolveCharacter("elysia", target, { variant: "Herrscher of Human: Ego" })!;
   assert.ok(ego.lora);
   assert.match(ego.inject, /^ElysiaHi3, Ely_Fiv, elysia \(herrscher of human: ego\)/);
   assert.doesNotMatch(ego.inject, /Ely_One|low ponytail, pointy elf ears, feather hair ornament$/);
   // 别名（编号 / 中文 / 去符号）与大小写、首尾空白不敏感
   for (const name of ["Ely_Fiv", "ely_fiv ", "人之律者", "HERRSCHER OF HUMAN", "miss pink elf", "Miss Pink Elf♪", "夏日泳装", "Golden Courtyard", "黄金庭院", "ely_svt"]) {
-    const hit = resolveCharacter("elysia", target, name);
-    assert.ok(hit, `爱莉 outfit「${name}」应命中`);
+    const hit = resolveCharacter("elysia", target, { variant: name });
+    assert.ok(hit, `爱莉 variant「${name}」应命中`);
     assert.notEqual(hit.inject, resolveCharacter("elysia", target)!.inject);
   }
-  assert.match(resolveCharacter("elysia", target, "Miss Pink Elf♪")!.inject, /^ElysiaHi3, Ely_One, /);
-  assert.match(resolveCharacter("elysia", target, "黄金庭院")!.inject, /Ely_Svt/);
-  assert.match(resolveCharacter("eden", target, "Golden Diva")!.inject, /^EdenHi3, Edn_1, /);
-  assert.match(resolveCharacter("eden", target, "机车")!.inject, /Edn_5|biker/i);
-  // 不含角色主触发词的分部位段：前置 entry.inject
-  const head = resolveCharacter("castorice", target, "默认服装")!;
-  assert.equal(head.inject, `${findCharacter("castorice")!.inject}, ${outfitSections(findCharacter("castorice")!)[0]!.tags}`);
-  // 未知 outfit：显式标识而非静默回退
-  const miss = resolveCharacterOrOutfit("elysia", target, "不存在的衣服");
+  assert.match(resolveCharacter("elysia", target, { variant: "Miss Pink Elf♪" })!.inject, /^ElysiaHi3, Ely_One, /);
+  assert.match(resolveCharacter("elysia", target, { variant: "黄金庭院" })!.inject, /Ely_Svt/);
+  assert.match(resolveCharacter("eden", target, { variant: "Golden Diva" })!.inject, /^EdenHi3, Edn_1, /);
+  assert.match(resolveCharacter("eden", target, { variant: "机车" })!.inject, /Edn_5|biker/i);
+  // 默认只注人物；clothes: true 注默认服装段（不含主触发词的分部位段：前置 entry.inject）
+  const castorice = findCharacter("castorice")!;
+  assert.equal(resolveCharacter("castorice", target)!.inject, castorice.inject);
+  assert.equal(resolveCharacter("castorice", target, { clothes: true })!.inject, `${castorice.inject}, ${outfitSections(castorice)[0]!.tags}`);
+  // 未知 variant：显式标识而非静默回退
+  const miss = resolveCharacterParts("elysia", target, { variant: "不存在的衣服" });
   assert.equal(miss.ok, false);
   if (!miss.ok) {
-    assert.equal(miss.reason, "outfit");
-    assert.deepEqual(outfitNames(miss.entry!).slice(0, 2), ["Miss Pink Elf♪", "Summer Miss Elf♪"]);
+    assert.equal(miss.reason, "variant");
+    assert.deepEqual(variantNames(miss.entry!).slice(0, 2), ["Miss Pink Elf♪", "Summer Miss Elf♪"]);
   }
-  assert.equal(resolveCharacter("elysia", target, "不存在的衣服"), undefined);
-  assert.equal(resolveCharacterOrOutfit("no_such_key", target, undefined).ok, false);
-  assert.equal(resolveCharacterOrOutfit("elysia", target, "").ok, true, "空 outfit 等同不传");
+  assert.equal(resolveCharacter("elysia", target, { variant: "不存在的衣服" }), undefined);
+  assert.equal(resolveCharacterParts("no_such_key", target).ok, false);
+  assert.equal(resolveCharacterParts("elysia", target, { variant: "" }).ok, true, "空 variant 等同不传");
+  assert.equal(resolveCharacterParts("elysia", target, { variant: "  " }).ok, true, "空白 variant 等同不传");
 });
 
 test("tags：keywords 批量查词分段汇总（LoRA 角色 + 构图主题 + 画风），合并去重；超 10 项 / 单项超长 / 非法类型以 tool 错误返回", async () => {
@@ -421,6 +423,11 @@ test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，c
   for (const needle of ["keywords=[...]", "`category`", "可选服装名", "画师 / 作品 / 角色名", "必须写成 `@名字` 才生效", 'tags(keyword="双人")', 'tags(keyword="遮挡")', "Anima 双人 / 遮挡构图速查"]) {
     assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺说明：${needle}`);
   }
+  // 服装用法与 draw 的四字段分工（character 默认只注人物 / clothes 原皮衣服 / shoes 原皮鞋 / variant 选皮肤）对齐
+  for (const needle of ["「人物 / 衣服 / 鞋」三个粒度", "默认只注人物特征", "点名某套就自动穿那套衣服", "穿默认服装 / 原皮", "默认服装和默认的鞋"]) {
+    assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺服装用法说明：${needle}`);
+  }
+  assert.doesNotMatch(toolMd, /outfit/, "tags/TOOL.md 不得再教已下线的 outfit 字段");
   // 已瘦身：不再教查通用 danbooru tag（中文动作 / 视角别名映射已删）
   assert.doesNotMatch(toolMd, /## 查 danbooru tag|背人→piggyback|侧视图→from_side/);
   const tagsMessagesJson = readFileSync(join(REPO_ROOT, "src", "tools", "tags", "messages.json"), "utf8");

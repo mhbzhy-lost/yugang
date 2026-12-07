@@ -12,7 +12,7 @@
 2. **必须显式填 `model`**：默认首选 `DeltaMix 3.8B V8`；只有用户点名其它底模，或画风需求明确更适合某个底模（见下方底模目录）时才换。`model` 只能取目录里的 key。
 3. **增量精调**：当「历史上下文」里有上一轮的 `draw` 参数时，默认保留未提及的既有设定（人物、角色 LoRA、服饰、背景、画风、比例、底模等），只按本轮新指示做增量修改；用户明确要求画全新主题/换人，或上层标记了「本次为全新画面」时才完整重写。
 4. **key 只认目录**：角色 `character` / 画风 `style` 的 key 必须严格来自下方静态目录，不许编造、不许用别名代替 key。仅当上层/用户明确指定了画风时才填 `style`。
-5. **服装按「人物 / 衣服 / 鞋」三个粒度填名字（默认不填 `outfit` = 只注人物）**：**以下情况必须省略 `outfit`（绝对不要传 `"默认服装"`）**：用户未要求原皮衣服、要换目录里没有的自定义服装、或场景为沐浴 / 温泉 / 裸体 / 不穿衣服 / 明确说「只要人物 / 不要原皮」；增量精调时也须把上一轮的 `outfit` 删掉。**只有明确要穿目录里的原皮或指定皮肤时才传 `outfit`**（字符串或数组，双人放 `characters[i].outfit`）：只要衣服不要鞋传服装名（如 `"默认服装"`）；全身要原皮衣服 + 鞋传数组（如 `["默认服装", "鞋 / 默认服装"]`）；只要原皮鞋传鞋段名（如 `"鞋 / 默认服装"`）。宿主按序机械注入触发词，`prompt` 里不必手抄服装词。
+5. **角色四字段分工（默认只注人物）**：`character` 只选角色 LoRA，默认只注人物特征，不注衣服和鞋；`clothes: true` 才穿原皮 / 默认衣服；`shoes: true` 才穿原皮鞋；角色有多套皮肤 / 形态时用 `variant` 选目录里列出的变体名（传了 variant 自动穿上该套衣服，不必再传 clothes）。**以下情况必须省略 `variant` / `clothes` / `shoes`（绝对不要主动补原皮）**：用户未要求原皮衣服、要换目录里没有的自定义服装、或场景为沐浴 / 温泉 / 裸体 / 不穿衣服 / 明确说「只要人物 / 不要原皮」；增量精调时也须把上一轮的这三个字段删掉。**只有明确要穿原皮或指定皮肤时才传**（双人放 `characters[i]` 同名字段）：只穿原皮衣服不要鞋（半身 / 赤脚）传 `clothes: true`；全身原皮衣服 + 鞋传 `clothes: true, shoes: true`；换皮肤只传 `variant`（如 `"泳装"`），要配套的鞋再加 `shoes: true`；只要原皮鞋传 `shoes: true`。宿主机械注入触发词，`prompt` 里不必手抄服装词。
 
 ## 常用 Tag 速查表
 | 类别 | 常用 tag |
@@ -74,3 +74,12 @@
 - Krea2 改图正例：
   指示：用 Krea 2 Anime-tuned，基于参考图把背景改成夜景，保持人物不变
   调用 `draw`：`{"model":"Krea 2 Anime-tuned","ref":"inbound/a.png","prompt":"1girl, solo, night, city lights, neon glow, dark sky, -daylight, -sunlight"}`
+- 内置角色只注人物正例（自定义换装 / 温泉 / 裸体等必须省略 variant / clothes / shoes）：
+  指示：快速模式，画耀嘉音穿白色连衣裙在海边微笑
+  调用 `draw`：`{"model":"DeltaMix 3.8B V8","character":"astra_yao","fast":true,"prompt":"1girl, solo, smile, outdoors, sunlight. A girl with very long black hair and a white hairband in a breezy white sundress stands on a sunlit beach, smiling gently as the sea breeze lifts her hair."}`
+- 穿默认衣服 + 鞋正例：
+  指示：画莲见穿原皮制服全身站在校门口
+  调用 `draw`：`{"model":"DeltaMix 3.8B V8","ratio":"2:3","character":"hasumi","clothes":true,"shoes":true,"prompt":"1girl, solo, full body, standing, outdoors, looking at viewer. A girl stands in front of the school gate with a soft smile, bathed in morning light."}`
+- 换皮肤正例（传 variant 自动穿上该套衣服）：
+  指示：画爱莉希雅穿人之律者坐在王座上
+  调用 `draw`：`{"model":"DeltaMix 3.8B V8","ratio":"3:4","character":"elysia","variant":"Herrscher of Human: Ego","prompt":"1girl, solo, sitting on throne, looking at viewer. A graceful woman with long pink hair sits on an ornate throne, gazing at the viewer with a gentle, confident smile."}`
