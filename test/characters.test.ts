@@ -38,7 +38,7 @@ test("既有词表导出与旧签名零回归", () => {
   const claude = loraBook("claude");
   assert.ok(claude);
   assert.equal(claude.file, "claude_girl_anima_lora_clean.safetensors");
-  assert.equal(claude.weight, 1.0);
+  assert.equal(claude.weight, 0.8);
   assert.ok(claude.inject.includes("claude_girl"));
 
   const hsr = styleBook("hsr");
@@ -77,7 +77,7 @@ test("同族多后端共享 anima LoRA（Review Focus #2）", () => {
   const from2b = resolveCharacter("claude", { backendId: "anima2b", loraFamily: "anima" });
   assert.ok(from38?.lora);
   assert.equal(from38.lora.file, "claude_girl_anima_lora_clean.safetensors");
-  assert.equal(from38.lora.weight, 1.0);
+  assert.equal(from38.lora.weight, 0.8);
   assert.deepEqual(from2b, from38);
 
   const style2b = resolveStyle("hsr", { backendId: "anima2b", loraFamily: "anima" });

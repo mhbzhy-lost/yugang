@@ -5,7 +5,7 @@
     "name": "伊芙琳（绝区零）",
     "lora": "Hoseki_ZenlessZoneZero_EvelynChevalier_AnimaBaseV1_v1.safetensors",
     "inject": "1girl, purple eyes, mole under eye, blonde hair, sidelocks, uneven bangs, braided bun",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/1080122?modelVersionId=3023556",
     "match": [
@@ -38,7 +38,7 @@
     "name": "铃 / Belle（绝区零）",
     "lora": "JN_Belle_ZZZ_Anima.safetensors",
     "inject": "Belle ZZZ, blue hair, short hair, green eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/1443745?modelVersionId=3340988",
     "match": [
@@ -67,7 +67,7 @@
     "name": "艾莲·乔（绝区零 · 2 套）",
     "lora": "ellenjoe_anima_v1.safetensors",
     "inject": "ellen joe \\(zenless zone zero\\), black hair, red inner hair, short hair, bob cut, red eyes, sharp teeth, shark tail",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2997107?modelVersionId=3399297",
     "match": [
@@ -102,7 +102,7 @@
     "name": "星见雅（绝区零 · 2 套）",
     "lora": "miyabi_anima_v1.safetensors",
     "inject": "miyabizzz, very long black hair, blunt bangs, fox ears, red eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2945613?modelVersionId=3335398",
     "match": [
@@ -137,7 +137,7 @@
     "name": "耀嘉音（绝区零 · 2 套）",
     "lora": "astrayao_anima_v1.safetensors",
     "inject": "astra yao \\(zenless zone zero\\), very long black hair, straight bangs, red eyes, white hairband, earrings",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2998388?modelVersionId=3400930",
     "match": [
@@ -171,7 +171,7 @@
     "name": "薇薇安（绝区零 · 2 套）",
     "lora": "vivian_anima_v1.safetensors",
     "inject": "vivianzzz, very long purple hair, twin drills, ahoge, red eyes, pointy ears, mole under eye",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2948860?modelVersionId=3339569",
     "match": [
@@ -209,7 +209,7 @@
     "name": "橘福福（绝区零）",
     "lora": "jufufu_anima_v1.safetensors",
     "inject": "jufufuzzz, very long blonde hair, tiger ears, tiger tail, green eyes, fang",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2925338?modelVersionId=3310178",
     "match": [
@@ -238,7 +238,7 @@
     "name": "爱丽丝·泰姆菲尔德（绝区零 · 2 套）",
     "lora": "alice_anima_v1.safetensors",
     "inject": "alicezzz, very long blonde hair, braided twintails, rabbit ears, rabbit tail, heterochromia, ahoge",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2948851?modelVersionId=3339559",
     "match": [
@@ -276,7 +276,7 @@
     "name": "月城柳（绝区零）",
     "lora": "yanagi_anima_v1.safetensors",
     "inject": "yngzzz, long pink hair, pink eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2974656?modelVersionId=3371275",
     "match": [
@@ -305,7 +305,7 @@
     "name": "浮波柚叶（绝区零 · 2 套）",
     "lora": "yuzuha_anima_v1.safetensors",
     "inject": "yuzuhazzz, very long red hair, twin braids, green eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2948868?modelVersionId=3339579",
     "match": [
@@ -344,7 +344,7 @@
     "name": "柏妮思（绝区零 · 2 套）",
     "lora": "burnice_anima_v1.safetensors",
     "inject": "burnice white \\(zenless zone zero\\), blonde hair, short twintails, red eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3060783?modelVersionId=3483338",
     "match": [
@@ -381,7 +381,7 @@
     "name": "猫又 / 猫宫又奈（绝区零）",
     "lora": "nekomata_anima_v1.safetensors",
     "inject": "nekomiya mana \\(zenless zone zero\\), black hair, long ponytail, cat ears, twin tails, red eyes, forehead mark",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3043284?modelVersionId=3459358",
     "match": [
@@ -413,7 +413,7 @@
     "name": "安比（绝区零 · 2 套）",
     "lora": "anby_anima_v1.safetensors",
     "inject": "anby demara \\(zenless zone zero\\), short silver hair, small braids, amber eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3043301?modelVersionId=3459378",
     "match": [
@@ -455,7 +455,7 @@
     "name": "青衣（绝区零）",
     "lora": "zzz-qingyi-ingame-anima-lora-nochekaiser.safetensors",
     "inject": "qingyi, qingyi (zenless zone zero), android, green eyes, green hair, long hair, twintails, very long hair, sphere hair ornament, small breasts",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2705629?modelVersionId=3038651",
     "match": [
@@ -482,7 +482,7 @@
     "name": "菲欧妮（绝区零 · 3 套）",
     "lora": "phoenix_anima_v3_s1284.safetensors",
     "inject": "phoenix reffaella \\(zenless zone zero\\), long hair, pale hair, heterochromia",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2899694?modelVersionId=3426383",
     "match": [
@@ -519,7 +519,7 @@
     "name": "维莉娜（绝区零 · 2 套）",
     "lora": "velina_anima_v2_1.safetensors",
     "inject": "velinazzz, silver hair, long hair, pointy ears, mole",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2695911?modelVersionId=3288584",
     "match": [
@@ -556,7 +556,7 @@
     "name": "千夏 / Sunna（绝区零 · 3 套）",
     "lora": "sunna_anima_v3_s1404.safetensors",
     "inject": "sunna \\(zenless zone zero\\), multicolored eyes, pink hair, long hair",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2891142?modelVersionId=3426388",
     "match": [
@@ -592,7 +592,7 @@
     "name": "蕾米埃尔·丹（绝区零）",
     "lora": "remielle_anima_lora_clean.safetensors",
     "inject": "remielle \\(zenless zone zero\\), 1girl, solo, pink hair, short hair, bob cut, swept bangs, pink eyes, white wings, feathered wings",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2719831?modelVersionId=3056395",
     "match": [
@@ -624,7 +624,7 @@
     "name": "林德维尔纳·挽昼（绝区零 · 2 套）",
     "lora": "lindverne_sunbringer_anima_v3.safetensors",
     "inject": "lindverne sunbringer, heterochromia, silver-white twintails, mechanical horns",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2844249?modelVersionId=3501072",
     "match": [
@@ -664,7 +664,7 @@
     "name": "南宫羽（绝区零 · 3 套）",
     "lora": "nangong_anima_v5_final.safetensors",
     "inject": "nangong yu \\(zenless zone zero\\), white wings, crosshair pupils",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2695197?modelVersionId=3426858",
     "match": [
@@ -705,7 +705,7 @@
     "name": "大挽昼·艾尔妲（绝区零）",
     "lora": "Eldreda Sunbringer12138_v2.safetensors",
     "inject": "Eldreda Sunbringer, heterochromia, yellow eyes, blue eyes, horns, long hair, grey hair, white hair, hair between eyes, large breasts",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3023439?modelVersionId=3434483",
     "match": [
@@ -732,7 +732,7 @@
     "name": "德拉凯娜·挽昼（绝区零 · 2 套）",
     "lora": "dracaene_anima_v2_s1332.safetensors",
     "inject": "dracaene sunbringer \\(zenless zone zero\\), heterochromia, slit pupils, short hair, low twintails",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2988593?modelVersionId=3426405",
     "match": [
@@ -768,7 +768,7 @@
     "name": "仪玄（绝区零）",
     "lora": "yixuanExpAnima.safetensors",
     "inject": "yixuan \\(zenless zone zero\\), white hair, long hair, gold eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2767696?modelVersionId=3115533",
     "match": [
@@ -795,7 +795,7 @@
     "name": "塞西莉亚·罗蕾（绝区零）",
     "lora": "cecilia lorei 12138.safetensors",
     "inject": "cecilia lorei, purple eyes, aqua hair, long hair, mole under mouth, fins, head fins",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3069478?modelVersionId=3496033",
     "match": [
@@ -821,7 +821,7 @@
     "name": "奥菲丝（绝区零 · 奥波勒斯小队）",
     "lora": "Obol Squad all in one 12138.safetensors",
     "inject": "orphie magnusson, orange hair, long hair, twintails, green eyes, orange pupils, pointy ears, dragon horns, black horns, mechanical horns, mechanical tail",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
     "match": [
@@ -848,7 +848,7 @@
     "name": "伊索尔德（绝区零 · 奥波勒斯小队）",
     "lora": "Obol Squad all in one 12138.safetensors",
     "inject": "isolde (zenless zone zero), green hair, long hair, blue eyes, mole under eye, mole on cheek",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
     "match": [
@@ -874,7 +874,7 @@
     "name": "席德（绝区零 · 奥波勒斯小队）",
     "lora": "Obol Squad all in one 12138.safetensors",
     "inject": "seed (zenless zone zero), blue hair, long hair, green eyes, mole on shoulder",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
     "match": [
@@ -900,7 +900,7 @@
     "name": "11 号（绝区零 · 奥波勒斯小队）",
     "lora": "Obol Squad all in one 12138.safetensors",
     "inject": "soldier 11 (zenless zone zero), white hair, short hair, ponytail",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
     "match": [
@@ -927,7 +927,7 @@
     "name": "扳机（绝区零 · 奥波勒斯小队）",
     "lora": "Obol Squad all in one 12138.safetensors",
     "inject": "trigger (zenless zone zero), blonde hair, long hair, ponytail",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3068640?modelVersionId=3494619",
     "match": [

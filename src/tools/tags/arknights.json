@@ -5,7 +5,7 @@
     "name": "凯尔希·思衡托（明日方舟）",
     "lora": "kaltsit_esperanta.safetensors",
     "inject": "arknights:kal'tsit_esperanta, cat ears, grey hair, long hair, green eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2585162?modelVersionId=3116788",
     "match": [
@@ -35,7 +35,7 @@
     "name": "维什戴尔（明日方舟 · 2 套）",
     "lora": "wisadel_anima_v1.safetensors",
     "inject": "wisadelak, short silver-white hair, red horns, orange eyes, demon tail, black wings",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2924684?modelVersionId=3309402",
     "match": [
@@ -160,7 +160,7 @@
     "name": "伊内丝（明日方舟 · 3 套）",
     "lora": "ines_anima_v1.safetensors",
     "inject": "inesak, very long black hair, yellow eyes, black horns, red-tipped horns",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2938289?modelVersionId=3326346",
     "match": [
@@ -229,7 +229,7 @@
     "name": "忍冬（明日方舟）",
     "lora": "vulpisfoglia_anima.safetensors",
     "inject": "vulpisfoglia, fox ears, fox tail, blonde hair, long hair, green eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3001217?modelVersionId=3404438",
     "match": [
@@ -256,7 +256,7 @@
     "name": "安洁莉娜·予愿（明日方舟）",
     "lora": "Angelina the mellow wish_v1.safetensors",
     "inject": "Angelina the mellow wish \\(arknights\\), fox tail, brown hair, long hair, green eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2817330?modelVersionId=3177700",
     "match": [
@@ -290,7 +290,7 @@
     "name": "提丰·终末地 / Typhoeus（终末地）",
     "lora": "typhoeus_anima_v3.safetensors",
     "inject": "typhoeus \\(arknights: endfield\\), lavender hair, twin drills, pink eyes, curved black horns, tail",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2880431?modelVersionId=3405521",
     "match": [
@@ -321,7 +321,7 @@
     "name": "司 / Si（终末地）",
     "lora": "si_anima_v2.safetensors",
     "inject": "si \\(arknights: endfield\\), long green hair, black hair streak, double bun, blue eyes, pointy ears, dragon horns, dragon tail",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2834394?modelVersionId=3405526",
     "match": [
@@ -347,7 +347,7 @@
     "name": "弥芙 / Mi Fu（终末地）",
     "lora": "mifu_anima_v3.safetensors",
     "inject": "mifuendfield, blue horns, pointy ears, pink hair, pink eyes, hair over one eye, hair intakes, mole under eye, mole on breast, tail",
-    "weight": 0.95,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2682502?modelVersionId=3219148",
     "match": [
@@ -376,7 +376,7 @@
     "name": "庄方宜（终末地）",
     "lora": "zhuangfangyi_anima_v1.safetensors",
     "inject": "zhuangfangyi, red dragon horns, pointy ears, green eyes, long black hair, dragon tail",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2843506?modelVersionId=3210194",
     "match": [
@@ -404,7 +404,7 @@
     "name": "莉诺 / Liino（终末地）",
     "lora": "liino_anima_v1.safetensors",
     "inject": "liinoendfield, star-shaped pupils, purple eyes, horns, pointy ears, demon tail",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2841248?modelVersionId=3207342",
     "match": [
@@ -432,7 +432,7 @@
     "name": "奥克吉 / 李知言（终末地）",
     "lora": "arcane_anima_v2.safetensors",
     "inject": "arcaneendfield, forehead mark, head wings, bird ears, white-grey hair, blue eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2696000?modelVersionId=3201375",
     "match": [
@@ -461,7 +461,7 @@
     "name": "佩丽卡（终末地）",
     "lora": "perlica_anima_v1.safetensors",
     "inject": "perlicaendfield, pale blonde hair, long hair, blunt bangs, bird ears, blue eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2982519?modelVersionId=3381110",
     "match": [
@@ -489,7 +489,7 @@
     "name": "伊冯（终末地）",
     "lora": "yvonne_anima_v1.safetensors",
     "inject": "yvonneendfield, very long pink hair, hair intakes, dragon horns, pointy ears, blue eyes, dragon tail",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2929999?modelVersionId=3315985",
     "match": [
@@ -517,7 +517,7 @@
     "name": "女管理员（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "female endministrator \\(arknights\\), black hair, long hair, grey eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -545,7 +545,7 @@
     "name": "陈千语（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "chen qianyu \\(arknights\\), dark blue hair, ponytail, dragon horns, dragon tail, amber eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -572,7 +572,7 @@
     "name": "莱万汀（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "laevatain \\(arknights\\), red hair, long hair, purple eyes, demon horns",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -598,7 +598,7 @@
     "name": "洁尔佩塔（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "gilberta \\(arknights\\), brown hair, long hair, fox ears, fox tail, green eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -624,7 +624,7 @@
     "name": "艾维文娜（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "avywenna \\(arknights\\), blonde hair, long hair, rabbit ears, blue eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -650,7 +650,7 @@
     "name": "赛希（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "xaihi \\(arknights\\), white hair, short hair, purple eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -676,7 +676,7 @@
     "name": "昼雪（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "snowshine \\(arknights\\), white hair, bear ears, blue eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -702,7 +702,7 @@
     "name": "艾尔黛拉（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "ardelia \\(arknights\\), pink hair, long hair, sheep horns, green eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -728,7 +728,7 @@
     "name": "别礼（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "last rite \\(arknights\\), blue hair, long hair, horns, pale skin, blue eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -754,7 +754,7 @@
     "name": "汤汤（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "tangtang \\(arknights\\), black hair, hair buns, horns, tail",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -780,7 +780,7 @@
     "name": "罗茜（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "rossi \\(arknights\\), red hair, wolf ears, wolf tail, amber eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [
@@ -806,7 +806,7 @@
     "name": "内法里斯（终末地 · 合集）",
     "lora": "anima_arknights_endfield_v4.safetensors",
     "inject": "nefarith \\(arknights\\), white hair, long hair, horns, yellow eyes",
-    "weight": 0.9,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2425904?modelVersionId=3413381",
     "match": [

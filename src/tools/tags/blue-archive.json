@@ -5,7 +5,7 @@
     "name": "羽川莲见（碧蓝档案 · 3 套）",
     "lora": "Hoseki_BlueArchive_HasumiHanekawa_AnimaBaseV1_v1.safetensors",
     "inject": "1girl, huge breasts, mole under eye, red halo, low wings, large wings, black wings, red eyes, black hair, hair between eyes, very long hair",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/1139135?modelVersionId=3470107",
     "match": [
@@ -58,7 +58,7 @@
     "name": "勘解由小路紫（碧蓝档案 · 2 套）",
     "lora": "Hoseki_BlueArchive_YukariKadenokouji_AnimaBaseV1_v1.safetensors",
     "inject": "1girl, large breasts, skin fang, purple halo, red eyeshadow, short eyebrows, purple eyes, purple hair, parted bangs, very long hair",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/1424433?modelVersionId=3418186",
     "match": [
@@ -96,7 +96,7 @@
     "name": "早濑优香（碧蓝档案 · 6 套）",
     "lora": "Hoseki_BlueArchive_YuukaHayase_AnimaBaseV1_v1.safetensors",
     "inject": "1girl, black halo, mechanical halo, medium breasts, blue eyes, red pupils, blue hair, parted bangs, sidelocks, long hair",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2835907?modelVersionId=3200660",
     "match": [
@@ -171,7 +171,7 @@
     "name": "圣园未花（碧蓝档案 · 3 套）",
     "lora": "Misono_Mika_-_Blue_Archive_Anima_epoch_10.safetensors",
     "inject": "1girl, solo, long pink hair, single side hair bun, bangs, hair ornament, hair flower, yellow eyes, wings, halo",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2234156?modelVersionId=3033442",
     "match": [
@@ -279,7 +279,7 @@
     "name": "桐藤渚（碧蓝档案 · 2 套）",
     "lora": "Kirifuji Nagisa - Blue Archive_Epoch_10.safetensors",
     "inject": "1girl, solo, wings, braids, yellow eyes, halo, long hair, bangs, hair flower, hair ornaments",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/1966296?modelVersionId=3062010",
     "match": [
@@ -314,7 +314,7 @@
     "name": "阿慈谷日步美（碧蓝档案 · 3 套）",
     "lora": "hifumi_anima_v1.safetensors",
     "inject": "hifumi \\(blue archive\\), light brown hair, long hair, amber eyes, yellow halo, winged halo",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/3022131?modelVersionId=3431678",
     "match": [
@@ -354,7 +354,7 @@
     "name": "调月莉音（碧蓝档案 · 2 套）",
     "lora": "rio_(winter)_(blue_archive)_anima_uma_v1.safetensors",
     "inject": "rio \\(blue archive\\), black halo, long hair, straight hair, black hair, red eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2706539?modelVersionId=3413107",
     "match": [
@@ -393,7 +393,7 @@
     "name": "天童爱丽丝（碧蓝档案 · 3 套）",
     "lora": "aris_(winter)_(blue_archive)_anima_uma_v1.safetensors",
     "inject": "aris \\(blue archive\\), very long hair, black hair, blue eyes, blue halo",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2778657?modelVersionId=3332978",
     "match": [
@@ -438,7 +438,7 @@
     "name": "飞鸟马时（碧蓝档案 · 临战）",
     "lora": "toki_armed_v1.safetensors",
     "inject": "toki \\(armed\\) \\(blue archive\\), blonde hair, blue eyes, halo",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2706708?modelVersionId=3040060",
     "match": [
@@ -526,7 +526,7 @@
     "name": "猫冢响（碧蓝档案）",
     "lora": "NekozukaHibikiBlueArchive_ANIMAv1_v2.safetensors",
     "inject": "h1b1k1, purple eyes, black hair, long hair, dog ears, dog tail, halo",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/753684?modelVersionId=3380170",
     "match": [
@@ -560,7 +560,7 @@
     "name": "橘望（碧蓝档案 · 抽签堂睡衣）",
     "lora": "Nozomi - Kujibikido Anima Sqq V1.safetensors",
     "inject": "nozomi \\(kujibikido\\) \\(blue archive\\), demon girl, demon tail, green halo",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2682693?modelVersionId=3012272",
     "match": [

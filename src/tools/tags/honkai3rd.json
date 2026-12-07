@@ -5,7 +5,7 @@
     "name": "伊甸（崩坏3 · 7 套）",
     "lora": "Eden_Hi3_Anima-01.safetensors",
     "inject": "EdenHi3, eden (honkai impact), yellow eyes with white pupils",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/550077",
     "match": [
@@ -95,7 +95,7 @@
     "name": "爱莉希雅（崩坏3 · 17 套）",
     "lora": "Elysia_Hi3_Part01_Anima-01.safetensors",
     "inject": "ElysiaHi3, elysia (honkai impact), pointy elf ears",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/570873",
     "match": [
@@ -286,7 +286,7 @@
     "name": "大昔涟（德谬歌）",
     "lora": "cyrene_anima_v1.safetensors",
     "inject": "cyrenehsr, very long pink hair, pink hair with blue tips, purple eyes, pointy ears, hair ornament, hair flower, rose, diamond-shaped pupils",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2965801?modelVersionId=3360421",
     "match": [
@@ -316,7 +316,7 @@
     "name": "小昔涟（Ripples of Past Reverie）",
     "lora": "B0.9-Cyrene(ripple_of_past_reverie).safetensors",
     "inject": "Cyrene, 1girl, short pink hair, pointy ears, purple eyes",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2798243",
     "match": [
@@ -351,7 +351,7 @@
     "name": "阿格莱雅（崩铁）",
     "lora": "aglaea_anima_v1.safetensors",
     "inject": "aglaea \\(honkai: star rail\\), laurel crown, hair ornament, hair flower",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2997844?modelVersionId=3400252",
     "match": [
@@ -377,7 +377,7 @@
     "name": "遐蝶（崩铁 · 默认）",
     "lora": "castorice_anima_v2.safetensors",
     "inject": "castorice \\(honkai: star rail\\), black tiara, hair flower, hair ornament",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2967825?modelVersionId=3392941",
     "match": [
@@ -404,7 +404,7 @@
     "name": "遐蝶·Gossamer Flutter（崩铁 · 二套）",
     "lora": "castorice_anima_v2.safetensors",
     "inject": "castorice \\(gossamer flutter\\) \\(honkai: star rail\\), butterfly hair ornament, hair ornament, earrings",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2967825?modelVersionId=3392941",
     "match": [
@@ -431,7 +431,7 @@
     "name": "绯英（崩铁）",
     "lora": "evanescia_anima_v1.safetensors",
     "inject": "evanesciahsr, hair flower, hair bow",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2951916?modelVersionId=3343363",
     "match": [
@@ -459,7 +459,7 @@
     "name": "长夜月（崩铁）",
     "lora": "evernight_anima_v1.safetensors",
     "inject": "evernight \\(honkai: star rail\\), hair flower, black flower, hairclip, single earring",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2998373?modelVersionId=3400910",
     "match": [
@@ -486,7 +486,7 @@
     "name": "飞霄（崩铁）",
     "lora": "feixiao_anima_v1.safetensors",
     "inject": "feixiao \\(honkai: star rail\\), forehead jewel, earrings",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2999718?modelVersionId=3402534",
     "match": [
@@ -512,7 +512,7 @@
     "name": "姬子·旅立（崩铁）",
     "lora": "himeko_nova_anima_v1.safetensors",
     "inject": "himekonovahsr, earrings",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2861858?modelVersionId=3232879",
     "match": [
@@ -539,7 +539,7 @@
     "name": "风堇（崩铁 · 默认）",
     "lora": "hyacine_anima_v2.safetensors",
     "inject": "hyacine \\(honkai: star rail\\), red hat, beret, hair ornament",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2967805?modelVersionId=3392402",
     "match": [
@@ -566,7 +566,7 @@
     "name": "风堇·Warm Cotton Skies（崩铁 · 二套）",
     "lora": "hyacine_anima_v2.safetensors",
     "inject": "hyacine \\(warm cotton skies\\) \\(honkai: star rail\\), hair bow, hair ornament",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2967805?modelVersionId=3392402",
     "match": [
@@ -593,7 +593,7 @@
     "name": "海瑟音（崩铁）",
     "lora": "hysilens_anima_v1.safetensors",
     "inject": "hysilens \\(honkai: star rail\\), hair ornament, earrings",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2997849?modelVersionId=3400258",
     "match": [
@@ -619,7 +619,7 @@
     "name": "朽葉（崩铁）",
     "lora": "kuchiba_anima_v1.safetensors",
     "inject": "kuchibahsr, earrings",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2965858?modelVersionId=3360495",
     "match": [
@@ -646,7 +646,7 @@
     "name": "虚照（崩铁 · baseout）",
     "lora": "nihilux_anima_v2.safetensors",
     "inject": "nihiluxhsr, glasses, black hat",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2891823?modelVersionId=3339404",
     "match": [
@@ -672,7 +672,7 @@
     "name": "虚照·Aha（崩铁 · ahaout）",
     "lora": "nihilux_anima_v2.safetensors",
     "inject": "nihiluxhsr, crown",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2891823?modelVersionId=3339404",
     "match": [
@@ -699,7 +699,7 @@
     "name": "帕尔（崩铁）",
     "lora": "pearl_anima_v2.safetensors",
     "inject": "pearl \\(honkai: star rail\\), headpiece, forehead jewel, x hair ornament, shell hair ornament",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2876019?modelVersionId=3440283",
     "match": [
@@ -726,7 +726,7 @@
     "name": "乱破（崩铁）",
     "lora": "rappa_anima_v1.safetensors",
     "inject": "rappa \\(honkai: star rail\\), baseball cap, horned headwear",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/3027795?modelVersionId=3438950",
     "match": [
@@ -752,7 +752,7 @@
     "name": "知更鸟·晴歌（崩铁）",
     "lora": "robinsummer_anima_v1.safetensors",
     "inject": "robinsumerettohsr, starfish hair ornament",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2875742?modelVersionId=3249663",
     "match": [
@@ -779,7 +779,7 @@
     "name": "火花（崩铁 · 默认）",
     "lora": "sparxie_anima_v2.safetensors",
     "inject": "sparxie \\(honkai: star rail\\), mini top hat, rabbit hat ornament, black hat",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2964573?modelVersionId=3396425",
     "match": [
@@ -805,7 +805,7 @@
     "name": "火花·Candy-Coated Waves（崩铁 · 二套）",
     "lora": "sparxie_anima_v2.safetensors",
     "inject": "sparxie \\(candy-coated waves\\) \\(honkai: star rail\\), sunglasses, eyewear on head, heart-shaped eyewear, hair ribbon, hairclip",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2964573?modelVersionId=3396425",
     "match": [
@@ -832,7 +832,7 @@
     "name": "大黑塔（崩铁）",
     "lora": "theherta_anima_v1.safetensors",
     "inject": "the herta \\(honkai: star rail\\), witch hat, black hat, hat flower, purple flower",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2997836?modelVersionId=3400243",
     "match": [
@@ -859,7 +859,7 @@
     "name": "爻光（崩铁）",
     "lora": "yaoguang_anima_v1.safetensors",
     "inject": "yaoguanghsr, hair ornament, earrings",
-    "weight": 1.0,
+    "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2962601?modelVersionId=3356451",
     "match": [
