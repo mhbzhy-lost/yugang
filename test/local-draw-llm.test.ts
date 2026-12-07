@@ -651,7 +651,7 @@ test("planLocalDrawDirect：空 header 跳过本地 LLM，零请求直出默认�
   assert.equal(r.resolved.hd, false);
   assert.equal(r.resolved.role, undefined);
   assert.equal(r.resolved.style, undefined);
-  assert.equal([r.resolved.width, r.resolved.height].join("x"), "1152x1536");
+  assert.equal([r.resolved.width, r.resolved.height].join("x"), "1248x1664");
 });
 
 test("planLocalDrawDirect：非空 header 只把 header 发给本地 LLM，pos / neg 原文绝不进入请求体；header 可选 character + clothes + shoes", async () => {
@@ -692,7 +692,7 @@ test("planLocalDrawDirect：非空 header 只把 header 发给本地 LLM，pos /
   assert.equal(r.resolved.role?.inject, `${claude.inject}, ${claudeMain.tags.replace(/,\s*$/, "")}`);
   assert.ok(r.resolved.role, "character 应解析为角色 LoRA");
   assert.equal(r.resolved.hd, true);
-  assert.equal([r.resolved.width, r.resolved.height].join("x"), "1792x1008");
+  assert.equal([r.resolved.width, r.resolved.height].join("x"), "1904x1072");
 });
 
 test("planLocalDrawDirect：LLM 企图塞 prompt / characters / layout 被机械剔除，prompt 恒等于 pos 原文", async () => {

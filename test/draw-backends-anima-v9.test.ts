@@ -35,14 +35,14 @@ test("anima3.8b-v9 元数据：id / anima 族 / 默认底模 / 能力 / 比例�
   });
   assert.deepEqual(anima38bV9Backend.extraModelFileFields, { UltralyticsDetectorProvider: ["model_name"] });
   assert.deepEqual(ANIMA38B_V9_RATIO_SIZES, {
-    "1:1": [1344, 1344],
-    "3:4": [1152, 1536],
-    "4:3": [1536, 1152],
-    "2:3": [1088, 1632],
-    "3:2": [1632, 1088],
-    "9:16": [1008, 1792],
-    "16:9": [1792, 1008],
-    "9:21": [864, 2016],
+    "1:1": [1408, 1408],
+    "3:4": [1248, 1664],
+    "4:3": [1664, 1248],
+    "2:3": [1152, 1728],
+    "3:2": [1728, 1152],
+    "9:16": [1072, 1904],
+    "16:9": [1904, 1072],
+    "9:21": [912, 2128],
   });
   for (const [w, h] of Object.values(ANIMA38B_V9_RATIO_SIZES)) {
     assert.equal(w % 16, 0);

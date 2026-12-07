@@ -100,15 +100,15 @@ export function validateAnima38bTemplates(
 validateAnima38bTemplates();
 
 export const ANIMA38B_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>> = {
-  /** 作者 V8 档位（~1.8 MP），全部为 16 的倍数以兼容双人 RS 画布校验。 */
-  "1:1": [1344, 1344],
-  "3:4": [1152, 1536],
-  "4:3": [1536, 1152],
-  "2:3": [1088, 1632],
-  "3:2": [1632, 1088],
-  "9:16": [1008, 1792],
-  "16:9": [1792, 1008],
-  "9:21": [864, 2016],
+  /** V8 正常档位（~2.0 MP），全部为 16 的倍数以兼容双人 RS 画布校验。 */
+  "1:1": [1408, 1408],
+  "3:4": [1248, 1664],
+  "4:3": [1664, 1248],
+  "2:3": [1152, 1728],
+  "3:2": [1728, 1152],
+  "9:16": [1072, 1904],
+  "16:9": [1904, 1072],
+  "9:21": [912, 2128],
 };
 
 function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string): string {
@@ -314,8 +314,8 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["7"].inputs.seed = args.seed ?? randomBytes(4).readUInt32BE();
   graph["72"].inputs.seed = randomBytes(4).readUInt32BE();
   graph["7"].inputs.cfg = args.cfg ?? 4.5;
-  graph["6"].inputs.width = args.width ?? 1152;
-  graph["6"].inputs.height = args.height ?? 1536;
+  graph["6"].inputs.width = args.width ?? 1248;
+  graph["6"].inputs.height = args.height ?? 1664;
   const inject = args.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(args.role.inject))) : "";
   const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
   const quality4 = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
