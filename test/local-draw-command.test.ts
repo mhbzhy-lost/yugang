@@ -14,7 +14,7 @@ import {
   runLocalDrawCommand,
   runLocalDrawDirectCommand,
   scrubRecentMessageFromMaps,
-} from "../src/app/local-draw-command.ts";
+} from "../src/commands/draw.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = loadPrompts(join(ROOT, "prompt"));

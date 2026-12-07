@@ -21,7 +21,7 @@ import { DATA_HOME, MEDIA_ROOT, MEMORY_VECTORS_PATH, PROMPT_ROOT, REPO_ROOT, SLA
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } from "../model/config.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
-import { isLookDisabled, formatPngMetadata, readLookImage, splitOutboundText } from "../tools/look/tool.ts";
+import { isLookDisabled } from "../tools/look/tool.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
 import {
   drawCommandAllowed,
@@ -30,7 +30,8 @@ import {
   runLocalDrawCommand,
   runLocalDrawDirectCommand,
   scrubRecentMessageFromMaps,
-} from "./local-draw-command.ts";
+} from "../commands/draw.ts";
+import { extractMetaReplyItems, isMetaCommand } from "../commands/meta.ts";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ConversationBusy, type Conversation, type ConversationId, type EntryId, type SettledSubmissionRecord } from "@earendil-works/pi-durable";
 import { openFish, SentmapDoc, type Fish, type GroupProfile } from "../harness.ts";
@@ -1915,8 +1916,7 @@ async function runEvalCommand(
 }
 
 async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof splitBypass> | null): Promise<string | null> {
-  const textWithoutImgTags = msg.text.replace(/\[图片\s+[^\]]+\]/g, "").trim();
-  const isMetaCmd = /^\/meta$/i.test(textWithoutImgTags);
+  const isMetaCmd = isMetaCommand(msg.text);
   if (!msg.text.startsWith("/") && !isMetaCmd) return null;
   const isMaster = String(msg.userId) === config.master;
   // /评 特判（master 判定之前，T6 决策 11）：群内非主人回 eval_rejected；私聊非主人静默
@@ -2087,38 +2087,15 @@ async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof sp
     return replyText;
   }
   // /meta 机械命令（仅主人，闸前纯本地提取 PNG 正向 prompt，不进云端主模型、零 base64 注入）：
+  // 识别与提取在 src/commands/meta.ts；这里只负责剔除 recent 与经 outbox 发回执。
   if (isMetaCmd) {
     scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
-    const refs: string[] = [];
-    for (const ref of msg.quoted?.images ?? []) {
-      if (ref && !refs.includes(ref)) refs.push(ref);
-    }
-    if (refs.length === 0) {
-      for (const match of msg.text.matchAll(IMAGE_REF_PATTERN)) {
-        const ref = match[1] ?? "";
-        if (ref && !refs.includes(ref)) refs.push(ref);
-      }
-    }
-    let items: string[];
-    if (refs.length === 0) {
-      items = [fish.prompts.messages["cmd_meta_usage"] ?? "请引用一张 PNG 图片发 /meta"];
-    } else {
-      const targetRef = refs[0]!;
-      const root = resolve(config.mediaRoot);
-      const full = resolve(root, targetRef);
-      try {
-        const { bytes } = readLookImage(root, full, targetRef, 25 * 1024 * 1024, fish.prompts.messages, true);
-        const extracted = formatPngMetadata(
-          bytes,
-          targetRef,
-          fish.prompts.messages["look_metadata_empty"] ?? "这张 PNG 没有可读的正向 prompt",
-          fish.prompts.messages["look_metadata_invalid"] ?? "这不是可解析的 PNG 文件",
-        );
-        items = splitOutboundText(extracted);
-      } catch (err) {
-        items = [err instanceof Error ? err.message : (fish.prompts.messages["look_metadata_invalid"] ?? "无法解析 PNG")];
-      }
-    }
+    const items = extractMetaReplyItems({
+      text: msg.text,
+      quotedImages: msg.quoted?.images,
+      mediaRoot: config.mediaRoot,
+      messages: fish.prompts.messages,
+    });
     await fish.enqueue(conv.id, {
       items,
       quote: true,

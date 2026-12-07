@@ -143,12 +143,16 @@ test("formatPngMetadata：超过 1600 字节的大型 ComfyUI prompt JSON 不再
   assert.equal(out, "正向 Prompt：\n1girl, solo, large graph positive prompt\n\n负向 Prompt：\nworst quality, negative");
 });
 
-test("runtime.ts /meta 接线守卫：位于 isMaster 之后、支持引用与带图并剔除 recent", () => {
+test("/meta 接线守卫：runtime.ts 中的分派位于 isMaster 之后并发 cmd-meta 回执；识别与文案在 src/commands/meta.ts", () => {
   const src = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
   const masterIdx = src.indexOf("if (!isMaster) return null;");
   const metaIdx = src.indexOf("if (isMetaCmd)");
   assert.ok(masterIdx > 0);
   assert.ok(metaIdx > masterIdx, "/meta 必须在 isMaster 判定之后");
-  assert.match(src, /cmd_meta_usage/);
   assert.match(src, /cmd-meta:/);
+  // /meta 的识别与回执装配已迁出到 src/commands/meta.ts（runtime.ts 只留权限闸与 outbox 发送）
+  const metaSrc = readFileSync(join(ROOT, "src", "commands", "meta.ts"), "utf8");
+  assert.match(metaSrc, /cmd_meta_usage/);
+  assert.match(src, /extractMetaReplyItems\(/);
+  assert.doesNotMatch(metaSrc, /(\bimport\s+["'][^"']*runtime\.ts["'])|(\bfrom\s+["'][^"']*runtime\.ts["'])/, "meta.ts 不得反向 import runtime.ts（会成环）");
 });
