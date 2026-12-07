@@ -597,11 +597,23 @@ cmd_start() {
   local pid_file="${root}/comfyui.pid"
 
   log "Starting ${main_py} on ${listen}:${port} ..."
-  if command -v setsid >/dev/null 2>&1; then
-    (cd "${root}/ComfyUI" && setsid nohup "${vpy}" "${main_py}" "${launch_argv[@]}" </dev/null >>"${log_file}" 2>&1 & echo $! > "${pid_file}")
-  else
-    (cd "${root}/ComfyUI" && nohup "${vpy}" "${main_py}" "${launch_argv[@]}" </dev/null >>"${log_file}" 2>&1 & echo $! > "${pid_file}")
-  fi
+  python3 - "${root}/ComfyUI" "${vpy}" "${main_py}" "${log_file}" "${pid_file}" "${launch_argv[@]}" <<'PY'
+import os, subprocess, sys
+cwd, vpy, main_py, log_file, pid_file = sys.argv[1:6]
+argv = [vpy, main_py, *sys.argv[6:]]
+with open(log_file, "ab") as lf, open(os.devnull, "rb") as dn:
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=dn,
+        stdout=lf,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        close_fds=True,
+    )
+with open(pid_file, "w", encoding="utf-8") as pf:
+    pf.write(f"{proc.pid}\n")
+PY
 
   local new_pid
   new_pid="$(cat "${pid_file}")"
