@@ -15,7 +15,7 @@ export interface DrawLoraRef {
 
 export interface DrawPromptProfile {
   readonly qualityPrefix?: string;
-  /** 仅在 request.qualityBoost === true 时前置的质量起手词（作者推荐）；缺省时后端用内置作者词兜底 */
+  /** 仅在 request.qualityBoost === true 时启用的作者推荐质量词（V8 追加在正向词最末尾、V9 前置）；缺省时后端用内置作者词兜底 */
   readonly qualityBoostPrefix?: string;
   readonly styleSuffix?: string;
   readonly negativeBaseline?: string;

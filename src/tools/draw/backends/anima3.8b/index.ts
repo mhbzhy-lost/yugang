@@ -120,17 +120,22 @@ function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, n
   return joinPromptSegments([cleanedBase, nbypass]);
 }
 
-/** 作者推荐质量起手词：仅在 request.qualityBoost === true 时前置（promptProfile.qualityBoostPrefix 可覆写）。 */
-export const ANIMA38B_QUALITY_BOOST_PREFIX =
-  "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ";
+/** 作者推荐质量词：仅在 request.qualityBoost === true 时追加在所有正向词最末尾（promptProfile.qualityBoostPrefix 可覆写），绝不前置。 */
+export const ANIMA38B_QUALITY_BOOST_PREFIX = "masterpiece, best quality, absurdres, score_7";
 /** V8 默认 0 质量前缀：模板自带的旧起手词不再使用。 */
 const DEFAULT_QUALITY_PREFIX = "";
 
-function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile, qualityBoost?: boolean): string {
-  const base = qualityBoost === true
-    ? (profile?.qualityBoostPrefix ?? ANIMA38B_QUALITY_BOOST_PREFIX)
-    : (profile?.qualityPrefix ?? defaultQuality);
-  return normalizeAnimaPrompt(base, { stripScoreTags: profile?.stripScoreTags });
+/** 正向开头质量前缀：只认 promptProfile.qualityPrefix，与 qualityBoost 无关（V8 不再前置质量词）。 */
+function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
+  return normalizeAnimaPrompt(profile?.qualityPrefix ?? defaultQuality, { stripScoreTags: profile?.stripScoreTags });
+}
+
+/** 正向尾部：显式 styleSuffix（非空时仍注入）+ qualityBoost === true 时追加作者质量词（去尾逗号），拼在正文 / 角色注入 / bypass 之后。 */
+const DEFAULT_QUALITY_SUFFIX = "";
+function resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile, qualityBoost?: boolean): string {
+  const base = stripTrailingComma(profile?.styleSuffix ?? defaultSuffix);
+  const boost = qualityBoost === true ? stripTrailingComma(profile?.qualityBoostPrefix ?? ANIMA38B_QUALITY_BOOST_PREFIX) : "";
+  return joinPromptSegments([base, boost]);
 }
 
 interface Stage2bOptions {
@@ -337,12 +342,12 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["6"].inputs.height = args.height ?? 1536;
   const inject = args.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(args.role.inject))) : "";
   const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags: args.promptProfile?.stripScoreTags });
-  const quality4 = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
-  const quality71 = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
+  const quality4 = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
+  const quality71 = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
   const neg = resolveNegative(String(graph["5"].inputs.text), args.promptProfile, args.nbypass);
   const multiSubject = isMultiSubjectPrompt(promptText);
   const directBody = multiSubject ? insertRoleAfterSubjectCount(promptText, inject) : joinPromptSegments([promptText, inject]);
-  const qualitySuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? DEFAULT_QUALITY_SUFFIX);
+  const qualitySuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile, args.qualityBoost);
   graph["4"].inputs.text = joinPromptSegments([quality4, args.bypassP, directBody, args.bypass, qualitySuffix]);
   graph["71"].inputs.text = joinPromptSegments([quality71, args.bypassP, directBody, args.bypass, qualitySuffix]);
   graph["5"].inputs.text = neg;
@@ -436,8 +441,6 @@ function partDesc(part: DrawMultiPart, pbypass?: string, stripScoreTags?: boolea
 // 姿态线初采样＝质量地板(含anime)+真实感细节词（无四轴/赛璐璐）；负向含 lips；
 // pass 同挂风格词（2026-11-17 E24b A/B 定罪：裸地板词 pass 吃背景虚化+漂瞳色，风格词 pass 保留）。
 const INTERACTION_NEGATIVE = String(INTERACTION_TEMPLATE["11"].inputs.negative_prompt);
-/** V8 默认尾部质量词：拼在所有正向词最后（正文 / 角色注入 / bypass 之后），promptProfile.styleSuffix 显式传入（含 ""）时以其为准。 */
-const DEFAULT_QUALITY_SUFFIX = "masterpiece, best quality, absurdres, score_7";
 
 interface MultiBuildInput {
   prompt: string;
@@ -465,8 +468,8 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   }
   const g = structuredClone(INTERACTION_TEMPLATE);
   if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
-  const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
-  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? DEFAULT_QUALITY_SUFFIX);
+  const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
+  const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile, args.qualityBoost);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
@@ -538,7 +541,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
     });
   }
   // 双人模式初采样 RSMultiCharacterSampler 保留 dpmpp_2m/sgm_uniform（待真机 /object_info 确认支持 er_sde/simple 后再切换）；
-  // 双人 FaceDetailer 局部正向严禁混入两个角色冲突的外貌 tag（避免瞳色/发色互串），仅保留质量前缀与面部细节词。
+  // 双人 FaceDetailer 局部正向严禁混入两个角色冲突的外貌 tag（避免瞳色/发色互串），仅保留面部细节词（局部不加质量词）。
   applyConditionalFaceDetailer(g, {
     width: args.width,
     height: args.height,
@@ -597,8 +600,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   }
   const g = structuredClone(SINGLE_TEMPLATE);
   if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
-  const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile, args.qualityBoost);
-  const styleSuffix = stripTrailingComma(args.promptProfile?.styleSuffix ?? DEFAULT_QUALITY_SUFFIX);
+  const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
+  const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile, args.qualityBoost);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
   const seed = args.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = args.passSeed ?? randomBytes(4).readUInt32BE(0);
@@ -682,6 +685,7 @@ const REGIONAL_MULTI_DEPS: RegionalMultiDeps = {
   validateParts,
   loraLoader: createAnimaLoraNode,
   resolveQualityPrefix,
+  resolveQualitySuffix,
   resolveNegative,
   stripTrailingComma,
   applyStage2b,

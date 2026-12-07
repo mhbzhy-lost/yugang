@@ -30,8 +30,8 @@ test("内置 8 个底模全部可解析且精确映射到各自专属后端与�
   assert.equal(v8?.label, "DeltaMix 3.8B V8");
   assert.deepEqual(v8?.promptProfile, {
     qualityPrefix: "",
-    qualityBoostPrefix: "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
-    styleSuffix: "masterpiece, best quality, absurdres, score_7",
+    qualityBoostPrefix: "masterpiece, best quality, absurdres, score_7",
+    styleSuffix: "",
     negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, monochrome, greyscale",
     stripScoreTags: false,
   });

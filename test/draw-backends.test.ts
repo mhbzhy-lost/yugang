@@ -246,7 +246,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
   assert.ok(singlePos.startsWith("bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 默认 0 质量前缀：${singlePos}`);
   assert.ok(singlePos.includes("bp1"), `V8 场景 bypass 保留在正向词内：${singlePos}`);
-  assert.ok(singlePos.endsWith(", bp1, masterpiece, best quality, absurdres, score_7"), `V8 默认尾部质量词置于 bypass 之后的最后：${singlePos}`);
+  assert.ok(singlePos.endsWith(", bp1"), `V8 默认 0 质量词、以 bypass 收尾：${singlePos}`);
+  assert.ok(!/masterpiece|best quality|absurdres|score_\d/i.test(singlePos), `V8 默认正向词 0 质量词：${singlePos}`);
   assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
 
   const singleDegraded = anima38bBackend.buildGraph({
@@ -695,7 +696,7 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
   const nlPos = String(gSingleTwoNl.graph["7"]?.inputs.text);
   assert.ok(nlPos.includes("2girls, castorice \\(honkai: star rail\\), lavender hair, standing in a sunlit cafe."));
   assert.ok(!nlPos.includes("., "));
-  assert.ok(nlPos.includes("They are smiling. masterpiece, best quality, absurdres, score_7"), `无 profile 时默认尾部质量词：${nlPos}`);
+  assert.ok(nlPos.endsWith("They are smiling."), `无 profile 时默认 0 尾部质量词：${nlPos}`);
   assert.ok(!String(gSingleTwoNl.graph["212"]?.inputs.text).includes("lavender hair"));
 
   // single 模式支持风格化 LoRA（仅 style，以及 style + role 串联）
@@ -1565,11 +1566,10 @@ test("qwen_draw：9:21（手机竖屏壁纸）1024 / 2048 档尺寸精确 9:21�
   }
 });
 
-const BOOST_PREFIX = "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ";
-const NO_QUALITY = /masterpiece|best quality|absurdres|score_\d|chiaroscuro/i;
-const V8_QUALITY_SUFFIX = "masterpiece, best quality, absurdres, score_7";
+const BOOST_SUFFIX = ", masterpiece, best quality, absurdres, score_7";
+const NO_QUALITY = /masterpiece|best quality|absurdres|score_\d|chiaroscuro|ultra detailed|sharp focus|intricate details/i;
 
-test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默认 0 质量前缀，qualityBoost=true 才前置作者质量起手词", async () => {
+test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默认 0 质量词，qualityBoost=true 才把作者质量词追加在正向词最末尾", async () => {
   const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
   const common = { width: 912, height: 1216, hd: false, seed: 7 } as const;
   const refInputName = `yugang-ref-${"c".repeat(36)}.png`;
@@ -1581,10 +1581,10 @@ test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默�
     ],
   };
   const cases: Array<{ name: string; mode: "single" | "fast" | "ref" | "multi"; extra: object; nodes: string[] }> = [
-    { name: "single", mode: "single", extra: { fast: false, bypass: "bp1" }, nodes: ["7", "25"] },
+    { name: "single", mode: "single", extra: { fast: false, bypass: "bp1", pbypass: "bp2" }, nodes: ["7", "25"] },
     { name: "fast", mode: "fast", extra: { fast: true, bypass: "bp_fast" }, nodes: ["4", "71"] },
     { name: "ref", mode: "ref", extra: { fast: false, refInputName, refStrength: 0.45 }, nodes: ["4", "71"] },
-    { name: "multi", mode: "multi", extra: { ...multiExtra, fast: false }, nodes: ["25"] },
+    { name: "multi", mode: "multi", extra: { ...multiExtra, fast: false, bypass: "bp_scene" }, nodes: ["25"] },
   ];
   for (const c of cases) {
     const prompt = c.mode === "multi" ? "2girls, talking in cafe" : "1girl, solo, standing outdoors";
@@ -1595,19 +1595,25 @@ test("V8 qualityBoost：single / fast / ref / multi（Stage 1 与 Stage 2）默�
     for (const n of c.nodes) {
       const t = String(dflt.graph[n]?.inputs.text);
       assert.ok(t, `${c.name} 节点 ${n} 应有正向词`);
-      assert.ok(t.endsWith(V8_QUALITY_SUFFIX), `${c.name} 节点 ${n} 默认正向词应以尾部质量词收尾：${t}`);
-      assert.ok(!NO_QUALITY.test(t.slice(0, -V8_QUALITY_SUFFIX.length)), `${c.name} 节点 ${n} 尾部质量词之外不含其它质量词：${t}`);
+      assert.ok(!NO_QUALITY.test(t), `${c.name} 节点 ${n} 默认正向词 0 质量词：${t}`);
       assert.ok(String(explicitOff.graph[n]?.inputs.text) === t, `${c.name} 节点 ${n} qualityBoost=false 等同默认`);
       const bt = String(boosted.graph[n]?.inputs.text);
-      assert.ok(bt.startsWith(BOOST_PREFIX), `${c.name} 节点 ${n} qualityBoost 应前置作者质量词：${bt}`);
-      assert.ok(bt.slice(BOOST_PREFIX.length) === t, `${c.name} 节点 ${n} 质量词之外正文不变：${bt}`);
-      assert.ok(String(boostedNoProfile.graph[n]?.inputs.text).startsWith(BOOST_PREFIX), `${c.name} 节点 ${n} 无 profile 时用内置作者词兜底`);
+      assert.ok(bt.endsWith(BOOST_SUFFIX), `${c.name} 节点 ${n} qualityBoost 应以尾部质量词收尾：${bt}`);
+      assert.ok(bt.slice(0, -BOOST_SUFFIX.length) === t, `${c.name} 节点 ${n} 尾部质量词之外正文与默认完全一致：${bt}`);
+      assert.ok(!NO_QUALITY.test(bt.slice(0, -BOOST_SUFFIX.length)), `${c.name} 节点 ${n} qualityBoost 不在开头前置质量词：${bt}`);
+      assert.equal(String(boostedNoProfile.graph[n]?.inputs.text), bt, `${c.name} 节点 ${n} 无 profile 时用内置作者词兜底`);
     }
     if (c.mode === "multi") {
       const s1 = String(dflt.graph["11"]?.inputs.prompt);
-      assert.ok(s1.endsWith(V8_QUALITY_SUFFIX) && !NO_QUALITY.test(s1.slice(0, -V8_QUALITY_SUFFIX.length)), `multi Stage 1 默认 0 质量前缀且以尾部质量词收尾：${s1}`);
+      assert.ok(!NO_QUALITY.test(s1), `multi Stage 1 默认 0 质量词：${s1}`);
       const s1b = String(boosted.graph["11"]?.inputs.prompt);
-      assert.ok(s1b.startsWith(BOOST_PREFIX) && s1b.slice(BOOST_PREFIX.length) === s1, `multi Stage 1 同样响应 qualityBoost：${s1b}`);
+      assert.ok(s1b.endsWith(BOOST_SUFFIX) && s1b.slice(0, -BOOST_SUFFIX.length) === s1, `multi Stage 1 同样在最末尾追加质量词：${s1b}`);
     }
   }
+
+  // FaceDetailer 局部正向默认 0 质量词
+  const single = anima38bBackend.buildGraph({ ...common, mode: "single", prompt: "1girl, solo", fast: false, hd: true } as never);
+  const singleBoosted = anima38bBackend.buildGraph({ ...common, mode: "single", prompt: "1girl, solo", fast: false, hd: true, qualityBoost: true } as never);
+  assert.equal(single.graph["212"]?.inputs.text, "detailed eyes, detailed face");
+  assert.equal(singleBoosted.graph["212"]?.inputs.text, "detailed eyes, detailed face");
 });

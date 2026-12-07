@@ -90,6 +90,11 @@ function makeDeps(): RegionalMultiDeps {
     resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
       return normalizeAnimaPrompt(profile?.qualityPrefix ?? defaultQuality, { stripScoreTags: profile?.stripScoreTags });
     },
+    resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile, qualityBoost?: boolean): string {
+      const base = stripTrailingComma(profile?.styleSuffix ?? defaultSuffix);
+      const boost = qualityBoost === true ? stripTrailingComma(profile?.qualityBoostPrefix ?? "masterpiece, best quality, absurdres, score_7") : "";
+      return joinPromptSegments([base, boost]);
+    },
     resolveNegative(defaultNegative: string, profile?: DrawPromptProfile): string {
       const base = profile?.negativeBaseline ?? defaultNegative;
       if (profile?.stripScoreTags !== true) return stripTrailingComma(base);
@@ -616,7 +621,7 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   const text25 = String(gLeft["25"]?.inputs.text);
   assert.ok(!text25.includes("deepseek"));
   assert.ok(!text25.includes("cetacean tail"));
-  assert.ok(text25.includes("masterpiece"));
+  assert.ok(text25.endsWith("bp_common, detailed, intricate, film grain, depth of field"), `V8 multi Stage 2 显式 styleSuffix 仍拼在 bypass 之后的最后：${text25}`);
   assert.ok(text25.includes("bp_common"));
   assert.ok(text25.includes("bp_part"));
   assert.ok(text25.includes("2girls, talking in cafe. On the left, claude_girl, orange hair, smiling. On the right, aigirls, blue hair, waving."));

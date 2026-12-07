@@ -43,7 +43,8 @@ export interface RegionalMultiDeps extends DualPromptDeps {
   readonly defaultStyleSuffix: string;
   readonly validateParts: (parts: readonly DrawMultiPart[]) => void;
   readonly loraLoader: (model: Link, clip: Link, file: string, weight: number) => Node;
-  readonly resolveQualityPrefix: (defaultQuality: string, profile?: DrawPromptProfile, qualityBoost?: boolean) => string;
+  readonly resolveQualityPrefix: (defaultQuality: string, profile?: DrawPromptProfile) => string;
+  readonly resolveQualitySuffix: (defaultSuffix: string, profile?: DrawPromptProfile, qualityBoost?: boolean) => string;
   readonly resolveNegative: (defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string) => string;
   readonly stripTrailingComma: (text: string) => string;
   readonly applyStage2b: (
@@ -710,8 +711,8 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["99"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: s2ModelSrc, shift: 3.5 } };
 
   const stripScoreTags = input.promptProfile?.stripScoreTags;
-  const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile, input.qualityBoost);
-  const styleSuffix = deps.stripTrailingComma(input.promptProfile?.styleSuffix ?? deps.defaultStyleSuffix);
+  const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile);
+  const styleSuffix = deps.resolveQualitySuffix(deps.defaultStyleSuffix, input.promptProfile, input.qualityBoost);
   const negative = deps.resolveNegative(deps.defaultNegative, input.promptProfile, input.nbypass);
 
   const sceneSegment = buildSceneSegment(

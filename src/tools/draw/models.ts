@@ -29,11 +29,11 @@ const SPECS: readonly DrawModelSpec[] = [
     backendId: "anima3.8b",
     file: "DeltaMix 3.8B V8.safetensors",
     label: "DeltaMix 3.8B V8",
-    // 默认 0 质量前缀 + 尾部质量词（作者负向词、保留 score tag）；qualityBoost 时才前置作者推荐质量起手词
+    // 默认 0 质量前缀 / 0 尾部质量词（作者负向词、保留 score tag）；qualityBoost 时才把作者推荐质量词追加在正向词最末尾
     promptProfile: {
       qualityPrefix: "",
-      qualityBoostPrefix: "masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, ",
-      styleSuffix: "masterpiece, best quality, absurdres, score_7",
+      qualityBoostPrefix: "masterpiece, best quality, absurdres, score_7",
+      styleSuffix: "",
       negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, monochrome, greyscale",
       stripScoreTags: false,
     },

@@ -192,23 +192,23 @@ test("outfit 机械注入：单人 character+outfit 与双人 characters[i].outf
   assert.equal(resolveDrawRequest({ prompt: "1girl", character: "elysia", outfit: "  " }, opts).role!.inject, base.role!.inject);
 });
 
-test("quality_boost：缺省/false 为 0 质量前缀，true 透传到 backend.buildGraph；非布尔明确报错", () => {
+test("quality_boost：缺省/false 为 0 质量词，true 透传到 backend.buildGraph 并追加尾部质量词；非布尔明确报错", () => {
   const opts = { messages: MESSAGES, animaOnly: true, allowRef: false };
   assert.equal(resolveDrawRequest({ prompt: "1girl, solo" }, opts).qualityBoost, false);
   assert.equal(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: false }, opts).qualityBoost, false);
   assert.equal(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: true }, opts).qualityBoost, true);
 
-  // 透传到 buildGraph：默认图以 V8 尾部质量词收尾、无质量前缀，true 时前置作者质量起手词
+  // 透传到 buildGraph：默认图 0 质量词，true 时把作者质量词追加在正向词最末尾（不前置）
   const NO_QUALITY = /masterpiece|best quality|absurdres|chiaroscuro/i;
-  const V8_QUALITY_SUFFIX = "masterpiece, best quality, absurdres, score_7";
+  const V8_QUALITY_SUFFIX = ", masterpiece, best quality, absurdres, score_7";
   const dflt = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo" }, opts));
   const boosted = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo", quality_boost: true }, opts));
   const t = String(dflt.graph["7"]?.inputs.text);
   const bt = String(boosted.graph["7"]?.inputs.text);
   assert.ok(t.startsWith("1girl, solo"), `默认 0 质量前缀：${t}`);
-  assert.ok(t.endsWith(V8_QUALITY_SUFFIX), `默认以 V8 尾部质量词收尾：${t}`);
-  assert.ok(!NO_QUALITY.test(t.slice(0, -V8_QUALITY_SUFFIX.length)));
-  assert.ok(bt.startsWith("masterpiece, best quality, ultra detailed, absurdres, sharp focus, intricate details, cinematic dramatic lighting, strong chiaroscuro, 1girl, solo"), bt);
+  assert.ok(!NO_QUALITY.test(t), `默认 0 质量词：${t}`);
+  assert.ok(bt.endsWith(V8_QUALITY_SUFFIX), `quality_boost=true 以 V8 质量词收尾：${bt}`);
+  assert.ok(bt.slice(0, -V8_QUALITY_SUFFIX.length) === t, `质量词之外正文不变：${bt}`);
 
   for (const bad of ["true", 1, null, []]) {
     assert.throws(
