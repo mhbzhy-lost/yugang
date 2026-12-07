@@ -504,6 +504,14 @@ function slangPreMatchHint(texts: readonly (string | undefined)[]): string | und
   }
 }
 
+/** draw 阶段进度机械提示文案（直接用字面量键，供死文案静态扫描精确追踪）。 */
+function drawStageTextOf(stage: string): string {
+  const messages = fish.prompts.messages;
+  if (stage === "refine") return messages["draw_stage_refine"] ?? "";
+  if (stage === "detail") return messages["draw_stage_detail"] ?? "";
+  return messages["draw_stage_sketch"] ?? "";
+}
+
 /** 已装配的运行时 Fish：本地生产宿主 smoke 与运维适配共用，不增加第二个实例。 */
 export function runtimeFish(): Fish {
   return fish;
@@ -695,12 +703,7 @@ export async function bootRuntime(): Promise<void> {
   onDrawStage: (round, stage) => {
     const key = String(round);
     const conv = round === undefined || round === null ? undefined : roundConv.get(key);
-    const msgKey = stage === "refine"
-      ? "draw_stage_refine"
-      : stage === "detail"
-        ? "draw_stage_detail"
-        : "draw_stage_sketch";
-    const text = fish.prompts.messages[msgKey] ?? "";
+    const text = drawStageTextOf(stage);
     if (!key || conv === undefined || !text) return;
     if (!shouldSendWorkingReceipt(triggerOf.get(key)?.kind, "draw")) return;
     const sent = drawStageSent.get(key);
@@ -1956,12 +1959,7 @@ async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof sp
         onStage: (stage) => {
           if (drawRemoteAbort.signal.aborted || sentStages.has(stage)) return;
           sentStages.add(stage);
-          const stageKey = stage === "refine"
-            ? "draw_stage_refine"
-            : stage === "detail"
-              ? "draw_stage_detail"
-              : "draw_stage_sketch";
-          const stageText = fish.prompts.messages[stageKey] ?? "";
+          const stageText = drawStageTextOf(stage);
           if (!stageText) return;
           void fish.enqueue(conv.id, { items: [stageText], at: Date.now(), key: `cmd-draw-stage:${cmdKey}:${stage}` })
             .then(() => drainLoop())
