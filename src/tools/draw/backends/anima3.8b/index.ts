@@ -374,20 +374,31 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     delete graph["6"];
   }
   if (args.fast === true) {
+    // fast：一阶段降基础分辨率到 1/1.4（16 倍数，~0.9 MP），二阶段 4x-AnimeSharp × 0.35（1.4×）拉回普通模式基础分辨率（~1.8 MP）；
+    // 全程走作者无 shift（原生 3.0）+ dpmpp_2m / sgm_uniform 方案。
+    if (graph["6"]) {
+      graph["6"].inputs.width = Math.max(64, Math.round((args.width ?? 1152) / STAGE2A_CUMULATIVE_SCALE / 16) * 16);
+      graph["6"].inputs.height = Math.max(64, Math.round((args.height ?? 1536) / STAGE2A_CUMULATIVE_SCALE / 16) * 16);
+    }
     graph["7"].inputs.steps = 22;
-    graph["7"].inputs.sampler_name = "er_sde";
-    graph["7"].inputs.scheduler = "beta57";
-    // fast：Stage 2 不做像素超分，直接在 Stage 1 latent 上原分辨率低降噪二次采样；删除无用超分与中间编解码节点防断链。
+    graph["7"].inputs.sampler_name = "dpmpp_2m";
+    graph["7"].inputs.scheduler = "sgm_uniform";
+    graph["92"].inputs.scale_by = 0.35;
     Object.assign(graph["72"].inputs, {
-      latent_image: ["7", 0] as Link,
-      steps: 8,
+      model: modelOut,
+      latent_image: ["70", 0] as Link,
+      steps: 10,
       cfg: 3.0,
-      denoise: 0.28,
-      sampler_name: "er_sde",
-      scheduler: "simple",
+      denoise: 0.34,
+      sampler_name: "dpmpp_2m",
+      scheduler: "sgm_uniform",
     });
-    for (const id of ["43", "90", "91", "92", "70"]) delete graph[id];
-  } else if (args.hd === true) {
+    graph["101"].inputs.model = modelOut;
+    delete graph["98"];
+    delete graph["99"];
+    return graph;
+  }
+  if (args.hd === true) {
     applyStage2b(graph, {
       upscaleLoaderId: "90",
       positiveLink: ["71", 0],
@@ -840,7 +851,7 @@ export const anima38bBackend: DrawBackend = {
         outputType: "temp",
         deadline: 240_000,
         workingVariant: "draw_fast",
-        stageNodes: ["72"],
+        stageNodes: ["43", "91"],
       };
     }
     if (request.mode === "ref") {
@@ -867,7 +878,7 @@ export const anima38bBackend: DrawBackend = {
         outputType: "temp",
         deadline: request.fast ? 240_000 : 480_000,
         workingVariant: request.fast ? "draw_fast" : "draw",
-        stageNodes: request.fast ? ["72"] : ["43", "91"],
+        stageNodes: ["43", "91"],
         ...(request.fast ? {} : {
           stageMap: {
             sketch: ["43", "91"],

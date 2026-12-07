@@ -196,9 +196,13 @@ test("anima3.8b 四模式保留 ModelSamplingAuraFlow 98/99 且无断链；anima
     }),
   } as const;
   for (const [mode, built] of Object.entries(cases)) {
-    assert.deepEqual(shiftNodes(built.graph), ["98", "99"], `anima3.8b ${mode} 应保留 98/99`);
-    assert.equal(built.graph["98"]?.inputs.shift, 6);
-    assert.equal(built.graph["99"]?.inputs.shift, 3.5);
+    if (mode === "fast") {
+      assert.deepEqual(shiftNodes(built.graph), [], `anima3.8b fast 走作者无 shift 方案，不应含 98/99`);
+    } else {
+      assert.deepEqual(shiftNodes(built.graph), ["98", "99"], `anima3.8b ${mode} 应保留 98/99`);
+      assert.equal(built.graph["98"]?.inputs.shift, 6);
+      assert.equal(built.graph["99"]?.inputs.shift, 3.5);
+    }
     assert.deepEqual(hasBrokenLinks(built.graph), [], `anima3.8b ${mode} 存在断链`);
     for (const id of built.stageMap ? Object.values(built.stageMap).flat() : built.stageNodes ?? []) assert.ok(built.graph[id!], `stageMap 引用了不存在的节点 ${id}`);
     for (const id of ["95", "96", "97"]) assert.equal(built.graph[id], undefined, `anima3.8b ${mode} 不应含像素超分节点 ${id}`);
@@ -226,24 +230,24 @@ test("anima3.8b 四模式保留 ModelSamplingAuraFlow 98/99 且无断链；anima
   assert.equal(cases.singleHd.graph["199"]?.inputs.denoise, 0.24);
   assert.deepEqual(cases.singleHd.graph["213"]?.inputs.image, ["200", 0]);
   assert.deepEqual(cases.single.graph["213"]?.inputs.image, ["28", 0]);
-  // fast：HaDeS 经 98、pass 经 99；ref：denoise=0.45 / steps=38 不变
-  assert.deepEqual(cases.fast.graph["98"]?.inputs.model, ["93", 0]);
-  assert.deepEqual(cases.fast.graph["99"]?.inputs.model, ["93", 0]);
-  assert.deepEqual(cases.fast.graph["101"]?.inputs.model, ["98", 0]);
-  assert.deepEqual(cases.fast.graph["72"]?.inputs.model, ["99", 0]);
-  assert.equal(cases.fast.graph["7"]?.inputs.sampler_name, "er_sde");
-  assert.equal(cases.fast.graph["7"]?.inputs.scheduler, "beta57");
-  assert.equal(cases.fast.graph["72"]?.inputs.sampler_name, "er_sde");
-  assert.equal(cases.fast.graph["72"]?.inputs.scheduler, "simple");
+  // fast：无 shift（原生 3.0）+ dpmpp_2m/sgm_uniform，基础分辨率降到 1/1.4 再 1.4× 4x-AnimeSharp 超分精修；ref：denoise=0.45 / steps=38 不变
+  assert.equal(cases.fast.graph["98"], undefined);
+  assert.equal(cases.fast.graph["99"], undefined);
+  assert.deepEqual(cases.fast.graph["101"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(cases.fast.graph["72"]?.inputs.model, ["93", 0]);
+  assert.equal(cases.fast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.fast.graph["7"]?.inputs.scheduler, "sgm_uniform");
+  assert.equal(cases.fast.graph["72"]?.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(cases.fast.graph["72"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(cases.fast.graph["7"]?.inputs.steps, 22);
   assert.equal(cases.fast.graph["7"]?.inputs.cfg, 4.5);
-  assert.deepEqual(cases.fast.graph["72"]?.inputs.latent_image, ["7", 0]);
-  assert.equal(cases.fast.graph["72"]?.inputs.steps, 8);
+  assert.deepEqual(cases.fast.graph["72"]?.inputs.latent_image, ["70", 0]);
+  assert.equal(cases.fast.graph["72"]?.inputs.steps, 10);
   assert.equal(cases.fast.graph["72"]?.inputs.cfg, 3.0);
-  assert.equal(cases.fast.graph["72"]?.inputs.denoise, 0.28);
-  assert.equal(cases.fast.graph["91"], undefined);
-  assert.equal(cases.fast.graph["6"]?.inputs.width, 912);
-  assert.equal(cases.fast.graph["6"]?.inputs.height, 1216);
+  assert.equal(cases.fast.graph["72"]?.inputs.denoise, 0.34);
+  assert.equal(cases.fast.graph["92"]?.inputs.scale_by, 0.35);
+  assert.equal(cases.fast.graph["6"]?.inputs.width, Math.round(912 / 1.4 / 16) * 16);
+  assert.equal(cases.fast.graph["6"]?.inputs.height, Math.round(1216 / 1.4 / 16) * 16);
   assert.deepEqual(cases.ref.graph["101"]?.inputs.model, ["98", 0]);
   assert.deepEqual(cases.ref.graph["72"]?.inputs.model, ["99", 0]);
   assert.equal(cases.ref.graph["7"]?.inputs.denoise, 0.45);
