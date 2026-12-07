@@ -1,0 +1,240 @@
+{
+  "schemaVersion": 1,
+  "python": {
+    "version": "3.12"
+  },
+  "uv": {
+    "version": "0.11.7"
+  },
+  "pytorch": {
+    "indexUrl": "https://download.pytorch.org/whl/cu130",
+    "cudaTag": "cu130",
+    "packages": [
+      "torch==2.11.0+cu130",
+      "torchvision==0.26.0+cu130",
+      "torchaudio==2.11.0+cu130"
+    ]
+  },
+  "lockFile": "requirements.lock.txt",
+  "pipPolicy": {
+    "sam2Repo": "https://github.com/facebookresearch/sam2.git",
+    "sam2Sha": "2b90b9f5ceec907a1c18123530e92e794ad901a4",
+    "opencvPreference": "opencv-python-headless",
+    "noBuildIsolationPackages": [
+      "sam2"
+    ]
+  },
+  "comfyui": {
+    "repo": "https://github.com/Comfy-Org/ComfyUI.git",
+    "tag": "v0.44.0",
+    "sha": "2c75dc1b379a59e0880619d029607af5169a62ef"
+  },
+  "launch": {
+    "listen": "0.0.0.0",
+    "port": 8188,
+    "args": [
+      "--highvram"
+    ],
+    "forbiddenFlags": [
+      "--use-sage-attention",
+      "--fast",
+      "fp16_accumulation",
+      "cublas_ops"
+    ]
+  },
+  "modelSubdirMap": {
+    "diffusion_models": [
+      "diffusion_models",
+      "unet",
+      "Stable-diffusion"
+    ],
+    "checkpoints": [
+      "checkpoints",
+      "Stable-diffusion"
+    ],
+    "text_encoders": [
+      "text_encoders",
+      "text_encoder",
+      "clip"
+    ],
+    "vae": [
+      "vae",
+      "VAE"
+    ],
+    "loras": [
+      "loras",
+      "Lora"
+    ],
+    "controlnet": [
+      "controlnet",
+      "ControlNet"
+    ],
+    "upscale_models": [
+      "upscale_models",
+      "ESRGAN"
+    ],
+    "model_patches": [
+      "model_patches"
+    ],
+    "ultralytics_bbox": [
+      "ultralytics/bbox"
+    ],
+    "ultralytics_segm": [
+      "ultralytics/segm"
+    ],
+    "capgen": [
+      "capgen"
+    ]
+  },
+  "customNodes": [
+    {
+      "name": "ComfyUI-Anima-Remap",
+      "repo": "https://github.com/shin131002/ComfyUI-Anima-Remap.git",
+      "sha": "ad6a2c4af587b434f452932a0b1cb67199dcbdc5"
+    },
+    {
+      "name": "ComfyUI-Impact-Pack",
+      "repo": "https://github.com/ltdrdata/ComfyUI-Impact-Pack.git",
+      "sha": "eace4a9059908330936c6514f35f5e0c84935394",
+      "requirements": "requirements.txt"
+    },
+    {
+      "name": "ComfyUI-Impact-Subpack",
+      "repo": "https://github.com/ltdrdata/ComfyUI-Impact-Subpack.git",
+      "sha": "50c7b71a6a224734cc9b21963c6d1926816a97f1",
+      "requirements": "requirements.txt"
+    },
+    {
+      "name": "ComfyUI-Krea2-Anime-Capgen",
+      "repo": "https://github.com/ricecake000/ComfyUI-Krea2-Anime-Capgen.git",
+      "sha": "9f070fc75ef70eb014b0013344ffa2e3d9138c52"
+    },
+    {
+      "name": "HaDeS-Anima-Suite",
+      "repo": "https://github.com/Devildonia/HaDeS-Anima-Suite.git",
+      "sha": "3c0a60363fab44828270128f6180e9066342c904"
+    },
+    {
+      "name": "RES4LYF",
+      "repo": "https://github.com/ClownsharkBatwing/RES4LYF.git",
+      "sha": "cb2c312d979b3ab4aaca97a3b70f892f4be554f4",
+      "requirements": "requirements.txt"
+    },
+    {
+      "name": "comfyui-autocomplete-plus-plus-plus",
+      "repo": "https://github.com/TwinkleStarDust/comfyui-autocomplete-plus-plus-plus.git",
+      "sha": "b3f316c5cf2e2c1c7cbf2b51e2a875c784f2144f",
+      "optional": true
+    },
+    {
+      "name": "comfyui-rs-multicharacter-sampler",
+      "repo": "https://github.com/raspie10032/ComfyUI_RS_MultiCharacter_Sampler.git",
+      "sha": "721d57ab98e80dc6854d4f49758bc9c456bb925c",
+      "patchedBy": "patches/comfyui-rs-multicharacter-sampler/apply.py"
+    }
+  ],
+  "yugangNodes": {
+    "repo": "git@github.com:mhbzhy-lost/yugang-comfyui-nodes.git",
+    "httpsRepo": "https://github.com/mhbzhy-lost/yugang-comfyui-nodes.git",
+    "sha": "77d5b985463ac1b6844777d76df1092733ea4ac8",
+    "dirs": [
+      "yugang_pose_layout",
+      "yugang_composition",
+      "yugang_study_support"
+    ]
+  },
+  "requiredClassTypes": [
+    "AnimaLoRARemapTagLoader",
+    "CLIPLoader",
+    "CLIPTextEncode",
+    "EmptyImage",
+    "EmptyLatentImage",
+    "EmptySD3LatentImage",
+    "FaceDetailer",
+    "HaDeSAnimaAttentionGuidance",
+    "ImageScaleBy",
+    "ImageUpscaleWithModel",
+    "KSampler",
+    "KSamplerAdvanced",
+    "Krea2AnimeCapgen",
+    "LoadImage",
+    "LoraLoader",
+    "ModelSamplingAuraFlow",
+    "ModelSamplingFlux",
+    "PreviewImage",
+    "RSMultiCharacterFinalize",
+    "RSMultiCharacterInteraction",
+    "RSMultiCharacterLoRA",
+    "RSMultiCharacterMask",
+    "RSMultiCharacterPose3D",
+    "RSMultiCharacterPosition",
+    "RSMultiCharacterPrompt",
+    "RSMultiCharacterSampler",
+    "SEGSRangeFilterDetailerHookProvider",
+    "SaveImage",
+    "TextEncodeQwenImage21",
+    "UNETLoader",
+    "UltralyticsDetectorProvider",
+    "UpscaleModelLoader",
+    "VAEDecode",
+    "VAEEncode",
+    "VAELoader",
+    "YugangPoseLayout",
+    "YugangStudyCameraProject",
+    "YugangStudyMetadata"
+  ],
+  "requiredNodeEnums": {
+    "CLIPLoader": {
+      "type": [
+        "krea2",
+        "qwen_image",
+        "stable_diffusion"
+      ]
+    },
+    "KSampler": {
+      "sampler_name": [
+        "dpmpp_2m",
+        "er_sde",
+        "euler",
+        "euler_ancestral",
+        "res_2s"
+      ],
+      "scheduler": [
+        "beta57",
+        "normal",
+        "sgm_uniform",
+        "simple"
+      ]
+    }
+  },
+  "requiredModels": {
+    "UNETLoader": [
+      "2.9V8.safetensors",
+      "DeltaMix 3.8B V8.safetensors",
+      "DeltaMix 3.8B V9.safetensors",
+      "HoocH_Hentai_v20.safetensors",
+      "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors",
+      "NovaAnimeAMV70.safetensors",
+      "krea2_anime_tuned_raw_fp8_scaled.safetensors",
+      "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
+      "oneObsessionAnima_v40.safetensors",
+      "qwen_image_2.1_bf16.safetensors",
+      "qwen_image_2.1_turbo_int8_convrot.safetensors"
+    ],
+    "CLIPLoader": [
+      "qwen3vl_4b_fp8_scaled.safetensors",
+      "qwen3vl_8b_int8_convrot.safetensors",
+      "qwen_3_06b_base.safetensors"
+    ],
+    "VAELoader": [
+      "qwen_image_2.1_vae_bf16.safetensors",
+      "qwen_image_vae.safetensors"
+    ],
+    "UpscaleModelLoader": [
+      "4x-AnimeSharp.safetensors"
+    ],
+    "UltralyticsDetectorProvider": [
+      "bbox/face_yolov8m.pt"
+    ]
+  }
+}
