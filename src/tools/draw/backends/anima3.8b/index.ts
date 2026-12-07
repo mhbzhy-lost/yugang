@@ -125,8 +125,8 @@ function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, n
 
 /** 作者推荐质量词：仅在 request.qualityBoost === true 时追加在所有正向词最末尾（promptProfile.qualityBoostPrefix 可覆写），绝不前置。 */
 export const ANIMA38B_QUALITY_BOOST_PREFIX = "masterpiece, best quality, absurdres, score_7";
-/** V8 默认头部二次元域锚点（带括号）；promptProfile.qualityPrefix 显式传 "" 时可关闭。 */
-const DEFAULT_QUALITY_PREFIX = "(official art, illustration, anime)";
+/** V8 默认头部二次元域锚点（带权重括号）；promptProfile.qualityPrefix 显式传 "" 时可关闭。 */
+const DEFAULT_QUALITY_PREFIX = "(official art, illustration, anime, :1.3)";
 
 /** 正向开头质量前缀：只认 promptProfile.qualityPrefix，与 qualityBoost 无关（V8 不再前置质量词）。 */
 function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
