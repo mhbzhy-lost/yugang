@@ -1,0 +1,51 @@
+{
+  "description": "为 /draw-direct 直通画图挑选角色 LoRA、服装、画风、比例、底模与档位；不含任何 prompt 字段，提示词由主人直给",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "character": {
+        "type": "string",
+        "description": "可选：单人角色 LoRA key（必须来自系统提示角色清单；主人未点名内置角色时省略）"
+      },
+      "outfit": {
+        "type": "string",
+        "description": "可选：character 的服装 / 形态名（填系统提示目录里列出的服装名或别名），宿主自动机械注入该套完整服装触发词；必须与 character 搭配"
+      },
+      "style": {
+        "type": "string",
+        "description": "可选：画风 LoRA key（仅主人明确要求对应画风时填）"
+      },
+      "ratio": {
+        "type": "string",
+        "enum": ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:21"],
+        "description": "画面宽高比，默认 3:4；9:21 为手机竖屏壁纸；主人未提及比例时省略"
+      },
+      "model": {
+        "type": "string",
+        "enum": [
+          "DeltaMix 3.8B V8",
+          "DeltaMix 3.8B V9",
+          "Anima DeltaMix 2.9B V8",
+          "MiaoMiao_Anima_LH3D2.9B_1.0",
+          "NovaAnimeAMV70",
+          "HoocH_Hentai_v20",
+          "oneObsessionAnima_v40"
+        ],
+        "description": "可选：Anima 族底模，主人未指定时省略（默认 DeltaMix 3.8B V8）"
+      },
+      "fast": {
+        "type": "boolean",
+        "description": "快速模式：主人说「快速 / 快点 / 低清草稿」时传 true；与 hd 互斥"
+      },
+      "hd": {
+        "type": "boolean",
+        "description": "高清放大：主人说「高清 / 大图 / 放大 / 壁纸级」时传 true；与 fast 互斥"
+      },
+      "quality_boost": {
+        "type": "boolean",
+        "description": "质量词开关（默认不传）：仅当主人明确说「添加质量词 / 加上质量词 / 开质量词 / 用作者质量词」时传 true，DeltaMix 3.8B V8/V9 前置作者推荐质量起手词"
+      }
+    },
+    "additionalProperties": false
+  }
+}

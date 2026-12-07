@@ -144,6 +144,39 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   assert.ok(files.includes("drawer.md"), "auditPrompts 缺少 drawer.md");
   assert.ok(files.includes("drawer-retry.md"), "auditPrompts 缺少 drawer-retry.md");
   assert.ok(files.includes("drawer-tool.json"), "auditPrompts 缺少 drawer-tool.json");
+  assert.ok(files.includes("draw-direct-llm.md"), "auditPrompts 缺少 draw-direct-llm.md");
+  assert.ok(files.includes("draw-direct-tool.json"), "auditPrompts 缺少 draw-direct-tool.json");
+});
+
+test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含 prompt / characters", () => {
+  const prompts = loadPrompts(PROMPTS);
+  assert.match(prompts.drawDirectLlm, /参数选择器/);
+  assert.match(prompts.drawDirectLlm, /\{\{models\}\}/);
+  assert.match(prompts.drawDirectLlm, /\{\{characters\}\}/);
+  assert.match(prompts.drawDirectLlm, /\{\{styles\}\}/);
+  assert.match(prompts.drawDirectLlm, /绝不编写 prompt/);
+
+  const schema = prompts.drawDirectToolSchema as {
+    description?: string;
+    parameters?: { properties?: Record<string, unknown>; required?: string[] };
+  };
+  assert.ok(schema && typeof schema.description === "string" && schema.description.length > 0);
+  const props = schema.parameters?.properties ?? {};
+  assert.deepEqual(Object.keys(props).sort(), ["character", "fast", "hd", "model", "outfit", "quality_boost", "ratio", "style"]);
+  for (const forbidden of ["prompt", "characters", "ref", "layout", "framing", "spacing", "placement"]) {
+    assert.equal(Object.hasOwn(props, forbidden), false, `/draw-direct Schema 不得包含 ${forbidden}`);
+  }
+  assert.equal((schema.parameters?.required ?? []).includes("prompt"), false);
+  const expectedAnimaModels = [...DRAW_MODELS.values()]
+    .filter((spec) => getDrawBackend(spec.backendId)?.loraFamily === "anima")
+    .map((spec) => spec.key);
+  assert.deepEqual((props.model as { enum?: string[] }).enum, expectedAnimaModels);
+  assert.deepEqual((props.ratio as { enum?: string[] }).enum, ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:21"]);
+  // 渲染一遍确认模板变量齐全（缺变量会抛错）
+  const rendered = renderTemplate(prompts.drawDirectLlm, { models: "- m", characters: "- c", styles: "- s" });
+  assert.doesNotMatch(rendered, /\{\{/);
+  // 用法文案已定义（死文案由上面的死文案测试统一守卫）
+  assert.match(prompts.messages["cmd_draw_direct_usage"], /pos:/);
 });
 
 test("云端专职画图 Agent 提示词与工具 Schema 覆盖全底模", () => {

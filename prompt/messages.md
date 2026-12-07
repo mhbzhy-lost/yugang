@@ -230,4 +230,5 @@ cmd_draw_llm_unreachable: 本地画图模型服务不可达，请检查 llama-se
 cmd_draw_llm_timeout: 本地画图模型响应超时，请稍后重试。
 cmd_draw_invalid_args: 本地画图模型未能生成合法的 Anima 画图参数，请换种描述或 /draw reset 后重试。
 cmd_draw_comfy_failed: 本地 ComfyUI 出图失败，请查看鱼日志排查。
+cmd_draw_direct_usage: 用法：/draw-direct [角色/服装/画风/比例/底模/快速/高清 等中文参数，可选] pos: <英文正向提示词> [neg: <英文负向提示词>]；提示词由你直给、本地模型只挑参数，pos: 必填，neg: 可选，支持中英文冒号与多行。
 cmd_meta_usage: 请引用一张 PNG 图片发 /meta，或发 PNG 图时附带 /meta，即可直接提取正向 prompt（不经过主模型）。

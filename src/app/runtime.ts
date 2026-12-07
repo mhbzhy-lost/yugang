@@ -23,7 +23,14 @@ import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } fr
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled, formatPngMetadata, readLookImage, splitOutboundText } from "../tools/look/tool.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
-import { drawCommandAllowed, parseDrawCommand, runLocalDrawCommand, scrubRecentMessageFromMaps } from "./local-draw-command.ts";
+import {
+  drawCommandAllowed,
+  parseDrawCommand,
+  parseDrawDirectCommand,
+  runLocalDrawCommand,
+  runLocalDrawDirectCommand,
+  scrubRecentMessageFromMaps,
+} from "./local-draw-command.ts";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ConversationBusy, type Conversation, type ConversationId, type EntryId, type SettledSubmissionRecord } from "@earendil-works/pi-durable";
 import { openFish, SentmapDoc, type Fish, type GroupProfile } from "../harness.ts";
@@ -2007,6 +2014,78 @@ async function handleCommand(msg: IncomingMessage, bypass?: ReturnType<typeof sp
   }
   if (!isMaster) return null;
   const conv = await conversationFor(msg.chatKey); // 切换前先定回执落点
+  // /draw-direct 直通画图（仅主人：上面 isMaster 闸已拦截非主人，非主人静默忽略且不剔除 recent）：
+  // prompt 由主人直给、闸前直通本地 Anima 链路，本地轻量 LLM 只按前置参数挑 LoRA / 比例 / 底模 / 档位；
+  // 与 /draw 共用同一单飞锁（defaultInFlightChats）、热开关、进度回执、落盘与 outbox 发图。
+  const drawDirectCommand = parseDrawDirectCommand(msg.text);
+  if (drawDirectCommand) {
+    scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+    const cmdKey = String(msg.messageId ?? Date.now());
+    const sentStages = new Set<string>();
+    const drawResult = await runLocalDrawDirectCommand(
+      {
+        mediaRoot: config.mediaRoot,
+        prompts: fish.prompts,
+        drawEnabled: () => fishConfig().config.drawEnabled !== false,
+        drawBackend: () => fishConfig().config.drawBackend,
+        comfyUrl: process.env.COMFYUI_URL,
+        localDrawLlmUrl: process.env.LOCAL_DRAW_LLM_URL,
+        onWorking: (variant) => {
+          if (drawRemoteAbort.signal.aborted) return;
+          const workText = workingTextOf(variant);
+          if (!workText) return;
+          void fish.enqueue(conv.id, { items: [workText], at: Date.now(), key: `cmd-draw-direct-work:${cmdKey}` })
+            .then(() => drainLoop())
+            .catch((error: unknown) => console.error("[fish] /draw-direct working drain failed", error instanceof Error ? error.message : error));
+        },
+        onStage: (stage) => {
+          if (drawRemoteAbort.signal.aborted || sentStages.has(stage)) return;
+          sentStages.add(stage);
+          const stageText = drawStageTextOf(stage);
+          if (!stageText) return;
+          void fish.enqueue(conv.id, { items: [stageText], at: Date.now(), key: `cmd-draw-direct-stage:${cmdKey}:${stage}` })
+            .then(() => drainLoop())
+            .catch((error: unknown) => console.error("[fish] /draw-direct stage drain failed", error instanceof Error ? error.message : error));
+        },
+        signal: drawRemoteAbort.signal,
+      },
+      {
+        chatKey: msg.chatKey,
+        command: drawDirectCommand,
+        bypass: bypass
+          ? {
+            ...(bypass.stash ? { bypass: bypass.stash } : {}),
+            ...(bypass.pstash ? { pbypass: bypass.pstash } : {}),
+            ...(bypass.nstash ? { nbypass: bypass.nstash } : {}),
+          }
+          : null,
+      },
+    );
+    if (drawRemoteAbort.signal.aborted) return "[draw-aborted]";
+    if (drawResult.media && !drawResult.text) {
+      await fish.enqueue(conv.id, {
+        items: [],
+        media: drawResult.media,
+        quote: false,
+        ...(msg.messageId !== undefined ? { quoteId: msg.messageId } : {}),
+        at: Date.now(),
+        key: `cmd-draw-direct:${msg.messageId ?? Date.now()}`,
+      });
+      await drainLoop();
+      return "[draw]";
+    }
+    const replyText = drawResult.text ?? "";
+    await fish.enqueue(conv.id, {
+      items: [replyText],
+      quote: true,
+      quoteId: msg.messageId,
+      quoteForce: true,
+      at: Date.now(),
+      key: `cmd-draw-direct:${msg.messageId ?? Date.now()}`,
+    });
+    await drainLoop();
+    return replyText;
+  }
   // /meta 机械命令（仅主人，闸前纯本地提取 PNG 正向 prompt，不进云端主模型、零 base64 注入）：
   if (isMetaCmd) {
     scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);

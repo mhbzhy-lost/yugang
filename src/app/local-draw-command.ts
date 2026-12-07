@@ -1,4 +1,8 @@
-/** /draw 机械命令解析与执行器（主人与 DRAW_GROUPS 白名单群可用；本地轻量 LLM → Anima ComfyUI，出图直接返回 media）。 */
+/**
+ * /draw 与 /draw-direct 机械命令解析与执行器（出图直接返回 media）：
+ * - /draw：主人与 DRAW_GROUPS 白名单群可用，本地轻量 LLM 把中文描述规划为 Anima 参数，带分会话增量上下文；
+ * - /draw-direct：仅主人，prompt 由主人直给，本地 LLM 只按前置参数挑 LoRA / 比例 / 底模 / 档位（无状态）。
+ */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,8 +14,10 @@ import {
   LocalDrawSessionStore,
   localDrawLlmUrl as normalizeLlmUrl,
   planLocalDraw,
+  planLocalDrawDirect,
+  type LocalDrawPlanResult,
 } from "../tools/draw/local-llm.ts";
-import { buildDrawGraph } from "../tools/draw/prepare.ts";
+import { buildDrawGraph, type ResolvedDrawRequest } from "../tools/draw/prepare.ts";
 
 export type DrawCommand =
   | { kind: "usage" }
@@ -76,6 +82,50 @@ export function parseDrawCommand(raw: string): DrawCommand | null {
   return { kind: "draw", text: body };
 }
 
+export type DrawDirectCommand =
+  | { kind: "usage" }
+  | { kind: "draw-direct"; header: string; pos: string; neg?: string };
+
+const DRAW_DIRECT_MARKER_RE = /(^|[\s\u3000])(pos|neg)\s*[:：]/gi;
+
+/**
+ * 解析 /draw-direct 机械命令（仅主人）：
+ * - 大小写不敏感，命令名后须为空白或结束（不误匹配 /draw-directx，也不与 /draw 冲突）；
+ * - 格式：`/draw-direct [前置参数] pos: <正向> [neg: <负向>]`，`pos:` / `neg:` 支持中英文冒号、任意先后顺序、多行；
+ * - 标记前必须是行首或空白边界，避免误切英文单词内的 `compose:`；
+ * - 空命令体或 `pos:` 缺失 / 为空 → usage。
+ */
+export function parseDrawDirectCommand(raw: string): DrawDirectCommand | null {
+  const match = /^\/draw-direct(?=$|[\s\u3000])([\s\S]*)$/i.exec(raw);
+  if (!match) return null;
+  const body = match[1];
+  const markers: Array<{ key: "pos" | "neg"; start: number; valueStart: number }> = [];
+  for (const m of body.matchAll(DRAW_DIRECT_MARKER_RE)) {
+    markers.push({
+      key: m[2].toLowerCase() as "pos" | "neg",
+      start: m.index + m[1].length,
+      valueStart: m.index + m[0].length,
+    });
+  }
+  if (markers.length === 0) return { kind: "usage" };
+  const header = body.slice(0, markers[0].start).replace(/^[\s\u3000]+|[\s\u3000]+$/g, "");
+  const values: Record<"pos" | "neg", string> = { pos: "", neg: "" };
+  for (const [i, marker] of markers.entries()) {
+    const end = i + 1 < markers.length ? markers[i + 1].start : body.length;
+    const value = body.slice(marker.valueStart, end).replace(/^[\s\u3000]+|[\s\u3000]+$/g, "");
+    // 同一标记重复出现时以首次为准，后续同名标记并入其值尾部，不静默丢弃主人原文
+    values[marker.key] = values[marker.key] ? `${values[marker.key]}\n${value}` : value;
+  }
+  if (!values.pos) return { kind: "usage" };
+  const neg = values.neg.trim();
+  return {
+    kind: "draw-direct",
+    header,
+    pos: values.pos,
+    ...(neg ? { neg } : {}),
+  };
+}
+
 export interface LocalDrawCommandDeps {
   mediaRoot: string;
   prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages">;
@@ -104,6 +154,7 @@ export interface LocalDrawCommandResult {
 const defaultInFlightChats = new Set<string>();
 
 class DrawDisabledBeforeSubmitError extends Error {}
+class LocalDrawUnconfiguredError extends Error {}
 
 export interface LocalDrawBypass {
   readonly bypass?: string;
@@ -111,36 +162,38 @@ export interface LocalDrawBypass {
   readonly nbypass?: string;
 }
 
-export async function runLocalDrawCommand(
-  deps: LocalDrawCommandDeps,
-  ctx: { chatKey: string; sessionKey?: string; command: DrawCommand; bypass?: LocalDrawBypass | null },
-): Promise<LocalDrawCommandResult> {
+/** 出图管线不依赖 /draw 的增量上下文 store，/draw-direct 复用时省略并收窄到直通提示词字段。 */
+export type LocalDrawDirectCommandDeps = Omit<LocalDrawCommandDeps, "store" | "prompts"> & {
+  prompts: Pick<PromptSet, "drawDirectLlm" | "drawLlmRetry" | "drawDirectToolSchema" | "messages">;
+};
+
+export interface LocalDrawPipelineContext {
+  chatKey: string;
+  /** 端点校验与在途检查通过后才调用（保持与 /draw 相同的锁内规划时序）。 */
+  plan: () => Promise<{ resolved: ResolvedDrawRequest }>;
+  bypass?: LocalDrawBypass | null;
+  /** 出图落盘成功后的钩子（/draw 用它回写增量上下文；/draw-direct 无状态不传）。 */
+  onSuccess?: () => void;
+  logLabel: string;
+}
+
+/** /draw 与 /draw-direct 共用的出图管线：端点校验 → 群级单飞 → 规划 → runExclusive → 落盘 → 分类回执。 */
+async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: LocalDrawPipelineContext): Promise<LocalDrawCommandResult> {
   const messages = deps.prompts.messages;
   const log = deps.log ?? ((m: string) => console.error(m));
-  const sessionKey = ctx.sessionKey ?? ctx.chatKey;
-
-  if (ctx.command.kind === "usage") {
-    return { text: messages["cmd_draw_usage"] ?? "用法：/draw <画面描述>；/draw reset 清空上下文" };
-  }
-  if (ctx.command.kind === "reset") {
-    deps.store.reset(sessionKey);
-    return { text: messages["cmd_draw_reset"] ?? "已清空当前会话的 /draw 画图上下文。" };
-  }
 
   if (!deps.drawEnabled()) {
     return { text: messages["cmd_draw_disabled"] ?? "本地画图已关闭。" };
   }
 
   let comfyEndpoint: string;
-  let llmEndpoint: string;
   try {
-    if (!deps.comfyUrl?.trim() || !deps.localDrawLlmUrl?.trim()) {
+    if (!deps.comfyUrl?.trim()) {
       return { text: messages["cmd_draw_unconfigured"] ?? "未配置本地画图服务。" };
     }
     comfyEndpoint = normalizeComfyUrl(deps.comfyUrl.trim());
-    llmEndpoint = normalizeLlmUrl(deps.localDrawLlmUrl.trim());
   } catch (err) {
-    log(`[fish] /draw invalid endpoint: ${err instanceof Error ? err.message : String(err)}`);
+    log(`[fish] ${ctx.logLabel} invalid endpoint: ${err instanceof Error ? err.message : String(err)}`);
     return { text: messages["cmd_draw_unconfigured"] ?? "未配置本地画图服务。" };
   }
 
@@ -151,17 +204,7 @@ export async function runLocalDrawCommand(
   inFlight.add(ctx.chatKey);
 
   try {
-    const plan = await planLocalDraw({
-      chatKey: sessionKey,
-      userText: ctx.command.text,
-      llmUrl: llmEndpoint,
-      prompts: deps.prompts,
-      drawBackend: deps.drawBackend,
-      drawBackends: deps.drawBackends,
-      store: deps.store,
-      fetchImpl: deps.fetchImpl,
-      signal: deps.signal,
-    });
+    const plan = await ctx.plan();
 
     if (!deps.drawEnabled()) {
       return { text: messages["cmd_draw_disabled"] ?? "本地画图已关闭。" };
@@ -207,9 +250,7 @@ export async function runLocalDrawCommand(
     const file = `${Date.now()}-${randomUUID()}.png`;
     writeFileSync(join(dir, file), png, { flag: "wx" });
 
-    // 仅在出图成功且 generation 未被并发 reset 推进时落库增量上下文
-    deps.store.append(sessionKey, { user: ctx.command.text, argsJson: plan.argsJson, at: Date.now() }, plan.generation);
-
+    ctx.onSuccess?.();
     return { media: `gen/${file}` };
   } catch (err) {
     if (err instanceof DrawDisabledBeforeSubmitError) {
@@ -218,16 +259,108 @@ export async function runLocalDrawCommand(
     if (err instanceof ComfyBusy) {
       return { text: messages["cmd_draw_busy"] ?? "当前已有画图任务进行中。" };
     }
+    if (err instanceof LocalDrawUnconfiguredError) {
+      return { text: messages["cmd_draw_unconfigured"] ?? "未配置本地画图服务。" };
+    }
     if (err instanceof LocalDrawLlmError) {
-      log(`[fish] /draw llm failed (${err.code}): ${err.message}`);
+      log(`[fish] ${ctx.logLabel} llm failed (${err.code}): ${err.message}`);
       if (err.code === "unreachable") return { text: messages["cmd_draw_llm_unreachable"] ?? "本地画图模型不可达。" };
       if (err.code === "timeout") return { text: messages["cmd_draw_llm_timeout"] ?? "本地画图模型超时。" };
       if (err.code === "invalid_args") return { text: messages["cmd_draw_invalid_args"] ?? "本地画图模型未能生成合法参数。" };
       return { text: messages["cmd_draw_llm_unreachable"] ?? "本地画图模型调用失败。" };
     }
-    log(`[fish] /draw comfy failed: ${err instanceof Error ? err.message : String(err)}`);
+    log(`[fish] ${ctx.logLabel} comfy failed: ${err instanceof Error ? err.message : String(err)}`);
     return { text: messages["cmd_draw_comfy_failed"] ?? "本地 ComfyUI 出图失败。" };
   } finally {
     inFlight.delete(ctx.chatKey);
   }
+}
+
+export async function runLocalDrawCommand(
+  deps: LocalDrawCommandDeps,
+  ctx: { chatKey: string; sessionKey?: string; command: DrawCommand; bypass?: LocalDrawBypass | null },
+): Promise<LocalDrawCommandResult> {
+  const messages = deps.prompts.messages;
+  const sessionKey = ctx.sessionKey ?? ctx.chatKey;
+
+  if (ctx.command.kind === "usage") {
+    return { text: messages["cmd_draw_usage"] ?? "用法：/draw <画面描述>；/draw reset 清空上下文" };
+  }
+  if (ctx.command.kind === "reset") {
+    deps.store.reset(sessionKey);
+    return { text: messages["cmd_draw_reset"] ?? "已清空当前会话的 /draw 画图上下文。" };
+  }
+
+  let plan: LocalDrawPlanResult | undefined;
+  return runLocalDrawPipeline(deps, {
+    chatKey: ctx.chatKey,
+    logLabel: "/draw",
+    bypass: ctx.bypass,
+    plan: async () => {
+      const llmEndpoint = normalizeLlmUrl(requireLlmUrl(deps));
+      const planned = await planLocalDraw({
+        chatKey: sessionKey,
+        userText: ctx.command.text,
+        llmUrl: llmEndpoint,
+        prompts: deps.prompts,
+        drawBackend: deps.drawBackend,
+        drawBackends: deps.drawBackends,
+        store: deps.store,
+        fetchImpl: deps.fetchImpl,
+        signal: deps.signal,
+      });
+      plan = planned;
+      return planned;
+    },
+    onSuccess: () => {
+      // 仅在出图成功且 generation 未被并发 reset 推进时落库增量上下文
+      if (plan) deps.store.append(sessionKey, { user: ctx.command.text, argsJson: plan.argsJson, at: Date.now() }, plan.generation);
+    },
+  });
+}
+
+function requireLlmUrl(deps: LocalDrawCommandDeps): string {
+  const url = deps.localDrawLlmUrl?.trim();
+  if (!url) throw new LocalDrawUnconfiguredError();
+  return url;
+}
+
+/** /draw-direct（仅主人）：prompt 直给，neg 经 nbypass 追加在底模 negativeBaseline 之后（与全局 bypass.nstash 逗号合并）；无状态，不写 /draw 历史。 */
+export async function runLocalDrawDirectCommand(
+  deps: LocalDrawDirectCommandDeps,
+  ctx: { chatKey: string; command: DrawDirectCommand; bypass?: LocalDrawBypass | null },
+): Promise<LocalDrawCommandResult> {
+  if (ctx.command.kind === "usage") {
+    return { text: deps.prompts.messages["cmd_draw_direct_usage"] ?? "用法：/draw-direct pos: <正向提示词> [neg: <负向提示词>]" };
+  }
+  const stash = ctx.bypass?.nbypass?.trim() ?? "";
+  const neg = ctx.command.neg?.trim() ?? "";
+  const nbypass = [stash, neg].filter(Boolean).join(", ");
+  return runLocalDrawPipeline(deps, {
+    chatKey: ctx.chatKey,
+    logLabel: "/draw-direct",
+    bypass: ctx.bypass
+      ? {
+        ...(ctx.bypass.bypass !== undefined ? { bypass: ctx.bypass.bypass } : {}),
+        ...(ctx.bypass.pbypass !== undefined ? { pbypass: ctx.bypass.pbypass } : {}),
+        ...(nbypass ? { nbypass } : {}),
+      }
+      : (nbypass ? { nbypass } : null),
+    plan: async () => {
+      // header 非空才需要本地 LLM；未配 LLM 时与 /draw 一样回 unconfigured（header 为空则零延迟直出，不因未配 LLM 而拒绝）
+      if (ctx.command.header && !deps.localDrawLlmUrl?.trim()) throw new LocalDrawUnconfiguredError();
+      return planLocalDrawDirect(
+        {
+          header: ctx.command.header,
+          llmUrl: deps.localDrawLlmUrl ?? "",
+          prompts: deps.prompts,
+          drawBackend: deps.drawBackend,
+          drawBackends: deps.drawBackends,
+          fetchImpl: deps.fetchImpl,
+          signal: deps.signal,
+        },
+        { pos: ctx.command.pos },
+      );
+    },
+  });
 }

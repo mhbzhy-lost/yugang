@@ -41,6 +41,8 @@ export interface DrawArgs {
 export interface ValidateDrawArgsOptions {
   /** false 时显式禁止 ref 改图参数（如 /draw 机械命令）；默认 true。 */
   allowRef?: boolean;
+  /** prompt 字数上限，缺省 1000；/draw-direct 直通词放宽到 4000。 */
+  maxPromptLength?: number;
 }
 
 export interface ResolveDrawOptions extends ValidateDrawArgsOptions {
@@ -92,7 +94,7 @@ export function validateDrawArgs(
   opts: ValidateDrawArgsOptions = {},
 ): { positive: string } {
   const positive = typeof args.prompt === "string" ? args.prompt.trim() : "";
-  if (typeof args.prompt !== "string" || positive.length > 1000) {
+  if (typeof args.prompt !== "string" || positive.length > (opts.maxPromptLength ?? 1000)) {
     throw new Error(messages["draw_prompt"] ?? "draw_prompt");
   }
   if (args.hd !== undefined && typeof args.hd !== "boolean") {
@@ -167,7 +169,7 @@ export function validateDrawArgs(
 /** 完整解析并校验画图请求（模型/后端/能力/比例/角色/画风），不执行网络与锁操作。 */
 export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): ResolvedDrawRequest {
   const { messages } = opts;
-  const { positive } = validateDrawArgs(args, messages, { allowRef: opts.allowRef });
+  const { positive } = validateDrawArgs(args, messages, { allowRef: opts.allowRef, maxPromptLength: opts.maxPromptLength });
 
   let backendId: string;
   let modelFile: string | undefined;

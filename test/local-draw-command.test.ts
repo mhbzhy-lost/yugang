@@ -7,7 +7,14 @@ import { fileURLToPath } from "node:url";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { runExclusive } from "../src/tools/draw/engine.ts";
 import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
-import { drawCommandAllowed, parseDrawCommand, runLocalDrawCommand, scrubRecentMessageFromMaps } from "../src/app/local-draw-command.ts";
+import {
+  drawCommandAllowed,
+  parseDrawCommand,
+  parseDrawDirectCommand,
+  runLocalDrawCommand,
+  runLocalDrawDirectCommand,
+  scrubRecentMessageFromMaps,
+} from "../src/app/local-draw-command.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = loadPrompts(join(ROOT, "prompt"));
@@ -441,4 +448,206 @@ test("runtime.ts 接线守卫：/draw 经 drawCommandAllowed 守卫（放行主�
   assert.match(src, /bypass\.stash/, "runtime.ts 必须把 splitBypass 的 stash 映射为 LocalDrawBypass.bypass");
   assert.match(src, /bypass\.pstash/, "runtime.ts 必须把 splitBypass 的 pstash 映射为 LocalDrawBypass.pbypass");
   assert.match(src, /bypass\.nstash/, "runtime.ts 必须把 splitBypass 的 nstash 映射为 LocalDrawBypass.nbypass");
+});
+
+test("parseDrawDirectCommand：命令名边界（不误匹配 /draw-directx、不与 /draw 冲突）、空体与缺 pos 回 usage", () => {
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct"), { kind: "usage" });
+  assert.deepEqual(parseDrawDirectCommand("/Draw-Direct   "), { kind: "usage" });
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct\n"), { kind: "usage" });
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct neg: blurry"), { kind: "usage" });
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct pos:    "), { kind: "usage" });
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct pos:"), { kind: "usage" });
+  assert.equal(parseDrawDirectCommand("/draw-directx pos: 1girl"), null);
+  assert.equal(parseDrawDirectCommand("/draw-direct-foo"), null);
+  assert.equal(parseDrawDirectCommand("普通消息 /draw-direct pos: 1girl"), null);
+  // 不与 /draw 冲突
+  assert.equal(parseDrawCommand("/draw-direct pos: 1girl"), null);
+  assert.equal(parseDrawDirectCommand("/draw 银发少女"), null);
+});
+
+test("parseDrawDirectCommand：中英文冒号、大小写、pos/neg 顺序互换、多行、前置 header、不误切单词内 pos:", () => {
+  // 英文冒号 + 前置 header
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct claude 16:9 高清 pos: 1girl, solo\nstanding neg: blurry, lowres"), {
+    kind: "draw-direct",
+    header: "claude 16:9 高清",
+    pos: "1girl, solo\nstanding",
+    neg: "blurry, lowres",
+  });
+  // 中文冒号 + 大小写 + 全角空格 + 顺序互换 + 多行
+  assert.deepEqual(parseDrawDirectCommand("/DRAW-DIRECT　NEG：blurry\nPOS：1girl, solo"), {
+    kind: "draw-direct",
+    header: "",
+    pos: "1girl, solo",
+    neg: "blurry",
+  });
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct Pos: 1girl"), { kind: "draw-direct", header: "", pos: "1girl" });
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct Pos : 1girl"), { kind: "draw-direct", header: "", pos: "1girl" });
+  // 无 header、仅 pos
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct\npos: 1girl, solo\nlong hair"), { kind: "draw-direct", header: "", pos: "1girl, solo\nlong hair" });
+  // 单词内部的 pos: 不算标记（前面无空白边界），只有行首/空白后的 neg: 是标记
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct pos: 1girl, from a compose: perspective neg: blurry"), {
+    kind: "draw-direct",
+    header: "",
+    pos: "1girl, from a compose: perspective",
+    neg: "blurry",
+  });
+  // 标记前是标点也不算边界
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct pos: (decompose: x)"), { kind: "draw-direct", header: "", pos: "(decompose: x)" });
+  // pos 后面的 neg 为空 → 省略 neg
+  assert.deepEqual(parseDrawDirectCommand("/draw-direct pos: 1girl neg:"), { kind: "draw-direct", header: "", pos: "1girl" });
+});
+
+function directDeps(overrides: Partial<Parameters<typeof runLocalDrawDirectCommand>[0]> = {}) {
+  return {
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-ldraw-direct-")),
+    prompts: PROMPTS,
+    drawEnabled: () => true,
+    comfyUrl: "http://127.0.0.1:18190",
+    localDrawLlmUrl: "http://127.0.0.1:8895",
+    ...overrides,
+  };
+}
+
+test("runLocalDrawDirectCommand：usage / 热关 / 未配 comfy / 未配 LLM 时空 header 仍可直出", async () => {
+  const rUsage = await runLocalDrawDirectCommand(directDeps({ drawEnabled: () => false }), {
+    chatKey: "c-usage",
+    command: { kind: "usage" },
+  });
+  assert.equal(rUsage.text, PROMPTS.messages["cmd_draw_direct_usage"]);
+
+  const rDisabled = await runLocalDrawDirectCommand(directDeps({ drawEnabled: () => false }), {
+    chatKey: "c-disabled",
+    command: { kind: "draw-direct", header: "", pos: "1girl" },
+  });
+  assert.equal(rDisabled.text, PROMPTS.messages["cmd_draw_disabled"]);
+
+  const rNoComfy = await runLocalDrawDirectCommand(directDeps({ comfyUrl: undefined }), {
+    chatKey: "c-nocomfy",
+    command: { kind: "draw-direct", header: "", pos: "1girl" },
+  });
+  assert.equal(rNoComfy.text, PROMPTS.messages["cmd_draw_unconfigured"]);
+
+  // header 非空却未配 LLM → unconfigured
+  const rNoLlm = await runLocalDrawDirectCommand(directDeps({ localDrawLlmUrl: undefined }), {
+    chatKey: "c-nollm",
+    command: { kind: "draw-direct", header: "claude", pos: "1girl" },
+  });
+  assert.equal(rNoLlm.text, PROMPTS.messages["cmd_draw_unconfigured"]);
+
+  // header 为空 → 不需要 LLM，零 fetch 直出
+  let fetchCalls = 0;
+  const rNoHeader = await runLocalDrawDirectCommand(
+    directDeps({
+      localDrawLlmUrl: undefined,
+      fetchImpl: async () => {
+        fetchCalls += 1;
+        return okToolResponse({});
+      },
+      drawExec: async () => FAKE_PNG,
+    }),
+    { chatKey: "c-noheader", command: { kind: "draw-direct", header: "", pos: "1girl, solo" } },
+  );
+  assert.equal(fetchCalls, 0);
+  assert.match(rNoHeader.media ?? "", /^gen\/.+\.png$/);
+});
+
+test("runLocalDrawDirectCommand：neg 经 nbypass 追加在 negativeBaseline 之后并保留 V8 头部锚点；pos 直通、header 选参注入 LoRA；不写 /draw 历史", async () => {
+  let captured = "";
+  const res = await runLocalDrawDirectCommand(
+    directDeps({
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+        assert.equal(body.messages.length, 2);
+        assert.equal(body.messages[1].content, "claude 16:9");
+        return okToolResponse({ character: "claude", ratio: "16:9" });
+      },
+      drawExec: async (_base, graph) => {
+        captured = JSON.stringify(graph);
+        return FAKE_PNG;
+      },
+    }),
+    {
+      chatKey: "c-direct",
+      command: { kind: "draw-direct", header: "claude 16:9", pos: "1girl, SECRETPOS, standing", neg: "SECRETNEG, blurry" },
+      bypass: { nbypass: "global_nstash_tag" },
+    },
+  );
+  assert.match(res.media ?? "", /^gen\/.+\.png$/);
+  const graph = JSON.parse(captured) as Record<string, { inputs?: { text?: string } }>;
+  const texts = Object.values(graph).flatMap((n) => (typeof n?.inputs?.text === "string" ? [n.inputs.text] : []));
+  const negatives = texts.filter((t) => t.includes("SECRETNEG"));
+  assert.ok(negatives.length > 0, "neg 应进入负向");
+  for (const n of negatives) {
+    assert.match(n, /global_nstash_tag, SECRETNEG, blurry/, "与全局 nstash 逗号合并且 neg 在后");
+    const idxBase = n.search(/lowres|worst quality|bad quality/i);
+    assert.ok(idxBase >= 0 && idxBase < n.indexOf("SECRETNEG"), "底模 negativeBaseline 必须保留在 neg 之前");
+  }
+  const positives = texts.filter((t) => t.includes("SECRETPOS"));
+  assert.ok(positives.length > 0);
+  for (const p of positives) {
+    assert.match(p, /\(official art, illustration, anime, :1\.3\)/, "保留 V8 默认头部锚点");
+    assert.ok(p.indexOf("(official art") < p.indexOf("SECRETPOS"), "pos 直通词在头部锚点之后");
+    assert.doesNotMatch(p, /SECRETNEG/, "neg 不得混进正向");
+  }
+  assert.equal(existsSync(join(directDeps().mediaRoot, "x")), false);
+  // 无状态：不碰 LocalDrawSessionStore（deps 根本不需要 store）
+  const store = new LocalDrawSessionStore();
+  assert.equal(store.snapshot("c-direct").turns.length, 0);
+});
+
+test("runLocalDrawDirectCommand：单飞 busy、与 /draw 共用同一 inFlightChats、报错回执不透上游原文", async () => {
+  const inFlight = new Set<string>();
+  let releaseExec!: () => void;
+  const gate = new Promise<void>((r) => { releaseExec = r; });
+  const p1 = runLocalDrawDirectCommand(
+    directDeps({ inFlightChats: inFlight, drawExec: async () => { await gate; return FAKE_PNG; } }),
+    { chatKey: "qq:private:1", command: { kind: "draw-direct", header: "", pos: "1girl" } },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  // 同 chatKey 的 /draw-direct 重入 → busy
+  const reenter = await runLocalDrawDirectCommand(
+    directDeps({ inFlightChats: inFlight }),
+    { chatKey: "qq:private:1", command: { kind: "draw-direct", header: "", pos: "1girl" } },
+  );
+  assert.equal(reenter.text, PROMPTS.messages["cmd_draw_busy"]);
+  // 同 chatKey 的 /draw 也被同一把锁挡住 → busy
+  const viaDraw = await runLocalDrawCommand(
+    { ...directDeps({ inFlightChats: inFlight }), store: new LocalDrawSessionStore() },
+    { chatKey: "qq:private:1", command: { kind: "draw", text: "银发少女" } },
+  );
+  assert.equal(viaDraw.text, PROMPTS.messages["cmd_draw_busy"]);
+  releaseExec();
+  assert.match((await p1).media ?? "", /^gen\/.+\.png$/);
+
+  const rUnreach = await runLocalDrawDirectCommand(
+    directDeps({ fetchImpl: async () => { throw new TypeError("SECRET_TOKEN_XYZ http://evil.example/leak"); } }),
+    { chatKey: "c-err", command: { kind: "draw-direct", header: "claude", pos: "1girl" } },
+  );
+  assert.equal(rUnreach.text, PROMPTS.messages["cmd_draw_llm_unreachable"]);
+  assert.doesNotMatch(rUnreach.text ?? "", /SECRET_TOKEN_XYZ|evil\.example/);
+
+  const rComfyErr = await runLocalDrawDirectCommand(
+    directDeps({ drawExec: async () => { throw new Error("INTERNAL_COMFY_STACK_LEAK"); } }),
+    { chatKey: "c-err2", command: { kind: "draw-direct", header: "", pos: "1girl" } },
+  );
+  assert.equal(rComfyErr.text, PROMPTS.messages["cmd_draw_comfy_failed"]);
+  assert.doesNotMatch(rComfyErr.text ?? "", /INTERNAL_COMFY_STACK_LEAK/);
+});
+
+test("runtime.ts 接线守卫：/draw-direct 仅在 isMaster 闸之后解析，命中后剔除 recent，且共用 /draw 的热开关 / bypass / 发图链路", () => {
+  const src = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+  const masterIdx = src.indexOf("if (!isMaster) return null;");
+  const parseIdx = src.indexOf("parseDrawDirectCommand(msg.text)");
+  const scrubIdx = src.indexOf("scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq)", parseIdx);
+  const runIdx = src.indexOf("runLocalDrawDirectCommand(", parseIdx);
+  assert.ok(parseIdx > masterIdx && masterIdx > 0, "/draw-direct 必须在 isMaster 闸之后解析（非主人静默忽略）");
+  assert.ok(scrubIdx > parseIdx && scrubIdx < runIdx, "命中 /draw-direct 后必须先 scrubRecentMessage 再执行");
+  assert.equal(src.includes("drawCommandAllowed(msg.userId, msg.groupId, config.master, config.drawGroups)", parseIdx), false, "/draw-direct 不得走 DRAW_GROUPS 白名单放行");
+  const block = src.slice(parseIdx, src.indexOf("isMetaCmd", parseIdx));
+  assert.match(block, /drawEnabled: \(\) => fishConfig\(\)\.config\.drawEnabled !== false/);
+  assert.match(block, /bypass\.nstash/);
+  assert.match(block, /media: drawResult\.media/);
+  assert.match(block, /onWorking: /);
+  assert.match(block, /onStage: /);
+  assert.match(block, /signal: drawRemoteAbort\.signal/);
 });

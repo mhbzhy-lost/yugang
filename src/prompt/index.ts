@@ -52,6 +52,10 @@ export interface PromptSet {
   drawLlmRetry: string;
   /** 本地轻量画图模型专用的 Anima draw 工具参数 Schema（来自 prompt/draw-llm-tool.json）。 */
   drawLlmToolSchema: Record<string, unknown>;
+  /** /draw-direct 直通画图的本地轻量参数选择器系统提示词（主人自写 prompt，LLM 只选参，含 {{models}}/{{characters}}/{{styles}}）。 */
+  drawDirectLlm: string;
+  /** /draw-direct 直通画图的参数 Schema（来自 prompt/draw-direct-tool.json；机械不含 prompt / characters 字段）。 */
+  drawDirectToolSchema: Record<string, unknown>;
   /** 云端专职画图 Agent 系统提示词（models.drawer；/draw 机械命令不用），含 {{models}}/{{characters}}/{{styles}}。 */
   drawer: string;
   /** 云端专职画图 Agent 参数校验失败自纠提示词（含 {{error}}）。 */
@@ -82,6 +86,8 @@ export function loadPrompts(root: string): PromptSet {
     drawLlm: read(join(root, "draw-llm.md")),
     drawLlmRetry: read(join(root, "draw-llm-retry.md")),
     drawLlmToolSchema: parseJsonObject(read(join(root, "draw-llm-tool.json")), join(root, "draw-llm-tool.json")),
+    drawDirectLlm: read(join(root, "draw-direct-llm.md")),
+    drawDirectToolSchema: parseJsonObject(read(join(root, "draw-direct-tool.json")), join(root, "draw-direct-tool.json")),
     drawer: read(join(root, "drawer.md")),
     drawerRetry: read(join(root, "drawer-retry.md")),
     drawerToolSchema: parseJsonObject(read(join(root, "drawer-tool.json")), join(root, "drawer-tool.json")),
@@ -187,6 +193,8 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "draw-llm.md",
     "draw-llm-retry.md",
     "draw-llm-tool.json",
+    "draw-direct-llm.md",
+    "draw-direct-tool.json",
     "drawer.md",
     "drawer-retry.md",
     "drawer-tool.json",

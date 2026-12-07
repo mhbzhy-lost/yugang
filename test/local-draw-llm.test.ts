@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
+import { resolveDrawRequest } from "../src/tools/draw/prepare.ts";
 import {
   LocalDrawLlmError,
   LocalDrawSessionStore,
   buildAnimaCatalogVars,
   localDrawLlmUrl,
   planLocalDraw,
+  planLocalDrawDirect,
+  pickDrawDirectArgs,
 } from "../src/tools/draw/local-llm.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -458,3 +461,153 @@ test("planLocalDraw：拦截本地 LLM 输出的占位符 prompt（如 '...'）�
   assert.equal(calls, 2);
   assert.equal(res.args.prompt, "1girl, solo, onsen, steam, warm lighting");
 });
+
+test("planLocalDrawDirect：空 header 跳过本地 LLM，零请求直出默认底模 / 3:4 / 普通档 / 无 LoRA", async () => {
+  let calls = 0;
+  const r = await planLocalDrawDirect(
+    {
+      header: "   ",
+      llmUrl: "http://127.0.0.1:8895",
+      prompts: PROMPTS,
+      fetchImpl: async () => {
+        calls += 1;
+        return okToolResponse({});
+      },
+    },
+    { pos: "1girl, solo, silver hair" },
+  );
+  assert.equal(calls, 0);
+  assert.equal(r.usedLlm, false);
+  assert.deepEqual(r.picked, {});
+  assert.equal(r.args.prompt, "1girl, solo, silver hair");
+  assert.equal(r.resolved.backend.id, "anima3.8b");
+  assert.equal(r.resolved.mode, "single");
+  assert.equal(r.resolved.isFast, false);
+  assert.equal(r.resolved.hd, false);
+  assert.equal(r.resolved.role, undefined);
+  assert.equal(r.resolved.style, undefined);
+  assert.equal([r.resolved.width, r.resolved.height].join("x"), "1152x1536");
+});
+
+test("planLocalDrawDirect：非空 header 只把 header 发给本地 LLM，pos / neg 原文绝不进入请求体", async () => {
+  const bodies: string[] = [];
+  const r = await planLocalDrawDirect(
+    {
+      header: "claude 换主装 16:9 高清",
+      llmUrl: "http://127.0.0.1:8895",
+      prompts: PROMPTS,
+      fetchImpl: async (_url, init) => {
+        bodies.push(String(init?.body));
+        return okToolResponse({ character: "claude", outfit: "[Main outfit / 正面全身]", ratio: "16:9", hd: true });
+      },
+    },
+    { pos: "1girl, SECRET_POS_XYZ, standing" },
+  );
+  assert.equal(r.usedLlm, true);
+  assert.equal(bodies.length, 1);
+  assert.doesNotMatch(bodies[0], /SECRET_POS_XYZ/, "pos 原文不得进入本地 LLM 请求（neg 根本不传进 planLocalDrawDirect）");
+  const body = JSON.parse(bodies[0]) as { messages: Array<{ role: string; content: string }>; tools: Array<{ function: { parameters: Record<string, unknown> } }> };
+  assert.equal(body.messages[0].role, "system");
+  assert.match(body.messages[0].content, /参数选择器/);
+  assert.doesNotMatch(body.messages[0].content, /\{\{/);
+  assert.deepEqual(body.messages.slice(1).map((m) => [m.role, m.content]), [["user", "claude 换主装 16:9 高清"]]);
+  const props = body.tools[0].function.parameters.properties ?? {};
+  assert.equal(Object.hasOwn(props, "prompt"), false);
+  assert.equal(Object.hasOwn(props, "characters"), false);
+  for (const k of ["character", "outfit", "style", "ratio", "model", "fast", "hd", "quality_boost"]) assert.ok(k in props, k);
+  // 参数解析与 LoRA / 词表注入
+  assert.equal(r.args.prompt, "1girl, SECRET_POS_XYZ, standing");
+  assert.equal(r.args.character, "claude");
+  assert.equal(r.args.hd, true);
+  assert.equal(r.resolved.role?.key ?? r.resolved.role?.lora, r.resolved.role?.key ?? r.resolved.role?.lora);
+  assert.ok(r.resolved.role, "character 应解析为角色 LoRA");
+  assert.equal(r.resolved.hd, true);
+  assert.equal([r.resolved.width, r.resolved.height].join("x"), "1792x1008");
+});
+
+test("planLocalDrawDirect：LLM 企图塞 prompt / characters / layout 被机械剔除，prompt 恒等于 pos 原文", async () => {
+  const r = await planLocalDrawDirect(
+    {
+      header: "加质量词",
+      llmUrl: "http://127.0.0.1:8895",
+      prompts: PROMPTS,
+      fetchImpl: async () => okToolResponse({
+        prompt: "1boy, hacked by llm",
+        characters: [{ description: "x" }, { description: "y" }],
+        layout: "left_right",
+        quality_boost: true,
+        fast: false,
+        style: "",
+        model: null,
+      }),
+    },
+    { pos: "1girl, solo" },
+  );
+  assert.equal(r.args.prompt, "1girl, solo");
+  assert.equal(r.args.characters, undefined);
+  assert.equal(r.args.layout, undefined);
+  assert.equal(r.args.quality_boost, true);
+  assert.equal(r.args.fast, false, "fast:false 原样保留（合法布尔）");
+  assert.equal(r.args.style, undefined);
+  assert.equal(r.args.model, undefined);
+  assert.equal(r.resolved.mode, "single");
+  assert.equal(r.resolved.qualityBoost, true);
+  assert.deepEqual(pickDrawDirectArgs({ prompt: "x", characters: [], character: "claude", hd: true }), { character: "claude", hd: true });
+});
+
+test("planLocalDrawDirect：fast / 普通 / hd 三档与 style 解析；非法参数自纠一次后仍非法则 invalid_args", async () => {
+  const mk = (args: unknown) => ({
+    header: "横图",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    fetchImpl: (async () => okToolResponse(args)) as typeof fetch,
+  });
+  const fast = await planLocalDrawDirect(mk({ fast: true, ratio: "3:2" }), { pos: "1girl" });
+  assert.equal(fast.resolved.mode, "fast");
+  assert.equal(fast.resolved.isFast, true);
+  assert.equal(fast.resolved.hd, false);
+  const hd = await planLocalDrawDirect(mk({ hd: true }), { pos: "1girl" });
+  assert.equal(hd.resolved.hd, true);
+  assert.equal(hd.resolved.mode, "single");
+  const style = await planLocalDrawDirect(mk({ style: "hsr" }), { pos: "1girl" });
+  assert.ok(style.resolved.style, "style 应解析为画风 LoRA");
+
+  let calls = 0;
+  const retryBodies: string[] = [];
+  await assert.rejects(
+    planLocalDrawDirect(
+      {
+        header: "不存在的角色",
+        llmUrl: "http://127.0.0.1:8895",
+        prompts: PROMPTS,
+        fetchImpl: async (_url, init) => {
+          calls += 1;
+          retryBodies.push(String(init?.body));
+          return okToolResponse({ character: "no_such_character_xyz" });
+        },
+      },
+      { pos: "1girl" },
+    ),
+    (err: unknown) => err instanceof LocalDrawLlmError && err.code === "invalid_args",
+  );
+  assert.equal(calls, 2);
+  assert.match(retryBodies[1], /未通过校验/, "第二次请求应携带自纠提示");
+});
+
+test("planLocalDrawDirect：超 1000 字的直通 pos 放行（maxPromptLength 4000），超 4000 仍拒绝", async () => {
+  const longPos = Array.from({ length: 300 }, () => "tag").join(", ") + " 1girl, solo"; // > 1000 字
+  assert.ok(longPos.length > 1000);
+  const ok = await planLocalDrawDirect(
+    { header: "", llmUrl: "http://127.0.0.1:8895", prompts: PROMPTS },
+    { pos: longPos },
+  );
+  assert.equal(ok.resolved.positive, longPos);
+  const tooLong = "a".repeat(4001);
+  assert.throws(
+    () => resolveDrawRequestForTest(tooLong),
+  );
+});
+
+function resolveDrawRequestForTest(pos: string) {
+  return resolveDrawRequest({ prompt: pos }, { messages: PROMPTS.messages, animaOnly: true, allowRef: false, maxPromptLength: 4000 });
+}

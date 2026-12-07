@@ -457,3 +457,110 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
 
   throw new LocalDrawLlmError("invalid_args", lastError || "invalid draw arguments");
 }
+
+/** /draw-direct 直通画图允许本地 LLM 挑选的全部参数键；prompt / characters 等一律机械丢弃。 */
+export const DRAW_DIRECT_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+  "character",
+  "outfit",
+  "style",
+  "ratio",
+  "model",
+  "fast",
+  "hd",
+  "quality_boost",
+]);
+
+/** 只保留白名单键；LLM 擅自塞入的 prompt / characters / layout 等一律静默丢弃（prompt 由宿主机械注入 pos）。 */
+export function pickDrawDirectArgs(raw: Record<string, unknown>): DrawArgs {
+  const args: Record<string, unknown> = {};
+  for (const key of DRAW_DIRECT_ALLOWED_KEYS) {
+    if (raw[key] !== undefined && raw[key] !== null && raw[key] !== "") Object.assign(args, { [key]: raw[key] });
+  }
+  return args as DrawArgs;
+}
+
+export const DRAW_DIRECT_MAX_PROMPT_LENGTH = 4000;
+
+export interface PlanLocalDrawDirectInput {
+  /** pos: / neg: 之外的前置参数说明（中文）；为空时跳过本地 LLM。pos / neg 原文绝不进入本函数。 */
+  header: string;
+  llmUrl: string;
+  prompts: Pick<PromptSet, "drawDirectLlm" | "drawLlmRetry" | "drawDirectToolSchema" | "messages">;
+  drawBackend?: () => string;
+  drawBackends?: ReadonlyMap<string, DrawBackend>;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface LocalDrawDirectPlanResult {
+  /** 宿主机械拼装后的最终参数：prompt = pos 原文 + LLM 挑选的白名单键。 */
+  readonly args: DrawArgs;
+  readonly resolved: ResolvedDrawRequest;
+  /** LLM 实际返回的白名单参数（不含 prompt），供测试与日志核对。 */
+  readonly picked: Record<string, unknown>;
+  /** 是否调用了本地 LLM（header 为空时为 false，零延迟）。 */
+  readonly usedLlm: boolean;
+}
+
+/** /draw-direct：主人直给 pos / neg，本地 LLM 只按 header 挑参数（无状态、不写 store、不碰 /draw 历史）；neg 根本不进本函数。 */
+export async function planLocalDrawDirect(
+  input: PlanLocalDrawDirectInput,
+  ctx: { pos: string },
+): Promise<LocalDrawDirectPlanResult> {
+  const header = input.header.trim();
+  const finish = (picked: Record<string, unknown>): LocalDrawDirectPlanResult => {
+    const args: DrawArgs = { ...picked, prompt: ctx.pos };
+    const resolved = resolveDrawRequest(args, {
+      messages: input.prompts.messages,
+      drawBackend: input.drawBackend,
+      drawBackends: input.drawBackends,
+      animaOnly: true,
+      allowRef: false,
+      maxPromptLength: DRAW_DIRECT_MAX_PROMPT_LENGTH,
+    });
+    return { args, resolved, picked, usedLlm: false };
+  };
+
+  if (!header) return finish({});
+
+  const baseUrl = localDrawLlmUrl(input.llmUrl);
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const systemPrompt = renderTemplate(input.prompts.drawDirectLlm, buildAnimaCatalogVars(input.drawBackends, header));
+  let messages: ChatMsg[] = [{ role: "system", content: systemPrompt }, { role: "user", content: header }];
+
+  let lastError = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await requestCompletion(baseUrl, messages, input.prompts.drawDirectToolSchema, fetchImpl, timeoutMs, input.signal);
+    if (res.status < 200 || res.status >= 300) {
+      throw new LocalDrawLlmError("http_error", `local draw LLM HTTP ${res.status}: ${(res.text ?? "").slice(0, 200)}`);
+    }
+    const extracted = extractToolArgs(res.data);
+    if (!extracted.ok) {
+      lastError = extracted.error;
+    } else {
+      try {
+        const picked = pickDrawDirectArgs(extracted.args as Record<string, unknown>);
+        const result = finish(picked);
+        return { ...result, usedLlm: true };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+      if (attempt === 0) {
+        messages = [
+          ...messages,
+          { role: "assistant", content: extracted.raw },
+          { role: "user", content: renderTemplate(input.prompts.drawLlmRetry, { error: lastError }) },
+        ];
+        continue;
+      }
+      break;
+    }
+    if (attempt === 0) {
+      messages = [...messages, { role: "user", content: renderTemplate(input.prompts.drawLlmRetry, { error: lastError }) }];
+    }
+  }
+
+  throw new LocalDrawLlmError("invalid_args", lastError || "invalid draw-direct arguments");
+}
