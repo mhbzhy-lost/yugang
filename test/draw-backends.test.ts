@@ -424,7 +424,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(multiWithLora.stageNodes, undefined);
   assert.deepEqual(multiWithLora.stageMap, {
     sketch: ["12", "22"],
-    refine: ["196", "199"],
+    refine: ["22", "27"],
+    detail: ["96"],
   });
   assert.ok(!multiWithLora.stageMap?.sketch?.includes("11"));
   for (const ids of Object.values(multiWithLora.stageMap)) {
@@ -451,9 +452,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     assert.notEqual(n.class_type, "YugangPoseLayout");
     assert.notEqual(n.class_type, "RSMultiCharacterPose3D");
   }
-  // V8 HD：Stage 2a + Stage 2b（累计 1.96x），不再叠加 1.5x 像素超分
-  assert.deepEqual(multiWithLora.graph["38"]?.inputs.images, ["200", 0]);
-  for (const id of ["95", "96", "97"]) assert.equal(multiWithLora.graph[id], undefined, `V8 HD 不应存在像素超分节点 ${id}`);
+  // V8 HD：扩散止步于 Stage 2a，之后仅叠加 4x-AnimeSharp × 0.375（净 1.5x）纯像素超分，无 Stage 2b
+  assert.deepEqual(multiWithLora.graph["38"]?.inputs.images, ["97", 0]);
+  assert.deepEqual(multiWithLora.graph["96"]?.inputs.image, ["28", 0]);
+  for (const id of ["196", "197", "198", "199", "200"]) assert.equal(multiWithLora.graph[id], undefined, `V8 HD 不应存在二次扩散节点 ${id}`);
   const multiPos11 = String(multiWithLora.graph["11"]?.inputs.prompt);
   const multiPos25 = String(multiWithLora.graph["25"]?.inputs.text);
   assert.ok(!multiPos11.includes("claude_girl"));
@@ -790,44 +792,49 @@ test("V8 正常模式仅 Stage 2a（1.4x）且无 Stage 2b / 像素超分节点�
   assert.deepEqual(cases.ref.graph["72"]?.inputs.latent_image, ["70", 0]);
 });
 
-test("V8 HD 模式 Stage 2a + Stage 2b（累计 1.96x）三模式 pos/neg/vae 接线精确且无额外像素超分，fast 跳过 Stage 2b", async () => {
+test("V8 HD 模式：扩散止步于 Stage 2a，三模式在最终图后接净 1.5x 纯像素超分（95/96/97）且无 Stage 2b，fast 忽略 hd", async () => {
   const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+
+  const assertHdPixelUpscale = (built: { graph: Record<string, { class_type: string; inputs: Record<string, unknown> }> }, outNode: string, imageSrc: string, label: string) => {
+    const g = built.graph;
+    for (const id of ["196", "197", "198", "199", "200", "198", "98", "99"]) assert.equal(g[id], undefined, `${label} HD 不应存在二次扩散/shift 节点 ${id}`);
+    assert.equal(g["95"]?.class_type, "UpscaleModelLoader", label);
+    assert.deepEqual(g["95"]?.inputs, { model_name: "4x-AnimeSharp.safetensors" }, label);
+    assert.equal(g["96"]?.class_type, "ImageUpscaleWithModel", label);
+    assert.deepEqual(g["96"]?.inputs.upscale_model, ["95", 0], label);
+    assert.deepEqual(g["96"]?.inputs.image, [imageSrc, 0], label);
+    assert.equal(g["97"]?.class_type, "ImageScaleBy", label);
+    assert.deepEqual(g["97"]?.inputs, { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 }, label);
+    assert.equal(4 * Number(g["97"]?.inputs.scale_by), 1.5, `${label} 净 1.5x 像素超分`);
+    assert.deepEqual(g[outNode]?.inputs.images, ["97", 0], label);
+    // HD 0 扩散：KSampler 集合与正常模式完全一致
+    const samplers = (graph: Record<string, { class_type: string }>) =>
+      Object.entries(graph).filter(([, n]) => n.class_type === "KSampler").map(([id]) => id).sort();
+    return samplers;
+  };
 
   const gSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: true });
   assert.equal(gSingle.graph["23"]?.inputs.scale_by, 0.35);
   assert.equal(gSingle.graph["27"]?.inputs.denoise, 0.32);
   assert.equal(gSingle.graph["27"]?.inputs.steps, 20);
-  assert.deepEqual(gSingle.stageMap, { sketch: ["14", "22"], refine: ["196", "199"], detail: ["213"] });
-  assert.equal(gSingle.graph["197"]?.inputs.scale_by, 0.35);
-  assert.equal(gSingle.graph["199"]?.class_type, "KSampler");
-  assert.equal(gSingle.graph["199"]?.inputs.denoise, 0.24);
-  assert.equal(gSingle.graph["199"]?.inputs.steps, 14);
-  assert.equal(gSingle.graph["199"]?.inputs.sampler_name, "dpmpp_2m");
-  assert.equal(gSingle.graph["199"]?.inputs.scheduler, "sgm_uniform");
-  assert.equal(gSingle.graph["98"], undefined);
-  assert.equal(gSingle.graph["99"], undefined);
-  assert.deepEqual(gSingle.graph["199"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(gSingle.graph["199"]?.inputs.positive, ["25", 0]);
-  assert.deepEqual(gSingle.graph["199"]?.inputs.negative, ["26", 0]);
-  assert.deepEqual(gSingle.graph["198"]?.inputs.vae, ["3", 0]);
-  assert.deepEqual(gSingle.graph["200"]?.inputs.vae, ["3", 0]);
-  assert.deepEqual(gSingle.graph["213"]?.inputs.image, ["200", 0]);
-  assert.deepEqual(gSingle.graph["38"]?.inputs.images, ["213", 0]);
+  assert.deepEqual(gSingle.stageMap, { sketch: ["14", "22"], refine: ["22", "27"], detail: ["213", "96"] });
+  const samplers = assertHdPixelUpscale(gSingle, "38", "213", "single");
+  // FaceDetailer 固定接 Stage 2a 解码图（1.4x），HD 像素超分在其之后
+  assert.deepEqual(gSingle.graph["213"]?.inputs.image, ["28", 0]);
+  const singleNormal = anima38bBackend.buildGraph({ mode: "single", fast: false, prompt: "smile", width: 912, height: 1216, hd: false });
+  assert.deepEqual(gSingle.graph["213"]?.inputs.denoise, singleNormal.graph["213"]?.inputs.denoise);
+  assert.deepEqual(gSingle.graph["211"]?.inputs.max_value, singleNormal.graph["211"]?.inputs.max_value, "面积阈值固定按 1.4x");
 
   const gRef = anima38bBackend.buildGraph({
     mode: "ref", fast: false, prompt: "smile", width: 912, height: 1216, hd: true,
     refInputName: "yugang-ref-12345678-1234-1234-1234-1234567890ab.png",
   });
   assert.equal(gRef.deadline, 480_000);
-  assert.deepEqual(gRef.stageMap, { sketch: ["43", "91"], refine: ["196", "199"] });
+  assert.deepEqual(gRef.stageMap, { sketch: ["43", "91"], refine: ["91", "72"], detail: ["96"] });
   assert.equal(gRef.graph["92"]?.inputs.scale_by, 0.35);
   assert.equal(gRef.graph["72"]?.inputs.denoise, 0.32);
-  assert.deepEqual(gRef.graph["199"]?.inputs.positive, ["71", 0]);
-  assert.deepEqual(gRef.graph["199"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(gRef.graph["199"]?.inputs.negative, ["5", 0]);
-  assert.deepEqual(gRef.graph["198"]?.inputs.vae, ["3", 0]);
-  assert.deepEqual(gRef.graph["200"]?.inputs.vae, ["3", 0]);
-  assert.deepEqual(gRef.graph["9"]?.inputs.images, ["200", 0]);
+  assertHdPixelUpscale(gRef, "9", "73", "ref");
+  assert.equal(gRef.graph["213"], undefined);
 
   const gMulti = anima38bBackend.buildGraph({
     mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: true,
@@ -836,30 +843,34 @@ test("V8 HD 模式 Stage 2a + Stage 2b（累计 1.96x）三模式 pos/neg/vae �
   assert.equal(gMulti.graph["11"]?.class_type, "RSMultiCharacterSampler");
   assert.equal(gMulti.graph["23"]?.inputs.scale_by, 0.35);
   assert.equal(gMulti.graph["27"]?.inputs.denoise, 0.12);
-  assert.equal(gMulti.graph["199"]?.inputs.denoise, 0.08);
-  assert.deepEqual(gMulti.graph["199"]?.inputs.positive, ["25", 0]);
-  assert.deepEqual(gMulti.graph["199"]?.inputs.negative, ["26", 0]);
-  assert.deepEqual(gMulti.graph["198"]?.inputs.vae, ["3", 0]);
-  assert.deepEqual(gMulti.graph["200"]?.inputs.vae, ["3", 0]);
+  assertHdPixelUpscale(gMulti, "38", "28", "multi");
   assert.equal(gMulti.graph["213"], undefined);
-  assert.deepEqual(gMulti.stageMap, { sketch: ["12", "22"], refine: ["196", "199"] });
+  assert.deepEqual(gMulti.stageMap, { sketch: ["12", "22"], refine: ["22", "27"], detail: ["96"] });
   for (const built of [gSingle, gRef, gMulti]) {
     for (const ids of Object.values(built.stageMap ?? {})) {
       for (const id of ids ?? []) assert.ok(built.graph[id], `stageMap 引用了不存在的节点 ${id}`);
     }
-    for (const id of ["95", "96", "97"]) assert.equal(built.graph[id], undefined, `V8 HD 不应叠加像素超分节点 ${id}`);
     for (const [id, node] of Object.entries(built.graph)) {
       for (const value of Object.values(node.inputs)) {
         if (Array.isArray(value) && typeof value[0] === "string") assert.ok(built.graph[value[0]], `节点 ${id} 断链 → ${value[0]}`);
       }
     }
   }
-  assert.deepEqual(gMulti.graph["38"]?.inputs.images, ["200", 0]);
+  // HD 0 扩散：三模式 KSampler 集合与各自正常模式一致
+  const multiNormal = anima38bBackend.buildGraph({ mode: "multi", fast: false, prompt: "cafe", width: 1216, height: 912, hd: false, parts: [{ text: "left" }, { text: "right" }] });
+  const refNormal = anima38bBackend.buildGraph({ mode: "ref", fast: false, prompt: "smile", width: 912, height: 1216, hd: false, refInputName: "yugang-ref-12345678-1234-1234-1234-1234567890ab.png" });
+  assert.deepEqual(samplers(gMulti.graph), samplers(multiNormal.graph));
+  assert.deepEqual(samplers(gRef.graph), samplers(refNormal.graph));
+  assert.deepEqual(samplers(gSingle.graph), samplers(singleNormal.graph));
 
   // fast：一阶段降基础分辨率到 1/1.4，二阶段 4x-AnimeSharp×0.35（1.4×）拉回原分辨率；无 shift + dpmpp_2m/sgm_uniform（hd 不生效）
   const gFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
   const gFastHd = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: true });
   for (const id of ["196", "197", "198", "199", "200", "95", "96", "97", "98", "99"]) assert.equal(gFastHd.graph[id], undefined, `fast+hd 不应存在节点 ${id}`);
+  // 仅 seed 随机，其余结构（节点集合与非 seed 输入）完全一致
+  const stripSeeds = (graph: Record<string, { inputs: Record<string, unknown> }>) =>
+    Object.fromEntries(Object.entries(graph).map(([id, n]) => [id, { ...n, inputs: Object.fromEntries(Object.entries(n.inputs).filter(([k]) => k !== "seed")) }]).sort(([a], [b]) => a.localeCompare(b)));
+  assert.deepEqual(stripSeeds(gFastHd.graph), stripSeeds(gFast.graph));
   assert.equal(gFastHd.deadline, 240_000);
   assert.equal(gFast.deadline, 240_000);
   assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.35);
@@ -874,6 +885,9 @@ test("V8 HD 模式 Stage 2a + Stage 2b（累计 1.96x）三模式 pos/neg/vae �
   assert.equal(gFast.graph["72"]?.inputs.cfg, 3.0);
   assert.equal(gFast.graph["199"], undefined);
   assert.equal(gFast.graph["213"], undefined);
+  // ref+fast 同样忽略 hd
+  const gRefFastHd = anima38bBackend.buildGraph({ mode: "ref", fast: true, prompt: "smile", width: 912, height: 1216, hd: true, refInputName: "yugang-ref-12345678-1234-1234-1234-1234567890ab.png" });
+  for (const id of ["196", "199", "95", "96", "97"]) assert.equal(gRefFastHd.graph[id], undefined, `ref+fast+hd 不应存在节点 ${id}`);
 });
 
 test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、局部 Prompt 隔离、fast/ref/multi 不启用", async () => {
@@ -899,7 +913,8 @@ test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、
   assert.equal(gSingle.graph["211"]?.inputs.min_value, 0);
   assert.equal(
     gSingle.graph["211"]?.inputs.max_value,
-    calcRemoteFaceMaxArea(Math.round(912 * 1.96), Math.round(1216 * 1.96), 2.0, 0.04),
+    calcRemoteFaceMaxArea(Math.round(912 * 1.4), Math.round(1216 * 1.4), 2.0, 0.04),
+    "FaceDetailer 固定接 Stage 2a 1.4x 解码图（HD 像素超分在其之后）",
   );
   assert.equal(gSingle.graph["212"]?.class_type, "CLIPTextEncode");
   const localPos = String(gSingle.graph["212"]?.inputs.text);
@@ -916,9 +931,10 @@ test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、
   assert.equal(gSingle.graph["213"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(gSingle.graph["213"]?.inputs.denoise, 0.34);
   assert.equal(gSingle.graph["213"]?.inputs.feather, 32);
-  assert.deepEqual(gSingle.graph["213"]?.inputs.image, ["200", 0]);
-  assert.deepEqual(gSingle.graph["38"]?.inputs.images, ["213", 0]);
-  for (const id of ["95", "96", "97"]) assert.equal(gSingle.graph[id], undefined);
+  assert.deepEqual(gSingle.graph["213"]?.inputs.image, ["28", 0]);
+  assert.deepEqual(gSingle.graph["96"]?.inputs.image, ["213", 0]);
+  assert.deepEqual(gSingle.graph["38"]?.inputs.images, ["97", 0]);
+  for (const id of ["196", "199", "200"]) assert.equal(gSingle.graph[id], undefined);
 
   // V8 正常模式：FaceDetailer 接 Stage 2a 解码图，面积阈值按 1.4x 换算
   const gSingleNormal = anima38bBackend.buildGraph({
@@ -937,7 +953,8 @@ test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、
     gSingleNormal.graph["211"]?.inputs.max_value,
     calcRemoteFaceMaxArea(Math.round(912 * 1.4), Math.round(1216 * 1.4), 2.0, 0.04),
   );
-  assert.notEqual(gSingleNormal.graph["211"]?.inputs.max_value, gSingle.graph["211"]?.inputs.max_value);
+  assert.equal(gSingleNormal.graph["211"]?.inputs.max_value, gSingle.graph["211"]?.inputs.max_value, "HD 与正常模式的面积阈值一致");
+  for (const id of ["95", "96", "97"]) assert.equal(gSingleNormal.graph[id], undefined);
 
   const gMulti = anima38bBackend.buildGraph({
     mode: "multi",
@@ -955,7 +972,7 @@ test("条件式远景 FaceDetailer：按 crop_region 绝对面积计算阈值、
   assert.equal(gMulti.graph["211"], undefined);
   assert.equal(gMulti.graph["212"], undefined);
   assert.equal(gMulti.graph["213"], undefined);
-  assert.ok(!gMulti.stageMap?.detail?.includes("213"));
+  assert.deepEqual(gMulti.stageMap?.detail, ["96"], "multi HD 的 detail 阶段仅纯像素超分");
 
   const gFast = anima38bBackend.buildGraph({
     mode: "fast",
@@ -1004,17 +1021,20 @@ test("buildQualityAbGraphs：全阶段固定 seed 可复现，且 baseline 与 c
   assert.equal(pairA.candidate["11"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(pairA.candidate["11"]?.inputs.seed, 4242);
   assert.equal(pairA.candidate["27"]?.inputs.seed, 4243);
-  assert.equal(pairA.candidate["199"]?.inputs.seed, 4244);
-  assert.equal(pairA.candidate["213"]?.inputs.seed, 4245);
+  assert.equal(pairA.candidate["213"]?.inputs.seed, 4244);
   assert.equal(pairA.candidate["23"]?.inputs.scale_by, 0.35);
-  // anima3.8b 无 shift 节点：HaDeS 与 Stage 2b 直连底模
+  // anima3.8b 无 shift 节点：HaDeS 直连底模；HD 为净 1.5x 纯像素超分（95/96/97），无 Stage 2b 二次扩散
   assert.equal(pairA.candidate["98"], undefined);
   assert.equal(pairA.candidate["99"], undefined);
   assert.equal(pairA.candidate["101"]?.class_type, "HaDeSAnimaAttentionGuidance");
   assert.deepEqual(pairA.candidate["101"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(pairA.candidate["199"]?.inputs.model, ["1", 0]);
-  assert.equal(pairA.candidate["199"]?.class_type, "KSampler");
+  assert.equal(pairA.candidate["199"], undefined);
   assert.equal(pairA.candidate["213"]?.class_type, "FaceDetailer");
+  assert.equal(pairA.candidate["95"]?.class_type, "UpscaleModelLoader");
+  assert.equal((pairA.summary.candidate as { hdPixelUpscale: boolean }).hdPixelUpscale, true);
+  assert.equal(pairA.baseline["95"], undefined);
+  assert.equal(pairA.baseline["96"], undefined);
+  assert.equal(pairA.baseline["97"], undefined);
 });
 
 test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且 ComfyBusy 类同一", async () => {

@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 /**
  * anima3.8b（DeltaMix 3.8B V8）专属双人 RS 区域构图管线：仅与本目录 index.ts 协作，严禁被其它后端 import。
- * 无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：RS 初采样 "11" 直连 baseModel，Stage 2a "27" 与 Stage 2b 直连 s2ModelSrc，采样器统一 dpmpp_2m / sgm_uniform。
+ * 无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：RS 初采样 "11" 直连 baseModel，Stage 2a "27" 直连 s2ModelSrc，采样器统一 dpmpp_2m / sgm_uniform。
+ * 扩散止步于 Stage 2a；HD 仅在最终图后叠加纯像素超分（applyHd，4x-AnimeSharp × 0.375，净 1.5×，0 扩散），fast 忽略 hd。
  */
 import type { Graph, Link, Node } from "../../engine.ts";
 import type {
@@ -47,18 +48,8 @@ export interface RegionalMultiDeps extends DualPromptDeps {
   readonly resolveQualitySuffix: (defaultSuffix: string, profile?: DrawPromptProfile, qualityBoost?: boolean) => string;
   readonly resolveNegative: (defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string) => string;
   readonly stripTrailingComma: (text: string) => string;
-  readonly applyStage2b: (
-    g: Graph,
-    opts: {
-      readonly upscaleLoaderId: string;
-      readonly positiveLink: Link;
-      readonly negativeLink: Link;
-      readonly vaeLink: Link;
-      readonly outNode: string;
-      readonly seed?: number;
-      readonly modelLink?: Link;
-    },
-  ) => void;
+  /** HD 纯像素超分：在 outNode 当前输入图之后接 95/96/97（4x-AnimeSharp × 0.375），hd !== true 时无操作。 */
+  readonly applyHd: (g: Graph, hd: boolean | undefined, outNode: string) => void;
 }
 
 export interface RegionalMultiInput {
@@ -664,7 +655,7 @@ function buildRsPositionNode(layoutCfg: RsLayoutConfig, scenery: readonly RsScen
   return { class_type: "RSMultiCharacterPosition", inputs };
 }
 
-/** 构造轻量化 RSMultiCharacterSampler + RSMultiCharacterInteraction + 锁瞳色轻精修 Stage 2 双人图；`fast` 时跳过 Stage 2b 并降步数/放大倍率（与单人 fast 对齐）。 */
+/** 构造轻量化 RSMultiCharacterSampler + RSMultiCharacterInteraction + 锁瞳色轻精修 Stage 2 双人图；`fast` 时跳过超分并降步数/放大倍率（与单人 fast 对齐）。 */
 export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: RegionalMultiDeps): Graph {
   deps.validateParts(input.parts);
   assertValidCanvas(input.width, input.height);
@@ -810,7 +801,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
 
   const fast = input.fast === true;
   g["22"].inputs.image = ["11", 0];
-  // 模板默认 27 → 28(VAEDecode) → 38，fast 跳过 Stage 2b 时该链直接作为最终输出。
+  // 模板默认 27 → 28(VAEDecode) → 38；HD 时 applyHd 在该链之后接纯像素超分。
   g["38"].inputs.images = ["28", 0];
   g["23"].inputs.scale_by = fast ? 0.3 : 0.35;
   g["25"] = { class_type: "CLIPTextEncode", inputs: { text: stage2Positive, clip: s2ClipSrc } };
@@ -832,18 +823,6 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   };
   g["38"].inputs.filename_prefix = `interaction/${label}/final`;
 
-  if (!fast && input.hd === true) {
-    deps.applyStage2b(g, {
-      upscaleLoaderId: "21",
-      positiveLink: ["25", 0],
-      negativeLink: ["26", 0],
-      vaeLink: ["3", 0],
-      outNode: "38",
-      modelLink: s2ModelSrc,
-    });
-    g["199"].inputs.steps = 10;
-    g["199"].inputs.cfg = 4.2;
-    g["199"].inputs.denoise = 0.08;
-  }
+  if (!fast && input.hd === true) deps.applyHd(g, true, "38");
   return g;
 }

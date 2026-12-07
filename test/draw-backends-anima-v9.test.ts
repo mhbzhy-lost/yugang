@@ -168,8 +168,8 @@ test("V9 Stage 2a：常规 4x-AnimeSharp → 1.4× 精修（denoise 0.30）；fa
   assert.deepEqual(gn["72"]?.inputs.positive, ["4", 0]);
   assert.deepEqual(gn["72"]?.inputs.negative, ["5", 0]);
   assert.equal(gn["73"]?.class_type, "VAEDecode");
-  assert.equal(gn["196"], undefined, "正常模式不挂 Stage 2b");
-  assert.equal(gn["199"], undefined);
+  for (const id of ["196", "197", "198", "199", "200"]) assert.equal(gn[id], undefined, "任何模式都不再挂 Stage 2b 二次扩散");
+  for (const id of ["95", "96", "97"]) assert.equal(gn[id], undefined, "正常模式不挂 HD 像素超分");
   assert.deepEqual(normal.stageMap, { sketch: ["43", "91"], refine: ["91", "72"], detail: ["213"] });
 
   const fast = anima38bV9Backend.buildGraph({ ...BASE, mode: "fast", fast: true });
@@ -257,37 +257,50 @@ test("V9 Anima LoRA 正常挂接：style → role 链式 AnimaLoRARemapTagLoader
   assert.ok(checked >= 90, `应覆盖全部 Anima 角色 LoRA，实际 ${checked}`);
 });
 
-test("V9 HD：Stage 2a + Stage 2b 两次 1.4× 扩散精修（累计 1.96×，denoise 0.24 ≤ 0.28），移除 1.5× 纯像素超分", () => {
+test("V9 HD：扩散止步于 Stage 2a（~3.5 MP），在 FaceDetailer 之后叠加净 1.5× 纯像素超分（4x-AnimeSharp × 0.375，0 扩散），无 Stage 2b", () => {
   const built = anima38bV9Backend.buildGraph({ ...BASE, mode: "single", fast: false, hd: true });
   const g = built.graph;
-  for (const id of ["95", "96", "97"]) assert.equal(g[id], undefined, `HD 不再附加纯像素超分节点 ${id}`);
-  assert.equal(g["196"]?.class_type, "ImageUpscaleWithModel");
-  assert.deepEqual(g["196"]?.inputs.upscale_model, ["90", 0]);
-  assert.deepEqual(g["196"]?.inputs.image, ["73", 0]);
-  assert.equal(g["197"]?.inputs.scale_by, 0.35);
-  assert.equal(g["198"]?.class_type, "VAEEncode");
-  assert.equal(g["199"]?.class_type, "KSampler");
-  assert.equal(g["199"]?.inputs.steps, 14);
-  assert.equal(g["199"]?.inputs.cfg, 3.0);
-  assert.equal(g["199"]?.inputs.sampler_name, "euler_ancestral");
-  assert.equal(g["199"]?.inputs.scheduler, "normal");
-  assert.equal(g["199"]?.inputs.denoise, 0.24);
-  assert.ok(Number(g["199"]?.inputs.denoise) <= 0.28);
-  assert.deepEqual(g["199"]?.inputs.latent_image, ["198", 0]);
-  assert.equal(g["200"]?.class_type, "VAEDecode");
-  assert.deepEqual(g["213"]?.inputs.image, ["200", 0], "FaceDetailer 接在 Stage 2b 之后");
-  assert.equal(g["211"]?.inputs.max_value, calcRemoteFaceMaxArea(Math.round(1152 * 1.96), Math.round(1536 * 1.96)), "HD 面积阈值按 1.96× 对齐");
-  assert.deepEqual(g["9"]?.inputs.images, ["213", 0]);
-  assert.deepEqual(built.stageMap, { sketch: ["43", "91"], refine: ["196", "199"], detail: ["213"] });
+  for (const id of ["196", "197", "198", "199", "200"]) assert.equal(g[id], undefined, `HD 不再含二次扩散节点 ${id}`);
+  assert.equal(g["95"]?.class_type, "UpscaleModelLoader");
+  assert.equal(g["95"]?.inputs.model_name, "4x-AnimeSharp.safetensors");
+  assert.equal(g["96"]?.class_type, "ImageUpscaleWithModel");
+  assert.deepEqual(g["96"]?.inputs.upscale_model, ["95", 0]);
+  assert.equal(g["97"]?.class_type, "ImageScaleBy");
+  assert.deepEqual(g["97"]?.inputs.image, ["96", 0]);
+  assert.equal(g["97"]?.inputs.upscale_method, "lanczos");
+  assert.equal(g["97"]?.inputs.scale_by, 0.375);
+  assert.ok(Number(g["97"].inputs.scale_by) * 4 === 1.5, "净 1.5× 像素超分");
+  // Stage 2a 参数不变
+  assert.equal(g["91"]?.class_type, "ImageUpscaleWithModel");
+  assert.equal(g["92"]?.inputs.scale_by, 0.35);
+  assert.equal(g["72"]?.inputs.steps, 18);
+  assert.ok(Number(g["72"]?.inputs.denoise) <= 0.4);
+  assert.equal(g["73"]?.class_type, "VAEDecode");
+  // FaceDetailer 接在 Stage 2a 解码图上（1.4×），HD 像素超分在其之后
+  assert.deepEqual(g["213"]?.inputs.image, ["73", 0]);
+  assert.equal(g["211"]?.inputs.max_value, calcRemoteFaceMaxArea(Math.round(1152 * 1.4), Math.round(1536 * 1.4)), "面积阈值固定按 1.4× 对齐");
+  assert.ok(Number(g["213"]?.inputs.denoise) <= 0.38);
+  assert.deepEqual(g["96"]?.inputs.image, ["213", 0]);
+  assert.deepEqual(g["9"]?.inputs.images, ["97", 0]);
+  // 全图 KSampler 数量与正常模式一致（HD 0 扩散）
+  const samplerCount = (graph: Record<string, { class_type: string }>) => Object.values(graph).filter((n) => n.class_type === "KSampler").length;
+  const normal = anima38bV9Backend.buildGraph({ ...BASE, mode: "single", fast: false, hd: false }).graph;
+  assert.equal(samplerCount(g), samplerCount(normal));
+  assert.deepEqual(built.stageMap, { sketch: ["43", "91"], refine: ["91", "72"], detail: ["213", "96"] });
+  for (const id of Object.values(built.stageMap!).flat()) assert.ok(g[id], `stageMap 引用了不存在的节点 ${id}`);
 
   const refHd = anima38bV9Backend.buildGraph({ ...BASE, mode: "ref", fast: false, hd: true, refInputName: `yugang-ref-${"e".repeat(36)}.png` });
-  assert.equal(refHd.graph["199"]?.class_type, "KSampler");
-  assert.deepEqual(refHd.graph["9"]?.inputs.images, ["200", 0]);
-  assert.deepEqual(refHd.stageMap, { sketch: ["43", "91"], refine: ["196", "199"] });
+  for (const id of ["196", "199", "200"]) assert.equal(refHd.graph[id], undefined);
+  assert.equal(refHd.graph["213"], undefined, "ref 不启用 FaceDetailer");
+  assert.deepEqual(refHd.graph["96"]?.inputs.image, ["73", 0]);
+  assert.deepEqual(refHd.graph["9"]?.inputs.images, ["97", 0]);
+  assert.deepEqual(refHd.stageMap, { sketch: ["43", "91"], refine: ["91", "72"], detail: ["96"] });
+  for (const id of Object.values(refHd.stageMap!).flat()) assert.ok(refHd.graph[id], `stageMap 引用了不存在的节点 ${id}`);
 
   const fastHd = anima38bV9Backend.buildGraph({ ...BASE, mode: "fast", fast: true, hd: true }).graph;
   for (const id of ["196", "199", "95", "96", "97"]) assert.equal(fastHd[id], undefined, "fast 模式忽略 hd");
   assert.deepEqual(fastHd["9"]?.inputs.images, ["73", 0]);
+  assert.equal(anima38bV9Backend.buildGraph({ ...BASE, mode: "fast", fast: true, hd: true }).stageMap, undefined);
 });
 
 test("V9 拒收 multi，且 modelFile 覆盖不污染默认底模", () => {

@@ -56,15 +56,14 @@ export function buildQualityAbGraphs(opts: QualityAbOptions): QualityAbPair {
   // 全阶段确定性 seed 锁定（消除构图器内置随机 seed 带来的不可复现漂移）
   candidate["11"].inputs.seed = opts.seed;
   candidate["27"].inputs.seed = opts.seed + 1;
-  if (candidate["199"]) candidate["199"].inputs.seed = opts.seed + 2;
-  if (candidate["213"]) candidate["213"].inputs.seed = opts.seed + 3;
+  if (candidate["213"]) candidate["213"].inputs.seed = opts.seed + 2;
 
-  // 基于同一画布/底模冻结旧基线图：无 AuraFlow、无 NAG、无 Stage 2b、无 FaceDetailer
+  // 基于同一画布/底模冻结旧基线图：无 AuraFlow、无 NAG、无 FaceDetailer、无 HD 像素超分
   const baseline = structuredClone(candidate);
   delete baseline["98"];
   delete baseline["99"];
   delete baseline["101"];
-  for (const id of ["196", "197", "198", "199", "200", "210", "211", "212", "213"]) {
+  for (const id of ["95", "96", "97", "210", "211", "212", "213"]) {
     delete baseline[id];
   }
   const baseModel: [string, number] = baseline["4"] ? ["4", 0] : ["1", 0];
@@ -80,7 +79,7 @@ export function buildQualityAbGraphs(opts: QualityAbOptions): QualityAbPair {
   baseline["27"].inputs.scheduler = "sgm_uniform";
   baseline["27"].inputs.denoise = 0.25;
   baseline["27"].inputs.seed = opts.seed + 1;
-  // V8 已无 1.5x 像素超分节点（HD = 额外 Stage 2b，已随 196–200 删除）：基线输出固定接 Stage 2a 解码图
+  // 基线不含 HD 纯像素超分（95–97 已删除）：基线输出固定接 Stage 2a 解码图
   baseline["38"].inputs.images = ["28", 0];
 
   return {
@@ -108,7 +107,7 @@ export function buildQualityAbGraphs(opts: QualityAbOptions): QualityAbPair {
         nag: Boolean(candidate["101"]),
         stage2aScaleBy: candidate["23"].inputs.scale_by,
         stage2aDenoise: candidate["27"].inputs.denoise,
-        stage2bDenoise: candidate["199"]?.inputs.denoise,
+        hdPixelUpscale: Boolean(candidate["97"]),
         faceDetailer: Boolean(candidate["213"]),
       },
     },

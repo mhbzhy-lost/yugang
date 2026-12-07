@@ -7,8 +7,8 @@
  * - Stage 1 作者参数（euler_ancestral / simple / cfg 5.0）；
  * - 快速模式（fast）：22 步初采样 + 原分辨率 latent 8 步二次采样（不做超分）；
  * - 正常模式（hd=false）：Stage 2a 一次 1.4× 像素超分精修（denoise ≤ 0.40）；
- * - HD 模式（hd=true）：Stage 2a + Stage 2b 两次 1.4× 扩散精修（累计 1.96×，Stage 2b denoise ≤ 0.28），不再叠加净像素超分；
- * - 仅 single 非 fast 启用远景小脸条件式 FaceDetailer（denoise ≤ 0.38，面积阈值按 1.4×/1.96× 对齐）；
+ * - HD 模式（hd=true）：扩散止步于 Stage 2a（~3.5 MP），在 Stage 2a（及 FaceDetailer）之后叠加纯像素超分 4x-AnimeSharp × 0.375（净 1.5×，累计 2.1×，0 扩散）；fast 忽略 hd；
+ * - 仅 single 非 fast 启用远景小脸条件式 FaceDetailer（denoise ≤ 0.38，输入固定为 Stage 2a 1.4× 解码图，面积阈值按 1.4× 对齐）；
  * - 不支持 multi（传入即明确抛错）。
  */
 import { randomBytes } from "node:crypto";
@@ -49,8 +49,6 @@ export const ANIMA38B_V9_NEGATIVE =
 const STAGE1_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "simple", cfg: 5.0 } as const;
 /** Stage 2a 精修采样参数；denoise 严格 ≤ 0.40 且无 shift 节点。 */
 const STAGE2A_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.0 } as const;
-/** Stage 2b（HD 专属）精修采样参数；denoise 严格 ≤ 0.28 且无 shift 节点。 */
-const STAGE2B_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.0, steps: 14, denoise: 0.24 } as const;
 /** 远景小脸 FaceDetailer；denoise 严格 ≤ 0.38。 */
 const DETAILER_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.0, denoise: 0.35, steps: 18 } as const;
 
@@ -58,9 +56,10 @@ const STAGE1_STEPS = { single: 40, fast: 22, ref: 38, refFast: 22 } as const;
 const STAGE2A_STEPS = { normal: 18, fast: 8 } as const;
 const STAGE2A_DENOISE = { normal: 0.3, fast: 0.28 } as const;
 const STAGE2_SCALE_BY = 0.35;
-/** 4x 模型 × 0.35 = 1.4×（Stage 2a）；两次累计 1.96×（Stage 2b，HD 专属）。 */
+/** 4x 模型 × 0.35 = 1.4×（Stage 2a）。 */
 const STAGE2A_CUMULATIVE_SCALE = 4 * STAGE2_SCALE_BY;
-const STAGE2B_CUMULATIVE_SCALE = STAGE2A_CUMULATIVE_SCALE * STAGE2A_CUMULATIVE_SCALE;
+/** HD 纯像素超分净倍率：4x 模型 × 0.375 = 1.5×（累计 2.1×），0 扩散。 */
+const HD_PIXEL_SCALE_BY = 0.375;
 
 export const ANIMA38B_V9_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>> = {
   /** ~1.8 MP 档位，全部为 16 的倍数。 */
@@ -218,35 +217,12 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
   g["73"] = { class_type: "VAEDecode", inputs: { samples: ["72", 0], vae: ["3", 0] } };
   g["9"] = { class_type: "PreviewImage", inputs: { images: ["73", 0] } };
 
-  // HD：Stage 2b 再放大 1.4×（累计 1.96×）+ 低降噪扩散精修（denoise ≤ 0.28），严禁触碰 3× latent
-  if (hd) {
-    g["196"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["90", 0], image: ["73", 0] } };
-    g["197"] = {
-      class_type: "ImageScaleBy",
-      inputs: { image: ["196", 0], upscale_method: "lanczos", scale_by: STAGE2_SCALE_BY },
-    };
-    g["198"] = { class_type: "VAEEncode", inputs: { pixels: ["197", 0], vae: ["3", 0] } };
-    g["199"] = {
-      class_type: "KSampler",
-      inputs: {
-        model: modelOut,
-        positive: ["4", 0],
-        negative: ["5", 0],
-        latent_image: ["198", 0],
-        seed: randomBytes(4).readUInt32BE(),
-        ...STAGE2B_SAMPLER,
-      },
-    };
-    g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: ["3", 0] } };
-    g["9"].inputs.images = ["200", 0];
-  }
-
   // 条件式远景小脸：仅 single 且非 fast；面积 < 4% 才局部重绘，特写大脸自动跳过
   const detail = request.mode === "single" && !fast;
   if (detail) {
-    const scale = hd ? STAGE2B_CUMULATIVE_SCALE : STAGE2A_CUMULATIVE_SCALE;
-    const w = Math.round(request.width * scale);
-    const h = Math.round(request.height * scale);
+    // FaceDetailer 输入固定为 Stage 2a 1.4× 解码图（HD 像素超分在其之后）
+    const w = Math.round(request.width * STAGE2A_CUMULATIVE_SCALE);
+    const h = Math.round(request.height * STAGE2A_CUMULATIVE_SCALE);
     const localPositive = joinPromptSegments([
       resolveV9QualityPrefix(request.promptProfile, request.qualityBoost),
       "detailed eyes, detailed face",
@@ -297,6 +273,14 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
     g["9"].inputs.images = ["213", 0];
   }
 
+  // HD：扩散止步于 Stage 2a，仅在最终图之后叠加纯像素超分（净 1.5×，0 扩散）
+  if (hd) {
+    g["95"] = { class_type: "UpscaleModelLoader", inputs: { model_name: ANIMA38B_V9_UPSCALER } };
+    g["96"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["95", 0], image: g["9"].inputs.images } };
+    g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: HD_PIXEL_SCALE_BY } };
+    g["9"].inputs.images = ["97", 0];
+  }
+
   return { graph: g, outNode: "9" };
 }
 
@@ -309,8 +293,8 @@ function build(request: DrawBuildRequest, modelFile: string): DrawBuiltGraph {
     ? undefined
     : {
       sketch: ["43", "91"],
-      refine: hd ? ["196", "199"] : ["91", "72"],
-      ...(request.mode === "single" ? { detail: ["213"] } : {}),
+      refine: ["91", "72"],
+      ...(request.mode === "single" ? { detail: hd ? ["213", "96"] : ["213"] } : hd ? { detail: ["96"] } : {}),
     };
   const deadline = request.mode === "single" ? 1_500_000 : request.mode === "ref" ? (fast ? 240_000 : 480_000) : 240_000;
   const workingVariant = request.mode === "single"
@@ -321,7 +305,7 @@ function build(request: DrawBuildRequest, modelFile: string): DrawBuiltGraph {
   return { graph, outputNode: outNode, outputType: "temp", deadline, workingVariant, stageNodes, ...(stageMap ? { stageMap } : {}) };
 }
 
-/** 纯函数结构契约自检：全部模式均不得出现 ModelSamplingAuraFlow / HaDeS，且降噪阈值不越线。 */
+/** 纯函数结构契约自检：全部模式均不得出现 ModelSamplingAuraFlow / HaDeS，HD 不得含二次扩散节点，且降噪阈值不越线。 */
 export function validateV9GraphInvariants(graph: Graph): void {
   for (const [id, node] of Object.entries(graph)) {
     if (node.class_type === "ModelSamplingAuraFlow") throw new Error(`draw v9 workflow contract mismatch: node ${id} ModelSamplingAuraFlow`);
@@ -333,12 +317,18 @@ export function validateV9GraphInvariants(graph: Graph): void {
     if (latentSrc === "70" && Number(node.inputs.denoise) > 0.4) {
       throw new Error("draw v9 workflow contract mismatch: stage2a denoise > 0.40");
     }
-    if (latentSrc === "198" && Number(node.inputs.denoise) > 0.28) {
-      throw new Error("draw v9 workflow contract mismatch: stage2b denoise > 0.28");
-    }
   }
   if (graph["213"] && Number(graph["213"].inputs.denoise) > 0.38) {
-    throw new Error("draw v9 workflow contract mismatch: detailer denoise > 0.38");
+      throw new Error("draw v9 workflow contract mismatch: detailer denoise > 0.38");
+    }
+  for (const id of ["196", "197", "198", "199", "200"]) {
+    if (graph[id]) throw new Error(`draw v9 workflow contract mismatch: node ${id} must not exist (diffusion stops at stage 2a)`);
+  }
+  if (graph["95"] || graph["96"] || graph["97"]) {
+    if (graph["95"]?.class_type !== "UpscaleModelLoader" || graph["96"]?.class_type !== "ImageUpscaleWithModel" || graph["97"]?.class_type !== "ImageScaleBy") {
+      throw new Error("draw v9 workflow contract mismatch: hd pixel upscale nodes");
+    }
+    if (Number(graph["97"].inputs.scale_by) !== HD_PIXEL_SCALE_BY) throw new Error("draw v9 workflow contract mismatch: hd scale_by");
   }
   if (graph["1"]?.class_type !== "UNETLoader" || graph["2"]?.class_type !== "CLIPLoader" || graph["3"]?.class_type !== "VAELoader") {
     throw new Error("draw v9 workflow contract mismatch: loaders");

@@ -101,20 +101,13 @@ function makeDeps(): RegionalMultiDeps {
       return base.split(",").map((p) => p.trim()).filter((p) => p && !/^score_\d+$/i.test(p)).join(", ");
     },
     stripTrailingComma,
-    applyStage2b(g: Graph, opts): void {
-      const image = g[opts.outNode].inputs.images;
-      g["196"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: [opts.upscaleLoaderId, 0], image } };
-      g["197"] = { class_type: "ImageScaleBy", inputs: { image: ["196", 0], upscale_method: "lanczos", scale_by: 0.35 } };
-      g["198"] = { class_type: "VAEEncode", inputs: { pixels: ["197", 0], vae: opts.vaeLink } };
-      g["199"] = {
-        class_type: "KSampler",
-        inputs: {
-          model: opts.modelLink ?? ["99", 0], positive: opts.positiveLink, negative: opts.negativeLink, latent_image: ["198", 0],
-          seed: opts.seed ?? 123, steps: 14, cfg: 4.5, sampler_name: "dpmpp_2m", scheduler: "sgm_uniform", denoise: 0.24,
-        },
-      };
-      g["200"] = { class_type: "VAEDecode", inputs: { samples: ["199", 0], vae: opts.vaeLink } };
-      g[opts.outNode].inputs.images = ["200", 0];
+    applyHd(g: Graph, hd: boolean | undefined, outNode: string): void {
+      if (hd !== true) return;
+      const image = g[outNode].inputs.images;
+      g["95"] = { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } };
+      g["96"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["95", 0], image } };
+      g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 } };
+      g[outNode].inputs.images = ["97", 0];
     },
   };
 }
@@ -642,7 +635,7 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.equal(gLeft["28"]?.class_type, "VAEDecode");
   assert.deepEqual(gLeft["38"]?.inputs.images, ["28", 0]);
 
-  // HD 模式：Stage 2b 锁瞳色轻精修（累计 1.96x），不再叠加 1.5x 像素超分
+  // HD 模式：扩散止步于 Stage 2a，仅在最终图后接 95/96/97 净 1.5x 纯像素超分（0 扩散），无 Stage 2b
   const gLeftHd = buildRegionalMultiGraph({
     prompt: "talking in cafe",
     width: 1216,
@@ -658,15 +651,15 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
       { text: "waving", role: { inject: "aigirls, blue hair", lora: { file: "aigirls.safetensors", weight: 0.85 } } },
     ],
   }, deps);
-  assert.deepEqual(gLeftHd["196"]?.inputs.image, ["28", 0]);
-  assert.equal(gLeftHd["199"]?.inputs.steps, 10);
-  assert.equal(gLeftHd["199"]?.inputs.cfg, 4.2);
-  assert.equal(gLeftHd["199"]?.inputs.sampler_name, "dpmpp_2m");
-  assert.equal(gLeftHd["199"]?.inputs.scheduler, "sgm_uniform");
-  assert.deepEqual(gLeftHd["199"]?.inputs.model, ["1", 0]);
-  assert.equal(gLeftHd["199"]?.inputs.denoise, 0.08);
-  assert.deepEqual(gLeftHd["38"]?.inputs.images, ["200", 0]);
-  for (const id of ["95", "96", "97"]) assert.equal(gLeftHd[id], undefined, `HD 不应叠加像素超分节点 ${id}`);
+  for (const id of ["196", "197", "198", "199", "200"]) assert.equal(gLeftHd[id], undefined, `HD 不应存在 Stage 2b 节点 ${id}`);
+  assert.equal(gLeftHd["95"]?.class_type, "UpscaleModelLoader");
+  assert.equal(gLeftHd["95"]?.inputs.model_name, "4x-AnimeSharp.safetensors");
+  assert.deepEqual(gLeftHd["96"]?.inputs.image, ["28", 0]);
+  assert.deepEqual(gLeftHd["96"]?.inputs.upscale_model, ["95", 0]);
+  assert.deepEqual(gLeftHd["97"]?.inputs, { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 });
+  assert.deepEqual(gLeftHd["38"]?.inputs.images, ["97", 0]);
+  // HD 不改动 Stage 1 / Stage 2a 采样参数
+  for (const id of ["11", "22", "23", "27", "28"]) assert.deepEqual(gLeftHd[id], gLeft[id], `HD 节点 ${id} 应与正常模式一致`);
   for (const g of [gLeft, gLeftHd]) {
     for (const [id, node] of Object.entries(g)) {
       for (const value of Object.values(node.inputs)) {
@@ -765,9 +758,9 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 
   assert.equal(g1Lora["302"]?.inputs.character1_lora_strength, 0.9);
   assert.equal(g1Lora["302"]?.inputs.character2_lora, "None");
   assert.equal(g1Lora["302"]?.inputs.character2_lora_strength, 1);
-  assert.equal(g1Lora["95"], undefined, "V8 HD 不再叠加像素超分");
-  assert.equal(g1Lora["199"]?.class_type, "KSampler");
-  assert.deepEqual(g1Lora["38"]?.inputs.images, ["200", 0]);
+  assert.equal(g1Lora["199"], undefined, "V8 HD 无 Stage 2b 二次扩散");
+  assert.equal(g1Lora["97"]?.class_type, "ImageScaleBy", "V8 HD 叠加纯像素超分");
+  assert.deepEqual(g1Lora["38"]?.inputs.images, ["97", 0]);
 
   const pos11 = String(g1Lora["11"]?.inputs.prompt);
   const pos25 = String(g1Lora["25"]?.inputs.text);
@@ -1322,6 +1315,7 @@ test("偏置/超远景空景框拓扑：left 补右侧框、right 补左侧框�
   const s2 = String(vwCenter["25"]?.inputs.text);
   assert.ok(s2.includes("On the left, silver hair, smile") && s2.includes("On the right, black hair, ponytail"));
   assert.equal(vwCenter["199"], undefined, "正常模式无 Stage 2b");
+  assert.equal(vwCenter["97"], undefined, "正常模式无 HD 像素超分");
   assert.equal(vwCenter["27"]?.inputs.denoise, 0.12, "Stage 2a 保持 0.12");
   assert.equal(vwCenter["27"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(vwCenter["99"], undefined);
@@ -1338,7 +1332,7 @@ test("偏置/超远景空景框拓扑：left 补右侧框、right 补左侧框�
   }
 });
 
-test("buildRegionalMultiGraph：fast 跳过 Stage 2b、Stage 1 22 步、Stage 2a 1.2x/8 步；非 fast 保持原样", () => {
+test("buildRegionalMultiGraph：fast 跳过 HD 像素超分、Stage 1 22 步、Stage 2a 1.2x/8 步；非 fast 保持原样", () => {
   const deps = makeDeps();
   const base = {
     prompt: "talking in cafe",
@@ -1365,8 +1359,8 @@ test("buildRegionalMultiGraph：fast 跳过 Stage 2b、Stage 1 22 步、Stage 2a
   assert.equal(gFast["27"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(gFast["27"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(gFast["27"]?.inputs.denoise, 0.12);
-  // 跳过 Stage 2b：无 196–200 链，38 直接接 Stage 2a 的 VAEDecode(28)
-  for (const id of ["196", "197", "198", "199", "200"]) assert.equal(gFast[id], undefined, `fast 不应存在 Stage 2b 节点 ${id}`);
+  // fast 跳过 HD 像素超分且无 196–200 二次扩散链，38 直接接 Stage 2a 的 VAEDecode(28)
+  for (const id of ["196", "197", "198", "199", "200", "95", "96", "97"]) assert.equal(gFast[id], undefined, `fast 不应存在节点 ${id}`);
   assert.equal(gFast["28"]?.class_type, "VAEDecode");
   assert.deepEqual(gFast["28"]?.inputs.samples, ["27", 0]);
   assert.deepEqual(gFast["38"]?.inputs.images, ["28", 0]);
@@ -1376,16 +1370,20 @@ test("buildRegionalMultiGraph：fast 跳过 Stage 2b、Stage 1 22 步、Stage 2a
   assert.equal(gSlow["11"]?.inputs.steps, 30);
   assert.equal(gSlow["23"]?.inputs.scale_by, 0.35);
   assert.equal(gSlow["27"]?.inputs.steps, 14);
-  // 非 fast 正常模式：同样只有 Stage 2a，无 Stage 2b
-  for (const id of ["196", "197", "198", "199", "200"]) assert.equal(gSlow[id], undefined, `正常模式不应存在 Stage 2b 节点 ${id}`);
+  // 非 fast 正常模式：同样只有 Stage 2a，无 Stage 2b / 无 HD 像素超分
+  for (const id of ["196", "197", "198", "199", "200", "95", "96", "97"]) assert.equal(gSlow[id], undefined, `正常模式不应存在节点 ${id}`);
   assert.deepEqual(gSlow["38"]?.inputs.images, ["28", 0]);
 
+  // HD（非 fast）：扩散止步于 Stage 2a，最终接 95/96/97 净 1.5x 纯像素超分
   const gHd = buildRegionalMultiGraph({ ...base, hd: true }, deps);
-  assert.equal(gHd["199"]?.class_type, "KSampler");
-  assert.equal(gHd["199"]?.inputs.steps, 10);
-  assert.equal(gHd["199"]?.inputs.denoise, 0.08);
-  assert.equal(gHd["200"]?.class_type, "VAEDecode");
-  assert.deepEqual(gHd["38"]?.inputs.images, ["200", 0]);
+  for (const id of ["196", "197", "198", "199", "200"]) assert.equal(gHd[id], undefined, `HD 不应存在 Stage 2b 节点 ${id}`);
+  assert.deepEqual(gHd["96"]?.inputs.image, ["28", 0]);
+  assert.equal(gHd["97"]?.inputs.scale_by, 0.375);
+  assert.deepEqual(gHd["38"]?.inputs.images, ["97", 0]);
+  assert.deepEqual(Object.keys(gHd).filter((id) => gHd[id].class_type === "KSampler"), Object.keys(gSlow).filter((id) => gSlow[id].class_type === "KSampler"), "HD 0 扩散");
+  const gFastHd = buildRegionalMultiGraph({ ...base, fast: true, hd: true }, deps);
+  for (const id of ["95", "96", "97", "199"]) assert.equal(gFastHd[id], undefined, `fast+hd 忽略 hd：不应存在节点 ${id}`);
+  assert.deepEqual(gFastHd["38"]?.inputs.images, ["28", 0]);
 
   const gExplicitFalse = buildRegionalMultiGraph({ ...base, fast: false }, deps);
   assert.deepEqual(gExplicitFalse, gSlow);
