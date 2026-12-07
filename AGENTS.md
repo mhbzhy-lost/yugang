@@ -4,17 +4,18 @@
 系统架构见 `README.md`，线上容器 / 协议端 / TTS / 额度排查见 `.agents/skills/ops/SKILL.md`。
 
 - **Git**：优先使用 `git1`，不可用时回退 `git`。
-- **路径基准**：所有运行时与配置路径唯一派生自 `src/paths.ts`（`REPO_ROOT` / `DATA_HOME` 等），禁止在 `src/` 或 `scripts/` 中各自拼相对路径。
+- **路径基准**：所有运行时与配置路径唯一派生自 `src/paths.ts`（`REPO_ROOT` / `DATA_HOME` / `PROMPT_ROOT` / `AGENTS_ROOT` 等），禁止在 `src/` 或 `scripts/` 中各自拼相对路径；`AGENTS_ROOT` 可由同名环境变量覆盖，覆盖 `YUGANG_ROOT` 的脚本与测试必须同步补齐 `agents` 软链或 `AGENTS_ROOT` 注入。
 
 ## 1. 入口与装配边界
 
 - **`src/index.ts` 只做注册**：仅保留 `app.use(...)` / `app.onFlush(...)` / `app.onStart/onStop(...)` 与启动调用，业务逻辑放 `src/app/runtime.ts`（由 `test/index-registration.test.ts` 守卫）。
 - **`src/harness.ts` 只做装配**：仅保留 `.install(...)` 链式调用，新能力放 `src/fish/`（由 `test/harness-assembly.test.ts` 守卫）。
+- **机械 `/` 指令统一放 `src/commands/`**：`createCommandHandler(deps)`（`src/commands/index.ts`）是唯一路由器，按 `draw` / `meta` / `eval` / `memory` / `admin` 分文件；拦截顺序（非主人 `/评` → `/draw` 白名单 → 非主人静默 → 主人专属命令）本身就是权限闸，不得调换；`src/app/runtime.ts` 只做懒取值依赖装配（`getFish: () => fish` 等 getter），不得内联命令解析、权限判定或回执文案，所有回执经 `fish.enqueue` 入 outbox。
 - **分群隔离**：一群一 Conversation、一群一 cwd，禁止跨群共享会话或工作目录。
 
 ## 2. Prompt 与工具包契约
 
-- **模型可见文案只有两个来源**：`prompt/` 下的 Markdown 与 `src/tools/<name>/TOOL.md`。禁止在 `src/` 代码里内嵌人格、运行时协议或工具使用说明；模板 `{{var}}` 严格替换，缺变量直接抛错。
+- **模型可见文案只有三个来源**：`prompt/`（主鱼纯 Markdown，含子目录禁止再混入任何 `.json`）、`agents/<name>/`（独立子 Agent 的提示词 `.md` 与工具 Schema `.json`，如 `drawer` / `local-draw`，经 `AGENTS_ROOT` 加载）与 `src/tools/<name>/TOOL.md`。禁止在 `src/` 代码里内嵌人格、运行时协议或工具使用说明；模板 `{{var}}` 严格替换，缺变量直接抛错。
 - **工具包四件套**：每个工具位于 `src/tools/<name>/`，包含 `TOOL.md`（frontmatter 摘要 + 指南）、`schema.json`（严格 JSON，无注释/尾逗号/远程 `$ref`）、`tool.ts`（窄接口实现），以及可选 `messages.json`（工具专属回执，key 不得与 `prompt/messages.md` 或其它工具重名）。
 - **双向校验**：新工具必须在 `src/tools/loader.ts` 的 `FACTORIES` 登记；manifest 与 factory 一一对应，孤儿文档或未登记实现都会拒启。除 `say_*` / `react` / `tool_search` 外，其余工具统一 `deferred: true`。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
 - **窄接口禁令**：禁止引入 `bash` / shell / 脚本解释器 / 通用仓库写工具 / MCP server。`read` / `grep` 硬封禁 `.env`、`config/auth.json`、`.git`、`node_modules`、`.trash`；`write` 只能写 `/tmp/yugang`；`meme_import` 只扫固定目录 `<MEDIA_ROOT>/meme-inbox/` 的直系图片文件。
