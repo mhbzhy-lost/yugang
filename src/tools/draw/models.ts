@@ -31,10 +31,10 @@ const SPECS: readonly DrawModelSpec[] = [
     label: "DeltaMix 3.8B V8",
     // 默认头部二次元域锚点（作者负向词、保留 score tag）；qualityBoost 时把质量词追加在正向词最末尾
     promptProfile: {
-      qualityPrefix: "(official art, illustration, anime, :1.5)",
+      qualityPrefix: "(official art, illustration, anime, :1.2)",
       qualityBoostPrefix: "masterpiece, best quality, absurdres, score_7",
       styleSuffix: "",
-      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, monochrome, greyscale, mature female, mother, grandmother",
+      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, mature female, mother, grandmother",
       stripScoreTags: false,
     },
   },
