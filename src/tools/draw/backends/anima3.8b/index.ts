@@ -6,7 +6,7 @@
  * - 全模式（single / fast / ref / multi / FaceDetailer / HD 像素超分）无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：
  *   模板中的 "98"/"99" 仅作占位，构图时统一删除并将 HaDeS "101" 与各 KSampler 直连 LoRA 链输出的 model；
  * - 采样器统一 dpmpp_2m / sgm_uniform（初采样 40 步 cfg 4.5；Stage 2a 1.4x 精修对齐 NL2：20 步 cfg 3.0 denoise 0.32；
- *   fast 二次采样 10 步 denoise 0.34；FaceDetailer 18 步 denoise 0.34）；
+ *   fast 复用完整 NL2 步数/参数但基础分辨率压到 ~0.60 MP 且不开 FaceDetailer；FaceDetailer 18 步 denoise 0.34）；
  * - 扩散止步于 Stage 2a（~3.5 MP）：正常模式 Stage 2a（1.4x 超分精修）一次；HD 模式在 Stage 2a（及 FaceDetailer）之后
  *   叠加纯像素超分 4x-AnimeSharp × 0.375（净 1.5x，累计 2.1x，0 扩散），fast 忽略 hd；
  * - single（远景小脸 FaceDetailer）/ fast / ref / multi（RS 注意力区域隔离）。
@@ -143,6 +143,8 @@ function resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile
 
 /** Stage 2a 累计边长倍率（模板自带 4x 超分 × 0.35）。 */
 const STAGE2A_CUMULATIVE_SCALE = 1.4;
+/** fast 模式基础分辨率目标像素数（~0.60 MP，3:4 对应 672×896 → 1.4x 输出 ~1.17 MP，无修脸约 19s）。 */
+const FAST_TARGET_PIXELS = 672 * 896;
 
 /** HD 专属纯像素超分：在 outNode 当前输入图（Stage 2a 解码图 / FaceDetailer 输出）之后接 4x-AnimeSharp × 0.375（净 1.5x），0 扩散。 */
 function applyHd(g: Graph, hd: boolean | undefined, outNode: string): void {
@@ -351,22 +353,25 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     delete graph["6"];
   }
   if (args.fast === true) {
-    // fast：一阶段降基础分辨率到 1/1.4（16 倍数，~0.9 MP），二阶段 4x-AnimeSharp × 0.35（1.4×）拉回普通模式基础分辨率（~1.8 MP）；
-    // 全程走作者无 shift（原生 3.0）+ dpmpp_2m / sgm_uniform 方案。
+    // fast：保持完整 NL2 采样参数（40 + 20 步、denoise 0.32、无 shift + dpmpp_2m / sgm_uniform），
+    // 不开 FaceDetailer，仅将基础分辨率按比例压到 ~0.60 MP（3:4 对应 672×896 → 1.4× 约 936×1248，约 19s）。
     if (graph["6"]) {
-      graph["6"].inputs.width = Math.max(64, Math.round((args.width ?? 1152) / STAGE2A_CUMULATIVE_SCALE / 16) * 16);
-      graph["6"].inputs.height = Math.max(64, Math.round((args.height ?? 1536) / STAGE2A_CUMULATIVE_SCALE / 16) * 16);
+      const baseW = args.width ?? 1152;
+      const baseH = args.height ?? 1536;
+      const scale = Math.min(1, Math.sqrt(FAST_TARGET_PIXELS / (baseW * baseH)));
+      graph["6"].inputs.width = Math.max(64, Math.round((baseW * scale) / 16) * 16);
+      graph["6"].inputs.height = Math.max(64, Math.round((baseH * scale) / 16) * 16);
     }
-    graph["7"].inputs.steps = 22;
+    graph["7"].inputs.steps = 40;
     graph["7"].inputs.sampler_name = "dpmpp_2m";
     graph["7"].inputs.scheduler = "sgm_uniform";
     graph["92"].inputs.scale_by = 0.35;
     Object.assign(graph["72"].inputs, {
       model: modelOut,
       latent_image: ["70", 0] as Link,
-      steps: 10,
+      steps: 20,
       cfg: 3.0,
-      denoise: 0.34,
+      denoise: 0.32,
       sampler_name: "dpmpp_2m",
       scheduler: "sgm_uniform",
     });
