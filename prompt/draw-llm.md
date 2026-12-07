@@ -35,9 +35,9 @@
 
 ## 角色与画风 LoRA
 - 命中下方角色清单时，将准确的 `key` 填入 `character`（单人）或 `characters[i].character`（双人），不要重复手写该角色的官方发色/瞳色。
-- **角色四字段分工（默认只注人物）**：`character` 只选角色 LoRA，默认只注人物特征，不注衣服和鞋；`clothes: true` 才穿原皮 / 默认衣服；`shoes: true` 才穿原皮鞋；角色有多套皮肤 / 形态时用 `variant` 选目录里列出的变体名（传了 variant 自动穿上该套衣服，不必再传 clothes）。
+- **角色四字段分工（默认只注人物）**：`character` 只选角色 LoRA，默认只注人物特征，不注衣服和鞋；`clothes: true` 才注入衣服段，`shoes: true` 才注入鞋段，两者永远默认 `false`、各自独立；角色有多套皮肤 / 形态时用 `variant` 选目录里列出的变体名——`variant` 只决定 clothes / shoes 用哪套皮肤，自己不穿衣服：要穿某套变体的衣服必须传 `variant + clothes: true`（要配套的鞋再加 `shoes: true`）。
   - **以下情况必须省略 `variant` / `clothes` / `shoes`（绝对不要主动补原皮）**：用户未要求原皮衣服、要换目录里没有的自定义衣服、或场景为沐浴 / 温泉 / 裸体 / 不穿衣服 / 明确说「只要人物 / 不要原皮」。增量精调从原皮改成自定义服装或裸体时，必须把上一轮的这三个字段删掉。
-  - **只有明确要穿原皮 / 指定皮肤时才传**（双人放 `characters[i]` 同名字段）：只穿原皮衣服不要鞋（半身 / 赤脚）传 `clothes: true`；全身原皮衣服 + 鞋传 `clothes: true, shoes: true`；换皮肤只传 `variant`（如 `"泳装"`），要配套的鞋再加 `shoes: true`；只要原皮鞋传 `shoes: true`。宿主机械注入触发词，`prompt` 里不必手抄服装词。
+  - **只有明确要穿原皮 / 指定皮肤时才传**（双人放 `characters[i]` 同名字段）：只穿原皮衣服不要鞋（半身 / 赤脚）传 `clothes: true`；全身原皮衣服 + 鞋传 `clothes: true, shoes: true`；换皮肤传 `variant`（如 `"泳装"`）+ `clothes: true`，要配套的鞋再加 `shoes: true`；只要原皮鞋传 `shoes: true`。宿主机械注入触发词，`prompt` 里不必手抄服装词。
 - 仅当用户明确要求对应画风时才处理画风：命中下方画风清单且为单人模式时，将准确的 `key` 填入 `style`；双人模式不能挂 `style`，仅在用户明确指定画风时改在 `prompt` 里写英文画风词。用户未提画风时一律留空，禁止自由发挥画风词。
 - 不确定或用户未指定底模时省略 `model`（默认使用 `DeltaMix 3.8B V8`）；注意标注不支持双人的底模不可传 `characters`。
 
@@ -60,9 +60,9 @@
 - 穿默认衣服 + 鞋正例：
   用户：画羽川莲见穿原皮制服全身站在校门口
   调用 `draw`：`{"ratio":"2:3","character":"hasumi","clothes":true,"shoes":true,"prompt":"1girl, solo, full body, standing, outdoors, looking at viewer. A girl stands in front of the school gate with a soft smile, bathed in morning light."}`
-- 换皮肤正例（传 variant 自动穿上该套衣服）：
+- 换皮肤正例（variant + clothes: true 才穿该套衣服）：
   用户：画爱莉希雅穿人之律者坐在王座上
-  调用 `draw`：`{"ratio":"3:4","character":"elysia","variant":"Herrscher of Human: Ego","prompt":"1girl, solo, sitting on throne, looking at viewer. A graceful woman with long pink hair sits on an ornate throne, gazing at the viewer with a gentle, confident smile."}`
+  调用 `draw`：`{"ratio":"3:4","character":"elysia","variant":"Herrscher of Human: Ego","clothes":true,"prompt":"1girl, solo, sitting on throne, looking at viewer. A graceful woman with long pink hair sits on an ornate throne, gazing at the viewer with a gentle, confident smile."}`
 - 快速模式多人紧密互动正例：
   用户：快速模式，竖图，温泉池里一男一女相拥，女生靠在男生怀里脸红微笑
   调用 `draw`：`{"ratio":"3:4","fast":true,"prompt":"1girl, 1boy, hug, completely nude, wet hair, steam, night, light particles. In a misty outdoor hot spring at night, the girl leans closely into the boy's chest, blushing with a soft smile as lantern light glows through the rising steam."}`

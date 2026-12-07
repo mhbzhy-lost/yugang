@@ -8,7 +8,7 @@
 
 ## 字段说明
 - `character`：仅在参数说明命中下方角色清单时填准确 `key`；主人未点名内置角色时留空（画面人物由主人自己写的 prompt 决定）。
-- 角色四字段分工（`variant` / `clothes` / `shoes` 都必须搭配 `character`）：`character` 默认只注人物特征，不注衣服和鞋。**主人说「只要人物 / 不要衣服 / 不要原皮 / 不穿衣服」或未提原皮时，三个字段全部省略（绝对不要主动补原皮）**。只有主人明确点名时才传：要原皮 / 默认衣服传 `clothes: true`；要原皮的鞋传 `shoes: true`（衣服 + 鞋就两个都传，没有独立鞋段的皮肤会自动跳过）；要穿目录里列出的某套皮肤 / 服装名传 `variant: "<清单里的名字>"`（传了自动穿上该套衣服，不必再传 clothes）。只要衣服不要鞋（半身 / 赤脚）就只传 `clothes`。
+- 角色四字段分工（`variant` / `clothes` / `shoes` 都必须搭配 `character`）：`character` 默认只注人物特征，不注衣服和鞋；`clothes` / `shoes` 永远默认 false、各自独立。**主人说「只要人物 / 不要衣服 / 不要原皮 / 不穿衣服」或未提原皮时，三个字段全部省略（绝对不要主动补原皮）**。只有主人明确点名时才传：要原皮 / 默认衣服传 `clothes: true`；要原皮的鞋传 `shoes: true`（衣服 + 鞋就两个都传，没有独立鞋段的皮肤会自动跳过）；要穿目录里列出的某套皮肤 / 服装名传 `variant: "<清单里的名字>"` + `clothes: true`（要配套的鞋再加 `shoes: true`；`variant` 只决定用哪套皮肤，自己不穿衣服）。只要衣服不要鞋（半身 / 赤脚）就只传 `clothes`。
 - `style`：仅在主人明确要求对应画风且命中画风清单时填 `key`。
 - `ratio`：画面宽高比，默认 3:4；仅主人提及比例（竖图 / 横图 / 方图 / 手机壁纸等）时填。
 - `model`：Anima 底模，主人未指定时省略（默认 DeltaMix 3.8B V8）。
@@ -27,7 +27,7 @@
 
 ## 正例参考
 - 参数说明：`优香 换体操服，要配套的鞋 16:9 高清`
-  调用 `draw`：`{"character":"yuuka","variant":"体操服","shoes":true,"ratio":"16:9","hd":true}`
+  调用 `draw`：`{"character":"yuuka","variant":"体操服","clothes":true,"shoes":true,"ratio":"16:9","hd":true}`
 - 参数说明：`莲见 穿原皮 全身 快速`
   调用 `draw`：`{"character":"hasumi","clothes":true,"shoes":true,"fast":true}`
 - 参数说明：`耀嘉音 不要衣服 快速`

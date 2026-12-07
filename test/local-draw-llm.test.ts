@@ -388,7 +388,7 @@ test("buildAnimaCatalog / planLocalDraw：目录列全 17 套爱莉变体，vari
     llmUrl: "http://127.0.0.1:8895",
     prompts: PROMPTS,
     store,
-    fetchImpl: async () => okToolResponse({ prompt: "1girl, solo, garden", character: "elysia", variant: "黄金庭院" }),
+    fetchImpl: async () => okToolResponse({ prompt: "1girl, solo, garden", character: "elysia", variant: "黄金庭院", clothes: true }),
   });
   assert.match(r.resolved.role!.inject, /Ely_Svt/);
   assert.doesNotMatch(r.resolved.role!.inject, /Ely_One/);
@@ -454,7 +454,7 @@ test("buildAnimaCatalogVars(queryText)：按本轮与历史按需召回角色，
     fetchImpl: async (_url, init) => {
       const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
       capturedSystem = body.messages[0]!.content;
-      return okToolResponse({ prompt: "1girl, solo", character: "yuuka", variant: "体操服" });
+      return okToolResponse({ prompt: "1girl, solo", character: "yuuka", variant: "体操服", clothes: true });
     },
   });
   assert.match(capturedSystem, /- yuuka \|/);
@@ -505,19 +505,25 @@ test("buildAnimaCatalog / planLocalDraw：目录不列鞋段；clothes / shoes �
   // 省略三项：只注人物特征
   const r0 = await plan("parts-omit", { prompt: "1girl, solo", character: "yuuka" });
   assert.equal(r0.resolved.role!.inject, yuuka.inject);
-  // 变体自动穿衣服；shoes: true 自动匹配「鞋 / 体操服」
-  const rv = await plan("variant", { prompt: "1girl, solo", character: "yuuka", variant: "体操服", shoes: true });
+  // 变体只选定皮肤：只传 variant 不穿衣；variant + clothes 穿该套衣服；再加 shoes 自动匹配「鞋 / 体操服」
+  const rv0 = await plan("variant-only", { prompt: "1girl, solo", character: "yuuka", variant: "体操服" });
+  assert.equal(rv0.resolved.role!.inject, yuuka.inject, "只传 variant 不注衣服");
+  const rv1 = await plan("variant-clothes", { prompt: "1girl, solo", character: "yuuka", variant: "体操服", clothes: true });
+  assert.equal(rv1.resolved.role!.inject, `${yuuka.inject}, ${trim(sec(yuuka, "体操服").tags)}`);
+  const rv = await plan("variant", { prompt: "1girl, solo", character: "yuuka", variant: "体操服", clothes: true, shoes: true });
   assert.equal(rv.resolved.role!.inject, `${yuuka.inject}, ${trim(sec(yuuka, "体操服").tags)}, ${trim(sec(yuuka, "鞋 / 体操服").tags)}`);
+  const rv2 = await plan("variant-shoes", { prompt: "1girl, solo", character: "yuuka", variant: "体操服", shoes: true });
+  assert.equal(rv2.resolved.role!.inject, `${yuuka.inject}, ${trim(sec(yuuka, "鞋 / 体操服").tags)}`, "variant + shoes 不传 clothes 只注该变体的鞋");
   // 双人：characters[i] 的 variant / clothes / shoes 同样生效且各侧独立
   const rm = await plan("parts-multi", {
     prompt: "2girls",
     characters: [
-      { character: "yuuka", variant: "体操服", shoes: true, description: "smiling" },
+      { character: "yuuka", variant: "体操服", clothes: true, shoes: true, description: "smiling" },
       { character: "hasumi", variant: "泳装", description: "sitting" },
     ],
   });
   assert.equal(rm.resolved.parts![0]!.role!.inject, `${yuuka.inject}, ${trim(sec(yuuka, "体操服").tags)}, ${trim(sec(yuuka, "鞋 / 体操服").tags)}`);
-  assert.equal(rm.resolved.parts![1]!.role!.inject, `${hasumi.inject}, ${trim(sec(hasumi, "泳装").tags)}`);
+  assert.equal(rm.resolved.parts![1]!.role!.inject, hasumi.inject, "只传 variant 的一侧只注人物特征");
   // 未知变体：报错并列出可用变体名（不含鞋段）
   await assert.rejects(
     () => plan("variant-unknown", { prompt: "1girl, solo", character: "yuuka", variant: "不存在的鞋" }),
@@ -562,9 +568,9 @@ test("buildAnimaCatalog / planLocalDraw：目录不列鞋段；clothes / shoes �
   assert.equal(Object.hasOwn(directSchema, "outfit"), false);
   assert.equal(Object.hasOwn(directSchema, "prompt"), false);
   assert.equal(Object.hasOwn(directSchema, "characters"), false);
-  // draw-direct 的 header 也能只换皮肤：variant 自动穿衣服，shoes: true 匹配套装鞋
+  // draw-direct 的 header 也能换皮肤：variant + clothes 穿该套衣服，shoes: true 匹配套装鞋
   const dv = await planLocalDrawDirect(
-    { header: "优香 换体操服 要鞋", llmUrl: "http://127.0.0.1:8895", prompts: PROMPTS, fetchImpl: async () => okToolResponse({ character: "yuuka", variant: "体操服", shoes: true }) },
+    { header: "优香 穿体操服 要鞋", llmUrl: "http://127.0.0.1:8895", prompts: PROMPTS, fetchImpl: async () => okToolResponse({ character: "yuuka", variant: "体操服", clothes: true, shoes: true }) },
     { pos: "1girl, solo" },
   );
   assert.equal(dv.resolved.role!.inject, `${yuuka.inject}, ${trim(sec(yuuka, "体操服").tags)}, ${trim(sec(yuuka, "鞋 / 体操服").tags)}`);
@@ -584,7 +590,8 @@ test("buildAnimaCatalog / planLocalDraw：目录不列鞋段；clothes / shoes �
     }
     assert.match(String(props["clothes"]!.description), /默认 false/);
     assert.match(String(props["shoes"]!.description), /默认 false/);
-    assert.match(String(props["variant"]!.description), /自动穿上该套衣服/);
+    assert.match(String(props["variant"]!.description), /须同时传 clothes: true/);
+    assert.doesNotMatch(String(props["variant"]!.description) + String(props["clothes"]!.description), /自动穿上|不必再传 clothes/, "不得再暗示传了 variant 会自动穿衣");
     assert.match(String(props["clothes"]!.description), /必须搭配 character/);
   }
   for (const schema of [PROMPTS.drawerToolSchema, PROMPTS.drawLlmToolSchema]) {
@@ -597,19 +604,22 @@ test("buildAnimaCatalog / planLocalDraw：目录不列鞋段；clothes / shoes �
     assert.match(md, /角色四字段分工/);
     assert.match(md, /默认只注人物特征，不注衣服和鞋/);
     assert.match(md, /`clothes: true, shoes: true`/);
-    assert.match(md, /换皮肤只传 `variant`/);
+    assert.match(md, /换皮肤传 `variant`（如 `"泳装"`）\+ `clothes: true`/);
     assert.match(md, /只要原皮鞋传 `shoes: true`/);
-    assert.doesNotMatch(md, /outfit|鞋 \/ 默认服装|头饰/);
-    // 正例覆盖三种用法：只注人物（不传 variant / clothes / shoes）、穿默认衣服 + 鞋、换皮肤
+    assert.match(md, /两者永远默认 `false`、各自独立/);
+    assert.doesNotMatch(md, /outfit|鞋 \/ 默认服装|头饰|自动穿上|不必再传 clothes/);
+    // 正例覆盖三种用法：只注人物（不传 variant / clothes / shoes）、穿默认衣服 + 鞋、换皮肤（variant + clothes: true）
     assert.match(md, /"character":"hasumi","clothes":true,"shoes":true/);
-    assert.match(md, /"character":"elysia","variant":"Herrscher of Human: Ego"/);
+    assert.match(md, /"character":"elysia","variant":"Herrscher of Human: Ego","clothes":true/);
+    assert.doesNotMatch(md, /"variant":"[^"]+","prompt"/, "换皮肤正例必须带 clothes: true");
   }
   assert.match(PROMPTS.drawer, /"character":"astra_yao","fast":true,"prompt"/);
   assert.match(PROMPTS.drawLlm, /"character":"elysia","prompt":"1girl, solo, smile, outdoors/);
   assert.match(PROMPTS.drawDirectLlm, /角色四字段分工/);
   assert.match(PROMPTS.drawDirectLlm, /三个字段全部省略/);
-  assert.doesNotMatch(PROMPTS.drawDirectLlm, /outfit|鞋 \/ 默认服装/);
-  assert.match(PROMPTS.drawDirectLlm, /"character":"yuuka","variant":"体操服","shoes":true/);
+  assert.match(PROMPTS.drawDirectLlm, /`clothes` \/ `shoes` 永远默认 false、各自独立/);
+  assert.doesNotMatch(PROMPTS.drawDirectLlm, /outfit|鞋 \/ 默认服装|自动穿上|不必再传 clothes/);
+  assert.match(PROMPTS.drawDirectLlm, /"character":"yuuka","variant":"体操服","clothes":true,"shoes":true/);
   assert.match(PROMPTS.drawDirectLlm, /"character":"hasumi","clothes":true,"shoes":true/);
   assert.match(PROMPTS.drawDirectLlm, /"character":"astra_yao","fast":true/);
   const tagsMd = readFileSync(join(ROOT, "src", "tools", "tags", "TOOL.md"), "utf8");
@@ -675,7 +685,7 @@ test("planLocalDrawDirect：非空 header 只把 header 发给本地 LLM，pos /
       prompts: PROMPTS,
       fetchImpl: async (_url, init) => {
         bodies.push(String(init?.body));
-        return okToolResponse({ character: "claude", variant: "[Main outfit / 正面全身]", ratio: "16:9", hd: true });
+        return okToolResponse({ character: "claude", variant: "[Main outfit / 正面全身]", clothes: true, ratio: "16:9", hd: true });
       },
     },
     { pos: "1girl, SECRET_POS_XYZ, standing" },
@@ -697,6 +707,7 @@ test("planLocalDrawDirect：非空 header 只把 header 发给本地 LLM，pos /
   assert.equal(r.args.prompt, "1girl, SECRET_POS_XYZ, standing");
   assert.equal(r.args.character, "claude");
   assert.equal(r.args.variant, "[Main outfit / 正面全身]");
+  assert.equal(r.args.clothes, true);
   assert.equal(r.args.hd, true);
   const claude = listCharacters("aigirls").find((e) => e.key === "claude")!;
   const claudeMain = claude.sections.find((s) => s.title === "[Main outfit / 正面全身]")!;

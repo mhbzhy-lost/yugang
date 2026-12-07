@@ -98,21 +98,26 @@ test("buildFullDrawCatalogVars：覆盖全部底模并标明族与能力", async
   assert.match(kaltsitLine, /变体:思衡托皮肤/);
 });
 
-test("cloud-drawer：规划器传 character+variant → 宿主机械注入整套皮肤触发词；未知 variant 自纠报错带出可用变体名", async () => {
+test("cloud-drawer：规划器传 character+variant+clothes → 宿主机械注入整套皮肤触发词（只传 variant 不穿衣）；未知 variant 自纠报错带出可用变体名", async () => {
   // 并入 draw 工具专属文案，draw_variant 等回执有真实文案
   const prompts = loadPrompts(join(ROOT, "prompt"));
   mergeToolMessages(loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags }), prompts.messages);
   const { models, calls } = makeModels([
-    toolCall({ prompt: "1girl, solo, sitting on a throne", model: "DeltaMix 3.8B V9", character: "elysia", variant: "Herrscher of Human: Ego" }),
+    toolCall({ prompt: "1girl, solo, sitting on a throne", model: "DeltaMix 3.8B V9", character: "elysia", variant: "Herrscher of Human: Ego", clothes: true }),
   ]);
   const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { instruction: "画爱莉的人之律者形态坐在王座上", prompts }));
   assert.match(plan.resolved.role!.inject, /^ElysiaHi3, Ely_Fiv, /);
   assert.doesNotMatch(plan.resolved.role!.inject, /Ely_One/);
   assert.equal(calls.length, 1);
+  // 只传 variant 不自动穿衣：只注人物特征
+  const bare = await planCloudDraw({
+    ...baseInput(makeModels([toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "elysia", variant: "Herrscher of Human: Ego" })]).models, new LocalDrawSessionStore(), { instruction: "画爱莉的人之律者", prompts }),
+  });
+  assert.equal(bare.resolved.role!.inject, "ElysiaHi3, elysia (honkai impact), pointy elf ears");
 
   const { models: m2, calls: calls2 } = makeModels([
     toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "eden", variant: "nope" }),
-    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "eden", variant: "Golden Diva" }),
+    toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "eden", variant: "Golden Diva", clothes: true }),
   ]);
   const fixed = await planCloudDraw(baseInput(m2, new LocalDrawSessionStore(), { instruction: "画伊甸黄金璀耀之歌", prompts }));
   assert.match(fixed.resolved.role!.inject, /^EdenHi3, Edn_1, /);

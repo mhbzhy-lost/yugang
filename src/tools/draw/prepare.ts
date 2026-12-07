@@ -27,11 +27,11 @@ export interface DrawArgs {
   fast?: boolean;
   ref?: string;
   character?: string;
-  /** 可选：角色的变体 / 皮肤名（角色目录里列出的名字或别名，如 `"泳装"`、`"体操服"`、`"Miss Pink Elf♪"`）；非空时必须搭配 character，且自动穿上该套衣服。 */
+  /** 可选：角色的变体 / 皮肤名（角色目录里列出的名字或别名，如 `"泳装"`、`"体操服"`、`"Miss Pink Elf♪"`）；只决定 clothes / shoes 用哪套皮肤，自己不注衣服；非空时必须搭配 character。 */
   variant?: string;
-  /** 可选：true = 注入该角色的衣服段（有 variant 用该变体，否则用默认服装）；默认 false 只注人物特征。必须搭配 character。 */
+  /** 可选：true = 注入该角色的衣服段（有 variant 用该变体，否则用默认服装）；永远默认 false，只注人物特征（传了 variant 也不会自动变 true）。必须搭配 character。 */
   clothes?: boolean;
-  /** 可选：true = 注入对应服装的鞋段（优先「鞋 / <已选服装段>」）；默认 false。必须搭配 character。 */
+  /** 可选：true = 注入对应变体的鞋段（无 variant 时找「鞋 / 默认服装」或首个鞋段）；默认 false。必须搭配 character。 */
   shoes?: boolean;
   characters?: DrawMultiPartInput[];
   layout?: DrawMultiLayout;
