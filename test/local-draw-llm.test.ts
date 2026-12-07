@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { resolveDrawRequest } from "../src/tools/draw/prepare.ts";
+import { listCharacters } from "../src/tools/characters.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
 import {
   LocalDrawLlmError,
   LocalDrawSessionStore,
@@ -441,6 +445,127 @@ test("buildAnimaCatalogVars(queryText)：按本轮与历史按需召回角色，
   });
   assert.match(capturedSystem, /- yuuka \|/);
   assert.doesNotMatch(capturedSystem, /- miyabi \|/);
+});
+
+test("buildAnimaCatalog / planLocalDraw：目录列出鞋段名；outfit 数组（人物 + 衣服 + 鞋）经 /draw 与 /draw-direct 机械合并注入；三份工具 Schema 的 outfit 均为 string | string[]", async () => {
+  // 1. 目录：碧蓝档案角色的独立鞋段（鞋 / …）与衣服段一起列出，用「、」分隔，不混入人物基础段与英文触发词
+  const vars = buildAnimaCatalogVars(undefined, "画优香穿默认服装和默认的鞋");
+  const yuukaLine = vars.characters.split("\n").find((l) => l.startsWith("- yuuka |"))!;
+  assert.match(yuukaLine, /服装:默认服装、鞋 \/ 默认服装、体操服、鞋 \/ 体操服、睡衣、鞋 \/ 睡衣/);
+  assert.doesNotMatch(yuukaLine, /触发词|1girl, black halo/);
+
+  const yuuka = listCharacters("bluearchive").find((e) => e.key === "yuuka")!;
+  const hasumi = listCharacters("bluearchive").find((e) => e.key === "hasumi")!;
+  const sec = (entry: typeof yuuka, title: string) => entry.sections.find((s) => s.title === title)!;
+  const trim = (s: string) => s.replace(/,\s*$/, "");
+  // 并入 draw 工具专属文案，draw_outfit / draw_outfit_type 等回执有真实文案
+  const messages = { ...PROMPTS.messages };
+  mergeToolMessages(loadToolManifests(join(ROOT, "src", "tools"), { memeTags: PROMPTS.memeTags }), messages);
+  const prompts = { ...PROMPTS, messages };
+  const plan = (chatKey: string, reply: unknown) =>
+    planLocalDraw({
+      chatKey,
+      userText: "画优香穿默认服装和默认的鞋，全身",
+      llmUrl: "http://127.0.0.1:8895",
+      prompts,
+      store: new LocalDrawSessionStore(),
+      fetchImpl: async () => okToolResponse(reply),
+    });
+
+  // 2. /draw 数组：人物特征 + 默认服装 + 默认鞋按序合并，一次规划到位
+  const full = `${yuuka.inject}, ${trim(sec(yuuka, "默认服装").tags)}, ${trim(sec(yuuka, "鞋 / 默认服装").tags)}`;
+  const r = await plan("outfit-array", { prompt: "1girl, solo, full body", character: "yuuka", outfit: ["默认服装", "鞋 / 默认服装"] });
+  assert.equal(r.resolved.role!.inject, full);
+  assert.ok(full.endsWith("black ankle boots"), full);
+  // 单字符串向后兼容：只注衣服不注鞋
+  const r1 = await plan("outfit-string", { prompt: "1girl, solo", character: "yuuka", outfit: "默认服装" });
+  assert.equal(r1.resolved.role!.inject, `${yuuka.inject}, ${trim(sec(yuuka, "默认服装").tags)}`);
+  assert.doesNotMatch(r1.resolved.role!.inject, /boots/);
+  // 省略 outfit：只注人物特征
+  const r0 = await plan("outfit-omit", { prompt: "1girl, solo", character: "yuuka" });
+  assert.equal(r0.resolved.role!.inject, yuuka.inject);
+  // 重复项自动去重
+  const rd = await plan("outfit-dedup", { prompt: "1girl, solo", character: "yuuka", outfit: ["默认服装", "原皮", "鞋 / 默认服装", "鞋 / 默认服装"] });
+  assert.equal(rd.resolved.role!.inject, full);
+  // 双人：characters[i].outfit 数组同样生效且各侧独立
+  const rm = await plan("outfit-multi", {
+    prompt: "2girls",
+    characters: [
+      { character: "yuuka", outfit: ["体操服", "鞋 / 体操服"], description: "smiling" },
+      { character: "hasumi", outfit: ["泳装", "鞋 / 默认服装"], description: "sitting" },
+    ],
+  });
+  assert.equal(rm.resolved.parts![0]!.role!.inject, `${yuuka.inject}, ${trim(sec(yuuka, "体操服").tags)}, ${trim(sec(yuuka, "鞋 / 体操服").tags)}`);
+  assert.equal(rm.resolved.parts![1]!.role!.inject, `${hasumi.inject}, ${trim(sec(hasumi, "泳装").tags)}, ${trim(sec(hasumi, "鞋 / 默认服装").tags)}`);
+  // 数组含未知段名：按「、」连接报错并带出鞋段名
+  await assert.rejects(
+    () => plan("outfit-unknown", { prompt: "1girl, solo", character: "yuuka", outfit: ["默认服装", "不存在的鞋"] }),
+    (err: unknown) => err instanceof LocalDrawLlmError && /没有这套服装：默认服装、不存在的鞋/.test(err.message) && /鞋 \/ 默认服装/.test(err.message),
+  );
+  // 数组含非字符串元素：形态错误交给规划器自纠（两次仍错则拒绝）
+  await assert.rejects(
+    () => plan("outfit-bad-type", { prompt: "1girl, solo", character: "yuuka", outfit: [123] }),
+    (err: unknown) => err instanceof LocalDrawLlmError && /outfit 必须是服装名/.test(err.message),
+  );
+  // 旧回执 key 一个不少
+  for (const key of ["draw_outfit", "draw_outfit_type", "draw_outfit_requires_character"]) assert.ok(messages[key], key);
+
+  // 3. /draw-direct：pickDrawDirectArgs 原样透传数组（剔除 prompt / characters），planLocalDrawDirect 合并注入
+  assert.deepEqual(pickDrawDirectArgs({ character: "yuuka", outfit: ["默认服装", "鞋 / 默认服装"], ratio: "16:9", prompt: "evil", characters: [] }), {
+    character: "yuuka",
+    outfit: ["默认服装", "鞋 / 默认服装"],
+    ratio: "16:9",
+  });
+  const bodies: string[] = [];
+  const d = await planLocalDrawDirect(
+    {
+      header: "优香 穿默认服装和默认的鞋 16:9 高清",
+      llmUrl: "http://127.0.0.1:8895",
+      prompts: PROMPTS,
+      fetchImpl: async (_url, init) => {
+        bodies.push(String(init?.body));
+        return okToolResponse({ character: "yuuka", outfit: ["默认服装", "鞋 / 默认服装"], ratio: "16:9", hd: true });
+      },
+    },
+    { pos: "1girl, solo, standing" },
+  );
+  assert.equal(d.resolved.role!.inject, full);
+  const directSchema = (JSON.parse(bodies[0]!) as { tools: Array<{ function: { parameters: { properties: Record<string, unknown> } } }> }).tools[0]!.function.parameters.properties;
+  assert.deepEqual(directSchema.outfit, {
+    anyOf: [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }],
+    description: directSchema.outfit!.description,
+  });
+  assert.equal(Object.hasOwn(directSchema, "prompt"), false);
+  assert.equal(Object.hasOwn(directSchema, "characters"), false);
+
+  // 4. 三份工具 Schema（drawer / draw-llm / draw-direct）的 outfit 一致：属性内嵌 anyOf(string | string[] minItems 1)，双人项同样升级
+  const outfitAnyOf = [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }];
+  const propsOf = (schema: unknown): Record<string, Record<string, unknown>> =>
+    (schema as { parameters: { properties: Record<string, Record<string, unknown>> } }).parameters.properties;
+  const itemsOf = (prop: Record<string, unknown>): Record<string, Record<string, unknown>> =>
+    (prop["items"] as { properties: Record<string, Record<string, unknown>> }).properties;
+  for (const schema of [PROMPTS.drawerToolSchema, PROMPTS.drawLlmToolSchema, PROMPTS.drawDirectToolSchema]) {
+    const outfit = propsOf(schema)["outfit"]!;
+    assert.deepEqual(outfit["anyOf"], outfitAnyOf);
+    assert.equal(outfit["type"], undefined, "anyOf 之外不得再写 type: string");
+    assert.match(String(outfit["description"]), /人物 \/ 衣服 \/ 鞋|衣服 \/ 鞋段名/);
+    assert.match(String(outfit["description"]), /"鞋 \/ 默认服装"/);
+  }
+  for (const schema of [PROMPTS.drawerToolSchema, PROMPTS.drawLlmToolSchema]) {
+    assert.deepEqual(itemsOf(propsOf(schema)["characters"]!)["outfit"]!["anyOf"], outfitAnyOf);
+  }
+  // 5. 提示词：聚焦「人物 / 衣服 / 鞋」三个粒度，不提头饰等过细拆分
+  for (const md of [PROMPTS.drawer, PROMPTS.drawLlm]) {
+    assert.match(md, /「人物 \/ 衣服 \/ 鞋」三个粒度/);
+    for (const needle of ["省略 `outfit` = 只注人物特征", "`\"默认服装\"`", "`[\"默认服装\", \"鞋 / 默认服装\"]`", "`\"鞋 / 默认服装\"`"]) assert.ok(md.includes(needle), `缺说明：${needle}`);
+    assert.doesNotMatch(md, /头饰/);
+  }
+  assert.match(PROMPTS.drawDirectLlm, /人物 \/ 衣服 \/ 鞋/);
+  assert.match(PROMPTS.drawDirectLlm, /\["<女仆装在清单里的名字>","<清单里列出的鞋段名>"\]/);
+  const tagsMd = readFileSync(join(ROOT, "src", "tools", "tags", "TOOL.md"), "utf8");
+  assert.match(tagsMd, /「人物 \/ 衣服 \/ 鞋」三个粒度/);
+  assert.match(tagsMd, /默认服装和默认的鞋/);
+  assert.match(tagsMd, /机械注入/);
 });
 
 test("planLocalDraw：拦截本地 LLM 输出的占位符 prompt（如 '...'）并自动触发自纠重试", async () => {

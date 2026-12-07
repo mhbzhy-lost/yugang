@@ -1,6 +1,13 @@
 /** 共享的画图参数校验、模型/词表解析与 ComfyUI 图装配（供 draw 工具与 /draw 机械命令共用）。 */
 import { renderTemplate } from "../../prompt/index.ts";
-import { outfitNames, resolveCharacterOrOutfit, resolveStyle } from "../characters.ts";
+import {
+  isOutfitInput,
+  normalizeOutfitList,
+  outfitNames,
+  resolveCharacterOrOutfit,
+  resolveStyle,
+  type OutfitInput,
+} from "../characters.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type {
@@ -27,13 +34,23 @@ export interface DrawArgs {
   fast?: boolean;
   ref?: string;
   character?: string;
-  /** 可选：character 的服装 / 形态名（词表里的段标题或别名），宿主机械注入该套完整触发词。 */
-  outfit?: string;
-  characters?: Array<{ character?: string; outfit?: string; description: string }>;
+  /**
+   * 可选：character 的衣服 / 鞋段名（词表里的段标题或别名）。单个名字字符串，或名字数组（如 `["默认服装", "鞋 / 默认服装"]`，按序合并注入）；
+   * 省略 = 只注人物特征。宿主机械注入对应触发词。
+   */
+  outfit?: OutfitInput;
+  characters?: DrawMultiPartInput[];
   layout?: DrawMultiLayout;
   framing?: DrawMultiFraming;
   spacing?: "together" | "apart";
   placement?: DrawMultiPlacement;
+}
+
+/** 双人管线单侧输入：可选角色 key + 可选「衣服 / 鞋」名字（字符串或数组）+ 必填外貌描述。 */
+export interface DrawMultiPartInput {
+  character?: string;
+  outfit?: OutfitInput;
+  description: string;
 }
 
 export interface ValidateDrawArgsOptions {
@@ -106,12 +123,7 @@ export function validateDrawArgs(
   if (args.character !== undefined && typeof args.character !== "string") {
     throw new Error(messages["draw_character_type"] ?? "draw_character_type");
   }
-  if (args.outfit !== undefined && typeof args.outfit !== "string") {
-    throw new Error(messages["draw_outfit_type"] ?? "draw_outfit_type");
-  }
-  if (args.outfit !== undefined && args.outfit.trim() && args.character === undefined) {
-    throw new Error(messages["draw_outfit_requires_character"] ?? "draw_outfit_requires_character");
-  }
+  assertOutfitInput(args.outfit, args.character, messages);
   if (args.style !== undefined && typeof args.style !== "string") {
     throw new Error(messages["draw_style_type"] ?? "draw_style_type");
   }
@@ -150,14 +162,28 @@ export function validateDrawArgs(
     for (const part of args.characters) {
       if (Object.hasOwn(part, "region")) throw new Error(messages["draw_region_retired"] ?? "draw_region_retired");
       if (part.character !== undefined && typeof part.character !== "string") throw new Error(messages["draw_character_type"] ?? "draw_character_type");
-      if (part.outfit !== undefined && typeof part.outfit !== "string") throw new Error(messages["draw_outfit_type"] ?? "draw_outfit_type");
-      if (part.outfit !== undefined && part.outfit.trim() && part.character === undefined) {
-        throw new Error(messages["draw_outfit_requires_character"] ?? "draw_outfit_requires_character");
-      }
+      assertOutfitInput(part.outfit, part.character, messages);
       if (part.description.length > 800) throw new Error(messages["draw_multi_length"] ?? "draw_multi_length");
     }
   }
   return { positive };
+}
+
+/**
+ * outfit 形态与搭配校验（顶层与双人项共用）：只接受字符串，或非空且元素全为非空字符串的数组（如 `["默认服装", "鞋 / 默认服装"]`）；
+ * 规范化后为空的字符串（如 `"  "`）等同未传；有名字却没传 character 直接报错。
+ */
+function assertOutfitInput(outfit: unknown, character: string | undefined, messages: Record<string, string>): void {
+  if (outfit === undefined) return;
+  if (!isOutfitInput(outfit)) throw new Error(messages["draw_outfit_type"] ?? "draw_outfit_type");
+  if ((normalizeOutfitList(outfit) ?? []).length > 0 && character === undefined) {
+    throw new Error(messages["draw_outfit_requires_character"] ?? "draw_outfit_requires_character");
+  }
+}
+
+/** 报错用：把 outfit 入参格式化为单个名字串（数组按 `、` 连接，如 `默认服装、鞋 / 默认服装`）。 */
+export function formatOutfit(outfit: OutfitInput | undefined): string {
+  return normalizeOutfitList(outfit)?.join("、") ?? "";
 }
 
 /** 完整解析并校验画图请求（模型/后端/能力/比例/角色/画风），不执行网络与锁操作。 */
@@ -226,13 +252,13 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   const [width, height] = backend.ratioSizes[ratio as DrawRatio];
 
   const target = { backendId: backend.id, loraFamily: backend.loraFamily };
-  const lookupRole = (key: string, outfit: string | undefined): DrawRoleInput => {
+  const lookupRole = (key: string, outfit: OutfitInput | undefined): DrawRoleInput => {
     const lookup = resolveCharacterOrOutfit(key, target, outfit);
     if (!lookup.ok) {
       if (lookup.reason === "outfit") {
         throw new Error(renderTemplate(messages["draw_outfit"] ?? "{{key}} {{outfit}} {{list}}", {
           key,
-          outfit: outfit!.trim(),
+          outfit: formatOutfit(outfit),
           list: outfitNames(lookup.entry!).join(" · "),
         }));
       }

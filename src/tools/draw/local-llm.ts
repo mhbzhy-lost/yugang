@@ -205,8 +205,9 @@ export function buildAnimaCatalogVars(
     } else {
       if (!isRecalled(entry.key)) continue;
       if (filterByQuery && charLines.length >= LOCAL_CATALOG_MAX_CHARACTERS) continue;
-      // 列出该角色全部服装名（跳过基础身份段），让规划器看到完整 17 套爱莉 / 7 套伊甸，且不浪费 token 塞英文触发词
-      const outfits = outfitNames(entry).join("/");
+      // 列出该角色全部可选段名（跳过基础身份段，保留「鞋 / …」独立鞋段）：规划器据此按「人物 / 衣服 / 鞋」自由组合 outfit 数组；
+      // 段名用「、」分隔（鞋段标题自带「 / 」），且不浪费 token 塞英文触发词
+      const outfits = outfitNames(entry).join("、");
       const extra = [aliases, outfits ? `服装:${outfits}` : ""].filter(Boolean).join("；");
       charLines.push(`- ${entry.key} | ${entry.name}${extra ? ` (${extra})` : ""}`);
     }

@@ -6,15 +6,21 @@ import assert from "node:assert/strict";
 import {
   CHARACTERS,
   isFootwearSection,
+  isOutfitInput,
   listCharacters,
   loraBook,
+  normalizeOutfitList,
+  outfitNames,
   outfitSections,
+  resolveCharacter,
+  resolveCharacterOrOutfit,
+  resolveStyle,
+  sectionInject,
+  sectionsInject,
   styleBook,
   normalizeLoraFamily,
   parseCharacterEntry,
   resolveEntryLora,
-  resolveCharacter,
-  resolveStyle,
 } from "../src/tools/characters.ts";
 
 function validRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -253,4 +259,90 @@ test("碧蓝档案、明日方舟与绝区零词表加载正常，且人物特�
   const evelyn = resolveCharacter("evelyn", { backendId: "anima3.8b", loraFamily: "anima" }, "默认服装");
   assert.ok(evelyn?.lora);
   assert.doesNotMatch(evelyn.inject, footwearRe);
+});
+
+test("outfit 数组：人物 / 衣服 / 鞋按序合并注入，单字符串向后兼容；去重、未知段名、非法元素分别处理；outfitNames 列衣服段与鞋段", () => {
+  const target = { backendId: "anima3.8b", loraFamily: "anima" };
+  const yuuka = listCharacters("bluearchive").find((e) => e.key === "yuuka")!;
+  const sec = (title: string) => yuuka.sections.find((s) => s.title === title)!;
+  const trim = (s: string) => s.replace(/,\s*$/, "");
+
+  // 1. 数组 = 人物特征 + 衣服 + 鞋，按传入顺序追加（原皮全身）
+  const full = resolveCharacter("yuuka", target, ["默认服装", "鞋 / 默认服装"])!;
+  assert.ok(full.lora);
+  assert.equal(full.inject, `${yuuka.inject}, ${trim(sec("默认服装").tags)}, ${trim(sec("鞋 / 默认服装").tags)}`);
+  assert.match(full.inject, /black ankle boots$/);
+  // 顺序自由：鞋在前也照传
+  assert.equal(resolveCharacter("yuuka", target, ["鞋 / 默认服装", "默认服装"])!.inject, `${yuuka.inject}, ${trim(sec("鞋 / 默认服装").tags)}, ${trim(sec("默认服装").tags)}`);
+  // 2. 单字符串向后兼容：只注衣服、不注鞋；单元素数组与字符串等价
+  const only = resolveCharacter("yuuka", target, "默认服装")!;
+  assert.equal(only.inject, `${yuuka.inject}, ${trim(sec("默认服装").tags)}`);
+  assert.doesNotMatch(only.inject, /boots|shoes|sneakers/);
+  assert.deepEqual(resolveCharacter("yuuka", target, ["默认服装"]), only);
+  // 只要原皮鞋
+  assert.equal(resolveCharacter("yuuka", target, "鞋 / 默认服装")!.inject, `${yuuka.inject}, ${trim(sec("鞋 / 默认服装").tags)}`);
+  // 3. 省略 / 空数组 / 全空白 → 只注人物特征（entry.inject）
+  const base = resolveCharacter("yuuka", target)!;
+  assert.equal(base.inject, yuuka.inject);
+  assert.deepEqual(resolveCharacter("yuuka", target, []), base);
+  assert.deepEqual(resolveCharacter("yuuka", target, ["  "]), base);
+  assert.deepEqual(resolveCharacterOrOutfit("yuuka", target, []).resolved, base);
+  assert.equal(resolveCharacterOrOutfit("yuuka", target, "  ").ok, true, "空白字符串等同不传");
+  // 4. 去重：重复项与别名（原皮 / default）指向同一段时只拼一次
+  assert.equal(resolveCharacter("yuuka", target, ["默认服装", "默认服装", "原皮", "鞋 / 默认服装", "鞋 / 默认服装", "default"])!.inject, full.inject);
+  // 5. 主触发词起手的整套皮肤（崩坏 3）：首段起手、后续段直接追加，不重复拼 entry.inject；别名同样命中
+  const elysia = listCharacters("honkai3rd").find((e) => e.key === "elysia")!;
+  const eSec = (title: string) => elysia.sections.find((s) => s.title === title)!;
+  assert.equal(
+    resolveCharacter("elysia", target, ["Miss Pink Elf♪", "黄金庭院"])!.inject,
+    `${trim(eSec("Miss Pink Elf♪").tags)}, ${trim(eSec("Golden Courtyard").tags)}`,
+  );
+  assert.match(resolveCharacter("elysia", target, ["Miss Pink Elf♪", "Golden Courtyard"])!.inject, /^ElysiaHi3, Ely_One, /);
+  assert.deepEqual(resolveCharacter("elysia", target, ["人之律者"]), resolveCharacter("elysia", target, "Herrscher of Human: Ego"));
+  // sectionsInject 空列表回退 entry.inject；sectionInject 为其单段特例
+  assert.equal(sectionsInject(yuuka, []), yuuka.inject);
+  assert.equal(sectionInject(yuuka, sec("鞋 / 默认服装")), `${yuuka.inject}, ${trim(sec("鞋 / 默认服装").tags)}`);
+  // 6. 未知段名：任一未命中立即 outfit 错误，不静默跳过（已知段 + 未知段混合同样报错）
+  const miss = resolveCharacterOrOutfit("yuuka", target, ["默认服装", "不存在的鞋"]);
+  assert.equal(miss.ok, false);
+  if (!miss.ok) {
+    assert.equal(miss.reason, "outfit");
+    assert.equal(miss.entry, yuuka);
+  }
+  assert.equal(resolveCharacter("yuuka", target, ["默认服装", "不存在的鞋"]), undefined);
+  assert.equal(resolveCharacterOrOutfit("yuuka", target, ["不存在的鞋"]).ok, false);
+  // 7. 非法元素类型（数字 / null / 对象）：outfit 错误，不静默丢弃也不降级为默认外观
+  for (const bad of [[123], ["默认服装", null], ["默认服装", {}], [[]]]) {
+    const r = resolveCharacterOrOutfit("yuuka", target, bad as never);
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    if (!r.ok) assert.equal(r.reason, "outfit");
+    assert.equal(resolveCharacter("yuuka", target, bad as never), undefined);
+  }
+  // 8. isOutfitInput / normalizeOutfitList：形态与规范化
+  assert.equal(isOutfitInput("默认服装"), true);
+  assert.equal(isOutfitInput("  "), true, "空白字符串由规范化视为不传（向后兼容）");
+  assert.equal(isOutfitInput(["默认服装", "鞋 / 默认服装"]), true);
+  for (const bad of [[], ["  "], ["默认服装", ""], [123], 123, null, {}, true]) assert.equal(isOutfitInput(bad), false, JSON.stringify(bad));
+  assert.deepEqual(normalizeOutfitList(undefined), []);
+  assert.deepEqual(normalizeOutfitList(" 默认服装 "), ["默认服装"]);
+  assert.deepEqual(normalizeOutfitList([]), []);
+  assert.deepEqual(normalizeOutfitList(["默认服装", "默认服装", " 鞋 / 默认服装", "", "  "]), ["默认服装", "鞋 / 默认服装"]);
+  assert.equal(normalizeOutfitList([123] as never), null);
+  assert.equal(normalizeOutfitList(["默认服装", null] as never), null);
+  // 9. outfitNames：列出衣服段与鞋段（标题原样，含「鞋 / …」），跳过「触发词 / 人物特征」基础段；outfitSections 仍只含衣服段
+  assert.deepEqual(outfitNames(yuuka).slice(0, 4), ["默认服装", "鞋 / 默认服装", "体操服", "鞋 / 体操服"]);
+  assert.equal(outfitNames(yuuka).length, 11);
+  assert.equal(outfitSections(yuuka).length, 6);
+  for (const name of outfitSections(yuuka)) assert.ok(outfitNames(yuuka).includes(name.title));
+  for (const entry of listCharacters()) {
+    if (entry.group === "style") continue;
+    const names = outfitNames(entry);
+    assert.doesNotMatch(names.join("|"), /^触发词|\|触发词|基础外观/, `${entry.key} 的 outfitNames 不得混入人物基础段`);
+    for (const section of entry.sections) {
+      if (isFootwearSection(section)) assert.ok(names.includes(section.title), `${entry.key} 的鞋段 ${section.title} 应出现在 outfitNames`);
+    }
+  }
+  const castorice = listCharacters("honkai3rd").find((e) => e.key === "castorice")!;
+  assert.deepEqual(outfitNames(castorice), ["默认服装"]);
+  assert.deepEqual(outfitNames(listCharacters("honkai3rd").find((e) => e.key === "elysia")!).slice(0, 2), ["Miss Pink Elf♪", "Summer Miss Elf♪"]);
 });

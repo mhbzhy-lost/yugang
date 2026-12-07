@@ -40,8 +40,8 @@
         "description": "可选：单人角色 LoRA key（必须来自系统提示目录；与 characters 双人互斥）"
       },
       "outfit": {
-        "type": "string",
-        "description": "可选：character 的服装 / 形态名（填系统提示目录里列出的服装名或别名，如 \"Herrscher of Human: Ego\"），宿主自动机械注入该套完整服装触发词，prompt 里不必手抄服装词"
+        "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" }, "minItems": 1 }],
+        "description": "可选：character 的衣服 / 鞋段名，只填系统提示目录里列出的名字或别名，可传单个名字（如 \"Herrscher of Human: Ego\"）或名字数组（如 [\"默认服装\", \"鞋 / 默认服装\"]）。三个粒度自由组合：省略 = 只注人物特征（不注衣服和鞋，适合自定义换装）；只要衣服不要鞋（半身 / 赤脚）传服装名；全身要原皮衣服 + 鞋传数组；只要原皮鞋传鞋段名（如 \"鞋 / 默认服装\"）。宿主按序机械注入对应触发词，prompt 里不必手抄服装词"
       },
       "style": {
         "type": "string",
@@ -63,8 +63,8 @@
               "description": "纯英文 Danbooru tag，仅写该角色本人的外貌/服装/表情/简短姿态（≤800 字；禁质量/美学词与未经要求的画风/画师词）"
             },
             "outfit": {
-              "type": "string",
-              "description": "可选：该角色的服装 / 形态名（目录里列出的服装名或别名），宿主自动机械注入该套完整服装触发词；必须与该项的 character 搭配"
+              "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" }, "minItems": 1 }],
+              "description": "可选：该角色的衣服 / 鞋段名（目录里列出的名字或别名），单个名字字符串或名字数组（如 [\"默认服装\", \"鞋 / 默认服装\"]）：省略 = 只注人物特征；只要衣服不要鞋传服装名；全身要原皮衣服 + 鞋传数组；只要原皮鞋传鞋段名。宿主按序机械注入对应触发词；必须与该项的 character 搭配"
             }
           },
           "required": [
