@@ -4,12 +4,14 @@
  *   node scripts/ops.ts status
  *   node scripts/ops.ts digest [YYYY-MM-DD] [chatKey]
  *   node scripts/ops.ts usage [YYYY-MM-DD]
+ *   node scripts/ops.ts browser [--days 7] [--chat <key>] [--persona <name>] [--run <runId>] [--limit 20]
  *   node scripts/ops.ts probe
  */
 import { DATA_HOME as HOME } from "../src/paths.ts";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { withAccessToken } from "../src/qq/onebot.ts";
+import { formatBrowserAudit, parseBrowserAuditCliArgs, queryBrowserAudit } from "../src/records/browser-audit.ts";
 import { localDay } from "../src/records/usage.ts";
 
 
@@ -101,6 +103,25 @@ if (command === "status") {
   const sum = [...byChat.values()].reduce((n, a) => n + a.total, 0);
   const cost = [...byChat.values()].reduce((n, a) => n + a.cost, 0);
   console.log(`  合计 ${sum} tokens / 计费 ${cost.toFixed(4)}`);
+} else if (command === "browser") {
+  let opts: ReturnType<typeof parseBrowserAuditCliArgs>;
+  try {
+    opts = parseBrowserAuditCliArgs(args);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+  if (opts.help) {
+    console.log("用法: npm run ops -- browser [--days 7] [--chat <key>] [--persona <name>] [--run <runId>] [--limit 20]");
+    process.exit(0);
+  }
+  const dbPath = join(HOME, "fish.db");
+  if (!existsSync(dbPath)) {
+    console.log(`数据库还没建：${dbPath}`);
+    process.exit(0);
+  }
+  const entries = queryBrowserAudit(dbPath, opts);
+  console.log(formatBrowserAudit(entries));
 } else if (command === "probe") {
   const url = process.env.ONEBOT_WS_URL ?? "ws://127.0.0.1:3001";
   const token = process.env.ONEBOT_TOKEN;
