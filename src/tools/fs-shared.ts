@@ -6,11 +6,12 @@
  *
  * 可读范围 = 仓库工作区 + /tmp/yugang（鱼的草稿区）；write 只能写 /tmp/yugang——仓库与本机配置的
  * 文件（含 config/models.json）由专门的管理工具改，不提供通用写入能力。
- * .env、config/auth.json、.git/、node_modules/、.trash/、.pi/ 一律硬封禁。全部操作打审计日志。
+ * .env、config/auth.json、.git/、node_modules/、.trash/、.pi/、var/cliproxyapi/、var/browser-profiles/ 一律硬封禁。全部操作打审计日志。
  */
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { LiveDoc } from "@earendil-works/pi-durable";
+import { BROWSER_PROFILES_ROOT, REPO_ROOT } from "../paths.ts";
 import type { ToolPackageDeps } from "./types.ts";
 
 export const READ_CAP = 32_000;
@@ -20,19 +21,38 @@ export const BIN_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic
 /** 鱼的草稿区：write 唯一能写的地方，read / grep 额外可读。 */
 export const SAND_ROOT = resolve("/tmp", "yugang");
 
+const BLOCKED_REPO_PREFIXES: readonly string[] = (() => {
+  const prefixes = [join("var", "cliproxyapi"), join("var", "browser-profiles")];
+  const relProfiles = relative(REPO_ROOT, BROWSER_PROFILES_ROOT);
+  if (
+    relProfiles !== "" &&
+    relProfiles !== ".." &&
+    !relProfiles.startsWith(".." + sep) &&
+    !isAbsolute(relProfiles) &&
+    !prefixes.includes(relProfiles)
+  ) {
+    prefixes.push(relProfiles);
+  }
+  return prefixes;
+})();
+
 /** 创建工具时确保草稿区存在（原 fs 工具组的启动行为；幂等）。 */
 export function ensureSandRoot(): void {
   mkdirSync(SAND_ROOT, { recursive: true });
 }
 
-/** 仓库内相对路径；越界与敏感文件返回 null。 */
+/** 仓库内相对路径；越界与敏感文件/目录返回 null。 */
 export function resolveInside(root: string, raw: string): string | null {
   const full = resolve(root, raw);
   if (full === root || !full.startsWith(root + sep)) return null;
+  if (full === BROWSER_PROFILES_ROOT || full.startsWith(BROWSER_PROFILES_ROOT + sep)) return null;
   const rel = full.slice(root.length + 1);
   const first = rel.split(sep)[0];
   if (rel === ".env" || rel === join("config", "auth.json")) return null;
   if (first === ".git" || first === "node_modules" || first === ".trash" || first === ".pi") return null;
+  for (const prefix of BLOCKED_REPO_PREFIXES) {
+    if (rel === prefix || rel.startsWith(prefix + sep)) return null;
+  }
   return full;
 }
 

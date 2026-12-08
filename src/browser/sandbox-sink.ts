@@ -1,0 +1,357 @@
+/**
+ * 浏览器抓包 → 沙盒工作区同步桥。
+ *
+ * 职责：
+ * 1. 使用保留换行的 `sanitizeSandboxOutput` + 双遍 `redactSecrets` 清洗抓包文本（绝不用 200 字单行折叠的 `sanitizeExternalText`）；
+ * 2. 剥离审计 URL 中的敏感 query/hash 参数与 userinfo 密码；
+ * 3. 将每步抓包（ARIA snapshot + innerText）按 UTF-8 字节上限（默认 15KB，对齐 `sandbox_read` 单次 16K 限制）切分写入 `browser/<runId>/step-NN-pK.txt`，并写入 `browser/<runId>/index.json`；
+ * 4. 当 `sandboxClient` 缺省或写入失败时优雅降级返回 `warning`，不阻塞浏览器主流程。
+ */
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { redactSecrets } from "../media/draw-remote/redact.ts";
+import { sanitizeSandboxOutput, type SandboxClient } from "../sandbox/client.ts";
+import { sandboxSessionIdOf } from "../tools/sandbox-shared.ts";
+
+const DEFAULT_CAPTURE_MAX_CHARS = 200_000;
+const DEFAULT_MAX_CHUNK_BYTES = 15_000;
+const MAX_AUDIT_URL_CHARS = 4096;
+
+const SENSITIVE_QUERY_EXACT = new Set([
+  "token",
+  "code",
+  "key",
+  "secret",
+  "auth",
+  "authorization",
+  "password",
+  "passwd",
+  "pwd",
+  "apikey",
+  "api_key",
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "client_secret",
+  "session",
+  "session_id",
+  "sid",
+  "sig",
+  "signature",
+  "jwt",
+  "bearer",
+  "credential",
+  "oauth_token",
+  "csrf_token",
+  "auth_token",
+]);
+
+const SENSITIVE_SUFFIX_RE = /(?:^|[_-])(token|secret|password|passwd|pwd|apikey|auth|signature|credential|jwt|bearer)$/;
+const SENSITIVE_KEY_OR_CODE_RE = /(?:^|[_-])(api_key|api-key|key|code|sig)$/;
+const FALLBACK_URL_PARAM_RE =
+  /([?&#](?:access_token|refresh_token|id_token|oauth_token|auth_token|csrf_token|token|code|secret|client_secret|auth|authorization|api_key|apikey|key|password|passwd|pwd|session|session_id|sid|signature|sig|jwt|bearer|credential)=)[^&#\s]+/gi;
+
+export interface BrowserStepCaptureMeta {
+  readonly action: string;
+  readonly requestUrl?: string;
+  readonly finalUrl?: string;
+  readonly title?: string;
+  readonly status?: number;
+}
+
+export interface BrowserIndexTrace {
+  readonly runId: string;
+  readonly task: string;
+  readonly persona: string;
+  readonly steps: readonly unknown[];
+  readonly summary: string;
+  readonly aborted: boolean;
+}
+
+export interface CreateBrowserSandboxSinkOptions {
+  readonly runId: string;
+  readonly conversationId: ConversationId | string;
+  readonly sandboxClient?: SandboxClient;
+  readonly maxChunkBytes?: number;
+  readonly extraSecrets?: readonly string[];
+}
+
+export interface BrowserSandboxSink {
+  saveStepCapture(
+    step: number,
+    meta: BrowserStepCaptureMeta,
+    rawSnapshot?: string,
+    rawText?: string,
+    signal?: AbortSignal,
+  ): Promise<{ files: string[]; warning?: string }>;
+  saveIndex(
+    trace: BrowserIndexTrace,
+    signal?: AbortSignal,
+  ): Promise<{ indexFile?: string; warning?: string }>;
+}
+
+/**
+ * 保留换行与缩进清洗浏览器抓包文本，并做双遍密钥脱敏。
+ * 第二遍用于捕获原本被零宽/bidi 字符打断的密钥字面量。
+ */
+export function sanitizeBrowserCaptureText(
+  text: string,
+  maxChars = DEFAULT_CAPTURE_MAX_CHARS,
+  extraSecrets: readonly string[] = [],
+): string {
+  if (typeof text !== "string" || text.length === 0 || maxChars <= 0) return "";
+  const first = redactSecrets(text, extraSecrets);
+  const sanitized = sanitizeSandboxOutput(first, maxChars);
+  return redactSecrets(sanitized, extraSecrets);
+}
+
+function isSensitiveQueryParam(key: string): boolean {
+  const lower = key.trim().toLowerCase();
+  if (!lower) return false;
+  if (SENSITIVE_QUERY_EXACT.has(lower)) return true;
+  if (SENSITIVE_SUFFIX_RE.test(lower)) return true;
+  return SENSITIVE_KEY_OR_CODE_RE.test(lower);
+}
+
+/** 剥离 URL 中的敏感 query/hash 参数与 userinfo 密码，并应用不可见字符清洗与双遍脱敏。 */
+export function redactAuditUrl(rawUrl: string, extraSecrets: readonly string[] = []): string {
+  if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) return "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.username) {
+      parsed.username = sanitizeBrowserCaptureText(parsed.username, 256, extraSecrets);
+    }
+    if (parsed.password) {
+      parsed.password = "***";
+    }
+    if (parsed.pathname) {
+      parsed.pathname = sanitizeBrowserCaptureText(parsed.pathname, 1024, extraSecrets);
+    }
+    const entries = [...parsed.searchParams.entries()];
+    for (const key of new Set(entries.map(([k]) => k))) {
+      parsed.searchParams.delete(key);
+    }
+    for (const [key, val] of entries) {
+      parsed.searchParams.append(
+        key,
+        isSensitiveQueryParam(key) ? "***" : sanitizeBrowserCaptureText(val, 1024, extraSecrets),
+      );
+    }
+    if (parsed.hash) {
+      const parts = parsed.hash
+        .slice(1)
+        .split("&")
+        .map((part) => {
+          const eq = part.indexOf("=");
+          if (eq === -1) return sanitizeBrowserCaptureText(part, 512, extraSecrets);
+          const k = part.slice(0, eq);
+          const v = part.slice(eq + 1);
+          const safeKey = sanitizeBrowserCaptureText(k, 128, extraSecrets);
+          return `${safeKey}=${isSensitiveQueryParam(k) ? "***" : sanitizeBrowserCaptureText(v, 512, extraSecrets)}`;
+        });
+      parsed.hash = `#${parts.join("&")}`;
+    }
+    return sanitizeSandboxOutput(parsed.toString(), MAX_AUDIT_URL_CHARS);
+  } catch {
+    return sanitizeBrowserCaptureText(
+      rawUrl.replace(FALLBACK_URL_PARAM_RE, "$1***"),
+      MAX_AUDIT_URL_CHARS,
+      extraSecrets,
+    );
+  }
+}
+
+function assertSafeRunId(runId: string): string {
+  const trimmed = runId.trim();
+  if (!trimmed || trimmed === "." || trimmed === ".." || trimmed.includes("..") || !/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+    throw new Error("invalid runId");
+  }
+  return trimmed;
+}
+
+/** 按 UTF-8 字节上限切分文本，优先在换行边界切分，单行超限时按码点切分以防截断多字节字符。 */
+function splitUtf8ByBytes(text: string, maxBytes: number): string[] {
+  if (text.length === 0) return [""];
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return [text];
+
+  const chunks: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+
+  const flush = (): void => {
+    if (current.length > 0) {
+      chunks.push(current);
+      current = "";
+      currentBytes = 0;
+    }
+  };
+
+  for (const line of text.split("\n")) {
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    const joinBytes = current.length > 0 ? 1 + lineBytes : lineBytes;
+    if (currentBytes + joinBytes <= maxBytes) {
+      current += current.length > 0 ? `\n${line}` : line;
+      currentBytes += joinBytes;
+      continue;
+    }
+
+    flush();
+    if (lineBytes <= maxBytes) {
+      current = line;
+      currentBytes = lineBytes;
+      continue;
+    }
+
+    for (const ch of line) {
+      const chBytes = Buffer.byteLength(ch, "utf8");
+      if (currentBytes + chBytes > maxBytes && current.length > 0) {
+        flush();
+      }
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+
+  flush();
+  return chunks.length > 0 ? chunks : [""];
+}
+
+function formatStepStream(
+  step: number,
+  meta: BrowserStepCaptureMeta,
+  rawSnapshot: string | undefined,
+  rawText: string | undefined,
+  extraSecrets: readonly string[],
+): string {
+  const paddedStep = String(step).padStart(2, "0");
+  const lines: string[] = [`# Step ${paddedStep} (${sanitizeBrowserCaptureText(meta.action, 100, extraSecrets)})`];
+  if (meta.requestUrl) lines.push(`requestUrl: ${redactAuditUrl(meta.requestUrl, extraSecrets)}`);
+  if (meta.finalUrl) lines.push(`finalUrl: ${redactAuditUrl(meta.finalUrl, extraSecrets)}`);
+  if (meta.title) lines.push(`title: ${sanitizeBrowserCaptureText(meta.title, 500, extraSecrets)}`);
+  if (meta.status !== undefined) lines.push(`status: ${meta.status}`);
+
+  const snapshot = rawSnapshot ? sanitizeBrowserCaptureText(rawSnapshot, DEFAULT_CAPTURE_MAX_CHARS, extraSecrets) : "";
+  if (snapshot) {
+    lines.push("", "[ARIA Snapshot]", snapshot);
+  }
+
+  const text = rawText ? sanitizeBrowserCaptureText(rawText, DEFAULT_CAPTURE_MAX_CHARS, extraSecrets) : "";
+  if (text) {
+    lines.push("", "[Page Text]", text);
+  }
+
+  return lines.join("\n");
+}
+
+function sanitizeWarning(err: unknown, extraSecrets: readonly string[]): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  return sanitizeBrowserCaptureText(msg, 300, extraSecrets) || "unknown error";
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sanitizeTraceValue(value: unknown, extraSecrets: readonly string[], keyHint = ""): unknown {
+  if (typeof value === "string") {
+    if (keyHint === "requestUrl" || keyHint === "finalUrl" || keyHint === "url") {
+      return redactAuditUrl(value, extraSecrets);
+    }
+    return sanitizeBrowserCaptureText(value, 16_000, extraSecrets);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeTraceValue(item, extraSecrets));
+  }
+  if (isPlainRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) out[k] = sanitizeTraceValue(v, extraSecrets, k);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** 创建浏览器抓包沙盒同步器（按 `(group × persona)` 派生匿名 `sessionId` 隔离存储）。 */
+export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions): BrowserSandboxSink {
+  const safeRunId = assertSafeRunId(opts.runId);
+  const sessionId = sandboxSessionIdOf(opts.conversationId);
+  const maxChunkBytes = Math.max(4, Math.floor(opts.maxChunkBytes ?? DEFAULT_MAX_CHUNK_BYTES));
+  const extraSecrets = opts.extraSecrets ?? [];
+  const stepChunks = new Map<number, string[]>();
+
+  return {
+    async saveStepCapture(step, meta, rawSnapshot, rawText, signal) {
+      if (!opts.sandboxClient) {
+        return { files: [], warning: "sandbox_unavailable: sandboxClient 未配置，跳过写入抓包文件" };
+      }
+
+      const stepNo = Math.max(0, Math.floor(step));
+      const paddedStep = String(stepNo).padStart(2, "0");
+      const content = formatStepStream(stepNo, meta, rawSnapshot, rawText, extraSecrets);
+      const chunks = splitUtf8ByBytes(content, maxChunkBytes);
+      const writtenFiles: string[] = [];
+
+      for (let i = 0; i < chunks.length; i++) {
+        const path = `browser/${safeRunId}/step-${paddedStep}-p${i + 1}.txt`;
+        try {
+          await opts.sandboxClient.write({ sessionId, path, content: chunks[i]! }, signal);
+          writtenFiles.push(path);
+        } catch (err) {
+          if (writtenFiles.length > 0) stepChunks.set(stepNo, [...writtenFiles]);
+          return {
+            files: writtenFiles,
+            warning: `sandbox_write_failed (${path}): ${sanitizeWarning(err, extraSecrets)}`,
+          };
+        }
+      }
+
+      stepChunks.set(stepNo, [...writtenFiles]);
+      return { files: writtenFiles };
+    },
+
+    async saveIndex(trace, signal) {
+      if (!opts.sandboxClient) {
+        return { warning: "sandbox_unavailable: sandboxClient 未配置，跳过写入 index.json" };
+      }
+
+      const indexFile = `browser/${safeRunId}/index.json`;
+      const steps = trace.steps.map((rawStep) => {
+        const cleaned = sanitizeTraceValue(rawStep, extraSecrets);
+        if (isPlainRecord(cleaned) && typeof cleaned["step"] === "number" && Number.isInteger(cleaned["step"])) {
+          const recorded = stepChunks.get(cleaned["step"]);
+          if (recorded !== undefined) {
+            cleaned["chunks"] = [...recorded];
+          } else if (!Array.isArray(cleaned["chunks"])) {
+            cleaned["chunks"] = [];
+          }
+        }
+        return cleaned;
+      });
+
+      const payload = {
+        runId: safeRunId,
+        persona: sanitizeBrowserCaptureText(trace.persona, 200, extraSecrets),
+        task: sanitizeBrowserCaptureText(trace.task, 2000, extraSecrets),
+        aborted: Boolean(trace.aborted),
+        summary: sanitizeBrowserCaptureText(trace.summary, 16_000, extraSecrets),
+        steps,
+      };
+
+      try {
+        await opts.sandboxClient.write(
+          {
+            sessionId,
+            path: indexFile,
+            content: JSON.stringify(payload, null, 2),
+          },
+          signal,
+        );
+        return { indexFile };
+      } catch (err) {
+        return {
+          warning: `sandbox_write_failed (${indexFile}): ${sanitizeWarning(err, extraSecrets)}`,
+        };
+      }
+    },
+  };
+}
