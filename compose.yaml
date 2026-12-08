@@ -147,7 +147,7 @@ services:
       SANDBOX_WORK_ROOT: /tmp/ws
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=128m
-      - /run/sandbox:rw,nosuid,nodev,size=4m
+      - /run/sandbox:rw,exec,nosuid,nodev,size=4m
     volumes:
       - ./config/sandbox:/etc/sandbox:ro
       - ./src/sandbox:/app/src/sandbox:ro
