@@ -1,0 +1,18 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "task": {
+        "type": "string",
+        "description": "用清晰自然语言描述本次网页检索或交互任务的目标与需要提取的信息（1–2000 字）"
+      },
+      "startUrl": {
+        "type": "string",
+        "description": "可选：起始公网 http:// 或 https:// 网址"
+      }
+    },
+    "required": [
+      "task"
+    ]
+  }
+}

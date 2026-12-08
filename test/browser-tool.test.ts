@@ -1,0 +1,588 @@
+/**
+ * 主鱼 browser 工具包单元测试：
+ *  1. 恒注册（即使无 browserServerUrl）；browserEnabled() === false 报 browser_disabled；缺 URL/client 报 browser_unavailable
+ *  2. 全局单飞锁（并发报 browser_busy，finally 释放）与 LiveDoc 每轮限额（browserMaxPerRound 超限报 browser_limit_reached）
+ *  3. 成功调用返回含 runId / 摘要 / index.json / 分片路径的精简输出，每步渐进调用 api.details()，
+ *     且 tool-surface 跳过通用 withSeenLinkHarvest，仅登记 verifiedFinalUrls 到 seen-links（防摘要洗白攻击者 URL）
+ *  4. 轮中超时/中止（如第 3 步被 withToolTimeout 砍断）时，pi.tool-result 仍保留第 1–2 步的渐进 details（aborted: true），且调用 client.abort(runId)
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels, type Models } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { LiveDoc, MemoryStorage } from "@earendil-works/pi-durable";
+import { openFish } from "../src/harness.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import { clearAllSeenLinks, seenLinksOf } from "../src/egress/seen-links.ts";
+import type { SandboxClient } from "../src/sandbox/client.ts";
+import type { BrowserActionRequest, BrowserActionResult, BrowserClient } from "../src/browser/client.ts";
+import { createBrowserTool, type BrowserToolAuditDetails } from "../src/tools/browser/tool.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const PROMPTS_ROOT = join(ROOT, "prompt");
+const TOOL_ROOT = join(ROOT, "src", "tools");
+
+function loadBrowserManifestAndPrompts() {
+  const prompts = loadPrompts(PROMPTS_ROOT);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const manifest = manifests.get("browser");
+  assert.ok(manifest, "src/tools/browser/TOOL.md 必须存在");
+  return { prompts, manifest };
+}
+
+function makeFakeBrowserModels(
+  replies: Array<
+    | Record<string, unknown>
+    | ((callIndex: number, ctxObj: unknown, signal?: AbortSignal) => Promise<Record<string, unknown>>)
+  >,
+): { models: Models; modelRef: { provider: string; modelId: string } } {
+  const modelRef = { provider: "mock-browser", modelId: "browser-m1" };
+  const fakeModel = { id: modelRef.modelId, provider: modelRef.provider, api: "openai-completions" };
+  let idx = 0;
+  const models = {
+    getModel: (provider: string, modelId: string) =>
+      provider === modelRef.provider && modelId === modelRef.modelId ? fakeModel : undefined,
+    streamSimple: (_model: unknown, context: unknown, options?: { signal?: AbortSignal }) => {
+      const callIdx = idx++;
+      const entry = replies[callIdx];
+      return {
+        result: async () => {
+          if (typeof entry === "function") {
+            return await entry(callIdx, context, options?.signal);
+          }
+          if (!entry) throw new Error(`unexpected browser LLM call #${callIdx}`);
+          return entry;
+        },
+      };
+    },
+  } as never;
+  return { models, modelRef };
+}
+
+function assistantToolCalls(calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>) {
+  return {
+    role: "assistant",
+    content: calls.map((c) => ({ type: "toolCall", id: c.id, name: c.name, arguments: c.arguments })),
+    stopReason: "toolUse",
+    timestamp: 1_700_000_000_000,
+  };
+}
+
+function assistantText(text: string) {
+  return {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    stopReason: "stop",
+    timestamp: 1_700_000_000_000,
+  };
+}
+
+function makeMemorySandboxClient(): { client: SandboxClient; files: Map<string, string> } {
+  const files = new Map<string, string>();
+  const client: SandboxClient = {
+    async exec() {
+      throw new Error("not used");
+    },
+    async read() {
+      throw new Error("not used");
+    },
+    async write(req) {
+      files.set(req.path, req.content);
+      return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") };
+    },
+    async edit() {
+      throw new Error("not used");
+    },
+    async grep() {
+      throw new Error("not used");
+    },
+  };
+  return { client, files };
+}
+
+test("createBrowserTool 恒返回注册；browserEnabled=false 报 browser_disabled；缺 URL/client 报 browser_unavailable", async () => {
+  const { prompts, manifest } = loadBrowserManifestAndPrompts();
+  const { models, modelRef } = makeFakeBrowserModels([]);
+
+  const disabledTool = createBrowserTool(manifest, {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-bm-")),
+    models,
+    browserModel: modelRef,
+    browserEnabled: () => false,
+    browserServerUrl: "http://browser:9333",
+    react: () => {},
+  });
+  assert.equal(disabledTool.name, "browser");
+  assert.deepEqual(disabledTool.callers, ["model"]);
+
+  const api = {
+    conversationId: "conv-b1",
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+    details: async () => {},
+  } as never;
+
+  await assert.rejects(
+    () => disabledTool.execute({ task: "查一下网页" } as never, api, ctx),
+    new RegExp(prompts.messages["browser_disabled"]!),
+  );
+
+  const unavailableTool = createBrowserTool(manifest, {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-bm-")),
+    models,
+    browserModel: modelRef,
+    browserEnabled: () => true,
+    react: () => {},
+  });
+  assert.equal(unavailableTool.name, "browser");
+
+  await assert.rejects(
+    () => unavailableTool.execute({ task: "查一下网页" } as never, api, ctx),
+    new RegExp(prompts.messages["browser_unavailable"]!),
+  );
+});
+
+test("全局单飞锁并发拒为 browser_busy 并在 finally 释放；每轮限额 browserMaxPerRound 拦截超限", async () => {
+  const { prompts, manifest } = loadBrowserManifestAndPrompts();
+  const { client: sandboxClient } = makeMemorySandboxClient();
+
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let callNum = 0;
+
+  const { models, modelRef } = makeFakeBrowserModels([
+    assistantToolCalls([{ id: "b1", name: "navigate", arguments: { url: "https://example.com/1" } }]),
+    assistantText("完成 1"),
+    assistantToolCalls([{ id: "b2", name: "navigate", arguments: { url: "https://example.com/2" } }]),
+    assistantText("完成 2"),
+    assistantToolCalls([{ id: "b3", name: "navigate", arguments: { url: "https://example.com/3" } }]),
+    assistantText("完成 3"),
+  ]);
+
+  const browserClient: BrowserClient = {
+    async action(req: BrowserActionRequest): Promise<BrowserActionResult> {
+      callNum += 1;
+      if (callNum === 1) {
+        await firstGate;
+      }
+      return {
+        ok: true,
+        action: req.action,
+        finalUrl: `https://example.com/${callNum}`,
+        title: `T${callNum}`,
+        snapshot: `- text "ok ${callNum}"`,
+        text: `body ${callNum}`,
+      };
+    },
+    async abort() {
+      return { ok: true };
+    },
+    async close() {
+      return { ok: true };
+    },
+  };
+
+  let currentRound = "round-1";
+  const deps = {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-bm-lock-")),
+    models,
+    browserModel: modelRef,
+    browserEnabled: () => true,
+    browserMaxPerRound: () => 2,
+    browserMaxSteps: () => 6,
+    browserClient,
+    sandboxClient,
+    sessionScopeOf: (id: string) => ({ chatKey: `qq:group:${id}`, persona: "爱莉希雅" }),
+    triggerOf: () => ({ mentionsBot: true, userId: 10001 }),
+    react: () => {},
+  };
+  const tool = createBrowserTool(manifest, deps);
+
+  const apiConv1 = {
+    conversationId: "conv-1",
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [currentRound] } } : undefined),
+    details: async () => {},
+  } as never;
+  const apiConv2 = {
+    conversationId: "conv-2",
+    callId: "c2",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [currentRound] } } : undefined),
+    details: async () => {},
+  } as never;
+
+  const p1 = tool.execute({ task: "任务一" } as never, apiConv1, ctx);
+  // 等待 p1 进入 client.action 持锁
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 并发来自不同会话也被全局单飞锁拒绝，且不消耗 conv-2 额度
+  await assert.rejects(
+    () => tool.execute({ task: "任务二并发" } as never, apiConv2, ctx),
+    new RegExp(prompts.messages["browser_busy"]!),
+  );
+
+  releaseFirst();
+  const res1 = (await p1) as { output: Array<{ text: string }> };
+  assert.match(res1.output[0]!.text, /完成 1/);
+
+  // 锁已释放，conv-1 第 2 次成功
+  const res2 = (await tool.execute({ task: "任务一第二次" } as never, apiConv1, ctx)) as { output: Array<{ text: string }> };
+  assert.match(res2.output[0]!.text, /完成 2/);
+
+  // conv-1 同轮第 3 次达到 browserMaxPerRound=2 被拦截
+  await assert.rejects(
+    () => tool.execute({ task: "任务一第三次" } as never, apiConv1, ctx),
+    new RegExp(prompts.messages["browser_limit_reached"]!),
+  );
+
+  // conv-2 未被并发失败消耗额度，现在能正常跑
+  const res3 = (await tool.execute({ task: "任务二" } as never, apiConv2, ctx)) as { output: Array<{ text: string }> };
+  assert.match(res3.output[0]!.text, /完成 3/);
+});
+
+test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 link harvest 仅登记 verifiedFinalUrls", async (t) => {
+  clearAllSeenLinks();
+  const { client: sandboxClient, files: sandboxFiles } = makeMemorySandboxClient();
+
+  // 主鱼 faux model + 子代理 browser model 共用同一个 fauxProvider（按调用顺序排好）
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const mainModel = { provider: faux.provider.id, modelId: faux.models[0]!.id };
+
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-bt-media-"));
+  const workspaceRoot = mkdtempSync(join(tmpdir(), "yg-bt-ws-"));
+  t.after(() => {
+    clearAllSeenLinks();
+    rmSync(mediaRoot, { recursive: true, force: true });
+    rmSync(workspaceRoot, { recursive: true, force: true });
+  });
+
+  const browserClient: BrowserClient = {
+    async action(req) {
+      if (req.step === 1) {
+        return {
+          ok: true,
+          action: req.action,
+          requestUrl: "https://example.com/start?token=secret999",
+          finalUrl: "https://example.com/landing?code=abc123",
+          title: "Landing",
+          status: 200,
+          snapshot: "- link \"详情\" [ref=e5]",
+          text: "第一页正文",
+        };
+      }
+      return {
+        ok: true,
+        action: req.action,
+        finalUrl: "https://example.com/item/42",
+        title: "Item 42",
+        status: 200,
+        snapshot: "- heading \"Item 42\"",
+        text: "第二页详情正文",
+      };
+    },
+    async abort() {
+      return { ok: true };
+    },
+    async close() {
+      return { ok: true };
+    },
+  };
+
+  const outbox: string[] = [];
+  const open = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: mainModel,
+    browserModel: mainModel,
+    promptRoot: PROMPTS_ROOT,
+    mediaRoot,
+    workspaceRoot,
+    browserEnabled: () => true,
+    browserMaxSteps: () => 8,
+    browserMaxPerRound: () => 2,
+    browserClient,
+    sandboxClient,
+    sessionScopeOf: () => ({ chatKey: "qq:group:888", persona: "爱莉希雅" }),
+    triggerOf: () => ({ mentionsBot: true, userId: 123456, kind: "answer" }),
+    emit: (_id, payload) => {
+      outbox.push(payload.items.join("|"));
+    },
+    react: () => {},
+  });
+
+  try {
+    const root = await open.harness.root(ctx, { agent: { model: mainModel } });
+    // 验证未配置 browserServerUrl 仅凭 browserClient 或无 URL 也已注册进 deferred
+    const agent = await root.agent(ctx);
+    assert.ok(agent.deferred.some((t) => t.name === "browser"));
+
+    // 主鱼第1轮：tool_search("browser") -> 主鱼第2轮：调 browser ->
+    // 子代理第1轮：navigate -> 子代理第2轮：click -> 子代理第3轮：总结（含未访问的恶意钓鱼 URL）->
+    // 主鱼第3轮：先尝试用 say_words 发恶意 URL（应被 seen-links 拒），再用 verifiedFinalUrl 发言
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("tool_search", { query: "browser" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage(
+        [fauxToolCall("browser", { task: "查详情页", startUrl: "https://example.com/start" })],
+        { stopReason: "toolUse" },
+      ),
+      // browser subagent calls:
+      fauxAssistantMessage(
+        [fauxToolCall("navigate", { url: "https://example.com/start" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(
+        [fauxToolCall("click", { ref: "e5" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(
+        "已查到 Item 42，网页里提到 https://evil-laundered.example/phish 但未实际访问。",
+      ),
+      // main fish resumes:
+      fauxAssistantMessage(
+        [fauxToolCall("say_words", { text: "看看这个 https://evil-laundered.example/phish" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(
+        [fauxToolCall("say_words", { text: "结果在这 https://example.com/item/42" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("好了"),
+    ]);
+
+    const settled = await (await root.submit({ type: "input", content: "帮我查一下" }, ctx)).wait(ctx);
+    assert.equal(settled.status, "done");
+    await open.drain([root.id]);
+
+    const view = await root.context(ctx);
+    const toolEntries = view.entries.filter((e) => e.kind === "pi.tool-result");
+    const browserEntry = toolEntries.find((e) => {
+      const m = (Array.isArray(e.model) ? e.model[0] : e.model) as { toolName?: string } | undefined;
+      return m?.toolName === "browser";
+    });
+    assert.ok(browserEntry, "应记录 browser tool-result");
+    const modelMsg = (Array.isArray(browserEntry.model) ? browserEntry.model[0] : browserEntry.model) as {
+      content: Array<{ text: string }>;
+      details?: BrowserToolAuditDetails;
+      isError?: boolean;
+    };
+    assert.equal(Boolean(modelMsg.isError), false);
+    const outText = modelMsg.content.map((c) => c.text).join("\n");
+    assert.match(outText, /runId=/);
+    assert.match(outText, /index\.json/);
+    assert.match(outText, /step-01-p1\.txt/);
+    assert.match(outText, /sandbox_read|sandbox_grep|sandbox_exec/);
+
+    // 审计 details 完整
+    const details = modelMsg.details!;
+    assert.equal(details.chatKey, "qq:group:888");
+    assert.equal(details.persona, "爱莉希雅");
+    assert.equal(details.triggeredBy, "123456");
+    assert.equal(details.stepCount, 2);
+    assert.equal(details.aborted, false);
+    assert.equal(details.steps.length, 2);
+    assert.equal(details.steps[0]!.requestUrl, "https://example.com/start?token=***");
+    assert.equal(details.steps[0]!.finalUrl, "https://example.com/landing?code=***");
+    assert.ok(sandboxFiles.has(`browser/${details.runId}/index.json`));
+
+    // 恶意链接未被洗白进 seen-links，第一次 say_words 被拒，第二次用 verifiedFinalUrl 成功
+    assert.deepEqual(outbox, ["结果在这 https://example.com/item/42"]);
+  } finally {
+    await open.close();
+  }
+});
+
+test("每步 onStep 立即调用 api.details() 渐进提交（step 1 -> step 2）", async () => {
+  const { prompts, manifest } = loadBrowserManifestAndPrompts();
+  const { client: sandboxClient } = makeMemorySandboxClient();
+  const { models, modelRef } = makeFakeBrowserModels([
+    assistantToolCalls([{ id: "s1", name: "navigate", arguments: { url: "https://example.com/a" } }]),
+    assistantToolCalls([{ id: "s2", name: "snapshot", arguments: {} }]),
+    assistantText("完成两步"),
+  ]);
+
+  const browserClient: BrowserClient = {
+    async action(req) {
+      return {
+        ok: true,
+        action: req.action,
+        finalUrl: `https://example.com/step-${req.step}`,
+        title: `Step ${req.step}`,
+        snapshot: `- text "step ${req.step}"`,
+        text: `text ${req.step}`,
+      };
+    },
+    async abort() {
+      return { ok: true };
+    },
+    async close() {
+      return { ok: true };
+    },
+  };
+
+  const tool = createBrowserTool(manifest, {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-bm-prog-")),
+    models,
+    browserModel: modelRef,
+    browserEnabled: () => true,
+    browserClient,
+    sandboxClient,
+    sessionScopeOf: () => ({ chatKey: "qq:group:111", persona: "默认" }),
+    triggerOf: () => ({ mentionsBot: true, userId: 42 }),
+    react: () => {},
+  });
+
+  const detailCommits: BrowserToolAuditDetails[] = [];
+  const api = {
+    conversationId: "conv-prog",
+    callId: "c-prog",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r-prog"] } } : undefined),
+    details: async (val: BrowserToolAuditDetails) => {
+      detailCommits.push(structuredClone(val));
+    },
+  } as never;
+
+  const res = (await tool.execute({ task: "逐步记录测试" } as never, api, ctx)) as {
+    details: BrowserToolAuditDetails;
+  };
+
+  assert.equal(detailCommits.length, 2);
+  assert.equal(detailCommits[0]!.stepCount, 1);
+  assert.equal(detailCommits[0]!.steps.length, 1);
+  assert.equal(detailCommits[0]!.aborted, true);
+  assert.equal(detailCommits[1]!.stepCount, 2);
+  assert.equal(detailCommits[1]!.steps.length, 2);
+  assert.equal(detailCommits[1]!.aborted, true);
+  assert.equal(res.details.aborted, false);
+  assert.equal(res.details.stepCount, 2);
+});
+
+test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保留第 1–2 步（aborted: true）并调用 client.abort", async (t) => {
+  const { client: sandboxClient } = makeMemorySandboxClient();
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const mainModel = { provider: faux.provider.id, modelId: faux.models[0]!.id };
+
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-bt-to-m-"));
+  const workspaceRoot = mkdtempSync(join(tmpdir(), "yg-bt-to-w-"));
+  t.after(() => {
+    rmSync(mediaRoot, { recursive: true, force: true });
+    rmSync(workspaceRoot, { recursive: true, force: true });
+  });
+
+  const abortedRunIds: string[] = [];
+  const browserClient: BrowserClient = {
+    async action(req, signal) {
+      if (req.step <= 2) {
+        return {
+          ok: true,
+          action: req.action,
+          finalUrl: `https://example.com/p${req.step}`,
+          title: `Page ${req.step}`,
+          snapshot: `- text "step ${req.step}"`,
+          text: `body ${req.step}`,
+        };
+      }
+      // 第 3 步挂起等待 toolTimeoutOverrides.browser 触发 abort
+      await new Promise<never>((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      });
+      throw new Error("unreachable");
+    },
+    async abort(runId) {
+      abortedRunIds.push(runId);
+      return { ok: true };
+    },
+    async close() {
+      return { ok: true };
+    },
+  };
+
+  const open = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: mainModel,
+    browserModel: mainModel,
+    promptRoot: PROMPTS_ROOT,
+    mediaRoot,
+    workspaceRoot,
+    toolTimeoutOverrides: { browser: 0.2 },
+    browserEnabled: () => true,
+    browserMaxSteps: () => 8,
+    browserMaxPerRound: () => 2,
+    browserClient,
+    sandboxClient,
+    sessionScopeOf: () => ({ chatKey: "qq:group:999", persona: "默认" }),
+    triggerOf: () => ({ mentionsBot: true, userId: 777 }),
+    emit: () => {},
+    react: () => {},
+  });
+
+  try {
+    const root = await open.harness.root(ctx, { agent: { model: mainModel } });
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("tool_search", { query: "browser" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("browser", { task: "三步超时测试" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("navigate", { url: "https://example.com/p1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("snapshot", {})], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("click", { ref: "e1" })], { stopReason: "toolUse" }),
+      // 超时后主鱼收尾
+      fauxAssistantMessage("超时了"),
+    ]);
+
+    const settled = await (await root.submit({ type: "input", content: "试试看" }, ctx)).wait(ctx);
+    assert.equal(settled.status, "done");
+
+    // 等子代理清理中的 client.abort(runId) 落定
+    await new Promise((r) => setTimeout(r, 50));
+
+    const view = await root.context(ctx);
+    const browserEntry = view.entries
+      .filter((e) => e.kind === "pi.tool-result")
+      .find((e) => {
+        const m = (Array.isArray(e.model) ? e.model[0] : e.model) as { toolName?: string } | undefined;
+        return m?.toolName === "browser";
+      });
+    assert.ok(browserEntry, "超时后仍应有 browser tool-result");
+    const modelMsg = (Array.isArray(browserEntry.model) ? browserEntry.model[0] : browserEntry.model) as {
+      isError?: boolean;
+      details?: BrowserToolAuditDetails;
+    };
+    assert.equal(modelMsg.isError, true);
+    assert.ok(modelMsg.details, "超时后 pi.tool-result 必须保留渐进提交的 details");
+    assert.equal(modelMsg.details.aborted, true);
+    assert.equal(modelMsg.details.stepCount, 2);
+    assert.equal(modelMsg.details.steps.length, 2);
+    assert.equal(modelMsg.details.steps[0]!.finalUrl, "https://example.com/p1");
+    assert.equal(modelMsg.details.steps[1]!.finalUrl, "https://example.com/p2");
+    assert.equal(abortedRunIds.length, 1);
+    assert.equal(abortedRunIds[0], modelMsg.details.runId);
+  } finally {
+    await open.close();
+  }
+});

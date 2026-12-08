@@ -148,6 +148,22 @@ export interface FishOptions {
   sandboxUrl?: string;
   /** 测试注入用：替代默认 HTTP SandboxClient。 */
   sandboxClient?: ToolPackageDeps["sandboxClient"];
+  /** 隔离浏览器子代理模型（models.browser）；省略时与 main 相同。 */
+  browserModel?: ModelRef;
+  /** 隔离浏览器 Playwright sidecar 服务地址（BROWSER_SERVER_URL）；缺省时 browser 执行期报 browser_unavailable。 */
+  browserServerUrl?: string;
+  /** 隔离浏览器 sidecar Bearer 鉴权密钥（BROWSER_SERVER_TOKEN，仅驻留内存）。 */
+  browserServerToken?: string;
+  /** 测试注入用：替代默认 HTTP BrowserClient。 */
+  browserClient?: ToolPackageDeps["browserClient"];
+  /** 隔离浏览器子代理总开关（fish.config.json 的 browserEnabled，热加载）。 */
+  browserEnabled?: ToolPackageDeps["browserEnabled"];
+  /** 隔离浏览器单次调用最大动作步数（fish.config.json 的 browserMaxSteps，热加载）。 */
+  browserMaxSteps?: ToolPackageDeps["browserMaxSteps"];
+  /** 隔离浏览器单轮最多调用次数（fish.config.json 的 browserMaxPerRound，热加载）。 */
+  browserMaxPerRound?: ToolPackageDeps["browserMaxPerRound"];
+  /** conversationId → 当前会话所属原始 chatKey 与生效人格名。 */
+  sessionScopeOf?: ToolPackageDeps["sessionScopeOf"];
   /** 静默轮（自动收表情包）：这一轮 say_* 一律拒绝。 */
   silentOf?: (roundId: unknown) => boolean;
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。 */

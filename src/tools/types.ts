@@ -256,6 +256,22 @@ export interface ToolPackageDeps {
   sandboxUrl?: string;
   /** 测试注入用：替代默认 HTTP SandboxClient。 */
   sandboxClient?: import("../sandbox/client.ts").SandboxClient;
+  /** 隔离浏览器子代理模型（models.browser）；省略时与 main 相同。 */
+  browserModel?: { provider: string; modelId: string };
+  /** 隔离浏览器 Playwright sidecar 服务地址（BROWSER_SERVER_URL）；缺省时 browser 执行期报 browser_unavailable。 */
+  browserServerUrl?: string;
+  /** 隔离浏览器 sidecar Bearer 鉴权密钥（BROWSER_SERVER_TOKEN，仅驻留内存）。 */
+  browserServerToken?: string;
+  /** 测试注入用：替代默认 HTTP BrowserClient。 */
+  browserClient?: import("../browser/client.ts").BrowserClient;
+  /** 隔离浏览器子代理总开关（fish.config.json 的 browserEnabled，热加载）；false 时执行期报 browser_disabled。 */
+  browserEnabled?: () => boolean;
+  /** 隔离浏览器单次调用最大动作步数（fish.config.json 的 browserMaxSteps，热加载）。 */
+  browserMaxSteps?: () => number;
+  /** 隔离浏览器单轮最多调用次数（fish.config.json 的 browserMaxPerRound，热加载）。 */
+  browserMaxPerRound?: () => number;
+  /** conversationId → 当前会话所属原始 chatKey 与生效人格名（用于浏览器 profile 与审计隔离）。 */
+  sessionScopeOf?: (conversationId: string) => { chatKey: string; persona: string } | undefined;
 }
 
 /** 工具包工厂：manifest + 依赖 → 注册对象；依赖不齐时返回 undefined，由 loader 跳过。 */

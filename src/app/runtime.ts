@@ -279,6 +279,17 @@ if (drawerProviderId !== modelSelection.main.providerId
 }
 const drawerModel = { provider: modelSelection.drawer.providerId, modelId: modelSelection.drawer.modelId };
 assertModelExists(models, drawerModel.provider, drawerModel.modelId);
+// 隔离浏览器子代理（models.browser，缺省回退 main）同理；启动即核对模型确实在池里，缺了直接拒启
+const { providerId: browserProviderId } = modelSelection.browser;
+if (browserProviderId !== modelSelection.main.providerId
+  && browserProviderId !== modelSelection.vision.providerId
+  && browserProviderId !== modelSelection.visionFallback?.providerId
+  && browserProviderId !== drawerProviderId) {
+  addFishProvider(models, modelSelection.browser);
+  console.log(`[鱼缸] 浏览器子代理 provider 已挂载：${browserProviderId}/${modelSelection.browser.modelId}`);
+}
+const browserModel = { provider: modelSelection.browser.providerId, modelId: modelSelection.browser.modelId };
+assertModelExists(models, browserModel.provider, browserModel.modelId);
 const mainModel = { provider: modelSelection.main.providerId, modelId: modelSelection.main.modelId };
 const visionModel = { provider: modelSelection.vision.providerId, modelId: modelSelection.vision.modelId };
 const visionFallbackModel = modelSelection.visionFallback
@@ -557,7 +568,7 @@ export async function bootRuntime(): Promise<void> {
   // 重耗时工具单独放宽：say_voice 要等 GPT-SoVITS 合成（默认超时 120s，覆盖 250s 含空响应重试一次的最坏 240s），
   // video 要下视频、抽帧、逐帧过视觉模型；draw_remote 已改异步立即返回（后台单次请求 600s / 整体 660s），不再需要覆盖；
   // 全局 toolTimeoutSeconds 保持 30 不动
-  toolTimeoutOverrides: { say_voice: 250, video: 90, draw: 1800, qwen_draw: 600, wan_gif: 1200 },
+  toolTimeoutOverrides: { say_voice: 250, video: 90, draw: 1800, qwen_draw: 600, wan_gif: 1200, browser: 420 },
   // 表情包跨轮冷却：每个人格会话独立计时
   memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
   ...(memeEmbedder ? { memeEmbedder } : {}),
@@ -594,6 +605,21 @@ export async function bootRuntime(): Promise<void> {
   geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
   // 独立无网受限沙盒 sidecar 地址：容器内由 compose 设为 http://sandbox:8090，缺省时 sandbox_* 执行期报不可用
   ...(process.env.SANDBOX_URL?.trim() ? { sandboxUrl: process.env.SANDBOX_URL.trim() } : {}),
+  // 隔离浏览器子代理：模型角色 + sidecar 地址/鉴权密钥 + 热配置（总开关/最大步数/每轮上限）+ 会话范围
+  browserModel,
+  ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
+  ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),
+  browserEnabled: () => fishConfig().config.browserEnabled,
+  browserMaxSteps: () => fishConfig().config.browserMaxSteps,
+  browserMaxPerRound: () => fishConfig().config.browserMaxPerRound,
+  sessionScopeOf: (conversationId) => {
+    const chatKey = chatKeyFor(conversationId) ?? "";
+    const mapping = mappingKeys.get(String(conversationId)) ?? chatKey;
+    return {
+      chatKey: chatKey || String(conversationId),
+      persona: personaOf(mapping),
+    };
+  },
   // wan_gif 通道：models.wan_image 省略 = wan_gif 不可用（不隐式兜底模型名）
   wanImage: modelSelection.wanImage
     ? {

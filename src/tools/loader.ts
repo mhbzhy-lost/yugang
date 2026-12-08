@@ -35,6 +35,7 @@ import { createAmmoListTool } from "./ammo_list/tool.ts";
 import { createAmmoSubmitTool } from "./ammo_submit/tool.ts";
 import { createBiliSearchTool } from "./bili_search/tool.ts";
 import { createBiliVideoTool } from "./bili_video/tool.ts";
+import { createBrowserTool } from "./browser/tool.ts";
 import { createConfigTool } from "./config/tool.ts";
 import { createDrawTool } from "./draw/tool.ts";
 import { createQwenDrawTool } from "./qwen_draw/tool.ts";
@@ -70,12 +71,13 @@ import { createWriteTool } from "./write/tool.ts";
 import { createWanGifTool } from "./wan_gif/tool.ts";
 import { createXSearchTool } from "./x_search/tool.ts";
 
-/** 38 个工具包的 Node factory；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
+/** 39 个工具包的 Node factory；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   ammo_list: createAmmoListTool,
   ammo_submit: createAmmoSubmitTool,
   bili_search: createBiliSearchTool,
   bili_video: createBiliVideoTool,
+  browser: createBrowserTool,
   config: createConfigTool,
   draw: createDrawTool,
   draw_remote: createDrawRemoteTool,

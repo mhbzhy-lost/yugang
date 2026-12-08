@@ -77,6 +77,14 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.onSearchSuccess ? { onSearchSuccess: options.onSearchSuccess } : {}),
     ...(options.sandboxUrl === undefined ? {} : { sandboxUrl: options.sandboxUrl }),
     ...(options.sandboxClient ? { sandboxClient: options.sandboxClient } : {}),
+    browserModel: options.browserModel ?? options.model,
+    ...(options.browserServerUrl === undefined ? {} : { browserServerUrl: options.browserServerUrl }),
+    ...(options.browserServerToken === undefined ? {} : { browserServerToken: options.browserServerToken }),
+    ...(options.browserClient ? { browserClient: options.browserClient } : {}),
+    ...(options.browserEnabled ? { browserEnabled: options.browserEnabled } : {}),
+    ...(options.browserMaxSteps ? { browserMaxSteps: options.browserMaxSteps } : {}),
+    ...(options.browserMaxPerRound ? { browserMaxPerRound: options.browserMaxPerRound } : {}),
+    ...(options.sessionScopeOf ? { sessionScopeOf: options.sessionScopeOf } : {}),
     // 宿主侧 limits 与 react 是 FishOptions 硬性要求，这里只是统一交给 factory
     react: options.react,
   };
@@ -136,8 +144,9 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const tools: readonly ToolRegistration[] = surface.tools.map((tool) => {
     const override = options.toolTimeoutOverrides?.[tool.name];
     const wrapped = withToolTimeout(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
-    // 安全红线：sandbox_* 产出的文本可能来自群友输入或脚本打印，严禁进入 seen-links 出站白名单（防链接洗白）
-    const linkHarvested = tool.name.startsWith("sandbox_")
+    // 安全红线：sandbox_* 与 browser 产出的文本可能来自网页/群友输入或脚本打印，严禁进入 seen-links 出站白名单（防链接洗白）；
+    // browser 仅在 tool.ts 内对 SSRF 守卫核验通过的 verifiedFinalUrls 显式调用 recordSeenLinks
+    const linkHarvested = tool.name.startsWith("sandbox_") || tool.name === "browser"
       ? wrapped
       : withSeenLinkHarvest(wrapped, async (api, context) => {
           const live = (await (api as { snapshot: (doc: unknown, id: string, c: unknown) => Promise<unknown>; conversationId: string })

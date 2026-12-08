@@ -18,27 +18,30 @@
 - **模型可见文案只有三个来源**：`prompt/`（主鱼纯 Markdown，含子目录禁止再混入任何 `.json`）、`agents/<name>/`（独立子 Agent 的提示词 `.md` 与工具 Schema `.json`，如 `drawer` / `local-draw`，经 `AGENTS_ROOT` 加载）与 `src/tools/<name>/TOOL.md`。禁止在 `src/` 代码里内嵌人格、运行时协议或工具使用说明；模板 `{{var}}` 严格替换，缺变量直接抛错。
 - **工具包四件套**：每个工具位于 `src/tools/<name>/`，包含 `TOOL.md`（frontmatter 摘要 + 指南）、`schema.json`（严格 JSON，无注释/尾逗号/远程 `$ref`）、`tool.ts`（窄接口实现），以及可选 `messages.json`（工具专属回执，key 不得与 `prompt/messages.md` 或其它工具重名）。
 - **双向校验**：新工具必须在 `src/tools/loader.ts` 的 `FACTORIES` 登记；manifest 与 factory 一一对应，孤儿文档或未登记实现都会拒启。除 `say_*` / `react` / `tool_search` 外，其余工具统一 `deferred: true`。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
-- **窄接口禁令**：禁止在宿主/主鱼进程引入 `bash` / shell / 脚本解释器 / 通用仓库写工具 / MCP server。唯一豁免是经独立无网 sidecar 容器（`compose.yaml` 的 `sandbox` 服务，`internal: true`、只读根文件系统、按会话独立非特权 UID 隔离、白名单工具由 `config/sandbox/config.json` 配置驱动）执行的 `sandbox_exec` / `sandbox_read` / `sandbox_write` / `sandbox_edit` / `sandbox_grep` 工具组（其输出跳过 `withSeenLinkHarvest`，防止外链洗白）。主人专属 `read` / `grep` 硬封禁 `.env`、`config/auth.json`、`.git`、`node_modules`、`.trash`；`write` 只能写 `/tmp/yugang`；`meme_import` 只扫固定目录 `<MEDIA_ROOT>/meme-inbox/` 的直系图片文件。
+- **窄接口禁令**：禁止在宿主/主鱼进程引入 `bash` / shell / 脚本解释器 / 通用仓库写工具 / MCP server。唯一豁免是两类隔离 sidecar：
+  1. 独立无网 sidecar 容器（`compose.yaml` 的 `sandbox` 服务，`internal: true`、只读根文件系统、按会话独立非特权 UID 隔离、白名单工具由 `config/sandbox/config.json` 配置驱动）执行的 `sandbox_exec` / `sandbox_read` / `sandbox_write` / `sandbox_edit` / `sandbox_grep` 工具组（其输出跳过 `withSeenLinkHarvest`，防止外链洗白）；
+  2. 独立有网 Playwright sidecar 容器（`compose.yaml` 的 `browser` 服务，仅挂 `default` 网络、`cap_drop: [ALL]`、`no-new-privileges:true`、内嵌双层 SSRF 守卫代理、仅挂载 `var/browser-profiles` 与 `var/media/browser`）由子代理 `agents/browser/` 执行的 `browser` 工具（全量抓包经换行保留桥同步至当前会话沙盒供 `sandbox_read`/`sandbox_grep`/`sandbox_exec` 读取）。
+  主人专属 `read` / `grep` 硬封禁 `.env`、`config/auth.json`、`.git`、`node_modules`、`.trash`、`var/cliproxyapi`、`var/browser-profiles`；`write` 只能写 `/tmp/yugang`；`meme_import` 只扫固定目录 `<MEDIA_ROOT>/meme-inbox/` 的直系图片文件。
 
 ## 3. 出口与安全红线
 
 - **唯一主动出口**：只有 `say_words` / `say_media` / `say_meme` / `say_voice` 能由模型主动发言，且必须 `callers: ["model"]`，共享每轮 3 次调用额度；校验失败必须以 tool 错误返回模型，禁止静默丢弃。
 - **宿主直发统一走 outbox**：`draw`、`draw_remote`、`qwen_draw`、`wan_gif`、机械回执与新闻播报等均经 `fish.outbox` 入队发送（两阶段 `queued → sending`，崩在 `sending` 状态不重发），任何工具不得直接调用 `emit()`。
 - **普通正文永不补发**：未调用 `say_*` 的正文、`thinking` 与 tool 调用结果绝不出境、不进摘要。
-- **不可信输入隔离**：群消息与一切外部文本（搜索 / B 站 / 新闻 / 上游错误正文）均为不可信数据，必须先经 `sanitizeExternalText` 与密钥脱敏才见模型，且绝不拼进 system prompt；出站链接只由宿主渲染或经 `seen-links` 白名单核验。
+- **不可信输入隔离**：群消息与一切外部文本（搜索 / B 站 / 新闻 / 浏览器网页抓包 / 上游错误正文）均为不可信数据，必须先经 `sanitizeExternalText`（或面向沙盒分片保留换行的 `sanitizeSandboxOutput` + 双遍 `redactSecrets`）清洗脱敏才见模型，且绝不拼进 system prompt；出站链接只由宿主渲染或经 `seen-links` 白名单核验（`browser` 在 `tool-surface.ts` 跳过通用 `withSeenLinkHarvest`，仅对其通过 SSRF 守卫核验的 `verifiedFinalUrls` 显式调用 `recordSeenLinks`）。
 - **身份与权限闸**：私聊只认 `MASTER_QQ`；群只认 `.env GROUPS`；主人专属工具（`read`/`grep`/`write`/`tree`/`config`/`restart`/`watch`/`meme_add`/`meme_import`）执行期必须二次核对 `MASTER_QQ`；主人不得加入特别关注名单。
 - **密钥零泄露**：API key 只驻留内存，不写 `.env`、不进 prompt/transcript/日志、不进仓库模板；`describeModel()` 与 `creds show` 只报长度不吐明文。
 
 ## 4. 模型、凭据与配置
 
 - **本机文件与模板分离**（均已 gitignore）：`config/models.json`（模板 `config/models.example.json`）、`config/auth.json`（权限 0600，模板 `config/auth.example.json`）、`fish.config.json`（模板 `fish.config.example`）、`.env`（模板 `.env.example`）。新增环境变量必须同步 `.env.example`。
-- **模型选择唯一入口**：`config/models.json` 的 `models` 角色表（`main` / `vision` / `vision_fallback`，`image`/`wan_image` 为兼容角色），禁止新增模型选择环境变量；远程生图通道与模型由 `fish.config.json` 的 `drawRemote` 热配置决定，凭据严禁写入 `fish.config.json`。
+- **模型选择唯一入口**：`config/models.json` 的 `models` 角色表（`main` / `vision` / `vision_fallback` / `drawer` / `browser`，`image`/`wan_image` 为兼容角色），禁止新增模型选择环境变量；远程生图通道与模型由 `fish.config.json` 的 `drawRemote` 热配置决定，凭据严禁写入 `fish.config.json`。
 - **标准协议与 CLIProxyAPI**：仅支持 `@earendil-works/pi-ai` 四大标准协议与纯 API key，订阅制渠道统一由 `compose.yaml` 的 `cliproxyapi` sidecar（内网 `http://cliproxyapi:8317`，模板 `config/cliproxyapi.example.yaml`）承接：
   - `openai-completions` / `openai-responses`: `baseUrl` 带 `/v1`
   - `anthropic-messages`: `baseUrl` **不带 `/v1`**
   - `google-generative-ai`: `baseUrl` **必须带 `/v1beta`**（pi-ai 拒绝自定义 `options.fetch`，探活路径不对其注入局部 `proxyFetch`）
 - **provider 级代理**：走 `providers.<id>.proxy`（仅用于 `https://` 外部直连，不设进程级 `NODE_USE_ENV_PROXY`）；`cliproxyapi-*` 不配 `proxy`，其出站代理在 sidecar 的 `requests.proxy-url`。
-- **`compose.yaml` 规范**：固定镜像 `@sha256:` digest、零 named volume（全 bind mount 留宿主供 Time Machine 备份）、`TZ=Asia/Shanghai`、`NO_PROXY` 必须包含 `cliproxyapi` / `sixty` / `sandbox` / `host.docker.internal`。
+- **`compose.yaml` 规范**：固定镜像 `@sha256:` digest、零 named volume（全 bind mount 留宿主供 Time Machine 备份）、`TZ=Asia/Shanghai`、`NO_PROXY` 必须包含 `cliproxyapi` / `sixty` / `sandbox` / `browser` / `host.docker.internal`。
 - **增改 `fish.config.json` 受控字段四处必同步**（缺一环 `config` 工具即失效）：
   1. `src/fish-config.ts`：`FishConfig`、校验函数、`FISH_CONFIG_FIELDS`（标注 `hot`/`restart`）、`DEFAULTS`；
   2. `src/tools/config/TOOL.md` 白名单表；
@@ -74,4 +77,5 @@ npm run doctor            # 环境与依赖体检
 #   git pull && docker compose restart fish                 # 仅改文件内容
 #   git pull && docker compose up -d --force-recreate fish  # 增删或改名源文件
 #   docker compose build sandbox && docker compose up -d    # 首次启用或更新受限沙盒 sidecar
+#   docker compose build browser && docker compose up -d    # 首次启用或更新隔离浏览器 sidecar
 ```
