@@ -143,7 +143,7 @@ export function createCompactQueue<T extends { compacted: boolean }>(): CompactQ
   };
 }
 
-const EXPIRABLE_MEDIA_DIRS = ["inbound", "gen", "voice"] as const;
+const EXPIRABLE_MEDIA_DIRS = ["inbound", "gen", "voice", "browser"] as const;
 
 async function sweepExpiredDir(dirPath: string, cutoffMs: number): Promise<number> {
   let entries;
@@ -180,7 +180,7 @@ async function sweepExpiredDir(dirPath: string, cutoffMs: number): Promise<numbe
   return deleted;
 }
 
-/** 仅清理 inbound/、gen/、voice/ 下的过期普通文件，绝不触碰 memes/、meme-inbox/、inbound-video/ 与符号链接。 */
+/** 仅清理 inbound/、gen/、voice/、browser/ 下的过期普通文件，绝不触碰 memes/、meme-inbox/、inbound-video/ 与符号链接。 */
 export async function cleanupExpiredMedia(mediaRoot: string, ttlMs: number, now = Date.now()): Promise<number> {
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) return 0;
   const cutoffMs = now - ttlMs;

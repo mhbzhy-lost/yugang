@@ -13,7 +13,7 @@ import { join, resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { assertTriggeredByMaster, fenceReadablePath, resolveReadable, SAND_ROOT } from "../fs-shared.ts";
+import { assertTriggeredByMaster, fenceReadablePath, isBlockedRepoPath, resolveReadable, SAND_ROOT } from "../fs-shared.ts";
 import { REPO_ROOT } from "../../paths.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
@@ -71,9 +71,11 @@ export function createTreeTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           const child = join(dir, e.name);
           if (e.isDirectory()) {
             const pruned = SKIP_INTO.has(e.name);
+            if (!pruned && isBlockedRepoPath(root, child)) continue;
             lines.push(`${prefix}${e.name}/${pruned ? " （不展开）" : ""}`);
             if (!pruned && depth > 1) walk(child, `${prefix}  `, depth - 1);
           } else {
+            if (isBlockedRepoPath(root, child)) continue;
             lines.push(`${prefix}${e.name}`);
           }
         }

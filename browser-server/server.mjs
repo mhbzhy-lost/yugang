@@ -14,6 +14,8 @@ import { sanitizePersonaDirName, validateBrowserUrl, validateRunId } from "./ssr
 import { mergeStorageStates, summarizeStorageStateMeta } from "./storage-merge.mjs";
 
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
+const MAX_CAPTURE_FIELD_BYTES = 512 * 1024;
+const TRUNCATE_SUFFIX = "\n...(truncated)";
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const SINGLETON_LOCK_FILES = ["SingletonLock", "SingletonSocket", "SingletonCookie"];
 const REF_PATTERN = /^[a-zA-Z0-9_-]{1,32}$/;
@@ -175,6 +177,27 @@ function resolveTargetLocator(page, params) {
   throw new Error("操作需要提供有效的 ref 或 selector");
 }
 
+function truncateUtf8Bytes(raw, maxBytes = MAX_CAPTURE_FIELD_BYTES, suffix = TRUNCATE_SUFFIX) {
+  if (typeof raw !== "string" || raw.length === 0) return "";
+  if (Buffer.byteLength(raw, "utf8") <= maxBytes) return raw;
+  const suffixBytes = Buffer.byteLength(suffix, "utf8");
+  const budget = suffixBytes < maxBytes ? maxBytes - suffixBytes : maxBytes;
+  const usedSuffix = suffixBytes < maxBytes ? suffix : "";
+  const buf = Buffer.from(raw, "utf8");
+  let end = budget;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  let sliced = buf.subarray(0, end).toString("utf8");
+  if (sliced.length > 0) {
+    const lastCode = sliced.charCodeAt(sliced.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      sliced = sliced.slice(0, -1);
+    }
+  }
+  return sliced + usedSuffix;
+}
+
 async function capturePageState(page) {
   const body = page.locator("body");
   let snapshot = "";
@@ -200,7 +223,12 @@ async function capturePageState(page) {
     title = "";
   }
   const finalUrl = typeof page.url === "function" ? page.url() : "";
-  return { snapshot, text, title, finalUrl };
+  return {
+    snapshot: truncateUtf8Bytes(snapshot),
+    text: truncateUtf8Bytes(text),
+    title,
+    finalUrl,
+  };
 }
 
 function buildContextLaunchOptions(guardProxyUrl) {
@@ -319,75 +347,198 @@ async function hydrateOriginsOffline(context, origins) {
             }
           }
 
+          function decodeEncodedValue(value, refs = new Map()) {
+            if (value === undefined || value === null || typeof value !== "object") {
+              return value;
+            }
+            if ("ref" in value) return refs.get(value.ref);
+            if ("v" in value) {
+              if (value.v === "undefined") return undefined;
+              if (value.v === "null") return null;
+              if (value.v === "NaN") return NaN;
+              if (value.v === "Infinity") return Infinity;
+              if (value.v === "-Infinity") return -Infinity;
+              if (value.v === "-0") return -0;
+              return undefined;
+            }
+            if ("d" in value) return new Date(value.d);
+            if ("u" in value) return new URL(value.u);
+            if ("bi" in value) return BigInt(value.bi);
+            if ("e" in value && value.e) {
+              const err = new Error(value.e.m);
+              err.name = value.e.n;
+              err.stack = value.e.s;
+              return err;
+            }
+            if ("r" in value && value.r) return new RegExp(value.r.p, value.r.f);
+            if ("a" in value && Array.isArray(value.a)) {
+              const arr = [];
+              if (value.id !== undefined) refs.set(value.id, arr);
+              for (const item of value.a) arr.push(decodeEncodedValue(item, refs));
+              return arr;
+            }
+            if ("o" in value && Array.isArray(value.o)) {
+              const obj = {};
+              if (value.id !== undefined) refs.set(value.id, obj);
+              for (const entry of value.o) {
+                if (entry && typeof entry.k === "string") {
+                  obj[entry.k] = decodeEncodedValue(entry.v, refs);
+                }
+              }
+              return obj;
+            }
+            if ("ta" in value && value.ta && typeof value.ta.b === "string") {
+              const typedConstructors = {
+                i8: Int8Array,
+                ui8: Uint8Array,
+                ui8c: Uint8ClampedArray,
+                i16: Int16Array,
+                ui16: Uint16Array,
+                i32: Int32Array,
+                ui32: Uint32Array,
+                f32: Float32Array,
+                f64: Float64Array,
+                bi64: BigInt64Array,
+                bui64: BigUint64Array,
+              };
+              const Ctor = typedConstructors[value.ta.k];
+              if (!Ctor) return undefined;
+              const bin = atob(value.ta.b);
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+              return new Ctor(bytes.buffer);
+            }
+            return value;
+          }
+
+          let existingDbs = [];
+          if (typeof window.indexedDB.databases === "function") {
+            try {
+              existingDbs = await window.indexedDB.databases();
+            } catch {
+              existingDbs = [];
+            }
+          }
+
           for (const dbSpec of indexedDBItems) {
             if (!dbSpec || typeof dbSpec.name !== "string") continue;
-            const version = typeof dbSpec.version === "number" && dbSpec.version > 0 ? dbSpec.version : 1;
+            const requestedVersion = typeof dbSpec.version === "number" && dbSpec.version > 0 ? dbSpec.version : 1;
             const stores = Array.isArray(dbSpec.stores) ? dbSpec.stores : [];
-            await new Promise((resolve) => {
-              const req = window.indexedDB.open(dbSpec.name, version);
-              req.onupgradeneeded = () => {
-                const db = req.result;
-                for (const storeSpec of stores) {
-                  if (!storeSpec || typeof storeSpec.name !== "string") continue;
-                  if (!db.objectStoreNames.contains(storeSpec.name)) {
-                    const opts = {};
-                    if (storeSpec.keyPath !== undefined && storeSpec.keyPath !== null) {
-                      opts.keyPath = storeSpec.keyPath;
-                    }
-                    if (typeof storeSpec.autoIncrement === "boolean") {
-                      opts.autoIncrement = storeSpec.autoIncrement;
-                    }
-                    const store = db.createObjectStore(storeSpec.name, opts);
-                    for (const idx of storeSpec.indexes ?? []) {
-                      if (idx && typeof idx.name === "string" && idx.keyPath !== undefined) {
-                        store.createIndex(idx.name, idx.keyPath, {
-                          unique: Boolean(idx.unique),
-                          multiEntry: Boolean(idx.multiEntry),
-                        });
+            const existingInfo = existingDbs.find((d) => d && d.name === dbSpec.name);
+            const initialVersion =
+              existingInfo && typeof existingInfo.version === "number" && existingInfo.version > 0
+                ? Math.max(existingInfo.version, requestedVersion)
+                : requestedVersion;
+
+            const openDb = (ver) =>
+              new Promise((resolve, reject) => {
+                const req = ver !== undefined ? window.indexedDB.open(dbSpec.name, ver) : window.indexedDB.open(dbSpec.name);
+                req.onupgradeneeded = () => {
+                  const db = req.result;
+                  for (const storeSpec of stores) {
+                    if (!storeSpec || typeof storeSpec.name !== "string") continue;
+                    if (!db.objectStoreNames.contains(storeSpec.name)) {
+                      const opts = {};
+                      const storeKeyPath = storeSpec.keyPathArray ?? storeSpec.keyPath;
+                      if (storeKeyPath !== undefined && storeKeyPath !== null) {
+                        opts.keyPath = storeKeyPath;
                       }
-                    }
-                  }
-                }
-              };
-              req.onsuccess = () => {
-                const db = req.result;
-                const storeNames = stores
-                  .map((s) => s?.name)
-                  .filter((n) => typeof n === "string" && db.objectStoreNames.contains(n));
-                if (storeNames.length === 0) {
-                  db.close();
-                  resolve();
-                  return;
-                }
-                const tx = db.transaction(storeNames, "readwrite");
-                for (const storeSpec of stores) {
-                  if (!storeSpec || !db.objectStoreNames.contains(storeSpec.name)) continue;
-                  const store = tx.objectStore(storeSpec.name);
-                  for (const rec of storeSpec.records ?? []) {
-                    if (!rec || rec.value === undefined) continue;
-                    try {
-                      if (storeSpec.keyPath === undefined || storeSpec.keyPath === null) {
-                        if (rec.key !== undefined) {
-                          store.put(rec.value, rec.key);
+                      if (typeof storeSpec.autoIncrement === "boolean") {
+                        opts.autoIncrement = storeSpec.autoIncrement;
+                      }
+                      const store = db.createObjectStore(storeSpec.name, opts);
+                      for (const idx of storeSpec.indexes ?? []) {
+                        const idxKeyPath = idx?.keyPathArray ?? idx?.keyPath;
+                        if (idx && typeof idx.name === "string" && idxKeyPath !== undefined && idxKeyPath !== null) {
+                          store.createIndex(idx.name, idxKeyPath, {
+                            unique: Boolean(idx.unique),
+                            multiEntry: Boolean(idx.multiEntry),
+                          });
                         }
-                      } else {
-                        store.put(rec.value);
                       }
-                    } catch {
-                      // 忽略单条不兼容记录，不中断其他站点写入
                     }
                   }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error ?? new Error("indexeddb_open_error"));
+              });
+
+            let db;
+            try {
+              db = await openDb(initialVersion);
+            } catch {
+              try {
+                db = await openDb(undefined);
+              } catch {
+                continue;
+              }
+            }
+
+            const missingStore = stores.some(
+              (s) => s && typeof s.name === "string" && !db.objectStoreNames.contains(s.name),
+            );
+            if (missingStore) {
+              const upgradeVer = Math.max((db.version || 1) + 1, requestedVersion);
+              db.close();
+              try {
+                db = await openDb(upgradeVer);
+              } catch {
+                continue;
+              }
+            }
+
+            const storeNames = stores
+              .map((s) => s?.name)
+              .filter((n) => typeof n === "string" && db.objectStoreNames.contains(n));
+            if (storeNames.length === 0) {
+              db.close();
+              continue;
+            }
+
+            await new Promise((resolve) => {
+              const tx = db.transaction(storeNames, "readwrite");
+              for (const storeSpec of stores) {
+                if (!storeSpec || !db.objectStoreNames.contains(storeSpec.name)) continue;
+                const store = tx.objectStore(storeSpec.name);
+                const storeKeyPath = storeSpec.keyPathArray ?? storeSpec.keyPath;
+                const outOfLineKey =
+                  store.keyPath === null || (storeKeyPath === undefined || storeKeyPath === null);
+                for (const rec of storeSpec.records ?? []) {
+                  if (!rec) continue;
+                  const val =
+                    rec.value !== undefined
+                      ? rec.value
+                      : rec.valueEncoded !== undefined
+                        ? decodeEncodedValue(rec.valueEncoded)
+                        : undefined;
+                  if (val === undefined) continue;
+                  const key =
+                    rec.key !== undefined
+                      ? rec.key
+                      : rec.keyEncoded !== undefined
+                        ? decodeEncodedValue(rec.keyEncoded)
+                        : undefined;
+                  try {
+                    if (outOfLineKey) {
+                      if (key !== undefined) {
+                        store.put(val, key);
+                      }
+                    } else {
+                      store.put(val);
+                    }
+                  } catch {
+                    // 忽略单条不兼容记录，不中断其他站点写入
+                  }
                 }
-                tx.oncomplete = () => {
-                  db.close();
-                  resolve();
-                };
-                tx.onerror = () => {
-                  db.close();
-                  resolve();
-                };
+              }
+              tx.oncomplete = () => {
+                db.close();
+                resolve();
               };
-              req.onerror = () => resolve();
+              tx.onerror = () => {
+                db.close();
+                resolve();
+              };
             });
           }
         },
@@ -441,7 +592,9 @@ export async function createBrowserServer(options = {}) {
   let idleTimer = null;
 
   let inFlightRun = null; // { runId, controller }
+  let importInFlight = false;
   let currentSessionRunId = null;
+  let lastPagesOwnerRunId = null;
   const abortedRunIds = new Set();
   const retiredRunIds = new Set();
 
@@ -458,6 +611,7 @@ export async function createBrowserServer(options = {}) {
     currentContext = null;
     activePage = null;
     currentPersona = null;
+    lastPagesOwnerRunId = null;
     if (ctx) {
       try {
         await ctx.close();
@@ -470,18 +624,40 @@ export async function createBrowserServer(options = {}) {
   function armIdleTimer() {
     clearIdleTimer();
     idleTimer = setTimeout(() => {
-      if (!inFlightRun) {
+      if (!inFlightRun && !importInFlight) {
         void closeCurrentContext();
       }
     }, idleTimeoutMs);
     idleTimer.unref?.();
   }
 
-  async function ensurePersonaContext(safePersona) {
+  async function ensurePersonaContext(safePersona, safeRunId) {
     if (currentContext && currentPersona === safePersona) {
-      const pages = currentContext.pages?.() ?? [];
-      if (!activePage || (typeof activePage.isClosed === "function" && activePage.isClosed())) {
-        activePage = pages[0] ?? (await currentContext.newPage());
+      if (lastPagesOwnerRunId !== null && lastPagesOwnerRunId !== safeRunId) {
+        const oldPages = [...(currentContext.pages?.() ?? [])];
+        const freshPage = await currentContext.newPage();
+        for (const p of oldPages) {
+          if (p !== freshPage) {
+            try {
+              await p.close?.();
+            } catch {
+              // 忽略关闭旧页异常
+            }
+          }
+        }
+        if (freshPage.url?.() && freshPage.url() !== "about:blank") {
+          await freshPage.goto?.("about:blank").catch(() => {});
+        }
+        activePage = freshPage;
+        lastPagesOwnerRunId = safeRunId;
+      } else {
+        const pages = currentContext.pages?.() ?? [];
+        if (!activePage || (typeof activePage.isClosed === "function" && activePage.isClosed())) {
+          activePage = pages[0] ?? (await currentContext.newPage());
+        }
+        if (lastPagesOwnerRunId === null) {
+          lastPagesOwnerRunId = safeRunId;
+        }
       }
       return { context: currentContext, page: activePage };
     }
@@ -502,11 +678,12 @@ export async function createBrowserServer(options = {}) {
     currentContext = context;
     currentPersona = safePersona;
     activePage = page;
+    lastPagesOwnerRunId = safeRunId;
     return { context, page };
   }
 
   async function executeAction({ persona, runId, step, action, params, signal }) {
-    const { context, page } = await ensurePersonaContext(persona);
+    const { context, page } = await ensurePersonaContext(persona, runId);
     let currentPage = page;
 
     if (signal.aborted) {
@@ -535,27 +712,38 @@ export async function createBrowserServer(options = {}) {
         requestUrl = check.url;
         const response = await currentPage.goto(check.url, { waitUntil: "domcontentloaded" });
         status = response?.status?.();
-        const postUrl = currentPage.url?.() ?? "";
-        if (postUrl && postUrl !== "about:blank") {
-          const postCheck = validateBrowserUrl(postUrl);
-          if (!postCheck.ok) {
-            await currentPage.goto("about:blank").catch(() => {});
-            return {
-              ok: false,
-              action,
-              requestUrl,
-              finalUrl: "about:blank",
-              title: "",
-              error: `ssrf_redirect_blocked:${postCheck.reason}`,
-            };
-          }
-        }
         break;
       }
 
       case "click": {
         const locator = resolveTargetLocator(currentPage, params);
-        await locator.click();
+        let popupPage = null;
+        const onNewPage = (newPage) => {
+          if (newPage && newPage !== currentPage) {
+            popupPage = newPage;
+          }
+        };
+        context.on?.("page", onNewPage);
+        try {
+          await locator.click();
+          if (!popupPage && typeof context.waitForEvent === "function") {
+            const waited = await Promise.race([
+              context.waitForEvent("page", { timeout: 150 }).catch(() => null),
+              new Promise((r) => setTimeout(() => r(null), 150).unref?.()),
+            ]);
+            if (waited && waited !== currentPage) {
+              popupPage = waited;
+            }
+          }
+        } finally {
+          context.off?.("page", onNewPage);
+          context.removeListener?.("page", onNewPage);
+        }
+        if (popupPage) {
+          currentPage = popupPage;
+          activePage = currentPage;
+          await currentPage.bringToFront?.().catch(() => {});
+        }
         await currentPage.waitForLoadState?.("domcontentloaded").catch(() => {});
         break;
       }
@@ -660,6 +848,22 @@ export async function createBrowserServer(options = {}) {
       return { ok: false, action, requestUrl, finalUrl: currentPage.url?.() ?? "", title: "", error: "run_aborted" };
     }
 
+    const postUrl = currentPage.url?.() ?? "";
+    if (postUrl && postUrl !== "about:blank") {
+      const postCheck = validateBrowserUrl(postUrl);
+      if (!postCheck.ok) {
+        await currentPage.goto?.("about:blank").catch(() => {});
+        return {
+          ok: false,
+          action,
+          ...(requestUrl !== undefined ? { requestUrl } : {}),
+          finalUrl: "about:blank",
+          title: "",
+          error: `ssrf_redirect_blocked:${postCheck.reason}`,
+        };
+      }
+    }
+
     const captured = await capturePageState(currentPage);
     return {
       ok: true,
@@ -735,6 +939,10 @@ export async function createBrowserServer(options = {}) {
           return;
         }
 
+        if (importInFlight) {
+          sendJson(res, 409, { ok: false, error: "busy" });
+          return;
+        }
         if (abortedRunIds.has(safeRunId) || retiredRunIds.has(safeRunId)) {
           sendJson(res, 409, { ok: false, error: "stale_run" });
           return;
@@ -806,7 +1014,7 @@ export async function createBrowserServer(options = {}) {
       }
 
       if (pathname === "/session/close") {
-        if (inFlightRun !== null) {
+        if (inFlightRun !== null || importInFlight) {
           sendJson(res, 409, { ok: false, error: "busy" });
           return;
         }
@@ -830,7 +1038,7 @@ export async function createBrowserServer(options = {}) {
       }
 
       if (pathname === "/profile/import-storage-state") {
-        if (inFlightRun !== null) {
+        if (inFlightRun !== null || importInFlight) {
           sendJson(res, 409, { ok: false, error: "busy" });
           return;
         }
@@ -853,78 +1061,78 @@ export async function createBrowserServer(options = {}) {
           return;
         }
 
-        await closeCurrentContext();
-
-        const profileDir = join(profilesRoot, safePersona);
-        mkdirSync(profileDir, { recursive: true });
-        removeSingletonLocksInDir(profileDir);
-
-        const legacyStatePath = join(profileDir, ".yugang-storage-state.json");
-        const tempMergedPath = join(profileDir, `.yugang-import-${crypto.randomUUID()}.json`);
-        const metaPath = join(profileDir, ".yugang-profile-meta.json");
-
-        let legacyExisting = null;
-        if (existsSync(legacyStatePath)) {
-          try {
-            legacyExisting = JSON.parse(readFileSync(legacyStatePath, "utf8"));
-          } catch {
-            legacyExisting = null;
-          }
-        }
-
-        const importContext = await chromium.launchPersistentContext(
-          profileDir,
-          buildContextLaunchOptions(guardProxy.url),
-        );
-        let mergedMeta;
+        importInFlight = true;
         try {
-          let profileExisting = null;
-          if (typeof importContext.storageState === "function") {
+          await closeCurrentContext();
+
+          const profileDir = join(profilesRoot, safePersona);
+          mkdirSync(profileDir, { recursive: true });
+          removeSingletonLocksInDir(profileDir);
+
+          const legacyStatePath = join(profileDir, ".yugang-storage-state.json");
+          const metaPath = join(profileDir, ".yugang-profile-meta.json");
+
+          let legacyExisting = null;
+          if (existsSync(legacyStatePath)) {
             try {
-              profileExisting = await importContext.storageState({ indexedDB: true });
+              legacyExisting = JSON.parse(readFileSync(legacyStatePath, "utf8"));
             } catch {
-              profileExisting = null;
+              legacyExisting = null;
             }
           }
 
-          const combinedExisting = legacyExisting
-            ? mergeStorageStates(legacyExisting, profileExisting ?? { cookies: [], origins: [] })
-            : profileExisting;
-          const merged = mergeStorageStates(combinedExisting, incoming);
-
-          // 写入受限临时文件再清理，确保不留明文登录态在磁盘
-          writeFileSync(tempMergedPath, JSON.stringify(merged), { mode: 0o600 });
-
-          if (merged.cookies.length > 0 && typeof importContext.addCookies === "function") {
-            await importContext.addCookies(merged.cookies);
-          }
-          await hydrateOriginsOffline(importContext, merged.origins);
-
-          mergedMeta = summarizeStorageStateMeta(merged);
-        } finally {
+          const importContext = await chromium.launchPersistentContext(
+            profileDir,
+            buildContextLaunchOptions(guardProxy.url),
+          );
+          let mergedMeta;
           try {
-            await importContext.close();
-          } catch {
-            // 忽略关闭异常
+            let profileExisting = null;
+            if (typeof importContext.storageState === "function") {
+              try {
+                profileExisting = await importContext.storageState({ indexedDB: true });
+              } catch {
+                profileExisting = null;
+              }
+            }
+
+            const combinedExisting = legacyExisting
+              ? mergeStorageStates(legacyExisting, profileExisting ?? { cookies: [], origins: [] })
+              : profileExisting;
+            const merged = mergeStorageStates(combinedExisting, incoming);
+
+            if (merged.cookies.length > 0 && typeof importContext.addCookies === "function") {
+              await importContext.addCookies(merged.cookies);
+            }
+            await hydrateOriginsOffline(importContext, merged.origins);
+
+            mergedMeta = summarizeStorageStateMeta(merged);
+          } finally {
+            try {
+              await importContext.close();
+            } catch {
+              // 忽略关闭异常
+            }
+            rmSync(legacyStatePath, { force: true });
           }
-          rmSync(tempMergedPath, { force: true });
-          rmSync(legacyStatePath, { force: true });
-        }
 
-        writeFileSync(
-          metaPath,
-          JSON.stringify({
-            updatedAt: new Date().toISOString(),
+          writeFileSync(
+            metaPath,
+            JSON.stringify({
+              updatedAt: new Date().toISOString(),
+              ...mergedMeta,
+            }),
+            { mode: 0o600 },
+          );
+
+          sendJson(res, 200, {
+            ok: true,
+            persona: safePersona,
             ...mergedMeta,
-          }),
-          { mode: 0o600 },
-        );
-
-        sendJson(res, 200, {
-          ok: true,
-          persona: safePersona,
-          ...mergedMeta,
-        });
+          });
+        } finally {
+          importInFlight = false;
+        }
         return;
       }
 

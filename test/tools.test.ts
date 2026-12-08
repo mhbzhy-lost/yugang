@@ -5,7 +5,8 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -423,4 +424,127 @@ test("remind target 人物指向记录、到点文案软约束与无 trigger 时
     () => assertMentions(deps, { conversationId: "1", callId: "c2" } as never, undefined, ["999999"]),
     /不在这个群里/,
   );
+});
+
+test("fs-shared/read/grep/tree 堵死仓内中间软链绕过与 var/cliproxyapi、BROWSER_PROFILES_ROOT 遍历泄露", async (t) => {
+  const { fenceReadablePath } = await import("../src/tools/fs-shared.ts");
+  const repoTmp = mkdtempSync(join(tmpdir(), "yg-fs-fence-"));
+  t.after(() => rmSync(repoTmp, { recursive: true, force: true }));
+
+  const customProfiles = join(repoTmp, "var", "custom-profiles");
+  mkdirSync(join(repoTmp, "var", "cliproxyapi"), { recursive: true });
+  mkdirSync(join(repoTmp, "var", "browser-profiles", "fish"), { recursive: true });
+  mkdirSync(join(repoTmp, "var", "chatlog"), { recursive: true });
+  mkdirSync(customProfiles, { recursive: true });
+  mkdirSync(join(repoTmp, "config"), { recursive: true });
+  mkdirSync(join(repoTmp, "src"), { recursive: true });
+
+  writeFileSync(join(repoTmp, "var", "cliproxyapi", "config.yaml"), "SECRET_TOKEN_CLIPROXY");
+  writeFileSync(join(repoTmp, "var", "browser-profiles", "fish", "Cookies"), "SECRET_COOKIE_DEFAULT");
+  writeFileSync(join(customProfiles, "Cookies"), "SECRET_COOKIE_CUSTOM");
+  writeFileSync(join(repoTmp, "var", "chatlog", "ok.txt"), "NORMAL_CHATLOG_TOKEN");
+  writeFileSync(join(repoTmp, ".env"), "SECRET_ENV_KEY");
+  writeFileSync(join(repoTmp, "config", "auth.json"), "{\"SECRET_AUTH\":1}");
+  writeFileSync(join(repoTmp, "src", "app.ts"), "NORMAL_SRC_TOKEN");
+
+  // 仓内中间目录软链绕过
+  symlinkSync(join(repoTmp, "var", "cliproxyapi"), join(repoTmp, "src", "sym-cliproxy"));
+  symlinkSync(customProfiles, join(repoTmp, "src", "sym-profiles"));
+  symlinkSync(join(repoTmp, "config"), join(repoTmp, "src", "sym-config"));
+
+  // 1. fenceReadablePath 解算 realpath 后必须拒绝落入 var/cliproxyapi / var/browser-profiles / config/auth.json
+  assert.deepEqual(
+    fenceReadablePath(repoTmp, join(repoTmp, "src", "sym-cliproxy", "config.yaml")),
+    { ok: false, reason: "outside" },
+  );
+  assert.deepEqual(
+    fenceReadablePath(repoTmp, join(repoTmp, "src", "sym-config", "auth.json")),
+    { ok: false, reason: "outside" },
+  );
+  assert.equal(fenceReadablePath(repoTmp, join(repoTmp, "src", "app.ts")).ok, true);
+
+  // 2. 子进程注入 YUGANG_ROOT 与 BROWSER_PROFILES_ROOT 端到端验证 read / grep / tree
+  const script = `
+    import assert from "node:assert/strict";
+    import { join } from "node:path";
+    import { LiveDoc } from "@earendil-works/pi-durable";
+    import { loadPrompts } from ${JSON.stringify(join(fileURLToPath(new URL("../src/prompt/index.ts", import.meta.url))))};
+    import { loadToolManifests } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/manifest.ts", import.meta.url))))};
+    import { mergeToolMessages } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/loader.ts", import.meta.url))))};
+    import { createReadTool } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/read/tool.ts", import.meta.url))))};
+    import { createGrepTool } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/grep/tool.ts", import.meta.url))))};
+    import { createTreeTool } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/tree/tool.ts", import.meta.url))))};
+    import { fenceReadablePath } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/fs-shared.ts", import.meta.url))))};
+
+    const prompts = loadPrompts(${JSON.stringify(PROMPTS)});
+    const manifests = loadToolManifests(${JSON.stringify(TOOL_ROOT)}, { memeTags: prompts.memeTags });
+    mergeToolMessages(manifests, prompts.messages);
+    const deps = {
+      prompts,
+      mediaRoot: ${JSON.stringify(join(repoTmp, "var", "media"))},
+      master: "1",
+      triggerOf: () => ({ mentionsBot: false, userId: "1" }),
+      react: () => {},
+    };
+    const api = {
+      conversationId: "conv-fence",
+      callId: "c1",
+      snapshot: async (doc) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+    };
+    const ctx = {};
+    const read = createReadTool(manifests.get("read"), deps);
+    const grep = createGrepTool(manifests.get("grep"), deps);
+    const tree = createTreeTool(manifests.get("tree"), deps);
+
+    // fenceReadablePath 直接拦 custom BROWSER_PROFILES_ROOT 中间软链
+    assert.deepEqual(
+      fenceReadablePath(${JSON.stringify(repoTmp)}, ${JSON.stringify(join(repoTmp, "src", "sym-profiles", "Cookies"))}),
+      { ok: false, reason: "outside" },
+    );
+
+    // read 拦截中间软链绕过
+    await assert.rejects(() => read.execute({ path: "src/sym-cliproxy/config.yaml" }, api, ctx));
+    await assert.rejects(() => read.execute({ path: "src/sym-profiles/Cookies" }, api, ctx));
+    await assert.rejects(() => read.execute({ path: "src/sym-config/auth.json" }, api, ctx));
+
+    // grep 显式遍历 var/ 或根目录时，必须跳过 var/cliproxyapi、var/browser-profiles 与 BROWSER_PROFILES_ROOT
+    const grepVar = await grep.execute({ pattern: "SECRET_|NORMAL_", path: "var" }, api, ctx);
+    const grepVarText = grepVar.output[0].text;
+    assert.ok(grepVarText.includes("NORMAL_CHATLOG_TOKEN"), grepVarText);
+    assert.equal(grepVarText.includes("SECRET_TOKEN_CLIPROXY"), false, grepVarText);
+    assert.equal(grepVarText.includes("SECRET_COOKIE_DEFAULT"), false, grepVarText);
+    assert.equal(grepVarText.includes("SECRET_COOKIE_CUSTOM"), false, grepVarText);
+
+    const grepRoot = await grep.execute({ pattern: "SECRET_|NORMAL_", path: "." }, api, ctx);
+    const grepRootText = grepRoot.output[0].text;
+    assert.ok(grepRootText.includes("NORMAL_SRC_TOKEN"), grepRootText);
+    assert.equal(grepRootText.includes("SECRET_ENV_KEY"), false, grepRootText);
+    assert.equal(grepRootText.includes("SECRET_AUTH"), false, grepRootText);
+
+    // grep/tree 从中间软链子路径起点也被拒
+    await assert.rejects(() => grep.execute({ pattern: "SECRET", path: "src/sym-cliproxy" }, api, ctx));
+    await assert.rejects(() => tree.execute({ path: "src/sym-cliproxy" }, api, ctx));
+
+    // tree 遍历 var/ 时跳过封禁目录，不泄露其目录或文件名
+    const treeVar = await tree.execute({ path: "var", depth: 4 }, api, ctx);
+    const treeVarText = treeVar.output[0].text;
+    assert.ok(treeVarText.includes("chatlog/"), treeVarText);
+    assert.ok(treeVarText.includes("ok.txt"), treeVarText);
+    assert.equal(treeVarText.includes("cliproxyapi"), false, treeVarText);
+    assert.equal(treeVarText.includes("browser-profiles"), false, treeVarText);
+    assert.equal(treeVarText.includes("custom-profiles"), false, treeVarText);
+    assert.equal(treeVarText.includes("Cookies"), false, treeVarText);
+  `;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: fileURLToPath(new URL("../", import.meta.url)),
+    env: {
+      ...process.env,
+      YUGANG_ROOT: repoTmp,
+      YUGANG_HOME: join(repoTmp, "var"),
+      BROWSER_PROFILES_ROOT: customProfiles,
+      AGENTS_ROOT: fileURLToPath(new URL("../agents", import.meta.url)),
+    },
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, `子进程断言失败:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);
 });

@@ -271,10 +271,6 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
           },
         });
 
-        if (result.verifiedFinalUrls.length > 0) {
-          recordSeenLinks(round, result.verifiedFinalUrls);
-        }
-
         const finalDetails: BrowserToolAuditDetails = {
           runId: result.runId,
           chatKey,
@@ -291,9 +287,13 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         };
 
         if (context?.abortSignal?.aborted) {
-          slot.settle(false);
+          slot.settle(result.steps.length > 0);
           const abortReason = context.abortSignal.reason;
           throw abortReason instanceof Error ? abortReason : new Error(result.error ?? "浏览器任务已中止");
+        }
+
+        if (result.verifiedFinalUrls.length > 0) {
+          recordSeenLinks(round, result.verifiedFinalUrls);
         }
 
         if (result.aborted && result.steps.length === 0) {
@@ -302,6 +302,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
             output: [{ type: "text", text: formatBrowserToolOutput(result) }],
             isError: true,
             details: finalDetails as never,
+            ...(result.usage ? { usage: result.usage } : {}),
           };
         }
 
@@ -309,6 +310,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         return {
           output: [{ type: "text", text: formatBrowserToolOutput(result) }],
           details: finalDetails as never,
+          ...(result.usage ? { usage: result.usage } : {}),
         };
       } catch (err) {
         slot.settle(false);

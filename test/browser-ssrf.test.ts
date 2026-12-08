@@ -197,13 +197,17 @@ test("startGuardProxy 拦截 DNS 重绑定到 127.0.0.1 的 HTTP 与 CONNECT 请
 
   let upstreamHttpHits = 0;
   let upstreamConnectHits = 0;
+  let lastUpstreamHttpHost = "";
+  let lastUpstreamConnectTarget = "";
   const upstreamProxy = http.createServer((req, res) => {
     upstreamHttpHits += 1;
+    lastUpstreamHttpHost = String(req.headers.host ?? "");
     res.writeHead(200, { "content-type": "text/plain" });
     res.end(`upstream:${req.url}`);
   });
   upstreamProxy.on("connect", (req, clientSocket, head) => {
     upstreamConnectHits += 1;
+    lastUpstreamConnectTarget = String(req.url ?? "");
     clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
     if (head.length > 0) clientSocket.write(head);
     clientSocket.end();
@@ -262,19 +266,162 @@ test("startGuardProxy 拦截 DNS 重绑定到 127.0.0.1 的 HTTP 与 CONNECT 请
     assert.equal(upstreamHttpHits, 0);
     assert.equal(upstreamConnectHits, 0);
 
-    // 7. Allowed public domain forwards to upstream proxy
+    // 7. Allowed public domain forwards to upstream proxy using checked IP (preventing second DNS rebinding)
     const okHttp = await sendProxyHttpRequest(guardPort, "http://example.com/hello");
     assert.equal(okHttp.statusCode, 200);
-    assert.equal(okHttp.body, "upstream:http://example.com/hello");
+    assert.equal(okHttp.body, "upstream:http://93.184.216.34/hello");
+    assert.equal(lastUpstreamHttpHost, "example.com");
     assert.equal(upstreamHttpHits, 1);
 
     const okConnect = await sendProxyConnect(guardPort, "example.com:443");
     assert.equal(okConnect.statusCode, 200);
+    assert.equal(lastUpstreamConnectTarget, "93.184.216.34:443");
     assert.equal(upstreamConnectHits, 1);
   } finally {
     await guard.close();
     await new Promise<void>((r) => upstreamProxy.close(() => r()));
     await new Promise<void>((r) => dummyServer.close(() => r()));
+  }
+});
+
+test("startGuardProxy 拒绝 https 上游与非明文 HTTP/Upgrade 目标，且异步断连/建连后错误不崩溃或回写 502", async () => {
+  // 1. 启动期拒绝 https: 上游代理
+  await assert.rejects(
+    () => startGuardProxy({ upstreamProxyUrl: "https://proxy.example.com:8443" }),
+    /不支持的上游代理协议|http/,
+  );
+
+  let releaseLookup!: () => void;
+  const lookupStarted = new Promise<void>((r) => {
+    (globalThis as Record<string, unknown>).__lookupStarted = r;
+  });
+  let upstreamSocketOnConnect: net.Socket | null = null;
+  let upgradeUrls: string[] = [];
+  let upgradeHosts: string[] = [];
+
+  const upstreamProxy = http.createServer((_req, res) => {
+    res.writeHead(200);
+    res.end("ok");
+  });
+  upstreamProxy.on("connect", (_req, clientSocket) => {
+    upstreamSocketOnConnect = clientSocket;
+    clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    clientSocket.write("HELLO");
+  });
+  upstreamProxy.on("upgrade", (req, clientSocket) => {
+    upgradeUrls.push(String(req.url ?? ""));
+    upgradeHosts.push(String(req.headers.host ?? ""));
+    clientSocket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+    clientSocket.end();
+  });
+  const upstreamPort = await listenHttp(upstreamProxy);
+
+  const guard = await startGuardProxy({
+    upstreamProxyUrl: `http://127.0.0.1:${upstreamPort}`,
+    lookup: ((hostname: string, _opts: unknown, cb: Function) => {
+      if (hostname === "slow.example.com") {
+        const notify = (globalThis as Record<string, unknown>).__lookupStarted as (() => void) | undefined;
+        notify?.();
+        new Promise<void>((r) => {
+          releaseLookup = r;
+        }).then(() => cb(null, [{ address: "93.184.216.34", family: 4 }]));
+        return;
+      }
+      if (hostname === "example.com") {
+        cb(null, [{ address: "93.184.216.34", family: 4 }]);
+        return;
+      }
+      cb(new Error("ENOTFOUND"));
+    }) as unknown as typeof import("node:dns").lookup,
+  });
+
+  try {
+    const guardPort = Number(new URL(guard.url).port);
+
+    // 2. HTTP 与 Upgrade 拒绝 https:// / wss:// 明文目标
+    const httpsViaHttp = await sendProxyHttpRequest(guardPort, "https://example.com/secret");
+    assert.equal(httpsViaHttp.statusCode, 403);
+
+    const wssUpgradeStatus = await new Promise<number>((resolve, reject) => {
+      const sock = net.connect(guardPort, "127.0.0.1", () => {
+        sock.write(
+          "GET wss://example.com/ws HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+        );
+      });
+      let buf = "";
+      sock.on("data", (d: Buffer) => {
+        buf += d.toString("utf8");
+        if (buf.includes("\r\n\r\n")) {
+          const m = /^HTTP\/\d\.\d\s+(\d+)/.exec(buf);
+          sock.destroy();
+          resolve(m ? Number(m[1]) : 0);
+        }
+      });
+      sock.on("error", reject);
+    });
+    assert.equal(wssUpgradeStatus, 403);
+
+    // 3. ws:// Upgrade 在 upstream 模式下使用已校验 IP 并保留 Host
+    const wsUpgradeStatus = await new Promise<number>((resolve, reject) => {
+      const sock = net.connect(guardPort, "127.0.0.1", () => {
+        sock.write(
+          "GET ws://example.com/chat HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+        );
+      });
+      let buf = "";
+      sock.on("data", (d: Buffer) => {
+        buf += d.toString("utf8");
+        if (buf.includes("\r\n\r\n")) {
+          const m = /^HTTP\/\d\.\d\s+(\d+)/.exec(buf);
+          sock.destroy();
+          resolve(m ? Number(m[1]) : 0);
+        }
+      });
+      sock.on("error", reject);
+    });
+    assert.equal(wsUpgradeStatus, 101);
+    assert.equal(upgradeUrls[0], "ws://93.184.216.34/chat");
+    assert.equal(upgradeHosts[0], "example.com");
+
+    // 4. CONNECT 异步 DNS 期间客户端强行 reset (RST) 不崩溃
+    await new Promise<void>((resolve) => {
+      const sock = net.connect(guardPort, "127.0.0.1", () => {
+        sock.write("CONNECT slow.example.com:443 HTTP/1.1\r\nHost: slow.example.com:443\r\n\r\n");
+      });
+      lookupStarted.then(() => {
+        sock.resetAndDestroy();
+        setTimeout(() => {
+          releaseLookup?.();
+          resolve();
+        }, 30);
+      });
+    });
+
+    // 5. CONNECT 建连成功后，上游强制 reset 销毁连接，不得向已建连隧道再写 HTTP/1.1 502 Bad Gateway
+    const tunnelAfterReset = await new Promise<string>((resolve, reject) => {
+      const sock = net.connect(guardPort, "127.0.0.1", () => {
+        sock.write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n");
+      });
+      let received = "";
+      let triggered = false;
+      sock.on("data", (chunk: Buffer) => {
+        received += chunk.toString("utf8");
+        if (!triggered && received.includes("HELLO")) {
+          triggered = true;
+          upstreamSocketOnConnect?.resetAndDestroy();
+        }
+      });
+      sock.on("close", () => resolve(received));
+      sock.on("error", () => resolve(received));
+      setTimeout(() => reject(new Error("timeout waiting tunnel close")), 3000);
+    });
+    assert.ok(tunnelAfterReset.includes("200 Connection Established"));
+    assert.ok(tunnelAfterReset.includes("HELLO"));
+    assert.equal(tunnelAfterReset.includes("502 Bad Gateway"), false, "建连后不得回写 502");
+  } finally {
+    delete (globalThis as Record<string, unknown>).__lookupStarted;
+    await guard.close();
+    await new Promise<void>((r) => upstreamProxy.close(() => r()));
   }
 });
 
@@ -801,5 +948,378 @@ test("cleanupStaleSingletonLocks 清理残留 SingletonLock/Socket/Cookie 含悬
   } finally {
     await srv.close();
     rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("browser-server: 同人格跨 runId 关闭旧标签页、importInFlight 互斥与零明文临时文件、IDB 1.52 编码与版本兼容、抓包上限、click 弹新页与非 navigate URL 复核", async (t) => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "browser-srv-hardening-"));
+  const profilesDir = join(tmpDir, "profiles");
+  const mediaDir = join(tmpDir, "media");
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+
+  const token = "tok-hardening-test-9999";
+  let pageSeq = 0;
+  let releaseImportStorageState!: () => void;
+  const importEntered = new Promise<void>((r) => {
+    (globalThis as Record<string, unknown>).__importEntered = r;
+  });
+  let blockNextStorageState = false;
+  const closedPageIds: string[] = [];
+  const evalCalls: Array<{ arg: unknown }> = [];
+  const contextListeners = new Map<string, Set<Function>>();
+  let contextPages: Array<Record<string, unknown>> = [];
+  let launchCount = 0;
+  const sawWriteBeforeAddCookies: boolean[] = [];
+
+  const makeFakePage = (initialUrl = "about:blank", opts?: { bigBody?: boolean; redirectAfterClick?: string; openPopupUrl?: string }) => {
+    pageSeq += 1;
+    const id = `p${pageSeq}`;
+    let curUrl = initialUrl;
+    const page: Record<string, unknown> = {
+      id,
+      url: () => curUrl,
+      title: async () => `Title ${id}`,
+      isClosed: () => closedPageIds.includes(id),
+      close: async () => {
+        closedPageIds.push(id);
+        contextPages = contextPages.filter((p) => p !== page);
+      },
+      bringToFront: async () => {},
+      goto: async (target: string) => {
+        curUrl = target;
+        return { status: () => 200 };
+      },
+      goBack: async () => {
+        curUrl = "http://127.0.0.1/internal-back";
+      },
+      waitForLoadState: async () => {},
+      evaluate: async (fn: Function, arg: unknown) => {
+        evalCalls.push({ arg });
+        // 构造最小 IndexedDB + localStorage 模拟环境验证 hydrateOriginsOffline 脚本行为
+        const createdStores: Array<{ name: string; opts: unknown; indexes: Array<{ name: string; keyPath: unknown; opts: unknown }>; records: Array<{ value: unknown; key: unknown }> }> = [];
+        const existingAuthRecords: Array<{ value: unknown; key: unknown }> = [];
+        const existingDbVersion = 5;
+        const fakeWindow = {
+          localStorage: { setItem: () => {} },
+          indexedDB: {
+            databases: async () => [{ name: "existingDb", version: existingDbVersion }],
+            open: (dbName: string, version?: number) => {
+              const req: Record<string, unknown> = {};
+              queueMicrotask(() => {
+                if (dbName === "existingDb" && version !== undefined && version < existingDbVersion) {
+                  req["error"] = new Error("VersionError");
+                  (req["onerror"] as Function | undefined)?.();
+                  return;
+                }
+                const storeMap = new Map<string, { name: string; keyPath: unknown; records: Array<{ value: unknown; key: unknown }> }>();
+                if (dbName === "existingDb") {
+                  storeMap.set("authStore", { name: "authStore", keyPath: null, records: existingAuthRecords });
+                }
+                const db = {
+                  version: dbName === "existingDb" ? Math.max(existingDbVersion, version ?? existingDbVersion) : (version ?? 1),
+                  objectStoreNames: {
+                    contains: (n: string) => storeMap.has(n),
+                  },
+                  createObjectStore: (name: string, storeOpts: { keyPath?: unknown }) => {
+                    const st = { name, keyPath: storeOpts?.keyPath ?? null, records: [] as Array<{ value: unknown; key: unknown }> };
+                    storeMap.set(name, st);
+                    const rec = { name, opts: storeOpts, indexes: [] as Array<{ name: string; keyPath: unknown; opts: unknown }>, records: st.records };
+                    createdStores.push(rec);
+                    return {
+                      createIndex: (idxName: string, idxKeyPath: unknown, idxOpts: unknown) => {
+                        rec.indexes.push({ name: idxName, keyPath: idxKeyPath, opts: idxOpts });
+                      },
+                    };
+                  },
+                  transaction: () => {
+                    const tx: Record<string, unknown> = {
+                      objectStore: (name: string) => {
+                        const st = storeMap.get(name)!;
+                        return {
+                          keyPath: st.keyPath,
+                          put: (value: unknown, key?: unknown) => {
+                            st.records.push({ value, key });
+                          },
+                        };
+                      },
+                    };
+                    queueMicrotask(() => (tx["oncomplete"] as Function | undefined)?.());
+                    return tx;
+                  },
+                  close: () => {},
+                };
+                req["result"] = db;
+                if (dbName !== "existingDb") {
+                  (req["onupgradeneeded"] as Function | undefined)?.();
+                }
+                (req["onsuccess"] as Function | undefined)?.();
+              });
+              return req;
+            },
+          },
+        };
+        const prevWindow = (globalThis as Record<string, unknown>)["window"];
+        (globalThis as Record<string, unknown>)["window"] = fakeWindow;
+        try {
+          await fn(arg);
+          (globalThis as Record<string, unknown>).__lastIdbResult = createdStores;
+          (globalThis as Record<string, unknown>).__lastIdbExistingAuthRecords = existingAuthRecords;
+        } finally {
+          if (prevWindow === undefined) delete (globalThis as Record<string, unknown>)["window"];
+          else (globalThis as Record<string, unknown>)["window"] = prevWindow;
+        }
+      },
+      locator: () => ({
+        ariaSnapshot: async () => (opts?.bigBody ? "S".repeat(600 * 1024) : `- text "${id}"`),
+        innerText: async () => (opts?.bigBody ? "中".repeat(250 * 1024) : `body ${id}`),
+        click: async () => {
+          if (opts?.openPopupUrl) {
+            const popup = makeFakePage(opts.openPopupUrl);
+            contextPages.push(popup);
+            for (const fn of contextListeners.get("page") ?? []) fn(popup);
+            return;
+          }
+          if (opts?.redirectAfterClick) {
+            curUrl = opts.redirectAfterClick;
+          }
+        },
+        first: () => ({
+          click: async () => {
+            if (opts?.openPopupUrl) {
+              const popup = makeFakePage(opts.openPopupUrl);
+              contextPages.push(popup);
+              for (const fn of contextListeners.get("page") ?? []) fn(popup);
+              return;
+            }
+            if (opts?.redirectAfterClick) {
+              curUrl = opts.redirectAfterClick;
+            }
+          },
+        }),
+      }),
+      setDefaultTimeout: () => {},
+      setDefaultNavigationTimeout: () => {},
+      routeWebSocket: async () => {},
+      on: () => {},
+    };
+    return page;
+  };
+
+  const makeFakeContext = () => {
+    const p1 = makeFakePage("about:blank", { openPopupUrl: "https://example.com/popup-ok" });
+    contextPages = [p1];
+    return {
+      pages: () => [...contextPages],
+      newPage: async () => {
+        const np = makeFakePage("about:blank");
+        contextPages.push(np);
+        return np;
+      },
+      route: async () => {},
+      on: (ev: string, fn: Function) => {
+        if (!contextListeners.has(ev)) contextListeners.set(ev, new Set());
+        contextListeners.get(ev)!.add(fn);
+      },
+      off: (ev: string, fn: Function) => {
+        contextListeners.get(ev)?.delete(fn);
+      },
+      removeListener: (ev: string, fn: Function) => {
+        contextListeners.get(ev)?.delete(fn);
+      },
+      addCookies: async () => {
+        const files = readdirSync(join(profilesDir, "default"));
+        sawWriteBeforeAddCookies.push(files.some((f) => f.startsWith(".yugang-import-")));
+      },
+      storageState: async () => {
+        if (blockNextStorageState) {
+          blockNextStorageState = false;
+          const notify = (globalThis as Record<string, unknown>).__importEntered as (() => void) | undefined;
+          notify?.();
+          await new Promise<void>((r) => {
+            releaseImportStorageState = r;
+          });
+        }
+        return { cookies: [], origins: [] };
+      },
+      close: async () => {},
+    };
+  };
+
+  const srv = await createBrowserServer({
+    port: 0,
+    host: "127.0.0.1",
+    token,
+    profilesRoot: profilesDir,
+    mediaRoot: mediaDir,
+    playwright: {
+      chromium: {
+        launchPersistentContext: async () => {
+          launchCount += 1;
+          return makeFakeContext();
+        },
+      },
+    },
+    guardLookup: ((_h: string, _o: unknown, cb: Function) =>
+      cb(null, [{ address: "93.184.216.34", family: 4 }])) as unknown as typeof import("node:dns").lookup,
+  });
+
+  try {
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+    const post = (path: string, body: unknown) =>
+      fetch(`${baseUrl}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+
+    // 1. click 跟随 target=_blank 新弹出页
+    const clickPopupRes = await post("/session/action", {
+      persona: "default",
+      runId: "run-isolate-1111",
+      step: 1,
+      action: "click",
+      params: { ref: "e1" },
+    });
+    const clickPopupJson = (await clickPopupRes.json()) as { ok: boolean; finalUrl: string; snapshot?: string };
+    assert.equal(clickPopupJson.ok, true);
+    assert.equal(clickPopupJson.finalUrl, "https://example.com/popup-ok");
+    assert.equal(contextPages.length, 2, "click 弹出后当前应有 2 个标签页");
+
+    // 2. 同人格切换新 runId：关闭旧标签页，以干净 about:blank 起步
+    const nextRunRes = await post("/session/action", {
+      persona: "default",
+      runId: "run-isolate-2222",
+      step: 1,
+      action: "snapshot",
+      params: {},
+    });
+    const nextRunJson = (await nextRunRes.json()) as { ok: boolean; finalUrl: string };
+    assert.equal(nextRunJson.ok, true);
+    assert.equal(nextRunJson.finalUrl, "about:blank");
+    assert.equal(contextPages.length, 1, "切换 runId 后仅保留 1 个干净新标签页");
+    assert.ok(closedPageIds.includes("p1") && closedPageIds.includes("p2"), "上一轮旧标签页必须全部关闭");
+
+    // 3. 非 navigate 动作（back）跳转到内网 URL 时必须拦截并导航回 about:blank
+    const backRes = await post("/session/action", {
+      persona: "default",
+      runId: "run-isolate-2222",
+      step: 2,
+      action: "back",
+      params: {},
+    });
+    const backJson = (await backRes.json()) as { ok: boolean; finalUrl: string; error?: string; snapshot?: string };
+    assert.equal(backJson.ok, false);
+    assert.equal(backJson.finalUrl, "about:blank");
+    assert.match(backJson.error ?? "", /^ssrf_redirect_blocked:/);
+    assert.equal(backJson.snapshot, undefined);
+
+    // 4. 大页面 capturePageState 体积上限保护（snapshot & text 各 <= 512KB UTF-8）
+    const bigPage = makeFakePage("https://example.com/big", { bigBody: true });
+    contextPages.push(bigPage);
+    const switchBigRes = await post("/session/action", {
+      persona: "default",
+      runId: "run-isolate-2222",
+      step: 3,
+      action: "switch_tab",
+      params: { index: contextPages.length - 1 },
+    });
+    const switchBigJson = (await switchBigRes.json()) as { ok: boolean; snapshot: string; text: string };
+    assert.equal(switchBigJson.ok, true);
+    assert.ok(Buffer.byteLength(switchBigJson.snapshot, "utf8") <= 512 * 1024);
+    assert.ok(Buffer.byteLength(switchBigJson.text, "utf8") <= 512 * 1024);
+    assert.match(switchBigJson.snapshot, /truncated/);
+    assert.match(switchBigJson.text, /truncated/);
+
+    // 5. import-storage-state 并发互斥（409 busy）、零明文临时文件、IndexedDB 1.52 格式与 VersionError 兼容
+    blockNextStorageState = true;
+    const importPayload = {
+      persona: "default",
+      storageState: {
+        cookies: [
+          { name: "sid", value: "plain-secret-cookie", domain: ".example.com", path: "/", expires: -1 },
+        ],
+        origins: [
+          {
+            origin: "https://example.com",
+            localStorage: [{ name: "k", value: "v" }],
+            indexedDB: [
+              {
+                name: "existingDb",
+                version: 1, // 小于 existingDbVersion=5，不能因 VersionError 丢数据
+                stores: [
+                  {
+                    name: "authStore",
+                    records: [
+                      {
+                        keyEncoded: { d: "2026-01-01T00:00:00.000Z" },
+                        valueEncoded: { o: [{ k: "token", v: "idb-secret-val" }], id: 1 },
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                name: "compoundDb",
+                version: 2,
+                stores: [
+                  {
+                    name: "items",
+                    keyPathArray: ["ns", "id"],
+                    indexes: [{ name: "by_pair", keyPathArray: ["a", "b"], unique: true }],
+                    records: [{ value: { ns: "u", id: "1", a: 1, b: 2 } }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const pImport1 = post("/profile/import-storage-state", importPayload);
+    await importEntered;
+
+    // 并发第二次 import 必须返回 409 busy
+    const resImport2 = await post("/profile/import-storage-state", importPayload);
+    assert.equal(resImport2.status, 409);
+    assert.equal(((await resImport2.json()) as { error?: string }).error, "busy");
+
+    // 导入期间 /session/action 也应返回 409 busy
+    const resActionWhileImport = await post("/session/action", {
+      persona: "default",
+      runId: "run-isolate-3333",
+      step: 1,
+      action: "snapshot",
+      params: {},
+    });
+    assert.equal(resActionWhileImport.status, 409);
+
+    releaseImportStorageState();
+    const resImport1 = await pImport1;
+    assert.equal(resImport1.status, 200);
+    assert.deepEqual(sawWriteBeforeAddCookies, [false], "全程内存合并，不得写明文 .yugang-import-* 临时文件到磁盘");
+
+    // 检查 compoundDb 建表使用了 keyPathArray 且 existingDb 未抛 VersionError
+    const createdStores = (globalThis as Record<string, unknown>).__lastIdbResult as Array<{
+      name: string;
+      opts: { keyPath?: unknown };
+      indexes: Array<{ name: string; keyPath: unknown }>;
+    }>;
+    const compoundStore = createdStores.find((s) => s.name === "items");
+    assert.ok(compoundStore, "compoundDb.items 必须被创建");
+    assert.deepEqual(compoundStore.opts.keyPath, ["ns", "id"]);
+    assert.deepEqual(compoundStore.indexes[0]?.keyPath, ["a", "b"]);
+    const existingAuthRecs = (globalThis as Record<string, unknown>).__lastIdbExistingAuthRecords as Array<{
+      value: unknown;
+      key: unknown;
+    }>;
+    assert.equal(existingAuthRecs.length, 1, "existingDb.authStore 必须写入解码后的记录");
+    assert.deepEqual(existingAuthRecs[0]?.value, { token: "idb-secret-val" });
+    assert.ok(existingAuthRecs[0]?.key instanceof Date);
+    assert.ok(launchCount >= 2);
+  } finally {
+    delete (globalThis as Record<string, unknown>).__importEntered;
+    delete (globalThis as Record<string, unknown>).__lastIdbResult;
+    delete (globalThis as Record<string, unknown>).__lastIdbExistingAuthRecords;
+    await srv.close();
   }
 });

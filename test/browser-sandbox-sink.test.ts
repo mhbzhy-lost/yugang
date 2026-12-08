@@ -262,6 +262,16 @@ test("redactAuditUrl 剥离敏感 query/hash 参数并保留正常参数与路�
   assert.ok(!redacted.includes("t1") && !redacted.includes("c2") && !redacted.includes("a3"));
   assert.ok(!redacted.includes("k4") && !redacted.includes("s5") && !redacted.includes("au6"));
   assert.ok(!redacted.includes("frag7"));
+
+  // HashRouter 形态（#/path?token=...）首参也必须被脱敏
+  const hashRouter = "https://app.example.com/#/oauth/callback?token=hash_tok_999&access_token=hash_acc_888&tab=profile";
+  const redactedHashRouter = redactAuditUrl(hashRouter);
+  assert.equal(redactedHashRouter, "https://app.example.com/#/oauth/callback?token=***&access_token=***&tab=profile");
+  assert.equal(redactedHashRouter.includes("hash_tok_999"), false);
+  assert.equal(redactedHashRouter.includes("hash_acc_888"), false);
+
+  const hashBang = redactAuditUrl("https://app.example.com/#!/cb?secret=sec_123&page=1");
+  assert.equal(hashBang, "https://app.example.com/#!/cb?secret=***&page=1");
 });
 
 test("resolveInside 封禁 var/cliproxyapi 与 BROWSER_PROFILES_ROOT", () => {

@@ -112,6 +112,48 @@ function isSensitiveQueryParam(key: string): boolean {
   return SENSITIVE_KEY_OR_CODE_RE.test(lower);
 }
 
+function parseHashParts(hash: string): { routePrefix: string; params: string[] } {
+  const body = hash.startsWith("#") ? hash.slice(1) : hash;
+  const qIdx = body.indexOf("?");
+  if (qIdx !== -1) {
+    const routePrefix = body.slice(0, qIdx);
+    const queryStr = body.slice(qIdx + 1);
+    return {
+      routePrefix: `${routePrefix}?`,
+      params: queryStr ? queryStr.split("&") : [],
+    };
+  }
+  return {
+    routePrefix: "",
+    params: body ? body.split("&") : [],
+  };
+}
+
+/** 判断 URL 是否包含敏感凭据（userinfo、敏感 query/hash 参数或密钥字面量）。 */
+export function hasSensitiveUrlCredentials(rawUrl: string, extraSecrets: readonly string[] = []): boolean {
+  if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return true;
+  }
+  if (parsed.username || parsed.password) return true;
+  for (const [key] of parsed.searchParams.entries()) {
+    if (isSensitiveQueryParam(key)) return true;
+  }
+  if (parsed.hash) {
+    const { params } = parseHashParts(parsed.hash);
+    for (const part of params) {
+      const eq = part.indexOf("=");
+      if (eq !== -1 && isSensitiveQueryParam(part.slice(0, eq))) {
+        return true;
+      }
+    }
+  }
+  return redactSecrets(rawUrl, extraSecrets) !== rawUrl;
+}
+
 /** 剥离 URL 中的敏感 query/hash 参数与 userinfo 密码，并应用不可见字符清洗与双遍脱敏。 */
 export function redactAuditUrl(rawUrl: string, extraSecrets: readonly string[] = []): string {
   if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) return "";
@@ -137,18 +179,19 @@ export function redactAuditUrl(rawUrl: string, extraSecrets: readonly string[] =
       );
     }
     if (parsed.hash) {
-      const parts = parsed.hash
-        .slice(1)
-        .split("&")
-        .map((part) => {
-          const eq = part.indexOf("=");
-          if (eq === -1) return sanitizeBrowserCaptureText(part, 512, extraSecrets);
-          const k = part.slice(0, eq);
-          const v = part.slice(eq + 1);
-          const safeKey = sanitizeBrowserCaptureText(k, 128, extraSecrets);
-          return `${safeKey}=${isSensitiveQueryParam(k) ? "***" : sanitizeBrowserCaptureText(v, 512, extraSecrets)}`;
-        });
-      parsed.hash = `#${parts.join("&")}`;
+      const { routePrefix, params } = parseHashParts(parsed.hash);
+      const safeRoutePrefix = routePrefix
+        ? `${sanitizeBrowserCaptureText(routePrefix.slice(0, -1), 512, extraSecrets)}?`
+        : "";
+      const redactedParts = params.map((part) => {
+        const eq = part.indexOf("=");
+        if (eq === -1) return sanitizeBrowserCaptureText(part, 512, extraSecrets);
+        const k = part.slice(0, eq);
+        const v = part.slice(eq + 1);
+        const safeKey = sanitizeBrowserCaptureText(k, 128, extraSecrets);
+        return `${safeKey}=${isSensitiveQueryParam(k) ? "***" : sanitizeBrowserCaptureText(v, 512, extraSecrets)}`;
+      });
+      parsed.hash = `#${safeRoutePrefix}${redactedParts.join("&")}`;
     }
     return sanitizeSandboxOutput(parsed.toString(), MAX_AUDIT_URL_CHARS);
   } catch {

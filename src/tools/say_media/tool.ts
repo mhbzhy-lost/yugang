@@ -15,6 +15,7 @@ import {
   assertMentions,
   chargeSayRound,
   enqueueOutbound,
+  inBrowserMedia,
   inMemeInbox,
   isQuoteForced,
   resolveQuoteArg,
@@ -52,6 +53,10 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
       // 否则「主人把图放进目录」就成了一条绕过审核的直达出口
       if (inMemeInbox(limits.mediaRoot, media)) {
         throw new Error(deps.prompts.messages["say_media_inbox"] ?? "say_media_inbox");
+      }
+      // 隔离浏览器侧车截屏目录（browser/）禁止直接发到群里，防止未脱敏登录页外泄
+      if (inBrowserMedia(limits.mediaRoot, media)) {
+        throw new Error(deps.prompts.messages["say_media_browser"] ?? "say_media_browser");
       }
       const ledger = ledgerOf(api.conversationId);
 

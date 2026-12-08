@@ -4,13 +4,14 @@
  * 1. 基于 `pi-ai` `streamSimple` + `agents/browser/{system.md,tools.json}` 驱动多步浏览器操作；
  * 2. 每步将全量保留换行的 ARIA snapshot 与页面正文写入 `BrowserSandboxSink`，同时把喂给子代理模型的观测截断在 ≤ 4KB；
  * 3. 每步生成脱敏的 `BrowserAuditStep`（截断 params、脱敏 URL、≤ 2KB observationExcerpt）并触发 `onStep` 供渐进持久化；
- * 4. 仅收集经 `validateBrowserUrl` 守卫核验通过且脱敏后的 `verifiedFinalUrls`；
+ * 4. 仅收集经 `validateBrowserUrl` 守卫核验通过且不含敏感凭据的原始 `verifiedFinalUrls`；
  * 5. 遇 abort / 超时 / 异常时清理调用 `client.abort(runId)`、保留已完成步骤并写入 `index.json`。
  */
-import type { AssistantMessage, Models, Tool, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Models, Tool, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import type { PromptSet } from "../prompt/index.ts";
 import type { BrowserClient, BrowserActionResult } from "./client.ts";
 import {
+  hasSensitiveUrlCredentials,
   redactAuditUrl,
   sanitizeBrowserCaptureText,
   type BrowserSandboxSink,
@@ -80,9 +81,49 @@ export interface BrowserSubagentResult {
   readonly warnings: readonly string[];
   readonly aborted: boolean;
   readonly error?: string;
+  readonly usage?: Usage;
 }
 
 type AgentMessage = AssistantMessage | ToolResultMessage | { role: "user"; content: string; timestamp: number };
+
+function finiteNum(n: unknown): number {
+  return typeof n === "number" && Number.isFinite(n) ? n : 0;
+}
+
+function accumulateUsage(acc: Usage | undefined, next: Usage | undefined): Usage | undefined {
+  if (!next || typeof next !== "object") return acc;
+  const cost = (next as { cost?: Record<string, unknown> }).cost;
+  const total: Usage = acc ?? {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  total.input += finiteNum(next.input);
+  total.output += finiteNum(next.output);
+  total.cacheRead += finiteNum(next.cacheRead);
+  total.cacheWrite += finiteNum(next.cacheWrite);
+  total.totalTokens += finiteNum(next.totalTokens);
+  if (typeof next.cacheWrite1h === "number" && Number.isFinite(next.cacheWrite1h)) {
+    total.cacheWrite1h = (total.cacheWrite1h ?? 0) + next.cacheWrite1h;
+  }
+  if (typeof next.reasoning === "number" && Number.isFinite(next.reasoning)) {
+    total.reasoning = (total.reasoning ?? 0) + next.reasoning;
+  }
+  if (typeof next.imageOutput === "number" && Number.isFinite(next.imageOutput)) {
+    total.imageOutput = (total.imageOutput ?? 0) + next.imageOutput;
+  }
+  if (cost && typeof cost === "object") {
+    total.cost.input += finiteNum(cost["input"]);
+    total.cost.output += finiteNum(cost["output"]);
+    total.cost.cacheRead += finiteNum(cost["cacheRead"]);
+    total.cost.cacheWrite += finiteNum(cost["cacheWrite"]);
+    total.cost.total += finiteNum(cost["total"]);
+  }
+  return total;
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -271,6 +312,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
   let aborted = false;
   let needRemoteAbort = false;
   let finalError: string | undefined;
+  let totalUsage: Usage | undefined;
 
   const maxLlmTurns = maxSteps + 4;
   let llmTurns = 0;
@@ -297,6 +339,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
           { signal: runSignal, reasoning: "low", maxTokens: 4096 },
         )
         .result();
+      totalUsage = accumulateUsage(totalUsage, message.usage);
     } catch (err) {
       aborted = true;
       needRemoteAbort = true;
@@ -423,11 +466,12 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
 
       if (actionRes.ok && actionRes.finalUrl && actionRes.finalUrl !== "about:blank") {
         const urlCheck = validateBrowserUrl(actionRes.finalUrl);
-        if (urlCheck.ok) {
-          const safeUrl = redactAuditUrl(urlCheck.url, extraSecrets);
-          if (safeUrl && !verifiedFinalUrls.includes(safeUrl)) {
-            verifiedFinalUrls.push(safeUrl);
-          }
+        if (
+          urlCheck.ok &&
+          !hasSensitiveUrlCredentials(urlCheck.url, extraSecrets) &&
+          !verifiedFinalUrls.includes(urlCheck.url)
+        ) {
+          verifiedFinalUrls.push(urlCheck.url);
         }
       }
 
@@ -528,5 +572,6 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
     warnings,
     aborted,
     ...(finalError ? { error: finalError } : {}),
+    ...(totalUsage ? { usage: totalUsage } : {}),
   };
 }

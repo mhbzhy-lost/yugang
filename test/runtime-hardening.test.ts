@@ -183,7 +183,7 @@ test("runtime-helpers：cleanupExpiredMedia 仅清理 inbound/gen/voice 过期�
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-rt-media-"));
   t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
 
-  const dirs = ["inbound", "gen", "voice", "memes", "meme-inbox", "inbound-video"];
+  const dirs = ["inbound", "gen", "voice", "browser/run-1", "memes", "meme-inbox", "inbound-video"];
   for (const d of dirs) mkdirSync(join(mediaRoot, d), { recursive: true });
 
   const now = Date.now();
@@ -195,11 +195,13 @@ test("runtime-helpers：cleanupExpiredMedia 仅清理 inbound/gen/voice 过期�
     join(mediaRoot, "inbound", "old.png"),
     join(mediaRoot, "gen", "old.png"),
     join(mediaRoot, "voice", "old.wav"),
+    join(mediaRoot, "browser", "run-1", "step-01.png"),
   ];
   const freshTargets = [
     join(mediaRoot, "inbound", "fresh.png"),
     join(mediaRoot, "gen", "fresh.png"),
     join(mediaRoot, "voice", "fresh.wav"),
+    join(mediaRoot, "browser", "run-1", "fresh.png"),
   ];
   const protectedFiles = [
     join(mediaRoot, "memes", "old-meme.png"),
@@ -223,7 +225,7 @@ test("runtime-helpers：cleanupExpiredMedia 仅清理 inbound/gen/voice 过期�
   symlinkSync(outsideFile, join(mediaRoot, "inbound", "sym.png"));
 
   const deleted = await cleanupExpiredMedia(mediaRoot, ttlMs, now);
-  assert.equal(deleted, 3);
+  assert.equal(deleted, 4);
 
   for (const f of expiredTargets) assert.equal(existsSync(f), false, `${f} 应被清理`);
   for (const f of freshTargets) assert.equal(existsSync(f), true, `${f} 未过期不应删除`);
@@ -277,6 +279,18 @@ test("isQuoteForced 与出口工具：reply 触发强制引用不依赖全局 la
   await sayMedia.execute({ media: "inbound/a.png" } as never, { ...api, callId: "call-2" } as never, {} as never);
   assert.equal(outbox.at(-1)?.quoteForce, true);
   assert.equal(outbox.at(-1)?.quoteId, 9002);
+
+  // say_media 禁止直发 browser/ 侧车截屏目录（含 ../ 归一化绕过）
+  mkdirSync(join(mediaRoot, "browser", "run-1"), { recursive: true });
+  writeFileSync(join(mediaRoot, "browser", "run-1", "step-01.png"), PNG);
+  await assert.rejects(
+    () => sayMedia.execute({ media: "browser/run-1/step-01.png" } as never, { ...api, callId: "call-2b" } as never, {} as never),
+    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
+  );
+  await assert.rejects(
+    () => sayMedia.execute({ media: "inbound/../browser/run-1/step-01.png" } as never, { ...api, callId: "call-2c" } as never, {} as never),
+    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
+  );
 
   // 语音出口同样必须走 isQuoteForced：回复触发（reply 且未 @）强制引用，不依赖 mentionsBot
   const voiceRoot = mkdtempSync(join(tmpdir(), "yg-rt-say-voice-"));

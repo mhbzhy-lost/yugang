@@ -41,18 +41,34 @@ export function ensureSandRoot(): void {
   mkdirSync(SAND_ROOT, { recursive: true });
 }
 
+/** 仓库内敏感文件/目录判定（同时覆盖 `BROWSER_PROFILES_ROOT` 及其 realpath）；根自身返回 false。 */
+export function isBlockedRepoPath(root: string, full: string): boolean {
+  const normRoot = resolve(root);
+  const normFull = resolve(full);
+  if (normFull === BROWSER_PROFILES_ROOT || normFull.startsWith(BROWSER_PROFILES_ROOT + sep)) return true;
+  const realProfiles = realRootOf(BROWSER_PROFILES_ROOT);
+  if (realProfiles) {
+    if (normFull === realProfiles || normFull.startsWith(realProfiles + sep)) return true;
+    const realFull = realRootOf(normFull);
+    if (realFull && (realFull === realProfiles || realFull.startsWith(realProfiles + sep))) return true;
+  }
+  if (normFull === normRoot || !normFull.startsWith(normRoot + sep)) return false;
+  const rel = normFull.slice(normRoot.length + 1);
+  const first = rel.split(sep)[0];
+  if (rel === ".env" || rel === join("config", "auth.json")) return true;
+  if (first === ".git" || first === "node_modules" || first === ".trash" || first === ".pi") return true;
+  for (const prefix of BLOCKED_REPO_PREFIXES) {
+    if (rel === prefix || rel.startsWith(prefix + sep)) return true;
+  }
+  return false;
+}
+
 /** 仓库内相对路径；越界与敏感文件/目录返回 null。 */
 export function resolveInside(root: string, raw: string): string | null {
-  const full = resolve(root, raw);
-  if (full === root || !full.startsWith(root + sep)) return null;
-  if (full === BROWSER_PROFILES_ROOT || full.startsWith(BROWSER_PROFILES_ROOT + sep)) return null;
-  const rel = full.slice(root.length + 1);
-  const first = rel.split(sep)[0];
-  if (rel === ".env" || rel === join("config", "auth.json")) return null;
-  if (first === ".git" || first === "node_modules" || first === ".trash" || first === ".pi") return null;
-  for (const prefix of BLOCKED_REPO_PREFIXES) {
-    if (rel === prefix || rel.startsWith(prefix + sep)) return null;
-  }
+  const normRoot = resolve(root);
+  const full = resolve(normRoot, raw);
+  if (full === normRoot || !full.startsWith(normRoot + sep)) return null;
+  if (isBlockedRepoPath(normRoot, full)) return null;
   return full;
 }
 
@@ -102,6 +118,7 @@ export function fenceReadablePath(root: string, full: string): LinkFenceResult {
     return { ok: false, reason: "missing" };
   }
   if (!insideRealRoot(realRoot, real)) return { ok: false, reason: "outside" };
+  if (isBlockedRepoPath(realRoot, real)) return { ok: false, reason: "outside" };
   return { ok: true, real };
 }
 
@@ -136,6 +153,7 @@ export function fenceWritablePath(root: string, full: string): LinkFenceResult {
     return { ok: false, reason: "outside" };
   }
   if (!insideRealRoot(realRoot, real)) return { ok: false, reason: "outside" };
+  if (isBlockedRepoPath(realRoot, real)) return { ok: false, reason: "outside" };
   return { ok: true, real };
 }
 

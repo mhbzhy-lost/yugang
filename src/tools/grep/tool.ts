@@ -12,7 +12,7 @@ import { extname, isAbsolute, join, resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { assertTriggeredByMaster, audited, BIN_EXT, ensureSandRoot, fenceReadablePath, resolveInside, SAND_ROOT, withinSand } from "../fs-shared.ts";
+import { assertTriggeredByMaster, audited, BIN_EXT, ensureSandRoot, fenceReadablePath, isBlockedRepoPath, resolveInside, SAND_ROOT, withinSand } from "../fs-shared.ts";
 import { REPO_ROOT } from "../../paths.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
@@ -152,8 +152,8 @@ export function createGrepTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       let bytesScanned = 0;
       const scanFile = (full: string): void => {
         if (filesScanned >= MAX_GREP_FILES || bytesScanned >= MAX_GREP_BYTES) return;
+        if (isBlockedRepoPath(root, full)) return;
         const rel = label(full);
-        if (rel === ".env" || rel === join("config", "auth.json")) return;
         if (BIN_EXT.has(extname(full).toLowerCase())) return;
         if (glob && !matchGlob(glob, full.split(sep).pop() ?? "") && !matchGlob(glob, rel)) return;
         let stat;
@@ -192,7 +192,7 @@ export function createGrepTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           if (hits.length >= limit || filesScanned >= MAX_GREP_FILES || bytesScanned >= MAX_GREP_BYTES) return;
           const full = join(dir, entry.name);
           if (entry.isDirectory()) {
-            if (entry.name === "node_modules" || entry.name === ".git" || entry.name === ".trash" || entry.name === ".pi") continue;
+            if (isBlockedRepoPath(root, full)) continue;
             if (!explicitVar && full === varRoot) continue;
             if (!explicitDist && full === distRoot) continue;
             walk(full, depth + 1);

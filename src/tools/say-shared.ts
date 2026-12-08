@@ -315,12 +315,21 @@ export async function enqueueOutbound(api: SayApi, payload: OutboundPayload, con
   throwIfSayCancelled(context);
 }
 
+function inMediaSubdir(mediaRoot: string, ref: string, subdir: string): boolean {
+  const root = resolve(mediaRoot);
+  const dir = join(root, subdir);
+  const full = resolve(root, ref);
+  return full === dir || full.startsWith(dir + sep);
+}
+
 /** meme-inbox/ 是否包含这个媒体引用：本地待收目录不是出口的图源（必须先 look + meme_add 进库）。 */
 export function inMemeInbox(mediaRoot: string, ref: string): boolean {
-  const root = resolve(mediaRoot);
-  const inboxDir = join(root, "meme-inbox");
-  const full = resolve(root, ref);
-  return full === inboxDir || full.startsWith(inboxDir + sep);
+  return inMediaSubdir(mediaRoot, ref, "meme-inbox");
+}
+
+/** browser/ 是否包含这个媒体引用：浏览器侧车截屏目录禁止直接发到群里（防未脱敏登录页外泄）。 */
+export function inBrowserMedia(mediaRoot: string, ref: string): boolean {
+  return inMediaSubdir(mediaRoot, ref, "browser");
 }
 
 /** 从库里挑一张最贴关键词的（命中权重与 meme 工具一致），并列时随机，避免每次同图。 */

@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { LiveDoc, MemoryStorage } from "@earendil-works/pi-durable";
+import { LiveDoc, MemoryStorage, UsageDoc } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
@@ -400,6 +400,13 @@ test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 li
     assert.equal(details.steps[0]!.finalUrl, "https://example.com/landing?code=***");
     assert.ok(sandboxFiles.has(`browser/${details.runId}/index.json`));
 
+    // ToolExecutionResult.usage 写入 pi.usage.tools["browser"]
+    const usageState = await open.harness.snapshot(UsageDoc, root.id, ctx);
+    assert.ok(usageState?.tools["browser"], "browser 工具的 LLM usage 必须记入 pi.usage.tools");
+    assert.ok(usageState.tools["browser"]!.totalTokens > 0);
+    assert.ok(usageState.tools["browser"]!.input > 0);
+    assert.ok(usageState.tools["browser"]!.output > 0);
+
     // 恶意链接未被洗白进 seen-links，第一次 say_words 被拒，第二次用 verifiedFinalUrl 成功
     assert.deepEqual(outbox, ["结果在这 https://example.com/item/42"]);
   } finally {
@@ -582,7 +589,81 @@ test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保
     assert.equal(modelMsg.details.steps[1]!.finalUrl, "https://example.com/p2");
     assert.equal(abortedRunIds.length, 1);
     assert.equal(abortedRunIds[0], modelMsg.details.runId);
+
+    // 超时中止后不得写入 seen-links
+    const firstRound = view.entries.find((e) => e.kind === "pi.round")?.data ?? view.entries.find((e) => e.kind === "pi.input");
+    assert.equal(seenLinksOf(firstRound).has("https://example.com/p1"), false, "超时后不得写 seen-links");
+    assert.equal(seenLinksOf(firstRound).has("https://example.com/p2"), false, "超时后不得写 seen-links");
   } finally {
     await open.close();
   }
+});
+
+test("browser 工具 abortSignal 中止且 steps.length > 0 时：不写 seen-links 且扣减当轮额度", async (t) => {
+  clearAllSeenLinks();
+  t.after(() => clearAllSeenLinks());
+
+  const { prompts, manifest } = loadBrowserManifestAndPrompts();
+  const { client: sandboxClient } = makeMemorySandboxClient();
+  const { models, modelRef } = makeFakeBrowserModels([
+    assistantToolCalls([{ id: "t1", name: "navigate", arguments: { url: "https://example.com/a" } }]),
+    assistantToolCalls([{ id: "t2", name: "snapshot", arguments: {} }]),
+  ]);
+
+  const ac = new AbortController();
+  const browserClient: BrowserClient = {
+    async action(req) {
+      if (req.step === 1) {
+        return {
+          ok: true,
+          action: req.action,
+          finalUrl: "https://example.com/a",
+          title: "A",
+          snapshot: '- text "A"',
+          text: "A",
+        };
+      }
+      ac.abort(new DOMException("tool timeout", "TimeoutError"));
+      throw new DOMException("tool timeout", "TimeoutError");
+    },
+    async abort() {
+      return { ok: true };
+    },
+    async close() {
+      return { ok: true };
+    },
+  };
+
+  const tool = createBrowserTool(manifest, {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-bm-slot-")),
+    models,
+    browserModel: modelRef,
+    browserEnabled: () => true,
+    browserMaxPerRound: () => 1,
+    browserClient,
+    sandboxClient,
+    sessionScopeOf: () => ({ chatKey: "qq:group:777", persona: "默认" }),
+    triggerOf: () => ({ mentionsBot: true, userId: 42 }),
+    react: () => {},
+  });
+
+  const roundObj = { id: "round-timeout-slot" };
+  const api = {
+    conversationId: "conv-timeout-slot",
+    callId: "c-slot",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [roundObj] } } : undefined),
+    details: async () => {},
+  } as never;
+
+  await assert.rejects(
+    () => tool.execute({ task: "跑一步后超时" } as never, api, { abortSignal: ac.signal } as never),
+  );
+  assert.equal(seenLinksOf(roundObj).has("https://example.com/a"), false, "abortSignal 中止不得写 seen-links");
+
+  // 已跑 1 步后超时，limit=1 的当轮额度必须已扣减，不能无限退还
+  await assert.rejects(
+    () => tool.execute({ task: "同轮重试" } as never, api, ctx),
+    new RegExp(prompts.messages["browser_limit_reached"]!),
+  );
 });

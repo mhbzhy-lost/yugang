@@ -123,13 +123,23 @@ function parseConnectAuthority(rawAuthority) {
   return { host, port };
 }
 
+function formatAuthorityHost(ip) {
+  return ip.includes(":") && !ip.startsWith("[") ? `[${ip}]` : ip;
+}
+
+function rewriteUrlWithCheckedIp(targetUrl, checkedIp) {
+  const rewritten = new URL(targetUrl.href);
+  rewritten.hostname = formatAuthorityHost(checkedIp);
+  return rewritten.href;
+}
+
 function buildUpstreamConfig(upstreamProxyUrl) {
   if (!upstreamProxyUrl) return null;
   const parsed = new URL(upstreamProxyUrl);
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+  if (parsed.protocol !== "http:") {
     throw new Error(`不支持的上游代理协议: ${parsed.protocol}`);
   }
-  const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+  const port = Number(parsed.port || 80);
   const auth =
     parsed.username || parsed.password
       ? `Basic ${Buffer.from(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`).toString("base64")}`
@@ -159,6 +169,10 @@ function writeSocketError(socket, status, reason) {
 
 function sendHttpError(res, status, reason) {
   if (res.writableEnded) return;
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
   const body = JSON.stringify({ ok: false, error: reason });
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -194,8 +208,8 @@ export async function startGuardProxy(opts = {}) {
       if (!clientSocket.destroyed) clientSocket.destroy();
       if (!remoteSocket.destroyed) remoteSocket.destroy();
     };
-    clientSocket.once("error", teardown);
-    remoteSocket.once("error", teardown);
+    clientSocket.on("error", teardown);
+    remoteSocket.on("error", teardown);
     clientSocket.once("close", () => {
       if (!remoteSocket.destroyed) remoteSocket.destroy();
     });
@@ -212,13 +226,19 @@ export async function startGuardProxy(opts = {}) {
       return;
     }
 
+    const targetUrl = new URL(validated.url);
+    if (targetUrl.protocol !== "http:") {
+      sendHttpError(res, 403, "blocked_scheme");
+      return;
+    }
+
     const check = await resolveAndValidateTarget(validated.hostname, lookupFn);
     if (!check.allowed) {
       sendHttpError(res, check.status, check.reason);
       return;
     }
 
-    const targetUrl = new URL(validated.url);
+    const checkedIp = check.addresses[0];
     const headers = filterProxyHeaders(req.headers, upstream?.auth ?? null);
     headers["host"] = targetUrl.host;
 
@@ -227,12 +247,12 @@ export async function startGuardProxy(opts = {}) {
           host: upstream.host,
           port: upstream.port,
           method: req.method,
-          path: validated.url,
+          path: rewriteUrlWithCheckedIp(targetUrl, checkedIp),
           headers,
         }
       : {
-          host: check.addresses[0],
-          port: Number(targetUrl.port || (targetUrl.protocol === "https:" ? 443 : 80)),
+          host: checkedIp,
+          port: Number(targetUrl.port || 80),
           method: req.method,
           path: `${targetUrl.pathname}${targetUrl.search}`,
           headers,
@@ -255,6 +275,13 @@ export async function startGuardProxy(opts = {}) {
 
   server.on("connect", async (req, clientSocket, head) => {
     trackSocket(clientSocket);
+    let peerSocket = null;
+    const onClientPreError = () => {
+      if (peerSocket && !peerSocket.destroyed) peerSocket.destroy();
+      if (!clientSocket.destroyed) clientSocket.destroy();
+    };
+    clientSocket.on("error", onClientPreError);
+
     const authority = parseConnectAuthority(req.url ?? "");
     if (!authority) {
       writeSocketError(clientSocket, 400, "Bad Request");
@@ -262,31 +289,49 @@ export async function startGuardProxy(opts = {}) {
     }
 
     const check = await resolveAndValidateTarget(authority.host, lookupFn);
+    if (clientSocket.destroyed) return;
     if (!check.allowed) {
       writeSocketError(clientSocket, check.status, check.reason);
       return;
     }
 
+    const checkedIp = check.addresses[0];
+
     if (upstream) {
+      const checkedAuthority = `${formatAuthorityHost(checkedIp)}:${authority.port}`;
       const upstreamSocket = net.connect(upstream.port, upstream.host);
+      peerSocket = upstreamSocket;
       trackSocket(upstreamSocket);
 
       let handshakeBuf = Buffer.alloc(0);
       let established = false;
 
-      const onError = () => {
-        if (!established) writeSocketError(clientSocket, 502, "Bad Gateway");
+      const onConnectError = () => {
+        if (!established && !clientSocket.destroyed) {
+          writeSocketError(clientSocket, 502, "Bad Gateway");
+        }
         if (!clientSocket.destroyed) clientSocket.destroy();
         if (!upstreamSocket.destroyed) upstreamSocket.destroy();
       };
 
-      upstreamSocket.once("error", onError);
-      clientSocket.once("error", onError);
+      const onClientPreClose = () => {
+        if (!established && !upstreamSocket.destroyed) upstreamSocket.destroy();
+      };
+
+      const cleanupConnectListeners = () => {
+        upstreamSocket.removeListener("data", onUpstreamData);
+        upstreamSocket.removeListener("error", onConnectError);
+        clientSocket.removeListener("error", onClientPreError);
+        clientSocket.removeListener("close", onClientPreClose);
+      };
+
+      upstreamSocket.once("error", onConnectError);
+      clientSocket.once("close", onClientPreClose);
 
       upstreamSocket.once("connect", () => {
         const lines = [
-          `CONNECT ${authority.host}:${authority.port} HTTP/1.1`,
-          `Host: ${authority.host}:${authority.port}`,
+          `CONNECT ${checkedAuthority} HTTP/1.1`,
+          `Host: ${checkedAuthority}`,
         ];
         if (upstream.auth) {
           lines.push(`Proxy-Authorization: ${upstream.auth}`);
@@ -300,11 +345,12 @@ export async function startGuardProxy(opts = {}) {
         const sepIdx = handshakeBuf.indexOf("\r\n\r\n");
         if (sepIdx === -1) {
           if (handshakeBuf.byteLength > 16_384) {
-            onError();
+            cleanupConnectListeners();
+            onConnectError();
           }
           return;
         }
-        upstreamSocket.removeListener("data", onUpstreamData);
+        cleanupConnectListeners();
         const headerText = handshakeBuf.subarray(0, sepIdx).toString("latin1");
         const remainder = handshakeBuf.subarray(sepIdx + 4);
         const statusLine = headerText.split("\r\n")[0] ?? "";
@@ -316,6 +362,10 @@ export async function startGuardProxy(opts = {}) {
           return;
         }
         established = true;
+        if (clientSocket.destroyed) {
+          upstreamSocket.destroy();
+          return;
+        }
         clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         if (head.length > 0) upstreamSocket.write(head);
         if (remainder.length > 0) clientSocket.write(remainder);
@@ -326,13 +376,31 @@ export async function startGuardProxy(opts = {}) {
       return;
     }
 
-    const remoteSocket = net.connect(authority.port, check.addresses[0]);
+    const remoteSocket = net.connect(authority.port, checkedIp);
+    peerSocket = remoteSocket;
     trackSocket(remoteSocket);
 
-    remoteSocket.once("error", () => {
-      writeSocketError(clientSocket, 502, "Bad Gateway");
-    });
+    const onConnectError = () => {
+      if (!clientSocket.destroyed) {
+        writeSocketError(clientSocket, 502, "Bad Gateway");
+        clientSocket.destroy();
+      }
+      if (!remoteSocket.destroyed) remoteSocket.destroy();
+    };
+    const onClientPreClose = () => {
+      if (!remoteSocket.destroyed) remoteSocket.destroy();
+    };
+
+    remoteSocket.once("error", onConnectError);
+    clientSocket.once("close", onClientPreClose);
     remoteSocket.once("connect", () => {
+      remoteSocket.removeListener("error", onConnectError);
+      clientSocket.removeListener("error", onClientPreError);
+      clientSocket.removeListener("close", onClientPreClose);
+      if (clientSocket.destroyed) {
+        remoteSocket.destroy();
+        return;
+      }
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length > 0) remoteSocket.write(head);
       pipePair(clientSocket, remoteSocket);
@@ -341,6 +409,13 @@ export async function startGuardProxy(opts = {}) {
 
   server.on("upgrade", async (req, clientSocket, head) => {
     trackSocket(clientSocket);
+    let peerSocket = null;
+    const onClientPreError = () => {
+      if (peerSocket && !peerSocket.destroyed) peerSocket.destroy();
+      if (!clientSocket.destroyed) clientSocket.destroy();
+    };
+    clientSocket.on("error", onClientPreError);
+
     const rawUrl = req.url ?? "";
     const candidate = rawUrl.startsWith("http://") || rawUrl.startsWith("https://") || rawUrl.startsWith("ws://") || rawUrl.startsWith("wss://")
       ? rawUrl
@@ -354,25 +429,51 @@ export async function startGuardProxy(opts = {}) {
       return;
     }
 
+    const targetUrl = new URL(validated.url);
+    if (targetUrl.protocol !== "http:" && targetUrl.protocol !== "ws:") {
+      writeSocketError(clientSocket, 403, "blocked_scheme");
+      return;
+    }
+
     const check = await resolveAndValidateTarget(validated.hostname, lookupFn);
+    if (clientSocket.destroyed) return;
     if (!check.allowed) {
       writeSocketError(clientSocket, check.status, check.reason);
       return;
     }
 
-    const targetUrl = new URL(validated.url);
-    const targetPort = Number(targetUrl.port || (targetUrl.protocol === "https:" || targetUrl.protocol === "wss:" ? 443 : 80));
-    const connectHost = upstream ? upstream.host : check.addresses[0];
+    const checkedIp = check.addresses[0];
+    const targetPort = Number(targetUrl.port || 80);
+    const connectHost = upstream ? upstream.host : checkedIp;
     const connectPort = upstream ? upstream.port : targetPort;
 
     const remoteSocket = net.connect(connectPort, connectHost);
+    peerSocket = remoteSocket;
     trackSocket(remoteSocket);
-    remoteSocket.once("error", () => {
-      writeSocketError(clientSocket, 502, "Bad Gateway");
-    });
+
+    const onConnectError = () => {
+      if (!clientSocket.destroyed) {
+        writeSocketError(clientSocket, 502, "Bad Gateway");
+        clientSocket.destroy();
+      }
+      if (!remoteSocket.destroyed) remoteSocket.destroy();
+    };
+    const onClientPreClose = () => {
+      if (!remoteSocket.destroyed) remoteSocket.destroy();
+    };
+
+    remoteSocket.once("error", onConnectError);
+    clientSocket.once("close", onClientPreClose);
 
     remoteSocket.once("connect", () => {
-      const reqPath = upstream ? validated.url : `${targetUrl.pathname}${targetUrl.search}`;
+      remoteSocket.removeListener("error", onConnectError);
+      clientSocket.removeListener("error", onClientPreError);
+      clientSocket.removeListener("close", onClientPreClose);
+      if (clientSocket.destroyed) {
+        remoteSocket.destroy();
+        return;
+      }
+      const reqPath = upstream ? rewriteUrlWithCheckedIp(targetUrl, checkedIp) : `${targetUrl.pathname}${targetUrl.search}`;
       const headers = filterProxyHeaders(req.headers, upstream?.auth ?? null);
       headers["host"] = targetUrl.host;
       const headerLines = [`${req.method ?? "GET"} ${reqPath} HTTP/${req.httpVersion}`];

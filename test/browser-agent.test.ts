@@ -68,21 +68,24 @@ function makeFakeModels(
 
 function assistantToolCalls(
   calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>,
+  usage?: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
     role: "assistant",
     content: calls.map((c) => ({ type: "toolCall", id: c.id, name: c.name, arguments: c.arguments })),
     stopReason: "toolUse",
     timestamp: 1_700_000_000_000,
+    ...(usage ? { usage } : {}),
   };
 }
 
-function assistantText(text: string): Record<string, unknown> {
+function assistantText(text: string, usage?: Record<string, unknown>): Record<string, unknown> {
   return {
     role: "assistant",
     content: [{ type: "text", text }],
     stopReason: "stop",
     timestamp: 1_700_000_000_000,
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -295,7 +298,7 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
         return {
           ok: true,
           action: "click",
-          finalUrl: "https://example.com/detail/42",
+          finalUrl: "https://example.com/detail/42?q=hello%20world&tab=spec",
           title: "详情页 42",
           status: 200,
           snapshot: "- heading \"详情 42\"",
@@ -313,11 +316,24 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
     },
   };
 
+  const makeUsage = (input: number, output: number, costTotal: number) => ({
+    input,
+    output,
+    cacheRead: 10,
+    cacheWrite: 0,
+    reasoning: 5,
+    totalTokens: input + output + 10,
+    cost: { input: costTotal / 2, output: costTotal / 2, cacheRead: 0, cacheWrite: 0, total: costTotal },
+  });
+
   const { models, calls } = makeFakeModels([
-    assistantToolCalls([{ id: "c1", name: "navigate", arguments: { url: "https://example.com/search?token=secret-t1&q=test" } }]),
-    assistantToolCalls([{ id: "c2", name: "snapshot", arguments: {} }]),
-    assistantToolCalls([{ id: "c3", name: "click", arguments: { ref: "e12" } }]),
-    assistantText("已在详情页 42 查到价格为 99 元。"),
+    assistantToolCalls(
+      [{ id: "c1", name: "navigate", arguments: { url: "https://example.com/search?token=secret-t1&q=test" } }],
+      makeUsage(100, 20, 0.01),
+    ),
+    assistantToolCalls([{ id: "c2", name: "snapshot", arguments: {} }], makeUsage(150, 15, 0.02)),
+    assistantToolCalls([{ id: "c3", name: "click", arguments: { ref: "e12" } }], makeUsage(200, 25, 0.03)),
+    assistantText("已在详情页 42 查到价格为 99 元。", makeUsage(250, 30, 0.04)),
   ]);
 
   const onStepSnapshots: Array<{ step: number; total: number }> = [];
@@ -384,12 +400,21 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
   assert.ok(s1.observationExcerpt);
   assert.ok(Buffer.byteLength(s1.observationExcerpt, "utf8") <= 2048);
 
-  // verifiedFinalUrls 仅收 guard 校验通过的公网 URL（不收 127.0.0.1），且已完成 query 脱敏
+  // verifiedFinalUrls 仅收 guard 校验通过且不含敏感凭据参数的原始 URL（不收 127.0.0.1，也不收含 code/token 等凭据参数的 URL）
   assert.deepEqual(result.verifiedFinalUrls, [
-    "https://example.com/results?code=***&q=test",
-    "https://example.com/detail/42",
+    "https://example.com/detail/42?q=hello%20world&tab=spec",
   ]);
   assert.deepEqual(result.screenshots, ["run-multi-001/step-03.png"]);
+  // 累计汇总各轮 streamSimple 的 LLM usage
+  assert.deepEqual(result.usage, {
+    input: 700,
+    output: 90,
+    cacheRead: 40,
+    cacheWrite: 0,
+    reasoning: 20,
+    totalTokens: 830,
+    cost: { input: 0.05, output: 0.05, cacheRead: 0, cacheWrite: 0, total: 0.1 },
+  });
 });
 
 test("runBrowserSubagent 达到 maxSteps 时以 aborted: true 干净结束并写 index.json", async () => {
