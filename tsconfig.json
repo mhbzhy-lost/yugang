@@ -1,0 +1,28 @@
+{
+  // 最小类型检查配置（多平台计划 Task 1）：与 Node strip-types 运行时一致的 ESM/nodenext 解析，
+  // 严格模式钉死 string | number 的 ID 漂移与可选字段。
+  //
+  // include 限定为新平台无关层与适配器（见 ledger Ruling）：仓库存量在非 strict 下仍有 630 处历史
+  // 类型告警，而 tsc 对 include 之外被传递引入的文件同样报错，所以只把闭包干净的层纳入根集合；
+  // 新层零反向依赖 src/qq/onebot.ts，一旦有人把它拉进来，这里会立刻报错。
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "allowImportingTsExtensions": true,
+    "target": "esnext",
+    "skipLibCheck": true,
+    "strict": true,
+    "types": ["node"]
+  },
+  "include": [
+    "src/channel/**/*.ts",
+    "src/adapters/**/*.ts",
+    "src/app/adapters.ts",
+    "src/qq/types.ts",
+    "test/channel-*.test.ts",
+    "test/qq-adapter.test.ts",
+    "test/wechat-*.test.ts",
+    "test/multiplatform-*.test.ts"
+  ]
+}
