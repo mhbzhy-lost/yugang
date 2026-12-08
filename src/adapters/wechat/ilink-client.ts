@@ -74,13 +74,17 @@ export interface IlinkCdnMedia {
   encryptType?: number;
 }
 
-export type IlinkInboundItem =
-  | { type: 1; textItem: { text: string } }
-  | { type: 2; imageItem: { media?: IlinkCdnMedia; aeskey?: string; midSize?: number; hdSize?: number; thumbMedia?: IlinkCdnMedia } }
-  | { type: 3; voiceItem: { media?: IlinkCdnMedia; text?: string; playtime?: number; encodeType?: number; sampleRate?: number } }
-  | { type: 4; fileItem: { media?: IlinkCdnMedia; fileName?: string; md5?: string; len?: string } }
-  | { type: 5; videoItem: { media?: IlinkCdnMedia; videoSize?: number; playLength?: number; thumbMedia?: IlinkCdnMedia } }
-  | { type: number };
+/** 入站消息部件（camelCase）：按 type 取对应字段，其余字段缺省（消费方按 type 判别，不依赖可辨识联合）。 */
+export interface IlinkInboundItem {
+  type: number;
+  textItem?: { text: string };
+  imageItem?: { media?: IlinkCdnMedia; aeskey?: string; midSize?: number; hdSize?: number; thumbMedia?: IlinkCdnMedia };
+  voiceItem?: { media?: IlinkCdnMedia; text?: string; playtime?: number; encodeType?: number; sampleRate?: number };
+  fileItem?: { media?: IlinkCdnMedia; fileName?: string; md5?: string; len?: string };
+  videoItem?: { media?: IlinkCdnMedia; videoSize?: number; playLength?: number; thumbMedia?: IlinkCdnMedia };
+}
+
+export const ILINK_ITEM_TYPE = { TEXT: 1, IMAGE: 2, VOICE: 3, FILE: 4, VIDEO: 5 } as const;
 
 export interface IlinkInboundMessage {
   messageId: string;
@@ -238,10 +242,10 @@ function toInboundItem(raw: unknown): IlinkInboundItem {
   const voice = raw["voice_item"];
   const file = raw["file_item"];
   const video = raw["video_item"];
-  if (type === 1 && isRecord(text)) return { type: 1, textItem: { text: str(text["text"]) } };
-  if (type === 2 && isRecord(image)) {
+  if (type === ILINK_ITEM_TYPE.TEXT && isRecord(text)) return { type, textItem: { text: str(text["text"]) } };
+  if (type === ILINK_ITEM_TYPE.IMAGE && isRecord(image)) {
     return {
-      type: 2,
+      type,
       imageItem: {
         media: toCdnMedia(image["media"]),
         aeskey: str(image["aeskey"]) || undefined,
@@ -251,9 +255,9 @@ function toInboundItem(raw: unknown): IlinkInboundItem {
       },
     };
   }
-  if (type === 3 && isRecord(voice)) {
+  if (type === ILINK_ITEM_TYPE.VOICE && isRecord(voice)) {
     return {
-      type: 3,
+      type,
       voiceItem: {
         media: toCdnMedia(voice["media"]),
         text: str(voice["text"]) || undefined,
@@ -263,9 +267,9 @@ function toInboundItem(raw: unknown): IlinkInboundItem {
       },
     };
   }
-  if (type === 4 && isRecord(file)) {
+  if (type === ILINK_ITEM_TYPE.FILE && isRecord(file)) {
     return {
-      type: 4,
+      type,
       fileItem: {
         media: toCdnMedia(file["media"]),
         fileName: str(file["file_name"]) || undefined,
@@ -274,9 +278,9 @@ function toInboundItem(raw: unknown): IlinkInboundItem {
       },
     };
   }
-  if (type === 5 && isRecord(video)) {
+  if (type === ILINK_ITEM_TYPE.VIDEO && isRecord(video)) {
     return {
-      type: 5,
+      type,
       videoItem: {
         media: toCdnMedia(video["media"]),
         videoSize: typeof video["video_size"] === "number" ? video["video_size"] : undefined,
@@ -587,8 +591,9 @@ export class IlinkClient {
     return param;
   }
 
-  /** 下载并 AES-128-ECB 解密；`fullUrl` 优先，否则按 `cdnBase/download?encrypted_query_param=` 拼接。 */
-  async downloadMedia(encryptedQueryParam: string, aesKey: string, fullUrl?: string, signal?: AbortSignal): Promise<Uint8Array> {
+  /** 下载并 AES-128-ECB 解密；`fullUrl` 优先，否则按 `cdnBase/download?encrypted_query_param=` 拼接。
+   *  `maxBytes` 为密文字节上限（content-length 预检 + 实际字节数复核），超限直接抛错。 */
+  async downloadMedia(encryptedQueryParam: string, aesKey: string, fullUrl?: string, signal?: AbortSignal, maxBytes?: number): Promise<Uint8Array> {
     const url = fullUrl || `${this.cdnBase}/download?encrypted_query_param=${encodeURIComponent(encryptedQueryParam)}`;
     const res = await this.request({
       url,
@@ -599,7 +604,12 @@ export class IlinkClient {
       label: "cdn download",
     });
     if (!res.ok) throw new IlinkApiError("cdn download", res.status);
+    if (maxBytes !== undefined) {
+      const declared = Number(res.headers.get("content-length") ?? "");
+      if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`cdn download 超过大小上限 ${maxBytes} 字节`);
+    }
     const encrypted = Buffer.from(await res.arrayBuffer());
+    if (maxBytes !== undefined && encrypted.length > maxBytes) throw new Error(`cdn download 超过大小上限 ${maxBytes} 字节`);
     return decryptAesEcb(encrypted, decodeIlinkAesKey(aesKey));
   }
 

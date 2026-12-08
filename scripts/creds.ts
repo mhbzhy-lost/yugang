@@ -7,6 +7,8 @@
  *   npm run creds import -- --from /path/to/auth.json --force
  *   npm run creds show              # 看看每个 provider 有没有 key
  *   npm run creds clear             # 删掉本地凭据文件
+ *
+ * 微信登录态（wechat 键）由 npm run wechat login 管理：show 只报 botToken 长度，import --force 整文件重建时保留它。
  */
 import { MODELS_CONFIG_PATH } from "../src/paths.ts";
 import { randomBytes } from "node:crypto";
@@ -68,7 +70,7 @@ if (command === "import") {
   const source = rawSource && typeof rawSource === "object" && !Array.isArray(rawSource)
     ? (rawSource as Record<string, unknown>)
     : {};
-  const out: Record<string, { type: "api_key"; key: string }> = {};
+  const out: Record<string, { type: "api_key"; key: string } | Record<string, unknown>> = {};
   for (const provider of wanted) {
     const key = extractKey(source[provider]);
     if (key) out[provider] = { type: "api_key", key };
@@ -79,9 +81,22 @@ if (command === "import") {
     process.exit(1);
   }
 
+  // --force 整文件重建时保留微信登录态（wechat 键由 npm run wechat login 写入，不是 provider key）
+  if (existsSync(TARGET)) {
+    const existing = readJsonStrict(TARGET, "本地凭据文件");
+    const wechat = existing && typeof existing === "object" && !Array.isArray(existing)
+      ? (existing as Record<string, unknown>)["wechat"]
+      : undefined;
+    if (wechat && typeof wechat === "object" && !Array.isArray(wechat)) {
+      out["wechat"] = wechat;
+      console.log("  wechat: 保留既有微信登录态（npm run wechat login 管理）");
+    }
+  }
+
   writeAuthAtomic(TARGET, out);
   console.log(`✓ 写入 ${TARGET}（权限 600）`);
   for (const [provider, entry] of Object.entries(out)) {
+    if (provider === "wechat") continue;
     console.log(`  ${provider}: 已导入 / ${entry.key.length} 字符`);
   }
   const missing = wanted.filter((p) => !out[p]);
@@ -100,7 +115,20 @@ if (command === "import") {
     : [];
   for (const [provider, entry] of entries) {
     const key = extractKey(entry);
-    console.log(`  ${provider}: ${key ? `已加载 / ${key.length} 字符` : "空"}`);
+    if (key) {
+      console.log(`  ${provider}: 已加载 / ${key.length} 字符`);
+      continue;
+    }
+    // 微信登录态：不是 provider key，报 botToken 长度与 ilink 用户即可
+    const botToken = entry && typeof entry === "object" && !Array.isArray(entry)
+      ? (entry as { botToken?: unknown }).botToken
+      : undefined;
+    if (provider === "wechat" && typeof botToken === "string" && botToken) {
+      const user = (entry as { ilinkUserId?: unknown }).ilinkUserId;
+      console.log(`  wechat: 已登录 / botToken ${botToken.length} 字符（ilink 用户 ${typeof user === "string" ? user : "?"}）`);
+      continue;
+    }
+    console.log(`  ${provider}: 空`);
   }
 } else if (command === "clear") {
   if (!existsSync(TARGET)) {

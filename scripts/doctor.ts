@@ -2,11 +2,12 @@
  * 体检：把启动需要的东西挨个查一遍，缺什么直接说怎么补。
  *   npm run doctor
  */
-import { DATA_HOME as HOME, REPO_ROOT } from "../src/paths.ts";
+import { AUTH_PATH, DATA_HOME as HOME, REPO_ROOT } from "../src/paths.ts";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { newsTargetGroup, sixtyHealth } from "./lib/deps.ts";
+import { IlinkStateStore } from "../src/adapters/wechat/ilink-state.ts";
 
 
 const rows: [boolean, string, string][] = [];
@@ -21,29 +22,53 @@ const inContainer = process.env.YUGANG_CONTAINER === "1";
 // 容器形态：env 由 compose env_file 注入，容器内**不存在 .env 文件**——那不是缺配置。
 check(inContainer || existsSync(".env"), inContainer ? "env 已注入（compose env_file）" : ".env 存在", "cp .env.example .env");
 
-const required = ["ONEBOT_WS_URL", "MASTER_QQ", "GROUPS"] as const;
-for (const name of required) {
-  check(Boolean(process.env[name]), `env ${name}`, "在 .env 里填上");
+// 平台开关：QQ 默认开（显式 false 才关），微信默认开前必须先扫码登录
+const qqEnabled = process.env.QQ_ENABLED !== "false";
+const wechatEnabled = process.env.WECHAT_ENABLED === "true";
+if (!qqEnabled && !wechatEnabled) {
+  check(false, "至少启用一个平台", "QQ_ENABLED / WECHAT_ENABLED 都关了，鱼没有可服务的平台");
 }
-check(Boolean(process.env.ONEBOT_TOKEN), "env ONEBOT_TOKEN", "没设 token 也能跑，但本机其它进程能连进来");
+
+// ── QQ（OneBot v11）──────────────────────────────────────────
+if (qqEnabled) {
+  const required = ["ONEBOT_WS_URL", "MASTER_QQ", "GROUPS"] as const;
+  for (const name of required) {
+    check(Boolean(process.env[name]), `env ${name}`, "在 .env 里填上");
+  }
+  check(Boolean(process.env.ONEBOT_TOKEN), "env ONEBOT_TOKEN", "没设 token 也能跑，但本机其它进程能连进来");
+
+  // 容器形态：协议端是兄弟容器，本地没有 napcat 包；下面的 WS 可达性已覆盖它。
+  if (!inContainer) {
+    const protocol = join(HOME, "protocol", "napcat");
+    check(existsSync(join(protocol, "napcat.mjs")) || Boolean(process.env.PROTOCOL_CMD), "协议端安装", "npm run protocol install");
+  }
+
+  if (process.platform === "darwin") {
+    check(existsSync("/Applications/QQ.app"), "QQ.app", "brew install --cask qq");
+  }
+
+  const ws = process.env.ONEBOT_WS_URL ?? "ws://127.0.0.1:3001";
+  check(await reachable(ws), `协议端 ${ws} 可达`, "先把协议端起起来并扫码登录");
+}
+
+// ── 微信（官方 iLink）──────────────────────────────────────
+if (wechatEnabled) {
+  const auth = new IlinkStateStore({ authPath: AUTH_PATH }).loadAuth();
+  check(auth !== undefined, "微信登录态（config/auth.json 的 wechat 键）", "npm run wechat login 扫码后重启鱼");
+  if (existsSync(AUTH_PATH)) {
+    check((statSync(AUTH_PATH).mode & 0o777) === 0o600, "config/auth.json 权限 600", "chmod 600 config/auth.json");
+  }
+  check(Boolean(process.env.MASTER_WECHAT), "env MASTER_WECHAT", "把登录成功时打印的 ilink 用户 id 填进 .env，否则微信私聊都是陌生人");
+  if (auth && process.env.MASTER_WECHAT) {
+    check(auth.ilinkUserId === process.env.MASTER_WECHAT, "MASTER_WECHAT 与登录用户一致", `登录用户是 ${auth.ilinkUserId}；不一致就重新登录或改 .env`);
+  }
+  const apiBase = auth?.apiBase || process.env.WECHAT_API_BASE || "https://ilinkai.weixin.qq.com";
+  check(await httpReachable(`${apiBase}/ilink/bot/get_bot_qrcode?bot_type=3`), `iLink 接口 ${apiBase} 可达`, "查网络 / 代理（容器内检查 NO_PROXY 与出站代理）");
+}
 
 const models = resolve("config/models.json");
 check(existsSync(models), "config/models.json", "cp config/models.example.json config/models.json（本机配置，gitignore）");
 check(existsSync(resolve("config/auth.json")), "config/auth.json", "npm run creds import");
-
-// 容器形态：协议端是兄弟容器，本地没有 napcat 包；下面的 WS 可达性已覆盖它。
-if (!inContainer) {
-  const protocol = join(HOME, "protocol", "napcat");
-  check(existsSync(join(protocol, "napcat.mjs")) || Boolean(process.env.PROTOCOL_CMD), "协议端安装", "npm run protocol install");
-}
-
-if (process.platform === "darwin") {
-  check(existsSync("/Applications/QQ.app"), "QQ.app", "brew install --cask qq");
-}
-
-const ws = process.env.ONEBOT_WS_URL ?? "ws://127.0.0.1:3001";
-const wsOk = await reachable(ws);
-check(wsOk, `协议端 ${ws} 可达`, "先把协议端起起来并扫码登录");
 
 // 新闻：只有配置了 targetGroup 才查 60s（开发机不需要）
 if (newsTargetGroup().length > 0) {
@@ -122,4 +147,14 @@ async function reachable(url: string): Promise<boolean> {
     ws.addEventListener("error", () => done(false), { once: true });
     setTimeout(() => done(false), 2500).unref?.();
   });
+}
+
+/** HTTP 可达性：拿到任意应答（含 4xx）即算网络通，只排除连不上 / DNS / TLS 失败。 */
+async function httpReachable(url: string): Promise<boolean> {
+  try {
+    await fetch(url, { method: "GET", signal: AbortSignal.timeout(6000) });
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -17,6 +17,7 @@
     "ping": "node --env-file-if-exists=.env scripts/ping.ts",
     "quota": "node --env-file-if-exists=.env scripts/quota.ts",
     "creds": "node scripts/creds.ts",
+    "wechat": "node --env-file-if-exists=.env scripts/wechat-login.ts",
     "protocol": "node --env-file-if-exists=.env scripts/protocol.ts",
     "up": "node --env-file-if-exists=.env scripts/up.ts",
     "deploy": "node --env-file-if-exists=.env scripts/deploy.ts",

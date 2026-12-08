@@ -8,7 +8,8 @@
  * 想让它顺手拉起协议端，就在 .env 里写：
  *   PROTOCOL_CMD=npm --prefix ~/napcat start     # 任何能起 OneBot v11 服务的命令
  */
-import { REPO_ROOT } from "../src/paths.ts";
+import { AUTH_PATH, REPO_ROOT } from "../src/paths.ts";
+import { IlinkStateStore } from "../src/adapters/wechat/ilink-state.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -18,13 +19,28 @@ import { ensureSixtyService, newsTargetGroup } from "./lib/deps.ts";
 const wsUrl = process.env.ONEBOT_WS_URL ?? "ws://127.0.0.1:3001";
 const PID_FILE = pidFilePath(); // 与 deploy 写同一个 var/up.pid；Ctrl-C / 鱼退出时清掉
 
-const children: ReturnType<typeof spawn>[] = [];
-let stopping = false;
-
-if (!process.env.MASTER_QQ) {
-  console.error("先填 MASTER_QQ（.env），否则私聊都会被当成陌生人");
+// 平台开关：QQ 默认开（显式 false 才关），微信默认开前必须先扫码登录
+const qqEnabled = process.env.QQ_ENABLED !== "false";
+const wechatEnabled = process.env.WECHAT_ENABLED === "true";
+if (!qqEnabled && !wechatEnabled) {
+  console.error("[up] ✗ QQ_ENABLED 与 WECHAT_ENABLED 都关了，鱼没有可服务的平台");
   process.exit(1);
 }
+if (qqEnabled && !process.env.MASTER_QQ) {
+  console.error("先填 MASTER_QQ（.env），否则 QQ 私聊都会被当成陌生人");
+  process.exit(1);
+}
+if (wechatEnabled) {
+  const auth = new IlinkStateStore({ authPath: AUTH_PATH }).loadAuth();
+  if (!auth) {
+    console.error("[up] ✗ WECHAT_ENABLED 开着但微信没登录：先 npm run wechat login");
+    process.exit(1);
+  }
+  if (!process.env.MASTER_WECHAT) console.warn(`[up] ⚠ 没填 MASTER_WECHAT，微信私聊都会被当成陌生人（登录用户 ${auth.ilinkUserId}）`);
+}
+
+const children: ReturnType<typeof spawn>[] = [];
+let stopping = false;
 
 // 容器形态：协议端是兄弟容器、TTS 在宿主机，两者都不该由鱼拉。
 const inContainer = process.env.YUGANG_CONTAINER === "1";
@@ -56,25 +72,29 @@ if (!inContainer) {
   }
 }
 
-// 1. 协议端
-if (!inContainer && process.env.PROTOCOL_CMD && !(await reachable(wsUrl))) {
+// 1. 协议端（QQ 关着就跳过：协议端与 WS 就绪等待都是 QQ 专属）
+if (qqEnabled && !inContainer && process.env.PROTOCOL_CMD && !(await reachable(wsUrl))) {
   console.log(`[up] 拉起协议端：${process.env.PROTOCOL_CMD}`);
   const child = spawn(process.env.PROTOCOL_CMD, { shell: true, stdio: "inherit" });
   children.push(child);
 }
 
 // 2. 等 WS
-if (!(await reachable(wsUrl))) {
-  console.log(`[up] 等协议端在 ${wsUrl} 就绪…`);
-  console.log("[up] 如果协议端还没登录，现在去扫码（NapCat WebUI 通常在 :5099）");
-  const ok = await waitFor(wsUrl, 300_000);
-  if (!ok) {
-    console.error("[up] 等不到协议端。跑 npm run doctor 看差什么");
-    await stop(1);
+if (qqEnabled) {
+  if (!(await reachable(wsUrl))) {
+    console.log(`[up] 等协议端在 ${wsUrl} 就绪…`);
+    console.log("[up] 如果协议端还没登录，现在去扫码（NapCat WebUI 通常在 :5099）");
+    const ok = await waitFor(wsUrl, 300_000);
+    if (!ok) {
+      console.error("[up] 等不到协议端。跑 npm run doctor 看差什么");
+      await stop(1);
+    }
+    console.log("[up] 协议端就绪");
+  } else {
+    console.log("[up] 协议端已经在线");
   }
-  console.log("[up] 协议端就绪");
 } else {
-  console.log("[up] 协议端已经在线");
+  console.log("[up] QQ 已关（QQ_ENABLED=false），跳过协议端");
 }
 
 // 3. 新闻依赖：60s 只在配置了 news.targetGroup 时 ensure；失败告警不阻塞

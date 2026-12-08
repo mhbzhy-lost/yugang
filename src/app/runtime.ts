@@ -17,7 +17,7 @@ import { mkdirSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { DATA_HOME, MEDIA_ROOT, MEMORY_VECTORS_PATH, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, WORKSPACE_ROOT } from "../paths.ts";
+import { AUTH_PATH, DATA_HOME, MEDIA_ROOT, MEMORY_VECTORS_PATH, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, WORKSPACE_ROOT } from "../paths.ts";
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import { describeModel, loadFishModels, resolveThinking, thinkingOffWarning } from "../model/config.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
@@ -47,6 +47,10 @@ import {
 import { orderByArrival, createSendFailure, isChannelSendFailure, type ChannelMessage } from "../channel/types.ts";
 import { buildAdapterRegistry } from "./adapters.ts";
 import type { AdapterRegistry } from "../channel/registry.ts";
+import { createWeChatAdapter } from "../adapters/wechat/index.ts";
+import { createIlinkTransport } from "../adapters/wechat/ilink-transport.ts";
+import { IlinkClient } from "../adapters/wechat/ilink-client.ts";
+import { IlinkStateStore } from "../adapters/wechat/ilink-state.ts";
 import { DEFAULT_PERSONA_NAME, personaOf, pickVoice } from "../qq/voice-route.ts";
 import { createGate, type GateDecision, type GroupsByPlatform } from "../channel/gate.ts";
 import { isCurfewAt } from "../channel/curfew.ts";
@@ -266,11 +270,23 @@ const config = {
   drawGroups: (process.env.DRAW_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   // 周报群：每周日 21 点把这一周的群画像发到这个群（留空 = 不发）
   weeklyGroupId: process.env.WEEKLY_GROUP_ID ?? "",
+  /** 平台开关：QQ 默认开（显式 false 才关）；微信默认关，开之前先 npm run wechat login。 */
+  qqEnabled: process.env.QQ_ENABLED !== "false",
+  wechatEnabled: process.env.WECHAT_ENABLED === "true",
+  /** 微信主人（ilink 用户 id，登录成功时命令行打印）。 */
+  masterWechat: process.env.MASTER_WECHAT ?? "",
+  /** 微信群白名单（本期微信无群聊能力，仅预留）。 */
+  wechatGroups: (process.env.WECHAT_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  wechatApiBase: process.env.WECHAT_API_BASE ?? "https://ilinkai.weixin.qq.com",
+  wechatCdnBase: process.env.WECHAT_CDN_BASE ?? "https://novac2c.cdn.weixin.qq.com/c2c",
 };
-/** 各平台主人账号：本期只有 QQ（MASTER_QQ）；微信主人（MASTER_WECHAT）由后续任务接入同一映射。 */
-const masters: MasterMap = normalizeMasters({ qq: config.master });
-/** 各平台群白名单：本期只配 QQ（GROUPS，空 = 所有 QQ 群）；其他平台由后续任务接入。 */
-const groupsByPlatform: GroupsByPlatform = { qq: config.groups };
+/** 各平台主人账号：QQ（MASTER_QQ）与微信（MASTER_WECHAT）同住一张映射，按平台隔离。 */
+const masters: MasterMap = normalizeMasters({ qq: config.master, wechat: config.masterWechat });
+/** 各平台群白名单：QQ 沿用 GROUPS（空 = 所有 QQ 群）；微信仅在启用时登记（本期无群聊能力）。 */
+const groupsByPlatform: GroupsByPlatform = {
+  qq: config.groups,
+  ...(config.wechatEnabled ? { wechat: config.wechatGroups } : {}),
+};
 /** 可搭话（GROUPS 白名单内）的 QQ 群号：空名单 = 没有（与 engageGroupsIncludes 同语义）。 */
 const qqGroupAllowed = (groupId: number | string): boolean => {
   const allowed = groupsByPlatform.qq ?? [];
@@ -395,7 +411,49 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
 });
 
 // ── 多平台适配器注册表（src/app/adapters.ts 装配）：入站汇流、出站按会话键路由，QQ 只是其中一个平台 ──
-const registry: AdapterRegistry = buildAdapterRegistry({ qq: { client: onebot } });
+/** 微信登录态与适配器装配：botToken 只在 auth.json → 内存，这里绝不打印；未登录 / 未启用时返回 undefined（该平台不注册，其他平台照常）。 */
+function buildWeChatAdapter(): ReturnType<typeof createWeChatAdapter> | undefined {
+  if (!config.wechatEnabled) return undefined;
+  const auth = new IlinkStateStore({ authPath: AUTH_PATH }).loadAuth();
+  if (!auth) {
+    console.error("[鱼缸] WECHAT_ENABLED 开着但微信没登录：npm run wechat login（该平台不启用，其他平台照常）");
+    return undefined;
+  }
+  const client = new IlinkClient({
+    apiBase: auth.apiBase || config.wechatApiBase,
+    cdnBase: config.wechatCdnBase,
+    botToken: auth.botToken,
+  });
+  const transport = createIlinkTransport({
+    client,
+    mediaRoot: config.mediaRoot,
+    selfId: auth.ilinkBotId,
+    // 入站图片只在安全域内下载（与 QQ shouldDownloadMedia 同口径）：微信只有主人私聊是安全域
+    downloadImageAllowed: (chatKey) => isMasterPrivateChat(masters, chatKey),
+  });
+  // 语音：iLink 需 SILK 编码器，仓库没有 → 传输层不暴露 sendVoice，适配器把 voice 收敛为 false（模型不会被白耗语音额度）
+  return createWeChatAdapter(transport);
+}
+const registry: AdapterRegistry = buildAdapterRegistry({
+  ...(config.qqEnabled ? { qq: { client: onebot } } : {}),
+  ...(config.wechatEnabled ? { wechatTransportFactory: () => buildWeChatAdapter() } : {}),
+});
+/** 按已启用平台装配（缺省 = QQ）的注册表；启用平台列表，用于启动 / 退出 / 横幅的逐平台报告。 */
+function enabledPlatforms(): PlatformId[] {
+  return registry.list().map((adapter) => adapter.platform);
+}
+function platformConnected(platform: PlatformId): boolean {
+  return registry.get(platform)?.isConnected() ?? false;
+}
+/** 任一已注册平台在线即算可服务（替代旧的单平台 onebotReady）。 */function anyAdapterConnected(): boolean {
+  return registry.list().some((adapter) => adapter.isConnected());
+}
+/** 某会话能否补发：所属平台适配器已连接才发；平台没注册 / 未连接一律留在队列（不丢也不卡死其他会话）。 */
+function conversationDrainable(conversationId: number): boolean {
+  const chatKey = chatKeys.get(String(conversationId));
+  if (chatKey === undefined) return anyAdapterConnected();
+  return registry.forChatKey(chatKey)?.isConnected() ?? false;
+}
 // 戳一戳是协议层机械互动：只认 GROUPS 白名单群，不进模型、不进 outbox；回戳经该会话所属适配器发出。
 registry.onPoke(({ chatKey, userId }) => {
   if (!engageNextOf(chatKey)) return;
@@ -1770,11 +1828,25 @@ async function publicizePendingForApproval(
 // 启动先把上次没发出去的消息补发掉
 async function drainLoop(): Promise<void> {
   try {
-    const sent = await fish.drain();
+    // 平台故障隔离：有平台掉线时只补发仍在线平台的会话，掉线平台的队列原地留着（不在它重连前丢弃）
+    const offline = registry.list().filter((adapter) => !adapter.isConnected()).map((adapter) => adapter.platform);
+    const drainIds = offline.length === 0 ? undefined : drainableConversationIds();
+    if (drainIds !== undefined && drainIds.length === 0) return;
+    const sent = drainIds === undefined ? await fish.drain() : await fish.drain(drainIds);
     if (sent > 0) console.log(`[鱼缸] 补发 ${sent} 条`);
   } catch (error) {
     console.error("[鱼缸] 补发失败", error instanceof Error ? error.message : error);
   }
+}
+
+/** 在线平台所属会话 id（chatKeys 里没登记的会话不算：没发过东西就没东西要补）。 */
+function drainableConversationIds(): number[] {
+  const ids: number[] = [];
+  for (const conversationId of chatKeys.keys()) {
+    const id = Number(conversationId);
+    if (Number.isFinite(id) && conversationDrainable(id)) ids.push(id);
+  }
+  return ids;
 }
 
 // engage 状态机（2026-11-06 合并：自由活动模式是唯一搭话机制，开窗两态已退役）：
@@ -1844,7 +1916,6 @@ const newsPreparationCandidates = new Map<string, {
 }>();
 let newsRunStore: NewsRunStore | undefined;
 let newsJob: NewsJob | undefined;
-let onebotReady = false;
 
 function newsStore(): NewsRunStore {
   if (!newsRunStore) throw new Error("news_store_not_ready");
@@ -1978,7 +2049,7 @@ function installNewsJob(): void {
       const conv = await fish.harness.conversation(Number(conversationId), ctx);
       await conv?.abort(ctx);
     },
-    drain: async (conversationId) => onebotReady ? fish.drain([Number(conversationId)]) : 0,
+    drain: async (conversationId) => (conversationDrainable(Number(conversationId)) ? fish.drain([Number(conversationId)]) : 0),
     outbox: async (conversationId, key) => {
       const box = await fish.harness.snapshot(OutboxDoc, Number(conversationId), ctx);
       const item = box?.queue.find((entry) => entry.key === key);
@@ -2468,21 +2539,50 @@ export function listenMessages(app: { dispatch(ctx: MessageCtx): Promise<void> }
 }
 
 /** 启动：并行拉起全部平台适配器（单平台异常不阻塞另一平台）；QQ 连不上直接退出（协议端/地址/token 三件事自查）。 */
+/** 连接所有已注册平台（startAll 已 allSettled 隔离单平台异常），再按逐平台连接态决定去留：
+ *  - 一个平台都没启用 → 退出（鱼没有可服务的平台）；
+ *  - 所有已启用平台都没连上 → 退出（deploy / 存活探测依赖这个退出语义）；
+ *  - 只有部分平台掉线 → 不退出：其他平台照常服务，逐平台打印状态与修复提示。 */
 export async function connectAdapters(): Promise<void> {
   await registry.startAll();
-  const qq = registry.get("qq");
-  if (qq && !qq.isConnected()) {
-    console.error(`[鱼缸] 连不上 ${config.onebotUrl}`);
-    console.error("  1. 协议端启动了吗");
-    console.error("  2. 地址和 token 对吗");
-    console.error("  3. 跑 npm run probe 看详情");
+  const adapters = registry.list();
+  if (adapters.length === 0) {
+    console.error("[鱼缸] 没有已启用的平台：QQ_ENABLED=false 且 WECHAT_ENABLED 未开 / 未登录，鱼没有可服务的平台");
     process.exit(1);
   }
-
-  onebotReady = true;
+  for (const adapter of adapters) {
+    console.log(`[鱼缸] 启动连接态 ${adapter.platform} ${adapter.isConnected() ? "已连接" : "未连接"}`);
+  }
+  const alive = adapters.filter((adapter) => adapter.isConnected());
+  if (alive.length === 0) {
+    console.error("[鱼缸] 所有已启用平台都未连上，退出：");
+    for (const adapter of adapters) printPlatformHints(adapter.platform);
+    process.exit(1);
+  }
+  // 部分平台掉线：不退出，只报告（其他平台照常服务）
+  for (const adapter of adapters) {
+    if (!adapter.isConnected()) {
+      console.error(`[鱼缸] ⚠ ${adapter.platform} 未连上，其他平台照常服务：`);
+      printPlatformHints(adapter.platform);
+    }
+  }
   if (!hasAnyMaster(masters)) {
-    console.error("[鱼缸] 没设 MASTER_QQ");
+    console.error("[鱼缸] 没设 MASTER_QQ / MASTER_WECHAT");
     console.error("  私聊会被当成陌生人");
+  }
+}
+
+/** 逐平台的修复提示（连不上 / 未登录时打印，帮助定位是哪个平台的问题）。 */
+function printPlatformHints(platform: PlatformId): void {
+  if (platform === "qq") {
+    console.error(`  QQ：连不上 ${config.onebotUrl}`);
+    console.error("    1. 协议端启动了吗");
+    console.error("    2. 地址和 token 对吗");
+    console.error("    3. 跑 npm run probe 看详情");
+  } else if (platform === "wechat") {
+    console.error("  微信：未登录 / botToken 失效（-14 会冷却 1 小时）");
+    console.error("    1. npm run wechat status 看登录态");
+    console.error("    2. npm run wechat login 重新登录后重启鱼");
   }
 }
 
@@ -2820,7 +2920,6 @@ export async function drainOnStop(): Promise<void> {
 
 /** 停机：按注册逆序停掉全部平台适配器（先冲刷再断链，让协议端立即感知重连，不等它自己的超时）。 */
 export async function closeAdapters(): Promise<void> {
-  onebotReady = false;
   await registry.stopAll();
 }
 
