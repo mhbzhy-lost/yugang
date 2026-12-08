@@ -1,0 +1,284 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildWhitelistBinDir, parseSandboxPolicy } from "../src/sandbox/policy.ts";
+import { createSandboxServer } from "../src/sandbox/server.ts";
+
+function findBin(name: string): string | undefined {
+  try {
+    const out = execFileSync("/usr/bin/which", [name], { encoding: "utf8" }).trim();
+    return out || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const PYTHON3 = findBin("python3");
+const PRINTF = findBin("printf") ?? "/usr/bin/printf";
+const SLEEP = findBin("sleep") ?? "/bin/sleep";
+
+const SID_A = "1111111111111111";
+const SID_B = "2222222222222222";
+
+async function startTestServer(
+  t: test.TestContext,
+  overrides: { maxOutputBytes?: number; maxConcurrent?: number } = {},
+) {
+  const root = mkdtempSync(join(tmpdir(), "yg-sb-srv-"));
+  const binParent = join(root, "bin-parent");
+  const workRoot = join(root, "ws");
+
+  t.after(() => {
+    try {
+      chmodSync(join(binParent, "bin"), 0o755);
+    } catch {}
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const tools: Record<string, string> = {
+    printf: PRINTF,
+    sleep: SLEEP,
+  };
+  if (PYTHON3) tools["python3"] = PYTHON3;
+
+  const policy = parseSandboxPolicy({
+    tools,
+    limits: {
+      defaultTimeoutMs: 5000,
+      maxTimeoutMs: 10000,
+      maxOutputBytes: overrides.maxOutputBytes ?? 4096,
+      maxScriptBytes: 16384,
+      maxFiles: 8,
+      maxConcurrent: overrides.maxConcurrent ?? 2,
+      maxWorkspaceBytes: 1_048_576,
+      maxWorkspaceFiles: 32,
+      workspaceTtlMs: 60_000,
+      maxSessions: 8,
+      maxReadBytes: 8192,
+    },
+  });
+
+  const binDir = buildWhitelistBinDir(policy, binParent);
+  const instance = createSandboxServer({ policy, binDir, workRoot, isolateUid: false });
+  await new Promise<void>((resolve) => instance.server.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => instance.close());
+  const port = (instance.server.address() as AddressInfo).port;
+  return { baseUrl: `http://127.0.0.1:${port}`, workRoot, instance };
+}
+
+test("端到端 HTTP 闭环：write → exec → edit → exec → read → grep 且会话隔离", async (t) => {
+  const { baseUrl } = await startTestServer(t);
+
+  const health = await fetch(`${baseUrl}/health`);
+  assert.equal(health.status, 200);
+  const healthBody = (await health.json()) as { ok: boolean; tools: string[] };
+  assert.equal(healthBody.ok, true);
+  assert.ok(healthBody.tools.includes("printf"));
+
+  // write -> exec (使用 python3 若存在，否则用 printf 验证)
+  if (PYTHON3) {
+    const wRes = await fetch(`${baseUrl}/fs/write`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: SID_A, path: "calc.py", content: "print(2 ** 10)\n" }),
+    });
+    assert.equal(wRes.status, 200);
+
+    const e1 = await fetch(`${baseUrl}/exec`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: SID_A, command: "python3 calc.py" }),
+    });
+    assert.equal(e1.status, 200);
+    const e1Body = (await e1.json()) as { exitCode: number; stdout: string };
+    assert.equal(e1Body.exitCode, 0);
+    assert.equal(e1Body.stdout.trim(), "1024");
+
+    const edRes = await fetch(`${baseUrl}/fs/edit`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: SID_A, path: "calc.py", oldText: "2 ** 10", newText: "3 ** 4" }),
+    });
+    assert.equal(edRes.status, 200);
+
+    const e2 = await fetch(`${baseUrl}/exec`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: SID_A, command: "python3 calc.py" }),
+    });
+    const e2Body = (await e2.json()) as { exitCode: number; stdout: string };
+    assert.equal(e2Body.stdout.trim(), "81");
+  } else {
+    const wRes = await fetch(`${baseUrl}/fs/write`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: SID_A, path: "note.txt", content: "alpha\n" }),
+    });
+    assert.equal(wRes.status, 200);
+  }
+
+  // read & grep
+  const rRes = await fetch(`${baseUrl}/fs/read`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, path: PYTHON3 ? "calc.py" : "note.txt" }),
+  });
+  assert.equal(rRes.status, 200);
+
+  const gRes = await fetch(`${baseUrl}/fs/grep`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, pattern: PYTHON3 ? "3 ** 4" : "alpha" }),
+  });
+  assert.equal(gRes.status, 200);
+  const gBody = (await gRes.json()) as { matches: { path: string }[] };
+  assert.equal(gBody.matches.length, 1);
+
+  // 不同 sessionId 读不到 SID_A 的文件
+  const rOther = await fetch(`${baseUrl}/fs/read`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_B, path: PYTHON3 ? "calc.py" : "note.txt" }),
+  });
+  assert.equal(rOther.status, 400);
+});
+
+test("白名单外命令与 rbash 逃逸/重定向全部被拒绝，且注入单线程数学环境变量", async (t) => {
+  const { baseUrl } = await startTestServer(t);
+
+  const cases = [
+    "ls",
+    "/bin/ls",
+    "cd /",
+    "printf hi > out.txt",
+    "PATH=/usr/bin; ls",
+  ];
+
+  for (const command of cases) {
+    const res = await fetch(`${baseUrl}/exec`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: SID_A, command }),
+    });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { exitCode: number | null; stderr: string };
+    assert.notEqual(body.exitCode, 0, `命令应失败：${command}`);
+  }
+
+  // 验证单线程数学库环境变量已注入
+  const envRes = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      sessionId: SID_A,
+      command: 'printf "%s|%s|%s" "$OPENBLAS_NUM_THREADS" "$OMP_NUM_THREADS" "$NUMEXPR_NUM_THREADS"',
+    }),
+  });
+  const envBody = (await envRes.json()) as { exitCode: number; stdout: string };
+  assert.equal(envBody.exitCode, 0);
+  assert.equal(envBody.stdout, "1|1|1");
+});
+
+test("超时杀掉整个进程组（含后台孙进程）且输出超限时截断不阻塞", async (t) => {
+  const { baseUrl } = await startTestServer(t, { maxOutputBytes: 1024 });
+
+  // 1. 后台孙进程超时清理
+  const t0 = Date.now();
+  const timeoutRes = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      sessionId: SID_A,
+      command: "sleep 30 & sleep 30",
+      timeoutMs: 1000,
+    }),
+  });
+  const elapsed = Date.now() - t0;
+  assert.equal(timeoutRes.status, 200);
+  const timeoutBody = (await timeoutRes.json()) as { timedOut: boolean };
+  assert.equal(timeoutBody.timedOut, true);
+  assert.ok(elapsed < 5000, `超时后应尽快返回，实际耗时 ${elapsed}ms`);
+
+  // 2. 海量输出截断并继续排空不阻塞
+  if (PYTHON3) {
+    const floodRes = await fetch(`${baseUrl}/exec`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        sessionId: SID_A,
+        command: "python3 -c 'print(\"A\" * 100000)'",
+      }),
+    });
+    assert.equal(floodRes.status, 200);
+    const floodBody = (await floodRes.json()) as { truncated: boolean; stdout: string; exitCode: number };
+    assert.equal(floodBody.truncated, true);
+    assert.ok(Buffer.byteLength(floodBody.stdout, "utf8") <= 1024);
+  }
+});
+
+test("HTTP 边界校验：400 / 413 / 429 并发上限与 symlink 穿越", async (t) => {
+  const { baseUrl, workRoot } = await startTestServer(t, { maxConcurrent: 1 });
+
+  // 400 非法 JSON
+  const badJson = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{bad",
+  });
+  assert.equal(badJson.status, 400);
+
+  // 413 超大请求体
+  const tooLarge = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, command: "x".repeat(200_000) }),
+  });
+  assert.equal(tooLarge.status, 413);
+
+  // 400 ReDoS
+  const redos = await fetch(`${baseUrl}/fs/grep`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, pattern: "(a+)+$", isRegex: true }),
+  });
+  assert.equal(redos.status, 400);
+
+  // 400 symlink 穿越
+  await fetch(`${baseUrl}/fs/write`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, path: "ok.txt", content: "ok" }),
+  });
+  const outside = mkdtempSync(join(tmpdir(), "yg-sb-ext-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  writeFileSync(join(outside, "ext.txt"), "secret", "utf8");
+  symlinkSync(join(outside, "ext.txt"), join(workRoot, SID_A, "sym.txt"));
+
+  const symRead = await fetch(`${baseUrl}/fs/read`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, path: "sym.txt" }),
+  });
+  assert.equal(symRead.status, 400);
+
+  // 429 并发上限（maxConcurrent = 1）
+  const slow = fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, command: "sleep 2", timeoutMs: 4000 }),
+  });
+  await new Promise((r) => setTimeout(r, 100));
+  const busy = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_B, command: "printf ok" }),
+  });
+  assert.equal(busy.status, 429);
+  const busyBody = (await busy.json()) as { error: string };
+  assert.equal(busyBody.error, "sandbox_busy");
+  await slow;
+});
