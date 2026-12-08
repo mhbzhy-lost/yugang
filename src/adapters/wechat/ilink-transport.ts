@@ -226,11 +226,14 @@ class IlinkTransport implements WeChatTransport {
         }
         report("ok");
         failures = 0;
-        if (response.getUpdatesBuf) this.state.saveUpdatesBuf(response.getUpdatesBuf);
         for (const message of response.msgs) {
           if (signal.aborted) break;
           await this.handleInbound(message);
         }
+        // 游标在整批处理完之后才落盘：先落盘再处理，中途停机 / 崩溃就会永久丢掉这一批
+        //（服务端按游标补发，游标已推进就不再给）。先处理后落盘最坏是重放同批，由入站幂等兑掉。
+        if (signal.aborted) break;
+        if (response.getUpdatesBuf) this.state.saveUpdatesBuf(response.getUpdatesBuf);
       } catch (error) {
         if (signal.aborted) break;
         if (error instanceof IlinkTokenInvalidError) {
@@ -262,6 +265,12 @@ class IlinkTransport implements WeChatTransport {
           ticket = fetched;
         }
       } catch (error) {
+        // -14 在 getconfig 就出现：立即进入冷却并中断本次发送（后续 sendtyping / sendmessage / getuploadurl
+        // 都是注定失败的请求，白发只会拖长停机），由调用方按发送失败分类（notSent）
+        if (error instanceof IlinkTokenInvalidError) {
+          this.pause(describeError(error));
+          throw error;
+        }
         this.warn(`[微信] getconfig 失败（不影响发送）：${describeError(error)}`);
       }
     }

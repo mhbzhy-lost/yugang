@@ -390,7 +390,10 @@ export class IlinkClient {
     return { channel_version: this.channelVersion };
   }
 
-  private async request(options: RequestOptions): Promise<Response> {
+  /** 单次 HTTP：超时计时器与外部 AbortSignal 的桥接一直活到 **响应体读取完成**（read 回调返回）才拆除——
+   *  fetch 在响应头到达时就 resolve，若在那里就 clearTimeout / removeEventListener，之后 res.text() /
+   *  res.arrayBuffer() 挂起的半开流既不会被超时打断、也收不到外部中止（停机 / 取消），轮询会拖死整个进程。 */
+  private async request<T>(options: RequestOptions & { read: (res: Response) => Promise<T> }): Promise<T> {
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -402,12 +405,13 @@ export class IlinkClient {
     external?.addEventListener("abort", onExternalAbort, { once: true });
     if (external?.aborted) controller.abort(external.reason);
     try {
-      return await this.fetchImpl(options.url, {
+      const res = await this.fetchImpl(options.url, {
         method: options.method ?? "POST",
         headers: options.headers,
         body: options.body,
         signal: controller.signal,
       });
+      return await options.read(res);
     } catch (error) {
       if (timedOut) throw new IlinkTimeoutError(options.label);
       throw error;
@@ -426,7 +430,7 @@ export class IlinkClient {
     label: string;
     lossless?: boolean;
   }): Promise<T> {
-    const res = await this.request({
+    const text = await this.request({
       url: `${this.apiBase}/${options.path}`,
       method: "POST",
       headers: this.headers(options.authenticated),
@@ -434,9 +438,11 @@ export class IlinkClient {
       timeoutMs: options.timeoutMs ?? this.timeoutMs,
       signal: options.signal,
       label: options.label,
+      read: async (res) => {
+        if (!res.ok) throw new IlinkApiError(options.label, res.status);
+        return res.text();
+      },
     });
-    if (!res.ok) throw new IlinkApiError(options.label, res.status);
-    const text = await res.text();
     return (options.lossless ? parseLosslessJson(text) : JSON.parse(text)) as T;
   }
 
@@ -444,6 +450,16 @@ export class IlinkClient {
     if (ret === ILINK_STALE_TOKEN_ERRCODE || errcode === ILINK_STALE_TOKEN_ERRCODE) {
       throw new IlinkTokenInvalidError(errmsg ? `iLink botToken 已失效（errcode -14）：${errmsg}` : undefined);
     }
+  }
+
+  /** 响应体的 ret / errcode / errmsg 三元组（服务端三者都可能缺）；-14 一律抛 IlinkTokenInvalidError，
+   *  让传输层进入冷却——不管它发生在 getupdates / sendmessage 还是 getuploadurl / getconfig / sendtyping。 */
+  private staleChecked(raw: Raw, fallbackErrmsg: string): { ret: number; errcode?: number; errmsg?: string } {
+    const ret = typeof raw["ret"] === "number" ? raw["ret"] : 0;
+    const errcode = typeof raw["errcode"] === "number" ? raw["errcode"] : undefined;
+    const errmsg = str(raw["errmsg"]) || undefined;
+    IlinkClient.throwIfStale(ret, errcode, errmsg ?? fallbackErrmsg);
+    return { ret, errcode, errmsg };
   }
 
   // ───────── 登录（不带 Authorization） ─────────
@@ -460,16 +476,18 @@ export class IlinkClient {
 
   /** 扫码状态长轮询：服务端会 hold 到状态变化或超时。 */
   async getQrcodeStatus(qrcode: string, signal?: AbortSignal): Promise<IlinkQrcodeStatus> {
-    const res = await this.request({
+    const raw = await this.request({
       url: `${this.apiBase}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qrcode)}`,
       method: "GET",
       headers: this.headers(false),
       timeoutMs: this.longPollTimeoutMs,
       signal,
       label: "get_qrcode_status",
+      read: async (res) => {
+        if (!res.ok) throw new IlinkApiError("get_qrcode_status", res.status);
+        return JSON.parse(await res.text()) as Raw;
+      },
     });
-    if (!res.ok) throw new IlinkApiError("get_qrcode_status", res.status);
-    const raw = JSON.parse(await res.text()) as Raw;
     return {
       status: str(raw["status"]),
       botToken: str(raw["bot_token"]) || undefined,
@@ -501,10 +519,7 @@ export class IlinkClient {
       }
       throw error;
     }
-    const ret = typeof raw["ret"] === "number" ? raw["ret"] : 0;
-    const errcode = typeof raw["errcode"] === "number" ? raw["errcode"] : undefined;
-    const errmsg = str(raw["errmsg"]) || undefined;
-    IlinkClient.throwIfStale(ret, errcode, errmsg);
+    const { ret, errcode, errmsg } = this.staleChecked(raw, "getupdates");
     const msgs = Array.isArray(raw["msgs"]) ? raw["msgs"].map(toInboundMessage).filter((m): m is IlinkInboundMessage => m !== undefined) : [];
     return {
       ret,
@@ -533,8 +548,7 @@ export class IlinkClient {
       label: "sendmessage",
       lossless: true,
     });
-    const ret = typeof raw["ret"] === "number" ? raw["ret"] : 0;
-    IlinkClient.throwIfStale(ret, typeof raw["errcode"] === "number" ? raw["errcode"] : undefined, str(raw["errmsg"]) || undefined);
+    const { ret } = this.staleChecked(raw, "sendmessage");
     if (ret !== 0) {
       throw new Error(`sendMessage ret=${ret} errmsg=${str(raw["errmsg"]) || "(none)"}`);
     }
@@ -564,6 +578,7 @@ export class IlinkClient {
       authenticated: true,
       label: "getuploadurl",
     });
+    this.staleChecked(raw, "getuploadurl");
     const uploadFullUrl = str(raw["upload_full_url"]);
     const uploadParam = str(raw["upload_param"]);
     if (!uploadFullUrl && !uploadParam) throw new Error("getuploadurl 未返回上传地址（upload_full_url / upload_param 均空）");
@@ -576,7 +591,7 @@ export class IlinkClient {
 
   /** 把密文 POST 到预签名 CDN 地址，返回响应头 `x-encrypted-param`（即下载用的 encrypted_query_param）。 */
   async uploadCdn(uploadFullUrl: string, ciphertext: Buffer, signal?: AbortSignal): Promise<string> {
-    const res = await this.request({
+    return this.request({
       url: uploadFullUrl,
       method: "POST",
       headers: this.cdnHeaders("application/octet-stream"),
@@ -584,32 +599,39 @@ export class IlinkClient {
       timeoutMs: this.timeoutMs,
       signal,
       label: "cdn upload",
+      read: async (res) => {
+        if (!res.ok) throw new IlinkApiError("cdn upload", res.status);
+        const param = res.headers.get("x-encrypted-param") ?? "";
+        if (!param) throw new Error("cdn upload 响应缺少 x-encrypted-param");
+        // 读尽响应体再拆计时器（连接复用与中止语义都要求体不半开）
+        await res.arrayBuffer();
+        return param;
+      },
     });
-    if (!res.ok) throw new IlinkApiError("cdn upload", res.status);
-    const param = res.headers.get("x-encrypted-param") ?? "";
-    if (!param) throw new Error("cdn upload 响应缺少 x-encrypted-param");
-    return param;
   }
 
   /** 下载并 AES-128-ECB 解密；`fullUrl` 优先，否则按 `cdnBase/download?encrypted_query_param=` 拼接。
    *  `maxBytes` 为密文字节上限（content-length 预检 + 实际字节数复核），超限直接抛错。 */
   async downloadMedia(encryptedQueryParam: string, aesKey: string, fullUrl?: string, signal?: AbortSignal, maxBytes?: number): Promise<Uint8Array> {
     const url = fullUrl || `${this.cdnBase}/download?encrypted_query_param=${encodeURIComponent(encryptedQueryParam)}`;
-    const res = await this.request({
+    const encrypted = await this.request({
       url,
       method: "GET",
       headers: this.cdnHeaders(),
       timeoutMs: this.timeoutMs,
       signal,
       label: "cdn download",
+      read: async (res) => {
+        if (!res.ok) throw new IlinkApiError("cdn download", res.status);
+        if (maxBytes !== undefined) {
+          const declared = Number(res.headers.get("content-length") ?? "");
+          if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`cdn download 超过大小上限 ${maxBytes} 字节`);
+        }
+        const bytes = Buffer.from(await res.arrayBuffer());
+        if (maxBytes !== undefined && bytes.length > maxBytes) throw new Error(`cdn download 超过大小上限 ${maxBytes} 字节`);
+        return bytes;
+      },
     });
-    if (!res.ok) throw new IlinkApiError("cdn download", res.status);
-    if (maxBytes !== undefined) {
-      const declared = Number(res.headers.get("content-length") ?? "");
-      if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`cdn download 超过大小上限 ${maxBytes} 字节`);
-    }
-    const encrypted = Buffer.from(await res.arrayBuffer());
-    if (maxBytes !== undefined && encrypted.length > maxBytes) throw new Error(`cdn download 超过大小上限 ${maxBytes} 字节`);
     return decryptAesEcb(encrypted, decodeIlinkAesKey(aesKey));
   }
 
@@ -619,17 +641,19 @@ export class IlinkClient {
     const body: Raw = { ilink_user_id: ilinkUserId, base_info: this.baseInfo() };
     if (contextToken) body["context_token"] = contextToken;
     const raw = await this.postJson<Raw>({ path: "ilink/bot/getconfig", body, authenticated: true, signal, label: "getconfig" });
+    this.staleChecked(raw, "getconfig");
     return str(raw["typing_ticket"]);
   }
 
   /** status：1 = 输入中，2 = 取消。 */
   async sendTyping(ilinkUserId: string, typingTicket: string, status = 1, signal?: AbortSignal): Promise<void> {
-    await this.postJson<Raw>({
+    const raw = await this.postJson<Raw>({
       path: "ilink/bot/sendtyping",
       body: { ilink_user_id: ilinkUserId, typing_ticket: typingTicket, status, base_info: this.baseInfo() },
       authenticated: true,
       signal,
       label: "sendtyping",
     });
+    this.staleChecked(raw, "sendtyping");
   }
 }

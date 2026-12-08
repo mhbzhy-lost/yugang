@@ -80,15 +80,21 @@ async function login(): Promise<void> {
           console.error(`[微信] ilink 用户 id 非法（空或含 # / :），拒绝落盘：${JSON.stringify(userId)}`);
           process.exit(1);
         }
+        // bot id 是传输层 start 的登录凭证（selfId 为空 = 未登录），服务端确认登录却不给就是异常，不落盘
+        const botId = status.ilinkBotId ?? "";
+        if (botId.length === 0) {
+          console.error("[微信] 服务端确认登录但没给 ilink_bot_id，拒绝落盘（auth.json 只收完整凭据），请重试");
+          process.exit(1);
+        }
         const record: IlinkAuthRecord = {
           botToken: status.botToken,
-          ilinkBotId: status.ilinkBotId ?? "",
+          ilinkBotId: botId,
           ilinkUserId: userId,
           apiBase: status.baseUrl ? status.baseUrl.replace(/\/+$/, "") : apiBase,
           updatedAt: Date.now(),
         };
         store.saveAuth(record);
-        console.log(`\n[微信] ✓ 已登录：ilink 用户 ${record.ilinkUserId}，bot ${record.ilinkBotId || "?"}，接口 ${record.apiBase}，botToken ${record.botToken.length} 字符（已写入 ${AUTH_PATH}，权限 0600）`);
+        console.log(`\n[微信] ✓ 已登录：ilink 用户 ${record.ilinkUserId}，bot ${record.ilinkBotId}，接口 ${record.apiBase}，botToken ${record.botToken.length} 字符（已写入 ${AUTH_PATH}，权限 0600）`);
         console.log(`[微信] 把这个用户填进 .env 的 MASTER_WECHAT=${record.ilinkUserId} 才算主人；改完重启鱼`);
         process.exit(0);
       } else if (status.status === "expired") {

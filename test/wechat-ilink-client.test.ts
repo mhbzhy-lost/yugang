@@ -13,6 +13,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   aesEcbPaddedSize,
   decodeIlinkAesKey,
@@ -21,10 +22,11 @@ import {
   generateWechatUin,
   signUploadFileKey,
 } from "../src/adapters/wechat/ilink-crypto.ts";
-import { IlinkStateStore, type IlinkAuthRecord } from "../src/adapters/wechat/ilink-state.ts";
+import { CONTEXT_TOKEN_MAX, IlinkStateStore, type IlinkAuthRecord } from "../src/adapters/wechat/ilink-state.ts";
 import {
   IlinkApiError,
   IlinkClient,
+  IlinkTimeoutError,
   IlinkTokenInvalidError,
   type IlinkGetUpdatesResponse,
   type IlinkOutboundMessage,
@@ -394,4 +396,121 @@ test("getUpdates 客户端超时按长轮询正常返回空响应（不再抛 Ab
   assert.equal(resp.ret, 0);
   assert.deepEqual(resp.msgs, []);
   assert.equal(resp.getUpdatesBuf, "buf-keep");
+});
+
+// ───────────────────────── 修复回归（阶段 ③ code-review） ─────────────────────────
+
+test("parseAuthRecord / saveAuth：ilinkBotId 为空的凭据不算已登录、也不许落盘", () => {
+  const dir = tempDir();
+  const authPath = join(dir, "auth.json");
+  try {
+    writeFileSync(authPath, JSON.stringify({ wechat: { botToken: "tok", ilinkBotId: "", ilinkUserId: "wx_u1", apiBase: API_BASE, updatedAt: 1 } }));
+    assert.equal(new IlinkStateStore({ authPath }).loadAuth(), undefined, "空 ilinkBotId 不得被判为已登录");
+    writeFileSync(authPath, JSON.stringify({ wechat: { botToken: "", ilinkBotId: "bot_1@im.bot", ilinkUserId: "wx_u1", apiBase: API_BASE, updatedAt: 1 } }));
+    assert.equal(new IlinkStateStore({ authPath }).loadAuth(), undefined, "空 botToken 同样不算");
+    const store = new IlinkStateStore({ authPath });
+    const before = readFileSync(authPath, "utf8");
+    assert.throws(
+      () => store.saveAuth({ botToken: "tok", ilinkBotId: "", ilinkUserId: "wx_u1", apiBase: API_BASE, updatedAt: 2 }),
+      /凭据不完整/,
+      "saveAuth 对空 ilinkBotId fail closed",
+    );
+    assert.equal(readFileSync(authPath, "utf8"), before, "拒写不碰文件");
+    store.saveAuth({ botToken: "tok", ilinkBotId: "bot_1@im.bot", ilinkUserId: "wx_u1", apiBase: API_BASE, updatedAt: 3 });
+    assert.equal(store.loadAuth()?.ilinkBotId, "bot_1@im.bot", "完整凭据照常");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // 登录脚本：服务端确认登录却不给 ilink_bot_id 时拒绝落盘（源码守卫，脚本本身 process.exit 不可单测）
+  const loginSrc = readFileSync(fileURLToPath(new URL("../scripts/wechat-login.ts", import.meta.url)), "utf8");
+  assert.match(loginSrc, /if \(botId\.length === 0\) \{[\s\S]*?process\.exit\(1\);/);
+});
+
+test("contextTokens 缓存封顶 200 个对端：超出淘汰最久未续签的，续签会刷新新旧", () => {
+  const dir = tempDir();
+  const store = new IlinkStateStore({ authPath: join(dir, "auth.json"), statePath: join(dir, "state.json") });
+  try {
+    for (let i = 0; i < CONTEXT_TOKEN_MAX; i++) store.setContextToken(`wechat:private:wx_${i}`, `ctx_${i}`);
+    assert.equal(Object.keys(store.loadState().contextTokens).length, CONTEXT_TOKEN_MAX, "刚好到上限全部保留");
+    // 续签 wx_0：挪到最近；再新增一个对端 → 淘汰的是 wx_1 而不是 wx_0
+    store.setContextToken("wechat:private:wx_0", "ctx_0_renewed");
+    store.setContextToken("wechat:private:wx_new", "ctx_new");
+    const tokens = store.loadState().contextTokens;
+    assert.equal(Object.keys(tokens).length, CONTEXT_TOKEN_MAX);
+    assert.equal(tokens["wechat:private:wx_0"], "ctx_0_renewed", "刚续签的不淘汰");
+    assert.equal(tokens["wechat:private:wx_1"], undefined, "最久未续签的被淘汰");
+    assert.equal(tokens["wechat:private:wx_new"], "ctx_new");
+    // 陌生人不断新增对端：state.json 的键数恒 ≤ 200
+    for (let i = 0; i < 1_000; i++) store.setContextToken(`wechat:private:stranger_${i}`, `s_${i}`);
+    const after = store.loadState().contextTokens;
+    assert.ok(Object.keys(after).length <= CONTEXT_TOKEN_MAX);
+    assert.equal(after["wechat:private:stranger_999"], "s_999");
+    // 旧 state 超限（手工写入 300 条）加载时同样裁到上限
+    const manual = { getUpdatesBuf: "", contextTokens: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, `v${i}`])) };
+    writeFileSync(join(dir, "state.json"), JSON.stringify(manual));
+    const trimmed = store.loadState().contextTokens;
+    assert.equal(Object.keys(trimmed).length, CONTEXT_TOKEN_MAX);
+    assert.equal(trimmed["k299"], "v299", "保留最近写入的");
+    assert.equal(trimmed["k0"], undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("getUploadUrl / getTypingTicket / sendTyping 遇 -14 同样抛 IlinkTokenInvalidError（不管 -14 出现在哪个接口）", async () => {
+  const cases: Array<[string, (client: IlinkClient) => Promise<unknown>]> = [
+    ["getuploadurl", (client) => client.getUploadUrl({ filekey: "fk", mediaType: 1, toUserId: "wx_u1", rawSize: 1, rawFileMd5: "md5", fileSize: 16, aesKeyHex: "00".repeat(16), noNeedThumb: true })],
+    ["getconfig", (client) => client.getTypingTicket("wx_u1", "ctx_1")],
+    ["sendtyping", (client) => client.sendTyping("wx_u1", "tt-1", 1)],
+  ];
+  for (const [label, call] of cases) {
+    const { client } = clientWith([{ body: `{"ret":-14,"errcode":-14,"errmsg":"session timeout"}` }]);
+    await assert.rejects(call(client), (error: unknown) => error instanceof IlinkTokenInvalidError, `${label} 遇 -14 应抛 IlinkTokenInvalidError`);
+  }
+  // 只带 ret=-14（无 errcode）也认
+  const { client } = clientWith([{ body: `{"ret":-14}` }]);
+  await assert.rejects(client.getTypingTicket("wx_u1"), IlinkTokenInvalidError);
+});
+
+/** fetch 立即给出响应头，但响应体一直挂起、直到 signal 中止才出错（模拟半开流）。 */
+function hangingBodyFetch(onSignal: (signal: AbortSignal | null | undefined) => void): typeof fetch {
+  return ((_input: unknown, init?: RequestInit) => {
+    const signal = init?.signal;
+    onSignal(signal);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")), { once: true });
+      },
+    });
+    return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "application/json" } }));
+  }) as typeof fetch;
+}
+
+test("响应体读取期间仍受超时约束：头到了体没完，到点照样 IlinkTimeoutError 而不是挂死", async () => {
+  let seen: AbortSignal | null | undefined;
+  const client = new IlinkClient({ apiBase: API_BASE, botToken: TOKEN, fetch: hangingBodyFetch((signal) => { seen = signal; }), timeoutMs: 15 });
+  const outcome = await Promise.race([
+    client.sendMessage({ toUserId: "wx_u1", items: [{ type: 1, textItem: { text: "hi" } }] }).then(
+      () => "resolved",
+      (error: unknown) => (error instanceof IlinkTimeoutError ? "timeout" : `other:${String(error)}`),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve("hung"), 1_000)),
+  ]);
+  assert.equal(outcome, "timeout", "体读取挂起时超时必须打断它");
+  assert.equal(seen?.aborted, true, "超时要真正 abort 底层 signal（否则连接半开泄漏）");
+});
+
+test("响应体读取期间仍受外部 AbortSignal 约束：停机 / 取消能打断半开流的长轮询", async () => {
+  const controller = new AbortController();
+  const client = new IlinkClient({ apiBase: API_BASE, botToken: TOKEN, fetch: hangingBodyFetch(() => {}), longPollTimeoutMs: 60_000 });
+  const pending = client.getUpdates("buf", controller.signal).then(
+    () => "resolved",
+    (error: unknown) => `rejected:${error instanceof Error ? error.name : String(error)}`,
+  );
+  // 等响应头到达、响应体开始挂起，再从外部停机：修复前 fetch 一 resolve 就拆掉了 abort 桥，
+  // controller.abort 传不到响应体读取，getupdates 会永远挂着（outcome 停在 hung）
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  controller.abort();
+  const outcome = await Promise.race([pending, new Promise((resolve) => setTimeout(() => resolve("hung"), 1_000))]);
+  assert.notEqual(outcome, "hung");
 });

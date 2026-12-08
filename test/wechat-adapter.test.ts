@@ -713,3 +713,82 @@ test("IlinkTokenInvalidError 在发送途中出现也进入冷却：下一条发
     h.dispose();
   }
 });
+
+// ───────────────────────── 修复回归（阶段 ③ code-review） ─────────────────────────
+
+test("游标在整批消息处理完之后才落盘：处理中途停机时游标不前进（重启重拉同批，不永久丢消息）", async () => {
+  // 第一批两条：处理第一条时停机 → 第二条没处理 → 游标必须还停在旧值，下次启动服务端会重给这一批
+  const h = harness(deliverOnce([inboundWire({ message_id: 1, context_token: "ctx_1" }), inboundWire({ message_id: 2, context_token: "ctx_2" })]));
+  try {
+    const received: number[] = [];
+    let stopped = false;
+    h.transport.onMessage((message) => {
+      received.push(Number(message.messageId));
+      if (!stopped) {
+        stopped = true;
+        void h.transport.stop();
+      }
+    });
+    await h.transport.start();
+    await until(() => stopped);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(received, [1], "停机后同批剩余消息不再处理");
+    assert.equal(h.state.loadState().getUpdatesBuf, "", "整批没处理完就不落盘游标（修复前这里已是 buf-1，第二条永久丢）");
+    assert.equal(h.transport.isConnected(), false);
+  } finally {
+    await h.transport.stop();
+    h.dispose();
+  }
+});
+
+test("sendImage 在 getuploadurl 遇 -14：进入冷却、不再发 sendmessage，下一条发送 notSent", async () => {
+  const h = harness((call, init) => {
+    if (isGetUpdates(call)) return hangUntilAbort(init);
+    if (call.url.endsWith("/ilink/bot/getuploadurl")) return json({ ret: -14, errcode: -14, errmsg: "session timeout" });
+    return json({ ret: 0 }, 404);
+  });
+  try {
+    await h.transport.start();
+    assert.equal(h.transport.isConnected(), true);
+    const file = join(h.mediaRoot, "out.png");
+    writeFileSync(file, IMAGE_PLAIN);
+    await assert.rejects(h.transport.sendImage("wechat:private:wx_u1", file), (error: unknown) => {
+      assert.ok(isSendFailure(error));
+      assert.equal(error.notSent, true, "一条都没送出 → notSent（drain 丢队首）");
+      assert.equal(error.message.includes(TOKEN), false);
+      return true;
+    });
+    assert.equal(h.transport.isConnected(), false, "-14 进入 1h 冷却");
+    assert.equal(h.calls.filter((call) => call.url.endsWith("/ilink/bot/sendmessage")).length, 0, "getuploadurl 已 -14 就不再白发 sendmessage");
+    await assert.rejects(h.transport.sendText("wechat:private:wx_u1", ["三"]), (error: unknown) => {
+      assert.ok(isSendFailure(error));
+      assert.equal(error.notSent, true);
+      return true;
+    });
+  } finally {
+    await h.transport.stop();
+    h.dispose();
+  }
+});
+
+test("getconfig（正在输入提示）遇 -14：立即冷却并中断本次发送，不再白发 sendtyping / sendmessage", async () => {
+  const h = harness((call, init) => {
+    if (isGetUpdates(call)) return hangUntilAbort(init);
+    if (call.url.endsWith("/ilink/bot/getconfig")) return json({ ret: -14, errcode: -14, errmsg: "session timeout" });
+    return json({ ret: 0 });
+  });
+  try {
+    await h.transport.start();
+    await assert.rejects(h.transport.sendText("wechat:private:wx_u1", ["在吗"]), (error: unknown) => {
+      assert.ok(isSendFailure(error));
+      assert.equal(error.notSent, true);
+      return true;
+    });
+    assert.equal(h.transport.isConnected(), false);
+    assert.equal(h.calls.filter((call) => call.url.endsWith("/ilink/bot/sendtyping")).length, 0);
+    assert.equal(h.calls.filter((call) => call.url.endsWith("/ilink/bot/sendmessage")).length, 0);
+  } finally {
+    await h.transport.stop();
+    h.dispose();
+  }
+});
