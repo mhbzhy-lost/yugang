@@ -11,8 +11,10 @@
  * 身份闸是双重的（二者缺一即以 tool 错误拒绝，群内轮一律拒绝）：
  *   1. 触发者 = 主人：与 fs / restart 同源，机械判 triggerOf 的 userId（../fs-shared.ts）；
  *   2. 会话 = 主人私聊：chatKeyOf（FishOptions → packageDeps 接线）解析当前会话的原始 chatKey，
- *      必须等于 qq:private:<master>。chatKeyOf 缺失时无法机械判定，同样拒绝（fail closed）。
- * 无 MASTER_QQ 配置时 factory 返回 undefined，由注册方跳过（不进工具面）。
+ *      必须是该平台主人的私聊（qq:private:<MASTER_QQ> / wechat:private:<MASTER_WECHAT>）。
+ *      chatKeyOf 缺失时无法机械判定，同样拒绝（fail closed）。
+ * 主人按平台配置（masters，兼容旧单字符串 master = QQ 主人）；没有任何主人配置时 factory 返回 undefined，
+ * 由注册方跳过（不进工具面）。
  * 全部操作打审计日志（一行一条进进程控制台，与 fs 工具组同风格）。
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
@@ -29,7 +31,7 @@ import { probeFishModel } from "../../model/probe.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import { FISH_CONFIG_PATH, MODELS_CONFIG_PATH } from "../../paths.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { assertTriggeredByMaster, type SnapshotApi } from "../fs-shared.ts";
+import { assertTriggeredByMaster, hasAnyMasterConfigured, isMasterPrivateConversation, type SnapshotApi } from "../fs-shared.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface ConfigArgs {
@@ -55,7 +57,7 @@ function show(value: unknown): string {
 
 /** 主人闸是硬前提：无主人配置时 factory 返回 undefined，由注册方跳过（不进工具面）。 */
 export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
-  if (!deps.master) return undefined;
+  if (!hasAnyMasterConfigured(deps)) return undefined;
   const p = deps.prompts;
   const fishConfigPath = FISH_CONFIG_PATH;
   const modelsPath = resolve(deps.modelsPath ?? MODELS_CONFIG_PATH);
@@ -64,8 +66,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
   /** 双重身份闸：触发者 = 主人，且当前会话 = 主人私聊；群内轮与无法判定的轮一律拒绝。 */
   async function assertMasterPrivateRound(api: SnapshotApi, context: unknown): Promise<void> {
     await assertTriggeredByMaster(deps, api as never, context, lockedMessage);
-    const chatKey = deps.chatKeyOf?.(String(api.conversationId));
-    if (chatKey !== `qq:private:${deps.master}`) throw new Error(lockedMessage);
+    if (!isMasterPrivateConversation(deps, String(api.conversationId))) throw new Error(lockedMessage);
   }
 
   function effectLabel(effect: FishConfigFieldSpec["effect"]): string {

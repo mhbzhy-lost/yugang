@@ -9,6 +9,8 @@
 import type { Models } from "@earendil-works/pi-ai";
 import type { AnyTask, ConversationId, ToolRegistration } from "@earendil-works/pi-durable";
 import type { PromptSet } from "../prompt/index.ts";
+import type { MasterMap } from "../channel/address.ts";
+import type { AdapterCapabilities } from "../channel/types.ts";
 import type { DrawRemoteConfig } from "../fish-config.ts";
 import type { runDrawRemote } from "../media/draw-remote/index.ts";
 import type { SlangLookupResult, SlangQueryInput } from "../slang/types.ts";
@@ -38,7 +40,8 @@ export interface RoundTrigger {
   mentionsBot: boolean;
   /** 本轮触发是否是回复某条消息：是则强制引用以保持回复链可读性。 */
   reply?: boolean;
-  userId?: number;
+  /** 触发者 id：QQ 为协议原样的 number，跨平台为 string（身份闸比较时统一 String() 化）。 */
+  userId?: string | number;
   /** 缺省 = answer（legacy 轮全部 answer）。 */
   kind?: RoundKind;
   /** 本轮注入窗口的消息 id 集合（[m:…] 锚点里的数字）；T4 消费。 */
@@ -146,8 +149,12 @@ export interface ToolPackageDeps {
   geminiSearch?: import("../external/x-search.ts").GeminiSearchConfig;
   /** search 成功返回非空结果后的通用只读观察回调（异常隔离，不影响工具主返回）。 */
   onSearchSuccess?: (event: SearchSuccessEvent) => void;
-  /** 主人 QQ：主人专属工具的身份闸；缺省则这些 factory 返回 undefined。 */
+  /** 主人 QQ（旧形态）：主人专属工具的身份闸；等价于 masters: { qq }。缺省且无 masters 时这些 factory 返回 undefined。 */
   master?: string;
+  /** 各平台主人账号（多平台形态）：执行期按会话平台取主人号（isMasterUser），QQ 主人号在微信会话不算主人。 */
+  masters?: MasterMap;
+  /** 会话的平台能力声明（经 registry 的 capabilitiesOf 透传）：react 等工具对能力为 false 的会话显式拒绝，不调宿主实现。 */
+  capabilitiesOf?: (conversationId: string) => AdapterCapabilities | undefined;
   /** config/models.json 路径；config 工具写回 models 角色表时用。 */
   modelsPath?: string;
   /** conversationId → 原始 chatKey（不带人格后缀）；config 工具用它判定「会话为主人私聊」，缺省时 fail closed。 */

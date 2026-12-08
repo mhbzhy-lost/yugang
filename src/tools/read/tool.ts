@@ -12,7 +12,7 @@ import { extname, isAbsolute, resolve } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { assertTriggeredByMaster, audited, BIN_EXT, ensureSandRoot, fenceReadablePath, READ_CAP, resolveReadable, SAND_ROOT } from "../fs-shared.ts";
+import { assertTriggeredByMaster, audited, BIN_EXT, ensureSandRoot, fenceReadablePath, hasAnyMasterConfigured, READ_CAP, resolveReadable, SAND_ROOT } from "../fs-shared.ts";
 import { REPO_ROOT } from "../../paths.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
@@ -24,7 +24,7 @@ interface ReadArgs {
 
 /** 主人闸是硬前提：无主人配置时 factory 返回 undefined，由注册方跳过（不进工具面）。 */
 export function createReadTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
-  if (!deps.master) return undefined;
+  if (!hasAnyMasterConfigured(deps)) return undefined;
   const p = deps.prompts;
   ensureSandRoot();
   const root = REPO_ROOT;

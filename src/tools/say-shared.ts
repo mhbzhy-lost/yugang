@@ -27,13 +27,13 @@ export interface OutboundPayload {
   voice?: string;
   /** 是否引用（quoteMsgId 命中窗口 / 旧 quote:true 兼容时置位；emit 层四条件之一）。 */
   quote: boolean;
-  /** 主动 @ 的 QQ 号（已去重的纯数字，出口层验过身份与群成员）；只挂在第一条文本（或唯一一条附件消息）上。 */
+  /** 主动 @ 的用户 id（已去重的平台用户 id，出口层验过群成员身份；QQ 为号码串）；只挂在第一条文本（或唯一一条附件消息）上。 */
   mentions?: string[];
   at: number;
   /** 幂等键：重放时用同一个，发送侧据此去重。 */
   key: string;
-  /** 引用目标的消息 id：缺省钉在本轮触发消息上（宿主 submit 时绑定，引用不串到别人的
-   *  消息）；quoteMsgId 命中本轮窗口时是模型点名的窗口消息 id。 */
+  /** 引用目标的消息 id（平台无关，字符串；历史记录里可能仍是 number，发送侧统一 String() 化）：缺省钉在本轮触发消息上
+   *  （宿主 submit 时绑定，引用不串到别人的消息）；quoteMsgId 命中本轮窗口时是模型点名的窗口消息 id。 */
   quoteId?: number | string;
   /** 本轮触发是否@了鱼：被@必引用，出口层兜底。 */
   quoteForce?: boolean;
@@ -94,9 +94,11 @@ export async function resolveSayContext(api: SayApi, deps: ToolPackageDeps, cont
 }
 
 /**
- * 主动 @ 的机械校验：去重 → 禁 all/非数字 → 群成员核对，任何一环缺失都
+ * 主动 @ 的机械校验：去重 → 禁 all / 非法 id → 群成员核对，任何一环缺失都
  * fail closed（文案来自 prompt/messages.md）。身份闸已退役（2026-11-21 主人裁定）：
  * 任何轮型都可 @ 当前群真实成员。语音工具没有 mentions 参数，不经过这里。
+ * id 平台无关：QQ 为号码串、微信为 ilink 用户串，合法性只看「非空、无空白、长度合理」，
+ * 真正的闸是群成员名单（groupMembersOf / membersOf 同源）的 userId 集合。
  */
 export async function assertMentions(
   deps: ToolPackageDeps,
@@ -104,20 +106,20 @@ export async function assertMentions(
   trigger: SayRound["trigger"],
   mentions: readonly string[],
 ): Promise<void> {
-  const list = [...new Set(mentions.map((qq) => qq.trim()))];
+  const list = [...new Set(mentions.map((id) => id.trim()))];
   if (list.length === 0) return;
   if (list.includes("all")) throw new Error(deps.prompts.messages["say_mention_all"] ?? "say_mention_all");
-  if (list.some((qq) => !/^\d+$/.test(qq))) {
+  if (list.some((id) => id.length === 0 || id.length > 64 || /\s/.test(id))) {
     throw new Error(deps.prompts.messages["say_mention_bad"] ?? "say_mention_bad");
   }
   if (list.length > 3) throw new Error(deps.prompts.messages["say_mention_too_many"] ?? "say_mention_too_many");
-  // 群成员名单核对（拿不到名单拒）
+  // 群成员名单核对（拿不到名单拒）；名单 userId 为字符串，比较前统一字符串化
   const members = deps.membersOf ? await deps.membersOf(String(api.conversationId)) : undefined;
   if (!members || members.length === 0) {
     throw new Error(deps.prompts.messages["say_mention_members_missing"] ?? "say_mention_members_missing");
   }
-  const known = new Set(members.map((member) => member.userId));
-  const missing = list.filter((qq) => !known.has(qq));
+  const known = new Set(members.map((member) => String(member.userId)));
+  const missing = list.filter((id) => !known.has(id));
   if (missing.length > 0) {
     throw new Error(renderTemplate(deps.prompts.messages["say_mention_not_member"] ?? "", { userIds: missing.join("、") }));
   }
@@ -139,6 +141,8 @@ export function resolveQuoteArg(
   quoteMsgId: unknown,
   legacyQuote: unknown,
 ): { quote: boolean; quoteId?: number | string } {
+  // 模型点名的 quoteMsgId 一律按字符串比对（[m:…] 锚点就是字符串）；锚点 messageId 保留原类型
+  // （QQ 协议给 number、微信给 string），平台适配器在发送边界统一 String() 化。
   const raw = (typeof quoteMsgId === "string" ? quoteMsgId : quoteMsgId == null ? "" : String(quoteMsgId)).trim();
   const id = raw.startsWith("[m:") && raw.endsWith("]") ? raw.slice(3, -1).trim() : raw;
   if (id.length > 0) {

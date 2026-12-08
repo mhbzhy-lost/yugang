@@ -38,12 +38,14 @@ import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
 import { parseEvalCommand, runEvalCommand, type EvalCommandDeps } from "./eval.ts";
 import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, type AdminCommandDeps } from "./admin.ts";
+import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 
 export type CommandBypass = ReturnType<typeof splitBypass> | null | undefined;
 
 export interface CommandHandlerDeps extends EvalCommandDeps, MemoryCommandDeps, AdminCommandDeps {
-  /** MASTER_QQ：身份闸唯一来源（执行期每次比较）。 */
-  master: string;
+  /** 主人账号：身份闸唯一来源（执行期每次比较）。旧形态为 MASTER_QQ 单字符串（视作 QQ 主人）；
+   *  多平台传 MasterMap，按消息所在平台取主人号（QQ 主人号在微信会话不算主人）。 */
+  master: string | MasterMap;
   /** DRAW_GROUPS 白名单群号：非主人仅在这些群可用 /draw。 */
   drawGroups: ReadonlySet<string>;
   /** 取（或创建）某个群的当前人格会话：机械回执的落点。 */
@@ -160,13 +162,14 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     // ① 非 `/` 且非 /meta（/meta 可带 [图片 ...] 占位符前缀）：放行
     const isMetaCmd = isMetaCommand(msg.text);
     if (!msg.text.startsWith("/") && !isMetaCmd) return null;
-    const isMaster = String(msg.userId) === deps.master;
+    // 主人判定按消息所在平台取号（isMasterUserOn）：平台无法判定时只在恰好配了一个平台的主人时回退比对
+    const isMaster = isMasterUserOn(deps.master, platformOfChatKey(msg.chatKey), msg.userId);
     const fish = deps.getFish();
 
     // ② 非主人 /评（master 判定之前，T6 决策 11）：群内回 eval_rejected；私聊非主人静默
     //   （返回 null 落回闸前链路，gate 对陌生人私聊零回应，不违反私聊硬约束）
     if (!isMaster && (msg.text === "/评" || msg.text.startsWith("/评 "))) {
-      if (!msg.chatKey.startsWith("qq:group:")) return null;
+      if (!isGroupChatKey(msg.chatKey)) return null;
       const conv = await deps.conversationFor(msg.chatKey);
       const rejected = fish.prompts.messages["eval_rejected"] ?? "";
       await fish.enqueue(conv.id, {
@@ -189,7 +192,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       const conv = await deps.conversationFor(msg.chatKey);
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
       const cmdKey = String(msg.messageId ?? Date.now());
-      const sessionKey = msg.chatKey.startsWith("qq:group:") ? `${msg.chatKey}:${msg.userId}` : msg.chatKey;
+      const sessionKey = isGroupChatKey(msg.chatKey) ? `${msg.chatKey}:${msg.userId}` : msg.chatKey;
       const drawResult = await (deps.runLocalDraw ?? runLocalDrawCommand)(
         { ...drawDepsOf(deps, conv, cmdKey, "cmd-draw", new Set<string>()), prompts: fish.prompts, store: deps.getLocalDrawStore() },
         { chatKey: msg.chatKey, sessionKey, command: drawCommand, bypass: toLocalDrawBypass(bypass) },

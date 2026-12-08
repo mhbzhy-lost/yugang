@@ -28,6 +28,7 @@ import {
   type PendingMemoryEntry,
 } from "../memory/index.ts";
 import { privateMemoryKeyOf } from "../memory/scope.ts";
+import { isPrivateChatKey } from "../channel/address.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { ChatsDoc, MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
@@ -150,8 +151,9 @@ export function installMemoryAdmin(state: FishBase & { harness: Harness }): Memo
 
   async function memoryCommandReply(chatKey: string, command: MemoryCommand, preparation?: MemoryApprovalPreparation): Promise<string> {
     const messages = prompts.messages;
-    // 群内 /记忆 一律只回引导语：无任何副作用（不预选、不过滤、不列部分内容）
-    if (chatKey.startsWith("qq:group:")) return messages["cmd_memory_group"] ?? "";
+    // 群内 /记忆 一律只回引导语：无任何副作用（不预选、不过滤、不列部分内容）；
+    // 非私聊（任意平台的群 / worker / 非法键）同样只回引导语（fail closed）
+    if (!isPrivateChatKey(chatKey)) return messages["cmd_memory_group"] ?? "";
     if (command.kind === "usage") return messages["cmd_memory_usage"] ?? "";
 
     // fact id → 原文：公共 doc + 该人格全部私有 doc；详情和总览共用一次请求内缓存。

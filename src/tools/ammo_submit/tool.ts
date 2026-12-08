@@ -5,8 +5,8 @@
  *   1. worker 轮：轮上下文（LiveDoc 的 run.inputs[0] → triggerOf）带 kind="worker" 且携带
  *      workerRun（runKey/maxPicks/ttlHours，宿主起作业轮时定格）；
  *   2. 主人私聊手动逛轮：主人私聊的普通 answer 轮携带 manualAmmoRun（同形，每轮现读配置），
- *      放行前二次机械核对 deps.master + deps.chatKeyOf(api.conversationId) 确为
- *      qq:private:<master> 且轮类型 answer——仅凭 trigger 里的字段不够，当前会话本身
+ *      放行前二次机械核对主人映射 + deps.chatKeyOf(api.conversationId) 确为该平台主人私聊
+ *      （qq:private:<MASTER_QQ> / wechat:private:<MASTER_WECHAT>）且轮类型 answer——仅凭 trigger 里的字段不够，当前会话本身
  *      必须就是主人私聊；无法判定（deps 缺失）同样拒绝。
  * 群聊、陌生私聊、无上下文的轮一律拒绝。
  * 宿主核验链：BV 形（isValidBvid）→ summary 清洗（sanitizeExternalText ≤60）
@@ -24,6 +24,7 @@ import { AMMO_TOPICS, ExternalAmmoDoc, applyAmmoSubmit, isAmmoTopic } from "../.
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { isMasterPrivateConversation } from "../fs-shared.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface AmmoSubmitArgs {
@@ -64,11 +65,11 @@ export function createAmmoSubmitTool(
       const manualRun = trigger?.kind === "answer" ? trigger.manualAmmoRun : undefined;
       let run: { runKey: string; maxPicks: number; ttlHours: number } | undefined = workerRun;
       if (run === undefined && manualRun !== undefined) {
-        // 2) 手动入口的二次机械身份闸：当前会话本身必须就是主人私聊（chatKeyOf 与 deps.master
-        //    同源核对）。仅凭 trigger 携带的字段不够——群聊/陌生私聊轮即使被异常钉上
-        //    manualAmmoRun 也在这里拦死；deps.master / chatKeyOf 缺失时无法机械判定，同样拒绝。
-        const chatKey = deps.chatKeyOf?.(String(api.conversationId));
-        if (!deps.master || chatKey !== `qq:private:${deps.master}`) {
+        // 2) 手动入口的二次机械身份闸：当前会话本身必须就是主人私聊（chatKeyOf 与主人映射按平台
+        //    同源核对，见 fs-shared isMasterPrivateConversation）。仅凭 trigger 携带的字段不够——
+        //    群聊/陌生私聊轮即使被异常钉上 manualAmmoRun 也在这里拦死；主人 / chatKeyOf 缺失时
+        //    无法机械判定，同样拒绝。
+        if (!isMasterPrivateConversation(deps, String(api.conversationId))) {
           throw new Error(messages["ammo_submit_not_worker"] ?? "ammo_submit_not_worker");
         }
         run = manualRun;

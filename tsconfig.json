@@ -24,5 +24,8 @@
     "test/qq-adapter.test.ts",
     "test/wechat-*.test.ts",
     "test/multiplatform-*.test.ts"
-  ]
+  ],
+  // channel-core-coupling 穿过 compact / tools 等存量闭包（strict 历史告警尚未清理），运行时由 node --test 覆盖，
+  // 不进类型检查根集合；其余 channel-* 测试只依赖 src/channel/ 与 src/adapters/ 的干净闭包。
+  "exclude": ["test/channel-core-coupling.test.ts"]
 }

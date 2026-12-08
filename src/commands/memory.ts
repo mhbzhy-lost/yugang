@@ -8,6 +8,7 @@ import type { Fish } from "../harness.ts";
 import type { IncomingMessage } from "../qq/onebot.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import type { MemoryApprovalPreparation, MemoryCommand } from "../memory/index.ts";
+import { isPrivateChatKey } from "../channel/address.ts";
 
 export interface MemoryCommandDeps {
   /** 懒取值：fish 要到 bootRuntime 才赋值，装配期不能解引用。 */
@@ -20,9 +21,9 @@ export interface MemoryCommandDeps {
 
 export async function runMemoryCommand(deps: MemoryCommandDeps, msg: IncomingMessage, cmd: MemoryCommand): Promise<string> {
   const fish = deps.getFish();
-  // 公共批准先过 AI 脱敏（仅私聊通道；群内 /记忆 无副作用，照旧只回引导语）。
+  // 公共批准先过 AI 脱敏（仅私聊通道，任意平台；群内 /记忆 无副作用，照旧只回引导语）。
   // 准备结果不写 pending，随命令进入最终事务；失败 fail closed，直接回错误文案。
-  if (cmd.kind === "approve" && cmd.track === "公共" && !msg.chatKey.startsWith("qq:group:")) {
+  if (cmd.kind === "approve" && cmd.track === "公共" && isPrivateChatKey(msg.chatKey)) {
     const prepared = await deps.publicizePendingForApproval(cmd.id);
     if (prepared.status === "failed") {
       return renderTemplate(fish.prompts.messages["cmd_memory_publicize_failed"] ?? "", { id: cmd.id });

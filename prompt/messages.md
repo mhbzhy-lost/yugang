@@ -59,6 +59,9 @@ say_silent: 这一轮是收图用的，不用说话
 say_link_not_allowed: 这个链接不是你这轮工具结果里出现过的（{{url}}），不要自己编链接；要看某个视频就先用 video 打开，链接会由它返回
 busy_reply: 正在忙，稍等一下再叫我
 
+# 平台能力显式拒绝（多平台）：会话所在平台没有该能力时以工具错误返回，不静默降级、不拖出 TypeError
+platform_unsupported_react: 这个平台不支持贴表情回应，这次没贴，也不要再试
+
 # fs 工具共用（read / grep / tree / write）的拒绝文案
 fs_locked: 这些工具只在主人让你动手改自己时可用
 fs_outside: 路径不在可读范围内（仓库或 /tmp/yugang）

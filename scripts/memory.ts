@@ -46,6 +46,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { loadFishModels } from "../src/model/config.ts";
 import { createFishModels } from "../src/model/models.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
+import { isPrivateChatKey } from "../src/channel/address.ts";
 import { DEFAULT_PERSONA_KEY, memoryKeyOf, privateMemoryKeyOf } from "../src/memory/scope.ts";
 import { approvePending, rejectPending, deleteFactById, effectivePendingPatch, findPendingSelection, fingerprintPatch, hasFact, MemoryApprovalAbort, pendingItemHasReplacement, pendingItems, summarizePatch, summarizePendingItem, formatAgeShort, signalsSuffix, publicizePatch, type MemoryApprovalPreparation, type MemoryState, type PendingMemoryState } from "../src/memory/index.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../src/store.ts";
@@ -459,7 +460,7 @@ if (rawDeleteId !== undefined) {
         for (const entry of entries) {
           // 建议轨道只看来源：私聊来的最小可见面默认私有，群聊来的公共也合理（最终由主人定）；
           // signal 标签（T11）是机械重算的计数：已知人物/事实冲突
-          const suggest = entry.originChatKey.startsWith("qq:private:") ? "私有" : "公共或私有";
+          const suggest = isPrivateChatKey(entry.originChatKey ?? "") ? "私有" : "公共或私有";
           const items = pendingItems(entry);
           console.log(`  [${entry.id}] ${entry.originChatKey || "（无来源）"} · ${formatAgeShort(Date.now() - entry.at)}前 · 剩余 ${items.length} 项 · ${summarizePatch(effectivePendingPatch(entry))}${signalsSuffix(entry.signals)} · 建议 ${suggest}`);
           for (const item of items) {

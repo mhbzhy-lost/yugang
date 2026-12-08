@@ -6,13 +6,14 @@
  *
  * 可读范围 = 仓库工作区 + /tmp/yugang（鱼的草稿区）；write 只能写 /tmp/yugang——仓库与本机配置的
  * 文件（含 config/models.json）由专门的管理工具改，不提供通用写入能力。
- * .env、config/auth.json、.git/、node_modules/、.trash/、.pi/、var/cliproxyapi/、var/browser-profiles/ 一律硬封禁。全部操作打审计日志。
+ * .env、config/auth.json、.git/、node_modules/、.trash/、.pi/、var/cliproxyapi/、var/browser-profiles/、var/wechat/ 一律硬封禁。全部操作打审计日志。
  */
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { BROWSER_PROFILES_ROOT, REPO_ROOT } from "../paths.ts";
-import type { ToolPackageDeps } from "./types.ts";
+import { isMasterPrivateChat, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
+import type { RoundTrigger, ToolPackageDeps } from "./types.ts";
 
 export const READ_CAP = 32_000;
 export const WRITE_CAP = 1_000_000;
@@ -22,7 +23,8 @@ export const BIN_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic
 export const SAND_ROOT = resolve("/tmp", "yugang");
 
 const BLOCKED_REPO_PREFIXES: readonly string[] = (() => {
-  const prefixes = [join("var", "cliproxyapi"), join("var", "browser-profiles")];
+  // var/cliproxyapi：订阅制渠道凭据；var/browser-profiles：浏览器登录态；var/wechat：微信 iLink 游标与 context_token
+  const prefixes = [join("var", "cliproxyapi"), join("var", "browser-profiles"), join("var", "wechat")];
   const relProfiles = relative(REPO_ROOT, BROWSER_PROFILES_ROOT);
   if (
     relProfiles !== "" &&
@@ -190,12 +192,36 @@ export interface SnapshotApi {
   snapshot: (doc: unknown, id: string, context: unknown) => Promise<unknown>;
 }
 
+/** 主人身份闸依赖的最小 deps 面：旧 master 字符串 / 多平台 masters 二选一，chatKeyOf 决定会话平台。 */
+export type MasterGateDeps = Pick<ToolPackageDeps, "master" | "masters" | "chatKeyOf" | "triggerOf">;
+
+/** 归一化后的主人映射：多平台形态优先，旧单字符串视作 QQ 主人。 */
+export function mastersOf(gate: { master?: string; masters?: MasterMap }): MasterMap {
+  return gate.masters ?? (gate.master !== undefined && gate.master !== "" ? { qq: gate.master } : {});
+}
+
 /**
- * 主人身份闸：本轮触发消息的 userId 必须是主人，机械判定，群友注入文本造不出别人的触发身份。
+ * 触发者是否主人（多平台全链路统一口径）：会话平台由 chatKeyOf(conversationId) 解析，
+ * 按该平台主人号严格比对；平台不可判定时只在恰好配了一个平台的主人时按它比对，否则 false。
+ */
+export function isTriggeredByMaster(gate: MasterGateDeps, conversationId: string, trigger: RoundTrigger | undefined): boolean {
+  if (trigger === undefined || trigger.userId === undefined) return false;
+  const chatKey = gate.chatKeyOf?.(conversationId);
+  return isMasterUserOn(mastersOf(gate), chatKey === undefined ? undefined : platformOfChatKey(chatKey), trigger.userId);
+}
+
+/** 会话是否主人私聊（config / ammo_submit 等「仅主人私聊」工具的二次核对，fail closed）。 */
+export function isMasterPrivateConversation(gate: MasterGateDeps, conversationId: string): boolean {
+  const chatKey = gate.chatKeyOf?.(conversationId);
+  return chatKey !== undefined && isMasterPrivateChat(mastersOf(gate), chatKey);
+}
+
+/**
+ * 主人身份闸：本轮触发消息的 userId 必须是该会话平台的主人，机械判定，群友注入文本造不出别人的触发身份。
  * lockedMessage 由调用方从 prompts.messages["fs_locked"] 取（key 缺省时退化成 key 名）。
  */
 export async function assertTriggeredByMaster(
-  gate: Pick<ToolPackageDeps, "master" | "triggerOf">,
+  gate: MasterGateDeps,
   api: SnapshotApi,
   context: unknown,
   lockedMessage: string,
@@ -205,5 +231,10 @@ export async function assertTriggeredByMaster(
     | undefined;
   const round = live?.run?.inputs?.[0];
   const trigger = round !== undefined ? gate.triggerOf?.(round) : undefined;
-  if (!gate.master || !trigger || String(trigger.userId) !== gate.master) throw new Error(lockedMessage);
+  if (!isTriggeredByMaster(gate, api.conversationId, trigger)) throw new Error(lockedMessage);
+}
+
+/** 是否配置了任一平台的主人（主人专属工具的注册闸）：多平台 masters 优先，旧单字符串视作 QQ 主人。 */
+export function hasAnyMasterConfigured(deps: { master?: string; masters?: MasterMap }): boolean {
+  return Object.values(mastersOf(deps)).length > 0;
 }

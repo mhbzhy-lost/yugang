@@ -1,5 +1,10 @@
-/** QQ 视频的宿主登记簿：协议来源与会话已见索引持久化，读取权限按轮固定。 */
+/**
+ * 入站视频的宿主登记簿：协议来源与会话已见索引持久化，读取权限按轮固定。
+ * 目录按会话键的平台分组：存量 QQ 群保持裸群号目录（<root>/<群号>/，零迁移），其他平台用
+ * `<platform>_<sanitizedId>`（id 里目录不安全的字符压成 _，杜绝路径穿越）；只有群会话登记视频。
+ */
 import { randomUUID } from "node:crypto";
+import { parseChatAddress } from "../channel/address.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { downloadQqVideo } from "./video-download.ts";
@@ -34,8 +39,15 @@ export class InboundVideoStore {
   constructor(mediaRoot: string) { this.root = resolve(mediaRoot, "inbound-video"); }
 
   #group(chatKey: string): string {
-    if (!/^qq:group:\d+$/.test(chatKey)) throw new Error("video_source_invalid");
-    return chatKey.slice(9);
+    const address = parseChatAddress(chatKey);
+    if (address === undefined || address.kind !== "group") throw new Error("video_source_invalid");
+    if (address.platform === "qq") {
+      if (!/^\d+$/.test(address.id)) throw new Error("video_source_invalid");
+      return address.id;
+    }
+    const sanitized = address.id.replace(/[^A-Za-z0-9_@-]/g, "_").slice(0, 64);
+    if (sanitized.length === 0) throw new Error("video_source_invalid");
+    return `${address.platform}_${sanitized}`;
   }
   #path(chatKey: string, name: string): string {
     const path = join(this.root, this.#group(chatKey), name);
@@ -142,14 +154,15 @@ export class InboundVideoStore {
   }
   clear(round: string): void { this.#rounds.delete(round); }
   async download(conversationId: string, round: string, ref: string, directory: string,
-    refresh: (source: QqVideoSource, groupId: number, signal?: AbortSignal) => Promise<string>, signal?: AbortSignal): Promise<{ file: string; name: string }> {
+    /** refresh 由宿主经适配器实现：按会话键所在平台把协议来源记录换回可下载 URL（QQ 为 videoUrl）。 */
+    refresh: (source: QqVideoSource, chatKey: string, signal?: AbortSignal) => Promise<string>, signal?: AbortSignal): Promise<{ file: string; name: string }> {
     signal?.throwIfAborted();
     const scope = this.#rounds.get(round);
     if (!scope || scope.conversationId !== conversationId || !scope.refs.has(ref)) throw new Error("video_ref_denied");
     const source = this.resolve(scope.chatKey, ref);
     if (!source) throw new Error("video_ref_expired");
     if (source.size && source.size > QQ_VIDEO_MAX_BYTES) throw new Error("video_too_large");
-    const url = await refresh(source, Number(this.#group(scope.chatKey)), signal);
+    const url = await refresh(source, scope.chatKey, signal);
     signal?.throwIfAborted();
     const file = join(directory, "source.video");
     await downloadQqVideo(url, file, QQ_VIDEO_MAX_BYTES, signal);

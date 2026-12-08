@@ -17,6 +17,8 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { WatchDoc, type WatchedPerson } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { hasAnyMasterConfigured, isTriggeredByMaster, mastersOf } from "../fs-shared.ts";
+import { isMasterUserOn, platformOfChatKey } from "../../channel/address.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface WatchArgs {
@@ -28,7 +30,7 @@ interface WatchArgs {
 
 /** 主人闸是硬前提：无主人配置时 factory 返回 undefined，由注册方跳过（不进工具面）。 */
 export function createWatchTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
-  if (!deps.master) return undefined;
+  if (!hasAnyMasterConfigured(deps)) return undefined;
 
   /** 把该会话最新名单整份推给宿主（随机门、命中注入与主动 @ 闸都要知道谁是特别关注）。 */
   async function notify(
@@ -52,7 +54,7 @@ export function createWatchTool(manifest: ToolManifest, deps: ToolPackageDeps): 
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
       const round = live?.run?.inputs?.[0];
       const triggered = round !== undefined ? deps.triggerOf?.(round) : undefined;
-      if (!deps.master || String(triggered?.userId ?? "") !== deps.master) {
+      if (!isTriggeredByMaster(deps, String(api.conversationId), triggered)) {
         throw new Error(deps.prompts.messages["watch_no_master"] ?? "watch_no_master");
       }
 
@@ -96,7 +98,8 @@ export function createWatchTool(manifest: ToolManifest, deps: ToolPackageDeps): 
 
       // 主人不入特别关注名单（F9）：主人是「你主人」，名单只收群友；装载侧 applyWatched
       // 还会再滤一次（双保险）。文案 key 在中心 prompt/messages.md（终审 #8 key 化）
-      if (userId === deps.master) {
+      const chatKey = deps.chatKeyOf?.(String(api.conversationId));
+      if (isMasterUserOn(mastersOf(deps), chatKey === undefined ? undefined : platformOfChatKey(chatKey), userId)) {
         throw new Error(deps.prompts.messages["watch_is_master"] ?? "watch_is_master");
       }
 

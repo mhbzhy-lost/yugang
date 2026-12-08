@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PromptSet } from "../prompt/index.ts";
+import { normalizeMasters, type MasterMap } from "../channel/address.ts";
 import { ComfyBusy, comfyUrl as normalizeComfyUrl, execGraph, runExclusive, type DrawStage } from "../tools/draw/engine.ts";
 import type { DrawBackend, DrawWorkingVariant } from "../tools/draw/backends/types.ts";
 import {
@@ -55,14 +56,16 @@ export function scrubRecentMessageFromMaps<T extends RecentScrubEntry>(
 
 const RESET_TOKENS = new Set(["reset", "重置", "新图", "清空"]);
 
-/** 主人（MASTER_QQ）或 DRAW_GROUPS 白名单内的群成员才有权使用 /draw 机械命令。 */
+/** 主人（任一平台的主人号；/draw 机械命令不带会话平台维度）或 DRAW_GROUPS 白名单内的群成员才有权使用 /draw 机械命令。
+ *  master 兼容旧单字符串（视作 QQ 主人）；groups 是 QQ 群号白名单（本期微信群聊不可用）。 */
 export function drawCommandAllowed(
   userId: unknown,
   groupId: unknown,
-  master: string,
+  master: string | MasterMap,
   groups: readonly string[],
 ): boolean {
-  if (master && String(userId ?? "") === master) return true;
+  const id = String(userId ?? "");
+  if (id && Object.values(normalizeMasters(master)).some((candidate) => candidate === id)) return true;
   const gid = String(groupId ?? "");
   return Boolean(gid) && groups.includes(gid);
 }

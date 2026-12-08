@@ -98,6 +98,23 @@ export function isMasterUser(masters: MasterMap | string | undefined, platform: 
   return master !== undefined && String(userId) === master;
 }
 
+/** 会话键所在平台（先剥人格后缀）；非法键返回 undefined，调用方据此 fail closed 或走单平台回退。 */
+export function platformOfChatKey(chatKey: string): PlatformId | undefined {
+  return parseChatAddress(chatKey)?.platform;
+}
+
+/**
+ * 触发者是否主人（工具执行期身份闸的统一口径）：
+ * - 会话平台可判定：按该平台主人号严格比对（平台隔离）；
+ * - 平台不可判定（旧接线 / 测试夹具没给 chatKeyOf）：只在恰好配置了一个平台的主人时按该主人比对，
+ *   配了多个平台或一个都没配一律 false（fail closed，不猜平台）。
+ */
+export function isMasterUserOn(masters: MasterMap | string | undefined, platform: PlatformId | undefined, userId: string | number): boolean {
+  if (platform !== undefined) return isMasterUser(masters, platform, userId);
+  const entries = Object.values(normalizeMasters(masters));
+  return entries.length === 1 && String(userId) === entries[0];
+}
+
 /** 私聊会话是否主人私聊：只认该平台的主人号；群聊 / 非法键恒 false。 */
 export function isMasterPrivateChat(masters: MasterMap | string | undefined, chatKey: string): boolean {
   const address = parseChatAddress(chatKey);

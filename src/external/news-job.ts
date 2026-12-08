@@ -1,5 +1,6 @@
 /** 可注入的新闻备料状态机：调度、恢复、硬截止与机械发布共用同一条路径。 */
 import type { NewsCandidateInput } from "./news-broadcast.ts";
+import { parseChatAddress } from "../channel/address.ts";
 import type { NewsTopicFeed } from "./news-client.ts";
 import {
   NEWS_MAX_ATTEMPTS,
@@ -284,9 +285,12 @@ export function createNewsJob(deps: NewsJobDeps) {
 
   return {
     async start(slot: string, date: string, chatKey: string, preparationMinutes: number): Promise<void> {
-      const key = newsRunKeyOf(date, chatKey.slice("qq:group:".length));
+      // 新闻播报本期保持 QQ 群专属：targetGroup = 会话键里的 QQ 群号（parseChatAddress 取 id，不再硬切前缀）
+      const targetGroup = parseChatAddress(chatKey)?.id;
+      if (targetGroup === undefined) throw new Error(`新闻会话键非法：${chatKey}`);
+      const key = newsRunKeyOf(date, targetGroup);
       if (active.has(key)) return;
-      const prior = await deps.store.read(date, chatKey.slice("qq:group:".length));
+      const prior = await deps.store.read(date, targetGroup);
       if (prior) {
         if (prior.state === "done" || prior.state === "failed") {
           deps.log(`新闻跳过 ${key}（已 ${prior.state}）`);
@@ -299,7 +303,7 @@ export function createNewsJob(deps: NewsJobDeps) {
       const scheduledStartAt = newsScheduledStartAt(date, slot, deps.now());
       const run: NewsRunRecord = {
         localDay: date,
-        targetGroup: chatKey.slice("qq:group:".length),
+        targetGroup,
         state: "preparing",
         scheduledStartAt,
         startedAt: deps.now(),

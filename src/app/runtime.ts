@@ -29,6 +29,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { ConversationBusy, type Conversation, type ConversationId, type EntryId, type SettledSubmissionRecord } from "@earendil-works/pi-durable";
 import { openFish, type Fish, type GroupProfile } from "../harness.ts";
 import { OneBot, orderByArrival, type IncomingMessage, type OneBotSendFailure } from "../qq/onebot.ts";
+import { parseChatAddress } from "../channel/address.ts";
 import { DEFAULT_PERSONA_NAME, personaOf, pickVoice } from "../qq/voice-route.ts";
 import { createGate, type GateDecision } from "../qq/gate.ts";
 import { isCurfewAt } from "../qq/curfew.ts";
@@ -671,7 +672,7 @@ export async function bootRuntime(): Promise<void> {
   triggerOf: (roundId) => triggerOf.get(String(roundId)),
   downloadVideo: (conversationId, roundId, ref, directory, signal) => {
     if (!onebot.videos) throw new Error("video_ref_denied");
-    return onebot.videos.download(conversationId, roundId, ref, directory, (source, group, abort) => onebot.videoUrl(source, group, abort), signal);
+    return onebot.videos.download(conversationId, roundId, ref, directory, (source, chatKey, abort) => onebot.videoUrl(source, Number(parseChatAddress(chatKey)?.id), abort), signal);
   },
   silentOf: (roundId) => triggerOf.get(String(roundId))?.kind === "news",
   newsPrepare: (input) => prepareNewsFromTool(input),

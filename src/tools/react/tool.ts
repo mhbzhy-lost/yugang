@@ -40,6 +40,11 @@ export function createReactTool(manifest: ToolManifest, deps: ToolPackageDeps): 
       const emoji = args.emoji.trim();
       const ts = now();
 
+      // 平台能力闸（fail closed，拒绝不静默）：会话所在平台没有表情回应能力（如微信）时直接以工具错误
+      // 返回，绝不调用宿主 react（否则会在适配器里拖出 TypeError）；文案键在 prompt/messages.md。
+      if (deps.capabilitiesOf?.(String(api.conversationId))?.react === false) {
+        throw new Error(deps.prompts.messages["platform_unsupported_react"] ?? "platform_unsupported_react");
+      }
       if (!/^\d{1,6}$/.test(emoji)) {
         throw new Error(deps.prompts.messages["react_bad"] ?? "bad emoji");
       }

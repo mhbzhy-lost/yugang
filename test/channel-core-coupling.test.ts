@@ -1,0 +1,290 @@
+/**
+ * 核心业务层去 QQ 硬编码（Task 3）：记忆主体对齐、平台能力显式拒绝、多平台主人闸全链路、视频目录兼容。
+ *
+ * 这些模块原先把「主人 = 一个 QQ 号」「会话 = qq:group:<数字>」写死；改造后只配微信主人
+ * （MASTER_QQ 为空）时全部主人工具照常注册并按平台放行，QQ 主人号在微信会话不算主人，
+ * 能力缺失（如微信无表情回应）必须以工具错误显式拒绝而不是抛 TypeError。
+ *
+ * 说明：本测试穿过 compact / tools 等存量闭包（strict 历史告警尚未清理），故在 tsconfig 里排除于
+ * 类型检查根集合之外；运行时由 node --test 覆盖。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { LiveDoc } from "@earendil-works/pi-durable";
+import { buildShardRecallScope } from "../src/memory/scope.ts";
+import { renderMemoryTranscriptFromView } from "../src/compact.ts";
+import { createReactTool } from "../src/tools/react/tool.ts";
+import { createConfigTool } from "../src/tools/config/tool.ts";
+import { createWriteTool } from "../src/tools/write/tool.ts";
+import { createRestartTool } from "../src/tools/restart/tool.ts";
+import { createReadTool } from "../src/tools/read/tool.ts";
+import { createGrepTool } from "../src/tools/grep/tool.ts";
+import { createTreeTool } from "../src/tools/tree/tool.ts";
+import { createWatchTool } from "../src/tools/watch/tool.ts";
+import { createLookTool } from "../src/tools/look/tool.ts";
+import { createMemeImportTool } from "../src/tools/meme_import/tool.ts";
+import { createMemeAddTool } from "../src/tools/meme_add/tool.ts";
+import { resolveReadable, SAND_ROOT } from "../src/tools/fs-shared.ts";
+import { drawCommandAllowed } from "../src/commands/draw.ts";
+import { InboundVideoStore } from "../src/media/inbound-video.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import type { AdapterCapabilities } from "../src/channel/types.ts";
+
+const ctx = { span: () => ({}) } as never;
+const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
+const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
+
+const WECHAT_CAPABILITIES: AdapterCapabilities = {
+  groupChat: false,
+  privateChat: true,
+  react: false,
+  quote: false,
+  mention: false,
+  image: true,
+  voice: true,
+  video: false,
+  groupMembers: false,
+  poke: false,
+  forward: false,
+};
+
+function loadMergedManifests() {
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  return { prompts, manifests };
+}
+
+function masterApi(conversationId: string, round: unknown = "r1") {
+  return {
+    conversationId,
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+    commit: async () => undefined,
+  } as never;
+}
+
+test("记忆主体对齐：shard 召回与抽取按平台派生主体 id", () => {
+  const items = [
+    { userId: 10001, nickname: "阿蓝", text: "今天天气不错" },
+    { userId: "wx_u1", nickname: "小威", text: "[图片 inbound/a.png] 看这个" },
+  ];
+  const clean = (raw: string) => raw;
+  assert.deepEqual(buildShardRecallScope(items, clean).speakers, [
+    { subject: "qq:wx_u1", name: "小威" },
+    { subject: "qq:10001", name: "阿蓝" },
+  ], "缺省平台仍为 qq（向后兼容）");
+  const wechat = buildShardRecallScope(items, clean, "wechat");
+  assert.deepEqual(wechat.speakers, [
+    { subject: "wechat:wx_u1", name: "小威" },
+    { subject: "wechat:10001", name: "阿蓝" },
+  ]);
+  assert.equal(wechat.text, "今天天气不错\n看这个", "召回查询文本按尾部门槛拼接并剥掉媒体占位");
+
+  const view = (entries: unknown[]) => ({ entries }) as never;
+  const wechatTranscript = renderMemoryTranscriptFromView(view([
+    { kind: "fish.inbound", data: { chatKey: "wechat:private:wx_u1", userId: "wx_u1", nickname: "小威", text: "我叫小威" } },
+  ]));
+  assert.deepEqual(wechatTranscript.subjects, [{ subject: "wechat:wx_u1", name: "小威" }], "微信主体固定 wechat:<userId>，不落 name:昵称");
+  assert.match(wechatTranscript.transcript, /小威\(wechat:wx_u1\): 我叫小威/);
+
+  const qqNumeric = renderMemoryTranscriptFromView(view([
+    { kind: "fish.inbound", data: { chatKey: "qq:group:42", userId: "10001", nickname: "阿蓝", text: "大家好" } },
+  ]));
+  assert.deepEqual(qqNumeric.subjects, [{ subject: "qq:10001", name: "阿蓝" }], "QQ 数字号保留既有主体");
+  const qqNameFallback = renderMemoryTranscriptFromView(view([
+    { kind: "fish.inbound", data: { chatKey: "qq:group:42", userId: "abc", nickname: "游客", text: "大家好" } },
+  ]));
+  assert.deepEqual(qqNameFallback.subjects, [{ subject: "name:游客", name: "游客" }], "QQ 非数字 id 保留 name: 兜底");
+});
+
+test("能力显式拒绝：react 在 capabilities.react=false 时返回 platform_unsupported_react 且不调用宿主 react", async () => {
+  const { prompts, manifests } = loadMergedManifests();
+  let reactCalls = 0;
+  const deps = {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-react-")),
+    masters: { wechat: "wx_master" } as const,
+    triggerOf: () => ({ mentionsBot: true, messageId: "1", quoteIds: new Set(["1"]), userId: "wx_master" }),
+    capabilitiesOf: () => WECHAT_CAPABILITIES,
+    react: () => {
+      reactCalls += 1;
+    },
+  };
+  const react = createReactTool(manifests.get("react")!, deps as never);
+  assert.ok(react, "react 工具本身照常注册");
+  const unsupported = prompts.messages["platform_unsupported_react"] ?? "";
+  assert.ok(unsupported.length > 0, "文案键必须定义在 prompt/messages.md");
+  await assert.rejects(
+    () => react.execute({ emoji: "124" } as never, masterApi("conv-wechat"), ctx),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, unsupported, "错误文案 = messages[\"platform_unsupported_react\"]");
+      return true;
+    },
+  );
+  assert.equal(reactCalls, 0, "能力为 false 时绝不调用宿主 react");
+
+  // 能力为 true（或未声明）时照常委托
+  const enabled = createReactTool(manifests.get("react")!, {
+    ...deps,
+    capabilitiesOf: () => ({ ...WECHAT_CAPABILITIES, react: true }),
+  } as never)!;
+  await enabled.execute({ emoji: "124" } as never, masterApi("conv-qq"), ctx);
+  assert.equal(reactCalls, 1);
+  const undeclared = createReactTool(manifests.get("react")!, { ...deps, capabilitiesOf: undefined } as never)!;
+  await undeclared.execute({ emoji: "125" } as never, masterApi("conv-qq"), ctx);
+  assert.equal(reactCalls, 2, "未声明能力的会话保持既有行为");
+});
+
+test("多平台主人闸：只配微信主人时全部主人工具照常注册", () => {
+  const { prompts, manifests } = loadMergedManifests();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-master-"));
+  const base = {
+    prompts,
+    mediaRoot,
+    masters: { wechat: "wx_master" } as const,
+    triggerOf: () => ({ mentionsBot: false, userId: "wx_master" }),
+    chatKeyOf: () => "wechat:private:wx_master",
+  };
+  for (const [name, create] of [
+    ["watch", createWatchTool],
+    ["write", createWriteTool],
+    ["tree", createTreeTool],
+    ["config", createConfigTool],
+    ["grep", createGrepTool],
+    ["restart", createRestartTool],
+    ["read", createReadTool],
+    ["meme_import", createMemeImportTool],
+    ["meme_add", createMemeAddTool],
+    ["look", createLookTool],
+  ] as const) {
+    assert.ok(create(manifests.get(name)!, base as never), `${name} 在只有微信主人时也必须注册`);
+  }
+  const none = { ...base, masters: {} as Record<string, never> };
+  assert.equal(createWriteTool(manifests.get("write")!, none as never), undefined, "没有任何主人配置时不注册主人工具");
+  assert.equal(createReadTool(manifests.get("read")!, none as never), undefined);
+  assert.equal(createWatchTool(manifests.get("watch")!, none as never), undefined);
+});
+
+test("多平台主人闸：config / write / restart 对微信主人私聊放行，跨平台冒用与非主人拒绝", async () => {
+  const { prompts, manifests } = loadMergedManifests();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-gate-"));
+  const modelsPath = join(mediaRoot, "models.json");
+  writeFileSync(modelsPath, "{}");
+  const masters = { qq: "1001", wechat: "wx_master" };
+  const depsFor = (chatKey: string, userId: string | number) => ({
+    prompts,
+    mediaRoot,
+    modelsPath,
+    masters,
+    triggerOf: () => ({ mentionsBot: false, userId }),
+    chatKeyOf: () => chatKey,
+  });
+  // 工具抛出的是渲染后的文案（fs_locked / config_locked / watch_no_master 三个 key 之一）
+  const lockedTexts = [prompts.messages["fs_locked"], prompts.messages["config_locked"], prompts.messages["watch_no_master"]].filter((t): t is string => typeof t === "string");
+  const locked = (error: unknown): boolean => error instanceof Error && lockedTexts.some((text) => error.message.includes(text));
+
+  // 放行：微信主人在微信私聊
+  const config = createConfigTool(manifests.get("config")!, depsFor("wechat:private:wx_master", "wx_master") as never)!;
+  const read = await config.execute({ action: "read" } as never, masterApi("conv-wx"), ctx);
+  assert.ok(JSON.stringify(read).length > 0, "config read 对微信主人放行");
+  const write = createWriteTool(manifests.get("write")!, depsFor("wechat:private:wx_master", "wx_master") as never)!;
+  const scratch = `yg-wechat-master-${Date.now()}.txt`;
+  try {
+    await write.execute({ path: scratch, content: "ok" } as never, masterApi("conv-wx"), ctx);
+    assert.ok(existsSync(join(SAND_ROOT, scratch)), "write 对微信主人放行并落在草稿区");
+  } finally {
+    rmSync(join(SAND_ROOT, scratch), { force: true });
+  }
+
+  // 拒绝：QQ 主人号出现在微信会话（平台隔离）
+  for (const [create, manifest, action] of [
+    [createConfigTool, "config", { action: "read" }],
+    [createWriteTool, "write", { path: "x.txt", content: "x" }],
+    [createRestartTool, "restart", {}],
+    [createReadTool, "read", { path: "package.json" }],
+    [createWatchTool, "watch", { action: "list" }],
+  ] as const) {
+    const tool = create(manifests.get(manifest)!, depsFor("wechat:private:1001", "1001") as never)!;
+    await assert.rejects(() => tool.execute(action as never, masterApi("conv-impersonate"), ctx), locked, `${manifest} 拒绝 QQ 主人号冒用微信会话`);
+  }
+
+  // 拒绝：微信群聊——config 连主人也拒（只认主人私聊）；write / restart / watch 对非主人触发拒绝
+  const configGroup = createConfigTool(manifests.get("config")!, depsFor("wechat:group:room_1", "wx_master") as never)!;
+  await assert.rejects(() => configGroup.execute({ action: "read" } as never, masterApi("conv-wx-group"), ctx), locked);
+  const writeStranger = createWriteTool(manifests.get("write")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
+  await assert.rejects(() => writeStranger.execute({ path: "x.txt", content: "x" } as never, masterApi("conv-wx-group"), ctx), locked);
+  const restartStranger = createRestartTool(manifests.get("restart")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
+  await assert.rejects(() => restartStranger.execute({} as never, masterApi("conv-wx-group"), ctx), locked);
+  const watchStranger = createWatchTool(manifests.get("watch")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
+  await assert.rejects(() => watchStranger.execute({ action: "list" } as never, masterApi("conv-wx-group"), ctx), locked);
+});
+
+test("drawCommandAllowed：任一平台主人放行、非主人按 QQ 群白名单", () => {
+  const masters = { qq: "1001", wechat: "wx_master" };
+  assert.equal(drawCommandAllowed("wx_master", undefined, masters, []), true, "微信主人放行");
+  assert.equal(drawCommandAllowed("wx_other", undefined, masters, []), false, "非主人不放行");
+  assert.equal(drawCommandAllowed("1001", undefined, masters, []), true, "QQ 主人放行");
+  assert.equal(drawCommandAllowed("2000", "42", masters, ["42"]), true, "QQ DRAW_GROUPS 白名单群成员放行");
+  assert.equal(drawCommandAllowed("2000", "43", masters, ["42"]), false);
+  assert.equal(drawCommandAllowed("1001", undefined, "1001", []), true, "旧形态单字符串仍可传");
+});
+
+test("read / grep / tree 对 var/wechat 返回越界拒绝（与 .env 同列硬封禁）", async () => {
+  const { prompts, manifests } = loadMergedManifests();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-block-"));
+  const varRoot = join(REPO_ROOT, "var");
+  const createdVar = !existsSync(varRoot);
+  mkdirSync(join(varRoot, "wechat"), { recursive: true });
+  writeFileSync(join(varRoot, "wechat", "state.json"), "{\"probe\":true}");
+  const deps = {
+    prompts,
+    mediaRoot,
+    masters: { wechat: "wx_master" } as const,
+    triggerOf: () => ({ mentionsBot: false, userId: "wx_master" }),
+    chatKeyOf: () => "wechat:private:wx_master",
+  };
+  try {
+    assert.equal(resolveReadable(REPO_ROOT, "var/wechat/state.json"), null, "fs 围栏直接拒绝");
+    assert.equal(resolveReadable(REPO_ROOT, "var/wechat"), null);
+    const read = createReadTool(manifests.get("read")!, deps as never)!;
+    assert.ok(prompts.messages["fs_outside"], "fs_outside 文案存在");
+    await assert.rejects(() => read.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), (error: unknown) => error instanceof Error && error.message.includes(prompts.messages["fs_outside"]!));
+    const tree = createTreeTool(manifests.get("tree")!, deps as never)!;
+    await assert.rejects(() => tree.execute({ path: "var/wechat" } as never, masterApi("c"), ctx), (error: unknown) => error instanceof Error && error.message.includes(prompts.messages["fs_outside"]!));
+    await assert.rejects(() => tree.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), (error: unknown) => error instanceof Error && error.message.includes(prompts.messages["fs_outside"]!));
+    const grep = createGrepTool(manifests.get("grep")!, deps as never)!;
+    const hit = await grep.execute({ pattern: "probe", path: "var/wechat" } as never, masterApi("c"), ctx).catch((error: unknown) => error);
+    assert.ok(!JSON.stringify(hit).includes("state.json"), "grep 搜不到 var/wechat");
+  } finally {
+    rmSync(join(varRoot, "wechat"), { recursive: true, force: true });
+    if (createdVar) rmSync(varRoot, { recursive: true, force: true });
+  }
+  assert.ok(readFileSync(join(REPO_ROOT, "src/tools/read/TOOL.md"), "utf8").includes("var/wechat"), "read TOOL.md 同步列出封禁");
+  assert.ok(readFileSync(join(REPO_ROOT, "src/tools/grep/TOOL.md"), "utf8").includes("var/wechat"), "grep TOOL.md 同步列出封禁");
+  assert.equal(SAND_ROOT, join("/tmp", "yugang"));
+});
+
+test("视频目录兼容：QQ 群保持裸群号目录，其他平台用 <platform>_<sanitizedId>", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-video-"));
+  const store = new InboundVideoStore(root);
+  const qq = store.register("qq:group:12345", { kind: "video", fileId: "f1", name: "a.mp4" });
+  assert.match(qq.ref, /^qqvideo:[a-f0-9-]{36}$/);
+  assert.ok(existsSync(join(root, "inbound-video", "12345")), "QQ 群目录保持裸群号");
+  const wechat = store.register("wechat:group:room_1", { kind: "video", fileId: "f2", name: "b.mp4" });
+  assert.ok(existsSync(join(root, "inbound-video", "wechat_room_1")), "其他平台目录带平台前缀");
+  assert.ok(!existsSync(join(root, "inbound-video", "room_1")));
+  assert.equal(store.resolve("wechat:group:room_1", wechat.ref)?.fileId, "f2");
+  assert.equal(store.resolve("wechat:group:room_1", qq.ref), undefined, "登记按会话隔离");
+  assert.throws(() => store.register("qq:group:1/../x", { kind: "video", fileId: "f3", name: "c.mp4" }), /video_source_invalid/);
+  assert.throws(() => store.register("worker:news", { kind: "video", fileId: "f3", name: "c.mp4" }), /video_source_invalid/);
+  assert.throws(() => store.register("wechat:private:wx_u1", { kind: "video", fileId: "f3", name: "c.mp4" }), /video_source_invalid/, "私聊不登记视频");
+});

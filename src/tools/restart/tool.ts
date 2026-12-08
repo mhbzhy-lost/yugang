@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { assertTriggeredByMaster } from "../fs-shared.ts";
+import { assertTriggeredByMaster, hasAnyMasterConfigured } from "../fs-shared.ts";
 import { DATA_HOME, REPO_ROOT } from "../../paths.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应（无参数）；运行时 Schema 只有 manifest 这一份。 */
@@ -22,7 +22,7 @@ interface RestartArgs {}
 
 /** 主人闸是硬前提：无主人配置时 factory 返回 undefined，由注册方跳过（不进工具面）。 */
 export function createRestartTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
-  if (!deps.master) return undefined;
+  if (!hasAnyMasterConfigured(deps)) return undefined;
   const root = REPO_ROOT;
   const doExit = (code: number): never => process.exit(code);
 

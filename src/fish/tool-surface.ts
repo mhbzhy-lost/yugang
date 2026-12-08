@@ -41,6 +41,9 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.xSearchProxy === undefined ? {} : { xSearchProxy: options.xSearchProxy }),
     ...(options.geminiSearch ? { geminiSearch: options.geminiSearch } : {}),
     ...(options.master === undefined ? {} : { master: options.master }),
+    // 多平台主人映射与平台能力声明：工具面按会话平台取主人号（平台隔离），能力为 false 的调用显式拒绝
+    ...(options.masters === undefined ? {} : { masters: options.masters }),
+    ...(options.capabilitiesOf ? { capabilitiesOf: options.capabilitiesOf } : {}),
     ...(options.modelsPath === undefined ? {} : { modelsPath: options.modelsPath }),
     ...(options.chatKeyOf ? { chatKeyOf: options.chatKeyOf } : {}),
     // 同一条链路两用：watch 校验关注对象、say_* 校验主动 @ 的目标

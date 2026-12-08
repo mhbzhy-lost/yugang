@@ -34,7 +34,7 @@ import { isQuoteForced, throwIfSayCancelled, type OutboundPayload } from "../say
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { fenceReadablePath } from "../fs-shared.ts";
+import { fenceReadablePath, isTriggeredByMaster } from "../fs-shared.ts";
 import { DATA_HOME } from "../../paths.ts";
 import { MEME_IMPORT_MAX, memeImportHas, memeImportLookLimit, memeImportLooked, memeImportLookedCount, memeImportMarkLooked } from "../meme_import/shared.ts";
 
@@ -125,7 +125,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       const round = live?.run?.inputs?.[0];
       const roundId = round === undefined ? undefined : String(round);
       const trigger = round === undefined ? undefined : deps.triggerOf?.(round);
-      const byMaster = deps.master !== undefined && deps.master !== "" && String(trigger?.userId ?? "") === deps.master;
+      const byMaster = isTriggeredByMaster(deps, String(api.conversationId), trigger);
 
       if (inInbox) {
         // 两道闸都是机械判定：主人与否看本轮触发，清单看当前 LiveDoc 的 round

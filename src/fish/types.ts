@@ -36,6 +36,7 @@ export const AGENT_MAX_TURNS = 16;
 export interface GroupProfile {
   groupId: string;
   count: number;
+  /** 该群所在平台的主人号（多平台：由宿主按会话平台从 MasterMap 取）。 */
   master: string;
   members: { nickname: string; userId: string }[];
 }
@@ -85,8 +86,12 @@ export interface FishOptions {
   modelsPath?: string;
   /** ComfyUI 环回隧道地址；给了才有本地画图。 */
   comfyUrl?: string;
-  /** 主人 QQ：fs/config/restart 自改工具的身份闸，给了才注册这些工具。 */
+  /** 主人 QQ（旧形态）：fs/config/restart 自改工具的身份闸，等价于 masters: { qq }。 */
   master?: string;
+  /** 各平台主人账号（多平台）：主人专属工具按会话平台取主人号； masters 与 master 都缺省则不注册这些工具。 */
+  masters?: import("../channel/address.ts").MasterMap;
+  /** 会话的平台能力声明（registry.capabilitiesOf 透传到工具面）：能力为 false 的调用显式拒绝。 */
+  capabilitiesOf?: (conversationId: string) => import("../channel/types.ts").AdapterCapabilities | undefined;
   /** submissionId → 本轮触发消息（轮类型 + quoteIds 窗口）；把回复引用绑在轮上，防串线。 */
   triggerOf?: (roundId: unknown) => RoundTrigger | undefined;
   /** QQ 附件读取窄接口，执行前绑定会话与轮级授权。 */
@@ -195,7 +200,7 @@ export interface FishOptions {
   /** draw 工具的云端专职画图 Agent（models.drawer）；省略时与 main 相同。 */
   drawerModel?: ModelRef;
   emit: (conversationId: ConversationId, payload: OutboundPayload) => void | SentMessageIds | Promise<void | SentMessageIds>;
-  /** 贴表情回应，只带表情编号；目标消息由本轮触发绑定（不取会话级 lastMessageId）。 */
+  /** 贴表情回应，只带表情编号；目标消息由本轮触发绑定（不取会话级 lastMessageId）；messageId 平台无关字符串。 */
   react: (conversationId: ConversationId, emoji: string, messageId?: number | string) => void | Promise<void>;
   now?: () => number;
 }

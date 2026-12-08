@@ -27,6 +27,7 @@ import { memeImportHas, memeImportLooked } from "../meme_import/shared.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { hasAnyMasterConfigured, isTriggeredByMaster } from "../fs-shared.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface MemeAddArgs {
@@ -37,7 +38,7 @@ interface MemeAddArgs {
 
 /** 主人闸是硬前提：无主人配置时 factory 返回 undefined，由注册方跳过（不进工具面）。 */
 export function createMemeAddTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
-  if (!deps.master) return undefined;
+  if (!hasAnyMasterConfigured(deps)) return undefined;
   const root = resolve(deps.mediaRoot);
   const maxBytes = deps.limits?.maxMediaBytes ?? DEFAULT_LIMITS.maxMediaBytes;
 
@@ -65,7 +66,7 @@ export function createMemeAddTool(manifest: ToolManifest, deps: ToolPackageDeps)
 
       const roundId = round === undefined ? undefined : String(round);
       const trigger = round !== undefined ? deps.triggerOf?.(round) : undefined;
-      const byMaster = deps.master !== "" && String(trigger?.userId ?? "") === deps.master;
+      const byMaster = isTriggeredByMaster(deps, String(api.conversationId), trigger);
 
       // 本地导入：主人 + 本轮 meme_import 清单 + 这一轮真的看过它，三条都要；动图豁免在这里不适用
       if (inInbox) {

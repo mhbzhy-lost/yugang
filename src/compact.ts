@@ -23,7 +23,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { renderTemplate, type PromptSet } from "./prompt/index.ts";
-import { renderMessageList, type ModelMessage } from "./qq/model-input.ts";
+import { renderMessageList, type ModelMessage } from "./channel/model-input.ts";
+import { parseChatAddress } from "./channel/address.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
 import { MEMORY_EVAL_KIND, MEMORY_INBOUND_KIND, type EvalEventData, type MemoryInbound } from "./memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "./memory/render.ts";
@@ -888,8 +889,10 @@ export interface MemoryTranscript {
  * 决策 11b——评价进抽取白名单、排除摘要。抽取器看到评价行后产出的任何候选照旧
  * 只进待审（savePendingMemories）；kind="feedback" 的 fact 仅由审批链机器装配（T7），
  * 不经抽取器。
+ * 主体 id 按 data.chatKey 所在平台派生：wechat 固定 `wechat:<userId>`（不落 name: 兜底），
+ * qq（及无会话键的旧 entry）保持既有数字 `qq:<号>` + `name:昵称` 兜底。
  */
-function renderMemoryTranscriptFromView(view: ContextView): MemoryTranscript {
+export function renderMemoryTranscriptFromView(view: ContextView): MemoryTranscript {
   const lines: string[] = [];
   const subjects = new Map<string, string>();
   const inboundTexts: string[] = [];
@@ -900,7 +903,10 @@ function renderMemoryTranscriptFromView(view: ContextView): MemoryTranscript {
         const text = typeof data?.text === "string" ? data.text.trim() : "";
         const nickname = typeof data?.nickname === "string" && data.nickname.trim() ? data.nickname.trim() : String(data?.userId ?? "");
         const userId = typeof data?.userId === "string" ? data.userId.trim() : "";
-        const subject = /^\d{4,12}$/.test(userId) ? `qq:${userId}` : `name:${nickname.slice(0, 20)}`;
+        const platform = typeof data?.chatKey === "string" ? parseChatAddress(data.chatKey)?.platform : undefined;
+        const subject = platform === "wechat" && userId
+          ? `wechat:${userId}`
+          : /^\d{4,12}$/.test(userId) ? `qq:${userId}` : `name:${nickname.slice(0, 20)}`;
         if (!subjects.has(subject)) subjects.set(subject, nickname);
         // 行首 [MM-DD]（T11）：lore 候选的首次出现时间锚点需要说话日期；拿不到可靠时间戳就不标
         if (text) {

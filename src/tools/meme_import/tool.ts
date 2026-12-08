@@ -22,6 +22,7 @@ import { inlineImageOfAsync } from "../../media/shrink-image.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { hasAnyMasterConfigured, isTriggeredByMaster } from "../fs-shared.ts";
 import { MEME_IMPORT_MAX, memeImportMarkLooked, registerMemeImportRound } from "./shared.ts";
 
 /** inline 模式每批登记（= 附图）张数：50 张一口气塞一轮太重，12 张一批 cursor 续。 */
@@ -34,7 +35,7 @@ interface MemeImportArgs {
 
 /** 主人闸是硬前提：无主人配置时 factory 返回 undefined，由注册方跳过（不进工具面）。 */
 export function createMemeImportTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
-  if (!deps.master) return undefined;
+  if (!hasAnyMasterConfigured(deps)) return undefined;
   const root = resolve(deps.mediaRoot);
   const inboxDir = join(root, "meme-inbox");
   const maxBytes = deps.limits?.maxMediaBytes ?? DEFAULT_LIMITS.maxMediaBytes;
@@ -48,7 +49,7 @@ export function createMemeImportTool(manifest: ToolManifest, deps: ToolPackageDe
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
       const round = live?.run?.inputs?.[0];
       const trigger = round !== undefined ? deps.triggerOf?.(round) : undefined;
-      const byMaster = deps.master !== "" && String(trigger?.userId ?? "") === deps.master;
+      const byMaster = isTriggeredByMaster(deps, String(api.conversationId), trigger);
       // 身份闸在代码里判定：不认模型自述的「主人让我收的」
       if (!byMaster || round === undefined) {
         throw new Error(deps.prompts.messages["meme_import_master"] ?? "meme_import_master");

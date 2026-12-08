@@ -9,6 +9,7 @@
  * 规范化成 memory doc key（=人格名，默认人格为「默认」）。一个人格在所有
  * 会话（各群、私聊）共享同一份记忆，不同人格互不可见。
  */
+import { formatSubjectId, type PlatformId } from "../channel/address.ts";
 
 /** 默认人格的 memory doc key（没有人格后缀的会话都用它）。 */
 export const DEFAULT_PERSONA_KEY = "默认";
@@ -60,16 +61,18 @@ export function buildRecallQueryText(parts: readonly (string | undefined)[]): st
   return codepoints.slice(-MEMORY_RECALL_QUERY_TAIL_CHARS).join("");
 }
 
-/** 为自由拍（ambient shard）构造 RoundScope：倒序去重取最多 5 名发言者 + 尾部清洗查询文本。 */
+/** 为自由拍（ambient shard）构造 RoundScope：倒序去重取最多 5 名发言者 + 尾部清洗查询文本。
+ *  主体 id 按会话平台派生（`qq:<号>` / `wechat:<id>`，formatSubjectId）；缺省 qq 兼容既有调用。 */
 export function buildShardRecallScope(
-  items: readonly { userId: number; nickname: string; text: string; quoted?: { text?: string } }[],
+  items: readonly { userId: string | number; nickname: string; text: string; quoted?: { text?: string } }[],
   cleanText: (raw: string) => string,
+  platform: PlatformId = "qq",
 ): RoundScope {
   const speakers: { subject: string; name: string }[] = [];
   const seen = new Set<string>();
   for (let i = items.length - 1; i >= 0 && speakers.length < 5; i--) {
     const item = items[i]!;
-    const subject = `qq:${item.userId}`;
+    const subject = formatSubjectId(platform, item.userId);
     if (seen.has(subject)) continue;
     seen.add(subject);
     speakers.push({ subject, name: item.nickname });

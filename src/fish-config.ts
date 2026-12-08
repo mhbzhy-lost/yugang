@@ -12,6 +12,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FISH_CONFIG_PATH } from "./paths.ts";
+import { parseChatAddress } from "./channel/address.ts";
 import { DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "./tools/draw/backends/ids.ts";
 
 /** 搭话模式标记（兼容 harness 的 runtime 裁剪）：next = 开窗两态；free = 自由活动模式
@@ -58,10 +59,17 @@ export interface EngageSettings {
   answerSenderHistorySize?: number;
 }
 
+/** byGroup 的键：QQ 群保持裸群号（存量配置零迁移）；其他平台为 `<platform>:<id>`（config 加载器校验键为纯数字群号，本期只会命中 QQ）。 */
+export function engageGroupOverrideKey(chatKey: string): string | undefined {
+  const address = parseChatAddress(chatKey);
+  if (address === undefined || address.kind !== "group") return undefined;
+  return address.platform === "qq" ? address.id : `${address.platform}:${address.id}`;
+}
+
 /** chatKey（含 #人格 后缀也认前缀）→ engage 参数：按群覆盖命中优先，未命中用全局缺省。 */
 export function engageSettingsOf(config: { engage: EngageConfig }, chatKey: string): EngageSettings {
-  const matched = /^qq:group:(\d+)/.exec(chatKey);
-  const override = matched !== null ? config.engage.byGroup?.[matched[1]!] : undefined;
+  const overrideKey = engageGroupOverrideKey(chatKey);
+  const override = overrideKey !== undefined ? config.engage.byGroup?.[overrideKey] : undefined;
   return {
     freeSeconds: override?.freeSeconds ?? config.engage.freeSeconds,
     freeBrowseChance: override?.freeBrowseChance ?? config.engage.freeBrowseChance,
