@@ -4,7 +4,8 @@ import { renderForwardAttachment, renderMessageList, renderQuotedOriginal, type 
 
 export interface OpenMessage {
   messageId?: number | string;
-  userId: number;
+  /** 发送者 id：QQ 为协议原样的 number，跨平台为 string（渲染时 String() 化）。 */
+  userId: string | number;
   nickname: string;
   text: string;
   /** 这一条在回复谁（渲染 [回复了m:id]）；批内与 injection 共用，缺省空。 */
@@ -48,8 +49,8 @@ export function backgroundTextOf(msg: IncomingMessage, messages: MessageTable): 
 export function renderOpenMessageList(
   items: readonly OpenMessage[],
   messages: MessageTable,
-  masterOf: (userId: number) => boolean,
-  watchedOf: (userId: number) => boolean,
+  masterOf: (userId: string | number) => boolean,
+  watchedOf: (userId: string | number) => boolean,
 ): string {
   const models: ModelMessage[] = items.map((item) => ({
     ...(item.messageId !== undefined ? { messageId: item.messageId } : {}),

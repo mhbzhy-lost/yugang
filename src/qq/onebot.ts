@@ -13,106 +13,13 @@ import { renderForwardAttachment, type ForwardAttachment, type ForwardChildMessa
 /** 入站图片下载超时（毫秒）：AbortSignal 覆盖连接与整个 body 读取，慢链接/挂死连接不会无限占用。 */
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 
-export interface OneBotSegment {
-  type: string;
-  data?: Record<string, unknown>;
-}
-
-export interface OneBotEvent {
-  post_type?: string;
-  notice_type?: string;
-  sub_type?: string;
-  message_type?: "group" | "private";
-  self_id?: number;
-  user_id?: number;
-  group_id?: number;
-  target_id?: number;
-  file?: { id?: string; name?: string; size?: number; busid?: number };
-  message_id?: number | string;
-  raw_message?: string;
-  message?: string | OneBotSegment[];
-  sender?: { nickname?: string; card?: string; role?: string };
-}
-
-export interface IncomingImage {
-  /** 相对 mediaRoot 的引用，进站文本里用 [图片 inbound/xxx.png] 标注。 */
-  ref: string;
-}
-
-/** QQ 分享卡片里我们要的那几个字段（小程序 com.tencent.miniapp_01 / structmsg 都覆盖）。 */
-export interface ShareCard {
-  /** 卡片主标题（B 站分享里通常是「哔哩哔哩」） */
-  title?: string;
-  /** 卡片正文（B 站分享里通常是视频标题/简介） */
-  desc?: string;
-  /** 真正能打开的链接：优先 qqdocurl（b23.tv 短链），其次 jumpUrl / url */
-  url?: string;
-  /** 缩略图 */
-  preview?: string;
-}
-
-/** 一处 @ 在入站消息里的结构化形态；兼容字段（mentionsBot / atOthers）仍保留给老消费方。 */
-export interface IncomingMention {
-  /** @ 的 QQ 号；@全体成员 时是 "all"。 */
-  qq: string;
-  /** 显示名：能拿到就用名片/昵称，拿不到就是 QQ 号；@全体成员 固定「全体成员」。 */
-  name: string;
-  /** bot = 鱼自己；other = 别人；all = @全体成员（不是点名鱼）。 */
-  kind: "bot" | "other" | "all";
-}
-
-export type IncomingMessage = {
-  chatKey: string; // qq:group:<id> | qq:private:<id>
-  groupId?: number;
-  userId: number;
-  nickname: string;
-  text: string;
-  mentionsBot: boolean;
-  /** 所有 @ 目标的结构化形态（含 @鱼 与 @全体）；判定仍只认 mentionsBot。 */
-  mentions?: IncomingMention[];
-  /** 收到这条消息帧时分配的单调序号；入站补充是异步的，消费侧按它恢复收到顺序。 */
-  arrivalSeq?: number;
-  /** 消息里 @ 了别人（或 @全体）的 QQ 号；与 mentionsBot 互不排斥，用来防「把别人的话当叫自己」。 */
-  atOthers?: string[];
-  /** 与 atOthers 对齐的显示名（群里查到的名片/昵称）；查不到时是 QQ 号。 */
-  atOtherNames?: string[];
-  messageId?: number | string;
-  /** 已落盘的图片引用；进站文本里也会带 [图片 inbound/xxx.png]。 */
-  images: IncomingImage[];
-  /** 协议产生的附件引用，不能从普通正文反推。 */
-  videos?: VideoAttachment[];
-  videoSegments?: OneBotSegment[];
-  /** 收消息时临时用来下载的原始段，处理完就清空。 */
-  imageSegments: OneBotSegment[];
-  /** reply 段引用的消息 id；#onFrame 据此水合结构化 quoted（不再替换文本占位），
-   * id 本身保留给 debounce 算 quoteFromReply（回复轮挂引用）。 */
-  replyIds: string[];
-  /** forward 段的合集 id；不清空——gate 要用它把无 @ 的自带合集零成本拒掉。 */
-  forwardIds?: string[];
-  /** 结构化的当前消息合集；展开内容不进入 text。 */
-  forward?: ForwardAttachment;
-  /** 结构化的直接引用；引用原文不进入 text。 */
-  quoted?: QuotedMessage;
-  /** 这条消息是否「引用了一条合并转发合集且 @ 了鱼」——只有这种组合才展开被引合集；
-   *  单纯的引用在闸上按非 @ 消息处理（主人定案 2026-11-04：看合集得 @）。 */
-  repliedForward?: boolean;
-  /** 分享卡片（小程序 / 结构化分享）；文本里留 [卡片#N] 占位，由宿主按 prompt 文案渲染。 */
-  cards?: ShareCard[];
-  /** 纯媒体消息形态（next 的积压/shard 过滤消费，legacy 不看）：正文只剩图片占位且带图。
- *  gif = 纯 GIF（交给静默收图轮），image = 纯图片无文字；解析层就能判，不依赖异步下载。 */
-  mediaOnly?: "gif" | "image";
-};
-
-export interface SendOptions {
-  quote?: number | string;
-  /**
-   * 主动 @ 的 QQ 号：只挂在第一条文本上（顺序 quote → at → text）。
-   * 号码合法性、身份闸与群成员校验都在出口层（say_*）做完，这里只负责拼段。
-   */
-  mentions?: readonly string[];
-  /** 每条之间的抖动延迟，由宿主决定，模型管不着。 */
-  delayMs?: () => number;
-}
+/**
+ * OneBot v11 的纯类型（事件帧 / 消息段 / 入站消息 / 发送选项 / 发送失败）已抽到叶模块 ./types.ts，
+ * 字段与平台无关的 src/channel/types.ts 逐一对齐（IncomingMessage 是 ChannelMessage 的 QQ 形态）；
+ * 这里原样 re-export，既有导入路径不变。
+ */
+import type { IncomingImage, IncomingMention, IncomingMessage, OneBotEvent, OneBotSegment, OneBotSendFailure, SendOptions, ShareCard } from "./types.ts";
+export type { IncomingImage, IncomingMention, IncomingMessage, OneBotEvent, OneBotSegment, OneBotSendFailure, SendOptions, ShareCard } from "./types.ts";
 
 /** OneBot 客户端选项：出站配速与逐条发送回调（宿主在构造时接线）。 */
 export interface OneBotOptions {
@@ -141,11 +48,6 @@ export interface OneBotOptions {
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
-}
-
-/** 发送中途失败：已成功发出的 QQ 消息 id 挂在 sentIds 上（部分失败只记成功条，/评 定位链路消费）。 */
-export interface OneBotSendFailure extends Error {
-  sentIds?: (number | string)[];
 }
 
 /** send_group_msg 响应里的实际 message_id（OneBot v11：data.message_id）；拿不到返回 undefined。 */
@@ -1219,25 +1121,8 @@ function parseCqSegments(raw: string): OneBotSegment[] {
   return out;
 }
 
-/**
- * 消费侧排序：按 arrivalSeq 升序重排；没有 arrivalSeq 的旧构造（fixture / 外部构造）
- * 原地不动，保留既有顺序。入站补充（查名片/下头像/拉合集）是异步的，
- * 处理完成顺序可能与收到顺序相反，流水必须按收到顺序给模型看。
- */
-export function orderByArrival<T extends { arrivalSeq?: number }>(items: readonly T[]): T[] {
-  const slots = items
-    .map((item, index) => ({ item, index }))
-    .filter((slot) => slot.item.arrivalSeq !== undefined);
-  const result = [...items];
-  if (slots.length < 2) return result;
-  const ordered = slots
-    .slice()
-    .sort((a, b) => (a.item.arrivalSeq ?? 0) - (b.item.arrivalSeq ?? 0) || a.index - b.index)
-    .map((slot) => slot.item);
-  // 只回填原本有 seq 的槽位：缺失的条目留在原位置，不会被挤走
-  for (const [position, slot] of slots.entries()) result[slot.index] = ordered[position];
-  return result;
-}
+/** 消费侧按 arrivalSeq 恢复收到顺序：实现已上提到平台无关层（src/channel/types.ts），这里保留既有导入路径。 */
+export { orderByArrival } from "../channel/types.ts";
 
 /**
  * 把正文里的 `@号码` 补成 `@昵称(号码)`。
