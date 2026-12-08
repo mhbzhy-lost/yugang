@@ -44,8 +44,8 @@ export interface ExtractOptions {
   signal?: AbortSignal;
 }
 
-/** 主体格式：QQ 号或受控长度的 name: 昵称。 */
-const SUBJECT_RE = /^(qq:\d{4,12}|name:[^\s:]{1,20})$/;
+/** 主体格式：`qq:<号>`、`wechat:<ilink 用户 id>`（多平台：与会话键 id 同口径，不含空白 / `#` / `:`，与 formatSubjectId 对齐）或受控长度的 `name:` 昵称。 */
+const SUBJECT_RE = /^(qq:\d{4,12}|wechat:[^\s:#]{1,64}|name:[^\s:]{1,20})$/;
 const FACT_ID_RE = /^f-[a-z0-9]{12,}$/;
 const FACT_SOURCES: readonly FactSource[] = ["stated", "observed", "reported"];
 const LORE_KINDS = ["word", "meme", "rule"] as const;

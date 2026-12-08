@@ -27,5 +27,8 @@
   ],
   // channel-core-coupling 穿过 compact / tools 等存量闭包（strict 历史告警尚未清理），运行时由 node --test 覆盖，
   // 不进类型检查根集合；其余 channel-* 测试只依赖 src/channel/ 与 src/adapters/ 的干净闭包。
-  "exclude": ["test/channel-core-coupling.test.ts"]
+  // multiplatform-concurrent 是 QQ+微信并发端到端验收（openFish + drain + 记忆抽取/召回），必然穿过
+  // src/harness.ts / compact.ts / memory/extract.ts / store.ts 同一批存量闭包（Ruling 见多平台 ledger），
+  // 同样只由 node --test 覆盖；src/adapters/wechat/** 与 test/wechat-*.test.ts 仍 strict 通过。
+  "exclude": ["test/channel-core-coupling.test.ts", "test/multiplatform-concurrent.test.ts"]
 }

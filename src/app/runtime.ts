@@ -373,8 +373,9 @@ const inlineVisionOn = (): boolean =>
   && INLINE_IMAGE_APIS.has(modelSelection.main.api);
 
 /** 会话来源是否在安全域内：按平台解析会话键——私聊只认该平台主人、群只认该平台名单；
- *  平台能力不覆盖的会话类型（如微信群聊）显式拒绝并留痕（fail closed）；非法键恒 false。 */
-function isAuthorizedChatSource(chatKey: string, userId: number | string, groupId?: number | string): boolean {
+ *  平台能力不覆盖的会话类型（如微信群聊）显式拒绝并留痕（fail closed）；非法键恒 false。
+ *  导出供多平台并发集成测试直接求值（对隔离环境里装配的真实注册表判定），生产调用点仍只在 normalizeInbound。 */
+export function isAuthorizedChatSource(chatKey: string, userId: number | string, groupId?: number | string): boolean {
   const address = parseChatAddress(chatKey);
   if (address === undefined) return false;
   const adapter = registry.forChatKey(chatKey);
@@ -445,7 +446,8 @@ function enabledPlatforms(): PlatformId[] {
 function platformConnected(platform: PlatformId): boolean {
   return registry.get(platform)?.isConnected() ?? false;
 }
-/** 任一已注册平台在线即算可服务（替代旧的单平台 onebotReady）。 */function anyAdapterConnected(): boolean {
+/** 任一已注册平台在线即算可服务（替代旧的单平台 onebotReady）。 */
+function anyAdapterConnected(): boolean {
   return registry.list().some((adapter) => adapter.isConnected());
 }
 /** 某会话能否补发：所属平台适配器已连接才发；平台没注册 / 未连接一律留在队列（不丢也不卡死其他会话）。 */
@@ -969,7 +971,8 @@ export async function bootRuntime(): Promise<void> {
     const chatKey = chatKeys.get(String(conversationId));
     const adapter = chatKey === undefined ? undefined : registry.forChatKey(chatKey);
     if (!adapter?.react) throw new Error(fish.prompts.messages["platform_unsupported_react"] ?? "platform_unsupported_react");
-    await adapter.react(chatKey!, emoji, String(messageId));
+    // 参数顺序以 ChannelAdapter.react(chatKey, messageId, emoji) 为准（集成测试曾抓到 emoji / messageId 互换）
+    await adapter.react(chatKey!, String(messageId), emoji);
   },
   slangEnabled: () => fishConfig().config.slang.enabled,
   ...(slangStore
