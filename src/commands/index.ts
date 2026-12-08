@@ -15,7 +15,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import type { Fish } from "../harness.ts";
-import type { IncomingMessage } from "../qq/onebot.ts";
 import type { RecentChatMessage } from "../qq/debounce.ts";
 import type { splitBypass } from "../qq/bypass.ts";
 import type { CompactResult } from "../compact.ts";
@@ -39,6 +38,7 @@ import { parseEvalCommand, runEvalCommand, type EvalCommandDeps } from "./eval.t
 import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, type AdminCommandDeps } from "./admin.ts";
 import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
+import type { ChannelMessage } from "../channel/types.ts";
 
 export type CommandBypass = ReturnType<typeof splitBypass> | null | undefined;
 
@@ -69,7 +69,7 @@ export interface CommandHandlerDeps extends EvalCommandDeps, MemoryCommandDeps, 
   runLocalDrawDirect?: typeof runLocalDrawDirectCommand;
 }
 
-export type CommandHandler = (msg: IncomingMessage, bypass?: CommandBypass) => Promise<string | null>;
+export type CommandHandler = (msg: ChannelMessage, bypass?: CommandBypass) => Promise<string | null>;
 
 /** splitBypass 剥离段 → LocalDrawBypass：stash→bypass、pstash→pbypass、nstash→nbypass，空段不传。 */
 function toLocalDrawBypass(bypass: CommandBypass): LocalDrawBypass | null {
@@ -124,7 +124,7 @@ function drawDepsOf(
 async function sendDrawResult(
   deps: CommandHandlerDeps,
   conv: Conversation,
-  msg: IncomingMessage,
+  msg: ChannelMessage,
   drawResult: LocalDrawCommandResult,
   keyPrefix: "cmd-draw" | "cmd-draw-direct",
 ): Promise<string> {
@@ -156,9 +156,9 @@ async function sendDrawResult(
   return replyText;
 }
 
-/** 统一机械命令入口：返回回执文本表示已拦截（不再进闸前链路），返回 null 表示放行。 */
+/** 统一机械命令入口（平台无关消息）：返回回执文本表示已拦截（不再进闸前链路），返回 null 表示放行。 */
 export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
-  return async function handleCommand(msg: IncomingMessage, bypass?: CommandBypass): Promise<string | null> {
+  return async function handleCommand(msg: ChannelMessage, bypass?: CommandBypass): Promise<string | null> {
     // ① 非 `/` 且非 /meta（/meta 可带 [图片 ...] 占位符前缀）：放行
     const isMetaCmd = isMetaCommand(msg.text);
     if (!msg.text.startsWith("/") && !isMetaCmd) return null;

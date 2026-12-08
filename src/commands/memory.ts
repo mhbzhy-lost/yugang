@@ -5,7 +5,7 @@
  * 回执文本返回给统一路由器（src/commands/index.ts），由其通用尾部经 fish.enqueue 发出。
  */
 import type { Fish } from "../harness.ts";
-import type { IncomingMessage } from "../qq/onebot.ts";
+import type { ChannelMessage } from "../channel/types.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import type { MemoryApprovalPreparation, MemoryCommand } from "../memory/index.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
@@ -19,7 +19,7 @@ export interface MemoryCommandDeps {
   >;
 }
 
-export async function runMemoryCommand(deps: MemoryCommandDeps, msg: IncomingMessage, cmd: MemoryCommand): Promise<string> {
+export async function runMemoryCommand(deps: MemoryCommandDeps, msg: ChannelMessage, cmd: MemoryCommand): Promise<string> {
   const fish = deps.getFish();
   // 公共批准先过 AI 脱敏（仅私聊通道，任意平台；群内 /记忆 无副作用，照旧只回引导语）。
   // 准备结果不写 pending，随命令进入最终事务；失败 fail closed，直接回错误文案。

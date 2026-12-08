@@ -28,14 +28,31 @@ import { createCommandHandler, type CommandBypass, type CommandHandler } from ".
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ConversationBusy, type Conversation, type ConversationId, type EntryId, type SettledSubmissionRecord } from "@earendil-works/pi-durable";
 import { openFish, type Fish, type GroupProfile } from "../harness.ts";
-import { OneBot, orderByArrival, type IncomingMessage, type OneBotSendFailure } from "../qq/onebot.ts";
-import { parseChatAddress } from "../channel/address.ts";
+import { OneBot } from "../qq/onebot.ts";
+import {
+  baseChatKey,
+  formatChatKey,
+  formatSubjectId,
+  hasAnyMaster,
+  isGroupChatKey,
+  isMasterPrivateChat,
+  isMasterUser,
+  isMasterUserOn,
+  normalizeMasters,
+  parseChatAddress,
+  platformOfChatKey,
+  type MasterMap,
+  type PlatformId,
+} from "../channel/address.ts";
+import { orderByArrival, createSendFailure, isChannelSendFailure, type ChannelMessage } from "../channel/types.ts";
+import { buildAdapterRegistry } from "./adapters.ts";
+import type { AdapterRegistry } from "../channel/registry.ts";
 import { DEFAULT_PERSONA_NAME, personaOf, pickVoice } from "../qq/voice-route.ts";
-import { createGate, type GateDecision } from "../qq/gate.ts";
-import { isCurfewAt } from "../qq/curfew.ts";
-import { gifTagOf, imageTagOf, mentionTargetsOf, type ForwardAttachment, type ModelMessage } from "../qq/model-input.ts";
-import { engageGroupsIncludes, createEngageNext, type EngageShardItem } from "../qq/engage-next.ts";
-import { engageModeOf } from "../qq/engage-mode.ts";
+import { createGate, type GateDecision, type GroupsByPlatform } from "../channel/gate.ts";
+import { isCurfewAt } from "../channel/curfew.ts";
+import { gifTagOf, imageTagOf, mentionTargetsOf, type ForwardAttachment, type ModelMessage } from "../channel/model-input.ts";
+import { engageGroupsIncludes, createEngageNext, type EngageShardItem } from "../channel/engage-next.ts";
+import { engageModeOf } from "../channel/engage-mode.ts";
 import {
   createDebouncer,
   selectBackgroundMessages,
@@ -45,7 +62,7 @@ import {
   type BurstMessage,
   type PendingBurst,
   type RecentChatMessage,
-} from "../qq/debounce.ts";
+} from "../channel/debounce.ts";
 import { replaceWatched, type WatchedMap } from "../qq/watch-state.ts";
 import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { TtsConfig } from "../tts.ts";
@@ -126,7 +143,7 @@ import { createNewsRunStore, isCompleteNewsRun, newsRunKeyOf, type NewsRunStore 
 // 每条入站消息的原始文本（卡片渲染 / bypass 剥离之前取）：记忆 entry 只存群友原话，
 // 不把 card_bilibili / forward_collapsed 等宿主文案写进 fish.inbound。WeakMap 键是消息对象，
 // flush 时按 anchor 取回，消息对象丢弃后条目自动回收。
-const rawMemoryText = new WeakMap<IncomingMessage, string>();
+const rawMemoryText = new WeakMap<ChannelMessage, string>();
 
 /** 记忆用原始文本：去掉 [卡片#N] 占位与 bypass 指令，只留普通群友原话。 */
 function memoryTextOf(text: string): string {
@@ -217,7 +234,8 @@ const watchedByChat = new Map<string, WatchedMap>();
 function applyWatched(chatKey: string, people: { userId: string; name?: string; note: string }[]): void {
   // 主人不入特别关注名单（F9，双保险第二层）：watch add 已拒，装载/变更时再滤一次，
   // 旧文档里的脏数据也拦在镜像外。过滤后为空的群照常删 key（整份替换语义不变）。
-  const kept = config.master ? people.filter((p) => p.userId !== config.master) : people;
+  const platform = platformOfChatKey(chatKey);
+  const kept = people.filter((p) => !isMasterUserOn(masters, platform, p.userId));
   // 空名单会直接删 key：否则「这个群有特别关注」永远为真
   replaceWatched(watchedByChat, baseChatKey(chatKey), kept);
 }
@@ -240,12 +258,31 @@ const config = {
   mediaRoot: MEDIA_ROOT,
   promptRoot: PROMPT_ROOT,
   workspaceRoot: WORKSPACE_ROOT,
+  /** QQ 主人（旧形态，周报等 QQ 专属链路仍直接读它）；多平台主人映射见下方 masters。 */
   master: process.env.MASTER_QQ ?? "",
+  /** QQ 群白名单（旧形态 GROUPS）；按平台的群名单见下方 groupsByPlatform。 */
   groups: (process.env.GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   bypassGroups: (process.env.BYPASS_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   drawGroups: (process.env.DRAW_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   // 周报群：每周日 21 点把这一周的群画像发到这个群（留空 = 不发）
   weeklyGroupId: process.env.WEEKLY_GROUP_ID ?? "",
+};
+/** 各平台主人账号：本期只有 QQ（MASTER_QQ）；微信主人（MASTER_WECHAT）由后续任务接入同一映射。 */
+const masters: MasterMap = normalizeMasters({ qq: config.master });
+/** 各平台群白名单：本期只配 QQ（GROUPS，空 = 所有 QQ 群）；其他平台由后续任务接入。 */
+const groupsByPlatform: GroupsByPlatform = { qq: config.groups };
+/** 可搭话（GROUPS 白名单内）的 QQ 群号：空名单 = 没有（与 engageGroupsIncludes 同语义）。 */
+const qqGroupAllowed = (groupId: number | string): boolean => {
+  const allowed = groupsByPlatform.qq ?? [];
+  return allowed.length === 0 || allowed.includes(String(groupId));
+};
+/** 可搭话群的全量会话键（各平台 platform:group:<id>）：engage 状态机的群表。 */
+const engageChatKeys = (): string[] => {
+  const keys: string[] = [];
+  for (const [platform, groups] of Object.entries(groupsByPlatform)) {
+    for (const group of groups ?? []) keys.push(formatChatKey(platform as PlatformId, "group", group));
+  }
+  return keys;
 };
 mkdirSync(config.mediaRoot, { recursive: true });
 
@@ -301,7 +338,7 @@ const visionFallbackModel = modelSelection.visionFallback
  *  gate / 状态机 / runtime 裁剪 / in-flight 登记全部走这里，不许各自判断；
  *  私聊与 worker 会话恒 false（不登记在途，runtime 的窗口协议小节照旧裁掉）。 */
 function engageNextOf(chatKey: string): boolean {
-  return engageGroupsIncludes(config.groups, chatKey);
+  return engageGroupsIncludes(groupsByPlatform, chatKey);
 }
 
 // inline 直读开关（docs/plans/2026-11-01-inline-vision.md）：主/视觉同模型且通道在白名单。
@@ -319,25 +356,34 @@ const inlineVisionOn = (): boolean =>
   && modelSelection.vision.modelId === modelSelection.main.modelId
   && INLINE_IMAGE_APIS.has(modelSelection.main.api);
 
+/** 会话来源是否在安全域内：按平台解析会话键——私聊只认该平台主人、群只认该平台名单；
+ *  平台能力不覆盖的会话类型（如微信群聊）显式拒绝并留痕（fail closed）；非法键恒 false。 */
 function isAuthorizedChatSource(chatKey: string, userId: number | string, groupId?: number | string): boolean {
-  if (chatKey.startsWith("qq:group:")) {
-    return config.groups.length === 0 || config.groups.includes(String(groupId ?? ""));
+  const address = parseChatAddress(chatKey);
+  if (address === undefined) return false;
+  const adapter = registry.forChatKey(chatKey);
+  if (adapter !== undefined) {
+    const supported = address.kind === "group" ? adapter.capabilities.groupChat : adapter.capabilities.privateChat;
+    if (!supported) {
+      console.warn(`[鱼缸] ${address.platform} 不支持${address.kind === "group" ? "群聊" : "私聊"}，已拒绝入站 ${chatKey}`);
+      return false;
+    }
   }
-  if (chatKey.startsWith("qq:private:")) {
-    return Boolean(config.master) && String(userId) === config.master;
+  if (address.kind === "private") {
+    return isMasterPrivateChat(masters, chatKey) && String(userId) === address.id;
   }
-  return false;
+  const allowed = groupsByPlatform[address.platform];
+  return allowed !== undefined && (allowed.length === 0 || allowed.includes(address.id) || allowed.includes(String(groupId ?? "")));
 }
 
+/** QQ 协议客户端：协议侧专属的宿主职责（入站图片下载许可、视频登记簿、合集缓存、配速、重连补发）
+ *  仍由宿主直接持有；跨平台的收发一律经下方 registry（src/app/adapters.ts）路由，不再直调 onebot.send*。 */
 export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.mediaRoot, {
-  videoGroupAllowed: (groupId) => config.groups.includes(String(groupId)),
+  videoGroupAllowed: (groupId) => qqGroupAllowed(groupId),
+  // 入站图片只在安全域内下载（与 isAuthorizedChatSource 同口径，但这是协议帧层：只认 QQ 的群 / 主人）
   shouldDownloadMedia: (frame) => {
-    if (frame.message_type === "group") {
-      return config.groups.length === 0 || config.groups.includes(String(frame.group_id ?? ""));
-    }
-    if (frame.message_type === "private") {
-      return Boolean(config.master) && String(frame.user_id ?? "") === config.master;
-    }
+    if (frame.message_type === "group") return qqGroupAllowed(frame.group_id ?? "");
+    if (frame.message_type === "private") return isMasterUser(masters, "qq", frame.user_id ?? "");
     return false;
   },
   onReconnect: () => {
@@ -346,13 +392,16 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
   // 出站配速下沉到 onebot 发送层（终验 #3）：每条物理消息实际发送前按会话等待，
   // 热读取 fishConfig（改配置下一拍生效）；0 = 关闭
   pacingSeconds: () => fishConfig().config.sendPacingSeconds,
-  // 戳一戳是协议层机械互动：只认 GROUPS 白名单群，不进模型、不进 outbox。
-  onPoke: ({ groupId, userId }) => {
-    if (!config.groups.includes(String(groupId))) return;
-    void onebot.sendPoke(groupId, userId).catch((error: unknown) => {
-      console.error(`[鱼缸] 回戳失败 ${groupId}/${userId}`, error instanceof Error ? error.message : error);
-    });
-  },
+});
+
+// ── 多平台适配器注册表（src/app/adapters.ts 装配）：入站汇流、出站按会话键路由，QQ 只是其中一个平台 ──
+const registry: AdapterRegistry = buildAdapterRegistry({ qq: { client: onebot } });
+// 戳一戳是协议层机械互动：只认 GROUPS 白名单群，不进模型、不进 outbox；回戳经该会话所属适配器发出。
+registry.onPoke(({ chatKey, userId }) => {
+  if (!engageNextOf(chatKey)) return;
+  void registry.forChatKey(chatKey)?.sendPoke?.(chatKey, userId).catch((error: unknown) => {
+    console.error(`[鱼缸] 回戳失败 ${chatKey}/${userId}`, error instanceof Error ? error.message : error);
+  });
 });
 const chatlog = createChatlog(join(HOME, "chatlog"));
 const usage = createUsageLedger(join(HOME, "usage"));
@@ -653,11 +702,17 @@ export async function bootRuntime(): Promise<void> {
     const persona = personaOf(mapping);
     return {
       nickname: persona === DEFAULT_PERSONA_NAME ? "Elysia" : persona,
-      userId: onebot.selfId > 0 ? String(onebot.selfId) : "",
+      // 鱼在该会话所属平台的登录账号（未连上为空串）
+      userId: registry.forChatKey(mapping)?.selfId ?? "",
     };
   },
   comfyUrl: process.env.COMFYUI_URL,
-  master: config.master,
+  masters,
+  // 会话所在平台的能力声明：react 等工具对能力为 false 的会话显式拒绝（见 src/tools/react）
+  capabilitiesOf: (conversationId) => {
+    const chatKey = chatKeyFor(conversationId);
+    return chatKey === undefined ? undefined : registry.forChatKey(chatKey)?.capabilities;
+  },
   // 定时任务底座：fish.reminder durable task（pi-durable 的 sleepUntil 定时唤醒，
   // 到点往本会话注入一轮）。宿主回调懒取：messages/drain 都在 openFish 之后才可用。
   reminderTask: makeReminderTask({
@@ -672,13 +727,18 @@ export async function bootRuntime(): Promise<void> {
   triggerOf: (roundId) => triggerOf.get(String(roundId)),
   downloadVideo: (conversationId, roundId, ref, directory, signal) => {
     if (!onebot.videos) throw new Error("video_ref_denied");
-    return onebot.videos.download(conversationId, roundId, ref, directory, (source, chatKey, abort) => onebot.videoUrl(source, Number(parseChatAddress(chatKey)?.id), abort), signal);
+    // 协议来源记录 → 可下载 URL 的刷新经会话所属适配器完成（QQ 为 OneBot get_file / get_group_file_url）
+    return onebot.videos.download(conversationId, roundId, ref, directory, (source, chatKey, abort) => {
+      const adapter = registry.forChatKey(chatKey);
+      if (!adapter?.resolveVideoUrl) return Promise.reject(new Error("video_ref_denied"));
+      return adapter.resolveVideoUrl(chatKey, source, abort);
+    }, signal);
   },
   silentOf: (roundId) => triggerOf.get(String(roundId))?.kind === "news",
   newsPrepare: (input) => prepareNewsFromTool(input),
   // 搭话模式（2026-11-06 合并）：GROUPS 群全部 free（保留「自由活动群」段）、
   // legacy（私聊 / worker / 群外会话）裁掉；判定与自检脚本共用 engageModeOf
-  engagementOf: (chatKey: string) => engageModeOf(chatKey, config.groups),
+  engagementOf: (chatKey: string) => engageModeOf(groupsByPlatform, chatKey),
   // 出口计数：say_* 的 execute 进入即回调；未登记的轮（收图轮）直接忽略，不留孤儿计数
   onSayCall: (roundId) => {
     const key = String(roundId);
@@ -757,10 +817,8 @@ export async function bootRuntime(): Promise<void> {
   },
   groupMembersOf: async (conversationId) => {
     const chatKey = chatKeyFor(conversationId);
-    if (!chatKey || !chatKey.startsWith("qq:group:")) return [];
-    const groupId = Number(chatKey.slice("qq:group:".length));
-    if (!Number.isFinite(groupId)) return [];
-    return onebot.groupMembers(groupId, 10_000);
+    if (!chatKey || !isGroupChatKey(chatKey)) return [];
+    return registry.forChatKey(chatKey)?.groupMembers?.(chatKey, 10_000) ?? [];
   },
   bypassOf: (roundId) => bypassOf.get(String(roundId)),
   workspaceRoot: config.workspaceRoot,
@@ -772,61 +830,62 @@ export async function bootRuntime(): Promise<void> {
     }),
   },
   // outbox 里的消息由 fish.drain() 逐条交给这里；幂等表再加一层保险。
-  // 发送链记账（T6，/评 定位）：群文本/图片逐条返回实际 message_id 给 drain 写 fish.sentmap；
-  // 部分失败时已成功 id 挂在错误上上抛（OneBotSendFailure 约定），只记成功条目。
+  // 发送一律经 registry.forChatKey(chatKey) 路由到该会话所属平台的适配器（QQ / 微信平等），
+  // 宿主不再按 qq:group: / qq:private: 分支直调协议端。
+  // 发送链记账（T6，/评 定位）：群文本/图片逐条返回实际 message_id（平台无关字符串）给 drain 写 fish.sentmap；
+  // 部分失败时已成功 id 挂在错误上上抛（ChannelSendFailure 约定），只记成功条目。
   emit: async (conversationId, payload) => {
     // 幂等键去重：崩溃重放、重启确认重复入队都会撞上同一个 key，只真发一次
     if (sentStore.has(payload.key)) return;
     const chatKey = chatKeys.get(String(conversationId));
     if (!chatKey) return;
+    const adapter = registry.forChatKey(chatKey);
+    if (!adapter) throw createSendFailure(`会话 ${chatKey} 没有对应的平台适配器`, { notSent: true });
 
-    const sentIds: (number | string)[] = [];
+    const sentIds: string[] = [];
     const bail = (error: unknown): never => {
-      const merged = [...sentIds, ...((error as OneBotSendFailure).sentIds ?? [])];
-      if (merged.length > 0 && error instanceof Error) (error as OneBotSendFailure).sentIds = merged;
+      // 整条 payload 的成功条 = 本函数已记的 + 适配器在这次调用里报的；只记成功条
+      if (sentIds.length > 0 && error instanceof Error) {
+        const failure = isChannelSendFailure(error) ? error : createSendFailure(error.message);
+        failure.sentIds = [...sentIds, ...(failure.sentIds ?? [])];
+        if (failure.notSent === true) delete failure.notSent;
+        if (failure !== error) throw failure;
+      }
       throw error;
     };
 
-    if (chatKey.startsWith("qq:group:")) {
-      const groupId = Number(chatKey.slice("qq:group:".length));
-      // 引用只认本轮绑定的 quoteId：缺失就裸发，绝不回退 lastMessageId——
-      // 那会拿后续消息当引用目标，正文与引用错位、整轮答非所问
-      const quote = (payload.quote || payload.quoteForce === true)
-        ? payload.quoteId
-        : undefined;
-      const mentions = payload.mentions && payload.mentions.length > 0 ? payload.mentions : undefined;
-      // 无字纯图（say_media / say_meme 的出口形态）：文本气泡不发，quote/@ 透传给图片消息
-      if (payload.items.length > 0) {
-        try {
-          sentIds.push(...await onebot.sendGroup(groupId, payload.items, { quote, ...(mentions ? { mentions } : {}) }));
-        } catch (error) {
-          bail(error);
-        }
+    // 引用只认本轮绑定的 quoteId：缺失就裸发，绝不回退 lastMessageId——
+    // 那会拿后续消息当引用目标，正文与引用错位、整轮答非所问。id 统一字符串（平台无关）。
+    const quoteId = payload.quoteId !== undefined && String(payload.quoteId).length > 0 ? String(payload.quoteId) : undefined;
+    const quote = (payload.quote || payload.quoteForce === true) ? quoteId : undefined;
+    const mentions = payload.mentions && payload.mentions.length > 0 ? payload.mentions : undefined;
+    const options = { ...(quote !== undefined ? { quote } : {}), ...(mentions ? { mentions } : {}) };
+
+    if (payload.items.length > 0) {
+      try {
+        sentIds.push(...await adapter.sendText(chatKey, payload.items, options));
+      } catch (error) {
+        bail(error);
       }
-      if (payload.media) {
-        try {
-          const imageId = await onebot.sendImageGroup(groupId, resolve(config.mediaRoot, payload.media), {
-            // 有文字时 quote/@ 已经在第一条文本上，图片不重复带
-            ...(payload.items.length === 0 ? { quote, ...(mentions ? { mentions } : {}) } : {}),
-          });
-          if (imageId !== undefined) sentIds.push(imageId);
-        } catch (error) {
-          bail(error);
-        }
+    }
+    if (payload.media) {
+      try {
+        // 无字纯图（say_media / say_meme 的出口形态）：文本气泡不发，quote/@ 透传给图片消息；
+        // 有文字时 quote/@ 已经在第一条文本上，图片不重复带
+        const imageId = await adapter.sendImage(chatKey, resolve(config.mediaRoot, payload.media), payload.items.length === 0 ? options : {});
+        if (imageId !== undefined) sentIds.push(imageId);
+      } catch (error) {
+        bail(error);
       }
-      if (payload.voice) {
-        try {
-          await onebot.sendVoiceGroup(groupId, readFileSync(resolve(config.mediaRoot, payload.voice)));
-        } catch (error) {
-          bail(error);
-        }
+    }
+    if (payload.voice) {
+      if (!adapter.sendVoice || !adapter.capabilities.voice) {
+        bail(createSendFailure(`${adapter.platform} 不支持发送语音`, sentIds.length === 0 ? { notSent: true } : {}));
       }
-    } else if (chatKey.startsWith("qq:private:")) {
-      const userId = Number(chatKey.slice("qq:private:".length));
-      await onebot.sendPrivate(userId, payload.items);
-      if (payload.media) await onebot.sendImagePrivate(userId, resolve(config.mediaRoot, payload.media));
-      if (payload.voice) {
-        await onebot.sendVoicePrivate(userId, readFileSync(resolve(config.mediaRoot, payload.voice)));
+      try {
+        await adapter.sendVoice(chatKey, new Uint8Array(readFileSync(resolve(config.mediaRoot, payload.voice))));
+      } catch (error) {
+        bail(error);
       }
     }
 
@@ -836,9 +895,8 @@ export async function bootRuntime(): Promise<void> {
     // 外部弹药落账挂点（takeAmmoShare / applyAmmoShared / 分享后补货）已随弹药管线停用摘除（T3）。
     sentStore.mark(payload.key);
 
-    // 末条自言标记（决策 24）已下沉到 onebot 层逐条置位（构造参数 onSent）：置位错点
-    // 从「整个 emit 完成」改为「每条物理消息实际发送成功」，部分成功也置 true；
-    // 幂等重放的早退路径到不了发送层，不会覆盖入站刚清掉的标记。
+    // 末条自言标记（决策 24）在适配器层逐条置位（registry.onSent ← 每条物理消息实际发送成功）：
+    // 部分成功也置 true；幂等重放的早退路径到不了发送层，不会覆盖入站刚清掉的标记。
 
     for (const text of payload.items) {
       chatlog.append({ at: payload.at, chat: chatKey, from: "fish", text, kind: "out" });
@@ -850,7 +908,10 @@ export async function bootRuntime(): Promise<void> {
     if (messageId === undefined) {
       throw new Error(fish.prompts.messages["react_no_target"] ?? "no target message");
     }
-    await onebot.react(messageId, emoji);
+    const chatKey = chatKeys.get(String(conversationId));
+    const adapter = chatKey === undefined ? undefined : registry.forChatKey(chatKey);
+    if (!adapter?.react) throw new Error(fish.prompts.messages["platform_unsupported_react"] ?? "platform_unsupported_react");
+    await adapter.react(chatKey!, emoji, String(messageId));
   },
   slangEnabled: () => fishConfig().config.slang.enabled,
   ...(slangStore
@@ -882,24 +943,25 @@ export async function bootRuntime(): Promise<void> {
   }
 }
 
-/** 群档案：只在第一次见到这个群时抓一次，之后由 transcript 记着。不采信群名/群主等 OneBot 外部文本。 */
-async function profileFor(groupId: number): Promise<GroupProfile | undefined> {
-  const info = await onebot.groupInfo(groupId);
-  if (!info) return undefined;
-  const members = await onebot.groupMembers(groupId);
-  return {
-    groupId: String(groupId),
-    count: info.count || members.length,
-    master: config.master,
-    members,
-  };
+/** 该会话所在平台的主人号（GroupProfile.master 等按会话取主人）；平台不可判定 / 未配为空串。 */
+function masterIdOf(chatKey: string): string {
+  const platform = platformOfChatKey(chatKey);
+  return platform === undefined ? "" : normalizeMasters(masters)[platform] ?? "";
 }
 
-
-/** 映射键（chatKey#人格）→ 原始 chatKey：emit 按 Number() 解析群号/QQ 号，带后缀会 NaN。 */
-function baseChatKey(key: string): string {
-  const at = key.lastIndexOf("#");
-  return at > 0 ? key.slice(0, at) : key;
+/** 群档案：只在第一次见到这个群时抓一次，之后由 transcript 记着。不采信群名/群主等平台外部文本。 */
+async function profileFor(chatKey: string): Promise<GroupProfile | undefined> {
+  const adapter = registry.forChatKey(chatKey);
+  if (!adapter?.groupInfo || !adapter.groupMembers) return undefined;
+  const info = await adapter.groupInfo(chatKey);
+  if (!info) return undefined;
+  const members = await adapter.groupMembers(chatKey);
+  return {
+    groupId: parseChatAddress(chatKey)?.id ?? "",
+    count: info.count || members.length,
+    master: masterIdOf(chatKey),
+    members,
+  };
 }
 
 /**
@@ -931,8 +993,7 @@ export async function conversationFor(chatKey: string): Promise<Conversation> {
   const inflightLoad = conversationLoading.get(mapKey);
   if (inflightLoad) return inflightLoad;
   const load = (async () => {
-    const groupId = chatKey.startsWith("qq:group:") ? Number(chatKey.slice("qq:group:".length)) : undefined;
-    const profile = groupId ? await profileFor(groupId) : undefined;
+    const profile = isGroupChatKey(chatKey) ? await profileFor(chatKey) : undefined;
     const conv = await fish.group(chatKey, profile, persona);
     conversations.set(mapKey, conv);
     // 路由永远用原始 chatKey（剥离 #人格 后缀），否则 emit 解析不出数字 id
@@ -1088,7 +1149,7 @@ export async function submitRound(input: {
           ctx,
         );
     const subId = String(submission.id);
-    if (chatKey.startsWith("qq:group:")) {
+    if (isGroupChatKey(chatKey)) {
       try { onebot.videos?.bind(String(conv.id), subId, chatKey, input.videoRefs ?? []); }
       catch { console.warn("[鱼缸] 视频轮级授权登记失败", chatKey); }
     }
@@ -1416,7 +1477,7 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
       background,
     );
     const roundContext = withContext(anchor, recentBucket, plan.messages, {
-      master: config.master,
+      master: masters,
       messages: fish.prompts.messages,
       // @（answer）轮背景（2026-11-06 合并）：engage.answerContextSize 不设 = 全量未读
       //（补到 lastmsg flag，recent 30 条是天然上限）；设了 = 取最近 N 条再剔已读（热加载）；
@@ -1436,7 +1497,9 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
     // 场景：先发合集（不 @，被闸丢弃）→ 再 @ 问「上面那个能看吗」。补展开没有可确认
     // 的来源消息 ID，不伪造 [来自m:id]；子图不落盘（ref 为空），统一换回 [图片 未展开]。
     let recentForward: ForwardAttachment | undefined;
-    if (burst.messages.some((m) => m.mentionsBot && /合集|转发/.test(m.text))) {
+    // 合集补展开是 QQ 协议专属能力（capabilities.forward）：其他平台不查缓存、不展开
+    if (registry.forChatKey(anchor.chatKey)?.capabilities.forward
+      && burst.messages.some((m) => m.mentionsBot && /合集|转发/.test(m.text))) {
       const pending = onebot.recentForward(anchor.chatKey, 10 * 60_000);
       if (pending) {
         const expanded = await onebot.expandForwardAttachmentById(pending, anchor);
@@ -1459,10 +1522,14 @@ export async function flushBurst(burst: PendingBurst): Promise<void> {
       nickname: anchor.nickname,
       text: rawMemoryText.get(anchor) ?? memoryTextOf(anchor.text),
     };
-    const speakers = [{ subject: `qq:${anchor.userId}`, name: anchor.nickname }];
+    // 记忆主体按会话平台派生（qq:<号> / wechat:<id>），与抽取（compact）口径一致
+    const anchorPlatform = platformOfChatKey(anchor.chatKey) ?? "qq";
+    const speakers = [{ subject: formatSubjectId(anchorPlatform, anchor.userId), name: anchor.nickname }];
     for (const name of bucket.slice(-4).map((m) => m.nickname)) {
       const qq = nameToQq.get(anchor.chatKey)?.get(name);
-      if (qq && !speakers.some((s) => s.subject === `qq:${qq}`)) speakers.push({ subject: `qq:${qq}`, name });
+      if (qq && !speakers.some((s) => s.subject === formatSubjectId(anchorPlatform, qq))) {
+        speakers.push({ subject: formatSubjectId(anchorPlatform, qq), name });
+      }
     }
     // 轮内动态记忆召回：聚合整批消息原话与引用原文（尾部 800 码点）现算（只读），作为 [记忆参考] 尾段附在 content 末尾
     const recallText = buildRecallQueryText(
@@ -1597,8 +1664,9 @@ async function submitShardRound(chatKey: string, items: readonly EngageShardItem
         return { ...item, text };
       })
       : fresh;
+    const shardPlatform = platformOfChatKey(chatKey);
     const list = renderOpenMessageList(renderFresh, fish.prompts.messages,
-      (userId) => Boolean(config.master && String(userId) === config.master),
+      (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId),
       (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
     );
     // 批内回复关系（2026-11-05）：列表里渲染 [回复了m:id]，被引原文按 @ 轮同款附在列表后
@@ -1610,7 +1678,7 @@ async function submitShardRound(chatKey: string, items: readonly EngageShardItem
     const slangHint = slangPreMatchHint(fresh.flatMap((item) => [item.text, item.quoted?.text]));
     if (slangHint !== undefined) sections.push(slangHint);
     // 自由拍长期记忆动态召回（ambient 紧凑模式：仅召回 lore/cards/提及人物，不重复贴在场画像，预算 350 字）
-    const shardScope = buildShardRecallScope(fresh, memoryTextOf);
+    const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
     const memoryHint = await fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" });
     if (memoryHint !== undefined) sections.push(memoryHint);
     if (!inline && imagePlan.numbers.size < refs.length) {
@@ -1716,7 +1784,7 @@ async function drainLoop(): Promise<void> {
 const engageNext = createEngageNext({
   // 状态机群表 = .env GROUPS 全量（安全域即行为域）：不在 GROUPS 的群永不维护相位；
   // gate 也只放行 GROUPS 群，两处同源。
-  groups: () => config.groups.map((g) => "qq:group:" + g),
+  groups: () => engageChatKeys(),
   busy: (chatKey) => {
     if (newsFreezes.has(chatKey)) return true;
     // 该群任一会话（含人格映射键）正被换页 / 收图 / 在途轮占着：本拍作废（消息留到下一拍）
@@ -1841,7 +1909,8 @@ function installNewsJob(): void {
       if (!run.conversationId || !run.effectivePersona || !run.mappingKey) return undefined;
       const conv = await fish.harness.conversation(Number(run.conversationId), ctx);
       if (!conv) return undefined;
-      const chatKey = `qq:group:${run.targetGroup}`;
+      // 新闻播报本期保持 QQ 群专属：targetGroup 即 QQ 群号
+      const chatKey = formatChatKey("qq", "group", run.targetGroup);
       conversations.set(run.mappingKey, conv);
       chatKeys.set(String(conv.id), chatKey);
       mappingKeys.set(String(conv.id), run.mappingKey);
@@ -1929,13 +1998,14 @@ const newsScheduler = createScheduler({
   slots: () => (fishConfig().config.news.targetGroup.trim().length > 0 ? [fishConfig().config.news.at] : []),
   onJob: async (slot, date) => {
     const news = fishConfig().config.news;
+    // 新闻播报本期保持 QQ 群专属：targetGroup 是 QQ 群号，且须在 GROUPS 内
     const group = news.targetGroup.trim();
-    if (!group || !config.groups.includes(group)) {
+    if (!group || !qqGroupAllowed(group)) {
       console.log(`[鱼缸] 新闻跳过 ${date} ${slot}（GROUPS 域外）`);
       return;
     }
     if (!newsJob) throw new Error("news_job_not_ready");
-    await newsJob.start(slot, date, `qq:group:${group}`, news.preparationMinutes);
+    await newsJob.start(slot, date, formatChatKey("qq", "group", group), news.preparationMinutes);
   },
   now: () => new Date(),
   ...nodeTimers,
@@ -1944,8 +2014,8 @@ const newsScheduler = createScheduler({
 });
 
 const gate = createGate({
-  master: config.master,
-  groups: config.groups,
+  masters,
+  groupsByPlatform,
 });
 
 const MEDIA_TTL_MS = 7 * 86_400_000;
@@ -1974,11 +2044,14 @@ function startWeekly(): void {
         const week = weekOf(now);
         const rawDone = readJsonSafe<unknown[]>(weeklyPath, [], (v): v is unknown[] => Array.isArray(v));
         const done = new Set(rawDone.filter((item): item is string => typeof item === "string"));
-        const chatKey = `qq:private:${config.master}`;
-        if (!config.master || done.has(`${chatKey}:${week}`)) return;
+        // 周报本期仅 QQ：发到 QQ 主人私聊（MASTER_QQ），统计指定 QQ 群
+        const qqMaster = normalizeMasters(masters).qq;
+        if (!qqMaster) return;
+        const chatKey = formatChatKey("qq", "private", qqMaster);
+        if (done.has(`${chatKey}:${week}`)) return;
         const weeklyGroupId = fishConfig().config.weeklyGroupId ?? "";
         if (!weeklyGroupId) return;
-        const groupKey = `qq:group:${weeklyGroupId}`;
+        const groupKey = formatChatKey("qq", "group", weeklyGroupId);
         const stats = await weeklyStatsAsync(join(HOME, "chatlog"), groupKey, now);
         if (!stats) return;
         const conv = await fish.group(chatKey);
@@ -2064,7 +2137,8 @@ export const debouncer = createDebouncer({
  * 本模块里，由各段直接取，不塞进 ctx——避免 ctx 变成第二个杂物袋。
  */
 export interface MessageCtx {
-  msg: IncomingMessage;
+  /** 平台无关入站消息（registry.onMessage 汇流；QQ 经 toChannelMessage 转换，userId 为 string）。 */
+  msg: ChannelMessage;
   /** 背景流水（含本条）；normalize 段写，后续段只读。 */
   bucket: RecentChatMessage[];
   /** bypass 剥离结果；null = 这条没带 bypass 段。 */
@@ -2076,7 +2150,7 @@ export interface MessageCtx {
 }
 
 /** 新消息的初始上下文；字段在 normalize 段里补齐。 */
-export function createMessageCtx(msg: IncomingMessage): MessageCtx {
+export function createMessageCtx(msg: ChannelMessage): MessageCtx {
   return { msg, bucket: [], bypass: null, burstText: msg.text };
 }
 
@@ -2136,7 +2210,7 @@ export const normalizeInbound: Middleware<MessageCtx> = async (ctx, next) => {
   if (bucket.length > cap) bucket.splice(0, bucket.length - cap);
   recent.set(msg.chatKey, bucket);
   ctx.bucket = bucket;
-  if (msg.chatKey.startsWith("qq:group:")) rememberBySender(msg.chatKey, msg.userId, recentEntry);
+  if (isGroupChatKey(msg.chatKey)) rememberBySender(msg.chatKey, msg.userId, recentEntry);
 
   // 昵称 → QQ 映射：每条入站消息（含被闸挡掉的）都登记，memory scope 靠它把背景
   // 里最近发言的人映射成 subject（Later 从 name: 得到 QQ 时也靠它对齐），单群封顶 2000
@@ -2155,7 +2229,7 @@ export const normalizeInbound: Middleware<MessageCtx> = async (ctx, next) => {
   chatlog.append({ at: Date.now(), chat: msg.chatKey, from: msg.nickname, text: msg.text, kind: "in" });
 
   // bypass 段剥离：chatlog 已记原文；之后 gate 打分与模型上下文只见干净文本。
-  const bypass = bypassAllowed(msg.userId, msg.groupId, config.master, config.bypassGroups)
+  const bypass = bypassAllowed(msg.userId, msg.groupId, masters, config.bypassGroups, msg.chatKey)
     ? splitBypass(msg.text)
     : null;
   if (bypass) msg.text = bypass.clean || (fish.prompts.messages["bypass_placeholder"] ?? "(draw)");
@@ -2184,12 +2258,12 @@ void gifIngestRetired;
 // 才实例化（模块装载期零 TDZ 风险），之后复用同一实例。
 let commandHandler: CommandHandler | undefined;
 
-function handleCommand(msg: IncomingMessage, bypass?: CommandBypass): Promise<string | null> {
+function handleCommand(msg: ChannelMessage, bypass?: CommandBypass): Promise<string | null> {
   commandHandler ??= createCommandHandler({
     // ── 身份与公共依赖 ──
     getFish: () => fish,
     ctx,
-    master: config.master,
+    master: masters,
     drawGroups: new Set(config.drawGroups),
     conversationFor,
     drainLoop,
@@ -2233,7 +2307,7 @@ export const gateStage: Middleware<MessageCtx> = async (ctx, next) => {
   ctx.decision = decision;
 
   if (!decision.enter) {
-    if (msg.chatKey.startsWith("qq:group:") && debouncer.pending(msg.chatKey, msg.userId)) {
+    if (isGroupChatKey(msg.chatKey) && debouncer.pending(msg.chatKey, msg.userId)) {
       debouncer.push({
         msg,
         text: ctx.burstText,
@@ -2289,7 +2363,7 @@ export const newsFreezeStage: Middleware<MessageCtx> = async (ctx, next) => {
  */
 export const groupWindowStage: Middleware<MessageCtx> = async (ctx, next) => {
   const msg = ctx.msg;
-  if (!msg.chatKey.startsWith("qq:group:")) {
+  if (!isGroupChatKey(msg.chatKey)) {
     await next();
     return;
   }
@@ -2335,7 +2409,7 @@ export const groupWindowStage: Middleware<MessageCtx> = async (ctx, next) => {
  */
 export const privateChatStage: Middleware<MessageCtx> = async (ctx, next) => {
   const msg = ctx.msg;
-  if (msg.chatKey.startsWith("qq:group:")) {
+  if (isGroupChatKey(msg.chatKey)) {
     await next();
     return;
   }
@@ -2354,7 +2428,7 @@ export const privateChatStage: Middleware<MessageCtx> = async (ctx, next) => {
     nickname: msg.nickname,
     text: rawMemoryText.get(msg) ?? memoryTextOf(msg.text),
   };
-  const speakers = [{ subject: `qq:${msg.userId}`, name: msg.nickname }];
+  const speakers = [{ subject: formatSubjectId(platformOfChatKey(msg.chatKey) ?? "qq", msg.userId), name: msg.nickname }];
   for (const name of ctx.bucket.slice(-4).map((m) => m.nickname)) {
     const qq = nameToQq.get(msg.chatKey)?.get(name);
     if (qq && !speakers.some((s) => s.subject === `qq:${qq}`)) speakers.push({ subject: `qq:${qq}`, name });
@@ -2364,7 +2438,7 @@ export const privateChatStage: Middleware<MessageCtx> = async (ctx, next) => {
   // 不再有任何轮钉 manualAmmoRun 上下文
   // 轮内动态记忆召回（[记忆参考]）：私聊同样接入，拼在 withContext 内容末尾
   const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text });
-  const dmBase = withContext(msg, ctx.bucket, [], { master: config.master, messages: fish.prompts.messages }).content;
+  const dmBase = withContext(msg, ctx.bucket, [], { master: masters, messages: fish.prompts.messages }).content;
   await submitRound({
     chatKey: msg.chatKey,
     conv,
@@ -2382,22 +2456,22 @@ export const privateChatStage: Middleware<MessageCtx> = async (ctx, next) => {
   });
 };
 
-/** OneBot 入口接线：把每条入站消息送进 app 的中间件链；错误在最外层统一留痕。 */
+/** 入站接线：所有平台的入站消息经 registry 汇流进 app 的中间件链；错误在最外层统一留痕。 */
 export function listenMessages(app: { dispatch(ctx: MessageCtx): Promise<void> }): () => void {
   return () => {
-    onebot.onMessage((raw) => {
-      void app.dispatch(createMessageCtx(raw)).catch((error: unknown) => {
+    registry.onMessage((message) => {
+      void app.dispatch(createMessageCtx(message)).catch((error: unknown) => {
         console.error("[鱼缸] 处理消息失败", error instanceof Error ? error.message : error);
       });
     });
   };
 }
 
-/** 启动：连 OneBot；连不上直接退出（协议端/地址/token 三件事自查）。 */
-export async function connectOnebot(): Promise<void> {
-  try {
-    await onebot.connect();
-  } catch {
+/** 启动：并行拉起全部平台适配器（单平台异常不阻塞另一平台）；QQ 连不上直接退出（协议端/地址/token 三件事自查）。 */
+export async function connectAdapters(): Promise<void> {
+  await registry.startAll();
+  const qq = registry.get("qq");
+  if (qq && !qq.isConnected()) {
     console.error(`[鱼缸] 连不上 ${config.onebotUrl}`);
     console.error("  1. 协议端启动了吗");
     console.error("  2. 地址和 token 对吗");
@@ -2406,7 +2480,7 @@ export async function connectOnebot(): Promise<void> {
   }
 
   onebotReady = true;
-  if (!config.master) {
+  if (!hasAnyMaster(masters)) {
     console.error("[鱼缸] 没设 MASTER_QQ");
     console.error("  私聊会被当成陌生人");
   }
@@ -2466,6 +2540,11 @@ export async function restoreSessions(): Promise<void> {
 export function printBanner(): void {
   const shown = describeModel(config.modelConfig);
   console.log(`[鱼缸] 已连接，模型 ${shown.provider}/${shown.model}，工具 ${fish.toolNames.join("、")}`);
+  // 各平台连接态（QQ / 微信平等）：一行一个平台，未连上的也如实列出
+  for (const adapter of registry.list()) {
+    const account = adapter.selfId.length > 0 ? `（账号 ${adapter.selfId}）` : "";
+    console.log(`[鱼缸] 平台 ${adapter.platform} ${adapter.isConnected() ? "已连接" : "未连接"}${account}`);
+  }
   const remote = fishConfig().config.drawRemote;
   console.log(`[鱼缸] 视觉 ${visionModel.provider}/${visionModel.modelId}，兜底 ${visionFallbackModel ? `${visionFallbackModel.provider}/${visionFallbackModel.modelId}` : "无"}，画图规划 ${drawerModel.provider}/${drawerModel.modelId}，远程生图 ${remote.enabled ? `${remote.provider}/${remote.models[remote.provider]}` : "已关闭（drawRemote.enabled=false）"}`);
   console.log(`[鱼缸] 凭据 ${shown.key}（${shown.keySource}）`);
@@ -2500,7 +2579,7 @@ export function stopEngage(): void {
 
 export async function startNews(): Promise<void> {
   if (!newsJob) throw new Error("news_job_not_ready");
-  await newsJob.recover((group) => `qq:group:${group}`);
+  await newsJob.recover((group) => formatChatKey("qq", "group", group));
   newsScheduler.start();
 }
 
@@ -2739,10 +2818,10 @@ export async function drainOnStop(): Promise<void> {
   }
 }
 
-export function closeOnebot(): void {
+/** 停机：按注册逆序停掉全部平台适配器（先冲刷再断链，让协议端立即感知重连，不等它自己的超时）。 */
+export async function closeAdapters(): Promise<void> {
   onebotReady = false;
-  // 先冲刷再断 WS：让协议端立即感知重连，不等它自己的超时
-  onebot.close();
+  await registry.stopAll();
 }
 
 export async function closeFish(): Promise<void> {

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, ConversationId, EntryId } from "@earendil-works/pi-durable";
 import { SentmapDoc, type Fish } from "../harness.ts";
-import type { IncomingMessage } from "../qq/onebot.ts";
+import type { ChannelMessage } from "../channel/types.ts";
 import type { RecentChatMessage } from "../qq/debounce.ts";
 import { baseChatKeyOf } from "../fish/memory-snapshot.ts";
 import { MemoryPendingDoc } from "../store.ts";
@@ -139,7 +139,7 @@ function outboundSnapshotOf(entryId: number, data: OutboundPayload): EvalTargetS
 export async function runEvalCommand(
   deps: EvalCommandDeps,
   conv: Conversation,
-  msg: IncomingMessage,
+  msg: ChannelMessage,
   cmd: { direction: "好" | "差"; masterText: string },
 ): Promise<string> {
   const fish = deps.getFish();

@@ -3,8 +3,10 @@
  *
  * bypass: 段从进模型上下文的文本里剥离，由宿主按 submissionId 暂存（与
  * triggerOf 同生命周期），draw / qwen_draw 出图时注入最终 positive prompt 头部。
- * 权限：主人（MASTER_QQ）或 BYPASS_GROUPS 名单内的群，其余不剥离。
+ * 权限：主人（多平台按会话平台取主人号，见 src/channel/address.ts 的 MasterMap；兼容旧单字符串 = QQ 主人）
+ * 或 BYPASS_GROUPS 名单内的群（QQ 群号），其余不剥离。
  */
+import { isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 /** bypass 段：前置字符非 ASCII 字母数字（兼容中文句号等 CJK 标点紧邻、也挡住「xxbypass:」误配），支持中英文冒号，段取到行尾（文本已单行归一）。宿主入口也用它定位 bypass 段做记忆文本剥离。 */
 export const BYPASS_RE = /(?<![a-z0-9])bypass[：:]\s*(.+)$/i;
 
@@ -16,14 +18,16 @@ export const NBYPASS_RE = /(?<![a-z0-9])nbypass[：:]\s*(.+)$/i;
 
 const ANY_BYPASS_TAG_RE = /(?<![a-z0-9])(pbypass|nbypass|bypass)[：:]\s*/gi;
 
-/** 主人或 BYPASS_GROUPS 名单内的群才有权用 bypass。 */
+/** 主人或 BYPASS_GROUPS 名单内的群才有权用 bypass；chatKey 给了就按会话平台严格比对主人，否则单平台回退。 */
 export function bypassAllowed(
   userId: unknown,
   groupId: unknown,
-  master: string,
+  master: string | MasterMap,
   groups: readonly string[],
+  chatKey?: string,
 ): boolean {
-  if (master && String(userId ?? "") === master) return true;
+  const id = String(userId ?? "");
+  if (id && isMasterUserOn(master, chatKey === undefined ? undefined : platformOfChatKey(chatKey), userId)) return true;
   return groups.includes(String(groupId ?? ""));
 }
 

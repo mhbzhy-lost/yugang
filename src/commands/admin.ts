@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import type { Fish } from "../harness.ts";
-import type { IncomingMessage } from "../qq/onebot.ts";
+import type { ChannelMessage } from "../channel/types.ts";
 import { ChatsDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import type { CompactResult } from "../compact.ts";
@@ -34,7 +34,7 @@ export interface AdminCommandResult {
   opener?: string;
 }
 
-export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation, msg: IncomingMessage): Promise<AdminCommandResult> {
+export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation, msg: ChannelMessage): Promise<AdminCommandResult> {
   const fish = deps.getFish();
   const list = fish.personas.join("、");
   if (msg.text === "/查询可用人格") {

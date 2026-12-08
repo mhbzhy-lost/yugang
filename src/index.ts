@@ -12,16 +12,16 @@
  * （动图自动收的独立阶段已于 2026-11-06 退役：GIF 随 ambient 轮进上下文。）
  *
  * debounce 攒满后的整组提交走 app 的第二入口（onFlush）；生命周期（开窗、新闻、
- * 连 OneBot、恢复、横幅、退出冲刷）走 onStart/onStop。具体实现在 src/app/runtime.ts，
+ * 连各平台适配器、恢复、横幅、退出冲刷）走 onStart/onStop。具体实现在 src/app/runtime.ts，
  * 那里按域还能再拆，但不影响入口的可读性。
  */
 import { createApp } from "./app/app.ts";
 import {
   bootRuntime,
   closeFish,
-  closeOnebot,
+  closeAdapters,
   commandsStage,
-  connectOnebot,
+  connectAdapters,
   drainOnStop,
   flushBurst,
   gateStage,
@@ -42,7 +42,7 @@ import {
   stopSlang,
   type MessageCtx,
 } from "./app/runtime.ts";
-import type { PendingBurst } from "./qq/debounce.ts";
+import type { PendingBurst } from "./channel/debounce.ts";
 
 const app = createApp<MessageCtx, PendingBurst>();
 
@@ -63,13 +63,13 @@ app.onStart(startEngage);
 app.onStart(startNews);
 app.onStart(startSlang);
 app.onStart(listenMessages(app));
-app.onStart(connectOnebot);
+app.onStart(connectAdapters);
 app.onStart(restoreSessions);
 app.onStart(printBanner);
 
 // —— 退出（逆序：停新闻 → 停热梗 → 停开窗 → 冲刷 → 断 WS → 关库）——
 app.onStop(closeFish);
-app.onStop(closeOnebot);
+app.onStop(closeAdapters);
 app.onStop(drainOnStop);
 app.onStop(stopEngage);
 app.onStop(stopSlang);

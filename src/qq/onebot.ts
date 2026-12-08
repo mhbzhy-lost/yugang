@@ -79,6 +79,9 @@ export class OneBot {
   #onSent?: (chatKey: string) => void;
   /** 戳一戳事件回调；缺省无。 */
   #onPoke?: OneBotOptions["onPoke"];
+  /** 适配器层订阅（src/adapters/qq）：与构造期回调并行触发，返回退订函数。 */
+  #sentListeners = new Set<(chatKey: string) => void>();
+  #pokeListeners = new Set<NonNullable<OneBotOptions["onPoke"]>>();
   /** 尚未执行的回戳定时器，优雅退出时取消，避免断开后再发协议请求。 */
   #pokeTimers = new Set<ReturnType<typeof setTimeout>>();
   /** 会话键 → 上一条物理消息实际发送成功的时刻：配速按它算等待（内存态，重启归零，首条不等待）。 */
@@ -116,8 +119,34 @@ export class OneBot {
     return this.#selfId;
   }
 
-  onMessage(handler: (msg: IncomingMessage) => void): void {
+  /** 入站消息订阅：返回退订函数（适配器层经它接入 AdapterRegistry）。 */
+  onMessage(handler: (msg: IncomingMessage) => void): () => void {
     this.#handlers.push(handler);
+    return () => {
+      const index = this.#handlers.indexOf(handler);
+      if (index >= 0) this.#handlers.splice(index, 1);
+    };
+  }
+
+  /** 协议端是否已连上（WebSocket OPEN）；适配器 isConnected 据此上报。 */
+  isConnected(): boolean {
+    return this.#ws?.readyState === WebSocket.OPEN;
+  }
+
+  /** 逐条物理消息发送成功的订阅（与构造期 onSent 回调并行触发，每条消息各一次）。 */
+  onSent(handler: (chatKey: string) => void): () => void {
+    this.#sentListeners.add(handler);
+    return () => {
+      this.#sentListeners.delete(handler);
+    };
+  }
+
+  /** 戳一戳事件订阅（与构造期 onPoke 回调并行触发；客户端同样延迟 1 秒）。 */
+  onPoke(handler: NonNullable<OneBotOptions["onPoke"]>): () => void {
+    this.#pokeListeners.add(handler);
+    return () => {
+      this.#pokeListeners.delete(handler);
+    };
   }
 
   async connect(): Promise<void> {
@@ -478,13 +507,17 @@ export class OneBot {
     if (frame.notice_type !== "notify" || frame.sub_type !== "poke"
       || !frame.group_id || !frame.user_id || !frame.target_id
       || frame.target_id !== self || frame.user_id === self) return;
-    if (!this.#onPoke) return;
+    if (!this.#onPoke && this.#pokeListeners.size === 0) return;
 
     const timer = setTimeout(() => {
       this.#pokeTimers.delete(timer);
-      void Promise.resolve(this.#onPoke?.({ groupId: frame.group_id!, userId: frame.user_id! })).catch((error: unknown) => {
-        console.error("[鱼缸] 回戳处理失败", error instanceof Error ? error.message : error);
-      });
+      const event = { groupId: frame.group_id!, userId: frame.user_id! };
+      const handlers = [...(this.#onPoke ? [this.#onPoke] : []), ...this.#pokeListeners];
+      for (const handler of handlers) {
+        void Promise.resolve(handler(event)).catch((error: unknown) => {
+          console.error("[鱼缸] 回戳处理失败", error instanceof Error ? error.message : error);
+        });
+      }
     }, 1_000);
     timer.unref?.();
     this.#pokeTimers.add(timer);
@@ -502,7 +535,9 @@ export class OneBot {
   }
 
   /** 结构化的最近合集展开入口；内容由后续模型输入接线统一放在附件区。 */
-  async expandForwardAttachmentById(id: string, msg: IncomingMessage): Promise<ForwardAttachment | null> {
+  /** 宿主补展开最近合集（@ 后问「上面那个能看吗」）：只读写 msg 的 chatKey / images / imageSegments，
+   *  平台无关的 ChannelMessage 与 QQ 的 IncomingMessage 都满足。 */
+  async expandForwardAttachmentById(id: string, msg: Pick<IncomingMessage, "chatKey" | "images" | "imageSegments">): Promise<ForwardAttachment | null> {
     try {
       return await this.#expandForward(id, msg);
     } catch {
@@ -584,6 +619,7 @@ export class OneBot {
     const result = await send();
     this.#lastSentAt.set(chatKey, Date.now());
     this.#onSent?.(chatKey);
+    for (const handler of this.#sentListeners) handler(chatKey);
     return result;
   }
 
