@@ -4,7 +4,7 @@
  *   npm run prompts
  *
  * 说明文字分三处：prompt/ 下的 system/persona/message 文件（纯 Markdown），agents/<name>/ 下的
- * 独立子 Agent（system.md / retry.md / tool.json，目前是两个画图 Agent），以及每个工具包的
+ * 独立子 Agent（两个画图 Agent 的 system.md / retry.md / tool.json 与浏览器子代理的 system.md / tools.json），以及每个工具包的
  * src/tools/<name>/（TOOL.md 摘要与使用指南 + schema.json + messages.json 工具专属文案，
  * 唯一模型侧来源）。本脚本三处都列，并按 loader 的真实注册结果标出 eager/deferred；工具文案
  * 按归属分别列出（中心 prompt/messages.md 与各工具的 messages.json，后者已由 loader 合并

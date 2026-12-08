@@ -1,0 +1,532 @@
+/**
+ * 隔离浏览器子代理执行循环（models.browser）：
+ *
+ * 1. 基于 `pi-ai` `streamSimple` + `agents/browser/{system.md,tools.json}` 驱动多步浏览器操作；
+ * 2. 每步将全量保留换行的 ARIA snapshot 与页面正文写入 `BrowserSandboxSink`，同时把喂给子代理模型的观测截断在 ≤ 4KB；
+ * 3. 每步生成脱敏的 `BrowserAuditStep`（截断 params、脱敏 URL、≤ 2KB observationExcerpt）并触发 `onStep` 供渐进持久化；
+ * 4. 仅收集经 `validateBrowserUrl` 守卫核验通过且脱敏后的 `verifiedFinalUrls`；
+ * 5. 遇 abort / 超时 / 异常时清理调用 `client.abort(runId)`、保留已完成步骤并写入 `index.json`。
+ */
+import type { AssistantMessage, Models, Tool, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { PromptSet } from "../prompt/index.ts";
+import type { BrowserClient, BrowserActionResult } from "./client.ts";
+import {
+  redactAuditUrl,
+  sanitizeBrowserCaptureText,
+  type BrowserSandboxSink,
+  type BrowserStepCaptureMeta,
+} from "./sandbox-sink.ts";
+import { validateBrowserUrl, validateRunId } from "./ssrf.ts";
+
+const DEFAULT_MAX_STEPS = 12;
+const DEFAULT_TIMEOUT_MS = 360_000;
+const MAX_LLM_OBSERVATION_BYTES = 4096;
+const MAX_AUDIT_EXCERPT_BYTES = 2048;
+const MAX_AUDIT_PARAM_JSON_BYTES = 1024;
+const CLEANUP_TIMEOUT_MS = 5_000;
+
+export type BrowserSubagentErrorCode = "model_missing" | "invalid_schema";
+
+export class BrowserSubagentError extends Error {
+  readonly code: BrowserSubagentErrorCode;
+  constructor(code: BrowserSubagentErrorCode, message: string) {
+    super(message);
+    this.name = "BrowserSubagentError";
+    this.code = code;
+  }
+}
+
+export interface BrowserAuditStep {
+  readonly step: number;
+  readonly action: string;
+  readonly params?: Record<string, unknown>;
+  readonly requestUrl?: string;
+  readonly finalUrl?: string;
+  readonly title?: string;
+  readonly status?: number;
+  readonly observationExcerpt?: string;
+  readonly sandboxFiles?: string[];
+  readonly screenshotRelPath?: string;
+  readonly durationMs: number;
+  readonly error?: string;
+}
+
+export interface BrowserSubagentOptions {
+  readonly runId: string;
+  readonly persona: string;
+  readonly task: string;
+  readonly startUrl?: string;
+  readonly maxSteps?: number;
+  readonly timeoutMs?: number;
+  readonly models: Models;
+  readonly modelRef: { readonly provider: string; readonly modelId: string };
+  readonly prompts: Pick<PromptSet, "browserAgent" | "browserToolsSchema">;
+  readonly client: BrowserClient;
+  readonly sandboxSink: BrowserSandboxSink;
+  readonly extraSecrets?: readonly string[];
+  readonly signal?: AbortSignal;
+  readonly onStep?: (step: BrowserAuditStep, allSteps: readonly BrowserAuditStep[]) => Promise<void> | void;
+}
+
+export interface BrowserSubagentResult {
+  readonly runId: string;
+  readonly persona: string;
+  readonly summary: string;
+  readonly steps: readonly BrowserAuditStep[];
+  readonly verifiedFinalUrls: readonly string[];
+  readonly sandboxFiles: readonly string[];
+  readonly indexFile?: string;
+  readonly screenshots: readonly string[];
+  readonly warnings: readonly string[];
+  readonly aborted: boolean;
+  readonly error?: string;
+}
+
+type AgentMessage = AssistantMessage | ToolResultMessage | { role: "user"; content: string; timestamp: number };
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 按 UTF-8 字节上限安全截断（不劈开多字节字符或代理对）。 */
+function truncateUtf8(text: string, maxBytes: number, suffix = ""): string {
+  if (!text || maxBytes <= 0) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+
+  const suffixBytes = suffix ? Buffer.byteLength(suffix, "utf8") : 0;
+  const budget = suffixBytes < maxBytes ? maxBytes - suffixBytes : maxBytes;
+  const usedSuffix = suffixBytes < maxBytes ? suffix : "";
+
+  let out = "";
+  let bytes = 0;
+  for (const ch of text) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (bytes + chBytes > budget) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out + usedSuffix;
+}
+
+function loadBrowserTools(schema: Record<string, unknown>): Tool[] {
+  const rawTools = schema["tools"];
+  if (!Array.isArray(rawTools) || rawTools.length === 0) {
+    throw new BrowserSubagentError("invalid_schema", "agents/browser/tools.json 缺少有效的 tools 数组");
+  }
+  const tools: Tool[] = [];
+  for (const item of rawTools) {
+    if (
+      !isPlainRecord(item) ||
+      typeof item["name"] !== "string" ||
+      typeof item["description"] !== "string" ||
+      !isPlainRecord(item["parameters"])
+    ) {
+      throw new BrowserSubagentError("invalid_schema", "agents/browser/tools.json 包含非法工具定义");
+    }
+    tools.push({
+      name: item["name"],
+      description: item["description"],
+      parameters: item["parameters"] as Tool["parameters"],
+    });
+  }
+  return tools;
+}
+
+function sanitizeAuditParams(
+  params: Record<string, unknown>,
+  extraSecrets: readonly string[],
+): Record<string, unknown> | undefined {
+  const entries = Object.entries(params).filter(([, v]) => v !== undefined);
+  if (entries.length === 0) return undefined;
+
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of entries) {
+    if (typeof v === "string") {
+      if (k === "url" || k === "requestUrl" || k === "finalUrl") {
+        out[k] = truncateUtf8(redactAuditUrl(v, extraSecrets), 512);
+      } else {
+        out[k] = truncateUtf8(sanitizeBrowserCaptureText(v, 300, extraSecrets), 512);
+      }
+    } else if (typeof v === "number" || typeof v === "boolean" || v === null) {
+      out[k] = v;
+    } else {
+      const serialized = JSON.stringify(v) ?? "";
+      out[k] = truncateUtf8(sanitizeBrowserCaptureText(serialized, 300, extraSecrets), 512);
+    }
+  }
+
+  const serialized = JSON.stringify(out);
+  if (Buffer.byteLength(serialized, "utf8") <= MAX_AUDIT_PARAM_JSON_BYTES) {
+    return out;
+  }
+  return { truncated: true, preview: truncateUtf8(serialized, MAX_AUDIT_PARAM_JSON_BYTES - 64) };
+}
+
+function buildObservationExcerpt(res: BrowserActionResult, extraSecrets: readonly string[]): string | undefined {
+  const parts: string[] = [];
+  if (res.error) {
+    const errText = sanitizeBrowserCaptureText(res.error, 500, extraSecrets);
+    if (errText) parts.push(`error: ${errText}`);
+  }
+  if (res.snapshot) {
+    const snap = sanitizeBrowserCaptureText(res.snapshot, 2500, extraSecrets);
+    if (snap) parts.push(`[ARIA]\n${snap}`);
+  }
+  if (res.text) {
+    const txt = sanitizeBrowserCaptureText(res.text, 2500, extraSecrets);
+    if (txt) parts.push(`[Text]\n${txt}`);
+  }
+  if (parts.length === 0) return undefined;
+  return truncateUtf8(parts.join("\n"), MAX_AUDIT_EXCERPT_BYTES, "\n...(truncated)");
+}
+
+function formatLlmObservation(
+  res: BrowserActionResult,
+  sandboxFiles: readonly string[],
+  extraSecrets: readonly string[],
+  atMaxSteps: boolean,
+): string {
+  const lines: string[] = [`action: ${sanitizeBrowserCaptureText(res.action, 64, extraSecrets)} (${res.ok ? "ok" : "error"})`];
+  if (res.status !== undefined) lines.push(`status: ${res.status}`);
+  if (res.finalUrl) lines.push(`finalUrl: ${redactAuditUrl(res.finalUrl, extraSecrets)}`);
+  if (res.title) lines.push(`title: ${sanitizeBrowserCaptureText(res.title, 200, extraSecrets)}`);
+  if (res.error) lines.push(`error: ${sanitizeBrowserCaptureText(res.error, 300, extraSecrets)}`);
+  if (res.screenshotRelPath) lines.push(`screenshotRelPath: ${sanitizeBrowserCaptureText(res.screenshotRelPath, 200, extraSecrets)}`);
+  if (sandboxFiles.length > 0) lines.push(`sandboxFiles: ${sandboxFiles.join(", ")}`);
+  if (atMaxSteps) lines.push("note: 已达最大步数，请立即总结当前结果，不要再调用工具。");
+
+  if (res.tabs && res.tabs.length > 0) {
+    lines.push("", "[Tabs]");
+    for (const tab of res.tabs.slice(0, 20)) {
+      const marker = tab.active ? "*" : " ";
+      const tabUrl = redactAuditUrl(tab.url, extraSecrets);
+      const tabTitle = sanitizeBrowserCaptureText(tab.title, 120, extraSecrets);
+      lines.push(`${marker}[${tab.index}] ${tabTitle} (${tabUrl})`);
+    }
+  }
+
+  if (res.snapshot) {
+    const snap = sanitizeBrowserCaptureText(res.snapshot, 8000, extraSecrets);
+    if (snap) lines.push("", "[ARIA Snapshot]", snap);
+  }
+  if (res.text) {
+    const txt = sanitizeBrowserCaptureText(res.text, 8000, extraSecrets);
+    if (txt) lines.push("", "[Page Text]", txt);
+  }
+
+  return truncateUtf8(lines.join("\n"), MAX_LLM_OBSERVATION_BYTES, "\n...(观测已截断，完整内容已同步沙盒)");
+}
+
+function buildInitialUserMessage(
+  task: string,
+  startUrl: string | undefined,
+  maxSteps: number,
+  extraSecrets: readonly string[],
+): string {
+  const safeTask = sanitizeBrowserCaptureText(task, 4000, extraSecrets);
+  const parts = [`任务：${safeTask}`];
+  if (startUrl && startUrl.trim()) {
+    const safeUrl = sanitizeBrowserCaptureText(startUrl.trim(), 2000, extraSecrets);
+    parts.push(`初始网址（startUrl）：${safeUrl}`);
+  }
+  parts.push(`最大步数：${maxSteps} 步。请直接调用浏览器工具完成任务，并在最后用简洁中文总结结果。`);
+  return parts.join("\n");
+}
+
+/** 运行隔离浏览器子代理多步循环，逐步同步沙盒抓包与审计信息。 */
+export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<BrowserSubagentResult> {
+  const safeRunId = validateRunId(opts.runId);
+  const model = opts.models.getModel(opts.modelRef.provider, opts.modelRef.modelId);
+  if (!model) {
+    throw new BrowserSubagentError(
+      "model_missing",
+      `browser 模型未挂载：${opts.modelRef.provider}/${opts.modelRef.modelId}`,
+    );
+  }
+
+  const tools = loadBrowserTools(opts.prompts.browserToolsSchema);
+  const allowedTools = new Set(tools.map((t) => t.name));
+  const extraSecrets = opts.extraSecrets ?? [];
+  const maxSteps = Math.max(1, Math.min(30, Math.floor(opts.maxSteps ?? DEFAULT_MAX_STEPS)));
+  const timeoutMs = Math.max(1_000, Math.floor(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS));
+
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const runSignal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
+
+  const messages: AgentMessage[] = [
+    {
+      role: "user",
+      content: buildInitialUserMessage(opts.task, opts.startUrl, maxSteps, extraSecrets),
+      timestamp: Date.now(),
+    },
+  ];
+
+  const steps: BrowserAuditStep[] = [];
+  const verifiedFinalUrls: string[] = [];
+  const sandboxFiles: string[] = [];
+  const screenshots: string[] = [];
+  const warnings: string[] = [];
+
+  let summary = "";
+  let aborted = false;
+  let needRemoteAbort = false;
+  let finalError: string | undefined;
+
+  const maxLlmTurns = maxSteps + 4;
+  let llmTurns = 0;
+
+  while (llmTurns < maxLlmTurns) {
+    if (runSignal.aborted) {
+      aborted = true;
+      needRemoteAbort = true;
+      finalError = "浏览器子代理执行已中止或超时";
+      break;
+    }
+
+    llmTurns += 1;
+    let message: AssistantMessage;
+    try {
+      message = await opts.models
+        .streamSimple(
+          model,
+          {
+            systemPrompt: opts.prompts.browserAgent,
+            messages: messages as never,
+            tools,
+          },
+          { signal: runSignal, reasoning: "low", maxTokens: 4096 },
+        )
+        .result();
+    } catch (err) {
+      aborted = true;
+      needRemoteAbort = true;
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      finalError = runSignal.aborted
+        ? "浏览器子代理执行已中止或超时"
+        : sanitizeBrowserCaptureText(rawMsg, 300, extraSecrets) || "browser subagent request failed";
+      break;
+    }
+
+    if (runSignal.aborted || message.stopReason === "aborted") {
+      aborted = true;
+      needRemoteAbort = true;
+      finalError = "浏览器子代理执行已中止或超时";
+      break;
+    }
+
+    if (message.stopReason === "error") {
+      const safeErr = sanitizeBrowserCaptureText(message.errorMessage ?? "browser subagent upstream error", 300, extraSecrets);
+      console.error(`[fish] browser subagent stopReason=error ${safeErr}`);
+      aborted = true;
+      needRemoteAbort = true;
+      finalError = safeErr || "browser subagent upstream error";
+      break;
+    }
+
+    const toolCalls = message.content.filter(
+      (b): b is Extract<typeof b, { type: "toolCall" }> => b.type === "toolCall",
+    );
+
+    if (toolCalls.length === 0) {
+      const rawText = message.content
+        .filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
+        .map((b) => b.text)
+        .join("\n")
+        .trim();
+      summary = sanitizeBrowserCaptureText(rawText, 16_000, extraSecrets);
+      if (message.stopReason === "length" && !summary) {
+        aborted = true;
+        finalError = "browser subagent response truncated";
+      }
+      break;
+    }
+
+    messages.push(message);
+    let stopLoop = false;
+
+    for (const call of toolCalls) {
+      if (runSignal.aborted) {
+        aborted = true;
+        needRemoteAbort = true;
+        finalError = "浏览器子代理执行已中止或超时";
+        stopLoop = true;
+        break;
+      }
+
+      if (call.argumentsError || !allowedTools.has(call.name)) {
+        const errDetail = call.argumentsError
+          ? `参数格式错误: ${sanitizeBrowserCaptureText(call.argumentsError, 200, extraSecrets)}`
+          : `未知浏览器工具: ${sanitizeBrowserCaptureText(call.name, 64, extraSecrets)}`;
+        messages.push({
+          role: "toolResult",
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: "text", text: errDetail }],
+          isError: true,
+          timestamp: Date.now(),
+        } as ToolResultMessage);
+        continue;
+      }
+
+      if (steps.length >= maxSteps) {
+        aborted = true;
+        finalError = `已达到最大步数限制 (${maxSteps})`;
+        stopLoop = true;
+        break;
+      }
+
+      const stepNo = steps.length + 1;
+      const params = isPlainRecord(call.arguments) ? call.arguments : {};
+      const startedAt = Date.now();
+
+      let actionRes: BrowserActionResult;
+      try {
+        actionRes = await opts.client.action(
+          {
+            persona: opts.persona,
+            runId: safeRunId,
+            step: stepNo,
+            action: call.name,
+            params,
+          },
+          runSignal,
+        );
+      } catch (err) {
+        aborted = true;
+        needRemoteAbort = true;
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        finalError = runSignal.aborted
+          ? "浏览器子代理执行已中止或超时"
+          : sanitizeBrowserCaptureText(rawMsg, 300, extraSecrets) || "browser action failed";
+        stopLoop = true;
+        break;
+      }
+
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const captureMeta: BrowserStepCaptureMeta = {
+        action: call.name,
+        ...(actionRes.requestUrl ? { requestUrl: actionRes.requestUrl } : {}),
+        ...(actionRes.finalUrl ? { finalUrl: actionRes.finalUrl } : {}),
+        ...(actionRes.title ? { title: actionRes.title } : {}),
+        ...(actionRes.status !== undefined ? { status: actionRes.status } : {}),
+      };
+
+      const sinkRes = await opts.sandboxSink.saveStepCapture(
+        stepNo,
+        captureMeta,
+        actionRes.snapshot,
+        actionRes.text,
+        AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+      );
+      if (sinkRes.warning) warnings.push(sinkRes.warning);
+      if (sinkRes.files.length > 0) sandboxFiles.push(...sinkRes.files);
+
+      if (actionRes.ok && actionRes.finalUrl && actionRes.finalUrl !== "about:blank") {
+        const urlCheck = validateBrowserUrl(actionRes.finalUrl);
+        if (urlCheck.ok) {
+          const safeUrl = redactAuditUrl(urlCheck.url, extraSecrets);
+          if (safeUrl && !verifiedFinalUrls.includes(safeUrl)) {
+            verifiedFinalUrls.push(safeUrl);
+          }
+        }
+      }
+
+      if (actionRes.ok && actionRes.screenshotRelPath) {
+        screenshots.push(actionRes.screenshotRelPath);
+      }
+
+      const sanitizedParams = sanitizeAuditParams(params, extraSecrets);
+      const safeRequestUrl = actionRes.requestUrl ? redactAuditUrl(actionRes.requestUrl, extraSecrets) : undefined;
+      const safeFinalUrl = actionRes.finalUrl ? redactAuditUrl(actionRes.finalUrl, extraSecrets) : undefined;
+      const safeTitle = actionRes.title ? sanitizeBrowserCaptureText(actionRes.title, 300, extraSecrets) : undefined;
+      const observationExcerpt = buildObservationExcerpt(actionRes, extraSecrets);
+      const safeStepError = actionRes.error ? sanitizeBrowserCaptureText(actionRes.error, 300, extraSecrets) : undefined;
+
+      const auditStep: BrowserAuditStep = {
+        step: stepNo,
+        action: call.name,
+        ...(sanitizedParams !== undefined ? { params: sanitizedParams } : {}),
+        ...(safeRequestUrl ? { requestUrl: safeRequestUrl } : {}),
+        ...(safeFinalUrl ? { finalUrl: safeFinalUrl } : {}),
+        ...(safeTitle ? { title: safeTitle } : {}),
+        ...(actionRes.status !== undefined ? { status: actionRes.status } : {}),
+        ...(observationExcerpt ? { observationExcerpt } : {}),
+        ...(sinkRes.files.length > 0 ? { sandboxFiles: sinkRes.files } : {}),
+        ...(actionRes.screenshotRelPath ? { screenshotRelPath: actionRes.screenshotRelPath } : {}),
+        durationMs,
+        ...(safeStepError ? { error: safeStepError } : {}),
+      };
+
+      steps.push(auditStep);
+      if (opts.onStep) {
+        try {
+          await opts.onStep(auditStep, [...steps]);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          warnings.push(`onStep_failed: ${sanitizeBrowserCaptureText(msg, 200, extraSecrets)}`);
+        }
+      }
+
+      const llmObs = formatLlmObservation(actionRes, sinkRes.files, extraSecrets, steps.length >= maxSteps);
+      messages.push({
+        role: "toolResult",
+        toolCallId: call.id,
+        toolName: call.name,
+        content: [{ type: "text", text: llmObs }],
+        isError: !actionRes.ok,
+        timestamp: Date.now(),
+      } as ToolResultMessage);
+    }
+
+    if (stopLoop) break;
+  }
+
+  if (!aborted && !summary && llmTurns >= maxLlmTurns) {
+    aborted = true;
+    finalError = `已达到最大轮次限制 (${maxLlmTurns})`;
+  }
+
+  if (needRemoteAbort) {
+    try {
+      await opts.client.abort(safeRunId, AbortSignal.timeout(CLEANUP_TIMEOUT_MS));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      warnings.push(`client_abort_failed: ${sanitizeBrowserCaptureText(msg, 200, extraSecrets)}`);
+    }
+  }
+
+  if (!summary) {
+    if (aborted) {
+      summary = finalError ? `浏览器任务未完成：${finalError}` : "浏览器任务已中止";
+    } else if (steps.length > 0) {
+      summary = "浏览器任务已完成";
+    }
+  }
+
+  const indexRes = await opts.sandboxSink.saveIndex(
+    {
+      runId: safeRunId,
+      task: sanitizeBrowserCaptureText(opts.task, 2000, extraSecrets),
+      persona: sanitizeBrowserCaptureText(opts.persona, 200, extraSecrets),
+      steps,
+      summary,
+      aborted,
+    },
+    AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+  );
+  if (indexRes.warning) warnings.push(indexRes.warning);
+
+  return {
+    runId: safeRunId,
+    persona: opts.persona,
+    summary,
+    steps,
+    verifiedFinalUrls,
+    sandboxFiles,
+    ...(indexRes.indexFile ? { indexFile: indexRes.indexFile } : {}),
+    screenshots,
+    warnings,
+    aborted,
+    ...(finalError ? { error: finalError } : {}),
+  };
+}

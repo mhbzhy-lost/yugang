@@ -30,7 +30,7 @@ const PROMPTS = join(ROOT, "prompt");
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const ctx = BACKGROUND_CONTEXT;
 
-/** 独立画图 Agent 的 8 个文件（agents/<name>/ 下的 system.md / retry.md / tool.json）。 */
+/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）。 */
 const AGENT_FILES = [
   "drawer/system.md",
   "drawer/retry.md",
@@ -40,6 +40,8 @@ const AGENT_FILES = [
   "local-draw/tool.json",
   "local-draw/direct-system.md",
   "local-draw/direct-tool.json",
+  "browser/system.md",
+  "browser/tools.json",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
@@ -179,7 +181,7 @@ test("prompt/ 下（含子目录）零 .json：独立画图 Agent 的 Schema 只
   assert.deepEqual(jsonFiles, [], `prompt/ 不得混入 .json 文件：${jsonFiles.join(", ")}`);
 });
 
-test("独立画图 Agent 的 8 个文件迁入 agents/：auditAgents 列全且非空，auditPrompts 不再包含旧文件", () => {
+test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非空，auditPrompts 不再包含旧文件", () => {
   assert.equal(AGENTS_ROOT, join(ROOT, "agents"), "AGENTS_ROOT 缺省应为 <仓库根>/agents（与 PROMPT_ROOT 对等）");
   const agents = auditAgents(AGENTS_ROOT);
   assert.deepEqual(agents.map((f) => f.file).sort(), [...AGENT_FILES].sort());
@@ -203,6 +205,8 @@ test("loadPrompts(root) 只传 promptRoot 时独立 Agent 回落 AGENTS_ROOT（�
   assert.match(prompts.drawLlm, /\{\{models\}\}/);
   assert.match(prompts.drawLlmRetry, /\{\{error\}\}/);
   assert.match(prompts.drawDirectLlm, /\{\{models\}\}/);
+  assert.ok(prompts.browserAgent.length > 0);
+  assert.ok(Array.isArray((prompts.browserToolsSchema as { tools?: unknown[] }).tools));
   for (const [name, schema] of [
     ["drawerToolSchema", prompts.drawerToolSchema],
     ["drawLlmToolSchema", prompts.drawLlmToolSchema],

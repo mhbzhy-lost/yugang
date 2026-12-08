@@ -1,0 +1,196 @@
+{
+  "tools": [
+    {
+      "name": "navigate",
+      "description": "打开或跳转到指定公网 HTTP/HTTPS 网址（自动拦截内网 IP、容器名与非 HTTP 协议）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "目标公网 http:// 或 https:// URL"
+          }
+        },
+        "required": ["url"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "click",
+      "description": "点击页面元素。优先传 ARIA 快照中的 ref（如 e12），无 ref 时传 CSS selector",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "ARIA 快照元素标识（如 e12）"
+          },
+          "selector": {
+            "type": "string",
+            "description": "备选 CSS 选择器（仅无 ref 时使用）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "type",
+      "description": "向输入框填入文本（先清空再填充），可选按 Enter 提交。优先传 ARIA ref，无 ref 时传 CSS selector",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "ARIA 快照元素标识（如 e12）"
+          },
+          "selector": {
+            "type": "string",
+            "description": "备选 CSS 选择器（仅无 ref 时使用）"
+          },
+          "text": {
+            "type": "string",
+            "description": "要填入输入框的文本"
+          },
+          "submit": {
+            "type": "boolean",
+            "description": "填入后是否按 Enter 提交，默认 false"
+          }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "press",
+      "description": "在当前页面按下一个键盘按键（如 Enter、Escape、Tab、PageDown）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Playwright 按键名，如 Enter、Escape、Tab、ArrowDown"
+          }
+        },
+        "required": ["key"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "select",
+      "description": "在下拉框（select）中选择指定 value 选项，优先传 ARIA ref",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "ARIA 快照元素标识（如 e12）"
+          },
+          "selector": {
+            "type": "string",
+            "description": "备选 CSS 选择器"
+          },
+          "value": {
+            "type": "string",
+            "description": "要选中的 option value"
+          }
+        },
+        "required": ["value"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "scroll",
+      "description": "上下滚动当前页面",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": ["down", "up"],
+            "description": "滚动方向，默认 down"
+          },
+          "amount": {
+            "type": "number",
+            "description": "滚动像素距离（50-3000），默认 600"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "wait",
+      "description": "等待元素出现或等待固定毫秒数（最多 10000ms）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "selector": {
+            "type": "string",
+            "description": "等待出现的 CSS 选择器"
+          },
+          "ms": {
+            "type": "number",
+            "description": "等待毫秒数（50-10000），未传 selector 时默认 1000"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "back",
+      "description": "浏览器后退到上一页",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "tabs",
+      "description": "列出当前打开的所有标签页（索引、URL、标题与激活状态）",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "switch_tab",
+      "description": "切换到指定索引的标签页",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "标签页索引（从 0 开始，来自 tabs 输出）"
+          }
+        },
+        "required": ["index"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "snapshot",
+      "description": "重新采集当前页面的 ARIA 结构快照与正文文本",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "screenshot",
+      "description": "对当前页面截图并保存到媒体目录（供后续人工或主代理查看，不会自动发送到群聊）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "fullPage": {
+            "type": "boolean",
+            "description": "是否截取整页长图，默认 false"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}
