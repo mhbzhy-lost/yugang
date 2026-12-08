@@ -32,6 +32,12 @@ export const MEMORY_VECTORS_PATH = join(DATA_HOME, "memory-vectors.json");
 /** 媒体根（inbound / gen / personas / memes / meme-inbox）。 */
 export const MEDIA_ROOT = resolve(process.env.MEDIA_ROOT ?? join(DATA_HOME, "media"));
 
+/** 浏览器 sidecar 按人格隔离的持久化 profile 根目录。 */
+export const BROWSER_PROFILES_ROOT = resolve(process.env.BROWSER_PROFILES_ROOT ?? join(DATA_HOME, "browser-profiles"));
+
+/** 浏览器 sidecar 截图媒体目录。 */
+export const BROWSER_MEDIA_ROOT = resolve(process.env.BROWSER_MEDIA_ROOT ?? join(MEDIA_ROOT, "browser"));
+
 /** 每个（群 × 人格）一个工作目录。 */
 export const WORKSPACE_ROOT = resolve(process.env.WORKSPACE_ROOT ?? join(DATA_HOME, "workspace"));
 

@@ -353,6 +353,12 @@ export interface FishConfig {
   drawRemote: DrawRemoteConfig;
   /** 互联网热梗百科（slang）热配置：总开关、同步时点、热榜来源与单次 miss_log 批量上限。 */
   slang: SlangConfig;
+  /** 隔离浏览器子代理总开关（2026-12-08 新增，热生效）：缺省 false；true 时允许 browser 工具调度 sidecar。 */
+  browserEnabled: boolean;
+  /** 浏览器子代理单次调用最大动作步数（1–30 的整数，缺省 12，热生效）。 */
+  browserMaxSteps: number;
+  /** 单轮内允许调用 browser 工具的最大次数（1–5 的整数，缺省 2，热生效）。 */
+  browserMaxPerRound: number;
   /** 按人格配置的语音：人格名 → 单实例热切配置。缺字段时该音色 fail closed。 */
   voices: Record<string, VoiceConfig>;
   /** 周报发到哪个群；空 = 不发。 */
@@ -398,6 +404,15 @@ function numberIn(reason: string, min: number, max: number, floor = false) {
     const n = num(raw);
     if (n === undefined || n < min || n > max) return { ok: false, reason };
     return { ok: true, value: floor ? Math.floor(n) : n };
+  };
+}
+
+/** 整数范围校验（拒绝小数与越界值）。 */
+function intIn(reason: string, min: number, max: number) {
+  return (raw: unknown): FieldCheck => {
+    const n = num(raw);
+    if (n === undefined || !Number.isInteger(n) || n < min || n > max) return { ok: false, reason };
+    return { ok: true, value: n };
   };
 }
 
@@ -448,6 +463,11 @@ function checkGifAutoCollect(raw: unknown): FieldCheck {
 function checkDrawEnabled(raw: unknown): FieldCheck {
   if (typeof raw === "boolean") return { ok: true, value: raw };
   return { ok: false, reason: "drawEnabled 必须是 true/false" };
+}
+
+function checkBrowserEnabled(raw: unknown): FieldCheck {
+  if (typeof raw === "boolean") return { ok: true, value: raw };
+  return { ok: false, reason: "browserEnabled 必须是 true/false" };
 }
 
 function checkDrawBackend(raw: unknown): FieldCheck {
@@ -1092,6 +1112,9 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "drawBackend", effect: "hot", check: checkDrawBackend },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
   { name: "slang", effect: "hot", check: checkSlangBlock },
+  { name: "browserEnabled", effect: "hot", check: checkBrowserEnabled },
+  { name: "browserMaxSteps", effect: "hot", check: intIn("browserMaxSteps 必须是 1–30 的整数", 1, 30) },
+  { name: "browserMaxPerRound", effect: "hot", check: intIn("browserMaxPerRound 必须是 1–5 的整数", 1, 5) },
   { name: "voices", effect: "hot", check: checkVoices },
   { name: "weeklyGroupId", effect: "hot", check: checkWeeklyGroup },
 ];
@@ -1150,6 +1173,9 @@ const DEFAULTS: FishConfig = {
   drawBackend: DEFAULT_DRAW_BACKEND,
   drawRemote: DRAW_REMOTE_DEFAULTS,
   slang: SLANG_DEFAULTS,
+  browserEnabled: false,
+  browserMaxSteps: 12,
+  browserMaxPerRound: 2,
 };
 
 /** 读一次（不缓存），供热加载与启动各取所需。 */

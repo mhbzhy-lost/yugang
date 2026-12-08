@@ -1,0 +1,25 @@
+# 鱼缸隔离 Playwright 浏览器 sidecar 镜像（multi-arch index digest 固定，linux/arm64 & linux/amd64）。
+#
+# 关键设计：
+#   • 固定 mcr.microsoft.com/playwright:v1.52.0-noble 的官方 multi-arch index @sha256 digest
+#   • 在 /srv 安装与基础镜像完全一致的 playwright@1.52.0，不重复下载浏览器（复用预装 /ms-playwright）
+#   • 仅打包 browser-server/ 代码，绝不挂载或复制宿主 .env / config / fish.db
+#
+# digest 来源：MCR registry manifest list (v1.52.0-noble)
+FROM mcr.microsoft.com/playwright:v1.52.0-noble@sha256:a021500a801bab0611049217ffad6b9697d827205c15babb86a53bc1a61c02d5
+
+WORKDIR /srv
+
+ENV NODE_ENV=production \
+    TZ=Asia/Shanghai \
+    LANG=C.UTF-8 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+RUN npm install --omit=dev --no-save playwright@1.52.0 \
+ && npm cache clean --force
+
+COPY browser-server/ /srv/
+
+RUN chmod -R a+rX /srv
+
+CMD ["node", "/srv/server.mjs"]

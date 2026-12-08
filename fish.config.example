@@ -105,5 +105,9 @@
     "hotlistSources": ["weibo_hot", "baidu_hot", "zhihu_hot", "bili_hot"],
     "maxMissPerSync": 20
   },
-  "_slang": "注释：互联网热梗百科（slang）热配置，改完下一轮/下次定时即生效不重启。enabled=总开关（true 缺省；false 时 slang_lookup 入口即拒）；syncSlots=每天定时同步时点（HH:MM 数组，缺省 [\"03:30\"]，空数组 [] = 关闭定时同步）；hotlistSources=热榜筛梗来源枚举（weibo_hot / baidu_hot / zhihu_hot / bili_hot，缺省全选）；maxMissPerSync=每次同步批量处理待提炼 miss_log 上限（1–50，缺省 20）。严禁把 apiKey / key / token / access / refresh / secret 之类的凭据键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝"
+  "_slang": "注释：互联网热梗百科（slang）热配置，改完下一轮/下次定时即生效不重启。enabled=总开关（true 缺省；false 时 slang_lookup 入口即拒）；syncSlots=每天定时同步时点（HH:MM 数组，缺省 [\"03:30\"]，空数组 [] = 关闭定时同步）；hotlistSources=热榜筛梗来源枚举（weibo_hot / baidu_hot / zhihu_hot / bili_hot，缺省全选）；maxMissPerSync=每次同步批量处理待提炼 miss_log 上限（1–50，缺省 20）。严禁把 apiKey / key / token / access / refresh / secret 之类的凭据键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝",
+  "browserEnabled": false,
+  "browserMaxSteps": 12,
+  "browserMaxPerRound": 2,
+  "_browser": "注释：隔离浏览器子代理热配置，改完下一轮生效不重启。browserEnabled=总开关（缺省 false；true 时允许 browser 工具调度侧车）；browserMaxSteps=单次调用最大动作步数（1–30 整数，缺省 12）；browserMaxPerRound=单轮最多调用 browser 工具次数（1–5 整数，缺省 2）"
 }

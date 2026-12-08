@@ -60,7 +60,7 @@ export interface ProviderConfig {
   models: ProviderModelConfig[];
 }
 
-export type ModelRole = "main" | "vision" | "image" | "wan_image" | "vision_fallback" | "embedding" | "drawer";
+export type ModelRole = "main" | "vision" | "image" | "wan_image" | "vision_fallback" | "embedding" | "drawer" | "browser";
 
 export interface RoleRef {
   provider: string;
@@ -174,6 +174,8 @@ export interface FishModelsSelection {
   visionFallback?: FishModelConfig;
   /** 本地 draw 工具的云端专职画图 Agent（models.drawer）；省略时与 main 完全相同。 */
   drawer: FishModelConfig;
+  /** 隔离浏览器子代理（models.browser）；省略时与 main 完全相同。 */
+  browser: FishModelConfig;
   /**
    * 远程生图角色（兼容保留，2026-11-25 起运行时不再消费）：画图模型与通道已收归 fish.config.json 的 drawRemote 热配置，
    * draw_remote 按 drawRemote.provider 直接读 providers 里的端点与代理。保留解析只为旧 models.json 不拒启、ping 仍可展示。
@@ -197,7 +199,7 @@ export interface ProviderLoadOptions extends LoadOptions {
   modelId?: string;
 }
 
-const ROLES: readonly ModelRole[] = ["main", "vision", "image", "wan_image", "vision_fallback", "embedding", "drawer"];
+const ROLES: readonly ModelRole[] = ["main", "vision", "image", "wan_image", "vision_fallback", "embedding", "drawer", "browser"];
 
 function defaultModelsPath(): string {
   return MODELS_CONFIG_PATH;
@@ -231,7 +233,7 @@ function roleRef(roles: Partial<Record<ModelRole, RoleRef>>, role: ModelRole): R
 export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const { file, configSource } = readModelsFile(options.modelsPath ?? defaultModelsPath());
   if ("default" in file) {
-    throw new Error("config/models.json 的 default 已废弃：改成 models.main（可选 models.vision / models.vision_fallback / models.image / models.drawer）");
+    throw new Error("config/models.json 的 default 已废弃：改成 models.main（可选 models.vision / models.vision_fallback / models.image / models.drawer / models.browser）");
   }
   const roles = file.models;
   if (!roles || typeof roles !== "object") throw new Error("config/models.json 缺少 models（至少要写 models.main）");
@@ -266,6 +268,17 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
       : visionFallback && sameRef(drawerRef, roleRef(roles, "vision_fallback"))
         ? visionFallback
         : buildConfig(file.providers, configSource, credentialsPath, "drawer", drawerRef);
+
+  const browserRef = roles.browser ?? mainRef;
+  const browser = sameRef(browserRef, mainRef)
+    ? main
+    : sameRef(browserRef, visionRef)
+      ? vision
+      : visionFallback && sameRef(browserRef, roleRef(roles, "vision_fallback"))
+        ? visionFallback
+        : sameRef(browserRef, drawerRef)
+          ? drawer
+          : buildConfig(file.providers, configSource, credentialsPath, "browser", browserRef);
 
   let wanImage: FishModelsSelection["wanImage"];
   if (roles.wan_image) {
@@ -315,6 +328,7 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     vision,
     ...(visionFallback ? { visionFallback } : {}),
     drawer,
+    browser,
     ...(image ? { image } : {}),
     ...(wanImage ? { wanImage } : {}),
     ...(embedding ? { embedding } : {}),
