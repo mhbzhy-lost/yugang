@@ -50,6 +50,11 @@ import { createReactTool } from "./react/tool.ts";
 import { createReadTool } from "./read/tool.ts";
 import { createRemindTool } from "./remind/tool.ts";
 import { createRestartTool } from "./restart/tool.ts";
+import { createSandboxEditTool } from "./sandbox_edit/tool.ts";
+import { createSandboxExecTool } from "./sandbox_exec/tool.ts";
+import { createSandboxGrepTool } from "./sandbox_grep/tool.ts";
+import { createSandboxReadTool } from "./sandbox_read/tool.ts";
+import { createSandboxWriteTool } from "./sandbox_write/tool.ts";
 import { createSayMediaTool } from "./say_media/tool.ts";
 import { createSayMemeTool } from "./say_meme/tool.ts";
 import { createSayVoiceTool } from "./say_voice/tool.ts";
@@ -65,7 +70,7 @@ import { createWriteTool } from "./write/tool.ts";
 import { createWanGifTool } from "./wan_gif/tool.ts";
 import { createXSearchTool } from "./x_search/tool.ts";
 
-/** 33 个工具包的 Node factory；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
+/** 38 个工具包的 Node factory；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   ammo_list: createAmmoListTool,
   ammo_submit: createAmmoSubmitTool,
@@ -86,6 +91,11 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   read: createReadTool,
   remind: createRemindTool,
   restart: createRestartTool,
+  sandbox_edit: createSandboxEditTool,
+  sandbox_exec: createSandboxExecTool,
+  sandbox_grep: createSandboxGrepTool,
+  sandbox_read: createSandboxReadTool,
+  sandbox_write: createSandboxWriteTool,
   say_media: createSayMediaTool,
   say_meme: createSayMemeTool,
   say_voice: createSayVoiceTool,

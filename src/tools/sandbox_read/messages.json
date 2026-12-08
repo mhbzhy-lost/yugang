@@ -1,0 +1,8 @@
+{
+  "sandbox_read_unavailable": "沙盒服务当前不可用，暂时不能读取沙盒文件",
+  "sandbox_read_path": "path 必须是沙盒工作区内的非空相对路径",
+  "sandbox_read_range": "startLine 和 endLine 必须是正整数",
+  "sandbox_read_round_missing": "当前轮次不可用，无法读取沙盒文件",
+  "sandbox_read_used": "这一轮沙盒文件操作次数已达上限，先整理已有结果吧",
+  "sandbox_read_failed": "读取沙盒文件失败"
+}

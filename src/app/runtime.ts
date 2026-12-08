@@ -592,6 +592,8 @@ export async function bootRuntime(): Promise<void> {
   })(),
   // x_search 关键词搜索：Gemini 订阅渠道（cliproxyapi-gemini 优先）走 google_search；apiKey 只驻内存，缺了关键词分支报 x_search_noconfig
   geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
+  // 独立无网受限沙盒 sidecar 地址：容器内由 compose 设为 http://sandbox:8090，缺省时 sandbox_* 执行期报不可用
+  ...(process.env.SANDBOX_URL?.trim() ? { sandboxUrl: process.env.SANDBOX_URL.trim() } : {}),
   // wan_gif 通道：models.wan_image 省略 = wan_gif 不可用（不隐式兜底模型名）
   wanImage: modelSelection.wanImage
     ? {

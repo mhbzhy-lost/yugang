@@ -1,0 +1,8 @@
+{
+  "sandbox_write_unavailable": "沙盒服务当前不可用，暂时不能写入沙盒文件",
+  "sandbox_write_path": "path 必须是沙盒工作区内的非空相对路径",
+  "sandbox_write_content": "content 必须是字符串",
+  "sandbox_write_round_missing": "当前轮次不可用，无法写入沙盒文件",
+  "sandbox_write_used": "这一轮沙盒文件操作次数已达上限，先整理已有结果吧",
+  "sandbox_write_failed": "写入沙盒文件失败"
+}

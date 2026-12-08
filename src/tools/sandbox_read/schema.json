@@ -1,0 +1,22 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "沙盒工作区内的相对文件路径"
+      },
+      "startLine": {
+        "type": "integer",
+        "description": "可选：起始行号（从 1 开始）"
+      },
+      "endLine": {
+        "type": "integer",
+        "description": "可选：结束行号（含，从 1 开始）"
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}

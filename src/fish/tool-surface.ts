@@ -75,6 +75,8 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.slangLookup ? { slangLookup: options.slangLookup } : {}),
     ...(options.onSlangLookupGap ? { onSlangLookupGap: options.onSlangLookupGap } : {}),
     ...(options.onSearchSuccess ? { onSearchSuccess: options.onSearchSuccess } : {}),
+    ...(options.sandboxUrl === undefined ? {} : { sandboxUrl: options.sandboxUrl }),
+    ...(options.sandboxClient ? { sandboxClient: options.sandboxClient } : {}),
     // 宿主侧 limits 与 react 是 FishOptions 硬性要求，这里只是统一交给 factory
     react: options.react,
   };
@@ -134,11 +136,14 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const tools: readonly ToolRegistration[] = surface.tools.map((tool) => {
     const override = options.toolTimeoutOverrides?.[tool.name];
     const wrapped = withToolTimeout(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
-    const linkHarvested = withSeenLinkHarvest(wrapped, async (api, context) => {
-      const live = (await (api as { snapshot: (doc: unknown, id: string, c: unknown) => Promise<unknown>; conversationId: string })
-        .snapshot(LiveDoc, (api as { conversationId: string }).conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
-      return live?.run?.inputs?.[0];
-    });
+    // 安全红线：sandbox_* 产出的文本可能来自群友输入或脚本打印，严禁进入 seen-links 出站白名单（防链接洗白）
+    const linkHarvested = tool.name.startsWith("sandbox_")
+      ? wrapped
+      : withSeenLinkHarvest(wrapped, async (api, context) => {
+          const live = (await (api as { snapshot: (doc: unknown, id: string, c: unknown) => Promise<unknown>; conversationId: string })
+            .snapshot(LiveDoc, (api as { conversationId: string }).conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
+          return live?.run?.inputs?.[0];
+        });
     return withTurnSecretHarvest(linkHarvested);
   });
 

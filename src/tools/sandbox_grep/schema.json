@@ -1,0 +1,26 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "pattern": {
+        "type": "string",
+        "description": "要检索的文本或正则表达式（1 到 200 字）"
+      },
+      "path": {
+        "type": "string",
+        "description": "可选：限定检索的相对子目录或文件路径（缺省为整个会话工作区）"
+      },
+      "isRegex": {
+        "type": "boolean",
+        "description": "可选：是否按正则表达式匹配（缺省 false）"
+      },
+      "maxMatches": {
+        "type": "integer",
+        "description": "可选：最多返回条数（1 到 50，默认 30）"
+      }
+    },
+    "required": [
+      "pattern"
+    ]
+  }
+}

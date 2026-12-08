@@ -252,6 +252,10 @@ export interface ToolPackageDeps {
   slangLookup?: (input: SlangQueryInput, signal?: AbortSignal) => Promise<SlangLookupResult>;
   /** slang_lookup 未闭环（none/low 或桥接未命中）时的只读观察回调（异常隔离）。 */
   onSlangLookupGap?: (event: SlangLookupGapEvent) => void;
+  /** 独立无网受限沙盒 sidecar 服务地址（如 http://sandbox:8090）；缺省时 sandbox_* 执行期报 unavailable。 */
+  sandboxUrl?: string;
+  /** 测试注入用：替代默认 HTTP SandboxClient。 */
+  sandboxClient?: import("../sandbox/client.ts").SandboxClient;
 }
 
 /** 工具包工厂：manifest + 依赖 → 注册对象；依赖不齐时返回 undefined，由 loader 跳过。 */
