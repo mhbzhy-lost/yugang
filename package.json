@@ -21,6 +21,7 @@
     "deploy": "node --env-file-if-exists=.env scripts/deploy.ts",
     "down": "node --env-file-if-exists=.env scripts/down.ts",
     "doctor": "node --env-file-if-exists=.env scripts/doctor.ts",
+    "browser:login": "node scripts/browser-login.ts",
     "token": "node --env-file-if-exists=.env scripts/token.ts",
     "memes": "node --env-file-if-exists=.env scripts/memes.ts",
     "memory": "node --env-file-if-exists=.env scripts/memory.ts",

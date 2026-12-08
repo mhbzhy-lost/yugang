@@ -1,0 +1,304 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildDockerExecArgs,
+  formatStorageStateSummary,
+  pushStorageStateToContainer,
+  summarizeStorageState,
+  validateStorageState,
+} from "../src/browser/login-sync.ts";
+import { parseBrowserLoginArgs } from "../scripts/browser-login.ts";
+
+const SECRET_COOKIE = "super_secret_cookie_value_9f3a1c";
+const SECRET_LOCAL_STORAGE = "secret_localstorage_token_7e2b4d";
+const SECRET_IDB = "secret_indexeddb_refresh_8a1d0f";
+const FAKE_TOKEN = "browser_server_secret_token_do_not_leak";
+
+function makeSampleStorageState() {
+  return {
+    cookies: [
+      {
+        name: "session_id",
+        value: SECRET_COOKIE,
+        domain: ".Example.COM",
+        path: "/",
+        expires: -1,
+        httpOnly: true,
+        secure: true,
+        sameSite: "Lax" as const,
+      },
+      {
+        name: "pref",
+        value: "dark_secret_pref_value",
+        domain: "api.example.com",
+        path: "/",
+        expires: 1_900_000_000,
+      },
+    ],
+    origins: [
+      {
+        origin: "https://app.Sub.ORG:8443",
+        localStorage: [
+          { name: "auth_token", value: SECRET_LOCAL_STORAGE },
+        ],
+        indexedDB: [
+          {
+            name: "firebaseLocalStorageDb",
+            stores: [{ name: "firebaseLocalStorage", records: [{ key: "k", value: SECRET_IDB }] }],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test("validateStorageState: 接收合法 Playwright storageState({ indexedDB: true }) 并拒绝畸形载荷", () => {
+  const valid = validateStorageState(makeSampleStorageState());
+  assert.equal(valid.cookies.length, 2);
+  assert.equal(valid.origins.length, 1);
+
+  const minimal = validateStorageState({ cookies: [] });
+  assert.deepEqual(minimal, { cookies: [], origins: [] });
+
+  const invalidCases: unknown[] = [
+    null,
+    undefined,
+    "not-an-object",
+    [],
+    {},
+    { cookies: "bad" },
+    { cookies: [], origins: {} },
+    { cookies: [{ name: "", value: SECRET_COOKIE, domain: "example.com" }] },
+    { cookies: [{ name: "sid", value: 123, domain: "example.com" }] },
+    { cookies: [{ name: "sid", value: SECRET_COOKIE, domain: "" }] },
+    { cookies: [], origins: [{ origin: "", localStorage: [] }] },
+    {
+      cookies: [],
+      origins: [{ origin: "https://example.com", localStorage: [{ name: "k", value: 42 }] }],
+    },
+    {
+      cookies: [],
+      origins: [{ origin: "https://example.com", localStorage: "bad" }],
+    },
+  ];
+
+  for (const payload of invalidCases) {
+    assert.throws(
+      () => validateStorageState(payload),
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.ok(!msg.includes(SECRET_COOKIE), "错误消息不应泄露 cookie 值");
+        return true;
+      },
+    );
+  }
+});
+
+test("summarizeStorageState & formatStorageStateSummary: 统计去重域名与数量且零明文泄露", () => {
+  const state = validateStorageState(makeSampleStorageState());
+  const summary = summarizeStorageState(state);
+
+  assert.deepEqual(summary, {
+    domains: ["api.example.com", "app.sub.org", "example.com"],
+    cookieCount: 2,
+    originCount: 1,
+  });
+
+  const jsonOut = JSON.stringify(summary);
+  const textOut = formatStorageStateSummary({
+    persona: "alice",
+    ...summary,
+  });
+
+  for (const out of [jsonOut, textOut]) {
+    assert.ok(!out.includes(SECRET_COOKIE), "输出绝不能包含 cookie 明文");
+    assert.ok(!out.includes("dark_secret_pref_value"), "输出绝不能包含次要 cookie 明文");
+    assert.ok(!out.includes(SECRET_LOCAL_STORAGE), "输出绝不能包含 localStorage 明文");
+    assert.ok(!out.includes(SECRET_IDB), "输出绝不能包含 indexedDB 明文");
+  }
+
+  assert.match(textOut, /alice/);
+  assert.match(textOut, /example\.com/);
+  assert.match(textOut, /2/);
+  assert.match(textOut, /1/);
+});
+
+test("buildDockerExecArgs: 支持本机与 --ssh macmini 且不将 token/cookie 放入命令行参数", () => {
+  const local = buildDockerExecArgs({});
+  assert.equal(local.cmd, "docker");
+  assert.deepEqual(local.args.slice(0, 6), [
+    "compose",
+    "exec",
+    "-T",
+    "browser",
+    "node",
+    "-e",
+  ]);
+  assert.equal(local.args.length, 7);
+  assert.match(local.args[6], /BROWSER_SERVER_TOKEN/);
+  assert.match(local.args[6], /127\.0\.0\.1/);
+  assert.match(local.args[6], /\/profile\/import-storage-state/);
+
+  const remote = buildDockerExecArgs({ sshHost: "macmini" });
+  assert.equal(remote.cmd, "ssh");
+  assert.deepEqual(remote.args.slice(0, 10), [
+    "macmini",
+    "--",
+    "docker",
+    "compose",
+    "-f",
+    "~/yugang/compose.yaml",
+    "exec",
+    "-T",
+    "browser",
+    "node",
+  ]);
+  assert.equal(remote.args[10], "-e");
+  assert.equal(remote.args.length, 12);
+  assert.ok(remote.args[11].startsWith("'") && remote.args[11].endsWith("'"));
+  assert.match(remote.args[11], /BROWSER_SERVER_TOKEN/);
+  assert.match(remote.args[11], /\/profile\/import-storage-state/);
+  // 确保单引号包裹内无额外裸单引号导致远程 shell 截断
+  const inner = remote.args[11].slice(1, -1);
+  assert.ok(!inner.includes("'"), "远程内联脚本不应包含裸单引号");
+
+  assert.throws(() => buildDockerExecArgs({ sshHost: "-oProxyCommand=evil" }));
+  assert.throws(() => buildDockerExecArgs({ sshHost: "macmini; rm -rf /" }));
+  assert.throws(() => buildDockerExecArgs({ tokenEnv: "BAD;ENV" }));
+});
+
+test("pushStorageStateToContainer: 经 stdin 投递且不泄露凭据，处理 200 / 409 busy / 401 / 进程失败", async () => {
+  const state = validateStorageState(makeSampleStorageState());
+
+  await assert.rejects(
+    () =>
+      pushStorageStateToContainer({
+        persona: "../escape",
+        storageState: state,
+        runExec: async () => {
+          throw new Error("should not execute");
+        },
+      }),
+    /非法 persona|persona/,
+  );
+
+  let capturedCmd = "";
+  let capturedArgs: readonly string[] = [];
+  let capturedStdin = "";
+
+  const okSummary = await pushStorageStateToContainer({
+    persona: "qwen",
+    storageState: state,
+    sshHost: "macmini",
+    token: FAKE_TOKEN,
+    runExec: async (cmd, args, stdin) => {
+      capturedCmd = cmd;
+      capturedArgs = args;
+      capturedStdin = stdin;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          status: 200,
+          body: JSON.stringify({
+            ok: true,
+            persona: "qwen",
+            domains: ["api.example.com", "app.sub.org", "example.com"],
+            cookieCount: 2,
+            originCount: 1,
+          }),
+        }),
+        stderr: "",
+      };
+    },
+  });
+
+  assert.equal(capturedCmd, "ssh");
+  const cliJoined = [capturedCmd, ...capturedArgs].join(" ");
+  assert.ok(!cliJoined.includes(FAKE_TOKEN), "CLI 参数绝不能包含 token");
+  assert.ok(!cliJoined.includes(SECRET_COOKIE), "CLI 参数绝不能包含 cookie");
+  assert.ok(!cliJoined.includes(SECRET_LOCAL_STORAGE), "CLI 参数绝不能包含 localStorage");
+
+  const parsedStdin = JSON.parse(capturedStdin) as { persona: string; storageState: unknown };
+  assert.equal(parsedStdin.persona, "qwen");
+  assert.deepEqual(parsedStdin.storageState, state);
+
+  assert.equal(okSummary.ok, true);
+  assert.equal(okSummary.persona, "qwen");
+  assert.equal(okSummary.cookieCount, 2);
+  assert.equal(okSummary.originCount, 1);
+
+  await assert.rejects(
+    () =>
+      pushStorageStateToContainer({
+        persona: "qwen",
+        storageState: state,
+        runExec: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({ status: 409, body: JSON.stringify({ ok: false, error: "busy" }) }),
+          stderr: "",
+        }),
+      }),
+    /409|忙|busy|重试/,
+  );
+
+  await assert.rejects(
+    () =>
+      pushStorageStateToContainer({
+        persona: "qwen",
+        storageState: state,
+        token: FAKE_TOKEN,
+        runExec: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({ status: 401, body: JSON.stringify({ ok: false, error: "unauthorized" }) }),
+          stderr: "",
+        }),
+      }),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.match(msg, /401|鉴权|BROWSER_SERVER_TOKEN/);
+      assert.ok(!msg.includes(FAKE_TOKEN), "鉴权失败提示不得泄露 token");
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () =>
+      pushStorageStateToContainer({
+        persona: "qwen",
+        storageState: state,
+        runExec: async () => ({
+          exitCode: 1,
+          stdout: "",
+          stderr: "service \"browser\" is not running",
+        }),
+      }),
+    /is not running|失败/,
+  );
+});
+
+test("parseBrowserLoginArgs: 校验必填 --persona 与可选参数，拒绝越权路径与非法 URL", () => {
+  const parsed = parseBrowserLoginArgs([
+    "--persona",
+    "qwen",
+    "--url",
+    "https://example.com/login",
+    "--proxy",
+    "http://127.0.0.1:7897",
+    "--ssh",
+    "macmini",
+  ]);
+  assert.equal(parsed.help, false);
+  assert.equal(parsed.persona, "qwen");
+  assert.equal(parsed.url, "https://example.com/login");
+  assert.equal(parsed.proxy, "http://127.0.0.1:7897/");
+  assert.equal(parsed.sshHost, "macmini");
+
+  const helpOnly = parseBrowserLoginArgs(["--help"]);
+  assert.equal(helpOnly.help, true);
+
+  assert.throws(() => parseBrowserLoginArgs([]));
+  assert.throws(() => parseBrowserLoginArgs(["--persona", "../evil"]));
+  assert.throws(() => parseBrowserLoginArgs(["--persona", "qwen", "--url", "file:///etc/passwd"]));
+  assert.throws(() => parseBrowserLoginArgs(["--persona", "qwen", "--unknown"]));
+});
+
