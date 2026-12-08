@@ -1,0 +1,31 @@
+{
+  "tools": {
+    "python3": "/opt/sandbox-venv/bin/python3",
+    "bc": "/usr/bin/bc",
+    "jq": "/usr/bin/jq",
+    "awk": "/usr/bin/awk",
+    "sed": "/usr/bin/sed",
+    "sort": "/usr/bin/sort",
+    "uniq": "/usr/bin/uniq",
+    "wc": "/usr/bin/wc",
+    "tr": "/usr/bin/tr",
+    "cut": "/usr/bin/cut",
+    "head": "/usr/bin/head",
+    "tail": "/usr/bin/tail",
+    "cat": "/bin/cat",
+    "printf": "/usr/bin/printf"
+  },
+  "limits": {
+    "defaultTimeoutMs": 10000,
+    "maxTimeoutMs": 20000,
+    "maxOutputBytes": 16384,
+    "maxScriptBytes": 32768,
+    "maxFiles": 8,
+    "maxConcurrent": 2,
+    "maxWorkspaceBytes": 8388608,
+    "maxWorkspaceFiles": 128,
+    "workspaceTtlMs": 3600000,
+    "maxSessions": 16,
+    "maxReadBytes": 32768
+  }
+}

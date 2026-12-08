@@ -12,6 +12,7 @@ config/auth.json
 config/auth.json.*
 config/.auth.*.tmp
 config/models.json
+config/sandbox/config.json
 .env
 .pi/
 .trash/
