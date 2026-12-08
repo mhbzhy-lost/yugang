@@ -1,0 +1,31 @@
+# 鱼缸受限 Bash 沙盒 sidecar 镜像（linux/arm64，无网只读隔离）。
+#
+# 关键设计：
+#   • 复用与主鱼一致的固定 digest 基础镜像（node:26-slim），零构建步骤直跑 src/sandbox/server.ts
+#   • 镜像只装沙盒运行时（bash / python3 + venv(sympy, numpy) / bc / jq / gawk / sed / coreutils）
+#   • 源码仅只读挂载 ./src/sandbox:/app/src/sandbox:ro，配置仅只读挂载 ./config/sandbox:/etc/sandbox:ro
+#   • 绝不挂载仓库根、./var 或 ./config，彻底物理隔离 .env / auth.json / fish.db
+#
+# digest 固定（与主 Dockerfile 同源，升级时改 digest）：
+FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bash python3 python3-venv bc jq gawk sed coreutils tzdata \
+ && rm -rf /var/lib/apt/lists/*
+
+# 数学与科学计算 venv：构建期自检 import sympy, numpy，保证容器启动即可用
+RUN python3 -m venv /opt/sandbox-venv \
+ && /opt/sandbox-venv/bin/pip install --no-cache-dir sympy numpy \
+ && /opt/sandbox-venv/bin/python3 -c "import sympy, numpy; print('sandbox-venv ok:', sympy.__version__, numpy.__version__)"
+
+WORKDIR /app
+
+ENV NODE_ENV=production \
+    TZ=Asia/Shanghai \
+    LANG=C.UTF-8 \
+    SANDBOX_PORT=8090 \
+    SANDBOX_BIN_PARENT=/run/sandbox \
+    SANDBOX_WORK_ROOT=/tmp/ws
+
+CMD ["node", "/app/src/sandbox/server.ts"]

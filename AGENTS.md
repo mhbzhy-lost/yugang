@@ -18,7 +18,7 @@
 - **模型可见文案只有三个来源**：`prompt/`（主鱼纯 Markdown，含子目录禁止再混入任何 `.json`）、`agents/<name>/`（独立子 Agent 的提示词 `.md` 与工具 Schema `.json`，如 `drawer` / `local-draw`，经 `AGENTS_ROOT` 加载）与 `src/tools/<name>/TOOL.md`。禁止在 `src/` 代码里内嵌人格、运行时协议或工具使用说明；模板 `{{var}}` 严格替换，缺变量直接抛错。
 - **工具包四件套**：每个工具位于 `src/tools/<name>/`，包含 `TOOL.md`（frontmatter 摘要 + 指南）、`schema.json`（严格 JSON，无注释/尾逗号/远程 `$ref`）、`tool.ts`（窄接口实现），以及可选 `messages.json`（工具专属回执，key 不得与 `prompt/messages.md` 或其它工具重名）。
 - **双向校验**：新工具必须在 `src/tools/loader.ts` 的 `FACTORIES` 登记；manifest 与 factory 一一对应，孤儿文档或未登记实现都会拒启。除 `say_*` / `react` / `tool_search` 外，其余工具统一 `deferred: true`。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
-- **窄接口禁令**：禁止引入 `bash` / shell / 脚本解释器 / 通用仓库写工具 / MCP server。`read` / `grep` 硬封禁 `.env`、`config/auth.json`、`.git`、`node_modules`、`.trash`；`write` 只能写 `/tmp/yugang`；`meme_import` 只扫固定目录 `<MEDIA_ROOT>/meme-inbox/` 的直系图片文件。
+- **窄接口禁令**：禁止在宿主/主鱼进程引入 `bash` / shell / 脚本解释器 / 通用仓库写工具 / MCP server。唯一豁免是经独立无网 sidecar 容器（`compose.yaml` 的 `sandbox` 服务，`internal: true`、只读根文件系统、按会话独立非特权 UID 隔离、白名单工具由 `config/sandbox/config.json` 配置驱动）执行的 `sandbox_exec` / `sandbox_read` / `sandbox_write` / `sandbox_edit` / `sandbox_grep` 工具组（其输出跳过 `withSeenLinkHarvest`，防止外链洗白）。主人专属 `read` / `grep` 硬封禁 `.env`、`config/auth.json`、`.git`、`node_modules`、`.trash`；`write` 只能写 `/tmp/yugang`；`meme_import` 只扫固定目录 `<MEDIA_ROOT>/meme-inbox/` 的直系图片文件。
 
 ## 3. 出口与安全红线
 
@@ -38,7 +38,7 @@
   - `anthropic-messages`: `baseUrl` **不带 `/v1`**
   - `google-generative-ai`: `baseUrl` **必须带 `/v1beta`**（pi-ai 拒绝自定义 `options.fetch`，探活路径不对其注入局部 `proxyFetch`）
 - **provider 级代理**：走 `providers.<id>.proxy`（仅用于 `https://` 外部直连，不设进程级 `NODE_USE_ENV_PROXY`）；`cliproxyapi-*` 不配 `proxy`，其出站代理在 sidecar 的 `requests.proxy-url`。
-- **`compose.yaml` 规范**：固定镜像 `@sha256:` digest、零 named volume（全 bind mount 留宿主供 Time Machine 备份）、`TZ=Asia/Shanghai`、`NO_PROXY` 必须包含 `cliproxyapi` / `sixty` / `host.docker.internal`。
+- **`compose.yaml` 规范**：固定镜像 `@sha256:` digest、零 named volume（全 bind mount 留宿主供 Time Machine 备份）、`TZ=Asia/Shanghai`、`NO_PROXY` 必须包含 `cliproxyapi` / `sixty` / `sandbox` / `host.docker.internal`。
 - **增改 `fish.config.json` 受控字段四处必同步**（缺一环 `config` 工具即失效）：
   1. `src/fish-config.ts`：`FishConfig`、校验函数、`FISH_CONFIG_FIELDS`（标注 `hot`/`restart`）、`DEFAULTS`；
   2. `src/tools/config/TOOL.md` 白名单表；
@@ -73,4 +73,5 @@ npm run doctor            # 环境与依赖体检
 # 容器部署（macmini ~/yugang）：
 #   git pull && docker compose restart fish                 # 仅改文件内容
 #   git pull && docker compose up -d --force-recreate fish  # 增删或改名源文件
+#   docker compose build sandbox && docker compose up -d    # 首次启用或更新受限沙盒 sidecar
 ```

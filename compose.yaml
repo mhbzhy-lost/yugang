@@ -9,7 +9,7 @@
 # 鱼是快速迭代项目，源码从宿主仓库 bind mount 进 /app，改代码只需 git pull + 重启容器。
 # 镜像里只有运行时环境（node / ffmpeg / socat / python+av / heif-convert）与 node_modules 初值。
 #
-# 三个容器服务：fish（鱼）/ sixty（新闻源）/ cliproxyapi（订阅模型与生图协议网关，内网直连）。
+# 四个容器服务：fish（鱼）/ sixty（新闻源）/ cliproxyapi（订阅模型与生图协议网关）/ sandbox（无网受限沙盒）。
 # 协议端 QQ+NapCat 在宿主机 native 运行；语音在云端 Qwen TTS 或宿主机 GPT-SoVITS。
 # ComfyUI 在 WSL，经宿主机 SSH 隧道，容器内由 socat 转发。
 #
@@ -39,6 +39,10 @@ services:
     depends_on:
       - sixty
       - cliproxyapi
+      - sandbox
+    networks:
+      - default
+      - sandbox-net
     # .env 提供必填项（MASTER_QQ / GROUPS / ONEBOT_TOKEN / PROTOCOL_QQ / COMFYUI_URL …）。
     # 下面 environment 的值**胜过** env_file，用于覆盖容器内必须不同的地址。
     env_file: .env
@@ -49,13 +53,14 @@ services:
       # 一条挂载就够，媒体与数据库同属 var/（能力保留：将来想把媒体放其它盘再设 MEDIA_ROOT）。
       ONEBOT_WS_URL: ws://host.docker.internal:3001
       SIXTY_BASE_URL: http://sixty:4399
+      SANDBOX_URL: http://sandbox:8090
       VIDEO_PYTHON: /opt/video-venv/bin/python
       # 代理：.env 里是宿主 loopback，容器内必须改指宿主（否则 npm ci / 模型请求
       # / 外部 HTTP 全部 ECONNREFUSED）。NO_PROXY 补上内网服务名与宿主别名，
       # 让 napcat/sixty/cliproxyapi/socat 转发走直连，不绕代理。
       HTTP_PROXY: http://host.docker.internal:7897
       HTTPS_PROXY: http://host.docker.internal:7897
-      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,cliproxyapi,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
+      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,cliproxyapi,sandbox,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
       # COMFYUI_URL 故意不覆盖：保持 .env 里的 http://127.0.0.1:18190，
       # 由 entrypoint 的 socat 转发到宿主机隧道（安全不变量不放宽）。
       # fish.config.json 用仓库根默认路径（仓库整目录挂载，原子写可用），
@@ -103,6 +108,56 @@ services:
       TZ: Asia/Shanghai
     volumes:
       - ./var/cliproxyapi:/data
+
+  sandbox:
+    # 无网受限 Bash 沙盒（sandbox_exec / sandbox_read / sandbox_write / sandbox_edit / sandbox_grep）。
+    # 仅接入 internal: true 的 sandbox-net（彻底断外网、不可达宿主机/sixty/cliproxyapi），
+    # 只读根文件系统 + 最小降权能力（按会话独立非特权 UID 隔离），绝不挂载仓库根、./var 或 ./config。
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.sandbox
+    image: yugang-sandbox:latest
+    container_name: yugang-sandbox
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 768m
+    cpus: 1.0
+    networks:
+      - sandbox-net
+    environment:
+      TZ: Asia/Shanghai
+      LANG: C.UTF-8
+      SANDBOX_PORT: "8090"
+      SANDBOX_BIN_PARENT: /run/sandbox
+      SANDBOX_WORK_ROOT: /tmp/ws
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+      - /run/sandbox:rw,nosuid,nodev,size=4m
+    volumes:
+      - ./config/sandbox:/etc/sandbox:ro
+      - ./src/sandbox:/app/src/sandbox:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  default:
+  sandbox-net:
+    internal: true
 
 # **没有任何 named volume**（主人 2026-11-14：「那就直接都外挂吧」）。
 # 源码 / 依赖 / 数据 全部宿主 bind mount：
