@@ -188,7 +188,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     //   命中后立即从 recent / recentBySender 剔除原文，防止后续群聊把敏感描述带给云端模型。
     const drawCommand = parseDrawCommand(msg.text);
     if (drawCommand) {
-      if (!drawCommandAllowed(msg.userId, msg.groupId, deps.master, Array.from(deps.drawGroups))) return null;
+      if (!drawCommandAllowed(msg.userId, msg.groupId, deps.master, Array.from(deps.drawGroups), platformOfChatKey(msg.chatKey))) return null;
       const conv = await deps.conversationFor(msg.chatKey);
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
       const cmdKey = String(msg.messageId ?? Date.now());

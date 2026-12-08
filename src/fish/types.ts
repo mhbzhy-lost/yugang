@@ -179,6 +179,8 @@ export interface FishOptions {
   onDrawStage?: (roundId: unknown, stage: "sketch" | "refine" | "detail") => void;
   /** 工具入队 outbox 成功后的宿主回调：立即异步 drain 该会话（draw / qwen_draw 出图即发，不等轮末）。 */
   onOutboundEnqueued?: ToolPackageDeps["onOutboundEnqueued"];
+  /** fish.drain 的会话过滤谓词（宿主做平台故障隔离）：返回 false 的会话不冲刷、队列原地留着；缺省 = 全部可冲。 */
+  drainableOf?: (conversationId: ConversationId) => boolean;
   /** submissionId → 本轮触发消息自带的 bypass 段；仅 draw 消费，轮结束失效。 */
   bypassOf?: (roundId: unknown) => { bypass?: string; pbypass?: string } | undefined;
   /** 每个群的工作目录根；实际 cwd 是 <workspaceRoot>/<groupKey>。 */

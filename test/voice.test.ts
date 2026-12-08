@@ -40,7 +40,7 @@ interface Captured {
   voice?: string;
 }
 
-function setup(over: { tts?: boolean } = {}) {
+function setup(over: { tts?: boolean; capabilitiesOf?: (conversationId: string) => { voice?: boolean } | undefined } = {}) {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-voice-"));
   mkdirSync(join(mediaRoot, "voice"), { recursive: true });
   const prompts = loadPrompts(PROMPTS);
@@ -50,6 +50,7 @@ function setup(over: { tts?: boolean } = {}) {
   mergeToolMessages(manifests, prompts.messages);
   // 出站队列：say 在 commit 里 push 进 OutboxDoc
   const outbox: { items: string[]; media?: string; voice?: string }[] = [];
+  const counters = { synth: 0, sayCalls: 0 };
 
   const say = createSayVoiceTool(
     // 说明与参数 Schema 唯一来自 TOOL.md manifest（加载 src/tools/ 下的工具包清单）
@@ -59,8 +60,14 @@ function setup(over: { tts?: boolean } = {}) {
       prompts,
       now: () => 1_000,
       ...(over.tts === false ? {} : { ttsOf: () => ({ url: "http://127.0.0.1:9/tts" }) }),
+      ...(over.capabilitiesOf ? { capabilitiesOf: over.capabilitiesOf } : {}),
+      // 出口计数：与宿主 onSayCall 同款，每次进入 say_* 的 execute 就 +1（平台能力闸必须在它之前）
+      onSayCall: () => {
+        counters.sayCalls += 1;
+      },
       // 假合成：写一个真文件，返回相对引用
       ttsSynthesize: async (_config, text, root) => {
+        counters.synth += 1;
         const file = `voice/${text.length}-test.wav`;
         writeFileSync(join(root, file), Buffer.alloc(4096, 1));
         return { bytes: Buffer.alloc(4096, 1), ref: file };
@@ -79,7 +86,7 @@ function setup(over: { tts?: boolean } = {}) {
       }),
   } as never;
 
-  return { say, api, mediaRoot, outbox, prompts };
+  return { say, api, mediaRoot, outbox, prompts, counters };
 }
 
 test("没配音色：say_voice 直接被拒", async () => {
@@ -88,6 +95,39 @@ test("没配音色：say_voice 直接被拒", async () => {
     () => say.execute({ text: "晚安" } as never, api, ctx),
     /还没有语音能力/,
   );
+});
+
+test("微信私聊调 say_voice：以 platform_unsupported_voice 显式拒绝，不耗 TTS 也不占开口额度", async () => {
+  // 会话 1 = 微信私聊（voice:false）；会话 2 = QQ（能力齐全）
+  let wechatVoice = false;
+  const { say, api, outbox, prompts, counters } = setup({
+    capabilitiesOf: (conversationId) => (conversationId === "1" ? { voice: wechatVoice } : { voice: true }),
+  });
+  const unsupported = prompts.messages["platform_unsupported_voice"];
+  assert.ok(unsupported, "prompt/messages.md 必须有 platform_unsupported_voice 文案");
+  await assert.rejects(
+    () => say.execute({ text: "晚安" } as never, api, ctx),
+    (error: unknown) => error instanceof Error && error.message === unsupported,
+    "拒绝文案必须是 platform_unsupported_voice（不是 voice_off 也不是 TypeError）",
+  );
+  assert.equal(counters.synth, 0, "没走到合成，不耗 TTS");
+  assert.equal(counters.sayCalls, 0, "平台能力闸在 onSayCall 之前，不占开口额度");
+  assert.equal(outbox.length, 0, "什么都没入队");
+
+  // 同一会话能力恢复（或换成 QQ 会话）：同一轮仍能正常发语音，证明刚才没被扣额度
+  wechatVoice = true;
+  const result = (await say.execute({ text: "晚安" } as never, api, ctx)) as { output: { type: string; text: string }[] };
+  assert.match(result.output[0]?.text ?? "", /已发到群里/);
+  assert.equal(counters.synth, 1);
+  assert.equal(counters.sayCalls, 1, "成功的这次才计出口");
+  assert.equal(outbox.length, 1);
+  assert.ok(outbox[0]?.voice);
+});
+
+test("能力未声明（capabilitiesOf 缺省 / 返回 undefined）的会话保持既有语音行为", async () => {
+  const undeclared = setup();
+  const result = (await undeclared.say.execute({ text: "在" } as never, undeclared.api, ctx)) as { output: { text: string }[] };
+  assert.match(result.output[0]?.text ?? "", /已发到群里/);
 });
 
 test("正常路径：payload 带 voice、不发文字气泡、音频落盘", async () => {

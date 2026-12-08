@@ -1,6 +1,6 @@
 {
   "watch_no_master": "只有主人能让我特别关注谁，这条不算",
-  "watch_need_id": "得给我那个人的 QQ 号",
+  "watch_need_id": "得给我那个人的号（QQ 号或微信 id），空的或带空格的不算",
   "watch_need_note": "说说要我记什么——怎么称呼他、该留意什么",
   "watch_added": "记住了：{{who}}——{{note}}",
   "watch_removed": "不再关注 {{userId}} 了",

@@ -13,7 +13,7 @@
       },
       "userId": {
         "type": "string",
-        "description": "被关注者的 QQ 号（纯数字）。主人给你了就用那个号，别自己猜"
+        "description": "被关注者在当前会话所在平台的用户 id（QQ 为纯数字号，微信可含字母）。主人给你了就用那个 id，别自己猜"
       },
       "name": {
         "type": "string",

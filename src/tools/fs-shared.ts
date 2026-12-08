@@ -11,8 +11,8 @@
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { LiveDoc } from "@earendil-works/pi-durable";
-import { BROWSER_PROFILES_ROOT, REPO_ROOT } from "../paths.ts";
-import { isMasterPrivateChat, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
+import { BROWSER_PROFILES_ROOT, REPO_ROOT, WECHAT_STATE_DIR } from "../paths.ts";
+import { isMasterPrivateChat, isMasterUserOn, normalizeMasters, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { RoundTrigger, ToolPackageDeps } from "./types.ts";
 
 export const READ_CAP = 32_000;
@@ -22,18 +22,27 @@ export const BIN_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic
 /** 鱼的草稿区：write 唯一能写的地方，read / grep 额外可读。 */
 export const SAND_ROOT = resolve("/tmp", "yugang");
 
+/** 按绝对路径封禁的敏感目录：不管 root 是什么、也不管路径有没有绕过符号链接，只要落在这几个目录（含 realpath）内一律封禁。
+ *  BROWSER_PROFILES_ROOT 可被 BROWSER_PROFILES_ROOT 环境变量改写、WECHAT_STATE_DIR 随 YUGANG_HOME 改写，
+ *  只按仓库相对前缀封会漏掉改写后的位置（YUGANG_HOME=<仓库>/data 时 data/wechat 就能被 read）；
+ * 仓库里 var/wechat 若是指向别处的符号链接，只按 realpath(root) 比较也会漏掉链接指向的真实目录。 */
+const BLOCKED_ABSOLUTE_ROOTS: readonly string[] = [BROWSER_PROFILES_ROOT, WECHAT_STATE_DIR];
+
+/** 仓库内按相对路径封禁的前缀（root 相对，与具体 root 无关）：var/cliproxyapi 订阅制渠道凭据、
+ *  var/browser-profiles 浏览器登录态、var/wechat 微信 iLink 游标与 context_token。 */
 const BLOCKED_REPO_PREFIXES: readonly string[] = (() => {
-  // var/cliproxyapi：订阅制渠道凭据；var/browser-profiles：浏览器登录态；var/wechat：微信 iLink 游标与 context_token
   const prefixes = [join("var", "cliproxyapi"), join("var", "browser-profiles"), join("var", "wechat")];
-  const relProfiles = relative(REPO_ROOT, BROWSER_PROFILES_ROOT);
-  if (
-    relProfiles !== "" &&
-    relProfiles !== ".." &&
-    !relProfiles.startsWith(".." + sep) &&
-    !isAbsolute(relProfiles) &&
-    !prefixes.includes(relProfiles)
-  ) {
-    prefixes.push(relProfiles);
+  for (const absolute of BLOCKED_ABSOLUTE_ROOTS) {
+    const rel = relative(REPO_ROOT, absolute);
+    if (
+      rel !== "" &&
+      rel !== ".." &&
+      !rel.startsWith(".." + sep) &&
+      !isAbsolute(rel) &&
+      !prefixes.includes(rel)
+    ) {
+      prefixes.push(rel);
+    }
   }
   return prefixes;
 })();
@@ -43,17 +52,12 @@ export function ensureSandRoot(): void {
   mkdirSync(SAND_ROOT, { recursive: true });
 }
 
-/** 仓库内敏感文件/目录判定（同时覆盖 `BROWSER_PROFILES_ROOT` 及其 realpath）；根自身返回 false。 */
+/** 仓库内敏感文件/目录判定：先按绝对路径封 BROWSER_PROFILES_ROOT / WECHAT_STATE_DIR（含 realpath，与 root 无关），
+ *  再按 root 相对前缀封 .env / config/auth.json / .git / node_modules / var/* 等；根自身返回 false。 */
 export function isBlockedRepoPath(root: string, full: string): boolean {
   const normRoot = resolve(root);
   const normFull = resolve(full);
-  if (normFull === BROWSER_PROFILES_ROOT || normFull.startsWith(BROWSER_PROFILES_ROOT + sep)) return true;
-  const realProfiles = realRootOf(BROWSER_PROFILES_ROOT);
-  if (realProfiles) {
-    if (normFull === realProfiles || normFull.startsWith(realProfiles + sep)) return true;
-    const realFull = realRootOf(normFull);
-    if (realFull && (realFull === realProfiles || realFull.startsWith(realProfiles + sep))) return true;
-  }
+  if (isUnderAnyBlockedRoot(normFull)) return true;
   if (normFull === normRoot || !normFull.startsWith(normRoot + sep)) return false;
   const rel = normFull.slice(normRoot.length + 1);
   const first = rel.split(sep)[0];
@@ -61,6 +65,19 @@ export function isBlockedRepoPath(root: string, full: string): boolean {
   if (first === ".git" || first === "node_modules" || first === ".trash" || first === ".pi") return true;
   for (const prefix of BLOCKED_REPO_PREFIXES) {
     if (rel === prefix || rel.startsWith(prefix + sep)) return true;
+  }
+  return false;
+}
+
+/** 路径是否落在任一绝对封禁根内：字面前缀、封禁根的 realpath、以及路径自身 realpath 三路都比（符号链接两头都堵）。 */
+function isUnderAnyBlockedRoot(normFull: string): boolean {
+  for (const blockedRoot of BLOCKED_ABSOLUTE_ROOTS) {
+    if (normFull === blockedRoot || normFull.startsWith(blockedRoot + sep)) return true;
+    const realBlocked = realRootOf(blockedRoot);
+    if (!realBlocked) continue;
+    if (normFull === realBlocked || normFull.startsWith(realBlocked + sep)) return true;
+    const realFull = realRootOf(normFull);
+    if (realFull && (realFull === realBlocked || realFull.startsWith(realBlocked + sep))) return true;
   }
   return false;
 }
@@ -195,9 +212,10 @@ export interface SnapshotApi {
 /** 主人身份闸依赖的最小 deps 面：旧 master 字符串 / 多平台 masters 二选一，chatKeyOf 决定会话平台。 */
 export type MasterGateDeps = Pick<ToolPackageDeps, "master" | "masters" | "chatKeyOf" | "triggerOf">;
 
-/** 归一化后的主人映射：多平台形态优先，旧单字符串视作 QQ 主人。 */
+/** 归一化后的主人映射：多平台 masters 与旧单字符串 master（视作 QQ 主人）合并，masters 里的非空值优先；
+ *  空串一律剔除（`{ masters: {}, master: "1001" }` 仍保留 QQ 主人，`{ qq: "" }` 不会误注册主人工具）。 */
 export function mastersOf(gate: { master?: string; masters?: MasterMap }): MasterMap {
-  return gate.masters ?? (gate.master !== undefined && gate.master !== "" ? { qq: gate.master } : {});
+  return { ...normalizeMasters(gate.master), ...normalizeMasters(gate.masters) };
 }
 
 /**

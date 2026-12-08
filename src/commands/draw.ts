@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PromptSet } from "../prompt/index.ts";
-import { normalizeMasters, type MasterMap } from "../channel/address.ts";
+import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
 import { ComfyBusy, comfyUrl as normalizeComfyUrl, execGraph, runExclusive, type DrawStage } from "../tools/draw/engine.ts";
 import type { DrawBackend, DrawWorkingVariant } from "../tools/draw/backends/types.ts";
 import {
@@ -56,16 +56,18 @@ export function scrubRecentMessageFromMaps<T extends RecentScrubEntry>(
 
 const RESET_TOKENS = new Set(["reset", "重置", "新图", "清空"]);
 
-/** 主人（任一平台的主人号；/draw 机械命令不带会话平台维度）或 DRAW_GROUPS 白名单内的群成员才有权使用 /draw 机械命令。
- *  master 兼容旧单字符串（视作 QQ 主人）；groups 是 QQ 群号白名单（本期微信群聊不可用）。 */
+/** /draw 机械命令的身份闸：会话所在平台的主人（master 兼容旧单字符串，视作 QQ 主人）或 DRAW_GROUPS 白名单内的群成员才有权。
+ *  主人按 platform 严格比对（微信主人在 QQ 群 / QQ 私聊发 /draw 不放行，反之亦然）；平台不可判定时只在恰好
+ *  配了一个平台的主人时按它比对，配了多个或一个都没配一律 false（fail closed，不猜平台）。 */
 export function drawCommandAllowed(
   userId: unknown,
   groupId: unknown,
   master: string | MasterMap,
   groups: readonly string[],
+  platform: PlatformId | undefined,
 ): boolean {
   const id = String(userId ?? "");
-  if (id && Object.values(normalizeMasters(master)).some((candidate) => candidate === id)) return true;
+  if (id && isMasterUserOn(master, platform, id)) return true;
   const gid = String(groupId ?? "");
   return Boolean(gid) && groups.includes(gid);
 }

@@ -132,6 +132,7 @@ import {
 } from "./runtime-helpers.ts";
 import {
   planInlineImages,
+  planPrivateRoundImages,
   planRoundImages,
   rewriteRoundForwardImages,
   SHARD_GIF_MAX_FRAMES,
@@ -280,11 +281,17 @@ const config = {
   wechatApiBase: process.env.WECHAT_API_BASE ?? "https://ilinkai.weixin.qq.com",
   wechatCdnBase: process.env.WECHAT_CDN_BASE ?? "https://novac2c.cdn.weixin.qq.com/c2c",
 };
-/** 各平台主人账号：QQ（MASTER_QQ）与微信（MASTER_WECHAT）同住一张映射，按平台隔离。 */
-const masters: MasterMap = normalizeMasters({ qq: config.master, wechat: config.masterWechat });
-/** 各平台群白名单：QQ 沿用 GROUPS（空 = 所有 QQ 群）；微信仅在启用时登记（本期无群聊能力）。 */
+/** 各平台主人账号：QQ（MASTER_QQ）与微信（MASTER_WECHAT）同住一张映射，按平台隔离；
+ *  平台关闭（QQ_ENABLED=false / 微信未启用）时该平台的主人不登记——否则会空跑 QQ 的逛轮 / 新闻 / 周报，
+ *  还会把「没设主人」的启动告警掩盖掉（masters.qq 恒非空）。 */
+const masters: MasterMap = normalizeMasters({
+  ...(config.qqEnabled ? { qq: config.master } : {}),
+  ...(config.wechatEnabled ? { wechat: config.masterWechat } : {}),
+});
+/** 各平台群白名单：QQ 沿用 GROUPS（空 = 所有 QQ 群）；微信仅在启用时登记（本期无群聊能力）。
+ *  平台关闭时同样不登记：engage 群表 / 搭话闸随之收敛，不会给已关闭的平台维护相位。 */
 const groupsByPlatform: GroupsByPlatform = {
-  qq: config.groups,
+  ...(config.qqEnabled ? { qq: config.groups } : {}),
   ...(config.wechatEnabled ? { wechat: config.wechatGroups } : {}),
 };
 /** 可搭话（GROUPS 白名单内）的 QQ 群号：空名单 = 没有（与 engageGroupsIncludes 同语义）。 */
@@ -692,8 +699,14 @@ export async function bootRuntime(): Promise<void> {
   drawEnabled: () => fishConfig().config.drawEnabled,
   // 本地画图后端标识（fish.config.json 的 drawBackend，热加载）：每次调用现读，不重启切换底模
   drawBackend: () => fishConfig().config.drawBackend,
-  // 语音：按会话所在人格取配置（只认 fish.config 的 voices，没配就是没有语音）
-  ttsOf: (conversationId) => voiceConfigFor(mappingKeys.get(String(conversationId)) ?? ""),
+  // 语音：按会话所在人格取配置（只认 fish.config 的 voices，没配就是没有语音）；
+  // 纵深防御：会话所在平台没有语音能力（capabilities.voice === false，如微信）时一律视为没有语音，
+  // say_voice 入口先一步按 platform_unsupported_voice 显式拒绝，这里兜住任何绕过入口的调用
+  ttsOf: (conversationId) => {
+    const chatKey = chatKeyFor(conversationId);
+    if (chatKey !== undefined && registry.forChatKey(chatKey)?.capabilities.voice === false) return undefined;
+    return voiceConfigFor(mappingKeys.get(String(conversationId)) ?? "");
+  },
   // look / video 的视觉描述模型：models.vision；省略时与 models.main 相同
   visionModel,
   // 视觉兜底：models.vision_fallback；省略 = 无兜底
@@ -798,7 +811,7 @@ export async function bootRuntime(): Promise<void> {
   newsPrepare: (input) => prepareNewsFromTool(input),
   // 搭话模式（2026-11-06 合并）：GROUPS 群全部 free（保留「自由活动群」段）、
   // legacy（私聊 / worker / 群外会话）裁掉；判定与自检脚本共用 engageModeOf
-  engagementOf: (chatKey: string) => engageModeOf(groupsByPlatform, chatKey),
+  engagementOf: (chatKey: string) => engageModeOf(chatKey, groupsByPlatform),
   // 出口计数：say_* 的 execute 进入即回调；未登记的轮（收图轮）直接忽略，不留孤儿计数
   onSayCall: (roundId) => {
     const key = String(roundId);
@@ -868,6 +881,9 @@ export async function bootRuntime(): Promise<void> {
   onOutboundEnqueued: (conversationId) => {
     void drainLoop().catch(() => {});
   },
+  // outbox 补发的平台故障隔离：只有所属平台适配器已连接的会话才冲刷，掉线平台的队列原地留着
+  //（drain 内部对 ChatsDoc.chats 全量求并集，只有这个谓词能让它跳过掉线平台）
+  drainableOf: (conversationId) => conversationDrainable(Number(conversationId)),
   // watch 的号码校验：从会话映射回群号，再拉全量成员（不要 limit，要能校验到每个人）
   onWatchChanged: (conversationId, people) => {
     const chatKey = chatKeyFor(conversationId);
@@ -1831,11 +1847,13 @@ async function publicizePendingForApproval(
 // 启动先把上次没发出去的消息补发掉
 async function drainLoop(): Promise<void> {
   try {
-    // 平台故障隔离：有平台掉线时只补发仍在线平台的会话，掉线平台的队列原地留着（不在它重连前丢弃）
-    const offline = registry.list().filter((adapter) => !adapter.isConnected()).map((adapter) => adapter.platform);
-    const drainIds = offline.length === 0 ? undefined : drainableConversationIds();
-    if (drainIds !== undefined && drainIds.length === 0) return;
-    const sent = drainIds === undefined ? await fish.drain() : await fish.drain(drainIds);
+    // 平台故障隔离：fish.drain 经 drainableOf 谓词（openFish 时注入 conversationDrainable）只冲在线平台的
+    // 会话，掉线平台的队列原地留着（不在它重连前丢弃）。不能改成 fish.drain(ids)：extra 是与 ChatsDoc.chats
+    // 的并集而非白名单，掉线平台的队列照样会被冲掉、在 emit 的 notSent:true 下永久丢消息。
+    // 有平台掉线且没有任何可补发的会话时连 outbox 快照都不碰。
+    const offline = registry.list().some((adapter) => !adapter.isConnected());
+    if (offline && drainableConversationIds().length === 0) return;
+    const sent = await fish.drain();
     if (sent > 0) console.log(`[鱼缸] 补发 ${sent} 条`);
   } catch (error) {
     console.error("[鱼缸] 补发失败", error instanceof Error ? error.message : error);
@@ -2502,21 +2520,40 @@ export const privateChatStage: Middleware<MessageCtx> = async (ctx, next) => {
     nickname: msg.nickname,
     text: rawMemoryText.get(msg) ?? memoryTextOf(msg.text),
   };
-  const speakers = [{ subject: formatSubjectId(platformOfChatKey(msg.chatKey) ?? "qq", msg.userId), name: msg.nickname }];
+  // 记忆主体按会话平台派生（qq:<号> / wechat:<id>），与群聊 flushBurst、抽取（compact）口径一致
+  const platform = platformOfChatKey(msg.chatKey) ?? "qq";
+  const speakers = [{ subject: formatSubjectId(platform, msg.userId), name: msg.nickname }];
   for (const name of ctx.bucket.slice(-4).map((m) => m.nickname)) {
     const qq = nameToQq.get(msg.chatKey)?.get(name);
-    if (qq && !speakers.some((s) => s.subject === `qq:${qq}`)) speakers.push({ subject: `qq:${qq}`, name });
+    if (qq && !speakers.some((s) => s.subject === formatSubjectId(platform, qq))) speakers.push({ subject: formatSubjectId(platform, qq), name });
   }
 
   // 主人私聊手动逛轮窄口已随弹药管线停用摘除（T3）：ammo_submit 已进 disabled 包，
   // 不再有任何轮钉 manualAmmoRun 上下文
   // 轮内动态记忆召回（[记忆参考]）：私聊同样接入，拼在 withContext 内容末尾
   const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text });
-  const dmBase = withContext(msg, ctx.bucket, [], { master: masters, messages: fish.prompts.messages }).content;
+  // 入站图片与群聊 flushBurst 同一规划（planRoundImages）：inline 模式把 [图片 ref] 换成 [图片#N] 编号 +
+  // 压缩 image block，主模型直读（QQ / 微信私聊一视同仁）；fallback 模式保留 inbound 引用并给 look 提示。
+  const plan = await planPrivateRoundImages(msg, config.mediaRoot, inlineVisionOn(), fish.prompts.messages);
+  const dmBase = withContext(plan.anchor, ctx.bucket, [], {
+    master: masters,
+    messages: fish.prompts.messages,
+    // 引用原文里的图跟 [图片#N] 对齐
+    imageNumbers: plan.numbers,
+    gifFrames: plan.gifFrames,
+  }).content;
   await submitRound({
     chatKey: msg.chatKey,
     conv,
-    content: assembleRoundContent(dmBase, { ...(memoryHint ? { memoryHint } : {}) }, fish.prompts.messages),
+    content: assembleRoundContent(
+      dmBase,
+      {
+        tags: plan.tags,
+        lookHint: plan.lookHint,
+        ...(memoryHint ? { memoryHint } : {}),
+      },
+      fish.prompts.messages,
+    ),
     trigger: {
       messageId: msg.messageId,
       mentionsBot: msg.mentionsBot,
@@ -2525,6 +2562,7 @@ export const privateChatStage: Middleware<MessageCtx> = async (ctx, next) => {
     },
     // 回复链：本轮触发本身是在回复某条消息，鱼的回应应引用触发那条
     reply: (msg.replyIds?.length ?? 0) > 0,
+    ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
     ...(ctx.bypass ? { bypass: ctx.bypass } : {}),
     memory: { inbound: memoryInbound, speakers },
   });

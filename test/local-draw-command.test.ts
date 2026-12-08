@@ -440,7 +440,8 @@ test("runLocalDrawCommand：群内传 sessionKey 时按人隔离增量上下文�
 test("接线守卫：/draw 经 drawCommandAllowed 守卫（放行主人与 DRAW_GROUPS），且命中后剔除 recent/recentBySender；runtime.ts 只注入依赖", () => {
   const src = readFileSync(join(ROOT, "src/commands/index.ts"), "utf8");
   const parseIdx = src.indexOf("parseDrawCommand(msg.text)");
-  const allowIdx = src.indexOf("drawCommandAllowed(msg.userId, msg.groupId, deps.master, Array.from(deps.drawGroups))");
+  const allowIdx = src.indexOf("drawCommandAllowed(msg.userId, msg.groupId, deps.master, Array.from(deps.drawGroups), platformOfChatKey(msg.chatKey))");
+  assert.ok(allowIdx > 0, "/draw 白名单判定必须带会话平台（跨平台主人号不匹配）");
   const masterIdx = src.indexOf("if (!isMaster) return null;");
   assert.ok(parseIdx > 0, "路由器应解析 /draw");
   assert.ok(allowIdx > parseIdx && allowIdx < masterIdx, "/draw 应在 isMaster 闸前经 drawCommandAllowed 校验");

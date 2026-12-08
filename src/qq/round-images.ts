@@ -161,7 +161,7 @@ export async function planInlineImages(
  *  编号标签始终带 inbound 路径（[图片#N inbound/…]）：模型可直接把路径填给
  *  draw / draw_remote 等吃图片引用的工具，读图本身不需要 look。 */
 export async function planRoundImages(
-  anchor: IncomingMessage,
+  anchor: Pick<IncomingMessage, "images">,
   burst: readonly BurstMessage[],
   mediaRoot: string,
   inline: boolean,
@@ -247,4 +247,38 @@ export async function planRoundImages(
   });
 
   return { numbers, blocks, tags, gifFrames, lookHint, messages: rewritten };
+}
+
+/** 私聊轮可做图片规划锚点的最小形状（QQ IncomingMessage 与平台无关 ChannelMessage 都满足）。 */
+export type PrivateRoundAnchor = Pick<
+  BurstMessage,
+  "text" | "userId" | "nickname" | "mentionsBot" | "replyIds" | "quoted" | "forward" | "messageId" | "arrivalSeq"
+> & { images: readonly IncomingMessage["images"][number][] };
+
+/**
+ * 私聊轮（单条消息即整轮）的图片规划：与群聊 flushBurst 走同一条 planRoundImages 管线——inline 模式把
+ * 直发图 / 引用图 / 被引合集子图统一换成 [图片#N] 编号 + 末尾压缩图标签与 image block，主模型直读；
+ * fallback 模式保留 [图片 inbound/…] 并给 look 提示。返回重写后的 anchor（正文与引用里的图已换编号），
+ * 供 withContext 的私聊分支渲染（引用原文按 imageNumbers 对齐）。平台无关：QQ / 微信私聊一视同仁。
+ */
+export async function planPrivateRoundImages<M extends PrivateRoundAnchor>(
+  anchor: M,
+  mediaRoot: string,
+  inline: boolean,
+  messages: MessageTable,
+  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
+): Promise<RoundImagePlan & { anchor: M }> {
+  // 单条消息即整轮：planRoundImages 只读 text / quoted / forward，at 只是 BurstMessage 的必填形态位
+  const line: BurstMessage = { ...anchor, at: 0 };
+  const plan = await planRoundImages(anchor, [line], mediaRoot, inline, messages, shrink);
+  // planRoundImages 没改动时返回的是我们传入的 line：此时 anchor 原样透传（引用相等）
+  const rewrittenLine = plan.messages[0];
+  if (rewrittenLine === undefined || rewrittenLine === line) return { ...plan, anchor };
+  const rewritten: M = {
+    ...anchor,
+    text: rewrittenLine.text,
+    ...(rewrittenLine.forward !== undefined ? { forward: rewrittenLine.forward } : {}),
+    ...(rewrittenLine.quoted !== undefined ? { quoted: rewrittenLine.quoted } : {}),
+  };
+  return { ...plan, anchor: rewritten };
 }

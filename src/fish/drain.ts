@@ -194,9 +194,14 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
     return sentCount;
   }
 
+  /** 补发全部有排队的会话（ChatsDoc.chats ∪ extra）；drainableOf 返回 false 的会话跳过、队列原地留着。
+   *  宿主用它做平台故障隔离：掉线平台的会话不在它重连前冲刷（否则 emit 的 notSent:true 会把队首丢掉）。 */
   async function drain(extra: readonly ConversationId[] = []): Promise<number> {
+    const drainableOf = options.drainableOf;
     const snapshot = await harness.snapshot(ChatsDoc, ctx);
-    const ids = [...new Set<ConversationId>([...Object.values(snapshot?.chats ?? {}), ...extra])];
+    const ids = [...new Set<ConversationId>([...Object.values(snapshot?.chats ?? {}), ...extra])]
+      .filter((id) => drainableOf === undefined || drainableOf(id));
+    if (ids.length === 0) return 0;
     const results = await Promise.allSettled(ids.map((id) => drainOne(id)));
     let total = 0;
     for (const [index, result] of results.entries()) {

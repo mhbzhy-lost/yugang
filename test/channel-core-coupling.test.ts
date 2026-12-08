@@ -228,23 +228,32 @@ test("多平台主人闸：config / write / restart 对微信主人私聊放行�
   await assert.rejects(() => watchStranger.execute({ action: "list" } as never, masterApi("conv-wx-group"), ctx), locked);
 });
 
-test("drawCommandAllowed：任一平台主人放行、非主人按 QQ 群白名单", () => {
+test("drawCommandAllowed：按会话平台判主人（跨平台值不匹配）、非主人按 QQ 群白名单", () => {
   const masters = { qq: "1001", wechat: "wx_master" };
-  assert.equal(drawCommandAllowed("wx_master", undefined, masters, []), true, "微信主人放行");
-  assert.equal(drawCommandAllowed("wx_other", undefined, masters, []), false, "非主人不放行");
-  assert.equal(drawCommandAllowed("1001", undefined, masters, []), true, "QQ 主人放行");
-  assert.equal(drawCommandAllowed("2000", "42", masters, ["42"]), true, "QQ DRAW_GROUPS 白名单群成员放行");
-  assert.equal(drawCommandAllowed("2000", "43", masters, ["42"]), false);
-  assert.equal(drawCommandAllowed("1001", undefined, "1001", []), true, "旧形态单字符串仍可传");
+  assert.equal(drawCommandAllowed("wx_master", undefined, masters, [], "wechat"), true, "微信主人在微信会话放行");
+  assert.equal(drawCommandAllowed("wx_master", undefined, masters, [], "qq"), false, "微信主人的号出现在 QQ 会话不算主人（跨平台值不匹配）");
+  assert.equal(drawCommandAllowed("1001", undefined, masters, [], "wechat"), false, "QQ 主人的号出现在微信会话不算主人");
+  assert.equal(drawCommandAllowed("1001", undefined, masters, [], "qq"), true, "QQ 主人在 QQ 会话放行");
+  assert.equal(drawCommandAllowed("wx_other", undefined, masters, [], "wechat"), false, "非主人不放行");
+  assert.equal(drawCommandAllowed("2000", "42", masters, ["42"], "qq"), true, "QQ DRAW_GROUPS 白名单群成员放行");
+  assert.equal(drawCommandAllowed("2000", "43", masters, ["42"], "qq"), false);
+  // 平台不可判定（旧接线）：配了两个平台的主人时不猜平台（fail closed）；旧形态单字符串仍可传
+  assert.equal(drawCommandAllowed("wx_master", undefined, masters, [], undefined), false, "多平台主人 + 平台未知不放行");
+  assert.equal(drawCommandAllowed("1001", undefined, "1001", [], "qq"), true, "旧形态单字符串视作 QQ 主人");
+  assert.equal(drawCommandAllowed("1001", undefined, "1001", [], undefined), true, "单平台主人 + 平台未知按它比对");
 });
 
-test("read / grep / tree 对 var/wechat 返回越界拒绝（与 .env 同列硬封禁）", async () => {
+test("read / grep / tree 对 var/wechat 返回越界拒绝（与 .env 同列硬封禁；封禁是纯路径判定，不往真实仓库 var/ 写东西）", async (t) => {
   const { prompts, manifests } = loadMergedManifests();
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-block-"));
-  const varRoot = join(REPO_ROOT, "var");
-  const createdVar = !existsSync(varRoot);
-  mkdirSync(join(varRoot, "wechat"), { recursive: true });
-  writeFileSync(join(varRoot, "wechat", "state.json"), "{\"probe\":true}");
+  // 独立临时目录充当仓库根验证围栏：绝不直写并 rmSync 真实仓库的 var/wechat（那是线上微信状态目录）
+  const fakeRoot = mkdtempSync(join(tmpdir(), "yg-block-root-"));
+  t.after(() => {
+    rmSync(mediaRoot, { recursive: true, force: true });
+    rmSync(fakeRoot, { recursive: true, force: true });
+  });
+  mkdirSync(join(fakeRoot, "var", "wechat"), { recursive: true });
+  writeFileSync(join(fakeRoot, "var", "wechat", "state.json"), "{\"probe\":true}");
   const deps = {
     prompts,
     mediaRoot,
@@ -252,22 +261,21 @@ test("read / grep / tree 对 var/wechat 返回越界拒绝（与 .env 同列硬�
     triggerOf: () => ({ mentionsBot: false, userId: "wx_master" }),
     chatKeyOf: () => "wechat:private:wx_master",
   };
-  try {
-    assert.equal(resolveReadable(REPO_ROOT, "var/wechat/state.json"), null, "fs 围栏直接拒绝");
-    assert.equal(resolveReadable(REPO_ROOT, "var/wechat"), null);
-    const read = createReadTool(manifests.get("read")!, deps as never)!;
-    assert.ok(prompts.messages["fs_outside"], "fs_outside 文案存在");
-    await assert.rejects(() => read.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), (error: unknown) => error instanceof Error && error.message.includes(prompts.messages["fs_outside"]!));
-    const tree = createTreeTool(manifests.get("tree")!, deps as never)!;
-    await assert.rejects(() => tree.execute({ path: "var/wechat" } as never, masterApi("c"), ctx), (error: unknown) => error instanceof Error && error.message.includes(prompts.messages["fs_outside"]!));
-    await assert.rejects(() => tree.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), (error: unknown) => error instanceof Error && error.message.includes(prompts.messages["fs_outside"]!));
-    const grep = createGrepTool(manifests.get("grep")!, deps as never)!;
-    const hit = await grep.execute({ pattern: "probe", path: "var/wechat" } as never, masterApi("c"), ctx).catch((error: unknown) => error);
-    assert.ok(!JSON.stringify(hit).includes("state.json"), "grep 搜不到 var/wechat");
-  } finally {
-    rmSync(join(varRoot, "wechat"), { recursive: true, force: true });
-    if (createdVar) rmSync(varRoot, { recursive: true, force: true });
-  }
+  const outside = (error: unknown) => error instanceof Error && error.message.includes(prompts.messages["fs_outside"]!);
+  assert.equal(resolveReadable(fakeRoot, "var/wechat/state.json"), null, "fs 围栏直接拒绝");
+  assert.equal(resolveReadable(fakeRoot, "var/wechat"), null);
+  assert.equal(resolveReadable(fakeRoot, "var/wechat/../wechat/state.json"), null, "归一化后仍拒绝");
+  // 工具内 root 钉死真实仓库：相对路径的封禁在 existsSync 之前，仓库里有没有 var/wechat 都同样拒绝
+  const read = createReadTool(manifests.get("read")!, deps as never)!;
+  assert.ok(prompts.messages["fs_outside"], "fs_outside 文案存在");
+  await assert.rejects(() => read.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), outside);
+  const tree = createTreeTool(manifests.get("tree")!, deps as never)!;
+  await assert.rejects(() => tree.execute({ path: "var/wechat" } as never, masterApi("c"), ctx), outside);
+  await assert.rejects(() => tree.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), outside);
+  // grep：越界路径以 fs_outside 工具错误返回（而不是 JSON.stringify(Error) === "{}" 的恒真断言）
+  const grep = createGrepTool(manifests.get("grep")!, deps as never)!;
+  await assert.rejects(() => grep.execute({ pattern: "probe", path: "var/wechat" } as never, masterApi("c"), ctx), outside);
+  await assert.rejects(() => grep.execute({ pattern: "probe", path: "var/wechat/state.json" } as never, masterApi("c"), ctx), outside);
   assert.ok(readFileSync(join(REPO_ROOT, "src/tools/read/TOOL.md"), "utf8").includes("var/wechat"), "read TOOL.md 同步列出封禁");
   assert.ok(readFileSync(join(REPO_ROOT, "src/tools/grep/TOOL.md"), "utf8").includes("var/wechat"), "grep TOOL.md 同步列出封禁");
   assert.equal(SAND_ROOT, join("/tmp", "yugang"));

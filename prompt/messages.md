@@ -61,6 +61,7 @@ busy_reply: 正在忙，稍等一下再叫我
 
 # 平台能力显式拒绝（多平台）：会话所在平台没有该能力时以工具错误返回，不静默降级、不拖出 TypeError
 platform_unsupported_react: 这个平台不支持贴表情回应，这次没贴，也不要再试
+platform_unsupported_voice: 这个平台不支持发语音，这次没发也不占开口额度；想说的改用文字说，不要再试语音
 
 # fs 工具共用（read / grep / tree / write）的拒绝文案
 fs_locked: 这些工具只在主人让你动手改自己时可用

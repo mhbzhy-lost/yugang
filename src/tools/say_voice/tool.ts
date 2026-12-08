@@ -37,6 +37,11 @@ export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps
     callers: ["model"], // 脚本 / 嵌套调用不能绕过校验
     parameters: manifestParameters<SayVoiceArgs>(manifest),
     execute: async (args, api, context) => {
+      // 平台能力闸（fail closed，拒绝不静默）：会话所在平台没有语音能力（如微信）时直接以工具错误返回，
+      // 且必须在 resolveSayContext / onSayCall 之前——不消耗必答轮计数，也不耗 TTS 与开口额度。文案键在 prompt/messages.md。
+      if (deps.capabilitiesOf?.(String(api.conversationId))?.voice === false) {
+        throw new Error(deps.prompts.messages["platform_unsupported_voice"] ?? "platform_unsupported_voice");
+      }
       const { round, trigger } = await resolveSayContext(api, deps, context);
 
       // 用不用语音由鱼自己判断（prompt 里给了场合），这里只确认这个会话有音色

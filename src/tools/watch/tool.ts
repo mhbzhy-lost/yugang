@@ -75,7 +75,9 @@ export function createWatchTool(manifest: ToolManifest, deps: ToolPackageDeps): 
       }
 
       const userId = (args.userId ?? "").trim();
-      if (!/^\d{3,}$/.test(userId)) {
+      // 号码形态平台无关：QQ 是纯数字号，微信 ilink 用户 id 可含字母 / 下划线；只机械拒绝空、含空白
+      // 或含会话键分隔符（# / :）的 id（会让 `platform:kind:id` 地址拒解），真实存在性交给下面的群成员名单校验
+      if (!/^[^\s#:]+$/.test(userId)) {
         throw new Error(deps.prompts.messages["watch_need_id"] ?? "watch_need_id");
       }
 
