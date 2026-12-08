@@ -131,6 +131,7 @@ services:
       - SETGID
       - CHOWN
       - FOWNER
+      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     pids_limit: 64

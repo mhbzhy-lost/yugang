@@ -43,7 +43,29 @@ async function callLookupAll(lookupFn, hostname) {
   });
 }
 
-async function resolveAndValidateTarget(rawHost, lookupFn) {
+/**
+ * 在上游代理模式（如 Clash/Mihomo 7897）下，识别境内 DNS 污染常见 IPv6 Teredo（2001::/32，如 2001::1）
+ * 与代理 Fake-IP（198.18.0.0/15）。仅用于放行域名的上游代理转发，绝不放行字面 IP 直访或内网/环回地址。
+ */
+function isUpstreamDnsNoiseIp(rawIp) {
+  const ip = stripBrackets(String(rawIp || "").trim().toLowerCase()).split("%")[0];
+  if (net.isIPv4(ip)) {
+    const parts = ip.split(".").map(Number);
+    return parts[0] === 198 && (parts[1] === 18 || parts[1] === 19);
+  }
+  if (net.isIPv6(ip)) {
+    // 展开前两组 16-bit 判定 2001:0000::/32（Teredo，境内 DNS 污染常返回 2001::1）
+    const [head = ""] = ip.split("::");
+    const headParts = head ? head.split(":") : [];
+    const g0 = headParts[0] ? parseInt(headParts[0], 16) : 0;
+    const g1 = headParts[1] ? parseInt(headParts[1], 16) : 0;
+    return g0 === 0x2001 && g1 === 0x0000;
+  }
+  return false;
+}
+
+async function resolveAndValidateTarget(rawHost, lookupFn, options = {}) {
+  const hasUpstream = options.hasUpstream === true;
   const host = stripBrackets(String(rawHost || "").trim().toLowerCase()).replace(/\.+$/, "");
   if (!host || isBlockedHost(host)) {
     return { allowed: false, status: 403, reason: "blocked_host" };
@@ -54,13 +76,17 @@ async function resolveAndValidateTarget(rawHost, lookupFn) {
     if (isBlockedIp(host)) {
       return { allowed: false, status: 403, reason: "blocked_ip" };
     }
-    return { allowed: true, addresses: [hostNoZone] };
+    return { allowed: true, addresses: [hostNoZone], isLiteralIp: true };
   }
 
   let records;
   try {
     records = await callLookupAll(lookupFn, host);
   } catch {
+    if (hasUpstream) {
+      // 上游代理负责远程 DNS 解析，容器本地 DNS 失败不阻断合法公网域名
+      return { allowed: true, addresses: [], isLiteralIp: false };
+    }
     return { allowed: false, status: 502, reason: "dns_lookup_failed" };
   }
 
@@ -75,17 +101,18 @@ async function resolveAndValidateTarget(rawHost, lookupFn) {
     const addr = typeof item === "string" ? item : item?.address;
     if (typeof addr === "string" && addr.length > 0) {
       if (isBlockedIp(addr)) {
+        if (hasUpstream && isUpstreamDnsNoiseIp(addr)) continue;
         return { allowed: false, status: 403, reason: "blocked_resolved_ip" };
       }
       addresses.push(addr);
     }
   }
 
-  if (addresses.length === 0) {
+  if (addresses.length === 0 && !hasUpstream) {
     return { allowed: false, status: 502, reason: "dns_empty" };
   }
 
-  return { allowed: true, addresses };
+  return { allowed: true, addresses, isLiteralIp: false };
 }
 
 function parseConnectAuthority(rawAuthority) {
@@ -232,7 +259,7 @@ export async function startGuardProxy(opts = {}) {
       return;
     }
 
-    const check = await resolveAndValidateTarget(validated.hostname, lookupFn);
+    const check = await resolveAndValidateTarget(validated.hostname, lookupFn, { hasUpstream: Boolean(upstream) });
     if (!check.allowed) {
       sendHttpError(res, check.status, check.reason);
       return;
@@ -247,7 +274,8 @@ export async function startGuardProxy(opts = {}) {
           host: upstream.host,
           port: upstream.port,
           method: req.method,
-          path: rewriteUrlWithCheckedIp(targetUrl, checkedIp),
+          // 上游代理模式保留原始公网域名，由代理侧执行远程 DNS 与分流规则（避免境内本地 DNS 污染）
+          path: targetUrl.href,
           headers,
         }
       : {
@@ -288,7 +316,7 @@ export async function startGuardProxy(opts = {}) {
       return;
     }
 
-    const check = await resolveAndValidateTarget(authority.host, lookupFn);
+    const check = await resolveAndValidateTarget(authority.host, lookupFn, { hasUpstream: Boolean(upstream) });
     if (clientSocket.destroyed) return;
     if (!check.allowed) {
       writeSocketError(clientSocket, check.status, check.reason);
@@ -298,7 +326,8 @@ export async function startGuardProxy(opts = {}) {
     const checkedIp = check.addresses[0];
 
     if (upstream) {
-      const checkedAuthority = `${formatAuthorityHost(checkedIp)}:${authority.port}`;
+      // 上游代理模式保留原始公网域名，由代理侧执行远程 DNS 与分流规则（避免境内本地 DNS 污染）
+      const upstreamAuthority = `${formatAuthorityHost(stripBrackets(authority.host))}:${authority.port}`;
       const upstreamSocket = net.connect(upstream.port, upstream.host);
       peerSocket = upstreamSocket;
       trackSocket(upstreamSocket);
@@ -330,8 +359,8 @@ export async function startGuardProxy(opts = {}) {
 
       upstreamSocket.once("connect", () => {
         const lines = [
-          `CONNECT ${checkedAuthority} HTTP/1.1`,
-          `Host: ${checkedAuthority}`,
+          `CONNECT ${upstreamAuthority} HTTP/1.1`,
+          `Host: ${upstreamAuthority}`,
         ];
         if (upstream.auth) {
           lines.push(`Proxy-Authorization: ${upstream.auth}`);
@@ -435,7 +464,7 @@ export async function startGuardProxy(opts = {}) {
       return;
     }
 
-    const check = await resolveAndValidateTarget(validated.hostname, lookupFn);
+    const check = await resolveAndValidateTarget(validated.hostname, lookupFn, { hasUpstream: Boolean(upstream) });
     if (clientSocket.destroyed) return;
     if (!check.allowed) {
       writeSocketError(clientSocket, check.status, check.reason);
@@ -473,7 +502,7 @@ export async function startGuardProxy(opts = {}) {
         remoteSocket.destroy();
         return;
       }
-      const reqPath = upstream ? rewriteUrlWithCheckedIp(targetUrl, checkedIp) : `${targetUrl.pathname}${targetUrl.search}`;
+      const reqPath = upstream ? targetUrl.href : `${targetUrl.pathname}${targetUrl.search}`;
       const headers = filterProxyHeaders(req.headers, upstream?.auth ?? null);
       headers["host"] = targetUrl.host;
       const headerLines = [`${req.method ?? "GET"} ${reqPath} HTTP/${req.httpVersion}`];

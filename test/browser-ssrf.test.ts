@@ -266,16 +266,16 @@ test("startGuardProxy 拦截 DNS 重绑定到 127.0.0.1 的 HTTP 与 CONNECT 请
     assert.equal(upstreamHttpHits, 0);
     assert.equal(upstreamConnectHits, 0);
 
-    // 7. Allowed public domain forwards to upstream proxy using checked IP (preventing second DNS rebinding)
+    // 7. Allowed public domain forwards original hostname to upstream proxy (letting upstream do remote DNS & routing)
     const okHttp = await sendProxyHttpRequest(guardPort, "http://example.com/hello");
     assert.equal(okHttp.statusCode, 200);
-    assert.equal(okHttp.body, "upstream:http://93.184.216.34/hello");
+    assert.equal(okHttp.body, "upstream:http://example.com/hello");
     assert.equal(lastUpstreamHttpHost, "example.com");
     assert.equal(upstreamHttpHits, 1);
 
     const okConnect = await sendProxyConnect(guardPort, "example.com:443");
     assert.equal(okConnect.statusCode, 200);
-    assert.equal(lastUpstreamConnectTarget, "93.184.216.34:443");
+    assert.equal(lastUpstreamConnectTarget, "example.com:443");
     assert.equal(upstreamConnectHits, 1);
   } finally {
     await guard.close();
@@ -361,7 +361,7 @@ test("startGuardProxy 拒绝 https 上游与非明文 HTTP/Upgrade 目标，且�
     });
     assert.equal(wssUpgradeStatus, 403);
 
-    // 3. ws:// Upgrade 在 upstream 模式下使用已校验 IP 并保留 Host
+    // 3. ws:// Upgrade 在 upstream 模式下保留原始域名与 Host 供上游代理路由
     const wsUpgradeStatus = await new Promise<number>((resolve, reject) => {
       const sock = net.connect(guardPort, "127.0.0.1", () => {
         sock.write(
@@ -380,7 +380,7 @@ test("startGuardProxy 拒绝 https 上游与非明文 HTTP/Upgrade 目标，且�
       sock.on("error", reject);
     });
     assert.equal(wsUpgradeStatus, 101);
-    assert.equal(upgradeUrls[0], "ws://93.184.216.34/chat");
+    assert.equal(upgradeUrls[0], "ws://example.com/chat");
     assert.equal(upgradeHosts[0], "example.com");
 
     // 4. CONNECT 异步 DNS 期间客户端强行 reset (RST) 不崩溃
@@ -1321,5 +1321,64 @@ test("browser-server: 同人格跨 runId 关闭旧标签页、importInFlight 互
     delete (globalThis as Record<string, unknown>).__lastIdbResult;
     delete (globalThis as Record<string, unknown>).__lastIdbExistingAuthRecords;
     await srv.close();
+  }
+});
+
+test("startGuardProxy 上游代理模式兼容境内 DNS 污染（2001::1 / Fake-IP）并保留原始域名，仍硬拦截字面保留 IP 与内网重绑定", async () => {
+  const connectTargets: string[] = [];
+  const upstreamProxy = http.createServer((_req, res) => res.end("ok"));
+  upstreamProxy.on("connect", (req, clientSocket) => {
+    connectTargets.push(String(req.url ?? ""));
+    clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    clientSocket.end();
+  });
+  const upstreamPort = await listenHttp(upstreamProxy);
+
+  const guard = await startGuardProxy({
+    upstreamProxyUrl: `http://127.0.0.1:${upstreamPort}`,
+    lookup: ((host: string, _opts: unknown, cb: (err: Error | null, res?: unknown) => void) => {
+      if (host === "www.reddit.com") {
+        cb(null, [
+          { address: "104.244.42.197", family: 4 },
+          { address: "2001::1", family: 6 },
+        ]);
+        return;
+      }
+      if (host === "fakeip.example.com") {
+        cb(null, [{ address: "198.18.0.5", family: 4 }]);
+        return;
+      }
+      if (host === "rebind.example.com") {
+        cb(null, [{ address: "127.0.0.1", family: 4 }]);
+        return;
+      }
+      cb(new Error("ENOTFOUND"));
+    }) as typeof import("node:dns").lookup,
+  });
+
+  try {
+    const guardPort = Number(new URL(guard.url).port);
+
+    // 境内 DNS 污染（含 2001::1 Teredo）与 Clash Fake-IP（198.18.0.5）均放行并保留原始域名给上游代理
+    const reddit = await sendProxyConnect(guardPort, "www.reddit.com:443");
+    assert.equal(reddit.statusCode, 200);
+    const fakeip = await sendProxyConnect(guardPort, "fakeip.example.com:443");
+    assert.equal(fakeip.statusCode, 200);
+    const nxdomain = await sendProxyConnect(guardPort, "remote-only.example.com:443");
+    assert.equal(nxdomain.statusCode, 200);
+    assert.deepEqual(connectTargets, [
+      "www.reddit.com:443",
+      "fakeip.example.com:443",
+      "remote-only.example.com:443",
+    ]);
+
+    // 字面保留 IP 与内网重绑定依然硬拦截 403
+    assert.equal((await sendProxyConnect(guardPort, "[2001::1]:443")).statusCode, 403);
+    assert.equal((await sendProxyConnect(guardPort, "198.18.0.5:443")).statusCode, 403);
+    assert.equal((await sendProxyConnect(guardPort, "rebind.example.com:443")).statusCode, 403);
+    assert.equal((await sendProxyConnect(guardPort, "host.docker.internal:7897")).statusCode, 403);
+  } finally {
+    await guard.close();
+    await new Promise<void>((r) => upstreamProxy.close(() => r()));
   }
 });
