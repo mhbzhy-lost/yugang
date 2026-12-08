@@ -26,7 +26,7 @@ const SID_B = "2222222222222222";
 
 async function startTestServer(
   t: test.TestContext,
-  overrides: { maxOutputBytes?: number; maxConcurrent?: number } = {},
+  overrides: { maxOutputBytes?: number; maxConcurrent?: number; allowLocalOrigin?: boolean } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "yg-sb-srv-"));
   const binParent = join(root, "bin-parent");
@@ -63,7 +63,13 @@ async function startTestServer(
   });
 
   const binDir = buildWhitelistBinDir(policy, binParent);
-  const instance = createSandboxServer({ policy, binDir, workRoot, isolateUid: false });
+  const instance = createSandboxServer({
+    policy,
+    binDir,
+    workRoot,
+    isolateUid: false,
+    allowLocalOrigin: overrides.allowLocalOrigin ?? true,
+  });
   await new Promise<void>((resolve) => instance.server.listen(0, "127.0.0.1", () => resolve()));
   t.after(() => instance.close());
   const port = (instance.server.address() as AddressInfo).port;
@@ -281,4 +287,53 @@ test("HTTP 边界校验：400 / 413 / 429 并发上限与 symlink 穿越", async
   const busyBody = (await busy.json()) as { error: string };
   assert.equal(busyBody.error, "sandbox_busy");
   await slow;
+});
+
+test("默认禁止本机回环访问管理接口（防沙盒内 python 经 127.0.0.1 绕过 UID 隔离），仅放行 /health", async (t) => {
+  const { baseUrl } = await startTestServer(t, { allowLocalOrigin: false });
+
+  const health = await fetch(`${baseUrl}/health`);
+  assert.equal(health.status, 200);
+
+  for (const endpoint of ["/exec", "/fs/read", "/fs/write", "/fs/edit", "/fs/grep"]) {
+    const res = await fetch(`${baseUrl}${endpoint}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: SID_A, command: "printf 1", path: "a.txt", content: "1" }),
+    });
+    assert.equal(res.status, 403, `${endpoint} 应拒绝本地回环来源`);
+    const body = (await res.json()) as { error: string };
+    assert.equal(body.error, "forbidden_local_origin");
+  }
+});
+
+test("setsid 逃逸孙进程持有管道时不阻塞 exec 且不泄漏并发槽位", async (t) => {
+  if (!PYTHON3) return;
+  const { baseUrl } = await startTestServer(t, { maxConcurrent: 1 });
+
+  const t0 = Date.now();
+  const res1 = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      sessionId: SID_A,
+      // 派生新会话孙进程并继承 stdout，bash 立即退出；若死等 close 会挂满 10s 并永久泄漏槽位
+      command: "python3 -c 'import subprocess,sys; subprocess.Popen([sys.executable,\"-c\",\"import time; time.sleep(3)\"], start_new_session=True); print(\"ok\")'",
+      timeoutMs: 3000,
+    }),
+  });
+  const elapsed = Date.now() - t0;
+  assert.equal(res1.status, 200);
+  assert.ok(elapsed < 2000, `不应被 setsid 孙进程管道卡死，实际耗时 ${elapsed}ms`);
+
+  // 槽位必须已立即释放，紧接着的请求不得 429
+  const res2 = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, command: "printf alive" }),
+  });
+  assert.equal(res2.status, 200);
+  const body2 = (await res2.json()) as { exitCode: number; stdout: string };
+  assert.equal(body2.exitCode, 0);
+  assert.equal(body2.stdout, "alive");
 });

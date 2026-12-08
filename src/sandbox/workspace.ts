@@ -10,6 +10,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
 } from "node:fs";
@@ -182,6 +183,39 @@ export function measureWorkspaceUsage(
   return { totalBytes, fileCount };
 }
 
+/**
+ * 在 Linux 容器 root 降权模式下，按 /proc 扫描并 SIGKILL 指定会话 UID 的全部残留进程
+ * （即使子进程调用 os.setsid() 逃逸了进程组也能彻底清理，避免 UID 复用跨会话泄露）。
+ */
+export function killProcessesByUid(uid: number | undefined): void {
+  if (uid === undefined || uid < 1000 || process.platform !== "linux") return;
+  let entries: string[];
+  try {
+    entries = readdirSync("/proc");
+  } catch {
+    return;
+  }
+  const myPid = process.pid;
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (pid <= 1 || pid === myPid) continue;
+    try {
+      const status = readFileSync(`/proc/${name}/status`, "utf8");
+      const m = /^Uid:\s*(\d+)/m.exec(status);
+      if (m && Number(m[1]) === uid) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // ESRCH 忽略
+        }
+      }
+    } catch {
+      // 进程已退出或不可读忽略
+    }
+  }
+}
+
 export class WorkspaceManager {
   readonly workRoot: string;
   readonly limits: SandboxLimits;
@@ -202,6 +236,10 @@ export class WorkspaceManager {
     this.gid = options.gid ?? 60_000;
     this.now = options.now ?? (() => Date.now());
     mkdirSync(this.workRoot, { recursive: true });
+    if (this.isolateUid) {
+      // 0711：禁止非特权会话 UID 列举 workRoot 发现其他活跃会话目录，但允许按路径进入自身 0700 目录
+      chmodSync(this.workRoot, 0o711);
+    }
     if (this.assignUid) {
       for (let i = 0; i < this.limits.maxSessions; i++) {
         this.freeUids.push(this.uidBase + i);
@@ -332,7 +370,10 @@ export class WorkspaceManager {
   }
 
   private deleteSession(id: string, entry: SessionEntry): void {
-    // 必须先彻底删除目录再归还 UID，防止后续会话复用 UID 时看到旧文件
+    // 必须先杀尽该 UID 全部残留进程、再彻底删除目录、最后归还 UID，防止跨会话泄露
+    if (this.isolateUid) {
+      killProcessesByUid(entry.uid);
+    }
     rmSync(entry.dir, { recursive: true, force: true });
     this.sessions.delete(id);
     if (this.assignUid && entry.uid !== undefined) {

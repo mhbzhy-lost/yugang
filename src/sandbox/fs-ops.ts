@@ -36,13 +36,21 @@ const MAX_GREP_MATCH_TEXT_LEN = 300;
 const MAX_GREP_FILE_BYTES = 512 * 1024;
 const GREP_BUDGET_MS = 2000;
 
-/** 尽力检测高危嵌套量词（如 (a+)+、(a*)*、([a-z]+)+），拦截指数级 ReDoS。 */
+/**
+ * 尽力检测高危 ReDoS 正则：
+ *   1. 嵌套量词（如 (a+)+、(a*)*、([a-z]+)+）；
+ *   2. 带量词的交替分组（如 (a|aa)+$、(a|a?)*）；
+ *   3. 反向引用（\1..\9）或过多可选量词链（>6 个 ?）。
+ */
 export function hasNestedQuantifier(pattern: string): boolean {
-  const stack: Array<{ hasQuantifier: boolean }> = [];
+  const stack: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = [];
   let inClass = false;
+  let optionalCount = 0;
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!;
     if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (next && next >= "1" && next <= "9") return true;
       i++;
       continue;
     }
@@ -55,8 +63,12 @@ export function hasNestedQuantifier(pattern: string): boolean {
       continue;
     }
     if (ch === "(") {
-      stack.push({ hasQuantifier: false });
+      stack.push({ hasQuantifier: false, hasAlternation: false });
       if (pattern[i + 1] === "?") i++;
+      continue;
+    }
+    if (ch === "|") {
+      if (stack.length > 0) stack[stack.length - 1]!.hasAlternation = true;
       continue;
     }
     if (ch === ")") {
@@ -64,12 +76,16 @@ export function hasNestedQuantifier(pattern: string): boolean {
       if (!frame) continue;
       const next = pattern[i + 1];
       if (next === "*" || next === "+" || next === "{") {
-        if (frame.hasQuantifier) return true;
+        if (frame.hasQuantifier || frame.hasAlternation) return true;
         if (stack.length > 0) stack[stack.length - 1]!.hasQuantifier = true;
       } else if (frame.hasQuantifier && stack.length > 0) {
         stack[stack.length - 1]!.hasQuantifier = true;
       }
       continue;
+    }
+    if (ch === "?") {
+      optionalCount += 1;
+      if (optionalCount > 6) return true;
     }
     if ((ch === "*" || ch === "+" || ch === "{") && stack.length > 0) {
       stack[stack.length - 1]!.hasQuantifier = true;
@@ -128,6 +144,10 @@ export function sandboxReadFile(
   limits: SandboxLimits,
 ): SandboxReadResult {
   const { absPath, relPath } = resolveWorkspacePath(wsDir, req.path, { allowMissing: false, allowDir: false });
+  const maxFileBytes = Math.max(limits.maxScriptBytes * 8, 512 * 1024);
+  if (lstatSync(absPath).size > maxFileBytes) {
+    throw new SandboxFsError("quota_exceeded", `文件过大，超出读取上限（${maxFileBytes} 字节）`);
+  }
   const raw = readFileSync(absPath);
   if (isBinaryBuffer(raw)) {
     throw new SandboxFsError("binary_file", `不支持读取二进制文件：${relPath}`);
@@ -212,6 +232,9 @@ export function sandboxEditFile(
     throw new SandboxFsError("bad_path", "newText 必须是字符串");
   }
   const { absPath, relPath } = resolveWorkspacePath(ws.dir, req.path, { allowMissing: false, allowDir: false });
+  if (lstatSync(absPath).size > limits.maxScriptBytes) {
+    throw new SandboxFsError("quota_exceeded", `文件过大，超出编辑上限（${limits.maxScriptBytes} 字节）`);
+  }
   const raw = readFileSync(absPath);
   if (isBinaryBuffer(raw)) {
     throw new SandboxFsError("binary_file", `不支持编辑二进制文件：${relPath}`);

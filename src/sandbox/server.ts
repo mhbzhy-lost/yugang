@@ -4,6 +4,7 @@
  * 零第三方依赖、零跨目录 import；直接 `node src/sandbox/server.ts` 启动。
  */
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import type { SandboxHealthResult, SandboxPolicy } from "./types.ts";
@@ -94,12 +95,39 @@ async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Rec
   });
 }
 
+function normalizeIp(raw: string | undefined): string {
+  if (!raw) return "";
+  return raw.startsWith("::ffff:") ? raw.slice(7) : raw;
+}
+
+function collectLocalAddresses(): Set<string> {
+  const ips = new Set<string>(["127.0.0.1", "::1"]);
+  try {
+    const ifaces = networkInterfaces();
+    for (const list of Object.values(ifaces)) {
+      if (!list) continue;
+      for (const info of list) {
+        if (info.address) ips.add(normalizeIp(info.address));
+      }
+    }
+  } catch {
+    // 降级保留 loopback 拦截集合
+  }
+  return ips;
+}
+
 export interface CreateSandboxServerOptions {
   readonly policy: SandboxPolicy;
   readonly binDir: string;
   readonly workRoot: string;
   readonly bashPath?: string;
   readonly isolateUid?: boolean;
+  /**
+   * 是否允许来自本容器自身网卡/回环（127.0.0.1 / ::1 / 本机 eth0）的 API 请求。
+   * 生产容器默认 false（防沙盒内 python3 经回环直打 sidecar 绕过跨会话 UID 隔离）；
+   * 仅本地单测设为 true。
+   */
+  readonly allowLocalOrigin?: boolean;
 }
 
 export function createSandboxServer(options: CreateSandboxServerOptions): {
@@ -108,6 +136,8 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
   close: () => Promise<void>;
 } {
   const { policy, binDir, workRoot, bashPath, isolateUid } = options;
+  const allowLocalOrigin = options.allowLocalOrigin === true;
+  const localIps = allowLocalOrigin ? undefined : collectLocalAddresses();
   const manager = new WorkspaceManager({ workRoot, limits: policy.limits, isolateUid });
   const maxBodyBytes = Math.max(policy.limits.maxScriptBytes * 2, 131_072);
   let inFlightExec = 0;
@@ -138,6 +168,15 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
         };
         sendJson(res, 200, health);
         return;
+      }
+
+      // 安全红线：非 /health 端点禁止同容器本地回环或本机网卡来源，防止沙盒内子进程直打 sidecar 绕过跨会话 UID 隔离
+      if (localIps !== undefined) {
+        const remote = normalizeIp(req.socket.remoteAddress);
+        if (!remote || localIps.has(remote)) {
+          sendJson(res, 403, { error: "forbidden_local_origin", message: "禁止沙盒容器本地来源访问管理接口" });
+          return;
+        }
       }
 
       if (req.method !== "POST") {

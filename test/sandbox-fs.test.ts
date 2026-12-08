@@ -132,21 +132,32 @@ test("路径逃逸与符号链接穿越全部被机械拒绝或跳过", (t) => {
   assert.equal(grepRes.matches.length, 0);
 });
 
-test("ReDoS 嵌套量词正则拦截与二进制文件拒绝", (t) => {
+test("ReDoS 嵌套量词/交替分支/反向引用/可选链拦截与二进制及超大文件拒绝", (t) => {
   const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-redos-"));
   t.after(() => rmSync(workRoot, { recursive: true, force: true }));
 
   assert.equal(hasNestedQuantifier("(a+)+$"), true);
   assert.equal(hasNestedQuantifier("([a-z]*)*b"), true);
+  assert.equal(hasNestedQuantifier("(a|aa)+$"), true);
+  assert.equal(hasNestedQuantifier("(?:a|a?)*$"), true);
+  assert.equal(hasNestedQuantifier("(a)\\1+"), true);
+  assert.equal(hasNestedQuantifier("a?a?a?a?a?a?a?a"), true);
   assert.equal(hasNestedQuantifier("^[a-z0-9]+$"), false);
 
   const manager = new WorkspaceManager({ workRoot, limits: TEST_LIMITS, isolateUid: false });
   const ws = manager.ensureSession(SID_A);
   writeFileSync(join(ws.dir, "bin.dat"), Buffer.from([0x61, 0x00, 0x62]));
+  writeFileSync(join(ws.dir, "huge.txt"), "A".repeat(TEST_LIMITS.maxScriptBytes + 100), "utf8");
 
+  for (const badRegex of ["(a+)+$", "(a|aa)+$", "(?:a|a?)+$"]) {
+    assert.throws(
+      () => sandboxGrepFiles(ws.dir, { pattern: badRegex, isRegex: true }, TEST_LIMITS),
+      (err: unknown) => err instanceof SandboxFsError && err.code === "invalid_regex",
+    );
+  }
   assert.throws(
-    () => sandboxGrepFiles(ws.dir, { pattern: "(a+)+$", isRegex: true }, TEST_LIMITS),
-    (err: unknown) => err instanceof SandboxFsError && err.code === "invalid_regex",
+    () => sandboxEditFile(ws, { path: "huge.txt", oldText: "A", newText: "B" }, TEST_LIMITS, manager),
+    (err: unknown) => err instanceof SandboxFsError && err.code === "quota_exceeded",
   );
   assert.throws(
     () => sandboxReadFile(ws.dir, { path: "bin.dat" }, TEST_LIMITS),

@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import type { SandboxExecResult, SandboxFileInput, SandboxPolicy } from "./types.ts";
 import { sandboxWriteFile } from "./fs-ops.ts";
-import type { WorkspaceManager } from "./workspace.ts";
+import { killProcessesByUid, type WorkspaceManager } from "./workspace.ts";
 
 export interface ExecInSandboxOptions {
   readonly policy: SandboxPolicy;
@@ -100,13 +100,42 @@ export async function execInSandbox(
       child.stdout?.on("data", (chunk: Buffer) => collect(stdoutChunks, chunk));
       child.stderr?.on("data", (chunk: Buffer) => collect(stderrChunks, chunk));
 
+      let exited = false;
+      let exitCode: number | null = null;
+      let exitSignal: string | null = null;
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const finish = (code: number | null, sig: string | null): void => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        if (drainTimer) clearTimeout(drainTimer);
+        // 无论正常退出还是超时/取消，统一清理整个进程组；容器 UID 隔离模式下按 UID 兜底清理 setsid 逃逸进程
+        killProcessGroup(child.pid);
+        if (manager.isolateUid) killProcessesByUid(ws.uid);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        resolve({
+          exitCode: code,
+          signal: sig,
+          timedOut,
+          stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+          stderr: Buffer.concat(stderrChunks).toString("utf8"),
+          truncated,
+          durationMs: Date.now() - startedAt,
+          allowedTools,
+        });
+      };
+
       const timer = setTimeout(() => {
         timedOut = true;
         killProcessGroup(child.pid);
+        if (manager.isolateUid) killProcessesByUid(ws.uid);
       }, req.timeoutMs);
 
       const onAbort = (): void => {
         killProcessGroup(child.pid);
+        if (manager.isolateUid) killProcessesByUid(ws.uid);
       };
       if (signal) {
         if (signal.aborted) {
@@ -125,23 +154,23 @@ export async function execInSandbox(
         if (settled) return;
         settled = true;
         cleanupListeners();
+        if (drainTimer) clearTimeout(drainTimer);
         reject(err);
       });
 
+      // 监听 exit 并在 100ms 宽限期后强制收尾，防止 setsid 逃逸孙进程握住 stdout/stderr 管道导致 close 永不触发与槽位永久泄漏
+      child.on("exit", (code, sig) => {
+        exited = true;
+        exitCode = code;
+        exitSignal = sig;
+        killProcessGroup(child.pid);
+        if (manager.isolateUid) killProcessesByUid(ws.uid);
+        drainTimer = setTimeout(() => finish(exitCode, exitSignal), 100);
+        drainTimer.unref();
+      });
+
       child.on("close", (code, sig) => {
-        if (settled) return;
-        settled = true;
-        cleanupListeners();
-        resolve({
-          exitCode: code,
-          signal: sig,
-          timedOut,
-          stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-          stderr: Buffer.concat(stderrChunks).toString("utf8"),
-          truncated,
-          durationMs: Date.now() - startedAt,
-          allowedTools,
-        });
+        finish(exited ? exitCode : code, exited ? exitSignal : sig);
       });
     });
   } finally {
