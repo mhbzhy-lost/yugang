@@ -1,0 +1,416 @@
+/**
+ * 本地双层 SSRF 守卫代理（HTTP + CONNECT + Upgrade）。
+ *
+ * 监听在 127.0.0.1，对每次出站目标执行主机名与 DNS 全记录 IP 校验，
+ * 拦截私网/环回/内网服务名/DNS 重绑定后，再转发至上游代理（BROWSER_PROXY）或已校验 IP。
+ */
+import dns from "node:dns";
+import http from "node:http";
+import net from "node:net";
+import { isBlockedHost, isBlockedIp, validateBrowserUrl } from "./ssrf.mjs";
+
+function stripBrackets(raw) {
+  return raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+}
+
+/**
+ * 兼容 callback 版 `dns.lookup(host, opts, cb)` 与返回 Promise 的异步 lookup 实现。
+ */
+async function callLookupAll(lookupFn, hostname) {
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, result) => {
+      if (settled) return;
+      settled = true;
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve(result);
+    };
+
+    try {
+      const maybePromise = lookupFn(hostname, { all: true }, finish);
+      if (maybePromise && typeof maybePromise.then === "function") {
+        maybePromise.then(
+          (val) => finish(null, val),
+          (err) => finish(err),
+        );
+      }
+    } catch (err) {
+      finish(err);
+    }
+  });
+}
+
+async function resolveAndValidateTarget(rawHost, lookupFn) {
+  const host = stripBrackets(String(rawHost || "").trim().toLowerCase()).replace(/\.+$/, "");
+  if (!host || isBlockedHost(host)) {
+    return { allowed: false, status: 403, reason: "blocked_host" };
+  }
+
+  const hostNoZone = host.split("%")[0];
+  if (net.isIP(hostNoZone) !== 0) {
+    if (isBlockedIp(host)) {
+      return { allowed: false, status: 403, reason: "blocked_ip" };
+    }
+    return { allowed: true, addresses: [hostNoZone] };
+  }
+
+  let records;
+  try {
+    records = await callLookupAll(lookupFn, host);
+  } catch {
+    return { allowed: false, status: 502, reason: "dns_lookup_failed" };
+  }
+
+  const list = Array.isArray(records)
+    ? records
+    : records && typeof records === "object" && "address" in records
+      ? [records]
+      : [];
+
+  const addresses = [];
+  for (const item of list) {
+    const addr = typeof item === "string" ? item : item?.address;
+    if (typeof addr === "string" && addr.length > 0) {
+      if (isBlockedIp(addr)) {
+        return { allowed: false, status: 403, reason: "blocked_resolved_ip" };
+      }
+      addresses.push(addr);
+    }
+  }
+
+  if (addresses.length === 0) {
+    return { allowed: false, status: 502, reason: "dns_empty" };
+  }
+
+  return { allowed: true, addresses };
+}
+
+function parseConnectAuthority(rawAuthority) {
+  if (typeof rawAuthority !== "string" || !rawAuthority.trim()) return null;
+  const trimmed = rawAuthority.trim();
+  let host;
+  let portStr;
+
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx === -1) return null;
+    host = trimmed.slice(1, closeIdx);
+    const rest = trimmed.slice(closeIdx + 1);
+    if (!rest) {
+      portStr = "443";
+    } else if (rest.startsWith(":")) {
+      portStr = rest.slice(1);
+    } else {
+      return null;
+    }
+  } else {
+    const colonIdx = trimmed.lastIndexOf(":");
+    if (colonIdx !== -1) {
+      host = trimmed.slice(0, colonIdx);
+      portStr = trimmed.slice(colonIdx + 1);
+    } else {
+      host = trimmed;
+      portStr = "443";
+    }
+  }
+
+  if (!host || !/^\d{1,5}$/.test(portStr)) return null;
+  const port = Number(portStr);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { host, port };
+}
+
+function buildUpstreamConfig(upstreamProxyUrl) {
+  if (!upstreamProxyUrl) return null;
+  const parsed = new URL(upstreamProxyUrl);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`不支持的上游代理协议: ${parsed.protocol}`);
+  }
+  const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+  const auth =
+    parsed.username || parsed.password
+      ? `Basic ${Buffer.from(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`).toString("base64")}`
+      : null;
+  return { host: stripBrackets(parsed.hostname), port, auth };
+}
+
+function filterProxyHeaders(rawHeaders, upstreamAuth) {
+  const out = {};
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (value === undefined) continue;
+    const lower = key.toLowerCase();
+    if (lower === "proxy-connection" || lower === "proxy-authorization") continue;
+    out[key] = value;
+  }
+  if (upstreamAuth) {
+    out["proxy-authorization"] = upstreamAuth;
+  }
+  return out;
+}
+
+function writeSocketError(socket, status, reason) {
+  if (!socket.destroyed) {
+    socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`);
+  }
+}
+
+function sendHttpError(res, status, reason) {
+  if (res.writableEnded) return;
+  const body = JSON.stringify({ ok: false, error: reason });
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(body, "utf8"),
+  });
+  res.end(body);
+}
+
+/**
+ * 启动本地 SSRF 守卫代理。
+ * @param {{ upstreamProxyUrl?: string; lookup?: typeof dns.lookup; listenHost?: string; listenPort?: number }} [opts]
+ * @returns {Promise<{ url: string; close(): Promise<void> }>}
+ */
+export async function startGuardProxy(opts = {}) {
+  const lookupFn = opts.lookup ?? dns.lookup;
+  const listenHost = opts.listenHost ?? "127.0.0.1";
+  const listenPort = opts.listenPort ?? 0;
+  const upstream = buildUpstreamConfig(opts.upstreamProxyUrl);
+  const activeSockets = new Set();
+
+  function trackSocket(socket) {
+    activeSockets.add(socket);
+    socket.once("close", () => activeSockets.delete(socket));
+  }
+
+  function pipePair(clientSocket, remoteSocket) {
+    trackSocket(clientSocket);
+    trackSocket(remoteSocket);
+    clientSocket.pipe(remoteSocket);
+    remoteSocket.pipe(clientSocket);
+
+    const teardown = () => {
+      if (!clientSocket.destroyed) clientSocket.destroy();
+      if (!remoteSocket.destroyed) remoteSocket.destroy();
+    };
+    clientSocket.once("error", teardown);
+    remoteSocket.once("error", teardown);
+    clientSocket.once("close", () => {
+      if (!remoteSocket.destroyed) remoteSocket.destroy();
+    });
+    remoteSocket.once("close", () => {
+      if (!clientSocket.destroyed) clientSocket.destroy();
+    });
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const rawUrl = req.url ?? "";
+    const validated = validateBrowserUrl(rawUrl);
+    if (!validated.ok) {
+      sendHttpError(res, 403, validated.reason);
+      return;
+    }
+
+    const check = await resolveAndValidateTarget(validated.hostname, lookupFn);
+    if (!check.allowed) {
+      sendHttpError(res, check.status, check.reason);
+      return;
+    }
+
+    const targetUrl = new URL(validated.url);
+    const headers = filterProxyHeaders(req.headers, upstream?.auth ?? null);
+    headers["host"] = targetUrl.host;
+
+    const requestOptions = upstream
+      ? {
+          host: upstream.host,
+          port: upstream.port,
+          method: req.method,
+          path: validated.url,
+          headers,
+        }
+      : {
+          host: check.addresses[0],
+          port: Number(targetUrl.port || (targetUrl.protocol === "https:" ? 443 : 80)),
+          method: req.method,
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          headers,
+        };
+
+    const proxyReq = http.request(requestOptions, (proxyRes) => {
+      if (!res.headersSent) {
+        res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+      }
+      proxyRes.pipe(res);
+    });
+
+    proxyReq.on("error", () => {
+      sendHttpError(res, 502, "upstream_error");
+    });
+
+    req.on("aborted", () => proxyReq.destroy());
+    req.pipe(proxyReq);
+  });
+
+  server.on("connect", async (req, clientSocket, head) => {
+    trackSocket(clientSocket);
+    const authority = parseConnectAuthority(req.url ?? "");
+    if (!authority) {
+      writeSocketError(clientSocket, 400, "Bad Request");
+      return;
+    }
+
+    const check = await resolveAndValidateTarget(authority.host, lookupFn);
+    if (!check.allowed) {
+      writeSocketError(clientSocket, check.status, check.reason);
+      return;
+    }
+
+    if (upstream) {
+      const upstreamSocket = net.connect(upstream.port, upstream.host);
+      trackSocket(upstreamSocket);
+
+      let handshakeBuf = Buffer.alloc(0);
+      let established = false;
+
+      const onError = () => {
+        if (!established) writeSocketError(clientSocket, 502, "Bad Gateway");
+        if (!clientSocket.destroyed) clientSocket.destroy();
+        if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+      };
+
+      upstreamSocket.once("error", onError);
+      clientSocket.once("error", onError);
+
+      upstreamSocket.once("connect", () => {
+        const lines = [
+          `CONNECT ${authority.host}:${authority.port} HTTP/1.1`,
+          `Host: ${authority.host}:${authority.port}`,
+        ];
+        if (upstream.auth) {
+          lines.push(`Proxy-Authorization: ${upstream.auth}`);
+        }
+        lines.push("", "");
+        upstreamSocket.write(lines.join("\r\n"));
+      });
+
+      const onUpstreamData = (chunk) => {
+        handshakeBuf = Buffer.concat([handshakeBuf, chunk]);
+        const sepIdx = handshakeBuf.indexOf("\r\n\r\n");
+        if (sepIdx === -1) {
+          if (handshakeBuf.byteLength > 16_384) {
+            onError();
+          }
+          return;
+        }
+        upstreamSocket.removeListener("data", onUpstreamData);
+        const headerText = handshakeBuf.subarray(0, sepIdx).toString("latin1");
+        const remainder = handshakeBuf.subarray(sepIdx + 4);
+        const statusLine = headerText.split("\r\n")[0] ?? "";
+        const match = /^HTTP\/\d\.\d\s+(\d+)/.exec(statusLine);
+        const statusCode = match ? Number(match[1]) : 502;
+        if (statusCode < 200 || statusCode >= 300) {
+          writeSocketError(clientSocket, 502, "Upstream Connect Rejected");
+          upstreamSocket.destroy();
+          return;
+        }
+        established = true;
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length > 0) upstreamSocket.write(head);
+        if (remainder.length > 0) clientSocket.write(remainder);
+        pipePair(clientSocket, upstreamSocket);
+      };
+
+      upstreamSocket.on("data", onUpstreamData);
+      return;
+    }
+
+    const remoteSocket = net.connect(authority.port, check.addresses[0]);
+    trackSocket(remoteSocket);
+
+    remoteSocket.once("error", () => {
+      writeSocketError(clientSocket, 502, "Bad Gateway");
+    });
+    remoteSocket.once("connect", () => {
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length > 0) remoteSocket.write(head);
+      pipePair(clientSocket, remoteSocket);
+    });
+  });
+
+  server.on("upgrade", async (req, clientSocket, head) => {
+    trackSocket(clientSocket);
+    const rawUrl = req.url ?? "";
+    const candidate = rawUrl.startsWith("http://") || rawUrl.startsWith("https://") || rawUrl.startsWith("ws://") || rawUrl.startsWith("wss://")
+      ? rawUrl
+      : req.headers.host
+        ? `http://${req.headers.host}${rawUrl}`
+        : "";
+
+    const validated = validateBrowserUrl(candidate, { allowWs: true });
+    if (!validated.ok) {
+      writeSocketError(clientSocket, 403, validated.reason);
+      return;
+    }
+
+    const check = await resolveAndValidateTarget(validated.hostname, lookupFn);
+    if (!check.allowed) {
+      writeSocketError(clientSocket, check.status, check.reason);
+      return;
+    }
+
+    const targetUrl = new URL(validated.url);
+    const targetPort = Number(targetUrl.port || (targetUrl.protocol === "https:" || targetUrl.protocol === "wss:" ? 443 : 80));
+    const connectHost = upstream ? upstream.host : check.addresses[0];
+    const connectPort = upstream ? upstream.port : targetPort;
+
+    const remoteSocket = net.connect(connectPort, connectHost);
+    trackSocket(remoteSocket);
+    remoteSocket.once("error", () => {
+      writeSocketError(clientSocket, 502, "Bad Gateway");
+    });
+
+    remoteSocket.once("connect", () => {
+      const reqPath = upstream ? validated.url : `${targetUrl.pathname}${targetUrl.search}`;
+      const headers = filterProxyHeaders(req.headers, upstream?.auth ?? null);
+      headers["host"] = targetUrl.host;
+      const headerLines = [`${req.method ?? "GET"} ${reqPath} HTTP/${req.httpVersion}`];
+      for (const [k, v] of Object.entries(headers)) {
+        if (Array.isArray(v)) {
+          for (const item of v) headerLines.push(`${k}: ${item}`);
+        } else {
+          headerLines.push(`${k}: ${v}`);
+        }
+      }
+      headerLines.push("", "");
+      remoteSocket.write(headerLines.join("\r\n"));
+      if (head.length > 0) remoteSocket.write(head);
+      pipePair(clientSocket, remoteSocket);
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(listenPort, listenHost, () => {
+      server.removeListener("error", reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("无法获取守卫代理监听端口");
+  }
+
+  return {
+    url: `http://${listenHost}:${addr.port}`,
+    async close() {
+      for (const sock of activeSockets) {
+        if (!sock.destroyed) sock.destroy();
+      }
+      activeSockets.clear();
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}

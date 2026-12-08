@@ -1,0 +1,999 @@
+/**
+ * 鱼缸隔离 Playwright 浏览器 Sidecar HTTP RPC 服务。
+ *
+ * 对内监听端口（默认 9333），所有非 /health 路由强制 Bearer 常量时间鉴权与 20MB 请求体上限；
+ * 出站流量全部经本地 guard-proxy 复核 DNS 与私有网段，防止 SSRF 与代理绕过。
+ */
+import crypto from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { startGuardProxy } from "./guard-proxy.mjs";
+import { sanitizePersonaDirName, validateBrowserUrl, validateRunId } from "./ssrf.mjs";
+import { mergeStorageStates, summarizeStorageStateMeta } from "./storage-merge.mjs";
+
+const MAX_BODY_BYTES = 20 * 1024 * 1024;
+const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+const SINGLETON_LOCK_FILES = ["SingletonLock", "SingletonSocket", "SingletonCookie"];
+const REF_PATTERN = /^[a-zA-Z0-9_-]{1,32}$/;
+const MAX_TRACKED_RUN_IDS = 200;
+
+class BodyTooLargeError extends Error {
+  constructor() {
+    super("body_too_large");
+  }
+}
+
+class BadJsonError extends Error {
+  constructor(message = "bad_json") {
+    super(message);
+  }
+}
+
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function constantTimeTokenMatch(provided, expected) {
+  if (typeof provided !== "string" || typeof expected !== "string" || expected.length === 0) {
+    return false;
+  }
+  const a = crypto.createHash("sha256").update(provided, "utf8").digest();
+  const b = crypto.createHash("sha256").update(expected, "utf8").digest();
+  return crypto.timingSafeEqual(a, b) && provided.length === expected.length;
+}
+
+function extractBearerToken(req) {
+  const raw = req.headers["authorization"];
+  if (typeof raw !== "string") return "";
+  const match = /^Bearer\s+(.+)$/i.exec(raw.trim());
+  return match ? match[1].trim() : "";
+}
+
+function sendJson(res, status, payload, extraHeaders = undefined) {
+  if (res.writableEnded) return;
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(body, "utf8"),
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+  const hardLimit = maxBytes + 2 * 1024 * 1024;
+  return await new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let tooLarge = false;
+    let settled = false;
+
+    req.on("data", (chunk) => {
+      if (settled) return;
+      total += chunk.byteLength;
+      if (total > hardLimit) {
+        settled = true;
+        reject(new BodyTooLargeError());
+        return;
+      }
+      if (total > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      if (tooLarge) {
+        reject(new BodyTooLargeError());
+        return;
+      }
+      const text = Buffer.concat(chunks).toString("utf8");
+      if (!text.trim()) {
+        resolve({});
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        reject(new BadJsonError("请求体不是合法 JSON"));
+        return;
+      }
+      if (!isPlainObject(parsed)) {
+        reject(new BadJsonError("请求体必须是 JSON 对象"));
+        return;
+      }
+      resolve(parsed);
+    });
+
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+function removeSingletonLocksInDir(dir) {
+  if (!existsSync(dir)) return;
+  for (const name of SINGLETON_LOCK_FILES) {
+    const target = join(dir, name);
+    try {
+      lstatSync(target);
+      rmSync(target, { force: true });
+    } catch {
+      // 文件或软链不存在，忽略
+    }
+  }
+}
+
+export function cleanupStaleSingletonLocks(profilesRoot) {
+  if (!existsSync(profilesRoot)) return;
+  let entries;
+  try {
+    entries = readdirSync(profilesRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      removeSingletonLocksInDir(join(profilesRoot, entry.name));
+    }
+  }
+}
+
+function trackBoundedId(set, id) {
+  set.add(id);
+  if (set.size > MAX_TRACKED_RUN_IDS) {
+    const first = set.values().next().value;
+    if (first !== undefined) set.delete(first);
+  }
+}
+
+function resolveTargetLocator(page, params) {
+  const ref = params?.ref;
+  if (typeof ref === "string" && ref.trim()) {
+    const cleanRef = ref.trim();
+    if (!REF_PATTERN.test(cleanRef)) {
+      throw new Error(`非法 ref 标识: ${cleanRef}`);
+    }
+    if (typeof page.getByRef === "function") {
+      return page.getByRef(cleanRef);
+    }
+    return page.locator(`aria-ref=${cleanRef}`);
+  }
+  const selector = params?.selector;
+  if (typeof selector === "string" && selector.trim()) {
+    return page.locator(selector.trim()).first();
+  }
+  throw new Error("操作需要提供有效的 ref 或 selector");
+}
+
+async function capturePageState(page) {
+  const body = page.locator("body");
+  let snapshot = "";
+  try {
+    snapshot = await body.ariaSnapshot({ mode: "ai" });
+  } catch {
+    try {
+      snapshot = await body.ariaSnapshot();
+    } catch {
+      snapshot = "";
+    }
+  }
+  let text = "";
+  try {
+    text = await body.innerText();
+  } catch {
+    text = "";
+  }
+  let title = "";
+  try {
+    title = await page.title();
+  } catch {
+    title = "";
+  }
+  const finalUrl = typeof page.url === "function" ? page.url() : "";
+  return { snapshot, text, title, finalUrl };
+}
+
+function buildContextLaunchOptions(guardProxyUrl) {
+  return {
+    headless: true,
+    proxy: { server: guardProxyUrl },
+    serviceWorkers: "block",
+    acceptDownloads: false,
+    viewport: { width: 1280, height: 800 },
+    args: [
+      "--proxy-bypass-list=<-loopback>",
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+      "--disable-background-networking",
+    ],
+  };
+}
+
+async function installContextGuards(context) {
+  const attachPage = (page) => {
+    try {
+      page.setDefaultTimeout?.(25_000);
+      page.setDefaultNavigationTimeout?.(25_000);
+      page.routeWebSocket?.("**/*", (ws) => {
+        const check = validateBrowserUrl(ws.url(), { allowWs: true });
+        if (!check.ok) {
+          ws.close({ code: 1008, reason: check.reason });
+          return;
+        }
+        ws.connectToServer();
+      });
+    } catch {
+      // 测试替身可能未实现全部方法
+    }
+  };
+
+  for (const p of context.pages?.() ?? []) {
+    attachPage(p);
+  }
+  context.on?.("page", attachPage);
+
+  await context.route?.("**/*", async (route) => {
+    const req = route.request();
+    const reqUrl = req.url();
+    const isNav = typeof req.isNavigationRequest === "function" ? req.isNavigationRequest() : false;
+
+    if (reqUrl === "about:blank" && !isNav) {
+      await route.continue();
+      return;
+    }
+
+    let scheme = "";
+    try {
+      scheme = new URL(reqUrl).protocol;
+    } catch {
+      await route.abort("blockedbyclient");
+      return;
+    }
+
+    if (isNav) {
+      const check = validateBrowserUrl(reqUrl);
+      if (!check.ok) {
+        await route.abort("blockedbyclient");
+        return;
+      }
+      await route.continue();
+      return;
+    }
+
+    if (scheme === "http:" || scheme === "https:") {
+      const check = validateBrowserUrl(reqUrl);
+      if (!check.ok) {
+        await route.abort("blockedbyclient");
+        return;
+      }
+      await route.continue();
+      return;
+    }
+
+    if (scheme === "data:" || scheme === "blob:") {
+      await route.continue();
+      return;
+    }
+
+    await route.abort("blockedbyclient");
+  });
+}
+
+async function hydrateOriginsOffline(context, origins) {
+  if (!Array.isArray(origins) || origins.length === 0) return;
+
+  await context.route?.("**/*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>",
+    });
+  });
+
+  const page = context.pages?.()[0] ?? (await context.newPage());
+  for (const entry of origins) {
+    const urlCheck = validateBrowserUrl(entry?.origin ?? "");
+    if (!urlCheck.ok) continue;
+
+    const lsItems = Array.isArray(entry.localStorage) ? entry.localStorage : [];
+    const idbList = Array.isArray(entry.indexedDB) ? entry.indexedDB : [];
+    if (lsItems.length === 0 && idbList.length === 0) continue;
+
+    await page.goto(urlCheck.url, { waitUntil: "domcontentloaded" });
+
+    if (typeof page.evaluate === "function") {
+      await page.evaluate(
+        async ({ localStorageItems, indexedDBItems }) => {
+          for (const item of localStorageItems) {
+            if (item && typeof item.name === "string") {
+              window.localStorage.setItem(item.name, String(item.value ?? ""));
+            }
+          }
+
+          for (const dbSpec of indexedDBItems) {
+            if (!dbSpec || typeof dbSpec.name !== "string") continue;
+            const version = typeof dbSpec.version === "number" && dbSpec.version > 0 ? dbSpec.version : 1;
+            const stores = Array.isArray(dbSpec.stores) ? dbSpec.stores : [];
+            await new Promise((resolve) => {
+              const req = window.indexedDB.open(dbSpec.name, version);
+              req.onupgradeneeded = () => {
+                const db = req.result;
+                for (const storeSpec of stores) {
+                  if (!storeSpec || typeof storeSpec.name !== "string") continue;
+                  if (!db.objectStoreNames.contains(storeSpec.name)) {
+                    const opts = {};
+                    if (storeSpec.keyPath !== undefined && storeSpec.keyPath !== null) {
+                      opts.keyPath = storeSpec.keyPath;
+                    }
+                    if (typeof storeSpec.autoIncrement === "boolean") {
+                      opts.autoIncrement = storeSpec.autoIncrement;
+                    }
+                    const store = db.createObjectStore(storeSpec.name, opts);
+                    for (const idx of storeSpec.indexes ?? []) {
+                      if (idx && typeof idx.name === "string" && idx.keyPath !== undefined) {
+                        store.createIndex(idx.name, idx.keyPath, {
+                          unique: Boolean(idx.unique),
+                          multiEntry: Boolean(idx.multiEntry),
+                        });
+                      }
+                    }
+                  }
+                }
+              };
+              req.onsuccess = () => {
+                const db = req.result;
+                const storeNames = stores
+                  .map((s) => s?.name)
+                  .filter((n) => typeof n === "string" && db.objectStoreNames.contains(n));
+                if (storeNames.length === 0) {
+                  db.close();
+                  resolve();
+                  return;
+                }
+                const tx = db.transaction(storeNames, "readwrite");
+                for (const storeSpec of stores) {
+                  if (!storeSpec || !db.objectStoreNames.contains(storeSpec.name)) continue;
+                  const store = tx.objectStore(storeSpec.name);
+                  for (const rec of storeSpec.records ?? []) {
+                    if (!rec || rec.value === undefined) continue;
+                    try {
+                      if (storeSpec.keyPath === undefined || storeSpec.keyPath === null) {
+                        if (rec.key !== undefined) {
+                          store.put(rec.value, rec.key);
+                        }
+                      } else {
+                        store.put(rec.value);
+                      }
+                    } catch {
+                      // 忽略单条不兼容记录，不中断其他站点写入
+                    }
+                  }
+                }
+                tx.oncomplete = () => {
+                  db.close();
+                  resolve();
+                };
+                tx.onerror = () => {
+                  db.close();
+                  resolve();
+                };
+              };
+              req.onerror = () => resolve();
+            });
+          }
+        },
+        { localStorageItems: lsItems, indexedDBItems: idbList },
+      );
+    }
+  }
+}
+
+/**
+ * 创建并启动浏览器 Sidecar HTTP 服务与内置 SSRF 守卫代理。
+ * @param {{
+ *   port?: number;
+ *   host?: string;
+ *   token?: string;
+ *   profilesRoot?: string;
+ *   mediaRoot?: string;
+ *   upstreamProxyUrl?: string;
+ *   idleTimeoutMs?: number;
+ *   playwright?: any;
+ *   guardLookup?: any;
+ * }} [options]
+ */
+export async function createBrowserServer(options = {}) {
+  const port = options.port ?? Number(process.env.BROWSER_PORT || 9333);
+  const host = options.host ?? "0.0.0.0";
+  const expectedToken = options.token ?? process.env.BROWSER_SERVER_TOKEN ?? "";
+  const profilesRoot = options.profilesRoot ?? process.env.BROWSER_PROFILES_ROOT ?? "/profiles";
+  const mediaRoot = options.mediaRoot ?? process.env.BROWSER_MEDIA_ROOT ?? "/media/browser";
+  const upstreamProxyUrl = options.upstreamProxyUrl ?? (process.env.BROWSER_PROXY?.trim() || undefined);
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+
+  const pw = options.playwright ?? (await import("playwright"));
+  const chromium = pw.chromium ?? pw.default?.chromium;
+  if (!chromium || typeof chromium.launchPersistentContext !== "function") {
+    throw new Error("playwright chromium.launchPersistentContext 不可用");
+  }
+
+  mkdirSync(profilesRoot, { recursive: true });
+  mkdirSync(mediaRoot, { recursive: true });
+  cleanupStaleSingletonLocks(profilesRoot);
+
+  const guardProxy = await startGuardProxy({
+    upstreamProxyUrl,
+    lookup: options.guardLookup,
+  });
+
+  let currentPersona = null;
+  let currentContext = null;
+  let activePage = null;
+  let idleTimer = null;
+
+  let inFlightRun = null; // { runId, controller }
+  let currentSessionRunId = null;
+  const abortedRunIds = new Set();
+  const retiredRunIds = new Set();
+
+  function clearIdleTimer() {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  }
+
+  async function closeCurrentContext() {
+    clearIdleTimer();
+    const ctx = currentContext;
+    currentContext = null;
+    activePage = null;
+    currentPersona = null;
+    if (ctx) {
+      try {
+        await ctx.close();
+      } catch {
+        // 忽略关闭异常
+      }
+    }
+  }
+
+  function armIdleTimer() {
+    clearIdleTimer();
+    idleTimer = setTimeout(() => {
+      if (!inFlightRun) {
+        void closeCurrentContext();
+      }
+    }, idleTimeoutMs);
+    idleTimer.unref?.();
+  }
+
+  async function ensurePersonaContext(safePersona) {
+    if (currentContext && currentPersona === safePersona) {
+      const pages = currentContext.pages?.() ?? [];
+      if (!activePage || (typeof activePage.isClosed === "function" && activePage.isClosed())) {
+        activePage = pages[0] ?? (await currentContext.newPage());
+      }
+      return { context: currentContext, page: activePage };
+    }
+
+    await closeCurrentContext();
+    const profileDir = join(profilesRoot, safePersona);
+    mkdirSync(profileDir, { recursive: true });
+    removeSingletonLocksInDir(profileDir);
+
+    const context = await chromium.launchPersistentContext(
+      profileDir,
+      buildContextLaunchOptions(guardProxy.url),
+    );
+    await installContextGuards(context);
+
+    const pages = context.pages?.() ?? [];
+    const page = pages[0] ?? (await context.newPage());
+    currentContext = context;
+    currentPersona = safePersona;
+    activePage = page;
+    return { context, page };
+  }
+
+  async function executeAction({ persona, runId, step, action, params, signal }) {
+    const { context, page } = await ensurePersonaContext(persona);
+    let currentPage = page;
+
+    if (signal.aborted) {
+      return { ok: false, action, finalUrl: currentPage.url?.() ?? "", title: "", error: "run_aborted" };
+    }
+
+    let status;
+    let requestUrl;
+    let screenshotRelPath;
+    let tabs;
+
+    switch (action) {
+      case "navigate": {
+        const target = typeof params.url === "string" ? params.url : "";
+        const check = validateBrowserUrl(target);
+        if (!check.ok) {
+          return {
+            ok: false,
+            action,
+            requestUrl: target,
+            finalUrl: currentPage.url?.() ?? "",
+            title: "",
+            error: `ssrf_blocked:${check.reason}`,
+          };
+        }
+        requestUrl = check.url;
+        const response = await currentPage.goto(check.url, { waitUntil: "domcontentloaded" });
+        status = response?.status?.();
+        const postUrl = currentPage.url?.() ?? "";
+        if (postUrl && postUrl !== "about:blank") {
+          const postCheck = validateBrowserUrl(postUrl);
+          if (!postCheck.ok) {
+            await currentPage.goto("about:blank").catch(() => {});
+            return {
+              ok: false,
+              action,
+              requestUrl,
+              finalUrl: "about:blank",
+              title: "",
+              error: `ssrf_redirect_blocked:${postCheck.reason}`,
+            };
+          }
+        }
+        break;
+      }
+
+      case "click": {
+        const locator = resolveTargetLocator(currentPage, params);
+        await locator.click();
+        await currentPage.waitForLoadState?.("domcontentloaded").catch(() => {});
+        break;
+      }
+
+      case "type": {
+        const text = typeof params.text === "string" ? params.text : "";
+        const locator = resolveTargetLocator(currentPage, params);
+        await locator.fill(text);
+        if (params.submit === true) {
+          await currentPage.keyboard.press("Enter");
+          await currentPage.waitForLoadState?.("domcontentloaded").catch(() => {});
+        }
+        break;
+      }
+
+      case "press": {
+        const key = typeof params.key === "string" ? params.key.trim() : "";
+        if (!key) throw new Error("press 需要提供 key");
+        await currentPage.keyboard.press(key);
+        break;
+      }
+
+      case "select": {
+        const value = typeof params.value === "string" ? params.value : String(params.value ?? "");
+        const locator = resolveTargetLocator(currentPage, params);
+        await locator.selectOption(value);
+        break;
+      }
+
+      case "scroll": {
+        const direction = params.direction === "up" ? -1 : 1;
+        const rawAmount = typeof params.amount === "number" && Number.isFinite(params.amount) ? params.amount : 600;
+        const delta = Math.max(50, Math.min(3000, Math.abs(rawAmount))) * direction;
+        await currentPage.mouse.wheel(0, delta);
+        break;
+      }
+
+      case "wait": {
+        if (typeof params.selector === "string" && params.selector.trim()) {
+          await currentPage.locator(params.selector.trim()).first().waitFor({ timeout: 10_000 });
+        } else {
+          const ms = typeof params.ms === "number" && Number.isFinite(params.ms) ? params.ms : 1000;
+          await currentPage.waitForTimeout(Math.max(50, Math.min(10_000, ms)));
+        }
+        break;
+      }
+
+      case "back": {
+        await currentPage.goBack({ waitUntil: "domcontentloaded" });
+        break;
+      }
+
+      case "tabs": {
+        const pages = context.pages?.() ?? [currentPage];
+        tabs = [];
+        for (let i = 0; i < pages.length; i += 1) {
+          const p = pages[i];
+          const url = p.url?.() ?? "";
+          let title = "";
+          try {
+            title = await p.title();
+          } catch {
+            title = "";
+          }
+          tabs.push({ index: i, url, title, active: p === currentPage });
+        }
+        break;
+      }
+
+      case "switch_tab": {
+        const pages = context.pages?.() ?? [currentPage];
+        const idx = params.index;
+        if (typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= pages.length) {
+          throw new Error(`无效标签页索引: ${String(idx)}`);
+        }
+        currentPage = pages[idx];
+        activePage = currentPage;
+        await currentPage.bringToFront?.();
+        break;
+      }
+
+      case "snapshot": {
+        break;
+      }
+
+      case "screenshot": {
+        const stepStr = String(step).padStart(2, "0");
+        const runMediaDir = join(mediaRoot, runId);
+        mkdirSync(runMediaDir, { recursive: true });
+        const fileName = `step-${stepStr}.png`;
+        const fullPath = join(runMediaDir, fileName);
+        await currentPage.screenshot({ path: fullPath, fullPage: Boolean(params.fullPage) });
+        screenshotRelPath = `${runId}/${fileName}`;
+        break;
+      }
+
+      default:
+        throw new Error(`不支持的浏览器动作: ${action}`);
+    }
+
+    if (signal.aborted) {
+      return { ok: false, action, requestUrl, finalUrl: currentPage.url?.() ?? "", title: "", error: "run_aborted" };
+    }
+
+    const captured = await capturePageState(currentPage);
+    return {
+      ok: true,
+      action,
+      ...(requestUrl !== undefined ? { requestUrl } : {}),
+      finalUrl: captured.finalUrl,
+      title: captured.title,
+      ...(status !== undefined ? { status } : {}),
+      snapshot: captured.snapshot,
+      text: captured.text,
+      ...(screenshotRelPath !== undefined ? { screenshotRelPath } : {}),
+      ...(tabs !== undefined ? { tabs } : {}),
+    };
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      const pathname = reqUrl.pathname;
+
+      if (pathname === "/health") {
+        if (req.method !== "GET") {
+          sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          activePersona: currentPersona,
+          activeRunId: inFlightRun?.runId ?? null,
+        });
+        return;
+      }
+
+      const providedToken = extractBearerToken(req);
+      if (!constantTimeTokenMatch(providedToken, expectedToken)) {
+        sendJson(res, 401, { ok: false, error: "unauthorized" });
+        return;
+      }
+
+      if (req.method !== "POST") {
+        sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+        return;
+      }
+
+      const body = await readJsonBody(req, MAX_BODY_BYTES);
+
+      if (pathname === "/session/action") {
+        let safePersona;
+        let safeRunId;
+        try {
+          safePersona = sanitizePersonaDirName(body["persona"]);
+          safeRunId = validateRunId(body["runId"]);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "bad_request" });
+          return;
+        }
+
+        const step = body["step"];
+        if (typeof step !== "number" || !Number.isInteger(step) || step < 0 || step > 1000) {
+          sendJson(res, 400, { ok: false, error: "step 必须是 0..1000 之间的整数" });
+          return;
+        }
+
+        const action = body["action"];
+        if (typeof action !== "string" || !action.trim()) {
+          sendJson(res, 400, { ok: false, error: "action 必须是非空字符串" });
+          return;
+        }
+
+        const params = body["params"] === undefined ? {} : body["params"];
+        if (!isPlainObject(params)) {
+          sendJson(res, 400, { ok: false, error: "params 必须是 JSON 对象" });
+          return;
+        }
+
+        if (abortedRunIds.has(safeRunId) || retiredRunIds.has(safeRunId)) {
+          sendJson(res, 409, { ok: false, error: "stale_run" });
+          return;
+        }
+        if (inFlightRun !== null) {
+          sendJson(res, 409, { ok: false, error: "stale_run" });
+          return;
+        }
+
+        if (currentSessionRunId && currentSessionRunId !== safeRunId) {
+          trackBoundedId(retiredRunIds, currentSessionRunId);
+        }
+        currentSessionRunId = safeRunId;
+        const controller = new AbortController();
+        inFlightRun = { runId: safeRunId, controller };
+        clearIdleTimer();
+
+        try {
+          const result = await executeAction({
+            persona: safePersona,
+            runId: safeRunId,
+            step,
+            action: action.trim(),
+            params,
+            signal: controller.signal,
+          });
+          sendJson(res, 200, result);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          sendJson(res, 200, {
+            ok: false,
+            action: action.trim(),
+            finalUrl: activePage?.url?.() ?? "",
+            title: "",
+            error: controller.signal.aborted ? "run_aborted" : message,
+          });
+        } finally {
+          if (inFlightRun?.runId === safeRunId) {
+            inFlightRun = null;
+          }
+          armIdleTimer();
+        }
+        return;
+      }
+
+      if (pathname === "/session/abort") {
+        let safeRunId;
+        try {
+          safeRunId = validateRunId(body["runId"]);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "bad_request" });
+          return;
+        }
+
+        trackBoundedId(abortedRunIds, safeRunId);
+        if (currentSessionRunId === safeRunId) {
+          currentSessionRunId = null;
+        }
+        if (inFlightRun && inFlightRun.runId === safeRunId) {
+          inFlightRun.controller.abort();
+          try {
+            await activePage?.goto?.("about:blank");
+          } catch {
+            // 忽略中断导航异常
+          }
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname === "/session/close") {
+        if (inFlightRun !== null) {
+          sendJson(res, 409, { ok: false, error: "busy" });
+          return;
+        }
+        if (body["persona"] !== undefined) {
+          let safePersona;
+          try {
+            safePersona = sanitizePersonaDirName(body["persona"]);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "bad_request" });
+            return;
+          }
+          if (currentPersona === safePersona) {
+            await closeCurrentContext();
+          }
+        } else {
+          await closeCurrentContext();
+        }
+        currentSessionRunId = null;
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname === "/profile/import-storage-state") {
+        if (inFlightRun !== null) {
+          sendJson(res, 409, { ok: false, error: "busy" });
+          return;
+        }
+
+        let safePersona;
+        try {
+          safePersona = sanitizePersonaDirName(body["persona"]);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "bad_request" });
+          return;
+        }
+
+        const incoming = body["storageState"];
+        if (
+          !isPlainObject(incoming) ||
+          !Array.isArray(incoming["cookies"]) ||
+          (incoming["origins"] !== undefined && !Array.isArray(incoming["origins"]))
+        ) {
+          sendJson(res, 400, { ok: false, error: "storageState 必须包含 cookies 数组" });
+          return;
+        }
+
+        await closeCurrentContext();
+
+        const profileDir = join(profilesRoot, safePersona);
+        mkdirSync(profileDir, { recursive: true });
+        removeSingletonLocksInDir(profileDir);
+
+        const legacyStatePath = join(profileDir, ".yugang-storage-state.json");
+        const tempMergedPath = join(profileDir, `.yugang-import-${crypto.randomUUID()}.json`);
+        const metaPath = join(profileDir, ".yugang-profile-meta.json");
+
+        let legacyExisting = null;
+        if (existsSync(legacyStatePath)) {
+          try {
+            legacyExisting = JSON.parse(readFileSync(legacyStatePath, "utf8"));
+          } catch {
+            legacyExisting = null;
+          }
+        }
+
+        const importContext = await chromium.launchPersistentContext(
+          profileDir,
+          buildContextLaunchOptions(guardProxy.url),
+        );
+        let mergedMeta;
+        try {
+          let profileExisting = null;
+          if (typeof importContext.storageState === "function") {
+            try {
+              profileExisting = await importContext.storageState({ indexedDB: true });
+            } catch {
+              profileExisting = null;
+            }
+          }
+
+          const combinedExisting = legacyExisting
+            ? mergeStorageStates(legacyExisting, profileExisting ?? { cookies: [], origins: [] })
+            : profileExisting;
+          const merged = mergeStorageStates(combinedExisting, incoming);
+
+          // 写入受限临时文件再清理，确保不留明文登录态在磁盘
+          writeFileSync(tempMergedPath, JSON.stringify(merged), { mode: 0o600 });
+
+          if (merged.cookies.length > 0 && typeof importContext.addCookies === "function") {
+            await importContext.addCookies(merged.cookies);
+          }
+          await hydrateOriginsOffline(importContext, merged.origins);
+
+          mergedMeta = summarizeStorageStateMeta(merged);
+        } finally {
+          try {
+            await importContext.close();
+          } catch {
+            // 忽略关闭异常
+          }
+          rmSync(tempMergedPath, { force: true });
+          rmSync(legacyStatePath, { force: true });
+        }
+
+        writeFileSync(
+          metaPath,
+          JSON.stringify({
+            updatedAt: new Date().toISOString(),
+            ...mergedMeta,
+          }),
+          { mode: 0o600 },
+        );
+
+        sendJson(res, 200, {
+          ok: true,
+          persona: safePersona,
+          ...mergedMeta,
+        });
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: "not_found" });
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        sendJson(res, 413, { ok: false, error: "body_too_large" }, { connection: "close" });
+        return;
+      }
+      if (err instanceof BadJsonError) {
+        sendJson(res, 400, { ok: false, error: err.message });
+        return;
+      }
+      sendJson(res, 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : "internal_error",
+      });
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.removeListener("error", reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address();
+  const boundPort = addr && typeof addr !== "string" ? addr.port : port;
+
+  return {
+    port: boundPort,
+    guardProxyUrl: guardProxy.url,
+    server,
+    async close() {
+      clearIdleTimer();
+      await closeCurrentContext();
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(() => resolve()));
+      await guardProxy.close();
+    },
+  };
+}
+
+async function main() {
+  try {
+    await import("playwright");
+  } catch (err) {
+    console.error(
+      `[browser-server] 启动失败：缺少 playwright 依赖 (${err instanceof Error ? err.message : String(err)})`,
+    );
+    process.exit(1);
+  }
+
+  const srv = await createBrowserServer();
+  console.log(`[browser-server] listening on port ${srv.port} (guard proxy: ${srv.guardProxyUrl})`);
+
+  const shutdown = async () => {
+    await srv.close();
+    process.exit(0);
+  };
+  process.once("SIGTERM", () => void shutdown());
+  process.once("SIGINT", () => void shutdown());
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error("[browser-server] fatal:", err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
