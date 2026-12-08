@@ -52,3 +52,10 @@ export const FISH_CONFIG_PATH = resolve(process.env.YUGANG_FISH_CONFIG ?? join(R
 
 /** 模型与凭据配置。 */
 export const MODELS_CONFIG_PATH = join(REPO_ROOT, "config", "models.json");
+
+/** 本机凭据文件（provider api key；微信 iLink 的 botToken 也只存在这里，恒 0600，绝不进 .env / var / 日志）。 */
+export const AUTH_PATH = join(REPO_ROOT, "config", "auth.json");
+
+/** 微信 iLink 非敏感运行态（getupdates 游标 / 各会话 context_token 缓存）；目录已列入宿主 fs 工具硬封禁清单。 */
+export const WECHAT_STATE_DIR = join(DATA_HOME, "wechat");
+export const WECHAT_CURSOR_PATH = join(WECHAT_STATE_DIR, "state.json");
