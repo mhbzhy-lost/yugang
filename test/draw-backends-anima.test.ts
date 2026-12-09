@@ -798,7 +798,7 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
   assert.throws(() => validateAnima38bAccelInvariants(missingSage), /PatchSageAttention/);
 });
 
-test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、尾部注入正负向（athletic、无 score_*/very aesthetic/flat colors/film grain/3d）、仅 fast 挂 FBCache、禁 multi", () => {
+test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、零正负向注入、仅 fast 挂 FBCache、禁 multi", () => {
   assert.equal(anima2bV30Backend.id, "anima2b-v30");
   assert.equal(anima2bV30Backend.defaultModelFile, "oneObsessionAnima_v30.safetensors");
   assert.equal(anima2bV30Backend.capabilities.modes.multi, false);
@@ -819,13 +819,8 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、尾部注入正�
   assert.equal(single.graph["101"], undefined);
   const pos = String(single.graph["7"]?.inputs.text);
   const neg = String(single.graph["8"]?.inputs.text);
-  assert.ok(pos.startsWith("1girl, solo, beach, white bikini,"), "v3.0 正向主体应位于头部（0 头部质量词）");
-  assert.ok(pos.endsWith(", masterpiece, best quality, amazing quality, absurdres, highres, athletic"));
-  assert.ok(!pos.includes("film grain"), "v3.0 single 不得注入 film grain");
-  assert.equal(
-    neg,
-    "worst quality, low quality, score_1, score_2, score_3, old, early, shiny skin, pubic hair",
-  );
+  assert.equal(pos, "1girl, solo, beach, white bikini", "v3.0 主正向不得注入任何默认质量词");
+  assert.equal(neg, "", "v3.0 负向不得注入任何默认负向词");
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(single.graph));
 
   const fast = anima2bV30Backend.buildGraph({

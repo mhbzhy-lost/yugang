@@ -23,7 +23,7 @@
   "7": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "{{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres, athletic",
+      "text": "{{PROMPT}}",
       "clip": [
         "2",
         0
@@ -33,7 +33,7 @@
   "8": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "worst quality, low quality, score_1, score_2, score_3, old, early, shiny skin, pubic hair",
+      "text": "",
       "clip": [
         "2",
         0
@@ -144,7 +144,7 @@
   "25": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "{{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres, athletic",
+      "text": "{{PROMPT}}",
       "clip": [
         "2",
         0
@@ -154,7 +154,7 @@
   "26": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "worst quality, low quality, score_1, score_2, score_3, old, early, shiny skin, pubic hair",
+      "text": "",
       "clip": [
         "2",
         0
@@ -259,7 +259,7 @@
   "212": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "detailed eyes, detailed face, {{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres, athletic",
+      "text": "detailed eyes, detailed face, {{PROMPT}}",
       "clip": [
         "2",
         0
