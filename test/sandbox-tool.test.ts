@@ -360,7 +360,7 @@ test("普通群友轮 7 个沙盒工具正常协作且主人专属 read 仍受 M
   }
 });
 
-test("sandbox_exec 轮内上限 5 次，且 busy/unavailable 失败释放占位不占额度", async (t) => {
+test("sandbox_exec 同一轮连续成功超过 5 次不再被轮内次数上限拦截，busy/unavailable 仍按文案回执", async (t) => {
   let count = 0;
   const stub = makeStubClient({
     exec: async () => {
@@ -381,17 +381,20 @@ test("sandbox_exec 轮内上限 5 次，且 busy/unavailable 失败释放占位�
   });
 
   const { faux, fishPromise, model } = makeBoot(t, { sandboxClient: stub });
-  // 前 2 次失败释放占位 + 5 次成功 + 第 8 次应报轮内上限
-  const calls = Array.from({ length: 8 }, (_, i) => fauxToolCall("sandbox_exec", { command: `printf ${i}` }));
+  // 前 2 次 busy / unavailable 失败 + 之后 8 次连续成功（超过原 5 次轮内上限）：全部触达 sidecar，没有任何一次被轮内次数上限拒绝
+  const calls = Array.from({ length: 10 }, (_, i) => fauxToolCall("sandbox_exec", { command: `printf ${i}` }));
   const { toolResults } = await runToolTurn(fishPromise, faux, model, calls);
   const execResults = toolResults.filter((r) => r.toolName === "sandbox_exec");
-  assert.equal(execResults.length, 8);
+  assert.equal(execResults.length, 10);
   assert.equal(execResults[0]?.isError, true);
+  assert.match(execResults[0]!.text, /沙盒当前正忙/);
   assert.equal(execResults[1]?.isError, true);
-  for (let i = 2; i < 7; i++) {
-    assert.equal(execResults[i]?.isError, false, `第 ${i + 1} 次应成功`);
+  assert.match(execResults[1]!.text, /沙盒服务当前不可用/);
+  for (let i = 2; i < 10; i++) {
+    assert.equal(execResults[i]?.isError, false, `第 ${i + 1} 次应成功：${execResults[i]?.text}`);
+    assert.match(execResults[i]!.text, new RegExp(`ok-${i + 1}\\b`), "回执应带对应次序的 stdout");
   }
-  assert.equal(execResults[7]?.isError, true, "第 6 次成功额度应被拒");
+  assert.equal(count, 10, "每次调用都应触达 sidecar，不得有任何一次被轮内次数上限拒绝");
 });
 
 test("sandbox_* 输出的 URL 绝不进入 seen-links 白名单（防链接洗白）", async (t) => {
@@ -791,38 +794,53 @@ test("sandbox_import 沙盒不可用报 unavailable；sidecar 413 payload_too_la
   assert.equal(calls, 3);
 });
 
-test("sandbox_import 与其它沙盒 fs 工具共享每轮 20 次额度，被拒不占位", async (t) => {
-  let imports = 0;
+test("sandbox_import / sandbox_write / sandbox_export 同一轮合计超过 20 次不再被轮内次数上限拦截", async (t) => {
+  const writes: string[] = [];
+  const imports: string[] = [];
+  let exports = 0;
   const stub = makeStubClient({
+    write: async (req) => {
+      writes.push(req.path);
+      return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") };
+    },
     writeBinary: async (req) => {
-      imports += 1;
+      imports.push(req.path);
       return { path: req.path, bytes: req.data.byteLength };
+    },
+    readBinary: async (req) => {
+      exports += 1;
+      return { path: req.path, data: PNG, bytes: PNG.byteLength };
     },
   });
   const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
   writeFileSync(join(mediaRoot, "cat.png"), PNG);
 
-  const nineteenWrites = Array.from({ length: 19 }, (_, i) => fauxToolCall("sandbox_write", { path: `f${i}.txt`, content: "x" }));
+  // 原每轮 20 次 fs 额度：24 次写 + 2 次导入 + 1 次导出 = 27 次（超过 20）全部放行；
+  // AGENT_MAX_TURNS=16：分批（每批 ≤ 10 个调用同住一条 assistant 消息），期望全部成功，批内顺序无关
+  const writeCalls = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, i) => fauxToolCall("sandbox_write", { path: `f${from + i}.txt`, content: "x" }));
   const { toolResults } = await runToolTurns(fishPromise, faux, model, [
-    nineteenWrites,
-    [fauxToolCall("sandbox_import", { source: "cat.png" })],
-    [fauxToolCall("sandbox_import", { source: "cat.png" })],
-    [fauxToolCall("sandbox_export", { path: "out.png" })],
+    writeCalls(0, 10),
+    writeCalls(10, 20),
+    writeCalls(20, 24),
+    [
+      fauxToolCall("sandbox_import", { source: "cat.png" }),
+      fauxToolCall("sandbox_import", { source: "cat.png", dest: "images/cat.png" }),
+    ],
+    [fauxToolCall("sandbox_export", { path: "charts/plot.png" })],
   ]);
-  const writes = toolResults.filter((r) => r.toolName === "sandbox_write");
-  assert.equal(writes.length, 19);
-  assert.ok(writes.every((r) => !r.isError));
-  const results = toolResults.filter((r) => r.toolName === "sandbox_import");
-  assert.equal(results.length, 2);
-  assert.equal(results[0]?.isError, false, `第 20 次 fs 操作应成功：${results[0]?.text}`);
-  assert.equal(results[1]?.isError, true, "第 21 次 fs 操作应被轮内上限拒绝");
-  assert.match(results[1]!.text, /次数已达上限/);
-  assert.equal(imports, 1, "被轮内上限拒绝的导入不得触达 writeBinary");
-  // sandbox_export 与 import / write / read 共用同一 fs 额度：额度已满时同样被拒，且不触达 readBinary
+  const fsResults = toolResults.filter((r) => ["sandbox_write", "sandbox_import", "sandbox_export"].includes(r.toolName));
+  assert.equal(fsResults.length, 27);
+  for (const r of fsResults) {
+    assert.equal(r.isError, false, `${r.toolName} 应成功：${r.text}`);
+    assert.doesNotMatch(r.text, /次数已达上限|次数已用满|跑满/, "不得再出现轮内次数上限回执");
+  }
+  assert.equal(writes.length, 24, "24 次写入应全部触达 sidecar");
+  assert.deepEqual([...imports].sort(), ["cat.png", "images/cat.png"], "2 次导入应全部触达 writeBinary");
+  assert.equal(exports, 1, "导出应触达 readBinary");
   const exportResult = toolResults.find((r) => r.toolName === "sandbox_export");
   assert.ok(exportResult);
-  assert.equal(exportResult.isError, true, "额度已满时 sandbox_export 应被轮内上限拒绝");
-  assert.match(exportResult.text, /次数已达上限/);
+  assert.equal(readFileSync(join(mediaRoot, exportedRef(exportResult.text))).equals(PNG), true, "导出文件应原样落盘");
 });
 
 // ---------------------------------------------------------------------------

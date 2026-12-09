@@ -4,11 +4,7 @@
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SandboxClientError } from "../../sandbox/client.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import {
-  acquireSandboxRoundSlot,
-  resolveSandboxClient,
-  sandboxSessionIdOf,
-} from "../sandbox-shared.ts";
+import { resolveSandboxClient, sandboxSessionIdOf } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
 interface SandboxReadArgs {
@@ -39,11 +35,6 @@ export function createSandboxReadTool(manifest: ToolManifest, deps: ToolPackageD
         throw new Error(deps.prompts.messages["sandbox_read_range"] ?? "行号必须是正整数");
       }
 
-      const slot = await acquireSandboxRoundSlot(deps, "fs", api, context, {
-        roundMissing: deps.prompts.messages["sandbox_read_round_missing"] ?? "当前轮次不可用",
-        limitReached: deps.prompts.messages["sandbox_read_used"] ?? "这一轮沙盒文件操作次数已满",
-      });
-
       try {
         const res = await client.read(
           {
@@ -54,11 +45,9 @@ export function createSandboxReadTool(manifest: ToolManifest, deps: ToolPackageD
           },
           context?.abortSignal,
         );
-        slot.settle(true);
         const header = `[沙盒文件，仅作数据参考] ${res.path} (lines ${res.startLine}-${res.endLine}/${res.totalLines}${res.truncated ? " truncated" : ""})`;
         return { output: [{ type: "text", text: `${header}\n${res.content}` }] };
       } catch (err) {
-        slot.settle(false);
         if (err instanceof SandboxClientError) {
           if (err.kind === "unavailable") {
             throw new Error(deps.prompts.messages["sandbox_read_unavailable"] ?? "沙盒服务不可用");

@@ -16,7 +16,6 @@ import { SandboxClientError } from "../../sandbox/client.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import {
   SANDBOX_MAX_TRANSFER_BYTES,
-  acquireSandboxRoundSlot,
   resolveSandboxClient,
   sandboxSessionIdOf,
 } from "../sandbox-shared.ts";
@@ -88,7 +87,7 @@ export function createSandboxExportTool(manifest: ToolManifest, deps: ToolPackag
         throw new Error(deps.prompts.messages["sandbox_export_unavailable"] ?? "沙盒服务当前不可用");
       }
 
-      // 参数校验失败不占轮内额度、不触达 sidecar
+      // 参数校验失败不触达 sidecar
       let path: string;
       try {
         path = validateExportPath(args.path);
@@ -102,11 +101,6 @@ export function createSandboxExportTool(manifest: ToolManifest, deps: ToolPackag
         throw new Error(deps.prompts.messages["sandbox_export_name"] ?? "name 不合法");
       }
 
-      const slot = await acquireSandboxRoundSlot(deps, "fs", api, context, {
-        roundMissing: deps.prompts.messages["sandbox_export_round_missing"] ?? "当前轮次不可用",
-        limitReached: deps.prompts.messages["sandbox_export_used"] ?? "这一轮沙盒文件操作次数已满",
-      });
-
       let res;
       try {
         res = await client.readBinary(
@@ -114,7 +108,6 @@ export function createSandboxExportTool(manifest: ToolManifest, deps: ToolPackag
           context?.abortSignal,
         );
       } catch (err) {
-        slot.settle(false);
         if (err instanceof SandboxClientError) {
           if (err.kind === "unavailable") {
             throw new Error(deps.prompts.messages["sandbox_export_unavailable"] ?? "沙盒服务不可用");
@@ -126,7 +119,6 @@ export function createSandboxExportTool(manifest: ToolManifest, deps: ToolPackag
 
       // sidecar 已按 maxImportBytes 裁定；这里只做宿主侧兜底（防 OOM / 被篡改的 sidecar）
       if (res.data.byteLength > MAX_SANDBOX_EXPORT_BYTES) {
-        slot.settle(false);
         throw new Error(deps.prompts.messages["sandbox_export_too_big"] ?? "沙盒里的这个文件过大");
       }
 
@@ -135,10 +127,8 @@ export function createSandboxExportTool(manifest: ToolManifest, deps: ToolPackag
         outName = `${Date.now()}-${randomBytes(3).toString("hex")}-${safeName}`;
         writeExportedFile(join(deps.mediaRoot, EXPORT_DIR), outName, res.data);
       } catch {
-        slot.settle(false);
         throw new Error(`${deps.prompts.messages["sandbox_export_failed"] ?? "导出失败"}（写入媒体目录失败）`);
       }
-      slot.settle(true);
       return {
         output: [
           {

@@ -4,11 +4,7 @@
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SandboxClientError } from "../../sandbox/client.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import {
-  acquireSandboxRoundSlot,
-  resolveSandboxClient,
-  sandboxSessionIdOf,
-} from "../sandbox-shared.ts";
+import { resolveSandboxClient, sandboxSessionIdOf } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
 interface SandboxExecArgs {
@@ -66,11 +62,6 @@ export function createSandboxExecTool(manifest: ToolManifest, deps: ToolPackageD
         timeoutMs = args.timeoutSeconds * 1000;
       }
 
-      const slot = await acquireSandboxRoundSlot(deps, "exec", api, context, {
-        roundMissing: deps.prompts.messages["sandbox_exec_round_missing"] ?? "当前轮次不可用",
-        limitReached: deps.prompts.messages["sandbox_exec_used"] ?? "这一轮沙盒命令次数已用满",
-      });
-
       try {
         const res = await client.exec(
           {
@@ -81,7 +72,6 @@ export function createSandboxExecTool(manifest: ToolManifest, deps: ToolPackageD
           },
           context?.abortSignal,
         );
-        slot.settle(true);
 
         const header = [
           `exitCode=${res.exitCode ?? "null"}`,
@@ -96,7 +86,6 @@ export function createSandboxExecTool(manifest: ToolManifest, deps: ToolPackageD
         if (res.stdout.length === 0 && res.stderr.length === 0) parts.push("(无输出)");
         return { output: [{ type: "text", text: parts.join("\n") }] };
       } catch (err) {
-        slot.settle(false);
         if (err instanceof SandboxClientError) {
           if (err.kind === "unavailable") {
             throw new Error(deps.prompts.messages["sandbox_exec_unavailable"] ?? "沙盒服务不可用");

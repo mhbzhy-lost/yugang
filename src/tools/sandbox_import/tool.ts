@@ -19,7 +19,6 @@ import { isBlockedRepoPath } from "../fs-shared.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import {
   SANDBOX_MAX_TRANSFER_BYTES,
-  acquireSandboxRoundSlot,
   resolveSandboxClient,
   sandboxSessionIdOf,
 } from "../sandbox-shared.ts";
@@ -347,27 +346,20 @@ export function createSandboxImportTool(manifest: ToolManifest, deps: ToolPackag
       }
 
       try {
-        // 先校验 dest（若显式给出），再做来源解析与有界读取：失败都不占轮内额度
+        // 先校验 dest（若显式给出），再做来源解析与有界读取：失败都不触达 sidecar
         const explicitDest = typeof args.dest === "string" ? validateExplicitDest(args.dest) : undefined;
         const mediaRoot = deps.mediaRoot;
         const { candidate, realPath } = resolveImportSource(source, mediaRoot);
         const dest = explicitDest ?? defaultImportDest(basename(candidate));
         const data = readBoundedRegularFile(realPath, MAX_SANDBOX_IMPORT_BYTES);
 
-        const slot = await acquireSandboxRoundSlot(deps, "fs", api, context, {
-          roundMissing: deps.prompts.messages["sandbox_import_round_missing"] ?? "当前轮次不可用",
-          limitReached: deps.prompts.messages["sandbox_import_used"] ?? "这一轮沙盒文件操作次数已满",
-        });
-
         try {
           const res = await client.writeBinary(
             { sessionId: sandboxSessionIdOf(api.conversationId), path: dest, data },
             context?.abortSignal,
           );
-          slot.settle(true);
           return { output: [{ type: "text", text: `已将外部文件导入沙盒：${res.path}（${res.bytes} 字节）` }] };
         } catch (err) {
-          slot.settle(false);
           if (err instanceof SandboxClientError) {
             if (err.kind === "unavailable") {
               throw new Error(deps.prompts.messages["sandbox_import_unavailable"] ?? "沙盒服务不可用");

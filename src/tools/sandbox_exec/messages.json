@@ -3,8 +3,6 @@
   "sandbox_exec_command": "command 不能为空且长度不能超过上限",
   "sandbox_exec_files": "files 参数格式不合法或文件名不合规",
   "sandbox_exec_timeout": "timeoutSeconds 必须是 1 到 20 之间的整数",
-  "sandbox_exec_round_missing": "当前轮次不可用，无法执行沙盒命令",
-  "sandbox_exec_used": "这一轮沙盒命令已经跑满 5 次了，先根据已有结果回答吧",
   "sandbox_exec_busy": "沙盒当前正忙，稍后再试或直接整理已有结果",
   "sandbox_exec_failed": "沙盒执行失败，请检查命令或脚本写法"
 }

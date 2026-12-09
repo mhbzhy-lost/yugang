@@ -4,11 +4,7 @@
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SandboxClientError } from "../../sandbox/client.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import {
-  acquireSandboxRoundSlot,
-  resolveSandboxClient,
-  sandboxSessionIdOf,
-} from "../sandbox-shared.ts";
+import { resolveSandboxClient, sandboxSessionIdOf } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
 interface SandboxEditArgs {
@@ -37,11 +33,6 @@ export function createSandboxEditTool(manifest: ToolManifest, deps: ToolPackageD
         throw new Error(deps.prompts.messages["sandbox_edit_args"] ?? "oldText/newText 参数不合法");
       }
 
-      const slot = await acquireSandboxRoundSlot(deps, "fs", api, context, {
-        roundMissing: deps.prompts.messages["sandbox_edit_round_missing"] ?? "当前轮次不可用",
-        limitReached: deps.prompts.messages["sandbox_edit_used"] ?? "这一轮沙盒文件操作次数已满",
-      });
-
       try {
         const res = await client.edit(
           {
@@ -53,12 +44,10 @@ export function createSandboxEditTool(manifest: ToolManifest, deps: ToolPackageD
           },
           context?.abortSignal,
         );
-        slot.settle(true);
         return {
           output: [{ type: "text", text: `已编辑沙盒文件 ${res.path}（替换 ${res.replacements} 处，共 ${res.bytes} 字节）` }],
         };
       } catch (err) {
-        slot.settle(false);
         if (err instanceof SandboxClientError) {
           if (err.kind === "unavailable") {
             throw new Error(deps.prompts.messages["sandbox_edit_unavailable"] ?? "沙盒服务不可用");

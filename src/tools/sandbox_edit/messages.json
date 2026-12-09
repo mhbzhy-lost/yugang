@@ -2,7 +2,5 @@
   "sandbox_edit_unavailable": "沙盒服务当前不可用，暂时不能编辑沙盒文件",
   "sandbox_edit_path": "path 必须是沙盒工作区内的非空相对路径",
   "sandbox_edit_args": "oldText 必须是非空字符串且 newText 必须是字符串",
-  "sandbox_edit_round_missing": "当前轮次不可用，无法编辑沙盒文件",
-  "sandbox_edit_used": "这一轮沙盒文件操作次数已达上限，先整理已有结果吧",
   "sandbox_edit_failed": "编辑沙盒文件失败"
 }

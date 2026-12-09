@@ -4,11 +4,7 @@
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SandboxClientError } from "../../sandbox/client.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import {
-  acquireSandboxRoundSlot,
-  resolveSandboxClient,
-  sandboxSessionIdOf,
-} from "../sandbox-shared.ts";
+import { resolveSandboxClient, sandboxSessionIdOf } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
 interface SandboxWriteArgs {
@@ -35,11 +31,6 @@ export function createSandboxWriteTool(manifest: ToolManifest, deps: ToolPackage
         throw new Error(deps.prompts.messages["sandbox_write_content"] ?? "content 必须是字符串");
       }
 
-      const slot = await acquireSandboxRoundSlot(deps, "fs", api, context, {
-        roundMissing: deps.prompts.messages["sandbox_write_round_missing"] ?? "当前轮次不可用",
-        limitReached: deps.prompts.messages["sandbox_write_used"] ?? "这一轮沙盒文件操作次数已满",
-      });
-
       try {
         const res = await client.write(
           {
@@ -49,10 +40,8 @@ export function createSandboxWriteTool(manifest: ToolManifest, deps: ToolPackage
           },
           context?.abortSignal,
         );
-        slot.settle(true);
         return { output: [{ type: "text", text: `已写入沙盒文件 ${res.path}（${res.bytes} 字节）` }] };
       } catch (err) {
-        slot.settle(false);
         if (err instanceof SandboxClientError) {
           if (err.kind === "unavailable") {
             throw new Error(deps.prompts.messages["sandbox_write_unavailable"] ?? "沙盒服务不可用");

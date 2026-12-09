@@ -1,6 +1,6 @@
 ---
 name: sandbox_exec
-description: 在独立无网受限 Bash 沙盒中运行白名单命令（默认含 python3 与 sympy/numpy 等），用于数学计算、方程求解、概率统计与确定性脚本运算；一轮最多成功 5 次。
+description: 在独立无网受限 Bash 沙盒中运行白名单命令（默认含 python3 与 sympy/numpy 等），用于数学计算、方程求解、概率统计与确定性脚本运算。
 ---
 
 在当前会话专属的独立无网沙盒目录里执行受限 Bash 命令，适合任何需要精确计算的任务：

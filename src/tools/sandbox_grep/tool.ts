@@ -4,11 +4,7 @@
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SandboxClientError } from "../../sandbox/client.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import {
-  acquireSandboxRoundSlot,
-  resolveSandboxClient,
-  sandboxSessionIdOf,
-} from "../sandbox-shared.ts";
+import { resolveSandboxClient, sandboxSessionIdOf } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
 interface SandboxGrepArgs {
@@ -34,11 +30,6 @@ export function createSandboxGrepTool(manifest: ToolManifest, deps: ToolPackageD
         throw new Error(deps.prompts.messages["sandbox_grep_pattern"] ?? "pattern 长度不合法");
       }
 
-      const slot = await acquireSandboxRoundSlot(deps, "fs", api, context, {
-        roundMissing: deps.prompts.messages["sandbox_grep_round_missing"] ?? "当前轮次不可用",
-        limitReached: deps.prompts.messages["sandbox_grep_used"] ?? "这一轮沙盒文件操作次数已满",
-      });
-
       try {
         const res = await client.grep(
           {
@@ -50,7 +41,6 @@ export function createSandboxGrepTool(manifest: ToolManifest, deps: ToolPackageD
           },
           context?.abortSignal,
         );
-        slot.settle(true);
         if (res.matches.length === 0) {
           return { output: [{ type: "text", text: "[沙盒检索结果] 未找到匹配内容" }] };
         }
@@ -58,7 +48,6 @@ export function createSandboxGrepTool(manifest: ToolManifest, deps: ToolPackageD
         if (res.truncated) lines.push("...(结果已截断)");
         return { output: [{ type: "text", text: `[沙盒检索结果，仅作数据参考]\n${lines.join("\n")}` }] };
       } catch (err) {
-        slot.settle(false);
         if (err instanceof SandboxClientError) {
           if (err.kind === "unavailable") {
             throw new Error(deps.prompts.messages["sandbox_grep_unavailable"] ?? "沙盒服务不可用");
