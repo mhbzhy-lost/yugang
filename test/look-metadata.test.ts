@@ -156,7 +156,7 @@ test("/meta 接线守卫：路由器中的分派位于 isMaster 之后并发 cmd
   assert.match(src, /extractMetaReplyItems\(/);
   assert.doesNotMatch(metaSrc, /(\bimport\s+["'][^"']*runtime\.ts["'])|(\bfrom\s+["'][^"']*runtime\.ts["'])/, "meta.ts 不得反向 import runtime.ts（会成环）");
   // inbound.ts / runtime.ts 只做懒依赖装配：/meta 分派与提取不得回流
-  const inboundSrc = readFileSync(join(ROOT, "src/channel/inbound.ts"), "utf8");
+  const inboundSrc = readFileSync(join(ROOT, "src/inbound/pipeline.ts"), "utf8");
   const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
   assert.match(inboundSrc, /createCommandHandler\(\{/, "inbound.ts 必须经 createCommandHandler 装配机械命令");
   assert.equal(inboundSrc.includes("if (isMetaCmd)"), false, "/meta 分派不得回流 inbound.ts");

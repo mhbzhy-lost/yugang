@@ -99,7 +99,8 @@ test("runtime.ts：draw_remote 改为异步投递（取消 working_draw_remote �
   assert.ok(boot.includes("deliverDrawRemote:"), "应注入异步出图投递回调 deliverDrawRemote");
   assert.ok(boot.includes("recordTranscript: true"), "异步出图投递应同事务写入 fish.outbound transcript");
   assert.ok(boot.includes("drawRemoteSignal: drawRemoteAbort.signal"), "应注入停机取消信号");
-  assert.match(runtime, /export async function drainOnStop[\s\S]*?drawRemoteAbort\.abort\(\)[\s\S]*?fish\.drain\(\)/, "drainOnStop 必须在 fish.drain 与 closeOnebot 之前先中止后台 draw_remote");
+  const lifecycle = readFileSync(join(ROOT, "src/app/lifecycle.ts"), "utf8");
+  assert.match(lifecycle, /async function drainOnStop[\s\S]*?drawRemoteAbort\.abort\(\)[\s\S]*?fish\.drain\(\)/, "drainOnStop 必须在 fish.drain 与 closeOnebot 之前先中止后台 draw_remote");
   assert.ok(!/\bgptImage\b/.test(boot), "boot 不应再构造 gptImage 通道");
 });
 

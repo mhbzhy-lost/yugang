@@ -24,19 +24,19 @@ import {
   isGroupChatKey,
   platformOfChatKey,
   type MasterMap,
-} from "./address.ts";
+} from "../channel/address.ts";
 import {
   createDebouncer,
   DEBOUNCE_WINDOW_MS,
   withContext,
   type PendingBurst,
   type RecentChatMessage,
-} from "./debounce.ts";
-import type { EngageShardItem } from "./engage-next.ts";
-import { createGate, type GateDecision, type GroupsByPlatform } from "./gate.ts";
-import { mentionTargetsOf } from "./model-input.ts";
-import type { AdapterRegistry } from "./registry.ts";
-import { orderByArrival, type ChannelMessage } from "./types.ts";
+} from "../channel/debounce.ts";
+import type { EngageShardItem } from "../channel/engage-next.ts";
+import { createGate, type GateDecision, type GroupsByPlatform } from "../channel/gate.ts";
+import { mentionTargetsOf } from "../channel/model-input.ts";
+import type { AdapterRegistry } from "../channel/registry.ts";
+import { orderByArrival, type ChannelMessage } from "../channel/types.ts";
 
 /**
  * 一条入站消息在中间件链里携带的上下文（相当于 Express 的 req）。

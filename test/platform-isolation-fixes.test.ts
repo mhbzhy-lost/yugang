@@ -44,8 +44,8 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const STATE_SRC = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
 const BOOT_SRC = readFileSync(join(ROOT, "src/app/boot.ts"), "utf8");
-const INBOUND_SRC = readFileSync(join(ROOT, "src/channel/inbound.ts"), "utf8");
-const RUNTIME_SRC = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+const INBOUND_SRC = readFileSync(join(ROOT, "src/inbound/pipeline.ts"), "utf8");
+const LIFECYCLE_SRC = readFileSync(join(ROOT, "src/app/lifecycle.ts"), "utf8");
 const ctx = BACKGROUND_CONTEXT;
 const prompts = loadPrompts(join(ROOT, "prompt"));
 const manifests = loadToolManifests(join(ROOT, "src/tools"), { memeTags: prompts.memeTags });
@@ -283,7 +283,7 @@ test("接线守卫：QQ 关闭时 MASTER_QQ / GROUPS 不进 masters / groupsByPl
   assert.match(mastersDecl, /\.\.\.\(config\.qqEnabled \? \{ qq: config\.groups \} : \{\}\)/);
   assert.equal(/^\s*qq: config\.groups,/m.test(mastersDecl), false, "不得无条件登记 QQ 群白名单");
   // 缺主告警仍然以归一化后的 masters 为准（QQ 关闭 + 微信未配 → 告警）
-  assert.match(RUNTIME_SRC, /if \(!hasAnyMaster\(masters\)\) \{\s*console\.error\("\[鱼缸\] 没设 MASTER_QQ \/ MASTER_WECHAT"\);/);
+  assert.match(LIFECYCLE_SRC, /if \(!hasAnyMaster\(masters\)\) \{\s*console\.error\("\[鱼缸\] 没设 MASTER_QQ \/ MASTER_WECHAT"\);/);
 });
 
 test("mastersOf：旧单字符串与多平台映射合并，空串一律剔除", () => {

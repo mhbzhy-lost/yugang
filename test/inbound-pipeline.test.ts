@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createInboundPipeline, createMessageCtx } from "../src/channel/inbound.ts";
+import { createInboundPipeline, createMessageCtx } from "../src/inbound/pipeline.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 
 function fakeMsg(overrides: Partial<ChannelMessage> = {}): ChannelMessage {

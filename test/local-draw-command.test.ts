@@ -451,7 +451,7 @@ test("接线守卫：/draw 经 drawCommandAllowed 守卫（放行主人与 DRAW_
   assert.match(src, /bypass\.pstash/, "必须把 splitBypass 的 pstash 映射为 LocalDrawBypass.pbypass");
   assert.match(src, /bypass\.nstash/, "必须把 splitBypass 的 nstash 映射为 LocalDrawBypass.nbypass");
   // inbound.ts / runtime.ts 只做懒依赖装配：/draw 解析与白名单判定不得回流
-  const inboundSrc = readFileSync(join(ROOT, "src/channel/inbound.ts"), "utf8");
+  const inboundSrc = readFileSync(join(ROOT, "src/inbound/pipeline.ts"), "utf8");
   const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
   assert.match(inboundSrc, /createCommandHandler\(\{/, "inbound.ts 必须经 createCommandHandler 装配机械命令");
   assert.equal(inboundSrc.includes("parseDrawCommand("), false, "/draw 解析不得回流 inbound.ts");
@@ -707,7 +707,7 @@ test("接线守卫：/draw-direct 仅在 isMaster 闸之后解析，命中后剔
   assert.match(send, /"\[draw\]"/);
   assert.match(send, /"\[draw-aborted\]"/);
   // inbound.ts 注入热开关：/draw 与 /draw-direct 共用 fish.config.json 的 drawEnabled / drawBackend 与停机中止控制器
-  const inboundSrc = readFileSync(join(ROOT, "src/channel/inbound.ts"), "utf8");
+  const inboundSrc = readFileSync(join(ROOT, "src/inbound/pipeline.ts"), "utf8");
   const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
   assert.match(inboundSrc, /drawEnabled: \(\) => fishConfig\(\)\.config\.drawEnabled !== false/);
   assert.match(inboundSrc, /drawBackend: \(\) => fishConfig\(\)\.config\.drawBackend/);

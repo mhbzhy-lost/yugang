@@ -351,7 +351,7 @@ test("源码回归守卫：零 spawnSync 图像模块、runtime 竞态与泄露�
   // /压缩 已迁入 src/commands/admin.ts（runtime.ts 只做懒依赖装配）；遇忙仍必须复用 busy_reply 拒绝
   const admin = readFileSync(join(ROOT, "src/commands/admin.ts"), "utf8");
   assert.match(admin, /msg\.text === "\/压缩"[\s\S]*?conversationBusy\(conv\.id\)[\s\S]*?busy_reply/, "/压缩 遇忙必须复用 busy_reply 拒绝");
-  const inboundSrc = readFileSync(join(ROOT, "src/channel/inbound.ts"), "utf8");
+  const inboundSrc = readFileSync(join(ROOT, "src/inbound/pipeline.ts"), "utf8");
   assert.match(inboundSrc, /conversationBusy,\s*\n\s*compactWithGuard,/, "inbound.ts 必须把 conversationBusy / compactWithGuard 注入机械命令路由器");
   for (const leftover of ["parseEvalCommand(", "parseMemoryCommand(", "parseDrawCommand(", "parseDrawDirectCommand(", "isMetaCommand(", "if (isMetaCmd)"]) {
     assert.equal(rt.includes(leftover), false, `机械命令解析不得回流 runtime.ts：${leftover}`);
