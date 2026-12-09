@@ -149,6 +149,7 @@ import { createNewsModule, NewsDeadlineError } from "../external/news-runtime.ts
 import { createMemoryPublicizer } from "../memory/approval.ts";
 import { createWeeklyModule } from "../records/weekly.ts";
 import { createSlangModule, tryOpenSlangStore } from "../slang/runtime.ts";
+import { createBootRuntime } from "./boot.ts";
 import { createRuntimeRegistry } from "./module.ts";
 import {
   anyAdapterConnected,
@@ -225,9 +226,6 @@ export {
 };
 
 export const runtimeRegistry = createRuntimeRegistry();
-
-/** draw 的本地管线变体：onLongWork 里归入同一个 "draw" 家族（同轮只发一条提示）。 */
-const DRAW_VARIANTS = new Set(["draw_fast", "draw_interaction"]);
 
 // ── 已读标记（决策 20）─────────────────────────────────────────────
 // conversationId → 最后一条进入模型输入的消息 arrivalSeq。内存态（重启即无＝什么都
@@ -308,7 +306,6 @@ function assertNewsAdmission(chatKey: string, conv: Conversation, trigger: Round
 }
 
 let fish!: Fish;
-let embedUsageSeq = 0;
 
 const slangModule = createSlangModule({
   dbPath: SLANG_DB_PATH,
@@ -328,360 +325,25 @@ function slangPreMatchHint(texts: readonly (string | undefined)[]): string | und
 
 // drawStageTextOf / runtimeFish 已收口至 src/app/state.ts
 
-export async function bootRuntime(): Promise<void> {
-  // 双实例的最后一道门（2026-11-14）：up/deploy 都有护栏，但宿主直接 `npm start` 或
-  // `node src/index.ts` 绕过了它们。容器形态下 ./var 就是宿主 var，两条鱼写同一库
-  // 必然撞号（AGENTS.md 第 16 条）。入口只注册不写逻辑，所以护栏放在这里。
-  if (process.env.YUGANG_CONTAINER !== "1") {
-    for (const bin of ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]) {
-      if (!existsSync(bin)) continue;
-      const ps = spawnSync(bin, ["ps", "--filter", "name=yugang-fish", "--format", "{{.Names}}"], { encoding: "utf8", timeout: 8000 });
-      const names = (ps.stdout ?? "").trim();
-      if (ps.status === 0 && names !== "") {
-        console.error(`[鱼缸] ✗ 容器鱼在跑（${names}），拒绝在宿主机再起一条——两边写同一个 var/fish.db 会撞号。`);
-        console.error("     看日志：docker compose logs -f fish；要回宿主形态：先 docker compose down。");
-        process.exit(1);
-      }
-      break;
-    }
-  }
-  await slangModule.beforeOpenFish?.();
-  const memeEmbedder = modelSelection.embedding?.apiKey.trim()
-    ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendMemeEmbedUsage })
-    : undefined;
-  const memoryEmbedder = modelSelection.embedding?.apiKey.trim()
-    ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendMemoryEmbedUsage })
-    : undefined;
-  fish = await openFish({
-  storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
-  models,
-  model: mainModel,
-  // 思考两态：false=关，true=该模型最低可用档。provider 差异由 thinkingLevelMap 映射，
-  // 不在这里硬编码任何 provider 的字段名。
-  thinkingLevel: resolveThinking(fishConfig().config.thinking, modelSelection.main),
-  toolTimeoutSeconds: fishConfig().config.toolTimeoutSeconds,
-  // 重耗时工具单独放宽：say_voice 要等 GPT-SoVITS 合成（默认超时 120s，覆盖 250s 含空响应重试一次的最坏 240s），
-  // video 要下视频、抽帧、逐帧过视觉模型；draw_remote 已改异步立即返回（后台单次请求 600s / 整体 660s），不再需要覆盖；
-  // 全局 toolTimeoutSeconds 保持 30 不动
-  toolTimeoutOverrides: { say_voice: 250, video: 90, draw: 1800, qwen_draw: 600, wan_gif: 1200, browser: 420 },
-  // 表情包跨轮冷却：每个人格会话独立计时
-  memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
-  ...(memeEmbedder ? { memeEmbedder } : {}),
-  ...(memoryEmbedder ? { memoryEmbedder } : {}),
-  memoryVectorsPath: MEMORY_VECTORS_PATH,
-  // GIF 自动收图豁免（fish.config.json 的 gifAutoCollect，热加载）：false（缺省）= 动图同静态图，
-  // ambient 轮不附双边收录标记，meme_add 只在主人点头的轮里收
-  gifAutoCollect: () => fishConfig().config.gifAutoCollect,
-  // 本地画图总开关（fish.config.json 的 drawEnabled，热加载，资源闸）：false = draw 入口即拒、
-  // 提交前再复核，让出 GPU；G0/G1 实验期原子切换，不重启
-  drawEnabled: () => fishConfig().config.drawEnabled,
-  // 本地画图后端标识（fish.config.json 的 drawBackend，热加载）：每次调用现读，不重启切换底模
-  drawBackend: () => fishConfig().config.drawBackend,
-  // 语音：按会话所在人格取配置（只认 fish.config 的 voices，没配就是没有语音）；
-  // 纵深防御：会话所在平台没有语音能力（capabilities.voice === false，如微信）时一律视为没有语音，
-  // say_voice 入口先一步按 platform_unsupported_voice 显式拒绝，这里兜住任何绕过入口的调用
-  ttsOf: (conversationId) => {
-    const chatKey = chatKeyFor(conversationId);
-    if (chatKey !== undefined && registry.forChatKey(chatKey)?.capabilities.voice === false) return undefined;
-    return voiceConfigFor(mappingKeys.get(String(conversationId)) ?? "");
-  },
-  // look / video 的视觉描述模型：models.vision；省略时与 models.main 相同
-  visionModel,
-  // 视觉兜底：models.vision_fallback；省略 = 无兜底
-  ...(visionFallbackModel ? { visionFallbackModel } : {}),
-  // 云端专职画图 Agent：models.drawer；省略时与 main 相同
-  drawerModel,
-  promptRoot: config.promptRoot,
-  mediaRoot: config.mediaRoot,
-  tagsCsv: join(HOME, "danbooru.csv"),
-  // 搜索凭据：与主模型凭据同源（modelSelection.main.credentialsPath 的 deepseek 条目），缺了工具会以可读错误回应
-  searchKey: (() => {
-    try {
-      return (JSON.parse(readFileSync(modelSelection.main.credentialsPath, "utf8") as { deepseek?: { key?: string } }).deepseek?.key) ?? undefined;
-    } catch {
-      return undefined;
-    }
-  })(),
-  // x_search 关键词搜索：Gemini 订阅渠道（cliproxyapi-gemini 优先）走 google_search；apiKey 只驻内存，缺了关键词分支报 x_search_noconfig
-  geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
-  // 独立无网受限沙盒 sidecar 地址：容器内由 compose 设为 http://sandbox:8090，缺省时 sandbox_* 执行期报不可用
-  ...(process.env.SANDBOX_URL?.trim() ? { sandboxUrl: process.env.SANDBOX_URL.trim() } : {}),
-  // 隔离浏览器子代理：模型角色 + sidecar 地址/鉴权密钥 + 热配置（总开关/最大步数/每轮上限）+ 会话范围
-  browserModel,
-  ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
-  ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),
-  browserEnabled: () => fishConfig().config.browserEnabled,
-  browserMaxSteps: () => fishConfig().config.browserMaxSteps,
-  browserMaxPerRound: () => fishConfig().config.browserMaxPerRound,
-  sessionScopeOf: (conversationId) => {
-    const chatKey = chatKeyFor(conversationId) ?? "";
-    const mapping = mappingKeys.get(String(conversationId)) ?? chatKey;
-    return {
-      chatKey: chatKey || String(conversationId),
-      persona: personaOf(mapping),
-    };
-  },
-  // wan_gif 通道：models.wan_image 省略 = wan_gif 不可用（不隐式兜底模型名）
-  wanImage: modelSelection.wanImage
-    ? {
-        apiKey: modelSelection.wanImage.apiKey,
-        baseUrl: modelSelection.wanImage.baseUrl,
-        model: modelSelection.wanImage.modelId,
-        ...(modelSelection.wanImage.proxy ? { proxy: modelSelection.wanImage.proxy } : {}),
-      }
-    : undefined,
-  // 远程静态生图（draw_remote）：通道、各通道模型与总开关只认 fish.config.json 的 drawRemote（热加载），
-  // 每次调用现读，不再从 models.json 的 models.image 选模型；provider 端点与凭据由适配器按 modelsPath 现读。
-  // 异步受理后后台出图经 deliverDrawRemote 同事务写 fish.outbound + outbox 并立即冲刷，停机由 drawRemoteAbort 中止。
-  drawRemote: () => fishConfig().config.drawRemote,
-  drawRemoteRun: runDrawRemote,
-  drawRemoteSignal: drawRemoteAbort.signal,
-  deliverDrawRemote: async (conversationId, payloads) => {
-    if (drawRemoteAbort.signal.aborted) return;
-    for (const payload of payloads) {
-      if (drawRemoteAbort.signal.aborted) return;
-      await fish.enqueue(conversationId, payload, { recordTranscript: true });
-    }
-    if (!drawRemoteAbort.signal.aborted) await drainLoop();
-  },
-  // config 工具写回 models 角色表用同一份文件
-  modelsPath: modelSelection.main.configSource,
-  // config 工具判定「主人私聊轮」用：与 chatKeyFor 同源（两种历史键写法都认）
-  chatKeyOf: (conversationId) => chatKeyFor(conversationId),
-  selfOf: (conversationId) => {
-    const mapping = mappingKeys.get(String(conversationId)) ?? chatKeyFor(conversationId) ?? "";
-    const persona = personaOf(mapping);
-    return {
-      nickname: persona === DEFAULT_PERSONA_NAME ? "Elysia" : persona,
-      // 鱼在该会话所属平台的登录账号（未连上为空串）
-      userId: registry.forChatKey(mapping)?.selfId ?? "",
-    };
-  },
-  comfyUrl: process.env.COMFYUI_URL,
-  masters,
-  // 会话所在平台的能力声明：react 等工具对能力为 false 的会话显式拒绝（见 src/tools/react）
-  capabilitiesOf: (conversationId) => {
-    const chatKey = chatKeyFor(conversationId);
-    return chatKey === undefined ? undefined : registry.forChatKey(chatKey)?.capabilities;
-  },
-  // 定时任务底座：fish.reminder durable task（pi-durable 的 sleepUntil 定时唤醒，
-  // 到点往本会话注入一轮）。宿主回调懒取：messages/drain 都在 openFish 之后才可用。
-  reminderTask: makeReminderTask({
-    messages: () => fish.prompts.messages,
-    drain: async () => {
-      await drainLoop();
+export const bootRuntime = createBootRuntime({
+  runtimeRegistry,
+  chatKeyFor: (conversationId) => sessions.chatKeyFor(conversationId),
+  roundView: {
+    triggerOf: (roundId) => triggerOf.get(roundId),
+    bypassOf: (roundId) => bypassOf.get(roundId),
+    silentOf: (roundId) => triggerOf.get(roundId)?.kind === "news",
+    onSayCall: (roundId) => {
+      const count = sayCalled.get(roundId);
+      if (count !== undefined) sayCalled.set(roundId, count + 1);
     },
-    log: (message) => console.log(message),
-  }),
-  // 主模型直读图的事实（每轮现算）：look 机械锁死 / meme_import 结果附图都以它为准
-  inlineVisionOn: () => inlineVisionOn(),
-  triggerOf: (roundId) => triggerOf.get(String(roundId)),
-  downloadVideo: (conversationId, roundId, ref, directory, signal) => {
-    if (!onebot.videos) throw new Error("video_ref_denied");
-    // 协议来源记录 → 可下载 URL 的刷新经会话所属适配器完成（QQ 为 OneBot get_file / get_group_file_url）
-    return onebot.videos.download(conversationId, roundId, ref, directory, (source, chatKey, abort) => {
-      const adapter = registry.forChatKey(chatKey);
-      if (!adapter?.resolveVideoUrl) return Promise.reject(new Error("video_ref_denied"));
-      return adapter.resolveVideoUrl(chatKey, source, abort);
-    }, signal);
+    roundConvOf: (roundId) => roundConv.get(roundId),
+    workingSent,
+    drawStageSent,
   },
-  silentOf: (roundId) => triggerOf.get(String(roundId))?.kind === "news",
-  // 搭话模式（2026-11-06 合并）：GROUPS 群全部 free（保留「自由活动群」段）、
-  // legacy（私聊 / worker / 群外会话）裁掉；判定与自检脚本共用 engageModeOf
-  engagementOf: (chatKey: string) => engageModeOf(chatKey, groupsByPlatform),
-  // 出口计数：say_* 的 execute 进入即回调；未登记的轮（收图轮）直接忽略，不留孤儿计数
-  onSayCall: (roundId) => {
-    const key = String(roundId);
-    const count = sayCalled.get(key);
-    if (count !== undefined) sayCalled.set(key, count + 1);
+  onFishOpened: (opened) => {
+    fish = opened;
   },
-  // 重耗时工具（video/draw〔含管线变体 draw_fast/draw_interaction〕/qwen_draw/meme_import/meme_add/restart）execute 入口的机械提示：
-  // 本轮第一次调用时经 outbox 唯一出口发一条拟人文案（prompt/messages.md 的 working_*），
-  // 幂等键 working:<tool>:<submissionId> 防崩溃重放；拿不到轮标识或会话映射就不发、不报错。
-  // restart 返回 Promise：工具会 await 它，保证提示在进程退出前入队并冲一次 outbox。
-  onLongWork: (tool, submissionId) => {
-    const round = submissionId === undefined || submissionId === null ? "" : String(submissionId);
-    const conv = round === "" ? undefined : roundConv.get(round);
-    const text = workingTextOf(tool);
-    if (!round || conv === undefined || !text) return;
-    // 回执只给正在等的人：自由交流 / 开窗注入 / 自己逛的轮里没人问，冒一句「稍等」像自言自语
-    if (!shouldSendWorkingReceipt(triggerOf.get(round)?.kind, tool)) return;
-    // 只有 draw 的本地管线变体（draw_fast/draw_interaction）算同一家族：同轮只发一条提示，
-    // 幂等键也用家族名，换变体重试不会多发（与旧 working:draw:<round> 键兼容）。
-    const family = DRAW_VARIANTS.has(tool) ? "draw" : tool;
-    const sentTools = workingSent.get(round);
-    if (sentTools?.has(family)) return; // 同轮同工具家族只发一次
-    if (sentTools) sentTools.add(family);
-    else workingSent.set(round, new Set([family]));
-    // 幂等键：崩溃重放不重复发（key 进 outbox 与 sent.json，宿主侧防重放）
-    const payload = {
-      items: [text],
-      at: Date.now(),
-      key: `working:${family}:${round}`,
-    };
-    if (tool === "restart") {
-      // restart：重生窗口内必须先入队再冲一次 outbox；失败只打日志，不阻塞重启
-      return (async () => {
-        try {
-          await fish.enqueue(conv.id, payload);
-          await drainLoop();
-        } catch (error) {
-          console.error("[fish] working send failed", error instanceof Error ? error.message : error);
-        }
-      })();
-    }
-    // 其余五个工具 fire-and-forget：入队完成后立即冲一次 outbox，失败只打日志
-    void fish.enqueue(conv.id, payload)
-      .then(() => drainLoop())
-      .catch((error: unknown) => console.error("[fish] working drain failed", error instanceof Error ? error.message : error));
-  },
-  // draw 阶段进度机械提示（不过模型）：comfy ws 的阶段事件回调，sketch=初采样完成、
-  // 进入超分链。与 onLongWork 同款：轮类型闸、同轮同阶段只发一次、
-  // 幂等键 stage:draw:<round>:<stage>、入队后立即冲 outbox；失败只打日志不影响出图。
-  onDrawStage: (round, stage) => {
-    const key = String(round);
-    const conv = round === undefined || round === null ? undefined : roundConv.get(key);
-    const text = drawStageTextOf(stage);
-    if (!key || conv === undefined || !text) return;
-    if (!shouldSendWorkingReceipt(triggerOf.get(key)?.kind, "draw")) return;
-    const sent = drawStageSent.get(key);
-    if (sent?.has(stage)) return;
-    if (sent) sent.add(stage);
-    else drawStageSent.set(key, new Set([stage]));
-    void fish.enqueue(conv.id, { items: [text], at: Date.now(), key: `stage:draw:${key}:${stage}` })
-      .then(() => drainLoop())
-      .catch((error: unknown) => console.error("[fish] draw stage send failed", error instanceof Error ? error.message : error));
-  },
-  // draw / qwen_draw 出图已写入 outbox 后的立即冲刷（fire-and-forget）：不再等模型再跑一轮 + onFlush，
-  // 图从 ComfyUI 画完到 QQ 看到少等 3–8 秒。发送仍唯一经 fish.drain → emit（两阶段幂等），
-  // 失败只打日志不阻塞工具返回；轮末 onFlush 还会再冲一次兜底。
-  onOutboundEnqueued: (conversationId) => {
-    void drainLoop().catch(() => {});
-  },
-  // outbox 补发的平台故障隔离：只有所属平台适配器已连接的会话才冲刷，掉线平台的队列原地留着
-  //（drain 内部对 ChatsDoc.chats 全量求并集，只有这个谓词能让它跳过掉线平台）
-  drainableOf: (conversationId) => conversationDrainable(Number(conversationId)),
-  // watch 的号码校验：从会话映射回群号，再拉全量成员（不要 limit，要能校验到每个人）
-  onWatchChanged: (conversationId, people) => {
-    const chatKey = chatKeyFor(conversationId);
-    if (!chatKey) return;
-    // 整份替换：删掉的人（含已退群、watch remove 掉的）立刻失去主动 @ 权限与打标
-    applyWatched(chatKey, people);
-  },
-  groupMembersOf: async (conversationId) => {
-    const chatKey = chatKeyFor(conversationId);
-    if (!chatKey || !isGroupChatKey(chatKey)) return [];
-    return registry.forChatKey(chatKey)?.groupMembers?.(chatKey, 10_000) ?? [];
-  },
-  bypassOf: (roundId) => bypassOf.get(String(roundId)),
-  workspaceRoot: config.workspaceRoot,
-  compact: {
-    model: mainModel,
-    maxTokens: compactTokenLimitOf(fishConfig().config.compact, modelSelection.main.providerId, modelSelection.main.modelId),
-    limits: () => ({
-      maxTokens: compactTokenLimitOf(fishConfig().config.compact, modelSelection.main.providerId, modelSelection.main.modelId),
-    }),
-  },
-  // outbox 里的消息由 fish.drain() 逐条交给这里；幂等表再加一层保险。
-  // 发送一律经 registry.forChatKey(chatKey) 路由到该会话所属平台的适配器（QQ / 微信平等），
-  // 宿主不再按 qq:group: / qq:private: 分支直调协议端。
-  // 发送链记账（T6，/评 定位）：群文本/图片逐条返回实际 message_id（平台无关字符串）给 drain 写 fish.sentmap；
-  // 部分失败时已成功 id 挂在错误上上抛（ChannelSendFailure 约定），只记成功条目。
-  emit: async (conversationId, payload) => {
-    // 幂等键去重：崩溃重放、重启确认重复入队都会撞上同一个 key，只真发一次
-    if (sentStore.has(payload.key)) return;
-    const chatKey = chatKeys.get(String(conversationId));
-    if (!chatKey) return;
-    const adapter = registry.forChatKey(chatKey);
-    if (!adapter) throw createSendFailure(`会话 ${chatKey} 没有对应的平台适配器`, { notSent: true });
-
-    const sentIds: string[] = [];
-    const bail = (error: unknown): never => {
-      // 整条 payload 的成功条 = 本函数已记的 + 适配器在这次调用里报的；只记成功条
-      if (sentIds.length > 0 && error instanceof Error) {
-        const failure = isChannelSendFailure(error) ? error : createSendFailure(error.message);
-        failure.sentIds = [...sentIds, ...(failure.sentIds ?? [])];
-        if (failure.notSent === true) delete failure.notSent;
-        if (failure !== error) throw failure;
-      }
-      throw error;
-    };
-
-    // 引用只认本轮绑定的 quoteId：缺失就裸发，绝不回退 lastMessageId——
-    // 那会拿后续消息当引用目标，正文与引用错位、整轮答非所问。id 统一字符串（平台无关）。
-    const quoteId = payload.quoteId !== undefined && String(payload.quoteId).length > 0 ? String(payload.quoteId) : undefined;
-    const quote = (payload.quote || payload.quoteForce === true) ? quoteId : undefined;
-    const mentions = payload.mentions && payload.mentions.length > 0 ? payload.mentions : undefined;
-    const options = { ...(quote !== undefined ? { quote } : {}), ...(mentions ? { mentions } : {}) };
-
-    if (payload.items.length > 0) {
-      try {
-        sentIds.push(...await adapter.sendText(chatKey, payload.items, options));
-      } catch (error) {
-        bail(error);
-      }
-    }
-    if (payload.media) {
-      try {
-        // 无字纯图（say_media / say_meme 的出口形态）：文本气泡不发，quote/@ 透传给图片消息；
-        // 有文字时 quote/@ 已经在第一条文本上，图片不重复带
-        const imageId = await adapter.sendImage(chatKey, resolve(config.mediaRoot, payload.media), payload.items.length === 0 ? options : {});
-        if (imageId !== undefined) sentIds.push(imageId);
-      } catch (error) {
-        bail(error);
-      }
-    }
-    if (payload.voice) {
-      if (!adapter.sendVoice || !adapter.capabilities.voice) {
-        bail(createSendFailure(`${adapter.platform} 不支持发送语音`, sentIds.length === 0 ? { notSent: true } : {}));
-      }
-      try {
-        await adapter.sendVoice(chatKey, new Uint8Array(readFileSync(resolve(config.mediaRoot, payload.voice))));
-      } catch (error) {
-        bail(error);
-      }
-    }
-
-    // 记账必须在真的发完之后：先记账后发，发送抛错时这一条就被当成已发，
-    // harness 把 outbox 放回 queued 也重试不出来（幂等表先把它拦了）。
-    // 紧接着发送就记，不等下面的日志：日志写失败不能让 drain 重发一遍（宁可少一条日志，不要重复发言）。
-    // 外部弹药落账挂点（takeAmmoShare / applyAmmoShared / 分享后补货）已随弹药管线停用摘除（T3）。
-    sentStore.mark(payload.key);
-
-    // 末条自言标记（决策 24）在适配器层逐条置位（registry.onSent ← 每条物理消息实际发送成功）：
-    // 部分成功也置 true；幂等重放的早退路径到不了发送层，不会覆盖入站刚清掉的标记。
-
-    for (const text of payload.items) {
-      chatlog.append({ at: payload.at, chat: chatKey, from: "fish", text, kind: "out" });
-    }
-    return sentIds;
-  },
-  react: async (conversationId, emoji, messageId) => {
-    // 轮级绑定：只贴本轮有效目标消息，拿不到目标时明确报错，杜绝静默假成功。
-    if (messageId === undefined) {
-      throw new Error(fish.prompts.messages["react_no_target"] ?? "no target message");
-    }
-    const chatKey = chatKeys.get(String(conversationId));
-    const adapter = chatKey === undefined ? undefined : registry.forChatKey(chatKey);
-    if (!adapter?.react) throw new Error(fish.prompts.messages["platform_unsupported_react"] ?? "platform_unsupported_react");
-    // 参数顺序以 ChannelAdapter.react(chatKey, messageId, emoji) 为准（集成测试曾抓到 emoji / messageId 互换）
-    await adapter.react(chatKey!, String(messageId), emoji);
-  },
-  ...(slangModule.fishOptions?.() ?? {}),
-  ...(newsModule.fishOptions?.() ?? {}),
-  });
-  setFish(fish);
-
-  await newsModule.afterOpenFish?.();
-
-  // 启动装载特别关注名单：锚点行打标与主动 @ 白名单都要用，重启后立刻生效。
-  // 放在 boot 里（engage 启动之前），与迁移前的模块加载时点等价。
-  const chats = await fish.harness.snapshot(ChatsDoc, ctx);
-  for (const [chatKey, conversationId] of Object.entries(chats?.chats ?? {})) {
-    const watch = await fish.harness.snapshot(WatchDoc, Number(conversationId) as never, ctx);
-    applyWatched(chatKey, watch?.people ?? []);
-  }
-}
+});
 
 const sessions = createSessionResolver({
   getFish,
@@ -1922,26 +1584,6 @@ export async function startNews(): Promise<void> {
 
 export function stopNews(): void {
   void newsModule.onStop?.();
-}
-
-/** 表情包语义检索 embedding 消耗记入独立日账本 system:meme-embed 桶，避免与热梗账本混淆。 */
-function appendMemeEmbedUsage(event: EmbeddingUsageEvent): void {
-  usage.append(
-    "system:meme-embed",
-    { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
-    Date.now(),
-    `meme-embed-${Date.now()}-${++embedUsageSeq}`,
-  );
-}
-
-/** 长期记忆语义召回 embedding 消耗记入独立日账本 system:memory-embed 桶。 */
-function appendMemoryEmbedUsage(event: EmbeddingUsageEvent): void {
-  usage.append(
-    "system:memory-embed",
-    { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
-    Date.now(),
-    `memory-embed-${Date.now()}-${++embedUsageSeq}`,
-  );
 }
 
 export function startSlang(): void {

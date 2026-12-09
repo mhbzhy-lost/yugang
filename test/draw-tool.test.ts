@@ -651,9 +651,9 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
     react: () => {},
   }));
 
-  // runtime.ts 注入 drawBackend 热配置
-  const runtimeSrc = readFileSync(join(ROOT, "src", "app", "runtime.ts"), "utf8");
-  assert.ok(runtimeSrc.includes("drawBackend: () => fishConfig().config.drawBackend"));
+  // boot.ts 注入 drawBackend 热配置
+  const bootSrc = readFileSync(join(ROOT, "src", "app", "boot.ts"), "utf8");
+  assert.ok(bootSrc.includes("drawBackend: () => fishConfig().config.drawBackend"));
 });
 
 test("createDrawTool 启动期必调后端 validateStartup，坏契约后端立即拒启", () => {

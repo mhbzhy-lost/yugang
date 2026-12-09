@@ -1,0 +1,330 @@
+/**
+ * 运行时启动装配（bootRuntime）：
+ * 1. 双实例 docker 护栏；
+ * 2. 执行所有已注册 RuntimeModule 的 beforeOpenFish()；
+ * 3. 构造基础 FishOptions 并经 RuntimeRegistry.collectFishOptions() 合并模块贡献；
+ * 4. 调用 openFish() 并写入共享状态；
+ * 5. 执行所有已注册 RuntimeModule 的 afterOpenFish()；
+ * 6. 装载特别关注名单。
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { Conversation } from "@earendil-works/pi-durable";
+import { MEMORY_VECTORS_PATH } from "../paths.ts";
+import { resolveThinking } from "../model/config.ts";
+import { openFish, type Fish, type FishOptions } from "../harness.ts";
+import { isGroupChatKey } from "../channel/address.ts";
+import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
+import { engageModeOf } from "../channel/engage-mode.ts";
+import { compactTokenLimitOf } from "../fish-config.ts";
+import { makeReminderTask } from "../tools/remind/task.ts";
+import type { RoundTrigger } from "../tools/types.ts";
+import { ChatsDoc, WatchDoc } from "../store.ts";
+import { resolveGeminiSearchConfig } from "../external/x-search.ts";
+import { createEmbeddingClient, type EmbeddingUsageEvent } from "../slang/embed.ts";
+import { shouldSendWorkingReceipt } from "../working-receipt.ts";
+import { runDrawRemote } from "../media/draw-remote/index.ts";
+import type { RuntimeRegistry } from "./module.ts";
+import { createEmit, createReact } from "./emit.ts";
+import {
+  applyWatched,
+  browserModel,
+  chatKeys,
+  chatlog,
+  config,
+  conversationDrainable,
+  ctx,
+  drainLoop,
+  drawRemoteAbort,
+  drawStageTextOf,
+  drawerModel,
+  fishConfig,
+  getFish,
+  groupsByPlatform,
+  HOME,
+  inlineVisionOn,
+  mainModel,
+  mappingKeys,
+  masters,
+  models,
+  modelSelection,
+  onebot,
+  registry,
+  sentStore,
+  setFish,
+  usage,
+  visionFallbackModel,
+  visionModel,
+  voiceConfigFor,
+  workingTextOf,
+} from "./state.ts";
+
+/** draw 的本地管线变体：onLongWork 里归入同一个 "draw" 家族（同轮只发一条提示）。 */
+const DRAW_VARIANTS = new Set(["draw_fast", "draw_interaction"]);
+
+export interface BootRoundView {
+  triggerOf: (roundId: string) => RoundTrigger | undefined;
+  bypassOf: (roundId: string) => { bypass?: string; pbypass?: string; nbypass?: string } | undefined;
+  silentOf: (roundId: string) => boolean;
+  onSayCall: (roundId: string) => void;
+  roundConvOf: (roundId: string) => Conversation | undefined;
+  workingSent: Map<string, Set<string>>;
+  drawStageSent: Map<string, Set<string>>;
+}
+
+export interface BootRuntimeDeps {
+  runtimeRegistry: RuntimeRegistry;
+  chatKeyFor: (conversationId: string | number) => string | undefined;
+  roundView: BootRoundView;
+  onFishOpened?: (fish: Fish) => void;
+}
+
+export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
+  const { runtimeRegistry, chatKeyFor, roundView, onFishOpened } = deps;
+  let embedUsageSeq = 0;
+
+  /** 表情包语义检索 embedding 消耗记入独立日账本 system:meme-embed 桶，避免与热梗账本混淆。 */
+  function appendMemeEmbedUsage(event: EmbeddingUsageEvent): void {
+    usage.append(
+      "system:meme-embed",
+      { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
+      Date.now(),
+      `meme-embed-${Date.now()}-${++embedUsageSeq}`,
+    );
+  }
+
+  /** 长期记忆语义召回 embedding 消耗记入独立日账本 system:memory-embed 桶。 */
+  function appendMemoryEmbedUsage(event: EmbeddingUsageEvent): void {
+    usage.append(
+      "system:memory-embed",
+      { input: event.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0, total: event.totalTokens, cost: 0 },
+      Date.now(),
+      `memory-embed-${Date.now()}-${++embedUsageSeq}`,
+    );
+  }
+
+  return async function bootRuntime(): Promise<void> {
+    if (process.env.YUGANG_CONTAINER !== "1") {
+      for (const bin of ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]) {
+        if (!existsSync(bin)) continue;
+        const ps = spawnSync(bin, ["ps", "--filter", "name=yugang-fish", "--format", "{{.Names}}"], { encoding: "utf8", timeout: 8000 });
+        const names = (ps.stdout ?? "").trim();
+        if (ps.status === 0 && names !== "") {
+          console.error(`[鱼缸] ✗ 容器鱼在跑（${names}），拒绝在宿主机再起一条——两边写同一个 var/fish.db 会撞号。`);
+          console.error("     看日志：docker compose logs -f fish；要回宿主形态：先 docker compose down。");
+          process.exit(1);
+        }
+        break;
+      }
+    }
+
+    await runtimeRegistry.runBeforeOpenFish();
+
+    const memeEmbedder = modelSelection.embedding?.apiKey.trim()
+      ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendMemeEmbedUsage })
+      : undefined;
+    const memoryEmbedder = modelSelection.embedding?.apiKey.trim()
+      ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendMemoryEmbedUsage })
+      : undefined;
+
+    const baseOptions: FishOptions = {
+      storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
+      models,
+      model: mainModel,
+      thinkingLevel: resolveThinking(fishConfig().config.thinking, modelSelection.main),
+      toolTimeoutSeconds: fishConfig().config.toolTimeoutSeconds,
+      toolTimeoutOverrides: { say_voice: 250, video: 90, draw: 1800, qwen_draw: 600, wan_gif: 1200, browser: 420 },
+      memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
+      ...(memeEmbedder ? { memeEmbedder } : {}),
+      ...(memoryEmbedder ? { memoryEmbedder } : {}),
+      memoryVectorsPath: MEMORY_VECTORS_PATH,
+      gifAutoCollect: () => fishConfig().config.gifAutoCollect,
+      drawEnabled: () => fishConfig().config.drawEnabled,
+      drawBackend: () => fishConfig().config.drawBackend,
+      ttsOf: (conversationId) => {
+        const chatKey = chatKeyFor(conversationId);
+        if (chatKey !== undefined && registry.forChatKey(chatKey)?.capabilities.voice === false) return undefined;
+        return voiceConfigFor(mappingKeys.get(String(conversationId)) ?? "");
+      },
+      visionModel,
+      ...(visionFallbackModel ? { visionFallbackModel } : {}),
+      drawerModel,
+      promptRoot: config.promptRoot,
+      mediaRoot: config.mediaRoot,
+      tagsCsv: join(HOME, "danbooru.csv"),
+      searchKey: (() => {
+        try {
+          return (JSON.parse(readFileSync(modelSelection.main.credentialsPath, "utf8")) as { deepseek?: { key?: string } }).deepseek?.key ?? undefined;
+        } catch {
+          return undefined;
+        }
+      })(),
+      geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
+      ...(process.env.SANDBOX_URL?.trim() ? { sandboxUrl: process.env.SANDBOX_URL.trim() } : {}),
+      browserModel,
+      ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
+      ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),
+      browserEnabled: () => fishConfig().config.browserEnabled,
+      browserMaxSteps: () => fishConfig().config.browserMaxSteps,
+      browserMaxPerRound: () => fishConfig().config.browserMaxPerRound,
+      sessionScopeOf: (conversationId) => {
+        const chatKey = chatKeyFor(conversationId) ?? "";
+        const mapping = mappingKeys.get(String(conversationId)) ?? chatKey;
+        return {
+          chatKey: chatKey || String(conversationId),
+          persona: personaOf(mapping),
+        };
+      },
+      wanImage: modelSelection.wanImage
+        ? {
+            apiKey: modelSelection.wanImage.apiKey,
+            baseUrl: modelSelection.wanImage.baseUrl,
+            model: modelSelection.wanImage.modelId,
+            ...(modelSelection.wanImage.proxy ? { proxy: modelSelection.wanImage.proxy } : {}),
+          }
+        : undefined,
+      drawRemote: () => fishConfig().config.drawRemote,
+      drawRemoteRun: runDrawRemote,
+      drawRemoteSignal: drawRemoteAbort.signal,
+      deliverDrawRemote: async (conversationId, payloads) => {
+        if (drawRemoteAbort.signal.aborted) return;
+        const fish = getFish();
+        for (const payload of payloads) {
+          if (drawRemoteAbort.signal.aborted) return;
+          await fish.enqueue(conversationId, payload, { recordTranscript: true });
+        }
+        if (!drawRemoteAbort.signal.aborted) await drainLoop();
+      },
+      modelsPath: modelSelection.main.configSource,
+      chatKeyOf: (conversationId) => chatKeyFor(conversationId),
+      selfOf: (conversationId) => {
+        const mapping = mappingKeys.get(String(conversationId)) ?? chatKeyFor(conversationId) ?? "";
+        const persona = personaOf(mapping);
+        return {
+          nickname: persona === DEFAULT_PERSONA_NAME ? "Elysia" : persona,
+          userId: registry.forChatKey(mapping)?.selfId ?? "",
+        };
+      },
+      comfyUrl: process.env.COMFYUI_URL,
+      masters,
+      capabilitiesOf: (conversationId) => {
+        const chatKey = chatKeyFor(conversationId);
+        return chatKey === undefined ? undefined : registry.forChatKey(chatKey)?.capabilities;
+      },
+      reminderTask: makeReminderTask({
+        messages: () => getFish().prompts.messages,
+        drain: async () => {
+          await drainLoop();
+        },
+        log: (message) => console.log(message),
+      }),
+      inlineVisionOn: () => inlineVisionOn(),
+      triggerOf: (roundId) => roundView.triggerOf(String(roundId)),
+      downloadVideo: (conversationId, roundId, ref, directory, signal) => {
+        if (!onebot.videos) throw new Error("video_ref_denied");
+        return onebot.videos.download(conversationId, roundId, ref, directory, (source, chatKey, abort) => {
+          const adapter = registry.forChatKey(chatKey);
+          if (!adapter?.resolveVideoUrl) return Promise.reject(new Error("video_ref_denied"));
+          return adapter.resolveVideoUrl(chatKey, source, abort);
+        }, signal);
+      },
+      silentOf: (roundId) => roundView.silentOf(String(roundId)),
+      engagementOf: (chatKey: string) => engageModeOf(chatKey, groupsByPlatform),
+      onSayCall: (roundId) => roundView.onSayCall(String(roundId)),
+      onLongWork: (tool, submissionId) => {
+        const round = submissionId === undefined || submissionId === null ? "" : String(submissionId);
+        const conv = round === "" ? undefined : roundView.roundConvOf(round);
+        const text = workingTextOf(tool);
+        if (!round || conv === undefined || !text) return;
+        if (!shouldSendWorkingReceipt(roundView.triggerOf(round)?.kind, tool)) return;
+        const family = DRAW_VARIANTS.has(tool) ? "draw" : tool;
+        const sentTools = roundView.workingSent.get(round);
+        if (sentTools?.has(family)) return;
+        if (sentTools) sentTools.add(family);
+        else roundView.workingSent.set(round, new Set([family]));
+        const payload = {
+          items: [text],
+          at: Date.now(),
+          key: `working:${family}:${round}`,
+        };
+        const fish = getFish();
+        if (tool === "restart") {
+          return (async () => {
+            try {
+              await fish.enqueue(conv.id, payload);
+              await drainLoop();
+            } catch (error) {
+              console.error("[fish] working send failed", error instanceof Error ? error.message : error);
+            }
+          })();
+        }
+        void fish.enqueue(conv.id, payload)
+          .then(() => drainLoop())
+          .catch((error: unknown) => console.error("[fish] working drain failed", error instanceof Error ? error.message : error));
+      },
+      onDrawStage: (round, stage) => {
+        const key = String(round);
+        const conv = round === undefined || round === null ? undefined : roundView.roundConvOf(key);
+        const text = drawStageTextOf(stage);
+        if (!key || conv === undefined || !text) return;
+        if (!shouldSendWorkingReceipt(roundView.triggerOf(key)?.kind, "draw")) return;
+        const sent = roundView.drawStageSent.get(key);
+        if (sent?.has(stage)) return;
+        if (sent) sent.add(stage);
+        else roundView.drawStageSent.set(key, new Set([stage]));
+        void getFish().enqueue(conv.id, { items: [text], at: Date.now(), key: `stage:draw:${key}:${stage}` })
+          .then(() => drainLoop())
+          .catch((error: unknown) => console.error("[fish] draw stage send failed", error instanceof Error ? error.message : error));
+      },
+      onOutboundEnqueued: () => {
+        void drainLoop().catch(() => {});
+      },
+      drainableOf: (conversationId) => conversationDrainable(Number(conversationId)),
+      onWatchChanged: (conversationId, people) => {
+        const chatKey = chatKeyFor(conversationId);
+        if (!chatKey) return;
+        applyWatched(chatKey, people);
+      },
+      groupMembersOf: async (conversationId) => {
+        const chatKey = chatKeyFor(conversationId);
+        if (!chatKey || !isGroupChatKey(chatKey)) return [];
+        return registry.forChatKey(chatKey)?.groupMembers?.(chatKey, 10_000) ?? [];
+      },
+      bypassOf: (roundId) => roundView.bypassOf(String(roundId)),
+      workspaceRoot: config.workspaceRoot,
+      compact: {
+        model: mainModel,
+        maxTokens: compactTokenLimitOf(fishConfig().config.compact, modelSelection.main.providerId, modelSelection.main.modelId),
+        limits: () => ({
+          maxTokens: compactTokenLimitOf(fishConfig().config.compact, modelSelection.main.providerId, modelSelection.main.modelId),
+        }),
+      },
+      emit: createEmit({
+        sentStore,
+        chatKeys,
+        registry,
+        mediaRoot: config.mediaRoot,
+        chatlog,
+      }),
+      react: createReact({
+        getFish,
+        chatKeys,
+        registry,
+      }),
+    };
+
+    const fish = await openFish(runtimeRegistry.collectFishOptions(baseOptions));
+    setFish(fish);
+    onFishOpened?.(fish);
+
+    await runtimeRegistry.runAfterOpenFish();
+
+    const chats = await fish.harness.snapshot(ChatsDoc, ctx);
+    for (const [chatKey, conversationId] of Object.entries(chats?.chats ?? {})) {
+      const watch = await fish.harness.snapshot(WatchDoc, Number(conversationId) as never, ctx);
+      applyWatched(chatKey, watch?.people ?? []);
+    }
+  };
+}

@@ -401,10 +401,11 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
 });
 
 test("runtime 源码接线守卫：memoryEmbedder 记账、flushBurst 整批文本与 submitShardRound ambient 召回", () => {
+  const bootSource = readFileSync(new URL("../src/app/boot.ts", import.meta.url), "utf8");
   const source = readFileSync(new URL("../src/app/runtime.ts", import.meta.url), "utf8");
-  assert.match(source, /"system:memory-embed"/, "应将长期记忆 embedding 消耗记入 system:memory-embed");
-  assert.match(source, /memoryEmbedder/, "应构造并向 openFish 透传 memoryEmbedder");
-  assert.match(source, /memoryVectorsPath:\s*MEMORY_VECTORS_PATH/, "应向 openFish 透传 MEMORY_VECTORS_PATH");
+  assert.match(bootSource, /"system:memory-embed"/, "应将长期记忆 embedding 消耗记入 system:memory-embed");
+  assert.match(bootSource, /memoryEmbedder/, "应构造并向 openFish 透传 memoryEmbedder");
+  assert.match(bootSource, /memoryVectorsPath:\s*MEMORY_VECTORS_PATH/, "应向 openFish 透传 MEMORY_VECTORS_PATH");
 
   const burstStart = source.indexOf("async function flushBurst(");
   const shardStart = source.indexOf("async function submitShardRound(");

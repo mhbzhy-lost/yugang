@@ -43,6 +43,7 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const STATE_SRC = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
+const BOOT_SRC = readFileSync(join(ROOT, "src/app/boot.ts"), "utf8");
 const RUNTIME_SRC = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
 const ctx = BACKGROUND_CONTEXT;
 const prompts = loadPrompts(join(ROOT, "prompt"));
@@ -72,8 +73,8 @@ test("engageModeOf(chatKey, groups)：群名单按平台隔离，白名单群 fr
 });
 
 test("接线守卫：runtime 的 engagementOf 必须是 engageModeOf(chatKey, groupsByPlatform)，不得颠倒参数", () => {
-  assert.match(RUNTIME_SRC, /engagementOf:\s*\(chatKey: string\)\s*=>\s*engageModeOf\(chatKey,\s*groupsByPlatform\)/);
-  assert.equal(/engageModeOf\(\s*groupsByPlatform/.test(RUNTIME_SRC), false, "engageModeOf 第一参必须是 chatKey");
+  assert.match(BOOT_SRC, /engagementOf:\s*\(chatKey: string\)\s*=>\s*engageModeOf\(chatKey,\s*groupsByPlatform\)/);
+  assert.equal(/engageModeOf\(\s*groupsByPlatform/.test(BOOT_SRC), false, "engageModeOf 第一参必须是 chatKey");
 });
 
 // ───────────────────────── ② fish.drain 的平台故障隔离 ─────────────────────────
@@ -159,7 +160,7 @@ test("fish.drain：没有 drainableOf 时保持全量冲刷（旧接线 / 单平
 });
 
 test("接线守卫：runtime 给 openFish 注入 drainableOf=conversationDrainable，drainLoop 不再拿 fish.drain(ids) 当白名单", () => {
-  assert.match(RUNTIME_SRC, /drainableOf:\s*\(conversationId\)\s*=>\s*conversationDrainable\(Number\(conversationId\)\)/);
+  assert.match(BOOT_SRC, /drainableOf:\s*\(conversationId\)\s*=>\s*conversationDrainable\(Number\(conversationId\)\)/);
   const loop = STATE_SRC.slice(STATE_SRC.indexOf("async function drainLoop"), STATE_SRC.indexOf("function drainableConversationIds"));
   assert.match(loop, /await fish\.drain\(\)/, "drainLoop 必须走全量 drain 由谓词过滤");
   assert.equal(/fish\.drain\(drainIds\)/.test(loop), false, "fish.drain(extra) 是并集不是白名单，不能用它隔离掉线平台");

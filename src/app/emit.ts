@@ -1,0 +1,103 @@
+/**
+ * 出站发送链（emit）与表情回应（react）：
+ * 统一经 AdapterRegistry 路由到所属平台适配器，维护幂等记账、原话簿落盘与 ChannelSendFailure 约定。
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { Fish, FishOptions } from "../harness.ts";
+import type { AdapterRegistry } from "../channel/registry.ts";
+import { createSendFailure, isChannelSendFailure } from "../channel/types.ts";
+import type { createChatlog } from "../records/chatlog.ts";
+import type { createSentStore } from "./runtime-helpers.ts";
+
+export interface EmitDeps {
+  sentStore: ReturnType<typeof createSentStore>;
+  chatKeys: Map<string, string>;
+  registry: AdapterRegistry;
+  mediaRoot: string;
+  chatlog: ReturnType<typeof createChatlog>;
+}
+
+export function createEmit(deps: EmitDeps): FishOptions["emit"] {
+  const { sentStore, chatKeys, registry, mediaRoot, chatlog } = deps;
+
+  return async (conversationId, payload) => {
+    // 幂等键去重：崩溃重放、重启确认重复入队都会撞上同一个 key，只真发一次
+    if (sentStore.has(payload.key)) return;
+    const chatKey = chatKeys.get(String(conversationId));
+    if (!chatKey) return;
+    const adapter = registry.forChatKey(chatKey);
+    if (!adapter) throw createSendFailure(`会话 ${chatKey} 没有对应的平台适配器`, { notSent: true });
+
+    const sentIds: string[] = [];
+    const bail = (error: unknown): never => {
+      // 整条 payload 的成功条 = 本函数已记的 + 适配器在这次调用里报的；只记成功条
+      if (sentIds.length > 0 && error instanceof Error) {
+        const failure = isChannelSendFailure(error) ? error : createSendFailure(error.message);
+        failure.sentIds = [...sentIds, ...(failure.sentIds ?? [])];
+        if (failure.notSent === true) delete failure.notSent;
+        if (failure !== error) throw failure;
+      }
+      throw error;
+    };
+
+    const quoteId = payload.quoteId !== undefined && String(payload.quoteId).length > 0 ? String(payload.quoteId) : undefined;
+    const quote = (payload.quote || payload.quoteForce === true) ? quoteId : undefined;
+    const mentions = payload.mentions && payload.mentions.length > 0 ? payload.mentions : undefined;
+    const options = { ...(quote !== undefined ? { quote } : {}), ...(mentions ? { mentions } : {}) };
+
+    if (payload.items.length > 0) {
+      try {
+        sentIds.push(...await adapter.sendText(chatKey, payload.items, options));
+      } catch (error) {
+        bail(error);
+      }
+    }
+    if (payload.media) {
+      try {
+        const imageId = await adapter.sendImage(chatKey, resolve(mediaRoot, payload.media), payload.items.length === 0 ? options : {});
+        if (imageId !== undefined) sentIds.push(imageId);
+      } catch (error) {
+        bail(error);
+      }
+    }
+    if (payload.voice) {
+      if (!adapter.sendVoice || !adapter.capabilities.voice) {
+        bail(createSendFailure(`${adapter.platform} 不支持发送语音`, sentIds.length === 0 ? { notSent: true } : {}));
+      }
+      try {
+        await adapter.sendVoice(chatKey, new Uint8Array(readFileSync(resolve(mediaRoot, payload.voice))));
+      } catch (error) {
+        bail(error);
+      }
+    }
+
+    // 记账必须在真的发完之后，紧接着发送就记，不等下面的日志
+    sentStore.mark(payload.key);
+
+    for (const text of payload.items) {
+      chatlog.append({ at: payload.at, chat: chatKey, from: "fish", text, kind: "out" });
+    }
+    return sentIds;
+  };
+}
+
+export interface ReactDeps {
+  getFish: () => Pick<Fish, "prompts">;
+  chatKeys: Map<string, string>;
+  registry: AdapterRegistry;
+}
+
+export function createReact(deps: ReactDeps): NonNullable<FishOptions["react"]> {
+  const { getFish, chatKeys, registry } = deps;
+
+  return async (conversationId, emoji, messageId) => {
+    if (messageId === undefined) {
+      throw new Error(getFish().prompts.messages["react_no_target"] ?? "no target message");
+    }
+    const chatKey = chatKeys.get(String(conversationId));
+    const adapter = chatKey === undefined ? undefined : registry.forChatKey(chatKey);
+    if (!adapter?.react) throw new Error(getFish().prompts.messages["platform_unsupported_react"] ?? "platform_unsupported_react");
+    await adapter.react(chatKey!, String(messageId), emoji);
+  };
+}

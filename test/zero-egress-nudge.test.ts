@@ -80,26 +80,27 @@ test("shouldNudgeZeroEgress：直发画图与重启工具豁免，需回复类�
 
 test("runtime.ts：draw_remote 改为异步投递（取消 working_draw_remote 与 210s 超时覆盖，停机优先 abort）", () => {
   const runtime = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
+  const boot = readFileSync(join(ROOT, "src/app/boot.ts"), "utf8");
 
   // 家族推导只聚合本地管线变体
-  assert.ok(runtime.includes('const DRAW_VARIANTS = new Set(["draw_fast", "draw_interaction"])'), "家族推导应显式枚举本地变体");
-  assert.ok(!runtime.includes('tool.startsWith("draw_")'), "不得再用 draw_ 前缀吞并其它 draw_* 工具");
+  assert.ok(boot.includes('const DRAW_VARIANTS = new Set(["draw_fast", "draw_interaction"])'), "家族推导应显式枚举本地变体");
+  assert.ok(!boot.includes('tool.startsWith("draw_")'), "不得再用 draw_ 前缀吞并其它 draw_* 工具");
 
   // 异步 draw_remote 不再发机械「稍等」，不再设 210s 工具超时覆盖
-  assert.ok(!runtime.includes("working_draw_remote"), "异步 draw_remote 已退役 working_draw_remote 机械提示");
-  assert.ok(!runtime.includes("working_gpt_image"), "working_gpt_image 文案已退役");
-  assert.ok(!/\bdraw_remote: \d+/.test(runtime), "异步 draw_remote 立即返回，不再需要工具超时覆盖");
-  assert.ok(!/\bgpt_image: \d+/.test(runtime), "超时表不应再有 gpt_image");
-  assert.ok(!/\bwan_image: \d+/.test(runtime), "超时表不应再有 wan_image");
+  assert.ok(!boot.includes("working_draw_remote"), "异步 draw_remote 已退役 working_draw_remote 机械提示");
+  assert.ok(!boot.includes("working_gpt_image"), "working_gpt_image 文案已退役");
+  assert.ok(!/\bdraw_remote: \d+/.test(boot), "异步 draw_remote 立即返回，不再需要工具超时覆盖");
+  assert.ok(!/\bgpt_image: \d+/.test(boot), "超时表不应再有 gpt_image");
+  assert.ok(!/\bwan_image: \d+/.test(boot), "超时表不应再有 wan_image");
 
   // 宿主装配：热配置现读 + 适配器本体 + 异步投递（写 transcript + 冲刷）+ 停机取消信号
-  assert.ok(runtime.includes("drawRemote: () => fishConfig().config.drawRemote"), "应注入 drawRemote 热配置");
-  assert.ok(runtime.includes("drawRemoteRun"), "应透传 drawRemoteRun 适配器");
-  assert.ok(runtime.includes("deliverDrawRemote:"), "应注入异步出图投递回调 deliverDrawRemote");
-  assert.ok(runtime.includes("recordTranscript: true"), "异步出图投递应同事务写入 fish.outbound transcript");
-  assert.ok(runtime.includes("drawRemoteSignal: drawRemoteAbort.signal"), "应注入停机取消信号");
+  assert.ok(boot.includes("drawRemote: () => fishConfig().config.drawRemote"), "应注入 drawRemote 热配置");
+  assert.ok(boot.includes("drawRemoteRun"), "应透传 drawRemoteRun 适配器");
+  assert.ok(boot.includes("deliverDrawRemote:"), "应注入异步出图投递回调 deliverDrawRemote");
+  assert.ok(boot.includes("recordTranscript: true"), "异步出图投递应同事务写入 fish.outbound transcript");
+  assert.ok(boot.includes("drawRemoteSignal: drawRemoteAbort.signal"), "应注入停机取消信号");
   assert.match(runtime, /export async function drainOnStop[\s\S]*?drawRemoteAbort\.abort\(\)[\s\S]*?fish\.drain\(\)/, "drainOnStop 必须在 fish.drain 与 closeOnebot 之前先中止后台 draw_remote");
-  assert.ok(!/\bgptImage\b/.test(runtime), "runtime 不应再构造 gptImage 通道");
+  assert.ok(!/\bgptImage\b/.test(boot), "boot 不应再构造 gptImage 通道");
 });
 
 test("zero_egress_nudge 文案已在 messages.md 定义并接入 runtime.ts", () => {
