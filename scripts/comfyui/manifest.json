@@ -19,6 +19,8 @@
   "pipPolicy": {
     "sam2Repo": "https://github.com/facebookresearch/sam2.git",
     "sam2Sha": "2b90b9f5ceec907a1c18123530e92e794ad901a4",
+    "sageAttentionRepo": "https://github.com/thu-ml/SageAttention.git",
+    "sageAttentionSha": "68de3797d163b89d28f9a38026c3b7313f6940d2",
     "opencvPreference": "opencv-python-headless",
     "noBuildIsolationPackages": [
       "sam-2"
@@ -33,7 +35,8 @@
     "listen": "0.0.0.0",
     "port": 8188,
     "args": [
-      "--highvram"
+      "--reserve-vram",
+      "17"
     ],
     "forbiddenFlags": [
       "--use-sage-attention",

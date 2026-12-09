@@ -144,7 +144,7 @@ test("manifest.json 锁定精确 40 位 SHA、cu130 无损启动参数与必需�
   assert.ok(rs, "RS node entry must use exact directory name comfyui-rs-multicharacter-sampler");
   assert.equal(rs.patchedBy, "patches/comfyui-rs-multicharacter-sampler/apply.py");
 
-  assert.ok(m.launch.args.includes("--highvram"));
+  assert.deepEqual(m.launch.args, ["--reserve-vram", "17"]);
   for (const bad of ["--use-sage-attention", "--fast", "fp16_accumulation", "cublas_ops"]) {
     assert.ok(m.launch.forbiddenFlags.includes(bad), `forbiddenFlags must include ${bad}`);
     assert.ok(!m.launch.args.includes(bad), `launch.args must not include ${bad}`);
@@ -407,13 +407,13 @@ test("manifest_tool.py render-extra-paths 映射标准/兼容目录与叶子目�
 });
 
 test("manifest_tool.py check-launch-args 拦截裸 --fast 与禁用加速标志", { skip: !PYTHON_BIN }, () => {
-  const ok = runCmd(PYTHON_BIN, [MANIFEST_TOOL, "check-launch-args", "--manifest", MANIFEST_PATH, "--", "--listen", "0.0.0.0", "--port", "8188", "--highvram"]);
+  const ok = runCmd(PYTHON_BIN, [MANIFEST_TOOL, "check-launch-args", "--manifest", MANIFEST_PATH, "--", "--listen", "0.0.0.0", "--port", "8188", "--reserve-vram", "17"]);
   assert.equal(ok.status, 0, ok.stderr);
   for (const badArgs of [
-    ["--highvram", "--fast"],
-    ["--highvram", "--fast", "cublas_ops"],
-    ["--highvram", "--use-sage-attention"],
-    ["--highvram", "fp16_accumulation"],
+    ["--reserve-vram", "17", "--fast"],
+    ["--reserve-vram", "17", "--fast", "cublas_ops"],
+    ["--reserve-vram", "17", "--use-sage-attention"],
+    ["--reserve-vram", "17", "fp16_accumulation"],
   ]) {
     const r = runCmd(PYTHON_BIN, [MANIFEST_TOOL, "check-launch-args", "--manifest", MANIFEST_PATH, "--", ...badArgs]);
     assert.notEqual(r.status, 0, `expected forbidden args ${badArgs.join(" ")} to fail`);
@@ -454,7 +454,7 @@ test("manifest_tool.py verify-online 对 mock HTTP 服务核验版本/参数/节
   let statsPayload: Record<string, unknown> = {
     system: {
       pytorch_version: "2.11.0+cu130",
-      argv: ["/opt/test-comfy/ComfyUI/main.py", "--listen", "0.0.0.0", "--port", "8188", "--highvram"],
+      argv: ["/opt/test-comfy/ComfyUI/main.py", "--listen", "0.0.0.0", "--port", "8188", "--reserve-vram", "17"],
     },
   };
   let omitClass = "";
