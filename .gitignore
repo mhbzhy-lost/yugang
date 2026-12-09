@@ -15,6 +15,7 @@ config/models.json
 config/sandbox/config.json
 .env
 .pi/
+.plans/
 .trash/
 .opencode/
 # 模型配置与运行时行为配置都是每台机器一份；模板分别是 config/models.example.json 与 fish.config.example
