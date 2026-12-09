@@ -55,8 +55,8 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
     }
   }
 
-  /** 队首停在 sending 多久算「发送已中断」：超过就丢弃，避免整个会话永久哑火。 */
-  const STUCK_SENDING_MS = 600_000;
+  /** 队首停在 sending 多久算「发送已中断」：超过 30 秒就丢弃，避免单次协议端超时把整个会话堵住 10 分钟。 */
+  const STUCK_SENDING_MS = 30_000;
 
   async function drainConversation(conversationId: ConversationId): Promise<number> {
     let sent = 0;
