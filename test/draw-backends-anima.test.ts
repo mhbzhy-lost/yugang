@@ -798,7 +798,7 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
   assert.throws(() => validateAnima38bAccelInvariants(missingSage), /PatchSageAttention/);
 });
 
-test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制正负向前缀、仅 fast 挂 FBCache、禁 multi", () => {
+test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制尾部正向与负向、仅 fast 挂 FBCache、禁 multi", () => {
   assert.equal(anima2bV30Backend.id, "anima2b-v30");
   assert.equal(anima2bV30Backend.defaultModelFile, "oneObsessionAnima_v30.safetensors");
   assert.equal(anima2bV30Backend.capabilities.modes.multi, false);
@@ -821,7 +821,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制正负向�
   const neg = String(single.graph["8"]?.inputs.text);
   assert.equal(
     pos,
-    "masterpiece, best quality, amazing quality, absurdres, highres, score_7, score_8, score_9, 1girl, solo, beach, white bikini",
+    "1girl, solo, beach, white bikini, masterpiece, best quality, amazing quality, absurdres, highres, score_7, score_8, score_9",
   );
   assert.equal(
     neg,
