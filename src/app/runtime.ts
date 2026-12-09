@@ -145,6 +145,8 @@ import { createNewsJob, type NewsJob } from "../external/news-job.ts";
 import { createNewsFreeze, NewsFrozenError, splitNewsBurst } from "../external/news-freeze.ts";
 import { createNewsRunStore, isCompleteNewsRun, newsRunKeyOf, type NewsRunStore } from "../external/news-runs.ts";
 
+import { createMemoryPublicizer } from "../memory/approval.ts";
+import { createWeeklyModule } from "../records/weekly.ts";
 import { createRuntimeRegistry } from "./module.ts";
 import {
   anyAdapterConnected,
@@ -1412,57 +1414,11 @@ async function submitShardRound(chatKey: string, items: readonly EngageShardItem
     if (preRegistered) inFlight.release(conv.id, "ambient");
   }
 }
-/**
- * 公共批准的前置步（AI 脱敏）：私聊 `/记忆 同意 <id> 公共` 在 applyPatch 之前，把待审
- * patch 的文本字段（facts/lore/cards 的 text；subject/keys/结构不动）交给便宜模型按
- * prompt/memory-publicize.md 改写——去掉指向来源群的身份信息，让表述在该人格任何会话
- * 都成立。模型与压缩抽取同源（memoryModel 链：compact.memoryModel ?? 主模型；现配置
- * 未配 memoryModel，实际与抽取同落主模型）。改写输出在 memory.ts 里重过机械过滤并
- * 强制结构同构。公共化只在内存准备，不写回待审；最终事务重新解析 selector 并核对
- * 原始 patch fingerprint，再直接应用改写后的 patch。等待期间若子项已被另一请求批准，
- * fingerprint 变化即 conflict，旧快照不会复活子项或串到另一轨道。失败 fail closed。
- * 日志只带 selector 与结果状态，不打印内容。
- */
-async function publicizePendingForApproval(
-  selector: string,
-): Promise<{ status: "ok"; preparation: MemoryApprovalPreparation } | { status: "missing" | "failed" }> {
-  const views = await fish.pendingMemories();
-  const found = views
-    .flatMap((view) => view.entries.map((entry) => ({ persona: view.persona, entry })))
-    .map((item) => ({ ...item, selection: findPendingSelection([item.entry], selector) }))
-    .find((item) => item.selection !== undefined);
-  if (!found?.selection) return { status: "missing" };
-  const original = found.selection.patch;
-  const result = await publicizePatch(original, {
-    template: fish.prompts.memoryPublicize,
-    complete: async (prompt, signal) => {
-      const model = models.getModel(mainModel.provider, mainModel.modelId);
-      if (!model) throw new Error(`model_not_found:${mainModel.provider}/${mainModel.modelId}`);
-      const message = await models.streamSimple(
-        model,
-        { messages: [{ role: "user", content: prompt }] },
-        signal ? { signal } : undefined,
-      ).result();
-      return message.content
-        .filter((block): block is { type: "text"; text: string } => block.type === "text")
-        .map((block) => block.text)
-        .join("\n");
-    },
-  });
-  if (result.status === "failed") {
-    console.log(`[鱼缸] 记忆公共化脱敏 ${selector} failed ${result.reason}`);
-    return { status: "failed" };
-  }
-  console.log(`[鱼缸] 记忆公共化脱敏 ${selector} ok`);
-  return {
-    status: "ok",
-    preparation: {
-      selector,
-      expectedFingerprint: fingerprintPatch(original),
-      approvedPatch: result.patch,
-    },
-  };
-}
+const publicizePendingForApproval = createMemoryPublicizer({
+  getFish,
+  models,
+  mainModel,
+});
 
 // drainLoop / drainableConversationIds 已收口至 src/app/state.ts
 
@@ -1706,58 +1662,15 @@ const gate = createGate({
   groupsByPlatform,
 });
 
-const MEDIA_TTL_MS = 7 * 86_400_000;
-const MEDIA_CLEANUP_INTERVAL_MS = 24 * 60 * 60_000;
-let weeklyTimer: ReturnType<typeof setInterval> | undefined;
-let mediaCleanupTimer: ReturnType<typeof setInterval> | undefined;
-let weeklyInProgress = false;
-
-/** 群周报：周日 21:00–23:59 窗口内私聊发给主人一次，var/weekly.json 记住发过的周防止重发。 */
-function startWeekly(): void {
-  const weeklyPath = join(HOME, "weekly.json");
-  const weekOf = (t: number) => {
-    const d = new Date(t);
-    const day = (d.getDay() + 6) % 7; // 周一为 0
-    return localDay(t - day * 86_400_000);
-  };
-  if (weeklyTimer) clearInterval(weeklyTimer);
-  weeklyTimer = setInterval(() => {
-    if (weeklyInProgress) return;
-    weeklyInProgress = true;
-    void (async () => {
-      try {
-        const now = Date.now();
-        const d = new Date(now);
-        if (d.getDay() !== 0 || d.getHours() < 21) return;
-        const week = weekOf(now);
-        const rawDone = readJsonSafe<unknown[]>(weeklyPath, [], (v): v is unknown[] => Array.isArray(v));
-        const done = new Set(rawDone.filter((item): item is string => typeof item === "string"));
-        // 周报本期仅 QQ：发到 QQ 主人私聊（MASTER_QQ），统计指定 QQ 群
-        const qqMaster = normalizeMasters(masters).qq;
-        if (!qqMaster) return;
-        const chatKey = formatChatKey("qq", "private", qqMaster);
-        if (done.has(`${chatKey}:${week}`)) return;
-        const weeklyGroupId = fishConfig().config.weeklyGroupId ?? "";
-        if (!weeklyGroupId) return;
-        const groupKey = formatChatKey("qq", "group", weeklyGroupId);
-        const stats = await weeklyStatsAsync(join(HOME, "chatlog"), groupKey, now);
-        if (!stats) return;
-        const conv = await fish.group(chatKey);
-        for (const line of renderWeekly(stats)) {
-          await fish.enqueue(conv.id, { items: [line], at: now, key: `weekly:${week}:${line.slice(0, 8)}` });
-        }
-        done.add(`${chatKey}:${week}`);
-        writeJsonAtomic(weeklyPath, [...done].slice(-200));
-        await drainLoop();
-      } finally {
-        weeklyInProgress = false;
-      }
-    })().catch((error: unknown) => {
-      console.error("[鱼缸] 周报发送失败", error instanceof Error ? error.message : error);
-    });
-  }, 30_000);
-  weeklyTimer.unref?.();
-}
+const weeklyModule = createWeeklyModule({
+  homeDir: HOME,
+  mediaRoot: config.mediaRoot,
+  masters,
+  getWeeklyGroupId: () => fishConfig().config.weeklyGroupId,
+  getFish,
+  drainLoop,
+});
+runtimeRegistry.register(weeklyModule);
 
 // 每个群的最近流水：背景栏与连续发言都从这里取。
 // 流水带 userId / messageId / arrivalSeq：入站补充（查名片/下头像/拉合集）是异步的，
@@ -2251,27 +2164,13 @@ export function printBanner(): void {
 
 /** 开窗状态机 + 周报：都在 OneBot 连上之前起，与迁移前的模块加载时点一致。 */
 export function startEngage(): void {
-  startWeekly();
-  if (mediaCleanupTimer) clearInterval(mediaCleanupTimer);
-  mediaCleanupTimer = setInterval(() => {
-    void cleanupExpiredMedia(config.mediaRoot, MEDIA_TTL_MS).catch((error: unknown) => {
-      console.error("[鱼缸] 过期媒体清理失败", error instanceof Error ? error.message : error);
-    });
-  }, MEDIA_CLEANUP_INTERVAL_MS);
-  mediaCleanupTimer.unref?.();
+  void weeklyModule.onStart?.();
   // 开窗循环开始跳：每个 GROUPS 群从 closed 零计时起相位
   engageNext.start();
 }
 
 export function stopEngage(): void {
-  if (weeklyTimer) {
-    clearInterval(weeklyTimer);
-    weeklyTimer = undefined;
-  }
-  if (mediaCleanupTimer) {
-    clearInterval(mediaCleanupTimer);
-    mediaCleanupTimer = undefined;
-  }
+  void weeklyModule.onStop?.();
   // 先停开窗循环：退出后不再触发相位迁移回调
   engageNext.stop();
 }

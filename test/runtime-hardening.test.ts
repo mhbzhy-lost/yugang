@@ -343,8 +343,9 @@ test("源码回归守卫：零 spawnSync 图像模块、runtime 竞态与泄露�
   const sessionsSrc = readFileSync(join(ROOT, "src/app/sessions.ts"), "utf8");
   assert.match(stateSrc, /shouldDownloadMedia\s*:/, "OneBot 必须注入 shouldDownloadMedia");
   assert.match(stateSrc, /onReconnect\s*:/, "OneBot 必须注入 onReconnect");
-  assert.match(rt, /weeklyStatsAsync\(/, "周报必须改用 weeklyStatsAsync");
-  assert.match(rt, /cleanupExpiredMedia\(/, "必须接入 cleanupExpiredMedia 定时清理");
+  const weeklySrc = readFileSync(join(ROOT, "src/records/weekly.ts"), "utf8");
+  assert.match(weeklySrc, /weeklyStatsAsync\(/, "周报必须改用 weeklyStatsAsync");
+  assert.match(weeklySrc, /cleanupExpiredMedia\(/, "必须接入 cleanupExpiredMedia 定时清理");
   assert.match(sessionsSrc, /conversationLoading/, "conversationFor 必须使用 conversationLoading 单飞防重");
   // /压缩 已迁入 src/commands/admin.ts（runtime.ts 只做懒依赖装配）；遇忙仍必须复用 busy_reply 拒绝
   const admin = readFileSync(join(ROOT, "src/commands/admin.ts"), "utf8");
