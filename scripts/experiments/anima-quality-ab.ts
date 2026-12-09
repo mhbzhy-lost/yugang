@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { DATA_HOME } from "../../src/paths.ts";
 import { execGraph, type Graph } from "../../src/tools/draw/engine.ts";
 import { anima38bBackend } from "../../src/tools/draw/backends/anima3.8b/index.ts";
-import { resolveDrawModelByFile } from "../../src/tools/draw/models.ts";
 
 export interface QualityAbOptions {
   readonly prompt: string;
@@ -38,7 +37,6 @@ export function buildQualityAbGraphs(opts: QualityAbOptions): QualityAbPair {
   const height = opts.height ?? 1216;
   const hd = opts.hd === true;
   const modelFile = opts.modelFile ?? anima38bBackend.defaultModelFile;
-  const promptProfile = resolveDrawModelByFile(modelFile)?.promptProfile;
 
   const built = anima38bBackend.buildGraph({
     mode: "single",
@@ -49,7 +47,6 @@ export function buildQualityAbGraphs(opts: QualityAbOptions): QualityAbPair {
     hd,
     seed: opts.seed,
     modelFile,
-    ...(promptProfile ? { promptProfile } : {}),
   });
 
   const candidate = structuredClone(built.graph);

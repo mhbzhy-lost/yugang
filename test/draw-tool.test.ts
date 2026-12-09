@@ -938,27 +938,24 @@ test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨�
   );
 });
 
-test("省略 args.model 走默认 drawBackend 时仍按 resolvedModelFile 反查透传 promptProfile", async () => {
+test("省略 args.model 走默认 drawBackend 时直接由后端显式 JSON 产出默认正负向词", async () => {
   const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
   const prompts = loadPrompts(join(ROOT, "prompt"));
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
-  const captured: Array<{ modelFile?: string; promptProfile?: unknown }> = [];
-  const spyBackend = {
-    ...anima38bBackend,
-    buildGraph(req: Parameters<typeof anima38bBackend.buildGraph>[0]) {
-      captured.push({ modelFile: req.modelFile, promptProfile: req.promptProfile });
-      return anima38bBackend.buildGraph(req);
-    },
-  };
+  const capturedGraphs: Array<Record<string, { inputs: Record<string, unknown> }>> = [];
   const tool = createDrawTool(manifests.get("draw")!, {
     prompts,
     mediaRoot: WORK,
     comfyUrl: "http://127.0.0.1:18191/",
     drawBackend: () => "anima3.8b",
-    drawBackends: new Map([["anima3.8b", spyBackend]]),
-    drawPlan: makeJsonPlan(prompts, () => "anima3.8b", new Map([["anima3.8b", spyBackend]])),
-    drawExec: async (_url, _graph, opts) => { opts.onSubmitted(); return PNG; },
+    drawBackends: new Map([["anima3.8b", anima38bBackend]]),
+    drawPlan: makeJsonPlan(prompts, () => "anima3.8b", new Map([["anima3.8b", anima38bBackend]])),
+    drawExec: async (_url, graph, opts) => {
+      capturedGraphs.push(graph);
+      opts.onSubmitted();
+      return PNG;
+    },
     react: () => {},
   });
   const api = {
@@ -968,10 +965,13 @@ test("省略 args.model 走默认 drawBackend 时仍按 resolvedModelFile 反查
     commit: async () => {},
   } as never;
   await tool.execute(legacy({ prompt: "smile", fast: true }) as never, api, {} as never);
-  assert.equal(captured.length, 1);
-  assert.equal(captured[0]!.modelFile, "DeltaMix 3.8B V8.safetensors");
-  const { resolveDrawModel } = await import("../src/tools/draw/models.ts");
-  assert.deepEqual(captured[0]!.promptProfile, resolveDrawModel("DeltaMix 3.8B V8")?.promptProfile);
+  assert.equal(capturedGraphs.length, 1);
+  assert.equal(capturedGraphs[0]!["1"]?.inputs.unet_name, "DeltaMix 3.8B V8.safetensors");
+  assert.equal(
+    capturedGraphs[0]!["4"]?.inputs.text,
+    "smile, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+  );
+  assert.ok(String(capturedGraphs[0]!["5"]?.inputs.text).includes("bad hands"));
 });
 
 test("端到端：fauxProvider 扮演 drawer，instruction → planCloudDraw → 出图落盘 → 写入含 genRef 的增量历史", async () => {

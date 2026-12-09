@@ -28,60 +28,42 @@ test("内置 8 个底模全部可解析且精确映射到各自专属后端与�
   assert.equal(v8?.backendId, "anima3.8b");
   assert.equal(v8?.file, "DeltaMix 3.8B V8.safetensors");
   assert.equal(v8?.label, "DeltaMix 3.8B V8");
-  assert.deepEqual(v8?.promptProfile, {
-    qualityPrefix: "",
-    styleSuffix: "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
-    negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early",
-    stripScoreTags: false,
-  });
   assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.key, "DeltaMix 3.8B V8");
-  assert.equal(DRAW_MODEL_KEYS[0], "DeltaMix 3.8B V8", "默认底模必须为 V8");
   assert.deepEqual(resolveDrawModel("Anima DeltaMix 2.9B V8"), {
     key: "Anima DeltaMix 2.9B V8",
     backendId: "anima2.9b",
     file: "2.9V8.safetensors",
     label: "Anima DeltaMix 2.9B V8",
-    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("MiaoMiao_Anima_LH3D2.9B_1.0"), {
     key: "MiaoMiao_Anima_LH3D2.9B_1.0",
     backendId: "miaomiao-2.9b",
     file: "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors",
     label: "MiaoMiao 3D Anima 2.9B",
-    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("NovaAnimeAMV70"), {
     key: "NovaAnimeAMV70",
     backendId: "nova-2.9b",
     file: "NovaAnimeAMV70.safetensors",
     label: "Nova Anime AM v7.0 (2.9B)",
-    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("HoocH_Hentai_v20"), {
     key: "HoocH_Hentai_v20",
     backendId: "hooch-2.9b",
     file: "HoocH_Hentai_v20.safetensors",
     label: "Hooch Anima v2.0 (2.9B)",
-    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("oneObsessionAnima_v40"), {
     key: "oneObsessionAnima_v40",
     backendId: "anima2b",
     file: "oneObsessionAnima_v40.safetensors",
     label: "OneObsession Anima 2B",
-    promptProfile: { stripScoreTags: false },
   });
   assert.deepEqual(resolveDrawModel("oneObsessionAnima_v30"), {
     key: "oneObsessionAnima_v30",
     backendId: "anima2b-v30",
     file: "oneObsessionAnima_v30.safetensors",
     label: "OneObsession Anima 2B v3.0",
-    promptProfile: {
-      qualityPrefix: "masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, new, newest, score_9, score_8, score_7",
-      styleSuffix: "",
-      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, lowres, blurry, jpeg artifacts, artist name, censor, old, oldest, early, shiny skin",
-      stripScoreTags: false,
-    },
   });
   assert.deepEqual(resolveDrawModel("Krea 2 Anime-tuned"), {
     key: "Krea 2 Anime-tuned",

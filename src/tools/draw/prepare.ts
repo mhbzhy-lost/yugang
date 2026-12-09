@@ -12,11 +12,10 @@ import type {
   DrawMultiLayout,
   DrawMultiPart,
   DrawMultiPlacement,
-  DrawPromptProfile,
   DrawRatio,
   DrawRoleInput,
 } from "./backends/types.ts";
-import { resolveDrawModel, resolveDrawModelByFile } from "./models.ts";
+import { resolveDrawModel } from "./models.ts";
 
 export interface DrawArgs {
   prompt: string;
@@ -68,7 +67,6 @@ export interface ResolvedDrawRequest {
   readonly height: number;
   readonly hd: boolean;
   readonly resolvedModelFile?: string;
-  readonly promptProfile?: DrawPromptProfile;
   readonly role?: DrawRoleInput;
   readonly style?: DrawLoraRef;
   readonly parts?: readonly DrawMultiPart[];
@@ -190,13 +188,11 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
 
   let backendId: string;
   let modelFile: string | undefined;
-  let resolvedSpec: ReturnType<typeof resolveDrawModel>;
   if (args.model !== undefined) {
     const spec = resolveDrawModel(args.model);
     if (!spec) {
       throw new Error(renderTemplate(messages["draw_model_unknown"] ?? "{{key}}", { key: args.model }));
     }
-    resolvedSpec = spec;
     backendId = spec.backendId;
     modelFile = spec.file;
   } else {
@@ -216,7 +212,6 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   }
 
   const resolvedModelFile = modelFile ?? backend.defaultModelFile;
-  const promptProfile = (resolvedSpec ?? resolveDrawModelByFile(resolvedModelFile))?.promptProfile;
 
   const mode: DrawMode = args.characters !== undefined ? "multi" : args.ref !== undefined ? "ref" : args.fast === true ? "fast" : "single";
   const isFast = args.fast === true;
@@ -289,7 +284,6 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
     height,
     hd: args.hd === true,
     ...(resolvedModelFile ? { resolvedModelFile } : {}),
-    ...(promptProfile ? { promptProfile } : {}),
     ...(role ? { role } : {}),
     ...(style ? { style } : {}),
     ...(parts ? { parts } : {}),
@@ -321,6 +315,5 @@ export function buildDrawGraph(resolved: ResolvedDrawRequest, runtime: BuildDraw
     ...(runtime.bypass !== undefined ? { bypass: runtime.bypass } : {}),
     ...(runtime.pbypass !== undefined ? { pbypass: runtime.pbypass } : {}),
     ...(runtime.nbypass !== undefined ? { nbypass: runtime.nbypass } : {}),
-    ...(resolved.promptProfile ? { promptProfile: resolved.promptProfile } : {}),
   });
 }
