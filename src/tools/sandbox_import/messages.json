@@ -1,0 +1,12 @@
+{
+  "sandbox_import_unavailable": "沙盒服务当前不可用，暂时不能导入文件",
+  "sandbox_import_source": "source 必须是非空的外部文件路径",
+  "sandbox_import_dest": "dest 必须是沙盒工作区内不以 . 开头、不含 .. 的相对路径",
+  "sandbox_import_blocked": "这个文件不允许导入沙盒",
+  "sandbox_import_missing": "要导入的外部文件不存在或不可读",
+  "sandbox_import_not_file": "要导入的来源不是普通文件",
+  "sandbox_import_too_big": "要导入的文件过大，超过沙盒单文件上限",
+  "sandbox_import_round_missing": "当前轮次不可用，无法导入文件",
+  "sandbox_import_used": "这一轮沙盒文件操作次数已达上限，先整理已有结果吧",
+  "sandbox_import_failed": "导入沙盒文件失败"
+}
