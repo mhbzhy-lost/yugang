@@ -33,7 +33,7 @@ const SPECS: readonly DrawModelSpec[] = [
     promptProfile: {
       qualityPrefix: "",
       styleSuffix: "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
-      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early, mature female, mother, grandmother",
+      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early",
       stripScoreTags: false,
     },
   },
