@@ -33,7 +33,7 @@
   "8": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "worst quality, low quality, score_1, score_2, score_3, lowres, blurry, jpeg artifacts, artist name, censor, old, oldest, early, shiny skin, backlighting, pubic hair, monochrome",
+      "text": "worst quality, low quality, score_1, score_2, score_3, old, early, shiny skin, pubic hair, monochrome",
       "clip": [
         "2",
         0
@@ -154,7 +154,7 @@
   "26": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "worst quality, low quality, score_1, score_2, score_3, lowres, blurry, jpeg artifacts, artist name, censor, old, oldest, early, shiny skin, backlighting, pubic hair, monochrome",
+      "text": "worst quality, low quality, score_1, score_2, score_3, old, early, shiny skin, pubic hair, monochrome",
       "clip": [
         "2",
         0
