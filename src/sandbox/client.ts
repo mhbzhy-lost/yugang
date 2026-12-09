@@ -178,7 +178,7 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
     }
   }
 
-  /** 非 2xx 响应：读取错误体并映射为 SandboxClientError（429 busy / 400·413 bad_request / 其余 http_error）。 */
+  /** 非 2xx 响应：读取错误体并映射为 SandboxClientError（429 busy / 400·413 bad_request / 其余 http_error）；消息先清洗脱敏再带出。 */
   async function toRemoteError(res: Response): Promise<SandboxClientError> {
     const rawText = await res.text();
     if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_TEXT_BYTES) {
@@ -196,7 +196,12 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
 
     const obj = isPlainObject(parsed) ? parsed : {};
     const remoteCode = typeof obj["error"] === "string" ? obj["error"] : undefined;
-    const msg = typeof obj["message"] === "string" ? obj["message"] : (remoteCode ?? `沙盒 HTTP ${res.status}`);
+    // sidecar 错误正文属于不可信外部文本：进 SandboxClientError（会拼进工具回执）之前先清洗 + 双遍脱敏
+    const msg = cleanAndRedact(
+      typeof obj["message"] === "string" ? obj["message"] : (remoteCode ?? `沙盒 HTTP ${res.status}`),
+      secrets,
+      500,
+    );
     if (res.status === 429) {
       return new SandboxClientError("busy", msg, { status: 429, remoteCode });
     }
@@ -250,6 +255,30 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
       return Math.min(declared + BINARY_RESPONSE_MARGIN_BYTES, ABSOLUTE_MAX_BINARY_BYTES);
     }
     return DEFAULT_MAX_BINARY_BYTES;
+  }
+
+  /**
+   * 分块读取二进制响应体：累计超过 limit 立即 cancel 读取器并抛错，不整包缓冲后才校验；
+   * 没有 body 的响应对象退回 arrayBuffer()。
+   */
+  async function readBodyBounded(res: Response, limit: number): Promise<Buffer> {
+    if (!res.body) return Buffer.from(await res.arrayBuffer());
+    const reader = res.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > limit) {
+        chunks.length = 0;
+        await reader.cancel().catch(() => {});
+        throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+    return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
   }
 
   /** x-sandbox-path 响应头缺失/非法/为空时回退为请求路径；合法值也只取清洗后的可读文本。 */
@@ -366,12 +395,16 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
       const limit = maxBinaryResponseBytes(res);
       const declaredLength = Number(res.headers.get("content-length"));
       if (declaredLength > limit) {
+        // 早退前先取消 body：不让连接上剩余的字节继续被缓冲
+        await res.body?.cancel().catch(() => {});
         throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
       }
       let data: Buffer;
       try {
-        data = Buffer.from(await res.arrayBuffer());
+        data = await readBodyBounded(res, limit);
       } catch (err) {
+        // 分块读取自己抛出的「超过大小上限」原样透传，不裹成「读取失败」
+        if (err instanceof SandboxClientError) throw err;
         if (signal?.aborted || isAbortError(err)) throw err;
         throw new SandboxClientError("invalid_response", "沙盒二进制响应读取失败", { status: res.status, cause: err });
       }

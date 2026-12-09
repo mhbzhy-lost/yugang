@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxLimits } from "../src/sandbox/types.ts";
@@ -389,5 +390,40 @@ test("resolveMaxImportBytes 对未声明 maxImportBytes 的旧策略回退 min(m
     );
   } finally {
     rmSync(workRoot, { recursive: true, force: true });
+  }
+});
+
+test("二进制读取在 open 阶段遇到 unix socket / 无权限文件等特殊文件按 bad_path 拒绝，不冒泡 500", async (t) => {
+  const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-openerr-"));
+  t.after(() => rmSync(workRoot, { recursive: true, force: true }));
+  const manager = new WorkspaceManager({ workRoot, limits: BINARY_LIMITS, isolateUid: false });
+  const ws = manager.ensureSession(SID_A);
+
+  // unix domain socket：open 报 ENXIO（Linux）或 EOPNOTSUPP（macOS 上甚至没有错误名）
+  const sockPath = join(ws.dir, "app.sock");
+  const server = createServer();
+  await new Promise<void>((ok, ko) => {
+    server.once("error", ko);
+    server.listen(sockPath, () => ok());
+  });
+  try {
+    assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: "app.sock" }, BINARY_LIMITS), isFsError("bad_path"));
+  } finally {
+    await new Promise<void>((ok) => server.close(() => ok()));
+  }
+
+  // 无读权限的普通文件：EACCES → bad_path（root 不受权限约束，跳过）
+  if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+    const locked = join(ws.dir, "locked.bin");
+    writeFileSync(locked, makePngLikeBytes(16));
+    chmodSync(locked, 0o000);
+    try {
+      assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: "locked.bin" }, BINARY_LIMITS), isFsError("bad_path"));
+    } finally {
+      chmodSync(locked, 0o600);
+    }
+    assert.ok(sandboxReadBinaryFile(ws.dir, { path: "locked.bin" }, BINARY_LIMITS).data.equals(makePngLikeBytes(16)));
+  } else {
+    t.diagnostic("以 root 运行，跳过 EACCES 用例");
   }
 });

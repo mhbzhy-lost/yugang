@@ -124,7 +124,7 @@ function isBinaryBuffer(buf: Buffer): boolean {
 /** 原子写：临时文件 + rename；data 为最终字节内容（文本由调用方先转 Buffer）。 */
 function atomicWriteFile(ws: SessionWorkspace, absPath: string, data: Buffer, manager: WorkspaceManager): number {
   const parent = dirname(absPath);
-  // 逐级建目录并对新目录对齐归属
+  // 逐级建目录并对新目录对齐归属；tmpfs 写满时建目录同样报 ENOSPC，须并入配额错误而非 500
   const relParent = relative(ws.dir, parent);
   if (relParent && relParent !== ".") {
     let cur = ws.dir;
@@ -137,7 +137,14 @@ function atomicWriteFile(ws: SessionWorkspace, absPath: string, data: Buffer, ma
         existed = false;
       }
       if (!existed) {
-        mkdirSync(cur, { mode: 0o700 });
+        try {
+          mkdirSync(cur, { mode: 0o700 });
+        } catch (err) {
+          if (isStorageExhaustedError(err)) {
+            throw new SandboxFsError("quota_exceeded", "沙盒临时存储空间不足，写入失败");
+          }
+          throw err;
+        }
         manager.alignOwnership(ws, cur);
       }
     }
@@ -268,6 +275,16 @@ export function sandboxWriteBinaryFile(
   return { path: relPath, bytes };
 }
 
+/** 路径在磁盘上存在但不是普通文件（socket / FIFO / 设备等）：用于给 open 阶段的无名错误按类型兜底。 */
+function isNonRegularOnDisk(absPath: string): boolean {
+  try {
+    const st = lstatSync(absPath);
+    return !st.isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 以 O_NOFOLLOW | O_NONBLOCK 打开并分块有界读取普通文件：
  *   • O_NOFOLLOW：最终分量在逐级校验之后被换成符号链接时打开失败（ELOOP → symlink_blocked）；
@@ -285,6 +302,23 @@ function readRegularFileBounded(absPath: string, relPath: string, maxBytes: numb
     }
     if (code === "ENOENT") {
       throw new SandboxFsError("not_found", `文件不存在：${relPath}`);
+    }
+    if (code === "EISDIR") {
+      throw new SandboxFsError("is_directory", `目标是目录而非文件：${relPath}`);
+    }
+    // 无读权限：按不可用的路径拒绝，不区分「存在但读不了」
+    if (code === "EACCES" || code === "EPERM") {
+      throw new SandboxFsError("bad_path", `只支持读取普通文件：${relPath}`);
+    }
+    // socket / 设备等特殊文件在 open 阶段报 ENXIO / EOPNOTSUPP（macOS 上甚至没有错误名）：按类型兜底，不冒泡 500
+    if (
+      code === "ENXIO" ||
+      code === "EOPNOTSUPP" ||
+      code === "ENOTSUP" ||
+      code === "ENOTTY" ||
+      isNonRegularOnDisk(absPath)
+    ) {
+      throw new SandboxFsError("bad_path", `只支持读取普通文件：${relPath}`);
     }
     throw err;
   }

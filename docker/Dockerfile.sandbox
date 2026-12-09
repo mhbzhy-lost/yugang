@@ -2,16 +2,17 @@
 #
 # 关键设计：
 #   • 复用与主鱼一致的固定 digest 基础镜像（node:26-slim），零构建步骤直跑 src/sandbox/server.ts
-#   • 镜像只装沙盒运行时（bash / python3 + venv(sympy, numpy, pillow, matplotlib) / bc / jq / gawk / sed / coreutils）
+#   • 镜像只装沙盒运行时（bash / python3 + venv(sympy, numpy, pillow, matplotlib) / bc / jq / gawk / sed / coreutils / 中文字体 fonts-wqy-zenhei）
 #   • 源码仅只读挂载 ./src/sandbox:/app/src/sandbox:ro，配置仅只读挂载 ./config/sandbox:/etc/sandbox:ro
 #   • 绝不挂载仓库根、./var 或 ./config，彻底物理隔离 .env / auth.json / fish.db
 #
 # digest 固定（与主 Dockerfile 同源，升级时改 digest）：
 FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
 
+# fonts-wqy-zenhei：matplotlib 默认无中文字体，不装的话沙盒里画的中文图表全是方块
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash python3 python3-venv bc jq gawk sed coreutils tzdata \
+      bash python3 python3-venv bc jq gawk sed coreutils tzdata fonts-wqy-zenhei \
  && rm -rf /var/lib/apt/lists/*
 
 # 数学与科学计算 venv：构建期自检 import sympy, numpy, PIL, matplotlib，保证容器启动即可用

@@ -317,3 +317,86 @@ test("只读 read/grep 遇 ECONNREFUSED 瞬时失败自动重试 1 次，exec �
   await assert.rejects(() => client.exec({ sessionId: SID, command: "printf 1" }));
   assert.equal(execAttempts, 1);
 });
+
+test("readBinary 分块读取：累计超封顶立即 cancel 读取器并判 invalid_response；content-length 预检早退前取消 body", async () => {
+  const makeClient = (fn: typeof fetch, extraSecrets?: string[]) =>
+    createSandboxClient({ baseUrl: "http://sandbox:8090", fetch: fn, retryDelayMs: 1, ...(extraSecrets ? { extraSecrets } : {}) });
+  const isClientError = (kind: string) => (err: unknown): boolean => err instanceof SandboxClientError && err.kind === kind;
+
+  // 服务端声明 4 字节，实际流式送来 300 KiB：不得整包缓冲后才校验
+  let readerCancelled = false;
+  let deliveredChunks = 0;
+  const streaming = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < 3; i++) controller.enqueue(new Uint8Array(100_000));
+    },
+    pull() {
+      deliveredChunks += 1;
+    },
+    cancel() {
+      readerCancelled = true;
+    },
+  });
+  await assert.rejects(
+    () =>
+      makeClient(async () => new Response(streaming, { status: 200, headers: { "x-sandbox-bytes": "4" } })).readBinary({
+        sessionId: SID,
+        path: "a.bin",
+      }),
+    isClientError("invalid_response"),
+  );
+  assert.equal(readerCancelled, true, "超限后必须 cancel 读取器");
+
+  // content-length 预检早退：必须先取消 body 再抛错
+  let bodyCancelled = false;
+  const precheckBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(4));
+    },
+    cancel() {
+      bodyCancelled = true;
+    },
+  });
+  await assert.rejects(
+    () =>
+      makeClient(
+        async () => new Response(precheckBody, { status: 200, headers: { "content-length": String(40 * 1024 * 1024) } }),
+      ).readBinary({ sessionId: SID, path: "a.bin" }),
+    isClientError("invalid_response"),
+  );
+  assert.equal(bodyCancelled, true, "content-length 预检早退前必须取消 body");
+
+  // 正常分块读取：多块按序拼接，字节一致
+  const multi = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([1, 2]));
+      controller.enqueue(new Uint8Array([3]));
+      controller.enqueue(new Uint8Array([4, 5, 6]));
+      controller.close();
+    },
+  });
+  const ok = await makeClient(async () => new Response(multi, { status: 200 })).readBinary({ sessionId: SID, path: "dir/a.bin" });
+  assert.equal(ok.data.toString("hex"), "010203040506");
+  assert.equal(ok.bytes, 6);
+  void deliveredChunks;
+});
+
+test("非 2xx 响应里的 sidecar 错误消息先清洗脱敏再进 SandboxClientError", async () => {
+  const secret = "sk-LEAKME1234567890abcd";
+  const client = createSandboxClient({
+    baseUrl: "http://sandbox:8090",
+    fetch: async () =>
+      new Response(JSON.stringify({ error: "bad_path", message: `拒绝 ${secret} /hosts/secret\u0007` }), { status: 400 }),
+    retryDelayMs: 1,
+    extraSecrets: [secret],
+  });
+  for (const call of [() => client.readBinary({ sessionId: SID, path: "a.bin" }), () => client.writeBinary({ sessionId: SID, path: "a.bin", data: Buffer.alloc(1) })]) {
+    await assert.rejects(call, (err: unknown) => {
+      assert.ok(err instanceof SandboxClientError);
+      assert.equal(err.remoteCode, "bad_path");
+      assert.ok(!err.message.includes(secret), `错误消息不得携带密钥：${err.message}`);
+      assert.ok(!err.message.includes("\u0007"), "错误消息须经清洗");
+      return true;
+    });
+  }
+});

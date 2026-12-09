@@ -14,6 +14,7 @@ test("docker/Dockerfile.sandbox 固定 digest 且内置 venv sympy/numpy/pillow/
   assert.match(dockerfile, /pillow/, "必须安装 pillow（PIL，供沙盒内处理导入的图片）");
   assert.match(dockerfile, /matplotlib/, "必须安装 matplotlib（供沙盒内绘图并经 sandbox_export 导出）");
   assert.match(dockerfile, /import sympy,\s*numpy,\s*PIL,\s*matplotlib/, "镜像构建必须自检 import sympy, numpy, PIL, matplotlib");
+  assert.match(dockerfile, /fonts-wqy-zenhei/, "必须安装中文字体 fonts-wqy-zenhei（否则 matplotlib 中文图表渲染为方块）");
   assert.match(dockerfile, /\/app\/src\/sandbox\/server\.ts/, "入口必须运行 /app/src/sandbox/server.ts");
 });
 

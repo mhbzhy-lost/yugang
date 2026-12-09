@@ -55,46 +55,77 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+type BodyListeners = { data: (chunk: Buffer) => void; end: () => void; error: (err: Error) => void };
+
+/**
+ * 放弃一个已判超限的请求体：清空已累计的分块、解绑监听并把流切回流动模式排空，
+ * 连接由响应侧的 Connection: close 收口——被拒绝的慢速上传不得继续占着内存与在途槽位。
+ */
+function abandonBody(req: IncomingMessage, listeners: BodyListeners): void {
+  req.removeListener("data", listeners.data);
+  req.removeListener("end", listeners.end);
+  req.removeListener("error", listeners.error);
+  req.resume();
+}
+
+/** Content-Length 预检：声明值已超限就不等 body，立即按超限处理（返回 true 表示已拒绝）。 */
+function declaredTooLarge(req: IncomingMessage, maxBytes: number): boolean {
+  const declared = Number(req.headers["content-length"]);
+  return Number.isFinite(declared) && declared > maxBytes;
+}
+
 async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Record<string, unknown>> {
   return await new Promise<Record<string, unknown>>((resolveBody, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
 
-    req.on("data", (chunk: Buffer) => {
-      if (settled) return;
-      total += chunk.byteLength;
-      if (total > maxBytes) {
+    const listeners: BodyListeners = {
+      data: (chunk) => {
+        if (settled) return;
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          settled = true;
+          chunks.length = 0;
+          abandonBody(req, listeners);
+          reject(new BodyTooLargeError());
+          return;
+        }
+        chunks.push(chunk);
+      },
+      end: () => {
+        if (settled) return;
         settled = true;
-        reject(new BodyTooLargeError());
-        return;
-      }
-      chunks.push(chunk);
-    });
+        const text = Buffer.concat(chunks).toString("utf8");
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          reject(new BadJsonError("请求体不是合法 JSON"));
+          return;
+        }
+        if (!isPlainObject(parsed)) {
+          reject(new BadJsonError("请求体必须是 JSON 对象"));
+          return;
+        }
+        resolveBody(parsed);
+      },
+      error: (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      },
+    };
+    req.on("data", listeners.data);
+    req.on("end", listeners.end);
+    req.on("error", listeners.error);
 
-    req.on("end", () => {
-      if (settled) return;
+    if (declaredTooLarge(req, maxBytes)) {
       settled = true;
-      const text = Buffer.concat(chunks).toString("utf8");
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        reject(new BadJsonError("请求体不是合法 JSON"));
-        return;
-      }
-      if (!isPlainObject(parsed)) {
-        reject(new BadJsonError("请求体必须是 JSON 对象"));
-        return;
-      }
-      resolveBody(parsed);
-    });
-
-    req.on("error", (err) => {
-      if (settled) return;
-      settled = true;
-      reject(err);
-    });
+      chunks.length = 0;
+      abandonBody(req, listeners);
+      reject(new BodyTooLargeError());
+    }
   });
 }
 
@@ -102,7 +133,7 @@ async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Rec
  * 读取原生二进制请求体（application/octet-stream）：
  *   • 先按 Content-Length 预检，超限立即以 413 拒绝，不等客户端传完；
  *   • 再按块累计封顶，chunked 传输同样受 maxBytes 约束；
- *   • 无论是否超限都保持监听以排空连接，避免半开请求堆积。
+ *   • 一旦超限立即丢弃已累计分块、解绑监听并排空，配合 413 的 Connection: close 收口连接。
  */
 function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   return new Promise<Buffer>((resolveBody, reject) => {
@@ -110,32 +141,38 @@ function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer>
     let total = 0;
     let settled = false;
 
-    req.on("data", (chunk: Buffer) => {
-      if (settled) return;
-      total += chunk.byteLength;
-      if (total > maxBytes) {
+    const listeners: BodyListeners = {
+      data: (chunk) => {
+        if (settled) return;
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          settled = true;
+          chunks.length = 0;
+          abandonBody(req, listeners);
+          reject(new BodyTooLargeError());
+          return;
+        }
+        chunks.push(chunk);
+      },
+      end: () => {
+        if (settled) return;
         settled = true;
-        reject(new BodyTooLargeError());
-        return;
-      }
-      chunks.push(chunk);
-    });
+        resolveBody(Buffer.concat(chunks, total));
+      },
+      error: (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      },
+    };
+    req.on("data", listeners.data);
+    req.on("end", listeners.end);
+    req.on("error", listeners.error);
 
-    req.on("end", () => {
-      if (settled) return;
+    if (declaredTooLarge(req, maxBytes)) {
       settled = true;
-      resolveBody(Buffer.concat(chunks, total));
-    });
-
-    req.on("error", (err) => {
-      if (settled) return;
-      settled = true;
-      reject(err);
-    });
-
-    const declared = Number(req.headers["content-length"]);
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      settled = true;
+      chunks.length = 0;
+      abandonBody(req, listeners);
       reject(new BodyTooLargeError());
     }
   });
@@ -431,6 +468,9 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
       sendJson(res, 404, { error: "not_found" });
     } catch (err) {
       if (err instanceof BodyTooLargeError) {
+        // 被拒绝的超限上传不再复用这条连接：响应后即关闭，客户端残余的上传数据随之丢弃
+        //（仍在流式上传的客户端可能在拿到 413 前就被重置连接——拒绝本身不依赖它读到响应）
+        res.setHeader("connection", "close");
         sendJson(res, 413, { error: "payload_too_large", message: err.message });
         return;
       }

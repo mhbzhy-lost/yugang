@@ -5,7 +5,8 @@
  * 安全基线：
  *   • `path` 只做结构校验（非空相对路径），真正的路径围栏 / 符号链接 / 单文件上限由 sidecar 裁定；
  *   • 导出文件名只接受 `SAFE_EXPORT_NAME_RE`（字母数字开头，仅含 `._-`），并加时间戳 + 随机前缀防撞车与覆盖；
- *   • 宿主侧再按 MAX_SANDBOX_EXPORT_BYTES 封顶一次，超限不落盘；落盘走临时文件 + rename 的原子写。
+ *   • 宿主侧再按 MAX_SANDBOX_EXPORT_BYTES（与 policy.ts 硬上限对齐的 64 MiB 安全封顶）兜底一次，超限不落盘；
+ *     单文件大小的事实源是 sidecar 的 limits.maxImportBytes（缺省 16 MiB，可配到 64 MiB）；落盘走临时文件 + rename 的原子写。
  */
 import { randomBytes } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -13,11 +14,16 @@ import { basename, isAbsolute, join } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SandboxClientError } from "../../sandbox/client.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import { acquireSandboxRoundSlot, resolveSandboxClient, sandboxSessionIdOf } from "../sandbox-shared.ts";
+import {
+  SANDBOX_MAX_TRANSFER_BYTES,
+  acquireSandboxRoundSlot,
+  resolveSandboxClient,
+  sandboxSessionIdOf,
+} from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
-/** 与沙盒缺省 maxImportBytes 一致的宿主侧封顶：sidecar 策略若被放宽，宿主也不接收超过 16 MiB 的导出。 */
-export const MAX_SANDBOX_EXPORT_BYTES = 16 * 1024 * 1024;
+/** 宿主侧单文件安全封顶：与 policy.ts 的 maxWorkspaceBytes 硬上限 64 MiB 对齐；真正的单文件上限由 sidecar 的 limits.maxImportBytes 裁定。 */
+export const MAX_SANDBOX_EXPORT_BYTES = SANDBOX_MAX_TRANSFER_BYTES;
 /** 导出文件名：字母或数字开头，仅字母数字与 `._-`，最长 96 字符（不含随机前缀）。 */
 export const SAFE_EXPORT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/;
 /** 媒体根下的导出目录（相对媒体根），回执给出的就是 `sandbox/<文件名>`。 */
@@ -118,6 +124,7 @@ export function createSandboxExportTool(manifest: ToolManifest, deps: ToolPackag
         throw err;
       }
 
+      // sidecar 已按 maxImportBytes 裁定；这里只做宿主侧兜底（防 OOM / 被篡改的 sidecar）
       if (res.data.byteLength > MAX_SANDBOX_EXPORT_BYTES) {
         slot.settle(false);
         throw new Error(deps.prompts.messages["sandbox_export_too_big"] ?? "沙盒里的这个文件过大");

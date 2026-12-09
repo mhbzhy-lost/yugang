@@ -392,6 +392,8 @@ test("原生二进制流端点：64KiB 二进制 write-binary → read-binary �
     body: oversized,
   });
   assert.equal(tooLarge.status, 413);
+  // 超限拒绝必须随响应关闭连接：不让客户端继续往一条已被拒绝的连接上灌数据
+  assert.equal(tooLarge.headers.get("connection"), "close");
   assert.equal(((await tooLarge.json()) as { error: string }).error, "payload_too_large");
   await assert.rejects(
     () => client.writeBinary({ sessionId: SID_A, path: "over.bin", data: oversized }),
@@ -482,4 +484,58 @@ test("二进制端点在途并发受 maxConcurrent 封顶：满载时 429 sandbo
   });
   assert.equal(after.status, 200);
   assert.equal(Number(after.headers.get("x-sandbox-bytes")), 4096);
+});
+
+test("二进制体超限（chunked 慢流）：累计超限立即拒绝并收口连接（413 + close 或直接切断），槽位随即释放且不落盘", async (t) => {
+  const { baseUrl } = await startTestServer(t, { maxConcurrent: 1 });
+  // 无 content-length 的流式上传：服务端必须按块累计，超过 1 MiB 即刻拒绝，不等客户端传完
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+    },
+  });
+  const slow = fetch(`${baseUrl}/fs/write-binary?sessionId=${SID_A}&path=${encodeURIComponent("slow/over.bin")}`, {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    body,
+    duplex: "half",
+  } as RequestInit);
+  const half = new Uint8Array(512 * 1024);
+  streamController!.enqueue(half);
+  streamController!.enqueue(half);
+  streamController!.enqueue(half);
+  // 服务端拒绝后带 Connection: close 收口：客户端要么拿到 413，要么（仍在流式上传时）被直接重置连接
+  let outcome: "413" | "reset";
+  try {
+    const res = await slow;
+    assert.equal(res.status, 413);
+    assert.equal(res.headers.get("connection"), "close");
+    assert.equal(((await res.json()) as { error: string }).error, "payload_too_large");
+    outcome = "413";
+  } catch (err) {
+    assert.match(String((err as { cause?: unknown }).cause ?? err), /ECONNRESET|EPIPE|other side closed|closed|fetch failed|aborted/i);
+    outcome = "reset";
+    t.diagnostic(`慢流上传被服务端直接切断（${String((err as { cause?: unknown }).cause ?? err)}）`);
+  }
+  try {
+    streamController!.close();
+  } catch {}
+  void outcome;
+
+  // 在途槽位已释放：后续二进制请求正常服务
+  const after = await fetch(`${baseUrl}/fs/write-binary?sessionId=${SID_A}&path=${encodeURIComponent("after.bin")}`, {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    body: Buffer.alloc(16),
+  });
+  assert.equal(after.status, 200);
+  // 超限的写入没有落盘
+  const check = await fetch(`${baseUrl}/fs/read-binary`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, path: "slow/over.bin" }),
+  });
+  assert.equal(check.status, 400);
+  assert.equal(((await check.json()) as { error: string }).error, "not_found");
 });

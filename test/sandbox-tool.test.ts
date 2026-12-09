@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,20 +15,27 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname as dirnameSync, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
-import { AUTH_PATH, DATA_HOME, MEDIA_ROOT, REPO_ROOT } from "../src/paths.ts";
+import { AUTH_PATH, BROWSER_MEDIA_ROOT, DATA_HOME, MEDIA_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { DEFAULT_LIMITS, validateMedia } from "../src/egress/policy.ts";
 import { SandboxClientError, type SandboxClient } from "../src/sandbox/client.ts";
 import type { SandboxReadBinaryRequest, SandboxWriteBinaryRequest } from "../src/sandbox/types.ts";
 import { inBrowserMedia, inMemeInbox } from "../src/tools/say-shared.ts";
 import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
-import { isBlockedImportPath, normalizeImportSource } from "../src/tools/sandbox_import/tool.ts";
+import {
+  isBlockedImportPath,
+  isBlockedImportPathWithRoots,
+  isValidImportDest,
+  normalizeImportSource,
+  type ImportPathRoots,
+} from "../src/tools/sandbox_import/tool.ts";
+import { SANDBOX_MAX_TRANSFER_BYTES } from "../src/tools/sandbox-shared.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -38,26 +47,30 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0
 const SANDBOX_TOOL_COUNT = 7;
 
 /**
- * 在 DATA_HOME 下放一个仅供沙盒导入封禁测试使用的探针文件（worktree 里 var/ 及其子目录可能不存在）。
- * 清理只删自己写的文件，再对自己创建过的子目录做非递归 rmdir（非空即失败），绝不触碰任何真实数据；
- * DATA_HOME 自身由 sweepDataHomeIfEmpty 在全部探针清理完之后再回收。
+ * 绝不允许测试写入或删除的真实数据文件名段（出现在任何探针路径里都是 bug）。
  */
-function plantDataHomeProbe(t: { after: (fn: () => void) => void }, relPath: string, content = "{}"): { file: string; dir: string } {
+const RESERVED_DATA_HOME_SEGMENTS: ReadonlySet<string> = new Set(["fish.db", "chatlog"]);
+
+/**
+ * 在 DATA_HOME 下放一个仅供沙盒导入封禁测试使用的探针文件。安全约束（审查 F-0cc80c1f1893）：
+ *   • 不接受任意相对路径：探针目录固定为 `<DATA_HOME>/.yg-import-probe-<pid>-<rand6>`，文件固定为 `probe.txt`，
+ *     结构上不可能写到 fish.db / chatlog 等真实数据；
+ *   • 文件以 flag: "wx" 排他创建，目标已存在即失败，绝不覆盖；
+ *   • 清理只删这次排他创建成功的那一个文件，再对自己创建过的目录做非递归 rmdir（非空即失败）。
+ */
+function plantDataHomeProbe(t: { after: (fn: () => void) => void }): { file: string; dir: string } {
   const createdDirs: string[] = [];
-  const file = join(DATA_HOME, relPath);
-  const dirSegments = join(relPath).split("/").slice(0, -1);
-  let dir = DATA_HOME;
-  try {
-    mkdirSync(dir);
-  } catch {}
-  for (const part of dirSegments) {
-    dir = join(dir, part);
+  const dir = join(DATA_HOME, `.yg-import-probe-${process.pid}-${randomBytes(3).toString("hex")}`);
+  const file = join(dir, "probe.txt");
+  for (const segment of [DATA_HOME, dir]) {
+    assert.equal(RESERVED_DATA_HOME_SEGMENTS.has(basename(segment)), false, "探针不得落在真实数据文件名上");
     try {
-      mkdirSync(dir);
-      createdDirs.push(dir);
+      mkdirSync(segment);
+      createdDirs.push(segment);
     } catch {}
   }
-  writeFileSync(file, content);
+  // 排他创建：已存在（几乎不可能的随机撞名）就失败，绝不覆盖任何既有文件
+  writeFileSync(file, "{}", { flag: "wx" });
   t.after(() => {
     rmSync(file, { force: true });
     for (const created of createdDirs.reverse()) {
@@ -67,6 +80,25 @@ function plantDataHomeProbe(t: { after: (fn: () => void) => void }, relPath: str
     }
   });
   return { file, dir };
+}
+
+function lexicallyExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 只读探测真实数据文件是否存在（lstat，不读内容、不创建）。 */
+function dataHomeFileState(path: string): "missing" | { size: number; mtimeMs: number } {
+  try {
+    const st = lstatSync(path);
+    return { size: st.size, mtimeMs: st.mtimeMs };
+  } catch {
+    return "missing";
+  }
 }
 
 /** 在所有 plantDataHomeProbe 之后注册：探针都清完后回收空的 DATA_HOME（非递归，非空即保留）。 */
@@ -430,6 +462,13 @@ test("isBlockedImportPath 双侧小写折叠：封禁凭据/备份/伪文件系�
   writeFileSync(join(secretHome, "config", "auth.json"), "{}");
   symlinkSync(join(secretHome, ".env"), join(outside, "leaf-env.png"));
   symlinkSync(join(secretHome, "config"), join(outside, "cfgdir"));
+  // 媒体根内的出口围栏目录及其符号链接
+  mkdirSync(join(mediaRoot, "browser"), { recursive: true });
+  writeFileSync(join(mediaRoot, "browser", "shot.png"), PNG);
+  mkdirSync(join(mediaRoot, "meme-inbox"), { recursive: true });
+  writeFileSync(join(mediaRoot, "meme-inbox", "a.png"), PNG);
+  symlinkSync(join(mediaRoot, "meme-inbox", "a.png"), join(mediaRoot, "inbox-link.png"));
+  symlinkSync(join(mediaRoot, "browser"), join(mediaRoot, "bdir"));
 
   const blocked = [
     // 伪文件系统（大小写不敏感）
@@ -476,6 +515,15 @@ test("isBlockedImportPath 双侧小写折叠：封禁凭据/备份/伪文件系�
     // 符号链接：叶子与中间目录指向 .env / config/auth.json（realpath 侧封禁）
     join(outside, "leaf-env.png"),
     join(outside, "cfgdir", "auth.json"),
+    // 媒体根内的出口围栏目录：browser/（浏览器截屏）与 meme-inbox/（待收表情包），大小写不敏感，含符号链接
+    join(mediaRoot, "browser", "shot.png"),
+    join(mediaRoot, "Browser", "SHOT.PNG"),
+    join(mediaRoot, "meme-inbox", "a.png"),
+    join(mediaRoot, "MEME-INBOX", "a.png"),
+    join(mediaRoot, "inbox-link.png"),
+    join(mediaRoot, "bdir", "shot.png"),
+    BROWSER_MEDIA_ROOT,
+    join(BROWSER_MEDIA_ROOT, "shot.png"),
   ];
   for (const path of blocked) assert.equal(isBlockedImportPath(path, mediaRoot), true, `应封禁：${path}`);
 
@@ -505,6 +553,9 @@ test("sandbox_import：群友轮把 inbound 图片按原始字节导入沙盒，
   const absFile = join(tmpdir(), `yg-imp-abs-${process.pid}.png`);
   writeFileSync(absFile, PNG);
   t.after(() => rmSync(absFile, { force: true }));
+  // 稀疏文件：逻辑大小 16 MiB + 1，不占磁盘
+  writeFileSync(join(mediaRoot, "inbound", "sixteen.bin"), "");
+  truncateSync(join(mediaRoot, "inbound", "sixteen.bin"), 16 * 1024 * 1024 + 1);
 
   const { toolResults } = await runToolTurn(fishPromise, faux, model, [
     fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
@@ -512,21 +563,25 @@ test("sandbox_import：群友轮把 inbound 图片按原始字节导入沙盒，
     fauxToolCall("sandbox_import", { source: "[图片#1 inbound/cat.png]" }),
     fauxToolCall("sandbox_import", { source: "inbound/cat.png", dest: "images/input.png" }),
     fauxToolCall("sandbox_import", { source: absFile }),
+    // 16 MiB + 1：宿主不再硬编码 16 MiB，原样交给 sidecar 按 maxImportBytes 裁定
+    fauxToolCall("sandbox_import", { source: "inbound/sixteen.bin" }),
   ]);
   const results = toolResults.filter((r) => r.toolName === "sandbox_import");
-  assert.equal(results.length, 5);
-  for (const r of results) {
+  assert.equal(results.length, 6);
+  for (const r of results.slice(0, 5)) {
     assert.equal(r.isError, false, `应成功：${r.text}`);
     assert.match(r.text, /已将外部文件导入沙盒：\S+（16 字节）/);
     assert.ok(!r.text.includes(tmpdir()), "回执不得泄露宿主路径");
   }
   assert.deepEqual(
     writes.map((w) => w.path),
-    ["cat.png", "cat.png", "cat.png", "images/input.png", basename(absFile)],
+    ["cat.png", "cat.png", "cat.png", "images/input.png", basename(absFile), "sixteen.bin"],
   );
-  for (const w of writes) {
+  for (const w of writes.slice(0, 5)) {
     assert.ok(Buffer.isBuffer(w.data) && w.data.equals(PNG), "必须原样传入 PNG 字节（含 NUL）");
   }
+  assert.equal(writes[5]!.data.byteLength, 16 * 1024 * 1024 + 1, "16 MiB + 1 应原样交给 sidecar 裁定");
+  assert.match(results[5]!.text, /sixteen\.bin（16777217 字节）/);
   assert.equal(new Set(writes.map((w) => w.sessionId)).size, 1, "同一会话只对应一个沙盒 session");
   assert.match(writes[0]!.sessionId, /^[a-f0-9]{32}$/);
 });
@@ -541,22 +596,33 @@ test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号
   });
   const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
 
-  // 真实存在的敏感目标放在临时目录 / DATA_HOME 探针文件，再经 mediaRoot 内符号链接指过去
+  // 真实数据文件（fish.db / chatlog/...）只做只读探测：测试前后状态必须一致，绝不写入或删除
+  const realFishDb = join(DATA_HOME, "fish.db");
+  const realChatlog = join(DATA_HOME, "chatlog");
+  const before = [dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)];
+
+  // 真实存在的敏感目标放在临时目录 / DATA_HOME 专用探针目录，再经 mediaRoot 内符号链接指过去
   const secretHome = mkdtempSync(join(tmpdir(), "yg-imp-secret-"));
-  const dataProbe = plantDataHomeProbe(t, "yg-import-probe/probe.txt");
-  // 裸写的跨群数据文件名：DATA_HOME 下真实存在（探针），相对路径在允许根下找不到时必须按封禁而非「不存在」回执
-  plantDataHomeProbe(t, "fish.db");
-  plantDataHomeProbe(t, "chatlog/2026-12-09.jsonl");
-  plantDataHomeProbe(t, "workspace/other/file.txt");
+  const dataProbe = plantDataHomeProbe(t);
   sweepDataHomeIfEmpty(t);
-  t.after(() => rmSync(secretHome, { recursive: true, force: true }));
+  t.after(() => {
+    rmSync(secretHome, { recursive: true, force: true });
+    assert.deepEqual([dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)], before, "测试不得改动真实数据文件");
+  });
   writeFileSync(join(secretHome, ".env"), "MASTER_QQ=1\n");
   mkdirSync(join(secretHome, "config"));
   writeFileSync(join(secretHome, "config", "auth.json"), "{}");
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  mkdirSync(join(mediaRoot, "browser"), { recursive: true });
+  writeFileSync(join(mediaRoot, "browser", "shot.png"), PNG);
+  mkdirSync(join(mediaRoot, "meme-inbox"), { recursive: true });
+  writeFileSync(join(mediaRoot, "meme-inbox", "a.png"), PNG);
   symlinkSync(join(secretHome, ".env"), join(mediaRoot, "inbound", "leaf-env.png"));
   symlinkSync(join(secretHome, "config"), join(mediaRoot, "inbound", "cfgdir"));
   symlinkSync(dataProbe.dir, join(mediaRoot, "inbound", "datadir"));
+  // 指向媒体根内围栏目录（browser/ 截屏、meme-inbox/ 待收）的叶子与中间目录符号链接
+  symlinkSync(join(mediaRoot, "meme-inbox", "a.png"), join(mediaRoot, "inbound", "inbox-link.png"));
+  symlinkSync(join(mediaRoot, "browser"), join(mediaRoot, "inbound", "bdir"));
 
   const blockedSources = [
     ".env",
@@ -576,19 +642,29 @@ test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号
     "/sys/kernel/notes",
     "/dev/null",
     "/run/secrets/token",
-    // 跨群 DATA_HOME 文件：相对（裸文件名，探针真实存在于 var/ 下）与绝对路径都封
-    "fish.db",
-    "chatlog/2026-12-09.jsonl",
-    "workspace/other/file.txt",
+    // 跨群 DATA_HOME 文件：仓库根相对（var/...）与绝对路径都按词法封禁，不依赖文件是否存在
+    "var/fish.db",
+    "var/chatlog/2026-12-09.jsonl",
+    "var/workspace/other/file.txt",
     join(DATA_HOME, "fish.db"),
     join(DATA_HOME, "chatlog", "2026-12-09.jsonl"),
     join(DATA_HOME, "workspace", "other", "file.txt"),
-    // 符号链接：叶子 → .env；中间目录 → config/ 与 DATA_HOME 探针
+    // 媒体根内的出口围栏目录：browser/ 截屏与 meme-inbox/ 待收不得经沙盒洗白绕过 say_media / look 的围栏
+    "browser/shot.png",
+    "Browser/shot.png",
+    "meme-inbox/a.png",
+    "MEME-INBOX/a.png",
+    join(mediaRoot, "browser", "shot.png"),
+    join(mediaRoot, "meme-inbox", "a.png"),
+    BROWSER_MEDIA_ROOT,
+    // 符号链接：叶子 → .env / meme-inbox；中间目录 → config/、DATA_HOME 探针、browser/
     "inbound/leaf-env.png",
+    "inbound/inbox-link.png",
     "inbound/cfgdir/auth.json",
     "inbound/datadir/probe.txt",
+    "inbound/bdir/shot.png",
   ];
-  // AGENT_MAX_TURNS=16：分 3 批（每批 9 个调用同住一条 assistant 消息）；期望一致，批内顺序无关
+  // AGENT_MAX_TURNS=16：分批（每批 9 个调用同住一条 assistant 消息）；期望一致，批内顺序无关
   const batches: Array<ReturnType<typeof fauxToolCall>[]> = [];
   for (let i = 0; i < blockedSources.length; i += 9) {
     batches.push(blockedSources.slice(i, i + 9).map((source) => fauxToolCall("sandbox_import", { source })));
@@ -605,6 +681,27 @@ test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号
     assert.ok(!r.text.includes(secretHome) && !r.text.includes(DATA_HOME), `封禁回执不得回显宿主路径：${r.text}`);
   }
   assert.equal(writes, 0, "被封禁的导入绝不能触达 writeBinary");
+
+  // 裸写真实数据文件名（fish.db / chatlog/...）：绝不为了测试去创建它；存在则必须按封禁回执（只读探测），不存在则按「不存在」
+  const bareWrites = writes;
+  const bareNames = ["fish.db", "chatlog/2026-12-09.jsonl"];
+  const bareBatches: Array<ReturnType<typeof fauxToolCall>[]> = [];
+  for (let i = 0; i < bareNames.length; i += 9) {
+    bareBatches.push(bareNames.slice(i, i + 9).map((source) => fauxToolCall("sandbox_import", { source })));
+  }
+  const second = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const bare = await runToolTurns(second.fishPromise, second.faux, second.model, bareBatches);
+  const bareResults = bare.toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(bareResults.length, bareNames.length);
+  for (const [i, r] of bareResults.entries()) {
+    assert.equal(r.isError, true, `${bareNames[i]} 不应被导入`);
+    if (lexicallyExists(join(DATA_HOME, bareNames[i]!))) {
+      assert.match(r.text, /不允许导入/, `真实存在的 ${bareNames[i]} 裸名应按封禁回执：${r.text}`);
+    } else {
+      assert.match(r.text, /不存在/, `不存在的 ${bareNames[i]} 裸名应按不存在回执：${r.text}`);
+    }
+  }
+  assert.equal(writes, bareWrites, "裸名探测不得触达 writeBinary");
 });
 
 test("sandbox_import 区分 missing / not_file / too_big 与非法 source、dest", async (t) => {
@@ -612,9 +709,13 @@ test("sandbox_import 区分 missing / not_file / too_big 与非法 source、dest
   const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
   mkdirSync(join(mediaRoot, "inbound", "dir.png"), { recursive: true });
   writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
-  // 稀疏文件：逻辑大小 16 MiB + 1，不占磁盘
+  // 稀疏文件（不占磁盘）：16 MiB + 1 不再触发宿主硬上限（单文件上限以 sidecar 的 maxImportBytes 为唯一事实源），
+  // 超过宿主安全封顶 64 MiB（与 policy.ts 的 maxWorkspaceBytes 硬上限对齐）才判过大
+  writeFileSync(join(mediaRoot, "inbound", "sixteen.bin"), "");
+  truncateSync(join(mediaRoot, "inbound", "sixteen.bin"), 16 * 1024 * 1024 + 1);
   writeFileSync(join(mediaRoot, "inbound", "huge.bin"), "");
-  truncateSync(join(mediaRoot, "inbound", "huge.bin"), 16 * 1024 * 1024 + 1);
+  truncateSync(join(mediaRoot, "inbound", "huge.bin"), SANDBOX_MAX_TRANSFER_BYTES + 1);
+  assert.equal(SANDBOX_MAX_TRANSFER_BYTES, 64 * 1024 * 1024, "宿主安全封顶必须与 policy.ts 的 maxWorkspaceBytes 硬上限对齐");
 
   const cases: Array<[Record<string, string>, RegExp]> = [
     [{ source: "inbound/nope.png" }, /不存在/],
@@ -625,6 +726,10 @@ test("sandbox_import 区分 missing / not_file / too_big 与非法 source、dest
     [{ source: "inbound/cat.png", dest: "" }, /dest/],
     [{ source: "inbound/cat.png", dest: ".hidden.png" }, /dest/],
     [{ source: "inbound/cat.png", dest: "a/../escape.png" }, /dest/],
+    [{ source: "inbound/cat.png", dest: "images/" }, /dest/],
+    [{ source: "inbound/cat.png", dest: "./a.png" }, /dest/],
+    [{ source: "inbound/cat.png", dest: "images/./a.png" }, /dest/],
+    [{ source: "inbound/cat.png", dest: "images/.hidden.png" }, /dest/],
     [{ source: "inbound/cat.png", dest: join(mediaRoot, "abs.png") }, /dest/],
   ];
   const { toolResults } = await runToolTurn(
@@ -836,7 +941,7 @@ test("sandbox_export 沙盒不可用报 unavailable；sidecar not_found / quota_
   assert.match(unavailableResult.text, /沙盒服务当前不可用/);
 
   let calls = 0;
-  const oversized = Buffer.alloc(16 * 1024 * 1024 + 1, 1);
+  const oversized = Buffer.alloc(SANDBOX_MAX_TRANSFER_BYTES + 1, 1);
   const stub = makeStubClient({
     readBinary: async (req) => {
       calls += 1;
@@ -869,4 +974,121 @@ test("sandbox_export 沙盒不可用报 unavailable；sidecar not_found / quota_
   assert.match(results[2]!.text, /过大/);
   assert.equal(calls, 3);
   assert.equal(existsSync(join(wired.mediaRoot, "sandbox")), false, "失败路径不得留下导出目录或半成品文件");
+});
+
+test("sandbox_export：宿主不再硬编码 16 MiB，16 MiB + 1 的导出原样落盘（单文件上限以 sidecar maxImportBytes 为唯一事实源）", async (t) => {
+  const big = Buffer.concat([PNG, Buffer.alloc(16 * 1024 * 1024 + 1 - PNG.byteLength, 9)]);
+  const stub = makeStubClient({
+    readBinary: async (req) => ({ path: req.path, data: big, bytes: big.byteLength }),
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { toolResults } = await runToolTurn(fishPromise, faux, model, [
+    fauxToolCall("sandbox_export", { path: "out.bin", name: "big.bin" }),
+  ]);
+  const result = toolResults.find((r) => r.toolName === "sandbox_export");
+  assert.ok(result);
+  assert.equal(result.isError, false, result.text);
+  assert.match(result.text, /sandbox\/\d{13}-[0-9a-f]{6}-big\.bin（16777217 字节）/);
+  const ref = exportedRef(result.text);
+  assert.equal(readFileSync(join(mediaRoot, ref)).byteLength, big.byteLength);
+});
+
+test("isBlockedImportPathWithRoots：数据根 / 仓库根含符号链接时，按真实路径传入同样被封（根侧解算 realpath）", (t) => {
+  const realHome = mkdtempSync(join(tmpdir(), "yg-imp-realhome-"));
+  const realRepo = mkdtempSync(join(tmpdir(), "yg-imp-realrepo-"));
+  const linkHome = join(tmpdir(), `yg-imp-linkhome-${process.pid}`);
+  const linkRepo = join(tmpdir(), `yg-imp-linkrepo-${process.pid}`);
+  symlinkSync(realHome, linkHome);
+  symlinkSync(realRepo, linkRepo);
+  t.after(() => {
+    for (const dir of [realHome, realRepo]) rmSync(dir, { recursive: true, force: true });
+    rmSync(linkHome, { force: true });
+    rmSync(linkRepo, { force: true });
+  });
+  mkdirSync(join(realHome, "media", "inbound"), { recursive: true });
+  writeFileSync(join(realHome, "media", "inbound", "cat.png"), PNG);
+  writeFileSync(join(realRepo, ".env"), "X=1\n");
+  const roots: ImportPathRoots = {
+    repoRoot: linkRepo,
+    dataHomes: [linkHome],
+    authPath: join(linkRepo, "config", "auth.json"),
+    mediaRoot: join(linkHome, "media"),
+    fencedMediaDirs: [join(linkHome, "media", "browser"), join(linkHome, "media", "meme-inbox")],
+  };
+
+  // 词法侧（经符号链接写法）
+  const lexicalBlocked = [
+    join(linkHome, "fish.db"),
+    join(linkHome, "chatlog", "2026-12-09.jsonl"),
+    join(linkRepo, ".env"),
+    join(linkRepo, "config", "auth.json"),
+    join(linkRepo, "config", "auth.json.bak-1"),
+    join(linkRepo, "var", "cliproxyapi", "config.yaml"),
+    join(linkHome, "media", "meme-inbox", "a.png"),
+    join(linkHome, "media", "browser", "shot.png"),
+  ];
+  // 真实路径侧（曾经的绕过：直接给解掉符号链接后的真实路径）
+  const realBlocked = [
+    join(realHome, "fish.db"),
+    join(realHome, "chatlog", "2026-12-09.jsonl"),
+    join(realHome, "Fish.DB"),
+    join(realRepo, ".env"),
+    join(realRepo, "config", "auth.json"),
+    join(realRepo, "config", "auth.json.bak-1"),
+    join(realRepo, "var", "cliproxyapi", "config.yaml"),
+    join(realRepo, ".git", "config"),
+    join(realHome, "media", "meme-inbox", "a.png"),
+    join(realHome, "media", "browser", "shot.png"),
+  ];
+  for (const path of [...lexicalBlocked, ...realBlocked]) {
+    assert.equal(isBlockedImportPathWithRoots(path, roots), true, `应封禁：${path}`);
+  }
+  // 媒体根（含真实路径写法）仍放行
+  for (const path of [join(linkHome, "media", "inbound", "cat.png"), join(realHome, "media", "inbound", "cat.png")]) {
+    assert.equal(isBlockedImportPathWithRoots(path, roots), false, `应放行：${path}`);
+  }
+});
+
+test("isValidImportDest 拒绝末尾斜杠、. 与 .. 分段、任意嵌套层的隐藏段、绝对路径、反斜杠与 NUL", () => {
+  for (const bad of [
+    "",
+    "images/",
+    "images//",
+    "./a.png",
+    "a/./b.png",
+    "a/../b.png",
+    "..",
+    ".",
+    ".hidden.png",
+    "images/.hidden.png",
+    "images/.git/config",
+    "/abs.png",
+    "a\\b.png",
+    "a\0b.png",
+    " ",
+  ]) {
+    assert.equal(isValidImportDest(bad), false, `应拒绝：${JSON.stringify(bad)}`);
+  }
+  for (const ok of ["cat.png", "images/input.png", "a.b/c-d_e.png", "图片.png", "deep/nested/dir/file.bin"]) {
+    assert.equal(isValidImportDest(ok), true, `应放行：${JSON.stringify(ok)}`);
+  }
+});
+
+test("探针只落在 DATA_HOME 的专用随机目录且以排他方式创建，真实数据文件（fish.db / chatlog）前后状态不变", (t) => {
+  const realFishDb = join(DATA_HOME, "fish.db");
+  const realChatlog = join(DATA_HOME, "chatlog");
+  const before = [dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)];
+  const probe = plantDataHomeProbe(t);
+  assert.match(probe.file, /\/\.yg-import-probe-\d+-[0-9a-f]{6}\/probe\.txt$/);
+  assert.equal(dirnameSync(probe.file), probe.dir);
+  assert.equal(dirnameSync(probe.dir), DATA_HOME);
+  assert.ok(existsSync(probe.file));
+  assert.deepEqual([dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)], before, "放置探针不得改动真实数据文件");
+  // 再次放置：随机目录不同，互不覆盖
+  const probe2 = plantDataHomeProbe(t);
+  assert.notEqual(probe.dir, probe2.dir);
+  assert.ok(existsSync(probe2.file));
+  // 全部探针注册完之后再回收空的 DATA_HOME（非递归，非空即保留）
+  sweepDataHomeIfEmpty(t);
+  assert.deepEqual([dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)], before, "放置探针不得改动真实数据文件");
 });
