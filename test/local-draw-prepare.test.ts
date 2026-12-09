@@ -50,12 +50,13 @@ test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装
 
   // 9:19.5（手机竖屏壁纸）合法透传：Anima 与 Krea 2 均认，宽高取各自比例表
   for (const [model, expectedW, expectedH] of [
-    [undefined, 960, 2080],
+    [undefined, 672, 1456],
+    ["DeltaMix 3.8B V8", 960, 2080],
     ["Krea 2 Anime-tuned", 896, 1936],
   ] as const) {
     const portrait = resolveDrawRequest(
       { prompt: "1girl, solo, phone wallpaper", ratio: "9:19.5", ...(model ? { model } : {}) },
-      { messages: MESSAGES, animaOnly: !model, allowRef: false },
+      { messages: MESSAGES, animaOnly: model !== "Krea 2 Anime-tuned", allowRef: false },
     );
     assert.equal(portrait.width, expectedW, model ?? "anima");
     assert.equal(portrait.height, expectedH, model ?? "anima");
@@ -69,6 +70,7 @@ test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装
   const multi = resolveDrawRequest(
     {
       prompt: "2girls, holding hands, wide quiet street",
+      model: "DeltaMix 3.8B V8",
       ratio: "16:9",
       layout: "left_right",
       framing: "wide",
@@ -86,7 +88,7 @@ test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装
   assert.ok(Object.keys(multiGraph.graph).length > 5);
 });
 
-test("animaOnly=true：显式指定非 Anima 底模拒绝，缺省且默认后端非 Anima 时自动回落 anima3.8b", () => {
+test("animaOnly=true：显式指定非 Anima 底模拒绝，缺省且默认后端非 Anima 时自动回落 anima2b-v30", () => {
   assert.throws(
     () => resolveDrawRequest(
       { prompt: "1girl, solo", model: "Krea 2 Anime-tuned" },
@@ -99,7 +101,7 @@ test("animaOnly=true：显式指定非 Anima 底模拒绝，缺省且默认后�
     { prompt: "1girl, solo" },
     { messages: MESSAGES, drawBackend: () => "krea2", animaOnly: true, allowRef: false },
   );
-  assert.equal(fallback.backend.id, "anima3.8b");
+  assert.equal(fallback.backend.id, "anima2b-v30");
   assert.equal(fallback.backend.loraFamily, "anima");
 });
 
@@ -173,6 +175,7 @@ test("角色三字段机械注入：默认只注人物；clothes / shoes 正交�
   const dual = resolveDrawRequest(
     {
       prompt: "2girls, holding hands",
+      model: "DeltaMix 3.8B V8",
       characters: [
         { character: "elysia_herrscher_of_human", clothes: true, description: "smiling" },
         { character: "eden", description: "singing" },
@@ -188,6 +191,7 @@ test("角色三字段机械注入：默认只注人物；clothes / shoes 正交�
   const dualParts = resolveDrawRequest(
     {
       prompt: "2girls",
+      model: "DeltaMix 3.8B V8",
       characters: [
         { character: "yuuka_gym", clothes: true, shoes: true, description: "smiling" },
         { character: "yuuka", clothes: true, description: "standing" },
@@ -255,6 +259,6 @@ test("clothes / shoes 开关永远正交；无独立鞋段静默跳过；类型�
 test("V8 默认无头部锚点、末尾追加二次元锚点与质量词", () => {
   const opts = { messages: MESSAGES, animaOnly: true, allowRef: false };
   const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
-  const t = String(buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo" }, opts)).graph["7"]?.inputs.text);
+  const t = String(buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8" }, opts)).graph["7"]?.inputs.text);
   assert.equal(t, `1girl, solo${V8_TAIL}`, `无头部锚点、末尾追加默认二次元与质量词：${t}`);
 });

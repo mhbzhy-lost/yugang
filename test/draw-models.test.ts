@@ -1,4 +1,4 @@
-/** 内置底模注册表、一模型一独立管线（7 模型 ↔ 7 后端 1:1、后端目录零互相 import）架构守卫。 */
+/** 内置底模注册表、一模型一独立管线（8 模型 ↔ 8 后端 1:1、后端目录零互相 import）架构守卫。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -9,8 +9,8 @@ import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel, resolveDrawModelByFile 
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-test("内置 7 个底模全部可解析且精确映射到各自专属后端与模型文件", () => {
-  assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
+test("内置 8 个底模全部可解析且精确映射到各自专属后端与模型文件", () => {
+  assert.equal(DEFAULT_DRAW_BACKEND, "anima2b-v30");
   assert.deepEqual([...DRAW_MODEL_KEYS], [
     "DeltaMix 3.8B V8",
     "Anima DeltaMix 2.9B V8",
@@ -18,6 +18,7 @@ test("内置 7 个底模全部可解析且精确映射到各自专属后端与�
     "NovaAnimeAMV70",
     "HoocH_Hentai_v20",
     "oneObsessionAnima_v40",
+    "oneObsessionAnima_v30",
     "Krea 2 Anime-tuned",
   ]);
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
@@ -70,6 +71,18 @@ test("内置 7 个底模全部可解析且精确映射到各自专属后端与�
     label: "OneObsession Anima 2B",
     promptProfile: { stripScoreTags: false },
   });
+  assert.deepEqual(resolveDrawModel("oneObsessionAnima_v30"), {
+    key: "oneObsessionAnima_v30",
+    backendId: "anima2b-v30",
+    file: "oneObsessionAnima_v30.safetensors",
+    label: "OneObsession Anima 2B v3.0",
+    promptProfile: {
+      qualityPrefix: "masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, new, newest, score_9, score_8, score_7",
+      styleSuffix: "",
+      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, lowres, blurry, jpeg artifacts, artist name, censor, old, oldest, early, shiny skin",
+      stripScoreTags: false,
+    },
+  });
   assert.deepEqual(resolveDrawModel("Krea 2 Anime-tuned"), {
     key: "Krea 2 Anime-tuned",
     backendId: "krea2",
@@ -85,6 +98,7 @@ test("2.9B 族多模型各自专属后端 ID，未知或大小写不匹配 key �
   assert.equal(resolveDrawModel("NovaAnimeAMV70")?.backendId, "nova-2.9b");
   assert.equal(resolveDrawModel("HoocH_Hentai_v20")?.backendId, "hooch-2.9b");
   assert.equal(resolveDrawModel("oneObsessionAnima_v40")?.backendId, "anima2b");
+  assert.equal(resolveDrawModel("oneObsessionAnima_v30")?.backendId, "anima2b-v30");
   assert.equal(resolveDrawModel("  Anima DeltaMix 2.9B V8  ")?.key, "Anima DeltaMix 2.9B V8");
   assert.equal(resolveDrawModel("sdxl-base"), undefined);
   assert.equal(resolveDrawModel(""), undefined);
@@ -93,12 +107,12 @@ test("2.9B 族多模型各自专属后端 ID，未知或大小写不匹配 key �
   assert.equal(resolveDrawModel("krea2 anime-tuned"), undefined);
 });
 
-test("架构守卫：7 个模型与 7 个后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {
+test("架构守卫：8 个模型与 8 个后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {
   const { DRAW_BACKEND_IDS } = await import("../src/tools/draw/backends/ids.ts");
   const { DRAW_BACKENDS } = await import("../src/tools/draw/backends/registry.ts");
-  assert.equal(DRAW_MODELS.size, 7, "内置底模数必须为 7");
-  assert.equal(DRAW_BACKEND_IDS.length, 7, "后端 ID 数必须为 7");
-  assert.equal(DRAW_BACKENDS.size, 7, "后端注册数必须为 7");
+  assert.equal(DRAW_MODELS.size, 8, "内置底模数必须为 8");
+  assert.equal(DRAW_BACKEND_IDS.length, 8, "后端 ID 数必须为 8");
+  assert.equal(DRAW_BACKENDS.size, 8, "后端注册数必须为 8");
   const byBackend = new Map<string, string[]>();
   for (const spec of DRAW_MODELS.values()) {
     const owners = byBackend.get(spec.backendId) ?? [];
@@ -121,10 +135,10 @@ test("架构守卫：后端目录之间零互相 import，仅允许引用公共�
   const dirNames = readdirSync(backendsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => d.name);
-  assert.equal(dirNames.length, 7, `后端目录数必须为 7，实际：${dirNames.join(", ")}`);
+  assert.equal(dirNames.length, 8, `后端目录数必须为 8，实际：${dirNames.join(", ")}`);
   assert.deepEqual(
     [...dirNames].sort(),
-    ["anima2.9b", "anima2b", "anima3.8b", "hooch-2.9b", "krea2", "miaomiao-2.9b", "nova-2.9b"],
+    ["anima2.9b", "anima2b", "anima2b-v30", "anima3.8b", "hooch-2.9b", "krea2", "miaomiao-2.9b", "nova-2.9b"],
   );
   const importPattern = /(?:from\s+|import\s*\()(["'])([^"']+)\1/g;
   const publicLayer = new Set([

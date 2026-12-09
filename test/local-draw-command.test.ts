@@ -569,7 +569,7 @@ test("runLocalDrawDirectCommand：neg 经 nbypass 追加在 negativeBaseline 之
         const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
         assert.equal(body.messages.length, 2);
         assert.equal(body.messages[1].content, "claude 16:9");
-        return okToolResponse({ character: "claude", ratio: "16:9" });
+        return okToolResponse({ character: "claude", ratio: "16:9", model: "DeltaMix 3.8B V8" });
       },
       drawExec: async (_base, graph) => {
         captured = JSON.stringify(graph);
@@ -636,7 +636,7 @@ test("runLocalDrawDirectCommand：header 经本地 LLM 选独立皮肤 character
     assert.match(p, /blue track jacket, partially unzipped/, "clothes: true 应注入体操服的衣服段");
     assert.match(p, /blue sneakers/, "shoes: true 应注入体操服的鞋段");
     assert.doesNotMatch(p, /black ankle boots|hooded jacket/, "不得混入默认服装与默认鞋");
-    assert.match(p, /^1girl, solo, standing, black halo, mechanical halo/, "主人写的 pos 在前，角色触发词紧随其后（重复的 1girl 去重）");
+    assert.match(p, /1girl, solo, standing, black halo, mechanical halo/, "主人写的 pos 在前，角色触发词紧随其后（重复的 1girl 去重）");
   }
 });
 

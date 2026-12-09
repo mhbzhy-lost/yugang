@@ -507,6 +507,7 @@ test("buildAnimaCatalog / planLocalDraw：同角色全部皮肤按需召回；cl
   // 双人：characters[i] 的 character / clothes / shoes 各自独立
   const rm = await plan("parts-multi", {
     prompt: "2girls",
+    model: "DeltaMix 3.8B V8",
     characters: [
       { character: "yuuka_gym", clothes: true, shoes: true, description: "smiling" },
       { character: "hasumi_swimsuit", description: "sitting" },
@@ -645,13 +646,13 @@ test("planLocalDrawDirect：空 header 跳过本地 LLM，零请求直出默认�
   assert.equal(r.usedLlm, false);
   assert.deepEqual(r.picked, {});
   assert.equal(r.args.prompt, "1girl, solo, silver hair");
-  assert.equal(r.resolved.backend.id, "anima3.8b");
+  assert.equal(r.resolved.backend.id, "anima2b-v30");
   assert.equal(r.resolved.mode, "single");
   assert.equal(r.resolved.isFast, false);
   assert.equal(r.resolved.hd, false);
   assert.equal(r.resolved.role, undefined);
   assert.equal(r.resolved.style, undefined);
-  assert.equal([r.resolved.width, r.resolved.height].join("x"), "1248x1664");
+  assert.equal([r.resolved.width, r.resolved.height].join("x"), "912x1216");
 });
 
 test("planLocalDrawDirect：非空 header 只把 header 发给本地 LLM，pos / neg 原文绝不进入请求体；header 可选 character + clothes + shoes", async () => {
@@ -692,7 +693,7 @@ test("planLocalDrawDirect：非空 header 只把 header 发给本地 LLM，pos /
   assert.equal(r.resolved.role?.inject, `${claude.inject}, ${claudeMain.tags.replace(/,\s*$/, "")}`);
   assert.ok(r.resolved.role, "character 应解析为角色 LoRA");
   assert.equal(r.resolved.hd, true);
-  assert.equal([r.resolved.width, r.resolved.height].join("x"), "1904x1072");
+  assert.equal([r.resolved.width, r.resolved.height].join("x"), "1280x720");
 });
 
 test("planLocalDrawDirect：LLM 企图塞 prompt / characters / layout 被机械剔除，prompt 恒等于 pos 原文", async () => {

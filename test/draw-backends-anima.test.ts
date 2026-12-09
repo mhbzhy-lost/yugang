@@ -7,6 +7,7 @@ import { execGraph } from "../src/tools/draw/engine.ts";
 import { anima38bBackend, FBCACHE_PROFILES, makeInteractionGraph, validateAnima38bAccelInvariants } from "../src/tools/draw/backends/anima3.8b/index.ts";
 import { anima29bBackend } from "../src/tools/draw/backends/anima2.9b/index.ts";
 import { anima2bBackend, validateAnima2bAccelInvariants } from "../src/tools/draw/backends/anima2b/index.ts";
+import { anima2bV30Backend, validateAnima2bV30AccelInvariants } from "../src/tools/draw/backends/anima2b-v30/index.ts";
 import { miaomiao29bBackend } from "../src/tools/draw/backends/miaomiao-2.9b/index.ts";
 import { nova29bBackend } from "../src/tools/draw/backends/nova-2.9b/index.ts";
 import { hooch29bBackend } from "../src/tools/draw/backends/hooch-2.9b/index.ts";
@@ -556,6 +557,7 @@ test("全部 8 个后端均通过 validateStartup（各自目录模板契约 + �
   anima38bBackend.validateStartup();
   anima29bBackend.validateStartup();
   anima2bBackend.validateStartup();
+  anima2bV30Backend.validateStartup();
 
   const srv = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
@@ -809,4 +811,50 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
   const missingSage = structuredClone(plain);
   delete missingSage["901"];
   assert.throws(() => validateAnima38bAccelInvariants(missingSage), /PatchSageAttention/);
+});
+
+test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、干净正负向（无 film grain/3d/lips/backlighting）、仅 fast 挂 FBCache、禁 multi", () => {
+  assert.equal(anima2bV30Backend.id, "anima2b-v30");
+  assert.equal(anima2bV30Backend.defaultModelFile, "oneObsessionAnima_v30.safetensors");
+  assert.equal(anima2bV30Backend.capabilities.modes.multi, false);
+
+  const single = anima2bV30Backend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "beach, white bikini",
+    width: 912,
+    height: 1216,
+    hd: false,
+  });
+  assert.equal(single.graph["1"]?.inputs.unet_name, "oneObsessionAnima_v30.safetensors");
+  assert.equal(single.graph["901"]?.class_type, "PatchSageAttention");
+  assert.equal(single.graph["902"], undefined);
+  assert.equal(single.graph["98"], undefined);
+  assert.equal(single.graph["99"], undefined);
+  assert.equal(single.graph["101"], undefined);
+  const pos = String(single.graph["7"]?.inputs.text);
+  const neg = String(single.graph["8"]?.inputs.text);
+  assert.ok(pos.startsWith("masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, new, newest, score_9, score_8, score_7,"));
+  assert.ok(!pos.includes("film grain"), "v3.0 single 不得注入 film grain");
+  assert.equal(
+    neg,
+    "worst quality, low quality, score_1, score_2, score_3, lowres, blurry, jpeg artifacts, artist name, censor, old, oldest, early, shiny skin",
+  );
+  assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(single.graph));
+
+  const fast = anima2bV30Backend.buildGraph({
+    mode: "fast",
+    fast: true,
+    prompt: "beach, white bikini",
+    width: 912,
+    height: 1216,
+    hd: false,
+  });
+  assert.equal(fast.graph["902"]?.class_type, "AnimaFirstBlockCache");
+  assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(fast.graph));
+
+  assert.throws(
+    () => anima2bV30Backend.buildGraph({ mode: "multi", fast: false, prompt: "2girls", width: 912, height: 1216, hd: false }),
+    /unsupported draw mode: multi/,
+  );
 });

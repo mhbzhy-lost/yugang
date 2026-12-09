@@ -11,7 +11,7 @@
 - 角色三字段分工（`clothes` / `shoes` 都必须搭配 `character`）：`character` 选定角色皮肤，默认只注人物特征，不注衣服和鞋；`clothes` / `shoes` 永远默认 false、各自独立。**主人说「只要人物 / 不要衣服 / 不要原皮 / 不穿衣服」或未提原皮衣服时，`clothes` 与 `shoes` 全部省略（绝对不要主动补原皮）**。只有主人明确要求穿该皮肤自带的原皮衣服时传 `clothes: true`；要该皮肤自带的鞋时传 `shoes: true`（衣服 + 鞋就两个都传，没有独立鞋段的皮肤会自动跳过）；只要衣服不要鞋（半身 / 赤脚）就只传 `clothes`。
 - `style`：仅在主人明确要求对应画风且命中画风清单时填 `key`。
 - `ratio`：画面宽高比，默认 3:4；仅主人提及比例（竖图 / 横图 / 方图 / 手机壁纸等）时填。
-- `model`：Anima 底模，主人未指定时省略（默认 DeltaMix 3.8B V8）。
+- `model`：Anima 底模，主人未指定时省略（默认 oneObsessionAnima_v30）。
 - `fast`：主人说「快速 / 快点 / 低清草稿」时传 `true`。
 - `hd`：主人说「高清 / 大图 / 放大 / 壁纸级」时传 `true`；`fast` 与 `hd` 互斥，只能二选一。
 - 不传任何未列出的字段；不要传 `layout` / `framing` / `spacing` / `placement`。

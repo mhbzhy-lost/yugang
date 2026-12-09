@@ -8,6 +8,7 @@ export const DRAW_MODEL_KEYS = [
   "NovaAnimeAMV70",
   "HoocH_Hentai_v20",
   "oneObsessionAnima_v40",
+  "oneObsessionAnima_v30",
   "Krea 2 Anime-tuned",
 ] as const;
 
@@ -70,6 +71,18 @@ const SPECS: readonly DrawModelSpec[] = [
     file: "oneObsessionAnima_v40.safetensors",
     label: "OneObsession Anima 2B",
     promptProfile: { stripScoreTags: false },
+  },
+  {
+    key: "oneObsessionAnima_v30",
+    backendId: "anima2b-v30",
+    file: "oneObsessionAnima_v30.safetensors",
+    label: "OneObsession Anima 2B v3.0",
+    promptProfile: {
+      qualityPrefix: "masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, new, newest, score_9, score_8, score_7",
+      styleSuffix: "",
+      negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, lowres, blurry, jpeg artifacts, artist name, censor, old, oldest, early, shiny skin",
+      stripScoreTags: false,
+    },
   },
   {
     key: "Krea 2 Anime-tuned",

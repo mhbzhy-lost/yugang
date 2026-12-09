@@ -1,5 +1,5 @@
 /**
- * DeltaMix 3.8B V8 独立后端（anima3.8b，默认底模）。
+ * DeltaMix 3.8B V8 独立后端（anima3.8b）。
  *
  * 「一模型一独立管线」：本目录（index.ts / regional-multi.ts / *.json）自包含 V8 的全部构图与采样参数，
  * 严禁被其它后端 import，也严禁 import 其它后端目录；仅允许复用 `../anima-primitives.ts` 的无状态纯函数。
@@ -18,7 +18,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Graph, Link, Node } from "../../engine.ts";
-import { DEFAULT_DRAW_BACKEND } from "../ids.ts";
 import {
   assertValidAnimaLora,
   calcRemoteFaceMaxArea,
@@ -825,7 +824,7 @@ function validateAnima38bAccelSelfCheck(): void {
 
 /** V8 专属后端实例：所有构图与采样参数内聚于本目录，不与任何其它模型共用。 */
 export const anima38bBackend: DrawBackend = {
-  id: DEFAULT_DRAW_BACKEND,
+  id: "anima3.8b",
   loraFamily: "anima",
   defaultModelFile: "DeltaMix 3.8B V8.safetensors",
   ratioSizes: ANIMA38B_RATIO_SIZES,

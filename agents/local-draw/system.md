@@ -27,7 +27,7 @@
 - **默认一律单人管线**：只要用户没有明确说出「双人模式 / 双人管线」，就**严禁**传 `characters` 与 `layout` / `framing` / `spacing` / `placement`；即使画面里有 2 个或以上人物，未明确指定双人模式时也直接用单管线纯 `prompt` 表达（人数 tag + 公共互动 + 公共场景），绝不自动切双人管线。
 - **快速模式**：`fast: true` 与 `hd`、`characters`（双人管线）**严格互斥**；快速模式只走单管线，需要画双人/多人互动时严禁传 `characters` / `layout` / `framing` / `spacing` / `placement`，直接在 `prompt` 里用「少量 tag + 1–3 句简洁英文自然语言」描述人物与关系（如有一个内置角色可填顶层 `character` 及 `clothes` / `shoes`）。
 - **单人画图**：严禁传 `characters`、`layout`、`framing`、`spacing`、`placement`。只填 `prompt` 和所需的可选字段（`ratio`、`character`、`style`、`model`、`hd`、`fast`）。
-- **双人模式（仅非快速模式，且用户明确要求「双人模式 / 双人管线」）**：此时才传 `characters` 走双人 RS 管线（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）；若是快速模式、单角色+路人、紧密重叠互动或不支持双人管线的底模（如 oneObsessionAnima_v40），不传 `characters`，直接用单管线纯 `prompt` 表达多人关系。
+- **双人模式（仅非快速模式，且用户明确要求「双人模式 / 双人管线」）**：此时才传 `characters` 走双人 RS 管线（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）；若是快速模式、单角色+路人、紧密重叠互动或不支持双人管线的底模（如 oneObsessionAnima_v40 / oneObsessionAnima_v30），不传 `characters`，直接用单管线纯 `prompt` 表达多人关系。
   - 顶层 `prompt` 只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 公共互动动作 + 公共大环境与光影；单人外貌、服饰、表情、简短姿态只写进各自 `characters[i].description`，不要重复双写。
   - **互斥铁律**：传 `characters`（双人）时，**绝对不能**同时传顶层 `character`、`style` 或 `fast: true`；从单人/快速增量切到双人时，必须删掉顶层 `character`、`style` 与 `fast`，把角色 key 挪进对应 `characters[i].character`；从双人切到快速模式时，必须删掉 `characters` 与构图参数，改用纯 `prompt` 描述。
   - **布局 `layout`**：左右并排、牵手、对坐默认传 `left_right`；上下/背人传 `top_bottom`；前后景/背后抱/侧卧遮挡传 `foreground_background`。
@@ -39,7 +39,7 @@
   - **以下情况必须省略 `clothes` / `shoes`（绝对不要主动补原皮）**：用户未要求原皮衣服、要换自定义衣服、或场景为沐浴 / 温泉 / 裸体 / 不穿衣服 / 明确说「只要人物 / 不要原皮」。增量精调从原皮改成自定义服装或裸体时，必须把上一轮的 `clothes` / `shoes` 删掉。
   - **只有明确要穿该皮肤自带的原皮衣服 / 鞋时才传**（双人放 `characters[i]` 同名字段）：只穿原皮衣服不要鞋（半身 / 赤脚）传 `clothes: true`；全身原皮衣服 + 鞋传 `clothes: true, shoes: true`；只要原皮鞋传 `shoes: true`。宿主机械注入触发词，`prompt` 里不必手抄服装词。
 - 仅当用户明确要求对应画风时才处理画风：命中下方画风清单且为单人模式时，将准确的 `key` 填入 `style`；双人模式不能挂 `style`，仅在用户明确指定画风时改在 `prompt` 里写英文画风词。用户未提画风时一律留空，禁止自由发挥画风词。
-- 不确定或用户未指定底模时省略 `model`（默认使用 `DeltaMix 3.8B V8`）；注意标注不支持双人的底模不可传 `characters`。
+- 不确定或用户未指定底模时省略 `model`（默认使用 `oneObsessionAnima_v30`）；注意 `oneObsessionAnima_v30` / `oneObsessionAnima_v40` 不支持双人，需要传 `characters` 双人模式时必须显式填 `model: "DeltaMix 3.8B V8"`（或其它支持双人的底模）。
 
 ## 可用 Anima 底模
 {{models}}

@@ -98,13 +98,13 @@ async function setRejection(tool: ConfigTool, field: string, value: unknown): Pr
   return assert.fail(`config set ${field} 应当被拒绝`);
 }
 
-test("缺省与合法值：loadFishConfig() 默认 drawBackend 为 anima3.8b，drawEnabled 保持 true", () => {
+test("缺省与合法值：loadFishConfig() 默认 drawBackend 为 anima2b-v30，drawEnabled 保持 true", () => {
   assert.equal(FISH_CONFIG_PATH, CONFIG_PATH, "config 工具写盘路径必须已指到临时目录");
   rmSync(CONFIG_PATH, { force: true });
   const def = loadFishConfig();
   assert.equal(def.source, "default");
   assert.deepEqual(def.problems, []);
-  assert.equal(def.config.drawBackend, "anima3.8b");
+  assert.equal(def.config.drawBackend, "anima2b-v30");
   assert.equal(def.config.drawEnabled, true);
   assert.equal(spec().effect, "hot");
 
@@ -116,17 +116,17 @@ test("缺省与合法值：loadFishConfig() 默认 drawBackend 为 anima3.8b，d
   assert.equal(valid.config.drawEnabled, true);
 });
 
-test("非法值：非受控模型名、非字符串与空串均记告警（含可用值列表）并回落默认 anima3.8b", () => {
+test("非法值：非受控模型名、非字符串与空串均记告警（含可用值列表）并回落默认 anima2b-v30", () => {
   for (const badRaw of ["unknown_model", 123, ""]) {
     const reason = reasonOf(badRaw);
     assert.match(reason, /drawBackend 仅支持/);
-    assert.match(reason, /anima3\.8b/);
+    assert.match(reason, /anima2b-v30/);
 
     writeConfig({ drawBackend: badRaw });
     const loaded = loadFishConfig();
-    assert.equal(loaded.config.drawBackend, "anima3.8b");
+    assert.equal(loaded.config.drawBackend, "anima2b-v30");
     assert.equal(loaded.problems.length, 1);
-    assert.match(loaded.problems[0] ?? "", /drawBackend 仅支持.*anima3\.8b/);
+    assert.match(loaded.problems[0] ?? "", /drawBackend 仅支持.*anima2b-v30/);
     assert.match(loaded.problems[0] ?? "", /已忽略/);
   }
 });
@@ -141,7 +141,7 @@ test("热加载：createConfigLoader 修改 drawBackend 并推进 mtime 后立�
   writeConfig({ drawBackend: "sdxl-missing" });
   bumpMtime();
   const bad = load();
-  assert.equal(bad.config.drawBackend, "anima3.8b");
+  assert.equal(bad.config.drawBackend, "anima2b-v30");
   assert.equal(bad.problems.length, 1);
 
   writeConfig({ drawBackend: "anima3.8b", drawEnabled: false });
@@ -183,7 +183,7 @@ test("文档、模板与分层约束：TOOL.md 与 fish.config.example 同步登
     drawBackend?: unknown;
     _drawBackend?: unknown;
   };
-  assert.equal(example.drawBackend, "anima3.8b");
+  assert.equal(example.drawBackend, "anima2b-v30");
   for (const id of DRAW_BACKEND_IDS) {
     assert.ok(typeof example._drawBackend === "string" && example._drawBackend.includes(id), `fish.config.example _drawBackend 注释缺 ${id}`);
   }
