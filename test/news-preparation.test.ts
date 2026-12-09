@@ -391,7 +391,7 @@ test("R11 新闻路径无 compact；其它群与私聊不受冻结影响", async
   const f = fixture();
   await f.job.start("10:30", DAY, CHAT, 10);
   await f.clock.advanceTo(PUBLISH);
-  const runtime = readFileSync(new URL("../src/app/runtime.ts", import.meta.url), "utf8");
+  const runtime = readFileSync(new URL("../src/app/rounds.ts", import.meta.url), "utf8");
   assert.ok(runtime.includes('if (roundKind === "news") return settled.status;'));
   assert.ok(runtime.includes('if (roundKind !== "news" && attempt === MAX_MODEL_ATTEMPTS'));
   assert.doesNotThrow(() => f.freeze.assert("qq:group:20002", "9", { kind: "ambient", mentionsBot: false }));

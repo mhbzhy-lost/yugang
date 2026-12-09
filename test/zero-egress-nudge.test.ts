@@ -107,7 +107,7 @@ test("zero_egress_nudge 文案已在 messages.md 定义并接入 runtime.ts", ()
   const prompts = loadPrompts(join(ROOT, "prompt"));
   assert.ok(prompts.messages["zero_egress_nudge"]?.includes("say_words"));
 
-  const runtime = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
-  assert.ok(runtime.includes("shouldNudgeZeroEgress("));
-  assert.ok(runtime.includes('messages["zero_egress_nudge"]'));
+  const rounds = readFileSync(join(ROOT, "src/app/rounds.ts"), "utf8");
+  assert.ok(rounds.includes("shouldNudgeZeroEgress("));
+  assert.ok(rounds.includes('messages["zero_egress_nudge"]'));
 });

@@ -140,7 +140,7 @@ test("午休与晚饭禁言拍：不提交自由拍也不掷空拍自主门，�
 });
 
 test("flag 推满：answer 与 ambient 轮都推进到 recent 末条（源码形态断言）", () => {
-  const runtime = readFileSync(`${ROOT}src/app/runtime.ts`, "utf8");
+  const runtime = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
   // flushBurst（answer 轮）：burst 本体 + recent 末条一起取 max
   assert.ok(
     runtime.includes("advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...latest]))"),
@@ -154,7 +154,7 @@ test("flag 推满：answer 与 ambient 轮都推进到 recent 末条（源码形
 });
 
 test("纯输出任务轮（browse/remind/news）不推进 flag（源码形态断言）", () => {
-  const runtime = readFileSync(`${ROOT}src/app/runtime.ts`, "utf8");
+  const runtime = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
   const submitBrowse = runtime.indexOf("async function submitBrowseOpportunity");
   const submitBrowseEnd = runtime.indexOf("}", runtime.indexOf("await submitRound", submitBrowse));
   const browseBody = runtime.slice(submitBrowse, submitBrowseEnd);

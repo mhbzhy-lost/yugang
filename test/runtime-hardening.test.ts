@@ -331,14 +331,15 @@ test("源码回归守卫：零 spawnSync 图像模块、runtime 竞态与泄露�
     assert.equal(rt.includes(forbidden), false, `runtime.ts 不应再出现 ${forbidden}`);
   }
 
+  const roundsSrc = readFileSync(join(ROOT, "src/app/rounds.ts"), "utf8");
   assert.match(
-    rt,
+    roundsSrc,
     /rewriteRoundForwardImages\(\s*[\w.]+,\s*[\w.]+,\s*plan\.gifFrames,\s*[\w.]+\s*\)/,
-    "runtime.ts 调用 rewriteRoundForwardImages 必须传满 4 个参数（含 plan.gifFrames），否则合集内 GIF 不标帧数",
+    "rounds.ts 调用 rewriteRoundForwardImages 必须传满 4 个参数（含 plan.gifFrames），否则合集内 GIF 不标帧数",
   );
-  assert.ok(rt.includes("async function compactWithGuard("), "必须保留 compactWithGuard 声明供切片测试");
-  assert.match(rt, /compactQueue\.enqueue\(/, "compactWithGuard 必须接入 compactQueue");
-  assert.match(rt, /drawStageSent\.delete\(subId\)/, "runSubmission finally 必须清理 drawStageSent");
+  assert.ok(roundsSrc.includes("async function compactWithGuard("), "必须保留 compactWithGuard 声明供切片测试");
+  assert.match(roundsSrc, /compactQueue\.enqueue\(/, "compactWithGuard 必须接入 compactQueue");
+  assert.match(roundsSrc, /drawStageSent\.delete\(subId\)/, "runSubmission finally 必须清理 drawStageSent");
   const stateSrc = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
   const sessionsSrc = readFileSync(join(ROOT, "src/app/sessions.ts"), "utf8");
   assert.match(stateSrc, /shouldDownloadMedia\s*:/, "OneBot 必须注入 shouldDownloadMedia");

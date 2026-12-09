@@ -78,8 +78,8 @@ test("createInFlightTracker：ambient/injection 在途时阻塞 waitAmbientClear
 });
 
 test("runtime.ts 接线契约：submitRound 必须登记在途、已开口不重试且失败前有开口时冲刷 outbox", () => {
-  const src = readFileSync(fileURLToPath(new URL("../src/app/runtime.ts", import.meta.url)), "utf8");
-  const start = src.indexOf("export async function submitRound(");
+  const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
+  const start = src.indexOf("async function submitRound(");
   const end = src.indexOf("async function compactWithGuard(", start);
   assert.ok(start !== -1 && end > start);
   const body = src.slice(start, end);

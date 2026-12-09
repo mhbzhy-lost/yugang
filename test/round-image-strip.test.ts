@@ -377,8 +377,8 @@ test("强制换页后第 3 次尝试落在新页的图片也必须被剥离", as
 });
 
 test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge 固定 input、finally 顺序正确", () => {
-  const src = readFileSync(fileURLToPath(new URL("../src/app/runtime.ts", import.meta.url)), "utf8");
-  const start = src.indexOf("export async function submitRound(");
+  const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
+  const start = src.indexOf("async function submitRound(");
   const end = src.indexOf("async function compactWithGuard(", start);
   assert.ok(start !== -1 && end > start);
   const body = src.slice(start, end);
@@ -390,7 +390,7 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
   assert.match(body, /runSubmission\("input",\s*submitContentOf\(nudgeText,\s*\[\]\)/, "zero_egress_nudge 必须固定使用 input 模式");
 
   // 验证 finally 块内顺序：stripRoundImages -> releaseTrackedInFlight；跨层 scope 队列已移除
-  const innerFinally = body.indexOf("} finally {\n    // 当轮结算立刻剥离");
+  const innerFinally = body.indexOf("// 当轮结算立刻剥离");
   assert.notEqual(innerFinally, -1, "未找到内层 finally 块");
   const finallyBlock = body.slice(innerFinally, innerFinally + 800);
   const idxStrip = finallyBlock.indexOf("stripRoundImages(");
@@ -402,7 +402,7 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
 
 test("runtime 源码接线守卫：memoryEmbedder 记账、flushBurst 整批文本与 submitShardRound ambient 召回", () => {
   const bootSource = readFileSync(new URL("../src/app/boot.ts", import.meta.url), "utf8");
-  const source = readFileSync(new URL("../src/app/runtime.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/app/rounds.ts", import.meta.url), "utf8");
   assert.match(bootSource, /"system:memory-embed"/, "应将长期记忆 embedding 消耗记入 system:memory-embed");
   assert.match(bootSource, /memoryEmbedder/, "应构造并向 openFish 透传 memoryEmbedder");
   assert.match(bootSource, /memoryVectorsPath:\s*MEMORY_VECTORS_PATH/, "应向 openFish 透传 MEMORY_VECTORS_PATH");

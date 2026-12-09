@@ -202,7 +202,7 @@ test("自由拍限额：planInlineImages 支持独立收紧单拍图片数与 GI
 });
 
 test("自由拍接线契约：submitShardRound 传入 SHARD_INLINE_IMAGE_MAX 与 SHARD_GIF_MAX_FRAMES", () => {
-  const runtimeSrc = readFileSync(fileURLToPath(new URL("../src/app/runtime.ts", import.meta.url)), "utf8");
+  const runtimeSrc = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
   const start = runtimeSrc.indexOf("async function submitShardRound(");
   assert.notEqual(start, -1, "未找到 submitShardRound");
   const snippet = runtimeSrc.slice(start, start + 1800);
