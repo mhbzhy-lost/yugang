@@ -11,11 +11,11 @@
  *
  * - 无 ModelSamplingAuraFlow shift 节点（回归 ComfyUI 原生 shift=3.0）、无 HaDeSAnimaAttentionGuidance：构图时统一删除模板占位节点 "98"/"99"/"101"，
  *   Stage 1 / Stage 2a / FaceDetailer 直连「加速 + LoRA」链尾；
- * - Stage 1（初采样）：er_sde / simple / 25 步 / cfg 4.0；
+ * - Stage 1（初采样）：er_sde / simple / cfg 4.0（原生 shift=3.0）；步数分档：single（含 hd）32 步，fast / ref 保持作者例图 25 步（拉开 fast 25 → single 32 梯度）；
  * - Stage 2a（Hires.fix）单次 1.5× 像素超分精修（4x-AnimeSharp × 0.375）：er_sde / simple / 25 步 / cfg 4.0 / denoise 0.38
  *   （作者例图 denoise 0.5，按仓库 denoise ≤ 0.40 红线压到 0.38），不再做 Stage 2b 二阶扩散精修；
  * - HD 模式（hd=true）：对齐 V8/V9，在 Stage 2a（及 FaceDetailer）输出之后叠加纯像素超分 4x-AnimeSharp × 0.375（净 1.5×，累计 2.25×，0 扩散）；fast 忽略 hd；
- * - fast：复用完整步数（Stage 1 25 步 + Stage 2a 25 步 1.5×，不砍步、不缩倍率），不开 FaceDetailer、忽略 hd，仅叠加 AnimaFirstBlockCache；
+ * - fast：Stage 1 25 步 + Stage 2a 25 步 1.5×（不砍 Stage 2a、不缩倍率），不开 FaceDetailer、忽略 hd，仅叠加 AnimaFirstBlockCache；
  * - 推理加速（BF16 无损，严禁 FP8 / SageAttention3）：UNETLoader 保持 weight_dtype "default"，其后、LoRA 链之前全模式（single / fast / ref）
  *   挂 PatchSageAttention "901"（backend "sage"）；仅 fast 再串 AnimaFirstBlockCache "902"（fast 均衡档：0.10 / 0.15~0.90 / 最多连跳 2），非 fast 不挂；
  * - ref 模式：refStrength 默认 0.45，初采样沿用统一 25 步，不挂 ModelSamplingAuraFlow / HaDeS、不挂 AnimaFirstBlockCache（ref+fast 按 fast 档）；
@@ -150,9 +150,11 @@ const FAST_FBCACHE_PROFILE = { residual_diff_threshold: 0.1, start_percent: 0.15
 
 /**
  * Stage 1（初采样）作者 v4.0 实测例图参数（9 张中 8 张）：er_sde / simple / 25 步 / cfg 4.0（原生 shift=3.0）。
- * denoise 由调用方决定（直出 1、ref 取 refStrength）。
+ * denoise 由调用方决定（直出 1、ref 取 refStrength）；fast / ref 直接沿用 25 步，single（含 hd）单独提到 SINGLE_STAGE1_STEPS。
  */
 const STAGE1_SAMPLER = { sampler_name: "er_sde", scheduler: "simple", steps: 25, cfg: 4.0 } as const;
+/** single（含 hd）Stage 1 步数：在作者 25 步基础上提到 32，与 fast 25 步拉开速度梯度（Stage 2a 仍 25 步 denoise 0.38）。 */
+const SINGLE_STAGE1_STEPS = 32;
 /**
  * Stage 2a（Hires.fix）单次 1.5× 像素超分精修：作者例图 `Hires steps 25 / Hires CFG 4.0 / denoise 0.5`，
  * denoise 按仓库 ≤ 0.40 红线压到 0.38。
@@ -483,8 +485,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   g["10"].inputs.width = args.width;
   g["10"].inputs.height = args.height;
   g["11"].inputs.seed = seed;
-  // Stage 1 作者 v4.0 实测参数：er_sde / simple / 25 步 / cfg 4.0
-  Object.assign(g["11"].inputs, STAGE1_SAMPLER);
+  // Stage 1 作者 v4.0 实测参数：er_sde / simple / cfg 4.0；single（含 hd）提到 SINGLE_STAGE1_STEPS=32（fast / ref 保持 25）
+  Object.assign(g["11"].inputs, STAGE1_SAMPLER, { steps: SINGLE_STAGE1_STEPS });
   g["27"].inputs.seed = passSeed;
   // Stage 2a（Hires.fix）单次 1.5× 精修：er_sde / simple / 25 步 / cfg 4.0 / denoise 0.38（不再做 Stage 2b 二阶扩散）
   Object.assign(g["27"].inputs, STAGE2A_SAMPLER);

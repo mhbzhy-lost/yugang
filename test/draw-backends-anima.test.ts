@@ -163,10 +163,10 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   assert.deepEqual(gSingle.graph["213"]?.inputs.model, ["4", 0]);
   assert.ok(Number(gSingle.graph["27"]?.inputs.denoise) <= 0.4);
   assert.ok(Number(gSingle.graph["213"]?.inputs.denoise) <= 0.38);
-  // 作者 v4.0 实测：Stage 1 er_sde / simple / 25 / cfg 4.0；Stage 2a er_sde / simple / 25 / cfg 4.0 / denoise 0.38
+  // 作者 v4.0 实测：Stage 1 er_sde / simple / cfg 4.0（single 含 hd 提到 32 步，与 fast 25 步拉开梯度）；Stage 2a er_sde / simple / 25 / cfg 4.0 / denoise 0.38
   assert.equal(gSingle.graph["11"]?.inputs.sampler_name, "er_sde");
   assert.equal(gSingle.graph["11"]?.inputs.scheduler, "simple");
-  assert.equal(gSingle.graph["11"]?.inputs.steps, 25);
+  assert.equal(gSingle.graph["11"]?.inputs.steps, 32);
   assert.equal(gSingle.graph["11"]?.inputs.cfg, 4.0);
   assert.equal(gSingle.graph["27"]?.inputs.sampler_name, "er_sde");
   assert.equal(gSingle.graph["27"]?.inputs.scheduler, "simple");
@@ -185,7 +185,7 @@ test("anima2b 使用原生 LoraLoader 且禁用 multi（防 RSMultiCharacterLoRA
   );
 });
 
-test("anima2b 对齐作者 v4.0 实测例图参数：Stage 1 er_sde/simple/25/cfg 4.0，Stage 2a Hires 1.5× er_sde/simple/25/cfg 4.0/denoise 0.38，无 Stage 2b、无 shift、无 HaDeS；HD 纯像素 1.5×（累计 2.25×）；FaceDetailer 阈值按 1.5× 对齐", () => {
+test("anima2b 对齐作者 v4.0 实测例图参数：Stage 1 er_sde/simple/cfg 4.0（single 含 hd 32 步、fast / ref 25 步），Stage 2a Hires 1.5× er_sde/simple/25/cfg 4.0/denoise 0.38，无 Stage 2b、无 shift、无 HaDeS；HD 纯像素 1.5×（累计 2.25×）；FaceDetailer 阈值按 1.5× 对齐", () => {
   const refInputName = "yugang-ref-12345678-1234-1234-1234-1234567890ab.png";
   const base = { prompt: "smile", width: 912, height: 1216, hd: false } as const;
   const shiftNodes = (g: Record<string, { class_type: string }>): string[] =>
@@ -194,10 +194,10 @@ test("anima2b 对齐作者 v4.0 实测例图参数：Stage 1 er_sde/simple/25/cf
     Object.entries(g).filter(([, n]) => n.class_type === "HaDeSAnimaAttentionGuidance").map(([id]) => id);
   const ksamplerIds = (g: Record<string, { class_type: string }>): string[] =>
     Object.entries(g).filter(([, n]) => n.class_type === "KSampler").map(([id]) => id).sort();
-  const stage1 = (node: Record<string, unknown> | undefined, label: string) => {
+  const stage1 = (node: Record<string, unknown> | undefined, label: string, steps: number) => {
     assert.equal(node?.sampler_name, "er_sde", `${label} Stage 1 sampler`);
     assert.equal(node?.scheduler, "simple", `${label} Stage 1 scheduler（作者 9 张例图 8 张 ER SDE / Simple）`);
-    assert.equal(node?.steps, 25, `${label} Stage 1 steps`);
+    assert.equal(node?.steps, steps, `${label} Stage 1 steps`);
     assert.equal(node?.cfg, 4.0, `${label} Stage 1 cfg`);
   };
   const stage2a = (node: Record<string, unknown> | undefined, label: string) => {
@@ -214,7 +214,7 @@ test("anima2b 对齐作者 v4.0 实测例图参数：Stage 1 er_sde/simple/25/cf
   assert.deepEqual(shiftNodes(single.graph), []);
   assert.deepEqual(hadesNodes(single.graph), []);
   assert.equal(single.graph["101"], undefined);
-  stage1(single.graph["11"]?.inputs, "single");
+  stage1(single.graph["11"]?.inputs, "single", 32);
   stage2a(single.graph["27"]?.inputs, "single");
   assert.deepEqual(single.graph["11"]?.inputs.model, ["901", 0], "Stage 1 直连加速链尾（无 HaDeS）");
   assert.equal(single.graph["23"]?.inputs.scale_by, 0.375, "Hires upscale 1.5：4x-AnimeSharp × 0.375");
@@ -237,6 +237,8 @@ test("anima2b 对齐作者 v4.0 实测例图参数：Stage 1 er_sde/simple/25/cf
   const singleHd = anima2bBackend.buildGraph({ ...base, mode: "single", fast: false, hd: true, seed: 7 });
   assert.deepEqual(shiftNodes(singleHd.graph), []);
   assert.deepEqual(hadesNodes(singleHd.graph), []);
+  stage1(singleHd.graph["11"]?.inputs, "singleHd", 32);
+  stage2a(singleHd.graph["27"]?.inputs, "singleHd");
   for (const id of ["196", "197", "198", "199", "200"]) assert.equal(singleHd.graph[id], undefined);
   assert.equal(singleHd.graph["95"]?.class_type, "UpscaleModelLoader");
   assert.deepEqual(singleHd.graph["95"]?.inputs, { model_name: "4x-AnimeSharp.safetensors" });
@@ -250,11 +252,11 @@ test("anima2b 对齐作者 v4.0 实测例图参数：Stage 1 er_sde/simple/25/cf
   assert.deepEqual(singleHd.stageMap, { sketch: ["14", "22"], refine: ["22", "27"], detail: ["213", "96"] });
   for (const id of ["95", "96", "97"]) assert.equal(single.graph[id], undefined, "非 HD 不含像素超分节点");
 
-  // fast：复用完整步数（25 + 25），1.5× 不缩倍率，忽略 hd，无 FaceDetailer
+  // fast：Stage 1 保持作者 25 步（与 single 32 步拉开梯度）+ Stage 2a 25 步 1.5×，不缩倍率，忽略 hd，无 FaceDetailer
   const fast = anima2bBackend.buildGraph({ ...base, mode: "fast", fast: true, hd: true, seed: 7 });
   assert.deepEqual(shiftNodes(fast.graph), []);
   assert.deepEqual(hadesNodes(fast.graph), []);
-  stage1(fast.graph["7"]?.inputs, "fast");
+  stage1(fast.graph["7"]?.inputs, "fast", 25);
   stage2a(fast.graph["72"]?.inputs, "fast");
   assert.deepEqual(fast.graph["7"]?.inputs.model, ["902", 0], "fast Stage 1 直连 AnimaFirstBlockCache 链尾");
   assert.equal(fast.graph["92"]?.inputs.scale_by, 0.375);
@@ -266,11 +268,11 @@ test("anima2b 对齐作者 v4.0 实测例图参数：Stage 1 er_sde/simple/25/cf
   assert.equal(fast.graph["6"]?.inputs.height, 1216);
   assert.equal(fast.stageMap, undefined);
 
-  // ref：refStrength 默认 0.45，初采样沿用统一 25 步，无 shift / 无 HaDeS / 无 FaceDetailer
+  // ref：refStrength 默认 0.45，初采样保持作者 25 步，无 shift / 无 HaDeS / 无 FaceDetailer
   const ref = anima2bBackend.buildGraph({ ...base, mode: "ref", fast: false, refInputName, seed: 7 });
   assert.deepEqual(shiftNodes(ref.graph), []);
   assert.deepEqual(hadesNodes(ref.graph), []);
-  stage1(ref.graph["7"]?.inputs, "ref");
+  stage1(ref.graph["7"]?.inputs, "ref", 25);
   stage2a(ref.graph["72"]?.inputs, "ref");
   assert.equal(ref.graph["7"]?.inputs.steps, 25);
   assert.equal(ref.graph["7"]?.inputs.denoise, 0.45);
@@ -471,7 +473,7 @@ test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_
   assert.equal(cases.fast.graph["7"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(cases.fast.graph["72"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(cases.fast.graph["72"]?.inputs.scheduler, "sgm_uniform");
-  assert.equal(cases.fast.graph["7"]?.inputs.steps, 40);
+  assert.equal(cases.fast.graph["7"]?.inputs.steps, 30, "fast 初采样降到 30 步（single / hd / 非 fast ref 保持 40）");
   assert.equal(cases.fast.graph["7"]?.inputs.cfg, 4.5);
   assert.deepEqual(cases.fast.graph["72"]?.inputs.latent_image, ["70", 0]);
   assert.equal(cases.fast.graph["72"]?.inputs.steps, 20);

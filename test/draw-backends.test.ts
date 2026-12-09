@@ -312,7 +312,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.deepEqual(fastWithLora.graph["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
   assert.deepEqual(fastWithLora.graph["902"]?.inputs.model, ["901", 0]);
   assert.deepEqual(fastWithLora.graph["88"]?.inputs.model, ["902", 0]);
-  assert.equal(fastWithLora.graph["7"]?.inputs.steps, 40);
+  assert.equal(fastWithLora.graph["7"]?.inputs.steps, 30, "fast 初采样降到 30 步");
   assert.equal(fastWithLora.graph["7"]?.inputs.cfg, 4.5);
   assert.equal(fastWithLora.graph["92"]?.inputs.scale_by, 0.35);
   assert.deepEqual(fastWithLora.graph["72"]?.inputs.latent_image, ["70", 0]);
@@ -396,7 +396,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(refFast.graph["7"]?.inputs.denoise, 0.45);
   assert.equal(refFast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(refFast.graph["7"]?.inputs.scheduler, "sgm_uniform");
-  assert.equal(refFast.graph["7"]?.inputs.steps, 40);
+  assert.equal(refFast.graph["7"]?.inputs.steps, 30, "ref+fast 初采样同样降到 30 步");
   assert.equal(refFast.graph["92"]?.inputs.scale_by, 0.35);
   assert.deepEqual(refFast.graph["72"]?.inputs.latent_image, ["70", 0]);
   assert.equal(refFast.graph["72"]?.inputs.steps, 20);
@@ -891,7 +891,7 @@ test("V8 HD 模式：扩散止步于 Stage 2a，三模式在最终图后接净 1
   assert.equal(gFast.graph["92"]?.inputs.scale_by, 0.35);
   assert.equal(gFast.graph["7"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(gFast.graph["7"]?.inputs.scheduler, "sgm_uniform");
-  assert.equal(gFast.graph["7"]?.inputs.steps, 40);
+  assert.equal(gFast.graph["7"]?.inputs.steps, 30);
   assert.deepEqual(gFast.graph["72"]?.inputs.latent_image, ["70", 0]);
   assert.equal(gFast.graph["72"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(gFast.graph["72"]?.inputs.scheduler, "sgm_uniform");
@@ -1078,7 +1078,7 @@ test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且
 
   // 兼容构图函数 smoke check
   const g1 = comfy.makeGraph({ prompt: "1girl", fast: true, lora: { file: "a.safetensors", weight: 1, inject: "tag1" } });
-  assert.equal(g1["7"]?.inputs.steps, 40);
+  assert.equal(g1["7"]?.inputs.steps, 30);
   assert.deepEqual(g1["72"]?.inputs.latent_image, ["70", 0]);
   assert.equal(g1["92"]?.inputs.scale_by, 0.35);
   assert.equal(g1["7"]?.inputs.sampler_name, "dpmpp_2m");

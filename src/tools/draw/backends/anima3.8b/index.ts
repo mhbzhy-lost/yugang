@@ -6,7 +6,7 @@
  * - 全模式（single / fast / ref / multi / FaceDetailer / HD 像素超分）无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：
  *   模板中的 "98"/"99" 仅作占位，构图时统一删除并将 HaDeS "101" 与各 KSampler 直连 LoRA 链输出的 model；
  * - 采样器统一 dpmpp_2m / sgm_uniform（初采样 40 步 cfg 4.5；Stage 2a 1.4x 精修对齐 NL2：20 步 cfg 3.0 denoise 0.32；
- *   fast 复用完整 NL2 步数/参数但基础分辨率等比压到 FAST_TARGET_PIXELS（960×1280 ≈ 1.23 MP，16 对齐）且不开 FaceDetailer；FaceDetailer 18 步 denoise 0.34）；
+ *   fast 初采样降到 30 步（Stage 2a 仍 20 步 denoise 0.32）且基础分辨率等比压到 FAST_TARGET_PIXELS（960×1280 ≈ 1.23 MP，16 对齐）、不开 FaceDetailer；FaceDetailer 18 步 denoise 0.34）；
  * - 推理加速（BF16 无损，严禁 FP8 / SageAttention3）：UNETLoader 保持 weight_dtype "default"，其后、LoRA 链之前
  *   全模式（single / fast / ref / multi / interaction）挂 PatchSageAttention "901"（SageAttention2 INT8，肉眼无损）；
  *   AnimaFirstBlockCache "902"（BF16 首块残差跳步缓存）分两套锁定档位：fast 均衡档（fast=true：阈值 0.10 / 0.15~0.90 / 最多连跳 2）
@@ -151,6 +151,11 @@ const STAGE2A_CUMULATIVE_SCALE = 1.4;
  * RTX 5090 D 实测：完整步数 + Stage 2a 1.4x 精修 + PatchSageAttention + AnimaFirstBlockCache，V8 14.68s（端到端体感 ~20s 内）。
  */
 const FAST_TARGET_PIXELS = 864 * 1152;
+/**
+ * fast 档 Stage 1（初采样）步数：仅 fast=true（fast / ref+fast）生效，single / hd / 非 fast ref 保持模板 40 步；Stage 2a 仍 20 步 denoise 0.32。
+ * 与 single 拉开速度梯度，配合 FAST_TARGET_PIXELS 降分辨率与 AnimaFirstBlockCache fast 均衡档跳步。
+ */
+const FAST_STAGE1_STEPS = 30;
 
 /**
  * 推理加速节点（BF16 无损基线，严禁 FP8 / SageAttention3，UNETLoader 保持 weight_dtype "default"）：
@@ -446,14 +451,14 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     delete graph["6"];
   }
   if (args.fast === true) {
-    // fast：保持完整 NL2 采样参数（40 + 20 步、denoise 0.32、无 shift + dpmpp_2m / sgm_uniform），
+    // fast：Stage 1 降到 FAST_STAGE1_STEPS（30 步），Stage 2a 保持 NL2 参数（20 步、denoise 0.32、无 shift + dpmpp_2m / sgm_uniform），
     // 不开 FaceDetailer，仅将基础分辨率等比压到 FAST_TARGET_PIXELS（3:4 对应 960×1280 → 1.4× 约 1344×1792，约 18.5s）。
     if (graph["6"]) {
       const [fastW, fastH] = fitFastBaseSize(args.width ?? 1152, args.height ?? 1536, FAST_TARGET_PIXELS);
       graph["6"].inputs.width = fastW;
       graph["6"].inputs.height = fastH;
     }
-    graph["7"].inputs.steps = 40;
+    graph["7"].inputs.steps = FAST_STAGE1_STEPS;
     graph["7"].inputs.sampler_name = "dpmpp_2m";
     graph["7"].inputs.scheduler = "sgm_uniform";
     graph["92"].inputs.scale_by = 0.35;
