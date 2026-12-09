@@ -727,3 +727,40 @@ test("7. 端到端同步 token 统计：llm/embed 精确累计并写入 system:s
     store.close();
   }
 });
+
+test("8. createSlangModule 无加载期副作用：坏库降级、禁用态 enrichRound 返回 undefined、onStart/onStop 安全空转", async () => {
+  const { createSlangModule } = await import("../src/slang/runtime.ts");
+  const warnings: string[] = [];
+  const dir = mkdtempSync(join(tmpdir(), "yg-slang-mod-"));
+  const badPath = join(dir, "broken.sqlite");
+  writeFileSync(badPath, "not-a-sqlite-db");
+
+  const mod = createSlangModule({
+    dbPath: badPath,
+    syncLogPath: join(dir, "sync.jsonl"),
+    getSlangConfig: () => ({ enabled: false, syncSlots: [], hotlistSources: [], maxMissPerSync: 10 }),
+    getFish: () => {
+      throw new Error("should not access fish when disabled/degraded");
+    },
+    models: {
+      getModel: () => undefined,
+      streamSimple: () => {
+        throw new Error("unused");
+      },
+    } as never,
+    mainModel: { provider: "mock", modelId: "mock" },
+    embeddingConfig: undefined,
+    appendUsage: () => {},
+    warn: (msg) => warnings.push(msg),
+  });
+
+  assert.equal(mod.name, "slang");
+  assert.equal(warnings.length, 0, "构造时不得打开数据库");
+
+  await mod.beforeOpenFish?.();
+  assert.equal(warnings.length, 1, "坏库应告警降级而非抛错");
+  assert.equal(mod.preMatchHint(["测试梗"]), undefined);
+  assert.equal(await mod.enrichRound?.({ kind: "burst", chatKey: "qq:group:1", texts: ["测试梗"] }), undefined);
+  await mod.onStart?.();
+  await mod.onStop?.();
+});
