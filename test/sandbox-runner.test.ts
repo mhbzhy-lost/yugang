@@ -27,7 +27,7 @@ const SID_B = "2222222222222222";
 
 async function startTestServer(
   t: test.TestContext,
-  overrides: { maxOutputBytes?: number; maxConcurrent?: number; allowLocalOrigin?: boolean } = {},
+  overrides: { maxOutputBytes?: number; maxConcurrent?: number; maxImportBytes?: number; allowLocalOrigin?: boolean } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "yg-sb-srv-"));
   const binParent = join(root, "bin-parent");
@@ -56,6 +56,7 @@ async function startTestServer(
       maxFiles: 8,
       maxConcurrent: overrides.maxConcurrent ?? 2,
       maxWorkspaceBytes: 1_048_576,
+      ...(overrides.maxImportBytes !== undefined ? { maxImportBytes: overrides.maxImportBytes } : {}),
       maxWorkspaceFiles: 32,
       workspaceTtlMs: 60_000,
       maxSessions: 8,
@@ -347,8 +348,8 @@ function makePngLike(total: number): Buffer {
 }
 
 test("原生二进制流端点：64KiB 二进制 write-binary → read-binary 字节一致，文本/exec 上限保持不变", async (t) => {
-  // maxWorkspaceBytes = 1 MiB → 缺省 maxImportBytes = min(1 MiB, 16 MiB) = 1 MiB
-  const { baseUrl } = await startTestServer(t);
+  // 设 maxImportBytes = 64 KiB（> 16 KiB maxScriptBytes，且 64 KiB+1 仍在单次 TCP 缓冲内避免回环 EPIPE 竞态）
+  const { baseUrl } = await startTestServer(t, { maxImportBytes: 64 * 1024 });
   const client = createSandboxClient({ baseUrl });
   const png = makePngLike(64 * 1024);
   const OCTET = { "content-type": "application/octet-stream" };
@@ -384,8 +385,8 @@ test("原生二进制流端点：64KiB 二进制 write-binary → read-binary �
     (err: unknown) => err instanceof SandboxClientError && err.remoteCode === "quota_exceeded",
   );
 
-  // 超过 maxImportBytes（1 MiB）的二进制体 → 413 payload_too_large（原生流，不经过 JSON/base64 膨胀）
-  const oversized = Buffer.alloc(1_048_576 + 1);
+  // 超过 maxImportBytes（64 KiB）的二进制体 → 413 payload_too_large（原生流，不经过 JSON/base64 膨胀）
+  const oversized = Buffer.alloc(64 * 1024 + 1);
   const tooLarge = await fetch(`${baseUrl}/fs/write-binary?sessionId=${SID_A}&path=${encodeURIComponent("over.bin")}`, {
     method: "POST",
     headers: OCTET,
