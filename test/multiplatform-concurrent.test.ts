@@ -732,7 +732,6 @@ test("4. 能力降级：微信会话内 react 得 platform_unsupported_react 工
 });
 
 test("5. runtime.ts 接线源码断言：安全域与 recent 写入顺序、闸留痕、双平台故障隔离退出条件", () => {
-  const runtime = readFileSync(join(ROOT, "src", "app", "runtime.ts"), "utf8");
   const inbound = readFileSync(join(ROOT, "src", "inbound", "pipeline.ts"), "utf8");
   const normalize = inbound.slice(inbound.indexOf("const normalizeInbound"), inbound.indexOf("// ③ 主人"));
   assert.match(normalize, /if \(!isAuthorizedChatSource\(msg\.chatKey, msg\.userId, msg\.groupId\)\) return;\s+\/\/[\s\S]*?recent\.set\(msg\.chatKey, bucket\);/, "recent 写入必须在安全域判定之后");

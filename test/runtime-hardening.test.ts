@@ -320,18 +320,28 @@ test("源码回归守卫：零 spawnSync 图像模块、runtime 竞态与泄露�
   }
 
   const rt = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
-  for (const forbidden of [
-    "burstMustAnswer",
-    "lastMention",
-    "lastReply",
-    "chatKeys.get(conversationId)",
-    "mappingKeys.set(conv.id",
-    "shrinkForModel",
-  ]) {
-    assert.equal(rt.includes(forbidden), false, `runtime.ts 不应再出现 ${forbidden}`);
+  const roundsSrc = readFileSync(join(ROOT, "src/app/rounds.ts"), "utf8");
+  const stateSrc = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
+  const sessionsSrc = readFileSync(join(ROOT, "src/app/sessions.ts"), "utf8");
+  const inboundSrc = readFileSync(join(ROOT, "src/inbound/pipeline.ts"), "utf8");
+  for (const [label, src] of [
+    ["src/app/runtime.ts", rt],
+    ["src/app/rounds.ts", roundsSrc],
+    ["src/app/sessions.ts", sessionsSrc],
+    ["src/inbound/pipeline.ts", inboundSrc],
+  ] as const) {
+    for (const forbidden of [
+      "burstMustAnswer",
+      "lastMention",
+      "lastReply",
+      "chatKeys.get(conversationId)",
+      "mappingKeys.set(conv.id",
+      "shrinkForModel",
+    ]) {
+      assert.equal(src.includes(forbidden), false, `${label} 不应再出现 ${forbidden}`);
+    }
   }
 
-  const roundsSrc = readFileSync(join(ROOT, "src/app/rounds.ts"), "utf8");
   assert.match(
     roundsSrc,
     /rewriteRoundForwardImages\(\s*[\w.]+,\s*[\w.]+,\s*plan\.gifFrames,\s*[\w.]+\s*\)/,
@@ -340,8 +350,6 @@ test("源码回归守卫：零 spawnSync 图像模块、runtime 竞态与泄露�
   assert.ok(roundsSrc.includes("async function compactWithGuard("), "必须保留 compactWithGuard 声明供切片测试");
   assert.match(roundsSrc, /compactQueue\.enqueue\(/, "compactWithGuard 必须接入 compactQueue");
   assert.match(roundsSrc, /drawStageSent\.delete\(subId\)/, "runSubmission finally 必须清理 drawStageSent");
-  const stateSrc = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
-  const sessionsSrc = readFileSync(join(ROOT, "src/app/sessions.ts"), "utf8");
   assert.match(stateSrc, /shouldDownloadMedia\s*:/, "OneBot 必须注入 shouldDownloadMedia");
   assert.match(stateSrc, /onReconnect\s*:/, "OneBot 必须注入 onReconnect");
   const weeklySrc = readFileSync(join(ROOT, "src/records/weekly.ts"), "utf8");
@@ -351,7 +359,6 @@ test("源码回归守卫：零 spawnSync 图像模块、runtime 竞态与泄露�
   // /压缩 已迁入 src/commands/admin.ts（runtime.ts 只做懒依赖装配）；遇忙仍必须复用 busy_reply 拒绝
   const admin = readFileSync(join(ROOT, "src/commands/admin.ts"), "utf8");
   assert.match(admin, /msg\.text === "\/压缩"[\s\S]*?conversationBusy\(conv\.id\)[\s\S]*?busy_reply/, "/压缩 遇忙必须复用 busy_reply 拒绝");
-  const inboundSrc = readFileSync(join(ROOT, "src/inbound/pipeline.ts"), "utf8");
   assert.match(inboundSrc, /conversationBusy,\s*\n\s*compactWithGuard,/, "inbound.ts 必须把 conversationBusy / compactWithGuard 注入机械命令路由器");
   for (const leftover of ["parseEvalCommand(", "parseMemoryCommand(", "parseDrawCommand(", "parseDrawDirectCommand(", "isMetaCommand(", "if (isMetaCmd)"]) {
     assert.equal(rt.includes(leftover), false, `机械命令解析不得回流 runtime.ts：${leftover}`);

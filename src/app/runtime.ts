@@ -210,22 +210,22 @@ export const {
   installSignals,
 } = lifecycle;
 
-export function startEngage(): void {
-  void weeklyModule.onStart?.();
+export async function startEngage(): Promise<void> {
+  await weeklyModule.onStart?.();
   engageNext.start();
 }
-export function stopEngage(): void {
-  void weeklyModule.onStop?.();
+export async function stopEngage(): Promise<void> {
+  await weeklyModule.onStop?.();
   engageNext.stop();
 }
 export async function startNews(): Promise<void> {
   await newsModule.onStart?.();
 }
-export function stopNews(): void {
-  void newsModule.onStop?.();
+export async function stopNews(): Promise<void> {
+  await newsModule.onStop?.();
 }
-export function startSlang(): void {
-  void slangModule.onStart?.();
+export async function startSlang(): Promise<void> {
+  await slangModule.onStart?.();
 }
 export async function stopSlang(): Promise<void> {
   await slangModule.onStop?.();

@@ -10,6 +10,7 @@ import type { RuntimeModule } from "../app/module.ts";
 import type { BurstMessage, PendingBurst } from "../channel/debounce.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
 import { formatChatKey } from "../channel/address.ts";
+import type { NewsTopicConfig } from "../fish-config.ts";
 import { MEMORY_ENGAGE_KIND } from "../compact.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { localDay } from "../records/usage.ts";
@@ -36,7 +37,7 @@ export class NewsDeadlineError extends Error {
 }
 
 export interface NewsRuntimeConfig {
-  topics: readonly string[];
+  topics: readonly NewsTopicConfig[];
   perTopicInput: number;
   perTopicOutput: number;
   at: string;

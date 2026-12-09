@@ -11,7 +11,7 @@ test("createNewsModule 导入与构造无副作用，冻结拦截非 news 轮，
       throw new Error("should not call getFish on construct");
     },
     getNewsConfig: () => ({
-      topics: ["tech"],
+      topics: [{ name: "科技", sources: ["ithome"], keywords: ["AI"], exclude: [] }],
       perTopicInput: 10,
       perTopicOutput: 3,
       at: "08:30",
