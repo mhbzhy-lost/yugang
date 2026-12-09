@@ -23,7 +23,7 @@
   "4": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, ",
+      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, {{PROMPT}}",
       "clip": [
         "2",
         0
@@ -52,13 +52,13 @@
     "class_type": "KSampler",
     "inputs": {
       "seed": 1234567,
-      "steps": 40,
-      "cfg": 4.5,
-      "sampler_name": "res_2s",
-      "scheduler": "beta57",
+      "steps": 25,
+      "cfg": 4,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
       "denoise": 1,
       "model": [
-        "101",
+        "902",
         0
       ],
       "positive": [
@@ -97,6 +97,69 @@
       ]
     }
   },
+  "70": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "92",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "71": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "2",
+        0
+      ],
+      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, {{PROMPT}}"
+    }
+  },
+  "72": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "902",
+        0
+      ],
+      "positive": [
+        "71",
+        0
+      ],
+      "negative": [
+        "5",
+        0
+      ],
+      "latent_image": [
+        "70",
+        0
+      ],
+      "seed": 1234568,
+      "steps": 25,
+      "cfg": 4,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "denoise": 0.38
+    }
+  },
+  "73": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "72",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
   "90": {
     "class_type": "UpscaleModelLoader",
     "inputs": {
@@ -124,106 +187,30 @@
         0
       ],
       "upscale_method": "lanczos",
-      "scale_by": 0.35
+      "scale_by": 0.375
     }
   },
-  "70": {
-    "class_type": "VAEEncode",
-    "inputs": {
-      "pixels": [
-        "92",
-        0
-      ],
-      "vae": [
-        "3",
-        0
-      ]
-    }
-  },
-  "71": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "clip": [
-        "2",
-        0
-      ],
-      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, "
-    }
-  },
-  "72": {
-    "class_type": "KSampler",
-    "inputs": {
-      "model": [
-        "99",
-        0
-      ],
-      "positive": [
-        "71",
-        0
-      ],
-      "negative": [
-        "5",
-        0
-      ],
-      "latent_image": [
-        "70",
-        0
-      ],
-      "seed": 0,
-      "steps": 22,
-      "cfg": 4.5,
-      "sampler_name": "er_sde",
-      "scheduler": "simple",
-      "denoise": 0.36
-    }
-  },
-  "73": {
-    "class_type": "VAEDecode",
-    "inputs": {
-      "samples": [
-        "72",
-        0
-      ],
-      "vae": [
-        "3",
-        0
-      ]
-    }
-  },
-  "98": {
-    "class_type": "ModelSamplingAuraFlow",
+  "901": {
+    "class_type": "PatchSageAttention",
     "inputs": {
       "model": [
         "1",
         0
       ],
-      "shift": 6
+      "backend": "sage"
     }
   },
-  "99": {
-    "class_type": "ModelSamplingAuraFlow",
+  "902": {
+    "class_type": "AnimaFirstBlockCache",
     "inputs": {
       "model": [
-        "1",
+        "901",
         0
       ],
-      "shift": 3.5
-    }
-  },
-  "101": {
-    "class_type": "HaDeSAnimaAttentionGuidance",
-    "inputs": {
-      "model": [
-        "98",
-        0
-      ],
-      "guidance_preset": "Custom",
-      "nag_scale": 3.0,
-      "nag_alpha": 0.35,
-      "nag_tau": 2.5,
-      "start_percent": 0.0,
-      "end_percent": 0.65,
-      "only_anima": true
+      "residual_diff_threshold": 0.1,
+      "start_percent": 0.15,
+      "end_percent": 0.9,
+      "max_consecutive_skips": 2
     }
   }
 }
