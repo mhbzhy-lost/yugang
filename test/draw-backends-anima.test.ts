@@ -857,4 +857,31 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、干净正负向�
     () => anima2bV30Backend.buildGraph({ mode: "multi", fast: false, prompt: "2girls", width: 912, height: 1216, hd: false }),
     /unsupported draw mode: multi/,
   );
+
+  // ref / ref+hd / single-hd 零漂移回归：ref 不补 1girl, solo、无 902、outputType=temp、无 FaceDetailer
+  const refInputName = `yugang-ref-${"a".repeat(36)}.png`;
+  const ref = anima2bV30Backend.buildGraph({
+    mode: "ref", fast: false, prompt: "red dress", width: 912, height: 1216, hd: false, refInputName,
+  });
+  assert.equal(ref.outputNode, "9");
+  assert.equal(ref.outputType, "temp");
+  assert.equal(ref.graph["902"], undefined);
+  assert.equal(ref.graph["213"], undefined);
+  assert.ok(!String(ref.graph["4"]?.inputs.text).includes("1girl, solo"), "ref 不得自动补全 1girl, solo");
+  assert.ok(!String(ref.graph["4"]?.inputs.text).includes("{{PROMPT}}"));
+  assert.deepEqual(ref.graph["7"]?.inputs.model, ["901", 0]);
+
+  const refHd = anima2bV30Backend.buildGraph({
+    mode: "ref", fast: false, prompt: "red dress", width: 912, height: 1216, hd: true, refInputName,
+  });
+  assert.equal(refHd.graph["96"]?.class_type, "ImageUpscaleWithModel");
+  assert.deepEqual(refHd.graph["9"]?.inputs.images, ["97", 0]);
+  assert.deepEqual(refHd.stageMap?.detail, ["96"]);
+
+  const singleHd = anima2bV30Backend.buildGraph({
+    mode: "single", fast: false, prompt: "beach", width: 912, height: 1216, hd: true,
+  });
+  assert.equal(singleHd.graph["96"]?.class_type, "ImageUpscaleWithModel");
+  assert.deepEqual(singleHd.graph["38"]?.inputs.images, ["97", 0]);
+  assert.equal(singleHd.graph["902"], undefined);
 });
