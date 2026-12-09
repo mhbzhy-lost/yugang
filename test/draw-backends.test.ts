@@ -270,10 +270,14 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleDegraded.graph["98"], undefined);
   assert.equal(singleDegraded.graph["99"], undefined);
   assert.deepEqual(singleDegraded.graph["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
-  assert.deepEqual(singleDegraded.graph["101"]?.inputs.model, ["901", 0]);
-  assert.deepEqual(singleDegraded.graph["27"]?.inputs.model, ["901", 0]);
-  assert.deepEqual(singleDegraded.graph["213"]?.inputs.model, ["901", 0]);
-  assert.equal(singleDegraded.graph["902"], undefined, "single 非 fast 不挂 AnimaFirstBlockCache");
+  // single 非 hd：PatchSageAttention 之后再串 single 高画质档 AnimaFirstBlockCache（0.06 / 0.20~0.80 / 连跳 1），HaDeS / Stage 2a / FaceDetailer 取链尾
+  assert.deepEqual(singleDegraded.graph["902"], {
+    class_type: "AnimaFirstBlockCache",
+    inputs: { model: ["901", 0], residual_diff_threshold: 0.06, start_percent: 0.2, end_percent: 0.8, max_consecutive_skips: 1 },
+  });
+  assert.deepEqual(singleDegraded.graph["101"]?.inputs.model, ["902", 0]);
+  assert.deepEqual(singleDegraded.graph["27"]?.inputs.model, ["902", 0]);
+  assert.deepEqual(singleDegraded.graph["213"]?.inputs.model, ["902", 0]);
   assert.deepEqual(singleDegraded.graph["7"]?.inputs.clip, ["2", 0]);
   assert.ok(String(singleDegraded.graph["7"]?.inputs.text).includes("claude_girl, orange hair"));
   assert.ok(String(singleDegraded.graph["25"]?.inputs.text).includes("claude_girl, orange hair"));

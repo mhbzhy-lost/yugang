@@ -3,10 +3,11 @@ import { randomBytes } from "node:crypto";
  * anima3.8b（DeltaMix 3.8B V8）专属双人 RS 区域构图管线：仅与本目录 index.ts 协作，严禁被其它后端 import。
  * 无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：RS 初采样 "11" 直连 baseModel，Stage 2a "27" 直连 s2ModelSrc，采样器统一 dpmpp_2m / sgm_uniform。
  * 扩散止步于 Stage 2a；HD 仅在最终图后叠加纯像素超分（applyHd，4x-AnimeSharp × 0.375，净 1.5×，0 扩散），fast 忽略 hd。
- * 推理加速经 deps.accelerateModel 在 UNETLoader "1" 之后、LoRA 链之前插入：全模式 PatchSageAttention，仅 fast 再串 AnimaFirstBlockCache；
+ * 推理加速经 deps.accelerateModel 在 UNETLoader "1" 之后、LoRA 链之前插入：全模式 PatchSageAttention，仅 fast 再串 fast 均衡档 AnimaFirstBlockCache（multi 不挂 single 高画质档）；
  * RS 初采样与 Stage 2a 一律取加速后的 model 链尾（无 LoRA 时即加速节点输出，不再直连 "1"）。
  */
 import type { Graph, Link, Node } from "../../engine.ts";
+import type { AnimaFbCacheProfile } from "./index.ts";
 import type {
   DrawMultiFraming,
   DrawMultiLayout,
@@ -52,8 +53,8 @@ export interface RegionalMultiDeps extends DualPromptDeps {
   readonly stripTrailingComma: (text: string) => string;
   /** HD 纯像素超分：在 outNode 当前输入图之后接 95/96/97（4x-AnimeSharp × 0.375），hd !== true 时无操作。 */
   readonly applyHd: (g: Graph, hd: boolean | undefined, outNode: string) => void;
-  /** 推理加速：在 unetNodeId 之后插入全模式 PatchSageAttention（fast 再串 AnimaFirstBlockCache），返回 LoRA 链 / 采样器应使用的 model 链尾。 */
-  readonly accelerateModel: (g: Graph, unetNodeId: string, fast: boolean) => Link;
+  /** 推理加速：在 unetNodeId 之后插入全模式 PatchSageAttention（fast 再串 fast 均衡档 AnimaFirstBlockCache），返回 LoRA 链 / 采样器应使用的 model 链尾。 */
+  readonly accelerateModel: (g: Graph, unetNodeId: string, fbCache: AnimaFbCacheProfile | undefined) => Link;
 }
 
 export interface RegionalMultiInput {
@@ -681,7 +682,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   const g = structuredClone(deps.singleTemplate);
   if (input.modelFile) g["1"].inputs.unet_name = input.modelFile;
   for (const id of DELETED_SINGLE_NODES) delete g[id];
-  const acceleratedModel = deps.accelerateModel(g, "1", input.fast === true);
+  const acceleratedModel = deps.accelerateModel(g, "1", input.fast === true ? "fast" : undefined);
 
   let baseModel: Link;
   let baseClip: Link;

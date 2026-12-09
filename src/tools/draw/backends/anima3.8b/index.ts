@@ -9,7 +9,8 @@
  *   fast 复用完整 NL2 步数/参数但基础分辨率等比压到 FAST_TARGET_PIXELS（960×1280 ≈ 1.23 MP，16 对齐）且不开 FaceDetailer；FaceDetailer 18 步 denoise 0.34）；
  * - 推理加速（BF16 无损，严禁 FP8 / SageAttention3）：UNETLoader 保持 weight_dtype "default"，其后、LoRA 链之前
  *   全模式（single / fast / ref / multi / interaction）挂 PatchSageAttention "901"（SageAttention2 INT8，肉眼无损）；
- *   仅 fast 再串 AnimaFirstBlockCache "902"（BF16 首块残差跳步缓存，阈值 0.10），single / 非 fast 严禁开启；
+ *   AnimaFirstBlockCache "902"（BF16 首块残差跳步缓存）分两套锁定档位：fast 均衡档（fast=true：阈值 0.10 / 0.15~0.90 / 最多连跳 2）
+ *   与 single 高画质档（single 且非 hd：阈值 0.06 / 0.20~0.80 / 最多连跳 1）；hd=true 的 single、非 fast 的 ref / multi 与姿态互动路径不挂 "902"；
  * - 扩散止步于 Stage 2a（~3.5 MP）：正常模式 Stage 2a（1.4x 超分精修）一次；HD 模式在 Stage 2a（及 FaceDetailer）之后
  *   叠加纯像素超分 4x-AnimeSharp × 0.375（净 1.5x，累计 2.1x，0 扩散），fast 忽略 hd；
  * - single（远景小脸 FaceDetailer）/ fast / ref / multi（RS 注意力区域隔离）。
@@ -154,34 +155,47 @@ const FAST_TARGET_PIXELS = 864 * 1152;
 /**
  * 推理加速节点（BF16 无损基线，严禁 FP8 / SageAttention3，UNETLoader 保持 weight_dtype "default"）：
  * - "901" PatchSageAttention（backend "sage" = SageAttention2 INT8，1:1 肉眼几乎无损、提速约 19%）：全模式挂接；
- * - "902" AnimaFirstBlockCache（BF16 首块残差跳步缓存，对画质有肉眼可见的轻微影响）：仅 fast 挂接。
+ * - "902" AnimaFirstBlockCache（BF16 首块残差跳步缓存）：按 AnimaFbCacheProfile 两套锁定档位挂接（见 FBCACHE_PROFILES）。
  * 两者均插在 UNETLoader 之后、LoRA 链之前，因此所有采样器（初采样 / Stage 2a / FaceDetailer / RS 区域采样）统一取加速后的 model。
  */
 const SAGE_ATTENTION_NODE_ID = "901";
 const FIRST_BLOCK_CACHE_NODE_ID = "902";
-/** V8（dpmpp_2m）步间首块残差 rel_diff 实测 0.037~0.132，阈值取 0.10。 */
-const FAST_FBCACHE_THRESHOLD = 0.1;
 
-/** 在 unetNodeId 之后插入推理加速补丁，返回 LoRA 链 / 采样器应使用的 model 链尾。 */
-function accelerateModel(g: Graph, unetNodeId: string, fast: boolean): Link {
+/**
+ * AnimaFirstBlockCache 锁定档位（两套参数互斥、严禁自由调参）：
+ * - "fast"：fast 均衡档，所有 fast=true 的模式（fast / ref+fast / multi+fast）。V8（dpmpp_2m）步间首块残差 rel_diff 实测 0.037~0.132，阈值取 0.10；
+ * - "single"：single 高画质档，仅 single 且非 hd（hd=true 的 single 只保留 PatchSageAttention）。阈值收紧到 0.06、
+ *   跳步区间收窄到 0.20~0.80、最多连跳 1 步，以更少的跳步换更低的画质损失；
+ * - 不传：不挂 "902"（hd=true 的 single、非 fast 的 ref / multi 与姿态互动路径）。
+ */
+export type AnimaFbCacheProfile = "fast" | "single";
+export const FBCACHE_PROFILES: Readonly<Record<AnimaFbCacheProfile, Readonly<Record<string, number>>>> = {
+  fast: { residual_diff_threshold: 0.1, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 },
+  single: { residual_diff_threshold: 0.06, start_percent: 0.2, end_percent: 0.8, max_consecutive_skips: 1 },
+};
+
+/** 在 unetNodeId 之后插入推理加速补丁（fbCache 为空时不挂 AnimaFirstBlockCache），返回 LoRA 链 / 采样器应使用的 model 链尾。 */
+function accelerateModel(g: Graph, unetNodeId: string, fbCache?: AnimaFbCacheProfile): Link {
   g[SAGE_ATTENTION_NODE_ID] = { class_type: "PatchSageAttention", inputs: { model: [unetNodeId, 0], backend: "sage" } };
-  if (!fast) return [SAGE_ATTENTION_NODE_ID, 0];
+  if (!fbCache) return [SAGE_ATTENTION_NODE_ID, 0];
   g[FIRST_BLOCK_CACHE_NODE_ID] = {
     class_type: "AnimaFirstBlockCache",
-    inputs: {
-      model: [SAGE_ATTENTION_NODE_ID, 0],
-      residual_diff_threshold: FAST_FBCACHE_THRESHOLD,
-      start_percent: 0.15,
-      end_percent: 0.9,
-      max_consecutive_skips: 2,
-    },
+    inputs: { model: [SAGE_ATTENTION_NODE_ID, 0], ...FBCACHE_PROFILES[fbCache] },
   };
   return [FIRST_BLOCK_CACHE_NODE_ID, 0];
 }
 
+/** 按 request 判定应挂的 AnimaFirstBlockCache 档位：fast=true → fast 均衡档；single 且非 hd → 高画质档；其余不挂。 */
+function resolveFbCacheProfile(request: Pick<DrawBuildRequest, "mode" | "fast" | "hd">): AnimaFbCacheProfile | undefined {
+  if (request.fast === true) return "fast";
+  if (request.mode === "single" && request.hd !== true) return "single";
+  return undefined;
+}
+
 /**
  * 加速契约纯函数自检：UNETLoader 恒为 BF16（weight_dtype "default"，严禁 FP8）；"901" PatchSageAttention(backend "sage")
- * 必须存在且是 UNETLoader 的唯一消费者（任何节点不得绕过）；"902" AnimaFirstBlockCache 出现时必须串在 "901" 之后且参数锁定。
+ * 必须存在且是 UNETLoader 的唯一消费者（任何节点不得绕过）；"902" AnimaFirstBlockCache 出现时必须串在 "901" 之后，
+ * 且参数必须与 FBCACHE_PROFILES 中某一套锁定档位逐字段完全一致（拒绝任何其它取值）。
  */
 export function validateAnima38bAccelInvariants(graph: Graph): void {
   const unetIds = Object.keys(graph).filter((id) => graph[id]?.class_type === "UNETLoader");
@@ -216,12 +230,10 @@ export function validateAnima38bAccelInvariants(graph: Graph): void {
   ) {
     throw new Error(`draw anima3.8b contract mismatch: node ${FIRST_BLOCK_CACHE_NODE_ID} must follow PatchSageAttention`);
   }
-  if (
-    cache.inputs.residual_diff_threshold !== FAST_FBCACHE_THRESHOLD
-    || cache.inputs.start_percent !== 0.15
-    || cache.inputs.end_percent !== 0.9
-    || cache.inputs.max_consecutive_skips !== 2
-  ) {
+  const locked = Object.values(FBCACHE_PROFILES).some((profile) =>
+    (Object.entries(profile) as [string, number][]).every(([key, value]) => cache.inputs[key] === value),
+  );
+  if (!locked) {
     throw new Error(`draw anima3.8b contract mismatch: node ${FIRST_BLOCK_CACHE_NODE_ID} params locked`);
   }
 }
@@ -393,8 +405,8 @@ interface DirectBuildInput {
 function buildDirectGraph(args: DirectBuildInput): Graph {
   const graph = structuredClone(TEMPLATE);
   if (args.modelFile) graph["1"].inputs.unet_name = args.modelFile;
-  // 推理加速：UNETLoader → PatchSageAttention（fast 再串 AnimaFirstBlockCache）→ LoRA 链
-  const acceleratedModel = accelerateModel(graph, "1", args.fast === true);
+  // 推理加速：UNETLoader → PatchSageAttention（fast 再串 fast 均衡档 AnimaFirstBlockCache）→ LoRA 链
+  const acceleratedModel = accelerateModel(graph, "1", args.fast === true ? "fast" : undefined);
   graph["7"].inputs.seed = args.seed ?? randomBytes(4).readUInt32BE();
   graph["72"].inputs.seed = randomBytes(4).readUInt32BE();
   graph["7"].inputs.cfg = args.cfg ?? 4.5;
@@ -532,7 +544,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   const g = structuredClone(INTERACTION_TEMPLATE);
   if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
   // 推理加速：全模式 PatchSageAttention（姿态互动路径无 fast 档，不挂 AnimaFirstBlockCache）
-  const acceleratedModel = accelerateModel(g, "8", false);
+  const acceleratedModel = accelerateModel(g, "8");
   const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
   const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
@@ -656,8 +668,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   }
   const g = structuredClone(SINGLE_TEMPLATE);
   if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
-  // 推理加速：single 非 fast，仅挂 PatchSageAttention（严禁 AnimaFirstBlockCache）
-  const acceleratedModel = accelerateModel(g, "1", false);
+  // 推理加速：single → PatchSageAttention +（非 hd）single 高画质档 AnimaFirstBlockCache；hd=true 只保留 PatchSageAttention
+  const acceleratedModel = accelerateModel(g, "1", args.hd === true ? undefined : "single");
   const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
   const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
@@ -760,13 +772,17 @@ function getRequiredPreset(name: string): InteractionPreset {
   return preset;
 }
 
-/** 启动期加速契约自检：全部模式构图后逐一校验（全模式 SageAttention，仅 fast 挂首块缓存，含姿态互动兼容路径）。 */
+/**
+ * 启动期加速契约自检：全部模式构图后逐一校验（全模式 SageAttention；AnimaFirstBlockCache 按 resolveFbCacheProfile 挂接：
+ * fast=true 走 fast 均衡档、single 且非 hd 走高画质档、其余不挂；含姿态互动兼容路径）。
+ */
 function validateAnima38bAccelSelfCheck(): void {
   const refInputName = `yugang-ref-${"0".repeat(36)}.png`;
   const base = { prompt: "1girl, solo, smile", width: 1216, height: 912, hd: false } as const;
   const parts: readonly DrawMultiPart[] = [{ text: "left" }, { text: "right" }];
   const cases: readonly DrawBuildRequest[] = [
     { ...base, mode: "single", fast: false },
+    { ...base, mode: "single", fast: false, hd: true },
     { ...base, mode: "fast", fast: true },
     { ...base, mode: "ref", fast: false, refInputName },
     { ...base, mode: "ref", fast: true, refInputName },
@@ -776,9 +792,17 @@ function validateAnima38bAccelSelfCheck(): void {
   for (const request of cases) {
     const graph = anima38bBackend.buildGraph(request).graph;
     validateAnima38bAccelInvariants(graph);
-    if ((graph[FIRST_BLOCK_CACHE_NODE_ID] !== undefined) !== (request.fast === true)) {
+    const expected = resolveFbCacheProfile(request);
+    if (expected === undefined) {
+      if (graph[FIRST_BLOCK_CACHE_NODE_ID] !== undefined) {
+        throw new Error(`draw anima3.8b contract mismatch: AnimaFirstBlockCache must be absent (mode ${request.mode}, fast ${request.fast}, hd ${request.hd})`);
+      }
+      continue;
+    }
+    const cache = graph[FIRST_BLOCK_CACHE_NODE_ID];
+    if (!cache || (Object.entries(FBCACHE_PROFILES[expected]) as [string, number][]).some(([key, value]) => cache.inputs[key] !== value)) {
       throw new Error(
-        `draw anima3.8b contract mismatch: AnimaFirstBlockCache must be fast-only (mode ${request.mode}, fast ${request.fast})`,
+        `draw anima3.8b contract mismatch: AnimaFirstBlockCache must use ${expected} profile (mode ${request.mode}, fast ${request.fast}, hd ${request.hd})`,
       );
     }
   }

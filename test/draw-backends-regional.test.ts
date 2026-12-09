@@ -7,8 +7,10 @@ import type { Graph, Link, Node } from "../src/tools/draw/engine.ts";
 import type { DrawMultiLayout, DrawMultiPart, DrawPromptProfile } from "../src/tools/draw/backends/types.ts";
 import {
   ANIMA38B_RATIO_SIZES,
+  FBCACHE_PROFILES,
   joinPromptSegments,
   normalizeAnimaPrompt,
+  type AnimaFbCacheProfile,
 } from "../src/tools/draw/backends/anima3.8b/index.ts";
 // 本文件覆盖 anima3.8b（V8）专属 RS 区域管线；2.9B 族（保留 shift 98/99）的独立副本经各后端 buildGraph 覆盖（见 draw-backends-anima.test.ts）。
 import {
@@ -107,14 +109,11 @@ function makeDeps(): RegionalMultiDeps {
       g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 } };
       g[outNode].inputs.images = ["97", 0];
     },
-    // 与生产 REGIONAL_MULTI_DEPS.accelerateModel 同契约：全模式 PatchSageAttention，仅 fast 串 AnimaFirstBlockCache
-    accelerateModel(g: Graph, unetNodeId: string, fast: boolean): Link {
+    // 与生产 REGIONAL_MULTI_DEPS.accelerateModel 同契约：全模式 PatchSageAttention，仅 fast 串 fast 均衡档 AnimaFirstBlockCache（multi 不挂 single 高画质档）
+    accelerateModel(g: Graph, unetNodeId: string, fbCache: AnimaFbCacheProfile | undefined): Link {
       g["901"] = { class_type: "PatchSageAttention", inputs: { model: [unetNodeId, 0], backend: "sage" } };
-      if (!fast) return ["901", 0];
-      g["902"] = {
-        class_type: "AnimaFirstBlockCache",
-        inputs: { model: ["901", 0], residual_diff_threshold: 0.1, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 },
-      };
+      if (!fbCache) return ["901", 0];
+      g["902"] = { class_type: "AnimaFirstBlockCache", inputs: { model: ["901", 0], ...FBCACHE_PROFILES[fbCache] } };
       return ["902", 0];
     },
   };
