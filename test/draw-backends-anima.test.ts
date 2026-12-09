@@ -798,7 +798,7 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
   assert.throws(() => validateAnima38bAccelInvariants(missingSage), /PatchSageAttention/);
 });
 
-test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、零正负向注入、仅 fast 挂 FBCache、禁 multi", () => {
+test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制正负向前缀、仅 fast 挂 FBCache、禁 multi", () => {
   assert.equal(anima2bV30Backend.id, "anima2b-v30");
   assert.equal(anima2bV30Backend.defaultModelFile, "oneObsessionAnima_v30.safetensors");
   assert.equal(anima2bV30Backend.capabilities.modes.multi, false);
@@ -819,8 +819,14 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、零正负向注�
   assert.equal(single.graph["101"], undefined);
   const pos = String(single.graph["7"]?.inputs.text);
   const neg = String(single.graph["8"]?.inputs.text);
-  assert.equal(pos, "1girl, solo, beach, white bikini", "v3.0 主正向不得注入任何默认质量词");
-  assert.equal(neg, "", "v3.0 负向不得注入任何默认负向词");
+  assert.equal(
+    pos,
+    "masterpiece, best quality, amazing quality, absurdres, highres, score_7, score_8, score_9, 1girl, solo, beach, white bikini",
+  );
+  assert.equal(
+    neg,
+    "score_1, score_2, score_3, low quality, worst quality, old, early, shiny skin, dark skin, deep skin, mature female, older female, elderly female",
+  );
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(single.graph));
 
   const fast = anima2bV30Backend.buildGraph({
