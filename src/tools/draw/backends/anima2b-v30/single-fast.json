@@ -33,7 +33,7 @@
   "5": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "worst quality, low quality, score_1, score_2, score_3, old, early, shiny skin, pubic hair, monochrome",
+      "text": "worst quality, low quality, score_1, score_2, score_3, old, early, shiny skin, pubic hair",
       "clip": [
         "2",
         0

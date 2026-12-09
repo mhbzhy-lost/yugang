@@ -824,7 +824,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、尾部注入正�
   assert.ok(!pos.includes("film grain"), "v3.0 single 不得注入 film grain");
   assert.equal(
     neg,
-    "worst quality, low quality, score_1, score_2, score_3, old, early, shiny skin, pubic hair, monochrome",
+    "worst quality, low quality, score_1, score_2, score_3, old, early, shiny skin, pubic hair",
   );
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(single.graph));
 
