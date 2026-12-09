@@ -272,7 +272,7 @@ test("3. S1 真 harness 调度器命名空间落账：slang: 前缀隔离且与�
   try {
     const clock = new FakeClock("2026-11-30T03:35:00");
     const runs: string[] = [];
-    const jobs = jobsHandleOf(fish.harness);
+    const jobs = jobsHandleOf(fish.harness, undefined, () => clock.now().getTime());
     const waitAll = Promise.all([
       new Promise<void>((resolve) => {
         const slangScheduler = createScheduler({

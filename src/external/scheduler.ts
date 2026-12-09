@@ -78,12 +78,13 @@ export async function writeJob(
   harness: Harness,
   record: ExternalJobRecord,
   context: Context = BACKGROUND_CONTEXT,
+  now: () => number = Date.now,
 ): Promise<void> {
   await harness.commit(async (tx) => {
     const doc = await tx.doc(ExternalJobsDoc);
     doc.jobs ??= {};
     doc.jobs[jobKeyOf(record.date, record.slot, record.name)] = record;
-    const horizon = Date.now() - JOBS_TTL_DAYS * 86_400_000;
+    const horizon = now() - JOBS_TTL_DAYS * 86_400_000;
     for (const [key, job] of Object.entries(doc.jobs)) {
       if ((job.finishedAt ?? job.startedAt) < horizon) delete doc.jobs[key];
     }
@@ -97,10 +98,14 @@ export interface ExternalJobsHandle {
 }
 
 /** 把 pi-durable harness 绑成调度器的落库句柄（E4 接线用：jobs: jobsHandleOf(fish.harness)）。 */
-export function jobsHandleOf(harness: Harness, context: Context = BACKGROUND_CONTEXT): ExternalJobsHandle {
+export function jobsHandleOf(
+  harness: Harness,
+  context: Context = BACKGROUND_CONTEXT,
+  now: () => number = Date.now,
+): ExternalJobsHandle {
   return {
     read: () => readJobs(harness, context),
-    write: (record) => writeJob(harness, record, context),
+    write: (record) => writeJob(harness, record, context, now),
   };
 }
 
