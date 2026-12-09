@@ -145,6 +145,7 @@ import { createNewsJob, type NewsJob } from "../external/news-job.ts";
 import { createNewsFreeze, NewsFrozenError, splitNewsBurst } from "../external/news-freeze.ts";
 import { createNewsRunStore, isCompleteNewsRun, newsRunKeyOf, type NewsRunStore } from "../external/news-runs.ts";
 
+import { createNewsModule, NewsDeadlineError } from "../external/news-runtime.ts";
 import { createMemoryPublicizer } from "../memory/approval.ts";
 import { createWeeklyModule } from "../records/weekly.ts";
 import { createSlangModule, tryOpenSlangStore } from "../slang/runtime.ts";
@@ -214,6 +215,7 @@ import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 export {
   conversationBusy,
   isAuthorizedChatSource,
+  NewsDeadlineError,
   onebot,
   recent,
   recentBySender,
@@ -281,22 +283,28 @@ const workingSent = new Map<string, Set<string>>();
 /** draw 阶段进度机械提示的去重表：round → 已发阶段（单/多管线全部阶段）。 */
 const drawStageSent = new Map<string, Set<string>>();
 
-export const newsFreezes = createNewsFreeze();
+const newsModule = createNewsModule({
+  ctx,
+  getFish,
+  getNewsConfig: () => fishConfig().config.news,
+  qqGroupAllowed,
+  conversationFor: (chatKey) => sessions.conversationFor(chatKey),
+  personaOfChatKey: (chatKey) => sessions.personaOfChatKey(chatKey),
+  conversations,
+  chatKeys,
+  mappingKeys,
+  conversationBusy,
+  conversationDrainable,
+  drainLoop,
+  collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
+  submitNewsRound: (input) => submitRound(input),
+});
+runtimeRegistry.register(newsModule);
 
-export class NewsDeadlineError extends Error {
-  constructor() {
-    super("news_timeout");
-    this.name = "NewsDeadlineError";
-  }
-}
-
-const freezeNewsTarget = newsFreezes.freeze;
-const expireNewsTarget = newsFreezes.expire;
-const unfreezeNewsTarget = newsFreezes.unfreeze;
-const setNewsAttempt = newsFreezes.attempt;
+export const newsFreezes = newsModule.freezes;
 
 function assertNewsAdmission(chatKey: string, conv: Conversation, trigger: RoundTrigger): void {
-  newsFreezes.assert(chatKey, String(conv.id), trigger);
+  newsModule.assertAdmission(chatKey, conv, trigger);
 }
 
 let fish!: Fish;
@@ -478,7 +486,6 @@ export async function bootRuntime(): Promise<void> {
     }, signal);
   },
   silentOf: (roundId) => triggerOf.get(String(roundId))?.kind === "news",
-  newsPrepare: (input) => prepareNewsFromTool(input),
   // 搭话模式（2026-11-06 合并）：GROUPS 群全部 free（保留「自由活动群」段）、
   // legacy（私聊 / worker / 群外会话）裁掉；判定与自检脚本共用 engageModeOf
   engagementOf: (chatKey: string) => engageModeOf(chatKey, groupsByPlatform),
@@ -661,10 +668,11 @@ export async function bootRuntime(): Promise<void> {
     await adapter.react(chatKey!, String(messageId), emoji);
   },
   ...(slangModule.fishOptions?.() ?? {}),
+  ...(newsModule.fishOptions?.() ?? {}),
   });
   setFish(fish);
 
-  installNewsJob();
+  await newsModule.afterOpenFish?.();
 
   // 启动装载特别关注名单：锚点行打标与主动 @ 白名单都要用，重启后立刻生效。
   // 放在 boot 里（engage 启动之前），与迁移前的模块加载时点等价。
@@ -1003,48 +1011,8 @@ async function compactWithGuard(conv: Conversation, force = false, chatKey = "")
 /** @ 轮遇在途 ambient（shard）/ injection 轮的排队上限：超时转 busy_reply，不静默丢。 */
 const ANSWER_WAIT_MS = 60_000;
 
-async function sendNewsPreparingReplies(conv: Conversation, messages: readonly BurstMessage[]): Promise<void> {
-  let queued = false;
-  for (const message of messages) {
-    if (!message.mentionsBot || message.messageId === undefined) continue;
-    await fish.enqueue(conv.id, {
-      items: [fish.prompts.messages["news_preparing_reply"] ?? "news_preparing_reply"],
-      quote: true,
-      quoteId: message.messageId,
-      quoteForce: true,
-      at: Date.now(),
-      key: `news-preparing:${localDay(Date.now())}:${message.messageId}`,
-    });
-    queued = true;
-  }
-  if (queued) await drainLoop();
-}
-
-function recycleNewsNonMentions(chatKey: string, messages: readonly BurstMessage[]): void {
-  for (const message of messages) {
-    if (message.mentionsBot) continue;
-    engageNext.collectShard(chatKey, {
-      userId: message.userId,
-      nickname: message.nickname,
-      text: message.text,
-      at: message.at,
-      ...(message.arrivalSeq !== undefined ? { arrivalSeq: message.arrivalSeq } : {}),
-      ...(message.messageId !== undefined ? { messageId: message.messageId } : {}),
-      ...(message.mediaOnly !== undefined ? { mediaOnly: message.mediaOnly } : {}),
-      ...(message.payload !== undefined ? { payload: message.payload } : {}),
-      replyIds: message.replyIds,
-      ...(message.quoted !== undefined ? { quoted: message.quoted } : {}),
-      ...(message.videoRefs?.length ? { videoRefs: message.videoRefs } : {}),
-      ...(message.mentionTargets !== undefined ? { mentionTargets: message.mentionTargets } : {}),
-    });
-  }
-}
-
 async function holdBurstForNews(burst: PendingBurst, conv: Conversation): Promise<void> {
-  const { mentions, nonMentions } = splitNewsBurst(burst.messages);
-  await sendNewsPreparingReplies(conv, mentions);
-  recycleNewsNonMentions(burst.chatKey, nonMentions);
-  console.log(`[鱼缸] ${burst.chatKey} 新闻冻结回收待定组 ${burst.messages.length}`);
+  await newsModule.holdBurstForNews(burst, conv);
 }
 
 /**
@@ -1428,183 +1396,7 @@ function syncBiliBudget(): void {
 }
 syncBiliBudget(); // 启动即灌一次：共享客户端在首次请求前就持有当前预算上限（缺省 60）
 
-// ── 新闻备料 job：人格选材、独立准备窗口、宿主机械发布 ─────────────────────
-
-const newsClient = createNewsClient({ log: (message) => console.log(`[鱼缸] ${message}`) });
-const newsPreparationCandidates = new Map<string, {
-  feeds: NewsTopicFeed[];
-  input: NewsCandidateInput;
-  perTopicOutput: number;
-}>();
-let newsRunStore: NewsRunStore | undefined;
-let newsJob: NewsJob | undefined;
-
-function newsStore(): NewsRunStore {
-  if (!newsRunStore) throw new Error("news_store_not_ready");
-  return newsRunStore;
-}
-
-async function prepareNewsFromTool(input: {
-  runId: string;
-  attempt: number;
-  conversationId: string;
-  digest: NewsDigest;
-}): Promise<{ status: "prepared" | "rejected"; reason?: string }> {
-  const separator = input.runId.indexOf(" ");
-  if (separator <= 0) return { status: "rejected", reason: "run_id" };
-  const day = input.runId.slice(0, separator);
-  const group = input.runId.slice(separator + 1);
-  const run = await newsStore().read(day, group);
-  if (!isCompleteNewsRun(run) || run.state !== "preparing") return { status: "rejected", reason: "run_state" };
-  if (run.conversationId !== input.conversationId || run.attempts !== input.attempt) {
-    return { status: "rejected", reason: "stale_attempt" };
-  }
-  const now = Date.now();
-  if (now >= run.publishAt) return { status: "rejected", reason: "news_timeout" };
-  const cached = newsPreparationCandidates.get(input.runId);
-  if (!cached) return { status: "rejected", reason: "candidates_missing" };
-  const checked = validateNewsDigest(input.digest, cached.feeds, cached.input, cached.perTopicOutput);
-  if (!checked.ok) return { status: "rejected", reason: checked.reason };
-  const broadcast = renderNewsBroadcast(day, checked.digest, cached.input.index, fish.prompts.messages);
-  if (!broadcast.text || broadcast.links.length === 0) return { status: "rejected", reason: "render_empty" };
-  const status = await newsStore().prepare({
-    day,
-    group,
-    attempt: input.attempt,
-    conversationId: input.conversationId,
-    now,
-    broadcast,
-  });
-  return status === "prepared" ? { status: "prepared" } : { status: "rejected", reason: status };
-}
-
-function installNewsJob(): void {
-  newsRunStore = createNewsRunStore(fish.harness, ctx);
-  const store = newsRunStore;
-  newsJob = createNewsJob({
-    store,
-    now: Date.now,
-    collect: () => {
-      const news = fishConfig().config.news;
-      return newsClient.collectForTopics(news.topics, { perTopicInput: news.perTopicInput });
-    },
-    candidates: buildNewsCandidateInput,
-    bind: async (chatKey) => {
-      const conv = await conversationFor(chatKey);
-      const { effective } = await personaOfChatKey(chatKey);
-      return {
-        conversationId: String(conv.id),
-        effectivePersona: effective,
-        mappingKey: mappingKeys.get(String(conv.id)) ?? chatKey,
-      };
-    },
-    bindExisting: async (run) => {
-      if (!run.conversationId || !run.effectivePersona || !run.mappingKey) return undefined;
-      const conv = await fish.harness.conversation(Number(run.conversationId), ctx);
-      if (!conv) return undefined;
-      // 新闻播报本期保持 QQ 群专属：targetGroup 即 QQ 群号
-      const chatKey = formatChatKey("qq", "group", run.targetGroup);
-      conversations.set(run.mappingKey, conv);
-      chatKeys.set(String(conv.id), chatKey);
-      mappingKeys.set(String(conv.id), run.mappingKey);
-      return {
-        conversationId: String(conv.id),
-        effectivePersona: run.effectivePersona,
-        mappingKey: run.mappingKey,
-      };
-    },
-    freeze: (chatKey, run) => {
-      if (!isCompleteNewsRun(run)) return;
-      freezeNewsTarget(chatKey, {
-        runId: newsRunKeyOf(run.localDay, run.targetGroup),
-        conversationId: run.conversationId,
-        attempt: run.attempts,
-        publishAt: run.publishAt,
-      });
-    },
-    attempt: setNewsAttempt,
-    expire: expireNewsTarget,
-    unfreeze: unfreezeNewsTarget,
-    setCandidates: (runId, value) => {
-      if (!value) {
-        newsPreparationCandidates.delete(runId);
-        return;
-      }
-      newsPreparationCandidates.set(runId, {
-        ...value,
-        perTopicOutput: fishConfig().config.news.perTopicOutput,
-      });
-    },
-    submit: async ({ run, chatKey, attempt, candidates }) => {
-      const content = renderTemplate(fish.prompts.newsDigest, {
-        topics: candidates.prompt,
-        max: String(fishConfig().config.news.perTopicOutput),
-      });
-      return submitRound({
-        chatKey,
-        conv: (await fish.harness.conversation(Number(run.conversationId), ctx))!,
-        content,
-        trigger: {
-          mentionsBot: false,
-          kind: "news",
-          newsRunId: newsRunKeyOf(run.localDay, run.targetGroup),
-          newsAttempt: attempt,
-        },
-        reply: false,
-        entryKind: MEMORY_ENGAGE_KIND,
-        modelAttempts: 1,
-        deadline: run.publishAt,
-      });
-    },
-    waitIdle: async (run, deadline) => {
-      const conv = await fish.harness.conversation(Number(run.conversationId), ctx);
-      if (!conv) return false;
-      while (conversationBusy(conv.id) && Date.now() < deadline) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 100);
-          timer.unref?.();
-        });
-      }
-      return Date.now() < deadline;
-    },
-    abort: async (conversationId) => {
-      const conv = await fish.harness.conversation(Number(conversationId), ctx);
-      await conv?.abort(ctx);
-    },
-    drain: async (conversationId) => (conversationDrainable(Number(conversationId)) ? fish.drain([Number(conversationId)]) : 0),
-    outbox: async (conversationId, key) => {
-      const box = await fish.harness.snapshot(OutboxDoc, Number(conversationId), ctx);
-      const item = box?.queue.find((entry) => entry.key === key);
-      return item?.status ?? "absent";
-    },
-    log: (message) => console.log(`[鱼缸] ${message}`),
-    setTimer: (callback, ms) => {
-      const timer = setTimeout(callback, ms);
-      timer.unref?.();
-      return timer;
-    },
-    clearTimer: (timer) => clearTimeout(timer as NodeJS.Timeout),
-  });
-}
-
-const newsScheduler = createScheduler({
-  slots: () => (fishConfig().config.news.targetGroup.trim().length > 0 ? [fishConfig().config.news.at] : []),
-  onJob: async (slot, date) => {
-    const news = fishConfig().config.news;
-    // 新闻播报本期保持 QQ 群专属：targetGroup 是 QQ 群号，且须在 GROUPS 内
-    const group = news.targetGroup.trim();
-    if (!group || !qqGroupAllowed(group)) {
-      console.log(`[鱼缸] 新闻跳过 ${date} ${slot}（GROUPS 域外）`);
-      return;
-    }
-    if (!newsJob) throw new Error("news_job_not_ready");
-    await newsJob.start(slot, date, formatChatKey("qq", "group", group), news.preparationMinutes);
-  },
-  now: () => new Date(),
-  ...nodeTimers,
-  jobTimeoutMs: () => (fishConfig().config.news.preparationMinutes + 2) * 60_000,
-  log: (message) => console.log(`[鱼缸] news ${message}`),
-});
+// 新闻子系统已迁入 src/external/news-runtime.ts（经 newsModule 注册）
 
 const gate = createGate({
   masters,
@@ -2125,14 +1917,11 @@ export function stopEngage(): void {
 }
 
 export async function startNews(): Promise<void> {
-  if (!newsJob) throw new Error("news_job_not_ready");
-  await newsJob.recover((group) => formatChatKey("qq", "group", group));
-  newsScheduler.start();
+  await newsModule.onStart?.();
 }
 
 export function stopNews(): void {
-  newsScheduler.stop();
-  newsJob?.stop();
+  void newsModule.onStop?.();
 }
 
 /** 表情包语义检索 embedding 消耗记入独立日账本 system:meme-embed 桶，避免与热梗账本混淆。 */
