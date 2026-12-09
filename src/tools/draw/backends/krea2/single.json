@@ -6,13 +6,6 @@
       "weight_dtype": "default"
     }
   },
-  "10": {
-    "class_type": "UNETLoader",
-    "inputs": {
-      "unet_name": "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
-      "weight_dtype": "default"
-    }
-  },
   "2": {
     "class_type": "CLIPLoader",
     "inputs": {
@@ -58,6 +51,65 @@
       ]
     }
   },
+  "7": {
+    "class_type": "KSamplerAdvanced",
+    "inputs": {
+      "model": [
+        "11",
+        0
+      ],
+      "add_noise": "enable",
+      "noise_seed": 1234567,
+      "steps": 8,
+      "cfg": 2.5,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "positive": [
+        "5",
+        0
+      ],
+      "negative": [
+        "6",
+        0
+      ],
+      "latent_image": [
+        "4",
+        0
+      ],
+      "start_at_step": 0,
+      "end_at_step": 2,
+      "return_with_leftover_noise": "enable"
+    }
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "13",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "9": {
+    "class_type": "PreviewImage",
+    "inputs": {
+      "images": [
+        "8",
+        0
+      ]
+    }
+  },
+  "10": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
+      "weight_dtype": "default"
+    }
+  },
   "11": {
     "class_type": "ModelSamplingFlux",
     "inputs": {
@@ -84,36 +136,6 @@
       "height": 1664
     }
   },
-  "7": {
-    "class_type": "KSamplerAdvanced",
-    "inputs": {
-      "model": [
-        "11",
-        0
-      ],
-      "add_noise": "enable",
-      "noise_seed": 0,
-      "steps": 8,
-      "cfg": 2.5,
-      "sampler_name": "euler",
-      "scheduler": "simple",
-      "positive": [
-        "5",
-        0
-      ],
-      "negative": [
-        "6",
-        0
-      ],
-      "latent_image": [
-        "4",
-        0
-      ],
-      "start_at_step": 0,
-      "end_at_step": 2,
-      "return_with_leftover_noise": "enable"
-    }
-  },
   "13": {
     "class_type": "KSamplerAdvanced",
     "inputs": {
@@ -122,7 +144,7 @@
         0
       ],
       "add_noise": "disable",
-      "noise_seed": 0,
+      "noise_seed": 1234567,
       "steps": 8,
       "cfg": 1,
       "sampler_name": "euler",
@@ -144,35 +166,13 @@
       "return_with_leftover_noise": "disable"
     }
   },
-  "8": {
-    "class_type": "VAEDecode",
-    "inputs": {
-      "samples": [
-        "13",
-        0
-      ],
-      "vae": [
-        "3",
-        0
-      ]
-    }
-  },
-  "9": {
-    "class_type": "PreviewImage",
-    "inputs": {
-      "images": [
-        "8",
-        0
-      ]
-    }
-  },
   "14": {
     "class_type": "Krea2AnimeCapgen",
     "inputs": {
       "tags": "",
       "length": "long",
-      "seed": 0,
-      "wild": 1.0,
+      "seed": 1234567,
+      "wild": 1,
       "overlay_text": false,
       "scene_text": true,
       "mix_look": true

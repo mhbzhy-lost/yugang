@@ -169,6 +169,25 @@ test("krea2 能力声明与 Hybrid / fast / ref / hd / role 构图", () => {
   assert.equal(refMid.graph["7"], undefined);
   assert.equal(refMid.graph["13"]?.inputs.start_at_step, 2);
 
+  // ref × hd 2×2 矩阵：startStep >= 2 与 < 2 在 hd=true 时均保留 95/96/97
+  const refHighHd = krea2Backend.buildGraph({
+    mode: "ref", fast: false, prompt: "night", width: 960, height: 1280, hd: true, refStrength: 0.55,
+    refInputName: "yugang-ref-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png",
+  });
+  assert.equal(refHighHd.graph["1"], undefined);
+  assert.equal(refHighHd.graph["7"], undefined);
+  assert.equal(refHighHd.graph["13"]?.inputs.start_at_step, 4);
+  assert.deepEqual(refHighHd.graph["9"]?.inputs.images, ["97", 0]);
+  assert.equal(refHighHd.graph["97"]?.inputs.scale_by, 0.5);
+
+  const refLowHd = krea2Backend.buildGraph({
+    mode: "ref", fast: false, prompt: "night", width: 960, height: 1280, hd: true, refStrength: 0.9,
+    refInputName: "yugang-ref-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png",
+  });
+  assert.equal(refLowHd.graph["1"]?.inputs.unet_name, KREA2_RAW_MODEL_FILE);
+  assert.equal(refLowHd.graph["7"]?.inputs.start_at_step, 1);
+  assert.deepEqual(refLowHd.graph["9"]?.inputs.images, ["97", 0]);
+
   assert.throws(
     () => krea2Backend.buildGraph({ mode: "ref", fast: false, prompt: "x", width: 960, height: 1280, hd: false, refInputName: "../evil.png" }),
     /invalid draw input name/,
