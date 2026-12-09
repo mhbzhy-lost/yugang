@@ -91,6 +91,77 @@ export function stripTrailingComma(text: string): string {
   return text.trim().replace(/,\s*$/, "");
 }
 
+/** 显式工作流 JSON 中正文槽位占位符。 */
+export const PROMPT_SLOT = "{{PROMPT}}";
+
+function stripLeadingAndTrailingComma(text: string): string {
+  return text.trim().replace(/^,\s*/, "").replace(/,\s*$/, "").trim();
+}
+
+function stripScoreTokens(text: string): string {
+  return text
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p && !/^score_\d+$/i.test(p))
+    .join(", ");
+}
+
+/** 按 `{{PROMPT}}` 拆出模板静态前缀与后缀；无占位符时整段视为前缀。 */
+export function extractPromptSlotParts(templateText: string): { readonly prefix: string; readonly suffix: string } {
+  const idx = templateText.indexOf(PROMPT_SLOT);
+  if (idx < 0) {
+    return { prefix: stripLeadingAndTrailingComma(templateText), suffix: "" };
+  }
+  return {
+    prefix: stripLeadingAndTrailingComma(templateText.slice(0, idx)),
+    suffix: stripLeadingAndTrailingComma(templateText.slice(idx + PROMPT_SLOT.length)),
+  };
+}
+
+export interface RenderPromptTemplateOptions {
+  readonly stripScoreTags?: boolean;
+  readonly prefixOverride?: string;
+  readonly suffixOverride?: string;
+  readonly beforeSuffix?: ReadonlyArray<string | undefined>;
+  readonly afterSuffix?: ReadonlyArray<string | undefined>;
+}
+
+/**
+ * 槽位渲染纯函数：只拆模板前后缀并拼接已预规范化的正文段落，绝不改写正文中的触发词下划线。
+ * 若 `stripScoreTags` 为 true，仅对模板前缀与后缀剥除 `score_*`。
+ */
+export function renderPromptTemplate(
+  templateText: string,
+  bodySegments: ReadonlyArray<string | undefined>,
+  opts?: RenderPromptTemplateOptions,
+): string {
+  const parts = extractPromptSlotParts(templateText);
+  const rawPrefix = opts?.prefixOverride !== undefined ? stripLeadingAndTrailingComma(opts.prefixOverride) : parts.prefix;
+  const rawSuffix = opts?.suffixOverride !== undefined ? stripLeadingAndTrailingComma(opts.suffixOverride) : parts.suffix;
+  const prefix = opts?.stripScoreTags === true ? stripScoreTokens(rawPrefix) : rawPrefix;
+  const suffix = opts?.stripScoreTags === true ? stripScoreTokens(rawSuffix) : rawSuffix;
+  return joinPromptSegments([
+    prefix,
+    ...bodySegments,
+    ...(opts?.beforeSuffix ?? []),
+    suffix,
+    ...(opts?.afterSuffix ?? []),
+  ]);
+}
+
+export interface RenderNegativeTemplateOptions {
+  readonly overrideBase?: string;
+  readonly nbypass?: string;
+  readonly stripScoreTags?: boolean;
+}
+
+/** 负向词渲染纯函数：取 JSON 负向文本（可被运行时覆盖），可选剥除 `score_*` 后追加 `nbypass`。 */
+export function renderNegativeTemplate(templateText: string, opts?: RenderNegativeTemplateOptions): string {
+  const rawBase = opts?.overrideBase !== undefined ? opts.overrideBase : templateText;
+  const base = opts?.stripScoreTags === true ? stripScoreTokens(rawBase) : stripTrailingComma(rawBase);
+  return joinPromptSegments([base, opts?.nbypass]);
+}
+
 /** LoRA 文件名与权重硬闸：文件名仅允许安全字符 + `.safetensors`，权重限定 0.4–1.1。 */
 export function assertValidAnimaLora(file: string, weight: number, errorMessage: string): void {
   if (!/^[\w .@()-]+\.safetensors$/.test(file) || !Number.isFinite(weight) || weight < 0.4 || weight > 1.1) {
