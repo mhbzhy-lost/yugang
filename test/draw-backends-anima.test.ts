@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { execGraph } from "../src/tools/draw/engine.ts";
-import { anima38bBackend, FBCACHE_PROFILES, makeInteractionGraph, validateAnima38bAccelInvariants } from "../src/tools/draw/backends/anima3.8b/index.ts";
+import { anima38bBackend, FBCACHE_PROFILES, validateAnima38bAccelInvariants } from "../src/tools/draw/backends/anima3.8b/index.ts";
 import { anima29bBackend } from "../src/tools/draw/backends/anima2.9b/index.ts";
 import { anima2bBackend, validateAnima2bAccelInvariants } from "../src/tools/draw/backends/anima2b/index.ts";
 import { anima2bV30Backend, validateAnima2bV30AccelInvariants } from "../src/tools/draw/backends/anima2b-v30/index.ts";
@@ -772,21 +772,6 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
   assert.equal(multiSplit["4"], undefined);
   assert.deepEqual(multiSplit["11"]?.inputs.model, ["901", 0]);
   assert.deepEqual(multiSplit["27"]?.inputs.model, ["901", 0]);
-  // 姿态互动兼容路径（INTERACTION_TEMPLATE 的 UNETLoader 为 "8"）：仅 PatchSageAttention
-  const interaction = makeInteractionGraph({
-    prompt: "talking",
-    width: 1216,
-    height: 912,
-    preset: { scene_json: "{}", scene_json_2x: "{}", camera_extension: "{}", box: [{ x: 0.34, y: 0.5, width: 0.3, height: 0.8 }, { x: 0.66, y: 0.5, width: 0.3, height: 0.8 }] },
-    parts: [{ text: "left" }, { text: "right" }],
-    label: "t",
-  });
-  assert.deepEqual(interaction["901"], { class_type: "PatchSageAttention", inputs: { model: ["8", 0], backend: "sage" } });
-  assert.equal(interaction["902"], undefined, "姿态互动路径无 fast 档，不挂 AnimaFirstBlockCache");
-  assert.deepEqual(interaction["101"]?.inputs.model, ["901", 0]);
-  assert.deepEqual(interaction["72"]?.inputs.model, ["901", 0]);
-  assert.deepEqual(hasBrokenLinks(interaction), []);
-  assert.doesNotThrow(() => validateAnima38bAccelInvariants(interaction));
   // 篡改加速链必须被纯函数契约自检拒绝
   const plain = anima38bBackend.buildGraph({ ...base, mode: "single", fast: false }).graph;
   const bypass = structuredClone(plain);

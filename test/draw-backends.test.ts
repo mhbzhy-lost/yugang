@@ -131,29 +131,35 @@ test("backends registry 键集一致、getDrawBackend 与 validateAllDrawBackend
   assert.doesNotThrow(() => registry.validateAllDrawBackends());
 });
 
-test("validateAnima38bTemplates 纯函数：篡改模板关键节点或底模名抛 contract mismatch", async () => {
+test("validateAnima38bTemplates 纯函数：篡改 6 份模板关键节点或底模名抛 contract mismatch", async () => {
   const { validateAnima38bTemplates } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
-  const main = JSON.parse(readFileSync(join(ROOT, "src/tools/draw/backends/anima3.8b/workflow.json"), "utf8"));
-  const interaction = JSON.parse(readFileSync(join(ROOT, "src/tools/draw/backends/anima3.8b/workflow-interaction.json"), "utf8"));
-  const single = JSON.parse(readFileSync(join(ROOT, "src/tools/draw/backends/anima3.8b/workflow-interaction-single.json"), "utf8"));
+  const load = (f: string) => JSON.parse(readFileSync(join(ROOT, `src/tools/draw/backends/anima3.8b/${f}`), "utf8"));
+  const bundle = {
+    singleFast: load("single-fast.json"),
+    single: load("single.json"),
+    singleHd: load("single-hd.json"),
+    multiFast: load("multi-fast.json"),
+    multi: load("multi.json"),
+    multiHd: load("multi-hd.json"),
+  };
 
-  assert.doesNotThrow(() => validateAnima38bTemplates({ main, interaction, single }));
+  assert.doesNotThrow(() => validateAnima38bTemplates(bundle));
 
-  const badMainNode = structuredClone(main);
-  badMainNode["7"].class_type = "WrongNode";
-  assert.throws(() => validateAnima38bTemplates({ main: badMainNode, interaction, single }), /contract mismatch/);
+  const badFastNode = structuredClone(bundle.singleFast);
+  badFastNode["7"].class_type = "WrongNode";
+  assert.throws(() => validateAnima38bTemplates({ ...bundle, singleFast: badFastNode }), /contract mismatch/);
 
-  const badMainUnet = structuredClone(main);
-  badMainUnet["1"].inputs.unet_name = "other.safetensors";
-  assert.throws(() => validateAnima38bTemplates({ main: badMainUnet, interaction, single }), /contract mismatch/);
+  const badFastUnet = structuredClone(bundle.singleFast);
+  badFastUnet["1"].inputs.unet_name = "other.safetensors";
+  assert.throws(() => validateAnima38bTemplates({ ...bundle, singleFast: badFastUnet }), /contract mismatch/);
 
-  const badInteraction = structuredClone(interaction);
-  badInteraction["11"].class_type = "WrongSampler";
-  assert.throws(() => validateAnima38bTemplates({ main, interaction: badInteraction, single }), /contract mismatch/);
+  const badMulti = structuredClone(bundle.multi);
+  badMulti["11"].class_type = "WrongSampler";
+  assert.throws(() => validateAnima38bTemplates({ ...bundle, multi: badMulti }), /contract mismatch/);
 
-  const badSingle = structuredClone(single);
+  const badSingle = structuredClone(bundle.single);
   badSingle["38"].class_type = "PreviewImage";
-  assert.throws(() => validateAnima38bTemplates({ main, interaction, single: badSingle }), /contract mismatch/);
+  assert.throws(() => validateAnima38bTemplates({ ...bundle, single: badSingle }), /contract mismatch/);
 });
 
 test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级矩阵", async () => {
@@ -329,7 +335,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.deepEqual(fastWithLora.graph["72"]?.inputs.model, ["93", 0]);
   assert.equal(fastWithLora.graph["72"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(fastWithLora.graph["72"]?.inputs.scheduler, "sgm_uniform");
-  assert.ok(String(fastWithLora.graph["5"]?.inputs.text).includes("sketch"));
+  assert.ok(String(fastWithLora.graph["5"]?.inputs.text).includes("bad hands"));
 
   const fastDegraded = anima38bBackend.buildGraph({
     mode: "fast",
@@ -1051,7 +1057,7 @@ test("buildQualityAbGraphs：全阶段固定 seed 可复现，且 baseline 与 c
   assert.equal(pairA.baseline["97"], undefined);
 });
 
-test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且 ComfyBusy 类同一", async () => {
+test("comfy.ts 兼容门面收敛为引擎 + 直出包装导出，ComfyBusy 与 runExclusive 与 engine.ts 同一", async () => {
   const comfy = await import("../src/tools/draw/comfy.ts");
   const engine = await import("../src/tools/draw/engine.ts");
   const keys = Object.keys(comfy);
@@ -1061,11 +1067,7 @@ test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且
     "comfyUrl",
     "execGraph",
     "makeGraph",
-    "makeInteractionGraph",
-    "makeInteractionSingleGraph",
     "runComfy",
-    "runInteraction",
-    "runInteractionSingle",
     "uploadRefImage",
     "runExclusive",
   ]) {
@@ -1081,29 +1083,11 @@ test("comfy.ts 兼容门面保留全部 11 个既有值导出 + runExclusive 且
   assert.deepEqual(g1["72"]?.inputs.latent_image, ["70", 0]);
   assert.equal(g1["92"]?.inputs.scale_by, 0.35);
   assert.equal(g1["7"]?.inputs.sampler_name, "dpmpp_2m");
-  const g2 = comfy.makeInteractionGraph({
-    prompt: "talking",
-    width: 1216,
-    height: 912,
-    preset: { scene_json: "{}", scene_json_2x: "{}", camera_extension: "{}", box: [{ x: 0.34, y: 0.5, width: 0.3, height: 0.8 }, { x: 0.66, y: 0.5, width: 0.3, height: 0.8 }] },
-    parts: [{ text: "left" }, { text: "right" }],
-    label: "t",
-  });
-  assert.equal(g2["1"]?.class_type, "RSMultiCharacterPrompt");
-  const g3 = comfy.makeInteractionSingleGraph({
-    prompt: "standing",
-    width: 912,
-    height: 1216,
-    preset: { scene_json: "{}", scene_json_2x: "{}", camera_extension: "{}", box: [{ x: 0.5, y: 0.5, width: 0.3, height: 0.8 }] },
-    part: { text: "" },
-    label: "s",
-  });
-  assert.equal(g3["11"]?.class_type, "KSampler");
 });
 
-test("统一单飞锁 runExclusive：并发拒、异常/abort 释放，与 runComfy/runInteraction/runQwenDraw 共用", async () => {
+test("统一单飞锁 runExclusive：并发拒、异常/abort 释放，与 runComfy/runQwenDraw 共用", async () => {
   const { runExclusive, ComfyBusy } = await import("../src/tools/draw/engine.ts");
-  const { runComfy, runInteraction } = await import("../src/tools/draw/comfy.ts");
+  const { runComfy } = await import("../src/tools/draw/comfy.ts");
   const { runQwenDraw } = await import("../src/tools/qwen_draw/comfy.ts");
 
   let release!: () => void;
@@ -1115,17 +1099,6 @@ test("统一单飞锁 runExclusive：并发拒、异常/abort 释放，与 runCo
 
   await assert.rejects(() => runExclusive(async () => "dup"), (e: unknown) => e instanceof ComfyBusy);
   await assert.rejects(() => runComfy("http://127.0.0.1:1/", { prompt: "1girl" }, () => {}), (e: unknown) => e instanceof ComfyBusy);
-  await assert.rejects(
-    () => runInteraction("http://127.0.0.1:1/", {
-      prompt: "talking",
-      width: 1216,
-      height: 912,
-      preset: { scene_json: "{}", scene_json_2x: "{}", camera_extension: "{}", box: [{ x: 0.34, y: 0.5, width: 0.3, height: 0.8 }, { x: 0.66, y: 0.5, width: 0.3, height: 0.8 }] },
-      parts: [{ text: "left" }, { text: "right" }],
-      label: "t",
-    }, () => {}),
-    (e: unknown) => e instanceof ComfyBusy,
-  );
   await assert.rejects(
     () => runQwenDraw("http://127.0.0.1:1/", { prompt: "hello", ratio: "1:1", resolution: 1024, fast: false }, () => {}),
     (e: unknown) => e instanceof ComfyBusy,

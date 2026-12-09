@@ -1,4 +1,4 @@
-/** 轻量兼容门面：重导出共享 ComfyUI 引擎与 anima3.8b 默认构图包装，保既有调用方零破坏。 */
+/** 轻量兼容门面：重导出共享 ComfyUI 引擎与 anima3.8b 直出包装（已退役旧姿态互动兼容路径）。 */
 import {
   ComfyBusy,
   ComfyExecutionFailed,
@@ -14,11 +14,7 @@ import {
 } from "./engine.ts";
 import {
   makeGraph,
-  makeInteractionGraph,
-  makeInteractionSingleGraph,
   type ComfyDraw,
-  type InteractionDraw,
-  type InteractionPreset,
   type MultiPart,
 } from "./backends/anima3.8b/index.ts";
 
@@ -28,16 +24,12 @@ export {
   comfyUrl,
   execGraph,
   makeGraph,
-  makeInteractionGraph,
-  makeInteractionSingleGraph,
   runExclusive,
   uploadRefImage,
   type ComfyDraw,
   type DrawStage,
   type ExecOpts,
   type Graph,
-  type InteractionDraw,
-  type InteractionPreset,
   type Link,
   type MultiPart,
   type Node,
@@ -58,40 +50,6 @@ export async function runComfy(
       outputType: "temp",
       onSubmitted,
       onStage,
-      signal,
-    });
-  });
-}
-
-export async function runInteraction(
-  url: string,
-  args: InteractionDraw,
-  onSubmitted: () => void,
-  signal?: AbortSignal,
-): Promise<Buffer> {
-  return runExclusive(async () => {
-    return await execGraph(url, makeInteractionGraph(args), {
-      deadline: 1_500_000,
-      outputNode: "38",
-      outputType: "output",
-      onSubmitted,
-      signal,
-    });
-  });
-}
-
-export async function runInteractionSingle(
-  url: string,
-  args: Parameters<typeof makeInteractionSingleGraph>[0],
-  onSubmitted: () => void,
-  signal?: AbortSignal,
-): Promise<Buffer> {
-  return runExclusive(async () => {
-    return await execGraph(url, makeInteractionSingleGraph(args), {
-      deadline: 1_500_000,
-      outputNode: "38",
-      outputType: "output",
-      onSubmitted,
       signal,
     });
   });

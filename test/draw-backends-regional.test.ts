@@ -4,13 +4,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Graph, Link, Node } from "../src/tools/draw/engine.ts";
-import type { DrawMultiLayout, DrawMultiPart, DrawPromptProfile } from "../src/tools/draw/backends/types.ts";
+import type { DrawMultiLayout, DrawMultiPart } from "../src/tools/draw/backends/types.ts";
 import {
   ANIMA38B_RATIO_SIZES,
   FBCACHE_PROFILES,
   joinPromptSegments,
   normalizeAnimaPrompt,
-  type AnimaFbCacheProfile,
 } from "../src/tools/draw/backends/anima3.8b/index.ts";
 // 本文件覆盖 anima3.8b（V8）专属 RS 区域管线；2.9B 族（保留 shift 98/99）的独立副本经各后端 buildGraph 覆盖（见 draw-backends-anima.test.ts）。
 import {
@@ -22,11 +21,14 @@ import {
 } from "../src/tools/draw/backends/anima3.8b/regional-multi.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const SINGLE_TEMPLATE = JSON.parse(
-  readFileSync(join(ROOT, "src/tools/draw/backends/anima3.8b/workflow-interaction-single.json"), "utf8"),
+const MULTI_FAST_TEMPLATE = JSON.parse(
+  readFileSync(join(ROOT, "src/tools/draw/backends/anima3.8b/multi-fast.json"), "utf8"),
 ) as Graph;
-const INTERACTION_TEMPLATE = JSON.parse(
-  readFileSync(join(ROOT, "src/tools/draw/backends/anima3.8b/workflow-interaction.json"), "utf8"),
+const MULTI_TEMPLATE = JSON.parse(
+  readFileSync(join(ROOT, "src/tools/draw/backends/anima3.8b/multi.json"), "utf8"),
+) as Graph;
+const MULTI_HD_TEMPLATE = JSON.parse(
+  readFileSync(join(ROOT, "src/tools/draw/backends/anima3.8b/multi-hd.json"), "utf8"),
 ) as Graph;
 
 function stripRoleSubjectTags(text: string): string {
@@ -65,10 +67,11 @@ function validateParts(parts: readonly DrawMultiPart[]): void {
 
 function makeDeps(): RegionalMultiDeps {
   return {
-    singleTemplate: SINGLE_TEMPLATE,
-    defaultQualityPrefix: String(INTERACTION_TEMPLATE["11"].inputs.prompt),
-    defaultNegative: String(INTERACTION_TEMPLATE["11"].inputs.negative_prompt),
-    defaultStyleSuffix: "detailed, intricate, film grain, depth of field, ",
+    multiTemplates: {
+      fast: MULTI_FAST_TEMPLATE,
+      standard: MULTI_TEMPLATE,
+      hd: MULTI_HD_TEMPLATE,
+    },
     normalizeAnimaPrompt,
     joinPromptSegments,
     stripRoleSubjectTags,
@@ -88,33 +91,6 @@ function makeDeps(): RegionalMultiDeps {
           save_remapped: false, extend_to_new_layers: false, extend_strength: 0.5, manifest: "Auto (Recommended)",
         },
       };
-    },
-    resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfile): string {
-      return normalizeAnimaPrompt(profile?.qualityPrefix ?? defaultQuality, { stripScoreTags: profile?.stripScoreTags });
-    },
-    resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile): string {
-      return stripTrailingComma(profile?.styleSuffix ?? defaultSuffix);
-    },
-    resolveNegative(defaultNegative: string, profile?: DrawPromptProfile): string {
-      const base = profile?.negativeBaseline ?? defaultNegative;
-      if (profile?.stripScoreTags !== true) return stripTrailingComma(base);
-      return base.split(",").map((p) => p.trim()).filter((p) => p && !/^score_\d+$/i.test(p)).join(", ");
-    },
-    stripTrailingComma,
-    applyHd(g: Graph, hd: boolean | undefined, outNode: string): void {
-      if (hd !== true) return;
-      const image = g[outNode].inputs.images;
-      g["95"] = { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } };
-      g["96"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["95", 0], image } };
-      g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 } };
-      g[outNode].inputs.images = ["97", 0];
-    },
-    // 与生产 REGIONAL_MULTI_DEPS.accelerateModel 同契约：全模式 PatchSageAttention，仅 fast 串 fast 均衡档 AnimaFirstBlockCache（multi 不挂 single 高画质档）
-    accelerateModel(g: Graph, unetNodeId: string, fbCache: AnimaFbCacheProfile | undefined): Link {
-      g["901"] = { class_type: "PatchSageAttention", inputs: { model: [unetNodeId, 0], backend: "sage" } };
-      if (!fbCache) return ["901", 0];
-      g["902"] = { class_type: "AnimaFirstBlockCache", inputs: { model: ["901", 0], ...FBCACHE_PROFILES[fbCache] } };
-      return ["902", 0];
     },
   };
 }
@@ -625,12 +601,15 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   const text25 = String(gLeft["25"]?.inputs.text);
   assert.ok(!text25.includes("deepseek"));
   assert.ok(!text25.includes("cetacean tail"));
-  assert.ok(text25.endsWith("bp_common, detailed, intricate, film grain, depth of field"), `V8 multi Stage 2 显式 styleSuffix 仍拼在 bypass 之后的最后：${text25}`);
+  assert.ok(
+    text25.endsWith("bp_common, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"),
+    `V8 multi Stage 2 默认尾部锚点仍拼在 bypass 之后的最后：${text25}`,
+  );
   assert.ok(text25.includes("bp_common"));
   assert.ok(text25.includes("bp_part"));
   assert.ok(text25.includes("2girls, talking in cafe. On the left, claude_girl, orange hair, smiling. On the right, aigirls, blue hair, waving."));
-  assert.ok(text25.includes("film grain"));
-  assert.ok(text25.includes("bp_common, detailed, intricate, film grain, depth of field"), `styleSuffix 置于 bypass 之后的最后：${text25}`);
+  assert.ok(text25.includes("official art"));
+  assert.ok(text25.includes("bp_common, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"), `styleSuffix 置于 bypass 之后的最后：${text25}`);
 
   assert.equal(gLeft["27"]?.inputs.seed, 202);
   assert.equal(gLeft["27"]?.inputs.steps, 14);

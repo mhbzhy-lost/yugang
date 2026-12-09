@@ -1,13 +1,11 @@
 import { randomBytes } from "node:crypto";
 /**
  * anima3.8b（DeltaMix 3.8B V8）专属双人 RS 区域构图管线：仅与本目录 index.ts 协作，严禁被其它后端 import。
- * 无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：RS 初采样 "11" 直连 baseModel，Stage 2a "27" 直连 s2ModelSrc，采样器统一 dpmpp_2m / sgm_uniform。
- * 扩散止步于 Stage 2a；HD 仅在最终图后叠加纯像素超分（applyHd，4x-AnimeSharp × 0.375，净 1.5×，0 扩散），fast 忽略 hd。
- * 推理加速经 deps.accelerateModel 在 UNETLoader "1" 之后、LoRA 链之前插入：全模式 PatchSageAttention，仅 fast 再串 fast 均衡档 AnimaFirstBlockCache（multi 不挂 single 高画质档）；
- * RS 初采样与 Stage 2a 一律取加速后的 model 链尾（无 LoRA 时即加速节点输出，不再直连 "1"）。
+ * 直接克隆显式 `multi-fast.json` / `multi.json` / `multi-hd.json`（0-LoRA 静态基线，已内嵌 901/902 与 HD 95-97），
+ * 本文件仅负责动态 RS 布局几何、分角色提示词/LoRA 与运行期字段注入。
  */
 import type { Graph, Link, Node } from "../../engine.ts";
-import type { AnimaFbCacheProfile } from "./index.ts";
+import { renderNegativeTemplate, renderPromptTemplate } from "../anima-primitives.ts";
 import type {
   DrawMultiFraming,
   DrawMultiLayout,
@@ -40,21 +38,16 @@ export interface DualPromptDeps {
   readonly escapeInjected: (text: string) => string;
 }
 
+export interface MultiTemplates {
+  readonly fast: Graph;
+  readonly standard: Graph;
+  readonly hd: Graph;
+}
+
 export interface RegionalMultiDeps extends DualPromptDeps {
-  readonly singleTemplate: Graph;
-  readonly defaultQualityPrefix: string;
-  readonly defaultNegative: string;
-  readonly defaultStyleSuffix: string;
+  readonly multiTemplates: MultiTemplates;
   readonly validateParts: (parts: readonly DrawMultiPart[]) => void;
   readonly loraLoader: (model: Link, clip: Link, file: string, weight: number) => Node;
-  readonly resolveQualityPrefix: (defaultQuality: string, profile?: DrawPromptProfile) => string;
-  readonly resolveQualitySuffix: (defaultSuffix: string, profile?: DrawPromptProfile) => string;
-  readonly resolveNegative: (defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string) => string;
-  readonly stripTrailingComma: (text: string) => string;
-  /** HD 纯像素超分：在 outNode 当前输入图之后接 95/96/97（4x-AnimeSharp × 0.375），hd !== true 时无操作。 */
-  readonly applyHd: (g: Graph, hd: boolean | undefined, outNode: string) => void;
-  /** 推理加速：在 unetNodeId 之后插入全模式 PatchSageAttention（fast 再串 fast 均衡档 AnimaFirstBlockCache），返回 LoRA 链 / 采样器应使用的 model 链尾。 */
-  readonly accelerateModel: (g: Graph, unetNodeId: string, fbCache: AnimaFbCacheProfile | undefined) => Link;
 }
 
 export interface RegionalMultiInput {
@@ -80,7 +73,6 @@ export interface RegionalMultiInput {
 
 const MAX_REGIONAL_LORA_WEIGHT = 0.9;
 const MAX_SHARED_LORA_WEIGHT = 1;
-const DELETED_SINGLE_NODES = ["7", "8", "10", "14", "98", "99", "101"] as const;
 
 const LAYOUT_SPECS: Readonly<
   Record<
@@ -659,7 +651,7 @@ function buildRsPositionNode(layoutCfg: RsLayoutConfig, scenery: readonly RsScen
   return { class_type: "RSMultiCharacterPosition", inputs };
 }
 
-/** 构造轻量化 RSMultiCharacterSampler + RSMultiCharacterInteraction + 锁瞳色轻精修 Stage 2 双人图；RS 区域 `fast` 仍沿用旧档（跳过 HD 像素超分并降步数/放大倍率，未随单人 fast 升级到完整步数 + 1.4×），推理加速链经 deps.accelerateModel 注入。 */
+/** 克隆对应档位显式 multi*.json（fast / standard / hd），只注入动态 RS 区域节点、词表、种子与共享 LoRA。 */
 export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: RegionalMultiDeps): Graph {
   deps.validateParts(input.parts);
   assertValidCanvas(input.width, input.height);
@@ -679,35 +671,22 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     input.width / input.height,
   );
 
-  const g = structuredClone(deps.singleTemplate);
+  const fast = input.fast === true;
+  const template = fast ? deps.multiTemplates.fast : input.hd === true ? deps.multiTemplates.hd : deps.multiTemplates.standard;
+  const g = structuredClone(template);
   if (input.modelFile) g["1"].inputs.unet_name = input.modelFile;
-  for (const id of DELETED_SINGLE_NODES) delete g[id];
-  const acceleratedModel = deps.accelerateModel(g, "1", input.fast === true ? "fast" : undefined);
 
-  let baseModel: Link;
-  let baseClip: Link;
-  let s2ModelSrc: Link;
-  let s2ClipSrc: Link;
+  const acceleratedModel: Link = g["902"] ? ["902", 0] : ["901", 0];
+  let baseModel: Link = acceleratedModel;
+  let baseClip: Link = ["2", 0];
   if (isSameLora) {
     const sharedWeight = Math.min(Math.max(lora0.weight, lora1.weight), MAX_SHARED_LORA_WEIGHT);
     g["4"] = deps.loraLoader(acceleratedModel, ["2", 0], lora0.file, sharedWeight);
     baseModel = ["4", 0];
     baseClip = ["4", 1];
-    s2ModelSrc = ["4", 0];
-    s2ClipSrc = ["4", 1];
-  } else {
-    delete g["4"];
-    baseModel = acceleratedModel;
-    baseClip = ["2", 0];
-    s2ModelSrc = acceleratedModel;
-    s2ClipSrc = ["2", 0];
   }
 
   const stripScoreTags = input.promptProfile?.stripScoreTags;
-  const qualityPrefix = deps.resolveQualityPrefix(deps.defaultQualityPrefix, input.promptProfile);
-  const styleSuffix = deps.resolveQualitySuffix(deps.defaultStyleSuffix, input.promptProfile);
-  const negative = deps.resolveNegative(deps.defaultNegative, input.promptProfile, input.nbypass);
-
   const sceneSegment = buildSceneSegment(
     {
       prompt: input.prompt,
@@ -732,7 +711,14 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
       ]
     : [];
   const scenery = needsSceneryIsolation ? computeSceneryBoxes(layoutCfg.pos0, layoutCfg.pos1, stage1Scene) : [];
-  const stage1Prompt = deps.joinPromptSegments([qualityPrefix, stage1Scene, input.bypass, styleSuffix]);
+
+  const tplOpts = {
+    stripScoreTags,
+    prefixOverride: input.promptProfile?.qualityPrefix,
+    suffixOverride: input.promptProfile?.styleSuffix,
+    beforeSuffix: [input.bypass],
+  };
+  const stage1Prompt = renderPromptTemplate(String(g["11"].inputs.prompt), [stage1Scene], tplOpts);
   const dualBody = buildDualBasePrompt(
     {
       prompt: input.prompt,
@@ -745,89 +731,40 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     },
     deps,
   );
-  const stage2Positive = deps.joinPromptSegments([qualityPrefix, input.pbypass, dualBody, input.bypass, styleSuffix]);
+  const stage2Positive = renderPromptTemplate(String(g["25"].inputs.text), [input.pbypass, dualBody], tplOpts);
+  const negative = renderNegativeTemplate(String(g["11"].inputs.negative_prompt), {
+    overrideBase: input.promptProfile?.negativeBaseline,
+    nbypass: input.nbypass,
+    stripScoreTags,
+  });
 
+  // 301/302/303 按运行时人数/空景槽/几何整节点替换；304/305/11/27/25/26 保留模板静态采样参数
   g["301"] = buildRsPromptNode(input.parts, slotExtra, scenery, input.pbypass, stripScoreTags, deps);
   g["302"] = buildRsLoraNode(input.parts, isSharedOrZeroLora, scenery.length);
   g["303"] = buildRsPositionNode(layoutCfg, scenery);
-  g["304"] = {
-    class_type: "RSMultiCharacterInteraction",
-    inputs: {
-      preset: layoutCfg.interactionPreset,
-      delay_steps: 6,
-      decrement: 0.2,
-      building_pipe: ["303", 0],
-    },
-  };
-  g["305"] = {
-    class_type: "RSMultiCharacterFinalize",
-    inputs: { building_pipe: ["304", 0] },
-  };
+  g["304"].inputs.preset = layoutCfg.interactionPreset;
 
   const seed = input.seed ?? randomBytes(4).readUInt32BE(0);
   const passSeed = input.passSeed ?? randomBytes(4).readUInt32BE(0);
   const label = input.label ?? "sit-haystack";
 
-  g["11"] = {
-    class_type: "RSMultiCharacterSampler",
-    inputs: {
-      model: baseModel,
-      clip: baseClip,
-      vae: ["3", 0],
-      character_pipe: ["305", 0],
-      prompt: stage1Prompt,
-      negative_prompt: negative,
-      width: input.width,
-      height: input.height,
-      seed,
-      steps: input.fast === true ? 22 : 30,
-      cfg: 4.5,
-      sampler_name: "dpmpp_2m",
-      scheduler: "sgm_uniform",
-      autosave: false,
-      save_format: "PNG",
-      webp_quality: 90,
-      prompt_syntax: "ComfyUI",
-      use_image_settings: false,
-      region_feather: 0.04,
-      initial_common_prior: 0.05,
-      common_after_step3_boost: 0.1,
-      initial_character_gain: 1.7,
-      initial_spatial_separation: layoutCfg.spatialSeparation,
-      boundary_hold_steps: layoutCfg.boundaryHoldSteps,
-      boundary_decrement: 0.2,
-      layout_method: "regional",
-    },
-  };
-  g["12"] = {
-    class_type: "SaveImage",
-    inputs: { images: ["11", 0], filename_prefix: `interaction/${label}/initial` },
-  };
+  g["11"].inputs.model = baseModel;
+  g["11"].inputs.clip = baseClip;
+  g["11"].inputs.prompt = stage1Prompt;
+  g["11"].inputs.negative_prompt = negative;
+  g["11"].inputs.width = input.width;
+  g["11"].inputs.height = input.height;
+  g["11"].inputs.seed = seed;
+  g["11"].inputs.initial_spatial_separation = layoutCfg.spatialSeparation;
+  g["11"].inputs.boundary_hold_steps = layoutCfg.boundaryHoldSteps;
+  g["12"].inputs.filename_prefix = `interaction/${label}/initial`;
 
-  const fast = input.fast === true;
-  g["22"].inputs.image = ["11", 0];
-  // 模板默认 27 → 28(VAEDecode) → 38；HD 时 applyHd 在该链之后接纯像素超分。
-  g["38"].inputs.images = ["28", 0];
-  g["23"].inputs.scale_by = fast ? 0.3 : 0.35;
-  g["25"] = { class_type: "CLIPTextEncode", inputs: { text: stage2Positive, clip: s2ClipSrc } };
-  g["26"] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: s2ClipSrc } };
-  g["27"] = {
-    class_type: "KSampler",
-    inputs: {
-      model: s2ModelSrc,
-      positive: ["25", 0],
-      negative: ["26", 0],
-      latent_image: ["24", 0],
-      seed: passSeed,
-      steps: fast ? 8 : 14,
-      cfg: 4.2,
-      sampler_name: "dpmpp_2m",
-      scheduler: "sgm_uniform",
-      denoise: 0.12,
-    },
-  };
+  g["25"].inputs.text = stage2Positive;
+  g["25"].inputs.clip = baseClip;
+  g["26"].inputs.text = negative;
+  g["26"].inputs.clip = baseClip;
+  g["27"].inputs.model = baseModel;
+  g["27"].inputs.seed = passSeed;
   g["38"].inputs.filename_prefix = `interaction/${label}/final`;
-
-  if (!fast && input.hd === true) deps.applyHd(g, true, "38");
   return g;
 }
