@@ -798,7 +798,7 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
   assert.throws(() => validateAnima38bAccelInvariants(missingSage), /PatchSageAttention/);
 });
 
-test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制正负向（athletic + flat colors + score_7 / 负向 monochrome、无 film grain/3d）、仅 fast 挂 FBCache、禁 multi", () => {
+test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制正负向（athletic + flat colors、无 score_*/very aesthetic/film grain/3d）、仅 fast 挂 FBCache、禁 multi", () => {
   assert.equal(anima2bV30Backend.id, "anima2b-v30");
   assert.equal(anima2bV30Backend.defaultModelFile, "oneObsessionAnima_v30.safetensors");
   assert.equal(anima2bV30Backend.capabilities.modes.multi, false);
@@ -819,7 +819,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制正负向�
   assert.equal(single.graph["101"], undefined);
   const pos = String(single.graph["7"]?.inputs.text);
   const neg = String(single.graph["8"]?.inputs.text);
-  assert.ok(pos.startsWith("masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, new, newest, score_7, athletic, (flat colors:0.5),"));
+  assert.ok(pos.startsWith("masterpiece, best quality, amazing quality, absurdres, highres, new, newest, athletic, (flat colors:0.5),"));
   assert.ok(!pos.includes("film grain"), "v3.0 single 不得注入 film grain");
   assert.equal(
     neg,

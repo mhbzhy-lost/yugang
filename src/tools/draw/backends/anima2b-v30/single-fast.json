@@ -23,7 +23,7 @@
   "4": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, new, newest, score_7, athletic, (flat colors:0.5), {{PROMPT}}",
+      "text": "masterpiece, best quality, amazing quality, absurdres, highres, new, newest, athletic, (flat colors:0.5), {{PROMPT}}",
       "clip": [
         "2",
         0
@@ -117,7 +117,7 @@
         "2",
         0
       ],
-      "text": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, new, newest, score_7, athletic, (flat colors:0.5), {{PROMPT}}"
+      "text": "masterpiece, best quality, amazing quality, absurdres, highres, new, newest, athletic, (flat colors:0.5), {{PROMPT}}"
     }
   },
   "72": {
