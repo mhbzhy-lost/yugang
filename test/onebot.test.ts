@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,6 +15,7 @@ import {
   fillAtName,
   buildGroupTextSegments,
   buildGroupImageSegments,
+  type IncomingMessage,
   type OneBotEvent,
 } from "../src/qq/onebot.ts";
 
@@ -602,6 +603,235 @@ test("sendFileGroup / sendFilePrivate 走 upload_*_file：base64:// 传内容，
       assert.deepEqual(sentKeys, ["qq:group:42", "qq:group:42", "qq:private:2000"], "文件也是一条物理消息：发送成功触发 onSent");
     });
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- 引用「文件形式发来的图片」的水合（31683fb：>6 MiB PNG 经 upload_*_file 以 file 段发出，get_msg 里只有 file 段）----
+
+type Rpc = { action: string; params: Record<string, unknown> };
+const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/** downloadImage 的落盘名：毫秒时间戳-6 位十六进制随机串 + 魔数认出的真实扩展名。 */
+const INBOUND_REF = /^inbound\/\d+-[0-9a-f]{6}\.png$/;
+
+/** 引用水合共用的协议端 mock：get_msg 回 given quoted 段（发送者张三）；其余接口由 respond 决定 data
+ *  （返回 undefined = retcode -1 失败）。记录全部 RPC，fn 返回后自动 close。 */
+async function withReplyBot<T>(
+  mediaRoot: string,
+  quoted: unknown[],
+  respond: (rpc: Rpc) => unknown,
+  fn: (ctx: { bot: OneBot; ws: MockWebSocket; rpcs: Rpc[] }) => Promise<T>,
+): Promise<T> {
+  const rpcs: Rpc[] = [];
+  return withMockWebSocket(async () => {
+    let ws!: MockWebSocket;
+    MockWebSocket.onCreate = (socket) => {
+      ws = socket;
+      socket.onSend = (raw) => {
+        const req = JSON.parse(raw) as { action: string; params: Record<string, unknown>; echo: string };
+        rpcs.push({ action: req.action, params: req.params });
+        const data = req.action === "get_msg" ? { sender: { nickname: "张三", user_id: 2000 }, message: quoted } : respond(req);
+        queueMicrotask(() => {
+          ws.emit("message", {
+            data: JSON.stringify(data === undefined ? { echo: req.echo, retcode: -1 } : { echo: req.echo, retcode: 0, data }),
+          });
+        });
+      };
+      queueMicrotask(() => socket.open());
+    };
+    const bot = new OneBot("ws://fake", undefined, mediaRoot);
+    await bot.connect();
+    try {
+      return await fn({ bot, ws, rpcs });
+    } finally {
+      bot.close();
+    }
+  });
+}
+
+/** 发一条「回复消息 #100」的入站帧（群 42 或私聊），触发引用水合。 */
+function emitReply(ws: MockWebSocket, messageType: "group" | "private", text: string): void {
+  ws.emit("message", {
+    data: JSON.stringify({
+      post_type: "message",
+      message_type: messageType,
+      ...(messageType === "group" ? { group_id: 42 } : {}),
+      user_id: 2000,
+      message_id: 7,
+      self_id: SELF,
+      message: [{ type: "reply", data: { id: "100" } }, { type: "text", data: { text } }],
+    }),
+  });
+}
+
+/** 把全局 fetch 换成回给定字节的 mock，记录请求过的 URL（String(URL) 即 href）。 */
+function mockFetchBytes(bytes: Uint8Array): { calls: string[]; restore: () => void } {
+  const calls: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = ((input: unknown) => {
+    calls.push(String(input));
+    return Promise.resolve(new Response(bytes, { status: 200 }));
+  }) as typeof fetch;
+  return { calls, restore: () => { globalThis.fetch = original; } };
+}
+
+/** 轮询到 probe 有值为止：引用水合是「多次 RPC → 下载 → 落盘」的异步链，固定 sleep 在慢机器上会抖。 */
+async function waitFor<T>(probe: () => T | undefined, timeoutMs = 3_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = probe();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error("waitFor 超时");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+test("引用文件形式的图片（群聊 .png file 段）：get_group_file_url 取链 → 有界下载落盘 → quoted.images 非空", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ob-quote-file-"));
+  const fetchMock = mockFetchBytes(PNG_BYTES);
+  try {
+    await withReplyBot(
+      dir,
+      [{ type: "file", data: { file_id: "/deadbeef-1234", file_name: "big.png", file_size: "7340032", busid: 102 } }],
+      (rpc) => (rpc.action === "get_group_file_url" ? { url: "https://files.test/big.png" } : undefined),
+      async ({ bot, ws, rpcs }) => {
+        const received: IncomingMessage[] = [];
+        bot.onMessage((m) => received.push(m));
+        emitReply(ws, "group", "/meta");
+        const msg = await waitFor(() => received[0]);
+
+        assert.deepEqual(
+          rpcs,
+          [
+            { action: "get_msg", params: { message_id: "100" } },
+            { action: "get_group_file_url", params: { group_id: 42, file_id: "/deadbeef-1234", busid: 102 } },
+          ],
+          "群消息且有 file_id：走 get_group_file_url（合法数字 busid 带上），不碰 get_file",
+        );
+        assert.deepEqual(fetchMock.calls, ["https://files.test/big.png"]);
+        assert.equal(msg.quoted?.images.length, 1, "quoted.images 为空时 /meta 只能回用法提示");
+        assert.match(msg.quoted!.images[0]!, INBOUND_REF, "按魔数认出的真实格式落盘");
+        assert.deepEqual([...readFileSync(join(dir, msg.quoted!.images[0]!))], [...PNG_BYTES]);
+      },
+    );
+  } finally {
+    fetchMock.restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("引用文件形式的图片（私聊 .PNG file 段）：无群上下文直接 get_file 取链 → 落盘 → quoted.images 非空", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ob-quote-file-"));
+  const fetchMock = mockFetchBytes(PNG_BYTES);
+  try {
+    await withReplyBot(
+      dir,
+      [{ type: "file", data: { file_id: "xyz-uuid", file_name: "big.PNG", file_size: "7340032" } }],
+      (rpc) => (rpc.action === "get_file"
+        ? { file: "/cache/xyz-uuid", url: "https://files.test/private-big.png", file_name: "big.PNG" }
+        : undefined),
+      async ({ bot, ws, rpcs }) => {
+        const received: IncomingMessage[] = [];
+        bot.onMessage((m) => received.push(m));
+        emitReply(ws, "private", "/meta");
+        const msg = await waitFor(() => received[0]);
+
+        assert.deepEqual(
+          rpcs,
+          [
+            { action: "get_msg", params: { message_id: "100" } },
+            { action: "get_file", params: { file_id: "xyz-uuid" } },
+          ],
+          "私聊没有 group_id：不碰 get_group_file_url；get_file 有 file_id 就传 file_id（本地缓存路径 file 不可读时用 url）",
+        );
+        assert.deepEqual(fetchMock.calls, ["https://files.test/private-big.png"]);
+        assert.equal(msg.quoted?.images.length, 1, "扩展名大小写不敏感");
+        assert.match(msg.quoted!.images[0]!, INBOUND_REF);
+        assert.ok(existsSync(join(dir, msg.quoted!.images[0]!)));
+      },
+    );
+  } finally {
+    fetchMock.restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("引用非图片文件（.mp4 / .pdf / .zip 的 file 段）不会被当成图片：不取链、不下载，引用正文照常水合", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ob-quote-file-"));
+  const fetchMock = mockFetchBytes(PNG_BYTES);
+  try {
+    await withReplyBot(
+      dir,
+      [
+        { type: "file", data: { file_id: "v1", name: "clip.mp4", busid: 102 } },
+        { type: "file", data: { file_id: "p1", file_name: "doc.pdf" } },
+        { type: "file", data: { file_id: "z1", file: "pack.zip" } },
+        { type: "text", data: { text: "附件在此" } },
+      ],
+      () => ({ url: "https://files.test/must-not-be-used" }),
+      async ({ bot, ws, rpcs }) => {
+        const received: IncomingMessage[] = [];
+        bot.onMessage((m) => received.push(m));
+        emitReply(ws, "group", "收到");
+        const msg = await waitFor(() => received[0]);
+
+        assert.deepEqual(rpcs.map((r) => r.action), ["get_msg"], "非图片文件不取链");
+        assert.deepEqual(fetchMock.calls, [], "非图片文件不下载");
+        assert.deepEqual(msg.quoted?.images, []);
+        assert.equal(msg.quoted?.text, "附件在此");
+        assert.deepEqual(readdirSync(dir), [], "mediaRoot 下不该有任何落盘");
+      },
+    );
+  } finally {
+    fetchMock.restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("引用文件形式图片取链失败优雅降级：get_group_file_url 失败回退 get_file，二者都失败只丢这一张；不抛异常、引用其余信息照常水合", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ob-quote-file-"));
+  const fetchMock = mockFetchBytes(PNG_BYTES);
+  try {
+    await withReplyBot(
+      dir,
+      [
+        { type: "text", data: { text: "大图来了" } },
+        { type: "file", data: { file_id: "dead-id", file_name: "dead.png", busid: 102 } },
+        // 第二张用 id 代替 file_id、不带 busid，且文件名是 .jpg：取链靠回退，落盘仍按魔数认成 png
+        { type: "file", data: { id: "fallback-id", name: "fallback.jpg" } },
+      ],
+      (rpc) => {
+        if (rpc.action === "get_group_file_url") return undefined; // 一律 retcode -1
+        if (rpc.action === "get_file" && rpc.params.file_id === "fallback-id") return { url: "https://files.test/fallback.jpg" };
+        return undefined;
+      },
+      async ({ bot, ws, rpcs }) => {
+        const received: IncomingMessage[] = [];
+        bot.onMessage((m) => received.push(m));
+        emitReply(ws, "group", "/meta");
+        const msg = await waitFor(() => received[0]);
+
+        assert.deepEqual(
+          rpcs,
+          [
+            { action: "get_msg", params: { message_id: "100" } },
+            { action: "get_group_file_url", params: { group_id: 42, file_id: "dead-id", busid: 102 } },
+            { action: "get_file", params: { file_id: "dead-id" } },
+            { action: "get_group_file_url", params: { group_id: 42, file_id: "fallback-id" } },
+            { action: "get_file", params: { file_id: "fallback-id" } },
+          ],
+          "群消息先 get_group_file_url，失败回退 get_file；没有 busid 就不带",
+        );
+        assert.deepEqual(fetchMock.calls, ["https://files.test/fallback.jpg"], "都失败的那张不下载，也不影响后一张回退取链");
+        assert.equal(msg.quoted?.images.length, 1);
+        assert.match(msg.quoted!.images[0]!, INBOUND_REF, "文件名叫 .jpg，魔数是 PNG 就按 png 落盘");
+        assert.equal(msg.quoted?.text, "大图来了", "取链失败不能把引用正文打回空壳（外层 catch 的降级形状）");
+        assert.equal(msg.quoted?.nickname, "张三");
+        assert.equal(msg.quoted?.id, "100");
+      },
+    );
+  } finally {
+    fetchMock.restore();
     rmSync(dir, { recursive: true, force: true });
   }
 });

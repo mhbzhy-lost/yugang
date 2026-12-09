@@ -63,6 +63,40 @@ function messageIdOf(res: unknown): number | string | undefined {
   return typeof id === "number" || typeof id === "string" ? id : undefined;
 }
 
+/** 文件形式发来的图片（upload_*_file 发的 >6 MiB PNG 等）靠文件名扩展名认：忽略大小写，容忍直链尾部的 ?query / #hash；
+ *  列表与 sniffImageMagic 认的真实格式对齐（png / jpg / gif / webp / bmp / tiff / heic），mp4 / pdf / zip 等不匹配。 */
+const IMAGE_FILE_NAME = /\.(?:png|jpe?g|webp|gif|bmp|tiff?|heic|heif)(?:[?#]|$)/i;
+
+/** file 段是不是图片文件：文件名取 file_name / name / file 任一（各协议端字段名不一），任一像图片就算。 */
+function isImageFileSegment(seg: OneBotSegment | undefined): boolean {
+  if (!seg || seg.type !== "file") return false;
+  const d = seg.data ?? {};
+  return [d["file_name"], d["name"], d["file"]].some((v) => typeof v === "string" && IMAGE_FILE_NAME.test(v));
+}
+
+/** 群文件 busid：只有真正的数字（number 或非空数字串）才带上；空串 / null / NaN 一律不带。 */
+function numericBusid(value: unknown): number | undefined {
+  if (value === undefined || value === null || (typeof value === "string" && value.trim() === "")) return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/** 把「已可直接取用」的地址数据变成 downloadImage 认得的段：http(s) 直链（url / file_url / 本身是直链的 file）
+ *  或已存在的本地绝对路径（file，容忍 file:// 前缀）；都不是返回 null，由调用方走协议接口取链。 */
+async function toDownloadableSegment(d: Record<string, unknown> | undefined): Promise<OneBotSegment | null> {
+  if (!d) return null;
+  for (const value of [d["url"], d["file_url"], d["file"]]) {
+    if (typeof value === "string" && /^https?:\/\//.test(value)) return { type: "image", data: { url: value } };
+  }
+  const raw = String(d["file"] ?? "");
+  if (raw.startsWith("file://") || raw.startsWith("/")) {
+    const { existsSync } = await import("node:fs");
+    const p = raw.startsWith("file://") ? raw.slice("file://".length) : raw;
+    if (p.startsWith("/") && existsSync(p)) return { type: "image", data: { file: p } };
+  }
+  return null;
+}
+
 export class OneBot {
   #url: string;
   #token?: string;
@@ -432,8 +466,10 @@ export class OneBot {
           }
         }
 
+        // 被引消息里的图：普通 image 段 + 文件形式发来的图片 file 段（>6 MiB PNG 等经 upload_*_file 发出后 get_msg 里只有
+        // file 段，只认 image 段会让引用它发 /meta 拿不到图）；按段顺序合并后最多仍取 2 张。
         const imageSegs = Array.isArray(quotedMessage)
-          ? quotedMessage.filter((s: OneBotSegment) => s?.type === "image").slice(0, 2)
+          ? quotedMessage.filter((s: OneBotSegment) => s?.type === "image" || isImageFileSegment(s)).slice(0, 2)
           : [];
         // 被引消息的文本：纯文本被引也要把原文带上，否则鱼答非所问（旧版只管图）
         const quotedText = Array.isArray(quotedMessage)
@@ -447,8 +483,14 @@ export class OneBot {
           const savedList: string[] = [];
           if (allowMedia) {
             for (const seg of imageSegs) {
-              const saved = await this.downloadImage(seg, this.#mediaRoot);
-              if (saved) savedList.push(saved.ref);
+              // 单张取链 / 下载失败只丢这一张：外层 catch 会把整个 quoted 打回空壳，这里必须自己吞掉。
+              try {
+                const target = seg.type === "image" ? seg : await this.#resolveImageFileSegment(seg, parsed.groupId);
+                const saved = target ? await this.downloadImage(target, this.#mediaRoot) : null;
+                if (saved) savedList.push(saved.ref);
+              } catch {
+                /* 这一张取不到，不影响其余引用信息 */
+              }
             }
           }
           parsed.quoted = {
@@ -905,6 +947,40 @@ export class OneBot {
         if (slots.length === 0) continue;
         (child as { images: string[] }).images = slots.map((slot) => msg.images[slot]?.ref ?? "");
       }
+    }
+  }
+
+  /** 引用消息里文件形式图片（type=file）的取链：段内已有直链 / 可读本地路径直接用；群消息且有 file_id（或 id）先走
+   *  get_group_file_url（NapCat 扩展；busid 合法才带），失败或私聊回退 OneBot 标准 get_file（有 file_id 传 file_id，否则传 file）。
+   *  解析结果统一交 downloadImage：有界下载（DEFAULT_LIMITS.maxMediaBytes = 32 MiB ≥ /meta 的 25 MiB 读取上限）、
+   *  魔数校验、落盘，不绕过任何机械边界；任何失败返回 null，由调用方只丢这一张。 */
+  async #resolveImageFileSegment(seg: OneBotSegment, groupId: number | undefined): Promise<OneBotSegment | null> {
+    if (!this.#mediaRoot) return null;
+    const d = seg.data ?? {};
+    const direct = await toDownloadableSegment(d);
+    if (direct) return direct;
+    const fileId = String(d["file_id"] ?? d["id"] ?? "").trim();
+    const file = String(d["file"] ?? "").trim();
+    if (!fileId && !file) return null;
+    if (groupId !== undefined && fileId) {
+      try {
+        const busid = numericBusid(d["busid"]);
+        const res = await this.call("get_group_file_url", {
+          group_id: groupId,
+          file_id: fileId,
+          ...(busid !== undefined ? { busid } : {}),
+        });
+        const resolved = await toDownloadableSegment(res?.data ?? res);
+        if (resolved) return resolved;
+      } catch {
+        /* 取链失败：回退 get_file */
+      }
+    }
+    try {
+      const res = await this.call("get_file", fileId ? { file_id: fileId } : { file });
+      return await toDownloadableSegment(res?.data ?? res);
+    } catch {
+      return null;
     }
   }
 
