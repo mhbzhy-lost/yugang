@@ -220,6 +220,65 @@ test("manifest.json 全覆盖 8 个 draw 后端与 qwen_draw 真实生成的全�
   assert.deepEqual([...seenSchedulers].filter((s) => !declSchedulers.has(s)), []);
 });
 
+test("manifest.json 登记私有仓推理加速节点 yugang_inference_patch；生产工作流仅按模型注入（全模式 sage，AnimaFirstBlockCache 仅 fast 且参数锁定）", () => {
+  const m = loadManifest();
+  assert.ok(m.yugangNodes.dirs.includes("yugang_inference_patch"), "yugangNodes.dirs must register yugang_inference_patch");
+  for (const cls of ["PatchSageAttention", "AnimaFirstBlockCache"]) {
+    assert.ok(m.requiredClassTypes.includes(cls), `requiredClassTypes must include ${cls}`);
+  }
+  for (const backend of ["cudnn", "sage", "sage3", "pytorch"]) {
+    assert.ok((m.requiredNodeEnums.PatchSageAttention?.backend ?? []).includes(backend), `PatchSageAttention.backend enum must include ${backend}`);
+  }
+  // 加速只允许按模型经节点注入，绝不进启动参数
+  assert.ok(!m.launch.args.includes("--use-sage-attention"));
+  assert.ok(m.launch.forbiddenFlags.includes("--use-sage-attention"));
+
+  const graphs = collectRuntimeGraphs();
+  let withCache = 0;
+  let withoutCache = 0;
+  for (const g of graphs) {
+    const nodes = Object.entries(g);
+    const unetIds = new Set(nodes.filter(([, n]) => n.class_type === "UNETLoader").map(([id]) => id));
+    const sageIds = new Set(nodes.filter(([, n]) => n.class_type === "PatchSageAttention").map(([id]) => id));
+    if (sageIds.size === 0) continue; // 非加速后端与静态姿态互动模板不在本契约范围
+    if (nodes.some(([, n]) => n.class_type === "AnimaFirstBlockCache")) withCache++;
+    else withoutCache++;
+
+    // UNETLoader 恒为 BF16：严禁 FP8 weight_dtype
+    for (const id of unetIds) {
+      const dtype = g[id]?.inputs?.weight_dtype;
+      assert.ok(dtype === undefined || dtype === "default", `UNETLoader ${id} must keep weight_dtype default (BF16), got ${dtype}`);
+    }
+    // PatchSageAttention 一律 backend "sage" 且消费 UNETLoader 输出；其它任何节点不得绕过它直接消费 UNETLoader
+    for (const [id, n] of nodes) {
+      const inp = n.inputs ?? {};
+      if (n.class_type === "PatchSageAttention") {
+        assert.equal(inp.backend, "sage", `PatchSageAttention ${id} must use backend "sage"`);
+        assert.ok(Array.isArray(inp.model) && unetIds.has(String(inp.model[0])), `PatchSageAttention ${id} must consume UNETLoader output`);
+        continue;
+      }
+      for (const [field, value] of Object.entries(inp)) {
+        if (Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && unetIds.has(value[0])) {
+          assert.fail(`node ${id} (${n.class_type}.${field}) bypasses PatchSageAttention: consumes UNETLoader ${value[0]} directly`);
+        }
+      }
+    }
+    // AnimaFirstBlockCache 只能串在 PatchSageAttention 之后，且参数锁定（V8 0.10 / V9 0.35）
+    for (const [id, n] of nodes.filter(([, node]) => node.class_type === "AnimaFirstBlockCache")) {
+      const inp = n.inputs ?? {};
+      assert.ok(Array.isArray(inp.model) && sageIds.has(String(inp.model[0])), `AnimaFirstBlockCache ${id} must follow PatchSageAttention`);
+      assert.equal(inp.start_percent, 0.15);
+      assert.equal(inp.end_percent, 0.9);
+      assert.equal(inp.max_consecutive_skips, 2);
+      assert.ok(
+        inp.residual_diff_threshold === 0.1 || inp.residual_diff_threshold === 0.35,
+        `AnimaFirstBlockCache ${id} threshold must be V8 0.10 or V9 0.35, got ${String(inp.residual_diff_threshold)}`,
+      );
+    }
+  }
+  assert.ok(withCache > 0 && withoutCache > 0, "must cover both fast (with AnimaFirstBlockCache) and non-fast (without) Anima graphs");
+});
+
 test("yugang 仓库 scripts/ 下不存在自研 ComfyUI 节点源码或第三方节点补丁残留", () => {
   const scriptsDir = join(REPO_ROOT, "scripts");
   const forbidden = [/NODE_CLASS_MAPPINGS/, /_yugang_remap_blocks/, /# --- yugang remap patch start ---/, /yugang production canvas/];
@@ -416,6 +475,7 @@ test("manifest_tool.py verify-online 对 mock HTTP 服务核验版本/参数/节
       required.sampler_name = [m.requiredNodeEnums.KSampler.sampler_name];
       required.scheduler = [m.requiredNodeEnums.KSampler.scheduler];
     }
+    if (cls === "PatchSageAttention") required.backend = [m.requiredNodeEnums.PatchSageAttention.backend];
     if (cls === "LoraLoader") required.lora_name = [[...allLoras].filter((x) => x !== omitModel)];
     return { [cls]: { input: { required } } };
   };
@@ -526,6 +586,32 @@ test("manifest_tool.py verify-offline 拦截自研节点 symlink 并用 mock 验
       env: { ...process.env, PYTHONPATH: mockEnabled },
     });
     assert.equal(rOk.status, 0, rOk.stderr + rOk.stdout);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("manifest_tool.py verify-offline 对 venv 缺少 sageattention 仅 WARN 不拦截（PatchSageAttention 回退 pytorch）", { skip: !PYTHON_BIN }, () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yg-comfy-sage-"));
+  // 假 venv python：忽略探测脚本参数，直接回放含 sageattention 探测键的 JSON（root 其余项缺失属预期 FAIL，仅断言 WARN）
+  const probeWith = (sage: boolean) => {
+    const root = join(tmp, sage ? "with_sage" : "no_sage");
+    mkdirSync(join(root, ".venv", "bin"), { recursive: true });
+    const fakePython = join(root, ".venv", "bin", "python");
+    writeFileSync(fakePython, [
+      "#!/bin/sh",
+      `printf '%s\\n' '{"py":"3.12","torch":"2.11.0+cu130","cuda":"13.0","cuda_avail":true,"kitchen_cuda":{"available":true,"disabled":false},"sageattention":${sage}}'`,
+    ].join("\n"));
+    chmodSync(fakePython, 0o755);
+    return runCmd(PYTHON_BIN, [MANIFEST_TOOL, "verify-offline", "--manifest", MANIFEST_PATH, "--root", root]);
+  };
+  try {
+    const missing = probeWith(false);
+    assert.ok(missing.stderr.includes("WARN: sageattention"), missing.stderr);
+    assert.ok(!missing.stderr.includes("venv python probe failed") && !missing.stderr.includes("venv probe output parse error"), missing.stderr);
+    const present = probeWith(true);
+    assert.ok(!present.stderr.includes("sageattention"), present.stderr);
+    assert.ok(!present.stderr.includes("venv python probe failed") && !present.stderr.includes("venv probe output parse error"), present.stderr);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -838,6 +924,7 @@ test("manifest_tool.py 回归守卫：相对模型路径绝对化、verify-offli
           required.sampler_name = [m.requiredNodeEnums.KSampler.sampler_name];
           required.scheduler = [m.requiredNodeEnums.KSampler.scheduler];
         }
+        if (cls === "PatchSageAttention") required.backend = [m.requiredNodeEnums.PatchSageAttention.backend];
         if (cls === "LoraLoader") required.lora_name = [[specialLora]]; // 故意缺少 alt'v2.safetensors
         res.end(JSON.stringify({ [cls]: { input: { required } } }));
         return;

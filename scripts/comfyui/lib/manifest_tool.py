@@ -7,6 +7,7 @@ Subcommands:
   fingerprint         Compute deterministic SHA-256 over PyTorch + lock/requirements inputs
   check-kitchen-cuda  Verify comfy_kitchen CUDA backend is available and enabled
   verify-offline      Verify local checkout SHAs, non-symlink yugang nodes, RS patch, venv
+                      (sageattention import probe is WARN-only: PatchSageAttention falls back to pytorch)
   verify-online       Verify running ComfyUI /system_stats and /object_info/<class>
   dump-plan           Emit tab-separated fields from manifest.json for bash consumption
 """
@@ -278,6 +279,7 @@ def cmd_verify_offline(args: argparse.Namespace) -> int:
     manifest = load_json(Path(args.manifest))
     root = Path(args.root).resolve()
     errors: list[str] = []
+    warnings: list[str] = []
 
     # 1. Self-developed nodes must be real directories with no inner symlinks and identical content to .yugang-nodes
     custom_nodes_dir = root / "ComfyUI" / "custom_nodes"
@@ -356,12 +358,18 @@ def cmd_verify_offline(args: argparse.Namespace) -> int:
                 "sys.path.insert(0, sys.argv[1])\n"
                 "import comfy.quant_ops, comfy_kitchen as ck\n"
                 "cuda_b = ck.list_backends().get('cuda', {})\n"
+                "try:\n"
+                "    import sageattention  # noqa: F401 - only probes importability for PatchSageAttention\n"
+                "    sage_ok = True\n"
+                "except Exception:\n"
+                "    sage_ok = False\n"
                 "print(json.dumps({\n"
                 "  'py': f'{sys.version_info.major}.{sys.version_info.minor}',\n"
                 "  'torch': torch.__version__,\n"
                 "  'cuda': str(torch.version.cuda),\n"
                 "  'cuda_avail': bool(torch.cuda.is_available()),\n"
                 "  'kitchen_cuda': {'available': cuda_b.get('available'), 'disabled': cuda_b.get('disabled')},\n"
+                "  'sageattention': sage_ok,\n"
                 "}))\n"
             )
             env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
@@ -384,6 +392,17 @@ def cmd_verify_offline(args: argparse.Namespace) -> int:
                     kc = info["kitchen_cuda"]
                     if not kc.get("available") or kc.get("disabled"):
                         errors.append(f"comfy_kitchen cuda backend inactive: {kc}")
+                    # sageattention only accelerates (PatchSageAttention backend="sage"); missing it degrades to
+                    # pytorch SDPA with a ComfyUI log warning, so report WARN instead of failing the whole verify.
+                    if (
+                        "yugang_inference_patch" in manifest["yugangNodes"]["dirs"]
+                        and not info.get("sageattention")
+                    ):
+                        warnings.append(
+                            "sageattention is not importable in the venv; PatchSageAttention(backend='sage') will fall back "
+                            "to pytorch SDPA (correct images, no speedup). Install it in the venv, then re-export "
+                            "requirements.lock.txt via 'uv pip freeze' (see scripts/comfyui/README.md)."
+                        )
 
             if args.lock_file and Path(args.lock_file).is_file():
                 uv_bin = args.uv_bin or "uv"
@@ -409,6 +428,8 @@ def cmd_verify_offline(args: argparse.Namespace) -> int:
                             f"venv freeze differs from lockfile: missing={missing_in_actual[:5]} extra={extra_in_actual[:5]}"
                         )
 
+    for w in warnings:
+        print(f"WARN: {w}", file=sys.stderr)
     if errors:
         for e in errors:
             print(f"FAIL: {e}", file=sys.stderr)

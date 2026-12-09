@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto";
  * anima3.8b（DeltaMix 3.8B V8）专属双人 RS 区域构图管线：仅与本目录 index.ts 协作，严禁被其它后端 import。
  * 无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：RS 初采样 "11" 直连 baseModel，Stage 2a "27" 直连 s2ModelSrc，采样器统一 dpmpp_2m / sgm_uniform。
  * 扩散止步于 Stage 2a；HD 仅在最终图后叠加纯像素超分（applyHd，4x-AnimeSharp × 0.375，净 1.5×，0 扩散），fast 忽略 hd。
+ * 推理加速经 deps.accelerateModel 在 UNETLoader "1" 之后、LoRA 链之前插入：全模式 PatchSageAttention，仅 fast 再串 AnimaFirstBlockCache；
+ * RS 初采样与 Stage 2a 一律取加速后的 model 链尾（无 LoRA 时即加速节点输出，不再直连 "1"）。
  */
 import type { Graph, Link, Node } from "../../engine.ts";
 import type {
@@ -50,6 +52,8 @@ export interface RegionalMultiDeps extends DualPromptDeps {
   readonly stripTrailingComma: (text: string) => string;
   /** HD 纯像素超分：在 outNode 当前输入图之后接 95/96/97（4x-AnimeSharp × 0.375），hd !== true 时无操作。 */
   readonly applyHd: (g: Graph, hd: boolean | undefined, outNode: string) => void;
+  /** 推理加速：在 unetNodeId 之后插入全模式 PatchSageAttention（fast 再串 AnimaFirstBlockCache），返回 LoRA 链 / 采样器应使用的 model 链尾。 */
+  readonly accelerateModel: (g: Graph, unetNodeId: string, fast: boolean) => Link;
 }
 
 export interface RegionalMultiInput {
@@ -654,7 +658,7 @@ function buildRsPositionNode(layoutCfg: RsLayoutConfig, scenery: readonly RsScen
   return { class_type: "RSMultiCharacterPosition", inputs };
 }
 
-/** 构造轻量化 RSMultiCharacterSampler + RSMultiCharacterInteraction + 锁瞳色轻精修 Stage 2 双人图；`fast` 时跳过超分并降步数/放大倍率（与单人 fast 对齐）。 */
+/** 构造轻量化 RSMultiCharacterSampler + RSMultiCharacterInteraction + 锁瞳色轻精修 Stage 2 双人图；RS 区域 `fast` 仍沿用旧档（跳过 HD 像素超分并降步数/放大倍率，未随单人 fast 升级到完整步数 + 1.4×），推理加速链经 deps.accelerateModel 注入。 */
 export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: RegionalMultiDeps): Graph {
   deps.validateParts(input.parts);
   assertValidCanvas(input.width, input.height);
@@ -677,6 +681,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   const g = structuredClone(deps.singleTemplate);
   if (input.modelFile) g["1"].inputs.unet_name = input.modelFile;
   for (const id of DELETED_SINGLE_NODES) delete g[id];
+  const acceleratedModel = deps.accelerateModel(g, "1", input.fast === true);
 
   let baseModel: Link;
   let baseClip: Link;
@@ -684,16 +689,16 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   let s2ClipSrc: Link;
   if (isSameLora) {
     const sharedWeight = Math.min(Math.max(lora0.weight, lora1.weight), MAX_SHARED_LORA_WEIGHT);
-    g["4"] = deps.loraLoader(["1", 0], ["2", 0], lora0.file, sharedWeight);
+    g["4"] = deps.loraLoader(acceleratedModel, ["2", 0], lora0.file, sharedWeight);
     baseModel = ["4", 0];
     baseClip = ["4", 1];
     s2ModelSrc = ["4", 0];
     s2ClipSrc = ["4", 1];
   } else {
     delete g["4"];
-    baseModel = ["1", 0];
+    baseModel = acceleratedModel;
     baseClip = ["2", 0];
-    s2ModelSrc = ["1", 0];
+    s2ModelSrc = acceleratedModel;
     s2ClipSrc = ["2", 0];
   }
 

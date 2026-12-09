@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { execGraph } from "../src/tools/draw/engine.ts";
-import { anima38bBackend } from "../src/tools/draw/backends/anima3.8b/index.ts";
+import { anima38bBackend, makeInteractionGraph, validateAnima38bAccelInvariants } from "../src/tools/draw/backends/anima3.8b/index.ts";
 import { anima29bBackend } from "../src/tools/draw/backends/anima2.9b/index.ts";
 import { anima2bBackend } from "../src/tools/draw/backends/anima2b/index.ts";
 import { miaomiao29bBackend } from "../src/tools/draw/backends/miaomiao-2.9b/index.ts";
@@ -242,7 +242,7 @@ test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_
   const samplerIds = (g: Record<string, { class_type: string }>) => Object.entries(g).filter(([, n]) => n.class_type === "KSampler").map(([id]) => id).sort();
   assert.deepEqual(samplerIds(cases.singleHd.graph), samplerIds(cases.single.graph), "HD 0 扩散：KSampler 集合与正常模式一致");
   for (const id of ["95", "96", "97"]) assert.equal(cases.single.graph[id], undefined);
-  // fast：完整 NL2 参数（40+20 步 / denoise 0.32 / 无 shift + dpmpp_2m/sgm_uniform），无修脸，基础分辨率按比例压到 ~0.60 MP；ref：denoise=0.45 / steps=38 不变
+  // fast：完整 NL2 参数（40+20 步 / denoise 0.32 / 无 shift + dpmpp_2m/sgm_uniform），无修脸，基础分辨率等比压到 FAST_TARGET_PIXELS（960×1280 ≈ 1.23 MP，16 对齐）；ref：denoise=0.45 / steps=38 不变
   assert.equal(cases.fast.graph["98"], undefined);
   assert.equal(cases.fast.graph["99"], undefined);
   assert.deepEqual(cases.fast.graph["101"]?.inputs.model, ["93", 0]);
@@ -258,8 +258,13 @@ test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_
   assert.equal(cases.fast.graph["72"]?.inputs.cfg, 3.0);
   assert.equal(cases.fast.graph["72"]?.inputs.denoise, 0.32);
   assert.equal(cases.fast.graph["92"]?.inputs.scale_by, 0.35);
-  assert.equal(cases.fast.graph["6"]?.inputs.width, 672);
-  assert.equal(cases.fast.graph["6"]?.inputs.height, 896);
+  // 912×1216（~1.11 MP）未超 FAST_TARGET_PIXELS：只缩不放，保持原样
+  assert.equal(cases.fast.graph["6"]?.inputs.width, 912);
+  assert.equal(cases.fast.graph["6"]?.inputs.height, 1216);
+  // 3:4 档位 1248×1664（~2.08 MP）等比压到 960×1280
+  const fastRatio = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 1248, height: 1664, hd: false });
+  assert.equal(fastRatio.graph["6"]?.inputs.width, 960);
+  assert.equal(fastRatio.graph["6"]?.inputs.height, 1280);
   assert.deepEqual(cases.ref.graph["101"]?.inputs.model, ["93", 0]);
   assert.deepEqual(cases.ref.graph["72"]?.inputs.model, ["93", 0]);
   assert.equal(cases.ref.graph["7"]?.inputs.denoise, 0.45);
@@ -268,12 +273,12 @@ test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_
   assert.equal(cases.ref.graph["7"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(cases.ref.graph["72"]?.inputs.steps, 20);
   assert.equal(cases.ref.graph["72"]?.inputs.denoise, 0.32);
-  // multi（RS 区域管线）：不同角色 LoRA 挂在 RS 节点上，RS 采样器 / Stage 2a 直连底模，无 shift 节点；HD 仅净 1.5× 像素超分
+  // multi（RS 区域管线）：不同角色 LoRA 挂在 RS 节点上，RS 采样器 / Stage 2a 取加速后的底模（PatchSageAttention 输出），无 shift 节点；HD 仅净 1.5× 像素超分
   assert.equal(cases.multi.graph["11"]?.class_type, "RSMultiCharacterSampler");
   assert.equal(cases.multi.graph["98"], undefined);
   assert.equal(cases.multi.graph["99"], undefined);
-  assert.deepEqual(cases.multi.graph["11"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(cases.multi.graph["27"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(cases.multi.graph["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(cases.multi.graph["27"]?.inputs.model, ["901", 0]);
   assert.equal(cases.multi.graph["11"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(cases.multi.graph["27"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(cases.multi.graph["199"], undefined);
@@ -455,4 +460,99 @@ test("2.9B 族专属后端 miaomiao / nova / hooch：各自默认底模、remap 
     assert.equal(ref.graph["98"]?.inputs.shift, 3.5, "ref 初采样 shift 3.5");
     assert.deepEqual(hasBrokenLinks(ref.graph), []);
   }
+});
+
+test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoader；AnimaFirstBlockCache 仅 fast 挂接且参数锁定（含 RS 区域与姿态互动路径）", () => {
+  const hasBrokenLinks = (g: Record<string, { class_type: string; inputs: Record<string, unknown> }>): string[] => {
+    const broken: string[] = [];
+    for (const [id, node] of Object.entries(g)) {
+      for (const [key, value] of Object.entries(node.inputs)) {
+        if (Array.isArray(value) && typeof value[0] === "string" && g[value[0]] === undefined) broken.push(`${id}.${key} -> ${value[0]}`);
+      }
+    }
+    return broken;
+  };
+  const base = { prompt: "1girl, solo, smile", width: 1152, height: 1536, hd: false } as const;
+  const refName = `yugang-ref-${"a".repeat(36)}.png`;
+  const parts = [{ text: "left", role: ROLE }, { text: "right", role: ROLE }];
+  const nonFast = [
+    anima38bBackend.buildGraph({ ...base, mode: "single", fast: false, hd: true, role: ROLE, style: STYLE }),
+    anima38bBackend.buildGraph({ ...base, mode: "ref", fast: false, refInputName: refName }),
+    anima38bBackend.buildGraph({ ...base, mode: "multi", fast: false, parts }),
+  ];
+  const fastCases = [
+    anima38bBackend.buildGraph({ ...base, mode: "fast", fast: true }),
+    anima38bBackend.buildGraph({ ...base, mode: "ref", fast: true, refInputName: refName }),
+    anima38bBackend.buildGraph({ ...base, mode: "fast", fast: true, style: STYLE, role: ROLE }),
+    anima38bBackend.buildGraph({ ...base, mode: "multi", fast: true, parts }),
+  ];
+  for (const built of [...nonFast, ...fastCases]) {
+    assert.deepEqual(built.graph["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
+    assert.equal(built.graph["1"]?.inputs.weight_dtype, "default", "BF16 无损，严禁 FP8");
+    assert.doesNotThrow(() => validateAnima38bAccelInvariants(built.graph));
+    assert.deepEqual(hasBrokenLinks(built.graph), []);
+  }
+  for (const built of nonFast) assert.equal(built.graph["902"], undefined, "single / 非 fast 严禁开启 AnimaFirstBlockCache");
+  for (const built of fastCases) {
+    assert.deepEqual(built.graph["902"], {
+      class_type: "AnimaFirstBlockCache",
+      inputs: { model: ["901", 0], residual_diff_threshold: 0.1, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 },
+    });
+  }
+  // LoRA 链起点：非 fast 接 PatchSageAttention，fast 接 AnimaFirstBlockCache
+  const single = nonFast[0]!.graph;
+  assert.deepEqual(single["88"]?.inputs.model, ["901", 0], "single style LoRA 接 PatchSageAttention");
+  assert.deepEqual(single["101"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(single["213"]?.inputs.model, ["4", 0], "FaceDetailer 走 LoRA 链尾（已含加速补丁）");
+  const fastLora = fastCases[2]!.graph;
+  assert.deepEqual(fastLora["88"]?.inputs.model, ["902", 0], "fast style LoRA 接 AnimaFirstBlockCache");
+  assert.deepEqual(fastLora["101"]?.inputs.model, ["93", 0]);
+  // RS 区域管线：同文件 LoRA 共享节点 "4" 挂在加速链之后，RS 采样器 / Stage 2a 取链尾
+  const multiShared = nonFast[2]!.graph;
+  assert.deepEqual(multiShared["4"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(multiShared["11"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(multiShared["27"]?.inputs.model, ["4", 0]);
+  const multiFast = fastCases[3]!.graph;
+  assert.deepEqual(multiFast["4"]?.inputs.model, ["902", 0], "fast 共享 LoRA 接 AnimaFirstBlockCache");
+  assert.deepEqual(multiFast["11"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(multiFast["27"]?.inputs.model, ["4", 0]);
+  // 不同角色 LoRA：无共享节点，RS 采样器 / Stage 2a 直取加速链尾
+  const multiSplit = anima38bBackend.buildGraph({
+    ...base,
+    mode: "multi",
+    fast: false,
+    parts: [{ text: "left", role: ROLE }, { text: "right", role: { inject: "aigirls, blue hair", lora: { file: "aigirls.safetensors", weight: 0.85 } } }],
+  }).graph;
+  assert.equal(multiSplit["4"], undefined);
+  assert.deepEqual(multiSplit["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(multiSplit["27"]?.inputs.model, ["901", 0]);
+  // 姿态互动兼容路径（INTERACTION_TEMPLATE 的 UNETLoader 为 "8"）：仅 PatchSageAttention
+  const interaction = makeInteractionGraph({
+    prompt: "talking",
+    width: 1216,
+    height: 912,
+    preset: { scene_json: "{}", scene_json_2x: "{}", camera_extension: "{}", box: [{ x: 0.34, y: 0.5, width: 0.3, height: 0.8 }, { x: 0.66, y: 0.5, width: 0.3, height: 0.8 }] },
+    parts: [{ text: "left" }, { text: "right" }],
+    label: "t",
+  });
+  assert.deepEqual(interaction["901"], { class_type: "PatchSageAttention", inputs: { model: ["8", 0], backend: "sage" } });
+  assert.equal(interaction["902"], undefined, "姿态互动路径无 fast 档，不挂 AnimaFirstBlockCache");
+  assert.deepEqual(interaction["101"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(interaction["72"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(hasBrokenLinks(interaction), []);
+  assert.doesNotThrow(() => validateAnima38bAccelInvariants(interaction));
+  // 篡改加速链必须被纯函数契约自检拒绝
+  const plain = anima38bBackend.buildGraph({ ...base, mode: "single", fast: false }).graph;
+  const bypass = structuredClone(plain);
+  bypass["27"]!.inputs.model = ["1", 0];
+  assert.throws(() => validateAnima38bAccelInvariants(bypass), /bypasses PatchSageAttention/);
+  const fp8 = structuredClone(plain);
+  fp8["1"]!.inputs.weight_dtype = "fp8_e4m3fn";
+  assert.throws(() => validateAnima38bAccelInvariants(fp8), /weight_dtype must be default/);
+  const wrongThreshold = structuredClone(fastCases[0]!.graph);
+  wrongThreshold["902"]!.inputs.residual_diff_threshold = 0.35;
+  assert.throws(() => validateAnima38bAccelInvariants(wrongThreshold), /params locked/);
+  const missingSage = structuredClone(plain);
+  delete missingSage["901"];
+  assert.throws(() => validateAnima38bAccelInvariants(missingSage), /PatchSageAttention/);
 });

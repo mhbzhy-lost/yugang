@@ -2,10 +2,15 @@
  * DeltaMix 3.8B V9 独立后端（anima3.8b-v9）。
  *
  * 与 V8 同属 anima LoRA 族（AnimaLoRARemapTagLoader），但构图管线完全独立、不 import anima3.8b 目录（仅复用 anima-primitives.ts 无状态纯函数）：
- * - 严禁挂 ModelSamplingAuraFlow shift 节点与 HaDeS 注意力引导：UNETLoader 直连采样器；
+ * - 严禁挂 ModelSamplingAuraFlow shift 节点与 HaDeS 注意力引导：UNETLoader 仅经推理加速补丁（全模式 PatchSageAttention，fast 再串 AnimaFirstBlockCache）接入 LoRA 链与采样器；
  * - 正向默认 0 质量前缀 / 0 styleSuffix，负向默认作者基线；
  * - Stage 1 作者参数（euler_ancestral / simple / cfg 5.0）；
- * - 快速模式（fast）：22 步初采样 + 原分辨率 latent 8 步二次采样（不做超分）；
+ * - 快速模式（fast，与 V8 fast 管线逻辑一致）：不再砍步数、不再跳过超分精修——复用完整步数（Stage 1 single 40 / ref 38；
+ *   Stage 2a 18 步 denoise 0.3 + 1.4× 像素超分精修），仅把非 ref 的基础分辨率等比压到 FAST_TARGET_PIXELS（960×1280 ≈ 1.23 MP，16 对齐），
+ *   不开 FaceDetailer、忽略 hd；RTX 5090 D 实测 17.67s（1.4× 输出 ~2.41 MP）稳压 20s 内；
+ * - 推理加速（BF16 无损，严禁 FP8 / SageAttention3）：UNETLoader 保持 weight_dtype "default"，其后、LoRA 链之前全模式挂
+ *   PatchSageAttention "901"（SageAttention2 INT8，肉眼几乎无损、提速约 19%）；仅 fast 再串 AnimaFirstBlockCache "902"
+ *   （BF16 首块残差跳步缓存，阈值 0.35），single / 非 fast 严禁开启；
  * - 正常模式（hd=false）：Stage 2a 一次 1.4× 像素超分精修（denoise ≤ 0.40）；
  * - HD 模式（hd=true）：扩散止步于 Stage 2a（~3.5 MP），在 Stage 2a（及 FaceDetailer）之后叠加纯像素超分 4x-AnimeSharp × 0.375（净 1.5×，累计 2.1×，0 扩散）；fast 忽略 hd；
  * - 仅 single 非 fast 启用远景小脸条件式 FaceDetailer（denoise ≤ 0.38，输入固定为 Stage 2a 1.4× 解码图，面积阈值按 1.4× 对齐）；
@@ -17,6 +22,7 @@ import {
   calcRemoteFaceMaxArea,
   createAnimaLoraNode,
   escapeInjected,
+  fitFastBaseSize,
   insertRoleAfterSubjectCount,
   isMultiSubjectPrompt,
   joinPromptSegments,
@@ -50,14 +56,51 @@ const STAGE2A_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", 
 /** 远景小脸 FaceDetailer；denoise 严格 ≤ 0.38。 */
 const DETAILER_SAMPLER = { sampler_name: "euler_ancestral", scheduler: "normal", cfg: 3.0, denoise: 0.35, steps: 18 } as const;
 
-const STAGE1_STEPS = { single: 40, fast: 22, ref: 38, refFast: 22 } as const;
-const STAGE2A_STEPS = { normal: 18, fast: 8 } as const;
-const STAGE2A_DENOISE = { normal: 0.3, fast: 0.28 } as const;
+/** Stage 1 步数：fast 复用完整步数（不砍步，与 V8 fast 对齐）。 */
+const STAGE1_STEPS = { single: 40, ref: 38 } as const;
+/** Stage 2a 1.4× 精修：fast 与正常模式同为 18 步 / denoise 0.3（严格 ≤ 0.40 且无 shift 节点）。 */
+const STAGE2A_STEPS = 18;
+const STAGE2A_DENOISE = 0.3;
 const STAGE2_SCALE_BY = 0.35;
 /** 4x 模型 × 0.35 = 1.4×（Stage 2a）。 */
 const STAGE2A_CUMULATIVE_SCALE = 4 * STAGE2_SCALE_BY;
 /** HD 纯像素超分净倍率：4x 模型 × 0.375 = 1.5×（累计 2.1×），0 扩散。 */
 const HD_PIXEL_SCALE_BY = 0.375;
+
+/**
+ * fast 模式基础分辨率目标像素数（≈1.23 MP，3:4 对应 960×1280 → 1.4x 输出 ~2.41 MP），与 V8 一致。
+ * RTX 5090 D 实测：完整步数 + Stage 2a 1.4x 精修 + PatchSageAttention + AnimaFirstBlockCache，V9 17.67s 稳压 20s 内。
+ */
+const FAST_TARGET_PIXELS = 960 * 1280;
+
+/**
+ * 推理加速节点（BF16 无损基线，严禁 FP8 / SageAttention3，UNETLoader 保持 weight_dtype "default"）：
+ * - "901" PatchSageAttention（backend "sage" = SageAttention2 INT8）：全模式挂接；
+ * - "902" AnimaFirstBlockCache（BF16 首块残差跳步缓存）：仅 fast 挂接。
+ * 两者均插在 UNETLoader "1" 之后、LoRA 链之前，初采样 / Stage 2a / FaceDetailer 统一取加速后的 model。
+ */
+const SAGE_ATTENTION_NODE_ID = "901";
+const FIRST_BLOCK_CACHE_NODE_ID = "902";
+const UNET_NODE_ID = "1";
+/** V9（euler_ancestral）步间首块残差 rel_diff 实测 0.187~0.459，阈值取 0.35。 */
+const FAST_FBCACHE_THRESHOLD = 0.35;
+
+/** 在 UNETLoader 之后插入推理加速补丁，返回 LoRA 链 / 采样器应使用的 model 链尾。 */
+function accelerateModel(g: Graph, fast: boolean): Link {
+  g[SAGE_ATTENTION_NODE_ID] = { class_type: "PatchSageAttention", inputs: { model: [UNET_NODE_ID, 0], backend: "sage" } };
+  if (!fast) return [SAGE_ATTENTION_NODE_ID, 0];
+  g[FIRST_BLOCK_CACHE_NODE_ID] = {
+    class_type: "AnimaFirstBlockCache",
+    inputs: {
+      model: [SAGE_ATTENTION_NODE_ID, 0],
+      residual_diff_threshold: FAST_FBCACHE_THRESHOLD,
+      start_percent: 0.15,
+      end_percent: 0.9,
+      max_consecutive_skips: 2,
+    },
+  };
+  return [FIRST_BLOCK_CACHE_NODE_ID, 0];
+}
 
 export const ANIMA38B_V9_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>> = {
   /** ~2.0 MP 档位，全部为 16 的倍数。 */
@@ -115,8 +158,10 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
     "3": { class_type: "VAELoader", inputs: { vae_name: ANIMA38B_V9_VAE_FILE } },
   };
 
+  // 推理加速：UNETLoader → PatchSageAttention（fast 再串 AnimaFirstBlockCache）→ LoRA 链
+  const acceleratedModel = accelerateModel(g, fast);
   // 可选 style → 可选 role：LoRA 链式挂接，CLIP 与 MODEL 均取链尾
-  let modelOut: Link = ["1", 0];
+  let modelOut: Link = acceleratedModel;
   let clipOut: Link = ["2", 0];
   if (request.style) {
     g["88"] = createAnimaLoraNode(modelOut, clipOut, request.style.file, request.style.weight, "remap");
@@ -152,7 +197,11 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
     latent = ["20", 0];
     denoise = request.refStrength ?? 0.45;
   } else {
-    g["6"] = { class_type: "EmptySD3LatentImage", inputs: { width: request.width, height: request.height, batch_size: 1 } };
+    // fast：基础分辨率等比压到 FAST_TARGET_PIXELS（16 对齐）；步数与 Stage 2a 精修均保持完整
+    const [baseWidth, baseHeight] = fast
+      ? fitFastBaseSize(request.width, request.height, FAST_TARGET_PIXELS)
+      : [request.width, request.height] as const;
+    g["6"] = { class_type: "EmptySD3LatentImage", inputs: { width: baseWidth, height: baseHeight, batch_size: 1 } };
     latent = ["6", 0];
   }
   g["7"] = {
@@ -163,51 +212,34 @@ function buildGraph(input: BuildInput): { graph: Graph; outNode: string } {
       negative: ["5", 0],
       latent_image: latent,
       seed,
-      steps: ref ? (fast ? STAGE1_STEPS.refFast : STAGE1_STEPS.ref) : (fast ? STAGE1_STEPS.fast : STAGE1_STEPS.single),
+      steps: ref ? STAGE1_STEPS.ref : STAGE1_STEPS.single,
       ...STAGE1_SAMPLER,
       denoise,
     },
   };
   const hd = !fast && request.hd === true;
-  if (fast) {
-    // fast：Stage 2 不做像素超分，直接在 Stage 1 latent 上原分辨率低降噪二次采样
-    g["72"] = {
-      class_type: "KSampler",
-      inputs: {
-        model: modelOut,
-        positive: ["4", 0],
-        negative: ["5", 0],
-        latent_image: ["7", 0],
-        seed: randomBytes(4).readUInt32BE(),
-        steps: STAGE2A_STEPS.fast,
-        ...STAGE2A_SAMPLER,
-        denoise: STAGE2A_DENOISE.fast,
-      },
-    };
-  } else {
-    g["43"] = { class_type: "VAEDecode", inputs: { samples: ["7", 0], vae: ["3", 0] } };
-    // Stage 2a：1.4× 像素超分 + 精修（严格 ≤ 0.40，无 shift）
-    g["90"] = { class_type: "UpscaleModelLoader", inputs: { model_name: ANIMA38B_V9_UPSCALER } };
-    g["91"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["90", 0], image: ["43", 0] } };
-    g["92"] = {
-      class_type: "ImageScaleBy",
-      inputs: { image: ["91", 0], upscale_method: "lanczos", scale_by: STAGE2_SCALE_BY },
-    };
-    g["70"] = { class_type: "VAEEncode", inputs: { pixels: ["92", 0], vae: ["3", 0] } };
-    g["72"] = {
-      class_type: "KSampler",
-      inputs: {
-        model: modelOut,
-        positive: ["4", 0],
-        negative: ["5", 0],
-        latent_image: ["70", 0],
-        seed: randomBytes(4).readUInt32BE(),
-        steps: STAGE2A_STEPS.normal,
-        ...STAGE2A_SAMPLER,
-        denoise: STAGE2A_DENOISE.normal,
-      },
-    };
-  }
+  // Stage 2a：fast 与正常模式一致——1.4× 像素超分 + 精修（严格 ≤ 0.40，无 shift）
+  g["43"] = { class_type: "VAEDecode", inputs: { samples: ["7", 0], vae: ["3", 0] } };
+  g["90"] = { class_type: "UpscaleModelLoader", inputs: { model_name: ANIMA38B_V9_UPSCALER } };
+  g["91"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["90", 0], image: ["43", 0] } };
+  g["92"] = {
+    class_type: "ImageScaleBy",
+    inputs: { image: ["91", 0], upscale_method: "lanczos", scale_by: STAGE2_SCALE_BY },
+  };
+  g["70"] = { class_type: "VAEEncode", inputs: { pixels: ["92", 0], vae: ["3", 0] } };
+  g["72"] = {
+    class_type: "KSampler",
+    inputs: {
+      model: modelOut,
+      positive: ["4", 0],
+      negative: ["5", 0],
+      latent_image: ["70", 0],
+      seed: randomBytes(4).readUInt32BE(),
+      steps: STAGE2A_STEPS,
+      ...STAGE2A_SAMPLER,
+      denoise: STAGE2A_DENOISE,
+    },
+  };
   g["73"] = { class_type: "VAEDecode", inputs: { samples: ["72", 0], vae: ["3", 0] } };
   g["9"] = { class_type: "PreviewImage", inputs: { images: ["73", 0] } };
 
@@ -282,7 +314,8 @@ function build(request: DrawBuildRequest, modelFile: string): DrawBuiltGraph {
   const { graph, outNode } = buildGraph({ request, modelFile });
   const fast = request.fast === true;
   const hd = !fast && request.hd === true;
-  const stageNodes = fast ? ["72"] : ["43", "91"];
+  // fast 与正常模式均含 Stage 2a 1.4× 精修：阶段节点统一为 VAEDecode "43" / 超分 "91"（与 V8 fast 对齐，不挂 stageMap）
+  const stageNodes = ["43", "91"];
   const stageMap = fast
     ? undefined
     : {
@@ -299,7 +332,7 @@ function build(request: DrawBuildRequest, modelFile: string): DrawBuiltGraph {
   return { graph, outputNode: outNode, outputType: "temp", deadline, workingVariant, stageNodes, ...(stageMap ? { stageMap } : {}) };
 }
 
-/** 纯函数结构契约自检：全部模式均不得出现 ModelSamplingAuraFlow / HaDeS，HD 不得含二次扩散节点，且降噪阈值不越线。 */
+/** 纯函数结构契约自检：全部模式均不得出现 ModelSamplingAuraFlow / HaDeS，HD 不得含二次扩散节点，降噪阈值不越线，推理加速链契约成立。 */
 export function validateV9GraphInvariants(graph: Graph): void {
   for (const [id, node] of Object.entries(graph)) {
     if (node.class_type === "ModelSamplingAuraFlow") throw new Error(`draw v9 workflow contract mismatch: node ${id} ModelSamplingAuraFlow`);
@@ -326,6 +359,37 @@ export function validateV9GraphInvariants(graph: Graph): void {
   }
   if (graph["1"]?.class_type !== "UNETLoader" || graph["2"]?.class_type !== "CLIPLoader" || graph["3"]?.class_type !== "VAELoader") {
     throw new Error("draw v9 workflow contract mismatch: loaders");
+  }
+  // 推理加速链：UNETLoader 恒为 BF16，"901" PatchSageAttention(sage) 必在且是 UNETLoader 的唯一消费者；
+  // "902" AnimaFirstBlockCache 出现时必须串在 "901" 之后且参数锁定（是否出现由调用方按 fast 判定）。
+  if (graph[UNET_NODE_ID]?.inputs.weight_dtype !== "default") {
+    throw new Error("draw v9 workflow contract mismatch: weight_dtype must be default (BF16)");
+  }
+  const sage = graph[SAGE_ATTENTION_NODE_ID];
+  if (!sage || sage.class_type !== "PatchSageAttention" || sage.inputs.backend !== "sage") {
+    throw new Error("draw v9 workflow contract mismatch: missing PatchSageAttention(backend sage)");
+  }
+  for (const [id, node] of Object.entries(graph)) {
+    if (id === SAGE_ATTENTION_NODE_ID) continue;
+    for (const value of Object.values(node.inputs)) {
+      if (Array.isArray(value) && value[0] === UNET_NODE_ID) {
+        throw new Error(`draw v9 workflow contract mismatch: node ${id} bypasses PatchSageAttention`);
+      }
+    }
+  }
+  const cache = graph[FIRST_BLOCK_CACHE_NODE_ID];
+  if (cache) {
+    if (cache.class_type !== "AnimaFirstBlockCache" || !Array.isArray(cache.inputs.model) || cache.inputs.model[0] !== SAGE_ATTENTION_NODE_ID) {
+      throw new Error("draw v9 workflow contract mismatch: AnimaFirstBlockCache must follow PatchSageAttention");
+    }
+    if (
+      cache.inputs.residual_diff_threshold !== FAST_FBCACHE_THRESHOLD
+      || cache.inputs.start_percent !== 0.15
+      || cache.inputs.end_percent !== 0.9
+      || cache.inputs.max_consecutive_skips !== 2
+    ) {
+      throw new Error("draw v9 workflow contract mismatch: AnimaFirstBlockCache params locked");
+    }
   }
 }
 
@@ -356,6 +420,10 @@ export const anima38bV9Backend: DrawBackend = {
     const ref = build({ ...base, mode: "ref", fast: false, refInputName: `yugang-ref-${"0".repeat(36)}.png` }, ANIMA38B_V9_DEFAULT_MODEL_FILE);
     for (const built of [single, fast, ref]) validateV9GraphInvariants(built.graph);
     if (single.graph["1"]?.inputs.unet_name !== ANIMA38B_V9_DEFAULT_MODEL_FILE) throw new Error("draw v9 workflow contract mismatch: unet");
+    for (const built of [single, ref]) {
+      if (built.graph[FIRST_BLOCK_CACHE_NODE_ID]) throw new Error("draw v9 workflow contract mismatch: AnimaFirstBlockCache must be fast-only");
+    }
+    if (!fast.graph[FIRST_BLOCK_CACHE_NODE_ID]) throw new Error("draw v9 workflow contract mismatch: fast missing AnimaFirstBlockCache");
   },
   buildGraph(request: DrawBuildRequest): DrawBuiltGraph {
     return build(request, request.modelFile ?? ANIMA38B_V9_DEFAULT_MODEL_FILE);

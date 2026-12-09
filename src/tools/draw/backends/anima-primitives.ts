@@ -134,3 +134,15 @@ export function createAnimaLoraNode(model: Link, clip: Link, file: string, weigh
 export function calcRemoteFaceMaxArea(width: number, height: number, cropFactor = 2.0, areaRatio = 0.04): number {
   return Math.round(width * height * areaRatio * cropFactor * cropFactor);
 }
+
+/**
+ * 快速档基础分辨率等比缩放纯几何：按目标像素数求缩放比（只缩不放），再把宽高各自 round 到 16 的倍数（下限 64）。
+ * 目标像素数属于各后端管线参数，由调用方传入；本函数不含任何采样 / 构图参数。
+ */
+export function fitFastBaseSize(width: number, height: number, targetPixels: number): readonly [number, number] {
+  const scale = Math.min(1, Math.sqrt(targetPixels / (width * height)));
+  return [
+    Math.max(64, Math.round((width * scale) / 16) * 16),
+    Math.max(64, Math.round((height * scale) / 16) * 16),
+  ];
+}

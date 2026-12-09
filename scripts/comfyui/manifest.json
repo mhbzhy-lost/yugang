@@ -142,14 +142,16 @@
   "yugangNodes": {
     "repo": "git@github.com:mhbzhy-lost/yugang-comfyui-nodes.git",
     "httpsRepo": "https://github.com/mhbzhy-lost/yugang-comfyui-nodes.git",
-    "sha": "77d5b985463ac1b6844777d76df1092733ea4ac8",
+    "sha": "4f9b796411ffdd6f54de67d3af532ddee5c3479c",
     "dirs": [
       "yugang_pose_layout",
       "yugang_composition",
-      "yugang_study_support"
+      "yugang_study_support",
+      "yugang_inference_patch"
     ]
   },
   "requiredClassTypes": [
+    "AnimaFirstBlockCache",
     "AnimaLoRARemapTagLoader",
     "CLIPLoader",
     "CLIPTextEncode",
@@ -167,6 +169,7 @@
     "LoraLoader",
     "ModelSamplingAuraFlow",
     "ModelSamplingFlux",
+    "PatchSageAttention",
     "PreviewImage",
     "RSMultiCharacterFinalize",
     "RSMultiCharacterInteraction",
@@ -210,6 +213,14 @@
         "normal",
         "sgm_uniform",
         "simple"
+      ]
+    },
+    "PatchSageAttention": {
+      "backend": [
+        "cudnn",
+        "sage",
+        "sage3",
+        "pytorch"
       ]
     }
   },

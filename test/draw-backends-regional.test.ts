@@ -107,6 +107,16 @@ function makeDeps(): RegionalMultiDeps {
       g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 } };
       g[outNode].inputs.images = ["97", 0];
     },
+    // 与生产 REGIONAL_MULTI_DEPS.accelerateModel 同契约：全模式 PatchSageAttention，仅 fast 串 AnimaFirstBlockCache
+    accelerateModel(g: Graph, unetNodeId: string, fast: boolean): Link {
+      g["901"] = { class_type: "PatchSageAttention", inputs: { model: [unetNodeId, 0], backend: "sage" } };
+      if (!fast) return ["901", 0];
+      g["902"] = {
+        class_type: "AnimaFirstBlockCache",
+        inputs: { model: ["901", 0], residual_diff_threshold: 0.1, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 },
+      };
+      return ["902", 0];
+    },
   };
 }
 
@@ -496,11 +506,13 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
     assert.notEqual(node.class_type, "FaceDetailer");
   }
 
-  // V8 无 shift 节点：RS 采样器与 Stage 2a 直连 baseModel / s2ModelSrc，采样器统一 dpmpp_2m / sgm_uniform
+  // V8 无 shift 节点：RS 采样器与 Stage 2a 直连 baseModel / s2ModelSrc（无共享 LoRA 时即 PatchSageAttention 输出），采样器统一 dpmpp_2m / sgm_uniform
   assert.equal(gLeft["98"], undefined);
   assert.equal(gLeft["99"], undefined);
-  assert.deepEqual(gLeft["11"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(gLeft["27"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gLeft["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
+  assert.equal(gLeft["902"], undefined, "非 fast 不挂 AnimaFirstBlockCache");
+  assert.deepEqual(gLeft["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(gLeft["27"]?.inputs.model, ["901", 0]);
   assert.equal(gLeft["11"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(gLeft["11"]?.inputs.scheduler, "sgm_uniform");
   for (const id of ["25", "26"]) {
@@ -579,7 +591,7 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.ok(!stage1Prompt.includes("smiling"));
   assert.ok(!stage1Prompt.includes("waving"));
   assert.deepEqual(gLeft["11"]?.inputs, {
-    model: ["1", 0],
+    model: ["901", 0],
     clip: ["2", 0],
     vae: ["3", 0],
     character_pipe: ["305", 0],
@@ -684,8 +696,8 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 
     ],
   }, deps);
   assert.equal(gZero["4"], undefined);
-  assert.deepEqual(gZero["11"]?.inputs.model, ["1", 0]);
-  assert.deepEqual(gZero["27"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(gZero["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(gZero["27"]?.inputs.model, ["901", 0]);
   assert.equal(gZero["98"], undefined);
   assert.equal(gZero["99"], undefined);
   assert.deepEqual(gZero["11"]?.inputs.clip, ["2", 0]);
@@ -1317,7 +1329,7 @@ test("偏置/超远景空景框拓扑：left 补右侧框、right 补左侧框�
   assert.equal(vwCenter["27"]?.inputs.denoise, 0.12, "Stage 2a 保持 0.12");
   assert.equal(vwCenter["27"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(vwCenter["99"], undefined);
-  assert.deepEqual(vwCenter["27"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(vwCenter["27"]?.inputs.model, ["901", 0]);
 
   // computeSceneryBoxes 直接几何：小框偏右 → 左侧框 + 压顶框，均留 0.005 边距
   const slots = computeSceneryBoxes({ x: 0.8, y: 0.78, width: 0.14, height: 0.34 }, { x: 0.91, y: 0.78, width: 0.14, height: 0.34 }, "sunset");
@@ -1345,6 +1357,14 @@ test("buildRegionalMultiGraph：fast 跳过 HD 像素超分、Stage 1 22 步、S
   } as const;
 
   const gFast = buildRegionalMultiGraph({ ...base, fast: true }, deps);
+  // 推理加速：全模式 PatchSageAttention，fast 再串 AnimaFirstBlockCache（RS 采样器 / Stage 2a 取链尾）
+  assert.deepEqual(gFast["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
+  assert.deepEqual(gFast["902"], {
+    class_type: "AnimaFirstBlockCache",
+    inputs: { model: ["901", 0], residual_diff_threshold: 0.1, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 },
+  });
+  assert.deepEqual(gFast["11"]?.inputs.model, ["902", 0]);
+  assert.deepEqual(gFast["27"]?.inputs.model, ["902", 0]);
   // Stage 1：仅降步数，RS 隔离参数完整保留
   assert.equal(gFast["11"]?.inputs.steps, 22);
   assert.equal(gFast["11"]?.inputs.cfg, 4.5);
@@ -1365,6 +1385,9 @@ test("buildRegionalMultiGraph：fast 跳过 HD 像素超分、Stage 1 22 步、S
   assert.equal(gFast["38"]?.inputs.filename_prefix, "interaction/sit-haystack/final");
 
   const gSlow = buildRegionalMultiGraph({ ...base }, deps);
+  assert.deepEqual(gSlow["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(gSlow["27"]?.inputs.model, ["901", 0]);
+  assert.equal(gSlow["902"], undefined);
   assert.equal(gSlow["11"]?.inputs.steps, 30);
   assert.equal(gSlow["23"]?.inputs.scale_by, 0.35);
   assert.equal(gSlow["27"]?.inputs.steps, 14);

@@ -6,7 +6,10 @@
  * - 全模式（single / fast / ref / multi / FaceDetailer / HD 像素超分）无 ModelSamplingAuraFlow shift 节点（ComfyUI 原生 shift=3.0）：
  *   模板中的 "98"/"99" 仅作占位，构图时统一删除并将 HaDeS "101" 与各 KSampler 直连 LoRA 链输出的 model；
  * - 采样器统一 dpmpp_2m / sgm_uniform（初采样 40 步 cfg 4.5；Stage 2a 1.4x 精修对齐 NL2：20 步 cfg 3.0 denoise 0.32；
- *   fast 复用完整 NL2 步数/参数但基础分辨率压到 ~0.60 MP 且不开 FaceDetailer；FaceDetailer 18 步 denoise 0.34）；
+ *   fast 复用完整 NL2 步数/参数但基础分辨率等比压到 FAST_TARGET_PIXELS（960×1280 ≈ 1.23 MP，16 对齐）且不开 FaceDetailer；FaceDetailer 18 步 denoise 0.34）；
+ * - 推理加速（BF16 无损，严禁 FP8 / SageAttention3）：UNETLoader 保持 weight_dtype "default"，其后、LoRA 链之前
+ *   全模式（single / fast / ref / multi / interaction）挂 PatchSageAttention "901"（SageAttention2 INT8，肉眼无损）；
+ *   仅 fast 再串 AnimaFirstBlockCache "902"（BF16 首块残差跳步缓存，阈值 0.10），single / 非 fast 严禁开启；
  * - 扩散止步于 Stage 2a（~3.5 MP）：正常模式 Stage 2a（1.4x 超分精修）一次；HD 模式在 Stage 2a（及 FaceDetailer）之后
  *   叠加纯像素超分 4x-AnimeSharp × 0.375（净 1.5x，累计 2.1x，0 扩散），fast 忽略 hd；
  * - single（远景小脸 FaceDetailer）/ fast / ref / multi（RS 注意力区域隔离）。
@@ -20,6 +23,7 @@ import {
   calcRemoteFaceMaxArea,
   createAnimaLoraNode,
   escapeInjected,
+  fitFastBaseSize,
   insertRoleAfterSubjectCount,
   isMultiSubjectPrompt,
   joinPromptSegments,
@@ -141,8 +145,86 @@ function resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile
 
 /** Stage 2a 累计边长倍率（模板自带 4x 超分 × 0.35）。 */
 const STAGE2A_CUMULATIVE_SCALE = 1.4;
-/** fast 模式基础分辨率目标像素数（~0.60 MP，3:4 对应 672×896 → 1.4x 输出 ~1.17 MP，无修脸约 19s）。 */
-const FAST_TARGET_PIXELS = 672 * 896;
+/**
+ * fast 模式基础分辨率目标像素数（≈1.23 MP，3:4 对应 960×1280 → 1.4x 输出 ~2.41 MP）。
+ * RTX 5090 D 实测：完整步数 + Stage 2a 1.4x 精修 + PatchSageAttention + AnimaFirstBlockCache，V8 18.49s 稳压 20s 内。
+ */
+const FAST_TARGET_PIXELS = 960 * 1280;
+
+/**
+ * 推理加速节点（BF16 无损基线，严禁 FP8 / SageAttention3，UNETLoader 保持 weight_dtype "default"）：
+ * - "901" PatchSageAttention（backend "sage" = SageAttention2 INT8，1:1 肉眼几乎无损、提速约 19%）：全模式挂接；
+ * - "902" AnimaFirstBlockCache（BF16 首块残差跳步缓存，对画质有肉眼可见的轻微影响）：仅 fast 挂接。
+ * 两者均插在 UNETLoader 之后、LoRA 链之前，因此所有采样器（初采样 / Stage 2a / FaceDetailer / RS 区域采样）统一取加速后的 model。
+ */
+const SAGE_ATTENTION_NODE_ID = "901";
+const FIRST_BLOCK_CACHE_NODE_ID = "902";
+/** V8（dpmpp_2m）步间首块残差 rel_diff 实测 0.037~0.132，阈值取 0.10。 */
+const FAST_FBCACHE_THRESHOLD = 0.1;
+
+/** 在 unetNodeId 之后插入推理加速补丁，返回 LoRA 链 / 采样器应使用的 model 链尾。 */
+function accelerateModel(g: Graph, unetNodeId: string, fast: boolean): Link {
+  g[SAGE_ATTENTION_NODE_ID] = { class_type: "PatchSageAttention", inputs: { model: [unetNodeId, 0], backend: "sage" } };
+  if (!fast) return [SAGE_ATTENTION_NODE_ID, 0];
+  g[FIRST_BLOCK_CACHE_NODE_ID] = {
+    class_type: "AnimaFirstBlockCache",
+    inputs: {
+      model: [SAGE_ATTENTION_NODE_ID, 0],
+      residual_diff_threshold: FAST_FBCACHE_THRESHOLD,
+      start_percent: 0.15,
+      end_percent: 0.9,
+      max_consecutive_skips: 2,
+    },
+  };
+  return [FIRST_BLOCK_CACHE_NODE_ID, 0];
+}
+
+/**
+ * 加速契约纯函数自检：UNETLoader 恒为 BF16（weight_dtype "default"，严禁 FP8）；"901" PatchSageAttention(backend "sage")
+ * 必须存在且是 UNETLoader 的唯一消费者（任何节点不得绕过）；"902" AnimaFirstBlockCache 出现时必须串在 "901" 之后且参数锁定。
+ */
+export function validateAnima38bAccelInvariants(graph: Graph): void {
+  const unetIds = Object.keys(graph).filter((id) => graph[id]?.class_type === "UNETLoader");
+  if (!unetIds.length) throw new Error("draw anima3.8b contract mismatch: missing UNETLoader");
+  for (const id of unetIds) {
+    if (graph[id]?.inputs.weight_dtype !== "default") {
+      throw new Error(`draw anima3.8b contract mismatch: node ${id} weight_dtype must be default (BF16)`);
+    }
+  }
+  const sage = graph[SAGE_ATTENTION_NODE_ID];
+  if (!sage || sage.class_type !== "PatchSageAttention" || sage.inputs.backend !== "sage") {
+    throw new Error(`draw anima3.8b contract mismatch: node ${SAGE_ATTENTION_NODE_ID} must be PatchSageAttention(backend "sage")`);
+  }
+  const sageSrc = sage.inputs.model;
+  if (!Array.isArray(sageSrc) || !unetIds.includes(String(sageSrc[0]))) {
+    throw new Error(`draw anima3.8b contract mismatch: node ${SAGE_ATTENTION_NODE_ID} must take UNETLoader output`);
+  }
+  for (const [id, node] of Object.entries(graph)) {
+    if (id === SAGE_ATTENTION_NODE_ID) continue;
+    for (const value of Object.values(node.inputs)) {
+      if (Array.isArray(value) && unetIds.includes(String(value[0]))) {
+        throw new Error(`draw anima3.8b contract mismatch: node ${id} bypasses PatchSageAttention`);
+      }
+    }
+  }
+  const cache = graph[FIRST_BLOCK_CACHE_NODE_ID];
+  if (!cache) return;
+  if (
+    cache.class_type !== "AnimaFirstBlockCache"
+    || !Array.isArray(cache.inputs.model)
+    || cache.inputs.model[0] !== SAGE_ATTENTION_NODE_ID
+  ) {
+    throw new Error(`draw anima3.8b contract mismatch: node ${FIRST_BLOCK_CACHE_NODE_ID} must follow PatchSageAttention`);
+  }
+  if (
+    cache.inputs.residual_diff_threshold !== FAST_FBCACHE_THRESHOLD
+    || cache.inputs.start_percent !== 0.15
+    || cache.inputs.end_percent !== 0.9
+    || cache.inputs.max_consecutive_skips !== 2
+  ) {
+    throw new Error(`draw anima3.8b contract mismatch: node ${FIRST_BLOCK_CACHE_NODE_ID} params locked`);
+  }
+}
 
 /** HD 专属纯像素超分：在 outNode 当前输入图（Stage 2a 解码图 / FaceDetailer 输出）之后接 4x-AnimeSharp × 0.375（净 1.5x），0 扩散。 */
 function applyHd(g: Graph, hd: boolean | undefined, outNode: string): void {
@@ -311,6 +393,8 @@ interface DirectBuildInput {
 function buildDirectGraph(args: DirectBuildInput): Graph {
   const graph = structuredClone(TEMPLATE);
   if (args.modelFile) graph["1"].inputs.unet_name = args.modelFile;
+  // 推理加速：UNETLoader → PatchSageAttention（fast 再串 AnimaFirstBlockCache）→ LoRA 链
+  const acceleratedModel = accelerateModel(graph, "1", args.fast === true);
   graph["7"].inputs.seed = args.seed ?? randomBytes(4).readUInt32BE();
   graph["72"].inputs.seed = randomBytes(4).readUInt32BE();
   graph["7"].inputs.cfg = args.cfg ?? 4.5;
@@ -327,14 +411,14 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["4"].inputs.text = joinPromptSegments([quality4, args.bypassP, directBody, args.bypass, qualitySuffix]);
   graph["71"].inputs.text = joinPromptSegments([quality71, args.bypassP, directBody, args.bypass, qualitySuffix]);
   graph["5"].inputs.text = neg;
-  let modelOut: Link = ["1", 0];
+  let modelOut: Link = acceleratedModel;
   if (args.style) {
-    graph["88"] = createAnimaLoraNode(["1", 0], ["2", 0], args.style.file, args.style.weight, "remap");
+    graph["88"] = createAnimaLoraNode(acceleratedModel, ["2", 0], args.style.file, args.style.weight, "remap");
     modelOut = ["88", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["88", 1];
   }
   if (args.role?.lora) {
-    const up: { model: Link; clip: Link } = args.style ? { model: ["88", 0], clip: ["88", 1] } : { model: ["1", 0], clip: ["2", 0] };
+    const up: { model: Link; clip: Link } = args.style ? { model: ["88", 0], clip: ["88", 1] } : { model: acceleratedModel, clip: ["2", 0] };
     graph["93"] = createAnimaLoraNode(up.model, up.clip, args.role.lora.file, args.role.lora.weight, "remap");
     modelOut = ["93", 0];
     for (const id of ["4", "5", "71"]) graph[id].inputs.clip = ["93", 1];
@@ -351,13 +435,11 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   }
   if (args.fast === true) {
     // fast：保持完整 NL2 采样参数（40 + 20 步、denoise 0.32、无 shift + dpmpp_2m / sgm_uniform），
-    // 不开 FaceDetailer，仅将基础分辨率按比例压到 ~0.60 MP（3:4 对应 672×896 → 1.4× 约 936×1248，约 19s）。
+    // 不开 FaceDetailer，仅将基础分辨率等比压到 FAST_TARGET_PIXELS（3:4 对应 960×1280 → 1.4× 约 1344×1792，约 18.5s）。
     if (graph["6"]) {
-      const baseW = args.width ?? 1152;
-      const baseH = args.height ?? 1536;
-      const scale = Math.min(1, Math.sqrt(FAST_TARGET_PIXELS / (baseW * baseH)));
-      graph["6"].inputs.width = Math.max(64, Math.round((baseW * scale) / 16) * 16);
-      graph["6"].inputs.height = Math.max(64, Math.round((baseH * scale) / 16) * 16);
+      const [fastW, fastH] = fitFastBaseSize(args.width ?? 1152, args.height ?? 1536, FAST_TARGET_PIXELS);
+      graph["6"].inputs.width = fastW;
+      graph["6"].inputs.height = fastH;
     }
     graph["7"].inputs.steps = 40;
     graph["7"].inputs.sampler_name = "dpmpp_2m";
@@ -449,6 +531,8 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   }
   const g = structuredClone(INTERACTION_TEMPLATE);
   if (args.modelFile) g["8"].inputs.unet_name = args.modelFile;
+  // 推理加速：全模式 PatchSageAttention（姿态互动路径无 fast 档，不挂 AnimaFirstBlockCache）
+  const acceleratedModel = accelerateModel(g, "8", false);
   const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
   const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile);
@@ -493,7 +577,7 @@ function buildMultiGraph(args: MultiBuildInput): Graph {
   };
   Object.assign(g["11"].inputs, { character_pipe: ["60", 0], prompt: ["60", 1] });
   const passDesc = args.parts.map((p) => partDesc(p, args.pbypass, args.promptProfile?.stripScoreTags)).join(", ");
-  let passModel: Link = ["8", 0];
+  let passModel: Link = acceleratedModel;
   let passClip: Link = ["9", 0];
   let chainId = 93;
   for (const p of args.parts) {
@@ -572,6 +656,8 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
   }
   const g = structuredClone(SINGLE_TEMPLATE);
   if (args.modelFile) g["1"].inputs.unet_name = args.modelFile;
+  // 推理加速：single 非 fast，仅挂 PatchSageAttention（严禁 AnimaFirstBlockCache）
+  const acceleratedModel = accelerateModel(g, "1", false);
   const qualityPrefix = resolveQualityPrefix(DEFAULT_QUALITY_PREFIX, args.promptProfile);
   const styleSuffix = resolveQualitySuffix(DEFAULT_QUALITY_SUFFIX, args.promptProfile);
   const neg = resolveNegative(INTERACTION_NEGATIVE, args.promptProfile, args.nbypass);
@@ -587,7 +673,7 @@ function buildSingleGraph(args: SingleBuildInput): Graph {
     ? joinPromptSegments([qualityPrefix, args.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject), partText, args.bypass, styleSuffix])
     : joinPromptSegments([qualityPrefix, args.pbypass, normCommon, partText, roleInject, args.bypass, styleSuffix]);
   const passPositive = positive;
-  let modelOut: Link = ["1", 0];
+  let modelOut: Link = acceleratedModel;
   let clipOut: Link = ["2", 0];
   if (args.style) {
     g["88"] = createAnimaLoraNode(modelOut, clipOut, args.style.file, args.style.weight, "remap");
@@ -653,6 +739,7 @@ const REGIONAL_MULTI_DEPS: RegionalMultiDeps = {
   resolveNegative,
   stripTrailingComma,
   applyHd,
+  accelerateModel,
 };
 
 /** 单人姿态：workflow-interaction-single.json 模板 + 注入（兼容旧签名）。 */
@@ -671,6 +758,40 @@ function getRequiredPreset(name: string): InteractionPreset {
   const preset = INTERACTION_PRESETS[name];
   if (!preset) throw new Error(`draw preset contract mismatch: missing ${name}`);
   return preset;
+}
+
+/** 启动期加速契约自检：全部模式构图后逐一校验（全模式 SageAttention，仅 fast 挂首块缓存，含姿态互动兼容路径）。 */
+function validateAnima38bAccelSelfCheck(): void {
+  const refInputName = `yugang-ref-${"0".repeat(36)}.png`;
+  const base = { prompt: "1girl, solo, smile", width: 1216, height: 912, hd: false } as const;
+  const parts: readonly DrawMultiPart[] = [{ text: "left" }, { text: "right" }];
+  const cases: readonly DrawBuildRequest[] = [
+    { ...base, mode: "single", fast: false },
+    { ...base, mode: "fast", fast: true },
+    { ...base, mode: "ref", fast: false, refInputName },
+    { ...base, mode: "ref", fast: true, refInputName },
+    { ...base, mode: "multi", fast: false, parts },
+    { ...base, mode: "multi", fast: true, parts },
+  ];
+  for (const request of cases) {
+    const graph = anima38bBackend.buildGraph(request).graph;
+    validateAnima38bAccelInvariants(graph);
+    if ((graph[FIRST_BLOCK_CACHE_NODE_ID] !== undefined) !== (request.fast === true)) {
+      throw new Error(
+        `draw anima3.8b contract mismatch: AnimaFirstBlockCache must be fast-only (mode ${request.mode}, fast ${request.fast})`,
+      );
+    }
+  }
+  validateAnima38bAccelInvariants(
+    makeInteractionGraph({
+      prompt: base.prompt,
+      width: base.width,
+      height: base.height,
+      preset: getRequiredPreset("sit-haystack"),
+      parts: [{ text: "left" }, { text: "right" }],
+      label: "contract",
+    }),
+  );
 }
 
 /** V8 专属后端实例：所有构图与采样参数内聚于本目录，不与任何其它模型共用。 */
@@ -695,6 +816,7 @@ export const anima38bBackend: DrawBackend = {
     validateAnima38bTemplates();
     getRequiredPreset("single-haystack");
     getRequiredPreset("sit-haystack");
+    validateAnima38bAccelSelfCheck();
   },
   buildGraph(request: DrawBuildRequest): DrawBuiltGraph {
     const modelFile = request.modelFile ?? "DeltaMix 3.8B V8.safetensors";
