@@ -1,5 +1,5 @@
 #!/bin/bash
-# 远程管理 Native Ubuntu (ubuntu-5090d) 上的鱼缸画图共存栈：ComfyUI (--highvram --disable-cuda-malloc) + Magnitude (Qwen4)。
+# 远程管理 Native Ubuntu (ubuntu-5090d) 上的鱼缸画图共存栈：ComfyUI (--highvram) + Magnitude (Qwen4)。
 # 启动顺序硬约束：1) 清场所有占显存进程 -> 2) 启动并 1 步全分辨率预热 ComfyUI 占住 ~14-15 GB 真实峰值缓存池 -> 3) 再加载 Magnitude。
 # 若先开 Magnitude，它会看到 31 GB 空卡直接吃满 30.4 GB，导致 ComfyUI 首图 OOM。
 set -euo pipefail
@@ -79,8 +79,8 @@ case "$CMD" in
       sleep 2
       nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv,noheader
 
-      echo '[2/3] Starting ComfyUI (--highvram --disable-cuda-malloc) and running 1-step full-res (1248x1664 + 1.4x) VRAM warmup...'
-      nohup ~/comfyui/.venv/bin/python ~/comfyui/ComfyUI/main.py --listen 0.0.0.0 --port 8188 --highvram --disable-cuda-malloc > ~/comfyui/comfyui.log 2>&1 < /dev/null &
+      echo '[2/3] Starting ComfyUI (--highvram) and running 1-step full-res (1248x1664 + 1.4x) VRAM warmup...'
+      nohup ~/comfyui/.venv/bin/python ~/comfyui/ComfyUI/main.py --listen 0.0.0.0 --port 8188 --highvram > ~/comfyui/comfyui.log 2>&1 < /dev/null &
       echo \$! > ~/comfyui/comfyui.pid
       for i in \$(seq 1 30); do
         if curl -s http://127.0.0.1:8188/system_stats | grep -q comfyui_version; then

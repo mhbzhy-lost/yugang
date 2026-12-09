@@ -35,8 +35,7 @@
     "listen": "0.0.0.0",
     "port": 8188,
     "args": [
-      "--highvram",
-      "--disable-cuda-malloc"
+      "--highvram"
     ],
     "forbiddenFlags": [
       "--use-sage-attention",
@@ -110,7 +109,7 @@
     {
       "name": "ComfyUI-Impact-Subpack",
       "repo": "https://github.com/ltdrdata/ComfyUI-Impact-Subpack.git",
-      "sha": "50c7b71a6a224734cc9b21963c6d1926816a97f1",
+      "sha": "011be1bec6b5937188a30bea81002edb0aa7794a",
       "requirements": "requirements.txt"
     },
     {
