@@ -91,7 +91,7 @@ test("cloud-drawer：规划器传独立皮肤 key + clothes / shoes → 宿主�
   const prompts = loadPrompts(join(ROOT, "prompt"));
   mergeToolMessages(loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags }), prompts.messages);
   const { models, calls } = makeModels([
-    toolCall({ prompt: "1girl, solo, sitting on a throne", model: "DeltaMix 3.8B V9", character: "elysia_herrscher_of_human", clothes: true }),
+    toolCall({ prompt: "1girl, solo, sitting on a throne", model: "DeltaMix 3.8B V8", character: "elysia_herrscher_of_human", clothes: true }),
   ]);
   const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { instruction: "画爱莉的人之律者形态坐在王座上", prompts }));
   assert.match(plan.resolved.role!.inject, /^ElysiaHi3, Ely_Fiv, /);
@@ -99,7 +99,7 @@ test("cloud-drawer：规划器传独立皮肤 key + clothes / shoes → 宿主�
   assert.equal(calls.length, 1);
   // 不传 clothes 时只注该皮肤人物特征
   const bare = await planCloudDraw({
-    ...baseInput(makeModels([toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V9", character: "elysia_herrscher_of_human" })]).models, new LocalDrawSessionStore(), { instruction: "画爱莉的人之律者", prompts }),
+    ...baseInput(makeModels([toolCall({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8", character: "elysia_herrscher_of_human" })]).models, new LocalDrawSessionStore(), { instruction: "画爱莉的人之律者", prompts }),
   });
   assert.match(bare.resolved.role!.inject, /^ElysiaHi3, Ely_Fiv, /);
   assert.ok(bare.resolved.role!.inject.length < plan.resolved.role!.inject.length);

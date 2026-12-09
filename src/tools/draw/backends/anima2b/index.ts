@@ -14,7 +14,7 @@
  * - Stage 1（初采样）：er_sde / simple / cfg 4.0（原生 shift=3.0）；步数分档：single（含 hd）32 步，fast / ref 保持作者例图 25 步（拉开 fast 25 → single 32 梯度）；
  * - Stage 2a（Hires.fix）单次 1.5× 像素超分精修（4x-AnimeSharp × 0.375）：er_sde / simple / 25 步 / cfg 4.0 / denoise 0.38
  *   （作者例图 denoise 0.5，按仓库 denoise ≤ 0.40 红线压到 0.38），不再做 Stage 2b 二阶扩散精修；
- * - HD 模式（hd=true）：对齐 V8/V9，在 Stage 2a（及 FaceDetailer）输出之后叠加纯像素超分 4x-AnimeSharp × 0.375（净 1.5×，累计 2.25×，0 扩散）；fast 忽略 hd；
+ * - HD 模式（hd=true）：对齐 V8，在 Stage 2a（及 FaceDetailer）输出之后叠加纯像素超分 4x-AnimeSharp × 0.375（净 1.5×，累计 2.25×，0 扩散）；fast 忽略 hd；
  * - fast：Stage 1 25 步 + Stage 2a 25 步 1.5×（不砍 Stage 2a、不缩倍率），不开 FaceDetailer、忽略 hd，仅叠加 AnimaFirstBlockCache；
  * - 推理加速（BF16 无损，严禁 FP8 / SageAttention3）：UNETLoader 保持 weight_dtype "default"，其后、LoRA 链之前全模式（single / fast / ref）
  *   挂 PatchSageAttention "901"（backend "sage"）；仅 fast 再串 AnimaFirstBlockCache "902"（fast 均衡档：0.10 / 0.15~0.90 / 最多连跳 2），非 fast 不挂；
@@ -128,14 +128,14 @@ function resolveQualityPrefix(defaultQuality: string, profile?: DrawPromptProfil
   return normalizeAnimaPrompt(base, { stripScoreTags: profile?.stripScoreTags });
 }
 
-/** UNETLoader "1" 与推理加速节点 ID（与 V8 / V9 同编号，仅本目录自用）。 */
+/** UNETLoader "1" 与推理加速节点 ID（与 V8 同编号，仅本目录自用）。 */
 const UNET_NODE_ID = "1";
 const SAGE_ATTENTION_NODE_ID = "901";
 const FIRST_BLOCK_CACHE_NODE_ID = "902";
 /**
  * 模板占位节点，构图时统一删除：
  * - "98" / "99" ModelSamplingAuraFlow（shift 6 / 3.5）：回归 ComfyUI 原生 shift=3.0（作者 v4.0 例图 Shift 3.0）；
- * - "101" HaDeSAnimaAttentionGuidance：作者 v4.0 例图（Forge Neo）全程未挂 HaDeS，与 V9 一致不启用注意力引导。
+ * - "101" HaDeSAnimaAttentionGuidance：作者 v4.0 例图（Forge Neo）全程未挂 HaDeS，故不启用注意力引导。
  */
 const TEMPLATE_PLACEHOLDER_NODE_IDS = ["98", "99", "101"] as const;
 

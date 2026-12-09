@@ -11,7 +11,6 @@
         "type": "string",
         "enum": [
           "DeltaMix 3.8B V8",
-          "DeltaMix 3.8B V9",
           "Anima DeltaMix 2.9B V8",
           "MiaoMiao_Anima_LH3D2.9B_1.0",
           "NovaAnimeAMV70",

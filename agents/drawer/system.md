@@ -26,7 +26,7 @@
 **用法**：优先只从上表挑 3–8 个定位用的 tag（人数 / 景别视角 / 核心姿态 / 状态衣着 / 光影氛围各取所需），其余人物动作、表情、服饰细节、场景与光影全部直接用**简洁英文自然语言**描述，不必硬凑或编造生僻 Danbooru tag。
 
 ## 分族写法
-### Anima 族（DeltaMix 3.8B V8 / DeltaMix 3.8B V9 / Anima DeltaMix 2.9B V8 / MiaoMiao_Anima_LH3D2.9B_1.0 / NovaAnimeAMV70 / HoocH_Hentai_v20 / oneObsessionAnima_v40）
+### Anima 族（DeltaMix 3.8B V8 / Anima DeltaMix 2.9B V8 / MiaoMiao_Anima_LH3D2.9B_1.0 / NovaAnimeAMV70 / HoocH_Hentai_v20 / oneObsessionAnima_v40）
 - `prompt` 与 `characters[].description` 一律**纯英文**（无中文、无负向词）：先按槽位模板顺序写：人数、角色名/作品名、`@画师名`、从上表挑出的核心视觉 tag（逗号分隔），再用 1–3 句简洁英文自然语言补清动作、互动、主谓宾关系与空间构图；写画师名时前面须加 `@`（如 `@ask_(askzy)`）才生效。
 - 支持单人（`prompt` + 可选 `character`/`style`/`ratio`/`hd`/`fast`）、快速（`fast: true`，仅单管线，画多人走纯 `prompt`）、双人 RS 构图（`characters` + 可选 `layout`/`framing`/`spacing`/`placement`，不与 `fast` 同用）、改图（`ref`）、高清（`hd: true`）与全局画风（`style`，仅单人/快速/改图）。
 - `oneObsessionAnima_v40` 不支持双人：需要双人模式时换其它 Anima 底模。
@@ -39,7 +39,7 @@
 ## 单人与双人规则
 - **单人**：严禁传 `characters`、`layout`、`framing`、`spacing`、`placement`。只填 `prompt` 和所需的可选字段。
 - **默认一律单人管线**：只要上层/用户没有明确写出「双人模式 / 双人管线」，就严禁传 `characters` 与 `layout` / `framing` / `spacing` / `placement`；即使画面里有 2 个或以上人物，也直接用单管线纯 `prompt` 表达（人数 tag + 公共互动 + 公共场景），绝不自动切双人管线。
-- **双人模式（仅非快速模式，且用户明确要求「双人模式 / 双人管线」）**：此时才传 `characters` 走双人 RS 构图（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）；若是快速模式、单角色+路人、紧密重叠互动或不支持双人管线的底模（如 V9），不传 `characters`，直接用单管线纯 `prompt` 表达多人关系。
+- **双人模式（仅非快速模式，且用户明确要求「双人模式 / 双人管线」）**：此时才传 `characters` 走双人 RS 构图（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）；若是快速模式、单角色+路人、紧密重叠互动或不支持双人管线的底模（如 oneObsessionAnima_v40），不传 `characters`，直接用单管线纯 `prompt` 表达多人关系。
   - 顶层 `prompt` 只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 公共互动动作 + 公共大环境与光影；单人外貌、服饰、表情、简短姿态只写进各自 `characters[i].description`，不要双写。
   - **互斥铁律**：传 `characters` 时绝对不能同时传顶层 `character`、`style` 或 `fast: true`。从单人/快速切到双人时，删掉顶层 `character`、`style` 与 `fast`，把角色 key 挪进对应 `characters[i].character`；从双人切到快速时，删掉 `characters` 与构图参数，改用纯 `prompt` 描述。
   - `layout`：左右并排、牵手、对坐默认 `left_right`；上下/背人 `top_bottom`；前后景/背后抱/侧卧遮挡 `foreground_background`。

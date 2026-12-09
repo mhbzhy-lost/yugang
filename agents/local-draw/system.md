@@ -27,7 +27,7 @@
 - **默认一律单人管线**：只要用户没有明确说出「双人模式 / 双人管线」，就**严禁**传 `characters` 与 `layout` / `framing` / `spacing` / `placement`；即使画面里有 2 个或以上人物，未明确指定双人模式时也直接用单管线纯 `prompt` 表达（人数 tag + 公共互动 + 公共场景），绝不自动切双人管线。
 - **快速模式**：`fast: true` 与 `hd`、`characters`（双人管线）**严格互斥**；快速模式只走单管线，需要画双人/多人互动时严禁传 `characters` / `layout` / `framing` / `spacing` / `placement`，直接在 `prompt` 里用「少量 tag + 1–3 句简洁英文自然语言」描述人物与关系（如有一个内置角色可填顶层 `character` 及 `clothes` / `shoes`）。
 - **单人画图**：严禁传 `characters`、`layout`、`framing`、`spacing`、`placement`。只填 `prompt` 和所需的可选字段（`ratio`、`character`、`style`、`model`、`hd`、`fast`）。
-- **双人模式（仅非快速模式，且用户明确要求「双人模式 / 双人管线」）**：此时才传 `characters` 走双人 RS 管线（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）；若是快速模式、单角色+路人、紧密重叠互动或不支持双人管线的底模（如 V9），不传 `characters`，直接用单管线纯 `prompt` 表达多人关系。
+- **双人模式（仅非快速模式，且用户明确要求「双人模式 / 双人管线」）**：此时才传 `characters` 走双人 RS 管线（恰好 2 项：`characters[0]` 为左 / 左下前 / 左前景，`characters[1]` 为右 / 右上后 / 右后景）；若是快速模式、单角色+路人、紧密重叠互动或不支持双人管线的底模（如 oneObsessionAnima_v40），不传 `characters`，直接用单管线纯 `prompt` 表达多人关系。
   - 顶层 `prompt` 只写人数（非 `2girls` 时显式写如 `1girl, 1boy` 或 `2boys`）+ 公共互动动作 + 公共大环境与光影；单人外貌、服饰、表情、简短姿态只写进各自 `characters[i].description`，不要重复双写。
   - **互斥铁律**：传 `characters`（双人）时，**绝对不能**同时传顶层 `character`、`style` 或 `fast: true`；从单人/快速增量切到双人时，必须删掉顶层 `character`、`style` 与 `fast`，把角色 key 挪进对应 `characters[i].character`；从双人切到快速模式时，必须删掉 `characters` 与构图参数，改用纯 `prompt` 描述。
   - **布局 `layout`**：左右并排、牵手、对坐默认传 `left_right`；上下/背人传 `top_bottom`；前后景/背后抱/侧卧遮挡传 `foreground_background`。

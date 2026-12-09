@@ -3,7 +3,6 @@ import type { DrawPromptProfile } from "./backends/types.ts";
 
 export const DRAW_MODEL_KEYS = [
   "DeltaMix 3.8B V8",
-  "DeltaMix 3.8B V9",
   "Anima DeltaMix 2.9B V8",
   "MiaoMiao_Anima_LH3D2.9B_1.0",
   "NovaAnimeAMV70",
@@ -34,17 +33,6 @@ const SPECS: readonly DrawModelSpec[] = [
       qualityPrefix: "",
       styleSuffix: "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
       negativeBaseline: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early",
-      stripScoreTags: false,
-    },
-  },
-  {
-    key: "DeltaMix 3.8B V9",
-    backendId: "anima3.8b-v9",
-    file: "DeltaMix 3.8B V9.safetensors",
-    label: "DeltaMix 3.8B V9",
-    // V9 管线默认 0 质量前缀 / 0 styleSuffix / 作者负向词，均由 anima3.8b-v9 后端内置
-    promptProfile: {
-      qualityPrefix: "",
       stripScoreTags: false,
     },
   },

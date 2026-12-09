@@ -47,12 +47,12 @@ bash scripts/comfyui/setup.sh restart --root ~/comfyui --wait-idle
 
 ### 4. Anima 推理加速节点 `yugang_inference_patch` 与 `sageattention` 依赖
 
-私有仓 `nodes/yugang_inference_patch/`（`__init__.py` + `patch_sage_attention.py` + `patch_anima_fbcache.py`）提供两个**按模型生效**（而非全局启动参数）的推理加速补丁节点，由 `src/tools/draw/backends/anima3.8b*/` 生成的工作流显式挂接；`manifest.json` 以 `yugangNodes.dirs` + `requiredClassTypes`（`PatchSageAttention` / `AnimaFirstBlockCache`）+ `requiredNodeEnums.PatchSageAttention.backend` 锁定契约，`setup.sh install` 实体拷贝、`verify` 离线/在线双层核验。
+私有仓 `nodes/yugang_inference_patch/`（`__init__.py` + `patch_sage_attention.py` + `patch_anima_fbcache.py`）提供两个**按模型生效**（而非全局启动参数）的推理加速补丁节点，由 `src/tools/draw/backends/anima3.8b/` 与 `anima2b/` 生成的工作流显式挂接；`manifest.json` 以 `yugangNodes.dirs` + `requiredClassTypes`（`PatchSageAttention` / `AnimaFirstBlockCache`）+ `requiredNodeEnums.PatchSageAttention.backend` 锁定契约，`setup.sh install` 实体拷贝、`verify` 离线/在线双层核验。
 
 | 节点 | 作用 | yugang 使用范围 |
 | --- | --- | --- |
-| `PatchSageAttention`（`backend: "sage"`） | 把该模型的注意力后端切换为 SageAttention2 INT8（权重保持 BF16，1:1 肉眼几乎无损，RTX 5090 D 实测提速约 19%） | Anima V8 / V9 全部模式（`single` / `fast` / `ref` / `multi` / 姿态互动），紧随 `UNETLoader` 之后、LoRA 链之前 |
-| `AnimaFirstBlockCache` | Anima（Cosmos MiniTrainDIT）首块残差跳步缓存，BF16 无损权重，对画质有肉眼可见的轻微影响 | 仅 `fast` 模式（V8 `residual_diff_threshold 0.10`，V9 `0.35`；`start_percent 0.15` / `end_percent 0.90` / `max_consecutive_skips 2`），`single` / 非 `fast` 严禁开启 |
+| `PatchSageAttention`（`backend: "sage"`） | 把该模型的注意力后端切换为 SageAttention2 INT8（权重保持 BF16，1:1 肉眼几乎无损，RTX 5090 D 实测提速约 19%） | Anima V8 全部模式（`single` / `fast` / `ref` / `multi` / 姿态互动）与 Anima 2B 全部模式（`single` / `fast` / `ref`），紧随 `UNETLoader` 之后、LoRA 链之前 |
+| `AnimaFirstBlockCache` | Anima（Cosmos MiniTrainDIT）首块残差跳步缓存，BF16 无损权重，对画质有肉眼可见的轻微影响 | 仅 `fast` 模式（V8 `residual_diff_threshold 0.10`；`start_percent 0.15` / `end_percent 0.90` / `max_consecutive_skips 2`），`single` / 非 `fast` 严禁开启 |
 
 红线：全程保持 `UNETLoader` `weight_dtype: "default"`（BF16），严禁 FP8 与 SageAttention3（FP4，对 Anima 3.8B 画质退化明显）；启动参数继续保持 `--highvram` 无损启动，**不得**开启全局 `--use-sage-attention`（`launch.forbiddenFlags` 已拦截），加速只允许经上述节点按模型注入。
 

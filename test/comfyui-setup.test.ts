@@ -159,7 +159,7 @@ test("manifest.json 锁定精确 40 位 SHA、cu130 无损启动参数与必需�
   }
 });
 
-test("manifest.json 全覆盖 8 个 draw 后端与 qwen_draw 真实生成的全部节点、模型与枚举", () => {
+test("manifest.json 全覆盖 7 个 draw 后端与 qwen_draw 真实生成的全部节点、模型与枚举", () => {
   const m = loadManifest();
   const graphs = collectRuntimeGraphs();
 
@@ -264,10 +264,9 @@ test("manifest.json 登记私有仓推理加速节点 yugang_inference_patch；�
       }
     }
     // AnimaFirstBlockCache 只能串在 PatchSageAttention 之后，且参数必须命中毒后锁定档位之一：
-    // V8 fast 均衡档 0.10 / V9 0.35（均为 0.15~0.90 / 连跳 2）或 V8 single 高画质档 0.06 / 0.20~0.80 / 连跳 1
+    // V8 fast 均衡档 0.10（0.15~0.90 / 连跳 2）或 V8 single 高画质档 0.06（0.20~0.80 / 连跳 1）
     const lockedProfiles: ReadonlyArray<Readonly<Record<string, number>>> = [
       { residual_diff_threshold: 0.1, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 },
-      { residual_diff_threshold: 0.35, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 },
       { residual_diff_threshold: 0.06, start_percent: 0.2, end_percent: 0.8, max_consecutive_skips: 1 },
     ];
     for (const [id, n] of nodes.filter(([, node]) => node.class_type === "AnimaFirstBlockCache")) {
@@ -275,7 +274,7 @@ test("manifest.json 登记私有仓推理加速节点 yugang_inference_patch；�
       assert.ok(Array.isArray(inp.model) && sageIds.has(String(inp.model[0])), `AnimaFirstBlockCache ${id} must follow PatchSageAttention`);
       assert.ok(
         lockedProfiles.some((p) => (Object.entries(p) as [string, number][]).every(([key, value]) => inp[key] === value)),
-        `AnimaFirstBlockCache ${id} params must match a locked profile (V8 fast 0.10 / V9 0.35 / V8 single 0.06), got ${JSON.stringify(inp)}`,
+        `AnimaFirstBlockCache ${id} params must match a locked profile (V8 fast 0.10 / V8 single 0.06), got ${JSON.stringify(inp)}`,
       );
     }
   }
