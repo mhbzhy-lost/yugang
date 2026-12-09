@@ -79,6 +79,12 @@ export function parseSandboxPolicy(
   const lim = raw["limits"];
   const maxTimeoutMs = readIntInRange(lim, "maxTimeoutMs", 1000, 60_000);
   const defaultTimeoutMs = readIntInRange(lim, "defaultTimeoutMs", 1000, maxTimeoutMs);
+  const maxWorkspaceBytes = readIntInRange(lim, "maxWorkspaceBytes", 65_536, 67_108_864);
+  // maxImportBytes 可选：存量 config.json 未声明时取 min(maxWorkspaceBytes, 16 MiB)，显式值不得超过工作区总配额
+  const maxImportBytes =
+    lim["maxImportBytes"] === undefined
+      ? Math.min(maxWorkspaceBytes, 16_777_216)
+      : readIntInRange(lim, "maxImportBytes", 1024, maxWorkspaceBytes);
   const limits: SandboxLimits = {
     defaultTimeoutMs,
     maxTimeoutMs,
@@ -86,7 +92,8 @@ export function parseSandboxPolicy(
     maxScriptBytes: readIntInRange(lim, "maxScriptBytes", 1024, 262_144),
     maxFiles: readIntInRange(lim, "maxFiles", 1, 32),
     maxConcurrent: readIntInRange(lim, "maxConcurrent", 1, 8),
-    maxWorkspaceBytes: readIntInRange(lim, "maxWorkspaceBytes", 65_536, 67_108_864),
+    maxWorkspaceBytes,
+    maxImportBytes,
     maxWorkspaceFiles: readIntInRange(lim, "maxWorkspaceFiles", 8, 512),
     workspaceTtlMs: readIntInRange(lim, "workspaceTtlMs", 60_000, 86_400_000),
     maxSessions: readIntInRange(lim, "maxSessions", 1, 128),

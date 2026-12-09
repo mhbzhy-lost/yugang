@@ -85,6 +85,8 @@ function makeStubClient(overrides: Partial<SandboxClient> = {}): SandboxClient {
       matches: [{ path: "a.py", line: 1, text: "print(42)" }],
       truncated: false,
     }),
+    writeBinary: async (req) => ({ path: req.path, bytes: req.data.byteLength }),
+    readBinary: async (req) => ({ path: req.path, data: Buffer.alloc(0), bytes: 0 }),
     ...overrides,
   };
 }

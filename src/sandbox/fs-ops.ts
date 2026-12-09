@@ -1,14 +1,20 @@
 /**
- * 沙盒工作区内的安全文件操作：read / write / edit / grep。
+ * 沙盒工作区内的安全文件操作：read / write / edit / grep，以及原生二进制 read-binary / write-binary。
  *
  * 零第三方依赖、零跨目录 import；所有路径均经 resolveWorkspacePath 校验，
- * 拒绝符号链接与二进制文件，grep 内置嵌套量词 ReDoS 拦截与扫描时间预算。
+ * 拒绝符号链接与二进制文件（文本端点），grep 内置嵌套量词 ReDoS 拦截与扫描时间预算；
+ * 二进制端点以原始 Buffer 读写并受单文件 maxImportBytes 与工作区总配额双重封顶。
  */
 import {
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -19,6 +25,7 @@ import type {
   SandboxGrepMatch,
   SandboxGrepResult,
   SandboxLimits,
+  SandboxReadBinaryResult,
   SandboxReadResult,
   SandboxWriteResult,
 } from "./types.ts";
@@ -35,6 +42,18 @@ const MAX_GREP_LINE_LEN = 4096;
 const MAX_GREP_MATCH_TEXT_LEN = 300;
 const MAX_GREP_FILE_BYTES = 512 * 1024;
 const GREP_BUDGET_MS = 2000;
+const BINARY_READ_CHUNK_BYTES = 64 * 1024;
+
+/** 单文件二进制导入/导出上限：策略未声明 maxImportBytes（存量 config.json / 旧夹具）时回退 min(maxWorkspaceBytes, 16 MiB)。 */
+export function resolveMaxImportBytes(limits: SandboxLimits): number {
+  return limits.maxImportBytes ?? Math.min(limits.maxWorkspaceBytes, 16_777_216);
+}
+
+/** tmpfs 写满（ENOSPC）或超出磁盘配额（EDQUOT）：属可预期配额错误，不得冒泡为 500。 */
+function isStorageExhaustedError(err: unknown): boolean {
+  const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+  return code === "ENOSPC" || code === "EDQUOT";
+}
 
 /**
  * 尽力检测高危 ReDoS 正则：
@@ -102,7 +121,8 @@ function isBinaryBuffer(buf: Buffer): boolean {
   return false;
 }
 
-function atomicWriteFile(ws: SessionWorkspace, absPath: string, content: string, manager: WorkspaceManager): number {
+/** 原子写：临时文件 + rename；data 为最终字节内容（文本由调用方先转 Buffer）。 */
+function atomicWriteFile(ws: SessionWorkspace, absPath: string, data: Buffer, manager: WorkspaceManager): number {
   const parent = dirname(absPath);
   // 逐级建目录并对新目录对齐归属
   const relParent = relative(ws.dir, parent);
@@ -123,7 +143,7 @@ function atomicWriteFile(ws: SessionWorkspace, absPath: string, content: string,
     }
   }
 
-  const buf = Buffer.from(content, "utf8");
+  const buf = data;
   const tmpPath = join(parent, `.sb-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`);
   try {
     writeFileSync(tmpPath, buf, { mode: 0o600 });
@@ -133,6 +153,9 @@ function atomicWriteFile(ws: SessionWorkspace, absPath: string, content: string,
     try {
       rmSync(tmpPath, { force: true });
     } catch {}
+    if (isStorageExhaustedError(err)) {
+      throw new SandboxFsError("quota_exceeded", "沙盒临时存储空间不足，写入失败");
+    }
     throw err;
   }
   return buf.byteLength;
@@ -215,8 +238,91 @@ export function sandboxWriteFile(
   }
   const { absPath, relPath } = resolveWorkspacePath(ws.dir, req.path, { allowMissing: true, allowDir: false });
   manager.assertWriteQuota(ws.dir, absPath, nextBytes);
-  const bytes = atomicWriteFile(ws, absPath, req.content, manager);
+  const bytes = atomicWriteFile(ws, absPath, Buffer.from(req.content, "utf8"), manager);
   return { path: relPath, bytes };
+}
+
+/**
+ * 原生二进制写入（不经 JSON/base64 膨胀）：
+ *   1. 入参必须是 Buffer；
+ *   2. 单文件不得超过 maxImportBytes（文本端点的 maxScriptBytes 不适用于此）；
+ *   3. 仍受 resolveWorkspacePath 路径围栏与工作区总配额（字节数 + 文件数）约束；
+ *   4. 原子写，tmpfs 写满（ENOSPC/EDQUOT）映射为 quota_exceeded。
+ */
+export function sandboxWriteBinaryFile(
+  ws: SessionWorkspace,
+  req: { path: string; data: Buffer },
+  limits: SandboxLimits,
+  manager: WorkspaceManager,
+): SandboxWriteResult {
+  if (!Buffer.isBuffer(req.data)) {
+    throw new SandboxFsError("bad_path", "data 必须是二进制 Buffer");
+  }
+  const maxImportBytes = resolveMaxImportBytes(limits);
+  if (req.data.byteLength > maxImportBytes) {
+    throw new SandboxFsError("quota_exceeded", `单文件大小超过上限（${maxImportBytes} 字节）`);
+  }
+  const { absPath, relPath } = resolveWorkspacePath(ws.dir, req.path, { allowMissing: true, allowDir: false });
+  manager.assertWriteQuota(ws.dir, absPath, req.data.byteLength);
+  const bytes = atomicWriteFile(ws, absPath, req.data, manager);
+  return { path: relPath, bytes };
+}
+
+/**
+ * 以 O_NOFOLLOW | O_NONBLOCK 打开并分块有界读取普通文件：
+ *   • O_NOFOLLOW：最终分量在逐级校验之后被换成符号链接时打开失败（ELOOP → symlink_blocked）；
+ *   • O_NONBLOCK：FIFO 等非普通文件不会在 open 阶段阻塞等待对端，随后由 fstat 拒绝；
+ *   • 有界读取：读取过程中文件继续增长也不会超出 maxImportBytes。
+ */
+function readRegularFileBounded(absPath: string, relPath: string, maxBytes: number): Buffer {
+  let fd: number;
+  try {
+    fd = openSync(absPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+    if (code === "ELOOP") {
+      throw new SandboxFsError("symlink_blocked", `禁止访问符号链接：${relPath}`);
+    }
+    if (code === "ENOENT") {
+      throw new SandboxFsError("not_found", `文件不存在：${relPath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new SandboxFsError("bad_path", `只支持读取普通文件：${relPath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new SandboxFsError("quota_exceeded", `文件过大，超出二进制读取上限（${maxBytes} 字节）`);
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunk = Buffer.allocUnsafe(BINARY_READ_CHUNK_BYTES);
+    for (;;) {
+      const n = readSync(fd, chunk, 0, chunk.length, null);
+      if (n <= 0) break;
+      total += n;
+      if (total > maxBytes) {
+        throw new SandboxFsError("quota_exceeded", `文件过大，超出二进制读取上限（${maxBytes} 字节）`);
+      }
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** 原生二进制读取：路径围栏 + 普通文件校验 + 单文件 maxImportBytes 封顶，返回原始字节。 */
+export function sandboxReadBinaryFile(
+  wsDir: string,
+  req: { path: string },
+  limits: SandboxLimits,
+): SandboxReadBinaryResult {
+  const { absPath, relPath } = resolveWorkspacePath(wsDir, req.path, { allowMissing: false, allowDir: false });
+  const data = readRegularFileBounded(absPath, relPath, resolveMaxImportBytes(limits));
+  return { path: relPath, data, bytes: data.byteLength };
 }
 
 export function sandboxEditFile(
@@ -255,7 +361,7 @@ export function sandboxEditFile(
     throw new SandboxFsError("quota_exceeded", `编辑后单文件大小超过上限（${limits.maxScriptBytes} 字节）`);
   }
   manager.assertWriteQuota(ws.dir, absPath, nextBytes);
-  const bytes = atomicWriteFile(ws, absPath, updated, manager);
+  const bytes = atomicWriteFile(ws, absPath, Buffer.from(updated, "utf8"), manager);
   return { path: relPath, replacements: count, bytes };
 }
 

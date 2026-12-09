@@ -92,6 +92,141 @@ test("createSandboxClient 正确调用 5 个端点并对返回文本做清洗与
   );
 });
 
+const makePngLike = (total: number): Buffer<ArrayBuffer> => {
+  const buf = Buffer.alloc(total);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]).copy(buf);
+  for (let i = 12; i < total; i++) buf[i] = (Math.imul(i, 2654435761) >>> 24) & 0xff;
+  return buf;
+};
+
+test("createSandboxClient writeBinary/readBinary 走原生二进制流端点（octet-stream，零 base64 膨胀）", async () => {
+  const calls: Array<{ url: URL; method?: string; contentType: string; body: unknown }> = [];
+  const png = makePngLike(64 * 1024);
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    calls.push({
+      url,
+      method: init?.method,
+      contentType: String((init?.headers as Record<string, string> | undefined)?.["content-type"]),
+      body: init?.body,
+    });
+    if (url.pathname === "/fs/write-binary") {
+      return new Response(JSON.stringify({ path: "charts/plot.png", bytes: png.byteLength }), { status: 200 });
+    }
+    if (url.pathname === "/fs/read-binary") {
+      return new Response(png, {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "x-sandbox-path": encodeURIComponent("charts/plot.png"),
+          "x-sandbox-bytes": String(png.byteLength),
+        },
+      });
+    }
+    return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+  };
+  const client = createSandboxClient({ baseUrl: "http://sandbox:8090/", fetch: fakeFetch });
+
+  const written = await client.writeBinary({ sessionId: SID, path: "charts/plot.png", data: png });
+  assert.deepEqual(written, { path: "charts/plot.png", bytes: png.byteLength });
+  const writeCall = calls[0]!;
+  assert.equal(writeCall.method, "POST");
+  assert.equal(writeCall.url.pathname, "/fs/write-binary");
+  assert.equal(writeCall.url.searchParams.get("sessionId"), SID);
+  assert.equal(writeCall.url.searchParams.get("path"), "charts/plot.png");
+  assert.equal(writeCall.contentType, "application/octet-stream");
+  assert.ok(writeCall.body instanceof Uint8Array, "二进制体必须以原始字节发送而非 JSON/base64");
+  assert.ok(Buffer.from(writeCall.body as Uint8Array).equals(png));
+
+  const read = await client.readBinary({ sessionId: SID, path: "charts/plot.png" });
+  assert.equal(read.path, "charts/plot.png");
+  assert.equal(read.bytes, png.byteLength);
+  assert.ok(Buffer.isBuffer(read.data) && read.data.equals(png));
+  const readCall = calls[1]!;
+  assert.equal(readCall.url.pathname, "/fs/read-binary");
+  assert.equal(readCall.contentType, "application/json");
+  assert.deepEqual(JSON.parse(String(readCall.body)), { sessionId: SID, path: "charts/plot.png" });
+});
+
+test("二进制客户端映射 413/429/400/5xx，x-sandbox-path 缺失或非法时回退请求路径，超封顶响应判 invalid_response", async () => {
+  const makeClient = (fn: typeof fetch) =>
+    createSandboxClient({ baseUrl: "http://sandbox:8090", fetch: fn, retryDelayMs: 1 });
+  const isClientError =
+    (kind: string, extra: (err: InstanceType<typeof SandboxClientError>) => boolean = () => true) =>
+    (err: unknown): boolean =>
+      err instanceof SandboxClientError && err.kind === kind && extra(err);
+
+  await assert.rejects(
+    () =>
+      makeClient(async () => new Response(JSON.stringify({ error: "payload_too_large" }), { status: 413 })).writeBinary({
+        sessionId: SID,
+        path: "a.bin",
+        data: Buffer.alloc(16),
+      }),
+    isClientError("bad_request", (err) => err.status === 413 && err.remoteCode === "payload_too_large"),
+  );
+  await assert.rejects(
+    () =>
+      makeClient(async () => new Response(JSON.stringify({ error: "sandbox_busy" }), { status: 429 })).writeBinary({
+        sessionId: SID,
+        path: "a.bin",
+        data: Buffer.alloc(16),
+      }),
+    isClientError("busy"),
+  );
+  await assert.rejects(
+    () =>
+      makeClient(async () => new Response(JSON.stringify({ error: "not_found", message: "文件不存在" }), { status: 400 })).readBinary({
+      sessionId: SID,
+      path: "a.bin",
+    }),
+    isClientError("bad_request", (err) => err.remoteCode === "not_found"),
+  );
+  await assert.rejects(
+    () =>
+      makeClient(async () => new Response("oops", { status: 503 })).readBinary({ sessionId: SID, path: "a.bin" }),
+    isClientError("http_error"),
+  );
+
+  // 响应头缺失/非法/为空时回退为请求路径
+  const noHeader = await makeClient(async () => new Response(Buffer.from([1, 2, 3]), { status: 200 })).readBinary({
+    sessionId: SID,
+    path: "dir/a.bin",
+  });
+  assert.deepEqual({ path: noHeader.path, bytes: noHeader.bytes, hex: noHeader.data.toString("hex") }, {
+    path: "dir/a.bin",
+    bytes: 3,
+    hex: "010203",
+  });
+  const badHeader = await makeClient(
+    async () =>
+      new Response(Buffer.from([1]), { status: 200, headers: { "x-sandbox-path": "%E0%A4%A" } }),
+  ).readBinary({ sessionId: SID, path: "dir/a.bin" });
+  assert.equal(badHeader.path, "dir/a.bin");
+  const emptyHeader = await makeClient(
+    async () => new Response(Buffer.from([1]), { status: 200, headers: { "x-sandbox-path": "" } }),
+  ).readBinary({ sessionId: SID, path: "dir/a.bin" });
+  assert.equal(emptyHeader.path, "dir/a.bin");
+
+  // 服务端声明 x-sandbox-bytes 但实际 body 超出声明 + 余量 → invalid_response
+  await assert.rejects(
+    () =>
+      makeClient(
+        async () => new Response(Buffer.alloc(200_000), { status: 200, headers: { "x-sandbox-bytes": "4" } }),
+      ).readBinary({ sessionId: SID, path: "a.bin" }),
+    isClientError("invalid_response"),
+  );
+  // content-length 预检：声明即超过封顶，不读 body 直接判无效
+  await assert.rejects(
+    () =>
+      makeClient(
+        async () =>
+        new Response(Buffer.alloc(4), { status: 200, headers: { "content-length": String(40 * 1024 * 1024) } }),
+      ).readBinary({ sessionId: SID, path: "a.bin" }),
+    isClientError("invalid_response"),
+  );
+});
+
 test("createSandboxClient 准确映射 429/400/5xx/畸形 JSON/网络故障与 AbortError", async () => {
   const makeClient = (fn: typeof fetch) =>
     createSandboxClient({ baseUrl: "http://sandbox:8090", fetch: fn, retryDelayMs: 1 });

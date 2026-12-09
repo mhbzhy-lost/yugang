@@ -55,6 +55,12 @@ test("saveStepCapture 派生匿名 sessionId，保留换行并按 15KB UTF-8 分
     async grep() {
       throw new Error("not used");
     },
+    async writeBinary() {
+      throw new Error("not used");
+    },
+    async readBinary() {
+      throw new Error("not used");
+    },
   };
 
   const convId = "group:123456:persona:fish";
@@ -171,6 +177,12 @@ test("saveStepCapture 与 saveIndex 在 sandboxClient 缺失或写入抛错时�
     async grep() {
       throw new Error("unused");
     },
+    async writeBinary() {
+      throw new Error("not used");
+    },
+    async readBinary() {
+      throw new Error("not used");
+    },
   };
   const failingSink = createBrowserSandboxSink({
     runId: "run-fail-1",
@@ -219,6 +231,12 @@ test("saveStepCapture 超长单行多字节 UTF-8 分块不超字节上限且不
     },
     async grep() {
       throw new Error("unused");
+    },
+    async writeBinary() {
+      throw new Error("not used");
+    },
+    async readBinary() {
+      throw new Error("not used");
     },
   };
 

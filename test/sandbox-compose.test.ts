@@ -5,13 +5,15 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
-test("docker/Dockerfile.sandbox 固定 digest 且内置 venv sympy/numpy 自检", () => {
+test("docker/Dockerfile.sandbox 固定 digest 且内置 venv sympy/numpy/pillow/matplotlib 自检", () => {
   const dockerfile = readFileSync(`${ROOT}docker/Dockerfile.sandbox`, "utf8");
   assert.match(dockerfile, /^FROM\s+node:26-slim@sha256:[0-9a-f]{64}/m, "基础镜像必须固定 @sha256 digest");
   assert.match(dockerfile, /\/opt\/sandbox-venv/, "必须构建独立 /opt/sandbox-venv");
   assert.match(dockerfile, /sympy/, "必须安装 sympy");
   assert.match(dockerfile, /numpy/, "必须安装 numpy");
-  assert.match(dockerfile, /import sympy,\s*numpy/, "镜像构建必须自检 import sympy, numpy");
+  assert.match(dockerfile, /pillow/, "必须安装 pillow（PIL，供沙盒内处理导入的图片）");
+  assert.match(dockerfile, /matplotlib/, "必须安装 matplotlib（供沙盒内绘图并经 sandbox_export 导出）");
+  assert.match(dockerfile, /import sympy,\s*numpy,\s*PIL,\s*matplotlib/, "镜像构建必须自检 import sympy, numpy, PIL, matplotlib");
   assert.match(dockerfile, /\/app\/src\/sandbox\/server\.ts/, "入口必须运行 /app/src/sandbox/server.ts");
 });
 
@@ -33,8 +35,9 @@ test("compose.yaml 满足 sandbox 强隔离不变量（internal 网络、只读�
   assert.match(sandboxBlock, /no-new-privileges:true/, "sandbox 必须禁用提权");
   assert.match(sandboxBlock, /pids_limit:\s*\d+/, "sandbox 必须设置 pids_limit");
   assert.match(sandboxBlock, /mem_limit:\s*768m/, "sandbox 必须设置 mem_limit: 768m");
-  assert.match(sandboxBlock, /\/tmp:rw,noexec,nosuid,nodev,size=128m/, "sandbox /tmp 必须为 noexec tmpfs");
-  assert.match(sandboxBlock, /\/run\/sandbox:rw,nosuid,nodev,size=4m/, "sandbox /run/sandbox 必须为独立 tmpfs");
+  // /tmp tmpfs 扩到 256m：单会话工作区上限 32 MiB，需容纳多个并发会话的导入文件与绘图产物
+  assert.match(sandboxBlock, /\/tmp:rw,noexec,nosuid,nodev,size=256m/, "sandbox /tmp 必须为 noexec tmpfs（256m）");
+  assert.match(sandboxBlock, /\/run\/sandbox:rw,exec,nosuid,nodev,size=4m/, "sandbox /run/sandbox 必须为独立 tmpfs（exec 供白名单 wrapper 执行）");
   assert.match(sandboxBlock, /\.\/config\/sandbox:\/etc\/sandbox:ro/, "仅只读挂载 ./config/sandbox");
   assert.match(sandboxBlock, /\.\/src\/sandbox:\/app\/src\/sandbox:ro/, "仅只读挂载 ./src/sandbox");
   assert.doesNotMatch(sandboxBlock, /ports:/, "sandbox 不得发布宿主机端口");

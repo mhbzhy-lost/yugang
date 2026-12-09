@@ -22,8 +22,59 @@ test("parseSandboxPolicy 接受 config/sandbox/config.example.json 合法模板"
   assert.equal(policy.tools["python3"], "/opt/sandbox-venv/bin/python3");
   assert.equal(policy.limits.defaultTimeoutMs, 10_000);
   assert.equal(policy.limits.maxTimeoutMs, 20_000);
-  assert.equal(policy.limits.maxWorkspaceBytes, 8_388_608);
+  assert.equal(policy.limits.maxWorkspaceBytes, 33_554_432);
+  assert.equal(policy.limits.maxImportBytes, 16_777_216);
   assert.equal(policy.limits.maxSessions, 16);
+});
+
+test("parseSandboxPolicy 的 maxImportBytes 可选：缺省取 min(maxWorkspaceBytes, 16 MiB)，显式值须落在 1024..maxWorkspaceBytes", () => {
+  const base = JSON.parse(readFileSync(EXAMPLE_CONFIG, "utf8")) as { limits: Record<string, number> };
+  const { maxImportBytes: _omitted, ...legacyLimits } = base.limits;
+  assert.equal(typeof _omitted, "number", "模板必须显式声明 maxImportBytes");
+
+  // 存量生产 config.json 与测试夹具未声明 maxImportBytes 时不得拒启
+  const smallWs = parseSandboxPolicy(
+    { ...base, limits: { ...legacyLimits, maxWorkspaceBytes: 8_388_608 } },
+    { checkExecutable: () => true },
+  );
+  assert.equal(smallWs.limits.maxImportBytes, 8_388_608);
+  const largeWs = parseSandboxPolicy(
+    { ...base, limits: { ...legacyLimits, maxWorkspaceBytes: 33_554_432 } },
+    { checkExecutable: () => true },
+  );
+  assert.equal(largeWs.limits.maxImportBytes, Math.min(33_554_432, 16_777_216));
+
+  // 显式值：下界 1024 与上界 maxWorkspaceBytes 均可取
+  const explicitMin = parseSandboxPolicy(
+    { ...base, limits: { ...legacyLimits, maxWorkspaceBytes: 33_554_432, maxImportBytes: 1024 } },
+    { checkExecutable: () => true },
+  );
+  assert.equal(explicitMin.limits.maxImportBytes, 1024);
+  const explicitMax = parseSandboxPolicy(
+    { ...base, limits: { ...legacyLimits, maxWorkspaceBytes: 33_554_432, maxImportBytes: 33_554_432 } },
+    { checkExecutable: () => true },
+  );
+  assert.equal(explicitMax.limits.maxImportBytes, 33_554_432);
+
+  for (const bad of [1023, 33_554_433, 0]) {
+    assert.throws(
+      () =>
+        parseSandboxPolicy(
+          { ...base, limits: { ...legacyLimits, maxWorkspaceBytes: 33_554_432, maxImportBytes: bad } },
+          { checkExecutable: () => true },
+        ),
+      /maxImportBytes/,
+      `maxImportBytes=${bad} 应被拒绝`,
+    );
+  }
+  assert.throws(
+    () =>
+      parseSandboxPolicy(
+        { ...base, limits: { ...legacyLimits, maxWorkspaceBytes: 33_554_432, maxImportBytes: null } },
+        { checkExecutable: () => true },
+      ),
+    /maxImportBytes/,
+  );
 });
 
 test("parseSandboxPolicy 拒绝非法 tools 与越界 limits", () => {

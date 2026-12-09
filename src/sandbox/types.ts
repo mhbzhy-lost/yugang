@@ -13,6 +13,8 @@ export interface SandboxLimits {
   readonly maxFiles: number;
   readonly maxConcurrent: number;
   readonly maxWorkspaceBytes: number;
+  /** 单文件二进制导入/导出上限；策略缺省 = min(maxWorkspaceBytes, 16 MiB)。 */
+  readonly maxImportBytes: number;
   readonly maxWorkspaceFiles: number;
   readonly workspaceTtlMs: number;
   readonly maxSessions: number;
@@ -77,6 +79,24 @@ export interface SandboxWriteRequest {
 
 export interface SandboxWriteResult {
   readonly path: string;
+  readonly bytes: number;
+}
+
+/** 原生二进制流写入：data 为原始字节，不经 JSON/base64 膨胀。 */
+export interface SandboxWriteBinaryRequest {
+  readonly sessionId: string;
+  readonly path: string;
+  readonly data: Buffer;
+}
+
+export interface SandboxReadBinaryRequest {
+  readonly sessionId: string;
+  readonly path: string;
+}
+
+export interface SandboxReadBinaryResult {
+  readonly path: string;
+  readonly data: Buffer;
   readonly bytes: number;
 }
 

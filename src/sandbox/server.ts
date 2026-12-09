@@ -17,9 +17,12 @@ import {
 } from "./policy.ts";
 import { SandboxFsError, WorkspaceManager } from "./workspace.ts";
 import {
+  resolveMaxImportBytes,
   sandboxEditFile,
   sandboxGrepFiles,
+  sandboxReadBinaryFile,
   sandboxReadFile,
+  sandboxWriteBinaryFile,
   sandboxWriteFile,
 } from "./fs-ops.ts";
 import { execInSandbox } from "./runner.ts";
@@ -95,6 +98,49 @@ async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Rec
   });
 }
 
+/**
+ * 读取原生二进制请求体（application/octet-stream）：
+ *   • 先按 Content-Length 预检，超限立即以 413 拒绝，不等客户端传完；
+ *   • 再按块累计封顶，chunked 传输同样受 maxBytes 约束；
+ *   • 无论是否超限都保持监听以排空连接，避免半开请求堆积。
+ */
+function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  return new Promise<Buffer>((resolveBody, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    req.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        settled = true;
+        reject(new BodyTooLargeError());
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolveBody(Buffer.concat(chunks, total));
+    });
+
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+
+    const declared = Number(req.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      settled = true;
+      reject(new BodyTooLargeError());
+    }
+  });
+}
+
 function normalizeIp(raw: string | undefined): string {
   if (!raw) return "";
   return raw.startsWith("::ffff:") ? raw.slice(7) : raw;
@@ -140,7 +186,10 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
   const localIps = allowLocalOrigin ? undefined : collectLocalAddresses();
   const manager = new WorkspaceManager({ workRoot, limits: policy.limits, isolateUid });
   const maxBodyBytes = Math.max(policy.limits.maxScriptBytes * 2, 131_072);
+  const maxImportBytes = resolveMaxImportBytes(policy.limits);
   let inFlightExec = 0;
+  // 二进制流端点独立的在途闸：读 body 之前先占槽，防慢速大体积上传绕过并发限制堆积内存
+  let inFlightBinary = 0;
 
   const cleanupTimer = setInterval(() => {
     try {
@@ -185,7 +234,9 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
           pathname === "/fs/read" ||
           pathname === "/fs/write" ||
           pathname === "/fs/edit" ||
-          pathname === "/fs/grep"
+          pathname === "/fs/grep" ||
+          pathname === "/fs/write-binary" ||
+          pathname === "/fs/read-binary"
         ) {
           sendJson(res, 405, { error: "method_not_allowed" });
         } else {
@@ -321,6 +372,59 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
           policy.limits,
         );
         sendJson(res, 200, result);
+        return;
+      }
+
+      // 原生二进制写入：sessionId/path 走 query，body 为原始字节（不经 JSON/base64 膨胀）
+      if (pathname === "/fs/write-binary") {
+        const sessionId = validateSessionId(url.searchParams.get("sessionId"));
+        const path = url.searchParams.get("path");
+        if (path === null || path.trim().length === 0) {
+          sendJson(res, 400, { error: "bad_path", message: "path 不能为空" });
+          return;
+        }
+        if (inFlightBinary >= policy.limits.maxConcurrent) {
+          sendJson(res, 429, { error: "sandbox_busy" });
+          return;
+        }
+        inFlightBinary += 1;
+        try {
+          const data = await readBinaryBody(req, maxImportBytes);
+          const ws = manager.ensureSession(sessionId);
+          const result = sandboxWriteBinaryFile(ws, { path, data }, policy.limits, manager);
+          sendJson(res, 200, result);
+        } finally {
+          inFlightBinary = Math.max(0, inFlightBinary - 1);
+        }
+        return;
+      }
+
+      // 原生二进制读取：响应体为原始字节，路径与字节数经 x-sandbox-path / x-sandbox-bytes 响应头回传
+      if (pathname === "/fs/read-binary") {
+        const body = await readJsonBody(req, maxBodyBytes);
+        const sessionId = validateSessionId(body["sessionId"]);
+        if (typeof body["path"] !== "string" || body["path"].trim().length === 0) {
+          sendJson(res, 400, { error: "bad_path", message: "path 必须是非空字符串" });
+          return;
+        }
+        if (inFlightBinary >= policy.limits.maxConcurrent) {
+          sendJson(res, 429, { error: "sandbox_busy" });
+          return;
+        }
+        inFlightBinary += 1;
+        try {
+          const ws = manager.ensureSession(sessionId);
+          const result = sandboxReadBinaryFile(ws.dir, { path: body["path"] }, policy.limits);
+          res.writeHead(200, {
+            "content-type": "application/octet-stream",
+            "content-length": result.bytes,
+            "x-sandbox-path": encodeURIComponent(result.path),
+            "x-sandbox-bytes": String(result.bytes),
+          });
+          res.end(result.data);
+        } finally {
+          inFlightBinary = Math.max(0, inFlightBinary - 1);
+        }
         return;
       }
 

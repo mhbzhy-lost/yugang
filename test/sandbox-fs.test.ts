@@ -1,15 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxLimits } from "../src/sandbox/types.ts";
 import { SandboxFsError, WorkspaceManager, resolveWorkspacePath } from "../src/sandbox/workspace.ts";
 import {
   hasNestedQuantifier,
+  resolveMaxImportBytes,
   sandboxEditFile,
   sandboxGrepFiles,
+  sandboxReadBinaryFile,
   sandboxReadFile,
+  sandboxWriteBinaryFile,
   sandboxWriteFile,
 } from "../src/sandbox/fs-ops.ts";
 
@@ -25,11 +29,33 @@ const TEST_LIMITS: SandboxLimits = {
   workspaceTtlMs: 60_000,
   maxSessions: 2,
   maxReadBytes: 256,
+  maxImportBytes: 262_144,
+};
+
+/** 二进制测试用：工作区 1 MiB、单文件 256 KiB，maxScriptBytes 仍为 16 KiB。 */
+const BINARY_LIMITS: SandboxLimits = {
+  ...TEST_LIMITS,
+  maxWorkspaceBytes: 1_048_576,
+  maxWorkspaceFiles: 32,
+  maxImportBytes: 262_144,
 };
 
 const SID_A = "aaaaaaaaaaaaaaaa";
 const SID_B = "bbbbbbbbbbbbbbbb";
 const SID_C = "cccccccccccccccc";
+
+const isFsError =
+  (code: string) =>
+  (err: unknown): boolean =>
+    err instanceof SandboxFsError && err.code === code;
+
+/** 模拟 PNG：文件签名 + IHDR 长度（含 NUL 字节）+ 确定性伪随机载荷，确保按原始字节而非文本处理。 */
+function makePngLikeBytes(total: number): Buffer {
+  const buf = Buffer.alloc(total);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]).copy(buf);
+  for (let i = 12; i < total; i++) buf[i] = (Math.imul(i, 2654435761) >>> 24) & 0xff;
+  return buf;
+}
 
 test("write / read / edit / grep 基本工作流与分段截断", (t) => {
   const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-ws-"));
@@ -219,4 +245,149 @@ test("配额限制、UID 池独立分配与 TTL/LRU 清理", (t) => {
   manager.cleanupExpired(nowMs);
   assert.equal(existsSync(wsA.dir), false);
   assert.equal(existsSync(wsC.dir), false);
+});
+
+test("二进制 write/read 往返字节一致，单文件上限与工作区总配额分别封顶", (t) => {
+  const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-bin-"));
+  t.after(() => rmSync(workRoot, { recursive: true, force: true }));
+  const manager = new WorkspaceManager({ workRoot, limits: BINARY_LIMITS, isolateUid: false });
+  const ws = manager.ensureSession(SID_A);
+
+  // 64 KiB（> maxScriptBytes 16 KiB）含 NUL 字节的二进制文件：二进制端点原样落盘，文本读取端点仍判 binary_file
+  const png = makePngLikeBytes(64 * 1024);
+  const written = sandboxWriteBinaryFile(ws, { path: "charts/plot.png", data: png }, BINARY_LIMITS, manager);
+  assert.deepEqual({ path: written.path, bytes: written.bytes }, { path: "charts/plot.png", bytes: png.byteLength });
+  assert.ok(readFileSync(join(ws.dir, "charts/plot.png")).equals(png));
+  const read = sandboxReadBinaryFile(ws.dir, { path: "charts/plot.png" }, BINARY_LIMITS);
+  assert.equal(read.path, "charts/plot.png");
+  assert.equal(read.bytes, png.byteLength);
+  assert.ok(Buffer.isBuffer(read.data) && read.data.equals(png));
+  assert.throws(() => sandboxReadFile(ws.dir, { path: "charts/plot.png" }, BINARY_LIMITS), isFsError("binary_file"));
+
+  // 恰好等于 maxImportBytes 的文件可通过
+  const edge = makePngLikeBytes(BINARY_LIMITS.maxImportBytes);
+  const writtenEdge = sandboxWriteBinaryFile(ws, { path: "edge.bin", data: edge }, BINARY_LIMITS, manager);
+  assert.equal(writtenEdge.bytes, BINARY_LIMITS.maxImportBytes);
+  assert.ok(sandboxReadBinaryFile(ws.dir, { path: "edge.bin" }, BINARY_LIMITS).data.equals(edge));
+
+  // 超过 maxImportBytes → quota_exceeded 且不落盘
+  assert.throws(
+    () =>
+      sandboxWriteBinaryFile(
+        ws,
+        { path: "over.bin", data: Buffer.alloc(BINARY_LIMITS.maxImportBytes + 1) },
+        BINARY_LIMITS,
+        manager,
+      ),
+    isFsError("quota_exceeded"),
+  );
+  assert.equal(existsSync(join(ws.dir, "over.bin")), false);
+  // 原子写失败不得残留临时文件
+  assert.deepEqual(
+    readdirSync(ws.dir).filter((name) => name.startsWith(".sb-tmp-")),
+    [],
+  );
+
+  // 未超单文件上限但超过工作区总配额（TEST_LIMITS: 4096 字节）→ quota_exceeded
+  const tightManager = new WorkspaceManager({ workRoot, limits: TEST_LIMITS, isolateUid: false });
+  const wsTight = tightManager.ensureSession(SID_B);
+  assert.throws(
+    () => sandboxWriteBinaryFile(wsTight, { path: "big.bin", data: makePngLikeBytes(5000) }, TEST_LIMITS, tightManager),
+    isFsError("quota_exceeded"),
+  );
+  assert.equal(existsSync(join(wsTight.dir, "big.bin")), false);
+  sandboxWriteBinaryFile(wsTight, { path: "ok.bin", data: makePngLikeBytes(4000) }, TEST_LIMITS, tightManager);
+  assert.equal(statSync(join(wsTight.dir, "ok.bin")).size, 4000);
+
+  // 非 Buffer 入参直接拒绝
+  assert.throws(
+    () =>
+      sandboxWriteBinaryFile(
+        ws,
+        { path: "x.bin", data: "not-bytes" as unknown as Buffer },
+        BINARY_LIMITS,
+        manager,
+      ),
+    isFsError("bad_path"),
+  );
+});
+
+test("二进制读取拒绝缺失/目录/符号链接/非普通文件/超限文件，文本写入仍受 maxScriptBytes 约束", (t) => {
+  const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-bin2-"));
+  const outside = mkdtempSync(join(tmpdir(), "yg-sb-out2-"));
+  t.after(() => {
+    rmSync(workRoot, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  const manager = new WorkspaceManager({ workRoot, limits: BINARY_LIMITS, isolateUid: false });
+  const ws = manager.ensureSession(SID_A);
+
+  assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: "missing.png" }, BINARY_LIMITS), isFsError("not_found"));
+  mkdirSync(join(ws.dir, "dir"));
+  assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: "dir" }, BINARY_LIMITS), isFsError("is_directory"));
+  writeFileSync(join(outside, "secret.bin"), makePngLikeBytes(64));
+  symlinkSync(join(outside, "secret.bin"), join(ws.dir, "leak.png"));
+  symlinkSync(outside, join(ws.dir, "outdir"));
+  assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: "leak.png" }, BINARY_LIMITS), isFsError("symlink_blocked"));
+  assert.throws(
+    () => sandboxReadBinaryFile(ws.dir, { path: "outdir/secret.bin" }, BINARY_LIMITS),
+    isFsError("symlink_blocked"),
+  );
+  assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: "../secret.bin" }, BINARY_LIMITS), isFsError("bad_path"));
+  assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: outside }, BINARY_LIMITS), isFsError("bad_path"));
+  assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: "  " }, BINARY_LIMITS), isFsError("bad_path"));
+
+  // 磁盘上被外部直接写入的超限文件 → quota_exceeded（读取端必须自校验大小）
+  writeFileSync(join(ws.dir, "huge.bin"), Buffer.alloc(BINARY_LIMITS.maxImportBytes + 1));
+  assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: "huge.bin" }, BINARY_LIMITS), isFsError("quota_exceeded"));
+
+  // 非普通文件（FIFO）：open 不得阻塞等待写端，应直接拒绝
+  try {
+    execFileSync("mkfifo", [join(ws.dir, "pipe")]);
+  } catch {
+    t.diagnostic("mkfifo 不可用，跳过 FIFO 用例");
+  }
+  if (existsSync(join(ws.dir, "pipe"))) {
+    assert.throws(() => sandboxReadBinaryFile(ws.dir, { path: "pipe" }, BINARY_LIMITS), isFsError("bad_path"));
+  }
+
+  // 文本写入端点仍受 maxScriptBytes 约束（二进制路径不受其限制）
+  assert.throws(
+    () => sandboxWriteFile(ws, { path: "big.txt", content: "x".repeat(TEST_LIMITS.maxScriptBytes + 1) }, BINARY_LIMITS, manager),
+    isFsError("quota_exceeded"),
+  );
+  assert.equal(existsSync(join(ws.dir, "big.txt")), false);
+});
+
+test("resolveMaxImportBytes 对未声明 maxImportBytes 的旧策略回退 min(maxWorkspaceBytes, 16 MiB)", () => {
+  assert.equal(resolveMaxImportBytes(BINARY_LIMITS), 262_144);
+  const { maxImportBytes: _omitted, ...legacy } = TEST_LIMITS;
+  assert.equal(resolveMaxImportBytes(legacy as SandboxLimits), TEST_LIMITS.maxWorkspaceBytes);
+  assert.equal(resolveMaxImportBytes({ ...legacy, maxWorkspaceBytes: 33_554_432 } as SandboxLimits), 16_777_216);
+
+  // 旧夹具（无 maxImportBytes）仍可执行二进制写入，且上限即 maxWorkspaceBytes
+  const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-bin3-"));
+  const manager = new WorkspaceManager({ workRoot, limits: legacy as SandboxLimits, isolateUid: false });
+  try {
+    const ws = manager.ensureSession(SID_A);
+    const ok = sandboxWriteBinaryFile(
+      ws,
+      { path: "legacy.bin", data: makePngLikeBytes(TEST_LIMITS.maxWorkspaceBytes) },
+      legacy as SandboxLimits,
+      manager,
+    );
+    assert.equal(ok.bytes, TEST_LIMITS.maxWorkspaceBytes);
+    assert.throws(
+      () =>
+        sandboxWriteBinaryFile(
+          ws,
+          { path: "over.bin", data: Buffer.alloc(TEST_LIMITS.maxWorkspaceBytes + 1) },
+          legacy as SandboxLimits,
+          manager,
+        ),
+      isFsError("quota_exceeded"),
+    );
+  } finally {
+    rmSync(workRoot, { recursive: true, force: true });
+  }
 });

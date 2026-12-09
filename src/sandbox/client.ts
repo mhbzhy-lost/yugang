@@ -12,8 +12,11 @@ import type {
   SandboxExecResult,
   SandboxGrepRequest,
   SandboxGrepResult,
+  SandboxReadBinaryRequest,
+  SandboxReadBinaryResult,
   SandboxReadRequest,
   SandboxReadResult,
+  SandboxWriteBinaryRequest,
   SandboxWriteRequest,
   SandboxWriteResult,
 } from "./types.ts";
@@ -49,6 +52,16 @@ export interface SandboxClient {
   write(req: SandboxWriteRequest, signal?: AbortSignal): Promise<SandboxWriteResult>;
   edit(req: SandboxEditRequest, signal?: AbortSignal): Promise<SandboxEditResult>;
   grep(req: SandboxGrepRequest, signal?: AbortSignal): Promise<SandboxGrepResult>;
+  /**
+   * 原生二进制流写入（application/octet-stream，零 JSON/base64 膨胀），HTTP 超时 45s。
+   * data 必须是 Buffer/Uint8Array；单文件上限由 sidecar 的 maxImportBytes 裁定（超限映射 413 bad_request）。
+   */
+  writeBinary(req: SandboxWriteBinaryRequest, signal?: AbortSignal): Promise<SandboxWriteResult>;
+  /**
+   * 原生二进制流读取：响应字节原样返回，不经文本清洗与脱敏（调用方按用途自行处理）；
+   * 响应封顶 16 MiB + 余量（服务端 x-sandbox-bytes 声明更大时以声明为准，但绝不超过 64 MiB + 余量）。
+   */
+  readBinary(req: SandboxReadBinaryRequest, signal?: AbortSignal): Promise<SandboxReadBinaryResult>;
 }
 
 export interface CreateSandboxClientOptions {
@@ -64,6 +77,12 @@ const ZERO_WIDTH_RE = /[\u00AD\u200B\u200C\u200D\u2060\uFEFF]/g;
 const CONTROL_EXCEPT_NL_TAB_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 
 const MAX_RESPONSE_TEXT_BYTES = 256 * 1024;
+/** 二进制传输 HTTP 超时：需低于宿主 sandbox_import / sandbox_export 的 60s 工具超时。 */
+const BINARY_HTTP_TIMEOUT_MS = 45_000;
+/** 二进制响应封顶：缺省 16 MiB + 1 MiB 余量；服务端 x-sandbox-bytes 声明更大时以声明值为准，但绝不超过策略硬上限 64 MiB + 余量。 */
+const DEFAULT_MAX_BINARY_BYTES = 17 * 1024 * 1024;
+const ABSOLUTE_MAX_BINARY_BYTES = 65 * 1024 * 1024;
+const BINARY_RESPONSE_MARGIN_BYTES = 64 * 1024;
 const DEFAULT_OUTPUT_MAX_CHARS = 4000;
 const DEFAULT_READ_MAX_CHARS = 16_000;
 const DEFAULT_GREP_LINE_MAX_CHARS = 300;
@@ -111,73 +130,42 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
   const secrets = (options.extraSecrets ?? []).filter((s) => typeof s === "string" && s.length >= 4);
   const retryDelayMs = options.retryDelayMs ?? 300;
 
-  async function postJson(
+  async function send(
     path: string,
-    payload: unknown,
-    timeoutMs: number,
-    signal?: AbortSignal,
-    retryOnConnRefused = false,
-  ): Promise<Record<string, unknown>> {
+    init: {
+      body: string | Uint8Array;
+      contentType: string;
+      timeoutMs: number;
+      signal?: AbortSignal;
+      retryOnConnRefused?: boolean;
+    },
+  ): Promise<Response> {
     const url = `${base}${path}`;
+    const signal = init.signal;
 
-    const attempt = async (): Promise<Record<string, unknown>> => {
-      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const attempt = async (): Promise<Response> => {
+      const timeoutSignal = AbortSignal.timeout(init.timeoutMs);
       const merged = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
-      let res: Response;
       try {
-        res = await fetchImpl(url, {
+        return await fetchImpl(url, {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),
+          headers: { "content-type": init.contentType },
+          // TS 5.7+ 的 Uint8Array<ArrayBufferLike> 与 lib BodyInit 的 ArrayBufferView<ArrayBuffer> 不相容，运行时无需拷贝
+          body: init.body as BodyInit,
           signal: merged,
         });
       } catch (err) {
         if (signal?.aborted || isAbortError(err)) throw err;
         throw new SandboxClientError("unavailable", "沙盒服务不可达", { cause: err });
       }
-
-      const rawText = await res.text();
-      if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_TEXT_BYTES) {
-        throw new SandboxClientError("invalid_response", "沙盒响应体超出大小上限", { status: res.status });
-      }
-
-      let parsed: unknown;
-      try {
-        parsed = rawText.length > 0 ? JSON.parse(rawText) : {};
-      } catch {
-        if (!res.ok) {
-          throw new SandboxClientError(res.status >= 500 ? "http_error" : "bad_request", `沙盒 HTTP ${res.status}`, {
-            status: res.status,
-          });
-        }
-        throw new SandboxClientError("invalid_response", "沙盒返回了非法 JSON", { status: res.status });
-      }
-
-      if (!res.ok) {
-        const obj = isPlainObject(parsed) ? parsed : {};
-        const remoteCode = typeof obj["error"] === "string" ? obj["error"] : undefined;
-        const msg = typeof obj["message"] === "string" ? obj["message"] : remoteCode ?? `沙盒 HTTP ${res.status}`;
-        if (res.status === 429) {
-          throw new SandboxClientError("busy", msg, { status: 429, remoteCode });
-        }
-        if (res.status === 400 || res.status === 413) {
-          throw new SandboxClientError("bad_request", msg, { status: res.status, remoteCode });
-        }
-        throw new SandboxClientError("http_error", msg, { status: res.status, remoteCode });
-      }
-
-      if (!isPlainObject(parsed)) {
-        throw new SandboxClientError("invalid_response", "沙盒响应顶层不是 JSON 对象", { status: res.status });
-      }
-      return parsed;
     };
 
     try {
       return await attempt();
     } catch (err) {
       if (
-        retryOnConnRefused &&
+        init.retryOnConnRefused &&
         err instanceof SandboxClientError &&
         err.kind === "unavailable" &&
         isConnRefused(err.cause) &&
@@ -187,6 +175,91 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
         return await attempt();
       }
       throw err;
+    }
+  }
+
+  /** 非 2xx 响应：读取错误体并映射为 SandboxClientError（429 busy / 400·413 bad_request / 其余 http_error）。 */
+  async function toRemoteError(res: Response): Promise<SandboxClientError> {
+    const rawText = await res.text();
+    if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_TEXT_BYTES) {
+      return new SandboxClientError("invalid_response", "沙盒响应体超出大小上限", { status: res.status });
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = rawText.length > 0 ? JSON.parse(rawText) : {};
+    } catch {
+      return new SandboxClientError(res.status >= 500 ? "http_error" : "bad_request", `沙盒 HTTP ${res.status}`, {
+        status: res.status,
+      });
+    }
+
+    const obj = isPlainObject(parsed) ? parsed : {};
+    const remoteCode = typeof obj["error"] === "string" ? obj["error"] : undefined;
+    const msg = typeof obj["message"] === "string" ? obj["message"] : (remoteCode ?? `沙盒 HTTP ${res.status}`);
+    if (res.status === 429) {
+      return new SandboxClientError("busy", msg, { status: 429, remoteCode });
+    }
+    if (res.status === 400 || res.status === 413) {
+      return new SandboxClientError("bad_request", msg, { status: res.status, remoteCode });
+    }
+    return new SandboxClientError("http_error", msg, { status: res.status, remoteCode });
+  }
+
+  /** 2xx JSON 响应：文本封顶 + 合法性校验，任何畸形响应均为 invalid_response。 */
+  async function readJsonObject(res: Response): Promise<Record<string, unknown>> {
+    const rawText = await res.text();
+    if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_TEXT_BYTES) {
+      throw new SandboxClientError("invalid_response", "沙盒响应体超出大小上限", { status: res.status });
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = rawText.length > 0 ? JSON.parse(rawText) : {};
+    } catch {
+      throw new SandboxClientError("invalid_response", "沙盒返回了非法 JSON", { status: res.status });
+    }
+
+    if (!isPlainObject(parsed)) {
+      throw new SandboxClientError("invalid_response", "沙盒响应顶层不是 JSON 对象", { status: res.status });
+    }
+    return parsed;
+  }
+
+  async function postJson(
+    path: string,
+    payload: unknown,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    retryOnConnRefused = false,
+  ): Promise<Record<string, unknown>> {
+    const res = await send(path, {
+      body: JSON.stringify(payload),
+      contentType: "application/json",
+      timeoutMs,
+      signal,
+      retryOnConnRefused,
+    });
+    if (!res.ok) throw await toRemoteError(res);
+    return await readJsonObject(res);
+  }
+
+  function maxBinaryResponseBytes(res: Response): number {
+    const declared = Number(res.headers.get("x-sandbox-bytes"));
+    if (Number.isInteger(declared) && declared > 0) {
+      return Math.min(declared + BINARY_RESPONSE_MARGIN_BYTES, ABSOLUTE_MAX_BINARY_BYTES);
+    }
+    return DEFAULT_MAX_BINARY_BYTES;
+  }
+
+  /** x-sandbox-path 响应头缺失/非法/为空时回退为请求路径；合法值也只取清洗后的可读文本。 */
+  function decodePathHeader(raw: string | null, fallback: string): string {
+    if (raw === null || raw.length === 0) return fallback;
+    try {
+      const decoded = sanitizeSandboxOutput(decodeURIComponent(raw), 200);
+      return decoded.length > 0 ? decoded : fallback;
+    } catch {
+      return fallback;
     }
   }
 
@@ -259,6 +332,53 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
           text: cleanAndRedact(typeof m["text"] === "string" ? m["text"] : "", secrets, DEFAULT_GREP_LINE_MAX_CHARS),
         }));
       return { matches, truncated: Boolean(data["truncated"]) };
+    },
+
+    async writeBinary(req, signal) {
+      // Buffer 亦为 Uint8Array；以共享内存的视图直传，避免 16 MiB 级额外拷贝
+      if (!(req.data instanceof Uint8Array)) {
+        throw new SandboxClientError("bad_request", "writeBinary 的 data 必须是 Buffer/Uint8Array");
+      }
+      const view = new Uint8Array(req.data.buffer, req.data.byteOffset, req.data.byteLength);
+      const res = await send(
+        `/fs/write-binary?sessionId=${encodeURIComponent(req.sessionId)}&path=${encodeURIComponent(req.path)}`,
+        { body: view, contentType: "application/octet-stream", timeoutMs: BINARY_HTTP_TIMEOUT_MS, signal },
+      );
+      if (!res.ok) throw await toRemoteError(res);
+      const data = await readJsonObject(res);
+      if (typeof data["path"] !== "string" || typeof data["bytes"] !== "number") {
+        throw new SandboxClientError("invalid_response", "writeBinary 响应格式无效");
+      }
+      return { path: data["path"], bytes: data["bytes"] };
+    },
+
+    async readBinary(req, signal) {
+      // 只读幂等：与 read/grep 一致，ECONNREFUSED 瞬时失败自动重试 1 次
+      const res = await send("/fs/read-binary", {
+        body: JSON.stringify({ sessionId: req.sessionId, path: req.path }),
+        contentType: "application/json",
+        timeoutMs: BINARY_HTTP_TIMEOUT_MS,
+        signal,
+        retryOnConnRefused: true,
+      });
+      if (!res.ok) throw await toRemoteError(res);
+
+      const limit = maxBinaryResponseBytes(res);
+      const declaredLength = Number(res.headers.get("content-length"));
+      if (declaredLength > limit) {
+        throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
+      }
+      let data: Buffer;
+      try {
+        data = Buffer.from(await res.arrayBuffer());
+      } catch (err) {
+        if (signal?.aborted || isAbortError(err)) throw err;
+        throw new SandboxClientError("invalid_response", "沙盒二进制响应读取失败", { status: res.status, cause: err });
+      }
+      if (data.byteLength > limit) {
+        throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
+      }
+      return { path: decodePathHeader(res.headers.get("x-sandbox-path"), req.path), data, bytes: data.byteLength };
     },
   };
 }
