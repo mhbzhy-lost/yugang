@@ -105,6 +105,12 @@ function makeMemorySandboxClient(): { client: SandboxClient; files: Map<string, 
     async grep() {
       throw new Error("not used");
     },
+    async writeBinary() {
+      throw new Error("not used");
+    },
+    async readBinary() {
+      throw new Error("not used");
+    },
   };
   return { client, files };
 }

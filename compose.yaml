@@ -113,7 +113,8 @@ services:
       - ./var/cliproxyapi:/data
 
   sandbox:
-    # 无网受限 Bash 沙盒（sandbox_exec / sandbox_read / sandbox_write / sandbox_edit / sandbox_grep）。
+    # 无网受限 Bash 沙盒（sandbox_exec / sandbox_read / sandbox_write / sandbox_edit / sandbox_grep，
+    # 以及 sandbox_import / sandbox_export 的原生二进制流读写端点）。
     # 仅接入 internal: true 的 sandbox-net（彻底断外网、不可达宿主机/sixty/cliproxyapi），
     # 只读根文件系统 + 最小降权能力（按会话独立非特权 UID 隔离），绝不挂载仓库根、./var 或 ./config。
     build:
@@ -146,7 +147,9 @@ services:
       SANDBOX_BIN_PARENT: /run/sandbox
       SANDBOX_WORK_ROOT: /tmp/ws
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=128m
+      # /tmp tmpfs 扩到 256m：单会话工作区上限已放宽到 32 MiB（sandbox_import 导入图片、绘图产物），
+      # 需容纳多个并发会话；tmpfs 按实际占用计费，且与进程内存一同受上方 mem_limit 约束。
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
       - /run/sandbox:rw,exec,nosuid,nodev,size=4m
     volumes:
       - ./config/sandbox:/etc/sandbox:ro

@@ -1,0 +1,9 @@
+{
+  "sandbox_export_unavailable": "沙盒服务当前不可用，暂时不能导出文件",
+  "sandbox_export_path": "path 必须是沙盒工作区内的非空相对文件路径",
+  "sandbox_export_name": "name 必须是只含字母、数字、点、下划线与短横线且不以点开头的文件名",
+  "sandbox_export_round_missing": "当前轮次不可用，无法导出文件",
+  "sandbox_export_used": "这一轮沙盒文件操作次数已达上限，先整理已有结果吧",
+  "sandbox_export_too_big": "沙盒里的这个文件过大，超过单文件导出上限",
+  "sandbox_export_failed": "导出沙盒文件失败"
+}

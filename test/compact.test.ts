@@ -80,14 +80,17 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
   const legacy = loadFishConfig({ path: legacyPath });
   assert.equal(compactTokenLimitOf(legacy.config.compact, "cliproxyapi-claude", "claude-sonnet-4-5"), 90_000);
   assert.equal(compactTokenLimitOf(legacy.config.compact, "zai-coding-cn", "glm-5.3-flash"), 100_000);
-  const { faux, fish } = boot({ maxTokens: 3_000 });
+  // faux usage 按请求文本估算：第一轮基线 = system prompt + 工具目录（41 个工具时约 3050 tokens，随新增工具继续增长），
+  // 阈值须落在「第一轮基线」与「第一轮 + 长消息」之间并两侧留足余量，避免再贴边（曾以 3000 贴到只差 3 tokens）。
+  const COMPACT_THRESHOLD_TOKENS = 3_300;
+  const { faux, fish } = boot({ maxTokens: COMPACT_THRESHOLD_TOKENS });
   const open = await fish;
   try {
     const root = await open.harness.root(ctx, {
       agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
     });
 
-    // 第一轮：faux usage 还没到 3000 tokens 阈值
+    // 第一轮：faux usage 还没到阈值
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("say_words", { text: "在的" })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
@@ -98,7 +101,7 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
     assert.equal(below.compacted, false, JSON.stringify(below));
     assert.equal(below.reason, "below_threshold");
 
-    // 第二轮：长消息把实际请求推过 3000 tokens；完整进入本轮后才换页
+    // 第二轮：长消息把实际请求推过阈值；完整进入本轮后才换页
     const longMessage = "完整长消息".repeat(300);
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("say_words", { text: "刚在刷手机" })], { stopReason: "toolUse" }),
@@ -110,7 +113,7 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
     faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[{"quote":"刚在刷手机","status":"open"}],"mood":"闲聊"}')]);
     const done = await open.compact(root);
     assert.equal(done.compacted, true, "到 token 阈值应该压");
-    assert.ok((done.tokens ?? 0) >= 3_000);
+    assert.ok((done.tokens ?? 0) >= COMPACT_THRESHOLD_TOKENS);
 
     const view = await root.context(ctx);
     const reset = view.entries.find((e) => e.kind === "pi.reset");

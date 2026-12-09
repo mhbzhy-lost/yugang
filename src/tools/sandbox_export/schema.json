@@ -1,0 +1,18 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "沙盒工作区内的相对文件路径（如 charts/plot.png）"
+      },
+      "name": {
+        "type": "string",
+        "description": "可选：导出后的文件名（仅字母、数字、点、下划线、短横线，不以点开头），默认取 path 的文件名"
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}

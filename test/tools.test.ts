@@ -70,7 +70,7 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
     // drawRemote 配置 / 凭据 / modelsPath 缺失也不影响注册（恒返回注册，缺凭据在执行期回执）
     assert.deepEqual(
       agent.deferred.map((t) => t.name),
-      ["bili_search", "bili_video", "browser", "config", "draw", "draw_remote", "grep", "look", "meme", "meme_add", "meme_import", "news_prepare", "now", "qwen_draw", "read", "remind", "restart", "sandbox_edit", "sandbox_exec", "sandbox_grep", "sandbox_read", "sandbox_write", "search", "slang_lookup", "tags", "tree", "video", "wan_gif", "watch", "write", "x_search"],
+      ["bili_search", "bili_video", "browser", "config", "draw", "draw_remote", "grep", "look", "meme", "meme_add", "meme_import", "news_prepare", "now", "qwen_draw", "read", "remind", "restart", "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write", "search", "slang_lookup", "tags", "tree", "video", "wan_gif", "watch", "write", "x_search"],
     );
   } finally {
     await open.close();

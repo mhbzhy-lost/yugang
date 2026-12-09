@@ -1,0 +1,18 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "source": {
+        "type": "string",
+        "description": "外部文件位置：媒体根相对路径（如 inbound/xxx.jpg）、仓库根相对路径或绝对路径；消息里的 [图片#N 路径] 可整段传入"
+      },
+      "dest": {
+        "type": "string",
+        "description": "可选：文件在沙盒工作区内的相对路径（如 images/input.png），默认取来源文件名"
+      }
+    },
+    "required": [
+      "source"
+    ]
+  }
+}

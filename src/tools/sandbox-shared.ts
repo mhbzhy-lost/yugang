@@ -12,6 +12,13 @@ export const SANDBOX_EXEC_MAX_PER_ROUND = 5;
 /** 每会话每轮允许成功调用 sandbox_read/write/edit/grep 合计的最大次数。 */
 export const SANDBOX_FS_MAX_PER_ROUND = 20;
 
+/**
+ * 宿主侧对 sandbox_import / sandbox_export 单文件大小的安全封顶（硬上限，防宿主 OOM）。
+ * 与 src/sandbox/policy.ts 的 maxWorkspaceBytes 硬上限 64 MiB 对齐：单文件上限的事实源是 sidecar 的
+ * `limits.maxImportBytes`（缺省 16 MiB，可配到 64 MiB），宿主不再重复硬编码一个更小的值。
+ */
+export const SANDBOX_MAX_TRANSFER_BYTES = 64 * 1024 * 1024;
+
 type RoundSlotState = { round: unknown; inFlight: number; succeeded: number };
 
 const EXEC_SLOTS_BY_DEPS = new WeakMap<ToolPackageDeps, Map<ConversationId, RoundSlotState>>();

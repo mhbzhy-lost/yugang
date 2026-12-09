@@ -1,19 +1,114 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname as dirnameSync, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
+import { AUTH_PATH, BROWSER_MEDIA_ROOT, DATA_HOME, MEDIA_ROOT, REPO_ROOT } from "../src/paths.ts";
+import { DEFAULT_LIMITS, validateMedia } from "../src/egress/policy.ts";
 import { SandboxClientError, type SandboxClient } from "../src/sandbox/client.ts";
+import type { SandboxReadBinaryRequest, SandboxWriteBinaryRequest } from "../src/sandbox/types.ts";
+import { inBrowserMedia, inMemeInbox } from "../src/tools/say-shared.ts";
 import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
+import {
+  isBlockedImportPath,
+  isBlockedImportPathWithRoots,
+  isValidImportDest,
+  normalizeImportSource,
+  type ImportPathRoots,
+} from "../src/tools/sandbox_import/tool.ts";
+import { SANDBOX_MAX_TRANSFER_BYTES } from "../src/tools/sandbox-shared.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
+
+/** 含 NUL 字节的 PNG 样本（签名 + IHDR 长度 + 载荷），验证按原始字节导入。 */
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0xff, 0x00, 0x42, 0x7f]);
+
+/** 当前 sandbox_* 工具总数：exec / read / write / edit / grep / import / export。 */
+const SANDBOX_TOOL_COUNT = 7;
+
+/**
+ * 绝不允许测试写入或删除的真实数据文件名段（出现在任何探针路径里都是 bug）。
+ */
+const RESERVED_DATA_HOME_SEGMENTS: ReadonlySet<string> = new Set(["fish.db", "chatlog"]);
+
+/**
+ * 在 DATA_HOME 下放一个仅供沙盒导入封禁测试使用的探针文件。安全约束（审查 F-0cc80c1f1893）：
+ *   • 不接受任意相对路径：探针目录固定为 `<DATA_HOME>/.yg-import-probe-<pid>-<rand6>`，文件固定为 `probe.txt`，
+ *     结构上不可能写到 fish.db / chatlog 等真实数据；
+ *   • 文件以 flag: "wx" 排他创建，目标已存在即失败，绝不覆盖；
+ *   • 清理只删这次排他创建成功的那一个文件，再对自己创建过的目录做非递归 rmdir（非空即失败）。
+ */
+function plantDataHomeProbe(t: { after: (fn: () => void) => void }): { file: string; dir: string } {
+  const createdDirs: string[] = [];
+  const dir = join(DATA_HOME, `.yg-import-probe-${process.pid}-${randomBytes(3).toString("hex")}`);
+  const file = join(dir, "probe.txt");
+  for (const segment of [DATA_HOME, dir]) {
+    assert.equal(RESERVED_DATA_HOME_SEGMENTS.has(basename(segment)), false, "探针不得落在真实数据文件名上");
+    try {
+      mkdirSync(segment);
+      createdDirs.push(segment);
+    } catch {}
+  }
+  // 排他创建：已存在（几乎不可能的随机撞名）就失败，绝不覆盖任何既有文件
+  writeFileSync(file, "{}", { flag: "wx" });
+  t.after(() => {
+    rmSync(file, { force: true });
+    for (const created of createdDirs.reverse()) {
+      try {
+        rmdirSync(created);
+      } catch {}
+    }
+  });
+  return { file, dir };
+}
+
+function lexicallyExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 只读探测真实数据文件是否存在（lstat，不读内容、不创建）。 */
+function dataHomeFileState(path: string): "missing" | { size: number; mtimeMs: number } {
+  try {
+    const st = lstatSync(path);
+    return { size: st.size, mtimeMs: st.mtimeMs };
+  } catch {
+    return "missing";
+  }
+}
+
+/** 在所有 plantDataHomeProbe 之后注册：探针都清完后回收空的 DATA_HOME（非递归，非空即保留）。 */
+function sweepDataHomeIfEmpty(t: { after: (fn: () => void) => void }): void {
+  t.after(() => {
+    try {
+      rmdirSync(DATA_HOME);
+    } catch {}
+  });
+}
 
 function makeBoot(
   t: test.TestContext,
@@ -56,7 +151,7 @@ function makeBoot(
     react: () => {},
   });
 
-  return { faux, outbox, fishPromise, model: { provider: faux.provider.id, modelId: faux.models[0].id } };
+  return { faux, outbox, fishPromise, mediaRoot, model: { provider: faux.provider.id, modelId: faux.models[0].id } };
 }
 
 function makeStubClient(overrides: Partial<SandboxClient> = {}): SandboxClient {
@@ -85,6 +180,8 @@ function makeStubClient(overrides: Partial<SandboxClient> = {}): SandboxClient {
       matches: [{ path: "a.py", line: 1, text: "print(42)" }],
       truncated: false,
     }),
+    writeBinary: async (req) => ({ path: req.path, bytes: req.data.byteLength }),
+    readBinary: async (req) => ({ path: req.path, data: Buffer.alloc(0), bytes: 0 }),
     ...overrides,
   };
 }
@@ -115,21 +212,25 @@ async function collectToolResults(root: { context: (c: typeof ctx) => Promise<{ 
     });
 }
 
-async function runToolTurn(
+/**
+ * 按「批次」驱动一轮对话：每批 tool call 放进同一条 assistant 消息（占 1 个工具轮，AGENT_MAX_TURNS=16），
+ * 批内执行顺序不作保证，需要按序断言的用例请每批只放 1 个调用。
+ */
+async function runToolTurns(
   fishPromise: ReturnType<typeof openFish>,
   faux: ReturnType<typeof fauxProvider>,
   model: { provider: string; modelId: string },
-  toolCalls: ReturnType<typeof fauxToolCall>[],
+  batches: Array<ReturnType<typeof fauxToolCall>[]>,
 ) {
   const open = await fishPromise;
   try {
     const root = await open.harness.root(ctx, { agent: { model } });
     faux.setResponses([
       fauxAssistantMessage(
-        [fauxToolCall("tool_search", { query: "sandbox" })],
+        [fauxToolCall("tool_search", { query: "sandbox", limit: 10 })],
         { stopReason: "toolUse" },
       ),
-      ...toolCalls.map((call) => fauxAssistantMessage([call], { stopReason: "toolUse" })),
+      ...batches.map((calls) => fauxAssistantMessage(calls, { stopReason: "toolUse" })),
       fauxAssistantMessage("done"),
     ]);
     const settled = await (await root.submit({ type: "input", content: "算一下" }, ctx)).wait(ctx);
@@ -141,6 +242,20 @@ async function runToolTurn(
   }
 }
 
+async function runToolTurn(
+  fishPromise: ReturnType<typeof openFish>,
+  faux: ReturnType<typeof fauxProvider>,
+  model: { provider: string; modelId: string },
+  toolCalls: ReturnType<typeof fauxToolCall>[],
+) {
+  return runToolTurns(
+    fishPromise,
+    faux,
+    model,
+    toolCalls.map((call) => [call]),
+  );
+}
+
 test("sandboxSessionIdOf 生成 32 位小写十六进制哈希且不含原始群号", () => {
   const id1 = sandboxSessionIdOf("group:123456789");
   const id2 = sandboxSessionIdOf("group:987654321");
@@ -149,7 +264,7 @@ test("sandboxSessionIdOf 生成 32 位小写十六进制哈希且不含原始群
   assert.ok(!id1.includes("123456789"));
 });
 
-test("未配置 sandboxUrl 与 sandboxClient 时 5 个工具均报 unavailable", async (t) => {
+test("未配置 sandboxUrl 与 sandboxClient 时 7 个工具均报 unavailable", async (t) => {
   const { faux, fishPromise, model } = makeBoot(t);
   const { toolResults } = await runToolTurn(fishPromise, faux, model, [
     fauxToolCall("sandbox_exec", { command: "python3 -c 'print(1)'" }),
@@ -157,22 +272,32 @@ test("未配置 sandboxUrl 与 sandboxClient 时 5 个工具均报 unavailable",
     fauxToolCall("sandbox_read", { path: "a.py" }),
     fauxToolCall("sandbox_edit", { path: "a.py", oldText: "1", newText: "2" }),
     fauxToolCall("sandbox_grep", { pattern: "2" }),
+    fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
   ]);
 
   const sandboxResults = toolResults.filter((r) => r.toolName.startsWith("sandbox_"));
-  assert.equal(sandboxResults.length, 5);
+  assert.equal(sandboxResults.length, SANDBOX_TOOL_COUNT);
   for (const r of sandboxResults) {
     assert.equal(r.isError, true, `${r.toolName} 应报错`);
     assert.match(r.text, /沙盒/);
   }
 });
 
-test("普通群友轮 5 个沙盒工具正常协作且主人专属 read 仍受 MASTER_QQ 拦截", async (t) => {
+test("普通群友轮 7 个沙盒工具正常协作且主人专属 read 仍受 MASTER_QQ 拦截", async (t) => {
   const seenSessions = new Set<string>();
   const stub = makeStubClient({
     write: async (req) => {
       seenSessions.add(req.sessionId);
       return { path: req.path, bytes: req.content.length };
+    },
+    writeBinary: async (req) => {
+      seenSessions.add(req.sessionId);
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+    readBinary: async (req) => {
+      seenSessions.add(req.sessionId);
+      return { path: req.path, data: PNG, bytes: PNG.byteLength };
     },
     exec: async (req) => {
       seenSessions.add(req.sessionId);
@@ -189,7 +314,9 @@ test("普通群友轮 5 个沙盒工具正常协作且主人专属 read 仍受 M
     },
   });
 
-  const { faux, fishPromise, model } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
   const open = await fishPromise;
   try {
     const root = await open.harness.root(ctx, { agent: { model } });
@@ -203,13 +330,23 @@ test("普通群友轮 5 个沙盒工具正常协作且主人专属 read 仍受 M
       fauxAssistantMessage([fauxToolCall("sandbox_edit", { path: "s.py", oldText: "10", newText: "11" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("sandbox_read", { path: "s.py" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("sandbox_grep", { pattern: "42" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("sandbox_import", { source: "inbound/cat.png" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("sandbox_export", { path: "charts/plot.png" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("read", { path: "package.json" })], { stopReason: "toolUse" }),
       fauxAssistantMessage("ok"),
     ]);
     const settled = await (await root.submit({ type: "input", content: "算一下" }, ctx)).wait(ctx);
     assert.equal(settled.status, "done");
     const results = await collectToolResults(root);
-    for (const name of ["sandbox_write", "sandbox_exec", "sandbox_edit", "sandbox_read", "sandbox_grep"]) {
+    for (const name of [
+      "sandbox_write",
+      "sandbox_exec",
+      "sandbox_edit",
+      "sandbox_read",
+      "sandbox_grep",
+      "sandbox_import",
+      "sandbox_export",
+    ]) {
       const hit = results.find((r) => r.toolName === name);
       assert.ok(hit, `应有 ${name} 调用结果`);
       assert.equal(hit.isError, false, `${name} 应成功：${hit.text}`);
@@ -296,4 +433,662 @@ test("sandbox_* 输出的 URL 绝不进入 seen-links 白名单（防链接洗�
   } finally {
     await open.close();
   }
+});
+
+// ---------------------------------------------------------------------------
+// sandbox_import
+// ---------------------------------------------------------------------------
+
+test("normalizeImportSource 去空白、方括号包裹与「图片#N」前缀", () => {
+  assert.equal(normalizeImportSource("  inbound/cat.png  "), "inbound/cat.png");
+  assert.equal(normalizeImportSource("[inbound/cat.png]"), "inbound/cat.png");
+  assert.equal(normalizeImportSource("[图片 inbound/cat.png]"), "inbound/cat.png");
+  assert.equal(normalizeImportSource("[图片#1 inbound/cat.png]"), "inbound/cat.png");
+  assert.equal(normalizeImportSource("图片#12 gen/a.png"), "gen/a.png");
+  // 「图片#N」后无空白不视为前缀（只去括号，交由后续校验）；纯空白为空
+  assert.equal(normalizeImportSource("[图片#1inbound/cat.png]"), "图片#1inbound/cat.png");
+  assert.equal(normalizeImportSource("   "), "");
+});
+
+test("isBlockedImportPath 双侧小写折叠：封禁凭据/备份/伪文件系统/跨群数据与符号链接，仅放行媒体根", (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-imp-media-"));
+  const outside = mkdtempSync(join(tmpdir(), "yg-imp-out-"));
+  const secretHome = mkdtempSync(join(tmpdir(), "yg-imp-secret-"));
+  t.after(() => {
+    for (const dir of [mediaRoot, outside, secretHome]) rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(join(secretHome, ".env"), "MASTER_QQ=1\n");
+  mkdirSync(join(secretHome, "config"));
+  writeFileSync(join(secretHome, "config", "auth.json"), "{}");
+  symlinkSync(join(secretHome, ".env"), join(outside, "leaf-env.png"));
+  symlinkSync(join(secretHome, "config"), join(outside, "cfgdir"));
+  // 媒体根内的出口围栏目录及其符号链接
+  mkdirSync(join(mediaRoot, "browser"), { recursive: true });
+  writeFileSync(join(mediaRoot, "browser", "shot.png"), PNG);
+  mkdirSync(join(mediaRoot, "meme-inbox"), { recursive: true });
+  writeFileSync(join(mediaRoot, "meme-inbox", "a.png"), PNG);
+  symlinkSync(join(mediaRoot, "meme-inbox", "a.png"), join(mediaRoot, "inbox-link.png"));
+  symlinkSync(join(mediaRoot, "browser"), join(mediaRoot, "bdir"));
+
+  const blocked = [
+    // 伪文件系统（大小写不敏感）
+    "/proc/self/environ",
+    "/PROC/self/environ",
+    "/sys/kernel/notes",
+    "/dev/null",
+    "/dev/urandom",
+    "/run/secrets/token",
+    "/RUN/SECRETS/t",
+    // 凭据与备份（无需真实存在）：.env* / config/auth.json* / *.bak*
+    ...[
+      ".env",
+      ".ENV",
+      ".env.bak",
+      ".env.local",
+      "config/auth.json",
+      "CONFIG/AUTH.JSON",
+      "config/auth.json.bak-20261114",
+      "config/.auth.json.tmp",
+      "fish.db.bak",
+      "var/fish.db.bak-20261114",
+      "Var/ClipProxyAPI/config.yaml",
+    ].map((rel) => join(REPO_ROOT, rel)),
+    AUTH_PATH,
+    `${AUTH_PATH}.bak-20261114`,
+    join(outside, ".env.production"),
+    join(outside, "nested", "config", "auth.json"),
+    // isBlockedRepoPath 基线
+    ...[
+      ".git/config",
+      "node_modules/x/index.js",
+      ".trash/x",
+      ".pi/x",
+      "var/cliproxyapi/config.yaml",
+      "var/browser-profiles/p/cookies",
+      "var/wechat/state.json",
+    ].map((rel) => join(REPO_ROOT, rel)),
+    // 跨群 DATA_HOME：非媒体根一律封禁（fish.db / chatlog / workspace），大小写不敏感
+    join(DATA_HOME, "fish.db"),
+    join(DATA_HOME, "Fish.DB"),
+    join(DATA_HOME, "chatlog", "2026-12-09.jsonl"),
+    join(DATA_HOME, "workspace", "other", "file.txt"),
+    // 符号链接：叶子与中间目录指向 .env / config/auth.json（realpath 侧封禁）
+    join(outside, "leaf-env.png"),
+    join(outside, "cfgdir", "auth.json"),
+    // 媒体根内的出口围栏目录：browser/（浏览器截屏）与 meme-inbox/（待收表情包），大小写不敏感，含符号链接
+    join(mediaRoot, "browser", "shot.png"),
+    join(mediaRoot, "Browser", "SHOT.PNG"),
+    join(mediaRoot, "meme-inbox", "a.png"),
+    join(mediaRoot, "MEME-INBOX", "a.png"),
+    join(mediaRoot, "inbox-link.png"),
+    join(mediaRoot, "bdir", "shot.png"),
+    BROWSER_MEDIA_ROOT,
+    join(BROWSER_MEDIA_ROOT, "shot.png"),
+  ];
+  for (const path of blocked) assert.equal(isBlockedImportPath(path, mediaRoot), true, `应封禁：${path}`);
+
+  const allowed = [
+    join(mediaRoot, "inbound", "cat.png"),
+    join(mediaRoot, "gen", "a.png"),
+    join(outside, "notes.txt"),
+    join(outside, "cfgdir", "readme.md"),
+  ];
+  for (const path of allowed) assert.equal(isBlockedImportPath(path, mediaRoot), false, `应放行：${path}`);
+  // mediaRoot 参数省略时回退 MEDIA_ROOT（其内放行）；显式传了别的媒体根时，MEDIA_ROOT 内的路径按跨群数据封禁
+  assert.equal(isBlockedImportPath(join(MEDIA_ROOT, "inbound", "cat.png")), false);
+  assert.equal(isBlockedImportPath(join(MEDIA_ROOT, "inbound", "cat.png"), mediaRoot), true);
+});
+
+test("sandbox_import：群友轮把 inbound 图片按原始字节导入沙盒，默认 dest 取 basename，显式 dest 与绝对路径可用", async (t) => {
+  const writes: SandboxWriteBinaryRequest[] = [];
+  const stub = makeStubClient({
+    writeBinary: async (req) => {
+      writes.push(req);
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
+  const absFile = join(tmpdir(), `yg-imp-abs-${process.pid}.png`);
+  writeFileSync(absFile, PNG);
+  t.after(() => rmSync(absFile, { force: true }));
+  // 稀疏文件：逻辑大小 16 MiB + 1，不占磁盘
+  writeFileSync(join(mediaRoot, "inbound", "sixteen.bin"), "");
+  truncateSync(join(mediaRoot, "inbound", "sixteen.bin"), 16 * 1024 * 1024 + 1);
+
+  const { toolResults } = await runToolTurn(fishPromise, faux, model, [
+    fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
+    fauxToolCall("sandbox_import", { source: "[图片 inbound/cat.png]" }),
+    fauxToolCall("sandbox_import", { source: "[图片#1 inbound/cat.png]" }),
+    fauxToolCall("sandbox_import", { source: "inbound/cat.png", dest: "images/input.png" }),
+    fauxToolCall("sandbox_import", { source: absFile }),
+    // 16 MiB + 1：宿主不再硬编码 16 MiB，原样交给 sidecar 按 maxImportBytes 裁定
+    fauxToolCall("sandbox_import", { source: "inbound/sixteen.bin" }),
+  ]);
+  const results = toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(results.length, 6);
+  for (const r of results.slice(0, 5)) {
+    assert.equal(r.isError, false, `应成功：${r.text}`);
+    assert.match(r.text, /已将外部文件导入沙盒：\S+（16 字节）/);
+    assert.ok(!r.text.includes(tmpdir()), "回执不得泄露宿主路径");
+  }
+  assert.deepEqual(
+    writes.map((w) => w.path),
+    ["cat.png", "cat.png", "cat.png", "images/input.png", basename(absFile), "sixteen.bin"],
+  );
+  for (const w of writes.slice(0, 5)) {
+    assert.ok(Buffer.isBuffer(w.data) && w.data.equals(PNG), "必须原样传入 PNG 字节（含 NUL）");
+  }
+  assert.equal(writes[5]!.data.byteLength, 16 * 1024 * 1024 + 1, "16 MiB + 1 应原样交给 sidecar 裁定");
+  assert.match(results[5]!.text, /sixteen\.bin（16777217 字节）/);
+  assert.equal(new Set(writes.map((w) => w.sessionId)).size, 1, "同一会话只对应一个沙盒 session");
+  assert.match(writes[0]!.sessionId, /^[a-f0-9]{32}$/);
+});
+
+test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号链接绕过，且绝不触达 writeBinary", async (t) => {
+  let writes = 0;
+  const stub = makeStubClient({
+    writeBinary: async () => {
+      writes += 1;
+      return { path: "leak.bin", bytes: 1 };
+    },
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+
+  // 真实数据文件（fish.db / chatlog/...）只做只读探测：测试前后状态必须一致，绝不写入或删除
+  const realFishDb = join(DATA_HOME, "fish.db");
+  const realChatlog = join(DATA_HOME, "chatlog");
+  const before = [dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)];
+
+  // 真实存在的敏感目标放在临时目录 / DATA_HOME 专用探针目录，再经 mediaRoot 内符号链接指过去
+  const secretHome = mkdtempSync(join(tmpdir(), "yg-imp-secret-"));
+  const dataProbe = plantDataHomeProbe(t);
+  sweepDataHomeIfEmpty(t);
+  t.after(() => {
+    rmSync(secretHome, { recursive: true, force: true });
+    assert.deepEqual([dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)], before, "测试不得改动真实数据文件");
+  });
+  writeFileSync(join(secretHome, ".env"), "MASTER_QQ=1\n");
+  mkdirSync(join(secretHome, "config"));
+  writeFileSync(join(secretHome, "config", "auth.json"), "{}");
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  mkdirSync(join(mediaRoot, "browser"), { recursive: true });
+  writeFileSync(join(mediaRoot, "browser", "shot.png"), PNG);
+  mkdirSync(join(mediaRoot, "meme-inbox"), { recursive: true });
+  writeFileSync(join(mediaRoot, "meme-inbox", "a.png"), PNG);
+  symlinkSync(join(secretHome, ".env"), join(mediaRoot, "inbound", "leaf-env.png"));
+  symlinkSync(join(secretHome, "config"), join(mediaRoot, "inbound", "cfgdir"));
+  symlinkSync(dataProbe.dir, join(mediaRoot, "inbound", "datadir"));
+  // 指向媒体根内围栏目录（browser/ 截屏、meme-inbox/ 待收）的叶子与中间目录符号链接
+  symlinkSync(join(mediaRoot, "meme-inbox", "a.png"), join(mediaRoot, "inbound", "inbox-link.png"));
+  symlinkSync(join(mediaRoot, "browser"), join(mediaRoot, "inbound", "bdir"));
+
+  const blockedSources = [
+    ".env",
+    ".ENV",
+    ".env.bak",
+    "config/auth.json",
+    "CONFIG/AUTH.JSON",
+    "config/auth.json.bak-20261114",
+    join(REPO_ROOT, ".env"),
+    AUTH_PATH,
+    `${AUTH_PATH}.bak-20261114`,
+    "var/cliproxyapi/config.yaml",
+    "Var/ClipProxyAPI/config.yaml",
+    "var/browser-profiles/p/cookies",
+    "var/wechat/state.json",
+    "/proc/self/environ",
+    "/sys/kernel/notes",
+    "/dev/null",
+    "/run/secrets/token",
+    // 跨群 DATA_HOME 文件：仓库根相对（var/...）与绝对路径都按词法封禁，不依赖文件是否存在
+    "var/fish.db",
+    "var/chatlog/2026-12-09.jsonl",
+    "var/workspace/other/file.txt",
+    join(DATA_HOME, "fish.db"),
+    join(DATA_HOME, "chatlog", "2026-12-09.jsonl"),
+    join(DATA_HOME, "workspace", "other", "file.txt"),
+    // 媒体根内的出口围栏目录：browser/ 截屏与 meme-inbox/ 待收不得经沙盒洗白绕过 say_media / look 的围栏
+    "browser/shot.png",
+    "Browser/shot.png",
+    "meme-inbox/a.png",
+    "MEME-INBOX/a.png",
+    join(mediaRoot, "browser", "shot.png"),
+    join(mediaRoot, "meme-inbox", "a.png"),
+    BROWSER_MEDIA_ROOT,
+    // 符号链接：叶子 → .env / meme-inbox；中间目录 → config/、DATA_HOME 探针、browser/
+    "inbound/leaf-env.png",
+    "inbound/inbox-link.png",
+    "inbound/cfgdir/auth.json",
+    "inbound/datadir/probe.txt",
+    "inbound/bdir/shot.png",
+  ];
+  // AGENT_MAX_TURNS=16：分批（每批 9 个调用同住一条 assistant 消息）；期望一致，批内顺序无关
+  const batches: Array<ReturnType<typeof fauxToolCall>[]> = [];
+  for (let i = 0; i < blockedSources.length; i += 9) {
+    batches.push(blockedSources.slice(i, i + 9).map((source) => fauxToolCall("sandbox_import", { source })));
+  }
+  const { toolResults } = await runToolTurns(fishPromise, faux, model, batches);
+  const results = toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(results.length, blockedSources.length);
+  assert.deepEqual(
+    results.filter((r) => !r.isError || !/不允许导入/.test(r.text)),
+    [],
+    "所有敏感来源都必须以 blocked 文案拒绝",
+  );
+  for (const r of results) {
+    assert.ok(!r.text.includes(secretHome) && !r.text.includes(DATA_HOME), `封禁回执不得回显宿主路径：${r.text}`);
+  }
+  assert.equal(writes, 0, "被封禁的导入绝不能触达 writeBinary");
+
+  // 裸写真实数据文件名（fish.db / chatlog/...）：绝不为了测试去创建它；存在则必须按封禁回执（只读探测），不存在则按「不存在」
+  const bareWrites = writes;
+  const bareNames = ["fish.db", "chatlog/2026-12-09.jsonl"];
+  const bareBatches: Array<ReturnType<typeof fauxToolCall>[]> = [];
+  for (let i = 0; i < bareNames.length; i += 9) {
+    bareBatches.push(bareNames.slice(i, i + 9).map((source) => fauxToolCall("sandbox_import", { source })));
+  }
+  const second = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const bare = await runToolTurns(second.fishPromise, second.faux, second.model, bareBatches);
+  const bareResults = bare.toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(bareResults.length, bareNames.length);
+  for (const [i, r] of bareResults.entries()) {
+    assert.equal(r.isError, true, `${bareNames[i]} 不应被导入`);
+    if (lexicallyExists(join(DATA_HOME, bareNames[i]!))) {
+      assert.match(r.text, /不允许导入/, `真实存在的 ${bareNames[i]} 裸名应按封禁回执：${r.text}`);
+    } else {
+      assert.match(r.text, /不存在/, `不存在的 ${bareNames[i]} 裸名应按不存在回执：${r.text}`);
+    }
+  }
+  assert.equal(writes, bareWrites, "裸名探测不得触达 writeBinary");
+});
+
+test("sandbox_import 区分 missing / not_file / too_big 与非法 source、dest", async (t) => {
+  const stub = makeStubClient();
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  mkdirSync(join(mediaRoot, "inbound", "dir.png"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
+  // 稀疏文件（不占磁盘）：16 MiB + 1 不再触发宿主硬上限（单文件上限以 sidecar 的 maxImportBytes 为唯一事实源），
+  // 超过宿主安全封顶 64 MiB（与 policy.ts 的 maxWorkspaceBytes 硬上限对齐）才判过大
+  writeFileSync(join(mediaRoot, "inbound", "sixteen.bin"), "");
+  truncateSync(join(mediaRoot, "inbound", "sixteen.bin"), 16 * 1024 * 1024 + 1);
+  writeFileSync(join(mediaRoot, "inbound", "huge.bin"), "");
+  truncateSync(join(mediaRoot, "inbound", "huge.bin"), SANDBOX_MAX_TRANSFER_BYTES + 1);
+  assert.equal(SANDBOX_MAX_TRANSFER_BYTES, 64 * 1024 * 1024, "宿主安全封顶必须与 policy.ts 的 maxWorkspaceBytes 硬上限对齐");
+
+  const cases: Array<[Record<string, string>, RegExp]> = [
+    [{ source: "inbound/nope.png" }, /不存在/],
+    [{ source: join(mediaRoot, "inbound", "nope.png") }, /不存在/],
+    [{ source: "inbound/dir.png" }, /不是普通文件/],
+    [{ source: "inbound/huge.bin" }, /过大/],
+    [{ source: "   " }, /source/],
+    [{ source: "inbound/cat.png", dest: "" }, /dest/],
+    [{ source: "inbound/cat.png", dest: ".hidden.png" }, /dest/],
+    [{ source: "inbound/cat.png", dest: "a/../escape.png" }, /dest/],
+    [{ source: "inbound/cat.png", dest: "images/" }, /dest/],
+    [{ source: "inbound/cat.png", dest: "./a.png" }, /dest/],
+    [{ source: "inbound/cat.png", dest: "images/./a.png" }, /dest/],
+    [{ source: "inbound/cat.png", dest: "images/.hidden.png" }, /dest/],
+    [{ source: "inbound/cat.png", dest: join(mediaRoot, "abs.png") }, /dest/],
+  ];
+  const { toolResults } = await runToolTurn(
+    fishPromise,
+    faux,
+    model,
+    cases.map(([args]) => fauxToolCall("sandbox_import", args)),
+  );
+  const results = toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(results.length, cases.length);
+  for (const [i, r] of results.entries()) {
+    assert.equal(r.isError, true, `用例 ${JSON.stringify(cases[i]?.[0])} 应报错：${r.text}`);
+    assert.match(r.text, cases[i]![1], `用例 ${JSON.stringify(cases[i]?.[0])} 文案不符：${r.text}`);
+    assert.ok(!r.text.includes(mediaRoot), "错误回执不得回显宿主路径");
+  }
+});
+
+test("sandbox_import 沙盒不可用报 unavailable；sidecar 413 payload_too_large 归为 too_big，其它失败归为 failed", async (t) => {
+  // 未注入 sandboxClient 也未配置 sandboxUrl
+  const noClient = makeBoot(t, { master: "10001", triggerUserId: 99999 });
+  mkdirSync(join(noClient.mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(noClient.mediaRoot, "inbound", "cat.png"), PNG);
+  const unavailable = await runToolTurn(noClient.fishPromise, noClient.faux, noClient.model, [
+    fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
+  ]);
+  const unavailableResult = unavailable.toolResults.find((r) => r.toolName === "sandbox_import");
+  assert.ok(unavailableResult);
+  assert.equal(unavailableResult.isError, true);
+  assert.match(unavailableResult.text, /沙盒服务当前不可用/);
+
+  let calls = 0;
+  const stub = makeStubClient({
+    writeBinary: async () => {
+      calls += 1;
+      if (calls === 1) throw new SandboxClientError("unavailable", "down");
+      if (calls === 2) {
+        return Promise.reject(new SandboxClientError("bad_request", "单文件大小超过上限", { status: 413, remoteCode: "payload_too_large" }));
+      }
+      throw new SandboxClientError("http_error", "boom /hosts/secret", { status: 500 });
+    },
+  });
+  const wired = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  mkdirSync(join(wired.mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(wired.mediaRoot, "inbound", "cat.png"), PNG);
+  const { toolResults } = await runToolTurn(wired.fishPromise, wired.faux, wired.model, [
+    fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
+    fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
+    fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
+  ]);
+  const results = toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(results.length, 3);
+  assert.deepEqual(
+    results.map((r) => r.isError),
+    [true, true, true],
+  );
+  assert.match(results[0]!.text, /沙盒服务当前不可用/);
+  assert.match(results[1]!.text, /过大/);
+  assert.match(results[2]!.text, /导入沙盒文件失败（boom \/hosts\/secret）/);
+  assert.equal(calls, 3);
+});
+
+test("sandbox_import 与其它沙盒 fs 工具共享每轮 20 次额度，被拒不占位", async (t) => {
+  let imports = 0;
+  const stub = makeStubClient({
+    writeBinary: async (req) => {
+      imports += 1;
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  writeFileSync(join(mediaRoot, "cat.png"), PNG);
+
+  const nineteenWrites = Array.from({ length: 19 }, (_, i) => fauxToolCall("sandbox_write", { path: `f${i}.txt`, content: "x" }));
+  const { toolResults } = await runToolTurns(fishPromise, faux, model, [
+    nineteenWrites,
+    [fauxToolCall("sandbox_import", { source: "cat.png" })],
+    [fauxToolCall("sandbox_import", { source: "cat.png" })],
+    [fauxToolCall("sandbox_export", { path: "out.png" })],
+  ]);
+  const writes = toolResults.filter((r) => r.toolName === "sandbox_write");
+  assert.equal(writes.length, 19);
+  assert.ok(writes.every((r) => !r.isError));
+  const results = toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(results.length, 2);
+  assert.equal(results[0]?.isError, false, `第 20 次 fs 操作应成功：${results[0]?.text}`);
+  assert.equal(results[1]?.isError, true, "第 21 次 fs 操作应被轮内上限拒绝");
+  assert.match(results[1]!.text, /次数已达上限/);
+  assert.equal(imports, 1, "被轮内上限拒绝的导入不得触达 writeBinary");
+  // sandbox_export 与 import / write / read 共用同一 fs 额度：额度已满时同样被拒，且不触达 readBinary
+  const exportResult = toolResults.find((r) => r.toolName === "sandbox_export");
+  assert.ok(exportResult);
+  assert.equal(exportResult.isError, true, "额度已满时 sandbox_export 应被轮内上限拒绝");
+  assert.match(exportResult.text, /次数已达上限/);
+});
+
+// ---------------------------------------------------------------------------
+// sandbox_export
+// ---------------------------------------------------------------------------
+
+/** 从导出回执里取出 `sandbox/<filename>` 相对路径。 */
+function exportedRef(text: string): string {
+  const match = /：(sandbox\/\S+)（\d+ 字节）/.exec(text);
+  assert.ok(match, `回执应包含 sandbox/ 相对路径与字节数：${text}`);
+  return match[1]!;
+}
+
+test("sandbox_export：把沙盒文件按原始字节原子写到 <mediaRoot>/sandbox/<ts>-<rand6>-<name>，回执含相对路径与字节数", async (t) => {
+  const reads: SandboxReadBinaryRequest[] = [];
+  const big = Buffer.concat([PNG, Buffer.alloc(64 * 1024, 7)]);
+  const stub = makeStubClient({
+    readBinary: async (req) => {
+      reads.push(req);
+      return { path: req.path, data: big, bytes: big.byteLength };
+    },
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+
+  const { toolResults } = await runToolTurn(fishPromise, faux, model, [
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+    fauxToolCall("sandbox_export", { path: "charts/plot.png", name: "result.png" }),
+  ]);
+  const results = toolResults.filter((r) => r.toolName === "sandbox_export");
+  assert.equal(results.length, 2);
+  for (const r of results) assert.equal(r.isError, false, `应成功：${r.text}`);
+
+  // 默认 name 取 basename；显式 name 作为后缀；文件名 = 13 位毫秒时间戳-6 位十六进制随机-安全名
+  assert.match(
+    results[0]!.text,
+    /^已将沙盒文件导出至媒体目录：sandbox\/\d{13}-[0-9a-f]{6}-plot\.png（65552 字节），可供 say_media 或 look 使用$/,
+  );
+  assert.match(results[1]!.text, /：sandbox\/\d{13}-[0-9a-f]{6}-result\.png（65552 字节），可供 say_media 或 look 使用$/);
+  for (const r of results) assert.ok(!r.text.includes(mediaRoot), "回执只给媒体根相对路径，不回显宿主路径");
+
+  assert.deepEqual(
+    reads.map((r) => r.path),
+    ["charts/plot.png", "charts/plot.png"],
+  );
+  assert.equal(new Set(reads.map((r) => r.sessionId)).size, 1, "同一会话只对应一个沙盒 session");
+
+  // 落盘字节一致、无临时文件残留、文件名不撞车
+  const files = readdirSync(join(mediaRoot, "sandbox")).sort();
+  assert.equal(files.length, 2);
+  assert.ok(files[0]!.endsWith("-plot.png") && files[1]!.endsWith("-result.png"), files.join(","));
+  assert.notEqual(files[0], files[1]);
+  for (const file of files) {
+    assert.match(file, /^\d{13}-[0-9a-f]{6}-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/);
+    assert.ok(readFileSync(join(mediaRoot, "sandbox", file)).equals(big), `${file} 应与沙盒内字节一致`);
+  }
+
+  // 导出路径可直接交给 say_media / look：不在 meme-inbox/ 或 browser/ 围栏内，且通过出口媒体校验
+  for (const r of results) {
+    const ref = exportedRef(r.text);
+    assert.equal(inMemeInbox(mediaRoot, ref), false);
+    assert.equal(inBrowserMedia(mediaRoot, ref), false);
+    assert.equal(validateMedia(ref, { ...DEFAULT_LIMITS, mediaRoot }), null);
+  }
+});
+
+test("sandbox_export 非法 path / name 在触达 readBinary 之前拒绝", async (t) => {
+  let reads = 0;
+  const stub = makeStubClient({
+    readBinary: async (req) => {
+      reads += 1;
+      return { path: req.path, data: PNG, bytes: PNG.byteLength };
+    },
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+
+  const cases: Array<[Record<string, string>, RegExp]> = [
+    [{ path: "" }, /path/],
+    [{ path: "   " }, /path/],
+    [{ path: "charts/plot.png", name: "a/b.png" }, /name/],
+    [{ path: "charts/plot.png", name: "../escape.png" }, /name/],
+    [{ path: "charts/plot.png", name: ".hidden.png" }, /name/],
+    [{ path: "charts/plot.png", name: "bad\u0000name.png" }, /name/],
+    [{ path: "charts/plot.png", name: "bad name.png" }, /name/],
+    [{ path: "charts/plot.png", name: "bad\nname.png" }, /name/],
+    [{ path: "charts/plot.png", name: `${"x".repeat(97)}.png` }, /name/],
+    [{ path: "charts/plot.png", name: "" }, /name/],
+    // 默认名取 basename：点开头的隐藏名同样拒绝
+    [{ path: "charts/.hidden.png" }, /name/],
+    [{ path: "charts/" }, /path/],
+  ];
+  const { toolResults } = await runToolTurn(
+    fishPromise,
+    faux,
+    model,
+    cases.map(([args]) => fauxToolCall("sandbox_export", args)),
+  );
+  const results = toolResults.filter((r) => r.toolName === "sandbox_export");
+  assert.equal(results.length, cases.length);
+  for (const [i, r] of results.entries()) {
+    assert.equal(r.isError, true, `用例 ${JSON.stringify(cases[i]?.[0])} 应报错：${r.text}`);
+    assert.match(r.text, cases[i]![1], `用例 ${JSON.stringify(cases[i]?.[0])} 文案不符：${r.text}`);
+  }
+  assert.equal(reads, 0, "参数校验失败不得触达 readBinary");
+  assert.equal(existsSync(join(mediaRoot, "sandbox")), false, "参数校验失败不得创建导出目录");
+});
+
+test("sandbox_export 沙盒不可用报 unavailable；sidecar not_found / quota_exceeded 归为 failed；超单文件上限的数据不落盘", async (t) => {
+  // 未注入 sandboxClient 也未配置 sandboxUrl
+  const noClient = makeBoot(t, { master: "10001", triggerUserId: 99999 });
+  const unavailable = await runToolTurn(noClient.fishPromise, noClient.faux, noClient.model, [
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+  ]);
+  const unavailableResult = unavailable.toolResults.find((r) => r.toolName === "sandbox_export");
+  assert.ok(unavailableResult);
+  assert.equal(unavailableResult.isError, true);
+  assert.match(unavailableResult.text, /沙盒服务当前不可用/);
+
+  let calls = 0;
+  const oversized = Buffer.alloc(SANDBOX_MAX_TRANSFER_BYTES + 1, 1);
+  const stub = makeStubClient({
+    readBinary: async (req) => {
+      calls += 1;
+      if (calls === 1) {
+        throw new SandboxClientError("bad_request", "文件不存在：charts/plot.png", { status: 400, remoteCode: "not_found" });
+      }
+      if (calls === 2) {
+        throw new SandboxClientError("bad_request", "文件过大，超出二进制读取上限（16777216 字节）", {
+          status: 400,
+          remoteCode: "quota_exceeded",
+        });
+      }
+      return { path: req.path, data: oversized, bytes: oversized.byteLength };
+    },
+  });
+  const wired = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { toolResults } = await runToolTurn(wired.fishPromise, wired.faux, wired.model, [
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+  ]);
+  const results = toolResults.filter((r) => r.toolName === "sandbox_export");
+  assert.equal(results.length, 3);
+  assert.deepEqual(
+    results.map((r) => r.isError),
+    [true, true, true],
+  );
+  assert.match(results[0]!.text, /导出沙盒文件失败（文件不存在：charts\/plot\.png）/);
+  assert.match(results[1]!.text, /导出沙盒文件失败（文件过大，超出二进制读取上限（16777216 字节））/);
+  assert.match(results[2]!.text, /过大/);
+  assert.equal(calls, 3);
+  assert.equal(existsSync(join(wired.mediaRoot, "sandbox")), false, "失败路径不得留下导出目录或半成品文件");
+});
+
+test("sandbox_export：宿主不再硬编码 16 MiB，16 MiB + 1 的导出原样落盘（单文件上限以 sidecar maxImportBytes 为唯一事实源）", async (t) => {
+  const big = Buffer.concat([PNG, Buffer.alloc(16 * 1024 * 1024 + 1 - PNG.byteLength, 9)]);
+  const stub = makeStubClient({
+    readBinary: async (req) => ({ path: req.path, data: big, bytes: big.byteLength }),
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { toolResults } = await runToolTurn(fishPromise, faux, model, [
+    fauxToolCall("sandbox_export", { path: "out.bin", name: "big.bin" }),
+  ]);
+  const result = toolResults.find((r) => r.toolName === "sandbox_export");
+  assert.ok(result);
+  assert.equal(result.isError, false, result.text);
+  assert.match(result.text, /sandbox\/\d{13}-[0-9a-f]{6}-big\.bin（16777217 字节）/);
+  const ref = exportedRef(result.text);
+  assert.equal(readFileSync(join(mediaRoot, ref)).byteLength, big.byteLength);
+});
+
+test("isBlockedImportPathWithRoots：数据根 / 仓库根含符号链接时，按真实路径传入同样被封（根侧解算 realpath）", (t) => {
+  const realHome = mkdtempSync(join(tmpdir(), "yg-imp-realhome-"));
+  const realRepo = mkdtempSync(join(tmpdir(), "yg-imp-realrepo-"));
+  const linkHome = join(tmpdir(), `yg-imp-linkhome-${process.pid}`);
+  const linkRepo = join(tmpdir(), `yg-imp-linkrepo-${process.pid}`);
+  symlinkSync(realHome, linkHome);
+  symlinkSync(realRepo, linkRepo);
+  t.after(() => {
+    for (const dir of [realHome, realRepo]) rmSync(dir, { recursive: true, force: true });
+    rmSync(linkHome, { force: true });
+    rmSync(linkRepo, { force: true });
+  });
+  mkdirSync(join(realHome, "media", "inbound"), { recursive: true });
+  writeFileSync(join(realHome, "media", "inbound", "cat.png"), PNG);
+  writeFileSync(join(realRepo, ".env"), "X=1\n");
+  const roots: ImportPathRoots = {
+    repoRoot: linkRepo,
+    dataHomes: [linkHome],
+    authPath: join(linkRepo, "config", "auth.json"),
+    mediaRoot: join(linkHome, "media"),
+    fencedMediaDirs: [join(linkHome, "media", "browser"), join(linkHome, "media", "meme-inbox")],
+  };
+
+  // 词法侧（经符号链接写法）
+  const lexicalBlocked = [
+    join(linkHome, "fish.db"),
+    join(linkHome, "chatlog", "2026-12-09.jsonl"),
+    join(linkRepo, ".env"),
+    join(linkRepo, "config", "auth.json"),
+    join(linkRepo, "config", "auth.json.bak-1"),
+    join(linkRepo, "var", "cliproxyapi", "config.yaml"),
+    join(linkHome, "media", "meme-inbox", "a.png"),
+    join(linkHome, "media", "browser", "shot.png"),
+  ];
+  // 真实路径侧（曾经的绕过：直接给解掉符号链接后的真实路径）
+  const realBlocked = [
+    join(realHome, "fish.db"),
+    join(realHome, "chatlog", "2026-12-09.jsonl"),
+    join(realHome, "Fish.DB"),
+    join(realRepo, ".env"),
+    join(realRepo, "config", "auth.json"),
+    join(realRepo, "config", "auth.json.bak-1"),
+    join(realRepo, "var", "cliproxyapi", "config.yaml"),
+    join(realRepo, ".git", "config"),
+    join(realHome, "media", "meme-inbox", "a.png"),
+    join(realHome, "media", "browser", "shot.png"),
+  ];
+  for (const path of [...lexicalBlocked, ...realBlocked]) {
+    assert.equal(isBlockedImportPathWithRoots(path, roots), true, `应封禁：${path}`);
+  }
+  // 媒体根（含真实路径写法）仍放行
+  for (const path of [join(linkHome, "media", "inbound", "cat.png"), join(realHome, "media", "inbound", "cat.png")]) {
+    assert.equal(isBlockedImportPathWithRoots(path, roots), false, `应放行：${path}`);
+  }
+});
+
+test("isValidImportDest 拒绝末尾斜杠、. 与 .. 分段、任意嵌套层的隐藏段、绝对路径、反斜杠与 NUL", () => {
+  for (const bad of [
+    "",
+    "images/",
+    "images//",
+    "./a.png",
+    "a/./b.png",
+    "a/../b.png",
+    "..",
+    ".",
+    ".hidden.png",
+    "images/.hidden.png",
+    "images/.git/config",
+    "/abs.png",
+    "a\\b.png",
+    "a\0b.png",
+    " ",
+  ]) {
+    assert.equal(isValidImportDest(bad), false, `应拒绝：${JSON.stringify(bad)}`);
+  }
+  for (const ok of ["cat.png", "images/input.png", "a.b/c-d_e.png", "图片.png", "deep/nested/dir/file.bin"]) {
+    assert.equal(isValidImportDest(ok), true, `应放行：${JSON.stringify(ok)}`);
+  }
+});
+
+test("探针只落在 DATA_HOME 的专用随机目录且以排他方式创建，真实数据文件（fish.db / chatlog）前后状态不变", (t) => {
+  const realFishDb = join(DATA_HOME, "fish.db");
+  const realChatlog = join(DATA_HOME, "chatlog");
+  const before = [dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)];
+  const probe = plantDataHomeProbe(t);
+  assert.match(probe.file, /\/\.yg-import-probe-\d+-[0-9a-f]{6}\/probe\.txt$/);
+  assert.equal(dirnameSync(probe.file), probe.dir);
+  assert.equal(dirnameSync(probe.dir), DATA_HOME);
+  assert.ok(existsSync(probe.file));
+  assert.deepEqual([dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)], before, "放置探针不得改动真实数据文件");
+  // 再次放置：随机目录不同，互不覆盖
+  const probe2 = plantDataHomeProbe(t);
+  assert.notEqual(probe.dir, probe2.dir);
+  assert.ok(existsSync(probe2.file));
+  // 全部探针注册完之后再回收空的 DATA_HOME（非递归，非空即保留）
+  sweepDataHomeIfEmpty(t);
+  assert.deepEqual([dataHomeFileState(realFishDb), dataHomeFileState(realChatlog)], before, "放置探针不得改动真实数据文件");
 });

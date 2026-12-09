@@ -17,9 +17,12 @@ import {
 } from "./policy.ts";
 import { SandboxFsError, WorkspaceManager } from "./workspace.ts";
 import {
+  resolveMaxImportBytes,
   sandboxEditFile,
   sandboxGrepFiles,
+  sandboxReadBinaryFile,
   sandboxReadFile,
+  sandboxWriteBinaryFile,
   sandboxWriteFile,
 } from "./fs-ops.ts";
 import { execInSandbox } from "./runner.ts";
@@ -52,46 +55,126 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+type BodyListeners = { data: (chunk: Buffer) => void; end: () => void; error: (err: Error) => void };
+
+/**
+ * 放弃一个已判超限的请求体：清空已累计的分块、解绑监听并把流切回流动模式排空，
+ * 连接由响应侧的 Connection: close 收口——被拒绝的慢速上传不得继续占着内存与在途槽位。
+ */
+function abandonBody(req: IncomingMessage, listeners: BodyListeners): void {
+  req.removeListener("data", listeners.data);
+  req.removeListener("end", listeners.end);
+  req.removeListener("error", listeners.error);
+  req.resume();
+}
+
+/** Content-Length 预检：声明值已超限就不等 body，立即按超限处理（返回 true 表示已拒绝）。 */
+function declaredTooLarge(req: IncomingMessage, maxBytes: number): boolean {
+  const declared = Number(req.headers["content-length"]);
+  return Number.isFinite(declared) && declared > maxBytes;
+}
+
 async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Record<string, unknown>> {
   return await new Promise<Record<string, unknown>>((resolveBody, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
 
-    req.on("data", (chunk: Buffer) => {
-      if (settled) return;
-      total += chunk.byteLength;
-      if (total > maxBytes) {
+    const listeners: BodyListeners = {
+      data: (chunk) => {
+        if (settled) return;
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          settled = true;
+          chunks.length = 0;
+          abandonBody(req, listeners);
+          reject(new BodyTooLargeError());
+          return;
+        }
+        chunks.push(chunk);
+      },
+      end: () => {
+        if (settled) return;
         settled = true;
-        reject(new BodyTooLargeError());
-        return;
-      }
-      chunks.push(chunk);
-    });
+        const text = Buffer.concat(chunks).toString("utf8");
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          reject(new BadJsonError("请求体不是合法 JSON"));
+          return;
+        }
+        if (!isPlainObject(parsed)) {
+          reject(new BadJsonError("请求体必须是 JSON 对象"));
+          return;
+        }
+        resolveBody(parsed);
+      },
+      error: (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      },
+    };
+    req.on("data", listeners.data);
+    req.on("end", listeners.end);
+    req.on("error", listeners.error);
 
-    req.on("end", () => {
-      if (settled) return;
+    if (declaredTooLarge(req, maxBytes)) {
       settled = true;
-      const text = Buffer.concat(chunks).toString("utf8");
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        reject(new BadJsonError("请求体不是合法 JSON"));
-        return;
-      }
-      if (!isPlainObject(parsed)) {
-        reject(new BadJsonError("请求体必须是 JSON 对象"));
-        return;
-      }
-      resolveBody(parsed);
-    });
+      chunks.length = 0;
+      abandonBody(req, listeners);
+      reject(new BodyTooLargeError());
+    }
+  });
+}
 
-    req.on("error", (err) => {
-      if (settled) return;
+/**
+ * 读取原生二进制请求体（application/octet-stream）：
+ *   • 先按 Content-Length 预检，超限立即以 413 拒绝，不等客户端传完；
+ *   • 再按块累计封顶，chunked 传输同样受 maxBytes 约束；
+ *   • 一旦超限立即丢弃已累计分块、解绑监听并排空，配合 413 的 Connection: close 收口连接。
+ */
+function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  return new Promise<Buffer>((resolveBody, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    const listeners: BodyListeners = {
+      data: (chunk) => {
+        if (settled) return;
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          settled = true;
+          chunks.length = 0;
+          abandonBody(req, listeners);
+          reject(new BodyTooLargeError());
+          return;
+        }
+        chunks.push(chunk);
+      },
+      end: () => {
+        if (settled) return;
+        settled = true;
+        resolveBody(Buffer.concat(chunks, total));
+      },
+      error: (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      },
+    };
+    req.on("data", listeners.data);
+    req.on("end", listeners.end);
+    req.on("error", listeners.error);
+
+    if (declaredTooLarge(req, maxBytes)) {
       settled = true;
-      reject(err);
-    });
+      chunks.length = 0;
+      abandonBody(req, listeners);
+      reject(new BodyTooLargeError());
+    }
   });
 }
 
@@ -140,7 +223,10 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
   const localIps = allowLocalOrigin ? undefined : collectLocalAddresses();
   const manager = new WorkspaceManager({ workRoot, limits: policy.limits, isolateUid });
   const maxBodyBytes = Math.max(policy.limits.maxScriptBytes * 2, 131_072);
+  const maxImportBytes = resolveMaxImportBytes(policy.limits);
   let inFlightExec = 0;
+  // 二进制流端点独立的在途闸：读 body 之前先占槽，防慢速大体积上传绕过并发限制堆积内存
+  let inFlightBinary = 0;
 
   const cleanupTimer = setInterval(() => {
     try {
@@ -185,7 +271,9 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
           pathname === "/fs/read" ||
           pathname === "/fs/write" ||
           pathname === "/fs/edit" ||
-          pathname === "/fs/grep"
+          pathname === "/fs/grep" ||
+          pathname === "/fs/write-binary" ||
+          pathname === "/fs/read-binary"
         ) {
           sendJson(res, 405, { error: "method_not_allowed" });
         } else {
@@ -324,9 +412,65 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
         return;
       }
 
+      // 原生二进制写入：sessionId/path 走 query，body 为原始字节（不经 JSON/base64 膨胀）
+      if (pathname === "/fs/write-binary") {
+        const sessionId = validateSessionId(url.searchParams.get("sessionId"));
+        const path = url.searchParams.get("path");
+        if (path === null || path.trim().length === 0) {
+          sendJson(res, 400, { error: "bad_path", message: "path 不能为空" });
+          return;
+        }
+        if (inFlightBinary >= policy.limits.maxConcurrent) {
+          sendJson(res, 429, { error: "sandbox_busy" });
+          return;
+        }
+        inFlightBinary += 1;
+        try {
+          const data = await readBinaryBody(req, maxImportBytes);
+          const ws = manager.ensureSession(sessionId);
+          const result = sandboxWriteBinaryFile(ws, { path, data }, policy.limits, manager);
+          sendJson(res, 200, result);
+        } finally {
+          inFlightBinary = Math.max(0, inFlightBinary - 1);
+        }
+        return;
+      }
+
+      // 原生二进制读取：响应体为原始字节，路径与字节数经 x-sandbox-path / x-sandbox-bytes 响应头回传
+      if (pathname === "/fs/read-binary") {
+        const body = await readJsonBody(req, maxBodyBytes);
+        const sessionId = validateSessionId(body["sessionId"]);
+        if (typeof body["path"] !== "string" || body["path"].trim().length === 0) {
+          sendJson(res, 400, { error: "bad_path", message: "path 必须是非空字符串" });
+          return;
+        }
+        if (inFlightBinary >= policy.limits.maxConcurrent) {
+          sendJson(res, 429, { error: "sandbox_busy" });
+          return;
+        }
+        inFlightBinary += 1;
+        try {
+          const ws = manager.ensureSession(sessionId);
+          const result = sandboxReadBinaryFile(ws.dir, { path: body["path"] }, policy.limits);
+          res.writeHead(200, {
+            "content-type": "application/octet-stream",
+            "content-length": result.bytes,
+            "x-sandbox-path": encodeURIComponent(result.path),
+            "x-sandbox-bytes": String(result.bytes),
+          });
+          res.end(result.data);
+        } finally {
+          inFlightBinary = Math.max(0, inFlightBinary - 1);
+        }
+        return;
+      }
+
       sendJson(res, 404, { error: "not_found" });
     } catch (err) {
       if (err instanceof BodyTooLargeError) {
+        // 被拒绝的超限上传不再复用这条连接：响应后即关闭，客户端残余的上传数据随之丢弃
+        //（仍在流式上传的客户端可能在拿到 413 前就被重置连接——拒绝本身不依赖它读到响应）
+        res.setHeader("connection", "close");
         sendJson(res, 413, { error: "payload_too_large", message: err.message });
         return;
       }

@@ -135,7 +135,17 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       model: mainModel,
       thinkingLevel: resolveThinking(fishConfig().config.thinking, modelSelection.main),
       toolTimeoutSeconds: fishConfig().config.toolTimeoutSeconds,
-      toolTimeoutOverrides: { say_voice: 250, video: 90, draw: 1800, qwen_draw: 600, wan_gif: 1200, browser: 420 },
+      // sandbox_import / sandbox_export 走原生二进制流（HTTP 超时 45s），给到 60s 以容纳读盘与传输
+      toolTimeoutOverrides: {
+        say_voice: 250,
+        video: 90,
+        draw: 1800,
+        qwen_draw: 600,
+        wan_gif: 1200,
+        browser: 420,
+        sandbox_import: 60,
+        sandbox_export: 60,
+      },
       memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
       ...(memeEmbedder ? { memeEmbedder } : {}),
       ...(memoryEmbedder ? { memoryEmbedder } : {}),
