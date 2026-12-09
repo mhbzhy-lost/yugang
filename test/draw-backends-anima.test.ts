@@ -820,7 +820,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、尾部注入正�
   const pos = String(single.graph["7"]?.inputs.text);
   const neg = String(single.graph["8"]?.inputs.text);
   assert.ok(pos.startsWith("1girl, solo, beach, white bikini,"), "v3.0 正向主体应位于头部（0 头部质量词）");
-  assert.ok(pos.endsWith(", masterpiece, best quality, amazing quality, absurdres, highres, new, newest, athletic"));
+  assert.ok(pos.endsWith(", masterpiece, best quality, amazing quality, absurdres, highres, athletic"));
   assert.ok(!pos.includes("film grain"), "v3.0 single 不得注入 film grain");
   assert.equal(
     neg,
