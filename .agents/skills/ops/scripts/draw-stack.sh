@@ -1,6 +1,6 @@
 #!/bin/bash
 # 远程管理 Native Ubuntu (ubuntu-5090d) 上的鱼缸画图共存栈：ComfyUI (--highvram) + Magnitude (Qwen4)。
-# 启动顺序硬约束：1) 清场所有占显存进程 -> 2) 启动并 1 步预热 ComfyUI 占住 ~9.3 GB 真实权重 -> 3) 再加载 Magnitude。
+# 启动顺序硬约束：1) 清场所有占显存进程 -> 2) 启动并 1 步全分辨率预热 ComfyUI 占住 ~14-15 GB 真实峰值缓存池 -> 3) 再加载 Magnitude。
 # 若先开 Magnitude，它会看到 31 GB 空卡直接吃满 30.4 GB，导致 ComfyUI 首图 OOM。
 set -euo pipefail
 
@@ -79,7 +79,7 @@ case "$CMD" in
       sleep 2
       nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv,noheader
 
-      echo '[2/3] Starting ComfyUI (--highvram) and running 1-step VRAM warmup...'
+      echo '[2/3] Starting ComfyUI (--highvram) and running 1-step full-res (1248x1664 + 1.4x) VRAM warmup...'
       nohup ~/comfyui/.venv/bin/python ~/comfyui/ComfyUI/main.py --listen 0.0.0.0 --port 8188 --highvram > ~/comfyui/comfyui.log 2>&1 &
       echo \$! > ~/comfyui/comfyui.pid
       for i in \$(seq 1 30); do
@@ -92,16 +92,24 @@ case "$CMD" in
 
       WARMUP_UNET='$WARMUP_UNET' python3 - << 'PYEOF'
 import json, os, time, urllib.request
+# 1-step Stage 1 (1248x1664) + 1.4x upscale + 1-step Stage 2a + VAEDecode:
+# warms ComfyUI's PyTorch CUDA caching allocator to its true ~14-15 GB peak pool.
 wf = {
   '1': {'class_type': 'UNETLoader', 'inputs': {'unet_name': os.environ['WARMUP_UNET'], 'weight_dtype': 'default'}},
   '2': {'class_type': 'CLIPLoader', 'inputs': {'clip_name': 'qwen_3_06b_base.safetensors', 'type': 'stable_diffusion', 'device': 'default'}},
   '3': {'class_type': 'VAELoader', 'inputs': {'vae_name': 'qwen_image_vae.safetensors'}},
   '4': {'class_type': 'CLIPTextEncode', 'inputs': {'text': '1girl', 'clip': ['2', 0]}},
   '5': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'bad', 'clip': ['2', 0]}},
-  '6': {'class_type': 'EmptySD3LatentImage', 'inputs': {'width': 512, 'height': 512, 'batch_size': 1}},
+  '6': {'class_type': 'EmptySD3LatentImage', 'inputs': {'width': 1248, 'height': 1664, 'batch_size': 1}},
   '7': {'class_type': 'KSampler', 'inputs': {'model': ['1', 0], 'positive': ['4', 0], 'negative': ['5', 0], 'latent_image': ['6', 0], 'seed': 1, 'steps': 1, 'cfg': 4.5, 'sampler_name': 'dpmpp_2m', 'scheduler': 'sgm_uniform', 'denoise': 1}},
   '8': {'class_type': 'VAEDecode', 'inputs': {'samples': ['7', 0], 'vae': ['3', 0]}},
-  '9': {'class_type': 'PreviewImage', 'inputs': {'images': ['8', 0]}},
+  '90': {'class_type': 'UpscaleModelLoader', 'inputs': {'model_name': '4x-AnimeSharp.safetensors'}},
+  '91': {'class_type': 'ImageUpscaleWithModel', 'inputs': {'upscale_model': ['90', 0], 'image': ['8', 0]}},
+  '92': {'class_type': 'ImageScaleBy', 'inputs': {'image': ['91', 0], 'upscale_method': 'lanczos', 'scale_by': 0.35}},
+  '70': {'class_type': 'VAEEncode', 'inputs': {'pixels': ['92', 0], 'vae': ['3', 0]}},
+  '72': {'class_type': 'KSampler', 'inputs': {'model': ['1', 0], 'positive': ['4', 0], 'negative': ['5', 0], 'latent_image': ['70', 0], 'seed': 2, 'steps': 1, 'cfg': 3.0, 'sampler_name': 'dpmpp_2m', 'scheduler': 'sgm_uniform', 'denoise': 0.32}},
+  '73': {'class_type': 'VAEDecode', 'inputs': {'samples': ['72', 0], 'vae': ['3', 0]}},
+  '9': {'class_type': 'PreviewImage', 'inputs': {'images': ['73', 0]}},
 }
 req = urllib.request.Request('http://127.0.0.1:8188/prompt', data=json.dumps({'prompt': wf}).encode(), headers={'Content-Type': 'application/json'})
 pid = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())['prompt_id']
@@ -112,7 +120,7 @@ while True:
         if st.get('status_str') == 'error':
             raise RuntimeError(json.dumps(st)[:400])
         if st.get('completed'):
-            print('ComfyUI 1-step warmup complete')
+            print('ComfyUI full-res 1-step warmup complete')
             break
     time.sleep(0.3)
 PYEOF
