@@ -35,8 +35,7 @@
     "listen": "0.0.0.0",
     "port": 8188,
     "args": [
-      "--reserve-vram",
-      "17"
+      "--highvram"
     ],
     "forbiddenFlags": [
       "--use-sage-attention",

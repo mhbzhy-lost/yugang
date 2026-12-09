@@ -17,7 +17,7 @@ Usage: setup.sh <subcommand> [options]
 
 Subcommands:
   install   Idempotently install/sync ComfyUI, custom nodes, yugang nodes/patches, venv, and extra_model_paths.yaml
-  start     Start ComfyUI with lossless flags (--reserve-vram 17, no --fast / --use-sage-attention) and run online verify
+  start     Start ComfyUI with lossless flags (--highvram, no --fast / --use-sage-attention) and run online verify
   stop      Gracefully stop ComfyUI managed under --root (supports --wait-idle)
   restart   Stop and start ComfyUI under --root
   verify    Run offline and/or online verification against manifest.json

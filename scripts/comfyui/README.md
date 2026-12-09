@@ -34,7 +34,7 @@ bash scripts/comfyui/setup.sh install \
 ### 3. 启动、验收与重启
 
 ```bash
-# 启动（固定无损基线：--listen 0.0.0.0 --port 8188 --reserve-vram 17，预留 17 GiB 给共存 LLM、ComfyUI 封顶 ~15 GiB，禁止 --fast 与 --use-sage-attention）
+# 启动（固定无损基线：--listen 0.0.0.0 --port 8188 --highvram，禁止 --fast 与 --use-sage-attention）
 bash scripts/comfyui/setup.sh start --root ~/comfyui --tags-dir /path/to/yugang/src/tools/tags
 
 # 单独验收（离线 + 在线 /system_stats + /object_info 全量节点/模型/LoRA）
@@ -54,7 +54,7 @@ bash scripts/comfyui/setup.sh restart --root ~/comfyui --wait-idle
 | `PatchSageAttention`（`backend: "sage"`） | 把该模型的注意力后端切换为 SageAttention2 INT8（权重保持 BF16，1:1 肉眼几乎无损，RTX 5090 D 实测提速约 19%） | Anima V8 / V9 全部模式（`single` / `fast` / `ref` / `multi` / 姿态互动），紧随 `UNETLoader` 之后、LoRA 链之前 |
 | `AnimaFirstBlockCache` | Anima（Cosmos MiniTrainDIT）首块残差跳步缓存，BF16 无损权重，对画质有肉眼可见的轻微影响 | 仅 `fast` 模式（V8 `residual_diff_threshold 0.10`，V9 `0.35`；`start_percent 0.15` / `end_percent 0.90` / `max_consecutive_skips 2`），`single` / 非 `fast` 严禁开启 |
 
-红线：全程保持 `UNETLoader` `weight_dtype: "default"`（BF16），严禁 FP8 与 SageAttention3（FP4，对 Anima 3.8B 画质退化明显）；启动参数使用 `--reserve-vram 17` 无损启动（32 GB 显卡上将 ComfyUI 封顶 ~15 GiB、预留显存给共存的本地 LLM），**不得**开启全局 `--use-sage-attention`（`launch.forbiddenFlags` 已拦截），加速只允许经上述节点按模型注入。
+红线：全程保持 `UNETLoader` `weight_dtype: "default"`（BF16），严禁 FP8 与 SageAttention3（FP4，对 Anima 3.8B 画质退化明显）；启动参数继续保持 `--highvram` 无损启动，**不得**开启全局 `--use-sage-attention`（`launch.forbiddenFlags` 已拦截），加速只允许经上述节点按模型注入。
 
 `sageattention` 当前不在 `requirements.lock.txt` 内（已在 `manifest.json` 的 `pipPolicy.sageAttentionRepo` / `sageAttentionSha` 锁定 `thu-ml/SageAttention@68de3797d163b89d28f9a38026c3b7313f6940d2`），需在实机单独处理：
 
