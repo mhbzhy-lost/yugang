@@ -164,6 +164,8 @@ function mockOnebot() {
       return 777;
     },
     sendImagePrivate: async () => {},
+    sendFileGroup: async () => {},
+    sendFilePrivate: async () => {},
     sendVoiceGroup: async () => {},
     sendVoicePrivate: async () => {},
     react: async (messageId: number | string, emoji: string) => {

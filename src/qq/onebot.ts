@@ -2,8 +2,10 @@
  * 极简 OneBot v11 客户端（零依赖，用 Node 内置 WebSocket）。
  * 只做这个项目需要的事：收消息、发消息（可拆条、可引用）、贴表情、查群档案、下载图片、
  * 展开合并转发（限一层，文本进上下文、子图走同一落盘路径）。
+ * 大图可改走文件形式（upload_group_file / upload_private_file，base64:// 传内容），避开 QQ 对图片消息的二次压缩。
  */
 
+import { basename } from "node:path";
 import { InboundVideoStore, isVideoName, type VideoAttachment, type QqVideoSource } from "../media/inbound-video.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { DEFAULT_LIMITS } from "../egress/policy.ts";
@@ -48,6 +50,11 @@ export interface OneBotOptions {
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
+}
+
+/** 文件上传展示的文件名：只保留路径末段（不带目录）；显式传入的 name 优先。 */
+function uploadFileName(filePath: string, name?: string): string {
+  return name !== undefined && name.length > 0 ? name : basename(filePath);
 }
 
 /** send_group_msg 响应里的实际 message_id（OneBot v11：data.message_id）；拿不到返回 undefined。 */
@@ -703,6 +710,26 @@ export class OneBot {
         return this.call("send_group_msg", { group_id: groupId, message: segments });
       }),
     );
+  }
+
+  /** 发群文件：QQ 会把图片消息再压一遍，超阈值的大图改走这里以文件原样发出（阈值判定在适配器层）。
+   *  内容同样走 base64:// 绕开 QQ 沙盒 EPERM；name 缺省取路径末段文件名。文件也是一条物理消息：配速与 onSent 同样适用，
+   *  读文件同样放在配速等待之后（同 sendImageGroup）。 */
+  async sendFileGroup(groupId: number, filePath: string, name?: string): Promise<void> {
+    const { readFile } = await import("node:fs/promises");
+    await this.#pacedSend(`qq:group:${groupId}`, async () => {
+      const data = (await readFile(filePath)).toString("base64");
+      await this.call("upload_group_file", { group_id: groupId, file: `base64://${data}`, name: uploadFileName(filePath, name) });
+    });
+  }
+
+  /** 发私聊文件（同 sendFileGroup，大图超阈值时改走这里）。 */
+  async sendFilePrivate(userId: number, filePath: string, name?: string): Promise<void> {
+    const { readFile } = await import("node:fs/promises");
+    await this.#pacedSend(`qq:private:${userId}`, async () => {
+      const data = (await readFile(filePath)).toString("base64");
+      await this.call("upload_private_file", { user_id: userId, file: `base64://${data}`, name: uploadFileName(filePath, name) });
+    });
   }
 
   /** 贴表情回应（NapCat 扩展）。 */

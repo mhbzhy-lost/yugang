@@ -6,6 +6,9 @@
  *   平台无关的 ChannelMessage（id 统一 string，补 platform / kind）；非法会话键直接丢弃并留痕（fail closed）。
  * - 出站：按 chatKey（含人格后缀也认）剥出 QQ 群号 / 账号再委托 sendGroup / sendPrivate 等；
  *   群号非数字一律拒绝，绝不把 NaN 发给协议端。
+ * - 大图改发文件：QQ 会把图片消息再压一遍，sendImage 先 stat 体积，严格大于 QQ_IMAGE_AS_FILE_THRESHOLD_BYTES
+ *   （默认 6 MiB）的图只走 sendFileGroup / sendFilePrivate（只发文件、不发图片消息，也就没有 message_id）。
+ *   这是 QQ 专属的出口策略，收口在本层，不泄漏到 emit / drain 或其他平台适配器。
  * - 失败语义：未连接 → 抛 notSent: true 的 ChannelSendFailure（drain 据此丢弃队首而非卡死）；
  *   发送中途失败 → 保留已成功的 sentIds（字符串化），不算整条未送出。
  *
@@ -13,6 +16,7 @@
  * 结构化满足，test/qq-adapter.test.ts 在运行时逐项核对方法面。协议侧专属的宿主职责（视频登记簿、
  * 合集缓存、入站图片下载许可）仍由宿主直接持有 OneBot 实例，不经本适配器。
  */
+import { stat } from "node:fs/promises";
 import { parseChatAddress, type ChatAddress } from "../../channel/address.ts";
 import type { ChannelAdapter, PokeEvent, Unsubscribe } from "../../channel/adapter.ts";
 import {
@@ -40,6 +44,14 @@ export const QQ_CAPABILITIES: AdapterCapabilities = {
   forward: true,
 };
 
+/** 大图改发文件的体积阈值（字节）：严格大于才算大图。默认 6 MiB——QQ 对超过它的图片消息会二次压缩，改走文件形式原样发出。 */
+export const QQ_IMAGE_AS_FILE_THRESHOLD_BYTES = 6 * 1024 * 1024;
+
+/** QQ 适配器选项：大图改发文件的阈值可注入（单测用小阈值免去写 6 MiB 临时文件），缺省 QQ_IMAGE_AS_FILE_THRESHOLD_BYTES。 */
+export interface QqAdapterOptions {
+  imageAsFileThresholdBytes?: number;
+}
+
 /** 适配器所依赖的 OneBot 客户端面（src/qq/onebot.ts 的 OneBot 结构化满足；测试用 mock）。 */
 export interface QqOneBotClient {
   /** 协议端登录账号 QQ 号；未连上为 0。 */
@@ -54,6 +66,9 @@ export interface QqOneBotClient {
   sendPrivate(userId: number, texts: readonly string[]): Promise<void>;
   sendImageGroup(groupId: number, filePath: string, options?: { quote?: number | string; mentions?: readonly string[] }): Promise<number | string | undefined>;
   sendImagePrivate(userId: number, filePath: string): Promise<void>;
+  /** 以文件形式发送（upload_*_file）：大图超阈值时替代图片消息；name 缺省由客户端取路径末段文件名。 */
+  sendFileGroup(groupId: number, filePath: string, name?: string): Promise<void>;
+  sendFilePrivate(userId: number, filePath: string, name?: string): Promise<void>;
   sendVoiceGroup(groupId: number, bytes: Buffer): Promise<void>;
   sendVoicePrivate(userId: number, bytes: Buffer): Promise<void>;
   react(messageId: number | string, emoji: string): Promise<void>;
@@ -106,7 +121,7 @@ function toChannelFailure(error: unknown): unknown {
   return converted;
 }
 
-export function createQqAdapter(client: QqOneBotClient): ChannelAdapter {
+export function createQqAdapter(client: QqOneBotClient, options: QqAdapterOptions = {}): ChannelAdapter {
   const assertConnected = (): void => {
     if (!client.isConnected()) throw createSendFailure("QQ 未连接", { notSent: true });
   };
@@ -114,6 +129,9 @@ export function createQqAdapter(client: QqOneBotClient): ChannelAdapter {
     ...(options?.quote !== undefined ? { quote: options.quote } : {}),
     ...(options?.mentions !== undefined ? { mentions: options.mentions } : {}),
   });
+  const imageAsFileThresholdBytes = options.imageAsFileThresholdBytes ?? QQ_IMAGE_AS_FILE_THRESHOLD_BYTES;
+  /** 大图判定：体积严格大于阈值才改发文件。stat 失败（文件不存在等）原样抛出，与原先 sendImage* 内 readFile 失败同语义。 */
+  const exceedsImageThreshold = async (filePath: string): Promise<boolean> => (await stat(filePath)).size > imageAsFileThresholdBytes;
 
   return {
     platform: "qq",
@@ -178,10 +196,20 @@ export function createQqAdapter(client: QqOneBotClient): ChannelAdapter {
       assertConnected();
       try {
         if (address.kind === "group") {
-          const id = await client.sendImageGroup(qqNumberOf(address.id, "群号"), filePath, sendOptionsOf(options));
+          const groupId = qqNumberOf(address.id, "群号");
+          if (await exceedsImageThreshold(filePath)) {
+            await client.sendFileGroup(groupId, filePath);
+            return undefined;
+          }
+          const id = await client.sendImageGroup(groupId, filePath, sendOptionsOf(options));
           return id === undefined ? undefined : String(id);
         }
-        await client.sendImagePrivate(qqNumberOf(address.id, "账号"), filePath);
+        const userId = qqNumberOf(address.id, "账号");
+        if (await exceedsImageThreshold(filePath)) {
+          await client.sendFilePrivate(userId, filePath);
+          return undefined;
+        }
+        await client.sendImagePrivate(userId, filePath);
         return undefined;
       } catch (error) {
         throw toChannelFailure(error);

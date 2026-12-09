@@ -5,21 +5,32 @@
  * 路由到群 / 私聊发送，带人格后缀的键照常解析且绝不产出 NaN；发送失败抛 ChannelSendFailure
  * （部分成功带 sentIds、确定未送出带 notSent）；OneBot 客户端面由结构化窄接口 QqOneBotClient 声明，
  * 真实 OneBot 类在运行时按方法面逐项核对（编译期闭包有存量告警，见 tsconfig include 说明）。
+ * 大图改发文件：sendImage 先 stat 体积，严格大于阈值（可注入）只走 sendFileGroup / sendFilePrivate，不发图片消息。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AdapterRegistry } from "../src/channel/registry.ts";
 import { formatChatKey } from "../src/channel/address.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { IncomingMessage, OneBotSendFailure } from "../src/qq/types.ts";
 import {
   QQ_CAPABILITIES,
+  QQ_IMAGE_AS_FILE_THRESHOLD_BYTES,
   createQqAdapter,
   toChannelMessage,
   type QqOneBotClient,
 } from "../src/adapters/qq/index.ts";
 
 type PokeHandler = (event: { groupId: number; userId: number }) => void | Promise<void>;
+
+/** sendImage 要 stat 真实文件：临时目录里放一张小图（远低于阈值）。 */
+const IMG_DIR = mkdtempSync(join(tmpdir(), "yg-qq-adapter-"));
+const SMALL_IMAGE = join(IMG_DIR, "x.png");
+writeFileSync(SMALL_IMAGE, Buffer.from("small-image"));
+test.after(() => rmSync(IMG_DIR, { recursive: true, force: true }));
 
 /** 可编程的 OneBot 窄客户端 mock：记录每次委托的参数，并在真实发送成功时逐条触发 onSent。 */
 function mockOnebot(options: { connected?: boolean; partialFail?: boolean } = {}) {
@@ -81,6 +92,14 @@ function mockOnebot(options: { connected?: boolean; partialFail?: boolean } = {}
     },
     async sendImagePrivate(userId, filePath) {
       record("sendImagePrivate", userId, filePath);
+      for (const handler of sent) handler(`qq:private:${userId}`);
+    },
+    async sendFileGroup(groupId, filePath, name) {
+      record("sendFileGroup", groupId, filePath, name);
+      for (const handler of sent) handler(`qq:group:${groupId}`);
+    },
+    async sendFilePrivate(userId, filePath, name) {
+      record("sendFilePrivate", userId, filePath, name);
       for (const handler of sent) handler(`qq:private:${userId}`);
     },
     async sendVoiceGroup(groupId, bytes) {
@@ -205,11 +224,13 @@ test("createQqAdapter：sendText / sendImage / sendVoice / react / groupInfo / g
   assert.deepEqual(await adapter.sendText("qq:private:2000", ["私聊"]), []);
   assert.deepEqual(mock.calls["sendPrivate"], [[2000, ["私聊"]]]);
 
-  const imageId = await adapter.sendImage("qq:group:42", "/media/gen/x.png", { quote: "4241" });
+  const imageId = await adapter.sendImage("qq:group:42", SMALL_IMAGE, { quote: "4241" });
   assert.equal(imageId, "777");
-  assert.deepEqual(mock.calls["sendImageGroup"], [[42, "/media/gen/x.png", { quote: "4241" }]]);
-  assert.equal(await adapter.sendImage("qq:private:2000", "/media/gen/x.png"), undefined);
-  assert.deepEqual(mock.calls["sendImagePrivate"], [[2000, "/media/gen/x.png"]]);
+  assert.deepEqual(mock.calls["sendImageGroup"], [[42, SMALL_IMAGE, { quote: "4241" }]]);
+  assert.equal(mock.calls["sendFileGroup"], undefined, "远低于阈值（默认 6 MiB）的图照常走图片消息");
+  assert.equal(await adapter.sendImage("qq:private:2000", SMALL_IMAGE), undefined);
+  assert.deepEqual(mock.calls["sendImagePrivate"], [[2000, SMALL_IMAGE]]);
+  assert.equal(mock.calls["sendFilePrivate"], undefined);
 
   const bytes = Uint8Array.from([1, 2, 3]);
   await adapter.sendVoice!("qq:group:42", bytes);
@@ -226,6 +247,49 @@ test("createQqAdapter：sendText / sendImage / sendVoice / react / groupInfo / g
   assert.deepEqual(mock.calls["groupInfo"], [[42]]);
   assert.deepEqual(await adapter.groupMembers!("qq:group:42", 10), [{ nickname: "张三", userId: "2000" }]);
   assert.deepEqual(mock.calls["groupMembers"], [[42, 10]]);
+});
+
+test("createQqAdapter：sendImage 体积 ≤ 阈值走图片消息；> 阈值仅走 sendFileGroup / sendFilePrivate（不发图片消息、返回 undefined）", async () => {
+  assert.equal(QQ_IMAGE_AS_FILE_THRESHOLD_BYTES, 6 * 1024 * 1024, "默认阈值 6 MiB");
+  const dir = mkdtempSync(join(tmpdir(), "yg-qq-adapter-big-"));
+  // 阈值注入为 16 字节：刚好等于阈值的 boundary.png 仍是图片，多 1 字节的 big.png 改发文件
+  const boundary = join(dir, "boundary.png");
+  const big = join(dir, "big.png");
+  writeFileSync(boundary, Buffer.alloc(16));
+  writeFileSync(big, Buffer.alloc(17));
+  try {
+    const mock = mockOnebot();
+    const adapter = createQqAdapter(mock.client, { imageAsFileThresholdBytes: 16 });
+    const sentKeys: string[] = [];
+    adapter.onSent((chatKey) => sentKeys.push(chatKey));
+    // 以函数取次数：assert.equal(x, undefined) 的 asserts 签名会把后续同作用域的 x 收窄成 undefined
+    const countOf = (name: string): number => mock.calls[name]?.length ?? 0;
+
+    assert.equal(await adapter.sendImage("qq:group:42", boundary, { quote: "4241" }), "777");
+    assert.deepEqual(mock.calls["sendImageGroup"], [[42, boundary, { quote: "4241" }]], "等于阈值：照常图片消息，quote 透传");
+    assert.equal(countOf("sendFileGroup"), 0);
+
+    assert.equal(await adapter.sendImage("qq:group:42", big, { quote: "4241", mentions: ["2001"] }), undefined, "文件没有 message_id");
+    assert.deepEqual(mock.calls["sendFileGroup"], [[42, big, undefined]], "只发文件：群号 + 路径，name 交给客户端取路径末段");
+    assert.equal(countOf("sendImageGroup"), 1, "超阈值不再发图片消息");
+
+    assert.equal(await adapter.sendImage("qq:private:2000", big), undefined);
+    assert.deepEqual(mock.calls["sendFilePrivate"], [[2000, big, undefined]]);
+    assert.equal(countOf("sendImagePrivate"), 0, "私聊同样只发文件");
+    assert.deepEqual(sentKeys, ["qq:group:42", "qq:group:42", "qq:private:2000"], "文件也是一条物理消息，逐条触发 onSent");
+
+    await assert.rejects(() => adapter.sendImage("qq:group:42", join(dir, "missing.png")), /ENOENT/, "stat 失败原样抛出（与原先 readFile 失败同语义）");
+    assert.equal(countOf("sendImageGroup"), 1);
+    assert.equal(countOf("sendFileGroup"), 1);
+
+    // 缺省阈值（6 MiB）下 17 字节照常走图片消息
+    const defaultMock = mockOnebot();
+    assert.equal(await createQqAdapter(defaultMock.client).sendImage("qq:group:42", big), "777");
+    assert.deepEqual(defaultMock.calls["sendImageGroup"], [[42, big, {}]]);
+    assert.equal(defaultMock.calls["sendFileGroup"], undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("createQqAdapter：onMessage 转成 ChannelMessage 汇流，退订后不再收到；onPoke 填 chatKey / userId / targetId", () => {
@@ -298,7 +362,7 @@ test("运行时一致性：OneBot.prototype 覆盖 QqOneBotClient 方法面与 s
   const specifier = "../src/qq/onebot.ts";
   const { OneBot } = (await import(specifier)) as { OneBot: new (url: string) => unknown };
   const client = new OneBot("ws://127.0.0.1:1") as unknown as Record<string, unknown>;
-  const required = ["isConnected", "onMessage", "onSent", "onPoke", "sendGroup", "sendPrivate", "sendImageGroup", "sendImagePrivate", "sendVoiceGroup", "sendVoicePrivate", "react", "sendPoke", "groupInfo", "groupMembers", "videoUrl", "connect", "close"] as const;
+  const required = ["isConnected", "onMessage", "onSent", "onPoke", "sendGroup", "sendPrivate", "sendImageGroup", "sendImagePrivate", "sendFileGroup", "sendFilePrivate", "sendVoiceGroup", "sendVoicePrivate", "react", "sendPoke", "groupInfo", "groupMembers", "videoUrl", "connect", "close"] as const;
   for (const name of required) {
     assert.equal(typeof client[name], "function", `OneBot.${name} 必须存在且为方法`);
   }

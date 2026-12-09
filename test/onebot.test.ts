@@ -565,3 +565,43 @@ test("sendImageGroup 在 #pacedSend 配速等待完成后才读取文件并发�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("sendFileGroup / sendFilePrivate 走 upload_*_file：base64:// 传内容，name 缺省为路径末段文件名，显式 name 优先", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ob-file-"));
+  const file = join(dir, "big.png");
+  const content = Buffer.from("file-payload");
+  writeFileSync(file, content);
+  try {
+    await withMockWebSocket(async () => {
+      const requests: { action: string; params: Record<string, unknown> }[] = [];
+      MockWebSocket.onCreate = (ws) => {
+        ws.onSend = (raw) => {
+          const req = JSON.parse(raw) as { action: string; params: Record<string, unknown>; echo: string };
+          requests.push({ action: req.action, params: req.params });
+          queueMicrotask(() => {
+            ws.emit("message", { data: JSON.stringify({ echo: req.echo, retcode: 0, data: null }) });
+          });
+        };
+        queueMicrotask(() => ws.open());
+      };
+
+      const sentKeys: string[] = [];
+      const bot = new OneBot("ws://fake", undefined, undefined, { onSent: (chatKey) => sentKeys.push(chatKey) });
+      await bot.connect();
+      await bot.sendFileGroup(42, file);
+      await bot.sendFileGroup(42, file, "自定义 名字.png");
+      await bot.sendFilePrivate(2000, file);
+      bot.close();
+
+      const base64 = `base64://${content.toString("base64")}`;
+      assert.deepEqual(requests, [
+        { action: "upload_group_file", params: { group_id: 42, file: base64, name: "big.png" } },
+        { action: "upload_group_file", params: { group_id: 42, file: base64, name: "自定义 名字.png" } },
+        { action: "upload_private_file", params: { user_id: 2000, file: base64, name: "big.png" } },
+      ]);
+      assert.deepEqual(sentKeys, ["qq:group:42", "qq:group:42", "qq:private:2000"], "文件也是一条物理消息：发送成功触发 onSent");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
