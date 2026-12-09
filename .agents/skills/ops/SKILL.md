@@ -16,7 +16,7 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 | 新闻源 `yugang-60s` / 订阅网关 `yugang-cliproxyapi` | 同栈容器 | 仅内网 `http://sixty:4399` / `http://cliproxyapi:8317`，不发布宿主端口 |
 | 协议端 QQ + NapCat | **宿主 native**，LaunchAgent `com.yugang.qq-native` | OneBot 正向 WS `127.0.0.1:3001`（容器经 `host.docker.internal` 连）；`com.yugang.qq-restart` 每日 05:00 触发、44h 冷却闸 ⇒ 每 48h 自动重启 QQ |
 | 数据 | 宿主 `~/yugang/var/`（`./var:/data`，零 named volume） | `fish.db` / `chatlog/` / `usage/<day>/` / `media/` / `sent.json` / `cliproxyapi/` |
-| ComfyUI | WSL `~/anima-prod`，宿主 SSH 隧道 18190 | 本地 `draw` 后端；容器内由 socat 转发到 loopback |
+| ComfyUI + Magnitude | Native Ubuntu (`ubuntu-5090d`, `192.168.31.25:8188` / `8895`)，宿主 SSH 隧道 `18190` / `18195` | 本地 `draw` 与 `/draw` 前置 LLM 后端；容器内由 socat 转发到 loopback |
 
 开发约束以仓库 `AGENTS.md` 为准（本文不重复）。部署：本地开发 → `npm test`（改 prompt / 工具说明加 `npm run prompts`）→ commit & push → `fish.sh deploy`。
 
@@ -37,6 +37,7 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 | `scripts/fish.sh deploy` | **标准部署**：`git fetch` + `reset --hard` + `docker compose restart fish` |
 | `scripts/fish.sh <任意命令>` | 原样透传到 macmini 仓库根执行，如 `fish.sh npm test` |
 | `scripts/fish-logs.sh [-m 分钟] [-g 群号] [-n 行数]` | 只读一次拉齐最近消息 / durable 事件 / 在途任务 / 鱼日志 / 协议端日志 |
+| `scripts/draw-stack.sh start\|status\|stop` | **画图共存栈启停**（`ubuntu-5090d`）：`start` 严格按「清场显存 → 启动并 1 步预热 ComfyUI（`--highvram`）占住 ~9.3 GB → 再加载 Magnitude（Qwen4）」顺序执行，防止 Magnitude 先抢满 30 GB 导致 ComfyUI OOM |
 
 `deploy` 约 15–20 秒，**后台异步跑**，别与 `npm test` / `git push` 串成一条阻塞命令；完成后看 `[鱼缸] 已连接，模型 …` 横幅确认存活。
 
