@@ -249,7 +249,7 @@ interface DirectBuildInput {
   readonly promptProfile?: DrawPromptProfile;
 }
 
-/** fast 与 ref 注入器：克隆 single-fast.json；非 fast（ref）删 902 回连 901、steps=38，可选挂 HD 尾节点。 */
+/** fast 与 ref 注入器：克隆 single-fast.json；非 fast 删 902 回连 901（ref 38 步，直出兼容路径恢复 40 步），可选挂 HD 尾节点。 */
 function buildDirectGraph(args: DirectBuildInput): Graph {
   const graph = structuredClone(SINGLE_FAST_TEMPLATE);
   if (args.modelFile) graph["1"].inputs.unet_name = args.modelFile;
@@ -323,8 +323,9 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     if (!isFast) graph["7"].inputs.steps = 38;
     delete graph["6"];
     if (!isFast && args.hd === true) appendRefHd(graph);
-  } else if (!isFast && args.hd === true) {
-    appendRefHd(graph);
+  } else if (!isFast) {
+    graph["7"].inputs.steps = 40;
+    if (args.hd === true) appendRefHd(graph);
   }
   return graph;
 }

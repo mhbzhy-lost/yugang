@@ -1077,12 +1077,24 @@ test("comfy.ts 兼容门面收敛为引擎 + 直出包装导出，ComfyBusy 与 
   assert.equal(comfy.ComfyExecutionFailed, engine.ComfyExecutionFailed);
   assert.equal(comfy.runExclusive, engine.runExclusive);
 
-  // 兼容构图函数 smoke check
+  // 兼容构图函数 smoke check（fast 30 步；非 fast 非 ref 恢复 40 步且无 FBCache，hd 挂 95-97）
   const g1 = comfy.makeGraph({ prompt: "1girl", fast: true, lora: { file: "a.safetensors", weight: 1, inject: "tag1" } });
   assert.equal(g1["7"]?.inputs.steps, 30);
   assert.deepEqual(g1["72"]?.inputs.latent_image, ["70", 0]);
   assert.equal(g1["92"]?.inputs.scale_by, 0.35);
   assert.equal(g1["7"]?.inputs.sampler_name, "dpmpp_2m");
+
+  const gDirect = comfy.makeGraph({ prompt: "1girl" });
+  assert.equal(gDirect["7"]?.inputs.steps, 40);
+  assert.equal(gDirect["902"], undefined);
+  assert.equal(gDirect["95"], undefined);
+
+  const gDirectHd = comfy.makeGraph({ prompt: "1girl", hd: true });
+  assert.equal(gDirectHd["7"]?.inputs.steps, 40);
+  assert.equal(gDirectHd["902"], undefined);
+  assert.equal(gDirectHd["95"]?.class_type, "UpscaleModelLoader");
+  assert.equal(gDirectHd["96"]?.class_type, "ImageUpscaleWithModel");
+  assert.equal(gDirectHd["97"]?.class_type, "ImageScaleBy");
 });
 
 test("统一单飞锁 runExclusive：并发拒、异常/abort 释放，与 runComfy/runQwenDraw 共用", async () => {
