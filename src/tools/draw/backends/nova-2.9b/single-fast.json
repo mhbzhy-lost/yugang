@@ -21,47 +21,26 @@
     }
   },
   "4": {
-    "class_type": "AnimaLoRARemapTagLoader",
+    "class_type": "CLIPTextEncode",
     "inputs": {
-      "model": [
-        "1",
-        0
-      ],
+      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, {{PROMPT}}",
       "clip": [
         "2",
         0
-      ],
-      "text": "<lora:aigrilsV1.0.safetensors:1>",
-      "default_weight": 1,
-      "weight_multiplier": 1,
-      "auto_remap": true,
-      "save_remapped": false,
-      "extend_to_new_layers": false,
-      "extend_strength": 0.5,
-      "manifest": "Auto (Recommended)"
-    }
-  },
-  "7": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, detailed, intricate, film grain, depth of field, 1girl, solo, sitting, aigirls, aigirls（deepseek）, blue hair, gradient hair, very long hair, wavy hair, ahoge, blue eyes, fins, cetacean tail, maid headdress, blue ribbon, sitting",
-      "clip": [
-        "4",
-        1
       ]
     }
   },
-  "8": {
+  "5": {
     "class_type": "CLIPTextEncode",
     "inputs": {
       "text": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
       "clip": [
-        "4",
-        1
+        "2",
+        0
       ]
     }
   },
-  "10": {
+  "6": {
     "class_type": "EmptySD3LatentImage",
     "inputs": {
       "width": 912,
@@ -69,48 +48,47 @@
       "batch_size": 1
     }
   },
-  "11": {
+  "7": {
     "class_type": "KSampler",
     "inputs": {
+      "seed": 1234567,
+      "steps": 28,
+      "cfg": 4.5,
+      "sampler_name": "er_sde",
+      "scheduler": "beta57",
+      "denoise": 1,
       "model": [
         "101",
         0
       ],
       "positive": [
-        "7",
+        "4",
         0
       ],
       "negative": [
-        "8",
+        "5",
         0
       ],
       "latent_image": [
-        "10",
+        "6",
         0
-      ],
-      "seed": 1,
-      "steps": 40,
-      "cfg": 4.5,
-      "sampler_name": "res_2s",
-      "scheduler": "beta57",
-      "denoise": 1
+      ]
     }
   },
-  "12": {
-    "class_type": "SaveImage",
+  "9": {
+    "class_type": "PreviewImage",
     "inputs": {
       "images": [
-        "14",
+        "73",
         0
-      ],
-      "filename_prefix": "interaction/t/initial"
+      ]
     }
   },
-  "14": {
+  "43": {
     "class_type": "VAEDecode",
     "inputs": {
       "samples": [
-        "11",
+        "7",
         0
       ],
       "vae": [
@@ -119,41 +97,11 @@
       ]
     }
   },
-  "21": {
-    "class_type": "UpscaleModelLoader",
-    "inputs": {
-      "model_name": "4x-AnimeSharp.safetensors"
-    }
-  },
-  "22": {
-    "class_type": "ImageUpscaleWithModel",
-    "inputs": {
-      "upscale_model": [
-        "21",
-        0
-      ],
-      "image": [
-        "14",
-        0
-      ]
-    }
-  },
-  "23": {
-    "class_type": "ImageScaleBy",
-    "inputs": {
-      "image": [
-        "22",
-        0
-      ],
-      "upscale_method": "lanczos",
-      "scale_by": 0.35
-    }
-  },
-  "24": {
+  "70": {
     "class_type": "VAEEncode",
     "inputs": {
       "pixels": [
-        "23",
+        "92",
         0
       ],
       "vae": [
@@ -162,27 +110,17 @@
       ]
     }
   },
-  "25": {
+  "71": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, 1girl, solo, sitting, aigirls, aigirls（deepseek）, blue hair, gradient hair, very long hair, wavy hair, ahoge, blue eyes, fins, cetacean tail, maid headdress, blue ribbon, sitting",
       "clip": [
-        "4",
-        1
-      ]
+        "2",
+        0
+      ],
+      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, {{PROMPT}}"
     }
   },
-  "26": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "text": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-      "clip": [
-        "4",
-        1
-      ]
-    }
-  },
-  "27": {
+  "72": {
     "class_type": "KSampler",
     "inputs": {
       "model": [
@@ -190,30 +128,30 @@
         0
       ],
       "positive": [
-        "25",
+        "71",
         0
       ],
       "negative": [
-        "26",
+        "5",
         0
       ],
       "latent_image": [
-        "24",
+        "70",
         0
       ],
-      "seed": 2,
-      "steps": 22,
+      "seed": 1234568,
+      "steps": 6,
       "cfg": 4.5,
       "sampler_name": "er_sde",
       "scheduler": "simple",
-      "denoise": 0.36
+      "denoise": 0.28
     }
   },
-  "28": {
+  "73": {
     "class_type": "VAEDecode",
     "inputs": {
       "samples": [
-        "27",
+        "72",
         0
       ],
       "vae": [
@@ -222,14 +160,34 @@
       ]
     }
   },
-  "38": {
-    "class_type": "SaveImage",
+  "90": {
+    "class_type": "UpscaleModelLoader",
     "inputs": {
-      "images": [
-        "28",
+      "model_name": "4x-AnimeSharp.safetensors"
+    }
+  },
+  "91": {
+    "class_type": "ImageUpscaleWithModel",
+    "inputs": {
+      "upscale_model": [
+        "90",
         0
       ],
-      "filename_prefix": "interaction/t/final"
+      "image": [
+        "43",
+        0
+      ]
+    }
+  },
+  "92": {
+    "class_type": "ImageScaleBy",
+    "inputs": {
+      "image": [
+        "91",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "scale_by": 0.3
     }
   },
   "98": {
@@ -260,10 +218,10 @@
         0
       ],
       "guidance_preset": "Custom",
-      "nag_scale": 3.0,
+      "nag_scale": 3,
       "nag_alpha": 0.35,
       "nag_tau": 2.5,
-      "start_percent": 0.0,
+      "start_percent": 0,
       "end_percent": 0.65,
       "only_anima": true
     }
