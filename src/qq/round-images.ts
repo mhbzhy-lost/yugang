@@ -16,7 +16,7 @@ export const GIF_MAX_FRAMES = 4;
 export const SHARD_INLINE_IMAGE_MAX = 4;
 /** 自由拍单张 GIF 抽帧上限（首末两帧，看清梗同时减半 block 数）。 */
 export const SHARD_GIF_MAX_FRAMES = 2;
-const IMAGE_REF_PATTERN = /\[图片 (inbound\/[^\]\s]+)\]/g;
+export const IMAGE_REF_PATTERN = /\[图片 (inbound\/[^\]\s]+)\]/g;
 const FORWARD_IMAGE_PATTERN = /\[图片#\d+\]/g;
 
 export interface InlineImageLimits {

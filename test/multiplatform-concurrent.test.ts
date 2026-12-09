@@ -735,7 +735,8 @@ test("5. runtime.ts 接线源码断言：安全域与 recent 写入顺序、闸�
   const runtime = readFileSync(join(ROOT, "src", "app", "runtime.ts"), "utf8");
   const normalize = runtime.slice(runtime.indexOf("export const normalizeInbound"), runtime.indexOf("export const gifIngestRetired"));
   assert.match(normalize, /if \(!isAuthorizedChatSource\(msg\.chatKey, msg\.userId, msg\.groupId\)\) return;\s+\/\/[\s\S]*?recent\.set\(msg\.chatKey, bucket\);/, "recent 写入必须在安全域判定之后");
-  const authorized = runtime.slice(runtime.indexOf("function isAuthorizedChatSource"), runtime.indexOf("/** QQ 协议客户端"));
+  const state = readFileSync(join(ROOT, "src", "app", "state.ts"), "utf8");
+  const authorized = state.slice(state.indexOf("function isAuthorizedChatSource"), state.indexOf("/** QQ 协议客户端"));
   assert.match(authorized, /registry\.forChatKey\(chatKey\)/);
   assert.match(authorized, /address\.kind === "group" \? adapter\.capabilities\.groupChat : adapter\.capabilities\.privateChat/);
   assert.match(authorized, /isMasterPrivateChat\(masters, chatKey\) && String\(userId\) === address\.id/);

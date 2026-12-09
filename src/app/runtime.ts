@@ -145,363 +145,83 @@ import { createNewsJob, type NewsJob } from "../external/news-job.ts";
 import { createNewsFreeze, NewsFrozenError, splitNewsBurst } from "../external/news-freeze.ts";
 import { createNewsRunStore, isCompleteNewsRun, newsRunKeyOf, type NewsRunStore } from "../external/news-runs.ts";
 
-// 每条入站消息的原始文本（卡片渲染 / bypass 剥离之前取）：记忆 entry 只存群友原话，
-// 不把 card_bilibili / forward_collapsed 等宿主文案写进 fish.inbound。WeakMap 键是消息对象，
-// flush 时按 anchor 取回，消息对象丢弃后条目自动回收。
-const rawMemoryText = new WeakMap<ChannelMessage, string>();
+import { createRuntimeRegistry } from "./module.ts";
+import {
+  anyAdapterConnected,
+  applyWatched,
+  browserModel,
+  chatKeys,
+  chatlog,
+  compactQueue,
+  config,
+  conversationBusy,
+  conversationDrainable,
+  conversations,
+  conversationLoading,
+  ctx,
+  drainLoop,
+  drainableConversationIds,
+  drawRemoteAbort,
+  drawStageTextOf,
+  drawerModel,
+  engageChatKeys,
+  engageNextOf,
+  fishConfig,
+  getFish,
+  groupsByPlatform,
+  hasAmbientInFlight,
+  hasFish,
+  HOME,
+  inFlight,
+  inlineVisionOn,
+  isAuthorizedChatSource,
+  mainModel,
+  mappingKeys,
+  masters,
+  memoryTextOf,
+  models,
+  modelSelection,
+  nameToQq,
+  onebot,
+  platformConnected,
+  qqGroupAllowed,
+  rawMemoryText,
+  readAuthKey,
+  recent,
+  recentBySender,
+  recentCap,
+  registry,
+  rememberBySender,
+  runtimeFish,
+  scrubRecentMessage,
+  senderHistoryKey,
+  sentStore,
+  setFish,
+  usage,
+  visionFallbackModel,
+  visionModel,
+  voiceConfigFor,
+  waitAmbientClear,
+  watchedByChat,
+  workingTextOf,
+} from "./state.ts";
+import { createSessionResolver } from "./sessions.ts";
+import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 
-/** 记忆用原始文本：去掉 [卡片#N] 占位与 bypass 指令，只留普通群友原话。 */
-function memoryTextOf(text: string): string {
-  const noCards = text.replace(/\[卡片#\d+\]/g, "");
-  const pb = PBYPASS_RE.exec(noCards);
-  const scope = pb ? noCards.slice(0, pb.index) : noCards;
-  const m = BYPASS_RE.exec(scope);
-  const cut = Math.min(...[m?.index ?? Infinity, pb?.index ?? Infinity].filter((v) => v !== Infinity));
-  return (Number.isFinite(cut) ? noCards.slice(0, cut) : noCards).trim();
-}
+export {
+  conversationBusy,
+  isAuthorizedChatSource,
+  onebot,
+  recent,
+  recentBySender,
+  runtimeFish,
+  senderHistoryKey,
+};
 
-// chatKey → 昵称 → QQ 号：memory scope 要把背景里最近发言的人映射成 subject。
-// 每条入站消息（含被闸挡掉的）都登记，登记得越全，映射越准。
-const nameToQq = new Map<string, Map<string, string>>();
-
-// 日志一行一个时间戳：gate 判定与发送记录以前没有时间，排查只能靠原话簿对齐
-{
-  const stamp = () => new Date().toTimeString().slice(0, 8);
-  const rawLog = console.log.bind(console);
-  const rawError = console.error.bind(console);
-  console.log = (...args: unknown[]) => rawLog(`[${stamp()}]`, ...args);
-  console.error = (...args: unknown[]) => rawError(`[${stamp()}]`, ...args);
-}
-
-const ctx = BACKGROUND_CONTEXT;
-
-// 可热更新的行为配置：fish.config.json > .env > 内置默认
-const fishConfig = createConfigLoader();
-
-// 会话 id → 映射键（chatKey 或 chatKey#人格）。chatKeys 存的是剥离人格的 base 键
-// （emit 要解析数字 id），人格相关的配置（音色）必须走这张表，否则重启后
-// 人格身份丢失 → personaOf 回退「默认」→ 拿默认音色开口（长征机用爱莉声音说话）
-const mappingKeys = new Map<string, string>();
-
-/** 进程停机时用于中止在途异步 draw_remote 后台任务的控制器（在 drainOnStop 第一行触发）。 */
-const drawRemoteAbort = new AbortController();
+export const runtimeRegistry = createRuntimeRegistry();
 
 /** draw 的本地管线变体：onLongWork 里归入同一个 "draw" 家族（同轮只发一条提示）。 */
 const DRAW_VARIANTS = new Set(["draw_fast", "draw_interaction"]);
-
-/**
- * 重耗时工具的「正在执行」文案（prompt/messages.md 的 working_*）：逐个显式取，
- * key 拼错只会拿到空文案不发，不报错。
- */
-function workingTextOf(tool: string): string {
-  switch (tool) {
-    case "video": return fish.prompts.messages["working_video"] ?? "";
-    case "draw": return fish.prompts.messages["working_draw"] ?? "";
-    case "draw_fast": return fish.prompts.messages["working_draw_fast"] ?? "";
-    case "draw_interaction": return fish.prompts.messages["working_draw_interaction"] ?? "";
-    case "qwen_draw": return fish.prompts.messages["working_qwen_draw"] ?? "";
-    case "meme_import": return fish.prompts.messages["working_meme_import"] ?? "";
-    case "meme_add": return fish.prompts.messages["working_meme_add"] ?? "";
-    case "restart": return fish.prompts.messages["working_restart"] ?? "";
-    default: return "";
-  }
-}
-
-/** 按 provider 名从主模型凭据文件（config/auth.json）现读 API key；读不到返回 undefined，不抛错。 */
-function readAuthKey(provider: string): string | undefined {
-  try {
-    const auth = JSON.parse(readFileSync(modelSelection.main.credentialsPath, "utf8")) as Record<string, { key?: unknown }>;
-    const key = auth[provider]?.key;
-    return typeof key === "string" && key.trim() ? key.trim() : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * chatKey（可能带人格后缀）→ 该会话的语音配置。
- * 只有 fish.config 的 voices 里明确配了这个人格，才有语音能力——没有兜底。
- * 兜底就是串音：任何没配音色的人格都会去用默认音色（长征机用爱莉声音开口）。
- * 云端 qwen-tts 的 Bearer key 在这里现读 auth.json 注入内存态，不写进 fish.config.json。
- */
-function voiceConfigFor(chatKey: string): TtsConfig | undefined {
-  const voice = pickVoice(fishConfig().config.voices, chatKey);
-  if (!voice) return undefined;
-  if (voice.engine !== "qwen-tts") return voice;
-  const apiKey = readAuthKey(voice.provider ?? "qwen-token-plan-cn");
-  return { ...voice, ...(apiKey ? { apiKey } : {}) };
-}
-
-// 特别关注：chatKey（不含人格后缀）→ userId → 备注。随机门用它提高被关注者的概率，
-// 进模型前用它在那个人说话的那一行打标记，主动 @ 的身份闸也读它。
-// 启动时从文档装载，watch 工具变更后即时**整份替换**（增量合并会让 remove 撤不掉）。
-const watchedByChat = new Map<string, WatchedMap>();
-function applyWatched(chatKey: string, people: { userId: string; name?: string; note: string }[]): void {
-  // 主人不入特别关注名单（F9，双保险第二层）：watch add 已拒，装载/变更时再滤一次，
-  // 旧文档里的脏数据也拦在镜像外。过滤后为空的群照常删 key（整份替换语义不变）。
-  const platform = platformOfChatKey(chatKey);
-  const kept = people.filter((p) => !isMasterUserOn(masters, platform, p.userId));
-  // 空名单会直接删 key：否则「这个群有特别关注」永远为真
-  replaceWatched(watchedByChat, baseChatKey(chatKey), kept);
-}
-
-// 运行时数据目录：唯一解析点在 src/paths.ts（YUGANG_ROOT / YUGANG_HOME 优先，否则按文件位置推）。
-// 这里只做落盘与一行启动日志：路径一漂，这行就是最先对不上的地方。
-const HOME = DATA_HOME;
-mkdirSync(HOME, { recursive: true });
-console.log(`[鱼缸] 数据目录 ${HOME}（仓库根 ${REPO_ROOT}）`);
-
-cleanupStaleVideoTemps(); // 清掉上次被打断的抽帧临时目录（正常路径在 finally 里删）
-
-const modelSelection = loadFishModels();
-
-const config = {
-  onebotUrl: process.env.ONEBOT_WS_URL ?? "ws://127.0.0.1:3001",
-  onebotToken: process.env.ONEBOT_TOKEN,
-  // 模型与凭据：只认 config/models.json 的 models 角色表 + 同目录 auth.json，见 src/model/config.ts
-  modelConfig: modelSelection.main,
-  mediaRoot: MEDIA_ROOT,
-  promptRoot: PROMPT_ROOT,
-  workspaceRoot: WORKSPACE_ROOT,
-  /** QQ 主人（旧形态，周报等 QQ 专属链路仍直接读它）；多平台主人映射见下方 masters。 */
-  master: process.env.MASTER_QQ ?? "",
-  /** QQ 群白名单（旧形态 GROUPS）；按平台的群名单见下方 groupsByPlatform。 */
-  groups: (process.env.GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-  bypassGroups: (process.env.BYPASS_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-  drawGroups: (process.env.DRAW_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-  // 周报群：每周日 21 点把这一周的群画像发到这个群（留空 = 不发）
-  weeklyGroupId: process.env.WEEKLY_GROUP_ID ?? "",
-  /** 平台开关：QQ 默认开（显式 false 才关）；微信默认关，开之前先 npm run wechat login。 */
-  qqEnabled: process.env.QQ_ENABLED !== "false",
-  wechatEnabled: process.env.WECHAT_ENABLED === "true",
-  /** 微信主人（ilink 用户 id，登录成功时命令行打印）。 */
-  masterWechat: process.env.MASTER_WECHAT ?? "",
-  /** 微信群白名单（本期微信无群聊能力，仅预留）。 */
-  wechatGroups: (process.env.WECHAT_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-  wechatApiBase: process.env.WECHAT_API_BASE ?? "https://ilinkai.weixin.qq.com",
-  wechatCdnBase: process.env.WECHAT_CDN_BASE ?? "https://novac2c.cdn.weixin.qq.com/c2c",
-};
-/** 各平台主人账号：QQ（MASTER_QQ）与微信（MASTER_WECHAT）同住一张映射，按平台隔离；
- *  平台关闭（QQ_ENABLED=false / 微信未启用）时该平台的主人不登记——否则会空跑 QQ 的逛轮 / 新闻 / 周报，
- *  还会把「没设主人」的启动告警掩盖掉（masters.qq 恒非空）。 */
-const masters: MasterMap = normalizeMasters({
-  ...(config.qqEnabled ? { qq: config.master } : {}),
-  ...(config.wechatEnabled ? { wechat: config.masterWechat } : {}),
-});
-/** 各平台群白名单：QQ 沿用 GROUPS（空 = 所有 QQ 群）；微信仅在启用时登记（本期无群聊能力）。
- *  平台关闭时同样不登记：engage 群表 / 搭话闸随之收敛，不会给已关闭的平台维护相位。 */
-const groupsByPlatform: GroupsByPlatform = {
-  ...(config.qqEnabled ? { qq: config.groups } : {}),
-  ...(config.wechatEnabled ? { wechat: config.wechatGroups } : {}),
-};
-/** 可搭话（GROUPS 白名单内）的 QQ 群号：空名单 = 没有（与 engageGroupsIncludes 同语义）。 */
-const qqGroupAllowed = (groupId: number | string): boolean => {
-  const allowed = groupsByPlatform.qq ?? [];
-  return allowed.length === 0 || allowed.includes(String(groupId));
-};
-/** 可搭话群的全量会话键（各平台 platform:group:<id>）：engage 状态机的群表。 */
-const engageChatKeys = (): string[] => {
-  const keys: string[] = [];
-  for (const [platform, groups] of Object.entries(groupsByPlatform)) {
-    for (const group of groups ?? []) keys.push(formatChatKey(platform as PlatformId, "group", group));
-  }
-  return keys;
-};
-mkdirSync(config.mediaRoot, { recursive: true });
-
-const models = createFishModels(modelSelection.main);
-
-// 思考开关的机械体检：thinking=false 但该模型根本关不掉时明确告警。
-// 不告警的后果是「以为关了其实按服务端最高档跑」，回复慢而且查不出来。
-if (!fishConfig().config.thinking) {
-  const warn = thinkingOffWarning(modelSelection.main);
-  if (warn) console.warn(`[鱼缸] ⚠ 思考关不掉：${warn}`);
-}
-// 视觉模型可能是另一个 provider（例如主体走 codex 订阅、识图仍用 glm）：
-// 把它也挂进同一个 Models，否则 getModel 拿不到 → 看图直接判「服务不稳」
-if (modelSelection.vision.providerId !== modelSelection.main.providerId) {
-  addFishProvider(models, modelSelection.vision);
-  console.log(`[鱼缸] 视觉模型 provider 已挂载：${modelSelection.vision.providerId}/${modelSelection.vision.modelId}`);
-}
-// 视觉兜底同理：主视觉失败/被内容审核拒时换它再试一轮；不配就没有兜底
-if (modelSelection.visionFallback
-  && modelSelection.visionFallback.providerId !== modelSelection.main.providerId
-  && modelSelection.visionFallback.providerId !== modelSelection.vision.providerId) {
-  addFishProvider(models, modelSelection.visionFallback);
-  console.log(`[鱼缸] 视觉兜底 provider 已挂载：${modelSelection.visionFallback.providerId}/${modelSelection.visionFallback.modelId}`);
-}
-// 云端专职画图 Agent（models.drawer，缺省回退 main）同理；启动即核对模型确实在池里，缺了直接拒启
-const { providerId: drawerProviderId } = modelSelection.drawer;
-if (drawerProviderId !== modelSelection.main.providerId
-  && drawerProviderId !== modelSelection.vision.providerId
-  && drawerProviderId !== modelSelection.visionFallback?.providerId) {
-  addFishProvider(models, modelSelection.drawer);
-  console.log(`[鱼缸] 画图规划 provider 已挂载：${drawerProviderId}/${modelSelection.drawer.modelId}`);
-}
-const drawerModel = { provider: modelSelection.drawer.providerId, modelId: modelSelection.drawer.modelId };
-assertModelExists(models, drawerModel.provider, drawerModel.modelId);
-// 隔离浏览器子代理（models.browser，缺省回退 main）同理；启动即核对模型确实在池里，缺了直接拒启
-const { providerId: browserProviderId } = modelSelection.browser;
-if (browserProviderId !== modelSelection.main.providerId
-  && browserProviderId !== modelSelection.vision.providerId
-  && browserProviderId !== modelSelection.visionFallback?.providerId
-  && browserProviderId !== drawerProviderId) {
-  addFishProvider(models, modelSelection.browser);
-  console.log(`[鱼缸] 浏览器子代理 provider 已挂载：${browserProviderId}/${modelSelection.browser.modelId}`);
-}
-const browserModel = { provider: modelSelection.browser.providerId, modelId: modelSelection.browser.modelId };
-assertModelExists(models, browserModel.provider, browserModel.modelId);
-const mainModel = { provider: modelSelection.main.providerId, modelId: modelSelection.main.modelId };
-const visionModel = { provider: modelSelection.vision.providerId, modelId: modelSelection.vision.modelId };
-const visionFallbackModel = modelSelection.visionFallback
-  ? { provider: modelSelection.visionFallback.providerId, modelId: modelSelection.visionFallback.modelId }
-  : undefined;
-
-/** 搭话判定的唯一入口（next-only，2026-11 起）：该会话是否为 GROUPS 白名单群。
- *  gate / 状态机 / runtime 裁剪 / in-flight 登记全部走这里，不许各自判断；
- *  私聊与 worker 会话恒 false（不登记在途，runtime 的窗口协议小节照旧裁掉）。 */
-function engageNextOf(chatKey: string): boolean {
-  return engageGroupsIncludes(groupsByPlatform, chatKey);
-}
-
-// inline 直读开关（docs/plans/2026-11-01-inline-vision.md）：主/视觉同模型且通道在白名单。
-// 白名单＝「确认能收 image block 的标准 api」：四大标准协议均原生支持图片输入（模型实际支持与否
-// 由 models.json 的 input 与 vision==main 约束共同决定）。/关看图 同时关掉 inline 附图，每轮现算。
-const INLINE_IMAGE_APIS = new Set([
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-]);
-const inlineVisionOn = (): boolean =>
-  !isLookDisabled()
-  && modelSelection.vision.providerId === modelSelection.main.providerId
-  && modelSelection.vision.modelId === modelSelection.main.modelId
-  && INLINE_IMAGE_APIS.has(modelSelection.main.api);
-
-/** 会话来源是否在安全域内：按平台解析会话键——私聊只认该平台主人、群只认该平台名单；
- *  平台能力不覆盖的会话类型（如微信群聊）显式拒绝并留痕（fail closed）；非法键恒 false。
- *  导出供多平台并发集成测试直接求值（对隔离环境里装配的真实注册表判定），生产调用点仍只在 normalizeInbound。 */
-export function isAuthorizedChatSource(chatKey: string, userId: number | string, groupId?: number | string): boolean {
-  const address = parseChatAddress(chatKey);
-  if (address === undefined) return false;
-  const adapter = registry.forChatKey(chatKey);
-  if (adapter !== undefined) {
-    const supported = address.kind === "group" ? adapter.capabilities.groupChat : adapter.capabilities.privateChat;
-    if (!supported) {
-      console.warn(`[鱼缸] ${address.platform} 不支持${address.kind === "group" ? "群聊" : "私聊"}，已拒绝入站 ${chatKey}`);
-      return false;
-    }
-  }
-  if (address.kind === "private") {
-    return isMasterPrivateChat(masters, chatKey) && String(userId) === address.id;
-  }
-  const allowed = groupsByPlatform[address.platform];
-  return allowed !== undefined && (allowed.length === 0 || allowed.includes(address.id) || allowed.includes(String(groupId ?? "")));
-}
-
-/** QQ 协议客户端：协议侧专属的宿主职责（入站图片下载许可、视频登记簿、合集缓存、配速、重连补发）
- *  仍由宿主直接持有；跨平台的收发一律经下方 registry（src/app/adapters.ts）路由，不再直调 onebot.send*。 */
-export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.mediaRoot, {
-  videoGroupAllowed: (groupId) => qqGroupAllowed(groupId),
-  // 入站图片只在安全域内下载（与 isAuthorizedChatSource 同口径，但这是协议帧层：只认 QQ 的群 / 主人）
-  shouldDownloadMedia: (frame) => {
-    if (frame.message_type === "group") return qqGroupAllowed(frame.group_id ?? "");
-    if (frame.message_type === "private") return isMasterUser(masters, "qq", frame.user_id ?? "");
-    return false;
-  },
-  onReconnect: () => {
-    void drainLoop().catch(() => {});
-  },
-  // 出站配速下沉到 onebot 发送层（终验 #3）：每条物理消息实际发送前按会话等待，
-  // 热读取 fishConfig（改配置下一拍生效）；0 = 关闭
-  pacingSeconds: () => fishConfig().config.sendPacingSeconds,
-});
-
-// ── 多平台适配器注册表（src/app/adapters.ts 装配）：入站汇流、出站按会话键路由，QQ 只是其中一个平台 ──
-/** 微信登录态与适配器装配：botToken 只在 auth.json → 内存，这里绝不打印；未登录 / 未启用时返回 undefined（该平台不注册，其他平台照常）。 */
-function buildWeChatAdapter(): ReturnType<typeof createWeChatAdapter> | undefined {
-  if (!config.wechatEnabled) return undefined;
-  const auth = new IlinkStateStore({ authPath: AUTH_PATH }).loadAuth();
-  if (!auth) {
-    console.error("[鱼缸] WECHAT_ENABLED 开着但微信没登录：npm run wechat login（该平台不启用，其他平台照常）");
-    return undefined;
-  }
-  const client = new IlinkClient({
-    apiBase: auth.apiBase || config.wechatApiBase,
-    cdnBase: config.wechatCdnBase,
-    botToken: auth.botToken,
-  });
-  const transport = createIlinkTransport({
-    client,
-    mediaRoot: config.mediaRoot,
-    selfId: auth.ilinkBotId,
-    // 入站图片只在安全域内下载（与 QQ shouldDownloadMedia 同口径）：微信只有主人私聊是安全域
-    downloadImageAllowed: (chatKey) => isMasterPrivateChat(masters, chatKey),
-  });
-  // 语音：iLink 需 SILK 编码器，仓库没有 → 传输层不暴露 sendVoice，适配器把 voice 收敛为 false（模型不会被白耗语音额度）
-  return createWeChatAdapter(transport);
-}
-const registry: AdapterRegistry = buildAdapterRegistry({
-  ...(config.qqEnabled ? { qq: { client: onebot } } : {}),
-  ...(config.wechatEnabled ? { wechatTransportFactory: () => buildWeChatAdapter() } : {}),
-});
-/** 按已启用平台装配（缺省 = QQ）的注册表；启用平台列表，用于启动 / 退出 / 横幅的逐平台报告。 */
-function enabledPlatforms(): PlatformId[] {
-  return registry.list().map((adapter) => adapter.platform);
-}
-function platformConnected(platform: PlatformId): boolean {
-  return registry.get(platform)?.isConnected() ?? false;
-}
-/** 任一已注册平台在线即算可服务（替代旧的单平台 onebotReady）。 */
-function anyAdapterConnected(): boolean {
-  return registry.list().some((adapter) => adapter.isConnected());
-}
-/** 某会话能否补发：所属平台适配器已连接才发；平台没注册 / 未连接一律留在队列（不丢也不卡死其他会话）。 */
-function conversationDrainable(conversationId: number): boolean {
-  const chatKey = chatKeys.get(String(conversationId));
-  if (chatKey === undefined) return anyAdapterConnected();
-  return registry.forChatKey(chatKey)?.isConnected() ?? false;
-}
-// 戳一戳是协议层机械互动：只认 GROUPS 白名单群，不进模型、不进 outbox；回戳经该会话所属适配器发出。
-registry.onPoke(({ chatKey, userId }) => {
-  if (!engageNextOf(chatKey)) return;
-  void registry.forChatKey(chatKey)?.sendPoke?.(chatKey, userId).catch((error: unknown) => {
-    console.error(`[鱼缸] 回戳失败 ${chatKey}/${userId}`, error instanceof Error ? error.message : error);
-  });
-});
-const chatlog = createChatlog(join(HOME, "chatlog"));
-const usage = createUsageLedger(join(HOME, "usage"));
-
-// 幂等表：崩溃重放时不重复发同一句（损坏安全回退、原子落盘、内存封顶 5000）
-const sentStore = createSentStore(join(HOME, "sent.json"), 5000);
-
-// conversationId → 所在会话（剥离人格），用来做引用和贴表情
-const chatKeys = new Map<string, string>();
-// 换页（自动 / 手动 `/压缩`）按会话串行排班：队列非空期间不允许新提交，被@只回机械忙碌语
-const compactQueue = createCompactQueue<CompactResult>();
-// 会话忙（换页 / next 在途轮）的判定：起新提交与起换页前都要先看它。
-// 在途轮登记见 inFlight（shard 到期与开窗注入据此退避，同一会话绝不并发提交）。
-export function conversationBusy(id: string | number): boolean {
-  const key = String(id);
-  return compactQueue.isCompacting(key) || inFlight.isBusy(key);
-}
-
-// ── 携话 next（开窗两态）的轮级互斥（决策 8 + shard 修订）─────────────────
-// 在途轮登记（引用计数）：submit 前登记、settle 的 finally 释放；
-// 仅 GROUPS 群聊登记（私聊 / worker 会话不登记，行为与历史一致）。@ 轮（answer）也登记——
-// shard 到期与开窗注入据此退避，不与必答轮并发；但 @ 轮自己的等待队列只等 ambient/injection
-// 清零（两个必答轮并发提交是既有行为，不引入排队，且各自对称计数释放）。
-const inFlight = createInFlightTracker();
-
-function hasAmbientInFlight(id: string | number): boolean {
-  return inFlight.hasAmbient(id);
-}
-
-/** @ 轮等待在途 ambient（shard）/ injection 轮清零：上限 timeoutMs，超时返回 false（转 busy_reply）。 */
-function waitAmbientClear(id: string | number, timeoutMs: number): Promise<boolean> {
-  return inFlight.waitAmbientClear(id, timeoutMs);
-}
 
 // ── 已读标记（决策 20）─────────────────────────────────────────────
 // conversationId → 最后一条进入模型输入的消息 arrivalSeq。内存态（重启即无＝什么都
@@ -575,12 +295,6 @@ function assertNewsAdmission(chatKey: string, conv: Conversation, trigger: Round
   newsFreezes.assert(chatKey, String(conv.id), trigger);
 }
 
-/** 入站文本里 inline 图引用的机械模式（与 round-images.ts 的 IMAGE_REF_PATTERN 同式）。 */
-const IMAGE_REF_PATTERN = /\[图片 (inbound\/[^\]\s]+)\]/g;
-
-const conversations = new Map<string, Conversation>();
-const conversationLoading = new Map<string, Promise<Conversation>>();
-
 let fish!: Fish;
 let slangStore: SlangStore | undefined;
 let slangPreMatcher: SlangPreMatcher | undefined;
@@ -631,18 +345,7 @@ function slangPreMatchHint(texts: readonly (string | undefined)[]): string | und
   }
 }
 
-/** draw 阶段进度机械提示文案（直接用字面量键，供死文案静态扫描精确追踪）。 */
-function drawStageTextOf(stage: string): string {
-  const messages = fish.prompts.messages;
-  if (stage === "refine") return messages["draw_stage_refine"] ?? "";
-  if (stage === "detail") return messages["draw_stage_detail"] ?? "";
-  return messages["draw_stage_sketch"] ?? "";
-}
-
-/** 已装配的运行时 Fish：本地生产宿主 smoke 与运维适配共用，不增加第二个实例。 */
-export function runtimeFish(): Fish {
-  return fish;
-}
+// drawStageTextOf / runtimeFish 已收口至 src/app/state.ts
 
 export async function bootRuntime(): Promise<void> {
   // 双实例的最后一道门（2026-11-14）：up/deploy 都有护栏，但宿主直接 `npm start` 或
@@ -1008,6 +711,7 @@ export async function bootRuntime(): Promise<void> {
       }
     : {}),
   });
+  setFish(fish);
 
   installNewsJob();
 
@@ -1020,110 +724,26 @@ export async function bootRuntime(): Promise<void> {
   }
 }
 
-/** 该会话所在平台的主人号（GroupProfile.master 等按会话取主人）；平台不可判定 / 未配为空串。 */
-function masterIdOf(chatKey: string): string {
-  const platform = platformOfChatKey(chatKey);
-  return platform === undefined ? "" : normalizeMasters(masters)[platform] ?? "";
-}
-
-/** 群档案：只在第一次见到这个群时抓一次，之后由 transcript 记着。不采信群名/群主等平台外部文本。 */
-async function profileFor(chatKey: string): Promise<GroupProfile | undefined> {
-  const adapter = registry.forChatKey(chatKey);
-  if (!adapter?.groupInfo || !adapter.groupMembers) return undefined;
-  const info = await adapter.groupInfo(chatKey);
-  if (!info) return undefined;
-  const members = await adapter.groupMembers(chatKey);
-  return {
-    groupId: parseChatAddress(chatKey)?.id ?? "",
-    count: info.count || members.length,
-    master: masterIdOf(chatKey),
-    members,
-  };
-}
-
-/**
- * conversationId → 原始 chatKey。
- * chatKeys 的键历史上两种写法都有（conversationFor 用数字 id，重启装载用字符串），两种都认，
- * 否则主动 @ 与 watch 的成员校验在未重启的会话上会永远拿不到群号。
- */
-function chatKeyFor(conversationId: string | number): string | undefined {
-  return chatKeys.get(String(conversationId));
-}
-
-/**
- * 该群当前人格（conversationFor 与 T13 弹药的记忆 doc key 共用同一份解析）：
- * ChatsDoc 现读，返回原始值与悬空回退后的生效值（回退规则与 group() 同）。
- */
-async function personaOfChatKey(chatKey: string): Promise<{ persona: string; effective: string }> {
-  const snapshot = await fish.harness.snapshot(ChatsDoc, ctx);
-  const persona = snapshot?.personas?.[chatKey] ?? "默认";
-  const effective = persona !== "默认" && !fish.personas.includes(persona) ? "默认" : persona;
-  return { persona, effective };
-}
-
-export async function conversationFor(chatKey: string): Promise<Conversation> {
-  // 当前人格：非变更式读取（严禁对 snapshot() 结果赋值）；fish.group 拿原始值（悬空它自己回退）
-  const { persona, effective } = await personaOfChatKey(chatKey);
-  const mapKey = effective === "默认" ? chatKey : `${chatKey}#${effective}`;
-  const existing = conversations.get(mapKey);
-  if (existing) return existing;
-  const inflightLoad = conversationLoading.get(mapKey);
-  if (inflightLoad) return inflightLoad;
-  const load = (async () => {
-    const profile = isGroupChatKey(chatKey) ? await profileFor(chatKey) : undefined;
-    const conv = await fish.group(chatKey, profile, persona);
-    conversations.set(mapKey, conv);
-    // 路由永远用原始 chatKey（剥离 #人格 后缀），否则 emit 解析不出数字 id
-    chatKeys.set(String(conv.id), chatKey);
-    mappingKeys.set(String(conv.id), mapKey);
-    return conv;
-  })();
-  conversationLoading.set(mapKey, load);
-  try {
-    return await load;
-  } finally {
-    if (conversationLoading.get(mapKey) === load) {
-      conversationLoading.delete(mapKey);
-    }
-  }
-}
-
-/**
- * 主人 / 指令通道：机械执行并经 outbox 回执，不进 gate、不进模型上下文。
- * 返回机械回复文本；null = 非指令（非主人或非 / 前缀），调用方走原链路。
- * 回执固定落「切换前」的当前人格会话（conversationFor 惰性获取，群没说过话则
- * 惰性建默认会话，属可接受副作用）；切换动作本身绝不预建目标人格会话。
- */
-/**
- * 上下文拼装与 10 秒连续发言合并都不在这里：状态机与 withContext 在 src/qq/debounce.ts，
- * 这里只负责把 flush / submit 接上，并做轮级清账与记账。
- */
-/**
- * 动图自动收（2026-11-06 裁定：静默收图轮整体退役）：GIF 不再起专门轮次，
- * 改随 ambient 轮（自由拍）进上下文——批内直发图同样参与
- * inline 编号（GIF 抽帧多 block），消息行带双边标记「值得收就用 meme_add
- * 收它，不值得就不收」，收不收由鱼当轮判断；md5 去重仍在 meme_add 入库时兜底。
- */
-
-
-/** 会话忙（换页 / 收图轮）时：被@的给一句机械回复（同样走 outbox 唯一出口），其余直接等下一轮。 */
-async function sendBusyReplies(conv: Conversation, messageIds: readonly (number | string | undefined)[]): Promise<void> {
-  const items = [String(fish.prompts.messages["busy_reply"] ?? "[busy]")];
-  let queued = false;
-  for (const messageId of messageIds) {
-    if (messageId === undefined) continue;
-    await fish.enqueue(conv.id, {
-      items,
-      quote: true,
-      quoteId: messageId,
-      quoteForce: true,
-      at: Date.now(),
-      key: `busy:${messageId}`, // 幂等键：崩溃重放不重复发
-    });
-    queued = true;
-  }
-  if (queued) await drainLoop();
-}
+const sessions = createSessionResolver({
+  getFish,
+  ctx,
+  masters,
+  registry,
+  chatKeys,
+  mappingKeys,
+  conversations,
+  conversationLoading,
+  drainLoop,
+});
+const {
+  masterIdOf,
+  profileFor,
+  chatKeyFor,
+  personaOfChatKey,
+  conversationFor,
+  sendBusyReplies,
+} = sessions;
+export { conversationFor };
 
 /**
  * 提交一轮，等它跑完，再记账与换页。
@@ -1844,31 +1464,7 @@ async function publicizePendingForApproval(
   };
 }
 
-// 启动先把上次没发出去的消息补发掉
-async function drainLoop(): Promise<void> {
-  try {
-    // 平台故障隔离：fish.drain 经 drainableOf 谓词（openFish 时注入 conversationDrainable）只冲在线平台的
-    // 会话，掉线平台的队列原地留着（不在它重连前丢弃）。不能改成 fish.drain(ids)：extra 是与 ChatsDoc.chats
-    // 的并集而非白名单，掉线平台的队列照样会被冲掉、在 emit 的 notSent:true 下永久丢消息。
-    // 有平台掉线且没有任何可补发的会话时连 outbox 快照都不碰。
-    const offline = registry.list().some((adapter) => !adapter.isConnected());
-    if (offline && drainableConversationIds().length === 0) return;
-    const sent = await fish.drain();
-    if (sent > 0) console.log(`[鱼缸] 补发 ${sent} 条`);
-  } catch (error) {
-    console.error("[鱼缸] 补发失败", error instanceof Error ? error.message : error);
-  }
-}
-
-/** 在线平台所属会话 id（chatKeys 里没登记的会话不算：没发过东西就没东西要补）。 */
-function drainableConversationIds(): number[] {
-  const ids: number[] = [];
-  for (const conversationId of chatKeys.keys()) {
-    const id = Number(conversationId);
-    if (Number.isFinite(id) && conversationDrainable(id)) ids.push(id);
-  }
-  return ids;
-}
+// drainLoop / drainableConversationIds 已收口至 src/app/state.ts
 
 // engage 状态机（2026-11-06 合并：自由活动模式是唯一搭话机制，开窗两态已退役）：
 // 每 tick 现读 fishConfig()（拍长热改在 tick 里消化）；free_pass 消息由 onMessage 路由进
@@ -2167,45 +1763,7 @@ function startWeekly(): void {
 // 流水带 userId / messageId / arrivalSeq：入站补充（查名片/下头像/拉合集）是异步的，
 // 处理完成顺序可能倒过来，消费侧按收到顺序排（orderByArrival），模型才能看到自然的对话；
 // 旧构造没有 arrivalSeq 时原地不动（即改版前的到达顺序）。
-// userId 是背景行里「昵称(QQ号)」的来源，模型主动 @ 只从可信上下文抄号码。
-export const recent = new Map<string, RecentChatMessage[]>();
-
-// 按群 + 发送者的轻量内存流水（engage.answerSenderHistorySize 消费源）：recent 只有 30 条，
-// 大群里 @ 鱼的人自己前面说的话可能早被刷掉；这里按人另存一份，@ 轮按配置补读。
-// 单人上限 20（= 配置上限），总 key 上限 2000（写入时 delete 再 set 保持 LRU，超限删最旧群+人）。
-export const recentBySender = new Map<string, RecentChatMessage[]>();
-const SENDER_HISTORY_CAP = 20;
-const SENDER_HISTORY_MAX_KEYS = 2000;
-/** 流水 key：群 chatKey + 发送者，中间用 NUL 分隔（chatKey 里不含 NUL）。 */
-export function senderHistoryKey(chatKey: string, userId: number | string): string {
-  return `${chatKey}\0${userId}`;
-}
-function rememberBySender(chatKey: string, userId: number | string, line: RecentChatMessage): void {
-  const key = senderHistoryKey(chatKey, userId);
-  const lines = orderByArrival([...(recentBySender.get(key) ?? []), line]);
-  if (lines.length > SENDER_HISTORY_CAP) lines.splice(0, lines.length - SENDER_HISTORY_CAP);
-  recentBySender.delete(key);
-  recentBySender.set(key, lines);
-  if (recentBySender.size > SENDER_HISTORY_MAX_KEYS) {
-    const oldest = recentBySender.keys().next();
-    if (!oldest.done) recentBySender.delete(oldest.value);
-  }
-}
-
 const localDrawStore = new LocalDrawSessionStore();
-
-function scrubRecentMessage(
-  chatKey: string,
-  userId: number | string,
-  messageId?: string | number,
-  arrivalSeq?: number,
-): void {
-  scrubRecentMessageFromMaps(recent, recentBySender, chatKey, senderHistoryKey(chatKey, userId), messageId, arrivalSeq);
-}
-
-// 流水上限：固定 30。
-// recent 同时是 @ 轮背景的天然上限（F2：answerContextSize 全量模式最多注入 30 条）。
-const recentCap = () => 30;
 
 // 群消息按「群 + 发送者」攒 10 秒：同一个人还在打字就一直往后延，静默满 10 秒才整组提交。
 // 窗口固定 10000ms，不设环境变量也不设最长等待；重启时没 flush 的窗口直接丢弃。

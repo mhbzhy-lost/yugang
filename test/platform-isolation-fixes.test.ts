@@ -42,6 +42,7 @@ import type { ShrinkResult } from "../src/media/shrink-image.ts";
 import { LiveDoc } from "@earendil-works/pi-durable";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const STATE_SRC = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
 const RUNTIME_SRC = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
 const ctx = BACKGROUND_CONTEXT;
 const prompts = loadPrompts(join(ROOT, "prompt"));
@@ -159,7 +160,7 @@ test("fish.drain：没有 drainableOf 时保持全量冲刷（旧接线 / 单平
 
 test("接线守卫：runtime 给 openFish 注入 drainableOf=conversationDrainable，drainLoop 不再拿 fish.drain(ids) 当白名单", () => {
   assert.match(RUNTIME_SRC, /drainableOf:\s*\(conversationId\)\s*=>\s*conversationDrainable\(Number\(conversationId\)\)/);
-  const loop = RUNTIME_SRC.slice(RUNTIME_SRC.indexOf("async function drainLoop"), RUNTIME_SRC.indexOf("function drainableConversationIds"));
+  const loop = STATE_SRC.slice(STATE_SRC.indexOf("async function drainLoop"), STATE_SRC.indexOf("function drainableConversationIds"));
   assert.match(loop, /await fish\.drain\(\)/, "drainLoop 必须走全量 drain 由谓词过滤");
   assert.equal(/fish\.drain\(drainIds\)/.test(loop), false, "fish.drain(extra) 是并集不是白名单，不能用它隔离掉线平台");
 });
@@ -273,7 +274,7 @@ test("私聊记忆主体：formatSubjectId(platform, id) 按会话平台派生�
 // ───────────────────────── ⑪ QQ_ENABLED=false 不注入 QQ 主人 / 群 ─────────────────────────
 
 test("接线守卫：QQ 关闭时 MASTER_QQ / GROUPS 不进 masters / groupsByPlatform（不空跑 QQ，也不掩盖缺主告警）", () => {
-  const mastersDecl = RUNTIME_SRC.slice(RUNTIME_SRC.indexOf("const masters: MasterMap"), RUNTIME_SRC.indexOf("/** 可搭话（GROUPS"));
+  const mastersDecl = STATE_SRC.slice(STATE_SRC.indexOf("const masters: MasterMap"), STATE_SRC.indexOf("/** 可搭话（GROUPS"));
   assert.match(mastersDecl, /\.\.\.\(config\.qqEnabled \? \{ qq: config\.master \} : \{\}\)/);
   assert.match(mastersDecl, /\.\.\.\(config\.wechatEnabled \? \{ wechat: config\.masterWechat \} : \{\}\)/);
   assert.equal(/\{\s*qq: config\.master,/.test(mastersDecl), false, "不得无条件登记 QQ 主人");

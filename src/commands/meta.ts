@@ -5,10 +5,10 @@
  * IMAGE_REF_PATTERN 自带独立常量，不从 runtime.ts 导入（runtime.ts 依赖本模块，反向引用会成环）。
  */
 import { resolve } from "node:path";
+import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import { formatPngMetadata, readLookImage, splitOutboundText } from "../tools/look/tool.ts";
 
-/** 入站文本里 inline 图引用的机械模式（与 round-images.ts / runtime.ts 的同名常量同式）。 */
-export const IMAGE_REF_PATTERN = /\[图片 (inbound\/[^\]\s]+)\]/g;
+export { IMAGE_REF_PATTERN };
 
 /** 单张图读取上限（/meta 只读 tEXt 元数据，与 look 工具的 pngOnly 读取同一上限）。 */
 const META_MAX_BYTES = 25 * 1024 * 1024;
