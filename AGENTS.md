@@ -19,7 +19,7 @@
 - **工具包四件套**：每个工具位于 `src/tools/<name>/`，包含 `TOOL.md`（frontmatter 摘要 + 指南）、`schema.json`（严格 JSON，无注释/尾逗号/远程 `$ref`）、`tool.ts`（窄接口实现），以及可选 `messages.json`（工具专属回执，key 不得与 `prompt/messages.md` 或其它工具重名）。
 - **双向校验**：新工具必须在 `src/tools/loader.ts` 的 `FACTORIES` 登记；manifest 与 factory 一一对应，孤儿文档或未登记实现都会拒启。除 `say_*` / `react` / `tool_search` 外，其余工具统一 `deferred: true`。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
 - **窄接口禁令**：禁止在宿主/主鱼进程引入 `bash` / shell / 脚本解释器 / 通用仓库写工具 / MCP server。唯一豁免是两类隔离 sidecar：
-  1. 独立无网 sidecar 容器（`compose.yaml` 的 `sandbox` 服务，`internal: true`、只读根文件系统、按会话独立非特权 UID 隔离、白名单工具由 `config/sandbox/config.json` 配置驱动）执行的 `sandbox_exec` / `sandbox_read` / `sandbox_write` / `sandbox_edit` / `sandbox_grep` 工具组（其输出跳过 `withSeenLinkHarvest`，防止外链洗白）；
+  1. 独立无网 sidecar 容器（`compose.yaml` 的 `sandbox` 服务，`internal: true`、只读根文件系统、按会话独立非特权 UID 隔离、白名单工具由 `config/sandbox/config.json` 配置驱动）执行的 `sandbox_exec` / `sandbox_read` / `sandbox_write` / `sandbox_edit` / `sandbox_grep` 工具组，以及同一 sidecar 原生二进制流端点之上的 `sandbox_import`（把外部文件按原始字节复制进会话沙盒；凭据 / 备份 / 伪文件系统 / 跨群 `DATA_HOME` 文件在词法路径与 realpath 双侧小写折叠硬封禁，读取走 `O_NOFOLLOW` + 有界 `readSync`）与 `sandbox_export`（把沙盒文件原子写到 `<MEDIA_ROOT>/sandbox/<ts>-<rand>-<安全名>` 供 `say_media` / `look` 使用）；两者的输出同样跳过 `withSeenLinkHarvest`，防止外链洗白；
   2. 独立有网 Playwright sidecar 容器（`compose.yaml` 的 `browser` 服务，仅挂 `default` 网络、`cap_drop: [ALL]`、`no-new-privileges:true`、内嵌双层 SSRF 守卫代理、仅挂载 `var/browser-profiles` 与 `var/media/browser`）由子代理 `agents/browser/` 执行的 `browser` 工具（全量抓包经换行保留桥同步至当前会话沙盒供 `sandbox_read`/`sandbox_grep`/`sandbox_exec` 读取）。
   主人专属 `read` / `grep` 硬封禁 `.env`、`config/auth.json`、`.git`、`node_modules`、`.trash`、`var/cliproxyapi`、`var/browser-profiles`；`write` 只能写 `/tmp/yugang`；`meme_import` 只扫固定目录 `<MEDIA_ROOT>/meme-inbox/` 的直系图片文件。
 
@@ -76,6 +76,8 @@ npm run doctor            # 环境与依赖体检
 # 容器部署（macmini ~/yugang）：
 #   git pull && docker compose restart fish                 # 仅改文件内容
 #   git pull && docker compose up -d --force-recreate fish  # 增删或改名源文件
-#   docker compose build sandbox && docker compose up -d    # 首次启用或更新受限沙盒 sidecar
+#   docker compose build sandbox && docker compose up -d    # 首次启用或更新受限沙盒 sidecar 镜像（改 docker/Dockerfile.sandbox 依赖，如 pillow / matplotlib）
+#   git pull && docker compose restart sandbox              # 仅改 src/sandbox/* 代码（只读挂载进容器，重启即生效）
+#   git pull && docker compose up -d --force-recreate sandbox  # 改 compose.yaml 的 sandbox tmpfs 配额或 config/sandbox/config.json 的 limits（需先同步本机 config.json）
 #   docker compose build browser && docker compose up -d    # 首次启用或更新隔离浏览器 sidecar
 ```

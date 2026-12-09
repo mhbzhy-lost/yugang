@@ -144,6 +144,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         wan_gif: 1200,
         browser: 420,
         sandbox_import: 60,
+        sandbox_export: 60,
       },
       memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
       ...(memeEmbedder ? { memeEmbedder } : {}),

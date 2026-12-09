@@ -1,6 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,8 +21,10 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { AUTH_PATH, DATA_HOME, MEDIA_ROOT, REPO_ROOT } from "../src/paths.ts";
+import { DEFAULT_LIMITS, validateMedia } from "../src/egress/policy.ts";
 import { SandboxClientError, type SandboxClient } from "../src/sandbox/client.ts";
-import type { SandboxWriteBinaryRequest } from "../src/sandbox/types.ts";
+import type { SandboxReadBinaryRequest, SandboxWriteBinaryRequest } from "../src/sandbox/types.ts";
+import { inBrowserMedia, inMemeInbox } from "../src/tools/say-shared.ts";
 import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import { isBlockedImportPath, normalizeImportSource } from "../src/tools/sandbox_import/tool.ts";
 
@@ -21,8 +34,8 @@ const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 /** 含 NUL 字节的 PNG 样本（签名 + IHDR 长度 + 载荷），验证按原始字节导入。 */
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0xff, 0x00, 0x42, 0x7f]);
 
-/** 当前 sandbox_* 工具总数（exec / read / write / edit / grep / import；Task 3 再加 export）。 */
-const SANDBOX_TOOL_COUNT = 6;
+/** 当前 sandbox_* 工具总数：exec / read / write / edit / grep / import / export。 */
+const SANDBOX_TOOL_COUNT = 7;
 
 /**
  * 在 DATA_HOME 下放一个仅供沙盒导入封禁测试使用的探针文件（worktree 里 var/ 及其子目录可能不存在）。
@@ -219,7 +232,7 @@ test("sandboxSessionIdOf 生成 32 位小写十六进制哈希且不含原始群
   assert.ok(!id1.includes("123456789"));
 });
 
-test("未配置 sandboxUrl 与 sandboxClient 时 6 个工具均报 unavailable", async (t) => {
+test("未配置 sandboxUrl 与 sandboxClient 时 7 个工具均报 unavailable", async (t) => {
   const { faux, fishPromise, model } = makeBoot(t);
   const { toolResults } = await runToolTurn(fishPromise, faux, model, [
     fauxToolCall("sandbox_exec", { command: "python3 -c 'print(1)'" }),
@@ -228,6 +241,7 @@ test("未配置 sandboxUrl 与 sandboxClient 时 6 个工具均报 unavailable",
     fauxToolCall("sandbox_edit", { path: "a.py", oldText: "1", newText: "2" }),
     fauxToolCall("sandbox_grep", { pattern: "2" }),
     fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
   ]);
 
   const sandboxResults = toolResults.filter((r) => r.toolName.startsWith("sandbox_"));
@@ -238,7 +252,7 @@ test("未配置 sandboxUrl 与 sandboxClient 时 6 个工具均报 unavailable",
   }
 });
 
-test("普通群友轮 6 个沙盒工具正常协作且主人专属 read 仍受 MASTER_QQ 拦截", async (t) => {
+test("普通群友轮 7 个沙盒工具正常协作且主人专属 read 仍受 MASTER_QQ 拦截", async (t) => {
   const seenSessions = new Set<string>();
   const stub = makeStubClient({
     write: async (req) => {
@@ -248,6 +262,10 @@ test("普通群友轮 6 个沙盒工具正常协作且主人专属 read 仍受 M
     writeBinary: async (req) => {
       seenSessions.add(req.sessionId);
       return { path: req.path, bytes: req.data.byteLength };
+    },
+    readBinary: async (req) => {
+      seenSessions.add(req.sessionId);
+      return { path: req.path, data: PNG, bytes: PNG.byteLength };
     },
     exec: async (req) => {
       seenSessions.add(req.sessionId);
@@ -281,13 +299,22 @@ test("普通群友轮 6 个沙盒工具正常协作且主人专属 read 仍受 M
       fauxAssistantMessage([fauxToolCall("sandbox_read", { path: "s.py" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("sandbox_grep", { pattern: "42" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("sandbox_import", { source: "inbound/cat.png" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("sandbox_export", { path: "charts/plot.png" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("read", { path: "package.json" })], { stopReason: "toolUse" }),
       fauxAssistantMessage("ok"),
     ]);
     const settled = await (await root.submit({ type: "input", content: "算一下" }, ctx)).wait(ctx);
     assert.equal(settled.status, "done");
     const results = await collectToolResults(root);
-    for (const name of ["sandbox_write", "sandbox_exec", "sandbox_edit", "sandbox_read", "sandbox_grep", "sandbox_import"]) {
+    for (const name of [
+      "sandbox_write",
+      "sandbox_exec",
+      "sandbox_edit",
+      "sandbox_read",
+      "sandbox_grep",
+      "sandbox_import",
+      "sandbox_export",
+    ]) {
       const hit = results.find((r) => r.toolName === name);
       assert.ok(hit, `应有 ${name} 调用结果`);
       assert.equal(hit.isError, false, `${name} 应成功：${hit.text}`);
@@ -675,6 +702,7 @@ test("sandbox_import 与其它沙盒 fs 工具共享每轮 20 次额度，被拒
     nineteenWrites,
     [fauxToolCall("sandbox_import", { source: "cat.png" })],
     [fauxToolCall("sandbox_import", { source: "cat.png" })],
+    [fauxToolCall("sandbox_export", { path: "out.png" })],
   ]);
   const writes = toolResults.filter((r) => r.toolName === "sandbox_write");
   assert.equal(writes.length, 19);
@@ -685,4 +713,160 @@ test("sandbox_import 与其它沙盒 fs 工具共享每轮 20 次额度，被拒
   assert.equal(results[1]?.isError, true, "第 21 次 fs 操作应被轮内上限拒绝");
   assert.match(results[1]!.text, /次数已达上限/);
   assert.equal(imports, 1, "被轮内上限拒绝的导入不得触达 writeBinary");
+  // sandbox_export 与 import / write / read 共用同一 fs 额度：额度已满时同样被拒，且不触达 readBinary
+  const exportResult = toolResults.find((r) => r.toolName === "sandbox_export");
+  assert.ok(exportResult);
+  assert.equal(exportResult.isError, true, "额度已满时 sandbox_export 应被轮内上限拒绝");
+  assert.match(exportResult.text, /次数已达上限/);
+});
+
+// ---------------------------------------------------------------------------
+// sandbox_export
+// ---------------------------------------------------------------------------
+
+/** 从导出回执里取出 `sandbox/<filename>` 相对路径。 */
+function exportedRef(text: string): string {
+  const match = /：(sandbox\/\S+)（\d+ 字节）/.exec(text);
+  assert.ok(match, `回执应包含 sandbox/ 相对路径与字节数：${text}`);
+  return match[1]!;
+}
+
+test("sandbox_export：把沙盒文件按原始字节原子写到 <mediaRoot>/sandbox/<ts>-<rand6>-<name>，回执含相对路径与字节数", async (t) => {
+  const reads: SandboxReadBinaryRequest[] = [];
+  const big = Buffer.concat([PNG, Buffer.alloc(64 * 1024, 7)]);
+  const stub = makeStubClient({
+    readBinary: async (req) => {
+      reads.push(req);
+      return { path: req.path, data: big, bytes: big.byteLength };
+    },
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+
+  const { toolResults } = await runToolTurn(fishPromise, faux, model, [
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+    fauxToolCall("sandbox_export", { path: "charts/plot.png", name: "result.png" }),
+  ]);
+  const results = toolResults.filter((r) => r.toolName === "sandbox_export");
+  assert.equal(results.length, 2);
+  for (const r of results) assert.equal(r.isError, false, `应成功：${r.text}`);
+
+  // 默认 name 取 basename；显式 name 作为后缀；文件名 = 13 位毫秒时间戳-6 位十六进制随机-安全名
+  assert.match(
+    results[0]!.text,
+    /^已将沙盒文件导出至媒体目录：sandbox\/\d{13}-[0-9a-f]{6}-plot\.png（65552 字节），可供 say_media 或 look 使用$/,
+  );
+  assert.match(results[1]!.text, /：sandbox\/\d{13}-[0-9a-f]{6}-result\.png（65552 字节），可供 say_media 或 look 使用$/);
+  for (const r of results) assert.ok(!r.text.includes(mediaRoot), "回执只给媒体根相对路径，不回显宿主路径");
+
+  assert.deepEqual(
+    reads.map((r) => r.path),
+    ["charts/plot.png", "charts/plot.png"],
+  );
+  assert.equal(new Set(reads.map((r) => r.sessionId)).size, 1, "同一会话只对应一个沙盒 session");
+
+  // 落盘字节一致、无临时文件残留、文件名不撞车
+  const files = readdirSync(join(mediaRoot, "sandbox")).sort();
+  assert.equal(files.length, 2);
+  assert.ok(files[0]!.endsWith("-plot.png") && files[1]!.endsWith("-result.png"), files.join(","));
+  assert.notEqual(files[0], files[1]);
+  for (const file of files) {
+    assert.match(file, /^\d{13}-[0-9a-f]{6}-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/);
+    assert.ok(readFileSync(join(mediaRoot, "sandbox", file)).equals(big), `${file} 应与沙盒内字节一致`);
+  }
+
+  // 导出路径可直接交给 say_media / look：不在 meme-inbox/ 或 browser/ 围栏内，且通过出口媒体校验
+  for (const r of results) {
+    const ref = exportedRef(r.text);
+    assert.equal(inMemeInbox(mediaRoot, ref), false);
+    assert.equal(inBrowserMedia(mediaRoot, ref), false);
+    assert.equal(validateMedia(ref, { ...DEFAULT_LIMITS, mediaRoot }), null);
+  }
+});
+
+test("sandbox_export 非法 path / name 在触达 readBinary 之前拒绝", async (t) => {
+  let reads = 0;
+  const stub = makeStubClient({
+    readBinary: async (req) => {
+      reads += 1;
+      return { path: req.path, data: PNG, bytes: PNG.byteLength };
+    },
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+
+  const cases: Array<[Record<string, string>, RegExp]> = [
+    [{ path: "" }, /path/],
+    [{ path: "   " }, /path/],
+    [{ path: "charts/plot.png", name: "a/b.png" }, /name/],
+    [{ path: "charts/plot.png", name: "../escape.png" }, /name/],
+    [{ path: "charts/plot.png", name: ".hidden.png" }, /name/],
+    [{ path: "charts/plot.png", name: "bad\u0000name.png" }, /name/],
+    [{ path: "charts/plot.png", name: "bad name.png" }, /name/],
+    [{ path: "charts/plot.png", name: "bad\nname.png" }, /name/],
+    [{ path: "charts/plot.png", name: `${"x".repeat(97)}.png` }, /name/],
+    [{ path: "charts/plot.png", name: "" }, /name/],
+    // 默认名取 basename：点开头的隐藏名同样拒绝
+    [{ path: "charts/.hidden.png" }, /name/],
+    [{ path: "charts/" }, /path/],
+  ];
+  const { toolResults } = await runToolTurn(
+    fishPromise,
+    faux,
+    model,
+    cases.map(([args]) => fauxToolCall("sandbox_export", args)),
+  );
+  const results = toolResults.filter((r) => r.toolName === "sandbox_export");
+  assert.equal(results.length, cases.length);
+  for (const [i, r] of results.entries()) {
+    assert.equal(r.isError, true, `用例 ${JSON.stringify(cases[i]?.[0])} 应报错：${r.text}`);
+    assert.match(r.text, cases[i]![1], `用例 ${JSON.stringify(cases[i]?.[0])} 文案不符：${r.text}`);
+  }
+  assert.equal(reads, 0, "参数校验失败不得触达 readBinary");
+  assert.equal(existsSync(join(mediaRoot, "sandbox")), false, "参数校验失败不得创建导出目录");
+});
+
+test("sandbox_export 沙盒不可用报 unavailable；sidecar not_found / quota_exceeded 归为 failed；超单文件上限的数据不落盘", async (t) => {
+  // 未注入 sandboxClient 也未配置 sandboxUrl
+  const noClient = makeBoot(t, { master: "10001", triggerUserId: 99999 });
+  const unavailable = await runToolTurn(noClient.fishPromise, noClient.faux, noClient.model, [
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+  ]);
+  const unavailableResult = unavailable.toolResults.find((r) => r.toolName === "sandbox_export");
+  assert.ok(unavailableResult);
+  assert.equal(unavailableResult.isError, true);
+  assert.match(unavailableResult.text, /沙盒服务当前不可用/);
+
+  let calls = 0;
+  const oversized = Buffer.alloc(16 * 1024 * 1024 + 1, 1);
+  const stub = makeStubClient({
+    readBinary: async (req) => {
+      calls += 1;
+      if (calls === 1) {
+        throw new SandboxClientError("bad_request", "文件不存在：charts/plot.png", { status: 400, remoteCode: "not_found" });
+      }
+      if (calls === 2) {
+        throw new SandboxClientError("bad_request", "文件过大，超出二进制读取上限（16777216 字节）", {
+          status: 400,
+          remoteCode: "quota_exceeded",
+        });
+      }
+      return { path: req.path, data: oversized, bytes: oversized.byteLength };
+    },
+  });
+  const wired = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { toolResults } = await runToolTurn(wired.fishPromise, wired.faux, wired.model, [
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
+  ]);
+  const results = toolResults.filter((r) => r.toolName === "sandbox_export");
+  assert.equal(results.length, 3);
+  assert.deepEqual(
+    results.map((r) => r.isError),
+    [true, true, true],
+  );
+  assert.match(results[0]!.text, /导出沙盒文件失败（文件不存在：charts\/plot\.png）/);
+  assert.match(results[1]!.text, /导出沙盒文件失败（文件过大，超出二进制读取上限（16777216 字节））/);
+  assert.match(results[2]!.text, /过大/);
+  assert.equal(calls, 3);
+  assert.equal(existsSync(join(wired.mediaRoot, "sandbox")), false, "失败路径不得留下导出目录或半成品文件");
 });
