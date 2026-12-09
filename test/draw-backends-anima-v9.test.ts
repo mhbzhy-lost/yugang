@@ -167,7 +167,7 @@ test("V9 正向：默认 0 质量前缀、0 styleSuffix，按 [pbypass, 正文/�
   assert.ok(!/masterpiece|best quality|film grain|depth of field/.test(String(g["4"]?.inputs.text)));
 });
 
-test("V9 Stage 1：euler_ancestral / simple / cfg 5.0；single 与 fast 同为 40 步、ref 38/38 步且 denoise=refStrength；fast 基础分辨率等比压到 960×1280 档", () => {
+test("V9 Stage 1：euler_ancestral / simple / cfg 5.0；single 与 fast 同为 40 步、ref 38/38 步且 denoise=refStrength；fast 基础分辨率等比压到 864×1152 档", () => {
   const single = anima38bV9Backend.buildGraph({ ...BASE, mode: "single", fast: false, seed: 7 });
   assert.deepEqual(
     (({ steps, cfg, sampler_name, scheduler, denoise }) => ({ steps, cfg, sampler_name, scheduler, denoise }))(single.graph["7"]!.inputs as never),
@@ -183,16 +183,16 @@ test("V9 Stage 1：euler_ancestral / simple / cfg 5.0；single 与 fast 同为 4
   assert.equal(fast.graph["7"]?.inputs.sampler_name, "euler_ancestral");
   assert.equal(fast.graph["7"]?.inputs.scheduler, "simple");
   assert.equal(fast.graph["7"]?.inputs.denoise, 1);
-  assert.deepEqual(fast.graph["6"]?.inputs, { width: 960, height: 1280, batch_size: 1 }, "1152×1536 等比压到 960×1280（16 对齐）");
+  assert.deepEqual(fast.graph["6"]?.inputs, { width: 864, height: 1152, batch_size: 1 }, "1152×1536 等比压到 864×1152（16 对齐）");
   assert.equal(fast.workingVariant, "draw_fast");
   assert.deepEqual(fast.stageNodes, ["43", "91"], "fast 含 Stage 2a 1.4× 精修，阶段节点与正常模式一致");
   assert.equal(fast.stageMap, undefined);
   // 小于目标像素数的画布只缩不放，保持原样（已 16 对齐）
-  const smallFast = anima38bV9Backend.buildGraph({ ...BASE, width: 896, height: 1152, mode: "fast", fast: true });
-  assert.deepEqual(smallFast.graph["6"]?.inputs, { width: 896, height: 1152, batch_size: 1 });
-  // 3:4 比例表档位 1248×1664 等比压到 960×1280
+  const smallFast = anima38bV9Backend.buildGraph({ ...BASE, width: 768, height: 1024, mode: "fast", fast: true });
+  assert.deepEqual(smallFast.graph["6"]?.inputs, { width: 768, height: 1024, batch_size: 1 });
+  // 3:4 比例表档位 1248×1664 等比压到 864×1152
   const ratioFast = anima38bV9Backend.buildGraph({ ...BASE, width: 1248, height: 1664, mode: "fast", fast: true });
-  assert.deepEqual(ratioFast.graph["6"]?.inputs, { width: 960, height: 1280, batch_size: 1 });
+  assert.deepEqual(ratioFast.graph["6"]?.inputs, { width: 864, height: 1152, batch_size: 1 });
 
   const ref = anima38bV9Backend.buildGraph({ ...BASE, mode: "ref", fast: false, refInputName: `yugang-ref-${"b".repeat(36)}.png` });
   assert.equal(ref.graph["7"]?.inputs.steps, 38);
@@ -259,8 +259,8 @@ test("V9 Stage 2a：常规与 fast 均为 4x-AnimeSharp → 1.4× 精修（18 �
   assert.deepEqual(gf["72"]?.inputs.latent_image, ["70", 0]);
   assert.equal(gf["73"]?.class_type, "VAEDecode");
   assert.deepEqual(gf["9"]?.inputs.images, ["73", 0]);
-  // 1.4× 输出：960×1280 → 4x 模型 × 0.35 ≈ 1344×1792（~2.41 MP）
-  assert.ok(Math.abs(960 * 1.4 * 1280 * 1.4 - 2.41e6) < 0.01e6);
+  // 1.4× 输出：864×1152 → 4x 模型 × 0.35 ≈ 1209×1612（~1.95 MP）
+  assert.ok(Math.abs(864 * 1.4 * 1152 * 1.4 - 1.95e6) < 0.01e6);
 });
 
 test("V9 远景小脸 FaceDetailer：仅 single 非 fast 启用，面积 <4% 阈值、denoise ≤ 0.38，局部正向独立且含 roleInject；多主体不带单角色词", () => {

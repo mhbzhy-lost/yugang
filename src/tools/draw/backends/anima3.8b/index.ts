@@ -146,10 +146,10 @@ function resolveQualitySuffix(defaultSuffix: string, profile?: DrawPromptProfile
 /** Stage 2a 累计边长倍率（模板自带 4x 超分 × 0.35）。 */
 const STAGE2A_CUMULATIVE_SCALE = 1.4;
 /**
- * fast 模式基础分辨率目标像素数（≈1.23 MP，3:4 对应 960×1280 → 1.4x 输出 ~2.41 MP）。
- * RTX 5090 D 实测：完整步数 + Stage 2a 1.4x 精修 + PatchSageAttention + AnimaFirstBlockCache，V8 18.49s 稳压 20s 内。
+ * fast 模式基础分辨率目标像素数（≈1.00 MP，3:4 对应 864×1152 → 1.4x 输出 ~1.95 MP）。
+ * RTX 5090 D 实测：完整步数 + Stage 2a 1.4x 精修 + PatchSageAttention + AnimaFirstBlockCache，V8 14.68s（端到端体感 ~20s 内）。
  */
-const FAST_TARGET_PIXELS = 960 * 1280;
+const FAST_TARGET_PIXELS = 864 * 1152;
 
 /**
  * 推理加速节点（BF16 无损基线，严禁 FP8 / SageAttention3，UNETLoader 保持 weight_dtype "default"）：

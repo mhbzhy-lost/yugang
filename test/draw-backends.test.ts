@@ -301,9 +301,9 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(fastWithLora.outputNode, "9");
   assert.equal(fastWithLora.outputType, "temp");
   assert.equal(fastWithLora.deadline, 240_000);
-  // 1056×1056（~1.12 MP）未超 FAST_TARGET_PIXELS（960×1280 ≈ 1.23 MP）：只缩不放，保持原样
-  assert.equal(fastWithLora.graph["6"]?.inputs.width, 1056);
-  assert.equal(fastWithLora.graph["6"]?.inputs.height, 1056);
+  // 1056×1056（~1.12 MP）超过 FAST_TARGET_PIXELS（864×1152 ≈ 1.00 MP）：等比压到 992×992（16 对齐）
+  assert.equal(fastWithLora.graph["6"]?.inputs.width, 992);
+  assert.equal(fastWithLora.graph["6"]?.inputs.height, 992);
   // fast 专属：PatchSageAttention 之后再串 AnimaFirstBlockCache（LoRA 链与 HaDeS / Stage 2a 均取链尾）
   assert.deepEqual(fastWithLora.graph["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
   assert.deepEqual(fastWithLora.graph["902"]?.inputs.model, ["901", 0]);
@@ -874,7 +874,7 @@ test("V8 HD 模式：扩散止步于 Stage 2a，三模式在最终图后接净 1
   assert.deepEqual(samplers(gRef.graph), samplers(refNormal.graph));
   assert.deepEqual(samplers(gSingle.graph), samplers(singleNormal.graph));
 
-  // fast：完整 NL2 参数（40+20 步 / denoise 0.32 / 无 shift + dpmpp_2m/sgm_uniform），不开 FaceDetailer，基础分辨率等比压到 FAST_TARGET_PIXELS（960×1280 ≈ 1.23 MP，只缩不放；hd 不生效）
+  // fast：完整 NL2 参数（40+20 步 / denoise 0.32 / 无 shift + dpmpp_2m/sgm_uniform），不开 FaceDetailer，基础分辨率等比压到 FAST_TARGET_PIXELS（864×1152 ≈ 1.00 MP，只缩不放；hd 不生效）
   const gFast = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: false });
   const gFastHd = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 912, height: 1216, hd: true });
   for (const id of ["196", "197", "198", "199", "200", "95", "96", "97", "98", "99"]) assert.equal(gFastHd.graph[id], undefined, `fast+hd 不应存在节点 ${id}`);

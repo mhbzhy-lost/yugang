@@ -242,7 +242,7 @@ test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_
   const samplerIds = (g: Record<string, { class_type: string }>) => Object.entries(g).filter(([, n]) => n.class_type === "KSampler").map(([id]) => id).sort();
   assert.deepEqual(samplerIds(cases.singleHd.graph), samplerIds(cases.single.graph), "HD 0 扩散：KSampler 集合与正常模式一致");
   for (const id of ["95", "96", "97"]) assert.equal(cases.single.graph[id], undefined);
-  // fast：完整 NL2 参数（40+20 步 / denoise 0.32 / 无 shift + dpmpp_2m/sgm_uniform），无修脸，基础分辨率等比压到 FAST_TARGET_PIXELS（960×1280 ≈ 1.23 MP，16 对齐）；ref：denoise=0.45 / steps=38 不变
+  // fast：完整 NL2 参数（40+20 步 / denoise 0.32 / 无 shift + dpmpp_2m/sgm_uniform），无修脸，基础分辨率等比压到 FAST_TARGET_PIXELS（864×1152 ≈ 1.00 MP，16 对齐）；ref：denoise=0.45 / steps=38 不变
   assert.equal(cases.fast.graph["98"], undefined);
   assert.equal(cases.fast.graph["99"], undefined);
   assert.deepEqual(cases.fast.graph["101"]?.inputs.model, ["93", 0]);
@@ -258,13 +258,13 @@ test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_
   assert.equal(cases.fast.graph["72"]?.inputs.cfg, 3.0);
   assert.equal(cases.fast.graph["72"]?.inputs.denoise, 0.32);
   assert.equal(cases.fast.graph["92"]?.inputs.scale_by, 0.35);
-  // 912×1216（~1.11 MP）未超 FAST_TARGET_PIXELS：只缩不放，保持原样
-  assert.equal(cases.fast.graph["6"]?.inputs.width, 912);
-  assert.equal(cases.fast.graph["6"]?.inputs.height, 1216);
-  // 3:4 档位 1248×1664（~2.08 MP）等比压到 960×1280
+  // 912×1216（~1.11 MP）超过 FAST_TARGET_PIXELS（864×1152 ≈ 1.00 MP）：等比压到 864×1152
+  assert.equal(cases.fast.graph["6"]?.inputs.width, 864);
+  assert.equal(cases.fast.graph["6"]?.inputs.height, 1152);
+  // 3:4 档位 1248×1664（~2.08 MP）等比压到 864×1152
   const fastRatio = anima38bBackend.buildGraph({ mode: "fast", fast: true, prompt: "smile", width: 1248, height: 1664, hd: false });
-  assert.equal(fastRatio.graph["6"]?.inputs.width, 960);
-  assert.equal(fastRatio.graph["6"]?.inputs.height, 1280);
+  assert.equal(fastRatio.graph["6"]?.inputs.width, 864);
+  assert.equal(fastRatio.graph["6"]?.inputs.height, 1152);
   assert.deepEqual(cases.ref.graph["101"]?.inputs.model, ["93", 0]);
   assert.deepEqual(cases.ref.graph["72"]?.inputs.model, ["93", 0]);
   assert.equal(cases.ref.graph["7"]?.inputs.denoise, 0.45);
