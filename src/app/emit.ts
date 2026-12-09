@@ -62,11 +62,12 @@ export function createEmit(deps: EmitDeps): FishOptions["emit"] {
       }
     }
     if (payload.voice) {
-      if (!adapter.sendVoice || !adapter.capabilities.voice) {
+      const sendVoice = adapter.sendVoice;
+      if (!sendVoice || !adapter.capabilities.voice) {
         bail(createSendFailure(`${adapter.platform} 不支持发送语音`, sentIds.length === 0 ? { notSent: true } : {}));
       }
       try {
-        await adapter.sendVoice(chatKey, new Uint8Array(readFileSync(resolve(mediaRoot, payload.voice))));
+        await sendVoice!(chatKey, new Uint8Array(readFileSync(resolve(mediaRoot, payload.voice))));
       } catch (error) {
         bail(error);
       }

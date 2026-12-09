@@ -733,7 +733,8 @@ test("4. 能力降级：微信会话内 react 得 platform_unsupported_react 工
 
 test("5. runtime.ts 接线源码断言：安全域与 recent 写入顺序、闸留痕、双平台故障隔离退出条件", () => {
   const runtime = readFileSync(join(ROOT, "src", "app", "runtime.ts"), "utf8");
-  const normalize = runtime.slice(runtime.indexOf("export const normalizeInbound"), runtime.indexOf("export const gifIngestRetired"));
+  const inbound = readFileSync(join(ROOT, "src", "channel", "inbound.ts"), "utf8");
+  const normalize = inbound.slice(inbound.indexOf("const normalizeInbound"), inbound.indexOf("// ③ 主人"));
   assert.match(normalize, /if \(!isAuthorizedChatSource\(msg\.chatKey, msg\.userId, msg\.groupId\)\) return;\s+\/\/[\s\S]*?recent\.set\(msg\.chatKey, bucket\);/, "recent 写入必须在安全域判定之后");
   const state = readFileSync(join(ROOT, "src", "app", "state.ts"), "utf8");
   const authorized = state.slice(state.indexOf("function isAuthorizedChatSource"), state.indexOf("/** QQ 协议客户端"));
@@ -741,14 +742,15 @@ test("5. runtime.ts 接线源码断言：安全域与 recent 写入顺序、闸�
   assert.match(authorized, /address\.kind === "group" \? adapter\.capabilities\.groupChat : adapter\.capabilities\.privateChat/);
   assert.match(authorized, /isMasterPrivateChat\(masters, chatKey\) && String\(userId\) === address\.id/);
   assert.match(authorized, /groupsByPlatform\[address\.platform\]/);
-  assert.match(runtime, /console\.log\("\[fish\] gate " \+ msg\.chatKey \+ " " \+ msg\.nickname\.slice\(0, 12\) \+ " -> " \+ verdict\)/);
+  assert.match(inbound, /console\.log\("\[fish\] gate " \+ msg\.chatKey \+ " " \+ msg\.nickname\.slice\(0, 12\) \+ " -> " \+ verdict\)/);
   const connect = runtime.slice(runtime.indexOf("export async function connectAdapters"), runtime.indexOf("function printPlatformHints"));
   assert.match(connect, /const alive = adapters\.filter\(\(adapter\) => adapter\.isConnected\(\)\);\s+if \(alive\.length === 0\) \{[\s\S]*?process\.exit\(1\);/, "只有全部已启用平台都未连上才退出");
   assert.equal((connect.match(/process\.exit\(1\)/g) ?? []).length, 2, "退出点只有「无平台」与「全部未连上」两处");
   assert.match(connect, /其他平台照常服务/, "部分平台掉线必须报告且不退出");
   // 出站一律经 registry 路由，不按 qq: 前缀分支直调协议端
-  assert.match(runtime, /emit: async \(conversationId, payload\) => \{[\s\S]*?const adapter = registry\.forChatKey\(chatKey\);/);
+  const emitSrc = readFileSync(join(ROOT, "src", "app", "emit.ts"), "utf8");
+  assert.match(emitSrc, /async \(conversationId, payload\) => \{[\s\S]*?const adapter = registry\.forChatKey\(chatKey\);/);
   // 不得按 qq: 前缀分支直调 onebot.send*（源码里没有这种分支）
-  const directCall = runtime.indexOf('chatKey.startsWith("qq:');
-  assert.equal(directCall === -1 || !runtime.slice(directCall, directCall + 120).includes("onebot.send"), true, "不得按 qq: 前缀直调 onebot.send*");
+  const directCall = emitSrc.indexOf('chatKey.startsWith("qq:');
+  assert.equal(directCall === -1 || !emitSrc.slice(directCall, directCall + 120).includes("onebot.send"), true, "不得按 qq: 前缀直调 onebot.send*");
 });

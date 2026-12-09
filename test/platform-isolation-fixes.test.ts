@@ -44,6 +44,7 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const STATE_SRC = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
 const BOOT_SRC = readFileSync(join(ROOT, "src/app/boot.ts"), "utf8");
+const INBOUND_SRC = readFileSync(join(ROOT, "src/channel/inbound.ts"), "utf8");
 const RUNTIME_SRC = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
 const ctx = BACKGROUND_CONTEXT;
 const prompts = loadPrompts(join(ROOT, "prompt"));
@@ -246,11 +247,11 @@ test("私聊没图：规划是恒等（无 block、无标签、无提示），an
 });
 
 test("接线守卫：privateChatStage 接入与群聊一致的图片规划（imageBlocks / tags / lookHint / imageNumbers）", () => {
-  const start = RUNTIME_SRC.indexOf("export const privateChatStage");
-  const end = RUNTIME_SRC.indexOf("/** 入站接线", start);
-  const stage = RUNTIME_SRC.slice(start, end);
-  assert.match(stage, /planPrivateRoundImages\(msg, config\.mediaRoot, inlineVisionOn\(\), fish\.prompts\.messages\)/);
-  assert.match(stage, /withContext\(plan\.anchor, ctx\.bucket, \[\], \{/);
+  const start = INBOUND_SRC.indexOf("const privateChatStage");
+  const end = INBOUND_SRC.indexOf("/** 入站接线", start);
+  const stage = INBOUND_SRC.slice(start, end);
+  assert.match(stage, /planPrivateRoundImages\(msg, mediaRoot, inlineVisionOn\(\), fish\.prompts\.messages\)/);
+  assert.match(stage, /withContext\(plan\.anchor, mctx\.bucket, \[\], \{/);
   assert.match(stage, /imageNumbers: plan\.numbers/);
   assert.match(stage, /gifFrames: plan\.gifFrames/);
   assert.match(stage, /tags: plan\.tags/);
@@ -264,8 +265,8 @@ test("私聊记忆主体：formatSubjectId(platform, id) 按会话平台派生�
   assert.equal(formatSubjectId("wechat", "wx_master"), "wechat:wx_master");
   assert.equal(formatSubjectId("qq", 1001), "qq:1001");
   assert.equal(platformOfChatKey("wechat:private:wx_master"), "wechat");
-  const start = RUNTIME_SRC.indexOf("export const privateChatStage");
-  const stage = RUNTIME_SRC.slice(start, RUNTIME_SRC.indexOf("/** 入站接线", start));
+  const start = INBOUND_SRC.indexOf("const privateChatStage");
+  const stage = INBOUND_SRC.slice(start, INBOUND_SRC.indexOf("/** 入站接线", start));
   assert.match(stage, /const platform = platformOfChatKey\(msg\.chatKey\) \?\? "qq";/);
   assert.match(stage, /formatSubjectId\(platform, msg\.userId\)/);
   assert.match(stage, /formatSubjectId\(platform, qq\)/);

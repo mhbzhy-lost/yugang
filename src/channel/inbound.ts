@@ -1,0 +1,461 @@
+/**
+ * 入站消息链与流水/debounce 编排（6 段中间件工厂 + 机械命令懒装配）。
+ *
+ * 零加载期副作用：不创建全局定时器、不读 env；注册顺序仍由 src/index.ts 显式排列。
+ */
+import type { Context } from "@earendil-works/chord/context";
+import type { Conversation, SettledSubmissionRecord } from "@earendil-works/pi-durable";
+import type { Fish } from "../harness.ts";
+import type { Middleware } from "../app/app.ts";
+import type { SubmitRoundInput } from "../app/rounds.ts";
+import type { CompactResult } from "../compact.ts";
+import type { createConfigLoader } from "../fish-config.ts";
+import type { MemoryApprovalPreparation, MemoryInbound } from "../memory/index.ts";
+import { renderTemplate } from "../prompt/index.ts";
+import { bypassAllowed, splitBypass } from "../qq/bypass.ts";
+import { planPrivateRoundImages } from "../qq/round-images.ts";
+import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
+import { localDay } from "../records/usage.ts";
+import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
+import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
+import { setLookDisabled } from "../tools/look/tool.ts";
+import {
+  formatSubjectId,
+  isGroupChatKey,
+  platformOfChatKey,
+  type MasterMap,
+} from "./address.ts";
+import {
+  createDebouncer,
+  DEBOUNCE_WINDOW_MS,
+  withContext,
+  type PendingBurst,
+  type RecentChatMessage,
+} from "./debounce.ts";
+import type { EngageShardItem } from "./engage-next.ts";
+import { createGate, type GateDecision, type GroupsByPlatform } from "./gate.ts";
+import { mentionTargetsOf } from "./model-input.ts";
+import type { AdapterRegistry } from "./registry.ts";
+import { orderByArrival, type ChannelMessage } from "./types.ts";
+
+/**
+ * 一条入站消息在中间件链里携带的上下文（相当于 Express 的 req）。
+ */
+export interface MessageCtx {
+  msg: ChannelMessage;
+  bucket: RecentChatMessage[];
+  bypass: ReturnType<typeof splitBypass> | null;
+  burstText: string;
+  decision?: GateDecision;
+}
+
+/** 新消息的初始上下文；字段在 normalize 段里补齐。 */
+export function createMessageCtx(msg: ChannelMessage): MessageCtx {
+  return { msg, bucket: [], bypass: null, burstText: msg.text };
+}
+
+export interface InboundPipelineDeps {
+  getFish: () => Fish;
+  ctx: Context;
+  masters: MasterMap;
+  groupsByPlatform: GroupsByPlatform;
+  bypassGroups: readonly string[];
+  drawGroups: readonly string[];
+  homeDir: string;
+  mediaRoot: string;
+  registry: AdapterRegistry;
+  isAuthorizedChatSource: (chatKey: string, userId: number | string, groupId?: number | string) => boolean;
+  rawMemoryText: WeakMap<ChannelMessage, string>;
+  memoryTextOf: (text: string) => string;
+  recent: Map<string, RecentChatMessage[]>;
+  recentCap: () => number;
+  rememberBySender: (chatKey: string, userId: number | string, line: RecentChatMessage) => void;
+  scrubRecentMessage: (chatKey: string, userId: number | string, messageId?: string | number, arrivalSeq?: number) => void;
+  nameToQq: Map<string, Map<string, string>>;
+  chatlog: { append: (entry: { at: number; chat: string; from: string; text: string; kind: "in" | "out" }) => void };
+  fishConfig: ReturnType<typeof createConfigLoader>;
+  drawRemoteAbort: AbortController;
+  workingTextOf: (tool: string) => string;
+  drawStageTextOf: (stage: string) => string;
+  chatKeyFor: (conversationId: string | number) => string | undefined;
+  mappingKeys: Map<string, string>;
+  publicizePendingForApproval: (
+    selector: string,
+  ) => Promise<{ status: "ok"; preparation: MemoryApprovalPreparation } | { status: "missing" | "failed" }>;
+  conversationFor: (chatKey: string) => Promise<Conversation>;
+  conversationBusy: (id: string | number) => boolean;
+  sendBusyReplies: (conv: Conversation, messageIds: readonly (number | string | undefined)[]) => Promise<void>;
+  compactWithGuard: (conv: Conversation, force?: boolean, chatKey?: string) => Promise<CompactResult>;
+  drainLoop: () => Promise<void>;
+  hasNewsFreeze: (chatKey: string) => boolean;
+  collectShard: (chatKey: string, item: EngageShardItem) => boolean;
+  inlineVisionOn: () => boolean;
+  submitRound: (input: SubmitRoundInput) => Promise<SettledSubmissionRecord["status"]>;
+  onFlushBurst: (burst: PendingBurst) => Promise<void>;
+}
+
+export interface InboundPipeline {
+  readonly debouncer: ReturnType<typeof createDebouncer>;
+  setFlushSink(sink: (burst: PendingBurst) => Promise<void>): void;
+  normalizeInbound: Middleware<MessageCtx>;
+  commandsStage: Middleware<MessageCtx>;
+  gateStage: Middleware<MessageCtx>;
+  newsFreezeStage: Middleware<MessageCtx>;
+  groupWindowStage: Middleware<MessageCtx>;
+  privateChatStage: Middleware<MessageCtx>;
+  listenMessages(app: { dispatch(ctx: MessageCtx): Promise<void> }): () => void;
+}
+
+/** ② 动图自动收已退役（2026-11-06 裁定）：GIF 随 ambient 轮进上下文，保留空位说明以维持编号可读性。 */
+export const gifIngestRetired = true;
+void gifIngestRetired;
+
+export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipeline {
+  const {
+    getFish,
+    ctx,
+    masters,
+    groupsByPlatform,
+    bypassGroups,
+    drawGroups,
+    homeDir,
+    mediaRoot,
+    registry,
+    isAuthorizedChatSource,
+    rawMemoryText,
+    memoryTextOf,
+    recent,
+    recentCap,
+    rememberBySender,
+    scrubRecentMessage,
+    nameToQq,
+    chatlog,
+    fishConfig,
+    drawRemoteAbort,
+    workingTextOf,
+    drawStageTextOf,
+    chatKeyFor,
+    mappingKeys,
+    publicizePendingForApproval,
+    conversationFor,
+    conversationBusy,
+    sendBusyReplies,
+    compactWithGuard,
+    drainLoop,
+    hasNewsFreeze,
+    collectShard,
+    inlineVisionOn,
+    submitRound,
+    onFlushBurst,
+  } = deps;
+
+  const gate = createGate({
+    masters,
+    groupsByPlatform,
+  });
+
+  const localDrawStore = new LocalDrawSessionStore();
+
+  let flushSink: (burst: PendingBurst) => Promise<void> = (burst) => onFlushBurst(burst);
+  function setFlushSink(sink: (burst: PendingBurst) => Promise<void>): void {
+    flushSink = sink;
+  }
+
+  const debouncer = createDebouncer({
+    windowMs: DEBOUNCE_WINDOW_MS,
+    onFlush: (burst) => flushSink(burst),
+    onError: (error) => console.error("[鱼缸] 待定消息提交失败", error instanceof Error ? error.message : error),
+  });
+
+  /**
+   * ① 入站归一：原始文本、卡片渲染、背景流水、昵称映射、chatlog、bypass 剥离。
+   */
+  const normalizeInbound: Middleware<MessageCtx> = async (mctx, next) => {
+    const msg = mctx.msg;
+    if (!isAuthorizedChatSource(msg.chatKey, msg.userId, msg.groupId)) return;
+    // 记忆 entry 的原始文本：必须在卡片渲染（就地改写 msg.text）与 bypass 剥离之前取，
+    // 只去掉 [卡片#N] 占位与 bypass 指令，不携带任何宿主渲染文案
+    rawMemoryText.set(msg, memoryTextOf(msg.text));
+    const fish = getFish();
+    if (msg.videos?.length) {
+      const tags = msg.videos.map((v) => renderTemplate(fish.prompts.messages["video_attachment"], { ref: v.ref, name: v.name })).join(" ");
+      msg.text = [msg.text.trim(), tags].filter(Boolean).join(" ");
+    }
+    if (msg.cards && msg.cards.length > 0) {
+      for (const [index, card] of msg.cards.entries()) {
+        const isBili = /bilibili\.com|b23\.tv/i.test(card.url ?? "");
+        const template = (isBili ? fish.prompts.messages["card_bilibili"] : fish.prompts.messages["card_link"]) ?? "";
+        const rendered = renderTemplate(template, {
+          title: card.title ?? "",
+          desc: card.desc ?? "",
+          url: card.url ?? "",
+        }).trim();
+        if (rendered) {
+          msg.text = msg.text.replace(`[卡片#${index}]`, rendered);
+          if (msg.quoted) msg.quoted.text = msg.quoted.text.replace(`[卡片#${index}]`, rendered);
+        }
+      }
+    }
+
+    const recentEntry: RecentChatMessage = {
+      userId: msg.userId,
+      nickname: msg.nickname,
+      text: backgroundTextOf(msg, fish.prompts.messages),
+      ...(msg.videos?.length ? { videoRefs: msg.videos.map((v) => v.ref) } : {}),
+      at: Date.now(),
+      ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
+      ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
+      ...(msg.mediaOnly ? { mediaOnly: msg.mediaOnly } : {}),
+      ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
+      ...(msg.quoted !== undefined ? { quotedAuthor: msg.quoted.nickname } : {}),
+      ...(msg.quoted?.fromSelf === true ? { quotedAuthorIsSelf: true } : {}),
+    };
+    const bucket = orderByArrival([...(recent.get(msg.chatKey) ?? []), recentEntry]);
+    const cap = recentCap();
+    if (bucket.length > cap) bucket.splice(0, bucket.length - cap);
+    recent.set(msg.chatKey, bucket);
+    mctx.bucket = bucket;
+    if (isGroupChatKey(msg.chatKey)) rememberBySender(msg.chatKey, msg.userId, recentEntry);
+
+    if (msg.nickname) {
+      const names = nameToQq.get(msg.chatKey) ?? new Map<string, string>();
+      if (names.has(msg.nickname)) names.delete(msg.nickname);
+      names.set(msg.nickname, String(msg.userId));
+      while (names.size > 2000) {
+        const oldest = names.keys().next().value;
+        if (oldest === undefined) break;
+        names.delete(oldest);
+      }
+      nameToQq.set(msg.chatKey, names);
+    }
+
+    chatlog.append({ at: Date.now(), chat: msg.chatKey, from: msg.nickname, text: msg.text, kind: "in" });
+
+    const bypass = bypassAllowed(msg.userId, msg.groupId, masters, bypassGroups, msg.chatKey)
+      ? splitBypass(msg.text)
+      : null;
+    if (bypass) msg.text = bypass.clean || (fish.prompts.messages["bypass_placeholder"] ?? "(draw)");
+    mctx.bypass = bypass;
+
+    mctx.burstText = msg.forward !== undefined ? msg.text : backgroundTextOf(msg, fish.prompts.messages);
+
+    await next();
+  };
+
+  // ③ 主人 `/` 指令：懒装配 createCommandHandler（首条消息到达时才实例化，零 TDZ 风险）
+  let commandHandler: CommandHandler | undefined;
+
+  function handleCommand(msg: ChannelMessage, bypass?: CommandBypass): Promise<string | null> {
+    commandHandler ??= createCommandHandler({
+      getFish,
+      ctx,
+      master: masters,
+      drawGroups: new Set(drawGroups),
+      conversationFor,
+      drainLoop,
+      scrubRecentMessage,
+      getLocalDrawStore: () => localDrawStore,
+      drawEnabled: () => fishConfig().config.drawEnabled !== false,
+      drawBackend: () => fishConfig().config.drawBackend,
+      comfyUrl: () => process.env.COMFYUI_URL,
+      localDrawLlmUrl: () => process.env.LOCAL_DRAW_LLM_URL,
+      drawRemoteAbort: () => drawRemoteAbort,
+      workingTextOf,
+      drawStageTextOf,
+      homeDir,
+      chatKeyFor,
+      mappingKeys,
+      recent,
+      publicizePendingForApproval,
+      mediaRoot,
+      setLookDisabled,
+      conversationBusy,
+      compactWithGuard,
+    });
+    return commandHandler(msg, bypass);
+  }
+
+  const commandsStage: Middleware<MessageCtx> = async (mctx, next) => {
+    if ((await handleCommand(mctx.msg, mctx.bypass)) !== null) return;
+    await next();
+  };
+
+  /** ④ 规则闸：判决留痕；被拦的同发送者 follow-up 并进已有窗口（一组话不拆两轮）。 */
+  const gateStage: Middleware<MessageCtx> = async (mctx, next) => {
+    const msg = mctx.msg;
+    const decision = await gate.decide({ msg });
+    const verdict = (decision.enter ? "enter:" : "skip:") + decision.reason;
+    console.log("[fish] gate " + msg.chatKey + " " + msg.nickname.slice(0, 12) + " -> " + verdict);
+    mctx.decision = decision;
+
+    if (!decision.enter) {
+      if (isGroupChatKey(msg.chatKey) && debouncer.pending(msg.chatKey, msg.userId)) {
+        debouncer.push({
+          msg,
+          text: mctx.burstText,
+          ...(mctx.bypass ? { payload: mctx.bypass.stash } : {}),
+        });
+      }
+      return;
+    }
+    await next();
+  };
+
+  /** 新闻准备窗口：目标群 @ 只机械接待，非 @ 留在自由拍收集器。 */
+  const newsFreezeStage: Middleware<MessageCtx> = async (mctx, next) => {
+    const msg = mctx.msg;
+    if (!hasNewsFreeze(msg.chatKey)) {
+      await next();
+      return;
+    }
+    const conv = await conversationFor(msg.chatKey);
+    if (msg.mentionsBot) {
+      if (msg.messageId !== undefined) {
+        const fish = getFish();
+        await fish.enqueue(conv.id, {
+          items: [fish.prompts.messages["news_preparing_reply"] ?? "news_preparing_reply"],
+          quote: true,
+          quoteId: msg.messageId,
+          quoteForce: true,
+          at: Date.now(),
+          key: `news-preparing:${localDay(Date.now())}:${msg.messageId}`,
+        });
+        await drainLoop();
+      }
+      return;
+    }
+    collectShard(msg.chatKey, {
+      userId: msg.userId,
+      nickname: msg.nickname,
+      text: mctx.burstText,
+      at: Date.now(),
+      ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
+      ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
+      ...(msg.mediaOnly !== undefined ? { mediaOnly: msg.mediaOnly } : {}),
+      ...(mctx.bypass ? { payload: mctx.bypass.stash } : {}),
+      replyIds: msg.replyIds,
+      ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
+      ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
+      ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
+    });
+  };
+
+  /** ⑤ 群消息去向：open 态 free_pass 进 shard 收集器；其余进按发送者的 10 秒窗口。 */
+  const groupWindowStage: Middleware<MessageCtx> = async (mctx, next) => {
+    const msg = mctx.msg;
+    if (!isGroupChatKey(msg.chatKey)) {
+      await next();
+      return;
+    }
+    const decision = mctx.decision!;
+    if (decision.reason === "free_pass" && !debouncer.pending(msg.chatKey, msg.userId)) {
+      const collected = collectShard(msg.chatKey, {
+        userId: msg.userId,
+        nickname: msg.nickname,
+        text: mctx.burstText,
+        at: Date.now(),
+        ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
+        ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
+        ...(mctx.bypass ? { payload: mctx.bypass.stash } : {}),
+        replyIds: msg.replyIds,
+        ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
+        ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
+        ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
+      });
+      if (!collected) {
+        console.log("[fish] gate " + msg.chatKey + " " + msg.nickname.slice(0, 12) + " -> shard:closed_drop");
+      }
+      return;
+    }
+    debouncer.push({
+      msg,
+      text: mctx.burstText,
+      ...(mctx.bypass ? { payload: mctx.bypass.stash } : {}),
+      binding: await conversationFor(msg.chatKey),
+    });
+  };
+
+  /** ⑥ 私聊：保持既有即时语义，不进 debounce；换页/收图轮忙时被 @ 只回机械忙碌语。 */
+  const privateChatStage: Middleware<MessageCtx> = async (mctx, next) => {
+    const msg = mctx.msg;
+    if (isGroupChatKey(msg.chatKey)) {
+      await next();
+      return;
+    }
+    const conv = await conversationFor(msg.chatKey);
+
+    if (conversationBusy(conv.id)) {
+      if (msg.mentionsBot) await sendBusyReplies(conv, [msg.messageId]);
+      return;
+    }
+
+    const memoryInbound: MemoryInbound = {
+      chatKey: msg.chatKey,
+      userId: String(msg.userId),
+      nickname: msg.nickname,
+      text: rawMemoryText.get(msg) ?? memoryTextOf(msg.text),
+    };
+    const platform = platformOfChatKey(msg.chatKey) ?? "qq";
+    const speakers = [{ subject: formatSubjectId(platform, msg.userId), name: msg.nickname }];
+    for (const name of mctx.bucket.slice(-4).map((m) => m.nickname)) {
+      const qq = nameToQq.get(msg.chatKey)?.get(name);
+      if (qq && !speakers.some((s) => s.subject === formatSubjectId(platform, qq))) speakers.push({ subject: formatSubjectId(platform, qq), name });
+    }
+
+    const fish = getFish();
+    const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text });
+    const plan = await planPrivateRoundImages(msg, mediaRoot, inlineVisionOn(), fish.prompts.messages);
+    const dmBase = withContext(plan.anchor, mctx.bucket, [], {
+      master: masters,
+      messages: fish.prompts.messages,
+      imageNumbers: plan.numbers,
+      gifFrames: plan.gifFrames,
+    }).content;
+    await submitRound({
+      chatKey: msg.chatKey,
+      conv,
+      content: assembleRoundContent(
+        dmBase,
+        {
+          tags: plan.tags,
+          lookHint: plan.lookHint,
+          ...(memoryHint ? { memoryHint } : {}),
+        },
+        fish.prompts.messages,
+      ),
+      trigger: {
+        messageId: msg.messageId,
+        mentionsBot: msg.mentionsBot,
+        userId: msg.userId,
+        kind: "answer",
+      },
+      reply: (msg.replyIds?.length ?? 0) > 0,
+      ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
+      ...(mctx.bypass ? { bypass: mctx.bypass } : {}),
+      memory: { inbound: memoryInbound, speakers },
+    });
+  };
+
+  /** 入站接线：所有平台的入站消息经 registry 汇流进 app 的中间件链；错误在最外层统一留痕。 */
+  function listenMessages(app: { dispatch(ctx: MessageCtx): Promise<void> }): () => void {
+    return () => {
+      registry.onMessage((message) => {
+        void app.dispatch(createMessageCtx(message)).catch((error: unknown) => {
+          console.error("[鱼缸] 处理消息失败", error instanceof Error ? error.message : error);
+        });
+      });
+    };
+  }
+
+  return {
+    debouncer,
+    setFlushSink,
+    normalizeInbound,
+    commandsStage,
+    gateStage,
+    newsFreezeStage,
+    groupWindowStage,
+    privateChatStage,
+    listenMessages,
+  };
+}
