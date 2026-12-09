@@ -23,7 +23,7 @@
   "4": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "{{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres, score_7, score_8, score_9",
+      "text": "{{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres",
       "clip": [
         "2",
         0
@@ -117,7 +117,7 @@
         "2",
         0
       ],
-      "text": "{{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres, score_7, score_8, score_9"
+      "text": "{{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres"
     }
   },
   "72": {

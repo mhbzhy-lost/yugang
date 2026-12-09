@@ -821,7 +821,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制尾部正�
   const neg = String(single.graph["8"]?.inputs.text);
   assert.equal(
     pos,
-    "1girl, solo, beach, white bikini, masterpiece, best quality, amazing quality, absurdres, highres, score_7, score_8, score_9",
+    "1girl, solo, beach, white bikini, masterpiece, best quality, amazing quality, absurdres, highres",
   );
   assert.equal(
     neg,
