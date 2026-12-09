@@ -5,7 +5,7 @@ export type DrawMultiLayout = "left_right" | "top_bottom" | "foreground_backgrou
 export type DrawMultiFraming = "normal" | "wide" | "very_wide";
 /** 双人整体水平落位 5 档阶梯：left ↔ center_left ↔ center ↔ center_right ↔ right */
 export type DrawMultiPlacement = "left" | "center_left" | "center" | "center_right" | "right";
-export type DrawRatio = "1:1" | "3:4" | "4:3" | "2:3" | "3:2" | "9:16" | "16:9" | "9:21";
+export type DrawRatio = "1:1" | "3:4" | "4:3" | "2:3" | "3:2" | "9:16" | "16:9" | "9:19.5";
 export type DrawWorkingVariant = "draw" | "draw_fast" | "draw_interaction";
 
 export interface DrawLoraRef {

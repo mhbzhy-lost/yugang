@@ -28,7 +28,8 @@ import type { DrawRemoteAspectRatio, DrawRemoteChannelRequest } from "./types.ts
 export type DashScopeImageProvider = "wan" | "qwen";
 
 /**
- * 画面比例 → 像素尺寸（`宽*高`）。两条通道都按 1K 计费档出图，这六档是该档内各比例的高清尺寸（9:21 为手机竖屏壁纸，像素积 1.74M 落入 1K 档 [1280*1280, 1440*1440]，比例在 [1:4, 4:1] 内）；
+ * 画面比例 → 像素尺寸（`宽*高`）。两条通道都按 1K 计费档出图，这六档是该档内各比例的高清尺寸（9:19.5 为手机竖屏壁纸，
+ * 960*2080 为精确 9:19.5、像素积 1.997M 落入 1K 档 [1280*1280, 1440*1440]，比例在 [1:4, 4:1] 内；百炼接口只认 `宽*高` 像素串而非比例名，故此处为对外合法映射）；
  * 不传比例就不传 size，由模型按提示词自选。
  */
 const SIZE_BY_ASPECT_RATIO: Readonly<Record<DrawRemoteAspectRatio, string>> = Object.freeze({
@@ -37,7 +38,7 @@ const SIZE_BY_ASPECT_RATIO: Readonly<Record<DrawRemoteAspectRatio, string>> = Ob
   "4:3": "1440*1080",
   "9:16": "1080*1920",
   "16:9": "1920*1080",
-  "9:21": "864*2016",
+  "9:19.5": "960*2080",
 });
 
 /**

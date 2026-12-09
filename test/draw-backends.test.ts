@@ -184,14 +184,14 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     "3:2": [1728, 1152],
     "9:16": [1072, 1904],
     "16:9": [1904, 1072],
-    "9:21": [912, 2128],
+    "9:19.5": [960, 2080],
   });
   for (const [w, h] of Object.values(ANIMA38B_RATIO_SIZES)) {
     assert.equal(w % 16, 0);
     assert.equal(h % 16, 0);
     assert.ok(w * h >= 1_900_000 && w * h <= 2_100_000, `${w}x${h}`);
   }
-  assert.equal(ANIMA38B_RATIO_SIZES["9:21"][0] * 21, ANIMA38B_RATIO_SIZES["9:21"][1] * 9);
+  assert.equal(ANIMA38B_RATIO_SIZES["9:19.5"][0] * 19.5, ANIMA38B_RATIO_SIZES["9:19.5"][1] * 9);
   assert.equal(ANIMA38B_RATIO_SIZES["3:4"][0] * 4, ANIMA38B_RATIO_SIZES["3:4"][1] * 3);
 
   // 1. single（有 LoRA vs 跨族降级）
@@ -1600,16 +1600,17 @@ test("execGraph WS 不可用时退化为纯轮询；noWsWake 不建连；取消�
   }
 });
 
-test("qwen_draw：9:21（手机竖屏壁纸）1024 / 2048 档尺寸精确 9:21、32 倍数且分别为 1.05MP / 4.22MP", async () => {
+test("qwen_draw：9:19.5（手机竖屏壁纸）1024 / 2048 档尺寸 32 倍数、约 1.08MP / 4.33MP，宽高比贴 9:19.5", async () => {
   const { RATIO_SIZES, makeQwenGraph } = await import("../src/tools/qwen_draw/comfy.ts");
-  assert.deepEqual(RATIO_SIZES["9:21"], [672, 1568, 1344, 3136]);
-  for (const n of RATIO_SIZES["9:21"]!) assert.equal(n % 32, 0);
-  assert.equal(672 * 21, 1568 * 9);
-  assert.equal(1344 * 21, 3136 * 9);
-  assert.ok(Math.abs((672 * 1568) / 1e6 - 1.054) < 0.01);
-  assert.ok(Math.abs((1344 * 3136) / 1e6 - 4.215) < 0.01);
-  for (const [resolution, [w, h]] of [[1024, [672, 1568]], [2048, [1344, 3136]]] as const) {
-    const g = makeQwenGraph({ prompt: "手机壁纸", ratio: "9:21", resolution, fast: true });
+  assert.deepEqual(RATIO_SIZES["9:19.5"], [704, 1536, 1408, 3072]);
+  for (const n of RATIO_SIZES["9:19.5"]!) assert.equal(n % 32, 0);
+  // 32 倍数对齐下 9:19.5（= 6:13）无精确解（需 192j×416j）：取面积档内宽高比最接近的规整尺寸
+  assert.ok(Math.abs(704 / 1536 - 9 / 19.5) < 0.004);
+  assert.ok(Math.abs(1408 / 3072 - 9 / 19.5) < 0.004);
+  assert.ok(Math.abs((704 * 1536) / 1e6 - 1.081) < 0.01);
+  assert.ok(Math.abs((1408 * 3072) / 1e6 - 4.325) < 0.01);
+  for (const [resolution, [w, h]] of [[1024, [704, 1536]], [2048, [1408, 3072]]] as const) {
+    const g = makeQwenGraph({ prompt: "手机壁纸", ratio: "9:19.5", resolution, fast: true });
     assert.equal(g["10"]?.inputs.width, w);
     assert.equal(g["10"]?.inputs.height, h);
   }

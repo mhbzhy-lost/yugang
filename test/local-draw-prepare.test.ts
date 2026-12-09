@@ -48,13 +48,13 @@ test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装
   const singleGraph = buildDrawGraph(single);
   assert.ok(Object.keys(singleGraph.graph).length > 5);
 
-  // 9:21（手机竖屏壁纸）合法透传：Anima 与 Krea 2 均认，宽高取各自比例表
+  // 9:19.5（手机竖屏壁纸）合法透传：Anima 与 Krea 2 均认，宽高取各自比例表
   for (const [model, expectedW, expectedH] of [
-    [undefined, 912, 2128],
-    ["Krea 2 Anime-tuned", 864, 2016],
+    [undefined, 960, 2080],
+    ["Krea 2 Anime-tuned", 896, 1936],
   ] as const) {
     const portrait = resolveDrawRequest(
-      { prompt: "1girl, solo, phone wallpaper", ratio: "9:21", ...(model ? { model } : {}) },
+      { prompt: "1girl, solo, phone wallpaper", ratio: "9:19.5", ...(model ? { model } : {}) },
       { messages: MESSAGES, animaOnly: !model, allowRef: false },
     );
     assert.equal(portrait.width, expectedW, model ?? "anima");

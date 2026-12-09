@@ -72,9 +72,9 @@ export function validateDrawRemoteInput(provider: DrawRemoteProviderId, rawPromp
   return prompt;
 }
 
-/** gemini 不支持 9:21：同步阶段即拒（submitted=false，不锁轮）；gpt 忽略比例，wan / qwen 支持。 */
+/** gemini 不支持 9:19.5：同步阶段即拒（submitted=false，不锁轮）；gpt 忽略比例，wan / qwen 支持。 */
 export function assertAspectRatioSupported(provider: DrawRemoteProviderId, aspectRatio: DrawRemoteAspectRatio): void {
-  if (provider === "gemini" && aspectRatio === "9:21") {
+  if (provider === "gemini" && aspectRatio === "9:19.5") {
     throw new DrawRemoteError(provider, "prompt", GEMINI_UNSUPPORTED_RATIO_MESSAGE, false);
   }
 }

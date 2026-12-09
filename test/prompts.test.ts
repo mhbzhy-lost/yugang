@@ -245,7 +245,7 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
     .filter((spec) => getDrawBackend(spec.backendId)?.loraFamily === "anima")
     .map((spec) => spec.key);
   assert.deepEqual((props.model as { enum?: string[] }).enum, expectedAnimaModels);
-  assert.deepEqual((props.ratio as { enum?: string[] }).enum, ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:21"]);
+  assert.deepEqual((props.ratio as { enum?: string[] }).enum, ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:19.5"]);
   // 渲染一遍确认模板变量齐全（缺变量会抛错）
   const rendered = renderTemplate(prompts.drawDirectLlm, { models: "- m", characters: "- c", styles: "- s" });
   assert.doesNotMatch(rendered, /\{\{/);

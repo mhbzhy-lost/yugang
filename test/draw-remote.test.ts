@@ -501,25 +501,25 @@ test("热切配置：通道与模型随 fish.config.json 现值切换，不传�
   assert.equal(fixture.calls[1]?.aspectRatio, "16:9");
 });
 
-test("9:21 手机竖屏壁纸：wan / qwen 接受并透传；gemini 同步拒绝（不进后台、不锁轮）且同轮可改 9:16 重试；gpt 继续透传忽略", async () => {
+test("9:19.5 手机竖屏壁纸：wan / qwen 接受并透传；gemini 同步拒绝（不进后台、不锁轮）且同轮可改 9:16 重试；gpt 继续透传忽略", async () => {
   // wan / qwen：接受并原样透传 aspectRatio
   for (const provider of ["wan", "qwen"] as const) {
     const fixture = setup();
     fixture.setConfig({ provider });
     const settled = fixture.waitSettled(1);
-    await fixture.tool.execute({ prompt: "手机壁纸", aspect_ratio: "9:21" } as never, fixture.api(1), ctx());
+    await fixture.tool.execute({ prompt: "手机壁纸", aspect_ratio: "9:19.5" } as never, fixture.api(1), ctx());
     await settled;
     assert.equal(fixture.calls[0]?.provider, provider);
-    assert.equal(fixture.calls[0]?.aspectRatio, "9:21");
+    assert.equal(fixture.calls[0]?.aspectRatio, "9:19.5");
   }
 
   // gemini：同步阶段即拒，不占槽、不锁轮
   const gemini = setup();
   gemini.setConfig({ provider: "gemini" });
   const rejected = await rejection(() =>
-    gemini.tool.execute({ prompt: "手机壁纸", aspect_ratio: "9:21" } as never, gemini.api(1), ctx()),
+    gemini.tool.execute({ prompt: "手机壁纸", aspect_ratio: "9:19.5" } as never, gemini.api(1), ctx()),
   );
-  assert.match(rejected, /gemini.*不支持.*9:21/);
+  assert.match(rejected, /gemini.*不支持.*9:19.5/);
   assert.match(rejected, /9:16/);
   assert.equal(gemini.calls.length, 0, "不进入后台任务");
   assert.equal(gemini.settled.length, 0);
@@ -533,17 +533,17 @@ test("9:21 手机竖屏壁纸：wan / qwen 接受并透传；gemini 同步拒绝
   const gpt = setup();
   gpt.setConfig({ provider: "gpt" });
   const gptSettled = gpt.waitSettled(1);
-  await gpt.tool.execute({ prompt: "手机壁纸", aspect_ratio: "9:21" } as never, gpt.api(1), ctx());
+  await gpt.tool.execute({ prompt: "手机壁纸", aspect_ratio: "9:19.5" } as never, gpt.api(1), ctx());
   await gptSettled;
   assert.equal(gpt.calls[0]?.provider, "gpt");
-  assert.equal(gpt.calls[0]?.aspectRatio, "9:21");
+  assert.equal(gpt.calls[0]?.aspectRatio, "9:19.5");
 
-  // 真预检同样带上比例：gemini + 9:21 在 preflight 阶段也被拒
+  // 真预检同样带上比例：gemini + 9:19.5 在 preflight 阶段也被拒
   const real = setup({}, { useRealPreflight: true });
   real.setConfig({ provider: "gemini" });
   assert.match(
-    await rejection(() => real.tool.execute({ prompt: "画只猫", aspect_ratio: "9:21" } as never, real.api(1), ctx())),
-    /gemini.*不支持.*9:21/,
+    await rejection(() => real.tool.execute({ prompt: "画只猫", aspect_ratio: "9:19.5" } as never, real.api(1), ctx())),
+    /gemini.*不支持.*9:19.5/,
   );
   assert.equal(real.calls.length, 0);
 });
@@ -734,7 +734,7 @@ test("文案与 TOOL.md 契约：异步受理文案含通道名/say_words/say_me
   const properties = manifest.parameters.properties as Record<string, Record<string, unknown>>;
   assert.deepEqual(manifest.parameters.required, ["prompt"]);
   assert.equal(properties["images"]?.["maxItems"], 5);
-  assert.deepEqual(properties["aspect_ratio"]?.["enum"], ["1:1", "3:4", "4:3", "9:16", "16:9", "9:21"]);
+  assert.deepEqual(properties["aspect_ratio"]?.["enum"], ["1:1", "3:4", "4:3", "9:16", "16:9", "9:19.5"]);
   assert.deepEqual(Object.keys(properties).sort(), ["aspect_ratio", "images", "prompt"]);
   assert.match(manifest.description, /GPT Image \/ Wan \/ Qwen \/ Gemini/);
   assert.match(manifest.guide, /异步|立刻返回|后台/);

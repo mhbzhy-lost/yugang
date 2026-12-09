@@ -112,7 +112,7 @@ export const ANIMA38B_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, 
   "3:2": [1728, 1152],
   "9:16": [1072, 1904],
   "16:9": [1904, 1072],
-  "9:21": [912, 2128],
+  "9:19.5": [960, 2080], // 960 / 2080 = 9 / 19.5 精确比例，32 倍数，1.997MP
 };
 
 function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string): string {

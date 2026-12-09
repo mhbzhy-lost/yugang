@@ -99,7 +99,7 @@ export const RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>>
   "3:2": [1248, 832],
   "9:16": [720, 1280],
   "16:9": [1280, 720],
-  "9:21": [672, 1568],
+  "9:19.5": [672, 1456], // 9:19.5（= 6:13）精确解，16 倍数，0.98MP
 };
 
 function resolveNegative(defaultNegative: string, profile?: DrawPromptProfile, nbypass?: string): string {

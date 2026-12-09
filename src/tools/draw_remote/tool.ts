@@ -181,7 +181,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
       const images = prepareReferences(provider, args.images ?? []);
       const modelsPath = deps.modelsPath ?? MODELS_CONFIG_PATH;
 
-      // 比例白名单与通道能力：gemini 不支持 9:21，同步阶段即拒（不进后台队列、不锁轮，同轮可改 9:16 重试）；gpt 忽略比例
+      // 比例白名单与通道能力：gemini 不支持 9:19.5，同步阶段即拒（不进后台队列、不锁轮，同轮可改 9:16 重试）；gpt 忽略比例
       const aspectRatio = args.aspect_ratio;
       if (aspectRatio !== undefined) {
         try {

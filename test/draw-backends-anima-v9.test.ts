@@ -42,7 +42,7 @@ test("anima3.8b-v9 元数据：id / anima 族 / 默认底模 / 能力 / 比例�
     "3:2": [1728, 1152],
     "9:16": [1072, 1904],
     "16:9": [1904, 1072],
-    "9:21": [912, 2128],
+    "9:19.5": [960, 2080],
   });
   for (const [w, h] of Object.values(ANIMA38B_V9_RATIO_SIZES)) {
     assert.equal(w % 16, 0);
