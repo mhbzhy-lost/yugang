@@ -33,7 +33,7 @@
   "8": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
+      "text": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, early, mature female, dark skin",
       "clip": [
         "2",
         0
@@ -154,7 +154,7 @@
   "26": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
+      "text": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, early, mature female, dark skin",
       "clip": [
         "2",
         0
