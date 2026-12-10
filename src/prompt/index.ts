@@ -25,6 +25,7 @@ const AGENT_FILES = [
   "local-draw/system.md",
   "local-draw/retry.md",
   "local-draw/tool.json",
+  "local-draw/tags-tool.json",
   "local-draw/direct-system.md",
   "local-draw/direct-tool.json",
   "browser/system.md",
@@ -72,6 +73,8 @@ export interface PromptSet {
   drawLlmRetry: string;
   /** 本地轻量画图模型专用的 Anima draw 工具参数 Schema（来自 agents/local-draw/tool.json）。 */
   drawLlmToolSchema: Record<string, unknown>;
+  /** 本地轻量画图模型按需查 Danbooru 热门 tag 的工具 Schema（来自 agents/local-draw/tags-tool.json）。 */
+  drawLlmTagsToolSchema: Record<string, unknown>;
   /** /draw-direct 直通画图的本地轻量参数选择器系统提示词（主人自写 prompt，LLM 只选参，含 {{models}}/{{characters}}/{{styles}}；来自 agents/local-draw/direct-system.md）。 */
   drawDirectLlm: string;
   /** /draw-direct 直通画图的参数 Schema（来自 agents/local-draw/direct-tool.json；机械不含 prompt / characters 字段）。 */
@@ -115,6 +118,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     drawLlm: readAgent(join(agentsRoot, "local-draw", "system.md")),
     drawLlmRetry: readAgent(join(agentsRoot, "local-draw", "retry.md")),
     drawLlmToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "tool.json")), join(agentsRoot, "local-draw", "tool.json")),
+    drawLlmTagsToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "tags-tool.json")), join(agentsRoot, "local-draw", "tags-tool.json")),
     drawDirectLlm: readAgent(join(agentsRoot, "local-draw", "direct-system.md")),
     drawDirectToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "direct-tool.json")), join(agentsRoot, "local-draw", "direct-tool.json")),
     drawer: readAgent(join(agentsRoot, "drawer", "system.md")),

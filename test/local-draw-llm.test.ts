@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
@@ -779,3 +780,151 @@ test("planLocalDrawDirect：超 1000 字的直通 pos 放行（maxPromptLength 4
 function resolveDrawRequestForTest(pos: string) {
   return resolveDrawRequest({ prompt: pos }, { messages: PROMPTS.messages, animaOnly: true, allowRef: false, maxPromptLength: 4000 });
 }
+
+function makeTempTagsCsv(lines: readonly string[]): { csvPath: string; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "yg-local-draw-tags-"));
+  const csvPath = join(dir, "danbooru.csv");
+  writeFileSync(csvPath, lines.join("\n") + "\n");
+  return { csvPath, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+function tagsToolResponse(calls: Array<{ id?: string; args: unknown }>): Response {
+  return new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: null,
+            tool_calls: calls.map((c) => ({
+              ...(c.id ? { id: c.id } : {}),
+              type: "function",
+              function: {
+                name: "tags",
+                arguments: typeof c.args === "string" ? c.args : JSON.stringify(c.args),
+              },
+            })),
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+test("planLocalDraw + tags：未传 tagsCsv 或文件缺失时只发 [draw]（向后兼容）", async () => {
+  const seenTools: string[][] = [];
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as { tools: Array<{ function: { name: string } }> };
+    seenTools.push(body.tools.map((t) => t.function.name));
+    return okToolResponse({ prompt: "1girl, solo, smile" });
+  };
+  const store = new LocalDrawSessionStore();
+  await planLocalDraw({ chatKey: "no-csv", userText: "微笑", llmUrl: "http://127.0.0.1:8895", prompts: PROMPTS, store, fetchImpl });
+  await planLocalDraw({
+    chatKey: "missing-csv",
+    userText: "微笑",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    tagsCsv: join(tmpdir(), "nonexistent-local-draw-danbooru.csv"),
+    store,
+    fetchImpl,
+  });
+  assert.deepEqual(seenTools, [["draw"], ["draw"]]);
+});
+
+test("planLocalDraw + tags：有效 tagsCsv 挂载 [draw, tags]，支持单查/批量/热度过滤/画师 @ 前缀，且不写入 session store", async () => {
+  const { csvPath, cleanup } = makeTempTagsCsv([
+    "backlighting,0,50000,\"\"",
+    "rare_light,0,500,\"\"",
+    "wlop,1,12000,\"\"",
+    "piggyback,0,8000,\"\"",
+    "score_9,5,9999999,\"\"",
+  ]);
+  try {
+    const requests: Array<{
+      tools: Array<{ function: { name: string } }>;
+      messages: Array<{ role: string; tool_call_id?: string; content: string | null; tool_calls?: Array<{ id: string; function: { name: string } }> }>;
+    }> = [];
+    let step = 0;
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      step += 1;
+      if (step === 1) {
+        return tagsToolResponse([
+          { id: "tc_single", args: { keyword: "backlighting", category: "general" } },
+          { args: { keywords: ["wlop", "rare_light", "piggyback"] } },
+        ]);
+      }
+      return okToolResponse({ prompt: "1girl, solo, @wlop, backlighting, piggyback" });
+    };
+
+    const store = new LocalDrawSessionStore();
+    const res = await planLocalDraw({
+      chatKey: "with-tags",
+      userText: "逆光背人",
+      llmUrl: "http://127.0.0.1:8895",
+      prompts: PROMPTS,
+      tagsCsv: csvPath,
+      store,
+      fetchImpl,
+    });
+
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0]!.tools.map((t) => t.function.name), ["draw", "tags"]);
+    assert.deepEqual(requests[1]!.tools.map((t) => t.function.name), ["draw", "tags"]);
+
+    const secondMsgs = requests[1]!.messages;
+    const assistantMsg = secondMsgs.find((m) => m.role === "assistant" && Array.isArray(m.tool_calls));
+    assert.ok(assistantMsg, "第二轮应带 assistant tool_calls 消息");
+    assert.equal(assistantMsg.tool_calls![0]!.id, "tc_single");
+    assert.equal(assistantMsg.tool_calls![1]!.id, "call_tags_0_1", "缺失 id 应补确定性 id");
+
+    const toolMsgs = secondMsgs.filter((m) => m.role === "tool");
+    assert.equal(toolMsgs.length, 2);
+    assert.match(toolMsgs[0]!.content ?? "", /backlighting \(通用, 50000\)/);
+    assert.match(toolMsgs[1]!.content ?? "", /【wlop】\n@wlop \(画师, 12000\)/);
+    assert.match(toolMsgs[1]!.content ?? "", /【rare_light】\n未找到匹配的热门 Danbooru tag/);
+    assert.match(toolMsgs[1]!.content ?? "", /【piggyback】\npiggyback \(通用, 8000\)/);
+
+    assert.match(res.resolved.positive, /@wlop/);
+    assert.equal(store.snapshot("with-tags").turns.length, 0, "tags 中间轮不得写入 LocalDrawSessionStore");
+  } finally {
+    cleanup();
+  }
+});
+
+test("planLocalDraw + tags：达到 3 轮 tags 上限后，第 4 次请求 tools 收敛为仅 [draw]", async () => {
+  const { csvPath, cleanup } = makeTempTagsCsv(["backlighting,0,50000,\"\""]);
+  try {
+    const seenTools: string[][] = [];
+    let step = 0;
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tools: Array<{ function: { name: string } }> };
+      seenTools.push(body.tools.map((t) => t.function.name));
+      step += 1;
+      if (step <= 3) return tagsToolResponse([{ args: { keyword: "backlighting" } }]);
+      return okToolResponse({ prompt: "1girl, solo, backlighting" });
+    };
+
+    const store = new LocalDrawSessionStore();
+    const res = await planLocalDraw({
+      chatKey: "cap-tags",
+      userText: "逆光",
+      llmUrl: "http://127.0.0.1:8895",
+      prompts: PROMPTS,
+      tagsCsv: csvPath,
+      store,
+      fetchImpl,
+    });
+    assert.deepEqual(seenTools, [
+      ["draw", "tags"],
+      ["draw", "tags"],
+      ["draw", "tags"],
+      ["draw"],
+    ]);
+    assert.match(res.resolved.positive, /backlighting/);
+  } finally {
+    cleanup();
+  }
+});

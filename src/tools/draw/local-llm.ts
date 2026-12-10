@@ -1,6 +1,7 @@
 /** 本地轻量画图 LLM 客户端（/draw 机械命令用）：loopback 校验、分会话增量上下文与 Anima 参数规划。 */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
 import { listCharacters, normalizeKey, type CharacterEntry } from "../characters.ts";
+import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { DRAW_MODELS } from "./models.ts";
@@ -222,7 +223,9 @@ export interface PlanLocalDrawInput {
   chatKey: string;
   userText: string;
   llmUrl: string;
-  prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages">;
+  prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages"> &
+    Partial<Pick<PromptSet, "drawLlmTagsToolSchema">>;
+  tagsCsv?: string;
   drawBackend?: () => string;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
   store: LocalDrawSessionStore;
@@ -239,10 +242,26 @@ export interface LocalDrawPlanResult {
   readonly generation: number;
 }
 
-type ChatMsg = { role: "system" | "user" | "assistant"; content: string };
+interface AssistantToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+type ChatMsg =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: AssistantToolCall[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+interface ToolSpec {
+  name: "draw" | "tags";
+  schema: Record<string, unknown>;
+}
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const LOCAL_DRAW_MODEL_ALIAS = "local-draw";
+const MAX_TAG_ROUNDS = 3;
+const MAX_DRAW_ATTEMPTS = 2;
 
 function buildBaseMessages(systemPrompt: string, turns: readonly LocalDrawTurn[], userText: string): ChatMsg[] {
   const msgs: ChatMsg[] = [{ role: "system", content: systemPrompt }];
@@ -254,14 +273,24 @@ function buildBaseMessages(systemPrompt: string, turns: readonly LocalDrawTurn[]
   return msgs;
 }
 
+interface RawToolCall {
+  id?: unknown;
+  function?: { name?: unknown; arguments?: unknown };
+}
+
+function getChoiceMessage(data: unknown): { tool_calls?: RawToolCall[]; content?: unknown } | undefined {
+  return (data as { choices?: Array<{ message?: { tool_calls?: RawToolCall[]; content?: unknown } }> })?.choices?.[0]?.message;
+}
+
 function extractToolArgs(data: unknown): { ok: true; args: DrawArgs; raw: string } | { ok: false; error: string } {
-  const choice = (data as { choices?: Array<{ message?: { tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }>; content?: unknown } }> })?.choices?.[0];
-  const msg = choice?.message;
+  const msg = getChoiceMessage(data);
   if (!msg) return { ok: false, error: "empty assistant message" };
 
-  const tc = Array.isArray(msg.tool_calls) ? msg.tool_calls[0] : undefined;
+  const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+  const tc = toolCalls.find((call) => call?.function?.name === "draw")
+    ?? (toolCalls.length > 0 && toolCalls[0]?.function?.name === undefined ? toolCalls[0] : undefined);
   let candidate: unknown = tc?.function?.arguments;
-  if (candidate === undefined && typeof msg.content === "string" && msg.content.trim()) {
+  if (candidate === undefined && toolCalls.length === 0 && typeof msg.content === "string" && msg.content.trim()) {
     const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(msg.content);
     candidate = fenced ? fenced[1].trim() : msg.content.trim();
   }
@@ -291,10 +320,20 @@ function extractToolArgs(data: unknown): { ok: true; args: DrawArgs; raw: string
   return { ok: true, args: parsed as DrawArgs, raw };
 }
 
+function extractTagsToolCalls(data: unknown): { content: string | null; calls: RawToolCall[] } | null {
+  const msg = getChoiceMessage(data);
+  if (!msg || !Array.isArray(msg.tool_calls) || msg.tool_calls.length === 0) return null;
+  if (msg.tool_calls.some((call) => call?.function?.name === "draw")) return null;
+  const tagsCalls = msg.tool_calls.filter((call) => call?.function?.name === "tags");
+  if (tagsCalls.length === 0) return null;
+  const content = typeof msg.content === "string" ? msg.content : null;
+  return { content, calls: tagsCalls };
+}
+
 async function requestCompletion(
   baseUrl: string,
   messages: ChatMsg[],
-  toolSchema: Record<string, unknown>,
+  tools: readonly ToolSpec[],
   fetchImpl: typeof fetch,
   timeoutMs: number,
   signal?: AbortSignal,
@@ -311,10 +350,20 @@ async function requestCompletion(
     controller.abort(new Error("timeout"));
   }, timeoutMs);
 
-  const description = typeof toolSchema.description === "string" ? toolSchema.description : "";
-  const parameters = (toolSchema.parameters && typeof toolSchema.parameters === "object"
-    ? toolSchema.parameters
-    : toolSchema) as Record<string, unknown>;
+  const wireTools = tools.map((tool) => {
+    const description = typeof tool.schema.description === "string" ? tool.schema.description : "";
+    const parameters = (tool.schema.parameters && typeof tool.schema.parameters === "object"
+      ? tool.schema.parameters
+      : tool.schema) as Record<string, unknown>;
+    return {
+      type: "function" as const,
+      function: {
+        name: tool.name,
+        description,
+        parameters,
+      },
+    };
+  });
 
   try {
     const resp = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
@@ -323,16 +372,7 @@ async function requestCompletion(
       body: JSON.stringify({
         model: LOCAL_DRAW_MODEL_ALIAS,
         messages,
-        tools: [
-          {
-            type: "function",
-            function: {
-              name: "draw",
-              description,
-              parameters,
-            },
-          },
-        ],
+        tools: wireTools,
         tool_choice: "required",
         temperature: 0.4,
         max_tokens: 3072,
@@ -394,13 +434,23 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
   const recallQuery = [input.userText, ...snap.turns.flatMap((t) => [t.user, t.argsJson])].join(" ");
   const systemPrompt = renderTemplate(input.prompts.drawLlm, buildAnimaCatalogVars(input.drawBackends, recallQuery));
   let messages = buildBaseMessages(systemPrompt, snap.turns, input.userText);
+  let clearedHistory = false;
 
-  const callOnce = async (msgs: ChatMsg[]): Promise<unknown> => {
-    let res = await requestCompletion(baseUrl, msgs, input.prompts.drawLlmToolSchema, fetchImpl, timeoutMs, input.signal);
+  const drawTool: ToolSpec = { name: "draw", schema: input.prompts.drawLlmToolSchema };
+  const tagsEnabled = Boolean(
+    input.tagsCsv && input.prompts.drawLlmTagsToolSchema && loadDanbooruTags(input.tagsCsv).length > 0,
+  );
+  const tagsTool: ToolSpec | null = tagsEnabled
+    ? { name: "tags", schema: input.prompts.drawLlmTagsToolSchema! }
+    : null;
+
+  const callOnce = async (msgs: ChatMsg[], tools: readonly ToolSpec[]): Promise<unknown> => {
+    let res = await requestCompletion(baseUrl, msgs, tools, fetchImpl, timeoutMs, input.signal);
     // HTTP 400（常见于 8k 上下文溢出）且携带了历史时：自动清历史重试 1 次
-    if (res.status === 400 && snap.turns.length > 0 && msgs.length > 2) {
+    if (res.status === 400 && snap.turns.length > 0 && !clearedHistory && msgs.length > 2) {
+      clearedHistory = true;
       messages = buildBaseMessages(systemPrompt, [], input.userText);
-      res = await requestCompletion(baseUrl, messages, input.prompts.drawLlmToolSchema, fetchImpl, timeoutMs, input.signal);
+      res = await requestCompletion(baseUrl, messages, tools, fetchImpl, timeoutMs, input.signal);
     }
     if (res.status < 200 || res.status >= 300) {
       throw new LocalDrawLlmError("http_error", `local draw LLM HTTP ${res.status}: ${(res.text ?? "").slice(0, 200)}`);
@@ -409,8 +459,49 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
   };
 
   let lastError = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const data = await callOnce(messages);
+  let tagRounds = 0;
+  let drawAttempts = 0;
+  while (drawAttempts < MAX_DRAW_ATTEMPTS) {
+    const tools = tagsTool && tagRounds < MAX_TAG_ROUNDS ? [drawTool, tagsTool] : [drawTool];
+    const data = await callOnce(messages, tools);
+
+    const tagsTurn = tagsTool && tagRounds < MAX_TAG_ROUNDS ? extractTagsToolCalls(data) : null;
+    if (tagsTurn) {
+      const normalizedCalls: AssistantToolCall[] = [];
+      const toolResults: ChatMsg[] = [];
+      for (let i = 0; i < tagsTurn.calls.length; i++) {
+        const call = tagsTurn.calls[i]!;
+        const id = typeof call.id === "string" && call.id.trim() ? call.id : `call_tags_${tagRounds}_${i}`;
+        const rawArg = call.function?.arguments;
+        const argStr = typeof rawArg === "string" ? rawArg : JSON.stringify(rawArg ?? {});
+        normalizedCalls.push({
+          id,
+          type: "function",
+          function: { name: "tags", arguments: argStr },
+        });
+        let resultText: string;
+        if (typeof rawArg === "string") {
+          try {
+            const parsed: unknown = JSON.parse(rawArg);
+            resultText = lookupDanbooruTags(input.tagsCsv!, parsed, input.prompts.messages);
+          } catch {
+            resultText = "tool arguments is not valid JSON";
+          }
+        } else {
+          resultText = lookupDanbooruTags(input.tagsCsv!, rawArg, input.prompts.messages);
+        }
+        toolResults.push({ role: "tool", tool_call_id: id, content: resultText });
+      }
+      messages = [
+        ...messages,
+        { role: "assistant", content: tagsTurn.content, tool_calls: normalizedCalls },
+        ...toolResults,
+      ];
+      tagRounds += 1;
+      continue;
+    }
+
+    drawAttempts += 1;
     const extracted = extractToolArgs(data);
     if (!extracted.ok) {
       lastError = extracted.error;
@@ -434,7 +525,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
         };
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
-        if (attempt === 0) {
+        if (drawAttempts < MAX_DRAW_ATTEMPTS) {
           messages = [
             ...messages,
             { role: "assistant", content: extracted.raw },
@@ -444,7 +535,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
         }
       }
     }
-    if (attempt === 0) {
+    if (drawAttempts < MAX_DRAW_ATTEMPTS) {
       messages = [
         ...messages,
         { role: "user", content: renderTemplate(input.prompts.drawLlmRetry, { error: lastError }) },
@@ -529,7 +620,14 @@ export async function planLocalDrawDirect(
 
   let lastError = "";
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await requestCompletion(baseUrl, messages, input.prompts.drawDirectToolSchema, fetchImpl, timeoutMs, input.signal);
+    const res = await requestCompletion(
+      baseUrl,
+      messages,
+      [{ name: "draw", schema: input.prompts.drawDirectToolSchema }],
+      fetchImpl,
+      timeoutMs,
+      input.signal,
+    );
     if (res.status < 200 || res.status >= 300) {
       throw new LocalDrawLlmError("http_error", `local draw LLM HTTP ${res.status}: ${(res.text ?? "").slice(0, 200)}`);
     }

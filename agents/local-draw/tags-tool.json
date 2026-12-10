@@ -1,0 +1,34 @@
+{
+  "description": "按需查 Danbooru 热门英文 tag（动作、体位、光影、场景、表情、画师、作品、角色；通用词已按热度 >= 1000 过滤，画师名自动带 @ 前缀）。",
+  "parameters": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "keyword": {
+        "type": "string",
+        "maxLength": 200,
+        "description": "单个英文关键词（如 backlighting / piggyback / wlop / frieren）"
+      },
+      "keywords": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "minItems": 1,
+        "maxItems": 10,
+        "description": "批量查词（1–10 项，每项最多返回 5 条，按【词】分段）；与 keyword 同传时合并去重，keyword 在前"
+      },
+      "category": {
+        "type": "string",
+        "enum": [
+          "general",
+          "artist",
+          "copyright",
+          "character"
+        ],
+        "description": "可选：只看指定分类——general 通用（热度 >= 1000）、artist 画师（自动带 @）、copyright 作品、character 角色"
+      }
+    }
+  }
+}

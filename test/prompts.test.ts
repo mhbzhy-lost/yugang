@@ -38,6 +38,7 @@ const AGENT_FILES = [
   "local-draw/system.md",
   "local-draw/retry.md",
   "local-draw/tool.json",
+  "local-draw/tags-tool.json",
   "local-draw/direct-system.md",
   "local-draw/direct-tool.json",
   "browser/system.md",
@@ -210,11 +211,20 @@ test("loadPrompts(root) 只传 promptRoot 时独立 Agent 回落 AGENTS_ROOT（�
   for (const [name, schema] of [
     ["drawerToolSchema", prompts.drawerToolSchema],
     ["drawLlmToolSchema", prompts.drawLlmToolSchema],
+    ["drawLlmTagsToolSchema", prompts.drawLlmTagsToolSchema],
     ["drawDirectToolSchema", prompts.drawDirectToolSchema],
   ] as const) {
     assert.ok(schema && typeof schema === "object" && !Array.isArray(schema), `${name} 应为 JSON 对象`);
     assert.ok(Object.keys(schema.parameters as object).length > 0, `${name} 缺 parameters`);
   }
+  const tagsParams = prompts.drawLlmTagsToolSchema.parameters as {
+    additionalProperties?: boolean;
+    properties?: Record<string, { enum?: string[] }>;
+  };
+  assert.equal(tagsParams.additionalProperties, false);
+  assert.deepEqual(Object.keys(tagsParams.properties ?? {}).sort(), ["category", "keyword", "keywords"]);
+  assert.deepEqual(tagsParams.properties?.category?.enum, ["general", "artist", "copyright", "character"]);
+  assert.ok(!tagsParams.properties?.category?.enum?.includes("meta"));
 });
 
 test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含 prompt / characters", () => {

@@ -29,18 +29,21 @@ function validRaw(overrides: Record<string, unknown> = {}): Record<string, unkno
 import { lookupGuide } from "../src/tools/tags/guides.ts";
 
 /**
- * 受控 danbooru.csv 夹具（`name,category,count,aliases`）：五类各放几条，用于验证加载期只保留 画师(1) / 作品(3) / 角色(4)，
- * cat=0 通用 tag 与 cat=5 元信息被丢弃。csvLines 传 null 表示不给词表文件（模拟 danbooru.csv 缺失）。
+ * 受控 danbooru.csv 夹具（`name,category,count,aliases`）：五类各放几条，用于验证加载期保留
+ * cat=0 通用（count >= 1000）/ cat=1 画师 / cat=3 作品 / cat=4 角色（后三类不设 1000 门槛），
+ * cat=0 冷门（< 1000）与 cat=5 元信息被丢弃。csvLines 传 null 表示不给词表文件（模拟 danbooru.csv 缺失）。
  */
 const CSV_LINES = [
   "1girl,0,9000000,\"1girls, one girl\"",
   "wlop,1,12000,\"",
   "ask_(askzy),1,8000,\"askzy\"",
+  "small_artist,1,50,\"",
   "honkai_(series),3,5000,\"",
   "blue_archive,3,7000,\"",
   "elysia_(honkai),4,3000,\"",
   "himeko_(honkai:_star_rail),4,2500,\"",
   "cat_ears,0,400000,\"",
+  "rare_pose,0,999,\"",
   "score_9,5,9999999,\"",
   "bad,0,1,",
 ];
@@ -70,8 +73,8 @@ function makeTags(csvLines: readonly string[] | null = CSV_LINES) {
 }
 
 const escapeRe = (text: string): string => text.replace(/[.*+?^{}()|[\]\\]/g, "\\$&");
-/** Danbooru 词条三类合法标注（画师 / 作品 / 角色）。 */
-const CATEGORY_LABEL = /（画师，热度|（作品，热度|（角色，热度/;
+/** Danbooru 词条四类合法标注（通用 / 画师 / 作品 / 角色）。 */
+const CATEGORY_LABEL = /（通用，热度|（画师，热度|（作品，热度|（角色，热度/;
 /** 批量回执里的段头（【词】独占一行）；速查手册标题行与组名标签行不算段头。 */
 const NON_HEAD = /^【(Anima 双人 \/ 遮挡构图速查|AI 娘|崩坏3rd|碧蓝档案|明日方舟 \/ 终末地|绝区零|风格)】$/;
 const heads = (text: string): string[] =>
@@ -155,15 +158,26 @@ test("tags 角色检索（并入工具文案后）：多皮肤角色一次列全
   }
 });
 
-test("tags danbooru：加载期只保留 画师(1) / 作品(3) / 角色(4)，cat=0 通用 tag 与 cat=5 元信息被丢弃", () => {
+test("tags danbooru：加载期保留 通用(0, count>=1000) / 画师(1) / 作品(3) / 角色(4)，冷门通用与 cat=5 元信息被丢弃", () => {
   const csvPath = writeCsv(CSV_LINES);
   const rows = load(csvPath);
-  assert.deepEqual(rows.map((r) => r.name).sort(), ["ask_(askzy)", "blue_archive", "elysia_(honkai)", "himeko_(honkai:_star_rail)", "honkai_(series)", "wlop"]);
-  assert.ok(rows.every((r) => r.category === 1 || r.category === 3 || r.category === 4));
+  assert.deepEqual(rows.map((r) => r.name).sort(), [
+    "1girl",
+    "ask_(askzy)",
+    "blue_archive",
+    "cat_ears",
+    "elysia_(honkai)",
+    "himeko_(honkai:_star_rail)",
+    "honkai_(series)",
+    "small_artist",
+    "wlop",
+  ]);
+  assert.ok(rows.every((r) => r.category === 0 || r.category === 1 || r.category === 3 || r.category === 4));
+  assert.ok(rows.filter((r) => r.category === 0).every((r) => r.count >= 1000));
   rmSync(join(csvPath, ".."), { recursive: true, force: true });
 });
 
-test("tags danbooru：画师词条渲染带 @ 前缀，带 @ 查询也能命中；通用 tag / 元信息查不到；category 只接受 character / artist / copyright", async () => {
+test("tags danbooru：画师词条渲染带 @ 前缀，高频通用 tag 可查，冷门通用 / 元信息查不到；category 接受四值拒 meta", async () => {
   const t = makeTags();
   try {
     // 画师：回执带 @，查 @wlop 与 wlop 等价
@@ -176,35 +190,40 @@ test("tags danbooru：画师词条渲染带 @ 前缀，带 @ 查询也能命中�
     const atWlop = await t.exec({ keyword: "@wlop" });
     assert.equal(atWlop, wlop);
     assert.match(await t.exec({ keyword: "@ask_(askzy)" }), /@ask_\(askzy\)（画师/);
-    // 别名也能命中
+    // 别名也能命中；低热度画师（count=50）保留
     assert.match(await t.exec({ keyword: "askzy" }), /@ask_\(askzy\)/);
+    assert.match(await t.exec({ keyword: "small_artist" }), /@small_artist（画师，热度50）/);
 
     // 作品 / 角色不带 @，按类别标注
     const honkai = await t.exec({ keyword: "honkai" });
     assert.match(honkai, /honkai_\(series\)（作品，热度5,000）/);
     assert.match(honkai, /elysia_\(honkai\)（角色，热度3,000）/);
     assert.doesNotMatch(honkai, /@/);
-    // 同名词段完整命中排在子串之前：wlop 精确命中置顶，且单条最多 10 条
+    // 单条最多 10 条
     const lines = (await t.exec({ keyword: "a" })).split("\n");
     assert.ok(lines.length <= 10 && lines.length > 0, `单条最多 10 条，实际 ${lines.length}`);
     assert.ok(lines.every((line) => CATEGORY_LABEL.test(line)));
 
-    // cat=0 通用 tag（1girl / cat_ears）与 cat=5 元信息（score_9）已在加载期丢弃：查不到（落到相近 LoRA 建议或 tags_none）
-    const girl = await t.exec({ keyword: "cat_ears" });
-    assert.doesNotMatch(girl, /cat_ears（通用|\[danboorú?\]/);
+    // cat=0 高频通用 tag（cat_ears / 1girl）可查；cat=0 冷门（rare_pose=999）与 cat=5 元信息（score_9）已丢弃
+    const catEars = await t.exec({ keyword: "cat_ears" });
+    assert.match(catEars, /\[danbooru\] cat_ears（通用，热度400,000）/);
+    const catGeneral = await t.exec({ keyword: "cat_ears", category: "general" });
+    assert.equal(catGeneral, catEars);
+    const rare = await t.exec({ keyword: "rare_pose" });
+    assert.doesNotMatch(rare, /rare_pose（通用/);
     const score = await t.exec({ keyword: "score_9" });
     assert.doesNotMatch(score, /score_9（/);
     // 不存在的路径 → 空索引（不抛错）
     assert.deepEqual(load(join(tmpdir(), "nonexistent-danbooru.csv")), []);
 
-    // 未命中任何实体名时给相近 LoRA 建议（suggestCharacters 在 danbooru 之后兜底）
+    // 未命中任何词条时给相近 LoRA 建议（suggestCharacters 在 danbooru 之后兜底）
     const near = await t.exec({ keyword: "castoric" });
     assert.match(near, /相近的条目：.*castorice/);
     assert.doesNotMatch(near, /【角色】|【风格】/);
 
-    // category 过滤：只接受 character / artist / copyright；general / meta / 其它一律 tags_category_invalid
+    // category 过滤：接受 general / character / artist / copyright；meta / 其它一律 tags_category_invalid
     const invalid = new RegExp(escapeRe(t.prompts.messages["tags_category_invalid"]!));
-    for (const bad of ["general", "meta", "styles", "", 1, null]) {
+    for (const bad of ["meta", "styles", "", 1, null]) {
       if (bad === "" || bad === null) continue; // 空串 / null = 不过滤
       await assert.rejects(() => t.exec({ keyword: "honkai", category: bad }), invalid);
     }
@@ -372,7 +391,7 @@ test("tags：双人 / 遮挡等构图主题返回 Anima 双人/遮挡构图速�
   assert.equal([...batch.matchAll(/【Anima 双人 \/ 遮挡构图速查】/g)].length, 2);
 });
 
-test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，category 仅三值；文案同步且无过时说法", () => {
+test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，category 为四值；文案同步且无过时说法", () => {
   const schema = JSON.parse(readFileSync(join(REPO_ROOT, "src", "tools", "tags", "schema.json"), "utf8")) as {
     parameters: { type: string; required?: string[]; properties: Record<string, Record<string, unknown>> };
   };
@@ -382,7 +401,7 @@ test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，c
   assert.deepEqual(Object.keys(props), ["keyword", "keywords", "category"]);
   const category = props["category"] ?? {};
   assert.equal(category["type"], "string");
-  assert.deepEqual(category["enum"], ["character", "artist", "copyright"]);
+  assert.deepEqual(category["enum"], ["general", "character", "artist", "copyright"]);
   const keyword = props["keyword"] ?? {};
   assert.equal(keyword["type"], "string");
   assert.equal(keyword["maxLength"], 200);
@@ -413,7 +432,7 @@ test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，c
   // 已瘦身：不再教查通用 danbooru tag（中文动作 / 视角别名映射已删）
   assert.doesNotMatch(toolMd, /## 查 danbooru tag|背人→piggyback|侧视图→from_side/);
   const tagsMessagesJson = readFileSync(join(REPO_ROOT, "src", "tools", "tags", "messages.json"), "utf8");
-  assert.match(tagsMessagesJson, /tags_category_invalid": "category 只能是 character \/ artist \/ copyright 之一/);
+  assert.match(tagsMessagesJson, /tags_category_invalid": "category 只能是 general \/ character \/ artist \/ copyright 之一/);
   const tagsTool = readFileSync(join(REPO_ROOT, "src", "tools", "tags", "tool.ts"), "utf8");
   assert.doesNotMatch(tagsTool, /expandDanbooruAliases|general: 0|meta: 5/);
   // draw/TOOL.md：只教自然语言 instruction / ref / reset 三参数，不再教 13 个底层参数；保留先查 tags 的提示

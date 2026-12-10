@@ -133,7 +133,9 @@ export function parseDrawDirectCommand(raw: string): DrawDirectCommand | null {
 
 export interface LocalDrawCommandDeps {
   mediaRoot: string;
-  prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages">;
+  prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages"> &
+    Partial<Pick<PromptSet, "drawLlmTagsToolSchema">>;
+  tagsCsv?: string;
   store: LocalDrawSessionStore;
   inFlightChats?: Set<string>;
   drawEnabled: () => boolean;
@@ -308,6 +310,7 @@ export async function runLocalDrawCommand(
         userText: ctx.command.text,
         llmUrl: llmEndpoint,
         prompts: deps.prompts,
+        tagsCsv: deps.tagsCsv,
         drawBackend: deps.drawBackend,
         drawBackends: deps.drawBackends,
         store: deps.store,

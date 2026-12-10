@@ -12,6 +12,7 @@
  * 全部回执经 fish.enqueue 入 outbox（唯一出口），幂等键前缀：eval-rej / cmd-draw（-work / -stage）/
  * cmd-draw-direct（-work / -stage）/ cmd-meta / cmd / opener。宿主 runtime 只做懒取值依赖装配。
  */
+import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import type { Fish } from "../harness.ts";
@@ -60,6 +61,8 @@ export interface CommandHandlerDeps extends EvalCommandDeps, MemoryCommandDeps, 
   drawBackend: () => string;
   comfyUrl: () => string | undefined;
   localDrawLlmUrl: () => string | undefined;
+  /** 可选：Danbooru 词表路径（缺省回落 join(deps.homeDir, "danbooru.csv")）。 */
+  tagsCsv?: string;
   /** 进程停机时中止在途本地画图的控制器（signal 与 aborted 判定同源）。 */
   drawRemoteAbort: () => AbortController;
   workingTextOf: (variant: DrawWorkingVariant) => string;
@@ -112,6 +115,7 @@ function drawDepsOf(
   };
   return {
     mediaRoot: deps.mediaRoot,
+    tagsCsv: deps.tagsCsv ?? join(deps.homeDir, "danbooru.csv"),
     drawEnabled: deps.drawEnabled,
     drawBackend: deps.drawBackend,
     comfyUrl: deps.comfyUrl(),

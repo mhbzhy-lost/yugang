@@ -1,6 +1,6 @@
 ---
 name: tags
-description: 查角色 / 皮肤 / 画风 LoRA 词表、Danbooru 画师 / 作品 / 角色名（画师自动带 @ 前缀）与双人 / 遮挡构图速查；支持批量查词与类别过滤；画图前先查这里。
+description: 查角色 / 皮肤 / 画风 LoRA 词表、Danbooru 热门词（高频通用 / 画师 / 作品 / 角色，画师自动带 @ 前缀）与双人 / 遮挡构图速查；支持批量查词与类别过滤；画图前先查这里。
 ---
 
 ## 查 LoRA（角色皮肤 / 画风）
@@ -25,13 +25,13 @@ draw 的用法（draw 只收自然语言 `instruction`，不收 key 或构图参
 - `keywords=[...]`：一次查多个角色、画风、画师或构图主题词（≤10 项），省去多次调用；按 `【词】` 分段返回，
   每段规则与单个 keyword 相同（LoRA 条目 / 构图速查原样给出，Danbooru 实体名每段最多 5 条）。
   与 `keyword` 同传时合并去重，`keyword` 排最前。
-- `category`：只看 Danbooru 词表的指定实体类别——`artist`（画师）、`copyright`（作品）、`character`（角色）；
-  不影响 LoRA 条目与构图速查。通用 tag 与元信息已屏蔽，传 `general` / `meta` 会报错。
+- `category`：只看 Danbooru 词表的指定类别——`general`（高频通用 tag，热度 ≥ 1000）、`artist`（画师）、`copyright`（作品）、`character`（角色）；
+  不影响 LoRA 条目与构图速查。元信息（`meta`）已屏蔽，传 `meta` 会报错。
 
-## 查 Danbooru 画师 / 作品 / 角色名
+## 查 Danbooru 热门词（通用 / 画师 / 作品 / 角色名）
 
-词表只保留三类实体名：**画师**（如 wlop、ask_(askzy)）、**作品**（如 honkai_(series)）、**角色**（如 elysia_(honkai)）；
-通用动作 / 服装 / 视角 tag 与元信息已屏蔽，这些直接用中文写进 draw 的 `instruction` 或按画图模型的速查表处理。
+词表保留四类：**高频通用词**（动作 / 体位 / 光影 / 场景等，热度 ≥ 1000，已过滤冷门词）、**画师**（如 wlop、ask_(askzy)）、**作品**（如 honkai_(series)）、**角色**（如 elysia_(honkai)）；
+元信息（`meta`）仍在加载期屏蔽。
 内置 LoRA 角色直接传中文或 key 即可；查非内置的 Danbooru 角色 / 作品 / 画师名时，先自行译成英文或日文罗马音再查（如「芙莉莲」→ `frieren`、「米山舞」→ `yoneyama_mai`）；按 `_` 切开后完整词段命中的排在子串命中之前；返回最热的十条，热度越高越有效。
 
 **画师名回执已自动带 `@` 前缀（如 `@wlop`、`@ask_(askzy)`）**——Anima 系模型里画师词必须写成 `@名字` 才生效，

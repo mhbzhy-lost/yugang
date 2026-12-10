@@ -26,5 +26,9 @@
   "tags_batch_head": "【{{keyword}}】",
   "tags_keywords_invalid": "keywords 必须是 1–10 个非空字符串的数组（每项一个角色名、LoRA key、画师名或构图主题词）",
   "tags_too_many_keywords": "一次最多查 10 个词，请精简后重试",
-  "tags_category_invalid": "category 只能是 character / artist / copyright 之一（不查通用 tag 与元信息）"
+  "tags_category_invalid": "category 只能是 general / character / artist / copyright 之一（不查 meta 元信息）",
+  "tags_local_line": "{{tag}} ({{category}}, {{count}})",
+  "tags_local_none": "未找到匹配的热门 Danbooru tag（通用词仅保留热度>=1000；可换近义英文词或直接用自然语言描述）",
+  "tags_local_args_invalid": "参数格式不正确：需要对象，包含 keyword 或 keywords",
+  "tags_local_no_keyword": "请提供 keyword 或 keywords"
 }
