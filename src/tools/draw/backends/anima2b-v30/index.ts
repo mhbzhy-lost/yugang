@@ -1,10 +1,11 @@
 /**
  * oneObsessionAnima_v30（Anima 2B v3.0）独立后端（anima2b-v30）。
  *
- * 「单份显式 WYSIWYG 0-LoRA JSON + 极薄动态注入器」：`single.json` 是唯一模板，为纯单阶段无加速直出结构
- * （1 UNETLoader → 11 KSampler（er_sde / beta / 32 步 / cfg 4 / 原生 shift 3.0）→ 14 VAEDecode → 38 SaveImage，
- * ~1.45 MP 画布）；`single` 与 `ref` 均由同一模板派生，不支持 fast / hd / multi，
- * 不挂 901 PatchSageAttention、902 AnimaFirstBlockCache、ModelSamplingAuraFlow、HaDeS、Stage 2a 放大精修、FaceDetailer 与 HD 节点。
+ * 「单份显式 WYSIWYG 0-LoRA JSON + 极薄动态注入器」：`single.json` 是唯一模板，为无加速两阶段纹理精修管线
+ * （1 UNETLoader → 11 KSampler（er_sde / beta / 32 步 / cfg 4 / 原生 shift 3.0，~1.45 MP）→ 14 VAEDecode
+ * → 21/22 4x_foolhardy_Remacri ×4 → 23 ImageScaleBy 0.3（净 1.2×）→ 24 VAEEncode → 27 KSampler（er_sde / beta / 24 步 / denoise 0.38）
+ * → 28 VAEDecode → 38 SaveImage）；`single` 与 `ref` 均由同一模板派生，不支持 fast / hd / multi，
+ * 不挂 901 PatchSageAttention、902 AnimaFirstBlockCache、ModelSamplingAuraFlow、HaDeS、FaceDetailer 与 HD 节点。
  *
  * 静态采样参数、加速节点与默认正负向槽位均以 JSON 为唯一事实源；本文件仅填充运行时变量（prompt / seed / 尺寸 / LoRA / ref / pos / neg 直通词），
  * 严禁 import 其它后端目录。
@@ -33,23 +34,23 @@ export interface Templates {
 
 const SINGLE_TEMPLATE = JSON.parse(readFileSync(new URL("./single.json", import.meta.url)).toString("utf8")) as Graph;
 
-/** 唯一模板的结构契约：单阶段直出关键节点在场且类型正确（无 901 / 902 / 98 / Stage 2a / FaceDetailer / HD 节点）。 */
+/** 唯一模板的结构契约：Stage 1 + Stage 2a（1.2× Remacri 精修）关键节点在场且类型正确（无 901 / 902 / 98 / FaceDetailer / HD 节点）。 */
 const SINGLE_CONTRACT: ReadonlyArray<readonly [string, string]> = [
   ["1", "UNETLoader"], ["2", "CLIPLoader"], ["3", "VAELoader"],
   ["7", "CLIPTextEncode"], ["8", "CLIPTextEncode"], ["10", "EmptySD3LatentImage"],
-  ["11", "KSampler"], ["14", "VAEDecode"], ["38", "SaveImage"],
+  ["11", "KSampler"], ["14", "VAEDecode"],
+  ["21", "UpscaleModelLoader"], ["22", "ImageUpscaleWithModel"], ["23", "ImageScaleBy"],
+  ["24", "VAEEncode"], ["25", "CLIPTextEncode"], ["26", "CLIPTextEncode"],
+  ["27", "KSampler"], ["28", "VAEDecode"], ["38", "SaveImage"],
 ];
 
-/** 单阶段直出红线：这些节点一旦出现即视为管线漂移（901 SageAttention、902 FBCache、98 AuraFlow、12 初始存图、21–28 Stage 2a、95–97 HD、210–213 FaceDetailer）。 */
-const SINGLE_STAGE_BANNED_NODES: readonly string[] = ["901", "902", "98", "12", "21", "22", "23", "24", "25", "26", "27", "28", "95", "96", "97", "210", "211", "212", "213"];
+/** 管线红线：这些节点一旦出现即视为漂移（901 SageAttention、902 FBCache、98 AuraFlow、12 初始存图、95–97 HD、210–213 FaceDetailer）。 */
+const SINGLE_STAGE_BANNED_NODES: readonly string[] = ["901", "902", "98", "12", "95", "96", "97", "210", "211", "212", "213"];
 const SINGLE_STAGE_BANNED_CLASS_TYPES: ReadonlySet<string> = new Set([
   "PatchSageAttention",
   "AnimaFirstBlockCache",
   "FaceDetailer",
   "UltralyticsDetectorProvider",
-  "UpscaleModelLoader",
-  "ImageUpscaleWithModel",
-  "ImageScaleBy",
 ]);
 
 const UNET_NODE_ID = "1";
@@ -57,11 +58,14 @@ const CLIP_NODE_ID = "2";
 const VAE_NODE_ID = "3";
 const POSITIVE_NODE_ID = "7";
 const NEGATIVE_NODE_ID = "8";
+const STAGE2_POSITIVE_NODE_ID = "25";
+const STAGE2_NEGATIVE_NODE_ID = "26";
 const STYLE_LORA_NODE_ID = "88";
 const ROLE_LORA_NODE_ID = "93";
 const EMPTY_LATENT_NODE_ID = "10";
 const K_SAMPLER_NODE_ID = "11";
-const VAE_DECODE_NODE_ID = "14";
+const STAGE2_SAMPLER_NODE_ID = "27";
+const STAGE2_DECODE_NODE_ID = "28";
 const SAVE_IMAGE_NODE_ID = "38";
 const REF_LOAD_IMAGE_NODE_ID = "19";
 const REF_VAE_ENCODE_NODE_ID = "20";
@@ -101,22 +105,26 @@ export function validateTemplates(
   validateAnima2bV30AccelInvariants(g);
 }
 
-/** 单阶段直出契约纯函数自检：模板与运行时图均不得出现 902 FBCache / 初始存图 / Stage 2a 放大精修 / FaceDetailer / HD 节点，且有且仅有一次 KSampler。 */
+/** 管线结构契约纯函数自检：不得出现 901/902/98/初始存图/FaceDetailer/HD 节点，且 KSampler 恰好为 11（一阶段）与 27（二阶段，denoise ≤ 0.40）。 */
 export function validateAnima2bV30SingleStage(graph: Graph): void {
   for (const id of SINGLE_STAGE_BANNED_NODES) {
     if (graph[id] !== undefined) {
-      throw new Error(`draw anima2b-v30 contract mismatch: node ${id} must be removed (single-stage pipeline)`);
+      throw new Error(`draw anima2b-v30 contract mismatch: node ${id} must be removed (single-template pipeline)`);
     }
   }
   const samplers: string[] = [];
   for (const [id, node] of Object.entries(graph)) {
     if (SINGLE_STAGE_BANNED_CLASS_TYPES.has(node.class_type)) {
-      throw new Error(`draw anima2b-v30 contract mismatch: node ${id} ${node.class_type} must be removed (single-stage pipeline)`);
+      throw new Error(`draw anima2b-v30 contract mismatch: node ${id} ${node.class_type} must be removed (single-template pipeline)`);
     }
     if (node.class_type === "KSampler") samplers.push(id);
   }
-  if (samplers.length !== 1 || samplers[0] !== K_SAMPLER_NODE_ID) {
-    throw new Error(`draw anima2b-v30 contract mismatch: exactly one KSampler (${K_SAMPLER_NODE_ID}) expected, got [${samplers.join(", ")}]`);
+  samplers.sort((a, b) => Number(a) - Number(b));
+  if (samplers.length !== 2 || samplers[0] !== K_SAMPLER_NODE_ID || samplers[1] !== STAGE2_SAMPLER_NODE_ID) {
+    throw new Error(`draw anima2b-v30 contract mismatch: exactly two KSamplers (${K_SAMPLER_NODE_ID}, ${STAGE2_SAMPLER_NODE_ID}) expected, got [${samplers.join(", ")}]`);
+  }
+  if (Number(graph[STAGE2_SAMPLER_NODE_ID]?.inputs.denoise) > 0.4) {
+    throw new Error(`draw anima2b-v30 contract mismatch: Stage 2a denoise > 0.40`);
   }
 }
 
@@ -183,8 +191,10 @@ function cloneTemplateWithLoras(request: DrawBuildRequest, modelFile: string): G
     clipOut = [ROLE_LORA_NODE_ID, 1];
   }
   g[K_SAMPLER_NODE_ID].inputs.model = modelOut;
-  g[POSITIVE_NODE_ID].inputs.clip = clipOut;
-  g[NEGATIVE_NODE_ID].inputs.clip = clipOut;
+  g[STAGE2_SAMPLER_NODE_ID].inputs.model = modelOut;
+  for (const id of [POSITIVE_NODE_ID, NEGATIVE_NODE_ID, STAGE2_POSITIVE_NODE_ID, STAGE2_NEGATIVE_NODE_ID]) {
+    g[id].inputs.clip = clipOut;
+  }
   return g;
 }
 
@@ -192,20 +202,24 @@ function roleInjectOf(request: DrawBuildRequest): string {
   return request.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(request.role.inject))) : "";
 }
 
-/** 正负向槽位渲染：沿用 JSON 原模板（节点 7 纯 `{{PROMPT}}` 与节点 8 空负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。 */
+/** 正负向槽位渲染：沿用 JSON 原模板（节点 7/25 纯 `{{PROMPT}}` 与节点 8/26 空负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。 */
 function renderTextSlots(g: Graph, request: DrawBuildRequest, body: readonly (string | undefined)[]): void {
   const stripScoreTags = request.promptProfile?.stripScoreTags;
-  g[POSITIVE_NODE_ID].inputs.text = renderPromptTemplate(String(g[POSITIVE_NODE_ID].inputs.text), body, {
+  const positive = renderPromptTemplate(String(g[POSITIVE_NODE_ID].inputs.text), body, {
     stripScoreTags,
     prefixOverride: request.promptProfile?.qualityPrefix,
     suffixOverride: request.promptProfile?.styleSuffix,
     afterSuffix: [request.pos],
   });
-  g[NEGATIVE_NODE_ID].inputs.text = renderNegativeTemplate(String(g[NEGATIVE_NODE_ID].inputs.text), {
+  const negative = renderNegativeTemplate(String(g[NEGATIVE_NODE_ID].inputs.text), {
     overrideBase: request.promptProfile?.negativeBaseline,
     neg: request.neg,
     stripScoreTags,
   });
+  g[POSITIVE_NODE_ID].inputs.text = positive;
+  g[STAGE2_POSITIVE_NODE_ID].inputs.text = positive;
+  g[NEGATIVE_NODE_ID].inputs.text = negative;
+  g[STAGE2_NEGATIVE_NODE_ID].inputs.text = negative;
 }
 
 function nextSeed(request: DrawBuildRequest): number {
@@ -233,6 +247,7 @@ function buildSingleGraph(request: DrawBuildRequest, modelFile: string): Graph {
   g[EMPTY_LATENT_NODE_ID].inputs.width = request.width;
   g[EMPTY_LATENT_NODE_ID].inputs.height = request.height;
   g[K_SAMPLER_NODE_ID].inputs.seed = nextSeed(request);
+  g[STAGE2_SAMPLER_NODE_ID].inputs.seed = randomBytes(4).readUInt32BE(0);
   return g;
 }
 
@@ -256,8 +271,9 @@ function buildRefGraph(request: DrawBuildRequest, modelFile: string): Graph {
   g[K_SAMPLER_NODE_ID].inputs.latent_image = [REF_VAE_ENCODE_NODE_ID, 0];
   g[K_SAMPLER_NODE_ID].inputs.denoise = request.refStrength ?? DEFAULT_REF_STRENGTH;
   g[K_SAMPLER_NODE_ID].inputs.seed = nextSeed(request);
+  g[STAGE2_SAMPLER_NODE_ID].inputs.seed = randomBytes(4).readUInt32BE(0);
   delete g[SAVE_IMAGE_NODE_ID];
-  g[REF_PREVIEW_NODE_ID] = { class_type: "PreviewImage", inputs: { images: [VAE_DECODE_NODE_ID, 0] } };
+  g[REF_PREVIEW_NODE_ID] = { class_type: "PreviewImage", inputs: { images: [STAGE2_DECODE_NODE_ID, 0] } };
   return g;
 }
 
@@ -310,9 +326,13 @@ export const anima2bV30Backend: DrawBackend = {
         graph: buildSingleGraph(request, modelFile),
         outputNode: SAVE_IMAGE_NODE_ID,
         outputType: "output",
-        deadline: 480_000,
+        deadline: 600_000,
         workingVariant: "draw",
         stageNodes: undefined,
+        stageMap: {
+          sketch: ["14", "22"],
+          refine: ["22", "27"],
+        },
       };
     }
     if (request.mode === "ref") {
@@ -320,9 +340,13 @@ export const anima2bV30Backend: DrawBackend = {
         graph: buildRefGraph(request, modelFile),
         outputNode: REF_PREVIEW_NODE_ID,
         outputType: "temp",
-        deadline: 480_000,
+        deadline: 600_000,
         workingVariant: "draw",
         stageNodes: undefined,
+        stageMap: {
+          sketch: ["14", "22"],
+          refine: ["22", "27"],
+        },
       };
     }
     throw new Error(`unsupported draw mode: ${String(request.mode)}`);

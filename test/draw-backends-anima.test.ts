@@ -829,15 +829,15 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
   assert.equal(single.graph["98"], undefined);
   assert.equal(single.graph["99"], undefined);
   assert.equal(single.graph["101"], undefined);
-  // 单阶段无加速直出：无 901/902/98、无初始存图（12）、无 Stage 2a 放大精修（21–28）、无 FaceDetailer（210–213）、无 HD（95–97）
-  for (const id of ["901", "902", "98", "12", "21", "22", "23", "24", "25", "26", "27", "28", "95", "96", "97", "210", "211", "212", "213"]) {
-    assert.equal(single.graph[id], undefined, `单阶段直出不得含节点 ${id}`);
+  // 单模板两阶段无加速：无 901/902/98、无初始存图（12）、无 FaceDetailer（210–213）、无 HD（95–97）
+  for (const id of ["901", "902", "98", "12", "95", "96", "97", "210", "211", "212", "213"]) {
+    assert.equal(single.graph[id], undefined, `单模板两阶段不得含节点 ${id}`);
   }
-  assert.deepEqual(Object.keys(single.graph).sort(), ["1", "10", "11", "14", "2", "3", "38", "7", "8"]);
+  assert.deepEqual(Object.keys(single.graph).sort(), ["1", "10", "11", "14", "2", "21", "22", "23", "24", "25", "26", "27", "28", "3", "38", "7", "8"]);
   assert.equal(single.outputNode, "38");
   assert.equal(single.outputType, "output");
   assert.equal(single.workingVariant, "draw");
-  assert.equal(single.stageMap, undefined);
+  assert.deepEqual(single.stageMap, { sketch: ["14", "22"], refine: ["22", "27"] });
   const pos = String(single.graph["7"]?.inputs.text);
   const neg = String(single.graph["8"]?.inputs.text);
   // 预置正负向（JSON 唯一事实源）：正向纯 {{PROMPT}}、负向为空，无静态质量词或负向词注入
@@ -856,7 +856,15 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
     denoise: 1,
   });
   assert.deepEqual(single.graph["10"]?.inputs, { width: 1056, height: 1408, batch_size: 1 });
-  assert.deepEqual(single.graph["38"]?.inputs, { images: ["14", 0], filename_prefix: "interaction/single-haystack/final" });
+  assert.equal(single.graph["21"]?.inputs.model_name, "4x_foolhardy_Remacri.safetensors");
+  assert.equal(single.graph["23"]?.inputs.scale_by, 0.3);
+  assert.equal(single.graph["27"]?.inputs.steps, 24);
+  assert.equal(single.graph["27"]?.inputs.sampler_name, "er_sde");
+  assert.equal(single.graph["27"]?.inputs.scheduler, "beta");
+  assert.equal(single.graph["27"]?.inputs.denoise, 0.38);
+  assert.equal(String(single.graph["25"]?.inputs.text), pos);
+  assert.equal(String(single.graph["26"]?.inputs.text), neg);
+  assert.deepEqual(single.graph["38"]?.inputs, { images: ["28", 0], filename_prefix: "interaction/single-haystack/final" });
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(single.graph));
   assert.doesNotThrow(() => validateAnima2bV30SingleStage(single.graph));
 
@@ -916,8 +924,11 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
     model: ["88", 0], clip: ["88", 1], lora_name: "claude_girl_anima_lora_clean.safetensors", strength_model: 0.8, strength_clip: 0.8,
   });
   assert.deepEqual(withLora.graph["11"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(withLora.graph["27"]?.inputs.model, ["93", 0]);
   assert.deepEqual(withLora.graph["7"]?.inputs.clip, ["93", 1]);
   assert.deepEqual(withLora.graph["8"]?.inputs.clip, ["93", 1]);
+  assert.deepEqual(withLora.graph["25"]?.inputs.clip, ["93", 1]);
+  assert.deepEqual(withLora.graph["26"]?.inputs.clip, ["93", 1]);
   assert.equal(String(withLora.graph["7"]?.inputs.text), "1girl, smile, elysia, pink hair");
   assert.equal(String(withLora.graph["8"]?.inputs.text), neg);
   assert.doesNotThrow(() => validateAnima2bV30SingleStage(withLora.graph));
@@ -936,8 +947,9 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
   assert.equal(ref.graph["38"], undefined, "ref 不落盘最终图");
   assert.deepEqual(ref.graph["19"]?.inputs, { image: refInputName });
   assert.deepEqual(ref.graph["20"]?.inputs, { pixels: ["19", 0], vae: ["3", 0] });
-  assert.deepEqual(ref.graph["9"]?.inputs, { images: ["14", 0] });
+  assert.deepEqual(ref.graph["9"]?.inputs, { images: ["28", 0] });
   assert.deepEqual(ref.graph["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(ref.graph["27"]?.inputs.model, ["1", 0]);
   assert.deepEqual(ref.graph["11"]?.inputs.latent_image, ["20", 0]);
   assert.equal(ref.graph["11"]?.inputs.denoise, 0.45);
   assert.equal(String(ref.graph["7"]?.inputs.text), "red dress");

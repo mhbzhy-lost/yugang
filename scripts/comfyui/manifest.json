@@ -255,7 +255,8 @@
       "qwen_image_vae.safetensors"
     ],
     "UpscaleModelLoader": [
-      "4x-AnimeSharp.safetensors"
+      "4x-AnimeSharp.safetensors",
+      "4x_foolhardy_Remacri.safetensors"
     ],
     "UltralyticsDetectorProvider": [
       "bbox/face_yolov8m.pt"
