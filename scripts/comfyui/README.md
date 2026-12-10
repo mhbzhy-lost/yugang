@@ -2,11 +2,11 @@
 
 本目录提供鱼缸（yugang）本地画图 ComfyUI 环境的单一声明式锁清单与幂等可重入运维入口：
 
-- `manifest.json`：锁定 ComfyUI 主仓库、8 个外部自定义节点与独立自研节点仓（`mhbzhy-lost/yugang-comfyui-nodes`，含 `yugang_inference_patch` 推理加速节点）的 40 位精确 SHA、PyTorch `cu130` 版本、无损启动参数及全部生产节点/模型/枚举契约。
+- `manifest.json`：锁定 ComfyUI 主仓库、8 个外部自定义节点与独立自研节点仓（`mhbzhy-lost/yugang-comfyui-nodes`，含 `yugang_inference_patch` 推理加速节点与 `yugang_cloud_image` 云端打底节点）的 40 位精确 SHA、PyTorch `cu130` 版本、无损启动参数及全部生产节点/模型/枚举契约。
 - `requirements.lock.txt`：由实机通过 `uv pip freeze` 导出的完整 Python 依赖锁文件（`uv pip sync` 精确复现）。
 - `setup.sh`：单入口脚本，提供 `install` / `start` / `stop` / `restart` / `verify`。
 
-> 自研自定义节点（`yugang_pose_layout`、`yugang_composition`、`yugang_study_support`、`yugang_inference_patch`）与对 `comfyui-rs-multicharacter-sampler` 的补丁统一托管在独立私有仓库 `git@github.com:mhbzhy-lost/yugang-comfyui-nodes.git`，不存放于 `yugang` 仓库内。
+> 自研自定义节点（`yugang_pose_layout`、`yugang_composition`、`yugang_study_support`、`yugang_inference_patch`、`yugang_cloud_image`）与对 `comfyui-rs-multicharacter-sampler` 的补丁统一托管在独立私有仓库 `git@github.com:mhbzhy-lost/yugang-comfyui-nodes.git`，不存放于 `yugang` 仓库内。其中 `yugang_cloud_image`（`YugangDashScopeImage`）仅在 5090D 运行时现读环境变量或 `/home/mhbzhy/comfyui/.secrets.json`（`0600`），严禁将 API key 写入工作流 JSON。
 
 ## 换新机器一键复现
 

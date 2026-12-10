@@ -19,6 +19,7 @@ import { resolveDrawModel } from "./models.ts";
 
 export interface DrawArgs {
   prompt: string;
+  layout_prompt?: string;
   model?: string;
   style?: string;
   ratio?: string;
@@ -63,6 +64,7 @@ export interface ResolvedDrawRequest {
   readonly mode: DrawMode;
   readonly isFast: boolean;
   readonly positive: string;
+  readonly layoutPrompt?: string;
   readonly width: number;
   readonly height: number;
   readonly hd: boolean;
@@ -95,10 +97,22 @@ export function validateDrawArgs(
   args: DrawArgs,
   messages: Record<string, string>,
   opts: ValidateDrawArgsOptions = {},
-): { positive: string } {
+): { positive: string; layoutPrompt?: string } {
   const positive = typeof args.prompt === "string" ? args.prompt.trim() : "";
   if (typeof args.prompt !== "string" || positive.length > (opts.maxPromptLength ?? 1000)) {
     throw new Error(messages["draw_prompt"] ?? "draw_prompt");
+  }
+  const maxLayoutLength = opts.maxPromptLength ?? 2000;
+  let layoutPrompt: string | undefined;
+  if (args.layout_prompt !== undefined) {
+    if (typeof args.layout_prompt !== "string") {
+      throw new Error(messages["draw_layout_prompt"] ?? "draw_layout_prompt");
+    }
+    const trimmedLayout = args.layout_prompt.trim();
+    if (!trimmedLayout || trimmedLayout.length > maxLayoutLength) {
+      throw new Error(messages["draw_layout_prompt"] ?? "draw_layout_prompt");
+    }
+    layoutPrompt = trimmedLayout;
   }
   if (args.hd !== undefined && typeof args.hd !== "boolean") {
     throw new Error(messages["draw_hd"] ?? "draw_hd");
@@ -155,7 +169,7 @@ export function validateDrawArgs(
       if (part.description.length > 800) throw new Error(messages["draw_multi_length"] ?? "draw_multi_length");
     }
   }
-  return { positive };
+  return { positive, ...(layoutPrompt !== undefined ? { layoutPrompt } : {}) };
 }
 
 /**
@@ -184,7 +198,7 @@ function characterPartsOf<T extends CharacterPartsOptions>(source: T): Character
 /** 完整解析并校验画图请求（模型/后端/能力/比例/角色/画风），不执行网络与锁操作。 */
 export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): ResolvedDrawRequest {
   const { messages } = opts;
-  const { positive } = validateDrawArgs(args, messages, { allowRef: opts.allowRef, maxPromptLength: opts.maxPromptLength });
+  const { positive, layoutPrompt } = validateDrawArgs(args, messages, { allowRef: opts.allowRef, maxPromptLength: opts.maxPromptLength });
 
   let backendId: string;
   let modelFile: string | undefined;
@@ -280,6 +294,7 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
     mode,
     isFast,
     positive,
+    ...(layoutPrompt !== undefined ? { layoutPrompt } : {}),
     width,
     height,
     hd: args.hd === true,
@@ -300,6 +315,7 @@ export function buildDrawGraph(resolved: ResolvedDrawRequest, runtime: BuildDraw
     mode: resolved.mode,
     fast: resolved.isFast,
     prompt: resolved.positive,
+    ...(resolved.layoutPrompt !== undefined ? { layoutPrompt: resolved.layoutPrompt } : {}),
     width: resolved.width,
     height: resolved.height,
     hd: resolved.hd,

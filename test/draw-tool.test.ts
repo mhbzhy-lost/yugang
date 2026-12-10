@@ -21,7 +21,7 @@ import { CloudDrawerError, type PlanCloudDrawInput } from "../src/tools/draw/clo
 import { resolveDrawRequest, type DrawArgs } from "../src/tools/draw/prepare.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../src/tools/draw/backends/types.ts";
 import type { BypassPayload } from "../src/qq/bypass.ts";
-import type { ExecOpts, Graph } from "../src/tools/draw/engine.ts";
+import { ComfyExecutionFailed, type ExecOpts, type Graph } from "../src/tools/draw/engine.ts";
 import { OutboundEntry } from "../src/tools/say-shared.ts";
 import { OutboxDoc } from "../src/store.ts";
 
@@ -984,20 +984,26 @@ test("端到端：fauxProvider 扮演 drawer，instruction → planCloudDraw →
   mergeToolMessages(manifests, prompts.messages);
   const mediaRoot = mkdtempSync(join(WORK, "e2e-"));
   let seenMessages: unknown[] = [];
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("draw", { prompt: "1girl, solo, black hair, smile", model: "Krea 2 Anime-tuned" })]),
+    fauxAssistantMessage([fauxToolCall("draw", { layout_prompt: "A black-haired girl smiles in daylight.", prompt: "1girl, solo, black hair, smile", model: "Krea 2 Anime-tuned" })]),
     (context) => {
       seenMessages = context.messages as unknown[];
-      return fauxAssistantMessage([fauxToolCall("draw", { prompt: "1girl, solo, black hair, night, city lights", model: "Krea 2 Anime-tuned" })]);
+      return fauxAssistantMessage([fauxToolCall("draw", { layout_prompt: "A black-haired girl stands under night city lights.", prompt: "1girl, solo, black hair, night, city lights" })]);
     },
   ]);
+  const capturedBackends: string[] = [];
   const tool = createDrawTool(manifests.get("draw")!, {
     prompts,
     mediaRoot,
     comfyUrl: "http://127.0.0.1:18190/",
     models,
     drawerModel: { provider: faux.provider.id, modelId: faux.models[0].id },
-    drawExec: async (_url, _graph, opts) => { opts.onSubmitted(); return PNG; },
+    drawExec: async (_url, graph, opts) => {
+      capturedBackends.push(graph["50"]?.class_type ?? "");
+      opts.onSubmitted();
+      return PNG;
+    },
     react: () => {},
   });
   const conv = "conv-e2e-drawer";
@@ -1014,6 +1020,8 @@ test("端到端：fauxProvider 扮演 drawer，instruction → planCloudDraw →
   assert.ok(file, `回执应含 gen/ 路径：${text}`);
   assert.ok(existsSync(join(mediaRoot, file!)), "出图应落盘到 gen/");
   assert.equal(faux.state.callCount, 1);
+  assert.equal(capturedBackends[0], "YugangDashScopeImage", "主鱼 draw 始终锁定 anima3.8b-wan");
+  assert.equal(anima38bWanBackend.noRetryOnExecError, true);
 
   // 第二轮：历史上下文（含 genRef）以纯文本块拼入当轮 user 消息，供增量改图
   const api2 = { ...api, snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r2"] } } : undefined) } as never;
@@ -1024,6 +1032,98 @@ test("端到端：fauxProvider 扮演 drawer，instruction → planCloudDraw →
   assert.ok(serialized.includes(file!), "历史应带上出图路径 genRef");
   assert.match(serialized, /改成夜景/);
   assert.equal((seenMessages as Array<{ role: string }>).filter((m) => m.role === "assistant").length, 0, "不得伪造 assistant 历史消息");
+});
+
+test("C2 双层防重 POST：noRetryOnExecError 后端执行期失败保持 submitted=true 抛 draw_uncertain；仅 4xx rejectedBeforeRun=true 允许重试", async () => {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+
+  let execCount = 0;
+  let mode: "exec_error" | "rejected_before_run" | "ok" = "exec_error";
+  const backends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
+  const tool = createDrawTool(manifests.get("draw")!, {
+    prompts,
+    mediaRoot: mkdtempSync(join(WORK, "c2-")),
+    comfyUrl: "http://127.0.0.1:18190/",
+    drawBackends: backends,
+    drawPlan: makeJsonPlan(prompts, () => "anima3.8b-wan", backends),
+    drawExec: async (_url, _graph, opts) => {
+      execCount += 1;
+      opts.onSubmitted();
+      if (mode === "exec_error") throw new ComfyExecutionFailed("execution failed");
+      if (mode === "rejected_before_run") throw new ComfyExecutionFailed("rejected", { rejectedBeforeRun: true });
+      return PNG;
+    },
+    react: () => {},
+  });
+
+  const makeApi = (conv: string, round: string) => ({
+    conversationId: conv,
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+    commit: async () => {},
+  }) as never;
+
+  // 1. 执行期失败（rejectedBeforeRun=false）：submitted 保持 true，同轮重试抛 draw_uncertain
+  await assert.rejects(
+    () => tool.execute(legacy({ prompt: "1girl", layout_prompt: "a girl" }) as never, makeApi("conv-c2-exec", "r1"), {} as never),
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_failed"],
+  );
+  assert.equal(execCount, 1);
+  await assert.rejects(
+    () => tool.execute(legacy({ prompt: "1girl", layout_prompt: "a girl" }) as never, makeApi("conv-c2-exec", "r1"), {} as never),
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_uncertain"],
+  );
+  assert.equal(execCount, 1, "不得再次进入 execGraph 二次 POST");
+
+  // 2. 提交前 4xx 拒收（rejectedBeforeRun=true）：submitted 复位为 false，同轮允许重试并成功
+  mode = "rejected_before_run";
+  await assert.rejects(
+    () => tool.execute(legacy({ prompt: "1girl", layout_prompt: "a girl" }) as never, makeApi("conv-c2-4xx", "r1"), {} as never),
+    (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_failed"],
+  );
+  mode = "ok";
+  const retried = await tool.execute(legacy({ prompt: "1girl", layout_prompt: "a girl" }) as never, makeApi("conv-c2-4xx", "r1"), {} as never) as {
+    output: Array<{ text: string }>;
+  };
+  assert.match(retried.output[0]!.text, /^gen\/.*\.png/);
+  assert.equal(execCount, 3);
+});
+
+test("drawSessions 上下文字符预算为 12000：两轮合计 >6000 且 <12000 时历史两轮均保留", async () => {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  const seenTurnCounts: number[] = [];
+  const backends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
+  const tool = createDrawTool(manifests.get("draw")!, {
+    prompts,
+    mediaRoot: mkdtempSync(join(WORK, "budget-")),
+    comfyUrl: "http://127.0.0.1:18190/",
+    drawBackends: backends,
+    drawPlan: async (input) => {
+      seenTurnCounts.push(input.store.snapshot(input.sessionKey).turns.length);
+      const args: DrawArgs = { layout_prompt: "A".repeat(1700), prompt: "B".repeat(1700) };
+      const resolved = resolveDrawRequest(args, { messages: prompts.messages, drawBackend: () => "anima3.8b-wan", drawBackends: backends, maxPromptLength: 2000 });
+      return { args, resolved, argsJson: JSON.stringify(args), generation: input.store.snapshot(input.sessionKey).generation };
+    },
+    drawExec: async (_url, _graph, opts) => { opts.onSubmitted(); return PNG; },
+    react: () => {},
+  });
+  const conv = "conv-budget-12000";
+  const runRound = (r: string) => tool.execute(
+    { instruction: "C".repeat(300) } as never,
+    { conversationId: conv, callId: r, snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [r] } } : undefined), commit: async () => {} } as never,
+    {} as never,
+  );
+  await runRound("r1");
+  await runRound("r2");
+  await runRound("r3");
+  // 每轮 user(300) + argsJson(~3430) ≈ 3730 chars；2 轮 ≈ 7460 chars（>6000 且 <12000），第 3 轮应看到 2 轮而非被 6000 裁剪为 1 轮
+  assert.deepEqual(seenTurnCounts, [0, 1, 2]);
 });
 
 test("规划失败：固定 draw_plan_failed 不透上游原文、不锁轮、不计 submitted；单轮超 2 次被拒；下一轮恢复", async () => {

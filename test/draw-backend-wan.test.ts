@@ -1,0 +1,301 @@
+/**
+ * Wan 2.7 + DeltaMix 3.8B V8 ComfyUI 原生混合后端（anima3.8b-wan）测试：
+ *  - single / single-hd / fast / ref（含 ref+fast、ref+hd）图结构、参数与加速档位；
+ *  - S5 禁止自动补 `1girl, solo, ` 前缀；S9 未传 seed 时每次随机化节点 "50" seed；
+ *  - C1 / S1 全 8 档 ratioSizes 16 对齐、落在 [256, 2560] 且 ×2.1 ≤ 4096；
+ *  - Review Focus 3 ref 守卫；M3 0-LoRA 兼容；Review Focus 1 & 5 注册与隔离守卫。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { anima38bWanBackend, ANIMA38B_WAN_RATIO_SIZES } from "../src/tools/draw/backends/anima3.8b-wan/index.ts";
+import { DRAW_BACKEND_IDS, CONFIGURABLE_DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
+import { DRAW_MODEL_ALIASES, resolveDrawModel, resolveDrawModelByFile } from "../src/tools/draw/models.ts";
+import { buildAnimaCatalogVars } from "../src/tools/draw/local-llm.ts";
+import { resolveDrawRequest } from "../src/tools/draw/prepare.ts";
+
+const VALID_REF = "yugang-ref-12345678-1234-1234-1234-1234567890ab.png";
+
+test("anima3.8b-wan 元信息、能力声明、尺寸守卫（C1/S1）与隔离注册（Review Focus 1 & 5）", () => {
+  assert.equal(anima38bWanBackend.id, "anima3.8b-wan");
+  assert.equal(anima38bWanBackend.loraFamily, "anima-wan");
+  assert.equal(anima38bWanBackend.defaultModelFile, "DeltaMix 3.8B V8.safetensors");
+  assert.equal(anima38bWanBackend.noRetryOnExecError, true);
+  assert.deepEqual(anima38bWanBackend.extraModelFileFields, {
+    UltralyticsDetectorProvider: ["model_name"],
+  });
+  assert.deepEqual(anima38bWanBackend.capabilities, {
+    modes: { single: true, fast: true, ref: true, multi: false },
+    hd: true,
+    styleModes: [],
+    framing: false,
+    spacing: false,
+    layout: false,
+    placement: false,
+  });
+
+  // 全 8 档尺寸：16 对齐、[256, 2560] 且 ×2.1 <= 4096
+  assert.deepEqual(ANIMA38B_WAN_RATIO_SIZES["9:19.5"], [896, 1936]);
+  for (const [ratio, [w, h]] of Object.entries(ANIMA38B_WAN_RATIO_SIZES)) {
+    assert.equal(w % 16, 0, `${ratio} width ${w} must be multiple of 16`);
+    assert.equal(h % 16, 0, `${ratio} height ${h} must be multiple of 16`);
+    assert.ok(w >= 256 && w <= 2560 && h >= 256 && h <= 2560, `${ratio} out of [256, 2560]: ${w}x${h}`);
+    assert.ok(Math.round(Math.max(w, h) * 2.1) <= 4096, `${ratio} hd 2.1x exceeds 4096: ${w}x${h}`);
+  }
+
+  // Review Focus 1 & 5
+  assert.ok((DRAW_BACKEND_IDS as readonly string[]).includes("anima3.8b-wan"));
+  assert.equal((CONFIGURABLE_DRAW_BACKEND_IDS as readonly string[]).includes("anima3.8b-wan"), false);
+  assert.equal(resolveDrawModel("Wan + DeltaMix 3.8B V8")?.backendId, "anima3.8b-wan");
+  assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.backendId, "anima3.8b");
+  assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.key, "DeltaMix 3.8B V8");
+  assert.equal(DRAW_MODEL_ALIASES["Wan + DeltaMix 3.8B V8"], undefined);
+  assert.equal(buildAnimaCatalogVars().models.includes("Wan + DeltaMix 3.8B V8"), false);
+
+  const fallback = resolveDrawRequest(
+    { prompt: "1girl" },
+    { messages: {}, animaOnly: true, drawBackend: () => "anima3.8b-wan" },
+  );
+  assert.equal(fallback.backend.id, "anima3.8b");
+});
+
+test("anima3.8b-wan single / single-hd / fast 图结构、双轨槽位、采样步数与加速档位", () => {
+  // 1. single
+  const single = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "1girl, twilight rooftop, warm rim light",
+    layoutPrompt: "A girl stands near the railing at dusk looking right.",
+    width: 1248,
+    height: 1664,
+    hd: false,
+    seed: 777,
+  });
+  assert.equal(single.outputNode, "38");
+  assert.equal(single.outputType, "output");
+  assert.equal(single.workingVariant, "draw_interaction");
+  assert.equal(single.graph["50"]?.class_type, "YugangDashScopeImage");
+  assert.equal(single.graph["50"]?.inputs.model, "wan2.7-image");
+  assert.equal(single.graph["50"]?.inputs.width, 1248);
+  assert.equal(single.graph["50"]?.inputs.height, 1664);
+  assert.equal(single.graph["50"]?.inputs.seed, 777);
+  assert.equal(single.graph["50"]?.inputs.match_reference_aspect, false);
+  assert.ok(String(single.graph["50"]?.inputs.prompt).startsWith("A girl stands near the railing at dusk looking right."));
+  assert.ok(String(single.graph["50"]?.inputs.prompt).includes("flat cel-shaded anime illustration"));
+  assert.equal(single.graph["51"]?.class_type, "VAEEncode");
+  assert.deepEqual(single.graph["51"]?.inputs.pixels, ["50", 0]);
+  assert.deepEqual(single.graph["11"]?.inputs.latent_image, ["51", 0]);
+  assert.equal(single.graph["11"]?.inputs.steps, 30);
+  assert.equal(single.graph["11"]?.inputs.cfg, 4.5);
+  assert.equal(single.graph["11"]?.inputs.denoise, 0.75);
+  assert.equal(single.graph["27"]?.inputs.steps, 16);
+  assert.equal(single.graph["27"]?.inputs.denoise, 0.32);
+  assert.equal(single.graph["213"]?.class_type, "FaceDetailer");
+  assert.equal(single.graph["213"]?.inputs.steps, 16);
+  assert.equal(single.graph["213"]?.inputs.denoise, 0.34);
+  assert.equal(single.graph["901"]?.class_type, "PatchSageAttention");
+  assert.equal(single.graph["902"]?.class_type, "AnimaFirstBlockCache");
+  assert.equal(single.graph["902"]?.inputs.residual_diff_threshold, 0.06);
+
+  // 2. single-hd：无 902，有 95/96/97
+  const hd = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "1girl, starry sky",
+    layoutPrompt: "A girl under starry sky",
+    width: 1248,
+    height: 1664,
+    hd: true,
+    seed: 888,
+  });
+  assert.equal(hd.graph["902"], undefined);
+  assert.equal(hd.graph["95"]?.class_type, "UpscaleModelLoader");
+  assert.equal(hd.graph["96"]?.class_type, "ImageUpscaleWithModel");
+  assert.equal(hd.graph["97"]?.class_type, "ImageScaleBy");
+  assert.deepEqual(hd.graph["38"]?.inputs.images, ["97", 0]);
+  assert.deepEqual(hd.stageMap, { sketch: ["14", "22"], refine: ["22", "27"], detail: ["213", "96"] });
+
+  // 3. fast：26 步 + Stage 2a 16 步 + 902 fast 档，fitFastBaseSize
+  const fast = anima38bWanBackend.buildGraph({
+    mode: "fast",
+    fast: true,
+    prompt: "1girl, smiling",
+    layoutPrompt: "Girl smiling at camera",
+    width: 1248,
+    height: 1664,
+    hd: false,
+    seed: 999,
+  });
+  assert.equal(fast.outputNode, "9");
+  assert.equal(fast.outputType, "temp");
+  assert.equal(fast.workingVariant, "draw_fast");
+  assert.equal(fast.graph["50"]?.inputs.width, 864);
+  assert.equal(fast.graph["50"]?.inputs.height, 1152);
+  assert.equal(fast.graph["7"]?.inputs.steps, 26);
+  assert.equal(fast.graph["7"]?.inputs.denoise, 0.75);
+  assert.equal(fast.graph["72"]?.inputs.steps, 16);
+  assert.equal(fast.graph["72"]?.inputs.denoise, 0.32);
+  assert.equal(fast.graph["902"]?.inputs.residual_diff_threshold, 0.1);
+  assert.equal(fast.graph["213"], undefined);
+});
+
+test("anima3.8b-wan S5 禁止自动补 1girl, solo 与 S9 未传 seed 随机化", () => {
+  const twoGirls = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "2girls, standing on a cliff, sunset",
+    layoutPrompt: "Two girls stand together on a sea cliff.",
+    width: 1248,
+    height: 1664,
+    hd: false,
+  });
+  assert.ok(!String(twoGirls.graph["7"]?.inputs.text).includes("1girl, solo"));
+  assert.ok(!String(twoGirls.graph["25"]?.inputs.text).includes("1girl, solo"));
+
+  const scenery = anima38bWanBackend.buildGraph({
+    mode: "fast",
+    fast: true,
+    prompt: "coastal landscape, no humans, waves",
+    layoutPrompt: "Rocky coast with crashing waves at dawn.",
+    width: 1664,
+    height: 1248,
+    hd: false,
+  });
+  assert.ok(!String(scenery.graph["4"]?.inputs.text).includes("1girl, solo"));
+  assert.ok(!String(scenery.graph["71"]?.inputs.text).includes("1girl, solo"));
+
+  // S9：未传 seed 时两次 buildGraph 节点 "50" seed 不同
+  const a = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "1girl, smile",
+    layoutPrompt: "Girl smiling",
+    width: 1248,
+    height: 1664,
+    hd: false,
+  });
+  const b = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "1girl, smile",
+    layoutPrompt: "Girl smiling",
+    width: 1248,
+    height: 1664,
+    hd: false,
+  });
+  assert.notEqual(a.graph["50"]?.inputs.seed, b.graph["50"]?.inputs.seed);
+});
+
+test("anima3.8b-wan ref 守卫（Review Focus 3）与 M3 0-LoRA / multi 拒绝守卫", () => {
+  // ref 正常
+  const refSingle = anima38bWanBackend.buildGraph({
+    mode: "ref",
+    fast: false,
+    prompt: "night city lights, neon reflections",
+    layoutPrompt: "Change background to rainy night street while keeping the character pose.",
+    width: 1248,
+    height: 1664,
+    hd: false,
+    refInputName: VALID_REF,
+  });
+  assert.equal(refSingle.graph["52"]?.class_type, "LoadImage");
+  assert.equal(refSingle.graph["52"]?.inputs.image, VALID_REF);
+  assert.deepEqual(refSingle.graph["50"]?.inputs.reference_image, ["52", 0]);
+  assert.equal(refSingle.graph["50"]?.inputs.match_reference_aspect, true);
+  assert.equal(refSingle.graph["50"]?.inputs.width, 1248);
+  assert.equal(refSingle.graph["50"]?.inputs.height, 1664);
+
+  // fast + ref 按 fitFastBaseSize 设置 "50" 宽高（~1MP）
+  const refFast = anima38bWanBackend.buildGraph({
+    mode: "ref",
+    fast: true,
+    prompt: "night city",
+    layoutPrompt: "Night street edit",
+    width: 1248,
+    height: 1664,
+    hd: false,
+    refInputName: VALID_REF,
+  });
+  assert.equal(refFast.graph["52"]?.inputs.image, VALID_REF);
+  assert.deepEqual(refFast.graph["50"]?.inputs.reference_image, ["52", 0]);
+  assert.equal(refFast.graph["50"]?.inputs.match_reference_aspect, true);
+  assert.equal(refFast.graph["50"]?.inputs.width, 864);
+  assert.equal(refFast.graph["50"]?.inputs.height, 1152);
+  assert.equal(refFast.outputNode, "9");
+
+  // ref + hd
+  const refHd = anima38bWanBackend.buildGraph({
+    mode: "ref",
+    fast: false,
+    prompt: "night city",
+    layoutPrompt: "Night street edit",
+    width: 1248,
+    height: 1664,
+    hd: true,
+    refInputName: VALID_REF,
+  });
+  assert.equal(refHd.graph["95"]?.class_type, "UpscaleModelLoader");
+  assert.equal(refHd.graph["902"], undefined);
+
+  // 非法 refInputName 抛错
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "ref",
+      fast: false,
+      prompt: "test",
+      width: 1248,
+      height: 1664,
+      hd: false,
+      refInputName: "../bad.png",
+    }),
+    /invalid draw input name/,
+  );
+
+  // M3：无 lora 的 role 静默忽略且不注 LoRA
+  const withBareRole = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "1girl, smile",
+    layoutPrompt: "Girl smiling",
+    width: 1248,
+    height: 1664,
+    hd: false,
+    role: { inject: "blue hair" },
+  });
+  assert.ok(!Object.values(withBareRole.graph).some((n) => n.class_type.includes("Lora") || n.class_type.includes("LoRA")));
+  assert.ok(!String(withBareRole.graph["7"]?.inputs.text).includes("blue hair"));
+
+  // 带 lora 的 role / style / multi 明确抛错
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "single",
+      fast: false,
+      prompt: "1girl",
+      width: 1248,
+      height: 1664,
+      hd: false,
+      role: { inject: "a", lora: { file: "a.safetensors", weight: 0.8 } },
+    }),
+  );
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "single",
+      fast: false,
+      prompt: "1girl",
+      width: 1248,
+      height: 1664,
+      hd: false,
+      style: { file: "s.safetensors", weight: 0.7 },
+    }),
+  );
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "multi",
+      fast: false,
+      prompt: "2girls",
+      width: 1248,
+      height: 1664,
+      hd: false,
+      parts: [{ text: "a" }, { text: "b" }],
+    }),
+  );
+});

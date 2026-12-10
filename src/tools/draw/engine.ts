@@ -4,7 +4,14 @@ export type Node = { class_type: string; inputs: Record<string, unknown> };
 export type Graph = Record<string, Node>;
 export type Link = [string, number];
 
-export class ComfyExecutionFailed extends Error {}
+export class ComfyExecutionFailed extends Error {
+  readonly rejectedBeforeRun: boolean;
+  constructor(message: string, opts?: { rejectedBeforeRun?: boolean }) {
+    super(message);
+    this.name = "ComfyExecutionFailed";
+    this.rejectedBeforeRun = opts?.rejectedBeforeRun === true;
+  }
+}
 export class ComfyBusy extends Error {}
 let busy = false;
 
@@ -333,7 +340,10 @@ async function submitAndWait(
     signal: signal ? AbortSignal.any([submitTimeout, signal]) : submitTimeout,
   });
   if (response.status >= 400 && response.status < 500) {
-    throw new ComfyExecutionFailed(`ComfyUI rejected request (HTTP ${response.status}) ${summarizeRejection(await response.text().catch(() => ""))}`.trim());
+    throw new ComfyExecutionFailed(
+      `ComfyUI rejected request (HTTP ${response.status}) ${summarizeRejection(await response.text().catch(() => ""))}`.trim(),
+      { rejectedBeforeRun: true },
+    );
   }
   if (!response.ok) throw new Error(`ComfyUI HTTP ${response.status}`);
   const submitted = await response.json() as { prompt_id?: string };

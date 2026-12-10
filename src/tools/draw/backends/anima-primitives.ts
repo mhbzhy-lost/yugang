@@ -94,6 +94,21 @@ export function stripTrailingComma(text: string): string {
 /** 显式工作流 JSON 中正文槽位占位符。 */
 export const PROMPT_SLOT = "{{PROMPT}}";
 
+/** 显式工作流 JSON 中构图打底正文槽位占位符（不含管线参数或默认词）。 */
+export const LAYOUT_PROMPT_SLOT = "{{LAYOUT_PROMPT}}";
+
+/** 渲染构图模板：严格替换 {{LAYOUT_PROMPT}} 槽位，不引入任何管线参数或默认词。 */
+export function renderLayoutPromptTemplate(templateText: string, layoutPrompt: string): string {
+  const clean = layoutPrompt.trim();
+  if (!templateText.includes(LAYOUT_PROMPT_SLOT)) {
+    return clean || templateText.trim();
+  }
+  if (!clean) {
+    return stripLeadingAndTrailingComma(templateText.split(LAYOUT_PROMPT_SLOT).join(""));
+  }
+  return templateText.split(LAYOUT_PROMPT_SLOT).join(clean);
+}
+
 function stripLeadingAndTrailingComma(text: string): string {
   return text.trim().replace(/^,\s*/, "").replace(/,\s*$/, "").trim();
 }

@@ -381,7 +381,7 @@ test("buildAnimaCatalog / planLocalDraw：目录列全 17 套爱莉独立皮肤�
     assert.match(vars.characters, new RegExp(`^- ${k} \\|`, "m"), `缺 ${k}`);
   }
   assert.doesNotMatch(vars.characters, /触发词|ElysiaHi3, /);
-  assert.doesNotMatch(renderTemplate(PROMPTS.drawer, buildFullCatalog()), /\{\{/);
+  assert.doesNotMatch(renderTemplate(PROMPTS.drawLlm, buildFullCatalog()), /\{\{/);
 
   const store = new LocalDrawSessionStore();
   const r = await planLocalDraw({
@@ -397,13 +397,10 @@ test("buildAnimaCatalog / planLocalDraw：目录列全 17 套爱莉独立皮肤�
   // schema 与提示词都登记了 clothes / shoes，且不再有 outfit / variant
   const propsOf = (schema: unknown): Record<string, Record<string, unknown>> =>
     (schema as { parameters: { properties: Record<string, Record<string, unknown>> } }).parameters.properties;
-  const top = propsOf(PROMPTS.drawerToolSchema);
+  const top = propsOf(PROMPTS.drawLlmToolSchema);
   assert.equal(Object.hasOwn(top, "outfit"), false);
   assert.equal(Object.hasOwn(top, "variant"), false);
   assert.deepEqual([top["clothes"]!.type, top["shoes"]!.type], ["boolean", "boolean"]);
-  assert.match(PROMPTS.drawer, /`clothes: true`/);
-  assert.match(PROMPTS.drawer, /`shoes: true`/);
-  assert.doesNotMatch(PROMPTS.drawer, /outfit|variant/);
   assert.match(PROMPTS.drawLlm, /`clothes: true`/);
   assert.match(PROMPTS.drawLlm, /`shoes: true`/);
   assert.doesNotMatch(PROMPTS.drawLlm, /outfit|variant/);
@@ -559,12 +556,12 @@ test("buildAnimaCatalog / planLocalDraw：同角色全部皮肤按需召回；cl
   );
   assert.equal(dv.resolved.role!.inject, `${yuukaGym.inject}, ${trim(sec(yuukaGym, "默认服装").tags)}, ${trim(sec(yuukaGym, "鞋 / 默认服装").tags)}`);
 
-  // 4. 三份工具 Schema（drawer / draw-llm / draw-direct）均无 variant / outfit，clothes / shoes 为干净 boolean
+  // 4. 本地两份工具 Schema（draw-llm / draw-direct）均无 variant / outfit，clothes / shoes 为干净 boolean
   const propsOf = (schema: unknown): Record<string, Record<string, unknown>> =>
     (schema as { parameters: { properties: Record<string, Record<string, unknown>> } }).parameters.properties;
   const itemsOf = (prop: Record<string, unknown>): Record<string, Record<string, unknown>> =>
     (prop["items"] as { properties: Record<string, Record<string, unknown>> }).properties;
-  for (const schema of [PROMPTS.drawerToolSchema, PROMPTS.drawLlmToolSchema, PROMPTS.drawDirectToolSchema]) {
+  for (const schema of [PROMPTS.drawLlmToolSchema, PROMPTS.drawDirectToolSchema]) {
     const props = propsOf(schema);
     assert.equal(Object.hasOwn(props, "outfit"), false);
     assert.equal(Object.hasOwn(props, "variant"), false);
@@ -577,14 +574,15 @@ test("buildAnimaCatalog / planLocalDraw：同角色全部皮肤按需召回；cl
     assert.match(String(props["shoes"]!.description), /默认 false/);
     assert.match(String(props["clothes"]!.description), /必须搭配 character/);
   }
-  for (const schema of [PROMPTS.drawerToolSchema, PROMPTS.drawLlmToolSchema]) {
-    const itemProps = itemsOf(propsOf(schema)["characters"]!);
+  {
+    const itemProps = itemsOf(propsOf(PROMPTS.drawLlmToolSchema)["characters"]!);
     assert.equal(Object.hasOwn(itemProps, "outfit"), false);
     assert.equal(Object.hasOwn(itemProps, "variant"), false);
     assert.deepEqual([itemProps["clothes"]!.type, itemProps["shoes"]!.type], ["boolean", "boolean"]);
   }
-  // 5. 提示词：讲清三字段分工（character 选皮肤默认只注人物 / clothes 原皮衣服 / shoes 原皮鞋）
-  for (const md of [PROMPTS.drawer, PROMPTS.drawLlm]) {
+  // 5. 提示词：/draw 讲清三字段分工（character 选皮肤默认只注人物 / clothes 原皮衣服 / shoes 原皮鞋）
+  {
+    const md = PROMPTS.drawLlm;
     assert.match(md, /角色三字段分工/);
     assert.match(md, /默认只注人物特征，不注衣服和鞋/);
     assert.match(md, /`clothes: true, shoes: true`/);
@@ -594,7 +592,6 @@ test("buildAnimaCatalog / planLocalDraw：同角色全部皮肤按需召回；cl
     assert.match(md, /"character":"hasumi","clothes":true,"shoes":true/);
     assert.match(md, /"character":"elysia_herrscher_of_human","clothes":true/);
   }
-  assert.match(PROMPTS.drawer, /"character":"astra_yao","fast":true,"prompt"/);
   assert.match(PROMPTS.drawLlm, /"character":"elysia","prompt":"1girl, solo, smile, outdoors/);
   assert.match(PROMPTS.drawDirectLlm, /角色三字段分工/);
   assert.match(PROMPTS.drawDirectLlm, /`clothes` 与 `shoes` 全部省略/);

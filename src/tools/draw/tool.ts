@@ -35,8 +35,8 @@ const MAX_PLAN_FAILURES_PER_ROUND = 2;
 
 type RoundState = { round: unknown; pending: boolean; submitted: boolean; used: boolean; planFailures: number };
 const rounds = new Map<string, RoundState>();
-/** 云端 drawer 的增量上下文（按 conversationId 隔离；与 /draw 机械命令的 localDrawStore 互不相干）。 */
-const drawSessions = new LocalDrawSessionStore();
+/** 云端 drawer 的增量上下文（按 conversationId 隔离，双轨提示词字符预算提升至 12000；与 /draw 机械命令的 localDrawStore 互不相干）。 */
+const drawSessions = new LocalDrawSessionStore({ maxChars: 12_000 });
 const REF_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif"]);
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -237,7 +237,9 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           console.error("[fish] draw disabled before submit");
           throw new Error(deps.prompts.messages["draw_disabled"] ?? "draw_disabled");
         }
-        if (error instanceof ComfyExecutionFailed) state.submitted = false;
+        if (error instanceof ComfyExecutionFailed && (!resolved.backend.noRetryOnExecError || error.rejectedBeforeRun)) {
+          state.submitted = false;
+        }
         const detail = error instanceof Error ? error.message : "unknown";
         console.error(`[fish] draw failed: ${detail}`);
         throw new Error(error instanceof ComfyBusy ? (deps.prompts.messages["draw_busy"] ?? "draw_busy") : (deps.prompts.messages["draw_failed"] ?? "draw_failed"));

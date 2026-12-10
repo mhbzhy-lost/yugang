@@ -149,7 +149,8 @@
       "yugang_pose_layout",
       "yugang_composition",
       "yugang_study_support",
-      "yugang_inference_patch"
+      "yugang_inference_patch",
+      "yugang_cloud_image"
     ]
   },
   "requiredClassTypes": [
@@ -190,6 +191,7 @@
     "VAEDecode",
     "VAEEncode",
     "VAELoader",
+    "YugangDashScopeImage",
     "YugangPoseLayout",
     "YugangStudyCameraProject",
     "YugangStudyMetadata"

@@ -13,7 +13,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FISH_CONFIG_PATH } from "./paths.ts";
 import { parseChatAddress } from "./channel/address.ts";
-import { DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "./tools/draw/backends/ids.ts";
+import { CONFIGURABLE_DRAW_BACKEND_IDS, DEFAULT_DRAW_BACKEND } from "./tools/draw/backends/ids.ts";
 
 /** 搭话模式标记（兼容 harness 的 runtime 裁剪）：next = 开窗两态；free = 自由活动模式
  *  （专用白名单群恒可搭话、60 秒一拍合并）；非群会话（私聊 / worker）标 legacy 以裁掉
@@ -479,10 +479,10 @@ function checkBrowserEnabled(raw: unknown): FieldCheck {
 }
 
 function checkDrawBackend(raw: unknown): FieldCheck {
-  if (typeof raw === "string" && (DRAW_BACKEND_IDS as readonly string[]).includes(raw)) {
+  if (typeof raw === "string" && (CONFIGURABLE_DRAW_BACKEND_IDS as readonly string[]).includes(raw)) {
     return { ok: true, value: raw };
   }
-  return { ok: false, reason: `drawBackend 仅支持 ${DRAW_BACKEND_IDS.join(" / ")}` };
+  return { ok: false, reason: `drawBackend 仅支持 ${CONFIGURABLE_DRAW_BACKEND_IDS.join(" / ")}` };
 }
 
 /** 凭据样键名（大小写不敏感的子串）：apiKey / key / token / access / refresh / secret。 */

@@ -231,7 +231,8 @@ test("loadPrompts(root) 只传 promptRoot 时独立 Agent 回落 AGENTS_ROOT（�
   assert.equal(existsSync(join(tmp, "agents")), false, "临时目录旁不应存在 agents/");
   const prompts = loadPrompts(tmpPromptDir);
   assert.equal(prompts.root, tmpPromptDir);
-  assert.match(prompts.drawer, /\{\{models\}\}/);
+  assert.doesNotMatch(prompts.drawer, /\{\{(?:models|characters|styles)\}\}/);
+  assert.match(prompts.drawer, /layout_prompt/);
   assert.match(prompts.drawerRetry, /\{\{error\}\}/);
   assert.match(prompts.drawLlm, /\{\{models\}\}/);
   assert.match(prompts.drawLlmRetry, /\{\{error\}\}/);
@@ -293,39 +294,36 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   assert.match(prompts.messages["cmd_draw_direct_usage"], /pos:/);
 });
 
-test("云端专职画图 Agent 提示词与工具 Schema 覆盖全底模", () => {
+test("云端专职画图 Agent 提示词与工具 Schema 收口为 Wan+V8 双轨 6 参数", () => {
   const prompts = loadPrompts(PROMPTS);
-  assert.match(prompts.drawer, /\{\{models\}\}/);
-  assert.match(prompts.drawer, /\{\{characters\}\}/);
-  assert.match(prompts.drawer, /\{\{styles\}\}/);
+  assert.doesNotMatch(prompts.drawer, /\{\{(?:models|characters|styles)\}\}/);
+  assert.match(prompts.drawer, /layout_prompt/);
+  assert.match(prompts.drawer, /Wan 2\.7/);
+  assert.match(prompts.drawer, /DeltaMix 3\.8B V8/);
   assert.match(prompts.drawerRetry, /\{\{error\}\}/);
 
   const schema = prompts.drawerToolSchema as {
     description?: string;
     parameters?: {
-      properties?: Record<string, { enum?: string[]; minItems?: number; maxItems?: number }>;
+      properties?: Record<string, { enum?: string[]; type?: string; description?: string }>;
       required?: string[];
+      additionalProperties?: boolean;
     };
   };
   assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
   assert.ok(schema.parameters && schema.parameters.properties);
-  assert.deepEqual(schema.parameters.properties.model?.enum, [...DRAW_MODEL_KEYS]);
-  // 底模写法差异不再写死在通用提示词里：统一引导「默认核心 tag + 自然语言；底模附专属指南时优先遵循」
-  assert.match(prompts.drawer, /核心 tag \+ 英文自然语言画面描述/);
-  assert.match(prompts.drawer, /底模专属指南优先/);
-  assert.doesNotMatch(prompts.drawer, /2B 底模/, "2B 纯 tag 规则已迁到 agents/draw-model-guides.md 的底模专属指南");
-  assert.match(String(schema.parameters.properties.prompt?.description), /专属指南/);
-  assert.ok(schema.parameters.required?.includes("prompt"));
-  assert.ok(schema.parameters.required?.includes("model"));
-  assert.ok(Object.hasOwn(schema.parameters.properties, "ref"), "云端画图 Schema 必须包含 ref 改图参数");
-  assert.equal(Object.hasOwn(schema.parameters.properties, "outfit"), false);
-  assert.equal(Object.hasOwn(schema.parameters.properties, "variant"), false);
-  for (const [key, type] of [["clothes", "boolean"], ["shoes", "boolean"]] as const) {
-    assert.equal(schema.parameters.properties[key]?.type, type, `云端画图 Schema 的 ${key} 必须是 ${type}`);
-  }
-  assert.equal(schema.parameters.properties.characters?.minItems, 2);
-  assert.equal(schema.parameters.properties.characters?.maxItems, 2);
-  assert.ok(DRAW_MODEL_KEYS.includes("Krea 2 Anime-tuned" as never));
+  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["fast", "hd", "layout_prompt", "prompt", "ratio", "ref"]);
+  assert.deepEqual(schema.parameters.required, ["layout_prompt", "prompt"]);
+  assert.equal(schema.parameters.additionalProperties, false);
+  assert.equal(Object.hasOwn(schema.parameters.properties, "model"), false);
+  assert.equal(Object.hasOwn(schema.parameters.properties, "characters"), false);
+  assert.equal(Object.hasOwn(schema.parameters.properties, "character"), false);
+  assert.equal(Object.hasOwn(schema.parameters.properties, "style"), false);
+  assert.equal(schema.parameters.properties.layout_prompt?.type, "string");
+  assert.equal(schema.parameters.properties.prompt?.type, "string");
+  assert.deepEqual(schema.parameters.properties.ratio?.enum, ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:19.5"]);
+  assert.equal(schema.parameters.properties.hd?.type, "boolean");
+  assert.equal(schema.parameters.properties.fast?.type, "boolean");
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
 });
 

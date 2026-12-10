@@ -82,11 +82,11 @@ export interface PromptSet {
   drawDirectLlm: string;
   /** /draw-direct 直通画图的参数 Schema（来自 agents/local-draw/direct-tool.json；机械不含 prompt / characters 字段）。 */
   drawDirectToolSchema: Record<string, unknown>;
-  /** 云端专职画图 Agent 系统提示词（models.drawer；/draw 机械命令不用），含 {{models}}/{{characters}}/{{styles}}；来自 agents/drawer/system.md。 */
+  /** 云端专职画图 Agent 系统提示词（models.drawer，锁定 Wan 2.7 + V8 双轨；/draw 机械命令不用）；来自 agents/drawer/system.md。 */
   drawer: string;
   /** 云端专职画图 Agent 参数校验失败自纠提示词（含 {{error}}；来自 agents/drawer/retry.md）。 */
   drawerRetry: string;
-  /** 云端专职画图 Agent 专用的全底模 draw 工具 Schema（来自 agents/drawer/tool.json）。 */
+  /** 云端专职画图 Agent 专用的双轨 draw 工具 Schema（来自 agents/drawer/tool.json）。 */
   drawerToolSchema: Record<string, unknown>;
   /** 底模专属使用指南（来自 agents/draw-model-guides.md）：key = DRAW_MODELS 的底模 key，value = 该节正文；未列出的底模无条目。 */
   drawModelGuides: Readonly<Record<string, string>>;

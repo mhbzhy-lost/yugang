@@ -48,6 +48,7 @@ export interface DrawBuildRequest {
   /** 是否开启快速步数档：mode==="fast" 时为 true；mode==="ref" 且用户传了 fast:true 时亦为 true（保 ref+fast 叠加能力） */
   readonly fast: boolean;
   readonly prompt: string;
+  readonly layoutPrompt?: string;
   readonly width: number;
   readonly height: number;
   readonly hd: boolean;
@@ -95,6 +96,8 @@ export interface DrawBackend {
   readonly capabilities: DrawCapabilities;
   /** 可选：本后端额外自定义加载节点的模型清单映射（class_type → required 字段名数组），与内置默认表合并 */
   readonly extraModelFileFields?: Readonly<Record<string, readonly string[]>>;
+  /** 执行阶段（已提交入队后）报错是否禁止本轮重 POST（如含云端计费节点的混合管线）；缺省 false。 */
+  readonly noRetryOnExecError?: boolean;
   /** 启动期结构契约校验：校验本后端全部 workflow JSON 关键节点在场、类型正确及模型字段覆盖 */
   validateStartup(): void;
   /** 构建本后端的 ComfyUI 图与执行参数 */

@@ -1,22 +1,22 @@
 /**
- * 云端专职画图规划器（models.drawer）：把主模型的自然语言 instruction 经云端模型规划为通过预检的全底模画图请求。
- *
- * 与 local-llm.ts（/draw 机械命令，本地轻量模型、仅 Anima）平行存在、互不替代：
- *  - 走 pi-ai `streamSimple`（四大标准协议），同一份 agents/drawer/system.md 系统提示 + agents/drawer/tool.json 工具 Schema；
+ * 云端专职画图规划器（models.drawer，锁定 Wan 2.7 + DeltaMix 3.8B V8 双轨管线）：
+ *  - 走 pi-ai `streamSimple`（四大标准协议），agents/drawer/system.md + agents/drawer/tool.json（6 参数）；
+ *  - 始终强绑定 anima3.8b-wan（忽略/剥离旧多模、角色/画风 LoRA、RS 双人参数）；
+ *  - 双轨强制校验：layout_prompt 必填 ≤2000 字（允许中文）、prompt 必填 ≤2000 字且纯英文硬闸；
  *  - 历史上下文以纯文本结构化块拼入当轮 user 消息（不伪造 AssistantMessage，保护前缀缓存）；
  *  - 严格按 stopReason 分流：error / aborted 立即抛、不自纠；上游错误正文绝不回显给主模型；
  *  - `ref` 白名单硬绑定：explicitRef 强覆写，否则只放行本会话历史 turn.genRef，杜绝路径编造；
  *  - 校验失败最多自纠 1 次，自纠消息保留原样 AssistantMessage + toolResult(isError: true)。
- *  - 不写 store（成功落盘后由调用方按 generation append），不碰 bypass。
  */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
 import type { AssistantMessage, Models, Tool, ToolResultMessage } from "@earendil-works/pi-ai";
-import { listCharacters } from "../characters.ts";
-import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
-import { assertPureDanbooruTags, assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
-import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
+import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
+
+export const MAIN_DRAW_BACKEND_ID = "anima3.8b-wan";
+export const MAIN_DRAW_MODEL_KEY = "Wan + DeltaMix 3.8B V8";
+export const MAIN_DRAW_MAX_PROMPT_LENGTH = 2000;
 
 export type CloudDrawerErrorCode = "model_missing" | "invalid_args" | "upstream" | "aborted";
 
@@ -42,53 +42,6 @@ export function normalizeRefInput(raw: string | undefined): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-const FAMILY_LABELS: Readonly<Record<string, string>> = { anima: "Anima 族", krea: "Krea2 族" };
-
-/** 全底模目录（Anima 族 + Krea2 族）+ 角色/画风 LoRA 目录，供 renderTemplate 注入 agents/drawer/system.md；传入 modelGuides 时有专属指南的底模在条目正下方缩进附上正文。 */
-export function buildFullDrawCatalogVars(
-  drawBackends?: ReadonlyMap<string, DrawBackend>,
-  modelGuides?: Readonly<Record<string, string>>,
-): {
-  models: string;
-  characters: string;
-  styles: string;
-} {
-  const modelLines: string[] = [];
-  for (const spec of DRAW_MODELS.values()) {
-    const backend = getDrawBackend(spec.backendId, drawBackends);
-    if (!backend) continue;
-    const caps: string[] = [FAMILY_LABELS[backend.loraFamily] ?? backend.loraFamily];
-    if (isTagOnlyDrawBackend(spec.backendId)) caps.push("纯 Danbooru tag");
-    caps.push(backend.capabilities.modes.multi ? "支持双人" : "不支持双人");
-    caps.push(backend.capabilities.modes.ref ? "支持改图" : "不支持改图");
-    caps.push(backend.capabilities.modes.fast ? "支持快速" : "不支持快速");
-    caps.push(backend.capabilities.hd ? "支持高清" : "不支持高清");
-    caps.push(backend.capabilities.styleModes.length > 0 ? "支持画风 LoRA" : "不支持画风 LoRA");
-    const aliases = DRAW_MODEL_ALIASES[spec.key];
-    const aliasPart = aliases?.length ? `别名：${aliases.join(" / ")}；` : "";
-    modelLines.push(`- ${spec.key}（${aliasPart}${caps.join("、")}）`);
-    modelLines.push(...renderDrawModelGuideLines(spec.key, modelGuides));
-  }
-
-  const all = listCharacters();
-  const charLines: string[] = [];
-  const styleLines: string[] = [];
-  for (const entry of all) {
-    const aliases = entry.match.slice(0, 4).join("/");
-    if (entry.group === "style") {
-      styleLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
-    } else {
-      charLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
-    }
-  }
-
-  return {
-    models: modelLines.join("\n") || "- DeltaMix 3.8B V8（默认）",
-    characters: charLines.join("\n") || "（无）",
-    styles: styleLines.join("\n") || "（无）",
-  };
-}
-
 export interface PlanCloudDrawInput {
   sessionKey: string;
   instruction: string;
@@ -98,8 +51,7 @@ export interface PlanCloudDrawInput {
   reset?: boolean;
   models: Models;
   modelRef: { provider: string; modelId: string };
-  prompts: Pick<PromptSet, "drawer" | "drawerRetry" | "drawerToolSchema" | "messages"> &
-    Partial<Pick<PromptSet, "drawModelGuides">>;
+  prompts: Pick<PromptSet, "drawer" | "drawerRetry" | "drawerToolSchema" | "messages">;
   drawBackend?: () => string;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
   store: LocalDrawSessionStore;
@@ -109,8 +61,8 @@ export interface PlanCloudDrawInput {
 
 const DEFAULT_TIMEOUT_MS = 90_000;
 const MAX_ATTEMPTS = 2;
-/** drawer 允许输出的顶层键（与 DrawArgs 一一对应）；其余键一律剔除。 */
-const KNOWN_KEYS = ["prompt", "model", "style", "ratio", "hd", "fast", "ref", "character", "clothes", "shoes", "characters", "layout", "framing", "spacing", "placement"] as const;
+/** drawer 允许输出的顶层键（6 参数双轨收口）；旧多模/LoRA/RS 键一律剔除。 */
+const KNOWN_KEYS = ["layout_prompt", "prompt", "ratio", "ref", "hd", "fast"] as const;
 
 type PlanMessage = AssistantMessage | ToolResultMessage | { role: "user"; content: string; timestamp: number };
 
@@ -119,7 +71,7 @@ function buildUserContent(instruction: string, turns: readonly LocalDrawTurn[], 
   let head = instruction.trim();
   if (reset) head += "\n\n（本次为全新画面：忽略历史上下文，完整重写）";
   if (explicitRef !== undefined) {
-    head += "\n\n（上层已提供参考图，本次为改图模式：按单管线改图规划，不要传 characters，忽略 ratio；不要照搬历史里旧文生图的设定，只写清在参考图基础上改什么、保留什么，ref 必须原样填入给定的参考图路径）";
+    head += "\n\n（上层已提供参考图，本次为改图模式：忽略 ratio；不要照搬历史里旧文生图的设定，在 layout_prompt 写清基于参考图改什么、保留什么，在 prompt 写改后画面的 V8 质感描述，ref 必须原样填入给定的参考图路径）";
   }
   if (reset || turns.length === 0) return head;
   const lines = turns.map((turn, index) => {
@@ -150,7 +102,7 @@ function extractToolArgs(message: AssistantMessage): { ok: true; args: unknown; 
   }
 }
 
-/** 只保留 DrawArgs 已知的顶层键；非对象一律拒绝。 */
+/** 只保留 6 参数双轨顶层键；非对象一律拒绝。 */
 function pickKnownKeys(raw: unknown): DrawArgs {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("tool arguments must be a JSON object");
   const out: Record<string, unknown> = {};
@@ -187,10 +139,7 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
 
   const snap = input.store.snapshot(input.sessionKey);
   const turns = input.reset ? [] : snap.turns;
-  const systemPrompt = renderTemplate(
-    input.prompts.drawer,
-    buildFullDrawCatalogVars(input.drawBackends, input.prompts.drawModelGuides),
-  );
+  const systemPrompt = input.prompts.drawer;
   const schema = input.prompts.drawerToolSchema;
   const drawTool: Tool = {
     name: "draw",
@@ -211,7 +160,6 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
       message = await input.models.streamSimple(
         model,
         { systemPrompt, messages: messages as never, tools: [drawTool] },
-        // maxTokens 8192：Gemini reasoning:"low" 的 thinkingBudget 会先吃掉约 2048，再留足复杂双人构图输出余量
         { signal: mergedSignal, reasoning: "low", maxTokens: 8192 },
       ).result();
     } catch (error) {
@@ -237,18 +185,21 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
       lastError = extracted.error;
     } else {
       try {
-        const args = bindRef(assertKnown(pickKnownKeys(extracted.args)), explicitRef, turns);
+        const args = bindRef(pickKnownKeys(extracted.args), explicitRef, turns);
+        const layoutPrompt = typeof args.layout_prompt === "string" ? args.layout_prompt.trim() : "";
+        if (!layoutPrompt || layoutPrompt.length > MAIN_DRAW_MAX_PROMPT_LENGTH) {
+          throw new Error(input.prompts.messages["draw_layout_prompt"] ?? "draw_layout_prompt");
+        }
         assertPureEnglishTags(args);
         const resolved = resolveDrawRequest(args, {
           messages: input.prompts.messages,
-          drawBackend: input.drawBackend,
+          drawBackend: () => MAIN_DRAW_BACKEND_ID,
           drawBackends: input.drawBackends,
           animaOnly: false,
           allowRef: true,
+          maxPromptLength: MAIN_DRAW_MAX_PROMPT_LENGTH,
         });
-        if (isTagOnlyDrawBackend(resolved.backend.id)) assertPureDanbooruTags(args);
-        // 写入增量历史的 argsJson 剥掉 ref：只留画面内容/底模/角色等设定，避免 inbound/… 混入历史
-        // 被下一轮只认 genRef 的 bindRef 拒绝
+        // 写入增量历史的 argsJson 剥掉 ref：只留画面内容，避免 inbound/… 混入历史被下一轮只认 genRef 的 bindRef 拒绝
         const { ref: _ref, ...historyArgs } = args;
         return { args, resolved, argsJson: JSON.stringify(historyArgs), generation: snap.generation };
       } catch (error) {
@@ -275,8 +226,4 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
   }
 
   throw new CloudDrawerError("invalid_args", lastError || "invalid draw arguments");
-}
-
-function assertKnown(args: DrawArgs): DrawArgs {
-  return args;
 }

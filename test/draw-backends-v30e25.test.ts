@@ -102,11 +102,11 @@ function samplerNodes(g: Graph): Array<readonly [string, string, Record<string, 
     .map(([id, n]) => [id, n.class_type, n.inputs as Record<string, unknown>]);
 }
 
-test("v30e25 双后端登记：10 个后端 / 10 个模型 key 严格 1:1，默认后端保持 anima3.8b 不变", () => {
+test("v30e25 双后端登记：11 个后端 / 11 个模型 key 严格 1:1，默认后端保持 anima3.8b 不变", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
-  assert.equal(DRAW_BACKEND_IDS.length, 10);
-  assert.equal(DRAW_BACKENDS.size, 10);
-  assert.equal(DRAW_MODEL_KEYS.length, 10);
+  assert.equal(DRAW_BACKEND_IDS.length, 11);
+  assert.equal(DRAW_BACKENDS.size, 11);
+  assert.equal(DRAW_MODEL_KEYS.length, 11);
   for (const spec of SPECS) {
     assert.equal(DRAW_BACKENDS.get(spec.id), spec.backend, `${spec.id} 未登记到 registry`);
     assert.deepEqual(resolveDrawModel(spec.modelKey), {

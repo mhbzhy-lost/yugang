@@ -11,6 +11,7 @@ export const DRAW_MODEL_KEYS = [
   "Anima-3.8B v30e25",
   "Anima-Aesthetic v30e25",
   "Krea 2 Anime-tuned",
+  "Wan + DeltaMix 3.8B V8",
 ] as const;
 
 export type DrawModelKey = (typeof DRAW_MODEL_KEYS)[number];
@@ -84,6 +85,12 @@ const SPECS: readonly DrawModelSpec[] = [
     file: "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
     label: "Krea 2 Anime-tuned",
   },
+  {
+    key: "Wan + DeltaMix 3.8B V8",
+    backendId: "anima3.8b-wan",
+    file: "DeltaMix 3.8B V8.safetensors",
+    label: "Wan + DeltaMix 3.8B V8",
+  },
 ];
 
 /** 底模常用别名：同时渲染进画图 Agent 底模目录，并作为 resolveDrawModel 大小写不敏感兜底。 */
@@ -129,9 +136,14 @@ const DRAW_MODELS_BY_ALIAS: ReadonlyMap<string, DrawModelSpec> = new Map(
   SPECS.flatMap((spec) => (DRAW_MODEL_ALIASES[spec.key] ?? []).map((alias) => [alias.toLowerCase(), spec] as const)),
 );
 
-const DRAW_MODELS_BY_FILE: ReadonlyMap<string, DrawModelSpec> = new Map(
-  SPECS.map((spec) => [spec.file, spec]),
-);
+/** 按模型文件反查默认底模：先到先得（DeltaMix 3.8B V8.safetensors 始终映射回 anima3.8b）。 */
+const DRAW_MODELS_BY_FILE: ReadonlyMap<string, DrawModelSpec> = (() => {
+  const map = new Map<string, DrawModelSpec>();
+  for (const spec of SPECS) {
+    if (!map.has(spec.file)) map.set(spec.file, spec);
+  }
+  return map;
+})();
 
 export function resolveDrawModel(key: string): DrawModelSpec | undefined {
   const trimmed = key.trim();

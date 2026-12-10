@@ -435,34 +435,30 @@ test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，c
   assert.match(tagsMessagesJson, /tags_category_invalid": "category 只能是 general \/ character \/ artist \/ copyright 之一/);
   const tagsTool = readFileSync(join(REPO_ROOT, "src", "tools", "tags", "tool.ts"), "utf8");
   assert.doesNotMatch(tagsTool, /expandDanbooruAliases|general: 0|meta: 5/);
-  // draw/TOOL.md：只教自然语言 instruction / ref / reset 三参数，不再教 13 个底层参数；保留先查 tags 的提示
+  // draw/TOOL.md：只教自然语言 instruction / ref / reset 三参数，移除底模切换、LoRA 查表和 RS 双人模式引导
   const drawMd = readFileSync(join(REPO_ROOT, "src", "tools", "draw", "TOOL.md"), "utf8");
-  for (const needle of ["`instruction`", "`ref`", "`reset`", "先用 tags", "原样保留群友点名的要求", "不要编"]) {
+  for (const needle of ["`instruction`", "`ref`", "`reset`", "原样保留群友点名的要求", "不要编"]) {
     assert.ok(drawMd.includes(needle), `draw/TOOL.md 缺：${needle}`);
   }
-  assert.doesNotMatch(drawMd, /`characters\[i\]`|`placement="left"`|4 段式|On the left \/ On the right|姿态线忽略|暂时屏蔽|切勿传 `characters`/);
+  assert.doesNotMatch(drawMd, /`characters\[i\]`|`placement="left"`|4 段式|On the left \/ On the right|姿态线忽略|暂时屏蔽|切勿传 `characters`|先用 tags|专属 LoRA|Krea 2 Anime-tuned|DeltaMix 3\.8B V8/);
   const guideText = lookupGuide("双人")!;
   assert.match(guideText, /instruction/);
   assert.match(guideText, /left_right/);
 
-  // agents/drawer/tool.json / agents/drawer/system.md / guides.ts 四向构图（placement + framing + spacing）与 prompt 分工一致性断言
-  // （主模型 draw/schema.json 只剩 instruction / ref / reset，底层参数全部由云端 drawer 承载）
-  const drawerSchema = JSON.parse(readFileSync(join(AGENTS_ROOT, "drawer", "tool.json"), "utf8")) as {
+  // agents/local-draw/tool.json / agents/local-draw/system.md / guides.ts 四向构图（placement + framing + spacing）与 prompt 分工一致性断言
+  const localDrawSchema = JSON.parse(readFileSync(join(AGENTS_ROOT, "local-draw", "tool.json"), "utf8")) as {
     parameters: { properties: Record<string, { enum?: unknown; description?: string }> };
   };
-  const placementProp = drawerSchema.parameters.properties["placement"];
+  const placementProp = localDrawSchema.parameters.properties["placement"];
   assert.deepEqual(placementProp?.enum, ["center", "left", "center_left", "center_right", "right"]);
-  assert.match(placementProp?.description ?? '', /center_left/);
-  assert.match(placementProp?.description ?? '', /center_right/);
-  const framingProp = drawerSchema.parameters.properties["framing"];
+  const framingProp = localDrawSchema.parameters.properties["framing"];
   assert.deepEqual(framingProp?.enum, ["normal", "wide", "very_wide"]);
   assert.match(framingProp?.description ?? "", /very_wide/);
-  assert.match(drawerSchema.parameters.properties["prompt"]?.description ?? "", /人数/);
-  assert.match(framingProp?.description ?? "", /placement/);
-  assert.match(drawerSchema.parameters.properties["spacing"]?.description ?? "", /placement/);
-  const drawerMd = readFileSync(join(AGENTS_ROOT, "drawer", "system.md"), "utf8");
+  assert.match(localDrawSchema.parameters.properties["prompt"]?.description ?? "", /人数/);
+  assert.match(localDrawSchema.parameters.properties["spacing"]?.description ?? "", /apart/);
+  const localDrawMd = readFileSync(join(AGENTS_ROOT, "local-draw", "system.md"), "utf8");
   for (const needle of ["`layout`", "`framing`", "`spacing`", "`placement`", "`left_right`", "`top_bottom`", "`foreground_background`", "`wide`", "`very_wide`", "`apart`", "另一侧留白环境"]) {
-    assert.ok(drawerMd.includes(needle), `agents/drawer/system.md 缺四向构图说明：${needle}`);
+    assert.ok(localDrawMd.includes(needle), `agents/local-draw/system.md 缺四向构图说明：${needle}`);
   }
   // 手册把四向构图讲成中文说法 + 括注底层档位，主模型只需写进 instruction
   for (const needle of ["left_right", "very_wide", "apart", "靠左", "靠右", "分列两边", "超远景"]) {

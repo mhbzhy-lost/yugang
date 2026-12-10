@@ -1,27 +1,15 @@
 {
-  "description": "调用本地 ComfyUI 生成图片（Anima 族 + Krea 2 Anime-tuned 全底模，支持单人 / 快速 / 双人 RS 构图 / 改图 / 高清 / 画风）",
+  "description": "调用本地 Wan 2.7 + DeltaMix 3.8B V8 混合画图管线生成或修改图片（支持单人/多人、快速、高清、改图）",
   "parameters": {
     "type": "object",
     "properties": {
+      "layout_prompt": {
+        "type": "string",
+        "description": "必填（≤2000 字）：给 Wan 2.7 的构图打底描述（推荐清晰自然英文，允许中文）。重点写清空间布局、人物数量与站位、姿势互动、前后遮挡、视角景别、各人物发色与服装大色块；禁止文字、字幕或水印描述。改图（ref）时写清基于参考图要改什么、保留什么"
+      },
       "prompt": {
         "type": "string",
-        "description": "纯英文画面描述（无中文、无负向词、无多余画质词）。Anima 族默认按槽位写：[分级(可选)], [人数], [角色名], [作品名], [@画师名], [核心视觉 tag]. [英文自然语言画面描述]（画师名前加 @）；若系统提示底模目录中该底模附有专属指南，优先遵循该指南；Krea 2 Anime-tuned 写纯英文逗号短语/tag（支持 -tag）。双人 characters 模式时顶层只写人数、公共互动与公共环境光影，单人外貌服饰写进 characters[].description"
-      },
-      "model": {
-        "type": "string",
-        "enum": [
-          "DeltaMix 3.8B V8",
-          "Anima DeltaMix 2.9B V8",
-          "MiaoMiao_Anima_LH3D2.9B_1.0",
-          "NovaAnimeAMV70",
-          "HoocH_Hentai_v20",
-          "oneObsessionAnima_v40",
-          "oneObsessionAnima_v30",
-          "Anima-3.8B v30e25",
-          "Anima-Aesthetic v30e25",
-          "Krea 2 Anime-tuned"
-        ],
-        "description": "必填：底模。默认 DeltaMix 3.8B V8；oneObsessionAnima_v40 / oneObsessionAnima_v30 不支持双人；Anima-3.8B v30e25 / Anima-Aesthetic v30e25 为 v30 LoKR e25 合并版，支持双人；Krea 2 Anime-tuned 不支持双人与 style"
+        "description": "必填（≤2000 字）：给 DeltaMix 3.8B V8 的纯英文画面与光影质感描述（无中文、无负向词、无多余画质词），推荐格式：[核心视觉 tag]. [英文自然语言光影/质感/氛围描述]。必须与 layout_prompt 的人物发色、衣色和左右/前后空间位置保持一致；不要写与 V8 冲突的平涂词（如 flat colors）"
       },
       "ratio": {
         "type": "string",
@@ -37,106 +25,22 @@
         ],
         "description": "从零画的画面宽高比，默认 3:4；9:19.5 为手机竖屏壁纸；改图（ref）时忽略，不要传"
       },
-      "character": {
-        "type": "string",
-        "description": "可选：单人角色皮肤 LoRA key（必须来自系统提示目录；每个皮肤为独立 key；与 characters 双人互斥）"
-      },
-      "clothes": {
-        "type": "boolean",
-        "description": "可选：true = 注入该角色皮肤自带的衣服段；永远默认 false = 只注人物特征、不注衣服和鞋（换便服 / 温泉 / 裸体时必须省略）；必须搭配 character。只要衣服不要鞋（半身 / 赤脚）就只传 clothes"
-      },
-      "shoes": {
-        "type": "boolean",
-        "description": "可选：true = 注入该角色皮肤自带的鞋段（没有独立鞋段则自动跳过）；永远默认 false；必须搭配 character。全身原皮传 clothes + shoes；只要原皮鞋只传 shoes"
-      },
-      "style": {
-        "type": "string",
-        "description": "可选：画风 LoRA key（必须来自系统提示目录；仅单人/快速/改图可用，与 characters 双人互斥；Krea 2 Anime-tuned 不支持）"
-      },
-      "characters": {
-        "type": "array",
-        "minItems": 2,
-        "maxItems": 2,
-        "items": {
-          "type": "object",
-          "properties": {
-            "character": {
-              "type": "string",
-              "description": "可选：该角色皮肤的 LoRA key（必须来自系统提示目录；每个皮肤为独立 key）"
-            },
-            "clothes": {
-              "type": "boolean",
-              "description": "可选：true = 注入该角色皮肤自带的衣服段；永远默认 false 只注人物特征；必须与该项的 character 搭配"
-            },
-            "shoes": {
-              "type": "boolean",
-              "description": "可选：true = 注入该角色皮肤自带的鞋段（没有独立鞋段则自动跳过）；永远默认 false；必须与该项的 character 搭配"
-            },
-            "description": {
-              "type": "string",
-              "description": "纯英文 Danbooru tag，仅写该角色本人的外貌/服装/表情/简短姿态（≤800 字；禁质量/美学词与未经要求的画风/画师词）"
-            }
-          },
-          "required": [
-            "description"
-          ],
-          "additionalProperties": false
-        },
-        "description": "仅用户明确要求「双人模式 / 双人管线」时传（默认走单管线，画面多人也直接写在 prompt 里）；恰好 2 项（[0] 左/前，[1] 右/后）；与顶层 character、style、fast 互斥"
-      },
-      "layout": {
-        "type": "string",
-        "enum": [
-          "left_right",
-          "top_bottom",
-          "foreground_background"
-        ],
-        "description": "仅双人可用：左右并排/牵手/对坐默认 left_right，上下/背人 top_bottom，前后遮挡 foreground_background"
-      },
-      "framing": {
-        "type": "string",
-        "enum": [
-          "normal",
-          "wide",
-          "very_wide"
-        ],
-        "description": "仅双人可用：景别（默认 normal，远景/大景 wide，超远景 very_wide；placement 偏置或远景时顶层 prompt 写清另一侧留白环境）"
-      },
-      "spacing": {
-        "type": "string",
-        "enum": [
-          "together",
-          "apart"
-        ],
-        "description": "仅双人可用：默认 together；两人明确分列两边中间留景时 apart（配合 placement=center）"
-      },
-      "placement": {
-        "type": "string",
-        "enum": [
-          "center",
-          "left",
-          "center_left",
-          "center_right",
-          "right"
-        ],
-        "description": "仅双人可用：整体水平落位 5 档阶梯 center / left / center_left / center_right / right（默认 center）；「靠左/靠右留大景」必传 left/right"
-      },
       "ref": {
         "type": "string",
         "description": "可选：要重画的参考图路径（媒体目录内 inbound/… 或历史上下文给出的 gen/…）。上层已提供参考图或用户明确要改上一张图时才填；禁止编造路径；填了就按改图处理，忽略 ratio"
       },
       "hd": {
         "type": "boolean",
-        "description": "3 倍高清放大，用户明确要求高清/大图/壁纸时传 true；不能与 fast 同时传"
+        "description": "高清放大（2.1×），用户明确要求高清/大图/壁纸时传 true；不能与 fast 同时传"
       },
       "fast": {
         "type": "boolean",
-        "description": "快速模式（仅单管线，与 hd、characters 互斥）"
+        "description": "快速模式（与 hd 互斥）"
       }
     },
     "required": [
-      "prompt",
-      "model"
+      "layout_prompt",
+      "prompt"
     ],
     "additionalProperties": false
   }
