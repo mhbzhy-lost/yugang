@@ -15,7 +15,7 @@ import {
   type RecentChatMessage as ChannelRecentChatMessage,
 } from "../channel/debounce.ts";
 
-export { backgroundFor, lastPayload, selectBackgroundMessages, senderHistoryFor, withContext, DEBOUNCE_WINDOW_MS } from "../channel/debounce.ts";
+export { backgroundFor, mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, senderHistoryFor, withContext, DEBOUNCE_WINDOW_MS } from "../channel/debounce.ts";
 export type { ContextOptions, RoundContext, SeenMessage } from "../channel/debounce.ts";
 export type RecentChatMessage = ChannelRecentChatMessage;
 export type BurstMessage = ChannelBurstMessage;

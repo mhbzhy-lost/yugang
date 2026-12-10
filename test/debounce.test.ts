@@ -5,7 +5,7 @@
  *  - 整组按「收到顺序」（arrivalSeq）排，锚点取最后收到的那条，不是最后处理完的那条
  *  - recent 只有 30 条，锚点可能已经被挤掉；背景只能取锚点之前的，不能把后来的话当背景
  *  - 有 id / 序号时不能拿「同人同话」去删背景（同一个人说两次同一句是两件事）
- *  - bypass 段可能落在整组中间，flush 时要取最近一条非空的
+ *  - pos: / neg: 直通段可能落在整组中间（甚至分在多条上），flush 时整组同类合并而不是只看最后一条
  *  - 会话 / 人格在首次 push 时绑住，10 秒内切人格不能把待定组送进新人格
  */
 import test from "node:test";
@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import {
   createDebouncer,
   backgroundFor,
-  lastPayload,
+  mergeBurstPayload,
   senderHistoryFor,
   withContext,
   type BurstMessage,
@@ -178,14 +178,22 @@ test("有 id/序号时不拿「同人同话」误删背景；旧流水没有 id 
   assert.deepEqual(backgroundFor(legacyAnchor, legacyBucket, legacyBurst).map((line) => line.text), ["插话"]);
 });
 
-test("bypass 段取整组里最近一条非空的，不只看最后一条", () => {
+test("bypass 直通段整组合并：指令落在中间不丢、pos 与 neg 同时保留、多条同类逗号拼接", () => {
   const burst: BurstMessage[] = [
-    { userId: 7, nickname: "A", text: "画一只猫", at: 0, mentionsBot: false, replyIds: [], payload: "BYPASS" },
+    { userId: 7, nickname: "A", text: "画一只猫", at: 0, mentionsBot: false, replyIds: [], payload: { pos: "1girl, cat", neg: "blurry" } },
     { userId: 7, nickname: "A", text: "快点", at: 0, mentionsBot: false, replyIds: [] },
   ];
-  assert.equal(lastPayload(burst), "BYPASS");
-  assert.equal(lastPayload([...burst, { userId: 7, nickname: "A", text: "呢", at: 0, mentionsBot: false, replyIds: [], payload: "" }]), "BYPASS");
-  assert.equal(lastPayload([]), undefined);
+  assert.deepEqual(mergeBurstPayload(burst), { pos: "1girl, cat", neg: "blurry" });
+  assert.deepEqual(mergeBurstPayload([...burst, { userId: 7, nickname: "A", text: "呢", at: 0, mentionsBot: false, replyIds: [] }]), { pos: "1girl, cat", neg: "blurry" });
+  assert.equal(mergeBurstPayload([]), undefined);
+  assert.equal(mergeBurstPayload([{ userId: 7, nickname: "A", text: "呢", at: 0, mentionsBot: false, replyIds: [] }]), undefined);
+  // 多条分片各带一段：同类逗号合并，neg 不被丢弃
+  const split: BurstMessage[] = [
+    { userId: 7, nickname: "A", text: "画一只猫 pos: cat", at: 0, mentionsBot: false, replyIds: [], payload: { pos: "cat" } },
+    { userId: 7, nickname: "A", text: "再来 neg: lowres", at: 0, mentionsBot: false, replyIds: [], payload: { neg: "lowres" } },
+    { userId: 7, nickname: "A", text: "补一句 pos: solo", at: 0, mentionsBot: false, replyIds: [], payload: { pos: "solo" } },
+  ];
+  assert.deepEqual(mergeBurstPayload(split), { pos: "cat, solo", neg: "lowres" });
 });
 
 test("会话/人格在首次 push 时绑住，后续 push 改不动", () => {

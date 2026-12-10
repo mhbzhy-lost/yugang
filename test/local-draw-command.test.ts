@@ -328,7 +328,7 @@ test("runLocalDrawCommand：提交 ComfyUI 时触发 onWorking 并透传 stageMa
   assert.deepEqual(stageEvents, ["sketch", "refine", "detail"]);
 });
 
-test("runLocalDrawCommand：透传 bypass 与 pbypass 到最终 ComfyUI graph", async () => {
+test("runLocalDrawCommand：pos 直通词透传到正向词、neg 直通词透传到两个负向节点，且互不混入", async () => {
   const store = new LocalDrawSessionStore();
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ldraw-bp-"));
   let capturedGraphJson = "";
@@ -350,17 +350,19 @@ test("runLocalDrawCommand：透传 bypass 与 pbypass 到最终 ComfyUI graph", 
     {
       chatKey: "c-bp",
       command: { kind: "draw", text: "银发少女" },
-      bypass: { bypass: "custom_bypass_tag_xyz", pbypass: "custom_pbypass_tag_abc", nbypass: "custom_nbypass_tag_999" },
+      bypass: { pos: "custom_pos_tag_xyz", neg: "custom_neg_tag_999" },
     },
   );
 
   assert.match(res.media ?? "", /^gen\/.+\.png$/);
-  assert.match(capturedGraphJson, /custom_bypass_tag_xyz/);
-  assert.match(capturedGraphJson, /custom_pbypass_tag_abc/);
-  assert.match(capturedGraphJson, /custom_nbypass_tag_999/);
+  assert.match(capturedGraphJson, /custom_pos_tag_xyz/);
+  assert.match(capturedGraphJson, /custom_neg_tag_999/);
   const parsedGraph = JSON.parse(capturedGraphJson) as Record<string, { inputs?: { text?: string } }>;
-  assert.match(parsedGraph["8"]?.inputs?.text ?? "", /custom_nbypass_tag_999/);
-  assert.match(parsedGraph["26"]?.inputs?.text ?? "", /custom_nbypass_tag_999/);
+  assert.match(parsedGraph["8"]?.inputs?.text ?? "", /custom_neg_tag_999/);
+  assert.match(parsedGraph["26"]?.inputs?.text ?? "", /custom_neg_tag_999/);
+  assert.match(parsedGraph["7"]?.inputs?.text ?? "", /custom_pos_tag_xyz/);
+  assert.doesNotMatch(parsedGraph["7"]?.inputs?.text ?? "", /custom_neg_tag_999/, "neg 直通词不得混进正向词");
+  assert.doesNotMatch(parsedGraph["8"]?.inputs?.text ?? "", /custom_pos_tag_xyz/, "pos 直通词不得混进负向词");
 });
 
 test("scrubRecentMessageFromMaps：按 messageId 与 arrivalSeq 精确剔除两表目标条目并保留其它消息", () => {
@@ -447,9 +449,9 @@ test("接线守卫：/draw 经 drawCommandAllowed 守卫（放行主人与 DRAW_
   assert.ok(allowIdx > parseIdx && allowIdx < masterIdx, "/draw 应在 isMaster 闸前经 drawCommandAllowed 校验");
   const scrubIdx = src.indexOf("scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq)", parseIdx);
   assert.ok(scrubIdx > parseIdx && scrubIdx < masterIdx, "命中 /draw 后必须在闸前调用 scrubRecentMessage 剔除 recent/recentBySender");
-  assert.match(src, /bypass\.stash/, "必须把 splitBypass 的 stash 映射为 LocalDrawBypass.bypass");
-  assert.match(src, /bypass\.pstash/, "必须把 splitBypass 的 pstash 映射为 LocalDrawBypass.pbypass");
-  assert.match(src, /bypass\.nstash/, "必须把 splitBypass 的 nstash 映射为 LocalDrawBypass.nbypass");
+  assert.match(src, /bypass\.pos/, "必须把 splitBypass 的 pos 映射为 LocalDrawBypass.pos");
+  assert.match(src, /bypass\.neg/, "必须把 splitBypass 的 neg 映射为 LocalDrawBypass.neg");
+  assert.doesNotMatch(src, /pbypass|nbypass|pstash|nstash/, "旧的三段 bypass 语法与人物级通道必须彻底下线");
   // inbound.ts / runtime.ts 只做懒依赖装配：/draw 解析与白名单判定不得回流
   const inboundSrc = readFileSync(join(ROOT, "src/inbound/pipeline.ts"), "utf8");
   const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
@@ -561,7 +563,7 @@ test("runLocalDrawDirectCommand：usage / 热关 / 未配 comfy / 未配 LLM 时
   assert.match(rNoHeader.media ?? "", /^gen\/.+\.png$/);
 });
 
-test("runLocalDrawDirectCommand：neg 经 nbypass 追加在 negativeBaseline 之后并保留 V8 头部锚点；pos 直通、header 选参注入 LoRA；不写 /draw 历史", async () => {
+test("runLocalDrawDirectCommand：neg 与入站 neg 直通词逗号合并后追加在 negativeBaseline 之后并保留 V8 尾部锚点；pos 直通、header 选参注入 LoRA；不写 /draw 历史", async () => {
   let captured = "";
   const res = await runLocalDrawDirectCommand(
     directDeps({
@@ -579,7 +581,7 @@ test("runLocalDrawDirectCommand：neg 经 nbypass 追加在 negativeBaseline 之
     {
       chatKey: "c-direct",
       command: { kind: "draw-direct", header: "claude 16:9", pos: "1girl, SECRETPOS, standing", neg: "SECRETNEG, blurry" },
-      bypass: { nbypass: "global_nstash_tag" },
+      bypass: { neg: "global_neg_tag" },
     },
   );
   assert.match(res.media ?? "", /^gen\/.+\.png$/);
@@ -588,7 +590,7 @@ test("runLocalDrawDirectCommand：neg 经 nbypass 追加在 negativeBaseline 之
   const negatives = texts.filter((t) => t.includes("SECRETNEG"));
   assert.ok(negatives.length > 0, "neg 应进入负向");
   for (const n of negatives) {
-    assert.match(n, /global_nstash_tag, SECRETNEG, blurry/, "与全局 nstash 逗号合并且 neg 在后");
+    assert.match(n, /global_neg_tag, SECRETNEG, blurry/, "与入站 neg 直通词逗号合并且命令 neg 在后");
     const idxBase = n.search(/lowres|worst quality|bad quality/i);
     assert.ok(idxBase >= 0 && idxBase < n.indexOf("SECRETNEG"), "底模 negativeBaseline 必须保留在 neg 之前");
   }
@@ -698,8 +700,8 @@ test("接线守卫：/draw-direct 仅在 isMaster 闸之后解析，命中后剔
   assert.match(shared, /onStage: /);
   assert.match(shared, /-work:\$\{cmdKey\}/);
   assert.match(shared, /-stage:\$\{cmdKey\}:\$\{stage\}/);
-  // bypass 映射（stash / pstash / nstash）在 toLocalDrawBypass，两条命令共用
-  assert.match(src.slice(src.indexOf("function toLocalDrawBypass("), src.indexOf("function drawDepsOf(")), /bypass\.nstash/);
+  // bypass 映射（pos / neg）在 toLocalDrawBypass，两条命令共用
+  assert.match(src.slice(src.indexOf("function toLocalDrawBypass("), src.indexOf("function drawDepsOf(")), /bypass\.neg/);
   // 发图链路（纯图不引用 / 文字强引用 / 停机中止）在 sendDrawResult，两条命令共用
   const send = src.slice(src.indexOf("async function sendDrawResult("), src.indexOf("export function createCommandHandler("));
   assert.match(send, /media: drawResult\.media/);

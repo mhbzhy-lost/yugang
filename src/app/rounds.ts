@@ -14,7 +14,8 @@ import {
 import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, platformOfChatKey } from "../channel/address.ts";
 import { gifTagOf, imageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
-import { lastPayload, selectBackgroundMessages, withContext, type PendingBurst } from "../channel/debounce.ts";
+import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst } from "../channel/debounce.ts";
+import type { BypassPayload } from "../qq/bypass.ts";
 import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { clearMemeImportRound } from "../tools/meme_import/shared.ts";
@@ -96,7 +97,8 @@ export interface SubmitRoundInput {
     newsAttempt?: number;
   };
   reply: boolean;
-  bypass?: string | { stash?: string; pstash?: string; nstash?: string };
+  /** 入站剥离的 pos: / neg: 直通段（burst / shard 多条已合并），仅画图工具消费。 */
+  bypass?: BypassPayload;
   memory?: { inbound: MemoryInbound; speakers: { subject: string; name: string }[] };
   imageBlocks?: ReadonlyArray<{ type: "image"; data: string; mimeType: string }>;
   entryKind?: string;
@@ -163,7 +165,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
   // 轮级登记六件套（submitRound 登记，settle finally 清除）
   const triggerOf = new Map<string, RoundTrigger>();
-  const bypassOf = new Map<string, { bypass?: string; pbypass?: string; nbypass?: string }>();
+  const bypassOf = new Map<string, BypassPayload>();
   const sayCalled = new Map<string, number>();
   const roundConv = new Map<string, Conversation>();
   const workingSent = new Map<string, Set<string>>();
@@ -246,10 +248,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ...(trigger.newsAttempt !== undefined ? { newsAttempt: trigger.newsAttempt } : {}),
         });
         roundConv.set(subId, conv);
-        if (input.bypass !== undefined) {
-          const bp = typeof input.bypass === "string" ? { stash: input.bypass } : input.bypass;
-          bypassOf.set(subId, { bypass: bp.stash || undefined, pbypass: bp.pstash, nbypass: bp.nstash });
-        }
+        if (input.bypass) bypassOf.set(subId, input.bypass);
         sayCalled.set(subId, 0);
 
         try {
@@ -486,7 +485,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         }
       }
 
-      const payload = lastPayload(burst.messages);
+      const payload = mergeBurstPayload(burst.messages);
       const bucket = recent.get(anchor.chatKey) ?? [];
       const memoryInbound: MemoryInbound = {
         chatKey: anchor.chatKey,
@@ -636,14 +635,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       }
       const content = sections.filter((s) => s.length > 0).join("\n\n");
-      let payload: string | undefined;
-      for (let index = fresh.length - 1; index >= 0; index--) {
-        const stash = (fresh[index] as EngageShardItem).payload;
-        if (stash !== undefined && stash.length > 0) {
-          payload = stash;
-          break;
-        }
-      }
+      // 整拍多条分片各自带的 pos: / neg: 段同类逗号合并（只取最后一条会丢掉前面分片的直通词）
+      const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
       await submitRound({
         chatKey,
         conv,

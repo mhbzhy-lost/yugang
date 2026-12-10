@@ -214,8 +214,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     hd: false,
     seed: 101,
     role: { inject: "claude_girl, orange hair", lora: { file: "claude.safetensors", weight: 1 } },
-    bypass: "bp1",
-    pbypass: "bp2",
+    pos: "bp1",
+    neg: "bn1",
   });
   assert.equal(singleWithLora.workingVariant, "draw_interaction");
   assert.equal(singleWithLora.stageNodes, undefined);
@@ -260,10 +260,14 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.graph["11"]?.inputs.cfg, 4.5);
   const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
-  assert.ok(singlePos.startsWith("bp2, 1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 无头部锚点：${singlePos}`);
-  assert.ok(singlePos.includes("bp1"), `V8 场景 bypass 保留在正向词内：${singlePos}`);
-  assert.ok(singlePos.endsWith(`, bp1${V8_TAIL}`), `V8 默认以尾部二次元锚点与质量词收尾：${singlePos}`);
+  assert.ok(singlePos.startsWith("1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 无头部锚点：${singlePos}`);
+  assert.ok(singlePos.endsWith(`, bp1${V8_TAIL}`), `V8 场景 pos 直通词保留在正文尾部、二次元锚点之前：${singlePos}`);
   assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
+  // neg 直通词追加在底模负向词之后（两个负向节点同步）
+  const singleNeg = String(singleWithLora.graph["8"]?.inputs.text);
+  assert.ok(singleNeg.endsWith(", bn1"), `V8 neg 直通词追加在负向词尾：${singleNeg}`);
+  assert.equal(String(singleWithLora.graph["26"]?.inputs.text), singleNeg);
+  assert.ok(!singlePos.includes("bn1"), "neg 直通词绝不混进正向词");
 
   const singleDegraded = anima38bBackend.buildGraph({
     mode: "single",
@@ -303,13 +307,14 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     seed: 202,
     role: { inject: "claude_girl, orange hair", lora: { file: "claude.safetensors", weight: 1 } },
     style: { file: "hsr.safetensors", weight: 0.7 },
-    bypass: "bp_fast",
-    pbypass: "pb_fast",
+    pos: "bp_fast",
+    neg: "bn_fast",
   });
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("pb_fast, smiling, claude_girl, orange hair"));
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("pb_fast, smiling, claude_girl, orange hair"));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("smiling, claude_girl, orange hair"), `fast 无人物级头部注入：${fastWithLora.graph["4"]?.inputs.text}`);
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("smiling, claude_girl, orange hair"));
   assert.ok(String(fastWithLora.graph["4"]?.inputs.text).endsWith(V8_TAIL));
   assert.ok(String(fastWithLora.graph["71"]?.inputs.text).endsWith(V8_TAIL));
+  assert.ok(String(fastWithLora.graph["5"]?.inputs.text).endsWith(", bn_fast"), `fast neg 直通词追加在负向词尾：${fastWithLora.graph["5"]?.inputs.text}`);
   assert.equal(fastWithLora.workingVariant, "draw_fast");
   assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
   assert.equal(fastWithLora.outputNode, "9");
@@ -437,8 +442,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     layout: "left_right",
     framing: "wide",
     spacing: "apart",
-    bypass: "bp_common",
-    pbypass: "bp_part",
+    pos: "bp_common",
+    neg: "bn_common",
     parts: [
       { text: "on left, smiling", role: { inject: "claude_girl, orange hair", lora: { file: "claude.safetensors", weight: 1 } } },
       { text: "on right, waving", role: { inject: "aigirls, blue hair", lora: { file: "aigirls.safetensors", weight: 1 } } },
@@ -485,11 +490,13 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(!multiPos11.includes("claude_girl"));
   assert.ok(!multiPos11.includes("aigirls"));
   assert.ok(multiPos11.includes("2girls, talking in cafe, wide shot, full body, standing apart"));
-  assert.ok(multiPos25.startsWith("bp_part, 2girls, talking in cafe, wide shot, full body, standing apart. "));
+  assert.ok(multiPos25.startsWith("2girls, talking in cafe, wide shot, full body, standing apart. "), `multi 无人物级头部注入：${multiPos25}`);
   assert.ok(multiPos25.endsWith(V8_TAIL));
+  assert.ok(multiPos25.includes("bp_common"), `multi 场景 pos 直通词保留在正向词内：${multiPos25}`);
   assert.ok(multiPos25.includes("claude_girl, orange hair"));
   assert.ok(multiPos25.includes("aigirls, blue hair"));
   assert.equal(String(multiWithLora.graph["11"]?.inputs.negative_prompt), String(multiWithLora.graph["26"]?.inputs.text));
+  assert.ok(String(multiWithLora.graph["11"]?.inputs.negative_prompt).endsWith(", bn_common"), `multi neg 直通词追加在负向词尾：${multiWithLora.graph["11"]?.inputs.negative_prompt}`);
 
   // 同 .safetensors LoRA（如 deepseek + glm 共用 aigrilsV1.0.safetensors）走共享权重 RS 注意力隔离
   const multiSameLora = anima38bBackend.buildGraph({
@@ -1623,10 +1630,10 @@ test("V8 single / fast / ref / multi（Stage 1 与 Stage 2）默认 0 头部质�
     ],
   };
   const cases: Array<{ name: string; mode: "single" | "fast" | "ref" | "multi"; extra: object; nodes: string[] }> = [
-    { name: "single", mode: "single", extra: { fast: false, bypass: "bp1", pbypass: "bp2" }, nodes: ["7", "25"] },
-    { name: "fast", mode: "fast", extra: { fast: true, bypass: "bp_fast" }, nodes: ["4", "71"] },
+    { name: "single", mode: "single", extra: { fast: false, pos: "bp1", neg: "bn1" }, nodes: ["7", "25"] },
+    { name: "fast", mode: "fast", extra: { fast: true, pos: "bp_fast" }, nodes: ["4", "71"] },
     { name: "ref", mode: "ref", extra: { fast: false, refInputName, refStrength: 0.45 }, nodes: ["4", "71"] },
-    { name: "multi", mode: "multi", extra: { ...multiExtra, fast: false, bypass: "bp_scene" }, nodes: ["25"] },
+    { name: "multi", mode: "multi", extra: { ...multiExtra, fast: false, pos: "bp_scene" }, nodes: ["25"] },
   ];
   const DEFAULT_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
   for (const c of cases) {

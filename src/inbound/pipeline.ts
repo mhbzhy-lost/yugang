@@ -12,16 +12,18 @@ import type { CompactResult } from "../compact.ts";
 import type { createConfigLoader } from "../fish-config.ts";
 import type { MemoryApprovalPreparation, MemoryInbound } from "../memory/index.ts";
 import { renderTemplate } from "../prompt/index.ts";
-import { bypassAllowed, splitBypass } from "../qq/bypass.ts";
+import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts";
 import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { localDay } from "../records/usage.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
+import { isDrawDirectCommandText } from "../commands/draw.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
 import { setLookDisabled } from "../tools/look/tool.ts";
 import {
   formatSubjectId,
   isGroupChatKey,
+  isMasterUserOn,
   platformOfChatKey,
   type MasterMap,
 } from "../channel/address.ts";
@@ -52,6 +54,11 @@ export interface MessageCtx {
 /** 新消息的初始上下文；字段在 normalize 段里补齐。 */
 export function createMessageCtx(msg: ChannelMessage): MessageCtx {
   return { msg, bucket: [], bypass: null, burstText: msg.text };
+}
+
+/** 直通段载荷：只透传 pos / neg（clean 已在归一阶段替换成占位文本，不再需要）。 */
+function payloadOf(bypass: NonNullable<MessageCtx["bypass"]>): BypassPayload {
+  return { ...(bypass.pos ? { pos: bypass.pos } : {}), ...(bypass.neg ? { neg: bypass.neg } : {}) };
 }
 
 export interface InboundPipelineDeps {
@@ -231,7 +238,10 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
 
     chatlog.append({ at: Date.now(), chat: msg.chatKey, from: msg.nickname, text: msg.text, kind: "in" });
 
-    const bypass = bypassAllowed(msg.userId, msg.groupId, masters, bypassGroups, msg.chatKey)
+    // 主人的 /draw-direct 命令体自带 pos: / neg:（完整提示词，由 commandsStage 的解析器独占）：不做全局直通段剥离，
+    // 否则 pos: 段会被提前剥走、/draw-direct 退化为 usage；非主人 /draw-direct 不被命令层受理，照常剥离
+    const skipForDrawDirect = isMasterUserOn(masters, platformOfChatKey(msg.chatKey), msg.userId) && isDrawDirectCommandText(msg.text);
+    const bypass = !skipForDrawDirect && bypassAllowed(msg.userId, msg.groupId, masters, bypassGroups, msg.chatKey)
       ? splitBypass(msg.text)
       : null;
     if (bypass) msg.text = bypass.clean || (fish.prompts.messages["bypass_placeholder"] ?? "(draw)");
@@ -293,7 +303,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         debouncer.push({
           msg,
           text: mctx.burstText,
-          ...(mctx.bypass ? { payload: mctx.bypass.stash } : {}),
+          ...(mctx.bypass ? { payload: payloadOf(mctx.bypass) } : {}),
         });
       }
       return;
@@ -332,7 +342,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
       ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
       ...(msg.mediaOnly !== undefined ? { mediaOnly: msg.mediaOnly } : {}),
-      ...(mctx.bypass ? { payload: mctx.bypass.stash } : {}),
+      ...(mctx.bypass ? { payload: payloadOf(mctx.bypass) } : {}),
       replyIds: msg.replyIds,
       ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
       ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
@@ -356,7 +366,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         at: Date.now(),
         ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
         ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
-        ...(mctx.bypass ? { payload: mctx.bypass.stash } : {}),
+        ...(mctx.bypass ? { payload: payloadOf(mctx.bypass) } : {}),
         replyIds: msg.replyIds,
         ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
         ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
@@ -370,7 +380,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     debouncer.push({
       msg,
       text: mctx.burstText,
-      ...(mctx.bypass ? { payload: mctx.bypass.stash } : {}),
+      ...(mctx.bypass ? { payload: payloadOf(mctx.bypass) } : {}),
       binding: await conversationFor(msg.chatKey),
     });
   };
@@ -431,7 +441,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       },
       reply: (msg.replyIds?.length ?? 0) > 0,
       ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
-      ...(mctx.bypass ? { bypass: mctx.bypass } : {}),
+      ...(mctx.bypass ? { bypass: payloadOf(mctx.bypass) } : {}),
       memory: { inbound: memoryInbound, speakers },
     });
   };

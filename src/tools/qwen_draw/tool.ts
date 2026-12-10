@@ -93,8 +93,8 @@ export function createQwenDrawTool(manifest: ToolManifest, deps: ToolPackageDeps
           fast: args.fast === true,
           ...(ref ? { ref: { name: "", bytes: ref.bytes, ext: ref.ext } } : {}),
           ...(args.seed !== undefined ? { seed: args.seed } : {}),
-          ...(bp?.bypass !== undefined ? { bypass: bp.bypass } : {}),
-          ...(bp?.pbypass !== undefined ? { pbypass: bp.pbypass } : {}),
+          ...(bp?.pos ? { pos: bp.pos } : {}),
+          ...(bp?.neg ? { neg: bp.neg } : {}),
         }, onSubmitted, context.abortSignal);
         context.abortSignal?.throwIfAborted();
         const dir = join(root, "gen");

@@ -143,6 +143,13 @@ export function orderByArrival<T extends { arrivalSeq?: number; at?: number }>(l
  * 平台能力声明：与适配器实际实现的 send* 方法严格一一对应。
  * 能力为 false 的调用不得静默降级为成功——工具面按它显式拒绝（如 react 返回 platform_unsupported_react）。
  */
+/** 入站 `pos:` / `neg:` 直通段剥离后的载荷（src/qq/bypass.ts 产出）：随消息进 burst / shard，
+ *  多条同类逗号合并后只透传给画图工具，绝不进入模型上下文与记忆。 */
+export interface BypassPayload {
+  pos?: string;
+  neg?: string;
+}
+
 export interface AdapterCapabilities {
   groupChat: boolean;
   privateChat: boolean;

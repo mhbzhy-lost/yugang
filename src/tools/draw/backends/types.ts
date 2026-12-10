@@ -63,9 +63,10 @@ export interface DrawBuildRequest {
   readonly framing?: DrawMultiFraming;
   readonly spacing?: "together" | "apart";
   readonly placement?: DrawMultiPlacement;
-  readonly bypass?: string;
-  readonly pbypass?: string;
-  readonly nbypass?: string;
+  /** 入站 `pos:` 直通词：追加在正向提示词（与 /draw-direct 的 pos: 同名同义）。 */
+  readonly pos?: string;
+  /** 入站 `neg:` 直通词：追加在底模负向词之后。 */
+  readonly neg?: string;
   readonly promptProfile?: DrawPromptProfile;
 }
 

@@ -31,7 +31,7 @@ import {
   type ModelMessage,
   type QuotedMessage,
 } from "./model-input.ts";
-import { orderByArrival, type ChannelMessage } from "./types.ts";
+import { orderByArrival, type BypassPayload, type ChannelMessage } from "./types.ts";
 
 /**
  * 防抖消费的最小入站消息面：平台无关的 ChannelMessage 与 QQ 的 IncomingMessage（userId 为 number）
@@ -79,8 +79,8 @@ export interface RecentChatMessage {
 export interface BurstMessage extends RecentChatMessage {
   mentionsBot: boolean;
   replyIds: readonly string[];
-  /** 宿主绑在这一条上的 opaque 载荷（bypass 段剥离结果对象，含 stash/pstash），flush 时取锚点那份。 */
-  payload?: { stash: string; pstash?: string } | string;
+  /** 宿主绑在这一条上的 opaque 载荷（pos: / neg: 直通段剥离结果），flush 时整组同类合并后透传。 */
+  payload?: BypassPayload;
 }
 
 export type DebounceTimer = ReturnType<typeof setTimeout>;
@@ -113,8 +113,8 @@ export interface BurstInput<M extends DebounceMessage = ChannelMessage> {
   /** T2 接入共享消息渲染器时使用的结构化附件。 */
   quoted?: QuotedMessage;
   forward?: ForwardAttachment;
-  /** 宿主绑定的 opaque 载荷（bypass 段），flush 时取整组里最近一条非空的。 */
-  payload?: string;
+  /** 宿主绑定的 opaque 载荷（pos: / neg: 直通段），flush 时整组同类合并。 */
+  payload?: BypassPayload;
   /** 首次 push 时绑定的不透明上下文（会话 / 人格）；之后的 push 改不动它。 */
   binding?: unknown;
 }
@@ -356,15 +356,24 @@ function sameLine(a: RecentChatMessage, b: RecentChatMessage): boolean {
 }
 
 /**
- * 整组里最近一条非空载荷（bypass 段）：它可能落在中间（画图指令后面又跟了两句普通闲聊），
- * 只取最后一条会当成没有指令，整个 draw 就静默失效了。
+ * 整组直通载荷（pos: / neg: 段）合并：指令可能落在中间（画图指令后面又跟了两句普通闲聊），
+ * 只看最后一条会当成没有指令，整个 draw 就静默失效了；多条同类段逗号拼接、pos 与 neg 都无损保留。
  */
-export function lastPayload(burst: readonly BurstMessage[]): { stash: string; pstash?: string } | string | undefined {
-  for (let index = burst.length - 1; index >= 0; index -= 1) {
-    const payload = burst[index]!.payload;
-    if (payload !== undefined && (typeof payload === "string" ? payload.length > 0 : payload.stash.length > 0)) return payload;
+export function mergeBurstPayload(burst: readonly BurstMessage[]): BypassPayload | undefined {
+  return mergeBypassPayloads(burst.map((message) => message.payload));
+}
+
+/** 同类逗号合并多条直通载荷（burst / shard 多分片汇总用）：全空返回 undefined。 */
+export function mergeBypassPayloads(items: ReadonlyArray<BypassPayload | undefined>): BypassPayload | undefined {
+  let pos = "";
+  let neg = "";
+  for (const item of items) {
+    if (!item) continue;
+    if (item.pos) pos = pos ? `${pos}, ${item.pos}` : item.pos;
+    if (item.neg) neg = neg ? `${neg}, ${item.neg}` : item.neg;
   }
-  return undefined;
+  if (!pos && !neg) return undefined;
+  return { ...(pos ? { pos } : {}), ...(neg ? { neg } : {}) };
 }
 
 export interface ContextOptions {

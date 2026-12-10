@@ -144,9 +144,8 @@ function buildFastGraph(args: {
   readonly height: number;
   readonly seed?: number;
   readonly cfg?: number;
-  readonly bypass?: string;
-  readonly bypassP?: string;
-  readonly nbypass?: string;
+  readonly pos?: string;
+  readonly neg?: string;
   readonly style?: DrawLoraRef;
   readonly role?: DrawRoleInput;
   readonly ref?: { readonly strength: number; readonly inputName?: string };
@@ -190,13 +189,13 @@ function buildFastGraph(args: {
     stripScoreTags,
     prefixOverride: args.promptProfile?.qualityPrefix,
     suffixOverride: args.promptProfile?.styleSuffix,
-    afterSuffix: [args.bypass],
+    afterSuffix: [args.pos],
   };
-  graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [args.bypassP, directBody], tplOpts);
-  graph["71"].inputs.text = renderPromptTemplate(String(graph["71"].inputs.text), [args.bypassP, directBody], tplOpts);
+  graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [directBody], tplOpts);
+  graph["71"].inputs.text = renderPromptTemplate(String(graph["71"].inputs.text), [directBody], tplOpts);
   graph["5"].inputs.text = renderNegativeTemplate(String(graph["5"].inputs.text), {
     overrideBase: args.promptProfile?.negativeBaseline,
-    nbypass: args.nbypass,
+    neg: args.neg,
     stripScoreTags,
   });
 
@@ -251,26 +250,26 @@ function buildSingleOrRefGraph(request: DrawBuildRequest, modelFile: string, isR
   const multiSubject = isMultiSubjectPrompt(commonPrompt);
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags });
   const body = multiSubject
-    ? [request.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject)]
-    : [request.pbypass, normCommon, roleInject];
+    ? [insertRoleAfterSubjectCount(normCommon, roleInject)]
+    : [normCommon, roleInject];
 
   const tplOpts = {
     stripScoreTags,
     prefixOverride: request.promptProfile?.qualityPrefix,
     suffixOverride: isRef ? "" : request.promptProfile?.styleSuffix,
-    afterSuffix: [request.bypass],
+    afterSuffix: [request.pos],
   };
   const positive = renderPromptTemplate(String(g["7"].inputs.text), body, tplOpts);
-  const neg = renderNegativeTemplate(String(g["8"].inputs.text), {
+  const negative = renderNegativeTemplate(String(g["8"].inputs.text), {
     overrideBase: request.promptProfile?.negativeBaseline,
-    nbypass: request.nbypass,
+    neg: request.neg,
     stripScoreTags,
   });
 
   g["7"].inputs.text = positive;
   g["25"].inputs.text = positive;
-  g["8"].inputs.text = neg;
-  g["26"].inputs.text = neg;
+  g["8"].inputs.text = negative;
+  g["26"].inputs.text = negative;
   g["11"].inputs.seed = request.seed ?? randomBytes(4).readUInt32BE(0);
   g["27"].inputs.seed = randomBytes(4).readUInt32BE(0);
   g["199"].inputs.seed = randomBytes(4).readUInt32BE(0);
@@ -380,9 +379,8 @@ export const miaomiao29bBackend: DrawBackend = {
           layout: request.layout,
           hd: request.hd,
           fast: request.fast,
-          bypass: request.bypass,
-          pbypass: request.pbypass,
-          nbypass: request.nbypass,
+          pos: request.pos,
+          neg: request.neg,
           framing: request.framing,
           spacing: request.spacing,
           placement: request.placement,
@@ -416,9 +414,8 @@ export const miaomiao29bBackend: DrawBackend = {
           seed: request.seed,
           role: request.role,
           style: request.style,
-          bypass: request.bypass,
-          bypassP: request.pbypass,
-          nbypass: request.nbypass,
+          pos: request.pos,
+          neg: request.neg,
           modelFile,
           promptProfile: request.promptProfile,
         }),
@@ -440,9 +437,8 @@ export const miaomiao29bBackend: DrawBackend = {
             role: request.role,
             style: request.style,
             ref: { strength: request.refStrength ?? 0.45, inputName: request.refInputName },
-            bypass: request.bypass,
-            bypassP: request.pbypass,
-            nbypass: request.nbypass,
+            pos: request.pos,
+            neg: request.neg,
             modelFile,
             promptProfile: request.promptProfile,
           }),

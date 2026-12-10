@@ -18,6 +18,7 @@ import type { EngagementMode, DrawRemoteConfig } from "../fish-config.ts";
 import type { PromptSet } from "../prompt/index.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
 import type { RoundTrigger, ToolPackageDeps } from "../tools/types.ts";
+import type { BypassPayload } from "../qq/bypass.ts";
 import type { runDrawRemote } from "../media/draw-remote/index.ts";
 import type { CompactResult } from "../compact.ts";
 import type { MemoryApprovalPreparation, MemoryCommand, PendingMemoryEntry } from "../memory/index.ts";
@@ -181,8 +182,8 @@ export interface FishOptions {
   onOutboundEnqueued?: ToolPackageDeps["onOutboundEnqueued"];
   /** fish.drain 的会话过滤谓词（宿主做平台故障隔离）：返回 false 的会话不冲刷、队列原地留着；缺省 = 全部可冲。 */
   drainableOf?: (conversationId: ConversationId) => boolean;
-  /** submissionId → 本轮触发消息自带的 bypass 段；仅 draw 消费，轮结束失效。 */
-  bypassOf?: (roundId: unknown) => { bypass?: string; pbypass?: string } | undefined;
+  /** submissionId → 本轮触发消息自带的 pos: / neg: 直通段；仅 draw 消费，轮结束失效。 */
+  bypassOf?: (roundId: unknown) => BypassPayload | undefined;
   /** 每个群的工作目录根；实际 cwd 是 <workspaceRoot>/<groupKey>。 */
   workspaceRoot: string;
   limits?: Partial<Omit<EgressLimits, "mediaRoot">>;

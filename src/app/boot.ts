@@ -21,6 +21,7 @@ import { engageModeOf } from "../channel/engage-mode.ts";
 import { compactTokenLimitOf } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
 import type { RoundTrigger } from "../tools/types.ts";
+import type { BypassPayload } from "../qq/bypass.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { createEmbeddingClient, type EmbeddingUsageEvent } from "../slang/embed.ts";
@@ -66,7 +67,7 @@ const DRAW_VARIANTS = new Set(["draw_fast", "draw_interaction"]);
 
 export interface BootRoundView {
   triggerOf: (roundId: string) => RoundTrigger | undefined;
-  bypassOf: (roundId: string) => { bypass?: string; pbypass?: string; nbypass?: string } | undefined;
+  bypassOf: (roundId: string) => BypassPayload | undefined;
   silentOf: (roundId: string) => boolean;
   onSayCall: (roundId: string) => void;
   roundConvOf: (roundId: string) => Conversation | undefined;

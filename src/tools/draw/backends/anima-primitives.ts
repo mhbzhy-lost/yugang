@@ -151,15 +151,16 @@ export function renderPromptTemplate(
 
 export interface RenderNegativeTemplateOptions {
   readonly overrideBase?: string;
-  readonly nbypass?: string;
+  /** 入站 `neg:` 直通词，追加在底模负向词之后。 */
+  readonly neg?: string;
   readonly stripScoreTags?: boolean;
 }
 
-/** 负向词渲染纯函数：取 JSON 负向文本（可被运行时覆盖），可选剥除 `score_*` 后追加 `nbypass`。 */
+/** 负向词渲染纯函数：取 JSON 负向文本（可被运行时覆盖），可选剥除 `score_*` 后追加 `neg` 直通词。 */
 export function renderNegativeTemplate(templateText: string, opts?: RenderNegativeTemplateOptions): string {
   const rawBase = opts?.overrideBase !== undefined ? opts.overrideBase : templateText;
   const base = opts?.stripScoreTags === true ? stripScoreTokens(rawBase) : stripTrailingComma(rawBase);
-  return joinPromptSegments([base, opts?.nbypass]);
+  return joinPromptSegments([base, opts?.neg]);
 }
 
 /** LoRA 文件名与权重硬闸：文件名仅允许安全字符 + `.safetensors`，权重限定 0.4–1.1。 */

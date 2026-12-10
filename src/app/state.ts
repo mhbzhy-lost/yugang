@@ -44,24 +44,20 @@ import type { CompactResult } from "../compact.ts";
 import type { TtsConfig } from "../tts.ts";
 import { createChatlog } from "../records/chatlog.ts";
 import { createUsageLedger } from "../records/usage.ts";
-import { BYPASS_RE, PBYPASS_RE } from "../qq/bypass.ts";
+import { splitBypass } from "../qq/bypass.ts";
 import { createConfigLoader } from "../fish-config.ts";
 import { createInFlightTracker } from "../round-guard.ts";
 import { createCompactQueue, createSentStore } from "./runtime-helpers.ts";
 
-// 每条入站消息的原始文本（卡片渲染 / bypass 剥离之前取）：记忆 entry 只存群友原话，
+// 每条入站消息的原始文本（卡片渲染 / pos: / neg: 直通段剥离之前取）：记忆 entry 只存群友原话，
 // 不把 card_bilibili / forward_collapsed 等宿主文案写进 fish.inbound。WeakMap 键是消息对象，
 // flush 时按 anchor 取回，消息对象丢弃后条目自动回收。
 export const rawMemoryText = new WeakMap<ChannelMessage, string>();
 
-/** 记忆用原始文本：去掉 [卡片#N] 占位与 bypass 指令，只留普通群友原话。 */
+/** 记忆用原始文本：去掉 [卡片#N] 占位与全部 pos: / neg: 直通段，只留普通群友原话。 */
 export function memoryTextOf(text: string): string {
   const noCards = text.replace(/\[卡片#\d+\]/g, "");
-  const pb = PBYPASS_RE.exec(noCards);
-  const scope = pb ? noCards.slice(0, pb.index) : noCards;
-  const m = BYPASS_RE.exec(scope);
-  const cut = Math.min(...[m?.index ?? Infinity, pb?.index ?? Infinity].filter((v) => v !== Infinity));
-  return (Number.isFinite(cut) ? noCards.slice(0, cut) : noCards).trim();
+  return (splitBypass(noCards)?.clean ?? noCards).trim();
 }
 
 // chatKey → 昵称 → QQ 号：memory scope 要把背景里最近发言的人映射成 subject。

@@ -76,11 +76,11 @@ export interface ResolvedDrawRequest {
   readonly placement?: DrawMultiPlacement;
 }
 
+/** buildDrawGraph 的运行时注入项：ref 图名与入站 `pos:` / `neg:` 直通词（与 BypassPayload 同形）。 */
 export interface BuildDrawGraphRuntime {
   readonly refInputName?: string;
-  readonly bypass?: string;
-  readonly pbypass?: string;
-  readonly nbypass?: string;
+  readonly pos?: string;
+  readonly neg?: string;
 }
 
 const MODE_LABELS: Readonly<Record<DrawMode, string>> = {
@@ -312,8 +312,7 @@ export function buildDrawGraph(resolved: ResolvedDrawRequest, runtime: BuildDraw
     ...(resolved.framing !== undefined ? { framing: resolved.framing } : {}),
     ...(resolved.spacing !== undefined ? { spacing: resolved.spacing } : {}),
     ...(resolved.placement !== undefined ? { placement: resolved.placement } : {}),
-    ...(runtime.bypass !== undefined ? { bypass: runtime.bypass } : {}),
-    ...(runtime.pbypass !== undefined ? { pbypass: runtime.pbypass } : {}),
-    ...(runtime.nbypass !== undefined ? { nbypass: runtime.nbypass } : {}),
+    ...(runtime.pos !== undefined ? { pos: runtime.pos } : {}),
+    ...(runtime.neg !== undefined ? { neg: runtime.neg } : {}),
   });
 }

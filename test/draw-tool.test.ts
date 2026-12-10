@@ -20,6 +20,7 @@ import { createDrawTool } from "../src/tools/draw/tool.ts";
 import { CloudDrawerError, type PlanCloudDrawInput } from "../src/tools/draw/cloud-drawer.ts";
 import { resolveDrawRequest, type DrawArgs } from "../src/tools/draw/prepare.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../src/tools/draw/backends/types.ts";
+import type { BypassPayload } from "../src/qq/bypass.ts";
 import type { ExecOpts, Graph } from "../src/tools/draw/engine.ts";
 import { OutboundEntry } from "../src/tools/say-shared.ts";
 import { OutboxDoc } from "../src/store.ts";
@@ -200,7 +201,7 @@ function createHarness(opts: {
   initialBackend?: string;
   initialEnabled?: boolean;
   failEnqueue?: boolean;
-  bypassOf?: (round: unknown) => { bypass?: string; pbypass?: string } | undefined;
+  bypassOf?: (round: unknown) => BypassPayload | undefined;
   execImpl?: (url: string, graph: Graph, execOpts: ExecOpts) => Promise<Buffer>;
   /** onOutboundEnqueued 回调抛错（验证回调异常被隔离，不影响 draw 返回） */
   enqueuedThrows?: boolean;
@@ -1044,12 +1045,12 @@ test("规划失败：固定 draw_plan_failed 不透上游原文、不锁轮、�
   assert.equal(h.execCalls.length, 1);
 });
 
-test("reset 竞态：规划成功后才清写历史；规划失败不破坏既有历史；bypass 不进入 drawer 规划输入", async () => {
+test("reset 竞态：规划成功后才清写历史；规划失败不破坏既有历史；pos / neg 直通词不进入 drawer 规划输入", async () => {
   let fail = false;
   let snapshotTurns = -1;
   const prompts = loadPrompts(join(ROOT, "prompt"));
   const h = createHarness({
-    bypassOf: (round) => ({ bypass: `BP-${String(round)}`, pbypass: `PBP-${String(round)}` }),
+    bypassOf: (round) => ({ pos: `BP-${String(round)}`, neg: `BN-${String(round)}` }),
     planImpl: makeTextPlan(prompts, {
       code: "invalid_args",
       fail: () => fail,
@@ -1060,8 +1061,8 @@ test("reset 竞态：规划成功后才清写历史；规划失败不破坏既�
   await h.run({ instruction: "第一张" }, conv, "r1");
   await h.run({ instruction: "第二张" }, conv, "r2");
   assert.equal(snapshotTurns, 1, "增量模式应看到 1 轮历史");
-  assert.equal(h.builds.at(-1)?.request.bypass, "BP-r2", "bypass 只在单飞锁内经 buildDrawGraph 注入图");
-  assert.equal(h.builds.at(-1)?.request.pbypass, "PBP-r2");
+  assert.equal(h.builds.at(-1)?.request.pos, "BP-r2", "pos 直通词只在单飞锁内经 buildDrawGraph 注入图");
+  assert.equal(h.builds.at(-1)?.request.neg, "BN-r2");
 
   // reset 规划期仍带旧历史（规划成功后由工具 reset+append）；失败则旧历史完好
   await h.run({ instruction: "全新画面", reset: true }, conv, "r3");
@@ -1073,9 +1074,9 @@ test("reset 竞态：规划成功后才清写历史；规划失败不破坏既�
   await h.run({ instruction: "第三张" }, conv, "r5");
   assert.equal(snapshotTurns, 1, "reset 成功后只剩 1 轮；失败的 reset 不动历史");
 
-  // bypass / pbypass 严禁进入 drawer 规划输入
-  assert.ok(!JSON.stringify(h.planInputs).includes("BP-"), "规划输入不得含 bypass");
-  assert.ok(!JSON.stringify(h.planInputs).includes("PBP-"), "规划输入不得含 pbypass");
+  // pos / neg 直通词严禁进入 drawer 规划输入
+  assert.ok(!JSON.stringify(h.planInputs).includes("BP-"), "规划输入不得含 pos 直通词");
+  assert.ok(!JSON.stringify(h.planInputs).includes("BN-"), "规划输入不得含 neg 直通词");
 });
 
 test("主模型显式传 ref：空白/非法类型/越界路径一律拒绝，且越界 ref 不调 drawPlan、不消耗规划", async () => {

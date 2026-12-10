@@ -172,9 +172,8 @@ interface DirectBuildInput {
   readonly hd?: boolean;
   readonly fast: boolean;
   readonly prompt: string;
-  readonly bypass?: string;
-  readonly bypassP?: string;
-  readonly nbypass?: string;
+  readonly pos?: string;
+  readonly neg?: string;
   readonly style?: DrawLoraRef;
   readonly width: number;
   readonly height: number;
@@ -230,13 +229,13 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     stripScoreTags,
     prefixOverride: args.promptProfile?.qualityPrefix,
     suffixOverride: args.promptProfile?.styleSuffix,
-    afterSuffix: [args.bypass],
+    afterSuffix: [args.pos],
   };
-  graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [args.bypassP, directBody], tplOpts);
-  graph["71"].inputs.text = renderPromptTemplate(String(graph["71"].inputs.text), [args.bypassP, directBody], tplOpts);
+  graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [directBody], tplOpts);
+  graph["71"].inputs.text = renderPromptTemplate(String(graph["71"].inputs.text), [directBody], tplOpts);
   graph["5"].inputs.text = renderNegativeTemplate(String(graph["5"].inputs.text), {
     overrideBase: args.promptProfile?.negativeBaseline,
-    nbypass: args.nbypass,
+    neg: args.neg,
     stripScoreTags,
   });
 
@@ -290,26 +289,26 @@ function buildSingleGraph(request: DrawBuildRequest, modelFile: string): Graph {
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags });
   const roleInject = request.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(request.role.inject))) : "";
   const body = multiSubject
-    ? [request.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject)]
-    : [request.pbypass, normCommon, roleInject];
+    ? [insertRoleAfterSubjectCount(normCommon, roleInject)]
+    : [normCommon, roleInject];
 
   const tplOpts = {
     stripScoreTags,
     prefixOverride: request.promptProfile?.qualityPrefix,
     suffixOverride: request.promptProfile?.styleSuffix,
-    afterSuffix: [request.bypass],
+    afterSuffix: [request.pos],
   };
   const positive = renderPromptTemplate(String(g["7"].inputs.text), body, tplOpts);
-  const neg = renderNegativeTemplate(String(g["8"].inputs.text), {
+  const negative = renderNegativeTemplate(String(g["8"].inputs.text), {
     overrideBase: request.promptProfile?.negativeBaseline,
-    nbypass: request.nbypass,
+    neg: request.neg,
     stripScoreTags,
   });
 
   g["7"].inputs.text = positive;
   g["25"].inputs.text = positive;
-  g["8"].inputs.text = neg;
-  g["26"].inputs.text = neg;
+  g["8"].inputs.text = negative;
+  g["26"].inputs.text = negative;
   g["10"].inputs.width = request.width;
   g["10"].inputs.height = request.height;
   g["11"].inputs.seed = request.seed ?? randomBytes(4).readUInt32BE(0);
@@ -404,9 +403,8 @@ export const anima2bV30Backend: DrawBackend = {
           seed: request.seed,
           role: request.role,
           style: request.style,
-          bypass: request.bypass,
-          bypassP: request.pbypass,
-          nbypass: request.nbypass,
+          pos: request.pos,
+          neg: request.neg,
           modelFile,
           promptProfile: request.promptProfile,
         }),
@@ -429,9 +427,8 @@ export const anima2bV30Backend: DrawBackend = {
           role: request.role,
           style: request.style,
           ref: { strength: request.refStrength ?? 0.45, inputName: request.refInputName },
-          bypass: request.bypass,
-          bypassP: request.pbypass,
-          nbypass: request.nbypass,
+          pos: request.pos,
+          neg: request.neg,
           modelFile,
           promptProfile: request.promptProfile,
         }),

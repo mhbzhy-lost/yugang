@@ -43,14 +43,17 @@ export interface QwenDrawArgs {
   fast: boolean;
   ref?: { name: string; bytes: Buffer; ext: "png" | "jpg" | "jpeg" | "webp" };
   seed?: number;
-  bypass?: string;
-  pbypass?: string;
+  /** 入站 `pos:` 直通词：前置拼到正向提示词头部。 */
+  pos?: string;
+  /** 入站 `neg:` 直通词：追加在模板 negative_prompt 之后。 */
+  neg?: string;
 }
 
 export function makeQwenGraph(args: QwenDrawArgs): Graph {
   const g: Record<string, Node> = JSON.parse(JSON.stringify(TEMPLATE));
   g["1"].inputs.unet_name = args.fast ? TURBO_UNET : QUALITY_UNET;
-  g["4"].inputs.prompt = [args.bypass, args.pbypass, args.prompt].filter(Boolean).join(", ");
+  g["4"].inputs.prompt = [args.pos, args.prompt].filter(Boolean).join(", ");
+  if (args.neg) g["4"].inputs.negative_prompt = [g["4"].inputs.negative_prompt, args.neg].filter(Boolean).join(", ");
   g["4"].inputs.resolution = args.resolution;
   g["5"].inputs.seed = args.seed ?? randomInt(0, 2 ** 31);
   g["5"].inputs.steps = args.fast ? TURBO_STEPS : QUALITY_STEPS;

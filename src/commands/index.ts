@@ -74,13 +74,12 @@ export interface CommandHandlerDeps extends EvalCommandDeps, MemoryCommandDeps, 
 
 export type CommandHandler = (msg: ChannelMessage, bypass?: CommandBypass) => Promise<string | null>;
 
-/** splitBypass 剥离段 → LocalDrawBypass：stash→bypass、pstash→pbypass、nstash→nbypass，空段不传。 */
+/** splitBypass 剥离段 → LocalDrawBypass：只取 pos / neg 两个直通段（丢弃已替换成占位的 clean 文本），空段不传。 */
 function toLocalDrawBypass(bypass: CommandBypass): LocalDrawBypass | null {
   if (!bypass) return null;
   return {
-    ...(bypass.stash ? { bypass: bypass.stash } : {}),
-    ...(bypass.pstash ? { pbypass: bypass.pstash } : {}),
-    ...(bypass.nstash ? { nbypass: bypass.nstash } : {}),
+    ...(bypass.pos ? { pos: bypass.pos } : {}),
+    ...(bypass.neg ? { neg: bypass.neg } : {}),
   };
 }
 

@@ -214,8 +214,8 @@ export interface ComfyDraw {
   hd?: boolean;
   fast?: boolean;
   prompt: string;
-  bypass?: string;
-  bypassP?: string;
+  pos?: string;
+  neg?: string;
   lora?: { file: string; weight: number; inject: string };
   style?: { file: string; weight: number };
   width?: number;
@@ -234,9 +234,8 @@ interface DirectBuildInput {
   readonly hd?: boolean;
   readonly fast?: boolean;
   readonly prompt: string;
-  readonly bypass?: string;
-  readonly bypassP?: string;
-  readonly nbypass?: string;
+  readonly pos?: string;
+  readonly neg?: string;
   readonly style?: DrawLoraRef;
   readonly width?: number;
   readonly height?: number;
@@ -302,13 +301,13 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     stripScoreTags,
     prefixOverride: args.promptProfile?.qualityPrefix,
     suffixOverride: args.promptProfile?.styleSuffix,
-    beforeSuffix: [args.bypass],
+    beforeSuffix: [args.pos],
   };
-  graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [args.bypassP, directBody], tplOpts);
-  graph["71"].inputs.text = renderPromptTemplate(String(graph["71"].inputs.text), [args.bypassP, directBody], tplOpts);
+  graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [directBody], tplOpts);
+  graph["71"].inputs.text = renderPromptTemplate(String(graph["71"].inputs.text), [directBody], tplOpts);
   graph["5"].inputs.text = renderNegativeTemplate(String(graph["5"].inputs.text), {
     overrideBase: args.promptProfile?.negativeBaseline,
-    nbypass: args.nbypass,
+    neg: args.neg,
     stripScoreTags,
   });
 
@@ -335,8 +334,8 @@ export function makeGraph(args: ComfyDraw, inputName?: string): Graph {
     hd: args.hd,
     fast: args.fast,
     prompt: args.prompt,
-    bypass: args.bypass,
-    bypassP: args.bypassP,
+    pos: args.pos,
+    neg: args.neg,
     style: args.style,
     width: args.width,
     height: args.height,
@@ -393,19 +392,19 @@ function buildSingleGraph(request: DrawBuildRequest, modelFile: string): Graph {
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags });
   const roleInject = request.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(request.role.inject))) : "";
   const body = multiSubject
-    ? [request.pbypass, insertRoleAfterSubjectCount(normCommon, roleInject)]
-    : [request.pbypass, normCommon, roleInject];
+    ? [insertRoleAfterSubjectCount(normCommon, roleInject)]
+    : [normCommon, roleInject];
 
   const tplOpts = {
     stripScoreTags,
     prefixOverride: request.promptProfile?.qualityPrefix,
     suffixOverride: request.promptProfile?.styleSuffix,
-    beforeSuffix: [request.bypass],
+    beforeSuffix: [request.pos],
   };
   const positive = renderPromptTemplate(String(g["7"].inputs.text), body, tplOpts);
   const neg = renderNegativeTemplate(String(g["8"].inputs.text), {
     overrideBase: request.promptProfile?.negativeBaseline,
-    nbypass: request.nbypass,
+    neg: request.neg,
     stripScoreTags,
   });
 
@@ -529,9 +528,8 @@ export const anima38bV30e25Backend: DrawBackend = {
           layout: request.layout,
           hd: request.hd,
           fast: request.fast,
-          bypass: request.bypass,
-          pbypass: request.pbypass,
-          nbypass: request.nbypass,
+          pos: request.pos,
+          neg: request.neg,
           framing: request.framing,
           spacing: request.spacing,
           placement: request.placement,
@@ -567,9 +565,8 @@ export const anima38bV30e25Backend: DrawBackend = {
           seed: request.seed,
           role: request.role,
           style: request.style,
-          bypass: request.bypass,
-          bypassP: request.pbypass,
-          nbypass: request.nbypass,
+          pos: request.pos,
+          neg: request.neg,
           modelFile,
           promptProfile: request.promptProfile,
         }),
@@ -592,9 +589,8 @@ export const anima38bV30e25Backend: DrawBackend = {
           role: request.role,
           style: request.style,
           ref: { strength: request.refStrength ?? 0.45, inputName: request.refInputName },
-          bypass: request.bypass,
-          bypassP: request.pbypass,
-          nbypass: request.nbypass,
+          pos: request.pos,
+          neg: request.neg,
           modelFile,
           promptProfile: request.promptProfile,
         }),

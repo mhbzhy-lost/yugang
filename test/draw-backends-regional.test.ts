@@ -460,8 +460,8 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
     seed: 101,
     passSeed: 202,
     layout: "left_right",
-    bypass: "bp_common",
-    pbypass: "bp_part",
+    pos: "bp_common",
+    neg: "bn_common",
     parts: [
       { text: "smiling", role: { inject: "claude_girl, orange hair", lora: { file: "claude.safetensors", weight: 1.0 } } },
       { text: "waving", role: { inject: "aigirls, blue hair", lora: { file: "aigirls.safetensors", weight: 0.85 } } },
@@ -507,8 +507,8 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   }
   const c1 = String(gLeft["301"]?.inputs.character1);
   const c2 = String(gLeft["301"]?.inputs.character2);
-  assert.equal(c1, "bp_part, claude_girl, orange hair, smiling");
-  assert.equal(c2, "bp_part, aigirls, blue hair, waving");
+  assert.equal(c1, "claude_girl, orange hair, smiling", "人物槽不再前置人物级直通词");
+  assert.equal(c2, "aigirls, blue hair, waving");
   assert.ok(!c1.includes("aigirls") && !c2.includes("claude_girl"));
 
   assert.equal(gLeft["302"]?.class_type, "RSMultiCharacterLoRA");
@@ -559,8 +559,9 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.equal(gLeft["11"]?.class_type, "RSMultiCharacterSampler");
   const stage1Prompt = String(gLeft["11"]?.inputs.prompt);
   assert.ok(stage1Prompt.includes("2girls, talking in cafe"));
-  assert.ok(stage1Prompt.includes("bp_common"));
-  assert.ok(!stage1Prompt.includes("bp_part"));
+  assert.ok(stage1Prompt.includes("bp_common"), "Stage 1 公共场景词带 pos 直通词");
+  assert.ok(!stage1Prompt.includes("bn_common"), "neg 直通词绝不混进 Stage 1 正向词");
+  assert.ok(String(gLeft["11"]?.inputs.negative_prompt).endsWith(", bn_common"), `Stage 1 负向词尾带 neg 直通词：${gLeft["11"]?.inputs.negative_prompt}`);
   assert.ok(!stage1Prompt.includes("claude_girl"));
   assert.ok(!stage1Prompt.includes("aigirls"));
   assert.ok(!stage1Prompt.includes("smiling"));
@@ -603,13 +604,14 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.ok(!text25.includes("cetacean tail"));
   assert.ok(
     text25.endsWith("bp_common, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"),
-    `V8 multi Stage 2 默认尾部锚点仍拼在 bypass 之后的最后：${text25}`,
+    `V8 multi Stage 2 默认尾部锚点仍拼在 pos 直通词之后的最后：${text25}`,
   );
   assert.ok(text25.includes("bp_common"));
-  assert.ok(text25.includes("bp_part"));
+  assert.ok(!text25.includes("bp_part"), "Stage 2 不再有人物级头部注入");
+  assert.ok(String(gLeft["26"]?.inputs.text).endsWith(", bn_common"), `Stage 2 负向词尾带 neg 直通词：${gLeft["26"]?.inputs.text}`);
   assert.ok(text25.includes("2girls, talking in cafe. On the left, claude_girl, orange hair, smiling. On the right, aigirls, blue hair, waving."));
   assert.ok(text25.includes("official art"));
-  assert.ok(text25.includes("bp_common, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"), `styleSuffix 置于 bypass 之后的最后：${text25}`);
+  assert.ok(text25.includes("bp_common, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"), `styleSuffix 置于 pos 直通词之后的最后：${text25}`);
 
   assert.equal(gLeft["27"]?.inputs.seed, 202);
   assert.equal(gLeft["27"]?.inputs.steps, 14);
@@ -632,8 +634,8 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
     passSeed: 202,
     hd: true,
     layout: "left_right",
-    bypass: "bp_common",
-    pbypass: "bp_part",
+    pos: "bp_common",
+    neg: "bn_common",
     parts: [
       { text: "smiling", role: { inject: "claude_girl, orange hair", lora: { file: "claude.safetensors", weight: 1.0 } } },
       { text: "waving", role: { inject: "aigirls, blue hair", lora: { file: "aigirls.safetensors", weight: 0.85 } } },
@@ -730,8 +732,8 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 
     width: 912,
     height: 1216,
     hd: true,
-    bypass: "bp_scene",
-    pbypass: "pb_char",
+    pos: "bp_scene",
+    neg: "bn_char",
     modelFile: "custom_38b.safetensors",
     promptProfile: profile,
     parts: [
@@ -753,15 +755,15 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 
   const pos11 = String(g1Lora["11"]?.inputs.prompt);
   const pos25 = String(g1Lora["25"]?.inputs.text);
   assert.ok(!pos11.includes("castorice_hsr"));
-  assert.ok(!pos11.includes("pb_char"));
+  assert.ok(!pos11.includes("bn_char"));
   assert.ok(!pos11.includes("score_"));
   assert.ok(!pos25.includes("2girls, ."));
   assert.ok(!pos25.includes("score_"));
   assert.ok(pos25.includes("bp_scene"));
-  assert.ok(pos25.includes("pb_char"));
+  assert.ok(!pos25.includes("bn_char"), "neg 直通词绝不混进 Stage 2 正向词");
   assert.ok(pos25.includes("castorice_hsr"));
-  assert.equal(String(g1Lora["26"]?.inputs.text), "worst quality, blurry");
-  assert.equal(String(g1Lora["11"]?.inputs.negative_prompt), "worst quality, blurry");
+  assert.equal(String(g1Lora["26"]?.inputs.text), "worst quality, blurry, bn_char");
+  assert.equal(String(g1Lora["11"]?.inputs.negative_prompt), "worst quality, blurry, bn_char");
 });
 
 test("buildDualBasePrompt：人数词保留、framing/spacing 注入、方位去重与句末标点保护", () => {

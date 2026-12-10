@@ -29,7 +29,7 @@ import { createHash } from "node:crypto";
 import { parseChatAddress, type PlatformId } from "./address.ts";
 import { isCurfewAt } from "./curfew.ts";
 import { VIDEO_TOPICS } from "../external/video-browse.ts";
-import type { QuotedMessage } from "./types.ts";
+import type { BypassPayload, QuotedMessage } from "./types.ts";
 
 /** 群白名单：旧形态 readonly string[] 只认 QQ 群；多平台形态按平台各看各的名单。 */
 export type EngageGroups = readonly string[] | Partial<Record<PlatformId, readonly string[]>>;
@@ -52,7 +52,7 @@ export function engageGroupsIncludes(groups: EngageGroups, chatKey: string): boo
   return allowedGroupsOf(groups, address.platform).includes(address.id);
 }
 
-/** shard 收集器里的一条：多带 bypass 段（沿用整组语义，取整拍里最近一条非空的），
+/** shard 收集器里的一条：多带 pos: / neg: 直通段（沿用整组语义，整拍同类逗号合并），
  *  以及批内回复关系（replyIds 渲染 [回复了m:id]，quoted 在列表后渲染 [引用原文]）。 */
 export interface EngageShardItem {
   arrivalSeq?: number;
@@ -63,7 +63,7 @@ export interface EngageShardItem {
   at: number;
   /** 纯媒体消息形态（解析层透传）。 */
   mediaOnly?: "gif" | "image";
-  payload?: string;
+  payload?: BypassPayload;
   replyIds?: readonly string[];
   quoted?: QuotedMessage;
   videoRefs?: readonly string[];

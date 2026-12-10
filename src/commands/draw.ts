@@ -8,6 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PromptSet } from "../prompt/index.ts";
 import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
+import type { BypassPayload } from "../qq/bypass.ts";
 import { ComfyBusy, comfyUrl as normalizeComfyUrl, execGraph, runExclusive, type DrawStage } from "../tools/draw/engine.ts";
 import type { DrawBackend, DrawWorkingVariant } from "../tools/draw/backends/types.ts";
 import {
@@ -92,6 +93,13 @@ export type DrawDirectCommand =
   | { kind: "draw-direct"; header: string; pos: string; neg?: string };
 
 const DRAW_DIRECT_MARKER_RE = /(^|[\s\u3000])(pos|neg)\s*[:：]/gi;
+const DRAW_DIRECT_COMMAND_RE = /^\/draw-direct(?=$|[\s\u3000])/i;
+
+/** 是否 /draw-direct 命令文本（与 parseDrawDirectCommand 同一边界、不 trim）：入站归一据此跳过 pos: / neg: 直通段剥离，
+ *  完整原文交给 commandsStage 的 /draw-direct 解析器（它的 pos: / neg: 是命令体本身，不是全局直通段）。 */
+export function isDrawDirectCommandText(raw: string): boolean {
+  return DRAW_DIRECT_COMMAND_RE.test(raw);
+}
 
 /**
  * 解析 /draw-direct 机械命令（仅主人）：
@@ -163,11 +171,8 @@ const defaultInFlightChats = new Set<string>();
 class DrawDisabledBeforeSubmitError extends Error {}
 class LocalDrawUnconfiguredError extends Error {}
 
-export interface LocalDrawBypass {
-  readonly bypass?: string;
-  readonly pbypass?: string;
-  readonly nbypass?: string;
-}
+/** 与全局直通段同形（{ pos, neg }）：/draw 与 /draw-direct 出图时把入站剥离的 pos / neg 注入提示词。 */
+export type LocalDrawBypass = BypassPayload;
 
 /** 出图管线不依赖 /draw 的增量上下文 store，/draw-direct 复用时省略并收窄到直通提示词字段。 */
 export type LocalDrawDirectCommandDeps = Omit<LocalDrawCommandDeps, "store" | "prompts"> & {
@@ -220,11 +225,7 @@ async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: Local
     const exec = deps.drawExec ?? execGraph;
     const png = await runExclusive(async () => {
       if (!deps.drawEnabled()) throw new DrawDisabledBeforeSubmitError();
-      const built = buildDrawGraph(plan.resolved, {
-        ...(ctx.bypass?.bypass !== undefined ? { bypass: ctx.bypass.bypass } : {}),
-        ...(ctx.bypass?.pbypass !== undefined ? { pbypass: ctx.bypass.pbypass } : {}),
-        ...(ctx.bypass?.nbypass !== undefined ? { nbypass: ctx.bypass.nbypass } : {}),
-      });
+      const built = buildDrawGraph(plan.resolved, ctx.bypass ?? {});
       const hasStageTracking = Boolean(
         deps.onStage && (built.stageNodes?.length || (built.stageMap && Object.keys(built.stageMap).length > 0)),
       );
@@ -333,7 +334,7 @@ function requireLlmUrl(deps: LocalDrawCommandDeps): string {
   return url;
 }
 
-/** /draw-direct（仅主人）：prompt 直给，neg 经 nbypass 追加在底模 negativeBaseline 之后（与全局 bypass.nstash 逗号合并）；无状态，不写 /draw 历史。 */
+/** /draw-direct（仅主人）：prompt 直给，neg 追加在底模 negativeBaseline 之后（与入站剥离的全局 neg 逗号合并）；无状态，不写 /draw 历史。 */
 export async function runLocalDrawDirectCommand(
   deps: LocalDrawDirectCommandDeps,
   ctx: { chatKey: string; command: DrawDirectCommand; bypass?: LocalDrawBypass | null },
@@ -341,19 +342,12 @@ export async function runLocalDrawDirectCommand(
   if (ctx.command.kind === "usage") {
     return { text: deps.prompts.messages["cmd_draw_direct_usage"] ?? "用法：/draw-direct pos: <正向提示词> [neg: <负向提示词>]" };
   }
-  const stash = ctx.bypass?.nbypass?.trim() ?? "";
-  const neg = ctx.command.neg?.trim() ?? "";
-  const nbypass = [stash, neg].filter(Boolean).join(", ");
+  const inboundNeg = ctx.bypass?.neg?.trim() ?? "";
+  const negBypass = [inboundNeg, ctx.command.neg?.trim() ?? ""].filter(Boolean).join(", ");
   return runLocalDrawPipeline(deps, {
     chatKey: ctx.chatKey,
     logLabel: "/draw-direct",
-    bypass: ctx.bypass
-      ? {
-        ...(ctx.bypass.bypass !== undefined ? { bypass: ctx.bypass.bypass } : {}),
-        ...(ctx.bypass.pbypass !== undefined ? { pbypass: ctx.bypass.pbypass } : {}),
-        ...(nbypass ? { nbypass } : {}),
-      }
-      : (nbypass ? { nbypass } : null),
+    bypass: (ctx.bypass || negBypass) ? { ...(ctx.bypass?.pos ? { pos: ctx.bypass.pos } : {}), ...(negBypass ? { neg: negBypass } : {}) } : null,
     plan: async () => {
       // header 非空才需要本地 LLM；未配 LLM 时与 /draw 一样回 unconfigured（header 为空则零延迟直出，不因未配 LLM 而拒绝）
       if (ctx.command.header && !deps.localDrawLlmUrl?.trim()) throw new LocalDrawUnconfiguredError();

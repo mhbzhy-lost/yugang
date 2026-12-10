@@ -61,9 +61,8 @@ export interface RegionalMultiInput {
   readonly layout?: DrawMultiLayout;
   readonly hd?: boolean;
   readonly fast?: boolean;
-  readonly bypass?: string;
-  readonly pbypass?: string;
-  readonly nbypass?: string;
+  readonly pos?: string;
+  readonly neg?: string;
   readonly framing?: DrawMultiFraming;
   readonly spacing?: "together" | "apart";
   readonly placement?: DrawMultiPlacement;
@@ -578,7 +577,6 @@ function buildRsPromptNode(
   parts: readonly DrawMultiPart[],
   slotExtra: readonly string[],
   scenery: readonly RsScenerySlot[],
-  pbypass: string | undefined,
   stripScoreTags: boolean | undefined,
   deps: DualPromptDeps,
 ): Node {
@@ -590,7 +588,7 @@ function buildRsPromptNode(
     const normText = enrichSlotText(deps.normalizeAnimaPrompt(part.text, { stripScoreTags }), slotExtra);
     inputs[`character${i + 1}_enable`] = true;
     inputs[`character${i + 1}_kind`] = "character";
-    inputs[`character${i + 1}`] = deps.joinPromptSegments([pbypass, roleInject, normText]);
+    inputs[`character${i + 1}`] = deps.joinPromptSegments([roleInject, normText]);
   }
   scenery.forEach((slot, idx) => {
     const n = idx + 3;
@@ -716,7 +714,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     stripScoreTags,
     prefixOverride: input.promptProfile?.qualityPrefix,
     suffixOverride: input.promptProfile?.styleSuffix,
-    afterSuffix: [input.bypass],
+    afterSuffix: [input.pos],
   };
   const stage1Prompt = renderPromptTemplate(String(g["11"].inputs.prompt), [stage1Scene], tplOpts);
   const dualBody = buildDualBasePrompt(
@@ -731,15 +729,15 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     },
     deps,
   );
-  const stage2Positive = renderPromptTemplate(String(g["25"].inputs.text), [input.pbypass, dualBody], tplOpts);
+  const stage2Positive = renderPromptTemplate(String(g["25"].inputs.text), [dualBody], tplOpts);
   const negative = renderNegativeTemplate(String(g["11"].inputs.negative_prompt), {
     overrideBase: input.promptProfile?.negativeBaseline,
-    nbypass: input.nbypass,
+    neg: input.neg,
     stripScoreTags,
   });
 
   // 301/302/303 按运行时人数/空景槽/几何整节点替换；304/305/11/27/199/95-97 保留模板静态参数
-  g["301"] = buildRsPromptNode(input.parts, slotExtra, scenery, input.pbypass, stripScoreTags, deps);
+  g["301"] = buildRsPromptNode(input.parts, slotExtra, scenery, stripScoreTags, deps);
   g["302"] = buildRsLoraNode(input.parts, isSharedOrZeroLora, scenery.length);
   g["303"] = buildRsPositionNode(layoutCfg, scenery);
   g["304"].inputs.preset = layoutCfg.interactionPreset;

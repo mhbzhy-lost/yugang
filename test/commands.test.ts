@@ -286,12 +286,12 @@ test("非主人 /draw：DRAW_GROUPS 白名单群放行（scrub → 执行 → �
   assert.deepEqual(denied.events, []);
 });
 
-test("bypass 剥离：splitBypass 的 stash / pstash / nstash 分别映射为 LocalDrawBypass 的 bypass / pbypass / nbypass", async () => {
+test("bypass 剥离：splitBypass 的 pos / neg 直接映射为 LocalDrawBypass（丢弃 clean 文本），空段不传", async () => {
   const seen: unknown[] = [];
   const rig = makeRig({ runLocalDraw: async (_deps, ctx) => { seen.push(ctx.bypass); return { text: "ok" }; } });
-  const result = await rig.handler(makeMsg("/draw 画一只猫", { userId: MASTER }), { clean: "/draw 画一只猫", stash: "s", pstash: "p", nstash: "n" });
+  const result = await rig.handler(makeMsg("/draw 画一只猫", { userId: MASTER }), { clean: "/draw 画一只猫", pos: "p", neg: "n" });
   assert.equal(result, "ok");
-  assert.deepEqual(seen, [{ bypass: "s", pbypass: "p", nbypass: "n" }]);
+  assert.deepEqual(seen, [{ pos: "p", neg: "n" }]);
   const payload = lastOf(rig, "cmd-draw:100");
   assert.deepEqual(payload.items, ["ok"]);
   assert.equal(payload.quote, true);
