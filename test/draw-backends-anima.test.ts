@@ -840,12 +840,12 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、定制�
   assert.equal(single.stageMap, undefined);
   const pos = String(single.graph["7"]?.inputs.text);
   const neg = String(single.graph["8"]?.inputs.text);
-  // 预置尾部（JSON 唯一事实源）：正向追加扁平色 + newest 年代锚点；负向追加 oldest、旧动画截图质感与极端胸型
+  // 预置尾部（JSON 唯一事实源）：正向追加扁平色 + newest 年代锚点；负向追加 oldest 与极端胸型
   const POS_TAIL = "masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5), new, newest";
   assert.equal(pos, `1girl, solo, beach, white bikini, ${POS_TAIL}`);
   assert.equal(
     neg,
-    "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, oldest, early, mature female, dark skin, (anime screenshot), hyper breasts, small breasts",
+    "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, oldest, early, mature female, dark skin, hyper breasts, small breasts",
   );
   assert.deepEqual(single.graph["11"]?.inputs, {
     model: ["901", 0],

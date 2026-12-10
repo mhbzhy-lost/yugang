@@ -43,7 +43,7 @@
   "8": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, oldest, early, mature female, dark skin, (anime screenshot), hyper breasts, small breasts",
+      "text": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, oldest, early, mature female, dark skin, hyper breasts, small breasts",
       "clip": [
         "2",
         0
