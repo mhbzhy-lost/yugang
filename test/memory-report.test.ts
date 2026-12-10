@@ -240,3 +240,55 @@ test("scripts/memory.ts --report CLI 子进程输出合法 JSON 且拦截冲突�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("向量覆盖率拒绝维度不匹配、非有限数或非法 version 的无效缓存条目（F-22d35a0c0eeb）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-mem-vec-invalid-"));
+  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  try {
+    const { dbPath, vectorsPath, messages } = await seedTestDb(dir, nowMs);
+    const lore1Key = memoryContentKey("lore", buildLoreEmbedText({
+      id: "l-pub", keys: ["火锅"], text: "群里固定约饭项目", kind: "word", at: nowMs - 1000, hits: 2,
+    }));
+    const card1Key = memoryContentKey("card", buildCardEmbedText({
+      id: "c-1", at: nowMs - 1000, text: "上次约火锅下雨", importance: 4, keys: ["火锅"], subjects: ["qq:1001"],
+    }));
+
+    // 场景 1：dimensions=3，lore1 向量长度只有 1（运行时会被丢弃），card1 含非数值 null
+    writeFileSync(
+      vectorsPath,
+      JSON.stringify({
+        version: 1,
+        modelId: "text-embedding-v4",
+        dimensions: 3,
+        items: {
+          [lore1Key]: [1],
+          [card1Key]: [0, null, 1],
+          "person:legacy1234567890abcdef": [1, 0, 0],
+        },
+      }),
+    );
+    const r1 = await buildMemoryReport({ fishDbPath: dbPath, vectorsPath, messages, days: 3, now: nowMs });
+    assert.equal(r1.library.vectors.loreCovered, 0, "长度不等于 dimensions 的向量不得计为 covered");
+    assert.equal(r1.library.vectors.cardCovered, 0, "含非有限数的向量不得计为 covered");
+    assert.equal(r1.library.vectors.legacyPersonKeys, 1, "遗留 person: 键仍需如实统计以便清理");
+
+    // 场景 2：非法 version（version=2）整体不认作有效覆盖
+    writeFileSync(
+      vectorsPath,
+      JSON.stringify({
+        version: 2,
+        modelId: "text-embedding-v4",
+        dimensions: 3,
+        items: {
+          [lore1Key]: [1, 0, 0],
+          [card1Key]: [0, 1, 0],
+        },
+      }),
+    );
+    const r2 = await buildMemoryReport({ fishDbPath: dbPath, vectorsPath, messages, days: 3, now: nowMs });
+    assert.equal(r2.library.vectors.loreCovered, 0);
+    assert.equal(r2.library.vectors.cardCovered, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

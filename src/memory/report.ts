@@ -231,24 +231,44 @@ function readWindowEntries(db: DatabaseSync, sinceMs: number, daySet: Set<string
 function readVectorsFile(vectorsPath: string | undefined): {
   fileExists: boolean;
   modelId?: string;
-  items: Record<string, unknown>;
+  validItems: Set<string>;
+  totalCachedItems: number;
+  legacyPersonKeys: number;
 } {
   if (!vectorsPath || !existsSync(vectorsPath)) {
-    return { fileExists: false, items: {} };
+    return { fileExists: false, validItems: new Set(), totalCachedItems: 0, legacyPersonKeys: 0 };
   }
   try {
     const parsed = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
+      version?: unknown;
       modelId?: unknown;
+      dimensions?: unknown;
       items?: unknown;
     };
-    const items = parsed?.items && typeof parsed.items === "object" ? (parsed.items as Record<string, unknown>) : {};
+    const rawItems = parsed?.items && typeof parsed.items === "object" ? (parsed.items as Record<string, unknown>) : {};
+    const rawKeys = Object.keys(rawItems);
+    const legacyPersonKeys = rawKeys.filter((k) => k.startsWith("person:")).length;
+    const validItems = new Set<string>();
+    const dims = typeof parsed?.dimensions === "number" && Number.isInteger(parsed.dimensions) && parsed.dimensions > 0
+      ? parsed.dimensions
+      : 0;
+    if (parsed?.version === 1 && dims > 0) {
+      for (const [k, v] of Object.entries(rawItems)) {
+        if (k.startsWith("person:")) continue;
+        if (Array.isArray(v) && v.length === dims && v.every((n) => typeof n === "number" && Number.isFinite(n))) {
+          validItems.add(k);
+        }
+      }
+    }
     return {
       fileExists: true,
       ...(typeof parsed?.modelId === "string" ? { modelId: parsed.modelId } : {}),
-      items,
+      validItems,
+      totalCachedItems: rawKeys.length,
+      legacyPersonKeys,
     };
   } catch {
-    return { fileExists: true, items: {} };
+    return { fileExists: true, validItems: new Set(), totalCachedItems: 0, legacyPersonKeys: 0 };
   }
 }
 
@@ -377,14 +397,12 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
   const vecFile = readVectorsFile(options.vectorsPath);
   let loreCovered = 0;
   for (const key of loreContentKeys) {
-    if (key in vecFile.items) loreCovered += 1;
+    if (vecFile.validItems.has(key)) loreCovered += 1;
   }
   let cardCovered = 0;
   for (const key of cardContentKeys) {
-    if (key in vecFile.items) cardCovered += 1;
+    if (vecFile.validItems.has(key)) cardCovered += 1;
   }
-  const vecKeys = Object.keys(vecFile.items);
-  const legacyPersonKeys = vecKeys.filter((k) => k.startsWith("person:")).length;
 
   // 3. 离线单锚点规则 + 冷却近似回放（零网络请求）
   const convMeta = new Map<number, { memoryKey: string; chatKey: string }>();
@@ -476,12 +494,12 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
       vectors: {
         fileExists: vecFile.fileExists,
         ...(vecFile.modelId ? { modelId: vecFile.modelId } : {}),
-        totalCachedItems: vecKeys.length,
+        totalCachedItems: vecFile.totalCachedItems,
         loreCovered,
         loreTotal: loreContentKeys.size,
         cardCovered,
         cardTotal: cardContentKeys.size,
-        legacyPersonKeys,
+        legacyPersonKeys: vecFile.legacyPersonKeys,
       },
     },
     replay: {
