@@ -33,7 +33,7 @@
   "7": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "masterpiece, best quality, amazing quality, absurdres, highres, {{PROMPT}}",
+      "text": "{{PROMPT}}",
       "clip": [
         "2",
         0
@@ -43,7 +43,7 @@
   "8": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "low quality, worst quality, score_1, score_2, score_3, mature female, older female, elderly female, flat chest, small breasts, huge breasts, hyper breasts, dark skin, brown skin, pubic hair, shiny skin",
+      "text": "",
       "clip": [
         "2",
         0

@@ -202,7 +202,7 @@ function roleInjectOf(request: DrawBuildRequest): string {
   return request.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(request.role.inject))) : "";
 }
 
-/** 正负向槽位渲染：沿用 JSON 原模板（节点 7 头部质量词 + `{{PROMPT}}` 与节点 8 固定负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。 */
+/** 正负向槽位渲染：沿用 JSON 原模板（节点 7 纯 `{{PROMPT}}` 与节点 8 空负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。 */
 function renderTextSlots(g: Graph, request: DrawBuildRequest, body: readonly (string | undefined)[]): void {
   const stripScoreTags = request.promptProfile?.stripScoreTags;
   g[POSITIVE_NODE_ID].inputs.text = renderPromptTemplate(String(g[POSITIVE_NODE_ID].inputs.text), body, {

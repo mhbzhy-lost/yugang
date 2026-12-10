@@ -337,11 +337,8 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
   assert.deepEqual(g["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
   assert.deepEqual(g["7"].inputs.clip, ["2", 0]);
   assert.deepEqual(g["8"].inputs.clip, ["2", 0]);
-  assert.equal(
-    String(g["7"].inputs.text),
-    `masterpiece, best quality, amazing quality, absurdres, highres, ${PROMPT_SLOT}`,
-    "正向槽位必须以质量词开头、{{PROMPT}} 在后",
-  );
+  assert.equal(String(g["7"].inputs.text), PROMPT_SLOT, "正向槽位为纯 {{PROMPT}}，无静态注入词");
+  assert.equal(String(g["8"].inputs.text), "", "负向槽位为空，无静态注入词");
   assert.deepEqual(g["10"], { class_type: "EmptySD3LatentImage", inputs: { width: 1056, height: 1408, batch_size: 1 } });
   assert.deepEqual(g["11"], {
     class_type: "KSampler",
