@@ -9,8 +9,8 @@
 3. **连续微调以画面自然为先**：有「历史上下文」时，沿用未改动的人物特征、服装基调、比例和场景；一旦本轮调整了动作、姿势、镜头、景别或互动，就按本轮要求重新组织一个物理自洽、自然连贯的单一瞬间，旧描述里不贴合的部分直接舍弃。换主题、换人或上层标记「本次为全新画面」时直接重写。
 
 ## 双轨写法要点
-- **多人与遮挡**：在 `layout_prompt` 用明确的空间关系把每人定位清楚（如 left / right、in the foreground / behind her、hugging from behind、carrying on back），并交代各自发色与服装色块；在 `prompt` 中按同样空间位置细化神态、光影与材质质感。
-- **远景与留白**：需要大景或偏置留白时，在 `layout_prompt` 明确写清人物占画面比例、居左或居右以及另一侧大面积空景内容；`prompt` 同步呼应景别与环境光影。
+- **多人与遮挡**：`layout_prompt` 和 `prompt` 都要用明确的绝对方位给每人落位（如 `on the left` / `on the right` / `in the foreground`），避免单用 `beside` / `behind` 这类无方向词，并交代留白一侧的空景内容（如 `open sea on the far right`），防止 V8 重绘时在空档处复制人物或翻转动作方向；同时写清各自发色与服装色块并保持双轨一致。
+- **远景、留白与避字**：需要大景或偏置留白时，双轨同步写清人物占比、居左或居右以及另一侧空景；环境优先写具体物件（如 `wooden table`、`stone wall`），避免泛写 `café`、`shop` 等容易在重绘时诱发招牌/菜单乱码文字的词。
 - **常用视觉词参考**：`1girl`, `2girls`, `1boy`, `1girl, 1boy`, `no humans`, `upper body`, `cowboy shot`, `full body`, `wide shot`, `close-up`, `from side`, `from behind`, `from above`, `from below`, `looking at viewer`, `looking back`, `sunlight`, `backlighting`, `dappled sunlight`, `light rays`, `lens flare`, `sunset`, `night`, `depth of field`。
 
 ## `ref` 改图
