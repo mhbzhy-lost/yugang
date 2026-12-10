@@ -1,4 +1,4 @@
-/** 显式工作流 JSON 模板槽位渲染与全仓 54 份 JSON 防漂移守卫测试。 */
+/** 显式工作流 JSON 模板槽位渲染与全仓 52 份 JSON 防漂移守卫测试。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -14,6 +14,12 @@ import {
 } from "../src/tools/draw/backends/anima-primitives.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
 import { KREA2_RAW_MODEL_FILE } from "../src/tools/draw/backends/krea2/index.ts";
+import {
+  RATIO_SIZES as ANIMA2B_V30_RATIO_SIZES,
+  validateAnima2bV30AccelInvariants,
+  validateAnima2bV30SingleStage,
+} from "../src/tools/draw/backends/anima2b-v30/index.ts";
+import type { DrawBackend, DrawBuildRequest } from "../src/tools/draw/backends/types.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const BACKENDS_DIR = join(ROOT, "src", "tools", "draw", "backends");
@@ -21,6 +27,23 @@ const BACKENDS_DIR = join(ROOT, "src", "tools", "draw", "backends");
 const SINGLE_FILES = ["single-fast.json", "single.json", "single-hd.json"] as const;
 const MULTI_FILES = ["multi-fast.json", "multi.json", "multi-hd.json"] as const;
 const ALL_SIX_FILES = [...SINGLE_FILES, ...MULTI_FILES] as const;
+
+/** 单阶段直出、不支持 fast / hd / multi 的后端（仅 1 份 single.json）：没有 Stage 2a 采样器与 FaceDetailer。 */
+const SINGLE_STAGE_BACKENDS: ReadonlySet<string> = new Set(["anima2b-v30"]);
+
+/** 按 capabilities 推导每个后端目录必须恰好存在的显式 JSON 文件集（严禁多出或缺失）。 */
+function expectedJsonFiles(backend: DrawBackend): string[] {
+  const { modes, hd } = backend.capabilities;
+  const files: string[] = ["single.json"];
+  if (modes.fast) files.push("single-fast.json");
+  if (hd) files.push("single-hd.json");
+  if (modes.multi) {
+    files.push("multi.json");
+    if (modes.fast) files.push("multi-fast.json");
+    if (hd) files.push("multi-hd.json");
+  }
+  return files.sort();
+}
 
 function findBrokenLinks(g: Graph): string[] {
   const broken: string[] = [];
@@ -112,17 +135,17 @@ test("renderNegativeTemplate：默认保留 JSON 基线追加 neg 直通词、�
   );
 });
 
-test("54 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态基线、零断链、红线与同模型跨档位防漂移", () => {
+test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确文件集、0-LoRA 静态基线、零断链、红线与同模型跨档位防漂移", () => {
   let totalJsonFiles = 0;
 
   for (const [id, backend] of DRAW_BACKENDS) {
     const dir = join(BACKENDS_DIR, id);
     const jsonFiles = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
-    const expected = [...(backend.capabilities.modes.multi ? ALL_SIX_FILES : SINGLE_FILES)].sort();
+    const expected = expectedJsonFiles(backend);
     assert.deepEqual(
       jsonFiles,
       expected,
-      `后端 ${id} JSON 文件集合不匹配（严禁残留 workflow*.json / interaction-presets.json）`,
+      `后端 ${id} JSON 文件集合不匹配（必须恰好等于 capabilities 推导集，严禁残留 workflow*.json / interaction-presets.json）`,
     );
     totalJsonFiles += jsonFiles.length;
 
@@ -133,7 +156,7 @@ test("54 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态�
       const g = loadJson(id, file);
       assert.deepEqual(findBrokenLinks(g), [], `${id}/${file} 存在断链`);
 
-      // 0-LoRA 静态基线：全部 51 份 JSON 不得含 LoRA 节点，302 全部 lora="None"
+      // 0-LoRA 静态基线：全部 52 份 JSON 不得含 LoRA 节点，302 全部 lora="None"
       for (const [nid, node] of Object.entries(g)) {
         assert.notEqual(node.class_type, "LoraLoader", `${id}/${file} 节点 ${nid} 严禁含静态 LoraLoader`);
         assert.notEqual(node.class_type, "AnimaLoRARemapTagLoader", `${id}/${file} 节点 ${nid} 严禁含静态 Remap LoRA`);
@@ -162,11 +185,12 @@ test("54 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态�
       const isHd = file.endsWith("-hd.json");
       const isFast = file.endsWith("-fast.json");
       const isMulti = file.startsWith("multi");
+      const isSingleStage = SINGLE_STAGE_BACKENDS.has(id);
       assert.equal(g["95"] !== undefined, isHd, `${id}/${file} HD 节点 95 错位`);
       assert.equal(g["96"] !== undefined, isHd, `${id}/${file} HD 节点 96 错位`);
       assert.equal(g["97"] !== undefined, isHd, `${id}/${file} HD 节点 97 错位`);
 
-      if (isFast || isMulti || id === "krea2") {
+      if (isFast || isMulti || id === "krea2" || isSingleStage) {
         assert.equal(g["213"], undefined, `${id}/${file} 不得含 FaceDetailer`);
       } else {
         assert.equal(g["213"]?.class_type, "FaceDetailer", `${id}/${file} 缺少 FaceDetailer`);
@@ -188,8 +212,8 @@ test("54 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态�
         }
       }
 
-      // 降噪红线（Stage 2a <= 0.40, Stage 2b <= 0.28）
-      if (id !== "krea2") {
+      // 降噪红线（Stage 2a <= 0.40, Stage 2b <= 0.28）；单阶段直出后端只有一次 denoise=1 的 KSampler，无 Stage 2a
+      if (id !== "krea2" && !isSingleStage) {
         const s2a = g["72"] ?? g["27"];
         assert.ok(s2a && Number(s2a.inputs.denoise) <= 0.4, `${id}/${file} Stage 2a denoise 超 0.40`);
         if (g["199"]) {
@@ -197,23 +221,24 @@ test("54 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态�
         }
       }
 
-      // 同模型跨 JSON 负向与正向前缀一致性（排除 212 FaceDetailer 与 301 分角色节点）
+      // 同模型跨 JSON 负向与正向前缀一致性（排除 212 FaceDetailer 与 301 分角色节点；单阶段直出后端只有 7 / 8 两个编码节点）
       if (id !== "krea2") {
         const negNodes = file === "single-fast.json"
-          ? [String(g["5"]?.inputs.text)]
+          ? [g["5"]?.inputs.text]
           : isMulti
-            ? [String(g["11"]?.inputs.negative_prompt), String(g["26"]?.inputs.text)]
-            : [String(g["8"]?.inputs.text), String(g["26"]?.inputs.text)];
-        for (const n of negNodes) negatives.add(n);
+            ? [g["11"]?.inputs.negative_prompt, g["26"]?.inputs.text]
+            : [g["8"]?.inputs.text, g["26"]?.inputs.text];
+        for (const n of negNodes) if (n !== undefined) negatives.add(String(n));
 
         const posNodes = file === "single-fast.json"
-          ? [String(g["4"]?.inputs.text), String(g["71"]?.inputs.text)]
+          ? [g["4"]?.inputs.text, g["71"]?.inputs.text]
           : isMulti
-            ? [String(g["11"]?.inputs.prompt), String(g["25"]?.inputs.text)]
-            : [String(g["7"]?.inputs.text), String(g["25"]?.inputs.text)];
+            ? [g["11"]?.inputs.prompt, g["25"]?.inputs.text]
+            : [g["7"]?.inputs.text, g["25"]?.inputs.text];
         for (const p of posNodes) {
-          assert.ok(p.includes(PROMPT_SLOT), `${id}/${file} 主正向节点缺少 ${PROMPT_SLOT} 槽位`);
-          positivePrefixes.add(extractPromptSlotParts(p).prefix);
+          if (p === undefined) continue;
+          assert.ok(String(p).includes(PROMPT_SLOT), `${id}/${file} 主正向节点缺少 ${PROMPT_SLOT} 槽位`);
+          positivePrefixes.add(extractPromptSlotParts(String(p)).prefix);
         }
       }
     }
@@ -224,7 +249,7 @@ test("54 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态�
     }
   }
 
-  assert.equal(totalJsonFiles, 54, `全仓显式工作流 JSON 总数必须为 54，实际 ${totalJsonFiles}`);
+  assert.equal(totalJsonFiles, 52, `全仓显式工作流 JSON 总数必须为 52，实际 ${totalJsonFiles}`);
 });
 
 test("2.9B 四后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 24 份两两一致）", () => {
@@ -241,27 +266,31 @@ test("2.9B 四后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 24 
   }
 });
 
+/** 按 capabilities 推导运行时用例：fast / hd / ref / multi 仅在后端声明支持时才纳入（宽高由调用方按 3:4 补齐）。 */
+function runtimeCases(backend: DrawBackend, refInputName: string, twoParts: readonly { text: string }[]): Omit<DrawBuildRequest, "width" | "height">[] {
+  const { modes, hd } = backend.capabilities;
+  const cases: Omit<DrawBuildRequest, "width" | "height">[] = [{ mode: "single", fast: false, hd: false, prompt: "" }];
+  if (hd) cases.push({ mode: "single", fast: false, hd: true, prompt: "beach" });
+  if (modes.fast) cases.push({ mode: "fast", fast: true, hd: false, prompt: "" });
+  if (modes.ref) {
+    cases.push({ mode: "ref", fast: false, hd: false, prompt: "red dress", refInputName });
+    if (hd) cases.push({ mode: "ref", fast: false, hd: true, prompt: "red dress", refInputName });
+    if (modes.fast) cases.push({ mode: "ref", fast: true, hd: false, prompt: "red dress", refInputName });
+  }
+  if (modes.multi) {
+    cases.push({ mode: "multi", fast: false, hd: false, prompt: "2girls", parts: twoParts });
+    if (hd) cases.push({ mode: "multi", fast: false, hd: true, prompt: "2girls", parts: twoParts });
+    if (modes.fast) cases.push({ mode: "multi", fast: true, hd: false, prompt: "2girls", parts: twoParts });
+  }
+  return cases;
+}
+
 test("全 11 后端运行时无 {{PROMPT}} / {{LAYOUT_PROMPT}} 泄漏、零断链、0-LoRA 请求零 LoRA 节点", () => {
   const refInputName = `yugang-ref-${"c".repeat(36)}.png`;
   const twoParts = [{ text: "left girl" }, { text: "right girl" }];
   for (const [id, backend] of DRAW_BACKENDS) {
     const [width, height] = backend.ratioSizes["3:4"];
-    const cases = [
-      { mode: "single" as const, fast: false, hd: false, prompt: "" },
-      { mode: "single" as const, fast: false, hd: true, prompt: "beach" },
-      { mode: "fast" as const, fast: true, hd: false, prompt: "" },
-      { mode: "ref" as const, fast: false, hd: false, prompt: "red dress", refInputName },
-      { mode: "ref" as const, fast: false, hd: true, prompt: "red dress", refInputName },
-      { mode: "ref" as const, fast: true, hd: false, prompt: "red dress", refInputName },
-      ...(backend.capabilities.modes.multi
-        ? [
-            { mode: "multi" as const, fast: false, hd: false, prompt: "2girls", parts: twoParts },
-            { mode: "multi" as const, fast: false, hd: true, prompt: "2girls", parts: twoParts },
-            { mode: "multi" as const, fast: true, hd: false, prompt: "2girls", parts: twoParts },
-          ]
-        : []),
-    ];
-    for (const req of cases) {
+    for (const req of runtimeCases(backend, refInputName, twoParts)) {
       const built = backend.buildGraph({ ...req, width, height });
       assert.deepEqual(findBrokenLinks(built.graph), [], `${id} ${req.mode}(fast=${req.fast},hd=${req.hd}) 断链`);
       for (const [nid, node] of Object.entries(built.graph)) {
@@ -276,4 +305,130 @@ test("全 11 后端运行时无 {{PROMPT}} / {{LAYOUT_PROMPT}} 泄漏、零断�
       }
     }
   }
+});
+
+test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节点、唯一 KSampler er_sde / beta / 32 步 / cfg 4 / denoise 1、~1.45 MP 且 16 对齐画布", () => {
+  const backend = DRAW_BACKENDS.get("anima2b-v30")!;
+  assert.deepEqual(backend.capabilities, {
+    modes: { single: true, fast: false, ref: true, multi: false },
+    hd: false,
+    styleModes: ["single", "ref"],
+    framing: false,
+    spacing: false,
+    layout: false,
+    placement: false,
+  });
+  assert.equal(backend.extraModelFileFields, undefined, "单阶段直出无 UltralyticsDetectorProvider，不得再声明额外模型字段");
+
+  const g = loadJson("anima2b-v30", "single.json");
+  assert.deepEqual(
+    Object.keys(g).sort((a, b) => Number(a) - Number(b)),
+    ["1", "2", "3", "7", "8", "10", "11", "14", "38", "901"],
+  );
+  assert.doesNotThrow(() => validateAnima2bV30SingleStage(g));
+  assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(g));
+  assert.deepEqual(findBrokenLinks(g), []);
+  assert.deepEqual(g["1"], { class_type: "UNETLoader", inputs: { unet_name: "oneObsessionAnima_v30.safetensors", weight_dtype: "default" } });
+  assert.deepEqual(g["2"], {
+    class_type: "CLIPLoader",
+    inputs: { clip_name: "qwen_3_06b_base.safetensors", type: "stable_diffusion", device: "default" },
+  });
+  assert.deepEqual(g["3"], { class_type: "VAELoader", inputs: { vae_name: "qwen_image_vae.safetensors" } });
+  assert.deepEqual(g["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
+  assert.deepEqual(g["7"].inputs.clip, ["2", 0]);
+  assert.deepEqual(g["8"].inputs.clip, ["2", 0]);
+  assert.ok(String(g["7"].inputs.text).startsWith(`${PROMPT_SLOT}, `), "正向槽位必须以 {{PROMPT}} 开头、预置尾部在后");
+  assert.deepEqual(g["10"], { class_type: "EmptySD3LatentImage", inputs: { width: 1056, height: 1408, batch_size: 1 } });
+  assert.deepEqual(g["11"], {
+    class_type: "KSampler",
+    inputs: {
+      model: ["901", 0],
+      positive: ["7", 0],
+      negative: ["8", 0],
+      latent_image: ["10", 0],
+      seed: 1234567,
+      steps: 32,
+      cfg: 4,
+      sampler_name: "er_sde",
+      scheduler: "beta",
+      denoise: 1,
+    },
+  });
+  assert.deepEqual(g["14"], { class_type: "VAEDecode", inputs: { samples: ["11", 0], vae: ["3", 0] } });
+  assert.deepEqual(g["38"], { class_type: "SaveImage", inputs: { images: ["14", 0], filename_prefix: "interaction/single-haystack/final" } });
+  for (const node of Object.values(g)) {
+    for (const banned of ["AnimaFirstBlockCache", "FaceDetailer", "UltralyticsDetectorProvider", "UpscaleModelLoader", "ImageUpscaleWithModel", "ImageScaleBy", "ModelSamplingAuraFlow", "HaDeSAnimaAttentionGuidance"]) {
+      assert.notEqual(node.class_type, banned, `single.json 不得含 ${banned}`);
+    }
+  }
+
+  // 画布：~1.43–1.49 MP，全部 16 的倍数，且与 JSON 预置 3:4（1056×1408）一致
+  assert.deepEqual([...ANIMA2B_V30_RATIO_SIZES["3:4"]], [1056, 1408]);
+  for (const [ratio, [w, h]] of Object.entries(ANIMA2B_V30_RATIO_SIZES)) {
+    assert.equal(w % 16, 0, `${ratio} width ${w} must be multiple of 16`);
+    assert.equal(h % 16, 0, `${ratio} height ${h} must be multiple of 16`);
+    const mp = (w * h) / 1e6;
+    assert.ok(mp >= 1.4 && mp <= 1.5, `${ratio} ${w}x${h} = ${mp.toFixed(3)} MP 超出 ~1.45 MP 画布`);
+  }
+  assert.deepEqual(ANIMA2B_V30_RATIO_SIZES["9:19.5"], [816, 1760]);
+
+  // 运行时：single / ref 均由 SINGLE_TEMPLATE 派生
+  const refInputName = `yugang-ref-${"c".repeat(36)}.png`;
+  const single = backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, solo, smile", width: 1056, height: 1408, seed: 42 });
+  assert.equal(single.outputNode, "38");
+  assert.equal(single.outputType, "output");
+  assert.equal(single.stageMap, undefined);
+  assert.doesNotThrow(() => validateAnima2bV30SingleStage(single.graph));
+  assert.deepEqual(single.graph["11"]!.inputs.model, ["901", 0]);
+  const ref = backend.buildGraph({ mode: "ref", fast: false, hd: false, prompt: "red dress", width: 1056, height: 1408, seed: 42, refInputName });
+  assert.equal(ref.outputNode, "9");
+  assert.equal(ref.outputType, "temp");
+  assert.doesNotThrow(() => validateAnima2bV30SingleStage(ref.graph));
+  assert.deepEqual(ref.graph["19"], { class_type: "LoadImage", inputs: { image: refInputName } });
+  assert.deepEqual(ref.graph["20"], { class_type: "VAEEncode", inputs: { pixels: ["19", 0], vae: ["3", 0] } });
+  assert.equal(ref.graph["10"], undefined);
+  assert.equal(ref.graph["38"], undefined);
+  assert.deepEqual(ref.graph["11"]!.inputs.latent_image, ["20", 0]);
+  assert.equal(ref.graph["11"]!.inputs.denoise, 0.45);
+});
+
+test("anima2b-v30 单阶段直出守卫（反向）：fast / hd / multi 明确 throw；残留 902 / Stage 2a / FaceDetailer / HD / 第二个 KSampler 即契约失败", () => {
+  const backend = DRAW_BACKENDS.get("anima2b-v30")!;
+  const base = { prompt: "1girl, solo, smile", width: 1056, height: 1408 } as const;
+  const refInputName = `yugang-ref-${"c".repeat(36)}.png`;
+  assert.throws(() => backend.buildGraph({ ...base, mode: "fast", fast: true, hd: false }), /unsupported draw mode: fast/);
+  assert.throws(() => backend.buildGraph({ ...base, mode: "single", fast: true, hd: false }), /unsupported draw option: fast/);
+  assert.throws(() => backend.buildGraph({ ...base, mode: "ref", fast: true, hd: false, refInputName }), /unsupported draw option: fast/);
+  assert.throws(() => backend.buildGraph({ ...base, mode: "single", fast: false, hd: true }), /unsupported draw option: hd/);
+  assert.throws(() => backend.buildGraph({ ...base, mode: "ref", fast: false, hd: true, refInputName }), /unsupported draw option: hd/);
+  assert.throws(() => backend.buildGraph({ ...base, mode: "multi", fast: false, hd: false }), /unsupported draw mode: multi/);
+
+  // 单阶段契约：注入任一被禁节点 / 类型或第二个 KSampler 必须被纯函数校验拦下
+  const clean = loadJson("anima2b-v30", "single.json");
+  for (const id of ["902", "12", "21", "22", "23", "24", "25", "26", "27", "28", "95", "96", "97", "210", "211", "212", "213"]) {
+    const drifted = structuredClone(clean);
+    drifted[id] = { class_type: "PreviewImage", inputs: { images: ["14", 0] } };
+    assert.throws(() => validateAnima2bV30SingleStage(drifted), new RegExp(`node ${id} must be removed`), `节点 ${id} 残留必须被拦`);
+  }
+  for (const [cls, inputs] of [
+    ["AnimaFirstBlockCache", { model: ["901", 0] }],
+    ["FaceDetailer", { model: ["901", 0] }],
+    ["UltralyticsDetectorProvider", { model_name: "bbox/face_yolov8m.pt" }],
+    ["UpscaleModelLoader", { model_name: "4x-AnimeSharp.safetensors" }],
+    ["ImageUpscaleWithModel", { upscale_model: ["95", 0], image: ["14", 0] }],
+    ["ImageScaleBy", { image: ["14", 0], upscale_method: "lanczos", scale_by: 1.5 }],
+  ] as const) {
+    const drifted = structuredClone(clean);
+    drifted["999"] = { class_type: cls, inputs };
+    assert.throws(() => validateAnima2bV30SingleStage(drifted), new RegExp(`999 ${cls} must be removed`), `${cls} 残留必须被拦`);
+  }
+  const secondSampler = structuredClone(clean);
+  secondSampler["72"] = { class_type: "KSampler", inputs: { ...clean["11"]!.inputs, denoise: 0.4 } };
+  assert.throws(() => validateAnima2bV30SingleStage(secondSampler), /exactly one KSampler/);
+  const fb = structuredClone(clean);
+  fb["902"] = { class_type: "AnimaFirstBlockCache", inputs: { model: ["901", 0] } };
+  assert.throws(() => validateAnima2bV30AccelInvariants(fb), /AnimaFirstBlockCache must be removed/);
+  const bypass = structuredClone(clean);
+  bypass["11"]!.inputs.model = ["1", 0];
+  assert.throws(() => validateAnima2bV30AccelInvariants(bypass), /bypasses PatchSageAttention/);
 });

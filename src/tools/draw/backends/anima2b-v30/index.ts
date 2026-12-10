@@ -1,20 +1,19 @@
 /**
  * oneObsessionAnima_v30（Anima 2B v3.0）独立后端（anima2b-v30）。
  *
- * 「全显式 3 份 WYSIWYG JSON + 极薄动态注入器」：
- * - `single-fast.json`：fast 与 ref 基线（含 901 PatchSageAttention + 902 AnimaFirstBlockCache fast 均衡档，无 shift/HaDeS/FaceDetailer/HD）；
- * - `single.json`：single 标准档（含 901 + 静态条件式 FaceDetailer 210–213，无 902/HD）；
- * - `single-hd.json`：single 高清档（同 single.json + 静态 95–97 纯像素 1.5× 超分，累计 2.25×）。
+ * 「单份显式 WYSIWYG 0-LoRA JSON + 极薄动态注入器」：`single.json` 是唯一模板，为纯单阶段直出结构
+ * （1 UNETLoader → 901 PatchSageAttention → 11 KSampler（er_sde / beta / 32 步 / cfg 4）→ 14 VAEDecode → 38 SaveImage，
+ * ~1.45 MP 画布）；`single` 与 `ref` 均由同一模板派生，不支持 fast / hd / multi，
+ * 不挂 902 AnimaFirstBlockCache、Stage 2a 放大精修、FaceDetailer 与 HD 节点，也禁 ModelSamplingAuraFlow / HaDeS。
  *
- * 静态采样参数、加速节点与默认正负向槽位均以 JSON 为唯一事实源；本文件仅填充运行时变量（prompt/seed/尺寸/LoRA/ref/FaceDetailer 面积上限），
- * 严禁 import 其它后端目录，不支持 multi。
+ * 静态采样参数、加速节点与默认正负向槽位均以 JSON 为唯一事实源；本文件仅填充运行时变量（prompt / seed / 尺寸 / LoRA / ref / pos / neg 直通词），
+ * 严禁 import 其它后端目录。
  */
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Graph, Link } from "../../engine.ts";
 import {
   assertValidAnimaLora,
-  calcRemoteFaceMaxArea,
   createAnimaLoraNode,
   escapeInjected,
   insertRoleAfterSubjectCount,
@@ -26,77 +25,102 @@ import {
   renderPromptTemplate,
   stripRoleSubjectTags,
 } from "../anima-primitives.ts";
-import type {
-  DrawBackend,
-  DrawBuildRequest,
-  DrawBuiltGraph,
-  DrawLoraRef,
-  DrawPromptProfile,
-  DrawRatio,
-  DrawRoleInput,
-} from "../types.ts";
+import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../types.ts";
 
 export interface Templates {
-  readonly singleFast: Graph;
   readonly single: Graph;
-  readonly singleHd: Graph;
 }
 
-const SINGLE_FAST_TEMPLATE = JSON.parse(readFileSync(new URL("./single-fast.json", import.meta.url)).toString("utf8")) as Graph;
 const SINGLE_TEMPLATE = JSON.parse(readFileSync(new URL("./single.json", import.meta.url)).toString("utf8")) as Graph;
-const SINGLE_HD_TEMPLATE = JSON.parse(readFileSync(new URL("./single-hd.json", import.meta.url)).toString("utf8")) as Graph;
 
-const SINGLE_FAST_CONTRACT: ReadonlyArray<readonly [string, string]> = [
-  ["1", "UNETLoader"], ["901", "PatchSageAttention"], ["902", "AnimaFirstBlockCache"],
-  ["4", "CLIPTextEncode"], ["5", "CLIPTextEncode"], ["6", "EmptySD3LatentImage"],
-  ["7", "KSampler"], ["9", "PreviewImage"],
-  ["71", "CLIPTextEncode"], ["72", "KSampler"], ["91", "ImageUpscaleWithModel"], ["92", "ImageScaleBy"],
-];
-
+/** 唯一模板的结构契约：单阶段直出关键节点在场且类型正确（无 902 / Stage 2a / FaceDetailer / HD 节点）。 */
 const SINGLE_CONTRACT: ReadonlyArray<readonly [string, string]> = [
-  ["1", "UNETLoader"], ["901", "PatchSageAttention"],
+  ["1", "UNETLoader"], ["2", "CLIPLoader"], ["3", "VAELoader"], ["901", "PatchSageAttention"],
   ["7", "CLIPTextEncode"], ["8", "CLIPTextEncode"], ["10", "EmptySD3LatentImage"],
-  ["11", "KSampler"], ["22", "ImageUpscaleWithModel"], ["23", "ImageScaleBy"],
-  ["25", "CLIPTextEncode"], ["26", "CLIPTextEncode"], ["27", "KSampler"],
-  ["210", "UltralyticsDetectorProvider"], ["211", "SEGSRangeFilterDetailerHookProvider"],
-  ["212", "CLIPTextEncode"], ["213", "FaceDetailer"], ["38", "SaveImage"],
+  ["11", "KSampler"], ["14", "VAEDecode"], ["38", "SaveImage"],
 ];
 
-const SINGLE_HD_CONTRACT: ReadonlyArray<readonly [string, string]> = [
-  ...SINGLE_CONTRACT,
-  ["95", "UpscaleModelLoader"], ["96", "ImageUpscaleWithModel"], ["97", "ImageScaleBy"],
-];
+/** 单阶段直出红线：这些节点一旦出现即视为管线漂移（902 FBCache、12 初始存图、21–28 Stage 2a、95–97 HD、210–213 FaceDetailer）。 */
+const SINGLE_STAGE_BANNED_NODES: readonly string[] = ["902", "12", "21", "22", "23", "24", "25", "26", "27", "28", "95", "96", "97", "210", "211", "212", "213"];
+const SINGLE_STAGE_BANNED_CLASS_TYPES: ReadonlySet<string> = new Set([
+  "AnimaFirstBlockCache",
+  "FaceDetailer",
+  "UltralyticsDetectorProvider",
+  "UpscaleModelLoader",
+  "ImageUpscaleWithModel",
+  "ImageScaleBy",
+]);
 
 const UNET_NODE_ID = "1";
+const CLIP_NODE_ID = "2";
+const VAE_NODE_ID = "3";
+const POSITIVE_NODE_ID = "7";
+const NEGATIVE_NODE_ID = "8";
 const SAGE_ATTENTION_NODE_ID = "901";
-const FIRST_BLOCK_CACHE_NODE_ID = "902";
-const FAST_FBCACHE_PROFILE = { residual_diff_threshold: 0.1, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 } as const;
-const STAGE2A_CUMULATIVE_SCALE = 1.5;
-const DETAILER_CROP_FACTOR = 2.0;
-const DETAILER_MAX_FACE_RATIO = 0.04;
+const STYLE_LORA_NODE_ID = "88";
+const ROLE_LORA_NODE_ID = "93";
+const EMPTY_LATENT_NODE_ID = "10";
+const K_SAMPLER_NODE_ID = "11";
+const VAE_DECODE_NODE_ID = "14";
+const SAVE_IMAGE_NODE_ID = "38";
+const REF_LOAD_IMAGE_NODE_ID = "19";
+const REF_VAE_ENCODE_NODE_ID = "20";
+const REF_PREVIEW_NODE_ID = "9";
+const DEFAULT_REF_STRENGTH = 0.45;
+const REF_INPUT_NAME_RE = /^yugang-ref-[a-f0-9-]{36}\.png$/;
 
-/** 纯函数结构契约校验：3 份显式 JSON 关键节点、底模名与 0-LoRA 基线在启动时强校验。 */
+function findBrokenLinks(g: Graph): string[] {
+  const broken: string[] = [];
+  for (const [id, node] of Object.entries(g)) {
+    for (const [key, value] of Object.entries(node.inputs)) {
+      if (Array.isArray(value) && typeof value[0] === "string" && g[value[0]] === undefined) {
+        broken.push(`${id}.${key} -> ${value[0]}`);
+      }
+    }
+  }
+  return broken;
+}
+
+/** 纯函数结构契约校验：唯一模板 single.json 的关键节点、底模名、单阶段直出与 0-LoRA 基线在启动时强校验。 */
 export function validateTemplates(
-  templates: Templates = { singleFast: SINGLE_FAST_TEMPLATE, single: SINGLE_TEMPLATE, singleHd: SINGLE_HD_TEMPLATE },
+  templates: Templates = { single: SINGLE_TEMPLATE },
   expectedUnet = "oneObsessionAnima_v30.safetensors",
 ): void {
-  const checks: ReadonlyArray<readonly [string, Graph, ReadonlyArray<readonly [string, string]>]> = [
-    ["single-fast", templates.singleFast, SINGLE_FAST_CONTRACT],
-    ["single", templates.single, SINGLE_CONTRACT],
-    ["single-hd", templates.singleHd, SINGLE_HD_CONTRACT],
-  ];
-  for (const [name, g, contract] of checks) {
-    for (const [id, cls] of contract) {
-      if (g[id]?.class_type !== cls) throw new Error(`draw ${name} workflow contract mismatch: node ${id} != ${cls}`);
+  const g = templates.single;
+  for (const [id, cls] of SINGLE_CONTRACT) {
+    if (g[id]?.class_type !== cls) throw new Error(`draw single workflow contract mismatch: node ${id} != ${cls}`);
+  }
+  if (g[UNET_NODE_ID]?.inputs.unet_name !== expectedUnet) {
+    throw new Error("draw single workflow contract mismatch: unet");
+  }
+  validateAnima2bV30SingleStage(g);
+  const broken = findBrokenLinks(g);
+  if (broken.length > 0) {
+    throw new Error(`draw single workflow contract mismatch: broken links ${broken.join(", ")}`);
+  }
+  validateAnima2bV30AccelInvariants(g);
+}
+
+/** 单阶段直出契约纯函数自检：模板与运行时图均不得出现 902 FBCache / 初始存图 / Stage 2a 放大精修 / FaceDetailer / HD 节点，且有且仅有一次 KSampler。 */
+export function validateAnima2bV30SingleStage(graph: Graph): void {
+  for (const id of SINGLE_STAGE_BANNED_NODES) {
+    if (graph[id] !== undefined) {
+      throw new Error(`draw anima2b-v30 contract mismatch: node ${id} must be removed (single-stage pipeline)`);
     }
-    if (g["1"]?.inputs.unet_name !== expectedUnet) {
-      throw new Error(`draw ${name} workflow contract mismatch: unet`);
+  }
+  const samplers: string[] = [];
+  for (const [id, node] of Object.entries(graph)) {
+    if (SINGLE_STAGE_BANNED_CLASS_TYPES.has(node.class_type)) {
+      throw new Error(`draw anima2b-v30 contract mismatch: node ${id} ${node.class_type} must be removed (single-stage pipeline)`);
     }
-    validateAnima2bV30AccelInvariants(g);
+    if (node.class_type === "KSampler") samplers.push(id);
+  }
+  if (samplers.length !== 1 || samplers[0] !== K_SAMPLER_NODE_ID) {
+    throw new Error(`draw anima2b-v30 contract mismatch: exactly one KSampler (${K_SAMPLER_NODE_ID}) expected, got [${samplers.join(", ")}]`);
   }
 }
 
-/** 加速 / 结构契约纯函数自检：禁 ModelSamplingAuraFlow / HaDeS、恒 BF16、901 唯一消费 UNET、902 参数锁死。 */
+/** 加速 / 结构契约纯函数自检：禁 ModelSamplingAuraFlow / HaDeS / AnimaFirstBlockCache、恒 BF16、901 唯一消费 UNET。 */
 export function validateAnima2bV30AccelInvariants(graph: Graph): void {
   const unetIds: string[] = [];
   for (const [id, node] of Object.entries(graph)) {
@@ -105,6 +129,9 @@ export function validateAnima2bV30AccelInvariants(graph: Graph): void {
     }
     if (node.class_type === "HaDeSAnimaAttentionGuidance") {
       throw new Error(`draw anima2b-v30 contract mismatch: node ${id} HaDeSAnimaAttentionGuidance must be removed`);
+    }
+    if (node.class_type === "AnimaFirstBlockCache") {
+      throw new Error(`draw anima2b-v30 contract mismatch: node ${id} AnimaFirstBlockCache must be removed (single-stage pipeline, no 902)`);
     }
     if (node.class_type === "UNETLoader") {
       if (node.inputs.weight_dtype !== "default") {
@@ -129,205 +156,118 @@ export function validateAnima2bV30AccelInvariants(graph: Graph): void {
       }
     }
   }
-  const cache = graph[FIRST_BLOCK_CACHE_NODE_ID];
-  if (!cache) return;
-  if (
-    cache.class_type !== "AnimaFirstBlockCache"
-    || !Array.isArray(cache.inputs.model)
-    || cache.inputs.model[0] !== SAGE_ATTENTION_NODE_ID
-  ) {
-    throw new Error(`draw anima2b-v30 contract mismatch: node ${FIRST_BLOCK_CACHE_NODE_ID} must follow PatchSageAttention`);
-  }
-  if (!(Object.entries(FAST_FBCACHE_PROFILE) as [string, number][]).every(([key, value]) => cache.inputs[key] === value)) {
-    throw new Error(`draw anima2b-v30 contract mismatch: node ${FIRST_BLOCK_CACHE_NODE_ID} params locked`);
-  }
 }
 
 validateTemplates();
 
+/** ~1.43–1.49 MP 画布，全部为 16 的倍数（单阶段直出，无放大精修）。 */
 export const RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>> = {
-  "1:1": [1056, 1056],
-  "3:4": [912, 1216],
-  "4:3": [1216, 912],
-  "2:3": [832, 1248],
-  "3:2": [1248, 832],
-  "9:16": [720, 1280],
-  "16:9": [1280, 720],
-  "9:19.5": [672, 1456],
+  "1:1": [1216, 1216],
+  "3:4": [1056, 1408],
+  "4:3": [1408, 1056],
+  "2:3": [992, 1488],
+  "3:2": [1488, 992],
+  "9:16": [896, 1600],
+  "16:9": [1600, 896],
+  "9:19.5": [816, 1760],
 };
 
-function remoteFaceMaxArea(width: number, height: number): number {
-  return calcRemoteFaceMaxArea(width, height, DETAILER_CROP_FACTOR, DETAILER_MAX_FACE_RATIO);
+/** 共用注入：克隆唯一模板、覆盖底模名、挂 style → role LoRA 链（紧随 901 之后，同时供 KSampler 与正负向 CLIP 编码消费）。 */
+function cloneTemplateWithLoras(request: DrawBuildRequest, modelFile: string): Graph {
+  const g = structuredClone(SINGLE_TEMPLATE);
+  if (modelFile) g[UNET_NODE_ID].inputs.unet_name = modelFile;
+
+  let modelOut: Link = [SAGE_ATTENTION_NODE_ID, 0];
+  let clipOut: Link = [CLIP_NODE_ID, 0];
+  if (request.style) {
+    assertValidAnimaLora(request.style.file, request.style.weight, "invalid single style");
+    g[STYLE_LORA_NODE_ID] = createAnimaLoraNode(modelOut, clipOut, request.style.file, request.style.weight, "native");
+    modelOut = [STYLE_LORA_NODE_ID, 0];
+    clipOut = [STYLE_LORA_NODE_ID, 1];
+  }
+  const roleLora = request.role?.lora;
+  if (roleLora) {
+    assertValidAnimaLora(roleLora.file, roleLora.weight, "invalid single role");
+    g[ROLE_LORA_NODE_ID] = createAnimaLoraNode(modelOut, clipOut, roleLora.file, roleLora.weight, "native");
+    modelOut = [ROLE_LORA_NODE_ID, 0];
+    clipOut = [ROLE_LORA_NODE_ID, 1];
+  }
+  g[K_SAMPLER_NODE_ID].inputs.model = modelOut;
+  g[POSITIVE_NODE_ID].inputs.clip = clipOut;
+  g[NEGATIVE_NODE_ID].inputs.clip = clipOut;
+  return g;
 }
 
-function appendRefHd(g: Graph): void {
-  const image = g["9"].inputs.images;
-  g["95"] = { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } };
-  g["96"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["95", 0], image } };
-  g["97"] = { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 } };
-  g["9"].inputs.images = ["97", 0];
+function roleInjectOf(request: DrawBuildRequest): string {
+  return request.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(request.role.inject))) : "";
 }
 
-interface DirectBuildInput {
-  readonly hd?: boolean;
-  readonly fast: boolean;
-  readonly prompt: string;
-  readonly pos?: string;
-  readonly neg?: string;
-  readonly style?: DrawLoraRef;
-  readonly width: number;
-  readonly height: number;
-  readonly cfg?: number;
-  readonly seed?: number;
-  readonly role?: DrawRoleInput;
-  readonly ref?: { readonly strength: number; readonly inputName?: string };
-  readonly modelFile?: string;
-  readonly promptProfile?: DrawPromptProfile;
-}
-
-/** fast 与 ref 注入器：克隆 single-fast.json；ref 非 fast 时移除 902 并回连 901，可选挂 HD 尾节点。 */
-function buildDirectGraph(args: DirectBuildInput): Graph {
-  const graph = structuredClone(SINGLE_FAST_TEMPLATE);
-  if (args.modelFile) graph["1"].inputs.unet_name = args.modelFile;
-
-  let modelOut: Link = [FIRST_BLOCK_CACHE_NODE_ID, 0];
-  if (!args.fast) {
-    delete graph[FIRST_BLOCK_CACHE_NODE_ID];
-    modelOut = [SAGE_ATTENTION_NODE_ID, 0];
-  }
-
-  let clipOut: Link = ["2", 0];
-  if (args.style) {
-    assertValidAnimaLora(args.style.file, args.style.weight, "invalid draw style lora");
-    graph["88"] = createAnimaLoraNode(modelOut, clipOut, args.style.file, args.style.weight, "native");
-    modelOut = ["88", 0];
-    clipOut = ["88", 1];
-  }
-  if (args.role?.lora) {
-    assertValidAnimaLora(args.role.lora.file, args.role.lora.weight, "invalid draw role lora");
-    graph["93"] = createAnimaLoraNode(modelOut, clipOut, args.role.lora.file, args.role.lora.weight, "native");
-    modelOut = ["93", 0];
-    clipOut = ["93", 1];
-  }
-  graph["7"].inputs.model = modelOut;
-  graph["72"].inputs.model = modelOut;
-  for (const id of ["4", "5", "71"]) graph[id].inputs.clip = clipOut;
-
-  graph["7"].inputs.seed = args.seed ?? randomBytes(4).readUInt32BE();
-  graph["72"].inputs.seed = randomBytes(4).readUInt32BE();
-  if (args.cfg !== undefined) graph["7"].inputs.cfg = args.cfg;
-  graph["6"].inputs.width = args.width;
-  graph["6"].inputs.height = args.height;
-
-  const stripScoreTags = args.promptProfile?.stripScoreTags;
-  const inject = args.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(args.role.inject))) : "";
-  const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags });
-  const directBody = isMultiSubjectPrompt(promptText)
-    ? insertRoleAfterSubjectCount(promptText, inject)
-    : joinPromptSegments([promptText, inject]);
-  const tplOpts = {
+/** 正负向槽位渲染：沿用 JSON 原模板（节点 7 `{{PROMPT}}, …` 与节点 8 固定负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。 */
+function renderTextSlots(g: Graph, request: DrawBuildRequest, body: readonly (string | undefined)[]): void {
+  const stripScoreTags = request.promptProfile?.stripScoreTags;
+  g[POSITIVE_NODE_ID].inputs.text = renderPromptTemplate(String(g[POSITIVE_NODE_ID].inputs.text), body, {
     stripScoreTags,
-    prefixOverride: args.promptProfile?.qualityPrefix,
-    suffixOverride: args.promptProfile?.styleSuffix,
-    afterSuffix: [args.pos],
-  };
-  graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [directBody], tplOpts);
-  graph["71"].inputs.text = renderPromptTemplate(String(graph["71"].inputs.text), [directBody], tplOpts);
-  graph["5"].inputs.text = renderNegativeTemplate(String(graph["5"].inputs.text), {
-    overrideBase: args.promptProfile?.negativeBaseline,
-    neg: args.neg,
+    prefixOverride: request.promptProfile?.qualityPrefix,
+    suffixOverride: request.promptProfile?.styleSuffix,
+    afterSuffix: [request.pos],
+  });
+  g[NEGATIVE_NODE_ID].inputs.text = renderNegativeTemplate(String(g[NEGATIVE_NODE_ID].inputs.text), {
+    overrideBase: request.promptProfile?.negativeBaseline,
+    neg: request.neg,
     stripScoreTags,
   });
-
-  if (args.ref) {
-    const inputName = args.ref.inputName;
-    if (!inputName || !/^yugang-ref-[a-f0-9-]{36}\.png$/.test(inputName)) throw new Error("invalid draw input name");
-    graph["19"] = { class_type: "LoadImage", inputs: { image: inputName } };
-    graph["20"] = { class_type: "VAEEncode", inputs: { pixels: ["19", 0], vae: ["3", 0] } };
-    graph["7"].inputs.latent_image = ["20", 0];
-    graph["7"].inputs.denoise = args.ref.strength;
-    delete graph["6"];
-    if (!args.fast && args.hd === true) appendRefHd(graph);
-  }
-  return graph;
 }
 
-/** single / single-hd 注入器：直接克隆 single.json 或 single-hd.json，只填动态变量与可选 LoRA。 */
+function nextSeed(request: DrawBuildRequest): number {
+  return request.seed ?? randomBytes(4).readUInt32BE(0);
+}
+
+/** single 注入器：直接克隆 single.json，只填动态变量与可选 LoRA；无人数词时按原规则补 `1girl, solo`。 */
 function buildSingleGraph(request: DrawBuildRequest, modelFile: string): Graph {
   if (!Number.isInteger(request.width) || !Number.isInteger(request.height) || request.width % 8 !== 0 || request.height % 8 !== 0) {
     throw new Error("invalid single canvas");
   }
-  if (request.style !== undefined) assertValidAnimaLora(request.style.file, request.style.weight, "invalid single style");
-  const roleLora = request.role?.lora;
-  if (roleLora !== undefined) assertValidAnimaLora(roleLora.file, roleLora.weight, "invalid single role");
-
-  const g = structuredClone(request.hd === true ? SINGLE_HD_TEMPLATE : SINGLE_TEMPLATE);
-  if (modelFile) g["1"].inputs.unet_name = modelFile;
-
-  let modelOut: Link = [SAGE_ATTENTION_NODE_ID, 0];
-  let clipOut: Link = ["2", 0];
-  if (request.style) {
-    g["88"] = createAnimaLoraNode(modelOut, clipOut, request.style.file, request.style.weight, "native");
-    modelOut = ["88", 0];
-    clipOut = ["88", 1];
-  }
-  if (roleLora) {
-    g["4"] = createAnimaLoraNode(modelOut, clipOut, roleLora.file, roleLora.weight, "native");
-    modelOut = ["4", 0];
-    clipOut = ["4", 1];
-  }
-  g["11"].inputs.model = modelOut;
-  g["27"].inputs.model = modelOut;
-  g["213"].inputs.model = modelOut;
-  for (const id of ["7", "8", "25", "26", "212"]) g[id].inputs.clip = clipOut;
-  g["213"].inputs.clip = clipOut;
+  const g = cloneTemplateWithLoras(request, modelFile);
 
   const stripScoreTags = request.promptProfile?.stripScoreTags;
   const hasSubjectCount = /\b(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys)|no\s+humans)\b/i.test(request.prompt);
   const commonPrompt = hasSubjectCount ? request.prompt : `1girl, solo, ${request.prompt}`;
   const multiSubject = isMultiSubjectPrompt(commonPrompt);
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags });
-  const roleInject = request.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(request.role.inject))) : "";
+  const roleInject = roleInjectOf(request);
   const body = multiSubject
     ? [insertRoleAfterSubjectCount(normCommon, roleInject)]
     : [normCommon, roleInject];
+  renderTextSlots(g, request, body);
 
-  const tplOpts = {
-    stripScoreTags,
-    prefixOverride: request.promptProfile?.qualityPrefix,
-    suffixOverride: request.promptProfile?.styleSuffix,
-    afterSuffix: [request.pos],
-  };
-  const positive = renderPromptTemplate(String(g["7"].inputs.text), body, tplOpts);
-  const negative = renderNegativeTemplate(String(g["8"].inputs.text), {
-    overrideBase: request.promptProfile?.negativeBaseline,
-    neg: request.neg,
-    stripScoreTags,
-  });
+  g[EMPTY_LATENT_NODE_ID].inputs.width = request.width;
+  g[EMPTY_LATENT_NODE_ID].inputs.height = request.height;
+  g[K_SAMPLER_NODE_ID].inputs.seed = nextSeed(request);
+  return g;
+}
 
-  g["7"].inputs.text = positive;
-  g["25"].inputs.text = positive;
-  g["8"].inputs.text = negative;
-  g["26"].inputs.text = negative;
-  g["10"].inputs.width = request.width;
-  g["10"].inputs.height = request.height;
-  g["11"].inputs.seed = request.seed ?? randomBytes(4).readUInt32BE(0);
-  g["27"].inputs.seed = randomBytes(4).readUInt32BE(0);
-  g["213"].inputs.seed = randomBytes(4).readUInt32BE(0);
+/** ref 注入器：同源于 single.json，把空 latent 换成参考图 VAEEncode 并按 refStrength 降噪，输出改为 temp PreviewImage；不自动补 `1girl, solo`。 */
+function buildRefGraph(request: DrawBuildRequest, modelFile: string): Graph {
+  const inputName = request.refInputName;
+  if (!inputName || !REF_INPUT_NAME_RE.test(inputName)) throw new Error("invalid draw input name");
+  const g = cloneTemplateWithLoras(request, modelFile);
 
-  const stage2aW = Math.round(request.width * STAGE2A_CUMULATIVE_SCALE);
-  const stage2aH = Math.round(request.height * STAGE2A_CUMULATIVE_SCALE);
-  g["211"].inputs.max_value = remoteFaceMaxArea(stage2aW, stage2aH);
-  g["212"].inputs.text = renderPromptTemplate(
-    String(g["212"].inputs.text),
-    [multiSubject ? undefined : roleInject],
-    {
-      stripScoreTags,
-      prefixOverride: request.promptProfile?.qualityPrefix !== undefined
-        ? joinPromptSegments([request.promptProfile.qualityPrefix, "detailed eyes, detailed face"])
-        : undefined,
-    },
-  );
+  const stripScoreTags = request.promptProfile?.stripScoreTags;
+  const promptText = normalizeAnimaPrompt(request.prompt, { stripScoreTags });
+  const roleInject = roleInjectOf(request);
+  const body = isMultiSubjectPrompt(promptText)
+    ? [insertRoleAfterSubjectCount(promptText, roleInject)]
+    : [joinPromptSegments([promptText, roleInject])];
+  renderTextSlots(g, request, body);
+
+  g[REF_LOAD_IMAGE_NODE_ID] = { class_type: "LoadImage", inputs: { image: inputName } };
+  g[REF_VAE_ENCODE_NODE_ID] = { class_type: "VAEEncode", inputs: { pixels: [REF_LOAD_IMAGE_NODE_ID, 0], vae: [VAE_NODE_ID, 0] } };
+  delete g[EMPTY_LATENT_NODE_ID];
+  g[K_SAMPLER_NODE_ID].inputs.latent_image = [REF_VAE_ENCODE_NODE_ID, 0];
+  g[K_SAMPLER_NODE_ID].inputs.denoise = request.refStrength ?? DEFAULT_REF_STRENGTH;
+  g[K_SAMPLER_NODE_ID].inputs.seed = nextSeed(request);
+  delete g[SAVE_IMAGE_NODE_ID];
+  g[REF_PREVIEW_NODE_ID] = { class_type: "PreviewImage", inputs: { images: [VAE_DECODE_NODE_ID, 0] } };
   return g;
 }
 
@@ -338,36 +278,30 @@ export const anima2bV30Backend: DrawBackend = {
   defaultModelFile: "oneObsessionAnima_v30.safetensors",
   ratioSizes: RATIO_SIZES,
   capabilities: {
-    modes: { single: true, fast: true, ref: true, multi: false },
-    hd: true,
-    styleModes: ["single", "fast", "ref"],
+    modes: { single: true, fast: false, ref: true, multi: false },
+    hd: false,
+    styleModes: ["single", "ref"],
     framing: false,
     spacing: false,
     layout: false,
     placement: false,
   },
-  extraModelFileFields: {
-    UltralyticsDetectorProvider: ["model_name"],
-  },
   validateStartup(): void {
     validateTemplates();
     const refInputName = `yugang-ref-${"0".repeat(36)}.png`;
-    const base = { prompt: "1girl, solo, smile", width: 912, height: 1216, hd: false } as const;
+    const [width, height] = RATIO_SIZES["3:4"];
+    const base = { prompt: "1girl, solo, smile", width, height, fast: false, hd: false } as const;
     const cases: readonly DrawBuildRequest[] = [
-      { ...base, mode: "single", fast: false },
-      { ...base, mode: "single", fast: false, hd: true },
-      { ...base, mode: "fast", fast: true },
-      { ...base, mode: "ref", fast: false, refInputName },
-      { ...base, mode: "ref", fast: false, hd: true, refInputName },
-      { ...base, mode: "ref", fast: true, refInputName },
+      { ...base, mode: "single" },
+      { ...base, mode: "ref", refInputName },
     ];
     for (const request of cases) {
       const graph = anima2bV30Backend.buildGraph(request).graph;
       validateAnima2bV30AccelInvariants(graph);
-      if ((graph[FIRST_BLOCK_CACHE_NODE_ID] !== undefined) !== (request.fast === true)) {
-        throw new Error(
-          `draw anima2b-v30 contract mismatch: AnimaFirstBlockCache must be fast-only (mode ${request.mode}, fast ${request.fast})`,
-        );
+      validateAnima2bV30SingleStage(graph);
+      const broken = findBrokenLinks(graph);
+      if (broken.length > 0) {
+        throw new Error(`draw anima2b-v30 contract mismatch: broken links ${broken.join(", ")}`);
       }
       if (graph[UNET_NODE_ID]?.inputs.unet_name !== anima2bV30Backend.defaultModelFile) {
         throw new Error("draw anima2b-v30 contract mismatch: unet");
@@ -375,75 +309,30 @@ export const anima2bV30Backend: DrawBackend = {
     }
   },
   buildGraph(request: DrawBuildRequest): DrawBuiltGraph {
+    // 单阶段直出：fast / hd / multi 没有对应管线，不做隐式降级，直接明确拒绝
+    if (request.mode === "multi") throw new Error("unsupported draw mode: multi");
+    if (request.mode === "fast") throw new Error("unsupported draw mode: fast");
+    if (request.fast === true) throw new Error("unsupported draw option: fast");
+    if (request.hd === true) throw new Error("unsupported draw option: hd");
     const modelFile = request.modelFile ?? anima2bV30Backend.defaultModelFile;
     if (request.mode === "single") {
       return {
         graph: buildSingleGraph(request, modelFile),
-        outputNode: "38",
+        outputNode: SAVE_IMAGE_NODE_ID,
         outputType: "output",
-        deadline: 1_500_000,
-        workingVariant: "draw_interaction",
+        deadline: 480_000,
+        workingVariant: "draw",
         stageNodes: undefined,
-        stageMap: {
-          sketch: ["14", "22"],
-          refine: ["22", "27"],
-          detail: request.hd ? ["213", "96"] : ["213"],
-        },
-      };
-    }
-    if (request.mode === "multi") throw new Error("unsupported draw mode: multi");
-    if (request.mode === "fast") {
-      return {
-        graph: buildDirectGraph({
-          prompt: request.prompt,
-          width: request.width,
-          height: request.height,
-          hd: false,
-          fast: true,
-          seed: request.seed,
-          role: request.role,
-          style: request.style,
-          pos: request.pos,
-          neg: request.neg,
-          modelFile,
-          promptProfile: request.promptProfile,
-        }),
-        outputNode: "9",
-        outputType: "temp",
-        deadline: 240_000,
-        workingVariant: "draw_fast",
-        stageNodes: ["43", "91"],
       };
     }
     if (request.mode === "ref") {
       return {
-        graph: buildDirectGraph({
-          prompt: request.prompt,
-          width: request.width,
-          height: request.height,
-          hd: request.hd,
-          fast: request.fast,
-          seed: request.seed,
-          role: request.role,
-          style: request.style,
-          ref: { strength: request.refStrength ?? 0.45, inputName: request.refInputName },
-          pos: request.pos,
-          neg: request.neg,
-          modelFile,
-          promptProfile: request.promptProfile,
-        }),
-        outputNode: "9",
+        graph: buildRefGraph(request, modelFile),
+        outputNode: REF_PREVIEW_NODE_ID,
         outputType: "temp",
-        deadline: request.fast ? 240_000 : 480_000,
-        workingVariant: request.fast ? "draw_fast" : "draw",
-        stageNodes: ["43", "91"],
-        ...(request.fast ? {} : {
-          stageMap: {
-            sketch: ["43", "91"],
-            refine: ["91", "72"],
-            ...(request.hd ? { detail: ["96"] } : {}),
-          },
-        }),
+        deadline: 480_000,
+        workingVariant: "draw",
+        stageNodes: undefined,
       };
     }
     throw new Error(`unsupported draw mode: ${String(request.mode)}`);

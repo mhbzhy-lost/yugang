@@ -24,7 +24,7 @@
 | 光影氛围 | `sunlight`, `backlighting`, `dappled sunlight`, `light rays`, `lens flare`, `light particles`, `sunset`, `night`, `night sky`, `indoors`, `outdoors`, `depth of field`, `falling petals`, `wind` |
 
 ## 管线与构图
-- **默认单管线**：平时只填 `prompt` 与所需可选字段（`ratio` / `character` / `style` / `model` / `hd` / `fast`），画面里有多人也直接用 `prompt` 描述，不传 `characters` 或双人构图参数。`fast: true` 仅走单管线，与 `hd`、`characters` 互斥。
+- **默认单管线**：平时只填 `prompt` 与所需可选字段（`ratio` / `character` / `style` / `model` / `hd` / `fast`），画面里有多人也直接用 `prompt` 描述，不传 `characters` 或双人构图参数。`fast: true` 仅走单管线，与 `hd`、`characters` 互斥；`fast` / `hd` 只对下方目录标注「支持快速」/「支持高清」的底模生效，目录未标注的底模（如单阶段直出的 `oneObsessionAnima_v30`）不要传 `fast` / `hd`。
 - **双人模式**：仅当用户明确点名「双人模式 / 双人管线」、非快速模式且底模支持双人时，才传恰好 2 项的 `characters`（`[0]` 左/前，`[1]` 右/后），并去掉顶层 `character`、`style`、`fast`（角色 key 移入 `characters[i]`）：
   - 顶层 `prompt` 写人数（如 `1girl, 1boy`）、公共互动与公共环境光影；单人外貌服饰写进各自 `characters[i].description`。
   - 按需配合 `layout`（并排/对坐 `left_right`、上下/背人 `top_bottom`、前后遮挡 `foreground_background`）、`framing`（远景 `wide`、超远景 `very_wide`）、`spacing`（分列两边 `apart` + `placement: "center"`）、`placement`（靠左/靠右留景时传 `left`/`center_left`/`center_right`/`right`，并在顶层 `prompt` 写明另一侧留白环境）。

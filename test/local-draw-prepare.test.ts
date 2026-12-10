@@ -51,7 +51,7 @@ test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装
   // 9:19.5（手机竖屏壁纸）合法透传：Anima 与 Krea 2 均认，宽高取各自比例表
   for (const [model, expectedW, expectedH] of [
     [undefined, 960, 2080],
-    ["oneObsessionAnima_v30", 672, 1456],
+    ["oneObsessionAnima_v30", 816, 1760],
     ["Krea 2 Anime-tuned", 896, 1936],
   ] as const) {
     const portrait = resolveDrawRequest(

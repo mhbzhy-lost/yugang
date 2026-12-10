@@ -870,16 +870,16 @@ test("planLocalDraw：drawModelGuides 注入系统提示词底模目录（仅有
   assert.match(system, /\n- oneObsessionAnima_v30（[^\n]*\n  GUIDE-V30\n- Anima-3\.8B v30e25（/, "指南应缩进 2 空格紧附在该底模条目正下方");
   assert.doesNotMatch(system, /GUIDE-KREA/, "Anima 目录不含 Krea，其指南不得出现");
 
-  // /draw-direct：只选参、不写 prompt，目录不注入专属指南（纯 tag 约束对主人直通词不生效）
+  // /draw-direct：只选参、不写 prompt，目录不注入专属指南（纯 tag 约束对主人直通词不生效；v30 单阶段直出不支持 fast）
   const directBodies: string[] = [];
   await planLocalDrawDirect(
     {
-      header: "2b 快速",
+      header: "2b",
       llmUrl: "http://127.0.0.1:8895",
       prompts: { ...PROMPTS, drawModelGuides: guides },
       fetchImpl: async (_url, init) => {
         directBodies.push(String(init?.body));
-        return okToolResponse({ model: "oneObsessionAnima_v30", fast: true });
+        return okToolResponse({ model: "oneObsessionAnima_v30" });
       },
     },
     { pos: "1girl, solo. She stands by the window." },
@@ -891,18 +891,18 @@ test("planLocalDraw：drawModelGuides 注入系统提示词底模目录（仅有
 
 test("planLocalDrawDirect：/draw-direct 选 oneObsessionAnima_v30 传自然语言直通词也绝不拦截", async () => {
   const NL_POS = "1girl, solo. She stands by the window, smiling softly as sunlight filters through the curtains.";
-  // 1. 本地 LLM 挑到 2B 底模：pos 原文含自然语言长句，一次通过、零自纠
+  // 1. 本地 LLM 挑到 2B 底模（单阶段直出，不支持 fast）：pos 原文含自然语言长句，一次通过、零自纠
   let calls = 0;
   const bodies: string[] = [];
   const picked = await planLocalDrawDirect(
     {
-      header: "2b 快速",
+      header: "2b",
       llmUrl: "http://127.0.0.1:8895",
       prompts: PROMPTS,
       fetchImpl: async (_url, init) => {
         calls += 1;
         bodies.push(String(init?.body));
-        return okToolResponse({ model: "oneObsessionAnima_v30", fast: true });
+        return okToolResponse({ model: "oneObsessionAnima_v30" });
       },
     },
     { pos: NL_POS },
@@ -910,7 +910,7 @@ test("planLocalDrawDirect：/draw-direct 选 oneObsessionAnima_v30 传自然语�
   assert.equal(calls, 1);
   assert.equal(picked.usedLlm, true);
   assert.equal(picked.resolved.backend.id, "anima2b-v30");
-  assert.equal(picked.resolved.mode, "fast");
+  assert.equal(picked.resolved.mode, "single");
   assert.equal(picked.args.prompt, NL_POS, "主人直通词必须原样放行");
   assert.doesNotMatch(bodies[0]!, /She stands by the window/, "pos 原文仍绝不进入本地 LLM 请求");
 

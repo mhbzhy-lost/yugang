@@ -102,7 +102,7 @@ function collectRuntimeGraphs(): Graph[] {
     }
   }
 
-  // 同时纳入全部 54 份显式静态工作流 JSON（single-fast/single/single-hd + multi-fast/multi/multi-hd）
+  // 同时纳入全部 52 份显式静态工作流 JSON（single-fast/single/single-hd + multi-fast/multi/multi-hd；anima2b-v30 仅 single.json）
   const backendsDir = join(REPO_ROOT, "src", "tools", "draw", "backends");
   let staticWorkflowCount = 0;
   for (const file of walkFiles(backendsDir)) {
@@ -112,7 +112,7 @@ function collectRuntimeGraphs(): Graph[] {
       graphs.push(JSON.parse(readFileSync(file, "utf8")) as Graph);
     }
   }
-  assert.equal(staticWorkflowCount, 54, `显式静态工作流 JSON 总数必须为 54，实际 ${staticWorkflowCount}`);
+  assert.equal(staticWorkflowCount, 52, `显式静态工作流 JSON 总数必须为 52，实际 ${staticWorkflowCount}`);
 
   // Qwen-Image-2.1：质量档 + 快速档 + 参考图模式
   graphs.push(makeQwenGraph({ prompt: "a cat", ratio: "1:1", resolution: 1024, fast: false, seed: 1 }));
@@ -163,7 +163,7 @@ test("manifest.json 锁定精确 40 位 SHA、cu130 无损启动参数与必需�
   }
 });
 
-test("manifest.json 全覆盖 11 个 draw 后端（含 54 份显式 JSON）与 qwen_draw 真实生成的全部节点、模型与枚举", () => {
+test("manifest.json 全覆盖 11 个 draw 后端（含 52 份显式 JSON）与 qwen_draw 真实生成的全部节点、模型与枚举", () => {
   const m = loadManifest();
   const graphs = collectRuntimeGraphs();
 

@@ -213,6 +213,7 @@
         "res_2s"
       ],
       "scheduler": [
+        "beta",
         "beta57",
         "normal",
         "sgm_uniform",
