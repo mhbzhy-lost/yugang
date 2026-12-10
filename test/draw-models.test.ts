@@ -1,4 +1,4 @@
-/** 内置底模注册表、一模型一独立管线（8 模型 ↔ 8 后端 1:1、后端目录零互相 import）架构守卫。 */
+/** 内置底模注册表、一模型一独立管线（10 模型 ↔ 10 后端 1:1、后端目录零互相 import）架构守卫。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel, resolveDrawModelByFile 
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-test("内置 8 个底模全部可解析且精确映射到各自专属后端与模型文件", () => {
+test("内置 10 个底模全部可解析且精确映射到各自专属后端与模型文件", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
   assert.deepEqual([...DRAW_MODEL_KEYS], [
     "DeltaMix 3.8B V8",
@@ -19,6 +19,8 @@ test("内置 8 个底模全部可解析且精确映射到各自专属后端与�
     "HoocH_Hentai_v20",
     "oneObsessionAnima_v40",
     "oneObsessionAnima_v30",
+    "Anima-3.8B v30e25",
+    "Anima-Aesthetic v30e25",
     "Krea 2 Anime-tuned",
   ]);
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
@@ -65,6 +67,18 @@ test("内置 8 个底模全部可解析且精确映射到各自专属后端与�
     file: "oneObsessionAnima_v30.safetensors",
     label: "OneObsession Anima 2B v3.0",
   });
+  assert.deepEqual(resolveDrawModel("Anima-3.8B v30e25"), {
+    key: "Anima-3.8B v30e25",
+    backendId: "anima3.8b-v30e25",
+    file: "Anima-3.8B-v1.1-v30e25.safetensors",
+    label: "Anima-3.8B v1.1 + v30e25 (ext 0.5)",
+  });
+  assert.deepEqual(resolveDrawModel("Anima-Aesthetic v30e25"), {
+    key: "Anima-Aesthetic v30e25",
+    backendId: "anima2b-v30e25",
+    file: "Anima-Aesthetic-v1.1-v30e25.safetensors",
+    label: "Anima-Aesthetic v1.1 + v30e25 (2B)",
+  });
   assert.deepEqual(resolveDrawModel("Krea 2 Anime-tuned"), {
     key: "Krea 2 Anime-tuned",
     backendId: "krea2",
@@ -89,12 +103,12 @@ test("2.9B 族多模型各自专属后端 ID，未知或大小写不匹配 key �
   assert.equal(resolveDrawModel("krea2 anime-tuned"), undefined);
 });
 
-test("架构守卫：8 个模型与 8 个后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {
+test("架构守卫：10 个模型与 10 个后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {
   const { DRAW_BACKEND_IDS } = await import("../src/tools/draw/backends/ids.ts");
   const { DRAW_BACKENDS } = await import("../src/tools/draw/backends/registry.ts");
-  assert.equal(DRAW_MODELS.size, 8, "内置底模数必须为 8");
-  assert.equal(DRAW_BACKEND_IDS.length, 8, "后端 ID 数必须为 8");
-  assert.equal(DRAW_BACKENDS.size, 8, "后端注册数必须为 8");
+  assert.equal(DRAW_MODELS.size, 10, "内置底模数必须为 10");
+  assert.equal(DRAW_BACKEND_IDS.length, 10, "后端 ID 数必须为 10");
+  assert.equal(DRAW_BACKENDS.size, 10, "后端注册数必须为 10");
   const byBackend = new Map<string, string[]>();
   for (const spec of DRAW_MODELS.values()) {
     const owners = byBackend.get(spec.backendId) ?? [];
@@ -117,10 +131,13 @@ test("架构守卫：后端目录之间零互相 import，仅允许引用公共�
   const dirNames = readdirSync(backendsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => d.name);
-  assert.equal(dirNames.length, 8, `后端目录数必须为 8，实际：${dirNames.join(", ")}`);
+  assert.equal(dirNames.length, 10, `后端目录数必须为 10，实际：${dirNames.join(", ")}`);
   assert.deepEqual(
     [...dirNames].sort(),
-    ["anima2.9b", "anima2b", "anima2b-v30", "anima3.8b", "hooch-2.9b", "krea2", "miaomiao-2.9b", "nova-2.9b"],
+    [
+      "anima2.9b", "anima2b", "anima2b-v30", "anima2b-v30e25", "anima3.8b", "anima3.8b-v30e25",
+      "hooch-2.9b", "krea2", "miaomiao-2.9b", "nova-2.9b",
+    ],
   );
   const importPattern = /(?:from\s+|import\s*\()(["'])([^"']+)\1/g;
   const publicLayer = new Set([

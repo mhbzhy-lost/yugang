@@ -1,0 +1,357 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "Anima-3.8B-v1.1-v30e25.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen_3_06b_base.safetensors",
+      "type": "stable_diffusion",
+      "device": "default"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_vae.safetensors"
+    }
+  },
+  "7": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "{{PROMPT}}, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+      "clip": [
+        "2",
+        0
+      ]
+    }
+  },
+  "8": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "worst quality, low quality, score_1, score_2, score_3, blurry, monochrome, 3d, western comics (style), realistic, dark skin, brown skin, shiny skin, bad anatomy, bad hands, extra digits, text, watermark",
+      "clip": [
+        "2",
+        0
+      ]
+    }
+  },
+  "10": {
+    "class_type": "EmptySD3LatentImage",
+    "inputs": {
+      "width": 1248,
+      "height": 1664,
+      "batch_size": 1
+    }
+  },
+  "11": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "101",
+        0
+      ],
+      "positive": [
+        "7",
+        0
+      ],
+      "negative": [
+        "8",
+        0
+      ],
+      "latent_image": [
+        "10",
+        0
+      ],
+      "seed": 1234567,
+      "steps": 40,
+      "cfg": 4.0,
+      "sampler_name": "er_sde",
+      "scheduler": "normal",
+      "denoise": 1
+    }
+  },
+  "12": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "14",
+        0
+      ],
+      "filename_prefix": "interaction/single-haystack/initial"
+    }
+  },
+  "14": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "11",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "21": {
+    "class_type": "UpscaleModelLoader",
+    "inputs": {
+      "model_name": "4x-AnimeSharp.safetensors"
+    }
+  },
+  "22": {
+    "class_type": "ImageUpscaleWithModel",
+    "inputs": {
+      "upscale_model": [
+        "21",
+        0
+      ],
+      "image": [
+        "14",
+        0
+      ]
+    }
+  },
+  "23": {
+    "class_type": "ImageScaleBy",
+    "inputs": {
+      "image": [
+        "22",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "scale_by": 0.35
+    }
+  },
+  "24": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "23",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "25": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "{{PROMPT}}, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+      "clip": [
+        "2",
+        0
+      ]
+    }
+  },
+  "26": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "worst quality, low quality, score_1, score_2, score_3, blurry, monochrome, 3d, western comics (style), realistic, dark skin, brown skin, shiny skin, bad anatomy, bad hands, extra digits, text, watermark",
+      "clip": [
+        "2",
+        0
+      ]
+    }
+  },
+  "27": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "901",
+        0
+      ],
+      "positive": [
+        "25",
+        0
+      ],
+      "negative": [
+        "26",
+        0
+      ],
+      "latent_image": [
+        "24",
+        0
+      ],
+      "seed": 1234568,
+      "steps": 20,
+      "cfg": 4.0,
+      "sampler_name": "er_sde",
+      "scheduler": "normal",
+      "denoise": 0.32
+    }
+  },
+  "28": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "27",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "38": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "97",
+        0
+      ],
+      "filename_prefix": "interaction/single-haystack/final"
+    }
+  },
+  "95": {
+    "class_type": "UpscaleModelLoader",
+    "inputs": {
+      "model_name": "4x-AnimeSharp.safetensors"
+    }
+  },
+  "96": {
+    "class_type": "ImageUpscaleWithModel",
+    "inputs": {
+      "upscale_model": [
+        "95",
+        0
+      ],
+      "image": [
+        "213",
+        0
+      ]
+    }
+  },
+  "97": {
+    "class_type": "ImageScaleBy",
+    "inputs": {
+      "image": [
+        "96",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "scale_by": 0.375
+    }
+  },
+  "101": {
+    "class_type": "HaDeSAnimaAttentionGuidance",
+    "inputs": {
+      "model": [
+        "901",
+        0
+      ],
+      "guidance_preset": "Custom",
+      "nag_scale": 3,
+      "nag_alpha": 0.35,
+      "nag_tau": 2.5,
+      "start_percent": 0,
+      "end_percent": 0.65,
+      "only_anima": true
+    }
+  },
+  "210": {
+    "class_type": "UltralyticsDetectorProvider",
+    "inputs": {
+      "model_name": "bbox/face_yolov8m.pt"
+    }
+  },
+  "211": {
+    "class_type": "SEGSRangeFilterDetailerHookProvider",
+    "inputs": {
+      "target": "area(=w*h)",
+      "mode": true,
+      "min_value": 0,
+      "max_value": 651282
+    }
+  },
+  "212": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "detailed eyes, detailed face, {{PROMPT}}",
+      "clip": [
+        "2",
+        0
+      ]
+    }
+  },
+  "213": {
+    "class_type": "FaceDetailer",
+    "inputs": {
+      "image": [
+        "28",
+        0
+      ],
+      "model": [
+        "901",
+        0
+      ],
+      "clip": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "guide_size": 512,
+      "guide_size_for": true,
+      "max_size": 768,
+      "seed": 1234569,
+      "steps": 18,
+      "cfg": 4.0,
+      "sampler_name": "er_sde",
+      "scheduler": "normal",
+      "positive": [
+        "212",
+        0
+      ],
+      "negative": [
+        "26",
+        0
+      ],
+      "denoise": 0.34,
+      "feather": 32,
+      "noise_mask": true,
+      "force_inpaint": true,
+      "bbox_threshold": 0.5,
+      "bbox_dilation": 10,
+      "bbox_crop_factor": 2,
+      "sam_detection_hint": "center-1",
+      "sam_dilation": 0,
+      "sam_threshold": 0.93,
+      "sam_bbox_expansion": 0,
+      "sam_mask_hint_threshold": 0.7,
+      "sam_mask_hint_use_negative": "False",
+      "drop_size": 16,
+      "bbox_detector": [
+        "210",
+        0
+      ],
+      "detailer_hook": [
+        "211",
+        0
+      ],
+      "wildcard": "",
+      "cycle": 1,
+      "noise_mask_feather": 20
+    }
+  },
+  "901": {
+    "class_type": "PatchSageAttention",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "backend": "sage"
+    }
+  }
+}

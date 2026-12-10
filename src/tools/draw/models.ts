@@ -8,6 +8,8 @@ export const DRAW_MODEL_KEYS = [
   "HoocH_Hentai_v20",
   "oneObsessionAnima_v40",
   "oneObsessionAnima_v30",
+  "Anima-3.8B v30e25",
+  "Anima-Aesthetic v30e25",
   "Krea 2 Anime-tuned",
 ] as const;
 
@@ -63,6 +65,18 @@ const SPECS: readonly DrawModelSpec[] = [
     backendId: "anima2b-v30",
     file: "oneObsessionAnima_v30.safetensors",
     label: "OneObsession Anima 2B v3.0",
+  },
+  {
+    key: "Anima-3.8B v30e25",
+    backendId: "anima3.8b-v30e25",
+    file: "Anima-3.8B-v1.1-v30e25.safetensors",
+    label: "Anima-3.8B v1.1 + v30e25 (ext 0.5)",
+  },
+  {
+    key: "Anima-Aesthetic v30e25",
+    backendId: "anima2b-v30e25",
+    file: "Anima-Aesthetic-v1.1-v30e25.safetensors",
+    label: "Anima-Aesthetic v1.1 + v30e25 (2B)",
   },
   {
     key: "Krea 2 Anime-tuned",

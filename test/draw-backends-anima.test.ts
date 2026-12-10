@@ -1,4 +1,4 @@
-/** Anima 独立管线后端测试（anima3.8b / anima2.9b / anima2b 及 2.9B 族专属后端 miaomiao / nova / hooch）。 */
+/** Anima 独立管线后端测试（anima3.8b / anima2.9b / anima2b / anima2b-v30 / anima3.8b-v30e25 / anima2b-v30e25 及 2.9B 族专属后端 miaomiao / nova / hooch）。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -8,6 +8,8 @@ import { anima38bBackend, FBCACHE_PROFILES, validateAnima38bAccelInvariants } fr
 import { anima29bBackend } from "../src/tools/draw/backends/anima2.9b/index.ts";
 import { anima2bBackend, validateAnima2bAccelInvariants } from "../src/tools/draw/backends/anima2b/index.ts";
 import { anima2bV30Backend, validateAnima2bV30AccelInvariants } from "../src/tools/draw/backends/anima2b-v30/index.ts";
+import { anima38bV30e25Backend, validateAnima38bV30e25AccelInvariants } from "../src/tools/draw/backends/anima3.8b-v30e25/index.ts";
+import { anima2bV30e25Backend, validateAnima2bV30e25AccelInvariants } from "../src/tools/draw/backends/anima2b-v30e25/index.ts";
 import { miaomiao29bBackend } from "../src/tools/draw/backends/miaomiao-2.9b/index.ts";
 import { nova29bBackend } from "../src/tools/draw/backends/nova-2.9b/index.ts";
 import { hooch29bBackend } from "../src/tools/draw/backends/hooch-2.9b/index.ts";
@@ -552,12 +554,14 @@ test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_
   anima38bBackend.validateStartup();
 });
 
-test("全部 8 个后端均通过 validateStartup（各自目录模板契约 + 专属底模名），且 execGraph 会拒绝缺失的覆盖 unet_name", async () => {
+test("全部 10 个后端均通过 validateStartup（各自目录模板契约 + 专属底模名），且 execGraph 会拒绝缺失的覆盖 unet_name", async () => {
   validateAllDrawBackends();
   anima38bBackend.validateStartup();
   anima29bBackend.validateStartup();
   anima2bBackend.validateStartup();
   anima2bV30Backend.validateStartup();
+  anima38bV30e25Backend.validateStartup();
+  anima2bV30e25Backend.validateStartup();
 
   const srv = createServer((req, res) => {
     res.setHeader("content-type", "application/json");

@@ -1,4 +1,4 @@
-/** 显式工作流 JSON 模板槽位渲染与全仓 39 份 JSON 防漂移守卫测试。 */
+/** 显式工作流 JSON 模板槽位渲染与全仓 51 份 JSON 防漂移守卫测试。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -111,7 +111,7 @@ test("renderNegativeTemplate：默认保留 JSON 基线追加 nbypass、支持 o
   );
 });
 
-test("39 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态基线、零断链、红线与同模型跨档位防漂移", () => {
+test("51 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态基线、零断链、红线与同模型跨档位防漂移", () => {
   let totalJsonFiles = 0;
 
   for (const [id, backend] of DRAW_BACKENDS) {
@@ -132,7 +132,7 @@ test("39 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态�
       const g = loadJson(id, file);
       assert.deepEqual(findBrokenLinks(g), [], `${id}/${file} 存在断链`);
 
-      // 0-LoRA 静态基线：全部 39 份 JSON 不得含 LoRA 节点，302 全部 lora="None"
+      // 0-LoRA 静态基线：全部 51 份 JSON 不得含 LoRA 节点，302 全部 lora="None"
       for (const [nid, node] of Object.entries(g)) {
         assert.notEqual(node.class_type, "LoraLoader", `${id}/${file} 节点 ${nid} 严禁含静态 LoraLoader`);
         assert.notEqual(node.class_type, "AnimaLoRARemapTagLoader", `${id}/${file} 节点 ${nid} 严禁含静态 Remap LoRA`);
@@ -172,12 +172,12 @@ test("39 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态�
         assert.ok(Number(g["213"]?.inputs.denoise) <= 0.38, `${id}/${file} FaceDetailer denoise 超 0.38 红线`);
       }
 
-      if (id === "anima3.8b" || id === "anima2b" || id === "anima2b-v30") {
+      if (id === "anima3.8b" || id === "anima2b" || id === "anima2b-v30" || id === "anima3.8b-v30e25" || id === "anima2b-v30e25") {
         for (const node of Object.values(g)) {
           assert.notEqual(node.class_type, "ModelSamplingAuraFlow", `${id}/${file} 不得残留 ModelSamplingAuraFlow`);
         }
       }
-      if (id === "anima2b" || id === "anima2b-v30" || isMulti) {
+      if (id === "anima2b" || id === "anima2b-v30" || id === "anima2b-v30e25" || isMulti) {
         for (const node of Object.values(g)) {
           assert.notEqual(node.class_type, "HaDeSAnimaAttentionGuidance", `${id}/${file} 不得残留 HaDeS`);
         }
@@ -219,7 +219,7 @@ test("39 份显式工作流 JSON 全量守卫：精确文件集、0-LoRA 静态�
     }
   }
 
-  assert.equal(totalJsonFiles, 39, `全仓显式工作流 JSON 总数必须为 39，实际 ${totalJsonFiles}`);
+  assert.equal(totalJsonFiles, 51, `全仓显式工作流 JSON 总数必须为 51，实际 ${totalJsonFiles}`);
 });
 
 test("2.9B 四后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 24 份两两一致）", () => {
@@ -236,7 +236,7 @@ test("2.9B 四后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 24 
   }
 });
 
-test("全 8 后端运行时无 {{PROMPT}} 泄漏、零断链、0-LoRA 请求零 LoRA 节点", () => {
+test("全 10 后端运行时无 {{PROMPT}} 泄漏、零断链、0-LoRA 请求零 LoRA 节点", () => {
   const refInputName = `yugang-ref-${"c".repeat(36)}.png`;
   const twoParts = [{ text: "left girl" }, { text: "right girl" }];
   for (const [id, backend] of DRAW_BACKENDS) {

@@ -237,6 +237,8 @@
       "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
       "oneObsessionAnima_v30.safetensors",
       "oneObsessionAnima_v40.safetensors",
+      "Anima-3.8B-v1.1-v30e25.safetensors",
+      "Anima-Aesthetic-v1.1-v30e25.safetensors",
       "qwen_image_2.1_bf16.safetensors",
       "qwen_image_2.1_turbo_int8_convrot.safetensors"
     ],
