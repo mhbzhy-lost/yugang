@@ -33,7 +33,7 @@
   "7": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "{{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5), new, newest",
+      "text": "masterpiece, best quality, amazing quality, absurdres, highres, {{PROMPT}}",
       "clip": [
         "2",
         0

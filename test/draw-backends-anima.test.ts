@@ -806,7 +806,7 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
   assert.throws(() => validateAnima38bAccelInvariants(missingSage), /PatchSageAttention/);
 });
 
-test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、定制尾部正向与负向、禁 fast / hd / multi", () => {
+test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、头部质量正向与定制负向、禁 fast / hd / multi", () => {
   assert.equal(anima2bV30Backend.id, "anima2b-v30");
   assert.equal(anima2bV30Backend.defaultModelFile, "oneObsessionAnima_v30.safetensors");
   assert.deepEqual(anima2bV30Backend.capabilities.modes, { single: true, fast: false, ref: true, multi: false });
@@ -840,9 +840,9 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、定制�
   assert.equal(single.stageMap, undefined);
   const pos = String(single.graph["7"]?.inputs.text);
   const neg = String(single.graph["8"]?.inputs.text);
-  // 预置尾部（JSON 唯一事实源）：正向追加扁平色 + newest 年代锚点；负向追加 oldest 与极端胸型
-  const POS_TAIL = "masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5), new, newest";
-  assert.equal(pos, `1girl, solo, beach, white bikini, ${POS_TAIL}`);
+  // 预置正负向（JSON 唯一事实源）：正向开头注入质量词；负向追加 oldest 与极端胸型
+  const POS_PREFIX = "masterpiece, best quality, amazing quality, absurdres, highres";
+  assert.equal(pos, `${POS_PREFIX}, 1girl, solo, beach, white bikini`);
   assert.equal(
     neg,
     "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, oldest, early, mature female, dark skin, hyper breasts, small breasts",
@@ -895,11 +895,11 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、定制�
     /unsupported draw mode: multi/,
   );
 
-  // pos / neg 直通词：正向追加在预置尾部之后，负向追加在底模负向词之后
+  // pos / neg 直通词：正向追加在正文之后，负向追加在底模负向词之后
   const passthrough = anima2bV30Backend.buildGraph({
     mode: "single", fast: false, prompt: "beach", width: 1056, height: 1408, hd: false, pos: "sunset", neg: "extra_bad",
   });
-  assert.equal(String(passthrough.graph["7"]?.inputs.text), `1girl, solo, beach, ${POS_TAIL}, sunset`);
+  assert.equal(String(passthrough.graph["7"]?.inputs.text), `${POS_PREFIX}, 1girl, solo, beach, sunset`);
   assert.equal(String(passthrough.graph["8"]?.inputs.text), `${neg}, extra_bad`);
 
   // LoRA 链：style 88 → role 93（原生 LoraLoader），KSampler 与 7 / 8 CLIP 同时消费链尾
@@ -922,7 +922,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、定制�
   assert.deepEqual(withLora.graph["11"]?.inputs.model, ["93", 0]);
   assert.deepEqual(withLora.graph["7"]?.inputs.clip, ["93", 1]);
   assert.deepEqual(withLora.graph["8"]?.inputs.clip, ["93", 1]);
-  assert.equal(String(withLora.graph["7"]?.inputs.text), `1girl, smile, elysia, pink hair, ${POS_TAIL}`);
+  assert.equal(String(withLora.graph["7"]?.inputs.text), `${POS_PREFIX}, 1girl, smile, elysia, pink hair`);
   assert.equal(String(withLora.graph["8"]?.inputs.text), neg);
   assert.doesNotThrow(() => validateAnima2bV30SingleStage(withLora.graph));
 
@@ -944,7 +944,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、定制�
   assert.deepEqual(ref.graph["11"]?.inputs.model, ["901", 0]);
   assert.deepEqual(ref.graph["11"]?.inputs.latent_image, ["20", 0]);
   assert.equal(ref.graph["11"]?.inputs.denoise, 0.45);
-  assert.equal(String(ref.graph["7"]?.inputs.text), `red dress, ${POS_TAIL}`);
+  assert.equal(String(ref.graph["7"]?.inputs.text), `${POS_PREFIX}, red dress`);
   assert.equal(String(ref.graph["8"]?.inputs.text), neg);
   assert.ok(!String(ref.graph["7"]?.inputs.text).includes("1girl, solo"), "ref 不得自动补全 1girl, solo");
   assert.ok(!String(ref.graph["7"]?.inputs.text).includes("{{PROMPT}}"));
