@@ -19,7 +19,7 @@
           "oneObsessionAnima_v30",
           "Krea 2 Anime-tuned"
         ],
-        "description": "必填：底模。默认 oneObsessionAnima_v30；oneObsessionAnima_v40 / oneObsessionAnima_v30 不支持双人（双人模式改用 DeltaMix 3.8B V8）；Krea 2 Anime-tuned 不支持双人与 style"
+        "description": "必填：底模。默认 DeltaMix 3.8B V8；oneObsessionAnima_v40 / oneObsessionAnima_v30 不支持双人；Krea 2 Anime-tuned 不支持双人与 style"
       },
       "ratio": {
         "type": "string",

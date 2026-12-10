@@ -35,7 +35,7 @@
           "oneObsessionAnima_v40",
           "oneObsessionAnima_v30"
         ],
-        "description": "可选：Anima 族底模，主人未指定时省略（默认 oneObsessionAnima_v30）"
+        "description": "可选：Anima 族底模，主人未指定时省略（默认 DeltaMix 3.8B V8）"
       },
       "fast": {
         "type": "boolean",

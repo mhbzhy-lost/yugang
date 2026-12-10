@@ -1,4 +1,4 @@
-export const DEFAULT_DRAW_BACKEND = "anima2b-v30";
+export const DEFAULT_DRAW_BACKEND = "anima3.8b";
 
 /** 8 个内置底模后端，一模型一独立管线（与 `models.ts` 的 DRAW_MODELS 严格 1:1）。 */
 export const DRAW_BACKEND_IDS = [

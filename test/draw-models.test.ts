@@ -10,7 +10,7 @@ import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel, resolveDrawModelByFile 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 test("内置 8 个底模全部可解析且精确映射到各自专属后端与模型文件", () => {
-  assert.equal(DEFAULT_DRAW_BACKEND, "anima2b-v30");
+  assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
   assert.deepEqual([...DRAW_MODEL_KEYS], [
     "DeltaMix 3.8B V8",
     "Anima DeltaMix 2.9B V8",

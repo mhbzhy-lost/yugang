@@ -18,7 +18,7 @@
           "oneObsessionAnima_v40",
           "oneObsessionAnima_v30"
         ],
-        "description": "可选：指定 Anima 族底模，不填走默认 oneObsessionAnima_v30；oneObsessionAnima_v40 / oneObsessionAnima_v30 不支持双人（双人模式须显式填 DeltaMix 3.8B V8 等支持双人的底模）"
+        "description": "可选：指定 Anima 族底模，不填走默认 DeltaMix 3.8B V8；oneObsessionAnima_v40 / oneObsessionAnima_v30 不支持双人"
       },
       "style": {
         "type": "string",

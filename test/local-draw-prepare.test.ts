@@ -50,8 +50,8 @@ test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装
 
   // 9:19.5（手机竖屏壁纸）合法透传：Anima 与 Krea 2 均认，宽高取各自比例表
   for (const [model, expectedW, expectedH] of [
-    [undefined, 672, 1456],
-    ["DeltaMix 3.8B V8", 960, 2080],
+    [undefined, 960, 2080],
+    ["oneObsessionAnima_v30", 672, 1456],
     ["Krea 2 Anime-tuned", 896, 1936],
   ] as const) {
     const portrait = resolveDrawRequest(
@@ -88,7 +88,7 @@ test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装
   assert.ok(Object.keys(multiGraph.graph).length > 5);
 });
 
-test("animaOnly=true：显式指定非 Anima 底模拒绝，缺省且默认后端非 Anima 时自动回落 anima2b-v30", () => {
+test("animaOnly=true：显式指定非 Anima 底模拒绝，缺省且默认后端非 Anima 时自动回落 anima3.8b", () => {
   assert.throws(
     () => resolveDrawRequest(
       { prompt: "1girl, solo", model: "Krea 2 Anime-tuned" },
@@ -101,7 +101,7 @@ test("animaOnly=true：显式指定非 Anima 底模拒绝，缺省且默认后�
     { prompt: "1girl, solo" },
     { messages: MESSAGES, drawBackend: () => "krea2", animaOnly: true, allowRef: false },
   );
-  assert.equal(fallback.backend.id, "anima2b-v30");
+  assert.equal(fallback.backend.id, "anima3.8b");
   assert.equal(fallback.backend.loraFamily, "anima");
 });
 

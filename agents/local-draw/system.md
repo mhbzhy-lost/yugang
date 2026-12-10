@@ -39,7 +39,7 @@
   - **以下情况必须省略 `clothes` / `shoes`（绝对不要主动补原皮）**：用户未要求原皮衣服、要换自定义衣服、或场景为沐浴 / 温泉 / 裸体 / 不穿衣服 / 明确说「只要人物 / 不要原皮」。增量精调从原皮改成自定义服装或裸体时，必须把上一轮的 `clothes` / `shoes` 删掉。
   - **只有明确要穿该皮肤自带的原皮衣服 / 鞋时才传**（双人放 `characters[i]` 同名字段）：只穿原皮衣服不要鞋（半身 / 赤脚）传 `clothes: true`；全身原皮衣服 + 鞋传 `clothes: true, shoes: true`；只要原皮鞋传 `shoes: true`。宿主机械注入触发词，`prompt` 里不必手抄服装词。
 - 仅当用户明确要求对应画风时才处理画风：命中下方画风清单且为单人模式时，将准确的 `key` 填入 `style`；双人模式不能挂 `style`，仅在用户明确指定画风时改在 `prompt` 里写英文画风词。用户未提画风时一律留空，禁止自由发挥画风词。
-- 不确定或用户未指定底模时省略 `model`（默认使用 `oneObsessionAnima_v30`）；注意 `oneObsessionAnima_v30` / `oneObsessionAnima_v40` 不支持双人，需要传 `characters` 双人模式时必须显式填 `model: "DeltaMix 3.8B V8"`（或其它支持双人的底模）。
+- 不确定或用户未指定底模时省略 `model`（默认使用 `DeltaMix 3.8B V8`）；注意 `oneObsessionAnima_v30` / `oneObsessionAnima_v40` 不支持双人，标注不支持双人的底模不可传 `characters`。
 
 ## 可用 Anima 底模
 {{models}}
