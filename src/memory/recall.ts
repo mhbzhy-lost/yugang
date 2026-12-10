@@ -13,7 +13,6 @@ import { renderDynamicSelection, selectRuleDynamicMemory } from "./render.ts";
 import type { RoundScope } from "./scope.ts";
 import { cosineDot, embedRecallQuery, readOrWarmMemoryVectors } from "./vectors.ts";
 
-export const MEMORY_PERSON_SEMANTIC_THRESHOLD = 0.58;
 export const MEMORY_LORE_SEMANTIC_THRESHOLD = 0.56;
 export const MEMORY_CARD_SEMANTIC_THRESHOLD = 0.54;
 export const MEMORY_MENTION_NAME_MIN_CHARS = 2;

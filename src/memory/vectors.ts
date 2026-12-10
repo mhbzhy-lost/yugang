@@ -14,7 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { EmbeddingUnavailableError, type EmbeddingClient } from "../slang/embed.ts";
-import type { MemoryCard, MemoryLore, MemoryPerson, MemoryState } from "./model.ts";
+import type { MemoryCard, MemoryLore, MemoryState } from "./model.ts";
 
 export const MEMORY_RECALL_EMBED_TIMEOUT_MS = 1_500;
 export const MEMORY_VECTOR_CACHE_MAX_ITEMS = 4_000;
@@ -24,10 +24,9 @@ const WARN_THROTTLE_MS = 10 * 60 * 1_000;
 const CIRCUIT_FAILURE_THRESHOLD = 3;
 const CIRCUIT_COOLDOWN_MS = 5 * 60 * 1_000;
 
-export type MemoryVectorKind = "person" | "lore" | "card";
+export type MemoryVectorKind = "lore" | "card";
 
 export interface MemoryVectorSnapshot {
-  readonly people: ReadonlyMap<string, readonly number[]>;
   readonly lore: ReadonlyMap<string, readonly number[]>;
   readonly cards: ReadonlyMap<string, readonly number[]>;
 }
@@ -128,23 +127,6 @@ export function memoryContentKey(kind: MemoryVectorKind, embedText: string): str
   return `${kind}:${hash}`;
 }
 
-/** 人物向量文本：仅包含有效事实（排除 invalidAt !== undefined 的失效事实）+ 昵称/风格/口头禅。 */
-export function buildPersonEmbedText(person: MemoryPerson): string {
-  const parts: string[] = [];
-  const names = person.names.map((n) => n.trim()).filter(Boolean).join(" ");
-  if (names) parts.push(names);
-  const facts = person.facts
-    .filter((f) => f.invalidAt === undefined)
-    .map((f) => f.text.trim())
-    .filter(Boolean)
-    .join("；");
-  if (facts) parts.push(facts);
-  if (person.style?.trim()) parts.push(person.style.trim());
-  const phrases = person.catchphrases.map((c) => c.trim()).filter(Boolean).join(" ");
-  if (phrases) parts.push(phrases);
-  return parts.join(" ");
-}
-
 export function buildLoreEmbedText(item: MemoryLore): string {
   const keys = item.keys.map((k) => k.trim()).filter(Boolean).join(" ");
   const text = item.text.trim();
@@ -184,6 +166,8 @@ function loadVectorCache(cacheKey: string, modelId: string, dimensions: number):
       ) {
         const cleanItems: Record<string, number[]> = {};
         for (const [k, v] of Object.entries(parsed.items)) {
+          // 兼容旧磁盘缓存：忽略已退役的遗留 person: 向量键（不触发空写盘，下次正常写盘自然清理）
+          if (k.startsWith("person:")) continue;
           if (Array.isArray(v) && v.length === dimensions && v.every((n) => typeof n === "number" && Number.isFinite(n))) {
             cleanItems[k] = v;
           }
@@ -236,11 +220,6 @@ interface PendingEntry {
 
 function collectStateEntries(state: MemoryState): PendingEntry[] {
   const list: PendingEntry[] = [];
-  for (const person of Object.values(state.people)) {
-    const text = buildPersonEmbedText(person);
-    if (!text) continue;
-    list.push({ kind: "person", id: person.subject, key: memoryContentKey("person", text), text });
-  }
   for (const item of state.lore) {
     const text = buildLoreEmbedText(item);
     if (!text) continue;
@@ -260,7 +239,6 @@ function buildSnapshotFromCache(
   touched: Map<string, number>,
   dimensions: number,
 ): { snapshot: MemoryVectorSnapshot; missing: PendingEntry[] } {
-  const people = new Map<string, readonly number[]>();
   const lore = new Map<string, readonly number[]>();
   const cards = new Map<string, readonly number[]>();
   const missing: PendingEntry[] = [];
@@ -271,15 +249,14 @@ function buildSnapshotFromCache(
     const vec = cache.items[entry.key];
     if (vec && vec.length === dimensions) {
       touched.set(entry.key, now);
-      if (entry.kind === "person") people.set(entry.id, vec);
-      else if (entry.kind === "lore") lore.set(entry.id, vec);
+      if (entry.kind === "lore") lore.set(entry.id, vec);
       else cards.set(entry.id, vec);
     } else if (!seenMissing.has(entry.key)) {
       seenMissing.add(entry.key);
       missing.push(entry);
     }
   }
-  return { snapshot: { people, lore, cards }, missing };
+  return { snapshot: { lore, cards }, missing };
 }
 
 async function runWithTimeout<T>(

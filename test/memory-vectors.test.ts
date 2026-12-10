@@ -4,7 +4,8 @@ import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildPersonEmbedText,
+  buildCardEmbedText,
+  buildLoreEmbedText,
   embedRecallQuery,
   memoryContentKey,
   readOrWarmMemoryVectors,
@@ -39,7 +40,7 @@ function fakeEmbedder(calls: string[][], opts?: { fail?: boolean; delayMs?: numb
   };
 }
 
-test("内容寻址缓存：同 subject 不同私有事实交替调用不互删不 thrash，纯命中零写盘", async () => {
+test("内容寻址缓存：同 id 不同 lore/card 内容交替调用不互删不 thrash，纯命中零写盘，且跳过 person 向量化", async () => {
   resetMemoryVectorCacheForTest();
   const dir = mkdtempSync(join(tmpdir(), "mem-vec-"));
   try {
@@ -49,14 +50,14 @@ test("内容寻址缓存：同 subject 不同私有事实交替调用不互删�
 
     const stateA: MemoryState = {
       ...emptyMemory(),
-      lore: [{ id: "l-1", keys: ["钻井"], text: "岚月挖煤梗", kind: "meme", at: 100, hits: 1 }],
+      lore: [{ id: "l-1", keys: ["钻井"], text: "群A的钻井说法", kind: "meme", at: 100, hits: 1 }],
+      cards: [{ id: "c-1", text: "群A团建记忆卡片", importance: 4, keys: ["团建"], subjects: [], at: 100 }],
       people: {
         "qq:1": {
           subject: "qq:1",
           names: ["岚月"],
           facts: [
             { id: "f-1", subject: "qq:1", text: "群A的钻井事实", at: 100, source: "stated", hits: 0 },
-            { id: "f-old", subject: "qq:1", text: "已失效旧事实", at: 50, invalidAt: 90, source: "stated", hits: 0 },
           ],
           catchphrases: [],
           updatedAt: 100,
@@ -65,43 +66,87 @@ test("内容寻址缓存：同 subject 不同私有事实交替调用不互删�
     };
     const stateB: MemoryState = {
       ...emptyMemory(),
-      people: {
-        "qq:1": {
-          subject: "qq:1",
-          names: ["岚月"],
-          facts: [{ id: "f-2", subject: "qq:1", text: "群B的美股事实", at: 200, source: "stated", hits: 0 }],
-          catchphrases: [],
-          updatedAt: 200,
-        },
-      },
+      lore: [{ id: "l-1", keys: ["美股"], text: "群B的美股说法", kind: "word", at: 200, hits: 1 }],
     };
 
-    // Review Focus #4: 失效事实不进向量文本
-    assert.equal(buildPersonEmbedText(stateA.people["qq:1"]!).includes("已失效旧事实"), false);
-
     const snapA1 = await readOrWarmMemoryVectors({ cachePath, state: stateA, embedder, awaitWarm: true });
-    assert.equal(snapA1.people.has("qq:1"), true);
     assert.equal(snapA1.lore.has("l-1"), true);
+    assert.equal(snapA1.cards.has("c-1"), true);
+    assert.equal("people" in snapA1, false, "快照不再携带未消费的 people 向量");
     assert.equal(calls.length, 1);
+    assert.equal(
+      calls.flat().some((t) => t.includes("群A的钻井事实") || t.includes("岚月")),
+      false,
+      "person 文本不应送入 embedTexts",
+    );
 
     const snapB1 = await readOrWarmMemoryVectors({ cachePath, state: stateB, embedder, awaitWarm: true });
-    assert.equal(snapB1.people.has("qq:1"), true);
+    assert.equal(snapB1.lore.has("l-1"), true);
     assert.equal(calls.length, 2);
-    // Review Focus #1: 两个不同私有事实的向量不同，且互不覆盖
-    assert.notDeepEqual(snapA1.people.get("qq:1"), snapB1.people.get("qq:1"));
+    // 两个不同内容的同 id lore 向量不同，且互不覆盖
+    assert.notDeepEqual(snapA1.lore.get("l-1"), snapB1.lore.get("l-1"));
 
     const mtimeBefore = statSync(cachePath).mtimeMs;
     // 交替再读 A 和 B：全部命中缓存，calls 不再增长，且零磁盘写盘
     const snapA2 = await readOrWarmMemoryVectors({ cachePath, state: stateA, embedder, awaitWarm: true });
     const snapB2 = await readOrWarmMemoryVectors({ cachePath, state: stateB, embedder, awaitWarm: true });
     assert.equal(calls.length, 2);
-    assert.deepEqual(snapA2.people.get("qq:1"), snapA1.people.get("qq:1"));
-    assert.deepEqual(snapB2.people.get("qq:1"), snapB1.people.get("qq:1"));
+    assert.deepEqual(snapA2.lore.get("l-1"), snapA1.lore.get("l-1"));
+    assert.deepEqual(snapA2.cards.get("c-1"), snapA1.cards.get("c-1"));
+    assert.deepEqual(snapB2.lore.get("l-1"), snapB1.lore.get("l-1"));
     assert.equal(statSync(cachePath).mtimeMs, mtimeBefore);
 
     const persisted = JSON.parse(readFileSync(cachePath, "utf8")) as { items: Record<string, unknown> };
-    assert.ok(persisted.items[memoryContentKey("person", buildPersonEmbedText(stateA.people["qq:1"]!))]);
-    assert.ok(persisted.items[memoryContentKey("person", buildPersonEmbedText(stateB.people["qq:1"]!))]);
+    assert.ok(persisted.items[memoryContentKey("lore", buildLoreEmbedText(stateA.lore[0]!))]);
+    assert.ok(persisted.items[memoryContentKey("lore", buildLoreEmbedText(stateB.lore[0]!))]);
+    assert.ok(persisted.items[memoryContentKey("card", buildCardEmbedText(stateA.cards[0]!))]);
+    assert.equal(Object.keys(persisted.items).some((k) => k.startsWith("person:")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("加载含遗留 person: 键的旧缓存文件时静默忽略且不触发空写盘，下次写盘自然清理", async () => {
+  resetMemoryVectorCacheForTest();
+  const dir = mkdtempSync(join(tmpdir(), "mem-vec-legacy-"));
+  try {
+    const cachePath = join(dir, "memory-vectors.json");
+    const calls: string[][] = [];
+    const embedder = fakeEmbedder(calls);
+
+    const loreItem = { id: "l-1", keys: ["钻井"], text: "岚月挖煤梗", kind: "meme" as const, at: 100, hits: 1 };
+    const loreKey = memoryContentKey("lore", buildLoreEmbedText(loreItem));
+    writeFileSync(
+      cachePath,
+      JSON.stringify({
+        version: 1,
+        modelId: embedder.modelId,
+        dimensions: embedder.dimensions,
+        items: {
+          "person:deadbeef0123456789abcdef": [1, 0, 0],
+          [loreKey]: [0.6, 0.8, 0],
+        },
+      }),
+    );
+    const mtimeBefore = statSync(cachePath).mtimeMs;
+
+    const stateOnlyLore: MemoryState = { ...emptyMemory(), lore: [loreItem] };
+    const snap = await readOrWarmMemoryVectors({ cachePath, state: stateOnlyLore, embedder, awaitWarm: true });
+    assert.deepEqual(snap.lore.get("l-1"), [0.6, 0.8, 0]);
+    assert.equal(calls.length, 0, "已有 lore 命中缓存不应触发 embedTexts");
+    assert.equal(statSync(cachePath).mtimeMs, mtimeBefore, "仅加载过滤遗留键不应触发空写盘");
+
+    // 新增一条 card 触发正常原子写盘后，落盘文件中不再包含遗留 person: 键
+    const stateWithCard: MemoryState = {
+      ...stateOnlyLore,
+      cards: [{ id: "c-new", text: "新卡片", importance: 3, keys: ["卡片"], subjects: [], at: 200 }],
+    };
+    const snap2 = await readOrWarmMemoryVectors({ cachePath, state: stateWithCard, embedder, awaitWarm: true });
+    assert.equal(snap2.cards.has("c-new"), true);
+    assert.equal(calls.length, 1);
+    const persisted = JSON.parse(readFileSync(cachePath, "utf8")) as { items: Record<string, unknown> };
+    assert.equal(Object.keys(persisted.items).some((k) => k.startsWith("person:")), false);
+    assert.ok(persisted.items[loreKey]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
