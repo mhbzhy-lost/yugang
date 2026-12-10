@@ -30,6 +30,16 @@
       "backend": "sage"
     }
   },
+  "98": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "901",
+        0
+      ],
+      "shift": 2.5
+    }
+  },
   "7": {
     "class_type": "CLIPTextEncode",
     "inputs": {
@@ -62,7 +72,7 @@
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "901",
+        "98",
         0
       ],
       "positive": [

@@ -197,7 +197,7 @@ test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
         assert.ok(Number(g["213"]?.inputs.denoise) <= 0.38, `${id}/${file} FaceDetailer denoise 超 0.38 红线`);
       }
 
-      if (id === "anima3.8b" || id === "anima3.8b-wan" || id === "anima2b" || id === "anima2b-v30" || id === "anima3.8b-v30e25" || id === "anima2b-v30e25") {
+      if (id === "anima3.8b" || id === "anima3.8b-wan" || id === "anima2b" || id === "anima3.8b-v30e25" || id === "anima2b-v30e25") {
         for (const node of Object.values(g)) {
           assert.notEqual(node.class_type, "ModelSamplingAuraFlow", `${id}/${file} 不得残留 ModelSamplingAuraFlow`);
         }
@@ -323,7 +323,7 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
   const g = loadJson("anima2b-v30", "single.json");
   assert.deepEqual(
     Object.keys(g).sort((a, b) => Number(a) - Number(b)),
-    ["1", "2", "3", "7", "8", "10", "11", "14", "38", "901"],
+    ["1", "2", "3", "7", "8", "10", "11", "14", "38", "98", "901"],
   );
   assert.doesNotThrow(() => validateAnima2bV30SingleStage(g));
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(g));
@@ -335,6 +335,7 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
   });
   assert.deepEqual(g["3"], { class_type: "VAELoader", inputs: { vae_name: "qwen_image_vae.safetensors" } });
   assert.deepEqual(g["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
+  assert.deepEqual(g["98"], { class_type: "ModelSamplingAuraFlow", inputs: { model: ["901", 0], shift: 2.5 } });
   assert.deepEqual(g["7"].inputs.clip, ["2", 0]);
   assert.deepEqual(g["8"].inputs.clip, ["2", 0]);
   assert.equal(String(g["7"].inputs.text), PROMPT_SLOT, "正向槽位为纯 {{PROMPT}}，无静态注入词");
@@ -343,7 +344,7 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
   assert.deepEqual(g["11"], {
     class_type: "KSampler",
     inputs: {
-      model: ["901", 0],
+      model: ["98", 0],
       positive: ["7", 0],
       negative: ["8", 0],
       latent_image: ["10", 0],
@@ -358,7 +359,7 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
   assert.deepEqual(g["14"], { class_type: "VAEDecode", inputs: { samples: ["11", 0], vae: ["3", 0] } });
   assert.deepEqual(g["38"], { class_type: "SaveImage", inputs: { images: ["14", 0], filename_prefix: "interaction/single-haystack/final" } });
   for (const node of Object.values(g)) {
-    for (const banned of ["AnimaFirstBlockCache", "FaceDetailer", "UltralyticsDetectorProvider", "UpscaleModelLoader", "ImageUpscaleWithModel", "ImageScaleBy", "ModelSamplingAuraFlow", "HaDeSAnimaAttentionGuidance"]) {
+    for (const banned of ["AnimaFirstBlockCache", "FaceDetailer", "UltralyticsDetectorProvider", "UpscaleModelLoader", "ImageUpscaleWithModel", "ImageScaleBy", "HaDeSAnimaAttentionGuidance"]) {
       assert.notEqual(node.class_type, banned, `single.json 不得含 ${banned}`);
     }
   }
@@ -380,7 +381,8 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
   assert.equal(single.outputType, "output");
   assert.equal(single.stageMap, undefined);
   assert.doesNotThrow(() => validateAnima2bV30SingleStage(single.graph));
-  assert.deepEqual(single.graph["11"]!.inputs.model, ["901", 0]);
+  assert.deepEqual(single.graph["98"]!.inputs.model, ["901", 0]);
+  assert.deepEqual(single.graph["11"]!.inputs.model, ["98", 0]);
   const ref = backend.buildGraph({ mode: "ref", fast: false, hd: false, prompt: "red dress", width: 1056, height: 1408, seed: 42, refInputName });
   assert.equal(ref.outputNode, "9");
   assert.equal(ref.outputType, "temp");

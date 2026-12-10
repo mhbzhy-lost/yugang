@@ -2,9 +2,9 @@
  * oneObsessionAnima_v30（Anima 2B v3.0）独立后端（anima2b-v30）。
  *
  * 「单份显式 WYSIWYG 0-LoRA JSON + 极薄动态注入器」：`single.json` 是唯一模板，为纯单阶段直出结构
- * （1 UNETLoader → 901 PatchSageAttention → 11 KSampler（er_sde / beta / 32 步 / cfg 4）→ 14 VAEDecode → 38 SaveImage，
+ * （1 UNETLoader → 901 PatchSageAttention → 98 ModelSamplingAuraFlow（shift 2.5）→ 11 KSampler（er_sde / beta / 32 步 / cfg 4）→ 14 VAEDecode → 38 SaveImage，
  * ~1.45 MP 画布）；`single` 与 `ref` 均由同一模板派生，不支持 fast / hd / multi，
- * 不挂 902 AnimaFirstBlockCache、Stage 2a 放大精修、FaceDetailer 与 HD 节点，也禁 ModelSamplingAuraFlow / HaDeS。
+ * 不挂 902 AnimaFirstBlockCache、Stage 2a 放大精修、FaceDetailer 与 HD 节点，也禁 HaDeS。
  *
  * 静态采样参数、加速节点与默认正负向槽位均以 JSON 为唯一事实源；本文件仅填充运行时变量（prompt / seed / 尺寸 / LoRA / ref / pos / neg 直通词），
  * 严禁 import 其它后端目录。
@@ -36,7 +36,7 @@ const SINGLE_TEMPLATE = JSON.parse(readFileSync(new URL("./single.json", import.
 /** 唯一模板的结构契约：单阶段直出关键节点在场且类型正确（无 902 / Stage 2a / FaceDetailer / HD 节点）。 */
 const SINGLE_CONTRACT: ReadonlyArray<readonly [string, string]> = [
   ["1", "UNETLoader"], ["2", "CLIPLoader"], ["3", "VAELoader"], ["901", "PatchSageAttention"],
-  ["7", "CLIPTextEncode"], ["8", "CLIPTextEncode"], ["10", "EmptySD3LatentImage"],
+  ["98", "ModelSamplingAuraFlow"], ["7", "CLIPTextEncode"], ["8", "CLIPTextEncode"], ["10", "EmptySD3LatentImage"],
   ["11", "KSampler"], ["14", "VAEDecode"], ["38", "SaveImage"],
 ];
 
@@ -57,6 +57,7 @@ const VAE_NODE_ID = "3";
 const POSITIVE_NODE_ID = "7";
 const NEGATIVE_NODE_ID = "8";
 const SAGE_ATTENTION_NODE_ID = "901";
+const AURA_SHIFT_NODE_ID = "98";
 const STYLE_LORA_NODE_ID = "88";
 const ROLE_LORA_NODE_ID = "93";
 const EMPTY_LATENT_NODE_ID = "10";
@@ -120,13 +121,10 @@ export function validateAnima2bV30SingleStage(graph: Graph): void {
   }
 }
 
-/** 加速 / 结构契约纯函数自检：禁 ModelSamplingAuraFlow / HaDeS / AnimaFirstBlockCache、恒 BF16、901 唯一消费 UNET。 */
+/** 加速 / 结构契约纯函数自检：禁 HaDeS / AnimaFirstBlockCache、恒 BF16、901 唯一消费 UNET。 */
 export function validateAnima2bV30AccelInvariants(graph: Graph): void {
   const unetIds: string[] = [];
   for (const [id, node] of Object.entries(graph)) {
-    if (node.class_type === "ModelSamplingAuraFlow") {
-      throw new Error(`draw anima2b-v30 contract mismatch: node ${id} ModelSamplingAuraFlow must be removed (native shift 3.0)`);
-    }
     if (node.class_type === "HaDeSAnimaAttentionGuidance") {
       throw new Error(`draw anima2b-v30 contract mismatch: node ${id} HaDeSAnimaAttentionGuidance must be removed`);
     }
@@ -192,7 +190,8 @@ function cloneTemplateWithLoras(request: DrawBuildRequest, modelFile: string): G
     modelOut = [ROLE_LORA_NODE_ID, 0];
     clipOut = [ROLE_LORA_NODE_ID, 1];
   }
-  g[K_SAMPLER_NODE_ID].inputs.model = modelOut;
+  g[AURA_SHIFT_NODE_ID].inputs.model = modelOut;
+  g[K_SAMPLER_NODE_ID].inputs.model = [AURA_SHIFT_NODE_ID, 0];
   g[POSITIVE_NODE_ID].inputs.clip = clipOut;
   g[NEGATIVE_NODE_ID].inputs.clip = clipOut;
   return g;
