@@ -23,7 +23,7 @@
   "4": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, {{PROMPT}}",
+      "text": "{{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres",
       "clip": [
         "2",
         0
@@ -33,7 +33,7 @@
   "5": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
+      "text": "score_1, score_2, score_3, low quality, worst quality, old, early, shiny skin, dark skin, deep skin, mature female, older female, elderly female",
       "clip": [
         "2",
         0
@@ -117,7 +117,7 @@
         "2",
         0
       ],
-      "text": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, {{PROMPT}}"
+      "text": "{{PROMPT}}, masterpiece, best quality, amazing quality, absurdres, highres"
     }
   },
   "72": {
