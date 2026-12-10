@@ -33,7 +33,7 @@
   "8": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "worst quality, low quality, score_1, score_2, score_3, blurry, monochrome, 3d, western comics (style), realistic, dark skin, brown skin, shiny skin, bad anatomy, bad hands, extra digits, text, watermark",
+      "text": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
       "clip": [
         "2",
         0
@@ -154,7 +154,7 @@
   "26": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "worst quality, low quality, score_1, score_2, score_3, blurry, monochrome, 3d, western comics (style), realistic, dark skin, brown skin, shiny skin, bad anatomy, bad hands, extra digits, text, watermark",
+      "text": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
       "clip": [
         "2",
         0

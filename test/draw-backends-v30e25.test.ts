@@ -30,9 +30,8 @@ const SIX_FILES = ["single-fast", "single", "single-hd", "multi-fast", "multi", 
 type SixFile = (typeof SIX_FILES)[number];
 const FAST_PROFILE = { residual_diff_threshold: 0.1, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 } as const;
 const SINGLE_HQ_PROFILE = { residual_diff_threshold: 0.06, start_percent: 0.2, end_percent: 0.8, max_consecutive_skips: 1 } as const;
-/** 干净二次元白皙肤质负向基线：不含 mature female / older female 等 2B 老化拐杖。 */
-const CLEAN_NEGATIVE =
-  "worst quality, low quality, score_1, score_2, score_3, blurry, monochrome, 3d, western comics (style), realistic, dark skin, brown skin, shiny skin, bad anatomy, bad hands, extra digits, text, watermark";
+/** 与 anima2b-v30 对齐的精简负向基线：不含 mature female / older female 等 2B 老化拐杖。 */
+const CLEAN_NEGATIVE = "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin";
 const SAMPLER_CLASSES = new Set(["KSampler", "RSMultiCharacterSampler", "FaceDetailer"]);
 
 interface BackendSpec {
