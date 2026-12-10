@@ -13,7 +13,13 @@
  */
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { RoundScope } from "../memory/scope.ts";
-import { mergeMemoryStates, recallDynamicMemoryHint, renderStableMemorySection, type MemoryState } from "../memory/index.ts";
+import {
+  MemoryRecallCooldown,
+  mergeMemoryStates,
+  recallDynamicMemoryHint,
+  renderStableMemorySection,
+  type MemoryState,
+} from "../memory/index.ts";
 import { memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.ts";
 import { MEMORY_VECTORS_PATH } from "../paths.ts";
 import { ChatsDoc, MemoryDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../store.ts";
@@ -49,11 +55,11 @@ export interface MemorySnapshotParts {
   refreshMemorySnapshot(conversationId: ConversationId): Promise<void>;
   /** 仅当快照不存在或 refreshedAt === 0（存量会话升级）时刷新一次；已初始化的绝不覆盖。 */
   ensureMemorySnapshot(conversationId: ConversationId): Promise<void>;
-  /** 轮内动态召回（[记忆参考]）：纯只读记忆 doc，支持可选语义混合召回与 ambient 紧凑模式。 */
+  /** 轮内动态召回（[记忆参考]）：纯只读记忆 doc，支持可选语义混合召回、同页跨轮冷却去重与 ambient 紧凑模式。 */
   recallMemoryHint(
     conversationId: ConversationId,
     scope: RoundScope,
-    options?: { mode?: "answer" | "ambient"; awaitWarm?: boolean },
+    options?: { mode?: "answer" | "ambient"; awaitWarm?: boolean; bypassCooldown?: boolean },
   ): Promise<string | undefined>;
 }
 
@@ -61,6 +67,18 @@ export async function installMemorySnapshot(
   state: FishBase & { harness: Harness },
 ): Promise<MemorySnapshotParts> {
   const { harness, prompts, ctx, now } = state;
+  /** 纯内存会话页级召回冷却表（按 conversationId 隔离，随 refreshMemorySnapshot 换页清零，零 DB 写入）。 */
+  const recallCooldowns = new Map<string, MemoryRecallCooldown>();
+
+  function cooldownFor(conversationId: ConversationId): MemoryRecallCooldown {
+    const key = String(conversationId);
+    let cooldown = recallCooldowns.get(key);
+    if (!cooldown) {
+      cooldown = new MemoryRecallCooldown();
+      recallCooldowns.set(key, cooldown);
+    }
+    return cooldown;
+  }
 
   /** 公共层 + 本会话私有层合并（私有层绝不进非来源会话）。无 memoryKey 返回 undefined。 */
   async function readMergedMemory(conversationId: ConversationId): Promise<MemoryState | undefined> {
@@ -78,6 +96,7 @@ export async function installMemorySnapshot(
   }
 
   async function refreshMemorySnapshot(conversationId: ConversationId): Promise<void> {
+    recallCooldowns.get(String(conversationId))?.reset();
     if (!state.memoryKeyByConversation.has(String(conversationId))) return;
     const merged = await readMergedMemory(conversationId);
     const text = merged === undefined ? "" : (renderStableMemorySection(merged, prompts.messages) ?? "");
@@ -98,7 +117,7 @@ export async function installMemorySnapshot(
   async function recallMemoryHint(
     conversationId: ConversationId,
     scope: RoundScope,
-    recallOptions?: { mode?: "answer" | "ambient"; awaitWarm?: boolean },
+    recallOptions?: { mode?: "answer" | "ambient"; awaitWarm?: boolean; bypassCooldown?: boolean },
   ): Promise<string | undefined> {
     const merged = await readMergedMemory(conversationId);
     if (merged === undefined) return undefined;
@@ -107,6 +126,7 @@ export async function installMemorySnapshot(
       cachePath: state.options.memoryVectorsPath ?? MEMORY_VECTORS_PATH,
       mode: recallOptions?.mode,
       awaitWarm: recallOptions?.awaitWarm,
+      ...(recallOptions?.bypassCooldown ? {} : { cooldown: cooldownFor(conversationId) }),
     });
   }
 

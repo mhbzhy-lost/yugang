@@ -19,6 +19,7 @@ export * from "./pending.ts";
 export * from "./publicize.ts";
 export * from "./query.ts";
 export * from "./merge.ts";
+export * from "./cooldown.ts";
 export * from "./render.ts";
 export * from "./known.ts";
 export * from "./reconcile.ts";

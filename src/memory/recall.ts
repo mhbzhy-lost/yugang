@@ -8,8 +8,16 @@
  * - 严格 fail-open：无 embedder / 短文本 / 超时 / 异常自动退回纯规则结果，且对记忆 doc 零写入。
  */
 import type { EmbeddingClient } from "../slang/embed.ts";
+import type { MemoryRecallCooldown } from "./cooldown.ts";
 import { MEMORY_CAPS, type MemoryCard, type MemoryLore, type MemoryPerson, type MemoryState } from "./model.ts";
-import { normalizeMatchText, renderDynamicSelection, selectRuleDynamicMemory } from "./render.ts";
+import {
+  cardCooldownKey,
+  loreCooldownKey,
+  normalizeMatchText,
+  personCooldownKey,
+  renderDynamicSelectionWithKeys,
+  selectRuleDynamicMemory,
+} from "./render.ts";
 import type { RoundScope } from "./scope.ts";
 import { cosineDot, embedRecallQuery, readOrWarmMemoryVectors } from "./vectors.ts";
 
@@ -30,6 +38,8 @@ export interface HybridRecallOptions {
   timeoutMs?: number;
   /** 仅测试或显式预热使用：等待缺失条目向量补算完成后再打分。 */
   awaitWarm?: boolean;
+  /** 可选同页跨轮冷却器：跳过近期刚注入过同内容的条目，并将真实展示出的条目记入冷却。 */
+  cooldown?: MemoryRecallCooldown;
 }
 
 function latestDisplayName(person: MemoryPerson): string | undefined {
@@ -62,7 +72,11 @@ export async function recallDynamicMemoryHint(
   if (!scope) return undefined;
 
   const mode = options?.mode ?? "answer";
-  const rule = selectRuleDynamicMemory(state, scope);
+  const cooldown = options?.cooldown;
+  const currentTurn = cooldown ? cooldown.nextTurn() : 0;
+  const isCooling = cooldown ? (key: string) => cooldown.isCooling(key, currentTurn) : undefined;
+
+  const rule = selectRuleDynamicMemory(state, scope, isCooling ? { isCooling } : undefined);
   const presentPeople = mode === "ambient" ? [] : [...rule.presentPeople];
   const excludedSubjects = new Set<string>([
     ...rule.presentPeople.map((p) => p.person.subject),
@@ -80,6 +94,10 @@ export async function recallDynamicMemoryHint(
     if (mentionedPeople.length >= MEMORY_MENTIONED_PEOPLE_CAP) break;
     const display = latestDisplayName(person);
     if (!display) continue;
+    if (isCooling) {
+      const key = personCooldownKey(person, display, normalizedScopeText);
+      if (key && isCooling(key)) continue;
+    }
     mentionedPeople.push({ person, display });
     mentionedSubjects.add(person.subject);
   }
@@ -121,6 +139,7 @@ export async function recallDynamicMemoryHint(
         const semLore: { item: MemoryLore; score: number }[] = [];
         for (const item of state.lore) {
           if (pickedLore.has(item.id)) continue;
+          if (isCooling && isCooling(loreCooldownKey(item))) continue;
           const vec = vecSnap.lore.get(item.id);
           if (!vec) continue;
           const score = cosineDot(queryVec, vec);
@@ -139,6 +158,7 @@ export async function recallDynamicMemoryHint(
         const semCards: { card: MemoryCard; score: number }[] = [];
         for (const card of state.cards) {
           if (pickedCards.has(card.id)) continue;
+          if (isCooling && isCooling(cardCooldownKey(card))) continue;
           const vec = vecSnap.cards.get(card.id);
           if (!vec) continue;
           const sim = cosineDot(queryVec, vec);
@@ -156,5 +176,8 @@ export async function recallDynamicMemoryHint(
   }
 
   const budgetChars = mode === "ambient" ? MEMORY_AMBIENT_RENDER_CHARS : MEMORY_CAPS.dynamicRenderChars;
-  return renderDynamicSelection({ presentPeople, lore, cards, mentionedPeople }, messages, budgetChars, scope.text);
+  const rendered = renderDynamicSelectionWithKeys({ presentPeople, lore, cards, mentionedPeople }, messages, budgetChars, scope.text);
+  if (!rendered) return undefined;
+  if (cooldown) cooldown.markEmitted(rendered.emittedKeys, currentTurn);
+  return rendered.text;
 }

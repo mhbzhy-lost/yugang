@@ -9,6 +9,7 @@ import {
   type MemoryPerson,
   type MemoryState,
 } from "./model.ts";
+import { memoryCooldownKey } from "./cooldown.ts";
 import { byAgeHits } from "./patch.ts";
 
 /** 渲染段预算：群里的说法 ≤200，单人 ≤240，卡片 ≤240，提到的其他人 ≤200，主人评价 ≤300。 */
@@ -112,85 +113,137 @@ export function scoreFactRelevance(factText: string, normalizedQuery: string): n
   return score;
 }
 
+export function formatLoreLine(item: MemoryLore): string {
+  return `- ${item.keys.map(sectionSafe).join("/")}：${sectionSafe(item.text)}`;
+}
+
+export function formatCardLine(card: MemoryCard): string {
+  return `- （${monthAnchor(card.at)}）${sectionSafe(card.text)}`;
+}
+
+export function loreCooldownKey(item: MemoryLore): string {
+  return memoryCooldownKey("lore", item.id, formatLoreLine(item));
+}
+
+export function cardCooldownKey(card: MemoryCard): string {
+  return memoryCooldownKey("card", card.id, formatCardLine(card));
+}
+
+export function personCooldownKey(
+  person: MemoryPerson,
+  display: string,
+  normalizedQuery?: string,
+): string | undefined {
+  const line = personBlock(person, display, normalizedQuery);
+  return line ? memoryCooldownKey("person", person.subject, line) : undefined;
+}
+
+export interface RuleSelectionOptions {
+  /** 可选冷却过滤谓词：在 slice 截断前跳过冷却中条目，使候补条目可顶上槽位。 */
+  isCooling?: (key: string) => boolean;
+}
+
 /** 纯规则匹配：在场人物（≤5）、词面 lore（≤5）、规则 cards（≤2）；供 renderDynamicMemoryHint 与混合召回共用。 */
-export function selectRuleDynamicMemory(state: MemoryState, scope: RoundScope): DynamicMemorySelection {
+export function selectRuleDynamicMemory(
+  state: MemoryState,
+  scope: RoundScope,
+  options?: RuleSelectionOptions,
+): DynamicMemorySelection {
+  const isCooling = options?.isCooling;
+  const normalizedText = normalizeMatchText(scope.text);
   const speakers = scope.speakers.slice(0, PRESENCE_SPEAKERS_CAP);
   const presentPeople: { person: MemoryPerson; display: string }[] = [];
   for (const speaker of speakers) {
     const person = matchPerson(state.people, speaker);
     if (!person) continue;
+    if (isCooling) {
+      const key = personCooldownKey(person, speaker.name, normalizedText);
+      if (key && isCooling(key)) continue;
+    }
     presentPeople.push({ person, display: speaker.name });
   }
 
-  const normalizedText = normalizeMatchText(scope.text);
-  const lore = state.lore
+  const loreMatched = state.lore
     .filter((item) => item.keys.some((key) => hitNormalized(normalizedText, key)))
-    .sort((a, b) => recencyRank(b) - recencyRank(a) || b.at - a.at || b.hits - a.hits)
-    .slice(0, 5);
+    .sort((a, b) => recencyRank(b) - recencyRank(a) || b.at - a.at || b.hits - a.hits);
+  const lore = (isCooling ? loreMatched.filter((item) => !isCooling(loreCooldownKey(item))) : loreMatched).slice(0, 5);
 
   const speakerSubjects = new Set(scope.speakers.map((speaker) => speaker.subject));
-  const cards = state.cards
+  const cardsMatched = state.cards
     .filter((card) => card.keys.some((key) => hitNormalized(normalizedText, key)) || card.subjects.some((subject) => speakerSubjects.has(subject)))
-    .sort((a, b) => b.importance - a.importance || b.at - a.at)
-    .slice(0, 2);
+    .sort((a, b) => b.importance - a.importance || b.at - a.at);
+  const cards = (isCooling ? cardsMatched.filter((card) => !isCooling(cardCooldownKey(card))) : cardsMatched).slice(0, 2);
 
   return { presentPeople, lore, cards };
 }
 
+interface RenderedEntry {
+  text: string;
+  cooldownKey?: string;
+  isHeader?: boolean;
+}
+
 /** 轮内动态块：按严格顺序渲染 在场人物 → 群里的说法 → 你还记得 → 提到的其他人（尾裁先丢后面的块）。 */
-function renderBlocksFromSelection(
+function renderBlockEntriesFromSelection(
   selection: DynamicMemorySelection,
   messages: Record<string, string>,
   normalizedQuery?: string,
-): string[][] {
+): RenderedEntry[][] {
   const loreHeader = sectionSafe(messages["memory_lore_header"] ?? "");
   const peopleHeader = sectionSafe(messages["memory_people_header"] ?? "");
   const mentionedHeader = sectionSafe(messages["memory_mentioned_people_header"] ?? "");
   const cardsHeader = sectionSafe(messages["memory_cards_header"] ?? "");
-  const blocks: string[][] = [];
+  const blocks: RenderedEntry[][] = [];
 
-  const peopleLines: string[] = [];
-  if (peopleHeader) peopleLines.push(peopleHeader);
+  const peopleEntries: RenderedEntry[] = [];
+  if (peopleHeader) peopleEntries.push({ text: peopleHeader, isHeader: true });
   for (const { person, display } of selection.presentPeople) {
     const block = personBlock(person, display, normalizedQuery);
-    if (block) peopleLines.push(block);
+    if (block) {
+      peopleEntries.push({ text: block, cooldownKey: memoryCooldownKey("person", person.subject, block) });
+    }
   }
-  if (peopleLines.length > (peopleHeader ? 1 : 0)) blocks.push(peopleLines);
+  if (peopleEntries.length > (peopleHeader ? 1 : 0)) blocks.push(peopleEntries);
 
-  const loreLines: string[] = [];
-  if (loreHeader) loreLines.push(loreHeader);
+  const loreEntries: RenderedEntry[] = [];
+  if (loreHeader) loreEntries.push({ text: loreHeader, isHeader: true });
   for (const item of selection.lore) {
-    const line = `- ${item.keys.map(sectionSafe).join("/")}：${sectionSafe(item.text)}`;
-    if (loreLines.join("\n").length + line.length + 1 > LORE_BUDGET) break;
-    loreLines.push(line);
+    const line = formatLoreLine(item);
+    const currentLen = loreEntries.map((e) => e.text).join("\n").length;
+    if (currentLen + line.length + 1 > LORE_BUDGET) break;
+    loreEntries.push({ text: line, cooldownKey: memoryCooldownKey("lore", item.id, line) });
   }
-  if (loreLines.length > (loreHeader ? 1 : 0)) blocks.push(loreLines);
+  if (loreEntries.length > (loreHeader ? 1 : 0)) blocks.push(loreEntries);
 
-  const cardLines: string[] = [];
-  if (cardsHeader) cardLines.push(cardsHeader);
+  const cardEntries: RenderedEntry[] = [];
+  if (cardsHeader) cardEntries.push({ text: cardsHeader, isHeader: true });
   for (const card of selection.cards) {
-    const line = `- （${monthAnchor(card.at)}）${sectionSafe(card.text)}`;
-    if (cardLines.join("\n").length + line.length + 1 > CARDS_BUDGET) break;
-    cardLines.push(line);
+    const line = formatCardLine(card);
+    const currentLen = cardEntries.map((e) => e.text).join("\n").length;
+    if (currentLen + line.length + 1 > CARDS_BUDGET) break;
+    cardEntries.push({ text: line, cooldownKey: memoryCooldownKey("card", card.id, line) });
   }
-  if (cardLines.length > (cardsHeader ? 1 : 0)) blocks.push(cardLines);
+  if (cardEntries.length > (cardsHeader ? 1 : 0)) blocks.push(cardEntries);
 
   if (selection.mentionedPeople && selection.mentionedPeople.length > 0) {
-    const mentionedLines: string[] = [];
-    if (mentionedHeader) mentionedLines.push(mentionedHeader);
+    const mentionedEntries: RenderedEntry[] = [];
+    if (mentionedHeader) mentionedEntries.push({ text: mentionedHeader, isHeader: true });
     for (const { person, display } of selection.mentionedPeople) {
       const block = personBlock(person, display, normalizedQuery);
       if (!block) continue;
-      if (mentionedLines.join("\n").length + block.length + 1 > MENTIONED_PEOPLE_BUDGET) break;
-      mentionedLines.push(block);
+      const currentLen = mentionedEntries.map((e) => e.text).join("\n").length;
+      if (currentLen + block.length + 1 > MENTIONED_PEOPLE_BUDGET) break;
+      mentionedEntries.push({ text: block, cooldownKey: memoryCooldownKey("person", person.subject, block) });
     }
-    if (mentionedLines.length > (mentionedHeader ? 1 : 0)) blocks.push(mentionedLines);
+    if (mentionedEntries.length > (mentionedHeader ? 1 : 0)) blocks.push(mentionedEntries);
   }
   return blocks;
 }
 
 function renderDynamicBlocks(state: MemoryState, scope: RoundScope, messages: Record<string, string>): string[][] {
-  return renderBlocksFromSelection(selectRuleDynamicMemory(state, scope), messages, normalizeMatchText(scope.text));
+  return renderBlockEntriesFromSelection(selectRuleDynamicMemory(state, scope), messages, normalizeMatchText(scope.text)).map((block) =>
+    block.map((entry) => entry.text),
+  );
 }
 
 /** 小标题集合：裁剪后末尾若只剩孤立小标题则一并去掉，避免空 section。 */
@@ -210,6 +263,14 @@ function trimLinesFromTail(lines: string[], budget: number, headers: Set<string>
   return kept;
 }
 
+/** 超预算按完整条目从后往前裁（不截断行、不切碎标记），再清掉末尾孤立小标题。 */
+function trimEntriesFromTail(entries: RenderedEntry[], budget: number): RenderedEntry[] {
+  const kept = [...entries];
+  while (kept.length > 0 && kept.map((e) => e.text).join("\n").length > budget) kept.pop();
+  while (kept.length > 0 && kept[kept.length - 1]!.isHeader) kept.pop();
+  return kept;
+}
+
 /** 头部稳定记忆 section（整页冻结，仅在建会话与 compact 换页后刷新，保护前缀缓存）：
  *  只有有效 feedback 时才返回，否则 undefined。 */
 export function renderStableMemorySection(state: MemoryState, messages: Record<string, string>): string | undefined {
@@ -219,6 +280,26 @@ export function renderStableMemorySection(state: MemoryState, messages: Record<s
   return [header, ...feedbackLines].filter((line) => line.length > 0).join("\n");
 }
 
+/** 共享动态尾段渲染入口（含真实保留下来的冷却键，被尾裁丢弃的条目不会进入 emittedKeys）。 */
+export function renderDynamicSelectionWithKeys(
+  selection: DynamicMemorySelection,
+  messages: Record<string, string>,
+  budgetChars: number = MEMORY_CAPS.dynamicRenderChars,
+  queryText?: string,
+): { text: string; emittedKeys: string[] } | undefined {
+  const normalizedQuery = queryText ? normalizeMatchText(queryText) : undefined;
+  const kept = trimEntriesFromTail(renderBlockEntriesFromSelection(selection, messages, normalizedQuery).flat(), budgetChars);
+  if (kept.length === 0) return undefined;
+  const emittedKeys: string[] = [];
+  for (const entry of kept) {
+    if (entry.cooldownKey) emittedKeys.push(entry.cooldownKey);
+  }
+  return {
+    text: `${messages["memory_recall_header"] ?? ""}\n${kept.map((e) => e.text).join("\n")}`,
+    emittedKeys,
+  };
+}
+
 /** 共享动态尾段渲染入口：按预算从后往前裁行并拼装 [记忆参考] 标题。 */
 export function renderDynamicSelection(
   selection: DynamicMemorySelection,
@@ -226,11 +307,7 @@ export function renderDynamicSelection(
   budgetChars: number = MEMORY_CAPS.dynamicRenderChars,
   queryText?: string,
 ): string | undefined {
-  const headers = dynamicHeaders(messages);
-  const normalizedQuery = queryText ? normalizeMatchText(queryText) : undefined;
-  const lines = trimLinesFromTail(renderBlocksFromSelection(selection, messages, normalizedQuery).flat(), budgetChars, headers);
-  if (lines.length === 0) return undefined;
-  return `${messages["memory_recall_header"] ?? ""}\n${lines.join("\n")}`;
+  return renderDynamicSelectionWithKeys(selection, messages, budgetChars, queryText)?.text;
 }
 
 /** 轮内动态召回（[记忆参考]）：只渲染命中 scope 的 people/lore/cards，不含 feedback。

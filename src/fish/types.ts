@@ -241,7 +241,7 @@ export interface Fish {
   recallMemoryHint(
     conversationId: ConversationId,
     scope: RoundScope,
-    options?: { mode?: "answer" | "ambient"; awaitWarm?: boolean },
+    options?: { mode?: "answer" | "ambient"; awaitWarm?: boolean; bypassCooldown?: boolean },
   ): Promise<string | undefined>;
   /** 把 outbox 里排队的消息发出去；返回实际发了几条。队首卡在 sending 的会话会被跳过（不重发）。 */
   drain(extra?: readonly ConversationId[]): Promise<number>;

@@ -475,13 +475,46 @@ test("装配层透传 memoryEmbedder：支持语义召回、故障 fail-open 且
     assert.ok(semHint?.startsWith(MEMORY_RECALL_PREFIX), semHint);
     assert.match(semHint ?? "", /岚月挖煤梗/);
 
-    // embedder 故障时 fail-open 仍返回字面命中
+    // embedder 故障时 fail-open 仍返回字面命中（绕过冷却以独立验证 embedder 降级）
     failEmbed = true;
-    const fallbackHint = await open.recallMemoryHint(conv.id, { speakers: [], text: "聊聊钻井" }, { awaitWarm: true });
+    const fallbackHint = await open.recallMemoryHint(conv.id, { speakers: [], text: "聊聊钻井" }, { awaitWarm: true, bypassCooldown: true });
     assert.match(fallbackHint ?? "", /岚月挖煤梗/);
 
     // 头部冻结快照未被改动
     assert.deepEqual(await open.harness.snapshot(MemorySnapshotDoc, conv.id, ctx), snapBefore);
+  } finally {
+    await open.close();
+  }
+});
+
+test("同页 recallMemoryHint 冷却去重，compact 换页后清零且跨会话互不干扰", async () => {
+  const { faux, fish } = await boot({ compact: { maxTokens: 100_000 } });
+  const open = await fish;
+  try {
+    const convA = await open.group(GROUP);
+    const convB = await open.group("qq:group:99");
+    await open.harness.commit(async (tx) => {
+      const pub = await tx.doc(MemoryDoc, PERSONA, PERSONA);
+      pub.lore.push({ id: "l-cool", keys: ["火锅"], text: "公共火锅说法", kind: "word", at: 10, hits: 1 });
+    }, ctx);
+
+    // 会话 A 第 1 次召回命中，第 2 次在同页内冷却跳过
+    const a1 = await open.recallMemoryHint(convA.id, { speakers: [], text: "吃火锅" });
+    assert.match(a1 ?? "", /公共火锅说法/);
+    const a2 = await open.recallMemoryHint(convA.id, { speakers: [], text: "吃火锅" });
+    assert.equal(a2, undefined, "同会话相邻轮次相同条目应被冷却去重");
+
+    // 会话 B 独立冷却，不受会话 A 影响
+    const b1 = await open.recallMemoryHint(convB.id, { speakers: [], text: "吃火锅" });
+    assert.match(b1 ?? "", /公共火锅说法/);
+
+    // 会话 A 走真实 compact 换页（onAfterReset -> refreshMemorySnapshot -> 重置冷却）
+    await chatRound(open, faux, convA, "今晚吃什么");
+    faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[],"mood":"闲聊"}')]);
+    assert.equal((await open.compact(convA, true)).compacted, true);
+
+    const aAfterCompact = await open.recallMemoryHint(convA.id, { speakers: [], text: "吃火锅" });
+    assert.match(aAfterCompact ?? "", /公共火锅说法/, "compact 换页后冷却应清零");
   } finally {
     await open.close();
   }
