@@ -4,7 +4,7 @@ import { listCharacters, normalizeKey, type CharacterEntry } from "../characters
 import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
-import { DRAW_MODEL_ALIASES, DRAW_MODELS, isAnima2bTagOnlyBackend } from "./models.ts";
+import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
 export type LocalDrawErrorCode = "unreachable" | "timeout" | "invalid_args" | "http_error" | "aborted";
@@ -157,10 +157,14 @@ function entryMatchesQuery(entry: CharacterEntry, rawLower: string, normQuery: s
   return false;
 }
 
-/** 从现有单一事实源动态构造目录变量；传入 queryText 时按本轮与历史按需召回角色，避免角色表膨胀撑爆本地 8k 上下文。 */
+/**
+ * 从现有单一事实源动态构造目录变量；传入 queryText 时按本轮与历史按需召回角色，避免角色表膨胀撑爆本地 8k 上下文。
+ * 传入 modelGuides（agents/draw-model-guides.md）时，有专属指南的底模在其条目正下方缩进附上指南正文。
+ */
 export function buildAnimaCatalogVars(
   drawBackends?: ReadonlyMap<string, DrawBackend>,
   queryText?: string,
+  modelGuides?: Readonly<Record<string, string>>,
 ): {
   models: string;
   characters: string;
@@ -174,10 +178,11 @@ export function buildAnimaCatalogVars(
     caps.push(backend.capabilities.modes.multi ? "支持双人" : "不支持双人");
     if (backend.capabilities.hd) caps.push("支持高清");
     if (backend.capabilities.modes.fast) caps.push("支持快速");
-    if (isAnima2bTagOnlyBackend(spec.backendId)) caps.unshift("纯 Danbooru tag");
+    if (isTagOnlyDrawBackend(spec.backendId)) caps.unshift("纯 Danbooru tag");
     const aliases = DRAW_MODEL_ALIASES[spec.key];
     const aliasPart = aliases?.length ? `别名：${aliases.join(" / ")}；` : "";
     modelLines.push(`- ${spec.key}（${aliasPart}${caps.join("、")}）`);
+    modelLines.push(...renderDrawModelGuideLines(spec.key, modelGuides));
   }
 
   const all = listCharacters();
@@ -227,7 +232,7 @@ export interface PlanLocalDrawInput {
   userText: string;
   llmUrl: string;
   prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages"> &
-    Partial<Pick<PromptSet, "drawLlmTagsToolSchema">>;
+    Partial<Pick<PromptSet, "drawLlmTagsToolSchema" | "drawModelGuides">>;
   tagsCsv?: string;
   drawBackend?: () => string;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
@@ -427,8 +432,9 @@ export function assertPureEnglishTags(args: DrawArgs): void {
 }
 
 /**
- * 2B 底模纯 Danbooru tag 护栏（纯函数）：prompt 与 characters[].description 不得混入英文自然语言长句。
- * 只在 planLocalDraw / planCloudDraw 解析出 2B 后端后调用；/draw-direct 主人直通词（planLocalDrawDirect）绝不经过这里。
+ * 严格纯 tag 底模（仅 oneObsessionAnima_v30，见 models.ts 的 isTagOnlyDrawBackend）自纠护栏（纯函数）：
+ * prompt 与 characters[].description 不得混入英文自然语言长句。
+ * 只在 planLocalDraw / planCloudDraw 解析出纯 tag 底模后调用；/draw-direct 主人直通词（planLocalDrawDirect）绝不经过这里。
  * 判定两条：① 句末标点 `.` `!` `?` 后接空白或行尾（前面是数字的 `:0.5` / `1.2` 与省略号 `...` 放行）；
  * ② 单个逗号分段 ≥ 8 个词且含 a / the / she / with 等虚词。报错文案用英文引导模型自纠重写。
  */
@@ -454,7 +460,7 @@ export function assertPureDanbooruTags(args: DrawArgs): void {
     const offender = findNaturalLanguageSentence(text);
     if (offender !== undefined) {
       throw new Error(
-        `Anima 2B models require pure comma-separated Danbooru tags only (no natural language sentences or periods); rewrite ${field} using concise Danbooru tags (offending text: "${offender}")`,
+        `This model requires pure comma-separated Danbooru tags only (no natural language sentences or periods); rewrite ${field} using concise Danbooru tags (offending text: "${offender}")`,
       );
     }
   };
@@ -475,7 +481,10 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
   const snap = input.store.snapshot(input.chatKey, now);
 
   const recallQuery = [input.userText, ...snap.turns.flatMap((t) => [t.user, t.argsJson])].join(" ");
-  const systemPrompt = renderTemplate(input.prompts.drawLlm, buildAnimaCatalogVars(input.drawBackends, recallQuery));
+  const systemPrompt = renderTemplate(
+    input.prompts.drawLlm,
+    buildAnimaCatalogVars(input.drawBackends, recallQuery, input.prompts.drawModelGuides),
+  );
   let messages = buildBaseMessages(systemPrompt, snap.turns, input.userText);
   let clearedHistory = false;
 
@@ -559,7 +568,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
           animaOnly: true,
           allowRef: false,
         });
-        if (isAnima2bTagOnlyBackend(resolved.backend.id)) assertPureDanbooruTags(normalizedArgs);
+        if (isTagOnlyDrawBackend(resolved.backend.id)) assertPureDanbooruTags(normalizedArgs);
         const normalizedJson = JSON.stringify(normalizedArgs);
         return {
           args: normalizedArgs,

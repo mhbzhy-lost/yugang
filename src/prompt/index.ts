@@ -4,7 +4,9 @@
  * 文案分两个目录（工具包在 src/tools/ 下，不在这里）：
  *  - prompt/：主鱼的人格书、共享文案与压缩/抽取提示词，纯 Markdown，不混 .json；
  *  - agents/<name>/：独立子 Agent 的 system.md / retry.md / tool.json / tools.json（云端 drawer、本地
- *    local-draw 两个画图 Agent 与浏览器 browser 子代理），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取。
+ *    local-draw 两个画图 Agent 与浏览器 browser 子代理），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取；
+ *  - agents/draw-model-guides.md：底模专属使用指南（`## <底模 key>` 一节一个底模），渲染进两个画图 Agent 的
+ *    底模目录，让「某底模只吃纯 Danbooru tag」这类差异不必写死在通用提示词或 src/ 代码里。
  *
  * 这样做的代价是多一层加载和一堆「文件不存在就报错」的分支，
  * 换来的是：改一句话不需要读代码，审查时 diff 一眼能看出来。
@@ -19,6 +21,7 @@ import { AGENTS_ROOT } from "../paths.ts";
 
 /** 独立子 Agent 的全部文件（相对 agentsRoot）：审查与加载都只认这份清单。 */
 const AGENT_FILES = [
+  "draw-model-guides.md",
   "drawer/system.md",
   "drawer/retry.md",
   "drawer/tool.json",
@@ -85,6 +88,8 @@ export interface PromptSet {
   drawerRetry: string;
   /** 云端专职画图 Agent 专用的全底模 draw 工具 Schema（来自 agents/drawer/tool.json）。 */
   drawerToolSchema: Record<string, unknown>;
+  /** 底模专属使用指南（来自 agents/draw-model-guides.md）：key = DRAW_MODELS 的底模 key，value = 该节正文；未列出的底模无条目。 */
+  drawModelGuides: Readonly<Record<string, string>>;
   /** 隔离浏览器子代理系统提示词（models.browser；来自 agents/browser/system.md）。 */
   browserAgent: string;
   /** 隔离浏览器子代理工具 Schema（来自 agents/browser/tools.json）。 */
@@ -124,6 +129,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     drawer: readAgent(join(agentsRoot, "drawer", "system.md")),
     drawerRetry: readAgent(join(agentsRoot, "drawer", "retry.md")),
     drawerToolSchema: parseJsonObject(readAgent(join(agentsRoot, "drawer", "tool.json")), join(agentsRoot, "drawer", "tool.json")),
+    drawModelGuides: parseDrawModelGuides(readAgent(join(agentsRoot, "draw-model-guides.md")), join(agentsRoot, "draw-model-guides.md")),
     browserAgent: readAgent(join(agentsRoot, "browser", "system.md")),
     browserToolsSchema: parseJsonObject(readAgent(join(agentsRoot, "browser", "tools.json")), join(agentsRoot, "browser", "tools.json")),
     messages: parseMessageTable(read(join(root, "messages.md")), join(root, "messages.md")),
@@ -207,6 +213,40 @@ export function parseMessageTable(text: string, path = "messages.md"): Record<st
     table[match[1]] = match[2].trim();
   }
   return table;
+}
+
+/**
+ * 底模专属使用指南解析：`## <底模 key>` 起一段，段正文（trim 后）原样注入画图 Agent 底模目录对应条目下方。
+ * 文件开头的一级标题与说明段不属于任何底模，直接跳过；重复的底模名或空正文直接报错（指南静默失效比报错更糟）。
+ * 底模 key 是否已登记由 test/prompts.test.ts 对照 DRAW_MODELS 守卫，这里不反向依赖工具层。
+ */
+export function parseDrawModelGuides(text: string, path = "draw-model-guides.md"): Record<string, string> {
+  const guides = new Map<string, string>();
+  const lines = text.split(/\r?\n/);
+  let current: string | undefined;
+  let currentLine = 0;
+  let body: string[] = [];
+  const flush = (endLine: number): void => {
+    if (current === undefined) return;
+    const content = body.join("\n").trim();
+    if (!content) throw new Error(`${path}:${currentLine} 底模「${current}」的指南正文为空（第 ${currentLine}–${endLine} 行）`);
+    guides.set(current, content);
+  };
+  for (const [index, line] of lines.entries()) {
+    const heading = /^##\s+(.+?)\s*$/.exec(line);
+    if (!heading) {
+      if (current !== undefined) body.push(line);
+      continue;
+    }
+    flush(index);
+    const key = heading[1]!.trim();
+    if (guides.has(key)) throw new Error(`${path}:${index + 1} 重复的底模指南：${key}`);
+    current = key;
+    currentLine = index + 1;
+    body = [];
+  }
+  flush(lines.length);
+  return Object.fromEntries(guides);
 }
 
 /** `{{name}}` 严格替换：缺变量直接报错，避免半渲染的 prompt 偷偷上线。 */

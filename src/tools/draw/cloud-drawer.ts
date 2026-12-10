@@ -15,7 +15,7 @@ import { listCharacters } from "../characters.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { assertPureDanbooruTags, assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
-import { DRAW_MODEL_ALIASES, DRAW_MODELS, isAnima2bTagOnlyBackend } from "./models.ts";
+import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
 export type CloudDrawerErrorCode = "model_missing" | "invalid_args" | "upstream" | "aborted";
@@ -44,8 +44,11 @@ export function normalizeRefInput(raw: string | undefined): string | undefined {
 
 const FAMILY_LABELS: Readonly<Record<string, string>> = { anima: "Anima 族", krea: "Krea2 族" };
 
-/** 全底模目录（Anima 族 + Krea2 族）+ 角色/画风 LoRA 目录，供 renderTemplate 注入 agents/drawer/system.md。 */
-export function buildFullDrawCatalogVars(drawBackends?: ReadonlyMap<string, DrawBackend>): {
+/** 全底模目录（Anima 族 + Krea2 族）+ 角色/画风 LoRA 目录，供 renderTemplate 注入 agents/drawer/system.md；传入 modelGuides 时有专属指南的底模在条目正下方缩进附上正文。 */
+export function buildFullDrawCatalogVars(
+  drawBackends?: ReadonlyMap<string, DrawBackend>,
+  modelGuides?: Readonly<Record<string, string>>,
+): {
   models: string;
   characters: string;
   styles: string;
@@ -55,7 +58,7 @@ export function buildFullDrawCatalogVars(drawBackends?: ReadonlyMap<string, Draw
     const backend = getDrawBackend(spec.backendId, drawBackends);
     if (!backend) continue;
     const caps: string[] = [FAMILY_LABELS[backend.loraFamily] ?? backend.loraFamily];
-    if (isAnima2bTagOnlyBackend(spec.backendId)) caps.push("纯 Danbooru tag");
+    if (isTagOnlyDrawBackend(spec.backendId)) caps.push("纯 Danbooru tag");
     caps.push(backend.capabilities.modes.multi ? "支持双人" : "不支持双人");
     caps.push(backend.capabilities.modes.ref ? "支持改图" : "不支持改图");
     caps.push(backend.capabilities.modes.fast ? "支持快速" : "不支持快速");
@@ -64,6 +67,7 @@ export function buildFullDrawCatalogVars(drawBackends?: ReadonlyMap<string, Draw
     const aliases = DRAW_MODEL_ALIASES[spec.key];
     const aliasPart = aliases?.length ? `别名：${aliases.join(" / ")}；` : "";
     modelLines.push(`- ${spec.key}（${aliasPart}${caps.join("、")}）`);
+    modelLines.push(...renderDrawModelGuideLines(spec.key, modelGuides));
   }
 
   const all = listCharacters();
@@ -94,7 +98,8 @@ export interface PlanCloudDrawInput {
   reset?: boolean;
   models: Models;
   modelRef: { provider: string; modelId: string };
-  prompts: Pick<PromptSet, "drawer" | "drawerRetry" | "drawerToolSchema" | "messages">;
+  prompts: Pick<PromptSet, "drawer" | "drawerRetry" | "drawerToolSchema" | "messages"> &
+    Partial<Pick<PromptSet, "drawModelGuides">>;
   drawBackend?: () => string;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
   store: LocalDrawSessionStore;
@@ -182,7 +187,10 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
 
   const snap = input.store.snapshot(input.sessionKey);
   const turns = input.reset ? [] : snap.turns;
-  const systemPrompt = renderTemplate(input.prompts.drawer, buildFullDrawCatalogVars(input.drawBackends));
+  const systemPrompt = renderTemplate(
+    input.prompts.drawer,
+    buildFullDrawCatalogVars(input.drawBackends, input.prompts.drawModelGuides),
+  );
   const schema = input.prompts.drawerToolSchema;
   const drawTool: Tool = {
     name: "draw",
@@ -238,7 +246,7 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
           animaOnly: false,
           allowRef: true,
         });
-        if (isAnima2bTagOnlyBackend(resolved.backend.id)) assertPureDanbooruTags(args);
+        if (isTagOnlyDrawBackend(resolved.backend.id)) assertPureDanbooruTags(args);
         // 写入增量历史的 argsJson 剥掉 ref：只留画面内容/底模/角色等设定，避免 inbound/… 混入历史
         // 被下一轮只认 genRef 的 bindRef 拒绝
         const { ref: _ref, ...historyArgs } = args;

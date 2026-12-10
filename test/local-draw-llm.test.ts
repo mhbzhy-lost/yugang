@@ -630,7 +630,7 @@ test("planLocalDraw：拦截本地 LLM 输出的占位符 prompt（如 '...'）�
   assert.equal(res.args.prompt, "1girl, solo, onsen, steam, warm lighting");
 });
 
-test("assertPureDanbooruTags：拦截英文自然语言长句，放行权重数字 / 画师 / 复杂 Danbooru tag", () => {
+test("assertPureDanbooruTags：拦截英文自然语言长句，放行权重数字 / 画师 / 复杂 Danbooru tag（仅 oneObsessionAnima_v30 底模使用，报错指向该底模）", () => {
   // 1. 句末标点断句 → 拦截（含句尾无后续内容、句号后接新句子、括号权重后接句子）
   for (const prompt of [
     "1girl, solo. She stands by the window.",
@@ -643,14 +643,14 @@ test("assertPureDanbooruTags：拦截英文自然语言长句，放行权重数�
       () => assertPureDanbooruTags({ prompt }),
       (err: unknown) =>
         err instanceof Error &&
-        /Anima 2B models require pure comma-separated Danbooru tags only \(no natural language sentences or periods\); rewrite prompt using concise Danbooru tags/.test(err.message),
+        /This model requires pure comma-separated Danbooru tags only \(no natural language sentences or periods\); rewrite prompt using concise Danbooru tags/.test(err.message),
       `应拦截：${prompt}`,
     );
   }
   // 2. 无句号但单个逗号分段过长且含虚词 → 拦截
   assert.throws(
     () => assertPureDanbooruTags({ prompt: "a girl wearing a white dress standing near the sunlit bedroom window while smiling" }),
-    /Anima 2B models require pure comma-separated Danbooru tags only/,
+    /This model requires pure comma-separated Danbooru tags only/,
   );
   assert.throws(
     () => assertPureDanbooruTags({ prompt: "1girl, solo, standing, the girl is sitting on a wooden chair with her hands resting on her lap as she looks at the viewer" }),
@@ -693,10 +693,10 @@ test("assertPureDanbooruTags：拦截英文自然语言长句，放行权重数�
   );
 });
 
-test("planLocalDraw：选用 2B 底模时首轮自然语言长句触发自纠，二轮纯 Danbooru tag 通过；3.8B / 2.9B 底模自然语言正常放行", async () => {
+test("planLocalDraw：仅 oneObsessionAnima_v30 首轮自然语言长句触发自纠、二轮纯 Danbooru tag 通过；Anima-Aesthetic v30e25 / oneObsessionAnima_v40 / DeltaMix 3.8B V8 等自然语言正常放行", async () => {
   const store = new LocalDrawSessionStore();
   const SENTENCE = "1girl, solo, looking back. A girl with long black hair stands under a blooming cherry tree, turning her head back with a gentle smile.";
-  const PURE_TAGS = "1girl, solo, long black hair, school uniform, standing, looking back, cherry blossoms, falling petals, sunlight, backlighting, smile";
+  const PURE_TAGS = "1girl, solo, long black hair, school uniform, standing, looking back, cherry blossoms, falling petals, smile";
 
   // 1. oneObsessionAnima_v30：首轮长句 → 带英文报错自纠 → 二轮纯 tag 通过（后端 anima2b-v30）
   let v30Calls = 0;
@@ -721,30 +721,60 @@ test("planLocalDraw：选用 2B 底模时首轮自然语言长句触发自纠，
   assert.equal(rV30.args.prompt, PURE_TAGS);
   const retryMsg = v30Bodies[1].messages.at(-1)!;
   assert.equal(retryMsg.role, "user");
-  assert.match(retryMsg.content, /Anima 2B models require pure comma-separated Danbooru tags only/);
+  assert.match(retryMsg.content, /This model requires pure comma-separated Danbooru tags only/);
+  assert.doesNotMatch(retryMsg.content, /Anima 2B models/, "护栏文案应指向该底模，不再泛称 Anima 2B models");
   assert.match(retryMsg.content, /rewrite prompt using concise Danbooru tags/);
-  assert.match(v30Bodies[0].messages[0].content, /oneObsessionAnima_v30（别名：2b \/ v30 \/ 30；纯 Danbooru tag、/);
+  // 系统提示词底模目录：oneObsessionAnima_v30 标「纯 Danbooru tag」，且条目正下方缩进附上 agents/draw-model-guides.md 的专属指南
+  const v30System = v30Bodies[0].messages[0].content;
+  assert.match(v30System, /oneObsessionAnima_v30（别名：2b \/ v30 \/ 30；纯 Danbooru tag、/);
+  assert.match(v30System, /\n- oneObsessionAnima_v30（[^\n]*\n  - 严格只写纯英文逗号分隔的 Danbooru tag[^\n]*\n  - 禁止自行添加色彩、光照、氛围[^\n]*\n- Anima-3\.8B v30e25（/);
+  // 另两个 2B 底模既不标纯 tag、也没有专属指南（条目保持单行）
+  for (const key of ["oneObsessionAnima_v40", "Anima-Aesthetic v30e25"]) {
+    const line = v30System.split("\n").find((l) => l.startsWith(`- ${key}（`))!;
+    assert.doesNotMatch(line, /纯 Danbooru tag/, `${key} 已放开自然语言`);
+    assert.equal(v30System.split("\n")[v30System.split("\n").indexOf(line) + 1]!.startsWith("  "), false, `${key} 无专属指南，条目应保持单行`);
+  }
 
-  // 2. Anima-Aesthetic v30e25：同样自纠（后端 anima2b-v30e25，支持双人）
+  // 2. Anima-Aesthetic v30e25（2B 基座，已放开）：自然语言长句一次通过、零自纠（后端 anima2b-v30e25，支持双人）
+  const E25_SENTENCE = "1girl, solo. She stands by the window.";
   let e25Calls = 0;
   const rE25 = await planLocalDraw({
-    chatKey: "tag-only-e25",
+    chatKey: "nl-e25",
     userText: "黑发少女站在窗边",
     llmUrl: "http://127.0.0.1:8895",
     prompts: PROMPTS,
     store,
     fetchImpl: async () => {
       e25Calls += 1;
-      return okToolResponse(e25Calls === 1
-        ? { prompt: "1girl, solo. She stands by the window.", model: "Anima-Aesthetic v30e25" }
-        : { prompt: "1girl, solo, standing, window, indoors, sunlight", model: "Anima-Aesthetic v30e25" });
+      return okToolResponse({ prompt: E25_SENTENCE, model: "Anima-Aesthetic v30e25" });
     },
   });
-  assert.equal(e25Calls, 2);
+  assert.equal(e25Calls, 1, "Anima-Aesthetic v30e25 自然语言长句不得触发自纠");
   assert.equal(rE25.resolved.backend.id, "anima2b-v30e25");
-  assert.equal(rE25.args.prompt, "1girl, solo, standing, window, indoors, sunlight");
+  assert.equal(rE25.args.prompt, E25_SENTENCE);
+  // characters[].description 混入长句同样放行
+  let e25MultiCalls = 0;
+  const rE25Multi = await planLocalDraw({
+    chatKey: "nl-e25-multi",
+    userText: "双人模式，两个女生牵手走在街道上",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async () => {
+      e25MultiCalls += 1;
+      return okToolResponse({
+        prompt: "2girls, holding hands, wide shot. They walk hand in hand down a quiet street.",
+        model: "Anima-Aesthetic v30e25",
+        layout: "left_right",
+        characters: [{ description: "white sweater, long black hair" }, { description: "black jacket. She looks at her partner." }],
+      });
+    },
+  });
+  assert.equal(e25MultiCalls, 1, "Anima-Aesthetic v30e25 的 characters[].description 自然语言不得触发自纠");
+  assert.equal(rE25Multi.resolved.mode, "multi");
+  assert.equal(rE25Multi.args.prompt, "2girls, holding hands, wide shot. They walk hand in hand down a quiet street.");
 
-  // 3. 底模由宿主 drawBackend 指定为 2B（LLM 未传 model）时护栏同样生效
+  // 3. 底模由宿主 drawBackend 指定为 oneObsessionAnima_v30（LLM 未传 model）时护栏同样生效；指到 anima2b（v40）不生效
   let overrideCalls = 0;
   const rOverride = await planLocalDraw({
     chatKey: "tag-only-override",
@@ -752,14 +782,29 @@ test("planLocalDraw：选用 2B 底模时首轮自然语言长句触发自纠，
     llmUrl: "http://127.0.0.1:8895",
     prompts: PROMPTS,
     store,
-    drawBackend: () => "anima2b",
+    drawBackend: () => "anima2b-v30",
     fetchImpl: async () => {
       overrideCalls += 1;
       return okToolResponse(overrideCalls === 1 ? { prompt: "She smiles." } : { prompt: "1girl, solo, smile" });
     },
   });
   assert.equal(overrideCalls, 2);
-  assert.equal(rOverride.resolved.backend.id, "anima2b");
+  assert.equal(rOverride.resolved.backend.id, "anima2b-v30");
+  let v40Calls = 0;
+  const rV40 = await planLocalDraw({
+    chatKey: "nl-v40-override",
+    userText: "黑发少女",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    drawBackend: () => "anima2b",
+    fetchImpl: async () => {
+      v40Calls += 1;
+      return okToolResponse({ prompt: "She smiles." });
+    },
+  });
+  assert.equal(v40Calls, 1, "宿主指到 anima2b（oneObsessionAnima_v40）时自然语言不得触发自纠");
+  assert.equal(rV40.resolved.backend.id, "anima2b");
 
   // 4. 两次都是长句 → invalid_args，且错误文案为英文引导语
   await assert.rejects(
@@ -772,11 +817,11 @@ test("planLocalDraw：选用 2B 底模时首轮自然语言长句触发自纠，
         store,
         fetchImpl: async () => okToolResponse({ prompt: SENTENCE, model: "oneObsessionAnima_v30" }),
       }),
-    (err: unknown) => err instanceof LocalDrawLlmError && err.code === "invalid_args" && /Anima 2B models require pure comma-separated Danbooru tags only/.test(err.message),
+    (err: unknown) => err instanceof LocalDrawLlmError && err.code === "invalid_args" && /This model requires pure comma-separated Danbooru tags only/.test(err.message),
   );
 
-  // 5. DeltaMix 3.8B V8 / Anima-3.8B v30e25 / Anima DeltaMix 2.9B V8：核心 tag + 英文自然语言一次通过，零自纠
-  for (const model of ["DeltaMix 3.8B V8", "Anima-3.8B v30e25", "Anima DeltaMix 2.9B V8"]) {
+  // 5. DeltaMix 3.8B V8 / Anima-3.8B v30e25 / Anima DeltaMix 2.9B V8 / Anima-Aesthetic v30e25 / oneObsessionAnima_v40：核心 tag + 英文自然语言一次通过，零自纠
+  for (const model of ["DeltaMix 3.8B V8", "Anima-3.8B v30e25", "Anima DeltaMix 2.9B V8", "Anima-Aesthetic v30e25", "oneObsessionAnima_v40"]) {
     let calls = 0;
     const r = await planLocalDraw({
       chatKey: `nl-${model}`,
@@ -808,6 +853,43 @@ test("planLocalDraw：选用 2B 底模时首轮自然语言长句触发自纠，
   });
   assert.equal(defaultCalls, 1);
   assert.equal(rDefault.resolved.backend.id, "anima3.8b");
+});
+
+test("planLocalDraw：drawModelGuides 注入系统提示词底模目录（仅有指南的底模条目下缩进附注）；planLocalDrawDirect 不注入", async () => {
+  const guides = { "oneObsessionAnima_v30": "GUIDE-V30", "Krea 2 Anime-tuned": "GUIDE-KREA" };
+  const bodies: string[] = [];
+  await planLocalDraw({
+    chatKey: "guides-1",
+    userText: "银发少女",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: { ...PROMPTS, drawModelGuides: guides },
+    store: new LocalDrawSessionStore(),
+    fetchImpl: async (_url, init) => {
+      bodies.push(String(init?.body));
+      return okToolResponse({ prompt: "1girl, solo, silver hair" });
+    },
+  });
+  const system = (JSON.parse(bodies[0]!) as { messages: Array<{ content: string }> }).messages[0]!.content;
+  assert.match(system, /\n- oneObsessionAnima_v30（[^\n]*\n  GUIDE-V30\n- Anima-3\.8B v30e25（/, "指南应缩进 2 空格紧附在该底模条目正下方");
+  assert.doesNotMatch(system, /GUIDE-KREA/, "Anima 目录不含 Krea，其指南不得出现");
+
+  // /draw-direct：只选参、不写 prompt，目录不注入专属指南（纯 tag 约束对主人直通词不生效）
+  const directBodies: string[] = [];
+  await planLocalDrawDirect(
+    {
+      header: "2b 快速",
+      llmUrl: "http://127.0.0.1:8895",
+      prompts: { ...PROMPTS, drawModelGuides: guides },
+      fetchImpl: async (_url, init) => {
+        directBodies.push(String(init?.body));
+        return okToolResponse({ model: "oneObsessionAnima_v30", fast: true });
+      },
+    },
+    { pos: "1girl, solo. She stands by the window." },
+  );
+  const directSystem = (JSON.parse(directBodies[0]!) as { messages: Array<{ content: string }> }).messages[0]!.content;
+  assert.doesNotMatch(directSystem, /GUIDE-V30|GUIDE-KREA/);
+  assert.match(directSystem, /\n- oneObsessionAnima_v30（[^\n]*\n- Anima-3\.8B v30e25（/);
 });
 
 test("planLocalDrawDirect：/draw-direct 选 oneObsessionAnima_v30 传自然语言直通词也绝不拦截", async () => {

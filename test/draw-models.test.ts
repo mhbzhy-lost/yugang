@@ -5,7 +5,16 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
-import { ANIMA_2B_TAG_ONLY_BACKENDS, DRAW_MODELS, DRAW_MODEL_KEYS, isAnima2bTagOnlyBackend, resolveDrawModel, resolveDrawModelByFile } from "../src/tools/draw/models.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import {
+  DRAW_MODELS,
+  DRAW_MODEL_KEYS,
+  TAG_ONLY_DRAW_BACKENDS,
+  isTagOnlyDrawBackend,
+  renderDrawModelGuideLines,
+  resolveDrawModel,
+  resolveDrawModelByFile,
+} from "../src/tools/draw/models.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -118,18 +127,22 @@ test("常用底模别名解析：3.8b/v8 指向 DeltaMix 3.8B V8，2b/v30/30 指
   }
 });
 
-test("Anima 2B 纯 tag 底模集合精确覆盖三个 2B 后端，两份底模目录仅对三个 2B 底模标注「纯 Danbooru tag」", async () => {
-  const TAG_ONLY_IDS = ["anima2b", "anima2b-v30", "anima2b-v30e25"];
-  const TAG_ONLY_KEYS = ["oneObsessionAnima_v40", "oneObsessionAnima_v30", "Anima-Aesthetic v30e25"];
-  assert.deepEqual([...ANIMA_2B_TAG_ONLY_BACKENDS].sort(), TAG_ONLY_IDS);
+test("纯 Danbooru tag 硬闸仅限 oneObsessionAnima_v30（anima2b-v30）：anima2b / anima2b-v30e25 放开自然语言，两份底模目录只给它标注「纯 Danbooru tag」", async () => {
+  const TAG_ONLY_IDS = ["anima2b-v30"];
+  const TAG_ONLY_KEYS = ["oneObsessionAnima_v30"];
+  assert.deepEqual([...TAG_ONLY_DRAW_BACKENDS].sort(), TAG_ONLY_IDS);
   for (const id of DRAW_BACKEND_IDS) {
-    assert.equal(isAnima2bTagOnlyBackend(id), TAG_ONLY_IDS.includes(id), `后端 ${id} 的 2B 纯 tag 判定错误`);
+    assert.equal(isTagOnlyDrawBackend(id), TAG_ONLY_IDS.includes(id), `后端 ${id} 的纯 tag 判定错误`);
   }
-  for (const unknown of ["anima3.8b-v30e25", "krea2", "", "ANIMA2B", "anima2b "]) {
-    assert.equal(isAnima2bTagOnlyBackend(unknown), false, `不得误判 ${JSON.stringify(unknown)}`);
+  for (const unknown of ["anima3.8b-v30e25", "krea2", "", "ANIMA2B", "anima2b-v30 "]) {
+    assert.equal(isTagOnlyDrawBackend(unknown), false, `不得误判 ${JSON.stringify(unknown)}`);
   }
   for (const spec of DRAW_MODELS.values()) {
-    assert.equal(isAnima2bTagOnlyBackend(spec.backendId), TAG_ONLY_KEYS.includes(spec.key), `${spec.key} 的 2B 纯 tag 判定错误`);
+    assert.equal(isTagOnlyDrawBackend(spec.backendId), TAG_ONLY_KEYS.includes(spec.key), `${spec.key} 的纯 tag 判定错误`);
+  }
+  // 同为 2B 基座的另两个底模已放开：可写自然语言，不再触发 assertPureDanbooruTags 自纠
+  for (const key of ["oneObsessionAnima_v40", "Anima-Aesthetic v30e25"]) {
+    assert.equal(isTagOnlyDrawBackend(resolveDrawModel(key)!.backendId), false, `${key} 不应再是纯 tag 底模`);
   }
   // 结构不变：DrawModelSpec 仍只有 key / backendId / file / label 四字段
   for (const spec of DRAW_MODELS.values()) {
@@ -141,20 +154,71 @@ test("Anima 2B 纯 tag 底模集合精确覆盖三个 2B 后端，两份底模�
   for (const modelsText of [buildAnimaCatalogVars().models, buildFullDrawCatalogVars().models]) {
     const lines = modelsText.split("\n");
     const lineOf = (key: string) => lines.find((l) => l.startsWith(`- ${key}（`)) ?? "";
-    for (const key of TAG_ONLY_KEYS) {
-      assert.match(lineOf(key), /纯 Danbooru tag/, `${key} 应标注「纯 Danbooru tag」`);
-    }
+    assert.match(lineOf("oneObsessionAnima_v30"), /纯 Danbooru tag/, "oneObsessionAnima_v30 应标注「纯 Danbooru tag」");
     for (const key of ["DeltaMix 3.8B V8", "Anima DeltaMix 2.9B V8", "MiaoMiao_Anima_LH3D2.9B_1.0", "NovaAnimeAMV70", "HoocH_Hentai_v20", "Anima-3.8B v30e25"]) {
       assert.ok(lineOf(key), `目录缺 ${key}`);
       assert.doesNotMatch(lineOf(key), /纯 Danbooru tag/, `${key} 走「核心 tag + 英文自然语言」，不应标注纯 Danbooru tag`);
     }
-    // 别名与原能力文案原位保留，纯 tag 标注紧随其后
+    for (const key of ["oneObsessionAnima_v40", "Anima-Aesthetic v30e25"]) {
+      assert.ok(lineOf(key), `目录缺 ${key}`);
+      assert.doesNotMatch(lineOf(key), /纯 Danbooru tag/, `${key} 已放开自然语言，不应再标注纯 Danbooru tag`);
+    }
+    // 别名与原能力文案原位保留
     assert.match(lineOf("oneObsessionAnima_v30"), /^- oneObsessionAnima_v30（别名：2b \/ v30 \/ 30；.*纯 Danbooru tag、不支持双人/);
-    assert.match(lineOf("oneObsessionAnima_v40"), /纯 Danbooru tag、不支持双人.*支持高清/);
-    assert.match(lineOf("Anima-Aesthetic v30e25"), /纯 Danbooru tag、支持双人/);
+    assert.match(lineOf("oneObsessionAnima_v40"), /^- oneObsessionAnima_v40（.*不支持双人.*支持高清/);
+    assert.match(lineOf("Anima-Aesthetic v30e25"), /^- Anima-Aesthetic v30e25（.*支持双人/);
+    // 不传指南时目录每个底模都是单行，没有缩进附注
+    assert.equal(lines.some((l) => l.startsWith(" ")), false, "不传 drawModelGuides 时目录不得出现缩进附注行");
   }
   assert.match(buildFullDrawCatalogVars().models.split("\n").find((l) => l.startsWith("- Krea 2 Anime-tuned（"))!, /Krea2 族/);
   assert.doesNotMatch(buildFullDrawCatalogVars().models.split("\n").find((l) => l.startsWith("- Krea 2 Anime-tuned（"))!, /纯 Danbooru tag/);
+});
+
+test("底模专属指南：传入 drawModelGuides 时两份目录都把指南缩进 2 空格紧附在该底模条目正下方，其余底模保持单行", async () => {
+  const { buildAnimaCatalogVars } = await import("../src/tools/draw/local-llm.ts");
+  const { buildFullDrawCatalogVars } = await import("../src/tools/draw/cloud-drawer.ts");
+  const guides = {
+    "oneObsessionAnima_v30": "- 只写纯 tag\n- 禁自行加光影",
+    "Krea 2 Anime-tuned": "- Krea 专属说明",
+    "DeltaMix 3.8B V8": "   ",
+  };
+  for (const modelsText of [buildAnimaCatalogVars(undefined, undefined, guides).models, buildFullDrawCatalogVars(undefined, guides).models]) {
+    const lines = modelsText.split("\n");
+    const idx = lines.findIndex((l) => l.startsWith("- oneObsessionAnima_v30（"));
+    assert.ok(idx >= 0, "目录缺 oneObsessionAnima_v30");
+    assert.equal(lines[idx + 1], "  - 只写纯 tag");
+    assert.equal(lines[idx + 2], "  - 禁自行加光影");
+    assert.match(lines[idx + 3]!, /^- Anima-3\.8B v30e25（/, "指南之后紧跟下一个底模条目");
+    // 纯空白指南视同无指南
+    const dm = lines.findIndex((l) => l.startsWith("- DeltaMix 3.8B V8（"));
+    assert.match(lines[dm + 1]!, /^- /);
+  }
+  // Anima 目录本就不含 Krea；全底模目录里 Krea 的指南同样紧附其下
+  assert.doesNotMatch(buildAnimaCatalogVars(undefined, undefined, guides).models, /Krea 专属说明/);
+  const full = buildFullDrawCatalogVars(undefined, guides).models.split("\n");
+  const k = full.findIndex((l) => l.startsWith("- Krea 2 Anime-tuned（"));
+  assert.equal(full[k + 1], "  - Krea 专属说明");
+
+  // 仓库真实指南（agents/draw-model-guides.md）同样紧附在 oneObsessionAnima_v30 条目下方，且只附给有指南的底模
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  assert.deepEqual(Object.keys(prompts.drawModelGuides), ["oneObsessionAnima_v30"]);
+  for (const modelsText of [buildAnimaCatalogVars(undefined, undefined, prompts.drawModelGuides).models, buildFullDrawCatalogVars(undefined, prompts.drawModelGuides).models]) {
+    const lines = modelsText.split("\n");
+    const idx = lines.findIndex((l) => l.startsWith("- oneObsessionAnima_v30（"));
+    assert.match(lines[idx + 1]!, /^ {2}- 严格只写纯英文逗号分隔的 Danbooru tag/);
+    assert.match(lines[idx + 2]!, /^ {2}- 禁止自行添加色彩、光照、氛围/);
+    assert.match(lines[idx + 3]!, /^- Anima-3\.8B v30e25（/);
+    for (const key of DRAW_MODEL_KEYS.filter((k) => k !== "oneObsessionAnima_v30")) {
+      const i = lines.findIndex((l) => l.startsWith(`- ${key}（`));
+      if (i < 0) continue; // Krea 不在 Anima 目录
+      assert.match(lines[i + 1] ?? "", /^- |^$/, `${key} 在仓库指南里没有条目，目录应保持单行`);
+    }
+  }
+  // 渲染纯函数：保留指南内部相对缩进，空行保持为空且不带行尾空白
+  assert.deepEqual(renderDrawModelGuideLines("x", { x: "a\n\n  - 子条目  \n" }), ["  a", "", "    - 子条目"]);
+  assert.deepEqual(renderDrawModelGuideLines("x", { x: " \n" }), []);
+  assert.deepEqual(renderDrawModelGuideLines("x", {}), []);
+  assert.deepEqual(renderDrawModelGuideLines("x"), []);
 });
 
 test("架构守卫：10 个模型与 10 个后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {

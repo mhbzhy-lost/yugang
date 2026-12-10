@@ -142,7 +142,7 @@ export function parseDrawDirectCommand(raw: string): DrawDirectCommand | null {
 export interface LocalDrawCommandDeps {
   mediaRoot: string;
   prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages"> &
-    Partial<Pick<PromptSet, "drawLlmTagsToolSchema">>;
+    Partial<Pick<PromptSet, "drawLlmTagsToolSchema" | "drawModelGuides">>;
   tagsCsv?: string;
   store: LocalDrawSessionStore;
   inFlightChats?: Set<string>;

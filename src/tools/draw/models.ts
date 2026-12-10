@@ -97,18 +97,32 @@ export const DRAW_MODELS: ReadonlyMap<string, DrawModelSpec> = new Map(
 );
 
 /**
- * Anima 2B 基座底模（oneObsessionAnima_v40 / _v30 / Anima-Aesthetic v30e25）：只吃纯英文逗号分隔的 Danbooru tag，
- * 不写英文自然语言长句；2.9B / 3.8B 仍走「少量核心 tag + 英文自然语言画面描述」。唯一事实源，
- * 底模目录标注与 planLocalDraw / planCloudDraw 自纠护栏都从这里取（test/draw-models.test.ts 守卫）。
+ * 严格纯 Danbooru tag 底模（仅 oneObsessionAnima_v30）：只吃纯英文逗号分隔的 Danbooru tag，不写英文自然语言长句。
+ * 其余 Anima 底模（含 2B 的 oneObsessionAnima_v40 / Anima-Aesthetic v30e25）一律走「少量核心 tag + 英文自然语言画面描述」，
+ * 各底模的写法差异由 agents/draw-model-guides.md 的专属指南承载，不在这里扩集合。
+ * 唯一事实源：底模目录标注与 planLocalDraw / planCloudDraw 自纠护栏都从这里取（test/draw-models.test.ts 守卫）。
  */
-export const ANIMA_2B_TAG_ONLY_BACKENDS: ReadonlySet<DrawBackendId> = new Set<DrawBackendId>([
-  "anima2b",
+export const TAG_ONLY_DRAW_BACKENDS: ReadonlySet<DrawBackendId> = new Set<DrawBackendId>([
   "anima2b-v30",
-  "anima2b-v30e25",
 ]);
 
-export function isAnima2bTagOnlyBackend(backendId: string): boolean {
-  return ANIMA_2B_TAG_ONLY_BACKENDS.has(backendId as DrawBackendId);
+export function isTagOnlyDrawBackend(backendId: string): boolean {
+  return TAG_ONLY_DRAW_BACKENDS.has(backendId as DrawBackendId);
+}
+
+/**
+ * 底模专属指南（agents/draw-model-guides.md）逐行缩进 2 空格，作为嵌套列表紧附在底模目录对应条目下方；
+ * 无指南的底模返回空数组，目录保持原样。空行保持为空，避免行尾空白。
+ */
+export function renderDrawModelGuideLines(key: string, modelGuides?: Readonly<Record<string, string>>): string[] {
+  const guide = modelGuides?.[key]?.trim();
+  if (!guide) return [];
+  return guide
+    .split("\n")
+    .map((line) => {
+      const text = line.trimEnd();
+      return text.trim() ? `  ${text}` : "";
+    });
 }
 
 const DRAW_MODELS_BY_ALIAS: ReadonlyMap<string, DrawModelSpec> = new Map(

@@ -4,7 +4,8 @@
  *   npm run prompts
  *
  * 说明文字分三处：prompt/ 下的 system/persona/message 文件（纯 Markdown），agents/<name>/ 下的
- * 独立子 Agent（两个画图 Agent 的 system.md / retry.md / tool.json 与浏览器子代理的 system.md / tools.json），以及每个工具包的
+ * 独立子 Agent（两个画图 Agent 的 system.md / retry.md / tool.json 与浏览器子代理的 system.md / tools.json；
+ * 另有 agents/draw-model-guides.md 底模专属使用指南，注入两个画图 Agent 的底模目录），以及每个工具包的
  * src/tools/<name>/（TOOL.md 摘要与使用指南 + schema.json + messages.json 工具专属文案，
  * 唯一模型侧来源）。本脚本三处都列，并按 loader 的真实注册结果标出 eager/deferred；工具文案
  * 按归属分别列出（中心 prompt/messages.md 与各工具的 messages.json，后者已由 loader 合并
@@ -38,6 +39,14 @@ for (const file of auditPrompts(root)) {
 console.log("\n== 独立 Agent（agents/）\n");
 for (const file of auditAgents(AGENTS_ROOT)) {
   console.log(`  ${file.file.padEnd(34)} ${String(file.bytes).padStart(5)}B  sha256:${file.sha256}`);
+}
+
+const guideKeys = Object.keys(prompts.drawModelGuides);
+console.log(`\n== 底模专属使用指南（agents/draw-model-guides.md，缩进附在两个画图 Agent 底模目录对应条目下方；共 ${guideKeys.length} 个底模）\n`);
+if (guideKeys.length === 0) console.log("  （无）");
+for (const key of guideKeys) {
+  console.log(`  ## ${key}`);
+  for (const line of prompts.drawModelGuides[key]!.split("\n")) console.log(`    ${line}`);
 }
 
 // 用一份「依赖全配」的 deps 跑真实 loader：主人工具也会注册（本脚本只读不写，不连 QQ）。

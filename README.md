@@ -218,7 +218,7 @@ src/
                     （say_* 是唯一出口，也住这里；draw 内含 engine.ts 与 backends/<id>/ 插件后端）
   fish-config.ts   fish.config.json 受控字段白名单、校验与热加载
   paths.ts          全部运行时 / 配置路径的唯一派生点（REPO_ROOT / DATA_HOME / PROMPT_ROOT / AGENTS_ROOT）
-agents/            独立子 Agent（drawer / local-draw）的提示词 md 与工具 Schema json，经 AGENTS_ROOT 加载
+agents/            独立子 Agent（drawer / local-draw）的提示词 md 与工具 Schema json，经 AGENTS_ROOT 加载；draw-model-guides.md 为底模专属使用指南（`## <底模 key>` 一节一个底模，注入两个画图 Agent 的底模目录）
 prompt/            模型能看到的一切文字（见 prompt/README.md）
 scripts/           ops / ping / quota / creds / memory / memes / doctor 等 CLI，与 qq-restart.sh
 test/               node --test，全量单测不依赖网络和真实 key

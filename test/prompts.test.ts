@@ -14,7 +14,7 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
-import { auditAgents, auditPrompts, loadPrompts, parseMessageTable, renderTemplate } from "../src/prompt/index.ts";
+import { auditAgents, auditPrompts, loadPrompts, parseDrawModelGuides, parseMessageTable, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, DISABLED_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
@@ -32,6 +32,7 @@ const ctx = BACKGROUND_CONTEXT;
 
 /** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）。 */
 const AGENT_FILES = [
+  "draw-model-guides.md",
   "drawer/system.md",
   "drawer/retry.md",
   "drawer/tool.json",
@@ -194,6 +195,35 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
   }
 });
 
+test("底模专属指南 agents/draw-model-guides.md：已加载、key 全部是已登记底模，oneObsessionAnima_v30 要求纯 Danbooru tag 且禁自行加色彩光照", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const guides = prompts.drawModelGuides;
+  const keys = Object.keys(guides);
+  assert.ok(keys.includes("oneObsessionAnima_v30"), "缺 oneObsessionAnima_v30 的专属指南");
+  // 防拼写错误 / 孤儿指南：二级标题必须精确命中 DRAW_MODELS 的 key
+  for (const key of keys) {
+    assert.ok(DRAW_MODELS.has(key), `draw-model-guides.md 的「${key}」不是已登记底模 key（DRAW_MODELS）`);
+    assert.ok(guides[key]!.trim().length > 0, `「${key}」的指南正文为空`);
+  }
+  const guide = guides["oneObsessionAnima_v30"]!;
+  assert.match(guide, /纯英文逗号分隔的 Danbooru tag/);
+  assert.match(guide, /不写英文自然语言句子/);
+  assert.match(guide, /先调 `tags` 查表/);
+  assert.match(guide, /禁止自行添加色彩、光照、氛围等影响画风的词/);
+  for (const word of ["sunlight", "backlighting", "lens flare", "cinematic lighting", "flat colors"]) {
+    assert.ok(guide.includes(word), `oneObsessionAnima_v30 指南应点名禁用词 ${word}`);
+  }
+  assert.match(guide, /除非用户明确要求/);
+  // 解析器：跳过开头一级标题与说明段；重复底模名与空正文直接报错；只认二级标题，三级子标题留在正文内
+  assert.deepEqual(parseDrawModelGuides("# 标题\n\n说明段不是底模。\n\n## A\n\n正文一\n\n### 子标题\n- 条目\n\n## B\n正文二\n"), {
+    A: "正文一\n\n### 子标题\n- 条目",
+    B: "正文二",
+  });
+  assert.deepEqual(parseDrawModelGuides("只有说明段，没有任何底模"), {});
+  assert.throws(() => parseDrawModelGuides("## A\n\n正文\n\n## A\n\n又一段\n", "g.md"), /g\.md:5 重复的底模指南：A/);
+  assert.throws(() => parseDrawModelGuides("## A\n\n正文\n\n## B\n\n   \n", "g.md"), /g\.md:5 底模「B」的指南正文为空/);
+});
+
 test("loadPrompts(root) 只传 promptRoot 时独立 Agent 回落 AGENTS_ROOT（不盲拼 root/../agents）", () => {
   const tmp = mkdtempSync(join(tmpdir(), "yg-prompt-only-"));
   const tmpPromptDir = join(tmp, "prompt");
@@ -280,6 +310,11 @@ test("云端专职画图 Agent 提示词与工具 Schema 覆盖全底模", () =>
   assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
   assert.ok(schema.parameters && schema.parameters.properties);
   assert.deepEqual(schema.parameters.properties.model?.enum, [...DRAW_MODEL_KEYS]);
+  // 底模写法差异不再写死在通用提示词里：统一引导「默认核心 tag + 自然语言；底模附专属指南时优先遵循」
+  assert.match(prompts.drawer, /核心 tag \+ 英文自然语言画面描述/);
+  assert.match(prompts.drawer, /底模专属指南优先/);
+  assert.doesNotMatch(prompts.drawer, /2B 底模/, "2B 纯 tag 规则已迁到 agents/draw-model-guides.md 的底模专属指南");
+  assert.match(String(schema.parameters.properties.prompt?.description), /专属指南/);
   assert.ok(schema.parameters.required?.includes("prompt"));
   assert.ok(schema.parameters.required?.includes("model"));
   assert.ok(Object.hasOwn(schema.parameters.properties, "ref"), "云端画图 Schema 必须包含 ref 改图参数");
@@ -317,6 +352,11 @@ test("本地画图轻量模型提示词与工具 Schema 符合 Anima 专属约�
   }
   assert.equal(schema.parameters.properties.characters?.minItems, 2);
   assert.equal(schema.parameters.properties.characters?.maxItems, 2);
+  // 底模写法差异不再写死在通用提示词里：统一引导「默认核心 tag + 自然语言；底模附专属指南时优先遵循」
+  assert.match(prompts.drawLlm, /核心 tag \+ 英文自然语言画面描述/);
+  assert.match(prompts.drawLlm, /底模专属指南优先/);
+  assert.doesNotMatch(prompts.drawLlm, /2B 底模/, "2B 纯 tag 规则已迁到 agents/draw-model-guides.md 的底模专属指南");
+  assert.match(String(schema.parameters.properties.prompt?.description), /专属指南/);
 
   const expectedAnimaModels = [...DRAW_MODELS.values()]
     .filter((spec) => getDrawBackend(spec.backendId)?.loraFamily === "anima")

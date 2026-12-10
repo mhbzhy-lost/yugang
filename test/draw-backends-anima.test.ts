@@ -823,14 +823,16 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制尾部正�
   assert.equal(single.graph["101"], undefined);
   const pos = String(single.graph["7"]?.inputs.text);
   const neg = String(single.graph["8"]?.inputs.text);
-  assert.equal(
-    pos,
-    "1girl, solo, beach, white bikini, masterpiece, best quality, amazing quality, absurdres, highres",
-  );
+  // 预置尾部（JSON 唯一事实源）：正向追加扁平色 + newest 年代锚点；负向追加 oldest、旧动画截图质感与极端胸型
+  const POS_TAIL = "masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5), new, newest";
+  assert.equal(pos, `1girl, solo, beach, white bikini, ${POS_TAIL}`);
   assert.equal(
     neg,
-    "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, early, mature female, dark skin",
+    "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, oldest, early, mature female, dark skin, (anime screenshot), hyper breasts, small breasts",
   );
+  assert.equal(single.graph["25"]?.inputs.text, pos, "Stage 2a 正向与 Stage 1 同文");
+  assert.equal(single.graph["26"]?.inputs.text, neg, "Stage 2a 负向与 Stage 1 同文");
+  assert.equal(String(single.graph["212"]?.inputs.text), `detailed eyes, detailed face, ${POS_TAIL}`, "FaceDetailer 正向带同一定制尾部");
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(single.graph));
 
   const fast = anima2bV30Backend.buildGraph({
@@ -842,6 +844,10 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制尾部正�
     hd: false,
   });
   assert.equal(fast.graph["902"]?.class_type, "AnimaFirstBlockCache");
+  // single-fast.json：节点 4 / 71 正向与节点 5 负向使用同一套定制尾部（快速档不自动补 1girl, solo）
+  assert.equal(String(fast.graph["4"]?.inputs.text), `beach, white bikini, ${POS_TAIL}`);
+  assert.equal(String(fast.graph["71"]?.inputs.text), `beach, white bikini, ${POS_TAIL}`);
+  assert.equal(String(fast.graph["5"]?.inputs.text), neg);
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(fast.graph));
 
   assert.throws(
@@ -875,4 +881,10 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制尾部正�
   assert.equal(singleHd.graph["96"]?.class_type, "ImageUpscaleWithModel");
   assert.deepEqual(singleHd.graph["38"]?.inputs.images, ["97", 0]);
   assert.equal(singleHd.graph["902"], undefined);
+  // single-hd.json：7 / 25 / 212 正向与 8 / 26 负向使用与标准档逐字一致的预置词（本用例 prompt 为 beach）
+  assert.equal(String(singleHd.graph["7"]?.inputs.text), `1girl, solo, beach, ${POS_TAIL}`);
+  assert.equal(String(singleHd.graph["25"]?.inputs.text), `1girl, solo, beach, ${POS_TAIL}`);
+  assert.equal(String(singleHd.graph["212"]?.inputs.text), `detailed eyes, detailed face, ${POS_TAIL}`);
+  assert.equal(String(singleHd.graph["8"]?.inputs.text), neg);
+  assert.equal(String(singleHd.graph["26"]?.inputs.text), neg);
 });

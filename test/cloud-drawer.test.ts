@@ -311,7 +311,7 @@ test("未知顶层键剔除 + 纯英文硬闸触发自纠", async () => {
   assert.equal(chinese.calls.length, 2);
 });
 
-test("planCloudDraw：选用 2B 底模时首轮自然语言句子触发自纠、二轮纯 Danbooru tag 通过；DeltaMix 3.8B V8 自然语言正常通过", async () => {
+test("planCloudDraw：仅 oneObsessionAnima_v30 首轮自然语言句子触发自纠、二轮纯 Danbooru tag 通过；Anima-Aesthetic v30e25 / oneObsessionAnima_v40 / DeltaMix 3.8B V8 自然语言正常通过", async () => {
   const SENTENCE = "1girl, solo, sitting on throne, looking at viewer. She sits gracefully on an ornate throne, gazing at the viewer with a gentle, confident smile.";
   const PURE_TAGS = "1girl, solo, sitting on throne, looking at viewer, smile, ornate throne, indoors, sunlight, upper body";
 
@@ -324,8 +324,16 @@ test("planCloudDraw：选用 2B 底模时首轮自然语言句子触发自纠、
   assert.equal(plan.resolved.backend.id, "anima2b-v30");
   assert.equal(plan.args.model, "oneObsessionAnima_v30");
   assert.equal(plan.args.prompt, PURE_TAGS);
-  // 系统提示词的全底模目录对 2B 底模标有「纯 Danbooru tag」，别名与原能力文案原位保留
-  assert.match(String(first.calls[0].systemPrompt), /oneObsessionAnima_v30（别名：2b \/ v30 \/ 30；Anima 族、纯 Danbooru tag、不支持双人/);
+  // 系统提示词的全底模目录：仅 oneObsessionAnima_v30 标「纯 Danbooru tag」，别名与原能力文案原位保留，条目正下方缩进附上专属指南
+  const system = String(first.calls[0].systemPrompt);
+  assert.match(system, /oneObsessionAnima_v30（别名：2b \/ v30 \/ 30；Anima 族、纯 Danbooru tag、不支持双人/);
+  assert.match(system, /\n- oneObsessionAnima_v30（[^\n]*\n  - 严格只写纯英文逗号分隔的 Danbooru tag[^\n]*\n  - 禁止自行添加色彩、光照、氛围[^\n]*\n- Anima-3\.8B v30e25（/);
+  for (const key of ["oneObsessionAnima_v40", "Anima-Aesthetic v30e25"]) {
+    const line = system.split("\n").find((l) => l.startsWith(`- ${key}（`))!;
+    assert.ok(line, `目录缺 ${key}`);
+    assert.doesNotMatch(line, /纯 Danbooru tag/, `${key} 已放开自然语言，不应再标纯 Danbooru tag`);
+    assert.equal(system.split("\n")[system.split("\n").indexOf(line) + 1]!.startsWith("  "), false, `${key} 无专属指南，条目应保持单行`);
+  }
   const second = first.calls[1].messages as Array<Record<string, unknown>>;
   assert.equal(second.length, 3);
   assert.equal(second[1].role, "assistant");
@@ -333,39 +341,66 @@ test("planCloudDraw：选用 2B 底模时首轮自然语言句子触发自纠、
   assert.equal(second[2].role, "toolResult");
   assert.equal(second[2].toolCallId, "tc1");
   assert.equal(second[2].isError, true);
-  assert.match(JSON.stringify(second[2].content), /Anima 2B models require pure comma-separated Danbooru tags only \(no natural language sentences or periods\); rewrite prompt using concise Danbooru tags/);
+  const retryText = JSON.stringify(second[2].content);
+  assert.match(retryText, /This model requires pure comma-separated Danbooru tags only \(no natural language sentences or periods\); rewrite prompt using concise Danbooru tags/);
+  assert.doesNotMatch(retryText, /Anima 2B models/, "护栏文案应指向该底模，不再泛称 Anima 2B models");
 
-  // 2. Anima-Aesthetic v30e25（支持双人）：characters[].description 混入长句同样自纠，报错点明字段
-  const badMulti = {
-    prompt: "2girls, holding hands, wide shot, sunset",
+  // 2. Anima-Aesthetic v30e25（2B 基座，已放开，支持双人）：prompt 与 characters[].description 含自然语言均一次通过、零自纠
+  const nlMulti = {
+    prompt: "2girls, holding hands, wide shot. They walk hand in hand down a quiet street.",
     model: "Anima-Aesthetic v30e25",
     characters: [{ description: "white sweater, long black hair" }, { description: "black jacket. She looks at her partner." }],
   };
-  const goodMulti = { ...badMulti, characters: [{ description: "white sweater, long black hair" }, { description: "black jacket, looking at partner, short hair" }] };
-  const multi = makeModels([toolCall(badMulti), toolCall(goodMulti)]);
+  const multi = makeModels([toolCall(nlMulti)]);
   const planMulti = await planCloudDraw(baseInput(multi.models, new LocalDrawSessionStore(), { instruction: "双人模式，两个女生牵手走在街道上" }));
-  assert.equal(multi.calls.length, 2);
+  assert.equal(multi.calls.length, 1, "Anima-Aesthetic v30e25 的自然语言不得触发自纠");
   assert.equal(planMulti.resolved.backend.id, "anima2b-v30e25");
   assert.equal(planMulti.resolved.mode, "multi");
-  assert.deepEqual(planMulti.args.characters, goodMulti.characters);
-  assert.match(JSON.stringify((multi.calls[1].messages as Array<Record<string, unknown>>)[2].content), /rewrite characters\[1\]\.description using concise Danbooru tags/);
+  assert.deepEqual(planMulti.args.characters, nlMulti.characters);
+  assert.equal(planMulti.args.prompt, nlMulti.prompt);
 
   // 3. 两次都是长句 → invalid_args，且错误为英文引导语
   const twice = makeModels([toolCall(bad), toolCall(bad), toolCall(good)]);
   await assert.rejects(
     planCloudDraw(baseInput(twice.models, new LocalDrawSessionStore())),
-    (err: unknown) => err instanceof CloudDrawerError && err.code === "invalid_args" && /Anima 2B models require pure comma-separated Danbooru tags only/.test(err.message),
+    (err: unknown) => err instanceof CloudDrawerError && err.code === "invalid_args" && /This model requires pure comma-separated Danbooru tags only/.test(err.message),
   );
   assert.equal(twice.calls.length, 2, "最多自纠 1 次");
 
-  // 4. DeltaMix 3.8B V8 / Anima-3.8B v30e25：核心 tag + 英文自然语言一次通过，零自纠
-  for (const model of ["DeltaMix 3.8B V8", "Anima-3.8B v30e25"]) {
+  // 4. DeltaMix 3.8B V8 / Anima-3.8B v30e25 / Anima-Aesthetic v30e25 / oneObsessionAnima_v40：核心 tag + 英文自然语言一次通过，零自纠
+  for (const model of ["DeltaMix 3.8B V8", "Anima-3.8B v30e25", "Anima-Aesthetic v30e25", "oneObsessionAnima_v40"]) {
     const nl = makeModels([toolCall({ prompt: SENTENCE, model })]);
     const r = await planCloudDraw(baseInput(nl.models, new LocalDrawSessionStore()));
     assert.equal(nl.calls.length, 1, `${model} 自然语言长句不得触发自纠`);
     assert.equal(r.args.prompt, SENTENCE);
     assert.notEqual(r.resolved.backend.id, "anima2b-v30");
   }
+});
+
+test("planCloudDraw：drawModelGuides 注入系统提示词底模目录，仅有指南的底模条目下缩进附注；不传则全底模目录保持单行", async () => {
+  const guides = { "oneObsessionAnima_v30": "GUIDE-V30", "Krea 2 Anime-tuned": "GUIDE-KREA" };
+  const prompts = { ...PROMPTS, drawModelGuides: guides };
+  const withGuides = makeModels([toolCall(KREA_SINGLE)]);
+  await planCloudDraw(baseInput(withGuides.models, new LocalDrawSessionStore(), { prompts }));
+  assert.equal(withGuides.calls.length, 1);
+  const system = String(withGuides.calls[0].systemPrompt);
+  assert.match(system, /\n- oneObsessionAnima_v30（[^\n]*\n  GUIDE-V30\n- Anima-3\.8B v30e25（/, "指南应缩进 2 空格紧附在该底模条目正下方");
+  assert.match(system, /\n- Krea 2 Anime-tuned（[^\n]*\n  GUIDE-KREA(?:\n|$)/);
+  // 只看「## 可用底模」目录段（system.md 其它列表本身就有缩进续行）
+  const catalogOf = (systemPrompt: string): string[] => {
+    const lines = systemPrompt.split("\n");
+    const rest = lines.slice(lines.indexOf("## 可用底模") + 1);
+    return rest.slice(0, rest.findIndex((l) => l.startsWith("## ")));
+  };
+  assert.deepEqual(catalogOf(system).filter((l) => l.startsWith("  ")), ["  GUIDE-V30", "  GUIDE-KREA"], "只有带指南的底模出现缩进附注行");
+
+  // 对照组：显式空指南（PROMPTS 本身已带仓库真实指南）→ 全底模目录保持单行
+  const barePrompts = { ...PROMPTS, drawModelGuides: {} };
+  const bare = makeModels([toolCall(KREA_SINGLE)]);
+  await planCloudDraw(baseInput(bare.models, new LocalDrawSessionStore(), { prompts: barePrompts }));
+  const bareCatalog = catalogOf(String(bare.calls[0].systemPrompt));
+  assert.ok(bareCatalog.some((l) => l.startsWith("- Krea 2 Anime-tuned（")), "目录段定位失败");
+  assert.equal(bareCatalog.some((l) => l.startsWith("  ")), false, "不传 drawModelGuides 时目录不得出现缩进附注行");
 });
 
 test("model_missing：models 里没有 drawer 角色 → fail closed", async () => {

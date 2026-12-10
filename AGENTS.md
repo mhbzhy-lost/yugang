@@ -15,7 +15,7 @@
 
 ## 2. Prompt 与工具包契约
 
-- **模型可见文案只有三个来源**：`prompt/`（主鱼纯 Markdown，含子目录禁止再混入任何 `.json`）、`agents/<name>/`（独立子 Agent 的提示词 `.md` 与工具 Schema `.json`，如 `drawer` / `local-draw`，经 `AGENTS_ROOT` 加载）与 `src/tools/<name>/TOOL.md`。禁止在 `src/` 代码里内嵌人格、运行时协议或工具使用说明；模板 `{{var}}` 严格替换，缺变量直接抛错。
+- **模型可见文案只有三个来源**：`prompt/`（主鱼纯 Markdown，含子目录禁止再混入任何 `.json`）、`agents/<name>/`（独立子 Agent 的提示词 `.md` 与工具 Schema `.json`，如 `drawer` / `local-draw`，经 `AGENTS_ROOT` 加载；`agents/` 根下的 `draw-model-guides.md` 为底模专属指南，按 `## <底模 key>` 一节一个底模，缩进渲染进两个画图 Agent 的底模目录，底模间的写法差异写这里而不写进通用提示词或 `src/`）与 `src/tools/<name>/TOOL.md`。禁止在 `src/` 代码里内嵌人格、运行时协议或工具使用说明；模板 `{{var}}` 严格替换，缺变量直接抛错。
 - **工具包四件套**：每个工具位于 `src/tools/<name>/`，包含 `TOOL.md`（frontmatter 摘要 + 指南）、`schema.json`（严格 JSON，无注释/尾逗号/远程 `$ref`）、`tool.ts`（窄接口实现），以及可选 `messages.json`（工具专属回执，key 不得与 `prompt/messages.md` 或其它工具重名）。
 - **双向校验**：新工具必须在 `src/tools/loader.ts` 的 `FACTORIES` 登记；manifest 与 factory 一一对应，孤儿文档或未登记实现都会拒启。除 `say_*` / `react` / `tool_search` 外，其余工具统一 `deferred: true`。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
 - **窄接口禁令**：禁止在宿主/主鱼进程引入 `bash` / shell / 脚本解释器 / 通用仓库写工具 / MCP server。唯一豁免是两类隔离 sidecar：
