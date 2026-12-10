@@ -829,7 +829,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 底模、定制尾部正�
   );
   assert.equal(
     neg,
-    "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, early, mature female, dark skin",
+    "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin, old, early, mature female, dark skin, anime",
   );
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(single.graph));
 
