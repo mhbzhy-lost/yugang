@@ -4,7 +4,7 @@ import { listCharacters, normalizeKey, type CharacterEntry } from "../characters
 import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
-import { DRAW_MODEL_ALIASES, DRAW_MODELS } from "./models.ts";
+import { DRAW_MODEL_ALIASES, DRAW_MODELS, isAnima2bTagOnlyBackend } from "./models.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
 export type LocalDrawErrorCode = "unreachable" | "timeout" | "invalid_args" | "http_error" | "aborted";
@@ -174,6 +174,7 @@ export function buildAnimaCatalogVars(
     caps.push(backend.capabilities.modes.multi ? "支持双人" : "不支持双人");
     if (backend.capabilities.hd) caps.push("支持高清");
     if (backend.capabilities.modes.fast) caps.push("支持快速");
+    if (isAnima2bTagOnlyBackend(spec.backendId)) caps.unshift("纯 Danbooru tag");
     const aliases = DRAW_MODEL_ALIASES[spec.key];
     const aliasPart = aliases?.length ? `别名：${aliases.join(" / ")}；` : "";
     modelLines.push(`- ${spec.key}（${aliasPart}${caps.join("、")}）`);
@@ -425,6 +426,46 @@ export function assertPureEnglishTags(args: DrawArgs): void {
   }
 }
 
+/**
+ * 2B 底模纯 Danbooru tag 护栏（纯函数）：prompt 与 characters[].description 不得混入英文自然语言长句。
+ * 只在 planLocalDraw / planCloudDraw 解析出 2B 后端后调用；/draw-direct 主人直通词（planLocalDrawDirect）绝不经过这里。
+ * 判定两条：① 句末标点 `.` `!` `?` 后接空白或行尾（前面是数字的 `:0.5` / `1.2` 与省略号 `...` 放行）；
+ * ② 单个逗号分段 ≥ 8 个词且含 a / the / she / with 等虚词。报错文案用英文引导模型自纠重写。
+ */
+const SENTENCE_END_RE = /(?<![0-9.])[.!?](?:\s+|$)/;
+const NATURAL_LANGUAGE_FUNCTION_WORD_RE = /\b(?:a|an|the|she|he|her|his|they|their|is|are|was|were|with|while|as|who|that|into|onto|toward|towards)\b/i;
+const MAX_TAG_SEGMENT_WORDS = 8;
+
+function findNaturalLanguageSentence(text: string): string | undefined {
+  const sentenceEnd = SENTENCE_END_RE.exec(text);
+  if (sentenceEnd) {
+    const head = text.slice(0, sentenceEnd.index + 1).trimStart();
+    return head.length > 60 ? `…${head.slice(-60)}` : head;
+  }
+  for (const segment of text.split(",")) {
+    const words = segment.trim().split(/\s+/).filter(Boolean);
+    if (words.length >= MAX_TAG_SEGMENT_WORDS && NATURAL_LANGUAGE_FUNCTION_WORD_RE.test(segment)) return segment.trim();
+  }
+  return undefined;
+}
+
+export function assertPureDanbooruTags(args: DrawArgs): void {
+  const assertTagOnly = (text: string, field: string): void => {
+    const offender = findNaturalLanguageSentence(text);
+    if (offender !== undefined) {
+      throw new Error(
+        `Anima 2B models require pure comma-separated Danbooru tags only (no natural language sentences or periods); rewrite ${field} using concise Danbooru tags (offending text: "${offender}")`,
+      );
+    }
+  };
+  if (typeof args.prompt === "string") assertTagOnly(args.prompt, "prompt");
+  if (Array.isArray(args.characters)) {
+    args.characters.forEach((part, index) => {
+      if (part && typeof part.description === "string") assertTagOnly(part.description, `characters[${index}].description`);
+    });
+  }
+}
+
 /** 将中文自然语言描述经本地轻量 LLM 规划为通过预检的 Anima 画图请求（不提前写 store）。 */
 export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDrawPlanResult> {
   const baseUrl = localDrawLlmUrl(input.llmUrl);
@@ -518,6 +559,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
           animaOnly: true,
           allowRef: false,
         });
+        if (isAnima2bTagOnlyBackend(resolved.backend.id)) assertPureDanbooruTags(normalizedArgs);
         const normalizedJson = JSON.stringify(normalizedArgs);
         return {
           args: normalizedArgs,

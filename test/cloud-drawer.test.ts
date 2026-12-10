@@ -311,6 +311,63 @@ test("未知顶层键剔除 + 纯英文硬闸触发自纠", async () => {
   assert.equal(chinese.calls.length, 2);
 });
 
+test("planCloudDraw：选用 2B 底模时首轮自然语言句子触发自纠、二轮纯 Danbooru tag 通过；DeltaMix 3.8B V8 自然语言正常通过", async () => {
+  const SENTENCE = "1girl, solo, sitting on throne, looking at viewer. She sits gracefully on an ornate throne, gazing at the viewer with a gentle, confident smile.";
+  const PURE_TAGS = "1girl, solo, sitting on throne, looking at viewer, smile, ornate throne, indoors, sunlight, upper body";
+
+  // 1. oneObsessionAnima_v30：首轮长句 → toolResult(isError) 自纠 → 二轮纯 tag 通过（后端 anima2b-v30）
+  const bad = { prompt: SENTENCE, model: "oneObsessionAnima_v30" };
+  const good = { prompt: PURE_TAGS, model: "oneObsessionAnima_v30" };
+  const first = makeModels([toolCall(bad), toolCall(good)]);
+  const plan = await planCloudDraw(baseInput(first.models, new LocalDrawSessionStore(), { instruction: "画一个少女坐在王座上" }));
+  assert.equal(first.calls.length, 2);
+  assert.equal(plan.resolved.backend.id, "anima2b-v30");
+  assert.equal(plan.args.model, "oneObsessionAnima_v30");
+  assert.equal(plan.args.prompt, PURE_TAGS);
+  // 系统提示词的全底模目录对 2B 底模标有「纯 Danbooru tag」，别名与原能力文案原位保留
+  assert.match(String(first.calls[0].systemPrompt), /oneObsessionAnima_v30（别名：2b \/ v30 \/ 30；Anima 族、纯 Danbooru tag、不支持双人/);
+  const second = first.calls[1].messages as Array<Record<string, unknown>>;
+  assert.equal(second.length, 3);
+  assert.equal(second[1].role, "assistant");
+  assert.deepEqual((second[1].content as Array<{ arguments: unknown }>)[0].arguments, bad);
+  assert.equal(second[2].role, "toolResult");
+  assert.equal(second[2].toolCallId, "tc1");
+  assert.equal(second[2].isError, true);
+  assert.match(JSON.stringify(second[2].content), /Anima 2B models require pure comma-separated Danbooru tags only \(no natural language sentences or periods\); rewrite prompt using concise Danbooru tags/);
+
+  // 2. Anima-Aesthetic v30e25（支持双人）：characters[].description 混入长句同样自纠，报错点明字段
+  const badMulti = {
+    prompt: "2girls, holding hands, wide shot, sunset",
+    model: "Anima-Aesthetic v30e25",
+    characters: [{ description: "white sweater, long black hair" }, { description: "black jacket. She looks at her partner." }],
+  };
+  const goodMulti = { ...badMulti, characters: [{ description: "white sweater, long black hair" }, { description: "black jacket, looking at partner, short hair" }] };
+  const multi = makeModels([toolCall(badMulti), toolCall(goodMulti)]);
+  const planMulti = await planCloudDraw(baseInput(multi.models, new LocalDrawSessionStore(), { instruction: "双人模式，两个女生牵手走在街道上" }));
+  assert.equal(multi.calls.length, 2);
+  assert.equal(planMulti.resolved.backend.id, "anima2b-v30e25");
+  assert.equal(planMulti.resolved.mode, "multi");
+  assert.deepEqual(planMulti.args.characters, goodMulti.characters);
+  assert.match(JSON.stringify((multi.calls[1].messages as Array<Record<string, unknown>>)[2].content), /rewrite characters\[1\]\.description using concise Danbooru tags/);
+
+  // 3. 两次都是长句 → invalid_args，且错误为英文引导语
+  const twice = makeModels([toolCall(bad), toolCall(bad), toolCall(good)]);
+  await assert.rejects(
+    planCloudDraw(baseInput(twice.models, new LocalDrawSessionStore())),
+    (err: unknown) => err instanceof CloudDrawerError && err.code === "invalid_args" && /Anima 2B models require pure comma-separated Danbooru tags only/.test(err.message),
+  );
+  assert.equal(twice.calls.length, 2, "最多自纠 1 次");
+
+  // 4. DeltaMix 3.8B V8 / Anima-3.8B v30e25：核心 tag + 英文自然语言一次通过，零自纠
+  for (const model of ["DeltaMix 3.8B V8", "Anima-3.8B v30e25"]) {
+    const nl = makeModels([toolCall({ prompt: SENTENCE, model })]);
+    const r = await planCloudDraw(baseInput(nl.models, new LocalDrawSessionStore()));
+    assert.equal(nl.calls.length, 1, `${model} 自然语言长句不得触发自纠`);
+    assert.equal(r.args.prompt, SENTENCE);
+    assert.notEqual(r.resolved.backend.id, "anima2b-v30");
+  }
+});
+
 test("model_missing：models 里没有 drawer 角色 → fail closed", async () => {
   const { models } = makeModels([toolCall(KREA_SINGLE)]);
   await assert.rejects(

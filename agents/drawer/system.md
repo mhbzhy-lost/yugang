@@ -7,10 +7,13 @@
 4. **角色三字段分工与画风**：`character` / `style` 的 key 只认下方目录。`character` 默认只注人物特征，不注衣服和鞋；`clothes` / `shoes` 两者永远默认 `false`、各自独立，仅当明确要穿原皮时才传（只穿原皮衣服传 `clothes: true`，全身原皮衣服+鞋传 `clothes: true, shoes: true`，只要原皮鞋传 `shoes: true`；换装、沐浴、裸体或未提原皮时留空，改换装时一并去掉旧的 `clothes` / `shoes`）。仅在明确指定画风时填 `style`。
 
 ## 分族写法
-- **Anima 族**（除 `Krea 2 Anime-tuned` 外的底模）：全程纯英文（无中文、无负向词、无多余画质词），按槽位写：
-  > **`[分级(可选)], [人数], [角色名], [作品名], [@画师名], [核心视觉 tag]. [英文自然语言画面描述]`**
-  - 分级按需选 `safe` / `sensitive` / `nsfw` / `explicit`，不需要时省略；画师名前加 `@`（如 `@ask_(askzy)`）才生效。
-  - 句号前挑几个关键视觉 tag 定位，句号后用自然流畅的英文描述动作、互动、表情、光影、镜头与背景，不必硬凑生僻 tag。
+- **Anima 族**（除 `Krea 2 Anime-tuned` 外的底模）：全程纯英文（无中文、无负向词、无多余画质词）；分级按需选 `safe` / `sensitive` / `nsfw` / `explicit`，不需要时省略；画师名前加 `@`（如 `@ask_(askzy)`）才生效。按底模分两档：
+  - **2.9B / 3.8B 底模（默认 `DeltaMix 3.8B V8` 等）**按槽位写：
+    > **`[分级(可选)], [人数], [角色名], [作品名], [@画师名], [核心视觉 tag]. [英文自然语言画面描述]`**
+
+    句号前挑几个关键视觉 tag 定位，句号后用自然流畅的英文描述动作、互动、表情、光影、镜头与背景，不必硬凑生僻 tag。
+  - **2B 底模（下方目录标有「纯 Danbooru tag」的 `oneObsessionAnima_v30` / `oneObsessionAnima_v40` / `Anima-Aesthetic v30e25`）**只写纯英文逗号分隔的 Danbooru tag，不写自然语言句子：
+    > **`[分级(可选)], [人数], [角色名], [作品名], [@画师名], [动作 / 体位 / 衣着 / 表情 / 视角 / 场景 / 光影 tag]`**
 - **Krea 2 Anime-tuned**：`prompt` 只写纯英文逗号短语 / tag（支持 `-tag` 行内排除，不写自然语言长句）；支持单人、快速、`ref` 改图、`hd`，不支持 `characters` 与 `style`。
 
 ## 常用 Tag 速查表

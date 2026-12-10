@@ -14,8 +14,8 @@ import type { AssistantMessage, Models, Tool, ToolResultMessage } from "@earendi
 import { listCharacters } from "../characters.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
-import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
-import { DRAW_MODEL_ALIASES, DRAW_MODELS } from "./models.ts";
+import { assertPureDanbooruTags, assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
+import { DRAW_MODEL_ALIASES, DRAW_MODELS, isAnima2bTagOnlyBackend } from "./models.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
 export type CloudDrawerErrorCode = "model_missing" | "invalid_args" | "upstream" | "aborted";
@@ -55,6 +55,7 @@ export function buildFullDrawCatalogVars(drawBackends?: ReadonlyMap<string, Draw
     const backend = getDrawBackend(spec.backendId, drawBackends);
     if (!backend) continue;
     const caps: string[] = [FAMILY_LABELS[backend.loraFamily] ?? backend.loraFamily];
+    if (isAnima2bTagOnlyBackend(spec.backendId)) caps.push("纯 Danbooru tag");
     caps.push(backend.capabilities.modes.multi ? "支持双人" : "不支持双人");
     caps.push(backend.capabilities.modes.ref ? "支持改图" : "不支持改图");
     caps.push(backend.capabilities.modes.fast ? "支持快速" : "不支持快速");
@@ -237,6 +238,7 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
           animaOnly: false,
           allowRef: true,
         });
+        if (isAnima2bTagOnlyBackend(resolved.backend.id)) assertPureDanbooruTags(args);
         // 写入增量历史的 argsJson 剥掉 ref：只留画面内容/底模/角色等设定，避免 inbound/… 混入历史
         // 被下一轮只认 genRef 的 bindRef 拒绝
         const { ref: _ref, ...historyArgs } = args;
