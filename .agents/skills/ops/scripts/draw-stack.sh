@@ -79,8 +79,8 @@ case "$CMD" in
       sleep 2
       nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv,noheader
 
-      echo '[2/3] Starting ComfyUI (--highvram) and running 1-step full-res (1248x1664 + 1.4x) VRAM warmup...'
-      nohup ~/comfyui/.venv/bin/python ~/comfyui/ComfyUI/main.py --listen 0.0.0.0 --port 8188 --highvram > ~/comfyui/comfyui.log 2>&1 < /dev/null &
+      echo '[2/3] Starting ComfyUI (--highvram, 16 GiB private CUDA floor) and running 1-step full-res (1248x1664 + 1.4x) VRAM warmup...'
+      nohup env COMFY_VRAM_FLOOR_GB="${COMFY_VRAM_FLOOR_GB:-16}" ~/comfyui/.venv/bin/python ~/comfyui/ComfyUI/main.py --listen 0.0.0.0 --port 8188 --highvram > ~/comfyui/comfyui.log 2>&1 < /dev/null &
       echo \$! > ~/comfyui/comfyui.pid
       for i in \$(seq 1 30); do
         if curl -s http://127.0.0.1:8188/system_stats | grep -q comfyui_version; then
