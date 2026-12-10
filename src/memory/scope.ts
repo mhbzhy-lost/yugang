@@ -39,6 +39,12 @@ export function privateMemoryKeyOf(persona: string, chatKey: string): string {
   return `${persona}@${chatKey}`;
 }
 
+/** ChatsDoc 映射键（chatKey 或 chatKey#人格）→ 原始 chatKey（剥 #人格 后缀）。 */
+export function baseChatKeyOf(mappingKey: string): string {
+  const mark = mappingKey.lastIndexOf("#");
+  return mark > 0 ? mappingKey.slice(0, mark) : mappingKey;
+}
+
 /** 召回查询文本保留的尾部码点上限（低于 embed.ts 的 1000 码点上限，确保最新发言不被截掉）。 */
 export const MEMORY_RECALL_QUERY_TAIL_CHARS = 800;
 /** 语义向量查询聚焦上限：比全量规则文本更短更聚焦，防止群聊闲聊与长引用拉平语义相似度。 */

@@ -7,6 +7,7 @@
  *   npm run memory -- --chat qq:group:659976571     # 便捷入口：经 fish.chats 的
  *                                                    # personas 解析该会话当前人格再查
  *   npm run memory -- --pending [--json]            # 待审队列（逐批展开稳定子项）
+ *   npm run memory -- --report [--days 3] [--json]  # 召回效果只读观测与离线近似回放报表（零写库）
  *   npm run memory -- --approve <父id|子项id> [公共|私有] # 批准全部剩余项或单个子项（缺省私有；写库）
  *                                                    # 公共先经 AI 脱敏（prompt/memory-publicize.md）
  *   npm run memory -- --reject <父id|全部>           # 拒绝一批剩余项或全部待审（写库）
@@ -34,7 +35,7 @@
  * 脱敏只在内存 prepare，最终事务校验原始 patch fingerprint 后直接应用，不写回待审；
  * 日志只带 id 与结果状态，不打印内容。私有批准不经脱敏。
  */
-import { DATA_HOME as HOME, PROMPT_ROOT } from "../src/paths.ts";
+import { DATA_HOME as HOME, MEMORY_VECTORS_PATH, PROMPT_ROOT } from "../src/paths.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -48,6 +49,7 @@ import { createFishModels } from "../src/model/models.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { isPrivateChatKey } from "../src/channel/address.ts";
 import { DEFAULT_PERSONA_KEY, memoryKeyOf, privateMemoryKeyOf } from "../src/memory/scope.ts";
+import { buildMemoryReport, formatMemoryReport, MEMORY_REPORT_DEFAULT_DAYS, MEMORY_REPORT_MAX_DAYS } from "../src/memory/report.ts";
 import { approvePending, rejectPending, deleteFactById, effectivePendingPatch, findPendingSelection, fingerprintPatch, hasFact, MemoryApprovalAbort, pendingItemHasReplacement, pendingItems, summarizePatch, summarizePendingItem, formatAgeShort, signalsSuffix, publicizePatch, type MemoryApprovalPreparation, type MemoryState, type PendingMemoryState } from "../src/memory/index.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../src/store.ts";
 
@@ -63,16 +65,32 @@ const valueOf = (flag: string): string | undefined => {
 const rawPersona = valueOf("--persona");
 const rawChat = valueOf("--chat");
 const pending = args.includes("--pending");
+const reportMode = args.includes("--report");
+const rawDays = valueOf("--days");
 const rawApproveId = valueOf("--approve");
 const rawRejectId = valueOf("--reject");
 const rawDeleteId = valueOf("--delete");
 if (
   (args.includes("--approve") && rawApproveId === undefined) ||
   (args.includes("--reject") && rawRejectId === undefined) ||
-  (args.includes("--delete") && rawDeleteId === undefined)
+  (args.includes("--delete") && rawDeleteId === undefined) ||
+  (args.includes("--days") && rawDays === undefined)
 ) {
-  console.error("--approve 需要 <id> [公共|私有]；--reject 需要 <id|全部>；--delete 需要 <fact-id>");
+  console.error("--approve 需要 <id> [公共|私有]；--reject 需要 <id|全部>；--delete 需要 <fact-id>；--days 需要 <1-30>");
   process.exit(1);
+}
+if (rawDays !== undefined && !reportMode) {
+  console.error("--days 仅能配合 --report 使用");
+  process.exit(1);
+}
+let reportDays = MEMORY_REPORT_DEFAULT_DAYS;
+if (rawDays !== undefined) {
+  const parsed = Number(rawDays);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MEMORY_REPORT_MAX_DAYS) {
+    console.error(`--days 必须为 1–${MEMORY_REPORT_MAX_DAYS} 的整数，收到：${rawDays}`);
+    process.exit(1);
+  }
+  reportDays = parsed;
 }
 // 同意的轨道：显式「公共」才公共，缺省私有（与 /记忆 同意 一致）
 const approveTrack: "公共" | "私有" = (() => {
@@ -81,13 +99,18 @@ const approveTrack: "公共" | "私有" = (() => {
   return track === "公共" ? "公共" : "私有";
 })();
 
-const writeMode = rawApproveId !== undefined || rawRejectId !== undefined || rawDeleteId !== undefined;if (writeMode && (rawPersona !== undefined || rawChat !== undefined || pending)) {
+const writeMode = rawApproveId !== undefined || rawRejectId !== undefined || rawDeleteId !== undefined;
+if (reportMode && (writeMode || rawPersona !== undefined || rawChat !== undefined || pending)) {
+  console.error("--report 是独立的只读报表模式，不与 --approve / --reject / --delete / --persona / --chat / --pending 组合");
+  process.exit(1);
+}
+if (writeMode && (rawPersona !== undefined || rawChat !== undefined || pending)) {
   console.error("--approve / --reject / --delete 是独立的写操作，不与 --persona / --chat / --pending 组合");
   process.exit(1);
 }
-if (!writeMode && rawPersona === undefined && rawChat === undefined && !pending) {
+if (!writeMode && !reportMode && rawPersona === undefined && rawChat === undefined && !pending) {
   if (json) {
-    console.error("--json 需要配合 --persona <名> / --chat <chatKey> / --pending");
+    console.error("--json 需要配合 --persona <名> / --chat <chatKey> / --pending / --report");
     process.exit(1);
   }
 } else if (rawPersona !== undefined && rawChat !== undefined) {
@@ -97,6 +120,18 @@ if (!writeMode && rawPersona === undefined && rawChat === undefined && !pending)
 if (!existsSync(DB_PATH)) {
   console.error(`找不到 ${DB_PATH}（数据目录可用 YUGANG_HOME 覆盖；压缩发生过才会有记忆）`);
   process.exit(1);
+}
+
+if (reportMode) {
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const report = await buildMemoryReport({
+    fishDbPath: DB_PATH,
+    vectorsPath: MEMORY_VECTORS_PATH,
+    messages: prompts.messages,
+    days: reportDays,
+  });
+  console.log(json ? JSON.stringify(report, null, 2) : formatMemoryReport(report));
+  process.exit(0);
 }
 
 /**

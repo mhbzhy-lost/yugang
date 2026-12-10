@@ -26,7 +26,7 @@ import { renderTemplate, type PromptSet } from "./prompt/index.ts";
 import { renderMessageList, type ModelMessage } from "./channel/model-input.ts";
 import { parseChatAddress } from "./channel/address.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
-import { MEMORY_EVAL_KIND, MEMORY_INBOUND_KIND, type EvalEventData, type MemoryInbound } from "./memory/index.ts";
+import { MEMORY_ENGAGE_KIND, MEMORY_EVAL_KIND, MEMORY_INBOUND_KIND, type EvalEventData, type MemoryInbound } from "./memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "./memory/render.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -36,7 +36,7 @@ const ctx = BACKGROUND_CONTEXT;
  * 背景板 / 分片摘要不是群友原话——不写 fish.inbound、不进摘要与记忆抽取，
  * 但计入换页阈值（entries）：它们真实占用模型上下文。行是否进 T12 的机械尾巴由 T12 裁定。
  */
-export const MEMORY_ENGAGE_KIND = "fish.engage_tick";
+export { MEMORY_ENGAGE_KIND };
 
 /**
  * worker 轮（弹药逛轮，外部计划 Task E4）的 entry kind：触发语是宿主任务文案，不是群友

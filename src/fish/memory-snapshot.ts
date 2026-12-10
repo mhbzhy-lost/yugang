@@ -20,16 +20,13 @@ import {
   renderStableMemorySection,
   type MemoryState,
 } from "../memory/index.ts";
-import { memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.ts";
+import { baseChatKeyOf, memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.ts";
 import { MEMORY_VECTORS_PATH } from "../paths.ts";
 import { ChatsDoc, MemoryDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
 
-/** ChatsDoc 映射键（chatKey 或 chatKey#人格）→ 原始 chatKey（剥 #人格 后缀）；与 memory-admin.ts 同口径。 */
-export function baseChatKeyOf(mappingKey: string): string {
-  const mark = mappingKey.lastIndexOf("#");
-  return mark > 0 ? mappingKey.slice(0, mark) : mappingKey;
-}
+/** ChatsDoc 映射键（chatKey 或 chatKey#人格）→ 原始 chatKey（剥 #人格 后缀）；唯一实现在 memory/scope.ts。 */
+export { baseChatKeyOf };
 
 /**
  * 启动期预热：从 ChatsDoc.chats 回填 conversationId → memoryKey / chatKey 映射。早报恢复

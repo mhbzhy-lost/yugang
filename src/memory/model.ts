@@ -227,6 +227,7 @@ export interface MemoryInbound {
 }
 
 export const MEMORY_INBOUND_KIND = "fish.inbound";
+export const MEMORY_ENGAGE_KIND = "fish.engage_tick";
 export const MEMORY_GIF_KIND = "fish.gif_ingest";
 
 // ── 主人评价（/评，T6）的类型与契约 ────────────────────────────────────────
