@@ -5,7 +5,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { recallDynamicMemoryHint } from "../src/memory/recall.ts";
 import { renderDynamicSelection } from "../src/memory/render.ts";
-import { buildRecallQueryText, buildShardRecallScope } from "../src/memory/scope.ts";
+import {
+  buildRecallQueryText,
+  buildSemanticRecallQuery,
+  buildShardRecallScope,
+  MEMORY_SEMANTIC_QUERY_MAX_CHARS,
+} from "../src/memory/scope.ts";
 import { resetMemoryVectorCacheForTest } from "../src/memory/vectors.ts";
 import { emptyMemory, type MemoryState } from "../src/memory/model.ts";
 import type { EmbeddingClient } from "../src/slang/embed.ts";
@@ -310,4 +315,136 @@ test("fact 相关性匹配不被高频停用词误触发（Review Focus #5）", 
   assert.equal(hint.includes("刚买了新耳机"), true);
   assert.equal(hint.includes("周六要去爬山"), true);
   assert.equal(hint.includes("最近在学法语"), true);
+});
+
+test("buildSemanticRecallQuery 过滤水话、锚点优先、短锚点才补上下文且单段长引用不淹没锚点", () => {
+  const focused = buildSemanticRecallQuery(
+    ["哈哈哈", "最近 ComfyUI 显存爆了怎么办"],
+    ["666", "草", "今天中午吃啥"],
+  );
+  assert.equal(focused, "最近 ComfyUI 显存爆了怎么办");
+
+  // 锚点过短（<12 码点）时，倒序从上下文补充非水话
+  const supplemented = buildSemanticRecallQuery(
+    ["这个怎么弄"],
+    ["更早的无关闲聊内容", "666", "刚才讨论了如何给本地模型降显存"],
+  );
+  assert.equal(supplemented.includes("这个怎么弄"), true);
+  assert.equal(supplemented.includes("如何给本地模型降显存"), true);
+  assert.equal(supplemented.includes("666"), false);
+  assert.ok([...supplemented].length <= MEMORY_SEMANTIC_QUERY_MAX_CHARS);
+
+  // 长引用截断防淹没锚点问题
+  const longQuote = "前文背景".repeat(120);
+  const withLongQuote = buildSemanticRecallQuery(["这个报错怎么修？", longQuote]);
+  assert.equal(withLongQuote.includes("这个报错怎么修？"), true);
+  assert.ok([...withLongQuote].length <= MEMORY_SEMANTIC_QUERY_MAX_CHARS);
+});
+
+test("全水话 burst 返回空 semanticText 时跳过 embedding 请求但保留规则召回（Review Focus #3）", async () => {
+  resetMemoryVectorCacheForTest();
+  const dir = mkdtempSync(join(tmpdir(), "mem-recall-lowsig-"));
+  try {
+    const cachePath = join(dir, "memory-vectors.json");
+    let embedCalls = 0;
+    const spyEmbedder: EmbeddingClient = {
+      modelId: "spy-v1",
+      dimensions: 3,
+      async embedTexts(texts) {
+        embedCalls += 1;
+        return texts.map(() => new Float32Array([1, 0, 0]));
+      },
+      async probe() { return { ok: true, dimensions: 3, latencyMs: 1 }; },
+    };
+    const state: MemoryState = {
+      ...emptyMemory(),
+      people: {
+        "qq:1": {
+          subject: "qq:1",
+          names: ["小明"],
+          facts: [{ id: "f-1", subject: "qq:1", text: "爱发表情包", at: Date.UTC(2026, 10, 1), source: "stated", hits: 1 }],
+          catchphrases: [],
+          updatedAt: 100,
+        },
+      },
+      lore: [
+        { id: "l-cao", keys: ["草"], text: "群里常用感叹词", kind: "word", at: 100, hits: 1 },
+        { id: "l-other", keys: ["石油"], text: "另一条说法", kind: "meme", at: 100, hits: 1 },
+      ],
+    };
+
+    const semanticText = buildSemanticRecallQuery(["哈哈哈", "草", "666", "???"]);
+    assert.equal(semanticText, "");
+
+    const hint = await recallDynamicMemoryHint(
+      state,
+      { speakers: [{ subject: "qq:1", name: "小明" }], text: "哈哈哈 草 666", semanticText },
+      MESSAGES,
+      { embedder: spyEmbedder, cachePath, awaitWarm: true },
+    );
+    assert.equal(embedCalls, 0, "全水话不应发起任何 embedding 请求");
+    assert.ok(hint);
+    assert.equal(hint.includes("爱发表情包"), true);
+    assert.equal(hint.includes("群里常用感叹词"), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("recallDynamicMemoryHint 规则扫 scope.text、语义向量优先用 scope.semanticText", async () => {
+  resetMemoryVectorCacheForTest();
+  const dir = mkdtempSync(join(tmpdir(), "mem-recall-semtext-"));
+  try {
+    const cachePath = join(dir, "memory-vectors.json");
+    const recordedQueries: string[] = [];
+    const spyEmbedder: EmbeddingClient = {
+      modelId: "spy-v2",
+      dimensions: 3,
+      async embedTexts(texts) {
+        recordedQueries.push(...texts);
+        return texts.map((t) =>
+          t.includes("石油") || t.includes("钻井") ? new Float32Array([1, 0, 0]) : new Float32Array([0, 1, 0]),
+        );
+      },
+      async probe() { return { ok: true, dimensions: 3, latencyMs: 1 }; },
+    };
+    const state: MemoryState = {
+      ...emptyMemory(),
+      lore: [
+        { id: "l-bg", keys: ["月饼"], text: "背景词面命中", kind: "word", at: 100, hits: 1 },
+        { id: "l-sem", keys: ["钻井"], text: "石油勘探语义补位", kind: "meme", at: 200, hits: 1 },
+      ],
+    };
+
+    const hint = await recallDynamicMemoryHint(
+      state,
+      {
+        speakers: [],
+        text: "哈哈哈哈 月饼 真好吃 水话一堆",
+        semanticText: "最近石油价格走势如何",
+      },
+      MESSAGES,
+      { embedder: spyEmbedder, cachePath, awaitWarm: true },
+    );
+    assert.ok(hint);
+    assert.equal(hint.includes("背景词面命中"), true, "规则仍扫描完整 scope.text");
+    assert.equal(hint.includes("石油勘探语义补位"), true, "语义补位应基于精炼 semanticText");
+    assert.equal(recordedQueries.includes("最近石油价格走势如何"), true);
+    assert.equal(recordedQueries.some((q) => q.includes("水话一堆")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildShardRecallScope 自动生成精炼 semanticText 过滤水话并保留规则全量 text", () => {
+  const scope = buildShardRecallScope(
+    [
+      { userId: 1, nickname: "甲", text: "哈哈哈哈哈" },
+      { userId: 2, nickname: "乙", text: "666" },
+      { userId: 3, nickname: "丙", text: "今晚要不要一起联机打黑神话" },
+    ],
+    (t) => t,
+  );
+  assert.equal(scope.text.includes("哈哈哈哈哈"), true, "规则 text 保持原样");
+  assert.equal(scope.semanticText, "今晚要不要一起联机打黑神话");
 });

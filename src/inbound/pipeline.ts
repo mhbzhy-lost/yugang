@@ -10,7 +10,7 @@ import type { Middleware } from "../app/app.ts";
 import type { SubmitRoundInput } from "../app/rounds.ts";
 import type { CompactResult } from "../compact.ts";
 import type { createConfigLoader } from "../fish-config.ts";
-import type { MemoryApprovalPreparation, MemoryInbound } from "../memory/index.ts";
+import { buildSemanticRecallQuery, type MemoryApprovalPreparation, type MemoryInbound } from "../memory/index.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts";
 import { planPrivateRoundImages } from "../qq/round-images.ts";
@@ -413,7 +413,11 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     }
 
     const fish = getFish();
-    const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text });
+    const semanticText = buildSemanticRecallQuery(
+      [memoryInbound.text, msg.quoted?.text],
+      mctx.bucket.slice(-3).map((m) => memoryTextOf(m.text)),
+    );
+    const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText });
     const plan = await planPrivateRoundImages(msg, mediaRoot, inlineVisionOn(), fish.prompts.messages);
     const dmBase = withContext(plan.anchor, mctx.bucket, [], {
       master: masters,

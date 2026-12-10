@@ -23,7 +23,13 @@ import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks } from "../egress/seen-links.ts";
 import { sumUsage } from "../records/usage.ts";
 import { renderTemplate } from "../prompt/index.ts";
-import { MEMORY_INBOUND_KIND, buildRecallQueryText, buildShardRecallScope, type MemoryInbound } from "../memory/index.ts";
+import {
+  MEMORY_INBOUND_KIND,
+  buildRecallQueryText,
+  buildSemanticRecallQuery,
+  buildShardRecallScope,
+  type MemoryInbound,
+} from "../memory/index.ts";
 import { engageSettingsOf } from "../fish-config.ts";
 import { clearViewedVideos } from "../external/video-browse.ts";
 import { NewsFrozenError } from "../external/news-freeze.ts";
@@ -504,7 +510,13 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const recallText = buildRecallQueryText(
         burst.messages.flatMap((m) => [rawMemoryText.get(m) ?? memoryTextOf(m.text), m.quoted?.text]),
       ) || memoryInbound.text;
-      const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: recallText });
+      const semanticText = buildSemanticRecallQuery(
+        [rawMemoryText.get(anchor) ?? memoryTextOf(anchor.text), anchor.quoted?.text],
+        burst.messages
+          .filter((m) => m !== anchor)
+          .flatMap((m) => [rawMemoryText.get(m) ?? memoryTextOf(m.text), m.quoted?.text]),
+      );
+      const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: recallText, semanticText });
       const enrichHints = await enrichRound({
         kind: "burst",
         chatKey: anchor.chatKey,

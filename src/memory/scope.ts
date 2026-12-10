@@ -14,10 +14,11 @@ import { formatSubjectId, type PlatformId } from "../channel/address.ts";
 /** 默认人格的 memory doc key（没有人格后缀的会话都用它）。 */
 export const DEFAULT_PERSONA_KEY = "默认";
 
-/** 一轮的在场人物与正文：speakers 顺序就是注入优先级。 */
+/** 一轮的在场人物与正文：speakers 顺序就是注入优先级；semanticText 可选，供语义向量补位聚焦锚点、防群聊水话稀释。 */
 export interface RoundScope {
   speakers: { subject: string; name: string }[];
   text: string;
+  semanticText?: string;
 }
 
 /**
@@ -40,6 +41,22 @@ export function privateMemoryKeyOf(persona: string, chatKey: string): string {
 
 /** 召回查询文本保留的尾部码点上限（低于 embed.ts 的 1000 码点上限，确保最新发言不被截掉）。 */
 export const MEMORY_RECALL_QUERY_TAIL_CHARS = 800;
+/** 语义向量查询聚焦上限：比全量规则文本更短更聚焦，防止群聊闲聊与长引用拉平语义相似度。 */
+export const MEMORY_SEMANTIC_QUERY_MAX_CHARS = 300;
+const MEMORY_SEMANTIC_PRIMARY_MIN_CHARS = 12;
+const MEMORY_SEMANTIC_PART_MAX_CHARS = 220;
+
+const LOW_SIGNAL_FILLERS = new Set([
+  "哈哈", "呵呵", "嘻嘻", "嘿嘿", "确实", "好耶", "收到", "明白", "好的", "可以",
+  "没事", "牛逼", "牛批", "厉害", "离谱", "绷不住", "难绷", "笑死", "卧槽", "我靠",
+  "草", "典", "麻了", "行吧", "好吧", "嗯嗯", "哦哦", "啊啊", "呜呜", "来了",
+  "ok", "okay", "nb", "lol", "lmao", "gg", "nice", "yes", "no", "thx", "thanks",
+]);
+
+function sliceCodepoints(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length <= max ? text : chars.slice(0, max).join("");
+}
 
 /** 剥除群消息中的图片/视频等媒体占位标记，避免噪声污染语义查询文本。 */
 export function stripMediaMarkersForRecall(text: string): string {
@@ -47,6 +64,67 @@ export function stripMediaMarkersForRecall(text: string): string {
     .replace(/\[(?:图片|动图|视频)\s+[^\]]+\]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/**
+ * 判定单段文本是否属于低信号群聊水话（纯标点/emoji、单字、同字重复如「哈哈哈」「6666」、
+ * 短纯数字如「666」「233」、或常见纯感叹词）。仅用于语义向量查询过滤，不影响规则匹配。
+ */
+export function isLowSignalRecallLine(text: string): boolean {
+  const cleaned = stripMediaMarkersForRecall(text).normalize("NFKC").toLowerCase();
+  const core = cleaned.replace(/[^\p{Script=Han}a-z0-9]/gu, "");
+  const chars = [...core];
+  if (chars.length < 2) return true;
+  if (new Set(chars).size === 1) return true;
+  if (/^\d{1,4}$/.test(core)) return true;
+  if (LOW_SIGNAL_FILLERS.has(core)) return true;
+  return false;
+}
+
+/**
+ * 构造聚焦的语义向量查询文本：
+ * - 过滤低信号水话，优先保留 primary（如锚点消息 + 直接引用），单段上限防长引用淹没锚点；
+ * - 仅当 primary 有效码点不足 MEMORY_SEMANTIC_PRIMARY_MIN_CHARS 时，按从新到旧补充 context 非水话片段；
+ * - 全部过滤为空时返回 ""（使 recall.ts 跳过无意义的 embedding 请求）。
+ */
+export function buildSemanticRecallQuery(
+  primary: readonly (string | undefined)[],
+  context: readonly (string | undefined)[] = [],
+): string {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let usedChars = 0;
+
+  const tryPush = (raw: string | undefined): boolean => {
+    if (!raw) return false;
+    const cleaned = stripMediaMarkersForRecall(raw);
+    if (!cleaned || isLowSignalRecallLine(cleaned)) return false;
+    const clipped = sliceCodepoints(cleaned, MEMORY_SEMANTIC_PART_MAX_CHARS);
+    const dedupeKey = clipped.normalize("NFKC").toLowerCase();
+    if (seen.has(dedupeKey)) return false;
+    const sep = out.length > 0 ? 1 : 0;
+    const remaining = MEMORY_SEMANTIC_QUERY_MAX_CHARS - usedChars - sep;
+    if (remaining < 2) return false;
+    const finalPart = sliceCodepoints(clipped, remaining);
+    out.push(finalPart);
+    seen.add(dedupeKey);
+    usedChars += sep + [...finalPart].length;
+    return true;
+  };
+
+  for (const part of primary) {
+    tryPush(part);
+    if (usedChars >= MEMORY_SEMANTIC_QUERY_MAX_CHARS) break;
+  }
+
+  if (usedChars < MEMORY_SEMANTIC_PRIMARY_MIN_CHARS && context.length > 0) {
+    for (let i = context.length - 1; i >= 0; i--) {
+      tryPush(context[i]);
+      if (usedChars >= MEMORY_SEMANTIC_QUERY_MAX_CHARS) break;
+    }
+  }
+
+  return out.join("\n");
 }
 
 /** 将多段消息/引用拼装为召回查询文本，并保留尾部最近 MEMORY_RECALL_QUERY_TAIL_CHARS 码点。 */
@@ -61,7 +139,7 @@ export function buildRecallQueryText(parts: readonly (string | undefined)[]): st
   return codepoints.slice(-MEMORY_RECALL_QUERY_TAIL_CHARS).join("");
 }
 
-/** 为自由拍（ambient shard）构造 RoundScope：倒序去重取最多 5 名发言者 + 尾部清洗查询文本。
+/** 为自由拍（ambient shard）构造 RoundScope：倒序去重取最多 5 名发言者 + 尾部清洗查询文本 + 聚焦语义查询。
  *  主体 id 按会话平台派生（`qq:<号>` / `wechat:<id>`，formatSubjectId）；缺省 qq 兼容既有调用。 */
 export function buildShardRecallScope(
   items: readonly { userId: string | number; nickname: string; text: string; quoted?: { text?: string } }[],
@@ -82,5 +160,9 @@ export function buildShardRecallScope(
     parts.push(cleanText(item.text));
     if (item.quoted?.text) parts.push(cleanText(item.quoted.text));
   }
-  return { speakers, text: buildRecallQueryText(parts) };
+  return {
+    speakers,
+    text: buildRecallQueryText(parts),
+    semanticText: buildSemanticRecallQuery(parts.slice(-6).reverse()),
+  };
 }

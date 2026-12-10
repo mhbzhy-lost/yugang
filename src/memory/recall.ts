@@ -88,7 +88,7 @@ export async function recallDynamicMemoryHint(
   const cards: MemoryCard[] = [...rule.cards];
 
   // 2. 语义补位（fail-open）：仅对 lore/cards 做话题语义补位（「提到的其他人」严格仅限字面提及，防止跨群误标）
-  const queryText = scope.text.trim();
+  const queryText = (scope.semanticText !== undefined ? scope.semanticText : scope.text).trim();
   const needSemantic =
     options?.embedder !== undefined &&
     options?.cachePath !== undefined &&

@@ -23,4 +23,10 @@ export * from "./render.ts";
 export * from "./known.ts";
 export * from "./reconcile.ts";
 export { recallDynamicMemoryHint, type HybridRecallOptions } from "./recall.ts";
-export { buildRecallQueryText, buildShardRecallScope } from "./scope.ts";
+export {
+  buildRecallQueryText,
+  buildSemanticRecallQuery,
+  buildShardRecallScope,
+  isLowSignalRecallLine,
+  MEMORY_SEMANTIC_QUERY_MAX_CHARS,
+} from "./scope.ts";
