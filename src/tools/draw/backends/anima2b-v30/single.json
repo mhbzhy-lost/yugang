@@ -88,114 +88,11 @@
       ]
     }
   },
-  "21": {
-    "class_type": "UpscaleModelLoader",
-    "inputs": {
-      "model_name": "4x_foolhardy_Remacri.safetensors"
-    }
-  },
-  "22": {
-    "class_type": "ImageUpscaleWithModel",
-    "inputs": {
-      "upscale_model": [
-        "21",
-        0
-      ],
-      "image": [
-        "14",
-        0
-      ]
-    }
-  },
-  "23": {
-    "class_type": "ImageScaleBy",
-    "inputs": {
-      "image": [
-        "22",
-        0
-      ],
-      "upscale_method": "lanczos",
-      "scale_by": 0.3
-    }
-  },
-  "24": {
-    "class_type": "VAEEncode",
-    "inputs": {
-      "pixels": [
-        "23",
-        0
-      ],
-      "vae": [
-        "3",
-        0
-      ]
-    }
-  },
-  "25": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "text": "{{PROMPT}}",
-      "clip": [
-        "2",
-        0
-      ]
-    }
-  },
-  "26": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "text": "",
-      "clip": [
-        "2",
-        0
-      ]
-    }
-  },
-  "27": {
-    "class_type": "KSampler",
-    "inputs": {
-      "model": [
-        "1",
-        0
-      ],
-      "positive": [
-        "25",
-        0
-      ],
-      "negative": [
-        "26",
-        0
-      ],
-      "latent_image": [
-        "24",
-        0
-      ],
-      "seed": 1234568,
-      "steps": 24,
-      "cfg": 4,
-      "sampler_name": "er_sde",
-      "scheduler": "beta",
-      "denoise": 0.38
-    }
-  },
-  "28": {
-    "class_type": "VAEDecode",
-    "inputs": {
-      "samples": [
-        "27",
-        0
-      ],
-      "vae": [
-        "3",
-        0
-      ]
-    }
-  },
   "38": {
     "class_type": "SaveImage",
     "inputs": {
       "images": [
-        "28",
+        "14",
         0
       ],
       "filename_prefix": "interaction/single-haystack/final"
