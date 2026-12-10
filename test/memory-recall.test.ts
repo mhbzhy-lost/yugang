@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { recallDynamicMemoryHint } from "../src/memory/recall.ts";
+import { renderDynamicSelection } from "../src/memory/render.ts";
 import { buildRecallQueryText, buildShardRecallScope } from "../src/memory/scope.ts";
 import { resetMemoryVectorCacheForTest } from "../src/memory/vectors.ts";
 import { emptyMemory, type MemoryState } from "../src/memory/model.ts";
@@ -176,4 +177,137 @@ test("混合召回：5 个高相似缺席人物不会挤掉词面 lore，低于�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("规则匹配支持大小写与全半角 NFKC 归一化（lore/cards/提及人物/name 兜底）", async () => {
+  const state: MemoryState = {
+    ...emptyMemory(),
+    people: {
+      "name:Alice": {
+        subject: "name:Alice",
+        names: ["Alice"],
+        facts: [{ id: "f-a", subject: "name:Alice", text: "会写前端脚本", at: Date.UTC(2026, 10, 1), source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 100,
+      },
+      "qq:20": {
+        subject: "qq:20",
+        names: ["Bob"],
+        facts: [{ id: "f-b", subject: "qq:20", text: "常画二次元图", at: Date.UTC(2026, 10, 2), source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 200,
+      },
+    },
+    lore: [
+      { id: "l-comfy", keys: ["ComfyUI"], text: "本地生图后端", kind: "word", at: 100, hits: 1 },
+    ],
+    cards: [
+      { id: "c-lora", at: Date.UTC(2026, 10, 10), text: "调参 LoRA 权重翻车", importance: 4, keys: ["LoRA"], subjects: [] },
+    ],
+  };
+
+  const hint = await recallDynamicMemoryHint(
+    state,
+    {
+      speakers: [{ subject: "qq:999", name: "alice" }],
+      text: "聊聊 comfyui 和全角ＬｏＲＡ模型，问问 ｂｏｂ 在不在",
+    },
+    MESSAGES,
+  );
+  assert.ok(hint);
+  assert.equal(hint.includes("会写前端脚本"), true, "name:Alice 应对小写 alice 唯一命中");
+  assert.equal(hint.includes("本地生图后端"), true, "lore 应对小写 comfyui 命中");
+  assert.equal(hint.includes("调参 LoRA 权重翻车"), true, "card 应对全角 ＬｏＲＡ 命中");
+  assert.equal(hint.includes("常画二次元图"), true, "提及人物应对全角 ｂｏｂ 命中");
+
+  // 归一化后同名多于一个仍宁可不注入
+  const conflictState: MemoryState = {
+    ...state,
+    people: {
+      "name:Alice": state.people["name:Alice"]!,
+      "name:ALICE": {
+        subject: "name:ALICE",
+        names: ["ALICE"],
+        facts: [{ id: "f-a2", subject: "name:ALICE", text: "同名冲突人物", at: Date.UTC(2026, 10, 3), source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 300,
+      },
+    },
+  };
+  const conflictHint = await recallDynamicMemoryHint(
+    conflictState,
+    { speakers: [{ subject: "qq:999", name: "alice" }], text: "打个招呼" },
+    MESSAGES,
+  );
+  assert.equal(conflictHint?.includes("会写前端脚本") ?? false, false);
+  assert.equal(conflictHint?.includes("同名冲突人物") ?? false, false);
+});
+
+test("单人多条 fact 按本轮话题相关性优先挑选并按最新时间补齐 3 条，且不传 queryText 保持最新 3 条兼容", async () => {
+  const person = {
+    subject: "qq:1",
+    names: ["阿强"],
+    facts: [
+      { id: "f-1", subject: "qq:1", text: "常用 Mac Studio 跑模型", at: Date.UTC(2026, 1, 1), source: "stated" as const, hits: 1 },
+      { id: "f-2", subject: "qq:1", text: "在杭州做 iOS 客户端", at: Date.UTC(2026, 2, 1), source: "stated" as const, hits: 1 },
+      { id: "f-3", subject: "qq:1", text: "养了两只布偶猫", at: Date.UTC(2026, 3, 1), source: "stated" as const, hits: 1 },
+      { id: "f-4", subject: "qq:1", text: "上个月去了趟重庆旅游", at: Date.UTC(2026, 9, 1), source: "stated" as const, hits: 1 },
+      { id: "f-5", subject: "qq:1", text: "刚换了静电容键盘", at: Date.UTC(2026, 10, 1), source: "stated" as const, hits: 1 },
+      { id: "f-6", subject: "qq:1", text: "本周在加班赶版本", at: Date.UTC(2026, 11, 1), source: "stated" as const, hits: 1 },
+    ],
+    catchphrases: [],
+    updatedAt: Date.UTC(2026, 11, 1),
+  };
+  const state: MemoryState = { ...emptyMemory(), people: { "qq:1": person } };
+
+  const hint = await recallDynamicMemoryHint(
+    state,
+    { speakers: [{ subject: "qq:1", name: "阿强" }], text: "最近杭州天气真冷，ios 构建慢吗" },
+    MESSAGES,
+  );
+  assert.ok(hint);
+  assert.equal(hint.includes("在杭州做 iOS 客户端"), true, "命中话题的旧 fact 应被优先挑选");
+  assert.equal(hint.includes("本周在加班赶版本"), true, "剩余名额按最新时间补齐");
+  assert.equal(hint.includes("刚换了静电容键盘"), true, "剩余名额按最新时间补齐");
+  assert.equal(hint.includes("上个月去了趟重庆旅游"), false, "第 4 条未命中话题不应挤进 3 条上限");
+  assert.ok(hint.indexOf("在杭州做 iOS 客户端") < hint.indexOf("本周在加班赶版本"));
+
+  // 向后兼容：renderDynamicSelection 不传 queryText 时保持纯最新 3 条
+  const compat = renderDynamicSelection(
+    { presentPeople: [{ person, display: "阿强" }], lore: [], cards: [] },
+    MESSAGES,
+  );
+  assert.ok(compat);
+  assert.equal(compat.includes("本周在加班赶版本"), true);
+  assert.equal(compat.includes("刚换了静电容键盘"), true);
+  assert.equal(compat.includes("上个月去了趟重庆旅游"), true);
+  assert.equal(compat.includes("在杭州做 iOS 客户端"), false);
+});
+
+test("fact 相关性匹配不被高频停用词误触发（Review Focus #5）", async () => {
+  const person = {
+    subject: "qq:1",
+    names: ["小美"],
+    facts: [
+      { id: "f-old", subject: "qq:1", text: "平时喜欢看电影", at: Date.UTC(2026, 1, 1), source: "stated" as const, hits: 1 },
+      { id: "f-2", subject: "qq:1", text: "养了一只橘猫", at: Date.UTC(2026, 8, 1), source: "stated" as const, hits: 1 },
+      { id: "f-3", subject: "qq:1", text: "最近在学法语", at: Date.UTC(2026, 9, 1), source: "stated" as const, hits: 1 },
+      { id: "f-4", subject: "qq:1", text: "周六要去爬山", at: Date.UTC(2026, 10, 1), source: "stated" as const, hits: 1 },
+      { id: "f-5", subject: "qq:1", text: "刚买了新耳机", at: Date.UTC(2026, 11, 1), source: "stated" as const, hits: 1 },
+    ],
+    catchphrases: [],
+    updatedAt: Date.UTC(2026, 11, 1),
+  };
+  const state: MemoryState = { ...emptyMemory(), people: { "qq:1": person } };
+
+  const hint = await recallDynamicMemoryHint(
+    state,
+    { speakers: [{ subject: "qq:1", name: "小美" }], text: "我也喜欢这个，平时经常这样" },
+    MESSAGES,
+  );
+  assert.ok(hint);
+  assert.equal(hint.includes("平时喜欢看电影"), false, "高频停用词不得把无关旧 fact 误置顶");
+  assert.equal(hint.includes("刚买了新耳机"), true);
+  assert.equal(hint.includes("周六要去爬山"), true);
+  assert.equal(hint.includes("最近在学法语"), true);
 });

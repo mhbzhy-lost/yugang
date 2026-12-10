@@ -9,7 +9,7 @@
  */
 import type { EmbeddingClient } from "../slang/embed.ts";
 import { MEMORY_CAPS, type MemoryCard, type MemoryLore, type MemoryPerson, type MemoryState } from "./model.ts";
-import { renderDynamicSelection, selectRuleDynamicMemory } from "./render.ts";
+import { normalizeMatchText, renderDynamicSelection, selectRuleDynamicMemory } from "./render.ts";
 import type { RoundScope } from "./scope.ts";
 import { cosineDot, embedRecallQuery, readOrWarmMemoryVectors } from "./vectors.ts";
 
@@ -40,11 +40,11 @@ function latestDisplayName(person: MemoryPerson): string | undefined {
   return undefined;
 }
 
-function isNameMentioned(text: string, person: MemoryPerson): boolean {
+function isNameMentioned(normalizedText: string, person: MemoryPerson): boolean {
   for (const rawName of person.names) {
-    const trimmed = rawName.trim();
-    if ([...trimmed].length < MEMORY_MENTION_NAME_MIN_CHARS) continue;
-    if (text.includes(trimmed)) return true;
+    const normalized = normalizeMatchText(rawName).trim();
+    if ([...normalized].length < MEMORY_MENTION_NAME_MIN_CHARS) continue;
+    if (normalizedText.includes(normalized)) return true;
   }
   return false;
 }
@@ -69,11 +69,12 @@ export async function recallDynamicMemoryHint(
     ...scope.speakers.map((s) => s.subject),
   ]);
 
-  // 1. 提及未发言人物（字面命中 person.names，≥2 码点，取最新昵称，无昵称跳过）
+  // 1. 提及未发言人物（字面命中 person.names，NFKC+小写归一化，≥2 码点，取最新昵称，无昵称跳过）
+  const normalizedScopeText = normalizeMatchText(scope.text);
   const mentionedPeople: { person: MemoryPerson; display: string }[] = [];
   const mentionedSubjects = new Set<string>();
   const literalMentioned = Object.values(state.people)
-    .filter((person) => !excludedSubjects.has(person.subject) && isNameMentioned(scope.text, person))
+    .filter((person) => !excludedSubjects.has(person.subject) && isNameMentioned(normalizedScopeText, person))
     .sort((a, b) => b.updatedAt - a.updatedAt);
   for (const person of literalMentioned) {
     if (mentionedPeople.length >= MEMORY_MENTIONED_PEOPLE_CAP) break;
@@ -155,5 +156,5 @@ export async function recallDynamicMemoryHint(
   }
 
   const budgetChars = mode === "ambient" ? MEMORY_AMBIENT_RENDER_CHARS : MEMORY_CAPS.dynamicRenderChars;
-  return renderDynamicSelection({ presentPeople, lore, cards, mentionedPeople }, messages, budgetChars);
+  return renderDynamicSelection({ presentPeople, lore, cards, mentionedPeople }, messages, budgetChars, scope.text);
 }

@@ -50,6 +50,68 @@ export interface DynamicMemorySelection {
   mentionedPeople?: readonly { person: MemoryPerson; display: string }[];
 }
 
+/** 规则/提及匹配统一归一化：全半角 NFKC + 小写折叠。 */
+export function normalizeMatchText(text: string): string {
+  return text.normalize("NFKC").toLowerCase();
+}
+
+const ASCII_STOPWORDS = new Set([
+  "is", "am", "are", "to", "in", "on", "at", "of", "ok", "no", "hi", "by", "or",
+  "an", "as", "it", "be", "do", "go", "so", "up", "my", "we", "he", "me",
+]);
+
+const CJK_STOPWORD_SPLIT_RE =
+  /喜欢|讨厌|经常|平时|最近|一直|自己|大家|群里|目前|之前|以前|已经|觉得|非常|比较|真的|有点|没有|不是|可以|应该|需要|准备|开始|还是|或者|因为|所以|但是|虽然|如果|时候|东西|地方|问题|这个|那个|什么|怎么|为什么|[的了在是和与也都就很会能要把被给对从用来做说有个去上下中里]/g;
+
+/**
+ * 轻量 fact 话题相关性打分（零依赖、微秒级）：
+ * - 英文/数字词元（≥2 字符，排除虚词）按词元精确匹配（+2）；
+ * - 中文按标点与高频泛停用词切出 ≥2 字实义块：整块命中加 min(4, len)，否则 ≥3 字块按去重 2-gram 命中加分；
+ * - 无有效命中返回 0（安全退回纯时间倒序）。
+ */
+export function scoreFactRelevance(factText: string, normalizedQuery: string): number {
+  if (!normalizedQuery.trim()) return 0;
+  const normFact = normalizeMatchText(factText);
+  let score = 0;
+
+  const factAscii = normFact.match(/[a-z0-9]{2,}/g);
+  if (factAscii) {
+    const queryAscii = new Set(normalizedQuery.match(/[a-z0-9]{2,}/g) ?? []);
+    const seenAscii = new Set<string>();
+    for (const token of factAscii) {
+      if (ASCII_STOPWORDS.has(token) || seenAscii.has(token)) continue;
+      seenAscii.add(token);
+      if (queryAscii.has(token)) score += 2;
+    }
+  }
+
+  const cjkRuns = normFact.match(/[\p{Script=Han}]+/gu);
+  if (cjkRuns) {
+    const seenBlocks = new Set<string>();
+    const seenBigrams = new Set<string>();
+    for (const run of cjkRuns) {
+      for (const rawBlock of run.split(CJK_STOPWORD_SPLIT_RE)) {
+        const block = rawBlock.trim();
+        if (block.length < 2 || seenBlocks.has(block)) continue;
+        seenBlocks.add(block);
+        if (normalizedQuery.includes(block)) {
+          score += Math.min(4, block.length);
+          continue;
+        }
+        if (block.length >= 3) {
+          for (let i = 0; i <= block.length - 2; i++) {
+            const bi = block.slice(i, i + 2);
+            if (seenBigrams.has(bi)) continue;
+            seenBigrams.add(bi);
+            if (normalizedQuery.includes(bi)) score += 1;
+          }
+        }
+      }
+    }
+  }
+  return score;
+}
+
 /** 纯规则匹配：在场人物（≤5）、词面 lore（≤5）、规则 cards（≤2）；供 renderDynamicMemoryHint 与混合召回共用。 */
 export function selectRuleDynamicMemory(state: MemoryState, scope: RoundScope): DynamicMemorySelection {
   const speakers = scope.speakers.slice(0, PRESENCE_SPEAKERS_CAP);
@@ -60,14 +122,15 @@ export function selectRuleDynamicMemory(state: MemoryState, scope: RoundScope): 
     presentPeople.push({ person, display: speaker.name });
   }
 
+  const normalizedText = normalizeMatchText(scope.text);
   const lore = state.lore
-    .filter((item) => item.keys.some((key) => hit(scope.text, key)))
+    .filter((item) => item.keys.some((key) => hitNormalized(normalizedText, key)))
     .sort((a, b) => recencyRank(b) - recencyRank(a) || b.at - a.at || b.hits - a.hits)
     .slice(0, 5);
 
   const speakerSubjects = new Set(scope.speakers.map((speaker) => speaker.subject));
   const cards = state.cards
-    .filter((card) => card.keys.some((key) => hit(scope.text, key)) || card.subjects.some((subject) => speakerSubjects.has(subject)))
+    .filter((card) => card.keys.some((key) => hitNormalized(normalizedText, key)) || card.subjects.some((subject) => speakerSubjects.has(subject)))
     .sort((a, b) => b.importance - a.importance || b.at - a.at)
     .slice(0, 2);
 
@@ -75,7 +138,11 @@ export function selectRuleDynamicMemory(state: MemoryState, scope: RoundScope): 
 }
 
 /** 轮内动态块：按严格顺序渲染 在场人物 → 群里的说法 → 你还记得 → 提到的其他人（尾裁先丢后面的块）。 */
-function renderBlocksFromSelection(selection: DynamicMemorySelection, messages: Record<string, string>): string[][] {
+function renderBlocksFromSelection(
+  selection: DynamicMemorySelection,
+  messages: Record<string, string>,
+  normalizedQuery?: string,
+): string[][] {
   const loreHeader = sectionSafe(messages["memory_lore_header"] ?? "");
   const peopleHeader = sectionSafe(messages["memory_people_header"] ?? "");
   const mentionedHeader = sectionSafe(messages["memory_mentioned_people_header"] ?? "");
@@ -85,7 +152,7 @@ function renderBlocksFromSelection(selection: DynamicMemorySelection, messages: 
   const peopleLines: string[] = [];
   if (peopleHeader) peopleLines.push(peopleHeader);
   for (const { person, display } of selection.presentPeople) {
-    const block = personBlock(person, display);
+    const block = personBlock(person, display, normalizedQuery);
     if (block) peopleLines.push(block);
   }
   if (peopleLines.length > (peopleHeader ? 1 : 0)) blocks.push(peopleLines);
@@ -112,7 +179,7 @@ function renderBlocksFromSelection(selection: DynamicMemorySelection, messages: 
     const mentionedLines: string[] = [];
     if (mentionedHeader) mentionedLines.push(mentionedHeader);
     for (const { person, display } of selection.mentionedPeople) {
-      const block = personBlock(person, display);
+      const block = personBlock(person, display, normalizedQuery);
       if (!block) continue;
       if (mentionedLines.join("\n").length + block.length + 1 > MENTIONED_PEOPLE_BUDGET) break;
       mentionedLines.push(block);
@@ -123,7 +190,7 @@ function renderBlocksFromSelection(selection: DynamicMemorySelection, messages: 
 }
 
 function renderDynamicBlocks(state: MemoryState, scope: RoundScope, messages: Record<string, string>): string[][] {
-  return renderBlocksFromSelection(selectRuleDynamicMemory(state, scope), messages);
+  return renderBlocksFromSelection(selectRuleDynamicMemory(state, scope), messages, normalizeMatchText(scope.text));
 }
 
 /** 小标题集合：裁剪后末尾若只剩孤立小标题则一并去掉，避免空 section。 */
@@ -157,9 +224,11 @@ export function renderDynamicSelection(
   selection: DynamicMemorySelection,
   messages: Record<string, string>,
   budgetChars: number = MEMORY_CAPS.dynamicRenderChars,
+  queryText?: string,
 ): string | undefined {
   const headers = dynamicHeaders(messages);
-  const lines = trimLinesFromTail(renderBlocksFromSelection(selection, messages).flat(), budgetChars, headers);
+  const normalizedQuery = queryText ? normalizeMatchText(queryText) : undefined;
+  const lines = trimLinesFromTail(renderBlocksFromSelection(selection, messages, normalizedQuery).flat(), budgetChars, headers);
   if (lines.length === 0) return undefined;
   return `${messages["memory_recall_header"] ?? ""}\n${lines.join("\n")}`;
 }
@@ -173,7 +242,7 @@ export function renderDynamicMemoryHint(
   messages: Record<string, string>,
 ): string | undefined {
   if (!scope) return undefined;
-  return renderDynamicSelection(selectRuleDynamicMemory(state, scope), messages, MEMORY_CAPS.dynamicRenderChars);
+  return renderDynamicSelection(selectRuleDynamicMemory(state, scope), messages, MEMORY_CAPS.dynamicRenderChars, scope.text);
 }
 
 /** 兼容入口：稳定块（feedback，不带 section 标题）+ 轮内动态块，总长受 MEMORY_CAPS.renderChars。 */
@@ -189,12 +258,15 @@ export function renderMemory(state: MemoryState, scope: RoundScope | undefined, 
   return lines.join("\n");
 }
 
-/** 人物匹配：先按 subject 精确匹配；没有精确 QQ 人物才按 name:<名> 匹配，同名多于一个宁可不注入。 */
+/** 人物匹配：先按 subject 精确匹配；没有精确 QQ 人物才按 name:<名> 归一化匹配，同名多于一个宁可不注入。 */
 function matchPerson(people: Record<string, MemoryPerson>, speaker: { subject: string; name: string }): MemoryPerson | undefined {
   const exact = people[speaker.subject];
   if (exact) return exact;
-  const nameKey = `name:${speaker.name}`;
-  const byName = Object.values(people).filter((person) => person.subject === nameKey);
+  const normalizedName = normalizeMatchText(speaker.name).trim();
+  if (!normalizedName) return undefined;
+  const byName = Object.values(people).filter(
+    (person) => person.subject.startsWith("name:") && normalizeMatchText(person.subject.slice(5)).trim() === normalizedName,
+  );
   return byName.length === 1 ? byName[0] : undefined;
 }
 
@@ -210,13 +282,17 @@ export function monthAnchor(at: number): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 
-/** 单人一行：事实在前（带 YYYY-MM 锚点），风格与口头禅在后；超预算时从后往前丢整段。 */
-function personBlock(person: MemoryPerson, display: string): string | undefined {
+/** 单人一行：事实在前（按本轮话题相关性优先，再按时间倒序取前 3 条，带 YYYY-MM 锚点），风格与口头禅在后；超预算时从后往前丢整段。 */
+function personBlock(person: MemoryPerson, display: string, normalizedQuery?: string): string | undefined {
   const safeDisplay = sectionSafe(display);
-  const facts = person.facts
-    .filter((fact) => fact.invalidAt === undefined)
-    .sort((a, b) => b.at - a.at)
-    .slice(0, 3);
+  const activeFacts = person.facts.filter((fact) => fact.invalidAt === undefined);
+  const facts = normalizedQuery
+    ? activeFacts
+        .map((fact) => ({ fact, relevance: scoreFactRelevance(fact.text, normalizedQuery) }))
+        .sort((a, b) => b.relevance - a.relevance || b.fact.at - a.fact.at)
+        .slice(0, 3)
+        .map((entry) => entry.fact)
+    : activeFacts.sort((a, b) => b.at - a.at).slice(0, 3);
   const segments: string[] = [];
   const factText = facts
     .map((fact) => ({ text: sectionSafe(fact.text), at: fact.at }))
@@ -246,10 +322,10 @@ function personBlock(person: MemoryPerson, display: string): string | undefined 
   return `${prefix}${segments.join("；")}`;
 }
 
-/** 命中判定：正文里出现该 key（忽略首尾空白）即算命中。 */
-function hit(text: string, key: string): boolean {
-  const needle = key.trim();
-  return needle.length > 0 && text.includes(needle);
+/** 命中判定：归一化正文里出现归一化 key（忽略首尾空白）即算命中。 */
+function hitNormalized(normalizedText: string, key: string): boolean {
+  const needle = normalizeMatchText(key).trim();
+  return needle.length > 0 && normalizedText.includes(needle);
 }
 
 /**
