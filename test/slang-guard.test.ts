@@ -64,12 +64,16 @@ function incoming(patch: Partial<SlangEntryInput> = {}): SlangEntryInput {
 }
 
 test("isBroadSlangTag：归一化精确匹配平台/元描述词，不误伤作品/IP 与具体梗词面", () => {
-  for (const tag of ["B站", "bilibili", "哔哩哔哩", "贴吧", "微博", "抖音", "萌娘百科", "QQ", "steam", "表情包", "弹幕", "吐槽", "鬼畜", "二次元", "空耳"]) {
+  for (const tag of [
+    "B站", "bilibili", "哔哩哔哩", "C站", "P站", "N站", "贴吧", "微博", "抖音", "萌娘百科", "QQ", "steam",
+    "表情包", "弹幕", "吐槽", "鬼畜", "二次元", "空耳",
+    "不知道", "大小姐", "姐姐", "一辈子", "一口气", "一鼓作气", "自我介绍", "复读", "马赛克", "打马赛克", "孩子们", "家人们",
+  ]) {
     assert.ok(isBroadSlangTag(tag), `应命中泛化 tag：${tag}`);
   }
   assert.ok(isBroadSlangTag(" Ｂ站 "), "NFKC + trim + 小写归一化后命中");
   assert.ok(isBroadSlangTag("BILIBILI"));
-  for (const keep of ["英雄联盟", "东方Project", "JOJO的奇妙冒险", "原神", "Fate/Grand Order", "哔哩哔哩干杯", "贴吧老哥", "哈基米", "型月帝国"]) {
+  for (const keep of ["英雄联盟", "东方Project", "JOJO的奇妙冒险", "原神", "Fate/Grand Order", "哔哩哔哩干杯", "贴吧老哥", "哈基米", "型月帝国", "家人们谁懂啊", "布吉岛", "弹死你"]) {
     assert.ok(!isBroadSlangTag(keep), `不应误伤：${keep}`);
   }
 });

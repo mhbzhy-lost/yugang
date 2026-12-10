@@ -437,3 +437,25 @@ test("buildSlangReport：sync 日志缺失或含坏行时静默降级", () => {
   assert.equal(partial.syncRecent.length, 1);
   assert.equal(partial.syncRecent[0]!.ok, false);
 });
+
+test("buildSlangReport：解析 [热梗参考] 在空行截断，不吞入紧随其后的 [记忆参考] 段落", () => {
+  const dir = join(WORK, "mem-boundary");
+  const fishDbPath = join(dir, "fish.db");
+  const slangDbPath = join(dir, "slang.db");
+  const syncLogPath = join(dir, "sync.jsonl");
+  const store = new SlangStore(slangDbPath);
+  store.upsertEntry(entryInput("tkl", "泰酷辣"));
+  store.close();
+
+  const contentWithMemory = [
+    "> 消息起始\n[m:1] 群友：泰酷辣\n> 消息结束",
+    hintBlock(["- 泰酷辣：太酷啦"]),
+    "[记忆参考] 下面是按本轮在场人物与话题召回的长期记忆：\n关于在场的人\n- 🍤甜筒爱丽丝🍦哈基迷：爱玩原神\n群里的说法\n- 本鱼/大肥鱼：鱼缸商标法\n你还记得\n- （2026-12）上次约火锅",
+  ].join("\n\n");
+
+  createFishDb(fishDbPath, [{ conversationId: 1, msg: userMsg(dayAt(0, 12, 0), contentWithMemory) }]);
+  const report = buildSlangReport({ fishDbPath, slangDbPath, syncLogPath, days: 1, now: NOW });
+  assert.equal(report.totals.prematchRounds, 1);
+  assert.equal(report.totals.prematchEntries, 1, "只能计入 [热梗参考] 的 1 条，不得吞入 [记忆参考]");
+  assert.deepEqual(report.prematchTerms.map((t) => t.term), ["泰酷辣"]);
+});

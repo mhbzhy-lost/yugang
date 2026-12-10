@@ -344,7 +344,9 @@ function collectFish(
         if (hintIdx < 0) continue;
         stat.prematchRounds += 1;
         const sample = truncateChars(flatten(text.slice(0, hintIdx)), CONTEXT_SAMPLE_CHARS);
-        const blockLines = text.slice(hintIdx).split("\n").slice(1);
+        // 只截取 [热梗参考] 所在单段（在空行处截断，防止吞入紧随其后的 [记忆参考] 段落）
+        const hintSegment = text.slice(hintIdx).split(/\n\s*\n/, 1)[0] ?? "";
+        const blockLines = hintSegment.split("\n").slice(1);
         for (const line of blockLines) {
           const match = PREMATCH_TERM_RE.exec(line);
           if (!match) continue;

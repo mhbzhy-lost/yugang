@@ -303,3 +303,23 @@ test("默认 DF 阈值 25：达到即过滤，未达保留", () => {
   assert.deepEqual(names(new SlangPreMatcher(below), ["大众别名"]), ["大众梗"]);
   below.close();
 });
+
+test("日常高频通用词别名与单字主词条不触发预匹配，原热梗主词不受影响", () => {
+  const store = openStore([
+    entry("布吉岛", { aliases: ["不知道"] }),
+    entry("蕾米莉亚·斯卡蕾特", { aliases: ["大小姐", "姐姐"], entities: ["红魔馆"] }),
+    entry("弹死你", { aliases: ["一口气", "一鼓作气"] }),
+    entry("我叫oo，是个侦探", { aliases: ["自我介绍", "复读"] }),
+    entry("圣光", { aliases: ["马赛克"] }),
+    entry("点", { associations: ["评价", "加分", "BGM"] }),
+  ]);
+  const matcher = new SlangPreMatcher(store);
+  assert.deepEqual(
+    names(matcher, ["我也不知道千问大小姐什么时候一口气做完自我介绍，把马斯克打成马赛克，这点评价真加分"]),
+    [],
+    "日常高频词别名与单字主词条均不应触发预匹配",
+  );
+  // 真正说出热梗主词时仍正常直出
+  assert.deepEqual(names(matcher, ["布吉岛 弹死你"]), ["布吉岛", "弹死你"]);
+  store.close();
+});

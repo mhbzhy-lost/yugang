@@ -76,10 +76,11 @@ function containsAsciiWord(text: string, term: string): boolean {
   return false;
 }
 
-/** 直接可见的词面（主词/别名）：按长度与字符集决定能否直出；裸扩展名永不直出。 */
+/** 直接可见的词面（主词/别名）：按长度与字符集决定能否直出；单字与裸扩展名永不参与预匹配。 */
 function directTermKind(term: string): "long" | "short" | "never" {
   if (isBareFileExtension(term)) return "never";
   const length = charLength(term);
+  if (length < 2) return "never";
   if (isPureAscii(term)) {
     if (length >= ASCII_TERM_MIN_CHARS) return "long";
     return length <= SHORT_TERM_MAX_CHARS ? "short" : "never";
