@@ -103,6 +103,21 @@ test("2.9B 族多模型各自专属后端 ID，未知或大小写不匹配 key �
   assert.equal(resolveDrawModel("krea2 anime-tuned"), undefined);
 });
 
+test("常用底模别名解析：3.8b/v8 指向 DeltaMix 3.8B V8，2b/v30/30 指向 oneObsessionAnima_v30", async () => {
+  for (const alias of ["3.8b", "3.8B", "v8", "V8", " 3.8b "]) {
+    assert.equal(resolveDrawModel(alias)?.key, "DeltaMix 3.8B V8");
+  }
+  for (const alias of ["2b", "2B", "v30", "V30", "30", " 2b "]) {
+    assert.equal(resolveDrawModel(alias)?.key, "oneObsessionAnima_v30");
+  }
+  const { buildAnimaCatalogVars } = await import("../src/tools/draw/local-llm.ts");
+  const { buildFullDrawCatalogVars } = await import("../src/tools/draw/cloud-drawer.ts");
+  for (const modelsText of [buildAnimaCatalogVars().models, buildFullDrawCatalogVars().models]) {
+    assert.match(modelsText, /DeltaMix 3\.8B V8（别名：3\.8b \/ v8；/);
+    assert.match(modelsText, /oneObsessionAnima_v30（别名：2b \/ v30 \/ 30；/);
+  }
+});
+
 test("架构守卫：10 个模型与 10 个后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {
   const { DRAW_BACKEND_IDS } = await import("../src/tools/draw/backends/ids.ts");
   const { DRAW_BACKENDS } = await import("../src/tools/draw/backends/registry.ts");

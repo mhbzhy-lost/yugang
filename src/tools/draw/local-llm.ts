@@ -4,7 +4,7 @@ import { listCharacters, normalizeKey, type CharacterEntry } from "../characters
 import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
-import { DRAW_MODELS } from "./models.ts";
+import { DRAW_MODEL_ALIASES, DRAW_MODELS } from "./models.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
 export type LocalDrawErrorCode = "unreachable" | "timeout" | "invalid_args" | "http_error" | "aborted";
@@ -174,7 +174,9 @@ export function buildAnimaCatalogVars(
     caps.push(backend.capabilities.modes.multi ? "支持双人" : "不支持双人");
     if (backend.capabilities.hd) caps.push("支持高清");
     if (backend.capabilities.modes.fast) caps.push("支持快速");
-    modelLines.push(`- ${spec.key}（${caps.join("、")}）`);
+    const aliases = DRAW_MODEL_ALIASES[spec.key];
+    const aliasPart = aliases?.length ? `别名：${aliases.join(" / ")}；` : "";
+    modelLines.push(`- ${spec.key}（${aliasPart}${caps.join("、")}）`);
   }
 
   const all = listCharacters();

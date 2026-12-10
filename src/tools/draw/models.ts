@@ -86,8 +86,18 @@ const SPECS: readonly DrawModelSpec[] = [
   },
 ];
 
+/** 底模常用别名：同时渲染进画图 Agent 底模目录，并作为 resolveDrawModel 大小写不敏感兜底。 */
+export const DRAW_MODEL_ALIASES: Readonly<Partial<Record<DrawModelKey, readonly string[]>>> = {
+  "DeltaMix 3.8B V8": ["3.8b", "v8"],
+  "oneObsessionAnima_v30": ["2b", "v30", "30"],
+};
+
 export const DRAW_MODELS: ReadonlyMap<string, DrawModelSpec> = new Map(
   SPECS.map((spec) => [spec.key, spec]),
+);
+
+const DRAW_MODELS_BY_ALIAS: ReadonlyMap<string, DrawModelSpec> = new Map(
+  SPECS.flatMap((spec) => (DRAW_MODEL_ALIASES[spec.key] ?? []).map((alias) => [alias.toLowerCase(), spec] as const)),
 );
 
 const DRAW_MODELS_BY_FILE: ReadonlyMap<string, DrawModelSpec> = new Map(
@@ -97,7 +107,7 @@ const DRAW_MODELS_BY_FILE: ReadonlyMap<string, DrawModelSpec> = new Map(
 export function resolveDrawModel(key: string): DrawModelSpec | undefined {
   const trimmed = key.trim();
   if (!trimmed) return undefined;
-  return DRAW_MODELS.get(trimmed);
+  return DRAW_MODELS.get(trimmed) ?? DRAW_MODELS_BY_ALIAS.get(trimmed.toLowerCase());
 }
 
 export function resolveDrawModelByFile(file: string): DrawModelSpec | undefined {

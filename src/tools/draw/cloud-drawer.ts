@@ -15,7 +15,7 @@ import { listCharacters } from "../characters.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
-import { DRAW_MODELS } from "./models.ts";
+import { DRAW_MODEL_ALIASES, DRAW_MODELS } from "./models.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
 export type CloudDrawerErrorCode = "model_missing" | "invalid_args" | "upstream" | "aborted";
@@ -60,7 +60,9 @@ export function buildFullDrawCatalogVars(drawBackends?: ReadonlyMap<string, Draw
     caps.push(backend.capabilities.modes.fast ? "支持快速" : "不支持快速");
     caps.push(backend.capabilities.hd ? "支持高清" : "不支持高清");
     caps.push(backend.capabilities.styleModes.length > 0 ? "支持画风 LoRA" : "不支持画风 LoRA");
-    modelLines.push(`- ${spec.key}（${caps.join("、")}）`);
+    const aliases = DRAW_MODEL_ALIASES[spec.key];
+    const aliasPart = aliases?.length ? `别名：${aliases.join(" / ")}；` : "";
+    modelLines.push(`- ${spec.key}（${aliasPart}${caps.join("、")}）`);
   }
 
   const all = listCharacters();
