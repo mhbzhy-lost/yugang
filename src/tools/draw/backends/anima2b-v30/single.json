@@ -20,26 +20,6 @@
       "vae_name": "qwen_image_vae.safetensors"
     }
   },
-  "901": {
-    "class_type": "PatchSageAttention",
-    "inputs": {
-      "model": [
-        "1",
-        0
-      ],
-      "backend": "sage"
-    }
-  },
-  "98": {
-    "class_type": "ModelSamplingAuraFlow",
-    "inputs": {
-      "model": [
-        "901",
-        0
-      ],
-      "shift": 2.5
-    }
-  },
   "7": {
     "class_type": "CLIPTextEncode",
     "inputs": {
@@ -72,7 +52,7 @@
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "98",
+        "1",
         0
       ],
       "positive": [

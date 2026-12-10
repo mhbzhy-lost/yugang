@@ -824,16 +824,16 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
     seed: 7,
   });
   assert.equal(single.graph["1"]?.inputs.unet_name, "oneObsessionAnima_v30.safetensors");
-  assert.equal(single.graph["901"]?.class_type, "PatchSageAttention");
+  assert.equal(single.graph["901"], undefined);
   assert.equal(single.graph["902"], undefined);
-  assert.deepEqual(single.graph["98"], { class_type: "ModelSamplingAuraFlow", inputs: { model: ["901", 0], shift: 2.5 } });
+  assert.equal(single.graph["98"], undefined);
   assert.equal(single.graph["99"], undefined);
   assert.equal(single.graph["101"], undefined);
-  // 单阶段直出：无初始存图（12）、无 Stage 2a 放大精修（21–28）、无 FaceDetailer（210–213）、无 HD（95–97）
-  for (const id of ["12", "21", "22", "23", "24", "25", "26", "27", "28", "95", "96", "97", "210", "211", "212", "213"]) {
+  // 单阶段无加速直出：无 901/902/98、无初始存图（12）、无 Stage 2a 放大精修（21–28）、无 FaceDetailer（210–213）、无 HD（95–97）
+  for (const id of ["901", "902", "98", "12", "21", "22", "23", "24", "25", "26", "27", "28", "95", "96", "97", "210", "211", "212", "213"]) {
     assert.equal(single.graph[id], undefined, `单阶段直出不得含节点 ${id}`);
   }
-  assert.deepEqual(Object.keys(single.graph).sort(), ["1", "10", "11", "14", "2", "3", "38", "7", "8", "901", "98"]);
+  assert.deepEqual(Object.keys(single.graph).sort(), ["1", "10", "11", "14", "2", "3", "38", "7", "8"]);
   assert.equal(single.outputNode, "38");
   assert.equal(single.outputType, "output");
   assert.equal(single.workingVariant, "draw");
@@ -844,7 +844,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
   assert.equal(pos, "1girl, solo, beach, white bikini");
   assert.equal(neg, "");
   assert.deepEqual(single.graph["11"]?.inputs, {
-    model: ["98", 0],
+    model: ["1", 0],
     positive: ["7", 0],
     negative: ["8", 0],
     latent_image: ["10", 0],
@@ -910,13 +910,12 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
     style: { file: "HSR Anima.safetensors", weight: 0.7 },
   });
   assert.equal(withLora.graph["88"]?.class_type, "LoraLoader", "画风 LoRA 走原生 LoraLoader");
-  assert.deepEqual(withLora.graph["88"]?.inputs, { model: ["901", 0], clip: ["2", 0], lora_name: "HSR Anima.safetensors", strength_model: 0.7, strength_clip: 0.7 });
+  assert.deepEqual(withLora.graph["88"]?.inputs, { model: ["1", 0], clip: ["2", 0], lora_name: "HSR Anima.safetensors", strength_model: 0.7, strength_clip: 0.7 });
   assert.equal(withLora.graph["93"]?.class_type, "LoraLoader", "角色 LoRA 走原生 LoraLoader");
   assert.deepEqual(withLora.graph["93"]?.inputs, {
     model: ["88", 0], clip: ["88", 1], lora_name: "claude_girl_anima_lora_clean.safetensors", strength_model: 0.8, strength_clip: 0.8,
   });
-  assert.deepEqual(withLora.graph["98"]?.inputs.model, ["93", 0]);
-  assert.deepEqual(withLora.graph["11"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(withLora.graph["11"]?.inputs.model, ["93", 0]);
   assert.deepEqual(withLora.graph["7"]?.inputs.clip, ["93", 1]);
   assert.deepEqual(withLora.graph["8"]?.inputs.clip, ["93", 1]);
   assert.equal(String(withLora.graph["7"]?.inputs.text), "1girl, smile, elysia, pink hair");
@@ -938,8 +937,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
   assert.deepEqual(ref.graph["19"]?.inputs, { image: refInputName });
   assert.deepEqual(ref.graph["20"]?.inputs, { pixels: ["19", 0], vae: ["3", 0] });
   assert.deepEqual(ref.graph["9"]?.inputs, { images: ["14", 0] });
-  assert.deepEqual(ref.graph["98"]?.inputs.model, ["901", 0]);
-  assert.deepEqual(ref.graph["11"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(ref.graph["11"]?.inputs.model, ["1", 0]);
   assert.deepEqual(ref.graph["11"]?.inputs.latent_image, ["20", 0]);
   assert.equal(ref.graph["11"]?.inputs.denoise, 0.45);
   assert.equal(String(ref.graph["7"]?.inputs.text), "red dress");
