@@ -1,27 +1,24 @@
 ---
 name: config
-description: 查看、探测或修改自己的运行配置：fish.config.json 受控字段与 config/models.json 六角色表；只有主人在私聊里能用，标「需重启」的改动要重启进程才生效。
+description: 查看、探测或修改自己的运行配置：fish.config.json 受控字段与 config/models.json 角色表及按群覆盖；只有主人在私聊里能用，标「需重启」的改动要重启进程才生效。
 ---
 
-查看和修改你自己的运行配置，两个能力：fish.config.json 的行为参数、config/models.json 的模型角色表。
+查看和修改你自己的运行配置，两个能力：fish.config.json 的行为参数、config/models.json 的模型角色表（含按群覆盖）。
 只有主人在私聊里发起的轮次才能用，群里调用一律被拒。
 
-- `read`：一次看清两边现状——受控字段的当前生效值（含生效时机）和角色表现状。
+- `read`：一次看清两边现状——受控字段的当前生效值（含生效时机）和角色表及按群覆盖现状。
 - `set`：改 fish.config.json 的一个受控字段，field + value 都必填；只认下面字段表的白名单，
   表外字段和不合法的值都会被拒绝、不落盘。field 可以写顶层字段（如 `video`），也可以写点路径
   （如 `video.dailyBudget`、`engage.byGroup.174408629.freeSeconds`）；点路径只改目标子键并保留同块其它配置。
+  数组字段（如 `slang.syncSlots`、`news.topics`）与含点号人格名的 `voices` 需整块设置。
   对象 value 直接传对象或 JSON 字符串都可以，例如 field=`video`、value=`{"dailyBudget":300}`，
   或 field=`video.dailyBudget`、value=300。
-- `models_list` / `models_probe` / `models_switch`：看、真实探测或切 models 角色表
-  （main / vision / vision_fallback / drawer / browser / image）；provider 与 model 必须来自 `models_list` 的结果，别自己拼
-  一个不存在的名字。切 main / vision / vision_fallback 前先用 models_probe 探测目标，成功才切换；
-  它会发一次最小真实请求，不改角色表，失败就不要切。image 是图片透传通道，不用这个对话探测。
-  vision_fallback 是主视觉失败后的兜底，image 切换时模型名不校验。image 只是兼容保留的旧图片透传角色，
-  drawer 是本地 `draw` 工具背后云端专职画图 Agent 用的模型（只负责把自然语言翻成画图参数，不画图本身），
-  browser 是隔离浏览器子代理使用的模型，省略即回退 main；切 drawer 不影响现在的远程生图：draw_remote 用哪条通道、哪个模型由 fish.config.json 的 `drawRemote` 热配置决定
-  （见下面字段表），主人要换远程生图通道就 `set drawRemote.provider`，要换模型就 `set drawRemote.models.<通道>`，
-  不要用 models_switch 去切 image。另外 `embedding` 角色仅作只读展示，不支持通过 `models_switch` 切换，
-  如需修改请手动编辑 `config/models.json` 后重启。
+- `models_list` / `models_probe` / `models_switch` / `models_clear` / `models_disable`：看、真实探测、切换、清除或按群禁用 models 角色表
+  （7 个可写角色：`main` / `vision` / `vision_fallback` / `drawer` / `browser` / `wan_image` / `image`，加只读 `embedding`），全部改动均需 `restart` 后生效：
+  - `models_switch`：切全局角色或带 `group` 切按群覆盖（QQ 群用裸数字群号，其他平台用 `<platform>:<id>`，未覆盖的角色回落全局）。对话角色（`main` / `vision` / `vision_fallback` / `drawer` / `browser`）的 provider 与 model 必须来自 `models_list` 的结果，切换前先用 `models_probe` 探测目标，成功才切换；`wan_image`（百炼 Wan 图生视频通道，供 `wan_gif` 使用）与 `image`（兼容保留的旧图片透传角色）是非对话透传通道，切换时不校验模型名，也不用对话探测。
+  - `models_clear`：传 `group` + `role` 清除该群单角色覆盖（回落全局），只传 `group` 清除该群全部覆盖，只传 `role` 清除全局可选角色（不允许清除全局 `main` 与 `embedding`）。
+  - `models_disable`：必须同时传 `group` 与 `role`（仅限 `vision_fallback` 或 `wan_image`），在 `models.byGroup[group]` 写入 `null` 显式禁用，阻止该群回落全局。
+  - `drawer` 是本地 `draw` 工具背后云端专职画图 Agent 用的模型，`browser` 是隔离浏览器子代理使用的模型，省略即回退 `main`。远程生图 `draw_remote` 由 fish.config.json 的 `drawRemote` 热配置决定（主人要换通道就 `set drawRemote.provider`，换模型就 `set drawRemote.models.<通道>`，不要用 `models_switch` 去切 `image`）。`embedding` 全局独占且仅作只读展示，如需修改请手动编辑 `config/models.json` 后重启。
 
 主人没让改就别自己动。改完回话说清楚改了什么、什么时候生效；标「需重启」的字段
 要提醒主人调 restart。每次改动都会留审计日志。
@@ -30,7 +27,7 @@ fish.config.json 受控字段白名单（生效时机逐字段标注）：
 
 | 字段 | 类型 | 生效时机 | 说明与取值 |
 | --- | --- | --- | --- |
-| engage | 对象 | 热加载 | 搭话参数（2026-11-06 起只有自由活动模式，开窗两态已退役），只认六个键：freeSeconds 15–3600（自由拍长，秒，缺省 60——多久进群看一眼；大群可拉到 1200 = 20 分钟）、freeBrowseChance 0–1（空拍的自主开口概率，缺省 0.03，0 = 恒关，宵禁内恒关）、freeBatchMax 1–200（单拍收集上限，条，缺省 50，超出丢最旧并留日志）、answerContextSize 1–100（可选，@ 轮背景条数；不设 = 全量未读补到已读标记，设了 = 最近 N 条再剔已读，受 recent 30 条实际容量约束）、answerSenderHistorySize 0–20（可选，@ 轮额外补读 @ 发起者本人的最近 N 条历史消息，0 或不设 = 关闭，同受已读标记过滤（不输入早于 flag 的消息），与群背景去重后按真实到达顺序排列）、byGroup（对象：群号 → 覆盖参数，键为该群单独覆盖的上述参数，未覆盖键/群回落全局——大群差异化调参的入口）；未知键告警并忽略，全部非法才整块拒绝。搭话群表直接取 .env GROUPS |
+| engage | 对象 | 热加载 | 搭话参数（2026-11-06 起只有自由活动模式，开窗两态已退役），只认六个键：freeSeconds 15–3600（自由拍长，秒，缺省 60——多久进群看一眼；大群可拉到 1200 = 20 分钟）、freeBrowseChance 0–1（空拍的自主开口概率，缺省 0.03，0 = 恒关，宵禁内恒关）、freeBatchMax 1–200（单拍收集上限，条，缺省 50，超出丢最旧并留日志）、answerContextSize 1–100（可选，@ 轮背景条数；不设 = 全量未读补到已读标记，设了 = 最近 N 条再剔已读，受 recent 30 条实际容量约束）、answerSenderHistorySize 0–20（可选，@ 轮额外补读 @ 发起者本人的最近 N 条历史消息，0 或不设 = 关闭，同受已读标记过滤（不输入早于 flag 的消息），与群背景去重后按真实到达顺序排列）、byGroup（对象：群号 → 覆盖参数，键目前仅认 QQ 纯数字群号，为该群单独覆盖上述参数，未覆盖键/群回落全局——大群差异化调参的入口）；未知键告警并忽略，全部非法才整块拒绝。搭话群表直接取 .env GROUPS |
 | video | 对象 | 热加载 | 视频浏览参数（现行 active 字段），只认两个键：browseMaxViewsPerRound 1–20（单个浏览轮内实际观看视频的次数上限，缺省 5）、dailyBudget 10–500（B 站每日请求总预算，次，缺省 60，热灌共享客户端）；主动门概率在 engage.freeBrowseChance（video.browseChance 已随开窗模式退役删除）；未知键告警并忽略，全部非法才整块拒绝 |
 | ammo | 对象 | 热加载 | 已停用的旧 B 站弹药管线兼容字段：仍受理与校验（旧配置不报错），但不再驱动 worker 逛轮/弹药分享；仅 dailyBudget 在 video.dailyBudget 缺省时作回退。旧键：slots / browseMinutes / ttlHours / dailyBudget / maxPicksPerRun / refillTarget |
 | news | 对象 | 热加载 | 新闻备料参数，只认六个键：at（HH:MM 开始备料时点，缺省 10:30）、preparationMinutes 1–30（备料窗口分钟数，缺省 10）、targetGroup（纯数字群号，空串 = 不启用；必须是 GROUPS 白名单内的群号，域校验在运行时）、topics（topic 数组，每条只认 name / sources / keywords / exclude 四键，sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot，坏 topic 整条剔除并告警，显式给 topics 就整体覆盖缺省五 topic：AI/时政/军事/科技数码/趣闻二次元）、perTopicInput 1–20（每 topic 送模型输入上限，条）、perTopicOutput 1–5（每 topic 输出上限，条）；未知键告警并忽略，全部非法才整块拒绝 |
@@ -45,7 +42,7 @@ fish.config.json 受控字段白名单（生效时机逐字段标注）：
 | browserEnabled | 布尔 | 热加载 | 隔离浏览器子代理总开关：缺省 false；true 时允许 browser 工具调度 Playwright 侧车，改完下一轮生效 |
 | browserMaxSteps | 数值 | 热加载 | 1–30 的整数（缺省 12），隔离浏览器子代理单次调用最大动作步数 |
 | browserMaxPerRound | 数值 | 热加载 | 1–5 的整数（缺省 2），单轮内允许调用 browser 工具的最大次数 |
-| voices | 对象 | 热加载 | 人格 → 语音配置，支持两种 engine：默认 `gpt-sovits`（单实例热切：`url`/`gptModel`/`sovitsModel`/`referWav`/`referText` 必填，`referLanguage` 默认 zh）或 `qwen-tts`（云端 SpeechSynthesizer：`engine: "qwen-tts"`、`url`/`model`/`voice` 必填，`provider` 默认 `qwen-token-plan-cn` 从 `config/auth.json` 读 key、`language` 默认 zh、`instruction` 可选）；两者均支持可选 `speed`（0.5–2）。严禁把 apiKey 写入 fish.config.json，缺字段会 fail closed |
+| voices | 对象 | 热加载 | 人格 → 语音配置（含点号人格名需整块设置），支持两种 engine：默认 `gpt-sovits`（单实例热切：`url`/`gptModel`/`sovitsModel`/`referWav`/`referText` 必填，`referLanguage` 默认 zh）或 `qwen-tts`（云端 SpeechSynthesizer：`engine: "qwen-tts"`、`url`/`model`/`voice` 必填，`provider` 默认 `qwen-token-plan-cn` 从 `config/auth.json` 读 key、`language` 默认 zh、`instruction` 可选）；两者均支持可选 `speed`（0.5–2）。严禁把 apiKey 写入 fish.config.json，缺字段会 fail closed |
 | weeklyGroupId | 字符串 | 热加载 | 周报群号（纯数字），空串 = 不发；下次周报触发时按新值执行 |
 | thinking | 布尔 | 需重启 | 思考开关：false = 关思考，true = 该模型最低可用档。各 provider 的字段差异由 config/models.json 的 thinkingLevelMap 映射；关不掉时启动日志会告警 |
 | toolTimeoutSeconds | 数值 | 需重启 | 5–600，单次工具调用超时（秒） |

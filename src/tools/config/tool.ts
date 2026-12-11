@@ -4,8 +4,8 @@
  * 两份受控配置、一个入口：
  *   ① fish.config.json 受控字段（白名单制）：校验规格与 parseFile 同源（../../fish-config.ts 的
  *      FISH_CONFIG_FIELDS），逐字段标注热加载 / 需重启，非法或越界的值直接拒绝、不落盘；
- *   ② config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / image）：写盘后由运维流程 restart 生效，
- *      main / vision / vision_fallback / drawer / browser 必须能在所选 provider 清单里查到，image 是图片透传通道不校验模型名；
+ *   ② config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image / image）与 models.byGroup 按群覆盖：
+ *      写盘后由运维流程 restart 生效，对话角色必须能在所选 provider 清单里查到，wan_image / image 为透传通道不校验模型名；
  *   ③ 读现状：read / models_list 一次看清两份配置的当前生效值（含逐字段生效时机）。
  *
  * 身份闸是双重的（二者缺一即以 tool 错误拒绝，群内轮一律拒绝）：
@@ -26,7 +26,7 @@ import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
 import { loadFishConfig, FISH_CONFIG_FIELDS, type FieldCheck, type FishConfigFieldSpec } from "../../fish-config.ts";
 import { getBiliClient } from "../../external/bili-client.ts";
-import type { ModelsFile, ModelRole } from "../../model/config.ts";
+import { assertGroupKey, GROUP_ROLES, type GroupModelRole, type ModelsFile } from "../../model/config.ts";
 import { probeFishModel } from "../../model/probe.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import { FISH_CONFIG_PATH, MODELS_CONFIG_PATH } from "../../paths.ts";
@@ -35,15 +35,18 @@ import { assertTriggeredByMaster, hasAnyMasterConfigured, isMasterPrivateConvers
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface ConfigArgs {
-  action: "read" | "set" | "models_list" | "models_probe" | "models_switch";
+  action: "read" | "set" | "models_list" | "models_probe" | "models_switch" | "models_clear" | "models_disable";
   field?: string;
   value?: unknown;
-  role?: ModelRole;
+  role?: string;
+  group?: string;
   provider?: string;
   model?: string;
 }
 
-const ROLES: readonly ModelRole[] = ["main", "vision", "vision_fallback", "drawer", "browser", "image"];
+const ROLES: readonly GroupModelRole[] = GROUP_ROLES;
+const PASSTHROUGH_ROLES = new Set<GroupModelRole>(["image", "wan_image"]);
+const DISABLEABLE_GROUP_ROLES: readonly GroupModelRole[] = ["vision_fallback", "wan_image"];
 
 /** config 工具的字段白名单：与 parseFile 同源（../../fish-config.ts 的 FISH_CONFIG_FIELDS，
  *  engage 块也在其中，终审 #7：不再另持一份字段集与校验）。 */
@@ -104,7 +107,11 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
         }
         return `${role}=(非法)`;
       });
-      if (roles.length > 0) lines.push(`byGroup[${groupKey}]: ${roles.join(", ")}`);
+      if (roles.length === 0) {
+        lines.push(`byGroup[${groupKey}]: (空对象，重启会拒启)`);
+      } else {
+        lines.push(`byGroup[${groupKey}]: ${roles.join(", ")}`);
+      }
     }
     return lines;
   }
@@ -139,7 +146,8 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       `${p.messages["config_read_config_header"] ?? ""}（${source}）`,
       ...CONFIG_FIELDS.map((spec) => {
         const value = (config as Record<string, unknown>)[spec.name];
-        return `- ${spec.name} = ${show(value)}（${effectLabel(spec.effect)}）`;
+        const rendered = value === undefined ? "(未配置)" : show(value);
+        return `- ${spec.name} = ${rendered}（${effectLabel(spec.effect)}）`;
       }),
     ];
     if (problems.length > 0) {
@@ -224,26 +232,8 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     return result;
   }
 
-  /** models 角色表写回：main / vision / vision_fallback / drawer / browser 必须能在所选 provider 清单里查到，image 是透传通道不校验；tmp + rename 原子写。 */
-  function writeModelRole(role: ModelRole, provider: string, model: string): void {
-    const file = readModelsFile();
-    const entry = file.providers?.[provider];
-    if (!entry) {
-      throw new Error(renderTemplate(p.messages["models_unknown_provider"] ?? "{{providers}}", {
-        provider,
-        providers: Object.keys(file.providers ?? {}).join(", "),
-      }));
-    }
-    // image 是图片透传通道，模型名不在 chat 清单里；main / vision / vision_fallback / drawer / browser 必须能在 provider 里查到
-    if (role !== "image" && !(entry.models ?? []).some((m) => m.id === model)) {
-      throw new Error(renderTemplate(p.messages["models_unknown_model"] ?? "{{models}}", {
-        provider,
-        model,
-        models: (entry.models ?? []).map((m) => m.id).join(", ") || "(空)",
-      }));
-    }
-    file.models = file.models ?? {};
-    file.models[role] = { provider, model };
+  /** models.json 原子写盘（tmp + rename）。 */
+  function saveModelsFile(file: ModelsFile): void {
     const tmp = `${modelsPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
     try {
       writeFileSync(tmp, `${JSON.stringify(file, null, 2)}\n`);
@@ -255,6 +245,51 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     } finally {
       rmSync(tmp, { force: true });
     }
+  }
+
+  function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function badByGroupShape(target: string): never {
+    throw new Error(renderTemplate(p.messages["models_bad_bygroup_shape"] ?? "{{target}}", { target }));
+  }
+
+  /** models 角色表写回：对话角色必须能在所选 provider 清单里查到，wan_image / image 是透传通道不校验；支持按群覆盖（byGroup）；tmp + rename 原子写。 */
+  function writeModelRole(role: GroupModelRole, provider: string, model: string, group?: string): void {
+    if (group) assertGroupKey(group);
+    const file = readModelsFile();
+    const entry = file.providers?.[provider];
+    if (!entry) {
+      throw new Error(renderTemplate(p.messages["models_unknown_provider"] ?? "{{providers}}", {
+        provider,
+        providers: Object.keys(file.providers ?? {}).join(", "),
+      }));
+    }
+    if (!PASSTHROUGH_ROLES.has(role) && !(entry.models ?? []).some((m) => m.id === model)) {
+      throw new Error(renderTemplate(p.messages["models_unknown_model"] ?? "{{models}}", {
+        provider,
+        model,
+        models: (entry.models ?? []).map((m) => m.id).join(", ") || "(空)",
+      }));
+    }
+    file.models = file.models ?? {};
+    if (group) {
+      const rawByGroup = file.models.byGroup as unknown;
+      if (rawByGroup !== undefined && !isPlainObject(rawByGroup)) badByGroupShape("models.byGroup");
+      const byGroup = (rawByGroup ?? {}) as Record<string, Record<string, unknown>>;
+      const rawEntry = byGroup[group] as unknown;
+      if (rawEntry !== undefined && !isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
+      const groupEntry = (rawEntry ?? {}) as Record<string, unknown>;
+      groupEntry[role] = { provider, model };
+      byGroup[group] = groupEntry;
+      file.models.byGroup = byGroup as ModelsFile["models"] extends { byGroup?: infer T } ? T : never;
+      saveModelsFile(file);
+      console.log(`[鱼缸] config models byGroup[${group}].${role} -> ${provider}/${model}`);
+      return;
+    }
+    file.models[role] = { provider, model };
+    saveModelsFile(file);
     console.log(`[鱼缸] config models ${role} -> ${provider}/${model}`);
   }
 
@@ -311,16 +346,124 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       }
 
       if (args.action === "models_switch") {
-        const role = args.role;
+        const role = args.role?.trim();
         const provider = args.provider?.trim();
         const model = args.model?.trim();
+        const group = args.group?.trim();
         if (!role || !provider || !model) throw new Error(p.messages["models_switch_missing"] ?? "models_switch_missing");
-        if (!ROLES.includes(role)) throw new Error(p.messages["models_bad_role"] ?? "models_bad_role");
-        writeModelRole(role, provider, model);
+        if (!(ROLES as readonly string[]).includes(role)) throw new Error(p.messages["models_bad_role"] ?? "models_bad_role");
+        writeModelRole(role as GroupModelRole, provider, model, group || undefined);
         return {
           output: [{
             type: "text",
-            text: renderTemplate(p.messages["models_switch_done"] ?? "{{role}}", { role, provider, model }),
+            text: group
+              ? renderTemplate(p.messages["models_switch_group_done"] ?? "{{group}}.{{role}}", { group, role, provider, model })
+              : renderTemplate(p.messages["models_switch_done"] ?? "{{role}}", { role, provider, model }),
+          }],
+        };
+      }
+
+      if (args.action === "models_clear") {
+        const group = args.group?.trim();
+        const role = args.role?.trim();
+        if (!group && !role) throw new Error(p.messages["models_clear_missing"] ?? "models_clear_missing");
+        if (group) assertGroupKey(group);
+        if (role && !(ROLES as readonly string[]).includes(role)) {
+          throw new Error(p.messages["models_bad_role"] ?? "models_bad_role");
+        }
+        const file = readModelsFile();
+        if (group && role) {
+          const target = `byGroup[${group}].${role}`;
+          const rawByGroup = file.models?.byGroup as unknown;
+          if (rawByGroup === undefined) {
+            return { output: [{ type: "text", text: renderTemplate(p.messages["models_clear_noop"] ?? "{{target}}", { target }) }] };
+          }
+          if (!isPlainObject(rawByGroup)) badByGroupShape("models.byGroup");
+          const rawEntry = Object.hasOwn(rawByGroup, group) ? rawByGroup[group] : undefined;
+          if (rawEntry === undefined) {
+            return { output: [{ type: "text", text: renderTemplate(p.messages["models_clear_noop"] ?? "{{target}}", { target }) }] };
+          }
+          if (!isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
+          if (!Object.hasOwn(rawEntry, role)) {
+            return { output: [{ type: "text", text: renderTemplate(p.messages["models_clear_noop"] ?? "{{target}}", { target }) }] };
+          }
+          delete rawEntry[role];
+          if (Object.keys(rawEntry).length === 0) delete rawByGroup[group];
+          if (Object.keys(rawByGroup).length === 0 && file.models) delete file.models.byGroup;
+          saveModelsFile(file);
+          console.log(`[鱼缸] config models clear byGroup[${group}].${role}`);
+          return {
+            output: [{
+              type: "text",
+              text: renderTemplate(p.messages["models_clear_group_role_done"] ?? "{{group}}.{{role}}", { group, role }),
+            }],
+          };
+        }
+        if (group) {
+          const target = `byGroup[${group}]`;
+          const rawByGroup = file.models?.byGroup as unknown;
+          if (rawByGroup === undefined) {
+            return { output: [{ type: "text", text: renderTemplate(p.messages["models_clear_noop"] ?? "{{target}}", { target }) }] };
+          }
+          if (!isPlainObject(rawByGroup)) badByGroupShape("models.byGroup");
+          if (!Object.hasOwn(rawByGroup, group)) {
+            return { output: [{ type: "text", text: renderTemplate(p.messages["models_clear_noop"] ?? "{{target}}", { target }) }] };
+          }
+          delete rawByGroup[group];
+          if (Object.keys(rawByGroup).length === 0 && file.models) delete file.models.byGroup;
+          saveModelsFile(file);
+          console.log(`[鱼缸] config models clear byGroup[${group}]`);
+          return {
+            output: [{
+              type: "text",
+              text: renderTemplate(p.messages["models_clear_group_all_done"] ?? "{{group}}", { group }),
+            }],
+          };
+        }
+        // 仅 role，无 group：清除全局可选角色
+        const globalRole = role as GroupModelRole;
+        if (globalRole === "main") {
+          throw new Error(p.messages["models_clear_main_forbidden"] ?? "models_clear_main_forbidden");
+        }
+        if (!file.models || !Object.hasOwn(file.models, globalRole)) {
+          return { output: [{ type: "text", text: renderTemplate(p.messages["models_clear_noop"] ?? "{{target}}", { target: globalRole }) }] };
+        }
+        delete file.models[globalRole];
+        saveModelsFile(file);
+        console.log(`[鱼缸] config models clear ${globalRole}`);
+        return {
+          output: [{
+            type: "text",
+            text: renderTemplate(p.messages["models_clear_global_done"] ?? "{{role}}", { role: globalRole }),
+          }],
+        };
+      }
+
+      if (args.action === "models_disable") {
+        const group = args.group?.trim();
+        const role = args.role?.trim();
+        if (!group || !role) throw new Error(p.messages["models_disable_missing"] ?? "models_disable_missing");
+        assertGroupKey(group);
+        if (!(DISABLEABLE_GROUP_ROLES as readonly string[]).includes(role)) {
+          throw new Error(p.messages["models_disable_bad_role"] ?? "models_disable_bad_role");
+        }
+        const file = readModelsFile();
+        file.models = file.models ?? {};
+        const rawByGroup = file.models.byGroup as unknown;
+        if (rawByGroup !== undefined && !isPlainObject(rawByGroup)) badByGroupShape("models.byGroup");
+        const byGroup = (rawByGroup ?? {}) as Record<string, Record<string, unknown>>;
+        const rawEntry = byGroup[group] as unknown;
+        if (rawEntry !== undefined && !isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
+        const groupEntry = (rawEntry ?? {}) as Record<string, unknown>;
+        groupEntry[role] = null;
+        byGroup[group] = groupEntry;
+        file.models.byGroup = byGroup as ModelsFile["models"] extends { byGroup?: infer T } ? T : never;
+        saveModelsFile(file);
+        console.log(`[鱼缸] config models byGroup[${group}].${role} -> off`);
+        return {
+          output: [{
+            type: "text",
+            text: renderTemplate(p.messages["models_disable_done"] ?? "{{group}}.{{role}}", { group, role }),
           }],
         };
       }

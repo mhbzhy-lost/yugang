@@ -1,0 +1,286 @@
+/**
+ * config 工具的模型角色表与 models.byGroup 全生命周期测试：
+ *  - read / models_list：展示全部 7 个可写角色 + 只读 embedding + byGroup（含 null -> off、空对象告警、零密钥泄露）
+ *  - models_switch：全局切 wan_image（透传不校验 model 清单）、按群覆盖（QQ 裸数字 + wechat:room1）、非法群键与 embedding 拒绝
+ *  - models_disable：按群显式禁用 vision_fallback / wan_image（写 null），落盘后 resolveGroupModels 返回 undefined；其余角色与缺参拒绝
+ *  - models_clear：按群单角色 / 整群 / 全局可选角色清除与空对象自动裁剪、noop 与拒绝清除 main/embedding
+ *  - 每次落盘均经 loadFishModels + resolveGroupModels 验证无格式回归
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { LiveDoc } from "@earendil-works/pi-durable";
+import { loadFishModels, resolveGroupModels } from "../src/model/config.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import { createConfigTool } from "../src/tools/config/tool.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const MASTER_QQ = "10001";
+const SECRET_MAIN = "sk-test-secret-main-key-do-not-leak";
+const SECRET_WAN = "sk-test-secret-wan-key-do-not-leak";
+
+function loadMerged() {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  return { prompts, manifests };
+}
+
+function makeTempConfigEnv(t: { after: (fn: () => void) => void }, modelsOverride?: Record<string, unknown>) {
+  const dir = mkdtempSync(join(tmpdir(), "yg-config-models-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const modelsPath = join(dir, "models.json");
+  const credentialsPath = join(dir, "auth.json");
+  const baseModels = {
+    models: {
+      main: { provider: "p1", model: "m-main" },
+      vision: { provider: "p1", model: "m-vision" },
+      vision_fallback: { provider: "p2", model: "m-fallback" },
+      drawer: { provider: "p1", model: "m-drawer" },
+      browser: { provider: "p2", model: "m-browser" },
+      wan_image: { provider: "p-wan", model: "wan2.6-i2v" },
+      image: { provider: "p-img", model: "img-v1" },
+      embedding: { provider: "p-emb", model: "text-embedding-v4", dimensions: 512 },
+      ...(modelsOverride ?? {}),
+    },
+    providers: {
+      p1: {
+        api: "openai-completions",
+        baseUrl: "https://example.invalid/p1/v1",
+        models: [
+          { id: "m-main", input: ["text"] },
+          { id: "m-vision", input: ["text", "image"] },
+          { id: "m-drawer", input: ["text"] },
+          { id: "m-alt", input: ["text"] },
+        ],
+      },
+      p2: {
+        api: "openai-completions",
+        baseUrl: "https://example.invalid/p2/v1",
+        models: [
+          { id: "m-fallback", input: ["text", "image"] },
+          { id: "m-browser", input: ["text"] },
+          { id: "m-group-main", input: ["text"] },
+        ],
+      },
+      "p-wan": {
+        api: "openai-completions",
+        baseUrl: "https://example.invalid/wan/compatible-mode/v1",
+        models: [],
+      },
+      "p-img": {
+        api: "openai-completions",
+        baseUrl: "https://example.invalid/img/v1",
+        models: [],
+      },
+      "p-emb": {
+        api: "openai-completions",
+        baseUrl: "https://example.invalid/emb/v1",
+        models: [],
+      },
+    },
+  };
+  writeFileSync(modelsPath, `${JSON.stringify(baseModels, null, 2)}\n`);
+  writeFileSync(
+    credentialsPath,
+    `${JSON.stringify({
+      p1: { type: "api_key", key: SECRET_MAIN },
+      p2: { type: "api_key", key: SECRET_MAIN },
+      "p-wan": { type: "api_key", key: SECRET_WAN },
+      "p-img": { type: "api_key", key: SECRET_MAIN },
+      "p-emb": { type: "api_key", key: SECRET_MAIN },
+    }, null, 2)}\n`,
+  );
+
+  const { prompts, manifests } = loadMerged();
+  const tool = createConfigTool(manifests.get("config")!, {
+    prompts,
+    modelsPath,
+    master: MASTER_QQ,
+    chatKeyOf: () => `qq:private:${MASTER_QQ}`,
+    triggerOf: () => ({ userId: MASTER_QQ, senderName: "主人" }),
+  } as never);
+  assert.ok(tool, "应创建 config 工具");
+
+  const api = {
+    conversationId: "conv-master-private",
+    callId: "call-1",
+    submissionId: "sub-1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["round-1"] } } : undefined),
+    details: async () => {},
+  } as never;
+
+  const exec = async (args: Record<string, unknown>): Promise<string> => {
+    const res = (await tool.execute(args as never, api, ctx)) as { output: Array<{ type: string; text?: string }> };
+    return res.output.filter((item) => item.type === "text").map((item) => item.text ?? "").join("\n");
+  };
+
+  return { modelsPath, credentialsPath, exec, prompts };
+}
+
+test("read / models_list：展示 wan_image、embedding、byGroup（含 null->off 与空对象告警），不泄露密钥", async (t) => {
+  const { exec } = makeTempConfigEnv(t, {
+    byGroup: {
+      "174408629": { main: { provider: "p2", model: "m-group-main" }, vision_fallback: null },
+      "999999": {},
+    },
+  });
+
+  const listOut = await exec({ action: "models_list" });
+  assert.match(listOut, /wan_image=p-wan\/wan2\.6-i2v/);
+  assert.match(listOut, /embedding=p-emb\/text-embedding-v4 \(dims 512\)/);
+  assert.match(listOut, /byGroup\[174408629\]: main=p2\/m-group-main, vision_fallback=off/);
+  assert.match(listOut, /byGroup\[999999\]: \(空对象，重启会拒启\)/);
+  assert.ok(!listOut.includes(SECRET_MAIN));
+  assert.ok(!listOut.includes(SECRET_WAN));
+
+  const readOut = await exec({ action: "read" });
+  assert.match(readOut, /wan_image=p-wan\/wan2\.6-i2v/);
+  assert.match(readOut, /byGroup\[174408629\]: main=p2\/m-group-main, vision_fallback=off/);
+  assert.ok(!readOut.includes(SECRET_MAIN));
+  assert.ok(!readOut.includes(SECRET_WAN));
+});
+
+test("models_switch：全局切 wan_image 不校验 provider.models；缺 provider 拒绝", async (t) => {
+  const { exec, modelsPath, credentialsPath } = makeTempConfigEnv(t);
+
+  const out = await exec({ action: "models_switch", role: "wan_image", provider: "p-wan", model: "wan2.7-i2v-turbo" });
+  assert.match(out, /wan_image/);
+  assert.match(out, /p-wan\/wan2\.7-i2v-turbo/);
+
+  const sel = loadFishModels({ modelsPath, credentialsPath });
+  assert.equal(sel.wanImage?.provider, "p-wan");
+  assert.equal(sel.wanImage?.modelId, "wan2.7-i2v-turbo");
+
+  await assert.rejects(
+    () => exec({ action: "models_switch", role: "wan_image", provider: "missing-provider", model: "wan2.7-i2v" }),
+    /providers 里没有 missing-provider/,
+  );
+});
+
+test("models_switch：带 group 写入 byGroup（QQ 裸数字 + wechat:room1），非法群键与 embedding 拒绝且不落盘", async (t) => {
+  const { exec, modelsPath, credentialsPath } = makeTempConfigEnv(t);
+
+  const out1 = await exec({
+    action: "models_switch",
+    group: "174408629",
+    role: "main",
+    provider: "p2",
+    model: "m-group-main",
+  });
+  assert.match(out1, /174408629/);
+  assert.match(out1, /restart/);
+
+  const out2 = await exec({
+    action: "models_switch",
+    group: "wechat:room1",
+    role: "wan_image",
+    provider: "p-wan",
+    model: "wan-wechat-custom",
+  });
+  assert.match(out2, /wechat:room1/);
+
+  const sel = loadFishModels({ modelsPath, credentialsPath });
+  const qqResolved = resolveGroupModels(sel, "qq:group:174408629");
+  assert.equal(qqResolved.main.providerId, "p2");
+  assert.equal(qqResolved.main.modelId, "m-group-main");
+  assert.equal(qqResolved.vision.modelId, "m-vision", "同群未覆盖角色回落全局");
+  assert.equal(qqResolved.wanImage?.modelId, "wan2.6-i2v", "他群覆盖不影响本群");
+
+  const wxResolved = resolveGroupModels(sel, "wechat:group:room1");
+  assert.equal(wxResolved.main.modelId, "m-main");
+  assert.equal(wxResolved.wanImage?.modelId, "wan-wechat-custom");
+
+  const beforeBad = readFileSync(modelsPath, "utf8");
+  for (const badGroup of ["qq:123", "qq:group:123", "123#爱莉希雅", "unknown:1"]) {
+    await assert.rejects(
+      () => exec({ action: "models_switch", group: badGroup, role: "main", provider: "p1", model: "m-alt" }),
+      /群键/,
+      `应拒绝非法群键 ${badGroup}`,
+    );
+  }
+  await assert.rejects(
+    () => exec({ action: "models_switch", group: "174408629", role: "embedding", provider: "p-emb", model: "emb-2" }),
+    /role 只能是/,
+  );
+  assert.equal(readFileSync(modelsPath, "utf8"), beforeBad, "非法调用不得落盘");
+});
+
+test("models_disable：按群写 null 显式禁用 vision_fallback / wan_image，其余角色与缺参拒绝", async (t) => {
+  const { exec, modelsPath, credentialsPath } = makeTempConfigEnv(t);
+
+  const out1 = await exec({ action: "models_disable", group: "174408629", role: "vision_fallback" });
+  assert.match(out1, /174408629/);
+  assert.match(out1, /vision_fallback/);
+
+  const out2 = await exec({ action: "models_disable", group: "174408629", role: "wan_image" });
+  assert.match(out2, /wan_image/);
+
+  const sel = loadFishModels({ modelsPath, credentialsPath });
+  const resolved = resolveGroupModels(sel, "qq:group:174408629");
+  assert.equal(resolved.visionFallback, undefined, "显式 null 禁用后不得回落全局 vision_fallback");
+  assert.equal(resolved.wanImage, undefined, "显式 null 禁用后不得回落全局 wan_image");
+
+  const other = resolveGroupModels(sel, "qq:group:888888");
+  assert.equal(other.visionFallback?.modelId, "m-fallback", "其他群不受影响");
+  assert.equal(other.wanImage?.modelId, "wan2.6-i2v", "其他群不受影响");
+
+  await assert.rejects(() => exec({ action: "models_disable", role: "vision_fallback" }), /需要 group 和 role/);
+  await assert.rejects(() => exec({ action: "models_disable", group: "174408629" }), /需要 group 和 role/);
+  for (const role of ["main", "vision", "drawer", "browser", "image", "embedding"]) {
+    await assert.rejects(
+      () => exec({ action: "models_disable", group: "174408629", role }),
+      /仅支持为群显式禁用/,
+      `models_disable 应拒绝 ${role}`,
+    );
+  }
+});
+
+test("models_clear：单角色/整群/全局清除、空对象自动裁剪、noop 与拒绝清除 main/embedding", async (t) => {
+  const { exec, modelsPath, credentialsPath } = makeTempConfigEnv(t);
+
+  // 缺参报错
+  await assert.rejects(() => exec({ action: "models_clear" }), /至少需要 group 或 role/);
+
+  // 先写入两群覆盖（含 null 禁用）
+  await exec({ action: "models_disable", group: "174408629", role: "vision_fallback" });
+  await exec({ action: "models_switch", group: "wechat:room1", role: "main", provider: "p2", model: "m-group-main" });
+
+  // 清除 174408629 的 vision_fallback（null）→ 该群变空，自动裁剪 byGroup["174408629"]
+  const c1 = await exec({ action: "models_clear", group: "174408629", role: "vision_fallback" });
+  assert.match(c1, /回落全局/);
+  let raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { models: { byGroup?: Record<string, unknown> } };
+  assert.equal("174408629" in (raw.models.byGroup ?? {}), false);
+  loadFishModels({ modelsPath, credentialsPath });
+
+  // 再次清除同一目标 → noop
+  const noop1 = await exec({ action: "models_clear", group: "174408629", role: "vision_fallback" });
+  assert.match(noop1, /无需清除/);
+
+  // 只传 group 清除 wechat:room1 整群 → byGroup 变空，自动删除 byGroup 键
+  const c2 = await exec({ action: "models_clear", group: "wechat:room1" });
+  assert.match(c2, /全部按群覆盖/);
+  raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { models: { byGroup?: Record<string, unknown> } };
+  assert.equal("byGroup" in raw.models, false, "空 byGroup 应被自动删除");
+  loadFishModels({ modelsPath, credentialsPath });
+
+  // 清除全局可选角色
+  for (const role of ["vision", "vision_fallback", "drawer", "browser", "wan_image", "image"]) {
+    const out = await exec({ action: "models_clear", role });
+    assert.match(out, /已清除全局/);
+    loadFishModels({ modelsPath, credentialsPath });
+  }
+  const noopGlobal = await exec({ action: "models_clear", role: "wan_image" });
+  assert.match(noopGlobal, /无需清除/);
+
+  // 拒绝清除全局 main 与 embedding
+  await assert.rejects(() => exec({ action: "models_clear", role: "main" }), /全局 main 角色不能清除/);
+  await assert.rejects(() => exec({ action: "models_clear", role: "embedding" }), /role 只能是/);
+});

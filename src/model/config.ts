@@ -90,7 +90,7 @@ export interface GroupModelsOverrideFile {
 export interface ModelsFile {
   models?: Partial<Record<ModelRole, RoleRef>> & {
     embedding?: EmbeddingRoleRef;
-    /** 按群覆盖（群键 → 角色覆盖）；键：QQ 群用裸数字群号，其他平台 `<platform>:<id>`（与 engage.byGroup 同口径）。 */
+    /** 按群覆盖（群键 → 角色覆盖）；键：QQ 群用裸数字群号，其他平台 `<platform>:<id>`。 */
     byGroup?: Record<string, GroupModelsOverrideFile>;
   };
   providers: Record<string, ProviderConfig>;
@@ -425,10 +425,10 @@ function buildImage(
 }
 
 const QQ_GROUP_KEY = /^\d+$/;
-const GROUP_ROLES: readonly GroupModelRole[] = ["main", "vision", "vision_fallback", "drawer", "browser", "image", "wan_image"];
+export const GROUP_ROLES: readonly GroupModelRole[] = ["main", "vision", "vision_fallback", "drawer", "browser", "image", "wan_image"];
 
 /** byGroup 群键校验：QQ 群用裸数字群号，其他平台 `<platform>:<id>`（与 parseChatAddress 合法平台表同源）；直接贴 chatKey 或带 #人格 后缀一律拒启并指路。 */
-function assertGroupKey(key: string): void {
+export function assertGroupKey(key: string): void {
   if (QQ_GROUP_KEY.test(key)) return;
   const sep = key.indexOf(":");
   if (sep > 0 && !/\s/.test(key)) {

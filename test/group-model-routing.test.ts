@@ -401,7 +401,7 @@ test("config models_list 只读展示 byGroup 分群覆盖（null 显示为 off�
   // 每群一行，只列该群覆盖的角色；null 显示为 off
   assert.ok(lines.includes("byGroup[123456]: main=other/Painter, vision_fallback=off"), text);
   assert.ok(lines.includes("byGroup[wechat:wx-1]: main=gw/Fast, wan_image=off"), text);
-  assert.ok(!lines.some((line) => line.startsWith("byGroup[999]:")), "空群条目不输出残缺空行");
+  assert.ok(lines.includes("byGroup[999]: (空对象，重启会拒启)"), "空群条目应显式告警以便排障");
   assert.ok(lines.includes("byGroup[888]: (非法条目)"), "非对象群条目不按字符下标展开");
   assert.ok(lines.includes("byGroup[777]: main=(非法)"), "非对象角色值安全标为非法");
   assert.ok(!text.includes("undefined/undefined"), "不得出现 undefined/undefined");
