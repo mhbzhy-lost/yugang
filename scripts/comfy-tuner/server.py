@@ -1096,25 +1096,45 @@ class JobTracker:
 
     # -- WebSocket 路径 -------------------------------------------------------
     def _follow_websocket(self, job_id: str, prompt_id: str, deadline: float) -> None:
-        sock_timeout = max(5.0, min(WS_READ_TIMEOUT_S, deadline - time.time()))
+        connect_timeout = max(3.0, min(10.0, deadline - time.time()))
         try:
-            ws = WebSocketConn.connect(self.comfy.base_url, self.client_id, timeout=min(10.0, sock_timeout))
+            ws = WebSocketConn.connect(self.comfy.base_url, self.client_id, timeout=connect_timeout)
         except (WebSocketClosed, OSError, ssl.SSLError, ValueError) as e:
             log(f"job {job_id[:8]} 无法建立 WebSocket：{e.__class__.__name__}: {e}")
             return
         try:
-            ws.sock.settimeout(sock_timeout)
+            # 建连前可能已执行完毕（如极快小图或缓存命中），先查一次 /history 避免白等空闲超时
+            try:
+                early = self._history_entry(prompt_id)
+            except ComfyError:
+                early = None
+            if early is not None:
+                self._apply_history(job_id, early)
+                return
+
+            ws.sock.settimeout(3.0)
+            last_event = time.time()
             while self._active(job_id) and time.time() < deadline and not self._stop.is_set():
                 try:
                     text = ws.read_text()
                 except (socket.timeout, TimeoutError):
-                    log(f"job {job_id[:8]} WebSocket 空闲超时，转轮询")
-                    return
+                    try:
+                        entry = self._history_entry(prompt_id)
+                    except ComfyError:
+                        entry = None
+                    if entry is not None:
+                        self._apply_history(job_id, entry)
+                        return
+                    if time.time() - last_event >= WS_READ_TIMEOUT_S:
+                        log(f"job {job_id[:8]} WebSocket 空闲超时，转轮询")
+                        return
+                    continue
                 except WebSocketClosed:
                     return
                 except (OSError, ssl.SSLError) as e:
                     log(f"job {job_id[:8]} WebSocket 断开：{e.__class__.__name__}")
                     return
+                last_event = time.time()
                 if self._on_ws_message(job_id, prompt_id, text):
                     return
         finally:
