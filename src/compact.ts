@@ -62,8 +62,10 @@ export interface CompactorOptions {
   prompts: PromptSet;
   /** 单次请求上下文达到多少 tokens 就换页；只在完整轮次结束后判断。 */
   maxTokens: number;
-  /** 现取的 token 阈值（热更新用）；给了就盖过静态值。 */
-  limits?: () => { maxTokens: number };
+  /** 现取的 token 阈值（热更新 / 按会话用）；给了就盖过静态值，换页检查时带入该会话 id。 */
+  limits?: (conversationId?: ConversationId) => { maxTokens: number };
+  /** 按会话现取剖面生成模型（models.byGroup）；缺省或未覆盖回落静态 model。 */
+  modelOf?: (conversationId: ConversationId) => { provider: string; modelId: string };
   /** conversation → 当前人格的鱼昵称与真实 self QQ；拿不到 QQ 时留空，不伪造。 */
   selfOf?: (conversationId: ConversationId) => { nickname: string; userId: string };
   onError?: (error: unknown) => void;
@@ -71,7 +73,13 @@ export interface CompactorOptions {
    *  回调自身与 onError 抛错都被吞掉，不影响已完成的换页、不触发二次 reset。 */
   onAfterReset?: (conversationId: ConversationId) => Promise<void>;
   /** 记忆抽取用的模型与提示词；不给就不拍取。 */
-  extract?: { models: Models; model: { provider: string; modelId: string }; prompts: PromptSet };
+  extract?: {
+    models: Models;
+    model: { provider: string; modelId: string };
+    /** 按会话现取记忆抽取模型（models.byGroup）；缺省或未覆盖回落静态 model。 */
+    modelOf?: (conversationId: ConversationId) => { provider: string; modelId: string };
+    prompts: PromptSet;
+  };
   /** conversation → 该会话当前人格名（memory doc key）。未找到时跳过记忆抽取但照常 reset。 */
   memoryKeyOf?: (conversationId: ConversationId) => string | undefined;
   /** 人格名 + 会话 + 本页在场主体 → 已知记忆（公共 doc 与该会话私有 doc 的合并渲染，在场主体优先，
@@ -129,7 +137,7 @@ export function createCompactor(options: CompactorOptions): Compactor {
       const view = await conversation.context(ctx);
       if (view.entries.length === 0) return { compacted: false, reason: "empty" };
 
-      const limits = options.limits ? options.limits() : { maxTokens: options.maxTokens };
+      const limits = options.limits ? options.limits(conversation.id) : { maxTokens: options.maxTokens };
       const tokens = latestRequestTokensFromView(view);
       // 只在完整轮次结束后按真实 usage 判断；即使这一轮越过阈值，也先保留并处理完整消息。
       // 未超阈值直接短路返回，不再遍历渲染全量上下文。
@@ -164,7 +172,7 @@ export function createCompactor(options: CompactorOptions): Compactor {
         // T12 正常路径：剖面卡片（严格字段化 + 逐字校验），不再生成自由叙事摘要。
         // 上一页剖面从 pi.reset head 提取作字段级合并的输入；提取失败按无旧剖面处理（首换页语义）。
         const previous = extractPreviousProfileFromView(view);
-        const profile = await profileBounded(options, transcript, previous);
+        const profile = await profileBounded(options, options.modelOf?.(conversation.id) ?? options.model, transcript, previous);
         const handoff = buildProfileHandoff(profile, counted, options.prompts.messages);
 
         // 记忆抽取（T11 抽取评价机制）：在剖面生成成功之后、reset 之前（抽取行为零变化，
@@ -195,7 +203,8 @@ export function createCompactor(options: CompactorOptions): Compactor {
               subjects: [...known.subjects, ...memoryTranscript.subjects],
               inboundTexts: memoryTranscript.inboundTexts,
             };
-            const outcome = await extractMemories(options.extract, extractInput);
+            const extractModel = options.extract.modelOf?.(conversation.id) ?? options.extract.model;
+            const outcome = await extractMemories({ ...options.extract, model: extractModel }, extractInput);
             if (outcome.status === "parse_failed") {
               // 解析失败不是零提取：单独上报，不写入计数，也不推进 lastExtractAt
               throw new Error(`memory_extract_${outcome.status}:${outcome.reason}`);
@@ -379,18 +388,19 @@ function profileLine(item: ProfileItem, status: string, messages: Record<string,
  */
 async function buildProfile(
   options: CompactorOptions,
+  model: { provider: string; modelId: string },
   transcript: string,
   previous: PreviousProfile | undefined,
 ): Promise<PageProfile> {
-  const model = options.models.getModel(options.model.provider, options.model.modelId);
-  if (!model) throw new Error(`找不到剖面生成用的模型：${options.model.provider}/${options.model.modelId}`);
+  const profileModel = options.models.getModel(model.provider, model.modelId);
+  if (!profileModel) throw new Error(`找不到剖面生成用的模型：${model.provider}/${model.modelId}`);
 
   const prompt = renderTemplate(await loadHandoff(options), {
     transcript,
     previous: previous ? renderPreviousProfile(previous, options.prompts.messages) : "（无）",
   });
   const stream = options.models.streamSimple(
-    model,
+    profileModel,
     { messages: [{ role: "user", content: prompt }] },
     { signal: AbortSignal.timeout(180_000) },
   );
@@ -409,13 +419,14 @@ async function buildProfile(
 /** 有界重试的剖面生成：异常与形状失败都算失败，耗尽上限后抛最后一次的原因（机械降级兑底）。 */
 async function profileBounded(
   options: CompactorOptions,
+  model: { provider: string; modelId: string },
   transcript: string,
   previous: PreviousProfile | undefined,
 ): Promise<PageProfile> {
   let lastError: unknown = new Error("empty_profile");
   for (let attempt = 0; attempt < PROFILE_ATTEMPTS; attempt++) {
     try {
-      const profile = await buildProfile(options, transcript, previous);
+      const profile = await buildProfile(options, model, transcript, previous);
       if (profile.mood.trim()) return profile;
     } catch (error) {
       lastError = error;

@@ -10,7 +10,7 @@ import { configure, type ConversationId, type Harness } from "@earendil-works/pi
 import { ChatsDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
 import type { ExtensionParts } from "./extensions.ts";
-import { AGENT_MAX_TURNS, DEFAULT_PERSONA } from "./types.ts";
+import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel } from "./types.ts";
 
 export async function installStartupMigrations(
   state: FishBase & ExtensionParts & { harness: Harness },
@@ -35,25 +35,26 @@ export async function installStartupMigrations(
   // 模型以部署配置为准：存量会话的 pi.agent 里钉着启动时的 model 引用。换模型后
   // registry 只注册新 provider，旧引用（如 glm）查不到 → 每轮直接 no_model。
   // 所以每次启动把已有会话的 model 对齐回当前配置；只写 model，不动 extensions/cwd。
+  // 按会话各自解析（models.byGroup）：带 #人格 后缀的映射键先剥成原始 chatKey 再查表，
+  // 未覆盖的会话自然对齐全局；所有 configure 仍合并进同一次事务提交。
   {
     const snapshot = await harness.snapshot(ChatsDoc, ctx);
-    const ids = [...new Set<number>(Object.values(snapshot?.chats ?? {}).map(Number))].filter((id) =>
-      Number.isFinite(id),
-    );
-    const validIds: ConversationId[] = [];
-    for (const id of ids) {
-      const conversation = await harness.conversation(id as ConversationId, ctx);
-      if (conversation) validIds.push(id as ConversationId);
+    const keyById = new Map<ConversationId, string>();
+    for (const [key, rawId] of Object.entries(snapshot?.chats ?? {})) {
+      const id = Number(rawId);
+      if (!Number.isFinite(id) || keyById.has(id as ConversationId)) continue;
+      keyById.set(id as ConversationId, key);
     }
-    if (validIds.length > 0) {
-      const change = {
-        model: options.model,
-        maxTurns: AGENT_MAX_TURNS,
-        ...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
-      };
+    const pending: Array<{ id: ConversationId; change: ReturnType<typeof resolveChatModel> }> = [];
+    for (const [id, key] of keyById) {
+      const conversation = await harness.conversation(id, ctx);
+      if (!conversation) continue;
+      pending.push({ id, change: resolveChatModel(options, key) });
+    }
+    if (pending.length > 0) {
       await harness.commit(async (tx) => {
-        for (const id of validIds) {
-          await configure(tx, id, change);
+        for (const { id, change } of pending) {
+          await configure(tx, id, { ...change, maxTurns: AGENT_MAX_TURNS });
         }
       }, ctx);
     }

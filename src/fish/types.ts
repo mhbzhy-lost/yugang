@@ -3,6 +3,7 @@
  *
  * `harness.ts` 继续 re-export 这些名字，外部 importer 不用改。
  */
+import { baseChatKey } from "../channel/address.ts";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
 import type {
@@ -53,6 +54,12 @@ export interface FishOptions {
   model: ModelRef;
   /** 思考档位；缺省 off。最低可用思考档是 low（deepseek 的 minimal 不支持）。 */
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+  /**
+   * 会话 → 该会话生效的主模型与思考档位（config/models.json 的 models.byGroup，重启生效、严禁热切）。
+   * 入参是剥掉 #人格 后缀的原始 chatKey；返回值里没覆盖的字段（如 thinkingLevel 缺省）逐项回落全局。
+   * 缺省 = 所有会话都用 model / thinkingLevel。
+   */
+  modelForChat?: (chatKey: string) => { model: ModelRef; thinkingLevel?: FishOptions["thinkingLevel"] };
   /** prompt 目录：人格、工具说明、工具文案。 */
   promptRoot: string;
   /** 媒体白名单根目录（发图只能发这里面的）。 */
@@ -72,6 +79,8 @@ export interface FishOptions {
     model: string;
     proxy?: string;
   };
+  /** conversationId → 该会话生效的 Wan 通道（models.byGroup 的 wan_image）；给了就盖过静态 wanImage，返回 undefined = 该群禁用 wan_gif。 */
+  wanImageOf?: (conversationId: string) => FishOptions["wanImage"];
   /**
    * 远程生图热配置（fish.config.json 的 drawRemote，热加载）：通道、各通道模型与总开关。传函数每次现取，
    * draw_remote 在入口与提交前各读一次。模型与通道不再从 models.json 的 models.image 选。
@@ -109,8 +118,9 @@ export interface FishOptions {
   /**
    * 主模型直读图（vision==main 且通道在白名单且未 /关看图）的宿主事实，每轮现算。
    * 为 true 时 inline 附图生效、look 机械锁死；缺省 = 恒按 fallback（look 转述）。
+   * 入参为该轮会话的原始 chatKey（按群比对该会话生效的 vision 与 main）。
    */
-  inlineVisionOn?: () => boolean;
+  inlineVisionOn?: (chatKey?: string) => boolean;
   /**
    * 会话 → 当前群成员名单：say_*（主动 @ 目标校验）与 watch（关注对象校验）共用同一条链路。
    * 群号必须由宿主自己从映射键解析，不能采信模型给的号码。
@@ -156,6 +166,8 @@ export interface FishOptions {
   sandboxClient?: ToolPackageDeps["sandboxClient"];
   /** 隔离浏览器子代理模型（models.browser）；省略时与 main 相同。 */
   browserModel?: ModelRef;
+  /** conversationId → 该会话生效的浏览器子代理模型（models.byGroup）；给了就盖过静态 browserModel。 */
+  browserModelOf?: (conversationId: string) => ModelRef;
   /** 隔离浏览器 Playwright sidecar 服务地址（BROWSER_SERVER_URL）；缺省时 browser 执行期报 browser_unavailable。 */
   browserServerUrl?: string;
   /** 隔离浏览器 sidecar Bearer 鉴权密钥（BROWSER_SERVER_TOKEN，仅驻留内存）。 */
@@ -193,8 +205,10 @@ export interface FishOptions {
     /** 记忆抽取用的模型；缺省与 handoff 同一个。 */
     memoryModel?: ModelRef;
     maxTokens?: number;
-    /** 现取的 token 阈值（热更新用）：改配置后下一轮压缩就按新值判断。 */
-    limits?: () => { maxTokens: number };
+    /** 现取的 token 阈值（热更新 / 按会话用）：换页检查时带入该会话 id，改配置后下一轮压缩就按新值判断。 */
+    limits?: (conversationId?: ConversationId) => { maxTokens: number };
+    /** 按会话现取换页（剖面生成）与记忆抽取用的模型（models.byGroup）；缺省或未覆盖回落 model / memoryModel。 */
+    modelOf?: (conversationId: ConversationId) => ModelRef;
   };
   /** look 的视觉描述模型；缺省用主模型。 */
   visionModel?: ModelRef;
@@ -202,10 +216,29 @@ export interface FishOptions {
   visionFallbackModel?: ModelRef;
   /** draw 工具的云端专职画图 Agent（models.drawer）；省略时与 main 相同。 */
   drawerModel?: ModelRef;
+  /** conversationId → 该会话生效的视觉描述模型（models.byGroup）；给了就盖过静态 visionModel。 */
+  visionModelOf?: (conversationId: string) => ModelRef;
+  /** conversationId → 该会话生效的视觉兜底模型；返回 undefined = 该群显式禁用兜底（绝不回落静态值）。 */
+  visionFallbackModelOf?: (conversationId: string) => ModelRef | undefined;
+  /** conversationId → 该会话生效的云端画图 Agent 模型（models.byGroup）；给了就盖过静态 drawerModel。 */
+  drawerModelOf?: (conversationId: string) => ModelRef;
   emit: (conversationId: ConversationId, payload: OutboundPayload) => void | SentMessageIds | Promise<void | SentMessageIds>;
   /** 贴表情回应，只带表情编号；目标消息由本轮触发绑定（不取会话级 lastMessageId）；messageId 平台无关字符串。 */
   react: (conversationId: ConversationId, emoji: string, messageId?: number | string) => void | Promise<void>;
   now?: () => number;
+}
+
+/**
+ * 按 chatKey 解析某个会话生效的主模型与思考档位（models.byGroup）：modelForChat 没覆盖的字段逐项回落全局，
+ * 所以全局换模型 / 换思考档对未配置的群照样生效。入参可带 #人格 后缀（查表前先剥离）。
+ */
+export function resolveChatModel(
+  options: Pick<FishOptions, "model" | "thinkingLevel" | "modelForChat">,
+  chatKey: string,
+): { model: ModelRef; thinkingLevel?: FishOptions["thinkingLevel"] } {
+  const resolved = options.modelForChat?.(baseChatKey(chatKey));
+  const thinkingLevel = resolved?.thinkingLevel ?? options.thinkingLevel;
+  return { model: resolved?.model ?? options.model, ...(thinkingLevel ? { thinkingLevel } : {}) };
 }
 
 export interface Fish {

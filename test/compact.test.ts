@@ -584,3 +584,96 @@ test("compact_empty_extract_never_retries_review: 连续空提取不触发复查
     await open.close();
   }
 });
+
+test("createCompactor 按会话取阈值与模型：limits / modelOf / extract.modelOf 收到 conversation.id，不同会话在不同阈值触发并各用各的模型", async () => {
+  const faux = fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const open = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: "faux-1" },
+    promptRoot: PROMPTS,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-m-")),
+    workspaceRoot: mkdtempSync(join(tmpdir(), "yg-w-")),
+    emit: () => {},
+    react: () => {},
+  });
+  try {
+    const convA = await open.group("qq:group:a");
+    const convB = await open.group("qq:group:b");
+    // 两个会话各跑一轮真实请求，留下 usage（换页阈值只看最近一次真实请求的 tokens）
+    for (const [i, conv] of [convA, convB].entries()) {
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("say_words", { text: `回复${i}` })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("好了"),
+      ]);
+      await (await conv.submit({ type: "input", content: `> 消息起始\n[m:${i}] 群友: 闲聊${i}\n> 消息结束` }, ctx)).wait(ctx);
+    }
+
+    const seenLimits: string[] = [];
+    const seenModelOf: string[] = [];
+    const seenExtractModelOf: string[] = [];
+    const handoffModels: string[] = [];
+    const extractModels: string[] = [];
+    const origStreamSimple = models.streamSimple.bind(models);
+    models.streamSimple = ((model, context, options) => {
+      const first = context.messages[0];
+      const text = typeof first?.content === "string" ? first.content : "";
+      if (text.includes("不可信对话记录")) extractModels.push(model.id);
+      else handoffModels.push(model.id);
+      return origStreamSimple(model, context, options);
+    }) as typeof models.streamSimple;
+
+    const prompts = loadPrompts(PROMPTS);
+    const modelFor = (conversationId: number) => ({ provider: faux.provider.id, modelId: conversationId === convA.id ? "faux-2" : "faux-1" });
+    const compactor = createCompactor({
+      models,
+      model: { provider: faux.provider.id, modelId: "faux-1" },
+      prompts,
+      // 静态兜底设成永不触发：A 只能靠 limits(conversationId) 才换页
+      maxTokens: 1_000_000,
+      limits: (conversationId) => {
+        seenLimits.push(String(conversationId));
+        return { maxTokens: conversationId === convA.id ? 1 : 1_000_000 };
+      },
+      modelOf: (conversationId) => {
+        seenModelOf.push(String(conversationId));
+        return modelFor(conversationId);
+      },
+      extract: {
+        models,
+        model: { provider: faux.provider.id, modelId: "faux-1" },
+        prompts,
+        modelOf: (conversationId) => {
+          seenExtractModelOf.push(String(conversationId));
+          return modelFor(conversationId);
+        },
+      },
+      memoryKeyOf: () => "elysia",
+      savePendingMemories: async () => {},
+    });
+
+    // A：阈值 1 → 触发换页 + 抽取，两者都用 A 的模型
+    faux.setResponses([
+      fauxAssistantMessage('{"threads":[],"promises":[{"quote":"回复0","status":"open"}],"mood":"闲聊"}'),
+      fauxAssistantMessage('{"candidates":[],"skipped":0}'),
+    ]);
+    const a = await compactor.maybeCompact(convA);
+    assert.equal(a.compacted, true);
+
+    // B：阈值 1_000_000 → 不触发，也不该去取换页模型
+    const b = await compactor.maybeCompact(convB);
+    assert.equal(b.compacted, false);
+    assert.equal(b.reason, "below_threshold");
+
+    assert.deepEqual(seenLimits, [String(convA.id), String(convB.id)], "阈值按会话现取");
+    assert.deepEqual(seenModelOf, [String(convA.id)], "只有真正换页的会话才取剖面模型");
+    assert.deepEqual(seenExtractModelOf, [String(convA.id)], "抽取模型按会话现取");
+    assert.deepEqual(handoffModels, ["faux-2"], "A 的剖面生成用 A 的模型");
+    assert.ok(extractModels.length >= 1, "A 的换页应带一次记忆抽取");
+    assert.ok(extractModels.every((id) => id === "faux-2"), `A 的记忆抽取应用 A 的模型：${extractModels.join(",")}`);
+  } finally {
+    await open.close();
+  }
+});

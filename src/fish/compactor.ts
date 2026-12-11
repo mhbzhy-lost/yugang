@@ -136,20 +136,26 @@ export function installCompactor(
   if (!options.compact) return { compactor: undefined };
 
   const extractModelRef = options.compact.memoryModel ?? options.compact.model ?? options.model;
+  // 按会话换页 / 抽取用的模型解析（models.byGroup）：options.compact 的窄化进不了下面的闭包，先在这里取好
+  const modelOfChat = options.compact.modelOf;
 
-  const completeWithExtractModel = async (prompt: string, signal?: AbortSignal): Promise<string> => {
-    const model = models.getModel(extractModelRef.provider, extractModelRef.modelId);
-    if (!model) throw new Error(`找不到记忆模型：${extractModelRef.provider}/${extractModelRef.modelId}`);
-    const stream = models.streamSimple(model, { messages: [{ role: "user", content: prompt }] }, { signal });
-    const message = await stream.result();
-    if (message.stopReason === "error" || message.stopReason === "aborted") {
-      throw new Error(`memory_model_${message.stopReason}`);
-    }
-    return message.content
-      .filter((block): block is { type: "text"; text: string } => block.type === "text")
-      .map((block) => block.text)
-      .join("\n");
-  };
+  const completeWith =
+    (ref: { provider: string; modelId: string }) =>
+    async (prompt: string, signal?: AbortSignal): Promise<string> => {
+      const model = models.getModel(ref.provider, ref.modelId);
+      if (!model) throw new Error(`找不到记忆模型：${ref.provider}/${ref.modelId}`);
+      const stream = models.streamSimple(model, { messages: [{ role: "user", content: prompt }] }, { signal });
+      const message = await stream.result();
+      if (message.stopReason === "error" || message.stopReason === "aborted") {
+        throw new Error(`memory_model_${message.stopReason}`);
+      }
+      return message.content
+        .filter((block): block is { type: "text"; text: string } => block.type === "text")
+        .map((block) => block.text)
+        .join("\n");
+    };
+  // 公共层脱敏（publicizePatch）是跨群共享记忆的出口，恒用全局记忆模型，不随群分化
+  const completeWithExtractModel = completeWith(extractModelRef);
 
   const compactor = createCompactor({
     models,
@@ -158,6 +164,7 @@ export function installCompactor(
     selfOf: options.selfOf,
     maxTokens: options.compact.maxTokens ?? 100_000,
     ...(options.compact.limits ? { limits: options.compact.limits } : {}),
+    ...(modelOfChat ? { modelOf: modelOfChat } : {}),
     onError: (error) => {
       if (error instanceof MemoryExtractError) console.error("[鱼缸] 记忆抽取失败", error.message);
       else console.error("[鱼缸] 压缩失败", error instanceof Error ? error.message : error);
@@ -169,6 +176,8 @@ export function installCompactor(
       models,
       model: extractModelRef,
       prompts,
+      // 按会话抽取用该会话的主模型（models.byGroup）；未覆盖回落上面的全局记忆模型
+      ...(modelOfChat ? { modelOf: modelOfChat } : {}),
     },
     memoryKeyOf: (conversationId) => state.memoryKeyByConversation.get(String(conversationId)),
     // 已知记忆：公共 doc + 当前会话私有 doc 合并渲染，在场主体优先并含 lore/cards
@@ -211,7 +220,8 @@ export function installCompactor(
         {
           embedder: options.memoryEmbedder,
           template: prompts.memoryReconcile,
-          complete: completeWithExtractModel,
+          // 去重与撞车裁判跟着来源会话走：按该会话的主模型（models.byGroup）裁判，未覆盖回落全局记忆模型
+          complete: completeWith(modelOfChat?.(conversationId) ?? extractModelRef),
         },
       );
 

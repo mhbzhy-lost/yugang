@@ -159,6 +159,64 @@ test("installGroup 首次失败后不永久缓存坏 Promise，下次重试可�
   assert.equal(conv.id, 42);
 });
 
+test("installGroup 按群解析模型：modelForChat 命中的群用该群的 model / thinkingLevel，未覆盖的群逐字段回落全局", async () => {
+  const created = new Map<number, { model: { provider: string; modelId: string }; thinkingLevel: string | undefined }>();
+  const asked: string[] = [];
+  const chats: Record<string, number> = {};
+  let nextId = 100;
+  const { group } = installGroup({
+    harness: {
+      async snapshot() {
+        return { chats };
+      },
+      async conversation() {
+        return undefined;
+      },
+      async createConversation(input: { agent: { model: { provider: string; modelId: string }; thinkingLevel?: string } }) {
+        const id = nextId++;
+        created.set(id, { model: input.agent.model, thinkingLevel: input.agent.thinkingLevel });
+        return { id };
+      },
+      async commit(fn: (tx: unknown) => Promise<void>) {
+        await fn({ async doc() { return { chats }; } });
+      },
+    } as never,
+    options: {
+      model: { provider: "faux", modelId: "faux-global" },
+      thinkingLevel: "low",
+      modelForChat: (chatKey: string) => {
+        asked.push(chatKey);
+        return chatKey === "qq:group:999"
+          ? { model: { provider: "faux", modelId: "faux-999" }, thinkingLevel: "high" }
+          : { model: { provider: "faux", modelId: "faux-global" } };
+      },
+    } as never,
+    prompts: loadPrompts(PROMPTS),
+    ctx,
+    now: () => 1,
+    groups: new Map(),
+    workspaceRoot: mkdtempSync(join(tmpdir(), "yg-grp-model-")),
+    personaExtensions: new Map(),
+    memoryKeyByConversation: new Map(),
+    chatKeyByConversation: new Map(),
+    sending: new Set(),
+    refreshMemorySnapshot: async () => {},
+    ensureMemorySnapshot: async () => {},
+  } as never);
+
+  const a = await group("qq:group:999");
+  const b = await group("qq:group:999#爱莉希雅");
+  const c = await group("qq:group:777");
+
+  assert.equal(chats["qq:group:999"], a.id);
+  assert.equal(chats["qq:group:999#爱莉希雅"], b.id);
+  assert.equal(chats["qq:group:777"], c.id);
+  assert.deepEqual(asked, ["qq:group:999", "qq:group:999", "qq:group:777"], "modelForChat 收到的是剥掉 #人格 后缀的原始 chatKey");
+  assert.deepEqual(created.get(a.id), { model: { provider: "faux", modelId: "faux-999" }, thinkingLevel: "high" });
+  assert.deepEqual(created.get(b.id), { model: { provider: "faux", modelId: "faux-999" }, thinkingLevel: "high" }, "带人格后缀的键同样命中该群模型");
+  assert.deepEqual(created.get(c.id), { model: { provider: "faux", modelId: "faux-global" }, thinkingLevel: "low" }, "未覆盖的群：model 回落全局，thinkingLevel 也回落全局而非被清空");
+});
+
 test("drain() 对多会话并发派发 emit 并记录 rejected 日志，notSent 错误直接丢弃队首", async () => {
   const db = join(mkdtempSync(join(tmpdir(), "yg-drain-conc-")), "fish.db");
   const faux = fauxProvider();

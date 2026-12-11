@@ -84,3 +84,56 @@ test("installStartupMigrations 将多会话 configure 合并进单次事务提�
   assert.equal(commitCalls, 1, "多会话 configure 应合并为单次事务提交");
   assert.equal(configured.length, 3);
 });
+
+test("installStartupMigrations 按会话各自的模型对齐：modelForChat 收到剥离 #人格 的 chatKey，未配置会话回落全局，仍单事务提交", async () => {
+  const asked: string[] = [];
+  const drafts = new Map<number, Record<string, unknown>>();
+  let commitCalls = 0;
+  const fakeHarness = {
+    async snapshot() {
+      return { chats: { "qq:group:111": 101, "qq:group:222#爱莉希雅": 102, "qq:private:999": 103 } };
+    },
+    async conversation(id: number) {
+      return { id };
+    },
+    async commit(fn: (tx: unknown) => Promise<void>) {
+      commitCalls += 1;
+      const fakeTx = {
+        async doc(_token: unknown, convId: number) {
+          let draft = drafts.get(convId);
+          if (draft === undefined) {
+            draft = {};
+            drafts.set(convId, draft);
+          }
+          return draft;
+        },
+      };
+      await fn(fakeTx);
+    },
+  };
+
+  await installStartupMigrations({
+    harness: fakeHarness as never,
+    options: {
+      model: { provider: "faux", modelId: "faux-global" },
+      thinkingLevel: "low",
+      modelForChat: (chatKey: string) => {
+        asked.push(chatKey);
+        return chatKey === "qq:group:111" || chatKey === "qq:group:222"
+          ? { model: { provider: "faux", modelId: "faux-222" }, thinkingLevel: "high" }
+          : { model: { provider: "faux", modelId: "faux-global" } };
+      },
+    } as never,
+    personaExtensions: new Map(),
+    ctx: BACKGROUND_CONTEXT,
+  } as never);
+
+  assert.equal(commitCalls, 1, "多会话 configure 仍应合并为单次事务提交");
+  assert.deepEqual(asked, ["qq:group:111", "qq:group:222", "qq:private:999"], "查表前先剥离 #人格 后缀");
+  assert.deepEqual(drafts.get(101)?.model, { provider: "faux", modelId: "faux-222" });
+  assert.equal(drafts.get(101)?.thinkingLevel, "high");
+  assert.deepEqual(drafts.get(102)?.model, { provider: "faux", modelId: "faux-222" }, "带人格后缀的会话键按所在群解析");
+  assert.equal(drafts.get(102)?.thinkingLevel, "high");
+  assert.deepEqual(drafts.get(103)?.model, { provider: "faux", modelId: "faux-global" });
+  assert.equal(drafts.get(103)?.thinkingLevel, "low", "未覆盖的会话：model 与 thinkingLevel 都回落全局");
+});

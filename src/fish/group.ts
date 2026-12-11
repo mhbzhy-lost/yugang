@@ -13,7 +13,7 @@ import { renderTemplate } from "../prompt/index.ts";
 import { memoryKeyOf } from "../memory/scope.ts";
 import type { FishBase } from "./base.ts";
 import { GroupProfileEntry } from "./docs.ts";
-import { AGENT_MAX_TURNS, DEFAULT_PERSONA, type GroupProfile } from "./types.ts";
+import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel, type GroupProfile } from "./types.ts";
 
 export interface GroupParts {
   group(groupKey: string, profile?: GroupProfile, persona?: string): Promise<Conversation>;
@@ -66,9 +66,9 @@ export function installGroup(
             ownership: { kind: "ownerless" },
             // 默认人格不传 extensions：跟 host 钉住的默认选择，存量会话行为不变
             agent: {
-              model: options.model,
+              // 该会话生效的主模型 / 思考档位（models.byGroup；未覆盖逐字段回落全局）
+              ...resolveChatModel(options, groupKey),
               maxTurns: AGENT_MAX_TURNS,
-              ...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
               cwd,
               ...(extension ? { extensions: [extension] } : {}),
             },
