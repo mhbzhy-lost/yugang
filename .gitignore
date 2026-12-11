@@ -31,3 +31,6 @@ fish.config.json
 
 # 本地模型训练与实验脚本不入库
 /scripts/regional-training/
+
+# Python 字节码缓存（scripts/comfy-tuner 的单测会 import 同目录模块而产生）
+__pycache__/

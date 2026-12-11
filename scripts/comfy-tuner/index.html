@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0d12">
+<meta name="referrer" content="no-referrer">
+<title>ComfyUI 调参台</title>
+<style>
+:root {
+  --bg: #0b0d12;
+  --bg-elev: #12151d;
+  --panel: #151923;
+  --panel-2: #1b2130;
+  --panel-3: #232a3b;
+  --border: #272e3d;
+  --border-strong: #35405a;
+  --text: #e7eaf0;
+  --muted: #8f98a8;
+  --dim: #5f6777;
+  --accent: #7aa2f7;
+  --accent-2: #9b8cff;
+  --ok: #4fd18b;
+  --warn: #e0af68;
+  --err: #f7768e;
+  --radius: 14px;
+  --radius-sm: 10px;
+  --shadow: 0 10px 30px rgba(0, 0, 0, .4);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --actionbar-h: 78px;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+  touch-action: manipulation;
+  padding-bottom: calc(var(--actionbar-h) + env(safe-area-inset-bottom));
+}
+body.no-scroll { overflow: hidden; }
+.hidden { display: none !important; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.error { color: var(--err); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .55; }
+a { color: var(--accent); }
+h1, h2, h3 { margin: 0; font-weight: 600; }
+h2 { font-size: 13px; letter-spacing: .06em; color: var(--muted); text-transform: uppercase; font-weight: 600; }
+pre { margin: 8px 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; color: var(--accent); }
+
+/* ---- 布局 ---- */
+.view { min-height: 100vh; }
+.login-wrap { display: grid; place-items: center; padding: 24px; }
+form.login-card { width: min(420px, 100%); display: grid; gap: 12px; padding: 28px 24px; }
+form.login-card h1 { font-size: 22px; letter-spacing: -.01em; }
+form.login-card .brand { font-size: 28px; line-height: 1; }
+.notice { display: grid; gap: 8px; padding: 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-elev); }
+.notice p { margin: 0; }
+.notice strong { color: var(--warn); }
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 14px; padding-top: calc(10px + env(safe-area-inset-top));
+  background: rgba(11, 13, 18, .82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
+}
+.topbar .brand { font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
+.topbar .status { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); box-shadow: 0 0 0 3px rgba(255,255,255,.04); flex: none; transition: background .3s; }
+.dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(79,209,139,.18); }
+.dot.bad { background: var(--err); box-shadow: 0 0 0 3px rgba(247,118,142,.18); }
+.topbar-actions { display: flex; gap: 8px; }
+.app { display: grid; gap: 12px; padding: 12px 12px 24px; max-width: 1480px; margin: 0 auto; }
+.col { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; box-shadow: 0 1px 0 rgba(255,255,255,.03) inset; }
+.card > h2 { margin-bottom: 10px; }
+.field { display: grid; gap: 6px; margin-top: 12px; }
+.field:first-of-type { margin-top: 0; }
+.label-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+.label-row h2 { margin: 0; }
+.label-row label { color: var(--muted); font-size: 13px; }
+label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+.hint { color: var(--dim); font-size: 12px; }
+.output, output { font: 500 13px var(--mono); color: var(--accent); font-variant-numeric: tabular-nums; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.grid-3 { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: end; }
+.row-flex { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row-flex > .input { flex: 1 1 120px; min-width: 0; }
+
+/* ---- 控件 ---- */
+.input, select, textarea {
+  width: 100%; min-height: 42px; padding: 9px 12px;
+  background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font-size: 16px; outline: none; transition: border-color .15s, background .15s;
+}
+.input:focus, select:focus, textarea:focus { border-color: var(--accent); background: var(--panel-3); }
+.input:disabled { opacity: .5; }
+select { appearance: none; -webkit-appearance: none; padding-right: 36px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 20px) 18px, calc(100% - 14px) 18px; background-size: 6px 6px; background-repeat: no-repeat; }
+select optgroup { color: var(--muted); font-style: normal; font-weight: 600; }
+select option { color: var(--text); background: var(--panel-2); }
+textarea { resize: vertical; line-height: 1.5; overflow: hidden; }
+.mono { font-family: var(--mono); font-size: 14px; }
+input[type="range"] { width: 100%; height: 32px; margin: 0; accent-color: var(--accent); background: transparent; }
+input[type="number"] { font-variant-numeric: tabular-nums; }
+input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
+.slider-row { display: grid; grid-template-columns: 1fr 92px; gap: 10px; align-items: center; }
+.slider-row .input { text-align: center; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip {
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+  border-radius: 999px; padding: 7px 13px; min-height: 36px; font-size: 14px; line-height: 1.2;
+  transition: border-color .15s, background .15s, color .15s; white-space: nowrap;
+}
+.chip:hover { border-color: var(--border-strong); }
+.chip.active { border-color: var(--accent); color: var(--accent); background: rgba(122, 162, 247, .12); }
+.chip.sm { padding: 5px 10px; min-height: 30px; font-size: 13px; }
+.mini-btn { border: 1px solid var(--border); background: transparent; color: var(--muted); border-radius: 8px; padding: 4px 10px; font-size: 13px; min-height: 30px; }
+.mini-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.icon-btn { border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: 10px; padding: 8px 12px; min-height: 38px; font-size: 14px; }
+.icon-btn:hover { border-color: var(--border-strong); }
+.icon-btn.swap { font-size: 20px; padding: 0 16px; }
+.btn { border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: 12px; padding: 10px 14px; min-height: 42px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.btn:hover { border-color: var(--border-strong); }
+.btn.danger { color: var(--err); border-color: rgba(247,118,142,.4); }
+.btn-primary {
+  flex: 1; min-height: 50px; border: 0; border-radius: 14px; padding: 0 20px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #0b0d12;
+  font-weight: 800; font-size: 16px; letter-spacing: .02em;
+  box-shadow: 0 8px 24px rgba(122, 162, 247, .25);
+}
+.btn-primary:active:not(:disabled) { transform: translateY(1px); }
+.toggle { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: center; margin-top: 12px; color: var(--text); font-size: 15px; }
+.toggle input { width: 20px; height: 20px; accent-color: var(--accent); margin: 0; }
+.toggle small { display: block; color: var(--dim); font-size: 12px; }
+.toggle span { line-height: 1.3; }
+
+/* ---- 底部操作栏 ---- */
+.actionbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(to top, rgba(11,13,18,.98) 60%, rgba(11,13,18,0));
+  pointer-events: none;
+}
+.actionbar > * { pointer-events: auto; }
+.actionbar-inner { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 1480px; margin: 0 auto; }
+.action-status { flex: 0 1 auto; min-width: 120px; color: var(--muted); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---- 预览区 ---- */
+.preview-card { padding: 0; overflow: hidden; }
+.preview-stage { position: relative; background: radial-gradient(120% 80% at 50% 0%, #1a2030 0%, #0e1117 70%); min-height: 260px; display: grid; place-items: center; }
+.preview-stage img { display: block; max-width: 100%; max-height: 82vh; width: auto; height: auto; object-fit: contain; cursor: zoom-in; transition: opacity .3s; }
+.preview-stage img.dimmed { opacity: .38; }
+.placeholder { color: var(--dim); text-align: center; font-size: 15px; padding: 40px 20px; }
+.placeholder small { display: block; color: var(--dim); margin-top: 6px; font-size: 13px; }
+.progress { position: absolute; left: 12px; right: 12px; bottom: 12px; display: grid; gap: 8px; padding: 12px; background: rgba(11,13,18,.78); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--border); border-radius: 12px; }
+.progress-text { font: 500 14px var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
+.progress-bar { height: 8px; border-radius: 999px; background: var(--panel-3); overflow: hidden; }
+.progress-fill { height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .4s ease; }
+.progress-fill.indeterminate { width: 35% !important; animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+.progress .btn { justify-self: start; min-height: 36px; padding: 6px 12px; font-size: 13px; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 14px 4px; }
+.badge { font: 500 12px var(--mono); color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; font-variant-numeric: tabular-nums; }
+.badge:first-child { color: var(--accent); }
+#job-error { margin: 8px 14px 14px; padding: 10px 12px; background: rgba(247,118,142,.08); border: 1px solid rgba(247,118,142,.3); border-radius: 10px; font-size: 13px; word-break: break-word; }
+
+/* ---- 历史画廊 ---- */
+.gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.thumb { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: grid; grid-template-rows: 1fr auto auto; }
+.thumb-img { aspect-ratio: 3 / 4; background: var(--panel-3); display: grid; place-items: center; overflow: hidden; }
+.thumb-img img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
+.thumb-blank { color: var(--dim); font-size: 13px; }
+.thumb-meta { padding: 6px 8px 0; font: 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thumb-actions { display: flex; gap: 4px; padding: 6px 6px 8px; }
+.thumb-actions button { flex: 1; border: 1px solid var(--border); background: var(--panel); color: var(--muted); border-radius: 7px; padding: 6px 0; font-size: 12px; min-height: 32px; white-space: nowrap; }
+.thumb-actions button:hover { color: var(--text); border-color: var(--border-strong); }
+.thumb-actions button.del { flex: 0 0 auto; padding: 6px 8px; }
+
+/* ---- 预设 ---- */
+.preset-list { display: grid; gap: 8px; margin-top: 10px; }
+.preset { display: flex; gap: 8px; align-items: stretch; }
+.preset-btn { flex: 1; display: grid; gap: 2px; text-align: left; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: 10px; padding: 8px 12px; min-height: 44px; }
+.preset-btn small { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.preset-btn:hover { border-color: var(--accent); }
+.preset .mini-btn { flex: 0 0 auto; }
+
+/* ---- 灯箱 ---- */
+.lightbox { position: fixed; inset: 0; z-index: 60; background: rgba(5, 6, 9, .95); display: grid; grid-template-rows: auto 1fr auto; animation: fade .18s ease; }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+.lightbox-top, .lightbox-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; }
+.lightbox-top { padding-top: calc(10px + env(safe-area-inset-top)); }
+.lightbox-actions { padding-bottom: calc(12px + env(safe-area-inset-bottom)); justify-content: center; }
+.lightbox-actions .btn { min-width: 160px; }
+#lightbox-title { font: 500 13px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.lightbox-body { min-height: 0; display: grid; place-items: center; padding: 8px; }
+.lightbox-body img { max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: var(--shadow); border-radius: 6px; }
+
+/* ---- Toast ---- */
+.toast { position: fixed; left: 50%; bottom: calc(var(--actionbar-h) + 16px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 70; max-width: min(92vw, 560px); padding: 10px 16px; border-radius: 12px; background: var(--panel-3); border: 1px solid var(--border-strong); color: var(--text); font-size: 14px; box-shadow: var(--shadow); animation: fade .18s ease; }
+.toast-error { border-color: rgba(247,118,142,.5); color: #ffd5dc; }
+.toast-info { border-color: rgba(122,162,247,.5); }
+
+/* ---- 响应式 ---- */
+@media (min-width: 1024px) {
+  .app { grid-template-columns: minmax(380px, 460px) minmax(0, 1fr); align-items: start; }
+  .col-preview { position: sticky; top: 64px; }
+  .gallery { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  body { padding-bottom: calc(var(--actionbar-h) + 8px); }
+}
+@media (max-width: 360px) {
+  .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+
+<!-- ================= 登录 ================= -->
+<div id="view-login" class="view login-wrap hidden">
+  <form id="login-form" class="card login-card" autocomplete="off" novalidate>
+    <div class="brand" aria-hidden="true">🎛️</div>
+    <h1>ComfyUI 调参台</h1>
+    <p class="muted small" style="margin:0">输入访问口令进入</p>
+    <input id="login-password" class="input" type="password" inputmode="text" autocomplete="current-password" placeholder="访问口令" aria-label="访问口令" required>
+    <button class="btn-primary" type="submit" id="login-btn">登录</button>
+    <p id="login-error" class="error small hidden" aria-live="assertive"></p>
+    <div id="login-setup" class="notice hidden">
+      <strong>尚未配置登录口令</strong>
+      <p class="muted small">在服务器上以服务用户执行一次以下命令设置口令（交互输入，不回显；也可用管道传入）：</p>
+      <pre>sudo -u comfy-tuner python3 /opt/comfy-tuner/set_password.py</pre>
+      <p class="muted small">写入 <code>/etc/comfy-tuner/auth.json</code> 后服务会自动热加载，无需重启。</p>
+      <button type="button" class="chip" id="login-recheck">重新检测</button>
+    </div>
+  </form>
+</div>
+
+<!-- ================= 主界面 ================= -->
+<div id="view-app" class="view hidden">
+  <header class="topbar">
+    <div class="brand">🎛️ 调参台</div>
+    <div class="status"><span id="conn-dot" class="dot"></span><span id="conn-text">连接中…</span></div>
+    <div class="topbar-actions">
+      <button id="btn-refresh" class="icon-btn" type="button" title="刷新模型列表">⟳ 刷新</button>
+      <button id="btn-logout" class="icon-btn" type="button" title="退出登录">退出</button>
+    </div>
+  </header>
+
+  <main class="app">
+    <!-- 左栏：参数 -->
+    <section class="col col-params">
+      <section class="card" id="card-model">
+        <h2>模型</h2>
+        <select id="unet" class="input" aria-label="底模"></select>
+        <label class="toggle"><input type="checkbox" id="sage"><span>PatchSageAttention 加速<small>切换到 SageAttention INT8，约 19% 提速；需要节点与依赖已安装</small></span></label>
+      </section>
+
+      <section class="card" id="card-prompt">
+        <h2>提示词</h2>
+        <div class="label-row"><label for="positive">正向 Prompt</label><div class="chips" id="pos-presets"></div><button type="button" class="mini-btn" data-clear="positive">清空</button></div>
+        <textarea id="positive" class="mono" rows="4" placeholder="1girl, solo, long hair, looking at viewer, ..." spellcheck="false"></textarea>
+        <div class="label-row" style="margin-top:12px"><label for="negative">负向 Prompt</label><div class="chips" id="neg-presets"></div><button type="button" class="mini-btn" data-clear="negative">清空</button></div>
+        <textarea id="negative" class="mono" rows="3" placeholder="low quality, worst quality, ..." spellcheck="false"></textarea>
+      </section>
+
+      <section class="card" id="card-core">
+        <h2>核心参数</h2>
+        <div class="grid-2">
+          <label>采样器<select id="sampler" class="input" aria-label="采样器"></select></label>
+          <label>调度器<select id="scheduler" class="input" aria-label="调度器"></select></label>
+        </div>
+        <div class="field">
+          <div class="label-row"><label for="steps">Steps</label><output id="steps-out">35</output></div>
+          <div class="slider-row"><input type="range" id="steps-range" min="1" max="80" step="1" value="35"><input type="number" id="steps" class="input" min="1" max="80" step="1" value="35"></div>
+        </div>
+        <div class="field">
+          <div class="label-row"><label for="cfg">CFG</label><output id="cfg-out">4</output></div>
+          <div class="slider-row"><input type="range" id="cfg-range" min="1" max="15" step="0.1" value="4"><input type="number" id="cfg" class="input" min="1" max="15" step="0.1" value="4"></div>
+        </div>
+        <div class="field">
+          <div class="label-row"><label for="shift">Shift</label><span class="hint">留空 = 底模原生</span></div>
+          <div class="row-flex">
+            <input type="number" id="shift" class="input mono" min="0.5" max="12" step="0.1" placeholder="原生" inputmode="decimal">
+            <div class="chips">
+              <button type="button" class="chip sm" data-shift="">原生</button>
+              <button type="button" class="chip sm" data-shift="2.5">2.5</button>
+              <button type="button" class="chip sm" data-shift="3.0">3.0</button>
+              <button type="button" class="chip sm" data-shift="3.5">3.5</button>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <div class="label-row"><label for="seed">Seed</label><span class="hint">-1 = 每次随机</span></div>
+          <div class="row-flex">
+            <input type="number" id="seed" class="input mono" min="-1" max="4294967295" step="1" value="-1" inputmode="numeric">
+            <div class="chips">
+              <button type="button" class="chip sm" id="btn-seed-random" title="设为 -1">🎲 随机</button>
+              <button type="button" class="chip sm" id="btn-seed-last" title="复用上一张图的 Seed">🔒 用上次 Seed</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="card-size">
+        <h2>基础分辨率</h2>
+        <div class="chips" id="aspect-chips">
+          <button type="button" class="chip" data-w="1056" data-h="1408">3:4 1056×1408</button>
+          <button type="button" class="chip" data-w="912" data-h="1216">3:4 912×1216</button>
+          <button type="button" class="chip" data-w="896" data-h="1600">9:16 896×1600</button>
+          <button type="button" class="chip" data-w="720" data-h="1280">9:16 720×1280</button>
+          <button type="button" class="chip" data-w="992" data-h="1488">2:3 992×1488</button>
+          <button type="button" class="chip" data-w="1216" data-h="1216">1:1 1216×1216</button>
+        </div>
+        <div class="grid-3" style="margin-top:12px">
+          <label>宽<input type="number" id="width" class="input mono" min="256" max="2560" step="8" value="1056" inputmode="numeric"></label>
+          <button type="button" class="icon-btn swap" id="btn-swap" title="宽高互换" aria-label="宽高互换">⇄</button>
+          <label>高<input type="number" id="height" class="input mono" min="256" max="2560" step="8" value="1408" inputmode="numeric"></label>
+        </div>
+        <p class="hint" style="margin:8px 0 0">范围 256–2560，自动向下对齐到 8 的倍数</p>
+      </section>
+
+      <section class="card" id="card-upscale">
+        <h2>放大器与二次采样</h2>
+        <select id="upscaler" class="input" aria-label="放大器"></select>
+        <div id="upscale-panel" class="hidden">
+          <div class="field">
+            <div class="label-row"><label>倍率</label><output id="upscale-factor-out">1.2×</output></div>
+            <div class="chips">
+              <button type="button" class="chip sm" data-uf="1.2">1.2×</button>
+              <button type="button" class="chip sm" data-uf="1.35">1.35×</button>
+              <button type="button" class="chip sm" data-uf="1.5">1.5×</button>
+            </div>
+            <div class="slider-row"><input type="range" id="upscale-factor-range" min="1" max="2.5" step="0.05" value="1.2"><input type="number" id="upscale-factor" class="input" min="1" max="2.5" step="0.05" value="1.2"></div>
+          </div>
+          <div class="field">
+            <div class="label-row"><label for="upscale-steps">二阶段步数</label><output id="upscale-steps-out">24</output></div>
+            <div class="slider-row"><input type="range" id="upscale-steps-range" min="4" max="60" step="1" value="24"><input type="number" id="upscale-steps" class="input" min="4" max="60" step="1" value="24"></div>
+          </div>
+          <div class="field">
+            <div class="label-row"><label for="upscale-denoise">二阶段 Denoise</label><output id="upscale-denoise-out">0.38</output></div>
+            <div class="slider-row"><input type="range" id="upscale-denoise-range" min="0.05" max="0.70" step="0.01" value="0.38"><input type="number" id="upscale-denoise" class="input" min="0.05" max="0.70" step="0.01" value="0.38"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="card-presets">
+        <h2>本地预设</h2>
+        <div class="row-flex">
+          <input id="preset-name" class="input" placeholder="预设名称，如「日系竖图 1.2x」" maxlength="40" aria-label="预设名称">
+          <button type="button" class="btn" id="btn-preset-save">保存当前为预设</button>
+        </div>
+        <div id="preset-list" class="preset-list"></div>
+        <p class="hint" style="margin:10px 0 0">当前正在编辑的参数会自动保存在本机浏览器，刷新页面不丢；预设仅存于本机。</p>
+      </section>
+    </section>
+
+    <!-- 右栏：预览与历史 -->
+    <section class="col col-preview">
+      <section class="card preview-card" id="card-preview">
+        <div class="preview-stage" id="preview-stage">
+          <div class="placeholder" id="preview-placeholder">还没有生成结果<small>调好参数后点底部「开始生成」</small></div>
+        </div>
+        <div class="progress hidden" id="progress">
+          <div class="progress-text" id="progress-text">排队中…</div>
+          <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+          <button type="button" class="btn danger" id="btn-stop">⏹ 停止</button>
+        </div>
+        <div class="badges" id="badges"></div>
+        <p class="error hidden" id="job-error" aria-live="assertive"></p>
+      </section>
+
+      <section class="card" id="card-history">
+        <div class="label-row"><h2>历史画廊</h2><button type="button" class="mini-btn" id="btn-history-refresh" title="刷新历史">⟳</button></div>
+        <div class="gallery" id="gallery"></div>
+        <p class="muted small hidden" id="history-empty" style="margin:8px 0 0">暂无历史记录</p>
+      </section>
+    </section>
+  </main>
+
+  <div class="actionbar">
+    <div class="actionbar-inner">
+      <button type="button" class="btn-primary" id="btn-generate">▶ 开始生成</button>
+      <div class="action-status" id="action-status" aria-live="polite">就绪 · Ctrl/⌘ + Enter 快捷键</div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 灯箱 ================= -->
+<div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="看图">
+  <div class="lightbox-top"><div id="lightbox-title"></div><button type="button" class="icon-btn" id="lightbox-close">✕ 关闭</button></div>
+  <div class="lightbox-body" id="lightbox-body"><img id="lightbox-img" alt="生成结果"></div>
+  <div class="lightbox-actions">
+    <a id="lightbox-download" class="btn" download>⤓ 下载原图</a>
+    <button type="button" class="btn" id="lightbox-seed">🔒 锁定此 Seed</button>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const K = { draft: 'comfy_tuner_draft', presets: 'comfy_tuner_presets', lastSeed: 'comfy_tuner_last_seed' };
+  const TERMINAL = ['done', 'failed', 'interrupted'];
+  const DEFAULTS = {
+    unet_name: 'oneObsessionAnima_v30.safetensors', positive: '', negative: '',
+    sampler_name: 'er_sde', scheduler: 'beta', steps: 35, cfg: 4, shift: '',
+    width: 1056, height: 1408, seed: -1, sage_attention: false,
+    upscaler: 'none', upscale_factor: 1.2, upscale_steps: 24, upscale_denoise: 0.38,
+  };
+  const NEG_PRESETS = [
+    { name: '日系通用负向', text: 'lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry' },
+    { name: 'Anima 基线负向', text: 'low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin' },
+  ];
+  const POS_PRESETS = [
+    { name: '＋质量词', text: 'masterpiece, best quality, amazing quality, absurdres, highres' },
+  ];
+  const SLIDERS = [
+    ['steps', 'steps-range', 'steps-out', ''],
+    ['cfg', 'cfg-range', 'cfg-out', ''],
+    ['upscale-factor', 'upscale-factor-range', 'upscale-factor-out', '×'],
+    ['upscale-steps', 'upscale-steps-range', 'upscale-steps-out', ''],
+    ['upscale-denoise', 'upscale-denoise-range', 'upscale-denoise-out', ''],
+  ];
+
+  const state = {
+    params: null, options: null, job: null, lastDone: null, history: [],
+    pollTimer: null, statusTimer: null, busy: false, lightbox: null, lastSeed: null, shownDoneId: null,
+  };
+
+  // ---------------------------------------------------------------- 工具
+  function esc(text) {
+    return String(text).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+  function numValue(sel, fallback) {
+    const raw = $(sel).value;
+    if (raw === '' || raw == null) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  function fmtTime(s) {
+    if (s == null) return '-';
+    const total = Math.round(Number(s) || 0);
+    return total < 60 ? `${total}s` : `${Math.floor(total / 60)}m${total % 60}s`;
+  }
+  function shortModel(name) {
+    if (!name) return '';
+    let base = String(name).replace(/\.(safetensors|ckpt|pt|pth|gguf)$/i, '');
+    if (base.length > 26) base = `${base.slice(0, 15)}…${base.slice(-9)}`;
+    return base;
+  }
+  function isTerminal(job) { return TERMINAL.includes(job.status); }
+  function imageUrl(job, download) {
+    const base = job.image_url || '';
+    return download ? `${base}?download=1` : `${base}?v=${encodeURIComponent(job.finished_at || '')}`;
+  }
+  function storeGet(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
+  function storeSet(key, value) { try { localStorage.setItem(key, value); } catch (_) { /* 隐私模式下忽略 */ } }
+
+  let toastTimer = null;
+  function toast(message, kind = 'info') {
+    const node = $('#toast');
+    node.textContent = message;
+    node.className = `toast toast-${kind}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => node.classList.add('hidden'), kind === 'error' ? 5200 : 2600);
+  }
+  function setActionStatus(text) { $('#action-status').textContent = text; }
+  function setConn(ok, text) {
+    $('#conn-dot').className = `dot ${ok ? 'ok' : 'bad'}`;
+    $('#conn-text').textContent = text;
+  }
+  function queueText(q) { return `ComfyUI 已连接 · 队列 ${q.running} 运行 / ${q.pending} 等待`; }
+
+  // ---------------------------------------------------------------- API
+  async function api(path, opts = {}) {
+    const init = { method: opts.method || 'GET', headers: Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {}) };
+    if (init.method !== 'GET') init.body = opts.body || '{}';
+    let res;
+    try { res = await fetch(path, init); } catch (_) { throw Object.assign(new Error('网络错误，无法连接服务'), { status: 0 }); }
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) { data = null; }
+    if (!res.ok) {
+      const err = new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`);
+      err.status = res.status; err.code = data && data.error; err.data = data;
+      if (res.status === 401 && path !== '/api/login' && path !== '/api/me') { stopPolling(); releaseBusy(); showLogin(true); }
+      throw err;
+    }
+    return data;
+  }
+
+  // ---------------------------------------------------------------- 参数读写
+  function collectParams() {
+    const shiftText = $('#shift').value.trim();
+    return {
+      unet_name: $('#unet').value || DEFAULTS.unet_name,
+      positive: $('#positive').value,
+      negative: $('#negative').value,
+      sampler_name: $('#sampler').value || DEFAULTS.sampler_name,
+      scheduler: $('#scheduler').value || DEFAULTS.scheduler,
+      steps: numValue('#steps', DEFAULTS.steps),
+      cfg: numValue('#cfg', DEFAULTS.cfg),
+      shift: shiftText === '' ? null : Number(shiftText),
+      width: numValue('#width', DEFAULTS.width),
+      height: numValue('#height', DEFAULTS.height),
+      seed: numValue('#seed', -1),
+      sage_attention: $('#sage').checked,
+      upscaler: $('#upscaler').value || 'none',
+      upscale_factor: numValue('#upscale-factor', DEFAULTS.upscale_factor),
+      upscale_steps: numValue('#upscale-steps', DEFAULTS.upscale_steps),
+      upscale_denoise: numValue('#upscale-denoise', DEFAULTS.upscale_denoise),
+    };
+  }
+  function applyParams(p) {
+    if (!p || typeof p !== 'object') return;
+    state.params = Object.assign({}, DEFAULTS, p);
+    const set = (id, v) => { const node = $('#' + id); if (node) node.value = v; };
+    set('positive', state.params.positive);
+    set('negative', state.params.negative);
+    set('steps', state.params.steps);
+    set('cfg', state.params.cfg);
+    set('shift', state.params.shift == null ? '' : state.params.shift);
+    set('width', state.params.width);
+    set('height', state.params.height);
+    set('seed', state.params.seed == null ? -1 : state.params.seed);
+    $('#sage').checked = !!state.params.sage_attention;
+    set('upscale-factor', state.params.upscale_factor);
+    set('upscale-steps', state.params.upscale_steps);
+    set('upscale-denoise', state.params.upscale_denoise);
+    fillSelectsFromState();
+    syncAll();
+  }
+  function fillSelectsFromState() {
+    const o = state.options;
+    fillSelect($('#unet'), o ? o.unet_names : [state.params.unet_name], 'unet_name', labelModel);
+    fillSelect($('#sampler'), o ? o.samplers : [state.params.sampler_name], 'sampler_name');
+    fillSelect($('#scheduler'), o ? o.schedulers : [state.params.scheduler], 'scheduler');
+    fillSelect($('#upscaler'), o ? ['none', 'lanczos'].concat(o.upscalers) : ['none', 'lanczos'], 'upscaler', labelUpscaler);
+  }
+  function fillSelect(sel, values, key, decorate) {
+    const wanted = state.params && state.params[key] != null ? String(state.params[key]) : (sel.value || '');
+    const list = values.map(String);
+    if (wanted && !list.includes(wanted)) list.unshift(wanted);
+    sel.innerHTML = '';
+    const groups = new Map();
+    for (const value of list) {
+      let label = value; let group = null;
+      if (decorate) [label, group] = decorate(value);
+      let parent = sel;
+      if (group) {
+        if (!groups.has(group)) { const optgroup = document.createElement('optgroup'); optgroup.label = group; groups.set(group, optgroup); sel.appendChild(optgroup); }
+        parent = groups.get(group);
+      }
+      const option = document.createElement('option');
+      option.value = value; option.textContent = label;
+      parent.appendChild(option);
+    }
+    if (wanted) sel.value = wanted;
+  }
+  function labelModel(v) {
+    const lower = v.toLowerCase();
+    if (/anima/.test(lower)) return [v, '常用 Anima'];
+    if (/krea2|qwen_image/.test(lower)) return [v, 'Krea2 / Qwen'];
+    return [v, '其他模型'];
+  }
+  function labelUpscaler(v) {
+    if (v === 'none') return ['关闭（单阶段直出）', null];
+    if (v === 'lanczos') return ['纯 Lanczos', null];
+    return [v, 'ComfyUI 已装超分器'];
+  }
+  function saveDraft() { if (state.params) storeSet(K.draft, JSON.stringify(collectParams())); }
+  function loadDraft() {
+    try { const raw = storeGet(K.draft); const p = raw ? JSON.parse(raw) : null; return p && typeof p === 'object' ? p : null; } catch (_) { return null; }
+  }
+  function changed() { state.params = collectParams(); syncAll(); saveDraft(); }
+
+  // ---------------------------------------------------------------- 同步控件
+  function syncPair(numId, rangeId, outId, suffix) {
+    const n = $('#' + numId); const r = $('#' + rangeId); const o = outId ? $('#' + outId) : null;
+    if (n.value === '' || !Number.isFinite(Number(n.value))) return;
+    r.value = n.value;
+    if (o) o.textContent = n.value + suffix;
+  }
+  function syncAll() {
+    for (const [n, r, o, s] of SLIDERS) syncPair(n, r, o, s);
+    const w = $('#width').value; const h = $('#height').value;
+    $$('#aspect-chips .chip').forEach((c) => c.classList.toggle('active', c.dataset.w === w && c.dataset.h === h));
+    const shift = $('#shift').value.trim();
+    $$('[data-shift]').forEach((c) => c.classList.toggle('active', c.dataset.shift === shift));
+    const uf = $('#upscale-factor').value;
+    $$('[data-uf]').forEach((c) => c.classList.toggle('active', Number(c.dataset.uf) === Number(uf)));
+    $('#upscale-panel').classList.toggle('hidden', $('#upscaler').value === 'none');
+    autoGrow($('#positive')); autoGrow($('#negative'));
+  }
+  function autoGrow(ta) { ta.style.height = 'auto'; ta.style.height = `${Math.max(ta.scrollHeight, 96)}px`; }
+  function bindPair(numId, rangeId) {
+    const n = $('#' + numId); const r = $('#' + rangeId);
+    r.addEventListener('input', () => { n.value = r.value; changed(); });
+    n.addEventListener('input', () => { if (n.value !== '' && Number.isFinite(Number(n.value))) r.value = n.value; changed(); });
+  }
+
+  // ---------------------------------------------------------------- 状态栏 / 模型列表
+  async function loadStatus() {
+    try { const s = await api('/api/status'); setConn(true, queueText(s.queue)); }
+    catch (e) { if (e.status === 401 || e.status === 503) return; setConn(false, 'ComfyUI 不可达 · 请检查隧道 / ComfyUI'); }
+  }
+  async function loadOptions() {
+    $('#btn-refresh').disabled = true;
+    try {
+      const o = await api('/api/options');
+      state.options = o;
+      fillSelectsFromState();
+      setConn(true, queueText(o.queue));
+    } catch (e) {
+      if (e.status === 401 || e.status === 503) return;
+      setConn(false, 'ComfyUI 不可达 · 请检查隧道 / ComfyUI');
+      if (!state.options) { state.options = { unet_names: [state.params.unet_name], samplers: [state.params.sampler_name], schedulers: [state.params.scheduler], upscalers: [] }; }
+      fillSelectsFromState();
+      toast(`模型列表拉取失败：${e.message}`, 'error');
+    } finally { $('#btn-refresh').disabled = false; syncAll(); }
+  }
+
+  // ---------------------------------------------------------------- 生成与进度
+  function releaseBusy() { state.busy = false; $('#btn-generate').disabled = false; }
+
+  async function generate() {
+    if (state.busy) return;
+    const params = collectParams();
+    state.params = params; saveDraft();
+    state.busy = true; $('#btn-generate').disabled = true;
+    $('#job-error').classList.add('hidden');
+    setActionStatus('提交中…');
+    try {
+      const res = await api('/api/generate', { method: 'POST', body: JSON.stringify(params) });
+      setActionStatus('已加入队列…');
+      startPolling(res.job.id);
+    } catch (e) {
+      toast(`提交失败：${e.message}`, 'error');
+      setActionStatus('提交失败');
+      releaseBusy();
+    }
+  }
+  function stopPolling() { if (state.pollTimer) { clearTimeout(state.pollTimer); state.pollTimer = null; } }
+  function startPolling(id) {
+    stopPolling();
+    const tick = async () => {
+      let job;
+      try { job = await api(`/api/jobs/${id}`); }
+      catch (e) {
+        if (e.status === 401 || e.status === 503 || e.status === 404) { releaseBusy(); setActionStatus('已停止'); return; }
+        setActionStatus(`查询失败：${e.message}`);
+        state.pollTimer = setTimeout(tick, 2000);
+        return;
+      }
+      renderJob(job);
+      if (isTerminal(job)) { onFinished(job); return; }
+      state.pollTimer = setTimeout(tick, 1000);
+    };
+    tick();
+  }
+  function onFinished(job) {
+    releaseBusy();
+    state.lastSeed = job.seed;
+    storeSet(K.lastSeed, String(job.seed));
+    if (job.status === 'done') { state.lastDone = job; setActionStatus(`完成 · ${fmtTime(job.elapsed_s)}`); }
+    else setActionStatus(job.status === 'interrupted' ? '已中断' : '失败');
+    loadHistory(); loadStatus();
+  }
+
+  function showImageInStage(job, dimmed) {
+    const stage = $('#preview-stage');
+    let img = stage.querySelector('img');
+    if (!img || img.dataset.job !== job.id) {
+      stage.innerHTML = '';
+      img = document.createElement('img');
+      img.dataset.job = job.id; img.alt = '生成结果'; img.decoding = 'async';
+      img.addEventListener('click', () => openLightbox(job));
+      stage.appendChild(img);
+      img.src = imageUrl(job, false);
+    }
+    img.classList.toggle('dimmed', !!dimmed);
+  }
+  function showPlaceholderInStage(title, subtitle) {
+    const stage = $('#preview-stage');
+    stage.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'placeholder';
+    box.appendChild(document.createTextNode(title));
+    if (subtitle) { const small = document.createElement('small'); small.textContent = subtitle; box.appendChild(small); }
+    stage.appendChild(box);
+  }
+  function renderBadges(job) {
+    const p = job.params || {}; const items = [];
+    if (job.status === 'done') { items.push(`${fmtTime(job.elapsed_s)}`, `${job.width}×${job.height}`, `seed ${job.seed}`); }
+    items.push(shortModel(p.unet_name), `${p.sampler_name} · ${p.scheduler}`, `${p.steps} steps · cfg ${p.cfg}`);
+    items.push(p.shift == null ? 'shift 原生' : `shift ${p.shift}`);
+    if (p.upscaler && p.upscaler !== 'none') items.push(p.upscaler === 'lanczos' ? `Lanczos ${p.upscale_factor}×` : `${shortModel(p.upscaler)} ${p.upscale_factor}×`);
+    if (p.sage_attention) items.push('Sage');
+    $('#badges').innerHTML = items.map((t) => `<span class="badge">${esc(t)}</span>`).join('');
+  }
+  function renderJob(job) {
+    state.job = job;
+    const terminal = isTerminal(job);
+    $('#progress').classList.toggle('hidden', terminal);
+    $('#job-error').classList.add('hidden');
+    if (job.status === 'done') { showImageInStage(job, false); renderBadges(job); return; }
+    if (terminal) {
+      if (!state.lastDone) showPlaceholderInStage(job.status === 'interrupted' ? '已中断' : '生成失败', job.error || '');
+      else showImageInStage(state.lastDone, false);
+      renderBadges(job);
+      const err = $('#job-error');
+      err.textContent = job.error || (job.status === 'interrupted' ? '已被中断' : '生成失败');
+      err.classList.remove('hidden');
+      return;
+    }
+    if (state.lastDone) showImageInStage(state.lastDone, true);
+    else showPlaceholderInStage(job.stage || '准备中', '生成中…');
+    const pct = job.max_step > 0 ? Math.min(100, Math.round(job.step / job.max_step * 100)) : 0;
+    const fill = $('#progress-fill');
+    fill.style.width = `${pct}%`;
+    fill.classList.toggle('indeterminate', !(job.max_step > 0));
+    $('#progress-text').textContent = job.max_step > 0
+      ? `${job.stage} ${job.step}/${job.max_step} · ${fmtTime(job.elapsed_s)}`
+      : `${job.stage} · ${fmtTime(job.elapsed_s)}`;
+    setActionStatus(job.max_step > 0 ? `${job.stage} ${job.step}/${job.max_step}` : (job.stage || '生成中'));
+    renderBadges(job);
+  }
+
+  // ---------------------------------------------------------------- 历史
+  async function loadHistory() {
+    try { const res = await api('/api/history'); state.history = res.jobs || []; }
+    catch (e) { if (e.status !== 401 && e.status !== 503) toast(`读取历史失败：${e.message}`, 'error'); return; }
+    renderHistory();
+    if (!state.lastDone) { const first = state.history.find((j) => j.status === 'done'); if (first) { state.lastDone = first; showImageInStage(first, false); renderBadges(first); } }
+    const active = state.history.find((j) => !isTerminal(j));
+    if (active && !state.busy) { state.busy = true; $('#btn-generate').disabled = true; startPolling(active.id); }
+    if (!state.lastSeed) { const raw = Number(storeGet(K.lastSeed)); if (Number.isFinite(raw) && raw >= 0) state.lastSeed = raw; }
+  }
+  function renderHistory() {
+    const wrap = $('#gallery'); wrap.innerHTML = '';
+    $('#history-empty').classList.toggle('hidden', state.history.length > 0);
+    for (const job of state.history) { wrap.appendChild(renderThumb(job)); }
+  }
+  function renderThumb(job) {
+    const card = document.createElement('div');
+    card.className = 'thumb';
+    const box = document.createElement('div'); box.className = 'thumb-img';
+    if (job.status === 'done' && job.image_url) {
+      const img = document.createElement('img');
+      img.loading = 'lazy'; img.decoding = 'async'; img.alt = `seed ${job.seed}`; img.src = imageUrl(job, false);
+      img.addEventListener('click', () => openLightbox(job));
+      box.appendChild(img);
+    } else {
+      box.classList.add('thumb-blank');
+      box.textContent = job.status === 'failed' ? '失败' : job.status === 'interrupted' ? '已中断' : '生成中…';
+    }
+    const meta = document.createElement('div'); meta.className = 'thumb-meta';
+    meta.textContent = `#${job.seed} · ${job.width}×${job.height} · ${fmtTime(job.elapsed_s)}`;
+    meta.title = job.error || '';
+    const actions = document.createElement('div'); actions.className = 'thumb-actions';
+    const mk = (label, handler, disabled, cls) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.disabled = !!disabled; if (cls) b.className = cls; b.addEventListener('click', handler); return b; };
+    actions.appendChild(mk('👁 预览', () => openLightbox(job), job.status !== 'done'));
+    actions.appendChild(mk('↩ 回填', () => { applyParams(job.params); saveDraft(); toast('已回填参数，可直接微调后生成'); window.scrollTo({ top: 0, behavior: 'smooth' }); }));
+    actions.appendChild(mk('🗑', async () => { if (!confirm('删除这条历史记录与本地缓存图片？')) return; await deleteHistory(job.id); }, false, 'del'));
+    card.append(box, meta, actions);
+    return card;
+  }
+  async function deleteHistory(id) {
+    try { await api(`/api/history/${id}`, { method: 'DELETE' }); if (state.lastDone && state.lastDone.id === id) { state.lastDone = state.history.find((j) => j.status === 'done' && j.id !== id) || null; if (!state.lastDone) showPlaceholderInStage('还没有生成结果', '调好参数后点底部「开始生成」'); else showImageInStage(state.lastDone, false); } await loadHistory(); }
+    catch (e) { toast(`删除失败：${e.message}`, 'error'); }
+  }
+
+  // ---------------------------------------------------------------- 灯箱
+  function openLightbox(job) {
+    if (job.status !== 'done' || !job.image_url) return;
+    state.lightbox = job;
+    const img = $('#lightbox-img'); img.src = imageUrl(job, false); img.alt = `seed ${job.seed}`;
+    $('#lightbox-title').textContent = `${job.width}×${job.height} · seed ${job.seed} · ${fmtTime(job.elapsed_s)} · ${shortModel((job.params || {}).unet_name)}`;
+    const dl = $('#lightbox-download'); dl.href = imageUrl(job, true); dl.download = `comfy-tuner-${job.seed}.png`;
+    $('#lightbox').classList.remove('hidden');
+    document.body.classList.add('no-scroll');
+  }
+  function closeLightbox() {
+    if (state.lightbox == null) return;
+    state.lightbox = null;
+    $('#lightbox').classList.add('hidden');
+    $('#lightbox-img').removeAttribute('src');
+    document.body.classList.remove('no-scroll');
+  }
+
+  // ---------------------------------------------------------------- 预设
+  function loadPresets() { try { const v = JSON.parse(storeGet(K.presets) || '[]'); return Array.isArray(v) ? v : []; } catch (_) { return []; } }
+  function savePresets(list) { storeSet(K.presets, JSON.stringify(list)); }
+  function describe(p) {
+    const up = !p.upscaler || p.upscaler === 'none' ? '直出' : `${p.upscaler === 'lanczos' ? 'Lanczos' : shortModel(p.upscaler)} ${p.upscale_factor}×`;
+    return [shortModel(p.unet_name), p.sampler_name, `${p.steps} 步`, `cfg ${p.cfg}`, p.shift == null ? '原生 shift' : `shift ${p.shift}`, `${p.width}×${p.height}`, up].filter(Boolean).join(' · ');
+  }
+  function renderPresets() {
+    const list = loadPresets(); const wrap = $('#preset-list'); wrap.innerHTML = '';
+    if (!list.length) { wrap.innerHTML = '<p class="muted small" style="margin:0">暂无预设。调好参数后输入名称保存。</p>'; return; }
+    list.forEach((preset, index) => {
+      const row = document.createElement('div'); row.className = 'preset';
+      const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'preset-btn';
+      apply.innerHTML = `<strong>${esc(preset.name)}</strong><small>${esc(describe(preset.params || {}))}</small>`;
+      apply.addEventListener('click', () => { applyParams(preset.params); saveDraft(); toast(`已应用预设「${preset.name}」`); });
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'mini-btn'; del.textContent = '🗑'; del.setAttribute('aria-label', '删除预设');
+      del.addEventListener('click', () => { if (confirm(`删除预设「${preset.name}」？`)) { savePresets(list.filter((_, i) => i !== index)); renderPresets(); } });
+      row.append(apply, del); wrap.appendChild(row);
+    });
+  }
+  function savePreset() {
+    const name = $('#preset-name').value.trim();
+    if (!name) { toast('请先输入预设名称', 'error'); $('#preset-name').focus(); return; }
+    const list = loadPresets();
+    const params = collectParams();
+    const existing = list.findIndex((p) => p.name === name);
+    const entry = { name, params, created_at: Date.now() };
+    if (existing >= 0) { if (!confirm(`覆盖已有预设「${name}」？`)) return; list[existing] = entry; } else list.unshift(entry);
+    savePresets(list); renderPresets(); $('#preset-name').value = '';
+    toast(`已保存预设「${name}」`);
+  }
+  function renderQuickPresets() {
+    const neg = $('#neg-presets');
+    NEG_PRESETS.forEach((p) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'chip sm'; b.textContent = p.name; b.title = p.text; b.addEventListener('click', () => { $('#negative').value = p.text; changed(); }); neg.appendChild(b); });
+    const pos = $('#pos-presets');
+    POS_PRESETS.forEach((p) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'chip sm'; b.textContent = p.name; b.title = p.text; b.addEventListener('click', () => { const ta = $('#positive'); const cur = ta.value.trim(); const tags = p.text.split(',').map((s) => s.trim()).filter(Boolean); const parts = cur ? cur.split(',').map((s) => s.trim()).filter(Boolean) : []; let changedAny = false; tags.forEach((t) => { if (!parts.some((x) => x.toLowerCase() === t.toLowerCase())) { parts.push(t); changedAny = true; } }); if (changedAny) ta.value = parts.join(', '); changed(); }); pos.appendChild(b); });
+  }
+
+  // ---------------------------------------------------------------- 登录 / 视图切换
+  function showLogin(configured) {
+    stopPolling(); releaseBusy();
+    $('#view-app').classList.add('hidden');
+    $('#view-login').classList.remove('hidden');
+    $('#login-setup').classList.toggle('hidden', !!configured);
+    hideLoginError();
+    closeLightbox();
+    const pw = $('#login-password'); if (pw) pw.focus();
+  }
+  function showLoginError(text) { const node = $('#login-error'); node.textContent = text; node.classList.remove('hidden'); }
+  function hideLoginError() { $('#login-error').classList.add('hidden'); }
+  async function enterApp() {
+    $('#view-login').classList.add('hidden');
+    $('#view-app').classList.remove('hidden');
+    await loadOptions();
+    await loadHistory();
+    loadStatus();
+  }
+  async function doLogin(event) {
+    event.preventDefault();
+    const btn = $('#login-btn'); btn.disabled = true; hideLoginError();
+    try {
+      await api('/api/login', { method: 'POST', body: JSON.stringify({ password: $('#login-password').value }) });
+      $('#login-password').value = '';
+      await enterApp();
+    } catch (e) {
+      if (e.code === 'auth_not_configured') { $('#login-setup').classList.remove('hidden'); showLoginError('尚未配置口令，请按下方提示在服务器上完成初始化后点「重新检测」。'); }
+      else if (e.status === 429) showLoginError(e.message);
+      else if (e.status === 401) showLoginError('口令错误');
+      else showLoginError(`登录失败：${e.message}`);
+    } finally { btn.disabled = false; }
+  }
+  async function doLogout() {
+    try { await api('/api/logout', { method: 'POST' }); } catch (_) { /* 忽略 */ }
+    showLogin(true);
+  }
+
+  // ---------------------------------------------------------------- 事件绑定
+  function bindEvents() {
+    $('#login-form').addEventListener('submit', doLogin);
+    $('#login-recheck').addEventListener('click', async () => {
+      hideLoginError();
+      try { const me = await api('/api/me'); if (me.authenticated) { await enterApp(); return; } $('#login-setup').classList.toggle('hidden', !!me.configured); if (!me.configured) showLoginError('仍未检测到口令文件，请确认命令已执行成功。'); }
+      catch (e) { showLoginError(`无法连接服务：${e.message}`); }
+    });
+    $('#btn-logout').addEventListener('click', doLogout);
+    $('#btn-refresh').addEventListener('click', loadOptions);
+    $('#btn-history-refresh').addEventListener('click', loadHistory);
+    $('#btn-generate').addEventListener('click', generate);
+    $('#btn-stop').addEventListener('click', async () => {
+      setActionStatus('正在发送中断请求…');
+      try { await api('/api/interrupt', { method: 'POST' }); toast('已发送中断请求'); }
+      catch (e) { toast(`中断失败：${e.message}`, 'error'); }
+    });
+
+    $$('[data-clear]').forEach((b) => b.addEventListener('click', () => { $(`#${b.dataset.clear}`).value = ''; changed(); }));
+    $$('[data-shift]').forEach((b) => b.addEventListener('click', () => { $('#shift').value = b.dataset.shift; changed(); }));
+    $$('[data-uf]').forEach((b) => b.addEventListener('click', () => { $('#upscale-factor').value = b.dataset.uf; changed(); }));
+    $$('#aspect-chips .chip').forEach((b) => b.addEventListener('click', () => { $('#width').value = b.dataset.w; $('#height').value = b.dataset.h; changed(); }));
+    $('#btn-swap').addEventListener('click', () => { const w = $('#width').value; $('#width').value = $('#height').value; $('#height').value = w; changed(); });
+    $('#btn-seed-random').addEventListener('click', () => { $('#seed').value = '-1'; changed(); toast('Seed 已设为随机'); });
+    $('#btn-seed-last').addEventListener('click', () => {
+      const seed = state.lastSeed;
+      if (seed == null) { toast('还没有可复用的 Seed，先生成一张吧', 'error'); return; }
+      $('#seed').value = String(seed); changed(); toast(`已锁定上次 Seed：${seed}`);
+    });
+    $('#btn-preset-save').addEventListener('click', savePreset);
+
+    SLIDERS.forEach(([n, r]) => bindPair(n, r));
+    ['#positive', '#negative', '#shift', '#seed', '#width', '#height', '#steps', '#cfg', '#upscale-factor', '#upscale-steps', '#upscale-denoise'].forEach((sel) => {
+      const node = $(sel); node.addEventListener('input', changed); node.addEventListener('change', changed);
+    });
+    ['#unet', '#sampler', '#scheduler', '#upscaler'].forEach((sel) => $(sel).addEventListener('change', changed));
+    $('#sage').addEventListener('change', changed);
+
+    $('#lightbox-close').addEventListener('click', closeLightbox);
+    $('#lightbox-body').addEventListener('click', (e) => { if (e.target === $('#lightbox-body')) closeLightbox(); });
+    $('#lightbox-seed').addEventListener('click', () => {
+      const job = state.lightbox; if (!job) return;
+      $('#seed').value = String(job.seed); changed(); toast(`已锁定 Seed：${job.seed}`); closeLightbox();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { closeLightbox(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (!$('#view-login').classList.contains('hidden')) $('#login-form').requestSubmit ? $('#login-form').requestSubmit() : $('#login-form').dispatchEvent(new Event('submit', { cancelable: true }));
+        else generate();
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && !$('#view-app').classList.contains('hidden')) loadStatus();
+    });
+    state.statusTimer = setInterval(() => { if (!document.hidden && !$('#view-app').classList.contains('hidden')) loadStatus(); }, 10000);
+  }
+
+  // ---------------------------------------------------------------- 启动
+  async function init() {
+    bindEvents();
+    renderQuickPresets();
+    applyParams(loadDraft() || Object.assign({}, DEFAULTS));
+    renderPresets();
+    try {
+      const me = await api('/api/me');
+      if (me.authenticated) { await enterApp(); return; }
+      showLogin(me.configured);
+    } catch (e) {
+      showLogin(true);
+      showLoginError(`无法连接服务：${e.message}`);
+    }
+  }
+  document.addEventListener('DOMContentLoaded', init);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+# comfy-tuner systemd unit 模板
+#
+# 安装：
+#   sudo useradd --system --home-dir /var/lib/comfy-tuner --shell /usr/sbin/nologin comfy-tuner
+#   sudo install -d -o comfy-tuner -g comfy-tuner -m 0750 /etc/comfy-tuner
+#   sudo install -d -o comfy-tuner -g comfy-tuner -m 0750 /var/lib/comfy-tuner
+#   sudo cp -r scripts/comfy-tuner /opt/comfy-tuner
+#   sudo -u comfy-tuner python3 /opt/comfy-tuner/set_password.py
+#   sudo cp /opt/comfy-tuner/comfy-tuner.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now comfy-tuner
+#
+# 口令文件 /etc/comfy-tuner/auth.json 由 set_password.py 生成（0600，属主 comfy-tuner）。
+# ComfyUI 经本地回环 http://127.0.0.1:18188 访问（由 SSH 反向隧道 / 本地中继提供），服务本身不出网。
+
+[Unit]
+Description=comfy-tuner: mobile-friendly ComfyUI tuning web UI
+Documentation=file:///opt/comfy-tuner/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=comfy-tuner
+Group=comfy-tuner
+WorkingDirectory=/opt/comfy-tuner
+ExecStart=/usr/bin/python3 /opt/comfy-tuner/server.py
+Environment=COMFY_TUNER_HOST=0.0.0.0
+Environment=COMFY_TUNER_PORT=8189
+Environment=COMFY_TUNER_COMFY_URL=http://127.0.0.1:18188
+Environment=COMFY_TUNER_AUTH_FILE=/etc/comfy-tuner/auth.json
+Environment=COMFY_TUNER_DATA_DIR=/var/lib/comfy-tuner
+# 若前置 HTTPS 反向代理，取消下一行注释以给会话 Cookie 追加 Secure 标记
+# Environment=COMFY_TUNER_COOKIE_SECURE=1
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+
+# 加固：服务只需读自己的代码与口令文件、写数据目录、访问回环 ComfyUI
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectClock=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/comfy-tuner
+ReadOnlyPaths=/opt/comfy-tuner /etc/comfy-tuner
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+SyslogIdentifier=comfy-tuner
+
+[Install]
+WantedBy=multi-user.target
