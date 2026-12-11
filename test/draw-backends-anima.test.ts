@@ -806,7 +806,7 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
   assert.throws(() => validateAnima38bAccelInvariants(missingSage), /PatchSageAttention/);
 });
 
-test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预置正负向注入词、禁 fast / hd / multi", () => {
+test("anima2b-v30 独立管线：oneObsessionAnima_v30 无加速两阶段 Lanczos 1.2x + shift 3.5、禁 fast / hd / multi", () => {
   assert.equal(anima2bV30Backend.id, "anima2b-v30");
   assert.equal(anima2bV30Backend.defaultModelFile, "oneObsessionAnima_v30.safetensors");
   assert.deepEqual(anima2bV30Backend.capabilities.modes, { single: true, fast: false, ref: true, multi: false });
@@ -826,37 +826,47 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
   assert.equal(single.graph["1"]?.inputs.unet_name, "oneObsessionAnima_v30.safetensors");
   assert.equal(single.graph["901"], undefined);
   assert.equal(single.graph["902"], undefined);
-  assert.equal(single.graph["98"], undefined);
+  assert.deepEqual(single.graph["98"], { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: 3.5 } });
   assert.equal(single.graph["99"], undefined);
   assert.equal(single.graph["101"], undefined);
-  // 单阶段无加速直出：无 901/902/98、无初始存图（12）、无 Stage 2a 放大精修（21–28）、无 FaceDetailer（210–213）、无 HD（95–97）
-  for (const id of ["901", "902", "98", "12", "21", "22", "23", "24", "25", "26", "27", "28", "95", "96", "97", "210", "211", "212", "213"]) {
-    assert.equal(single.graph[id], undefined, `单阶段直出不得含节点 ${id}`);
+  // 单模板两阶段纯 Lanczos 无加速：无 901/902、无初始存图（12）、无 ESRGAN（21–22）、无 FaceDetailer（210–213）、无 HD（95–97）
+  for (const id of ["901", "902", "12", "21", "22", "95", "96", "97", "210", "211", "212", "213"]) {
+    assert.equal(single.graph[id], undefined, `单模板两阶段不得含节点 ${id}`);
   }
-  assert.deepEqual(Object.keys(single.graph).sort(), ["1", "10", "11", "14", "2", "3", "38", "7", "8"]);
+  assert.deepEqual(Object.keys(single.graph).sort(), ["1", "10", "11", "14", "2", "23", "24", "25", "26", "27", "28", "3", "38", "7", "8", "98"]);
   assert.equal(single.outputNode, "38");
   assert.equal(single.outputType, "output");
   assert.equal(single.workingVariant, "draw");
-  assert.equal(single.stageMap, undefined);
+  assert.deepEqual(single.stageMap, { sketch: ["14", "23"], refine: ["23", "27"] });
   const pos = String(single.graph["7"]?.inputs.text);
   const neg = String(single.graph["8"]?.inputs.text);
-  // 预置正负向（JSON 唯一事实源）：正向纯 {{PROMPT}}、负向为空，无静态质量词或负向词注入
-  assert.equal(pos, "1girl, solo, beach, white bikini");
-  assert.equal(neg, "");
+  // 预置正负向（JSON 唯一事实源）：正向开头质量词 + (flat colors:0.5)；负向收束年代/油光/熟女
+  const POS_PREFIX = "masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5)";
+  const NEG_BASE = "low quality, worst quality, score_1, score_2, score_3, old, early, pubic hair, shiny skin, mature female";
+  assert.equal(pos, `${POS_PREFIX}, 1girl, solo, beach, white bikini`);
+  assert.equal(neg, NEG_BASE);
   assert.deepEqual(single.graph["11"]?.inputs, {
-    model: ["1", 0],
+    model: ["98", 0],
     positive: ["7", 0],
     negative: ["8", 0],
     latent_image: ["10", 0],
     seed: 7,
-    steps: 35,
-    cfg: 4,
+    steps: 40,
+    cfg: 4.5,
     sampler_name: "er_sde",
     scheduler: "beta",
     denoise: 1,
   });
   assert.deepEqual(single.graph["10"]?.inputs, { width: 1056, height: 1408, batch_size: 1 });
-  assert.deepEqual(single.graph["38"]?.inputs, { images: ["14", 0], filename_prefix: "interaction/single-haystack/final" });
+  assert.deepEqual(single.graph["23"]?.inputs, { image: ["14", 0], upscale_method: "lanczos", scale_by: 1.2 });
+  assert.equal(single.graph["27"]?.inputs.steps, 8);
+  assert.equal(single.graph["27"]?.inputs.cfg, 4.5);
+  assert.equal(single.graph["27"]?.inputs.sampler_name, "er_sde");
+  assert.equal(single.graph["27"]?.inputs.scheduler, "beta");
+  assert.equal(single.graph["27"]?.inputs.denoise, 0.3);
+  assert.equal(String(single.graph["25"]?.inputs.text), pos);
+  assert.equal(String(single.graph["26"]?.inputs.text), neg);
+  assert.deepEqual(single.graph["38"]?.inputs, { images: ["28", 0], filename_prefix: "interaction/single-haystack/final" });
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(single.graph));
   assert.doesNotThrow(() => validateAnima2bV30SingleStage(single.graph));
 
@@ -891,12 +901,12 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
     /unsupported draw mode: multi/,
   );
 
-  // pos / neg 直通词：正向追加在正文之后，负向直通填入空基线
+  // pos / neg 直通词：正向追加在正文之后，负向追加在底模负向词之后
   const passthrough = anima2bV30Backend.buildGraph({
     mode: "single", fast: false, prompt: "beach", width: 1056, height: 1408, hd: false, pos: "sunset", neg: "extra_bad",
   });
-  assert.equal(String(passthrough.graph["7"]?.inputs.text), "1girl, solo, beach, sunset");
-  assert.equal(String(passthrough.graph["8"]?.inputs.text), "extra_bad");
+  assert.equal(String(passthrough.graph["7"]?.inputs.text), `${POS_PREFIX}, 1girl, solo, beach, sunset`);
+  assert.equal(String(passthrough.graph["8"]?.inputs.text), `${NEG_BASE}, extra_bad`);
 
   // LoRA 链：style 88 → role 93（原生 LoraLoader），KSampler 与 7 / 8 CLIP 同时消费链尾
   const withLora = anima2bV30Backend.buildGraph({
@@ -915,10 +925,14 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
   assert.deepEqual(withLora.graph["93"]?.inputs, {
     model: ["88", 0], clip: ["88", 1], lora_name: "claude_girl_anima_lora_clean.safetensors", strength_model: 0.8, strength_clip: 0.8,
   });
-  assert.deepEqual(withLora.graph["11"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(withLora.graph["98"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(withLora.graph["11"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(withLora.graph["27"]?.inputs.model, ["98", 0]);
   assert.deepEqual(withLora.graph["7"]?.inputs.clip, ["93", 1]);
   assert.deepEqual(withLora.graph["8"]?.inputs.clip, ["93", 1]);
-  assert.equal(String(withLora.graph["7"]?.inputs.text), "1girl, smile, elysia, pink hair");
+  assert.deepEqual(withLora.graph["25"]?.inputs.clip, ["93", 1]);
+  assert.deepEqual(withLora.graph["26"]?.inputs.clip, ["93", 1]);
+  assert.equal(String(withLora.graph["7"]?.inputs.text), `${POS_PREFIX}, 1girl, smile, elysia, pink hair`);
   assert.equal(String(withLora.graph["8"]?.inputs.text), neg);
   assert.doesNotThrow(() => validateAnima2bV30SingleStage(withLora.graph));
 
@@ -936,11 +950,13 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
   assert.equal(ref.graph["38"], undefined, "ref 不落盘最终图");
   assert.deepEqual(ref.graph["19"]?.inputs, { image: refInputName });
   assert.deepEqual(ref.graph["20"]?.inputs, { pixels: ["19", 0], vae: ["3", 0] });
-  assert.deepEqual(ref.graph["9"]?.inputs, { images: ["14", 0] });
-  assert.deepEqual(ref.graph["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(ref.graph["9"]?.inputs, { images: ["28", 0] });
+  assert.deepEqual(ref.graph["98"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(ref.graph["11"]?.inputs.model, ["98", 0]);
+  assert.deepEqual(ref.graph["27"]?.inputs.model, ["98", 0]);
   assert.deepEqual(ref.graph["11"]?.inputs.latent_image, ["20", 0]);
   assert.equal(ref.graph["11"]?.inputs.denoise, 0.45);
-  assert.equal(String(ref.graph["7"]?.inputs.text), "red dress");
+  assert.equal(String(ref.graph["7"]?.inputs.text), `${POS_PREFIX}, red dress`);
   assert.equal(String(ref.graph["8"]?.inputs.text), neg);
   assert.ok(!String(ref.graph["7"]?.inputs.text).includes("1girl, solo"), "ref 不得自动补全 1girl, solo");
   assert.ok(!String(ref.graph["7"]?.inputs.text).includes("{{PROMPT}}"));

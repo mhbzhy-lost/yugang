@@ -20,10 +20,20 @@
       "vae_name": "qwen_image_vae.safetensors"
     }
   },
+  "98": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "shift": 3.5
+    }
+  },
   "7": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "{{PROMPT}}",
+      "text": "masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5), {{PROMPT}}",
       "clip": [
         "2",
         0
@@ -33,7 +43,7 @@
   "8": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "",
+      "text": "low quality, worst quality, score_1, score_2, score_3, old, early, pubic hair, shiny skin, mature female",
       "clip": [
         "2",
         0
@@ -52,7 +62,7 @@
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "1",
+        "98",
         0
       ],
       "positive": [
@@ -68,8 +78,8 @@
         0
       ],
       "seed": 1234567,
-      "steps": 35,
-      "cfg": 4,
+      "steps": 40,
+      "cfg": 4.5,
       "sampler_name": "er_sde",
       "scheduler": "beta",
       "denoise": 1
@@ -88,11 +98,95 @@
       ]
     }
   },
+  "23": {
+    "class_type": "ImageScaleBy",
+    "inputs": {
+      "image": [
+        "14",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "scale_by": 1.2
+    }
+  },
+  "24": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "23",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "25": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5), {{PROMPT}}",
+      "clip": [
+        "2",
+        0
+      ]
+    }
+  },
+  "26": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "low quality, worst quality, score_1, score_2, score_3, old, early, pubic hair, shiny skin, mature female",
+      "clip": [
+        "2",
+        0
+      ]
+    }
+  },
+  "27": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "98",
+        0
+      ],
+      "positive": [
+        "25",
+        0
+      ],
+      "negative": [
+        "26",
+        0
+      ],
+      "latent_image": [
+        "24",
+        0
+      ],
+      "seed": 1234568,
+      "steps": 8,
+      "cfg": 4.5,
+      "sampler_name": "er_sde",
+      "scheduler": "beta",
+      "denoise": 0.3
+    }
+  },
+  "28": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "27",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
   "38": {
     "class_type": "SaveImage",
     "inputs": {
       "images": [
-        "14",
+        "28",
         0
       ],
       "filename_prefix": "interaction/single-haystack/final"

@@ -28,8 +28,8 @@ const SINGLE_FILES = ["single-fast.json", "single.json", "single-hd.json"] as co
 const MULTI_FILES = ["multi-fast.json", "multi.json", "multi-hd.json"] as const;
 const ALL_SIX_FILES = [...SINGLE_FILES, ...MULTI_FILES] as const;
 
-/** 单阶段直出、不支持 fast / hd / multi 的后端（仅 1 份 single.json）：没有 Stage 2a 采样器与 FaceDetailer。 */
-const SINGLE_STAGE_BACKENDS: ReadonlySet<string> = new Set(["anima2b-v30"]);
+/** 仅 1 份 single.json、无 FaceDetailer 的单模板后端（不支持 fast / hd / multi）。 */
+const NO_FACEDETAILER_SINGLE_BACKENDS: ReadonlySet<string> = new Set(["anima2b-v30"]);
 
 /** 按 capabilities 推导每个后端目录必须恰好存在的显式 JSON 文件集（严禁多出或缺失）。 */
 function expectedJsonFiles(backend: DrawBackend): string[] {
@@ -185,19 +185,19 @@ test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
       const isHd = file.endsWith("-hd.json");
       const isFast = file.endsWith("-fast.json");
       const isMulti = file.startsWith("multi");
-      const isSingleStage = SINGLE_STAGE_BACKENDS.has(id);
+      const isNoFaceDetailerSingle = NO_FACEDETAILER_SINGLE_BACKENDS.has(id);
       assert.equal(g["95"] !== undefined, isHd, `${id}/${file} HD 节点 95 错位`);
       assert.equal(g["96"] !== undefined, isHd, `${id}/${file} HD 节点 96 错位`);
       assert.equal(g["97"] !== undefined, isHd, `${id}/${file} HD 节点 97 错位`);
 
-      if (isFast || isMulti || id === "krea2" || isSingleStage) {
+      if (isFast || isMulti || id === "krea2" || isNoFaceDetailerSingle) {
         assert.equal(g["213"], undefined, `${id}/${file} 不得含 FaceDetailer`);
       } else {
         assert.equal(g["213"]?.class_type, "FaceDetailer", `${id}/${file} 缺少 FaceDetailer`);
         assert.ok(Number(g["213"]?.inputs.denoise) <= 0.38, `${id}/${file} FaceDetailer denoise 超 0.38 红线`);
       }
 
-      if (id === "anima3.8b" || id === "anima3.8b-wan" || id === "anima2b" || id === "anima2b-v30" || id === "anima3.8b-v30e25" || id === "anima2b-v30e25") {
+      if (id === "anima3.8b" || id === "anima3.8b-wan" || id === "anima2b" || id === "anima3.8b-v30e25" || id === "anima2b-v30e25") {
         for (const node of Object.values(g)) {
           assert.notEqual(node.class_type, "ModelSamplingAuraFlow", `${id}/${file} 不得残留 ModelSamplingAuraFlow`);
         }
@@ -212,8 +212,8 @@ test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
         }
       }
 
-      // 降噪红线（Stage 2a <= 0.40, Stage 2b <= 0.28）；单阶段直出后端只有一次 denoise=1 的 KSampler，无 Stage 2a
-      if (id !== "krea2" && !isSingleStage) {
+      // 降噪红线（Stage 2a <= 0.40, Stage 2b <= 0.28）
+      if (id !== "krea2") {
         const s2a = g["72"] ?? g["27"];
         assert.ok(s2a && Number(s2a.inputs.denoise) <= 0.4, `${id}/${file} Stage 2a denoise 超 0.40`);
         if (g["199"]) {
@@ -323,7 +323,7 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
   const g = loadJson("anima2b-v30", "single.json");
   assert.deepEqual(
     Object.keys(g).sort((a, b) => Number(a) - Number(b)),
-    ["1", "2", "3", "7", "8", "10", "11", "14", "38"],
+    ["1", "2", "3", "7", "8", "10", "11", "14", "23", "24", "25", "26", "27", "28", "38", "98"],
   );
   assert.doesNotThrow(() => validateAnima2bV30SingleStage(g));
   assert.doesNotThrow(() => validateAnima2bV30AccelInvariants(g));
@@ -335,31 +335,53 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
   });
   assert.deepEqual(g["3"], { class_type: "VAELoader", inputs: { vae_name: "qwen_image_vae.safetensors" } });
   assert.equal(g["901"], undefined);
-  assert.equal(g["98"], undefined);
+  assert.deepEqual(g["98"], { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: 3.5 } });
   assert.deepEqual(g["7"].inputs.clip, ["2", 0]);
   assert.deepEqual(g["8"].inputs.clip, ["2", 0]);
-  assert.equal(String(g["7"].inputs.text), PROMPT_SLOT, "正向槽位为纯 {{PROMPT}}，无静态注入词");
-  assert.equal(String(g["8"].inputs.text), "", "负向槽位为空，无静态注入词");
+  const expectedPos = `masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5), ${PROMPT_SLOT}`;
+  const expectedNeg = "low quality, worst quality, score_1, score_2, score_3, old, early, pubic hair, shiny skin, mature female";
+  assert.equal(String(g["7"].inputs.text), expectedPos);
+  assert.equal(String(g["8"].inputs.text), expectedNeg);
   assert.deepEqual(g["10"], { class_type: "EmptySD3LatentImage", inputs: { width: 1056, height: 1408, batch_size: 1 } });
   assert.deepEqual(g["11"], {
     class_type: "KSampler",
     inputs: {
-      model: ["1", 0],
+      model: ["98", 0],
       positive: ["7", 0],
       negative: ["8", 0],
       latent_image: ["10", 0],
       seed: 1234567,
-      steps: 35,
-      cfg: 4,
+      steps: 40,
+      cfg: 4.5,
       sampler_name: "er_sde",
       scheduler: "beta",
       denoise: 1,
     },
   });
   assert.deepEqual(g["14"], { class_type: "VAEDecode", inputs: { samples: ["11", 0], vae: ["3", 0] } });
-  assert.deepEqual(g["38"], { class_type: "SaveImage", inputs: { images: ["14", 0], filename_prefix: "interaction/single-haystack/final" } });
+  assert.deepEqual(g["23"], { class_type: "ImageScaleBy", inputs: { image: ["14", 0], upscale_method: "lanczos", scale_by: 1.2 } });
+  assert.deepEqual(g["24"], { class_type: "VAEEncode", inputs: { pixels: ["23", 0], vae: ["3", 0] } });
+  assert.deepEqual(g["25"], { class_type: "CLIPTextEncode", inputs: { text: expectedPos, clip: ["2", 0] } });
+  assert.deepEqual(g["26"], { class_type: "CLIPTextEncode", inputs: { text: expectedNeg, clip: ["2", 0] } });
+  assert.deepEqual(g["27"], {
+    class_type: "KSampler",
+    inputs: {
+      model: ["98", 0],
+      positive: ["25", 0],
+      negative: ["26", 0],
+      latent_image: ["24", 0],
+      seed: 1234568,
+      steps: 8,
+      cfg: 4.5,
+      sampler_name: "er_sde",
+      scheduler: "beta",
+      denoise: 0.3,
+    },
+  });
+  assert.deepEqual(g["28"], { class_type: "VAEDecode", inputs: { samples: ["27", 0], vae: ["3", 0] } });
+  assert.deepEqual(g["38"], { class_type: "SaveImage", inputs: { images: ["28", 0], filename_prefix: "interaction/single-haystack/final" } });
   for (const node of Object.values(g)) {
-    for (const banned of ["PatchSageAttention", "AnimaFirstBlockCache", "FaceDetailer", "UltralyticsDetectorProvider", "UpscaleModelLoader", "ImageUpscaleWithModel", "ImageScaleBy", "ModelSamplingAuraFlow", "HaDeSAnimaAttentionGuidance"]) {
+    for (const banned of ["PatchSageAttention", "AnimaFirstBlockCache", "FaceDetailer", "UltralyticsDetectorProvider", "UpscaleModelLoader", "ImageUpscaleWithModel", "HaDeSAnimaAttentionGuidance"]) {
       assert.notEqual(node.class_type, banned, `single.json 不得含 ${banned}`);
     }
   }
@@ -379,9 +401,11 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
   const single = backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, solo, smile", width: 1056, height: 1408, seed: 42 });
   assert.equal(single.outputNode, "38");
   assert.equal(single.outputType, "output");
-  assert.equal(single.stageMap, undefined);
+  assert.deepEqual(single.stageMap, { sketch: ["14", "23"], refine: ["23", "27"] });
   assert.doesNotThrow(() => validateAnima2bV30SingleStage(single.graph));
-  assert.deepEqual(single.graph["11"]!.inputs.model, ["1", 0]);
+  assert.deepEqual(single.graph["98"]!.inputs.model, ["1", 0]);
+  assert.deepEqual(single.graph["11"]!.inputs.model, ["98", 0]);
+  assert.deepEqual(single.graph["27"]!.inputs.model, ["98", 0]);
   const ref = backend.buildGraph({ mode: "ref", fast: false, hd: false, prompt: "red dress", width: 1056, height: 1408, seed: 42, refInputName });
   assert.equal(ref.outputNode, "9");
   assert.equal(ref.outputType, "temp");
@@ -405,11 +429,11 @@ test("anima2b-v30 单阶段直出守卫（反向）：fast / hd / multi 明确 t
   assert.throws(() => backend.buildGraph({ ...base, mode: "ref", fast: false, hd: true, refInputName }), /unsupported draw option: hd/);
   assert.throws(() => backend.buildGraph({ ...base, mode: "multi", fast: false, hd: false }), /unsupported draw mode: multi/);
 
-  // 单阶段契约：注入任一被禁节点 / 类型或第二个 KSampler 必须被纯函数校验拦下
+  // 单模板两阶段契约：注入任一被禁节点 / 类型、第三个 KSampler 或超 denoise 红线必须被拦
   const clean = loadJson("anima2b-v30", "single.json");
-  for (const id of ["901", "902", "98", "12", "21", "22", "23", "24", "25", "26", "27", "28", "95", "96", "97", "210", "211", "212", "213"]) {
+  for (const id of ["901", "902", "12", "21", "22", "95", "96", "97", "210", "211", "212", "213"]) {
     const drifted = structuredClone(clean);
-    drifted[id] = { class_type: "PreviewImage", inputs: { images: ["14", 0] } };
+    drifted[id] = { class_type: "PreviewImage", inputs: { images: ["28", 0] } };
     assert.throws(() => validateAnima2bV30SingleStage(drifted), new RegExp(`node ${id} must be removed`), `节点 ${id} 残留必须被拦`);
   }
   for (const [cls, inputs] of [
@@ -418,23 +442,25 @@ test("anima2b-v30 单阶段直出守卫（反向）：fast / hd / multi 明确 t
     ["FaceDetailer", { model: ["1", 0] }],
     ["UltralyticsDetectorProvider", { model_name: "bbox/face_yolov8m.pt" }],
     ["UpscaleModelLoader", { model_name: "4x-AnimeSharp.safetensors" }],
-    ["ImageUpscaleWithModel", { upscale_model: ["95", 0], image: ["14", 0] }],
-    ["ImageScaleBy", { image: ["14", 0], upscale_method: "lanczos", scale_by: 1.5 }],
+    ["ImageUpscaleWithModel", { upscale_model: ["21", 0], image: ["14", 0] }],
   ] as const) {
     const drifted = structuredClone(clean);
     drifted["999"] = { class_type: cls, inputs };
     assert.throws(() => validateAnima2bV30SingleStage(drifted), new RegExp(`999 ${cls} must be removed`), `${cls} 残留必须被拦`);
   }
-  const secondSampler = structuredClone(clean);
-  secondSampler["72"] = { class_type: "KSampler", inputs: { ...clean["11"]!.inputs, denoise: 0.4 } };
-  assert.throws(() => validateAnima2bV30SingleStage(secondSampler), /exactly one KSampler/);
+  const thirdSampler = structuredClone(clean);
+  thirdSampler["72"] = { class_type: "KSampler", inputs: { ...clean["27"]!.inputs, denoise: 0.3 } };
+  assert.throws(() => validateAnima2bV30SingleStage(thirdSampler), /exactly two KSamplers/);
+  const overDenoise = structuredClone(clean);
+  overDenoise["27"]!.inputs.denoise = 0.45;
+  assert.throws(() => validateAnima2bV30SingleStage(overDenoise), /Stage 2a denoise > 0.40/);
   const fb = structuredClone(clean);
   fb["902"] = { class_type: "AnimaFirstBlockCache", inputs: { model: ["1", 0] } };
   assert.throws(() => validateAnima2bV30AccelInvariants(fb), /AnimaFirstBlockCache must be removed/);
   const sage = structuredClone(clean);
   sage["901"] = { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } };
   assert.throws(() => validateAnima2bV30AccelInvariants(sage), /PatchSageAttention must be removed/);
-  const aura = structuredClone(clean);
-  aura["98"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: 2.5 } };
-  assert.throws(() => validateAnima2bV30AccelInvariants(aura), /ModelSamplingAuraFlow must be removed/);
+  const noShift = structuredClone(clean);
+  delete noShift["98"];
+  assert.throws(() => validateAnima2bV30AccelInvariants(noShift), /must be ModelSamplingAuraFlow/);
 });
