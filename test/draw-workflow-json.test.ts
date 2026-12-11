@@ -349,7 +349,7 @@ test("anima2b-v30 单阶段直出守卫（正向）：single.json 仅 10 个节�
       negative: ["8", 0],
       latent_image: ["10", 0],
       seed: 1234567,
-      steps: 32,
+      steps: 35,
       cfg: 4,
       sampler_name: "er_sde",
       scheduler: "beta",

@@ -849,7 +849,7 @@ test("anima2b-v30 独立管线：oneObsessionAnima_v30 单阶段直出、零预�
     negative: ["8", 0],
     latent_image: ["10", 0],
     seed: 7,
-    steps: 32,
+    steps: 35,
     cfg: 4,
     sampler_name: "er_sde",
     scheduler: "beta",

@@ -2,7 +2,7 @@
  * oneObsessionAnima_v30（Anima 2B v3.0）独立后端（anima2b-v30）。
  *
  * 「单份显式 WYSIWYG 0-LoRA JSON + 极薄动态注入器」：`single.json` 是唯一模板，为纯单阶段无加速直出结构
- * （1 UNETLoader → 11 KSampler（er_sde / beta / 32 步 / cfg 4 / 原生 shift 3.0）→ 14 VAEDecode → 38 SaveImage，
+ * （1 UNETLoader → 11 KSampler（er_sde / beta / 35 步 / cfg 4 / 原生 shift 3.0）→ 14 VAEDecode → 38 SaveImage，
  * ~1.45 MP 画布）；`single` 与 `ref` 均由同一模板派生，不支持 fast / hd / multi，
  * 不挂 901 PatchSageAttention、902 AnimaFirstBlockCache、ModelSamplingAuraFlow、HaDeS、Stage 2a 放大精修、FaceDetailer 与 HD 节点。
  *

@@ -68,7 +68,7 @@
         0
       ],
       "seed": 1234567,
-      "steps": 32,
+      "steps": 35,
       "cfg": 4,
       "sampler_name": "er_sde",
       "scheduler": "beta",
