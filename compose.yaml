@@ -9,9 +9,9 @@
 # 鱼是快速迭代项目，源码从宿主仓库 bind mount 进 /app，改代码只需 git pull + 重启容器。
 # 镜像里只有运行时环境（node / ffmpeg / socat / python+av / heif-convert）与 node_modules 初值。
 #
-# 四个容器服务：fish（鱼）/ sixty（新闻源）/ cliproxyapi（订阅模型与生图协议网关）/ sandbox（无网受限沙盒）。
+# 五个容器服务：fish（鱼）/ sixty（新闻源）/ cliproxyapi（订阅模型与生图协议网关）/ sandbox（无网受限沙盒）/ browser（隔离 Playwright 浏览器）。
 # 协议端 QQ+NapCat 在宿主机 native 运行；语音在云端 Qwen TTS 或宿主机 GPT-SoVITS。
-# ComfyUI 在 WSL，经宿主机 SSH 隧道，容器内由 socat 转发。
+# ComfyUI + Magnitude 在 ubuntu-5090d（Native Ubuntu），经宿主机 SSH 隧道，容器内由 socat 转发。
 #
 # 关键约束（改之前先读 docs/plans/2026-11-14-dockerize-fish-napcat.md）：
 #   • 依赖挂 `.node_modules-linux/`，**不能用仓库的 `node_modules/`**——后者是 macOS

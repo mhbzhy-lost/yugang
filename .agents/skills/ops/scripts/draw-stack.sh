@@ -146,7 +146,7 @@ PYEOF
   help|--help|-h)
     cat <<'EOF'
 用法：draw-stack.sh <start|status|stop>
-  start   清场占显存进程 → 启动并 1 步预热 ComfyUI (--highvram) 占住 ~9.3GB → 再加载 Magnitude (Qwen4)
+  start   清场占显存进程 → 启动并 1 步全分辨率预热 ComfyUI (--highvram, 16 GiB 私有显存底线, 预热 ~14-15 GB) → 再加载 Magnitude (Export Q4_K_M, 64K)
   status  查看 ubuntu-5090d 显存分布、ComfyUI、Magnitude 与 8895 shim 状态
   stop    卸载 Magnitude 模型并停止 ComfyUI，释放整卡显存
 EOF

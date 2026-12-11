@@ -14,6 +14,8 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 |---|---|---|
 | 鱼 `yugang-fish` | 容器，源码 bind mount `.:/app` | 改代码只需 `git pull` + `restart fish`，不重建镜像；鱼的 `restart` 工具 = 退出交给 restart 策略拉起 |
 | 新闻源 `yugang-60s` / 订阅网关 `yugang-cliproxyapi` | 同栈容器 | 仅内网 `http://sixty:4399` / `http://cliproxyapi:8317`，不发布宿主端口 |
+| 受限沙盒 `yugang-sandbox` | 同栈无网容器（`internal: true`） | 仅内网 `http://sandbox:8090`，只读根文件系统、按会话独立 UID 隔离，承接 `sandbox_*` 工具组 |
+| 隔离浏览器 `yugang-browser` | 同栈有网 Playwright 容器 | 仅内网 `http://browser:8091`，双层 SSRF 守卫代理，仅挂 `var/browser-profiles` 与 `var/media/browser`，承接 `browser` 子代理 |
 | 协议端 QQ + NapCat | **宿主 native**，LaunchAgent `com.yugang.qq-native` | OneBot 正向 WS `127.0.0.1:3001`（容器经 `host.docker.internal` 连）；`com.yugang.qq-restart` 每日 05:00 触发、44h 冷却闸 ⇒ 每 48h 自动重启 QQ |
 | 数据 | 宿主 `~/yugang/var/`（`./var:/data`，零 named volume） | `fish.db` / `chatlog/` / `usage/<day>/` / `media/` / `sent.json` / `cliproxyapi/` |
 | ComfyUI + Magnitude | Native Ubuntu (`ubuntu-5090d`, `192.168.31.25:8188` / `8895`)，宿主 SSH 隧道 `18190` / `18195` | 本地 `draw` 与 `/draw` 前置 LLM 后端；容器内由 socat 转发到 loopback |
@@ -34,10 +36,11 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 | `scripts/fish.sh quota [provider] [--json]` | DeepSeek / ZAI 剩余额度与余额（容器内执行） |
 | `scripts/fish.sh log [N]` | 鱼日志尾部 N 行（`docker compose logs --tail N fish`） |
 | `scripts/fish.sh memes` | 表情包库状态 |
+| `scripts/fish.sh browser [参数]` | 隔离浏览器审计查询（`--days` / `--chat` / `--persona` / `--run` / `--limit`，容器内执行） |
 | `scripts/fish.sh deploy` | **标准部署**：`git fetch` + `reset --hard` + `docker compose restart fish` |
 | `scripts/fish.sh <任意命令>` | 原样透传到 macmini 仓库根执行，如 `fish.sh npm test` |
 | `scripts/fish-logs.sh [-m 分钟] [-g 群号] [-n 行数]` | 只读一次拉齐最近消息 / durable 事件 / 在途任务 / 鱼日志 / 协议端日志 |
-| `scripts/draw-stack.sh start\|status\|stop` | **画图共存栈启停**（`ubuntu-5090d`）：`start` 严格按「清场显存 → 启动并 1 步预热 ComfyUI（`--highvram`）占住 ~9.3 GB → 再加载 Magnitude（Qwen4）」顺序执行，防止 Magnitude 先抢满 30 GB 导致 ComfyUI OOM |
+| `scripts/draw-stack.sh start\|status\|stop` | **画图共存栈启停**（`ubuntu-5090d`）：`start` 严格按「清场显存 → 启动并 1 步全分辨率预热 ComfyUI（`--highvram`，16 GiB 私有显存底线，预热 ~14–15 GB）→ 再加载 Magnitude（Export Q4_K_M / 64K）」顺序执行，防止 Magnitude 先抢满 30 GB 导致 ComfyUI OOM |
 
 `deploy` 约 15–20 秒，**后台异步跑**，别与 `npm test` / `git push` 串成一条阻塞命令；完成后看 `[鱼缸] 已连接，模型 …` 横幅确认存活。
 
@@ -45,7 +48,7 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 
 ```bash
 cd ~/yugang
-/usr/local/bin/docker compose ps                                                   # 三容器状态
+/usr/local/bin/docker compose ps                                                   # 五容器状态
 /usr/local/bin/docker compose logs -f fish                                         # 鱼日志
 /usr/local/bin/docker compose exec -T fish node scripts/doctor.ts </dev/null       # 容器内体检
 /usr/local/bin/docker compose exec -T fish node scripts/quota.ts </dev/null        # 额度（可加 provider / --json）
@@ -68,12 +71,12 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 | 文件 | 放什么 | 关键点 |
 |---|---|---|
 | `.env`（模板 `.env.example`） | **必填五项** `ONEBOT_WS_URL` / `ONEBOT_TOKEN` / `MASTER_QQ` / `GROUPS` / `PROTOCOL_QQ`；可选 `COMFYUI_URL`（仅 127.0.0.1）、`LOCAL_DRAW_LLM_URL`、`DRAW_GROUPS` / `BYPASS_GROUPS`、`X_SEARCH_PROXY`、路径覆盖 | **行为参数不在这里**。容器内地址由 `compose.yaml` 覆盖（`ONEBOT_WS_URL=ws://host.docker.internal:3001`、代理、`TZ=Asia/Shanghai`） |
-| `fish.config.json`（模板 `fish.config.example`） | 行为参数，mtime **热加载**（写坏保留上一份有效值） | 受控字段 = `src/fish-config.ts` 的 `FISH_CONFIG_FIELDS`。热生效：`engage`（`freeSeconds` 15–3600 / `freeBrowseChance` 0–1 / `freeBatchMax` 1–200 / `answerContextSize` / `answerSenderHistorySize` / `byGroup`）、`video`、`news`、`slang`、`drawRemote`、`drawEnabled`、`drawBackend`、`compact`（`maxTokens` 缺省 100000，`byModel` 按 provider 或 provider/model 覆盖）、`sendPacingSeconds`、`memeCooldownMinutes`、`gifAutoCollect`、`voices`、`weeklyGroupId`、`ammo`（兼容保留）；需重启：`thinking`（true/false）、`toolTimeoutSeconds`。字段语义看 `src/tools/config/TOOL.md` 白名单表 |
-| `config/models.json`（模板 `config/models.example.json`） | `providers.<id>`（`api` / `baseUrl` / `compat` / `proxy` / `models[]`）+ `models` 角色表 `main` / `vision` / `vision_fallback` / `drawer` / `embedding`（`image` / `wan_image` 兼容保留，`wan_image` 供 `wan_gif`） | 没有任何模型类 env 变量；换模型后 `restart`。远程生图通道由 `fish.config.json` 的 `drawRemote` 决定，不看 `models.image` |
+| `fish.config.json`（模板 `fish.config.example`） | 行为参数，mtime **热加载**（写坏保留上一份有效值） | 受控字段 = `src/fish-config.ts` 的 `FISH_CONFIG_FIELDS`。热生效：`engage`（`freeSeconds` 15–3600 / `freeBrowseChance` 0–1 / `freeBatchMax` 1–200 / `answerContextSize` / `answerSenderHistorySize` / `byGroup`）、`video`、`news`、`slang`、`drawRemote`、`drawEnabled`、`drawBackend`、`browserEnabled`、`browserMaxSteps`、`browserMaxPerRound`、`compact`（`maxTokens` 缺省 100000，`byModel` 按 provider 或 provider/model 覆盖）、`sendPacingSeconds`、`memeCooldownMinutes`、`gifAutoCollect`、`voices`、`weeklyGroupId`、`ammo`（兼容保留）；需重启：`thinking`（true/false）、`toolTimeoutSeconds`。字段语义看 `src/tools/config/TOOL.md` 白名单表 |
+| `config/models.json`（模板 `config/models.example.json`） | `providers.<id>`（`api` / `baseUrl` / `compat` / `proxy` / `models[]`）+ `models` 角色表 `main` / `vision` / `vision_fallback` / `drawer` / `browser` / `wan_image` / `embedding`（`image` 兼容保留，`wan_image` 供 `wan_gif`）+ 可选 `models.byGroup`（按群覆盖 + 全局回落，`vision_fallback` / `wan_image` 支持 `null` 显式禁用，`embedding` 全局独占） | 没有任何模型类 env 变量；可经主人私聊 `config` 工具的 `models_switch` / `models_clear` / `models_disable` 管理，均需 `restart` 生效。远程生图通道由 `fish.config.json` 的 `drawRemote` 决定，不看 `models.image` |
 | `config/auth.json`（模板 `config/auth.example.json`，0600） | 纯 API key：`providerId → { key }`（含语音用的 `qwen-token-plan-cn`） | `npm run creds show` 只报长度；key 只驻内存，绝不进 prompt / 日志 / 仓库 |
 
 - **语音**：`voices[人格名]` 是唯一音色来源，**无兜底**，没配 = 该人格没有语音（`voice_off`）。主路径 `engine: "qwen-tts"`（`url` / `model` / `voice` 必填，`provider` 缺省 `qwen-token-plan-cn`，key 由宿主运行时从 `config/auth.json` 现读注入内存）；本地 GPT-SoVITS（省略 engine 或 `gpt-sovits`：`url` / `gptModel` / `sovitsModel` / `referWav` / `referText` 必填）为兼容引擎。把 `apiKey` 写进 `fish.config.json` 会被整块拒绝。
-- 四大协议 `baseUrl`：`openai-completions` / `openai-responses` 带 `/v1`；`anthropic-messages` **不带** `/v1`；`google-generative-ai` **必须带** `/v1beta`。`compose.yaml` 的 `NO_PROXY` 必须含 `cliproxyapi` / `sixty` / `host.docker.internal`。
+- 四大协议 `baseUrl`：`openai-completions` / `openai-responses` 带 `/v1`；`anthropic-messages` **不带** `/v1`；`google-generative-ai` **必须带** `/v1beta`。`compose.yaml` 的 `NO_PROXY` 必须含 `cliproxyapi` / `sixty` / `sandbox` / `browser` / `host.docker.internal`。
 - 已删除、写了只告警的旧键：`thinkingLevel`（改 `thinking`）、`ambientMinIntervalSeconds` / `watchAmbientChance` / `engagement`、`ambientChance` / `ambientChanceByGroup`、`salvagePlainReply`、`compact.maxEntries` / `maxChars`。
 
 ## 故障分流

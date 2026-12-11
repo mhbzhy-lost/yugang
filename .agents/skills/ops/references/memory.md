@@ -49,6 +49,7 @@ npm run memory                                        # 每人格：公共 doc +
 npm run memory -- --persona <人格> [--json]           # 该人格详情（--json 含 memoryKey 与私有层）
 npm run memory -- --chat qq:group:<群号>               # 解析该会话当前人格再查
 npm run memory -- --pending [--json]                  # 待审队列（逐批展开子项与失效影响）
+npm run memory -- --report [--days 3] [--json]        # 召回效果只读观测
 npm run memory -- --approve <父id|子项id> [公共|私有]   # 写库；公共先 AI 脱敏
 npm run memory -- --reject <父id|全部>                 # 写库
 npm run memory -- --delete <fact-id>                   # 写库；日志 `[鱼缸] 记忆删除 <id> <doc>`

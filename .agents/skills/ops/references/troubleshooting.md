@@ -69,10 +69,10 @@
 
 | 日志 | 含义 |
 |---|---|
-| `丢弃中断的发送 Ns` | 队首停在 `sending` 超过 **10 分钟**（`STUCK_SENDING_MS`），丢弃不重发，会话自愈 |
+| `丢弃中断的发送 Ns` | 队首停在 `sending` 超过 **30 秒**（`STUCK_SENDING_MS`），丢弃不重发，会话自愈 |
 | `丢弃过期消息（Ns 前）` | 排队超过 10 分钟的消息直接丢弃 |
 | `发送未发出，丢弃队首：…` | OneBot 未连接等「确定未送出」（`notSent`），直接丢 |
-| `发送失败，保留 sending 不重试：…` | 发送异常 = 状态不确定，保留 `sending` 不翻回 `queued`（宁少勿答），等 10 分钟自愈；该会话 drain 停止，其它会话不受影响 |
+| `发送失败，保留 sending 不重试：…` | 发送异常 = 状态不确定，保留 `sending` 不翻回 `queued`（宁少勿答），等 30 秒自愈；该会话 drain 停止，其它会话不受影响 |
 | `补发 N 条` / `退出前补发 N 条` | 启动 / 退出时只补 `queued`；`sending` 不补 |
 | `ID … already belongs to …` + `Session failed after a storage error` | 外部脚本写库撞号，**必须重启鱼**（见 `memory.md` 写库护栏） |
 
@@ -86,7 +86,7 @@ scripts/fish.sh npm run creds show   # 每个 provider 有没有 key、多少字
 
 - `没有拿到 key` → `npm run creds import` 或手写 `config/auth.json`。
 - `400 … unsupported field "max_completion_tokens"` → 该 provider 缺 `compat.maxTokensField: "max_tokens"`。
-- 换模型：主人私聊让鱼用 `config` 的 `models_probe` 先探测（真实最小请求、不改配置），成功再 `models_switch`，然后 `restart`；或直接编辑 `config/models.json` 的 `models.main` / `vision` / `vision_fallback`。
+- 换模型：主人私聊让鱼用 `config` 的 `models_probe` 先探测（真实最小请求、不改配置），成功再 `models_switch`（可带 `group` 写 `models.byGroup` 按群覆盖；用 `models_disable` 为指定群写 `null` 显式禁用 `vision_fallback` / `wan_image`；用 `models_clear` 清除群覆盖或全局可选角色），然后 `restart` 生效；或直接编辑 `config/models.json` 后重启。
 - 订阅渠道（Codex / Claude / Gemini）经 `cliproxyapi` sidecar；凭据过期见 `SKILL.md`「订阅网关登录刷新」。核对四大协议 `baseUrl` 与 `compose.yaml` 的 `NO_PROXY`。
 - `ping` 把 `stopReason: error/aborted` 判失败，不会把网关错误文本误判为通。
 
