@@ -1,0 +1,430 @@
+/**
+ * models.byGroup 的工具面动态解析：会话级角色按群现解析，未覆盖回落全局静态值（重启生效，不热切）。
+ *  - look：inline 锁按该会话的 chatKey 判定（A 群锁死、B 群放行）；视觉 / 兜底走 visionModelOf / visionFallbackModelOf，
+ *    visionFallbackModelOf 返回 undefined（该群显式 vision_fallback: null）时绝不回落静态 visionFallbackModel
+ *  - meme_import：把 chatKeyOf(conversationId) 传给 inlineVisionOn(chatKey)
+ *  - draw / browser：drawerModelOf / browserModelOf 按会话解析，未给回调时回落静态值
+ *  - wan_gif：wanImageOf 按会话解析；返回 undefined（显式 wan_image: null）报未配置而不是回落静态 wanImage
+ *  - config models_list：只读展示 byGroup（null 显示为 off），不泄露任何凭据
+ *
+ * 图片与配置全部放系统临时目录（真实文件头），测试结束清理；不进仓库 fixture。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { LiveDoc } from "@earendil-works/pi-durable";
+import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import { createLookTool } from "../src/tools/look/tool.ts";
+import { createMemeImportTool } from "../src/tools/meme_import/tool.ts";
+import { createDrawTool } from "../src/tools/draw/tool.ts";
+import { CloudDrawerError } from "../src/tools/draw/cloud-drawer.ts";
+import { createBrowserTool } from "../src/tools/browser/tool.ts";
+import type { BrowserActionRequest, BrowserActionResult, BrowserClient } from "../src/browser/client.ts";
+import type { SandboxClient } from "../src/sandbox/client.ts";
+import { createWanGifTool } from "../src/tools/wan_gif/tool.ts";
+import { createConfigTool } from "../src/tools/config/tool.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
+/** 轮标识递增：工具内的逐轮配额 / 单飞状态都按轮记账，跨用例不得串轮。 */
+let roundSeq = 0;
+
+function loadMerged() {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  return { prompts, manifests };
+}
+
+function tempMediaRoot(t: { after: (fn: () => void) => void }): string {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-group-model-"));
+  for (const dir of ["inbound", "meme-inbox"]) mkdirSync(join(mediaRoot, dir), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "small.png"), PNG);
+  writeFileSync(join(mediaRoot, "meme-inbox", "a.png"), PNG);
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  return mediaRoot;
+}
+
+function apiFor(conversationId: string): never {
+  const round = `round-${++roundSeq}`;
+  return {
+    conversationId,
+    callId: `call-${conversationId}`,
+    submissionId: `sub-${conversationId}`,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+    details: async () => {},
+  } as never;
+}
+
+function textOf(result: { output: Array<{ type: string; text?: string }> }): string {
+  return result.output.filter((item) => item.type === "text").map((item) => item.text ?? "").join("\n");
+}
+
+function messageIs(expected: string | undefined): (error: unknown) => boolean {
+  return (error) => error instanceof Error && error.message === expected;
+}
+
+test("look：inline 锁按该会话的 chatKey 判定——A 群锁死、B 群放行", async (t) => {
+  const { prompts, manifests } = loadMerged();
+  const mediaRoot = tempMediaRoot(t);
+  const look = createLookTool(manifests.get("look")!, {
+    prompts,
+    mediaRoot,
+    models: {
+      getModel: () => ({ id: "v-1", provider: "mock" }),
+      streamSimple: () => ({ result: async () => ({ content: [{ type: "text", text: "一只小猫" }], stopReason: "stop" }) }),
+    } as never,
+    visionModel: { provider: "mock", modelId: "v-1" },
+    chatKeyOf: (conversationId) => (conversationId === "conv-a" ? "qq:group:111" : "qq:group:222"),
+    // A 群生效的 main == vision 走 inline 直读（look 锁死）；B 群两者不同，look 照常
+    inlineVisionOn: (chatKey) => chatKey === "qq:group:111",
+    react: () => {},
+  });
+
+  await assert.rejects(
+    () => look.execute({ ref: "inbound/small.png" } as never, apiFor("conv-a"), ctx),
+    messageIs(prompts.messages["look_inline_locked"]),
+  );
+  const res = (await look.execute({ ref: "inbound/small.png" } as never, apiFor("conv-b"), ctx)) as {
+    output: Array<{ type: string; text?: string }>;
+  };
+  assert.equal(textOf(res), "一只小猫", "B 群不锁，照常转述");
+});
+
+test("look：视觉与兜底按会话解析；visionFallbackModelOf 返回 undefined 时不回落静态兜底", async (t) => {
+  const { prompts, manifests } = loadMerged();
+  const mediaRoot = tempMediaRoot(t);
+  const lookedUp: string[] = [];
+  const models = {
+    getModel: (provider: string, modelId: string) => {
+      lookedUp.push(`${provider}/${modelId}`);
+      return { id: modelId, provider };
+    },
+    // B 群主视觉恒被内容审核拒（确定性失败，不重试）；其余模型正常描述
+    streamSimple: (model: { provider: string; id: string }) => ({
+      result: async () =>
+        model.provider === "v-b" && model.id === "v-b-1"
+          ? { content: [], stopReason: "error", errorMessage: '"code":1301' }
+          : { content: [{ type: "text", text: "兜底看到的" }], stopReason: "stop" },
+    }),
+  } as never;
+  const look = createLookTool(manifests.get("look")!, {
+    prompts,
+    mediaRoot,
+    models,
+    visionModel: { provider: "v-a", modelId: "v-a-1" },
+    visionFallbackModel: { provider: "f-a", modelId: "f-a-1" },
+    visionModelOf: () => ({ provider: "v-b", modelId: "v-b-1" }),
+    // conv-off = 该群显式 vision_fallback: null
+    visionFallbackModelOf: (conversationId) => (conversationId === "conv-off" ? undefined : { provider: "f-b", modelId: "f-b-1" }),
+    react: () => {},
+  });
+
+  // 显式禁用兜底的群：主视觉被拒 → 直接 look_filtered，绝不去查静态兜底 f-a/f-a-1
+  await assert.rejects(
+    () => look.execute({ ref: "inbound/small.png" } as never, apiFor("conv-off"), ctx),
+    messageIs(prompts.messages["look_filtered"]),
+  );
+  assert.deepEqual(lookedUp, ["v-b/v-b-1"]);
+
+  // 配了自己兜底的群：主视觉被拒后走该群的 f-b/f-b-1 并成功
+  lookedUp.length = 0;
+  const res = (await look.execute({ ref: "inbound/small.png" } as never, apiFor("conv-b"), ctx)) as {
+    output: Array<{ type: string; text?: string }>;
+  };
+  assert.equal(textOf(res), "兜底看到的");
+  assert.deepEqual(lookedUp, ["v-b/v-b-1", "f-b/f-b-1"]);
+});
+
+test("meme_import：把 chatKeyOf(conversationId) 传给 inlineVisionOn(chatKey)，非 inline 群走 fallback 清单", async (t) => {
+  const { prompts, manifests } = loadMerged();
+  const mediaRoot = tempMediaRoot(t);
+  const seenChatKeys: Array<string | undefined> = [];
+  const memeImport = createMemeImportTool(manifests.get("meme_import")!, {
+    mediaRoot,
+    prompts,
+    master: "1",
+    triggerOf: () => ({ mentionsBot: false, userId: 1 }),
+    chatKeyOf: (conversationId) => `qq:group:${conversationId === "conv-222" ? "222" : "111"}`,
+    limits: { ...DEFAULT_LIMITS, mediaRoot },
+    inlineVisionOn: (chatKey) => {
+      seenChatKeys.push(chatKey);
+      return chatKey === "qq:group:111";
+    },
+  })!;
+  assert.ok(memeImport, "配了 master 才有 meme_import 工具");
+
+  const res = (await memeImport.execute({} as never, apiFor("conv-222"), ctx)) as { output: Array<{ type: string; text?: string }> };
+  assert.deepEqual(seenChatKeys, ["qq:group:222"], "inlineVisionOn 必须拿到该会话的 chatKey");
+  assert.ok(res.output.every((item) => item.type === "text"), "非 inline 群不附图，清单留给逐张 look");
+  assert.match(textOf(res), /meme-inbox\/a\.png/);
+});
+
+test("draw：drawerModelOf 按会话解析，未给回调回落静态 drawerModel（规划钩子与 planCloudDraw 两条路径）", async (t) => {
+  const { prompts, manifests } = loadMerged();
+  const mediaRoot = tempMediaRoot(t);
+  const STATIC = { provider: "d-a", modelId: "d-a-1" };
+  const GROUP_B = { provider: "d-b", modelId: "d-b-1" };
+  const base = { prompts, mediaRoot, comfyUrl: "http://127.0.0.1:8188", react: () => {} };
+  const planFailed = messageIs(prompts.messages["draw_plan_failed"]);
+
+  // ① 注入规划钩子：拿到的 modelRef 就是该会话解析出的画图规划模型
+  const planned: Array<{ provider: string; modelId: string }> = [];
+  const hooked = createDrawTool(manifests.get("draw")!, {
+    ...base,
+    models: {} as never,
+    drawerModel: STATIC,
+    drawerModelOf: (conversationId) => (conversationId === "conv-b" ? GROUP_B : STATIC),
+    drawPlan: async (input) => {
+      planned.push(input.modelRef);
+      throw new CloudDrawerError("upstream", "test");
+    },
+  });
+  for (const conversationId of ["conv-a", "conv-b"]) {
+    await assert.rejects(() => hooked.execute({ instruction: "画一只猫" } as never, apiFor(conversationId), ctx), planFailed);
+  }
+  assert.deepEqual(planned, [STATIC, GROUP_B], "未覆盖的会话回落静态 drawerModel，覆盖的用该群的");
+
+  // ② 缺省 planCloudDraw：未给回调 → 静态 drawerModel；给了回调 → 该会话解析出的
+  const lookedUp: string[] = [];
+  const models = {
+    getModel: (provider: string, modelId: string) => {
+      lookedUp.push(`${provider}/${modelId}`);
+      return undefined;
+    },
+  } as never;
+  const plain = createDrawTool(manifests.get("draw")!, { ...base, models, drawerModel: STATIC });
+  await assert.rejects(() => plain.execute({ instruction: "画一只猫" } as never, apiFor("conv-b"), ctx), planFailed);
+  assert.deepEqual(lookedUp, ["d-a/d-a-1"]);
+
+  const routed = createDrawTool(manifests.get("draw")!, {
+    ...base,
+    models,
+    drawerModel: STATIC,
+    drawerModelOf: (conversationId) => (conversationId === "conv-b" ? GROUP_B : STATIC),
+  });
+  await assert.rejects(() => routed.execute({ instruction: "画一只猫" } as never, apiFor("conv-b"), ctx), planFailed);
+  assert.deepEqual(lookedUp, ["d-a/d-a-1", "d-b/d-b-1"]);
+});
+
+test("browser：browserModelOf 按会话解析，未给回调回落静态 browserModel", async (t) => {
+  const { prompts, manifests } = loadMerged();
+  const mediaRoot = tempMediaRoot(t);
+  const STATIC = { provider: "b-a", modelId: "b-a-1" };
+  const GROUP_B = { provider: "b-b", modelId: "b-b-1" };
+  const streamed: string[] = [];
+  let replies: unknown[] = [];
+  const models = {
+    getModel: (provider: string, modelId: string) => ({ id: modelId, provider, api: "openai-completions" }),
+    streamSimple: (model: { provider: string; id: string }) => {
+      streamed.push(`${model.provider}/${model.id}`);
+      const entry = replies.shift();
+      return {
+        result: async () => {
+          if (!entry) throw new Error("unexpected browser LLM call");
+          return entry;
+        },
+      };
+    },
+  } as never;
+  const browserClient: BrowserClient = {
+    async action(req: BrowserActionRequest): Promise<BrowserActionResult> {
+      return {
+        ok: true,
+        action: req.action,
+        finalUrl: `https://example.com/${req.step}`,
+        title: "T",
+        snapshot: `- text "ok ${req.step}"`,
+        text: "正文",
+      };
+    },
+    async abort() {
+      return { ok: true };
+    },
+    async close() {
+      return { ok: true };
+    },
+  };
+  const sandboxClient: SandboxClient = {
+    write: async (req: { path: string; content: string }) => ({ path: req.path, bytes: Buffer.byteLength(req.content, "utf8") }),
+  } as never;
+  const deps = {
+    prompts,
+    mediaRoot,
+    models,
+    browserModel: STATIC,
+    browserEnabled: () => true,
+    browserMaxSteps: () => 6,
+    browserMaxPerRound: () => 5,
+    browserClient,
+    sandboxClient,
+    sessionScopeOf: (id: string) => ({ chatKey: `qq:group:${id}`, persona: "爱莉希雅" }),
+    triggerOf: () => ({ mentionsBot: true, userId: 10001 }),
+    react: () => {},
+  };
+  const staticTool = createBrowserTool(manifests.get("browser")!, deps);
+  const routedTool = createBrowserTool(manifests.get("browser")!, {
+    ...deps,
+    browserModelOf: (conversationId) => (conversationId === "conv-b" ? GROUP_B : STATIC),
+  });
+  const navigate = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "n1", name: "navigate", arguments: { url: "https://example.com/1" } }],
+    stopReason: "toolUse",
+    timestamp: 1_700_000_000_000,
+  };
+  const done = { role: "assistant", content: [{ type: "text", text: "完成" }], stopReason: "stop", timestamp: 1_700_000_000_000 };
+
+  for (const [tool, conversationId, expected] of [
+    [staticTool, "conv-b", "b-a/b-a-1"],
+    [routedTool, "conv-a", "b-a/b-a-1"],
+    [routedTool, "conv-b", "b-b/b-b-1"],
+  ] as const) {
+    streamed.length = 0;
+    replies = [navigate, done];
+    const res = (await tool.execute({ task: "查一下网页" } as never, apiFor(conversationId), ctx)) as {
+      output: Array<{ text: string }>;
+    };
+    assert.match(res.output[0]!.text, /完成/);
+    assert.deepEqual([...new Set(streamed)], [expected], `子代理必须用 ${expected} 跑`);
+  }
+});
+
+test("wan_gif：wanImageOf 按会话解析；返回 undefined（显式 wan_image: null）报未配置而不是回落静态 wanImage", async (t) => {
+  const { prompts, manifests } = loadMerged();
+  const mediaRoot = tempMediaRoot(t);
+  // 本地假 Wan 端点：只记下请求带的凭据，一律 400（确定性失败，不重试）
+  const seenAuth: string[] = [];
+  const server = createServer((req, res) => {
+    seenAuth.push(String(req.headers.authorization ?? ""));
+    req.resume();
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const channel = (apiKey: string) => ({ apiKey, baseUrl, model: "wan3.0-video" });
+  let longWork = 0;
+  const wanGif = createWanGifTool(manifests.get("wan_gif")!, {
+    prompts,
+    mediaRoot,
+    wanImage: channel("A-KEY"),
+    // conv-off = 该群显式 wan_image: null
+    wanImageOf: (conversationId) => (conversationId === "conv-off" ? undefined : channel(conversationId === "conv-b" ? "B-KEY" : "A-KEY")),
+    onLongWork: () => {
+      longWork++;
+    },
+    react: () => {},
+  });
+
+  // 显式禁用的群：入口即拒，不发请求、不触发 onLongWork
+  await assert.rejects(
+    () => wanGif.execute({ prompt: "挥手" } as never, apiFor("conv-off"), ctx),
+    messageIs(prompts.messages["wan_gif_unconfigured"]),
+  );
+  assert.deepEqual(seenAuth, []);
+  assert.equal(longWork, 0);
+
+  // 配了自己通道的群：请求带的是该群的凭据
+  await assert.rejects(
+    () => wanGif.execute({ prompt: "挥手" } as never, apiFor("conv-b"), ctx),
+    messageIs(prompts.messages["wan_gif_failed"]),
+  );
+  assert.deepEqual(seenAuth, ["Bearer B-KEY"]);
+});
+
+test("config models_list 只读展示 byGroup 分群覆盖（null 显示为 off），且不泄露任何凭据", async (t) => {
+  const { prompts, manifests } = loadMerged();
+  const dir = mkdtempSync(join(tmpdir(), "yg-group-model-config-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const modelsPath = join(dir, "models.json");
+  const SECRET = "SECRET-MUST-NOT-LEAK-0123456789";
+  writeFileSync(
+    modelsPath,
+    JSON.stringify({
+      models: {
+        main: { provider: "gw", model: "Fast" },
+        vision: { provider: "gw", model: "Eye" },
+        byGroup: {
+          "123456": { main: { provider: "other", model: "Painter" }, vision_fallback: null },
+          "wechat:wx-1": { main: { provider: "gw", model: "Fast" }, wan_image: null },
+        },
+      },
+      providers: {
+        gw: { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: SECRET, models: [{ id: "Fast" }, { id: "Eye" }] },
+        other: { api: "openai-completions", baseUrl: "http://127.0.0.1:10/v1", models: [{ id: "Painter" }] },
+      },
+    }),
+  );
+  const MASTER = "10001";
+  const PRIVATE = "private-conv";
+  const tool = createConfigTool(manifests.get("config")!, {
+    prompts,
+    mediaRoot: dir,
+    master: MASTER,
+    modelsPath,
+    chatKeyOf: (conversationId) => (conversationId === PRIVATE ? `qq:private:${MASTER}` : "qq:group:42"),
+    triggerOf: () => ({ mentionsBot: false, userId: Number(MASTER) }),
+  })!;
+  assert.ok(tool, "配了 master 才有 config 工具");
+
+  const api = {
+    conversationId: PRIVATE,
+    callId: "c1",
+    submissionId: "sub-1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["round-config"] } } : undefined),
+  } as never;
+  const res = (await tool.execute({ action: "models_list" } as never, api, {} as never)) as {
+    output: Array<{ type: string; text: string }>;
+  };
+  const text = textOf(res);
+  const lines = text.split("\n");
+  // 全局角色行照旧
+  assert.match(lines[0]!, /main=gw\/Fast; vision=gw\/Eye; vision_fallback=\(未配置\)/);
+  // 每群一行，只列该群覆盖的角色；null 显示为 off
+  assert.ok(lines.includes("byGroup[123456]: main=other/Painter, vision_fallback=off"), text);
+  assert.ok(lines.includes("byGroup[wechat:wx-1]: main=gw/Fast, wan_image=off"), text);
+  assert.ok(!text.includes(SECRET), "models_list 不得回显任何凭据");
+});
+
+test("接线守卫：会话级回调从 boot → FishOptions → tool-surface 透传到工具面，inline 判定带会话的 chatKey", () => {
+  const read = (rel: string) => readFileSync(join(ROOT, rel), "utf8");
+  // 工具面：五个会话级回调缺一个，对应角色就静默退回全局静态值
+  const surface = read("src/fish/tool-surface.ts");
+  for (const key of ["visionModelOf", "visionFallbackModelOf", "drawerModelOf", "browserModelOf", "wanImageOf"]) {
+    assert.ok(surface.includes(`options.${key} ? { ${key}: options.${key} }`), `tool-surface 必须透传 ${key}`);
+  }
+  // 启动装配：全部经 chatKeyFor(conversationId) → modelsForChat(chatKey) 现解析
+  const boot = read("src/app/boot.ts");
+  assert.match(boot, /modelForChat: \(chatKey\) => \(\{ model: modelRefOf\(modelsForChat\(chatKey\)\.main\) \}\)/);
+  for (const key of ["visionModelOf", "drawerModelOf", "browserModelOf", "wanImageOf"]) {
+    assert.match(boot, new RegExp(`${key}: \\(conversationId\\) => .*modelsForChat\\(chatKeyFor\\(conversationId\\)\\)`), `boot 必须接线 ${key}`);
+  }
+  assert.match(boot, /visionFallbackModelOf: \(conversationId\) => \{[\s\S]*?modelsForChat\(chatKeyFor\(conversationId\)\)\.visionFallback;[\s\S]*?return fallback \? modelRefOf\(fallback\) : undefined;/);
+  assert.match(boot, /inlineVisionOn: \(chatKey\) => inlineVisionOn\(chatKey\)/);
+  assert.match(boot, /limits: \(conversationId\) => \{[\s\S]*?modelsForChat\([\s\S]*?\)\.main;/, "换页阈值按该会话生效的 main 计算");
+  assert.match(boot, /modelOf: \(conversationId\) => modelRefOf\(modelsForChat\(chatKeyFor\(conversationId\)\)\.main\)/);
+  // 宿主事实：inline 比对该会话生效的 main / vision；群聊与私聊入站都带 chatKey
+  const state = read("src/app/state.ts");
+  assert.match(state, /export function modelsForChat\(chatKey\?: string\): ResolvedGroupModels \{\s*return resolveGroupModels\(modelSelection, chatKey\);/);
+  assert.match(state, /export const inlineVisionOn = \(chatKey\?: string\): boolean => \{\s*const resolved = modelsForChat\(chatKey\);/);
+  assert.match(read("src/app/rounds.ts"), /inlineVisionOn\(anchor\.chatKey\)/);
+  assert.match(read("src/app/rounds.ts"), /inlineVisionOn\(chatKey\)/);
+  const pipeline = read("src/inbound/pipeline.ts");
+  assert.match(pipeline, /inlineVisionOn: \(chatKey\?: string\) => boolean;/);
+  assert.match(pipeline, /planPrivateRoundImages\(msg, mediaRoot, inlineVisionOn\(msg\.chatKey\), fish\.prompts\.messages\)/);
+});

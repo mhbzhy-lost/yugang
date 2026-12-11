@@ -250,7 +250,7 @@ test("接线守卫：privateChatStage 接入与群聊一致的图片规划（ima
   const start = INBOUND_SRC.indexOf("const privateChatStage");
   const end = INBOUND_SRC.indexOf("/** 入站接线", start);
   const stage = INBOUND_SRC.slice(start, end);
-  assert.match(stage, /planPrivateRoundImages\(msg, mediaRoot, inlineVisionOn\(\), fish\.prompts\.messages\)/);
+  assert.match(stage, /planPrivateRoundImages\(msg, mediaRoot, inlineVisionOn\(msg\.chatKey\), fish\.prompts\.messages\)/);
   assert.match(stage, /withContext\(plan\.anchor, mctx\.bucket, \[\], \{/);
   assert.match(stage, /imageNumbers: plan\.numbers/);
   assert.match(stage, /gifFrames: plan\.gifFrames/);

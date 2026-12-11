@@ -19,7 +19,10 @@ export function createWanGifTool(manifest: ToolManifest, deps: ToolPackageDeps):
     callers: ["model"],
     parameters: manifestParameters<WanGifArgs>(manifest),
     execute: async (args, api, context) => {
-      if (!deps.wanImage) throw new Error(deps.prompts.messages["wan_gif_unconfigured"] ?? "wan_gif_unconfigured");
+      // Wan 通道按会话现解析（models.byGroup）：必须用三元而不是 ??——回调返回 undefined 表示该群显式禁用
+      //（wan_image: null），?? 会被静态全局值顶回来
+      const wanImage = deps.wanImageOf ? deps.wanImageOf(String(api.conversationId)) : deps.wanImage;
+      if (!wanImage) throw new Error(deps.prompts.messages["wan_gif_unconfigured"] ?? "wan_gif_unconfigured");
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
       const round = live?.run?.inputs?.[0];
       const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
@@ -44,7 +47,7 @@ export function createWanGifTool(manifest: ToolManifest, deps: ToolPackageDeps):
       deps.onLongWork?.("wan_gif", round);
       try {
         state.submitted = true;
-        const file = await generateWanGif({ ...deps.wanImage, prompt, ...(ref ? { ref } : {}), mediaRoot: root, signal: context.abortSignal });
+        const file = await generateWanGif({ ...wanImage, prompt, ...(ref ? { ref } : {}), mediaRoot: root, signal: context.abortSignal });
         context.abortSignal?.throwIfAborted();
         state.used = true;
         const trigger = deps.triggerOf?.(round);

@@ -177,7 +177,8 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         throw new Error(messages["browser_unavailable"] ?? "隔离浏览器服务当前不可用");
       }
 
-      const modelRef = deps.browserModel;
+      // 浏览器子代理模型按会话现解析（models.byGroup）：回调给了就盖过静态 browserModel，未覆盖的会话仍用静态值
+      const modelRef = deps.browserModelOf?.(String(api.conversationId)) ?? deps.browserModel;
       if (!deps.models || !modelRef || !deps.models.getModel(modelRef.provider, modelRef.modelId)) {
         throw new Error(messages["browser_model_missing"] ?? "隔离浏览器子代理模型未配置或未挂载");
       }

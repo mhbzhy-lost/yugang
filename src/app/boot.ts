@@ -13,8 +13,9 @@ import { join } from "node:path";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { MEMORY_VECTORS_PATH } from "../paths.ts";
-import { resolveThinking } from "../model/config.ts";
+import { resolveThinking, type FishModelConfig, type FishModelsSelection } from "../model/config.ts";
 import { openFish, type Fish, type FishOptions } from "../harness.ts";
+import type { ModelRef } from "../fish/types.ts";
 import { isGroupChatKey } from "../channel/address.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
@@ -51,6 +52,7 @@ import {
   masters,
   models,
   modelSelection,
+  modelsForChat,
   onebot,
   registry,
   sentStore,
@@ -64,6 +66,21 @@ import {
 
 /** draw 的本地管线变体：onLongWork 里归入同一个 "draw" 家族（同轮只发一条提示）。 */
 const DRAW_VARIANTS = new Set(["draw_fast", "draw_interaction"]);
+
+/** FishModelConfig → 会话 / 工具面用的 { provider, modelId } 引用。 */
+const modelRefOf = (cfg: FishModelConfig): ModelRef => ({ provider: cfg.providerId, modelId: cfg.modelId });
+
+/** models.wan_image（全局或某群的）→ 工具面用的 Wan 通道；apiKey 只在内存里传递，绝不打印。 */
+function wanImageOptions(channel: FishModelsSelection["wanImage"] | undefined): FishOptions["wanImage"] {
+  return channel
+    ? {
+        apiKey: channel.apiKey,
+        baseUrl: channel.baseUrl,
+        model: channel.modelId,
+        ...(channel.proxy ? { proxy: channel.proxy } : {}),
+      }
+    : undefined;
+}
 
 export interface BootRoundView {
   triggerOf: (roundId: string) => RoundTrigger | undefined;
@@ -135,6 +152,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       models,
       model: mainModel,
       thinkingLevel: resolveThinking(fishConfig().config.thinking, modelSelection.main),
+      // 会话级主模型（models.byGroup）：按会话的 chatKey 现解析；未覆盖的会话回落上面的全局 model / thinkingLevel
+      modelForChat: (chatKey) => ({ model: modelRefOf(modelsForChat(chatKey).main) }),
       toolTimeoutSeconds: fishConfig().config.toolTimeoutSeconds,
       // sandbox_import / sandbox_export 走原生二进制流（HTTP 超时 45s），给到 60s 以容纳读盘与传输
       toolTimeoutOverrides: {
@@ -161,7 +180,15 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       },
       visionModel,
       ...(visionFallbackModel ? { visionFallbackModel } : {}),
+      // 会话级角色（models.byGroup）：conversationId → chatKey → 该会话生效的角色；未覆盖的群由 modelsForChat 回落全局。
+      // 上面各静态字段保持不动（未接回调的消费者与旧调用方照旧），回调只在工具执行期现解析
+      visionModelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).vision),
+      visionFallbackModelOf: (conversationId) => {
+        const fallback = modelsForChat(chatKeyFor(conversationId)).visionFallback;
+        return fallback ? modelRefOf(fallback) : undefined;
+      },
       drawerModel,
+      drawerModelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).drawer),
       promptRoot: config.promptRoot,
       mediaRoot: config.mediaRoot,
       tagsCsv: join(HOME, "danbooru.csv"),
@@ -175,6 +202,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
       ...(process.env.SANDBOX_URL?.trim() ? { sandboxUrl: process.env.SANDBOX_URL.trim() } : {}),
       browserModel,
+      browserModelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).browser),
       ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
       ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),
       browserEnabled: () => fishConfig().config.browserEnabled,
@@ -188,14 +216,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
           persona: personaOf(mapping),
         };
       },
-      wanImage: modelSelection.wanImage
-        ? {
-            apiKey: modelSelection.wanImage.apiKey,
-            baseUrl: modelSelection.wanImage.baseUrl,
-            model: modelSelection.wanImage.modelId,
-            ...(modelSelection.wanImage.proxy ? { proxy: modelSelection.wanImage.proxy } : {}),
-          }
-        : undefined,
+      wanImage: wanImageOptions(modelSelection.wanImage),
+      // 该群显式 wan_image: null 时返回 undefined（wan_gif 入口即报未配置），不回落上面的静态通道
+      wanImageOf: (conversationId) => wanImageOptions(modelsForChat(chatKeyFor(conversationId)).wanImage),
       drawRemote: () => fishConfig().config.drawRemote,
       drawRemoteRun: runDrawRemote,
       drawRemoteSignal: drawRemoteAbort.signal,
@@ -231,7 +254,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         },
         log: (message) => console.log(message),
       }),
-      inlineVisionOn: () => inlineVisionOn(),
+      inlineVisionOn: (chatKey) => inlineVisionOn(chatKey),
       triggerOf: (roundId) => roundView.triggerOf(String(roundId)),
       downloadVideo: (conversationId, roundId, ref, directory, signal) => {
         if (!onebot.videos) throw new Error("video_ref_denied");
@@ -308,9 +331,12 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       compact: {
         model: mainModel,
         maxTokens: compactTokenLimitOf(fishConfig().config.compact, modelSelection.main.providerId, modelSelection.main.modelId),
-        limits: () => ({
-          maxTokens: compactTokenLimitOf(fishConfig().config.compact, modelSelection.main.providerId, modelSelection.main.modelId),
-        }),
+        // 阈值与换页 / 记忆抽取模型按会话现解析（models.byGroup）：只覆盖 main 的群按它自己的模型算阈值、换页
+        limits: (conversationId) => {
+          const main = modelsForChat(conversationId === undefined ? undefined : chatKeyFor(conversationId)).main;
+          return { maxTokens: compactTokenLimitOf(fishConfig().config.compact, main.providerId, main.modelId) };
+        },
+        modelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).main),
       },
       emit: createEmit({
         sentStore,

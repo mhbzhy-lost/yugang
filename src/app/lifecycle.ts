@@ -6,12 +6,13 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { DATA_HOME } from "../paths.ts";
-import { describeModel } from "../model/config.ts";
+import { describeModel, type GroupModelsOverride } from "../model/config.ts";
 import type { Fish } from "../harness.ts";
 import { baseChatKey, hasAnyMaster, type MasterMap, type PlatformId } from "../channel/address.ts";
 import type { AdapterRegistry } from "../channel/registry.ts";
 import type { createConfigLoader } from "../fish-config.ts";
 import { ChatsDoc } from "../store.ts";
+import { modelSelection } from "./state.ts";
 
 export interface LifecycleDeps {
   getFish: () => Fish;
@@ -144,6 +145,29 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     await drainLoop();
   }
 
+  /**
+   * 分群模型覆盖的横幅摘要（models.byGroup）：每群一行，只列该群覆盖的角色与 provider/model（null = off），
+   * 不碰凭据；没有配置任何分群覆盖时不占行。
+   */
+  function byGroupLines(): string[] {
+    const role = (label: string, value: { providerId: string; modelId: string } | null | undefined): string[] =>
+      value === undefined ? [] : [value === null ? `${label}=off` : `${label}=${value.providerId}/${value.modelId}`];
+    const channel = (label: string, value: { provider: string; modelId: string } | null | undefined): string[] =>
+      value === undefined ? [] : [value === null ? `${label}=off` : `${label}=${value.provider}/${value.modelId}`];
+    return Object.entries(modelSelection.byGroup ?? {}).map(([groupKey, entry]: [string, GroupModelsOverride]) => {
+      const roles = [
+        ...role("main", entry.main),
+        ...role("vision", entry.vision),
+        ...role("vision_fallback", entry.visionFallback),
+        ...role("drawer", entry.drawer),
+        ...role("browser", entry.browser),
+        ...channel("image", entry.image),
+        ...channel("wan_image", entry.wanImage),
+      ];
+      return `[鱼缸] 分群模型 byGroup[${groupKey}] ${roles.join("，")}`;
+    });
+  }
+
   /** 启动横幅：deploy 脚本等「已连接」这行判断存活。 */
   function printBanner(): void {
     const fish = getFish();
@@ -155,6 +179,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     }
     const remote = fishConfig().config.drawRemote;
     console.log(`[鱼缸] 视觉 ${visionModel.provider}/${visionModel.modelId}，兜底 ${visionFallbackModel ? `${visionFallbackModel.provider}/${visionFallbackModel.modelId}` : "无"}，画图规划 ${drawerModel.provider}/${drawerModel.modelId}，远程生图 ${remote.enabled ? `${remote.provider}/${remote.models[remote.provider]}` : "已关闭（drawRemote.enabled=false）"}`);
+    for (const line of byGroupLines()) console.log(line);
     console.log(`[鱼缸] 凭据 ${shown.key}（${shown.keySource}）`);
   }
 

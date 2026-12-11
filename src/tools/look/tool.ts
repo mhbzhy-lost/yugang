@@ -89,9 +89,11 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
     parameters: manifestParameters<LookArgs>(manifest),
     execute: async (args, api, context) => {
       const metadata = args.mode === "metadata";
+      const convId = String(api.conversationId);
       // 机械锁（2026-11-06 主人裁定）：主模型直读模式下普通看图由 inline 附上，
       // 但 metadata 是纯本地 PNG 头解析，不经过视觉模型，因此不受此锁影响。
-      if (!metadata && deps.inlineVisionOn?.()) {
+      // inline 与否按该会话生效的 main / vision 比对（models.byGroup）：锁跟着会话的 chatKey 走。
+      if (!metadata && deps.inlineVisionOn?.(deps.chatKeyOf?.(convId))) {
         throw new Error(deps.prompts.messages["look_inline_locked"] ?? "look_inline_locked");
       }
       if (!metadata && lookDisabled) {
@@ -220,7 +222,16 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       // 描述失败（网关视觉管线间歇不稳）也不退回原图块——那会让图永久留在 transcript，
       // 拖垮之后每一轮；宁可这次看不了，让模型告诉用户稍后再看。
       throwIfSayCancelled(context);
-      const described = await describeImage(deps, data, outMime, context.abortSignal);
+      // 视觉角色按会话现解析（models.byGroup）：回调给了就盖过静态值。兜底必须用三元而不是 ??——
+      // 回调返回 undefined 表示该群显式禁用兜底（vision_fallback: null），?? 会被静态全局值顶回来。
+      const visionModel = deps.visionModelOf?.(convId) ?? deps.visionModel;
+      const visionFallbackModel = deps.visionFallbackModelOf ? deps.visionFallbackModelOf(convId) : deps.visionFallbackModel;
+      const described = await describeImage(
+        { models: deps.models, prompts: deps.prompts, visionModel, visionFallbackModel },
+        data,
+        outMime,
+        context.abortSignal,
+      );
       throwIfSayCancelled(context);
       if (isDescribeFiltered(described)) {
         // 内容审核拒（主模型或兜底）：确定性失败，明确说这张看不了、可换一张，别让人等重试

@@ -64,7 +64,8 @@ export function createMemeImportTool(manifest: ToolManifest, deps: ToolPackageDe
       const rest = cursor.length > 0 ? valid.filter((name) => name > cursor) : valid;
       // inline 模式所见即所登记：每批只登记工具结果附得下的张数，cursor 续批
       // （50 张 × 每张 ≤50KB 一口气塞进一轮太重）。fallback 模式维持 50/批 + 逐张 look。
-      const inline = deps.inlineVisionOn?.() ?? false;
+      // inline 与否按该会话生效的 main / vision 比对（models.byGroup）：锁跟着会话的 chatKey 走
+      const inline = deps.inlineVisionOn?.(deps.chatKeyOf?.(String(api.conversationId))) ?? false;
       const batchSize = inline ? INLINE_IMPORT_BATCH : MEME_IMPORT_MAX;
       const batch = rest.slice(0, batchSize);
       const nextCursor = rest.length > batch.length ? batch[batch.length - 1] : undefined;

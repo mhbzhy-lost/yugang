@@ -10,7 +10,13 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { AUTH_PATH, DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, WORKSPACE_ROOT } from "../paths.ts";
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
-import { loadFishModels, thinkingOffWarning } from "../model/config.ts";
+import {
+  loadFishModels,
+  resolveGroupModels,
+  thinkingOffWarning,
+  type FishModelConfig,
+  type ResolvedGroupModels,
+} from "../model/config.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { scrubRecentMessageFromMaps } from "../commands/draw.ts";
@@ -285,6 +291,38 @@ export const visionFallbackModel = modelSelection.visionFallback
   ? { provider: modelSelection.visionFallback.providerId, modelId: modelSelection.visionFallback.modelId }
   : undefined;
 
+// 分群覆盖（models.byGroup，重启生效、严禁热切）：各组引用的不同 provider 同样挂进同一个 Models 池，
+// 每个角色启动即核对模型确实在池里（缺了直接拒启）；未列入的群 / 私聊 / worker 会话一律回落全局。
+const registeredProviders = new Set(
+  [modelSelection.main, modelSelection.vision, modelSelection.visionFallback, modelSelection.drawer, modelSelection.browser]
+    .filter((cfg): cfg is FishModelConfig => cfg !== undefined)
+    .map((cfg) => cfg.providerId),
+);
+for (const [groupKey, entry] of Object.entries(modelSelection.byGroup ?? {})) {
+  for (const cfg of [entry.main, entry.vision, entry.visionFallback, entry.drawer, entry.browser]) {
+    if (cfg === undefined || cfg === null) continue;
+    if (!registeredProviders.has(cfg.providerId)) {
+      registeredProviders.add(cfg.providerId);
+      addFishProvider(models, cfg);
+      console.log(`[鱼缸] 分群模型 provider 已挂载：${cfg.providerId}/${cfg.modelId}`);
+    }
+    assertModelExists(models, cfg.providerId, cfg.modelId);
+  }
+  // 只覆盖 main 的群也要过思考开关体检：thinking=false 但该群模型关不掉时明确告警
+  if (!fishConfig().config.thinking && entry.main) {
+    const warn = thinkingOffWarning(entry.main);
+    if (warn) console.warn(`[鱼缸] ⚠ byGroup[${groupKey}] 思考关不掉：${warn}`);
+  }
+}
+
+/**
+ * 某会话生效的全角色表（models.byGroup 命中优先，否则全局 models.<role>）：chatKey 可带 #人格 后缀；
+ * 私聊 / worker / 未列入 byGroup 的群恒为全局。渲染只读、不写库，宿主各消费点统一从这里现解析。
+ */
+export function modelsForChat(chatKey?: string): ResolvedGroupModels {
+  return resolveGroupModels(modelSelection, chatKey);
+}
+
 /** 搭话判定的唯一入口（next-only，2026-11 起）：该会话是否为 GROUPS 白名单群。
  *  gate / 状态机 / runtime 裁剪 / in-flight 登记全部走这里，不许各自判断；
  *  私聊与 worker 会话恒 false（不登记在途，runtime 的窗口协议小节照旧裁掉）。 */
@@ -301,11 +339,15 @@ const INLINE_IMAGE_APIS = new Set([
   "anthropic-messages",
   "google-generative-ai",
 ]);
-export const inlineVisionOn = (): boolean =>
-  !isLookDisabled()
-  && modelSelection.vision.providerId === modelSelection.main.providerId
-  && modelSelection.vision.modelId === modelSelection.main.modelId
-  && INLINE_IMAGE_APIS.has(modelSelection.main.api);
+// 比对的是「该会话生效的」main 与 vision（models.byGroup）：只覆盖 main 的群 inline 自动失效、look 解锁；
+// main 与 vision 同指一个模型的群照常 inline。入参缺省（私聊 / worker / 未列入的群）即全局。
+export const inlineVisionOn = (chatKey?: string): boolean => {
+  const resolved = modelsForChat(chatKey);
+  return !isLookDisabled()
+    && resolved.vision.providerId === resolved.main.providerId
+    && resolved.vision.modelId === resolved.main.modelId
+    && INLINE_IMAGE_APIS.has(resolved.main.api);
+};
 
 /** 会话来源是否在安全域内：按平台解析会话键——私聊只认该平台主人、群只认该平台名单；
  *  平台能力不覆盖的会话类型（如微信群聊）显式拒绝并留痕（fail closed）；非法键恒 false。

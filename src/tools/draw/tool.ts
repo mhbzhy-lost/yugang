@@ -106,6 +106,8 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       state.pending = true;
       rounds.set(api.conversationId, state);
 
+      // 画图规划模型按会话现解析（models.byGroup）：回调给了就盖过静态 drawerModel，未覆盖的会话仍用静态值
+      const drawerModel = deps.drawerModelOf?.(String(api.conversationId)) ?? deps.drawerModel;
       let plan: CloudDrawPlanResult;
       let refBuffer: { png: Buffer } | undefined;
       try {
@@ -119,7 +121,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(explicitRef !== undefined ? { explicitRef } : {}),
             ...(args.reset !== undefined ? { reset: args.reset } : {}),
             models: deps.models!,
-            modelRef: deps.drawerModel!,
+            modelRef: drawerModel!,
             prompts: deps.prompts,
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
@@ -127,14 +129,14 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             signal: context.abortSignal,
           } as PlanCloudDrawInput);
         } else {
-          if (!deps.models || !deps.drawerModel) throw new CloudDrawerError("model_missing", "drawer not configured");
+          if (!deps.models || !drawerModel) throw new CloudDrawerError("model_missing", "drawer not configured");
           plan = await planCloudDraw({
             sessionKey: api.conversationId,
             instruction,
             ...(explicitRef !== undefined ? { explicitRef } : {}),
             ...(args.reset !== undefined ? { reset: args.reset } : {}),
             models: deps.models,
-            modelRef: deps.drawerModel,
+            modelRef: drawerModel,
             prompts: deps.prompts,
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),

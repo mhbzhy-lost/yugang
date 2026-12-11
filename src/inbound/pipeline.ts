@@ -96,7 +96,8 @@ export interface InboundPipelineDeps {
   drainLoop: () => Promise<void>;
   hasNewsFreeze: (chatKey: string) => boolean;
   collectShard: (chatKey: string, item: EngageShardItem) => boolean;
-  inlineVisionOn: () => boolean;
+  /** 该会话是否 inline 直读（models.byGroup 按群比对生效的 main 与 vision）；入参为会话的原始 chatKey。 */
+  inlineVisionOn: (chatKey?: string) => boolean;
   submitRound: (input: SubmitRoundInput) => Promise<SettledSubmissionRecord["status"]>;
   onFlushBurst: (burst: PendingBurst) => Promise<void>;
 }
@@ -418,7 +419,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       mctx.bucket.slice(-3).map((m) => memoryTextOf(m.text)),
     );
     const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText });
-    const plan = await planPrivateRoundImages(msg, mediaRoot, inlineVisionOn(), fish.prompts.messages);
+    const plan = await planPrivateRoundImages(msg, mediaRoot, inlineVisionOn(msg.chatKey), fish.prompts.messages);
     const dmBase = withContext(plan.anchor, mctx.bucket, [], {
       master: masters,
       messages: fish.prompts.messages,

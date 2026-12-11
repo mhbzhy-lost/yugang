@@ -86,6 +86,14 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     }
   }
 
+  /** models.byGroup 只读摘要（models_list 与 read 共用）：每群一行，只列该群覆盖的角色，null 显示为 off；不提供热写。 */
+  function byGroupLines(file: ModelsFile): string[] {
+    return Object.entries(file.models?.byGroup ?? {}).map(([groupKey, entry]) => {
+      const roles = Object.entries(entry ?? {}).map(([role, ref]) => `${role}=${ref ? `${ref.provider}/${ref.model}` : "off"}`);
+      return `byGroup[${groupKey}]: ${roles.join(", ")}`;
+    });
+  }
+
   /** models 角色表现状（models_list 与 read 共用）。 */
   function modelsText(): string {
     const file = readModelsFile();
@@ -102,6 +110,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     );
     return [
       `${p.messages["models_list_prefix"] ?? ""}${current}; ${embText}`,
+      ...byGroupLines(file),
       p.messages["models_list_available"] ?? "",
       ...available,
       p.messages["models_image_hint"] ?? "",

@@ -36,7 +36,7 @@ import { biliOpusUrl, biliVideoUrl } from "../../external/video-links.ts";
 import { rememberViewedVideoTitle } from "../../external/video-pool.ts";
 import { loadFishConfig } from "../../fish-config.ts";
 import { renderTemplate } from "../../prompt/index.ts";
-import { describeImage } from "../../media/describe.ts";
+import { describeImage, type DescribeDeps } from "../../media/describe.ts";
 import { extractVideoFrames, describeVideoFrames, pickVideoTimestamps, videoTime } from "../../media/video.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
@@ -187,6 +187,14 @@ export function createVideoTool(
       const signal = context.abortSignal;
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
       const round = live?.run?.inputs?.[0];
+      // 视觉角色按会话现解析（models.byGroup）：三处描述调用共用同一份解析，回调给了就盖过静态值。
+      // 兜底必须用三元而不是 ??——回调返回 undefined 表示该群显式禁用兜底（vision_fallback: null），?? 会被静态全局值顶回来。
+      const vision: DescribeDeps = {
+        models: deps.models,
+        prompts: deps.prompts,
+        visionModel: deps.visionModelOf?.(String(api.conversationId)) ?? deps.visionModel,
+        visionFallbackModel: deps.visionFallbackModelOf ? deps.visionFallbackModelOf(String(api.conversationId)) : deps.visionFallbackModel,
+      };
 
       // 策略在调用侧，工具不做轮类型授权：能不能看由 prompt 的 `[本轮要求]` 与宿主给的
       // 工具面决定。这里只留纯资源闸——每轮成功观看数上限（video.browseMaxViewsPerRound，
@@ -203,7 +211,7 @@ export function createVideoTool(
       }
       if (args.ref !== undefined) {
         if (!deps.downloadVideo || round === undefined) throw new Error(qqErrors["video_ref_denied"] ?? "video_ref_denied");
-        if (!deps.models || !deps.visionModel) throw new Error(qqErrors["video_vision_missing"] ?? "video_vision_missing");
+        if (!vision.models || !vision.visionModel) throw new Error(qqErrors["video_vision_missing"] ?? "video_vision_missing");
       }
 
       // 宿主机械提示：参数与额度校验通过后再发送「在做了」（working_video）
@@ -217,7 +225,7 @@ export function createVideoTool(
         if (args.ref !== undefined) {
           const source = await deps.downloadVideo!(String(api.conversationId), String(round), raw, tmp, signal);
           const data = await extractVideoFrames({ kind: "local", file: source.file }, tmp, signal);
-          const described = await describeVideoFrames(deps, data, signal);
+          const described = await describeVideoFrames(vision, data, signal);
           if (!described.lines.length) throw new Error("video_no_frames");
           const head = renderTemplate(deps.prompts.messages["video_qq_header"], { name: source.name, duration: videoTime(data.durationSeconds), covered: videoTime(data.coveredSeconds) });
           const text = [head, deps.prompts.messages["video_frames_header"], ...described.lines,
@@ -270,7 +278,7 @@ export function createVideoTool(
             );
 
             let picText = "";
-            if (deps.models && deps.visionModel && pics.length > 0) {
+            if (vision.models && vision.visionModel && pics.length > 0) {
               const described = await Promise.all(
                 pics.map(async (url, index) => {
                   try {
@@ -282,7 +290,7 @@ export function createVideoTool(
                     const bytes = await readBytesCapped(res, OPUS_IMAGE_MAX_BYTES);
                     if (bytes === null) return null;
                     // 被内容审核拒/描述失败的单张图直接跳过，不影响其它图
-                    const described = await describeImage(deps, bytes.toString("base64"), res.headers.get("content-type")?.split(";")[0] ?? "image/jpeg", signal);
+                    const described = await describeImage(vision, bytes.toString("base64"), res.headers.get("content-type")?.split(";")[0] ?? "image/jpeg", signal);
                     return described.ok ? `[图${index + 1}] ${described.text.replace(/\s+/g, " ").slice(0, 200)}` : null;
                   } catch (error) {
                     if (isAbortOrCancelled(error, signal)) throw error;
@@ -343,10 +351,10 @@ export function createVideoTool(
 
         // 两个来源共用抽帧和视觉描述；B 站失败仍可返回元信息。
         let framesText = "";
-        if (deps.models && deps.visionModel && cid) {
+        if (vision.models && vision.visionModel && cid) {
           try {
             const data = await extractVideoFrames({ kind: "bilibili", bvid: bv, cid, timestamps: pickVideoTimestamps(danmaku, capSeconds) }, tmp, signal);
-            const described = await describeVideoFrames(deps, data, signal);
+            const described = await describeVideoFrames(vision, data, signal);
             if (described.lines.length > 0) framesText = "\n" + deps.prompts.messages["video_frames_header"] + "\n" + described.lines.join("\n");
           } catch (error) {
             if (isAbortOrCancelled(error, signal)) throw error;

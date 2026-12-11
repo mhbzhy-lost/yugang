@@ -140,8 +140,14 @@ export interface ToolPackageDeps {
   visionModel?: { provider: string; modelId: string };
   /** 视觉描述的兜底模型；省略 = 无兜底（describeImage 行为不变）。 */
   visionFallbackModel?: { provider: string; modelId: string };
+  /** conversationId → 该会话生效的视觉描述模型（models.byGroup）；给了就盖过静态 visionModel。 */
+  visionModelOf?: (conversationId: string) => { provider: string; modelId: string };
+  /** conversationId → 该会话生效的视觉兜底模型；返回 undefined = 该群显式禁用兜底（绝不回落静态值）。 */
+  visionFallbackModelOf?: (conversationId: string) => { provider: string; modelId: string } | undefined;
   /** draw 工具的云端专职画图 Agent；省略时与 main 相同。 */
   drawerModel?: { provider: string; modelId: string };
+  /** conversationId → 该会话生效的云端画图 Agent 模型（models.byGroup）；给了就盖过静态 drawerModel。 */
+  drawerModelOf?: (conversationId: string) => { provider: string; modelId: string };
   /** DeepSeek Search API 的 key；有才具备联网搜索能力。 */
   searchKey?: string;
   /** x_search 拉 FxTwitter 推文详情用的代理地址；未传时默认由 resolveXSearchProxy() 自动适配（容器 → host.docker.internal:7897，宿主 → 127.0.0.1:7897）。 */
@@ -171,6 +177,8 @@ export interface ToolPackageDeps {
     model: string;
     proxy?: string;
   };
+  /** conversationId → 该会话生效的 Wan 通道（models.byGroup 的 wan_image）；给了就盖过静态 wanImage，返回 undefined = 该群禁用 wan_gif。 */
+  wanImageOf?: (conversationId: string) => ToolPackageDeps["wanImage"];
   /**
    * 远程生图热配置（fish.config.json 的 drawRemote，热加载）：通道、各通道模型与总开关。传函数每次现取，
    * 工具在入口与提交前各读一次；缺省按 DRAW_REMOTE_DEFAULTS。
@@ -252,8 +260,11 @@ export interface ToolPackageDeps {
   drawUploadRef?: typeof import("./draw/engine.ts").uploadRefImage;
   /** fish.reminder 任务定义（宿主装配时注入）：remind 工具 add 时建任务用；缺省不注册该工具。 */
   reminderTask?: AnyTask;
-  /** 主模型直读图的宿主事实（vision==main 且白名单且未 /关看图）：look 与 meme_import 消费；缺省 = fallback。 */
-  inlineVisionOn?: () => boolean;
+  /**
+   * 主模型直读图的宿主事实（该会话生效的 vision==main 且白名单且未 /关看图）：look 与 meme_import 消费；缺省 = fallback。
+   * 入参为该会话的原始 chatKey（models.byGroup 按群比对生效的 main 与 vision），缺省即全局。
+   */
+  inlineVisionOn?: (chatKey?: string) => boolean;
   /** 热梗百科总开关（fish.config.json 的 slang.enabled，热加载）；缺省视为开启。 */
   slangEnabled?: () => boolean;
   /** 热梗百科结构化检索实现；缺失时执行期报 slang_unavailable（工具本身恒注册）。 */
@@ -266,6 +277,8 @@ export interface ToolPackageDeps {
   sandboxClient?: import("../sandbox/client.ts").SandboxClient;
   /** 隔离浏览器子代理模型（models.browser）；省略时与 main 相同。 */
   browserModel?: { provider: string; modelId: string };
+  /** conversationId → 该会话生效的浏览器子代理模型（models.byGroup）；给了就盖过静态 browserModel。 */
+  browserModelOf?: (conversationId: string) => { provider: string; modelId: string };
   /** 隔离浏览器 Playwright sidecar 服务地址（BROWSER_SERVER_URL）；缺省时 browser 执行期报 browser_unavailable。 */
   browserServerUrl?: string;
   /** 隔离浏览器 sidecar Bearer 鉴权密钥（BROWSER_SERVER_TOKEN，仅驻留内存）。 */

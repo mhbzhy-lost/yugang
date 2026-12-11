@@ -35,7 +35,11 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(models ? { models } : {}),
     visionModel: options.visionModel ?? options.model,
     ...(options.visionFallbackModel ? { visionFallbackModel: options.visionFallbackModel } : {}),
+    // 会话级角色现解析（models.byGroup）：回调按 conversationId 给出该会话生效的角色，未覆盖的群由宿主自己回落全局静态值
+    ...(options.visionModelOf ? { visionModelOf: options.visionModelOf } : {}),
+    ...(options.visionFallbackModelOf ? { visionFallbackModelOf: options.visionFallbackModelOf } : {}),
     drawerModel: options.drawerModel ?? options.model,
+    ...(options.drawerModelOf ? { drawerModelOf: options.drawerModelOf } : {}),
     ...(options.searchKey === undefined ? {} : { searchKey: options.searchKey }),
     // x_search 融合版：境外请求统一经 xSearchProxy（7897），关键词搜索走 Gemini Google Search 通道
     ...(options.xSearchProxy === undefined ? {} : { xSearchProxy: options.xSearchProxy }),
@@ -55,6 +59,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.deliverDrawRemote ? { deliverDrawRemote: options.deliverDrawRemote } : {}),
     ...(options.drawRemoteSignal ? { drawRemoteSignal: options.drawRemoteSignal } : {}),
     ...(options.wanImage ? { wanImage: options.wanImage } : {}),
+    ...(options.wanImageOf ? { wanImageOf: options.wanImageOf } : {}),
     ...(options.comfyUrl === undefined ? {} : { comfyUrl: options.comfyUrl }),
     ...(options.triggerOf ? { triggerOf: options.triggerOf } : {}),
     ...(options.downloadVideo ? { downloadVideo: options.downloadVideo } : {}),
@@ -81,6 +86,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.sandboxUrl === undefined ? {} : { sandboxUrl: options.sandboxUrl }),
     ...(options.sandboxClient ? { sandboxClient: options.sandboxClient } : {}),
     browserModel: options.browserModel ?? options.model,
+    ...(options.browserModelOf ? { browserModelOf: options.browserModelOf } : {}),
     ...(options.browserServerUrl === undefined ? {} : { browserServerUrl: options.browserServerUrl }),
     ...(options.browserServerToken === undefined ? {} : { browserServerToken: options.browserServerToken }),
     ...(options.browserClient ? { browserClient: options.browserClient } : {}),

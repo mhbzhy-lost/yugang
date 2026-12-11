@@ -461,7 +461,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         anchor,
         burst.messages,
         config.mediaRoot,
-        inlineVisionOn(),
+        // inline 与否按该群生效的 main / vision 比对（models.byGroup）
+        inlineVisionOn(anchor.chatKey),
         fish.prompts.messages,
         undefined,
         undefined,
@@ -590,7 +591,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       const fresh = items.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > seenSeqOf(conv.id));
       if (fresh.length === 0) return;
-      const inline = inlineVisionOn();
+      const inline = inlineVisionOn(chatKey);
       const refs: string[] = [];
       const seenRefs = new Set<string>();
       const pushRef = (ref: string): void => {
