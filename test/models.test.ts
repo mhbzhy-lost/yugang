@@ -24,6 +24,7 @@ import {
   loadFishModels,
   loadProviderConfig,
   readCredentialFile,
+  resolveGroupModels,
   thinkingOffWarning,
   type SupportedProviderApi,
 } from "../src/model/config.ts";
@@ -675,4 +676,217 @@ test("SLANG_SYNC_LOG_PATH 默认派生自 DATA_HOME 且 .env.example 已登记",
   assert.equal(SLANG_SYNC_LOG_PATH, join(DATA_HOME, "slang-sync.jsonl"));
   const envExample = readFileSync(fileURLToPath(new URL("../.env.example", import.meta.url)), "utf8");
   assert.match(envExample, /SLANG_SYNC_LOG_PATH=/);
+});
+
+// ─── models.byGroup：分群全角色覆盖 + 全局回落 ───
+// byGroup 的键与 engage.byGroup 同口径：QQ 群用裸数字群号，其他平台 `<platform>:<id>`；
+// 群条目里只写想覆盖的角色，没写的（以及没列进 byGroup 的群 / 私聊 / worker 会话）一律回落全局 models.<role>；
+// vision_fallback / wan_image 可写 null 显式禁用该群的兜底（与「省略 = 回落全局」区分）。
+
+const BYGROUP_PROVIDERS = {
+  gw: { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", models: [{ id: "Fast" }, { id: "Slow" }] },
+  vlm: { api: "openai-completions", baseUrl: "http://127.0.0.1:10/v1", models: [{ id: "Eye" }] },
+  wan: {
+    api: "openai-completions",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    proxy: "http://127.0.0.1:7897",
+    models: [{ id: "wan" }],
+  },
+};
+
+const BYGROUP_AUTH = { gw: { key: FAKE_KEY }, vlm: { key: FAKE_KEY }, wan: { type: "api_key", key: FAKE_KEY } };
+
+function groupScratch(models: Record<string, unknown>, auth: Record<string, unknown> = BYGROUP_AUTH) {
+  const dir = mkdtempSync(join(tmpdir(), "fish-bygroup-"));
+  const modelsPath = join(dir, "models.json");
+  writeFileSync(modelsPath, JSON.stringify({ models, providers: BYGROUP_PROVIDERS }));
+  const credentialsPath = join(dir, "auth.json");
+  writeFileSync(credentialsPath, JSON.stringify(auth), { mode: 0o600 });
+  return { dir, modelsPath, credentialsPath };
+}
+
+test("models.byGroup：解析全角色覆盖（含 vision_fallback / wan_image 的 null 显式禁用），同 {provider, model} 共用同一 FishModelConfig", (t) => {
+  const { dir, modelsPath, credentialsPath } = groupScratch({
+    main: { provider: "gw", model: "Fast" },
+    vision: { provider: "vlm", model: "Eye" },
+    vision_fallback: { provider: "gw", model: "Slow" },
+    drawer: { provider: "gw", model: "Slow" },
+    browser: { provider: "vlm", model: "Eye" },
+    wan_image: { provider: "wan", model: "wan" },
+    image: { provider: "gw", model: "Slow" },
+    byGroup: {
+      "123456": {
+        main: { provider: "gw", model: "Slow" },
+        vision: { provider: "gw", model: "Fast" },
+        vision_fallback: null,
+        drawer: { provider: "vlm", model: "Eye" },
+        browser: { provider: "gw", model: "Slow" },
+        wan_image: null,
+        image: { provider: "vlm", model: "Eye" },
+      },
+      "654321": {
+        main: { provider: "gw", model: "Slow" },
+        wan_image: { provider: "wan", model: "wan" },
+      },
+      "wechat:room1": { main: { provider: "vlm", model: "Eye" } },
+    },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const selection = loadFishModels({ modelsPath, credentialsPath });
+  const byGroup = selection.byGroup;
+  assert.ok(byGroup, "写了 byGroup 就要挂到 FishModelsSelection 上");
+  assert.deepEqual(Object.keys(byGroup).sort(), ["123456", "654321", "wechat:room1"]);
+
+  const a = byGroup["123456"]!;
+  assert.deepEqual([a.main?.providerId, a.main?.modelId], ["gw", "Slow"]);
+  assert.deepEqual([a.vision?.providerId, a.vision?.modelId], ["gw", "Fast"]);
+  assert.equal(a.visionFallback, null, "vision_fallback: null 要保留为显式禁用，不能当成省略");
+  assert.deepEqual([a.drawer?.providerId, a.drawer?.modelId], ["vlm", "Eye"]);
+  assert.deepEqual([a.browser?.providerId, a.browser?.modelId], ["gw", "Slow"]);
+  assert.equal(a.wanImage, null, "wan_image: null 要保留为显式禁用，不能当成省略");
+  assert.deepEqual(a.image, { provider: "vlm", modelId: "Eye" });
+
+  const b = byGroup["654321"]!;
+  assert.equal(b.vision, undefined, "没写的角色不建配置（运行时回落全局）");
+  assert.equal(b.visionFallback, undefined);
+  assert.equal(b.wanImage?.apiKey, FAKE_KEY);
+  assert.equal(b.wanImage?.baseUrl, "https://dashscope.aliyuncs.com", "byGroup 的 wan_image 同样剥掉 /compatible-mode/v1 后缀");
+  assert.equal(b.wanImage?.proxy, "http://127.0.0.1:7897", "byGroup 的 wan_image 同样保留 provider 代理");
+
+  // 去重：相同 {provider, model} 的角色共用同一份 FishModelConfig（跨群、跨全局）
+  assert.equal(a.main, b.main, "两群引用同一模型应共用同一对象");
+  assert.equal(a.main, selection.drawer, "byGroup 与全局同 ref 应共用同一对象");
+  assert.equal(a.vision, selection.main);
+  assert.equal(a.drawer, selection.vision);
+  assert.equal(a.browser, selection.drawer);
+  assert.equal(byGroup["wechat:room1"]?.main, selection.vision);
+  assert.equal(a.main.key, FAKE_KEY, "byGroup 角色的凭据同样只驻留内存");
+});
+
+test("models.byGroup：缺省或空对象时不挂 byGroup 字段（保持 FishModelsSelection 向后兼容）", (t) => {
+  const absent = groupScratch({ main: { provider: "gw", model: "Fast" } });
+  const empty = groupScratch({ main: { provider: "gw", model: "Fast" }, byGroup: {} });
+  t.after(() => {
+    rmSync(absent.dir, { recursive: true, force: true });
+    rmSync(empty.dir, { recursive: true, force: true });
+  });
+  assert.equal("byGroup" in loadFishModels({ modelsPath: absent.modelsPath, credentialsPath: absent.credentialsPath }), false);
+  assert.equal("byGroup" in loadFishModels({ modelsPath: empty.modelsPath, credentialsPath: empty.credentialsPath }), false);
+});
+
+test("models.byGroup：拒绝非对象 / 非法群键 / 非对象群条目 / 未知角色 / embedding / 非空角色写 null / 缺 provider·model·key", (t) => {
+  const mainOnly = { provider: "gw", model: "Slow" };
+  const cases: Array<{ name: string; byGroup: unknown; pattern: RegExp }> = [
+    { name: "数组", byGroup: [], pattern: /models\.byGroup 必须是对象/ },
+    { name: "null", byGroup: null, pattern: /models\.byGroup 必须是对象/ },
+    { name: "字符串", byGroup: "123", pattern: /models\.byGroup 必须是对象/ },
+    { name: "空群键", byGroup: { "": { main: mainOnly } }, pattern: /models\.byGroup 的群键「」.*群号/ },
+    { name: "QQ chatKey 当键", byGroup: { "qq:group:123": { main: mainOnly } }, pattern: /qq:group:123.*裸数字群号/ },
+    { name: "带人格后缀", byGroup: { "123#爱莉希雅": { main: mainOnly } }, pattern: /群键「123#爱莉希雅」/ },
+    { name: "含空格", byGroup: { "bad key": { main: mainOnly } }, pattern: /群键「bad key」/ },
+    { name: "非 QQ 平台 chatKey 当键", byGroup: { "wechat:group:room1": { main: mainOnly } }, pattern: /群键「wechat:group:room1」/ },
+    { name: "群条目是字符串", byGroup: { "123": "gw/Fast" }, pattern: /models\.byGroup\["123"\] 必须是对象/ },
+    { name: "群条目是数组", byGroup: { "123": [] }, pattern: /models\.byGroup\["123"\] 必须是对象/ },
+    { name: "群条目是 null", byGroup: { "123": null }, pattern: /models\.byGroup\["123"\] 必须是对象/ },
+    { name: "未知角色", byGroup: { "123": { voice: mainOnly } }, pattern: /models\.byGroup\["123"\] 里不认识的角色：voice/ },
+    {
+      name: "embedding（全局独占）",
+      byGroup: { "123": { embedding: mainOnly } },
+      pattern: /models\.byGroup\["123"\].*embedding.*全局独占/,
+    },
+    { name: "main=null", byGroup: { "123": { main: null } }, pattern: /models\.byGroup\["123"\]\.main 必须同时写 provider 和 model/ },
+    { name: "vision=null", byGroup: { "123": { vision: null } }, pattern: /models\.byGroup\["123"\]\.vision 必须同时写 provider 和 model/ },
+    { name: "drawer=null", byGroup: { "123": { drawer: null } }, pattern: /models\.byGroup\["123"\]\.drawer 必须同时写 provider 和 model/ },
+    { name: "browser=null", byGroup: { "123": { browser: null } }, pattern: /models\.byGroup\["123"\]\.browser 必须同时写 provider 和 model/ },
+    { name: "未知 provider", byGroup: { "123": { main: { provider: "nope", model: "Slow" } } }, pattern: /models\.byGroup\["123"\]\.main 的 provider 不在 providers 里：nope/ },
+    { name: "缺 model", byGroup: { "123": { vision: { provider: "gw" } } }, pattern: /models\.byGroup\["123"\]\.vision 必须同时写 provider 和 model/ },
+    { name: "缺 provider", byGroup: { "123": { drawer: { model: "Slow" } } }, pattern: /models\.byGroup\["123"\]\.drawer 必须同时写 provider 和 model/ },
+    { name: "image 未知 provider", byGroup: { "123": { image: { provider: "nope", model: "Slow" } } }, pattern: /models\.byGroup\["123"\]\.image 的 provider 不在 providers 里：nope/ },
+    { name: "wan_image 未知 provider", byGroup: { "123": { wan_image: { provider: "nope", model: "wan" } } }, pattern: /models\.byGroup\["123"\]\.wan_image 的 provider 不在 providers 里：nope/ },
+  ];
+
+  for (const c of cases) {
+    const { dir, modelsPath, credentialsPath } = groupScratch({ main: { provider: "gw", model: "Fast" }, byGroup: c.byGroup });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    assert.throws(
+      () => loadFishModels({ modelsPath, credentialsPath }),
+      c.pattern,
+      `${c.name} 应被拒绝`,
+    );
+  }
+
+  // wan_image 缺可用 key（残留 oauth 条目视作无凭据）→ 与全局同款 fail closed
+  const noKey = groupScratch(
+    { main: { provider: "gw", model: "Fast" }, byGroup: { "123": { wan_image: { provider: "wan", model: "wan" } } } },
+    { ...BYGROUP_AUTH, wan: { type: "oauth" } },
+  );
+  t.after(() => rmSync(noKey.dir, { recursive: true, force: true }));
+  assert.throws(
+    () => loadFishModels({ modelsPath: noKey.modelsPath, credentialsPath: noKey.credentialsPath }),
+    /models\.byGroup\["123"\]\.wan_image 没有可用 API key/,
+    "wan_image 缺 key 应被拒绝",
+  );
+});
+
+test("resolveGroupModels：按群覆盖优先、未覆盖角色与未配置会话回落全局，null 显式禁用不回落", (t) => {
+  const { dir, modelsPath, credentialsPath } = groupScratch({
+    main: { provider: "gw", model: "Fast" },
+    vision: { provider: "vlm", model: "Eye" },
+    vision_fallback: { provider: "gw", model: "Slow" },
+    wan_image: { provider: "wan", model: "wan" },
+    byGroup: {
+      "111": { main: { provider: "gw", model: "Slow" } },
+      "222": { main: { provider: "vlm", model: "Eye" }, vision: { provider: "vlm", model: "Eye" }, vision_fallback: null, wan_image: null },
+      "wechat:room1": { vision: { provider: "gw", model: "Slow" } },
+    },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const selection = loadFishModels({ modelsPath, credentialsPath });
+  const byGroup = selection.byGroup!;
+
+  // 只覆盖 main：其余角色全部回落全局
+  const partial = resolveGroupModels(selection, "qq:group:111");
+  assert.equal(partial.main, byGroup["111"]!.main);
+  assert.equal(partial.vision, selection.vision);
+  assert.equal(partial.visionFallback, selection.visionFallback);
+  assert.equal(partial.drawer, selection.drawer);
+  assert.equal(partial.browser, selection.browser);
+  assert.equal(partial.wanImage, selection.wanImage);
+  assert.equal(partial.image, selection.image);
+
+  // null 显式禁用：即使全局配了兜底 / wan_image 也不回落
+  const off = resolveGroupModels(selection, "qq:group:222#爱莉希雅");
+  assert.equal(off.main, byGroup["222"]!.main);
+  assert.equal(off.vision, byGroup["222"]!.vision);
+  assert.equal(off.visionFallback, undefined);
+  assert.equal(off.wanImage, undefined);
+
+  // 人格后缀先剥离再查表
+  assert.equal(resolveGroupModels(selection, "qq:group:111#爱莉希雅").main, partial.main);
+
+  // 非 QQ 平台按 `<platform>:<id>` 命中
+  const wechat = resolveGroupModels(selection, "wechat:group:room1#鲸鱼娘");
+  assert.equal(wechat.vision, byGroup["wechat:room1"]!.vision);
+  assert.equal(wechat.main, selection.main);
+
+  // 未配置群 / 私聊 / worker 会话 / 不给 chatKey → 全部全局
+  for (const chatKey of ["qq:group:333", "qq:private:123456", "worker:abc", undefined]) {
+    const resolved = resolveGroupModels(selection, chatKey);
+    const label = `chatKey=${String(chatKey)}`;
+    assert.equal(resolved.main, selection.main, label);
+    assert.equal(resolved.vision, selection.vision, label);
+    assert.equal(resolved.visionFallback, selection.visionFallback, label);
+    assert.equal(resolved.drawer, selection.drawer, label);
+    assert.equal(resolved.browser, selection.browser, label);
+    assert.equal(resolved.wanImage, selection.wanImage, label);
+    assert.equal(resolved.image, selection.image, label);
+  }
+
+  // 选择表本身没有 byGroup 也能解析
+  const plain = { main: selection.main, vision: selection.vision, drawer: selection.drawer, browser: selection.browser };
+  const fromPlain = resolveGroupModels(plain, "qq:group:111");
+  assert.equal(fromPlain.main, selection.main);
+  assert.equal(fromPlain.visionFallback, undefined);
+  assert.equal(fromPlain.wanImage, undefined);
 });
