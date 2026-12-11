@@ -127,9 +127,15 @@ PYEOF
       nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader
 
       echo '[3/3] Ensuring Magnitude serve + shim (8895) and loading $MAGNITUDE_MODEL...'
-      if ! ~/.magnitude/bin/magnitude status >/dev/null 2>&1; then
-        nohup env http_proxy=http://127.0.0.1:7897 https_proxy=http://127.0.0.1:7897 ~/.magnitude/bin/magnitude serve > /tmp/magnitude_serve.log 2>&1 &
-        sleep 5
+      if ! ~/.magnitude/bin/magnitude status 2>&1 | grep -qE 'Runtime[[:space:]]+Ready'; then
+        nohup env http_proxy=http://127.0.0.1:7897 https_proxy=http://127.0.0.1:7897 ~/.magnitude/bin/magnitude serve > /tmp/magnitude_serve.log 2>&1 < /dev/null &
+        for i in \$(seq 1 20); do
+          if ~/.magnitude/bin/magnitude status 2>&1 | grep -qE 'Runtime[[:space:]]+Ready'; then
+            echo \"Magnitude ready (\${i}s)\"
+            break
+          fi
+          sleep 1
+        done
       fi
       sudo systemctl start magnitude-openai-shim.service 2>/dev/null || true
       ~/.magnitude/bin/magnitude models load '$MAGNITUDE_MODEL' 2>&1 || true
