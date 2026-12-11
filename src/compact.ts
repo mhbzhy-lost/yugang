@@ -64,8 +64,8 @@ export interface CompactorOptions {
   maxTokens: number;
   /** 现取的 token 阈值（热更新 / 按会话用）；给了就盖过静态值，换页检查时带入该会话 id。 */
   limits?: (conversationId?: ConversationId) => { maxTokens: number };
-  /** 按会话现取剖面生成模型（models.byGroup）；缺省或未覆盖回落静态 model。 */
-  modelOf?: (conversationId: ConversationId) => { provider: string; modelId: string };
+  /** 按会话现取剖面生成模型（models.byGroup）；缺省或返回 undefined 时回落静态 model。 */
+  modelOf?: (conversationId: ConversationId) => { provider: string; modelId: string } | undefined;
   /** conversation → 当前人格的鱼昵称与真实 self QQ；拿不到 QQ 时留空，不伪造。 */
   selfOf?: (conversationId: ConversationId) => { nickname: string; userId: string };
   onError?: (error: unknown) => void;
@@ -76,8 +76,8 @@ export interface CompactorOptions {
   extract?: {
     models: Models;
     model: { provider: string; modelId: string };
-    /** 按会话现取记忆抽取模型（models.byGroup）；缺省或未覆盖回落静态 model。 */
-    modelOf?: (conversationId: ConversationId) => { provider: string; modelId: string };
+    /** 按会话现取记忆抽取模型（models.byGroup）；缺省或返回 undefined 时回落静态 model。 */
+    modelOf?: (conversationId: ConversationId) => { provider: string; modelId: string } | undefined;
     prompts: PromptSet;
   };
   /** conversation → 该会话当前人格名（memory doc key）。未找到时跳过记忆抽取但照常 reset。 */

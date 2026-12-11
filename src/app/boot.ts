@@ -13,10 +13,10 @@ import { join } from "node:path";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { MEMORY_VECTORS_PATH } from "../paths.ts";
-import { resolveThinking, type FishModelConfig, type FishModelsSelection } from "../model/config.ts";
+import { modelsGroupOverrideKey, resolveThinking, type FishModelConfig, type FishModelsSelection } from "../model/config.ts";
 import { openFish, type Fish, type FishOptions } from "../harness.ts";
 import type { ModelRef } from "../fish/types.ts";
-import { isGroupChatKey } from "../channel/address.ts";
+import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
 import { compactTokenLimitOf } from "../fish-config.ts";
@@ -152,8 +152,14 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       models,
       model: mainModel,
       thinkingLevel: resolveThinking(fishConfig().config.thinking, modelSelection.main),
-      // 会话级主模型（models.byGroup）：按会话的 chatKey 现解析；未覆盖的会话回落上面的全局 model / thinkingLevel
-      modelForChat: (chatKey) => ({ model: modelRefOf(modelsForChat(chatKey).main) }),
+      // 会话级主模型与思考档位（models.byGroup）：按会话的 chatKey 现解析；未覆盖的会话回落上面的全局 model / thinkingLevel
+      modelForChat: (chatKey) => {
+        const main = modelsForChat(chatKey).main;
+        return {
+          model: modelRefOf(main),
+          thinkingLevel: resolveThinking(fishConfig().config.thinking, main),
+        };
+      },
       toolTimeoutSeconds: fishConfig().config.toolTimeoutSeconds,
       // sandbox_import / sandbox_export 走原生二进制流（HTTP 超时 45s），给到 60s 以容纳读盘与传输
       toolTimeoutOverrides: {
@@ -336,7 +342,12 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
           const main = modelsForChat(conversationId === undefined ? undefined : chatKeyFor(conversationId)).main;
           return { maxTokens: compactTokenLimitOf(fishConfig().config.compact, main.providerId, main.modelId) };
         },
-        modelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).main),
+        modelOf: (conversationId) => {
+          const chatKey = chatKeyFor(conversationId);
+          const groupKey = chatKey ? modelsGroupOverrideKey(chatKey) : undefined;
+          const overrideMain = groupKey ? modelSelection.byGroup?.[groupKey]?.main : undefined;
+          return overrideMain ? modelRefOf(overrideMain) : undefined;
+        },
       },
       emit: createEmit({
         sentStore,
@@ -360,6 +371,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
 
     const chats = await fish.harness.snapshot(ChatsDoc, ctx);
     for (const [chatKey, conversationId] of Object.entries(chats?.chats ?? {})) {
+      const idKey = String(conversationId);
+      if (!chatKeys.has(idKey)) chatKeys.set(idKey, baseChatKey(chatKey));
+      if (!mappingKeys.has(idKey)) mappingKeys.set(idKey, chatKey);
       const watch = await fish.harness.snapshot(WatchDoc, Number(conversationId) as never, ctx);
       applyWatched(chatKey, watch?.people ?? []);
     }

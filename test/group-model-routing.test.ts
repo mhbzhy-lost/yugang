@@ -362,6 +362,9 @@ test("config models_list 只读展示 byGroup 分群覆盖（null 显示为 off�
         byGroup: {
           "123456": { main: { provider: "other", model: "Painter" }, vision_fallback: null },
           "wechat:wx-1": { main: { provider: "gw", model: "Fast" }, wan_image: null },
+          "999": {},
+          "888": "bad-entry",
+          "777": { main: "bad-ref" },
         },
       },
       providers: {
@@ -398,6 +401,10 @@ test("config models_list 只读展示 byGroup 分群覆盖（null 显示为 off�
   // 每群一行，只列该群覆盖的角色；null 显示为 off
   assert.ok(lines.includes("byGroup[123456]: main=other/Painter, vision_fallback=off"), text);
   assert.ok(lines.includes("byGroup[wechat:wx-1]: main=gw/Fast, wan_image=off"), text);
+  assert.ok(!lines.some((line) => line.startsWith("byGroup[999]:")), "空群条目不输出残缺空行");
+  assert.ok(lines.includes("byGroup[888]: (非法条目)"), "非对象群条目不按字符下标展开");
+  assert.ok(lines.includes("byGroup[777]: main=(非法)"), "非对象角色值安全标为非法");
+  assert.ok(!text.includes("undefined/undefined"), "不得出现 undefined/undefined");
   assert.ok(!text.includes(SECRET), "models_list 不得回显任何凭据");
 });
 
@@ -410,14 +417,27 @@ test("接线守卫：会话级回调从 boot → FishOptions → tool-surface �
   }
   // 启动装配：全部经 chatKeyFor(conversationId) → modelsForChat(chatKey) 现解析
   const boot = read("src/app/boot.ts");
-  assert.match(boot, /modelForChat: \(chatKey\) => \(\{ model: modelRefOf\(modelsForChat\(chatKey\)\.main\) \}\)/);
+  assert.match(
+    boot,
+    /modelForChat: \(chatKey\) => \{\s*const main = modelsForChat\(chatKey\)\.main;\s*return \{\s*model: modelRefOf\(main\),\s*thinkingLevel: resolveThinking\(fishConfig\(\)\.config\.thinking, main\),\s*\};/,
+    "modelForChat 必须按该群主模型同步重算 thinkingLevel",
+  );
   for (const key of ["visionModelOf", "drawerModelOf", "browserModelOf", "wanImageOf"]) {
     assert.match(boot, new RegExp(`${key}: \\(conversationId\\) => .*modelsForChat\\(chatKeyFor\\(conversationId\\)\\)`), `boot 必须接线 ${key}`);
   }
   assert.match(boot, /visionFallbackModelOf: \(conversationId\) => \{[\s\S]*?modelsForChat\(chatKeyFor\(conversationId\)\)\.visionFallback;[\s\S]*?return fallback \? modelRefOf\(fallback\) : undefined;/);
   assert.match(boot, /inlineVisionOn: \(chatKey\) => inlineVisionOn\(chatKey\)/);
   assert.match(boot, /limits: \(conversationId\) => \{[\s\S]*?modelsForChat\([\s\S]*?\)\.main;/, "换页阈值按该会话生效的 main 计算");
-  assert.match(boot, /modelOf: \(conversationId\) => modelRefOf\(modelsForChat\(chatKeyFor\(conversationId\)\)\.main\)/);
+  assert.match(
+    boot,
+    /modelOf: \(conversationId\) => \{[\s\S]*?modelsGroupOverrideKey\(chatKey\)[\s\S]*?modelSelection\.byGroup\?.\[groupKey\]\?\.main[\s\S]*?overrideMain \? modelRefOf\(overrideMain\) : undefined;/,
+    "compact.modelOf 仅在群覆盖 main 时返回分群模型，未覆盖返回 undefined 回落全局 compact.model/memoryModel",
+  );
+  assert.match(
+    boot,
+    /chatKeys\.set\(idKey, baseChatKey\(chatKey\)\)[\s\S]*?mappingKeys\.set\(idKey, chatKey\)/,
+    "bootRuntime 须在 restoreSessions 前预热 chatKeys / mappingKeys",
+  );
   // 宿主事实：inline 比对该会话生效的 main / vision；群聊与私聊入站都带 chatKey
   const state = read("src/app/state.ts");
   assert.match(state, /export function modelsForChat\(chatKey\?: string\): ResolvedGroupModels \{\s*return resolveGroupModels\(modelSelection, chatKey\);/);

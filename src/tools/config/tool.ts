@@ -86,12 +86,27 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     }
   }
 
-  /** models.byGroup 只读摘要（models_list 与 read 共用）：每群一行，只列该群覆盖的角色，null 显示为 off；不提供热写。 */
+  /** models.byGroup 只读摘要（models_list 与 read 共用）：每群一行，只列该群覆盖的角色，null 显示为 off；防御未校验磁盘形状，不提供热写。 */
   function byGroupLines(file: ModelsFile): string[] {
-    return Object.entries(file.models?.byGroup ?? {}).map(([groupKey, entry]) => {
-      const roles = Object.entries(entry ?? {}).map(([role, ref]) => `${role}=${ref ? `${ref.provider}/${ref.model}` : "off"}`);
-      return `byGroup[${groupKey}]: ${roles.join(", ")}`;
-    });
+    const rawByGroup = file.models?.byGroup as unknown;
+    if (!rawByGroup || typeof rawByGroup !== "object" || Array.isArray(rawByGroup)) return [];
+    const lines: string[] = [];
+    for (const [groupKey, rawEntry] of Object.entries(rawByGroup as Record<string, unknown>)) {
+      if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+        lines.push(`byGroup[${groupKey}]: (非法条目)`);
+        continue;
+      }
+      const roles = Object.entries(rawEntry as Record<string, unknown>).map(([role, ref]) => {
+        if (ref === null) return `${role}=off`;
+        if (ref && typeof ref === "object" && !Array.isArray(ref)) {
+          const { provider, model } = ref as { provider?: unknown; model?: unknown };
+          if (typeof provider === "string" && typeof model === "string") return `${role}=${provider}/${model}`;
+        }
+        return `${role}=(非法)`;
+      });
+      if (roles.length > 0) lines.push(`byGroup[${groupKey}]: ${roles.join(", ")}`);
+    }
+    return lines;
   }
 
   /** models 角色表现状（models_list 与 read 共用）。 */

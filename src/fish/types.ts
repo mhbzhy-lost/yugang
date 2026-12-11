@@ -207,8 +207,8 @@ export interface FishOptions {
     maxTokens?: number;
     /** 现取的 token 阈值（热更新 / 按会话用）：换页检查时带入该会话 id，改配置后下一轮压缩就按新值判断。 */
     limits?: (conversationId?: ConversationId) => { maxTokens: number };
-    /** 按会话现取换页（剖面生成）与记忆抽取用的模型（models.byGroup）；缺省或未覆盖回落 model / memoryModel。 */
-    modelOf?: (conversationId: ConversationId) => ModelRef;
+    /** 按会话现取换页（剖面生成）与记忆抽取用的模型（models.byGroup）；未覆盖返回 undefined 以回落 model / memoryModel。 */
+    modelOf?: (conversationId: ConversationId) => ModelRef | undefined;
   };
   /** look 的视觉描述模型；缺省用主模型。 */
   visionModel?: ModelRef;

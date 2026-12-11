@@ -425,18 +425,24 @@ function buildImage(
 }
 
 const QQ_GROUP_KEY = /^\d+$/;
-const PLATFORM_GROUP_KEY = /^[a-z][a-z0-9_-]*:[^#:\s]+$/;
 const GROUP_ROLES: readonly GroupModelRole[] = ["main", "vision", "vision_fallback", "drawer", "browser", "image", "wan_image"];
 
-/** byGroup 群键校验：QQ 群用裸数字群号，其他平台 `<platform>:<id>`；直接贴 chatKey 或带 #人格 后缀一律拒启并指路。 */
+/** byGroup 群键校验：QQ 群用裸数字群号，其他平台 `<platform>:<id>`（与 parseChatAddress 合法平台表同源）；直接贴 chatKey 或带 #人格 后缀一律拒启并指路。 */
 function assertGroupKey(key: string): void {
   if (QQ_GROUP_KEY.test(key)) return;
-  if (PLATFORM_GROUP_KEY.test(key)) {
-    if (!key.startsWith("qq:")) return;
-    throw new Error(`models.byGroup 的群键「${key}」不合法：QQ 群请直接用裸数字群号（如 "123456"）`);
+  const sep = key.indexOf(":");
+  if (sep > 0 && !/\s/.test(key)) {
+    const prefix = key.slice(0, sep);
+    const id = key.slice(sep + 1);
+    if (prefix === "qq") {
+      throw new Error(`models.byGroup 的群键「${key}」不合法：QQ 群请直接用裸数字群号（如 "123456"）`);
+    }
+    if (!id.includes(":") && !id.includes("#") && parseChatAddress(`${prefix}:group:${id}`) !== undefined) {
+      return;
+    }
   }
   throw new Error(
-    `models.byGroup 的群键「${key}」不合法：QQ 群用裸数字群号（如 "123456"），其他平台用 <platform>:<id>（如 "wechat:room1"）；不要写 chatKey 或 #人格 后缀`,
+    `models.byGroup 的群键「${key}」不合法：QQ 群用裸数字群号（如 "123456"），其他平台用 <platform>:<id>（如 "wechat:room1"）；不要写 chatKey、未注册平台或 #人格 后缀`,
   );
 }
 
@@ -461,7 +467,11 @@ function loadByGroup(
       throw new Error(`${where} 必须是对象（只写要覆盖的角色）`);
     }
     const entry = rawEntry as Record<string, unknown>;
-    for (const role of Object.keys(entry)) {
+    const entryRoles = Object.keys(entry);
+    if (entryRoles.length === 0) {
+      throw new Error(`${where} 不能为空对象（至少覆盖一个角色）`);
+    }
+    for (const role of entryRoles) {
       if (role === "embedding") {
         throw new Error(
           `${where} 里的 embedding 是全局独占角色：向量索引（表情包 / 记忆 / 热梗百科）全进程共享同一份，不能按群覆盖，请只写在 models.embedding`,

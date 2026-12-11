@@ -137,3 +137,35 @@ test("installStartupMigrations 按会话各自的模型对齐：modelForChat 收
   assert.deepEqual(drafts.get(103)?.model, { provider: "faux", modelId: "faux-global" });
   assert.equal(drafts.get(103)?.thinkingLevel, "low", "未覆盖的会话：model 与 thinkingLevel 都回落全局");
 });
+
+test("installStartupMigrations 在全局与分群均未设 thinkingLevel 时写 null 清除库中残留旧档位", async () => {
+  const drafts = new Map<number, Record<string, unknown>>([[101, { thinkingLevel: "high" }]]);
+  const fakeHarness = {
+    async snapshot() {
+      return { chats: { "qq:group:111": 101 } };
+    },
+    async conversation(id: number) {
+      return { id };
+    },
+    async commit(fn: (tx: unknown) => Promise<void>) {
+      const fakeTx = {
+        async doc(_token: unknown, convId: number) {
+          return drafts.get(convId)!;
+        },
+      };
+      await fn(fakeTx);
+    },
+  };
+
+  await installStartupMigrations({
+    harness: fakeHarness as never,
+    options: {
+      model: { provider: "faux", modelId: "faux-global" },
+      modelForChat: () => ({ model: { provider: "faux", modelId: "faux-global" } }),
+    } as never,
+    personaExtensions: new Map(),
+    ctx: BACKGROUND_CONTEXT,
+  } as never);
+
+  assert.equal("thinkingLevel" in drafts.get(101)!, false, "未配置 thinkingLevel 时应通过 null 清除旧残留");
+});

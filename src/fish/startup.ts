@@ -54,7 +54,11 @@ export async function installStartupMigrations(
     if (pending.length > 0) {
       await harness.commit(async (tx) => {
         for (const { id, change } of pending) {
-          await configure(tx, id, { ...change, maxTurns: AGENT_MAX_TURNS });
+          await configure(tx, id, {
+            ...change,
+            thinkingLevel: change.thinkingLevel ?? null,
+            maxTurns: AGENT_MAX_TURNS,
+          });
         }
       }, ctx);
     }

@@ -626,7 +626,8 @@ test("createCompactor 按会话取阈值与模型：limits / modelOf / extract.m
     }) as typeof models.streamSimple;
 
     const prompts = loadPrompts(PROMPTS);
-    const modelFor = (conversationId: number) => ({ provider: faux.provider.id, modelId: conversationId === convA.id ? "faux-2" : "faux-1" });
+    const modelFor = (conversationId: number) =>
+      conversationId === convA.id ? { provider: faux.provider.id, modelId: "faux-2" } : undefined;
     const compactor = createCompactor({
       models,
       model: { provider: faux.provider.id, modelId: "faux-1" },
@@ -667,12 +668,19 @@ test("createCompactor 按会话取阈值与模型：limits / modelOf / extract.m
     assert.equal(b.compacted, false);
     assert.equal(b.reason, "below_threshold");
 
-    assert.deepEqual(seenLimits, [String(convA.id), String(convB.id)], "阈值按会话现取");
-    assert.deepEqual(seenModelOf, [String(convA.id)], "只有真正换页的会话才取剖面模型");
-    assert.deepEqual(seenExtractModelOf, [String(convA.id)], "抽取模型按会话现取");
-    assert.deepEqual(handoffModels, ["faux-2"], "A 的剖面生成用 A 的模型");
-    assert.ok(extractModels.length >= 1, "A 的换页应带一次记忆抽取");
-    assert.ok(extractModels.every((id) => id === "faux-2"), `A 的记忆抽取应用 A 的模型：${extractModels.join(",")}`);
+    // 强制换页 B（modelOf 返回 undefined）→ 剖面与记忆抽取均回落全局静态模型 faux-1
+    faux.setResponses([
+      fauxAssistantMessage('{"threads":[],"promises":[{"quote":"回复0","status":"open"}],"mood":"闲聊"}'),
+      fauxAssistantMessage('{"candidates":[],"skipped":0}'),
+    ]);
+    const bForced = await compactor.maybeCompact(convB, true);
+    assert.equal(bForced.compacted, true);
+
+    assert.deepEqual(seenLimits, [String(convA.id), String(convB.id), String(convB.id)], "阈值按会话现取");
+    assert.deepEqual(seenModelOf, [String(convA.id), String(convB.id)], "只有真正换页的会话才取剖面模型");
+    assert.deepEqual(seenExtractModelOf, [String(convA.id), String(convB.id)], "抽取模型按会话现取");
+    assert.deepEqual(handoffModels, ["faux-2", "faux-1"], "A 用分群模型 faux-2，未覆盖的 B 回落全局 faux-1");
+    assert.ok(extractModels.includes("faux-2") && extractModels.includes("faux-1"), `A 用 faux-2、未覆盖 B 回落 faux-1：${extractModels.join(",")}`);
   } finally {
     await open.close();
   }
