@@ -1169,5 +1169,27 @@ class SetPasswordTest(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
 
 
+class ComboOptionsTest(unittest.TestCase):
+    def test_v1_nested_and_v3_combo_formats(self):
+        # ComfyUI V1 UNETLoader: [["a.safetensors", "b.safetensors"]]
+        self.assertEqual(
+            srv._combo_options([["a.safetensors", "b.safetensors"]]),
+            ["a.safetensors", "b.safetensors"],
+        )
+        # ComfyUI V1 KSampler with tooltip dict: [["euler", "er_sde"], {"tooltip": "..."}]
+        self.assertEqual(
+            srv._combo_options([["euler", "er_sde"], {"tooltip": "sampler"}]),
+            ["euler", "er_sde"],
+        )
+        # ComfyUI V3 COMBO: ["COMBO", {"multiselect": False, "options": ["x", "y"]}]
+        self.assertEqual(
+            srv._combo_options(["COMBO", {"multiselect": False, "options": ["x", "y"]}]),
+            ["x", "y"],
+        )
+        # Flat list & [value, label] pairs
+        self.assertEqual(srv._combo_options(["simple", "beta"]), ["simple", "beta"])
+        self.assertEqual(srv._combo_options([["a", "Label A"], ["b", "Label B"]]), ["a", "b"])
+
+
 if __name__ == "__main__":
     unittest.main()

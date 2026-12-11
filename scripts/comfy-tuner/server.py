@@ -832,10 +832,12 @@ class ComfyClient:
 
 
 def _combo_options(spec: t.Any) -> t.List[str]:
-    """兼容旧列表格式 ``["a", "b"]`` 与 V3 格式 ``["COMBO", {"options": [...]}]``（options 可为 ``[value, label]`` 对）。"""
+    """兼容 ComfyUI V1 嵌套列表 ``[["a", "b"], {meta?}]``、裸列表 ``["a", "b"]`` 与 V3 格式 ``["COMBO", {"options": [...]}]``。"""
     if isinstance(spec, list):
-        if len(spec) == 2 and spec[0] == "COMBO" and isinstance(spec[1], dict):
+        if len(spec) >= 2 and spec[0] == "COMBO" and isinstance(spec[1], dict):
             options = spec[1].get("options") or []
+        elif spec and isinstance(spec[0], list) and (len(spec) == 1 or isinstance(spec[1], dict)):
+            options = spec[0]
         else:
             options = spec
     elif isinstance(spec, dict):
