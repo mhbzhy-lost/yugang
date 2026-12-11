@@ -20,7 +20,7 @@ find_connect() {
 }
 
 CONNECT="$(find_connect)" || { echo "找不到 home-connect 的 connect.sh（可设置 HOME_CONNECT）" >&2; exit 1; }
-MAGNITUDE_MODEL="${DRAW_STACK_MAGNITUDE_MODEL:-local:qwen4-35b-a3b-heretic-q6_k:b639caf9a4f9}"
+MAGNITUDE_MODEL="${DRAW_STACK_MAGNITUDE_MODEL:-local:export-q4_k_m:6ed055872c16}"
 WARMUP_UNET="${DRAW_STACK_WARMUP_UNET:-DeltaMix 3.8B V8.safetensors}"
 
 run_linux() {
