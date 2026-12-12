@@ -212,6 +212,13 @@ export function createDebouncer<M extends DebounceMessage = ChannelMessage>(opti
       // 锚点 = 按收到顺序最后一条；乱序完成时后 push 的那条不一定更晚
       if (isLaterArrival(msg, burst.anchor)) burst.anchor = msg;
 
+      // windowMs <= 0：不等待静默窗口，立即 flush（不留 pending、不挂定时器）
+      if (windowMs <= 0) {
+        bursts.delete(key);
+        run(burst);
+        return burst;
+      }
+
       burst.timer = setTimer(() => {
         // 先从表里摘掉再提交：submit/wait 抛错也不会留下一个陈年的 pending
         const current = bursts.get(key);

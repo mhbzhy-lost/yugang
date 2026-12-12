@@ -29,7 +29,6 @@ import {
 } from "../channel/address.ts";
 import {
   createDebouncer,
-  DEBOUNCE_WINDOW_MS,
   withContext,
   type PendingBurst,
   type RecentChatMessage,
@@ -169,8 +168,9 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     flushSink = sink;
   }
 
+  // @ 轮不再做 10 秒静默等待：windowMs=0，过闸即立刻提交 flushSink
   const debouncer = createDebouncer({
-    windowMs: DEBOUNCE_WINDOW_MS,
+    windowMs: 0,
     onFlush: (burst) => flushSink(burst),
     onError: (error) => console.error("[鱼缸] 待定消息提交失败", error instanceof Error ? error.message : error),
   });
@@ -351,7 +351,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     });
   };
 
-  /** ⑤ 群消息去向：open 态 free_pass 进 shard 收集器；其余进按发送者的 10 秒窗口。 */
+  /** ⑤ 群消息去向：open 态 free_pass 进 shard 收集器；@ 消息（mentioned）无等待立即提交。 */
   const groupWindowStage: Middleware<MessageCtx> = async (mctx, next) => {
     const msg = mctx.msg;
     if (!isGroupChatKey(msg.chatKey)) {

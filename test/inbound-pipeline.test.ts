@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createInboundPipeline, createMessageCtx } from "../src/inbound/pipeline.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
-import { mergeBurstPayload } from "../src/channel/debounce.ts";
+import { createDebouncer, mergeBurstPayload, type PendingBurst } from "../src/channel/debounce.ts";
 import type { EngageShardItem } from "../src/channel/engage-next.ts";
 import { parseDrawDirectCommand } from "../src/commands/draw.ts";
 
@@ -83,6 +83,7 @@ const MASTER = "10001";
 /** 可运行的入站流水线 rig：授权来源放行、主人 10001、群 100000 在白名单；bypassGroups 与 shard 收集器可配。 */
 function makeRig(opts: { bypassGroups?: string[] } = {}) {
   const shards: EngageShardItem[] = [];
+  const flushed: PendingBurst[] = [];
   const pipeline = createInboundPipeline({
     getFish: () => ({
       prompts: { messages: { bypass_placeholder: "（直通）" } },
@@ -125,9 +126,11 @@ function makeRig(opts: { bypassGroups?: string[] } = {}) {
     },
     inlineVisionOn: () => false,
     submitRound: async () => "done",
-    onFlushBurst: async () => {},
+    onFlushBurst: async (burst) => {
+      flushed.push(burst);
+    },
   });
-  return { pipeline, shards };
+  return { pipeline, shards, flushed };
 }
 
 /** 依次跑中间件链（与 app.use 的 dispatch 语义一致）。 */
@@ -205,24 +208,34 @@ test("normalizeInbound：主人的 /draw-direct pos: ... neg: ... 不提前剥�
   assert.equal(draw.msg.text, "/draw 一只猫");
 });
 
-test("群聊 burst 路径：@ 消息的 pos 与 neg 同时进 debounce 载荷，被拦 follow-up 并入窗口后整组合并、不丢 neg", async () => {
-  const { pipeline } = makeRig({ bypassGroups: ["100000"] });
+test("群聊 burst 路径：@ 消息无 10 秒等待立即 flush，载荷同时透传 pos 与 neg 且正文不含直通段", async () => {
+  const { pipeline, flushed } = makeRig({ bypassGroups: ["100000"] });
 
-  // @ 消息：gate 判 mentioned → 进 10 秒窗口，载荷带 pos
-  const first = createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20002", mentionsBot: true, text: "画一只猫 pos: cat" }));
+  // @ 消息：gate 判 mentioned → 立即 flush（不留 pending、不挂 10 秒定时器），载荷同时带 pos 与 neg
+  const first = createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20002", mentionsBot: true, text: "画一只猫 pos: cat neg: blurry" }));
   await runChain(first, [pipeline.normalizeInbound, pipeline.commandsStage, pipeline.gateStage, pipeline.groupWindowStage]);
-  const pending = pipeline.debouncer.pending(GROUP, "20002");
-  assert.ok(pending, "@ 消息应进入 debounce 窗口");
-  assert.deepEqual(pending.messages.at(-1)?.payload, { pos: "cat" });
-  assert.ok(!String(pending.messages.at(-1)?.text).includes("pos:"), "窗口内模型可见文本不含直通段");
+  assert.equal(pipeline.debouncer.pending(GROUP, "20002"), undefined, "@ 消息应立即 flush，不留在 debounce 窗口等待");
+  assert.equal(flushed.length, 1, "@ 消息应立刻触发 onFlushBurst");
+  assert.deepEqual(mergeBurstPayload(flushed[0]!.messages), { pos: "cat", neg: "blurry" });
+  assert.ok(!String(flushed[0]!.messages[0]?.text).includes("pos:") && !String(flushed[0]!.messages[0]?.text).includes("neg:"), "模型可见文本不含直通段");
 
-  // 同发送者的被拦 follow-up（引用合集 → next_pending）并进已有窗口：载荷带 neg
-  const followUp = createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20002", repliedForward: true, text: "补一句 neg: blurry" }));
-  await runChain(followUp, [pipeline.normalizeInbound, pipeline.commandsStage, pipeline.gateStage]);
-  assert.equal(followUp.decision?.enter, false);
-  assert.deepEqual(pipeline.debouncer.pending(GROUP, "20002")?.messages.at(-1)?.payload, { neg: "blurry" });
-  // 整组合并：pos 与 neg 都在
-  assert.deepEqual(mergeBurstPayload(pipeline.debouncer.pending(GROUP, "20002")!.messages), { pos: "cat", neg: "blurry" });
+  // createDebouncer(windowMs: 0)：不注册定时器，直接同步触发 onFlush
+  let timerCount = 0;
+  const immediate: PendingBurst[] = [];
+  const d = createDebouncer({
+    windowMs: 0,
+    setTimer: () => {
+      timerCount += 1;
+      return timerCount as unknown as ReturnType<typeof setTimeout>;
+    },
+    onFlush: (burst) => {
+      immediate.push(burst);
+    },
+  });
+  d.push({ msg: fakeMsg({ chatKey: GROUP, userId: "20002", mentionsBot: true, text: "立刻答" }), text: "立刻答" });
+  assert.equal(timerCount, 0, "windowMs=0 不应注册定时器");
+  assert.equal(d.size(), 0, "windowMs=0 flush 后不留 pending");
+  assert.equal(immediate.length, 1);
 });
 
 test("群聊 shard 路径：free_pass 分片的 payload 同时带 pos 与 neg，分片文本不含直通段", async () => {
