@@ -8,8 +8,8 @@
  *  - 单轮最多提交 1 次（即使上一张瞬间完成，同轮仍报 draw_remote_used）；
  *  - 同步预检（总开关 / 停机态 / 缺 deliverDrawRemote / prompt / 参考图安全围栏 / models.json & auth.json 真预检）
  *    失败立即抛错给模型，不占槽、不锁轮；
- *  - 后台失败（4xx/5xx/超时/空结果/deliver 抛错/onSubmitted 热关闭）静默只打已脱敏日志、不发群消息、释放槽位；
- *  - 停机信号 drawRemoteSignal 中止与整体硬超时（660s）不漏投递、不永久占槽。
+ *  - 后台失败（4xx/5xx/超时/空结果/onSubmitted 热关闭）经 deliverDrawRemote 直接透传已脱敏错误文本、不泄露 cause、释放槽位；deliver 本身抛错不循环重试；
+ *  - 停机信号 drawRemoteSignal 中止绝不投递（含失败回执）；整体硬超时（660s）透传超时回执并释放槽位。
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -350,7 +350,7 @@ test("同步预检与开关围栏：总开关关闭 / 缺 deliverDrawRemote / �
   assert.equal(realPreflight.calls.length, 1);
 });
 
-test("后台失败静默只打已脱敏日志、绝不往群里发失败提示、释放槽位且 settle 只调一次（S4/S5/Review Focus #3）", async () => {
+test("后台失败直接透传已脱敏错误文本、绝不泄露 cause、释放槽位且 settle 只调一次（S4/S5/Review Focus #3）", async () => {
   const logs: unknown[][] = [];
   const origError = console.error;
   console.error = (...args: unknown[]) => logs.push(args);
@@ -363,26 +363,35 @@ test("后台失败静默只打已脱敏日志、绝不往群里发失败提示�
           throw new Error("observer boom");
         }
       },
+      triggerOf: (round) => (round === 1 ? { messageId: 9001, mentionsBot: true } : undefined),
     });
 
-    // 1. 后台抛带未脱敏 cause 的 DrawRemoteError：不投递任何消息、不打印 cause 对象里的秘密、observer 抛错也不二次触发
+    // 1. 后台抛带未脱敏 cause 的 DrawRemoteError：原样透传 error.message 到群里（带引用快照）、不泄露 cause 里的秘密、observer 抛错也不二次触发
     const rawCause = new Error("UPSTREAM_SECRET_TOKEN_XYZ_999");
+    const errText =
+      'qwen 生图请求失败（HTTP 400）：{"request_id":"req-1","code":"DataInspectionFailed","message":"Green net check rejected text (input)"}';
     fixture.behave(async (request) => {
       request.onSubmitted?.();
-      throw new DrawRemoteError("qwen", "failed", "qwen 生图超时（600 秒，阶段：post），结果不明", true, { cause: rawCause });
+      throw new DrawRemoteError("qwen", "failed", errText, false, { cause: rawCause });
     });
     const s1 = fixture.waitSettled(1);
     await fixture.tool.execute({ prompt: "猫" } as never, fixture.api(1), ctx());
     const ev1 = await s1;
     assert.equal(ev1.length, 1);
     assert.equal(ev1[0]?.status, "failed");
-    assert.equal(fixture.outbox.length, 0, "后台失败绝不往群里发提示");
+    assert.equal(fixture.outbox.length, 1, "后台失败应直接透传错误文本到群里");
+    assert.deepEqual(fixture.outbox[0]?.items, [errText]);
+    assert.equal(fixture.outbox[0]?.media, undefined);
+    assert.equal(fixture.outbox[0]?.quoteId, 9001);
+    assert.equal(fixture.outbox[0]?.quoteForce, true);
+    assert.match(fixture.outbox[0]?.key ?? "", /:draw_remote_fail:1$/);
+    assert.ok(!fixture.outbox[0]?.items.join(" ").includes("UPSTREAM_SECRET_TOKEN_XYZ_999"), "群回执绝不泄露未脱敏 cause");
     assert.ok(logs.length >= 1);
     const joined = logs.map((row) => row.map(String).join(" ")).join("\n");
-    assert.match(joined, /600 秒/);
+    assert.match(joined, /DataInspectionFailed/);
     assert.doesNotMatch(joined, /UPSTREAM_SECRET_TOKEN_XYZ_999/, "日志绝不打印未脱敏 cause 内容");
 
-    // 2. 后台 onSubmitted 瞬间发现热关闭（Review Focus #3）：释放槽位、不发消息
+    // 2. 后台 onSubmitted 瞬间发现热关闭（Review Focus #3）：释放槽位、透传热关闭原因
     const gate = deferred<void>();
     fixture.behave(async (request) => {
       await gate.promise;
@@ -394,23 +403,27 @@ test("后台失败静默只打已脱敏日志、绝不往群里发失败提示�
     fixture.setConfig({ enabled: false });
     gate.resolve();
     await s2;
-    assert.equal(fixture.outbox.length, 0);
+    assert.equal(fixture.outbox.length, 2);
+    assert.match(fixture.outbox[1]?.items[0] ?? "", /draw_remote 已被热关闭/);
 
-    // 3. 重新打开后新轮次正常受理，deliverDrawRemote 抛错也静默释放槽位
+    // 3. 重新打开后新轮次正常受理，deliverDrawRemote 投递图片本身抛错时不二次调 deliver，直接释放槽位
     fixture.setConfig({ enabled: true });
     fixture.behave(async (request) => {
       request.onSubmitted?.();
       return { files: ["fail-deliver.png"] };
     });
+    let deliverCalls = 0;
     fixture.setDeliver(async () => {
+      deliverCalls += 1;
       throw new Error("outbox write error");
     });
     const s3 = fixture.waitSettled(3);
     await fixture.tool.execute({ prompt: "鸟" } as never, fixture.api(3), ctx());
     await s3;
     assert.equal(fixture.settled[2]?.status, "failed");
+    assert.equal(deliverCalls, 1, "图片 deliver 抛错时不应重复调 deliver 发失败回执");
 
-    // 4. 空 files 同样按静默失败释放槽位
+    // 4. 空 files 透传失败回执并释放槽位
     fixture.setDeliver(async (_convId, payloads) => {
       fixture.outbox.push(...payloads);
     });
@@ -422,13 +435,26 @@ test("后台失败静默只打已脱敏日志、绝不往群里发失败提示�
     await fixture.tool.execute({ prompt: "鱼" } as never, fixture.api(4), ctx());
     await s4;
     assert.equal(fixture.settled[3]?.status, "failed");
-    assert.equal(fixture.outbox.length, 0);
+    assert.equal(fixture.outbox.length, 3);
+    assert.deepEqual(fixture.outbox[2]?.items, ["draw_remote_empty"]);
+
+    // 5. 失败回执投递本身抛错：异常隔离，照常释放槽位且 settle 只调一次
+    fixture.setDeliver(async () => {
+      throw new Error("notice deliver error");
+    });
+    fixture.behave(async () => {
+      throw new DrawRemoteError("qwen", "failed", "upstream boom", false);
+    });
+    const s5 = fixture.waitSettled(5);
+    await fixture.tool.execute({ prompt: "兔" } as never, fixture.api(5), ctx());
+    await s5;
+    assert.equal(fixture.settled[4]?.status, "failed");
   } finally {
     console.error = origError;
   }
 });
 
-test("停机取消信号与整体硬超时（C2 / Review Focus #2）：中止后即使晚到也不投递并释放槽位", async () => {
+test("停机取消信号与整体硬超时（C2 / Review Focus #2）：停机绝不投递，硬超时透传超时回执并释放槽位", async () => {
   // 1. 停机信号中止：即使桩无视 signal 晚到返回了图片，绝不调 deliverDrawRemote
   const stop = new AbortController();
   const late = deferred<{ files: string[] }>();
@@ -448,7 +474,7 @@ test("停机取消信号与整体硬超时（C2 / Review Focus #2）：中止后
   assert.equal(fixture.settled[0]?.status, "aborted");
   assert.equal(fixture.outbox.length, 0, "停机后晚到的图绝不投递");
 
-  // 2. 后台整体硬超时（覆盖 POST 前的 refreshTokens 等挂死，C2）
+  // 2. 后台整体硬超时（覆盖 POST 前的 refreshTokens 等挂死，C2）：透传超时回执并释放槽位
   const hung = setup({ drawRemoteJobTimeoutMs: 40 });
   hung.behave(async (request) => new Promise((_resolve, reject) => {
     request.signal?.addEventListener("abort", () => reject(request.signal?.reason ?? new DOMException("aborted", "AbortError")), { once: true });
@@ -457,7 +483,8 @@ test("停机取消信号与整体硬超时（C2 / Review Focus #2）：中止后
   await hung.tool.execute({ prompt: "前置刷新挂死" } as never, hung.api(1), ctx());
   await s2;
   assert.equal(hung.settled[0]?.status, "failed");
-  assert.equal(hung.outbox.length, 0);
+  assert.equal(hung.outbox.length, 1);
+  assert.deepEqual(hung.outbox[0]?.items, ["qwen 生图超时（40ms）"]);
   // 槽位已释放，下一轮可恢复
   hung.behave(async (request) => {
     request.onSubmitted?.();
@@ -466,9 +493,10 @@ test("停机取消信号与整体硬超时（C2 / Review Focus #2）：中止后
   const s3 = hung.waitSettled(2);
   await hung.tool.execute({ prompt: "恢复" } as never, hung.api(2), ctx());
   await s3;
-  assert.equal(hung.outbox.length, 1);
+  assert.equal(hung.outbox.length, 2);
+  assert.equal(hung.outbox[1]?.media, "gen/recovered.png");
 
-  // 3. deliver 执行期间停机中止：不能误记为 status="ok"（Minor #1）
+  // 3. deliver 执行期间停机中止：不能误记为 status="ok"（Minor #1），也不补发失败回执
   const stopInDeliver = new AbortController();
   const deliverHold = deferred<void>();
   const midDeliver = setup({ drawRemoteSignal: stopInDeliver.signal });

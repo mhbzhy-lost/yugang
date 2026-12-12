@@ -11,7 +11,7 @@
  *   - 每群（按 chatKeyOf 归群，缺失退回 conversationId）同时最多 1 个在途任务，不同群可并发；单轮最多提交 1 次。
  *   - 后台任务拥有独立 AbortController（叠加停机信号与 660s 整体硬超时），不绑定当前轮的 context.abortSignal；
  *     画好后通过宿主注入的 deliverDrawRemote 写入 fish.outbound + outbox 并立即冲刷；
- *     失败静默只打已脱敏日志（绝不往群里发失败提示、绝不打印未脱敏 cause），finally 释放群槽位。
+ *     非停机失败时同样经 deliverDrawRemote 原样透传已脱敏的错误文本（绝不打印或外传未脱敏 cause），finally 释放群槽位。
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
  */
@@ -26,6 +26,7 @@ import {
   DRAW_REMOTE_TIMEOUT_MS,
   DrawRemoteError,
   errorMessage,
+  formatTimeoutLabel,
   MAX_REFERENCE_IMAGES_BY_PROVIDER,
   preflightDrawRemote,
   runDrawRemote,
@@ -249,10 +250,32 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
       inflight.set(slotKey, jobController);
       lastRound.set(convKey, round);
 
-      // 后台独立异步执行：不碰当前轮的 api/context，不触发 onLongWork；失败静默只打已脱敏日志
+      // 后台独立异步执行：不碰当前轮的 api/context，不触发 onLongWork；非停机失败直接透传已脱敏错误文本
       void (async () => {
         const stages: DrawRemoteStageEvent[] = [];
         let settled: { status: "ok" | "failed" | "aborted"; files?: string[]; error?: unknown } = { status: "failed" };
+        let imageDeliverAttempted = false;
+        const notifyFailure = async (rawText: string): Promise<void> => {
+          if (deps.drawRemoteSignal?.aborted) return;
+          const text = cleanUpstreamText(rawText, [], 500);
+          if (!text) return;
+          try {
+            await deliver(convId, [
+              {
+                items: [text],
+                quote: false,
+                ...(snapshotQuoteId !== undefined ? { quoteId: snapshotQuoteId } : {}),
+                ...(snapshotQuoteForce !== undefined ? { quoteForce: snapshotQuoteForce } : {}),
+                at: now(),
+                key: `${convKey}:draw_remote_fail:${String(round)}`,
+              },
+            ]);
+          } catch (deliverError) {
+            console.error(
+              `[fish] draw_remote failure notice deliver error: ${provider} ${model} / ${cleanUpstreamText(errorMessage(deliverError), [])}`,
+            );
+          }
+        };
         try {
           const result = await run({
             provider,
@@ -280,6 +303,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
               console.error(
                 `[fish] draw_remote background timeout: ${provider} ${model} / ${elapsed}ms / ${formatStages(stages)}`,
               );
+              await notifyFailure(`${provider} 生图超时（${formatTimeoutLabel(jobTimeoutMs)}）`);
               settled = { status: "failed" };
             } else {
               console.log(
@@ -304,10 +328,20 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
           }));
 
           if (jobController.signal.aborted) {
-            settled = { status: jobTimedOut ? "failed" : "aborted" };
+            if (jobTimedOut) {
+              const elapsed = now() - started;
+              console.error(
+                `[fish] draw_remote background timeout: ${provider} ${model} / ${elapsed}ms / ${formatStages(stages)}`,
+              );
+              await notifyFailure(`${provider} 生图超时（${formatTimeoutLabel(jobTimeoutMs)}）`);
+              settled = { status: "failed" };
+            } else {
+              settled = { status: "aborted" };
+            }
             return;
           }
 
+          imageDeliverAttempted = true;
           await deliver(convId, payloads);
           if (jobController.signal.aborted) {
             const elapsed = now() - started;
@@ -340,18 +374,27 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
             console.error(
               `[fish] draw_remote background failed(job_timeout): ${provider} ${model} / ${elapsed}ms / ${stageSummary}`,
             );
+            if (!imageDeliverAttempted) {
+              await notifyFailure(`${provider} 生图超时（${formatTimeoutLabel(jobTimeoutMs)}）`);
+            }
             settled = { status: "failed", error };
           } else if (error instanceof DrawRemoteError) {
-            // 只打印已脱敏的 error.message，绝不传整个 error 对象（cause 链里可能有未脱敏上游正文）
+            // 只打印与透传已脱敏的 error.message，绝不传整个 error 对象（cause 链里可能有未脱敏上游正文）
             console.error(
               `[fish] draw_remote background failed(${error.code}${error.submitted ? ", submitted" : ""}): ${provider} ${model} / ${elapsed}ms / ${stageSummary} / ${error.message}`,
             );
+            if (!imageDeliverAttempted) {
+              await notifyFailure(error.message);
+            }
             settled = { status: "failed", error };
           } else {
             const safeMessage = cleanUpstreamText(errorMessage(error), []);
             console.error(
               `[fish] draw_remote background failed(internal): ${provider} ${model} / ${elapsed}ms / ${stageSummary} / ${safeMessage}`,
             );
+            if (!imageDeliverAttempted) {
+              await notifyFailure(safeMessage);
+            }
             settled = { status: "failed", error };
           }
         } finally {
