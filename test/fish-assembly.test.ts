@@ -102,25 +102,112 @@ test("Fish 暴露 recallMemoryHint 接口", async () => {
   }
 });
 
-test("建会话初始化记忆快照，未换页期间保持冻结", async () => {
+test("建会话初始化记忆快照包含已批准人物画像，页内批准新记忆保持冻结", async () => {
   const { faux, fish } = await boot();
   const open = await fish;
   try {
+    // 先写入一位已批准人物
+    await open.harness.commit(async (tx) => {
+      const mem = await tx.doc(MemoryDoc, PERSONA, PERSONA);
+      mem.people["qq:10001"] = {
+        subject: "qq:10001",
+        names: ["小明"],
+        facts: [{ id: "f-1", subject: "qq:10001", text: "爱吃火锅", at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 10,
+      };
+    }, ctx);
+
     const conv = await open.group(GROUP);
     const snap = await snapshotOf(open, conv.id);
     assert.ok(snap && snap.refreshedAt > 0, "建会话时应初始化快照");
-    assert.equal(snap.text, "");
-    assert.equal(await renderMemorySection(open, conv.id), undefined);
+    assert.equal(snap.schema, 2, "新建快照应写入 schema = 2");
+    assert.match(snap.text, /小明（qq:10001）：爱吃火锅/);
+    const rendered = await renderMemorySection(open, conv.id);
+    assert.equal(rendered, snap.text);
+
+    // 页内新增已批准人物记忆，不换页则头部快照严格冻结（保护前缀缓存）
+    await open.harness.commit(async (tx) => {
+      const mem = await tx.doc(MemoryDoc, PERSONA, PERSONA);
+      mem.people["qq:10002"] = {
+        subject: "qq:10002",
+        names: ["小红"],
+        facts: [{ id: "f-2", subject: "qq:10002", text: "喜欢画画", at: Date.UTC(2026, 11, 2), source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 20,
+      };
+    }, ctx);
 
     await chatRound(open, faux, conv, "今晚吃什么");
     const after = await snapshotOf(open, conv.id);
     assert.equal(after?.refreshedAt, snap.refreshedAt, "聊天后未换页仍应冻结");
+    assert.doesNotMatch(after?.text ?? "", /小红/, "页内未换页不得刷新头部快照");
   } finally {
     await open.close();
   }
 });
 
-test("compact 正常剖面换页后刷新记忆快照", async () => {
+test("存量旧版快照（无 schema）经 ensureMemorySnapshot 一次性迁移并写 schema=2，之后冻结", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-fa-migrate-"));
+  const dbPath = join(dir, "fish.db");
+  {
+    const { fish } = await boot({ dbPath });
+    const open = await fish;
+    try {
+      const conv = await open.group(GROUP);
+      // 模拟升级前旧库：已有 refreshedAt > 0、无 schema、残留旧空串或旧 feedback 文本，且已有已批准人物
+      await open.harness.commit(async (tx) => {
+        const mem = await tx.doc(MemoryDoc, PERSONA, PERSONA);
+        mem.people["qq:10001"] = {
+          subject: "qq:10001",
+          names: ["小明"],
+          facts: [{ id: "f-1", subject: "qq:10001", text: "爱吃火锅", at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 }],
+          catchphrases: [],
+          updatedAt: 10,
+        };
+        const snap = await tx.doc(MemorySnapshotDoc, conv.id);
+        snap.text = "旧版残留评价文本";
+        snap.refreshedAt = 12345;
+        delete (snap as { schema?: number }).schema;
+      }, ctx);
+    } finally {
+      await open.close();
+    }
+  }
+  // 重启后启动期预热会调用 ensureMemorySnapshot，一次性迁移为 schema=2
+  {
+    const { fish } = await boot({ dbPath });
+    const open = await fish;
+    try {
+      const conv = await open.group(GROUP);
+      const snap = await snapshotOf(open, conv.id);
+      assert.equal(snap?.schema, 2, "迁移后应写入 schema = 2");
+      assert.match(snap?.text ?? "", /小明（qq:10001）：爱吃火锅/);
+      assert.doesNotMatch(snap?.text ?? "", /旧版残留评价文本/);
+      const migratedAt = snap!.refreshedAt;
+
+      // 再次调用 group()（内部走 ensureMemorySnapshot）不得覆盖已迁移快照
+      await open.harness.commit(async (tx) => {
+        const mem = await tx.doc(MemoryDoc, PERSONA, PERSONA);
+        mem.people["qq:10009"] = {
+          subject: "qq:10009",
+          names: ["新成员"],
+          facts: [{ id: "f-9", subject: "qq:10009", text: "不应立刻进快照", at: Date.UTC(2026, 11, 3), source: "stated", hits: 1 }],
+          catchphrases: [],
+          updatedAt: 30,
+        };
+      }, ctx);
+      await open.group(GROUP);
+      const snap2 = await snapshotOf(open, conv.id);
+      assert.equal(snap2?.refreshedAt, migratedAt, "schema=2 后 ensureMemorySnapshot 不得再覆盖");
+      assert.doesNotMatch(snap2?.text ?? "", /新成员/);
+    } finally {
+      await open.close();
+    }
+  }
+});
+
+test("compact 正常剖面换页后刷新记忆快照并出现新人物画像", async () => {
   const { faux, fish } = await boot({ compact: { maxTokens: 1 } });
   const open = await fish;
   try {
@@ -129,6 +216,18 @@ test("compact 正常剖面换页后刷新记忆快照", async () => {
     assert.ok(before && before.refreshedAt > 0);
     await chatRound(open, faux, conv, "今晚吃什么");
 
+    // 页内写入新人物，换页前不可见
+    await open.harness.commit(async (tx) => {
+      const mem = await tx.doc(MemoryDoc, PERSONA, PERSONA);
+      mem.people["qq:10003"] = {
+        subject: "qq:10003",
+        names: ["阿强"],
+        facts: [{ id: "f-3", subject: "qq:10003", text: "会修电脑", at: Date.UTC(2026, 11, 2), source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 20,
+      };
+    }, ctx);
+
     faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[{"quote":"在的","status":"open"}],"mood":"闲聊"}')]);
     const done = await open.compact(conv, true);
     assert.equal(done.compacted, true, JSON.stringify(done));
@@ -136,6 +235,8 @@ test("compact 正常剖面换页后刷新记忆快照", async () => {
 
     const snap = await snapshotOf(open, conv.id);
     assert.ok(snap && snap.refreshedAt >= before.refreshedAt, "快照应已刷新");
+    assert.equal(snap.schema, 2);
+    assert.match(snap.text, /阿强（qq:10003）：会修电脑/, "换页后新页应出现新人物画像");
   } finally {
     await open.close();
   }
@@ -361,7 +462,7 @@ test("worker:* 会话 fail-closed；群会话 recallMemoryHint 合并公共层�
   const { fish } = await boot();
   const open = await fish;
   try {
-    await seed(open, { id: "p-priv", patch: { people: [{ subject: "10001", names: ["小明"], facts: [{ text: "喜欢吃辣", source: "stated" }] }] }, originChatKey: GROUP, at: 2 });
+    await seed(open, { id: "p-priv", patch: { lore: [{ keys: ["火锅"], text: "本群私有火锅说法", kind: "word" }] }, originChatKey: GROUP, at: 2 });
     await seed(open, { id: "p-other", patch: { lore: [{ keys: ["火锅"], text: "别群的私有说法", kind: "word" }] }, originChatKey: "qq:group:99", at: 3 });
     assert.equal((await open.approveMemory("p-priv", "私有")).status, "ok");
     assert.equal((await open.approveMemory("p-other", "私有")).status, "ok");
@@ -373,7 +474,7 @@ test("worker:* 会话 fail-closed；群会话 recallMemoryHint 合并公共层�
     const conv = await open.group(GROUP);
     const hint = await open.recallMemoryHint(conv.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" });
     assert.ok(hint?.startsWith(MEMORY_RECALL_PREFIX), hint);
-    assert.match(hint ?? "", /- 小明：喜欢吃辣/);
+    assert.match(hint ?? "", /本群私有火锅说法/);
     assert.doesNotMatch(hint ?? "", /别群的私有说法/);
     // 公共层：人格公共 doc 直接写入后可见
     await open.harness.commit(async (tx) => {

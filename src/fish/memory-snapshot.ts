@@ -22,7 +22,7 @@ import {
 } from "../memory/index.ts";
 import { baseChatKeyOf, memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.ts";
 import { MEMORY_VECTORS_PATH } from "../paths.ts";
-import { ChatsDoc, MemoryDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../store.ts";
+import { ChatsDoc, MEMORY_SNAPSHOT_SCHEMA, MemoryDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
 
 /** ChatsDoc 映射键（chatKey 或 chatKey#人格）→ 原始 chatKey（剥 #人格 后缀）；唯一实现在 memory/scope.ts。 */
@@ -102,12 +102,13 @@ export async function installMemorySnapshot(
       snap.text = text;
       // 下限 1：假时钟 now() === 0 不得被当成「尚未初始化」
       snap.refreshedAt = Math.max(1, now());
+      snap.schema = MEMORY_SNAPSHOT_SCHEMA;
     }, ctx);
   }
 
   async function ensureMemorySnapshot(conversationId: ConversationId): Promise<void> {
     const snap = await harness.snapshot(MemorySnapshotDoc, conversationId, ctx);
-    if (snap !== undefined && snap.refreshedAt !== 0) return;
+    if (snap !== undefined && snap.refreshedAt !== 0 && snap.schema === MEMORY_SNAPSHOT_SCHEMA) return;
     await refreshMemorySnapshot(conversationId);
   }
 

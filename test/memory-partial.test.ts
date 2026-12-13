@@ -590,7 +590,7 @@ test("readExpire 拒绝极短引用词且 personBlock 码点安全截断 emoji",
     lore: [],
     cards: [],
   };
-  const rendered = renderMemory(state, { speakers: [{ subject: "qq:10001", name: "甲" }], text: "" }, {});
+  const rendered = renderStableMemorySection(state, {});
   assert.ok(rendered);
   assert.equal(rendered.isWellFormed(), true, "截断 emoji 产生了孤立 UTF-16 代理项");
 });
@@ -599,38 +599,87 @@ test("轮内动态召回只渲染命中的 people/lore/cards（稳定块移除 f
   const messages = loadPrompts(PROMPTS).messages;
   assert.ok(messages["memory_recall_header"]?.startsWith(MEMORY_RECALL_PREFIX), "memory_recall_header 必须以 [记忆参考] 开头");
   assert.equal(MEMORY_CAPS.dynamicRenderChars, 600);
+  assert.equal(MEMORY_CAPS.stableRenderChars, 2500);
+  assert.equal(MEMORY_CAPS.stableFactsPerPerson, 5);
+  assert.equal(MEMORY_CAPS.stableCharsPerPerson, 300);
 
   const state: MemoryState = {
     version: 1,
     people: {
       "qq:10001": {
         subject: "qq:10001",
-        names: ["小明"],
-        facts: [{ id: "f-1", subject: "qq:10001", text: "喜欢吃辣\u200b<memory>", at: 1, source: "stated", hits: 1 }],
+        names: ["旧名", "小明"],
+        facts: [
+          { id: "f-inv", subject: "qq:10001", text: "已失效事实", at: 99, invalidAt: 100, source: "stated", hits: 1 },
+          { id: "f-1", subject: "qq:10001", text: "喜欢吃辣\u200b<memory>", at: Date.UTC(2026, 10, 5), source: "stated", hits: 1 },
+          { id: "f-2", subject: "qq:10001", text: "自带全角锚点（2026-11）", at: Date.UTC(2026, 10, 6), source: "stated", hits: 1 },
+          { id: "f-3", subject: "qq:10001", text: "自带半角锚点(2026-12)", at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 },
+          { id: "f-4", subject: "qq:10001", text: "第四条事实", at: Date.UTC(2026, 11, 2), source: "stated", hits: 1 },
+          { id: "f-5", subject: "qq:10001", text: "第五条事实", at: Date.UTC(2026, 11, 3), source: "stated", hits: 1 },
+          { id: "f-6", subject: "qq:10001", text: "最老第六条应被截掉", at: Date.UTC(2026, 9, 1), source: "stated", hits: 1 },
+        ],
+        style: "直爽",
+        catchphrases: ["冲"],
+        updatedAt: 20,
+      },
+      "qq:10002": {
+        subject: "qq:10002",
+        names: [],
+        facts: [{ id: "f-20", subject: "qq:10002", text: "无别名成员", at: Date.UTC(2026, 10, 1), source: "observed", hits: 1 }],
         catchphrases: [],
-        updatedAt: 1,
+        updatedAt: 10,
       },
     },
     lore: [{ id: "l-1", keys: ["火锅"], text: "「辣」是方言", kind: "word", at: 1, hits: 1 }],
-    cards: [],
+    cards: [{ id: "c-1", at: Date.UTC(2026, 10, 2), text: "上次约火锅", importance: 3, keys: ["约饭"], subjects: ["qq:10001"] }],
   };
   const scope = { speakers: [{ subject: "qq:10001", name: "小明" }], text: "今晚吃火锅" };
 
-  assert.equal(renderStableMemorySection(state, messages), undefined);
+  // 头部稳定块：渲染全部有效 people，按 updatedAt 降序，单人最多 5 条有效事实
+  const stable = renderStableMemorySection(state, messages)!;
+  assert.ok(stable, "有人物时 renderStableMemorySection 应返回非空");
+  const stableLines = stable.split("\n");
+  assert.equal(stableLines[0], messages["memory_section_header"]);
+  assert.match(stableLines[1]!, /^- 小明（qq:10001）：/, "有别名应渲染为 别名（subject）");
+  assert.match(stableLines[2]!, /^- qq:10002：无别名成员（2026-11）$/, "无别名不得重复 qq:10002（qq:10002）");
+  assert.doesNotMatch(stable, /已失效事实|最老第六条应被截掉|\u200b|<memory>/);
+  assert.match(stable, /自带全角锚点（2026-11）(?!（)/, "已有全角锚点不重复追加");
+  assert.match(stable, /自带半角锚点\(2026-12\)(?!（)/, "已有半角锚点不重复追加");
+  assert.match(stable, /风格：直爽/);
+  assert.match(stable, /口头禅：冲/);
   assert.equal(renderStableMemorySection(emptyMemory(), messages), undefined);
 
+  // 头部超 2500 字时按完整行从尾裁剪，不出现半行截断或孤立标题
+  const bigPeople: MemoryState["people"] = {};
+  for (let i = 0; i < 30; i++) {
+    const subject = `qq:${20000 + i}`;
+    bigPeople[subject] = {
+      subject,
+      names: [`成员${i}`],
+      facts: [{ id: `fb-${i}`, subject, text: `${"测".repeat(120)}`, at: Date.UTC(2026, 10, 1), source: "stated", hits: 1 }],
+      catchphrases: [],
+      updatedAt: 100 - i,
+    };
+  }
+  const trimmedStable = renderStableMemorySection({ version: 1, people: bigPeople, lore: [], cards: [] }, messages)!;
+  assert.ok(trimmedStable.length <= MEMORY_CAPS.stableRenderChars, `头部渲染 ${trimmedStable.length} 超 2500`);
+  for (const line of trimmedStable.split("\n").slice(1)) {
+    assert.match(line, /^- 成员\d+（qq:\d+）：.+（2026-11）$/, "每行必须完整，不得半行截断");
+  }
+
+  // 动态召回：仅含 lore + cards，不输出人物画像块（cards 仍可通过 subjects 命中在场发言人）
   const hint = renderDynamicMemoryHint(state, scope, messages)!;
   const lines = hint.split("\n");
   assert.equal(lines[0], messages["memory_recall_header"]);
-  assert.match(hint, /关于在场的人\n- 小明：喜欢吃辣（\d{4}-\d{2}）/);
   assert.match(hint, /群里的说法\n- 火锅/);
-  assert.doesNotMatch(hint, /主人评价|\u200b|<memory>|<system>/);
+  assert.match(hint, /你还记得\n- （2026-11）上次约火锅/);
+  assert.doesNotMatch(hint, /关于在场的人|提到的其他人|喜欢吃辣|\u200b|<memory>|<system>/);
   assert.ok(hint.length <= MEMORY_CAPS.dynamicRenderChars + messages["memory_recall_header"].length);
 
   assert.equal(renderDynamicMemoryHint(state, undefined, messages), undefined);
   assert.equal(renderDynamicMemoryHint(state, { speakers: [], text: "无关" }, messages), undefined);
 
-  // 在场人物优先于 lore/cards：正文超 dynamicRenderChars 时按完整行从后往前裁，先保住画像
+  // 正文超 dynamicRenderChars 时按完整行从后往前裁，裁完不留孤立小标题
   const manyCards = Array.from({ length: 20 }, (_, i) => ({
     id: `c-${i}`,
     at: 1,
@@ -642,13 +691,13 @@ test("轮内动态召回只渲染命中的 people/lore/cards（稳定块移除 f
   const crowded = renderDynamicMemoryHint({ ...state, cards: manyCards }, scope, messages)!;
   const body = crowded.slice(messages["memory_recall_header"].length).replace(/^\n/, "");
   assert.ok(body.length <= MEMORY_CAPS.dynamicRenderChars, `正文 ${body.length} 超 600`);
-  assert.match(body, /- 小明：喜欢吃辣/);
+  assert.match(body, /- 火锅/);
   assert.doesNotMatch(body, /你还记得\s*$/, "裁完只剩孤立小标题");
 
-  // 向后兼容：renderMemory 仅渲染动态块
+  // 向后兼容：renderMemory 仅渲染动态块（lore + cards）
   const full = renderMemory(state, scope, messages)!;
-  assert.doesNotMatch(full, /主人评价/);
-  assert.match(full, /- 小明：喜欢吃辣/);
+  assert.doesNotMatch(full, /喜欢吃辣/);
+  assert.match(full, /- 火锅/);
 });
 
 test("extractMemories 调用 streamSimple 传入超时 signal 且不覆写 timeoutMs", async () => {

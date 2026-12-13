@@ -120,7 +120,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     "tool_search_empty",
     "tool_search_bad_limit",
     "memory_section_header",
-    "memory_people_header",
     "memory_lore_header",
     "memory_cards_header",
     "cmd_memory_group",

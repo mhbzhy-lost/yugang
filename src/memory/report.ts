@@ -58,10 +58,8 @@ export interface MemoryObservedStats {
   totalInjectedLines: number;
   adjacentDuplicateLines: number;
   sections: {
-    people: MemorySectionHitStats;
     lore: MemorySectionHitStats;
     cards: MemorySectionHitStats;
-    mentionedPeople: MemorySectionHitStats;
   };
   topInjectedLines: { line: string; count: number }[];
 }
@@ -292,10 +290,8 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
   }
 
   // 1. 线上观测统计
-  const peopleHeader = (options.messages["memory_people_header"] ?? "").trim();
   const loreHeader = (options.messages["memory_lore_header"] ?? "").trim();
   const cardsHeader = (options.messages["memory_cards_header"] ?? "").trim();
-  const mentionedHeader = (options.messages["memory_mentioned_people_header"] ?? "").trim();
 
   let answerRounds = 0;
   let ambientRounds = 0;
@@ -306,10 +302,8 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
   let totalInjectedLines = 0;
   let adjacentDuplicateLines = 0;
   const sections = {
-    people: { rounds: 0, lines: 0 },
     lore: { rounds: 0, lines: 0 },
     cards: { rounds: 0, lines: 0 },
-    mentionedPeople: { rounds: 0, lines: 0 },
   };
   const lineCounts = new Map<string, number>();
   const prevLinesByConv = new Map<number, Set<string>>();
@@ -343,11 +337,9 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
     for (const rawLine of bodyLines) {
       const line = rawLine.trim();
       if (!line) continue;
-      if (peopleHeader && line === peopleHeader) { activeSec = "people"; continue; }
       if (loreHeader && line === loreHeader) { activeSec = "lore"; continue; }
       if (cardsHeader && line === cardsHeader) { activeSec = "cards"; continue; }
-      if (mentionedHeader && line === mentionedHeader) { activeSec = "mentionedPeople"; continue; }
-      if (!line.startsWith("- ")) continue;
+      if (!line.startsWith("- ")) { activeSec = undefined; continue; }
 
       totalInjectedLines += 1;
       currentLines.add(line);
@@ -526,7 +518,7 @@ export function formatMemoryReport(report: MemoryReport): string {
     `- 命中 ${MEMORY_RECALL_PREFIX}：${observed.recalledRounds} 轮（${pct(observed.recalledRounds, observed.totalRounds)}）`,
     `- 注入字数：均值 ${observed.avgChars} 字 / 最大 ${observed.maxChars} 字 / 近预算上限 ${observed.nearCapRounds} 轮`,
     `- 相邻轮次重复行：${observed.adjacentDuplicateLines} / ${observed.totalInjectedLines}（${pct(observed.adjacentDuplicateLines, observed.totalInjectedLines)}）`,
-    `- 子块命中：在场人物 ${observed.sections.people.rounds} 轮(${observed.sections.people.lines}行) | 说法 ${observed.sections.lore.rounds} 轮(${observed.sections.lore.lines}行) | 卡片 ${observed.sections.cards.rounds} 轮(${observed.sections.cards.lines}行) | 提及人物 ${observed.sections.mentionedPeople.rounds} 轮(${observed.sections.mentionedPeople.lines}行)`,
+    `- 子块命中：说法 ${observed.sections.lore.rounds} 轮(${observed.sections.lore.lines}行) | 卡片 ${observed.sections.cards.rounds} 轮(${observed.sections.cards.lines}行)`,
   ];
   if (observed.topInjectedLines.length > 0) {
     lines.push("- 高频注入条目（Top 10）：");

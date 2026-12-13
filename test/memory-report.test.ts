@@ -75,14 +75,11 @@ async function seedTestDb(dir: string, nowMs: number) {
   }
 
   const recallHeader = prompts.messages["memory_recall_header"]!;
-  const peopleHeader = prompts.messages["memory_people_header"]!;
   const loreHeader = prompts.messages["memory_lore_header"]!;
   const cardsHeader = prompts.messages["memory_cards_header"]!;
 
   const hintBlock = [
     recallHeader,
-    peopleHeader,
-    "- 小明：无辣不欢（2026-12）",
     loreHeader,
     "- 火锅：群里固定约饭项目",
     cardsHeader,
@@ -172,11 +169,10 @@ test("buildMemoryReport 严格只读、精准解析线上观测/库健康度与�
     assert.equal(report.observed.answerRounds, 3);
     assert.equal(report.observed.ambientRounds, 1);
     assert.equal(report.observed.recalledRounds, 3);
-    assert.equal(report.observed.sections.people.rounds, 2);
     assert.equal(report.observed.sections.lore.rounds, 3);
     assert.equal(report.observed.sections.cards.rounds, 2);
     assert.equal(report.observed.nearCapRounds, 1, "第 3 轮 550+ 字应计为近预算上限");
-    assert.equal(report.observed.adjacentDuplicateLines, 3, "第 2 轮与第 1 轮连续重复 3 条记忆行");
+    assert.equal(report.observed.adjacentDuplicateLines, 2, "第 2 轮与第 1 轮连续重复 2 条记忆行");
     assert.ok(report.observed.topInjectedLines.length > 0);
     assert.equal(report.observed.topInjectedLines[0]?.count, 2);
 

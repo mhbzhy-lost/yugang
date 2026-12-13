@@ -114,12 +114,17 @@ export const MemoryPrivateDoc = defineDocFamily<MemoryState, string>({
   checkpointWhen: () => true,
 });
 
-/** 会话级头部记忆快照：当前已批准稳定块（主人评价）的渲染文本与刷新时刻。 */
+/** 头部记忆快照渲染格式版本（不升 MemorySnapshotDoc.version，靠字段驱动存量群会话一次性迁移）。 */
+export const MEMORY_SNAPSHOT_SCHEMA = 2;
+
+/** 会话级头部记忆快照：当前已批准群友人物画像的渲染文本、刷新时刻与格式版本。 */
 export interface MemorySnapshotState {
-  /** renderStableMemorySection 的输出；无稳定块时为空串（section 不占位）。 */
+  /** renderStableMemorySection 的输出；无有效人物画像时为空串（section 不占位）。 */
   text: string;
   /** 最近一次刷新的本地时刻；0 = 尚未初始化（存量会话升级后首次复用时幂等补一次）。 */
   refreshedAt: number;
+  /** 渲染格式版本：缺省或小于 MEMORY_SNAPSHOT_SCHEMA 时由 ensureMemorySnapshot 一次性迁移并写为当前值。 */
+  schema?: number;
 }
 
 /**

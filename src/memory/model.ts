@@ -137,6 +137,12 @@ export const MEMORY_CAPS: {
   cardTextChars: number;
   renderChars: number;
   knownChars: number;
+  /** 头部稳定记忆（群友人物画像）渲染总预算，含标题行；按完整行从尾裁剪。 */
+  stableRenderChars: number;
+  /** 头部稳定记忆单人最多保留几条有效事实（按 at 降序）。 */
+  stableFactsPerPerson: number;
+  /** 头部稳定记忆单人渲染字符上限（超限按整段从尾丢弃，仅剩首段时按码点安全截断）。 */
+  stableCharsPerPerson: number;
   /** 轮内动态召回（[记忆参考]）正文总预算，不含标题；按完整行从后往前裁。 */
   dynamicRenderChars: number;
 } = {
@@ -157,6 +163,9 @@ export const MEMORY_CAPS: {
   cardTextChars: 80,
   renderChars: 900,
   knownChars: 8000,
+  stableRenderChars: 2500,
+  stableFactsPerPerson: 5,
+  stableCharsPerPerson: 300,
   dynamicRenderChars: 600,
 };
 
