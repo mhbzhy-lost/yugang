@@ -8,7 +8,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { formatSubjectId, platformOfChatKey } from "../channel/address.ts";
+import { formatSubjectId, isPrivateChatKey, platformOfChatKey } from "../channel/address.ts";
 import { localDay } from "../records/usage.ts";
 import type { ChatsState } from "../store.ts";
 import { DEFAULT_MEMORY_COOLDOWN_TURNS, MemoryRecallCooldown } from "./cooldown.ts";
@@ -58,10 +58,8 @@ export interface MemoryObservedStats {
   totalInjectedLines: number;
   adjacentDuplicateLines: number;
   sections: {
-    people: MemorySectionHitStats;
     lore: MemorySectionHitStats;
     cards: MemorySectionHitStats;
-    mentionedPeople: MemorySectionHitStats;
   };
   topInjectedLines: { line: string; count: number }[];
 }
@@ -72,7 +70,6 @@ export interface MemoryLibraryStats {
   people: number;
   lore: number;
   cards: number;
-  feedback: number;
   vectors: {
     fileExists: boolean;
     modelId?: string;
@@ -293,10 +290,8 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
   }
 
   // 1. 线上观测统计
-  const peopleHeader = (options.messages["memory_people_header"] ?? "").trim();
   const loreHeader = (options.messages["memory_lore_header"] ?? "").trim();
   const cardsHeader = (options.messages["memory_cards_header"] ?? "").trim();
-  const mentionedHeader = (options.messages["memory_mentioned_people_header"] ?? "").trim();
 
   let answerRounds = 0;
   let ambientRounds = 0;
@@ -307,15 +302,31 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
   let totalInjectedLines = 0;
   let adjacentDuplicateLines = 0;
   const sections = {
-    people: { rounds: 0, lines: 0 },
     lore: { rounds: 0, lines: 0 },
     cards: { rounds: 0, lines: 0 },
-    mentionedPeople: { rounds: 0, lines: 0 },
   };
   const lineCounts = new Map<string, number>();
   const prevLinesByConv = new Map<number, Set<string>>();
 
+  // 预先解析 ChatsDoc：排除 worker:* 与私聊（qq:private:* / wechat:private:* 等），
+  // 两者不参与长期记忆，既不计入 observed 命中率也不参与 replay 回放。
+  const excludedConvIds = new Set<number>();
+  const convMeta = new Map<number, { memoryKey: string; chatKey: string }>();
+  for (const [mappingKey, convId] of Object.entries(chatsDoc?.chats ?? {})) {
+    if (typeof convId !== "number") continue;
+    const chatKey = baseChatKeyOf(mappingKey);
+    if (mappingKey.startsWith("worker:") || isPrivateChatKey(chatKey)) {
+      excludedConvIds.add(convId);
+      continue;
+    }
+    convMeta.set(convId, {
+      memoryKey: memoryKeyOf(mappingKey),
+      chatKey,
+    });
+  }
+
   for (const entry of entries) {
+    if (excludedConvIds.has(entry.conversationId)) continue;
     const isAmbient = entry.kind === MEMORY_ENGAGE_KIND;
     if (isAmbient) ambientRounds += 1;
     else answerRounds += 1;
@@ -344,11 +355,9 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
     for (const rawLine of bodyLines) {
       const line = rawLine.trim();
       if (!line) continue;
-      if (peopleHeader && line === peopleHeader) { activeSec = "people"; continue; }
       if (loreHeader && line === loreHeader) { activeSec = "lore"; continue; }
       if (cardsHeader && line === cardsHeader) { activeSec = "cards"; continue; }
-      if (mentionedHeader && line === mentionedHeader) { activeSec = "mentionedPeople"; continue; }
-      if (!line.startsWith("- ")) continue;
+      if (!line.startsWith("- ")) { activeSec = undefined; continue; }
 
       totalInjectedLines += 1;
       currentLines.add(line);
@@ -378,12 +387,10 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
   let totalPeople = 0;
   let totalLore = 0;
   let totalCards = 0;
-  let totalFeedback = 0;
   for (const doc of allDocs) {
     totalPeople += Object.keys(doc.people ?? {}).length;
     totalLore += (doc.lore ?? []).length;
     totalCards += (doc.cards ?? []).length;
-    totalFeedback += (doc.feedback ?? []).filter((f) => f.invalidAt === undefined).length;
     for (const item of doc.lore ?? []) {
       const t = buildLoreEmbedText(item);
       if (t) loreContentKeys.add(memoryContentKey("lore", t));
@@ -404,16 +411,7 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
     if (vecFile.validItems.has(key)) cardCovered += 1;
   }
 
-  // 3. 离线单锚点规则 + 冷却近似回放（零网络请求）
-  const convMeta = new Map<number, { memoryKey: string; chatKey: string }>();
-  for (const [mappingKey, convId] of Object.entries(chatsDoc?.chats ?? {})) {
-    if (mappingKey.startsWith("worker:") || typeof convId !== "number") continue;
-    convMeta.set(convId, {
-      memoryKey: memoryKeyOf(mappingKey),
-      chatKey: baseChatKeyOf(mappingKey),
-    });
-  }
-
+  // 3. 离线单锚点规则 + 冷却近似回放（零网络请求，复用上方已排除 worker/私聊的 convMeta）
   const cooldownByConv = new Map<number, MemoryRecallCooldown>();
   let replayRounds = 0;
   let withoutRounds = 0;
@@ -490,7 +488,6 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
       people: totalPeople,
       lore: totalLore,
       cards: totalCards,
-      feedback: totalFeedback,
       vectors: {
         fileExists: vecFile.fileExists,
         ...(vecFile.modelId ? { modelId: vecFile.modelId } : {}),
@@ -530,7 +527,7 @@ export function formatMemoryReport(report: MemoryReport): string {
     `- 命中 ${MEMORY_RECALL_PREFIX}：${observed.recalledRounds} 轮（${pct(observed.recalledRounds, observed.totalRounds)}）`,
     `- 注入字数：均值 ${observed.avgChars} 字 / 最大 ${observed.maxChars} 字 / 近预算上限 ${observed.nearCapRounds} 轮`,
     `- 相邻轮次重复行：${observed.adjacentDuplicateLines} / ${observed.totalInjectedLines}（${pct(observed.adjacentDuplicateLines, observed.totalInjectedLines)}）`,
-    `- 子块命中：在场人物 ${observed.sections.people.rounds} 轮(${observed.sections.people.lines}行) | 说法 ${observed.sections.lore.rounds} 轮(${observed.sections.lore.lines}行) | 卡片 ${observed.sections.cards.rounds} 轮(${observed.sections.cards.lines}行) | 提及人物 ${observed.sections.mentionedPeople.rounds} 轮(${observed.sections.mentionedPeople.lines}行)`,
+    `- 子块命中：说法 ${observed.sections.lore.rounds} 轮(${observed.sections.lore.lines}行) | 卡片 ${observed.sections.cards.rounds} 轮(${observed.sections.cards.lines}行)`,
   ];
   if (observed.topInjectedLines.length > 0) {
     lines.push("- 高频注入条目（Top 10）：");
@@ -543,7 +540,7 @@ export function formatMemoryReport(report: MemoryReport): string {
     "",
     "## 2. 记忆库与向量缓存健康度",
     `- 文档分布：公共人格 ${library.publicPersonas} 份 / 私有会话 ${library.privateDocs} 份`,
-    `- 条目总量：人物 ${library.people} / 说法 ${library.lore} / 卡片 ${library.cards} / 有效评价 ${library.feedback}`,
+    `- 条目总量：人物 ${library.people} / 说法 ${library.lore} / 卡片 ${library.cards}`,
     `- 向量缓存：${library.vectors.fileExists ? `已加载（model=${library.vectors.modelId ?? "未知"}，共 ${library.vectors.totalCachedItems} 键）` : "未生成"}`,
     `  - lore 覆盖：${library.vectors.loreCovered}/${library.vectors.loreTotal}（${pct(library.vectors.loreCovered, library.vectors.loreTotal)}）`,
     `  - card 覆盖：${library.vectors.cardCovered}/${library.vectors.cardTotal}（${pct(library.vectors.cardCovered, library.vectors.cardTotal)}）`,

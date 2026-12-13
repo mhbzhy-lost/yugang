@@ -14,12 +14,12 @@ import {
   findPendingSelection,
   formatAgeShort,
   hasFact,
+  isPatchEmpty,
   MemoryApprovalAbort,
   pendingItemHasReplacement,
   pendingItems,
   rejectPending,
   signalsSuffix,
-  summarizeFeedback,
   summarizePatch,
   summarizePendingItem,
   MEMORY_PENDING_CAP,
@@ -52,7 +52,9 @@ export function installMemoryAdmin(state: FishBase & { harness: Harness }): Memo
     const views: { persona: string; entries: PendingMemoryEntry[] }[] = [];
     for (const persona of personaKeys) {
       const snapshot = await harness.snapshot(MemoryPendingDoc, persona, ctx);
-      const entries = [...(snapshot?.entries ?? [])].sort((a, b) => a.at - b.at);
+      const entries = [...(snapshot?.entries ?? [])]
+        .filter((entry) => !isPatchEmpty(effectivePendingPatch(entry)))
+        .sort((a, b) => a.at - b.at);
       if (entries.length > 0) views.push({ persona, entries });
     }
     return views;
@@ -272,13 +274,8 @@ export function installMemoryAdmin(state: FishBase & { harness: Harness }): Memo
           persona,
           origin: entry.originChatKey || "-",
           age: formatAgeShort(now() - entry.at),
-          // 评价类待审（/评）展示关联摘要：哪条（targetSummary）+ 哪天；哪群在 origin 列里；
-          // 引用链查不到的评价保留「被引消息不可回溯」标注（终验 #6，文案 key 化）；
           // 普通抽取条目附 signal 标签（T11：已知人物/事实冲突，机械重算的计数）
-          digest: (entry.feedback
-            ? summarizeFeedback(entry.feedback)
-              + (entry.feedback.quotedFromMissing === true ? messages["memory_feedback_missing_quote"] ?? "" : "")
-            : summarizePatch(effective)) + signalsSuffix(entry.signals),
+          digest: summarizePatch(effective) + signalsSuffix(entry.signals),
           count: String(pendingItems(entry).length),
         }),
       );

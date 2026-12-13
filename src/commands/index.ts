@@ -3,13 +3,12 @@
  *
  * 拦截顺序本身就是权限闸（Review Focus #3），不得调换：
  *   ① 非 `/` 且非 /meta → 放行给闸前链路；
- *   ② 非主人 /评 → 群内回 eval_rejected（强引用）、私聊静默 null（gate 对陌生人私聊零回应）；
- *   ③ /draw → 主人或 DRAW_GROUPS 白名单群放行（命中即剔除 recent，防敏感描述泄入云端）；非白名单非主人 null；
- *   ④ 非主人其余一律静默 null（不剔除 recent）；
- *   ⑤ 先取回执落点会话（切换人格前定落点）；
- *   ⑥ 主人 /draw-direct；⑦ 主人 /meta；
- *   ⑧ 主人 /评、/记忆、管理命令与未知 `/xxx`。
- * 全部回执经 fish.enqueue 入 outbox（唯一出口），幂等键前缀：eval-rej / cmd-draw（-work / -stage）/
+ *   ② /draw → 主人或 DRAW_GROUPS 白名单群放行（命中即剔除 recent，防敏感描述泄入云端）；非白名单非主人 null；
+ *   ③ 非主人其余一律静默 null（不剔除 recent）；
+ *   ④ 先取回执落点会话（切换人格前定落点）；
+ *   ⑤ 主人 /draw-direct；⑥ 主人 /meta；
+ *   ⑦ 主人 /记忆、管理命令与未知 `/xxx`。
+ * 全部回执经 fish.enqueue 入 outbox（唯一出口），幂等键前缀：cmd-draw（-work / -stage）/
  * cmd-draw-direct（-work / -stage）/ cmd-meta / cmd / opener。宿主 runtime 只做懒取值依赖装配。
  */
 import { join } from "node:path";
@@ -35,7 +34,6 @@ import {
   type LocalDrawCommandResult,
 } from "./draw.ts";
 import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
-import { parseEvalCommand, runEvalCommand, type EvalCommandDeps } from "./eval.ts";
 import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, type AdminCommandDeps } from "./admin.ts";
 import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
@@ -43,7 +41,9 @@ import type { ChannelMessage } from "../channel/types.ts";
 
 export type CommandBypass = ReturnType<typeof splitBypass> | null | undefined;
 
-export interface CommandHandlerDeps extends EvalCommandDeps, MemoryCommandDeps, AdminCommandDeps {
+export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps {
+  /** DATA_HOME：缺省 Danbooru 词表路径（<homeDir>/danbooru.csv）。 */
+  homeDir: string;
   /** 主人账号：身份闸唯一来源（执行期每次比较）。旧形态为 MASTER_QQ 单字符串（视作 QQ 主人）；
    *  多平台传 MasterMap，按消息所在平台取主人号（QQ 主人号在微信会话不算主人）。 */
   master: string | MasterMap;
@@ -169,25 +169,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     const isMaster = isMasterUserOn(deps.master, platformOfChatKey(msg.chatKey), msg.userId);
     const fish = deps.getFish();
 
-    // ② 非主人 /评（master 判定之前，T6 决策 11）：群内回 eval_rejected；私聊非主人静默
-    //   （返回 null 落回闸前链路，gate 对陌生人私聊零回应，不违反私聊硬约束）
-    if (!isMaster && (msg.text === "/评" || msg.text.startsWith("/评 "))) {
-      if (!isGroupChatKey(msg.chatKey)) return null;
-      const conv = await deps.conversationFor(msg.chatKey);
-      const rejected = fish.prompts.messages["eval_rejected"] ?? "";
-      await fish.enqueue(conv.id, {
-        items: [rejected],
-        quote: true,
-        quoteId: msg.messageId,
-        quoteForce: true,
-        at: Date.now(),
-        key: `eval-rej:${msg.messageId ?? Date.now()}`, // 幂等键：崩溃重放不重复发
-      });
-      await deps.drainLoop();
-      return rejected;
-    }
-
-    // ③ /draw 机械命令（主人或 DRAW_GROUPS 白名单群，闸前直通本地无审查 Anima 链路，不进云端主模型）：
+    // ② /draw 机械命令（主人或 DRAW_GROUPS 白名单群，闸前直通本地无审查 Anima 链路，不进云端主模型）：
     //   命中后立即从 recent / recentBySender 剔除原文，防止后续群聊把敏感描述带给云端模型。
     const drawCommand = parseDrawCommand(msg.text);
     if (drawCommand) {
@@ -203,13 +185,13 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       return sendDrawResult(deps, conv, msg, drawResult, "cmd-draw");
     }
 
-    // ④ 非主人其余一律静默（不剔除 recent、不写任何状态）
+    // ③ 非主人其余一律静默（不剔除 recent、不写任何状态）
     if (!isMaster) return null;
 
-    // ⑤ 切换人格前先定回执落点
+    // ④ 切换人格前先定回执落点
     const conv = await deps.conversationFor(msg.chatKey);
 
-    // ⑥ /draw-direct 直通画图（仅主人）：prompt 由主人直给、闸前直通本地 Anima 链路，本地轻量 LLM
+    // ⑤ /draw-direct 直通画图（仅主人）：prompt 由主人直给、闸前直通本地 Anima 链路，本地轻量 LLM
     //   只按前置参数挑 LoRA / 比例 / 底模 / 档位；与 /draw 共用同一单飞锁、热开关、进度回执、
     //   落盘与 outbox 发图。
     const drawDirectCommand = parseDrawDirectCommand(msg.text);
@@ -223,7 +205,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       return sendDrawResult(deps, conv, msg, drawResult, "cmd-draw-direct");
     }
 
-    // ⑦ /meta 机械命令（仅主人，闸前纯本地提取 PNG 正向 prompt，不进云端主模型、零 base64 注入）：
+    // ⑥ /meta 机械命令（仅主人，闸前纯本地提取 PNG 正向 prompt，不进云端主模型、零 base64 注入）：
     //   识别与提取在 src/commands/meta.ts；这里只负责剔除 recent 与经 outbox 发回执。
     if (isMetaCmd) {
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
@@ -245,16 +227,12 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       return items[0] ?? "[meta]";
     }
 
-    // ⑧ 主人 /评（评价包装配见 eval.ts，决策 11b）、/记忆（审批调度见 memory.ts）、
-    //    管理命令与未知 /xxx（admin.ts）：统一经下方通用尾部入 outbox
+    // ⑦ 主人 /记忆（审批调度见 memory.ts）、管理命令与未知 /xxx（admin.ts）：统一经下方通用尾部入 outbox
     let text: string;
     let media: string | undefined;
     let opener: string | undefined;
-    const evalCommand = parseEvalCommand(msg.text);
     const memoryCommand = parseMemoryCommand(msg.text);
-    if (evalCommand) {
-      text = await runEvalCommand(deps, conv, msg, evalCommand);
-    } else if (memoryCommand) {
+    if (memoryCommand) {
       text = await runMemoryCommand(deps, msg, memoryCommand);
     } else {
       const admin = await runAdminCommand(deps, conv, msg);
@@ -286,5 +264,5 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
   };
 }
 
-export { isMetaCommand, parseEvalCommand };
-export type { EvalCommandDeps, MemoryCommandDeps, AdminCommandDeps };
+export { isMetaCommand };
+export type { MemoryCommandDeps, AdminCommandDeps };

@@ -1,11 +1,10 @@
 /**
- * installDrain：outbox 两阶段发送 + fish.sentmap 记账（2026-11-05 从 harness.ts 拆出）。
+ * installDrain：outbox 两阶段发送（2026-11-05 从 harness.ts 拆出）。
  *
  * 发送语义不变：队首卡在 sending 就不动、过期条丢弃、绝不重试/跳过队首。
  */
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import { ChatsDoc, OutboxDoc } from "../store.ts";
-import { SentmapDoc } from "./docs.ts";
 import type { FishBase } from "./base.ts";
 
 export interface DrainParts {
@@ -15,45 +14,6 @@ export interface DrainParts {
 
 export function installDrain(state: FishBase & { harness: Harness }): DrainParts {
   const { harness, options, ctx, now } = state;
-
-  /** sentmap 保留窗口：30 天滚动清理（drain 写入时顺手淘汰过期项）。 */
-  const SENTMAP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-
-  /** 幂等 key → fish.outbound transcript entry id：outbox 记录与 entry 在同一次提交里落库，
-   *  用 key 关联（fish.enqueue 的机械消息没有 entry，返回 undefined）。 */
-  async function outboundEntryIdOf(conversationId: ConversationId, key: string): Promise<number | undefined> {
-    const conversation = await harness.conversation(conversationId, ctx);
-    if (!conversation) return undefined;
-    const view = await conversation.context(ctx);
-    for (let i = view.entries.length - 1; i >= 0; i--) {
-      const entry = view.entries[i];
-      if (entry.kind === "fish.outbound" && (entry.data as { key?: unknown } | undefined)?.key === key) {
-        return entry.id as number;
-      }
-    }
-    return undefined;
-  }
-
-  /** drain 后记 sentmap（决策 11b）：每条实际发出的 QQ 消息 id → outbound entryId，30 天滚动
-   *  清理。失败只打日志不阻塞 drain（定位链路宁可少记，不影响发送语义）。 */
-  async function recordSentmap(conversationId: ConversationId, key: string, sentIds: readonly (number | string)[]): Promise<void> {
-    if (sentIds.length === 0) return;
-    try {
-      const entryId = await outboundEntryIdOf(conversationId, key);
-      if (entryId === undefined) return;
-      const at = now();
-      await harness.commit(async (tx) => {
-        const doc = await tx.doc(SentmapDoc);
-        for (const id of sentIds) doc.map[String(id)] = { conversationId: String(conversationId), entryId, at };
-        const cutoff = at - SENTMAP_TTL_MS;
-        for (const [id, value] of Object.entries(doc.map)) {
-          if (value.at < cutoff) delete doc.map[id];
-        }
-      }, ctx);
-    } catch (error) {
-      console.error("[鱼缸] sentmap 记录失败", error instanceof Error ? error.message : error);
-    }
-  }
 
   /** 队首停在 sending 多久算「发送已中断」：超过 30 秒就丢弃，避免单次协议端超时把整个会话堵住 10 分钟。 */
   const STUCK_SENDING_MS = 30_000;
@@ -106,7 +66,7 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
       }, ctx);
 
       try {
-        const result = await options.emit(conversationId, {
+        await options.emit(conversationId, {
           items: head.items,
           ...(head.media === undefined ? {} : { media: head.media }),
           // voice 也要透传：和 quoteId 一样，漏一个字段就等于整条消息丢一半
@@ -121,8 +81,6 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
           at: head.at,
           key: head.key,
         });
-        // 发送链记账（T6，/评 定位）：每条实际发出的 QQ 消息写 fish.sentmap
-        await recordSentmap(conversationId, head.key, Array.isArray(result) ? result : []);
       } catch (error) {
         // 确定尚未送出（如 OneBot 未连接）：直接丢弃队首，避免重连后卡死 sending 600s
         if ((error as { notSent?: unknown } | null | undefined)?.notSent === true) {
@@ -137,13 +95,6 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
           );
           continue;
         }
-        // 部分发送失败只记成功条目：emit 可能把已发出的 id 挂在错误的 sentIds 上
-        //（onebot.SendFailure 约定），成功记完再沿用既有语义（保留 sending 不重试）。
-        const partial = (error as { sentIds?: unknown }).sentIds;
-        const extra = Array.isArray(partial)
-          ? partial.filter((id): id is number | string => typeof id === "number" || typeof id === "string")
-          : [];
-        if (extra.length > 0) await recordSentmap(conversationId, head.key, extra);
         // 发送异常 = 不确定状态（sendGroup 可能已发出第一条文本和第一条 @）：保留 sending
         // 供诊断，绝不翻回 queued 重试——重试会把可能已送达的内容再发一遍。停止本会话的
         // 后续 drain（不能跳过队首发后面的记录），其余会话不受影响。

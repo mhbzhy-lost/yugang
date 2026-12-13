@@ -20,7 +20,7 @@ import {
 import { applyPatch } from "../src/memory/patch.ts";
 import { isPatchEmpty, missingExpireTargets } from "../src/memory/pending.ts";
 import { reconcileCandidates } from "../src/memory/extract.ts";
-import { renderMemorySection } from "../src/memory/render.ts";
+import { renderStableMemorySection } from "../src/memory/render.ts";
 
 let failures = 0;
 const results: string[] = [];
@@ -97,7 +97,7 @@ const exp = (factId: string, quote: string, extra: Record<string, unknown> = {})
   const before = stateOf([person("qq:1001", [{ id: FACT_A, text: "在玩机械动力" }])]);
   const after = applyPatch(before, { expire: [{ subject: "qq:1001", id: FACT_A, quote: "早不玩了" }] }, 999);
   const fact = after.people["qq:1001"]?.facts[0];
-  const rendered = renderMemorySection(after, undefined, {});
+  const rendered = renderStableMemorySection(after, {});
   check(
     "F1",
     fact?.invalidAt === 999 && fact?.expiredReason === "早不玩了" && fact?.supersededBy === undefined && !(rendered ?? "").includes("机械动力"),
@@ -243,13 +243,11 @@ const exp = (factId: string, quote: string, extra: Record<string, unknown> = {})
   ]);
   const applied = applyPatch(base, { people: [{ subject: "qq:1001", facts: [{ text: "新事实", source: "stated" }] }] }, 100);
   const facts = applied.people["qq:1001"]?.facts ?? [];
-  const feedbackOnly = applyPatch(base, { feedback: [] }, 100);
   check(
     "F8",
     facts.length <= MEMORY_CAPS.factsPerPerson &&
       facts.some((fact) => fact.text === "新事实") &&
       !facts.some((fact) => fact.id === FACT_A) &&
-      Object.keys(feedbackOnly.people).length === Object.keys(base.people).length &&
       // EXPIRE 不新增 fact：apply 前后总数不增
       (applyPatch(stateOf([person("qq:1001", [{ id: FACT_A, text: "x" }])]), { expire: [{ subject: "qq:1001", id: FACT_A, quote: "q" }] }, 1).people["qq:1001"]?.facts.length ?? 0) === 1,
     `facts=${facts.length} expiredEvicted=${!facts.some((fact) => fact.id === FACT_A)}`,

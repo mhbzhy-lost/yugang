@@ -14,6 +14,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { openFish, type Fish } from "../src/harness.ts";
 import {
   aggregatePendingItems,
+  applyPatch,
   approvePending,
   effectivePendingPatch,
   findPendingSelection,
@@ -30,7 +31,6 @@ import {
   renderMemory,
   renderStableMemorySection,
   splitPendingPatch,
-  type FeedbackMeta,
   type MemoryApprovalPreparation,
   type MemoryPatch,
   type MemoryState,
@@ -100,10 +100,9 @@ test("拆分聚合保留重复 subject、稳定子项 id 与完整资料", () =>
     ],
     lore: [{ keys: ["梗"], text: "说法原文", kind: "word" }],
     cards: [{ text: "卡片原文", importance: 2, keys: ["卡"], subjects: ["qq:1"] }],
-    feedback: [{ text: "主人原话", meta: { direction: "好", targetSummary: "目标", statsLine: "统计", day: "2026-11-08" } }],
   };
   const items = splitPendingPatch("p-split", patch);
-  assert.deepEqual(items.map((item) => item.id), ["p-split#01", "p-split#02", "p-split#03", "p-split#04", "p-split#05", "p-split#06", "p-split#07"]);
+  assert.deepEqual(items.map((item) => item.id), ["p-split#01", "p-split#02", "p-split#03", "p-split#04", "p-split#05", "p-split#06"]);
   assert.equal(items[0]?.patch.people?.[0]?.style, "简短");
   assert.equal(items[0]?.patch.people?.[0]?.catchphrases?.[0], "嗯");
   assert.equal(items[1]?.patch.people?.[0]?.facts?.[0]?.text, "事实甲");
@@ -182,37 +181,16 @@ test("连续私有子项批准、SQLite 重开与父批剩余保持稳定", asyn
   }
 });
 
-test("旧父条目与旧 feedback 子项兼容，群内指令无副作用", async () => {
+test("旧父条目兼容且群内指令无副作用", async () => {
   const fish = await boot(join(mkdtempSync(join(tmpdir(), "yg-mp-db-")), "fish.db"));
   try {
     await seed(fish, { id: "p-old", patch: { lore: [{ keys: ["旧"], text: "旧说法", kind: "word" }] }, originChatKey: origin, at: 1 });
-    const feedback: FeedbackMeta = {
-      kind: "feedback",
-      direction: "好",
-      targetSummary: "被评内容",
-      statsLine: "统计行",
-      day: "2026-11-08",
-      contextRefs: [],
-      chatKey: origin,
-      persona,
-      masterText: "主人评价原文",
-    };
-    await seed(fish, { id: "p-feedback", patch: {}, feedback, originChatKey: origin, at: 2 });
+    const groupReply = await fish.memoryCommandReply("qq:group:42", { kind: "approve", id: "p-old", track: "私有" });
+    assert.match(groupReply, /私聊/);
+    assert.equal((await fish.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(persona, origin), ctx))?.lore.length ?? 0, 0);
+
     assert.equal((await fish.approveMemory("p-old", "私有")).status, "ok");
     assert.equal((await fish.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(persona, origin), ctx))?.lore[0]?.text, "旧说法");
-
-    const groupReply = await fish.memoryCommandReply("qq:group:42", { kind: "approve", id: "p-feedback#01", track: "私有" });
-    assert.match(groupReply, /私聊/);
-    assert.equal((await fish.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(persona, origin), ctx))?.feedback, undefined);
-    const detail = await fish.memoryCommandReply("qq:private:master", { kind: "view", id: "p-feedback" });
-    assert.match(detail, /p-feedback#01/);
-    assert.match(detail, /主人评价原文/);
-    const approved = await fish.memoryCommandReply("qq:private:master", { kind: "approve", id: "p-feedback#01", track: "私有" });
-    assert.match(approved, /剩余 0 项/);
-    const priv = await fish.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(persona, origin), ctx);
-    assert.equal(priv?.feedback?.length, 1);
-    assert.equal(priv?.feedback?.[0]?.text, "主人评价原文");
-    assert.equal(priv?.feedback?.[0]?.fromChat, origin);
     assert.equal((await fish.harness.snapshot(MemoryPendingDoc, persona, ctx))?.entries.length, 0);
   } finally {
     await fish.close();
@@ -395,11 +373,10 @@ test("父公共化等待期间子项私有批准会 conflict，不复活也不�
   }
 });
 
-test("纯资料、feedback 与纯失效公共化不调用模型，无准备不能绕过公共化", async () => {
+test("纯资料与纯失效公共化不调用模型，无准备不能绕过公共化", async () => {
   let calls = 0;
   for (const patch of [
     { people: [{ subject: "qq:1", names: ["甲"] }] },
-    { feedback: [{ text: "主人原话", meta: { direction: "好" as const, targetSummary: "目标", statsLine: "统计", day: "2026-11-08" } }] },
     { expire: [{ subject: "qq:1", id: "f-old", quote: "本人说变了" }] },
   ]) {
     const result = await publicizePatch(patch, { template: "{{patch}}", complete: async () => { calls++; throw new Error("不应调用"); } });
@@ -530,18 +507,6 @@ test("mergeMemoryStates 深拷贝内部数组与 meta 不共享引用", () => {
     },
     lore: [{ id: "l-1", keys: ["热梗"], text: "原解释", kind: "word", at: 1, hits: 1 }],
     cards: [{ id: "c-1", at: 1, text: "原卡片", importance: 3, keys: ["卡"], subjects: ["qq:1"] }],
-    feedback: [
-      {
-        id: "f-fb-1",
-        subject: "master",
-        text: "好评",
-        at: 1,
-        source: "stated",
-        hits: 1,
-        kind: "feedback",
-        meta: { direction: "好", targetSummary: "目标", statsLine: "统计", day: "2026-11-28" },
-      },
-    ],
   };
   const priv: MemoryState = {
     version: 1,
@@ -556,13 +521,27 @@ test("mergeMemoryStates 深拷贝内部数组与 meta 不共享引用", () => {
   merged.cards[0]!.keys.push("篡改");
   merged.cards[0]!.subjects.push("qq:999");
   merged.cards[1]!.keys.push("篡改");
-  merged.feedback![0]!.meta!.targetSummary = "篡改";
 
   assert.deepEqual(priv.lore[0]?.keys, ["热梗"]);
   assert.deepEqual(pub.cards[0]?.keys, ["卡"]);
   assert.deepEqual(pub.cards[0]?.subjects, ["qq:1"]);
   assert.deepEqual(priv.cards[0]?.keys, ["私"]);
-  assert.equal(pub.feedback![0]?.meta?.targetSummary, "目标");
+});
+
+test("旧库残留 feedback 字段经 applyPatch 与 mergeMemoryStates 不抛错且不透传", () => {
+  const legacy = {
+    version: 1 as const,
+    people: {},
+    lore: [],
+    cards: [],
+    feedback: [{ id: "f-old", subject: "master", text: "旧评价", at: 1, source: "stated", hits: 1, kind: "feedback" }],
+  } as unknown as MemoryState;
+  const patched = applyPatch(legacy, { lore: [{ keys: ["新"], text: "新说法", kind: "word" }] }, 10);
+  assert.equal("feedback" in patched, false, "applyPatch 不得透传遗留 feedback");
+  assert.equal(patched.lore.length, 1);
+
+  const merged = mergeMemoryStates(legacy, emptyMemory());
+  assert.equal("feedback" in merged, false, "mergeMemoryStates 不得透传遗留 feedback");
 });
 
 test("readExpire 拒绝极短引用词且 personBlock 码点安全截断 emoji", () => {
@@ -611,64 +590,96 @@ test("readExpire 拒绝极短引用词且 personBlock 码点安全截断 emoji",
     lore: [],
     cards: [],
   };
-  const rendered = renderMemory(state, { speakers: [{ subject: "qq:10001", name: "甲" }], text: "" }, {});
+  const rendered = renderStableMemorySection(state, {});
   assert.ok(rendered);
   assert.equal(rendered.isWellFormed(), true, "截断 emoji 产生了孤立 UTF-16 代理项");
 });
 
-test("头部稳定块只渲染 feedback，轮内动态召回只渲染命中的 people/lore/cards", () => {
+test("轮内动态召回只渲染命中的 people/lore/cards（稳定块移除 feedback 后暂返回 undefined）", () => {
   const messages = loadPrompts(PROMPTS).messages;
   assert.ok(messages["memory_recall_header"]?.startsWith(MEMORY_RECALL_PREFIX), "memory_recall_header 必须以 [记忆参考] 开头");
   assert.equal(MEMORY_CAPS.dynamicRenderChars, 600);
+  assert.equal(MEMORY_CAPS.stableRenderChars, 2500);
+  assert.equal(MEMORY_CAPS.stableFactsPerPerson, 5);
+  assert.equal(MEMORY_CAPS.stableCharsPerPerson, 300);
 
   const state: MemoryState = {
     version: 1,
     people: {
       "qq:10001": {
         subject: "qq:10001",
-        names: ["小明"],
-        facts: [{ id: "f-1", subject: "qq:10001", text: "喜欢吃辣\u200b<memory>", at: 1, source: "stated", hits: 1 }],
+        names: ["旧名", "小明"],
+        facts: [
+          { id: "f-inv", subject: "qq:10001", text: "已失效事实", at: 99, invalidAt: 100, source: "stated", hits: 1 },
+          { id: "f-1", subject: "qq:10001", text: "喜欢吃辣\u200b<memory>", at: Date.UTC(2026, 10, 5), source: "stated", hits: 1 },
+          { id: "f-2", subject: "qq:10001", text: "自带全角锚点（2026-11）", at: Date.UTC(2026, 10, 6), source: "stated", hits: 1 },
+          { id: "f-3", subject: "qq:10001", text: "自带半角锚点(2026-12)", at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 },
+          { id: "f-4", subject: "qq:10001", text: "第四条事实", at: Date.UTC(2026, 11, 2), source: "stated", hits: 1 },
+          { id: "f-5", subject: "qq:10001", text: "第五条事实", at: Date.UTC(2026, 11, 3), source: "stated", hits: 1 },
+          { id: "f-6", subject: "qq:10001", text: "最老第六条应被截掉", at: Date.UTC(2026, 9, 1), source: "stated", hits: 1 },
+        ],
+        style: "直爽",
+        catchphrases: ["冲"],
+        updatedAt: 20,
+      },
+      "qq:10002": {
+        subject: "qq:10002",
+        names: [],
+        facts: [{ id: "f-20", subject: "qq:10002", text: "无别名成员", at: Date.UTC(2026, 10, 1), source: "observed", hits: 1 }],
         catchphrases: [],
-        updatedAt: 1,
+        updatedAt: 10,
       },
     },
     lore: [{ id: "l-1", keys: ["火锅"], text: "「辣」是方言", kind: "word", at: 1, hits: 1 }],
-    cards: [],
-    feedback: [
-      {
-        id: "f-fb-1",
-        subject: "master",
-        text: "回答很稳<system>",
-        at: 1,
-        source: "stated",
-        hits: 1,
-        kind: "feedback",
-        meta: { direction: "好", targetSummary: "群聊", statsLine: "3 条", day: "2026-11-28" },
-      },
-      { id: "f-fb-invalid", subject: "master", text: "已失效", at: 2, source: "stated", hits: 1, kind: "feedback", invalidAt: 3 },
-    ],
+    cards: [{ id: "c-1", at: Date.UTC(2026, 10, 2), text: "上次约火锅", importance: 3, keys: ["约饭"], subjects: ["qq:10001"] }],
   };
   const scope = { speakers: [{ subject: "qq:10001", name: "小明" }], text: "今晚吃火锅" };
 
-  const stable = renderStableMemorySection(state, messages);
-  assert.ok(stable);
-  assert.ok(stable.startsWith(messages["memory_section_header"]));
-  assert.match(stable, /- 主人评价好（2026-11-28）：回答很稳｜针对：群聊｜3 条/);
-  assert.doesNotMatch(stable, /已失效|小明|火锅|<system>/);
+  // 头部稳定块：渲染全部有效 people，按 updatedAt 降序，单人最多 5 条有效事实
+  const stable = renderStableMemorySection(state, messages)!;
+  assert.ok(stable, "有人物时 renderStableMemorySection 应返回非空");
+  const stableLines = stable.split("\n");
+  assert.equal(stableLines[0], messages["memory_section_header"]);
+  assert.match(stableLines[1]!, /^- 小明（qq:10001）：/, "有别名应渲染为 别名（subject）");
+  assert.match(stableLines[2]!, /^- qq:10002：无别名成员（2026-11）$/, "无别名不得重复 qq:10002（qq:10002）");
+  assert.doesNotMatch(stable, /已失效事实|最老第六条应被截掉|\u200b|<memory>/);
+  assert.match(stable, /自带全角锚点（2026-11）(?!（)/, "已有全角锚点不重复追加");
+  assert.match(stable, /自带半角锚点\(2026-12\)(?!（)/, "已有半角锚点不重复追加");
+  assert.match(stable, /风格：直爽/);
+  assert.match(stable, /口头禅：冲/);
   assert.equal(renderStableMemorySection(emptyMemory(), messages), undefined);
 
+  // 头部超 2500 字时按完整行从尾裁剪，不出现半行截断或孤立标题
+  const bigPeople: MemoryState["people"] = {};
+  for (let i = 0; i < 30; i++) {
+    const subject = `qq:${20000 + i}`;
+    bigPeople[subject] = {
+      subject,
+      names: [`成员${i}`],
+      facts: [{ id: `fb-${i}`, subject, text: `${"测".repeat(120)}`, at: Date.UTC(2026, 10, 1), source: "stated", hits: 1 }],
+      catchphrases: [],
+      updatedAt: 100 - i,
+    };
+  }
+  const trimmedStable = renderStableMemorySection({ version: 1, people: bigPeople, lore: [], cards: [] }, messages)!;
+  assert.ok(trimmedStable.length <= MEMORY_CAPS.stableRenderChars, `头部渲染 ${trimmedStable.length} 超 2500`);
+  for (const line of trimmedStable.split("\n").slice(1)) {
+    assert.match(line, /^- 成员\d+（qq:\d+）：.+（2026-11）$/, "每行必须完整，不得半行截断");
+  }
+
+  // 动态召回：仅含 lore + cards，不输出人物画像块（cards 仍可通过 subjects 命中在场发言人）
   const hint = renderDynamicMemoryHint(state, scope, messages)!;
   const lines = hint.split("\n");
   assert.equal(lines[0], messages["memory_recall_header"]);
-  assert.match(hint, /关于在场的人\n- 小明：喜欢吃辣（\d{4}-\d{2}）/);
   assert.match(hint, /群里的说法\n- 火锅/);
-  assert.doesNotMatch(hint, /主人评价|\u200b|<memory>|<system>/);
+  assert.match(hint, /你还记得\n- （2026-11）上次约火锅/);
+  assert.doesNotMatch(hint, /关于在场的人|提到的其他人|喜欢吃辣|\u200b|<memory>|<system>/);
   assert.ok(hint.length <= MEMORY_CAPS.dynamicRenderChars + messages["memory_recall_header"].length);
 
   assert.equal(renderDynamicMemoryHint(state, undefined, messages), undefined);
   assert.equal(renderDynamicMemoryHint(state, { speakers: [], text: "无关" }, messages), undefined);
 
-  // 在场人物优先于 lore/cards：正文超 dynamicRenderChars 时按完整行从后往前裁，先保住画像
+  // 正文超 dynamicRenderChars 时按完整行从后往前裁，裁完不留孤立小标题
   const manyCards = Array.from({ length: 20 }, (_, i) => ({
     id: `c-${i}`,
     at: 1,
@@ -680,13 +691,13 @@ test("头部稳定块只渲染 feedback，轮内动态召回只渲染命中的 p
   const crowded = renderDynamicMemoryHint({ ...state, cards: manyCards }, scope, messages)!;
   const body = crowded.slice(messages["memory_recall_header"].length).replace(/^\n/, "");
   assert.ok(body.length <= MEMORY_CAPS.dynamicRenderChars, `正文 ${body.length} 超 600`);
-  assert.match(body, /- 小明：喜欢吃辣/);
+  assert.match(body, /- 火锅/);
   assert.doesNotMatch(body, /你还记得\s*$/, "裁完只剩孤立小标题");
 
-  // 向后兼容：renderMemorySection 仍是 header + 稳定块 + 动态块
+  // 向后兼容：renderMemory 仅渲染动态块（lore + cards）
   const full = renderMemory(state, scope, messages)!;
-  assert.match(full, /- 主人评价好/);
-  assert.match(full, /- 小明：喜欢吃辣/);
+  assert.doesNotMatch(full, /喜欢吃辣/);
+  assert.match(full, /- 火锅/);
 });
 
 test("extractMemories 调用 streamSimple 传入超时 signal 且不覆写 timeoutMs", async () => {
@@ -714,4 +725,73 @@ test("extractMemories 调用 streamSimple 传入超时 signal 且不覆写 timeo
   assert.equal(outcome.status, "empty");
   assert.ok(capturedOpts?.signal instanceof AbortSignal, "extractMemories 应传入超时 AbortSignal");
   assert.equal(capturedOpts?.timeoutMs, undefined, "extractMemories 不应覆写 timeoutMs");
+});
+
+test("旧库残留 /评 feedback 待审（T7 与 T6）被过滤为空且 approvePending 返回 missing 不写库", () => {
+  const legacyT7 = {
+    id: "p-old-t7",
+    patch: { feedback: [{ text: "以前的主人评价", kind: "praise", at: 1 }] } as unknown as MemoryPatch,
+    items: [
+      {
+        id: "p-old-t7#01",
+        order: 0,
+        patch: { feedback: [{ text: "以前的主人评价", kind: "praise", at: 1 }] } as unknown as MemoryPatch,
+      },
+    ],
+    originChatKey: "qq:group:1",
+    at: 100,
+  };
+  const legacyT6 = {
+    id: "p-old-t6",
+    patch: {} as MemoryPatch,
+    originChatKey: "qq:group:1",
+    at: 200,
+  };
+  assert.deepEqual(pendingItems(legacyT7), [], "T7 纯旧 feedback 子项应被过滤为空");
+  assert.deepEqual(pendingItems(legacyT6), [], "T6 空 patch 子项应为空");
+
+  const pending = { version: 1 as const, entries: [legacyT7, legacyT6] };
+  const target = emptyMemory();
+  assert.equal(approvePending(pending, "p-old-t7", target, 300).status, "missing");
+  assert.equal(approvePending(pending, "p-old-t7#01", target, 300).status, "missing");
+  assert.equal(approvePending(pending, "p-old-t6", target, 300).status, "missing");
+  assert.deepEqual(target, emptyMemory(), "空残留待审不得改写目标 MemoryState");
+});
+
+test("renderStableMemorySection 单人超 300 字时优先整条弹出最旧事实、保留完整锚点，且单条超长 emoji 按码点安全截断", () => {
+  const state = emptyMemory();
+  state.people["qq:10001"] = {
+    subject: "qq:10001",
+    names: ["超长测试群友名"],
+    facts: [
+      { id: "f1", subject: "qq:10001", text: "最新第一条非常详细的群友画像事实描述内容用于测试预算控制一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", at: Date.UTC(2026, 11, 5), source: "stated", hits: 1 },
+      { id: "f2", subject: "qq:10001", text: "第二条非常详细的群友画像事实描述内容用于测试预算控制一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", at: Date.UTC(2026, 11, 4), source: "stated", hits: 1 },
+      { id: "f3", subject: "qq:10001", text: "第三条非常详细的群友画像事实描述内容用于测试预算控制一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", at: Date.UTC(2026, 11, 3), source: "stated", hits: 1 },
+      { id: "f4", subject: "qq:10001", text: "第四条非常详细的群友画像事实描述内容用于测试预算控制一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", at: Date.UTC(2026, 11, 2), source: "stated", hits: 1 },
+      { id: "f5", subject: "qq:10001", text: "最旧第五条应该被整条丢弃的事实内容", at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 },
+    ],
+    style: "幽默",
+    catchphrases: ["哈哈"],
+    updatedAt: 500,
+  };
+  const rendered = renderStableMemorySection(state, { memory_section_header: "群友画像" })!;
+  const personLine = rendered.split("\n")[1]!;
+  assert.ok(personLine.length <= MEMORY_CAPS.stableCharsPerPerson, `单人行长度 ${personLine.length} 超过 300`);
+  assert.ok(personLine.includes("最新第一条"), "应保留最新事实");
+  assert.ok(!personLine.includes("最旧第五条"), "应优先整条弹出最旧事实");
+  assert.ok(personLine.endsWith("（2026-12）"), `应保留完整月份锚点，不应半截括号：${personLine}`);
+  assert.equal((personLine.match(/（/g) ?? []).length, (personLine.match(/）/g) ?? []).length, "不得出现未闭合括号");
+
+  // 单条超 300 字 emoji 仍安全按码点截断，不产生孤立代理项
+  const emojiState = emptyMemory();
+  emojiState.people["qq:10002"] = {
+    subject: "qq:10002",
+    names: ["表情"],
+    facts: [{ id: "fe", subject: "qq:10002", text: "😀".repeat(200), at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 }],
+    catchphrases: [],
+    updatedAt: 100,
+  };
+  const emojiLine = renderStableMemorySection(emojiState, { memory_section_header: "群友画像" })!.split("\n")[1]!;
+  assert.ok(emojiLine.length <= MEMORY_CAPS.stableCharsPerPerson);
+  assert.equal(emojiLine.isWellFormed(), true, "emoji 截断不得产生孤立代理项");
 });

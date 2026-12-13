@@ -75,14 +75,11 @@ async function seedTestDb(dir: string, nowMs: number) {
   }
 
   const recallHeader = prompts.messages["memory_recall_header"]!;
-  const peopleHeader = prompts.messages["memory_people_header"]!;
   const loreHeader = prompts.messages["memory_lore_header"]!;
   const cardsHeader = prompts.messages["memory_cards_header"]!;
 
   const hintBlock = [
     recallHeader,
-    peopleHeader,
-    "- 小明：无辣不欢（2026-12）",
     loreHeader,
     "- 火锅：群里固定约饭项目",
     cardsHeader,
@@ -172,11 +169,10 @@ test("buildMemoryReport 严格只读、精准解析线上观测/库健康度与�
     assert.equal(report.observed.answerRounds, 3);
     assert.equal(report.observed.ambientRounds, 1);
     assert.equal(report.observed.recalledRounds, 3);
-    assert.equal(report.observed.sections.people.rounds, 2);
     assert.equal(report.observed.sections.lore.rounds, 3);
     assert.equal(report.observed.sections.cards.rounds, 2);
     assert.equal(report.observed.nearCapRounds, 1, "第 3 轮 550+ 字应计为近预算上限");
-    assert.equal(report.observed.adjacentDuplicateLines, 3, "第 2 轮与第 1 轮连续重复 3 条记忆行");
+    assert.equal(report.observed.adjacentDuplicateLines, 2, "第 2 轮与第 1 轮连续重复 2 条记忆行");
     assert.ok(report.observed.topInjectedLines.length > 0);
     assert.equal(report.observed.topInjectedLines[0]?.count, 2);
 
@@ -288,6 +284,57 @@ test("向量覆盖率拒绝维度不匹配、非有限数或非法 version 的�
     const r2 = await buildMemoryReport({ fishDbPath: dbPath, vectorsPath, messages, days: 3, now: nowMs });
     assert.equal(r2.library.vectors.loreCovered, 0);
     assert.equal(r2.library.vectors.cardCovered, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildMemoryReport 排除私聊（qq:private:*）与 worker:* 会话，不计入 observed 也不计入 replay", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-mem-report-priv-"));
+  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  try {
+    const { dbPath, vectorsPath, messages } = await seedTestDb(dir, nowMs);
+    const prompts = loadPrompts(PROMPTS);
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    let privConvId: number;
+    const open = await openFish({
+      storage: await openNodeSqliteStorage(dbPath),
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
+      promptRoot: PROMPTS,
+      mediaRoot: join(dir, "media"),
+      workspaceRoot: join(dir, "work"),
+      emit: () => {},
+      react: () => {},
+    });
+    try {
+      const privConv = await open.group("qq:private:2928390812");
+      privConvId = privConv.id;
+    } finally {
+      await open.close();
+    }
+    const db = new DatabaseSync(dbPath);
+    try {
+      const maxRow = db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM entries").get() as { m: number };
+      const nextId = maxRow.m + 1;
+      const data: MemoryInbound = { chatKey: "qq:private:2928390812", userId: "2928390812", nickname: "主人", text: "今晚吃火锅吗" };
+      const record = {
+        kind: MEMORY_INBOUND_KIND,
+        model: [{ role: "user", content: "> 消息起始\n[m:9] 主人: 今晚吃火锅吗\n> 消息结束", timestamp: nowMs - 10_000 }],
+        data,
+      };
+      db.prepare("INSERT INTO entries (id, conversation_id, head, commit_seq, record) VALUES (?, ?, NULL, ?, ?)")
+        .run(nextId, privConvId!, nextId, JSON.stringify(record));
+    } finally {
+      db.close();
+    }
+
+    const report = await buildMemoryReport({ fishDbPath: dbPath, vectorsPath, messages, days: 3, now: nowMs });
+    assert.equal(report.observed.totalRounds, 4, "私聊会话不得计入 observed.totalRounds");
+    assert.equal(report.observed.answerRounds, 3, "私聊会话不得计入 observed.answerRounds");
+    assert.equal(report.replay.totalRounds, 3, "私聊会话不得计入 replay.totalRounds");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

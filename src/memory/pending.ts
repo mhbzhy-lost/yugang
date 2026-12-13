@@ -1,12 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  FEEDBACK_MASTER_TEXT_CHARS,
-  FEEDBACK_TARGET_SUMMARY_CHARS,
-  newPendingId,
   type ExtractSignals,
-  type FeedbackContextItem,
-  type FeedbackFactMeta,
-  type FeedbackMeta,
   type MemoryPatch,
   type MemoryState,
 } from "./model.ts";
@@ -31,10 +25,6 @@ export interface PendingMemoryEntry {
   /** 来源会话的原始 chatKey（批准为「私有」时并入 人格名@该 chatKey 的私有 doc）。 */
   originChatKey: string;
   at: number;
-  /** 评价类待审（/评，T6）：结构化元数据；批准时由审批链（T7）映射进 fact 的 kind/meta。 */
-  feedback?: FeedbackMeta;
-  /** 评价包的前 20 条会话全文：只存待审，批准后不进任何长期 doc（决策 12）。 */
-  feedbackContext?: FeedbackContextItem[];
   /** 抽取信号（T11）：机械重算的候选信号计数，待审列表（/记忆 与 npm run memory --pending）展示用。 */
   signals?: ExtractSignals;
 }
@@ -63,75 +53,6 @@ export class MemoryApprovalAbort extends Error {
   }
 }
 
-/**
- * 装配 /评 的待审条目（好差同构，方向只是字段）：评价内容在 feedback /
- * feedbackContext（/记忆 列表展示用）与 patch 的 feedback 通道（批准 apply 时映射进
- * fact 的 kind/meta，也让待审列表与批准回执的 summarizePatch 能出 meta 摘要）里
- * 各存一份；输入在本函数内机械截断（targetSummary / masterText / quotedFrom）。
- */
-export function buildFeedbackPending(input: {
-  direction: "好" | "差";
-  targetSummary: string;
-  statsLine: string;
-  quotedFrom?: string;
-  /** 引用链缺失的显式标注（终审 #6）：true 时待审 feedback 结构带上 quotedFromMissing，
-   *  /记忆 列表据此展示「被引消息不可回溯」。 */
-  quotedFromMissing?: true;
-  context: FeedbackContextItem[];
-  originChatKey: string;
-  chatKey: string;
-  persona: string;
-  day: string;
-  masterText: string;
-  at: number;
-}): PendingMemoryEntry {
-  const clip = (text: string, max: number): string => text.replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, max);
-  const quoted = input.quotedFrom !== undefined ? clip(input.quotedFrom, 40) : undefined;
-  const id = newPendingId();
-  // patch 的 feedback 通道（T7）：批准 apply 时结构字段进 fact 的 kind/meta；
-  // 20 条上下文只留在 feedbackContext，永不进长期 doc（决策 12）
-  const patch: MemoryPatch = {
-    feedback: [
-      {
-        text: clip(input.masterText, FEEDBACK_MASTER_TEXT_CHARS),
-        meta: {
-          direction: input.direction,
-          targetSummary: clip(input.targetSummary, FEEDBACK_TARGET_SUMMARY_CHARS),
-          statsLine: clip(input.statsLine, 120),
-          day: input.day,
-        },
-      },
-    ],
-  };
-  const items = splitPendingPatch(id, patch);
-  return {
-    id,
-    patch: aggregatePendingItems(items),
-    items,
-    originChatKey: input.originChatKey,
-    at: input.at,
-    feedback: {
-      kind: "feedback",
-      direction: input.direction,
-      targetSummary: clip(input.targetSummary, FEEDBACK_TARGET_SUMMARY_CHARS),
-      statsLine: clip(input.statsLine, 120),
-      ...(quoted && quoted.length > 0 ? { quotedFrom: quoted } : {}),
-      ...(input.quotedFromMissing === true ? { quotedFromMissing: true as const } : {}),
-      contextRefs: input.context.map((item) => item.ref),
-      chatKey: input.chatKey,
-      persona: input.persona,
-      day: input.day,
-      masterText: clip(input.masterText, FEEDBACK_MASTER_TEXT_CHARS),
-    },
-    feedbackContext: input.context,
-  };
-}
-
-/** 评价类待审条目的摘要（/记忆 列表与脚本共用）：哪条（targetSummary）+ 哪天；哪群在列表行模板里。 */
-export function summarizeFeedback(meta: FeedbackMeta): string {
-  return `评价${meta.direction}｜${meta.targetSummary}（${meta.day}）`;
-}
-
 /** 待审列表的 signal 标签（主人回执，非模型文案）：两类机械信号计数；零或缺失时返回空串。 */
 export function signalsSuffix(signals: ExtractSignals | undefined): string {
   if (!signals || (signals.people <= 0 && signals.conflict <= 0)) return "";
@@ -150,15 +71,10 @@ export function emptyPendingMemory(): PendingMemoryState {
   return { version: 1, entries: [] };
 }
 
-/**
- * 旧 T6 条目的 entry.feedback 只在这里映射一次；含 items 的新条目以 items 为事实源。
- * 所有展示、公共化与批准都从这里取 patch，避免两条入口对旧格式各写一套兼容逻辑。
- */
+/** 含 items 的条目以 items 为事实源，旧无 items 条目直接返回 entry.patch。 */
 export function effectivePendingPatch(entry: PendingMemoryEntry): MemoryPatch {
   if (entry.items !== undefined) return aggregatePendingItems(entry.items);
-  return entry.feedback !== undefined && (entry.patch.feedback?.length ?? 0) === 0
-    ? { ...entry.patch, feedback: [feedbackItemFromMeta(entry.feedback)] }
-    : entry.patch;
+  return entry.patch;
 }
 
 /** 把一次压缩的 patch 拆成可独立批准的最小项；同 subject 的取代绑定首个新事实。 */
@@ -203,7 +119,6 @@ export function splitPendingPatch(entryId: string, patch: MemoryPatch): PendingM
   for (const item of patch.cards ?? []) add({ cards: [item] });
   for (const note of patch.supersede ?? []) if (!bound.has(note)) add({ supersede: [note] });
   for (const item of patch.expire ?? []) add({ expire: [item] });
-  for (const item of patch.feedback ?? []) add({ feedback: [item] });
   return items;
 }
 
@@ -233,7 +148,6 @@ function clonePatch(patch: MemoryPatch): MemoryPatch {
   }
   if (patch.supersede !== undefined) out.supersede = patch.supersede.map((note) => ({ subject: note.subject, ids: [...note.ids] }));
   if (patch.expire !== undefined) out.expire = patch.expire.map((item) => ({ subject: item.subject, id: item.id, quote: item.quote }));
-  if (patch.feedback !== undefined) out.feedback = patch.feedback.map((item) => ({ text: item.text, meta: { ...item.meta } }));
   return out;
 }
 
@@ -262,15 +176,15 @@ export function aggregatePendingItems(items: PendingMemoryItem[]): MemoryPatch {
     for (const value of item.patch.expire ?? []) {
       (patch.expire ??= []).push({ subject: value.subject, id: value.id, quote: value.quote });
     }
-    for (const value of item.patch.feedback ?? []) {
-      (patch.feedback ??= []).push({ text: value.text, meta: { ...value.meta } });
-    }
   }
   return patch;
 }
 
 export function pendingItems(entry: PendingMemoryEntry): PendingMemoryItem[] {
-  return entry.items ?? splitPendingPatch(entry.id, effectivePendingPatch(entry));
+  if (entry.items !== undefined) {
+    return entry.items.filter((item) => !isPatchEmpty(clonePatch(item.patch)));
+  }
+  return splitPendingPatch(entry.id, effectivePendingPatch(entry));
 }
 
 /** 绑定替代事实的 supersede 与独立纯失效在审批详情中使用不同文案。 */
@@ -327,8 +241,7 @@ export function isPatchEmpty(patch: MemoryPatch): boolean {
     (patch.loreUpdates?.length ?? 0) === 0 &&
     (patch.cards?.length ?? 0) === 0 &&
     (patch.supersede?.length ?? 0) === 0 &&
-    (patch.expire?.length ?? 0) === 0 &&
-    (patch.feedback?.length ?? 0) === 0
+    (patch.expire?.length ?? 0) === 0
   );
 }
 
@@ -398,12 +311,6 @@ export function summarizePatch(patch: MemoryPatch): string {
   if (cards.length > 0) parts.push(`卡片${cards.length}｜${cards[0].text}`);
   if ((patch.supersede?.length ?? 0) > 0) parts.push(`取代${patch.supersede!.length}`);
   if ((patch.expire?.length ?? 0) > 0) parts.push(`淘汰${patch.expire!.length}`);
-  // 评价类（/评）：待审列表（npm run memory --pending）与批准回执共用这个摘要，
-  // 格式与 summarizeFeedback 同构（哪条 + 哪天）
-  const feedback = patch.feedback ?? [];
-  if (feedback.length > 0) {
-    parts.push(`评价${feedback[0].meta.direction}｜${feedback[0].meta.targetSummary}（${feedback[0].meta.day}）`);
-  }
   return parts.length > 0 ? parts.join("；") : "空";
 }
 
@@ -418,9 +325,6 @@ export function summarizePendingItem(item: PendingMemoryItem): string {
       person.style,
       person.catchphrases?.join("/"),
     ].filter((value) => value !== undefined && value.length > 0).join(" · ")).join("；");
-  }
-  if ((item.patch.feedback?.length ?? 0) > 0) {
-    return item.patch.feedback!.map((feedback) => `${summarizePatch({ feedback: [feedback] })} · ${feedback.text}`).join("；");
   }
   return summarizePatch(item.patch);
 }
@@ -459,11 +363,12 @@ export function approvePending(
   if (missingExpireTargets(target, patch).length > 0) return { status: "expire_mismatch" };
   if (missingSupersedeTargets(target, patch).length > 0) return { status: "supersede_mismatch" };
   const appliedPatch = options?.approvedPatch ?? patch;
+  if (isPatchEmpty(appliedPatch)) return { status: "missing" };
   const next = applyPatch(target, appliedPatch, at, entry.originChatKey || undefined);
   target.people = next.people;
   target.lore = next.lore;
   target.cards = next.cards;
-  if (next.feedback !== undefined) target.feedback = next.feedback;
+  delete (target as { feedback?: unknown }).feedback;
 
   const index = pending.entries.findIndex((candidate) => candidate.id === entry.id);
   let remaining = 0;
@@ -483,14 +388,6 @@ export function approvePending(
     digest: summarizePatch(appliedPatch),
     remaining,
     originChatKey: entry.originChatKey,
-  };
-}
-
-/** T6 存量待审条目（feedback 在条目上、patch 为空）→ patch.feedback 通道的映射。 */
-function feedbackItemFromMeta(meta: FeedbackMeta): { text: string; meta: FeedbackFactMeta } {
-  return {
-    text: meta.masterText,
-    meta: { direction: meta.direction, targetSummary: meta.targetSummary, statsLine: meta.statsLine, day: meta.day },
   };
 }
 

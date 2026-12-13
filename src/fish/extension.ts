@@ -11,7 +11,8 @@ import type { EngagementMode } from "../fish-config.ts";
 import { sceneKindOf, sceneTextOf, type ProviderKind } from "./scene-text.ts";
 import { renderToolCatalog } from "../tools/catalog.ts";
 import { baseChatKeyOf } from "../memory/scope.ts";
-import { ChatsDoc, MemorySnapshotDoc, WatchDoc } from "../store.ts";
+import { isPrivateChatKey } from "../channel/address.ts";
+import { ChatsDoc, MEMORY_SNAPSHOT_SCHEMA, MemorySnapshotDoc, WatchDoc } from "../store.ts";
 
 /** 从 ChatsDoc.chats 解析非 worker:* 会话对应的原始 chatKey（剥除人格前后缀）。 */
 async function resolveRegisteredChatKey(
@@ -88,21 +89,24 @@ export function makeFishExtension(
         const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
         return [header, ...lines].filter((line) => line.length > 0).join("\n");
       }, { tag: true }),
-      // 长期记忆头部稳定块（主人评价等）：只读会话级快照 MemorySnapshotDoc，整页冻结、仅在
-      // 建会话与 compact 换页后刷新（保护头部前缀缓存）；快照为空时不占位。轮内动态召回
-      // （在场人物/说法/卡片）由宿主经 fish.recallMemoryHint 拼在当轮 user content 尾部的
-      // [记忆参考] 段，不在这里渲染。worker:* 会话无 memoryKey → 不注入。改动这里或
+      // 长期记忆头部稳定块（群友人物画像）：只读会话级快照 MemorySnapshotDoc，整页冻结、仅在
+      // 建会话与 compact 换页后刷新（保护头部前缀缓存）；快照为空或非当前 schema 时不占位。
+      // 轮内动态召回（说法/卡片）由宿主经 fish.recallMemoryHint 拼在当轮 user content 尾部的
+      // [记忆参考] 段，不在这里渲染。worker:* 与私聊（qq:private:*）会话严格不注入。改动这里或
       // renderMemoryTranscript 的白名单前必读 src/memory/model.ts 的安全边界注释：记忆抽取只读
       // 结构化原始 entry，必须继续排除 pi.system、宿主任务文案和工具结果；[记忆参考] 尾段在
       // 记忆抽取、剖面摘要（stripHostRecallTail）与换页尾巴三重排除，否则「记忆 → 抽取/摘要
       // → 记忆」的自我污染闭环会复活。
       section("memory", async (input, context) => {
         const convId = String(input.conversationId);
-        // 映射尚未预热（installHarness 早于预热触发过期任务）时回退查 ChatsDoc：只有登记在册且
-        // 非 worker:* 的会话才放行；worker:* 与未登记 root 会话仍严格 undefined
-        if (!parts.memoryKeyOf(convId) && !(await resolveRegisteredChatKey(input.read, convId, context))) return undefined;
+        // 映射尚未预热（installHarness 早于预热触发过期任务）时回退查 ChatsDoc：只有登记在册、
+        // 非 worker:* 且非私聊（qq:private:*）的群会话才放行；私聊与 worker:* 即使旧库残留快照也严格忽略
+        const chatKey = parts.chatKeyOf?.(convId) ?? (await resolveRegisteredChatKey(input.read, convId, context));
+        if (!chatKey || chatKey.startsWith("worker:") || isPrivateChatKey(chatKey)) return undefined;
+        if (!parts.memoryKeyOf(convId) && !chatKey) return undefined;
         const snap = await input.read.snapshot(MemorySnapshotDoc, input.conversationId, context);
-        return snap?.text || undefined;
+        if (!snap || snap.schema !== MEMORY_SNAPSHOT_SCHEMA) return undefined;
+        return snap.text || undefined;
       }, { tag: true }),
     ],
   });

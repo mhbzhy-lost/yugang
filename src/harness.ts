@@ -9,7 +9,7 @@
  *
  * `openFish` 只做注册：一排 `.install(...)` 按依赖顺序跑，最后 `buildFish` 拼返回对象。
  * 每个 installer 一个文件（src/fish/），装配链本身在 src/fish/assembly.ts。
- * 外部 importer 继续从 `./harness.ts` 取 `openFish` / `Fish` / `GroupProfile` / `SentmapDoc`，
+ * 外部 importer 继续从 `./harness.ts` 取 `openFish` / `Fish` / `GroupProfile`，
  * 导入面不变。
  */
 import { createFishAssembly } from "./fish/assembly.ts";
@@ -28,7 +28,7 @@ import { installToolSurface } from "./fish/tool-surface.ts";
 import type { Fish, FishOptions } from "./fish/types.ts";
 
 export { DEFAULT_PERSONA, type Fish, type FishOptions, type GroupProfile, type ModelRef, type SentMessageIds } from "./fish/types.ts";
-export { GroupProfileEntry, SentmapDoc, type SentmapEntry, type SentmapState } from "./fish/docs.ts";
+export { GroupProfileEntry } from "./fish/docs.ts";
 
 export async function openFish(options: FishOptions): Promise<Fish> {
   const state = await createFishAssembly(createFishBase(options))

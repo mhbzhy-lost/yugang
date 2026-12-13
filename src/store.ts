@@ -114,19 +114,24 @@ export const MemoryPrivateDoc = defineDocFamily<MemoryState, string>({
   checkpointWhen: () => true,
 });
 
-/** 会话级头部记忆快照：当前已批准稳定块（主人评价）的渲染文本与刷新时刻。 */
+/** 头部记忆快照渲染格式版本（不升 MemorySnapshotDoc.version，靠字段驱动存量群会话一次性迁移）。 */
+export const MEMORY_SNAPSHOT_SCHEMA = 2;
+
+/** 会话级头部记忆快照：当前已批准群友人物画像的渲染文本、刷新时刻与格式版本。 */
 export interface MemorySnapshotState {
-  /** renderStableMemorySection 的输出；无稳定块时为空串（section 不占位）。 */
+  /** renderStableMemorySection 的输出；无有效人物画像时为空串（section 不占位）。 */
   text: string;
   /** 最近一次刷新的本地时刻；0 = 尚未初始化（存量会话升级后首次复用时幂等补一次）。 */
   refreshedAt: number;
+  /** 渲染格式版本：缺省或小于 MEMORY_SNAPSHOT_SCHEMA 时由 ensureMemorySnapshot 一次性迁移并写为当前值。 */
+  schema?: number;
 }
 
 /**
  * 长期记忆头部快照：conversation 级文档（人格之间、会话之间天然隔离），换页（compact）
  * 只在 reset 成功后由宿主刷新，自身不随 entries 重置。它的存在是为了保护 openai-completions
  * 头部前缀缓存：批准新记忆、跨轮人员/话题切换都不再改动 system section，只有建会话与
- * compact 换页两个时机刷新。禁用 compact 时头部评价将冻结在建会话时刻。
+ * compact 换页两个时机刷新。禁用 compact 时头部人物画像将冻结在建会话时刻。
  */
 export const MemorySnapshotDoc = defineDoc<MemorySnapshotState>({
   kind: "fish.memory.snapshot",
