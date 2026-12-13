@@ -4,6 +4,8 @@
  * 纯函数实现，不修改入参对象，不输出任何敏感值。
  */
 
+import { domainMatches, normalizeDomainRule } from "./ssrf.mjs";
+
 const SESSION_COOKIE_TTL_SEC = 90 * 86_400;
 
 function cloneCookie(raw, nowSec, promoteSession) {
@@ -138,4 +140,115 @@ export function summarizeStorageStateMeta(state) {
     cookieCount: cookies.length,
     originCount: origins.length,
   };
+}
+
+function normalizeRulesList(domains) {
+  if (!Array.isArray(domains)) return [];
+  const rules = [];
+  for (const d of domains) {
+    if (typeof d !== "string") continue;
+    try {
+      rules.push(normalizeDomainRule(d));
+    } catch {
+      // ignore invalid rule
+    }
+  }
+  return rules;
+}
+
+function matchesAnyDomain(candidate, rules) {
+  if (!candidate || rules.length === 0) return false;
+  for (const rule of rules) {
+    if (domainMatches(candidate, rule)) return true;
+  }
+  return false;
+}
+
+function extractOriginHostname(originUrl) {
+  if (typeof originUrl !== "string") return null;
+  try {
+    const host = new URL(originUrl).hostname.toLowerCase();
+    return host || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 仅保留 Cookie `domain` 或 Origin `hostname` 命中任一 `allowedDomains` 的条目（不修改入参）。
+ */
+export function filterStorageStateByDomains(state, allowedDomains) {
+  const rules = normalizeRulesList(allowedDomains);
+  if (rules.length === 0) {
+    return { cookies: [], origins: [] };
+  }
+  const cookies = [];
+  for (const c of state?.cookies ?? []) {
+    if (!c || typeof c.name !== "string" || typeof c.domain !== "string") continue;
+    if (matchesAnyDomain(c.domain, rules)) {
+      cookies.push(structuredClone(c));
+    }
+  }
+  const origins = [];
+  for (const o of state?.origins ?? []) {
+    const host = extractOriginHostname(o?.origin);
+    if (host && matchesAnyDomain(host, rules)) {
+      origins.push(cloneOrigin(o));
+    }
+  }
+  return { cookies, origins };
+}
+
+/**
+ * 剔除命中任一 `excludedDomains` 的 Cookie 与 Origin（不修改入参，保留 Cookie 原样字段）。
+ */
+export function excludeDomainsFromStorageState(state, excludedDomains) {
+  const rules = normalizeRulesList(excludedDomains);
+  const cookies = [];
+  for (const c of state?.cookies ?? []) {
+    if (!c || typeof c.name !== "string" || typeof c.domain !== "string") continue;
+    if (!matchesAnyDomain(c.domain, rules)) {
+      cookies.push(structuredClone(c));
+    }
+  }
+  const origins = [];
+  for (const o of state?.origins ?? []) {
+    const host = extractOriginHostname(o?.origin);
+    if (!host) continue;
+    if (!matchesAnyDomain(host, rules)) {
+      origins.push(cloneOrigin(o));
+    }
+  }
+  return { cookies, origins };
+}
+
+/**
+ * 列出命中 `targetDomains` 且未命中 `protectedDomains` 的待清除 Cookie 原样条目与 Origin URL 列表。
+ */
+export function findMatchingDomainsInState(state, targetDomains, protectedDomains = []) {
+  const targetRules = normalizeRulesList(targetDomains);
+  const protectedRules = normalizeRulesList(protectedDomains);
+  if (targetRules.length === 0) {
+    return { cookies: [], origins: [] };
+  }
+  const cookies = [];
+  for (const c of state?.cookies ?? []) {
+    if (!c || typeof c.name !== "string" || typeof c.domain !== "string") continue;
+    if (matchesAnyDomain(c.domain, targetRules) && !matchesAnyDomain(c.domain, protectedRules)) {
+      cookies.push(structuredClone(c));
+    }
+  }
+  const origins = [];
+  const seenOrigins = new Set();
+  for (const o of state?.origins ?? []) {
+    const host = extractOriginHostname(o?.origin);
+    if (!host) continue;
+    if (matchesAnyDomain(host, targetRules) && !matchesAnyDomain(host, protectedRules)) {
+      if (!seenOrigins.has(o.origin)) {
+        seenOrigins.add(o.origin);
+        origins.push(o.origin);
+      }
+    }
+  }
+  return { cookies, origins };
 }

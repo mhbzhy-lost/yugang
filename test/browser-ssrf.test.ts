@@ -547,7 +547,7 @@ test("sanitizePersonaDirName 与 validateRunId 拦截路径穿越、分隔符与
   assert.equal(sanitizePersonaDirName("鱼缸"), "鱼缸");
   assert.equal(sanitizePersonaDirName("fish_01-prod"), "fish_01-prod");
 
-  for (const bad of ["", "   ", ".", "..", "a..b", "a/b", "a\\b", ".hidden", "foo\0bar"]) {
+  for (const bad of ["", "   ", ".", "..", "a..b", "a/b", "a\\b", ".hidden", "foo\0bar", "_shared", "_SHARED", " _Shared "]) {
     assert.throws(() => sanitizePersonaDirName(bad), `应当拒绝非法 persona: ${JSON.stringify(bad)}`);
   }
 

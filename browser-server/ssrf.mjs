@@ -245,8 +245,42 @@ export function validateBrowserUrl(rawUrl, options = {}) {
   };
 }
 
+export const SHARED_PROFILE_NAME = "_shared";
+export const RESERVED_PERSONA_NAMES = new Set([SHARED_PROFILE_NAME]);
+
+const DOMAIN_RULE_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
 /**
- * 校验并清洗人格目录名：仅允许单段安全名称，拒绝空串、`.`、`..`、路径分隔符与前导 `.`。
+ * 校验并规范化域名匹配规则（去首尾空白、前导/尾随 `.`、转小写）。
+ */
+export function normalizeDomainRule(raw) {
+  if (typeof raw !== "string") {
+    throw new Error("域名规则必须是字符串");
+  }
+  const normalized = raw.trim().replace(/^\.+/, "").replace(/\.+$/, "").toLowerCase();
+  if (!normalized || normalized.length > 253 || !DOMAIN_RULE_RE.test(normalized)) {
+    throw new Error(`非法域名规则：${raw}`);
+  }
+  return normalized;
+}
+
+/**
+ * 判断候选域名是否精确匹配或为规则域名的子域。
+ */
+export function domainMatches(candidate, rule) {
+  let c;
+  let r;
+  try {
+    c = normalizeDomainRule(candidate);
+    r = normalizeDomainRule(rule);
+  } catch {
+    return false;
+  }
+  return c === r || c.endsWith(`.${r}`);
+}
+
+/**
+ * 校验并清洗人格目录名：仅允许单段安全名称，拒绝空串、`.`、`..`、路径分隔符、前导 `.` 与保留名。
  */
 export function sanitizePersonaDirName(persona) {
   if (typeof persona !== "string") {
@@ -258,6 +292,9 @@ export function sanitizePersonaDirName(persona) {
   }
   if (trimmed.length > 64) {
     throw new Error("persona 长度不能超过 64");
+  }
+  if (RESERVED_PERSONA_NAMES.has(trimmed.toLowerCase())) {
+    throw new Error(`保留目录名不可作为人格使用：${SHARED_PROFILE_NAME}`);
   }
   if (
     trimmed === "." ||
