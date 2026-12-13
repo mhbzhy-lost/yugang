@@ -625,17 +625,26 @@ export async function revokeSharedDomainInContainer(
     runExec: opts.runExec,
   });
 
+  const remainingRaw = Array.isArray(parsedBody["remainingDomains"])
+    ? parsedBody["remainingDomains"]
+    : Array.isArray(parsedBody["domains"])
+      ? parsedBody["domains"]
+      : [];
+
   return {
     ok: true,
-    domain: typeof parsedBody["domain"] === "string" ? parsedBody["domain"] : domain,
+    domain:
+      typeof parsedBody["domain"] === "string"
+        ? parsedBody["domain"]
+        : typeof parsedBody["revoked"] === "string"
+          ? parsedBody["revoked"]
+          : domain,
     revision: typeof parsedBody["revision"] === "number" ? parsedBody["revision"] : 0,
     removedCookies:
       typeof parsedBody["removedCookies"] === "number" ? parsedBody["removedCookies"] : 0,
     removedOrigins:
       typeof parsedBody["removedOrigins"] === "number" ? parsedBody["removedOrigins"] : 0,
-    remainingDomains: Array.isArray(parsedBody["remainingDomains"])
-      ? parsedBody["remainingDomains"].filter((d): d is string => typeof d === "string")
-      : [],
+    remainingDomains: remainingRaw.filter((d): d is string => typeof d === "string"),
   };
 }
 
@@ -679,9 +688,16 @@ export async function listProfilesInContainer(
   const personas: PersonaProfileSummary[] = [];
   if (Array.isArray(parsedBody["personas"])) {
     for (const item of parsedBody["personas"]) {
-      if (!isPlainObject(item) || typeof item["name"] !== "string") continue;
+      if (!isPlainObject(item)) continue;
+      const personaName =
+        typeof item["persona"] === "string"
+          ? item["persona"]
+          : typeof item["name"] === "string"
+            ? item["name"]
+            : null;
+      if (!personaName) continue;
       personas.push({
-        name: item["name"],
+        name: personaName,
         privateDomains: Array.isArray(item["privateDomains"])
           ? item["privateDomains"].filter((d): d is string => typeof d === "string")
           : [],

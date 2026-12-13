@@ -107,6 +107,9 @@ export function parseBrowserLoginArgs(argv: readonly string[]): BrowserLoginCliO
       continue;
     }
     if (arg === "--revoke") {
+      if (revoke !== undefined) {
+        throw new Error("--revoke 只能指定一次");
+      }
       revoke = normalizeDomainRule(requireFlagValue(argv, i, arg));
       i += 1;
       continue;
@@ -166,6 +169,9 @@ export function parseBrowserLoginArgs(argv: readonly string[]): BrowserLoginCliO
     }
     if (revoke && !shared) {
       throw new Error("--revoke 必须与 --shared 搭配使用");
+    }
+    if (revoke && (domains || url || proxy)) {
+      throw new Error("--revoke 不能与 --domains / --url / --proxy 同时使用");
     }
     if (!list && !shared && !persona) {
       throw new Error("必须指定 --persona <人格名>、--shared 或 --list");

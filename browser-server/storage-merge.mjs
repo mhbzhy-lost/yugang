@@ -116,6 +116,7 @@ export function mergeStorageStates(existing, incoming, nowSec = Math.floor(Date.
  */
 export function summarizeStorageStateMeta(state) {
   const domains = new Set();
+  const originUrls = new Set();
   const cookies = Array.isArray(state?.cookies) ? state.cookies : [];
   const origins = Array.isArray(state?.origins) ? state.origins : [];
 
@@ -127,8 +128,12 @@ export function summarizeStorageStateMeta(state) {
   for (const o of origins) {
     if (typeof o?.origin === "string") {
       try {
-        const host = new URL(o.origin).hostname.toLowerCase();
+        const u = new URL(o.origin);
+        const host = u.hostname.toLowerCase();
         if (host) domains.add(host);
+        if (u.protocol === "http:" || u.protocol === "https:") {
+          originUrls.add(u.origin);
+        }
       } catch {
         // ignore invalid origin
       }
@@ -137,6 +142,7 @@ export function summarizeStorageStateMeta(state) {
 
   return {
     domains: Array.from(domains).sort(),
+    origins: Array.from(originUrls).sort(),
     cookieCount: cookies.length,
     originCount: origins.length,
   };

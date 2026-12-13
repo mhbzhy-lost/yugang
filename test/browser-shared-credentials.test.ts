@@ -16,6 +16,10 @@ import {
   findMatchingDomainsInState,
 } from "../browser-server/storage-merge.mjs";
 import { createBrowserServer } from "../browser-server/server.mjs";
+import {
+  listProfilesInContainer,
+  revokeSharedDomainInContainer,
+} from "../src/browser/login-sync.ts";
 
 test("sanitizePersonaDirName：大小写折叠拒绝保留名 _shared", () => {
   assert.equal(SHARED_PROFILE_NAME, "_shared");
@@ -137,12 +141,15 @@ interface ProfileStore {
 function createMemoryPlaywrightStub(opts?: {
   onBeforeNavigate?: (url: string) => Promise<void> | void;
   shouldFailSharedLaunch?: () => boolean;
+  shouldFailStorageState?: (dir: string) => boolean;
 }) {
   const stores = new Map<string, ProfileStore>();
   const launchCounts = new Map<string, number>();
   const clearCookieCalls: Array<{ dir: string; filter: unknown }> = [];
   const activeContexts = new Set<{ dir: string; closed: boolean }>();
   const leakedRoutes: Array<{ dir: string; count: number }> = [];
+  const primaryPageNavigations = new Map<string, string[]>();
+  const openScratchPages: Array<{ dir: string; closed: boolean }> = [];
 
   function getStore(dir: string): ProfileStore {
     let s = stores.get(dir);
@@ -172,82 +179,111 @@ function createMemoryPlaywrightStub(opts?: {
         activeContexts.add(tracker);
 
         const routeHandlers: Array<{ pattern: unknown; handler: unknown }> = [];
-        let currentUrl = "about:blank";
-        let pageClosed = false;
+        const pages: Array<{
+          url: () => string;
+          isClosed: () => boolean;
+          goto: (url: string) => Promise<{ status: () => number }>;
+          title: () => Promise<string>;
+          content: () => Promise<string>;
+          locator: () => { ariaSnapshot: () => Promise<string>; innerText: () => Promise<string> };
+          setDefaultTimeout: () => void;
+          setDefaultNavigationTimeout: () => void;
+          routeWebSocket: () => Promise<void>;
+          evaluate: (fn: unknown, arg?: unknown) => Promise<unknown>;
+          on: () => void;
+          close: () => Promise<void>;
+        }> = [];
 
-        const page = {
-          url: () => currentUrl,
-          isClosed: () => pageClosed,
-          async goto(url: string) {
-            if (url !== "about:blank" && opts?.onBeforeNavigate) {
-              await opts.onBeforeNavigate(url);
-            }
-            currentUrl = url;
-            return { status: () => 200 };
-          },
-          async title() {
-            return routeHandlers.some((r) => r.pattern === "**/*" && routeHandlers.length > 1)
-              ? "OFFLINE_LEAK"
-              : `Title:${currentUrl}`;
-          },
-          async content() {
-            return `<html><body>${currentUrl}</body></html>`;
-          },
-          locator() {
-            return {
-              ariaSnapshot: async () => '- heading "Example" [ref=e1]',
-              innerText: async () => `body:${currentUrl}`,
-            };
-          },
-          setDefaultTimeout() {},
-          setDefaultNavigationTimeout() {},
-          async routeWebSocket() {},
-          async evaluate(fn: unknown, arg?: unknown) {
-            // 识别 hydrateOriginsOffline 与 clearDomainsOffline 的 evaluate 调用
-            if (arg && typeof arg === "object" && "localStorageItems" in (arg as Record<string, unknown>)) {
-              const payload = arg as {
-                localStorageItems: Array<{ name: string; value: string }>;
-                indexedDBItems: Array<{ name: string; version?: number; stores?: unknown[] }>;
+        function makePage(isPrimary: boolean) {
+          let currentUrl = "about:blank";
+          let pageClosed = false;
+          const scratchTracker = isPrimary ? null : { dir: key, closed: false };
+          if (scratchTracker) openScratchPages.push(scratchTracker);
+
+          const p = {
+            url: () => currentUrl,
+            isClosed: () => pageClosed,
+            async goto(url: string) {
+              if (isPrimary) {
+                const navs = primaryPageNavigations.get(key) ?? [];
+                navs.push(url);
+                primaryPageNavigations.set(key, navs);
+              }
+              if (url !== "about:blank" && opts?.onBeforeNavigate) {
+                await opts.onBeforeNavigate(url);
+              }
+              currentUrl = url;
+              return { status: () => 200 };
+            },
+            async title() {
+              return routeHandlers.some((r) => r.pattern === "**/*" && routeHandlers.length > 1)
+                ? "OFFLINE_LEAK"
+                : `Title:${currentUrl}`;
+            },
+            async content() {
+              return `<html><body>${currentUrl}</body></html>`;
+            },
+            locator() {
+              return {
+                ariaSnapshot: async () => '- heading "Example" [ref=e1]',
+                innerText: async () => `body:${currentUrl}`,
               };
-              const origin = new URL(currentUrl).origin;
-              const existing = store.origins.get(origin) ?? { origin, localStorage: [], indexedDB: [] };
-              const lsMap = new Map(existing.localStorage.map((i) => [i.name, i]));
-              for (const item of payload.localStorageItems) {
-                lsMap.set(item.name, { name: item.name, value: String(item.value ?? "") });
-              }
-              existing.localStorage = Array.from(lsMap.values());
-              if (payload.indexedDBItems.length > 0) {
-                const idbMap = new Map((existing.indexedDB ?? []).map((d) => [d.name, d]));
-                for (const db of payload.indexedDBItems) {
-                  idbMap.set(db.name, structuredClone(db));
+            },
+            setDefaultTimeout() {},
+            setDefaultNavigationTimeout() {},
+            async routeWebSocket() {},
+            async evaluate(fn: unknown, arg?: unknown) {
+              if (arg && typeof arg === "object" && "localStorageItems" in (arg as Record<string, unknown>)) {
+                const payload = arg as {
+                  localStorageItems: Array<{ name: string; value: string }>;
+                  indexedDBItems: Array<{ name: string; version?: number; stores?: unknown[] }>;
+                };
+                const origin = new URL(currentUrl).origin;
+                const existing = store.origins.get(origin) ?? { origin, localStorage: [], indexedDB: [] };
+                const lsMap = new Map(existing.localStorage.map((i) => [i.name, i]));
+                for (const item of payload.localStorageItems) {
+                  lsMap.set(item.name, { name: item.name, value: String(item.value ?? "") });
                 }
-                existing.indexedDB = Array.from(idbMap.values());
+                existing.localStorage = Array.from(lsMap.values());
+                if (payload.indexedDBItems.length > 0) {
+                  const idbMap = new Map((existing.indexedDB ?? []).map((d) => [d.name, d]));
+                  for (const db of payload.indexedDBItems) {
+                    idbMap.set(db.name, structuredClone(db));
+                  }
+                  existing.indexedDB = Array.from(idbMap.values());
+                }
+                store.origins.set(origin, existing);
+                return;
               }
-              store.origins.set(origin, existing);
-              return;
-            }
-            if (arg && typeof arg === "object" && "knownDbNames" in (arg as Record<string, unknown>)) {
-              const origin = new URL(currentUrl).origin;
-              store.origins.delete(origin);
-              return;
-            }
-            // 其他 evaluate（如快照提取等）
-            if (typeof fn === "function") {
-              return { text: `body:${currentUrl}`, links: [], forms: [], buttons: [] };
-            }
-            return undefined;
-          },
-          on() {},
-          async close() {
-            pageClosed = true;
-          },
-        };
+              if (arg && typeof arg === "object" && "knownDbNames" in (arg as Record<string, unknown>)) {
+                const origin = new URL(currentUrl).origin;
+                store.origins.delete(origin);
+                return;
+              }
+              if (typeof fn === "function") {
+                return { text: `body:${currentUrl}`, links: [], forms: [], buttons: [] };
+              }
+              return undefined;
+            },
+            on() {},
+            async close() {
+              pageClosed = true;
+              if (scratchTracker) scratchTracker.closed = true;
+              const idx = pages.indexOf(p);
+              if (idx >= 0) pages.splice(idx, 1);
+            },
+          };
+          pages.push(p);
+          return p;
+        }
+
+        // 模拟 Chromium persistent context 启动自带的初始空白页 pages()[0]
+        makePage(true);
 
         const context = {
-          pages: () => (pageClosed ? [] : [page]),
+          pages: () => pages.filter((p) => !p.isClosed()),
           async newPage() {
-            pageClosed = false;
-            return page;
+            return makePage(false);
           },
           async route(pattern: unknown, handler: unknown) {
             routeHandlers.push({ pattern, handler });
@@ -263,9 +299,31 @@ function createMemoryPlaywrightStub(opts?: {
           on() {},
           _getRouteCount: () => routeHandlers.length,
           async storageState() {
+            if (opts?.shouldFailStorageState?.(key)) {
+              throw new Error("simulated_storage_state_failure");
+            }
+            // 真实 Playwright 1.52 语义：仅采集当前已打开 http(s) 页面所在 origin 的 localStorage/indexedDB；
+            // 冷启动 about:blank 时返回 origins: []。
+            const openOrigins = new Set<string>();
+            for (const p of pages) {
+              if (p.isClosed()) continue;
+              const u = p.url();
+              if (u.startsWith("http://") || u.startsWith("https://")) {
+                try {
+                  openOrigins.add(new URL(u).origin);
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            const origins: MockOrigin[] = [];
+            for (const origin of openOrigins) {
+              const found = store.origins.get(origin);
+              if (found) origins.push(structuredClone(found));
+            }
             return {
               cookies: structuredClone(store.cookies),
-              origins: Array.from(store.origins.values()).map((o) => structuredClone(o)),
+              origins,
             };
           },
           async addCookies(cookies: MockCookie[]) {
@@ -305,7 +363,16 @@ function createMemoryPlaywrightStub(opts?: {
     },
   };
 
-  return { playwright, stores, launchCounts, clearCookieCalls, activeContexts, leakedRoutes };
+  return {
+    playwright,
+    stores,
+    launchCounts,
+    clearCookieCalls,
+    activeContexts,
+    leakedRoutes,
+    primaryPageNavigations,
+    openScratchPages,
+  };
 }
 
 async function postJson(
@@ -580,7 +647,7 @@ test("browser-server: 私有绝对优先（含老旧人格迁移）、撤销保�
     assert.equal(storeC.cookies.find((c) => c.name === "c_priv")?.value, "C_PRIV_VAL");
     assert.equal(storeC.origins.has("https://app.public.com"), true);
 
-    // 撤销后重导 public.com → rev 3，revokedDomains 不再含 public.com
+    // 撤销后重导 public.com → rev 3，保留历史撤销墓碑以防跨版本滞后人格漏清旧数据
     const imp3 = await postJson(baseUrl, "/profile/import-storage-state", token, {
       shared: true,
       storageState: {
@@ -590,7 +657,7 @@ test("browser-server: 私有绝对优先（含老旧人格迁移）、撤销保�
     });
     assert.equal(imp3.status, 200);
     assert.equal(imp3.json.revision, 3);
-    assert.deepEqual(imp3.json.revokedDomains, {});
+    assert.deepEqual(imp3.json.revokedDomains, { "public.com": 2 });
 
     // 人格 A 启动后拿到 rev 3 新凭据
     await postJson(baseUrl, "/session/action", token, {
@@ -721,6 +788,259 @@ test("browser-server: 水合失败回收双上下文不推进版本，GET /profi
 
     unblockNav();
     await inFlightPromise;
+  } finally {
+    await srv.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("端到端契约：listProfilesInContainer 与 revokeSharedDomainInContainer 直连侧车", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "yugang-shared-e2e-"));
+  const profilesRoot = join(tmpDir, "profiles");
+  const mediaRoot = join(tmpDir, "media");
+  const token = "e2e-token-123";
+  const stub = createMemoryPlaywrightStub();
+  const srv = await createBrowserServer({
+    port: 0,
+    host: "127.0.0.1",
+    token,
+    profilesRoot,
+    mediaRoot,
+    playwright: stub.playwright,
+    dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  try {
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+    await postJson(baseUrl, "/profile/import-storage-state", token, {
+      shared: true,
+      storageState: {
+        cookies: [
+          { name: "gh", value: "v1", domain: ".github.com", path: "/" },
+          { name: "ex", value: "v2", domain: ".example.com", path: "/" },
+        ],
+        origins: [
+          { origin: "https://example.com", localStorage: [{ name: "k", value: "v" }] },
+        ],
+      },
+    });
+    await postJson(baseUrl, "/profile/import-storage-state", token, {
+      persona: "默认",
+      storageState: {
+        cookies: [{ name: "x_tok", value: "vx", domain: ".x.com", path: "/" }],
+        origins: [],
+      },
+    });
+
+    const listRes = await listProfilesInContainer({
+      runExec: async () => {
+        const r = await fetch(`${baseUrl}/profile/list`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        return { exitCode: 0, stdout: JSON.stringify({ status: r.status, body: await r.text() }), stderr: "" };
+      },
+    });
+    assert.equal(listRes.ok, true);
+    assert.equal(listRes.shared.exists, true);
+    assert.equal(listRes.personas.length, 1);
+    assert.equal(listRes.personas[0].name, "默认");
+    assert.deepEqual(listRes.personas[0].privateDomains, ["x.com"]);
+
+    const revokeRes = await revokeSharedDomainInContainer({
+      domain: "example.com",
+      runExec: async (_cmd, _args, stdin) => {
+        const r = await fetch(`${baseUrl}/profile/shared/revoke`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: stdin,
+        });
+        return { exitCode: 0, stdout: JSON.stringify({ status: r.status, body: await r.text() }), stderr: "" };
+      },
+    });
+    assert.equal(revokeRes.ok, true);
+    assert.equal(revokeRes.domain, "example.com");
+    assert.equal(revokeRes.removedCookies, 1);
+    assert.equal(revokeRes.removedOrigins, 1);
+    assert.deepEqual(revokeRes.remainingDomains, ["github.com"]);
+  } finally {
+    await srv.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("F-07e2918ddfbc: 保留撤销墓碑——子域重导不漏清兄弟子域 & 同域换账号先清旧 Cookie 再写新 Cookie", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "yugang-shared-tombstone-"));
+  const profilesRoot = join(tmpDir, "profiles");
+  const mediaRoot = join(tmpDir, "media");
+  const token = "tomb-token";
+  const stub = createMemoryPlaywrightStub();
+  const srv = await createBrowserServer({
+    port: 0,
+    host: "127.0.0.1",
+    token,
+    profilesRoot,
+    mediaRoot,
+    playwright: stub.playwright,
+    dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  try {
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+    // rev 1: 导入 a.example.com + b.example.com + example.com 旧账号
+    await postJson(baseUrl, "/profile/import-storage-state", token, {
+      shared: true,
+      storageState: {
+        cookies: [
+          { name: "a_old", value: "1", domain: "a.example.com", path: "/" },
+          { name: "b_old", value: "2", domain: "b.example.com", path: "/" },
+          { name: "old_tok", value: "3", domain: ".example.com", path: "/" },
+        ],
+        origins: [
+          { origin: "https://b.example.com", localStorage: [{ name: "b_ls", value: "old" }] },
+        ],
+      },
+    });
+    // 人格 A 同步 rev 1
+    await postJson(baseUrl, "/session/action", token, {
+      persona: "A",
+      runId: "run-40000001",
+      step: 1,
+      action: "navigate",
+      params: { url: "https://a.example.com" },
+    });
+
+    // rev 2: 撤销 example.com
+    await postJson(baseUrl, "/profile/shared/revoke", token, { domain: "example.com" });
+
+    // rev 3: 仅重导 a.example.com 与 example.com 新账号 new_tok
+    await postJson(baseUrl, "/profile/import-storage-state", token, {
+      shared: true,
+      storageState: {
+        cookies: [
+          { name: "a_new", value: "10", domain: "a.example.com", path: "/" },
+          { name: "new_tok", value: "30", domain: ".example.com", path: "/" },
+        ],
+        origins: [],
+      },
+    });
+
+    // 人格 A 冷启动，从 rev 1 跨到 rev 3
+    await postJson(baseUrl, "/session/action", token, {
+      persona: "A",
+      runId: "run-40000002",
+      step: 1,
+      action: "navigate",
+      params: { url: "https://a.example.com" },
+    });
+
+    const storeA = stub.stores.get(join(profilesRoot, "A"))!;
+    const cookieNames = storeA.cookies.map((c) => c.name).sort();
+    assert.deepEqual(cookieNames, ["a_new", "new_tok"]);
+    assert.equal(storeA.origins.has("https://b.example.com"), false);
+  } finally {
+    await srv.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("F-e18f3338f93f & F-aac1304cd574: storageState 抛错时同步与撤销均严格 fail-closed", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "yugang-shared-failclosed-"));
+  const profilesRoot = join(tmpDir, "profiles");
+  const mediaRoot = join(tmpDir, "media");
+  const token = "fc-token";
+  let failTarget: string | null = null;
+  const stub = createMemoryPlaywrightStub({
+    shouldFailStorageState: (dir) => failTarget === dir,
+  });
+  const srv = await createBrowserServer({
+    port: 0,
+    host: "127.0.0.1",
+    token,
+    profilesRoot,
+    mediaRoot,
+    playwright: stub.playwright,
+    dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  try {
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+    await postJson(baseUrl, "/profile/import-storage-state", token, {
+      shared: true,
+      storageState: {
+        cookies: [{ name: "s", value: "1", domain: ".example.com", path: "/" }],
+        origins: [],
+      },
+    });
+
+    // 1) syncSharedIntoPersonaContext 读取 storageState 抛错 -> ok:false + 回收 context + 不推进 syncedSharedRevision
+    failTarget = "_shared";
+    const syncFail = await postJson(baseUrl, "/session/action", token, {
+      persona: "E",
+      runId: "run-50000001",
+      step: 1,
+      action: "navigate",
+      params: { url: "https://example.com" },
+    });
+    assert.equal(syncFail.json.ok, false);
+    for (const ctx of stub.activeContexts) {
+      assert.equal(ctx.closed, true);
+    }
+    const listAfterSyncFail = await getJson(baseUrl, "/profile/list", token);
+    const personaE = (listAfterSyncFail.json.personas as Array<Record<string, unknown>>).find(
+      (p) => p.persona === "E",
+    );
+    assert.equal(personaE?.syncedSharedRevision ?? 0, 0);
+
+    // 2) /profile/shared/revoke 读取 storageState 抛错 -> 500 + 不递增 revision
+    const revokeFail = await postJson(baseUrl, "/profile/shared/revoke", token, {
+      domain: "example.com",
+    });
+    assert.equal(revokeFail.status, 500);
+    const listAfterRevokeFail = await getJson(baseUrl, "/profile/list", token);
+    assert.equal((listAfterRevokeFail.json.shared as Record<string, unknown>).revision, 1);
+  } finally {
+    failTarget = null;
+    await srv.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("F-ca19560b484a: 离线水合/采集/撤销使用独立 scratch page，不污染 pages()[0] 且关闭临时页", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "yugang-shared-scratch-"));
+  const profilesRoot = join(tmpDir, "profiles");
+  const mediaRoot = join(tmpDir, "media");
+  const token = "scratch-token";
+  const stub = createMemoryPlaywrightStub();
+  const srv = await createBrowserServer({
+    port: 0,
+    host: "127.0.0.1",
+    token,
+    profilesRoot,
+    mediaRoot,
+    playwright: stub.playwright,
+    dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  try {
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+    await postJson(baseUrl, "/profile/import-storage-state", token, {
+      shared: true,
+      storageState: {
+        cookies: [{ name: "c", value: "1", domain: ".example.com", path: "/" }],
+        origins: [{ origin: "https://example.com", localStorage: [{ name: "k", value: "v" }] }],
+      },
+    });
+    // _shared 导入期间 pages()[0] 从未被导航，所有 scratch page 均已关闭
+    assert.equal(stub.primaryPageNavigations.get("_shared") ?? undefined, undefined);
+    for (const sp of stub.openScratchPages) {
+      assert.equal(sp.closed, true);
+    }
+
+    await postJson(baseUrl, "/profile/shared/revoke", token, { domain: "example.com" });
+    assert.equal(stub.primaryPageNavigations.get("_shared") ?? undefined, undefined);
+    for (const sp of stub.openScratchPages) {
+      assert.equal(sp.closed, true);
+    }
   } finally {
     await srv.close();
     rmSync(tmpDir, { recursive: true, force: true });

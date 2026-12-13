@@ -336,6 +336,10 @@ test("parseBrowserLoginArgs: 支持 --shared / --domains / --list / --revoke 并
   assert.throws(() => parseBrowserLoginArgs(["--revoke", "example.com"]));
   assert.throws(() => parseBrowserLoginArgs(["--list", "--shared"]));
   assert.throws(() => parseBrowserLoginArgs(["--shared", "--domains", "*.bad.com"]));
+  assert.throws(() => parseBrowserLoginArgs(["--shared", "--revoke", "a.com", "--domains", "a.com"]));
+  assert.throws(() => parseBrowserLoginArgs(["--shared", "--revoke", "a.com", "--url", "https://a.com"]));
+  assert.throws(() => parseBrowserLoginArgs(["--shared", "--revoke", "a.com", "--proxy", "http://127.0.0.1:7897"]));
+  assert.throws(() => parseBrowserLoginArgs(["--shared", "--revoke", "a.com", "--revoke", "b.com"]));
 });
 
 test("buildDockerExecArgs: 支持白名单多端点并拒绝非法端点，不含任何明文凭据", () => {

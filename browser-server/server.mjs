@@ -349,7 +349,7 @@ async function hydrateOriginsOffline(context, origins) {
   let page = null;
   await context.route?.("**/*", offlineHandler);
   try {
-    page = context.pages?.()[0] ?? (await context.newPage());
+    page = await context.newPage();
     for (const entry of origins) {
       const urlCheck = validateBrowserUrl(entry?.origin ?? "");
       if (!urlCheck.ok) continue;
@@ -569,16 +569,108 @@ async function hydrateOriginsOffline(context, origins) {
       }
     }
   } finally {
-    if (page && page.url?.() && page.url() !== "about:blank") {
-      await page.goto?.("about:blank").catch(() => {});
+    if (page) {
+      if (page.url?.() && page.url() !== "about:blank") {
+        await page.goto?.("about:blank").catch(() => {});
+      }
+      await page.close?.().catch(() => {});
     }
     await context.unroute?.("**/*", offlineHandler).catch?.(() => {});
   }
 }
 
-async function clearDomainsOffline(context, existingState, targetDomains, privateDomains = []) {
-  const { cookies, origins } = findMatchingDomainsInState(existingState, targetDomains, privateDomains);
+async function collectStorageStateOffline(context, knownOrigins = []) {
+  if (typeof context.storageState !== "function") {
+    return { cookies: [], origins: [] };
+  }
 
+  const baseState = await context.storageState({ indexedDB: true });
+  const cookies = Array.isArray(baseState?.cookies) ? baseState.cookies : [];
+  const originMap = new Map();
+  for (const o of baseState?.origins ?? []) {
+    if (o && typeof o.origin === "string") {
+      originMap.set(o.origin, o);
+    }
+  }
+
+  const missingOrigins = [];
+  for (const raw of knownOrigins ?? []) {
+    const check = validateBrowserUrl(raw ?? "");
+    if (!check.ok) continue;
+    try {
+      const origin = new URL(check.url).origin;
+      if (!originMap.has(origin) && !missingOrigins.includes(origin)) {
+        missingOrigins.push(origin);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (missingOrigins.length === 0) {
+    return { cookies, origins: Array.from(originMap.values()) };
+  }
+
+  const offlineHandler = async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>",
+    });
+  };
+
+  let scratch = null;
+  await context.route?.("**/*", offlineHandler);
+  try {
+    scratch = await context.newPage();
+    for (const originUrl of missingOrigins) {
+      await scratch.goto(originUrl, { waitUntil: "domcontentloaded" });
+      const snap = await context.storageState({ indexedDB: true });
+      for (const o of snap?.origins ?? []) {
+        if (o && typeof o.origin === "string" && !originMap.has(o.origin)) {
+          originMap.set(o.origin, o);
+        }
+      }
+    }
+  } finally {
+    if (scratch) {
+      if (scratch.url?.() && scratch.url() !== "about:blank") {
+        await scratch.goto?.("about:blank").catch(() => {});
+      }
+      await scratch.close?.().catch(() => {});
+    }
+    await context.unroute?.("**/*", offlineHandler).catch?.(() => {});
+  }
+
+  return { cookies, origins: Array.from(originMap.values()) };
+}
+
+async function clearDomainsOffline(context, existingState, targetDomains, privateDomains = [], knownOrigins = []) {
+  const existingOrigins = Array.isArray(existingState?.origins) ? [...existingState.origins] : [];
+  const existingOriginSet = new Set(
+    existingOrigins.map((o) => (typeof o?.origin === "string" ? o.origin : "")).filter(Boolean),
+  );
+  for (const raw of knownOrigins ?? []) {
+    const check = validateBrowserUrl(raw ?? "");
+    if (!check.ok) continue;
+    try {
+      const origin = new URL(check.url).origin;
+      if (!existingOriginSet.has(origin)) {
+        existingOriginSet.add(origin);
+        existingOrigins.push({ origin, localStorage: [], indexedDB: [] });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const { cookies, origins } = findMatchingDomainsInState(
+    { cookies: existingState?.cookies ?? [], origins: existingOrigins },
+    targetDomains,
+    privateDomains,
+  );
+
+  let removedCookies = 0;
   if (typeof context.clearCookies === "function") {
     for (const c of cookies) {
       const filter = { domain: c.domain, name: c.name };
@@ -586,10 +678,13 @@ async function clearDomainsOffline(context, existingState, targetDomains, privat
         filter.path = c.path;
       }
       await context.clearCookies(filter);
+      removedCookies += 1;
     }
   }
 
-  if (origins.length === 0) return;
+  if (origins.length === 0) {
+    return { removedCookies, removedOrigins: 0 };
+  }
 
   const knownDbNamesByOrigin = new Map();
   for (const o of existingState?.origins ?? []) {
@@ -609,9 +704,10 @@ async function clearDomainsOffline(context, existingState, targetDomains, privat
   };
 
   let page = null;
+  let removedOrigins = 0;
   await context.route?.("**/*", offlineHandler);
   try {
-    page = context.pages?.()[0] ?? (await context.newPage());
+    page = await context.newPage();
     for (const originUrl of origins) {
       const urlCheck = validateBrowserUrl(originUrl);
       if (!urlCheck.ok) continue;
@@ -652,13 +748,19 @@ async function clearDomainsOffline(context, existingState, targetDomains, privat
           { knownDbNames },
         );
       }
+      removedOrigins += 1;
     }
   } finally {
-    if (page && page.url?.() && page.url() !== "about:blank") {
-      await page.goto?.("about:blank").catch(() => {});
+    if (page) {
+      if (page.url?.() && page.url() !== "about:blank") {
+        await page.goto?.("about:blank").catch(() => {});
+      }
+      await page.close?.().catch(() => {});
     }
     await context.unroute?.("**/*", offlineHandler).catch?.(() => {});
   }
+
+  return { removedCookies, removedOrigins };
 }
 
 /**
@@ -755,26 +857,20 @@ export async function createBrowserServer(options = {}) {
       .filter(([, rev]) => rev > personaMeta.syncedSharedRevision)
       .map(([d]) => d);
 
-    let personaState = { cookies: [], origins: [] };
-    if (typeof context.storageState === "function") {
-      try {
-        personaState = await context.storageState({ indexedDB: true });
-      } catch {
-        personaState = { cookies: [], origins: [] };
-      }
-    }
+    let personaState = await collectStorageStateOffline(context, personaMeta.origins);
 
     if (pendingRevokes.length > 0) {
-      await clearDomainsOffline(context, personaState, pendingRevokes, personaMeta.privateDomains);
-      if (typeof context.storageState === "function") {
-        try {
-          personaState = await context.storageState({ indexedDB: true });
-        } catch {
-          // ignore
-        }
-      }
+      await clearDomainsOffline(
+        context,
+        personaState,
+        pendingRevokes,
+        personaMeta.privateDomains,
+        personaMeta.origins,
+      );
+      personaState = await collectStorageStateOffline(context, personaMeta.origins);
     }
 
+    const hydratedOrigins = [];
     if (sharedMeta.domains.length > 0) {
       const sharedDir = join(profilesRoot, SHARED_PROFILE_NAME);
       mkdirSync(sharedDir, { recursive: true });
@@ -786,9 +882,7 @@ export async function createBrowserServer(options = {}) {
       );
       let sharedState = { cookies: [], origins: [] };
       try {
-        if (typeof sharedCtx.storageState === "function") {
-          sharedState = await sharedCtx.storageState({ indexedDB: true });
-        }
+        sharedState = await collectStorageStateOffline(sharedCtx, sharedMeta.origins);
       } finally {
         try {
           await sharedCtx.close();
@@ -803,17 +897,14 @@ export async function createBrowserServer(options = {}) {
       }
       if (filteredShared.origins.length > 0) {
         await hydrateOriginsOffline(context, filteredShared.origins);
+        for (const o of filteredShared.origins) {
+          if (typeof o?.origin === "string") hydratedOrigins.push(o.origin);
+        }
       }
     }
 
-    let finalState = personaState;
-    if (typeof context.storageState === "function") {
-      try {
-        finalState = await context.storageState({ indexedDB: true });
-      } catch {
-        // ignore
-      }
-    }
+    const candidateOrigins = Array.from(new Set([...personaMeta.origins, ...hydratedOrigins]));
+    const finalState = await collectStorageStateOffline(context, candidateOrigins);
     const finalSummary = summarizeStorageStateMeta(finalState);
     writePersonaMeta(profileDir, {
       ...finalSummary,
@@ -1296,23 +1387,20 @@ export async function createBrowserServer(options = {}) {
             }
           }
 
+          const prevKnownOrigins = isShared
+            ? readSharedMeta(profilesRoot).origins
+            : readPersonaMeta(profileDir).origins;
+
           const importContext = await chromium.launchPersistentContext(
             profileDir,
             buildContextLaunchOptions(guardProxy.url),
           );
           let mergedMeta;
           try {
-            let profileExisting = null;
-            if (typeof importContext.storageState === "function") {
-              try {
-                profileExisting = await importContext.storageState({ indexedDB: true });
-              } catch {
-                profileExisting = null;
-              }
-            }
+            const profileExisting = await collectStorageStateOffline(importContext, prevKnownOrigins);
 
             const combinedExisting = legacyExisting
-              ? mergeStorageStates(legacyExisting, profileExisting ?? { cookies: [], origins: [] })
+              ? mergeStorageStates(legacyExisting, profileExisting)
               : profileExisting;
             const merged = mergeStorageStates(combinedExisting, incoming);
 
@@ -1338,16 +1426,10 @@ export async function createBrowserServer(options = {}) {
           if (isShared) {
             const prevShared = readSharedMeta(profilesRoot);
             const nextRevision = prevShared.revision + 1;
-            const nextRevoked = { ...prevShared.revokedDomains };
-            for (const revokedKey of Object.keys(nextRevoked)) {
-              if (incomingSummary.domains.some((d) => domainMatches(d, revokedKey) || domainMatches(revokedKey, d))) {
-                delete nextRevoked[revokedKey];
-              }
-            }
             const written = writeSharedMeta(profilesRoot, {
               revision: nextRevision,
               ...mergedMeta,
-              revokedDomains: nextRevoked,
+              revokedDomains: prevShared.revokedDomains,
             });
             sendJson(res, 200, {
               ok: true,
@@ -1402,6 +1484,7 @@ export async function createBrowserServer(options = {}) {
         try {
           await closeCurrentContext();
 
+          const prevShared = readSharedMeta(profilesRoot);
           const sharedDir = join(profilesRoot, SHARED_PROFILE_NAME);
           mkdirSync(sharedDir, { recursive: true });
           removeSingletonLocksInDir(sharedDir);
@@ -1411,24 +1494,17 @@ export async function createBrowserServer(options = {}) {
             buildContextLaunchOptions(guardProxy.url),
           );
           let remainingMeta;
+          let clearedStats = { removedCookies: 0, removedOrigins: 0 };
           try {
-            let sharedExisting = { cookies: [], origins: [] };
-            if (typeof sharedCtx.storageState === "function") {
-              try {
-                sharedExisting = await sharedCtx.storageState({ indexedDB: true });
-              } catch {
-                sharedExisting = { cookies: [], origins: [] };
-              }
-            }
-            await clearDomainsOffline(sharedCtx, sharedExisting, [normDomain], []);
-            let afterState = { cookies: [], origins: [] };
-            if (typeof sharedCtx.storageState === "function") {
-              try {
-                afterState = await sharedCtx.storageState({ indexedDB: true });
-              } catch {
-                afterState = { cookies: [], origins: [] };
-              }
-            }
+            const sharedExisting = await collectStorageStateOffline(sharedCtx, prevShared.origins);
+            clearedStats = await clearDomainsOffline(
+              sharedCtx,
+              sharedExisting,
+              [normDomain],
+              [],
+              prevShared.origins,
+            );
+            const afterState = await collectStorageStateOffline(sharedCtx, prevShared.origins);
             remainingMeta = summarizeStorageStateMeta(afterState);
           } finally {
             try {
@@ -1438,7 +1514,6 @@ export async function createBrowserServer(options = {}) {
             }
           }
 
-          const prevShared = readSharedMeta(profilesRoot);
           const nextRevision = prevShared.revision + 1;
           const nextRevoked = {
             ...prevShared.revokedDomains,
@@ -1453,7 +1528,11 @@ export async function createBrowserServer(options = {}) {
           sendJson(res, 200, {
             ok: true,
             shared: true,
+            domain: normDomain,
             revoked: normDomain,
+            removedCookies: clearedStats.removedCookies,
+            removedOrigins: clearedStats.removedOrigins,
+            remainingDomains: written.domains,
             revision: written.revision,
             domains: written.domains,
             revokedDomains: written.revokedDomains,

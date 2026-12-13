@@ -20,6 +20,23 @@ function normalizeStringArray(value) {
   return Array.from(set).sort();
 }
 
+function normalizeOrigins(value) {
+  if (!Array.isArray(value)) return [];
+  const set = new Set();
+  for (const item of value) {
+    if (typeof item !== "string" || !item.trim()) continue;
+    try {
+      const u = new URL(item.trim());
+      if (u.protocol === "http:" || u.protocol === "https:") {
+        set.add(u.origin);
+      }
+    } catch {
+      // 忽略非法 origin
+    }
+  }
+  return Array.from(set).sort();
+}
+
 function normalizeNonNegInt(value) {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
 }
@@ -56,6 +73,7 @@ export function readSharedMeta(profilesRoot) {
       exists: false,
       revision: 0,
       domains: [],
+      origins: [],
       revokedDomains: {},
       cookieCount: 0,
       originCount: 0,
@@ -68,6 +86,7 @@ export function readSharedMeta(profilesRoot) {
       exists: true,
       revision: normalizeNonNegInt(parsed?.revision),
       domains: normalizeStringArray(parsed?.domains),
+      origins: normalizeOrigins(parsed?.origins),
       revokedDomains: normalizeRevokedDomains(parsed?.revokedDomains),
       cookieCount: normalizeNonNegInt(parsed?.cookieCount),
       originCount: normalizeNonNegInt(parsed?.originCount),
@@ -78,6 +97,7 @@ export function readSharedMeta(profilesRoot) {
       exists: false,
       revision: 0,
       domains: [],
+      origins: [],
       revokedDomains: {},
       cookieCount: 0,
       originCount: 0,
@@ -91,6 +111,7 @@ export function writeSharedMeta(profilesRoot, meta) {
   const payload = {
     revision: normalizeNonNegInt(meta?.revision),
     domains: normalizeStringArray(meta?.domains),
+    origins: normalizeOrigins(meta?.origins),
     revokedDomains: normalizeRevokedDomains(meta?.revokedDomains),
     cookieCount: normalizeNonNegInt(meta?.cookieCount),
     originCount: normalizeNonNegInt(meta?.originCount),
@@ -106,6 +127,7 @@ export function readPersonaMeta(profileDir) {
     return {
       exists: false,
       domains: [],
+      origins: [],
       privateDomains: [],
       syncedSharedRevision: 0,
       cookieCount: 0,
@@ -123,6 +145,7 @@ export function readPersonaMeta(profileDir) {
     return {
       exists: true,
       domains,
+      origins: normalizeOrigins(parsed?.origins),
       privateDomains,
       syncedSharedRevision,
       cookieCount: normalizeNonNegInt(parsed?.cookieCount),
@@ -133,6 +156,7 @@ export function readPersonaMeta(profileDir) {
     return {
       exists: false,
       domains: [],
+      origins: [],
       privateDomains: [],
       syncedSharedRevision: 0,
       cookieCount: 0,
@@ -146,6 +170,7 @@ export function writePersonaMeta(profileDir, meta) {
   const payload = {
     updatedAt: typeof meta?.updatedAt === "string" ? meta.updatedAt : new Date().toISOString(),
     domains: normalizeStringArray(meta?.domains),
+    origins: normalizeOrigins(meta?.origins),
     privateDomains: normalizeStringArray(meta?.privateDomains),
     syncedSharedRevision: normalizeNonNegInt(meta?.syncedSharedRevision),
     cookieCount: normalizeNonNegInt(meta?.cookieCount),

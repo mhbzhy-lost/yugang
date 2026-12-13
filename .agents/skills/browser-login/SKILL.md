@@ -70,9 +70,9 @@ npm run browser:login -- --shared --revoke <domain> [--ssh macmini]
   - 多次为同一人格登录不同网站时，会保留已导入站点的 Cookie 与 Origin，仅按 `(domain, path, name)` 覆盖同键 Cookie，并按 `name` 增量合并 `localStorage` 与 `indexedDB`。
   - 来自新登录的会话 Cookie（`expires <= 0`）会自动提升为 +90 天持久化过期时间，避免容器重启后登录态丢失。
 - **公共凭据池（`/profiles/_shared/`）与惰性水合机制**：
-  - 使用 `--shared` 导入的登录态存储在容器内公共 profile 目录 `/profiles/_shared/`，并在非敏感元数据 `.profile-meta.json`（权限 `0600`，仅记录版本号与域名列表，绝不落盘任何凭据值）中递增 `revision`。
+  - 使用 `--shared` 导入的登录态存储在容器内公共 profile 目录 `/profiles/_shared/`，并在非敏感元数据 `.yugang-shared-meta.json` / `.yugang-profile-meta.json`（权限 `0600`，仅记录版本号、域名与合法 origin 列表，绝不落盘任何凭据值）中递增 `revision`。
   - 各人格在首次打开浏览会话且 `syncedSharedRevision < shared.revision` 时，侧车在安装 SSRF 路由守卫前离线惰性同步：先清理新近被 `--shared --revoke` 撤销的域名，再增量水合公共凭据池中未被人格覆盖的域名。
-  - **`privateDomains` 私有优先规则与老旧人格兼容**：通过 `--persona <名>` 导入的域名会登记到该人格的 `privateDomains`，后续公共池更新或撤销均不会覆盖或清除这些私有域名；对于升级前已存在但缺少 `.profile-meta.json` 的老旧人格目录，侧车首次同步时会自动将其中已有的全部域名继承为 `privateDomains`，避免已有私有登录态被公共池覆盖。
+  - **`privateDomains` 私有优先规则与老旧人格兼容**：通过 `--persona <名>` 导入的域名会登记到该人格的 `privateDomains`，后续公共池更新或撤销均不会覆盖或清除这些私有域名；当人格目录下已存在旧版 `.yugang-profile-meta.json` 且缺少 `privateDomains` 字段时，侧车读取时会自动继承其中既有的 `domains` 作为 `privateDomains`；若目录无元数据文件，则视作新人格（`privateDomains` 为空）。
   - **单端登录 / 一次性轮换 Refresh Token 站点注意事项**：多人格共享公共凭据本质上是复制同一份会话状态，对于强单端登录（互踢下线）或使用一次性轮换 Refresh Token 的站点，仍建议通过 `--persona <人格名>` 为各人格分别导入独立账号。
 - **鉴权与零明文泄露**：
   - `storageState` 仅通过 `stdin` 管道进入 `docker compose exec -T browser node -e ...`；容器内直接读取 `process.env.BROWSER_SERVER_TOKEN` 鉴权，**绝不将 token、Cookie 或 localStorage 放进命令行参数**。
