@@ -190,23 +190,37 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     assert.equal(w % 8, 0);
     assert.equal(h % 8, 0);
   }
-  // V8 正常档位（~2.0 MP）：全部 16 的倍数（兼容双人 RS 画布），且精确保持各自比例
+  // V8 正常档位（~1.9 MP）：全部 16 的倍数（兼容双人 RS 画布），Stage 2a 动态倍率封顶 1.4x 且精修单边 ≤ 2500
   assert.deepEqual(ANIMA38B_RATIO_SIZES, {
-    "1:1": [1408, 1408],
-    "3:4": [1248, 1664],
-    "4:3": [1664, 1248],
-    "2:3": [1152, 1728],
-    "3:2": [1728, 1152],
-    "9:16": [1072, 1904],
-    "16:9": [1904, 1072],
-    "9:19.5": [960, 2080],
+    "1:1": [1376, 1376],
+    "3:4": [1200, 1600],
+    "4:3": [1600, 1200],
+    "2:3": [1120, 1680],
+    "3:2": [1680, 1120],
+    "9:16": [1040, 1840],
+    "16:9": [1840, 1040],
+    "9:19.5": [944, 2048],
   });
-  for (const [w, h] of Object.values(ANIMA38B_RATIO_SIZES)) {
+  for (const [ratio, [w, h]] of Object.entries(ANIMA38B_RATIO_SIZES)) {
     assert.equal(w % 16, 0);
     assert.equal(h % 16, 0);
-    assert.ok(w * h >= 1_900_000 && w * h <= 2_100_000, `${w}x${h}`);
+    assert.ok(w * h >= 1_850_000 && w * h <= 2_000_000, `${ratio} ${w}x${h}`);
+    const gSingle = anima38bBackend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, solo", width: w, height: h, seed: 42 }).graph;
+    const gMulti = anima38bBackend.buildGraph({ mode: "multi", fast: false, hd: false, prompt: "2girls", width: w, height: h, seed: 42, parts: [{ text: "a" }, { text: "b" }] }).graph;
+    const scaleBy = Number(gSingle["23"]?.inputs.scale_by);
+    assert.equal(gMulti["23"]?.inputs.scale_by, scaleBy, `anima3.8b multi ${ratio} scale_by`);
+    const stage2aScale = Math.round(scaleBy * 4 * 1000) / 1000;
+    const refinedW = Math.round(w * stage2aScale);
+    const refinedH = Math.round(h * stage2aScale);
+    assert.ok(Math.max(refinedW, refinedH) <= 2500, `anima3.8b ${ratio} Stage 2a exceeds 2500: ${refinedW}x${refinedH}`);
+    assert.equal(gSingle["211"]?.inputs.max_value, Math.round(refinedW * refinedH * 0.04 * 4), `anima3.8b ${ratio} FaceDetailer max_value`);
   }
-  assert.equal(ANIMA38B_RATIO_SIZES["9:19.5"][0] * 19.5, ANIMA38B_RATIO_SIZES["9:19.5"][1] * 9);
+  for (const [ratio, expectedScaleBy] of [["3:4", 0.35], ["9:16", 0.325], ["9:19.5", 0.3]] as const) {
+    const [w, h] = ANIMA38B_RATIO_SIZES[ratio];
+    const g = anima38bBackend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, solo", width: w, height: h, seed: 42 }).graph;
+    assert.equal(g["23"]?.inputs.scale_by, expectedScaleBy, `anima3.8b ${ratio} scale_by`);
+  }
+  assert.ok(Math.abs(ANIMA38B_RATIO_SIZES["9:19.5"][0] / ANIMA38B_RATIO_SIZES["9:19.5"][1] - 9 / 19.5) < 0.002);
   assert.equal(ANIMA38B_RATIO_SIZES["3:4"][0] * 4, ANIMA38B_RATIO_SIZES["3:4"][1] * 3);
 
   // 1. single（有 LoRA vs 跨族降级）

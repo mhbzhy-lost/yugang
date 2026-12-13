@@ -198,8 +198,8 @@
     "inputs": {
       "model": "wan2.7-image",
       "prompt": "{{LAYOUT_PROMPT}}, flat cel-shaded anime illustration, clean outlines, no text, no calligraphy, no watermark",
-      "width": 1248,
-      "height": 1664,
+      "width": 1200,
+      "height": 1600,
       "seed": 1234566,
       "match_reference_aspect": false,
       "base_url": "https://token-plan.maas.qianwenaiapi.com",
@@ -247,7 +247,7 @@
       "target": "area(=w*h)",
       "mode": true,
       "min_value": 0,
-      "max_value": 651282
+      "max_value": 602112
     }
   },
   "212": {

@@ -43,8 +43,8 @@
   "10": {
     "class_type": "EmptySD3LatentImage",
     "inputs": {
-      "width": 1248,
-      "height": 1664,
+      "width": 1200,
+      "height": 1600,
       "batch_size": 1
     }
   },
@@ -69,7 +69,7 @@
       ],
       "seed": 1234567,
       "steps": 40,
-      "cfg": 4.0,
+      "cfg": 4,
       "sampler_name": "er_sde",
       "scheduler": "normal",
       "denoise": 1
@@ -182,7 +182,7 @@
       ],
       "seed": 1234568,
       "steps": 20,
-      "cfg": 4.0,
+      "cfg": 4,
       "sampler_name": "er_sde",
       "scheduler": "normal",
       "denoise": 0.32
@@ -239,7 +239,7 @@
       "target": "area(=w*h)",
       "mode": true,
       "min_value": 0,
-      "max_value": 651282
+      "max_value": 602112
     }
   },
   "212": {
@@ -276,7 +276,7 @@
       "max_size": 768,
       "seed": 1234569,
       "steps": 18,
-      "cfg": 4.0,
+      "cfg": 4,
       "sampler_name": "er_sde",
       "scheduler": "normal",
       "positive": [

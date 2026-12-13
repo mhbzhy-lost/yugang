@@ -233,3 +233,15 @@ export function fitFastBaseSize(width: number, height: number, targetPixels: num
     Math.max(64, Math.round((height * scale) / 16) * 16),
   ];
 }
+
+const STAGE2A_SCALE_CANDIDATES = [1.4, 1.3, 1.2] as const;
+const STAGE2A_MAX_LONG_EDGE = 2460;
+
+/** 按基础分辨率长边动态选择 Stage 2a 放大倍率：在 [1.4, 1.3, 1.2] 中取使长边 ≤ 2460 的最大倍率，兜底 1.2。 */
+export function pickStage2aScaleByLongEdge(width: number, height: number): number {
+  const longEdge = Math.max(width, height);
+  for (const scale of STAGE2A_SCALE_CANDIDATES) {
+    if (longEdge * scale <= STAGE2A_MAX_LONG_EDGE) return scale;
+  }
+  return 1.2;
+}

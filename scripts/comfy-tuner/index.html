@@ -1153,25 +1153,36 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     notes.textContent = list.length ? `单管线差异：${list.join('；')}` : '';
     notes.classList.toggle('hidden', !list.length);
   }
-  function renderAspectChips(ratioSizes) {
+  function renderAspectChips(ratioSizes, ratioUpscaleFactors) {
     if (!ratioSizes || typeof ratioSizes !== 'object') return;
     const wrap = $('#aspect-chips');
     wrap.innerHTML = '';
+    const ufMap = ratioUpscaleFactors && typeof ratioUpscaleFactors === 'object' ? ratioUpscaleFactors : {};
+    const ufValues = Object.values(ufMap).filter((v) => Number.isFinite(Number(v)));
+    const hasVaryingUf = new Set(ufValues.map((v) => Number(v))).size > 1;
     Object.entries(ratioSizes).forEach(([ratio, dims]) => {
       if (!Array.isArray(dims) || dims.length < 2) return;
       const w = String(dims[0]);
       const h = String(dims[1]);
+      const ratioUf = Number.isFinite(Number(ufMap[ratio])) ? Number(ufMap[ratio]) : null;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'chip';
       btn.dataset.ratio = ratio;
       btn.dataset.w = w;
       btn.dataset.h = h;
-      btn.textContent = `${ratio} ${w}×${h}`;
+      if (ratioUf != null) btn.dataset.ratioUf = String(ratioUf);
+      btn.textContent = hasVaryingUf && ratioUf != null ? `${ratio} ${w}×${h} · ${ratioUf}×` : `${ratio} ${w}×${h}`;
+      if (hasVaryingUf && ratioUf != null) {
+        btn.title = `${ratio} ${w}×${h}（精修倍率 ${ratioUf}×）`;
+      }
       btn.addEventListener('click', () => {
         state.drawRatio = ratio;
         $('#width').value = w;
         $('#height').value = h;
+        if (ratioUf != null && $('#upscaler').value !== 'none') {
+          $('#upscale-factor').value = String(ratioUf);
+        }
         changed();
       });
       wrap.appendChild(btn);
@@ -1182,10 +1193,12 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     if (!cur || !cur.spec) return;
     const { preset, mode, spec } = cur;
     const ratioSizes = spec.ratio_sizes || {};
+    const ratioUpscaleFactors = spec.ratio_upscale_factors || {};
     const ratio = ratioSizes[state.drawRatio] ? state.drawRatio : (spec.default_ratio || '3:4');
     state.drawRatio = ratio;
     const dims = ratioSizes[ratio] || [DEFAULTS.width, DEFAULTS.height];
-    renderAspectChips(ratioSizes);
+    const ratioUf = Number.isFinite(Number(ratioUpscaleFactors[ratio])) ? Number(ratioUpscaleFactors[ratio]) : spec.upscale_factor;
+    renderAspectChips(ratioSizes, ratioUpscaleFactors);
     const keepPositive = applyPresetQualityTags($('#positive').value, spec);
     const keepSeed = numValue('#seed', -1);
     applyParams({
@@ -1202,7 +1215,7 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
       seed: keepSeed,
       sage_attention: !!spec.sage_attention,
       upscaler: spec.upscaler || 'none',
-      upscale_factor: spec.upscale_factor,
+      upscale_factor: ratioUf,
       upscale_steps: spec.upscale_steps,
       upscale_denoise: spec.upscale_denoise,
     });

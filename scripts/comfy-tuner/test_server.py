@@ -1234,9 +1234,12 @@ class DrawPresetsContractTest(unittest.TestCase):
             for mode in supported:
                 spec = modes[mode]
                 ratio_sizes = spec["ratio_sizes"]
+                ratio_upscale_factors = spec["ratio_upscale_factors"]
                 self.assertEqual(len(ratio_sizes), 8, f"{preset['id']}/{mode} 应含 8 档比例")
+                self.assertEqual(set(ratio_upscale_factors.keys()), set(ratio_sizes.keys()), f"{preset['id']}/{mode} 应含 8 档比例倍率")
                 for ratio, dims in ratio_sizes.items():
                     w, h = dims
+                    ratio_uf = ratio_upscale_factors[ratio]
                     raw = {
                         "unet_name": spec["unet_name"],
                         "positive": "1girl, solo",
@@ -1251,7 +1254,7 @@ class DrawPresetsContractTest(unittest.TestCase):
                         "seed": 42,
                         "sage_attention": spec["sage_attention"],
                         "upscaler": spec["upscaler"],
-                        "upscale_factor": spec["upscale_factor"],
+                        "upscale_factor": ratio_uf,
                         "upscale_steps": spec["upscale_steps"],
                         "upscale_denoise": spec["upscale_denoise"],
                     }
@@ -1271,7 +1274,7 @@ class DrawPresetsContractTest(unittest.TestCase):
                     self.assertEqual(params["height"], h, tag)
                     self.assertEqual(params["sage_attention"], spec["sage_attention"], tag)
                     self.assertEqual(params["upscaler"], spec["upscaler"], tag)
-                    self.assertAlmostEqual(params["upscale_factor"], spec["upscale_factor"], places=4, msg=tag)
+                    self.assertAlmostEqual(params["upscale_factor"], ratio_uf, places=4, msg=tag)
                     self.assertEqual(params["upscale_steps"], spec["upscale_steps"], tag)
                     self.assertAlmostEqual(params["upscale_denoise"], spec["upscale_denoise"], places=4, msg=tag)
 
@@ -1296,11 +1299,21 @@ class DrawPresetsContractTest(unittest.TestCase):
         self.assertGreaterEqual(checked, 10 * 8)
 
         by_id = {p["id"]: p for p in presets}
+        anima38b_single = by_id["anima3.8b"]["modes"]["single"]
         self.assertEqual(
-            by_id["anima3.8b"]["modes"]["single"]["positive_suffix"],
+            anima38b_single["positive_suffix"],
             "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
         )
-        self.assertEqual(by_id["anima3.8b"]["modes"]["single"]["positive_prefix"], "")
+        self.assertEqual(anima38b_single["positive_prefix"], "")
+        self.assertEqual(anima38b_single["ratio_sizes"]["3:4"], [1200, 1600])
+        self.assertAlmostEqual(anima38b_single["ratio_upscale_factors"]["3:4"], 1.4, places=4)
+        self.assertEqual(anima38b_single["ratio_sizes"]["9:16"], [1040, 1840])
+        self.assertAlmostEqual(anima38b_single["ratio_upscale_factors"]["9:16"], 1.3, places=4)
+        self.assertEqual(anima38b_single["ratio_sizes"]["9:19.5"], [944, 2048])
+        self.assertAlmostEqual(anima38b_single["ratio_upscale_factors"]["9:19.5"], 1.2, places=4)
+        for ratio, (w, h) in anima38b_single["ratio_sizes"].items():
+            uf = anima38b_single["ratio_upscale_factors"][ratio]
+            self.assertLessEqual(round(max(w, h) * uf), 2500, f"anima3.8b/single/{ratio} 精修长边应 <= 2500")
         self.assertEqual(
             by_id["anima2b"]["modes"]["single"]["positive_suffix"],
             "masterpiece, best quality, amazing quality, absurdres, highres",

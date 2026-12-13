@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
  * 本文件仅负责动态 RS 布局几何、分角色提示词/LoRA 与运行期字段注入。
  */
 import type { Graph, Link, Node } from "../../engine.ts";
-import { renderNegativeTemplate, renderPromptTemplate } from "../anima-primitives.ts";
+import { pickStage2aScaleByLongEdge, renderNegativeTemplate, renderPromptTemplate } from "../anima-primitives.ts";
 import type {
   DrawMultiFraming,
   DrawMultiLayout,
@@ -757,6 +757,9 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["11"].inputs.boundary_hold_steps = layoutCfg.boundaryHoldSteps;
   g["12"].inputs.filename_prefix = `interaction/${label}/initial`;
 
+  if (!fast) {
+    g["23"].inputs.scale_by = pickStage2aScaleByLongEdge(input.width, input.height) / 4;
+  }
   g["25"].inputs.text = stage2Positive;
   g["25"].inputs.clip = baseClip;
   g["26"].inputs.text = negative;

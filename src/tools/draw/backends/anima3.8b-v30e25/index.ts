@@ -21,6 +21,7 @@ import {
   joinPromptSegments,
   normalizeAnimaPrompt,
   normalizeTagForm,
+  pickStage2aScaleByLongEdge,
   renderNegativeTemplate,
   renderPromptTemplate,
   stripRoleSubjectTags,
@@ -92,21 +93,20 @@ const MULTI_HD_CONTRACT: ReadonlyArray<readonly [string, string]> = [
 ];
 
 export const ANIMA38B_V30E25_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>> = {
-  "1:1": [1408, 1408],
-  "3:4": [1248, 1664],
-  "4:3": [1664, 1248],
-  "2:3": [1152, 1728],
-  "3:2": [1728, 1152],
-  "9:16": [1072, 1904],
-  "16:9": [1904, 1072],
-  "9:19.5": [960, 2080],
+  "1:1": [1376, 1376],
+  "3:4": [1200, 1600],
+  "4:3": [1600, 1200],
+  "2:3": [1120, 1680],
+  "3:2": [1680, 1120],
+  "9:16": [1040, 1840],
+  "16:9": [1840, 1040],
+  "9:19.5": [944, 2048],
 };
 
 const UNET_NODE_ID = "1";
 const SAGE_ATTENTION_NODE_ID = "901";
 const FIRST_BLOCK_CACHE_NODE_ID = "902";
 const FAST_TARGET_PIXELS = 864 * 1152;
-const STAGE2A_CUMULATIVE_SCALE = 1.4;
 const DETAILER_CROP_FACTOR = 2.0;
 const DETAILER_MAX_FACE_RATIO = 0.04;
 
@@ -280,15 +280,19 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
   graph["7"].inputs.seed = args.seed ?? randomBytes(4).readUInt32BE();
   graph["72"].inputs.seed = randomBytes(4).readUInt32BE();
   if (args.cfg !== undefined) graph["7"].inputs.cfg = args.cfg;
-  const baseW = args.width ?? 1248;
-  const baseH = args.height ?? 1664;
+  const baseW = args.width ?? 1200;
+  const baseH = args.height ?? 1600;
   if (isFast && !args.ref) {
     const [fastW, fastH] = fitFastBaseSize(baseW, baseH, FAST_TARGET_PIXELS);
     graph["6"].inputs.width = fastW;
     graph["6"].inputs.height = fastH;
+    graph["92"].inputs.scale_by = pickStage2aScaleByLongEdge(fastW, fastH) / 4;
   } else {
     graph["6"].inputs.width = baseW;
     graph["6"].inputs.height = baseH;
+    if (!args.ref) {
+      graph["92"].inputs.scale_by = pickStage2aScaleByLongEdge(baseW, baseH) / 4;
+    }
   }
 
   const stripScoreTags = args.promptProfile?.stripScoreTags;
@@ -418,8 +422,10 @@ function buildSingleGraph(request: DrawBuildRequest, modelFile: string): Graph {
   g["27"].inputs.seed = randomBytes(4).readUInt32BE(0);
   g["213"].inputs.seed = randomBytes(4).readUInt32BE(0);
 
-  const stage2aW = Math.round(request.width * STAGE2A_CUMULATIVE_SCALE);
-  const stage2aH = Math.round(request.height * STAGE2A_CUMULATIVE_SCALE);
+  const stage2aScale = pickStage2aScaleByLongEdge(request.width, request.height);
+  g["23"].inputs.scale_by = stage2aScale / 4;
+  const stage2aW = Math.round(request.width * stage2aScale);
+  const stage2aH = Math.round(request.height * stage2aScale);
   g["211"].inputs.max_value = remoteFaceMaxArea(stage2aW, stage2aH);
   g["212"].inputs.text = renderPromptTemplate(
     String(g["212"].inputs.text),
@@ -451,7 +457,7 @@ const REGIONAL_MULTI_DEPS: RegionalMultiDeps = {
 
 function validateAnima38bV30e25AccelSelfCheck(): void {
   const refInputName = `yugang-ref-${"0".repeat(36)}.png`;
-  const base = { prompt: "1girl, solo, smile", width: 1248, height: 1664, hd: false } as const;
+  const base = { prompt: "1girl, solo, smile", width: 1200, height: 1600, hd: false } as const;
   const twoParts: readonly DrawMultiPart[] = [{ text: "left girl" }, { text: "right girl" }];
   const cases: readonly { readonly req: DrawBuildRequest; readonly expectCache: AnimaV30e25FbCacheProfile | undefined }[] = [
     { req: { ...base, mode: "single", fast: false }, expectCache: "single" },

@@ -33,13 +33,53 @@ test("anima3.8b-wan 元信息、能力声明、尺寸守卫（C1/S1）与隔离�
     placement: false,
   });
 
-  // 全 8 档尺寸：16 对齐、[256, 2560] 且 ×2.1 <= 4096
-  assert.deepEqual(ANIMA38B_WAN_RATIO_SIZES["9:19.5"], [896, 1936]);
+  // 全 8 档尺寸：16 对齐、[256, 2560]、动态 Stage 2a 精修后长边 ≤ 2500、HD 后长边 ≤ 4096
+  assert.deepEqual(ANIMA38B_WAN_RATIO_SIZES, {
+    "1:1": [1376, 1376],
+    "3:4": [1200, 1600],
+    "4:3": [1600, 1200],
+    "2:3": [1120, 1680],
+    "3:2": [1680, 1120],
+    "9:16": [1040, 1840],
+    "16:9": [1840, 1040],
+    "9:19.5": [944, 2048],
+  });
   for (const [ratio, [w, h]] of Object.entries(ANIMA38B_WAN_RATIO_SIZES)) {
     assert.equal(w % 16, 0, `${ratio} width ${w} must be multiple of 16`);
     assert.equal(h % 16, 0, `${ratio} height ${h} must be multiple of 16`);
     assert.ok(w >= 256 && w <= 2560 && h >= 256 && h <= 2560, `${ratio} out of [256, 2560]: ${w}x${h}`);
-    assert.ok(Math.round(Math.max(w, h) * 2.1) <= 4096, `${ratio} hd 2.1x exceeds 4096: ${w}x${h}`);
+    const built = anima38bWanBackend.buildGraph({
+      mode: "single",
+      fast: false,
+      hd: true,
+      prompt: "1girl, smile",
+      layoutPrompt: "A smiling girl",
+      width: w,
+      height: h,
+      seed: 42,
+    });
+    const scaleBy = Number(built.graph["23"]?.inputs.scale_by);
+    const stage2aScale = Math.round(scaleBy * 4 * 1000) / 1000;
+    const refinedW = Math.round(w * stage2aScale);
+    const refinedH = Math.round(h * stage2aScale);
+    assert.ok(Math.max(refinedW, refinedH) <= 2500, `${ratio} Stage 2a exceeds 2500: ${refinedW}x${refinedH}`);
+    assert.ok(Math.round(Math.max(refinedW, refinedH) * 1.5) <= 4096, `${ratio} hd exceeds 4096`);
+    assert.equal(built.graph["211"]?.inputs.max_value, Math.round(refinedW * refinedH * 0.04 * 4), `${ratio} FaceDetailer max_value`);
+  }
+  // 显式核对 3:4 / 9:16 / 9:19.5 三档动态倍率
+  for (const [ratio, expectedScaleBy] of [["3:4", 0.35], ["9:16", 0.325], ["9:19.5", 0.3]] as const) {
+    const [w, h] = ANIMA38B_WAN_RATIO_SIZES[ratio];
+    const built = anima38bWanBackend.buildGraph({
+      mode: "single",
+      fast: false,
+      hd: false,
+      prompt: "1girl, smile",
+      layoutPrompt: "A smiling girl",
+      width: w,
+      height: h,
+      seed: 42,
+    });
+    assert.equal(built.graph["23"]?.inputs.scale_by, expectedScaleBy, `anima3.8b-wan ${ratio}`);
   }
 
   // Review Focus 1 & 5

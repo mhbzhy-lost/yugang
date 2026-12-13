@@ -58,7 +58,7 @@ const SPECS: readonly BackendSpec[] = [
     modelKey: "Anima-3.8B v30e25",
     file: "Anima-3.8B-v1.1-v30e25.safetensors",
     label: "Anima-3.8B v1.1 + v30e25 (ext 0.5)",
-    ratio3x4: [1248, 1664],
+    ratio3x4: [1200, 1600],
     sharedLoraClass: "AnimaLoRARemapTagLoader",
     cacheOnSingle: true,
     hadesOnSingle: true,
@@ -455,23 +455,35 @@ test("v30e25 双人 RS 构建：分角色 LoRA 直挂 302、同文件共享 LoRA
   }
 });
 
-test("v30e25 比例表：全 16 倍数（RS 画布约束），2B 沿用 ~1.1MP、3.8B 沿用 ~2MP，非 16 倍数画布被 RS 管线拒绝", () => {
+test("v30e25 比例表：全 16 倍数（RS 画布约束），2B 沿用 ~1.1MP、3.8B 沿用 ~1.9MP + 动态 Stage 2a 倍率，非 16 倍数画布被 RS 管线拒绝", () => {
   for (const sizes of [ANIMA38B_V30E25_RATIO_SIZES, ANIMA2B_V30E25_RATIO_SIZES]) {
     for (const [w, h] of Object.values(sizes)) {
       assert.equal(w % 16, 0);
       assert.equal(h % 16, 0);
     }
     assert.equal(sizes["3:4"][0] * 4, sizes["3:4"][1] * 3);
-    assert.equal(sizes["9:19.5"][0] * 19.5, sizes["9:19.5"][1] * 9);
+    assert.ok(Math.abs(sizes["9:19.5"][0] / sizes["9:19.5"][1] - 9 / 19.5) < 0.002);
   }
-  assert.deepEqual(ANIMA38B_V30E25_RATIO_SIZES["3:4"], [1248, 1664]);
+  assert.deepEqual(ANIMA38B_V30E25_RATIO_SIZES["3:4"], [1200, 1600]);
   assert.deepEqual(ANIMA2B_V30E25_RATIO_SIZES["3:4"], [912, 1216]);
+  for (const [ratio, expectedScaleBy] of [["3:4", 0.35], ["9:16", 0.325], ["9:19.5", 0.3]] as const) {
+    const [w, h] = ANIMA38B_V30E25_RATIO_SIZES[ratio];
+    const single = anima38bV30e25Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, solo", width: w, height: h, seed: 42 }).graph;
+    const multi = anima38bV30e25Backend.buildGraph({ mode: "multi", fast: false, hd: false, prompt: "2girls", width: w, height: h, seed: 42, parts: [{ text: "a" }, { text: "b" }] }).graph;
+    assert.equal(single["23"]?.inputs.scale_by, expectedScaleBy, `v30e25 single ${ratio}`);
+    assert.equal(multi["23"]?.inputs.scale_by, expectedScaleBy, `v30e25 multi ${ratio}`);
+    const stage2aScale = expectedScaleBy * 4;
+    const refinedW = Math.round(w * stage2aScale);
+    const refinedH = Math.round(h * stage2aScale);
+    assert.ok(Math.max(refinedW, refinedH) <= 2500, `v30e25 ${ratio} Stage 2a exceeds 2500`);
+    assert.equal(single["211"]?.inputs.max_value, Math.round(refinedW * refinedH * 0.04 * 4), `v30e25 ${ratio} FaceDetailer max_value`);
+  }
   assert.throws(
     () => anima2bV30e25Backend.buildGraph({ mode: "multi", fast: false, hd: false, prompt: "2girls", width: 913, height: 912, parts: [{ text: "a" }, { text: "b" }] }),
     /invalid interaction canvas/,
   );
   assert.throws(
-    () => anima38bV30e25Backend.buildGraph({ mode: "multi", fast: false, hd: false, prompt: "2girls", width: 1249, height: 1664, parts: [{ text: "a" }, { text: "b" }] }),
+    () => anima38bV30e25Backend.buildGraph({ mode: "multi", fast: false, hd: false, prompt: "2girls", width: 1201, height: 1600, parts: [{ text: "a" }, { text: "b" }] }),
     /invalid interaction canvas/,
   );
 });

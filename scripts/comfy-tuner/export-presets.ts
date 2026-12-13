@@ -47,6 +47,7 @@ interface ModePreset {
   readonly upscale_denoise: number;
   readonly default_ratio: DrawRatio;
   readonly ratio_sizes: Record<DrawRatio, [number, number]>;
+  readonly ratio_upscale_factors: Record<DrawRatio, number>;
   readonly notes: string[];
 }
 
@@ -110,6 +111,47 @@ function extractPositiveQualityParts(rawTemplate: string): {
   return { prefix, suffix, hint };
 }
 
+function extractStage2aUpscaleFactor(graph: Graph, fallback: number): number {
+  const latentIds = new Set(findNodes(graph, ["EmptySD3LatentImage", "EmptyLatentImage"]).map(([id]) => id));
+  const ksamplers = findNodes(graph, ["KSampler"]);
+  const advSamplers = findNodes(graph, ["KSamplerAdvanced"]);
+  const stage1Entry =
+    ksamplers.find(([, n]) => latentIds.has(refNodeId(n.inputs.latent_image) ?? "")) ??
+    advSamplers.find(([, n]) => latentIds.has(refNodeId(n.inputs.latent_image) ?? "")) ??
+    ksamplers[0] ??
+    advSamplers[0];
+  const stage1Id = stage1Entry?.[0];
+  const vaeEncodeIds = new Set(findNodes(graph, ["VAEEncode"]).map(([id]) => id));
+  const refineSamplers = ksamplers.filter(
+    ([id, n]) => id !== stage1Id && vaeEncodeIds.has(refNodeId(n.inputs.latent_image) ?? ""),
+  );
+  if (refineSamplers.length === 0) return fallback;
+  const [, refineNode] = refineSamplers[0];
+  const encId = refNodeId(refineNode.inputs.latent_image);
+  const encNode = encId ? graph[encId] : undefined;
+  const pixId = encNode ? refNodeId(encNode.inputs.pixels) : null;
+  const pixNode = pixId ? graph[pixId] : undefined;
+  if (pixNode?.class_type === "ImageScaleBy") {
+    const scaleBy = Number(pixNode.inputs.scale_by);
+    const upstreamId = refNodeId(pixNode.inputs.image);
+    const upstreamNode = upstreamId ? graph[upstreamId] : undefined;
+    if (upstreamNode?.class_type === "ImageUpscaleWithModel") {
+      const upLoaderId = refNodeId(upstreamNode.inputs.upscale_model);
+      const upLoader = upLoaderId ? graph[upLoaderId] : undefined;
+      const modelName = upLoader?.class_type === "UpscaleModelLoader" ? String(upLoader.inputs.model_name ?? "") : "";
+      if (modelName) return roundNum(inferUpscaleScaleMultiplier(modelName) * scaleBy, 4);
+    }
+    return roundNum(scaleBy, 4);
+  }
+  if (pixNode?.class_type === "ImageUpscaleWithModel") {
+    const upLoaderId = refNodeId(pixNode.inputs.upscale_model);
+    const upLoader = upLoaderId ? graph[upLoaderId] : undefined;
+    const modelName = upLoader?.class_type === "UpscaleModelLoader" ? String(upLoader.inputs.model_name ?? "") : "";
+    if (modelName) return roundNum(inferUpscaleScaleMultiplier(modelName), 4);
+  }
+  return fallback;
+}
+
 function extractModePreset(
   backendId: string,
   mode: PresetMode,
@@ -117,6 +159,7 @@ function extractModePreset(
 ): ModePreset {
   const backend = getDrawBackend(backendId);
   const ratioSizes = {} as Record<DrawRatio, [number, number]>;
+  const ratioGraphs = {} as Record<DrawRatio, Graph>;
 
   for (const ratio of RATIOS) {
     const [w, h] = backend.ratioSizes[ratio];
@@ -136,6 +179,7 @@ function extractModePreset(
     const lw = Number(latentEntry[1].inputs.width);
     const lh = Number(latentEntry[1].inputs.height);
     ratioSizes[ratio] = [lw, lh];
+    ratioGraphs[ratio] = built.graph;
   }
 
   const unetNode = findNodes(rawGraph, ["UNETLoader"])[0]?.[1];
@@ -271,6 +315,11 @@ function extractModePreset(
     notes.push("不含尾部 2× 纯超分后处理");
   }
 
+  const ratioUpscaleFactors = {} as Record<DrawRatio, number>;
+  for (const ratio of RATIOS) {
+    ratioUpscaleFactors[ratio] = extractStage2aUpscaleFactor(ratioGraphs[ratio], upscaleFactor);
+  }
+
   return {
     unet_name: unetName,
     clip,
@@ -291,6 +340,7 @@ function extractModePreset(
     upscale_denoise: upscaleDenoise,
     default_ratio: DEFAULT_RATIO,
     ratio_sizes: ratioSizes,
+    ratio_upscale_factors: ratioUpscaleFactors,
     notes,
   };
 }

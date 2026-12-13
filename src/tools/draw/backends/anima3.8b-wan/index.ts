@@ -13,6 +13,7 @@ import {
   joinPromptSegments,
   LAYOUT_PROMPT_SLOT,
   normalizeAnimaPrompt,
+  pickStage2aScaleByLongEdge,
   renderLayoutPromptTemplate,
   renderNegativeTemplate,
   renderPromptTemplate,
@@ -56,20 +57,19 @@ const SINGLE_HD_CONTRACT: ReadonlyArray<readonly [string, string]> = [
 ];
 
 export const ANIMA38B_WAN_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, number]>> = {
-  "1:1": [1408, 1408],
-  "3:4": [1248, 1664],
-  "4:3": [1664, 1248],
-  "2:3": [1152, 1728],
-  "3:2": [1728, 1152],
-  "9:16": [1072, 1904],
-  "16:9": [1904, 1072],
-  "9:19.5": [896, 1936],
+  "1:1": [1376, 1376],
+  "3:4": [1200, 1600],
+  "4:3": [1600, 1200],
+  "2:3": [1120, 1680],
+  "3:2": [1680, 1120],
+  "9:16": [1040, 1840],
+  "16:9": [1840, 1040],
+  "9:19.5": [944, 2048],
 };
 
 const SAGE_ATTENTION_NODE_ID = "901";
 const FIRST_BLOCK_CACHE_NODE_ID = "902";
 const FAST_TARGET_PIXELS = 864 * 1152;
-const STAGE2A_CUMULATIVE_SCALE = 1.4;
 const DETAILER_CROP_FACTOR = 2.0;
 const DETAILER_MAX_FACE_RATIO = 0.04;
 const REF_NAME_RE = /^yugang-ref-[a-f0-9-]{36}\.png$/;
@@ -179,7 +179,7 @@ validateAnima38bWanTemplates();
 
 function validateSelfCheck(): void {
   const refInputName = `yugang-ref-${"0".repeat(36)}.png`;
-  const base = { prompt: "1girl, smile", layoutPrompt: "A smiling girl", width: 1248, height: 1664, hd: false } as const;
+  const base = { prompt: "1girl, smile", layoutPrompt: "A smiling girl", width: 1200, height: 1600, hd: false } as const;
   for (const req of [
     { ...base, mode: "single" as const, fast: false },
     { ...base, mode: "single" as const, fast: false, hd: true },
@@ -281,6 +281,7 @@ export const anima38bWanBackend: DrawBackend = {
       });
       g["7"].inputs.seed = seed;
       g["72"].inputs.seed = randomBytes(4).readUInt32BE(0);
+      g["92"].inputs.scale_by = pickStage2aScaleByLongEdge(wanW, wanH) / 4;
       return {
         graph: g,
         outputNode: "9",
@@ -305,8 +306,10 @@ export const anima38bWanBackend: DrawBackend = {
     g["27"].inputs.seed = randomBytes(4).readUInt32BE(0);
     g["213"].inputs.seed = randomBytes(4).readUInt32BE(0);
 
-    const stage2aW = Math.round(wanW * STAGE2A_CUMULATIVE_SCALE);
-    const stage2aH = Math.round(wanH * STAGE2A_CUMULATIVE_SCALE);
+    const stage2aScale = pickStage2aScaleByLongEdge(wanW, wanH);
+    g["23"].inputs.scale_by = stage2aScale / 4;
+    const stage2aW = Math.round(wanW * stage2aScale);
+    const stage2aH = Math.round(wanH * stage2aScale);
     g["211"].inputs.max_value = calcRemoteFaceMaxArea(stage2aW, stage2aH, DETAILER_CROP_FACTOR, DETAILER_MAX_FACE_RATIO);
     g["212"].inputs.text = renderPromptTemplate(
       String(g["212"].inputs.text),
