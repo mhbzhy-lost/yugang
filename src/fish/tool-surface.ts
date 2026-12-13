@@ -11,6 +11,7 @@ import { loadToolSurface, type ToolSurface } from "../tools/loader.ts";
 import { withSeenLinkHarvest, withToolTimeout } from "../tools/timeout.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import type { FishBase } from "./base.ts";
+import { providerKindOfModel } from "./scene-text.ts";
 
 export interface ToolSurfaceParts {
   surface: ToolSurface;
@@ -50,6 +51,11 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.capabilitiesOf ? { capabilitiesOf: options.capabilitiesOf } : {}),
     ...(options.modelsPath === undefined ? {} : { modelsPath: options.modelsPath }),
     ...(options.chatKeyOf ? { chatKeyOf: options.chatKeyOf } : {}),
+    providerKindOf: (conversationId: string) => {
+      const chatKey = base.chatKeyByConversation.get(conversationId) ?? options.chatKeyOf?.(conversationId);
+      const resolved = chatKey ? options.modelForChat?.(chatKey) : undefined;
+      return providerKindOfModel(resolved?.model?.provider ?? options.model?.provider);
+    },
     // 同一条链路两用：watch 校验关注对象、say_* 校验主动 @ 的目标
     ...(options.groupMembersOf ? { groupMembersOf: options.groupMembersOf, membersOf: options.groupMembersOf } : {}),
     ...(options.onWatchChanged ? { onWatchChanged: options.onWatchChanged } : {}),

@@ -26,6 +26,11 @@ export type SceneEngagement = "legacy" | "free";
 /** 模型通道类型：local = 本地推理（审查弱），cloud = 线上 API。 */
 export type ProviderKind = "local" | "cloud";
 
+/** 模型 provider 通道判定：provider 含 "local" 视为本地推理，其余一律 cloud。 */
+export function providerKindOfModel(provider: string | undefined): ProviderKind {
+  return provider?.includes("local") ? "local" : "cloud";
+}
+
 /** 会话 → 场合：按 chatKey 的 kind 判定；没有 chatKey 或键非法时没有场合。 */
 export function sceneKindOf(chatKey: string | undefined): ChatKind | undefined {
   if (chatKey === undefined || chatKey === "") return undefined;

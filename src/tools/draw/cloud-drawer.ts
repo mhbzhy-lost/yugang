@@ -9,12 +9,14 @@
  *  - 校验失败最多自纠 1 次，自纠消息保留原样 AssistantMessage + toolResult(isError: true)。
  */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
+import type { ProviderKind } from "../../fish/scene-text.ts";
 import type { AssistantMessage, Models, Tool, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { DrawBackend } from "./backends/types.ts";
 import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
-export const MAIN_DRAW_BACKEND_ID = "anima3.8b";
+export const MAIN_DRAW_BACKEND_ID = "anima3.8b-wan";
+export const LOCAL_MAIN_DRAW_BACKEND_ID = "anima3.8b";
 export const MAIN_DRAW_MODEL_KEY = "Wan + DeltaMix 3.8B V8";
 export const MAIN_DRAW_MAX_PROMPT_LENGTH = 2000;
 
@@ -54,6 +56,8 @@ export interface PlanCloudDrawInput {
   prompts: Pick<PromptSet, "drawer" | "drawerRetry" | "drawerToolSchema" | "messages">;
   drawBackend?: () => string;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
+  /** 会话模型通道类型：local 时自动分流至纯本地 anima3.8b 后端；cloud 或缺省保持 anima3.8b-wan。 */
+  providerKind?: ProviderKind;
   store: LocalDrawSessionStore;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -191,9 +195,10 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
           throw new Error(input.prompts.messages["draw_layout_prompt"] ?? "draw_layout_prompt");
         }
         assertPureEnglishTags(args);
+        const backendId = input.providerKind === "local" ? LOCAL_MAIN_DRAW_BACKEND_ID : MAIN_DRAW_BACKEND_ID;
         const resolved = resolveDrawRequest(args, {
           messages: input.prompts.messages,
-          drawBackend: () => MAIN_DRAW_BACKEND_ID,
+          drawBackend: () => backendId,
           drawBackends: input.drawBackends,
           animaOnly: false,
           allowRef: true,

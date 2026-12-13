@@ -1237,3 +1237,62 @@ test("入口校验：instruction 必填且 ≤2000 字；未配 models/drawerMod
     (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_plan_failed"],
   );
 });
+
+test("providerKindOf 按会话自动分流：local 传 providerKind=local 走 anima3.8b，cloud / 缺省走 anima3.8b-wan", async () => {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const mediaRoot = mkdtempSync(join(WORK, "media-provider-kind-"));
+
+  const dualArgs = {
+    layout_prompt: "A black-haired girl standing under sakura trees, smiling.",
+    prompt: "1girl, solo, black hair, smile, sakura petals",
+  };
+  const faux = fauxProvider();
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
+    fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
+    fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const drawerModel = { provider: faux.getModel().provider, modelId: faux.getModel().id };
+
+  const runWithKind = async (convId: string, providerKindOf?: (id: string) => "local" | "cloud") => {
+    const graphs: Graph[] = [];
+    const tool = createDrawTool(manifests.get("draw")!, {
+      prompts,
+      mediaRoot,
+      comfyUrl: "http://127.0.0.1:18190/",
+      models,
+      drawerModel,
+      ...(providerKindOf ? { providerKindOf } : {}),
+      drawExec: async (_url, graph, opts) => {
+        graphs.push(graph);
+        opts.onSubmitted();
+        return PNG;
+      },
+      react: () => {},
+    });
+    const api = {
+      conversationId: convId,
+      callId: "c1",
+      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+      commit: async () => {},
+    } as never;
+    const result = await tool.execute({ instruction: "画一个黑发少女" } as never, api, {} as never);
+    assert.match((result.output[0] as { text: string }).text, /gen\/.*\.png/);
+    return graphs[0];
+  };
+
+  const hasWanNode = (g: Graph) => Object.values(g).some((n) => n.class_type === "YugangDashScopeImage");
+
+  const localGraph = await runWithKind("conv-local", () => "local");
+  assert.equal(hasWanNode(localGraph), false, "local 通道必须走纯本地 anima3.8b，不含 YugangDashScopeImage");
+
+  const cloudGraph = await runWithKind("conv-cloud", () => "cloud");
+  assert.equal(hasWanNode(cloudGraph), true, "cloud 通道必须保持 anima3.8b-wan");
+
+  const defaultGraph = await runWithKind("conv-default");
+  assert.equal(hasWanNode(defaultGraph), true, "缺省 providerKindOf 必须保持 anima3.8b-wan");
+});

@@ -7,6 +7,7 @@ import { createRegistry, defineExtension, type Extension, type ToolRegistration 
 import type { ToolManifest } from "../tools/types.ts";
 import type { FishBase } from "./base.ts";
 import { makeFishExtension } from "./extension.ts";
+import { providerKindOfModel, type ProviderKind } from "./scene-text.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
 
 export interface ExtensionParts {
@@ -35,10 +36,9 @@ export function installExtensions(
     state.chatKeyByConversation.get(conversationId);
   const engagementOf = (chatKey: string) => options.engagementOf?.(chatKey) ?? "legacy";
   // chatKey → provider 通道类型：provider 含 "local" 视为本地推理，其余一律 cloud
-  const providerKindOf = (chatKey: string): import("./scene-text.ts").ProviderKind => {
+  const providerKindOf = (chatKey: string): ProviderKind => {
     const resolved = options.modelForChat?.(chatKey);
-    const provider = resolved?.model?.provider ?? options.model?.provider ?? "";
-    return provider.includes("local") ? "local" : "cloud";
+    return providerKindOfModel(resolved?.model?.provider ?? options.model?.provider);
   };
 
   const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes }, {

@@ -16,11 +16,13 @@ import type { Models } from "@earendil-works/pi-ai";
 import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
 import {
   CloudDrawerError,
+  LOCAL_MAIN_DRAW_BACKEND_ID,
   MAIN_DRAW_BACKEND_ID,
   MAIN_DRAW_MODEL_KEY,
   normalizeRefInput,
   planCloudDraw,
 } from "../src/tools/draw/cloud-drawer.ts";
+import { anima38bBackend } from "../src/tools/draw/backends/anima3.8b/index.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = loadPrompts(join(ROOT, "prompt"));
@@ -317,4 +319,105 @@ test("model_missing：models 里没有 drawer 角色 → fail closed", async () 
     planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { modelRef: { provider: "gw", modelId: "Nobody" } })),
     (err: unknown) => err instanceof CloudDrawerError && err.code === "model_missing",
   );
+});
+
+test("providerKind 分流：local 走纯本地 anima3.8b 并保留 layoutPrompt；cloud / 缺省保持 anima3.8b-wan", async () => {
+  assert.equal(LOCAL_MAIN_DRAW_BACKEND_ID, "anima3.8b");
+
+  const localPlan = await planCloudDraw(baseInput(
+    makeModels([toolCall(VALID_DUAL)]).models,
+    new LocalDrawSessionStore(),
+    { providerKind: "local" },
+  ));
+  assert.equal(localPlan.resolved.backend.id, "anima3.8b");
+  assert.equal(localPlan.resolved.layoutPrompt, VALID_DUAL.layout_prompt);
+  assert.equal(localPlan.resolved.positive, VALID_DUAL.prompt);
+
+  const cloudPlan = await planCloudDraw(baseInput(
+    makeModels([toolCall(VALID_DUAL)]).models,
+    new LocalDrawSessionStore(),
+    { providerKind: "cloud" },
+  ));
+  assert.equal(cloudPlan.resolved.backend.id, "anima3.8b-wan");
+  assert.equal(cloudPlan.resolved.layoutPrompt, VALID_DUAL.layout_prompt);
+
+  const defaultPlan = await planCloudDraw(baseInput(
+    makeModels([toolCall(VALID_DUAL)]).models,
+    new LocalDrawSessionStore(),
+  ));
+  assert.equal(defaultPlan.resolved.backend.id, "anima3.8b-wan");
+});
+
+test("anima3.8b buildGraph 的 layoutPrompt 行为：single/fast 优先 layoutPrompt，ref 保持用 prompt", () => {
+  const refInputName = `yugang-ref-${"0".repeat(36)}.png`;
+
+  // single: layoutPrompt 含主体计数词 → 不强拼 1girl, solo,
+  const singleWithLayoutCount = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "sunset sky, warm light",
+    layoutPrompt: "2girls standing side by side on a rooftop",
+    width: 1200,
+    height: 1600,
+    hd: false,
+  });
+  const singlePos1 = String(singleWithLayoutCount.graph["7"].inputs.text);
+  assert.match(singlePos1, /2girls standing side by side on a rooftop/);
+  assert.doesNotMatch(singlePos1, /1girl, solo, 2girls/);
+
+  // single: prompt 含主体计数词而 layoutPrompt 不含 → 不强拼 1girl, solo,
+  const singleWithPromptCount = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "1boy, solo, jacket",
+    layoutPrompt: "A young man leaning against a railing at dusk",
+    width: 1200,
+    height: 1600,
+    hd: false,
+  });
+  const singlePos2 = String(singleWithPromptCount.graph["7"].inputs.text);
+  assert.match(singlePos2, /A young man leaning against a railing at dusk/);
+  assert.doesNotMatch(singlePos2, /1girl, solo,/);
+
+  // single: 两者都不含主体计数词 → 补 1girl, solo,
+  const singleNoCount = anima38bBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "soft sunlight, cherry blossoms",
+    layoutPrompt: "Smiling gently under a sakura tree",
+    width: 1200,
+    height: 1600,
+    hd: false,
+  });
+  const singlePos3 = String(singleNoCount.graph["7"].inputs.text);
+  assert.match(singlePos3, /1girl, solo, Smiling gently under a sakura tree/);
+
+  // fast: 优先用 layoutPrompt
+  const fastBuilt = anima38bBackend.buildGraph({
+    mode: "fast",
+    fast: true,
+    prompt: "fallback prompt only",
+    layoutPrompt: "layout prompt for fast mode",
+    width: 1200,
+    height: 1600,
+    hd: false,
+  });
+  const fastPos = String(fastBuilt.graph["4"].inputs.text);
+  assert.match(fastPos, /layout prompt for fast mode/);
+  assert.doesNotMatch(fastPos, /fallback prompt only/);
+
+  // ref: 保持用 prompt（layout_prompt 是改图指令，不覆盖 prompt）
+  const refBuilt = anima38bBackend.buildGraph({
+    mode: "ref",
+    fast: false,
+    prompt: "target image description for ref",
+    layoutPrompt: "edit instruction should not replace ref prompt",
+    width: 1200,
+    height: 1600,
+    hd: false,
+    refInputName,
+  });
+  const refPos = String(refBuilt.graph["4"].inputs.text);
+  assert.match(refPos, /target image description for ref/);
+  assert.doesNotMatch(refPos, /edit instruction should not replace ref prompt/);
 });

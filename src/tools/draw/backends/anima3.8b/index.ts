@@ -391,8 +391,9 @@ function buildSingleGraph(request: DrawBuildRequest, modelFile: string): Graph {
   g["213"].inputs.clip = clipOut;
 
   const stripScoreTags = request.promptProfile?.stripScoreTags;
-  const hasSubjectCount = /\b(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys)|no\s+humans)\b/i.test(request.prompt);
   const rawPrompt = request.layoutPrompt?.trim() ? request.layoutPrompt.trim() : request.prompt;
+  const subjectCountRe = /\b(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys)|no\s+humans)\b/i;
+  const hasSubjectCount = subjectCountRe.test(rawPrompt) || subjectCountRe.test(request.prompt);
   const commonPrompt = hasSubjectCount ? rawPrompt : `1girl, solo, ${rawPrompt}`;
   const multiSubject = isMultiSubjectPrompt(commonPrompt);
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags });
@@ -565,7 +566,7 @@ export const anima38bBackend: DrawBackend = {
     if (request.mode === "fast") {
       return {
         graph: buildDirectGraph({
-          prompt: request.prompt,
+          prompt: request.layoutPrompt?.trim() ? request.layoutPrompt.trim() : request.prompt,
           width: request.width,
           height: request.height,
           hd: false,

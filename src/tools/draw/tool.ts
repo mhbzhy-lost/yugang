@@ -108,6 +108,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
 
       // 画图规划模型按会话现解析（models.byGroup）：回调给了就盖过静态 drawerModel，未覆盖的会话仍用静态值
       const drawerModel = deps.drawerModelOf?.(String(api.conversationId)) ?? deps.drawerModel;
+      const providerKind = deps.providerKindOf?.(String(api.conversationId)) ?? "cloud";
       let plan: CloudDrawPlanResult;
       let refBuffer: { png: Buffer } | undefined;
       try {
@@ -125,6 +126,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             prompts: deps.prompts,
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
+            ...(providerKind === "local" ? { providerKind } : {}),
             store: drawSessions,
             signal: context.abortSignal,
           } as PlanCloudDrawInput);
@@ -140,6 +142,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             prompts: deps.prompts,
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
+            ...(providerKind === "local" ? { providerKind } : {}),
             store: drawSessions,
             signal: context.abortSignal,
           });

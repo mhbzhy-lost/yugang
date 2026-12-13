@@ -166,6 +166,8 @@ export interface ToolPackageDeps {
   modelsPath?: string;
   /** conversationId → 原始 chatKey（不带人格后缀）；config 工具用它判定「会话为主人私聊」，缺省时 fail closed。 */
   chatKeyOf?: (conversationId: string) => string | undefined;
+  /** conversationId → 会话模型通道类型（local / cloud）；draw 用于本地模型群自动分流纯本地后端。 */
+  providerKindOf?: (conversationId: string) => import("../fish/scene-text.ts").ProviderKind;
   /** 会话 → 群成员名单；watch 用它校验被关注人真的在群里。 */
   groupMembersOf?: (conversationId: string) => Promise<{ nickname: string; userId: string }[]>;
   /** watch 名单变更回调。 */
