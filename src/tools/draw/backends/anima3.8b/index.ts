@@ -392,7 +392,8 @@ function buildSingleGraph(request: DrawBuildRequest, modelFile: string): Graph {
 
   const stripScoreTags = request.promptProfile?.stripScoreTags;
   const hasSubjectCount = /\b(?:\d+(?:girl|boy)s?|multiple\s+(?:girls|boys)|no\s+humans)\b/i.test(request.prompt);
-  const commonPrompt = hasSubjectCount ? request.prompt : `1girl, solo, ${request.prompt}`;
+  const rawPrompt = request.layoutPrompt?.trim() ? request.layoutPrompt.trim() : request.prompt;
+  const commonPrompt = hasSubjectCount ? rawPrompt : `1girl, solo, ${rawPrompt}`;
   const multiSubject = isMultiSubjectPrompt(commonPrompt);
   const normCommon = normalizeAnimaPrompt(commonPrompt, { stripScoreTags });
   const roleInject = request.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(request.role.inject))) : "";

@@ -14,7 +14,7 @@ import type { DrawBackend } from "./backends/types.ts";
 import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
-export const MAIN_DRAW_BACKEND_ID = "anima3.8b-wan";
+export const MAIN_DRAW_BACKEND_ID = "anima3.8b";
 export const MAIN_DRAW_MODEL_KEY = "Wan + DeltaMix 3.8B V8";
 export const MAIN_DRAW_MAX_PROMPT_LENGTH = 2000;
 
