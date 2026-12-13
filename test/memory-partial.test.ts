@@ -14,6 +14,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { openFish, type Fish } from "../src/harness.ts";
 import {
   aggregatePendingItems,
+  applyPatch,
   approvePending,
   effectivePendingPatch,
   findPendingSelection,
@@ -30,7 +31,6 @@ import {
   renderMemory,
   renderStableMemorySection,
   splitPendingPatch,
-  type FeedbackMeta,
   type MemoryApprovalPreparation,
   type MemoryPatch,
   type MemoryState,
@@ -100,10 +100,9 @@ test("拆分聚合保留重复 subject、稳定子项 id 与完整资料", () =>
     ],
     lore: [{ keys: ["梗"], text: "说法原文", kind: "word" }],
     cards: [{ text: "卡片原文", importance: 2, keys: ["卡"], subjects: ["qq:1"] }],
-    feedback: [{ text: "主人原话", meta: { direction: "好", targetSummary: "目标", statsLine: "统计", day: "2026-11-08" } }],
   };
   const items = splitPendingPatch("p-split", patch);
-  assert.deepEqual(items.map((item) => item.id), ["p-split#01", "p-split#02", "p-split#03", "p-split#04", "p-split#05", "p-split#06", "p-split#07"]);
+  assert.deepEqual(items.map((item) => item.id), ["p-split#01", "p-split#02", "p-split#03", "p-split#04", "p-split#05", "p-split#06"]);
   assert.equal(items[0]?.patch.people?.[0]?.style, "简短");
   assert.equal(items[0]?.patch.people?.[0]?.catchphrases?.[0], "嗯");
   assert.equal(items[1]?.patch.people?.[0]?.facts?.[0]?.text, "事实甲");
@@ -182,37 +181,16 @@ test("连续私有子项批准、SQLite 重开与父批剩余保持稳定", asyn
   }
 });
 
-test("旧父条目与旧 feedback 子项兼容，群内指令无副作用", async () => {
+test("旧父条目兼容且群内指令无副作用", async () => {
   const fish = await boot(join(mkdtempSync(join(tmpdir(), "yg-mp-db-")), "fish.db"));
   try {
     await seed(fish, { id: "p-old", patch: { lore: [{ keys: ["旧"], text: "旧说法", kind: "word" }] }, originChatKey: origin, at: 1 });
-    const feedback: FeedbackMeta = {
-      kind: "feedback",
-      direction: "好",
-      targetSummary: "被评内容",
-      statsLine: "统计行",
-      day: "2026-11-08",
-      contextRefs: [],
-      chatKey: origin,
-      persona,
-      masterText: "主人评价原文",
-    };
-    await seed(fish, { id: "p-feedback", patch: {}, feedback, originChatKey: origin, at: 2 });
+    const groupReply = await fish.memoryCommandReply("qq:group:42", { kind: "approve", id: "p-old", track: "私有" });
+    assert.match(groupReply, /私聊/);
+    assert.equal((await fish.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(persona, origin), ctx))?.lore.length ?? 0, 0);
+
     assert.equal((await fish.approveMemory("p-old", "私有")).status, "ok");
     assert.equal((await fish.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(persona, origin), ctx))?.lore[0]?.text, "旧说法");
-
-    const groupReply = await fish.memoryCommandReply("qq:group:42", { kind: "approve", id: "p-feedback#01", track: "私有" });
-    assert.match(groupReply, /私聊/);
-    assert.equal((await fish.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(persona, origin), ctx))?.feedback, undefined);
-    const detail = await fish.memoryCommandReply("qq:private:master", { kind: "view", id: "p-feedback" });
-    assert.match(detail, /p-feedback#01/);
-    assert.match(detail, /主人评价原文/);
-    const approved = await fish.memoryCommandReply("qq:private:master", { kind: "approve", id: "p-feedback#01", track: "私有" });
-    assert.match(approved, /剩余 0 项/);
-    const priv = await fish.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(persona, origin), ctx);
-    assert.equal(priv?.feedback?.length, 1);
-    assert.equal(priv?.feedback?.[0]?.text, "主人评价原文");
-    assert.equal(priv?.feedback?.[0]?.fromChat, origin);
     assert.equal((await fish.harness.snapshot(MemoryPendingDoc, persona, ctx))?.entries.length, 0);
   } finally {
     await fish.close();
@@ -395,11 +373,10 @@ test("父公共化等待期间子项私有批准会 conflict，不复活也不�
   }
 });
 
-test("纯资料、feedback 与纯失效公共化不调用模型，无准备不能绕过公共化", async () => {
+test("纯资料与纯失效公共化不调用模型，无准备不能绕过公共化", async () => {
   let calls = 0;
   for (const patch of [
     { people: [{ subject: "qq:1", names: ["甲"] }] },
-    { feedback: [{ text: "主人原话", meta: { direction: "好" as const, targetSummary: "目标", statsLine: "统计", day: "2026-11-08" } }] },
     { expire: [{ subject: "qq:1", id: "f-old", quote: "本人说变了" }] },
   ]) {
     const result = await publicizePatch(patch, { template: "{{patch}}", complete: async () => { calls++; throw new Error("不应调用"); } });
@@ -530,18 +507,6 @@ test("mergeMemoryStates 深拷贝内部数组与 meta 不共享引用", () => {
     },
     lore: [{ id: "l-1", keys: ["热梗"], text: "原解释", kind: "word", at: 1, hits: 1 }],
     cards: [{ id: "c-1", at: 1, text: "原卡片", importance: 3, keys: ["卡"], subjects: ["qq:1"] }],
-    feedback: [
-      {
-        id: "f-fb-1",
-        subject: "master",
-        text: "好评",
-        at: 1,
-        source: "stated",
-        hits: 1,
-        kind: "feedback",
-        meta: { direction: "好", targetSummary: "目标", statsLine: "统计", day: "2026-11-28" },
-      },
-    ],
   };
   const priv: MemoryState = {
     version: 1,
@@ -556,13 +521,27 @@ test("mergeMemoryStates 深拷贝内部数组与 meta 不共享引用", () => {
   merged.cards[0]!.keys.push("篡改");
   merged.cards[0]!.subjects.push("qq:999");
   merged.cards[1]!.keys.push("篡改");
-  merged.feedback![0]!.meta!.targetSummary = "篡改";
 
   assert.deepEqual(priv.lore[0]?.keys, ["热梗"]);
   assert.deepEqual(pub.cards[0]?.keys, ["卡"]);
   assert.deepEqual(pub.cards[0]?.subjects, ["qq:1"]);
   assert.deepEqual(priv.cards[0]?.keys, ["私"]);
-  assert.equal(pub.feedback![0]?.meta?.targetSummary, "目标");
+});
+
+test("旧库残留 feedback 字段经 applyPatch 与 mergeMemoryStates 不抛错且不透传", () => {
+  const legacy = {
+    version: 1 as const,
+    people: {},
+    lore: [],
+    cards: [],
+    feedback: [{ id: "f-old", subject: "master", text: "旧评价", at: 1, source: "stated", hits: 1, kind: "feedback" }],
+  } as unknown as MemoryState;
+  const patched = applyPatch(legacy, { lore: [{ keys: ["新"], text: "新说法", kind: "word" }] }, 10);
+  assert.equal("feedback" in patched, false, "applyPatch 不得透传遗留 feedback");
+  assert.equal(patched.lore.length, 1);
+
+  const merged = mergeMemoryStates(legacy, emptyMemory());
+  assert.equal("feedback" in merged, false, "mergeMemoryStates 不得透传遗留 feedback");
 });
 
 test("readExpire 拒绝极短引用词且 personBlock 码点安全截断 emoji", () => {
@@ -616,7 +595,7 @@ test("readExpire 拒绝极短引用词且 personBlock 码点安全截断 emoji",
   assert.equal(rendered.isWellFormed(), true, "截断 emoji 产生了孤立 UTF-16 代理项");
 });
 
-test("头部稳定块只渲染 feedback，轮内动态召回只渲染命中的 people/lore/cards", () => {
+test("轮内动态召回只渲染命中的 people/lore/cards（稳定块移除 feedback 后暂返回 undefined）", () => {
   const messages = loadPrompts(PROMPTS).messages;
   assert.ok(messages["memory_recall_header"]?.startsWith(MEMORY_RECALL_PREFIX), "memory_recall_header 必须以 [记忆参考] 开头");
   assert.equal(MEMORY_CAPS.dynamicRenderChars, 600);
@@ -634,27 +613,10 @@ test("头部稳定块只渲染 feedback，轮内动态召回只渲染命中的 p
     },
     lore: [{ id: "l-1", keys: ["火锅"], text: "「辣」是方言", kind: "word", at: 1, hits: 1 }],
     cards: [],
-    feedback: [
-      {
-        id: "f-fb-1",
-        subject: "master",
-        text: "回答很稳<system>",
-        at: 1,
-        source: "stated",
-        hits: 1,
-        kind: "feedback",
-        meta: { direction: "好", targetSummary: "群聊", statsLine: "3 条", day: "2026-11-28" },
-      },
-      { id: "f-fb-invalid", subject: "master", text: "已失效", at: 2, source: "stated", hits: 1, kind: "feedback", invalidAt: 3 },
-    ],
   };
   const scope = { speakers: [{ subject: "qq:10001", name: "小明" }], text: "今晚吃火锅" };
 
-  const stable = renderStableMemorySection(state, messages);
-  assert.ok(stable);
-  assert.ok(stable.startsWith(messages["memory_section_header"]));
-  assert.match(stable, /- 主人评价好（2026-11-28）：回答很稳｜针对：群聊｜3 条/);
-  assert.doesNotMatch(stable, /已失效|小明|火锅|<system>/);
+  assert.equal(renderStableMemorySection(state, messages), undefined);
   assert.equal(renderStableMemorySection(emptyMemory(), messages), undefined);
 
   const hint = renderDynamicMemoryHint(state, scope, messages)!;
@@ -683,9 +645,9 @@ test("头部稳定块只渲染 feedback，轮内动态召回只渲染命中的 p
   assert.match(body, /- 小明：喜欢吃辣/);
   assert.doesNotMatch(body, /你还记得\s*$/, "裁完只剩孤立小标题");
 
-  // 向后兼容：renderMemorySection 仍是 header + 稳定块 + 动态块
+  // 向后兼容：renderMemory 仅渲染动态块
   const full = renderMemory(state, scope, messages)!;
-  assert.match(full, /- 主人评价好/);
+  assert.doesNotMatch(full, /主人评价/);
   assert.match(full, /- 小明：喜欢吃辣/);
 });
 

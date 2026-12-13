@@ -257,14 +257,13 @@ function buildPools(pool: ReconcilePool, hasPrivate: boolean): {
   if (hasPrivate) ingestState(pool.privateState, "private");
   ingestState(pool.publicState, "public");
 
-  // 同群普通 ADD 待审项（排除 /评、带 supersede/expire 的历史项；originChatKey 为空时不参与匹配）
+  // 同群普通 ADD 待审项（排除带 supersede/expire 的历史项；originChatKey 为空时不参与匹配）
   if (hasPrivate) {
     for (const entry of pool.pendingEntries) {
       if (entry.originChatKey !== pool.originChatKey) continue;
-      if (entry.feedback !== undefined) continue;
       for (const item of pendingItems(entry)) {
         const p = item.patch;
-        if ((p.supersede?.length ?? 0) > 0 || (p.expire?.length ?? 0) > 0 || (p.feedback?.length ?? 0) > 0) continue;
+        if ((p.supersede?.length ?? 0) > 0 || (p.expire?.length ?? 0) > 0) continue;
         const fp = fingerprintPatch(p);
         for (const person of p.people ?? []) {
           for (const name of person.names ?? []) addSet(knownNamesBySubject, person.subject, name);

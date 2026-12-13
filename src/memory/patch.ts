@@ -6,7 +6,6 @@ import {
   newId,
   normalizeText,
   personTextTotal,
-  type FeedbackFactMeta,
   type MemoryCard,
   type MemoryFact,
   type MemoryLore,
@@ -30,10 +29,6 @@ export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, 
   }
   const lore: MemoryLore[] = state.lore.map((item) => ({ ...item, keys: [...item.keys] }));
   const cards: MemoryCard[] = state.cards.map((card) => ({ ...card, keys: [...card.keys], subjects: [...card.subjects] }));
-  const feedback: MemoryFact[] = (state.feedback ?? []).map((fact) => ({
-    ...fact,
-    ...(fact.meta !== undefined ? { meta: { ...fact.meta } } : {}),
-  }));
 
   // supersede：命中同 subject 的有效 fact 才失效；不存在、subject 不匹配或已失效则忽略。
   // 失效的 fact 暂存，等新 fact 落地后回填 supersededBy 审计链（见 people 循环之后）
@@ -183,50 +178,18 @@ export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, 
     });
   }
 
-  // 评价 fact（/评 批准落地，T7）：机器通道（MemoryPatch.feedback，抽取器不产）。
-  // 去重签名 = 方向 + 归一化原文 + 归一化被评摘要，重复批准只加 hits；上限与淘汰
-  // 照 at+hits 机械口径执行（feedback 不豁免）。supersede 不适用于评价 fact——
-  // 新评价不推翻旧评价，审计链语义照旧（supersede 仍只作用于 people 的 facts）
-  for (const incoming of patch.feedback ?? []) {
-    const text = cleanText(incoming.text).slice(0, MEMORY_CAPS.feedbackTextChars);
-    if (!text) continue;
-    const meta = cleanFeedbackMeta(incoming.meta);
-    if (!meta) continue;
-    const signature = feedbackSignature(meta.direction, text, meta.targetSummary);
-    const existing = feedback.find(
-      (fact) => fact.kind === "feedback" && fact.meta !== undefined && feedbackSignature(fact.meta.direction, fact.text, fact.meta.targetSummary) === signature,
-    );
-    if (existing) {
-      existing.hits += 1;
-      continue;
-    }
-    feedback.push({
-      id: newId("f"),
-      subject: FEEDBACK_FACT_SUBJECT,
-      text,
-      at: now,
-      source: "stated",
-      ...(fromChat !== undefined && fromChat.length > 0 ? { fromChat } : {}),
-      hits: 0,
-      kind: "feedback",
-      meta,
-    });
-  }
-
   // 上限淘汰：机械执行，宁丢旧的，不破上限。时效口径：at + hits 组合——
   // 零命中且更旧的优先淘汰；渲染期零写入（不记 lastUsedAt，渲染只读）
   evictPeople(people);
   for (const person of Object.values(people)) evictFacts(person);
   evictList(lore, MEMORY_CAPS.lore, byAgeHits);
   evictList(cards, MEMORY_CAPS.cards, (a, b) => a.importance - b.importance || a.at - b.at);
-  evictList(feedback, MEMORY_CAPS.feedback, byAgeHits);
 
   return {
     version: 1,
     people,
     lore,
     cards,
-    ...(feedback.length > 0 ? { feedback } : {}),
     ...(state.lastExtractAt !== undefined ? { lastExtractAt: state.lastExtractAt } : {}),
   };
 }
@@ -246,24 +209,6 @@ function evictPeople(people: Record<string, MemoryPerson>): void {
 export function byAgeHits<T extends { at: number; hits?: number }>(a: T, b: T): number {
   const zero = (item: T): number => ((item.hits ?? 0) === 0 ? 0 : 1);
   return zero(a) - zero(b) || a.at - b.at || (a.hits ?? 0) - (b.hits ?? 0);
-}
-
-/** 评价 fact 的 subject 占位：它不属于任何 people 主体，永不参与主体匹配与 supersede。 */
-export const FEEDBACK_FACT_SUBJECT = "master";
-
-/** 评价 fact 的去重签名：方向 + 归一化原文 + 归一化被评摘要。 */
-export function feedbackSignature(direction: string, text: string, targetSummary: string): string {
-  return `${direction}\u0001${normalizeText(text)}\u0001${normalizeText(targetSummary)}`;
-}
-
-/** 评价 meta 的机械过滤：方向/日期必须合法，摘要与统计行截断；不合格整条丢弃（fail closed）。 */
-function cleanFeedbackMeta(meta: FeedbackFactMeta): FeedbackFactMeta | undefined {
-  if (meta.direction !== "好" && meta.direction !== "差") return undefined;
-  if (typeof meta.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(meta.day)) return undefined;
-  const targetSummary = cleanText(meta.targetSummary).slice(0, MEMORY_CAPS.feedbackTargetSummaryChars);
-  const statsLine = cleanText(meta.statsLine).slice(0, MEMORY_CAPS.feedbackStatsLineChars);
-  if (targetSummary.length === 0 || statsLine.length === 0) return undefined;
-  return { direction: meta.direction, targetSummary, statsLine, day: meta.day };
 }
 
 /** 每人 facts 超 8 条或总字数超 320：先淘汰已失效的，再淘汰有效里的；两层内都按 at+hits 组合（零命中更旧优先）。 */

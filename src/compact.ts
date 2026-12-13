@@ -26,7 +26,7 @@ import { renderTemplate, type PromptSet } from "./prompt/index.ts";
 import { renderMessageList, type ModelMessage } from "./channel/model-input.ts";
 import { parseChatAddress } from "./channel/address.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
-import { MEMORY_ENGAGE_KIND, MEMORY_EVAL_KIND, MEMORY_INBOUND_KIND, type EvalEventData, type MemoryInbound } from "./memory/index.ts";
+import { MEMORY_ENGAGE_KIND, MEMORY_INBOUND_KIND, type MemoryInbound } from "./memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "./memory/render.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -924,15 +924,6 @@ export function renderMemoryTranscriptFromView(view: ContextView): MemoryTranscr
           const stamp = dayStamp(entryTimestamp(entry));
           lines.push(`${stamp ? `[${stamp}] ` : ""}${nickname}(${subject}): ${text}`);
           inboundTexts.push(text);
-        }
-      } else if (entry.kind === MEMORY_EVAL_KIND) {
-        const data = entry.data as Partial<EvalEventData> | undefined;
-        const direction = data?.direction === "差" ? "差" : "好";
-        const masterText = typeof data?.masterText === "string" ? data.masterText.trim() : "";
-        const target = typeof data?.targetSummary === "string" ? data.targetSummary.trim() : "";
-        if (masterText || target) {
-          const stamp = typeof data?.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.day) ? data.day.slice(5) : "";
-          lines.push(`${stamp ? `[${stamp}] ` : ""}主人评价(${direction}): ${masterText}（针对：${target}${data?.degraded === true ? "，未定位" : ""}）`);
         }
       } else if (entry.kind === "fish.outbound") {
         const data = entry.data as { items?: string[]; at?: unknown } | undefined;

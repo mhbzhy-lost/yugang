@@ -137,7 +137,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     "cmd_memory_deleted",
     "cmd_memory_delete_missing",
     "cmd_memory_supersede_note",
-    "memory_feedback_missing_quote",
   ]) {
     if (!prompts.messages[code]) throw new Error(`缺少文案 key：${code}（中心或 TOOL.md）`);
   }

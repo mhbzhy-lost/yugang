@@ -14,7 +14,6 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { createCommandHandler, type CommandHandlerDeps } from "../src/commands/index.ts";
-import { parseEvalCommand } from "../src/commands/eval.ts";
 import type { runLocalDrawCommand, runLocalDrawDirectCommand } from "../src/commands/draw.ts";
 import { IMAGE_REF_PATTERN, extractMetaReplyItems, isMetaCommand } from "../src/commands/meta.ts";
 import type { Fish } from "../src/harness.ts";
@@ -22,7 +21,7 @@ import type { IncomingMessage } from "../src/qq/onebot.ts";
 import type { RecentChatMessage } from "../src/qq/debounce.ts";
 import type { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
 import { ChatsDoc } from "../src/store.ts";
-import { MemoryEvalEntry, type MemoryApprovalPreparation } from "../src/memory/index.ts";
+import type { MemoryApprovalPreparation } from "../src/memory/index.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const messages = loadPrompts(join(ROOT, "prompt")).messages;
@@ -226,26 +225,11 @@ const lastOf = (rig: ReturnType<typeof makeRig>, key: string): Payload => {
   return hit[0]!.payload;
 };
 
-test("parseEvalCommand：/评 好|差 <文字> 严格解析，方向必填、正文必填", () => {
-  assert.deepEqual(parseEvalCommand("/评 好 很有梗"), { direction: "好", masterText: "很有梗" });
-  assert.deepEqual(parseEvalCommand("  /评 差  太水了  "), { direction: "差", masterText: "太水了" });
-  assert.equal(parseEvalCommand("/评 嗯"), undefined, "方向缺失不是 /评 指令");
-  assert.equal(parseEvalCommand("/评 好"), undefined, "正文缺失不是 /评 指令");
-  assert.equal(parseEvalCommand("/评价 好 a"), undefined, "命令名边界");
-  assert.equal(parseEvalCommand("今天 /评 好 a"), undefined, "必须行首");
-});
-
-test("非主人 /评：群内回 eval_rejected（幂等键 eval-rej:${id}，强引用），私聊静默返回 null 且零入队", async () => {
+test("非主人 /评：群内与私聊均静默返回 null 且零入队（已移除 /评）", async () => {
   const rig = makeRig();
-  const rejected = await rig.handler(makeMsg("/评 好 test"));
-  assert.equal(rejected, messages["eval_rejected"]);
-  const payload = lastOf(rig, "eval-rej:100");
-  assert.deepEqual(payload.items, [messages["eval_rejected"]]);
-  assert.equal(payload.quote, true);
-  assert.equal(payload.quoteId, "100");
-  assert.equal(payload.quoteForce, true);
-  assert.equal(rig.enqueued.length, 1);
-  assert.deepEqual(rig.events, ["conversationFor:" + GROUP, "enqueue:eval-rej:100", "drain"], "非主人 /评 不得进入 isMaster 闸后的任何通道");
+  assert.equal(await rig.handler(makeMsg("/评 好 test")), null);
+  assert.equal(rig.enqueued.length, 0);
+  assert.deepEqual(rig.events, []);
 
   const silent = makeRig();
   assert.equal(await silent.handler(makeMsg("/评 好 test", { chatKey: PRIVATE })), null);
@@ -402,28 +386,14 @@ test("主人 /压缩：会话在途回 busy_reply 且不换页；空闲时经 co
   assert.deepEqual(idle.events, ["conversationFor:" + GROUP, "compact", "enqueue:cmd:100", "drain"]);
 });
 
-test("主人 /评（范围型）：同一提交写 fish.eval entry 与待审 patch，回执经 outbox（键 cmd:${id}）", async () => {
+test("主人 /评：已移除，落入 cmd_unknown 且回执不含 /评", async () => {
   const rig = makeRig();
-  const result = await rig.handler(makeMsg("/评 好 很有梗", { userId: MASTER }));
-  assert.equal(result, renderTemplate(messages["eval_receipt"] ?? "", {
-    direction: "好评",
-    type: "范围型",
-    target: "今日发言 0 条（本会话） · 会话流水 0 条（含自己）",
-  }));
-  assert.deepEqual(rig.events, ["conversationFor:" + GROUP, "commit", "enqueue:cmd:100", "drain"]);
-  assert.equal(rig.appended.length, 1);
-  assert.equal(rig.appended[0]!.entry, MemoryEvalEntry, "评价事件写 fish.eval entry（书记性、不进模型上下文）");
-  assert.equal((rig.appended[0]!.data as { direction: string }).direction, "好");
-  assert.equal(rig.pending.entries.length, 1, "评价包进待审管道（未批准不落库）");
+  const result = await rig.handler(makeMsg("/评 好 干得好", { userId: MASTER }));
+  assert.equal(result, renderTemplate(messages["cmd_unknown"] ?? "", { cmd: "/评" }));
+  assert.doesNotMatch(messages["cmd_unknown"] ?? "", /\/评/);
+  assert.equal(rig.appended.length, 0);
+  assert.equal(rig.pending.entries.length, 0);
   assert.deepEqual(lastOf(rig, "cmd:100").items, [result]);
-
-  // 指向型 /评（带非空 replyIds）：访问 SentmapDoc，未命中时降级并附 eval_unknown_target（防 import type 擦除 ReferenceError）
-  const pointed = makeRig();
-  const pointedResult = await pointed.handler(makeMsg("/评 差 这句跑偏了", { userId: MASTER, replyIds: ["m-99"] }));
-  assert.match(pointedResult ?? "", /指向型/);
-  assert.ok((pointedResult ?? "").includes(messages["eval_unknown_target"] ?? ""), "sentmap 未命中时应降级并附 eval_unknown_target");
-  assert.equal(pointed.appended.length, 1);
-  assert.equal((pointed.appended[0]!.data as { degraded?: boolean }).degraded, true);
 });
 
 test("主人 /记忆：群内只经 memoryCommandReply 回引导语；私聊公共批准先过 AI 脱敏，失败 fail closed 回 cmd_memory_publicize_failed", async () => {

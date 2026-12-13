@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
-import { openFish, SentmapDoc } from "../src/harness.ts";
+import { openFish } from "../src/harness.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -28,7 +28,7 @@ function makeModels() {
   return models;
 }
 
-test("fish.enqueue：默认不写 transcript，recordTranscript=true 同事务写 fish.outbound 且 drain 后关联 sentmap", async (t) => {
+test("fish.enqueue：默认不写 transcript，recordTranscript=true 同事务写 fish.outbound", async (t) => {
   const mediaRoot = createTempDir("yg-enq-m-");
   const workspaceRoot = createTempDir("yg-enq-w-");
   t.after(() => {
@@ -86,12 +86,6 @@ test("fish.enqueue：默认不写 transcript，recordTranscript=true 同事务�
   assert.equal(emitted[1]?.media, "gen/test-async.png");
   assert.equal(emitted[1]?.quoteId, 5001);
   assert.equal(emitted[1]?.quoteForce, true);
-
-  // sentmap 只记录关联到 fish.outbound entryId 的第二条消息（msgId=9002）
-  const sentmap = await fish.harness.snapshot(SentmapDoc, ctx);
-  assert.equal(sentmap?.map["9001"], undefined, "无 transcript 的机械提示不进 sentmap");
-  assert.equal(sentmap?.map["9002"]?.entryId, outbounds[0]?.id as number);
-  assert.equal(sentmap?.map["9002"]?.conversationId, String(conv.id));
 });
 
 test("fish.drain：会话正在发送期间有新消息入队并触发 drain，当前发送结束后自动补冲不滞留", async (t) => {

@@ -2,7 +2,6 @@ import type { RoundScope } from "./scope.ts";
 import {
   MEMORY_CAPS,
   stripInvisible,
-  type FeedbackFactMeta,
   type MemoryCard,
   type MemoryFact,
   type MemoryLore,
@@ -10,14 +9,12 @@ import {
   type MemoryState,
 } from "./model.ts";
 import { memoryCooldownKey } from "./cooldown.ts";
-import { byAgeHits } from "./patch.ts";
 
-/** 渲染段预算：群里的说法 ≤200，单人 ≤240，卡片 ≤240，提到的其他人 ≤200，主人评价 ≤300。 */
+/** 渲染段预算：群里的说法 ≤200，单人 ≤240，卡片 ≤240，提到的其他人 ≤200。 */
 const LORE_BUDGET = 200;
 const PERSON_BUDGET = 240;
 const CARDS_BUDGET = 240;
 const MENTIONED_PEOPLE_BUDGET = 200;
-const FEEDBACK_BUDGET = 300;
 
 /** 在场画像最多渲染几位说话人（T10 画像在场优先）：scope.speakers 由宿主构造
  *  （锚点发送者 + 最近背景发言者，顺序即优先级），这里再机械封顶。 */
@@ -26,23 +23,6 @@ const PRESENCE_SPEAKERS_CAP = 5;
 /** 轮内动态召回段落（[记忆参考]）的固定前缀；compact.ts 据此剥离该尾段，文案 key
  *  memory_recall_header 必须以它开头。 */
 export const MEMORY_RECALL_PREFIX = "[记忆参考]";
-
-/** 头部稳定块：只渲染有效 feedback（/评 批准落地的评价 fact）。机械加权置顶（at+hits
- *  排序：零命中沉底、更新的在前），≤ FEEDBACK_BUDGET。渲染只读（零写入）。 */
-function renderFeedbackLines(state: MemoryState): string[] {
-  const topFeedback = [...(state.feedback ?? [])]
-    .filter((fact): fact is MemoryFact & { kind: "feedback"; meta: FeedbackFactMeta } =>
-      fact.invalidAt === undefined && fact.kind === "feedback" && fact.meta !== undefined)
-    .sort((a, b) => byAgeHits(b, a))
-    .slice(0, MEMORY_CAPS.feedbackRender);
-  const feedbackLines: string[] = [];
-  for (const fact of topFeedback) {
-    const line = `- 主人评价${fact.meta.direction}（${fact.meta.day}）：${sectionSafe(fact.text)}｜针对：${sectionSafe(fact.meta.targetSummary)}｜${sectionSafe(fact.meta.statsLine)}`;
-    if (feedbackLines.join("\n").length + line.length + 1 > FEEDBACK_BUDGET) break;
-    feedbackLines.push(line);
-  }
-  return feedbackLines;
-}
 
 export interface DynamicMemorySelection {
   presentPeople: readonly { person: MemoryPerson; display: string }[];
@@ -271,13 +251,9 @@ function trimEntriesFromTail(entries: RenderedEntry[], budget: number): Rendered
   return kept;
 }
 
-/** 头部稳定记忆 section（整页冻结，仅在建会话与 compact 换页后刷新，保护前缀缓存）：
- *  只有有效 feedback 时才返回，否则 undefined。 */
-export function renderStableMemorySection(state: MemoryState, messages: Record<string, string>): string | undefined {
-  const feedbackLines = renderFeedbackLines(state);
-  if (feedbackLines.length === 0) return undefined;
-  const header = messages["memory_section_header"] ?? "";
-  return [header, ...feedbackLines].filter((line) => line.length > 0).join("\n");
+/** 头部稳定记忆 section（整页冻结，仅在建会话与 compact 换页后刷新，保护前缀缓存）。 */
+export function renderStableMemorySection(_state: MemoryState, _messages: Record<string, string>): string | undefined {
+  return undefined;
 }
 
 /** 共享动态尾段渲染入口（含真实保留下来的冷却键，被尾裁丢弃的条目不会进入 emittedKeys）。 */
@@ -322,12 +298,12 @@ export function renderDynamicMemoryHint(
   return renderDynamicSelection(selectRuleDynamicMemory(state, scope), messages, MEMORY_CAPS.dynamicRenderChars, scope.text);
 }
 
-/** 兼容入口：稳定块（feedback，不带 section 标题）+ 轮内动态块，总长受 MEMORY_CAPS.renderChars。 */
+/** 兼容入口：轮内动态块，总长受 MEMORY_CAPS.renderChars。 */
 export function renderMemory(state: MemoryState, scope: RoundScope | undefined, messages: Record<string, string>): string | undefined {
   if (!scope) return undefined;
   const headers = dynamicHeaders(messages);
   const lines = trimLinesFromTail(
-    [renderFeedbackLines(state), ...renderDynamicBlocks(state, scope, messages)].flat(),
+    renderDynamicBlocks(state, scope, messages).flat(),
     MEMORY_CAPS.renderChars,
     headers,
   );

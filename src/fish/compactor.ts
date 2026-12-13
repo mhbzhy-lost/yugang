@@ -35,8 +35,7 @@ function writeMemoryDraft(draft: MemoryState, next: MemoryState): void {
   draft.people = next.people;
   draft.lore = next.lore;
   draft.cards = next.cards;
-  if (next.feedback !== undefined && next.feedback.length > 0) draft.feedback = next.feedback;
-  else delete draft.feedback;
+  delete (draft as { feedback?: unknown }).feedback;
 }
 
 /** 合并多个纯 ADD patch（TOCTOU 退回项并回 pendingAdd 时使用）。 */

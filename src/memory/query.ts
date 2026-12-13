@@ -1,10 +1,7 @@
 import type { MemoryState } from "./model.ts";
 
 export function hasFact(state: MemoryState, id: string): boolean {
-  return (
-    (state.feedback ?? []).some((fact) => fact.id === id) ||
-    Object.values(state.people).some((person) => person.facts.some((fact) => fact.id === id))
-  );
+  return Object.values(state.people).some((person) => person.facts.some((fact) => fact.id === id));
 }
 
 /**
@@ -13,12 +10,6 @@ export function hasFact(state: MemoryState, id: string): boolean {
  * --delete；命中返回 true。调用方负责打日志（只带 id 与所在 doc，不打印内容）。
  */
 export function deleteFactById(state: MemoryState, id: string): boolean {
-  const feedback = state.feedback ?? [];
-  const feedbackIndex = feedback.findIndex((fact) => fact.id === id);
-  if (feedbackIndex >= 0) {
-    feedback.splice(feedbackIndex, 1);
-    return true;
-  }
   for (const person of Object.values(state.people)) {
     const index = person.facts.findIndex((fact) => fact.id === id);
     if (index >= 0) {

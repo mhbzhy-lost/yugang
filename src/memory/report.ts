@@ -72,7 +72,6 @@ export interface MemoryLibraryStats {
   people: number;
   lore: number;
   cards: number;
-  feedback: number;
   vectors: {
     fileExists: boolean;
     modelId?: string;
@@ -378,12 +377,10 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
   let totalPeople = 0;
   let totalLore = 0;
   let totalCards = 0;
-  let totalFeedback = 0;
   for (const doc of allDocs) {
     totalPeople += Object.keys(doc.people ?? {}).length;
     totalLore += (doc.lore ?? []).length;
     totalCards += (doc.cards ?? []).length;
-    totalFeedback += (doc.feedback ?? []).filter((f) => f.invalidAt === undefined).length;
     for (const item of doc.lore ?? []) {
       const t = buildLoreEmbedText(item);
       if (t) loreContentKeys.add(memoryContentKey("lore", t));
@@ -490,7 +487,6 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
       people: totalPeople,
       lore: totalLore,
       cards: totalCards,
-      feedback: totalFeedback,
       vectors: {
         fileExists: vecFile.fileExists,
         ...(vecFile.modelId ? { modelId: vecFile.modelId } : {}),
@@ -543,7 +539,7 @@ export function formatMemoryReport(report: MemoryReport): string {
     "",
     "## 2. 记忆库与向量缓存健康度",
     `- 文档分布：公共人格 ${library.publicPersonas} 份 / 私有会话 ${library.privateDocs} 份`,
-    `- 条目总量：人物 ${library.people} / 说法 ${library.lore} / 卡片 ${library.cards} / 有效评价 ${library.feedback}`,
+    `- 条目总量：人物 ${library.people} / 说法 ${library.lore} / 卡片 ${library.cards}`,
     `- 向量缓存：${library.vectors.fileExists ? `已加载（model=${library.vectors.modelId ?? "未知"}，共 ${library.vectors.totalCachedItems} 键）` : "未生成"}`,
     `  - lore 覆盖：${library.vectors.loreCovered}/${library.vectors.loreTotal}（${pct(library.vectors.loreCovered, library.vectors.loreTotal)}）`,
     `  - card 覆盖：${library.vectors.cardCovered}/${library.vectors.cardTotal}（${pct(library.vectors.cardCovered, library.vectors.cardTotal)}）`,

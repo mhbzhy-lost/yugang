@@ -7,13 +7,9 @@ import {
   type MemoryPerson,
   type MemoryState,
 } from "./model.ts";
-import { byAgeHits, feedbackSignature } from "./patch.ts";
 
 function cloneFact(fact: MemoryFact): MemoryFact {
-  return {
-    ...fact,
-    ...(fact.meta !== undefined ? { meta: { ...fact.meta } } : {}),
-  };
+  return { ...fact };
 }
 
 export function mergeMemoryStates(
@@ -60,24 +56,11 @@ export function mergeMemoryStates(
     (a, b) => b.importance - a.importance || b.at - a.at,
     (card) => ({ ...card, keys: [...card.keys], subjects: [...card.subjects] }),
   );
-  // 评价 fact：同签名去重（方向+原文+被评摘要），保留 hits 更高（平手取更新）的那条
-  const feedback = mergeByIdentity(
-    pub.feedback ?? [],
-    priv.feedback ?? [],
-    (fact) =>
-      fact.kind === "feedback" && fact.meta !== undefined
-        ? feedbackSignature(fact.meta.direction, fact.text, fact.meta.targetSummary)
-        : `id:${fact.id}`,
-    (a, b) => b.hits - a.hits || b.at - a.at,
-    cloneFact,
-  );
-
   return {
     version: 1,
     people,
     lore,
     cards,
-    ...(feedback.length > 0 ? { feedback } : {}),
     lastExtractAt: [pub.lastExtractAt, priv.lastExtractAt].reduce<number | undefined>(
       (newest, at) => (at === undefined ? newest : newest === undefined ? at : Math.max(newest, at)),
       undefined,

@@ -119,8 +119,7 @@ export async function extractMemories(
     (patch.lore?.length ?? 0) +
     (patch.cards?.length ?? 0) +
     (patch.supersede?.length ?? 0) +
-    (patch.expire?.length ?? 0) +
-    (patch.feedback?.length ?? 0);
+    (patch.expire?.length ?? 0);
   if (total === 0) return { status: "empty", skipped };
   return { status: "ok", patch, signals, skipped };
 }

@@ -25,24 +25,8 @@
  *   - 上限在 MEMORY_CAPS 里机械执行，任何 patch 施加后都不超上限。
  */
 import { randomBytes } from "node:crypto";
-import { defineEntry } from "@earendil-works/pi-durable";
 
 export type FactSource = "stated" | "observed" | "reported";
-
-/**
- * 评价 fact 的持久化 meta（FeedbackMeta 的持久化子集，决策 12）：长期 doc 只存
- * 方向 + 被评短摘要 + 统计一行 + 评价日期；quotedFrom / contextRefs / 20 条上下文 /
- * chatKey / persona 都不进长期 doc（只留待审条目），主人评语原文进 fact.text。
- */
-export interface FeedbackFactMeta {
-  direction: "好" | "差";
-  /** 被评对象短摘要（≤ FEEDBACK_TARGET_SUMMARY_CHARS）。 */
-  targetSummary: string;
-  /** 当日统计一行（口径随文写明）。 */
-  statsLine: string;
-  /** 本地日期 YYYY-MM-DD（评价发生日，非批准日）。 */
-  day: string;
-}
 
 export interface MemoryFact {
   id: string;
@@ -62,10 +46,6 @@ export interface MemoryFact {
   /** 来源会话 chatKey：批准路径由宿主注入（待审条目的 originChatKey），不由模型决定。 */
   fromChat?: string;
   hits: number;
-  /** 评价类 fact（/评 批准落地）：渲染加权置顶的唯一 kind，仅审批链机器装配。 */
-  kind?: "feedback";
-  /** 评价 fact 的持久化元数据（kind="feedback" 时必有）。 */
-  meta?: FeedbackFactMeta;
 }
 
 export interface MemoryPerson {
@@ -100,10 +80,8 @@ export interface MemoryState {
   people: Record<string, MemoryPerson>;
   lore: MemoryLore[];
   cards: MemoryCard[];
-  /** 主人评价 fact（/评 批准落地）：自指记忆，独立于 people；渲染加权置顶。 */
-  feedback?: MemoryFact[];
   lastExtractAt?: number;
-  // 旧库可能残留已废弃的 zeroStreak 字段，读取时自动忽略、落库时不再透传
+  // 旧库可能残留已废弃的 zeroStreak / feedback 字段，读取时自动忽略、落库时不再透传
 }
 
 export interface LoreUpdateOp {
@@ -129,19 +107,12 @@ export interface MemoryPatch {
   supersede?: { subject: string; ids: string[] }[];
   /** 时效性淘汰（EXPIRE）：命中同 subject 的有效 fact 就置 invalidAt，不新增事实、不写 supersededBy。 */
   expire?: { subject: string; id: string; quote: string }[];
-  /** 评价类（/评）：机器装配通道（buildFeedbackPending；T6 存量待审批准时由
-   *  approvePending 映射）。抽取器不产——sanitizePatch 不读模型输出里的 feedback 键。 */
-  feedback?: { text: string; meta: FeedbackFactMeta }[];
 }
 
 /** EXPIRE 的机械上限：单页最多淘汰几条（reconcile 与 apply 两层都按它截断）。 */
 export const MEMORY_EXPIRE_PER_PAGE = 5;
 /** EXPIRE 的 quote 长度上限（码点）：证据原文超过它就不认，防模型塞整段。 */
 export const MEMORY_EXPIRE_QUOTE_CHARS = 60;
-
-/** 评价包（/评）的机械上限：装配（buildFeedbackPending）与批准 apply 同源消费。 */
-export const FEEDBACK_TARGET_SUMMARY_CHARS = 20;
-export const FEEDBACK_MASTER_TEXT_CHARS = 200;
 
 /**
  * 硬上限：写死在代码里，机械执行。
@@ -166,11 +137,6 @@ export const MEMORY_CAPS: {
   cardTextChars: number;
   renderChars: number;
   knownChars: number;
-  feedback: number;
-  feedbackTextChars: number;
-  feedbackTargetSummaryChars: number;
-  feedbackStatsLineChars: number;
-  feedbackRender: number;
   /** 轮内动态召回（[记忆参考]）正文总预算，不含标题；按完整行从后往前裁。 */
   dynamicRenderChars: number;
 } = {
@@ -191,12 +157,6 @@ export const MEMORY_CAPS: {
   cardTextChars: 80,
   renderChars: 900,
   knownChars: 8000,
-  // 评价 fact 的独立上限（决策 12）：feedback 不豁免 MEMORY_CAPS，淘汰照 at+hits 机械口径
-  feedback: 20,
-  feedbackTextChars: FEEDBACK_MASTER_TEXT_CHARS,
-  feedbackTargetSummaryChars: FEEDBACK_TARGET_SUMMARY_CHARS,
-  feedbackStatsLineChars: 120,
-  feedbackRender: 3,
   dynamicRenderChars: 600,
 };
 
@@ -229,96 +189,6 @@ export interface MemoryInbound {
 export const MEMORY_INBOUND_KIND = "fish.inbound";
 export const MEMORY_ENGAGE_KIND = "fish.engage_tick";
 export const MEMORY_GIF_KIND = "fish.gif_ingest";
-
-// ── 主人评价（/评，T6）的类型与契约 ────────────────────────────────────────
-
-/** 主人评价事件 entry 的 kind（决策 11b）：书记性 entry（无 model 字段，不进模型上下文），
- *  进记忆抽取白名单（compact.renderMemoryTranscript）、排除摘要（renderCountedEntries）。 */
-export const MEMORY_EVAL_KIND = "fish.eval";
-
-/** /评 评价包里「前 20 条会话摘要」的一条：只从结构化 entry（fish.inbound / fish.outbound）
- *  组装，不从宿主渲染文本反解析；ref = 对应 transcript entry 的 id（即 FeedbackMeta.contextRefs）。 */
-export interface FeedbackContextItem {
-  ref: string;
-  /** fish = 鱼的发言；member = 群友原话。 */
-  role: "fish" | "member";
-  /** member 的 QQ 号（fish 时缺省）。 */
-  qq?: string;
-  /** member 的昵称（fish 时缺省）。 */
-  nickname?: string;
-  /** 摘要文本（已截断）。 */
-  text: string;
-}
-
-/** 被评 outbound 条目的快照（含引用链锚点 quoteId）。 */
-export interface EvalTargetSnapshot {
-  entryId: number;
-  at: number;
-  items: string[];
-  media?: string;
-  voice?: string;
-  quoteId?: number | string;
-}
-
-/** fish.eval entry 的结构化载荷：评价事件全量快照（好差同构，方向只是字段）。 */
-export interface EvalEventData {
-  direction: "好" | "差";
-  /** 主人评语原文（≤ FEEDBACK_MASTER_TEXT_CHARS）。 */
-  masterText: string;
-  /** 被评对象短摘要（≤ FEEDBACK_TARGET_SUMMARY_CHARS）。 */
-  targetSummary: string;
-  /** 指向型定位是否降级（sentmap 未命中，按最近一条 outbound 评价）。 */
-  degraded: boolean;
-  target?: EvalTargetSnapshot;
-  /** 引用链：鱼当时回的那条原始消息（按 quoteId 从 recent 解析）；不可得时缺省 = 标注缺失。 */
-  quotedFrom?: { qq: string; nickname: string; text: string };
-  /** 引用链缺失的显式标注（终审 #6）：true = 这次评价没有可回溯的引用链（sentmap 未命中、
-   *  私聊/语音出口不在 sentmap、recent 里查不到被引原文），与「没带 quotedFrom 字段」区分开。 */
-  quotedFromMissing?: true;
-  /** 前 20 条会话摘要（结构化）。 */
-  context: FeedbackContextItem[];
-  /** 涉及群员清单（被引消息作者 + 上下文成员，结构化快照）。 */
-  members: { qq: string; nickname: string }[];
-  chatKey: string;
-  persona: string;
-  /** 本地日期 YYYY-MM-DD。 */
-  day: string;
-}
-
-/** fish.eval 的 typed entry token（宿主 appendEntry 用，data = EvalEventData）。 */
-export const MemoryEvalEntry = defineEntry<EvalEventData>(MEMORY_EVAL_KIND);
-
-/**
- * 主人评价（/评）的结构化元数据——**T7（feedback 数据模型与渲染加权）的输入契约，冻结于
- * 2026-11-02**：批准 apply 时评价包结构字段进 MemoryFact.meta（决策 12：长期 doc 只存
- * target 短摘要 + 统计一行；20 条上下文全文只留在待审条目的 feedbackContext，不进长期 doc；
- * 公共化脱敏对 meta 结构同构保留）。
- * 上限机械执行：targetSummary ≤ FEEDBACK_TARGET_SUMMARY_CHARS（20）、
- * masterText ≤ FEEDBACK_MASTER_TEXT_CHARS（200）；超出部分装配时截断。
- */
-export interface FeedbackMeta {
-  kind: "feedback";
-  direction: "好" | "差";
-  /** 被评对象短摘要（≤20 字；指向型 = 被评发言首句截断，范围型 = 当日整体表现）。 */
-  targetSummary: string;
-  /** 当日统计一行（口径随文写明）。 */
-  statsLine: string;
-  /** 引用链摘要（鱼当时回的那条原始消息，短字符串）；不可得时缺省 = 标注缺失。 */
-  quotedFrom?: string;
-  /** 引用链缺失的显式标注（终审 #6）：与 quotedFrom 互斥，/记忆 列表按它补「被引消息不可回溯」。
-   *  只留在待审条目上（展示用），不进长期 doc（FeedbackFactMeta 保持冻结口径）。 */
-  quotedFromMissing?: true;
-  /** 前 20 条会话的 entry 引用（内容全文在待审条目的 feedbackContext）。 */
-  contextRefs: string[];
-  chatKey: string;
-  persona: string;
-  /** 本地日期 YYYY-MM-DD。 */
-  day: string;
-  /** 主人评语原文（≤200 字）。 */
-  masterText: string;
-}
-
-/** FeedbackMeta 的机械上限（常量定义在文件前部，与 MEMORY_CAPS 的 feedback* 同源）。 */
 
 export function emptyMemory(): MemoryState {
   return { version: 1, people: {}, lore: [], cards: [] };
