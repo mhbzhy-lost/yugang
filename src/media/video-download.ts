@@ -10,6 +10,13 @@ const blocked = new BlockList();
 for (const [ip, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 3]] as const) blocked.addSubnet(ip, bits, "ipv4");
 for (const [ip, bits] of [["::", 96], ["64:ff9b::", 96], ["100::", 64], ["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const) blocked.addSubnet(ip, bits, "ipv6");
 
+const ALLOWED_QQ_VIDEO_DOMAINS = ["qq.com", "qq.com.cn", "qpic.cn", "gtimg.com"] as const;
+
+export function isAllowedQqVideoHost(host: string): boolean {
+  const lower = host.toLowerCase();
+  return ALLOWED_QQ_VIDEO_DOMAINS.some((domain) => lower === domain || lower.endsWith(`.${domain}`));
+}
+
 export async function downloadQqVideo(raw: string, file: string, maxBytes: number, caller?: AbortSignal): Promise<void> {
   const signal = AbortSignal.any([AbortSignal.timeout(60_000), ...(caller ? [caller] : [])]);
   let url = new URL(raw);
@@ -18,7 +25,7 @@ export async function downloadQqVideo(raw: string, file: string, maxBytes: numbe
     const host = url.hostname.toLowerCase();
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password
       || (url.port && url.port !== (url.protocol === "https:" ? "443" : "80"))
-      || !["qq.com", "qpic.cn", "gtimg.com"].some((domain) => host === domain || host.endsWith(`.${domain}`))) throw new Error("video_source_invalid");
+      || !isAllowedQqVideoHost(host)) throw new Error("video_source_invalid");
     const addresses = await lookup(host, { all: true });
     signal.throwIfAborted();
     if (!addresses.length || addresses.some(({ address }) => !isIP(address) || address.toLowerCase().startsWith("::ffff:") || blocked.check(address, isIP(address) === 6 ? "ipv6" : "ipv4"))) throw new Error("video_source_invalid");

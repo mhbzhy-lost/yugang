@@ -393,6 +393,7 @@ export function createVideoTool(
         if (isAbortOrCancelled(error, signal)) throw error;
         if (args.ref !== undefined) {
           const key = error instanceof Error && /^video_[a-z_]+$/.test(error.message) ? error.message : "video_download_failed";
+          console.warn("[鱼缸] 群视频读取失败:", raw, key);
           throw new Error(qqErrors[key] ?? deps.prompts.messages["video_download_failed"]);
         }
         throw new Error(videoErrorText(raw, error, deps.prompts.messages));

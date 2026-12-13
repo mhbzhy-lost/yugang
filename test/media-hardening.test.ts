@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import { describeImage } from "../src/media/describe.ts";
+import { isAllowedQqVideoHost } from "../src/media/video-download.ts";
 import {
   getImageWorkerStateForTest,
   lookShrinkViaWorkerAsync,
@@ -625,4 +626,13 @@ test("图像工作线程：常驻复用同一 worker_threads、空闲超时自�
   const r3 = await lookShrinkViaWorkerAsync(imgPath);
   assert.ok(r3 && r3.length > 0);
   assert.equal(getImageWorkerStateForTest().starts, startBase + 2, "回收后再次请求应按需重建新工作线程");
+});
+
+test("isAllowedQqVideoHost：允许 NTQQ/QQ 视频白名单域名，拒绝伪造后缀与外部域名", () => {
+  for (const host of ["multimedia.nt.qq.com.cn", "MULTIMEDIA.NT.QQ.COM.CN", "qq.com.cn", "v.qq.com", "gchat.qpic.cn", "img.gtimg.com"]) {
+    assert.equal(isAllowedQqVideoHost(host), true, `应允许 ${host}`);
+  }
+  for (const host of ["evilqq.com.cn", "qq.com.cn.evil.com", "evil.com", "notqpic.cn", ""]) {
+    assert.equal(isAllowedQqVideoHost(host), false, `应拒绝 ${host}`);
+  }
 });
