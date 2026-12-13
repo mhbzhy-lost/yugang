@@ -771,6 +771,33 @@ class HttpApiTest(unittest.TestCase):
             status, _, _ = http_request(self.base, "GET", path)
             self.assertEqual(status, 404, f"不得暴露 {path}")
 
+    def test_presets_endpoint_auth_and_fallback(self):
+        status, _, body = http_request(self.base, "GET", "/api/presets")
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"], "unauthorized")
+
+        status, _, body = self.get("/api/presets")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["version"], 1)
+        self.assertEqual(len(body["presets"]), 10)
+
+        original = self.server.presets_file
+        try:
+            self.server.presets_file = os.path.join(self.tmp, "missing-presets.json")
+            status, _, body = self.get("/api/presets")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, {"version": 1, "presets": []})
+
+            broken = os.path.join(self.tmp, "broken-presets.json")
+            with open(broken, "w", encoding="utf-8") as handle:
+                handle.write("{not valid json")
+            self.server.presets_file = broken
+            status, _, body = self.get("/api/presets")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, {"version": 1, "presets": []})
+        finally:
+            self.server.presets_file = original
+
     def test_health_me_options_status(self):
         status, _, body = http_request(self.base, "GET", "/api/health")
         self.assertEqual((status, body), (200, {"ok": True}))
@@ -1189,6 +1216,84 @@ class ComboOptionsTest(unittest.TestCase):
         # Flat list & [value, label] pairs
         self.assertEqual(srv._combo_options(["simple", "beta"]), ["simple", "beta"])
         self.assertEqual(srv._combo_options([["a", "Label A"], ["b", "Label B"]]), ["a", "b"])
+
+
+class DrawPresetsContractTest(unittest.TestCase):
+    def test_all_exported_presets_pass_normalize_and_build_workflow(self):
+        data = srv.load_presets()
+        self.assertEqual(data.get("version"), 1)
+        presets = data.get("presets")
+        self.assertIsInstance(presets, list)
+        self.assertEqual(len(presets), 10)
+
+        checked = 0
+        for preset in presets:
+            modes = preset.get("modes") or {}
+            supported = preset.get("supported_modes") or []
+            self.assertGreaterEqual(len(supported), 1)
+            for mode in supported:
+                spec = modes[mode]
+                ratio_sizes = spec["ratio_sizes"]
+                self.assertEqual(len(ratio_sizes), 8, f"{preset['id']}/{mode} 应含 8 档比例")
+                for ratio, dims in ratio_sizes.items():
+                    w, h = dims
+                    raw = {
+                        "unet_name": spec["unet_name"],
+                        "positive": "1girl, solo",
+                        "negative": spec["negative"],
+                        "sampler_name": spec["sampler_name"],
+                        "scheduler": spec["scheduler"],
+                        "steps": spec["steps"],
+                        "cfg": spec["cfg"],
+                        "shift": spec["shift"],
+                        "width": w,
+                        "height": h,
+                        "seed": 42,
+                        "sage_attention": spec["sage_attention"],
+                        "upscaler": spec["upscaler"],
+                        "upscale_factor": spec["upscale_factor"],
+                        "upscale_steps": spec["upscale_steps"],
+                        "upscale_denoise": spec["upscale_denoise"],
+                    }
+                    params = srv.normalize_params(raw)
+                    tag = f"{preset['id']}/{mode}/{ratio}"
+                    self.assertEqual(params["unet_name"], spec["unet_name"], tag)
+                    self.assertEqual(params["negative"], spec["negative"], tag)
+                    self.assertEqual(params["sampler_name"], spec["sampler_name"], tag)
+                    self.assertEqual(params["scheduler"], spec["scheduler"], tag)
+                    self.assertEqual(params["steps"], spec["steps"], tag)
+                    self.assertAlmostEqual(params["cfg"], spec["cfg"], places=6, msg=tag)
+                    if spec["shift"] is None:
+                        self.assertIsNone(params["shift"], tag)
+                    else:
+                        self.assertAlmostEqual(params["shift"], spec["shift"], places=6, msg=tag)
+                    self.assertEqual(params["width"], w, tag)
+                    self.assertEqual(params["height"], h, tag)
+                    self.assertEqual(params["sage_attention"], spec["sage_attention"], tag)
+                    self.assertEqual(params["upscaler"], spec["upscaler"], tag)
+                    self.assertAlmostEqual(params["upscale_factor"], spec["upscale_factor"], places=4, msg=tag)
+                    self.assertEqual(params["upscale_steps"], spec["upscale_steps"], tag)
+                    self.assertAlmostEqual(params["upscale_denoise"], spec["upscale_denoise"], places=4, msg=tag)
+
+                    workflow, built_params = srv.build_workflow(raw)
+                    self.assertEqual(built_params["width"], w, tag)
+                    self.assertEqual(built_params["height"], h, tag)
+                    self.assertEqual(workflow["1"]["inputs"]["unet_name"], spec["unet_name"], tag)
+                    self.assertEqual(workflow["2"]["inputs"]["clip_name"], spec["clip"]["name"], tag)
+                    self.assertEqual(workflow["2"]["inputs"]["type"], spec["clip"]["type"], tag)
+                    self.assertEqual(workflow["3"]["inputs"]["vae_name"], spec["vae"], tag)
+                    self.assertEqual(workflow["10"]["inputs"]["width"], w, tag)
+                    self.assertEqual(workflow["10"]["inputs"]["height"], h, tag)
+                    self.assertEqual(workflow["11"]["inputs"]["steps"], spec["steps"], tag)
+                    self.assertEqual("901" in workflow, spec["sage_attention"], tag)
+                    self.assertEqual("98" in workflow, spec["shift"] is not None, tag)
+                    if spec["upscaler"] == "none":
+                        self.assertNotIn("27", workflow, tag)
+                    else:
+                        self.assertIn("27", workflow, tag)
+                        self.assertEqual(workflow["27"]["inputs"]["steps"], spec["upscale_steps"], tag)
+                    checked += 1
+        self.assertGreaterEqual(checked, 10 * 8)
 
 
 if __name__ == "__main__":

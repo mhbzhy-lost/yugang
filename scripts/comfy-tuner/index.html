@@ -193,6 +193,20 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
 .thumb-actions button:hover { color: var(--text); border-color: var(--border-strong); }
 .thumb-actions button.del { flex: 0 0 auto; padding: 6px 8px; }
 
+/* ---- 鱼缸 /draw 管线预设 ---- */
+.draw-preset-box { margin-bottom: 12px; padding: 10px 12px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); display: grid; gap: 8px; }
+.draw-preset-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.draw-preset-head span { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .04em; }
+.draw-preset-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.draw-preset-row select { flex: 1 1 180px; min-width: 0; min-height: 36px; padding: 6px 32px 6px 10px; font-size: 14px; }
+.draw-preset-modes { display: flex; gap: 6px; flex-wrap: wrap; }
+.draw-preset-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.draw-preset-apply { border: 1px solid rgba(122,162,247,.5); background: rgba(122,162,247,.14); color: var(--accent); border-radius: 9px; padding: 6px 12px; min-height: 34px; font-size: 13px; font-weight: 600; }
+.draw-preset-apply:hover { background: rgba(122,162,247,.22); border-color: var(--accent); }
+.draw-preset-meta { font: 12px/1.45 var(--mono); color: var(--muted); word-break: break-word; }
+.draw-preset-warn { font-size: 12px; line-height: 1.45; color: var(--warn); }
+.draw-preset-notes { font-size: 12px; line-height: 1.45; color: var(--dim); }
+
 /* ---- 预设 ---- */
 .preset-list { display: grid; gap: 8px; margin-top: 10px; }
 .preset { display: flex; gap: 8px; align-items: stretch; }
@@ -269,6 +283,26 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     <section class="col col-params">
       <section class="card" id="card-model">
         <h2>模型</h2>
+        <div id="draw-preset-box" class="draw-preset-box hidden">
+          <div class="draw-preset-head">
+            <span>鱼缸 /draw 管线预设</span>
+            <div class="draw-preset-modes" id="draw-preset-modes">
+              <button type="button" class="chip sm" data-pmode="single">single</button>
+              <button type="button" class="chip sm" data-pmode="fast">fast</button>
+              <button type="button" class="chip sm" data-pmode="hd">hd</button>
+            </div>
+          </div>
+          <div class="draw-preset-row">
+            <select id="draw-preset-select" class="input" aria-label="鱼缸底模预设"></select>
+            <div class="draw-preset-actions">
+              <button type="button" class="draw-preset-apply" id="btn-draw-preset-apply">一键填入</button>
+              <button type="button" class="mini-btn hidden" id="btn-draw-preset-hint">＋追加质量词</button>
+            </div>
+          </div>
+          <div id="draw-preset-meta" class="draw-preset-meta hidden"></div>
+          <div id="draw-preset-warn" class="draw-preset-warn hidden"></div>
+          <div id="draw-preset-notes" class="draw-preset-notes hidden"></div>
+        </div>
         <select id="unet" class="input" aria-label="底模"></select>
         <label class="toggle"><input type="checkbox" id="sage"><span>PatchSageAttention 加速<small>切换到 SageAttention INT8，约 19% 提速；需要节点与依赖已安装</small></span></label>
       </section>
@@ -441,7 +475,8 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
   ];
 
   const state = {
-    params: null, options: null, job: null, lastDone: null, history: [],
+    params: null, options: null, drawPresets: [], drawPresetId: null, drawPresetMode: 'single', drawRatio: '3:4',
+    job: null, lastDone: null, history: [],
     pollTimer: null, statusTimer: null, busy: false, lightbox: null, lastSeed: null, shownDoneId: null,
   };
 
@@ -548,22 +583,21 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     fillSelectsFromState();
     syncAll();
   }
-  function fillSelectsFromState() {
-    const o = state.options;
-    fillSelect($('#unet'), o ? o.unet_names : [state.params.unet_name], 'unet_name', labelModel);
-    fillSelect($('#sampler'), o ? o.samplers : [state.params.sampler_name], 'sampler_name');
-    fillSelect($('#scheduler'), o ? o.schedulers : [state.params.scheduler], 'scheduler');
-    fillSelect($('#upscaler'), o ? ['none', 'lanczos'].concat(o.upscalers) : ['none', 'lanczos'], 'upscaler', labelUpscaler);
-  }
-  function fillSelect(sel, values, key, decorate) {
+  function fillSelect(sel, values, key, decorate, missingHint) {
     const wanted = state.params && state.params[key] != null ? String(state.params[key]) : (sel.value || '');
-    const list = values.map(String);
+    const rawList = values.map(String);
+    const missing = !!(wanted && missingHint && !rawList.includes(wanted));
+    const list = rawList.slice();
     if (wanted && !list.includes(wanted)) list.unshift(wanted);
     sel.innerHTML = '';
     const groups = new Map();
     for (const value of list) {
       let label = value; let group = null;
       if (decorate) [label, group] = decorate(value);
+      if (missing && value === wanted) {
+        label = `${label}（未在远端枚举到）`;
+        group = '预设临时项';
+      }
       let parent = sel;
       if (group) {
         if (!groups.has(group)) { const optgroup = document.createElement('optgroup'); optgroup.label = group; groups.set(group, optgroup); sel.appendChild(optgroup); }
@@ -574,6 +608,14 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
       parent.appendChild(option);
     }
     if (wanted) sel.value = wanted;
+  }
+  function fillSelectsFromState() {
+    const o = state.options;
+    const remoteReady = !!(o && o._remote);
+    fillSelect($('#unet'), o ? o.unet_names : [state.params.unet_name], 'unet_name', labelModel, remoteReady);
+    fillSelect($('#sampler'), o ? o.samplers : [state.params.sampler_name], 'sampler_name', null, false);
+    fillSelect($('#scheduler'), o ? o.schedulers : [state.params.scheduler], 'scheduler', null, false);
+    fillSelect($('#upscaler'), o ? ['none', 'lanczos'].concat(o.upscalers) : ['none', 'lanczos'], 'upscaler', labelUpscaler, remoteReady);
   }
   function labelModel(v) {
     const lower = v.toLowerCase();
@@ -626,8 +668,10 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     $('#btn-refresh').disabled = true;
     try {
       const o = await api('/api/options');
+      o._remote = true;
       state.options = o;
       fillSelectsFromState();
+      updateDrawPresetView();
       setConn(true, queueText(o.queue));
     } catch (e) {
       if (e.status === 401 || e.status === 503) return;
@@ -900,6 +944,169 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     POS_PRESETS.forEach((p) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'chip sm'; b.textContent = p.name; b.title = p.text; b.addEventListener('click', () => { const ta = $('#positive'); const cur = ta.value.trim(); const tags = p.text.split(',').map((s) => s.trim()).filter(Boolean); const parts = cur ? cur.split(',').map((s) => s.trim()).filter(Boolean) : []; let changedAny = false; tags.forEach((t) => { if (!parts.some((x) => x.toLowerCase() === t.toLowerCase())) { parts.push(t); changedAny = true; } }); if (changedAny) ta.value = parts.join(', '); changed(); }); pos.appendChild(b); });
   }
 
+  // ---------------------------------------------------------------- 鱼缸 /draw 管线预设
+  function currentDrawPreset() {
+    if (!state.drawPresets.length) return null;
+    return state.drawPresets.find((p) => p.id === state.drawPresetId) || state.drawPresets[0];
+  }
+  function currentDrawModeSpec() {
+    const preset = currentDrawPreset();
+    if (!preset) return null;
+    const modes = preset.supported_modes || [];
+    const mode = modes.includes(state.drawPresetMode) ? state.drawPresetMode : (preset.default_mode || modes[0] || 'single');
+    state.drawPresetMode = mode;
+    return { preset, mode, spec: (preset.modes || {})[mode] || null };
+  }
+  async function loadDrawPresets() {
+    try {
+      const res = await api('/api/presets');
+      state.drawPresets = Array.isArray(res && res.presets) ? res.presets : [];
+    } catch (e) {
+      if (e.status === 401 || e.status === 503) return;
+      state.drawPresets = [];
+    }
+    renderDrawPresetSelector();
+  }
+  function renderDrawPresetSelector() {
+    const box = $('#draw-preset-box');
+    const sel = $('#draw-preset-select');
+    if (!state.drawPresets.length) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    sel.innerHTML = '';
+    for (const p of state.drawPresets) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.label} (${p.id})`;
+      sel.appendChild(opt);
+    }
+    if (!state.drawPresetId || !state.drawPresets.some((p) => p.id === state.drawPresetId)) {
+      state.drawPresetId = state.drawPresets[0].id;
+    }
+    sel.value = state.drawPresetId;
+    updateDrawPresetView();
+  }
+  function updateDrawPresetView() {
+    const cur = currentDrawModeSpec();
+    if (!cur || !cur.spec) return;
+    const { preset, mode, spec } = cur;
+    const supported = preset.supported_modes || [];
+    $$('#draw-preset-modes [data-pmode]').forEach((btn) => {
+      const m = btn.dataset.pmode;
+      const ok = supported.includes(m);
+      btn.disabled = !ok;
+      btn.classList.toggle('active', ok && m === mode);
+    });
+    const hintBtn = $('#btn-draw-preset-hint');
+    const hasHint = !!(spec.positive_hint && String(spec.positive_hint).trim());
+    hintBtn.classList.toggle('hidden', !hasHint);
+    hintBtn.title = hasHint ? spec.positive_hint : '';
+
+    const meta = $('#draw-preset-meta');
+    const upText = !spec.upscaler || spec.upscaler === 'none'
+      ? '直出'
+      : `${spec.upscaler === 'lanczos' ? 'Lanczos' : shortModel(spec.upscaler)} ${spec.upscale_factor}× (${spec.upscale_steps}步/d=${spec.upscale_denoise})`;
+    meta.textContent = [
+      `${spec.sampler_name}/${spec.scheduler}`,
+      `${spec.steps}步 · cfg ${spec.cfg}`,
+      spec.shift == null ? 'shift 原生' : `shift ${spec.shift}`,
+      spec.sage_attention ? 'Sage' : '无Sage',
+      upText,
+    ].join(' · ');
+    meta.classList.remove('hidden');
+
+    const warn = $('#draw-preset-warn');
+    const missing = [];
+    if (state.options && state.options._remote) {
+      if (spec.unet_name && !(state.options.unet_names || []).includes(spec.unet_name)) {
+        missing.push(`底模「${spec.unet_name}」未在远端 ComfyUI 枚举到`);
+      }
+      if (spec.upscaler && spec.upscaler !== 'none' && spec.upscaler !== 'lanczos' && !(state.options.upscalers || []).includes(spec.upscaler)) {
+        missing.push(`超分器「${spec.upscaler}」未在远端 ComfyUI 枚举到`);
+      }
+    }
+    warn.textContent = missing.length ? `提示：${missing.join('；')}（已保留临时项）` : '';
+    warn.classList.toggle('hidden', !missing.length);
+
+    const notes = $('#draw-preset-notes');
+    const list = Array.isArray(spec.notes) ? spec.notes.filter(Boolean) : [];
+    notes.textContent = list.length ? `单管线差异：${list.join('；')}` : '';
+    notes.classList.toggle('hidden', !list.length);
+  }
+  function renderAspectChips(ratioSizes) {
+    if (!ratioSizes || typeof ratioSizes !== 'object') return;
+    const wrap = $('#aspect-chips');
+    wrap.innerHTML = '';
+    Object.entries(ratioSizes).forEach(([ratio, dims]) => {
+      if (!Array.isArray(dims) || dims.length < 2) return;
+      const w = String(dims[0]);
+      const h = String(dims[1]);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip';
+      btn.dataset.ratio = ratio;
+      btn.dataset.w = w;
+      btn.dataset.h = h;
+      btn.textContent = `${ratio} ${w}×${h}`;
+      btn.addEventListener('click', () => {
+        state.drawRatio = ratio;
+        $('#width').value = w;
+        $('#height').value = h;
+        changed();
+      });
+      wrap.appendChild(btn);
+    });
+  }
+  function applyDrawPreset() {
+    const cur = currentDrawModeSpec();
+    if (!cur || !cur.spec) return;
+    const { preset, mode, spec } = cur;
+    const ratioSizes = spec.ratio_sizes || {};
+    const ratio = ratioSizes[state.drawRatio] ? state.drawRatio : (spec.default_ratio || '3:4');
+    state.drawRatio = ratio;
+    const dims = ratioSizes[ratio] || [DEFAULTS.width, DEFAULTS.height];
+    renderAspectChips(ratioSizes);
+    const keepPositive = $('#positive').value;
+    const keepSeed = numValue('#seed', -1);
+    applyParams({
+      unet_name: spec.unet_name,
+      positive: keepPositive,
+      negative: spec.negative || '',
+      sampler_name: spec.sampler_name,
+      scheduler: spec.scheduler,
+      steps: spec.steps,
+      cfg: spec.cfg,
+      shift: spec.shift == null ? '' : spec.shift,
+      width: dims[0],
+      height: dims[1],
+      seed: keepSeed,
+      sage_attention: !!spec.sage_attention,
+      upscaler: spec.upscaler || 'none',
+      upscale_factor: spec.upscale_factor,
+      upscale_steps: spec.upscale_steps,
+      upscale_denoise: spec.upscale_denoise,
+    });
+    saveDraft();
+    updateDrawPresetView();
+    toast(`已填入 ${preset.label} (${mode}) 参数，正向提示词已保留`);
+  }
+  function appendDrawPresetHint() {
+    const cur = currentDrawModeSpec();
+    if (!cur || !cur.spec || !cur.spec.positive_hint) return;
+    const ta = $('#positive');
+    const curText = ta.value.trim();
+    const tags = String(cur.spec.positive_hint).split(',').map((s) => s.trim()).filter(Boolean);
+    const parts = curText ? curText.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    let added = false;
+    tags.forEach((t) => {
+      if (!parts.some((x) => x.toLowerCase() === t.toLowerCase())) { parts.push(t); added = true; }
+    });
+    if (added) { ta.value = parts.join(', '); changed(); toast('已追加底模质量词'); }
+    else toast('质量词已存在');
+  }
+
   // ---------------------------------------------------------------- 登录 / 视图切换
   function showLogin(configured) {
     stopPolling(); releaseBusy();
@@ -915,7 +1122,7 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
   async function enterApp() {
     $('#view-login').classList.add('hidden');
     $('#view-app').classList.remove('hidden');
-    await loadOptions();
+    await Promise.all([loadOptions(), loadDrawPresets()]);
     await loadHistory();
     loadStatus();
   }
@@ -963,6 +1170,14 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
       $('#seed').value = String(seed); changed(); toast(`已锁定上次 Seed：${seed}`);
     });
     $('#btn-preset-save').addEventListener('click', savePreset);
+    $('#draw-preset-select').addEventListener('change', (e) => { state.drawPresetId = e.target.value; updateDrawPresetView(); });
+    $$('#draw-preset-modes [data-pmode]').forEach((b) => b.addEventListener('click', () => {
+      if (b.disabled) return;
+      state.drawPresetMode = b.dataset.pmode;
+      updateDrawPresetView();
+    }));
+    $('#btn-draw-preset-apply').addEventListener('click', applyDrawPreset);
+    $('#btn-draw-preset-hint').addEventListener('click', appendDrawPresetHint);
 
     SLIDERS.forEach(([n, r]) => bindPair(n, r));
     ['#positive', '#negative', '#shift', '#seed', '#width', '#height', '#steps', '#cfg', '#upscale-factor', '#upscale-steps', '#upscale-denoise'].forEach((sel) => {

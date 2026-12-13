@@ -49,6 +49,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
+PRESETS_JSON = os.path.join(HERE, "presets.json")
+
+
+def load_presets(path: t.Optional[str] = None) -> t.Dict[str, t.Any]:
+    """读取鱼缸 /draw 管线预设 JSON；文件缺失或非法时安全降级为空列表。"""
+    target = PRESETS_JSON if path is None else path
+    fallback: t.Dict[str, t.Any] = {"version": 1, "presets": []}
+    try:
+        with open(target, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return fallback
+    if not isinstance(data, dict) or not isinstance(data.get("presets"), list):
+        return fallback
+    return data
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -1364,6 +1379,7 @@ class TunerServer(ThreadingHTTPServer):
         self.comfy = ComfyClient(config.comfy_url)
         self.client_id = uuid.uuid4().hex
         self.tracker = JobTracker(self.comfy, self.jobs, self.client_id)
+        self.presets_file = PRESETS_JSON
         self.log_requests = not config.quiet
         self.verbose = config.verbose
         super().__init__(address, Handler)
@@ -1546,6 +1562,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if method == "GET" and path == "/api/options":
             return self._options(srv)
+        if method == "GET" and path == "/api/presets":
+            return self._json(200, load_presets(srv.presets_file))
         if method == "GET" and path == "/api/status":
             try:
                 return self._json(200, {"ok": True, "queue": queue_counts(srv.comfy.queue())})

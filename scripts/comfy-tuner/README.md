@@ -8,9 +8,22 @@ scripts/comfy-tuner/
 ├── server.py            # HTTP 服务 + 工作流构建 + 认证 + 任务追踪（含纯 stdlib WebSocket 客户端）
 ├── set_password.py      # 生成 / 重置登录口令（PBKDF2-HMAC-SHA256，原子写 auth.json，0600）
 ├── index.html           # 单文件前端（原生 HTML/CSS/JS，暗色工作室风格，移动端优先）
-├── test_server.py       # unittest：工作流全组合 + 认证 + 端到端（内置 mock ComfyUI）
+├── presets.json         # 鱼缸 /draw 本地底模管线预设（由 export-presets.ts 导出，运行时只读）
+├── export-presets.ts    # 从 src/tools/draw/ 确定性导出 presets.json（仅开发/更新时在仓库内运行）
+├── test_server.py       # unittest：工作流全组合 + 预设契约 + 认证 + 端到端（内置 mock ComfyUI）
 └── comfy-tuner.service  # systemd unit 模板
 ```
+
+## 鱼缸 `/draw` 管线预设同步
+
+调整 `src/tools/draw/` 底模参数后，在仓库根目录重新导出并校验 `presets.json`：
+
+```bash
+node scripts/comfy-tuner/export-presets.ts          # 生成/更新 scripts/comfy-tuner/presets.json
+node scripts/comfy-tuner/export-presets.ts --check  # 校验 presets.json 与 src/tools/draw/ 一致
+```
+
+独立部署到中继服务器时，运行时只需携带 `server.py`、`index.html`、`presets.json`（以及一次性设口令用的 `set_password.py` 和 `comfy-tuner.service`），无需 `src/` 或 Node.js。`presets.json` 缺失时服务端安全降级为空列表，前端自动隐藏预设栏。
 
 ## 部署（中继服务器）
 
@@ -72,6 +85,7 @@ sudo journalctl -u comfy-tuner -f
 | `POST /api/login` | 否 | `{"password"}`；成功下发签名 Cookie；`401` 口令错误、`429` 限流、`503` 未配置 |
 | `POST /api/logout` | 是 | 清除 Cookie |
 | `GET /api/options` | 是 | 已安装底模 / 采样器 / 调度器 / 超分器（常用项置顶）+ 队列计数 + 默认参数；ComfyUI 不可达 `502 comfy_unreachable` |
+| `GET /api/presets` | 是 | 鱼缸 `/draw` 本地底模管线预设（读取同目录 `presets.json`，缺失或非法时安全降级为空列表） |
 | `GET /api/status` | 是 | 轻量探活：`{"ok", "queue": {"running", "pending"}}` |
 | `POST /api/generate` | 是 | 参数见下；返回 `{"job": {...}}`，`400 invalid_params` / `400 comfy_rejected` / `502` |
 | `GET /api/jobs/<job_id>` | 是 | `{id, status, step, max_step, stage, elapsed_s, image_url, width, height, seed, params, error}` |
