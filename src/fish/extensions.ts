@@ -34,6 +34,12 @@ export function installExtensions(
   const chatKeyOfConversation = (conversationId: string): string | undefined =>
     state.chatKeyByConversation.get(conversationId);
   const engagementOf = (chatKey: string) => options.engagementOf?.(chatKey) ?? "legacy";
+  // chatKey → provider 通道类型：provider 含 "local" 视为本地推理，其余一律 cloud
+  const providerKindOf = (chatKey: string): import("./scene-text.ts").ProviderKind => {
+    const resolved = options.modelForChat?.(chatKey);
+    const provider = resolved?.model?.provider ?? options.model?.provider ?? "";
+    return provider.includes("local") ? "local" : "cloud";
+  };
 
   const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes }, {
     tools,
@@ -42,6 +48,7 @@ export function installExtensions(
     memoryKeyOf: memoryKeyOfConversation,
     chatKeyOf: chatKeyOfConversation,
     engagementOf,
+    providerKindOf,
   });
   const personaExtensions = new Map<string, Extension>();
   const openers: Record<string, string> = {};
@@ -53,6 +60,7 @@ export function installExtensions(
       memoryKeyOf: memoryKeyOfConversation,
       chatKeyOf: chatKeyOfConversation,
       engagementOf,
+      providerKindOf,
     }));
     if (book.opener) openers[name] = book.opener;
   }

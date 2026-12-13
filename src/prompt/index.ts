@@ -54,7 +54,7 @@ export interface PromptSet {
   /** 默认人格的场合补丁：prompt/persona.group.md / persona.private.md（可选，缺省没有）。 */
   personaScenes: Partial<Record<ChatKind, string>>;
   /** 场合规则（人格无关）：group / private 各一份，按会话 chatKey 的 kind 注入 scene section，拼在人格之后。 */
-  scenes: Record<ChatKind, string>;
+  scenes: Record<ChatKind, string> & { groupNscw: string };
   /** 上下文压缩用的剖面卡片提示词（T12），含 {{transcript}} / {{previous}}。 */
   handoff: string;
   /** 记忆抽取提示词（压缩链路用），含 {{transcript}} / {{known}} / {{subjects}} / {{today}}。 */
@@ -120,6 +120,9 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     scenes: {
       group: read(join(root, "scenes", "group.md")),
       private: read(join(root, "scenes", "private.md")),
+      groupNscw: existsSync(join(root, "scenes", "group-nscw.md"))
+        ? read(join(root, "scenes", "group-nscw.md"))
+        : "",
     },
     handoff: read(join(root, "handoff.md")),
     memoryExtract: read(join(root, "memory-extract.md")),

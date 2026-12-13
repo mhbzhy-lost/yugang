@@ -8,7 +8,7 @@ import { defineExtension, section, type Extension, type ToolRegistration } from 
 import type { PersonaBook, PromptSet } from "../prompt/index.ts";
 import type { ToolManifest } from "../tools/types.ts";
 import type { EngagementMode } from "../fish-config.ts";
-import { sceneKindOf, sceneTextOf } from "./scene-text.ts";
+import { sceneKindOf, sceneTextOf, type ProviderKind } from "./scene-text.ts";
 import { renderToolCatalog } from "../tools/catalog.ts";
 import { baseChatKeyOf } from "../memory/scope.ts";
 import { ChatsDoc, MemorySnapshotDoc, WatchDoc } from "../store.ts";
@@ -44,6 +44,8 @@ export function makeFishExtension(
     chatKeyOf: (conversationId: string) => string | undefined;
     /** 搭话模式现取（热）：runtime 的「自由活动群」小节仅 free（GROUPS 群）注入（决策 18）。 */
     engagementOf: (chatKey: string) => EngagementMode;
+    /** chatKey → 当前会话生效的模型通道类型；本地推理返回 "local"，线上 API 返回 "cloud"。 */
+    providerKindOf: (chatKey: string) => ProviderKind;
   },
 ): Extension {
   const toolCatalog = renderToolCatalog(parts.manifests, parts.prompts.messages);
@@ -62,7 +64,8 @@ export function makeFishExtension(
         const chatKey = parts.chatKeyOf?.(convId) ?? (await resolveRegisteredChatKey(input.read, convId, context));
         const kind = sceneKindOf(chatKey);
         if (kind === undefined) return undefined;
-        return sceneTextOf(parts.prompts.scenes[kind], book.scenes?.[kind], parts.engagementOf(chatKey ?? ""));
+        const providerKind = parts.providerKindOf(chatKey ?? "");
+        return sceneTextOf(parts.prompts.scenes[kind], parts.prompts.scenes.groupNscw, book.scenes?.[kind], parts.engagementOf(chatKey ?? ""), providerKind, kind);
       }, { tag: false }),
       // 工具目录：启动期由 trusted manifest 预渲染，只列已启用工具的 name + 顶部摘要；
       // 「目录 ≠ 已加载」的行为说明在 prompt/runtime.md，这里不内嵌提示词
