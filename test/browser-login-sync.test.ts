@@ -2,8 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildDockerExecArgs,
+  filterStorageStateByDomains,
+  formatProfileListSummary,
   formatStorageStateSummary,
+  listProfilesInContainer,
   pushStorageStateToContainer,
+  revokeSharedDomainInContainer,
   summarizeStorageState,
   validateStorageState,
 } from "../src/browser/login-sync.ts";
@@ -300,5 +304,232 @@ test("parseBrowserLoginArgs: 校验必填 --persona 与可选参数，拒绝越�
   assert.throws(() => parseBrowserLoginArgs(["--persona", "../evil"]));
   assert.throws(() => parseBrowserLoginArgs(["--persona", "qwen", "--url", "file:///etc/passwd"]));
   assert.throws(() => parseBrowserLoginArgs(["--persona", "qwen", "--unknown"]));
+});
+
+test("parseBrowserLoginArgs: 支持 --shared / --domains / --list / --revoke 并拦截互斥或非法组合", () => {
+  const shared = parseBrowserLoginArgs([
+    "--shared",
+    "--url",
+    "https://example.com",
+    "--domains",
+    "example.com,sub.foo.com",
+    "--domains",
+    "Bar.com",
+  ]);
+  assert.equal(shared.shared, true);
+  assert.equal(shared.persona, undefined);
+  assert.equal(shared.url, "https://example.com/");
+  assert.deepEqual(shared.domains, ["bar.com", "example.com", "sub.foo.com"]);
+
+  const list = parseBrowserLoginArgs(["--list", "--ssh", "macmini"]);
+  assert.equal(list.list, true);
+  assert.equal(list.sshHost, "macmini");
+
+  const revoke = parseBrowserLoginArgs(["--shared", "--revoke", "Example.com", "--ssh", "macmini"]);
+  assert.equal(revoke.shared, true);
+  assert.equal(revoke.revoke, "example.com");
+  assert.equal(revoke.sshHost, "macmini");
+
+  // 互斥/非法组合
+  assert.throws(() => parseBrowserLoginArgs(["--shared", "--persona", "默认"]));
+  assert.throws(() => parseBrowserLoginArgs(["--persona", "_shared"]));
+  assert.throws(() => parseBrowserLoginArgs(["--revoke", "example.com"]));
+  assert.throws(() => parseBrowserLoginArgs(["--list", "--shared"]));
+  assert.throws(() => parseBrowserLoginArgs(["--shared", "--domains", "*.bad.com"]));
+});
+
+test("buildDockerExecArgs: 支持白名单多端点并拒绝非法端点，不含任何明文凭据", () => {
+  const listCmd = buildDockerExecArgs({
+    method: "GET",
+    endpoint: "/profile/list",
+  });
+  assert.equal(listCmd.cmd, "docker");
+  assert.match(listCmd.args[6], /\/profile\/list/);
+  assert.match(listCmd.args[6], /"GET"/);
+
+  const revokeCmd = buildDockerExecArgs({
+    method: "POST",
+    endpoint: "/profile/shared/revoke",
+    sshHost: "macmini",
+  });
+  assert.equal(revokeCmd.cmd, "ssh");
+  assert.match(revokeCmd.args[11], /\/profile\/shared\/revoke/);
+  assert.match(revokeCmd.args[11], /"POST"/);
+
+  const importCmd = buildDockerExecArgs({
+    method: "POST",
+    endpoint: "/profile/import-storage-state",
+  });
+  assert.match(importCmd.args[6], /\/profile\/import-storage-state/);
+
+  assert.throws(() =>
+    buildDockerExecArgs({
+      method: "POST",
+      endpoint: "/profile/evil" as never,
+    }),
+  );
+  assert.throws(() =>
+    buildDockerExecArgs({
+      method: "GET",
+      endpoint: "/profile/shared/revoke",
+    }),
+  );
+});
+
+test("pushStorageStateToContainer({ shared: true }): stdin 不含 persona，正确解析 revision 并处理 409/401", async () => {
+  const state = validateStorageState(makeSampleStorageState());
+  let capturedStdin = "";
+
+  const res = await pushStorageStateToContainer({
+    shared: true,
+    storageState: state,
+    sshHost: "macmini",
+    runExec: async (_cmd, _args, stdin) => {
+      capturedStdin = stdin;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          status: 200,
+          body: JSON.stringify({
+            ok: true,
+            shared: true,
+            revision: 3,
+            domains: ["api.example.com", "app.sub.org", "example.com"],
+            cookieCount: 2,
+            originCount: 1,
+          }),
+        }),
+        stderr: "",
+      };
+    },
+  });
+
+  const parsed = JSON.parse(capturedStdin) as Record<string, unknown>;
+  assert.equal(parsed["shared"], true);
+  assert.equal("persona" in parsed, false);
+  assert.equal(res.shared, true);
+  assert.equal(res.revision, 3);
+  assert.equal(res.cookieCount, 2);
+  assert.equal(res.originCount, 1);
+
+  await assert.rejects(
+    () =>
+      pushStorageStateToContainer({
+        shared: true,
+        storageState: state,
+        runExec: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({ status: 409, body: JSON.stringify({ ok: false, error: "busy" }) }),
+          stderr: "",
+        }),
+      }),
+    /409|忙|busy|重试/,
+  );
+
+  await assert.rejects(
+    () =>
+      pushStorageStateToContainer({
+        shared: true,
+        storageState: state,
+        runExec: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({ status: 401, body: JSON.stringify({ ok: false, error: "unauthorized" }) }),
+          stderr: "",
+        }),
+      }),
+    /401|鉴权|BROWSER_SERVER_TOKEN/,
+  );
+});
+
+test("revokeSharedDomainInContainer & listProfilesInContainer & formatProfileListSummary: 正确路由且零明文泄露", async () => {
+  let revokeCaptured = "";
+  const revokeRes = await revokeSharedDomainInContainer({
+    domain: "Example.COM",
+    sshHost: "macmini",
+    runExec: async (_cmd, args, stdin) => {
+      assert.match(args.join(" "), /\/profile\/shared\/revoke/);
+      revokeCaptured = stdin;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          status: 200,
+          body: JSON.stringify({
+            ok: true,
+            domain: "example.com",
+            revision: 4,
+            removedCookies: 2,
+            removedOrigins: 1,
+            remainingDomains: ["github.com"],
+          }),
+        }),
+        stderr: "",
+      };
+    },
+  });
+
+  assert.deepEqual(JSON.parse(revokeCaptured), { domain: "example.com" });
+  assert.equal(revokeRes.ok, true);
+  assert.equal(revokeRes.domain, "example.com");
+  assert.equal(revokeRes.revision, 4);
+  assert.equal(revokeRes.removedCookies, 2);
+  assert.equal(revokeRes.removedOrigins, 1);
+  assert.deepEqual(revokeRes.remainingDomains, ["github.com"]);
+
+  const listRes = await listProfilesInContainer({
+    sshHost: "macmini",
+    runExec: async (_cmd, args, stdin) => {
+      assert.match(args.join(" "), /\/profile\/list/);
+      assert.equal(stdin, "");
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          status: 200,
+          body: JSON.stringify({
+            ok: true,
+            shared: {
+              exists: true,
+              revision: 4,
+              domains: ["github.com"],
+              revokedDomains: { "example.com": 4 },
+              updatedAt: "2026-12-14T00:00:00.000Z",
+            },
+            personas: [
+              {
+                name: "默认",
+                privateDomains: ["x.com"],
+                syncedSharedRevision: 3,
+                updatedAt: "2026-12-14T00:00:00.000Z",
+              },
+            ],
+          }),
+        }),
+        stderr: "",
+      };
+    },
+  });
+
+  assert.equal(listRes.ok, true);
+  assert.equal(listRes.shared.revision, 4);
+  assert.equal(listRes.personas.length, 1);
+
+  const formatted = formatProfileListSummary(listRes);
+  assert.match(formatted, /公共凭据池/);
+  assert.match(formatted, /github\.com/);
+  assert.match(formatted, /example\.com/);
+  assert.match(formatted, /默认/);
+  assert.match(formatted, /x\.com/);
+  assert.ok(!formatted.includes(SECRET_COOKIE));
+  assert.ok(!formatted.includes(SECRET_LOCAL_STORAGE));
+  assert.ok(!formatted.includes(SECRET_IDB));
+});
+
+test("filterStorageStateByDomains: 命中域名为空时返回空集合", () => {
+  const state = validateStorageState(makeSampleStorageState());
+  const empty = filterStorageStateByDomains(state, ["unmatched.net"]);
+  assert.deepEqual(empty, { cookies: [], origins: [] });
+
+  const matched = filterStorageStateByDomains(state, ["example.com"]);
+  assert.equal(matched.cookies.length, 2);
+  assert.equal(matched.origins.length, 0);
 });
 
