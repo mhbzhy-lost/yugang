@@ -10,8 +10,27 @@ import http from "node:http";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { startGuardProxy } from "./guard-proxy.mjs";
-import { sanitizePersonaDirName, validateBrowserUrl, validateRunId } from "./ssrf.mjs";
-import { mergeStorageStates, summarizeStorageStateMeta } from "./storage-merge.mjs";
+import {
+  listProfileMetas,
+  readPersonaMeta,
+  readSharedMeta,
+  writePersonaMeta,
+  writeSharedMeta,
+} from "./profile-meta.mjs";
+import {
+  SHARED_PROFILE_NAME,
+  domainMatches,
+  normalizeDomainRule,
+  sanitizePersonaDirName,
+  validateBrowserUrl,
+  validateRunId,
+} from "./ssrf.mjs";
+import {
+  excludeDomainsFromStorageState,
+  findMatchingDomainsInState,
+  mergeStorageStates,
+  summarizeStorageStateMeta,
+} from "./storage-merge.mjs";
 
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
 const MAX_CAPTURE_FIELD_BYTES = 512 * 1024;
@@ -319,232 +338,326 @@ async function installContextGuards(context) {
 async function hydrateOriginsOffline(context, origins) {
   if (!Array.isArray(origins) || origins.length === 0) return;
 
-  await context.route?.("**/*", async (route) => {
+  const offlineHandler = async (route) => {
     await route.fulfill({
       status: 200,
       contentType: "text/html; charset=utf-8",
       body: "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>",
     });
-  });
+  };
 
-  const page = context.pages?.()[0] ?? (await context.newPage());
-  for (const entry of origins) {
-    const urlCheck = validateBrowserUrl(entry?.origin ?? "");
-    if (!urlCheck.ok) continue;
+  let page = null;
+  await context.route?.("**/*", offlineHandler);
+  try {
+    page = context.pages?.()[0] ?? (await context.newPage());
+    for (const entry of origins) {
+      const urlCheck = validateBrowserUrl(entry?.origin ?? "");
+      if (!urlCheck.ok) continue;
 
-    const lsItems = Array.isArray(entry.localStorage) ? entry.localStorage : [];
-    const idbList = Array.isArray(entry.indexedDB) ? entry.indexedDB : [];
-    if (lsItems.length === 0 && idbList.length === 0) continue;
+      const lsItems = Array.isArray(entry.localStorage) ? entry.localStorage : [];
+      const idbList = Array.isArray(entry.indexedDB) ? entry.indexedDB : [];
+      if (lsItems.length === 0 && idbList.length === 0) continue;
 
-    await page.goto(urlCheck.url, { waitUntil: "domcontentloaded" });
+      await page.goto(urlCheck.url, { waitUntil: "domcontentloaded" });
 
-    if (typeof page.evaluate === "function") {
-      await page.evaluate(
-        async ({ localStorageItems, indexedDBItems }) => {
-          for (const item of localStorageItems) {
-            if (item && typeof item.name === "string") {
-              window.localStorage.setItem(item.name, String(item.value ?? ""));
+      if (typeof page.evaluate === "function") {
+        await page.evaluate(
+          async ({ localStorageItems, indexedDBItems }) => {
+            for (const item of localStorageItems) {
+              if (item && typeof item.name === "string") {
+                window.localStorage.setItem(item.name, String(item.value ?? ""));
+              }
             }
-          }
 
-          function decodeEncodedValue(value, refs = new Map()) {
-            if (value === undefined || value === null || typeof value !== "object") {
+            function decodeEncodedValue(value, refs = new Map()) {
+              if (value === undefined || value === null || typeof value !== "object") {
+                return value;
+              }
+              if ("ref" in value) return refs.get(value.ref);
+              if ("v" in value) {
+                if (value.v === "undefined") return undefined;
+                if (value.v === "null") return null;
+                if (value.v === "NaN") return NaN;
+                if (value.v === "Infinity") return Infinity;
+                if (value.v === "-Infinity") return -Infinity;
+                if (value.v === "-0") return -0;
+                return undefined;
+              }
+              if ("d" in value) return new Date(value.d);
+              if ("u" in value) return new URL(value.u);
+              if ("bi" in value) return BigInt(value.bi);
+              if ("e" in value && value.e) {
+                const err = new Error(value.e.m);
+                err.name = value.e.n;
+                err.stack = value.e.s;
+                return err;
+              }
+              if ("r" in value && value.r) return new RegExp(value.r.p, value.r.f);
+              if ("a" in value && Array.isArray(value.a)) {
+                const arr = [];
+                if (value.id !== undefined) refs.set(value.id, arr);
+                for (const item of value.a) arr.push(decodeEncodedValue(item, refs));
+                return arr;
+              }
+              if ("o" in value && Array.isArray(value.o)) {
+                const obj = {};
+                if (value.id !== undefined) refs.set(value.id, obj);
+                for (const entry of value.o) {
+                  if (entry && typeof entry.k === "string") {
+                    obj[entry.k] = decodeEncodedValue(entry.v, refs);
+                  }
+                }
+                return obj;
+              }
+              if ("ta" in value && value.ta && typeof value.ta.b === "string") {
+                const typedConstructors = {
+                  i8: Int8Array,
+                  ui8: Uint8Array,
+                  ui8c: Uint8ClampedArray,
+                  i16: Int16Array,
+                  ui16: Uint16Array,
+                  i32: Int32Array,
+                  ui32: Uint32Array,
+                  f32: Float32Array,
+                  f64: Float64Array,
+                  bi64: BigInt64Array,
+                  bui64: BigUint64Array,
+                };
+                const Ctor = typedConstructors[value.ta.k];
+                if (!Ctor) return undefined;
+                const bin = atob(value.ta.b);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+                return new Ctor(bytes.buffer);
+              }
               return value;
             }
-            if ("ref" in value) return refs.get(value.ref);
-            if ("v" in value) {
-              if (value.v === "undefined") return undefined;
-              if (value.v === "null") return null;
-              if (value.v === "NaN") return NaN;
-              if (value.v === "Infinity") return Infinity;
-              if (value.v === "-Infinity") return -Infinity;
-              if (value.v === "-0") return -0;
-              return undefined;
-            }
-            if ("d" in value) return new Date(value.d);
-            if ("u" in value) return new URL(value.u);
-            if ("bi" in value) return BigInt(value.bi);
-            if ("e" in value && value.e) {
-              const err = new Error(value.e.m);
-              err.name = value.e.n;
-              err.stack = value.e.s;
-              return err;
-            }
-            if ("r" in value && value.r) return new RegExp(value.r.p, value.r.f);
-            if ("a" in value && Array.isArray(value.a)) {
-              const arr = [];
-              if (value.id !== undefined) refs.set(value.id, arr);
-              for (const item of value.a) arr.push(decodeEncodedValue(item, refs));
-              return arr;
-            }
-            if ("o" in value && Array.isArray(value.o)) {
-              const obj = {};
-              if (value.id !== undefined) refs.set(value.id, obj);
-              for (const entry of value.o) {
-                if (entry && typeof entry.k === "string") {
-                  obj[entry.k] = decodeEncodedValue(entry.v, refs);
-                }
+
+            let existingDbs = [];
+            if (typeof window.indexedDB.databases === "function") {
+              try {
+                existingDbs = await window.indexedDB.databases();
+              } catch {
+                existingDbs = [];
               }
-              return obj;
             }
-            if ("ta" in value && value.ta && typeof value.ta.b === "string") {
-              const typedConstructors = {
-                i8: Int8Array,
-                ui8: Uint8Array,
-                ui8c: Uint8ClampedArray,
-                i16: Int16Array,
-                ui16: Uint16Array,
-                i32: Int32Array,
-                ui32: Uint32Array,
-                f32: Float32Array,
-                f64: Float64Array,
-                bi64: BigInt64Array,
-                bui64: BigUint64Array,
-              };
-              const Ctor = typedConstructors[value.ta.k];
-              if (!Ctor) return undefined;
-              const bin = atob(value.ta.b);
-              const bytes = new Uint8Array(bin.length);
-              for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-              return new Ctor(bytes.buffer);
-            }
-            return value;
-          }
 
-          let existingDbs = [];
-          if (typeof window.indexedDB.databases === "function") {
-            try {
-              existingDbs = await window.indexedDB.databases();
-            } catch {
-              existingDbs = [];
-            }
-          }
+            for (const dbSpec of indexedDBItems) {
+              if (!dbSpec || typeof dbSpec.name !== "string") continue;
+              const requestedVersion = typeof dbSpec.version === "number" && dbSpec.version > 0 ? dbSpec.version : 1;
+              const stores = Array.isArray(dbSpec.stores) ? dbSpec.stores : [];
+              const existingInfo = existingDbs.find((d) => d && d.name === dbSpec.name);
+              const initialVersion =
+                existingInfo && typeof existingInfo.version === "number" && existingInfo.version > 0
+                  ? Math.max(existingInfo.version, requestedVersion)
+                  : requestedVersion;
 
-          for (const dbSpec of indexedDBItems) {
-            if (!dbSpec || typeof dbSpec.name !== "string") continue;
-            const requestedVersion = typeof dbSpec.version === "number" && dbSpec.version > 0 ? dbSpec.version : 1;
-            const stores = Array.isArray(dbSpec.stores) ? dbSpec.stores : [];
-            const existingInfo = existingDbs.find((d) => d && d.name === dbSpec.name);
-            const initialVersion =
-              existingInfo && typeof existingInfo.version === "number" && existingInfo.version > 0
-                ? Math.max(existingInfo.version, requestedVersion)
-                : requestedVersion;
-
-            const openDb = (ver) =>
-              new Promise((resolve, reject) => {
-                const req = ver !== undefined ? window.indexedDB.open(dbSpec.name, ver) : window.indexedDB.open(dbSpec.name);
-                req.onupgradeneeded = () => {
-                  const db = req.result;
-                  for (const storeSpec of stores) {
-                    if (!storeSpec || typeof storeSpec.name !== "string") continue;
-                    if (!db.objectStoreNames.contains(storeSpec.name)) {
-                      const opts = {};
-                      const storeKeyPath = storeSpec.keyPathArray ?? storeSpec.keyPath;
-                      if (storeKeyPath !== undefined && storeKeyPath !== null) {
-                        opts.keyPath = storeKeyPath;
-                      }
-                      if (typeof storeSpec.autoIncrement === "boolean") {
-                        opts.autoIncrement = storeSpec.autoIncrement;
-                      }
-                      const store = db.createObjectStore(storeSpec.name, opts);
-                      for (const idx of storeSpec.indexes ?? []) {
-                        const idxKeyPath = idx?.keyPathArray ?? idx?.keyPath;
-                        if (idx && typeof idx.name === "string" && idxKeyPath !== undefined && idxKeyPath !== null) {
-                          store.createIndex(idx.name, idxKeyPath, {
-                            unique: Boolean(idx.unique),
-                            multiEntry: Boolean(idx.multiEntry),
-                          });
+              const openDb = (ver) =>
+                new Promise((resolve, reject) => {
+                  const req = ver !== undefined ? window.indexedDB.open(dbSpec.name, ver) : window.indexedDB.open(dbSpec.name);
+                  req.onupgradeneeded = () => {
+                    const db = req.result;
+                    for (const storeSpec of stores) {
+                      if (!storeSpec || typeof storeSpec.name !== "string") continue;
+                      if (!db.objectStoreNames.contains(storeSpec.name)) {
+                        const opts = {};
+                        const storeKeyPath = storeSpec.keyPathArray ?? storeSpec.keyPath;
+                        if (storeKeyPath !== undefined && storeKeyPath !== null) {
+                          opts.keyPath = storeKeyPath;
+                        }
+                        if (typeof storeSpec.autoIncrement === "boolean") {
+                          opts.autoIncrement = storeSpec.autoIncrement;
+                        }
+                        const store = db.createObjectStore(storeSpec.name, opts);
+                        for (const idx of storeSpec.indexes ?? []) {
+                          const idxKeyPath = idx?.keyPathArray ?? idx?.keyPath;
+                          if (idx && typeof idx.name === "string" && idxKeyPath !== undefined && idxKeyPath !== null) {
+                            store.createIndex(idx.name, idxKeyPath, {
+                              unique: Boolean(idx.unique),
+                              multiEntry: Boolean(idx.multiEntry),
+                            });
+                          }
                         }
                       }
                     }
-                  }
-                };
-                req.onsuccess = () => resolve(req.result);
-                req.onerror = () => reject(req.error ?? new Error("indexeddb_open_error"));
-              });
+                  };
+                  req.onsuccess = () => resolve(req.result);
+                  req.onerror = () => reject(req.error ?? new Error("indexeddb_open_error"));
+                });
 
-            let db;
-            try {
-              db = await openDb(initialVersion);
-            } catch {
+              let db;
               try {
-                db = await openDb(undefined);
+                db = await openDb(initialVersion);
               } catch {
-                continue;
-              }
-            }
-
-            const missingStore = stores.some(
-              (s) => s && typeof s.name === "string" && !db.objectStoreNames.contains(s.name),
-            );
-            if (missingStore) {
-              const upgradeVer = Math.max((db.version || 1) + 1, requestedVersion);
-              db.close();
-              try {
-                db = await openDb(upgradeVer);
-              } catch {
-                continue;
-              }
-            }
-
-            const storeNames = stores
-              .map((s) => s?.name)
-              .filter((n) => typeof n === "string" && db.objectStoreNames.contains(n));
-            if (storeNames.length === 0) {
-              db.close();
-              continue;
-            }
-
-            await new Promise((resolve) => {
-              const tx = db.transaction(storeNames, "readwrite");
-              for (const storeSpec of stores) {
-                if (!storeSpec || !db.objectStoreNames.contains(storeSpec.name)) continue;
-                const store = tx.objectStore(storeSpec.name);
-                const storeKeyPath = storeSpec.keyPathArray ?? storeSpec.keyPath;
-                const outOfLineKey =
-                  store.keyPath === null || (storeKeyPath === undefined || storeKeyPath === null);
-                for (const rec of storeSpec.records ?? []) {
-                  if (!rec) continue;
-                  const val =
-                    rec.value !== undefined
-                      ? rec.value
-                      : rec.valueEncoded !== undefined
-                        ? decodeEncodedValue(rec.valueEncoded)
-                        : undefined;
-                  if (val === undefined) continue;
-                  const key =
-                    rec.key !== undefined
-                      ? rec.key
-                      : rec.keyEncoded !== undefined
-                        ? decodeEncodedValue(rec.keyEncoded)
-                        : undefined;
-                  try {
-                    if (outOfLineKey) {
-                      if (key !== undefined) {
-                        store.put(val, key);
-                      }
-                    } else {
-                      store.put(val);
-                    }
-                  } catch {
-                    // 忽略单条不兼容记录，不中断其他站点写入
-                  }
+                try {
+                  db = await openDb(undefined);
+                } catch {
+                  continue;
                 }
               }
-              tx.oncomplete = () => {
+
+              const missingStore = stores.some(
+                (s) => s && typeof s.name === "string" && !db.objectStoreNames.contains(s.name),
+              );
+              if (missingStore) {
+                const upgradeVer = Math.max((db.version || 1) + 1, requestedVersion);
                 db.close();
-                resolve();
-              };
-              tx.onerror = () => {
+                try {
+                  db = await openDb(upgradeVer);
+                } catch {
+                  continue;
+                }
+              }
+
+              const storeNames = stores
+                .map((s) => s?.name)
+                .filter((n) => typeof n === "string" && db.objectStoreNames.contains(n));
+              if (storeNames.length === 0) {
                 db.close();
-                resolve();
-              };
-            });
-          }
-        },
-        { localStorageItems: lsItems, indexedDBItems: idbList },
-      );
+                continue;
+              }
+
+              await new Promise((resolve) => {
+                const tx = db.transaction(storeNames, "readwrite");
+                for (const storeSpec of stores) {
+                  if (!storeSpec || !db.objectStoreNames.contains(storeSpec.name)) continue;
+                  const store = tx.objectStore(storeSpec.name);
+                  const storeKeyPath = storeSpec.keyPathArray ?? storeSpec.keyPath;
+                  const outOfLineKey =
+                    store.keyPath === null || (storeKeyPath === undefined || storeKeyPath === null);
+                  for (const rec of storeSpec.records ?? []) {
+                    if (!rec) continue;
+                    const val =
+                      rec.value !== undefined
+                        ? rec.value
+                        : rec.valueEncoded !== undefined
+                          ? decodeEncodedValue(rec.valueEncoded)
+                          : undefined;
+                    if (val === undefined) continue;
+                    const key =
+                      rec.key !== undefined
+                        ? rec.key
+                        : rec.keyEncoded !== undefined
+                          ? decodeEncodedValue(rec.keyEncoded)
+                          : undefined;
+                    try {
+                      if (outOfLineKey) {
+                        if (key !== undefined) {
+                          store.put(val, key);
+                        }
+                      } else {
+                        store.put(val);
+                      }
+                    } catch {
+                      // 忽略单条不兼容记录，不中断其他站点写入
+                    }
+                  }
+                }
+                tx.oncomplete = () => {
+                  db.close();
+                  resolve();
+                };
+                tx.onerror = () => {
+                  db.close();
+                  resolve();
+                };
+              });
+            }
+          },
+          { localStorageItems: lsItems, indexedDBItems: idbList },
+        );
+      }
     }
+  } finally {
+    if (page && page.url?.() && page.url() !== "about:blank") {
+      await page.goto?.("about:blank").catch(() => {});
+    }
+    await context.unroute?.("**/*", offlineHandler).catch?.(() => {});
+  }
+}
+
+async function clearDomainsOffline(context, existingState, targetDomains, privateDomains = []) {
+  const { cookies, origins } = findMatchingDomainsInState(existingState, targetDomains, privateDomains);
+
+  if (typeof context.clearCookies === "function") {
+    for (const c of cookies) {
+      const filter = { domain: c.domain, name: c.name };
+      if (typeof c.path === "string" && c.path.length > 0) {
+        filter.path = c.path;
+      }
+      await context.clearCookies(filter);
+    }
+  }
+
+  if (origins.length === 0) return;
+
+  const knownDbNamesByOrigin = new Map();
+  for (const o of existingState?.origins ?? []) {
+    if (typeof o?.origin !== "string") continue;
+    const names = Array.isArray(o.indexedDB)
+      ? o.indexedDB.map((d) => d?.name).filter((n) => typeof n === "string" && n.length > 0)
+      : [];
+    knownDbNamesByOrigin.set(o.origin, names);
+  }
+
+  const offlineHandler = async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>",
+    });
+  };
+
+  let page = null;
+  await context.route?.("**/*", offlineHandler);
+  try {
+    page = context.pages?.()[0] ?? (await context.newPage());
+    for (const originUrl of origins) {
+      const urlCheck = validateBrowserUrl(originUrl);
+      if (!urlCheck.ok) continue;
+      await page.goto(urlCheck.url, { waitUntil: "domcontentloaded" });
+      if (typeof page.evaluate === "function") {
+        const knownDbNames = knownDbNamesByOrigin.get(originUrl) ?? [];
+        await page.evaluate(
+          async ({ knownDbNames: dbNames }) => {
+            try {
+              window.localStorage.clear();
+            } catch {
+              // ignore
+            }
+            const names = new Set(Array.isArray(dbNames) ? dbNames : []);
+            if (typeof window.indexedDB?.databases === "function") {
+              try {
+                const listed = await window.indexedDB.databases();
+                for (const d of listed) {
+                  if (d && typeof d.name === "string" && d.name) names.add(d.name);
+                }
+              } catch {
+                // ignore
+              }
+            }
+            for (const name of names) {
+              await new Promise((resolve) => {
+                try {
+                  const req = window.indexedDB.deleteDatabase(name);
+                  req.onsuccess = () => resolve();
+                  req.onerror = () => resolve();
+                  req.onblocked = () => resolve();
+                } catch {
+                  resolve();
+                }
+              });
+            }
+          },
+          { knownDbNames },
+        );
+      }
+    }
+  } finally {
+    if (page && page.url?.() && page.url() !== "about:blank") {
+      await page.goto?.("about:blank").catch(() => {});
+    }
+    await context.unroute?.("**/*", offlineHandler).catch?.(() => {});
   }
 }
 
@@ -631,6 +744,84 @@ export async function createBrowserServer(options = {}) {
     idleTimer.unref?.();
   }
 
+  async function syncSharedIntoPersonaContext(profileDir, context) {
+    const sharedMeta = readSharedMeta(profilesRoot);
+    if (!sharedMeta.exists || sharedMeta.revision <= 0) return;
+
+    const personaMeta = readPersonaMeta(profileDir);
+    if (personaMeta.syncedSharedRevision >= sharedMeta.revision) return;
+
+    const pendingRevokes = Object.entries(sharedMeta.revokedDomains)
+      .filter(([, rev]) => rev > personaMeta.syncedSharedRevision)
+      .map(([d]) => d);
+
+    let personaState = { cookies: [], origins: [] };
+    if (typeof context.storageState === "function") {
+      try {
+        personaState = await context.storageState({ indexedDB: true });
+      } catch {
+        personaState = { cookies: [], origins: [] };
+      }
+    }
+
+    if (pendingRevokes.length > 0) {
+      await clearDomainsOffline(context, personaState, pendingRevokes, personaMeta.privateDomains);
+      if (typeof context.storageState === "function") {
+        try {
+          personaState = await context.storageState({ indexedDB: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (sharedMeta.domains.length > 0) {
+      const sharedDir = join(profilesRoot, SHARED_PROFILE_NAME);
+      mkdirSync(sharedDir, { recursive: true });
+      removeSingletonLocksInDir(sharedDir);
+
+      const sharedCtx = await chromium.launchPersistentContext(
+        sharedDir,
+        buildContextLaunchOptions(guardProxy.url),
+      );
+      let sharedState = { cookies: [], origins: [] };
+      try {
+        if (typeof sharedCtx.storageState === "function") {
+          sharedState = await sharedCtx.storageState({ indexedDB: true });
+        }
+      } finally {
+        try {
+          await sharedCtx.close();
+        } catch {
+          // 忽略关闭异常
+        }
+      }
+
+      const filteredShared = excludeDomainsFromStorageState(sharedState, personaMeta.privateDomains);
+      if (filteredShared.cookies.length > 0 && typeof context.addCookies === "function") {
+        await context.addCookies(filteredShared.cookies);
+      }
+      if (filteredShared.origins.length > 0) {
+        await hydrateOriginsOffline(context, filteredShared.origins);
+      }
+    }
+
+    let finalState = personaState;
+    if (typeof context.storageState === "function") {
+      try {
+        finalState = await context.storageState({ indexedDB: true });
+      } catch {
+        // ignore
+      }
+    }
+    const finalSummary = summarizeStorageStateMeta(finalState);
+    writePersonaMeta(profileDir, {
+      ...finalSummary,
+      privateDomains: personaMeta.privateDomains,
+      syncedSharedRevision: sharedMeta.revision,
+    });
+  }
+
   async function ensurePersonaContext(safePersona, safeRunId) {
     if (currentContext && currentPersona === safePersona) {
       if (lastPagesOwnerRunId !== null && lastPagesOwnerRunId !== safeRunId) {
@@ -671,10 +862,16 @@ export async function createBrowserServer(options = {}) {
       profileDir,
       buildContextLaunchOptions(guardProxy.url),
     );
-    await installContextGuards(context);
-
-    const pages = context.pages?.() ?? [];
-    const page = pages[0] ?? (await context.newPage());
+    let page;
+    try {
+      await syncSharedIntoPersonaContext(profileDir, context);
+      await installContextGuards(context);
+      const pages = context.pages?.() ?? [];
+      page = pages[0] ?? (await context.newPage());
+    } catch (err) {
+      await context.close().catch(() => {});
+      throw err;
+    }
     currentContext = context;
     currentPersona = safePersona;
     activePage = page;
@@ -903,6 +1100,16 @@ export async function createBrowserServer(options = {}) {
         return;
       }
 
+      if (pathname === "/profile/list") {
+        if (req.method !== "GET") {
+          sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+          return;
+        }
+        const listed = listProfileMetas(profilesRoot);
+        sendJson(res, 200, { ok: true, ...listed });
+        return;
+      }
+
       if (req.method !== "POST") {
         sendJson(res, 405, { ok: false, error: "method_not_allowed" });
         return;
@@ -1043,12 +1250,20 @@ export async function createBrowserServer(options = {}) {
           return;
         }
 
-        let safePersona;
-        try {
-          safePersona = sanitizePersonaDirName(body["persona"]);
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "bad_request" });
+        const isShared = body["shared"] === true;
+        if (isShared && body["persona"] !== undefined) {
+          sendJson(res, 400, { ok: false, error: "shared 与 persona 不可同时指定" });
           return;
+        }
+
+        let safePersona = null;
+        if (!isShared) {
+          try {
+            safePersona = sanitizePersonaDirName(body["persona"]);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "bad_request" });
+            return;
+          }
         }
 
         const incoming = body["storageState"];
@@ -1065,15 +1280,15 @@ export async function createBrowserServer(options = {}) {
         try {
           await closeCurrentContext();
 
-          const profileDir = join(profilesRoot, safePersona);
+          const targetDirName = isShared ? SHARED_PROFILE_NAME : safePersona;
+          const profileDir = join(profilesRoot, targetDirName);
           mkdirSync(profileDir, { recursive: true });
           removeSingletonLocksInDir(profileDir);
 
           const legacyStatePath = join(profileDir, ".yugang-storage-state.json");
-          const metaPath = join(profileDir, ".yugang-profile-meta.json");
 
           let legacyExisting = null;
-          if (existsSync(legacyStatePath)) {
+          if (!isShared && existsSync(legacyStatePath)) {
             try {
               legacyExisting = JSON.parse(readFileSync(legacyStatePath, "utf8"));
             } catch {
@@ -1113,22 +1328,137 @@ export async function createBrowserServer(options = {}) {
             } catch {
               // 忽略关闭异常
             }
-            rmSync(legacyStatePath, { force: true });
+            if (!isShared) {
+              rmSync(legacyStatePath, { force: true });
+            }
           }
 
-          writeFileSync(
-            metaPath,
-            JSON.stringify({
-              updatedAt: new Date().toISOString(),
+          const incomingSummary = summarizeStorageStateMeta(incoming);
+
+          if (isShared) {
+            const prevShared = readSharedMeta(profilesRoot);
+            const nextRevision = prevShared.revision + 1;
+            const nextRevoked = { ...prevShared.revokedDomains };
+            for (const revokedKey of Object.keys(nextRevoked)) {
+              if (incomingSummary.domains.some((d) => domainMatches(d, revokedKey) || domainMatches(revokedKey, d))) {
+                delete nextRevoked[revokedKey];
+              }
+            }
+            const written = writeSharedMeta(profilesRoot, {
+              revision: nextRevision,
               ...mergedMeta,
-            }),
-            { mode: 0o600 },
+              revokedDomains: nextRevoked,
+            });
+            sendJson(res, 200, {
+              ok: true,
+              shared: true,
+              revision: written.revision,
+              domains: written.domains,
+              revokedDomains: written.revokedDomains,
+              cookieCount: written.cookieCount,
+              originCount: written.originCount,
+            });
+          } else {
+            const prevPersona = readPersonaMeta(profileDir);
+            const nextPrivateDomains = Array.from(
+              new Set([...prevPersona.privateDomains, ...incomingSummary.domains]),
+            ).sort();
+            const written = writePersonaMeta(profileDir, {
+              ...mergedMeta,
+              privateDomains: nextPrivateDomains,
+              syncedSharedRevision: prevPersona.syncedSharedRevision,
+            });
+            sendJson(res, 200, {
+              ok: true,
+              persona: safePersona,
+              domains: written.domains,
+              privateDomains: written.privateDomains,
+              syncedSharedRevision: written.syncedSharedRevision,
+              cookieCount: written.cookieCount,
+              originCount: written.originCount,
+            });
+          }
+        } finally {
+          importInFlight = false;
+        }
+        return;
+      }
+
+      if (pathname === "/profile/shared/revoke") {
+        if (inFlightRun !== null || importInFlight) {
+          sendJson(res, 409, { ok: false, error: "busy" });
+          return;
+        }
+
+        let normDomain;
+        try {
+          normDomain = normalizeDomainRule(body["domain"]);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "bad_request" });
+          return;
+        }
+
+        importInFlight = true;
+        try {
+          await closeCurrentContext();
+
+          const sharedDir = join(profilesRoot, SHARED_PROFILE_NAME);
+          mkdirSync(sharedDir, { recursive: true });
+          removeSingletonLocksInDir(sharedDir);
+
+          const sharedCtx = await chromium.launchPersistentContext(
+            sharedDir,
+            buildContextLaunchOptions(guardProxy.url),
           );
+          let remainingMeta;
+          try {
+            let sharedExisting = { cookies: [], origins: [] };
+            if (typeof sharedCtx.storageState === "function") {
+              try {
+                sharedExisting = await sharedCtx.storageState({ indexedDB: true });
+              } catch {
+                sharedExisting = { cookies: [], origins: [] };
+              }
+            }
+            await clearDomainsOffline(sharedCtx, sharedExisting, [normDomain], []);
+            let afterState = { cookies: [], origins: [] };
+            if (typeof sharedCtx.storageState === "function") {
+              try {
+                afterState = await sharedCtx.storageState({ indexedDB: true });
+              } catch {
+                afterState = { cookies: [], origins: [] };
+              }
+            }
+            remainingMeta = summarizeStorageStateMeta(afterState);
+          } finally {
+            try {
+              await sharedCtx.close();
+            } catch {
+              // 忽略关闭异常
+            }
+          }
+
+          const prevShared = readSharedMeta(profilesRoot);
+          const nextRevision = prevShared.revision + 1;
+          const nextRevoked = {
+            ...prevShared.revokedDomains,
+            [normDomain]: nextRevision,
+          };
+          const written = writeSharedMeta(profilesRoot, {
+            revision: nextRevision,
+            ...remainingMeta,
+            revokedDomains: nextRevoked,
+          });
 
           sendJson(res, 200, {
             ok: true,
-            persona: safePersona,
-            ...mergedMeta,
+            shared: true,
+            revoked: normDomain,
+            revision: written.revision,
+            domains: written.domains,
+            revokedDomains: written.revokedDomains,
+            cookieCount: written.cookieCount,
+            originCount: written.originCount,
           });
         } finally {
           importInFlight = false;
