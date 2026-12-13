@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { createEngageNext, type EngageShardItem } from "../src/qq/engage-next.ts";
 import { engageModeOf } from "../src/qq/engage-mode.ts";
-import { runtimeTextOf } from "../src/qq/runtime-text.ts";
+import { sceneTextOf } from "../src/fish/scene-text.ts";
 import { renderOpenMessageList, renderOpenQuotedText } from "../src/qq/round-input.ts";
 import { fakeClock, localAt } from "./lib/fake-clock.ts";
 
@@ -321,15 +321,15 @@ async function f7(): Promise<void> {
   rig.engage.stop();
 }
 
-/** F8：runtime 文案按模式分流，且 prompt 里确实有这一段。 */
+/** F8：群聊场合文案按模式分流，且 prompt 里确实有这一段。 */
 async function f8(): Promise<void> {
   const base = "前言\n\n自由活动群：B\n\n结尾";
-  const free = runtimeTextOf(base, "free");
+  const free = sceneTextOf(base, undefined, "free");
   assert.ok(free.includes("自由活动群"), "free 保留自由活动段");
-  const legacy = runtimeTextOf(base, "legacy");
+  const legacy = sceneTextOf(base, undefined, "legacy");
   assert.ok(!legacy.includes("自由活动群"), "legacy 裁掉自由活动段");
-  const prompt = readFileSync(join(ROOT, "prompt", "runtime.md"), "utf8");
-  assert.ok(prompt.split("\n").some((line) => line.startsWith("自由活动群")), "prompt/runtime.md 缺少自由活动群段");
+  const prompt = readFileSync(join(ROOT, "prompt", "scenes", "group.md"), "utf8");
+  assert.ok(prompt.split("\n").some((line) => line.startsWith("自由活动群")), "prompt/scenes/group.md 缺少自由活动群段");
 }
 
 /** F9：模式判定（free|legacy）与 runtime 接线形态。 */

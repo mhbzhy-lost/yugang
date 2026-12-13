@@ -23,6 +23,7 @@ import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { loadToolSurface } from "../src/tools/index.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { renderToolCatalog } from "../src/tools/catalog.ts";
+import { sceneTextOf } from "../src/fish/scene-text.ts";
 
 const repoRoot = REPO_ROOT;
 const root = PROMPT_ROOT;
@@ -121,7 +122,32 @@ for (const [name, book] of Object.entries(prompts.personas)) {
   console.log(`  ${name}: ${book.body.length} 字${opener}，首行「${book.body.split("\n")[0]}」`);
 }
 
+const SCENE_KINDS = ["group", "private"] as const;
+const SCENE_LABEL = { group: "群聊", private: "私聊" } as const;
+console.log("\n== 场合规则（prompt/scenes/，人格无关；按会话 chatKey 的 kind 注入 scene section，拼在人格之后）\n");
+for (const kind of SCENE_KINDS) {
+  // 群聊按 free 搭话群展示（保留自由活动段）；其余会话由 scene-text.ts 裁掉该段
+  const text = kind === "group" ? sceneTextOf(prompts.scenes.group, undefined, "free") : prompts.scenes.private;
+  console.log(`  -- scenes/${kind}.md（${prompts.scenes[kind].length} 字）\n`);
+  for (const paragraph of text.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
+}
+
+type SceneOverlays = Partial<Record<(typeof SCENE_KINDS)[number], string>>;
+const books: [string, string, SceneOverlays][] = [
+  ["默认", prompts.persona, prompts.personaScenes],
+  ...Object.entries(prompts.personas).map(([name, book]): [string, string, SceneOverlays] => [name, book.body, book.scenes ?? {}]),
+];
+console.log("== 两套拼接：runtime + persona + scene，人格自己的场合补丁（personas/<名>.<kind>.md）接在通用规则之后\n");
+for (const [name, body, overlays] of books) {
+  for (const kind of SCENE_KINDS) {
+    const overlay = overlays[kind];
+    const parts = `runtime ${prompts.runtime.length} + persona ${body.length} + scene ${prompts.scenes[kind].length}`;
+    console.log(`  ${name.padEnd(10)}${SCENE_LABEL[kind]}  ${parts}${overlay ? ` + 补丁 ${overlay.length}` : "  （无补丁）"}`);
+    if (overlay) for (const paragraph of overlay.split("\n\n")) console.log(`      ${paragraph.replaceAll("\n", "\n      ")}`);
+  }
+}
+
 console.log("\n== pi-durable 注入的 prompt\n");
 console.log("  compaction: 已禁用（默认会注入一段库自带的总结提示词）");
-console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / tool_catalog / ops / people / watched）");
+console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / tool_catalog / ops / people / watched）");
 

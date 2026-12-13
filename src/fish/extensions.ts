@@ -35,7 +35,7 @@ export function installExtensions(
     state.chatKeyByConversation.get(conversationId);
   const engagementOf = (chatKey: string) => options.engagementOf?.(chatKey) ?? "legacy";
 
-  const fishExtension = makeFishExtension("fish", prompts.persona, {
+  const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes }, {
     tools,
     prompts,
     manifests: surface.manifests as readonly ToolManifest[],
@@ -46,7 +46,7 @@ export function installExtensions(
   const personaExtensions = new Map<string, Extension>();
   const openers: Record<string, string> = {};
   for (const [name, book] of Object.entries(prompts.personas)) {
-    personaExtensions.set(name, makeFishExtension(`fish:${name}`, book.body, {
+    personaExtensions.set(name, makeFishExtension(`fish:${name}`, { body: book.body, scenes: book.scenes }, {
       tools: tools as readonly ToolRegistration[],
       prompts,
       manifests: surface.manifests as readonly ToolManifest[],

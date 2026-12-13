@@ -5,22 +5,35 @@
  * `harness.ts` 的 installExtensions 调这里的 makeFishExtension。
  */
 import { defineExtension, section, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import type { PromptSet } from "../prompt/index.ts";
+import type { PersonaBook, PromptSet } from "../prompt/index.ts";
 import type { ToolManifest } from "../tools/types.ts";
 import type { EngagementMode } from "../fish-config.ts";
-import { runtimeTextOf } from "../qq/runtime-text.ts";
+import { sceneKindOf, sceneTextOf } from "./scene-text.ts";
 import { renderToolCatalog } from "../tools/catalog.ts";
+import { baseChatKeyOf } from "../memory/scope.ts";
 import { ChatsDoc, MemorySnapshotDoc, WatchDoc } from "../store.ts";
 
-/** conversationId 是否登记在 ChatsDoc.chats 且映射键非 worker:*。 */
-async function isRegisteredChat(read: { snapshot(doc: typeof ChatsDoc, context: unknown): Promise<unknown> }, conversationId: string, context: unknown): Promise<boolean> {
+/** 从 ChatsDoc.chats 解析非 worker:* 会话对应的原始 chatKey（剥除人格前后缀）。 */
+async function resolveRegisteredChatKey(
+  read: { snapshot(doc: typeof ChatsDoc, context: unknown): Promise<unknown> } | undefined,
+  conversationId: string,
+  context: unknown,
+): Promise<string | undefined> {
+  if (!read) return undefined;
   const chats = (await read.snapshot(ChatsDoc, context)) as { chats?: Record<string, unknown> } | undefined;
-  return Object.entries(chats?.chats ?? {}).some(([key, id]) => !key.startsWith("worker:") && String(id) === conversationId);
+  const entry = Object.entries(chats?.chats ?? {}).find(
+    ([key, id]) => !key.startsWith("worker:") && String(id) === conversationId,
+  );
+  if (!entry) return undefined;
+  const stripped = baseChatKeyOf(entry[0]);
+  const at = stripped.indexOf("@");
+  return at > 0 && !stripped.slice(0, at).includes(":") ? stripped.slice(at + 1) : stripped;
 }
 
 export function makeFishExtension(
   name: string,
-  persona: string,
+  /** 人格设定（纯设定，不含场合规则）+ 该人格的场合补丁（可选）。 */
+  book: Pick<PersonaBook, "body" | "scenes">,
   parts: {
     tools: readonly ToolRegistration[];
     prompts: PromptSet;
@@ -38,10 +51,19 @@ export function makeFishExtension(
     name,
     tools: parts.tools,
     sections: [
-      // 运行时协议：能力边界、输入信任、出口、错误处理、渐进加载；人格无关，不随人格换页。
-      // 搭话协议段（自由活动群）按会话模式动态裁剪（见 qq/runtime-text.ts）
-      section("runtime", (input) => runtimeTextOf(parts.prompts.runtime, parts.engagementOf(parts.chatKeyOf?.(String(input.conversationId)) ?? "")), { tag: false }),
-      section("persona", () => persona, { tag: false }),
+      // 运行时协议：能力边界、输入信任、出口、错误处理、渐进加载；人格、场合都无关，不随人格换页。
+      section("runtime", () => parts.prompts.runtime, { tag: false }),
+      // 人格设定：身份、口吻、来历、与主人的关系——不含场合规则，所以任何设定都能拼群聊或私聊。
+      section("persona", () => book.body, { tag: false }),
+      // 场合规则：按会话 chatKey 的 kind 拼 scenes/group.md 或 scenes/private.md，人格自己的口吻补丁接在其后；
+      // 群聊的自由活动段按搭话模式裁剪；worker / 未登记会话没有场合，不占位（装配见 scene-text.ts）
+      section("scene", async (input, context) => {
+        const convId = String(input.conversationId);
+        const chatKey = parts.chatKeyOf?.(convId) ?? (await resolveRegisteredChatKey(input.read, convId, context));
+        const kind = sceneKindOf(chatKey);
+        if (kind === undefined) return undefined;
+        return sceneTextOf(parts.prompts.scenes[kind], book.scenes?.[kind], parts.engagementOf(chatKey ?? ""));
+      }, { tag: false }),
       // 工具目录：启动期由 trusted manifest 预渲染，只列已启用工具的 name + 顶部摘要；
       // 「目录 ≠ 已加载」的行为说明在 prompt/runtime.md，这里不内嵌提示词
       section("tool_catalog", () => toolCatalog, { tag: true }),
@@ -70,7 +92,7 @@ export function makeFishExtension(
         const convId = String(input.conversationId);
         // 映射尚未预热（installHarness 早于预热触发过期任务）时回退查 ChatsDoc：只有登记在册且
         // 非 worker:* 的会话才放行；worker:* 与未登记 root 会话仍严格 undefined
-        if (!parts.memoryKeyOf(convId) && !(await isRegisteredChat(input.read, convId, context))) return undefined;
+        if (!parts.memoryKeyOf(convId) && !(await resolveRegisteredChatKey(input.read, convId, context))) return undefined;
         const snap = await input.read.snapshot(MemorySnapshotDoc, input.conversationId, context);
         return snap?.text || undefined;
       }, { tag: true }),

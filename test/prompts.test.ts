@@ -21,7 +21,7 @@ import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
 import { REJECTION_CODES } from "../src/egress/policy.ts";
-import { runtimeTextOf } from "../src/qq/runtime-text.ts";
+import { sceneTextOf } from "../src/fish/scene-text.ts";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -573,24 +573,86 @@ test("schema.json：parameters 顶层拒绝 oneOf/allOf/anyOf，允许属性内�
   assert.equal(nested.name, "demo");
 });
 
-test("runtime.md 收口通用群聊行为守则并保留自由活动群稳定锚", () => {
+test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自成文件并保留自由活动群稳定锚", () => {
   const prompts = loadPrompts(PROMPTS);
+  // runtime：协议层，人格与场合都无关——场合专属段落必须已经搬走
   assert.match(prompts.runtime, /不用 markdown/);
-  assert.match(prompts.runtime, /主人的话.*同一套标准/);
   assert.match(prompts.runtime, /能不看就不看/);
-  assert.match(prompts.runtime, /群里.*不汇报过程|群里做完直接说结果/);
-  assert.match(prompts.runtime, /干完活必报|正经交代的实事/);
-  assert.match(runtimeTextOf(prompts.runtime, "free"), /^自由活动群：/m);
-  assert.doesNotMatch(runtimeTextOf(prompts.runtime, "legacy"), /^自由活动群：/m);
+  assert.match(prompts.runtime, /做完直接说结果，不汇报过程/);
+  assert.match(prompts.runtime, /干完活必报/);
+  for (const sceneOnly of [/私聊场合/, /私聊规范/, /群聊场合/, /群聊道德边界/, /^自由活动群：/m, /^指向性判断/m, /^@ 与身份/m, /^攻防：/m, /^归因/m]) {
+    assert.doesNotMatch(prompts.runtime, sceneOnly, `runtime.md 仍含场合专属段落：${sceneOnly}`);
+  }
+  // 群聊场合：通用规则，自由活动段是稳定锚，按搭话模式裁剪
+  const group = prompts.scenes.group;
+  assert.match(group, /^群聊场合：/);
+  assert.match(group, /平时一两句/);
+  assert.match(group, /主人的话.*同一套标准/);
+  assert.doesNotMatch(group, /^攻防：/m, "攻防是人格自己的分寸，应住在各人格的群聊补丁里");
+  assert.match(prompts.personaScenes.group ?? "", /收场即封账/, "默认人格的攻防应在 persona.group.md");
+  assert.match(group, /群聊道德边界/);
+  const freeGroup = sceneTextOf(group, undefined, "free");
+  const legacyGroup = sceneTextOf(group, undefined, "legacy");
+  assert.match(freeGroup, /^自由活动群：/m);
+  assert.match(freeGroup, /主动交流机会/);
+  assert.doesNotMatch(legacyGroup, /^自由活动群：/m);
+  assert.doesNotMatch(legacyGroup, /主动交流机会/);
+  // 私聊场合：独立于 runtime，可叠加在任意人格书上
+  const privateScene = prompts.scenes.private;
+  assert.match(privateScene, /^私聊场合：/);
+  // 私聊链路里没有群聊规则可「覆盖」：平时面向众人的话头直接对着主人本人
+  assert.match(privateScene, /平时面向众人的话头，在这里只对着主人本人/);
+  assert.match(privateScene, /括号（如（……））内描写动作/);
+  assert.match(privateScene, /say_voice 发语音，则只写说出口的台词/);
+  assert.doesNotMatch(privateScene, /自由活动群/);
+  // 通用场景（group / private）人格无关，不得转指「人格书」或硬编码具体人格名
+  for (const [label, text] of [
+    ["scenes/group", group],
+    ["scenes/private", privateScene],
+  ] as const) {
+    assert.doesNotMatch(text, /人格书/, `${label} 不得转指「人格书」`);
+    assert.doesNotMatch(text, /凯尔希|爱莉希雅|鲸鱼娘/, `${label} 不得硬编码具体人格名`);
+  }
+  // 默认人格只留纯设定：攻防已上移为群聊通用规则
+  assert.doesNotMatch(prompts.persona, /^## 攻防/m);
+  assert.doesNotMatch(prompts.persona, /^- 群聊里一次开口/m);
+  // 任何一层都不得靠「后文覆盖前文」自圆其说：每条链路拼出来的文本要自己读得通
+  for (const [label, text] of [
+    ["runtime", prompts.runtime],
+    ["persona", prompts.persona],
+    ["scenes/group", prompts.scenes.group],
+    ["scenes/private", prompts.scenes.private],
+    ...Object.entries(prompts.personaScenes).map(([k, v]): [string, string] => [`persona.${k}`, v!]),
+    ...Object.entries(prompts.personas).flatMap(([name, book]): [string, string][] => [
+      [`personas/${name}`, book.body],
+      ...Object.entries(book.scenes ?? {}).map(([k, v]): [string, string] => [`personas/${name}.${k}`, v!]),
+    ]),
+  ]) {
+    assert.doesNotMatch(text, /优先于|叠加生效|按当前场合规则|下方场合规则/, `${label} 仍含层间优先级 / 转指其他层的表述`);
+  }
 });
+
+/** 只在群聊里才成立的概念：人格书正文与开场白都不得出现。 */
+const GROUP_WORDS = /群友|群里|群员|群聊|这个群|进群|水群/;
 
 test("persona.md 与所有人格书不含陈旧「你主人」标签措辞且 opener 完好", () => {
   const prompts = loadPrompts(PROMPTS);
   assert.doesNotMatch(prompts.persona, /你主人/, "persona.md 仍含陈旧的「你主人」措辞");
+  assert.doesNotMatch(prompts.persona, GROUP_WORDS, "persona.md 仍含群聊概念，人格设定必须与场合无关");
   const expectedNames = ["claude", "gemini", "grok", "qwen", "凯尔希", "爱莉希雅", "长征机", "鲸鱼娘"];
   assert.deepEqual(Object.keys(prompts.personas).sort(), expectedNames.sort());
   for (const [name, book] of Object.entries(prompts.personas)) {
     assert.doesNotMatch(book.body, /你主人/, `personas/${name}.md 仍含陈旧的「你主人」措辞`);
+    // 人格设定与场合无关：不得出现群 / 群友这类只在群聊才成立的概念（开场白同理）
+    assert.doesNotMatch(book.body, GROUP_WORDS, `personas/${name}.md 仍含群聊概念`);
+    if (book.opener) assert.doesNotMatch(book.opener, /群/, `personas/${name}.md 的开场白仍含群聊概念`);
+    // 人格书 = 纯设定：群聊专属的篇幅 / 插话 / 攻防已移进 <名>.group.md（场合补丁）
+    assert.doesNotMatch(book.body, /私聊不受此限/, `personas/${name}.md 仍含群聊篇幅豁免措辞`);
+    assert.doesNotMatch(book.body, /^## 攻防/m, `personas/${name}.md 的攻防应移进 ${name}.group.md`);
+    assert.doesNotMatch(book.body, /一次开口一到两句|一次一到两句/, `personas/${name}.md 仍含群聊篇幅规则`);
+    assert.match(book.scenes?.group ?? "", /^## .+在群里\n/, `personas/${name}.group.md 缺失或开头不是「在群里」`);
+    assert.match(book.scenes?.group ?? "", /\n## 攻防\n/, `personas/${name}.group.md 缺攻防`);
+    for (const kind of Object.keys(book.scenes ?? {})) assert.ok(kind === "group" || kind === "private");
   }
   for (const withOpener of ["claude", "gemini", "grok", "qwen", "凯尔希", "爱莉希雅"]) {
     assert.ok(prompts.personas[withOpener]?.opener, `${withOpener} opener 丢失`);
@@ -599,7 +661,10 @@ test("persona.md 与所有人格书不含陈旧「你主人」标签措辞且 op
   assert.match(prompts.personas["gemini"]!.body, /脑子里常忍不住列一二三/);
   assert.match(prompts.personas["凯尔希"]!.body, /办完了。改了两处，一处要你拍板。/);
   assert.match(prompts.personas["爱莉希雅"]!.body, /这可难倒爱莉希雅了/);
-  assert.match(prompts.personas["claude"]!.body, /自己刚说过话且没新话头就先收一收/);
+  assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /自己刚说过话且没新话头就先收一收/);
+  // 场合补丁不进开场白、不另成一本人格书
+  assert.equal(prompts.personas["爱莉希雅.group"], undefined);
+  assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /妖精小姐/);
 });
 
 function sourceLiterals(dir: string): string[] {

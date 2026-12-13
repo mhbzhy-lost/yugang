@@ -18,6 +18,7 @@ import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { AGENTS_ROOT } from "../paths.ts";
+import type { ChatKind } from "../channel/address.ts";
 
 /** 独立子 Agent 的全部文件（相对 agentsRoot）：审查与加载都只认这份清单。 */
 const AGENT_FILES = [
@@ -41,6 +42,8 @@ export interface PersonaBook {
   body: string;
   /** frontmatter 的 opener：宿主切换到该人格后机械补发的开场白，不进模型。 */
   opener?: string;
+  /** 场合补丁：同目录 <名>.group.md / <名>.private.md 的正文，接在通用场合规则之后；没写就没有。 */
+  scenes?: Partial<Record<ChatKind, string>>;
 }
 
 export interface PromptSet {
@@ -48,6 +51,10 @@ export interface PromptSet {
   /** 人格无关的运行时协议（输入信任边界、出口、渐进加载）；常驻 section，tag false。 */
   runtime: string;
   persona: string;
+  /** 默认人格的场合补丁：prompt/persona.group.md / persona.private.md（可选，缺省没有）。 */
+  personaScenes: Partial<Record<ChatKind, string>>;
+  /** 场合规则（人格无关）：group / private 各一份，按会话 chatKey 的 kind 注入 scene section，拼在人格之后。 */
+  scenes: Record<ChatKind, string>;
   /** 上下文压缩用的剖面卡片提示词（T12），含 {{transcript}} / {{previous}}。 */
   handoff: string;
   /** 记忆抽取提示词（压缩链路用），含 {{transcript}} / {{known}} / {{subjects}} / {{today}}。 */
@@ -109,6 +116,11 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     root,
     runtime: read(join(root, "runtime.md")),
     persona: read(join(root, "persona.md")),
+    personaScenes: loadDefaultPersonaScenes(root),
+    scenes: {
+      group: read(join(root, "scenes", "group.md")),
+      private: read(join(root, "scenes", "private.md")),
+    },
     handoff: read(join(root, "handoff.md")),
     memoryExtract: read(join(root, "memory-extract.md")),
     memoryReconcile: read(join(root, "memory-reconcile.md")),
@@ -149,12 +161,24 @@ function loadWordList(path: string): string[] {
 /**
  * 人格书目录：文件名 = 人格名（中文名合法）。目录缺失或为空 = 只有默认人格，不报错。
  * 名字不能含 `#`（会话映射键的分隔符），也不能叫「默认」（默认人格没有后缀键）。
+ *
+ * 同目录的 <名>.group.md / <名>.private.md 不是人格书，是该人格的场合补丁（只进对应场合的 scene section）。
+ * 补丁不能带 opener，必须对应一本已加载的人格书——孤儿补丁直接报错（静默失效比报错更糟）。
  */
 function loadPersonas(dir: string): Record<string, PersonaBook> {
   if (!existsSync(dir)) return {};
   const personas: Record<string, PersonaBook> = {};
+  const overlays: [string, ChatKind, string][] = [];
   for (const entry of readdirSync(dir).sort()) {
     if (!entry.endsWith(".md")) continue;
+    const overlay = /^(.+)\.(group|private)\.md$/.exec(entry);
+    if (overlay) {
+      const book = parsePersonaBook(read(join(dir, entry)));
+      if (!book.body) throw new Error(`场合补丁没有正文：${entry}`);
+      if (book.opener) throw new Error(`场合补丁不能带 opener：${entry}`);
+      overlays.push([overlay[1]!, overlay[2] as ChatKind, book.body]);
+      continue;
+    }
     const name = entry.slice(0, -3);
     if (name.includes("#")) throw new Error(`人格名不能含 #：${entry}`);
     if (name === "默认") throw new Error(`人格名不能叫 默认：${entry}`);
@@ -162,10 +186,30 @@ function loadPersonas(dir: string): Record<string, PersonaBook> {
     if (!book.body) throw new Error(`人格书剥掉 frontmatter 后没有正文：${entry}`);
     personas[name] = book;
   }
+  for (const [base, kind, body] of overlays) {
+    const book = personas[base];
+    if (!book) throw new Error(`场合补丁没有对应的人格书：personas/${base}.${kind}.md`);
+    book.scenes = { ...book.scenes, [kind]: body };
+  }
   return personas;
 }
 
-/** 人格书解析：frontmatter 只认单行 `key: value`，剥离后的正文单独放 body。 */
+/** 默认人格的场合补丁：与人格书补丁同规（不带 opener、非空），文件不存在就没有。 */
+function loadDefaultPersonaScenes(root: string): Partial<Record<ChatKind, string>> {
+  const scenes: Partial<Record<ChatKind, string>> = {};
+  for (const kind of ["group", "private"] as const) {
+    const path = join(root, `persona.${kind}.md`);
+    if (!existsSync(path)) continue;
+    const book = parsePersonaBook(read(path));
+    if (!book.body) throw new Error(`场合补丁没有正文：persona.${kind}.md`);
+    if (book.opener) throw new Error(`场合补丁不能带 opener：persona.${kind}.md`);
+    scenes[kind] = book.body;
+  }
+  return scenes;
+}
+
+/**
+ * 人格书解析：frontmatter 只认单行 `key: value`frontmatter 只认单行 `key: value`，剥离后的正文单独放 body。 */
 export function parsePersonaBook(text: string): PersonaBook {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   if (!match) return { body: text.trim() };
@@ -262,6 +306,8 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
   const files = [
     "runtime.md",
     "persona.md",
+    "scenes/group.md",
+    "scenes/private.md",
     "ops.md",
     "handoff.md",
     "memory-extract.md",
@@ -276,6 +322,9 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "meme-retag.md",
     "messages.md",
   ];
+  for (const kind of ["group", "private"] as const) {
+    if (existsSync(join(root, `persona.${kind}.md`))) files.push(`persona.${kind}.md`);
+  }
   const personasDir = join(root, "personas");
   if (existsSync(personasDir)) {
     for (const entry of readdirSync(personasDir).sort()) {
