@@ -6,16 +6,16 @@
 
 | 层 | doc / key | 可见范围 | 写入 |
 |---|---|---|---|
-| 公共 `fish.memory` | key = 人格名（默认人格「默认」） | 该人格全部会话（各群 + 私聊） | 仅批准为「公共」且 AI 脱敏通过 |
+| 公共 `fish.memory` | key = 人格名（默认人格「默认」） | 该人格全部群聊会话（私聊不参与记忆） | 仅批准为「公共」且 AI 脱敏通过 |
 | 私有 `fish.memory.private` | key = `人格名@chatKey`（`src/memory/scope.ts`） | 仅来源会话 | 批准为「私有」（缺省） |
 | 待审 `fish.memory.pending` | 每人格一份 | — | 压缩抽取只写这里 |
 
 - 不同人格互不可见；一个人格在所有会话共享同一份公共记忆。
 - 待审每人格上限 `MEMORY_PENDING_CAP = 200`，超出淘汰最旧并打 `[鱼缸] 记忆待审淘汰 <id> <人格>`。
 - 注入分冷热两层，渲染**只读、不写库**：
-  - **头部稳定块**：会话级快照 `fish.memory.snapshot`（`MemorySnapshotDoc`）→ system section `memory`，整页冻结；只在建会话（存量会话首次复用幂等初始化）与 `compact` 换页 `reset` 成功后刷新，保护前缀缓存。
-  - **轮内动态召回**：按本轮在场人物 / 说法 / 卡片现算（规则 + 可选语义向量，无 embedder 时退回纯规则）→ 当轮 user content 末尾 `[记忆参考]` 尾段；ambient 轮跳过在场人物、预算收紧到 350 字。该段在记忆抽取、剖面摘要（`stripHostRecallTail`）与换页尾巴三处被排除，不会「记忆 → 摘要 → 记忆」自污染。
-- worker 会话没有 memoryKey：不注入、不抽取（`src/compact.ts`）。
+  - **头部稳定块**：会话级快照 `fish.memory.snapshot`（`MemorySnapshotDoc`，`schema = 2`）承载已批准群友人物画像 → system section `memory`，整页冻结；只在建会话（存量群会话首次复用或旧 schema 一次性迁移）与 `compact` 换页 `reset` 成功后刷新，保护前缀缓存。
+  - **轮内动态召回**：按本轮话题现算说法 / 卡片（规则 + 可选语义向量，无 embedder 时退回纯规则）→ 当轮 user content 末尾 `[记忆参考]` 尾段；ambient 轮预算收紧到 350 字。该段在记忆抽取、剖面摘要（`stripHostRecallTail`）与换页尾巴三处被排除，不会「记忆 → 摘要 → 记忆」自污染。
+- worker 会话与私聊会话（`qq:private:*`）均不参与长期记忆：不建快照、不注入、不抽取（`src/compact.ts` 正常完成私聊 `handoff` 换页；主人私聊 `/记忆` 审批通道不受影响）。
 
 ## 抽取与对账
 

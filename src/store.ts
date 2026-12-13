@@ -131,7 +131,7 @@ export interface MemorySnapshotState {
  * 长期记忆头部快照：conversation 级文档（人格之间、会话之间天然隔离），换页（compact）
  * 只在 reset 成功后由宿主刷新，自身不随 entries 重置。它的存在是为了保护 openai-completions
  * 头部前缀缓存：批准新记忆、跨轮人员/话题切换都不再改动 system section，只有建会话与
- * compact 换页两个时机刷新。禁用 compact 时头部评价将冻结在建会话时刻。
+ * compact 换页两个时机刷新。禁用 compact 时头部人物画像将冻结在建会话时刻。
  */
 export const MemorySnapshotDoc = defineDoc<MemorySnapshotState>({
   kind: "fish.memory.snapshot",

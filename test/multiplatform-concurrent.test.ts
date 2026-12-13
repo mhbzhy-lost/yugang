@@ -636,12 +636,12 @@ test("2. 会话与私有记忆按平台隔离、公共记忆跨平台共享；�
       pub.lore.push({ id: "l-pub-nanbeng", keys: ["难绷"], text: "群里的口头禅：难绷", kind: "word", at: 3, hits: 1 });
     }, ctx);
 
-    // 下一轮微信私聊召回：在场人物主体 wechat:wx_master 命中主人的事实 + 公共说法；QQ 群召回看不到微信私有事实
+    // 私聊会话（含微信私聊）已四层隔离不参与长期记忆：recallMemoryHint 必须严格返回 undefined；
+    // QQ 群会话可召回公共层说法，且看不到微信私有事实
     const wxHint = await stack.fish.recallMemoryHint(wxConv.id, { speakers: [{ subject: "wechat:wx_master", name: "主人" }], text: "Rust 难绷" });
-    assert.ok(wxHint?.startsWith(MEMORY_RECALL_PREFIX), wxHint);
-    assert.match(wxHint ?? "", /在学 Rust/);
-    assert.match(wxHint ?? "", /难绷/);
+    assert.equal(wxHint, undefined, "私聊会话不得注入长期记忆");
     const qqHint = await stack.fish.recallMemoryHint(qqConv.id, { speakers: [{ subject: "qq:2000", name: "张三" }], text: "Rust 难绷" });
+    assert.ok(qqHint?.startsWith(MEMORY_RECALL_PREFIX), qqHint);
     assert.doesNotMatch(qqHint ?? "", /在学 Rust/, "微信私聊的私有事实不得泄到 QQ 群会话");
     assert.match(qqHint ?? "", /难绷/, "公共层跨平台共享");
   } finally {
