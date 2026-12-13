@@ -21,6 +21,7 @@ import {
   type MemoryState,
 } from "../memory/index.ts";
 import { baseChatKeyOf, memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.ts";
+import { isPrivateChatKey } from "../channel/address.ts";
 import { MEMORY_VECTORS_PATH } from "../paths.ts";
 import { ChatsDoc, MEMORY_SNAPSHOT_SCHEMA, MemoryDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
@@ -40,8 +41,10 @@ export async function warmMemoryMappings(state: FishBase & { harness: Harness })
   for (const [mappingKey, id] of Object.entries(chats?.chats ?? {})) {
     if (mappingKey.startsWith("worker:") || typeof id !== "number") continue;
     const conversationId = String(id);
+    const chatKey = baseChatKeyOf(mappingKey);
+    state.chatKeyByConversation.set(conversationId, chatKey);
+    if (isPrivateChatKey(chatKey)) continue;
     state.memoryKeyByConversation.set(conversationId, memoryKeyOf(mappingKey));
-    state.chatKeyByConversation.set(conversationId, baseChatKeyOf(mappingKey));
     ids.push(id as ConversationId);
   }
   return ids;
@@ -77,11 +80,13 @@ export async function installMemorySnapshot(
     return cooldown;
   }
 
-  /** 公共层 + 本会话私有层合并（私有层绝不进非来源会话）。无 memoryKey 返回 undefined。 */
+  /** 公共层 + 本会话私有层合并（私有层绝不进非来源会话）。无 memoryKey 或私聊返回 undefined。 */
   async function readMergedMemory(conversationId: ConversationId): Promise<MemoryState | undefined> {
-    const memoryKey = state.memoryKeyByConversation.get(String(conversationId));
+    const convKey = String(conversationId);
+    const chatKey = state.chatKeyByConversation.get(convKey);
+    if (chatKey !== undefined && isPrivateChatKey(chatKey)) return undefined;
+    const memoryKey = state.memoryKeyByConversation.get(convKey);
     if (!memoryKey) return undefined;
-    const chatKey = state.chatKeyByConversation.get(String(conversationId));
     const [pub, priv] = await Promise.all([
       harness.snapshot(MemoryDoc, memoryKey, ctx),
       chatKey === undefined
@@ -93,8 +98,11 @@ export async function installMemorySnapshot(
   }
 
   async function refreshMemorySnapshot(conversationId: ConversationId): Promise<void> {
-    recallCooldowns.get(String(conversationId))?.reset();
-    if (!state.memoryKeyByConversation.has(String(conversationId))) return;
+    const convKey = String(conversationId);
+    recallCooldowns.get(convKey)?.reset();
+    const chatKey = state.chatKeyByConversation.get(convKey);
+    if (chatKey !== undefined && isPrivateChatKey(chatKey)) return;
+    if (!state.memoryKeyByConversation.has(convKey)) return;
     const merged = await readMergedMemory(conversationId);
     const text = merged === undefined ? "" : (renderStableMemorySection(merged, prompts.messages) ?? "");
     await harness.commit(async (tx) => {
@@ -107,6 +115,10 @@ export async function installMemorySnapshot(
   }
 
   async function ensureMemorySnapshot(conversationId: ConversationId): Promise<void> {
+    const convKey = String(conversationId);
+    const chatKey = state.chatKeyByConversation.get(convKey);
+    if (chatKey !== undefined && isPrivateChatKey(chatKey)) return;
+    if (!state.memoryKeyByConversation.has(convKey)) return;
     const snap = await harness.snapshot(MemorySnapshotDoc, conversationId, ctx);
     if (snap !== undefined && snap.refreshedAt !== 0 && snap.schema === MEMORY_SNAPSHOT_SCHEMA) return;
     await refreshMemorySnapshot(conversationId);

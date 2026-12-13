@@ -26,6 +26,7 @@ import {
   type MemoryState,
 } from "../memory/index.ts";
 import { privateMemoryKeyOf } from "../memory/scope.ts";
+import { isPrivateChatKey } from "../channel/address.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
 import type { MemorySnapshotParts } from "./memory-snapshot.ts";
@@ -178,7 +179,12 @@ export function installCompactor(
       // 按会话抽取用该会话的主模型（models.byGroup）；未覆盖回落上面的全局记忆模型
       ...(modelOfChat ? { modelOf: modelOfChat } : {}),
     },
-    memoryKeyOf: (conversationId) => state.memoryKeyByConversation.get(String(conversationId)),
+    memoryKeyOf: (conversationId) => {
+      const convKey = String(conversationId);
+      const chatKey = state.chatKeyByConversation.get(convKey);
+      if (chatKey !== undefined && isPrivateChatKey(chatKey)) return undefined;
+      return state.memoryKeyByConversation.get(convKey);
+    },
     // 已知记忆：公共 doc + 当前会话私有 doc 合并渲染，在场主体优先并含 lore/cards
     knownMemory: async (memoryKey, conversationId, activeSubjects) => {
       const originChatKey = state.chatKeyByConversation.get(String(conversationId));
@@ -191,6 +197,7 @@ export function installCompactor(
     // 抽取落库：纯新 ADD 入待审，重复丢弃，同群待审撞车原地替换，已入库 SUPERSEDE/EXPIRE/loreUpdates 自动生效
     savePendingMemories: async (memoryKey, outcome, conversationId) => {
       const originChatKey = (state.chatKeyByConversation.get(String(conversationId)) ?? "").trim();
+      if (isPrivateChatKey(originChatKey)) return;
       const hasPrivate = originChatKey.length > 0;
       const privKey = hasPrivate ? privateMemoryKeyOf(memoryKey, originChatKey) : undefined;
 

@@ -11,6 +11,7 @@ import type { EngagementMode } from "../fish-config.ts";
 import { sceneKindOf, sceneTextOf, type ProviderKind } from "./scene-text.ts";
 import { renderToolCatalog } from "../tools/catalog.ts";
 import { baseChatKeyOf } from "../memory/scope.ts";
+import { isPrivateChatKey } from "../channel/address.ts";
 import { ChatsDoc, MemorySnapshotDoc, WatchDoc } from "../store.ts";
 
 /** 从 ChatsDoc.chats 解析非 worker:* 会话对应的原始 chatKey（剥除人格前后缀）。 */
@@ -98,9 +99,11 @@ export function makeFishExtension(
       // → 记忆」的自我污染闭环会复活。
       section("memory", async (input, context) => {
         const convId = String(input.conversationId);
-        // 映射尚未预热（installHarness 早于预热触发过期任务）时回退查 ChatsDoc：只有登记在册且
-        // 非 worker:* 的会话才放行；worker:* 与未登记 root 会话仍严格 undefined
-        if (!parts.memoryKeyOf(convId) && !(await resolveRegisteredChatKey(input.read, convId, context))) return undefined;
+        // 映射尚未预热（installHarness 早于预热触发过期任务）时回退查 ChatsDoc：只有登记在册、
+        // 非 worker:* 且非私聊（qq:private:*）的会话才放行；私聊即使旧库残留快照也严格忽略
+        const chatKey = parts.chatKeyOf?.(convId) ?? (await resolveRegisteredChatKey(input.read, convId, context));
+        if (chatKey !== undefined && isPrivateChatKey(chatKey)) return undefined;
+        if (!parts.memoryKeyOf(convId) && !chatKey) return undefined;
         const snap = await input.read.snapshot(MemorySnapshotDoc, input.conversationId, context);
         return snap?.text || undefined;
       }, { tag: true }),

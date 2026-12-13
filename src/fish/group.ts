@@ -11,6 +11,7 @@ import type { Conversation, Extension, Harness } from "@earendil-works/pi-durabl
 import { ChatsDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { memoryKeyOf } from "../memory/scope.ts";
+import { isPrivateChatKey } from "../channel/address.ts";
 import type { FishBase } from "./base.ts";
 import { GroupProfileEntry } from "./docs.ts";
 import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel, type GroupProfile } from "./types.ts";
@@ -100,20 +101,24 @@ export function installGroup(
         // memoryKeyOf 提取人格名（无后缀 = 默认）——同一个人格的所有会话
         // （各群、私聊）都指向同一个公共 family member；原始 chatKey 另存一份，
         // 待审条目的来源会话与私有层 doc key（人格名@chatKey）都由它现算。
-        // worker 会话（worker:*）不登记 memory key：后台作业不是聊天，memory section
-        // 与 compactor 抽取都靠「无 key 双重 fail-closed」隔离——不注入共享记忆、
-        // 不做抽取（compact.ts 无 key 分支）。chatKey 照常登记，用量记账与换页检查不受影响。
-        if (!key.startsWith("worker:")) {
+        // worker 会话（worker:*）与私聊会话（qq:private:*）不登记 memory key：
+        // 后台作业不是聊天，私聊不参与长期记忆；memory section、recallMemoryHint 与
+        // compactor 抽取均靠「无 key + isPrivateChatKey」多层 fail-closed 隔离。
+        // chatKey 照常登记，scenes/private.md、用量记账与 handoff 换页不受影响。
+        const participatesMemory = !key.startsWith("worker:") && !isPrivateChatKey(groupKey);
+        if (participatesMemory) {
           state.memoryKeyByConversation.set(String(conversation.id), memoryKeyOf(key));
         }
         state.chatKeyByConversation.set(String(conversation.id), groupKey);
-        // 头部记忆快照：新建会话直接刷新；复用旧会话只在未初始化（refreshedAt === 0）时幂等补一次。
+        // 头部记忆快照：仅参与长期记忆的群会话初始化/刷新；私聊与 worker 不写快照。
         // 快照只是 system section 的缓存，写失败不该让 group() reject 丢掉本轮消息
-        try {
-          if (reusedConversation) await ensureMemorySnapshot(conversation.id);
-          else await refreshMemorySnapshot(conversation.id);
-        } catch (err) {
-          console.warn("[鱼缸] 记忆快照初始化失败", err instanceof Error ? err.message : err);
+        if (participatesMemory) {
+          try {
+            if (reusedConversation) await ensureMemorySnapshot(conversation.id);
+            else await refreshMemorySnapshot(conversation.id);
+          } catch (err) {
+            console.warn("[鱼缸] 记忆快照初始化失败", err instanceof Error ? err.message : err);
+          }
         }
         return conversation;
       });

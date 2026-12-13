@@ -636,3 +636,143 @@ test("base 不会被 installer 原地改写", async () => {
   assert.equal(state.seed, 99);
   assert.equal(state.added, true);
 });
+
+test("私聊会话创建与复用不写 MemorySnapshotDoc，且 section(memory) 与 recallMemoryHint 均返回 undefined", async () => {
+  const PRIVATE = "qq:private:2928390812";
+  const { fish } = await boot({});
+  const open = await fish;
+  try {
+    // 预先写入同人格公共记忆与该私聊历史私有记忆，验证私聊绝不读取也不建快照
+    await open.harness.commit(async (tx) => {
+      const mem = await tx.doc(MemoryDoc, PERSONA, PERSONA);
+      mem.people["qq:10001"] = {
+        subject: "qq:10001",
+        names: ["小明"],
+        facts: [{ id: "f-1", subject: "qq:10001", text: "爱吃火锅", at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 10,
+      };
+      mem.lore.push({ id: "l-1", keys: ["暗号"], text: "群里老梗", at: 10, kind: "word", hits: 1 });
+      const privKey = privateMemoryKeyOf(PERSONA, PRIVATE);
+      const priv = await tx.doc(MemoryPrivateDoc, privKey, privKey);
+      priv.lore.push({ id: "pl-1", keys: ["私聊词"], text: "历史私聊记忆", at: 10, kind: "word", hits: 1 });
+    }, ctx);
+
+    const conv = await open.group(PRIVATE);
+    const snap = await snapshotOf(open, conv.id);
+    assert.equal(snap, undefined, "私聊会话创建不得写入 MemorySnapshotDoc");
+
+    const hint = await open.recallMemoryHint(conv.id, {
+      present: ["qq:2928390812"],
+      mentioned: [],
+      text: "暗号 私聊词",
+      now: Date.now(),
+    });
+    assert.equal(hint, undefined, "私聊 recallMemoryHint 必须返回 undefined");
+
+    // 验证 extension 的 section("memory") 与 section("scene")
+    const ext = makeFishExtension("fish", open.prompts.personas[PERSONA] ?? { body: open.prompts.persona }, {
+      tools: [],
+      prompts: open.prompts,
+      manifests: [],
+      memoryKeyOf: () => undefined,
+      chatKeyOf: () => PRIVATE,
+      engagementOf: () => "free",
+    });
+    const memSec = ext.sections.find((s) => s.key === "memory")!;
+    const sceneSec = ext.sections.find((s) => s.key === "scene")!;
+    const read = {
+      snapshot: (doc: unknown, keyOrCtx?: unknown, maybeCtx?: unknown) =>
+        maybeCtx === undefined
+          ? open.harness.snapshot(doc as never, keyOrCtx as never)
+          : open.harness.snapshot(doc as never, keyOrCtx as never, maybeCtx as never),
+    };
+    assert.equal(await memSec.render({ conversationId: conv.id, read } as never, ctx), undefined);
+    const sceneText = await sceneSec.render({ conversationId: conv.id, read } as never, ctx);
+    assert.ok(typeof sceneText === "string" && sceneText.length > 0, "私聊仍应正常注入 scenes/private.md");
+  } finally {
+    await open.close();
+  }
+});
+
+test("旧库残留私聊 MemorySnapshotDoc 重启预热后 section(memory) 与 recallMemoryHint 仍严格返回 undefined", async () => {
+  const PRIVATE = "qq:private:2928390812";
+  const dir = mkdtempSync(join(tmpdir(), "yg-fa-priv-legacy-"));
+  const dbPath = join(dir, "fish.db");
+  let convId: number;
+  {
+    const { fish } = await boot({ dbPath });
+    const open = await fish;
+    try {
+      const conv = await open.group(PRIVATE);
+      convId = conv.id;
+      await open.harness.commit(async (tx) => {
+        const snap = await tx.doc(MemorySnapshotDoc, conv.id);
+        snap.text = "残留私聊快照文本";
+        snap.refreshedAt = 9999;
+        snap.schema = 2;
+      }, ctx);
+    } finally {
+      await open.close();
+    }
+  }
+  {
+    const { fish } = await boot({ dbPath });
+    const open = await fish;
+    try {
+      const conv = await open.group(PRIVATE);
+      assert.equal(conv.id, convId!);
+      const hint = await open.recallMemoryHint(conv.id, {
+        present: ["qq:2928390812"],
+        mentioned: [],
+        text: "测试",
+        now: Date.now(),
+      });
+      assert.equal(hint, undefined);
+
+      // 即使 memoryKeyOf 误返回非空（模拟旧逻辑或兜底路径），section("memory") 也必须靠 chatKey 拦住私聊
+      const ext = makeFishExtension("fish", open.prompts.personas[PERSONA] ?? { body: open.prompts.persona }, {
+        tools: [],
+        prompts: open.prompts,
+        manifests: [],
+        memoryKeyOf: () => PERSONA,
+        chatKeyOf: () => PRIVATE,
+        engagementOf: () => "free",
+      });
+      const memSec = ext.sections.find((s) => s.key === "memory")!;
+      const read = {
+        snapshot: (doc: unknown, keyOrCtx?: unknown, maybeCtx?: unknown) =>
+          maybeCtx === undefined
+            ? open.harness.snapshot(doc as never, keyOrCtx as never)
+            : open.harness.snapshot(doc as never, keyOrCtx as never, maybeCtx as never),
+      };
+      assert.equal(await memSec.render({ conversationId: conv.id, read } as never, ctx), undefined);
+    } finally {
+      await open.close();
+    }
+  }
+});
+
+test("私聊会话触发 compact 换页：handoff 正常成功，但不抽取记忆且不写 pending/private/snapshot", async () => {
+  const PRIVATE = "qq:private:2928390812";
+  const { faux, fish } = await boot({ compact: { maxTokens: 1 } });
+  const open = await fish;
+  try {
+    const conv = await open.group(PRIVATE);
+    await chatRound(open, faux, conv, "我平时特别喜欢喝冰美式");
+    // 只提供 1 次响应给 handoff；如果误触发记忆抽取，第二次调用会耗尽响应或写入 pending
+    faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[{"quote":"在的","status":"open"}],"mood":"私聊"}')]);
+    const done = await open.compact(conv, true);
+    assert.equal(done.compacted, true, JSON.stringify(done));
+    assert.equal(done.fallback, undefined, "私聊 handoff 应正常完成");
+
+    const pending = await open.harness.snapshot(MemoryPendingDoc, PERSONA, ctx);
+    assert.equal(pending?.items?.length ?? 0, 0, "私聊换页不得写入 MemoryPendingDoc");
+    const priv = await open.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(PERSONA, PRIVATE), ctx);
+    assert.equal(priv, undefined, "私聊换页不得写入 MemoryPrivateDoc");
+    const snap = await snapshotOf(open, conv.id);
+    assert.equal(snap, undefined, "私聊换页不得写入 MemorySnapshotDoc");
+  } finally {
+    await open.close();
+  }
+});
