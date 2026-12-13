@@ -216,3 +216,92 @@ test("section(scene) 冷启动回退：chatKeyOf 为空时从 ChatsDoc.chats 还
   assert.equal(await sceneSection.render({ conversationId: 105, read } as never, ctx), undefined);
   assert.equal(await sceneSection.render({ conversationId: 999, read } as never, ctx), undefined);
 });
+
+test("sceneTextOf：本地模型群聊补丁（groupNscw）仅在 local+group 且非空时拼入通用规则与人格补丁之间", () => {
+  const scene = "群聊通用规则";
+  const overlay = "## 人格补丁";
+  const nscw = "本地大尺度补丁";
+
+  // local + group：位于通用规则与人格补丁之间
+  assert.equal(
+    sceneTextOf(scene, overlay, "legacy", { groupNscw: nscw, providerKind: "local", kind: "group" }),
+    `${scene}\n\n${nscw}\n\n${overlay}`,
+  );
+  assert.equal(
+    sceneTextOf(scene, undefined, "legacy", { groupNscw: nscw, providerKind: "local", kind: "group" }),
+    `${scene}\n\n${nscw}`,
+  );
+
+  // cloud 或 private：不拼入 groupNscw
+  assert.equal(
+    sceneTextOf(scene, overlay, "legacy", { groupNscw: nscw, providerKind: "cloud", kind: "group" }),
+    `${scene}\n\n${overlay}`,
+  );
+  assert.equal(
+    sceneTextOf(scene, overlay, "legacy", { groupNscw: nscw, providerKind: "local", kind: "private" }),
+    `${scene}\n\n${overlay}`,
+  );
+
+  // groupNscw 为 undefined / "" / 纯空白：不拼出多余换行
+  for (const empty of [undefined, "", "   \n\t  "]) {
+    assert.equal(
+      sceneTextOf(scene, overlay, "legacy", { groupNscw: empty, providerKind: "local", kind: "group" }),
+      `${scene}\n\n${overlay}`,
+    );
+    assert.equal(
+      sceneTextOf(scene, undefined, "legacy", { groupNscw: empty, providerKind: "local", kind: "group" }),
+      scene,
+    );
+  }
+});
+
+test("makeFishExtension：providerKindOf 为 local 时群聊注入 groupNscw、私聊不注入，缺省按 cloud 不注入", async () => {
+  const prompts = loadPrompts(PROMPTS);
+  assert.ok(prompts.scenes.groupNscw.trim().length > 0, "scenes/group-nscw.md 不得为空");
+  const nscwHead = prompts.scenes.groupNscw.split("\n")[0]!;
+
+  const chatMap: Record<string, string> = {
+    "1": "qq:group:100",
+    "2": "qq:private:200",
+  };
+
+  const localExt = makeFishExtension(
+    "fish:local-test",
+    { body: prompts.persona, scenes: prompts.personaScenes },
+    {
+      tools: [],
+      prompts,
+      manifests: [],
+      memoryKeyOf: () => undefined,
+      chatKeyOf: (id) => chatMap[id],
+      engagementOf: () => "legacy",
+      providerKindOf: () => "local",
+    },
+  );
+  const localScene = localExt.sections?.find((s) => s.key === "scene");
+  assert.ok(localScene, "缺少 scene section");
+
+  const localGroup = await localScene.render({ conversationId: 1 } as never, ctx);
+  assert.ok(localGroup?.includes(nscwHead), "local 群聊应注入 groupNscw");
+  const localPrivate = await localScene.render({ conversationId: 2 } as never, ctx);
+  assert.ok(!localPrivate?.includes(nscwHead), "local 私聊不得注入 groupNscw");
+
+  // 未传 providerKindOf 时默认 cloud，群聊与私聊均不注入 groupNscw
+  const defaultExt = makeFishExtension(
+    "fish:default-test",
+    { body: prompts.persona, scenes: prompts.personaScenes },
+    {
+      tools: [],
+      prompts,
+      manifests: [],
+      memoryKeyOf: () => undefined,
+      chatKeyOf: (id) => chatMap[id],
+      engagementOf: () => "legacy",
+    },
+  );
+  const defaultScene = defaultExt.sections?.find((s) => s.key === "scene");
+  assert.ok(defaultScene, "缺少 scene section");
+
+  const defaultGroup = await defaultScene.render({ conversationId: 1 } as never, ctx);
+  assert.ok(!defaultGroup?.includes(nscwHead), "缺省 providerKindOf（cloud）群聊不得注入 groupNscw");
+});

@@ -605,10 +605,13 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.match(privateScene, /括号（如（……））内描写动作/);
   assert.match(privateScene, /say_voice 发语音，则只写说出口的台词/);
   assert.doesNotMatch(privateScene, /自由活动群/);
-  // 通用场景（group / private）人格无关，不得转指「人格书」或硬编码具体人格名
+  // 通用场景（group / private / group-nscw）人格无关，不得转指「人格书」或硬编码具体人格名
+  const groupNscw = prompts.scenes.groupNscw;
+  assert.ok(groupNscw.trim().length > 0, "scenes/group-nscw.md 不得为空");
   for (const [label, text] of [
     ["scenes/group", group],
     ["scenes/private", privateScene],
+    ["scenes/group-nscw", groupNscw],
   ] as const) {
     assert.doesNotMatch(text, /人格书/, `${label} 不得转指「人格书」`);
     assert.doesNotMatch(text, /凯尔希|爱莉希雅|鲸鱼娘/, `${label} 不得硬编码具体人格名`);
@@ -622,6 +625,7 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
     ["persona", prompts.persona],
     ["scenes/group", prompts.scenes.group],
     ["scenes/private", prompts.scenes.private],
+    ["scenes/group-nscw", prompts.scenes.groupNscw],
     ...Object.entries(prompts.personaScenes).map(([k, v]): [string, string] => [`persona.${k}`, v!]),
     ...Object.entries(prompts.personas).flatMap(([name, book]): [string, string][] => [
       [`personas/${name}`, book.body],

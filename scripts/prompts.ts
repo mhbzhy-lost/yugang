@@ -131,6 +131,10 @@ for (const kind of SCENE_KINDS) {
   console.log(`  -- scenes/${kind}.md（${prompts.scenes[kind].length} 字）\n`);
   for (const paragraph of text.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
 }
+if (prompts.scenes.groupNscw.trim().length > 0) {
+  console.log(`  -- scenes/group-nscw.md（${prompts.scenes.groupNscw.length} 字，本地模型群聊额外补丁）\n`);
+  for (const paragraph of prompts.scenes.groupNscw.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
+}
 
 type SceneOverlays = Partial<Record<(typeof SCENE_KINDS)[number], string>>;
 const books: [string, string, SceneOverlays][] = [

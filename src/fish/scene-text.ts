@@ -49,28 +49,32 @@ function stripSection(base: string, prefix: string): string {
   return text.length > 0 ? text : base;
 }
 
+export interface SceneTextLocalOptions {
+  readonly groupNscw?: string;
+  readonly providerKind?: ProviderKind;
+  readonly kind?: ChatKind;
+}
+
 /**
  * 场合文本：通用规则（群聊按搭话模式裁剪自由活动段）+ [本地模型群聊大尺度补丁] + 人格补丁。
  *
  * @param scene       通用场合规则（scenes/group.md 或 scenes/private.md）
- * @param groupNscw   本地模型群聊大尺度补丁（scenes/group-nscw.md）；仅 group+local 时拼入
  * @param overlay     该人格的场合补丁（personas/<名>.group.md 等），接在最后
  * @param engagement  搭话模式
- * @param providerKind 模型通道类型；"local" 时群聊拼入 nscw 段
+ * @param local       可选的本地模型群聊补丁配置（providerKind === "local" 且 kind === "group" 且 groupNscw 非空时拼入）
  */
 export function sceneTextOf(
   scene: string,
-  groupNscw: string | undefined,
   overlay: string | undefined,
   engagement: SceneEngagement,
-  providerKind: ProviderKind = "cloud",
-  kind?: ChatKind,
+  local?: SceneTextLocalOptions,
 ): string {
   const base = engagement === "free" ? scene : stripSection(scene, FREE_SECTION_PREFIX);
-  // 本地模型 + 群聊：在通用规则后追加 nscw 大尺度段
+  // 本地模型 + 群聊：在通用规则后追加 nscw 大尺度段（空串/空白不拼接，避免多余空行）
+  const nscw = local?.groupNscw?.trim();
   const withNscw =
-    providerKind === "local" && kind === "group" && groupNscw !== undefined
-      ? `${base}\n\n${groupNscw}`
+    local?.providerKind === "local" && local?.kind === "group" && Boolean(nscw)
+      ? `${base}\n\n${nscw}`
       : base;
   return overlay === undefined ? withNscw : `${withNscw}\n\n${overlay}`;
 }
