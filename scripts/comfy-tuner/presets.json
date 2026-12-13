@@ -36,7 +36,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+          "positive_hint": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 20,
@@ -77,6 +79,8 @@
             ]
           },
           "notes": [
+            "不含 FBCache 加速节点",
+            "不含 HaDeS 注意力引导节点",
             "不含远景条件式 FaceDetailer 脸部精修"
           ]
         },
@@ -94,7 +98,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+          "positive_hint": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 20,
@@ -134,7 +140,10 @@
               1472
             ]
           },
-          "notes": []
+          "notes": [
+            "不含 FBCache 加速节点",
+            "不含 HaDeS 注意力引导节点"
+          ]
         },
         "hd": {
           "unet_name": "DeltaMix 3.8B V8.safetensors",
@@ -150,7 +159,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, lips, shiny skin, old, early",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+          "positive_hint": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 20,
@@ -191,6 +202,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
           ]
@@ -222,7 +234,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "detailed, intricate, film grain, depth of field",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, detailed, intricate, film grain, depth of field",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 22,
@@ -263,6 +277,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含 Stage 2b 二次精修",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
@@ -282,7 +297,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.2,
           "upscale_steps": 6,
@@ -322,7 +339,9 @@
               1456
             ]
           },
-          "notes": []
+          "notes": [
+            "不含 HaDeS 注意力引导节点"
+          ]
         },
         "hd": {
           "unet_name": "2.9V8.safetensors",
@@ -338,7 +357,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "detailed, intricate, film grain, depth of field",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, detailed, intricate, film grain, depth of field",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 22,
@@ -379,6 +400,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含 Stage 2b 二次精修",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
@@ -411,7 +433,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "detailed, intricate, film grain, depth of field",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, detailed, intricate, film grain, depth of field",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 22,
@@ -452,6 +476,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含 Stage 2b 二次精修",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
@@ -471,7 +496,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.2,
           "upscale_steps": 6,
@@ -511,7 +538,9 @@
               1456
             ]
           },
-          "notes": []
+          "notes": [
+            "不含 HaDeS 注意力引导节点"
+          ]
         },
         "hd": {
           "unet_name": "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors",
@@ -527,7 +556,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "detailed, intricate, film grain, depth of field",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, detailed, intricate, film grain, depth of field",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 22,
@@ -568,6 +599,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含 Stage 2b 二次精修",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
@@ -600,7 +632,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "detailed, intricate, film grain, depth of field",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, detailed, intricate, film grain, depth of field",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 22,
@@ -641,6 +675,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含 Stage 2b 二次精修",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
@@ -660,7 +695,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.2,
           "upscale_steps": 6,
@@ -700,7 +737,9 @@
               1456
             ]
           },
-          "notes": []
+          "notes": [
+            "不含 HaDeS 注意力引导节点"
+          ]
         },
         "hd": {
           "unet_name": "NovaAnimeAMV70.safetensors",
@@ -716,7 +755,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "detailed, intricate, film grain, depth of field",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, detailed, intricate, film grain, depth of field",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 22,
@@ -757,6 +798,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含 Stage 2b 二次精修",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
@@ -789,7 +831,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "detailed, intricate, film grain, depth of field",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, detailed, intricate, film grain, depth of field",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 22,
@@ -830,6 +874,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含 Stage 2b 二次精修",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
@@ -849,7 +894,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.2,
           "upscale_steps": 6,
@@ -889,7 +936,9 @@
               1456
             ]
           },
-          "notes": []
+          "notes": [
+            "不含 HaDeS 注意力引导节点"
+          ]
         },
         "hd": {
           "unet_name": "HoocH_Hentai_v20.safetensors",
@@ -905,7 +954,9 @@
           "shift": 6,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, early, old, monochrome, lips, shiny skin, abs, sketch, pubic hair",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime",
+          "positive_suffix": "detailed, intricate, film grain, depth of field",
+          "positive_hint": "masterpiece, best quality, absurdres, score_7, score_8, score_9, anime, detailed, intricate, film grain, depth of field",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 22,
@@ -946,6 +997,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含 Stage 2b 二次精修",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
@@ -978,7 +1030,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "score_1, score_2, score_3, low quality, worst quality, old, early, shiny skin, dark skin, deep skin, mature female, older female, elderly female",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "masterpiece, best quality, amazing quality, absurdres, highres",
+          "positive_hint": "masterpiece, best quality, amazing quality, absurdres, highres",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.5,
           "upscale_steps": 25,
@@ -1036,7 +1090,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "score_1, score_2, score_3, low quality, worst quality, old, early, shiny skin, dark skin, deep skin, mature female, older female, elderly female",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "masterpiece, best quality, amazing quality, absurdres, highres",
+          "positive_hint": "masterpiece, best quality, amazing quality, absurdres, highres",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.5,
           "upscale_steps": 25,
@@ -1076,7 +1132,9 @@
               1456
             ]
           },
-          "notes": []
+          "notes": [
+            "不含 FBCache 加速节点"
+          ]
         },
         "hd": {
           "unet_name": "oneObsessionAnima_v40.safetensors",
@@ -1092,7 +1150,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "score_1, score_2, score_3, low quality, worst quality, old, early, shiny skin, dark skin, deep skin, mature female, older female, elderly female",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "masterpiece, best quality, amazing quality, absurdres, highres",
+          "positive_hint": "masterpiece, best quality, amazing quality, absurdres, highres",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.5,
           "upscale_steps": 25,
@@ -1162,7 +1222,9 @@
           "shift": 3.5,
           "sage_attention": false,
           "negative": "low quality, worst quality, score_1, score_2, score_3, old, early, pubic hair, shiny skin, mature female",
-          "positive_hint": "",
+          "positive_prefix": "masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5)",
+          "positive_suffix": "",
+          "positive_hint": "masterpiece, best quality, amazing quality, absurdres, highres, (flat colors:0.5)",
           "upscaler": "lanczos",
           "upscale_factor": 1.2,
           "upscale_steps": 8,
@@ -1231,7 +1293,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+          "positive_hint": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 20,
@@ -1272,6 +1336,8 @@
             ]
           },
           "notes": [
+            "不含 FBCache 加速节点",
+            "不含 HaDeS 注意力引导节点",
             "不含远景条件式 FaceDetailer 脸部精修"
           ]
         },
@@ -1289,7 +1355,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+          "positive_hint": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 20,
@@ -1329,7 +1397,10 @@
               1472
             ]
           },
-          "notes": []
+          "notes": [
+            "不含 FBCache 加速节点",
+            "不含 HaDeS 注意力引导节点"
+          ]
         },
         "hd": {
           "unet_name": "Anima-3.8B-v1.1-v30e25.safetensors",
@@ -1345,7 +1416,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+          "positive_hint": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.4,
           "upscale_steps": 20,
@@ -1386,6 +1459,7 @@
             ]
           },
           "notes": [
+            "不含 HaDeS 注意力引导节点",
             "不含远景条件式 FaceDetailer 脸部精修",
             "不含尾部 2× 纯超分后处理"
           ]
@@ -1417,7 +1491,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "masterpiece, best quality, amazing quality, absurdres, highres",
+          "positive_hint": "masterpiece, best quality, amazing quality, absurdres, highres",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.5,
           "upscale_steps": 25,
@@ -1475,7 +1551,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "masterpiece, best quality, amazing quality, absurdres, highres",
+          "positive_hint": "masterpiece, best quality, amazing quality, absurdres, highres",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.5,
           "upscale_steps": 25,
@@ -1515,7 +1593,9 @@
               1456
             ]
           },
-          "notes": []
+          "notes": [
+            "不含 FBCache 加速节点"
+          ]
         },
         "hd": {
           "unet_name": "Anima-Aesthetic-v1.1-v30e25.safetensors",
@@ -1531,7 +1611,9 @@
           "shift": null,
           "sage_attention": true,
           "negative": "low quality, worst quality, score_1, score_2, score_3, pubic hair, shiny skin",
-          "positive_hint": "",
+          "positive_prefix": "",
+          "positive_suffix": "masterpiece, best quality, amazing quality, absurdres, highres",
+          "positive_hint": "masterpiece, best quality, amazing quality, absurdres, highres",
           "upscaler": "4x-AnimeSharp.safetensors",
           "upscale_factor": 1.5,
           "upscale_steps": 25,
@@ -1603,6 +1685,8 @@
           "shift": null,
           "sage_attention": false,
           "negative": "",
+          "positive_prefix": "",
+          "positive_suffix": "",
           "positive_hint": "",
           "upscaler": "none",
           "upscale_factor": 1.2,
@@ -1663,6 +1747,8 @@
           "shift": null,
           "sage_attention": false,
           "negative": "",
+          "positive_prefix": "",
+          "positive_suffix": "",
           "positive_hint": "",
           "upscaler": "none",
           "upscale_factor": 1.2,
@@ -1722,6 +1808,8 @@
           "shift": null,
           "sage_attention": false,
           "negative": "",
+          "positive_prefix": "",
+          "positive_suffix": "",
           "positive_hint": "",
           "upscaler": "none",
           "upscale_factor": 1.2,

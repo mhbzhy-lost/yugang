@@ -1295,6 +1295,22 @@ class DrawPresetsContractTest(unittest.TestCase):
                     checked += 1
         self.assertGreaterEqual(checked, 10 * 8)
 
+        by_id = {p["id"]: p for p in presets}
+        self.assertEqual(
+            by_id["anima3.8b"]["modes"]["single"]["positive_suffix"],
+            "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+        )
+        self.assertEqual(by_id["anima3.8b"]["modes"]["single"]["positive_prefix"], "")
+        self.assertEqual(
+            by_id["anima2b"]["modes"]["single"]["positive_suffix"],
+            "masterpiece, best quality, amazing quality, absurdres, highres",
+        )
+        self.assertIn("score_9", by_id["anima2.9b"]["modes"]["single"]["positive_prefix"])
+        self.assertIn("film grain", by_id["anima2.9b"]["modes"]["single"]["positive_suffix"])
+        self.assertEqual(by_id["anima2.9b"]["modes"]["fast"]["positive_suffix"], "")
+        self.assertIn("(flat colors:0.5)", by_id["anima2b-v30"]["modes"]["single"]["positive_prefix"])
+        self.assertEqual(by_id["krea2"]["modes"]["single"]["positive_hint"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -940,8 +940,125 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
   function renderQuickPresets() {
     const neg = $('#neg-presets');
     NEG_PRESETS.forEach((p) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'chip sm'; b.textContent = p.name; b.title = p.text; b.addEventListener('click', () => { $('#negative').value = p.text; changed(); }); neg.appendChild(b); });
+    renderPosPresets();
+  }
+  function splitPromptTags(text) {
+    return String(text || '').split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  function getKnownQualityBlocks() {
+    const seen = new Set();
+    const blocks = [];
+    const add = (raw) => {
+      const tags = splitPromptTags(raw);
+      if (!tags.length) return;
+      const key = tags.map((t) => t.toLowerCase()).join('|');
+      if (seen.has(key)) return;
+      seen.add(key);
+      blocks.push(tags);
+    };
+    POS_PRESETS.forEach((p) => add(p.text));
+    (state.drawPresets || []).forEach((preset) => {
+      Object.values(preset.modes || {}).forEach((spec) => {
+        if (!spec) return;
+        add(spec.positive_prefix);
+        add(spec.positive_suffix);
+        add(spec.positive_hint);
+      });
+    });
+    blocks.sort((a, b) => b.length - a.length);
+    return blocks;
+  }
+  function matchTagsAt(list, start, block) {
+    if (start < 0 || start + block.length > list.length) return false;
+    for (let i = 0; i < block.length; i++) {
+      if (list[start + i].toLowerCase() !== block[i].toLowerCase()) return false;
+    }
+    return true;
+  }
+  function stripPresetQualityTags(text) {
+    const parts = splitPromptTags(text);
+    const blocks = getKnownQualityBlocks();
+    let changedAny = true;
+    while (changedAny && parts.length) {
+      changedAny = false;
+      for (const block of blocks) {
+        if (matchTagsAt(parts, 0, block)) {
+          parts.splice(0, block.length);
+          changedAny = true;
+          break;
+        }
+        if (matchTagsAt(parts, parts.length - block.length, block)) {
+          parts.splice(parts.length - block.length, block.length);
+          changedAny = true;
+          break;
+        }
+      }
+    }
+    return parts;
+  }
+  function applyPresetQualityTags(text, spec) {
+    const core = stripPresetQualityTags(text);
+    const prefix = splitPromptTags(spec && spec.positive_prefix);
+    const suffix = splitPromptTags(spec && spec.positive_suffix);
+    const coreSet = new Set(core.map((t) => t.toLowerCase()));
+    const pre = prefix.filter((t) => !coreSet.has(t.toLowerCase()));
+    const preSet = new Set(pre.map((t) => t.toLowerCase()));
+    const suf = suffix.filter((t) => !coreSet.has(t.toLowerCase()) && !preSet.has(t.toLowerCase()));
+    return pre.concat(core, suf).join(', ');
+  }
+  function formatQualityTemplate(spec) {
+    const pre = spec && spec.positive_prefix ? spec.positive_prefix : '';
+    const suf = spec && spec.positive_suffix ? spec.positive_suffix : '';
+    if (pre && suf) return `${pre}, {{PROMPT}}, ${suf}`;
+    if (pre) return `${pre}, {{PROMPT}}`;
+    if (suf) return `{{PROMPT}}, ${suf}`;
+    return '';
+  }
+  function renderPosPresets() {
     const pos = $('#pos-presets');
-    POS_PRESETS.forEach((p) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'chip sm'; b.textContent = p.name; b.title = p.text; b.addEventListener('click', () => { const ta = $('#positive'); const cur = ta.value.trim(); const tags = p.text.split(',').map((s) => s.trim()).filter(Boolean); const parts = cur ? cur.split(',').map((s) => s.trim()).filter(Boolean) : []; let changedAny = false; tags.forEach((t) => { if (!parts.some((x) => x.toLowerCase() === t.toLowerCase())) { parts.push(t); changedAny = true; } }); if (changedAny) ta.value = parts.join(', '); changed(); }); pos.appendChild(b); });
+    pos.innerHTML = '';
+    const cur = currentDrawModeSpec();
+    if (cur && cur.spec) {
+      const { preset, spec } = cur;
+      const tpl = formatQualityTemplate(spec);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip sm';
+      if (tpl) {
+        b.textContent = `＋${preset.id} 质量词`;
+        b.title = tpl;
+        b.addEventListener('click', appendDrawPresetHint);
+      } else {
+        b.textContent = '清除质量词';
+        b.title = `${preset.label} 不需要附加 Anima 质量词`;
+        b.addEventListener('click', () => {
+          const ta = $('#positive');
+          const next = applyPresetQualityTags(ta.value, spec);
+          if (next !== ta.value.trim()) { ta.value = next; changed(); toast('已清除旧底模质量词'); }
+          else toast('当前无需清理');
+        });
+      }
+      pos.appendChild(b);
+      return;
+    }
+    POS_PRESETS.forEach((p) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip sm';
+      b.textContent = p.name;
+      b.title = p.text;
+      b.addEventListener('click', () => {
+        const ta = $('#positive');
+        const parts = splitPromptTags(ta.value);
+        let changedAny = false;
+        splitPromptTags(p.text).forEach((t) => {
+          if (!parts.some((x) => x.toLowerCase() === t.toLowerCase())) { parts.push(t); changedAny = true; }
+        });
+        if (changedAny) ta.value = parts.join(', ');
+        changed();
+      });
+      pos.appendChild(b);
+    });
   }
 
   // ---------------------------------------------------------------- 鱼缸 /draw 管线预设
@@ -1000,9 +1117,10 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
       btn.classList.toggle('active', ok && m === mode);
     });
     const hintBtn = $('#btn-draw-preset-hint');
-    const hasHint = !!(spec.positive_hint && String(spec.positive_hint).trim());
-    hintBtn.classList.toggle('hidden', !hasHint);
-    hintBtn.title = hasHint ? spec.positive_hint : '';
+    const tpl = formatQualityTemplate(spec);
+    hintBtn.classList.toggle('hidden', !tpl);
+    hintBtn.title = tpl;
+    renderPosPresets();
 
     const meta = $('#draw-preset-meta');
     const upText = !spec.upscaler || spec.upscaler === 'none'
@@ -1068,7 +1186,7 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     state.drawRatio = ratio;
     const dims = ratioSizes[ratio] || [DEFAULTS.width, DEFAULTS.height];
     renderAspectChips(ratioSizes);
-    const keepPositive = $('#positive').value;
+    const keepPositive = applyPresetQualityTags($('#positive').value, spec);
     const keepSeed = numValue('#seed', -1);
     applyParams({
       unet_name: spec.unet_name,
@@ -1090,21 +1208,18 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     });
     saveDraft();
     updateDrawPresetView();
-    toast(`已填入 ${preset.label} (${mode}) 参数，正向提示词已保留`);
+    const hasQ = !!(spec.positive_prefix || spec.positive_suffix);
+    toast(hasQ ? `已填入 ${preset.label} (${mode}) 参数并同步质量词` : `已填入 ${preset.label} (${mode}) 参数`);
   }
   function appendDrawPresetHint() {
     const cur = currentDrawModeSpec();
-    if (!cur || !cur.spec || !cur.spec.positive_hint) return;
+    if (!cur || !cur.spec) return;
+    const { preset, spec } = cur;
+    if (!spec.positive_prefix && !spec.positive_suffix) return;
     const ta = $('#positive');
-    const curText = ta.value.trim();
-    const tags = String(cur.spec.positive_hint).split(',').map((s) => s.trim()).filter(Boolean);
-    const parts = curText ? curText.split(',').map((s) => s.trim()).filter(Boolean) : [];
-    let added = false;
-    tags.forEach((t) => {
-      if (!parts.some((x) => x.toLowerCase() === t.toLowerCase())) { parts.push(t); added = true; }
-    });
-    if (added) { ta.value = parts.join(', '); changed(); toast('已追加底模质量词'); }
-    else toast('质量词已存在');
+    const next = applyPresetQualityTags(ta.value, spec);
+    if (next !== ta.value.trim()) { ta.value = next; changed(); toast(`已同步 ${preset.id} 质量词`); }
+    else toast(`${preset.id} 质量词已匹配`);
   }
 
   // ---------------------------------------------------------------- 登录 / 视图切换

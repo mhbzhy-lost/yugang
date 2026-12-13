@@ -25,7 +25,7 @@ const MODE_FILES: Readonly<Record<PresetMode, string>> = {
   hd: "single-hd.json",
 };
 const PRESETS_PATH = path.join(REPO_ROOT, "scripts", "comfy-tuner", "presets.json");
-const PROBE_TOKEN = "__YUGANG_PRESET_PROBE__";
+const PROMPT_PLACEHOLDER = "{{PROMPT}}";
 
 interface ModePreset {
   readonly unet_name: string;
@@ -38,6 +38,8 @@ interface ModePreset {
   readonly shift: number | null;
   readonly sage_attention: boolean;
   readonly negative: string;
+  readonly positive_prefix: string;
+  readonly positive_suffix: string;
   readonly positive_hint: string;
   readonly upscaler: string;
   readonly upscale_factor: number;
@@ -85,15 +87,27 @@ function inferUpscaleScaleMultiplier(modelName: string): number {
   return m ? Number(m[1]) : 4;
 }
 
-function extractPositiveHint(renderedPositive: string): string {
-  if (!renderedPositive.includes(PROBE_TOKEN)) return "";
-  const cleaned = renderedPositive
-    .replace(PROBE_TOKEN, "")
+function cleanTagSegment(text: string): string {
+  return text
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean)
     .join(", ");
-  return cleaned;
+}
+
+function extractPositiveQualityParts(rawTemplate: string): {
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly hint: string;
+} {
+  if (!rawTemplate.includes(PROMPT_PLACEHOLDER)) {
+    return { prefix: "", suffix: "", hint: "" };
+  }
+  const idx = rawTemplate.indexOf(PROMPT_PLACEHOLDER);
+  const prefix = cleanTagSegment(rawTemplate.slice(0, idx));
+  const suffix = cleanTagSegment(rawTemplate.slice(idx + PROMPT_PLACEHOLDER.length));
+  const hint = [prefix, suffix].filter(Boolean).join(", ");
+  return { prefix, suffix, hint };
 }
 
 function extractModePreset(
@@ -103,7 +117,6 @@ function extractModePreset(
 ): ModePreset {
   const backend = getDrawBackend(backendId);
   const ratioSizes = {} as Record<DrawRatio, [number, number]>;
-  let defaultBuiltGraph: Graph | null = null;
 
   for (const ratio of RATIOS) {
     const [w, h] = backend.ratioSizes[ratio];
@@ -111,7 +124,7 @@ function extractModePreset(
       mode: mode === "fast" ? "fast" : "single",
       fast: mode === "fast",
       hd: mode === "hd",
-      prompt: PROBE_TOKEN,
+      prompt: "1girl, solo",
       width: w,
       height: h,
       seed: 42,
@@ -123,13 +136,6 @@ function extractModePreset(
     const lw = Number(latentEntry[1].inputs.width);
     const lh = Number(latentEntry[1].inputs.height);
     ratioSizes[ratio] = [lw, lh];
-    if (ratio === DEFAULT_RATIO) {
-      defaultBuiltGraph = built.graph;
-    }
-  }
-
-  if (!defaultBuiltGraph) {
-    throw new Error(`${backendId}/${mode} 未生成默认比例图`);
   }
 
   const unetNode = findNodes(rawGraph, ["UNETLoader"])[0]?.[1];
@@ -172,17 +178,17 @@ function extractModePreset(
   const steps = Number(stage1Node.inputs.steps);
   const cfg = Number(stage1Node.inputs.cfg);
 
-  // 从 Stage 1 节点追溯 negative 与 positive
+  // 从原始 JSON 的 Stage 1 节点追溯 negative 与 positive 模板
   const negId = refNodeId(stage1Node.inputs.negative);
   const negNode = negId ? rawGraph[negId] : undefined;
   const negative = negNode?.class_type === "CLIPTextEncode" ? String(negNode.inputs.text ?? "") : "";
 
-  const builtStage1 = defaultBuiltGraph[stage1Id];
-  const posId = builtStage1 ? refNodeId(builtStage1.inputs.positive) : refNodeId(stage1Node.inputs.positive);
-  const builtPosNode = posId ? defaultBuiltGraph[posId] : undefined;
-  const positiveHint = builtPosNode?.class_type === "CLIPTextEncode"
-    ? extractPositiveHint(String(builtPosNode.inputs.text ?? ""))
+  const posId = refNodeId(stage1Node.inputs.positive);
+  const rawPosNode = posId ? rawGraph[posId] : undefined;
+  const rawPosText = rawPosNode?.class_type === "CLIPTextEncode" && typeof rawPosNode.inputs.text === "string"
+    ? rawPosNode.inputs.text
     : "";
+  const { prefix: positivePrefix, suffix: positiveSuffix, hint: positiveHint } = extractPositiveQualityParts(rawPosText);
 
   // Stage 2a 精修：查找以 VAEEncode 输出为 latent_image 的第一个 KSampler
   const vaeEncodeIds = new Set(findNodes(rawGraph, ["VAEEncode"]).map(([id]) => id));
@@ -245,8 +251,11 @@ function extractModePreset(
   if (allClasses.has("Krea2AnimeCapgen")) {
     notes.push("不含 Krea2AnimeCapgen 提示词扩展节点");
   }
-  if (allClasses.has("ApplyFBCacheOnModel") || allClasses.has("FirstBlockCache")) {
+  if (allClasses.has("ApplyFBCacheOnModel") || allClasses.has("FirstBlockCache") || allClasses.has("AnimaFirstBlockCache")) {
     notes.push("不含 FBCache 加速节点");
+  }
+  if (allClasses.has("HaDeSAnimaAttentionGuidance")) {
+    notes.push("不含 HaDeS 注意力引导节点");
   }
   if (allClasses.has("CFGZeroStar")) {
     notes.push("不含 CFGZeroStar 节点");
@@ -273,6 +282,8 @@ function extractModePreset(
     shift,
     sage_attention: sageAttention,
     negative,
+    positive_prefix: positivePrefix,
+    positive_suffix: positiveSuffix,
     positive_hint: positiveHint,
     upscaler,
     upscale_factor: upscaleFactor,
