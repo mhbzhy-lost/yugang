@@ -288,3 +288,54 @@ test("向量覆盖率拒绝维度不匹配、非有限数或非法 version 的�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("buildMemoryReport 排除私聊（qq:private:*）与 worker:* 会话，不计入 observed 也不计入 replay", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-mem-report-priv-"));
+  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  try {
+    const { dbPath, vectorsPath, messages } = await seedTestDb(dir, nowMs);
+    const prompts = loadPrompts(PROMPTS);
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    let privConvId: number;
+    const open = await openFish({
+      storage: await openNodeSqliteStorage(dbPath),
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
+      promptRoot: PROMPTS,
+      mediaRoot: join(dir, "media"),
+      workspaceRoot: join(dir, "work"),
+      emit: () => {},
+      react: () => {},
+    });
+    try {
+      const privConv = await open.group("qq:private:2928390812");
+      privConvId = privConv.id;
+    } finally {
+      await open.close();
+    }
+    const db = new DatabaseSync(dbPath);
+    try {
+      const maxRow = db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM entries").get() as { m: number };
+      const nextId = maxRow.m + 1;
+      const data: MemoryInbound = { chatKey: "qq:private:2928390812", userId: "2928390812", nickname: "主人", text: "今晚吃火锅吗" };
+      const record = {
+        kind: MEMORY_INBOUND_KIND,
+        model: [{ role: "user", content: "> 消息起始\n[m:9] 主人: 今晚吃火锅吗\n> 消息结束", timestamp: nowMs - 10_000 }],
+        data,
+      };
+      db.prepare("INSERT INTO entries (id, conversation_id, head, commit_seq, record) VALUES (?, ?, NULL, ?, ?)")
+        .run(nextId, privConvId!, nextId, JSON.stringify(record));
+    } finally {
+      db.close();
+    }
+
+    const report = await buildMemoryReport({ fishDbPath: dbPath, vectorsPath, messages, days: 3, now: nowMs });
+    assert.equal(report.observed.totalRounds, 4, "私聊会话不得计入 observed.totalRounds");
+    assert.equal(report.observed.answerRounds, 3, "私聊会话不得计入 observed.answerRounds");
+    assert.equal(report.replay.totalRounds, 3, "私聊会话不得计入 replay.totalRounds");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

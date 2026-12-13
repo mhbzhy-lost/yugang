@@ -8,7 +8,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { formatSubjectId, platformOfChatKey } from "../channel/address.ts";
+import { formatSubjectId, isPrivateChatKey, platformOfChatKey } from "../channel/address.ts";
 import { localDay } from "../records/usage.ts";
 import type { ChatsState } from "../store.ts";
 import { DEFAULT_MEMORY_COOLDOWN_TURNS, MemoryRecallCooldown } from "./cooldown.ts";
@@ -308,7 +308,25 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
   const lineCounts = new Map<string, number>();
   const prevLinesByConv = new Map<number, Set<string>>();
 
+  // 预先解析 ChatsDoc：排除 worker:* 与私聊（qq:private:* / wechat:private:* 等），
+  // 两者不参与长期记忆，既不计入 observed 命中率也不参与 replay 回放。
+  const excludedConvIds = new Set<number>();
+  const convMeta = new Map<number, { memoryKey: string; chatKey: string }>();
+  for (const [mappingKey, convId] of Object.entries(chatsDoc?.chats ?? {})) {
+    if (typeof convId !== "number") continue;
+    const chatKey = baseChatKeyOf(mappingKey);
+    if (mappingKey.startsWith("worker:") || isPrivateChatKey(chatKey)) {
+      excludedConvIds.add(convId);
+      continue;
+    }
+    convMeta.set(convId, {
+      memoryKey: memoryKeyOf(mappingKey),
+      chatKey,
+    });
+  }
+
   for (const entry of entries) {
+    if (excludedConvIds.has(entry.conversationId)) continue;
     const isAmbient = entry.kind === MEMORY_ENGAGE_KIND;
     if (isAmbient) ambientRounds += 1;
     else answerRounds += 1;
@@ -393,16 +411,7 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
     if (vecFile.validItems.has(key)) cardCovered += 1;
   }
 
-  // 3. 离线单锚点规则 + 冷却近似回放（零网络请求）
-  const convMeta = new Map<number, { memoryKey: string; chatKey: string }>();
-  for (const [mappingKey, convId] of Object.entries(chatsDoc?.chats ?? {})) {
-    if (mappingKey.startsWith("worker:") || typeof convId !== "number") continue;
-    convMeta.set(convId, {
-      memoryKey: memoryKeyOf(mappingKey),
-      chatKey: baseChatKeyOf(mappingKey),
-    });
-  }
-
+  // 3. 离线单锚点规则 + 冷却近似回放（零网络请求，复用上方已排除 worker/私聊的 convMeta）
   const cooldownByConv = new Map<number, MemoryRecallCooldown>();
   let replayRounds = 0;
   let withoutRounds = 0;

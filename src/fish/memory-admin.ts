@@ -14,6 +14,7 @@ import {
   findPendingSelection,
   formatAgeShort,
   hasFact,
+  isPatchEmpty,
   MemoryApprovalAbort,
   pendingItemHasReplacement,
   pendingItems,
@@ -51,7 +52,9 @@ export function installMemoryAdmin(state: FishBase & { harness: Harness }): Memo
     const views: { persona: string; entries: PendingMemoryEntry[] }[] = [];
     for (const persona of personaKeys) {
       const snapshot = await harness.snapshot(MemoryPendingDoc, persona, ctx);
-      const entries = [...(snapshot?.entries ?? [])].sort((a, b) => a.at - b.at);
+      const entries = [...(snapshot?.entries ?? [])]
+        .filter((entry) => !isPatchEmpty(effectivePendingPatch(entry)))
+        .sort((a, b) => a.at - b.at);
       if (entries.length > 0) views.push({ persona, entries });
     }
     return views;

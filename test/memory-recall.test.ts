@@ -17,8 +17,6 @@ import type { EmbeddingClient } from "../src/slang/embed.ts";
 
 const MESSAGES: Record<string, string> = {
   memory_recall_header: "[记忆参考] 以下仅供参考",
-  memory_people_header: "【关于在场的人】",
-  memory_mentioned_people_header: "【提到的其他人】",
   memory_lore_header: "【群里的说法】",
   memory_cards_header: "【你还记得】",
 };

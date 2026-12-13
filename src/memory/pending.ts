@@ -181,7 +181,10 @@ export function aggregatePendingItems(items: PendingMemoryItem[]): MemoryPatch {
 }
 
 export function pendingItems(entry: PendingMemoryEntry): PendingMemoryItem[] {
-  return entry.items ?? splitPendingPatch(entry.id, effectivePendingPatch(entry));
+  if (entry.items !== undefined) {
+    return entry.items.filter((item) => !isPatchEmpty(clonePatch(item.patch)));
+  }
+  return splitPendingPatch(entry.id, effectivePendingPatch(entry));
 }
 
 /** 绑定替代事实的 supersede 与独立纯失效在审批详情中使用不同文案。 */
@@ -360,6 +363,7 @@ export function approvePending(
   if (missingExpireTargets(target, patch).length > 0) return { status: "expire_mismatch" };
   if (missingSupersedeTargets(target, patch).length > 0) return { status: "supersede_mismatch" };
   const appliedPatch = options?.approvedPatch ?? patch;
+  if (isPatchEmpty(appliedPatch)) return { status: "missing" };
   const next = applyPatch(target, appliedPatch, at, entry.originChatKey || undefined);
   target.people = next.people;
   target.lore = next.lore;

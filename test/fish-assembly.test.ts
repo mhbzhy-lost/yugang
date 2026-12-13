@@ -447,6 +447,7 @@ test("section(memory) 在映射尚未预热时回退查 ChatsDoc，worker 与未
       const snap = await tx.doc(MemorySnapshotDoc, chat.id);
       snap.text = "登记会话的评价";
       snap.refreshedAt = 1;
+      snap.schema = 2;
     }, ctx);
     const section = open.settings.extensions[0]!.sections.find((s) => s.key === "memory")!;
     const render = (id: unknown) => section.render({ conversationId: id, read: { snapshot: (doc: never, key: never) => open.harness.snapshot(doc, key, ctx) } } as never, ctx as never);
@@ -663,10 +664,8 @@ test("私聊会话创建与复用不写 MemorySnapshotDoc，且 section(memory) 
     assert.equal(snap, undefined, "私聊会话创建不得写入 MemorySnapshotDoc");
 
     const hint = await open.recallMemoryHint(conv.id, {
-      present: ["qq:2928390812"],
-      mentioned: [],
+      speakers: [{ subject: "qq:2928390812", name: "主人" }],
       text: "暗号 私聊词",
-      now: Date.now(),
     });
     assert.equal(hint, undefined, "私聊 recallMemoryHint 必须返回 undefined");
 
@@ -723,10 +722,8 @@ test("旧库残留私聊 MemorySnapshotDoc 重启预热后 section(memory) 与 r
       const conv = await open.group(PRIVATE);
       assert.equal(conv.id, convId!);
       const hint = await open.recallMemoryHint(conv.id, {
-        present: ["qq:2928390812"],
-        mentioned: [],
+        speakers: [{ subject: "qq:2928390812", name: "主人" }],
         text: "测试",
-        now: Date.now(),
       });
       assert.equal(hint, undefined);
 
@@ -761,17 +758,55 @@ test("私聊会话触发 compact 换页：handoff 正常成功，但不抽取记
     const conv = await open.group(PRIVATE);
     await chatRound(open, faux, conv, "我平时特别喜欢喝冰美式");
     // 只提供 1 次响应给 handoff；如果误触发记忆抽取，第二次调用会耗尽响应或写入 pending
+    const beforeCalls = faux.state.callCount;
     faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[{"quote":"在的","status":"open"}],"mood":"私聊"}')]);
     const done = await open.compact(conv, true);
     assert.equal(done.compacted, true, JSON.stringify(done));
     assert.equal(done.fallback, undefined, "私聊 handoff 应正常完成");
+    assert.equal(faux.state.callCount - beforeCalls, 1, "私聊换页只能调用 1 次 handoff，不得触发记忆抽取");
 
     const pending = await open.harness.snapshot(MemoryPendingDoc, PERSONA, ctx);
-    assert.equal(pending?.items?.length ?? 0, 0, "私聊换页不得写入 MemoryPendingDoc");
+    assert.equal(pending?.entries.length ?? 0, 0, "私聊换页不得写入 MemoryPendingDoc");
     const priv = await open.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(PERSONA, PRIVATE), ctx);
     assert.equal(priv, undefined, "私聊换页不得写入 MemoryPrivateDoc");
     const snap = await snapshotOf(open, conv.id);
     assert.equal(snap, undefined, "私聊换页不得写入 MemorySnapshotDoc");
+  } finally {
+    await open.close();
+  }
+});
+
+test("section(memory) 阻断 worker:* 即使库里残留快照，且拒绝未迁移的旧 schema 群快照", async () => {
+  const { fish } = await boot({});
+  const open = await fish;
+  try {
+    // 1. worker:* 会话即使库里存在 schema=2 快照，section(memory) 也必须返回 undefined
+    const workerConv = await open.group("worker:bg-job");
+    await open.harness.commit(async (tx) => {
+      const snap = await tx.doc(MemorySnapshotDoc, workerConv.id);
+      snap.text = "不应泄露给 worker 的记忆";
+      snap.refreshedAt = 1000;
+      snap.schema = 2;
+    }, ctx);
+    assert.equal(await renderMemorySection(open, workerConv.id), undefined, "worker:* 会话即使有快照也不得注入");
+
+    // 2. 群会话存在旧版无 schema 或 schema=1 的快照（如旧 /评 评价），未经迁移前 section(memory) 返回 undefined
+    const groupConv = await open.group(GROUP);
+    await open.harness.commit(async (tx) => {
+      const snap = await tx.doc(MemorySnapshotDoc, groupConv.id);
+      snap.text = "旧版 /评 评价残留文本";
+      snap.refreshedAt = 1000;
+      snap.schema = undefined;
+    }, ctx);
+    assert.equal(await renderMemorySection(open, groupConv.id), undefined, "无 schema 的旧版群快照不得泄漏");
+
+    await open.harness.commit(async (tx) => {
+      const snap = await tx.doc(MemorySnapshotDoc, groupConv.id);
+      snap.text = "旧版 schema=1 评价残留文本";
+      snap.refreshedAt = 1000;
+      snap.schema = 1;
+    }, ctx);
+    assert.equal(await renderMemorySection(open, groupConv.id), undefined, "schema=1 的旧版群快照不得泄漏");
   } finally {
     await open.close();
   }

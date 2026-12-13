@@ -168,11 +168,10 @@ function renderStablePersonLine(person: MemoryPerson): string | undefined {
     .slice(0, MEMORY_CAPS.stableFactsPerPerson);
 
   const segments: string[] = [];
-  const factText = activeFacts
-    .map((fact) => formatFactWithAnchor(fact.text, fact.at))
-    .filter((line): line is string => line !== undefined)
-    .join("；");
-  if (factText) segments.push(factText);
+  for (const fact of activeFacts) {
+    const line = formatFactWithAnchor(fact.text, fact.at);
+    if (line !== undefined) segments.push(line);
+  }
   if (person.style) {
     const safeStyle = sectionSafe(person.style);
     if (safeStyle) segments.push(`风格：${safeStyle}`);
@@ -187,16 +186,22 @@ function renderStablePersonLine(person: MemoryPerson): string | undefined {
   const total = () => prefix.length + segments.join("；").length;
   while (total() > MEMORY_CAPS.stableCharsPerPerson && segments.length > 1) segments.pop();
   if (total() > MEMORY_CAPS.stableCharsPerPerson) {
-    const budget = Math.max(1, MEMORY_CAPS.stableCharsPerPerson - prefix.length);
-    const chars = [...segments[0]!];
-    let len = 0;
-    let count = 0;
-    for (const ch of chars) {
-      if (count > 0 && len + ch.length > budget) break;
-      len += ch.length;
-      count += 1;
+    const sliceCodePoints = (text: string, maxLen: number): string => {
+      const chars = [...text];
+      let len = 0;
+      let count = 0;
+      for (const ch of chars) {
+        if (count > 0 && len + ch.length > maxLen) break;
+        len += ch.length;
+        count += 1;
+      }
+      return chars.slice(0, Math.max(1, count)).join("");
+    };
+    const remaining = MEMORY_CAPS.stableCharsPerPerson - prefix.length;
+    if (remaining <= 0) {
+      return sliceCodePoints(`${prefix}${segments[0]!}`, MEMORY_CAPS.stableCharsPerPerson);
     }
-    segments[0] = chars.slice(0, Math.max(1, count)).join("");
+    segments[0] = sliceCodePoints(segments[0]!, remaining);
   }
   return `${prefix}${segments.join("；")}`;
 }

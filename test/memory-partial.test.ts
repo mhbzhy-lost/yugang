@@ -726,3 +726,72 @@ test("extractMemories 调用 streamSimple 传入超时 signal 且不覆写 timeo
   assert.ok(capturedOpts?.signal instanceof AbortSignal, "extractMemories 应传入超时 AbortSignal");
   assert.equal(capturedOpts?.timeoutMs, undefined, "extractMemories 不应覆写 timeoutMs");
 });
+
+test("旧库残留 /评 feedback 待审（T7 与 T6）被过滤为空且 approvePending 返回 missing 不写库", () => {
+  const legacyT7 = {
+    id: "p-old-t7",
+    patch: { feedback: [{ text: "以前的主人评价", kind: "praise", at: 1 }] } as unknown as MemoryPatch,
+    items: [
+      {
+        id: "p-old-t7#01",
+        order: 0,
+        patch: { feedback: [{ text: "以前的主人评价", kind: "praise", at: 1 }] } as unknown as MemoryPatch,
+      },
+    ],
+    originChatKey: "qq:group:1",
+    at: 100,
+  };
+  const legacyT6 = {
+    id: "p-old-t6",
+    patch: {} as MemoryPatch,
+    originChatKey: "qq:group:1",
+    at: 200,
+  };
+  assert.deepEqual(pendingItems(legacyT7), [], "T7 纯旧 feedback 子项应被过滤为空");
+  assert.deepEqual(pendingItems(legacyT6), [], "T6 空 patch 子项应为空");
+
+  const pending = { version: 1 as const, entries: [legacyT7, legacyT6] };
+  const target = emptyMemory();
+  assert.equal(approvePending(pending, "p-old-t7", target, 300).status, "missing");
+  assert.equal(approvePending(pending, "p-old-t7#01", target, 300).status, "missing");
+  assert.equal(approvePending(pending, "p-old-t6", target, 300).status, "missing");
+  assert.deepEqual(target, emptyMemory(), "空残留待审不得改写目标 MemoryState");
+});
+
+test("renderStableMemorySection 单人超 300 字时优先整条弹出最旧事实、保留完整锚点，且单条超长 emoji 按码点安全截断", () => {
+  const state = emptyMemory();
+  state.people["qq:10001"] = {
+    subject: "qq:10001",
+    names: ["超长测试群友名"],
+    facts: [
+      { id: "f1", subject: "qq:10001", text: "最新第一条非常详细的群友画像事实描述内容用于测试预算控制一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", at: Date.UTC(2026, 11, 5), source: "stated", hits: 1 },
+      { id: "f2", subject: "qq:10001", text: "第二条非常详细的群友画像事实描述内容用于测试预算控制一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", at: Date.UTC(2026, 11, 4), source: "stated", hits: 1 },
+      { id: "f3", subject: "qq:10001", text: "第三条非常详细的群友画像事实描述内容用于测试预算控制一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", at: Date.UTC(2026, 11, 3), source: "stated", hits: 1 },
+      { id: "f4", subject: "qq:10001", text: "第四条非常详细的群友画像事实描述内容用于测试预算控制一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", at: Date.UTC(2026, 11, 2), source: "stated", hits: 1 },
+      { id: "f5", subject: "qq:10001", text: "最旧第五条应该被整条丢弃的事实内容", at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 },
+    ],
+    style: "幽默",
+    catchphrases: ["哈哈"],
+    updatedAt: 500,
+  };
+  const rendered = renderStableMemorySection(state, { memory_section_header: "群友画像" })!;
+  const personLine = rendered.split("\n")[1]!;
+  assert.ok(personLine.length <= MEMORY_CAPS.stableCharsPerPerson, `单人行长度 ${personLine.length} 超过 300`);
+  assert.ok(personLine.includes("最新第一条"), "应保留最新事实");
+  assert.ok(!personLine.includes("最旧第五条"), "应优先整条弹出最旧事实");
+  assert.ok(personLine.endsWith("（2026-12）"), `应保留完整月份锚点，不应半截括号：${personLine}`);
+  assert.equal((personLine.match(/（/g) ?? []).length, (personLine.match(/）/g) ?? []).length, "不得出现未闭合括号");
+
+  // 单条超 300 字 emoji 仍安全按码点截断，不产生孤立代理项
+  const emojiState = emptyMemory();
+  emojiState.people["qq:10002"] = {
+    subject: "qq:10002",
+    names: ["表情"],
+    facts: [{ id: "fe", subject: "qq:10002", text: "😀".repeat(200), at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 }],
+    catchphrases: [],
+    updatedAt: 100,
+  };
+  const emojiLine = renderStableMemorySection(emojiState, { memory_section_header: "群友画像" })!.split("\n")[1]!;
+  assert.ok(emojiLine.length <= MEMORY_CAPS.stableCharsPerPerson);
+  assert.equal(emojiLine.isWellFormed(), true, "emoji 截断不得产生孤立代理项");
+});
