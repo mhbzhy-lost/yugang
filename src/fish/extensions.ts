@@ -7,8 +7,8 @@ import { createRegistry, defineExtension, type Extension, type ToolRegistration 
 import type { ToolManifest } from "../tools/types.ts";
 import { hasAnyMasterConfigured } from "../tools/fs-shared.ts";
 import type { FishBase } from "./base.ts";
+import { isUncensoredModel } from "../fish-config.ts";
 import { makeFishExtension } from "./extension.ts";
-import { providerKindOfModel, type ProviderKind } from "./scene-text.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
 
 export interface ExtensionParts {
@@ -36,10 +36,10 @@ export function installExtensions(
   const chatKeyOfConversation = (conversationId: string): string | undefined =>
     state.chatKeyByConversation.get(conversationId);
   const engagementOf = (chatKey: string) => options.engagementOf?.(chatKey) ?? "legacy";
-  // chatKey → provider 通道类型：provider 含 "local" 视为本地推理，其余一律 cloud
-  const providerKindOf = (chatKey: string): ProviderKind => {
-    const resolved = options.modelForChat?.(chatKey);
-    return providerKindOfModel(resolved?.model?.provider ?? options.model?.provider);
+  // chatKey → 当前会话生效的主模型是否命中 uncensoredModels（每次生成实时热读）
+  const isUncensoredModelOf = (chatKey: string): boolean => {
+    const model = options.modelForChat?.(chatKey)?.model ?? options.model;
+    return isUncensoredModel(options.uncensoredModels?.() ?? [], model?.provider, model?.modelId);
   };
   const hasMaster = hasAnyMasterConfigured({ master: options.master, masters: options.masters });
 
@@ -51,7 +51,7 @@ export function installExtensions(
     memoryKeyOf: memoryKeyOfConversation,
     chatKeyOf: chatKeyOfConversation,
     engagementOf,
-    providerKindOf,
+    isUncensoredModelOf,
   });
   const personaExtensions = new Map<string, Extension>();
   const openers: Record<string, string> = {};
@@ -64,7 +64,7 @@ export function installExtensions(
       memoryKeyOf: memoryKeyOfConversation,
       chatKeyOf: chatKeyOfConversation,
       engagementOf,
-      providerKindOf,
+      isUncensoredModelOf,
     }));
     if (book.opener) openers[name] = book.opener;
   }

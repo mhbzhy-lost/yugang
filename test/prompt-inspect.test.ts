@@ -37,7 +37,7 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
     chatKey,
     kind: "group",
     engageMode: "free",
-    providerKind: "cloud",
+    uncensored: false,
     stage: "fresh",
     round: "custom",
     customUserText: "你好",
@@ -99,7 +99,7 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
   const fresh = await inspectInitialSessionPrompt({
     kind: "group",
     engageMode: "free",
-    providerKind: "cloud",
+    uncensored: false,
     stage: "fresh",
   });
   assert.equal(fresh.collapsed.leadingContent.chars, 0, "fresh 群聊不应有前导非 section content");
@@ -113,7 +113,7 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
   const compacted = await inspectInitialSessionPrompt({
     kind: "group",
     engageMode: "free",
-    providerKind: "cloud",
+    uncensored: false,
     stage: "compacted",
   });
   assert.equal(compacted.collapsed.leadingContent.chars, 0);
@@ -124,11 +124,11 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
   assert.equal(compacted.diagnostics.filter((d) => d.severity === "P1").length, 0);
 });
 
-test("路由差异：free vs legacy、cloud vs local、私聊 ops/记忆隔离、memory 排在 watched 之前", async () => {
-  const [freeCloud, legacyCloud, freeLocal, priv, privNoMaster, withMemAndWatch] = await Promise.all([
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", providerKind: "cloud" }),
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", providerKind: "cloud" }),
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", providerKind: "local" }),
+test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduct/记忆隔离、memory 排在 watched 之前", async () => {
+  const [freeStd, legacyStd, freeUnc, priv, privNoMaster, withMemAndWatch] = await Promise.all([
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: false }),
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", uncensored: false }),
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: true }),
     inspectInitialSessionPrompt({ kind: "private", memoryPublic: defaultMemoryFixture() }),
     inspectInitialSessionPrompt({ kind: "private", master: null }),
     inspectInitialSessionPrompt({
@@ -139,10 +139,14 @@ test("路由差异：free vs legacy、cloud vs local、私聊 ops/记忆隔离�
     }),
   ]);
 
-  const sceneOf = (r: typeof freeCloud) => r.collapsed.sections.find((s) => s.key === "scene")?.text ?? "";
-  assert.ok(sceneOf(freeCloud).includes("自由活动群"), "free 群聊 scene 应包含自由活动群段");
-  assert.equal(sceneOf(legacyCloud).includes("自由活动群"), false, "legacy 群聊 scene 应裁掉自由活动群段");
-  assert.ok(sceneOf(freeLocal).length > sceneOf(freeCloud).length, "local 群聊应拼入 group-nscw.md");
+  const sceneOf = (r: typeof freeStd) => r.collapsed.sections.find((s) => s.key === "scene")?.text ?? "";
+  const conductOf = (r: typeof freeStd) => r.collapsed.sections.find((s) => s.key === "conduct")?.text ?? "";
+  assert.ok(sceneOf(freeStd).includes("自由活动群"), "free 群聊 scene 应包含自由活动群段");
+  assert.equal(sceneOf(legacyStd).includes("自由活动群"), false, "legacy 群聊 scene 应裁掉自由活动群段");
+  assert.ok(conductOf(freeStd).includes("群聊道德边界"), "standard 群聊应注入标准 conduct section");
+  assert.ok(conductOf(freeUnc).includes("开放模式"), "uncensored 群聊应注入开放 conduct section");
+  assert.ok(freeStd.collapsed.ratios.conduct.chars > 0, "ratios.conduct 应统计 conduct 字符数");
+  assert.equal(priv.collapsed.sections.some((s) => s.key === "conduct"), false, "私聊不应注入 conduct section");
 
   assert.equal(priv.collapsed.leadingContent.chars, 0, "私聊不应有 GroupProfile");
   assert.equal(priv.rawMessages[0]?.entryKind, "pi.system", "私聊 leadWithSystem 重排后首条应标注为 pi.system");

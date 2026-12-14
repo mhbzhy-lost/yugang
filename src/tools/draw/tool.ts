@@ -110,7 +110,6 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       const convId = String(api.conversationId);
       const drawerModel = deps.drawerModelOf?.(convId) ?? deps.drawerModel;
       const drawerFallbacks = deps.drawerFallbacksOf ? deps.drawerFallbacksOf(convId) : deps.drawerFallbacks;
-      const providerKind = deps.providerKindOf?.(convId) ?? "cloud";
       let plan: CloudDrawPlanResult;
       let refBuffer: { png: Buffer } | undefined;
       try {
@@ -129,8 +128,8 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
             prompts: deps.prompts,
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
+            ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
-            ...(providerKind === "local" ? { providerKind } : {}),
             store: drawSessions,
             signal: context.abortSignal,
           } as PlanCloudDrawInput);
@@ -147,8 +146,8 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
             prompts: deps.prompts,
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
+            ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
-            ...(providerKind === "local" ? { providerKind } : {}),
             store: drawSessions,
             signal: context.abortSignal,
           });

@@ -177,8 +177,6 @@ export interface ToolPackageDeps {
   modelsPath?: string;
   /** conversationId → 原始 chatKey（不带人格后缀）；config 工具用它判定「会话为主人私聊」，缺省时 fail closed。 */
   chatKeyOf?: (conversationId: string) => string | undefined;
-  /** conversationId → 会话模型通道类型（local / cloud）；draw 用于本地模型群自动分流纯本地后端。 */
-  providerKindOf?: (conversationId: string) => import("../fish/scene-text.ts").ProviderKind;
   /** 会话 → 群成员名单；watch 用它校验被关注人真的在群里。 */
   groupMembersOf?: (conversationId: string) => Promise<{ nickname: string; userId: string }[]>;
   /** watch 名单变更回调。 */
@@ -263,8 +261,10 @@ export interface ToolPackageDeps {
   gifAutoCollect?: () => boolean;
   /** 本地画图总开关（fish.config.json 的 drawEnabled，热加载，资源闸）：false 时 draw 入口即拒、提交前再复核；缺省视为开。 */
   drawEnabled?: () => boolean;
-  /** 本地画图后端标识（fish.config.json 的 drawBackend，热加载）；缺省为 DEFAULT_DRAW_BACKEND。 */
+  /** 本地画图后端标识（fish.config.json 的 drawBackend，热加载，仅 /draw 与 /draw-direct）；缺省为 DEFAULT_DRAW_BACKEND。 */
   drawBackend?: () => string;
+  /** 主鱼 draw 工具使用的 ComfyUI workflow 管线（fish.config.json 的 drawMainBackend，热加载）；缺省为 anima3.8b-wan。 */
+  drawMainBackend?: () => string;
   /** 测试注入用：覆盖内置 draw 后端注册表。 */
   drawBackends?: ReadonlyMap<string, import("./draw/backends/types.ts").DrawBackend>;
   /** 测试注入用：替代共享执行引擎 execGraph。 */

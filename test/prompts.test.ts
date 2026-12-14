@@ -590,7 +590,8 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.match(group, /主人的话.*同一套标准/);
   assert.doesNotMatch(group, /^攻防：/m, "攻防是人格自己的分寸，应住在各人格的群聊补丁里");
   assert.match(prompts.personaScenes.group ?? "", /收场即封账/, "默认人格的攻防应在 persona.group.md");
-  assert.match(group, /群聊道德边界/);
+  assert.doesNotMatch(group, /群聊道德边界/);
+  assert.match(prompts.scenes.groupConductStandard, /群聊道德边界/);
   const freeGroup = sceneTextOf(group, undefined, "free");
   const legacyGroup = sceneTextOf(group, undefined, "legacy");
   assert.match(freeGroup, /^自由活动群：/m);
@@ -605,13 +606,16 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.match(privateScene, /括号（如（……））内描写动作/);
   assert.match(privateScene, /say_voice 发语音，则只写说出口的台词/);
   assert.doesNotMatch(privateScene, /自由活动群/);
-  // 通用场景（group / private / group-nscw）人格无关，不得转指「人格书」或硬编码具体人格名
-  const groupNscw = prompts.scenes.groupNscw;
-  assert.ok(groupNscw.trim().length > 0, "scenes/group-nscw.md 不得为空");
+  // 通用场景与群聊道德标准（group / private / group-conduct-standard / group-conduct-uncensored）人格无关，不得转指「人格书」或硬编码具体人格名
+  const conductStandard = prompts.scenes.groupConductStandard;
+  const conductUncensored = prompts.scenes.groupConductUncensored;
+  assert.ok(conductStandard.trim().length > 0, "scenes/group-conduct-standard.md 不得为空");
+  assert.ok(conductUncensored.trim().length > 0, "scenes/group-conduct-uncensored.md 不得为空");
   for (const [label, text] of [
     ["scenes/group", group],
     ["scenes/private", privateScene],
-    ["scenes/group-nscw", groupNscw],
+    ["scenes/group-conduct-standard", conductStandard],
+    ["scenes/group-conduct-uncensored", conductUncensored],
   ] as const) {
     assert.doesNotMatch(text, /人格书/, `${label} 不得转指「人格书」`);
     assert.doesNotMatch(text, /凯尔希|爱莉希雅|鲸鱼娘/, `${label} 不得硬编码具体人格名`);
@@ -625,7 +629,8 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
     ["persona", prompts.persona],
     ["scenes/group", prompts.scenes.group],
     ["scenes/private", prompts.scenes.private],
-    ["scenes/group-nscw", prompts.scenes.groupNscw],
+    ["scenes/group-conduct-standard", prompts.scenes.groupConductStandard],
+    ["scenes/group-conduct-uncensored", prompts.scenes.groupConductUncensored],
     ...Object.entries(prompts.personaScenes).map(([k, v]): [string, string] => [`persona.${k}`, v!]),
     ...Object.entries(prompts.personas).flatMap(([name, book]): [string, string][] => [
       [`personas/${name}`, book.body],

@@ -8,7 +8,7 @@ import { defineExtension, section, type Extension, type ToolRegistration } from 
 import type { PersonaBook, PromptSet } from "../prompt/index.ts";
 import type { ToolManifest } from "../tools/types.ts";
 import type { EngagementMode } from "../fish-config.ts";
-import { sceneKindOf, sceneTextOf, type ProviderKind } from "./scene-text.ts";
+import { sceneKindOf, sceneTextOf } from "./scene-text.ts";
 import { MASTER_ONLY_TOOL_NAMES, renderToolCatalog } from "../tools/catalog.ts";
 import { baseChatKeyOf } from "../memory/scope.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
@@ -47,8 +47,8 @@ export function makeFishExtension(
     chatKeyOf: (conversationId: string) => string | undefined;
     /** 搭话模式现取（热）：runtime 的「自由活动群」小节仅 free（GROUPS 群）注入（决策 18）。 */
     engagementOf: (chatKey: string) => EngagementMode;
-    /** chatKey → 当前会话生效的模型通道类型；本地推理返回 "local"，线上 API 返回 "cloud"（缺省按 "cloud"）。 */
-    providerKindOf?: (chatKey: string) => ProviderKind;
+    /** chatKey → 当前会话生效的主模型是否命中 uncensoredModels（缺省 false，走默认群聊道德标准）。 */
+    isUncensoredModelOf?: (chatKey: string) => boolean;
   },
 ): Extension {
   const fullToolCatalog = renderToolCatalog(parts.manifests, parts.prompts.messages);
@@ -77,13 +77,19 @@ export function makeFishExtension(
         const chatKey = await resolveChatKey(input, context);
         const kind = sceneKindOf(chatKey);
         if (kind === undefined) return undefined;
-        const providerKind = parts.providerKindOf?.(chatKey ?? "") ?? "cloud";
         return sceneTextOf(
           parts.prompts.scenes[kind],
           book.scenes?.[kind],
           parts.engagementOf(chatKey ?? ""),
-          { groupNscw: parts.prompts.scenes.groupNscw, providerKind, kind },
         );
+      }, { tag: false }),
+      // 群聊道德与尺度标准：仅群聊会话注入（私聊 / worker / root 返回 undefined），两份互斥标准按 uncensoredModels 热切
+      section("conduct", async (input, context) => {
+        const chatKey = await resolveChatKey(input, context);
+        if (sceneKindOf(chatKey) !== "group") return undefined;
+        return parts.isUncensoredModelOf?.(chatKey ?? "")
+          ? parts.prompts.scenes.groupConductUncensored
+          : parts.prompts.scenes.groupConductStandard;
       }, { tag: false }),
       // 工具目录：启动期由 trusted manifest 预渲染，只列已启用工具的 name + 顶部摘要；
       // 群聊目录剔除主人专属工具，私聊 / root 保留全量目录；

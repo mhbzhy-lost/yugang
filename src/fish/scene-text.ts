@@ -12,9 +12,6 @@
  * free（GROUPS 群）保留，legacy（非搭话群）裁掉——留着只会误导。按段首前缀定位、按空行分段裁剪，
  * 不引入新文案；找不到段（prompt 被改坏）时原样返回，不抛错。
  *
- * 本地模型（providerKind === "local"）走群聊时，在通用群聊规则之后、人格补丁之前额外拼入
- * prompt/scenes/group-nscw.md 的大尺度补丁——本地模型审查弱，可以放得更开；线上 API 走现状不变。
- *
  * 单独成模块是为了让自检脚本能 import 它而不拉起 pi-durable / memory 整张依赖图。
  */
 import { parseChatAddress, type ChatKind } from "../channel/address.ts";
@@ -23,13 +20,6 @@ import { parseChatAddress, type ChatKind } from "../channel/address.ts";
 export const FREE_SECTION_PREFIX = "自由活动群";
 
 export type SceneEngagement = "legacy" | "free";
-/** 模型通道类型：local = 本地推理（审查弱），cloud = 线上 API。 */
-export type ProviderKind = "local" | "cloud";
-
-/** 模型 provider 通道判定：provider 含 "local" 视为本地推理，其余一律 cloud。 */
-export function providerKindOfModel(provider: string | undefined): ProviderKind {
-  return provider?.includes("local") ? "local" : "cloud";
-}
 
 /** 会话 → 场合：按 chatKey 的 kind 判定；没有 chatKey 或键非法时没有场合。 */
 export function sceneKindOf(chatKey: string | undefined): ChatKind | undefined {
@@ -54,32 +44,18 @@ function stripSection(base: string, prefix: string): string {
   return text.length > 0 ? text : base;
 }
 
-export interface SceneTextLocalOptions {
-  readonly groupNscw?: string;
-  readonly providerKind?: ProviderKind;
-  readonly kind?: ChatKind;
-}
-
 /**
- * 场合文本：通用规则（群聊按搭话模式裁剪自由活动段）+ [本地模型群聊大尺度补丁] + 人格补丁。
+ * 场合文本：通用规则（群聊按搭话模式裁剪自由活动段）+ 人格补丁。
  *
  * @param scene       通用场合规则（scenes/group.md 或 scenes/private.md）
  * @param overlay     该人格的场合补丁（personas/<名>.group.md 等），接在最后
  * @param engagement  搭话模式
- * @param local       可选的本地模型群聊补丁配置（providerKind === "local" 且 kind === "group" 且 groupNscw 非空时拼入）
  */
 export function sceneTextOf(
   scene: string,
   overlay: string | undefined,
   engagement: SceneEngagement,
-  local?: SceneTextLocalOptions,
 ): string {
   const base = engagement === "free" ? scene : stripSection(scene, FREE_SECTION_PREFIX);
-  // 本地模型 + 群聊：在通用规则后追加 nscw 大尺度段（空串/空白不拼接，避免多余空行）
-  const nscw = local?.groupNscw?.trim();
-  const withNscw =
-    local?.providerKind === "local" && local?.kind === "group" && Boolean(nscw)
-      ? `${base}\n\n${nscw}`
-      : base;
-  return overlay === undefined ? withNscw : `${withNscw}\n\n${overlay}`;
+  return overlay === undefined ? base : `${base}\n\n${overlay}`;
 }

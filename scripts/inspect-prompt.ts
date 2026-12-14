@@ -23,7 +23,6 @@ import {
   type PromptMatrixRow,
 } from "../src/fish/prompt-inspect.ts";
 import type { EngagementMode } from "../src/fish-config.ts";
-import type { ProviderKind } from "../src/fish/scene-text.ts";
 
 const HELP = `用法：npm run prompt:inspect -- [选项]
 
@@ -33,7 +32,7 @@ const HELP = `用法：npm run prompt:inspect -- [选项]
   --kind <group|private|root> 会话类型（默认按 --chat 推断或 group）
   --persona <名>             人格名（默认「默认」）
   --engage <free|legacy>     搭话模式（默认 free）
-  --provider-kind <cloud|local> 模型通道类型（默认 cloud）
+  --uncensored               启用群聊开放尺度标准（命中 uncensoredModels）
   --stage <fresh|compacted>  冷启动或换页后（默认 fresh）
   --round <burst|shard|browse|private|custom> 首轮用户消息形态
   --with-profile             强制注入 GroupProfile（群聊 fresh 默认开启）
@@ -79,12 +78,12 @@ const noProfile = hasFlag("--no-profile");
 const withWatched = hasFlag("--with-watched");
 const withMemory = hasFlag("--with-memory");
 const withMemoryRecall = hasFlag("--with-memory-recall");
+const uncensored = hasFlag("--uncensored");
 
 const rawChat = valueOf("--chat");
 const rawKind = valueOf("--kind") as InspectChatKind | undefined;
 const rawPersona = valueOf("--persona");
 const rawEngage = valueOf("--engage") as EngagementMode | undefined;
-const rawProviderKind = valueOf("--provider-kind") as ProviderKind | undefined;
 const rawStage = valueOf("--stage") as InspectStage | undefined;
 const rawRound = valueOf("--round") as InspectRoundKind | undefined;
 
@@ -94,10 +93,6 @@ if (rawKind && !["group", "private", "root"].includes(rawKind)) {
 }
 if (rawEngage && !["free", "legacy"].includes(rawEngage)) {
   console.error(`无效的 --engage：${rawEngage}（仅支持 free | legacy）`);
-  process.exit(1);
-}
-if (rawProviderKind && !["cloud", "local"].includes(rawProviderKind)) {
-  console.error(`无效的 --provider-kind：${rawProviderKind}（仅支持 cloud | local）`);
   process.exit(1);
 }
 if (rawStage && !["fresh", "compacted"].includes(rawStage)) {
@@ -158,7 +153,7 @@ function formatSingleReport(report: PromptInspectReport): string {
 
   lines.push("=== 同源初始会话 Prompt 观测报告 ===");
   lines.push(
-    `路由：kind=${route.kind} chatKey=${route.chatKey ?? "(root)"} persona=${route.effectivePersona} engage=${route.engageMode} providerKind=${route.providerKind} stage=${route.stage} round=${route.round} master=${route.hasMaster ? "on" : "off"}`,
+    `路由：kind=${route.kind} chatKey=${route.chatKey ?? "(root)"} persona=${route.effectivePersona} engage=${route.engageMode} conduct=${route.uncensored ? "uncensored" : "standard"} stage=${route.stage} round=${route.round} master=${route.hasMaster ? "on" : "off"}`,
   );
   lines.push(
     `汇总：systemPrompt=${collapsed.totalChars} 字（约 ${collapsed.approxTokens} tokens），前导 content=${collapsed.leadingContent.chars} 字（${collapsed.leadingContent.sharePct}%），sections=${collapsed.sections.length} 段`,
@@ -250,7 +245,7 @@ const opts: PromptInspectOptions = {
   ...(rawKind ? { kind: rawKind } : {}),
   ...(rawPersona ? { persona: rawPersona } : {}),
   ...(rawEngage ? { engageMode: rawEngage } : {}),
-  ...(rawProviderKind ? { providerKind: rawProviderKind } : {}),
+  ...(uncensored ? { uncensored: true } : {}),
   ...(rawStage ? { stage: rawStage } : {}),
   ...(rawRound ? { round: rawRound } : {}),
   ...(noMaster ? { master: null } : {}),
