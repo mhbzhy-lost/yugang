@@ -13,7 +13,7 @@ description: 查看、探测或修改自己的运行配置：fish.config.json �
   数组字段（如 `slang.syncSlots`、`news.topics`）与含点号人格名的 `voices` 需整块设置。
   对象 value 直接传对象或 JSON 字符串都可以，例如 field=`video`、value=`{"dailyBudget":300}`，
   或 field=`video.dailyBudget`、value=300。
-- `models_list` / `models_probe` / `models_switch` / `models_clear` / `models_disable`：看、真实探测、切换、清除或按群禁用 models 角色表
+- `models_list` / `models_probe` / `models_switch` / `models_clear` / `models_disable`：看（含全局与按群 `fallbacks` 兜底链）、真实探测、切换、清除或按群禁用 models 角色表
   （7 个可写角色：`main` / `vision` / `vision_fallback` / `drawer` / `browser` / `wan_image` / `image`，加只读 `embedding`），全部改动均需 `restart` 后生效：
   - `models_switch`：切全局角色或带 `group` 切按群覆盖（QQ 群用裸数字群号，其他平台用 `<platform>:<id>`，未覆盖的角色回落全局）。对话角色（`main` / `vision` / `vision_fallback` / `drawer` / `browser`）的 provider 与 model 必须来自 `models_list` 的结果，切换前先用 `models_probe` 探测目标，成功才切换；`wan_image`（百炼 Wan 图生视频通道，供 `wan_gif` 使用）与 `image`（兼容保留的旧图片透传角色）是非对话透传通道，切换时不校验模型名，也不用对话探测。
   - `models_clear`：传 `group` + `role` 清除该群单角色覆盖（回落全局），只传 `group` 清除该群全部覆盖，只传 `role` 清除全局可选角色（不允许清除全局 `main` 与 `embedding`）。

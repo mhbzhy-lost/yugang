@@ -64,10 +64,18 @@ export interface ProviderConfig {
 
 export type ModelRole = "main" | "vision" | "image" | "wan_image" | "vision_fallback" | "embedding" | "drawer" | "browser";
 
+export type FallbackModelRole = "main" | "vision" | "drawer" | "browser";
+
+export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze(["main", "vision", "drawer", "browser"]);
+
 export interface RoleRef {
   provider: string;
   model: string;
 }
+
+export type FallbacksFile = Partial<Record<FallbackModelRole, RoleRef[]>>;
+
+export type GroupFallbacksOverrideFile = Partial<Record<FallbackModelRole, RoleRef[] | null>>;
 
 export interface EmbeddingRoleRef extends RoleRef {
   dimensions?: number; // 64–2048，缺省 512
@@ -76,7 +84,7 @@ export interface EmbeddingRoleRef extends RoleRef {
 /** models.byGroup 里允许出现的角色（文件形状）：会话级角色都可按群覆盖；embedding 全局独占，写进来直接拒启。 */
 export type GroupModelRole = "main" | "vision" | "vision_fallback" | "drawer" | "browser" | "image" | "wan_image";
 
-/** models.byGroup[群键] 的文件形状：全部可选，只写要覆盖的角色；vision_fallback / wan_image 可写 null 显式禁用。 */
+/** models.byGroup[群键] 的文件形状：全部可选，只写要覆盖的角色；vision_fallback / wan_image / fallbacks.* 可写 null 显式禁用。 */
 export interface GroupModelsOverrideFile {
   main?: RoleRef;
   vision?: RoleRef;
@@ -85,11 +93,13 @@ export interface GroupModelsOverrideFile {
   browser?: RoleRef;
   image?: RoleRef;
   wan_image?: RoleRef | null;
+  fallbacks?: GroupFallbacksOverrideFile;
 }
 
 export interface ModelsFile {
   models?: Partial<Record<ModelRole, RoleRef>> & {
     embedding?: EmbeddingRoleRef;
+    fallbacks?: FallbacksFile;
     /** 按群覆盖（群键 → 角色覆盖）；键：QQ 群用裸数字群号，其他平台 `<platform>:<id>`。 */
     byGroup?: Record<string, GroupModelsOverrideFile>;
   };
@@ -122,6 +132,12 @@ const THINKING_ASC: readonly ResolvedThinking[] = ["minimal", "low", "medium", "
 
 function modelEntry(config: FishModelConfig): ProviderModelConfig | undefined {
   return config.models.find((m) => m.id === config.modelId);
+}
+
+/** 判断模型配置是否支持图片输入（四大标准协议且声明 input 含 "image"）。 */
+export function modelSupportsImage(config: FishModelConfig): boolean {
+  if (!isSupportedProviderApi(config.api)) return false;
+  return modelEntry(config)?.input?.includes("image") ?? false;
 }
 
 /**
@@ -196,6 +212,8 @@ export interface FishModelsSelection {
   drawer: FishModelConfig;
   /** 隔离浏览器子代理（models.browser）；省略时与 main 完全相同。 */
   browser: FishModelConfig;
+  /** 角色级有序兜底链（已按顺序去重并剔除与各自当前主角色相同的项）。 */
+  fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]>;
   /**
    * 远程生图角色（兼容保留，2026-11-25 起运行时不再消费）：画图模型与通道已收归 fish.config.json 的 drawRemote 热配置，
    * draw_remote 按 drawRemote.provider 直接读 providers 里的端点与代理。保留解析只为旧 models.json 不拒启、ping 仍可展示。
@@ -217,6 +235,8 @@ export interface GroupModelsOverride {
   visionFallback?: FishModelConfig | null;
   drawer?: FishModelConfig;
   browser?: FishModelConfig;
+  /** undefined = 未覆盖（回落全局）；null 或 [] = 显式禁用该群对应角色的兜底。 */
+  fallbacks?: Partial<Record<FallbackModelRole, readonly FishModelConfig[] | null>>;
   image?: { provider: string; modelId: string; proxy?: string };
   /** undefined = 未覆盖（回落全局）；null = 显式禁用该群 wan_gif。 */
   wanImage?: FishModelsSelection["wanImage"] | null;
@@ -229,6 +249,7 @@ export interface ResolvedGroupModels {
   visionFallback?: FishModelConfig;
   drawer: FishModelConfig;
   browser: FishModelConfig;
+  fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]>;
   image?: FishModelsSelection["image"];
   wanImage?: FishModelsSelection["wanImage"];
 }
@@ -284,7 +305,9 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const roles = file.models;
   if (!roles || typeof roles !== "object") throw new Error("config/models.json 缺少 models（至少要写 models.main）");
   for (const key of Object.keys(roles)) {
-    if (key !== "byGroup" && !ROLES.includes(key as ModelRole)) throw new Error(`models 里不认识的角色：${key}`);
+    if (key !== "byGroup" && key !== "fallbacks" && !ROLES.includes(key as ModelRole)) {
+      throw new Error(`models 里不认识的角色：${key}`);
+    }
   }
 
   const mainRef = roleRef(roles, "main");
@@ -366,14 +389,30 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     };
   }
 
+  const rawGlobalFallbacks = (roles as { fallbacks?: unknown }).fallbacks;
+  const parsedGlobalFallbacks = rawGlobalFallbacks === undefined
+    ? undefined
+    : parseFallbacksBlock(rawGlobalFallbacks, "models.fallbacks", shared, { allowNull: false, rejectEmptyObject: false });
+  if (roles.vision_fallback !== undefined && parsedGlobalFallbacks?.vision !== undefined) {
+    throw new Error("models.vision_fallback 与 models.fallbacks.vision 不能同时配置（请统一使用其中一种写法）");
+  }
+  const fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]> = {
+    main: dedupeFallbackChain(main, parsedGlobalFallbacks?.main ?? []),
+    vision: dedupeFallbackChain(vision, parsedGlobalFallbacks?.vision ?? (visionFallback ? [visionFallback] : [])),
+    drawer: dedupeFallbackChain(drawer, parsedGlobalFallbacks?.drawer ?? []),
+    browser: dedupeFallbackChain(browser, parsedGlobalFallbacks?.browser ?? []),
+  };
+  const resolvedVisionFallback = fallbacks.vision[0];
+
   const byGroup = roles.byGroup === undefined ? undefined : loadByGroup(roles.byGroup, file.providers, credentialsPath, shared);
 
   return {
     main,
     vision,
-    ...(visionFallback ? { visionFallback } : {}),
+    ...(resolvedVisionFallback ? { visionFallback: resolvedVisionFallback } : {}),
     drawer,
     browser,
+    fallbacks,
     ...(image ? { image } : {}),
     ...(wanImage ? { wanImage } : {}),
     ...(embedding ? { embedding } : {}),
@@ -446,6 +485,60 @@ export function assertGroupKey(key: string): void {
   );
 }
 
+function dedupeFallbackChain(primary: FishModelConfig, chain: readonly FishModelConfig[]): readonly FishModelConfig[] {
+  const seen = new Set<string>([`${primary.providerId}\0${primary.modelId}`]);
+  const out: FishModelConfig[] = [];
+  for (const item of chain) {
+    const key = `${item.providerId}\0${item.modelId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+function parseFallbacksBlock<TAllowNull extends boolean>(
+  raw: unknown,
+  where: string,
+  shared: (where: string, ref: RoleRef) => FishModelConfig,
+  opts: { allowNull: TAllowNull; rejectEmptyObject: boolean },
+): Partial<Record<FallbackModelRole, TAllowNull extends true ? readonly FishModelConfig[] | null : readonly FishModelConfig[]>> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`${where} 必须是对象（角色 → 兜底模型数组）`);
+  }
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (opts.rejectEmptyObject && entries.length === 0) {
+    throw new Error(`${where} 不能为空对象（至少配置一个角色或删除 fallbacks）`);
+  }
+  const result: Partial<Record<FallbackModelRole, readonly FishModelConfig[] | null>> = {};
+  for (const [role, value] of entries) {
+    if (!(FALLBACK_ROLES as readonly string[]).includes(role)) {
+      throw new Error(`${where} 不支持角色「${role}」（仅支持 ${FALLBACK_ROLES.join(" / ")}）`);
+    }
+    const typedRole = role as FallbackModelRole;
+    if (value === null) {
+      if (!opts.allowNull) {
+        throw new Error(`${where}.${role} 不能为 null（全局兜底链请写数组，如 []）`);
+      }
+      result[typedRole] = null;
+      continue;
+    }
+    if (!Array.isArray(value)) {
+      throw new Error(`${where}.${role} 必须是模型引用数组`);
+    }
+    const list: FishModelConfig[] = [];
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i] as RoleRef | null | undefined;
+      if (!item || typeof item !== "object" || Array.isArray(item) || typeof item.provider !== "string" || !item.provider || typeof item.model !== "string" || !item.model) {
+        throw new Error(`${where}.${role}[${i}] 必须同时写 provider 和 model`);
+      }
+      list.push(shared(`${where}.${role}[${i}]`, item));
+    }
+    result[typedRole] = list;
+  }
+  return result as Partial<Record<FallbackModelRole, TAllowNull extends true ? readonly FishModelConfig[] | null : readonly FishModelConfig[]>>;
+}
+
 /**
  * 解析 models.byGroup：逐群逐角色严格校验，任何一处不合法直接拒启（与全局角色表同款口径，不做静默剔除）。
  * embedding 是全进程共享的向量索引，不能按群分化，写进来直接报错。
@@ -477,7 +570,9 @@ function loadByGroup(
           `${where} 里的 embedding 是全局独占角色：向量索引（表情包 / 记忆 / 热梗百科）全进程共享同一份，不能按群覆盖，请只写在 models.embedding`,
         );
       }
-      if (!(GROUP_ROLES as readonly string[]).includes(role)) throw new Error(`${where} 里不认识的角色：${role}`);
+      if (role !== "fallbacks" && !(GROUP_ROLES as readonly string[]).includes(role)) {
+        throw new Error(`${where} 里不认识的角色：${role}`);
+      }
     }
 
     const refOf = (role: GroupModelRole): RoleRef => {
@@ -497,6 +592,12 @@ function loadByGroup(
     }
     if (entry.drawer !== undefined) override.drawer = shared(`${where}.drawer`, refOf("drawer"));
     if (entry.browser !== undefined) override.browser = shared(`${where}.browser`, refOf("browser"));
+    if (entry.fallbacks !== undefined) {
+      override.fallbacks = parseFallbacksBlock(entry.fallbacks, `${where}.fallbacks`, shared, { allowNull: true, rejectEmptyObject: true });
+    }
+    if (entry.vision_fallback !== undefined && override.fallbacks?.vision !== undefined) {
+      throw new Error(`${where}.vision_fallback 与 ${where}.fallbacks.vision 不能同时配置（请统一使用其中一种写法）`);
+    }
     if (entry.image !== undefined) override.image = buildImage(providers, `${where}.image`, refOf("image"));
     if (entry.wan_image !== undefined) {
       override.wanImage = entry.wan_image === null ? null : buildWanImage(providers, credentialsPath, `${where}.wan_image`, refOf("wan_image"));
@@ -523,19 +624,52 @@ function optionalRole<T>(value: T | null | undefined, fallback: T | undefined): 
  * chatKey 可带 #人格 后缀（先剥离再查表）。
  */
 export function resolveGroupModels(
-  selection: Pick<FishModelsSelection, "main" | "vision" | "visionFallback" | "drawer" | "browser" | "image" | "wanImage" | "byGroup">,
+  selection: Pick<FishModelsSelection, "main" | "vision" | "visionFallback" | "drawer" | "browser" | "image" | "wanImage" | "byGroup"> & {
+    fallbacks?: Partial<Record<FallbackModelRole, readonly FishModelConfig[]>>;
+  },
   chatKey?: string,
 ): ResolvedGroupModels {
   const groupKey = chatKey === undefined ? undefined : modelsGroupOverrideKey(chatKey);
   const override = groupKey !== undefined && selection.byGroup && Object.hasOwn(selection.byGroup, groupKey)
     ? selection.byGroup[groupKey]
     : undefined;
+  const main = override?.main ?? selection.main;
+  const vision = override?.vision ?? selection.vision;
+  const drawer = override?.drawer ?? selection.drawer;
+  const browser = override?.browser ?? selection.browser;
+
+  const globalFallbacks = selection.fallbacks;
+  const resolveRoleFallback = (role: FallbackModelRole, primary: FishModelConfig): readonly FishModelConfig[] => {
+    const groupOverride = override?.fallbacks?.[role];
+    let rawChain: readonly FishModelConfig[];
+    if (role === "vision") {
+      if (groupOverride !== undefined) {
+        rawChain = groupOverride ?? [];
+      } else if (override?.visionFallback !== undefined) {
+        rawChain = override.visionFallback === null ? [] : [override.visionFallback];
+      } else {
+        rawChain = globalFallbacks?.vision ?? (selection.visionFallback ? [selection.visionFallback] : []);
+      }
+    } else {
+      rawChain = groupOverride === undefined ? (globalFallbacks?.[role] ?? []) : (groupOverride ?? []);
+    }
+    return dedupeFallbackChain(primary, rawChain);
+  };
+
+  const fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]> = {
+    main: resolveRoleFallback("main", main),
+    vision: resolveRoleFallback("vision", vision),
+    drawer: resolveRoleFallback("drawer", drawer),
+    browser: resolveRoleFallback("browser", browser),
+  };
+
   return {
-    main: override?.main ?? selection.main,
-    vision: override?.vision ?? selection.vision,
-    visionFallback: optionalRole(override?.visionFallback, selection.visionFallback),
-    drawer: override?.drawer ?? selection.drawer,
-    browser: override?.browser ?? selection.browser,
+    main,
+    vision,
+    visionFallback: fallbacks.vision[0],
+    drawer,
+    browser,
+    fallbacks,
     image: optionalRole(override?.image, selection.image),
     wanImage: optionalRole(override?.wanImage, selection.wanImage),
   };

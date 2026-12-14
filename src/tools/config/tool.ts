@@ -89,6 +89,25 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     }
   }
 
+  function formatFallbacksSummary(raw: unknown): string[] {
+    if (!isPlainObject(raw)) return ["fallbacks=(非法)"];
+    const entries = Object.entries(raw);
+    if (entries.length === 0) return ["fallbacks=(空对象，重启会拒启)"];
+    return entries.map(([fbRole, value]) => {
+      if (value === null) return `fallbacks.${fbRole}=off`;
+      if (!Array.isArray(value)) return `fallbacks.${fbRole}=(非法)`;
+      if (value.length === 0) return `fallbacks.${fbRole}=off`;
+      const parts: string[] = [];
+      for (const item of value) {
+        if (!isPlainObject(item) || typeof item["provider"] !== "string" || typeof item["model"] !== "string") {
+          return `fallbacks.${fbRole}=(非法)`;
+        }
+        parts.push(`${item["provider"]}/${item["model"]}`);
+      }
+      return `fallbacks.${fbRole}=${parts.join(" -> ")}`;
+    });
+  }
+
   /** models.byGroup 只读摘要（models_list 与 read 共用）：每群一行，只列该群覆盖的角色，null 显示为 off；防御未校验磁盘形状，不提供热写。 */
   function byGroupLines(file: ModelsFile): string[] {
     const rawByGroup = file.models?.byGroup as unknown;
@@ -99,13 +118,14 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
         lines.push(`byGroup[${groupKey}]: (非法条目)`);
         continue;
       }
-      const roles = Object.entries(rawEntry as Record<string, unknown>).map(([role, ref]) => {
-        if (ref === null) return `${role}=off`;
+      const roles = Object.entries(rawEntry as Record<string, unknown>).flatMap(([role, ref]) => {
+        if (role === "fallbacks") return formatFallbacksSummary(ref);
+        if (ref === null) return [`${role}=off`];
         if (ref && typeof ref === "object" && !Array.isArray(ref)) {
           const { provider, model } = ref as { provider?: unknown; model?: unknown };
-          if (typeof provider === "string" && typeof model === "string") return `${role}=${provider}/${model}`;
+          if (typeof provider === "string" && typeof model === "string") return [`${role}=${provider}/${model}`];
         }
-        return `${role}=(非法)`;
+        return [`${role}=(非法)`];
       });
       if (roles.length === 0) {
         lines.push(`byGroup[${groupKey}]: (空对象，重启会拒启)`);
@@ -127,11 +147,18 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     const embText = emb
       ? `embedding=${emb.provider}/${emb.model} (dims ${emb.dimensions ?? 512})`
       : "embedding=(未配置)";
+    const rawGlobalFallbacks = (file.models as { fallbacks?: unknown } | undefined)?.fallbacks;
+    const globalFallbackLines = rawGlobalFallbacks === undefined
+      ? []
+      : isPlainObject(rawGlobalFallbacks) && Object.keys(rawGlobalFallbacks).length === 0
+        ? []
+        : [`全局兜底：${formatFallbacksSummary(rawGlobalFallbacks).join(", ")}`];
     const available = Object.entries(file.providers ?? {}).map(
       ([name, provider]) => `- ${name}: ${(provider.models ?? []).map((m) => m.id).join(", ") || "(空)"}`,
     );
     return [
       `${p.messages["models_list_prefix"] ?? ""}${current}; ${embText}`,
+      ...globalFallbackLines,
       ...byGroupLines(file),
       p.messages["models_list_available"] ?? "",
       ...available,
@@ -281,12 +308,18 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       const rawEntry = byGroup[group] as unknown;
       if (rawEntry !== undefined && !isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
       const groupEntry = (rawEntry ?? {}) as Record<string, unknown>;
+      if (role === "vision_fallback" && isPlainObject(groupEntry["fallbacks"]) && Object.hasOwn(groupEntry["fallbacks"], "vision")) {
+        throw new Error(`models.byGroup["${group}"].fallbacks.vision 已存在，不能同时写入 vision_fallback（请先手动清理 config/models.json）`);
+      }
       groupEntry[role] = { provider, model };
       byGroup[group] = groupEntry;
       file.models.byGroup = byGroup as ModelsFile["models"] extends { byGroup?: infer T } ? T : never;
       saveModelsFile(file);
       console.log(`[鱼缸] config models byGroup[${group}].${role} -> ${provider}/${model}`);
       return;
+    }
+    if (role === "vision_fallback" && isPlainObject((file.models as { fallbacks?: unknown }).fallbacks) && Object.hasOwn((file.models as { fallbacks: Record<string, unknown> }).fallbacks, "vision")) {
+      throw new Error("models.fallbacks.vision 已存在，不能同时写入 vision_fallback（请先手动清理 config/models.json）");
     }
     file.models[role] = { provider, model };
     saveModelsFile(file);
@@ -455,6 +488,9 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
         const rawEntry = byGroup[group] as unknown;
         if (rawEntry !== undefined && !isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
         const groupEntry = (rawEntry ?? {}) as Record<string, unknown>;
+        if (role === "vision_fallback" && isPlainObject(groupEntry["fallbacks"]) && Object.hasOwn(groupEntry["fallbacks"], "vision")) {
+          throw new Error(`models.byGroup["${group}"].fallbacks.vision 已存在，不能同时写入 vision_fallback（请改为在 fallbacks.vision 设 [] 或 null）`);
+        }
         groupEntry[role] = null;
         byGroup[group] = groupEntry;
         file.models.byGroup = byGroup as ModelsFile["models"] extends { byGroup?: infer T } ? T : never;
