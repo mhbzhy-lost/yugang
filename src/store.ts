@@ -4,6 +4,7 @@
  *   fish.chats           群 → conversationId 映射（重启后会话不变，记忆接得上）
  *   fish.outbox          待发出的消息（崩在"committed 但还没发"这一刻也不丢）
  *   fish.watch           该会话的特别关注名单（主人点名要留意的群友 + 自由备注）
+ *   fish.group.profile   会话级群档案（建群会话时写入，经 group_profile section 注入）
  *   fish.memory          长期记忆公共层（keyed family：key 是人格名，一个人格一份）
  *   fish.memory.private  长期记忆私有层（keyed family：key 是 人格名@chatKey）
  *   fish.memory.pending  记忆待审库（keyed family：key 是人格名；纯新 ADD 进审、批准才出）
@@ -79,6 +80,24 @@ export const WatchDoc = defineDoc<WatchState>({
   history: "latest",
   fork: "current",
   initial: () => ({ people: [] }),
+  checkpointWhen: () => true,
+});
+
+export interface GroupProfileState {
+  text: string;
+}
+
+/**
+ * 会话级群档案：建群会话时写入一次（群号 / 人数 / 主人 / 成员 QQ 号），
+ * 由 extension 的 group_profile section 注入，不再作为独立 system entry 抢占首条基线。
+ */
+export const GroupProfileDoc = defineDoc<GroupProfileState>({
+  kind: "fish.group.profile",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "current",
+  initial: () => ({ text: "" }),
   checkpointWhen: () => true,
 });
 

@@ -16,6 +16,7 @@ import { PROMPT_ROOT } from "../src/paths.ts";
 import { privateMemoryKeyOf } from "../src/memory/scope.ts";
 import { MemoryDoc, MemoryPrivateDoc, WatchDoc } from "../src/store.ts";
 import {
+  buildDiagnostics,
   defaultGroupProfileFixture,
   defaultMemoryFixture,
   defaultWatchedFixture,
@@ -92,17 +93,20 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
   );
 });
 
-test("冷启动群聊检出两条 P0 诊断，换页后（compacted）GroupProfile 消失且 P0 清零", async () => {
+test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归入 group_profile section", async () => {
   const fresh = await inspectInitialSessionPrompt({
     kind: "group",
     engageMode: "free",
     providerKind: "cloud",
     stage: "fresh",
   });
-  const freshCodes = new Set(fresh.diagnostics.map((d) => d.code));
-  assert.ok(fresh.collapsed.leadingContent.chars > 0, "fresh 群聊应有前导 GroupProfile content");
-  assert.ok(freshCodes.has("baseline_displaced_by_prior_system"), "fresh 群聊应检出 baseline_displaced_by_prior_system");
-  assert.ok(freshCodes.has("system_content_precedes_sections"), "fresh 群聊应检出 system_content_precedes_sections");
+  assert.equal(fresh.collapsed.leadingContent.chars, 0, "fresh 群聊不应有前导非 section content");
+  assert.equal(fresh.rawMessages[0]?.entryKind, "pi.system", "fresh 群聊首条应为 pi.system");
+  assert.equal(fresh.diagnostics.filter((d) => d.severity === "P0").length, 0, "fresh 群聊 P0 应清零");
+  assert.equal(fresh.diagnostics.filter((d) => d.severity === "P1").length, 0, "fresh 群聊 P1 应清零");
+  assert.ok(fresh.collapsed.ratios.groupProfile.chars > 0, "fresh 群聊应通过 group_profile section 注入群档案");
+  assert.equal(fresh.collapsed.sections.some((s) => s.key === "ops"), false, "群聊不应注入 ops section");
+  assert.deepEqual(fresh.tools.masterOnlyTools, [], "群聊 tool_catalog 不应暴露主人专属工具");
 
   const compacted = await inspectInitialSessionPrompt({
     kind: "group",
@@ -110,20 +114,21 @@ test("冷启动群聊检出两条 P0 诊断，换页后（compacted）GroupProfi
     providerKind: "cloud",
     stage: "compacted",
   });
-  const compactedCodes = new Set(compacted.diagnostics.map((d) => d.code));
-  assert.equal(compacted.collapsed.leadingContent.chars, 0, "compacted 换页后 GroupProfile 应消失");
+  assert.equal(compacted.collapsed.leadingContent.chars, 0);
   assert.equal(compacted.rawMessages[0]?.entryKind, "pi.system", "compacted 重排后首条 system 应准确标注为 pi.system");
   assert.equal(compacted.rawMessages[1]?.entryKind, "pi.reset", "compacted 第二条应准确标注为 pi.reset");
-  assert.equal(compactedCodes.has("baseline_displaced_by_prior_system"), false);
-  assert.equal(compactedCodes.has("system_content_precedes_sections"), false);
+  assert.ok(compacted.collapsed.ratios.groupProfile.chars > 0, "compacted 换页后 GroupProfileDoc 仍保留");
+  assert.equal(compacted.diagnostics.filter((d) => d.severity === "P0").length, 0);
+  assert.equal(compacted.diagnostics.filter((d) => d.severity === "P1").length, 0);
 });
 
-test("路由差异：free vs legacy、cloud vs local、私聊隔离、watched+memory 顺序诊断", async () => {
-  const [freeCloud, legacyCloud, freeLocal, priv, withMemAndWatch] = await Promise.all([
+test("路由差异：free vs legacy、cloud vs local、私聊 ops/记忆隔离、memory 排在 watched 之前", async () => {
+  const [freeCloud, legacyCloud, freeLocal, priv, privNoMaster, withMemAndWatch] = await Promise.all([
     inspectInitialSessionPrompt({ kind: "group", engageMode: "free", providerKind: "cloud" }),
     inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", providerKind: "cloud" }),
     inspectInitialSessionPrompt({ kind: "group", engageMode: "free", providerKind: "local" }),
     inspectInitialSessionPrompt({ kind: "private", memoryPublic: defaultMemoryFixture() }),
+    inspectInitialSessionPrompt({ kind: "private", master: null }),
     inspectInitialSessionPrompt({
       kind: "group",
       watched: defaultWatchedFixture(),
@@ -140,6 +145,9 @@ test("路由差异：free vs legacy、cloud vs local、私聊隔离、watched+me
   assert.equal(priv.collapsed.leadingContent.chars, 0, "私聊不应有 GroupProfile");
   assert.equal(priv.rawMessages[0]?.entryKind, "pi.system", "私聊 leadWithSystem 重排后首条应标注为 pi.system");
   assert.equal(priv.rawMessages[1]?.entryKind, "pi.user", "私聊第二条应标注为 pi.user");
+  assert.equal(priv.collapsed.sections.some((s) => s.key === "ops"), true, "有主私聊应包含 ops section");
+  assert.ok(priv.tools.masterOnlyTools.length > 0, "有主私聊 tool_catalog 应包含主人专属工具");
+  assert.equal(privNoMaster.collapsed.sections.some((s) => s.key === "ops"), false, "无主私聊不应包含 ops section");
   assert.equal(
     priv.collapsed.sections.some((s) => s.key === "memory"),
     false,
@@ -151,16 +159,58 @@ test("路由差异：free vs legacy、cloud vs local、私聊隔离、watched+me
   );
 
   const memSections = withMemAndWatch.collapsed.sections.map((s) => s.key);
-  assert.ok(memSections.includes("watched"), "应包含 watched section");
+  assert.ok(memSections.includes("group_profile"), "应包含 group_profile section");
   assert.ok(memSections.includes("memory"), "应包含 memory section");
+  assert.ok(memSections.includes("watched"), "应包含 watched section");
   assert.ok(
+    memSections.indexOf("people") < memSections.indexOf("group_profile") &&
+      memSections.indexOf("group_profile") < memSections.indexOf("memory") &&
+      memSections.indexOf("memory") < memSections.indexOf("watched"),
+    `section 顺序应为 people < group_profile < memory < watched，实际：${memSections.join(" -> ")}`,
+  );
+  assert.equal(
     withMemAndWatch.diagnostics.some((d) => d.code === "dynamic_section_before_frozen_memory"),
-    "watched 在 memory 之前应触发 dynamic_section_before_frozen_memory",
+    false,
+    "memory 在 watched 之前不应触发 dynamic_section_before_frozen_memory",
   );
   assert.ok(
     withMemAndWatch.userMessage.text.includes("[记忆参考]"),
     "开启 withMemoryRecall 且有匹配记忆时 userMessage 应含 [记忆参考]",
   );
+});
+
+test("buildDiagnostics 回归守卫：准确检出全部 6 类 P0/P1 诊断", () => {
+  const groupDiags = buildDiagnostics({
+    kind: "group",
+    rawMessages: [
+      { index: 0, role: "system", entryKind: "fish.group-profile", contentChars: 50, sectionKeys: [], toolsAddedNames: [], preview: "" },
+      { index: 1, role: "user", entryKind: "pi.user", contentChars: 10, sectionKeys: [], toolsAddedNames: [], preview: "" },
+      { index: 2, role: "system", entryKind: "pi.system", contentChars: 0, sectionKeys: ["runtime"], toolsAddedNames: [], preview: "" },
+    ],
+    leadingContentChars: 50,
+    sections: [
+      { key: "runtime", chars: 100, sharePct: 50, tagged: false, text: "" },
+      { key: "ops", chars: 50, sharePct: 25, tagged: true, text: "" },
+      { key: "watched", chars: 20, sharePct: 10, tagged: true, text: "" },
+      { key: "memory", chars: 30, sharePct: 15, tagged: true, text: "" },
+    ],
+    masterOnlyTools: ["read", "write"],
+  });
+  const groupCodes = new Set(groupDiags.map((d) => d.code));
+  assert.ok(groupCodes.has("baseline_displaced_by_prior_system"));
+  assert.ok(groupCodes.has("system_content_precedes_sections"));
+  assert.ok(groupCodes.has("group_chat_has_ops_section"));
+  assert.ok(groupCodes.has("group_chat_exposes_master_tools"));
+  assert.ok(groupCodes.has("dynamic_section_before_frozen_memory"));
+
+  const privDiags = buildDiagnostics({
+    kind: "private",
+    rawMessages: [],
+    leadingContentChars: 0,
+    sections: [{ key: "memory", chars: 30, sharePct: 100, tagged: true, text: "" }],
+    masterOnlyTools: [],
+  });
+  assert.ok(privDiags.some((d) => d.code === "private_chat_has_memory_section"));
 });
 
 test("readDbInspectFixtures 只读水合 SQLite 临时库且不写库", async () => {

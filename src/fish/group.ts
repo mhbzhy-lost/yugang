@@ -8,12 +8,11 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { configure, type Conversation, type ConversationId, type Extension, type Harness } from "@earendil-works/pi-durable";
-import { ChatsDoc } from "../store.ts";
+import { ChatsDoc, GroupProfileDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { memoryKeyOf } from "../memory/scope.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
 import type { FishBase } from "./base.ts";
-import { GroupProfileEntry } from "./docs.ts";
 import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel, type FishOptions, type GroupProfile, type ModelRef } from "./types.ts";
 
 export interface GroupParts {
@@ -44,7 +43,7 @@ function safeName(key: string): string {
 export function installGroup(
   state: FishBase & { harness: Harness; personaExtensions: Map<string, Extension> } & GroupMemorySnapshotDeps,
 ): GroupParts {
-  const { harness, options, prompts, ctx, now, groups, workspaceRoot, personaExtensions } = state;
+  const { harness, options, prompts, ctx, groups, workspaceRoot, personaExtensions } = state;
   const { refreshMemorySnapshot, ensureMemorySnapshot } = state;
 
   function group(groupKey: string, profile?: GroupProfile, persona: string = DEFAULT_PERSONA): Promise<Conversation> {
@@ -74,6 +73,16 @@ export function installGroup(
         const cwd = join(workspaceRoot, safeName(groupKey) + (extension ? `#${effective}` : ""));
         mkdirSync(cwd, { recursive: true });
         const initialModel = resolveChatModel(options, groupKey);
+        const groupProfileText = profile
+          ? renderTemplate(prompts.groupProfile, {
+              groupId: profile.groupId,
+              count: String(profile.count),
+              master: profile.master,
+              // 首次群档案 system prompt 只放群号/人数/QQ 号：群名、群主、昵称都是外部可变输入，
+              // 实时消息里已有 昵称(QQ) 背景行；master 是本地配置，可信
+              members: profile.members.map((m) => m.userId).join("\n") || "（拿不到名单）",
+            })
+          : undefined;
         const created = await harness.createConversation(
           {
             ownership: { kind: "ownerless" },
@@ -85,21 +94,6 @@ export function installGroup(
               cwd,
               ...(extension ? { extensions: [extension] } : {}),
             },
-            init: profile
-              ? async (tx, conversationId) => {
-                  const text = renderTemplate(prompts.groupProfile, {
-                    groupId: profile.groupId,
-                    count: String(profile.count),
-                    master: profile.master,
-                    // 首次群档案 system prompt 只放群号/人数/QQ 号：群名、群主、昵称都是外部可变输入，
-                    // 实时消息里已有 昵称(QQ) 背景行；master 是本地配置，可信
-                    members: profile.members.map((m) => m.userId).join("\n") || "（拿不到名单）",
-                  });
-                  await tx.appendEntry(GroupProfileEntry, conversationId, {
-                    model: [{ role: "system", content: text, timestamp: now() }],
-                  });
-                }
-              : undefined,
           },
           ctx,
         );
@@ -110,6 +104,10 @@ export function installGroup(
         await harness.commit(async (tx) => {
           const chats = await tx.doc(ChatsDoc);
           chats.chats[key] = created.id;
+          if (groupProfileText !== undefined) {
+            const profileDoc = await tx.doc(GroupProfileDoc, created.id);
+            profileDoc.text = groupProfileText;
+          }
         }, ctx);
         return created;
       })().then(async (conversation) => {

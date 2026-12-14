@@ -9,6 +9,19 @@
 import { renderTemplate } from "../prompt/index.ts";
 import type { ToolManifest } from "./types.ts";
 
+/** 主人专属工具集合（与 AGENTS.md §2 / §3 保持一致，唯一事实源）。 */
+export const MASTER_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "read",
+  "grep",
+  "write",
+  "tree",
+  "config",
+  "restart",
+  "watch",
+  "meme_add",
+  "meme_import",
+]);
+
 /**
  * 渲染工具目录。manifests 必须是「当前已启用」工具的 manifest 子集（loader 产出的
  * surface.manifests）：主人工具未启用时不在这里出现，普通工具依赖闸关掉的也一样。
