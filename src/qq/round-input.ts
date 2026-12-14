@@ -139,7 +139,7 @@ export function prependRoundTimeHint(
 }
 
 const DEFAULT_INLINE_IMAGE_HINT =
-  "[图片提示] 本轮带 [图片#N inbound/…] 标签的压缩图已直接附在消息末尾，直接看即可，勿用 look 重读；需要改图时直接传 inbound 路径。";
+  "[图片提示] 本轮带 [图片#N inbound/…] 标签的压缩图已直接附在消息末尾，直接看即可，勿用 look 重读；需要改图时直接传 inbound 路径。若图只是群友随手发的表情包/梗图且没人让你识图，顺着情绪接话或无视即可，绝不复述画面细节、也不要照念图上文字。";
 const DEFAULT_VIDEO_ATTACHMENT_HINT =
   "[视频提示] 本轮含群视频附件 [视频 qqvideo:…]，对方要求看时再加载 video 工具填 ref（仅关键画面，无声音或完整台词）。";
 const DEFAULT_FORWARD_ATTACHMENT_HINT =
