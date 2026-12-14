@@ -11,7 +11,9 @@ import { sanitizeBrowserCaptureText } from "./sandbox-sink.ts";
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
 const DEFAULT_CONTROL_TIMEOUT_MS = 10_000;
+const DEFAULT_EH_FETCH_TIMEOUT_MS = 35_000;
 const MAX_RESPONSE_TEXT_BYTES = 4 * 1024 * 1024;
+const MAX_EH_IMAGE_BYTES = 12 * 1024 * 1024;
 
 export interface BrowserTabInfo {
   readonly index: number;
@@ -42,10 +44,29 @@ export interface BrowserActionResult {
   readonly error?: string;
 }
 
+export interface BrowserEhFetchRequest {
+  readonly persona: string;
+  readonly url: string;
+  readonly mode: "html" | "image";
+  readonly timeoutMs?: number;
+}
+
+export interface BrowserEhFetchResult {
+  readonly ok: boolean;
+  readonly status?: number;
+  readonly finalUrl?: string;
+  readonly contentType?: string;
+  readonly bodyText?: string;
+  readonly bodyBytes?: Buffer;
+  readonly byteLength?: number;
+  readonly error?: string;
+}
+
 export interface BrowserClient {
   action(req: BrowserActionRequest, signal?: AbortSignal): Promise<BrowserActionResult>;
   abort(runId: string, signal?: AbortSignal): Promise<{ ok: boolean }>;
   close(persona?: string, signal?: AbortSignal): Promise<{ ok: boolean }>;
+  ehFetch?(req: BrowserEhFetchRequest, signal?: AbortSignal): Promise<BrowserEhFetchResult>;
 }
 
 export type BrowserClientErrorKind =
@@ -191,7 +212,7 @@ export function createHttpBrowserClient(opts: CreateHttpBrowserClientOptions): B
           throw new BrowserClientError("busy", "浏览器侧车正在执行其他任务", { status: 409, remoteCode });
         }
       }
-      if (res.status === 400 || res.status === 413) {
+      if (res.status === 400 || res.status === 413 || res.status === 422) {
         throw new BrowserClientError("bad_request", safeMsg, { status: res.status, remoteCode });
       }
       throw new BrowserClientError("http_error", safeMsg, { status: res.status, remoteCode });
@@ -247,6 +268,108 @@ export function createHttpBrowserClient(opts: CreateHttpBrowserClientOptions): B
       const payload = persona !== undefined ? { persona } : {};
       const data = await postJson("/session/close", payload, DEFAULT_CONTROL_TIMEOUT_MS, signal);
       return { ok: data["ok"] === undefined ? true : Boolean(data["ok"]) };
+    },
+
+    async ehFetch(req, signal) {
+      const timeoutMs =
+        req.timeoutMs !== undefined && Number.isFinite(req.timeoutMs)
+          ? Math.max(5_000, Math.min(40_000, Math.floor(req.timeoutMs) + 5_000))
+          : DEFAULT_EH_FETCH_TIMEOUT_MS;
+      const payload = {
+        persona: req.persona,
+        url: req.url,
+        mode: req.mode,
+        ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+      };
+
+      if (req.mode === "html") {
+        const data = await postJson("/eh/fetch", payload, timeoutMs, signal);
+        return {
+          ok: Boolean(data["ok"]),
+          ...(typeof data["status"] === "number" ? { status: data["status"] } : {}),
+          ...(typeof data["finalUrl"] === "string" ? { finalUrl: data["finalUrl"] } : {}),
+          ...(typeof data["contentType"] === "string" ? { contentType: data["contentType"] } : {}),
+          ...(typeof data["bodyText"] === "string" ? { bodyText: data["bodyText"] } : {}),
+          ...(typeof data["error"] === "string" ? { error: data["error"] } : {}),
+        };
+      }
+
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const mergedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (token) headers["authorization"] = `Bearer ${token}`;
+
+      let res: Response;
+      try {
+        res = await fetchImpl(`${base}/eh/fetch`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+          signal: mergedSignal,
+        });
+      } catch (err) {
+        if (signal?.aborted) {
+          throw new BrowserClientError("aborted", "浏览器请求已中止", { cause: err });
+        }
+        if (timeoutSignal.aborted || isAbortError(err)) {
+          throw new BrowserClientError("unavailable", "浏览器侧车请求超时", { cause: err });
+        }
+        const msg = sanitizeBrowserCaptureText(err instanceof Error ? err.message : String(err), 200, secrets);
+        throw new BrowserClientError("unavailable", msg ? `浏览器侧车不可达: ${msg}` : "浏览器侧车不可达", { cause: err });
+      }
+
+      const ct = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+      if (res.ok && ct.startsWith("image/")) {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        if (res.body) {
+          for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+            const buf = Buffer.from(chunk);
+            total += buf.byteLength;
+            if (total > MAX_EH_IMAGE_BYTES) {
+              throw new BrowserClientError("bad_request", "图片响应超出大小上限", { status: 413, remoteCode: "response_too_large" });
+            }
+            chunks.push(buf);
+          }
+        }
+        const bodyBytes = Buffer.concat(chunks, total);
+        const upstreamStatus = Number(res.headers.get("x-eh-status") ?? res.status);
+        const finalUrl = res.headers.get("x-eh-final-url") ?? req.url;
+        const contentType = res.headers.get("x-eh-content-type") ?? ct;
+        return {
+          ok: true,
+          status: Number.isFinite(upstreamStatus) ? upstreamStatus : 200,
+          finalUrl,
+          contentType,
+          bodyBytes,
+          byteLength: bodyBytes.byteLength,
+        };
+      }
+
+      const rawText = await res.text();
+      if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_TEXT_BYTES) {
+        throw new BrowserClientError("invalid_response", "浏览器响应体超出大小上限", { status: res.status });
+      }
+      let parsed: Record<string, unknown> = {};
+      try {
+        const candidate = rawText.length > 0 ? (JSON.parse(rawText) as unknown) : {};
+        if (isPlainObject(candidate)) parsed = candidate;
+      } catch {
+        // fallback below
+      }
+      const remoteCode = typeof parsed["error"] === "string" ? parsed["error"] : undefined;
+      const rawMsg = typeof parsed["message"] === "string" ? parsed["message"] : remoteCode ?? `浏览器 HTTP ${res.status}`;
+      const safeMsg = sanitizeBrowserCaptureText(rawMsg, 300, secrets) || `浏览器 HTTP ${res.status}`;
+      if (res.status === 401) {
+        throw new BrowserClientError("unauthorized", "浏览器侧车鉴权失败", { status: 401, remoteCode });
+      }
+      if (res.status === 409 && remoteCode === "busy") {
+        throw new BrowserClientError("busy", "浏览器侧车正在执行其他任务", { status: 409, remoteCode });
+      }
+      if (res.status === 400 || res.status === 413 || res.status === 422) {
+        throw new BrowserClientError("bad_request", safeMsg, { status: res.status, remoteCode });
+      }
+      throw new BrowserClientError("http_error", safeMsg, { status: res.status, remoteCode });
     },
   };
 }

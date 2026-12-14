@@ -34,6 +34,12 @@ import {
 
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
 const MAX_CAPTURE_FIELD_BYTES = 512 * 1024;
+const MAX_EH_HTML_BYTES = 2 * 1024 * 1024;
+const MAX_EH_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_EH_REDIRECTS = 5;
+const EH_HTML_ALLOWED_DOMAINS = ["e-hentai.org", "exhentai.org"];
+const EH_IMAGE_ALLOWED_DOMAINS = ["e-hentai.org", "exhentai.org", "ehgt.org", "hath.network"];
+const EH_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const TRUNCATE_SUFFIX = "\n...(truncated)";
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const SINGLETON_LOCK_FILES = ["SingletonLock", "SingletonSocket", "SingletonCookie"];
@@ -54,6 +60,11 @@ class BadJsonError extends Error {
 
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isAllowedEhHost(hostname, mode) {
+  const allowlist = mode === "image" ? EH_IMAGE_ALLOWED_DOMAINS : EH_HTML_ALLOWED_DOMAINS;
+  return allowlist.some((rule) => domainMatches(hostname, rule));
 }
 
 function constantTimeTokenMatch(provided, expected) {
@@ -808,6 +819,7 @@ export async function createBrowserServer(options = {}) {
 
   let inFlightRun = null; // { runId, controller }
   let importInFlight = false;
+  let ehFetchInFlight = false;
   let currentSessionRunId = null;
   let lastPagesOwnerRunId = null;
   const abortedRunIds = new Set();
@@ -839,7 +851,7 @@ export async function createBrowserServer(options = {}) {
   function armIdleTimer() {
     clearIdleTimer();
     idleTimer = setTimeout(() => {
-      if (!inFlightRun && !importInFlight) {
+      if (!inFlightRun && !importInFlight && !ehFetchInFlight) {
         void closeCurrentContext();
       }
     }, idleTimeoutMs);
@@ -1241,7 +1253,7 @@ export async function createBrowserServer(options = {}) {
           return;
         }
 
-        if (importInFlight) {
+        if (importInFlight || ehFetchInFlight) {
           sendJson(res, 409, { ok: false, error: "busy" });
           return;
         }
@@ -1316,7 +1328,7 @@ export async function createBrowserServer(options = {}) {
       }
 
       if (pathname === "/session/close") {
-        if (inFlightRun !== null || importInFlight) {
+        if (inFlightRun !== null || importInFlight || ehFetchInFlight) {
           sendJson(res, 409, { ok: false, error: "busy" });
           return;
         }
@@ -1340,7 +1352,7 @@ export async function createBrowserServer(options = {}) {
       }
 
       if (pathname === "/profile/import-storage-state") {
-        if (inFlightRun !== null || importInFlight) {
+        if (inFlightRun !== null || importInFlight || ehFetchInFlight) {
           sendJson(res, 409, { ok: false, error: "busy" });
           return;
         }
@@ -1471,7 +1483,7 @@ export async function createBrowserServer(options = {}) {
       }
 
       if (pathname === "/profile/shared/revoke") {
-        if (inFlightRun !== null || importInFlight) {
+        if (inFlightRun !== null || importInFlight || ehFetchInFlight) {
           sendJson(res, 409, { ok: false, error: "busy" });
           return;
         }
@@ -1545,6 +1557,153 @@ export async function createBrowserServer(options = {}) {
           });
         } finally {
           importInFlight = false;
+        }
+        return;
+      }
+
+      if (pathname === "/eh/fetch") {
+        if (inFlightRun !== null || importInFlight || ehFetchInFlight) {
+          sendJson(res, 409, { ok: false, error: "busy" });
+          return;
+        }
+
+        let safePersona;
+        try {
+          safePersona = sanitizePersonaDirName(body["persona"]);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "bad_request" });
+          return;
+        }
+
+        const mode = body["mode"] === "image" ? "image" : body["mode"] === "html" ? "html" : null;
+        if (!mode) {
+          sendJson(res, 400, { ok: false, error: "invalid_mode" });
+          return;
+        }
+
+        const rawUrl = typeof body["url"] === "string" ? body["url"] : "";
+        const initialCheck = validateBrowserUrl(rawUrl);
+        if (!initialCheck.ok) {
+          sendJson(res, 400, { ok: false, error: `ssrf_blocked:${initialCheck.reason}` });
+          return;
+        }
+        if (!isAllowedEhHost(initialCheck.hostname, mode)) {
+          sendJson(res, 400, { ok: false, error: "eh_host_not_allowed" });
+          return;
+        }
+
+        const rawTimeout = body["timeoutMs"];
+        const timeoutMs =
+          typeof rawTimeout === "number" && Number.isFinite(rawTimeout)
+            ? Math.max(2_000, Math.min(30_000, Math.floor(rawTimeout)))
+            : 15_000;
+        const maxBytes = mode === "image" ? MAX_EH_IMAGE_BYTES : MAX_EH_HTML_BYTES;
+
+        ehFetchInFlight = true;
+        clearIdleTimer();
+        try {
+          const { context } = await ensurePersonaContext(safePersona, "eh-fetch-session");
+          if (!context.request || typeof context.request.get !== "function") {
+            sendJson(res, 500, { ok: false, error: "context_request_unavailable" });
+            return;
+          }
+
+          let currentUrl = initialCheck.url;
+          let response = null;
+          for (let hop = 0; hop <= MAX_EH_REDIRECTS; hop += 1) {
+            response = await context.request.get(currentUrl, {
+              timeout: timeoutMs,
+              maxRedirects: 0,
+            });
+            const status = typeof response.status === "function" ? response.status() : 0;
+            const respHeaders = typeof response.headers === "function" ? response.headers() : {};
+            const location = typeof respHeaders["location"] === "string" ? respHeaders["location"].trim() : "";
+
+            if (EH_REDIRECT_STATUSES.has(status) && location) {
+              if (hop === MAX_EH_REDIRECTS) {
+                sendJson(res, 400, { ok: false, error: "eh_too_many_redirects" });
+                return;
+              }
+              let resolvedNext;
+              try {
+                resolvedNext = new URL(location, currentUrl).href;
+              } catch {
+                sendJson(res, 400, { ok: false, error: "eh_redirect_host_not_allowed" });
+                return;
+              }
+              const nextCheck = validateBrowserUrl(resolvedNext);
+              if (!nextCheck.ok || !isAllowedEhHost(nextCheck.hostname, mode)) {
+                sendJson(res, 400, { ok: false, error: "eh_redirect_host_not_allowed" });
+                return;
+              }
+              currentUrl = nextCheck.url;
+              continue;
+            }
+            break;
+          }
+
+          const finalUrl =
+            typeof response?.url === "function" && response.url() ? String(response.url()) : currentUrl;
+          const finalCheck = validateBrowserUrl(finalUrl);
+          if (!finalCheck.ok || !isAllowedEhHost(finalCheck.hostname, mode)) {
+            sendJson(res, 400, { ok: false, error: "eh_redirect_host_not_allowed" });
+            return;
+          }
+
+          const status = typeof response?.status === "function" ? response.status() : 0;
+          const respHeaders = typeof response?.headers === "function" ? response.headers() : {};
+          const contentTypeRaw = typeof respHeaders["content-type"] === "string" ? respHeaders["content-type"] : "";
+          const contentType = contentTypeRaw.split(";")[0].trim().toLowerCase() || (mode === "image" ? "" : "text/html");
+
+          if (mode === "image" && !contentType.startsWith("image/")) {
+            sendJson(res, 422, { ok: false, error: "non_image_response", status, contentType });
+            return;
+          }
+
+          const declaredLenRaw = respHeaders["content-length"];
+          if (declaredLenRaw !== undefined) {
+            const declaredLen = Number(declaredLenRaw);
+            if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+              sendJson(res, 413, { ok: false, error: "response_too_large" });
+              return;
+            }
+          }
+
+          const rawBuf = Buffer.from(await response.body());
+          if (rawBuf.byteLength > maxBytes) {
+            sendJson(res, 413, { ok: false, error: "response_too_large" });
+            return;
+          }
+
+          if (mode === "image") {
+            if (rawBuf.byteLength === 0) {
+              sendJson(res, 422, { ok: false, error: "empty_image_response", status });
+              return;
+            }
+            if (!res.writableEnded) {
+              res.writeHead(200, {
+                "content-type": contentType,
+                "content-length": String(rawBuf.byteLength),
+                "x-eh-status": String(status),
+                "x-eh-final-url": finalCheck.url,
+                "x-eh-content-type": contentType,
+                "x-eh-byte-length": String(rawBuf.byteLength),
+              });
+              res.end(rawBuf);
+            }
+            return;
+          }
+
+          sendJson(res, 200, {
+            ok: true,
+            status,
+            finalUrl: finalCheck.url,
+            contentType,
+            bodyText: rawBuf.toString("utf8"),
+          });
+        } finally {
+          ehFetchInFlight = false;
+          armIdleTimer();
         }
         return;
       }
