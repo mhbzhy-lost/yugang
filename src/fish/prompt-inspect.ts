@@ -24,7 +24,7 @@ import {
 import { MemoryStorage, type Conversation } from "@earendil-works/pi-durable";
 import { isPrivateChatKey, parseChatAddress } from "../channel/address.ts";
 import { withContext } from "../channel/debounce.ts";
-import type { EngagementMode } from "../fish-config.ts";
+import { isUncensoredModel, type EngagementMode } from "../fish-config.ts";
 import { openFish, DEFAULT_PERSONA, type GroupProfile, type ModelRef } from "../harness.ts";
 import { emptyMemory, type MemoryState } from "../memory/index.ts";
 import { baseChatKeyOf, memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.ts";
@@ -54,13 +54,11 @@ import { DISABLED_TOOL_PACKAGES } from "../tools/loader.ts";
 import { MASTER_ONLY_TOOL_NAMES } from "../tools/catalog.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
-import { providerKindOfModel, type ProviderKind } from "./scene-text.ts";
 import { fileURLToPath } from "node:url";
 
 export { MASTER_ONLY_TOOL_NAMES };
 
 const INSPECT_CLOUD_PROVIDER = "inspect-cloud";
-const INSPECT_LOCAL_PROVIDER = "inspect-local";
 const DEFAULT_MASTER_QQ = "2928390812";
 const DEFAULT_GROUP_CHAT_KEY = "qq:group:10001";
 const DEFAULT_PRIVATE_CHAT_KEY = `qq:private:${DEFAULT_MASTER_QQ}`;
@@ -75,7 +73,7 @@ export interface PromptInspectOptions {
   kind?: InspectChatKind;
   persona?: string;
   engageMode?: EngagementMode;
-  providerKind?: ProviderKind;
+  uncensored?: boolean;
   stage?: InspectStage;
   round?: InspectRoundKind;
   master?: string | null;
@@ -133,7 +131,7 @@ export interface PromptInspectReport {
     persona: string;
     effectivePersona: string;
     engageMode: EngagementMode;
-    providerKind: ProviderKind;
+    uncensored: boolean;
     stage: InspectStage;
     round: InspectRoundKind;
     hasMaster: boolean;
@@ -155,6 +153,7 @@ export interface PromptInspectReport {
       runtime: RatioEntry;
       persona: RatioEntry;
       scene: RatioEntry;
+      conduct: RatioEntry;
       tool_catalog: RatioEntry;
       ops: RatioEntry;
       people: RatioEntry;
@@ -288,7 +287,8 @@ export interface PromptCalibrationOptions {
   conversationId?: number;
   persona?: string;
   engageMode?: EngagementMode;
-  providerKind?: ProviderKind;
+  uncensored?: boolean;
+  uncensoredModels?: readonly string[];
   master?: string | null;
   promptRoot?: string;
   includeRemind?: boolean;
@@ -345,7 +345,7 @@ export interface PromptMatrixRow {
   kind: InspectChatKind;
   persona: string;
   engageMode: EngagementMode;
-  providerKind: ProviderKind;
+  uncensored: boolean;
   stage: InspectStage;
   totalChars: number;
   approxTokens: number;
@@ -473,23 +473,19 @@ export function defaultMemoryFixture(now = 1_700_000_000_000): MemoryState {
 }
 
 /**
- * 构造捕获型 Models：同时注册 inspect-cloud 与 inspect-local 两个虚拟 provider，
- * 让 src/fish/extensions.ts 里的真实 providerKindOfModel() 自然判定 cloud vs local。
+ * 构造捕获型 Models：注册 inspect-cloud 虚拟 provider，
+ * 配合 uncensoredModels 热配置走真实 isUncensoredModel() 判定标准 vs 开放 conduct。
  */
 function createCapturingModels(): {
   models: Models;
-  cloudModelRef: ModelRef;
-  localModelRef: ModelRef;
+  modelRef: ModelRef;
   captured: () => readonly Message[] | undefined;
 } {
   const cloudFaux = fauxProvider({ provider: INSPECT_CLOUD_PROVIDER });
-  const localFaux = fauxProvider({ provider: INSPECT_LOCAL_PROVIDER });
   cloudFaux.setResponses([fauxAssistantMessage("")]);
-  localFaux.setResponses([fauxAssistantMessage("")]);
 
   const base = createModels();
   base.setProvider(cloudFaux.provider);
-  base.setProvider(localFaux.provider);
 
   let capturedMessages: readonly Message[] | undefined;
 
@@ -510,8 +506,7 @@ function createCapturingModels(): {
 
   return {
     models: proxy,
-    cloudModelRef: { provider: cloudFaux.provider.id, modelId: cloudFaux.models[0]!.id },
-    localModelRef: { provider: localFaux.provider.id, modelId: localFaux.models[0]!.id },
+    modelRef: { provider: cloudFaux.provider.id, modelId: cloudFaux.models[0]!.id },
     captured: () => capturedMessages,
   };
 }
@@ -664,7 +659,7 @@ export async function inspectInitialSessionPrompt(
       : (options.chatKey ?? (kind === "private" ? DEFAULT_PRIVATE_CHAT_KEY : DEFAULT_GROUP_CHAT_KEY));
   const persona = options.persona ?? DEFAULT_PERSONA;
   const engageMode: EngagementMode = options.engageMode ?? (kind === "group" ? "free" : "legacy");
-  const providerKind: ProviderKind = options.providerKind ?? "cloud";
+  const uncensored = options.uncensored ?? false;
   const stage: InspectStage = options.stage ?? "fresh";
   const round: InspectRoundKind = options.round ?? (kind === "private" ? "private" : "burst");
   const master = options.master === undefined ? DEFAULT_MASTER_QQ : options.master;
@@ -673,8 +668,8 @@ export async function inspectInitialSessionPrompt(
   const promptRoot = options.promptRoot ?? PROMPT_ROOT;
   const nowTs = options.now ?? 1_700_000_000_000;
 
-  const { models, cloudModelRef, localModelRef, captured } = createCapturingModels();
-  const modelRef = providerKind === "local" ? localModelRef : cloudModelRef;
+  const { models, modelRef, captured } = createCapturingModels();
+  const modelKey = `${modelRef.provider}/${modelRef.modelId}`;
 
   const tempRoot = mkdtempSync(join(tmpdir(), "yg-prompt-inspect-"));
   const mediaRoot = join(tempRoot, "media");
@@ -694,6 +689,7 @@ export async function inspectInitialSessionPrompt(
       workspaceRoot,
       ...(master ? { master } : {}),
       engagementOf: () => engageMode,
+      uncensoredModels: () => (uncensored ? [modelKey] : []),
       ...(includeRemind
         ? {
             reminderTask: makeReminderTask({
@@ -1005,7 +1001,7 @@ export async function inspectInitialSessionPrompt(
         persona,
         effectivePersona,
         engageMode,
-        providerKind,
+        uncensored,
         stage,
         round,
         hasMaster: master !== null,
@@ -1027,6 +1023,7 @@ export async function inspectInitialSessionPrompt(
           runtime: ratioOf(sectionChars("runtime")),
           persona: ratioOf(sectionChars("persona")),
           scene: ratioOf(sectionChars("scene")),
+          conduct: ratioOf(sectionChars("conduct")),
           tool_catalog: ratioOf(sectionChars("tool_catalog")),
           ops: ratioOf(sectionChars("ops")),
           people: ratioOf(sectionChars("people")),
@@ -1849,15 +1846,20 @@ export async function calibratePromptFromDb(
 
   const stage: InspectStage = extracted.headMarkerKind ? "compacted" : "fresh";
 
-  let providerKind: ProviderKind;
-  if (options.providerKind) {
-    providerKind = options.providerKind;
-  } else if (fixtures.agentModel?.provider) {
-    providerKind = providerKindOfModel(fixtures.agentModel.provider);
-    notes.push(`由 DB AgentDoc(${fixtures.agentModel.provider}/${fixtures.agentModel.modelId}) 自动推断 providerKind=${providerKind}。`);
+  let uncensored: boolean;
+  if (options.uncensored !== undefined) {
+    uncensored = options.uncensored;
+  } else if (fixtures.agentModel?.provider && options.uncensoredModels && options.uncensoredModels.length > 0) {
+    uncensored = isUncensoredModel(
+      options.uncensoredModels,
+      fixtures.agentModel.provider,
+      fixtures.agentModel.modelId,
+    );
+    notes.push(
+      `由 DB AgentDoc(${fixtures.agentModel.provider}/${fixtures.agentModel.modelId}) 与 uncensoredModels 推断 conduct=${uncensored ? "uncensored" : "standard"}。`,
+    );
   } else {
-    providerKind = "cloud";
-    notes.push("DB AgentDoc 缺少 model.provider，默认假设 providerKind=cloud。");
+    uncensored = false;
   }
 
   let engageMode: EngagementMode;
@@ -1889,7 +1891,7 @@ export async function calibratePromptFromDb(
     kind,
     persona: extracted.persona ?? fixtures.persona,
     engageMode,
-    providerKind,
+    uncensored,
     stage,
     ...(options.master !== undefined ? { master: options.master } : {}),
     ...(options.promptRoot ? { promptRoot: options.promptRoot } : {}),
@@ -2028,24 +2030,24 @@ export async function inspectPromptMatrix(options?: {
 
   const cases: { label: string; opts: PromptInspectOptions }[] = [
     {
-      label: "群(free/cloud/fresh)",
-      opts: { kind: "group", engageMode: "free", providerKind: "cloud", stage: "fresh", promptRoot, master },
+      label: "群(free/standard/fresh)",
+      opts: { kind: "group", engageMode: "free", uncensored: false, stage: "fresh", promptRoot, master },
     },
     {
-      label: "群(free/cloud/compacted)",
-      opts: { kind: "group", engageMode: "free", providerKind: "cloud", stage: "compacted", promptRoot, master },
+      label: "群(free/standard/compacted)",
+      opts: { kind: "group", engageMode: "free", uncensored: false, stage: "compacted", promptRoot, master },
     },
     {
-      label: "群(legacy/cloud/fresh)",
-      opts: { kind: "group", engageMode: "legacy", providerKind: "cloud", stage: "fresh", promptRoot, master },
+      label: "群(legacy/standard/fresh)",
+      opts: { kind: "group", engageMode: "legacy", uncensored: false, stage: "fresh", promptRoot, master },
     },
     {
-      label: "群(free/local/fresh)",
-      opts: { kind: "group", engageMode: "free", providerKind: "local", stage: "fresh", promptRoot, master },
+      label: "群(free/uncensored/fresh)",
+      opts: { kind: "group", engageMode: "free", uncensored: true, stage: "fresh", promptRoot, master },
     },
     {
-      label: "私聊(cloud/fresh)",
-      opts: { kind: "private", engageMode: "legacy", providerKind: "cloud", stage: "fresh", promptRoot, master },
+      label: "私聊(standard/fresh)",
+      opts: { kind: "private", engageMode: "legacy", uncensored: false, stage: "fresh", promptRoot, master },
     },
   ];
 
@@ -2053,12 +2055,12 @@ export async function inspectPromptMatrix(options?: {
     const prompts = loadPrompts(promptRoot);
     for (const personaName of Object.keys(prompts.personas)) {
       cases.push({
-        label: `群(free/cloud/fresh)#${personaName}`,
+        label: `群(free/standard/fresh)#${personaName}`,
         opts: {
           kind: "group",
           persona: personaName,
           engageMode: "free",
-          providerKind: "cloud",
+          uncensored: false,
           stage: "fresh",
           promptRoot,
           master,
@@ -2075,7 +2077,7 @@ export async function inspectPromptMatrix(options?: {
       kind: report.route.kind,
       persona: report.route.effectivePersona,
       engageMode: report.route.engageMode,
-      providerKind: report.route.providerKind,
+      uncensored: report.route.uncensored,
       stage: report.route.stage,
       totalChars: report.collapsed.totalChars,
       approxTokens: report.collapsed.approxTokens,

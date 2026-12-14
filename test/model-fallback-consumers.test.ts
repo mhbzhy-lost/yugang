@@ -167,12 +167,12 @@ test("drawer (planCloudDraw) & Review Focus #1：upstream 切云端兜底仍锁 
     modelRef: PRIMARY,
     fallbackModelRefs: [FB1],
     circuit,
-    providerKind: "local",
+    drawMainBackend: () => "anima3.8b",
     prompts: PROMPTS,
     store: new LocalDrawSessionStore(),
   } as never);
   assert.deepEqual(called, ["p-main/m-primary", "p-fb1/m-fb1"]);
-  assert.equal(plan.resolved.backend.id, "anima3.8b", "切兜底后 providerKind=local 仍严格路由至 anima3.8b");
+  assert.equal(plan.resolved.backend.id, "anima3.8b", "切兜底后 drawMainBackend 仍严格路由至 anima3.8b");
   assert.equal(circuit.snapshot(PRIMARY).state, "open");
 
   // invalid_args 只走同模型自纠，不切兜底也不熔断
@@ -691,7 +691,7 @@ test("F-dac6d3504247：planCloudDraw 单次请求超时应归类为 upstream 并
     fallbackModelRefs: [FB1],
     circuit,
     prompts: PROMPTS,
-    providerKind: "local",
+    drawMainBackend: () => "anima3.8b",
     store: new LocalDrawSessionStore(),
     timeoutMs: 30,
   } as never);

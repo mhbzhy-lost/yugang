@@ -141,8 +141,12 @@ export interface FishOptions {
   gifAutoCollect?: () => boolean;
   /** 本地画图总开关（fish.config.json 的 drawEnabled，热加载，资源闸）；传函数每次现取，缺省视为开。 */
   drawEnabled?: () => boolean;
-  /** 本地画图后端标识（fish.config.json 的 drawBackend，热加载）；传函数每次现取，缺省为默认后端。 */
+  /** 本地画图后端标识（fish.config.json 的 drawBackend，热加载，仅 /draw 与 /draw-direct）；传函数每次现取，缺省为默认后端。 */
   drawBackend?: () => string;
+  /** 主鱼 draw 工具使用的 ComfyUI workflow 管线（fish.config.json 的 drawMainBackend，热加载）；传函数每次现取，缺省 anima3.8b-wan。 */
+  drawMainBackend?: () => string;
+  /** 群聊开放尺度标准命中的主模型列表（fish.config.json 的 uncensoredModels，热加载）；传函数每次现取，缺省 []。 */
+  uncensoredModels?: () => readonly string[];
   /** 单次工具调用超时（秒），缺省 30。 */
   toolTimeoutSeconds?: number;
   /** 个别工具的单独超时（秒）：只放宽指定工具，其余仍按 toolTimeoutSeconds。 */

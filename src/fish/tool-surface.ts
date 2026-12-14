@@ -11,7 +11,6 @@ import { loadToolSurface, type ToolSurface } from "../tools/loader.ts";
 import { withSeenLinkHarvest, withToolTimeout } from "../tools/timeout.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import type { FishBase } from "./base.ts";
-import { providerKindOfModel } from "./scene-text.ts";
 
 export interface ToolSurfaceParts {
   surface: ToolSurface;
@@ -56,11 +55,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.capabilitiesOf ? { capabilitiesOf: options.capabilitiesOf } : {}),
     ...(options.modelsPath === undefined ? {} : { modelsPath: options.modelsPath }),
     ...(options.chatKeyOf ? { chatKeyOf: options.chatKeyOf } : {}),
-    providerKindOf: (conversationId: string) => {
-      const chatKey = base.chatKeyByConversation.get(conversationId) ?? options.chatKeyOf?.(conversationId);
-      const resolved = chatKey ? options.modelForChat?.(chatKey) : undefined;
-      return providerKindOfModel(resolved?.model?.provider ?? options.model?.provider);
-    },
     // 同一条链路两用：watch 校验关注对象、say_* 校验主动 @ 的目标
     ...(options.groupMembersOf ? { groupMembersOf: options.groupMembersOf, membersOf: options.groupMembersOf } : {}),
     ...(options.onWatchChanged ? { onWatchChanged: options.onWatchChanged } : {}),
@@ -88,6 +82,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.gifAutoCollect ? { gifAutoCollect: options.gifAutoCollect } : {}),
     ...(options.drawEnabled ? { drawEnabled: options.drawEnabled } : {}),
     ...(options.drawBackend ? { drawBackend: options.drawBackend } : {}),
+    ...(options.drawMainBackend ? { drawMainBackend: options.drawMainBackend } : {}),
     ...(options.reminderTask ? { reminderTask: options.reminderTask } : {}),
     ...(options.inlineVisionOn ? { inlineVisionOn: options.inlineVisionOn } : {}),
     ...(options.slangEnabled ? { slangEnabled: options.slangEnabled } : {}),

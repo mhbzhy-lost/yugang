@@ -16,7 +16,6 @@ import type { Models } from "@earendil-works/pi-ai";
 import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
 import {
   CloudDrawerError,
-  LOCAL_MAIN_DRAW_BACKEND_ID,
   MAIN_DRAW_BACKEND_ID,
   MAIN_DRAW_MODEL_KEY,
   normalizeRefInput,
@@ -321,25 +320,31 @@ test("model_missing：models 里没有 drawer 角色 → fail closed", async () 
   );
 });
 
-test("providerKind 分流：local 走纯本地 anima3.8b 并保留 layoutPrompt；cloud / 缺省保持 anima3.8b-wan", async () => {
-  assert.equal(LOCAL_MAIN_DRAW_BACKEND_ID, "anima3.8b");
+test("drawMainBackend 热切：支持任意内置后端（anima3.8b-wan / anima3.8b / krea2），缺省保持 anima3.8b-wan", async () => {
+  assert.equal(MAIN_DRAW_BACKEND_ID, "anima3.8b-wan");
 
-  const localPlan = await planCloudDraw(baseInput(
+  const animaPlan = await planCloudDraw(baseInput(
     makeModels([toolCall(VALID_DUAL)]).models,
     new LocalDrawSessionStore(),
-    { providerKind: "local" },
+    { drawMainBackend: () => "anima3.8b" },
   ));
-  assert.equal(localPlan.resolved.backend.id, "anima3.8b");
-  assert.equal(localPlan.resolved.layoutPrompt, VALID_DUAL.layout_prompt);
-  assert.equal(localPlan.resolved.positive, VALID_DUAL.prompt);
+  assert.equal(animaPlan.resolved.backend.id, "anima3.8b");
+  assert.equal(animaPlan.resolved.layoutPrompt, VALID_DUAL.layout_prompt);
+  assert.equal(animaPlan.resolved.positive, VALID_DUAL.prompt);
 
-  const cloudPlan = await planCloudDraw(baseInput(
+  const kreaPlan = await planCloudDraw(baseInput(
     makeModels([toolCall(VALID_DUAL)]).models,
     new LocalDrawSessionStore(),
-    { providerKind: "cloud" },
+    { drawMainBackend: () => "krea2" },
   ));
-  assert.equal(cloudPlan.resolved.backend.id, "anima3.8b-wan");
-  assert.equal(cloudPlan.resolved.layoutPrompt, VALID_DUAL.layout_prompt);
+  assert.equal(kreaPlan.resolved.backend.id, "krea2");
+
+  const wanPlan = await planCloudDraw(baseInput(
+    makeModels([toolCall(VALID_DUAL)]).models,
+    new LocalDrawSessionStore(),
+    { drawMainBackend: () => "anima3.8b-wan" },
+  ));
+  assert.equal(wanPlan.resolved.backend.id, "anima3.8b-wan");
 
   const defaultPlan = await planCloudDraw(baseInput(
     makeModels([toolCall(VALID_DUAL)]).models,

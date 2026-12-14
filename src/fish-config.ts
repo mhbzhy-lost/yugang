@@ -13,7 +13,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FISH_CONFIG_PATH } from "./paths.ts";
 import { parseChatAddress } from "./channel/address.ts";
-import { CONFIGURABLE_DRAW_BACKEND_IDS, DEFAULT_DRAW_BACKEND } from "./tools/draw/backends/ids.ts";
+import { CONFIGURABLE_DRAW_BACKEND_IDS, DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "./tools/draw/backends/ids.ts";
 
 /** 搭话模式标记（兼容 harness 的 runtime 裁剪）：next = 开窗两态；free = 自由活动模式
  *  （专用白名单群恒可搭话、60 秒一拍合并）；非群会话（私聊 / worker）标 legacy 以裁掉
@@ -350,10 +350,20 @@ export interface FishConfig {
    */
   drawEnabled: boolean;
   /**
-   * 本地画图模型后端标识（2026-11-27 新增，热生效）：缺省 anima3.8b。每次画图现读，改完下一次生效不重启；
-   * 同进程热切多套 ComfyUI 管线时可能出现显存驻留/it/s 漂移（ComfyUI dynamic VRAM 特性，见 AGENTS.md 排障规程）。
+   * 本地画图模型后端标识（2026-11-27 新增，热生效）：缺省 anima3.8b，仅用于 /draw 与 /draw-direct（10 个本地单轨底模）。
+   * 每次画图现读，改完下一次生效不重启；同进程热切多套 ComfyUI 管线时可能出现显存驻留/it/s 漂移（ComfyUI dynamic VRAM 特性，见 AGENTS.md 排障规程）。
    */
   drawBackend: string;
+  /**
+   * 主鱼 draw 工具使用的 ComfyUI workflow 管线（热生效，缺省 anima3.8b-wan，与主模型完全解耦）。
+   * 允许 DRAW_BACKEND_IDS 里的全部 11 个内置后端。
+   */
+  drawMainBackend: string;
+  /**
+   * 标记哪些主模型在群聊中启用开放尺度标准（scenes/group-conduct-uncensored.md）；未命中走默认标准（scenes/group-conduct-standard.md）。
+   * 支持 provider/modelId、provider/* 或 provider；缺省 []，热生效。
+   */
+  uncensoredModels: string[];
   /**
    * 远程生图（draw_remote）热配置（2026-11-25）：总开关、当前通道与各通道模型名。每次调用现读，
    * 改完即生效不重启；端点与凭据不在这里（仍读 config/models.json 与 config/auth.json），写进来整块拒绝。
@@ -483,6 +493,58 @@ function checkDrawBackend(raw: unknown): FieldCheck {
     return { ok: true, value: raw };
   }
   return { ok: false, reason: `drawBackend 仅支持 ${CONFIGURABLE_DRAW_BACKEND_IDS.join(" / ")}` };
+}
+
+export function checkDrawMainBackend(raw: unknown): FieldCheck {
+  if (typeof raw === "string" && (DRAW_BACKEND_IDS as readonly string[]).includes(raw)) {
+    return { ok: true, value: raw };
+  }
+  return { ok: false, reason: `drawMainBackend 仅支持 ${DRAW_BACKEND_IDS.join(" / ")}` };
+}
+
+const UNCENSORED_MODEL_ENTRY_RE = /^[^\s/]+(?:\/[^\s/]+)?$/;
+
+export function checkUncensoredModels(raw: unknown): FieldCheck {
+  if (!Array.isArray(raw)) {
+    return { ok: false, reason: "uncensoredModels 必须是字符串数组（支持 provider / provider/* / provider/modelId）" };
+  }
+  if (raw.length === 0) return { ok: true, value: [] };
+  const valid: string[] = [];
+  const seen = new Set<string>();
+  const problems: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      problems.push(`uncensoredModels 含非字符串项（${String(item)}），已忽略`);
+      continue;
+    }
+    const trimmed = item.trim();
+    if (!UNCENSORED_MODEL_ENTRY_RE.test(trimmed)) {
+      problems.push(`uncensoredModels 含非法模型键「${item}」（仅支持 provider / provider/* / provider/modelId），已忽略`);
+      continue;
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      valid.push(trimmed);
+    }
+  }
+  if (valid.length === 0) {
+    return { ok: false, reason: "uncensoredModels 全部项非法（仅支持 provider / provider/* / provider/modelId）" };
+  }
+  return { ok: true, value: valid, ...(problems.length > 0 ? { problems } : {}) };
+}
+
+/** 判定当前主模型是否命中 uncensoredModels（支持 provider/modelId、provider/* 或 provider）。 */
+export function isUncensoredModel(
+  list: readonly string[],
+  provider: string | undefined,
+  modelId?: string,
+): boolean {
+  if (!provider || list.length === 0) return false;
+  for (const entry of list) {
+    if (entry === provider || entry === `${provider}/*`) return true;
+    if (modelId && entry === `${provider}/${modelId}`) return true;
+  }
+  return false;
 }
 
 /** 凭据样键名（大小写不敏感的子串）：apiKey / key / token / access / refresh / secret。 */
@@ -1118,6 +1180,8 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "gifAutoCollect", effect: "hot", check: checkGifAutoCollect },
   { name: "drawEnabled", effect: "hot", check: checkDrawEnabled },
   { name: "drawBackend", effect: "hot", check: checkDrawBackend },
+  { name: "drawMainBackend", effect: "hot", check: checkDrawMainBackend },
+  { name: "uncensoredModels", effect: "hot", check: checkUncensoredModels },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
   { name: "slang", effect: "hot", check: checkSlangBlock },
   { name: "browserEnabled", effect: "hot", check: checkBrowserEnabled },
@@ -1179,6 +1243,8 @@ const DEFAULTS: FishConfig = {
   gifAutoCollect: false,
   drawEnabled: true,
   drawBackend: DEFAULT_DRAW_BACKEND,
+  drawMainBackend: "anima3.8b-wan",
+  uncensoredModels: [],
   drawRemote: DRAW_REMOTE_DEFAULTS,
   slang: SLANG_DEFAULTS,
   browserEnabled: false,

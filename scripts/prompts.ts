@@ -131,10 +131,10 @@ for (const kind of SCENE_KINDS) {
   console.log(`  -- scenes/${kind}.md（${prompts.scenes[kind].length} 字）\n`);
   for (const paragraph of text.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
 }
-if (prompts.scenes.groupNscw.trim().length > 0) {
-  console.log(`  -- scenes/group-nscw.md（${prompts.scenes.groupNscw.length} 字，本地模型群聊额外补丁）\n`);
-  for (const paragraph of prompts.scenes.groupNscw.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
-}
+console.log(`  -- scenes/group-conduct-standard.md（${prompts.scenes.groupConductStandard.length} 字，群聊默认道德标准，注入 conduct section）\n`);
+for (const paragraph of prompts.scenes.groupConductStandard.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
+console.log(`  -- scenes/group-conduct-uncensored.md（${prompts.scenes.groupConductUncensored.length} 字，群聊开放尺度标准，命中 uncensoredModels 时注入 conduct section）\n`);
+for (const paragraph of prompts.scenes.groupConductUncensored.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
 
 type SceneOverlays = Partial<Record<(typeof SCENE_KINDS)[number], string>>;
 const books: [string, string, SceneOverlays][] = [
@@ -153,5 +153,5 @@ for (const [name, body, overlays] of books) {
 
 console.log("\n== pi-durable 注入的 prompt\n");
 console.log("  compaction: 已禁用（默认会注入一段库自带的总结提示词）");
-console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / tool_catalog / ops / people / group_profile / memory / watched）");
+console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / conduct / tool_catalog / ops / people / group_profile / memory / watched）");
 

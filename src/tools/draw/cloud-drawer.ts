@@ -9,7 +9,6 @@
  *  - 校验失败最多自纠 1 次，自纠消息保留原样 AssistantMessage + toolResult(isError: true)。
  */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
-import type { ProviderKind } from "../../fish/scene-text.ts";
 import {
   buildCandidateChain,
   classifyFallbackError,
@@ -23,7 +22,6 @@ import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn }
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
 export const MAIN_DRAW_BACKEND_ID = "anima3.8b-wan";
-export const LOCAL_MAIN_DRAW_BACKEND_ID = "anima3.8b";
 export const MAIN_DRAW_MODEL_KEY = "Wan + DeltaMix 3.8B V8";
 export const MAIN_DRAW_MAX_PROMPT_LENGTH = 2000;
 
@@ -66,9 +64,9 @@ export interface PlanCloudDrawInput {
   circuit?: ModelCircuitBreaker;
   prompts: Pick<PromptSet, "drawer" | "drawerRetry" | "drawerToolSchema" | "messages">;
   drawBackend?: () => string;
+  /** 主鱼 draw 工具使用的 ComfyUI workflow 管线（热配置 drawMainBackend）；缺省保持 anima3.8b-wan。 */
+  drawMainBackend?: () => string;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
-  /** 会话模型通道类型：local 时自动分流至纯本地 anima3.8b 后端；cloud 或缺省保持 anima3.8b-wan。 */
-  providerKind?: ProviderKind;
   store: LocalDrawSessionStore;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -261,7 +259,7 @@ async function planCloudDrawWithModel(
           throw new Error(input.prompts.messages["draw_layout_prompt"] ?? "draw_layout_prompt");
         }
         assertPureEnglishTags(args);
-        const backendId = input.providerKind === "local" ? LOCAL_MAIN_DRAW_BACKEND_ID : MAIN_DRAW_BACKEND_ID;
+        const backendId = input.drawMainBackend?.() ?? MAIN_DRAW_BACKEND_ID;
         const resolved = resolveDrawRequest(args, {
           messages: input.prompts.messages,
           drawBackend: () => backendId,

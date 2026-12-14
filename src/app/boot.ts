@@ -181,6 +181,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       gifAutoCollect: () => fishConfig().config.gifAutoCollect,
       drawEnabled: () => fishConfig().config.drawEnabled,
       drawBackend: () => fishConfig().config.drawBackend,
+      drawMainBackend: () => fishConfig().config.drawMainBackend,
+      uncensoredModels: () => fishConfig().config.uncensoredModels,
       ttsOf: (conversationId) => {
         const chatKey = chatKeyFor(conversationId);
         if (chatKey !== undefined && registry.forChatKey(chatKey)?.capabilities.voice === false) return undefined;

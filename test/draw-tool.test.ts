@@ -1238,11 +1238,11 @@ test("入口校验：instruction 必填且 ≤2000 字；未配 models/drawerMod
   );
 });
 
-test("providerKindOf 按会话自动分流：local 传 providerKind=local 走 anima3.8b，cloud / 缺省走 anima3.8b-wan", async () => {
+test("drawMainBackend 热切 workflow：支持 anima3.8b-wan / anima3.8b / krea2 且不受主模型影响", async () => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
-  const mediaRoot = mkdtempSync(join(WORK, "media-provider-kind-"));
+  const mediaRoot = mkdtempSync(join(WORK, "media-draw-main-backend-"));
 
   const dualArgs = {
     layout_prompt: "A black-haired girl standing under sakura trees, smiling.",
@@ -1253,12 +1253,13 @@ test("providerKindOf 按会话自动分流：local 传 providerKind=local 走 an
     fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
     fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
     fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
+    fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
   ]);
   const models = createModels();
   models.setProvider(faux.provider);
   const drawerModel = { provider: faux.getModel().provider, modelId: faux.getModel().id };
 
-  const runWithKind = async (convId: string, providerKindOf?: (id: string) => "local" | "cloud") => {
+  const runWithBackend = async (convId: string, drawMainBackend?: () => string) => {
     const graphs: Graph[] = [];
     const tool = createDrawTool(manifests.get("draw")!, {
       prompts,
@@ -1266,7 +1267,7 @@ test("providerKindOf 按会话自动分流：local 传 providerKind=local 走 an
       comfyUrl: "http://127.0.0.1:18190/",
       models,
       drawerModel,
-      ...(providerKindOf ? { providerKindOf } : {}),
+      ...(drawMainBackend ? { drawMainBackend } : {}),
       drawExec: async (_url, graph, opts) => {
         graphs.push(graph);
         opts.onSubmitted();
@@ -1287,12 +1288,15 @@ test("providerKindOf 按会话自动分流：local 传 providerKind=local 走 an
 
   const hasWanNode = (g: Graph) => Object.values(g).some((n) => n.class_type === "YugangDashScopeImage");
 
-  const localGraph = await runWithKind("conv-local", () => "local");
-  assert.equal(hasWanNode(localGraph), false, "local 通道必须走纯本地 anima3.8b，不含 YugangDashScopeImage");
+  const animaGraph = await runWithBackend("conv-anima", () => "anima3.8b");
+  assert.equal(hasWanNode(animaGraph), false, "drawMainBackend=anima3.8b 必须走纯本地 anima3.8b，不含 YugangDashScopeImage");
 
-  const cloudGraph = await runWithKind("conv-cloud", () => "cloud");
-  assert.equal(hasWanNode(cloudGraph), true, "cloud 通道必须保持 anima3.8b-wan");
+  const kreaGraph = await runWithBackend("conv-krea2", () => "krea2");
+  assert.equal(hasWanNode(kreaGraph), false, "drawMainBackend=krea2 必须走 krea2，不含 YugangDashScopeImage");
 
-  const defaultGraph = await runWithKind("conv-default");
-  assert.equal(hasWanNode(defaultGraph), true, "缺省 providerKindOf 必须保持 anima3.8b-wan");
+  const wanGraph = await runWithBackend("conv-wan", () => "anima3.8b-wan");
+  assert.equal(hasWanNode(wanGraph), true, "drawMainBackend=anima3.8b-wan 必须走 anima3.8b-wan");
+
+  const defaultGraph = await runWithBackend("conv-default");
+  assert.equal(hasWanNode(defaultGraph), true, "缺省 drawMainBackend 必须保持 anima3.8b-wan");
 });

@@ -342,7 +342,7 @@ test("主对话硬不可用自动切兜底 + 冷却跳过 + 冷却到期自动�
   assert.equal(commits, c0 + 1, "同模型不同 thinkingLevel 必须重新 commit");
 });
 
-test("Review Focus #2 & #1：多模态主模型轮内降级纯文本兜底（剥离 entry + 剥离 submitContent + inlineVisionOn=false + providerKindOf 锁 local）", async (t) => {
+test("Review Focus #2 & #1：多模态主模型轮内降级纯文本兜底（剥离 entry + 剥离 submitContent + inlineVisionOn=false）", async (t) => {
   state.modelCircuit.reset();
   const conv = await runtime.conversationFor("qq:group:111");
 
@@ -399,7 +399,7 @@ test("Review Focus #2 & #1：多模态主模型轮内降级纯文本兜底（剥
 
   // 3) 冷却期内后续查 inlineVisionOn 仍为 false（因当前活跃模型是纯文本 p-text/m-text）
   assert.equal(state.inlineVisionOn("qq:group:111"), false);
-  // 4) providerKindOf 仍锁定原配置的 local（Review Focus #1）
+  // 4) 会话原配置主模型仍保持 p-local（不被兜底链覆写）
   const resolved = state.modelsForChat("qq:group:111");
   assert.equal(resolved.main.providerId, "p-local");
 });
