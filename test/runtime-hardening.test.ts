@@ -325,6 +325,31 @@ test("isQuoteForced 与出口工具：reply 触发强制引用不依赖全局 la
     ),
     new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
   );
+  // 大小写不敏感文件系统（macOS/OrbStack）大写目录变体也必须被拦截
+  await assert.rejects(
+    () => sayMediaWithGate.execute(
+      { media: "Browser/run-1/step-01.png" } as never,
+      { ...api, conversationId: "conv-deny", callId: "call-2g" } as never,
+      {} as never,
+    ),
+    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
+  );
+  await assert.rejects(
+    () => sayMediaWithGate.execute(
+      { media: "inbound/../BROWSER/run-1/step-01.png" } as never,
+      { ...api, conversationId: "conv-deny", callId: "call-2h" } as never,
+      {} as never,
+    ),
+    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
+  );
+  await assert.rejects(
+    () => sayMediaWithGate.execute(
+      { media: "Meme-Inbox/x.png" } as never,
+      { ...api, conversationId: "conv-allow", callId: "call-2i" } as never,
+      {} as never,
+    ),
+    new RegExp(prompts.messages["say_media_inbox"] ?? "say_media_inbox"),
+  );
 
   // 语音出口同样必须走 isQuoteForced：回复触发（reply 且未 @）强制引用，不依赖 mentionsBot
   const voiceRoot = mkdtempSync(join(tmpdir(), "yg-rt-say-voice-"));

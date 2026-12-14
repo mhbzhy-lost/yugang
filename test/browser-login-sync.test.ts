@@ -983,6 +983,19 @@ test("parseExternalCookiesInput: 识别闭源加密导出并给出可操作提�
   assert.throws(() => parseExternalCookiesInput("# header\na.com\tTRUE\t/"), /第 2 行/);
   // 只有注释 / 空行的 cookies.txt 视为空
   assert.throws(() => parseExternalCookiesInput("# a\n\n# b"), /为空|没有有效数据行/);
+
+  // Netscape cookies.txt 末行为空值 Cookie（以 \t\n 或 \t 结尾）时，不得被全文 trim() 剥掉第 7 列分隔符
+  for (const suffix of ["\t\n", "\t"]) {
+    const netscapeEmptyLast = [
+      "# Netscape HTTP Cookie File",
+      ".e-hentai.org\tTRUE\t/\tTRUE\t1950000000\tipb_member_id\t12345",
+      `.e-hentai.org\tTRUE\t/\tFALSE\t1950000000\tyay${suffix}`,
+    ].join("\n");
+    const parsed = parseExternalCookiesInput(netscapeEmptyLast);
+    assert.equal(parsed.cookies.length, 2);
+    assert.equal(parsed.cookies[1]?.name, "yay");
+    assert.equal(parsed.cookies[1]?.value, "");
+  }
 });
 
 test("parseBrowserLoginArgs: 新增 --fish / --from-file / --from-clipboard / --delete-file / --channel 并拦截互斥与缺参", () => {

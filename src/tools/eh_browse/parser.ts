@@ -336,13 +336,19 @@ export function parseEhGalleryHtml(html: string, galleryUrl: string): EhGalleryR
     if (vals.length > 0) tags[ns] = vals;
   }
 
+  const expectedGid = parseEhGalleryUrl(galleryUrl)?.gid;
+  const beforeComments = html.split(/<div\b[^>]*\bid=["']cdiv["'][^>]*>/i)[0] ?? html;
+  const gdtMatch = /<div\b[^>]*\bid=["']gdt["'][^>]*>([\s\S]*)/i.exec(beforeComments);
+  const thumbSection = gdtMatch ? gdtMatch[1]! : beforeComments;
+
   const pageLinks: EhPageLink[] = [];
   const seenPages = new Set<number>();
   const readerLinkRe = /href="(https?:\/\/(?:exhentai|e-hentai)\.org\/s\/[0-9a-fA-F]+\/\d+-\d+)"/gi;
   let linkMatch: RegExpExecArray | null;
-  while ((linkMatch = readerLinkRe.exec(html)) !== null) {
+  while ((linkMatch = readerLinkRe.exec(thumbSection)) !== null) {
     const parsed = parseEhReaderUrl(linkMatch[1]!);
     if (!parsed || seenPages.has(parsed.page)) continue;
+    if (expectedGid && parsed.gid !== expectedGid) continue;
     seenPages.add(parsed.page);
     pageLinks.push({ page: parsed.page, url: parsed.canonicalUrl });
   }

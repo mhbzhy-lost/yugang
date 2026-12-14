@@ -9,6 +9,7 @@ import type { BrowserClient, BrowserEhFetchRequest, BrowserEhFetchResult } from 
 import { seenLinksOf } from "../src/egress/seen-links.ts";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
+import { tryAcquireBrowserLock } from "../src/tools/browser-shared.ts";
 import {
   buildEhSearchUrl,
   detectImageExtFromBytes,
@@ -20,6 +21,7 @@ import {
 } from "../src/tools/eh_browse/parser.ts";
 import { createEhBrowseTool } from "../src/tools/eh_browse/tool.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
 
 const ctx = {} as Context;
 
@@ -240,7 +242,7 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
   assert.equal(existsSync(join(mediaRoot, pageMatch[0])), true);
   assert.equal(fetchedUrls.length, 3);
 
-  // 4) page from direct reader URL -> skips gallery fetch (only 2 fetches: reader + image)
+  // 4) page from direct reader URL -> skips gallery fetch (only 2 fetches: reader + image) & records nextUrl in seenLinks
   fetchedUrls.length = 0;
   const directRes = await tool.execute(
     { action: "page", url: "https://exhentai.org/s/abc123def2/4404649-3" } as never,
@@ -250,6 +252,11 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
   const directText = directRes.output.map((p) => (p.type === "text" ? p.text : "")).join("\n");
   assert.match(directText, /eh\/[0-9a-zA-Z_-]+\.jpg/);
   assert.equal(fetchedUrls.length, 2);
+  assert.equal(
+    seenLinksOf(roundObj).has("https://exhentai.org/s/abc123def1/4404649-2"),
+    true,
+    "page 返回的 reader.nextUrl 必须记入 seen-links 以免 say_words 引用被拦截",
+  );
 
   // 5) 509.gif rejected without writing any new file
   const filesBefore = readdirSync(join(mediaRoot, "eh")).length;
@@ -288,4 +295,152 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
     () => tool.execute({ action: "search", query: "test" } as never, api, ctx),
     new RegExp(prompts.messages["eh_browse_disabled"] ?? "eh_browse_disabled"),
   );
+});
+
+test("eh_browse 审查回归：评论区链接不串画廊、上游 4xx/5xx 必报错、cleanText 按字段上限截断、与 browser 共用单飞锁", async (t) => {
+  // 1) parseEhGalleryHtml: 忽略 #cdiv 评论区里的异画廊链接与同画廊高页码链接
+  const htmlWithComments = `
+    <h1 id="gn">Test Gallery</h1>
+    <div id="gdt">
+      <a href="https://exhentai.org/s/aaaa111111/4404649-1">1</a>
+      <a href="https://exhentai.org/s/aaaa222222/4404649-2">2</a>
+      <a href="https://exhentai.org/s/deadbeef99/9999999-3">wrong-gid-in-gdt</a>
+    </div>
+    <div id="cdiv">
+      <div class="c6">
+        <a href="https://exhentai.org/s/deadbeef00/9999999-45">other-gallery-in-comment</a>
+        <a href="https://exhentai.org/s/cccc999999/4404649-99">same-gallery-jump-in-comment</a>
+      </div>
+    </div>
+  `;
+  const parsedGal = parseEhGalleryHtml(htmlWithComments, "https://exhentai.org/g/4404649/5a3d4b93de/");
+  assert.deepEqual(
+    parsedGal.pageLinks.map((p) => p.page),
+    [1, 2],
+    "#cdiv 评论区与异画廊链接绝不能污染 pageLinks",
+  );
+
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-eh-reg-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const manifests = loadToolManifests(join(REPO_ROOT, "src/tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+
+  const longUploader = "U".repeat(120);
+  const longTag = "T".repeat(120);
+  let modeBehavior: "long" | "html403" | "img404" = "long";
+  const mockClient: BrowserClient = {
+    action: async () => {
+      throw new Error("not used");
+    },
+    abort: async () => ({ ok: true }),
+    close: async () => ({ ok: true }),
+    ehFetch: async (req) => {
+      if (req.mode === "html" && modeBehavior === "html403") {
+        return {
+          ok: true,
+          status: 403,
+          finalUrl: req.url,
+          contentType: "text/html",
+          bodyText: "<html><title>Just a moment...</title><body>Cloudflare challenge</body></html>",
+        };
+      }
+      if (req.mode === "image" && modeBehavior === "img404") {
+        return {
+          ok: true,
+          status: 404,
+          finalUrl: req.url,
+          contentType: "image/jpeg",
+          bodyBytes: SAMPLE_JPG,
+          byteLength: SAMPLE_JPG.byteLength,
+        };
+      }
+      if (req.url.includes("/s/")) {
+        return {
+          ok: true,
+          status: 200,
+          finalUrl: req.url,
+          contentType: "text/html",
+          bodyText: READER_HTML,
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        finalUrl: req.url,
+        contentType: "text/html",
+        bodyText: `
+          <h1 id="gn">Long Field Test</h1>
+          <div id="gdn"><a href="#">${longUploader}</a></div>
+          <div id="taglist"><table><tr><td class="tc">artist:</td><td><a href="#">${longTag}</a></td></tr></table></div>
+        `,
+      };
+    },
+  };
+
+  const tool = createEhBrowseTool(manifests.get("eh_browse")!, {
+    prompts,
+    mediaRoot,
+    browserClient: mockClient,
+    browserEnabled: () => true,
+    sessionScopeOf: () => ({ chatKey: "qq:group:659976571", persona: "默认" }),
+    react: () => {},
+  });
+
+  const roundObj = { id: "round-eh-reg" };
+  const api = {
+    conversationId: "conv-eh-reg",
+    callId: "c-eh-reg",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [roundObj] } } : undefined),
+    details: async () => {},
+  } as never;
+
+  // 2) cleanText 实际按 maxChars=40 截断，而非失效回退到 200
+  const galRes = await tool.execute(
+    { action: "gallery", url: "https://exhentai.org/g/4404649/5a3d4b93de/" } as never,
+    api,
+    ctx,
+  );
+  const galText = galRes.output.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+  assert.equal(galText.includes("U".repeat(50)), false, "uploader 必须按 maxChars=40 截断");
+  assert.equal(galText.includes("T".repeat(50)), false, "tag 必须按 maxChars=40 截断");
+
+  // 3) 上游 HTML 403（非固定 5 短语）必须报错而非误报空结果
+  modeBehavior = "html403";
+  await assert.rejects(
+    () => tool.execute({ action: "search", site: "exhentai", query: "test" } as never, api, ctx),
+    /HTTP 403/,
+  );
+  await assert.rejects(
+    () => tool.execute({ action: "gallery", url: "https://exhentai.org/g/4404649/5a3d4b93de/" } as never, api, ctx),
+    /HTTP 403/,
+  );
+
+  // 4) 上游图片 HTTP 404 必须拒绝且不落盘
+  modeBehavior = "img404";
+  await assert.rejects(
+    () => tool.execute({ action: "page", url: "https://exhentai.org/s/abc123def2/4404649-3" } as never, api, ctx),
+    /图片|格式/,
+  );
+  assert.equal(existsSync(join(mediaRoot, "eh")), false, "404 占位图不得落盘");
+
+  // 5) 与 browser 共用宿主单飞锁：锁被占用时立刻报 eh_browse_busy，释放后恢复正常
+  modeBehavior = "long";
+  const release = tryAcquireBrowserLock();
+  assert.ok(release);
+  try {
+    await assert.rejects(
+      () => tool.execute({ action: "gallery", url: "https://exhentai.org/g/4404649/5a3d4b93de/" } as never, api, ctx),
+      new RegExp(prompts.messages["eh_browse_busy"] ?? "忙"),
+    );
+  } finally {
+    release();
+  }
+  const okAfterRelease = await tool.execute(
+    { action: "gallery", url: "https://exhentai.org/g/4404649/5a3d4b93de/" } as never,
+    api,
+    ctx,
+  );
+  assert.match(okAfterRelease.output.map((p) => (p.type === "text" ? p.text : "")).join("\n"), /Long Field Test/);
 });

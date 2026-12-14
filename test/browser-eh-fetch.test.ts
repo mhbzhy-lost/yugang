@@ -322,3 +322,143 @@ test("POST /eh/fetch: 与并发 /eh/fetch、/session/action 及 /profile/import-
   const r2 = await client.ehFetch!({ persona: "默认", url: "https://exhentai.org/", mode: "html" });
   assert.equal(r2.ok, true);
 });
+
+test("POST /eh/fetch: image 模式拒绝上游 HTTP 4xx/5xx 图片响应，且同人格抓取不关闭或重置在途浏览器页面", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-eh-preserve-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const closedPages: string[] = [];
+  const gotoUrls: string[] = [];
+  let pageCount = 0;
+  const makePage = (label: string) => {
+    let currentUrl = "about:blank";
+    return {
+      label,
+      url: () => currentUrl,
+      title: async () => `Page ${label}`,
+      goto: async (u: string) => {
+        gotoUrls.push(`${label}:${u}`);
+        currentUrl = u;
+        return { status: () => 200 };
+      },
+      close: async () => {
+        closedPages.push(label);
+      },
+      isClosed: () => closedPages.includes(label),
+      locator: () => ({ first: () => ({ ariaSnapshot: async () => "- heading \"hi\"", waitFor: async () => {} }) }),
+      waitForTimeout: async () => {},
+      evaluate: async () => "body text",
+      setDefaultTimeout: () => {},
+      setDefaultNavigationTimeout: () => {},
+    };
+  };
+
+  const pages = [makePage("p0")];
+  const fakeContext = {
+    pages: () => pages.filter((p) => !p.isClosed()),
+    newPage: async () => {
+      pageCount += 1;
+      const p = makePage(`p${pageCount}`);
+      pages.push(p);
+      return p;
+    },
+    route: async () => {},
+    unroute: async () => {},
+    on: () => {},
+    off: () => {},
+    removeListener: () => {},
+    close: async () => {},
+    setDefaultTimeout: () => {},
+    setDefaultNavigationTimeout: () => {},
+    request: {
+      get: async (url: string) => {
+        if (url.includes("404-img")) {
+          return {
+            status: () => 404,
+            url: () => url,
+            headers: () => ({ "content-type": "image/png" }),
+            body: async () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          };
+        }
+        return {
+          status: () => 200,
+          url: () => url,
+          headers: () => ({ "content-type": "text/html" }),
+          body: async () => Buffer.from("<html>ok</html>", "utf8"),
+        };
+      },
+    },
+  };
+
+  const srv = await createBrowserServer({
+    port: 0,
+    host: "127.0.0.1",
+    token: "tok-preserve",
+    profilesRoot: join(dir, "profiles"),
+    mediaRoot: join(dir, "media"),
+    playwright: {
+      chromium: {
+        launchPersistentContext: async () => fakeContext,
+      },
+    },
+  });
+  t.after(() => srv.close());
+
+  const headers = { "content-type": "application/json", authorization: "Bearer tok-preserve" };
+
+  // 1) Browser session step 1 navigates p0 to https://example.com/
+  const step1 = await fetch(`http://127.0.0.1:${srv.port}/session/action`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      persona: "默认",
+      runId: "run-keep-1",
+      step: 1,
+      action: "navigate",
+      params: { url: "https://example.com/" },
+    }),
+  });
+  assert.equal(step1.status, 200);
+  const step1Body = (await step1.json()) as { ok: boolean; finalUrl: string };
+  assert.equal(step1Body.ok, true);
+  assert.equal(step1Body.finalUrl, "https://example.com/");
+
+  // 2) Same-persona /eh/fetch MUST NOT close p0 or navigate it to about:blank
+  const ehHtml = await fetch(`http://127.0.0.1:${srv.port}/eh/fetch`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ persona: "默认", url: "https://exhentai.org/", mode: "html" }),
+  });
+  assert.equal(ehHtml.status, 200);
+  assert.deepEqual(closedPages, [], "/eh/fetch 不得关闭已有浏览器会话标签页");
+  assert.equal(gotoUrls.some((g) => g.includes("about:blank")), false, "/eh/fetch 不得把在途页重置到 about:blank");
+
+  // 3) Same runId step 2 still observes https://example.com/ on the preserved page
+  const step2 = await fetch(`http://127.0.0.1:${srv.port}/session/action`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      persona: "默认",
+      runId: "run-keep-1",
+      step: 2,
+      action: "snapshot",
+      params: {},
+    }),
+  });
+  assert.equal(step2.status, 200);
+  const step2Body = (await step2.json()) as { ok: boolean; finalUrl: string };
+  assert.equal(step2Body.ok, true);
+  assert.equal(step2Body.finalUrl, "https://example.com/");
+  assert.deepEqual(closedPages, []);
+
+  // 4) Image mode rejects upstream HTTP 404 even when content-type is image/png
+  const r404 = await fetch(`http://127.0.0.1:${srv.port}/eh/fetch`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ persona: "默认", url: "https://s.ehgt.org/t/404-img.png", mode: "image" }),
+  });
+  assert.equal(r404.status, 422);
+  const r404Body = (await r404.json()) as { error?: string; status?: number };
+  assert.equal(r404Body.error, "upstream_http_error");
+  assert.equal(r404Body.status, 404);
+});

@@ -925,8 +925,11 @@ export async function createBrowserServer(options = {}) {
     });
   }
 
-  async function ensurePersonaContext(safePersona, safeRunId) {
+  async function ensurePersonaContext(safePersona, safeRunId, { preservePages = false } = {}) {
     if (currentContext && currentPersona === safePersona) {
+      if (preservePages) {
+        return { context: currentContext, page: activePage };
+      }
       if (lastPagesOwnerRunId !== null && lastPagesOwnerRunId !== safeRunId) {
         const oldPages = [...(currentContext.pages?.() ?? [])];
         const freshPage = await currentContext.newPage();
@@ -978,7 +981,7 @@ export async function createBrowserServer(options = {}) {
     currentContext = context;
     currentPersona = safePersona;
     activePage = page;
-    lastPagesOwnerRunId = safeRunId;
+    lastPagesOwnerRunId = preservePages ? null : safeRunId;
     return { context, page };
   }
 
@@ -1602,7 +1605,7 @@ export async function createBrowserServer(options = {}) {
         ehFetchInFlight = true;
         clearIdleTimer();
         try {
-          const { context } = await ensurePersonaContext(safePersona, "eh-fetch-session");
+          const { context } = await ensurePersonaContext(safePersona, null, { preservePages: true });
           if (!context.request || typeof context.request.get !== "function") {
             sendJson(res, 500, { ok: false, error: "context_request_unavailable" });
             return;
@@ -1654,6 +1657,11 @@ export async function createBrowserServer(options = {}) {
           const respHeaders = typeof response?.headers === "function" ? response.headers() : {};
           const contentTypeRaw = typeof respHeaders["content-type"] === "string" ? respHeaders["content-type"] : "";
           const contentType = contentTypeRaw.split(";")[0].trim().toLowerCase() || (mode === "image" ? "" : "text/html");
+
+          if (mode === "image" && (status < 200 || status >= 300)) {
+            sendJson(res, 422, { ok: false, error: "upstream_http_error", status, contentType });
+            return;
+          }
 
           if (mode === "image" && !contentType.startsWith("image/")) {
             sendJson(res, 422, { ok: false, error: "non_image_response", status, contentType });

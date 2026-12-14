@@ -22,6 +22,7 @@ import { createBrowserSandboxSink, sanitizeBrowserCaptureText } from "../../brow
 import { validateBrowserUrl } from "../../browser/ssrf.ts";
 import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
+import { isBrowserBusy, tryAcquireBrowserLock } from "../browser-shared.ts";
 import { resolveSandboxClient } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
@@ -62,9 +63,6 @@ export interface BrowserToolAuditDetails {
     error?: string;
   }>;
 }
-
-/** 全局单飞锁：侧车容器同一时刻只跑一个浏览器会话，并发直接拒为 browser_busy。 */
-let browserBusy = false;
 
 type RoundSlotState = { round: unknown; inFlight: number; succeeded: number };
 const BROWSER_SLOTS_BY_DEPS = new WeakMap<ToolPackageDeps, Map<ConversationId, RoundSlotState>>();
@@ -218,7 +216,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         }
       }
 
-      if (browserBusy) {
+      if (isBrowserBusy()) {
         throw new Error(messages["browser_busy"] ?? "当前已有其他浏览器任务正在运行");
       }
 
@@ -229,13 +227,17 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
       }
 
       // 在任何后续 await 前同步校验全局锁与轮内占位，确保并发竞态下既互斥又不误扣额度
-      if (browserBusy) {
+      if (isBrowserBusy()) {
         throw new Error(messages["browser_busy"] ?? "当前已有其他浏览器任务正在运行");
       }
 
       const limitMessage = messages["browser_limit_reached"] ?? "这一轮浏览器调用次数已达上限";
       const slot = acquireBrowserRoundSlot(deps, api.conversationId, round, limitMessage);
-      browserBusy = true;
+      const releaseBrowserLock = tryAcquireBrowserLock();
+      if (!releaseBrowserLock) {
+        slot.settle(false);
+        throw new Error(messages["browser_busy"] ?? "当前已有其他浏览器任务正在运行");
+      }
 
       try {
         const runId = randomUUID().toLowerCase();
@@ -336,7 +338,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         slot.settle(false);
         throw err;
       } finally {
-        browserBusy = false;
+        releaseBrowserLock();
       }
     },
   });

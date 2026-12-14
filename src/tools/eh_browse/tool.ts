@@ -15,6 +15,7 @@ import { BrowserClientError, createHttpBrowserClient, type BrowserClient } from 
 import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { MEDIA_ROOT } from "../../paths.ts";
+import { isBrowserBusy, tryAcquireBrowserLock } from "../browser-shared.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import {
@@ -53,7 +54,13 @@ function resolveClient(deps: ToolPackageDeps): BrowserClient | undefined {
 }
 
 function cleanText(raw: string, maxChars: number): string {
-  return sanitizeExternalText(raw, maxChars).replace(/\s+/g, " ").trim();
+  return sanitizeExternalText(raw, { maxLen: maxChars }).replace(/\s+/g, " ").trim();
+}
+
+function assertHtmlStatusOk(status: number, scene: string): void {
+  if (status < 200 || status >= 400) {
+    throw new Error(`${scene}失败（上游 HTTP ${status}，可能遇到风控、限流或页面不存在）`);
+  }
 }
 
 function writeEhImage(mediaRoot: string, imageUrl: string, bytes: Buffer, messages: Record<string, string>): string {
@@ -79,7 +86,12 @@ function mapClientError(err: unknown, messages: Record<string, string>): Error {
     if (err.kind === "unavailable") {
       return new Error(messages["eh_browse_unavailable"] ?? "浏览器侧车不可用");
     }
-    if (err.status === 422 || err.remoteCode === "non_image_response" || err.remoteCode === "empty_image_response") {
+    if (
+      err.status === 422 ||
+      err.remoteCode === "non_image_response" ||
+      err.remoteCode === "empty_image_response" ||
+      err.remoteCode === "upstream_http_error"
+    ) {
       return new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
     }
   }
@@ -123,7 +135,14 @@ async function fetchImage(
   }
   try {
     const res = await client.ehFetch({ persona, url, mode: "image", timeoutMs: 25_000 }, signal);
-    if (!res.ok || !res.bodyBytes || res.bodyBytes.byteLength === 0) {
+    const upstreamStatus = res.status ?? 200;
+    if (
+      !res.ok ||
+      upstreamStatus < 200 ||
+      upstreamStatus >= 300 ||
+      !res.bodyBytes ||
+      res.bodyBytes.byteLength === 0
+    ) {
       throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
     }
     return {
@@ -154,6 +173,10 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
         throw new Error(messages["eh_browse_unavailable"] ?? "隔离浏览器服务当前不可用");
       }
 
+      if (isBrowserBusy()) {
+        throw new Error(messages["eh_browse_busy"] ?? "浏览器侧车正忙");
+      }
+
       const convKey = String(api.conversationId);
       const scope = deps.sessionScopeOf?.(convKey);
       const persona = scope?.persona || DEFAULT_PERSONA;
@@ -164,6 +187,12 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
         | undefined;
       const round = live?.run?.inputs?.[0];
 
+      const releaseBrowserLock = tryAcquireBrowserLock();
+      if (!releaseBrowserLock) {
+        throw new Error(messages["eh_browse_busy"] ?? "浏览器侧车正忙");
+      }
+
+      try {
       if (args.action === "search") {
         const site: EhSite = args.site === "e-hentai" ? "e-hentai" : "exhentai";
         const query = typeof args.query === "string" ? args.query.trim().slice(0, MAX_QUERY_CHARS) : "";
@@ -177,6 +206,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
         if (parsed.blocked) {
           throw new Error(`访问 ${site} 受阻（HTTP ${status}）：${parsed.blocked}`);
         }
+        assertHtmlStatusOk(status, `访问 ${site}`);
 
         const verifiedUrls: string[] = [finalUrl];
         const lines: string[] = [
@@ -217,6 +247,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
         if (gal.blocked) {
           throw new Error(`打开画廊受阻（HTTP ${status}）：${gal.blocked}`);
         }
+        assertHtmlStatusOk(status, "打开画廊");
 
         let coverRelPath: string | undefined;
         if (args.downloadCover === true && gal.coverUrl) {
@@ -291,6 +322,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
           if (gal.blocked) {
             throw new Error(`打开画廊受阻（HTTP ${gStatus}）：${gal.blocked}`);
           }
+          assertHtmlStatusOk(gStatus, "打开画廊");
           galleryTitle = gal.title;
 
           let matched = gal.pageLinks.find((p) => p.page === requestedPage);
@@ -298,8 +330,18 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
             const perSlice = Math.max(1, gal.pageLinks.length);
             const sliceIdx = Math.floor((requestedPage - 1) / perSlice);
             const sliceUrl = `${galleryRef!.canonicalUrl}?p=${sliceIdx}`;
-            const { html: sliceHtml } = await fetchHtml(client, persona, sliceUrl, signal, messages);
+            const { html: sliceHtml, status: sliceStatus } = await fetchHtml(
+              client,
+              persona,
+              sliceUrl,
+              signal,
+              messages,
+            );
             gal = parseEhGalleryHtml(sliceHtml, galleryRef!.canonicalUrl);
+            if (gal.blocked) {
+              throw new Error(`打开画廊分页受阻（HTTP ${sliceStatus}）：${gal.blocked}`);
+            }
+            assertHtmlStatusOk(sliceStatus, "打开画廊分页");
             matched = gal.pageLinks.find((p) => p.page === requestedPage);
           }
           if (!matched) {
@@ -314,6 +356,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
         if (reader.blocked) {
           throw new Error(`打开阅读页受阻（HTTP ${rStatus}）：${reader.blocked}`);
         }
+        assertHtmlStatusOk(rStatus, "打开阅读页");
         if (reader.is509) {
           throw new Error(messages["eh_browse_509"] ?? "站点返回 509 限流图");
         }
@@ -324,6 +367,9 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
         const img = await fetchImage(client, persona, reader.imageUrl, signal, messages);
         const relPath = writeEhImage(mediaRoot, reader.imageUrl, img.bytes, messages);
 
+        if (reader.nextUrl) {
+          verifiedUrls.push(reader.nextUrl);
+        }
         if (round !== undefined) recordSeenLinks(round, verifiedUrls);
         const lines: string[] = [
           `[eh_browse page]${galleryTitle ? ` ${cleanText(galleryTitle, 140)}` : ""}`,
@@ -338,6 +384,9 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
       }
 
       throw new Error("不支持的 action");
+      } finally {
+        releaseBrowserLock();
+      }
     },
   });
 }

@@ -377,12 +377,12 @@ function parseNetscapeCookiesInput(text: string): StorageStatePayload {
   return validateStorageState({ cookies, origins: [] });
 }
 
-function parseJsonCookiesInput(text: string): StorageStatePayload {
+function parseJsonCookiesInput(trimmedText: string, rawNoBom: string = trimmedText): StorageStatePayload {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(trimmedText);
   } catch {
-    return parseNetscapeCookiesInput(text);
+    return parseNetscapeCookiesInput(rawNoBom);
   }
 
   // 开源版 Cookie-Editor（cgagnier/Moustachauve）「Export as JSON」：顶层数组
@@ -424,11 +424,12 @@ export function parseExternalCookiesInput(rawText: string): StorageStatePayload 
   if (typeof rawText !== "string") {
     throw new Error("Cookie 导入内容必须是字符串");
   }
-  const text = rawText.replace(/^\uFEFF/, "").trim();
-  if (!text) {
+  const noBom = rawText.replace(/^\uFEFF/, "");
+  const trimmed = noBom.trim();
+  if (!trimmed) {
     throw new Error("Cookie 导入内容为空");
   }
-  return parseJsonCookiesInput(text);
+  return parseJsonCookiesInput(trimmed, noBom);
 }
 
 /**

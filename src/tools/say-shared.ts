@@ -10,9 +10,10 @@
  * 引用绑定同源）；任何组合第 4 次以 say_once 拒，无豁免（配图、语音都计数）。计数点在
  * 全部校验通过后、入队前——被拒的尝试不消耗额度。
  */
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { LiveDoc, defineEntry } from "@earendil-works/pi-durable";
+import { BROWSER_MEDIA_ROOT } from "../paths.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { isCurfewAt } from "../qq/curfew.ts";
 import { OutboxDoc } from "../store.ts";
@@ -319,11 +320,47 @@ export async function enqueueOutbound(api: SayApi, payload: OutboundPayload, con
   throwIfSayCancelled(context);
 }
 
-function inMediaSubdir(mediaRoot: string, ref: string, subdir: string): boolean {
+function realishPath(target: string): string | null {
+  let current = resolve(target);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync(current);
+      return tail.length === 0 ? real : resolve(real, ...tail);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return null;
+      tail.unshift(basename(current));
+      current = parent;
+    }
+  }
+}
+
+function pathVariants(target: string): string[] {
+  const lexical = resolve(target);
+  const real = realishPath(lexical);
+  return real !== null && real !== lexical ? [lexical, real] : [lexical];
+}
+
+function matchesDirCaseInsensitive(candidatePath: string, targetDir: string): boolean {
+  const c = candidatePath.toLowerCase();
+  const d = targetDir.toLowerCase();
+  return c === d || c.startsWith(d + sep);
+}
+
+function inMediaSubdir(
+  mediaRoot: string,
+  ref: string,
+  subdir: string,
+  extraDirs: readonly string[] = [],
+): boolean {
   const root = resolve(mediaRoot);
-  const dir = join(root, subdir);
-  const full = resolve(root, ref);
-  return full === dir || full.startsWith(dir + sep);
+  const candidates = pathVariants(resolve(root, ref));
+  const dirs = [
+    ...pathVariants(join(root, subdir)),
+    ...extraDirs.flatMap((d) => pathVariants(d)),
+  ];
+  return candidates.some((candidate) => dirs.some((dir) => matchesDirCaseInsensitive(candidate, dir)));
 }
 
 /** meme-inbox/ 是否包含这个媒体引用：本地待收目录不是出口的图源（必须先 look + meme_add 进库）。 */
@@ -333,7 +370,7 @@ export function inMemeInbox(mediaRoot: string, ref: string): boolean {
 
 /** browser/ 是否包含这个媒体引用：浏览器侧车截屏目录禁止直接发到群里（防未脱敏登录页外泄）。 */
 export function inBrowserMedia(mediaRoot: string, ref: string): boolean {
-  return inMediaSubdir(mediaRoot, ref, "browser");
+  return inMediaSubdir(mediaRoot, ref, "browser", [BROWSER_MEDIA_ROOT]);
 }
 
 /** 从库里挑一张最贴关键词的（命中权重与 meme 工具一致），并列时随机，避免每次同图。 */
