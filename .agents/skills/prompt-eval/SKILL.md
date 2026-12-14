@@ -44,9 +44,18 @@ description: Use when evaluating, auditing, inspecting, or analyzing 鱼缸's in
 
 3. **L3 线上真实状态与发言坏例抽样**（按需：评估线上效果或排查群聊怪话时执行，严格只读）：
 
+   > **只读校准红线**：严禁直连写线上库或用读写连接打开线上 `var/fish.db`；若需离线校准，先将线上库拷贝为本地只读副本，再用 `--db <path>` 配合 `--list-chats` / `--calibrate` 只读核对。
+
    ```bash
+   # 容器内只读查看会话清单 / 水合观测 / 落盘 prompt 校准
+   cd ~/yugang && /usr/local/bin/docker compose exec -T fish node scripts/inspect-prompt.ts --list-chats </dev/null
    cd ~/yugang && /usr/local/bin/docker compose exec -T fish node scripts/inspect-prompt.ts --from-db --chat <chatKey> </dev/null
+   cd ~/yugang && /usr/local/bin/docker compose exec -T fish node scripts/inspect-prompt.ts --calibrate --chat <chatKey> </dev/null
    cd ~/yugang && /usr/local/bin/docker compose exec -T fish node scripts/ops.ts digest --days 1 </dev/null
+
+   # 本地对线上拷回的只读副本执行校准（支持 --chat <chatKey> 或 --conv <id>）
+   npm run prompt:inspect -- --db /path/to/fish.db.copy --list-chats
+   npm run prompt:inspect -- --db /path/to/fish.db.copy --calibrate --chat <chatKey>
    ```
 
    对照线上近期发言核查：**确定性违例**（零出口、Markdown/列表、多话题未拆分或引用错位）与**语义坏例**（多无关话题揉成一条、无 `@` 第二人称对号入座、OOC/抢戏），沉淀为下一轮修改的验收用例。

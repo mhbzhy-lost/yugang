@@ -10,20 +10,25 @@ import { join } from "node:path";
 import { DATA_HOME, PROMPT_ROOT, AGENTS_ROOT } from "../src/paths.ts";
 import { engageModeOf } from "../src/channel/engage-mode.ts";
 import {
+  calibratePromptFromDb,
   defaultMemoryFixture,
   defaultWatchedFixture,
   inspectInitialSessionPrompt,
   inspectPromptMatrix,
+  listDbConversations,
   readDbInspectFixtures,
+  type DbConversationListResult,
   type InspectChatKind,
   type InspectRoundKind,
   type InspectStage,
+  type PromptCalibrationReport,
   type PromptInspectOptions,
   type PromptInspectReport,
   type PromptMatrixRow,
 } from "../src/fish/prompt-inspect.ts";
 import type { EngagementMode } from "../src/fish-config.ts";
-import type { ProviderKind } from "../src/fish/scene-text.ts";
+import { providerKindOfModel, type ProviderKind } from "../src/fish/scene-text.ts";
+import { MEMORY_SNAPSHOT_SCHEMA } from "../src/store.ts";
 
 const HELP = `用法：npm run prompt:inspect -- [选项]
 
@@ -42,7 +47,11 @@ const HELP = `用法：npm run prompt:inspect -- [选项]
   --with-memory              注入示例长期记忆（公共层）
   --with-memory-recall       触发真实 recallMemoryHint 并拼入 [记忆参考]
   --no-master                不传 master（测试无主人闸的工具面）
-  --from-db                  只读从 var/fish.db 水合真实数据（需配合 --chat）
+  --from-db                  只读从 fish.db 水合真实数据（需配合 --chat）
+  --db <path>                指定只读 fish.db 路径（默认 ${join(DATA_HOME, "fish.db")}）
+  --list-chats               只读列出 --db 中所有已登记/已存在的会话
+  --calibrate                从 --db 捞回真实落盘 prompt 并与当前代码同源重建校准（需配合 --chat 或 --conv）
+  --conv <id>                配合 --calibrate 按数字会话 ID 校准
   --matrix                   输出典型路由矩阵对比表
   --all-personas             配合 --matrix 展开所有人格对比
   --full                     输出完整 System Prompt 与首轮 User Message 全文
@@ -73,6 +82,8 @@ const allPersonas = hasFlag("--all-personas");
 const full = hasFlag("--full");
 const sectionFilter = valueOf("--section");
 const fromDb = hasFlag("--from-db");
+const listChats = hasFlag("--list-chats");
+const calibrate = hasFlag("--calibrate");
 const noMaster = hasFlag("--no-master");
 const withProfile = hasFlag("--with-profile");
 const noProfile = hasFlag("--no-profile");
@@ -80,6 +91,9 @@ const withWatched = hasFlag("--with-watched");
 const withMemory = hasFlag("--with-memory");
 const withMemoryRecall = hasFlag("--with-memory-recall");
 
+const rawDb = valueOf("--db");
+const dbPath = rawDb ?? join(DATA_HOME, "fish.db");
+const rawConv = valueOf("--conv");
 const rawChat = valueOf("--chat");
 const rawKind = valueOf("--kind") as InspectChatKind | undefined;
 const rawPersona = valueOf("--persona");
@@ -87,6 +101,16 @@ const rawEngage = valueOf("--engage") as EngagementMode | undefined;
 const rawProviderKind = valueOf("--provider-kind") as ProviderKind | undefined;
 const rawStage = valueOf("--stage") as InspectStage | undefined;
 const rawRound = valueOf("--round") as InspectRoundKind | undefined;
+
+let convId: number | undefined;
+if (rawConv !== undefined) {
+  const parsed = Number(rawConv);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    console.error(`无效的 --conv：${rawConv}（必须是非负整数）`);
+    process.exit(1);
+  }
+  convId = parsed;
+}
 
 if (rawKind && !["group", "private", "root"].includes(rawKind)) {
   console.error(`无效的 --kind：${rawKind}（仅支持 group | private | root）`);
@@ -114,6 +138,10 @@ if (withProfile && noProfile) {
 }
 if (fromDb && !rawChat) {
   console.error("--from-db 需要配合 --chat <chatKey> 使用");
+  process.exit(1);
+}
+if (calibrate && !rawChat && convId === undefined) {
+  console.error("--calibrate 需要配合 --chat <chatKey> 或 --conv <id> 使用");
   process.exit(1);
 }
 
@@ -224,6 +252,183 @@ function formatSingleReport(report: PromptInspectReport): string {
   return lines.join("\n");
 }
 
+function formatChatList(res: DbConversationListResult): string {
+  const lines: string[] = [];
+  lines.push(`=== DB 会话清单（只读）：${res.dbPath} ===`);
+  if (!res.found) {
+    lines.push("未找到数据库文件。");
+  }
+  for (const w of res.warnings) {
+    lines.push(`提示：${w}`);
+  }
+  if (res.conversations.length === 0) {
+    lines.push("（无会话记录）");
+    return lines.join("\n");
+  }
+  lines.push("");
+  lines.push(
+    [
+      "ID".padStart(4),
+      "类型".padEnd(8),
+      "映射键".padEnd(32),
+      "Entries".padStart(7),
+      "Sys".padStart(4),
+      "Head".padStart(5),
+      "  模型",
+    ].join(" "),
+  );
+  lines.push("-".repeat(92));
+  for (const c of res.conversations) {
+    const modelStr = c.agentModel ? `${c.agentModel.provider}/${c.agentModel.modelId}` : "-";
+    lines.push(
+      [
+        String(c.conversationId).padStart(4),
+        c.kind.padEnd(8),
+        (c.mappingKey ?? "(unmapped)").padEnd(32),
+        String(c.entryCount).padStart(7),
+        String(c.systemEntryCount).padStart(4),
+        (c.hasHeadMarker ? "yes" : "no").padStart(5),
+        `  ${modelStr}`,
+      ].join(" "),
+    );
+  }
+  return lines.join("\n");
+}
+
+function formatCalibrationReport(report: PromptCalibrationReport): string {
+  const lines: string[] = [];
+  lines.push(`=== DB 真实 Prompt 校准报告（只读）===`);
+  lines.push(`状态：${report.status}  DB：${report.dbPath}`);
+  if (report.db) {
+    lines.push(
+      `会话：convId=${report.db.conversationId ?? "-"} chatKey=${report.db.chatKey ?? "(unmapped)"} persona=${report.db.persona ?? "-"} entries=${report.db.entryCount} sysEntries=${report.db.systemEntryCount} head=${report.db.headMarkerKind ?? "none"}`,
+    );
+  }
+
+  if (report.status === "conversation_not_found" || report.status === "no_system_entry") {
+    if (report.notes.length > 0) {
+      lines.push("");
+      lines.push("--- 说明 (notes) ---");
+      for (const n of report.notes) lines.push(`  - ${n}`);
+    }
+    return lines.join("\n");
+  }
+
+  const dbCur = report.db!.current!;
+  const rec = report.reconstructed!;
+  const diff = report.diff!;
+
+  lines.push(
+    `DB 落盘态：total=${dbCur.totalChars} 字（~${dbCur.approxTokens} tok），leading=${dbCur.leadingContent.chars} 字，sections=${dbCur.sections.length} 段`,
+  );
+  lines.push(
+    `同源重建态：total=${rec.collapsed.totalChars} 字（~${rec.collapsed.approxTokens} tok），leading=${rec.collapsed.leadingContent.chars} 字，sections=${rec.collapsed.sections.length} 段`,
+  );
+  lines.push(
+    `比对结果：exactMatch=${diff.systemPromptExactMatch} totalDelta=${diff.totalCharsDelta >= 0 ? "+" : ""}${diff.totalCharsDelta} leadingDelta=${diff.leadingContentDelta >= 0 ? "+" : ""}${diff.leadingContentDelta} sectionOrderMatch=${diff.sectionOrderMatch}`,
+  );
+
+  lines.push("");
+  lines.push("--- 逐 Section Diff ---");
+  lines.push(
+    [
+      "Section".padEnd(18),
+      "状态".padEnd(14),
+      "DB字数".padStart(7),
+      "重建字数".padStart(8),
+      "差值".padStart(7),
+      "  Hash (DB -> 重建)",
+    ].join(" "),
+  );
+  lines.push("-".repeat(92));
+  for (const s of diff.sections) {
+    const deltaStr = `${s.charsDelta >= 0 ? "+" : ""}${s.charsDelta}`;
+    lines.push(
+      [
+        s.key.padEnd(18),
+        s.status.padEnd(14),
+        String(s.dbChars).padStart(7),
+        String(s.reconstructedChars).padStart(8),
+        deltaStr.padStart(7),
+        `  ${s.dbHash ?? "-"} -> ${s.reconstructedHash ?? "-"}`,
+      ].join(" "),
+    );
+    if (s.firstDiff) {
+      lines.push(`    首处差异 L${s.firstDiff.line}:`);
+      lines.push(`      DB  : ${s.firstDiff.dbLine}`);
+      lines.push(`      重建: ${s.firstDiff.reconstructedLine}`);
+    }
+  }
+
+  lines.push("");
+  lines.push("--- 工具集 Diff ---");
+  lines.push(`  DB baseline (${diff.tools.baselineDbTools.length}): ${diff.tools.baselineDbTools.join(", ") || "无"}`);
+  lines.push(`  同源重建 (${diff.tools.reconstructedTools.length}): ${diff.tools.reconstructedTools.join(", ") || "无"}`);
+  lines.push(`  代码新增 (addedInCode): ${diff.tools.addedInCode.join(", ") || "无"}`);
+  lines.push(`  代码移除 (removedInCode): ${diff.tools.removedInCode.join(", ") || "无"}`);
+  lines.push(
+    `  会话内动态加载 (dynamicallyLoadedInSession): ${diff.tools.dynamicallyLoadedInSession.join(", ") || "无"}`,
+  );
+
+  if (report.notes.length > 0) {
+    lines.push("");
+    lines.push("--- 说明 (notes) ---");
+    for (const n of report.notes) lines.push(`  - ${n}`);
+  }
+
+  if (sectionFilter) {
+    const dbSec = dbCur.sections.find((s) => s.key === sectionFilter);
+    const recSec = rec.collapsed.sections.find((s) => s.key === sectionFilter);
+    lines.push("");
+    lines.push(`--- Section 对比全文: ${sectionFilter} ---`);
+    lines.push("[DB 落盘]");
+    lines.push(dbSec ? dbSec.text : "（DB 中无此 section）");
+    lines.push("");
+    lines.push("[同源重建]");
+    lines.push(recSec ? recSec.text : "（重建中无此 section）");
+  }
+
+  if (full) {
+    lines.push("");
+    lines.push("--- DB 落盘完整 System Prompt ---");
+    lines.push(dbCur.systemPrompt);
+    lines.push("");
+    lines.push("--- 同源重建完整 System Prompt ---");
+    lines.push(rec.collapsed.systemPrompt);
+  }
+
+  return lines.join("\n");
+}
+
+if (listChats) {
+  const res = listDbConversations(dbPath);
+  if (json) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    console.log(formatChatList(res));
+  }
+  process.exit(0);
+}
+
+if (calibrate) {
+  const report = await calibratePromptFromDb({
+    dbPath,
+    ...(rawChat ? { chatKey: rawChat } : {}),
+    ...(convId !== undefined ? { conversationId: convId } : {}),
+    ...(rawPersona ? { persona: rawPersona } : {}),
+    ...(rawEngage ? { engageMode: rawEngage } : {}),
+    ...(rawProviderKind ? { providerKind: rawProviderKind } : {}),
+    ...(noMaster ? { master: null } : {}),
+    promptRoot: PROMPT_ROOT,
+  });
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(formatCalibrationReport(report));
+  }
+  process.exit(0);
+}
+
 if (matrixMode) {
   const rows = await inspectPromptMatrix({
     allPersonas,
@@ -261,15 +466,26 @@ const opts: PromptInspectOptions = {
 };
 
 if (fromDb && rawChat) {
-  const dbPath = join(DATA_HOME, "fish.db");
   const fixtures = readDbInspectFixtures(dbPath, rawChat, rawPersona);
   for (const w of fixtures.warnings) {
     console.error(`[prompt:inspect] 提示：${w}`);
   }
   if (!rawPersona) opts.persona = fixtures.persona;
+  if (!noProfile && !withProfile) {
+    opts.groupProfileText = fixtures.groupProfileText ?? null;
+  }
+  if (fixtures.memorySnapshot && fixtures.memorySnapshot.schema === MEMORY_SNAPSHOT_SCHEMA) {
+    opts.memorySnapshot = {
+      schema: fixtures.memorySnapshot.schema,
+      text: fixtures.memorySnapshot.text,
+    };
+  }
   if (fixtures.memoryPublic) opts.memoryPublic = fixtures.memoryPublic;
   if (fixtures.memoryPrivate) opts.memoryPrivate = fixtures.memoryPrivate;
   if (fixtures.watched.length > 0) opts.watched = fixtures.watched;
+  if (!rawProviderKind && fixtures.agentModel?.provider) {
+    opts.providerKind = providerKindOfModel(fixtures.agentModel.provider);
+  }
   if (!rawEngage) {
     const parseGroups = (raw: string | undefined): string[] =>
       (raw ?? "")

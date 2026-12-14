@@ -7,6 +7,7 @@
  *   installToolSurface → installExtensions → installHarness → installMemorySnapshot →
  *   installGroup → conv.submit → pi-durable → @earendil-works/pi-ai/utils/transcript
  */
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +27,7 @@ import { withContext } from "../channel/debounce.ts";
 import type { EngagementMode } from "../fish-config.ts";
 import { openFish, DEFAULT_PERSONA, type GroupProfile, type ModelRef } from "../harness.ts";
 import { emptyMemory, type MemoryState } from "../memory/index.ts";
-import { privateMemoryKeyOf } from "../memory/scope.ts";
+import { baseChatKeyOf, memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.ts";
 import { PROMPT_ROOT } from "../paths.ts";
 import { loadPrompts } from "../prompt/index.ts";
 import {
@@ -39,8 +40,11 @@ import {
 } from "../qq/round-input.ts";
 import {
   ChatsDoc,
+  GroupProfileDoc,
+  MEMORY_SNAPSHOT_SCHEMA,
   MemoryDoc,
   MemoryPrivateDoc,
+  MemorySnapshotDoc,
   WatchDoc,
   type ChatsState,
   type WatchedPerson,
@@ -49,7 +53,7 @@ import { DISABLED_TOOL_PACKAGES } from "../tools/loader.ts";
 import { MASTER_ONLY_TOOL_NAMES } from "../tools/catalog.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
-import type { ProviderKind } from "./scene-text.ts";
+import { providerKindOfModel, type ProviderKind } from "./scene-text.ts";
 import { fileURLToPath } from "node:url";
 
 export { MASTER_ONLY_TOOL_NAMES };
@@ -78,6 +82,10 @@ export interface PromptInspectOptions {
   includeNewsPrepare?: boolean;
   /** 群聊 fresh 阶段默认注入示例 GroupProfile；显式传 null 可关闭。 */
   groupProfile?: GroupProfile | null;
+  /** 若提供则直接覆盖写入 GroupProfileDoc.text 原文（优先级高于 groupProfile）；传 null 时不写群档。 */
+  groupProfileText?: string | null;
+  /** 若提供则在 fish.group() / conv.reset() 后直接设置 MemorySnapshotDoc（传 null 则清空快照）。 */
+  memorySnapshot?: { schema: number; text: string } | null;
   watched?: readonly WatchedPerson[];
   memoryPublic?: MemoryState;
   memoryPrivate?: MemoryState;
@@ -185,10 +193,150 @@ export interface DbInspectFixtures {
   conversationId?: number;
   chats?: ChatsState;
   groupProfileText?: string;
+  memorySnapshot?: {
+    schema: number;
+    text: string;
+    sourceUpdatedAt?: number;
+    refreshedAt?: number;
+  };
+  agentModel?: { provider: string; modelId: string };
+  agentExtensions?: string[];
   memoryPublic?: MemoryState;
   memoryPrivate?: MemoryState;
   watched: WatchedPerson[];
   warnings: string[];
+}
+
+export interface DbConversationSummary {
+  conversationId: number;
+  mappingKey?: string;
+  chatKey?: string;
+  persona?: string;
+  kind: InspectChatKind | "worker" | "unknown";
+  entryCount: number;
+  systemEntryCount: number;
+  latestSystemTimestamp?: number;
+  hasHeadMarker: boolean;
+  agentModel?: { provider: string; modelId: string };
+}
+
+export interface DbConversationListResult {
+  found: boolean;
+  dbPath: string;
+  conversations: DbConversationSummary[];
+  warnings: string[];
+}
+
+export interface DurablePromptSectionInfo {
+  key: string;
+  chars: number;
+  sharePct: number;
+  tagged: boolean;
+  sha256: string;
+  text: string;
+}
+
+export interface DurablePromptToolInfo {
+  name: string;
+  descriptionChars: number;
+  schemaChars: number;
+  totalChars: number;
+}
+
+export interface DurablePromptView {
+  systemPrompt: string;
+  totalChars: number;
+  approxTokens: number;
+  leadingContent: {
+    text: string;
+    chars: number;
+    sharePct: number;
+  };
+  sections: DurablePromptSectionInfo[];
+  tools: {
+    names: string[];
+    items: DurablePromptToolInfo[];
+    totalChars: number;
+  };
+  timestamp?: number;
+}
+
+export interface DurablePromptExtractResult {
+  found: boolean;
+  dbPath: string;
+  conversationId?: number;
+  chatKey?: string;
+  persona?: string;
+  mappingKey?: string;
+  entryCount: number;
+  systemEntryCount: number;
+  headMarkerKind: string | null;
+  hasLegacyGroupProfileEntry: boolean;
+  firstUserPreview?: {
+    chars: number;
+    hasRoundTimeHint: boolean;
+  };
+  baseline?: DurablePromptView;
+  current?: DurablePromptView;
+  warnings: string[];
+}
+
+export interface PromptCalibrationOptions {
+  dbPath: string;
+  chatKey?: string;
+  conversationId?: number;
+  persona?: string;
+  engageMode?: EngagementMode;
+  providerKind?: ProviderKind;
+  master?: string | null;
+  promptRoot?: string;
+  includeRemind?: boolean;
+  includeNewsPrepare?: boolean;
+}
+
+export interface CalibrationSectionDiff {
+  key: string;
+  status: "match" | "changed" | "added_in_code" | "only_in_db";
+  dbChars: number;
+  reconstructedChars: number;
+  charsDelta: number;
+  dbHash: string | null;
+  reconstructedHash: string | null;
+  dbTagged: boolean | null;
+  reconstructedTagged: boolean | null;
+  firstDiff?: {
+    line: number;
+    dbLine: string;
+    reconstructedLine: string;
+  };
+}
+
+export interface PromptCalibrationReport {
+  status: "match" | "drift" | "conversation_not_found" | "no_system_entry";
+  dbPath: string;
+  selector: {
+    chatKey?: string;
+    conversationId?: number;
+    persona?: string;
+  };
+  db?: DurablePromptExtractResult;
+  reconstructed?: PromptInspectReport;
+  diff?: {
+    systemPromptExactMatch: boolean;
+    totalCharsDelta: number;
+    leadingContentDelta: number;
+    sectionOrderMatch: boolean;
+    sections: CalibrationSectionDiff[];
+    tools: {
+      baselineDbTools: string[];
+      currentDbTools: string[];
+      reconstructedTools: string[];
+      addedInCode: string[];
+      removedInCode: string[];
+      dynamicallyLoadedInSession: string[];
+    };
+  };
+  notes: string[];
 }
 
 export interface PromptMatrixRow {
@@ -599,10 +747,19 @@ export async function inspectInitialSessionPrompt(
       conv = await fish.harness.root(ctx, { agent: { model: modelRef } });
     } else {
       const profile =
-        kind === "group" && options.groupProfile !== null
-          ? (options.groupProfile ?? defaultGroupProfileFixture(chatKey, master ?? DEFAULT_MASTER_QQ))
-          : undefined;
+        options.groupProfileText !== undefined
+          ? undefined
+          : kind === "group" && options.groupProfile !== null
+            ? (options.groupProfile ?? defaultGroupProfileFixture(chatKey, master ?? DEFAULT_MASTER_QQ))
+            : undefined;
       conv = await fish.group(chatKey, profile, effectivePersona);
+    }
+
+    if (options.groupProfileText !== undefined) {
+      await fish.harness.commit(async (tx) => {
+        const doc = await tx.doc(GroupProfileDoc, conv.id);
+        doc.text = options.groupProfileText ?? "";
+      }, ctx);
     }
 
     if (options.watched && options.watched.length > 0) {
@@ -617,6 +774,21 @@ export async function inspectInitialSessionPrompt(
         options.handoffText ??
         "【交接摘要】上一页群里聊了周末聚餐和最近的新番，大家情绪轻松，无未决事项。";
       await conv.reset(handoff, ctx);
+    }
+
+    if (options.memorySnapshot !== undefined) {
+      await fish.harness.commit(async (tx) => {
+        const doc = await tx.doc(MemorySnapshotDoc, conv.id);
+        if (options.memorySnapshot === null) {
+          doc.text = "";
+          doc.refreshedAt = Math.max(1, nowTs);
+          doc.schema = MEMORY_SNAPSHOT_SCHEMA;
+        } else {
+          doc.schema = options.memorySnapshot.schema;
+          doc.text = options.memorySnapshot.text;
+          doc.refreshedAt = Math.max(1, nowTs);
+        }
+      }, ctx);
     }
 
     // 构造首轮 User Payload（严格复用真实 withContext / round-input 函数）
@@ -876,15 +1048,70 @@ export async function inspectInitialSessionPrompt(
   }
 }
 
+function sha256Short(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 12);
+}
+
+function dbHasTables(db: DatabaseSync, tableNames: readonly string[]): boolean {
+  const rows = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as { name: string }[];
+  const existing = new Set(rows.map((r) => r.name));
+  return tableNames.every((t) => existing.has(t));
+}
+
+function querySessionDocsFromDb(
+  db: DatabaseSync,
+  kind: string,
+  family: number,
+): { key: string | null; value: unknown }[] {
+  const rows = db
+    .prepare(
+      `SELECT d.key_value AS key_value, r.content AS content
+       FROM documents d
+       JOIN document_revisions r
+         ON r.document_id = d.id AND r.kind = 'base'
+         AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
+                      WHERE r2.document_id = d.id AND r2.kind = 'base')
+       WHERE d.kind = ? AND d.scope_kind = 'session' AND d.owner_id = 0
+         AND d.family = ? AND d.retired_at IS NULL
+       ORDER BY d.id`,
+    )
+    .all(JSON.stringify(kind), family) as { key_value: string | null; content: string }[];
+  return rows.map((row) => ({
+    key: row.key_value === null ? null : (JSON.parse(row.key_value) as string),
+    value: JSON.parse(row.content),
+  }));
+}
+
+function reverseChatsMapping(
+  chats: ChatsState | undefined,
+): Map<number, { mappingKey: string; chatKey: string; persona: string }> {
+  const map = new Map<number, { mappingKey: string; chatKey: string; persona: string }>();
+  if (!chats?.chats) return map;
+  for (const [mappingKey, id] of Object.entries(chats.chats)) {
+    if (typeof id !== "number") continue;
+    if (mappingKey.startsWith("worker:")) {
+      map.set(id, { mappingKey, chatKey: mappingKey, persona: DEFAULT_PERSONA });
+      continue;
+    }
+    const chatKey = baseChatKeyOf(mappingKey);
+    const persona = memoryKeyOf(mappingKey);
+    map.set(id, { mappingKey, chatKey, persona });
+  }
+  return map;
+}
+
 /**
  * 只读读取 var/fish.db（DatabaseSync { readOnly: true }），提取 ChatsDoc / MemoryDoc /
- * MemoryPrivateDoc / WatchDoc，供 inspectInitialSessionPrompt 灌入 MemoryStorage。
- * 绝不对 fish.db 执行任何写入。
+ * MemoryPrivateDoc / WatchDoc / GroupProfileDoc / MemorySnapshotDoc / AgentDoc，
+ * 供 inspectInitialSessionPrompt 灌入 MemoryStorage。绝不对 fish.db 执行任何写入。
  */
 export function readDbInspectFixtures(
   dbPath: string,
   chatKey: string,
   personaOverride?: string,
+  conversationIdOverride?: number,
 ): DbInspectFixtures {
   const warnings: string[] = [];
   if (!existsSync(dbPath)) {
@@ -901,41 +1128,48 @@ export function readDbInspectFixtures(
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const querySessionDocs = (kind: string, family: number): { key: string | null; value: unknown }[] => {
-      const rows = db
-        .prepare(
-          `SELECT d.key_value AS key_value, r.content AS content
-           FROM documents d
-           JOIN document_revisions r
-             ON r.document_id = d.id AND r.kind = 'base'
-             AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
-                          WHERE r2.document_id = d.id AND r2.kind = 'base')
-           WHERE d.kind = ? AND d.scope_kind = 'session' AND d.owner_id = 0
-             AND d.family = ? AND d.retired_at IS NULL
-           ORDER BY d.id`,
-        )
-        .all(JSON.stringify(kind), family) as { key_value: string | null; content: string }[];
-      return rows.map((row) => ({
-        key: row.key_value === null ? null : (JSON.parse(row.key_value) as string),
-        value: JSON.parse(row.content),
-      }));
-    };
+    if (!dbHasTables(db, ["documents", "document_revisions"])) {
+      warnings.push(`数据库缺少 pi-durable 文档表：${dbPath}`);
+      return {
+        found: true,
+        dbPath,
+        chatKey,
+        persona: personaOverride ?? DEFAULT_PERSONA,
+        watched: [],
+        warnings,
+      };
+    }
 
-    const chatsRows = querySessionDocs("fish.chats", 0);
+    const chatsRows = querySessionDocsFromDb(db, "fish.chats", 0);
     const chats = chatsRows[0]?.value as ChatsState | undefined;
-    const persona = personaOverride ?? chats?.personas?.[chatKey] ?? DEFAULT_PERSONA;
-    const mappingKey = persona === DEFAULT_PERSONA ? chatKey : `${chatKey}#${persona}`;
-    const conversationId = chats?.chats?.[mappingKey];
+    const persona = personaOverride ?? (chatKey ? chats?.personas?.[chatKey] : undefined) ?? DEFAULT_PERSONA;
+    const mappingKey = chatKey
+      ? persona === DEFAULT_PERSONA
+        ? chatKey
+        : `${chatKey}#${persona}`
+      : "";
+    const conversationId =
+      typeof conversationIdOverride === "number"
+        ? conversationIdOverride
+        : mappingKey
+          ? chats?.chats?.[mappingKey]
+          : undefined;
 
-    const pubRows = querySessionDocs("fish.memory", 1);
+    const pubRows = querySessionDocsFromDb(db, "fish.memory", 1);
     const memoryPublic = pubRows.find((r) => r.key === persona)?.value as MemoryState | undefined;
 
-    const privRows = querySessionDocs("fish.memory.private", 1);
-    const privKey = privateMemoryKeyOf(persona, chatKey);
-    const memoryPrivate = privRows.find((r) => r.key === privKey)?.value as MemoryState | undefined;
+    const privRows = querySessionDocsFromDb(db, "fish.memory.private", 1);
+    const privKey = chatKey ? privateMemoryKeyOf(persona, chatKey) : "";
+    const memoryPrivate = privKey
+      ? (privRows.find((r) => r.key === privKey)?.value as MemoryState | undefined)
+      : undefined;
 
     let watched: WatchedPerson[] = [];
     let groupProfileText: string | undefined;
+    let memorySnapshot: DbInspectFixtures["memorySnapshot"];
+    let agentModel: DbInspectFixtures["agentModel"];
+    let agentExtensions: string[] | undefined;
+
     if (typeof conversationId === "number") {
       const convDocStmt = db.prepare(
         `SELECT r.content AS content
@@ -963,7 +1197,43 @@ export function readDbInspectFixtures(
         const parsed = JSON.parse(profileRow.content) as { text?: string };
         if (parsed.text) groupProfileText = parsed.text;
       }
-    } else {
+      const snapRow = convDocStmt.get(JSON.stringify("fish.memory.snapshot"), conversationId) as
+        | { content: string }
+        | undefined;
+      if (snapRow) {
+        const parsed = JSON.parse(snapRow.content) as {
+          schema?: unknown;
+          text?: unknown;
+          sourceUpdatedAt?: unknown;
+          refreshedAt?: unknown;
+        };
+        memorySnapshot = {
+          schema: typeof parsed.schema === "number" ? parsed.schema : 0,
+          text: typeof parsed.text === "string" ? parsed.text : "",
+          ...(typeof parsed.sourceUpdatedAt === "number" ? { sourceUpdatedAt: parsed.sourceUpdatedAt } : {}),
+          ...(typeof parsed.refreshedAt === "number" ? { refreshedAt: parsed.refreshedAt } : {}),
+        };
+      }
+      const agentRow = convDocStmt.get(JSON.stringify("pi.agent"), conversationId) as
+        | { content: string }
+        | undefined;
+      if (agentRow) {
+        const parsed = JSON.parse(agentRow.content) as {
+          model?: { provider?: unknown; modelId?: unknown };
+          extensions?: unknown;
+        };
+        if (
+          parsed.model &&
+          typeof parsed.model.provider === "string" &&
+          typeof parsed.model.modelId === "string"
+        ) {
+          agentModel = { provider: parsed.model.provider, modelId: parsed.model.modelId };
+        }
+        if (Array.isArray(parsed.extensions)) {
+          agentExtensions = parsed.extensions.filter((x): x is string => typeof x === "string");
+        }
+      }
+    } else if (mappingKey) {
       warnings.push(`fish.chats 中未找到映射键 ${mappingKey}（将以空 watch 列表继续）`);
     }
 
@@ -975,6 +1245,9 @@ export function readDbInspectFixtures(
       ...(typeof conversationId === "number" ? { conversationId } : {}),
       ...(chats ? { chats } : {}),
       ...(groupProfileText ? { groupProfileText } : {}),
+      ...(memorySnapshot ? { memorySnapshot } : {}),
+      ...(agentModel ? { agentModel } : {}),
+      ...(agentExtensions ? { agentExtensions } : {}),
       ...(memoryPublic ? { memoryPublic } : {}),
       ...(memoryPrivate ? { memoryPrivate } : {}),
       watched,
@@ -983,6 +1256,755 @@ export function readDbInspectFixtures(
   } finally {
     db.close();
   }
+}
+
+/**
+ * 只读列出 fish.db 中所有已登记/已存在的会话摘要。
+ */
+export function listDbConversations(dbPath: string): DbConversationListResult {
+  const warnings: string[] = [];
+  if (!existsSync(dbPath)) {
+    warnings.push(`找不到数据库文件：${dbPath}`);
+    return { found: false, dbPath, conversations: [], warnings };
+  }
+
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    if (!dbHasTables(db, ["conversations", "entries", "documents", "document_revisions"])) {
+      warnings.push(`数据库缺少 pi-durable 核心表：${dbPath}`);
+      return { found: true, dbPath, conversations: [], warnings };
+    }
+
+    const chatsRows = querySessionDocsFromDb(db, "fish.chats", 0);
+    const chats = chatsRows[0]?.value as ChatsState | undefined;
+    const chatByConvId = reverseChatsMapping(chats);
+
+    const convRows = db.prepare("SELECT id FROM conversations ORDER BY id ASC").all() as { id: number }[];
+    const entryStatsRows = db
+      .prepare(
+        `SELECT
+           conversation_id,
+           COUNT(*) AS entry_count,
+           SUM(CASE WHEN json_extract(record, '$.kind') = 'pi.system' THEN 1 ELSE 0 END) AS system_entry_count,
+           MAX(CASE WHEN json_extract(record, '$.kind') = 'pi.system'
+                    THEN COALESCE(json_extract(record, '$.timestamp'), json_extract(record, '$.model[0].timestamp'))
+                    ELSE NULL END) AS latest_system_ts,
+           MAX(CASE WHEN head IS NOT NULL THEN 1 ELSE 0 END) AS has_head_marker
+         FROM entries
+         GROUP BY conversation_id`,
+      )
+      .all() as {
+      conversation_id: number;
+      entry_count: number;
+      system_entry_count: number;
+      latest_system_ts: number | null;
+      has_head_marker: number;
+    }[];
+
+    const entryStats = new Map<
+      number,
+      {
+        entryCount: number;
+        systemEntryCount: number;
+        latestSystemTimestamp?: number;
+        hasHeadMarker: boolean;
+      }
+    >();
+    for (const row of entryStatsRows) {
+      entryStats.set(row.conversation_id, {
+        entryCount: Number(row.entry_count ?? 0),
+        systemEntryCount: Number(row.system_entry_count ?? 0),
+        ...(typeof row.latest_system_ts === "number" ? { latestSystemTimestamp: row.latest_system_ts } : {}),
+        hasHeadMarker: Number(row.has_head_marker ?? 0) > 0,
+      });
+    }
+
+    const agentRows = db
+      .prepare(
+        `SELECT d.owner_id AS owner_id, r.content AS content
+         FROM documents d
+         JOIN document_revisions r
+           ON r.document_id = d.id AND r.kind = 'base'
+           AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
+                        WHERE r2.document_id = d.id AND r2.kind = 'base')
+         WHERE d.kind = ? AND d.scope_kind = 'conversation'
+           AND d.family = 0 AND d.retired_at IS NULL
+         ORDER BY d.id ASC`,
+      )
+      .all(JSON.stringify("pi.agent")) as { owner_id: number; content: string }[];
+
+    const agentModelByConvId = new Map<number, { provider: string; modelId: string }>();
+    for (const row of agentRows) {
+      const parsed = JSON.parse(row.content) as { model?: { provider?: unknown; modelId?: unknown } };
+      if (
+        parsed.model &&
+        typeof parsed.model.provider === "string" &&
+        typeof parsed.model.modelId === "string"
+      ) {
+        agentModelByConvId.set(row.owner_id, {
+          provider: parsed.model.provider,
+          modelId: parsed.model.modelId,
+        });
+      }
+    }
+
+    const allIds = new Set<number>();
+    for (const r of convRows) allIds.add(r.id);
+    for (const id of entryStats.keys()) allIds.add(id);
+    for (const id of chatByConvId.keys()) allIds.add(id);
+
+    const sortedIds = [...allIds].sort((a, b) => a - b);
+    const conversations: DbConversationSummary[] = sortedIds.map((conversationId) => {
+      const mapping = chatByConvId.get(conversationId);
+      const stats = entryStats.get(conversationId) ?? {
+        entryCount: 0,
+        systemEntryCount: 0,
+        hasHeadMarker: false,
+      };
+      const agentModel = agentModelByConvId.get(conversationId);
+
+      let kind: DbConversationSummary["kind"] = "unknown";
+      if (mapping) {
+        if (mapping.mappingKey.startsWith("worker:")) {
+          kind = "worker";
+        } else {
+          kind = isPrivateChatKey(mapping.chatKey) ? "private" : "group";
+        }
+      }
+
+      return {
+        conversationId,
+        ...(mapping
+          ? {
+              mappingKey: mapping.mappingKey,
+              chatKey: mapping.chatKey,
+              persona: mapping.persona,
+            }
+          : {}),
+        kind,
+        entryCount: stats.entryCount,
+        systemEntryCount: stats.systemEntryCount,
+        ...(stats.latestSystemTimestamp !== undefined
+          ? { latestSystemTimestamp: stats.latestSystemTimestamp }
+          : {}),
+        hasHeadMarker: stats.hasHeadMarker,
+        ...(agentModel ? { agentModel } : {}),
+      };
+    });
+
+    return { found: true, dbPath, conversations, warnings };
+  } finally {
+    db.close();
+  }
+}
+
+interface DurableEntryRecord {
+  id: number;
+  kind?: string;
+  head?: number;
+  timestamp?: number;
+  model?: Message[];
+  edits?: {
+    target: number;
+    action: "omit" | "replace";
+    messages?: Message[];
+  }[];
+}
+
+const DURABLE_EXCLUDED_STOP_REASONS = new Set(["aborted", "error", "deferred"]);
+
+function durableContribute(
+  entry: DurableEntryRecord,
+  edit: { target: number; action: "omit" | "replace"; messages?: Message[] } | undefined,
+): Message[] {
+  if (edit?.action === "omit") return [];
+  const contributed = edit?.action === "replace" ? (edit.messages ?? []) : (entry.model ?? []);
+  return contributed.filter(
+    (msg) =>
+      msg.role !== "assistant" ||
+      !DURABLE_EXCLUDED_STOP_REASONS.has((msg as { stopReason?: string }).stopReason ?? ""),
+  );
+}
+
+function durableCarriesSystemMessage(entry: DurableEntryRecord): boolean {
+  const isSystem = (m: Message) => m.role === "system";
+  return (
+    (entry.model?.some(isSystem) ?? false) ||
+    (entry.edits?.some((edit) => edit.action === "replace" && (edit.messages?.some(isSystem) ?? false)) ?? false)
+  );
+}
+
+function durableFindBaseline(
+  head: DurableEntryRecord | undefined,
+  entries: readonly DurableEntryRecord[],
+): Message | null | undefined {
+  for (const entry of entries) {
+    if (head !== undefined && entry.id <= head.id) continue;
+    if (entry.kind === "pi.system") {
+      return entry.model?.find((m) => m.role === "system") ?? null;
+    }
+    if (head === undefined && durableCarriesSystemMessage(entry)) {
+      return null;
+    }
+  }
+  return undefined;
+}
+
+function durableLeadWithSystem(
+  messages: readonly Message[],
+  baseline: Message | null | undefined,
+): Message[] {
+  const index = messages.findIndex((m) => m.role === "system");
+  if (index <= 0) return [...messages];
+  const system = messages[index]!;
+  if (system !== baseline && messages.slice(0, index).some((m) => m.role !== "user")) {
+    return [...messages];
+  }
+  return [system, ...messages.slice(0, index), ...messages.slice(index + 1)];
+}
+
+function replayDurableEntries(
+  headEntry: DurableEntryRecord | undefined,
+  range: readonly DurableEntryRecord[],
+): { active: DurableEntryRecord[]; messages: Message[] } {
+  const edits = new Map<number, { target: number; action: "omit" | "replace"; messages?: Message[] }>();
+  for (const entry of range) {
+    for (const edit of entry.edits ?? []) {
+      edits.set(edit.target, edit);
+    }
+  }
+  const active =
+    headEntry === undefined
+      ? [...range]
+      : [headEntry, ...range.filter((e) => e.head === undefined)];
+  const flatMessages = active.flatMap((entry) => durableContribute(entry, edits.get(entry.id)));
+  const baseline = durableFindBaseline(headEntry, active);
+  const messages = durableLeadWithSystem(flatMessages, baseline);
+  return { active, messages };
+}
+
+function buildDurablePromptView(messages: readonly Message[], timestamp?: number): DurablePromptView {
+  const systemPrompt = getCurrentSystemPrompt(messages);
+  const currentSys = getCurrentSystemMessage(messages);
+  const totalChars = systemPrompt.length;
+  const approxTokens = estimateApproxTokens(systemPrompt);
+  const leadingText = currentSys ? textFromContent(currentSys.content) : "";
+  const leadingChars = leadingText.length;
+
+  const sections: DurablePromptSectionInfo[] = [];
+  if (currentSys?.sections) {
+    for (const [key, val] of Object.entries(currentSys.sections)) {
+      if (typeof val !== "string") continue;
+      const tagged = systemPrompt.includes(`<${key}>`) && systemPrompt.includes(`</${key}>`);
+      sections.push({
+        key,
+        chars: val.length,
+        sharePct: pct(val.length, totalChars),
+        tagged,
+        sha256: sha256Short(val),
+        text: val,
+      });
+    }
+  }
+
+  const toolsRaw: Tool[] = getCurrentTools(messages);
+  const items: DurablePromptToolInfo[] = toolsRaw.map((tool) => {
+    const descriptionChars = (tool.description ?? "").length;
+    const schemaChars = JSON.stringify(tool.parameters ?? {}).length;
+    return {
+      name: tool.name,
+      descriptionChars,
+      schemaChars,
+      totalChars: tool.name.length + descriptionChars + schemaChars,
+    };
+  });
+  const toolsTotalChars = items.reduce((sum, t) => sum + t.totalChars, 0);
+
+  return {
+    systemPrompt,
+    totalChars,
+    approxTokens,
+    leadingContent: {
+      text: leadingText,
+      chars: leadingChars,
+      sharePct: pct(leadingChars, totalChars),
+    },
+    sections,
+    tools: {
+      names: items.map((t) => t.name),
+      items,
+      totalChars: toolsTotalChars,
+    },
+    ...(timestamp !== undefined ? { timestamp } : {}),
+  };
+}
+
+/**
+ * 只读从 fish.db 的 entries 表重放当前页上下文，提取 baseline 与 current 两份真实落盘头部 prompt 视图。
+ */
+export function extractDurablePromptFromDb(
+  dbPath: string,
+  selector: { chatKey?: string; conversationId?: number; persona?: string },
+): DurablePromptExtractResult {
+  const warnings: string[] = [];
+  if (!existsSync(dbPath)) {
+    warnings.push(`找不到数据库文件：${dbPath}`);
+    return {
+      found: false,
+      dbPath,
+      entryCount: 0,
+      systemEntryCount: 0,
+      headMarkerKind: null,
+      hasLegacyGroupProfileEntry: false,
+      warnings,
+    };
+  }
+
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    if (!dbHasTables(db, ["conversations", "entries", "documents", "document_revisions"])) {
+      warnings.push(`数据库缺少 pi-durable 核心表：${dbPath}`);
+      return {
+        found: false,
+        dbPath,
+        entryCount: 0,
+        systemEntryCount: 0,
+        headMarkerKind: null,
+        hasLegacyGroupProfileEntry: false,
+        warnings,
+      };
+    }
+
+    const chatsRows = querySessionDocsFromDb(db, "fish.chats", 0);
+    const chats = chatsRows[0]?.value as ChatsState | undefined;
+    const chatByConvId = reverseChatsMapping(chats);
+
+    let conversationId = selector.conversationId;
+    let chatKey = selector.chatKey;
+    let persona = selector.persona;
+    let mappingKey: string | undefined;
+
+    if (typeof conversationId === "number") {
+      const mapped = chatByConvId.get(conversationId);
+      if (mapped) {
+        mappingKey = mapped.mappingKey;
+        if (!chatKey) chatKey = mapped.chatKey;
+        if (!persona) persona = mapped.persona;
+      }
+      const convExists = db
+        .prepare("SELECT 1 AS ok FROM conversations WHERE id = ? LIMIT 1")
+        .get(conversationId) as { ok: number } | undefined;
+      const entryExists = db
+        .prepare("SELECT 1 AS ok FROM entries WHERE conversation_id = ? LIMIT 1")
+        .get(conversationId) as { ok: number } | undefined;
+      if (!convExists && !entryExists) {
+        warnings.push(`数据库中未找到会话 ID：${conversationId}`);
+        return {
+          found: false,
+          dbPath,
+          conversationId,
+          ...(chatKey ? { chatKey } : {}),
+          ...(persona ? { persona } : {}),
+          ...(mappingKey ? { mappingKey } : {}),
+          entryCount: 0,
+          systemEntryCount: 0,
+          headMarkerKind: null,
+          hasLegacyGroupProfileEntry: false,
+          warnings,
+        };
+      }
+    } else if (chatKey) {
+      persona = persona ?? chats?.personas?.[chatKey] ?? DEFAULT_PERSONA;
+      mappingKey = persona === DEFAULT_PERSONA ? chatKey : `${chatKey}#${persona}`;
+      conversationId = chats?.chats?.[mappingKey];
+      if (typeof conversationId !== "number") {
+        warnings.push(`fish.chats 中未找到映射键：${mappingKey}`);
+        return {
+          found: false,
+          dbPath,
+          chatKey,
+          persona,
+          mappingKey,
+          entryCount: 0,
+          systemEntryCount: 0,
+          headMarkerKind: null,
+          hasLegacyGroupProfileEntry: false,
+          warnings,
+        };
+      }
+    } else {
+      warnings.push("必须提供 chatKey 或 conversationId 之一");
+      return {
+        found: false,
+        dbPath,
+        entryCount: 0,
+        systemEntryCount: 0,
+        headMarkerKind: null,
+        hasLegacyGroupProfileEntry: false,
+        warnings,
+      };
+    }
+
+    const headRow = db
+      .prepare(
+        `SELECT id, head, record
+         FROM entries
+         WHERE conversation_id = ? AND head IS NOT NULL
+         ORDER BY id DESC
+         LIMIT 1`,
+      )
+      .get(conversationId) as { id: number; head: number; record: string } | undefined;
+
+    const headEntry: DurableEntryRecord | undefined = headRow
+      ? (JSON.parse(headRow.record) as DurableEntryRecord)
+      : undefined;
+
+    const rangeRows = (
+      headEntry && typeof headEntry.head === "number"
+        ? db
+            .prepare(
+              `SELECT id, head, record
+               FROM entries
+               WHERE conversation_id = ? AND id >= ?
+               ORDER BY id ASC`,
+            )
+            .all(conversationId, headEntry.head)
+        : db
+            .prepare(
+              `SELECT id, head, record
+               FROM entries
+               WHERE conversation_id = ?
+               ORDER BY id ASC`,
+            )
+            .all(conversationId)
+    ) as { id: number; head: number | null; record: string }[];
+
+    const range: DurableEntryRecord[] = rangeRows.map((row) => JSON.parse(row.record) as DurableEntryRecord);
+    const { active, messages: currentMessages } = replayDurableEntries(headEntry, range);
+
+    const systemEntries = active.filter((e) => e.kind === "pi.system");
+    const systemEntryCount = systemEntries.length;
+    const headMarkerKind = headEntry?.kind ?? null;
+    const hasLegacyGroupProfileEntry = active.some((e) => e.kind === "fish.group-profile");
+
+    let firstUserPreview: DurablePromptExtractResult["firstUserPreview"];
+    for (const entry of active) {
+      if (entry.kind === "pi.user") {
+        const userMsg = entry.model?.find((m) => m.role === "user");
+        const text = userMsg ? textFromContent((userMsg as { content?: unknown }).content) : "";
+        firstUserPreview = {
+          chars: text.length,
+          hasRoundTimeHint: text.startsWith("[当前时间"),
+        };
+        break;
+      }
+    }
+
+    if (systemEntryCount === 0) {
+      return {
+        found: true,
+        dbPath,
+        conversationId,
+        ...(chatKey ? { chatKey } : {}),
+        ...(persona ? { persona } : {}),
+        ...(mappingKey ? { mappingKey } : {}),
+        entryCount: active.length,
+        systemEntryCount: 0,
+        headMarkerKind,
+        hasLegacyGroupProfileEntry,
+        ...(firstUserPreview ? { firstUserPreview } : {}),
+        warnings,
+      };
+    }
+
+    const firstSystemAfterHead =
+      active.find((e) => (headEntry === undefined || e.id > headEntry.id) && e.kind === "pi.system") ??
+      systemEntries[0]!;
+    const latestSystemEntry = systemEntries[systemEntries.length - 1]!;
+
+    const baselineRange = range.filter((e) => e.id <= firstSystemAfterHead.id);
+    const { messages: baselineMessages } = replayDurableEntries(headEntry, baselineRange);
+
+    const tsOf = (entry: DurableEntryRecord): number | undefined => {
+      if (typeof entry.timestamp === "number") return entry.timestamp;
+      const m = entry.model?.[0] as { timestamp?: unknown } | undefined;
+      return typeof m?.timestamp === "number" ? m.timestamp : undefined;
+    };
+
+    const baseline = buildDurablePromptView(baselineMessages, tsOf(firstSystemAfterHead));
+    const current = buildDurablePromptView(currentMessages, tsOf(latestSystemEntry));
+
+    return {
+      found: true,
+      dbPath,
+      conversationId,
+      ...(chatKey ? { chatKey } : {}),
+      ...(persona ? { persona } : {}),
+      ...(mappingKey ? { mappingKey } : {}),
+      entryCount: active.length,
+      systemEntryCount,
+      headMarkerKind,
+      hasLegacyGroupProfileEntry,
+      ...(firstUserPreview ? { firstUserPreview } : {}),
+      baseline,
+      current,
+      warnings,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+function truncateLine(line: string, max = 120): string {
+  return line.length <= max ? line : `${line.slice(0, max)}…`;
+}
+
+function findFirstLineDiff(
+  dbText: string,
+  reconstructedText: string,
+): { line: number; dbLine: string; reconstructedLine: string } | undefined {
+  const dbLines = dbText.split("\n");
+  const recLines = reconstructedText.split("\n");
+  const maxLen = Math.max(dbLines.length, recLines.length);
+  for (let i = 0; i < maxLen; i++) {
+    const a = dbLines[i] ?? "";
+    const b = recLines[i] ?? "";
+    if (a !== b) {
+      return {
+        line: i + 1,
+        dbLine: truncateLine(a),
+        reconstructedLine: truncateLine(b),
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 端到端校准：从 fish.db 只读捞回真实落盘 prompt，并用 DB 真实状态走同源重建，逐 section 与工具集做精确 diff。
+ */
+export async function calibratePromptFromDb(
+  options: PromptCalibrationOptions,
+): Promise<PromptCalibrationReport> {
+  const notes: string[] = [];
+  const selector = {
+    ...(options.chatKey ? { chatKey: options.chatKey } : {}),
+    ...(options.conversationId !== undefined ? { conversationId: options.conversationId } : {}),
+    ...(options.persona ? { persona: options.persona } : {}),
+  };
+
+  const extracted = extractDurablePromptFromDb(options.dbPath, selector);
+  notes.push(...extracted.warnings);
+
+  if (!extracted.found) {
+    return {
+      status: "conversation_not_found",
+      dbPath: options.dbPath,
+      selector,
+      db: extracted,
+      notes,
+    };
+  }
+
+  if (!extracted.current || !extracted.baseline || extracted.systemEntryCount === 0) {
+    notes.push("目标会话当前页不存在 pi.system entry，无法提取落盘头部 prompt。");
+    return {
+      status: "no_system_entry",
+      dbPath: options.dbPath,
+      selector,
+      db: extracted,
+      notes,
+    };
+  }
+
+  const fixtures = readDbInspectFixtures(
+    options.dbPath,
+    extracted.chatKey ?? "",
+    extracted.persona,
+    extracted.conversationId,
+  );
+  for (const w of fixtures.warnings) {
+    if (!notes.includes(w)) notes.push(w);
+  }
+
+  if (extracted.hasLegacyGroupProfileEntry) {
+    notes.push("DB 当前页包含旧版遗留 fish.group-profile entry（已迁为 group_profile section）。");
+  }
+
+  let kind: InspectChatKind;
+  if (extracted.chatKey) {
+    kind = isPrivateChatKey(extracted.chatKey) ? "private" : "group";
+  } else {
+    kind = "root";
+    notes.push("fish.chats 中未查到该 conversationId 对应的 chatKey，按 root 会话重建。");
+  }
+
+  const stage: InspectStage = extracted.headMarkerKind ? "compacted" : "fresh";
+
+  let providerKind: ProviderKind;
+  if (options.providerKind) {
+    providerKind = options.providerKind;
+  } else if (fixtures.agentModel?.provider) {
+    providerKind = providerKindOfModel(fixtures.agentModel.provider);
+    notes.push(`由 DB AgentDoc(${fixtures.agentModel.provider}/${fixtures.agentModel.modelId}) 自动推断 providerKind=${providerKind}。`);
+  } else {
+    providerKind = "cloud";
+    notes.push("DB AgentDoc 缺少 model.provider，默认假设 providerKind=cloud。");
+  }
+
+  let engageMode: EngagementMode;
+  if (options.engageMode) {
+    engageMode = options.engageMode;
+  } else {
+    engageMode = kind === "group" ? "free" : "legacy";
+    if (kind === "group") {
+      notes.push("未显式指定 --engage，默认假设 engageMode=free。");
+    }
+  }
+
+  let memorySnapshotOpt: { schema: number; text: string } | null = null;
+  if (fixtures.memorySnapshot) {
+    if (fixtures.memorySnapshot.schema === MEMORY_SNAPSHOT_SCHEMA) {
+      memorySnapshotOpt = {
+        schema: fixtures.memorySnapshot.schema,
+        text: fixtures.memorySnapshot.text,
+      };
+    } else {
+      notes.push(
+        `DB MemorySnapshotDoc schema=${fixtures.memorySnapshot.schema} 与当前代码 MEMORY_SNAPSHOT_SCHEMA=${MEMORY_SNAPSHOT_SCHEMA} 不一致，重建时按空快照处理。`,
+      );
+    }
+  }
+
+  const reconstructed = await inspectInitialSessionPrompt({
+    ...(extracted.chatKey ? { chatKey: extracted.chatKey } : {}),
+    kind,
+    persona: extracted.persona ?? fixtures.persona,
+    engageMode,
+    providerKind,
+    stage,
+    ...(options.master !== undefined ? { master: options.master } : {}),
+    ...(options.promptRoot ? { promptRoot: options.promptRoot } : {}),
+    ...(options.includeRemind !== undefined ? { includeRemind: options.includeRemind } : {}),
+    ...(options.includeNewsPrepare !== undefined ? { includeNewsPrepare: options.includeNewsPrepare } : {}),
+    groupProfileText: fixtures.groupProfileText ?? null,
+    memorySnapshot: memorySnapshotOpt,
+    watched: fixtures.watched,
+  });
+
+  const dbCurrent = extracted.current;
+  const dbBaseline = extracted.baseline;
+  const recCollapsed = reconstructed.collapsed;
+
+  const systemPromptExactMatch = dbCurrent.systemPrompt === recCollapsed.systemPrompt;
+  const totalCharsDelta = recCollapsed.totalChars - dbCurrent.totalChars;
+  const leadingContentDelta = recCollapsed.leadingContent.chars - dbCurrent.leadingContent.chars;
+
+  const dbSectionKeys = dbCurrent.sections.map((s) => s.key);
+  const recSectionKeys = recCollapsed.sections.map((s) => s.key);
+  const sectionOrderMatch =
+    dbSectionKeys.length === recSectionKeys.length &&
+    dbSectionKeys.every((k, i) => k === recSectionKeys[i]);
+
+  const dbSectionMap = new Map(dbCurrent.sections.map((s) => [s.key, s]));
+  const recSectionMap = new Map(recCollapsed.sections.map((s) => [s.key, s]));
+
+  const mergedKeys: string[] = [];
+  for (const k of dbSectionKeys) {
+    if (!mergedKeys.includes(k)) mergedKeys.push(k);
+  }
+  for (const k of recSectionKeys) {
+    if (!mergedKeys.includes(k)) mergedKeys.push(k);
+  }
+
+  const sectionsDiff: CalibrationSectionDiff[] = mergedKeys.map((key) => {
+    const dbSec = dbSectionMap.get(key);
+    const recSec = recSectionMap.get(key);
+
+    if (dbSec && !recSec) {
+      return {
+        key,
+        status: "only_in_db",
+        dbChars: dbSec.chars,
+        reconstructedChars: 0,
+        charsDelta: -dbSec.chars,
+        dbHash: dbSec.sha256,
+        reconstructedHash: null,
+        dbTagged: dbSec.tagged,
+        reconstructedTagged: null,
+      };
+    }
+    if (!dbSec && recSec) {
+      return {
+        key,
+        status: "added_in_code",
+        dbChars: 0,
+        reconstructedChars: recSec.chars,
+        charsDelta: recSec.chars,
+        dbHash: null,
+        reconstructedHash: sha256Short(recSec.text),
+        dbTagged: null,
+        reconstructedTagged: recSec.tagged,
+      };
+    }
+
+    const recHash = sha256Short(recSec!.text);
+    const isSame = dbSec!.text === recSec!.text && dbSec!.tagged === recSec!.tagged;
+    const firstDiff = isSame ? undefined : findFirstLineDiff(dbSec!.text, recSec!.text);
+
+    return {
+      key,
+      status: isSame ? "match" : "changed",
+      dbChars: dbSec!.chars,
+      reconstructedChars: recSec!.chars,
+      charsDelta: recSec!.chars - dbSec!.chars,
+      dbHash: dbSec!.sha256,
+      reconstructedHash: recHash,
+      dbTagged: dbSec!.tagged,
+      reconstructedTagged: recSec!.tagged,
+      ...(firstDiff ? { firstDiff } : {}),
+    };
+  });
+
+  const baselineDbTools = dbBaseline.tools.names;
+  const currentDbTools = dbCurrent.tools.names;
+  const reconstructedTools = reconstructed.tools.eager.map((t) => t.name);
+
+  const baselineSet = new Set(baselineDbTools);
+  const reconstructedSet = new Set(reconstructedTools);
+
+  const addedInCode = reconstructedTools.filter((name) => !baselineSet.has(name));
+  const removedInCode = baselineDbTools.filter((name) => !reconstructedSet.has(name));
+  const dynamicallyLoadedInSession = currentDbTools.filter((name) => !baselineSet.has(name));
+
+  const status =
+    systemPromptExactMatch && addedInCode.length === 0 && removedInCode.length === 0
+      ? "match"
+      : "drift";
+
+  return {
+    status,
+    dbPath: options.dbPath,
+    selector,
+    db: extracted,
+    reconstructed,
+    diff: {
+      systemPromptExactMatch,
+      totalCharsDelta,
+      leadingContentDelta,
+      sectionOrderMatch,
+      sections: sectionsDiff,
+      tools: {
+        baselineDbTools,
+        currentDbTools,
+        reconstructedTools,
+        addedInCode,
+        removedInCode,
+        dynamicallyLoadedInSession,
+      },
+    },
+    notes,
+  };
 }
 
 /**

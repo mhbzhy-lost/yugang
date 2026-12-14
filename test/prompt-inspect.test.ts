@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -19,10 +20,12 @@ import { formatLocalRoundTime, prependRoundTimeHint } from "../src/qq/round-inpu
 import { MemoryDoc, MemoryPrivateDoc, WatchDoc } from "../src/store.ts";
 import {
   buildDiagnostics,
+  calibratePromptFromDb,
   defaultGroupProfileFixture,
   defaultMemoryFixture,
   defaultWatchedFixture,
   inspectInitialSessionPrompt,
+  listDbConversations,
   readDbInspectFixtures,
 } from "../src/fish/prompt-inspect.ts";
 
@@ -310,4 +313,240 @@ test("每轮用户输入头部携带本地时间锚点且不进 system prompt �
   const report = await inspectInitialSessionPrompt({ kind: "group", now: fixedTs });
   assert.ok(report.userMessage.text.startsWith("[当前时间 2026-12-14 周一 17:07]\n"));
   assert.equal(report.collapsed.systemPrompt.includes("2026-12-14 周一 17:07"), false, "动态时间绝不进 system prompt");
+});
+
+test("DB 只读校准：冷启动精确一致（match）、listDbConversations 与零写入验证", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "yg-cal-fresh-"));
+  const dbPath = join(tempDir, "fish.db");
+  const chatKey = "qq:group:77701";
+  const master = "2928390812";
+
+  try {
+    const storage = await openNodeSqliteStorage(dbPath);
+    const faux = fauxProvider({ provider: "cal-cloud" });
+    faux.setResponses([fauxAssistantMessage("")]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+
+    const fish = await openFish({
+      storage,
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
+      promptRoot: PROMPT_ROOT,
+      mediaRoot: join(tempDir, "media"),
+      workspaceRoot: join(tempDir, "ws"),
+      master,
+      engagementOf: () => "free",
+      emit: () => {},
+      react: () => {},
+    });
+
+    const conv = await fish.group(chatKey, defaultGroupProfileFixture(chatKey, master));
+    await (await conv.submit({ type: "input", content: "大家好" }, ctx)).wait(ctx);
+    await fish.close();
+
+    const beforeStat = statSync(dbPath);
+    const listed = listDbConversations(dbPath);
+    assert.equal(listed.found, true);
+    const foundConv = listed.conversations.find((c) => c.conversationId === conv.id);
+    assert.ok(foundConv, "listDbConversations 应找到该会话");
+    assert.equal(foundConv.chatKey, chatKey);
+    assert.equal(foundConv.kind, "group");
+    assert.ok(foundConv.systemEntryCount >= 1);
+
+    const cal = await calibratePromptFromDb({
+      dbPath,
+      chatKey,
+      master,
+      engageMode: "free",
+      includeRemind: false,
+      includeNewsPrepare: false,
+    });
+    const afterStat = statSync(dbPath);
+
+    assert.equal(cal.status, "match");
+    assert.equal(cal.diff?.systemPromptExactMatch, true);
+    assert.equal(cal.diff?.sectionOrderMatch, true);
+    assert.equal(cal.diff?.totalCharsDelta, 0);
+    assert.ok(cal.diff?.sections.every((s) => s.status === "match"), "所有 section 应为 match");
+    assert.deepEqual(cal.diff?.tools.addedInCode, []);
+    assert.deepEqual(cal.diff?.tools.removedInCode, []);
+    assert.equal(afterStat.mtimeMs, beforeStat.mtimeMs, "只读校准不得修改 DB 文件");
+    assert.equal(afterStat.size, beforeStat.size, "只读校准不得改变 DB 文件大小");
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("DB 只读校准：动态 WatchDoc patch 与 conv.reset 换页后仍精确一致（match）", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "yg-cal-reset-"));
+  const dbPath = join(tempDir, "fish.db");
+  const chatKey = "qq:group:77702";
+  const master = "2928390812";
+
+  try {
+    const storage = await openNodeSqliteStorage(dbPath);
+    const faux = fauxProvider({ provider: "cal-cloud-reset" });
+    faux.setResponses([fauxAssistantMessage(""), fauxAssistantMessage(""), fauxAssistantMessage("")]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+
+    const fish = await openFish({
+      storage,
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
+      promptRoot: PROMPT_ROOT,
+      mediaRoot: join(tempDir, "media"),
+      workspaceRoot: join(tempDir, "ws"),
+      master,
+      engagementOf: () => "free",
+      emit: () => {},
+      react: () => {},
+    });
+
+    const conv = await fish.group(chatKey, defaultGroupProfileFixture(chatKey, master));
+    // 第 1 轮
+    await (await conv.submit({ type: "input", content: "第一轮" }, ctx)).wait(ctx);
+    // 写入 WatchDoc 跑第 2 轮触发 pi.system 增量 patch
+    await fish.harness.commit(async (tx) => {
+      const watch = await tx.doc(WatchDoc, conv.id);
+      watch.people = defaultWatchedFixture();
+    }, ctx);
+    await (await conv.submit({ type: "input", content: "第二轮" }, ctx)).wait(ctx);
+    // 换页 reset 跑第 3 轮触发新 head marker + 完整基线
+    await conv.reset("【交接摘要】前两轮聊了日常。", ctx);
+    await (await conv.submit({ type: "input", content: "第三轮" }, ctx)).wait(ctx);
+    await fish.close();
+
+    const cal = await calibratePromptFromDb({
+      dbPath,
+      chatKey,
+      master,
+      engageMode: "free",
+      includeRemind: false,
+      includeNewsPrepare: false,
+    });
+
+    assert.equal(cal.db?.headMarkerKind, "pi.reset");
+    assert.ok((cal.db?.systemEntryCount ?? 0) >= 1);
+    assert.equal(cal.status, "match");
+    assert.equal(cal.diff?.systemPromptExactMatch, true);
+    assert.equal(cal.diff?.sectionOrderMatch, true);
+    assert.ok(cal.diff?.sections.some((s) => s.key === "watched" && s.status === "match"));
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("DB 只读校准：检出 prompt 漂移（drift）并定位变更 section 与 firstDiff", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "yg-cal-drift-"));
+  const dbPath = join(tempDir, "fish.db");
+  const patchedPromptRoot = join(tempDir, "prompt");
+  const chatKey = "qq:group:77703";
+  const master = "2928390812";
+
+  try {
+    const storage = await openNodeSqliteStorage(dbPath);
+    const faux = fauxProvider({ provider: "cal-cloud-drift" });
+    faux.setResponses([fauxAssistantMessage("")]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+
+    const fish = await openFish({
+      storage,
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
+      promptRoot: PROMPT_ROOT,
+      mediaRoot: join(tempDir, "media"),
+      workspaceRoot: join(tempDir, "ws"),
+      master,
+      engagementOf: () => "free",
+      emit: () => {},
+      react: () => {},
+    });
+
+    const conv = await fish.group(chatKey, defaultGroupProfileFixture(chatKey, master));
+    await (await conv.submit({ type: "input", content: "测试漂移" }, ctx)).wait(ctx);
+    await fish.close();
+
+    cpSync(PROMPT_ROOT, patchedPromptRoot, { recursive: true });
+    const runtimePath = join(patchedPromptRoot, "runtime.md");
+    const extraLine = "\n<!-- drift-calibration-probe -->";
+    writeFileSync(runtimePath, `${readFileSync(runtimePath, "utf8").trimEnd()}${extraLine}\n`, "utf8");
+
+    const cal = await calibratePromptFromDb({
+      dbPath,
+      chatKey,
+      master,
+      engageMode: "free",
+      promptRoot: patchedPromptRoot,
+      includeRemind: false,
+      includeNewsPrepare: false,
+    });
+
+    assert.equal(cal.status, "drift");
+    assert.equal(cal.diff?.systemPromptExactMatch, false);
+    const runtimeDiff = cal.diff?.sections.find((s) => s.key === "runtime");
+    assert.ok(runtimeDiff, "应包含 runtime section diff");
+    assert.equal(runtimeDiff.status, "changed");
+    assert.equal(runtimeDiff.charsDelta, extraLine.length);
+    assert.ok(runtimeDiff.firstDiff, "变更 section 应提供 firstDiff");
+    assert.ok(runtimeDiff.firstDiff.reconstructedLine.includes("drift-calibration-probe"));
+
+    const personaDiff = cal.diff?.sections.find((s) => s.key === "persona");
+    const sceneDiff = cal.diff?.sections.find((s) => s.key === "scene");
+    assert.equal(personaDiff?.status, "match");
+    assert.equal(sceneDiff?.status, "match");
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("DB 只读校准：边界容错（不存在 DB / 空库 / 不存在 chatKey / 无 system entry）", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "yg-cal-edge-"));
+  const missingDb = join(tempDir, "missing.db");
+  const emptyDb = join(tempDir, "empty.db");
+  const noSysDb = join(tempDir, "nosys.db");
+
+  try {
+    // 1. 不存在的 DB
+    const resMissing = await calibratePromptFromDb({ dbPath: missingDb, chatKey: "qq:group:1" });
+    assert.equal(resMissing.status, "conversation_not_found");
+    assert.ok(resMissing.notes.length > 0);
+
+    // 2. 空 SQLite 文件（无任何表）
+    const rawEmpty = new DatabaseSync(emptyDb);
+    rawEmpty.close();
+    const resEmpty = await calibratePromptFromDb({ dbPath: emptyDb, chatKey: "qq:group:1" });
+    assert.equal(resEmpty.status, "conversation_not_found");
+    const listEmpty = listDbConversations(emptyDb);
+    assert.equal(listEmpty.found, true);
+    assert.deepEqual(listEmpty.conversations, []);
+
+    // 3. 有会话但未跑过任何一轮（无 pi.system entry）+ 不存在的 chatKey
+    const storage = await openNodeSqliteStorage(noSysDb);
+    const faux = fauxProvider({ provider: "cal-cloud-nosys" });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const fish = await openFish({
+      storage,
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
+      promptRoot: PROMPT_ROOT,
+      mediaRoot: join(tempDir, "media"),
+      workspaceRoot: join(tempDir, "ws"),
+      emit: () => {},
+      react: () => {},
+    });
+    await fish.group("qq:group:88801");
+    await fish.close();
+
+    const resNotFound = await calibratePromptFromDb({ dbPath: noSysDb, chatKey: "qq:group:99999" });
+    assert.equal(resNotFound.status, "conversation_not_found");
+
+    const resNoSys = await calibratePromptFromDb({ dbPath: noSysDb, chatKey: "qq:group:88801" });
+    assert.equal(resNoSys.status, "no_system_entry");
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });
