@@ -389,9 +389,13 @@ export class OneBot {
     // 消息帧自己带 self_id：先落缓存，parseEvent 也优先认它（刚连上时缓存还是 0）
     if (frame.self_id) this.#selfId = frame.self_id;
     const arrivalSeq = ++this.#arrivalSeq;
-    const messageSegments = typeof frame.message === "string" ? parseCqSegments(frame.message) : frame.message;
+    let messageSegments = typeof frame.message === "string" ? parseCqSegments(frame.message) : frame.message;
+    const self = frame.self_id || this.#selfId;
+    if (frame.message_type === "group" && frame.group_id && Array.isArray(messageSegments)) {
+      messageSegments = await this.#tryPromoteDegradedSelfMention(frame.group_id, self, messageSegments);
+    }
     if (Array.isArray(messageSegments)) frame.message = messageSegments;
-    const parsed = parseEvent(frame, this.#selfId);
+    const parsed = parseEvent(frame, self);
     if (!parsed) return;
     parsed.arrivalSeq = arrivalSeq;
 
@@ -801,6 +805,103 @@ export class OneBot {
   /** 群成员名单（5 分钟缓存）：只为把 @ 的 QQ 号换成看得懂的名字，不参与判定。 */
   #memberCache = new Map<number, { at: number; members: { nickname: string; userId: string }[] }>();
   #memberLoading = new Map<number, Promise<{ nickname: string; userId: string }[]>>();
+
+  /** 自身在各群的实时称呼缓存（群名片 + QQ 昵称 + QQ 号）：仅兜底识别 NapCat 退化成文本段的 @。 */
+  #selfAliasesCache = new Map<
+    number,
+    { selfId: number; at: number; lastForcedRefreshAt: number | null; aliases: string[] }
+  >();
+  #selfAliasesLoading = new Map<string, Promise<string[] | null>>();
+
+  async #fetchSelfAliases(groupId: number, selfId: number): Promise<string[] | null> {
+    const key = `${groupId}:${selfId}`;
+    let loading = this.#selfAliasesLoading.get(key);
+    if (!loading) {
+      loading = (async () => {
+        const callWithTimeout = async (action: string, params: Record<string, unknown>): Promise<any> => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            return await Promise.race([
+              this.call(action, params).catch(() => null),
+              new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), 3_000);
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        };
+        const info = await callWithTimeout("get_group_member_info", {
+          group_id: groupId,
+          user_id: selfId,
+          no_cache: true,
+        });
+        const card = typeof info?.data?.card === "string" ? info.data.card.trim() : "";
+        let nickname = typeof info?.data?.nickname === "string" ? info.data.nickname.trim() : "";
+        let ok = info !== null;
+        if (!card && !nickname) {
+          const login = await callWithTimeout("get_login_info", {});
+          if (login !== null) {
+            ok = true;
+            if (typeof login?.data?.nickname === "string") nickname = login.data.nickname.trim();
+          }
+        }
+        if (!ok) return null;
+        return normalizeSelfAliases([card, nickname, String(selfId)]);
+      })().finally(() => {
+        if (this.#selfAliasesLoading.get(key) === loading) {
+          this.#selfAliasesLoading.delete(key);
+        }
+      });
+      this.#selfAliasesLoading.set(key, loading);
+    }
+    return loading;
+  }
+
+  async #tryPromoteDegradedSelfMention(
+    groupId: number,
+    selfId: number,
+    segments: OneBotSegment[],
+  ): Promise<OneBotSegment[]> {
+    if (selfId <= 0 || hasExplicitSelfAt(segments, selfId) || !hasDegradedAtCandidate(segments)) {
+      return segments;
+    }
+    const now = Date.now();
+    const cached = this.#selfAliasesCache.get(groupId);
+    const cacheValid = Boolean(cached && cached.selfId === selfId && now - cached.at <= 300_000);
+
+    if (cacheValid && cached) {
+      const hit = promoteDegradedSelfMentions(segments, selfId, cached.aliases);
+      if (hit.promoted) return hit.segments;
+      // 刚改了群名片/昵称时，未命中旧缓存即触发 no_cache 实时刷新（10 秒节流，防止 @别人 刷 RPC）
+      if (cached.lastForcedRefreshAt !== null && now - cached.lastForcedRefreshAt < 10_000) {
+        return segments;
+      }
+      cached.lastForcedRefreshAt = now;
+      const fresh = await this.#fetchSelfAliases(groupId, selfId);
+      if (!fresh) return segments;
+      this.#selfAliasesCache.set(groupId, {
+        selfId,
+        at: Date.now(),
+        lastForcedRefreshAt: now,
+        aliases: fresh,
+      });
+      return promoteDegradedSelfMentions(segments, selfId, fresh).segments;
+    }
+
+    const fresh = await this.#fetchSelfAliases(groupId, selfId);
+    if (fresh) {
+      this.#selfAliasesCache.set(groupId, {
+        selfId,
+        at: Date.now(),
+        lastForcedRefreshAt: null,
+        aliases: fresh,
+      });
+      return promoteDegradedSelfMentions(segments, selfId, fresh).segments;
+    }
+    // 查名片失败不写入缓存；但仍可用当前帧的 selfId 兜底识别 @QQ号
+    return promoteDegradedSelfMentions(segments, selfId, [String(selfId)]).segments;
+  }
 
   async #memberName(groupId: number, qq: string): Promise<string | undefined> {
     const cached = this.#memberCache.get(groupId);
@@ -1262,6 +1363,96 @@ function parseCqSegments(raw: string): OneBotSegment[] {
 
 /** 消费侧按 arrivalSeq 恢复收到顺序：实现已上提到平台无关层（src/channel/types.ts），这里保留既有导入路径。 */
 export { orderByArrival } from "../channel/types.ts";
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeSelfAliases(raw: readonly (string | number | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (item === null || item === undefined) continue;
+    const trimmed = String(item).trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  out.sort((a, b) => b.length - a.length);
+  return out;
+}
+
+function hasExplicitSelfAt(segments: readonly OneBotSegment[], selfId: number): boolean {
+  const selfStr = String(selfId);
+  for (const seg of segments) {
+    if (seg && typeof seg === "object" && seg.type === "at" && String(seg.data?.["qq"] ?? "") === selfStr) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasDegradedAtCandidate(segments: readonly OneBotSegment[]): boolean {
+  for (const seg of segments) {
+    if (!seg || typeof seg !== "object" || seg.type !== "text") continue;
+    const text = String(seg.data?.["text"] ?? "");
+    if (/(?:^|[\s\u200b\u200c\u200d\ufeff])@\S/u.test(text)) return true;
+  }
+  return false;
+}
+
+/**
+ * NapCat/NTQQ 偶发把 @ 自己退化成纯文本段（例如 `{"type":"text","data":{"text":"@Loji"}}`）。
+ * 仅当文本中的 `@<称呼>` 精确命中鱼当前的群名片、QQ 昵称或 QQ 号（且右侧不接字母/数字/下划线/连字符/点号等防前缀撞车）时，
+ * 才提升为标准 `at` 段；纯引用或 `@别人` 一律原样保留。
+ */
+export function promoteDegradedSelfMentions(
+  segments: readonly OneBotSegment[],
+  selfId: number,
+  aliases: readonly string[],
+): { segments: OneBotSegment[]; promoted: boolean } {
+  if (selfId <= 0) return { segments: [...segments], promoted: false };
+  const normalized = normalizeSelfAliases([...aliases, String(selfId)]);
+  if (normalized.length === 0) return { segments: [...segments], promoted: false };
+
+  const body = normalized.map(escapeRegExp).join("|");
+  const pattern = new RegExp(
+    `(^|[\\s\\u200b\\u200c\\u200d\\ufeff])@(${body})(?=$|[\\s\\u200b\\u200c\\u200d\\ufeff,，。！？!?:：;；、)）\\]】》>'"”’])`,
+    "giu",
+  );
+
+  let promoted = false;
+  const out: OneBotSegment[] = [];
+  for (const seg of segments) {
+    if (!seg || typeof seg !== "object" || seg.type !== "text") {
+      out.push(seg);
+      continue;
+    }
+    const text = String(seg.data?.["text"] ?? "");
+    pattern.lastIndex = 0;
+    let cursor = 0;
+    let matchedInSeg = false;
+    for (const hit of text.matchAll(pattern)) {
+      const idx = hit.index!;
+      const leading = hit[1] ?? "";
+      const matchedAlias = hit[2] ?? "";
+      const before = text.slice(cursor, idx) + leading;
+      if (before) out.push({ type: "text", data: { text: before } });
+      out.push({ type: "at", data: { qq: String(selfId), name: matchedAlias } });
+      cursor = idx + hit[0].length;
+      matchedInSeg = true;
+      promoted = true;
+    }
+    if (!matchedInSeg) {
+      out.push(seg);
+    } else if (cursor < text.length) {
+      out.push({ type: "text", data: { text: text.slice(cursor) } });
+    }
+  }
+  return { segments: out, promoted };
+}
 
 /**
  * 把正文里的 `@号码` 补成 `@昵称(号码)`。

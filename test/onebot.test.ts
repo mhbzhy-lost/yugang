@@ -11,6 +11,7 @@ import { join } from "node:path";
 import {
   OneBot,
   parseEvent,
+  promoteDegradedSelfMentions,
   completeAtNames,
   fillAtName,
   buildGroupTextSegments,
@@ -834,4 +835,241 @@ test("引用文件形式图片取链失败优雅降级：get_group_file_url 失�
     fetchMock.restore();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- NapCat 退化文本 @ 段兜底与实时身份（群名片/昵称/QQ号）匹配 ----
+
+test("promoteDegradedSelfMentions：识别独立段与段内 @ 自己，排除前缀撞车、邮箱与 @ 别人", () => {
+  // 1. NapCat 实测退化形态：reply + 独立文本段 "@Loji" + 正文段
+  const promoted1 = promoteDegradedSelfMentions(
+    [
+      { type: "reply", data: { id: "2088645119" } },
+      { type: "text", data: { text: "@Loji" } },
+      { type: "text", data: { text: " 你这句话是不是看了记忆召回" } },
+    ],
+    SELF,
+    ["Loji"],
+  );
+  assert.equal(promoted1.promoted, true);
+  const parsed1 = parseEvent(frame(promoted1.segments), SELF);
+  assert.ok(parsed1);
+  assert.equal(parsed1.mentionsBot, true);
+  assert.equal(parsed1.text, "你这句话是不是看了记忆召回");
+  assert.deepEqual(parsed1.mentions, [{ qq: String(SELF), name: "Loji", kind: "bot" }]);
+
+  // 2. 裸退化 "@Loji" 与 "@Loji ?" 均不能被 parseEvent 的纯标点过滤丢弃
+  const bare = promoteDegradedSelfMentions([{ type: "text", data: { text: "@Loji" } }], SELF, ["Loji"]);
+  assert.equal(bare.promoted, true);
+  const parsedBare = parseEvent(frame(bare.segments), SELF);
+  assert.ok(parsedBare);
+  assert.equal(parsedBare.mentionsBot, true);
+  assert.equal(parsedBare.text, "（被 @ 了一下，没说话）");
+
+  const qmark = promoteDegradedSelfMentions(
+    [{ type: "text", data: { text: "@Loji" } }, { type: "text", data: { text: " ?" } }],
+    SELF,
+    ["Loji"],
+  );
+  const parsedQmark = parseEvent(frame(qmark.segments), SELF);
+  assert.ok(parsedQmark);
+  assert.equal(parsedQmark.mentionsBot, true);
+  assert.equal(parsedQmark.text, "?");
+
+  // 3. 合并单段、标点紧随、含正则特殊字符的名片均能匹配
+  const merged = promoteDegradedSelfMentions(
+    [{ type: "text", data: { text: "请问 @[鱼](v2)，这怎么算？" } }],
+    SELF,
+    ["[鱼](v2)"],
+  );
+  assert.equal(merged.promoted, true);
+  const parsedMerged = parseEvent(frame(merged.segments), SELF);
+  assert.ok(parsedMerged);
+  assert.equal(parsedMerged.mentionsBot, true);
+  assert.equal(parsedMerged.text, "请问 ，这怎么算？");
+
+  // 4. 负例：前缀撞车（@Loji2 / @Loji_2 / @Loji-bot / @Loji.dev）、邮箱（foo@Loji）、@ 别人一律不误判
+  for (const text of ["@Loji2 你好", "@Loji_2 你好", "@Loji-bot 你好", "@Loji.dev 你好", "foo@Loji 你好", "@张三 你好"]) {
+    const neg = promoteDegradedSelfMentions([{ type: "text", data: { text } }], SELF, ["Loji"]);
+    assert.equal(neg.promoted, false, `不应把「${text}」误判成 @ 自己`);
+  }
+});
+
+test("OneBot 入站实时匹配退化文本 @：纯引用不带 @ 不算，改群名片和换 QQ 号均实时生效且防 @ 别人刷 RPC", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  await withMockWebSocket(async () => {
+    let currentCard = "Loji";
+    let currentNick = "小鱼";
+    let memberInfoCalls = 0;
+    let failMemberInfo = false;
+    MockWebSocket.onCreate = (ws) => {
+      ws.onSend = (raw) => {
+        const req = JSON.parse(raw) as { action: string; params: Record<string, unknown>; echo: string };
+        queueMicrotask(() => {
+          if (req.action === "get_msg") {
+            // 被引消息来自鱼自己（fromSelf = true）
+            ws.emit("message", {
+              data: JSON.stringify({
+                echo: req.echo,
+                retcode: 0,
+                data: {
+                  sender: { nickname: currentCard, user_id: SELF },
+                  message: [{ type: "text", data: { text: "我之前说过的话" } }],
+                },
+              }),
+            });
+            return;
+          }
+          if (req.action === "get_group_member_info") {
+            memberInfoCalls++;
+            if (failMemberInfo) {
+              ws.emit("message", { data: JSON.stringify({ echo: req.echo, retcode: -1 }) });
+            } else {
+              ws.emit("message", {
+                data: JSON.stringify({
+                  echo: req.echo,
+                  retcode: 0,
+                  data: { card: currentCard, nickname: currentNick, user_id: req.params.user_id },
+                }),
+              });
+            }
+            return;
+          }
+          if (req.action === "get_login_info") {
+            ws.emit("message", { data: JSON.stringify({ echo: req.echo, retcode: -1 }) });
+            return;
+          }
+          ws.emit("message", { data: JSON.stringify({ echo: req.echo, retcode: 0, data: null }) });
+        });
+      };
+      queueMicrotask(() => ws.open());
+    };
+
+    const bot = new OneBot("ws://fake");
+    const received: IncomingMessage[] = [];
+    bot.onMessage((m) => received.push(m));
+    await bot.connect();
+    const ws = MockWebSocket.instances[0]!;
+    const flush = async () => {
+      for (let i = 0; i < 40; i++) await Promise.resolve();
+    };
+
+    // 1. 纯引用鱼的消息但不带 @：不触发查名片，mentionsBot 必须为 false
+    ws.emit("message", {
+      data: JSON.stringify({
+        post_type: "message",
+        message_type: "group",
+        group_id: 42,
+        user_id: 2000,
+        message_id: 1,
+        self_id: SELF,
+        message: [{ type: "reply", data: { id: "100" } }, { type: "text", data: { text: "纯引用不艾特" } }],
+      }),
+    });
+    await flush();
+    assert.equal(received.length, 1);
+    assert.equal(received[0]!.mentionsBot, false, "纯引用不带 @ 不能算被 @");
+    assert.equal(received[0]!.quoted?.fromSelf, true);
+    assert.equal(memberInfoCalls, 0, "不含 @ 的消息不应多发 get_group_member_info");
+
+    // 2. 退化文本段 "@Loji" + 引用：实时查群名片并命中 mentionsBot = true
+    ws.emit("message", {
+      data: JSON.stringify({
+        post_type: "message",
+        message_type: "group",
+        group_id: 42,
+        user_id: 2000,
+        message_id: 2,
+        self_id: SELF,
+        message: [
+          { type: "reply", data: { id: "100" } },
+          { type: "text", data: { text: "@Loji" } },
+          { type: "text", data: { text: " 你看得到我吗" } },
+        ],
+      }),
+    });
+    await flush();
+    assert.equal(received.length, 2);
+    assert.equal(received[1]!.mentionsBot, true);
+    assert.equal(received[1]!.text, "你看得到我吗");
+    assert.equal(memberInfoCalls, 1);
+
+    // 3. 刚改了群名片 "Loji" → "雪绒鱼"：紧接着发 "@雪绒鱼" 未命中旧缓存，应立即 no_cache 刷新并命中
+    currentCard = "雪绒鱼";
+    ws.emit("message", {
+      data: JSON.stringify({
+        post_type: "message",
+        message_type: "group",
+        group_id: 42,
+        user_id: 2000,
+        message_id: 3,
+        self_id: SELF,
+        message: [{ type: "text", data: { text: "@雪绒鱼" } }, { type: "text", data: { text: " 新名字测试" } }],
+      }),
+    });
+    await flush();
+    assert.equal(received.length, 3);
+    assert.equal(received[2]!.mentionsBot, true, "改名片后首次 @ 新名片应实时刷新并命中");
+    assert.equal(received[2]!.text, "新名字测试");
+    assert.equal(memberInfoCalls, 2);
+
+    // 4. 10 秒节流期内发 @别人：不再重复刷 get_group_member_info，且 mentionsBot 为 false
+    ws.emit("message", {
+      data: JSON.stringify({
+        post_type: "message",
+        message_type: "group",
+        group_id: 42,
+        user_id: 2000,
+        message_id: 4,
+        self_id: SELF,
+        message: [{ type: "text", data: { text: "@路人甲" } }, { type: "text", data: { text: " 吃了吗" } }],
+      }),
+    });
+    await flush();
+    assert.equal(received.length, 4);
+    assert.equal(received[3]!.mentionsBot, false);
+    assert.equal(memberInfoCalls, 2, "节流期内未命中的 @别人 不得刷 RPC");
+
+    // 5. 换了 QQ 号（self_id 变更）且 RPC 失败时：旧缓存自动失效，仍可直接匹配 @新QQ号
+    const NEW_SELF = 20269999;
+    failMemberInfo = true;
+    ws.emit("message", {
+      data: JSON.stringify({
+        post_type: "message",
+        message_type: "group",
+        group_id: 42,
+        user_id: 2000,
+        message_id: 5,
+        self_id: NEW_SELF,
+        message: [{ type: "text", data: { text: `@${NEW_SELF}` } }, { type: "text", data: { text: " 换号了" } }],
+      }),
+    });
+    await flush();
+    assert.equal(received.length, 5);
+    assert.equal(received[4]!.mentionsBot, true, "换 QQ 号后 @新QQ号 即使查名片失败也应命中");
+    assert.equal(received[4]!.text, "换号了");
+    assert.equal(memberInfoCalls, 3, "self_id 变化应立即失效旧缓存重查");
+
+    // 6. 恢复 RPC 并返回新号的新名片：因前次失败未写入缓存，这次立即命中新名片
+    failMemberInfo = false;
+    currentCard = "二号机";
+    currentNick = "鱼二";
+    ws.emit("message", {
+      data: JSON.stringify({
+        post_type: "message",
+        message_type: "group",
+        group_id: 42,
+        user_id: 2000,
+        message_id: 6,
+        self_id: NEW_SELF,
+        message: [{ type: "text", data: { text: "@二号机" } }, { type: "text", data: { text: " 在吗" } }],
+      }),
+    });
+    await flush();
+    assert.equal(received.length, 6);
+    assert.equal(received[5]!.mentionsBot, true);
+    assert.equal(received[5]!.text, "在吗");
+    assert.equal(memberInfoCalls, 4);
+
+    bot.close();
+  });
 });
