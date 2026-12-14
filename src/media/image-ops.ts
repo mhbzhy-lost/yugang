@@ -82,6 +82,9 @@ export function planStaticImageScale(width: number, height: number): StaticImage
   const scale = Math.min(1, sArea, sShort, sLong);
   const targetWidth = Math.max(1, Math.round(width * scale));
   const targetHeight = Math.max(1, Math.round(height * scale));
+  if (targetWidth >= width && targetHeight >= height) {
+    return { resize: false, width, height, scale: 1 };
+  }
   return { resize: true, width: targetWidth, height: targetHeight, scale };
 }
 
