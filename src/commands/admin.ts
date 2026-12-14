@@ -1,13 +1,14 @@
 /**
- * 主人管理命令（闸前机械通道，不进模型）：/查询可用人格、/切换人格、/开看图、/关看图、/压缩
+ * 主人管理命令（闸前机械通道，不进模型）：/查询可用人格、/切换人格、/开看图、/关看图、/压缩、/new（仅私聊）
  * 与未知 `/xxx`。回执文本 / 人设图 / 开场白以结构化结果返回给统一路由器（src/commands/index.ts），
  * 由其经 fish.enqueue 发出（回执强引用带图；开场白无图无引用、幂等键前缀 opener）。
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
+import { configure, type Conversation, type ConversationId } from "@earendil-works/pi-durable";
 import type { Fish } from "../harness.ts";
+import { isPrivateChatKey } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 import { ChatsDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
@@ -60,6 +61,20 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
         ? renderTemplate(fish.prompts.messages["cmd_compacted"] ?? "", { entries: String(result.entries), chars: String(result.chars), tokens: String(result.tokens ?? "-") })
         : (fish.prompts.messages["cmd_compact_skip"] ?? ""),
     };
+  }
+  if (/^\/new$/i.test(msg.text.trim())) {
+    // /new 仅允许在私聊中开启全新空白上下文（无剖面、无历史尾巴、清空已加载 deferred 工具）；群聊拒绝
+    if (!isPrivateChatKey(msg.chatKey)) {
+      return { text: fish.prompts.messages["cmd_new_private_only"] ?? "" };
+    }
+    if (deps.conversationBusy(conv.id)) {
+      return { text: String(fish.prompts.messages["busy_reply"] ?? "[busy]") };
+    }
+    await conv.reset(undefined, deps.ctx);
+    await fish.harness.commit(async (tx) => {
+      await configure(tx, conv.id, { tools: null, modelTools: null });
+    }, deps.ctx);
+    return { text: fish.prompts.messages["cmd_new_ok"] ?? "" };
   }
   const target = /^\/切换人格\s+(\S+)/.exec(msg.text);
   if (target) {

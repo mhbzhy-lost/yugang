@@ -6,17 +6,19 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Context } from "@earendil-works/chord/context";
-import type { Conversation } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { MemoryStorage, type Conversation } from "@earendil-works/pi-durable";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { createCommandHandler, type CommandHandlerDeps } from "../src/commands/index.ts";
 import type { runLocalDrawCommand, runLocalDrawDirectCommand } from "../src/commands/draw.ts";
 import { IMAGE_REF_PATTERN, extractMetaReplyItems, isMetaCommand } from "../src/commands/meta.ts";
-import type { Fish } from "../src/harness.ts";
+import { openFish, type Fish } from "../src/harness.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";
 import type { RecentChatMessage } from "../src/qq/debounce.ts";
 import type { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
@@ -144,7 +146,13 @@ function makeRig(options: RigOptions = {}) {
     },
     entry: async () => undefined,
   };
-  const conv = { id: "c-1", context: async () => ({ entries: [] }) } as unknown as Conversation;
+  const conv = {
+    id: "c-1",
+    context: async () => ({ entries: [] }),
+    reset: async (handoff: string | undefined) => {
+      events.push(`reset:${handoff === undefined ? "clean" : "handoff"}`);
+    },
+  } as unknown as Conversation;
   const fish = {
     prompts: { messages },
     personas: ["默认", "傲娇"],
@@ -447,4 +455,121 @@ test("主人管理命令与未知指令：/查询可用人格、/开看图、/�
   const pass = makeRig();
   assert.equal(await pass.handler(makeMsg("今天天气不错", { userId: MASTER })), null);
   assert.deepEqual(pass.events, []);
+});
+
+test("/new：仅主人且仅私聊可用；非主人静默、群聊拒绝对话零改动、在途回 busy_reply、私聊空闲做空 reset", async () => {
+  // 1. 非主人（群聊或私聊）一律静默放行 null
+  const nonMasterGroup = makeRig();
+  assert.equal(await nonMasterGroup.handler(makeMsg("/new", { userId: 10001 })), null);
+  assert.deepEqual(nonMasterGroup.events, []);
+  const nonMasterPrivate = makeRig();
+  assert.equal(await nonMasterPrivate.handler(makeMsg("/new", { userId: 10001, chatKey: PRIVATE })), null);
+  assert.deepEqual(nonMasterPrivate.events, []);
+
+  // 2. 主人在群聊发 /new：回 cmd_new_private_only，不调 reset、不 commit
+  const group = makeRig();
+  assert.equal(await group.handler(makeMsg("/new", { userId: MASTER, chatKey: GROUP })), messages["cmd_new_private_only"]);
+  assert.deepEqual(group.events, ["conversationFor:" + GROUP, "enqueue:cmd:100", "drain"]);
+
+  // 3. 主人私聊会话在途发 /new：回 busy_reply，不调 reset
+  const busy = makeRig({ busy: true });
+  assert.equal(await busy.handler(makeMsg("/new", { userId: MASTER, chatKey: PRIVATE })), messages["busy_reply"]);
+  assert.deepEqual(busy.events, ["conversationFor:" + PRIVATE, "enqueue:cmd:100", "drain"]);
+
+  // 4. 主人私聊空闲发 /new（含大小写 /New）：执行无 handoff 的干净 reset 并清 deferred 工具配置
+  const idle = makeRig();
+  assert.equal(await idle.handler(makeMsg("/New", { userId: MASTER, chatKey: PRIVATE })), messages["cmd_new_ok"]);
+  assert.deepEqual(idle.events, ["conversationFor:" + PRIVATE, "reset:clean", "commit", "enqueue:cmd:100", "drain"]);
+  assert.deepEqual(lastOf(idle, "cmd:100").items, [messages["cmd_new_ok"]]);
+});
+
+test("/new 真实 openFish 闭环：清空私聊上下文与已加载 deferred 工具，下一轮重建干净 baseline", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-cmd-new-"));
+  const mediaRoot = join(dir, "media");
+  const workspaceRoot = join(dir, "ws");
+  mkdirSync(mediaRoot, { recursive: true });
+  mkdirSync(workspaceRoot, { recursive: true });
+
+  const faux = fauxProvider({ provider: "test-faux" });
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("tool_search", { query: "read" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("say_words", { text: "旧会话收到" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("done"),
+    fauxAssistantMessage([fauxToolCall("say_words", { text: "新会话你好" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("done"),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const modelRef = { provider: faux.provider.id, modelId: faux.models[0]!.id };
+
+  const outbox: string[] = [];
+  const fish = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: modelRef,
+    promptRoot: join(ROOT, "prompt"),
+    mediaRoot,
+    workspaceRoot,
+    master: String(MASTER),
+    chatKeyOf: () => PRIVATE,
+    emit: async (_id, payload) => {
+      outbox.push(...payload.items);
+    },
+    react: async () => {},
+  });
+
+  try {
+    const conv = await fish.group(PRIVATE, undefined, "claude");
+    await (await conv.submit({ type: "input", content: "第一轮旧私聊内容：暗号9527" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+    await fish.drain();
+
+    const beforeView = await conv.context(BACKGROUND_CONTEXT);
+    assert.ok(beforeView.messages.some((m) => JSON.stringify(m).includes("暗号9527")), "重置前应含旧对话");
+
+    const handler = createCommandHandler({
+      getFish: () => fish,
+      ctx: BACKGROUND_CONTEXT,
+      homeDir: dir,
+      mediaRoot,
+      master: String(MASTER),
+      drawGroups: new Set(),
+      conversationFor: async () => conv,
+      drainLoop: async () => {
+        await fish.drain();
+      },
+      scrubRecentMessage: () => {},
+      getLocalDrawStore: () => ({ clear: () => {} }) as unknown as LocalDrawSessionStore,
+      drawEnabled: () => false,
+      drawBackend: () => "anima2b-v30",
+      comfyUrl: () => undefined,
+      localDrawLlmUrl: () => undefined,
+      drawRemoteAbort: () => new AbortController(),
+      workingTextOf: () => "",
+      drawStageTextOf: () => "",
+      chatKeyFor: () => PRIVATE,
+      mappingKeys: new Map(),
+      recent: new Map(),
+      publicizePendingForApproval: async () => ({ status: "missing" }),
+      setLookDisabled: () => {},
+      conversationBusy: () => false,
+      compactWithGuard: async () => ({ compacted: false, reason: "empty", entries: 0, chars: 0 }),
+    });
+
+    const reply = await handler(makeMsg("/new", { userId: MASTER, chatKey: PRIVATE }));
+    assert.equal(reply, messages["cmd_new_ok"]);
+
+    const afterReset = await conv.context(BACKGROUND_CONTEXT);
+    assert.equal(afterReset.messages.length, 0, "/new 后模型可见上下文必须完全清空（无剖面、无旧消息）");
+
+    // 下一轮新消息提交：完全不包含旧会话暗号，且重新建立干净 baseline system
+    await (await conv.submit({ type: "input", content: "全新一轮开始" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+    await fish.drain();
+    const freshView = await conv.context(BACKGROUND_CONTEXT);
+    assert.equal(freshView.messages.some((m) => JSON.stringify(m).includes("暗号9527")), false, "新会话绝不能残留旧暗号");
+    assert.ok(freshView.messages.some((m) => m.role === "system"), "新会话首轮应重新生成干净 baseline system");
+    assert.ok(freshView.messages.some((m) => JSON.stringify(m).includes("全新一轮开始")));
+  } finally {
+    await fish.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
