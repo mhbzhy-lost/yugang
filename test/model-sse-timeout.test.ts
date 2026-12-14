@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   createAssistantMessageEventStream,
@@ -6,7 +11,9 @@ import {
   type AssistantMessage,
   type Model,
 } from "@earendil-works/pi-ai";
+import { loadFishModels, type FishModelConfig } from "../src/model/config.ts";
 import {
+  createFishModels,
   MODEL_CHUNK_IDLE_TIMEOUT_MS,
   MODEL_FIRST_EVENT_TIMEOUT_MS,
   wrapStreamWithIdleTimeout,
@@ -152,4 +159,131 @@ test("上游 signal 取消会透传给底层且不误报为 SSE 超时", async (
   assert.equal(innerAborted, true);
   assert.equal(res.stopReason, "aborted");
   assert.equal(res.errorMessage, "cancelled");
+});
+
+test("provider 级 sseTimeout 配置：loadFishModels 正确解析秒→毫秒并拦截非法键/越界值", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-sse-cfg-"));
+  const modelsPath = join(dir, "models.json");
+  const authPath = join(dir, "auth.json");
+  writeFileSync(authPath, JSON.stringify({ local: { type: "api_key", key: "k" }, cloud: { type: "api_key", key: "k" } }));
+  try {
+    writeFileSync(
+      modelsPath,
+      JSON.stringify({
+        models: {
+          main: { provider: "local", model: "m-local" },
+          fallbacks: { main: [{ provider: "cloud", model: "m-cloud" }] },
+        },
+        providers: {
+          local: {
+            api: "openai-completions",
+            baseUrl: "http://127.0.0.1:18195/v1",
+            sseTimeout: { firstEventSeconds: 90, chunkIdleSeconds: 15 },
+            models: [{ id: "m-local" }],
+          },
+          cloud: {
+            api: "openai-completions",
+            baseUrl: "https://example.com/v1",
+            models: [{ id: "m-cloud" }],
+          },
+        },
+      }),
+    );
+    const sel = loadFishModels({ modelsPath, credentialsPath: authPath });
+    assert.deepEqual(sel.main.sseTimeout, { firstEventTimeoutMs: 90_000, chunkIdleTimeoutMs: 15_000 });
+    assert.equal(sel.fallbacks.main[0]?.sseTimeout, undefined);
+
+    // 未知键直接拒启
+    writeFileSync(
+      modelsPath,
+      JSON.stringify({
+        models: { main: { provider: "local", model: "m-local" } },
+        providers: {
+          local: {
+            api: "openai-completions",
+            baseUrl: "http://127.0.0.1:18195/v1",
+            sseTimeout: { badKey: 10 },
+            models: [{ id: "m-local" }],
+          },
+        },
+      }),
+    );
+    assert.throws(() => loadFishModels({ modelsPath, credentialsPath: authPath }), /不支持的键/);
+
+    // 越界值直接拒启
+    writeFileSync(
+      modelsPath,
+      JSON.stringify({
+        models: { main: { provider: "local", model: "m-local" } },
+        providers: {
+          local: {
+            api: "openai-completions",
+            baseUrl: "http://127.0.0.1:18195/v1",
+            sseTimeout: { firstEventSeconds: 0 },
+            models: [{ id: "m-local" }],
+          },
+        },
+      }),
+    );
+    assert.throws(() => loadFishModels({ modelsPath, credentialsPath: authPath }), /1\.\.600/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createFishModels 消费 provider.sseTimeout 并在首包慢于阈值时按配置值触发超时", async () => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    // 故意延迟 180ms 才发首个内容包
+    const t = setTimeout(() => {
+      if (res.writableEnded) return;
+      res.write(`data: ${JSON.stringify({
+        id: "cmpl-1",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "m-local",
+        choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }],
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        id: "cmpl-1",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "m-local",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    }, 180);
+    res.on("close", () => clearTimeout(t));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const baseCfg: FishModelConfig = {
+      providerId: "local",
+      modelId: "m-local",
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      api: "openai-completions",
+      models: [{ id: "m-local", name: "m-local", input: ["text"], contextWindow: 8192, maxTokens: 512 }],
+      key: "test-key",
+      keySource: "test",
+      configSource: "test",
+      credentialsPath: "test",
+    };
+
+    // provider.sseTimeout=60ms：180ms 首包必超时
+    const shortModels = createFishModels({ ...baseCfg, sseTimeout: { firstEventTimeoutMs: 60, chunkIdleTimeoutMs: 60 } });
+    const shortModel = shortModels.getModel("local", "m-local")!;
+    const shortRes = await shortModels.streamSimple(shortModel, { messages: [{ role: "user", content: "hi", timestamp: Date.now() }] }).result();
+    assert.equal(shortRes.stopReason, "error");
+    assert.match(shortRes.errorMessage ?? "", /首包无响应超时（60ms）/);
+
+    // provider.sseTimeout=500ms：180ms 首包正常完成
+    const longModels = createFishModels({ ...baseCfg, sseTimeout: { firstEventTimeoutMs: 500, chunkIdleTimeoutMs: 500 } });
+    const longModel = longModels.getModel("local", "m-local")!;
+    const longRes = await longModels.streamSimple(longModel, { messages: [{ role: "user", content: "hi", timestamp: Date.now() }] }).result();
+    assert.equal(longRes.stopReason, "stop");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

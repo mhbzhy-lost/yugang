@@ -37,7 +37,7 @@ export interface SseIdleTimeoutOptions {
 export interface BuildFishModelsOptions {
   /** 是否将 provider.proxy 写入全局 scopedProxies 表（默认 true；探活路径传 false 以避免污染全局表）。 */
   registerGlobalProxy?: boolean;
-  /** 可选覆盖分阶段 SSE 无响应超时（缺省：首包 25s、流中空闲 10s）。 */
+  /** 可选覆盖分阶段 SSE 无响应超时（缺省读 provider 配置，再回落全局首包 25s、流中空闲 5s）。 */
   sseTimeout?: SseIdleTimeoutOptions;
 }
 
@@ -69,7 +69,7 @@ function buildTimeoutErrorMessage(model: Model<Api>, stage: "first_event" | "idl
 /**
  * 为任意协议的 AssistantMessageEventStream 包一层分阶段 SSE 无响应超时：
  * - 等待首包阶段用 firstEventTimeoutMs（默认 25s）；
- * - 收到任意事件后切换为 chunkIdleTimeoutMs（默认 10s），每收到新事件即重置；
+ * - 收到任意事件后切换为 chunkIdleTimeoutMs（默认 5s），每收到新事件即重置；
  * - 超时后立即 abort 合并 signal 掐断底层连接，并主动结束代理流，防止底层忽略 abort 造成会话永久挂死。
  * 不碰 options.fetch，天然兼容拒绝自定义 fetch 的 google-generative-ai 适配器。
  */
@@ -253,6 +253,11 @@ function buildProvider(config: FishModelConfig, options: BuildFishModelsOptions 
       signal,
     }) as T;
 
+  const resolvedSseTimeout: SseIdleTimeoutOptions = {
+    ...(config.sseTimeout ?? {}),
+    ...(options.sseTimeout ?? {}),
+  };
+
   return {
     ...provider,
     stream: (model, context, opts) =>
@@ -260,14 +265,14 @@ function buildProvider(config: FishModelConfig, options: BuildFishModelsOptions 
         model,
         (signal) => provider.stream(model, context, applyDefaults(opts, signal)),
         opts?.signal,
-        options.sseTimeout,
+        resolvedSseTimeout,
       ),
     streamSimple: (model, context, opts) =>
       wrapStreamWithIdleTimeout(
         model,
         (signal) => provider.streamSimple(model, context, applyDefaults(opts, signal)),
         opts?.signal,
-        options.sseTimeout,
+        resolvedSseTimeout,
       ),
   };
 }

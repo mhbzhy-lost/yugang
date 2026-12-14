@@ -52,6 +52,13 @@ export interface ProviderModelConfig {
   thinkingLevelMap?: Record<string, unknown>;
 }
 
+export interface ProviderSseTimeoutConfig {
+  /** 等待 SSE 首个实际内容事件超时（秒，1–600）；省略走全局默认 25s。 */
+  firstEventSeconds?: number;
+  /** 收到首包后任意两事件间隔超时（秒，1–600）；省略走全局默认 5s。 */
+  chunkIdleSeconds?: number;
+}
+
 export interface ProviderConfig {
   /** 标准协议：openai-completions（默认）/ openai-responses / anthropic-messages / google-generative-ai。 */
   api?: string;
@@ -59,6 +66,8 @@ export interface ProviderConfig {
   compat?: Record<string, unknown>;
   /** provider 级代理：配了它就这一个 provider 的全部请求走代理，其它 provider 仍直连。 */
   proxy?: string;
+  /** provider 级分阶段 SSE 无响应超时覆盖（适合本地长 prefill 模型）；省略走全局默认 25s / 5s。 */
+  sseTimeout?: ProviderSseTimeoutConfig;
   models: ProviderModelConfig[];
 }
 
@@ -122,6 +131,8 @@ export interface FishModelConfig {
   credentialsPath: string;
   /** provider 级代理；空 = 直连。只影响这个 provider 的域名。 */
   proxy?: string;
+  /** provider 级分阶段 SSE 无响应超时（毫秒）；省略走全局默认 25s / 5s。 */
+  sseTimeout?: { firstEventTimeoutMs?: number; chunkIdleTimeoutMs?: number };
 }
 
 /** 与 fish-config 的 ThinkingLevel 结构一致（就地声明避开循环 import）。 */
@@ -706,6 +717,7 @@ function buildConfig(
 
   const stored = readCredentialFile(credentialsPath, ref.provider);
   const key = stored?.type === "api_key" ? stored.key : undefined;
+  const sseTimeout = parseProviderSseTimeout(provider.sseTimeout, ref.provider);
 
   return {
     providerId: ref.provider,
@@ -718,6 +730,44 @@ function buildConfig(
     configSource,
     credentialsPath,
     ...(provider.proxy ? { proxy: provider.proxy } : {}),
+    ...(sseTimeout ? { sseTimeout } : {}),
+  };
+}
+
+const SSE_TIMEOUT_MIN_SECONDS = 1;
+const SSE_TIMEOUT_MAX_SECONDS = 600;
+const SSE_TIMEOUT_KEYS = new Set(["firstEventSeconds", "chunkIdleSeconds"]);
+
+function parseProviderSseTimeout(
+  raw: unknown,
+  providerId: string,
+): { firstEventTimeoutMs?: number; chunkIdleTimeoutMs?: number } | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`provider「${providerId}」的 sseTimeout 必须是对象（支持 firstEventSeconds / chunkIdleSeconds）`);
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const k of Object.keys(obj)) {
+    if (!SSE_TIMEOUT_KEYS.has(k)) {
+      throw new Error(`provider「${providerId}」的 sseTimeout 包含不支持的键「${k}」（仅支持 firstEventSeconds / chunkIdleSeconds）`);
+    }
+  }
+  const readSec = (field: "firstEventSeconds" | "chunkIdleSeconds"): number | undefined => {
+    const val = obj[field];
+    if (val === undefined) return undefined;
+    if (typeof val !== "number" || !Number.isFinite(val) || val < SSE_TIMEOUT_MIN_SECONDS || val > SSE_TIMEOUT_MAX_SECONDS) {
+      throw new Error(
+        `provider「${providerId}」的 sseTimeout.${field} 必须是 ${SSE_TIMEOUT_MIN_SECONDS}..${SSE_TIMEOUT_MAX_SECONDS} 的有限数值（收到 ${String(val)}）`,
+      );
+    }
+    return Math.round(val * 1000);
+  };
+  const firstEventTimeoutMs = readSec("firstEventSeconds");
+  const chunkIdleTimeoutMs = readSec("chunkIdleSeconds");
+  if (firstEventTimeoutMs === undefined && chunkIdleTimeoutMs === undefined) return undefined;
+  return {
+    ...(firstEventTimeoutMs !== undefined ? { firstEventTimeoutMs } : {}),
+    ...(chunkIdleTimeoutMs !== undefined ? { chunkIdleTimeoutMs } : {}),
   };
 }
 
