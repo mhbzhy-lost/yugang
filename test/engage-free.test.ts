@@ -139,17 +139,94 @@ test("午休与晚饭禁言拍：不提交自由拍也不掷空拍自主门，�
   }
 });
 
-test("flag 推满：answer 与 ambient 轮都推进到 recent 末条（源码形态断言）", () => {
+test("flag 推进：answer 与 ambient 轮只推到本轮实际覆盖序号，严禁在 await submitRound 后现读 recent 吞掉推理期间新消息", () => {
   const runtime = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
-  // flushBurst（answer 轮）：burst 本体 + recent 末条一起取 max
+
+  const flushStart = runtime.indexOf("async function flushBurst(");
+  const shardStart = runtime.indexOf("async function submitShardRound(");
+  assert.ok(flushStart > 0 && shardStart > flushStart, "未找到 flushBurst / submitShardRound");
+  const flushBody = runtime.slice(flushStart, shardStart);
+  const shardBody = runtime.slice(shardStart);
+
+  // flushBurst（answer 轮）：只按本轮 burst + 注入背景推进水位；submitRound 之后不得再读 recent
+  const flushAfterSubmit = flushBody.slice(flushBody.indexOf("await submitRound("));
   assert.ok(
-    runtime.includes("advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...latest]))"),
-    "answer 轮必须无条件推满到 recent 末条",
+    flushAfterSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...roundContext.seen]))"),
+    "answer 轮必须按本轮实际覆盖的 burst + roundContext.seen 推进水位",
   );
-  // submitShardRound（ambient 轮）：fresh + recent 末条一起取 max
   assert.ok(
-    runtime.includes("advanceSeenSeq(conv.id, maxArrivalSeq([...fresh, ...latestItems]))"),
-    "ambient 轮必须无条件推满到 recent 末条",
+    !flushAfterSubmit.includes("recent.get("),
+    "answer 轮在 await submitRound 之后绝不能再读 recent（会误标推理期间新消息为已读）",
+  );
+
+  // submitShardRound（ambient 轮）：只按本拍实际提交的 fresh 推进水位；submitRound 之后不得再读 recent
+  const shardAfterSubmit = shardBody.slice(shardBody.indexOf("await submitRound("));
+  assert.ok(
+    shardAfterSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq(fresh))"),
+    "ambient 轮必须只按本拍实际提交的 fresh 推进水位",
+  );
+  assert.ok(
+    !shardAfterSubmit.includes("recent.get("),
+    "ambient 轮在 await submitRound 之后绝不能再读 recent（会误标推理期间新消息为已读）",
+  );
+});
+
+test("水位边界回归：@ 轮推理期间新到的非 @ 消息不被误标已读，下一拍自由拍完整保留", async () => {
+  const { withContext } = await import("../src/qq/debounce.ts");
+  // 模拟群里先有 seq 1..9，随后 seq=10 触发 @ 轮（answerContextSize=2 只取 8,9 作背景），
+  // 推理期间群友又发了 seq=11, 12（进入下一拍 shard）
+  const bucketBefore = Array.from({ length: 10 }, (_, i) => ({
+    arrivalSeq: i + 1,
+    messageId: 1000 + i + 1,
+    userId: 100 + i,
+    nickname: `u${i + 1}`,
+    text: `t${i + 1}`,
+    at: i + 1,
+  }));
+  const anchor = {
+    chatKey: GROUP,
+    userId: 200,
+    nickname: "主人",
+    text: "早晚给你配了",
+    mentionsBot: true,
+    messageId: 1010,
+    arrivalSeq: 10,
+    images: [],
+    imageSegments: [],
+    replyIds: [],
+    at: 10,
+  };
+  const burstMessages = [{
+    arrivalSeq: 10,
+    messageId: 1010,
+    userId: 200,
+    nickname: "主人",
+    text: "早晚给你配了",
+    mentionsBot: true,
+    images: [],
+    imageSegments: [],
+    replyIds: [],
+    at: 10,
+  }];
+  const roundContext = withContext(anchor, bucketBefore, burstMessages, {
+    master: "200",
+    messages: {},
+    backgroundLimit: 2,
+    seenSeq: 0,
+  });
+  const watermark = Math.max(
+    ...[...burstMessages, ...roundContext.seen]
+      .map((m) => m.arrivalSeq)
+      .filter((s): s is number => s !== undefined),
+  );
+  assert.equal(watermark, 10, "水位应推进到本轮最大序号 10（seq 1..9 含被截断的 1..7 均落在水位下）");
+
+  const nextShard = [shardItem(11), shardItem(12)];
+  const fresh = nextShard.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > watermark);
+  assert.deepEqual(
+    fresh.map((m) => m.arrivalSeq),
+    [11, 12],
+    "推理期间新到的 seq 11, 12 不得被上一轮水位吞掉",
   );
 });
 

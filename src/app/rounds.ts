@@ -695,8 +695,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     }
     try {
       const engageSettings = engageSettingsOf(fishConfig().config, anchor.chatKey);
-      const recentBucket = recent.get(anchor.chatKey) ?? [];
-      const senderHistory = recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId));
+      const recentBucket = (recent.get(anchor.chatKey) ?? []).slice();
+      const senderHistory = recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId))?.slice();
       const seenSeq = seenSeqOf(conv.id);
       const background = selectBackgroundMessages(anchor, recentBucket, burst.messages, {
         backgroundLimit: engageSettings.answerContextSize,
@@ -790,8 +790,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
         memory: { inbound: memoryInbound, speakers },
       });
-      const latest = recent.get(anchor.chatKey) ?? [];
-      advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...latest]));
+      // 只按本轮实际覆盖的最大 arrivalSeq（burst 本体 + 注入背景）推进水位：
+      // 更早被 answerContextSize 截断的旧消息序号更小，已自动落在水位之下；
+      // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。
+      advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...roundContext.seen]));
     } catch (error) {
       if (!(error instanceof NewsFrozenError)) throw error;
       await holdBurstForNews(burst, conv);
@@ -914,8 +916,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
       });
-      const latestItems = recent.get(chatKey) ?? [];
-      advanceSeenSeq(conv.id, maxArrivalSeq([...fresh, ...latestItems]));
+      // 只按本拍实际提交的 fresh 末条推进水位（更早因 freeBatchMax 丢弃的旧消息序号更小，已自动落在水位之下）；
+      // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。
+      advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
     } finally {
       if (preRegistered) inFlight.release(conv.id, "ambient");
     }
