@@ -122,12 +122,13 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 const EAGER_TOOLS: ReadonlySet<string> = new Set(["say_words", "say_media", "say_meme", "say_voice", "react", "tool_search"]);
 
 /**
- * 停用工具包（2026-11-04 模型输入计划 T3，弹药管线停用）：完整性校验照旧（孤儿 manifest /
- * 孤儿 factory / 缺 tool.ts / messages.json 非法都仍报错），但不进 active/deferred/catalog，
- * factory 不调用，tool-messages 不并入 active messages 合并视图。目录与源码保留作兼容，
- * 不得删目录规避校验。
+ * 停用工具包（完整性校验照旧：孤儿 manifest / 孤儿 factory / 缺 tool.ts / messages.json 非法都仍报错，
+ * 但不进 active/deferred/catalog，factory 不调用，tool-messages 不并入 active messages 合并视图；
+ * 目录与源码保留作兼容，不得删目录规避校验）：
+ *  - ammo_list / ammo_submit：弹药管线停用（2026-11-04 T3）
+ *  - now：已改为每轮用户输入头部直接注入 `[当前时间 YYYY-MM-DD 周X HH:mm]` 本地时间锚点，无需再占目录与工具轮次
  */
-export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set(["ammo_list", "ammo_submit"]);
+export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set(["ammo_list", "ammo_submit", "now"]);
 
 /** loader 的产出：已启用工具的注册对象与 manifest（同序，按工具名排序）。 */
 export interface ToolSurface {
