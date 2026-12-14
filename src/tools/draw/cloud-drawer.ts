@@ -208,9 +208,8 @@ async function planCloudDrawWithModel(
 
   let lastError = "";
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const signals = [AbortSignal.timeout(input.timeoutMs ?? DEFAULT_TIMEOUT_MS)];
-    if (input.signal) signals.push(input.signal);
-    const mergedSignal = AbortSignal.any(signals);
+    const timeoutSignal = AbortSignal.timeout(input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const mergedSignal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
 
     let message: AssistantMessage;
     try {
@@ -220,7 +219,11 @@ async function planCloudDrawWithModel(
         { signal: mergedSignal, reasoning: "low", maxTokens: 8192 },
       ).result();
     } catch (error) {
-      if (input.signal?.aborted || mergedSignal.aborted) throw new CloudDrawerError("aborted", "drawer aborted");
+      if (input.signal?.aborted) throw new CloudDrawerError("aborted", "drawer aborted");
+      if (timeoutSignal.aborted) {
+        console.error("[fish] drawer request timed out");
+        throw new CloudDrawerError("upstream", "drawer upstream timeout", classifyFallbackError("ETIMEDOUT: drawer request timeout"));
+      }
       const rawDetail = error instanceof Error ? error.message : String(error);
       const status = typeof (error as { status?: unknown } | null)?.status === "number" ? (error as { status: number }).status : undefined;
       console.error("[fish] drawer request failed", rawDetail);
@@ -232,7 +235,14 @@ async function planCloudDrawWithModel(
       console.error(`[fish] drawer stopReason=error ${rawDetail}`.slice(0, 300));
       throw new CloudDrawerError("upstream", "drawer upstream error", classifyFallbackError(rawDetail));
     }
-    if (message.stopReason === "aborted" || input.signal?.aborted || mergedSignal.aborted) {
+    if (input.signal?.aborted) {
+      throw new CloudDrawerError("aborted", "drawer aborted");
+    }
+    if (timeoutSignal.aborted) {
+      console.error("[fish] drawer request timed out");
+      throw new CloudDrawerError("upstream", "drawer upstream timeout", classifyFallbackError("ETIMEDOUT: drawer request timeout"));
+    }
+    if (message.stopReason === "aborted") {
       throw new CloudDrawerError("aborted", "drawer aborted");
     }
     if (message.stopReason === "length") {

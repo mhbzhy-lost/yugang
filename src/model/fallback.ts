@@ -371,43 +371,48 @@ export async function runWithModelFallback<T, TRef extends FallbackModelRef>(
         releaseProbe: noop,
       }));
 
-  for (let i = 0; i < selected.length; i++) {
-    const item = selected[i]!;
-    try {
-      if (options.signal?.aborted) {
-        const abortErr = new Error(`${options.label ?? options.role} aborted`);
-        abortErr.name = "AbortError";
-        throw abortErr;
+  try {
+    for (let i = 0; i < selected.length; i++) {
+      const item = selected[i]!;
+      try {
+        if (options.signal?.aborted) {
+          const abortErr = new Error(`${options.label ?? options.role} aborted`);
+          abortErr.name = "AbortError";
+          throw abortErr;
+        }
+        const value = await attempt(item.candidate, {
+          index: i,
+          isFallback: item.isFallback,
+          isHalfOpenProbe: item.isHalfOpenProbe,
+        });
+        options.circuit?.recordSuccess(item.candidate);
+        return { value, model: item.candidate, usedFallback: item.isFallback };
+      } catch (err) {
+        const classification = options.classifyError
+          ? options.classifyError(err)
+          : defaultClassifyError(err, options.signal);
+        options.circuit?.recordFailure(item.candidate, classification);
+        const next = selected[i + 1];
+        if (!classification.failover || !next || options.signal?.aborted) {
+          throw err;
+        }
+        const detail = err instanceof Error ? err.message : String(err);
+        options.onFallback?.({
+          from: item.candidate,
+          to: next.candidate,
+          reason: detail,
+          kind: classification.kind,
+        });
+        console.warn(
+          `[鱼缸] ${options.label ?? options.role} 降级 ${modelKey(item.candidate)} -> ${modelKey(next.candidate)}（${classification.kind}）`,
+        );
+      } finally {
+        item.releaseProbe();
       }
-      const value = await attempt(item.candidate, {
-        index: i,
-        isFallback: item.isFallback,
-        isHalfOpenProbe: item.isHalfOpenProbe,
-      });
-      options.circuit?.recordSuccess(item.candidate);
-      return { value, model: item.candidate, usedFallback: item.isFallback };
-    } catch (err) {
-      const classification = options.classifyError
-        ? options.classifyError(err)
-        : defaultClassifyError(err, options.signal);
-      options.circuit?.recordFailure(item.candidate, classification);
-      const next = selected[i + 1];
-      if (!classification.failover || !next || options.signal?.aborted) {
-        throw err;
-      }
-      const detail = err instanceof Error ? err.message : String(err);
-      options.onFallback?.({
-        from: item.candidate,
-        to: next.candidate,
-        reason: detail,
-        kind: classification.kind,
-      });
-      console.warn(
-        `[鱼缸] ${options.label ?? options.role} 降级 ${modelKey(item.candidate)} -> ${modelKey(next.candidate)}（${classification.kind}）`,
-      );
-    } finally {
-      item.releaseProbe();
     }
+  } finally {
+    // 提前成功返回、不可切换抛错或取消退出时，确保所有剩余候选的半开探针租约全部释放（幂等）
+    for (const item of selected) item.releaseProbe();
   }
 
   throw new Error(`${options.label ?? options.role}: 全部候选模型尝试失败`);

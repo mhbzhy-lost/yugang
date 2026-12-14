@@ -415,9 +415,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           let sameModelRetried = false;
           candidateLoop: for (let idx = 0; idx < candidates.length; idx++) {
             const cand = candidates[idx]!;
-            const canConfigureModel =
-              !wasBusyOnEntry
-              || (idx > 0 && !compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1);
+            const canSwitchNow = !compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1;
+            const canConfigureModel = !wasBusyOnEntry || (idx > 0 && canSwitchNow);
+            if (idx > 0 && !canConfigureModel) {
+              // 仍有并发轮在途，无法安全改写 AgentDoc.model：中止切换，绝不拿旧模型结果污染兜底模型熔断器
+              break candidateLoop;
+            }
             if (canConfigureModel) {
               await fish.setConversationModel(conv.id, {
                 model: { provider: cand.candidate.provider, modelId: cand.candidate.modelId },
@@ -428,6 +431,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               popActiveMainForChat(chatKey, roundActiveToken);
             }
             const activeCfg = (idx === 0 && wasBusyOnEntry) ? effectiveMainForChat(chatKey) : cand.candidate.config;
+            const activeRef = { provider: activeCfg.providerId, modelId: activeCfg.modelId };
             roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
 
             try {
@@ -463,7 +467,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 lastWorkingTools = run.workingTools;
 
                 if (settled.status === "done") {
-                  modelCircuit.recordSuccess(cand.candidate);
+                  modelCircuit.recordSuccess(activeRef);
                   break candidateLoop;
                 }
 
@@ -471,7 +475,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 if (totalSayCount > 0) {
                   if (reason === "model_error") {
                     const detail = (settled as { detail?: string }).detail ?? "";
-                    modelCircuit.recordFailure(cand.candidate, classifyFallbackError(detail));
+                    modelCircuit.recordFailure(activeRef, classifyFallbackError(detail));
                   }
                   break candidateLoop;
                 }
@@ -491,9 +495,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                   continue;
                 }
 
-                modelCircuit.recordFailure(cand.candidate, classification);
+                modelCircuit.recordFailure(activeRef, classification);
                 const next = candidates[idx + 1];
-                if (classification.failover && next) {
+                const canSwitchToNext = !wasBusyOnEntry
+                  || (!compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1);
+                if (classification.failover && next && canSwitchToNext) {
                   // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块
                   if (!modelSupportsImage(next.candidate.config) && activeImageBlocks.length > 0) {
                     if (placedImageEntries.length > 0) {
@@ -513,7 +519,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                     activeSubmitContent = submitContentOf(content, []);
                   }
                   console.warn(
-                    `[鱼缸] ${chatKey} 模型降级 ${modelKey(cand.candidate)} -> ${modelKey(next.candidate)}（${classification.kind}）`,
+                    `[鱼缸] ${chatKey} 模型降级 ${modelKey(activeRef)} -> ${modelKey(next.candidate)}（${classification.kind}）`,
                   );
                   sameModelRetried = false;
                   break;
@@ -552,6 +558,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           }
         }
       } finally {
+        // 统一释放全部候选的半开探针租约（覆盖提前成功/break、以及 setConversationModel 抛错）
+        for (const cand of candidates) cand.releaseProbe();
         // 当轮结算立刻剥离本轮落盘的 image block（不动更早历史以保前缀缓存；忙态入队不阻塞）
         if (placedImageEntries.length > 0) {
           try {

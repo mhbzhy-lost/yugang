@@ -255,3 +255,45 @@ test("buildCandidateChain 去重保序且 failover=false 立即重抛不切兜�
   );
   assert.deepEqual(tried, [modelKey(PRIMARY)]);
 });
+
+test("F-40fa6a19e027 & F-94dd9830bfec：多候选同为 half_open 时提前返回或抛错必释放后续探针租约", async () => {
+  let now = 3_000_000;
+  const circuit = createModelCircuitBreaker({ cooldownMs: 10_000, failureThreshold: 2, now: () => now, log: () => {} });
+  const chain = [PRIMARY, FB1];
+
+  // PRIMARY 与 FB1 都曾熔断，随后一起冷却到期进入 half_open
+  circuit.recordFailure(PRIMARY, classifyFallbackError("ECONNREFUSED"));
+  circuit.recordFailure(FB1, classifyFallbackError("ECONNREFUSED"));
+  now += 10_001;
+  assert.equal(circuit.snapshot(PRIMARY).state, "half_open");
+  assert.equal(circuit.snapshot(FB1).state, "half_open");
+
+  // idx=0 成功返回后，未执行到的 FB1 探针租约必须已释放（probing === false）
+  const ok = await runWithModelFallback(
+    { role: "main", candidates: chain, circuit },
+    async () => "recovered",
+  );
+  assert.equal(ok.value, "recovered");
+  assert.equal(circuit.snapshot(PRIMARY).state, "closed");
+  assert.equal(circuit.snapshot(FB1).probing, false, "提前返回后 FB1 探针租约不得泄漏");
+
+  // 再次令两者进入 half_open，idx=0 抛不可切换错误后 FB1 探针租约同样必须释放
+  circuit.recordFailure(PRIMARY, classifyFallbackError("ECONNREFUSED"));
+  now += 10_001;
+  await assert.rejects(
+    () => runWithModelFallback(
+      {
+        role: "main",
+        candidates: chain,
+        circuit,
+        classifyError: () => ({ failover: false, tripWeight: "none", kind: "non_retryable" }),
+      },
+      async () => {
+        throw new Error("bad request");
+      },
+    ),
+    /bad request/,
+  );
+  assert.equal(circuit.snapshot(PRIMARY).probing, false);
+  assert.equal(circuit.snapshot(FB1).probing, false, "不可切换异常退出后 FB1 探针租约不得泄漏");
+});

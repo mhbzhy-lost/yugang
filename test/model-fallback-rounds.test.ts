@@ -547,3 +547,158 @@ test("Review Focus #5 & Critical #2：无兜底保持 3 次重试+末次强制�
   assert.equal(setModelCalls, setCountAfterR1, "并发轮 2 结算全程均未重设模型");
   assert.equal(state.modelCircuit.snapshot({ provider: "p-cloud", modelId: "m-cloud" }).state, "closed");
 });
+
+test("F-763db3d87a10 & F-5cab52925ca1：submitRound 提前成功/setConversationModel 抛错释放全部半开租约；并发无法切模时不误污染兜底熔断器", async (t) => {
+  state.modelCircuit.reset();
+  let fakeNow = Date.now();
+  const origDateNow = Date.now;
+  Date.now = () => fakeNow;
+  t.after(() => {
+    Date.now = origDateNow;
+    state.modelCircuit.reset();
+  });
+
+  const conv = await runtime.conversationFor("qq:group:111");
+  const fish = state.getFish();
+
+  // 场景 A：主模型与兜底模型同时 half_open，主模型首轮成功 → 兜底模型 probing 必须被释放
+  state.modelCircuit.recordFailure({ provider: "p-local", modelId: "m-multi" }, { failover: true, tripWeight: "immediate", kind: "unavailable" });
+  state.modelCircuit.recordFailure({ provider: "p-text", modelId: "m-text" }, { failover: true, tripWeight: "immediate", kind: "unavailable" });
+  fakeNow += 180_001;
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-local", modelId: "m-multi" }).state, "half_open");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-text", modelId: "m-text" }).state, "half_open");
+
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+  state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
+    const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
+    if (!hadToolResult) {
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "ok" } }], "toolUse"));
+    }
+    return makeStream(assistantMsg(model, [{ type: "text", text: "done" }], "stop"));
+  }) as unknown as typeof state.models.streamSimple;
+
+  const sOk = await runtime.submitRound({
+    chatKey: "qq:group:111",
+    conv,
+    content: "> 消息起始\n[m:50] 群友: 半开恢复测试\n> 消息结束",
+    trigger: { messageId: "50", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  assert.equal(sOk, "done");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-local", modelId: "m-multi" }).state, "closed");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-text", modelId: "m-text" }).probing, false, "提前成功后后续半开候选探针租约不得泄漏");
+
+  // 场景 B：setConversationModel 抛错时，所有已获取的 half_open 探针租约同样必须释放
+  state.modelCircuit.recordFailure({ provider: "p-local", modelId: "m-multi" }, { failover: true, tripWeight: "immediate", kind: "unavailable" });
+  fakeNow += 180_001;
+  const origSetModel = fish.setConversationModel;
+  fish.setConversationModel = (async () => {
+    throw new Error("sqlite busy");
+  }) as typeof fish.setConversationModel;
+  try {
+    await assert.rejects(
+      () => runtime.submitRound({
+        chatKey: "qq:group:111",
+        conv,
+        content: "> 消息起始\n[m:51] 群友: configure 抛错测试\n> 消息结束",
+        trigger: { messageId: "51", mentionsBot: true, userId: 1001, kind: "answer" },
+        reply: true,
+      }),
+      /sqlite busy/,
+    );
+  } finally {
+    fish.setConversationModel = origSetModel;
+  }
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-local", modelId: "m-multi" }).probing, false, "setConversationModel 抛错后探针租约不得泄漏");
+
+  // 场景 C（F-5cab52925ca1）：并发轮 2 以 wasBusyOnEntry=true 进入，当轮 2 失败且另一并发轮（轮 3）仍在途（无法安全切模）时，不得把旧模型失败误记入兜底模型熔断器
+  state.modelCircuit.reset();
+  let releaseR1!: () => void;
+  const r1Gate = new Promise<void>((resolve) => { releaseR1 = resolve; });
+  let r1Started!: () => void;
+  const r1StartedPromise = new Promise<void>((resolve) => { r1Started = resolve; });
+  let releaseR3!: () => void;
+  const r3Gate = new Promise<void>((resolve) => { releaseR3 = resolve; });
+  let r3Started!: () => void;
+  const r3StartedPromise = new Promise<void>((resolve) => { r3Started = resolve; });
+
+  let r2Attempted = 0;
+  state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
+    const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
+    const serialized = JSON.stringify(ctxArg.messages);
+    const stream = createAssistantMessageEventStream();
+    void (async () => {
+      if (serialized.includes("并发占位1") && !serialized.includes("并发占位2") && !serialized.includes("并发占位3")) {
+        if (!hadToolResult) {
+          r1Started();
+          await r1Gate;
+        }
+        const msg = !hadToolResult
+          ? assistantMsg(model, [{ type: "toolCall", id: "tc-c1", name: "say_words", arguments: { text: "r1" } }], "toolUse")
+          : assistantMsg(model, [{ type: "text", text: "r1-done" }], "stop");
+        stream.push({ type: "start", partial: msg });
+        stream.push({ type: "done", reason: msg.stopReason, message: msg });
+        stream.end(msg);
+        return;
+      }
+      if (serialized.includes("并发占位2") && !serialized.includes("并发占位3")) {
+        r2Attempted += 1;
+        const errMsg = assistantMsg(model, [], "error", "401: Unauthorized");
+        stream.push({ type: "start", partial: errMsg });
+        stream.push({ type: "error", reason: "error", error: errMsg });
+        stream.end(errMsg);
+        return;
+      }
+      if (!hadToolResult) {
+        r3Started();
+        await r3Gate;
+      }
+      const msg = !hadToolResult
+        ? assistantMsg(model, [{ type: "toolCall", id: "tc-c3", name: "say_words", arguments: { text: "r3" } }], "toolUse")
+        : assistantMsg(model, [{ type: "text", text: "r3-done" }], "stop");
+      stream.push({ type: "start", partial: msg });
+      stream.push({ type: "done", reason: msg.stopReason, message: msg });
+      stream.end(msg);
+    })();
+    return stream;
+  }) as unknown as typeof state.models.streamSimple;
+
+  const c1 = runtime.submitRound({
+    chatKey: "qq:group:111",
+    conv,
+    content: "> 消息起始\n[m:52] 群友: 并发占位1\n> 消息结束",
+    trigger: { messageId: "52", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  await r1StartedPromise;
+
+  const c2 = runtime.submitRound({
+    chatKey: "qq:group:111",
+    conv,
+    content: "> 消息起始\n[m:53] 群友: 并发占位2\n> 消息结束",
+    trigger: { messageId: "53", mentionsBot: true, userId: 1002, kind: "answer" },
+    reply: true,
+  });
+  const c3 = runtime.submitRound({
+    chatKey: "qq:group:111",
+    conv,
+    content: "> 消息起始\n[m:54] 群友: 并发占位3\n> 消息结束",
+    trigger: { messageId: "54", mentionsBot: true, userId: 1003, kind: "answer" },
+    reply: true,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  releaseR1();
+  const s2 = await c2;
+  await r3StartedPromise;
+  releaseR3();
+  const [s1, s3] = await Promise.all([c1, c3]);
+
+  assert.equal(s1, "done");
+  assert.notEqual(s2, "done");
+  assert.equal(s3, "done");
+  assert.equal(r2Attempted, 1, "并发无法切模时轮 2 不得拿着旧模型重复尝试兜底循环");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-text", modelId: "m-text" }).state, "closed", "未切模时不得把旧模型失败误记入兜底模型 p-text/m-text 熔断器");
+});

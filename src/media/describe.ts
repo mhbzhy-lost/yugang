@@ -79,55 +79,59 @@ export async function describeImage(deps: DescribeDeps, base64: string, mimeType
   let lastReason: "filtered" | "failed" = "failed";
   let ranFallback = false;
 
-  for (let i = 0; i < selected.length; i++) {
-    const item = selected[i]!;
-    if (signal?.aborted) {
-      item.releaseProbe();
-      break;
-    }
-    if (item.isFallback) ranFallback = true;
+  try {
+    for (let i = 0; i < selected.length; i++) {
+      const item = selected[i]!;
+      if (signal?.aborted) {
+        item.releaseProbe();
+        break;
+      }
+      if (item.isFallback) ranFallback = true;
 
-    try {
-      // streamSimple 只接受完整 model 对象：传 {provider, modelId} 引用会让
-      // pi-ai 内部 model.input 取不到而抛错（describe 永远失败 → 退回原图 → 卡死）
-      const model = deps.models.getModel(item.candidate.provider, item.candidate.modelId);
-      if (!model) {
-        if (item.isFallback) {
-          console.warn(`[鱼缸] 看图兜底模型未挂载：${modelKey(item.candidate)}`);
+      try {
+        // streamSimple 只接受完整 model 对象：传 {provider, modelId} 引用会让
+        // pi-ai 内部 model.input 取不到而抛错（describe 永远失败 → 退回原图 → 卡死）
+        const model = deps.models.getModel(item.candidate.provider, item.candidate.modelId);
+        if (!model) {
+          if (item.isFallback) {
+            console.warn(`[鱼缸] 看图兜底模型未挂载：${modelKey(item.candidate)}`);
+            continue;
+          }
+          if (selected.length === 1) return { ok: false, reason: "failed" };
+          deps.circuit?.recordFailure(item.candidate, { failover: true, tripWeight: "immediate", kind: "unavailable" });
           continue;
         }
-        if (selected.length === 1) return { ok: false, reason: "failed" };
-        deps.circuit?.recordFailure(item.candidate, { failover: true, tripWeight: "immediate", kind: "unavailable" });
-        continue;
-      }
 
-      const hasNext = i + 1 < selected.length;
-      const result = await describeWithModel(
-        deps.models,
-        model,
-        promptText,
-        base64,
-        mimeType,
-        signal,
-        hasNext,
-        Boolean(deps.circuit),
-      );
-      if (result.ok) {
-        deps.circuit?.recordSuccess(item.candidate);
-        if (item.isFallback) console.log("[鱼缸] 看图走兜底 ok");
-        return { ok: true, text: result.text };
-      }
+        const hasNext = i + 1 < selected.length;
+        const result = await describeWithModel(
+          deps.models,
+          model,
+          promptText,
+          base64,
+          mimeType,
+          signal,
+          hasNext,
+          Boolean(deps.circuit),
+        );
+        if (result.ok) {
+          deps.circuit?.recordSuccess(item.candidate);
+          if (item.isFallback) console.log("[鱼缸] 看图走兜底 ok");
+          return { ok: true, text: result.text };
+        }
 
-      lastReason = result.reason;
-      deps.circuit?.recordFailure(item.candidate, result.classification);
-      if (signal?.aborted) break;
-      if (!result.classification.failover) break;
-      if (hasNext) {
-        console.warn(`[鱼缸] 看图${item.isFallback ? "兜底" : "主模型"}倒下（${result.reason}），走兜底`);
+        lastReason = result.reason;
+        deps.circuit?.recordFailure(item.candidate, result.classification);
+        if (signal?.aborted) break;
+        if (!result.classification.failover) break;
+        if (hasNext) {
+          console.warn(`[鱼缸] 看图${item.isFallback ? "兜底" : "主模型"}倒下（${result.reason}），走兜底`);
+        }
+      } finally {
+        item.releaseProbe();
       }
-    } finally {
-      item.releaseProbe();
     }
+  } finally {
+    for (const item of selected) item.releaseProbe();
   }
 
   if (ranFallback) {

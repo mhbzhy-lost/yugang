@@ -615,3 +615,87 @@ test("compact + extractMemories + fish/compactor(reconcile) + publicizePendingFo
   assert.deepEqual(slangCalls, ["p-main/m-primary", "p-fb1/m-fb1"]);
   assert.equal(circuit.snapshot(PRIMARY).state, "open");
 });
+
+test("F-b71412ff3481：describeImage 多视觉候选同为 half_open 时首候选成功返回必须释放后续探针租约", async () => {
+  let now = 5_000_000;
+  const circuit = createModelCircuitBreaker({ cooldownMs: 10_000, now: () => now, log: () => {} });
+  circuit.recordFailure(PRIMARY, { failover: true, tripWeight: "immediate", kind: "unavailable" });
+  circuit.recordFailure(FB1, { failover: true, tripWeight: "immediate", kind: "unavailable" });
+  now += 10_001;
+  assert.equal(circuit.snapshot(PRIMARY).state, "half_open");
+  assert.equal(circuit.snapshot(FB1).state, "half_open");
+
+  const models = {
+    getModel: (provider: string, modelId: string) => ({ id: modelId, provider, api: "openai-completions" }),
+    streamSimple: () => ({
+      result: async () => ({ content: [{ type: "text", text: "看图正常" }], stopReason: "stop" }),
+    }),
+  } as unknown as Models;
+
+  const res = await describeImage(
+    { models, visionModel: PRIMARY, visionFallbacks: [FB1], circuit, prompts: PROMPTS },
+    "AQID",
+    "image/png",
+  );
+  assert.equal(res.ok, true);
+  assert.equal(circuit.snapshot(PRIMARY).state, "closed");
+  assert.equal(circuit.snapshot(FB1).probing, false, "describeImage 成功返回后 FB1 探针租约不得泄漏");
+});
+
+test("F-dac6d3504247：planCloudDraw 单次请求超时应归类为 upstream 并触发熔断与兜底切换（区别于外部 signal.abort）", async () => {
+  const circuit = createModelCircuitBreaker({ cooldownMs: 60_000, log: () => {} });
+  const called: string[] = [];
+  const models = {
+    getModel: (provider: string, modelId: string) => ({ id: modelId, provider, api: "openai-completions" }),
+    streamSimple: (model: { provider: string; id: string }, _ctx: unknown, opts?: { signal?: AbortSignal }) => {
+      called.push(`${model.provider}/${model.id}`);
+      return {
+        result: () => new Promise((resolve, reject) => {
+          if (model.provider === PRIMARY.provider) {
+            const onAbort = () => {
+              const err = new Error("The operation was aborted due to timeout");
+              err.name = "TimeoutError";
+              reject(err);
+            };
+            if (opts?.signal?.aborted) onAbort();
+            else opts?.signal?.addEventListener("abort", onAbort, { once: true });
+            return;
+          }
+          resolve({
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "call-timeout-fb",
+                name: "draw",
+                arguments: {
+                  layout_prompt: "少女在夕阳屋顶",
+                  prompt: "1girl, solo, sunset rooftop, masterpiece, best quality",
+                  ratio: "3:4",
+                },
+              },
+            ],
+            stopReason: "toolUse",
+            timestamp: 1_700_000_000_000,
+          });
+        }),
+      };
+    },
+  } as unknown as Models;
+
+  const plan = await planCloudDraw({
+    sessionKey: "qq:group:659976571",
+    instruction: "画一个屋顶少女",
+    models,
+    modelRef: PRIMARY,
+    fallbackModelRefs: [FB1],
+    circuit,
+    prompts: PROMPTS,
+    providerKind: "local",
+    store: new LocalDrawSessionStore(),
+    timeoutMs: 30,
+  } as never);
+  assert.equal(plan.resolved.backend.id, "anima3.8b");
+  assert.deepEqual(called, ["p-main/m-primary", "p-fb1/m-fb1"]);
+  assert.equal(circuit.snapshot(PRIMARY).state, "open");
+});
