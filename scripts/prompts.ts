@@ -132,7 +132,7 @@ for (const kind of SCENE_KINDS) {
   console.log(`  -- scenes/${kind}.md（${prompts.scenes[kind].length} 字）\n`);
   for (const paragraph of text.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
 }
-console.log("\n== 群聊道德标准（prompt/conduct/，人格无关；仅群聊会话注入 conduct section，两份互斥按 uncensoredModels 热切）\n");
+console.log("\n== 群聊道德标准（prompt/conduct/，人格无关；仅群聊会话注入 system 末尾 conduct section，两份互斥按冷启配置 uncensoredModels 判定）\n");
 console.log(`  -- conduct/group-standard.md（${prompts.conduct.groupStandard.length} 字，群聊默认道德标准，注入 conduct section）\n`);
 for (const paragraph of prompts.conduct.groupStandard.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
 console.log(`  -- conduct/group-uncensored.md（${prompts.conduct.groupUncensored.length} 字，群聊开放尺度标准，命中 uncensoredModels 时注入 conduct section）\n`);
@@ -155,7 +155,7 @@ for (const [name, body, overlays] of books) {
 
 console.log("\n== pi-durable 注入的 prompt\n");
 console.log("  compaction: 已禁用（默认会注入一段库自带的总结提示词）");
-console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / conduct / tool_catalog / ops / people / group_profile / memory / watched）");
+console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / tool_catalog / ops / people / group_profile / memory / watched / conduct）");
 
 console.log("\n== 同源初始会话 Prompt 路由矩阵与诊断门禁（openFish + pi-durable 实测）\n");
 const matrix = await inspectPromptMatrix({ promptRoot: root, agentsRoot: AGENTS_ROOT });

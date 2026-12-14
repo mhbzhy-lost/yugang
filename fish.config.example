@@ -90,7 +90,7 @@
   "drawBackend": "anima3.8b",
   "_drawMainBackend": "注释：主鱼 draw 工具使用的 ComfyUI workflow 管线（11 个内置后端，缺省 anima3.8b-wan，热生效不重启，与主模型完全解耦）；支持 anima3.8b-wan / anima3.8b / anima2.9b / miaomiao-2.9b / nova-2.9b / hooch-2.9b / anima2b / anima2b-v30 / anima3.8b-v30e25 / anima2b-v30e25 / krea2",
   "drawMainBackend": "anima3.8b-wan",
-  "_uncensoredModels": "注释：群聊开放尺度标准（conduct/group-uncensored.md）命中的主模型列表，热生效不重启；支持 provider/modelId、provider/* 或 provider，缺省 []（未命中走默认 conduct/group-standard.md）",
+  "_uncensoredModels": "注释：群聊开放尺度标准（conduct/group-uncensored.md）命中的主模型列表，冷启配置，改完需重启生效；支持 provider/modelId、provider/* 或 provider，缺省 []（未命中走默认 conduct/group-standard.md）",
   "uncensoredModels": [],
   "drawRemote": {
     "enabled": true,

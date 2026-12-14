@@ -232,7 +232,7 @@ test("section(scene) 冷启动回退：chatKeyOf 为空时从 ChatsDoc.chats 还
   assert.equal(await sceneSection.render({ conversationId: 999, read } as never, ctx), undefined);
 });
 
-test("makeFishExtension：群聊按 isUncensoredModelOf 热切 conduct section（标准 vs 开放），私聊绝不注入 conduct", async () => {
+test("makeFishExtension：群聊按 isUncensoredModelOf 选择 conduct section（标准 vs 开放）并置于末尾，私聊绝不注入 conduct", async () => {
   const prompts = loadPrompts(PROMPTS);
   assert.ok(prompts.conduct.groupStandard.trim().length > 0, "conduct/group-standard.md 不得为空");
   assert.ok(prompts.conduct.groupUncensored.trim().length > 0, "conduct/group-uncensored.md 不得为空");
@@ -262,6 +262,7 @@ test("makeFishExtension：群聊按 isUncensoredModelOf 热切 conduct section�
   const sceneSection = ext.sections?.find((s) => s.key === "scene");
   assert.ok(conductSection, "缺少 conduct section");
   assert.ok(sceneSection, "缺少 scene section");
+  assert.equal(ext.sections?.[ext.sections.length - 1]?.key, "conduct", "conduct 应位于 extension sections 末尾");
 
   // 默认未命中 uncensoredModels：群聊注入标准版，私聊不注入
   const stdGroup = await conductSection.render({ conversationId: 1 } as never, ctx);
@@ -269,7 +270,7 @@ test("makeFishExtension：群聊按 isUncensoredModelOf 热切 conduct section�
   assert.ok(stdGroup?.includes(stdHead));
   assert.equal(await conductSection.render({ conversationId: 2 } as never, ctx), undefined, "私聊不得注入 conduct");
 
-  // 热切命中 uncensoredModels：同一扩展下一轮即切开放版，私聊仍不注入
+  // 命中 uncensoredModels：群聊注入开放版，私聊仍不注入
   uncensored = true;
   const uncGroup = await conductSection.render({ conversationId: 1 } as never, ctx);
   assert.equal(uncGroup, prompts.conduct.groupUncensored);

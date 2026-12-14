@@ -55,7 +55,7 @@ export interface PromptSet {
   personaScenes: Partial<Record<ChatKind, string>>;
   /** 场合规则（人格无关）：group / private 各一份，按会话 chatKey 的 kind 注入 scene section。 */
   scenes: Record<ChatKind, string>;
-  /** 群聊道德标准（人格无关，两份互斥）：仅群聊会话注入 conduct section，按 uncensoredModels 热切。 */
+  /** 群聊道德标准（人格无关，两份互斥）：仅群聊会话注入 conduct section（位于 system 末尾），按 uncensoredModels（冷启配置）判定。 */
   conduct: { groupStandard: string; groupUncensored: string };
   /** 上下文压缩用的剖面卡片提示词（T12），含 {{transcript}} / {{previous}}。 */
   handoff: string;

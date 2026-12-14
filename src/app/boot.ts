@@ -149,6 +149,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendMemoryEmbedUsage })
       : undefined;
 
+    // uncensoredModels 跟随模型生效，启动时冻结快照，改配置需重启生效
+    const uncensoredModelsAtBoot = [...fishConfig().config.uncensoredModels];
+
     const baseOptions: FishOptions = {
       storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
       models,
@@ -182,7 +185,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       drawEnabled: () => fishConfig().config.drawEnabled,
       drawBackend: () => fishConfig().config.drawBackend,
       drawMainBackend: () => fishConfig().config.drawMainBackend,
-      uncensoredModels: () => fishConfig().config.uncensoredModels,
+      uncensoredModels: () => uncensoredModelsAtBoot,
       ttsOf: (conversationId) => {
         const chatKey = chatKeyFor(conversationId);
         if (chatKey !== undefined && registry.forChatKey(chatKey)?.capabilities.voice === false) return undefined;

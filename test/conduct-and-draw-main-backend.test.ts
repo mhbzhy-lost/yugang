@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   checkDrawMainBackend,
   checkUncensoredModels,
+  FISH_CONFIG_FIELDS,
   isUncensoredModel,
   loadFishConfig,
 } from "../src/fish-config.ts";
@@ -52,6 +53,10 @@ test("checkUncensoredModels：空数组合法、去重保序、部分非法剔�
   // 非数组：拒绝
   assert.equal(checkUncensoredModels("p1/m1").ok, false);
   assert.equal(checkUncensoredModels(null).ok, false);
+
+  // 冷启生效（跟随模型，改完需重启）
+  const spec = FISH_CONFIG_FIELDS.find((f) => f.name === "uncensoredModels");
+  assert.equal(spec?.effect, "restart");
 });
 
 test("checkDrawMainBackend：全部 11 个内置后端均合法，非法值拒收", () => {

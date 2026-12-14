@@ -36,7 +36,7 @@ export function installExtensions(
   const chatKeyOfConversation = (conversationId: string): string | undefined =>
     state.chatKeyByConversation.get(conversationId);
   const engagementOf = (chatKey: string) => options.engagementOf?.(chatKey) ?? "legacy";
-  // chatKey → 当前会话生效的主模型是否命中 uncensoredModels（每次生成实时热读）
+  // chatKey → 当前会话生效的主模型是否命中 uncensoredModels（启动时冻结，改配置需重启生效）
   const isUncensoredModelOf = (chatKey: string): boolean => {
     const model = options.modelForChat?.(chatKey)?.model ?? options.model;
     return isUncensoredModel(options.uncensoredModels?.() ?? [], model?.provider, model?.modelId);

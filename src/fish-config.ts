@@ -1181,7 +1181,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "drawEnabled", effect: "hot", check: checkDrawEnabled },
   { name: "drawBackend", effect: "hot", check: checkDrawBackend },
   { name: "drawMainBackend", effect: "hot", check: checkDrawMainBackend },
-  { name: "uncensoredModels", effect: "hot", check: checkUncensoredModels },
+  { name: "uncensoredModels", effect: "restart", check: checkUncensoredModels },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
   { name: "slang", effect: "hot", check: checkSlangBlock },
   { name: "browserEnabled", effect: "hot", check: checkBrowserEnabled },

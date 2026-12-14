@@ -171,11 +171,23 @@ test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduc
   assert.ok(memSections.includes("group_profile"), "应包含 group_profile section");
   assert.ok(memSections.includes("memory"), "应包含 memory section");
   assert.ok(memSections.includes("watched"), "应包含 watched section");
+  assert.ok(memSections.includes("conduct"), "应包含 conduct section");
   assert.ok(
     memSections.indexOf("people") < memSections.indexOf("group_profile") &&
       memSections.indexOf("group_profile") < memSections.indexOf("memory") &&
-      memSections.indexOf("memory") < memSections.indexOf("watched"),
-    `section 顺序应为 people < group_profile < memory < watched，实际：${memSections.join(" -> ")}`,
+      memSections.indexOf("memory") < memSections.indexOf("watched") &&
+      memSections.indexOf("watched") < memSections.indexOf("conduct"),
+    `section 顺序应为 people < group_profile < memory < watched < conduct，实际：${memSections.join(" -> ")}`,
+  );
+  assert.equal(
+    memSections[memSections.length - 1],
+    "conduct",
+    `群聊 conduct 应位于 system prompt 最末尾，实际：${memSections.join(" -> ")}`,
+  );
+  assert.equal(
+    freeUnc.collapsed.sections[freeUnc.collapsed.sections.length - 1]?.key,
+    "conduct",
+    "无 watched/memory 时群聊 conduct 同样位于最末尾",
   );
   assert.equal(
     withMemAndWatch.diagnostics.some((d) => d.code === "dynamic_section_before_frozen_memory"),
