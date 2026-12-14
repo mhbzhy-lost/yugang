@@ -22,24 +22,145 @@ import { Worker } from "node:worker_threads";
 import { join } from "node:path";
 import type { WorkerOp, WorkerRequestMessage, WorkerResponseMessage } from "./image-worker.ts";
 
-/** 与 shrink-image.ts 共用同一套规格常量，两个后端不许各写一份。 */
+/** 与 shrink-image.ts、image-worker.ts 共用同一套规格常量，两个后端不许各写一份。 */
 export const IMAGE_SPEC = {
-  maxLongSide: 1280,
-  targetBytes: 50 * 1024,
-  quality: 80,
-  ladderFloor: 400,
-  ladderStep: 50,
-  lookQuality: 70,
+  /** 是否触发缩放的长边边界（px）：≤1280 不缩放（且严禁放大）。 */
+  triggerLongSide: 1280,
+  /** 长宽比阈值：L/S > 2.5 判为长图/宽图。 */
+  longAspectThreshold: 2.5,
+  /** 常规图（L/S ≤ 2.5）像素预算（~1.64MP）。 */
+  normalPixelBudget: 1280 * 1280,
+  /** 常规图短边上限（px）。 */
+  normalShortSideCap: 1280,
+  /** 常规图长边上限（px）。 */
+  normalLongSideCap: 2048,
+  /** 长图/宽图（L/S > 2.5）像素预算（~2.6MP）。 */
+  longPixelBudget: 2_600_000,
+  /** 长图/宽图短边上限（px）。 */
+  longShortSideCap: 960,
+  /** 长图/宽图单边硬上限（px），防恶意超大图爆破。 */
+  longSideHardCap: 4096,
+  /** 统一高质量 JPEG 编码画质。 */
+  quality: 88,
+  /** 输入防炸弹：总像素上限（100MP）。 */
+  maxInputPixels: 100_000_000,
+  /** 输入防炸弹：单边像素上限（32768px）。 */
+  maxInputSide: 32768,
+  /** draw ref 初图归一化常量（保持不变）。 */
   initMaxSide: 1216,
   initPixelBudget: 832 * 1216,
 } as const;
 
+export type StaticImageMimeType = "image/jpeg" | "image/png" | "image/webp";
+
+export interface StaticImageScalePlan {
+  resize: boolean;
+  width: number;
+  height: number;
+  scale: number;
+}
+
+/**
+ * 静态图等比缩放规划（macOS sips、Linux sharp worker 与单测唯一事实源）：
+ * - 长边 ≤ 1280：不缩放（resize: false，严禁放大）；
+ * - 长边 > 1280：按常规图 / 长图两档像素预算与短长边上限取 min(1, sArea, sShort, sLong) 等比缩小。
+ */
+export function planStaticImageScale(width: number, height: number): StaticImageScalePlan {
+  const long = Math.max(width, height);
+  const short = Math.min(width, height);
+  if (long <= IMAGE_SPEC.triggerLongSide) {
+    return { resize: false, width, height, scale: 1 };
+  }
+  const isLong = short > 0 && long / short > IMAGE_SPEC.longAspectThreshold;
+  const pixelBudget = isLong ? IMAGE_SPEC.longPixelBudget : IMAGE_SPEC.normalPixelBudget;
+  const shortCap = isLong ? IMAGE_SPEC.longShortSideCap : IMAGE_SPEC.normalShortSideCap;
+  const longCap = isLong ? IMAGE_SPEC.longSideHardCap : IMAGE_SPEC.normalLongSideCap;
+
+  const sArea = Math.sqrt(pixelBudget / (width * height));
+  const sShort = short > 0 ? shortCap / short : 1;
+  const sLong = longCap / long;
+  const scale = Math.min(1, sArea, sShort, sLong);
+  const targetWidth = Math.max(1, Math.round(width * scale));
+  const targetHeight = Math.max(1, Math.round(height * scale));
+  return { resize: true, width: targetWidth, height: targetHeight, scale };
+}
+
+/** 输入防炸弹校验：超单边上限或总像素上限时拒绝处理。 */
+export function isInputTooLarge(width: number, height: number): boolean {
+  return (
+    width > IMAGE_SPEC.maxInputSide ||
+    height > IMAGE_SPEC.maxInputSide ||
+    width * height > IMAGE_SPEC.maxInputPixels
+  );
+}
+
+/** 将直收静态图魔数扩展名映射为 MIME；非直收静态格式返回 null。 */
+export function directStaticMimeOf(ext: string): StaticImageMimeType | null {
+  if (ext === "jpg") return "image/jpeg";
+  if (ext === "png") return "image/png";
+  if (ext === "webp") return "image/webp";
+  return null;
+}
+
+/**
+ * 轻量解析 JPEG 文件头中的 EXIF Orientation（tag 0x0112），未找到或非 JPEG 返回 1。
+ * 供 macOS sips 后端判定是否需要按 EXIF 交换宽高及禁止带旋转图原字节直通。
+ */
+export function readJpegExifOrientation(buf: Uint8Array): number {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return 1;
+  let off = 2;
+  while (off + 4 <= buf.length) {
+    if (buf[off] !== 0xff) break;
+    const marker = buf[off + 1]!;
+    if (marker === 0xd9 || marker === 0xda) break; // EOI / SOS
+    const segLen = (buf[off + 2]! << 8) | buf[off + 3]!;
+    if (segLen < 2 || off + 2 + segLen > buf.length) break;
+    if (marker === 0xe1 && segLen >= 16) {
+      // APP1: "Exif\0\0"
+      const exifStart = off + 4;
+      if (
+        buf[exifStart] === 0x45 &&
+        buf[exifStart + 1] === 0x78 &&
+        buf[exifStart + 2] === 0x69 &&
+        buf[exifStart + 3] === 0x66 &&
+        buf[exifStart + 4] === 0x00 &&
+        buf[exifStart + 5] === 0x00
+      ) {
+        const tiff = exifStart + 6;
+        const little = buf[tiff] === 0x49 && buf[tiff + 1] === 0x49;
+        const big = buf[tiff] === 0x4d && buf[tiff + 1] === 0x4d;
+        if (!little && !big) return 1;
+        const u16 = (p: number) => (little ? buf[p]! | (buf[p + 1]! << 8) : (buf[p]! << 8) | buf[p + 1]!);
+        const u32 = (p: number) =>
+          little
+            ? (buf[p]! | (buf[p + 1]! << 8) | (buf[p + 2]! << 16) | (buf[p + 3]! << 24)) >>> 0
+            : ((buf[p]! << 24) | (buf[p + 1]! << 16) | (buf[p + 2]! << 8) | buf[p + 3]!) >>> 0;
+        const ifdOffset = u32(tiff + 4);
+        const ifd = tiff + ifdOffset;
+        if (ifd + 2 > buf.length) return 1;
+        const count = u16(ifd);
+        for (let i = 0; i < count; i++) {
+          const entry = ifd + 2 + i * 12;
+          if (entry + 12 > buf.length) break;
+          if (u16(entry) === 0x0112) {
+            const val = u16(entry + 8);
+            return val >= 1 && val <= 8 ? val : 1;
+          }
+        }
+        return 1;
+      }
+    }
+    off += 2 + segLen;
+  }
+  return 1;
+}
+
 export type WorkerResult =
-  | { ok: true; b64: string; floor?: true }
+  | { ok: true; b64: string; mimeType: StaticImageMimeType }
   | { ok: false; reason: string };
 
 type RawWorkerResult =
-  | { ok: true; buffer: Buffer; floor?: true }
+  | { ok: true; buffer: Buffer; mimeType?: StaticImageMimeType }
   | { ok: false; reason: string };
 
 const WORKER_URL = new URL("./image-worker.ts", import.meta.url);
@@ -162,7 +283,7 @@ function ensureWorker(): WorkerInstance {
       settlePendingJob(
         inst,
         msg.id,
-        msg.floor ? { ok: true, buffer, floor: true } : { ok: true, buffer },
+        msg.mimeType ? { ok: true, buffer, mimeType: msg.mimeType } : { ok: true, buffer },
       );
     } else {
       console.error(`[鱼缸] 图像处理未产出 op=${job.op} reason=${msg.reason}`);
@@ -283,19 +404,11 @@ async function runWorkerRawAsync(
   });
 }
 
-/** inline 附图压图异步版（≤50KB，含阶梯下探）。 */
+/** 统一静态图压缩异步版（inline 与 look 共用：≤1280 直通，>1280 按像素预算等比缩至 q88 JPEG）。 */
 export async function shrinkViaWorkerAsync(file: string, signal?: AbortSignal): Promise<WorkerResult> {
   const r = await runWorkerRawAsync("shrink", file, signal);
   if (!r.ok) return r;
-  return r.floor
-    ? { ok: true, b64: r.buffer.toString("base64"), floor: true }
-    : { ok: true, b64: r.buffer.toString("base64") };
-}
-
-/** look 转述前压图异步版：长边 ≤1280、JPEG q70。 */
-export async function lookShrinkViaWorkerAsync(file: string, signal?: AbortSignal): Promise<Buffer | null> {
-  const r = await runWorkerRawAsync("look", file, signal);
-  return r.ok ? r.buffer : null;
+  return { ok: true, b64: r.buffer.toString("base64"), mimeType: r.mimeType ?? "image/jpeg" };
 }
 
 /** draw 的 ref 初图归一化异步版：受限像素预算 + 16 对齐 + PNG。 */
