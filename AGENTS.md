@@ -35,7 +35,7 @@
 ## 4. 模型、凭据与配置
 
 - **本机文件与模板分离**（均已 gitignore）：`config/models.json`（模板 `config/models.example.json`）、`config/auth.json`（权限 0600，模板 `config/auth.example.json`）、`fish.config.json`（模板 `fish.config.example`）、`.env`（模板 `.env.example`）。新增环境变量必须同步 `.env.example`。
-- **模型选择唯一入口**：`config/models.json` 的 `models` 角色表（`main` / `vision` / `vision_fallback` / `drawer` / `browser` / `wan_image` / `embedding`，`image` 为兼容角色）与可选 `models.byGroup`（按群覆盖、全局回落，`vision_fallback` / `wan_image` 可写 `null` 显式禁用，`embedding` 全局独占，重启生效，可经 `config` 工具管理），禁止新增模型选择环境变量；远程生图通道与模型由 `fish.config.json` 的 `drawRemote` 热配置决定，凭据严禁写入 `fish.config.json`。
+- **模型选择唯一入口**：`config/models.json` 的 `models` 角色表（`main` / `vision` / `vision_fallback` / `drawer` / `browser` / `wan_image` / `embedding`，`image` 为兼容角色）、角色级有序兜底链 `models.fallbacks`（支持 `main` / `vision` / `drawer` / `browser`，兼容并整合 `vision_fallback`，同作用域互斥）与可选 `models.byGroup`（按群覆盖、全局回落，`vision_fallback` / `wan_image` 与 `byGroup[g].fallbacks.*` 可写 `null` 或 `[]` 显式禁用，`embedding` 全局独占，重启生效，可经 `config` 工具管理；运行时全角色与后台链路共用进程级共享熔断器 `src/model/fallback.ts`，支持硬不可用 1 次熔断、默认 3 分钟冷却、到期单探针自动回切及全开降级重探，且本地/云端画图路由 `providerKind` 始终锁定会话原配置的主 `main` 模型），禁止新增模型选择环境变量；远程生图通道与模型由 `fish.config.json` 的 `drawRemote` 热配置决定，凭据严禁写入 `fish.config.json`。
 - **标准协议与 CLIProxyAPI**：仅支持 `@earendil-works/pi-ai` 四大标准协议与纯 API key，订阅制渠道统一由 `compose.yaml` 的 `cliproxyapi` sidecar（内网 `http://cliproxyapi:8317`，模板 `config/cliproxyapi.example.yaml`）承接：
   - `openai-completions` / `openai-responses`: `baseUrl` 带 `/v1`
   - `anthropic-messages`: `baseUrl` **不带 `/v1`**
