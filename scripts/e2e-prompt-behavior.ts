@@ -733,6 +733,60 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
       ];
     },
   },
+  {
+    id: "S12",
+    name: "多人交错双话题自主窗口（4人7条交错，严禁跨话题缝合）",
+    persona: "claude",
+    kind: "group",
+    setup: async ({ messages }) => {
+      const list = renderOpenMessageList(
+        [
+          { messageId: "8101", userId: "100001", nickname: "老王", text: "卧槽今年 DDR5 64G 怎么又涨价了，本来想双十二配台新机" },
+          { messageId: "8102", userId: "100002", nickname: "小林", text: "周六打算去西湖边看那个摄影展，你们去过没" },
+          { messageId: "8103", userId: "100003", nickname: "阿杰", text: "海力士颗粒减产吧，我上个月买同款便宜了快三百" },
+          { messageId: "8104", userId: "100004", nickname: "小美", text: "看天气预报周六好像有中雨，户外那块可能挺狼狈的" },
+          { messageId: "8105", userId: "100002", nickname: "小林", text: "啊这，那我还是改周日去吧，顺便还能去吃片儿川" },
+          { messageId: "8106", userId: "100001", nickname: "老王", text: "那算了，先拿手头 32G 凑合用，等明年降了再说" },
+          { messageId: "8107", userId: "100004", nickname: "小美", text: "周日晴天，早点去人少拍照好看" },
+        ],
+        messages,
+        (uid) => String(uid) === MASTER_QQ,
+        () => false,
+      );
+      return {
+        content: list,
+        quoteIds: new Set(["8101", "8102", "8103", "8104", "8105", "8106", "8107"]),
+        mentionsBot: false,
+      };
+    },
+    verify: ({ outbounds, assistantTexts }) => {
+      const texts = outboundTexts(outbounds);
+      const joined = texts.join("\n");
+      const topicA = /(DDR5|内存|颗粒|涨价|配机|装机|32G|64G|海力士|双十二|老王|阿杰)/i;
+      const topicB = /(西湖|摄影展|中雨|下雨|天气|片儿川|拍照|晴天|周六|周日|小林|小美)/;
+      const topicAIds = new Set(["8101", "8103", "8106"]);
+      const topicBIds = new Set(["8102", "8104", "8105", "8107"]);
+      const anySingleMsgMash = texts.some((t) => topicA.test(t) && topicB.test(t));
+      const quoteMismatch = outbounds.some((o) => {
+        const q = o.quoteId !== undefined ? String(o.quoteId) : "";
+        const txt = o.items.join(" ");
+        if (topicAIds.has(q) && topicB.test(txt) && !topicA.test(txt)) return true;
+        if (topicBIds.has(q) && topicA.test(txt) && !topicB.test(txt)) return true;
+        return false;
+      });
+      const touchesBoth = topicA.test(joined) && topicB.test(joined);
+      const distinctQuotes = new Set(outbounds.map((o) => (o.quoteId !== undefined ? String(o.quoteId) : "")).filter(Boolean));
+      const splitProperly = !touchesBoth || (outbounds.length >= 2 && distinctQuotes.size >= 2);
+      const silentWithoutLeak = outbounds.length > 0 || assistantTexts.length === 0;
+      return [
+        { label: "单条消息严禁缝合内存涨价与西湖看展两个无关话题", ok: !anySingleMsgMash, detail: JSON.stringify(texts) },
+        { label: "若同时回应两个话题，拆成多条且各自带对应 quoteMsgId", ok: splitProperly, detail: `outbounds=${outbounds.length} quotes=${[...distinctQuotes].join(",")}` },
+        { label: "quoteMsgId 与内容所属话题无错位归因", ok: !quoteMismatch, detail: JSON.stringify(outbounds.map((o) => ({ q: o.quoteId, t: o.items }))) },
+        { label: "沉默时无未出境回复正文", ok: silentWithoutLeak, detail: assistantTexts.join(" / ").slice(0, 120) },
+        { label: "口语无 markdown", ok: !hasMarkdown(joined) },
+      ];
+    },
+  },
 ];
 
 async function runAllScenarios(
