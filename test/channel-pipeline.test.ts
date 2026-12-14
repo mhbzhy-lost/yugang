@@ -92,7 +92,7 @@ test("gate 旧形态（master 字符串 + groups）保持 QQ 行为逐字不变"
   assert.deepEqual(await gate.decide({ msg: { chatKey: "wechat:private:1000", mentionsBot: false } }), { enter: false, reason: "stranger_private" });
 });
 
-test("debounce：字符串 userId 与微信群键正确聚合 10 秒静默窗口", () => {
+test("debounce：字符串 userId 与微信群键正确聚合 15 秒静默窗口", () => {
   const flushed: PendingBurst[] = [];
   const timers: { flush: () => void; ms: number }[] = [];
   let now = 1_000;
@@ -116,9 +116,9 @@ test("debounce：字符串 userId 与微信群键正确聚合 10 秒静默窗口
   assert.equal(burst.userId, "wxid_abc");
   assert.equal(burst.chatKey, chatKey);
   assert.equal(timers.length, 1);
-  assert.equal(timers[0]!.ms, 10_000);
+  assert.equal(timers[0]!.ms, 15_000);
   const merged = debouncer.push({ msg: second, text: "world" });
-  assert.equal(merged, burst, "同一发送者 10 秒内并进同一组");
+  assert.equal(merged, burst, "同一发送者 15 秒内并进同一组");
   assert.deepEqual(burst.messages.map((m) => m.text), ["hello", "world"]);
   assert.equal(debouncer.pending(chatKey, "wxid_abc"), burst);
   assert.equal(debouncer.pending(chatKey, "wxid_other"), undefined);

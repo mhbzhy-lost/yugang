@@ -101,7 +101,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 
 放行之后还有两层：
 
-- **10 秒静默合并（@ 必答轮）**：@ 组不立刻提交，先按「群 + 发送者」攒 10 秒。同一发送者的新消息重置计时、整组继续加长，
+- **15 秒静默合并（@ 必答轮）**：@ 组不立刻提交，先按「群 + 发送者」攒 15 秒。同一发送者的新消息重置计时、整组继续加长，
   不同发送者互不干扰；静默满 10 秒才把整组提交一次。整组**最后一条是引用锚点**（A-B-A 里 B 只进背景）。
   @ 轮背景由 `engage.answerContextSize` 控制：不设 = 从已读标记到锚点的全部未读（recent 30 条封顶），
   设 N = 最近 N 条再剔已读。主人 `/` 指令与私聊不走这条回复延时。
@@ -207,7 +207,7 @@ src/
   qq/
     onebot.ts       零依赖 OneBot v11 客户端（Node 内置 WebSocket），指数退避重连 + 心跳探测
     gate.ts         门外规则闸（enter / skip 枚举）
-    debounce.ts     10 秒静默合并状态机 + 整组上下文渲染（背景 / 锚点 / 整组标记）
+    debounce.ts     15 秒静默合并状态机 + 整组上下文渲染（背景 / 锚点 / 整组标记）
     engage-next.ts  自由拍收集器与空拍自主门
     curfew.ts       禁言时段表
   tools/

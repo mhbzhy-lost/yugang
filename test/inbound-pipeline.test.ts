@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createInboundPipeline, createMessageCtx } from "../src/inbound/pipeline.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
-import { createDebouncer, mergeBurstPayload, type PendingBurst } from "../src/channel/debounce.ts";
+import { createDebouncer, DEBOUNCE_WINDOW_MS, mergeBurstPayload, type PendingBurst } from "../src/channel/debounce.ts";
 import type { EngageShardItem } from "../src/channel/engage-next.ts";
 import { parseDrawDirectCommand } from "../src/commands/draw.ts";
 
@@ -208,18 +208,51 @@ test("normalizeInbound：主人的 /draw-direct pos: ... neg: ... 不提前剥�
   assert.equal(draw.msg.text, "/draw 一只猫");
 });
 
-test("群聊 burst 路径：@ 消息无 10 秒等待立即 flush，载荷同时透传 pos 与 neg 且正文不含直通段", async () => {
-  const { pipeline, flushed } = makeRig({ bypassGroups: ["100000"] });
+test("群聊 burst 路径：@ 消息进入 15 秒静默窗口，同发送者后续发言（含 free_pass 与被拦 follow-up）并入整组、不丢上下文与载荷", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { pipeline, shards, flushed } = makeRig({ bypassGroups: ["100000"] });
+  assert.equal(DEBOUNCE_WINDOW_MS, 15_000);
 
-  // @ 消息：gate 判 mentioned → 立即 flush（不留 pending、不挂 10 秒定时器），载荷同时带 pos 与 neg
-  const first = createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20002", mentionsBot: true, text: "画一只猫 pos: cat neg: blurry" }));
-  await runChain(first, [pipeline.normalizeInbound, pipeline.commandsStage, pipeline.gateStage, pipeline.groupWindowStage]);
-  assert.equal(pipeline.debouncer.pending(GROUP, "20002"), undefined, "@ 消息应立即 flush，不留在 debounce 窗口等待");
-  assert.equal(flushed.length, 1, "@ 消息应立刻触发 onFlushBurst");
-  assert.deepEqual(mergeBurstPayload(flushed[0]!.messages), { pos: "cat", neg: "blurry" });
-  assert.ok(!String(flushed[0]!.messages[0]?.text).includes("pos:") && !String(flushed[0]!.messages[0]?.text).includes("neg:"), "模型可见文本不含直通段");
+  try {
+    // 1. 先 @ 鱼：gate 判 mentioned → 进 15 秒窗口，不立刻 flush
+    const first = createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20002", mentionsBot: true, text: "画一只猫 pos: cat" }));
+    await runChain(first, [pipeline.normalizeInbound, pipeline.commandsStage, pipeline.gateStage, pipeline.groupWindowStage]);
+    assert.equal(flushed.length, 0, "@ 消息应等待 15 秒静默窗口，不立刻 flush");
+    const pending = pipeline.debouncer.pending(GROUP, "20002");
+    assert.ok(pending, "@ 消息应进入 debounce 窗口");
+    assert.deepEqual(pending.messages.at(-1)?.payload, { pos: "cat" });
+    assert.ok(!String(pending.messages.at(-1)?.text).includes("pos:"), "窗口内模型可见文本不含直通段");
 
-  // createDebouncer(windowMs: 0)：不注册定时器，直接同步触发 onFlush
+    // 2. 10 秒后同发送者补一句不带 @ 的正常消息（free_pass）：必须并入已有窗口、重置 15 秒计时，不进 shard
+    t.mock.timers.tick(10_000);
+    assert.equal(flushed.length, 0, "未满 15 秒不应提前 flush");
+    const followFree = createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20002", mentionsBot: false, text: "要银发蓝瞳的" }));
+    await runChain(followFree, [pipeline.normalizeInbound, pipeline.commandsStage, pipeline.gateStage, pipeline.groupWindowStage]);
+    assert.equal(shards.length, 0, "已有 @ 窗口时，同发送者的后续 free_pass 消息不得掉进 shard");
+    assert.equal(pipeline.debouncer.pending(GROUP, "20002")?.messages.length, 2);
+
+    // 3. 10 秒后再补一条被拦 follow-up（引用合集 → next_pending）：同样并入窗口、保留 neg 且重置计时
+    t.mock.timers.tick(10_000);
+    assert.equal(flushed.length, 0, "后续消息应重置 15 秒静默计时");
+    const followBlocked = createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20002", repliedForward: true, text: "补一句 neg: blurry" }));
+    await runChain(followBlocked, [pipeline.normalizeInbound, pipeline.commandsStage, pipeline.gateStage]);
+    assert.equal(followBlocked.decision?.enter, false);
+    assert.equal(pipeline.debouncer.pending(GROUP, "20002")?.messages.length, 3);
+    assert.deepEqual(mergeBurstPayload(pipeline.debouncer.pending(GROUP, "20002")!.messages), { pos: "cat", neg: "blurry" });
+
+    // 4. 再过 14.9 秒仍不 flush，满 15 秒后整组一次性提交且 mustAnswer=true
+    t.mock.timers.tick(14_999);
+    assert.equal(flushed.length, 0);
+    t.mock.timers.tick(1);
+    assert.equal(flushed.length, 1);
+    assert.equal(flushed[0]!.mustAnswer, true);
+    assert.equal(flushed[0]!.messages.length, 3);
+    assert.deepEqual(mergeBurstPayload(flushed[0]!.messages), { pos: "cat", neg: "blurry" });
+  } finally {
+    pipeline.debouncer.dropAll();
+  }
+
+  // createDebouncer(windowMs: 0)：显式设 0 时不注册定时器，直接同步触发 onFlush
   let timerCount = 0;
   const immediate: PendingBurst[] = [];
   const d = createDebouncer({
