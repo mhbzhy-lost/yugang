@@ -1071,10 +1071,14 @@ export async function createBrowserServer(options = {}) {
 
       case "wait": {
         if (typeof params.selector === "string" && params.selector.trim()) {
-          await currentPage.locator(params.selector.trim()).first().waitFor({ timeout: 10_000 });
+          const timeoutMs =
+            typeof params.ms === "number" && Number.isFinite(params.ms)
+              ? Math.max(100, Math.min(10_000, Math.floor(params.ms)))
+              : 10_000;
+          await currentPage.locator(params.selector.trim()).first().waitFor({ timeout: timeoutMs });
         } else {
           const ms = typeof params.ms === "number" && Number.isFinite(params.ms) ? params.ms : 1000;
-          await currentPage.waitForTimeout(Math.max(50, Math.min(10_000, ms)));
+          await currentPage.waitForTimeout(Math.max(50, Math.min(10_000, Math.floor(ms))));
         }
         break;
       }

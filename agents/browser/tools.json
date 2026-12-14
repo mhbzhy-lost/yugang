@@ -119,7 +119,7 @@
     },
     {
       "name": "wait",
-      "description": "等待元素出现或等待固定毫秒数（最多 10000ms）",
+      "description": "等待元素出现或等待固定毫秒数（最多 10000ms）；传 selector 时也受 ms 超时上限控制",
       "parameters": {
         "type": "object",
         "properties": {
@@ -129,7 +129,7 @@
           },
           "ms": {
             "type": "number",
-            "description": "等待毫秒数（50-10000），未传 selector 时默认 1000"
+            "description": "等待/超时毫秒数（纯等待 50–10000 默认 1000；传 selector 时 100–10000 默认 10000，探测可选元素建议传 2000–3000）"
           }
         },
         "additionalProperties": false
