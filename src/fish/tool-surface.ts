@@ -160,9 +160,9 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const tools: readonly ToolRegistration[] = surface.tools.map((tool) => {
     const override = options.toolTimeoutOverrides?.[tool.name];
     const wrapped = withToolTimeout(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
-    // 安全红线：sandbox_* 与 browser 产出的文本可能来自网页/群友输入或脚本打印，严禁进入 seen-links 出站白名单（防链接洗白）；
-    // browser 仅在 tool.ts 内对 SSRF 守卫核验通过的 verifiedFinalUrls 显式调用 recordSeenLinks
-    const linkHarvested = tool.name.startsWith("sandbox_") || tool.name === "browser"
+    // 安全红线：sandbox_*、browser 与 eh_browse 产出的文本可能来自网页/群友输入或脚本打印，严禁进入 seen-links 出站白名单（防链接洗白）；
+    // browser / eh_browse 仅在各自 tool.ts 内对校验通过的网址显式调用 recordSeenLinks
+    const linkHarvested = tool.name.startsWith("sandbox_") || tool.name === "browser" || tool.name === "eh_browse"
       ? wrapped
       : withSeenLinkHarvest(wrapped, async (api, context) => {
           const live = (await (api as { snapshot: (doc: unknown, id: string, c: unknown) => Promise<unknown>; conversationId: string })

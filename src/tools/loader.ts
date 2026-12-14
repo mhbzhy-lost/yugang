@@ -40,6 +40,7 @@ import { createConfigTool } from "./config/tool.ts";
 import { createDrawTool } from "./draw/tool.ts";
 import { createQwenDrawTool } from "./qwen_draw/tool.ts";
 import { createDrawRemoteTool } from "./draw_remote/tool.ts";
+import { createEhBrowseTool } from "./eh_browse/tool.ts";
 import { createGrepTool } from "./grep/tool.ts";
 import { createLookTool } from "./look/tool.ts";
 import { createMemeTool } from "./meme/tool.ts";
@@ -83,6 +84,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   config: createConfigTool,
   draw: createDrawTool,
   draw_remote: createDrawRemoteTool,
+  eh_browse: createEhBrowseTool,
   grep: createGrepTool,
   look: createLookTool,
   meme: createMemeTool,

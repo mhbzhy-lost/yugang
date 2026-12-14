@@ -174,6 +174,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         qwen_draw: 600,
         wan_gif: 1200,
         browser: 420,
+        eh_browse: 90,
         sandbox_import: 60,
         sandbox_export: 60,
       },

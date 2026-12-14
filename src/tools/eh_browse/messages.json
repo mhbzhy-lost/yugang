@@ -1,0 +1,9 @@
+{
+  "eh_browse_disabled": "隔离浏览器总开关当前已关闭，eh_browse 不可用",
+  "eh_browse_unavailable": "隔离浏览器侧车服务当前不可用（或未升级支持 /eh/fetch）",
+  "eh_browse_busy": "浏览器侧车正在执行其他任务，请稍后再试",
+  "eh_browse_url_bad": "请提供合法的 e-hentai.org 或 exhentai.org 画廊（/g/...）或阅读页（/s/...）链接",
+  "eh_browse_509": "站点返回 509 看图配额限流图，暂时无法拉取原图",
+  "eh_browse_image_bad": "未能拉取到有效图片文件（响应为空、非图片或格式异常）",
+  "eh_browse_page_missing": "未能定位到该画廊指定页的阅读链接"
+}
