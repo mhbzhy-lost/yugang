@@ -24,6 +24,7 @@ import { loadToolSurface } from "../src/tools/index.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { renderToolCatalog } from "../src/tools/catalog.ts";
 import { sceneTextOf } from "../src/fish/scene-text.ts";
+import { inspectPromptMatrix } from "../src/fish/prompt-inspect.ts";
 
 const repoRoot = REPO_ROOT;
 const root = PROMPT_ROOT;
@@ -155,4 +156,44 @@ for (const [name, body, overlays] of books) {
 console.log("\n== pi-durable 注入的 prompt\n");
 console.log("  compaction: 已禁用（默认会注入一段库自带的总结提示词）");
 console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / conduct / tool_catalog / ops / people / group_profile / memory / watched）");
+
+console.log("\n== 同源初始会话 Prompt 路由矩阵与诊断门禁（openFish + pi-durable 实测）\n");
+const matrix = await inspectPromptMatrix({ promptRoot: root, agentsRoot: AGENTS_ROOT });
+console.log(
+  [
+    "  " + "路由".padEnd(28),
+    "总字数".padStart(7),
+    "~Tok".padStart(6),
+    "前导".padStart(5),
+    "段数".padStart(4),
+    "Eager".padStart(5),
+    "P0".padStart(3),
+    "P1".padStart(3),
+    "  告警",
+  ].join(" "),
+);
+console.log("  " + "-".repeat(98));
+for (const r of matrix) {
+  console.log(
+    [
+      "  " + r.label.padEnd(28),
+      String(r.totalChars).padStart(7),
+      String(r.approxTokens).padStart(6),
+      String(r.leadingChars).padStart(5),
+      String(r.sectionCount).padStart(4),
+      String(r.eagerTools).padStart(5),
+      String(r.p0Count).padStart(3),
+      String(r.p1Count).padStart(3),
+      `  ${r.diagnosticCodes.join(", ") || "无"}`,
+    ].join(" "),
+  );
+}
+const p0Rows = matrix.filter((r) => r.p0Count > 0);
+if (p0Rows.length > 0) {
+  console.error(`\n✗ 检测到 P0 初始会话 Prompt 诊断告警：`);
+  for (const r of p0Rows) {
+    console.error(`  - [${r.label}] P0=${r.p0Count} (${r.diagnosticCodes.join(", ")})`);
+  }
+  process.exitCode = 1;
+}
 
