@@ -39,7 +39,7 @@ description: Use when evaluating, auditing, inspecting, or analyzing 鱼缸's in
 
    **基于拼装后的真实全文**（而非孤立单文件）逐项排查：
    - **构造与缓存**：检查 `rawMessages` 顺序、`leadingContent`、`watched` 与 `memory` 相对位置；
-   - **跨层语义冲突**：同一条拼好链路内是否存在互相打架的规则（重点查 `runtime` × `persona` × `scenes/group|private` × `group-nscw` × `<名>.<kind>.md` × `people`，尤其要对照各人格书 `prompt/personas/*.md` 核查标点、篇幅、私聊尺度与群聊补丁是否打架）；
+   - **跨层语义冲突**：同一条拼好链路内是否存在互相打架的规则（重点查 `runtime` × `persona` × `scenes/group|private` × `group-nscw` × `personas/<名>/<kind>.md` × `people`，尤其要对照各人格书 `prompt/personas/*/persona.md` 核查标点、篇幅、私聊尺度与群聊补丁是否打架）；
    - **信噪比与体量配比**：核对 `persona` 占比与基础协议/工具目录/无关常驻段（如群聊 `<ops>`）体量，标出可删减的「模型已知常识」或重复约束。
 
 3. **L3 线上真实状态与发言坏例抽样**（按需：评估线上效果或排查群聊怪话时执行，严格只读）：

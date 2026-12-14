@@ -42,7 +42,7 @@ export interface PersonaBook {
   body: string;
   /** frontmatter 的 opener：宿主切换到该人格后机械补发的开场白，不进模型。 */
   opener?: string;
-  /** 场合补丁：同目录 <名>.group.md / <名>.private.md 的正文，接在通用场合规则之后；没写就没有。 */
+  /** 场合补丁：同目录 group.md / private.md 的正文，接在通用场合规则之后；没写就没有。 */
   scenes?: Partial<Record<ChatKind, string>>;
 }
 
@@ -51,7 +51,7 @@ export interface PromptSet {
   /** 人格无关的运行时协议（输入信任边界、出口、渐进加载）；常驻 section，tag false。 */
   runtime: string;
   persona: string;
-  /** 默认人格的场合补丁：prompt/persona.group.md / persona.private.md（可选，缺省没有）。 */
+  /** 默认人格的场合补丁：prompt/personas/默认/group.md / private.md（可选，缺省没有）。 */
   personaScenes: Partial<Record<ChatKind, string>>;
   /** 场合规则（人格无关）：group / private 各一份，按会话 chatKey 的 kind 注入 scene section。 */
   scenes: Record<ChatKind, string>;
@@ -104,9 +104,12 @@ export interface PromptSet {
   /** 隔离浏览器子代理工具 Schema（来自 agents/browser/tools.json）。 */
   browserToolsSchema: Record<string, unknown>;
   messages: Record<string, string>;
-  /** 人格书：key 是人格名（prompt/personas/<名>.md 的文件名）。目录缺失/为空 → 空。 */
+  /** 人格书：key 是人格名（prompt/personas/<名>/ 的目录名，不含「默认」）。仅默认人格时为空。 */
   personas: Record<string, PersonaBook>;
 }
+
+const DEFAULT_PERSONA_DIR = "默认";
+const ALLOWED_PERSONA_FILES = new Set(["persona.md", "group.md", "private.md"]);
 
 /**
  * 加载全部模型可见文案：主鱼从 `root`（prompt/），独立子 Agent 从 `agentsRoot`（agents/）。
@@ -114,11 +117,12 @@ export interface PromptSet {
  * 不会盲拼 `root/../agents`，也就不会因临时目录旁没有 agents/ 而报缺文件。
  */
 export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): PromptSet {
+  const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
   return {
     root,
     runtime: read(join(root, "runtime.md")),
-    persona: read(join(root, "persona.md")),
-    personaScenes: loadDefaultPersonaScenes(root),
+    persona: defaultBook.body,
+    personaScenes: defaultBook.scenes ?? {},
     scenes: {
       group: read(join(root, "scenes", "group.md")),
       private: read(join(root, "scenes", "private.md")),
@@ -151,7 +155,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     browserAgent: readAgent(join(agentsRoot, "browser", "system.md")),
     browserToolsSchema: parseJsonObject(readAgent(join(agentsRoot, "browser", "tools.json")), join(agentsRoot, "browser", "tools.json")),
     messages: parseMessageTable(read(join(root, "messages.md")), join(root, "messages.md")),
-    personas: loadPersonas(join(root, "personas")),
+    personas,
   };
 }
 
@@ -165,53 +169,76 @@ function loadWordList(path: string): string[] {
 }
 
 /**
- * 人格书目录：文件名 = 人格名（中文名合法）。目录缺失或为空 = 只有默认人格，不报错。
- * 名字不能含 `#`（会话映射键的分隔符），也不能叫「默认」（默认人格没有后缀键）。
- *
- * 同目录的 <名>.group.md / <名>.private.md 不是人格书，是该人格的场合补丁（只进对应场合的 scene section）。
- * 补丁不能带 opener，必须对应一本已加载的人格书——孤儿补丁直接报错（静默失效比报错更糟）。
+ * 一人格一目录：`prompt/personas/<名>/{persona.md, group.md?, private.md?}`。
+ * - `默认/` 必须存在且加载进 `persona` / `personaScenes`，绝不放入 `personas` 字典；
+ * - 根目录禁止平铺 `.md` / `.json` 文件（防旧结构残留静默失效）；
+ * - 每个子目录名不得含 `#`，必须含非空 `persona.md`（防孤儿补丁目录），且只允许 `persona.md` / `group.md` / `private.md`；
+ * - 场合补丁 `group.md` / `private.md` 必须非空且不得带 `opener` frontmatter。
  */
-function loadPersonas(dir: string): Record<string, PersonaBook> {
-  if (!existsSync(dir)) return {};
+function loadAllPersonas(dir: string): { defaultBook: PersonaBook; personas: Record<string, PersonaBook> } {
+  if (!existsSync(dir)) {
+    throw new Error(`缺少 prompt 文件：${join(dir, DEFAULT_PERSONA_DIR, "persona.md")}`);
+  }
   const personas: Record<string, PersonaBook> = {};
-  const overlays: [string, ChatKind, string][] = [];
-  for (const entry of readdirSync(dir).sort()) {
-    if (!entry.endsWith(".md")) continue;
-    const overlay = /^(.+)\.(group|private)\.md$/.exec(entry);
-    if (overlay) {
-      const book = parsePersonaBook(read(join(dir, entry)));
-      if (!book.body) throw new Error(`场合补丁没有正文：${entry}`);
-      if (book.opener) throw new Error(`场合补丁不能带 opener：${entry}`);
-      overlays.push([overlay[1]!, overlay[2] as ChatKind, book.body]);
+  let defaultBook: PersonaBook | undefined;
+
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.isFile()) {
+      if (entry.name.endsWith(".md") || entry.name.endsWith(".json")) {
+        throw new Error(
+          `personas/ 根目录不允许平铺文件「${entry.name}」，请改为 personas/<名>/{persona.md,group.md,private.md}`,
+        );
+      }
       continue;
     }
-    const name = entry.slice(0, -3);
-    if (name.includes("#")) throw new Error(`人格名不能含 #：${entry}`);
-    if (name === "默认") throw new Error(`人格名不能叫 默认：${entry}`);
-    const book = parsePersonaBook(read(join(dir, entry)));
-    if (!book.body) throw new Error(`人格书剥掉 frontmatter 后没有正文：${entry}`);
-    personas[name] = book;
+    if (!entry.isDirectory()) continue;
+
+    const name = entry.name;
+    if (name.includes("#")) throw new Error(`人格名不能含 #：personas/${name}`);
+    const book = loadPersonaDir(join(dir, name), name);
+    if (name === DEFAULT_PERSONA_DIR) {
+      defaultBook = book;
+    } else {
+      personas[name] = book;
+    }
   }
-  for (const [base, kind, body] of overlays) {
-    const book = personas[base];
-    if (!book) throw new Error(`场合补丁没有对应的人格书：personas/${base}.${kind}.md`);
-    book.scenes = { ...book.scenes, [kind]: body };
+
+  if (!defaultBook) {
+    throw new Error(`缺少 prompt 文件：${join(dir, DEFAULT_PERSONA_DIR, "persona.md")}`);
   }
-  return personas;
+  return { defaultBook, personas };
 }
 
-/** 默认人格的场合补丁：与人格书补丁同规（不带 opener、非空），文件不存在就没有。 */
-function loadDefaultPersonaScenes(root: string): Partial<Record<ChatKind, string>> {
+function loadPersonaDir(personaDir: string, name: string): PersonaBook {
+  const entries = readdirSync(personaDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (entry.isFile() && (entry.name.endsWith(".md") || entry.name.endsWith(".json"))) {
+      if (!ALLOWED_PERSONA_FILES.has(entry.name)) {
+        throw new Error(
+          `personas/${name}/ 包含未允许的文件「${entry.name}」，只允许 persona.md / group.md / private.md`,
+        );
+      }
+    }
+  }
+
+  const personaPath = join(personaDir, "persona.md");
+  if (!existsSync(personaPath)) {
+    throw new Error(`人格目录缺少 persona.md：personas/${name}/persona.md`);
+  }
+  const book = parsePersonaBook(read(personaPath));
+  if (!book.body) throw new Error(`人格书剥掉 frontmatter 后没有正文：personas/${name}/persona.md`);
+
   const scenes: Partial<Record<ChatKind, string>> = {};
   for (const kind of ["group", "private"] as const) {
-    const path = join(root, `persona.${kind}.md`);
-    if (!existsSync(path)) continue;
-    const book = parsePersonaBook(read(path));
-    if (!book.body) throw new Error(`场合补丁没有正文：persona.${kind}.md`);
-    if (book.opener) throw new Error(`场合补丁不能带 opener：persona.${kind}.md`);
-    scenes[kind] = book.body;
+    const overlayPath = join(personaDir, `${kind}.md`);
+    if (!existsSync(overlayPath)) continue;
+    const overlay = parsePersonaBook(read(overlayPath));
+    if (!overlay.body) throw new Error(`场合补丁没有正文：personas/${name}/${kind}.md`);
+    if (overlay.opener) throw new Error(`场合补丁不能带 opener：personas/${name}/${kind}.md`);
+    scenes[kind] = overlay.body;
   }
-  return scenes;
+  if (Object.keys(scenes).length > 0) book.scenes = scenes;
+  return book;
 }
 
 /**
@@ -311,7 +338,6 @@ export function renderTemplate(template: string, vars: Record<string, string>): 
 export function auditPrompts(root: string): { file: string; bytes: number; sha256: string }[] {
   const files = [
     "runtime.md",
-    "persona.md",
     "scenes/group.md",
     "scenes/private.md",
     "conduct/group-standard.md",
@@ -330,14 +356,21 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "meme-retag.md",
     "messages.md",
   ];
-  for (const kind of ["group", "private"] as const) {
-    if (existsSync(join(root, `persona.${kind}.md`))) files.push(`persona.${kind}.md`);
-  }
   const personasDir = join(root, "personas");
-  if (existsSync(personasDir)) {
-    for (const entry of readdirSync(personasDir).sort()) {
-      if (entry.endsWith(".md")) files.push(join("personas", entry));
+  const collectPersonaDir = (name: string): void => {
+    const dir = join(personasDir, name);
+    files.push(join("personas", name, "persona.md"));
+    for (const kind of ["group", "private"] as const) {
+      if (existsSync(join(dir, `${kind}.md`))) files.push(join("personas", name, `${kind}.md`));
     }
+  };
+  collectPersonaDir(DEFAULT_PERSONA_DIR);
+  if (existsSync(personasDir)) {
+    const dirs = readdirSync(personasDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name !== DEFAULT_PERSONA_DIR)
+      .map((entry) => entry.name)
+      .sort();
+    for (const name of dirs) collectPersonaDir(name);
   }
   return auditFiles(root, files, "prompt");
 }

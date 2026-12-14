@@ -11,12 +11,12 @@
 | 文件 | 去哪 | 什么时候生效 |
 |---|---|---|
 | `runtime.md` | system prompt 的 `runtime` section：输入信任边界、出口协议、渐进加载，人格与场合都无关 | 每次请求 |
-| `persona.md` | 默认人格「阿鱼」的纯人格设定，system prompt 的 `persona` section；不写场合规则 | 每次请求 |
+| `personas/默认/persona.md` | 默认人格「阿鱼」的纯人格设定，system prompt 的 `persona` section；不写场合规则 | 每次请求 |
 | `scenes/group.md` | 群聊场合规则（所有人格共用）：篇幅与口吻、归因、指向性判断、@ 与身份、群附件、自由活动群 | 群聊会话 |
 | `scenes/private.md` | 私聊场合规则（所有人格共用）：篇幅、括号动作、情感互动、尺度 | 主人私聊会话 |
 | `conduct/group-standard.md` | 群聊默认道德标准，system prompt 的 `conduct` section（未命中 `uncensoredModels` 时注入） | 群聊会话 |
 | `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |
-| `persona.group.md` / `persona.private.md` | 默认人格的场合补丁（可选），与人格书补丁同规 | 群聊 / 私聊会话 |
+| `personas/默认/group.md` / `private.md` | 默认人格的场合补丁（可选），与人格书补丁同规 | 群聊 / 私聊会话 |
 | `ops.md` | 运维书，管理工具（`config` / `restart`）的使用约束，system section `ops` | 每次请求 |
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
 | `group-profile.md` | 群档案模板，建会话时渲染一次写进 transcript | 每个群第一次 |
@@ -24,9 +24,9 @@
 | `messages.md` | 宿主/共享层文案：出口策略码与回执、fs 共用拒绝、section 标签（含 tool_catalog 模板行）、`ctx_*` 标注、`/` 指令回执（指令解析与权限闸在 `src/commands/`，这里只存文案）。工具专属回执不在本文件——在各自工具包的 `messages.json`（严格 JSON 对象，key → 文案）里，loader 启动时合并成全局 messages 视图（两边 key 不许重复，撞车直接启动失败） | 被拒/成功时 |
 | `meme-tags.md` | 表情包一级情绪词表（受控词表，动态解析进 `meme.mood` 的 enum） | 每次请求 |
 
-现在实际在用的文件：`runtime.md`、`persona.md`、`scenes/group.md`、`scenes/private.md`、`conduct/group-standard.md`、`conduct/group-uncensored.md`、`ops.md`、`people.md`、`group-profile.md`、
+现在实际在用的文件：`runtime.md`、`scenes/group.md`、`scenes/private.md`、`conduct/group-standard.md`、`conduct/group-uncensored.md`、`ops.md`、`people.md`、`group-profile.md`、
 `handoff.md`、`messages.md`、`meme-tags.md`、`memory-extract.md`、`memory-reconcile.md`、`memory-publicize.md`、
-`news-digest.md`、`slang-extract.md`、`slang-wiki-enrich.md`、`personas/*.md` 与 `personas/*.<group|private>.md`（`meme-retag.md` 仅由 `scripts/retag-memes.ts` 离线使用）。
+`news-digest.md`、`slang-extract.md`、`slang-wiki-enrich.md`、`personas/<名>/{persona.md,group.md?,private.md?}`（含 `personas/默认/`；`meme-retag.md` 仅由 `scripts/retag-memes.ts` 离线使用）。
 工具说明与工具专属文案不在本目录：它们唯一来自 `src/tools/<name>/` 四件套——`TOOL.md`（frontmatter 摘要 + 正文使用指南）、
 `schema.json`（严格 JSON Schema，`parameters` 是唯一顶层键）、`tool.ts`（实现，由 `src/tools/loader.ts` 校验存在）、
 可选 `messages.json`（工具专属回执文案）。`src/tools/manifest.ts` 严格解析，`src/tools/loader.ts` 注册并把工具文案合并进全局 messages 视图；
@@ -60,18 +60,18 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 | 层 | 文件 | 管什么 | 不管什么 |
 |---|---|---|---|
 | runtime | `runtime.md` | 协议：信任边界、出口与开口额度、工具加载、时间、引用、看图汇报 | 人格；群聊或私聊的篇幅与分寸 |
-| persona | `persona.md` / `personas/<名>.md` | 纯人格设定：身份、口吻、来历、老熟人、形象、与主人的关系、表情包 | 场合规则（一两句、何时插话、对群友的攻防） |
-| scene | `scenes/<kind>.md` + `personas/<名>.<kind>.md` | 场合规则：群聊与私聊各一套 | 人格设定 |
+| persona | `personas/<名>/persona.md`（默认在 `personas/默认/persona.md`） | 纯人格设定：身份、口吻、来历、老熟人、形象、与主人的关系、表情包 | 场合规则（一两句、何时插话、对群友的攻防） |
+| scene | `scenes/<kind>.md` + `personas/<名>/<kind>.md` | 场合规则：群聊与私聊各一套 | 人格设定 |
 
 两套拼接规则（`src/fish/scene-text.ts` 装配，按会话 chatKey 的 kind 选）：
 
-- **群聊** = runtime + persona + `scenes/group.md` + 该人格的 `<名>.group.md`（可选）
-- **私聊** = runtime + persona + `scenes/private.md` + 该人格的 `<名>.private.md`（可选）
+- **群聊** = runtime + persona + `scenes/group.md` + 该人格的 `personas/<名>/group.md`（可选）
+- **私聊** = runtime + persona + `scenes/private.md` + 该人格的 `personas/<名>/private.md`（可选）
 
 人格补丁是同一人格在某个场合下自己的分寸（篇幅上的个性、何时插话、对群友的攻防），原样接在通用规则之后；
 通用规则只写所有人格共用的东西（怎么读群消息、@ 与身份、附件、自由活动协议），凡是个人格说法不同的都住进补丁，
 所以同一条链路里不会出现两份攻防、两条篇幅。没写补丁的场合只拼通用规则。默认人格的补丁是
-`persona.group.md` / `persona.private.md`（同样可选）。
+`personas/默认/group.md` / `personas/默认/private.md`（同样可选）。
 
 于是人格书可以是任意设定：换一本人格书，群聊规则和私聊规则都照样能拼上去；私聊规则独立于 `runtime.md`，
 叠加在任意人格上都会得到「同一个人、只在主人面前的那一面」。
@@ -79,7 +79,7 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 约束：
 
 - 人格书正文不得出现场合规则（「群聊里一次开口一两句」「## 攻防」「（私聊不受此限）」），`test/prompts.test.ts` 守卫
-- 补丁文件名 `<名>.group.md` / `<名>.private.md`，`<名>` 必须是同目录已存在的人格书；孤儿补丁、带 opener、空正文都在加载期报错
+- 补丁位于 `personas/<名>/group.md` / `personas/<名>/private.md`，目录内必须有 `persona.md`；孤儿补丁目录、平铺旧文件、未知文件、带 opener、空正文都在加载期报错
 - 补丁不进开场白、不另成一本人格书
 - **不靠层间优先级自圆其说**：任何一层都不得写「优先于 / 叠加生效 / 按下方场合规则」这类表述，也不得转指别的层；
   每条链路（群聊、私聊）拼出来的全文要自己读得通、前后不打架，`test/prompts.test.ts` 守卫。改动时按 `npm run prompts`

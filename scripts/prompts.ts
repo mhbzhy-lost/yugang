@@ -113,10 +113,10 @@ for (const manifest of surface.manifests) {
   console.log(`    ${manifest.name.padEnd(12)} ${keys.length} key`);
 }
 
-console.log(`\n== 人格 ${prompts.persona.length} 字，来自 prompt/persona.md\n`);
+console.log(`\n== 人格 ${prompts.persona.length} 字，来自 prompt/personas/默认/persona.md\n`);
 console.log(`${prompts.persona.split("\n").slice(0, 3).join("\n")}\n…`);
 
-console.log(`\n== 人格书 ${Object.keys(prompts.personas).length} 本（prompt/personas/*.md）\n`);
+console.log(`\n== 人格书 ${Object.keys(prompts.personas).length} 本（prompt/personas/<名>/persona.md）\n`);
 for (const [name, book] of Object.entries(prompts.personas)) {
   const opener = book.opener ? "，[开场白 ✓]" : "";
   console.log(`  ${name}: ${book.body.length} 字${opener}，首行「${book.body.split("\n")[0]}」`);
@@ -142,7 +142,7 @@ const books: [string, string, SceneOverlays][] = [
   ["默认", prompts.persona, prompts.personaScenes],
   ...Object.entries(prompts.personas).map(([name, book]): [string, string, SceneOverlays] => [name, book.body, book.scenes ?? {}]),
 ];
-console.log("== 两套拼接：runtime + persona + scene，人格自己的场合补丁（personas/<名>.<kind>.md）接在通用规则之后\n");
+console.log("== 两套拼接：runtime + persona + scene，人格自己的场合补丁（personas/<名>/<kind>.md）接在通用规则之后\n");
 for (const [name, body, overlays] of books) {
   for (const kind of SCENE_KINDS) {
     const overlay = overlays[kind];

@@ -2,12 +2,12 @@
  * 三层拼接的装配测试：system prompt = runtime（协议）→ persona（纯人格设定）→ scene（场合规则）。
  *
  * 场合按会话 chatKey 的 kind 选 prompt/scenes/group.md 或 private.md，人格的场合补丁
- * （prompt/personas/<名>.group.md / <名>.private.md）接在通用规则之后；没有 chatKey 的会话不注入场合。
+ * （prompt/personas/<名>/group.md / private.md）接在通用规则之后；没有 chatKey 的会话不注入场合。
  * 装配后的真实文本直接从扩展的 section render 出来断言，不测中间变量。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -85,8 +85,8 @@ test("默认人格：群聊拼 group 规则，私聊拼 private 规则，runtime
     const groupChat = "qq:group:4242";
     const groupScene = await renderSection(fish, groupChat, "scene");
     assert.match(groupScene ?? "", /^群聊场合：/);
-    // 默认人格的群聊补丁（persona.group.md）接在通用规则之后；私聊没写补丁就只有通用规则
-    assert.ok(groupScene?.endsWith(prompts.personaScenes.group ?? "\u0000"), "persona.group.md 没拼进默认人格的群聊");
+    // 默认人格的群聊补丁（personas/默认/group.md）接在通用规则之后；私聊没写补丁就只有通用规则
+    assert.ok(groupScene?.endsWith(prompts.personaScenes.group ?? "\u0000"), "personas/默认/group.md 没拼进默认人格的群聊");
     assert.match(groupScene ?? "", /收场即封账/);
     assert.doesNotMatch(groupScene ?? "", /私聊场合/);
     // openFish 默认没有 engagementOf → legacy：自由活动段（含主动交流机会）完整裁掉
@@ -118,7 +118,7 @@ test("人格书：同一本设定拼群聊规则（带该人格的群聊补丁�
     const name = "凯尔希";
     const book = prompts.personas[name]!;
     const overlay = book.scenes?.group;
-    assert.ok(overlay, `${name}.group.md 没加载`);
+    assert.ok(overlay, `personas/${name}/group.md 没加载`);
 
     const groupScene = await renderSection(fish, "qq:group:4242", "scene", name);
     // 通用群聊规则在前，人格补丁在后
@@ -136,18 +136,33 @@ test("人格书：同一本设定拼群聊规则（带该人格的群聊补丁�
   }
 });
 
-test("场合补丁：孤儿补丁、带 opener、空正文都在加载期报错", async () => {
+test("场合补丁：孤儿目录、带 opener、空正文、平铺旧文件与未知文件都在加载期报错", async () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-scene-prompt-"));
   cpSync(PROMPTS, dir, { recursive: true });
   // 基线：原样拷贝能加载
   loadPrompts(dir);
 
-  const orphan = join(dir, "personas", "不存在.group.md");
-  writeFileSync(orphan, "## 补丁\n- 一条");
-  assert.throws(() => loadPrompts(dir), /没有对应的人格书/);
-  rmSync(orphan);
+  // 孤儿补丁目录（只有 group.md 缺 persona.md）
+  const orphanDir = join(dir, "personas", "不存在");
+  mkdirSync(orphanDir, { recursive: true });
+  writeFileSync(join(orphanDir, "group.md"), "## 补丁\n- 一条");
+  assert.throws(() => loadPrompts(dir), /缺少 persona\.md/);
+  rmSync(orphanDir, { recursive: true, force: true });
 
-  const withOpener = join(dir, "personas", "凯尔希.private.md");
+  // 平铺旧 .md 文件
+  const flatOld = join(dir, "personas", "旧格式.group.md");
+  writeFileSync(flatOld, "## 补丁\n- 一条");
+  assert.throws(() => loadPrompts(dir), /不允许平铺文件/);
+  rmSync(flatOld);
+
+  // 目录内未知 .md 文件
+  const unknown = join(dir, "personas", "凯尔希", "extra.md");
+  writeFileSync(unknown, "未知文件");
+  assert.throws(() => loadPrompts(dir), /包含未允许的文件/);
+  rmSync(unknown);
+
+  // 带 opener 或空正文的场合补丁
+  const withOpener = join(dir, "personas", "凯尔希", "private.md");
   writeFileSync(withOpener, "---\nopener: 你好\n---\n\n## 补丁");
   assert.throws(() => loadPrompts(dir), /不能带 opener/);
   writeFileSync(withOpener, "---\nopener: 你好\n---\n");

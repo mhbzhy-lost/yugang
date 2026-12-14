@@ -4,7 +4,7 @@
     "properties": {
       "path": {
         "type": "string",
-        "description": "仓库内的相对路径（如 prompt/persona.md），或 /tmp/yugang 下的绝对路径"
+        "description": "仓库内的相对路径（如 prompt/personas/默认/persona.md），或 /tmp/yugang 下的绝对路径"
       },
       "startLine": {
         "type": "number",

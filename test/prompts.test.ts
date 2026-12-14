@@ -22,7 +22,7 @@ import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
 import { REJECTION_CODES } from "../src/egress/policy.ts";
 import { sceneTextOf } from "../src/fish/scene-text.ts";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -589,7 +589,7 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.match(group, /平时一两句/);
   assert.match(group, /主人的话.*同一套标准/);
   assert.doesNotMatch(group, /^攻防：/m, "攻防是人格自己的分寸，应住在各人格的群聊补丁里");
-  assert.match(prompts.personaScenes.group ?? "", /收场即封账/, "默认人格的攻防应在 persona.group.md");
+  assert.match(prompts.personaScenes.group ?? "", /收场即封账/, "默认人格的攻防应在 personas/默认/group.md");
   assert.doesNotMatch(group, /群聊道德边界/);
   assert.match(prompts.conduct.groupStandard, /群聊道德边界/);
   const freeGroup = sceneTextOf(group, undefined, "free");
@@ -631,10 +631,10 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
     ["scenes/private", prompts.scenes.private],
     ["conduct/group-standard", prompts.conduct.groupStandard],
     ["conduct/group-uncensored", prompts.conduct.groupUncensored],
-    ...Object.entries(prompts.personaScenes).map(([k, v]): [string, string] => [`persona.${k}`, v!]),
+    ...Object.entries(prompts.personaScenes).map(([k, v]): [string, string] => [`personas/默认/${k}.md`, v!]),
     ...Object.entries(prompts.personas).flatMap(([name, book]): [string, string][] => [
-      [`personas/${name}`, book.body],
-      ...Object.entries(book.scenes ?? {}).map(([k, v]): [string, string] => [`personas/${name}.${k}`, v!]),
+      [`personas/${name}/persona.md`, book.body],
+      ...Object.entries(book.scenes ?? {}).map(([k, v]): [string, string] => [`personas/${name}/${k}.md`, v!]),
     ]),
   ]) {
     assert.doesNotMatch(text, /优先于|叠加生效|按当前场合规则|下方场合规则/, `${label} 仍含层间优先级 / 转指其他层的表述`);
@@ -644,23 +644,24 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
 /** 只在群聊里才成立的概念：人格书正文与开场白都不得出现。 */
 const GROUP_WORDS = /群友|群里|群员|群聊|这个群|进群|水群/;
 
-test("persona.md 与所有人格书不含陈旧「你主人」标签措辞且 opener 完好", () => {
+test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 opener 完好", () => {
   const prompts = loadPrompts(PROMPTS);
-  assert.doesNotMatch(prompts.persona, /你主人/, "persona.md 仍含陈旧的「你主人」措辞");
-  assert.doesNotMatch(prompts.persona, GROUP_WORDS, "persona.md 仍含群聊概念，人格设定必须与场合无关");
+  assert.doesNotMatch(prompts.persona, /你主人/, "personas/默认/persona.md 仍含陈旧的「你主人」措辞");
+  assert.doesNotMatch(prompts.persona, GROUP_WORDS, "personas/默认/persona.md 仍含群聊概念，人格设定必须与场合无关");
   const expectedNames = ["claude", "gemini", "grok", "qwen", "凯尔希", "爱莉希雅", "长征机", "鲸鱼娘"];
   assert.deepEqual(Object.keys(prompts.personas).sort(), expectedNames.sort());
+  assert.equal(prompts.personas["默认"], undefined, "默认人格不得进入 personas 字典");
   for (const [name, book] of Object.entries(prompts.personas)) {
-    assert.doesNotMatch(book.body, /你主人/, `personas/${name}.md 仍含陈旧的「你主人」措辞`);
+    assert.doesNotMatch(book.body, /你主人/, `personas/${name}/persona.md 仍含陈旧的「你主人」措辞`);
     // 人格设定与场合无关：不得出现群 / 群友这类只在群聊才成立的概念（开场白同理）
-    assert.doesNotMatch(book.body, GROUP_WORDS, `personas/${name}.md 仍含群聊概念`);
-    if (book.opener) assert.doesNotMatch(book.opener, /群/, `personas/${name}.md 的开场白仍含群聊概念`);
-    // 人格书 = 纯设定：群聊专属的篇幅 / 插话 / 攻防已移进 <名>.group.md（场合补丁）
-    assert.doesNotMatch(book.body, /私聊不受此限/, `personas/${name}.md 仍含群聊篇幅豁免措辞`);
-    assert.doesNotMatch(book.body, /^## 攻防/m, `personas/${name}.md 的攻防应移进 ${name}.group.md`);
-    assert.doesNotMatch(book.body, /一次开口一到两句|一次一到两句/, `personas/${name}.md 仍含群聊篇幅规则`);
-    assert.match(book.scenes?.group ?? "", /^## .+在群里\n/, `personas/${name}.group.md 缺失或开头不是「在群里」`);
-    assert.match(book.scenes?.group ?? "", /\n## 攻防\n/, `personas/${name}.group.md 缺攻防`);
+    assert.doesNotMatch(book.body, GROUP_WORDS, `personas/${name}/persona.md 仍含群聊概念`);
+    if (book.opener) assert.doesNotMatch(book.opener, /群/, `personas/${name}/persona.md 的开场白仍含群聊概念`);
+    // 人格书 = 纯设定：群聊专属的篇幅 / 插话 / 攻防已移进 personas/<名>/group.md（场合补丁）
+    assert.doesNotMatch(book.body, /私聊不受此限/, `personas/${name}/persona.md 仍含群聊篇幅豁免措辞`);
+    assert.doesNotMatch(book.body, /^## 攻防/m, `personas/${name}/persona.md 的攻防应移进 personas/${name}/group.md`);
+    assert.doesNotMatch(book.body, /一次开口一到两句|一次一到两句/, `personas/${name}/persona.md 仍含群聊篇幅规则`);
+    assert.match(book.scenes?.group ?? "", /^## .+在群里\n/, `personas/${name}/group.md 缺失或开头不是「在群里」`);
+    assert.match(book.scenes?.group ?? "", /\n## 攻防\n/, `personas/${name}/group.md 缺攻防`);
     for (const kind of Object.keys(book.scenes ?? {})) assert.ok(kind === "group" || kind === "private");
   }
   for (const withOpener of ["claude", "gemini", "grok", "qwen", "凯尔希", "爱莉希雅"]) {
@@ -674,6 +675,43 @@ test("persona.md 与所有人格书不含陈旧「你主人」标签措辞且 op
   // 场合补丁不进开场白、不另成一本人格书
   assert.equal(prompts.personas["爱莉希雅.group"], undefined);
   assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /妖精小姐/);
+});
+
+test("一人格一目录：仅默认人格可正常加载，平铺旧文件、孤儿目录与未知文件均直接报错", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-persona-layout-"));
+  cpSync(PROMPTS, dir, { recursive: true });
+  // 清掉除默认外的全部命名人格目录，验证仅默认人格可正常工作
+  for (const entry of readdirSync(join(dir, "personas"), { withFileTypes: true })) {
+    if (entry.name !== "默认") rmSync(join(dir, "personas", entry.name), { recursive: true, force: true });
+  }
+  const defaultOnly = loadPrompts(dir);
+  assert.deepEqual(defaultOnly.personas, {});
+  assert.ok(defaultOnly.persona.length > 0);
+  assert.ok(auditPrompts(dir).some((f) => f.file === "personas/默认/persona.md"));
+
+  // personas/ 根目录平铺旧 .md 文件报错
+  const flatMd = join(dir, "personas", "legacy.md");
+  writeFileSync(flatMd, "旧结构平铺人格");
+  assert.throws(() => loadPrompts(dir), /不允许平铺文件/);
+  rmSync(flatMd);
+
+  // personas/<名>/ 内出现未知 .md 或 .json 文件报错
+  const unknownMd = join(dir, "personas", "默认", "notes.md");
+  writeFileSync(unknownMd, "未允许的文件");
+  assert.throws(() => loadPrompts(dir), /包含未允许的文件/);
+  rmSync(unknownMd);
+
+  const unknownJson = join(dir, "personas", "默认", "meta.json");
+  writeFileSync(unknownJson, "{}");
+  assert.throws(() => loadPrompts(dir), /包含未允许的文件/);
+  rmSync(unknownJson);
+
+  // 孤儿补丁目录（只有 group.md 缺 persona.md）报错
+  const orphanDir = join(dir, "personas", "孤儿");
+  mkdirSync(orphanDir, { recursive: true });
+  writeFileSync(join(orphanDir, "group.md"), "## 补丁\n- 一条");
+  assert.throws(() => loadPrompts(dir), /缺少 persona\.md/);
+  rmSync(orphanDir, { recursive: true, force: true });
 });
 
 function sourceLiterals(dir: string): string[] {

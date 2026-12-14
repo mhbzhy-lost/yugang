@@ -386,7 +386,7 @@ export ONEBOT_TOKEN=...            # 没有就不填
 npm start
 ```
 
-数据落在仓库 `var/`（SQLite + 幂等表），人格书在 `prompt/persona.md`（多人格在 `prompt/personas/`），群聊 / 私聊的场合规则在 `prompt/scenes/`（按会话拼在人格之后），
+数据落在仓库 `var/`（SQLite + 幂等表），人格书按「一人格一目录」放在 `prompt/personas/<名>/`（默认人格在 `prompt/personas/默认/`），群聊 / 私聊的场合规则在 `prompt/scenes/`（按会话拼在人格之后），
 发图必须放在 `MEDIA_ROOT` 里；本地表情包待收目录是 `MEDIA_ROOT/meme-inbox/`。
 
 ## 已验证
