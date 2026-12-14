@@ -31,6 +31,7 @@ import { PROMPT_ROOT } from "../paths.ts";
 import { loadPrompts } from "../prompt/index.ts";
 import {
   assembleRoundContent,
+  prependRoundTimeHint,
   renderBrowseOpportunity,
   renderOpenMessageList,
   renderOpenQuotedText,
@@ -715,7 +716,11 @@ export async function inspectInitialSessionPrompt(
       );
     }
 
-    const userText = assembleRoundContent(baseUserText, { memoryHint }, messages);
+    const userText = prependRoundTimeHint(
+      assembleRoundContent(baseUserText, { memoryHint }, messages),
+      messages,
+      nowTs,
+    );
 
     const submission = await conv.submit({ type: "input", content: userText }, ctx);
     await submission.wait(ctx);

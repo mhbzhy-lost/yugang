@@ -1,4 +1,5 @@
 /** 可导入的轮级输入拼装入口：index.ts 与权威模板机械测试共用，无副作用。 */
+import { renderTemplate } from "../prompt/index.ts";
 import type { IncomingMessage } from "./onebot.ts";
 import { renderForwardAttachment, renderMessageList, renderQuotedOriginal, type ForwardAttachment, type MessageTable, type ModelMessage, type QuotedMessage } from "./model-input.ts";
 
@@ -101,6 +102,29 @@ export function assembleRoundContent(
   if (options.memoryHint && options.memoryHint.length > 0) sections.push(options.memoryHint);
   if (options.lookHint) sections.push(messages["image_look_hint"] ?? "");
   return sections.filter((section) => section.length > 0).join("\n\n");
+}
+
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+
+/** 将时间戳格式化为本地「YYYY-MM-DD 周X HH:mm」（跟随进程 TZ=Asia/Shanghai，与 localDay() 同口径）。 */
+export function formatLocalRoundTime(at: number = Date.now()): string {
+  const d = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${WEEKDAYS[d.getDay()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** 为每轮 user 输入头部附加本地时间锚点（只进当轮 user message，不进 system prompt，零前缀缓存损耗）。 */
+export function prependRoundTimeHint(
+  content: string,
+  messages: MessageTable,
+  at: number = Date.now(),
+): string {
+  const hint = renderTemplate(messages["round_time_hint"] ?? "[当前时间 {{time}}]", {
+    time: formatLocalRoundTime(at),
+  });
+  if (!content) return hint;
+  if (content.startsWith(hint)) return content;
+  return `${hint}\n${content}`;
 }
 
 export interface RoundContentBlock { type: "text" | "image"; text?: string; data?: string; mimeType?: string }

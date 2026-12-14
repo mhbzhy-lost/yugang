@@ -14,6 +14,8 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { openFish } from "../src/harness.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
 import { privateMemoryKeyOf } from "../src/memory/scope.ts";
+import { historyInputProjection } from "../src/compact.ts";
+import { formatLocalRoundTime, prependRoundTimeHint } from "../src/qq/round-input.ts";
 import { MemoryDoc, MemoryPrivateDoc, WatchDoc } from "../src/store.ts";
 import {
   buildDiagnostics,
@@ -291,4 +293,21 @@ test("CLI scripts/inspect-prompt.ts --json 与 --matrix --json 可正常输出�
   const matrixJson = JSON.parse(matrixOut) as { label: string; totalChars: number }[];
   assert.ok(Array.isArray(matrixJson) && matrixJson.length >= 5);
   assert.ok(matrixJson.every((r) => typeof r.label === "string" && r.totalChars > 0));
+});
+
+test("每轮用户输入头部携带本地时间锚点且不进 system prompt 与换页尾巴", async () => {
+  const fixedTs = new Date(2026, 11, 14, 17, 7, 0).getTime();
+  const formatted = formatLocalRoundTime(fixedTs);
+  assert.equal(formatted, "2026-12-14 周一 17:07");
+
+  const once = prependRoundTimeHint("群里有新消息啦。\n> 消息起始\n[m:1] 张三(1): 吃啥\n> 消息结束", { round_time_hint: "[当前时间 {{time}}]" }, fixedTs);
+  assert.ok(once.startsWith("[当前时间 2026-12-14 周一 17:07]\n群里有新消息啦。"));
+  assert.equal(prependRoundTimeHint(once, { round_time_hint: "[当前时间 {{time}}]" }, fixedTs), once, "重复调用应幂等");
+
+  const projected = historyInputProjection(once);
+  assert.deepEqual(projected.messages, ["[m:1] 张三(1): 吃啥"], "换页尾巴投影必须自动剥离 > 消息起始 之前的时间锚点");
+
+  const report = await inspectInitialSessionPrompt({ kind: "group", now: fixedTs });
+  assert.ok(report.userMessage.text.startsWith("[当前时间 2026-12-14 周一 17:07]\n"));
+  assert.equal(report.collapsed.systemPrompt.includes("2026-12-14 周一 17:07"), false, "动态时间绝不进 system prompt");
 });

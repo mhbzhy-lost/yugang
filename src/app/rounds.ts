@@ -52,6 +52,7 @@ import {
 } from "../qq/round-images.ts";
 import {
   assembleRoundContent,
+  prependRoundTimeHint,
   renderBrowseOpportunity,
   renderOpenMessageList,
   renderOpenQuotedText,
@@ -232,7 +233,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       assertNewsAdmission(chatKey, conv, trigger);
       if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
 
-      const content = input.content;
+      const content = prependRoundTimeHint(input.content, fish.prompts.messages);
       let activeImageBlocks = [...(input.imageBlocks ?? [])];
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
 
