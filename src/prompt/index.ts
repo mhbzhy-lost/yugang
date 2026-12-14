@@ -53,8 +53,10 @@ export interface PromptSet {
   persona: string;
   /** 默认人格的场合补丁：prompt/persona.group.md / persona.private.md（可选，缺省没有）。 */
   personaScenes: Partial<Record<ChatKind, string>>;
-  /** 场合规则（人格无关）：group / private 各一份，按会话 chatKey 的 kind 注入 scene section；群聊道德标准两份互斥，注入 conduct section。 */
-  scenes: Record<ChatKind, string> & { groupConductStandard: string; groupConductUncensored: string };
+  /** 场合规则（人格无关）：group / private 各一份，按会话 chatKey 的 kind 注入 scene section。 */
+  scenes: Record<ChatKind, string>;
+  /** 群聊道德标准（人格无关，两份互斥）：仅群聊会话注入 conduct section，按 uncensoredModels 热切。 */
+  conduct: { groupStandard: string; groupUncensored: string };
   /** 上下文压缩用的剖面卡片提示词（T12），含 {{transcript}} / {{previous}}。 */
   handoff: string;
   /** 记忆抽取提示词（压缩链路用），含 {{transcript}} / {{known}} / {{subjects}} / {{today}}。 */
@@ -120,8 +122,10 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     scenes: {
       group: read(join(root, "scenes", "group.md")),
       private: read(join(root, "scenes", "private.md")),
-      groupConductStandard: read(join(root, "scenes", "group-conduct-standard.md")),
-      groupConductUncensored: read(join(root, "scenes", "group-conduct-uncensored.md")),
+    },
+    conduct: {
+      groupStandard: read(join(root, "conduct", "group-standard.md")),
+      groupUncensored: read(join(root, "conduct", "group-uncensored.md")),
     },
     handoff: read(join(root, "handoff.md")),
     memoryExtract: read(join(root, "memory-extract.md")),
@@ -309,9 +313,9 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "runtime.md",
     "persona.md",
     "scenes/group.md",
-    "scenes/group-conduct-standard.md",
-    "scenes/group-conduct-uncensored.md",
     "scenes/private.md",
+    "conduct/group-standard.md",
+    "conduct/group-uncensored.md",
     "ops.md",
     "handoff.md",
     "memory-extract.md",

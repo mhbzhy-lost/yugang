@@ -131,10 +131,11 @@ for (const kind of SCENE_KINDS) {
   console.log(`  -- scenes/${kind}.md（${prompts.scenes[kind].length} 字）\n`);
   for (const paragraph of text.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
 }
-console.log(`  -- scenes/group-conduct-standard.md（${prompts.scenes.groupConductStandard.length} 字，群聊默认道德标准，注入 conduct section）\n`);
-for (const paragraph of prompts.scenes.groupConductStandard.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
-console.log(`  -- scenes/group-conduct-uncensored.md（${prompts.scenes.groupConductUncensored.length} 字，群聊开放尺度标准，命中 uncensoredModels 时注入 conduct section）\n`);
-for (const paragraph of prompts.scenes.groupConductUncensored.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
+console.log("\n== 群聊道德标准（prompt/conduct/，人格无关；仅群聊会话注入 conduct section，两份互斥按 uncensoredModels 热切）\n");
+console.log(`  -- conduct/group-standard.md（${prompts.conduct.groupStandard.length} 字，群聊默认道德标准，注入 conduct section）\n`);
+for (const paragraph of prompts.conduct.groupStandard.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
+console.log(`  -- conduct/group-uncensored.md（${prompts.conduct.groupUncensored.length} 字，群聊开放尺度标准，命中 uncensoredModels 时注入 conduct section）\n`);
+for (const paragraph of prompts.conduct.groupUncensored.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
 
 type SceneOverlays = Partial<Record<(typeof SCENE_KINDS)[number], string>>;
 const books: [string, string, SceneOverlays][] = [

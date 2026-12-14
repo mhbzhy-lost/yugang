@@ -360,7 +360,7 @@ export interface FishConfig {
    */
   drawMainBackend: string;
   /**
-   * 标记哪些主模型在群聊中启用开放尺度标准（scenes/group-conduct-uncensored.md）；未命中走默认标准（scenes/group-conduct-standard.md）。
+   * 标记哪些主模型在群聊中启用开放尺度标准（conduct/group-uncensored.md）；未命中走默认标准（conduct/group-standard.md）。
    * 支持 provider/modelId、provider/* 或 provider；缺省 []，热生效。
    */
   uncensoredModels: string[];

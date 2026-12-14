@@ -88,8 +88,8 @@ export function makeFishExtension(
         const chatKey = await resolveChatKey(input, context);
         if (sceneKindOf(chatKey) !== "group") return undefined;
         return parts.isUncensoredModelOf?.(chatKey ?? "")
-          ? parts.prompts.scenes.groupConductUncensored
-          : parts.prompts.scenes.groupConductStandard;
+          ? parts.prompts.conduct.groupUncensored
+          : parts.prompts.conduct.groupStandard;
       }, { tag: false }),
       // 工具目录：启动期由 trusted manifest 预渲染，只列已启用工具的 name + 顶部摘要；
       // 群聊目录剔除主人专属工具，私聊 / root 保留全量目录；

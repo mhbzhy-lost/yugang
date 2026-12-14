@@ -219,10 +219,10 @@ test("section(scene) 冷启动回退：chatKeyOf 为空时从 ChatsDoc.chats 还
 
 test("makeFishExtension：群聊按 isUncensoredModelOf 热切 conduct section（标准 vs 开放），私聊绝不注入 conduct", async () => {
   const prompts = loadPrompts(PROMPTS);
-  assert.ok(prompts.scenes.groupConductStandard.trim().length > 0, "scenes/group-conduct-standard.md 不得为空");
-  assert.ok(prompts.scenes.groupConductUncensored.trim().length > 0, "scenes/group-conduct-uncensored.md 不得为空");
-  const stdHead = prompts.scenes.groupConductStandard.split("\n")[0]!;
-  const uncHead = prompts.scenes.groupConductUncensored.split("\n")[0]!;
+  assert.ok(prompts.conduct.groupStandard.trim().length > 0, "conduct/group-standard.md 不得为空");
+  assert.ok(prompts.conduct.groupUncensored.trim().length > 0, "conduct/group-uncensored.md 不得为空");
+  const stdHead = prompts.conduct.groupStandard.split("\n")[0]!;
+  const uncHead = prompts.conduct.groupUncensored.split("\n")[0]!;
 
   const chatMap: Record<string, string> = {
     "1": "qq:group:100",
@@ -250,14 +250,14 @@ test("makeFishExtension：群聊按 isUncensoredModelOf 热切 conduct section�
 
   // 默认未命中 uncensoredModels：群聊注入标准版，私聊不注入
   const stdGroup = await conductSection.render({ conversationId: 1 } as never, ctx);
-  assert.equal(stdGroup, prompts.scenes.groupConductStandard);
+  assert.equal(stdGroup, prompts.conduct.groupStandard);
   assert.ok(stdGroup?.includes(stdHead));
   assert.equal(await conductSection.render({ conversationId: 2 } as never, ctx), undefined, "私聊不得注入 conduct");
 
   // 热切命中 uncensoredModels：同一扩展下一轮即切开放版，私聊仍不注入
   uncensored = true;
   const uncGroup = await conductSection.render({ conversationId: 1 } as never, ctx);
-  assert.equal(uncGroup, prompts.scenes.groupConductUncensored);
+  assert.equal(uncGroup, prompts.conduct.groupUncensored);
   assert.ok(uncGroup?.includes(uncHead));
   assert.equal(await conductSection.render({ conversationId: 2 } as never, ctx), undefined, "开放模式下私聊仍不得注入 conduct");
 

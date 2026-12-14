@@ -13,9 +13,9 @@
 | `runtime.md` | system prompt 的 `runtime` section：输入信任边界、出口协议、渐进加载，人格与场合都无关 | 每次请求 |
 | `persona.md` | 默认人格「阿鱼」的纯人格设定，system prompt 的 `persona` section；不写场合规则 | 每次请求 |
 | `scenes/group.md` | 群聊场合规则（所有人格共用）：篇幅与口吻、归因、指向性判断、@ 与身份、群附件、自由活动群 | 群聊会话 |
-| `scenes/group-conduct-standard.md` | 群聊默认道德标准，system prompt 的 `conduct` section（未命中 `uncensoredModels` 时注入） | 群聊会话 |
-| `scenes/group-conduct-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |
 | `scenes/private.md` | 私聊场合规则（所有人格共用）：篇幅、括号动作、情感互动、尺度 | 主人私聊会话 |
+| `conduct/group-standard.md` | 群聊默认道德标准，system prompt 的 `conduct` section（未命中 `uncensoredModels` 时注入） | 群聊会话 |
+| `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |
 | `persona.group.md` / `persona.private.md` | 默认人格的场合补丁（可选），与人格书补丁同规 | 群聊 / 私聊会话 |
 | `ops.md` | 运维书，管理工具（`config` / `restart`）的使用约束，system section `ops` | 每次请求 |
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
@@ -24,7 +24,7 @@
 | `messages.md` | 宿主/共享层文案：出口策略码与回执、fs 共用拒绝、section 标签（含 tool_catalog 模板行）、`ctx_*` 标注、`/` 指令回执（指令解析与权限闸在 `src/commands/`，这里只存文案）。工具专属回执不在本文件——在各自工具包的 `messages.json`（严格 JSON 对象，key → 文案）里，loader 启动时合并成全局 messages 视图（两边 key 不许重复，撞车直接启动失败） | 被拒/成功时 |
 | `meme-tags.md` | 表情包一级情绪词表（受控词表，动态解析进 `meme.mood` 的 enum） | 每次请求 |
 
-现在实际在用的文件：`runtime.md`、`persona.md`、`scenes/group.md`、`scenes/group-conduct-standard.md`、`scenes/group-conduct-uncensored.md`、`scenes/private.md`、`ops.md`、`people.md`、`group-profile.md`、
+现在实际在用的文件：`runtime.md`、`persona.md`、`scenes/group.md`、`scenes/private.md`、`conduct/group-standard.md`、`conduct/group-uncensored.md`、`ops.md`、`people.md`、`group-profile.md`、
 `handoff.md`、`messages.md`、`meme-tags.md`、`memory-extract.md`、`memory-reconcile.md`、`memory-publicize.md`、
 `news-digest.md`、`slang-extract.md`、`slang-wiki-enrich.md`、`personas/*.md` 与 `personas/*.<group|private>.md`（`meme-retag.md` 仅由 `scripts/retag-memes.ts` 离线使用）。
 工具说明与工具专属文案不在本目录：它们唯一来自 `src/tools/<name>/` 四件套——`TOOL.md`（frontmatter 摘要 + 正文使用指南）、
