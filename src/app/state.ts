@@ -11,12 +11,15 @@ import type { Conversation } from "@earendil-works/pi-durable";
 import { AUTH_PATH, DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, WORKSPACE_ROOT } from "../paths.ts";
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import {
+  FALLBACK_ROLES,
   loadFishModels,
+  modelSupportsImage,
   resolveGroupModels,
   thinkingOffWarning,
   type FishModelConfig,
   type ResolvedGroupModels,
 } from "../model/config.ts";
+import { createModelCircuitBreaker, type ModelCircuitBreaker } from "../model/fallback.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { scrubRecentMessageFromMaps } from "../commands/draw.ts";
@@ -291,28 +294,96 @@ export const visionFallbackModel = modelSelection.visionFallback
   ? { provider: modelSelection.visionFallback.providerId, modelId: modelSelection.visionFallback.modelId }
   : undefined;
 
-// 分群覆盖（models.byGroup，重启生效、严禁热切）：各组引用的不同 provider 同样挂进同一个 Models 池，
-// 每个角色启动即核对模型确实在池里（缺了直接拒启）；未列入的群 / 私聊 / worker 会话一律回落全局。
+// 分群覆盖与全部兜底链（models.byGroup / models.fallbacks，重启生效、严禁热切）：
+// 各处引用的不同 provider 同样挂进同一个 Models 池，每个角色与兜底启动即核对模型确实在池里（缺了直接拒启）；
+// 未列入的群 / 私聊 / worker 会话一律回落全局。
 const registeredProviders = new Set(
   [modelSelection.main, modelSelection.vision, modelSelection.visionFallback, modelSelection.drawer, modelSelection.browser]
     .filter((cfg): cfg is FishModelConfig => cfg !== undefined)
     .map((cfg) => cfg.providerId),
 );
+const ensureFallbackRegistered = (cfg: FishModelConfig | null | undefined, label: string): void => {
+  if (!cfg) return;
+  if (!registeredProviders.has(cfg.providerId)) {
+    registeredProviders.add(cfg.providerId);
+    addFishProvider(models, cfg);
+    console.log(`[鱼缸] ${label} provider 已挂载：${cfg.providerId}/${cfg.modelId}`);
+  }
+  assertModelExists(models, cfg.providerId, cfg.modelId);
+};
+for (const role of FALLBACK_ROLES) {
+  const list = modelSelection.fallbacks[role];
+  for (const cfg of list) {
+    ensureFallbackRegistered(cfg, `全局兜底(${role})`);
+  }
+  if (list.length > 0) {
+    console.log(`[鱼缸] 全局兜底链 ${role}: ${list.map((c) => `${c.providerId}/${c.modelId}`).join(" -> ")}`);
+  }
+}
 for (const [groupKey, entry] of Object.entries(modelSelection.byGroup ?? {})) {
   for (const cfg of [entry.main, entry.vision, entry.visionFallback, entry.drawer, entry.browser]) {
-    if (cfg === undefined || cfg === null) continue;
-    if (!registeredProviders.has(cfg.providerId)) {
-      registeredProviders.add(cfg.providerId);
-      addFishProvider(models, cfg);
-      console.log(`[鱼缸] 分群模型 provider 已挂载：${cfg.providerId}/${cfg.modelId}`);
+    ensureFallbackRegistered(cfg, `分群模型(${groupKey})`);
+  }
+  for (const role of FALLBACK_ROLES) {
+    for (const cfg of entry.fallbacks?.[role] ?? []) {
+      ensureFallbackRegistered(cfg, `分群兜底(${groupKey}.${role})`);
     }
-    assertModelExists(models, cfg.providerId, cfg.modelId);
   }
   // 只覆盖 main 的群也要过思考开关体检：thinking=false 但该群模型关不掉时明确告警
   if (!fishConfig().config.thinking && entry.main) {
     const warn = thinkingOffWarning(entry.main);
     if (warn) console.warn(`[鱼缸] ⚠ byGroup[${groupKey}] 思考关不掉：${warn}`);
   }
+}
+
+/** 进程级共享模型熔断器：所有角色、会话与后台链路共用同一健康状态。 */
+export const modelCircuit: ModelCircuitBreaker = createModelCircuitBreaker();
+
+/** 在途轮次按会话的活跃模型栈（每轮唯一 symbol token）：支持并发 @ 轮按各自 token 释放而不互相误删。 */
+const activeModelByChat = new Map<string, Array<{ token: symbol; config: FishModelConfig }>>();
+
+export function pushActiveMainForChat(chatKey: string, config: FishModelConfig): symbol {
+  const key = baseChatKey(chatKey);
+  const token = Symbol("active-main");
+  const stack = activeModelByChat.get(key) ?? [];
+  stack.push({ token, config });
+  activeModelByChat.set(key, stack);
+  return token;
+}
+
+export function popActiveMainForChat(chatKey: string, token: symbol): void {
+  const key = baseChatKey(chatKey);
+  const stack = activeModelByChat.get(key);
+  if (!stack) return;
+  const idx = stack.findIndex((item) => item.token === token);
+  if (idx >= 0) stack.splice(idx, 1);
+  if (stack.length === 0) activeModelByChat.delete(key);
+}
+
+/** 返回某会话的主对话有序候选链（主模型在前，已去重）。 */
+export function mainChainForChat(chatKey?: string): readonly FishModelConfig[] {
+  const resolved = modelsForChat(chatKey);
+  const seen = new Set<string>([`${resolved.main.providerId}\0${resolved.main.modelId}`]);
+  const chain: FishModelConfig[] = [resolved.main];
+  for (const fb of resolved.fallbacks.main) {
+    const key = `${fb.providerId}\0${fb.modelId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chain.push(fb);
+  }
+  return chain;
+}
+
+/** 返回某会话当前实际生效的主对话模型（优先在途轮活跃模型栈顶，否则按共享熔断器只读 peekActive）。 */
+export function effectiveMainForChat(chatKey?: string): FishModelConfig {
+  if (chatKey !== undefined) {
+    const stack = activeModelByChat.get(baseChatKey(chatKey));
+    const top = stack?.[stack.length - 1];
+    if (top) return top.config;
+  }
+  const chain = mainChainForChat(chatKey);
+  const wrapped = chain.map((cfg) => ({ provider: cfg.providerId, modelId: cfg.modelId, config: cfg }));
+  return modelCircuit.peekActive(wrapped)?.config ?? chain[0]!;
 }
 
 /**
@@ -330,23 +401,18 @@ export function engageNextOf(chatKey: string): boolean {
   return engageGroupsIncludes(groupsByPlatform, chatKey);
 }
 
-// inline 直读开关（docs/plans/2026-11-01-inline-vision.md）：主/视觉同模型且通道在白名单。
-// 白名单＝「确认能收 image block 的标准 api」：四大标准协议均原生支持图片输入（模型实际支持与否
-// 由 models.json 的 input 与 vision==main 约束共同决定）。/关看图 同时关掉 inline 附图，每轮现算。
-const INLINE_IMAGE_APIS = new Set([
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-]);
-// 比对的是「该会话生效的」main 与 vision（models.byGroup）：只覆盖 main 的群 inline 自动失效、look 解锁；
-// main 与 vision 同指一个模型的群照常 inline。入参缺省（私聊 / worker / 未列入的群）即全局。
+// inline 直读开关：主/视觉同模型且支持图片输入且未 /关看图，且当前实际活跃模型同样支持图片输入。
 export const inlineVisionOn = (chatKey?: string): boolean => {
   const resolved = modelsForChat(chatKey);
-  return !isLookDisabled()
-    && resolved.vision.providerId === resolved.main.providerId
-    && resolved.vision.modelId === resolved.main.modelId
-    && INLINE_IMAGE_APIS.has(resolved.main.api);
+  if (isLookDisabled()) return false;
+  if (
+    resolved.vision.providerId !== resolved.main.providerId
+    || resolved.vision.modelId !== resolved.main.modelId
+    || !modelSupportsImage(resolved.main)
+  ) {
+    return false;
+  }
+  return modelSupportsImage(effectiveMainForChat(chatKey));
 };
 
 /** 会话来源是否在安全域内：按平台解析会话键——私聊只认该平台主人、群只认该平台名单；

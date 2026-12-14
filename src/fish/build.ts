@@ -38,6 +38,7 @@ export function buildFish(state: FishParts): Fish {
     rejectMemory: state.rejectMemory,
     memoryCommandReply: state.memoryCommandReply,
     group: state.group,
+    setConversationModel: state.setConversationModel,
     recallMemoryHint: state.recallMemoryHint,
     drain: state.drain,
     enqueue: state.enqueue,

@@ -71,6 +71,8 @@ const slangModule = createSlangModule({
   getFish: state.getFish,
   models: state.models,
   mainModel: state.mainModel,
+  mainFallbacks: state.modelSelection.fallbacks.main.map((c) => ({ provider: c.providerId, modelId: c.modelId })),
+  circuit: state.modelCircuit,
   embeddingConfig: state.modelSelection.embedding,
   appendUsage: (chat, snap, at, key) => state.usage.append(chat, snap, at, key),
 });
@@ -107,6 +109,8 @@ const publicizePendingForApproval = createMemoryPublicizer({
   getFish: state.getFish,
   models: state.models,
   mainModel: state.mainModel,
+  mainFallbacks: state.modelSelection.fallbacks.main.map((c) => ({ provider: c.providerId, modelId: c.modelId })),
+  circuit: state.modelCircuit,
 });
 
 const syncBiliBudget = (): void => {

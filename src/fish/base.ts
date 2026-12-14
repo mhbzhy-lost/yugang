@@ -27,6 +27,8 @@ export interface FishBase {
   chatKeyByConversation: Map<string, string>;
   /** 映射键（chatKey 或 chatKey#人格）→ 已创建的会话。 */
   groups: Map<string, Promise<Conversation>>;
+  /** conversationId → 最近一次写入 AgentDoc 的 `${provider}\0${modelId}\0${thinkingLevel ?? ""}` 幂等缓存键。 */
+  conversationModelCache: Map<string, string>;
   /** drain 的会话互斥：同一会话同一时刻只允许一个 drain 协程。 */
   sending: Set<string>;
 }
@@ -47,6 +49,7 @@ export function createFishBase(options: FishOptions): FishBase {
     memoryKeyByConversation: new Map<string, string>(),
     chatKeyByConversation: new Map<string, string>(),
     groups: new Map<string, Promise<Conversation>>(),
+    conversationModelCache: new Map<string, string>(),
     sending: new Set<string>(),
   };
 }

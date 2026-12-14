@@ -57,6 +57,8 @@ import {
   renderOpenQuotedText,
   submitContentOf,
 } from "../qq/round-input.ts";
+import { modelSupportsImage, resolveThinking } from "../model/config.ts";
+import { classifyFallbackError, modelKey, type FallbackErrorClassification } from "../model/fallback.ts";
 import type { RoundEnrichInput } from "./module.ts";
 import type { BootRoundView } from "./boot.ts";
 import {
@@ -65,16 +67,21 @@ import {
   conversationBusy,
   ctx,
   drainLoop,
+  effectiveMainForChat,
   engageNextOf,
   fishConfig,
   getFish,
   hasAmbientInFlight,
   inFlight,
   inlineVisionOn,
+  mainChainForChat,
   masters,
   memoryTextOf,
+  modelCircuit,
   nameToQq,
   onebot,
+  popActiveMainForChat,
+  pushActiveMainForChat,
   rawMemoryText,
   recent,
   recentBySender,
@@ -176,6 +183,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const roundConv = new Map<string, Conversation>();
   const workingSent = new Map<string, Set<string>>();
   const drawStageSent = new Map<string, Set<string>>();
+  const activeSubmitRounds = new Map<string, number>();
 
   const roundView: BootRoundView = {
     triggerOf: (roundId) => triggerOf.get(roundId),
@@ -196,6 +204,17 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const roundKind: RoundKind = trigger.kind ?? "answer";
     assertNewsAdmission(chatKey, conv, trigger);
     if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
+    const convKey = String(conv.id);
+    // Plan Review #2：必须在登记当前轮前判定是否已有在途并发轮 / 换页，避免与同会话在途轮互斥冲突；
+    // 这里用 submitRound 自身计数而非 inFlight（因 flushBurst / submitShardRound 已提前 preRegister），
+    // 并叠加 compactQueue.isCompacting(convKey) 覆盖换页窗口。
+    const wasBusyOnEntry = compactQueue.isCompacting(convKey) || (activeSubmitRounds.get(convKey) ?? 0) > 0;
+    activeSubmitRounds.set(convKey, (activeSubmitRounds.get(convKey) ?? 0) + 1);
+    const releaseActiveSubmit = (): void => {
+      const prev = activeSubmitRounds.get(convKey) ?? 0;
+      if (prev <= 1) activeSubmitRounds.delete(convKey);
+      else activeSubmitRounds.set(convKey, prev - 1);
+    };
     const trackInFlight = engageNextOf(chatKey);
     let inFlightRegistered = false;
     if (trackInFlight) {
@@ -207,21 +226,22 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       inFlightRegistered = false;
       inFlight.release(conv.id, roundKind);
     };
+    let roundActiveToken: symbol | undefined;
     try {
       await absorbSecrets(conv);
       assertNewsAdmission(chatKey, conv, trigger);
       if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
 
       const content = input.content;
-      const imageBlocks = [...(input.imageBlocks ?? [])];
-      const submitContent = submitContentOf(content, imageBlocks);
+      let activeImageBlocks = [...(input.imageBlocks ?? [])];
+      let activeSubmitContent = submitContentOf(content, activeImageBlocks);
 
       const entryKind = input.entryKind ?? MEMORY_INBOUND_KIND;
-      let settled: SettledSubmissionRecord;
+      let settled!: SettledSubmissionRecord;
       const MAX_MODEL_ATTEMPTS = input.modelAttempts ?? 3;
       const runSubmission = async (
         mode: "input" | "continue",
-        payloadContent: typeof submitContent,
+        payloadContent: typeof activeSubmitContent,
         recordEntry: boolean,
       ): Promise<{ result: SettledSubmissionRecord; sayCount: number; workingTools: ReadonlySet<string> }> => {
         const submission = mode === "continue"
@@ -275,50 +295,240 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           drawStageSent.delete(subId);
         }
       };
+
+      const chainConfigs = mainChainForChat(chatKey);
+      const chainRefs = chainConfigs.map((cfg) => ({
+        provider: cfg.providerId,
+        modelId: cfg.modelId,
+        config: cfg,
+      }));
+      // wasBusyOnEntry 为 true 时不申请 half-open 探针，优先沿用当前闭态候选（防止并发 @ 轮撞探针/改写 AgentDoc）
+      const candidates = wasBusyOnEntry
+        ? (() => {
+            const activeCfg = effectiveMainForChat(chatKey);
+            const activeIdx = chainRefs.findIndex(
+              (c) => c.provider === activeCfg.providerId && c.modelId === activeCfg.modelId,
+            );
+            const ordered = activeIdx > 0
+              ? [chainRefs[activeIdx]!, ...chainRefs.filter((_, i) => i !== activeIdx)]
+              : chainRefs;
+            const healthy = ordered.filter((c) => modelCircuit.snapshot(c).state === "closed");
+            const pool = healthy.length > 0 ? healthy : ordered;
+            return pool.map((candidate, idx) => ({
+              candidate,
+              isFallback: idx > 0,
+              isHalfOpenProbe: false,
+              releaseProbe: () => {},
+            }));
+          })()
+        : modelCircuit.selectCandidates(chainRefs);
+
       let totalSayCount = 0;
       let lastWorkingTools: ReadonlySet<string> = new Set();
       const placedImageEntries: EntryId[] = [];
       let lastPlacedEntryId: EntryId | undefined;
+      let forcedCompactRan = false;
       try {
-        for (let attempt = 1; ; attempt++) {
-          assertNewsAdmission(chatKey, conv, trigger);
-          if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
-          if (roundKind !== "news" && attempt === MAX_MODEL_ATTEMPTS && MAX_MODEL_ATTEMPTS > 1) {
-            const cleared = await compactWithGuard(conv, true, chatKey);
-            if (cleared.compacted) {
-              lastPlacedEntryId = undefined;
-              console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
-            }
+        if (candidates.length === 1) {
+          const onlyCand = candidates[0]!;
+          if (!wasBusyOnEntry) {
+            await fish.setConversationModel(conv.id, {
+              model: { provider: onlyCand.candidate.provider, modelId: onlyCand.candidate.modelId },
+              thinkingLevel: resolveThinking(fishConfig().config.thinking, onlyCand.candidate.config),
+            });
           }
-          const stillOnPage = attempt > 1 && await canContinueOnEntry(conv, lastPlacedEntryId, ctx);
-          const mode = attempt === 1 ? "input" : retrySubmissionMode(stillOnPage);
-          let run: { result: SettledSubmissionRecord; sayCount: number; workingTools: ReadonlySet<string> };
-          if (mode === "continue") {
-            try {
-              run = await runSubmission("continue", submitContent, false);
-              if (shouldFallbackContinueToInput(run.result)) {
-                run = await runSubmission("input", submitContent, false);
+          const activeCfg = wasBusyOnEntry ? effectiveMainForChat(chatKey) : onlyCand.candidate.config;
+          roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
+          let lastClassification: FallbackErrorClassification | undefined;
+          try {
+            for (let attempt = 1; ; attempt++) {
+              assertNewsAdmission(chatKey, conv, trigger);
+              if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
+              if (roundKind !== "news" && attempt === MAX_MODEL_ATTEMPTS && MAX_MODEL_ATTEMPTS > 1 && lastClassification?.tripWeight !== "immediate" && !forcedCompactRan) {
+                forcedCompactRan = true;
+                const cleared = await compactWithGuard(conv, true, chatKey);
+                if (cleared.compacted) {
+                  lastPlacedEntryId = undefined;
+                  console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
+                }
               }
-            } catch (err) {
-              if (err instanceof ConversationBusy) {
-                run = await runSubmission("input", submitContent, false);
+              const stillOnPage = attempt > 1 && await canContinueOnEntry(conv, lastPlacedEntryId, ctx);
+              const mode = attempt === 1 ? "input" : retrySubmissionMode(stillOnPage);
+              let run: { result: SettledSubmissionRecord; sayCount: number; workingTools: ReadonlySet<string> };
+              if (mode === "continue") {
+                try {
+                  run = await runSubmission("continue", activeSubmitContent, false);
+                  if (shouldFallbackContinueToInput(run.result)) {
+                    run = await runSubmission("input", activeSubmitContent, false);
+                  }
+                } catch (err) {
+                  if (err instanceof ConversationBusy) {
+                    run = await runSubmission("input", activeSubmitContent, false);
+                  } else {
+                    throw err;
+                  }
+                }
               } else {
-                throw err;
+                run = await runSubmission("input", activeSubmitContent, attempt === 1 && lastPlacedEntryId === undefined);
+              }
+              settled = run.result;
+              if (settled.entry !== undefined) {
+                lastPlacedEntryId = settled.entry;
+                if (activeImageBlocks.length > 0) placedImageEntries.push(settled.entry);
+              }
+              totalSayCount += run.sayCount;
+              lastWorkingTools = run.workingTools;
+              if (settled.status === "done") {
+                modelCircuit.recordSuccess(onlyCand.candidate);
+                break;
+              }
+              const reason = (settled as { reason?: string }).reason;
+              if (reason === "model_error") {
+                const detail = (settled as { detail?: string }).detail ?? "";
+                const classification = classifyFallbackError(detail);
+                lastClassification = classification;
+                if (classification.kind === "context_overflow" && roundKind !== "news" && !forcedCompactRan && totalSayCount === 0) {
+                  forcedCompactRan = true;
+                  const cleared = await compactWithGuard(conv, true, chatKey);
+                  if (cleared.compacted) {
+                    lastPlacedEntryId = undefined;
+                    console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
+                  }
+                  if (attempt < MAX_MODEL_ATTEMPTS) continue;
+                }
+                modelCircuit.recordFailure(onlyCand.candidate, classification);
+                if (!shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
+                  break;
+                }
+                console.log(`[鱼缸] ${chatKey} 模型错误，轮内重试 ${attempt}/${MAX_MODEL_ATTEMPTS - 1}`);
+                continue;
+              }
+              if (!shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
+                break;
               }
             }
-          } else {
-            run = await runSubmission("input", submitContent, attempt === 1);
+          } finally {
+            onlyCand.releaseProbe();
           }
-          settled = run.result;
-          if (settled.entry !== undefined) {
-            lastPlacedEntryId = settled.entry;
-            if (imageBlocks.length > 0) placedImageEntries.push(settled.entry);
+        } else {
+          let totalSubmits = 0;
+          let sameModelRetried = false;
+          candidateLoop: for (let idx = 0; idx < candidates.length; idx++) {
+            const cand = candidates[idx]!;
+            const canConfigureModel =
+              !wasBusyOnEntry
+              || (idx > 0 && !compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1);
+            if (canConfigureModel) {
+              await fish.setConversationModel(conv.id, {
+                model: { provider: cand.candidate.provider, modelId: cand.candidate.modelId },
+                thinkingLevel: resolveThinking(fishConfig().config.thinking, cand.candidate.config),
+              });
+            }
+            if (roundActiveToken !== undefined) {
+              popActiveMainForChat(chatKey, roundActiveToken);
+            }
+            const activeCfg = (idx === 0 && wasBusyOnEntry) ? effectiveMainForChat(chatKey) : cand.candidate.config;
+            roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
+
+            try {
+              for (;;) {
+                assertNewsAdmission(chatKey, conv, trigger);
+                if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
+                totalSubmits += 1;
+                const stillOnPage = totalSubmits > 1 && await canContinueOnEntry(conv, lastPlacedEntryId, ctx);
+                const mode = totalSubmits === 1 ? "input" : retrySubmissionMode(stillOnPage);
+                let run: { result: SettledSubmissionRecord; sayCount: number; workingTools: ReadonlySet<string> };
+                if (mode === "continue") {
+                  try {
+                    run = await runSubmission("continue", activeSubmitContent, false);
+                    if (shouldFallbackContinueToInput(run.result)) {
+                      run = await runSubmission("input", activeSubmitContent, false);
+                    }
+                  } catch (err) {
+                    if (err instanceof ConversationBusy) {
+                      run = await runSubmission("input", activeSubmitContent, false);
+                    } else {
+                      throw err;
+                    }
+                  }
+                } else {
+                  run = await runSubmission("input", activeSubmitContent, lastPlacedEntryId === undefined);
+                }
+                settled = run.result;
+                if (settled.entry !== undefined) {
+                  lastPlacedEntryId = settled.entry;
+                  if (activeImageBlocks.length > 0) placedImageEntries.push(settled.entry);
+                }
+                totalSayCount += run.sayCount;
+                lastWorkingTools = run.workingTools;
+
+                if (settled.status === "done") {
+                  modelCircuit.recordSuccess(cand.candidate);
+                  break candidateLoop;
+                }
+
+                const reason = (settled as { reason?: string }).reason;
+                if (totalSayCount > 0) {
+                  if (reason === "model_error") {
+                    const detail = (settled as { detail?: string }).detail ?? "";
+                    modelCircuit.recordFailure(cand.candidate, classifyFallbackError(detail));
+                  }
+                  break candidateLoop;
+                }
+                if (reason !== "model_error") {
+                  break candidateLoop;
+                }
+
+                const detail = (settled as { detail?: string }).detail ?? "";
+                const classification = classifyFallbackError(detail);
+                if (classification.kind === "context_overflow" && roundKind !== "news" && !forcedCompactRan) {
+                  forcedCompactRan = true;
+                  const cleared = await compactWithGuard(conv, true, chatKey);
+                  if (cleared.compacted) {
+                    lastPlacedEntryId = undefined;
+                    console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
+                  }
+                  continue;
+                }
+
+                modelCircuit.recordFailure(cand.candidate, classification);
+                const next = candidates[idx + 1];
+                if (classification.failover && next) {
+                  // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块
+                  if (!modelSupportsImage(next.candidate.config) && activeImageBlocks.length > 0) {
+                    if (placedImageEntries.length > 0) {
+                      try {
+                        await stripRoundImages(conv, placedImageEntries, ctx);
+                        placedImageEntries.length = 0;
+                      } catch (stripErr) {
+                        console.warn(
+                          "[鱼缸] 降级纯文本兜底前剥离本轮图片失败，中止切换",
+                          chatKey,
+                          stripErr instanceof Error ? stripErr.message : stripErr,
+                        );
+                        break candidateLoop;
+                      }
+                    }
+                    activeImageBlocks = [];
+                    activeSubmitContent = submitContentOf(content, []);
+                  }
+                  console.warn(
+                    `[鱼缸] ${chatKey} 模型降级 ${modelKey(cand.candidate)} -> ${modelKey(next.candidate)}（${classification.kind}）`,
+                  );
+                  sameModelRetried = false;
+                  break;
+                }
+                if (!next && classification.tripWeight === "normal" && roundKind !== "news" && !sameModelRetried) {
+                  sameModelRetried = true;
+                  console.log(`[鱼缸] ${chatKey} 末级模型瞬态错误，轮内重试 1/1`);
+                  continue;
+                }
+                break candidateLoop;
+              }
+            } finally {
+              cand.releaseProbe();
+            }
           }
-          totalSayCount += run.sayCount;
-          lastWorkingTools = run.workingTools;
-          const reason = (settled as { reason?: string }).reason;
-          if (!shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) break;
-          console.log(`[鱼缸] ${chatKey} 模型错误，轮内重试 ${attempt}/${MAX_MODEL_ATTEMPTS - 1}`);
         }
         if (shouldNudgeZeroEgress({
           roundKind,
@@ -349,6 +559,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           } catch (stripError) {
             console.warn("[鱼缸] 剥离本轮历史图片失败", chatKey, stripError instanceof Error ? stripError.message : stripError);
           }
+        }
+        if (roundActiveToken !== undefined) {
+          popActiveMainForChat(chatKey, roundActiveToken);
+          roundActiveToken = undefined;
         }
         releaseTrackedInFlight();
       }
@@ -388,6 +602,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       return settled.status;
     } finally {
       releaseTrackedInFlight();
+      releaseActiveSubmit();
     }
   }
 

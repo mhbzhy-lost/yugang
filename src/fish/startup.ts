@@ -10,6 +10,7 @@ import { configure, type ConversationId, type Harness } from "@earendil-works/pi
 import { ChatsDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
 import type { ExtensionParts } from "./extensions.ts";
+import { conversationModelCacheKey } from "./group.ts";
 import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel } from "./types.ts";
 
 export async function installStartupMigrations(
@@ -61,6 +62,12 @@ export async function installStartupMigrations(
           });
         }
       }, ctx);
+      for (const { id, change } of pending) {
+        state.conversationModelCache?.set(
+          String(id),
+          conversationModelCacheKey(change.model, change.thinkingLevel ?? null),
+        );
+      }
     }
   }
 

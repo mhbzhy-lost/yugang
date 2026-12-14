@@ -42,6 +42,7 @@ import {
   drawRemoteAbort,
   drawStageTextOf,
   drawerModel,
+  effectiveMainForChat,
   fishConfig,
   getFish,
   groupsByPlatform,
@@ -50,6 +51,7 @@ import {
   mainModel,
   mappingKeys,
   masters,
+  modelCircuit,
   models,
   modelSelection,
   modelsForChat,
@@ -186,6 +188,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       },
       visionModel,
       ...(visionFallbackModel ? { visionFallbackModel } : {}),
+      visionFallbacks: modelSelection.fallbacks.vision.map(modelRefOf),
       // 会话级角色（models.byGroup）：conversationId → chatKey → 该会话生效的角色；未覆盖的群由 modelsForChat 回落全局。
       // 上面各静态字段保持不动（未接回调的消费者与旧调用方照旧），回调只在工具执行期现解析
       visionModelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).vision),
@@ -193,8 +196,11 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         const fallback = modelsForChat(chatKeyFor(conversationId)).visionFallback;
         return fallback ? modelRefOf(fallback) : undefined;
       },
+      visionFallbacksOf: (conversationId) => modelsForChat(chatKeyFor(conversationId)).fallbacks.vision.map(modelRefOf),
       drawerModel,
+      drawerFallbacks: modelSelection.fallbacks.drawer.map(modelRefOf),
       drawerModelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).drawer),
+      drawerFallbacksOf: (conversationId) => modelsForChat(chatKeyFor(conversationId)).fallbacks.drawer.map(modelRefOf),
       promptRoot: config.promptRoot,
       mediaRoot: config.mediaRoot,
       tagsCsv: join(HOME, "danbooru.csv"),
@@ -208,7 +214,10 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
       ...(process.env.SANDBOX_URL?.trim() ? { sandboxUrl: process.env.SANDBOX_URL.trim() } : {}),
       browserModel,
+      browserFallbacks: modelSelection.fallbacks.browser.map(modelRefOf),
       browserModelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).browser),
+      browserFallbacksOf: (conversationId) => modelsForChat(chatKeyFor(conversationId)).fallbacks.browser.map(modelRefOf),
+      modelCircuit,
       ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
       ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),
       browserEnabled: () => fishConfig().config.browserEnabled,
@@ -337,10 +346,12 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       compact: {
         model: mainModel,
         maxTokens: compactTokenLimitOf(fishConfig().config.compact, modelSelection.main.providerId, modelSelection.main.modelId),
-        // 阈值与换页 / 记忆抽取模型按会话现解析（models.byGroup）：只覆盖 main 的群按它自己的模型算阈值、换页
+        // 阈值与换页 / 记忆抽取模型按会话现解析（models.byGroup）：按当前实际生效模型计算阈值
         limits: (conversationId) => {
-          const main = modelsForChat(conversationId === undefined ? undefined : chatKeyFor(conversationId)).main;
-          return { maxTokens: compactTokenLimitOf(fishConfig().config.compact, main.providerId, main.modelId) };
+          const chatKey = conversationId === undefined ? undefined : chatKeyFor(conversationId);
+          const main = modelsForChat(chatKey).main;
+          const active = effectiveMainForChat(chatKey) ?? main;
+          return { maxTokens: compactTokenLimitOf(fishConfig().config.compact, active.providerId, active.modelId) };
         },
         modelOf: (conversationId) => {
           const chatKey = chatKeyFor(conversationId);
@@ -348,6 +359,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
           const overrideMain = groupKey ? modelSelection.byGroup?.[groupKey]?.main : undefined;
           return overrideMain ? modelRefOf(overrideMain) : undefined;
         },
+        fallbacksOf: (conversationId) => modelsForChat(chatKeyFor(conversationId)).fallbacks.main.map(modelRefOf),
+        publicizeFallbacks: modelSelection.fallbacks.main.map(modelRefOf),
       },
       emit: createEmit({
         sentStore,

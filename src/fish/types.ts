@@ -286,6 +286,11 @@ export interface Fish {
   memoryCommandReply(chatKey: string, command: MemoryCommand, preparation?: MemoryApprovalPreparation): Promise<string>;
   /** 取（或创建）某个群在指定人格下的会话；映射持久化，重启后还是同一个会话。未注册人格回退默认。 */
   group(groupKey: string, profile?: GroupProfile, persona?: string): Promise<Conversation>;
+  /** 切换指定会话当前模型与思考档位（带进程内幂等缓存，同目标跳过无谓 commit）。 */
+  setConversationModel(
+    conversationId: ConversationId,
+    change: { model: ModelRef; thinkingLevel?: FishOptions["thinkingLevel"] | null },
+  ): Promise<void>;
   /**
    * 轮内动态记忆召回（[记忆参考]）：按本轮在场人物与正文现算，只读不写库；宿主拼在当轮
    * user content 尾部。无 memoryKey（worker:* 会话）或无命中返回 undefined。

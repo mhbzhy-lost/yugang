@@ -7,17 +7,28 @@
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Conversation, Extension, Harness } from "@earendil-works/pi-durable";
+import { configure, type Conversation, type ConversationId, type Extension, type Harness } from "@earendil-works/pi-durable";
 import { ChatsDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { memoryKeyOf } from "../memory/scope.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
 import type { FishBase } from "./base.ts";
 import { GroupProfileEntry } from "./docs.ts";
-import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel, type GroupProfile } from "./types.ts";
+import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel, type FishOptions, type GroupProfile, type ModelRef } from "./types.ts";
 
 export interface GroupParts {
   group(groupKey: string, profile?: GroupProfile, persona?: string): Promise<Conversation>;
+  setConversationModel(
+    conversationId: ConversationId,
+    change: { model: ModelRef; thinkingLevel?: FishOptions["thinkingLevel"] | null },
+  ): Promise<void>;
+}
+
+export function conversationModelCacheKey(
+  model: ModelRef,
+  thinkingLevel?: FishOptions["thinkingLevel"] | null,
+): string {
+  return `${model.provider}\0${model.modelId}\0${thinkingLevel ?? ""}`;
 }
 
 /** group() 对头部记忆快照的依赖（由 installMemorySnapshot 提供）。 */
@@ -62,13 +73,14 @@ export function installGroup(
         const extension = effective === DEFAULT_PERSONA ? undefined : personaExtensions.get(effective);
         const cwd = join(workspaceRoot, safeName(groupKey) + (extension ? `#${effective}` : ""));
         mkdirSync(cwd, { recursive: true });
+        const initialModel = resolveChatModel(options, groupKey);
         const created = await harness.createConversation(
           {
             ownership: { kind: "ownerless" },
             // 默认人格不传 extensions：跟 host 钉住的默认选择，存量会话行为不变
             agent: {
               // 该会话生效的主模型 / 思考档位（models.byGroup；未覆盖逐字段回落全局）
-              ...resolveChatModel(options, groupKey),
+              ...initialModel,
               maxTurns: AGENT_MAX_TURNS,
               cwd,
               ...(extension ? { extensions: [extension] } : {}),
@@ -90,6 +102,10 @@ export function installGroup(
               : undefined,
           },
           ctx,
+        );
+        state.conversationModelCache?.set(
+          String(created.id),
+          conversationModelCacheKey(initialModel.model, initialModel.thinkingLevel ?? null),
         );
         await harness.commit(async (tx) => {
           const chats = await tx.doc(ChatsDoc);
@@ -131,6 +147,27 @@ export function installGroup(
     return existing;
   }
 
-  return { group };
+  async function setConversationModel(
+    conversationId: ConversationId,
+    change: { model: ModelRef; thinkingLevel?: FishOptions["thinkingLevel"] | null },
+  ): Promise<void> {
+    const idKey = String(conversationId);
+    const nextKey = conversationModelCacheKey(change.model, change.thinkingLevel ?? null);
+    if (state.conversationModelCache?.get(idKey) === nextKey) return;
+    try {
+      await harness.commit(async (tx) => {
+        await configure(tx, conversationId, {
+          model: change.model,
+          thinkingLevel: change.thinkingLevel ?? null,
+        });
+      }, ctx);
+      state.conversationModelCache?.set(idKey, nextKey);
+    } catch (err) {
+      state.conversationModelCache?.delete(idKey);
+      throw err;
+    }
+  }
+
+  return { group, setConversationModel };
 }
 

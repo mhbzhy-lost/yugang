@@ -1,0 +1,549 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const WORK = mkdtempSync(join(tmpdir(), "yg-fb-rounds-"));
+const RT_ROOT = join(WORK, "rt-root");
+const RT_HOME = join(WORK, "rt-home");
+mkdirSync(join(RT_ROOT, "config"), { recursive: true });
+mkdirSync(RT_HOME, { recursive: true });
+
+// 构造隔离环境：
+// - p-local/m-multi: 本地多模态主模型（thinkingLevelMap: { low: "low", high: "high" }），group "111" 切到此本地主模型并配纯文本兜底 p-text/m-text 与多模态兜底 p-cloud/m-cloud
+// - p-cloud/m-cloud: 全局多模态主模型，fallbacks.main = [p-fb1/m-fb1]
+// - p-text/m-text: 纯文本兜底
+// - group "999": fallbacks.main = []（无兜底回归组）
+writeFileSync(
+  join(RT_ROOT, "config", "models.json"),
+  JSON.stringify({
+    models: {
+      main: { provider: "p-cloud", model: "m-cloud" },
+      vision: { provider: "p-cloud", model: "m-cloud" },
+      fallbacks: {
+        main: [
+          { provider: "p-fb1", model: "m-fb1" },
+          { provider: "p-text", model: "m-text" },
+        ],
+      },
+      byGroup: {
+        "111": {
+          main: { provider: "p-local", model: "m-multi" },
+          vision: { provider: "p-local", model: "m-multi" },
+          fallbacks: {
+            main: [
+              { provider: "p-text", model: "m-text" },
+              { provider: "p-fb1", model: "m-fb1" },
+            ],
+          },
+        },
+        "999": {
+          fallbacks: { main: [] },
+        },
+      },
+    },
+    providers: {
+      "p-local": {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        models: [
+          {
+            id: "m-multi",
+            input: ["text", "image"],
+            reasoning: true,
+            contextWindow: 128000,
+            maxTokens: 8192,
+            thinkingLevelMap: { off: "off", low: "low", high: "high" },
+          },
+        ],
+      },
+      "p-cloud": {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        models: [
+          {
+            id: "m-cloud",
+            input: ["text", "image"],
+            reasoning: true,
+            contextWindow: 128000,
+            maxTokens: 8192,
+            thinkingLevelMap: { off: "off", low: "low" },
+          },
+        ],
+      },
+      "p-fb1": {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        models: [
+          {
+            id: "m-fb1",
+            input: ["text", "image"],
+            reasoning: true,
+            contextWindow: 128000,
+            maxTokens: 8192,
+            thinkingLevelMap: { off: "off", minimal: "minimal", medium: "medium" },
+          },
+        ],
+      },
+      "p-text": {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        models: [
+          {
+            id: "m-text",
+            input: ["text"],
+            reasoning: false,
+            contextWindow: 128000,
+            maxTokens: 8192,
+          },
+        ],
+      },
+    },
+  }, null, 2),
+);
+writeFileSync(
+  join(RT_ROOT, "config", "auth.json"),
+  JSON.stringify({
+    "p-local": { type: "api_key", key: "sk-local" },
+    "p-cloud": { type: "api_key", key: "sk-cloud" },
+    "p-fb1": { type: "api_key", key: "sk-fb1" },
+    "p-text": { type: "api_key", key: "sk-text" },
+  }),
+  { mode: 0o600 },
+);
+writeFileSync(
+  join(RT_ROOT, "fish.config.json"),
+  JSON.stringify({ thinking: true, compact: { maxTokens: 900_000 } }),
+);
+
+const savedEnv = {
+  YUGANG_ROOT: process.env.YUGANG_ROOT,
+  YUGANG_HOME: process.env.YUGANG_HOME,
+  YUGANG_FISH_CONFIG: process.env.YUGANG_FISH_CONFIG,
+  PROMPT_ROOT: process.env.PROMPT_ROOT,
+  AGENTS_ROOT: process.env.AGENTS_ROOT,
+  MEDIA_ROOT: process.env.MEDIA_ROOT,
+  WORKSPACE_ROOT: process.env.WORKSPACE_ROOT,
+  YUGANG_CONTAINER: process.env.YUGANG_CONTAINER,
+  GROUPS: process.env.GROUPS,
+  MASTER_QQ: process.env.MASTER_QQ,
+};
+
+process.env.YUGANG_ROOT = RT_ROOT;
+process.env.YUGANG_HOME = RT_HOME;
+process.env.YUGANG_FISH_CONFIG = join(RT_ROOT, "fish.config.json");
+process.env.PROMPT_ROOT = join(ROOT, "prompt");
+process.env.AGENTS_ROOT = join(ROOT, "agents");
+process.env.MEDIA_ROOT = join(RT_HOME, "media");
+process.env.WORKSPACE_ROOT = join(RT_HOME, "workspace");
+process.env.YUGANG_CONTAINER = "1";
+process.env.GROUPS = "111,222,999";
+process.env.MASTER_QQ = "10001";
+
+const state = await import("../src/app/state.ts");
+const runtime = await import("../src/app/runtime.ts");
+
+for (const [k, v] of Object.entries(savedEnv)) {
+  if (v === undefined) delete process.env[k];
+  else process.env[k] = v;
+}
+
+const ctx = BACKGROUND_CONTEXT;
+
+await runtime.bootRuntime();
+
+const qqAdapter = state.registry.forChatKey("qq:group:111") as unknown as {
+  groupInfo?: () => Promise<{ count: number }>;
+  groupMembers?: () => Promise<Array<{ nickname: string; userId: string }>>;
+  send?: () => Promise<{ ok: boolean; messageIds: string[] }>;
+};
+if (qqAdapter) {
+  qqAdapter.groupInfo = async () => ({ count: 2 });
+  qqAdapter.groupMembers = async () => [{ nickname: "群友", userId: "1001" }];
+  qqAdapter.send = async () => ({ ok: true, messageIds: ["m-out-1"] });
+}
+
+after(async () => {
+  await runtime.closeFish();
+  rmSync(WORK, { recursive: true, force: true });
+});
+
+function assistantMsg(
+  model: { provider: string; id: string; api?: string },
+  content: AssistantMessage["content"],
+  stopReason: AssistantMessage["stopReason"] = "stop",
+  errorMessage?: string,
+): AssistantMessage {
+  return {
+    role: "assistant",
+    content,
+    api: (model.api ?? "openai-completions") as AssistantMessage["api"],
+    provider: model.provider,
+    model: model.id,
+    usage: {
+      input: 100,
+      output: 20,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 120,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason,
+    ...(errorMessage ? { errorMessage } : {}),
+    timestamp: Date.now(),
+  };
+}
+
+function makeStream(msg: AssistantMessage) {
+  const stream = createAssistantMessageEventStream();
+  queueMicrotask(() => {
+    if (msg.stopReason === "error" || msg.stopReason === "aborted") {
+      stream.push({ type: "error", reason: msg.stopReason, error: msg });
+      stream.end(msg);
+      return;
+    }
+    stream.push({ type: "start", partial: msg });
+    stream.push({ type: "done", reason: msg.stopReason, message: msg });
+    stream.end(msg);
+  });
+  return stream;
+}
+
+function hasToolResultThisTurn(messages: unknown[]): boolean {
+  const list = messages as Array<{ role?: string }>;
+  let lastUser = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]?.role === "user") {
+      lastUser = i;
+      break;
+    }
+  }
+  return list.slice(lastUser + 1).some((m) => m.role === "toolResult");
+}
+
+function hasImageInMessages(messages: unknown[]): boolean {
+  return messages.some((m) => {
+    const content = (m as { content?: unknown }).content;
+    return Array.isArray(content) && content.some((b) => (b as { type?: unknown })?.type === "image");
+  });
+}
+
+test("主对话硬不可用自动切兜底 + 冷却跳过 + 冷却到期自动探活回切 + thinkingLevel 同步", async (t) => {
+  const fish = state.getFish();
+  const conv = await runtime.conversationFor("qq:group:222");
+  state.modelCircuit.reset();
+
+  let fakeNow = 1_000_000;
+  t.mock.method(Date, "now", () => fakeNow);
+
+  const calls: Array<{ model: string; thinking?: unknown }> = [];
+  let cloudUp = false;
+
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+
+  state.models.streamSimple = ((model: { provider: string; id: string }, _ctx: unknown, opts?: { reasoning?: unknown }) => {
+    const key = `${model.provider}/${model.id}`;
+    calls.push({ model: key, thinking: opts?.reasoning });
+    if (key === "p-cloud/m-cloud" && !cloudUp) {
+      return makeStream(assistantMsg(model, [], "error", "SSE 首包无响应超时（25s）"));
+    }
+    // 正常回话先调 say_words 再收尾
+    const hadToolResult = hasToolResultThisTurn((_ctx as { messages?: unknown[] }).messages ?? []);
+    if (!hadToolResult) {
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: `来自 ${key}` } }], "toolUse"));
+    }
+    return makeStream(assistantMsg(model, [{ type: "text", text: "ok" }], "stop"));
+  }) as unknown as typeof state.models.streamSimple;
+
+  // 第 1 轮：主模型 SSE 首包超时 → 本轮切 fb1（同步 thinkingLevel 为 minimal）并回复
+  const r1 = await runtime.submitRound({
+    chatKey: "qq:group:222",
+    conv,
+    content: "> 消息起始\n[m:1] 群友: 你好\n> 消息结束",
+    trigger: { messageId: "1", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  assert.equal(r1, "done");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-cloud", modelId: "m-cloud" }).state, "open");
+  assert.ok(calls.some((c) => c.model === "p-cloud/m-cloud"));
+  assert.ok(calls.some((c) => c.model === "p-fb1/m-fb1" && c.thinking === "minimal"), "切到 fb1 后应同步更新 thinkingLevel=minimal");
+
+  // 确认没有破坏性强制换页
+  const viewAfterR1 = await conv.context(ctx);
+  assert.equal(viewAfterR1.entries.some((e) => e.kind === "pi.reset"), false, "有兜底切模不得触发破坏性强制换页");
+
+  // 第 2 轮（冷却期内）：0 次打向死掉的 p-cloud/m-cloud
+  calls.length = 0;
+  const r2 = await runtime.submitRound({
+    chatKey: "qq:group:222",
+    conv,
+    content: "> 消息起始\n[m:2] 群友: 在吗\n> 消息结束",
+    trigger: { messageId: "2", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  assert.equal(r2, "done");
+  assert.equal(calls.some((c) => c.model === "p-cloud/m-cloud"), false, "冷却期内不得再试探死掉的主模型");
+  assert.ok(calls.every((c) => c.model === "p-fb1/m-fb1"));
+
+  // 第 3 轮：推进时钟越过 180s 冷却期 → 自动探活主模型，主模型仍挂 → 重新冷却并切回 fb1
+  fakeNow += 180_001;
+  calls.length = 0;
+  const r3 = await runtime.submitRound({
+    chatKey: "qq:group:222",
+    conv,
+    content: "> 消息起始\n[m:3] 群友: 恢复了吗\n> 消息结束",
+    trigger: { messageId: "3", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  assert.equal(r3, "done");
+  assert.equal(calls[0]?.model, "p-cloud/m-cloud", "冷却到期应首先试探主模型");
+  assert.ok(calls.some((c) => c.model === "p-fb1/m-fb1"));
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-cloud", modelId: "m-cloud" }).state, "open");
+
+  // 第 4 轮：再次推进时钟并恢复主模型 → 探活成功恢复 closed，且同步回主模型 thinkingLevel=low
+  fakeNow += 180_001;
+  cloudUp = true;
+  calls.length = 0;
+  const r4 = await runtime.submitRound({
+    chatKey: "qq:group:222",
+    conv,
+    content: "> 消息起始\n[m:4] 群友: 现在呢\n> 消息结束",
+    trigger: { messageId: "4", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  assert.equal(r4, "done");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-cloud", modelId: "m-cloud" }).state, "closed");
+  assert.ok(calls.every((c) => c.model === "p-cloud/m-cloud" && c.thinking === "low"));
+
+  // 校验 setConversationModel 幂等缓存键包含 thinkingLevel（同模型不同 thinkingLevel 必触发 commit）
+  let commits = 0;
+  const origCommit = fish.harness.commit.bind(fish.harness);
+  fish.harness.commit = (async (...args: Parameters<typeof origCommit>) => {
+    commits += 1;
+    return origCommit(...args);
+  }) as typeof fish.harness.commit;
+  t.after(() => {
+    fish.harness.commit = origCommit;
+  });
+
+  await fish.setConversationModel(conv.id, { model: { provider: "p-cloud", modelId: "m-cloud" }, thinkingLevel: "low" });
+  const c0 = commits;
+  await fish.setConversationModel(conv.id, { model: { provider: "p-cloud", modelId: "m-cloud" }, thinkingLevel: "low" });
+  assert.equal(commits, c0, "同模型同 thinkingLevel 应命中缓存跳过 commit");
+  await fish.setConversationModel(conv.id, { model: { provider: "p-cloud", modelId: "m-cloud" }, thinkingLevel: "off" });
+  assert.equal(commits, c0 + 1, "同模型不同 thinkingLevel 必须重新 commit");
+});
+
+test("Review Focus #2 & #1：多模态主模型轮内降级纯文本兜底（剥离 entry + 剥离 submitContent + inlineVisionOn=false + providerKindOf 锁 local）", async (t) => {
+  state.modelCircuit.reset();
+  const conv = await runtime.conversationFor("qq:group:111");
+
+  const seenByModel: Array<{ model: string; hasImage: boolean; inlineDuringRun: boolean }> = [];
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+
+  state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
+    const key = `${model.provider}/${model.id}`;
+    seenByModel.push({
+      model: key,
+      hasImage: hasImageInMessages(ctxArg.messages),
+      inlineDuringRun: state.inlineVisionOn("qq:group:111"),
+    });
+    if (key === "p-local/m-multi") {
+      return makeStream(assistantMsg(model, [], "error", "SSE 首包无响应超时（25s）"));
+    }
+    const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
+    if (!hadToolResult) {
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "纯文本兜底收到" } }], "toolUse"));
+    }
+    return makeStream(assistantMsg(model, [{ type: "text", text: "done" }], "stop"));
+  }) as unknown as typeof state.models.streamSimple;
+
+  const status = await runtime.submitRound({
+    chatKey: "qq:group:111",
+    conv,
+    content: "> 消息起始\n[m:10] 群友: 看这张图\n> 消息结束",
+    trigger: { messageId: "10", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+    imageBlocks: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
+  });
+  assert.equal(status, "done");
+
+  // 1) 主模型看到带图输入且期间 inlineVisionOn=true；兜底纯文本模型看到无图输入且期间 inlineVisionOn=false
+  assert.equal(seenByModel[0]?.model, "p-local/m-multi");
+  assert.equal(seenByModel[0]?.hasImage, true);
+  assert.equal(seenByModel[0]?.inlineDuringRun, true);
+
+  const textFallbackCalls = seenByModel.filter((c) => c.model === "p-text/m-text");
+  assert.ok(textFallbackCalls.length >= 1);
+  for (const c of textFallbackCalls) {
+    assert.equal(c.hasImage, false, "切到纯文本兜底时不得传入任何 image block");
+    assert.equal(c.inlineDuringRun, false, "切到纯文本兜底期间 inlineVisionOn 必须为 false 以解锁 look");
+  }
+
+  // 2) conv 上的已落盘 entry 已被 stripRoundImages 剥离图片块
+  const view = await conv.context(ctx);
+  for (const contrib of view.contributions) {
+    assert.equal(hasImageInMessages(contrib), false, "落盘 entry 的 image block 必须已被剥离");
+  }
+
+  // 3) 冷却期内后续查 inlineVisionOn 仍为 false（因当前活跃模型是纯文本 p-text/m-text）
+  assert.equal(state.inlineVisionOn("qq:group:111"), false);
+  // 4) providerKindOf 仍锁定原配置的 local（Review Focus #1）
+  const resolved = state.modelsForChat("qq:group:111");
+  assert.equal(resolved.main.providerId, "p-local");
+});
+
+test("Review Focus #3：已开口轮（sayCount > 0）收尾 model_error 绝不 failover 防止重复回复", async (t) => {
+  state.modelCircuit.reset();
+  const conv = await runtime.conversationFor("qq:group:222");
+  const called: string[] = [];
+
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+
+  state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
+    const key = `${model.provider}/${model.id}`;
+    called.push(key);
+    const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
+    if (!hadToolResult) {
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "我已经说话了" } }], "toolUse"));
+    }
+    // 尾流报 model_error
+    return makeStream(assistantMsg(model, [], "error", "SSE 流中断/无响应超时（5s）"));
+  }) as unknown as typeof state.models.streamSimple;
+
+  const status = await runtime.submitRound({
+    chatKey: "qq:group:222",
+    conv,
+    content: "> 消息起始\n[m:20] 群友: 在吗\n> 消息结束",
+    trigger: { messageId: "20", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  assert.equal(status, "unanswered");
+  assert.equal(called.some((m) => m !== "p-cloud/m-cloud"), false, "已开口后严禁切兜底重投");
+});
+
+test("Review Focus #5 & Critical #2：无兜底保持 3 次重试+末次强制换页；并发 @ 轮跳过 setConversationModel 与探针且 token 栈互不误删", async (t) => {
+  // A) 无兜底群 "999"（byGroup["999"].fallbacks.main = []）：model_error 仍跑 3 次并触发末次强制换页
+  state.modelCircuit.reset();
+  const conv999 = await runtime.conversationFor("qq:group:999");
+  let calls999 = 0;
+  let compactPromptSeen = false;
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+  state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: Array<{ content?: unknown }> }) => {
+    const firstText = typeof ctxArg.messages[0]?.content === "string" ? ctxArg.messages[0].content : "";
+    if (firstText.includes("threads") || firstText.includes("交接") || firstText.includes("对话记录")) {
+      compactPromptSeen = true;
+      return makeStream(assistantMsg(model, [{ type: "text", text: '{"threads":[],"promises":[],"mood":"平和"}' }], "stop"));
+    }
+    calls999 += 1;
+    return makeStream(assistantMsg(model, [], "error", "model_error"));
+  }) as unknown as typeof state.models.streamSimple;
+
+  const status999 = await runtime.submitRound({
+    chatKey: "qq:group:999",
+    conv: conv999,
+    content: "> 消息起始\n[m:30] 群友: 试试\n> 消息结束",
+    trigger: { messageId: "30", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  assert.equal(status999, "unanswered");
+  assert.equal(calls999, 3, "无兜底群应保持 MAX_MODEL_ATTEMPTS = 3");
+  assert.equal(compactPromptSeen, true, "无兜底群第 3 次尝试应跑强制换页");
+
+  // B) 并发 @ 轮（wasBusyOnEntry === true）：跳过 setConversationModel 与 half-open 探针，token 栈互不误删
+  state.modelCircuit.reset();
+  let fakeNow = 5_000_000;
+  t.mock.method(Date, "now", () => fakeNow);
+  // 让 p-cloud/m-cloud 先进入 half_open 状态
+  state.modelCircuit.recordFailure({ provider: "p-cloud", modelId: "m-cloud" }, { failover: true, tripWeight: "immediate", kind: "unavailable" });
+  fakeNow += 180_001;
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-cloud", modelId: "m-cloud" }).state, "half_open");
+
+  const conv222 = await runtime.conversationFor("qq:group:222");
+  const fish = state.getFish();
+  let setModelCalls = 0;
+  const origSetModel = fish.setConversationModel;
+  fish.setConversationModel = (async (...args: Parameters<typeof origSetModel>) => {
+    setModelCalls += 1;
+    return origSetModel(...args);
+  }) as typeof fish.setConversationModel;
+  t.after(() => {
+    fish.setConversationModel = origSetModel;
+  });
+
+  // 模拟轮 1 已进入并将 conv 置为半开探针运行中
+  let releaseRound1!: () => void;
+  const round1Gate = new Promise<void>((resolve) => {
+    releaseRound1 = resolve;
+  });
+  let round1Started!: () => void;
+  const round1StartedPromise = new Promise<void>((resolve) => {
+    round1Started = resolve;
+  });
+
+  state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
+    const key = `${model.provider}/${model.id}`;
+    const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
+    const stream = createAssistantMessageEventStream();
+    void (async () => {
+      if (key === "p-cloud/m-cloud" && !hadToolResult) {
+        round1Started();
+        await round1Gate;
+      }
+      const msg = !hadToolResult
+        ? assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "ok" } }], "toolUse")
+        : assistantMsg(model, [{ type: "text", text: "done" }], "stop");
+      stream.push({ type: "start", partial: msg });
+      stream.push({ type: "done", reason: msg.stopReason, message: msg });
+      stream.end(msg);
+    })();
+    return stream;
+  }) as unknown as typeof state.models.streamSimple;
+
+  const p1 = runtime.submitRound({
+    chatKey: "qq:group:222",
+    conv: conv222,
+    content: "> 消息起始\n[m:40] 群友: 第一条\n> 消息结束",
+    trigger: { messageId: "40", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  await round1StartedPromise;
+  const setCountAfterR1 = setModelCalls;
+
+  // 在轮 1 未结算前并发提交轮 2（wasBusyOnEntry === true）
+  const p2 = runtime.submitRound({
+    chatKey: "qq:group:222",
+    conv: conv222,
+    content: "> 消息起始\n[m:41] 群友: 第二条\n> 消息结束",
+    trigger: { messageId: "41", mentionsBot: true, userId: 1002, kind: "answer" },
+    reply: true,
+  });
+  // 等 p2 跨过 absorbSecrets 进入 conv.submit 排队，再核对未触发 setConversationModel 与探针
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(setModelCalls, setCountAfterR1, "并发轮 2 在 wasBusyOnEntry=true 时必须跳过 setConversationModel");
+  assert.equal(state.effectiveMainForChat("qq:group:222").modelId, "m-cloud");
+
+  releaseRound1();
+  const [s1, s2] = await Promise.all([p1, p2]);
+  assert.equal(s1, "done");
+  assert.equal(s2, "done");
+  assert.equal(setModelCalls, setCountAfterR1, "并发轮 2 结算全程均未重设模型");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-cloud", modelId: "m-cloud" }).state, "closed");
+});
