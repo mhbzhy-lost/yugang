@@ -9,44 +9,51 @@
  *   - 全管线统一 `.rotate()` 自动按 EXIF orientation 转正并剥除方向标记，避免手机原图在容器路径倒置；
  *   - HEIC 转码改异步 `spawnCapture` 消费取消信号，支持单请求取消且不阻塞同线程其他并发请求。
  */
-import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parentPort } from "node:worker_threads";
 import sharp from "sharp";
-import { IMAGE_SPEC as S, readFileHead } from "./image-ops.ts";
+import {
+  directStaticMimeOf,
+  IMAGE_SPEC as S,
+  isInputTooLarge,
+  planStaticImageScale,
+  readFileHead,
+  sniffImageMagic,
+  type StaticImageMimeType,
+} from "./image-ops.ts";
 import { spawnCapture } from "./spawn-capture.ts";
 
 // 群聊图片基本只处理一次，关闭 libvips 缓存避免常驻线程内存无谓膨胀。
 sharp.cache(false);
 
-export type WorkerOp = "shrink" | "look" | "init" | "jpeg";
+export type WorkerOp = "shrink" | "init" | "jpeg";
 
 export type WorkerRequestMessage =
   | { type: "run"; id: number; op: WorkerOp; file: string; tempDir?: string }
   | { type: "cancel"; id: number };
 
 export type WorkerResponseMessage =
-  | { type: "result"; id: number; ok: true; data: Uint8Array; floor?: true }
+  | { type: "result"; id: number; ok: true; data: Uint8Array; mimeType?: StaticImageMimeType }
   | { type: "result"; id: number; ok: false; reason: string };
 
 type OpOut =
-  | { ok: true; buf: Buffer; floor?: true }
+  | { ok: true; buf: Buffer; mimeType?: StaticImageMimeType }
   | { ok: false; reason: string };
 
 function fail(reason: string): OpOut {
   return { ok: false, reason };
 }
 
-function done(buf: Buffer, floor?: true): OpOut {
+function done(buf: Buffer, mimeType?: StaticImageMimeType): OpOut {
   if (buf.length === 0) return fail("empty");
-  return floor ? { ok: true, buf, floor: true } : { ok: true, buf };
+  return mimeType ? { ok: true, buf, mimeType } : { ok: true, buf };
 }
 
-/** 魔数嗅探：扩展名不可信。与 shrink-image.ts 的 sniff 同口径。 */
-function isJpeg(buf: Buffer): boolean {
-  return buf.subarray(0, 3).toString("hex") === "ffd8ff";
+function isPixelLimitError(err: unknown): boolean {
+  return err instanceof Error && /pixel limit/i.test(err.message);
 }
 
 /**
@@ -96,10 +103,10 @@ async function prepareInput(
 
 /**
  * 读像素尺寸（已按 EXIF orientation 5–8 交换宽高）及方向值。
- * GIF/多页图取首页（与 sips 行为一致）。
+ * GIF/多页图取首页（与 sips 行为一致）；受 limitInputPixels 防炸弹保护。
  */
 async function size(file: string): Promise<{ w: number; h: number; orientation: number } | null> {
-  const m = await sharp(file, { pages: 1 }).metadata();
+  const m = await sharp(file, { pages: 1, limitInputPixels: S.maxInputPixels }).metadata();
   const rawW = m.width ?? 0;
   const rawH = m.height ?? 0;
   if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW <= 0 || rawH <= 0) return null;
@@ -108,71 +115,62 @@ async function size(file: string): Promise<{ w: number; h: number; orientation: 
   return { w: swapped ? rawH : rawW, h: swapped ? rawW : rawH, orientation };
 }
 
-/** 按 EXIF 自动转正后再将长边归到 max（fit:inside 保比例；允许放大，与 sips -Z 一致）。 */
-function resizeLong(file: string, max: number) {
-  return sharp(file, { pages: 1 }).rotate().resize({ width: max, height: max, fit: "inside" });
-}
-
-/** inline 附图压图：≤50KB，超了只降分辨率、质量恒 80，按 50px 阶梯下探到 400px。 */
+/** 统一静态图压缩（inline 与 look 共用）：≤1280 无旋转直收格式原字节直通；>1280 按像素预算等比缩至 q88 JPEG。 */
 async function opShrink(file: string, signal?: AbortSignal): Promise<OpOut> {
   if (signal?.aborted) return fail("aborted");
-  let fileSize: number;
   let head: Buffer;
   try {
-    fileSize = statSync(file).size;
     head = readFileHead(file, 32);
   } catch {
     return fail("read");
   }
-  const sz = await size(file);
+  let sz: { w: number; h: number; orientation: number } | null;
+  try {
+    sz = await size(file);
+  } catch (err) {
+    if (isPixelLimitError(err)) return fail("too_large");
+    return fail("probe");
+  }
   if (signal?.aborted) return fail("aborted");
   if (!sz) return fail("probe");
-  const long = Math.max(sz.w, sz.h);
+  if (isInputTooLarge(sz.w, sz.h)) return fail("too_large");
 
-  // JPEG 小图直通：仅在无旋转（orientation <= 1）时直返原字节；带 EXIF 旋转的必须走转正编码
-  if (isJpeg(head) && sz.orientation <= 1 && long <= S.maxLongSide && fileSize <= S.targetBytes) {
-    try {
-      return done(readFileSync(file));
-    } catch {
-      return fail("read");
+  const plan = planStaticImageScale(sz.w, sz.h);
+  if (!plan.resize) {
+    const sniff = sniffImageMagic(head);
+    const directMime = sniff && !sniff.convert ? directStaticMimeOf(sniff.ext) : null;
+    // 直收静态格式（jpeg/png/webp）且无 EXIF 旋转：原字节直通，零重编码损失
+    if (directMime && sz.orientation <= 1) {
+      try {
+        return done(readFileSync(file), directMime);
+      } catch {
+        return fail("read");
+      }
     }
-  }
-
-  // 先将原图按 EXIF 转正并解码缩至一次 ≤1280px 中间 Buffer，避免阶梯下探每档重解原图
-  const { data, info } = await (long > S.maxLongSide
-    ? resizeLong(file, S.maxLongSide)
-    : sharp(file, { pages: 1 }).rotate())
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  if (signal?.aborted) return fail("aborted");
-
-  const first = await sharp(data, { raw: info }).jpeg({ quality: S.quality }).toBuffer();
-  if (first.length <= S.targetBytes) return done(first);
-
-  let last: Buffer = first;
-  const start = Math.floor(Math.min(long, S.maxLongSide) / S.ladderStep) * S.ladderStep - S.ladderStep;
-  for (let z = start; z >= S.ladderFloor; z -= S.ladderStep) {
-    if (signal?.aborted) return fail("aborted");
-    let next: Buffer;
+    // 有 EXIF 旋转或非直收格式（如 HEIC/BMP/TIFF/GIF 首页）：不缩放，转正编码为高质量 JPEG
     try {
-      next = await sharp(data, { raw: info })
-        .resize({ width: z, height: z, fit: "inside" })
+      const buf = await sharp(file, { pages: 1, limitInputPixels: S.maxInputPixels })
+        .rotate()
         .jpeg({ quality: S.quality })
         .toBuffer();
-    } catch {
-      continue;
+      return done(buf, "image/jpeg");
+    } catch (err) {
+      if (isPixelLimitError(err)) return fail("too_large");
+      throw err;
     }
-    last = next;
-    if (next.length <= S.targetBytes) return done(next);
   }
-  return done(last, true);
-}
 
-/** look 转述前压图：EXIF 转正、长边 ≤1280、JPEG q70。 */
-async function opLook(file: string, signal?: AbortSignal): Promise<OpOut> {
-  if (signal?.aborted) return fail("aborted");
-  const buf = await resizeLong(file, S.maxLongSide).jpeg({ quality: S.lookQuality }).toBuffer();
-  return done(buf);
+  try {
+    const buf = await sharp(file, { pages: 1, limitInputPixels: S.maxInputPixels })
+      .rotate()
+      .resize({ width: plan.width, height: plan.height, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: S.quality })
+      .toBuffer();
+    return done(buf, "image/jpeg");
+  } catch (err) {
+    if (isPixelLimitError(err)) return fail("too_large");
+    throw err;
+  }
 }
 
 /** draw 的 ref 初图：EXIF 转正、受限像素预算 + 每边 16 对齐（下限 64）+ PNG。 */
@@ -222,7 +220,6 @@ if (parentPort) {
       temp = prepared.temp;
       switch (msg.op) {
         case "shrink": out = await opShrink(prepared.path, controller.signal); break;
-        case "look": out = await opLook(prepared.path, controller.signal); break;
         case "init": out = await opInit(prepared.path, controller.signal); break;
         case "jpeg": out = await opJpeg(prepared.path, controller.signal); break;
         default: out = fail("op");
@@ -238,8 +235,8 @@ if (parentPort) {
 
     if (out.ok) {
       const data = toTransferableBytes(out.buf);
-      const reply: WorkerResponseMessage = out.floor
-        ? { type: "result", id: msg.id, ok: true, data, floor: true }
+      const reply: WorkerResponseMessage = out.mimeType
+        ? { type: "result", id: msg.id, ok: true, data, mimeType: out.mimeType }
         : { type: "result", id: msg.id, ok: true, data };
       port.postMessage(reply, [data.buffer]);
     } else {

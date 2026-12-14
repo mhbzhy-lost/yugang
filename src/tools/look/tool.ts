@@ -19,15 +19,14 @@
  */
 import { createHash } from "node:crypto";
 import { inflateSync } from "node:zlib";
-import { existsSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep, extname, relative } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
 
 import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
-import { lookShrinkViaWorkerAsync, readBoundedFile, sniffImageMagic, usesSips } from "../../media/image-ops.ts";
-import { spawnCapture } from "../../media/spawn-capture.ts";
+import { readBoundedFile, sniffImageMagic } from "../../media/image-ops.ts";
+import { shrinkForModelAsync } from "../../media/shrink-image.ts";
 import { checkMemeSource } from "../../media/meme-store.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
 import { isQuoteForced, throwIfSayCancelled, type OutboundPayload } from "../say-shared.ts";
@@ -201,21 +200,19 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
 
       // 与 metadata 同一道读取前机械闸：realpath 围栏 + maxMediaBytes + 魔数核对扩展名。
       const read = readLookImage(root, full, ref, maxBytes, deps.prompts.messages, false);
-      let data: string;
-      let outMime = mime;
-      // 大图压缩后再进上下文：进会话的内容一旦定下就不能变（动它会破坏前缀缓存），
-      // 所以在读取时就压——GIF 取首帧、超尺寸缩到 1280px、一律 JPEG，单张控制在几十 KB。
+      // 复用统一静态图压缩管线（inline & look 共用：≤1280 原字节直通，>1280 按像素预算等比缩至 q88 JPEG）。
       // 压缩件只用于观看，不回写原文件。
-      if (read.bytes.length > 150_000) {
-        const shrunk = await shrink(read.real, context.abortSignal);
-        if (shrunk) {
-          data = shrunk.toString("base64");
-          outMime = "image/jpeg";
-        } else {
-          data = read.bytes.toString("base64");
-        }
+      const shrunk = await shrinkForModelAsync({ file: read.real, signal: context.abortSignal });
+      let data: string;
+      let outMime: string;
+      if (shrunk.ok) {
+        data = shrunk.buffer.toString("base64");
+        outMime = shrunk.mimeType;
+      } else if (shrunk.reason === "too_large") {
+        throw new Error(renderTemplate(deps.prompts.messages["look_type"] ?? "{{ref}}", { ref }));
       } else {
         data = read.bytes.toString("base64");
+        outMime = mime;
       }
 
       // 图不进主会话：独立请求让模型把图描述成文字，只返回描述。
@@ -789,26 +786,4 @@ export function formatPngMetadata(bytes: Buffer, ref: string, emptyText: string,
   }
   const full = blocks.join("\n\n");
   return full.length > PNG_METADATA_TOTAL ? `${full.slice(0, PNG_METADATA_TOTAL)}…[truncated]` : full;
-}
-
-/** 转述前压图：GIF 取首帧、长边归 1280px，输出 JPEG；失败返回 null。
- *  macOS 走 sips（异步 spawnCapture），其它平台走 sharp worker 异步版。 */
-async function shrink(file: string, signal?: AbortSignal): Promise<Buffer | null> {
-  if (!usesSips()) return lookShrinkViaWorkerAsync(file, signal);
-  const out = `${tmpdir()}/look-shrink-${Date.now()}-${Math.random().toString(16).slice(2, 6)}.jpg`;
-  try {
-    const res = await spawnCapture("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", "1280", file, "--out", out], { timeoutMs: 20_000, signal });
-    if (res.status !== 0) return null;
-    const buf = readFileSync(out);
-    return buf.length > 0 ? buf : null;
-  } catch {
-    return null;
-  } finally {
-    // 临时件无论成败都清掉：转换失败/部分写入不在 tmpdir 留残文件。
-    try {
-      unlinkSync(out);
-    } catch {
-      /* 没产出就不用清 */
-    }
-  }
 }

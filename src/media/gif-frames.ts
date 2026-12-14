@@ -19,15 +19,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { shrinkForModelAsync, type ShrinkResult } from "./shrink-image.ts";
+import type { ShrinkResult } from "./shrink-image.ts";
 import { spawnCapture } from "./spawn-capture.ts";
 
-/** GIF 帧的目标长边（px）：比静态图 1280 低一档，控制单帧 token。 */
+/** GIF 帧的目标长边（px）：比静态图 1280 低一档，控制单帧 token，只降不放大。 */
 export const GIF_FRAME_LONG_SIDE = 640;
-/** ffmpeg mjpeg 输出质量档位（-q:v，2–31 越大越省体积；6 约等效 JPEG q75–80）。 */
-export const GIF_FRAME_QSCALE = "6";
-/** GIF 单帧字节预算（与静态图 shrink-image 的 50KB 上限对齐）。 */
-export const GIF_FRAME_TARGET_BYTES = 50 * 1024;
+/** ffmpeg mjpeg 输出质量档位（-q:v，2–31 越小质量越高；4 为高质量 JPEG 帧）。 */
+export const GIF_FRAME_QSCALE = "4";
 
 export interface GifFramePlan {
   /** 按时间顺序排列的 JPEG 帧（base64）；抽帧失败时是首帧单张的降级结果。 */
@@ -38,9 +36,9 @@ export interface GifFramePlan {
   total: number;
 }
 
-/** 单帧长边压到 GIF_FRAME_LONG_SIDE；小图不放大。 */
+/** 单帧长边压到 GIF_FRAME_LONG_SIDE；小图严禁放大。 */
 function frameScaleArgs(): string[] {
-  return ["scale=w=" + GIF_FRAME_LONG_SIDE + ":h=" + GIF_FRAME_LONG_SIDE + ":force_original_aspect_ratio=decrease"];
+  return [`scale='min(${GIF_FRAME_LONG_SIDE},iw)':'min(${GIF_FRAME_LONG_SIDE},ih)':force_original_aspect_ratio=decrease`];
 }
 
 /** 拼装 ffmpeg 等距抽帧参数：-q:v 必须位于 -i 之后作为输出选项。 */
@@ -62,20 +60,14 @@ export function buildGifExtractArgs(file: string, indices: readonly number[], ou
   ];
 }
 
+/** 直接读取抽帧结果（已按 640px 不放大与高质量 JPEG 编码，不再做 50KB 二次压图阶梯）。 */
 export async function finalizeGifFrameAsync(
   framePath: string,
-  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
   signal?: AbortSignal,
 ): Promise<Buffer | null> {
   if (signal?.aborted) return null;
   const buf = await readFile(framePath);
-  if (buf.length === 0) return null;
-  if (buf.length <= GIF_FRAME_TARGET_BYTES) return buf;
-  const shrunk = await shrink({ file: framePath, signal });
-  if (shrunk.ok && shrunk.buffer.length > 0 && shrunk.buffer.length < buf.length) {
-    return shrunk.buffer;
-  }
-  return buf;
+  return buf.length > 0 ? buf : null;
 }
 
 async function probeGifAsync(file: string, signal?: AbortSignal): Promise<{ frames: number; seconds: number } | null> {
@@ -106,7 +98,6 @@ async function probeGifAsync(file: string, signal?: AbortSignal): Promise<{ fram
 async function extractFramesAsync(
   file: string,
   indices: readonly number[],
-  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
   signal?: AbortSignal,
 ): Promise<Buffer[]> {
   if (signal?.aborted) return [];
@@ -124,7 +115,7 @@ async function extractFramesAsync(
     const out: Buffer[] = [];
     for (const name of names) {
       if (signal?.aborted) return [];
-      const buf = await finalizeGifFrameAsync(join(dir, name), shrink, signal);
+      const buf = await finalizeGifFrameAsync(join(dir, name), signal);
       if (buf) out.push(buf);
     }
     return out;
@@ -135,7 +126,7 @@ async function extractFramesAsync(
   }
 }
 
-/** 等距抽帧异步版：无事件循环阻塞，支持注入同步/异步 shrink 桩与取消信号。 */
+/** 等距抽帧异步版：无事件循环阻塞，支持取消信号（opts.shrink 保留兼容签名但不再二次压图）。 */
 export async function extractGifFramesAsync(
   file: string,
   maxFrames: number,
@@ -143,17 +134,16 @@ export async function extractGifFramesAsync(
 ): Promise<GifFramePlan | null> {
   const signal = opts?.signal;
   if (signal?.aborted) return null;
-  const shrink = opts?.shrink ?? shrinkForModelAsync;
   const cap = Math.max(2, Math.min(maxFrames, 8));
   const info = await probeGifAsync(file, signal);
   if (signal?.aborted) return null;
   if (!info) {
-    const fallback = await extractFramesAsync(file, [0], shrink, signal);
+    const fallback = await extractFramesAsync(file, [0], signal);
     if (signal?.aborted) return null;
     return fallback.length > 0 ? { frames: [fallback[0].toString("base64")], count: 1, total: 0 } : { frames: [], count: 0, total: 0 };
   }
   if (info.frames <= 1) {
-    const single = await extractFramesAsync(file, [0], shrink, signal);
+    const single = await extractFramesAsync(file, [0], signal);
     if (signal?.aborted) return null;
     if (single.length > 0) return { frames: [single[0].toString("base64")], count: 1, total: info.frames };
     return { frames: [], count: 0, total: info.frames };
@@ -165,10 +155,10 @@ export async function extractGifFramesAsync(
   );
   const unique = [...new Set(indices)];
   if (unique.length === 1) unique.push(info.frames - 1);
-  const frames = await extractFramesAsync(file, unique, shrink, signal);
+  const frames = await extractFramesAsync(file, unique, signal);
   if (signal?.aborted) return null;
   if (frames.length === 0) {
-    const fallback = await extractFramesAsync(file, [0], shrink, signal);
+    const fallback = await extractFramesAsync(file, [0], signal);
     if (signal?.aborted) return null;
     return fallback.length > 0
       ? { frames: [fallback[0].toString("base64")], count: 1, total: info.frames }

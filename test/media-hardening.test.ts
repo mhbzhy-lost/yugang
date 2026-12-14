@@ -18,7 +18,6 @@ import { describeImage } from "../src/media/describe.ts";
 import { isAllowedQqVideoHost } from "../src/media/video-download.ts";
 import {
   getImageWorkerStateForTest,
-  lookShrinkViaWorkerAsync,
   normalizeInitViaWorkerAsync,
   readFileHead,
   setImageWorkerIdleMsForTest,
@@ -478,16 +477,14 @@ test("异步图像底座：shrinkViaWorkerAsync / inlineImageOfAsync 正常出�
   }, 15);
   t.after(() => clearInterval(timer));
 
-  const [shrunk, looked, inited, jpeged, inlined] = await Promise.all([
+  const [shrunk, inited, jpeged, inlined] = await Promise.all([
     shrinkViaWorkerAsync(imgPath),
-    lookShrinkViaWorkerAsync(imgPath),
     normalizeInitViaWorkerAsync(imgPath),
     toJpegViaWorkerAsync(imgPath),
     inlineImageOfAsync(imgPath),
   ]);
 
   assert.equal(shrunk.ok, true);
-  assert.ok(looked && looked.length > 0);
   assert.ok(inited && inited.subarray(0, 8).equals(PNG_HEAD));
   assert.ok(jpeged && jpeged.subarray(0, 3).toString("hex") === "ffd8ff");
   assert.equal(inlined.ok, true);
@@ -549,21 +546,17 @@ test("图像工作线程：EXIF orientation 自动转正覆盖全 op，小图带
     assert.ok(data[botOff + 2]! > 180 && data[botOff]! < 80, `${label}: 底部像素应偏蓝`);
   };
 
-  // 1) shrink：即使 <50KB，带 orientation=6 也不得直通原字节，必须转正
+  // 1) shrink：即使 ≤1280，带 orientation=6 也不得直通原字节，必须转正且不放大
   const shrunk = await shrinkViaWorkerAsync(rotatedPath);
   assert.equal(shrunk.ok, true);
   if (shrunk.ok) {
+    assert.equal(shrunk.mimeType, "image/jpeg");
     const outBuf = Buffer.from(shrunk.b64, "base64");
     assert.equal(outBuf.equals(rotatedBytes), false, "带 EXIF 旋转的小 JPEG 不得原字节直通");
     await assertTopRedBottomBlue(outBuf, "shrink", 100, 200);
   }
 
-  // 2) look：长边归 1280，竖图比例应为 640x1280
-  const looked = await lookShrinkViaWorkerAsync(rotatedPath);
-  assert.ok(looked);
-  await assertTopRedBottomBlue(looked, "look", 640, 1280);
-
-  // 3) init：按转正后 100x200 做 16 像素向下对齐 → 96x192 PNG
+  // 2) init：按转正后 100x200 做 16 像素向下对齐 → 96x192 PNG
   const inited = await normalizeInitViaWorkerAsync(rotatedPath);
   assert.ok(inited && inited.subarray(0, 8).equals(PNG_HEAD));
   await assertTopRedBottomBlue(inited, "init", 96, 192);
@@ -623,8 +616,8 @@ test("图像工作线程：常驻复用同一 worker_threads、空闲超时自�
   assert.equal(getImageWorkerStateForTest().active, false, "空闲超时后工作线程应自动回收");
 
   // 回收后再次请求应懒重建并正常出图
-  const r3 = await lookShrinkViaWorkerAsync(imgPath);
-  assert.ok(r3 && r3.length > 0);
+  const r3 = await shrinkViaWorkerAsync(imgPath);
+  assert.equal(r3.ok, true);
   assert.equal(getImageWorkerStateForTest().starts, startBase + 2, "回收后再次请求应按需重建新工作线程");
 });
 
