@@ -9,10 +9,10 @@ import type { PersonaBook, PromptSet } from "../prompt/index.ts";
 import type { ToolManifest } from "../tools/types.ts";
 import type { EngagementMode } from "../fish-config.ts";
 import { sceneKindOf, sceneTextOf, type ProviderKind } from "./scene-text.ts";
-import { renderToolCatalog } from "../tools/catalog.ts";
+import { MASTER_ONLY_TOOL_NAMES, renderToolCatalog } from "../tools/catalog.ts";
 import { baseChatKeyOf } from "../memory/scope.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
-import { ChatsDoc, MEMORY_SNAPSHOT_SCHEMA, MemorySnapshotDoc, WatchDoc } from "../store.ts";
+import { ChatsDoc, GroupProfileDoc, MEMORY_SNAPSHOT_SCHEMA, MemorySnapshotDoc, WatchDoc } from "../store.ts";
 
 /** 从 ChatsDoc.chats 解析非 worker:* 会话对应的原始 chatKey（剥除人格前后缀）。 */
 async function resolveRegisteredChatKey(
@@ -39,6 +39,8 @@ export function makeFishExtension(
     tools: readonly ToolRegistration[];
     prompts: PromptSet;
     manifests: readonly ToolManifest[];
+    /** 是否配置了主人（与工具面主人闸同口径）；未配置时 ops section 永不注入 */
+    hasMaster?: boolean;
     /** conversationId → 原始 chatKey（人格后缀已去掉）；root 会话没有记忆，返回 undefined */
     memoryKeyOf: (conversationId: string) => string | undefined;
     /** conversationId → 原始 chatKey：私有层 doc key（人格名@chatKey）由它现算 */
@@ -49,7 +51,18 @@ export function makeFishExtension(
     providerKindOf?: (chatKey: string) => ProviderKind;
   },
 ): Extension {
-  const toolCatalog = renderToolCatalog(parts.manifests, parts.prompts.messages);
+  const fullToolCatalog = renderToolCatalog(parts.manifests, parts.prompts.messages);
+  const groupToolCatalog = renderToolCatalog(
+    parts.manifests.filter((m) => !MASTER_ONLY_TOOL_NAMES.has(m.name)),
+    parts.prompts.messages,
+  );
+  const resolveChatKey = async (
+    input: { conversationId: unknown; read?: { snapshot(doc: typeof ChatsDoc, context: unknown): Promise<unknown> } },
+    context: unknown,
+  ): Promise<string | undefined> => {
+    const convId = String(input.conversationId);
+    return parts.chatKeyOf?.(convId) ?? (await resolveRegisteredChatKey(input.read, convId, context));
+  };
   return defineExtension({
     name,
     tools: parts.tools,
@@ -61,8 +74,7 @@ export function makeFishExtension(
       // 场合规则：按会话 chatKey 的 kind 拼 scenes/group.md 或 scenes/private.md，人格自己的口吻补丁接在其后；
       // 群聊的自由活动段按搭话模式裁剪；worker / 未登记会话没有场合，不占位（装配见 scene-text.ts）
       section("scene", async (input, context) => {
-        const convId = String(input.conversationId);
-        const chatKey = parts.chatKeyOf?.(convId) ?? (await resolveRegisteredChatKey(input.read, convId, context));
+        const chatKey = await resolveChatKey(input, context);
         const kind = sceneKindOf(chatKey);
         if (kind === undefined) return undefined;
         const providerKind = parts.providerKindOf?.(chatKey ?? "") ?? "cloud";
@@ -74,12 +86,49 @@ export function makeFishExtension(
         );
       }, { tag: false }),
       // 工具目录：启动期由 trusted manifest 预渲染，只列已启用工具的 name + 顶部摘要；
+      // 群聊目录剔除主人专属工具，私聊 / root 保留全量目录；
       // 「目录 ≠ 已加载」的行为说明在 prompt/runtime.md，这里不内嵌提示词
-      section("tool_catalog", () => toolCatalog, { tag: true }),
-      // 运维书：只给主人用的管理工具怎么用（模型切换 + 重启）
-      section("ops", () => parts.prompts.ops, { tag: true }),
+      section("tool_catalog", async (input, context) => {
+        const chatKey = await resolveChatKey(input, context);
+        if (chatKey && !chatKey.startsWith("worker:") && !isPrivateChatKey(chatKey)) {
+          return groupToolCatalog;
+        }
+        return fullToolCatalog;
+      }, { tag: true }),
+      // 运维书：只给主人用的管理工具怎么用（模型切换 + 重启），仅配置了主人且为私聊会话时注入
+      section("ops", async (input, context) => {
+        if (!parts.hasMaster) return undefined;
+        const chatKey = await resolveChatKey(input, context);
+        if (!chatKey || !isPrivateChatKey(chatKey)) return undefined;
+        return parts.prompts.ops;
+      }, { tag: true }),
       // 手工维护的人物档：比对话记忆更牢，和 handoff 互补
       section("people", () => parts.prompts.people, { tag: true }),
+      // 群档案：会话级文档（建群会话时写入），仅非 worker:* 且非私聊的群会话注入
+      section("group_profile", async (input, context) => {
+        const chatKey = await resolveChatKey(input, context);
+        if (!chatKey || chatKey.startsWith("worker:") || isPrivateChatKey(chatKey)) return undefined;
+        const snap = await input.read.snapshot(GroupProfileDoc, input.conversationId, context);
+        return snap?.text || undefined;
+      }, { tag: true }),
+      // 长期记忆头部稳定块（群友人物画像）：只读会话级快照 MemorySnapshotDoc，整页冻结、仅在
+      // 建会话与 compact 换页后刷新（保护头部前缀缓存）；快照为空或非当前 schema 时不占位。
+      // 排在动态 watched section 之前，避免增删关注名单打穿 memory 前缀缓存。
+      // 轮内动态召回（说法/卡片）由宿主经 fish.recallMemoryHint 拼在当轮 user content 尾部的
+      // [记忆参考] 段，不在这里渲染。worker:* 与私聊（qq:private:*）会话严格不注入。改动这里或
+      // renderMemoryTranscript 的白名单前必读 src/memory/model.ts 的安全边界注释：记忆抽取只读
+      // 结构化原始 entry，必须继续排除 pi.system、宿主任务文案和工具结果；[记忆参考] 尾段在
+      // 记忆抽取、剖面摘要（stripHostRecallTail）与换页尾巴三重排除，否则「记忆 → 抽取/摘要
+      // → 记忆」的自我污染闭环会复活。
+      section("memory", async (input, context) => {
+        // 映射尚未预热（installHarness 早于预热触发过期任务）时回退查 ChatsDoc：只有登记在册、
+        // 非 worker:* 且非私聊（qq:private:*）的群会话才放行；私聊与 worker:* 即使旧库残留快照也严格忽略
+        const chatKey = await resolveChatKey(input, context);
+        if (!chatKey || chatKey.startsWith("worker:") || isPrivateChatKey(chatKey)) return undefined;
+        const snap = await input.read.snapshot(MemorySnapshotDoc, input.conversationId, context);
+        if (!snap || snap.schema !== MEMORY_SNAPSHOT_SCHEMA) return undefined;
+        return snap.text || undefined;
+      }, { tag: true }),
       // 特别关注名单：会话级文档，每次请求重新渲染（换页不动它），空名单不占位
       section("watched", async (input, context) => {
         const snapshot = await input.read.snapshot(WatchDoc, input.conversationId, context);
@@ -88,25 +137,6 @@ export function makeFishExtension(
         const header = parts.prompts.messages["watch_section_header"] ?? "";
         const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
         return [header, ...lines].filter((line) => line.length > 0).join("\n");
-      }, { tag: true }),
-      // 长期记忆头部稳定块（群友人物画像）：只读会话级快照 MemorySnapshotDoc，整页冻结、仅在
-      // 建会话与 compact 换页后刷新（保护头部前缀缓存）；快照为空或非当前 schema 时不占位。
-      // 轮内动态召回（说法/卡片）由宿主经 fish.recallMemoryHint 拼在当轮 user content 尾部的
-      // [记忆参考] 段，不在这里渲染。worker:* 与私聊（qq:private:*）会话严格不注入。改动这里或
-      // renderMemoryTranscript 的白名单前必读 src/memory/model.ts 的安全边界注释：记忆抽取只读
-      // 结构化原始 entry，必须继续排除 pi.system、宿主任务文案和工具结果；[记忆参考] 尾段在
-      // 记忆抽取、剖面摘要（stripHostRecallTail）与换页尾巴三重排除，否则「记忆 → 抽取/摘要
-      // → 记忆」的自我污染闭环会复活。
-      section("memory", async (input, context) => {
-        const convId = String(input.conversationId);
-        // 映射尚未预热（installHarness 早于预热触发过期任务）时回退查 ChatsDoc：只有登记在册、
-        // 非 worker:* 且非私聊（qq:private:*）的群会话才放行；私聊与 worker:* 即使旧库残留快照也严格忽略
-        const chatKey = parts.chatKeyOf?.(convId) ?? (await resolveRegisteredChatKey(input.read, convId, context));
-        if (!chatKey || chatKey.startsWith("worker:") || isPrivateChatKey(chatKey)) return undefined;
-        if (!parts.memoryKeyOf(convId) && !chatKey) return undefined;
-        const snap = await input.read.snapshot(MemorySnapshotDoc, input.conversationId, context);
-        if (!snap || snap.schema !== MEMORY_SNAPSHOT_SCHEMA) return undefined;
-        return snap.text || undefined;
       }, { tag: true }),
     ],
   });

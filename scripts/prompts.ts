@@ -153,5 +153,5 @@ for (const [name, body, overlays] of books) {
 
 console.log("\n== pi-durable 注入的 prompt\n");
 console.log("  compaction: 已禁用（默认会注入一段库自带的总结提示词）");
-console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / tool_catalog / ops / people / watched）");
+console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / tool_catalog / ops / people / group_profile / memory / watched）");
 

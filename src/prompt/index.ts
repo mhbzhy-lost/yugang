@@ -310,6 +310,7 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "runtime.md",
     "persona.md",
     "scenes/group.md",
+    "scenes/group-nscw.md",
     "scenes/private.md",
     "ops.md",
     "handoff.md",

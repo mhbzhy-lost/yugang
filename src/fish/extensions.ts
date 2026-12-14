@@ -5,6 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { createRegistry, defineExtension, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { ToolManifest } from "../tools/types.ts";
+import { hasAnyMasterConfigured } from "../tools/fs-shared.ts";
 import type { FishBase } from "./base.ts";
 import { makeFishExtension } from "./extension.ts";
 import { providerKindOfModel, type ProviderKind } from "./scene-text.ts";
@@ -40,11 +41,13 @@ export function installExtensions(
     const resolved = options.modelForChat?.(chatKey);
     return providerKindOfModel(resolved?.model?.provider ?? options.model?.provider);
   };
+  const hasMaster = hasAnyMasterConfigured({ master: options.master, masters: options.masters });
 
   const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes }, {
     tools,
     prompts,
     manifests: surface.manifests as readonly ToolManifest[],
+    hasMaster,
     memoryKeyOf: memoryKeyOfConversation,
     chatKeyOf: chatKeyOfConversation,
     engagementOf,
@@ -57,6 +60,7 @@ export function installExtensions(
       tools: tools as readonly ToolRegistration[],
       prompts,
       manifests: surface.manifests as readonly ToolManifest[],
+      hasMaster,
       memoryKeyOf: memoryKeyOfConversation,
       chatKeyOf: chatKeyOfConversation,
       engagementOf,

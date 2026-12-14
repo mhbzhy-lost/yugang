@@ -45,29 +45,19 @@ import {
   type WatchedPerson,
 } from "../store.ts";
 import { DISABLED_TOOL_PACKAGES } from "../tools/loader.ts";
+import { MASTER_ONLY_TOOL_NAMES } from "../tools/catalog.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
 import type { ProviderKind } from "./scene-text.ts";
 import { fileURLToPath } from "node:url";
+
+export { MASTER_ONLY_TOOL_NAMES };
 
 const INSPECT_CLOUD_PROVIDER = "inspect-cloud";
 const INSPECT_LOCAL_PROVIDER = "inspect-local";
 const DEFAULT_MASTER_QQ = "2928390812";
 const DEFAULT_GROUP_CHAT_KEY = "qq:group:10001";
 const DEFAULT_PRIVATE_CHAT_KEY = `qq:private:${DEFAULT_MASTER_QQ}`;
-
-/** 主人专属工具集合（与 AGENTS.md §2 / §3 保持一致）。 */
-export const MASTER_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "read",
-  "grep",
-  "write",
-  "tree",
-  "config",
-  "restart",
-  "watch",
-  "meme_add",
-  "meme_import",
-]);
 
 export type InspectChatKind = "group" | "private" | "root";
 export type InspectStage = "fresh" | "compacted";
@@ -193,6 +183,7 @@ export interface DbInspectFixtures {
   persona: string;
   conversationId?: number;
   chats?: ChatsState;
+  groupProfileText?: string;
   memoryPublic?: MemoryState;
   memoryPrivate?: MemoryState;
   watched: WatchedPerson[];
@@ -425,7 +416,19 @@ function resolveEntryKinds(
   });
 }
 
-function buildDiagnostics(params: {
+/** 从 tool_catalog section 文本中提取实际暴露给模型的主人专属工具名。 */
+export function extractExposedMasterTools(toolCatalogText: string): string[] {
+  if (!toolCatalogText) return [];
+  const exposed: string[] = [];
+  for (const name of MASTER_ONLY_TOOL_NAMES) {
+    if (toolCatalogText.includes(`- ${name}：`) || toolCatalogText.includes(`- ${name}:`)) {
+      exposed.push(name);
+    }
+  }
+  return exposed;
+}
+
+export function buildDiagnostics(params: {
   kind: InspectChatKind;
   rawMessages: readonly RawMessageSummary[];
   leadingContentChars: number;
@@ -799,7 +802,8 @@ export async function inspectInitialSessionPrompt(
         };
       });
 
-    const masterOnlyTools = fish.toolNames.filter((name) => MASTER_ONLY_TOOL_NAMES.has(name));
+    const toolCatalogText = sections.find((s) => s.key === "tool_catalog")?.text ?? "";
+    const masterOnlyTools = extractExposedMasterTools(toolCatalogText);
 
     const diagnostics = buildDiagnostics({
       kind,
@@ -834,7 +838,7 @@ export async function inspectInitialSessionPrompt(
         },
         sections,
         ratios: {
-          groupProfile: ratioOf(leadingChars),
+          groupProfile: ratioOf(leadingChars + sectionChars("group_profile")),
           runtime: ratioOf(sectionChars("runtime")),
           persona: ratioOf(sectionChars("persona")),
           scene: ratioOf(sectionChars("scene")),
@@ -926,24 +930,33 @@ export function readDbInspectFixtures(
     const memoryPrivate = privRows.find((r) => r.key === privKey)?.value as MemoryState | undefined;
 
     let watched: WatchedPerson[] = [];
+    let groupProfileText: string | undefined;
     if (typeof conversationId === "number") {
-      const watchRow = db
-        .prepare(
-          `SELECT r.content AS content
-           FROM documents d
-           JOIN document_revisions r
-             ON r.document_id = d.id AND r.kind = 'base'
-             AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
-                          WHERE r2.document_id = d.id AND r2.kind = 'base')
-           WHERE d.kind = ? AND d.scope_kind = 'conversation' AND d.owner_id = ?
-             AND d.family = 0 AND d.retired_at IS NULL
-           ORDER BY d.id DESC
-           LIMIT 1`,
-        )
-        .get(JSON.stringify("fish.watch"), conversationId) as { content: string } | undefined;
+      const convDocStmt = db.prepare(
+        `SELECT r.content AS content
+         FROM documents d
+         JOIN document_revisions r
+           ON r.document_id = d.id AND r.kind = 'base'
+           AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
+                        WHERE r2.document_id = d.id AND r2.kind = 'base')
+         WHERE d.kind = ? AND d.scope_kind = 'conversation' AND d.owner_id = ?
+           AND d.family = 0 AND d.retired_at IS NULL
+         ORDER BY d.id DESC
+         LIMIT 1`,
+      );
+      const watchRow = convDocStmt.get(JSON.stringify("fish.watch"), conversationId) as
+        | { content: string }
+        | undefined;
       if (watchRow) {
         const parsed = JSON.parse(watchRow.content) as { people?: WatchedPerson[] };
         watched = parsed.people ?? [];
+      }
+      const profileRow = convDocStmt.get(JSON.stringify("fish.group.profile"), conversationId) as
+        | { content: string }
+        | undefined;
+      if (profileRow) {
+        const parsed = JSON.parse(profileRow.content) as { text?: string };
+        if (parsed.text) groupProfileText = parsed.text;
       }
     } else {
       warnings.push(`fish.chats 中未找到映射键 ${mappingKey}（将以空 watch 列表继续）`);
@@ -956,6 +969,7 @@ export function readDbInspectFixtures(
       persona,
       ...(typeof conversationId === "number" ? { conversationId } : {}),
       ...(chats ? { chats } : {}),
+      ...(groupProfileText ? { groupProfileText } : {}),
       ...(memoryPublic ? { memoryPublic } : {}),
       ...(memoryPrivate ? { memoryPrivate } : {}),
       watched,

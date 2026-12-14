@@ -15,7 +15,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
-import { OutboxDoc } from "../src/store.ts";
+import { GroupProfileDoc, OutboxDoc } from "../src/store.ts";
 import { withContext } from "../src/qq/debounce.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";
 
@@ -55,7 +55,7 @@ function boot(overrides: BootOverrides = {}) {
   return { faux, mediaRoot, reacts, reactCalls, fish };
 }
 
-test("群档案写进 transcript，身份只锚定群号与成员 QQ 号", async () => {
+test("群档案写进 GroupProfileDoc 与 group_profile section，不再抢占首条 system", async () => {
   const { fish } = boot();
   const open = await fish;
   try {
@@ -69,9 +69,12 @@ test("群档案写进 transcript，身份只锚定群号与成员 QQ 号", async
       ],
     });
     const view = await conv.context(ctx);
-    const entry = view.entries.find((e) => e.kind === "fish.group-profile");
-    assert.ok(entry, "没有写群档案");
-    const text = JSON.stringify(entry.model ?? "");
+    const legacyEntry = view.entries.find((e) => e.kind === "fish.group-profile");
+    assert.equal(legacyEntry, undefined, "不应再向 transcript 写 fish.group-profile entry");
+
+    const doc = await open.harness.snapshot(GroupProfileDoc, conv.id, ctx);
+    const text = doc?.text ?? "";
+    assert.ok(text.length > 0, "GroupProfileDoc 应写入群档案");
     // 身份只用群号与人数锚定，不写群名/群主昵称等外部文本
     assert.match(text, /群号 42/);
     assert.match(text, /3 人/);
