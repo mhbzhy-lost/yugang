@@ -37,7 +37,8 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 | `scripts/fish.sh log [N]` | 鱼日志尾部 N 行（`docker compose logs --tail N fish`） |
 | `scripts/fish.sh memes` | 表情包库状态 |
 | `scripts/fish.sh browser [参数]` | 隔离浏览器审计查询（`--days` / `--chat` / `--persona` / `--run` / `--limit`，容器内执行） |
-| `scripts/fish.sh deploy` | **标准部署**：`git fetch` + `reset --hard` + `docker compose restart fish` |
+| `scripts/fish.sh deploy [--no-compact]` | **标准部署**：`git fetch` → 停鱼 `docker compose stop fish` → `reset --hard` → 离线全量压缩换页（`scripts/compact-all.ts`，失败停在安全停机态）→ `docker compose up -d --force-recreate fish`；紧急跳过压缩传 `--no-compact` |
+| `scripts/fish.sh compact [参数]` | 在一次性容器内跑离线全量压缩（`scripts/compact-all.ts`，仅在停鱼后或加 `--dry-run` 使用） |
 | `scripts/fish.sh <任意命令>` | 原样透传到 macmini 仓库根执行，如 `fish.sh npm test` |
 | `scripts/fish-logs.sh [-m 分钟] [-g 群号] [-n 行数]` | 只读一次拉齐最近消息 / durable 事件 / 在途任务 / 鱼日志 / 协议端日志 |
 | `scripts/draw-stack.sh start\|status\|stop` | **画图共存栈启停**（`ubuntu-5090d`）：`start` 严格按「清场显存 → 启动并 1 步全分辨率预热 ComfyUI（`--highvram`，16 GiB 私有显存底线，预热 ~14–15 GB）→ 再加载 Magnitude（Export Q4_K_M / 64K）」顺序执行，防止 Magnitude 先抢满 30 GB 导致 ComfyUI OOM |
@@ -52,8 +53,8 @@ cd ~/yugang
 /usr/local/bin/docker compose logs -f fish                                         # 鱼日志
 /usr/local/bin/docker compose exec -T fish node scripts/doctor.ts </dev/null       # 容器内体检
 /usr/local/bin/docker compose exec -T fish node scripts/quota.ts </dev/null        # 额度（可加 provider / --json）
-git pull && /usr/local/bin/docker compose restart fish                             # 仅改文件内容
-git pull && /usr/local/bin/docker compose up -d --force-recreate fish               # 增删 / 改名源文件
+# 标准部署（每次部署前必须停鱼离线压缩换页，杜绝压缩期 QQ 入站或双进程写库）：
+git fetch origin main && /usr/local/bin/docker compose stop fish && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts </dev/null && /usr/local/bin/docker compose up -d --force-recreate fish
 bash scripts/qq-restart.sh                     # 仅重启 native QQ 并等 3001 就绪（鱼自动重连）
 bash scripts/qq-restart.sh --scheduled         # launchd 每日 05:00 调用：距上次成功 <44h 自动跳过
 bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-restart（--uninstall-launchd 卸载）

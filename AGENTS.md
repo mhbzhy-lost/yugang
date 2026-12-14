@@ -74,8 +74,8 @@ npm run quota             # 查 DeepSeek / ZAI 公开余额与额度
 npm run creds show        # 检查 config/auth.json 状态（只报长度）
 npm run doctor            # 环境与依赖体检
 # 容器部署（macmini ~/yugang）：
-#   git pull && docker compose restart fish                 # 仅改文件内容
-#   git pull && docker compose up -d --force-recreate fish  # 增删或改名源文件
+#   标准入口：.agents/skills/ops/scripts/fish.sh deploy（每次部署前必须停鱼离线压缩换页，杜绝压缩期 QQ 入站或双进程写库；紧急跳过压缩传 --no-compact）
+#   等价手工序列：git fetch origin main && docker compose stop fish && git reset --hard FETCH_HEAD && docker compose run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts </dev/null && docker compose up -d --force-recreate fish
 #   docker compose build sandbox && docker compose up -d    # 首次启用或更新受限沙盒 sidecar 镜像（改 docker/Dockerfile.sandbox 依赖，如 pillow / matplotlib）
 #   git pull && docker compose restart sandbox              # 仅改 src/sandbox/* 代码（只读挂载进容器，重启即生效）
 #   git pull && docker compose up -d --force-recreate sandbox  # 改 compose.yaml 的 sandbox tmpfs 配额或 config/sandbox/config.json 的 limits（需先同步本机 config.json）

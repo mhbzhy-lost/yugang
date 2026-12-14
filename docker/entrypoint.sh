@@ -69,6 +69,13 @@ if [ -n "${LOCAL_DRAW_LLM_URL:-}" ]; then
   log "Local Draw LLM 转发 127.0.0.1:$llm_port → host.docker.internal:$llm_port"
 fi
 
+# 显式传入一次性命令（如部署前离线 scripts/compact-all.ts）：复用依赖对齐与本地隧道转发，
+# 但跳过协议端等待与主鱼启动，保持纯离线执行。
+if [ "$#" -gt 0 ]; then
+  log "离线执行自定义命令：$*"
+  exec "$@"
+fi
+
 # ── 3. 等协议端 ────────────────────────────────────────────────────
 ws_url="${ONEBOT_WS_URL:-ws://napcat:3001}"
 log "等协议端就绪：$ws_url"

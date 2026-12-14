@@ -45,7 +45,32 @@ case "$CMD" in
   quota)             remote "$IN_FISH node scripts/quota.ts $* </dev/null 2>&1" ;;
   log)               N="${1:-40}"; remote "$DC logs --tail $N fish 2>&1" ;;
   ps)                remote "$DC ps 2>&1" ;;
-  deploy)            remote "cd ~/yugang && git fetch origin main && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose restart fish 2>&1" ;;
+  deploy)
+    NO_COMPACT=0
+    for arg in "$@"; do
+      if [ "$arg" = "--no-compact" ]; then
+        NO_COMPACT=1
+      fi
+    done
+    if [ "$NO_COMPACT" = "1" ]; then
+      remote "cd ~/yugang && git fetch origin main && /usr/local/bin/docker compose stop fish && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose up -d --force-recreate fish 2>&1"
+    else
+      remote "cd ~/yugang && git fetch origin main && /usr/local/bin/docker compose stop fish && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts </dev/null && /usr/local/bin/docker compose up -d --force-recreate fish 2>&1"
+    fi
+    ;;
+  compact)
+    ALLOW_LIVE=0
+    for arg in "$@"; do
+      if [ "$arg" = "--dry-run" ] || [ "$arg" = "--force" ]; then
+        ALLOW_LIVE=1
+      fi
+    done
+    if [ "$ALLOW_LIVE" = "1" ]; then
+      remote "$DC run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts $* </dev/null 2>&1"
+    else
+      remote "cd ~/yugang && if /usr/local/bin/docker compose ps --status running --services fish | grep -qx fish; then echo '检测到 yugang-fish 容器正在运行：离线压缩必须先停鱼（docker compose stop fish），或加 --dry-run 只读预演' >&2; exit 1; fi && /usr/local/bin/docker compose run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts $* </dev/null 2>&1"
+    fi
+    ;;
   memes)             remote "$IN_FISH node scripts/memes.ts status </dev/null 2>&1" ;;
   browser)           remote "$IN_FISH node scripts/ops.ts browser $* </dev/null 2>&1" ;;
   help|--help|-h)
@@ -59,7 +84,8 @@ case "$CMD" in
   quota [provider] [--json]   查 DeepSeek / ZAI 剩余额度与余额（容器内执行）
   log [N]   鱼日志尾部（默认 40 行）
   ps        容器栈状态（docker compose ps）
-  deploy    git pull + 平滑重启鱼（标准部署入口）
+  deploy [--no-compact]  标准部署：fetch → 停鱼 → reset → 离线全量压缩换页 → 重建拉起鱼（--no-compact 紧急跳过压缩）
+  compact [参数]         在一次性容器内运行离线全量压缩（scripts/compact-all.ts；仅在停鱼后或加 --dry-run 使用）
   memes     表情包库状态
   browser [参数]   隔离浏览器审计查询（--days/--chat/--persona/--run/--limit）
   其它任意命令原样透传，如：fish.sh docker compose ps
