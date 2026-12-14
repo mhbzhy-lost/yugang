@@ -101,6 +101,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.browserEnabled ? { browserEnabled: options.browserEnabled } : {}),
     ...(options.browserMaxSteps ? { browserMaxSteps: options.browserMaxSteps } : {}),
     ...(options.browserMaxPerRound ? { browserMaxPerRound: options.browserMaxPerRound } : {}),
+    ...(options.browserScreenshotSendAllowed ? { browserScreenshotSendAllowed: options.browserScreenshotSendAllowed } : {}),
     ...(options.sessionScopeOf ? { sessionScopeOf: options.sessionScopeOf } : {}),
     // 宿主侧 limits 与 react 是 FishOptions 硬性要求，这里只是统一交给 factory
     react: options.react,

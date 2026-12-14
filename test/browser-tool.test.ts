@@ -673,3 +673,68 @@ test("browser 工具 abortSignal 中止且 steps.length > 0 时：不写 seen-li
     new RegExp(prompts.messages["browser_limit_reached"]!),
   );
 });
+
+test("browser 工具截屏提示：放开直发时输出 browser/<runId>/step-01.png 与 say_media 指引，未放开保持仅存档", async () => {
+  const { prompts, manifest } = loadBrowserManifestAndPrompts();
+  const { client: sandboxClient } = makeMemorySandboxClient();
+
+  const makeRunner = (allow: boolean) => {
+    const { models, modelRef } = makeFakeBrowserModels([
+      assistantToolCalls([{ id: "sc1", name: "screenshot", arguments: { fullPage: false } }]),
+      assistantText("截图完成"),
+    ]);
+    const browserClient: BrowserClient = {
+      async action(req: BrowserActionRequest): Promise<BrowserActionResult> {
+        return {
+          ok: true,
+          action: req.action,
+          finalUrl: "https://example.com/",
+          title: "Example",
+          status: 200,
+          screenshotRelPath: `${req.runId}/step-01.png`,
+        };
+      },
+      async abort() {
+        return { ok: true };
+      },
+      async close() {
+        return { ok: true };
+      },
+    };
+    return createBrowserTool(manifest, {
+      prompts,
+      mediaRoot: mkdtempSync(join(tmpdir(), "yg-bm-sc-")),
+      models,
+      browserModel: modelRef,
+      browserEnabled: () => true,
+      browserScreenshotSendAllowed: (chatKey) => allow && chatKey === "qq:group:659976571",
+      browserClient,
+      sandboxClient,
+      sessionScopeOf: () => ({ chatKey: "qq:group:659976571", persona: "默认" }),
+      triggerOf: () => ({ mentionsBot: true, userId: 42 }),
+      react: () => {},
+    });
+  };
+
+  const apiAllow = {
+    conversationId: "conv-sc-allow",
+    callId: "c-sc-1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r-sc-1" }] } } : undefined),
+    details: async () => {},
+  } as never;
+  const resAllow = await makeRunner(true).execute({ task: "截一张图" } as never, apiAllow, ctx);
+  const textAllow = resAllow.output.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+  assert.match(textAllow, /say_media/);
+  assert.match(textAllow, /browser\/[0-9a-f-]+\/step-01\.png/);
+
+  const apiDeny = {
+    conversationId: "conv-sc-deny",
+    callId: "c-sc-2",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r-sc-2" }] } } : undefined),
+    details: async () => {},
+  } as never;
+  const resDeny = await makeRunner(false).execute({ task: "截一张图" } as never, apiDeny, ctx);
+  const textDeny = resDeny.output.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+  assert.match(textDeny, /仅存档/);
+  assert.doesNotMatch(textDeny, /可直接传给 say_media/);
+});

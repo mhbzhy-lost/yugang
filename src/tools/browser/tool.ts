@@ -127,7 +127,10 @@ function acquireBrowserRoundSlot(
   };
 }
 
-function formatBrowserToolOutput(result: Awaited<ReturnType<typeof runBrowserSubagent>>): string {
+function formatBrowserToolOutput(
+  result: Awaited<ReturnType<typeof runBrowserSubagent>>,
+  allowScreenshotSend: boolean,
+): string {
   const lines: string[] = [
     `[浏览器子代理结果] runId=${result.runId} steps=${result.steps.length}${result.aborted ? " (已中止/未完全结束)" : ""}`,
   ];
@@ -146,11 +149,18 @@ function formatBrowserToolOutput(result: Awaited<ReturnType<typeof runBrowserSub
   }
   if (result.indexFile || result.sandboxFiles.length > 0) {
     lines.push(
-      "提示：如需核对完整网页正文、表格或长列表，请用 tool_search 加载 sandbox_grep / sandbox_read / sandbox_exec（可用 python3 解析 index.json 与分片文本）读取上述沙盒文件；截屏不会自动发送到群里。",
+      allowScreenshotSend
+        ? "提示：如需核对完整网页正文、表格或长列表，请用 tool_search 加载 sandbox_grep / sandbox_read / sandbox_exec（可用 python3 解析 index.json 与分片文本）读取上述沙盒文件；截屏不会自动发出，如需发到群里请用下方 browser/... 路径调 say_media。"
+        : "提示：如需核对完整网页正文、表格或长列表，请用 tool_search 加载 sandbox_grep / sandbox_read / sandbox_exec（可用 python3 解析 index.json 与分片文本）读取上述沙盒文件；截屏不会自动发送到群里。",
     );
   }
   if (result.screenshots.length > 0) {
-    lines.push(`侧车截屏（仅存档，不自动发送）：${result.screenshots.join(", ")}`);
+    if (allowScreenshotSend) {
+      const mediaRefs = result.screenshots.map((s) => (s.startsWith("browser/") ? s : `browser/${s}`));
+      lines.push(`侧车截屏（可直接传给 say_media 发送）：${mediaRefs.join(", ")}`);
+    } else {
+      lines.push(`侧车截屏（仅存档，不自动发送）：${result.screenshots.join(", ")}`);
+    }
   }
   if (result.warnings.length > 0) {
     lines.push(`告警：${result.warnings.join("；")}`);
@@ -304,10 +314,12 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
           recordSeenLinks(round, result.verifiedFinalUrls);
         }
 
+        const allowScreenshotSend = deps.browserScreenshotSendAllowed?.(chatKey) === true;
+
         if (result.aborted && result.steps.length === 0) {
           slot.settle(false);
           return {
-            output: [{ type: "text", text: formatBrowserToolOutput(result) }],
+            output: [{ type: "text", text: formatBrowserToolOutput(result, allowScreenshotSend) }],
             isError: true,
             details: finalDetails as never,
             ...(result.usage ? { usage: result.usage } : {}),
@@ -316,7 +328,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
 
         slot.settle(true);
         return {
-          output: [{ type: "text", text: formatBrowserToolOutput(result) }],
+          output: [{ type: "text", text: formatBrowserToolOutput(result, allowScreenshotSend) }],
           details: finalDetails as never,
           ...(result.usage ? { usage: result.usage } : {}),
         };

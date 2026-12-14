@@ -43,6 +43,7 @@ fish.config.json 受控字段白名单（生效时机逐字段标注）：
 | browserEnabled | 布尔 | 热加载 | 隔离浏览器子代理总开关：缺省 false；true 时允许 browser 工具调度 Playwright 侧车，改完下一轮生效 |
 | browserMaxSteps | 数值 | 热加载 | 1–30 的整数（缺省 12），隔离浏览器子代理单次调用最大动作步数 |
 | browserMaxPerRound | 数值 | 热加载 | 1–5 的整数（缺省 2），单轮内允许调用 browser 工具的最大次数 |
+| browserScreenshotSend | 布尔 / 对象 | 热加载 | 隔离浏览器 `browser/` 截屏直发出口开关：缺省 `{ "default": false }`（禁止直发，保护未脱敏登录页）；支持布尔简写或 `{ "default": false, "byGroup": { "群号": true } }` 按群覆盖（私聊不命中 `byGroup`），改完下一轮生效 |
 | voices | 对象 | 热加载 | 人格 → 语音配置（含点号人格名需整块设置），支持两种 engine：默认 `gpt-sovits`（单实例热切：`url`/`gptModel`/`sovitsModel`/`referWav`/`referText` 必填，`referLanguage` 默认 zh）或 `qwen-tts`（云端 SpeechSynthesizer：`engine: "qwen-tts"`、`url`/`model`/`voice` 必填，`provider` 默认 `qwen-token-plan-cn` 从 `config/auth.json` 读 key、`language` 默认 zh、`instruction` 可选）；两者均支持可选 `speed`（0.5–2）。严禁把 apiKey 写入 fish.config.json，缺字段会 fail closed |
 | weeklyGroupId | 字符串 | 热加载 | 周报群号（纯数字），空串 = 不发；下次周报触发时按新值执行 |
 | thinking | 布尔 | 需重启 | 思考开关：false = 关思考，true = 该模型最低可用档。各 provider 的字段差异由 config/models.json 的 thinkingLevelMap 映射；关不掉时启动日志会告警 |

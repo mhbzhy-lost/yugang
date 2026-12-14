@@ -292,6 +292,40 @@ test("isQuoteForced 与出口工具：reply 触发强制引用不依赖全局 la
     new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
   );
 
+  // 按群热控放开 browser/ 截屏出口：命中允许群放行，未命中群仍拒，且 browser/../meme-inbox/ 仍被 meme-inbox 围栏拦截
+  mkdirSync(join(mediaRoot, "meme-inbox"), { recursive: true });
+  writeFileSync(join(mediaRoot, "meme-inbox", "x.png"), PNG);
+  const sayMediaWithGate = createSayMediaTool(manifests.get("say_media")!, {
+    prompts,
+    mediaRoot,
+    limits: { ...DEFAULT_LIMITS, mediaRoot },
+    sessionScopeOf: (convId) => ({ chatKey: convId === "conv-allow" ? "qq:group:659976571" : "qq:group:174408629", persona: "默认" }),
+    browserScreenshotSendAllowed: (chatKey) => chatKey === "qq:group:659976571",
+    triggerOf: () => ({ messageId: 9004, mentionsBot: false, reply: false, kind: "answer" }),
+  })!;
+  await sayMediaWithGate.execute(
+    { media: "browser/run-1/step-01.png" } as never,
+    { ...api, conversationId: "conv-allow", callId: "call-2d" } as never,
+    {} as never,
+  );
+  assert.equal(outbox.at(-1)?.media, "browser/run-1/step-01.png");
+  await assert.rejects(
+    () => sayMediaWithGate.execute(
+      { media: "browser/../meme-inbox/x.png" } as never,
+      { ...api, conversationId: "conv-allow", callId: "call-2e" } as never,
+      {} as never,
+    ),
+    new RegExp(prompts.messages["say_media_inbox"] ?? "say_media_inbox"),
+  );
+  await assert.rejects(
+    () => sayMediaWithGate.execute(
+      { media: "browser/run-1/step-01.png" } as never,
+      { ...api, conversationId: "conv-deny", callId: "call-2f" } as never,
+      {} as never,
+    ),
+    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
+  );
+
   // 语音出口同样必须走 isQuoteForced：回复触发（reply 且未 @）强制引用，不依赖 mentionsBot
   const voiceRoot = mkdtempSync(join(tmpdir(), "yg-rt-say-voice-"));
   mkdirSync(join(voiceRoot, "voice"), { recursive: true });
