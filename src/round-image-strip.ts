@@ -13,11 +13,19 @@ import type { ContextEdit, Conversation, EntryId, SettledSubmissionRecord } from
 
 export const IMAGE_STRIP_ENTRY_KIND = "fish.image_strip";
 
+export interface StripImagesOptions {
+  /** 可选：剥离 image block 时同步改写同条消息的 text block（如多模态降级纯文本兜底时将 [图片提示] 切换为 look 提示）。 */
+  replaceText?: (text: string) => string;
+}
+
 /**
  * 从一组 Message 中剥离所有 `type === "image"` 的内容块。
  * 始终新建 Message 对象（绝不原地修改 pi-durable 深冻结的 view.contributions）。
  */
-export function stripImagesFromMessages(messages: readonly Message[]): { changed: boolean; messages: Message[] } {
+export function stripImagesFromMessages(
+  messages: readonly Message[],
+  options?: StripImagesOptions,
+): { changed: boolean; messages: Message[] } {
   let changed = false;
   const next = messages.map((message) => {
     const content = (message as { content?: unknown }).content;
@@ -25,7 +33,17 @@ export function stripImagesFromMessages(messages: readonly Message[]): { changed
     const hasImage = content.some((block) => (block as { type?: unknown } | null)?.type === "image");
     if (!hasImage) return message;
     changed = true;
-    const kept = content.filter((block) => (block as { type?: unknown } | null)?.type !== "image");
+    const kept = content
+      .filter((block) => (block as { type?: unknown } | null)?.type !== "image")
+      .map((block) => {
+        if (options?.replaceText && (block as { type?: unknown; text?: unknown } | null)?.type === "text") {
+          const text = (block as { text?: unknown }).text;
+          if (typeof text === "string") {
+            return { ...(block as Record<string, unknown>), text: options.replaceText(text) };
+          }
+        }
+        return block;
+      });
     const safeContent = kept.length > 0 ? kept : [{ type: "text" as const, text: "" }];
     return { ...message, content: safeContent } as Message;
   });
@@ -43,6 +61,7 @@ export async function stripRoundImages(
   conv: Conversation,
   entryIds: readonly EntryId[],
   context: Context,
+  options?: StripImagesOptions,
 ): Promise<number> {
   const targets = new Set(entryIds);
   if (targets.size === 0) return 0;
@@ -53,7 +72,7 @@ export async function stripRoundImages(
     const entry = view.entries[i];
     if (!targets.has(entry.id)) continue;
     const effective = view.contributions[i] ?? [];
-    const stripped = stripImagesFromMessages(effective);
+    const stripped = stripImagesFromMessages(effective, options);
     if (!stripped.changed) continue;
     edits.push({ target: entry.id, action: "replace", messages: stripped.messages });
   }

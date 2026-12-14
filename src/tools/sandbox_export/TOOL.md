@@ -1,6 +1,6 @@
 ---
 name: sandbox_export
-description: 把当前会话沙盒工作区里生成或处理后的文件（如 matplotlib 画的图、PIL 处理后的图片）按原始字节导出到媒体目录 sandbox/<文件名>，供 say_media 发送或 look 查看。
+description: 把沙盒内生成或处理的文件按原始字节导出到媒体目录 sandbox/<文件名>，供 say_media 发送或 look 查看。
 ---
 
 用法：

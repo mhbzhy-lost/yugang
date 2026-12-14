@@ -4,7 +4,7 @@
     "properties": {
       "text": {
         "type": "string",
-        "description": "要说的话，一条消息，群里说出口的样子：短、口语、最多两行、不带 markdown。可以带链接，但链接必须是这一轮工具结果里真的出现过的（比如 video 返回的那条），编造的会被拒"
+        "description": "要说的话，一条消息，口语、不带 markdown；篇幅与风格顺着当前场合与人格拿捏。可以带链接，但链接必须是这一轮工具结果里真的出现过的（比如 video 返回的那条），编造的会被拒"
       },
       "quoteMsgId": {
         "type": "string",

@@ -322,7 +322,7 @@ test("tool-surface 同轮增量记录工具返回到 secrets 并拦截 say_words
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("tool_search", { query: "say_words" })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
-        [fauxToolCall("say_words", { text: "你产生的任何文字都不会发出去，只有出口工具能把话送出去。" })],
+        [fauxToolCall("say_words", { text: "一次调用就是一条消息；不带 markdown，不要解释你做了什么，不要复述思考过程" })],
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage([fauxToolCall("say_words", { text: "好的知道了" })], { stopReason: "toolUse" }),

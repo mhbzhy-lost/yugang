@@ -31,6 +31,7 @@ import { baseChatKeyOf, memoryKeyOf, privateMemoryKeyOf } from "../memory/scope.
 import { PROMPT_ROOT } from "../paths.ts";
 import { loadPrompts } from "../prompt/index.ts";
 import {
+  appendConditionalRoundHints,
   applyGroupInjectionGuard,
   assembleRoundContent,
   prependRoundTimeHint,
@@ -885,18 +886,19 @@ export async function inspectInitialSessionPrompt(
       );
     }
 
-    const rawUserText = prependRoundTimeHint(
+    const timedUserText = prependRoundTimeHint(
       assembleRoundContent(baseUserText, { memoryHint }, messages),
       messages,
       nowTs,
     );
+    const hintedUserText = appendConditionalRoundHints(timedUserText, { messages });
     const userText = kind === "group"
-      ? applyGroupInjectionGuard(rawUserText, {
+      ? applyGroupInjectionGuard(hintedUserText, {
           messages,
           persona: effectivePersona,
           nonce: "insp",
         })
-      : rawUserText;
+      : hintedUserText;
 
     const submission = await conv.submit({ type: "input", content: userText }, ctx);
     await submission.wait(ctx);

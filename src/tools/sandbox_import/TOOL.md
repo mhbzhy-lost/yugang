@@ -1,6 +1,6 @@
 ---
 name: sandbox_import
-description: 把外部文件（群友发来的图片 inbound/xxx.jpg、生成的媒体文件或其它可读文件）按原始字节复制进当前会话沙盒工作区，供沙盒内脚本处理；文件内容不进入对话上下文。
+description: 把外部可读文件（如 inbound 图片）按原始字节复制到会话沙盒供脚本处理。
 ---
 
 用法：

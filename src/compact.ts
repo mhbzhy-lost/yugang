@@ -815,7 +815,14 @@ export function historyInputProjection(text: string): { messages: string[]; atta
 
 const UNTRUSTED_GROUP_OPEN_LINE_RE = /^<untrusted_group_chat\b[^>]*>$/;
 const UNTRUSTED_GROUP_CLOSE_LINE_RE = /^<\/untrusted_group_chat>$/;
-const IDENTITY_ANCHOR_PREFIX = "[身份锚点";
+const HOST_TAIL_STRIP_PREFIXES = [
+  MEMORY_RECALL_PREFIX,
+  "[身份锚点",
+  "[图片提示]",
+  "[视频提示]",
+  "[合集提示]",
+  "[收图提示]",
+] as const;
 
 /**
  * 剥离宿主拼在 user content 尾部的 [记忆参考] 段（轮内动态记忆召回）与防注入宿主脚手架
@@ -844,8 +851,7 @@ export function stripHostRecallTail(text: string): string {
         const trimmed = part.trimStart();
         return (
           trimmed.length > 0 &&
-          !trimmed.startsWith(MEMORY_RECALL_PREFIX) &&
-          !trimmed.startsWith(IDENTITY_ANCHOR_PREFIX)
+          !HOST_TAIL_STRIP_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
         );
       })
       .join("\n\n");

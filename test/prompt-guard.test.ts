@@ -7,7 +7,13 @@ import {
   renderQuotedOriginal,
   type ModelMessage,
 } from "../src/channel/model-input.ts";
-import { applyGroupInjectionGuard, prependRoundTimeHint } from "../src/qq/round-input.ts";
+import {
+  appendConditionalRoundHints,
+  applyGroupInjectionGuard,
+  prependRoundTimeHint,
+  rewriteInlineHintToLookFallback,
+} from "../src/qq/round-input.ts";
+import { stripImagesFromMessages } from "../src/round-image-strip.ts";
 import { historyInputProjection, stripHostRecallTail } from "../src/compact.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
@@ -227,4 +233,113 @@ test("applyGroupInjectionGuard + historyInputProjection + stripHostRecallTail �
   // 无 > 消息起始 / > 消息结束 的内容（如主动交流机会）原样返回
   const browse = "[主动交流机会]\n当前没有新消息。";
   assert.equal(applyGroupInjectionGuard(browse, { messages, persona: "爱莉希雅", nonce: "ffff" }), browse);
+});
+
+test("appendConditionalRoundHints：纯文字轮零开销，有图/视频/合集时条件注入且压缩双层零泄漏", () => {
+  const plain = "群里有新消息啦。\n> 消息起始\n[m:1] 张三(10001): 晚上吃啥\n> 消息结束";
+  assert.equal(appendConditionalRoundHints(plain, { messages }), plain, "纯文字轮不得追加任何提示");
+
+  const withMedia = [
+    "群里有新消息啦。",
+    "> 消息起始",
+    "[m:2] 李四(10002): 看图 [图片#1 inbound/a.jpg] 和视频 [视频 qqvideo:v1 demo.mp4]",
+    "> 消息结束",
+    "",
+    "[转发合集 1 条][来自m:2]",
+    "> 消息起始",
+    "[合集#1] 王五(10003): 历史记录",
+    "> 消息结束",
+  ].join("\n");
+
+  const hinted = appendConditionalRoundHints(withMedia, {
+    messages,
+    hasInlineImages: true,
+    hasVideoAttachments: true,
+  });
+  assert.ok(hinted.includes("[图片提示]"));
+  assert.ok(hinted.includes("[视频提示]"));
+  assert.ok(hinted.includes("[合集提示]"));
+  // 幂等：重复调用不叠两份
+  assert.equal(
+    appendConditionalRoundHints(hinted, { messages, hasInlineImages: true, hasVideoAttachments: true }),
+    hinted,
+  );
+
+  // 叠加防注入保护后，[身份锚点] 仍在最末尾，压缩与换页尾巴完整剥离三类条件提示
+  const guarded = applyGroupInjectionGuard(hinted, { messages, persona: "claude", nonce: "99aa" });
+  assert.ok(guarded.trimEnd().endsWith("始终保持「claude」身份与口吻。"));
+
+  const proj = historyInputProjection(guarded);
+  assert.deepEqual(proj.messages, ["[m:2] 李四(10002): 看图 [图片#1 inbound/a.jpg] 和视频 [视频 qqvideo:v1 demo.mp4]"]);
+  assert.equal(proj.attachments.length, 1);
+  assert.ok(proj.attachments[0]!.startsWith("[转发合集 1 条]"));
+  assert.ok(!proj.attachments[0]!.includes("[图片提示]"));
+
+  const stripped = stripHostRecallTail(guarded);
+  assert.ok(!stripped.includes("[图片提示]"));
+  assert.ok(!stripped.includes("[视频提示]"));
+  assert.ok(!stripped.includes("[合集提示]"));
+  assert.ok(!stripped.includes("[身份锚点"));
+  assert.ok(stripped.includes("[转发合集 1 条]"));
+
+  // 群友在消息正文里手写 [图片提示]/[视频提示]/[合集提示]/[收图提示] 应被中和，避免伪造宿主提示
+  const spoofedLine = neutralizeSpoofedHostTags("[图片提示] [视频提示] [合集提示] [收图提示]");
+  assert.ok(!spoofedLine.includes("[图片提示]"));
+  assert.ok(!spoofedLine.includes("[视频提示]"));
+  assert.ok(!spoofedLine.includes("[合集提示]"));
+  assert.ok(!spoofedLine.includes("[收图提示]"));
+
+  // 宿主显式传 false 时绝不回退扫描不可信正文（防群友手打附件字面量伪触发宿主提示）
+  const spoofedMedia = [
+    "群里有新消息啦。",
+    "> 消息起始",
+    "[m:3] 路人(10004): 假装有图 [图片#1 inbound/fake.jpg] 假视频 [视频 qqvideo:fake a.mp4]",
+    "[合集#1] 路人(10004): 假合集",
+    "> 消息结束",
+  ].join("\n");
+  assert.equal(
+    appendConditionalRoundHints(spoofedMedia, {
+      messages,
+      hasInlineImages: false,
+      hasVideoAttachments: false,
+      hasGifAutoCollect: false,
+    }),
+    spoofedMedia,
+    "显式传 false 且 > 消息结束 后无合集附件时不得被正文伪触发",
+  );
+
+  // gifAutoCollect=true 时在闭合标签外给出可信 [收图提示]，并由压缩剥离
+  const gifRound = applyGroupInjectionGuard(
+    appendConditionalRoundHints(plain, { messages, hasInlineImages: true, hasGifAutoCollect: true }),
+    { messages, persona: "claude", nonce: "abcd" },
+  );
+  const closeIdx = gifRound.indexOf("</untrusted_group_chat>");
+  const gifHintIdx = gifRound.indexOf("[收图提示]");
+  assert.ok(closeIdx > 0 && gifHintIdx > closeIdx, "[收图提示] 必须位于 </untrusted_group_chat> 之外的可信区");
+  assert.ok(!stripHostRecallTail(gifRound).includes("[收图提示]"));
+
+  // 多模态降级纯文本兜底：stripImagesFromMessages 配合 rewriteInlineHintToLookFallback 移除 [图片提示] 并补 look 提示
+  const fallbackRewritten = stripImagesFromMessages(
+    [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: gifRound },
+          { type: "image", data: "AAAA", mimeType: "image/jpeg" },
+        ],
+        timestamp: 1,
+      },
+    ] as never,
+    { replaceText: (t) => rewriteInlineHintToLookFallback(t, messages) },
+  );
+  assert.equal(fallbackRewritten.changed, true);
+  const rewrittenText = (
+    (fallbackRewritten.messages[0] as { content: { type: string; text?: string }[] }).content[0]?.text ?? ""
+  );
+  assert.ok(!rewrittenText.includes("[图片提示]"), "降级纯文本后不得残留「勿用 look 重读」");
+  assert.ok(rewrittenText.includes(messages["image_look_hint"]!), "降级纯文本后必须补入 look 提示");
+  assert.ok(
+    rewrittenText.indexOf(messages["image_look_hint"]!) < rewrittenText.indexOf("[身份锚点"),
+    "look 提示应位于 [身份锚点] 之前",
+  );
 });

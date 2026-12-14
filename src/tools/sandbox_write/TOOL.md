@@ -1,6 +1,6 @@
 ---
 name: sandbox_write
-description: 在当前会话沙盒工作区内创建或覆盖写入文本文件（如 Python 计算脚本或输入数据）。
+description: 在当前会话沙盒内创建或覆盖写入文本文件。
 ---
 
 在当前会话专属的沙盒工作区里写入文本文件，供 `sandbox_exec` 执行或 `sandbox_read`/`sandbox_edit` 后续处理：

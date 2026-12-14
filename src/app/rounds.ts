@@ -51,12 +51,14 @@ import {
   SHARD_INLINE_IMAGE_MAX,
 } from "../qq/round-images.ts";
 import {
+  appendConditionalRoundHints,
   applyGroupInjectionGuard,
   assembleRoundContent,
   prependRoundTimeHint,
   renderBrowseOpportunity,
   renderOpenMessageList,
   renderOpenQuotedText,
+  rewriteInlineHintToLookFallback,
   submitContentOf,
 } from "../qq/round-input.ts";
 import { personaOf } from "../qq/voice-route.ts";
@@ -121,6 +123,8 @@ export interface SubmitRoundInput {
   entryKind?: string;
   quoteIds?: ReadonlySet<string>;
   videoRefs?: readonly string[];
+  /** 宿主在 gifAutoCollect=true 且本轮真实标注了直发 GIF 候选项时传 true。 */
+  hasGifAutoCollect?: boolean;
   modelAttempts?: number;
   deadline?: number;
 }
@@ -237,12 +241,18 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
 
       const timedContent = prependRoundTimeHint(input.content, fish.prompts.messages);
-      const content = isGroupChatKey(chatKey)
-        ? applyGroupInjectionGuard(timedContent, {
+      const hintedContent = appendConditionalRoundHints(timedContent, {
+        messages: fish.prompts.messages,
+        hasInlineImages: (input.imageBlocks?.length ?? 0) > 0,
+        hasVideoAttachments: (input.videoRefs?.length ?? 0) > 0,
+        hasGifAutoCollect: input.hasGifAutoCollect === true,
+      });
+      let content = isGroupChatKey(chatKey)
+        ? applyGroupInjectionGuard(hintedContent, {
             messages: fish.prompts.messages,
             persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
           })
-        : timedContent;
+        : hintedContent;
       let activeImageBlocks = [...(input.imageBlocks ?? [])];
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
 
@@ -510,11 +520,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 const canSwitchToNext = !wasBusyOnEntry
                   || (!compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1);
                 if (classification.failover && next && canSwitchToNext) {
-                  // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块
+                  // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块，
+                  // 并把宿主 [图片提示] 改写为 look 提示，避免兜底纯文本模型被「勿用 look 重读」误导。
                   if (!modelSupportsImage(next.candidate.config) && activeImageBlocks.length > 0) {
+                    const replaceText = (text: string): string =>
+                      rewriteInlineHintToLookFallback(text, fish.prompts.messages);
                     if (placedImageEntries.length > 0) {
                       try {
-                        await stripRoundImages(conv, placedImageEntries, ctx);
+                        await stripRoundImages(conv, placedImageEntries, ctx, { replaceText });
                         placedImageEntries.length = 0;
                       } catch (stripErr) {
                         console.warn(
@@ -525,6 +538,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                         break candidateLoop;
                       }
                     }
+                    content = replaceText(content);
                     activeImageBlocks = [];
                     activeSubmitContent = submitContentOf(content, []);
                   }
@@ -842,6 +856,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         maxGifFrames: SHARD_GIF_MAX_FRAMES,
       });
       const collectHint = fishConfig().config.gifAutoCollect ? (fish.prompts.messages["image_gif_collect_hint"] ?? "") : "";
+      let hasGifAutoCollect = false;
       const renderFresh = inline
         ? fresh.map((item) => {
           let text = item.text;
@@ -850,7 +865,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             let tag: string;
             if (frames !== undefined) {
               tag = gifTagOf(n, ref, frames, fish.prompts.messages);
-              if (collectHint.length > 0) tag = `${tag}${collectHint}`;
+              if (collectHint.length > 0 && text.includes(`[图片 ${ref}]`)) {
+                tag = `${tag}${collectHint}`;
+                hasGifAutoCollect = true;
+              }
             } else {
               tag = imageTagOf(n, ref, fish.prompts.messages);
             }
@@ -892,6 +910,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         entryKind: MEMORY_ENGAGE_KIND,
         quoteIds: quoteIdsOf(fresh),
         videoRefs: fresh.flatMap((line) => line.videoRefs ?? []),
+        ...(hasGifAutoCollect ? { hasGifAutoCollect: true } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
       });
