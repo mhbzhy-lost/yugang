@@ -178,8 +178,13 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
       }
 
       // 浏览器子代理模型按会话现解析（models.byGroup）：回调给了就盖过静态 browserModel，未覆盖的会话仍用静态值
-      const modelRef = deps.browserModelOf?.(String(api.conversationId)) ?? deps.browserModel;
-      if (!deps.models || !modelRef || !deps.models.getModel(modelRef.provider, modelRef.modelId)) {
+      const convId = String(api.conversationId);
+      const modelRef = deps.browserModelOf?.(convId) ?? deps.browserModel;
+      const browserFallbacks = deps.browserFallbacksOf ? deps.browserFallbacksOf(convId) : deps.browserFallbacks;
+      const hasMountedCandidate = deps.models && modelRef && [modelRef, ...(browserFallbacks ?? [])].some(
+        (ref) => Boolean(deps.models!.getModel(ref.provider, ref.modelId)),
+      );
+      if (!hasMountedCandidate) {
         throw new Error(messages["browser_model_missing"] ?? "隔离浏览器子代理模型未配置或未挂载");
       }
 
@@ -249,6 +254,8 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
           maxSteps,
           models: deps.models,
           modelRef,
+          ...(browserFallbacks !== undefined ? { fallbackModelRefs: browserFallbacks } : {}),
+          ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
           prompts: deps.prompts,
           client,
           sandboxSink,

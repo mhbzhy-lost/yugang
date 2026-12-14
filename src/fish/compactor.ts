@@ -8,6 +8,7 @@
  */
 import type { Harness } from "@earendil-works/pi-durable";
 import { createCompactor, MemoryExtractError, type Compactor } from "../compact.ts";
+import { buildCandidateChain, runWithModelFallback } from "../model/fallback.ts";
 import {
   aggregatePendingItems,
   applyPatch,
@@ -138,24 +139,36 @@ export function installCompactor(
   const extractModelRef = options.compact.memoryModel ?? options.compact.model ?? options.model;
   // 按会话换页 / 抽取用的模型解析（models.byGroup）：options.compact 的窄化进不了下面的闭包，先在这里取好
   const modelOfChat = options.compact.modelOf;
+  const fallbacksOfChat = options.compact.fallbacksOf;
+  const circuit = options.modelCircuit;
 
   const completeWith =
-    (ref: { provider: string; modelId: string }) =>
+    (ref: { provider: string; modelId: string }, fallbacks: readonly { provider: string; modelId: string }[] = []) =>
     async (prompt: string, signal?: AbortSignal): Promise<string> => {
-      const model = models.getModel(ref.provider, ref.modelId);
-      if (!model) throw new Error(`找不到记忆模型：${ref.provider}/${ref.modelId}`);
-      const stream = models.streamSimple(model, { messages: [{ role: "user", content: prompt }] }, { signal });
-      const message = await stream.result();
-      if (message.stopReason === "error" || message.stopReason === "aborted") {
-        throw new Error(`memory_model_${message.stopReason}`);
-      }
-      return message.content
-        .filter((block): block is { type: "text"; text: string } => block.type === "text")
-        .map((block) => block.text)
-        .join("\n");
+      const candidates = buildCandidateChain(ref, fallbacks);
+      const { value } = await runWithModelFallback(
+        { role: "main", candidates, circuit, signal, label: "memory-reconcile" },
+        async (candidate) => {
+          const model = models.getModel(candidate.provider, candidate.modelId);
+          if (!model) throw new Error(`找不到记忆模型：${candidate.provider}/${candidate.modelId}`);
+          const stream = models.streamSimple(model, { messages: [{ role: "user", content: prompt }] }, { signal });
+          const message = await stream.result();
+          if (message.stopReason === "error" || message.stopReason === "aborted") {
+            const detail = message.errorMessage ? `: ${message.errorMessage}` : "";
+            const err = new Error(`memory_model_${message.stopReason}${detail}`);
+            if (message.stopReason === "aborted") err.name = "AbortError";
+            throw err;
+          }
+          return message.content
+            .filter((block): block is { type: "text"; text: string } => block.type === "text")
+            .map((block) => block.text)
+            .join("\n");
+        },
+      );
+      return value;
     };
   // 公共层脱敏（publicizePatch）是跨群共享记忆的出口，恒用全局记忆模型，不随群分化
-  const completeWithExtractModel = completeWith(extractModelRef);
+  const completeWithExtractModel = completeWith(extractModelRef, options.compact.publicizeFallbacks ?? []);
 
   const compactor = createCompactor({
     models,
@@ -165,6 +178,8 @@ export function installCompactor(
     maxTokens: options.compact.maxTokens ?? 100_000,
     ...(options.compact.limits ? { limits: options.compact.limits } : {}),
     ...(modelOfChat ? { modelOf: modelOfChat } : {}),
+    ...(fallbacksOfChat ? { fallbacksOf: fallbacksOfChat } : {}),
+    ...(circuit ? { circuit } : {}),
     onError: (error) => {
       if (error instanceof MemoryExtractError) console.error("[鱼缸] 记忆抽取失败", error.message);
       else console.error("[鱼缸] 压缩失败", error instanceof Error ? error.message : error);
@@ -178,6 +193,8 @@ export function installCompactor(
       prompts,
       // 按会话抽取用该会话的主模型（models.byGroup）；未覆盖回落上面的全局记忆模型
       ...(modelOfChat ? { modelOf: modelOfChat } : {}),
+      ...(fallbacksOfChat ? { fallbacksOf: fallbacksOfChat } : {}),
+      ...(circuit ? { circuit } : {}),
     },
     memoryKeyOf: (conversationId) => {
       const convKey = String(conversationId);
@@ -227,7 +244,7 @@ export function installCompactor(
           embedder: options.memoryEmbedder,
           template: prompts.memoryReconcile,
           // 去重与撞车裁判跟着来源会话走：按该会话的主模型（models.byGroup）裁判，未覆盖回落全局记忆模型
-          complete: completeWith(modelOfChat?.(conversationId) ?? extractModelRef),
+          complete: completeWith(modelOfChat?.(conversationId) ?? extractModelRef, fallbacksOfChat?.(conversationId) ?? []),
         },
       );
 

@@ -23,6 +23,7 @@
  */
 import type { Models } from "@earendil-works/pi-ai/models";
 import { localDay } from "../records/usage.ts";
+import { buildCandidateChain, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 import { renderTemplate, type PromptSet } from "../prompt/index.ts";
 import {
   FACT_TEXT_CHARS,
@@ -40,6 +41,8 @@ import {
 export interface ExtractOptions {
   models: Models;
   model: { provider: string; modelId: string };
+  fallbacks?: readonly { provider: string; modelId: string }[];
+  circuit?: ModelCircuitBreaker;
   prompts: PromptSet;
   signal?: AbortSignal;
 }
@@ -76,27 +79,35 @@ export async function extractMemories(
     inboundTexts: readonly string[];
   },
 ): Promise<ExtractOutcome> {
-  const model = options.models.getModel(options.model.provider, options.model.modelId);
-  if (!model) throw new Error(`找不到记忆抽取用的模型：${options.model.provider}/${options.model.modelId}`);
-
   const prompt = renderTemplate(options.prompts.memoryExtract, {
     transcript: input.transcript,
     known: input.known,
     subjects: input.subjects.map((entry) => entry.subject).join("\n"),
     today: localDay(Date.now()),
   });
-  const signal = options.signal ?? AbortSignal.timeout(180_000);
-  const stream = options.models.streamSimple(model, { messages: [{ role: "user", content: prompt }] }, { signal });
-  const message = await stream.result();
-  // 网关拦截/断流只回来一条 error 消息（content 为空）：翻成异常走抽取失败通道，
-  // 不算 parse_failed（那是「模型回了但输出不可解析」），也不算零提取
-  if (message.stopReason === "error" || message.stopReason === "aborted") {
-    throw new Error(`extract_${message.stopReason}`);
-  }
-  const text = message.content
-    .filter((block): block is { type: "text"; text: string } => block.type === "text")
-    .map((block) => block.text)
-    .join("\n");
+  const candidates = buildCandidateChain(options.model, options.fallbacks ?? []);
+  const { value: text } = await runWithModelFallback(
+    { role: "main", candidates, circuit: options.circuit, signal: options.signal, label: "memory-extract" },
+    async (ref) => {
+      const model = options.models.getModel(ref.provider, ref.modelId);
+      if (!model) throw new Error(`找不到记忆抽取用的模型：${ref.provider}/${ref.modelId}`);
+      const signal = options.signal ?? AbortSignal.timeout(180_000);
+      const stream = options.models.streamSimple(model, { messages: [{ role: "user", content: prompt }] }, { signal });
+      const message = await stream.result();
+      // 网关拦截/断流只回来一条 error 消息（content 为空）：翻成异常走抽取失败通道，
+      // 不算 parse_failed（那是「模型回了但输出不可解析」），也不算零提取
+      if (message.stopReason === "error" || message.stopReason === "aborted") {
+        const detail = message.errorMessage ? `: ${message.errorMessage}` : "";
+        const err = new Error(`extract_${message.stopReason}${detail}`);
+        if (message.stopReason === "aborted") err.name = "AbortError";
+        throw err;
+      }
+      return message.content
+        .filter((block): block is { type: "text"; text: string } => block.type === "text")
+        .map((block) => block.text)
+        .join("\n");
+    },
+  );
 
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");

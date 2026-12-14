@@ -189,11 +189,15 @@ export function createVideoTool(
       const round = live?.run?.inputs?.[0];
       // 视觉角色按会话现解析（models.byGroup）：三处描述调用共用同一份解析，回调给了就盖过静态值。
       // 兜底必须用三元而不是 ??——回调返回 undefined 表示该群显式禁用兜底（vision_fallback: null），?? 会被静态全局值顶回来。
+      const convId = String(api.conversationId);
+      const visionFallbacks = deps.visionFallbacksOf ? deps.visionFallbacksOf(convId) : deps.visionFallbacks;
       const vision: DescribeDeps = {
         models: deps.models,
         prompts: deps.prompts,
-        visionModel: deps.visionModelOf?.(String(api.conversationId)) ?? deps.visionModel,
-        visionFallbackModel: deps.visionFallbackModelOf ? deps.visionFallbackModelOf(String(api.conversationId)) : deps.visionFallbackModel,
+        visionModel: deps.visionModelOf?.(convId) ?? deps.visionModel,
+        visionFallbackModel: deps.visionFallbackModelOf ? deps.visionFallbackModelOf(convId) : deps.visionFallbackModel,
+        ...(visionFallbacks !== undefined ? { visionFallbacks } : {}),
+        ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
       };
 
       // 策略在调用侧，工具不做轮类型授权：能不能看由 prompt 的 `[本轮要求]` 与宿主给的

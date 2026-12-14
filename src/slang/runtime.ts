@@ -25,6 +25,7 @@ import {
   type SlangSyncLogRecord,
 } from "./sync-log.ts";
 import type { HotlistSource } from "./hotlist.ts";
+import { buildCandidateChain, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 
 const SLANG_JOB_TIMEOUT_MS = 10 * 60_000;
 const SLANG_EXTRACT_TIMEOUT_MS = 180_000;
@@ -58,10 +59,101 @@ export interface SlangModuleDeps {
   getFish: () => Pick<Fish, "prompts" | "harness">;
   models: Pick<FishModels, "getModel" | "streamSimple">;
   mainModel: ModelRef;
+  mainFallbacks?: readonly ModelRef[];
+  circuit?: ModelCircuitBreaker;
   embeddingConfig: ResolvedEmbeddingConfig | undefined;
   appendUsage: (chat: string, snap: UsageSnapshot, at: number, key: string) => void;
   getApi60sRoot?: () => string | undefined;
   warn?: (message: string) => void;
+}
+
+export interface SlangJsonExtractorDeps {
+  models: Pick<FishModels, "getModel" | "streamSimple">;
+  mainModel: ModelRef;
+  mainFallbacks?: readonly ModelRef[];
+  circuit?: ModelCircuitBreaker;
+  appendUsage: (chat: string, snap: UsageSnapshot, at: number, key: string) => void;
+  getStopSignal?: () => AbortSignal | undefined;
+}
+
+/** 创建带多级兜底与共享熔断的热梗百科提炼调用器。 */
+export function createSlangJsonExtractor(deps: SlangJsonExtractorDeps) {
+  let usageSeq = 0;
+  const candidates = buildCandidateChain(deps.mainModel, deps.mainFallbacks ?? []);
+  return async function extractSlangJson(
+    prompt: string,
+    signal?: AbortSignal,
+    onUsage?: (usage: UsageSnapshot) => void,
+  ): Promise<string> {
+    const stopSignal = deps.getStopSignal?.();
+    const callerSignals = [
+      ...(signal ? [signal] : []),
+      ...(stopSignal && stopSignal !== signal ? [stopSignal] : []),
+    ];
+    const callerSignal = callerSignals.length > 1
+      ? AbortSignal.any(callerSignals)
+      : callerSignals[0];
+
+    const { value } = await runWithModelFallback(
+      {
+        role: "main",
+        candidates,
+        circuit: deps.circuit,
+        signal: callerSignal,
+        label: "slang",
+      },
+      async (ref) => {
+        const model = deps.models.getModel(ref.provider, ref.modelId);
+        if (!model) throw new Error(`找不到热梗提炼用的模型：${ref.provider}/${ref.modelId}`);
+
+        const timeoutSignal = AbortSignal.timeout(SLANG_EXTRACT_TIMEOUT_MS);
+        const mergedSignal = callerSignal
+          ? AbortSignal.any([timeoutSignal, callerSignal])
+          : timeoutSignal;
+
+        const stream = deps.models.streamSimple(
+          model,
+          { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
+          { signal: mergedSignal },
+        );
+        const message = await stream.result();
+        if (message.usage) {
+          const input = message.usage.input ?? 0;
+          const output = message.usage.output ?? 0;
+          const cacheRead = message.usage.cacheRead ?? 0;
+          const cacheWrite = message.usage.cacheWrite ?? 0;
+          const total = message.usage.totalTokens ?? input + output;
+          const cost = message.usage.cost?.total ?? 0;
+          deps.appendUsage(
+            "system:slang",
+            { input, output, cacheRead, cacheWrite, total, cost },
+            Date.now(),
+            `slang-${Date.now()}-${++usageSeq}`,
+          );
+          onUsage?.({ input, output, cacheRead, cacheWrite, total, cost });
+        }
+        if (message.stopReason === "error" || message.stopReason === "aborted") {
+          if (callerSignal?.aborted) {
+            throw callerSignal.reason instanceof Error
+              ? callerSignal.reason
+              : new DOMException("Aborted", "AbortError");
+          }
+          if (timeoutSignal.aborted) {
+            throw new Error(`SSE 首包无响应超时（${SLANG_EXTRACT_TIMEOUT_MS / 1000}s）`);
+          }
+          const detail = message.errorMessage ? `: ${message.errorMessage}` : "";
+          const err = new Error(`slang_extract_${message.stopReason}${detail}`);
+          if (message.stopReason === "aborted") err.name = "AbortError";
+          throw err;
+        }
+        return message.content
+          .filter((block): block is { type: "text"; text: string } => block.type === "text")
+          .map((block) => block.text)
+          .join("\n");
+      },
+    );
+    return value;
+  };
 }
 
 export interface SlangModule extends RuntimeModule {
@@ -122,58 +214,14 @@ export function createSlangModule(deps: SlangModuleDeps): SlangModule {
     }
   }
 
-  /** 热梗百科夜间提炼单次 LLM 请求（复用 models.main，不写入群会话，记入系统用量并合并停机取消信号）。 */
-  async function extractSlangJson(
-    prompt: string,
-    signal?: AbortSignal,
-    onUsage?: (usage: UsageSnapshot) => void,
-  ): Promise<string> {
-    const model = models.getModel(mainModel.provider, mainModel.modelId);
-    if (!model) throw new Error(`找不到热梗提炼用的模型：${mainModel.provider}/${mainModel.modelId}`);
-
-    const timeoutSignal = AbortSignal.timeout(SLANG_EXTRACT_TIMEOUT_MS);
-    const stopSignal = slangSyncAbort?.signal;
-    const signals = [
-      timeoutSignal,
-      ...(signal ? [signal] : []),
-      ...(stopSignal && stopSignal !== signal ? [stopSignal] : []),
-    ];
-    const mergedSignal = AbortSignal.any(signals);
-
-    const stream = models.streamSimple(
-      model,
-      { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
-      { signal: mergedSignal },
-    );
-    const message = await stream.result();
-    if (message.usage) {
-      const input = message.usage.input ?? 0;
-      const output = message.usage.output ?? 0;
-      const cacheRead = message.usage.cacheRead ?? 0;
-      const cacheWrite = message.usage.cacheWrite ?? 0;
-      const total = message.usage.totalTokens ?? input + output;
-      const cost = message.usage.cost?.total ?? 0;
-      appendUsage(
-        "system:slang",
-        { input, output, cacheRead, cacheWrite, total, cost },
-        Date.now(),
-        `slang-${Date.now()}-${++slangUsageSeq}`,
-      );
-      onUsage?.({ input, output, cacheRead, cacheWrite, total, cost });
-    }
-    if (message.stopReason === "error" || message.stopReason === "aborted") {
-      if (mergedSignal.aborted) {
-        throw mergedSignal.reason instanceof Error
-          ? mergedSignal.reason
-          : new DOMException("Aborted", "AbortError");
-      }
-      throw new Error(`slang_extract_${message.stopReason}`);
-    }
-    return message.content
-      .filter((block): block is { type: "text"; text: string } => block.type === "text")
-      .map((block) => block.text)
-      .join("\n");
-  }
+  const extractSlangJson = createSlangJsonExtractor({
+    models,
+    mainModel,
+    mainFallbacks: deps.mainFallbacks,
+    circuit: deps.circuit,
+    appendUsage,
+    getStopSignal: () => slangSyncAbort?.signal,
+  });
 
   return {
     name: "slang",

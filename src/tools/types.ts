@@ -15,6 +15,7 @@ import type { DrawRemoteConfig } from "../fish-config.ts";
 import type { runDrawRemote } from "../media/draw-remote/index.ts";
 import type { SlangLookupResult, SlangQueryInput } from "../slang/types.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
+import type { ModelCircuitBreaker } from "../model/fallback.ts";
 
 /** TOOL.md Schema 里受控的动态枚举扩展键；x-yugang-* 是保留命名空间，其它键一律拒绝。 */
 export const ENUM_FROM_KEY = "x-yugang-enum-from";
@@ -136,18 +137,28 @@ export interface ToolPackageDeps {
   now?: () => number;
   /** 模型池：look / video 用独立请求把图描述成文字，图片不进主会话。 */
   models?: Models;
+  /** 共享模型熔断器（可选；缺省按单次无状态调用）。 */
+  modelCircuit?: ModelCircuitBreaker;
   /** 视觉描述模型；省略时与 main 相同。 */
   visionModel?: { provider: string; modelId: string };
   /** 视觉描述的兜底模型；省略 = 无兜底（describeImage 行为不变）。 */
   visionFallbackModel?: { provider: string; modelId: string };
+  /** 全局有序视觉兜底链。 */
+  visionFallbacks?: readonly { provider: string; modelId: string }[];
   /** conversationId → 该会话生效的视觉描述模型（models.byGroup）；给了就盖过静态 visionModel。 */
   visionModelOf?: (conversationId: string) => { provider: string; modelId: string };
   /** conversationId → 该会话生效的视觉兜底模型；返回 undefined = 该群显式禁用兜底（绝不回落静态值）。 */
   visionFallbackModelOf?: (conversationId: string) => { provider: string; modelId: string } | undefined;
+  /** conversationId → 该会话生效的有序视觉兜底链。 */
+  visionFallbacksOf?: (conversationId: string) => readonly { provider: string; modelId: string }[];
   /** draw 工具的云端专职画图 Agent；省略时与 main 相同。 */
   drawerModel?: { provider: string; modelId: string };
+  /** 全局有序画图规划兜底链。 */
+  drawerFallbacks?: readonly { provider: string; modelId: string }[];
   /** conversationId → 该会话生效的云端画图 Agent 模型（models.byGroup）；给了就盖过静态 drawerModel。 */
   drawerModelOf?: (conversationId: string) => { provider: string; modelId: string };
+  /** conversationId → 该会话生效的有序画图规划兜底链。 */
+  drawerFallbacksOf?: (conversationId: string) => readonly { provider: string; modelId: string }[];
   /** DeepSeek Search API 的 key；有才具备联网搜索能力。 */
   searchKey?: string;
   /** x_search 拉 FxTwitter 推文详情用的代理地址；未传时默认由 resolveXSearchProxy() 自动适配（容器 → host.docker.internal:7897，宿主 → 127.0.0.1:7897）。 */
@@ -279,8 +290,12 @@ export interface ToolPackageDeps {
   sandboxClient?: import("../sandbox/client.ts").SandboxClient;
   /** 隔离浏览器子代理模型（models.browser）；省略时与 main 相同。 */
   browserModel?: { provider: string; modelId: string };
+  /** 全局有序浏览器子代理兜底链。 */
+  browserFallbacks?: readonly { provider: string; modelId: string }[];
   /** conversationId → 该会话生效的浏览器子代理模型（models.byGroup）；给了就盖过静态 browserModel。 */
   browserModelOf?: (conversationId: string) => { provider: string; modelId: string };
+  /** conversationId → 该会话生效的有序浏览器子代理兜底链。 */
+  browserFallbacksOf?: (conversationId: string) => readonly { provider: string; modelId: string }[];
   /** 隔离浏览器 Playwright sidecar 服务地址（BROWSER_SERVER_URL）；缺省时 browser 执行期报 browser_unavailable。 */
   browserServerUrl?: string;
   /** 隔离浏览器 sidecar Bearer 鉴权密钥（BROWSER_SERVER_TOKEN，仅驻留内存）。 */

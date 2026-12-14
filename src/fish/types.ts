@@ -26,6 +26,7 @@ import type { MemoryApprovalPreparation, MemoryCommand, PendingMemoryEntry } fro
 import type { RoundScope } from "../memory/scope.ts";
 import type { WatchedPerson } from "../store.ts";
 import type { TtsConfig } from "../tts.ts";
+import type { ModelCircuitBreaker } from "../model/fallback.ts";
 
 /** emit 的返回值：实际发出的 QQ 消息 id 列表（群文本/图片逐条；void = 无可记录 id，如私聊发送）。 */
 export type SentMessageIds = (number | string)[];
@@ -199,6 +200,8 @@ export interface FishOptions {
   /** 每个群的工作目录根；实际 cwd 是 <workspaceRoot>/<groupKey>。 */
   workspaceRoot: string;
   limits?: Partial<Omit<EgressLimits, "mediaRoot">>;
+  /** 共享模型熔断器（进程级单实例，由宿主注入；缺省不启用熔断记账）。 */
+  modelCircuit?: ModelCircuitBreaker;
   /** 上下文压缩：攒到阈值就 reset + handoff。不给就不压。 */
   compact?: {
     model?: ModelRef;
@@ -209,19 +212,35 @@ export interface FishOptions {
     limits?: (conversationId?: ConversationId) => { maxTokens: number };
     /** 按会话现取换页（剖面生成）与记忆抽取用的模型（models.byGroup）；未覆盖返回 undefined 以回落 model / memoryModel。 */
     modelOf?: (conversationId: ConversationId) => ModelRef | undefined;
+    /** 按会话现取换页/抽取/冲突裁判的兜底模型链（models.fallbacks.main）。 */
+    fallbacksOf?: (conversationId: ConversationId) => readonly ModelRef[];
+    /** 全局公共层脱敏的兜底模型链。 */
+    publicizeFallbacks?: readonly ModelRef[];
   };
   /** look 的视觉描述模型；缺省用主模型。 */
   visionModel?: ModelRef;
   /** look / video 视觉描述的兜底模型（models.vision_fallback）；省略 = 无兜底。 */
   visionFallbackModel?: ModelRef;
+  /** 全局有序视觉兜底链。 */
+  visionFallbacks?: readonly ModelRef[];
   /** draw 工具的云端专职画图 Agent（models.drawer）；省略时与 main 相同。 */
   drawerModel?: ModelRef;
+  /** 全局有序画图规划兜底链。 */
+  drawerFallbacks?: readonly ModelRef[];
   /** conversationId → 该会话生效的视觉描述模型（models.byGroup）；给了就盖过静态 visionModel。 */
   visionModelOf?: (conversationId: string) => ModelRef;
   /** conversationId → 该会话生效的视觉兜底模型；返回 undefined = 该群显式禁用兜底（绝不回落静态值）。 */
   visionFallbackModelOf?: (conversationId: string) => ModelRef | undefined;
+  /** conversationId → 该会话生效的有序视觉兜底链（[] = 显式禁用）。 */
+  visionFallbacksOf?: (conversationId: string) => readonly ModelRef[];
   /** conversationId → 该会话生效的云端画图 Agent 模型（models.byGroup）；给了就盖过静态 drawerModel。 */
   drawerModelOf?: (conversationId: string) => ModelRef;
+  /** conversationId → 该会话生效的有序画图规划兜底链。 */
+  drawerFallbacksOf?: (conversationId: string) => readonly ModelRef[];
+  /** 全局有序浏览器子代理兜底链。 */
+  browserFallbacks?: readonly ModelRef[];
+  /** conversationId → 该会话生效的有序浏览器子代理兜底链。 */
+  browserFallbacksOf?: (conversationId: string) => readonly ModelRef[];
   emit: (conversationId: ConversationId, payload: OutboundPayload) => void | SentMessageIds | Promise<void | SentMessageIds>;
   /** 贴表情回应，只带表情编号；目标消息由本轮触发绑定（不取会话级 lastMessageId）；messageId 平台无关字符串。 */
   react: (conversationId: ConversationId, emoji: string, messageId?: number | string) => void | Promise<void>;

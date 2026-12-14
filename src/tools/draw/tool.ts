@@ -107,8 +107,10 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       rounds.set(api.conversationId, state);
 
       // 画图规划模型按会话现解析（models.byGroup）：回调给了就盖过静态 drawerModel，未覆盖的会话仍用静态值
-      const drawerModel = deps.drawerModelOf?.(String(api.conversationId)) ?? deps.drawerModel;
-      const providerKind = deps.providerKindOf?.(String(api.conversationId)) ?? "cloud";
+      const convId = String(api.conversationId);
+      const drawerModel = deps.drawerModelOf?.(convId) ?? deps.drawerModel;
+      const drawerFallbacks = deps.drawerFallbacksOf ? deps.drawerFallbacksOf(convId) : deps.drawerFallbacks;
+      const providerKind = deps.providerKindOf?.(convId) ?? "cloud";
       let plan: CloudDrawPlanResult;
       let refBuffer: { png: Buffer } | undefined;
       try {
@@ -123,6 +125,8 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(args.reset !== undefined ? { reset: args.reset } : {}),
             models: deps.models!,
             modelRef: drawerModel!,
+            ...(drawerFallbacks !== undefined ? { fallbackModelRefs: drawerFallbacks } : {}),
+            ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
             prompts: deps.prompts,
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
@@ -139,6 +143,8 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(args.reset !== undefined ? { reset: args.reset } : {}),
             models: deps.models,
             modelRef: drawerModel,
+            ...(drawerFallbacks !== undefined ? { fallbackModelRefs: drawerFallbacks } : {}),
+            ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
             prompts: deps.prompts,
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),

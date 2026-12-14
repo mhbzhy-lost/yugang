@@ -16,6 +16,13 @@
  * 兜底沿用同一套分类与退避，自身不再套兜底。
  */
 import type { Models } from "@earendil-works/pi-ai";
+import {
+  buildCandidateChain,
+  classifyFallbackError,
+  modelKey,
+  type FallbackErrorClassification,
+  type ModelCircuitBreaker,
+} from "../model/fallback.ts";
 import type { PromptSet } from "../prompt/index.ts";
 import { sleepCancellable } from "./wan-video.ts";
 
@@ -25,6 +32,10 @@ export interface DescribeDeps {
   visionModel?: { provider: string; modelId: string };
   /** 兜底视觉模型；缺省 = 无兜底（不隐式兜底）。 */
   visionFallbackModel?: { provider: string; modelId: string };
+  /** 有序视觉兜底链；给了就盖过 visionFallbackModel（空数组表示显式无兜底）。 */
+  visionFallbacks?: readonly { provider: string; modelId: string }[];
+  /** 共享模型熔断器（可选）。 */
+  circuit?: ModelCircuitBreaker;
   prompts: PromptSet;
 }
 
@@ -43,41 +54,86 @@ type ChatModel = NonNullable<ReturnType<Models["getModel"]>>;
 /** 单次请求的结局：ok 拿文本；失败带原因标签（打日志用）与细节（不含图片内容与凭据）。 */
 type AttemptOutcome =
   | { ok: true; text: string }
-  | { ok: false; kind: "rate_limited" | "content_filtered" | "empty" | "error"; detail: string };
+  | { ok: false; kind: "rate_limited" | "content_filtered" | "empty" | "error"; detail: string; status?: number };
 
 /** 限流真退避的两档间隔；第 3 次仍限流就放弃。 */
 const RATE_LIMIT_WAITS_MS = [2_500, 6_000] as const;
 const MAX_ATTEMPTS = 3;
 
+function noop(): void {}
+
 export async function describeImage(deps: DescribeDeps, base64: string, mimeType: string, signal?: AbortSignal): Promise<DescribeResult> {
   if (!deps.models || !deps.visionModel) return { ok: false, reason: "failed" };
-  // streamSimple 只接受完整 model 对象：传 {provider, modelId} 引用会让
-  // pi-ai 内部 model.input 取不到而抛错（describe 永远失败 → 退回原图 → 卡死）
-  const model = deps.models.getModel(deps.visionModel.provider, deps.visionModel.modelId);
-  if (!model) return { ok: false, reason: "failed" };
   const promptText = deps.prompts.messages["look_describe"] ?? "描述这张图";
+  const fallbacks = deps.visionFallbacks ?? (deps.visionFallbackModel ? [deps.visionFallbackModel] : []);
+  const chain = buildCandidateChain(deps.visionModel, fallbacks);
+  const selected = deps.circuit
+    ? deps.circuit.selectCandidates(chain)
+    : chain.map((candidate, idx) => ({
+        candidate,
+        isFallback: idx > 0,
+        isHalfOpenProbe: false,
+        releaseProbe: noop,
+      }));
 
-  const first = await describeWithModel(deps.models, model, promptText, base64, mimeType, signal);
-  if (first.ok) return first;
-  // 已取消（工具超时/宿主取消）：不再走兜底，晚到的描述不重试
-  if (signal?.aborted) return first;
+  let lastReason: "filtered" | "failed" = "failed";
+  let ranFallback = false;
 
-  // 兜底：没配就是无兜底（行为与原来一致）；配成和主模型同一个也不值得再试
-  const ref = deps.visionFallbackModel;
-  if (!ref || (ref.provider === deps.visionModel.provider && ref.modelId === deps.visionModel.modelId)) return first;
-  const fallback = deps.models.getModel(ref.provider, ref.modelId);
-  if (!fallback) {
-    console.warn("[鱼缸] 看图兜底模型未挂载");
-    return first;
+  for (let i = 0; i < selected.length; i++) {
+    const item = selected[i]!;
+    if (signal?.aborted) {
+      item.releaseProbe();
+      break;
+    }
+    if (item.isFallback) ranFallback = true;
+
+    try {
+      // streamSimple 只接受完整 model 对象：传 {provider, modelId} 引用会让
+      // pi-ai 内部 model.input 取不到而抛错（describe 永远失败 → 退回原图 → 卡死）
+      const model = deps.models.getModel(item.candidate.provider, item.candidate.modelId);
+      if (!model) {
+        if (item.isFallback) {
+          console.warn(`[鱼缸] 看图兜底模型未挂载：${modelKey(item.candidate)}`);
+          continue;
+        }
+        if (selected.length === 1) return { ok: false, reason: "failed" };
+        deps.circuit?.recordFailure(item.candidate, { failover: true, tripWeight: "immediate", kind: "unavailable" });
+        continue;
+      }
+
+      const hasNext = i + 1 < selected.length;
+      const result = await describeWithModel(
+        deps.models,
+        model,
+        promptText,
+        base64,
+        mimeType,
+        signal,
+        hasNext,
+        Boolean(deps.circuit),
+      );
+      if (result.ok) {
+        deps.circuit?.recordSuccess(item.candidate);
+        if (item.isFallback) console.log("[鱼缸] 看图走兜底 ok");
+        return { ok: true, text: result.text };
+      }
+
+      lastReason = result.reason;
+      deps.circuit?.recordFailure(item.candidate, result.classification);
+      if (signal?.aborted) break;
+      if (!result.classification.failover) break;
+      if (hasNext) {
+        console.warn(`[鱼缸] 看图${item.isFallback ? "兜底" : "主模型"}倒下（${result.reason}），走兜底`);
+      }
+    } finally {
+      item.releaseProbe();
+    }
   }
-  console.warn(`[鱼缸] 主看图倒下（${first.reason}），走兜底`);
-  const second = await describeWithModel(deps.models, fallback, promptText, base64, mimeType, signal);
-  if (second.ok) {
-    console.log("[鱼缸] 看图走兜底 ok");
-    return second;
+
+  if (ranFallback) {
+    return { ok: false, reason: lastReason === "filtered" ? "fallback_filtered" : "fallback_failed" };
   }
-  // 兜底也败/也拒：reason 标注最终走了哪条链
-  return { ok: false, reason: second.reason === "filtered" ? "fallback_filtered" : "fallback_failed" };
+  return { ok: false, reason: lastReason };
 }
 
 /** 单模型一轮完整尝试：按失败分类走不同退避；终局只有 filtered / failed 两种。
@@ -88,19 +144,36 @@ async function describeWithModel(
   promptText: string,
   base64: string,
   mimeType: string,
-  signal?: AbortSignal,
-): Promise<{ ok: true; text: string } | { ok: false; reason: "filtered" | "failed" }> {
+  signal: AbortSignal | undefined,
+  hasNextCandidate: boolean,
+  hasCircuit: boolean,
+): Promise<{ ok: true; text: string } | { ok: false; reason: "filtered" | "failed"; classification: FallbackErrorClassification }> {
   let rateLimitStrikes = 0;
+  let lastClassification: FallbackErrorClassification = { failover: true, tripWeight: "normal", kind: "upstream" };
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    if (signal?.aborted) return { ok: false, reason: "failed" };
+    if (signal?.aborted) {
+      return { ok: false, reason: "failed", classification: { failover: false, tripWeight: "none", kind: "aborted" } };
+    }
     const outcome = await attemptOnce(models, model, promptText, base64, mimeType, signal);
     if (outcome.ok) return outcome;
     if (outcome.kind === "content_filtered") {
-      // 内容审核是确定性拒绝：重试纯浪费还拖慢轮次，立即放弃
+      // 内容审核是确定性拒绝：重试纯浪费还拖慢轮次，立即放弃且不熔断健康服务
       console.warn(`[鱼缸] 看图被滤 content_filtered ${outcome.detail}`.trim());
-      return { ok: false, reason: "filtered" };
+      return { ok: false, reason: "filtered", classification: { failover: true, tripWeight: "none", kind: "content_filtered" } };
     }
-    if (signal?.aborted) return { ok: false, reason: "failed" };
+    const classification = classifyFallbackError(outcome.detail, outcome.status, { aborted: Boolean(signal?.aborted) });
+    lastClassification = classification;
+    if (signal?.aborted) {
+      return { ok: false, reason: "failed", classification: { failover: false, tripWeight: "none", kind: "aborted" } };
+    }
+    // 已有后续兜底或硬不可用故障：不空耗重试，立刻交由外层记账并切换兜底
+    if (
+      (classification.tripWeight === "immediate" && (hasNextCandidate || hasCircuit))
+      || (hasNextCandidate && outcome.kind !== "empty" && classification.failover)
+    ) {
+      console.warn(`[鱼缸] 看图失败 ${outcome.kind} ${outcome.detail}`.trim());
+      return { ok: false, reason: "failed", classification };
+    }
     if (attempt === MAX_ATTEMPTS) {
       console.warn(`[鱼缸] 看图放弃 ${outcome.kind} 第${attempt}次 ${outcome.detail}`.trim());
       break;
@@ -114,10 +187,10 @@ async function describeWithModel(
     try {
       await sleepCancellable(waitMs, signal);
     } catch {
-      return { ok: false, reason: "failed" };
+      return { ok: false, reason: "failed", classification: { failover: false, tripWeight: "none", kind: "aborted" } };
     }
   }
-  return { ok: false, reason: "failed" };
+  return { ok: false, reason: "failed", classification: lastClassification };
 }
 
 /** 发一次描述请求并归一结局：错误 stop 视同失败分类，普通空正文按 empty。 */
@@ -157,11 +230,12 @@ async function attemptOnce(
   } catch (error) {
     // 不静默：描述失败的原因要能在日志里看到（不含图片内容与凭据）
     const detail = error instanceof Error ? error.message : String(error);
-    return { ...classifyFailure(detail, statusOf(error)), detail };
+    const status = statusOf(error);
+    return { ...classifyFailure(detail, status), detail, ...(status !== undefined ? { status } : {}) };
   }
 }
 
-/** 从错误消息/HTTP 状态识别 zai 网关的两类已知失败：429/1302 限流、400/1301 内容审核。 */
+/** 从错误消息/HTTP 状态识别 zai 网关的两类已知失败：429/1302 限流、400/1301 内容审核（保留看图裸 400 归类）。 */
 function classifyFailure(detail: string, status?: number): { ok: false; kind: "rate_limited" | "content_filtered" | "error" } {
   const code = detail.match(/"code"\s*:\s*"?(1301|1302)"?/)?.[1];
   if (code === "1302") return { ok: false, kind: "rate_limited" };

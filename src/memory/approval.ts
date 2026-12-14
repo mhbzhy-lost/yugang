@@ -6,6 +6,7 @@
  */
 import type { Fish, ModelRef } from "../harness.ts";
 import type { FishModels } from "../model/models.ts";
+import { buildCandidateChain, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 import {
   findPendingSelection,
   fingerprintPatch,
@@ -17,6 +18,8 @@ export interface MemoryPublicizerDeps {
   getFish: () => Pick<Fish, "pendingMemories" | "prompts">;
   models: Pick<FishModels, "getModel" | "streamSimple">;
   mainModel: ModelRef;
+  mainFallbacks?: readonly ModelRef[];
+  circuit?: ModelCircuitBreaker;
 }
 
 export function createMemoryPublicizer(deps: MemoryPublicizerDeps) {
@@ -33,20 +36,33 @@ export function createMemoryPublicizer(deps: MemoryPublicizerDeps) {
       .find((item) => item.selection !== undefined);
     if (!found?.selection) return { status: "missing" };
     const original = found.selection.patch;
+    const candidates = buildCandidateChain(mainModel, deps.mainFallbacks ?? []);
     const result = await publicizePatch(original, {
       template: fish.prompts.memoryPublicize,
       complete: async (prompt, signal) => {
-        const model = models.getModel(mainModel.provider, mainModel.modelId);
-        if (!model) throw new Error(`model_not_found:${mainModel.provider}/${mainModel.modelId}`);
-        const message = await models.streamSimple(
-          model,
-          { messages: [{ role: "user", content: prompt }] },
-          signal ? { signal } : undefined,
-        ).result();
-        return message.content
-          .filter((block): block is { type: "text"; text: string } => block.type === "text")
-          .map((block) => block.text)
-          .join("\n");
+        const { value } = await runWithModelFallback(
+          { role: "main", candidates, circuit: deps.circuit, signal, label: "memory-publicize" },
+          async (ref) => {
+            const model = models.getModel(ref.provider, ref.modelId);
+            if (!model) throw new Error(`model_not_found:${ref.provider}/${ref.modelId}`);
+            const message = await models.streamSimple(
+              model,
+              { messages: [{ role: "user", content: prompt }] },
+              signal ? { signal } : undefined,
+            ).result();
+            if (message.stopReason === "error" || message.stopReason === "aborted") {
+              const detail = message.errorMessage ? `: ${message.errorMessage}` : "";
+              const err = new Error(`memory_publicize_${message.stopReason}${detail}`);
+              if (message.stopReason === "aborted") err.name = "AbortError";
+              throw err;
+            }
+            return message.content
+              .filter((block): block is { type: "text"; text: string } => block.type === "text")
+              .map((block) => block.text)
+              .join("\n");
+          },
+        );
+        return value;
       },
     });
     if (result.status === "failed") {

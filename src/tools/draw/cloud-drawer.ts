@@ -10,6 +10,13 @@
  */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
 import type { ProviderKind } from "../../fish/scene-text.ts";
+import {
+  buildCandidateChain,
+  classifyFallbackError,
+  runWithModelFallback,
+  type FallbackErrorClassification,
+  type ModelCircuitBreaker,
+} from "../../model/fallback.ts";
 import type { AssistantMessage, Models, Tool, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { DrawBackend } from "./backends/types.ts";
 import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
@@ -24,10 +31,12 @@ export type CloudDrawerErrorCode = "model_missing" | "invalid_args" | "upstream"
 
 export class CloudDrawerError extends Error {
   readonly code: CloudDrawerErrorCode;
-  constructor(code: CloudDrawerErrorCode, message: string) {
+  readonly classification?: FallbackErrorClassification;
+  constructor(code: CloudDrawerErrorCode, message: string, classification?: FallbackErrorClassification) {
     super(message);
     this.name = "CloudDrawerError";
     this.code = code;
+    if (classification) this.classification = classification;
   }
 }
 
@@ -53,6 +62,8 @@ export interface PlanCloudDrawInput {
   reset?: boolean;
   models: Models;
   modelRef: { provider: string; modelId: string };
+  fallbackModelRefs?: readonly { provider: string; modelId: string }[];
+  circuit?: ModelCircuitBreaker;
   prompts: Pick<PromptSet, "drawer" | "drawerRetry" | "drawerToolSchema" | "messages">;
   drawBackend?: () => string;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
@@ -136,10 +147,52 @@ function bindRef(args: DrawArgs, explicitRef: string | undefined, turns: readonl
   return { ...args, ref };
 }
 
-/** 规划：校验失败最多自纠 1 次；stopReason error / aborted 立即抛、不自纠；成功不写 store。 */
+/** 规划（带兜底与共享熔断）：校验失败只走同模型自纠 1 次；upstream/model_missing 切兜底。 */
 export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDrawPlanResult> {
-  const model = input.models.getModel(input.modelRef.provider, input.modelRef.modelId);
-  if (!model) throw new CloudDrawerError("model_missing", `drawer 模型未挂载：${input.modelRef.provider}/${input.modelRef.modelId}`);
+  if (input.signal?.aborted) {
+    throw new CloudDrawerError("aborted", "drawer aborted");
+  }
+  const candidates = buildCandidateChain(input.modelRef, input.fallbackModelRefs ?? []);
+  try {
+    const { value } = await runWithModelFallback(
+      {
+        role: "drawer",
+        candidates,
+        circuit: input.circuit,
+        signal: input.signal,
+        label: "drawer",
+        classifyError: (err) => {
+          if (err instanceof CloudDrawerError) {
+            if (err.code === "invalid_args" || err.code === "aborted") {
+              return { failover: false, tripWeight: "none", kind: err.code === "aborted" ? "aborted" : "non_retryable" };
+            }
+            if (err.code === "model_missing") {
+              return { failover: true, tripWeight: "none", kind: "unavailable" };
+            }
+            return err.classification ?? { failover: true, tripWeight: "normal", kind: "upstream" };
+          }
+          const detail = err instanceof Error ? err.message : String(err);
+          return classifyFallbackError(detail, undefined, { aborted: Boolean(input.signal?.aborted) });
+        },
+      },
+      (ref) => planCloudDrawWithModel(input, ref),
+    );
+    return value;
+  } catch (err) {
+    if (err instanceof CloudDrawerError) throw err;
+    if (input.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+      throw new CloudDrawerError("aborted", "drawer aborted");
+    }
+    throw err;
+  }
+}
+
+async function planCloudDrawWithModel(
+  input: PlanCloudDrawInput,
+  modelRef: { provider: string; modelId: string },
+): Promise<CloudDrawPlanResult> {
+  const model = input.models.getModel(modelRef.provider, modelRef.modelId);
+  if (!model) throw new CloudDrawerError("model_missing", `drawer 模型未挂载：${modelRef.provider}/${modelRef.modelId}`);
 
   const snap = input.store.snapshot(input.sessionKey);
   const turns = input.reset ? [] : snap.turns;
@@ -168,13 +221,16 @@ export async function planCloudDraw(input: PlanCloudDrawInput): Promise<CloudDra
       ).result();
     } catch (error) {
       if (input.signal?.aborted || mergedSignal.aborted) throw new CloudDrawerError("aborted", "drawer aborted");
-      console.error("[fish] drawer request failed", error instanceof Error ? error.message : error);
-      throw new CloudDrawerError("upstream", "drawer upstream request failed");
+      const rawDetail = error instanceof Error ? error.message : String(error);
+      const status = typeof (error as { status?: unknown } | null)?.status === "number" ? (error as { status: number }).status : undefined;
+      console.error("[fish] drawer request failed", rawDetail);
+      throw new CloudDrawerError("upstream", "drawer upstream request failed", classifyFallbackError(rawDetail, status));
     }
     if (message.stopReason === "error") {
       // 上游错误正文只进日志，绝不回显给主模型
-      console.error(`[fish] drawer stopReason=error ${message.errorMessage ?? ""}`.slice(0, 300));
-      throw new CloudDrawerError("upstream", "drawer upstream error");
+      const rawDetail = message.errorMessage ?? "";
+      console.error(`[fish] drawer stopReason=error ${rawDetail}`.slice(0, 300));
+      throw new CloudDrawerError("upstream", "drawer upstream error", classifyFallbackError(rawDetail));
     }
     if (message.stopReason === "aborted" || input.signal?.aborted || mergedSignal.aborted) {
       throw new CloudDrawerError("aborted", "drawer aborted");

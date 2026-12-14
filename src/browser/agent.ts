@@ -8,6 +8,7 @@
  * 5. 遇 abort / 超时 / 异常时清理调用 `client.abort(runId)`、保留已完成步骤并写入 `index.json`。
  */
 import type { AssistantMessage, Models, Tool, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { buildCandidateChain, modelKey, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 import type { PromptSet } from "../prompt/index.ts";
 import type { BrowserClient, BrowserActionResult } from "./client.ts";
 import {
@@ -61,6 +62,8 @@ export interface BrowserSubagentOptions {
   readonly timeoutMs?: number;
   readonly models: Models;
   readonly modelRef: { readonly provider: string; readonly modelId: string };
+  readonly fallbackModelRefs?: readonly { readonly provider: string; readonly modelId: string }[];
+  readonly circuit?: ModelCircuitBreaker;
   readonly prompts: Pick<PromptSet, "browserAgent" | "browserToolsSchema">;
   readonly client: BrowserClient;
   readonly sandboxSink: BrowserSandboxSink;
@@ -277,15 +280,15 @@ function buildInitialUserMessage(
 /** 运行隔离浏览器子代理多步循环，逐步同步沙盒抓包与审计信息。 */
 export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<BrowserSubagentResult> {
   const safeRunId = validateRunId(opts.runId);
-  const model = opts.models.getModel(opts.modelRef.provider, opts.modelRef.modelId);
-  if (!model) {
+  const tools = loadBrowserTools(opts.prompts.browserToolsSchema);
+  const allCandidates = buildCandidateChain(opts.modelRef, opts.fallbackModelRefs ?? []);
+  let activeCandidates = allCandidates.filter((c) => Boolean(opts.models.getModel(c.provider, c.modelId)));
+  if (activeCandidates.length === 0) {
     throw new BrowserSubagentError(
       "model_missing",
       `browser 模型未挂载：${opts.modelRef.provider}/${opts.modelRef.modelId}`,
     );
   }
-
-  const tools = loadBrowserTools(opts.prompts.browserToolsSchema);
   const allowedTools = new Set(tools.map((t) => t.name));
   const extraSecrets = opts.extraSecrets ?? [];
   const maxSteps = Math.max(1, Math.min(30, Math.floor(opts.maxSteps ?? DEFAULT_MAX_STEPS)));
@@ -328,41 +331,60 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
     llmTurns += 1;
     let message: AssistantMessage;
     try {
-      message = await opts.models
-        .streamSimple(
-          model,
-          {
-            systemPrompt: opts.prompts.browserAgent,
-            messages: messages as never,
-            tools,
-          },
-          { signal: runSignal, reasoning: "low", maxTokens: 4096 },
-        )
-        .result();
+      const res = await runWithModelFallback(
+        {
+          role: "browser",
+          candidates: activeCandidates,
+          circuit: opts.circuit,
+          signal: runSignal,
+          label: "browser",
+        },
+        async (ref) => {
+          const activeModel = opts.models.getModel(ref.provider, ref.modelId);
+          if (!activeModel) {
+            throw new BrowserSubagentError("model_missing", `browser 模型未挂载：${ref.provider}/${ref.modelId}`);
+          }
+          const msg = await opts.models
+            .streamSimple(
+              activeModel,
+              {
+                systemPrompt: opts.prompts.browserAgent,
+                messages: messages as never,
+                tools,
+              },
+              { signal: runSignal, reasoning: "low", maxTokens: 4096 },
+            )
+            .result();
+          if (runSignal.aborted || msg.stopReason === "aborted") {
+            const abortErr = new Error("浏览器子代理执行已中止或超时");
+            abortErr.name = "AbortError";
+            throw abortErr;
+          }
+          if (msg.stopReason === "error") {
+            const rawErr = msg.errorMessage ?? "browser subagent upstream error";
+            const safeErr = sanitizeBrowserCaptureText(rawErr, 300, extraSecrets) || "browser subagent upstream error";
+            console.error(`[fish] browser subagent stopReason=error ${safeErr}`);
+            const err = new Error(rawErr);
+            (err as { safeMessage?: string }).safeMessage = safeErr;
+            throw err;
+          }
+          return msg;
+        },
+      );
+      message = res.value;
       totalUsage = accumulateUsage(totalUsage, message.usage);
+      if (res.usedFallback) {
+        const idx = activeCandidates.findIndex((c) => modelKey(c) === modelKey(res.model));
+        if (idx > 0) activeCandidates = activeCandidates.slice(idx);
+      }
     } catch (err) {
       aborted = true;
       needRemoteAbort = true;
-      const rawMsg = err instanceof Error ? err.message : String(err);
+      const safe = (err as { safeMessage?: string } | null)?.safeMessage;
+      const rawMsg = safe ?? (err instanceof Error ? err.message : String(err));
       finalError = runSignal.aborted
         ? "浏览器子代理执行已中止或超时"
         : sanitizeBrowserCaptureText(rawMsg, 300, extraSecrets) || "browser subagent request failed";
-      break;
-    }
-
-    if (runSignal.aborted || message.stopReason === "aborted") {
-      aborted = true;
-      needRemoteAbort = true;
-      finalError = "浏览器子代理执行已中止或超时";
-      break;
-    }
-
-    if (message.stopReason === "error") {
-      const safeErr = sanitizeBrowserCaptureText(message.errorMessage ?? "browser subagent upstream error", 300, extraSecrets);
-      console.error(`[fish] browser subagent stopReason=error ${safeErr}`);
-      aborted = true;
-      needRemoteAbort = true;
-      finalError = safeErr || "browser subagent upstream error";
       break;
     }
 

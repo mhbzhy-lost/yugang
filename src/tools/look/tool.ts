@@ -226,8 +226,16 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       // 回调返回 undefined 表示该群显式禁用兜底（vision_fallback: null），?? 会被静态全局值顶回来。
       const visionModel = deps.visionModelOf?.(convId) ?? deps.visionModel;
       const visionFallbackModel = deps.visionFallbackModelOf ? deps.visionFallbackModelOf(convId) : deps.visionFallbackModel;
+      const visionFallbacks = deps.visionFallbacksOf ? deps.visionFallbacksOf(convId) : deps.visionFallbacks;
       const described = await describeImage(
-        { models: deps.models, prompts: deps.prompts, visionModel, visionFallbackModel },
+        {
+          models: deps.models,
+          prompts: deps.prompts,
+          visionModel,
+          visionFallbackModel,
+          ...(visionFallbacks !== undefined ? { visionFallbacks } : {}),
+          ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
+        },
         data,
         outMime,
         context.abortSignal,

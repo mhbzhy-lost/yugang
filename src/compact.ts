@@ -23,6 +23,13 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { renderTemplate, type PromptSet } from "./prompt/index.ts";
+import {
+  buildCandidateChain,
+  classifyFallbackError,
+  runWithModelFallback,
+  type FallbackErrorClassification,
+  type ModelCircuitBreaker,
+} from "./model/fallback.ts";
 import { renderMessageList, type ModelMessage } from "./channel/model-input.ts";
 import { parseChatAddress } from "./channel/address.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
@@ -66,6 +73,10 @@ export interface CompactorOptions {
   limits?: (conversationId?: ConversationId) => { maxTokens: number };
   /** 按会话现取剖面生成模型（models.byGroup）；缺省或返回 undefined 时回落静态 model。 */
   modelOf?: (conversationId: ConversationId) => { provider: string; modelId: string } | undefined;
+  /** 按会话现取剖面兜底模型链（models.fallbacks.main）。 */
+  fallbacksOf?: (conversationId: ConversationId) => readonly { provider: string; modelId: string }[];
+  /** 共享模型熔断器（可选）。 */
+  circuit?: ModelCircuitBreaker;
   /** conversation → 当前人格的鱼昵称与真实 self QQ；拿不到 QQ 时留空，不伪造。 */
   selfOf?: (conversationId: ConversationId) => { nickname: string; userId: string };
   onError?: (error: unknown) => void;
@@ -78,6 +89,10 @@ export interface CompactorOptions {
     model: { provider: string; modelId: string };
     /** 按会话现取记忆抽取模型（models.byGroup）；缺省或返回 undefined 时回落静态 model。 */
     modelOf?: (conversationId: ConversationId) => { provider: string; modelId: string } | undefined;
+    /** 按会话现取记忆抽取兜底链（models.fallbacks.main）。 */
+    fallbacksOf?: (conversationId: ConversationId) => readonly { provider: string; modelId: string }[];
+    /** 共享模型熔断器（可选）。 */
+    circuit?: ModelCircuitBreaker;
     prompts: PromptSet;
   };
   /** conversation → 该会话当前人格名（memory doc key）。未找到时跳过记忆抽取但照常 reset。 */
@@ -172,7 +187,13 @@ export function createCompactor(options: CompactorOptions): Compactor {
         // T12 正常路径：剖面卡片（严格字段化 + 逐字校验），不再生成自由叙事摘要。
         // 上一页剖面从 pi.reset head 提取作字段级合并的输入；提取失败按无旧剖面处理（首换页语义）。
         const previous = extractPreviousProfileFromView(view);
-        const profile = await profileBounded(options, options.modelOf?.(conversation.id) ?? options.model, transcript, previous);
+        const profile = await profileBounded(
+          options,
+          conversation.id,
+          options.modelOf?.(conversation.id) ?? options.model,
+          transcript,
+          previous,
+        );
         const handoff = buildProfileHandoff(profile, counted, options.prompts.messages);
 
         // 记忆抽取（T11 抽取评价机制）：在剖面生成成功之后、reset 之前（抽取行为零变化，
@@ -204,7 +225,16 @@ export function createCompactor(options: CompactorOptions): Compactor {
               inboundTexts: memoryTranscript.inboundTexts,
             };
             const extractModel = options.extract.modelOf?.(conversation.id) ?? options.extract.model;
-            const outcome = await extractMemories({ ...options.extract, model: extractModel }, extractInput);
+            const extractFallbacks = options.extract.fallbacksOf?.(conversation.id) ?? [];
+            const outcome = await extractMemories(
+              {
+                ...options.extract,
+                model: extractModel,
+                ...(extractFallbacks.length > 0 ? { fallbacks: extractFallbacks } : {}),
+                ...(options.extract.circuit ? { circuit: options.extract.circuit } : {}),
+              },
+              extractInput,
+            );
             if (outcome.status === "parse_failed") {
               // 解析失败不是零提取：单独上报，不写入计数，也不推进 lastExtractAt
               throw new Error(`memory_extract_${outcome.status}:${outcome.reason}`);
@@ -381,6 +411,22 @@ function profileLine(item: ProfileItem, status: string, messages: Record<string,
   });
 }
 
+class ProfileUpstreamError extends Error {
+  readonly classification: FallbackErrorClassification;
+  constructor(message: string, classification: FallbackErrorClassification) {
+    super(message);
+    this.name = "ProfileUpstreamError";
+    this.classification = classification;
+  }
+}
+
+class ProfileParseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProfileParseError";
+  }
+}
+
 /**
  * 让模型产出剖面卡片字段：提示词是 prompt/handoff.md（唯一源），输出只认严格 JSON；
  * 网关拦截 / 断流不抛异常只回来一条空 content 的 error 消息，必须主动翻成异常，
@@ -393,46 +439,97 @@ async function buildProfile(
   previous: PreviousProfile | undefined,
 ): Promise<PageProfile> {
   const profileModel = options.models.getModel(model.provider, model.modelId);
-  if (!profileModel) throw new Error(`找不到剖面生成用的模型：${model.provider}/${model.modelId}`);
+  if (!profileModel) {
+    throw new ProfileUpstreamError(
+      `找不到剖面生成用的模型：${model.provider}/${model.modelId}`,
+      { failover: true, tripWeight: "immediate", kind: "unavailable" },
+    );
+  }
 
   const prompt = renderTemplate(await loadHandoff(options), {
     transcript,
     previous: previous ? renderPreviousProfile(previous, options.prompts.messages) : "（无）",
   });
-  const stream = options.models.streamSimple(
-    profileModel,
-    { messages: [{ role: "user", content: prompt }] },
-    { signal: AbortSignal.timeout(180_000) },
-  );
-  const message = await stream.result();
+  let message;
+  try {
+    const stream = options.models.streamSimple(
+      profileModel,
+      { messages: [{ role: "user", content: prompt }] },
+      { signal: AbortSignal.timeout(180_000) },
+    );
+    message = await stream.result();
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    const status = typeof (err as { status?: unknown } | null)?.status === "number" ? (err as { status: number }).status : undefined;
+    throw new ProfileUpstreamError(detail, classifyFallbackError(detail, status));
+  }
   if (message.stopReason === "error" || message.stopReason === "aborted") {
-    throw new Error(message.errorMessage ?? `profile_${message.stopReason}`);
+    const detail = message.errorMessage ?? `profile_${message.stopReason}`;
+    throw new ProfileUpstreamError(
+      detail,
+      classifyFallbackError(detail, undefined, { aborted: message.stopReason === "aborted" }),
+    );
   }
   const text = message.content
     .filter((block): block is { type: "text"; text: string } => block.type === "text")
     .map((block) => block.text)
     .join("\n");
   const corpus = previous ? `${transcript}\n${previous.text}` : transcript;
-  return parseProfileOutput(text, corpus);
+  try {
+    return parseProfileOutput(text, corpus);
+  } catch (err) {
+    if (err instanceof Error && (err.message === "profile_no_json" || err.message === "profile_bad_json" || err.message === "profile_bad_shape")) {
+      throw new ProfileParseError(err.message);
+    }
+    throw err;
+  }
 }
 
-/** 有界重试的剖面生成：异常与形状失败都算失败，耗尽上限后抛最后一次的原因（机械降级兑底）。 */
+/** 有界重试的剖面生成：上游错误直接切换兜底，解析/逐字校验重试留在健康模型上。 */
 async function profileBounded(
   options: CompactorOptions,
+  conversationId: ConversationId,
   model: { provider: string; modelId: string },
   transcript: string,
   previous: PreviousProfile | undefined,
 ): Promise<PageProfile> {
-  let lastError: unknown = new Error("empty_profile");
-  for (let attempt = 0; attempt < PROFILE_ATTEMPTS; attempt++) {
-    try {
-      const profile = await buildProfile(options, model, transcript, previous);
-      if (profile.mood.trim()) return profile;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError;
+  const fallbacks = options.fallbacksOf?.(conversationId) ?? [];
+  const candidates = buildCandidateChain(model, fallbacks);
+  const { value } = await runWithModelFallback(
+    {
+      role: "main",
+      candidates,
+      circuit: options.circuit,
+      label: "compact",
+      classifyError: (err) => {
+        if (err instanceof ProfileParseError) {
+          return { failover: false, tripWeight: "none", kind: "non_retryable" };
+        }
+        if (err instanceof ProfileUpstreamError) {
+          return err.classification;
+        }
+        const detail = err instanceof Error ? err.message : String(err);
+        return classifyFallbackError(detail);
+      },
+    },
+    async (ref) => {
+      let lastError: unknown = new Error("empty_profile");
+      for (let attempt = 0; attempt < PROFILE_ATTEMPTS; attempt++) {
+        try {
+          const profile = await buildProfile(options, ref, transcript, previous);
+          if (profile.mood.trim()) return profile;
+          lastError = new ProfileParseError("empty_profile");
+        } catch (error) {
+          if (error instanceof ProfileUpstreamError && (candidates.length > 1 || error.classification.tripWeight === "immediate")) {
+            throw error;
+          }
+          lastError = error;
+        }
+      }
+      throw lastError;
+    },
+  );
+  return value;
 }
 
 /**
