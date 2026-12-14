@@ -51,6 +51,7 @@ import {
   SHARD_INLINE_IMAGE_MAX,
 } from "../qq/round-images.ts";
 import {
+  applyGroupInjectionGuard,
   assembleRoundContent,
   prependRoundTimeHint,
   renderBrowseOpportunity,
@@ -58,6 +59,7 @@ import {
   renderOpenQuotedText,
   submitContentOf,
 } from "../qq/round-input.ts";
+import { personaOf } from "../qq/voice-route.ts";
 import { modelSupportsImage, resolveThinking } from "../model/config.ts";
 import { classifyFallbackError, modelKey, type FallbackErrorClassification } from "../model/fallback.ts";
 import type { RoundEnrichInput } from "./module.ts";
@@ -76,6 +78,7 @@ import {
   inFlight,
   inlineVisionOn,
   mainChainForChat,
+  mappingKeys,
   masters,
   memoryTextOf,
   modelCircuit,
@@ -233,7 +236,13 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       assertNewsAdmission(chatKey, conv, trigger);
       if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
 
-      const content = prependRoundTimeHint(input.content, fish.prompts.messages);
+      const timedContent = prependRoundTimeHint(input.content, fish.prompts.messages);
+      const content = isGroupChatKey(chatKey)
+        ? applyGroupInjectionGuard(timedContent, {
+            messages: fish.prompts.messages,
+            persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
+          })
+        : timedContent;
       let activeImageBlocks = [...(input.imageBlocks ?? [])];
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
 

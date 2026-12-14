@@ -813,11 +813,17 @@ export function historyInputProjection(text: string): { messages: string[]; atta
   return { messages, attachments: [] };
 }
 
+const UNTRUSTED_GROUP_OPEN_LINE_RE = /^<untrusted_group_chat\b[^>]*>$/;
+const UNTRUSTED_GROUP_CLOSE_LINE_RE = /^<\/untrusted_group_chat>$/;
+const IDENTITY_ANCHOR_PREFIX = "[身份锚点";
+
 /**
- * 剥离宿主拼在 user content 尾部的 [记忆参考] 段（轮内动态记忆召回）：该段是历史记忆的
- * 渲染，不是群友说的话——喂给剖面摘要会让「记忆 → 摘要 → 记忆」的自我污染闭环复活。
+ * 剥离宿主拼在 user content 尾部的 [记忆参考] 段（轮内动态记忆召回）与防注入宿主脚手架
+ *（`<untrusted_group_chat ...>` / `</untrusted_group_chat>` / `[身份锚点...]`）：
+ * 这些段不是群友说的话——喂给剖面摘要会让「记忆 → 摘要 → 记忆」的自我污染闭环复活或污染摘要。
  * 规则：有 `> 消息起始` … `> 消息结束` 边界时边界内原话一字不动（群友自己手打
- * [记忆参考] 也不删），只处理边界之后的尾部；无边界（旧格式）则全文按空行分段过滤。
+ * [记忆参考] 也不删），只剥离边界前的 `<untrusted_group_chat ...>` 行与边界后的宿主尾段；
+ * 无边界（旧格式）则全文按空行分段过滤。
  * 记忆抽取（renderMemoryTranscriptFromView 只读 data.text）与换页尾巴
  * （historyInputProjection 白名单）各自已排除，这是剖面摘要这一路的隔离。
  */
@@ -825,17 +831,33 @@ export function stripHostRecallTail(text: string): string {
   const lines = text.split("\n");
   const start = lines.indexOf("> 消息起始");
   const end = start >= 0 ? lines.indexOf("> 消息结束", start + 1) : -1;
-  const dropRecall = (tail: string): string =>
+  const dropHostSegments = (tail: string): string =>
     tail
       .split(/\n\s*\n/)
-      .filter((part) => !part.trimStart().startsWith(MEMORY_RECALL_PREFIX))
+      .map((part) =>
+        part
+          .split("\n")
+          .filter((line) => !UNTRUSTED_GROUP_CLOSE_LINE_RE.test(line.trim()))
+          .join("\n"),
+      )
+      .filter((part) => {
+        const trimmed = part.trimStart();
+        return (
+          trimmed.length > 0 &&
+          !trimmed.startsWith(MEMORY_RECALL_PREFIX) &&
+          !trimmed.startsWith(IDENTITY_ANCHOR_PREFIX)
+        );
+      })
       .join("\n\n");
   if (start >= 0 && end > start) {
-    const head = lines.slice(0, end + 1).join("\n");
-    const rest = dropRecall(lines.slice(end + 1).join("\n").replace(/^\n+/, ""));
+    const beforeStart = lines
+      .slice(0, start)
+      .filter((line) => !UNTRUSTED_GROUP_OPEN_LINE_RE.test(line.trim()));
+    const head = [...beforeStart, ...lines.slice(start, end + 1)].join("\n");
+    const rest = dropHostSegments(lines.slice(end + 1).join("\n").replace(/^\n+/, ""));
     return rest.trim().length > 0 ? `${head}\n\n${rest}` : head;
   }
-  return dropRecall(text);
+  return dropHostSegments(text);
 }
 
 /** entry 时间戳：pi.user / fish.inbound 取首条 user message，fish.outbound 取 payload 的 at。 */
