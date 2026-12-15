@@ -24,7 +24,7 @@
  */
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { extname, relative, resolve, sep } from "node:path";
-import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
@@ -225,6 +225,8 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
         try {
           result = await runDrawSubagent({
             conversationId: convKey,
+            // 直发出口只认 pi-durable 的数值会话 id：convKey 是 String() 后的查表键，不能 cast 回去喂 fish.enqueue
+            deliverConversationId: api.conversationId as ConversationId,
             jobId,
             prompt,
             mode,

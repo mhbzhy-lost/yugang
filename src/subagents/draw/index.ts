@@ -17,6 +17,7 @@ import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import { runCleanSubagent } from "../runner.ts";
@@ -58,6 +59,8 @@ const RUNNER_TIMEOUT = "timeout";
 /** 画师子代理入参。 */
 export interface DrawSubagentInput {
   readonly conversationId: string;
+  /** 直发出口用的 pi-durable 会话 id（fish.enqueue 只认 brand number）；缺省由 conversationId 原样 cast。 */
+  readonly deliverConversationId?: ConversationId;
   /** 异步任务 id（内核 scopeKey / round）。 */
   readonly jobId: string;
   readonly prompt: string;
@@ -129,6 +132,7 @@ export async function runDrawSubagent(input: DrawSubagentInput): Promise<DrawSub
     deps: input.deps,
     specs: input.specs,
     conversationId: input.conversationId,
+    ...(input.deliverConversationId !== undefined ? { deliverConversationId: input.deliverConversationId } : {}),
     jobId: input.jobId,
     snapshot: input.snapshot,
     deliverOutbound: input.deliverOutbound,

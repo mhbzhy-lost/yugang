@@ -467,6 +467,27 @@ test("成功直发不唤醒主鱼：tags 查词 → draw 出图 → deliverOutbo
   assert.ok(fixture.settled[0]!.jobId.startsWith("job-"));
 });
 
+test("直发出口收到 pi-durable 的数值会话 id：convKey（String 后的查表键）不得 cast 回去喂 fish.enqueue", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "draw_remote", arguments: { prompt: "一只橘猫" } }], usage(100, 10)),
+      textMsg("done", usage(50, 5)),
+    ],
+  });
+  fixture.setRemoteImpl(async () => ({ files: ["cat.png"] }));
+  const tool = createDispatchDrawTool(DISPATCH_MANIFEST, fixture.deps)!;
+
+  // 生产里 api.conversationId 是 pi-durable brand 过的 number；String() 只是为了查表（chatKeyOf / drawerChainOf …）
+  const result = await tool.execute({ prompt: "一只橘猫", mode: "remote" } as never, apiFor(2026 as never), ctx());
+  assert.equal(text(result), "已交给画师后台绘制（remote），画好会自动发到群里");
+  await waitFor(() => fixture.settled.length === 1, "画师任务收尾");
+
+  assert.equal(fixture.delivered.length, 1);
+  assert.equal(fixture.delivered[0]!.conversationId, 2026, "deliverOutbound 收到原样的数值 id（pi-durable 的 ConversationId）");
+  assert.equal(fixture.settled[0]!.conversationId, "2026", "回注 / 观察回调仍用字符串键");
+  assert.equal(fixture.settled[0]!.status, "delivered");
+});
+
 test("显式模式只暴露该通道工具：mode=gif 且远程关闭时画师只看到 tags + wan_gif；没产出作品按失败回注 draw_dispatch_no_output", async () => {
   const fixture = makeFixture({
     replies: [textMsg("我不画了")],

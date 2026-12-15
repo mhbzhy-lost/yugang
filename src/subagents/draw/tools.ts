@@ -163,6 +163,8 @@ export interface DrawSubagentToolInput {
   /** 装配包里声明的工具（agents/draw/tools.json），只取本模式可见的那些。 */
   readonly specs: readonly AgentToolSpec[];
   readonly conversationId: string;
+  /** 直发出口用的 pi-durable 会话 id；缺省由 conversationId 原样 cast。 */
+  readonly deliverConversationId?: ConversationId;
   /** 异步任务 id：作内核 scopeKey 与 round，`draw_uncertain` 等轮级状态按它隔离。 */
   readonly jobId: string;
   readonly snapshot: DrawRoundSnapshot;
@@ -258,8 +260,12 @@ function prepareRemoteReferences(
 }
 
 /** 把会话键（string）按 pi-durable 的擦除品牌还原成 ConversationId（内核与宿主出口都用 string 传透，这里只在出口处标回类型）。 */
-function conversationIdOf(value: string): ConversationId {
-  return value as unknown as ConversationId;
+/**
+ * 直发用的会话 id：优先用派单入口显式透传的 pi-durable `ConversationId`（brand 过的 number，`fish.enqueue` 只认它）；
+ * 未提供时退回原样 cast（仅供直调单测的假 deliverOutbound）。
+ */
+function conversationIdOf(value: string, explicit?: ConversationId): ConversationId {
+  return explicit ?? (value as unknown as ConversationId);
 }
 
 /**
@@ -348,7 +354,7 @@ async function execDrawRemoteInSubagent(
         at: Date.now(),
         key: `${conversationId}:draw_remote:${jobId}:${file}`,
       };
-      await deliverOutbound(conversationIdOf(conversationId), [payload]);
+      await deliverOutbound(conversationIdOf(conversationId, input.deliverConversationId), [payload]);
       tracker.delivered.push(`gen/${file}`);
     }
     return textOutput(files.map((file) => `gen/${file}`).join("\n"), files.map((file) => `gen/${file}`));
@@ -392,7 +398,7 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
     onOutboundEnqueued: undefined,
   };
   const scope = { conversationId, scopeKey: jobId, round: jobId } as const;
-  const convId = conversationIdOf(conversationId);
+  const convId = conversationIdOf(conversationId, input.deliverConversationId);
   const send = async (payload: OutboundPayload): Promise<void> => {
     try {
       await deliverOutbound(convId, [payload]);
