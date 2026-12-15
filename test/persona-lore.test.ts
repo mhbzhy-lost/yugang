@@ -15,8 +15,11 @@ import {
   LORE_MAX_CHARS,
   LORE_MAX_HITS,
   PERSONA_LORE_PREFIX,
+  PERSONA_LORE_SEMANTIC_THRESHOLD,
+  buildPersonaLoreEmbedText,
   matchPersonaLore,
   parsePersonaLore,
+  recallPersonaLoreHint,
   renderPersonaLoreHint,
 } from "../src/prompt/lore.ts";
 
@@ -382,5 +385,170 @@ test("embedRecallQuery：同 timeoutMs 并发去重与 5s TTL、异 timeoutMs �
     assert.equal(lruCalls, 35);
   } finally {
     resetMemoryVectorCacheForTest();
+  }
+});
+
+test("recallPersonaLoreHint：语义兜底阈值 0.60、冷缓存两轮懒预热、规则优先去重、满额短路与 fail-open", async () => {
+  resetMemoryVectorCacheForTest();
+  const dir = mkdtempSync(join(tmpdir(), "persona-lore-recall-"));
+  try {
+    const cachePath = join(dir, "persona-lore-vectors.json");
+    const entries = parsePersonaLore(
+      [
+        "## 免单奶茶",
+        "keys: 奶茶+免单, 30亿+免单",
+        "春节请全国喝奶茶。",
+        "",
+        "## 老熟人：鲸鱼娘",
+        "keys: 鲸鱼娘, deepseek",
+        "DeepSeek 家的杭州同城老乡。",
+        "",
+        "## 开源传统",
+        "keys: 开源+千问, qwen4",
+        "全尺寸开源劳模。",
+      ].join("\n"),
+      "lore.md",
+    );
+    const messages = {
+      persona_lore_header: `${PERSONA_LORE_PREFIX} 下面是与本轮话题直接相关的背景备忘：`,
+    };
+    assert.equal(PERSONA_LORE_SEMANTIC_THRESHOLD, 0.60);
+    assert.ok(buildPersonaLoreEmbedText(entries[0]!).includes("奶茶 免单"));
+
+    // 向量设计（单位向量的点积 = cosine）：
+    // - 免单奶茶: [1, 0, 0]
+    // - 老熟人：鲸鱼娘: [0, 1, 0]
+    // - 开源传统: [0, 0, 1]
+    // - 查询刚好 0.60: [0, 0.60, 0.80] -> 与鲸鱼娘点积 0.60，与开源传统点积 0.80
+    // - 查询 0.59: [0.8074, 0.59, 0] -> 与鲸鱼娘点积 0.59 (< 0.60)
+    // - 查询 刚好仅匹配鲸鱼娘 0.65: [0, 0.65, 0.59] -> 与鲸鱼娘 0.65 (>= 0.60)，与开源传统 0.59 (< 0.60)
+    const calls: string[][] = [];
+    let shouldFail = false;
+    const embedder = createStubEmbedder((texts) => {
+      calls.push([...texts]);
+      if (shouldFail) throw new Error("embed down");
+      return texts.map((t) => {
+        if (t.includes("春节请全国喝奶茶")) return new Float32Array([1, 0, 0]);
+        if (t.includes("杭州同城老乡")) return new Float32Array([0, 1, 0]);
+        if (t.includes("全尺寸开源劳模")) return new Float32Array([0, 0, 1]);
+        if (t === "查询门槛边界未达") return new Float32Array([0, 0.59, 0.59]);
+        if (t === "查询杭州同城AI") return new Float32Array([0, 0.65, 0.59]);
+        if (t === "查询喝奶茶顺便聊同城") return new Float32Array([0.95, 0.62, 0]);
+        return new Float32Array([0, 0, 0]);
+      });
+    });
+
+    // 1) 冷缓存热路径（awaitWarm: false）两轮行为
+    const round1 = await recallPersonaLoreHint(entries, ["最近杭州AI圈怎么样"], messages, {
+      semanticText: "查询杭州同城AI",
+      embedder,
+      cachePath,
+      awaitWarm: false,
+    });
+    assert.equal(round1, undefined, "冷缓存首轮不阻塞，返回 undefined");
+
+    // 等待后台预热落盘
+    await new Promise((r) => setTimeout(r, 40));
+    resetMemoryVectorCacheForTest(); // 清空 query TTL，仅保留磁盘条目缓存
+
+    const callsBeforeRound2 = calls.length;
+    const round2 = await recallPersonaLoreHint(entries, ["最近杭州AI圈怎么样"], messages, {
+      semanticText: "查询杭州同城AI",
+      embedder,
+      cachePath,
+      awaitWarm: false,
+    });
+    assert.ok(round2?.includes("老熟人：鲸鱼娘"), "预热完成后第二轮命中语义词条");
+    assert.equal(round2?.includes("开源传统"), false, "0.59 低于 0.60 阈值不应命中");
+    // 第二轮只应触发查询向量嵌入，零新增条目嵌入
+    assert.deepEqual(calls.slice(callsBeforeRound2), [["查询杭州同城AI"]]);
+
+    // 2) 低于阈值 0.60 返回 undefined
+    const below = await recallPersonaLoreHint(entries, ["随便聊聊"], messages, {
+      semanticText: "查询门槛边界未达",
+      embedder,
+      cachePath,
+      awaitWarm: true,
+    });
+    assert.equal(below, undefined);
+
+    // 3) 规则优先 + 语义补位 + 去重：规则命中免单奶茶，语义同时高分匹配免单奶茶(0.95)与鲸鱼娘(0.62)
+    const hybrid = await recallPersonaLoreHint(entries, ["今天喝奶茶我请你免单"], messages, {
+      semanticText: "查询喝奶茶顺便聊同城",
+      embedder,
+      cachePath,
+      awaitWarm: true,
+    });
+    assert.ok(hybrid !== undefined);
+    const hybridLines = hybrid.split("\n");
+    assert.equal(hybridLines.length, 3);
+    assert.ok(hybridLines[1]!.startsWith("- 免单奶茶："), "规则命中必须排在第一");
+    assert.ok(hybridLines[2]!.startsWith("- 老熟人：鲸鱼娘："), "语义补位排在第二且不重复");
+
+    // 4) 规则已满额（2 条）时零调用 embedder.embedTexts
+    const callsBeforeFull = calls.length;
+    const ruleFull = await recallPersonaLoreHint(
+      entries,
+      ["今天喝奶茶我请你免单 deepseek Qwen4"],
+      messages,
+      {
+        semanticText: "不应该触发嵌入的查询",
+        embedder,
+        cachePath,
+        awaitWarm: true,
+      },
+    );
+    assert.ok(ruleFull !== undefined);
+    assert.equal(calls.length, callsBeforeFull, "规则命中满额应短路跳过 embedTexts");
+
+    // 5) 短文本 (< 2 码点)、无 embedder、无 cachePath、embedder 故障均 fail-open
+    const callsBeforeShort = calls.length;
+    assert.equal(
+      await recallPersonaLoreHint(entries, ["无关的话"], messages, {
+        semanticText: "啊",
+        embedder,
+        cachePath,
+        awaitWarm: true,
+      }),
+      undefined,
+    );
+    assert.equal(calls.length, callsBeforeShort, "不足 2 码点不调 embedder");
+
+    assert.equal(
+      await recallPersonaLoreHint(entries, ["无关的话"], messages, {
+        semanticText: "查询杭州同城AI",
+        embedder,
+      }),
+      undefined,
+    );
+    assert.equal(
+      await recallPersonaLoreHint(entries, ["无关的话"], messages, {
+        semanticText: "查询杭州同城AI",
+        cachePath,
+      }),
+      undefined,
+    );
+
+    resetMemoryVectorCacheForTest();
+    shouldFail = true;
+    const ruleWhenBroken = await recallPersonaLoreHint(entries, ["今天喝奶茶我请你免单"], messages, {
+      semanticText: "查询故障兜底",
+      embedder,
+      cachePath,
+      awaitWarm: true,
+    });
+    assert.ok(ruleWhenBroken?.includes("免单奶茶"), "embedder 故障仍返回规则命中结果");
+    assert.equal(
+      await recallPersonaLoreHint(entries, ["完全无关"], messages, {
+        semanticText: "查询故障兜底",
+        embedder,
+        cachePath,
+        awaitWarm: true,
+      }),
+      undefined,
+    );
+  } finally {
+    resetMemoryVectorCacheForTest();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
