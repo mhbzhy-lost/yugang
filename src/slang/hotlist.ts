@@ -21,6 +21,8 @@ import {
 } from "../external/news-client.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
 import { SLANG_HOTLIST_SOURCES, type SlangHotlistSourceId } from "../fish-config.ts";
+import { toAbortError } from "../lib/abort.ts";
+import { readBodyCapped, ResponseTooLargeError } from "../lib/http.ts";
 
 export interface HotlistCandidate {
   title: string;
@@ -60,12 +62,6 @@ const defaultHealthStates = new Map<SlangHotlistSourceId, HotlistHealthState>();
 
 function isHotlistSourceId(value: string): value is SlangHotlistSourceId {
   return (SLANG_HOTLIST_SOURCES as readonly string[]).includes(value);
-}
-
-function toAbortError(reason: unknown): Error {
-  if (reason instanceof Error && reason.name === "AbortError") return reason;
-  const message = reason instanceof Error ? reason.message : "The operation was aborted.";
-  return new DOMException(message, "AbortError");
 }
 
 function normalizeClusterKey(title: string): string {
@@ -128,40 +124,13 @@ function cleanHotlistTitle(rawTitle: string): string {
   return sanitized.replace(/^#+|#+$/g, "").trim();
 }
 
-async function readJsonCapped(res: Response, maxBytes: number): Promise<unknown> {
-  const declared = Number(res.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await Promise.resolve(res.body?.cancel()).catch(() => undefined);
-    throw new Error(`响应超限(${declared}B)`);
-  }
-  const reader = res.body?.getReader();
+async function readJsonCapped(res: Response, maxBytes: number, signal?: AbortSignal): Promise<unknown> {
   let text: string;
-  if (!reader) {
-    text = await res.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes) {
-      throw new Error(`响应超限(>${maxBytes}B)`);
-    }
-  } else {
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(`响应超限(>${maxBytes}B)`);
-      }
-      chunks.push(value);
-    }
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    text = new TextDecoder("utf-8").decode(merged);
+  try {
+    text = await readBodyCapped(res, maxBytes, { signal });
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) throw new Error(`响应超限(>${maxBytes}B)`);
+    throw error;
   }
 
   try {
@@ -278,7 +247,7 @@ export async function fetchSlangHotlistCandidates(options: {
           await Promise.resolve(res.body?.cancel()).catch(() => undefined);
           throw new Error(`HTTP ${res.status}`);
         }
-        const json = await readJsonCapped(res, maxBytes);
+        const json = await readJsonCapped(res, maxBytes, reqSignal);
         const titles = extractTitlesFromEnvelope(json, source);
         markHealthOk(healthStates, source, log);
         return { source, titles };

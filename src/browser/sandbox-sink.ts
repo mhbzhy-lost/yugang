@@ -1,13 +1,17 @@
 /**
- * 浏览器抓包 → 沙盒工作区同步桥。
+ * 浏览器抓包 → 沙盒工作区同步桥（计划 B 单轨：每步一份 `content` + `contentKind`）。
  *
  * 职责：
  * 1. 使用保留换行的 `sanitizeSandboxOutput` + 双遍 `redactSecrets` 清洗抓包文本（绝不用 200 字单行折叠的 `sanitizeExternalText`）；
  * 2. 剥离审计 URL 中的敏感 query/hash 参数与 userinfo 密码；
- * 3. 将每步抓包（ARIA snapshot + innerText）按 UTF-8 字节上限（默认 15KB，对齐 `sandbox_read` 单次 16K 限制）切分写入 `browser/<runId>/step-NN-pK.txt`，并写入 `browser/<runId>/index.json`；
+ * 3. 将每步抓包按 UTF-8 字节上限（默认 15KB，对齐 `sandbox_read` 单次 16K 限制）切分写入沙盒：
+ *    - 清洗后 ≤15KB：单文件 `browser/<runId>/step-NN.md`（markdown）/ `step-NN.txt`（snapshot），无 `-p1` 后缀；
+ *    - >15KB：按需切分 `step-NN-p1.<ext>`、`p2.<ext>`…，每片不超限且不劈开多字节字符；
+ *    - 并写入 `browser/<runId>/index.json`（含每步实际文件 `chunks`）；
  * 4. 当 `sandboxClient` 缺省或写入失败时优雅降级返回 `warning`，不阻塞浏览器主流程。
  */
 import type { ConversationId } from "@earendil-works/pi-durable";
+import type { BrowserContentKind } from "./client.ts";
 import { redactSecrets } from "../media/draw-remote/redact.ts";
 import { sanitizeSandboxOutput, type SandboxClient } from "../sandbox/client.ts";
 import { sandboxSessionIdOf } from "../tools/sandbox-shared.ts";
@@ -76,11 +80,12 @@ export interface CreateBrowserSandboxSinkOptions {
 }
 
 export interface BrowserSandboxSink {
+  /** 写入单步抓包：`contentKind === "markdown"` 落 `.md`，否则（缺省 snapshot）落 `.txt`。 */
   saveStepCapture(
     step: number,
     meta: BrowserStepCaptureMeta,
-    rawSnapshot?: string,
-    rawText?: string,
+    rawContent?: string,
+    contentKind?: BrowserContentKind,
     signal?: AbortSignal,
   ): Promise<{ files: string[]; warning?: string }>;
   saveIndex(
@@ -258,11 +263,12 @@ function splitUtf8ByBytes(text: string, maxBytes: number): string[] {
   return chunks.length > 0 ? chunks : [""];
 }
 
+/** 拼单步抓包文件正文：头部（动作 / 脱敏 URL / 标题 / 状态）+ 单轨正文节。 */
 function formatStepStream(
   step: number,
   meta: BrowserStepCaptureMeta,
-  rawSnapshot: string | undefined,
-  rawText: string | undefined,
+  rawContent: string | undefined,
+  contentKind: BrowserContentKind | undefined,
   extraSecrets: readonly string[],
 ): string {
   const paddedStep = String(step).padStart(2, "0");
@@ -272,17 +278,17 @@ function formatStepStream(
   if (meta.title) lines.push(`title: ${sanitizeBrowserCaptureText(meta.title, 500, extraSecrets)}`);
   if (meta.status !== undefined) lines.push(`status: ${meta.status}`);
 
-  const snapshot = rawSnapshot ? sanitizeBrowserCaptureText(rawSnapshot, DEFAULT_CAPTURE_MAX_CHARS, extraSecrets) : "";
-  if (snapshot) {
-    lines.push("", "[ARIA Snapshot]", snapshot);
-  }
-
-  const text = rawText ? sanitizeBrowserCaptureText(rawText, DEFAULT_CAPTURE_MAX_CHARS, extraSecrets) : "";
-  if (text) {
-    lines.push("", "[Page Text]", text);
+  const content = rawContent ? sanitizeBrowserCaptureText(rawContent, DEFAULT_CAPTURE_MAX_CHARS, extraSecrets) : "";
+  if (content) {
+    lines.push("", contentKind === "markdown" ? "[Page Markdown]" : "[ARIA Snapshot]", content);
   }
 
   return lines.join("\n");
+}
+
+/** 单轨文件扩展名：markdown → md，snapshot → txt。 */
+export function browserCaptureExt(contentKind: BrowserContentKind | undefined): "md" | "txt" {
+  return contentKind === "markdown" ? "md" : "txt";
 }
 
 function sanitizeWarning(err: unknown, extraSecrets: readonly string[]): string {
@@ -323,19 +329,25 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
   const stepChunks = new Map<number, string[]>();
 
   return {
-    async saveStepCapture(step, meta, rawSnapshot, rawText, signal) {
+    async saveStepCapture(step, meta, rawContent, contentKind, signal) {
       if (!opts.sandboxClient) {
         return { files: [], warning: "sandbox_unavailable: sandboxClient 未配置，跳过写入抓包文件" };
       }
 
       const stepNo = Math.max(0, Math.floor(step));
       const paddedStep = String(stepNo).padStart(2, "0");
-      const content = formatStepStream(stepNo, meta, rawSnapshot, rawText, extraSecrets);
+      const kind: BrowserContentKind | undefined = contentKind === "markdown" || contentKind === "snapshot" ? contentKind : undefined;
+      const content = formatStepStream(stepNo, meta, rawContent, kind, extraSecrets);
       const chunks = splitUtf8ByBytes(content, maxChunkBytes);
+      const ext = browserCaptureExt(kind);
       const writtenFiles: string[] = [];
 
       for (let i = 0; i < chunks.length; i++) {
-        const path = `browser/${safeRunId}/step-${paddedStep}-p${i + 1}.txt`;
+        // ≤ 15KB 单文件无 -p1 后缀；> 15KB 才按需分片 p1 / p2 …
+        const path =
+          chunks.length === 1
+            ? `browser/${safeRunId}/step-${paddedStep}.${ext}`
+            : `browser/${safeRunId}/step-${paddedStep}-p${i + 1}.${ext}`;
         try {
           await opts.sandboxClient.write({ sessionId, path, content: chunks[i]! }, signal);
           writtenFiles.push(path);

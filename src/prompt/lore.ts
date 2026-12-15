@@ -320,8 +320,8 @@ export async function recallPersonaLoreHint(
     });
 
     const pickedIds = new Set(picked.map((entry) => entry.id));
-    let vecMap: Map<string, number[]>;
-    let queryVec: number[] | undefined;
+    let vecMap: ReadonlyMap<string, readonly number[]>;
+    let queryVec: Float32Array | undefined;
 
     if (options.awaitWarm) {
       [vecMap, queryVec] = await Promise.all([

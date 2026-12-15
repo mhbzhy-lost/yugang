@@ -12,9 +12,10 @@
  * 同一会话多次重启还会写出 cost 完全相同的重复条）。容器化后每次部署都重启，
  * 这个旧 bug 从「偶发」变成「每次部署必发」。
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { UsageState } from "@earendil-works/pi-durable";
+import { writeJsonAtomic } from "../lib/fs.ts";
 
 export interface UsageSnapshot {
   input: number;
@@ -93,10 +94,7 @@ function loadBaseline(path: string): Map<string, UsageSnapshot> {
 /** 原子写基线（tmp + rename）；写失败只告警，不阻断记账。 */
 function saveBaseline(path: string, last: Map<string, UsageSnapshot>): void {
   try {
-    mkdirSync(join(path, ".."), { recursive: true });
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(Object.fromEntries(last)));
-    renameSync(tmp, path);
+    writeJsonAtomic(path, Object.fromEntries(last));
   } catch (error) {
     console.error("[鱼缸] 用量基线写入失败", error instanceof Error ? error.message : error);
   }

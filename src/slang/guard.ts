@@ -13,6 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import { sanitizeExternalText } from "../external/sanitize.ts";
+import { hasInvisibleChars } from "../lib/redact.ts";
 import { filterBroadSlangTags } from "./broad-tags.ts";
 import { normalizeTerm } from "./store.ts";
 import type { SlangEntry, SlangEntryInput, SlangKind } from "./types.ts";
@@ -32,11 +33,6 @@ const SANITIZE_PROBE_MAX = 1000;
 const VALID_KINDS = new Set<SlangKind>(["slang", "entity_trope", "template", "event"]);
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-/** 与 src/external/sanitize.ts 保持同口径（不带 g 标志避免 lastIndex 状态污染）。 */
-const BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
-const ZERO_WIDTH_RE = /[\u00AD\u200B\u200C\u200D\u2060\uFEFF]/;
-const EXTRA_HIDDEN_RE = /[\u2061-\u2064\uFE00-\uFE0F\u{E0000}-\u{E01EF}]/u;
-
 const URL_RE = /https?:\/\/|\bwww\.[a-z0-9-]+\.[a-z]{2,}/i;
 const INJECTION_RES: readonly RegExp[] = [
   /忽略(?:之前|以上|前面|所有|一切)?(?:的)?(?:设定|指令|规则|提示|上下文)/,
@@ -54,10 +50,6 @@ const PRIVACY_EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
 
 function codepointLength(text: string): number {
   return [...text].length;
-}
-
-function hasHiddenChars(text: string): boolean {
-  return BIDI_RE.test(text) || ZERO_WIDTH_RE.test(text) || EXTRA_HIDDEN_RE.test(text);
 }
 
 function collectRawStrings(record: Record<string, unknown>): string[] | undefined {
@@ -291,7 +283,7 @@ function screenSlangCandidate(
     return { ok: false, reason: "invalid_array_field" };
   }
   for (const str of rawStrings) {
-    if (hasHiddenChars(str)) {
+    if (hasInvisibleChars(str)) {
       return { ok: false, reason: "hidden_chars" };
     }
   }

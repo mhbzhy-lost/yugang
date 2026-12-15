@@ -10,6 +10,9 @@
  *  - 若 `config.proxy` 非空，复用 `createProxyFetch`（绝不设进程级 `NODE_USE_ENV_PROXY`）。
  */
 import { sanitizeExternalText } from "../external/sanitize.ts";
+import { toAbortError } from "../lib/abort.ts";
+import { readBodyCapped, ResponseTooLargeError } from "../lib/http.ts";
+import { redactSecrets } from "../lib/redact.ts";
 import { createProxyFetch } from "../media/proxy-fetch.ts";
 import type { EmbeddingModelConfig } from "../model/config.ts";
 
@@ -106,30 +109,10 @@ function normalizeInputText(text: string): string {
   return codepoints.slice(0, MAX_TEXT_CODEPOINTS).join("");
 }
 
-function redactSecrets(text: string, apiKey: string): string {
-  let out = text;
-  const trimmedKey = apiKey.trim();
-  const candidates = [apiKey, trimmedKey].filter((k, i, arr) => k.length >= 3 && arr.indexOf(k) === i);
-  candidates.sort((a, b) => b.length - a.length);
-  for (const secret of candidates) {
-    out = out.split(secret).join("***");
-  }
-  out = out.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer ***");
-  out = out.replace(/((?:api[_-]?key|authorization)\s*[:=]\s*)[^\s,;"]+/gi, "$1***");
-  out = out.replace(/\bsk-[A-Za-z0-9_-]{6,}/g, "***");
-  return out;
-}
-
 function cleanErrorDetail(raw: string, apiKey: string): string {
-  const firstPass = redactSecrets(raw, apiKey);
+  const firstPass = redactSecrets(raw, [apiKey]);
   const sanitized = sanitizeExternalText(firstPass, { maxLen: ERROR_SNIPPET_MAX });
-  return redactSecrets(sanitized, apiKey);
-}
-
-function toAbortError(reason: unknown): Error {
-  if (reason instanceof Error && reason.name === "AbortError") return reason;
-  const message = reason instanceof Error ? reason.message : "The operation was aborted.";
-  return new DOMException(message, "AbortError");
+  return redactSecrets(sanitized, [apiKey]);
 }
 
 function isAbortOrTimeoutName(error: unknown): boolean {
@@ -138,40 +121,16 @@ function isAbortOrTimeoutName(error: unknown): boolean {
   return name === "AbortError" || name === "TimeoutError";
 }
 
-async function readResponseTextCapped(res: Response, maxBytes: number): Promise<string> {
-  const declared = Number(res.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await Promise.resolve(res.body?.cancel()).catch(() => undefined);
-    throw new EmbeddingUnavailableError("bad_response", `Embedding 响应超限(>${maxBytes}B)`);
-  }
-  const reader = res.body?.getReader();
-  if (!reader) {
-    const text = await res.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+/** 封顶读 Embedding 响应体，超限统一包成 bad_response（保持既有文案）；signal 让挂起的读流也能被超时 / 取消打断。 */
+async function readEmbeddingBodyText(res: Response, maxBytes: number, signal?: AbortSignal): Promise<string> {
+  try {
+    return await readBodyCapped(res, maxBytes, { signal });
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) {
       throw new EmbeddingUnavailableError("bad_response", `Embedding 响应超限(>${maxBytes}B)`);
     }
-    return text;
+    throw error;
   }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value) continue;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new EmbeddingUnavailableError("bad_response", `Embedding 响应超限(>${maxBytes}B)`);
-    }
-    chunks.push(value);
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder("utf-8").decode(merged);
 }
 
 function parseEmbeddingsResponse(
@@ -304,7 +263,7 @@ export function createEmbeddingClient(
         throw new EmbeddingUnavailableError("http_error", `Embedding HTTP ${res.status}${suffix}`);
       }
 
-      const bodyText = await readResponseTextCapped(res, MAX_RESPONSE_BYTES);
+      const bodyText = await readEmbeddingBodyText(res, MAX_RESPONSE_BYTES, reqSignal);
       const { vectors, promptTokens, totalTokens } = parseEmbeddingsResponse(bodyText, batch.length);
       if (options?.onUsage && (promptTokens > 0 || totalTokens > 0)) {
         try {

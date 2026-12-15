@@ -2,15 +2,15 @@
  * 隔离浏览器子代理执行循环（models.browser）：
  *
  * 1. 基于 `pi-ai` `streamSimple` + `agents/browser/{system.md,tools.json}` 驱动多步浏览器操作；
- * 2. 每步将全量保留换行的 ARIA snapshot 与页面正文写入 `BrowserSandboxSink`，同时把喂给子代理模型的观测截断在 ≤ 4KB；
+ * 2. 每步将全量保留换行的单轨抓包（`content` + `contentKind`：snapshot / markdown）写入 `BrowserSandboxSink`，同时把喂给子代理模型的观测截断在 ≤ 4KB；
  * 3. 每步生成脱敏的 `BrowserAuditStep`（截断 params、脱敏 URL、≤ 2KB observationExcerpt）并触发 `onStep` 供渐进持久化；
  * 4. 仅收集经 `validateBrowserUrl` 守卫核验通过且不含敏感凭据的原始 `verifiedFinalUrls`；
- * 5. 遇 abort / 超时 / 异常时清理调用 `client.abort(runId)`、保留已完成步骤并写入 `index.json`。
+ * 5. 遇 abort / 超时 / 异常时清理调用 `client.abort(runId)`、保留已完成步骤并写入 `index.json`；轮末 `client.close(runId)` 由 `createBrowserTool` 的 finally 负责。
  */
 import type { AssistantMessage, Models, Tool, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { buildCandidateChain, modelKey, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 import type { PromptSet } from "../prompt/index.ts";
-import type { BrowserClient, BrowserActionResult } from "./client.ts";
+import type { BrowserActionResult, BrowserClient, BrowserContentKind } from "./client.ts";
 import {
   hasSensitiveUrlCredentials,
   redactAuditUrl,
@@ -48,7 +48,8 @@ export interface BrowserAuditStep {
   readonly status?: number;
   readonly observationExcerpt?: string;
   readonly sandboxFiles?: string[];
-  readonly screenshotRelPath?: string;
+  /** 本步抓包类型（与 `sandboxFiles` 扩展名对应：snapshot → .txt，markdown → .md）。 */
+  readonly contentKind?: BrowserContentKind;
   readonly durationMs: number;
   readonly error?: string;
 }
@@ -80,7 +81,6 @@ export interface BrowserSubagentResult {
   readonly verifiedFinalUrls: readonly string[];
   readonly sandboxFiles: readonly string[];
   readonly indexFile?: string;
-  readonly screenshots: readonly string[];
   readonly warnings: readonly string[];
   readonly aborted: boolean;
   readonly error?: string;
@@ -208,17 +208,12 @@ function sanitizeAuditParams(
 
 function buildObservationExcerpt(res: BrowserActionResult, extraSecrets: readonly string[]): string | undefined {
   const parts: string[] = [];
-  if (res.error) {
+  if (!res.ok) {
     const errText = sanitizeBrowserCaptureText(res.error, 500, extraSecrets);
     if (errText) parts.push(`error: ${errText}`);
-  }
-  if (res.snapshot) {
-    const snap = sanitizeBrowserCaptureText(res.snapshot, 2500, extraSecrets);
-    if (snap) parts.push(`[ARIA]\n${snap}`);
-  }
-  if (res.text) {
-    const txt = sanitizeBrowserCaptureText(res.text, 2500, extraSecrets);
-    if (txt) parts.push(`[Text]\n${txt}`);
+  } else if (res.content) {
+    const body = sanitizeBrowserCaptureText(res.content, 2500, extraSecrets);
+    if (body) parts.push(`${res.contentKind === "markdown" ? "[Markdown]" : "[ARIA]"}\n${body}`);
   }
   if (parts.length === 0) return undefined;
   return truncateUtf8(parts.join("\n"), MAX_AUDIT_EXCERPT_BYTES, "\n...(truncated)");
@@ -234,12 +229,11 @@ function formatLlmObservation(
   if (res.status !== undefined) lines.push(`status: ${res.status}`);
   if (res.finalUrl) lines.push(`finalUrl: ${redactAuditUrl(res.finalUrl, extraSecrets)}`);
   if (res.title) lines.push(`title: ${sanitizeBrowserCaptureText(res.title, 200, extraSecrets)}`);
-  if (res.error) lines.push(`error: ${sanitizeBrowserCaptureText(res.error, 300, extraSecrets)}`);
-  if (res.screenshotRelPath) lines.push(`screenshotRelPath: ${sanitizeBrowserCaptureText(res.screenshotRelPath, 200, extraSecrets)}`);
+  if (!res.ok) lines.push(`error: ${sanitizeBrowserCaptureText(res.error, 300, extraSecrets)}`);
   if (sandboxFiles.length > 0) lines.push(`sandboxFiles: ${sandboxFiles.join(", ")}`);
   if (atMaxSteps) lines.push("note: 已达最大步数，请立即总结当前结果，不要再调用工具。");
 
-  if (res.tabs && res.tabs.length > 0) {
+  if (res.ok && res.tabs && res.tabs.length > 0) {
     lines.push("", "[Tabs]");
     for (const tab of res.tabs.slice(0, 20)) {
       const marker = tab.active ? "*" : " ";
@@ -249,13 +243,12 @@ function formatLlmObservation(
     }
   }
 
-  if (res.snapshot) {
-    const snap = sanitizeBrowserCaptureText(res.snapshot, 8000, extraSecrets);
-    if (snap) lines.push("", "[ARIA Snapshot]", snap);
-  }
-  if (res.text) {
-    const txt = sanitizeBrowserCaptureText(res.text, 8000, extraSecrets);
-    if (txt) lines.push("", "[Page Text]", txt);
+  // 单轨：一份 content，按 contentKind 标注节名
+  if (res.ok && res.content) {
+    const body = sanitizeBrowserCaptureText(res.content, 8000, extraSecrets);
+    if (body) {
+      lines.push("", res.contentKind === "markdown" ? "[Page Markdown]" : "[ARIA Snapshot]", body);
+    }
   }
 
   return truncateUtf8(lines.join("\n"), MAX_LLM_OBSERVATION_BYTES, "\n...(观测已截断，完整内容已同步沙盒)");
@@ -308,7 +301,6 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
   const steps: BrowserAuditStep[] = [];
   const verifiedFinalUrls: string[] = [];
   const sandboxFiles: string[] = [];
-  const screenshots: string[] = [];
   const warnings: string[] = [];
 
   let summary = "";
@@ -448,7 +440,6 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       try {
         actionRes = await opts.client.action(
           {
-            persona: opts.persona,
             runId: safeRunId,
             step: stepNo,
             action: call.name,
@@ -479,8 +470,8 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       const sinkRes = await opts.sandboxSink.saveStepCapture(
         stepNo,
         captureMeta,
-        actionRes.snapshot,
-        actionRes.text,
+        actionRes.ok ? actionRes.content : undefined,
+        actionRes.ok ? actionRes.contentKind : undefined,
         AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
       );
       if (sinkRes.warning) warnings.push(sinkRes.warning);
@@ -497,16 +488,12 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         }
       }
 
-      if (actionRes.ok && actionRes.screenshotRelPath) {
-        screenshots.push(actionRes.screenshotRelPath);
-      }
-
       const sanitizedParams = sanitizeAuditParams(params, extraSecrets);
       const safeRequestUrl = actionRes.requestUrl ? redactAuditUrl(actionRes.requestUrl, extraSecrets) : undefined;
       const safeFinalUrl = actionRes.finalUrl ? redactAuditUrl(actionRes.finalUrl, extraSecrets) : undefined;
       const safeTitle = actionRes.title ? sanitizeBrowserCaptureText(actionRes.title, 300, extraSecrets) : undefined;
       const observationExcerpt = buildObservationExcerpt(actionRes, extraSecrets);
-      const safeStepError = actionRes.error ? sanitizeBrowserCaptureText(actionRes.error, 300, extraSecrets) : undefined;
+      const safeStepError = !actionRes.ok ? sanitizeBrowserCaptureText(actionRes.error, 300, extraSecrets) : undefined;
 
       const auditStep: BrowserAuditStep = {
         step: stepNo,
@@ -518,7 +505,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         ...(actionRes.status !== undefined ? { status: actionRes.status } : {}),
         ...(observationExcerpt ? { observationExcerpt } : {}),
         ...(sinkRes.files.length > 0 ? { sandboxFiles: sinkRes.files } : {}),
-        ...(actionRes.screenshotRelPath ? { screenshotRelPath: actionRes.screenshotRelPath } : {}),
+        ...(actionRes.ok && actionRes.contentKind ? { contentKind: actionRes.contentKind } : {}),
         durationMs,
         ...(safeStepError ? { error: safeStepError } : {}),
       };
@@ -590,7 +577,6 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
     verifiedFinalUrls,
     sandboxFiles,
     ...(indexRes.indexFile ? { indexFile: indexRes.indexFile } : {}),
-    screenshots,
     warnings,
     aborted,
     ...(finalError ? { error: finalError } : {}),

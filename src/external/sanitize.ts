@@ -6,6 +6,7 @@
  * 按码点长度截断。工具层（bili_search / bili_video）与新闻客户端共用这两个入口，
  * 不许各处自写正则。
  */
+import { BIDI_RE, CONTROL_RE, ZERO_WIDTH_RE } from "../lib/redact.ts";
 
 /** 单段外部文本的缺省长度上限（字）：标题/摘要类足够，调用方可按场景收窄。 */
 export const EXTERNAL_TEXT_MAX = 200;
@@ -17,15 +18,6 @@ export interface SanitizeTextOptions {
   /** 截断上限（按 Unicode 码点数，不劈开代理对）；缺省 EXTERNAL_TEXT_MAX。 */
   maxLen?: number;
 }
-
-/** 双向排版控制符：LRM/RLM/嵌录与隔离符，能让「看到的顺序」和「逻辑顺序」不一致。 */
-const BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
-
-/** 零宽字符：零宽空格/连接符/非断字符/软连字符/BOM，肉眼不可见，常被用来夹带关键词。 */
-const ZERO_WIDTH_RE = /[\u00AD\u200B\u200C\u200D\u2060\uFEFF]/g;
-
-/** 控制字符：C0 全量（含 \t\n\r）与 C1/DEL，一律替换成空格再收敛。 */
-const CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
 
 /**
  * URL 内部禁止出现的字符：控制字符（C0/C1/DEL）与任意空白。只用于 .test() 拒绝，**严禁带 /g 标志**——

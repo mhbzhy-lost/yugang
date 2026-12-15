@@ -1,0 +1,460 @@
+/**
+ * fish.config.json 校验底座（pi-schema 声明式）：checkBySchema / checkSoftObjectBlock / coerceNumericInput /
+ * findCredentialKey 的契约，以及 engage / ammo / news / video / drawRemote / slang 六个软校验块迁到新底座后
+ * 既有文案、合并语义与 config 工具点路径拦截 100% 不变。
+ *
+ * 参照 test/slang-config.test.ts，在首次 import 业务模块前将 YUGANG_FISH_CONFIG 指到临时目录，绝不碰仓库根的 fish.config.json。
+ */
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { LiveDoc } from "@earendil-works/pi-durable";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const WORK = mkdtempSync(join(tmpdir(), "yg-fish-config-schema-"));
+const CONFIG_PATH = join(WORK, "fish.config.json");
+process.env.YUGANG_FISH_CONFIG = CONFIG_PATH;
+
+const {
+  checkBySchema,
+  checkSoftObjectBlock,
+  coerceNumericInput,
+  findCredentialKey,
+} = await import("../src/fish-config-schema.ts");
+const {
+  AMMO_DEFAULTS,
+  ENGAGE_DEFAULTS,
+  FISH_CONFIG_FIELDS,
+  NEWS_DEFAULTS,
+  VIDEO_DEFAULTS,
+  loadFishConfig,
+} = await import("../src/fish-config.ts");
+const { FISH_CONFIG_PATH } = await import("../src/paths.ts");
+
+/**
+ * config 工具链路（set 拒盘 / 落盘）只做运行时验证：它的闭包穿过 src/tools/** 的历史 strict 告警，不进类型检查根集合
+ * （与 test/slang-config.test.ts / test/draw-config.test.ts 同款），所以经运行时 URL 动态加载而非静态 import，
+ * 否则 tsc 会顺着它把整个 tools 闭包拉进本文件的类型检查。
+ */
+const runtimeModule = (rel: string): Promise<any> => import(new URL(rel, import.meta.url).href);
+const { loadPrompts } = await runtimeModule("../src/prompt/index.ts");
+const { loadToolManifests } = await runtimeModule("../src/tools/manifest.ts");
+const { mergeToolMessages } = await runtimeModule("../src/tools/loader.ts");
+const { createConfigTool } = await runtimeModule("../src/tools/config/tool.ts");
+const { bool, int, num, oneOf, str, arr } = await import("@earendil-works/pi-schema");
+delete process.env.YUGANG_FISH_CONFIG;
+
+after(() => rmSync(WORK, { recursive: true, force: true }));
+
+type FieldCheck<T = unknown> = import("../src/fish-config.ts").FieldCheck<T>;
+type EngageConfig = import("../src/fish-config.ts").EngageConfig;
+
+function spec(name: string) {
+  const found = FISH_CONFIG_FIELDS.find((field) => field.name === name);
+  assert.ok(found, `FISH_CONFIG_FIELDS 里没有 ${name}`);
+  return found;
+}
+
+function rejectReason(result: FieldCheck): string {
+  assert.equal(result.ok, false, `应当拒绝：${JSON.stringify(result)}`);
+  return (result as Extract<FieldCheck, { ok: false }>).reason;
+}
+
+function okValue<T>(result: FieldCheck<T> | FieldCheck): T {
+  assert.ok(result.ok, `应当合法：${JSON.stringify(result)}`);
+  return (result as Extract<FieldCheck<T>, { ok: true }>).value;
+}
+
+/** 演示块：和真实块同款语义（布尔 / 数字串兼容 + 向下取整 / 字符串数组 / 整块至少一个合法字段）。 */
+interface DemoConfig {
+  enabled: boolean;
+  seconds: number;
+  tags: string[];
+}
+const DEMO_DEFAULTS: DemoConfig = { enabled: true, seconds: 6, tags: ["a"] };
+function makeDemoCheck(options: { requireAtLeastOne?: boolean; scanCredentials?: boolean; notObjectReason?: string } = {}) {
+  return checkSoftObjectBlock<DemoConfig>("demo", {
+    enabled: { schema: bool(), reason: "demo.enabled 必须是 true/false" },
+    seconds: {
+      schema: num({ minimum: 0, maximum: 60 }),
+      reason: "demo.seconds 必须在 0–60，已回默认",
+      preprocess: coerceNumericInput,
+      normalize: Math.floor,
+    },
+    tags: { schema: arr(str()), reason: "demo.tags 必须是字符串数组" },
+  }, {
+    finalize: (partial) => ({ ...DEMO_DEFAULTS, ...partial }),
+    ...(options.requireAtLeastOne
+      ? { requireAtLeastOne: { emptyReason: "demo 至少要有一个合法参数", withProblemsPrefix: "demo 至少要有一个合法参数" } }
+      : {}),
+    ...(options.scanCredentials ? { scanCredentials: true } : {}),
+    ...(options.notObjectReason ? { notObjectReason: options.notObjectReason } : {}),
+  });
+}
+
+test("coerceNumericInput：只转非空数字串，空串/空白/非数字串原样交给 pi-schema 拒绝", () => {
+  assert.equal(coerceNumericInput("10"), 10);
+  assert.equal(coerceNumericInput(" 12.5 "), 12.5);
+  assert.equal(coerceNumericInput("1e3"), 1000);
+  assert.equal(coerceNumericInput(""), "");
+  assert.equal(coerceNumericInput("   "), "   ");
+  assert.ok(Number.isNaN(coerceNumericInput("abc") as number));
+  assert.equal(coerceNumericInput(7), 7);
+  assert.equal(coerceNumericInput(true), true);
+  assert.equal(coerceNumericInput(null), null);
+  assert.deepEqual(coerceNumericInput([1]), [1]);
+});
+
+test("checkBySchema：bool / int / num(+coerce+floor) / oneOf 的接受与拒绝都报同一个中文 reason", () => {
+  const checkBool = checkBySchema(bool(), "flag 必须是 true/false");
+  assert.deepEqual(checkBool(true), { ok: true, value: true });
+  assert.deepEqual(checkBool(false), { ok: true, value: false });
+  for (const bad of ["true", 1, 0, null, "", {}, []]) assert.deepEqual(checkBool(bad), { ok: false, reason: "flag 必须是 true/false" });
+
+  const checkInt = checkBySchema(int({ minimum: 1, maximum: 30 }), "steps 必须是 1–30 的整数", { preprocess: coerceNumericInput });
+  assert.deepEqual(checkInt(12), { ok: true, value: 12 });
+  assert.deepEqual(checkInt(12.0), { ok: true, value: 12 });
+  assert.deepEqual(checkInt("12"), { ok: true, value: 12 }, "数字串兼容");
+  for (const bad of [12.5, "12.5", 0, 31, -1, "", "abc", null, true]) {
+    assert.deepEqual(checkInt(bad), { ok: false, reason: "steps 必须是 1–30 的整数" }, `应拒绝 ${JSON.stringify(bad)}`);
+  }
+
+  const checkSeconds = checkBySchema(num({ minimum: 15, maximum: 3600 }), "freeSeconds 必须在 15–3600", {
+    preprocess: coerceNumericInput,
+    normalize: Math.floor,
+  });
+  assert.deepEqual(checkSeconds("60"), { ok: true, value: 60 }, "数字串 → 向下取整后的数");
+  assert.deepEqual(checkSeconds(3600), { ok: true, value: 3600 });
+  for (const bad of ["", "   ", "abc", null, true, 14.9, 3600.1, NaN, Infinity]) {
+    assert.deepEqual(checkSeconds(bad), { ok: false, reason: "freeSeconds 必须在 15–3600" }, `应拒绝 ${JSON.stringify(bad)}`);
+  }
+
+  const checkChance = checkBySchema(num({ minimum: 0, maximum: 20 }), "size 必须在 0–20", { preprocess: coerceNumericInput, normalize: Math.floor });
+  assert.deepEqual(checkChance(7.9), { ok: true, value: 7 }, "小数向下取整");
+  assert.deepEqual(checkChance("7.9"), { ok: true, value: 7 });
+  assert.deepEqual(checkChance(""), { ok: false, reason: "size 必须在 0–20" }, "空串不得被转成 0");
+  assert.deepEqual(checkChance("abc"), { ok: false, reason: "size 必须在 0–20" });
+
+  const checkEnum = checkBySchema(oneOf(["gpt", "wan"]), "provider 仅支持 gpt / wan");
+  assert.deepEqual(checkEnum("gpt"), { ok: true, value: "gpt" });
+  for (const bad of ["GPT", "dalle", 1, null, undefined, true]) {
+    assert.deepEqual(checkEnum(bad), { ok: false, reason: "provider 仅支持 gpt / wan" }, `应拒绝 ${JSON.stringify(bad)}`);
+  }
+
+  // FieldCheck 升级为默认泛型后，带类型的值与无参引用都能直接标注
+  const typed: FieldCheck<boolean> = checkBool(true);
+  const loose: FieldCheck = checkBool(true);
+  if (typed.ok) assert.equal(typeof typed.value, "boolean");
+  if (loose.ok) assert.equal(typeof loose.value, "boolean");
+});
+
+test("checkSoftObjectBlock：finalize 完整合并默认对象，未知键告警但不阻断合法键，零字段时无 problems", () => {
+  const check = makeDemoCheck();
+  const mixed = check({ enabled: false, seconds: "30", extra: 1 });
+  assert.deepEqual(mixed, {
+    ok: true,
+    value: { ...DEMO_DEFAULTS, enabled: false, seconds: 30 },
+    problems: ["demo.extra 不是受控字段，已忽略"],
+  });
+  assert.deepEqual(check({}), { ok: true, value: DEMO_DEFAULTS }, "零字段：返回完整默认对象且不带 problems 键");
+  assert.deepEqual(check({ tags: [] }), { ok: true, value: { ...DEMO_DEFAULTS, tags: [] } }, "空数组是显式合法值");
+  assert.deepEqual(check({ seconds: 7.9 }), { ok: true, value: { ...DEMO_DEFAULTS, seconds: 7 } });
+  assert.deepEqual(check(undefined), { ok: false, reason: "demo 必须是对象" });
+  for (const bad of [null, "x", 7, true, []]) assert.deepEqual(check(bad), { ok: false, reason: "demo 必须是对象" });
+  assert.deepEqual(
+    makeDemoCheck({ notObjectReason: "demo 形状不对" })([]),
+    { ok: false, reason: "demo 形状不对" },
+    "notObjectReason 可覆盖非对象文案",
+  );
+});
+
+test("checkSoftObjectBlock：告警带完整点路径；requireAtLeastOne 零有效时把明细用「；」拼进括号", () => {
+  const check = makeDemoCheck({ requireAtLeastOne: true });
+  const partial = check({ enabled: true, seconds: 999, extra: 1 });
+  assert.deepEqual(partial, {
+    ok: true,
+    value: { ...DEMO_DEFAULTS, enabled: true },
+    problems: ["demo.seconds 必须在 0–60，已回默认", "demo.extra 不是受控字段，已忽略"],
+  });
+  assert.deepEqual(
+    check({ seconds: 999, tags: "x", extra: 1 }),
+    {
+      ok: false,
+      reason: "demo 至少要有一个合法参数（demo.seconds 必须在 0–60，已回默认；demo.tags 必须是字符串数组；demo.extra 不是受控字段，已忽略）",
+    },
+    "全非法：前缀 + 括号内按字段顺序用「；」拼接全部明细",
+  );
+  assert.deepEqual(check({ extra: 1 }), { ok: false, reason: "demo 至少要有一个合法参数（demo.extra 不是受控字段，已忽略）" });
+  assert.deepEqual(check({}), { ok: false, reason: "demo 至少要有一个合法参数" }, "零字段且零告警：报 emptyReason");
+  assert.deepEqual(
+    makeDemoCheck()({ seconds: 999 }),
+    { ok: true, value: DEMO_DEFAULTS, problems: ["demo.seconds 必须在 0–60，已回默认"] },
+    "未设 requireAtLeastOne 时零有效字段照常 finalize",
+  );
+
+  // customFields 钩子拿到块名前缀，自己拼精确子路径告警；返回 valid=false 时不计入有效字段
+  const seen: string[] = [];
+  const withCustom = checkSoftObjectBlock<DemoConfig>("demo", {
+    enabled: { schema: bool(), reason: "demo.enabled 必须是 true/false" },
+    seconds: { schema: num({ minimum: 0, maximum: 60 }), reason: "demo.seconds 必须在 0–60，已回默认" },
+    tags: { schema: arr(str()), reason: "demo.tags 必须是字符串数组" },
+  }, {
+    finalize: (partial) => ({ ...DEMO_DEFAULTS, ...partial }),
+    requireAtLeastOne: { emptyReason: "demo 至少要有一个合法参数", withProblemsPrefix: "demo 至少要有一个合法参数" },
+    customFields: {
+      tags: (raw, prefix, problems) => {
+        seen.push(prefix);
+        if (!Array.isArray(raw)) {
+          problems.push(`${prefix} 必须是数组，已回默认`);
+          return { valid: false };
+        }
+        const kept = raw.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+        for (const item of raw) if (typeof item !== "string" || item.trim() === "") problems.push(`${prefix}[${raw.indexOf(item)}] 非法，已剔除`);
+        return kept.length === 0 ? { valid: false } : { valid: true, value: kept };
+      },
+    },
+  });
+  assert.deepEqual(withCustom({ tags: ["a", 42] }), { ok: true, value: { ...DEMO_DEFAULTS, tags: ["a"] }, problems: ["demo.tags[1] 非法，已剔除"] });
+  assert.deepEqual(seen, ["demo.tags"], "钩子前缀 = 块名.字段名");
+  assert.deepEqual(withCustom({ tags: 42 }), { ok: false, reason: "demo 至少要有一个合法参数（demo.tags 必须是数组，已回默认）" });
+  assert.deepEqual(withCustom({ enabled: true, tags: 42 }), {
+    ok: true,
+    value: { ...DEMO_DEFAULTS, enabled: true },
+    problems: ["demo.tags 必须是数组，已回默认"],
+  });
+});
+
+test("checkSoftObjectBlock：凭据红线先于形状校验整块拒绝；findCredentialKey 深度 16 封顶", () => {
+  const check = makeDemoCheck({ requireAtLeastOne: true, scanCredentials: true });
+  assert.deepEqual(
+    check({ apiKey: 123 }),
+    { ok: false, reason: "demo.apiKey 不得写入 fish.config.json，凭据放 config/auth.json" },
+    "即使没有任何合法字段、apiKey 也不是受控键，仍优先报凭据红线而非「至少一个合法参数」",
+  );
+  assert.deepEqual(
+    check({ enabled: true, tags: ["x"], nested: { models: { API_KEY: "k" } } }),
+    { ok: false, reason: "demo.nested.models.API_KEY 不得写入 fish.config.json，凭据放 config/auth.json" },
+    "任意深度、大小写不敏感",
+  );
+  assert.equal(check({ enabled: true, tags: ["key"] }).ok, true, "值里出现凭据词不算，只看键名");
+  // 数组元素里的对象同样下探：嵌在数组里的凭据键不能绕过整块拒绝（旧实现遇数组停止递归）
+  assert.equal(findCredentialKey({ models: [{ apiKey: "sk-x" }] }, "demo"), "demo.models.0.apiKey");
+  assert.equal(findCredentialKey({ list: [{ nested: { token: "t" } }] }, "demo"), "demo.list.0.nested.token");
+  assert.equal(
+    rejectReason(check({ enabled: true, tags: [], extra: [{ apiKey: "sk-..." }] })),
+    "demo.extra.0.apiKey 不得写入 fish.config.json，凭据放 config/auth.json",
+    "未知数组键内含凭据样键名同样整块拒绝",
+  );
+  assert.equal(
+    rejectReason(spec("drawRemote").check({ enabled: true, extra: [{ apiKey: "sk-..." }] })),
+    "drawRemote.extra.0.apiKey 不得写入 fish.config.json，凭据放 config/auth.json",
+    "真实块同款：数组嵌套的凭据键不能绕过 drawRemote 红线",
+  );
+
+  assert.equal(findCredentialKey({ models: { apiKey: 1 } }, "drawRemote"), "drawRemote.models.apiKey");
+  assert.equal(findCredentialKey({ x: { refresh: "r" } }, "slang"), "slang.x.refresh");
+  assert.equal(findCredentialKey({ access_token: 1 }, "slang"), "slang.access_token");
+  assert.equal(findCredentialKey({}, "slang"), undefined);
+  assert.equal(findCredentialKey({ enabled: true, models: { gpt: "g" } }, "slang"), undefined);
+  for (const notObject of [null, undefined, "apiKey", 42, true, ["apiKey"]]) assert.equal(findCredentialKey(notObject, "slang"), undefined);
+
+  const wrap = (levels: number) => {
+    let node: Record<string, unknown> = { secret: "s" };
+    for (let i = 0; i < levels; i += 1) node = { n: node };
+    return node;
+  };
+  assert.equal(findCredentialKey(wrap(16), "demo"), `demo.${Array(16).fill("n").join(".")}.secret`, "第 16 层仍能找到");
+  assert.equal(findCredentialKey(wrap(17), "demo"), undefined, "第 17 层封顶不再下探");
+  assert.equal(findCredentialKey(wrap(17), "demo", 1), undefined, "depth 可显式给起始深度");
+  assert.equal(check({ enabled: true, nested: wrap(17) }).ok, true, "超过封顶深度的凭据样键不触发整块拒绝");
+});
+
+test("六个软校验块迁到 checkSoftObjectBlock 后：合并语义、点路径文案与「，已回默认」差异原样保留", () => {
+  const engage = spec("engage").check({ freeSeconds: 10, byGroup: { "123": { freeSeconds: 2000 }, "abc": { freeSeconds: 60 } } });
+  assert.deepEqual(engage, {
+    ok: true,
+    value: { ...ENGAGE_DEFAULTS, byGroup: { "123": { freeSeconds: 2000 } } },
+    problems: ["engage.freeSeconds 必须在 15–3600，已回默认", "engage.byGroup.abc 不是群号，已剔除"],
+  });
+  assert.equal(rejectReason(spec("engage").check({ freeSeconds: "x" })), "engage 至少要有一个合法参数（engage.freeSeconds 必须在 15–3600，已回默认）");
+  assert.equal(rejectReason(spec("engage").check([])), "engage 必须是对象");
+  assert.equal((okValue(spec("engage").check({ freeBrowseChance: "0.1", freeSeconds: "61.9" })) as EngageConfig).freeSeconds, 61);
+
+  const ammo = spec("ammo").check({ slots: ["09:00", "bad", "09:00"], dailyBudget: 5 });
+  assert.deepEqual(ammo, {
+    ok: true,
+    value: { ...AMMO_DEFAULTS, slots: ["09:00"] },
+    problems: ["ammo.slots 必须是 HH:MM 时点，该时点已忽略", "ammo.dailyBudget 必须在 10–500，已回默认"],
+  });
+  assert.deepEqual(spec("ammo").check({ slots: [] }), { ok: true, value: { ...AMMO_DEFAULTS, slots: [] } }, "空表合法");
+  assert.equal(
+    rejectReason(spec("ammo").check({ slots: "09:00", ttlHours: 0 })),
+    "ammo 至少要有一个合法参数（ammo.slots 必须是 HH:MM 数组，已回默认；ammo.ttlHours 必须在 1–168，已回默认）",
+  );
+
+  assert.deepEqual(spec("video").check({ dailyBudget: "80.7" }), { ok: true, value: { ...VIDEO_DEFAULTS, dailyBudget: 80 } });
+  assert.equal(rejectReason(spec("video").check({ dailyBudget: 9 })), "video 至少要有一个合法参数（video.dailyBudget 必须在 10–500，已回默认）");
+
+  const news = spec("news").check({ at: "25:00", targetGroup: " 12345 ", topics: [{ name: " AI ", sources: ["60s", "nope"], keywords: "x", extra: 1 }] });
+  assert.deepEqual(news, {
+    ok: true,
+    value: { ...NEWS_DEFAULTS, targetGroup: "12345", topics: [{ name: "AI", sources: ["60s"], keywords: [], exclude: [] }] },
+    problems: [
+      "news.at 必须是 HH:MM 时点，已回默认",
+      "news.topics[0].extra 不是受控字段，已忽略",
+      "news.topics[0].sources 有来源不在枚举内，已剔除",
+      "news.topics[0].keywords 必须是字符串数组，已回空",
+    ],
+  });
+  assert.equal(rejectReason(spec("news").check({ at: "x" })), "news 至少要有一个合法参数（news.at 必须是 HH:MM 时点，已回默认）");
+  assert.equal(rejectReason(spec("news").check({ targetGroup: "abc" })), "news 至少要有一个合法参数（news.targetGroup 必须是数字群号，已回默认）");
+
+  assert.equal(
+    rejectReason(spec("drawRemote").check({ enabled: "yes", provider: "dalle", models: ["gpt"] })),
+    "drawRemote 至少要有一个合法字段（drawRemote.enabled 必须是 true/false；drawRemote.provider 仅支持 gpt / wan / qwen / gemini；drawRemote.models 必须是对象）",
+  );
+  assert.equal(rejectReason(spec("drawRemote").check({ extra: 1 })), "drawRemote 至少要有一个合法字段（drawRemote.extra 不是受控字段，已忽略）");
+  assert.equal(rejectReason(spec("drawRemote").check({})), "drawRemote 至少要有一个合法字段（enabled / provider / models）");
+  assert.equal(
+    rejectReason(spec("slang").check({ enabled: 1, maxMissPerSync: 0 })),
+    "slang 至少要有一个合法字段（slang.enabled 必须是 true/false；slang.maxMissPerSync 必须在 1–50，已回默认）",
+  );
+  assert.equal(rejectReason(spec("slang").check({})), "slang 至少要有一个合法字段（enabled / syncSlots / hotlistSources / maxMissPerSync）");
+  assert.deepEqual(spec("slang").check({ syncSlots: [] }), { ok: true, value: { ...loadFishConfig().config.slang, syncSlots: [] } });
+});
+
+test("顶层标量字段改走 checkBySchema：数字串兼容、小数/空串拒绝、枚举与布尔严格", () => {
+  assert.deepEqual(spec("thinking").check("true"), { ok: false, reason: "thinking 必须是 true/false（false=关思考，true=该模型最低档）" });
+  assert.deepEqual(spec("thinking").check(true), { ok: true, value: true });
+  assert.deepEqual(spec("drawEnabled").check(1), { ok: false, reason: "drawEnabled 必须是 true/false" });
+  assert.deepEqual(spec("browserEnabled").check(false), { ok: true, value: false });
+  assert.deepEqual(spec("gifAutoCollect").check("false"), { ok: false, reason: "gifAutoCollect 必须是 true/false" });
+
+  assert.deepEqual(spec("sendPacingSeconds").check("10"), { ok: true, value: 10 });
+  assert.deepEqual(spec("sendPacingSeconds").check(0.5), { ok: true, value: 0.5 }, "顶层配速不取整，保留小数");
+  assert.deepEqual(spec("sendPacingSeconds").check(""), { ok: false, reason: "sendPacingSeconds 必须在 0–60" }, "空串不再被当成 0");
+  assert.deepEqual(spec("sendPacingSeconds").check(61), { ok: false, reason: "sendPacingSeconds 必须在 0–60" });
+  assert.deepEqual(spec("toolTimeoutSeconds").check("600"), { ok: true, value: 600 });
+  assert.deepEqual(spec("toolTimeoutSeconds").check(4.9), { ok: false, reason: "toolTimeoutSeconds 必须在 5–600" });
+  assert.deepEqual(spec("memeCooldownMinutes").check("240.5"), { ok: false, reason: "memeCooldownMinutes 必须在 0–240" });
+
+  assert.deepEqual(spec("browserMaxSteps").check("12"), { ok: true, value: 12 });
+  assert.deepEqual(spec("browserMaxSteps").check(12.5), { ok: false, reason: "browserMaxSteps 必须是 1–30 的整数" });
+  assert.deepEqual(spec("browserMaxSteps").check(31), { ok: false, reason: "browserMaxSteps 必须是 1–30 的整数" });
+  assert.deepEqual(spec("browserMaxPerRound").check(5), { ok: true, value: 5 });
+  assert.deepEqual(spec("browserMaxPerRound").check("2.5"), { ok: false, reason: "browserMaxPerRound 必须是 1–5 的整数" });
+
+  const drawBackendReason = rejectReason(spec("drawBackend").check("nope"));
+  assert.match(drawBackendReason, /^drawBackend 仅支持 .+\/.+$/, "枚举报错原样列出可选值");
+  assert.equal(spec("drawMainBackend").check("anima3.8b-wan").ok, true);
+  assert.deepEqual(spec("weeklyGroupId").check(" 12345 "), { ok: true, value: "12345" });
+  assert.deepEqual(spec("weeklyGroupId").check(""), { ok: true, value: "" });
+  assert.deepEqual(spec("weeklyGroupId").check("12a"), { ok: false, reason: "weeklyGroupId 必须是群号（纯数字）" });
+});
+
+const MASTER = "1";
+const PRIVATE_CONVERSATION = "conv-private-master";
+const api = {
+  conversationId: PRIVATE_CONVERSATION,
+  callId: "call_test",
+  snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["round-1"] } } : undefined),
+} as never;
+
+type ConfigTool = NonNullable<ReturnType<typeof createConfigTool>>;
+
+function makeConfigTool(): ConfigTool {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const tool = createConfigTool(manifests.get("config")!, {
+    prompts,
+    mediaRoot: WORK,
+    master: MASTER,
+    chatKeyOf: (conversationId: string) => (conversationId === PRIVATE_CONVERSATION ? `qq:private:${MASTER}` : "qq:group:42"),
+    triggerOf: () => ({ mentionsBot: false, userId: Number(MASTER) }),
+    modelsPath: join(WORK, "models.json"),
+  });
+  assert.ok(tool, "配了 master 才有 config 工具");
+  return tool;
+}
+
+async function runSet(tool: ConfigTool, field: string, value: unknown): Promise<string> {
+  const result = (await tool.execute({ action: "set", field, value } as never, api, {} as never)) as {
+    output: { type: string; text: string }[];
+  };
+  return result.output.map((item) => item.text).join("\n");
+}
+
+async function setRejection(tool: ConfigTool, field: string, value: unknown): Promise<string> {
+  try {
+    await runSet(tool, field, value);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return assert.fail(`config set ${field} 应当被拒绝`);
+}
+
+test("config set 联动：未建档对象块写非法子字段时点路径精准命中并拒盘，合法值落完整合并对象", async () => {
+  assert.equal(FISH_CONFIG_PATH, CONFIG_PATH, "config 工具写盘路径必须已指到临时目录");
+  rmSync(CONFIG_PATH, { force: true });
+  const tool = makeConfigTool();
+
+  // 未建档 + 子字段非法 → 整块没有任何合法字段 → 整块拒绝（reason 带点路径明细），不建档
+  assert.equal(
+    await setRejection(tool, "video.dailyBudget", 5),
+    "video.dailyBudget 的值不合法：video 至少要有一个合法参数（video.dailyBudget 必须在 10–500，已回默认）",
+  );
+  assert.equal(
+    await setRejection(tool, "engage.byGroup.123.freeSeconds", 10),
+    "engage.byGroup.123.freeSeconds 的值不合法：engage 至少要有一个合法参数（engage.byGroup.123.freeSeconds 必须在 15–3600，已剔除该键）",
+  );
+  // 凭据红线同样经点路径子串匹配拒盘
+  assert.equal(
+    await setRejection(tool, "slang.apiKey", 123),
+    "slang.apiKey 的值不合法：slang.apiKey 不得写入 fish.config.json，凭据放 config/auth.json",
+  );
+  // 顶层标量：空串不再被当成 0；整数串兼容但小数拒绝
+  assert.equal(await setRejection(tool, "sendPacingSeconds", ""), "sendPacingSeconds 的值不合法：sendPacingSeconds 必须在 0–60");
+  assert.equal(await setRejection(tool, "browserMaxSteps", "12.5"), "browserMaxSteps 的值不合法：browserMaxSteps 必须是 1–30 的整数");
+  assert.equal(existsSync(CONFIG_PATH), false, "非法值被拒后不得建档");
+
+  // 合法值：数字串兼容，落盘的是 finalize 后的完整合并对象
+  assert.match(await runSet(tool, "video.dailyBudget", "80"), /已把 video 改成/);
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")), { video: { ...VIDEO_DEFAULTS, dailyBudget: 80 } });
+  assert.equal(loadFishConfig().config.video.dailyBudget, 80);
+  assert.match(await runSet(tool, "browserMaxSteps", "12"), /已把 browserMaxSteps 改成/);
+
+  // 块内其余字段合法时走 targetProblem 路径：告警点路径命中写入目标即拒盘，不得静默回默认后照常落盘
+  assert.match(await runSet(tool, "ammo.ttlHours", 24), /已把 ammo 改成/);
+  const before = readFileSync(CONFIG_PATH, "utf8");
+  assert.equal(
+    await setRejection(tool, "ammo.slots", JSON.stringify(["09:00", "bad"])),
+    "ammo.slots 的值不合法：ammo.slots 必须是 HH:MM 时点，该时点已忽略",
+  );
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "targetProblem 命中后文件不得改动");
+  // 非法子键只被剔除，同块其余合法子字段照常落盘
+  assert.match(await runSet(tool, "ammo.slots", JSON.stringify(["09:00"])), /已把 ammo 改成/);
+  assert.match(await runSet(tool, "engage.byGroup.123.freeSeconds", 1200), /已把 engage 改成/);
+  const beforeEngage = readFileSync(CONFIG_PATH, "utf8");
+  assert.equal(
+    await setRejection(tool, "engage.byGroup.abc.freeSeconds", 60),
+    "engage.byGroup.abc.freeSeconds 的值不合法：engage.byGroup.abc 不是群号，已剔除",
+  );
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), beforeEngage, "非法群号不得删改原有群配置");
+  const saved = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as Record<string, unknown>;
+  assert.deepEqual(saved.ammo, { ...AMMO_DEFAULTS, ttlHours: 24, slots: ["09:00"] });
+  assert.deepEqual(saved.engage, { ...ENGAGE_DEFAULTS, byGroup: { "123": { freeSeconds: 1200 } } });
+});
+
+test("源码守卫：fish-config.ts 走 fish-config-schema 底座，手写范围校验已删，ids.ts 导入仍在", () => {
+  const src = readFileSync(join(ROOT, "src", "fish-config.ts"), "utf8");
+  assert.match(src, /from "\.\/fish-config-schema\.ts"/);
+  assert.match(src, /checkBySchema\(/);
+  assert.match(src, /checkSoftObjectBlock</);
+  assert.doesNotMatch(src, /function (numberIn|intIn)\(/, "手写数值范围校验必须被 pi-schema 底座取代");
+  assert.match(src, /draw\/backends\/ids\.ts/);
+  assert.doesNotMatch(src, /draw\/backends\/registry\.ts/);
+});

@@ -9,9 +9,10 @@
  * - 近期发图降权：同分或相近语义分候选里，未在 `recentFiles` 中的图优先于近期发过的图；
  *   全池都发过时最久远优先；同分同新旧档内全量打散，避免总推同几张。
  */
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { writeJsonAtomic } from "../lib/fs.ts";
 import type { EmbeddingClient } from "../slang/embed.ts";
 import { loadMemeIndex, type MemeEntry } from "./meme-store.ts";
 
@@ -142,16 +143,10 @@ function loadVectorCache(rootKey: string, modelId: string, dimensions: number): 
 }
 
 function writeVectorCacheAtomic(rootKey: string, data: VectorCacheFile): void {
-  const path = vectorCachePath(rootKey);
-  const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(tmp, `${JSON.stringify(data)}\n`);
-    renameSync(tmp, path);
+    writeJsonAtomic(vectorCachePath(rootKey), data, { trailingNewline: true });
   } catch {
     // 落盘失败不影响当次检索结果（fail-open）
-  } finally {
-    rmSync(tmp, { force: true });
   }
 }
 

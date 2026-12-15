@@ -5,11 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import type { Context } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
-import type { BrowserClient, BrowserEhFetchRequest, BrowserEhFetchResult } from "../src/browser/client.ts";
 import { seenLinksOf } from "../src/egress/seen-links.ts";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
-import { tryAcquireBrowserLock } from "../src/tools/browser-shared.ts";
+import { isBrowserBusy, tryAcquireBrowserLock } from "../src/tools/browser-shared.ts";
 import {
   buildEhSearchUrl,
   detectImageExtFromBytes,
@@ -20,6 +19,7 @@ import {
   parseEhSearchHtml,
 } from "../src/tools/eh_browse/parser.ts";
 import { createEhBrowseTool } from "../src/tools/eh_browse/tool.ts";
+import { EhHttpFetchError, type EhHttpFetch, type EhHttpFetchResult } from "../src/tools/eh_browse/eh-http.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 
@@ -156,40 +156,23 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
   Object.assign(prompts.messages, manifest.messages);
 
   const fetchedUrls: string[] = [];
-  let imageOverride: BrowserEhFetchResult | null = null;
+  let imageOverride: EhHttpFetchResult | null = null;
   let readerHtmlOverride: string | null = null;
 
-  const browserClient: BrowserClient = {
-    async action() {
-      throw new Error("should not call action");
-    },
-    async abort() {
-      return { ok: true };
-    },
-    async close() {
-      return { ok: true };
-    },
-    async ehFetch(req: BrowserEhFetchRequest): Promise<BrowserEhFetchResult> {
-      fetchedUrls.push(`${req.mode}:${req.url}`);
-      if (req.mode === "html") {
-        if (req.url.includes("/s/")) {
-          return { ok: true, status: 200, finalUrl: req.url, contentType: "text/html", bodyText: readerHtmlOverride ?? READER_HTML };
-        }
-        if (req.url.includes("/g/")) {
-          return { ok: true, status: 200, finalUrl: req.url, contentType: "text/html", bodyText: GALLERY_HTML };
-        }
-        return { ok: true, status: 200, finalUrl: req.url, contentType: "text/html", bodyText: SEARCH_HTML };
+  // 计划 B Task 2：eh_browse 改走宿主直连受控 HTTPS 闭环（deps.ehFetch），不再经 browser 侧车 / 单飞锁
+  const ehFetch: EhHttpFetch = async (req) => {
+    fetchedUrls.push(`${req.mode}:${req.url}`);
+    if (req.mode === "html") {
+      if (req.url.includes("/s/")) {
+        return { finalUrl: req.url, status: 200, contentType: "text/html", html: readerHtmlOverride ?? READER_HTML };
       }
-      if (imageOverride) return imageOverride;
-      return {
-        ok: true,
-        status: 200,
-        finalUrl: req.url,
-        contentType: "image/jpeg",
-        bodyBytes: SAMPLE_JPG,
-        byteLength: SAMPLE_JPG.byteLength,
-      };
-    },
+      if (req.url.includes("/g/")) {
+        return { finalUrl: req.url, status: 200, contentType: "text/html", html: GALLERY_HTML };
+      }
+      return { finalUrl: req.url, status: 200, contentType: "text/html", html: SEARCH_HTML };
+    }
+    if (imageOverride) return imageOverride;
+    return { finalUrl: req.url, status: 200, contentType: "image/jpeg", bytes: SAMPLE_JPG };
   };
 
   let enabled = true;
@@ -197,7 +180,7 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
     prompts,
     mediaRoot,
     browserEnabled: () => enabled,
-    browserClient,
+    ehFetch,
     sessionScopeOf: () => ({ chatKey: "qq:group:659976571", persona: "qwen" }),
     react: () => {},
   });
@@ -269,12 +252,10 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
 
   // Non-image bytes rejected without writing any new file
   imageOverride = {
-    ok: true,
-    status: 200,
     finalUrl: "https://abcd.hath.network:12345/h/bad.jpg",
+    status: 200,
     contentType: "image/jpeg",
-    bodyBytes: Buffer.from("<html>not an image</html>", "utf8"),
-    byteLength: 25,
+    bytes: Buffer.from("<html>not an image</html>", "utf8"),
   };
   await assert.rejects(
     () => tool.execute({ action: "page", url: "https://exhentai.org/s/abc123def2/4404649-3" } as never, api, ctx),
@@ -297,7 +278,88 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
   );
 });
 
-test("eh_browse 审查回归：评论区链接不串画廊、上游 4xx/5xx 必报错、cleanText 按字段上限截断、与 browser 共用单飞锁", async (t) => {
+test("eh_browse 错误映射：受控抓取的拒绝码映射为模型可读文案，不泄露内部细节", async (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-eh-map-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const manifests = loadToolManifests(join(REPO_ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  const manifest = manifests.get("eh_browse");
+  assert.ok(manifest);
+  Object.assign(prompts.messages, manifest.messages);
+
+  let nextError: EhHttpFetchError | null = null;
+  const seenSignals: Array<AbortSignal | undefined> = [];
+  const ehFetch: EhHttpFetch = async (req) => {
+    seenSignals.push(req.signal);
+    throw nextError;
+  };
+  const tool = createEhBrowseTool(manifest, {
+    prompts,
+    mediaRoot,
+    browserEnabled: () => true,
+    ehFetch,
+    sessionScopeOf: () => ({ chatKey: "qq:group:659976571", persona: "qwen" }),
+    react: () => {},
+  });
+  const api = {
+    conversationId: "conv-eh-map",
+    callId: "c-eh-map",
+    snapshot: async () => undefined,
+    details: async () => {},
+  } as never;
+
+  const expectMessage = async (key: string, action: "search" | "gallery" | "page"): Promise<void> => {
+    const args =
+      action === "search"
+        ? { action, query: "test" }
+        : action === "gallery"
+          ? { action, url: "https://exhentai.org/g/4404649/5a3d4b93de/" }
+          : { action, url: "https://exhentai.org/s/abc123def2/4404649-3" };
+    await assert.rejects(
+      () => tool.execute(args as never, api, ctx),
+      (err: unknown) => {
+        assert.ok(err instanceof Error, `应为 Error，实得 ${String(err)}`);
+        assert.equal(err.message, prompts.messages[key], `应映射为 ${key}`);
+        return true;
+      },
+    );
+  };
+
+  // 守卫类拒绝（URL / DNS / 跳转）→ eh_browse_blocked
+  for (const code of ["host_not_allowed", "dns_blocked", "blocked_scheme", "redirect_blocked", "too_many_redirects", "blocked_host"] as const) {
+    nextError = new EhHttpFetchError(code, "内部细节 198.18.0.1 不应见模型");
+    await expectMessage("eh_browse_blocked", "search");
+  }
+  // 传输类失败 → eh_browse_network
+  for (const code of ["timeout", "network", "dns_lookup_failed"] as const) {
+    nextError = new EhHttpFetchError(code, "connect ECONNREFUSED 127.0.0.1:7897");
+    await expectMessage("eh_browse_network", "gallery");
+  }
+  // 超限 → eh_browse_too_large
+  nextError = new EhHttpFetchError("response_too_large", "eh_browse 上游响应超过 2097152 字节上限");
+  await expectMessage("eh_browse_too_large", "search");
+  // 图片类失败 → eh_browse_image_bad（不落盘）
+  for (const code of ["upstream_http_error", "non_image_response", "empty_image_response"] as const) {
+    nextError = new EhHttpFetchError(code, "上游图片 HTTP 404", { status: 404 });
+    await expectMessage("eh_browse_image_bad", "page");
+  }
+  assert.equal(existsSync(join(mediaRoot, "eh")), false, "失败分支不得建 eh/ 目录");
+
+  // 宿主取消：原样以 AbortError 上抛（运行时据此识别工具被取消），不包装成文案
+  const controller = new AbortController();
+  controller.abort();
+  nextError = new EhHttpFetchError("aborted", "访问上游已被取消");
+  const abortCtx = { abortSignal: controller.signal } as never;
+  await assert.rejects(
+    () => tool.execute({ action: "search", query: "test" } as never, api, abortCtx),
+    (err: unknown) => err instanceof Error && err.name === "AbortError",
+  );
+  // 宿主的取消信号必须原样透传给抓取实现
+  assert.equal(seenSignals.at(-1), controller.signal);
+});
+
+test("eh_browse 审查回归：评论区链接不串画廊、上游 4xx/5xx 必报错、cleanText 按字段上限截断、与 browser 单飞锁互不干扰", async (t) => {
   // 1) parseEhGalleryHtml: 忽略 #cdiv 评论区里的异画廊链接与同画廊高页码链接
   const htmlWithComments = `
     <h1 id="gn">Test Gallery</h1>
@@ -330,59 +392,37 @@ test("eh_browse 审查回归：评论区链接不串画廊、上游 4xx/5xx 必�
   const longUploader = "U".repeat(120);
   const longTag = "T".repeat(120);
   let modeBehavior: "long" | "html403" | "img404" = "long";
-  const mockClient: BrowserClient = {
-    action: async () => {
-      throw new Error("not used");
-    },
-    abort: async () => ({ ok: true }),
-    close: async () => ({ ok: true }),
-    ehFetch: async (req) => {
-      if (req.mode === "html" && modeBehavior === "html403") {
-        return {
-          ok: true,
-          status: 403,
-          finalUrl: req.url,
-          contentType: "text/html",
-          bodyText: "<html><title>Just a moment...</title><body>Cloudflare challenge</body></html>",
-        };
-      }
-      if (req.mode === "image" && modeBehavior === "img404") {
-        return {
-          ok: true,
-          status: 404,
-          finalUrl: req.url,
-          contentType: "image/jpeg",
-          bodyBytes: SAMPLE_JPG,
-          byteLength: SAMPLE_JPG.byteLength,
-        };
-      }
-      if (req.url.includes("/s/")) {
-        return {
-          ok: true,
-          status: 200,
-          finalUrl: req.url,
-          contentType: "text/html",
-          bodyText: READER_HTML,
-        };
-      }
+  const ehFetch: EhHttpFetch = async (req) => {
+    if (req.mode === "html" && modeBehavior === "html403") {
       return {
-        ok: true,
-        status: 200,
         finalUrl: req.url,
+        status: 403,
         contentType: "text/html",
-        bodyText: `
-          <h1 id="gn">Long Field Test</h1>
-          <div id="gdn"><a href="#">${longUploader}</a></div>
-          <div id="taglist"><table><tr><td class="tc">artist:</td><td><a href="#">${longTag}</a></td></tr></table></div>
-        `,
+        html: "<html><title>Just a moment...</title><body>Cloudflare challenge</body></html>",
       };
-    },
+    }
+    if (req.mode === "image" && modeBehavior === "img404") {
+      throw new EhHttpFetchError("upstream_http_error", "上游图片 HTTP 404", { status: 404 });
+    }
+    if (req.url.includes("/s/")) {
+      return { finalUrl: req.url, status: 200, contentType: "text/html", html: READER_HTML };
+    }
+    return {
+      finalUrl: req.url,
+      status: 200,
+      contentType: "text/html",
+      html: `
+        <h1 id="gn">Long Field Test</h1>
+        <div id="gdn"><a href="#">${longUploader}</a></div>
+        <div id="taglist"><table><tr><td class="tc">artist:</td><td><a href="#">${longTag}</a></td></tr></table></div>
+      `,
+    };
   };
 
   const tool = createEhBrowseTool(manifests.get("eh_browse")!, {
     prompts,
     mediaRoot,
-    browserClient: mockClient,
+    ehFetch,
     browserEnabled: () => true,
     sessionScopeOf: () => ({ chatKey: "qq:group:659976571", persona: "默认" }),
     react: () => {},
@@ -425,22 +465,21 @@ test("eh_browse 审查回归：评论区链接不串画廊、上游 4xx/5xx 必�
   );
   assert.equal(existsSync(join(mediaRoot, "eh")), false, "404 占位图不得落盘");
 
-  // 5) 与 browser 共用宿主单飞锁：锁被占用时立刻报 eh_browse_busy，释放后恢复正常
+  // 5) 与 browser 的宿主单飞锁互不干扰：锁被 browser 占用时 eh_browse 照常工作，且全程不碰锁
   modeBehavior = "long";
+  assert.equal(isBrowserBusy(), false, "前置：eh_browse 不得残留锁占用");
   const release = tryAcquireBrowserLock();
   assert.ok(release);
   try {
-    await assert.rejects(
-      () => tool.execute({ action: "gallery", url: "https://exhentai.org/g/4404649/5a3d4b93de/" } as never, api, ctx),
-      new RegExp(prompts.messages["eh_browse_busy"] ?? "忙"),
+    const duringLock = await tool.execute(
+      { action: "gallery", url: "https://exhentai.org/g/4404649/5a3d4b93de/" } as never,
+      api,
+      ctx,
     );
+    assert.match(duringLock.output.map((p) => (p.type === "text" ? p.text : "")).join("\n"), /Long Field Test/);
+    assert.equal(isBrowserBusy(), true, "eh_browse 不得释放或占用 browser 的锁");
   } finally {
     release();
   }
-  const okAfterRelease = await tool.execute(
-    { action: "gallery", url: "https://exhentai.org/g/4404649/5a3d4b93de/" } as never,
-    api,
-    ctx,
-  );
-  assert.match(okAfterRelease.output.map((p) => (p.type === "text" ? p.text : "")).join("\n"), /Long Field Test/);
+  assert.equal(isBrowserBusy(), false, "eh_browse 执行完后不得占用锁");
 });

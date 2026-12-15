@@ -19,8 +19,7 @@
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
  */
-import { randomBytes } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
@@ -28,6 +27,7 @@ import { loadFishConfig, FISH_CONFIG_FIELDS, type FieldCheck, type FishConfigFie
 import { getBiliClient } from "../../external/bili-client.ts";
 import { assertGroupKey, GROUP_ROLES, type GroupModelRole, type ModelsFile } from "../../model/config.ts";
 import { probeFishModel } from "../../model/probe.ts";
+import { writeJsonAtomic } from "../../lib/fs.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import { FISH_CONFIG_PATH, MODELS_CONFIG_PATH } from "../../paths.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
@@ -60,7 +60,6 @@ const OBJECT_CONFIG_FIELDS = new Set([
   "voices",
   "drawRemote",
   "slang",
-  "browserScreenshotSend",
 ]);
 
 /** 值的回执显示：字符串裸显，其余 JSON 化。 */
@@ -222,9 +221,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       const parent = current[spec.name];
       const merged = parent && typeof parent === "object" && !Array.isArray(parent)
         ? structuredClone(parent) as Record<string, unknown>
-        : spec.name === "browserScreenshotSend" && typeof parent === "boolean"
-          ? { default: parent }
-          : {};
+        : {};
       let cursor = merged;
       for (const segment of path.slice(0, -1)) {
         const next = cursor[segment];
@@ -248,16 +245,12 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     if (targetProblem) return { ok: false, reason: targetProblem };
     if (!result.ok) return result;
     current[spec.name] = result.value;
-    const tmp = `${fishConfigPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
     try {
-      writeFileSync(tmp, `${JSON.stringify(current, null, 2)}\n`);
-      renameSync(tmp, fishConfigPath);
+      writeJsonAtomic(fishConfigPath, current, { indent: 2, trailingNewline: true });
     } catch (error) {
       throw new Error(renderTemplate(p.messages["config_write_failed"] ?? "{{error}}", {
         error: error instanceof Error ? error.message : String(error),
       }));
-    } finally {
-      rmSync(tmp, { force: true });
     }
     console.log(`[鱼缸] config set fish.config.json ${target}=${show(result.value)} (${spec.effect})`);
     // ammo.dailyBudget 配置变更即灌入共享 bili 客户端（终验 #8）：热配置真正生效，
@@ -273,16 +266,12 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
 
   /** models.json 原子写盘（tmp + rename）。 */
   function saveModelsFile(file: ModelsFile): void {
-    const tmp = `${modelsPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
     try {
-      writeFileSync(tmp, `${JSON.stringify(file, null, 2)}\n`);
-      renameSync(tmp, modelsPath);
+      writeJsonAtomic(modelsPath, file, { indent: 2, trailingNewline: true });
     } catch (error) {
       throw new Error(renderTemplate(p.messages["models_write_failed"] ?? "{{error}}", {
         error: error instanceof Error ? error.message : String(error),
       }));
-    } finally {
-      rmSync(tmp, { force: true });
     }
   }
 

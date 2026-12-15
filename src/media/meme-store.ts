@@ -8,9 +8,10 @@
  *
  * 这里不放 src/tools：它没有模型可调用的语义，只是文件与索引的实现细节。
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { extname, join, resolve, sep } from "node:path";
+import { writeJsonAtomic } from "../lib/fs.ts";
 import { DEFAULT_LIMITS } from "../egress/policy.ts";
 import { readFileHead } from "./image-ops.ts";
 
@@ -159,17 +160,6 @@ export function withMemeStore<T>(mediaRoot: string, task: () => T | Promise<T>):
   return run;
 }
 
-function writeIndexAtomic(mediaRoot: string, entries: readonly MemeEntry[]): void {
-  const indexUrl = memeIndexPath(mediaRoot);
-  const tmp = `${indexUrl}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(entries, null, 1)}\n`);
-    renameSync(tmp, indexUrl);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
-}
-
 export interface AddMemeInput {
   mediaRoot: string;
   /** 源文件（绝对路径或相对 mediaRoot 的引用）；来源校验在这里再做一次，不信调用方。 */
@@ -231,7 +221,7 @@ export function addMeme(input: AddMemeInput): Promise<AddMemeResult> {
     writeFileSync(join(memesDir, file), bytes);
     const entry: MemeEntry = { file, md5, caption: input.caption, tags: dedupeMemeTags(input.tags), at: input.now ?? Date.now() };
     entries.push(entry);
-    writeIndexAtomic(root, entries);
+    writeJsonAtomic(memeIndexPath(root), entries, { indent: 1, trailingNewline: true });
     return { status: "added" as const, entry, count: entries.length };
   });
 }

@@ -4,7 +4,9 @@
  * 运行在主鱼进程内（不在 sidecar 容器内运行），负责与独立无网 sandbox 容器通信、
  * 响应大小封顶、不可见字符清洗（保留换行与制表符）与双遍密钥脱敏。
  */
-import { redactSecrets } from "../media/draw-remote/redact.ts";
+import { isAbortError } from "../lib/abort.ts";
+import { readBytesCapped, ResponseTooLargeError } from "../lib/http.ts";
+import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
 import type {
   SandboxEditRequest,
   SandboxEditResult,
@@ -71,11 +73,6 @@ export interface CreateSandboxClientOptions {
   readonly retryDelayMs?: number;
 }
 
-const BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
-const ZERO_WIDTH_RE = /[\u00AD\u200B\u200C\u200D\u2060\uFEFF]/g;
-/** 剔除 C0/C1/DEL 控制字符，但保留 \t (0x09) 与 \n (0x0A)，\r 规范化为无。 */
-const CONTROL_EXCEPT_NL_TAB_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
-
 const MAX_RESPONSE_TEXT_BYTES = 256 * 1024;
 /** 二进制传输 HTTP 超时：需低于宿主 sandbox_import / sandbox_export 的 60s 工具超时。 */
 const BINARY_HTTP_TIMEOUT_MS = 45_000;
@@ -87,13 +84,14 @@ const DEFAULT_OUTPUT_MAX_CHARS = 4000;
 const DEFAULT_READ_MAX_CHARS = 16_000;
 const DEFAULT_GREP_LINE_MAX_CHARS = 300;
 
+/** 剔除 bidi / 零宽与 C0/C1/DEL 控制字符，但保留 \t (0x09) 与 \n (0x0A)（沙盒缩进输出依赖），\r 规范化为无。 */
 export function sanitizeSandboxOutput(text: string, maxChars = DEFAULT_OUTPUT_MAX_CHARS): string {
   if (typeof text !== "string" || text.length === 0) return "";
   const cleaned = text
     .replace(/\r\n/g, "\n")
     .replace(BIDI_RE, "")
     .replace(ZERO_WIDTH_RE, "")
-    .replace(CONTROL_EXCEPT_NL_TAB_RE, "");
+    .replace(CONTROL_KEEP_NEWLINE_RE, "");
   if (cleaned.length <= maxChars) return cleaned;
   return [...cleaned].slice(0, maxChars).join("");
 }
@@ -102,13 +100,6 @@ function cleanAndRedact(text: string, secrets: readonly string[], maxChars: numb
   const first = redactSecrets(text, secrets);
   const sanitized = sanitizeSandboxOutput(first, maxChars);
   return redactSecrets(sanitized, secrets);
-}
-
-function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof Error && err.name === "AbortError") ||
-    (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "AbortError")
-  );
 }
 
 function isConnRefused(err: unknown): boolean {
@@ -258,27 +249,18 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
   }
 
   /**
-   * 分块读取二进制响应体：累计超过 limit 立即 cancel 读取器并抛错，不整包缓冲后才校验；
-   * 没有 body 的响应对象退回 arrayBuffer()。
+   * 封顶读二进制响应体：累计超过 limit 立即 cancel 读取器并抛 invalid_response，不整包缓冲后才校验；
+   * 没有 body 的响应对象退回 arrayBuffer()。signal 让挂起的读流也能被取消打断（中止原样上抛，不裹成「读取失败」）。
    */
-  async function readBodyBounded(res: Response, limit: number): Promise<Buffer> {
-    if (!res.body) return Buffer.from(await res.arrayBuffer());
-    const reader = res.body.getReader();
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > limit) {
-        chunks.length = 0;
-        await reader.cancel().catch(() => {});
+  async function readBinaryBody(res: Response, limit: number, signal?: AbortSignal): Promise<Buffer> {
+    try {
+      return await readBytesCapped(res, limit, { signal });
+    } catch (error) {
+      if (error instanceof ResponseTooLargeError) {
         throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
       }
-      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      throw error;
     }
-    return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
   }
 
   /** x-sandbox-path 响应头缺失/非法/为空时回退为请求路径；合法值也只取清洗后的可读文本。 */
@@ -401,7 +383,7 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
       }
       let data: Buffer;
       try {
-        data = await readBodyBounded(res, limit);
+        data = await readBinaryBody(res, limit, signal);
       } catch (err) {
         // 分块读取自己抛出的「超过大小上限」原样透传，不裹成「读取失败」
         if (err instanceof SandboxClientError) throw err;

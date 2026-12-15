@@ -23,6 +23,7 @@
  * 时钟、超时、fetch 全部可注入；不透传原始 JSON、不使用 any。
  */
 import { XMLParser } from "fast-xml-parser";
+import { readBytesCapped, ResponseTooLargeError } from "../lib/http.ts";
 import { sanitizeExternalText, sanitizeUrl } from "./sanitize.ts";
 import { DEFAULT_DAILYHOT_API_ROOT, DEFAULT_60S_API_ROOT, DAILYHOT_ROUTES, type DailyHotSourceId } from "./news-services.ts";
 
@@ -361,34 +362,21 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
 
   // ===== 带体量上限与超时的文本请求 =====
 
-  /** 读响应体并封顶：超限即 cancel 下载（不再 abort 信号，避免与超时语义混淆）。 */
-  async function readBodyCapped(res: Response): Promise<string> {
-    const reader = res.body?.getReader();
-    if (reader === undefined) {
-      const text = await res.text();
-      if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`响应超限(>${maxBytes}B)`);
-      return text;
-    }
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(`响应超限(>${maxBytes}B)`);
+  /** 读响应体字节并封顶（超限即 cancel 下载，不再 abort 信号，避免与超时语义混淆），再按 content-type / XML 声明解码（人民网 GBK RSS）。 */
+  async function readResponseBody(res: Response): Promise<string> {
+    try {
+      const bytes = await readBytesCapped(res, maxBytes);
+      return decodeResponseBytes(bytes, res.headers.get("content-type"));
+    } catch (error) {
+      if (error instanceof ResponseTooLargeError) {
+        throw new Error(
+          error.declaredBytes === undefined
+            ? `响应超限(>${maxBytes}B)`
+            : `响应超限(${error.declaredBytes}B > ${maxBytes}B)`,
+        );
       }
-      chunks.push(value);
+      throw error;
     }
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return decodeResponseBytes(merged, res.headers.get("content-type"));
   }
 
   async function requestText(url: string): Promise<string> {
@@ -409,7 +397,7 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
         await Promise.resolve(res.body?.cancel()).catch(() => undefined);
         throw new Error(`响应超限(${declared}B)`);
       }
-      return await readBodyCapped(res);
+      return await readResponseBody(res);
     } catch (error) {
       if (ctrl.signal.aborted) throw new Error(`超时(>${timeoutMs}ms)`);
       throw new Error(messageOf(error));

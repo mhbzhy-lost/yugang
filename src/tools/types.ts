@@ -305,15 +305,19 @@ export interface ToolPackageDeps {
   /** 隔离浏览器 sidecar Bearer 鉴权密钥（BROWSER_SERVER_TOKEN，仅驻留内存）。 */
   browserServerToken?: string;
   /** 测试注入用：替代默认 HTTP BrowserClient。 */
+  /** 隔离浏览器 sidecar 的宿主客户端（src/browser/client.ts）；缺省按 browserServerUrl + browserServerToken 现建 HTTP 客户端。 */
   browserClient?: import("../browser/client.ts").BrowserClient;
+  /**
+   * eh_browse 的受控 HTTPS 抓取实现（src/tools/eh_browse/eh-http.ts）；缺省用 ehHttpFetch 本体
+   * （读 BROWSER_PROFILES_ROOT 单 profile 登录态、代理按 resolveXSearchProxy 模式），测试注入桩。
+   */
+  ehFetch?: import("./eh_browse/eh-http.ts").EhHttpFetch;
   /** 隔离浏览器子代理总开关（fish.config.json 的 browserEnabled，热加载）；false 时执行期报 browser_disabled。 */
   browserEnabled?: () => boolean;
   /** 隔离浏览器单次调用最大动作步数（fish.config.json 的 browserMaxSteps，热加载）。 */
   browserMaxSteps?: () => number;
   /** 隔离浏览器单轮最多调用次数（fish.config.json 的 browserMaxPerRound，热加载）。 */
   browserMaxPerRound?: () => number;
-  /** 按 chatKey 判定是否允许 say_media 直发 browser/ 侧车截屏（fish.config.json 的 browserScreenshotSend，热加载）。 */
-  browserScreenshotSendAllowed?: (chatKey?: string) => boolean;
   /** conversationId → 当前会话所属原始 chatKey 与生效人格名（用于浏览器 profile 与审计隔离）。 */
   sessionScopeOf?: (conversationId: string) => { chatKey: string; persona: string } | undefined;
 }

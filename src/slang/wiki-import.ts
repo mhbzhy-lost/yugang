@@ -14,6 +14,7 @@
  *      embedder 缺失或失败时传 `vectors = undefined` 清空旧向量防漂移（C4）。
  */
 import { createHash } from "node:crypto";
+import { isAbortError, toAbortError } from "../lib/abort.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { localDay } from "../records/usage.ts";
@@ -57,17 +58,6 @@ const USAGE_HINT_CAP = 80;
 function truncateCodepoints(text: string, max: number): string {
   const chars = [...text];
   return chars.length <= max ? text : chars.slice(0, max).join("");
-}
-
-function toAbortError(reason: unknown): Error {
-  if (reason instanceof Error && reason.name === "AbortError") return reason;
-  const message = reason instanceof Error ? reason.message : "The operation was aborted.";
-  return new DOMException(message, "AbortError");
-}
-
-function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true;
-  return error instanceof Error && error.name === "AbortError";
 }
 
 /** 解析 yuboxie/chime JSON 数组：清洗字段、跳过非法项、按归一化 meme 去重（保留首条）。 */

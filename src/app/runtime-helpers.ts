@@ -3,10 +3,12 @@
  *
  * 独立于 runtime.ts，避免测试导入时触发进程级环境变量/数据库/OneBot 顶层初始化。
  */
-import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { lstat, readdir, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { writeJsonAtomic } from "../lib/fs.ts";
+
+export { writeJsonAtomic };
 
 /** 安全读取 JSON 文件：不存在静默回落，损坏或结构校验失败打告警并回落默认值。 */
 export function readJsonSafe<T>(
@@ -32,18 +34,6 @@ export function readJsonSafe<T>(
   } catch (error) {
     console.warn(`[鱼缸] JSON 解析失败，回退默认态 ${filePath}`, error instanceof Error ? error.message : error);
     return fallback;
-  }
-}
-
-/** 原子写入 JSON：同目录写临时文件后 rename 替换，finally 清理残留 .tmp。 */
-export function writeJsonAtomic(filePath: string, data: unknown): void {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    writeFileSync(tmp, JSON.stringify(data));
-    renameSync(tmp, filePath);
-  } finally {
-    rmSync(tmp, { force: true });
   }
 }
 

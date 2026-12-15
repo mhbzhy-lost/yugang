@@ -19,7 +19,7 @@ import type { ModelRef } from "../fish/types.ts";
 import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
-import { compactTokenLimitOf, isBrowserScreenshotSendAllowed } from "../fish-config.ts";
+import { compactTokenLimitOf } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
 import type { RoundTrigger } from "../tools/types.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
@@ -230,8 +230,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       browserEnabled: () => fishConfig().config.browserEnabled,
       browserMaxSteps: () => fishConfig().config.browserMaxSteps,
       browserMaxPerRound: () => fishConfig().config.browserMaxPerRound,
-      browserScreenshotSendAllowed: (chatKey) =>
-        isBrowserScreenshotSendAllowed(fishConfig().config.browserScreenshotSend, chatKey),
       sessionScopeOf: (conversationId) => {
         const chatKey = chatKeyFor(conversationId) ?? "";
         const mapping = mappingKeys.get(String(conversationId)) ?? chatKey;

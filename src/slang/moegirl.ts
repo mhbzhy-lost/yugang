@@ -9,6 +9,7 @@
  * 产物为 `RawWikiMeme[]`（meaning 放清洗后的精炼正文，origin 附分类标签与信息框别名），
  * 直接复用 `prompt/slang-wiki-enrich.md` + `importWikiDataset({ idPrefix: "moegirl" })`。
  */
+import { isAbortError, toAbortError } from "../lib/abort.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
 import { normalizeTerm } from "./store.ts";
 import type { RawWikiMeme } from "./wiki-import.ts";
@@ -232,17 +233,6 @@ export function cleanMoegirlWikitext(wikitext: string): { infoboxAliases: string
     maxLen: SUMMARY_MAX,
   });
   return { infoboxAliases, summary };
-}
-
-function toAbortError(reason: unknown): Error {
-  if (reason instanceof Error && reason.name === "AbortError") return reason;
-  const message = reason instanceof Error ? reason.message : "The operation was aborted.";
-  return new DOMException(message, "AbortError");
-}
-
-function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true;
-  return error instanceof Error && error.name === "AbortError";
 }
 
 async function sleep(ms: number, signal?: AbortSignal): Promise<void> {

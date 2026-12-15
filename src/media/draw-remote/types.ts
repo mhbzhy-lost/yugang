@@ -175,9 +175,7 @@ export function isTimeoutError(error: unknown): boolean {
 }
 
 /** fetch 被 AbortSignal 取消时抛的 DOMException（name 为 AbortError）；宿主取消与内部定时器超时都是它。 */
-export function isAbortError(error: unknown): boolean {
-  return (error as { name?: unknown } | null)?.name === "AbortError";
-}
+export { isAbortError } from "../../lib/abort.ts";
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

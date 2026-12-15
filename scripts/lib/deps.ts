@@ -19,7 +19,7 @@ import { DATA_HOME, REPO_ROOT } from "../../src/paths.ts";
 // 注意：本模块的导入链必须零第三方依赖（npm run deps 要在 node_modules 缺失时也能加载，见 test/deps.test.ts 守卫）。
 // 新闻源注册表只从零依赖的 news-services.ts 取，绝不能静态引用带 fast-xml-parser 的 news-client.ts。
 import { DEFAULT_DAILYHOT_API_ROOT, DEFAULT_60S_API_ROOT, DAILYHOT_ROUTES } from "../../src/external/news-services.ts";
-import { loadFishConfig, type NewsTopicConfig } from "../../src/fish-config.ts";
+import { readEffectiveNewsTopics, type NewsTopicConfig } from "../../src/news-config.ts";
 
 export interface ExecResult {
   status: number | null;
@@ -143,9 +143,9 @@ export function needsSixtySource(topics: readonly Pick<NewsTopicConfig, "sources
   return topics.some((topic) => topic.sources.some((source) => SIXTY_NEWS_SOURCE_IDS.has(source)));
 }
 
-/** 当前生效的 news.topics：经 loadFishConfig 合并缺省并逐字段校验后的结果（非法源已剔除），而非文件原文。 */
+/** 当前生效的 news.topics：与 loadFishConfig 同口径合并缺省并逐字段校验后的结果（非法源已剔除），零第三方依赖。 */
 export function effectiveNewsTopics(path?: string): readonly NewsTopicConfig[] {
-  return loadFishConfig(path === undefined ? {} : { path }).config.news.topics;
+  return readEffectiveNewsTopics(path);
 }
 
 export interface SixtyOptions {

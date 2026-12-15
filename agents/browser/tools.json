@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "navigate",
-      "description": "打开或跳转到指定公网 HTTP/HTTPS 网址（自动拦截内网 IP、容器名与非 HTTP 协议）",
+      "description": "打开或跳转到指定公网 HTTP/HTTPS 网址（自动拦截内网 IP、容器名与非 HTTP 协议），返回跳转后的最终 URL、标题与交互式 ARIA 快照",
       "parameters": {
         "type": "object",
         "properties": {
@@ -17,13 +17,13 @@
     },
     {
       "name": "click",
-      "description": "点击页面元素。优先传 ARIA 快照中的 ref（如 e12），无 ref 时传 CSS selector",
+      "description": "点击页面元素（链接 / 按钮 / 菜单项等）。优先传 ARIA 快照中的 ref（如 e12），无 ref 时传 CSS selector；点击后自动返回新页面的 URL、标题与 ARIA 快照",
       "parameters": {
         "type": "object",
         "properties": {
           "ref": {
             "type": "string",
-            "description": "ARIA 快照元素标识（如 e12）"
+            "description": "ARIA 快照元素标识（如 e12），来自最近一次 snapshot / navigate / click 观测"
           },
           "selector": {
             "type": "string",
@@ -35,13 +35,13 @@
     },
     {
       "name": "type",
-      "description": "向输入框填入文本（先清空再填充），可选按 Enter 提交。优先传 ARIA ref，无 ref 时传 CSS selector",
+      "description": "两种用法二选一：① 传 text（配 ref 或 selector）向输入框填入文本，先清空再填充，可选 submit=true 按 Enter 提交，或传 key 在填入后按一个按键（如 ArrowDown 打开联想列表）；② 不传 text、只传 key，在当前页面按一个按键（如 Enter、Escape、Tab、ArrowDown、PageDown）",
       "parameters": {
         "type": "object",
         "properties": {
           "ref": {
             "type": "string",
-            "description": "ARIA 快照元素标识（如 e12）"
+            "description": "ARIA 快照元素标识（如 e12），填入文本时优先使用"
           },
           "selector": {
             "type": "string",
@@ -49,58 +49,23 @@
           },
           "text": {
             "type": "string",
-            "description": "要填入输入框的文本"
+            "description": "要填入输入框的文本；不传则为页面级纯按键"
+          },
+          "key": {
+            "type": "string",
+            "description": "按键名，如 Enter、Escape、Tab、ArrowDown、PageDown；不传 text 时必填，填入文本时可选（填入后再按该键）"
           },
           "submit": {
             "type": "boolean",
             "description": "填入后是否按 Enter 提交，默认 false"
           }
         },
-        "required": ["text"],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "press",
-      "description": "在当前页面按下一个键盘按键（如 Enter、Escape、Tab、PageDown）",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string",
-            "description": "Playwright 按键名，如 Enter、Escape、Tab、ArrowDown"
-          }
-        },
-        "required": ["key"],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "select",
-      "description": "在下拉框（select）中选择指定 value 选项，优先传 ARIA ref",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "ref": {
-            "type": "string",
-            "description": "ARIA 快照元素标识（如 e12）"
-          },
-          "selector": {
-            "type": "string",
-            "description": "备选 CSS 选择器"
-          },
-          "value": {
-            "type": "string",
-            "description": "要选中的 option value"
-          }
-        },
-        "required": ["value"],
         "additionalProperties": false
       }
     },
     {
       "name": "scroll",
-      "description": "上下滚动当前页面",
+      "description": "上下滚动当前页面，返回滚动后的 URL、标题与 ARIA 快照",
       "parameters": {
         "type": "object",
         "properties": {
@@ -119,7 +84,7 @@
     },
     {
       "name": "wait",
-      "description": "等待元素出现或等待固定毫秒数（最多 10000ms）；传 selector 时也受 ms 超时上限控制",
+      "description": "等待元素出现（传 selector，受 ms 超时上限控制，默认 25s）、等待固定毫秒数（只传 ms，0-20000）或等待页面加载事件（只传 load：load / domcontentloaded / networkidle）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -129,18 +94,14 @@
           },
           "ms": {
             "type": "number",
-            "description": "等待/超时毫秒数（纯等待 50–10000 默认 1000；传 selector 时 100–10000 默认 10000，探测可选元素建议传 2000–3000）"
+            "description": "等待 / 超时毫秒数；传 selector 时 100–20000 默认 25000（探测可选元素建议传 2000–3000），纯等待 50–20000 默认 0"
+          },
+          "load": {
+            "type": "string",
+            "enum": ["load", "domcontentloaded", "networkidle"],
+            "description": "等待页面加载事件（不传 selector / ms 时使用，默认 load）"
           }
         },
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "back",
-      "description": "浏览器后退到上一页",
-      "parameters": {
-        "type": "object",
-        "properties": {},
         "additionalProperties": false
       }
     },
@@ -155,7 +116,7 @@
     },
     {
       "name": "switch_tab",
-      "description": "切换到指定索引的标签页",
+      "description": "切换到指定索引的标签页，返回该页的 URL、标题与 ARIA 快照",
       "parameters": {
         "type": "object",
         "properties": {
@@ -171,7 +132,7 @@
     },
     {
       "name": "snapshot",
-      "description": "重新采集当前页面的 ARIA 结构快照与正文文本",
+      "description": "重新采集当前页面的交互式 ARIA 结构快照（含元素 ref 标识，用于 click / type 定位），不含页面正文；需要正文请用 read",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -179,16 +140,11 @@
       }
     },
     {
-      "name": "screenshot",
-      "description": "对当前页面截图并保存到媒体目录（供后续人工或主代理查看，不会自动发送到群聊）",
+      "name": "read",
+      "description": "读取当前活动标签页的正文为 Markdown（标题 / 段落 / 列表 / 表格 / 链接，不含交互 ref）；需要元素 ref 请用 snapshot",
       "parameters": {
         "type": "object",
-        "properties": {
-          "fullPage": {
-            "type": "boolean",
-            "description": "是否截取整页长图，默认 false"
-          }
-        },
+        "properties": {},
         "additionalProperties": false
       }
     }

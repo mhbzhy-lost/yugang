@@ -9,7 +9,7 @@
 # 鱼是快速迭代项目，源码从宿主仓库 bind mount 进 /app，改代码只需 git pull + 重启容器。
 # 镜像里只有运行时环境（node / ffmpeg / socat / python+av / heif-convert）与 node_modules 初值。
 #
-# 六个容器服务：fish（鱼）/ sixty（60s 新闻源）/ dailyhot（社区热榜聚合新闻源）/ cliproxyapi（订阅模型与生图协议网关）/ sandbox（无网受限沙盒）/ browser（隔离 Playwright 浏览器）。
+# 六个容器服务：fish（鱼）/ sixty（60s 新闻源）/ dailyhot（社区热榜聚合新闻源）/ cliproxyapi（订阅模型与生图协议网关）/ sandbox（无网受限沙盒）/ browser（隔离 agent-browser 浏览器）。
 # 协议端 QQ+NapCat 在宿主机 native 运行；语音在云端 Qwen TTS 或宿主机 GPT-SoVITS。
 # ComfyUI + Magnitude 在 ubuntu-5090d（Native Ubuntu），经宿主机 SSH 隧道，容器内由 socat 转发。
 #
@@ -173,7 +173,7 @@ services:
       start_period: 15s
 
   browser:
-    # 隔离 Playwright 浏览器 sidecar（按人格独立 profile + 双层 SSRF 守卫代理）。
+    # 隔离浏览器 sidecar（agent-browser + 原生 Chromium，单 profile + 双层 SSRF 守卫代理，rootfs 只读）。
     # 仅接入 default 网络（需经宿主机代理出公网），绝不接入 sandbox-net，绝不挂载 .env / ./config / fish.db。
     build:
       context: .
@@ -183,6 +183,7 @@ services:
     restart: unless-stopped
     init: true
     user: "501:501"
+    read_only: true
     cap_drop:
       - ALL
     security_opt:
@@ -199,12 +200,11 @@ services:
       BROWSER_PORT: "9333"
       BROWSER_SERVER_TOKEN: ${BROWSER_SERVER_TOKEN:-}
       BROWSER_PROXY: http://host.docker.internal:7897
-      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      AGENT_BROWSER_EXECUTABLE_PATH: /usr/bin/chromium
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=256m
     volumes:
       - ./var/browser-profiles:/profiles
-      - ./var/media/browser:/media/browser
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9333/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s

@@ -10,6 +10,7 @@
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { readBytesCapped, ResponseTooLargeError } from "./lib/http.ts";
 
 export type TtsEngine = "gpt-sovits" | "qwen-tts";
 
@@ -61,32 +62,14 @@ const services = new Map<string, ServiceState>();
 const MODEL_SWITCH_TIMEOUT_MS = 180_000;
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 
-async function readBoundedBytes(res: Response, limit: number, errMsg: string): Promise<Buffer> {
-  const len = Number(res.headers.get("content-length") ?? 0);
-  if (Number.isFinite(len) && len > limit) {
-    await res.body?.cancel().catch(() => {});
-    throw new Error(errMsg);
-  }
-  if (!res.body) {
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > limit) throw new Error(errMsg);
-    return buf;
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  const reader = res.body.getReader();
+/** 封顶读音频字节；超限统一抛 errMsg（tts_audio_too_large），读流过程中的 abort/网络异常原样上抛；signal 让挂起的读流也能被超时 / 取消打断。 */
+async function readAudioBounded(res: Response, limit: number, errMsg: string, signal?: AbortSignal): Promise<Buffer> {
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > limit) throw new Error(errMsg);
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
+    return await readBytesCapped(res, limit, { signal });
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) throw new Error(errMsg);
+    throw error;
   }
-  return Buffer.concat(chunks);
 }
 
 function serviceState(url: string): ServiceState {
@@ -221,17 +204,18 @@ async function synthesizeLocked(config: TtsConfig, text: string, mediaRoot: stri
     if (config.speed !== undefined) body["speed"] = config.speed;
 
     const timeout = AbortSignal.timeout(config.timeoutMs ?? 120_000);
+    const reqSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
     const response = await fetch(config.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+      signal: reqSignal,
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       throw new Error(`tts_http_${response.status}`);
     }
-    return await readBoundedBytes(response, MAX_AUDIO_BYTES, "tts_audio_too_large");
+    return await readAudioBounded(response, MAX_AUDIO_BYTES, "tts_audio_too_large", reqSignal);
   };
 
   try {
@@ -358,7 +342,7 @@ async function synthesizeQwenTts(config: TtsConfig, text: string, mediaRoot: str
         await dl.body?.cancel().catch(() => {});
         throw new Error(`tts_download_http_${dl.status}`);
       }
-      raw = await readBoundedBytes(dl, MAX_AUDIO_BYTES, "tts_audio_too_large");
+      raw = await readAudioBounded(dl, MAX_AUDIO_BYTES, "tts_audio_too_large", mergedSignal);
     } else {
       throw new Error("tts_invalid_response");
     }

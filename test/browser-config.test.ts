@@ -187,14 +187,25 @@ test("models.browser 缺省回退 main、显式配置优先，且 config 工具 
 
 test("docker/Dockerfile.browser、compose.yaml 与 .env.example 满足浏览器侧车隔离与编排契约", () => {
   const dockerfile = readFileSync(join(ROOT, "docker/Dockerfile.browser"), "utf8");
+  // 必须复用仓内已核验的多架构 digest（与根 Dockerfile / docker/Dockerfile.sandbox 同源），且含原生 linux/arm64 Chromium
+  const digestInRoot = /^FROM\s+\S+@(sha256:[0-9a-f]{64})/m.exec(readFileSync(join(ROOT, "Dockerfile"), "utf8"))?.[1];
+  assert.ok(digestInRoot, "根 Dockerfile 必须固定 @sha256 digest");
   assert.match(
     dockerfile,
-    /^FROM\s+mcr\.microsoft\.com\/playwright:v1\.52\.0-noble@sha256:[0-9a-f]{64}/m,
-    "Dockerfile.browser 必须固定 v1.52.0-noble 的 @sha256 digest",
+    new RegExp(`^FROM\\s+node:26-slim@${digestInRoot}`, "m"),
+    "Dockerfile.browser 必须复用仓内已核验的 node:26-slim @sha256 多架构 digest",
   );
   assert.match(dockerfile, /^WORKDIR\s+\/srv/m);
-  assert.match(dockerfile, /playwright@1\.52\.0/);
-  assert.match(dockerfile, /\/srv\/server\.mjs/);
+  assert.match(dockerfile, /agent-browser@0\.45\.1/);
+  assert.match(dockerfile, /apt-get install[\s\S]*chromium/);
+  assert.doesNotMatch(dockerfile, /playwright/i, "浏览器 sidecar 不得再依赖 playwright");
+  assert.match(dockerfile, /AGENT_BROWSER_EXECUTABLE_PATH=\/usr\/bin\/chromium/);
+  assert.match(dockerfile, /\/run\/no-downloads/);
+  assert.match(dockerfile, /chmod 0500 \/run\/no-downloads/);
+  assert.match(dockerfile, /agent-browser --version/);
+  assert.match(dockerfile, /"success":true/, "构建期 smoke 必须检查 --json 的 success 字段（--json 模式下未知 flag 也返回 exit 0）");
+  assert.match(dockerfile, /USER 501:501/);
+  assert.match(dockerfile, /\/srv\/server\.mjs|browser-server\/server\.mjs/);
 
   const compose = readFileSync(join(ROOT, "compose.yaml"), "utf8");
   const browserIdx = compose.search(/^\s{2}browser:/m);
@@ -209,6 +220,7 @@ test("docker/Dockerfile.browser、compose.yaml 与 .env.example 满足浏览器�
 
   assert.match(browserBlock, /dockerfile:\s*docker\/Dockerfile\.browser/);
   assert.match(browserBlock, /user:\s*["']?501:501["']?/);
+  assert.match(browserBlock, /read_only:\s*true/, "浏览器 sidecar 必须 rootfs 只读");
   assert.match(browserBlock, /cap_drop:\s*\n\s+-\s+ALL/);
   assert.match(browserBlock, /no-new-privileges:true/);
   assert.match(browserBlock, /pids_limit:\s*256/);
@@ -224,7 +236,9 @@ test("docker/Dockerfile.browser、compose.yaml 与 .env.example 满足浏览器�
   assert.doesNotMatch(browserBlock, /\.:\s*\/app|\.:\/app/);
   assert.doesNotMatch(browserBlock, /\.\/var:\/data/);
   assert.match(browserBlock, /\.\/var\/browser-profiles:\/profiles/);
-  assert.match(browserBlock, /\.\/var\/media\/browser:\/media\/browser/);
+  assert.doesNotMatch(browserBlock, /var\/media\/browser/, "截图落盘目录已随截屏能力一并移除");
+  assert.doesNotMatch(browserBlock, /PLAYWRIGHT_BROWSERS_PATH/);
+  assert.match(browserBlock, /AGENT_BROWSER_EXECUTABLE_PATH:\s*\/usr\/bin\/chromium/);
 
   assert.match(compose, /depends_on:\s*(?:\n\s+-\s+\S+)*\n\s+-\s+browser\b/, "fish.depends_on 必须保持 list 语法并包含 browser");
   assert.match(compose, /BROWSER_SERVER_URL:\s*http:\/\/browser:9333/);

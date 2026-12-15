@@ -14,19 +14,26 @@ import { parseChatAddress } from "../channel/address.ts";
 import { MODELS_CONFIG_PATH } from "../paths.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import {
+  FALLBACK_ROLES,
+  isSupportedProviderApi,
+  validateAuthCredentialEntry,
+  validateEmbeddingDimensions,
+  validateFallbacksShape,
+  validateModelsRootShape,
+  validateProviderConfigShape,
+  validateRoleRefShape,
+  validateSseTimeoutShape,
+  type FallbackModelRole,
+  type ProviderConfig,
+  type ProviderModelConfig,
+  type RoleRef,
+  type SupportedProviderApi,
+} from "./config-schema.ts";
 
-export type SupportedProviderApi =
-  | "openai-completions"
-  | "openai-responses"
-  | "anthropic-messages"
-  | "google-generative-ai";
-
-export const SUPPORTED_PROVIDER_APIS: readonly SupportedProviderApi[] = Object.freeze([
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-]);
+// 结构形状词汇（标准协议表、provider / 角色引用类型、兜底角色表）已下沉到 config-schema.ts；这里原位再导出，既有导入路径不变。
+export { FALLBACK_ROLES, isSupportedProviderApi, SUPPORTED_PROVIDER_APIS } from "./config-schema.ts";
+export type { FallbackModelRole, ProviderConfig, ProviderModelConfig, ProviderSseTimeoutConfig, RoleRef, SupportedProviderApi } from "./config-schema.ts";
 
 export const DEFAULT_BASE_URLS: Readonly<Record<SupportedProviderApi, string>> = Object.freeze({
   "openai-completions": "https://api.openai.com/v1",
@@ -35,52 +42,7 @@ export const DEFAULT_BASE_URLS: Readonly<Record<SupportedProviderApi, string>> =
   "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta",
 });
 
-export function isSupportedProviderApi(value: unknown): value is SupportedProviderApi {
-  return typeof value === "string" && (SUPPORTED_PROVIDER_APIS as readonly string[]).includes(value);
-}
-
-export interface ProviderModelConfig {
-  id: string;
-  name?: string;
-  reasoning?: boolean;
-  input?: ("text" | "image")[];
-  cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
-  contextWindow?: number;
-  maxTokens?: number;
-  compat?: Record<string, unknown>;
-  samplingParams?: Record<string, unknown>;
-  thinkingLevelMap?: Record<string, unknown>;
-}
-
-export interface ProviderSseTimeoutConfig {
-  /** 等待 SSE 首个实际内容事件超时（秒，1–600）；省略走全局默认 25s。 */
-  firstEventSeconds?: number;
-  /** 收到首包后任意两事件间隔超时（秒，1–600）；省略走全局默认 5s。 */
-  chunkIdleSeconds?: number;
-}
-
-export interface ProviderConfig {
-  /** 标准协议：openai-completions（默认）/ openai-responses / anthropic-messages / google-generative-ai。 */
-  api?: string;
-  baseUrl?: string;
-  compat?: Record<string, unknown>;
-  /** provider 级代理：配了它就这一个 provider 的全部请求走代理，其它 provider 仍直连。 */
-  proxy?: string;
-  /** provider 级分阶段 SSE 无响应超时覆盖（适合本地长 prefill 模型）；省略走全局默认 25s / 5s。 */
-  sseTimeout?: ProviderSseTimeoutConfig;
-  models: ProviderModelConfig[];
-}
-
 export type ModelRole = "main" | "vision" | "image" | "wan_image" | "vision_fallback" | "embedding" | "drawer" | "browser";
-
-export type FallbackModelRole = "main" | "vision" | "drawer" | "browser";
-
-export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze(["main", "vision", "drawer", "browser"]);
-
-export interface RoleRef {
-  provider: string;
-  model: string;
-}
 
 export type FallbacksFile = Partial<Record<FallbackModelRole, RoleRef[]>>;
 
@@ -292,16 +254,14 @@ function readModelsFile(path: string): { file: ModelsFile; configSource: string 
   if (!existsSync(configSource)) {
     throw new Error(`找不到模型配置：${configSource}（先 cp 一份 config/models.example.json）`);
   }
-  const file = JSON.parse(readFileSync(configSource, "utf8")) as ModelsFile;
-  if (!file || typeof file !== "object") throw new Error("models.json 不是对象");
-  if (!file.providers || typeof file.providers !== "object") throw new Error("models.json 缺少 providers");
-  return { file, configSource };
+  const file: unknown = JSON.parse(readFileSync(configSource, "utf8"));
+  // 根形状在这里校验；provider 条目惰性校验 —— 被角色引用时才过 validateProviderConfigShape
+  validateModelsRootShape(file, configSource);
+  return { file: file as ModelsFile, configSource };
 }
 
 function roleRef(roles: Partial<Record<ModelRole, RoleRef>>, role: ModelRole): RoleRef {
-  const ref = roles[role];
-  if (!ref || !ref.provider || !ref.model) throw new Error(`models.${role} 必须同时写 provider 和 model`);
-  return ref;
+  return validateRoleRefShape(roles[role], `models.${role}`);
 }
 
 /**
@@ -310,15 +270,18 @@ function roleRef(roles: Partial<Record<ModelRole, RoleRef>>, role: ModelRole): R
  */
 export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const { file, configSource } = readModelsFile(options.modelsPath ?? defaultModelsPath());
-  if ("default" in file) {
-    throw new Error("config/models.json 的 default 已废弃：改成 models.main（可选 models.vision / models.vision_fallback / models.image / models.drawer / models.browser）");
-  }
   const roles = file.models;
   if (!roles || typeof roles !== "object") throw new Error("config/models.json 缺少 models（至少要写 models.main）");
   for (const key of Object.keys(roles)) {
     if (key !== "byGroup" && key !== "fallbacks" && !ROLES.includes(key as ModelRole)) {
       throw new Error(`models 里不认识的角色：${key}`);
     }
+  }
+  // 全局角色引用写了就必须是完整的 { provider, model }；可选角色写 null 等同省略（与下方 `?? mainRef` 回落一致）
+  for (const role of ROLES) {
+    const value = roles[role];
+    if (value === undefined || value === null) continue;
+    validateRoleRefShape(value, `models.${role}`);
   }
 
   const mainRef = roleRef(roles, "main");
@@ -382,12 +345,11 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     const embRef = roleRef(roles, "embedding") as EmbeddingRoleRef;
     const embProvider = file.providers[embRef.provider];
     if (!embProvider) throw new Error(`models.embedding 的 provider 不在 providers 里：${embRef.provider}`);
+    // 与对话角色同款结构校验（不要求 models 数组）：非字符串 baseUrl / proxy 在这里落回中文错因，不漏成运行时 TypeError
+    validateProviderConfigShape(embProvider, embRef.provider, { requireModels: false });
     const baseUrl = typeof embProvider.baseUrl === "string" ? embProvider.baseUrl.trim() : "";
     if (!baseUrl) throw new Error(`models.embedding 的 provider「${embRef.provider}」缺少 baseUrl`);
-    const dimensions = embRef.dimensions === undefined ? 512 : embRef.dimensions;
-    if (!Number.isInteger(dimensions) || dimensions < 64 || dimensions > 2048) {
-      throw new Error(`models.embedding.dimensions 必须为 64..2048 的整数（收到 ${String(embRef.dimensions)}）`);
-    }
+    const dimensions = embRef.dimensions === undefined ? 512 : validateEmbeddingDimensions(embRef.dimensions, "models.embedding.dimensions");
     const stored = readCredentialFile(credentialsPath, embRef.provider);
     const apiKey = stored?.type === "api_key" ? stored.key : "";
     embedding = {
@@ -439,9 +401,7 @@ export function loadProviderConfig(providerId: string, options: ProviderLoadOpti
   const { file, configSource } = readModelsFile(options.modelsPath ?? defaultModelsPath());
   const provider = file.providers[providerId];
   if (!provider) throw new Error(`models.json 里没有 provider：${providerId}`);
-  if (!Array.isArray(provider.models)) {
-    throw new Error(`models.json 的 provider「${providerId}」缺少 models 数组`);
-  }
+  validateProviderConfigShape(provider, providerId);
   const modelId = options.modelId ?? provider.models[0]?.id ?? "";
   const credentialsPath = options.credentialsPath ?? defaultAuthPath(configSource);
   return buildConfig(file.providers, configSource, credentialsPath, undefined, { provider: providerId, model: modelId });
@@ -456,6 +416,8 @@ function buildWanImage(
 ): NonNullable<FishModelsSelection["wanImage"]> {
   const provider = providers[ref.provider];
   if (!provider) throw new Error(`${where} 的 provider 不在 providers 里：${ref.provider}`);
+  // 不要求 models 数组（wan 通道只认 baseUrl / proxy），但结构必须合法：数字 baseUrl 不能漏到下面 .replace 炸 TypeError
+  validateProviderConfigShape(provider, ref.provider, { requireModels: false });
   const stored = readCredentialFile(credentialsPath, ref.provider);
   const apiKey = stored?.type === "api_key" ? stored.key : undefined;
   if (!apiKey) throw new Error(`${where} 没有可用 API key：${credentialsPath}`);
@@ -471,6 +433,7 @@ function buildImage(
 ): NonNullable<FishModelsSelection["image"]> {
   const provider = providers[ref.provider];
   if (!provider) throw new Error(`${where} 的 provider 不在 providers 里：${ref.provider}`);
+  validateProviderConfigShape(provider, ref.provider, { requireModels: false });
   return { provider: ref.provider, modelId: ref.model, ...(provider.proxy ? { proxy: provider.proxy } : {}) };
 }
 
@@ -514,38 +477,12 @@ function parseFallbacksBlock<TAllowNull extends boolean>(
   shared: (where: string, ref: RoleRef) => FishModelConfig,
   opts: { allowNull: TAllowNull; rejectEmptyObject: boolean },
 ): Partial<Record<FallbackModelRole, TAllowNull extends true ? readonly FishModelConfig[] | null : readonly FishModelConfig[]>> {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error(`${where} 必须是对象（角色 → 兜底模型数组）`);
-  }
-  const entries = Object.entries(raw as Record<string, unknown>);
-  if (opts.rejectEmptyObject && entries.length === 0) {
-    throw new Error(`${where} 不能为空对象（至少配置一个角色或删除 fallbacks）`);
-  }
+  const shape = validateFallbacksShape(raw, { ...opts, label: where });
   const result: Partial<Record<FallbackModelRole, readonly FishModelConfig[] | null>> = {};
-  for (const [role, value] of entries) {
-    if (!(FALLBACK_ROLES as readonly string[]).includes(role)) {
-      throw new Error(`${where} 不支持角色「${role}」（仅支持 ${FALLBACK_ROLES.join(" / ")}）`);
-    }
-    const typedRole = role as FallbackModelRole;
-    if (value === null) {
-      if (!opts.allowNull) {
-        throw new Error(`${where}.${role} 不能为 null（全局兜底链请写数组，如 []）`);
-      }
-      result[typedRole] = null;
-      continue;
-    }
-    if (!Array.isArray(value)) {
-      throw new Error(`${where}.${role} 必须是模型引用数组`);
-    }
-    const list: FishModelConfig[] = [];
-    for (let i = 0; i < value.length; i++) {
-      const item = value[i] as RoleRef | null | undefined;
-      if (!item || typeof item !== "object" || Array.isArray(item) || typeof item.provider !== "string" || !item.provider || typeof item.model !== "string" || !item.model) {
-        throw new Error(`${where}.${role}[${i}] 必须同时写 provider 和 model`);
-      }
-      list.push(shared(`${where}.${role}[${i}]`, item));
-    }
-    result[typedRole] = list;
+  for (const role of FALLBACK_ROLES) {
+    const value = shape[role];
+    if (value === undefined) continue;
+    result[role] = value === null ? null : value.map((ref, i) => shared(`${where}.${role}[${i}]`, ref));
   }
   return result as Partial<Record<FallbackModelRole, TAllowNull extends true ? readonly FishModelConfig[] | null : readonly FishModelConfig[]>>;
 }
@@ -586,14 +523,8 @@ function loadByGroup(
       }
     }
 
-    const refOf = (role: GroupModelRole): RoleRef => {
-      const value = entry[role];
-      const ref = value as RoleRef;
-      if (!value || typeof value !== "object" || Array.isArray(value) || typeof ref.provider !== "string" || !ref.provider || typeof ref.model !== "string" || !ref.model) {
-        throw new Error(`${where}.${role} 必须同时写 provider 和 model（该角色不接受 null；只有 vision_fallback / wan_image 可写 null 显式禁用）`);
-      }
-      return ref;
-    };
+    const refOf = (role: GroupModelRole): RoleRef =>
+      validateRoleRefShape(entry[role], `${where}.${role}`, "该角色不接受 null；只有 vision_fallback / wan_image 可写 null 显式禁用");
 
     const override: GroupModelsOverride = {};
     if (entry.main !== undefined) override.main = shared(`${where}.main`, refOf("main"));
@@ -705,69 +636,25 @@ function buildConfig(
   const modelId = ref.model;
   if (!modelId) throw new Error(`${where ?? ref.provider} 缺少 model`);
 
-  if ((provider as { auth?: unknown }).auth === "oauth") {
-    throw new Error(`provider「${ref.provider}」的 auth: "oauth" 已退役，请改用 CLIProxyAPI + API key`);
-  }
-  const rawApi = provider.api ?? "openai-completions";
-  if (!isSupportedProviderApi(rawApi)) {
-    throw new Error(
-      `provider「${ref.provider}」使用了不支持的 api「${rawApi}」（支持 ${SUPPORTED_PROVIDER_APIS.join(" / ")}；旧 OAuth 通道请改走 CLIProxyAPI）`,
-    );
-  }
+  // oauth 退役 / 非标准 api 的迁移错因与 pi-schema 结构校验都在 schema 模块；返回值即归一后的标准 api
+  const api = validateProviderConfigShape(provider, ref.provider);
 
   const stored = readCredentialFile(credentialsPath, ref.provider);
   const key = stored?.type === "api_key" ? stored.key : undefined;
-  const sseTimeout = parseProviderSseTimeout(provider.sseTimeout, ref.provider);
+  const sseTimeout = validateSseTimeoutShape(provider.sseTimeout, ref.provider);
 
   return {
     providerId: ref.provider,
     modelId,
     baseUrl: provider.baseUrl ?? "",
-    api: rawApi,
-    models: withCompat(provider.models, rawApi, provider.compat),
+    api,
+    models: withCompat(provider.models, api, provider.compat),
     key: key ?? "",
     keySource: credentialsPath,
     configSource,
     credentialsPath,
     ...(provider.proxy ? { proxy: provider.proxy } : {}),
     ...(sseTimeout ? { sseTimeout } : {}),
-  };
-}
-
-const SSE_TIMEOUT_MIN_SECONDS = 1;
-const SSE_TIMEOUT_MAX_SECONDS = 600;
-const SSE_TIMEOUT_KEYS = new Set(["firstEventSeconds", "chunkIdleSeconds"]);
-
-function parseProviderSseTimeout(
-  raw: unknown,
-  providerId: string,
-): { firstEventTimeoutMs?: number; chunkIdleTimeoutMs?: number } | undefined {
-  if (raw === undefined) return undefined;
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error(`provider「${providerId}」的 sseTimeout 必须是对象（支持 firstEventSeconds / chunkIdleSeconds）`);
-  }
-  const obj = raw as Record<string, unknown>;
-  for (const k of Object.keys(obj)) {
-    if (!SSE_TIMEOUT_KEYS.has(k)) {
-      throw new Error(`provider「${providerId}」的 sseTimeout 包含不支持的键「${k}」（仅支持 firstEventSeconds / chunkIdleSeconds）`);
-    }
-  }
-  const readSec = (field: "firstEventSeconds" | "chunkIdleSeconds"): number | undefined => {
-    const val = obj[field];
-    if (val === undefined) return undefined;
-    if (typeof val !== "number" || !Number.isFinite(val) || val < SSE_TIMEOUT_MIN_SECONDS || val > SSE_TIMEOUT_MAX_SECONDS) {
-      throw new Error(
-        `provider「${providerId}」的 sseTimeout.${field} 必须是 ${SSE_TIMEOUT_MIN_SECONDS}..${SSE_TIMEOUT_MAX_SECONDS} 的有限数值（收到 ${String(val)}）`,
-      );
-    }
-    return Math.round(val * 1000);
-  };
-  const firstEventTimeoutMs = readSec("firstEventSeconds");
-  const chunkIdleTimeoutMs = readSec("chunkIdleSeconds");
-  if (firstEventTimeoutMs === undefined && chunkIdleTimeoutMs === undefined) return undefined;
-  return {
-    ...(firstEventTimeoutMs !== undefined ? { firstEventTimeoutMs } : {}),
-    ...(chunkIdleTimeoutMs !== undefined ? { chunkIdleTimeoutMs } : {}),
   };
 }
 
@@ -783,17 +670,8 @@ export function readCredentialFile(path: string, providerId: string): StoredCred
     throw new Error(`凭据文件 JSON 损坏（${path}）`);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-  const entry = (parsed as Record<string, unknown>)[providerId];
-  if (typeof entry === "string") {
-    return entry.trim() ? { type: "api_key", key: entry } : undefined;
-  }
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
-  const rec = entry as Record<string, unknown>;
-  if (rec["type"] === "oauth") return undefined;
-  if (typeof rec["key"] === "string" && rec["key"].trim()) {
-    return { type: "api_key", key: rec["key"] };
-  }
-  return undefined;
+  const key = validateAuthCredentialEntry((parsed as Record<string, unknown>)[providerId]);
+  return key === undefined ? undefined : { type: "api_key", key };
 }
 
 /** provider 级 compat 兜底：仅 openai-completions 注入默认 maxTokensField，其余协议只合并显式声明项。 */

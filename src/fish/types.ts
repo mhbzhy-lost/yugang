@@ -187,8 +187,6 @@ export interface FishOptions {
   browserMaxSteps?: ToolPackageDeps["browserMaxSteps"];
   /** 隔离浏览器单轮最多调用次数（fish.config.json 的 browserMaxPerRound，热加载）。 */
   browserMaxPerRound?: ToolPackageDeps["browserMaxPerRound"];
-  /** 按 chatKey 判定是否允许 say_media 直发 browser/ 侧车截屏（fish.config.json 的 browserScreenshotSend，热加载）。 */
-  browserScreenshotSendAllowed?: ToolPackageDeps["browserScreenshotSendAllowed"];
   /** conversationId → 当前会话所属原始 chatKey 与生效人格名。 */
   sessionScopeOf?: ToolPackageDeps["sessionScopeOf"];
   /** 静默轮（自动收表情包）：这一轮 say_* 一律拒绝。 */

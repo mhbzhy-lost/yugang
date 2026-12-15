@@ -11,13 +11,14 @@
  *  - 每步在 onStep 回调中立刻调用 await api.details(partial, context) 渐进提交审计详情，
  *    harness 超时中止仍保留已完成步骤；
  *  - tool-surface.ts 跳过通用 withSeenLinkHarvest，仅在此处对守卫核验通过的 verifiedFinalUrls
- *    显式调用 recordSeenLinks。
+ *    显式调用 recordSeenLinks；
+ *  - 每轮结束（成功 / 中止 / 抛错）在 finally 里先 client.close(runId) 轮末清场（跨 runId 强清场），再释放单飞锁。
  */
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { runBrowserSubagent } from "../../browser/agent.ts";
-import { createHttpBrowserClient, type BrowserClient } from "../../browser/client.ts";
+import { createHttpBrowserClient, type BrowserClient, type BrowserContentKind } from "../../browser/client.ts";
 import { createBrowserSandboxSink, sanitizeBrowserCaptureText } from "../../browser/sandbox-sink.ts";
 import { validateBrowserUrl } from "../../browser/ssrf.ts";
 import { recordSeenLinks } from "../../egress/seen-links.ts";
@@ -30,6 +31,8 @@ const MAX_TASK_CHARS = 2000;
 const DEFAULT_MAX_STEPS = 12;
 const DEFAULT_MAX_PER_ROUND = 2;
 const DEFAULT_PERSONA = "默认";
+/** 轮末清场（client.close）的硬超时：sidecar 内部再配 5s SIGKILL 兜底。 */
+const CLOSE_TIMEOUT_MS = 5_000;
 
 interface BrowserArgs {
   task: string;
@@ -58,7 +61,7 @@ export interface BrowserToolAuditDetails {
     status?: number;
     observationExcerpt?: string;
     sandboxFiles?: string[];
-    screenshotRelPath?: string;
+    contentKind?: BrowserContentKind;
     durationMs: number;
     error?: string;
   }>;
@@ -125,9 +128,10 @@ function acquireBrowserRoundSlot(
   };
 }
 
+/** 拼模型可见回执：runId / 状态 / 摘要 / 已核验网址 / 沙盒路径 / 告警（单轨抓包，无截屏提示）。 */
 function formatBrowserToolOutput(
   result: Awaited<ReturnType<typeof runBrowserSubagent>>,
-  allowScreenshotSend: boolean,
+  closeWarning?: string,
 ): string {
   const lines: string[] = [
     `[浏览器子代理结果] runId=${result.runId} steps=${result.steps.length}${result.aborted ? " (已中止/未完全结束)" : ""}`,
@@ -143,25 +147,16 @@ function formatBrowserToolOutput(
     lines.push(`沙盒索引：${result.indexFile}`);
   }
   if (result.sandboxFiles.length > 0) {
-    lines.push(`沙盒抓包分片（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
+    lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
   }
   if (result.indexFile || result.sandboxFiles.length > 0) {
     lines.push(
-      allowScreenshotSend
-        ? "提示：如需核对完整网页正文、表格或长列表，请用 tool_search 加载 sandbox_grep / sandbox_read / sandbox_exec（可用 python3 解析 index.json 与分片文本）读取上述沙盒文件；截屏不会自动发出，如需发到群里请用下方 browser/... 路径调 say_media。"
-        : "提示：如需核对完整网页正文、表格或长列表，请用 tool_search 加载 sandbox_grep / sandbox_read / sandbox_exec（可用 python3 解析 index.json 与分片文本）读取上述沙盒文件；截屏不会自动发送到群里。",
+      "提示：如需核对完整网页正文、表格或长列表，请用 tool_search 加载 sandbox_grep / sandbox_read / sandbox_exec（可用 python3 解析 index.json 与 step-NN.md / step-NN.txt / step-NN-pK.* 分片）读取上述沙盒文件。",
     );
   }
-  if (result.screenshots.length > 0) {
-    if (allowScreenshotSend) {
-      const mediaRefs = result.screenshots.map((s) => (s.startsWith("browser/") ? s : `browser/${s}`));
-      lines.push(`侧车截屏（可直接传给 say_media 发送）：${mediaRefs.join(", ")}`);
-    } else {
-      lines.push(`侧车截屏（仅存档，不自动发送）：${result.screenshots.join(", ")}`);
-    }
-  }
-  if (result.warnings.length > 0) {
-    lines.push(`告警：${result.warnings.join("；")}`);
+  const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
+  if (warnings.length > 0) {
+    lines.push(`告警：${warnings.join("；")}`);
   }
   return lines.join("\n");
 }
@@ -239,8 +234,23 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         throw new Error(messages["browser_busy"] ?? "当前已有其他浏览器任务正在运行");
       }
 
+      // 轮末清场：无论成功 / 中止 / 抛错，都先 client.close(runId) 再释放单飞锁（跨 runId 强清场）
+      let runId: string | undefined;
+      let closed = false;
+      let closeWarning: string | undefined;
+      const closeSession = async (): Promise<void> => {
+        if (runId === undefined || closed) return;
+        closed = true;
+        try {
+          await client.close(runId, AbortSignal.timeout(CLOSE_TIMEOUT_MS));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          closeWarning = `client_close_failed: ${sanitizeBrowserCaptureText(msg, 200, extraSecrets) || "unknown error"}`;
+        }
+      };
+
       try {
-        const runId = randomUUID().toLowerCase();
+        runId = randomUUID().toLowerCase();
         const convKey = String(api.conversationId);
         const scope = deps.sessionScopeOf?.(convKey);
         const chatKey = scope?.chatKey || deps.chatKeyOf?.(convKey) || convKey;
@@ -316,12 +326,13 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
           recordSeenLinks(round, result.verifiedFinalUrls);
         }
 
-        const allowScreenshotSend = deps.browserScreenshotSendAllowed?.(chatKey) === true;
+        // 成功拿到结果：先清场再回执（close 失败只记告警，不影响已出结果）
+        await closeSession();
 
         if (result.aborted && result.steps.length === 0) {
           slot.settle(false);
           return {
-            output: [{ type: "text", text: formatBrowserToolOutput(result, allowScreenshotSend) }],
+            output: [{ type: "text", text: formatBrowserToolOutput(result, closeWarning) }],
             isError: true,
             details: finalDetails as never,
             ...(result.usage ? { usage: result.usage } : {}),
@@ -330,7 +341,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
 
         slot.settle(true);
         return {
-          output: [{ type: "text", text: formatBrowserToolOutput(result, allowScreenshotSend) }],
+          output: [{ type: "text", text: formatBrowserToolOutput(result, closeWarning) }],
           details: finalDetails as never,
           ...(result.usage ? { usage: result.usage } : {}),
         };
@@ -338,6 +349,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         slot.settle(false);
         throw err;
       } finally {
+        await closeSession();
         releaseBrowserLock();
       }
     },
