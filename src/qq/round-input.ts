@@ -148,7 +148,7 @@ const DEFAULT_VIDEO_ATTACHMENT_HINT =
 const DEFAULT_FORWARD_ATTACHMENT_HINT =
   "[合集提示] 列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。";
 const DEFAULT_GIF_COLLECT_HINT =
-  "[收图提示] 本轮含宿主标注的直发 GIF 收录候选项：认为值得收藏时先经 tool_search 加载 meme_add 收录，不值得则保持沉默或忽略。";
+  "[收图提示] 本轮含宿主标注的直发 GIF 收录候选项：认为值得收藏时用 dispatch_meme_ingest 收录（refs 填标注里的 inbound 路径，后台打标入库后会把结果送回），不值得则保持沉默或忽略。";
 
 export interface ConditionalRoundHintOptions {
   messages: MessageTable;

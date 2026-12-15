@@ -1,7 +1,7 @@
 /**
  * 核心轮次引擎：submitRound / compactWithGuard / flushBurst / submitBrowseOpportunity / submitShardRound。
  *
- * 封装轮级登记六件套（triggerOf/bypassOf/sayCalled/roundConv/workingSent/drawStageSent）与已读标记
+ * 封装轮级登记（triggerOf/bypassOf/gifRefsOf/sayCalled/roundConv/workingSent/drawStageSent）与已读标记
  * （lastSeenByModel），通过 enrichRound 消费已注册 RuntimeModule 的轮前增强提示。
  */
 import {
@@ -18,7 +18,6 @@ import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withC
 import type { BypassPayload } from "../qq/bypass.ts";
 import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
-import { clearMemeImportRound } from "../tools/meme_import/shared.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { sumUsage } from "../records/usage.ts";
@@ -121,6 +120,11 @@ export interface SubmitRoundInput {
   videoRefs?: readonly string[];
   /** 宿主在 gifAutoCollect=true 且本轮真实标注了直发 GIF 候选项时传 true。 */
   hasGifAutoCollect?: boolean;
+  /**
+   * 本轮真实附过的 inbound GIF 引用（answer 轮与 shard 轮的 inline 规划结果）：dispatch_meme_ingest 非主人路径的
+   * 「本轮」机械凭据（gifAutoCollect 开启时群友只能收录这些动图），随轮登记、轮 finally 清理。
+   */
+  gifRefs?: readonly string[];
   modelAttempts?: number;
   /**
    * 随轮预置的 seen-links 白名单（异步子代理回注轮的显式 verifiedUrls）：拿到 subId 后立即登记、轮 finally 清理；
@@ -191,11 +195,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     return new Set(messages.flatMap((m) => (m.messageId !== undefined ? [String(m.messageId)] : [])));
   }
 
-  // 轮级登记六件套（submitRound 登记，settle finally 清除）
+  // 轮级登记（submitRound 登记，settle finally 清除）
   const triggerOf = new Map<string, RoundTrigger>();
   const bypassOf = new Map<string, BypassPayload>();
   const sayCalled = new Map<string, number>();
   const roundConv = new Map<string, Conversation>();
+  const roundGifRefs = new Map<string, readonly string[]>();
   const workingSent = new Map<string, Set<string>>();
   const drawStageSent = new Map<string, Set<string>>();
   const activeSubmitRounds = new Map<string, number>();
@@ -212,6 +217,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (count !== undefined) sayCalled.set(roundId, count + 1);
     },
     roundConvOf: (roundId) => roundConv.get(roundId),
+    gifRefsOf: (roundId) => roundGifRefs.get(roundId),
     workingSent,
     drawStageSent,
   };
@@ -306,6 +312,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         });
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);
+        if (input.gifRefs !== undefined && input.gifRefs.length > 0) roundGifRefs.set(subId, input.gifRefs);
         sayCalled.set(subId, 0);
 
         try {
@@ -319,7 +326,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           clearViewedVideos(subId);
           clearSeenLinks(subId);
           bypassOf.delete(subId);
-          clearMemeImportRound(subId);
+          roundGifRefs.delete(subId);
           sayCalled.delete(subId);
           roundConv.delete(subId);
           workingSent.delete(subId);
@@ -792,6 +799,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         reply: burst.quoteFromReply,
         quoteIds: quoteIdsOf(roundContext.seen),
         videoRefs: roundContext.seen.flatMap((line) => line.videoRefs ?? []),
+        ...(plan.gifFrames.size > 0 ? { gifRefs: [...plan.gifFrames.keys()] } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
         memory: { inbound: memoryInbound, speakers },
@@ -924,6 +932,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         quoteIds: quoteIdsOf(fresh),
         videoRefs: fresh.flatMap((line) => line.videoRefs ?? []),
         ...(hasGifAutoCollect ? { hasGifAutoCollect: true } : {}),
+        ...(imagePlan.gifFrames.size > 0 ? { gifRefs: [...imagePlan.gifFrames.keys()] } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
       });

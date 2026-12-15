@@ -89,6 +89,8 @@ export interface BootRoundView {
   bypassOf: (roundId: string) => BypassPayload | undefined;
   onSayCall: (roundId: string) => void;
   roundConvOf: (roundId: string) => Conversation | undefined;
+  /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）；没附过 GIF 的轮为 undefined。 */
+  gifRefsOf: (roundId: string) => readonly string[] | undefined;
   workingSent: Map<string, Set<string>>;
   drawStageSent: Map<string, Set<string>>;
 }

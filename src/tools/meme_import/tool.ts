@@ -12,18 +12,16 @@
  * 轮清单状态只有 meme_import/shared.ts 一份；本工具只负责登记与扫描目录。
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
  */
-import { lstatSync, readdirSync, type Dirent } from "node:fs";
 import { join, resolve } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
-import { checkMemeSource, type MemeSourceCode } from "../../media/meme-store.ts";
 import { extractGifFramesAsync } from "../../media/gif-frames.ts";
 import { inlineImageOfAsync } from "../../media/shrink-image.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { hasAnyMasterConfigured, isTriggeredByMaster } from "../fs-shared.ts";
-import { MEME_IMPORT_MAX, memeImportMarkLooked, registerMemeImportRound } from "./shared.ts";
+import { MEME_IMPORT_MAX, memeImportMarkLooked, registerMemeImportRound, scanMemeInbox } from "./shared.ts";
 
 /** inline 模式每批登记（= 附图）张数：50 张一口气塞一轮太重，12 张一批 cursor 续。 */
 const INLINE_IMPORT_BATCH = 12;
@@ -58,7 +56,7 @@ export function createMemeImportTool(manifest: ToolManifest, deps: ToolPackageDe
       // 放在身份闸之后，被拒的调用不广播；与 working_meme_add 各发一次，同轮各自只发一次
       deps.onLongWork?.("meme_import", round);
 
-      const scan = scanInbox(inboxDir, maxBytes);
+      const scan = scanMemeInbox(inboxDir, maxBytes);
       const { valid, skipped } = scan;
       const cursor = (args.cursor ?? "").trim();
       const rest = cursor.length > 0 ? valid.filter((name) => name > cursor) : valid;
@@ -139,66 +137,4 @@ export function createMemeImportTool(manifest: ToolManifest, deps: ToolPackageDe
       return { output: [{ type: "text", text: textFirst }, ...images] };
     },
   });
-}
-
-/**
- * 只扫固定目录的直接子文件。返回稳定的文件名序（按名字排序，游标才靠得住）
- * 与被跳过的项（给模型看的逐项原因，同样排序后才输出）。
- *
- * 「目录不在 / 打不开 / 本身是链接」单独报，不能和「目录是空的」搅成一个空清单：
- * 否则主人放完图被告知「没有能收的」时，根本分不出是路径不对还是图不对。
- */
-const SKIP_REASON: Record<Exclude<MemeSourceCode, "type">, string> = {
-  missing: "读不到",
-  outside: "越界",
-  link: "符号链接",
-  big: "太大",
-  magic: "文件头不是图片",
-};
-
-type ScanStatus = "ok" | "nodir" | "denied" | "linkdir";
-
-function scanInbox(dir: string, maxBytes: number): { status: ScanStatus; valid: string[]; skipped: string[] } {
-  // 固定目录自身是符号链接就整个拒掉：否则「固定目录」可以被指到任意位置
-  try {
-    const self = lstatSync(dir);
-    if (self.isSymbolicLink()) return { status: "linkdir", valid: [], skipped: [] };
-  } catch {
-    return { status: "nodir", valid: [], skipped: [] };
-  }
-
-  let entries: Dirent[];
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    // 存在但读不了（权限 / 不是目录）与「不存在」分开报
-    return { status: "denied", valid: [], skipped: [] };
-  }
-
-  const valid: string[] = [];
-  const skipped: string[] = [];
-  for (const entry of entries) {
-    const name = String(entry.name);
-    // 符号链接 / 目录先按 Dirent 判，给人话；剩下的交给统一的来源校验（lstat/realpath/大小/文件头）
-    if (entry.isSymbolicLink()) {
-      skipped.push(`${name}（${SKIP_REASON.link}）`);
-      continue;
-    }
-    if (!entry.isFile()) {
-      skipped.push(`${name}（不是文件）`);
-      continue;
-    }
-    const check = checkMemeSource(dir, name, maxBytes);
-    if (!check.ok) {
-      // 扩展名不对在 checkMemeSource 里报 type，这里给一句人话
-      skipped.push(`${name}（${check.code === "type" ? "不是图片" : SKIP_REASON[check.code]}）`);
-      continue;
-    }
-    valid.push(name);
-  }
-  // 不依赖 locale：按码位排序，游标比较才与目录里的稳定顺序一致；skip 也排序，输出才稳定
-  const order = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-  valid.sort(order);
-  skipped.sort(order);
-  return { status: "ok", valid, skipped };
 }

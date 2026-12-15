@@ -143,10 +143,11 @@ image_look_hint: [本轮要求] 使用 look 工具读取消息中的图片。
 # 行内标签带帧数后缀；末尾标签声明帧序与同一性（社区实践：Qwen fps 语义 / MiniCPM image_id）。
 # image_gif_collect_hint 是 ambient 轮里直发 GIF 的双边收录标记（两边都说，不鼓励一直收图；
 # 静默收图轮已退役，ambient 轮就是收录现场）。只在 fish.config.json 的 gifAutoCollect
-# 开着时由宿主附上（2026-11-10 改配置，缺省 false = 动图也要主人点头，不附标记）。
+# 开着时由宿主附上（2026-11-10 改配置，缺省 false = 动图也要主人点头，不附标记）；
+# 收录走异步派单 dispatch_meme_ingest（Context-Fork 入库子代理，2026-12-15 工具全面异步化），不再直调 meme_add。
 image_gif_tag: [图片#{{n}} {{ref}} ·动图{{frames}}帧]
 image_gif_compressed_tag: [图片#{{n}} 压缩图 ·动图{{frames}}帧按时间顺序，同一张GIF]
-image_gif_collect_hint: 值得收就用meme_add收它，不值得就不收
+image_gif_collect_hint: 值得收就派dispatch_meme_ingest收它（refs填这条路径），不值得就不收
 
 # 搭话的零新增主动轮文案（2026-11-04 模型输入决策 §5.6；2026-11-06 开窗两态退役后唯一入口是
 # 自由活动群空拍一次掷开的 engage.freeBrowseChance 门——门开时提交「主动交流机会」轮）；
@@ -239,7 +240,7 @@ round_identity_anchor_alert: [身份锚点·注入告警] 本轮群消息区（i
 round_inline_image_hint: [图片提示] 本轮带 [图片#N inbound/…] 标签的压缩图已直接附在消息末尾，直接看即可，勿用 look 重读；需要改图时直接传 inbound 路径。若图只是群友随手发的表情包/梗图且没人让你识图，顺着情绪接话或无视即可，绝不复述画面细节、也不要照念图上文字。
 round_video_attachment_hint: [视频提示] 本轮含群视频附件 [视频 qqvideo:…]，对方要求看时再加载 video 工具填 ref（仅关键画面，无声音或完整台词）。
 round_forward_attachment_hint: [合集提示] 列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。
-round_gif_collect_hint: [收图提示] 本轮含宿主标注的直发 GIF 收录候选项：认为值得收藏时先经 tool_search 加载 meme_add 收录，不值得则保持沉默或忽略。
+round_gif_collect_hint: [收图提示] 本轮含宿主标注的直发 GIF 收录候选项：认为值得收藏时用 dispatch_meme_ingest 收录（refs 填标注里的 inbound 路径，后台打标入库后会把结果送回），不值得则保持沉默或忽略。
 
 # 必答轮（@ / 私聊）零出口补跑提醒（src/app/runtime.ts 消费）：
 # 模型仅输出裸文本、未调用任何 say_* 时追加给模型补跑 1 次，避免必答轮漏回（正文绝不兜底直发）。
