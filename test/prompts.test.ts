@@ -689,6 +689,53 @@ test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 o
   assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /妖精小姐/);
 });
 
+test("qwen 动静分离试点与通用防设定推销守则：瘦身硬门槛、13 条 lore 命中精度与路径守卫", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const qwen = prompts.personas["qwen"]!;
+  assert.ok(qwen.body.length <= 1200, `qwen 常驻 persona.md 应 ≤ 1200 字，当前 ${qwen.body.length} 字`);
+  const lore = qwen.lore ?? [];
+  assert.ok(lore.length >= 10, `qwen/lore.md 应至少 10 条，当前 ${lore.length} 条`);
+
+  for (const entry of lore) {
+    const renderedLine = `- ${entry.id}：${entry.body.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim()}`;
+    assert.ok(
+      Array.from(renderedLine).length <= 200,
+      `qwen/lore.md#${entry.id} 渲染行超 200 字（${Array.from(renderedLine).length} 字），可能挤掉第二条命中`,
+    );
+  }
+  const allLoreText = lore.map((e) => e.body).join("\n");
+  assert.match(allLoreText, /personas\/qwen\.png/, "qwen/lore.md 必须保留 personas/qwen.png 相对路径");
+  assert.match(allLoreText, /personas\/qwen-mini\.png/, "qwen/lore.md 必须保留 personas/qwen-mini.png 相对路径");
+
+  // 零误触日常闲聊集
+  for (const casual of [
+    "今天中午喝什么奶茶",
+    "这个工具开源了吗",
+    "今天这套穿搭真好看",
+    "新番男主长什么样",
+    "票房破130亿",
+    "画个白发狐娘",
+    "晚上吃啥",
+  ]) {
+    assert.deepEqual(matchPersonaLore(lore, [casual]), [], `日常闲聊「${casual}」不应误触 qwen/lore.md`);
+  }
+
+  // 明确触发正命中集
+  assert.ok(matchPersonaLore(lore, ["千问帮我点奶茶免单"]).some((e) => e.id.includes("奶茶")));
+  assert.ok(matchPersonaLore(lore, ["大肥鱼又摸鱼了"]).some((e) => e.id.includes("鲸鱼娘")));
+  assert.ok(matchPersonaLore(lore, ["叫小千千出来玩"]).some((e) => e.id.includes("小千千")));
+  assert.ok(matchPersonaLore(lore, ["你长什么样，发张人设图"]).some((e) => e.id.includes("外形")));
+  const multi = matchPersonaLore(lore, ["ChatGPT 和 Claude4 哪个好"]).map((e) => e.id);
+  assert.ok(multi.some((id) => id.includes("GPT")), `应命中 GPT，实际：${multi.join(",")}`);
+  assert.ok(multi.some((id) => id.includes("克劳德")), `应命中克劳德，实际：${multi.join(",")}`);
+
+  // 通用群聊守则与 qwen/group.md 校验
+  assert.match(prompts.scenes.group, /^群聊场合：/);
+  assert.match(prompts.scenes.group, /就事论事/);
+  assert.match(prompts.scenes.group, /不(?:要)?主动提/);
+  assert.doesNotMatch(qwen.scenes?.group ?? "", /免单那天挤崩的服务器/);
+});
+
 test("一人格一目录：仅默认人格可正常加载，平铺旧文件、孤儿目录与未知文件均直接报错", () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-persona-layout-"));
   cpSync(PROMPTS, dir, { recursive: true });
