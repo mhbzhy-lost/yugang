@@ -31,7 +31,13 @@ export interface BrowserAuditQueryOptions {
   now?: number;
 }
 
-export type BrowserAuditStepEntry = BrowserToolAuditDetails["steps"][number];
+/**
+ * 审计库里的单步记录：当前写入形状为 `BrowserToolAuditDetails["steps"][number]`（单轨 `contentKind`），
+ * 另兼容计划 B 之前落库的历史记录（含可选 `screenshotRelPath`）。
+ */
+export type BrowserAuditStepEntry = BrowserToolAuditDetails["steps"][number] & {
+  readonly screenshotRelPath?: string;
+};
 
 export interface BrowserAuditEntry {
   entryId: number;

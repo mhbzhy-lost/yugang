@@ -2,9 +2,10 @@
  * 主鱼 browser 工具包单元测试：
  *  1. 恒注册（即使无 browserServerUrl）；browserEnabled() === false 报 browser_disabled；缺 URL/client 报 browser_unavailable
  *  2. 全局单飞锁（并发报 browser_busy，finally 释放）与 LiveDoc 每轮限额（browserMaxPerRound 超限报 browser_limit_reached）
- *  3. 成功调用返回含 runId / 摘要 / index.json / 分片路径的精简输出，每步渐进调用 api.details()，
+ *  3. 成功调用返回含 runId / 摘要 / index.json / 单轨抓包路径的精简输出（无截屏提示），每步渐进调用 api.details()，
  *     且 tool-surface 跳过通用 withSeenLinkHarvest，仅登记 verifiedFinalUrls 到 seen-links（防摘要洗白攻击者 URL）
  *  4. 轮中超时/中止（如第 3 步被 withToolTimeout 砍断）时，pi.tool-result 仍保留第 1–2 步的渐进 details（aborted: true），且调用 client.abort(runId)
+ *  5. createBrowserTool 在 finally 中必调 client.close(runId) 轮末清场（成功 / abort / 抛错三条路径都调，且在释放单飞锁之前）
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -22,6 +23,7 @@ import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { clearAllSeenLinks, seenLinksOf } from "../src/egress/seen-links.ts";
 import type { SandboxClient } from "../src/sandbox/client.ts";
+import { isBrowserBusy } from "../src/tools/browser-shared.ts";
 import type { BrowserActionRequest, BrowserActionResult, BrowserClient } from "../src/browser/client.ts";
 import { createBrowserTool, type BrowserToolAuditDetails } from "../src/tools/browser/tool.ts";
 
@@ -168,6 +170,8 @@ test("全局单飞锁并发拒为 browser_busy 并在 finally 释放；每轮限
     releaseFirst = resolve;
   });
   let callNum = 0;
+  const closedRunIds: string[] = [];
+  const lockHeldDuringClose: boolean[] = [];
 
   const { models, modelRef } = makeFakeBrowserModels([
     assistantToolCalls([{ id: "b1", name: "navigate", arguments: { url: "https://example.com/1" } }]),
@@ -189,14 +193,16 @@ test("全局单飞锁并发拒为 browser_busy 并在 finally 释放；每轮限
         action: req.action,
         finalUrl: `https://example.com/${callNum}`,
         title: `T${callNum}`,
-        snapshot: `- text "ok ${callNum}"`,
-        text: `body ${callNum}`,
+        contentKind: "snapshot",
+        content: `- text "ok ${callNum}"`,
       };
     },
     async abort() {
       return { ok: true };
     },
-    async close() {
+    async close(runId) {
+      closedRunIds.push(runId);
+      lockHeldDuringClose.push(isBrowserBusy());
       return { ok: true };
     },
   };
@@ -258,6 +264,13 @@ test("全局单飞锁并发拒为 browser_busy 并在 finally 释放；每轮限
   // conv-2 未被并发失败消耗额度，现在能正常跑
   const res3 = (await tool.execute({ task: "任务二" } as never, apiConv2, ctx)) as { output: Array<{ text: string }> };
   assert.match(res3.output[0]!.text, /完成 3/);
+
+  // 每次成功调用都在 finally 里以本轮 runId 清场，且发生在释放单飞锁之前
+  assert.equal(closedRunIds.length, 3, "三次成功调用各 close 一次");
+  assert.notEqual(closedRunIds[0], closedRunIds[1]);
+  assert.match(closedRunIds[0]!, /^[a-z0-9-]{8,64}$/);
+  assert.deepEqual(lockHeldDuringClose, [true, true, true], "close 必须在释放单飞锁之前完成");
+  assert.equal(isBrowserBusy(), false, "finally 之后锁必须已释放");
 });
 
 test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 link harvest 仅登记 verifiedFinalUrls", async (t) => {
@@ -278,6 +291,7 @@ test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 li
     rmSync(workspaceRoot, { recursive: true, force: true });
   });
 
+  const closedRunIds: string[] = [];
   const browserClient: BrowserClient = {
     async action(req) {
       if (req.step === 1) {
@@ -288,8 +302,8 @@ test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 li
           finalUrl: "https://example.com/landing?code=abc123",
           title: "Landing",
           status: 200,
-          snapshot: "- link \"详情\" [ref=e5]",
-          text: "第一页正文",
+          contentKind: "snapshot",
+          content: "- link \"详情\" [ref=e5]",
         };
       }
       return {
@@ -298,14 +312,15 @@ test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 li
         finalUrl: "https://example.com/item/42",
         title: "Item 42",
         status: 200,
-        snapshot: "- heading \"Item 42\"",
-        text: "第二页详情正文",
+        contentKind: "snapshot",
+        content: "- heading \"Item 42\"",
       };
     },
     async abort() {
       return { ok: true };
     },
-    async close() {
+    async close(runId) {
+      closedRunIds.push(runId);
       return { ok: true };
     },
   };
@@ -391,8 +406,11 @@ test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 li
     const outText = modelMsg.content.map((c) => c.text).join("\n");
     assert.match(outText, /runId=/);
     assert.match(outText, /index\.json/);
-    assert.match(outText, /step-01-p1\.txt/);
+    assert.match(outText, /step-01\.txt/);
+    assert.doesNotMatch(outText, /step-01-p1/, "≤ 15KB 的单文件不得带 -p1 后缀");
     assert.match(outText, /sandbox_read|sandbox_grep|sandbox_exec/);
+    // 单轨抓包：回执不再有任何截屏提示
+    assert.doesNotMatch(outText, /截屏|截图|\.png|say_media/);
 
     // 审计 details 完整
     const details = modelMsg.details!;
@@ -405,6 +423,8 @@ test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 li
     assert.equal(details.steps[0]!.requestUrl, "https://example.com/start?token=***");
     assert.equal(details.steps[0]!.finalUrl, "https://example.com/landing?code=***");
     assert.ok(sandboxFiles.has(`browser/${details.runId}/index.json`));
+    // 轮末清场：finally 里以本轮 runId 调 client.close
+    assert.deepEqual(closedRunIds, [details.runId]);
 
     // ToolExecutionResult.usage 写入 pi.usage.tools["browser"]
     const usageState = await open.harness.snapshot(UsageDoc, root.id, ctx);
@@ -436,8 +456,8 @@ test("每步 onStep 立即调用 api.details() 渐进提交（step 1 -> step 2�
         action: req.action,
         finalUrl: `https://example.com/step-${req.step}`,
         title: `Step ${req.step}`,
-        snapshot: `- text "step ${req.step}"`,
-        text: `text ${req.step}`,
+        contentKind: "snapshot",
+        content: `- text "step ${req.step}"`,
       };
     },
     async abort() {
@@ -501,6 +521,7 @@ test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保
   });
 
   const abortedRunIds: string[] = [];
+  const closedRunIds: string[] = [];
   const browserClient: BrowserClient = {
     async action(req, signal) {
       if (req.step <= 2) {
@@ -509,8 +530,8 @@ test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保
           action: req.action,
           finalUrl: `https://example.com/p${req.step}`,
           title: `Page ${req.step}`,
-          snapshot: `- text "step ${req.step}"`,
-          text: `body ${req.step}`,
+          contentKind: "snapshot",
+          content: `- text "step ${req.step}"`,
         };
       }
       // 第 3 步挂起等待 toolTimeoutOverrides.browser 触发 abort
@@ -531,7 +552,8 @@ test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保
       abortedRunIds.push(runId);
       return { ok: true };
     },
-    async close() {
+    async close(runId) {
+      closedRunIds.push(runId);
       return { ok: true };
     },
   };
@@ -595,6 +617,8 @@ test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保
     assert.equal(modelMsg.details.steps[1]!.finalUrl, "https://example.com/p2");
     assert.equal(abortedRunIds.length, 1);
     assert.equal(abortedRunIds[0], modelMsg.details.runId);
+    // 超时中止路径同样要在 finally 里轮末清场
+    assert.deepEqual(closedRunIds, [modelMsg.details.runId]);
 
     // 超时中止后不得写入 seen-links
     const firstRound = view.entries.find((e) => e.kind === "pi.round")?.data ?? view.entries.find((e) => e.kind === "pi.input");
@@ -625,8 +649,8 @@ test("browser 工具 abortSignal 中止且 steps.length > 0 时：不写 seen-li
           action: req.action,
           finalUrl: "https://example.com/a",
           title: "A",
-          snapshot: '- text "A"',
-          text: "A",
+          contentKind: "snapshot",
+          content: '- text "A"',
         };
       }
       ac.abort(new DOMException("tool timeout", "TimeoutError"));
@@ -674,67 +698,92 @@ test("browser 工具 abortSignal 中止且 steps.length > 0 时：不写 seen-li
   );
 });
 
-test("browser 工具截屏提示：放开直发时输出 browser/<runId>/step-01.png 与 say_media 指引，未放开保持仅存档", async () => {
+test("createBrowserTool finally 必调 client.close(runId)：子代理抛错路径同样清场；close 自身抛错不影响已出结果且锁必释放", async () => {
   const { prompts, manifest } = loadBrowserManifestAndPrompts();
   const { client: sandboxClient } = makeMemorySandboxClient();
 
-  const makeRunner = (allow: boolean) => {
-    const { models, modelRef } = makeFakeBrowserModels([
-      assistantToolCalls([{ id: "sc1", name: "screenshot", arguments: { fullPage: false } }]),
-      assistantText("截图完成"),
-    ]);
-    const browserClient: BrowserClient = {
-      async action(req: BrowserActionRequest): Promise<BrowserActionResult> {
-        return {
-          ok: true,
-          action: req.action,
-          finalUrl: "https://example.com/",
-          title: "Example",
-          status: 200,
-          screenshotRelPath: `${req.runId}/step-01.png`,
-        };
-      },
-      async abort() {
-        return { ok: true };
-      },
-      async close() {
-        return { ok: true };
-      },
-    };
-    return createBrowserTool(manifest, {
-      prompts,
-      mediaRoot: mkdtempSync(join(tmpdir(), "yg-bm-sc-")),
-      models,
-      browserModel: modelRef,
-      browserEnabled: () => true,
-      browserScreenshotSendAllowed: (chatKey) => allow && chatKey === "qq:group:659976571",
-      browserClient,
-      sandboxClient,
-      sessionScopeOf: () => ({ chatKey: "qq:group:659976571", persona: "默认" }),
-      triggerOf: () => ({ mentionsBot: true, userId: 42 }),
-      react: () => {},
-    });
+  // 1) 子代理首轮 navigate 即失败（runId 已创建）：仍要 close(runId)，锁释放
+  const closedA: string[] = [];
+  const abortedA: string[] = [];
+  const clientA: BrowserClient = {
+    async action(req) {
+      return { ok: false, action: req.action, finalUrl: "", title: "", error: "driver_failed_to_start" };
+    },
+    async abort(runId) {
+      abortedA.push(runId);
+      return { ok: true };
+    },
+    async close(runId) {
+      closedA.push(runId);
+      return { ok: true };
+    },
   };
-
-  const apiAllow = {
-    conversationId: "conv-sc-allow",
-    callId: "c-sc-1",
-    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r-sc-1" }] } } : undefined),
+  const modelsA = makeFakeBrowserModels([
+    assistantToolCalls([{ id: "n1", name: "navigate", arguments: { url: "https://example.com/a" } }]),
+    assistantText("失败收尾"),
+  ]);
+  const toolA = createBrowserTool(manifest, {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-bm-close-a-")),
+    models: modelsA.models,
+    browserModel: modelsA.modelRef,
+    browserEnabled: () => true,
+    browserMaxSteps: () => 3,
+    browserClient: clientA,
+    sandboxClient,
+    sessionScopeOf: () => ({ chatKey: "qq:group:555", persona: "默认" }),
+    triggerOf: () => ({ mentionsBot: true, userId: 1 }),
+    react: () => {},
+  });
+  const apiA = {
+    conversationId: "conv-close-a",
+    callId: "c-close-a",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r-close-a" }] } } : undefined),
     details: async () => {},
   } as never;
-  const resAllow = await makeRunner(true).execute({ task: "截一张图" } as never, apiAllow, ctx);
-  const textAllow = resAllow.output.map((p) => (p.type === "text" ? p.text : "")).join("\n");
-  assert.match(textAllow, /say_media/);
-  assert.match(textAllow, /browser\/[0-9a-f-]+\/step-01\.png/);
+  const resA = (await toolA.execute({ task: "会失败" } as never, apiA, ctx)) as { output: Array<{ text: string }> };
+  assert.equal(closedA.length, 1, "子代理抛错路径也要 close 一次");
+  assert.match(closedA[0]!, /^[a-z0-9-]{8,64}$/);
+  assert.equal(isBrowserBusy(), false, "抛错路径后锁必须释放");
+  assert.ok(resA.output[0]!.text.length > 0);
 
-  const apiDeny = {
-    conversationId: "conv-sc-deny",
-    callId: "c-sc-2",
-    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r-sc-2" }] } } : undefined),
+  // 2) close 自身抛错：不影响已产出的回执，锁照样释放
+  const clientB: BrowserClient = {
+    async action(req) {
+      return { ok: true, action: req.action, finalUrl: "https://example.com/b", title: "B", contentKind: "snapshot", content: "- text \"b\"" };
+    },
+    async abort() {
+      return { ok: true };
+    },
+    async close() {
+      throw new Error("sidecar gone Bearer super-secret-token-xyz");
+    },
+  };
+  const modelsB = makeFakeBrowserModels([
+    assistantToolCalls([{ id: "n2", name: "navigate", arguments: { url: "https://example.com/b" } }]),
+    assistantText("完成 b"),
+  ]);
+  const toolB = createBrowserTool(manifest, {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-bm-close-b-")),
+    models: modelsB.models,
+    browserModel: modelsB.modelRef,
+    browserEnabled: () => true,
+    browserMaxSteps: () => 3,
+    browserClient: clientB,
+    sandboxClient,
+    sessionScopeOf: () => ({ chatKey: "qq:group:556", persona: "默认" }),
+    triggerOf: () => ({ mentionsBot: true, userId: 2 }),
+    react: () => {},
+  });
+  const apiB = {
+    conversationId: "conv-close-b",
+    callId: "c-close-b",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r-close-b" }] } } : undefined),
     details: async () => {},
   } as never;
-  const resDeny = await makeRunner(false).execute({ task: "截一张图" } as never, apiDeny, ctx);
-  const textDeny = resDeny.output.map((p) => (p.type === "text" ? p.text : "")).join("\n");
-  assert.match(textDeny, /仅存档/);
-  assert.doesNotMatch(textDeny, /可直接传给 say_media/);
+  const resB = (await toolB.execute({ task: "close 会炸" } as never, apiB, ctx)) as { output: Array<{ text: string }> };
+  assert.match(resB.output[0]!.text, /完成 b/);
+  assert.doesNotMatch(resB.output[0]!.text, /super-secret-token-xyz/, "close 失败的告警不得泄露错误原文里的密钥");
+  assert.equal(isBrowserBusy(), false, "close 抛错后锁必须释放");
 });

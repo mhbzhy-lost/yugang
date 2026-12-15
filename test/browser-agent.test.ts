@@ -1,11 +1,11 @@
 /**
  * 浏览器子代理提示词、RPC 客户端与执行循环单元测试：
- *  - loadPrompts 加载 agents/browser/system.md 与 agents/browser/tools.json
- *  - createHttpBrowserClient 的 Bearer 鉴权、协议载荷、错误脱敏与超时/中止控制
- *  - runBrowserSubagent 多步工具循环（navigate -> snapshot -> click -> summary）：
- *    - 模型单步观测 ≤ 4KB UTF-8，沙盒抓包保留换行全量写入
+ *  - loadPrompts 加载 agents/browser/system.md 与 agents/browser/tools.json（恰好 9 个动作，type 无 required）
+ *  - createHttpBrowserClient 的 Bearer 鉴权、单轨 content/contentKind 解析、close(runId) 载荷与错误脱敏
+ *  - runBrowserSubagent 多步工具循环（navigate -> read -> click -> summary）：
+ *    - 模型单步观测 ≤ 4KB UTF-8，沙盒抓包保留换行全量写入（read 落 .md、普通步落 .txt）
  *    - 每步触发 onStep，BrowserAuditStep 含截断 params、脱敏 URL、≤ 2KB observationExcerpt
- *    - 仅收集经 SSRF 守卫校验通过的 verifiedFinalUrls
+ *    - 仅收集经 SSRF 守卫校验通过的 verifiedFinalUrls；不再有 screenshots
  *  - maxSteps 上限触达时以 aborted: true 干净收口并写 index.json
  *  - 第 3 步 abort / 抛错时清理调用 client.abort(runId)，保留前 2 步且错误文本已脱敏
  */
@@ -136,22 +136,18 @@ test("loadPrompts 正确加载 agents/browser/system.md 与 tools.json", () => {
   };
   assert.ok(Array.isArray(schema.tools), "tools.json 必须包含 tools 数组");
   const names = schema.tools.map((t) => t.name);
-  for (const expected of [
-    "navigate",
+  // 计划 B Task 3：恰好 9 个动作（含 read / tabs / switch_tab，无 screenshot / select / back / press）
+  assert.deepEqual([...names].sort(), [
     "click",
-    "type",
-    "press",
-    "select",
+    "navigate",
+    "read",
     "scroll",
-    "wait",
-    "back",
-    "tabs",
-    "switch_tab",
     "snapshot",
-    "screenshot",
-  ]) {
-    assert.ok(names.includes(expected), `browser/tools.json 缺少工具 ${expected}`);
-  }
+    "switch_tab",
+    "tabs",
+    "type",
+    "wait",
+  ]);
   for (const t of schema.tools) {
     assert.equal(typeof t.description, "string");
     assert.ok(t.description.length > 0);
@@ -161,9 +157,21 @@ test("loadPrompts 正确加载 agents/browser/system.md 与 tools.json", () => {
       assert.equal(Object.hasOwn(t.parameters, kw), false, `${t.name}.parameters 顶层不得含 ${kw}`);
     }
   }
+  // type 无 required：兼容「仅传 key 的页面级纯按键」与「ref/selector + text 填入」
+  const typeTool = schema.tools.find((t) => t.name === "type")!;
+  assert.equal(Object.hasOwn(typeTool.parameters, "required"), false, "type 不得声明 required");
+  assert.deepEqual(
+    Object.keys(typeTool.parameters.properties ?? {}).sort(),
+    ["key", "ref", "selector", "submit", "text"],
+  );
+  // read / snapshot / tabs 无参数；switch_tab 需 index
+  for (const name of ["read", "snapshot", "tabs"]) {
+    assert.deepEqual(schema.tools.find((t) => t.name === name)!.parameters.properties, {});
+  }
+  assert.deepEqual(schema.tools.find((t) => t.name === "switch_tab")!.parameters.required, ["index"]);
 });
 
-test("createHttpBrowserClient 发送 Bearer 鉴权头、校验协议并脱敏错误文本", async () => {
+test("createHttpBrowserClient 发送 Bearer 鉴权头、解析单轨 content/contentKind、close(runId) 发 { runId } 并脱敏错误文本", async () => {
   const received: Array<{ path: string; auth?: string; body: unknown }> = [];
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -174,22 +182,30 @@ test("createHttpBrowserClient 发送 Bearer 鉴权头、校验协议并脱敏错
       received.push({ path: req.url ?? "", auth: req.headers["authorization"], body });
 
       if (req.url === "/session/action") {
-        if ((body as { action?: string }).action === "fail500") {
+        const action = (body as { action?: string }).action;
+        if (action === "fail500") {
           res.writeHead(500, { "content-type": "application/json" });
           res.end(JSON.stringify({ ok: false, error: "upstream Bearer super-secret-token-xyz sk-abc123456" }));
           return;
         }
         res.writeHead(200, { "content-type": "application/json" });
+        // 与 browser-server agent-browser runner 的 ActionResult 同形：单轨 content + contentKind
         res.end(
           JSON.stringify({
             ok: true,
-            action: (body as { action: string }).action,
-            requestUrl: "https://example.com/",
+            action,
+            step: 1,
+            ...(action === "navigate" ? { requestUrl: "https://example.com/" } : {}),
             finalUrl: "https://example.com/home",
             title: "Example",
             status: 200,
-            snapshot: "- heading \"Example\"",
-            text: "Hello",
+            contentKind: action === "read" ? "markdown" : "snapshot",
+            content: action === "read" ? "# Home\n\n正文" : "- heading \"Example\" [ref=e1]",
+            truncated: false,
+            // 旧协议字段必须被忽略，不得透出
+            snapshot: "- legacy snapshot",
+            text: "legacy text",
+            screenshotRelPath: "legacy/step-01.png",
           }),
         );
         return;
@@ -217,21 +233,32 @@ test("createHttpBrowserClient 发送 Bearer 鉴权头、校验协议并脱敏错
 
   try {
     const actionRes = await client.action({
-      persona: "fish",
       runId: "run-client-01",
       step: 1,
       action: "navigate",
       params: { url: "https://example.com/" },
     });
-    assert.equal(actionRes.ok, true);
+    assert.ok(actionRes.ok, "应为 ok 结果");
     assert.equal(actionRes.finalUrl, "https://example.com/home");
+    assert.equal(actionRes.requestUrl, "https://example.com/");
+    assert.equal(actionRes.contentKind, "snapshot");
+    assert.equal(actionRes.content, "- heading \"Example\" [ref=e1]");
+    assert.equal("snapshot" in actionRes, false, "旧 snapshot 字段不得透出");
+    assert.equal("text" in actionRes, false, "旧 text 字段不得透出");
+    assert.equal("screenshotRelPath" in actionRes, false, "旧 screenshotRelPath 字段不得透出");
     assert.equal(received[0]?.auth, "Bearer super-secret-token-xyz");
+    // 载荷不再向 sidecar 传 persona
+    assert.deepEqual(received[0]?.body, { runId: "run-client-01", step: 1, action: "navigate", params: { url: "https://example.com/" } });
+
+    const readRes = await client.action({ runId: "run-client-01", step: 2, action: "read", params: {} });
+    assert.ok(readRes.ok);
+    assert.equal(readRes.contentKind, "markdown");
+    assert.equal(readRes.content, "# Home\n\n正文");
 
     await assert.rejects(
       client.action({
-        persona: "fish",
         runId: "run-client-01",
-        step: 2,
+        step: 3,
         action: "fail500",
         params: {},
       }),
@@ -246,16 +273,18 @@ test("createHttpBrowserClient 发送 Bearer 鉴权头、校验协议并脱敏错
 
     const abortRes = await client.abort("run-client-01");
     assert.equal(abortRes.ok, true);
-    const closeRes = await client.close("fish");
+    const closeRes = await client.close("run-client-01");
     assert.equal(closeRes.ok, true);
-    assert.equal(received[2]?.path, "/session/abort");
-    assert.equal(received[3]?.path, "/session/close");
+    assert.equal(received[3]?.path, "/session/abort");
+    assert.equal(received[4]?.path, "/session/close");
+    assert.deepEqual(received[3]?.body, { runId: "run-client-01" });
+    assert.deepEqual(received[4]?.body, { runId: "run-client-01" });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 
-test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留换行写沙盒、每步触发 onStep 并收集合法 finalUrl", async () => {
+test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、read 落 .md / 普通步落 .txt 全量保留换行写沙盒、每步触发 onStep 并收集合法 finalUrl", async () => {
   const prompts = loadPrompts(PROMPTS_ROOT);
   const { client: sandboxClient, files: sandboxFilesMap } = makeMemorySandboxClient();
   const sink = createBrowserSandboxSink({
@@ -270,8 +299,8 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
       ? `  - button "提交 sk-\u200BSECRET888888" [ref=e12]`
       : `  - link "条目 ${i} 中文长文本说明内容用来测试截断边界" [ref=e${i + 20}]`,
   ).join("\n");
-  const largeText = Array.from({ length: 140 }, (_, i) =>
-    `第 ${i} 行网页正文内容 COOKIE_SECRET_999 \u202E可疑双向控制符`,
+  const largeMarkdown = Array.from({ length: 320 }, (_, i) =>
+    `第 ${i} 行网页正文内容 COOKIE_SECRET_999 \u202E可疑双向控制符，这是一段用来撑过 15KB 分片阈值的页面正文。`,
   ).join("\n");
 
   const actionCalls: BrowserActionRequest[] = [];
@@ -286,18 +315,18 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
           finalUrl: "https://example.com/results?code=secret-c1&q=test",
           title: "搜索结果\u202E",
           status: 200,
-          snapshot: largeSnapshot,
-          text: largeText,
+          contentKind: "snapshot",
+          content: largeSnapshot,
         };
       }
-      if (req.action === "snapshot") {
+      if (req.action === "read") {
         return {
           ok: true,
-          action: "snapshot",
+          action: "read",
           finalUrl: "http://127.0.0.1/should-not-whitelist",
-          title: "Snapshot",
-          snapshot: "- button \"更多\" [ref=e12]",
-          text: "当前页正文",
+          title: "Read",
+          contentKind: "markdown",
+          content: largeMarkdown,
         };
       }
       if (req.action === "click") {
@@ -307,9 +336,8 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
           finalUrl: "https://example.com/detail/42?q=hello%20world&tab=spec",
           title: "详情页 42",
           status: 200,
-          snapshot: "- heading \"详情 42\"",
-          text: "价格 99 元",
-          screenshotRelPath: "run-multi-001/step-03.png",
+          contentKind: "snapshot",
+          content: "- heading \"详情 42\"",
         };
       }
       throw new Error(`unexpected action: ${req.action}`);
@@ -337,7 +365,7 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
       [{ id: "c1", name: "navigate", arguments: { url: "https://example.com/search?token=secret-t1&q=test" } }],
       makeUsage(100, 20, 0.01),
     ),
-    assistantToolCalls([{ id: "c2", name: "snapshot", arguments: {} }], makeUsage(150, 15, 0.02)),
+    assistantToolCalls([{ id: "c2", name: "read", arguments: {} }], makeUsage(150, 15, 0.02)),
     assistantToolCalls([{ id: "c3", name: "click", arguments: { ref: "e12" } }], makeUsage(200, 25, 0.03)),
     assistantText("已在详情页 42 查到价格为 99 元。", makeUsage(250, 30, 0.04)),
   ]);
@@ -363,7 +391,13 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
   assert.equal(result.aborted, false);
   assert.equal(result.error, undefined);
   assert.equal(result.summary, "已在详情页 42 查到价格为 99 元。");
-  assert.equal(actionCalls.map((c) => c.action).join(","), "navigate,snapshot,click");
+  assert.equal(actionCalls.map((c) => c.action).join(","), "navigate,read,click");
+  assert.equal(
+    actionCalls.some((c) => "persona" in c),
+    false,
+    "向 sidecar 的动作请求不得再携带 persona",
+  );
+  assert.equal("screenshots" in result, false, "结果不再收集 screenshots");
   assert.equal(result.steps.length, 3);
   assert.deepEqual(onStepSnapshots, [
     { step: 1, total: 1 },
@@ -387,14 +421,28 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
     }
   }
 
-  // 沙盒中同步了全量保留换行的抓包与 index.json
+  // 沙盒中同步了全量保留换行的抓包与 index.json：navigate（snapshot）落 .txt 分片，read（markdown）落 .md 分片
   const step1Files = result.steps[0]!.sandboxFiles ?? [];
   assert.ok(step1Files.length >= 2, "超过 15KB 的第 1 步抓包应分片写入沙盒");
+  assert.equal(step1Files[0], "browser/run-multi-001/step-01-p1.txt");
   const fullStep1 = step1Files.map((p) => sandboxFilesMap.get(p) ?? "").join("\n");
   assert.ok(fullStep1.includes("条目 179 中文长文本说明内容用来测试截断边界"));
-  assert.ok(fullStep1.includes("第 139 行网页正文内容"));
   assert.ok(!fullStep1.includes("COOKIE_SECRET_999"));
   assert.ok(!fullStep1.includes("SECRET888888"));
+
+  const step2Files = result.steps[1]!.sandboxFiles ?? [];
+  assert.ok(step2Files.length >= 2, "超过 15KB 的第 2 步 markdown 应分片写入沙盒");
+  assert.equal(step2Files[0], "browser/run-multi-001/step-02-p1.md");
+  assert.ok(step2Files.every((p) => p.endsWith(".md")), "read 步必须全部落 .md");
+  const fullStep2 = step2Files.map((p) => sandboxFilesMap.get(p) ?? "").join("\n");
+  assert.ok(fullStep2.includes("第 319 行网页正文内容"));
+  assert.ok(!fullStep2.includes("COOKIE_SECRET_999"), "markdown 抓包同样要脱敏 extraSecrets");
+  assert.match(fullStep2, /\[Page Markdown\]/);
+
+  const step3Files = result.steps[2]!.sandboxFiles ?? [];
+  assert.deepEqual(step3Files, ["browser/run-multi-001/step-03.txt"], "≤ 15KB 的普通步落单文件 .txt");
+  assert.match(sandboxFilesMap.get("browser/run-multi-001/step-03.txt")!, /\[ARIA Snapshot\]/);
+
   assert.equal(result.indexFile, "browser/run-multi-001/index.json");
   assert.ok(sandboxFilesMap.has("browser/run-multi-001/index.json"));
 
@@ -410,7 +458,6 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、全量保留�
   assert.deepEqual(result.verifiedFinalUrls, [
     "https://example.com/detail/42?q=hello%20world&tab=spec",
   ]);
-  assert.deepEqual(result.screenshots, ["run-multi-001/step-03.png"]);
   // 累计汇总各轮 streamSimple 的 LLM usage
   assert.deepEqual(result.usage, {
     input: 700,
@@ -441,8 +488,8 @@ test("runBrowserSubagent 达到 maxSteps 时以 aborted: true 干净结束并写
         action: req.action,
         finalUrl: `https://example.com/p/${executed}`,
         title: `Page ${executed}`,
-        snapshot: `- text "step ${executed}"`,
-        text: `body ${executed}`,
+        contentKind: "snapshot",
+        content: `- text "step ${executed}"`,
       };
     },
     async abort() {
@@ -504,8 +551,8 @@ test("runBrowserSubagent 在第 3 步 abort 或抛错时调用 client.abort(runI
             action: req.action,
             finalUrl: `https://example.com/step/${req.step}`,
             title: `Step ${req.step}`,
-            snapshot: `- text "ok ${req.step}"`,
-            text: `text ${req.step}`,
+            contentKind: "snapshot",
+            content: `- text "ok ${req.step}"`,
           };
         }
         throw new Error("network crash Bearer MY_LIVE_TOKEN sk-leak999999");
@@ -570,8 +617,8 @@ test("runBrowserSubagent 在第 3 步 abort 或抛错时调用 client.abort(runI
             action: req.action,
             finalUrl: `https://example.com/s/${req.step}`,
             title: `S${req.step}`,
-            snapshot: `- text "s${req.step}"`,
-            text: `t${req.step}`,
+            contentKind: "snapshot",
+            content: `- text "s${req.step}"`,
           };
         }
         ac.abort();
