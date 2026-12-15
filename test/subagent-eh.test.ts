@@ -1,0 +1,791 @@
+/**
+ * Wave 3 Task 8：EH 专职 Agent（agents/eh/ + src/subagents/eh/）—— Review Focus #4 seen-links 严格白名单 + Cookie 零泄露。
+ *  - 编排闭环：eh_browse search → gallery（下封面）→ page（画廊 → 阅读页 → 原图）落 mediaRoot/eh，outcome 带 summary /
+ *    mediaPaths / 显式核验 verifiedUrls；完成后经 AsyncJobCoordinator 回注主鱼开新轮（trigger.kind=subagent_result、
+ *    userId 空、originMsgId 入 quoteIds、entryKind=fish.subagent_result、verifiedUrls 经 pendingSeenUrls 注入回注轮 seen-links）；
+ *  - seen-links 严格白名单：只有内核显式登记的（搜索 finalUrl、画廊 / 阅读页规范链接、page 的 nextUrl）进入 outcome.verifiedUrls；
+ *    标题里的任意外链、HATH 图片节点地址、模型总结正文里编造的 URL 绝不进入；
+ *  - Cookie 零泄露：Cookie 只在内核内存里从 browser profile 拼装，子代理上下文（system prompt / 任务帧 / 工具观测）与回注摘要
+ *    里都没有；子代理工具层绝不往 ehFetch 选项里塞 stateFilePath / proxyUrl / 任何头；
+ *  - 派单同步闸：Spec §2.2 精确 Schema { task, url? }、任务长度、起点链接白名单与规范化、热开关、模型链、并发槽、停机态，
+ *    全部同步拒绝且不占槽、不起 EH 管家；
+ *  - 失败路径：全部工具调用失败按 failed 回注模型说明；运行器硬超时按 eh_dispatch_timeout 回注；cancel / 停机中止不回注。
+ */
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
+import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
+import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import { createAsyncJobCoordinator, AsyncJobBusyError } from "../src/app/async-jobs.ts";
+import type { SubmitRoundInput } from "../src/app/rounds.ts";
+import { MEMORY_SUBAGENT_RESULT_KIND } from "../src/compact.ts";
+import { seenLinksOf } from "../src/egress/seen-links.ts";
+import { SUBAGENT_RESULT_CLOSE_TAG, SUBAGENT_RESULT_OPEN_TAG } from "../src/external/sanitize.ts";
+import type { EhHttpFetch, EhHttpFetchOptions, EhHttpFetchResult } from "../src/tools/eh_browse/eh-http.ts";
+import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
+import type { SubagentToolContext } from "../src/subagents/types.ts";
+import { EH_SUBAGENT_TOOL_NAMES, createEhSubagentTools } from "../src/subagents/eh/tools.ts";
+import {
+  EH_SUBAGENT_KIND,
+  EH_SUBAGENT_TIMEOUT_MS,
+  renderEhSummary,
+  renderEhTask,
+  runEhSubagent,
+  type EhSubagentInput,
+  type EhSubagentResult,
+} from "../src/subagents/eh/index.ts";
+import {
+  EH_DISPATCH_JOB_TIMEOUT_MS,
+  EH_DISPATCH_TASK_MAX,
+  createDispatchEhTool,
+  type DispatchEhDeps,
+  type EhJobSettledEvent,
+} from "../src/subagents/eh/dispatch-tool.ts";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const WORK = mkdtempSync(join(tmpdir(), "yg-subagent-eh-"));
+after(() => rmSync(WORK, { recursive: true, force: true }));
+
+const prompts = loadPrompts(join(ROOT, "prompt"));
+const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+mergeToolMessages(manifests, prompts.messages);
+
+/** 派单回执（Task 12 的 src/tools/dispatch_eh/messages.json 会提供同一组 key；这里直接注入）。 */
+const RECEIPTS: Readonly<Record<string, string>> = {
+  eh_dispatch_accepted: "已交给 EH 管家后台去找，找到会把结果送来",
+  eh_dispatch_task: "任务描述不合适：写一句清楚的话（1–1000 字）",
+  eh_dispatch_task_long: "任务描述不合适：太长了，1000 字以内",
+  eh_dispatch_url_bad: "起点链接 {{url}} 不是 EH 画廊（/g/…）或阅读页（/s/…）",
+  eh_dispatch_disabled: "EH 浏览总开关当前已关闭",
+  eh_dispatch_no_model: "EH 管家模型没配置好",
+  eh_dispatch_inflight: "这个群还有一个 EH 任务在后台跑",
+  eh_dispatch_group_busy: "这个群后台任务太多了",
+  eh_dispatch_stopped: "后台任务已停机",
+  eh_dispatch_timeout: "EH 管家跑超时了",
+  eh_dispatch_no_output: "EH 管家没有产出任何结果",
+};
+const MESSAGES: Readonly<Record<string, string>> = { ...prompts.messages, ...RECEIPTS };
+
+/** Spec §2.2 精确参数 Schema（防跨波次漂移）。 */
+const DISPATCH_SCHEMA = {
+  type: "object",
+  properties: {
+    task: { type: "string", description: "要办的事" },
+    url: { type: "string", description: "起点画廊 / 阅读页链接" },
+  },
+  required: ["task"],
+  additionalProperties: false,
+} as const;
+
+const DISPATCH_MANIFEST: ToolManifest = {
+  name: "dispatch_eh",
+  description: "派单 EH 管家",
+  guide: "",
+  path: "",
+  parameters: DISPATCH_SCHEMA as unknown as ToolManifest["parameters"],
+  messages: RECEIPTS,
+};
+
+const PNG = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+]);
+
+/** 模拟内核内存里持有的 Cookie（真实链路由 ehHttpFetch 从 browser profile 的 storage-state.json 拼装）；全程绝不可见。 */
+const COOKIE_SENTINEL = "ipb_member_id=1234567; ipb_pass_hash=deadbeefcafe; igneous=xyz";
+const SECRET_MARKS = [COOKIE_SENTINEL, "ipb_member_id", "ipb_pass_hash", "igneous", "storage-state.json", "browser-profiles"] as const;
+
+const SEARCH_HTML = `<!doctype html><html><head><title>ExHentai.org</title></head><body>
+<div class="searchtext"><p>Found 2,475,519 results.</p></div>
+<table class="itg gltc">
+  <tr>
+    <td class="gl1c glcat"><div class="cn">Doujinshi</div></td>
+    <td class="gl2c"><div class="glthumb"><img data-src="https://s.ehgt.org/t/11/22/thumb1.jpg" /></div><div id="posted_4404649">2026-12-14 12:51</div></td>
+    <td class="gl3c glname">
+      <a href="https://exhentai.org/g/4404649/5a3d4b93de/">
+        <div class="glink">[Artist] Sample Title &amp; More https://evil.example/phish</div>
+        <div><div class="gt" title="language:japanese">japanese</div><div class="gt" title="female:stockings">stockings</div></div>
+      </a>
+    </td>
+    <td class="gl4c glhide"><div><a href="https://exhentai.org/uploader/Alice">Alice</a></div><div>24 pages</div></td>
+  </tr>
+</table>
+</body></html>`;
+
+const GALLERY_HTML = `<!doctype html><html><head><title>[Artist] Sample Title - ExHentai.org</title></head><body>
+<div id="gd1"><div style="background:transparent url(https://s.ehgt.org/t/11/22/cover.jpg) 0 0 no-repeat"></div></div>
+<div id="gd2"><h1 id="gn">[Artist] Sample Title</h1><h1 id="gj">[作者] サンプル</h1></div>
+<div id="gdc"><div class="cs ct2">Doujinshi</div></div>
+<div id="gdn"><a href="https://exhentai.org/uploader/Alice">Alice</a></div>
+<div id="gdd"><table>
+  <tr><td class="gdt1">Posted:</td><td class="gdt2">2026-12-14 12:51</td></tr>
+  <tr><td class="gdt1">Length:</td><td class="gdt2">24 pages</td></tr>
+</table></div>
+<div id="rating_label">Average: 4.82</div>
+<div id="taglist"><table>
+  <tr><td class="tc">language:</td><td><div class="gt"><a href="#">japanese</a></div></td></tr>
+</table></div>
+<div id="gdt">
+  <a href="https://exhentai.org/s/abc123def0/4404649-1"><img alt="1" /></a>
+  <a href="https://exhentai.org/s/abc123def1/4404649-2"><img alt="2" /></a>
+  <a href="https://exhentai.org/s/abc123def2/4404649-3"><img alt="3" /></a>
+</div>
+</body></html>`;
+
+const READER_HTML = `<!doctype html><html><head><title>[Artist] Sample Title</title></head><body>
+<div id="i2"><div class="sn"><div><span>1</span> / <span>24</span></div></div></div>
+<div id="i3"><a onclick="return load_image(2, 'abc123def1')" href="https://exhentai.org/s/abc123def1/4404649-2"><img id="img" src="https://abcd.hath.network:12345/h/deadbeef/keystamp=123-abc/001.jpg" /></a></div>
+</body></html>`;
+
+const READER_509_HTML = `<!doctype html><html><body><div id="i3"><img id="img" src="https://exhentai.org/img/509.gif" /></div></body></html>`;
+
+const GALLERY_URL = "https://exhentai.org/g/4404649/5a3d4b93de/";
+const E_HENTAI_GALLERY_URL = "https://e-hentai.org/g/4404649/5a3d4b93de/";
+const SEARCH_FINAL_URL = "https://exhentai.org/?f_search=stockings";
+const PAGE_LINKS = ["https://exhentai.org/s/abc123def0/4404649-1", "https://exhentai.org/s/abc123def1/4404649-2", "https://exhentai.org/s/abc123def2/4404649-3"];
+/** 内核从不登记的地址：标题里的任意外链、HATH 图片节点、模型总结里编造的 URL。 */
+const UNVERIFIED_URLS = ["https://evil.example/phish", "https://abcd.hath.network:12345/h/deadbeef/keystamp=123-abc/001.jpg", "https://evil.example/fake"];
+const EH_MEDIA_RE = /eh\/\d{13}-[0-9a-f]{8}\.(?:png|jpg|webp|gif)/;
+
+// ───────────────────────── fake 模型面（与 subagent-draw.test 同款）─────────────────────────
+
+const EH_REF = { provider: "gw", modelId: "EhModel" };
+type Usage = { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: Record<string, number> };
+const usage = (input: number, output: number, cacheRead = 0, cacheWrite = 0): Usage =>
+  ({ input, output, cacheRead, cacheWrite, totalTokens: input + output + cacheRead + cacheWrite, cost: {} });
+
+interface StreamCall {
+  systemPrompt?: string;
+  messages: Message[];
+  tools?: Array<{ name: string }>;
+}
+
+type Reply =
+  | AssistantMessage
+  | ((call: { index: number; signal: AbortSignal | undefined }) => Promise<AssistantMessage> | AssistantMessage);
+
+function asst(content: AssistantMessage["content"], stopReason: AssistantMessage["stopReason"], u?: Usage): AssistantMessage {
+  return {
+    role: "assistant",
+    content,
+    api: "openai-completions",
+    provider: EH_REF.provider,
+    model: EH_REF.modelId,
+    usage: u ?? usage(0, 0),
+    stopReason,
+    timestamp: 1_700_000_000_000,
+  } as unknown as AssistantMessage;
+}
+
+function toolCalls(calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>, u?: Usage): AssistantMessage {
+  return asst(calls.map((c) => ({ type: "toolCall", id: c.id, name: c.name, arguments: c.arguments })) as never, "toolUse", u);
+}
+
+function textMsg(text: string, u?: Usage): AssistantMessage {
+  return asst([{ type: "text", text }], "stop", u);
+}
+
+function makeFakeModels(replies: Reply[]) {
+  const calls: Array<{ model: { id: string; provider: string }; context: StreamCall; options: Record<string, unknown> | undefined }> = [];
+  const models = {
+    getModel: (provider: string, modelId: string) =>
+      provider === EH_REF.provider && modelId === EH_REF.modelId ? { id: modelId, provider, api: "openai-completions", reasoning: true } : undefined,
+    streamSimple: (model: { id: string; provider: string }, context: StreamCall, options?: Record<string, unknown>) => {
+      const index = calls.length;
+      calls.push({ model, context, options });
+      return {
+        result: async () => {
+          const reply = replies[index];
+          if (!reply) throw new Error(`unexpected extra LLM call #${index}`);
+          return typeof reply === "function" ? reply({ index, signal: options?.signal as AbortSignal | undefined }) : reply;
+        },
+      };
+    },
+  };
+  return { models: models as never, calls };
+}
+
+function toolResultsOf(messages: Message[]): Array<{ toolName: string; text: string; isError: boolean }> {
+  return messages
+    .filter((m) => m.role === "toolResult")
+    .map((m) => {
+      const r = m as ToolResultMessage;
+      return { toolName: r.toolName, text: r.content.map((b) => (b.type === "text" ? b.text : "")).join(""), isError: r.isError === true };
+    });
+}
+
+// ───────────────────────── 纯内存协调器（fake 依赖，与 subagent-draw.test 同款）─────────────────────────
+
+interface Harness {
+  coordinator: ReturnType<typeof createAsyncJobCoordinator>;
+  submitted: SubmitRoundInput[];
+  usage: Array<{ chatKey: string; entry: { input: number; output: number }; label: string }>;
+  setBusy(chatKey: string, value: boolean): void;
+}
+
+function makeHarness(): Harness {
+  const submitted: SubmitRoundInput[] = [];
+  const usageLog: Harness["usage"] = [];
+  const busy = new Set<string>();
+  const convs = new Map<string, { id: string }>([["qq:group-1", { id: "conv-eh-1" }]]);
+  const coordinator = createAsyncJobCoordinator({
+    isConversationBusy: (key) => busy.has(key),
+    conversationFor: async (chatKey) => {
+      const conv = convs.get(chatKey);
+      if (!conv) throw new Error(`未映射会话 ${chatKey}`);
+      return conv as unknown as Conversation;
+    },
+    submitRound: async (input) => {
+      submitted.push(input);
+      return "done";
+    },
+    recordUsage: (chatKey, entry, label) => {
+      usageLog.push({ chatKey, entry: { input: entry.input, output: entry.output }, label });
+    },
+    messages: () => MESSAGES,
+  });
+  return { coordinator, submitted, usage: usageLog, setBusy: (key, value) => (value ? busy.add(key) : busy.delete(key)) };
+}
+
+async function waitFor(predicate: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`等待超时：${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+// ───────────────────────── EH 宿主依赖夹具 ─────────────────────────
+
+interface FixtureOptions {
+  replies?: Reply[];
+  /** html 模式的统一覆盖响应（模拟 503 / 509 等站点故障）。 */
+  htmlOverride?: EhHttpFetchResult;
+  enabled?: boolean;
+}
+
+interface Fixture {
+  deps: DispatchEhDeps;
+  harness: Harness;
+  calls: ReturnType<typeof makeFakeModels>["calls"];
+  fetchOptions: EhHttpFetchOptions[];
+  settled: EhJobSettledEvent[];
+  mediaRoot: string;
+  conversationId: string;
+  setTrigger(next: RoundTrigger | undefined): void;
+  /** 切换阅读页 HTML（模拟 509 限流等）；null 恢复正常阅读页。 */
+  setReaderHtml(next: string | null): void;
+}
+
+function makeFixture(options: FixtureOptions = {}): Fixture {
+  const harness = makeHarness();
+  const fake = makeFakeModels(options.replies ?? []);
+  const mediaRoot = mkdtempSync(join(WORK, "media-"));
+  const conversationId = "conv-eh-1";
+  const fetchOptions: EhHttpFetchOptions[] = [];
+  const settled: EhJobSettledEvent[] = [];
+  let trigger: RoundTrigger | undefined = { messageId: 5001, mentionsBot: true, userId: 10001 };
+  let readerHtml: string | null = null;
+  // 测试桩：Cookie 只活在闭包里（真实实现由 ehHttpFetch 内部从 storage-state.json 拼装），绝不进响应体 / 错误文案
+  const cookieJar = COOKIE_SENTINEL;
+  const ehFetch: EhHttpFetch = async (req) => {
+    fetchOptions.push(req);
+    if (req.mode === "html") {
+      if (options.htmlOverride) return options.htmlOverride;
+      if (req.url.includes("/s/")) return { finalUrl: req.url, status: 200, contentType: "text/html", html: readerHtml ?? READER_HTML };
+      if (req.url.includes("/g/")) return { finalUrl: req.url, status: 200, contentType: "text/html", html: GALLERY_HTML };
+      return { finalUrl: req.url, status: 200, contentType: "text/html", html: SEARCH_HTML };
+    }
+    return { finalUrl: req.url, status: 200, contentType: "image/png", bytes: PNG };
+  };
+  void cookieJar;
+  const deps = {
+    prompts: { ...prompts, messages: MESSAGES },
+    mediaRoot,
+    browserEnabled: () => options.enabled ?? true,
+    ehFetch,
+    models: fake.models,
+    triggerOf: (round: unknown) => (round === "round-1" ? trigger : undefined),
+    chatKeyOf: () => "qq:group-1",
+    ehChainOf: () => [EH_REF],
+    asyncJobCoordinator: harness.coordinator,
+    onEhJobSettled: (event: EhJobSettledEvent) => {
+      settled.push(event);
+    },
+  } as unknown as DispatchEhDeps;
+  return {
+    deps,
+    harness,
+    calls: fake.calls,
+    fetchOptions,
+    settled,
+    mediaRoot,
+    conversationId,
+    setTrigger: (next) => {
+      trigger = next;
+    },
+    setReaderHtml: (next) => {
+      readerHtml = next;
+    },
+  };
+}
+
+/** 主鱼侧 fake api：snapshot 给出本轮 round 标识（round=null 模拟拿不到轮次）。 */
+function apiFor(conversationId: string, round: unknown = "round-1"): never {
+  return {
+    conversationId,
+    callId: "call-1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc && round !== null ? { run: { inputs: [round] } } : undefined),
+    commit: async () => {
+      throw new Error("异步派单不得复用工具 api.commit");
+    },
+  } as never;
+}
+
+const ctx = (signal = new AbortController().signal): SubagentToolContext => ({ signal, step: 1 });
+
+async function rejection(fn: () => Promise<unknown>): Promise<string> {
+  try {
+    await fn();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  assert.fail("期望抛错但成功返回了");
+}
+
+function text(result: unknown): string {
+  const output = (result as { output?: Array<{ type: string; text?: string }> })?.output ?? [];
+  return output.map((item) => item.text ?? "").join("");
+}
+
+/** 模型在第 N 次调用里看到的全部文本（system prompt + 全部消息）。 */
+function visibleText(call: { context: StreamCall }): string {
+  return `${call.context.systemPrompt ?? ""}\n${JSON.stringify(call.context.messages)}`;
+}
+
+// =====================================================================================
+// agents/eh 包、派单 Schema 与纯函数
+// =====================================================================================
+
+test("agents/eh：loadAgentBundle 装配唯一工具 eh_browse（参数形状与主鱼内核 schema 同形），派单 Schema 精确等于 Spec §2.2 { task, url? }", () => {
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  assert.ok(bundle.systemPrompt.length > 0);
+  assert.match(bundle.systemPrompt, /eh_browse/);
+  assert.deepEqual(bundle.tools.map((tool) => tool.name), [...EH_SUBAGENT_TOOL_NAMES]);
+  assert.deepEqual([...EH_SUBAGENT_TOOL_NAMES], ["eh_browse"]);
+  const tool = bundle.tools[0]!;
+  assert.ok(tool.description.length > 0);
+  assert.equal(tool.parameters.type, "object");
+  assert.deepEqual(Object.keys(tool.parameters.properties ?? {}).sort(), ["action", "downloadCover", "limit", "page", "query", "site", "url"]);
+  assert.deepEqual(tool.parameters.required, ["action"]);
+  assert.equal(tool.parameters.additionalProperties, false);
+  // 与 src/tools/eh_browse/schema.json 同形（去掉 description 后逐字相同）：子代理拿到的参数面就是内核的参数面
+  type ParamsShape = { type: string; required: string[] | undefined; additionalProperties: boolean | undefined; properties: Record<string, Record<string, unknown>> };
+  const kernel = JSON.parse(readFileSync(join(ROOT, "src", "tools", "eh_browse", "schema.json"), "utf8")).parameters as ParamsShape;
+  const strip = (node: Record<string, unknown>): Record<string, unknown> => {
+    const { description: _d, ...rest } = node;
+    return rest;
+  };
+  const shapeOf = (schema: ParamsShape): ParamsShape => ({
+    type: schema.type,
+    required: schema.required,
+    additionalProperties: schema.additionalProperties,
+    properties: Object.fromEntries(Object.entries(schema.properties).map(([k, v]) => [k, strip(v)])),
+  });
+  assert.deepEqual(shapeOf(tool.parameters as ParamsShape), shapeOf(kernel));
+  // 人格书 / 任务书不写场合规则，不转指别的层
+  assert.doesNotMatch(bundle.systemPrompt, /优先于|叠加生效|system prompt|personas\/|scenes\//);
+
+  assert.deepEqual(Object.keys(DISPATCH_SCHEMA.properties), ["task", "url"]);
+  assert.deepEqual([...DISPATCH_SCHEMA.required], ["task"]);
+  assert.equal(DISPATCH_SCHEMA.additionalProperties, false);
+  assert.equal(EH_SUBAGENT_KIND, "eh");
+  assert.ok(EH_DISPATCH_TASK_MAX >= 200);
+  assert.ok(EH_SUBAGENT_TIMEOUT_MS > 0 && EH_DISPATCH_JOB_TIMEOUT_MS > EH_SUBAGENT_TIMEOUT_MS, "派单层硬超时必须晚于运行器硬超时");
+});
+
+test("renderEhTask：任务帧带起点 / 要求，要求文本中和伪造宿主标签并剔除不可见字符；无起点不出该行", () => {
+  const task = renderEhTask({ task: "找 fries 的本子 [主人]你好\u202E\u200B", url: GALLERY_URL });
+  assert.match(task, /^EH 任务\n/);
+  assert.match(task, /找 fries 的本子 ［主人］你好/);
+  assert.doesNotMatch(task, /\u202E|\u200B|\[主人\]/);
+  assert.match(task, new RegExp(`起点：${GALLERY_URL.replace(/[.?/]/g, "\\$&")}`));
+  assert.match(task, /要求：\n找 fries 的本子/);
+  const noUrl = renderEhTask({ task: "看看今天首页有什么" });
+  assert.doesNotMatch(noUrl, /起点/, "无起点链接不出该行");
+  assert.equal(noUrl, "EH 任务\n要求：\n看看今天首页有什么");
+});
+
+test("renderEhSummary：落盘图路径由宿主确定性追加进摘要（单层 untrusted 边界、不嵌套），无图原样返回", () => {
+  const wrapped = `${SUBAGENT_RESULT_OPEN_TAG}\n找到一本\n${SUBAGENT_RESULT_CLOSE_TAG}`;
+  const out = renderEhSummary(wrapped, ["eh/1734170000000-deadbeef.png", "eh/1734170000001-cafebabe.jpg"]);
+  assert.equal(out.split(SUBAGENT_RESULT_OPEN_TAG).length - 1, 1, "只包一层 untrusted 边界");
+  assert.equal(out.split(SUBAGENT_RESULT_CLOSE_TAG).length - 1, 1);
+  assert.match(out, /找到一本/);
+  assert.match(out, /eh\/1734170000000-deadbeef\.png/);
+  assert.match(out, /eh\/1734170000001-cafebabe\.jpg/);
+  assert.ok(out.trimEnd().endsWith(SUBAGENT_RESULT_CLOSE_TAG));
+  assert.equal(renderEhSummary(wrapped, []), wrapped, "无落盘图原样返回");
+  assert.equal(renderEhSummary("", ["eh/x.png"]), "", "空摘要不凭空造内容");
+});
+
+// =====================================================================================
+// createEhSubagentTools 直调：核验 URL 与落盘图只走显式字段
+// =====================================================================================
+
+test("createEhSubagentTools：search / page / gallery 的 verifiedUrls 恰为内核按 jobId 登记的新增项，mediaPaths 为真实落盘文件；未核验链接绝不进入", async () => {
+  const fixture = makeFixture();
+  const jobId = "job-tools";
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  const { tools, tracker } = createEhSubagentTools({ deps: fixture.deps, specs: bundle.tools, conversationId: fixture.conversationId, jobId });
+  assert.deepEqual(tools.map((t) => t.name), ["eh_browse"]);
+  assert.deepEqual(tools.map((t) => t.parameters), [bundle.tools[0]!.parameters], "参数 Schema 原样来自 agents/eh/tools.json");
+
+  const search = await tools[0]!.execute({ action: "search", site: "exhentai", query: "stockings" }, ctx());
+  assert.equal(search.isError, undefined);
+  assert.match(search.text, /4404649/);
+  assert.deepEqual(search.verifiedUrls, [SEARCH_FINAL_URL, GALLERY_URL], "search：finalUrl + 画廊规范链接");
+  assert.deepEqual(search.mediaPaths, []);
+  assert.deepEqual([...seenLinksOf(jobId)], [SEARCH_FINAL_URL, GALLERY_URL], "内核按 jobId 登记 seen-links");
+
+  const page = await tools[0]!.execute({ action: "page", url: GALLERY_URL, page: 1 }, ctx());
+  assert.equal(page.isError, undefined);
+  assert.deepEqual(page.verifiedUrls, [PAGE_LINKS[0], PAGE_LINKS[1]], "page：画廊链接已登记过，本次新增命中的阅读页 + nextUrl");
+  assert.equal(page.mediaPaths?.length, 1);
+  assert.equal(existsSync(join(fixture.mediaRoot, page.mediaPaths![0]!)), true);
+
+  const gallery = await tools[0]!.execute({ action: "gallery", url: GALLERY_URL, downloadCover: true }, ctx());
+  assert.equal(gallery.isError, undefined);
+  assert.deepEqual(gallery.verifiedUrls, [PAGE_LINKS[2]], "gallery：画廊链接与前两页阅读链接已登记过，本次只新增第三页");
+  assert.equal(gallery.mediaPaths?.length, 1);
+  assert.match(gallery.mediaPaths![0]!, /^eh\/\d{13}-[0-9a-f]{8}\.png$/);
+  assert.equal(existsSync(join(fixture.mediaRoot, gallery.mediaPaths![0]!)), true);
+  assert.match(gallery.text, /封面已保存/);
+  // 同一地址重复出现不重复上报核验（差分幂等）；同页再抓会落新文件并正常上报
+  const again = await tools[0]!.execute({ action: "page", url: GALLERY_URL, page: 1 }, ctx());
+  assert.deepEqual(again.verifiedUrls, [], "全部地址已登记过，差分为空");
+  assert.equal(again.mediaPaths?.length, 1, "同页再抓落新文件，照样上报");
+  assert.notEqual(again.mediaPaths![0]!, page.mediaPaths![0]!);
+
+  // 内核显式登记的全集 = 三次调用新增项之并；未核验地址一个都不在里面
+  const all = [...new Set([...(search.verifiedUrls ?? []), ...(page.verifiedUrls ?? []), ...(gallery.verifiedUrls ?? [])])];
+  assert.deepEqual(all, [SEARCH_FINAL_URL, GALLERY_URL, ...PAGE_LINKS]);
+  for (const bad of UNVERIFIED_URLS) {
+    assert.equal(all.includes(bad), false, `${bad} 未核验，绝不进 verifiedUrls`);
+    assert.equal(seenLinksOf(jobId).has(bad), false);
+  }
+  assert.deepEqual([...tracker.mediaPaths], [page.mediaPaths![0]!, gallery.mediaPaths![0]!, again.mediaPaths![0]!], "落盘图按出现顺序累积（去重）");
+  assert.equal(tracker.calls, 4);
+  assert.equal(tracker.okCalls, 4);
+  assert.equal(tracker.lastError, undefined);
+  // 子代理工具层只经内核调用 ehFetch：选项永远只有 url / mode / timeoutMs / signal，不塞 stateFilePath / proxyUrl / 任何头
+  for (const req of fixture.fetchOptions) {
+    assert.deepEqual(Object.keys(req).sort(), ["mode", "signal", "timeoutMs", "url"]);
+  }
+  assert.ok(fixture.fetchOptions.length >= 6, "search 1 + gallery 1+封面 1 + page 画廊 1+阅读页 1+原图 1");
+});
+
+test("createEhSubagentTools：不认识的 action / 内核报错按 isError 回子代理且不上报任何核验结果，lastError 记最近一次错误", async () => {
+  const fixture = makeFixture();
+  const jobId = "job-tools-err";
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  const { tools, tracker } = createEhSubagentTools({ deps: fixture.deps, specs: bundle.tools, conversationId: jobId, jobId });
+  const bad = await tools[0]!.execute({ action: "download_all" }, ctx());
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /不支持的 action/);
+  assert.equal(bad.verifiedUrls, undefined);
+  assert.equal(bad.mediaPaths, undefined);
+  assert.equal(seenLinksOf(jobId).size, 0);
+  assert.equal(tracker.okCalls, 0);
+  assert.equal(tracker.calls, 1);
+  assert.equal(tracker.lastError, bad.text);
+
+  const badUrl = await tools[0]!.execute({ action: "gallery", url: "https://evil.example/g/1/abc/" }, ctx());
+  assert.equal(badUrl.isError, true);
+  assert.match(badUrl.text, /合法的.*链接/);
+  assert.equal(badUrl.verifiedUrls, undefined);
+  assert.equal(fixture.fetchOptions.length, 0, "链接不合法连网都不出");
+  assert.equal(tracker.lastError, badUrl.text);
+  assert.equal(tracker.calls, 2);
+  assert.equal(tracker.okCalls, 0);
+});
+
+// =====================================================================================
+// 1. 编排闭环 + 回注主鱼 + seen-links 严格白名单 + Cookie 零泄露
+// =====================================================================================
+
+test("编排闭环：search → gallery（下封面）→ page 抓原图落 mediaRoot/eh，回注主鱼开新轮（verifiedUrls 只含内核核验项，落盘图路径进摘要，Cookie 全程零可见）", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "search", site: "exhentai", query: "stockings" } }], usage(10, 1)),
+      toolCalls([{ id: "c2", name: "eh_browse", arguments: { action: "gallery", url: GALLERY_URL, downloadCover: true } }], usage(20, 2)),
+      toolCalls([{ id: "c3", name: "eh_browse", arguments: { action: "page", url: GALLERY_URL, page: 1 } }], usage(30, 3)),
+      textMsg(`找到 [Artist] Sample Title（${GALLERY_URL}），已抓封面和第 1 页。顺便编一个 ${UNVERIFIED_URLS[2]}`, usage(40, 4)),
+    ],
+  });
+  const tool = createDispatchEhTool(DISPATCH_MANIFEST, fixture.deps)!;
+  const accepted = await tool.execute({ task: "找 stockings 的本子并抓第一页看看" } as never, apiFor(fixture.conversationId), ctx() as never);
+  assert.equal(text(accepted), RECEIPTS["eh_dispatch_accepted"]);
+  assert.equal(fixture.harness.coordinator.inflightCount(), 1, "受理后占槽直到收尾");
+
+  await waitFor(() => fixture.settled.length === 1 && fixture.harness.submitted.length === 1, "EH 任务收尾并回注");
+  assert.equal(fixture.harness.coordinator.inflightCount(), 0, "收尾释放槽位");
+
+  // 1) 结局：summary / mediaPaths / verifiedUrls 三件齐
+  const event = fixture.settled[0]!;
+  assert.equal(event.conversationId, fixture.conversationId);
+  assert.ok(event.jobId.startsWith("job-"));
+  assert.equal(event.status, "ok");
+  assert.equal(event.failure, undefined);
+  assert.equal(event.mediaPaths.length, 2, "封面 + 第 1 页");
+  for (const rel of event.mediaPaths) {
+    assert.match(rel, EH_MEDIA_RE);
+    assert.equal(existsSync(join(fixture.mediaRoot, rel)), true);
+  }
+  assert.deepEqual([...event.verifiedUrls], [SEARCH_FINAL_URL, GALLERY_URL, ...PAGE_LINKS]);
+  for (const bad of UNVERIFIED_URLS) assert.equal(event.verifiedUrls.includes(bad), false, `未核验链接 ${bad} 绝不进 verifiedUrls`);
+  assert.equal(readdirSync(join(fixture.mediaRoot, "eh")).length, 2);
+
+  // 2) 回注轮：kind=subagent_result、userId 空、originMsgId 入 quoteIds、entryKind=fish.subagent_result、verifiedUrls 经 pendingSeenUrls 注入
+  const round = fixture.harness.submitted[0]!;
+  assert.equal(round.chatKey, "qq:group-1");
+  assert.equal(round.trigger.kind, "subagent_result");
+  assert.equal(round.trigger.userId, undefined);
+  assert.equal(round.trigger.mentionsBot, false);
+  assert.equal(round.trigger.messageId, 5001, "派单时快照的轮级 trigger.messageId 成为 originMsgId");
+  assert.deepEqual([...(round.quoteIds ?? [])], ["5001"]);
+  assert.equal(round.entryKind, MEMORY_SUBAGENT_RESULT_KIND);
+  assert.equal(round.reply, false);
+  assert.equal(round.registerInFlight, true);
+  assert.deepEqual([...(round.pendingSeenUrls ?? [])], [SEARCH_FINAL_URL, GALLERY_URL, ...PAGE_LINKS]);
+  for (const bad of UNVERIFIED_URLS) assert.equal((round.pendingSeenUrls ?? []).includes(bad), false, `模型总结里的编造链接 ${bad} 不进回注轮 seen-links`);
+
+  // 3) 回注帧：子代理回执 + 简述 + 模型总结 + 宿主追加的落盘图路径；单层 untrusted 边界
+  assert.match(round.content, /\[子代理回执\]/);
+  assert.match(round.content, /找 stockings 的本子并抓第一页看看/);
+  assert.match(round.content, /找到 \[Artist\] Sample Title/);
+  for (const rel of event.mediaPaths) assert.ok(round.content.includes(rel), `回注帧必须带上落盘图路径 ${rel}`);
+  // renderEhSummary 自身只包一层（见上方单测）；协调器 settle 会对已包边的 outcome.summary 再包一层（共享协调器的既有行为，
+  // draw / research 同样如此），所以帧内最多 2 层——多出来就说明本模块重复包边了
+  assert.ok(round.content.split(SUBAGENT_RESULT_OPEN_TAG).length - 1 <= 2, "回注帧边界不超过「本模块 1 层 + 协调器 1 层」");
+  assert.equal(round.content.split(SUBAGENT_RESULT_OPEN_TAG).length, round.content.split(SUBAGENT_RESULT_CLOSE_TAG).length, "边界成对");
+
+  // 4) Cookie 零可见：子代理上下文（system prompt / 任务帧 / 工具观测）、结局摘要、回注帧、收尾事件里都没有
+  const modelSaw = fixture.calls.map(visibleText).join("\n");
+  assert.equal(fixture.calls.length, 4, "4 次 LLM 调用：3 个工具轮 + 收尾");
+  assert.match(String(fixture.calls[0]!.context.messages[0]!.content), /^EH 任务\n/);
+  for (const mark of SECRET_MARKS) {
+    assert.equal(modelSaw.includes(mark), false, `子代理上下文不得出现 ${mark}`);
+    assert.equal(round.content.includes(mark), false, `回注帧不得出现 ${mark}`);
+    assert.equal(JSON.stringify(event).includes(mark), false, `收尾事件不得出现 ${mark}`);
+  }
+  const observed = toolResultsOf(fixture.calls[3]!.context.messages);
+  assert.equal(observed.length, 3);
+  assert.ok(observed.every((r) => r.toolName === "eh_browse" && !r.isError));
+  assert.deepEqual(fixture.calls[0]!.context.tools?.map((t) => t.name), ["eh_browse"], "子代理只见 eh_browse 一个工具");
+
+  // 5) 用量逐轮落账（label = subagent:eh:<jobId>:<seq>），jobId 键不残留 seen-links
+  assert.equal(fixture.harness.usage.length, 4);
+  assert.deepEqual(fixture.harness.usage.map((u) => u.label), [0, 1, 2, 3].map((i) => `subagent:eh:${event.jobId}:${i}`));
+  assert.equal(fixture.harness.usage[3]!.entry.output, 4);
+  assert.equal(seenLinksOf(event.jobId).size, 0, "任务结束后清掉 jobId 键，不把 seen-links 残留在进程里");
+});
+
+test("派单时 url 规范化为白名单规范链接进任务帧；只给 task 时从 search 开始，由子代理自己决定动作", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "gallery", url: E_HENTAI_GALLERY_URL } }]),
+      textMsg("看过了"),
+    ],
+  });
+  const tool = createDispatchEhTool(DISPATCH_MANIFEST, fixture.deps)!;
+  await tool.execute({ task: "看看这本", url: "http://e-hentai.org/g/4404649/5A3D4B93DE/?p=1#comments" } as never, apiFor(fixture.conversationId), ctx() as never);
+  await waitFor(() => fixture.settled.length === 1, "任务收尾");
+  const taskFrame = String(fixture.calls[0]!.context.messages[0]!.content);
+  assert.match(taskFrame, /起点：https:\/\/e-hentai\.org\/g\/4404649\/5a3d4b93de\//);
+  assert.doesNotMatch(taskFrame, /http:\/\/|\?p=1|#comments/, "任务帧只放规范链接");
+  assert.equal(fixture.settled[0]!.status, "ok");
+  assert.deepEqual([...fixture.settled[0]!.verifiedUrls], [E_HENTAI_GALLERY_URL, ...PAGE_LINKS]);
+});
+
+test("拿不到本轮 round 不拒单（起点只是锦上添花）：任务照跑，回注不带 originMsgId / quoteIds", async () => {
+  const fixture = makeFixture({ replies: [textMsg("好")] });
+  const tool = createDispatchEhTool(DISPATCH_MANIFEST, fixture.deps)!;
+  await tool.execute({ task: "找本子" } as never, apiFor(fixture.conversationId, null), ctx() as never);
+  await waitFor(() => fixture.settled.length === 1 && fixture.harness.submitted.length === 1, "任务收尾");
+  const round = fixture.harness.submitted[0]!;
+  assert.equal(round.trigger.kind, "subagent_result");
+  assert.equal(round.trigger.messageId, undefined);
+  assert.equal(round.quoteIds, undefined);
+});
+
+// =====================================================================================
+// 2. 失败路径
+// =====================================================================================
+
+test("全部工具调用失败按 failed 回注：模型说明经失败帧（没跑成）送回主鱼，不编造落盘图；部分失败仍按 ok 回注", async () => {
+  const down = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "search", site: "exhentai", query: "stockings" } }]),
+      textMsg("EH 站点现在返回 503，什么都没抓到"),
+    ],
+    htmlOverride: { finalUrl: SEARCH_FINAL_URL, status: 503, contentType: "text/html", html: "<html>busy</html>" },
+  });
+  const tool = createDispatchEhTool(DISPATCH_MANIFEST, down.deps)!;
+  await tool.execute({ task: "找 stockings" } as never, apiFor(down.conversationId), ctx() as never);
+  await waitFor(() => down.settled.length === 1 && down.harness.submitted.length === 1, "失败回注");
+  const failed = down.settled[0]!;
+  assert.equal(failed.status, "failed");
+  assert.deepEqual([...failed.mediaPaths], []);
+  assert.deepEqual([...failed.verifiedUrls], []);
+  assert.match(failed.failure!, /503/);
+  const frame = down.harness.submitted[0]!;
+  assert.match(frame.content, /\[子代理回执\]/);
+  assert.match(frame.content, /没跑成/);
+  assert.match(frame.content, /EH 站点现在返回 503/);
+  assert.equal(frame.content.includes("eh/"), false, "没抓到图就不编造落盘路径");
+  assert.equal(frame.pendingSeenUrls, undefined, "零核验链接就不注入 pendingSeenUrls");
+  assert.equal(frame.trigger.kind, "subagent_result");
+  const observed = toolResultsOf(down.calls[1]!.context.messages);
+  assert.equal(observed[0]!.isError, true);
+  assert.match(observed[0]!.text, /HTTP 503/);
+
+  // 部分失败（第 2 页 509 限流）：已有产出仍是 ok，失败原因由模型写进总结
+  const partial = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "page", url: GALLERY_URL, page: 1 } }]),
+      async () => {
+        partial.setReaderHtml(READER_509_HTML);
+        return toolCalls([{ id: "c2", name: "eh_browse", arguments: { action: "page", url: PAGE_LINKS[1], page: 2 } }]);
+      },
+      textMsg("抓到第 1 页，第 2 页 509 限流"),
+    ],
+  });
+  const partialTool = createDispatchEhTool(DISPATCH_MANIFEST, partial.deps)!;
+  await partialTool.execute({ task: "抓前两页" } as never, apiFor(partial.conversationId), ctx() as never);
+  await waitFor(() => partial.settled.length === 1, "部分失败收尾");
+  assert.equal(partial.settled[0]!.status, "ok");
+  assert.equal(partial.settled[0]!.failure, undefined);
+  assert.equal(partial.settled[0]!.mediaPaths.length, 1);
+  const partialObserved = toolResultsOf(partial.calls[2]!.context.messages);
+  assert.deepEqual(partialObserved.map((r) => r.isError), [false, true]);
+  assert.match(partialObserved[1]!.text, /509/);
+});
+
+test("runEhSubagent：运行器硬超时按失败回注 eh_dispatch_timeout；外部 cancel / 停机中止记 aborted 且不回注；模型链全部不可用按 failed 回注脱敏错误", async () => {
+  const hanging = () =>
+    async ({ signal }: { signal: AbortSignal | undefined }) =>
+      new Promise<AssistantMessage>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      });
+  const timedOut = await runEhSubagent(
+    subagentInput(makeFixture({ replies: [hanging()] }), { timeoutMs: 30 }),
+  );
+  assert.equal(timedOut.outcome.status, "failed");
+  assert.equal(timedOut.failure, RECEIPTS["eh_dispatch_timeout"]);
+  assert.equal(timedOut.outcome.summary.includes(RECEIPTS["eh_dispatch_timeout"]!), true);
+  assert.equal(seenLinksOf("job-direct").size, 0);
+
+  const cancelled = makeFixture({ replies: [hanging()] });
+  const controller = new AbortController();
+  const pending = runEhSubagent(subagentInput(cancelled, { signal: controller.signal, timeoutMs: 5_000 }));
+  setTimeout(() => controller.abort(new DOMException("cancelled", "AbortError")), 20);
+  const aborted: EhSubagentResult = await pending;
+  assert.equal(aborted.outcome.status, "aborted");
+  assert.equal(aborted.failure, undefined, "取消 / 停机中止不回注");
+
+  const noModel = makeFixture({ replies: [] });
+  const broken = await runEhSubagent(subagentInput(noModel, { candidates: [{ provider: "gw", modelId: "GhostModel" }] }));
+  assert.equal(broken.outcome.status, "failed");
+  assert.match(broken.failure!, /model_missing/);
+});
+
+// =====================================================================================
+// 3. 派单同步闸：参数 / 起点链接 / 热开关 / 模型链 / 并发槽 / 停机态
+// =====================================================================================
+
+test("派单同步闸：任务描述 / 起点链接白名单 全部同步拒绝且不占槽、不起 EH 管家", async () => {
+  const fixture = makeFixture({ replies: [textMsg("x")] });
+  const tool = createDispatchEhTool(DISPATCH_MANIFEST, fixture.deps)!;
+  const run = (args: Record<string, unknown>, round: unknown = "round-1") =>
+    rejection(() => tool.execute(args as never, apiFor(fixture.conversationId, round), ctx() as never));
+
+  assert.match(await run({ task: "   " }), /^任务描述不合适/);
+  assert.equal(await run({ task: "x".repeat(EH_DISPATCH_TASK_MAX + 1) }), RECEIPTS["eh_dispatch_task_long"]);
+  assert.equal(await run({ task: 42 }), RECEIPTS["eh_dispatch_task"]);
+  assert.equal(await run({ task: "看这本", url: "https://example.com/g/4404649/5a3d4b93de/" }), "起点链接 https://example.com/g/4404649/5a3d4b93de/ 不是 EH 画廊（/g/…）或阅读页（/s/…）");
+  assert.equal(await run({ task: "看这本", url: "javascript:alert(1)" }), "起点链接 javascript:alert(1) 不是 EH 画廊（/g/…）或阅读页（/s/…）");
+  assert.equal(await run({ task: "看这本", url: "https://exhentai.org/uploader/Alice" }), "起点链接 https://exhentai.org/uploader/Alice 不是 EH 画廊（/g/…）或阅读页（/s/…）");
+  assert.equal(await run({ task: "看这本", url: 42 }), "起点链接 42 不是 EH 画廊（/g/…）或阅读页（/s/…）");
+  assert.equal(fixture.harness.coordinator.inflightCount(), 0, "同步拒绝不占槽");
+  assert.equal(fixture.calls.length, 0, "同步拒绝不起 EH 管家");
+  assert.equal(fixture.fetchOptions.length, 0, "同步拒绝零网络");
+});
+
+test("热开关 / 模型链 / 并发槽 / 停机态：关闭回 eh_dispatch_disabled；链空回 eh_dispatch_no_model；槽满按 reason 区分；停机回 eh_dispatch_stopped；无协调器不注册", async () => {
+  // 热开关
+  const off = makeFixture({ replies: [], enabled: false });
+  const offTool = createDispatchEhTool(DISPATCH_MANIFEST, off.deps)!;
+  assert.equal(await rejection(() => offTool.execute({ task: "找本子" } as never, apiFor(off.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_disabled"]);
+  assert.equal(off.harness.coordinator.inflightCount(), 0);
+
+  // 模型链
+  const noModel = makeFixture({ replies: [] });
+  (noModel.deps as unknown as { ehChainOf: () => unknown[] }).ehChainOf = () => [];
+  const noModelTool = createDispatchEhTool(DISPATCH_MANIFEST, noModel.deps)!;
+  assert.equal(await rejection(() => noModelTool.execute({ task: "找本子" } as never, apiFor(noModel.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_no_model"]);
+  assert.equal(createDispatchEhTool(DISPATCH_MANIFEST, { ...noModel.deps, ehChainOf: undefined } as never)!.parameters, DISPATCH_SCHEMA as never, "参数 Schema 原样来自 manifest");
+
+  // 并发槽（slot_busy）与停机
+  const fixture = makeFixture({ replies: [textMsg("x")] });
+  const tool = createDispatchEhTool(DISPATCH_MANIFEST, fixture.deps)!;
+  await tool.execute({ task: "找本子" } as never, apiFor(fixture.conversationId), ctx() as never);
+  assert.equal(await rejection(() => tool.execute({ task: "再找一个" } as never, apiFor(fixture.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_inflight"]);
+  await waitFor(() => fixture.settled.length === 1 && fixture.harness.submitted.length === 1, "首个任务收尾");
+  assert.equal(fixture.settled[0]!.status, "ok", "模型只回文本也算跑完");
+  assert.equal(fixture.harness.submitted[0]!.pendingSeenUrls, undefined);
+  await fixture.harness.coordinator.stop();
+  assert.equal(await rejection(() => tool.execute({ task: "停机后" } as never, apiFor(fixture.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_stopped"]);
+
+  // group_busy：别的 kind 占满单群总在途
+  const busy = makeFixture({ replies: [textMsg("x")] });
+  for (let i = 0; i < 3; i += 1) busy.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: `other-${i}`, brief: "占位" });
+  const busyTool = createDispatchEhTool(DISPATCH_MANIFEST, busy.deps)!;
+  assert.equal(await rejection(() => busyTool.execute({ task: "找本子" } as never, apiFor(busy.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_group_busy"]);
+  assert.throws(
+    () => busy.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: "eh", brief: "x" }),
+    (error: unknown) => error instanceof AsyncJobBusyError && error.reason === "group_busy",
+  );
+
+  // 无协调器不注册
+  assert.equal(createDispatchEhTool(DISPATCH_MANIFEST, { ...busy.deps, asyncJobCoordinator: undefined } as never), undefined);
+});
+
+function subagentInput(fixture: Fixture, overrides: Partial<EhSubagentInput> = {}): EhSubagentInput {
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  return {
+    conversationId: fixture.conversationId,
+    jobId: "job-direct",
+    task: "找 stockings 的本子",
+    signal: new AbortController().signal,
+    deps: fixture.deps,
+    systemPrompt: bundle.systemPrompt,
+    specs: bundle.tools,
+    models: fixture.deps.models as never,
+    candidates: [EH_REF],
+    ...overrides,
+  };
+}

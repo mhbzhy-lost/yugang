@@ -1,0 +1,154 @@
+/**
+ * EH 专职子代理（Clean 模式；Spec §2.2 / §3.2 / §3.3，Plan Wave 3 Task 8）：`agents/eh/{system.md,tools.json}` 经
+ * `loadAgentBundle` 装配，内部工具表由 `./tools.ts` 收拢唯一工具 `eh_browse`（内核 `execEhBrowseKernel`），运行交给统一
+ * `runCleanSubagent`，模型角色 `eh`（宿主经 `resolveSubagentModelChain(…, "eh")` 预解析候选链）。
+ *
+ * 结局与回注（派单入口 `./dispatch-tool.ts` 只做机械分发，回注由 AsyncJobCoordinator 在会话空闲时开新轮）：
+ *  - ok：summary = 模型总结 + 宿主确定性追加的落盘图路径（`renderEhSummary`，协调器回注帧只带 summary 与 verifiedUrls，
+ *    不带 mediaPaths，所以 `eh/…` 路径必须进摘要主鱼才拿得到）；verifiedUrls / mediaPaths 原样随 outcome；
+ *  - 全部工具调用都失败（模型已看到错误观测）：降级 failed，回注文案取模型说明 → 最近一次工具错误 → 无产出文案；
+ *  - 运行器失败（超时 / 模型错误 / 步数耗尽 / 空总结）：failed，文案取最近一次工具错误 → 脱敏后的运行器错误 → 无产出文案；
+ *    运行器硬超时单独给 `eh_dispatch_timeout`；
+ *  - 停机 / cancel 中止：`failure` 为空且 status 保持 aborted → 不回注。
+ *  失败文案一律 cleanUpstreamText 脱敏清洗 ≤500 字；已有的落盘图即便任务最终失败也照样附进摘要，主鱼能用的图不丢。
+ *
+ * 任务帧（user 消息）只装起点 / 要求两个字段；要求来自主鱼的工具参数（经群聊转述），进 EH 管家前中和伪造宿主标签并剔除
+ * bidi / 零宽字符，绝不拼进 system prompt。Cookie 全程只在内核内存里拼装，不进子代理上下文、不进摘要。
+ */
+import type { AgentToolSpec } from "../../prompt/index.ts";
+import type { ModelCircuitBreaker } from "../../model/fallback.ts";
+import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
+import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
+import { SUBAGENT_RESULT_CLOSE_TAG, SUBAGENT_RESULT_OPEN_TAG, sanitizeSubagentSummary } from "../../external/sanitize.ts";
+import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
+import type { ToolPackageDeps } from "../../tools/types.ts";
+import { runCleanSubagent } from "../runner.ts";
+import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
+import { createEhSubagentTools, releaseEhSeenLinks, type EhEvidenceTracker } from "./tools.ts";
+
+export { EH_SUBAGENT_TOOL_NAMES, extractEhMediaPaths, type EhEvidenceTracker, type EhSubagentToolName } from "./tools.ts";
+
+/** 异步任务 kind（AsyncJobCoordinator 按 (chatKey, kind) 单飞：一群同时最多一个 EH 任务在跑）。 */
+export const EH_SUBAGENT_KIND = "eh";
+/** EH 管家最多 8 个工具轮：search → gallery → page ×N →（报错修正后）再试一次 → 收尾。 */
+export const EH_SUBAGENT_MAX_STEPS = 8;
+/** 运行器硬超时：每轮最多三跳受控 HTTPS（画廊 → 阅读页 → 原图，各 25s）；短于派单层作业硬超时，超时才能按失败回注而非被当作停机中止。 */
+export const EH_SUBAGENT_TIMEOUT_MS = 480_000;
+/** 失败回注文案上限（码点），清洗后生效。 */
+export const EH_SUBAGENT_FAILURE_MAX = 500;
+/** 宿主追加进摘要的落盘图清单标题（协调器回注帧会再包一层 <untrusted_subagent_result>）。 */
+export const EH_MEDIA_FOOTER = "已落盘图片（可直接传给 say_media 发送）：";
+/** 运行器超时的 outcome.error 标记（见 runner.ts abortOutcomeKind）。 */
+const RUNNER_TIMEOUT = "timeout";
+
+/** EH 管家入参。 */
+export interface EhSubagentInput {
+  readonly conversationId: string;
+  /** 异步任务 id（内核 scopeKey / round：seen-links 按 jobId 登记，任务结束清账）。 */
+  readonly jobId: string;
+  readonly task: string;
+  /** 起点画廊 / 阅读页规范链接（派单入口已核验）；缺省从 search 开始。 */
+  readonly url?: string;
+  readonly signal: AbortSignal;
+  /** 工具包依赖（媒体根 / 热开关 / 文案 / ehFetch 桩）。 */
+  readonly deps: ToolPackageDeps;
+  /** `loadAgentBundle(agentsRoot, "eh")` 的系统提示词与工具声明。 */
+  readonly systemPrompt: string;
+  readonly specs: readonly AgentToolSpec[];
+  readonly models: SubagentModels;
+  readonly circuit?: ModelCircuitBreaker;
+  /** eh 角色的有序候选链（宿主经 resolveSubagentModelChain(…, "eh") 预解析）。 */
+  readonly candidates: readonly SubagentModelRef[];
+  readonly timeoutMs?: number;
+  readonly maxSteps?: number;
+}
+
+export interface EhSubagentResult {
+  /** 运行器结局；失败时已改写为 `status: "failed"` + `summary`（已包 untrusted 边界，可直接交给协调器回注）。 */
+  readonly outcome: SubagentOutcome;
+  /** 失败回注文案（已脱敏清洗 ≤500 字，未包边界）；成功或停机 / 取消中止时缺省。 */
+  readonly failure?: string;
+}
+
+/** 任务帧：起点 / 要求；没给起点就不出对应行。要求文本中和伪造宿主标签并剔除 bidi / 零宽字符。 */
+export function renderEhTask(input: { readonly task: string; readonly url?: string }): string {
+  const task = neutralizeSpoofedHostTags(input.task).replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").trim();
+  const lines = ["EH 任务"];
+  if (input.url !== undefined && input.url.length > 0) lines.push(`起点：${input.url}`);
+  lines.push("要求：", task);
+  return lines.join("\n");
+}
+
+/** 剥掉 runner 包的 `<untrusted_subagent_result>` 边界（只在首尾严格匹配时剥），拿到里面的正文。 */
+function unwrapSubagentSummary(summary: string): string {
+  if (summary.startsWith(SUBAGENT_RESULT_OPEN_TAG) && summary.endsWith(SUBAGENT_RESULT_CLOSE_TAG)) {
+    return summary.slice(SUBAGENT_RESULT_OPEN_TAG.length, summary.length - SUBAGENT_RESULT_CLOSE_TAG.length).trim();
+  }
+  return summary;
+}
+
+/**
+ * 把宿主落盘的 `eh/…` 图片路径确定性地追加进回注摘要：剥掉已有边界 → 追加「已落盘图片」清单 → 重新
+ * `sanitizeSubagentSummary` 包一层（保持单层边界、不嵌套）。空摘要或无落盘图原样返回。
+ */
+export function renderEhSummary(summary: string, mediaPaths: readonly string[]): string {
+  if (!summary || mediaPaths.length === 0) return summary;
+  const inner = unwrapSubagentSummary(summary);
+  const paths = [...new Set(mediaPaths)].join("\n");
+  return sanitizeSubagentSummary(`${inner}\n\n${EH_MEDIA_FOOTER}\n${paths}`);
+}
+
+/**
+ * 失败回注文案：ok 且至少一次工具成功 → 不回注失败；停机 / cancel 中止 → 不回注；其余按
+ * 「模型说明（全部工具失败时）→ 最近一次工具错误 → 运行器超时文案 → 运行器错误 → 无产出」取第一条，脱敏清洗后截到 ≤500 字。
+ */
+function failureOf(outcome: SubagentOutcome, tracker: EhEvidenceTracker, messages: Readonly<Record<string, string>>): string | undefined {
+  if (outcome.status === "aborted") {
+    return outcome.error === RUNNER_TIMEOUT ? (messages["eh_dispatch_timeout"] ?? "eh_dispatch_timeout") : undefined;
+  }
+  let raw: string | undefined;
+  if (outcome.status === "ok") {
+    if (tracker.calls === 0 || tracker.okCalls > 0) return undefined;
+    raw = unwrapSubagentSummary(outcome.summary) || tracker.lastError;
+  } else {
+    raw = tracker.lastError ?? outcome.error;
+  }
+  const noOutput = messages["eh_dispatch_no_output"] ?? "eh_dispatch_no_output";
+  return cleanUpstreamText(raw ?? "", [], EH_SUBAGENT_FAILURE_MAX) || noOutput;
+}
+
+/** 跑一次 EH 管家：装配 eh_browse → runCleanSubagent → 清 jobId 的 seen-links → 结局判定（ok 追加落盘图清单 / failed 改写回注摘要）。 */
+export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentResult> {
+  const { tools, tracker } = createEhSubagentTools({
+    deps: input.deps,
+    specs: input.specs,
+    conversationId: input.conversationId,
+    jobId: input.jobId,
+  });
+  let outcome: SubagentOutcome;
+  try {
+    outcome = await runCleanSubagent({
+      agentName: EH_SUBAGENT_KIND,
+      role: "eh",
+      systemPrompt: input.systemPrompt,
+      tools,
+      task: renderEhTask({ task: input.task, ...(input.url !== undefined ? { url: input.url } : {}) }),
+      candidates: input.candidates,
+      models: input.models,
+      ...(input.circuit ? { circuit: input.circuit } : {}),
+      maxSteps: input.maxSteps ?? EH_SUBAGENT_MAX_STEPS,
+      timeoutMs: input.timeoutMs ?? EH_SUBAGENT_TIMEOUT_MS,
+      signal: input.signal,
+    });
+  } finally {
+    releaseEhSeenLinks(input.jobId);
+  }
+  const failure = failureOf(outcome, tracker, input.deps.prompts.messages);
+  if (failure === undefined) {
+    return { outcome: { ...outcome, summary: renderEhSummary(outcome.summary, outcome.mediaPaths) } };
+  }
+  return {
+    outcome: { ...outcome, status: "failed", summary: renderEhSummary(failure, outcome.mediaPaths) },
+    failure,
+  };
+}
