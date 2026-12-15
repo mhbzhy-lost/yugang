@@ -1,0 +1,501 @@
+/**
+ * 调研子代理的内部工具面（Plan Wave 3 Task 7；Spec §2.2 / §3.2）。
+ *
+ *  - 7 个内部工具：`search` / `x_search` / `bili_search`（三条检索腿，直接复用 Wave 1 Task 4 抽出的纯内核，
+ *    scopeKey = jobId，每任务额度锁按 jobId 生效）、`browser`（嵌套隔离浏览器子代理 `runBrowserSubagent`）、
+ *    `sandbox_read` / `sandbox_grep`（只读翻看浏览器抓进沙盒的分片，绝不开放写 / 执行）、可选只读 `slang_lookup`；
+ *  - **seen-links 严格防洗白（Review Focus #4）**：只有工具**显式**核验过的 URL 才以 `verifiedUrls` 交给运行器——
+ *      • `search` / `x_search` / `bili_search`：对内核输出文本跑 `extractLinks`，与主鱼 `withSeenLinkHarvest` 同口径
+ *        （内核已用 `cleanSearchText` 抹掉标题 / 摘要 / 推文正文里内嵌的 URL，输出里只剩结构化来源行；
+ *        `bili_search` 内核刻意零 URL，所以天然不贡献任何链接，这里也绝不合成 BV 链接）；
+ *      • `browser`：只上报 `runBrowserSubagent` 经 `validateBrowserUrl` 守卫核验过的 `verifiedFinalUrls`；
+ *      • `sandbox_read` / `sandbox_grep` / `slang_lookup`：**永不**上报——页面正文里的链接对模型可见但只是资料，
+ *        总结正文里的 URL 同样不入白名单（运行器只收 `verifiedUrls`，绝不从文本正则提取）。
+ *  - 浏览器机械闸与主鱼 `src/tools/browser/tool.ts` 同款：热开关 → 参数校验 → 按 jobId 的 `browserMaxPerRound` 限额
+ *    （检查与占位之间无 await）→ 全局单飞锁 `tryAcquireBrowserLock` → 嵌套代理 → `finally` 先 `client.close(runId)`
+ *    （5s 超时，失败只记 `client_close_failed:` 告警）再释放锁；锁被占 / 限额拒绝都发生在起 runId 之前，不消耗额度。
+ *  - 工具失败不向上抛，机械落为 isError 观测（运行器与直调方同一契约），错误文本脱敏后记进 tracker.lastError。
+ *
+ * 本文件零 prompt 文案：说明与 Schema 唯一来自 `agents/research/tools.json`（经 `loadAgentBundle` 装配后传入）。
+ */
+import { randomUUID } from "node:crypto";
+import { runBrowserSubagent, type BrowserSubagentResult } from "../../browser/agent.ts";
+import { createHttpBrowserClient, type BrowserClient } from "../../browser/client.ts";
+import { createBrowserSandboxSink } from "../../browser/sandbox-sink.ts";
+import { validateBrowserUrl } from "../../browser/ssrf.ts";
+import { extractLinks } from "../../egress/seen-links.ts";
+import type { BiliFilters } from "../../external/bili-client.ts";
+import { sanitizeUrl } from "../../external/sanitize.ts";
+import type { VideoPoolState } from "../../external/video-pool.ts";
+import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
+import { createSlangLookupTool } from "../../tools/slang_lookup/tool.ts";
+import { execBiliSearchKernel, type BiliSearchPoolAccess } from "../../tools/bili_search/tool.ts";
+import { tryAcquireBrowserLock } from "../../tools/browser-shared.ts";
+import { ScopeStateTable } from "../../tools/kernel-scope.ts";
+import type { KernelScope } from "../../tools/kernel-scope.ts";
+import { execSandboxOpKernel, resolveSandboxClient } from "../../tools/sandbox-shared.ts";
+import { execSearchKernel } from "../../tools/search/tool.ts";
+import { execXSearchKernel } from "../../tools/x_search/tool.ts";
+import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
+import type { AgentToolSpec } from "../../prompt/index.ts";
+import type { SubagentTool, SubagentToolContext, SubagentToolResult, SubagentUsageEntry } from "../types.ts";
+
+/** 调研子代理的全部内部工具名（与 `agents/research/tools.json` 一一对应）。 */
+export const RESEARCH_SUBAGENT_TOOL_NAMES = Object.freeze(["search", "x_search", "bili_search", "browser", "sandbox_read", "sandbox_grep", "slang_lookup"] as const);
+export type ResearchSubagentToolName = (typeof RESEARCH_SUBAGENT_TOOL_NAMES)[number];
+
+export type ResearchBrowserBlockReason = "disabled" | "unavailable" | "model_missing";
+
+/** 通道探测结果：决定工具面裁剪与派单层的「至少一条调研通道可用」判定。 */
+export interface ResearchChannels {
+  /** `searchKey || geminiSearch`：cn / global 任一就绪即可用，缺的那一半由内核自己回执 noconfig。 */
+  readonly search: boolean;
+  /** 仅 `geminiSearch`：关键词检索是调研主路径，直拉 / 时间线分支另有 browser 兜底。 */
+  readonly xSearch: boolean;
+  /** 仅 `searchKey`。 */
+  readonly biliSearch: boolean;
+  /** 热开关开 + 客户端可用（注入或按 browserServerUrl 现建）+ 浏览器模型已挂载。 */
+  readonly browser: boolean;
+  /** browser 为 false 时的原因。 */
+  readonly browserReason?: ResearchBrowserBlockReason;
+  /** 沙盒客户端可用。 */
+  readonly sandbox: boolean;
+  /** 热开关开 + `deps.slangLookup` 已装配。 */
+  readonly slang: boolean;
+}
+
+const DEFAULT_BROWSER_MAX_PER_ROUND = 2;
+const DEFAULT_BROWSER_MAX_STEPS = 12;
+const BROWSER_MAX_STEPS_CAP = 30;
+const BROWSER_TASK_MAX_CHARS = 2000;
+const BROWSER_CLOSE_TIMEOUT_MS = 5_000;
+const BROWSER_CLOSE_WARNING_MAX = 120;
+const ERROR_TEXT_MAX = 300;
+const DEFAULT_PERSONA = "默认";
+
+/** 浏览器任务级额度状态：owner = conversationId，scopeKey = jobId（跨工具实例生效，与主鱼 BROWSER_SLOTS 同语义）。 */
+interface BrowserSlotState {
+  readonly scopeKey: string;
+  inFlight: number;
+  succeeded: number;
+}
+const BROWSER_SLOTS = new ScopeStateTable<BrowserSlotState>();
+
+/** 浏览器客户端：优先宿主注入的实例，否则按 browserServerUrl + token 现建 HTTP 客户端（自带 SSRF 守卫与超时）。 */
+export function researchBrowserClientOf(deps: ToolPackageDeps): BrowserClient | undefined {
+  if (deps.browserClient) return deps.browserClient;
+  const baseUrl = deps.browserServerUrl?.trim();
+  if (!baseUrl) return undefined;
+  const token = deps.browserServerToken?.trim() ?? "";
+  return createHttpBrowserClient({ baseUrl, ...(token ? { token } : {}) });
+}
+
+/** 按会话现探各通道是否可用（全部同步、零网络）。 */
+export function probeResearchChannels(deps: ToolPackageDeps, conversationId: string): ResearchChannels {
+  const hasSearchKey = Boolean(deps.searchKey);
+  const hasGemini = Boolean(deps.geminiSearch);
+  const browserRef = deps.browserModelOf?.(conversationId) ?? deps.browserModel;
+  let browser = true;
+  let browserReason: ResearchBrowserBlockReason | undefined;
+  if (deps.browserEnabled?.() === false) {
+    browser = false;
+    browserReason = "disabled";
+  } else if (!researchBrowserClientOf(deps)) {
+    browser = false;
+    browserReason = "unavailable";
+  } else if (browserRef === undefined || !deps.models?.getModel(browserRef.provider, browserRef.modelId)) {
+    browser = false;
+    browserReason = "model_missing";
+  }
+  return {
+    search: hasSearchKey || hasGemini,
+    xSearch: hasGemini,
+    biliSearch: hasSearchKey,
+    browser,
+    ...(browserReason !== undefined ? { browserReason } : {}),
+    sandbox: resolveSandboxClient(deps) !== undefined,
+    slang: deps.slangEnabled?.() !== false && Boolean(deps.slangLookup),
+  };
+}
+
+/** 由通道探测裁剪工具面：只装配已就绪的通道；`available` 缺省为全部 7 个。 */
+export function researchToolNamesOf(
+  channels: ResearchChannels,
+  available: readonly ResearchSubagentToolName[] = RESEARCH_SUBAGENT_TOOL_NAMES,
+): ResearchSubagentToolName[] {
+  const gate: Readonly<Record<ResearchSubagentToolName, boolean>> = {
+    search: channels.search,
+    x_search: channels.xSearch,
+    bili_search: channels.biliSearch,
+    browser: channels.browser,
+    sandbox_read: channels.sandbox,
+    sandbox_grep: channels.sandbox,
+    slang_lookup: channels.slang,
+  };
+  return available.filter((name) => gate[name]);
+}
+
+/** 任务期内核选项：宿主透传代理 / 搜索桩 / 本群去重表；测试注入桩，生产缺省由内核自取。 */
+export interface ResearchKernelOptions {
+  searchFetch?: typeof fetch;
+  searchRedirectFetch?: typeof fetch;
+  searchProxyUrl?: string;
+  xSearchProxyFetch?: typeof fetch;
+  xSearchProxyUrl?: string;
+  /** x_search / bili_search 的固定时钟（缺省 Date.now）。 */
+  now?: () => number;
+  biliSearch?: (options: { query: string }) => Promise<unknown>;
+  biliFilters?: () => BiliFilters;
+  biliAudit?: (line: string) => void;
+  /** bili_search 本群去重表读写口（主鱼接 fish.video_pool；子代理缺省任务期内存表，不落库）。 */
+  biliPool?: BiliSearchPoolAccess;
+}
+
+export interface ResearchSubagentToolsInput {
+  readonly deps: ToolPackageDeps;
+  /** `agents/research/tools.json` 装配出的工具声明。 */
+  readonly specs: readonly AgentToolSpec[];
+  readonly conversationId: string;
+  /** 异步任务 id：作所有内核的 scopeKey / round，每任务额度按它计。 */
+  readonly jobId: string;
+  /** 显式可见工具名（缺省按通道探测裁剪）。 */
+  readonly visibleTools?: readonly ResearchSubagentToolName[];
+  readonly kernelOptions?: ResearchKernelOptions;
+  /** 会话生效的人格（嵌套浏览器代理审计用；缺省默认人格）。 */
+  readonly persona?: string;
+}
+
+/** 任务期观察账：派单层与宿主日志消费；browserRunIds / browserVerifiedUrls 供测试与审计。 */
+export interface ResearchTracker {
+  /** 嵌套浏览器代理实际起过的 runId（成功与抛错路径都记）。 */
+  readonly browserRunIds: readonly string[];
+  /** 浏览器核验过的最终网址（去重；与逐次工具观测的 verifiedUrls 一致）。 */
+  readonly browserVerifiedUrls: readonly string[];
+  /** 嵌套浏览器代理的模型用量（按浏览器模型 provider/model 记账；SubagentToolResult 没有 usage 通道，所以经这里汇总）。 */
+  readonly browserUsage: readonly SubagentUsageEntry[];
+  /** 最近一次工具错误（已脱敏）；派单层失败回注的文案来源。 */
+  lastError?: string;
+}
+
+type KernelTextOutput = { output: { type: "text"; text: string }[] };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function argsOf(args: Record<string, unknown>): Record<string, unknown> {
+  return isRecord(args) ? args : {};
+}
+
+function textOf(output: KernelTextOutput["output"]): string {
+  return output.map((block) => block.text).join("\n");
+}
+
+/** 检索类观测：内核文本原样给模型，结构化来源 URL 作为 verifiedUrls 显式上报（与主鱼 withSeenLinkHarvest 同口径）。 */
+function searchObservation(output: KernelTextOutput["output"]): SubagentToolResult {
+  const text = textOf(output);
+  const verifiedUrls = extractLinks(text);
+  return verifiedUrls.length > 0 ? { text, verifiedUrls } : { text };
+}
+
+/** 沙盒只读观测：内容里的任何链接都只是资料，绝不上报。 */
+function sandboxObservation(output: KernelTextOutput["output"]): SubagentToolResult {
+  return { text: textOf(output) };
+}
+
+/** 浏览器观测回执（单轨抓包，无截屏提示）；沙盒路径供 sandbox_grep / sandbox_read 翻看。 */
+function renderBrowserObservation(result: BrowserSubagentResult, closeWarning?: string): string {
+  const lines = [`[浏览器子代理结果] runId=${result.runId} steps=${result.steps.length}${result.aborted ? " (已中止/未完全结束)" : ""}`];
+  if (result.error) lines.push(`状态说明：${result.error}`);
+  lines.push(`摘要：\n${result.summary}`);
+  if (result.verifiedFinalUrls.length > 0) lines.push(`已核验停留网址：\n${result.verifiedFinalUrls.map((u) => `- ${u}`).join("\n")}`);
+  if (result.indexFile) lines.push(`沙盒索引：${result.indexFile}`);
+  if (result.sandboxFiles.length > 0) lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
+  if (result.indexFile || result.sandboxFiles.length > 0) lines.push("提示：用 sandbox_grep / sandbox_read 读取上述沙盒文件，核对完整正文、表格或长列表。");
+  const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
+  if (warnings.length > 0) lines.push(`告警：${warnings.join("；")}`);
+  return lines.join("\n");
+}
+
+// =====================================================================================
+// 工具面装配
+// =====================================================================================
+
+/**
+ * 装配调研子代理的工具面。零网络、零 DB：浏览器客户端按需现建，沙盒客户端复用 `resolveSandboxClient`。
+ */
+export function createResearchSubagentTools(input: ResearchSubagentToolsInput): { tools: SubagentTool[]; tracker: ResearchTracker } {
+  const deps = input.deps;
+  const specOf = new Map<string, AgentToolSpec>();
+  for (const spec of input.specs) specOf.set(spec.name, spec);
+  const messages = deps.prompts.messages;
+  const say = (key: string): string => messages[key] ?? key;
+  const scope: KernelScope = { conversationId: input.conversationId, scopeKey: input.jobId, round: input.jobId };
+  const kernel = input.kernelOptions ?? {};
+  const persona = input.persona ?? DEFAULT_PERSONA;
+  const extraSecrets: readonly string[] = [];
+  const browserClient = researchBrowserClientOf(deps);
+  const sandboxClient = resolveSandboxClient(deps);
+
+  const runIds: string[] = [];
+  const verifiedByBrowser: string[] = [];
+  const browserUsage: SubagentUsageEntry[] = [];
+  const tracker: ResearchTracker = {
+    browserRunIds: runIds,
+    browserVerifiedUrls: verifiedByBrowser,
+    browserUsage,
+  };
+
+  // 任务级浏览器限额：browserMaxPerRound 按 jobId 机械生效；检查与占位之间无 await，并发调用原子生效
+  const rawMax = deps.browserMaxPerRound?.() ?? DEFAULT_BROWSER_MAX_PER_ROUND;
+  const browserLimit = Math.max(1, Math.min(5, Math.floor(rawMax)));
+  const acquireBrowserSlot = (): { settle: (ok: boolean) => void } => {
+    const owner = String(input.conversationId);
+    const state = BROWSER_SLOTS.resolve(owner, input.jobId, (scopeKey) => ({ scopeKey, inFlight: 0, succeeded: 0 }));
+    if (state.inFlight + state.succeeded >= browserLimit) throw new Error(say("browser_limit_reached"));
+    state.inFlight += 1;
+    let settled = false;
+    return {
+      settle: (ok) => {
+        if (settled) return;
+        settled = true;
+        if (BROWSER_SLOTS.get(owner) !== state) return;
+        state.inFlight = Math.max(0, state.inFlight - 1);
+        if (ok) {
+          state.succeeded += 1;
+        } else if (state.inFlight === 0 && state.succeeded === 0) {
+          BROWSER_SLOTS.delete(owner);
+        }
+      },
+    };
+  };
+
+  /** 统一包装：错误脱敏落为 isError 观测并记 tracker.lastError；外部中止原样抛出交运行器处理。 */
+  const tracked = async (fn: () => Promise<SubagentToolResult>, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
+    try {
+      return await fn();
+    } catch (error) {
+      if (ctx.signal.aborted) throw error;
+      const text = cleanUpstreamText(error instanceof Error ? error.message : String(error), extraSecrets, ERROR_TEXT_MAX) || "unknown error";
+      tracker.lastError = text;
+      return { text, isError: true };
+    }
+  };
+
+  const visible = new Set<ResearchSubagentToolName>(
+    input.visibleTools ?? researchToolNamesOf(probeResearchChannels(deps, input.conversationId)),
+  );
+  const tools: SubagentTool[] = [];
+  const add = (name: ResearchSubagentToolName, execute: SubagentTool["execute"]): void => {
+    if (!visible.has(name)) return;
+    const spec = specOf.get(name);
+    tools.push({ name, description: spec?.description ?? name, parameters: spec?.parameters ?? { type: "object" }, execute });
+  };
+
+  // ---- 三条检索腿：scopeKey = jobId，每任务额度锁在内核里按 jobId 生效 ----
+  // 子代理视角的内核依赖：摘掉主鱼的观察回调（onSearchSuccess / onSlangLookupGap 以主鱼轮为键，子代理 jobId 对它们没有意义）
+  const jobDeps = { ...deps, onSearchSuccess: undefined } as ToolPackageDeps;
+  const slangDeps = { ...deps, onSlangLookupGap: undefined } as ToolPackageDeps;
+  // bili_search 本群去重表：宿主显式给了就用（Task 12 接线可透传 fish.video_pool 读写口），否则任务期内存表、不落库
+  const pool: BiliSearchPoolAccess = kernel.biliPool ?? memoryVideoPool();
+
+  add("search", (args, ctx) =>
+    tracked(async () => {
+      const output = await execSearchKernel({
+        args: argsOf(args) as never,
+        scope,
+        deps: jobDeps,
+        ...(kernel.searchFetch !== undefined ? { fetch: kernel.searchFetch } : {}),
+        ...(kernel.searchRedirectFetch !== undefined ? { redirectFetch: kernel.searchRedirectFetch } : {}),
+        ...(kernel.searchProxyUrl !== undefined ? { proxyUrl: kernel.searchProxyUrl } : {}),
+        signal: ctx.signal,
+      });
+      return searchObservation(output.output);
+    }, ctx));
+
+  add("x_search", (args, ctx) =>
+    tracked(async () => {
+      const output = await execXSearchKernel({
+        args: argsOf(args) as never,
+        scope,
+        deps: jobDeps,
+        ...(kernel.xSearchProxyFetch !== undefined ? { proxyFetch: kernel.xSearchProxyFetch } : {}),
+        ...(kernel.xSearchProxyUrl !== undefined ? { proxyUrl: kernel.xSearchProxyUrl } : {}),
+        ...(kernel.now !== undefined ? { now: kernel.now } : {}),
+        signal: ctx.signal,
+      });
+      return searchObservation(output.output);
+    }, ctx));
+
+  add("bili_search", (args, ctx) =>
+    tracked(async () => {
+      const output = await execBiliSearchKernel({
+        args: argsOf(args) as never,
+        scope,
+        deps: jobDeps,
+        ...(kernel.biliSearch !== undefined ? { search: kernel.biliSearch as never } : {}),
+        ...(kernel.biliFilters !== undefined ? { filters: kernel.biliFilters } : {}),
+        ...(kernel.biliAudit !== undefined ? { audit: kernel.biliAudit } : {}),
+        pool,
+        signal: ctx.signal,
+      });
+      return searchObservation(output.output);
+    }, ctx));
+
+  // ---- 只读沙盒：只开 read / grep，内容里的链接绝不上报 ----
+  add("sandbox_read", (args, ctx) =>
+    tracked(async () => {
+      if (!sandboxClient) throw new Error(messages["sandbox_read_unavailable"] ?? "sandbox_unavailable");
+      const output = await execSandboxOpKernel("read", { args: argsOf(args) as never, conversationId: input.conversationId, client: sandboxClient, messages, signal: ctx.signal });
+      return sandboxObservation(output.output);
+    }, ctx));
+
+  add("sandbox_grep", (args, ctx) =>
+    tracked(async () => {
+      if (!sandboxClient) throw new Error(messages["sandbox_grep_unavailable"] ?? "sandbox_unavailable");
+      const output = await execSandboxOpKernel("grep", { args: argsOf(args) as never, conversationId: input.conversationId, client: sandboxClient, messages, signal: ctx.signal });
+      return sandboxObservation(output.output);
+    }, ctx));
+
+  // ---- 可选只读热梗百科：复用主鱼注册体（工厂期建一次），轮标识换成 jobId（每任务 3 次上限由 SLANG_MAX_PER_ROUND 机械生效） ----
+  const slangRegistration = visible.has("slang_lookup")
+    ? createSlangLookupTool(
+        {
+          name: "slang_lookup",
+          description: specOf.get("slang_lookup")?.description ?? "slang_lookup",
+          guide: "",
+          parameters: (specOf.get("slang_lookup")?.parameters ?? { type: "object" }) as ToolManifest["parameters"],
+          messages: {},
+          path: "",
+        },
+        slangDeps,
+      )
+    : undefined;
+  // 以合成会话 id 隔离主鱼同会话在途轮的额度状态；snapshot 只需给出 jobId 作轮标识
+  const slangApi = {
+    conversationId: `research:${input.conversationId}:${input.jobId}`,
+    callId: `research:${input.jobId}`,
+    snapshot: async () => ({ run: { inputs: [input.jobId] } }),
+  };
+  add("slang_lookup", (args, ctx) =>
+    tracked(async () => {
+      if (!slangRegistration) return { text: "slang_unavailable", isError: true };
+      const result = await slangRegistration.execute(argsOf(args) as never, slangApi as never, { abortSignal: ctx.signal } as never);
+      if (!("output" in result) || !Array.isArray(result.output)) return { text: "slang_unavailable", isError: true };
+      return sandboxObservation(result.output as KernelTextOutput["output"]);
+    }, ctx));
+
+  // ---- 隔离浏览器：热开关 → 参数 → jobId 限额 → 全局单飞锁 → 嵌套代理 → finally 先 close 再释放锁 ----
+  add("browser", (args, ctx) =>
+    tracked(async () => {
+      if (deps.browserEnabled?.() === false) throw new Error(say("browser_disabled"));
+      const a = argsOf(args);
+      const task = typeof a.task === "string" ? a.task.trim() : "";
+      if (!task || task.length > BROWSER_TASK_MAX_CHARS) throw new Error(say("browser_task_bad"));
+      let startUrl: string | undefined;
+      if (a.startUrl !== undefined && a.startUrl !== null) {
+        if (typeof a.startUrl !== "string") throw new Error(say("browser_url_bad"));
+        const check = validateBrowserUrl(a.startUrl.trim());
+        if (!check.ok) throw new Error(say("browser_url_bad"));
+        startUrl = check.url;
+      }
+      const client = browserClient;
+      if (!client) throw new Error(say("browser_unavailable"));
+      const modelRef = deps.browserModelOf?.(input.conversationId) ?? deps.browserModel;
+      const models = deps.models;
+      if (!modelRef || !models?.getModel(modelRef.provider, modelRef.modelId)) throw new Error(say("browser_model_missing"));
+
+      // 限额与单飞锁都在起 runId 之前：被拒不消耗额度、不 close
+      const slot = acquireBrowserSlot();
+      const release = tryAcquireBrowserLock();
+      if (!release) {
+        slot.settle(false);
+        throw new Error(say("browser_busy"));
+      }
+
+      let runId: string | undefined;
+      let closeWarning: string | undefined;
+      const closeSession = async (): Promise<void> => {
+        if (runId === undefined) return;
+        const id = runId;
+        runId = undefined;
+        try {
+          await client.close(id, AbortSignal.timeout(BROWSER_CLOSE_TIMEOUT_MS));
+        } catch (error) {
+          closeWarning = `client_close_failed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), extraSecrets, BROWSER_CLOSE_WARNING_MAX)}`;
+        }
+      };
+
+      try {
+        runId = randomUUID().toLowerCase();
+        runIds.push(runId);
+        const sandboxSink = createBrowserSandboxSink({
+          runId,
+          conversationId: input.conversationId,
+          ...(sandboxClient ? { sandboxClient } : {}),
+          extraSecrets,
+        });
+        const fallbacks = deps.browserFallbacksOf?.(input.conversationId) ?? deps.browserFallbacks;
+        const maxSteps = Math.max(1, Math.min(BROWSER_MAX_STEPS_CAP, Math.floor(deps.browserMaxSteps?.() ?? DEFAULT_BROWSER_MAX_STEPS)));
+        const result = await runBrowserSubagent({
+          runId,
+          persona,
+          task,
+          ...(startUrl !== undefined ? { startUrl } : {}),
+          maxSteps,
+          models: models as never,
+          modelRef,
+          ...(fallbacks !== undefined && fallbacks.length > 0 ? { fallbackModelRefs: fallbacks } : {}),
+          ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
+          prompts: deps.prompts,
+          client,
+          sandboxSink,
+          extraSecrets,
+          signal: ctx.signal,
+        });
+        if (ctx.signal.aborted) {
+          slot.settle(result.steps.length > 0);
+          throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error(result.error ?? "浏览器任务已中止");
+        }
+        // 成功拿到结果：先清场再回执（close 失败只记告警，不影响已出结果）
+        await closeSession();
+        if (result.usage) {
+          const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+          browserUsage.push({
+            provider: modelRef.provider,
+            model: modelRef.modelId,
+            input: num(result.usage.input),
+            output: num(result.usage.output),
+            cacheRead: num(result.usage.cacheRead),
+            cacheWrite: num(result.usage.cacheWrite),
+          });
+        }
+        // 仅上报浏览器经 SSRF 守卫核验过的 finalUrl；页面正文里的链接一概不入
+        const verifiedUrls = result.verifiedFinalUrls.map((url) => sanitizeUrl(url)).filter((url): url is string => url !== undefined);
+        for (const url of verifiedUrls) if (!verifiedByBrowser.includes(url)) verifiedByBrowser.push(url);
+        const empty = result.aborted && result.steps.length === 0;
+        slot.settle(!empty);
+        return {
+          text: renderBrowserObservation(result, closeWarning),
+          ...(empty ? { isError: true } : {}),
+          ...(verifiedUrls.length > 0 ? { verifiedUrls } : {}),
+        };
+      } finally {
+        await closeSession();
+        release();
+      }
+    }, ctx));
+
+  return { tools, tracker };
+}
+
+/** 任务期内存版本群去重表（子代理零 DB 写入；宿主可经 kernelOptions.biliPool 换成真实读写口）。 */
+function memoryVideoPool(): BiliSearchPoolAccess {
+  const doc: VideoPoolState = { items: [] };
+  return {
+    read: async () => doc,
+    update: async (mutator) => {
+      mutator(doc);
+    },
+  };
+}
