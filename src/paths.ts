@@ -35,8 +35,8 @@ export const PERSONA_LORE_VECTORS_PATH = join(DATA_HOME, "persona-lore-vectors.j
 /** 媒体根（inbound / gen / personas / memes / meme-inbox）。 */
 export const MEDIA_ROOT = resolve(process.env.MEDIA_ROOT ?? join(DATA_HOME, "media"));
 
-/** 角色卡与风格锚点静态资产根（<DATA_HOME>/draw-cards/{characters,style-anchors}）。 */
-export const DRAW_CARDS_ROOT = join(DATA_HOME, "draw-cards");
+/** 角色卡与风格锚点静态资产根（缺省 <REPO_ROOT>/assets/draw-cards/{characters,style-anchors}，随仓库入 git）。 */
+export const DRAW_CARDS_ROOT = resolve(process.env.DRAW_CARDS_ROOT ?? join(REPO_ROOT, "assets", "draw-cards"));
 
 /** 浏览器 sidecar 的单 profile 持久化根目录（`default/storage-state.json` 为登录态，恒 0600）。 */
 export const BROWSER_PROFILES_ROOT = resolve(process.env.BROWSER_PROFILES_ROOT ?? join(DATA_HOME, "browser-profiles"));

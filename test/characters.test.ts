@@ -3,8 +3,10 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_HOME, DRAW_CARDS_ROOT } from "../src/paths.ts";
+import { DRAW_CARDS_ROOT, REPO_ROOT } from "../src/paths.ts";
+import { loadAvailableCharacterCards } from "../src/tools/draw/character-cards.ts";
 import {
   CHARACTERS,
   DEFAULT_CARD_LORA_WEIGHT,
@@ -363,7 +365,7 @@ test("findCharacters / sameCharacterSkins：搜基础角色名返回全部皮肤
 });
 
 test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规", () => {
-  assert.equal(DRAW_CARDS_ROOT, join(DATA_HOME, "draw-cards"));
+  assert.equal(DRAW_CARDS_ROOT, join(REPO_ROOT, "assets", "draw-cards"));
   assert.equal(DEFAULT_CARD_LORA_WEIGHT, 0.45);
   assert.equal(MIN_CARD_LORA_WEIGHT, 0.4);
   assert.equal(MAX_CARD_LORA_WEIGHT, 0.6);
@@ -466,6 +468,23 @@ test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规
     assert.ok(entry.cardSummary && entry.cardSummary.trim().length > 0, `${key} 缺少 cardSummary`);
     assert.ok(entry.cardV8Tags && entry.cardV8Tags.trim().length > 0, `${key} 缺少 cardV8Tags`);
   }
+
+  // 仓库内资产闭合守卫：角色卡与风格锚点随仓库入 git，声明与磁盘文件严格 1:1
+  const catalog = loadAvailableCharacterCards(DRAW_CARDS_ROOT);
+  assert.equal(catalog.ready, true, "仓库内 assets/draw-cards 应默认就绪");
+  assert.equal(catalog.styleAnchors.length, 3, "应包含 3 张风格锚点图");
+  const declaredCardFiles = new Set<string>();
+  for (const entry of CHARACTERS) {
+    if (!entry.card) continue;
+    declaredCardFiles.add(entry.card);
+    assert.ok(catalog.byKey.has(entry.key), `已声明 card 的条目 ${entry.key} 缺少磁盘文件 ${entry.card}`);
+  }
+  const diskCardFiles = readdirSync(join(DRAW_CARDS_ROOT, "characters")).filter((f) => !f.startsWith("."));
+  assert.deepEqual(
+    [...diskCardFiles].sort(),
+    [...declaredCardFiles].sort(),
+    "assets/draw-cards/characters 与词表 card 声明必须 1:1 对应（无悬空声明、无孤儿图片）",
+  );
 });
 
 

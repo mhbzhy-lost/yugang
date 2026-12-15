@@ -338,8 +338,8 @@ async function main(): Promise<number> {
   mkdirSync(runtimeDir, { recursive: true });
   symlinkSync(join(REPO_ROOT, "package.json"), join(runtimeDir, "package.json"), "file");
   mkdirSync(join(runtimeDir, "config"), { recursive: true });
-  // agents 与 prompt 同步软链：YUGANG_ROOT=runtime 时 AGENTS_ROOT 缺省落 runtime/agents，缺了就报缺 agent 文件
-  for (const name of ["src", "prompt", "agents", "node_modules"]) {
+  // agents / assets 与 prompt 同步软链：YUGANG_ROOT=runtime 时缺省落 runtime/{agents,assets}
+  for (const name of ["src", "prompt", "agents", "assets", "node_modules"]) {
     symlinkSync(join(REPO_ROOT, name), join(runtimeDir, name), "dir");
   }
   writeFileSync(join(runtimeDir, "config", "models.json"), `${JSON.stringify({

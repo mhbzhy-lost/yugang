@@ -20,8 +20,9 @@ mkdirSync(join(ROOT, "var"), { recursive: true });
 copyFileSync(join(REPO, "config", "models.json"), join(ROOT, "config", "models.json"));
 if (existsSync(join(REPO, "config", "auth.json"))) copyFileSync(join(REPO, "config", "auth.json"), join(ROOT, "config", "auth.json"));
 symlinkSync(join(REPO, "prompt"), join(ROOT, "prompt"), "dir");
-// 独立画图 Agent（agents/）与 prompt 同步软链：YUGANG_ROOT 被覆盖后 AGENTS_ROOT 缺省落 ROOT/agents
+// 独立画图 Agent（agents/）与静态资产（assets/）与 prompt 同步软链：YUGANG_ROOT 被覆盖后缺省落 ROOT/{agents,assets}
 symlinkSync(join(REPO, "agents"), join(ROOT, "agents"), "dir");
+symlinkSync(join(REPO, "assets"), join(ROOT, "assets"), "dir");
 writeFileSync(join(ROOT, "fish.config.json"), JSON.stringify({
   engage: { freeSeconds: 15, freeBrowseChance: 0, freeBatchMax: 50 },
 }, null, 2));
