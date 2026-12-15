@@ -127,6 +127,19 @@ test("matchPersonaLore：单窗口共现、首尾字符类词边界、URL/占位
   assert.deepEqual(matchPersonaLore(entries, ["Qwen3.85 还没出"]), []);
   assert.deepEqual(matchPersonaLore(entries, ["看看 https://example.com/qwen-code/claude"]), []);
   assert.deepEqual(matchPersonaLore(entries, ["[图片#1 inbound/claude-qwen.png] 好看"]), []);
+  // URL 后无空格直接接中文标点或中文正文时，只清洗 URL 本体，不得吞掉同行后续触发词
+  assert.deepEqual(
+    matchPersonaLore(entries, ["https://example.com，Qwen4 怎么样"]).map((e) => e.id),
+    ["开源传统"],
+  );
+  assert.deepEqual(
+    matchPersonaLore(entries, ["https://example.com，Claude4 怎么样"]).map((e) => e.id),
+    ["克劳德"],
+  );
+  assert.deepEqual(
+    matchPersonaLore(entries, ["https://example.com/a?x=1看看小千千"]).map((e) => e.id),
+    ["小千千"],
+  );
 
   // 5) 多条命中按「命中触发器数多 > 最长命中词长度 > 声明顺序」排序并截断至 LORE_MAX_HITS=2
   assert.equal(LORE_MAX_HITS, 2);

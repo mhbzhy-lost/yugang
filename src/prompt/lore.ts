@@ -16,7 +16,8 @@ export interface PersonaLoreEntry {
 }
 
 const HOST_PLACEHOLDER_RE = /\[(?:图片|视频|转发合集|语音|文件|合集#|表情)[^\]]*\]/g;
-const URL_RE = /https?:\/\/\S+/gi;
+// 仅匹配 RFC 3986 ASCII URL 字符集，避免链接后无空格紧接中文标点或中文正文时吞掉同行触发词
+const URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
 const ASCII_ALNUM_RE = /^[a-z0-9]$/;
 const ASCII_LETTER_RE = /^[a-z]$/;
 const ASCII_DIGIT_RE = /^[0-9]$/;
