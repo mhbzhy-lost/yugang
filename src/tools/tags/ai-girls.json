@@ -29,8 +29,8 @@
       }
     ],
     "card": "claude.jpg",
-    "cardSummary": "橘发长波浪、橘瞳、侧边白花发饰与小黑蝴蝶结；白色欧式高领长袖连衣裙配荷叶边披肩、黑束腰、金色链条与流苏；白色系带长筒靴",
-    "cardV8Tags": "claude_girl, orange hair, very long hair, wavy hair, orange eyes, hair flower, black hair bow",
+    "cardSummary": "橘色超长波浪发配橘色星芒花与黑丝带发饰、橘棕瞳；乳白色高领短披肩欧式长裙配黑色金扣束腰、橘黑垂带与双侧黑蝴蝶结；米白色系带短靴",
+    "cardV8Tags": "orange hair, very long hair, wavy hair, orange eyes, hair flower, black hair bow",
     "cardLoraWeight": 0
   },
   {
@@ -57,7 +57,7 @@
       }
     ],
     "card": "deepseek.jpg",
-    "cardSummary": "蓝白渐变长发带呆毛、蓝瞳、圆润蓝白鲸鱼耳鳍与鲸鱼尾、蓝丝带女仆发饰；白衬衫配黑色蝴蝶结与蓝宝石、蓝色束腰与白蓝条纹百褶女仆围裙（带鲸鱼印花）、白色分体袖；蓝白女仆短靴",
+    "cardSummary": "蓝白渐变超长波浪发带呆毛、蓝瞳、圆润蓝白鲸鱼鳍耳与深蓝鲸鱼尾、白蕾丝发箍；深蓝女仆长裙配纯白荷叶边围裙（带小鲸鱼印花）、黑蝴蝶结与蓝白条纹内裙；白袜配深蓝玛丽珍鞋",
     "cardV8Tags": "aigirls（deepseek）, blue hair, gradient hair, very long hair, ahoge, blue eyes, fins, cetacean tail, whale print"
   },
   {
@@ -109,8 +109,8 @@
       }
     ],
     "card": "qwen.jpg",
-    "cardSummary": "蓝紫渐变超长发单侧麻花辫、紫瞳、小礼帽配流苏与金耳坠；白色立领旗袍风上衣配中国结、蓝紫渐变大袖披肩与白长裙、白色手套；蓝白平底鞋",
-    "cardV8Tags": "aigirls（qwen）, blue hair, purple hair, gradient hair, single braid, purple eyes, mini hat, chinese knot"
+    "cardSummary": "蓝紫渐变超长卷发配单侧长麻花辫、紫瞳、深蓝白边小礼帽与金耳坠；白色立领盘扣国风长裙配深蓝紫金绣宽袖披肩、蓝紫流苏腰带与白手套；深蓝系踝高跟鞋",
+    "cardV8Tags": "aigirls（qwen）, blue hair, purple hair, gradient hair, very long hair, single braid, purple eyes, mini hat, chinese knot"
   },
   {
     "key": "glm",
@@ -136,8 +136,8 @@
       }
     ],
     "card": "glm.jpg",
-    "cardSummary": "黑长直配白蕾丝狐耳发饰与长狐尾、额前挂Z字睡眼罩与小铃铛；白荷叶袖衬衫配黑丝带束腰与白宝石链、黑白拼接百褶长裙；黑色系带短靴",
-    "cardV8Tags": "aigirls（glm）, black hair, black eyes, fox ears, fox tail, sleep mask"
+    "cardSummary": "黑长直配毛绒黑灰狐耳与黑白蓬松大狐尾、深瞳、白蕾丝发箍与额前黑色Z字睡眼罩；白泡袖衬衫配黑金Z扣束腰、黑白拼接长裙（前白裙带像素暗纹）；黑白拼色系带粗跟短靴",
+    "cardV8Tags": "aigirls（glm）, black hair, very long hair, black eyes, fox ears, fox tail, sleep mask"
   },
   {
     "key": "kimi",
@@ -163,8 +163,8 @@
       }
     ],
     "card": "kimi.jpg",
-    "cardSummary": "白蓝渐变长发、蓝瞳、白蕾丝发饰配深蓝蝴蝶结、银月牙与K字发饰；高领白衬衫配K字银链、星纹深蓝短披风与百褶裙；深蓝白色长袜配玛丽珍鞋",
-    "cardV8Tags": "aigirls（kimi）, white hair, light blue hair, gradient hair, blue eyes, silver crescent"
+    "cardSummary": "银白浅蓝渐变超长卷发、浅蓝紫瞳、白蕾丝发箍配银月牙棱镜彩虹与K字黑结；白荷叶袖上衣配深蓝星月束腰、深蓝星空五线谱长披风与白褶内裙（腰挂K字书与长笛）；白袜配深蓝系踝粗跟玛丽珍鞋",
+    "cardV8Tags": "aigirls（kimi）, white hair, light blue hair, gradient hair, very long hair, blue eyes, silver crescent"
   },
   {
     "key": "gpt",
@@ -190,8 +190,8 @@
       }
     ],
     "card": "gpt.jpg",
-    "cardSummary": "白长发带呆毛、紫瞳、龙角、白龙翼与龙尾、花结耳饰；白色露肩分体袖高开叉长裙配花结与宝石；白紫缠绕凉高跟鞋",
-    "cardV8Tags": "aigirls（gpt）, white hair, purple eyes, dragon horns, dragon wings, dragon tail"
+    "cardSummary": "银白超长卷发带呆毛、淡紫瞳、尖耳、白紫龙角、白龙翼与粗长龙尾、花结发饰；纯白立领露肩分体袖高开叉曳地长裙配绳结与链饰；白银色绑带尖头高跟鞋",
+    "cardV8Tags": "aigirls（gpt）, white hair, very long hair, ahoge, purple eyes, dragon horns, dragon wings, dragon tail"
   },
   {
     "key": "gemini",
@@ -217,8 +217,8 @@
       }
     ],
     "card": "gemini.jpg",
-    "cardSummary": "蓝紫渐变双丸子头长发带呆毛、红黄异色瞳、猫耳猫尾与四角星发饰；白色大袖短上衣配星星饰品、紫色腰带与短裤、星星腿环；紫蓝双色长筒袜配短靴",
-    "cardV8Tags": "aigirls（gemini）, blue hair, purple hair, gradient hair, double bun, heterochromia, red eyes, yellow eyes, cat ears, cat tail"
+    "cardSummary": "蓝紫粉渐变双丸子超长卷发带呆毛、红黄异色瞳、蓝紫猫耳猫尾与四角星发饰；深蓝紫金纹露脐短上衣配宽大振袖、深蓝紫短裙与右腿星环；白色堆堆袜配紫蓝厚底鞋",
+    "cardV8Tags": "aigirls（gemini）, blue hair, purple hair, gradient hair, very long hair, double bun, ahoge, heterochromia, red eyes, yellow eyes, cat ears, cat tail"
   },
   {
     "key": "grok",
@@ -244,7 +244,7 @@
       }
     ],
     "card": "grok.jpg",
-    "cardSummary": "金发双马尾长发、蓝竖瞳、尖耳小虎牙、黑色小皇冠与金月牙发饰、蝠翼；黑红配色露肩高领不规则长裙配黑蕾丝项圈、金链与红里衬、腿环；黑色系带高跟短靴",
-    "cardV8Tags": "aigirls（grok）, blonde hair, twintails, blue eyes, slit pupils, bat wings"
+    "cardSummary": "金色超长卷发双马尾、蓝瞳、尖耳小虎牙、黑金月牙小皇冠与双侧黑蝙蝠翅发饰；黑红哥特露肩高领前短后长礼服长裙配金链与酒红内衬；黑丝配左腿环与黑色系踝高跟鞋",
+    "cardV8Tags": "aigirls（grok）, blonde hair, very long hair, twintails, blue eyes, pointy ears, fangs, black crown, bat wings"
   }
 ]

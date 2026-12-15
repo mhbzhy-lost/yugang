@@ -160,7 +160,8 @@ test("LoRA 去重合并与 cardLoraWeight: 0 跳过及 V8 tag 收集（Review Fo
     assert.match(bundle.characterAssets[0]!.sha256, /^[a-f0-9]{64}$/);
     assert.deepEqual(bundle.cardLoras, [{ file: "aigrilsV1.0.safetensors", weight: 0.45 }]);
     assert.equal(bundle.cardV8Tags.length, 3);
-    assert.match(bundle.cardV8Tags[0]!, /claude_girl/);
+    assert.match(bundle.cardV8Tags[0]!, /orange hair/);
+    assert.doesNotMatch(bundle.cardV8Tags[0]!, /claude_girl/);
     assert.match(bundle.cardV8Tags[1]!, /aigirls（deepseek）/);
     assert.match(bundle.cardV8Tags[2]!, /aigirls（qwen）/);
 
