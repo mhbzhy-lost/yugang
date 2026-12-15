@@ -21,8 +21,10 @@ export interface FishBase {
   limits: EgressLimits;
   prompts: PromptSet;
   ctx: typeof BACKGROUND_CONTEXT;
-  /** conversationId → 该会话当前人格名（memory doc key）。 */
+  /** conversationId → 该会话当前人格名（memory doc key；私聊与 worker:* 不登记）。 */
   memoryKeyByConversation: Map<string, string>;
+  /** conversationId → 该会话当前人格名（含群聊与私聊、仅 worker:* 不登记，供按需人设背景召回使用）。 */
+  personaByConversation: Map<string, string>;
   /** conversationId → 原始 chatKey（不带人格后缀）。 */
   chatKeyByConversation: Map<string, string>;
   /** 映射键（chatKey 或 chatKey#人格）→ 已创建的会话。 */
@@ -47,6 +49,7 @@ export function createFishBase(options: FishOptions): FishBase {
     prompts: loadPrompts(resolve(options.promptRoot)),
     ctx: BACKGROUND_CONTEXT,
     memoryKeyByConversation: new Map<string, string>(),
+    personaByConversation: new Map<string, string>(),
     chatKeyByConversation: new Map<string, string>(),
     groups: new Map<string, Promise<Conversation>>(),
     conversationModelCache: new Map<string, string>(),

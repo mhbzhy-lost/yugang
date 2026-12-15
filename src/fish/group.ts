@@ -119,7 +119,11 @@ export function installGroup(
         // 后台作业不是聊天，私聊不参与长期记忆；memory section、recallMemoryHint 与
         // compactor 抽取均靠「无 key + isPrivateChatKey」多层 fail-closed 隔离。
         // chatKey 照常登记，scenes/private.md、用量记账与 handoff 换页不受影响。
-        const participatesMemory = !key.startsWith("worker:") && !isPrivateChatKey(groupKey);
+        const isWorker = key.startsWith("worker:");
+        if (!isWorker) {
+          state.personaByConversation?.set(String(conversation.id), memoryKeyOf(key));
+        }
+        const participatesMemory = !isWorker && !isPrivateChatKey(groupKey);
         if (participatesMemory) {
           state.memoryKeyByConversation.set(String(conversation.id), memoryKeyOf(key));
         }

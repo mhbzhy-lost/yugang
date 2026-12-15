@@ -200,6 +200,37 @@ test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduc
   );
 });
 
+test("withPersonaLore：按需召回仅拼入 userMessage，不污染 system prompt persona section", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-inspect-lore-"));
+  try {
+    cpSync(PROMPT_ROOT, dir, { recursive: true });
+    writeFileSync(
+      join(dir, "personas", "qwen", "lore.md"),
+      "## 测试免单词条\nkeys: 奶茶+免单, 千问帮我\n春节免单活动背景备忘。\n",
+    );
+
+    const withLore = await inspectInitialSessionPrompt({
+      persona: "qwen",
+      withPersonaLore: true,
+      promptRoot: dir,
+    });
+    const personaSec = withLore.collapsed.sections.find((s) => s.key === "persona");
+    assert.ok(personaSec, "缺少 persona section");
+    assert.doesNotMatch(personaSec.text, /春节免单活动背景备忘/, "lore 正文不得进入 system prompt persona section");
+    assert.ok(withLore.userMessage.text.includes("[人设参考]"), "withPersonaLore 时 userMessage.text 应含 [人设参考]");
+    assert.ok(withLore.userMessage.text.includes("春节免单活动背景备忘"));
+    assert.equal(withLore.diagnostics.filter((d) => d.severity === "P0" || d.severity === "P1").length, 0);
+
+    const withoutLore = await inspectInitialSessionPrompt({
+      persona: "qwen",
+      promptRoot: dir,
+    });
+    assert.equal(withoutLore.userMessage.text.includes("[人设参考]"), false, "未开启 withPersonaLore 不应拼入 [人设参考]");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("buildDiagnostics 回归守卫：准确检出全部 6 类 P0/P1 诊断", () => {
   const groupDiags = buildDiagnostics({
     kind: "group",

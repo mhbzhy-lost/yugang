@@ -6,7 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { openFish, type Fish } from "../src/harness.ts";
 import { type MemoryInbound, type PendingMemoryEntry } from "../src/memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "../src/memory/render.ts";
+import { PERSONA_LORE_PREFIX } from "../src/prompt/lore.ts";
 import { privateMemoryKeyOf } from "../src/memory/scope.ts";
 import { resetMemoryVectorCacheForTest } from "../src/memory/vectors.ts";
 import type { EmbeddingClient } from "../src/slang/embed.ts";
@@ -36,6 +37,7 @@ const ENGAGE_KIND = "fish.engage_tick";
 
 async function boot(options: {
   dbPath?: string;
+  promptRoot?: string;
   compact?: { maxTokens: number };
   memoryEmbedder?: EmbeddingClient;
   memoryVectorsPath?: string;
@@ -47,7 +49,7 @@ async function boot(options: {
     storage: options.dbPath ? await openNodeSqliteStorage(options.dbPath) : new MemoryStorage(),
     models,
     model: { provider: faux.provider.id, modelId: faux.models[0].id },
-    promptRoot: PROMPTS,
+    promptRoot: options.promptRoot ?? PROMPTS,
     mediaRoot: mkdtempSync(join(tmpdir(), "yg-fa-media-")),
     workspaceRoot: mkdtempSync(join(tmpdir(), "yg-fa-work-")),
     ...(options.compact ? { compact: options.compact } : {}),
@@ -569,6 +571,68 @@ test("同页 recallMemoryHint 冷却去重，compact 换页后清零且跨会话
     assert.match(aAfterCompact ?? "", /公共火锅说法/, "compact 换页后冷却应清零");
   } finally {
     await open.close();
+  }
+});
+
+test("recallPersonaLoreHint：群聊与私聊均按人格召回、私聊长期记忆仍 fail-closed、worker 隔离且重启预热生效", async () => {
+  const promptDir = mkdtempSync(join(tmpdir(), "yg-fa-lore-prompt-"));
+  cpSync(PROMPTS, promptDir, { recursive: true });
+  writeFileSync(
+    join(promptDir, "personas", "qwen", "lore.md"),
+    "## 子代理小千千\nkeys: 小千千, 双形态\n随身 Q 版小分身，图在 personas/qwen-mini.png。\n",
+  );
+  const dbPath = join(mkdtempSync(join(tmpdir(), "yg-fa-lore-db-")), "fish.db");
+  const DM = "qq:private:2928390812";
+
+  let groupConvId: number;
+  let dmConvId: number;
+  const first = await (await boot({ dbPath, promptRoot: promptDir })).fish;
+  try {
+    const groupConv = await first.group(GROUP, undefined, "qwen");
+    const dmConv = await first.group(DM, undefined, "qwen");
+    const defaultConv = await first.group("qq:group:43", undefined, "默认");
+    const workerConv = await first.group("worker:news", undefined, "qwen");
+    groupConvId = groupConv.id;
+    dmConvId = dmConv.id;
+
+    // 往 qwen 公共记忆库写入一条，验证私聊长期记忆仍严格 fail-closed
+    await first.harness.commit(async (tx) => {
+      const pub = await tx.doc(MemoryDoc, "qwen", "qwen");
+      pub.lore.push({ id: "l-qwen", keys: ["小千千"], text: "群里公共记忆", kind: "word", at: 10, hits: 1 });
+    }, ctx);
+
+    const groupHit = first.recallPersonaLoreHint(groupConv.id, ["叫小千千出来玩"]);
+    assert.ok(groupHit?.startsWith(PERSONA_LORE_PREFIX), groupHit);
+    assert.match(groupHit ?? "", /personas\/qwen-mini\.png/);
+    assert.equal(first.recallPersonaLoreHint(groupConv.id, ["今天中午吃什么"]), undefined);
+
+    const dmHit = first.recallPersonaLoreHint(dmConv.id, ["聊聊小千千"]);
+    assert.ok(dmHit?.startsWith(PERSONA_LORE_PREFIX), dmHit);
+    assert.match(dmHit ?? "", /随身 Q 版小分身/);
+    assert.equal(
+      await first.recallMemoryHint(dmConv.id, { speakers: [], text: "小千千" }),
+      undefined,
+      "私聊长期记忆必须保持 fail-closed",
+    );
+
+    assert.equal(first.recallPersonaLoreHint(defaultConv.id, ["小千千"]), undefined);
+    assert.equal(first.recallPersonaLoreHint(workerConv.id, ["小千千"]), undefined);
+  } finally {
+    await first.close();
+  }
+
+  // 重启恢复：不经 fish.group() 直接用旧 conv.id 调 recallPersonaLoreHint，应由 warmMemoryMappings 预热生效
+  const reopened = await (await boot({ dbPath, promptRoot: promptDir })).fish;
+  try {
+    assert.match(reopened.recallPersonaLoreHint(groupConvId, ["双形态"]) ?? "", /随身 Q 版小分身/);
+    assert.match(reopened.recallPersonaLoreHint(dmConvId, ["双形态"]) ?? "", /随身 Q 版小分身/);
+    assert.equal(
+      await reopened.recallMemoryHint(dmConvId, { speakers: [], text: "小千千" }),
+      undefined,
+      "重启后私聊长期记忆仍必须 fail-closed",
+    );
+  } finally {
+    await reopened.close();
   }
 });
 
