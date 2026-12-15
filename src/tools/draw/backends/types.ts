@@ -35,6 +35,8 @@ export interface DrawCapabilities {
   /** 每个模式是否有对应 workflow：false 时工具层在提交前直接明确拒绝，不做隐式降级 */
   readonly modes: Readonly<Record<DrawMode, boolean>>;
   readonly hd: boolean;
+  /** 是否支持角色卡 + 风格锚点多图参考管线（仅 anima3.8b-wan 为 true） */
+  readonly characterCards?: boolean;
   /** 允许挂全局 style LoRA 的模式列表（如 anima3.8b 为 ["fast", "ref"]） */
   readonly styleModes: readonly DrawMode[];
   readonly framing: boolean;
@@ -69,6 +71,12 @@ export interface DrawBuildRequest {
   /** 入站 `neg:` 直通词：追加在底模负向词之后。 */
   readonly neg?: string;
   readonly promptProfile?: DrawPromptProfile;
+  /** 角色卡模式：按序传入已上传 ComfyUI input 的参考图名（最多 6 张：角色卡 1–3 + 风格锚点 3）。 */
+  readonly cardRefNames?: readonly string[];
+  /** 角色卡模式：轻抛光 LoRA 列表（默认 0.45，0.4–0.6，最多 3 枚）。 */
+  readonly cardLoras?: readonly DrawLoraRef[];
+  /** 角色卡模式：自动并入 V8 正向节点的精选触发词（保留下划线与全角符号）。 */
+  readonly cardPromptTags?: readonly string[];
 }
 
 export interface DrawBuiltGraph {

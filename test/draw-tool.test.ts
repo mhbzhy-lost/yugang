@@ -7,6 +7,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +22,7 @@ import { CloudDrawerError, type PlanCloudDrawInput } from "../src/tools/draw/clo
 import { resolveDrawRequest, type DrawArgs } from "../src/tools/draw/prepare.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../src/tools/draw/backends/types.ts";
 import type { BypassPayload } from "../src/qq/bypass.ts";
-import { ComfyExecutionFailed, type ExecOpts, type Graph } from "../src/tools/draw/engine.ts";
+import { ComfyExecutionFailed, evictStaticRefImages, uploadStaticRefImage, type ExecOpts, type Graph } from "../src/tools/draw/engine.ts";
 import { OutboundEntry } from "../src/tools/say-shared.ts";
 import { OutboxDoc } from "../src/store.ts";
 
@@ -1299,4 +1300,195 @@ test("drawMainBackend 热切 workflow：支持 anima3.8b-wan / anima3.8b / krea2
 
   const defaultGraph = await runWithBackend("conv-default");
   assert.equal(hasWanNode(defaultGraph), true, "缺省 drawMainBackend 必须保持 anima3.8b-wan");
+});
+
+test("角色卡端到端出图：单飞锁内按内容哈希上传角色卡与风格锚点、生成 card.json 图；uploadStaticRefImage 缓存与驱逐自愈", async () => {
+  const MINIMAL_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+  const cardsRoot = mkdtempSync(join(WORK, "cards-e2e-"));
+  mkdirSync(join(cardsRoot, "characters"), { recursive: true });
+  mkdirSync(join(cardsRoot, "style-anchors"), { recursive: true });
+  for (const id of ["01", "02", "03"]) writeFileSync(join(cardsRoot, "style-anchors", `${id}.jpg`), MINIMAL_JPEG);
+  writeFileSync(join(cardsRoot, "characters", "deepseek.jpg"), MINIMAL_JPEG);
+
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+
+  // 1. tool.ts 端到端接线（经 drawCardsRoot + drawUploadStaticRef 注入）
+  const faux = fauxProvider();
+  faux.setResponses([
+    fauxAssistantMessage([
+      fauxToolCall("draw", {
+        layout_prompt: "Image 1 character standing by the sea",
+        prompt: "1girl, ocean breeze",
+        characters: ["deepseek"],
+      }),
+    ]),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  const uploadedNames: string[] = [];
+  const capturedGraphs: Graph[] = [];
+  const tool = createDrawTool(manifests.get("draw")!, {
+    prompts,
+    mediaRoot: mkdtempSync(join(WORK, "media-cards-")),
+    comfyUrl: "http://127.0.0.1:18190/",
+    models,
+    drawerModel: { provider: faux.provider.id, modelId: faux.models[0].id },
+    drawCardsRoot: cardsRoot,
+    drawUploadStaticRef: async (_url, _bytes, filename) => {
+      uploadedNames.push(filename);
+      return filename;
+    },
+    drawExec: async (_url, graph, opts) => {
+      capturedGraphs.push(graph);
+      opts.onSubmitted();
+      return PNG;
+    },
+    react: () => {},
+  });
+
+  const res = (await tool.execute(
+    { instruction: "画一张鲸鱼娘海边照" } as never,
+    {
+      conversationId: "conv-cards-e2e",
+      callId: "c1",
+      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+      commit: async () => {},
+    } as never,
+    {} as never,
+  )) as { output: Array<{ text: string }> };
+  assert.match(res.output[0]!.text, /^gen\/.*\.png/);
+  assert.equal(uploadedNames.length, 4);
+  assert.match(uploadedNames[0]!, /^yugang-card-deepseek-[a-f0-9]{12}\.jpg$/);
+  assert.match(uploadedNames[1]!, /^yugang-style-01-[a-f0-9]{12}\.jpg$/);
+  assert.match(uploadedNames[2]!, /^yugang-style-02-[a-f0-9]{12}\.jpg$/);
+  assert.match(uploadedNames[3]!, /^yugang-style-03-[a-f0-9]{12}\.jpg$/);
+
+  const g = capturedGraphs[0]!;
+  assert.equal(g["11"], undefined);
+  assert.deepEqual(g["50"]?.inputs.reference_image, ["52", 0]);
+  assert.deepEqual(g["50"]?.inputs.reference_image_4, ["55", 0]);
+  assert.equal(g["310"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.ok(String(g["25"]?.inputs.text).includes("aigirls（deepseek）"));
+
+  // 2. 本地 HTTP 服务实测 uploadStaticRefImage 缓存命中、失败清缓存、evictStaticRefImages 及 tool.ts rejectedBeforeRun 自愈驱逐
+  let uploadPostCount = 0;
+  let failNextUpload = false;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      if (req.url === "/upload/image" && req.method === "POST") {
+        uploadPostCount += 1;
+        if (failNextUpload) {
+          failNextUpload = false;
+          res.writeHead(500);
+          res.end("boom");
+          return;
+        }
+        const body = Buffer.concat(chunks).toString("utf8");
+        const m = /filename="([^"]+)"/.exec(body);
+        const name = m?.[1] ?? "unknown.jpg";
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ name, subfolder: "", type: "input" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end("{}");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const comfyBase = `http://127.0.0.1:${addr.port}/`;
+  const comfyNoSlash = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const fileA = "yugang-card-deepseek-0123456789ab.jpg";
+    const fileB = "yugang-card-claude-abcdef012345.jpg";
+
+    // 首次上传 POST 1 次；二次调用（含尾斜杠差异）命中缓存不再 POST
+    assert.equal(await uploadStaticRefImage(comfyBase, MINIMAL_JPEG, fileA), fileA);
+    assert.equal(await uploadStaticRefImage(comfyNoSlash, MINIMAL_JPEG, fileA), fileA);
+    assert.equal(uploadPostCount, 1);
+
+    // 上传失败不留坏缓存，重试可再次 POST 成功
+    failNextUpload = true;
+    await assert.rejects(() => uploadStaticRefImage(comfyBase, MINIMAL_JPEG, fileB));
+    assert.equal(uploadPostCount, 2);
+    assert.equal(await uploadStaticRefImage(comfyBase, MINIMAL_JPEG, fileB), fileB);
+    assert.equal(uploadPostCount, 3);
+
+    // evictStaticRefImages 驱逐后重新 POST
+    evictStaticRefImages(comfyBase, [fileA]);
+    assert.equal(await uploadStaticRefImage(comfyBase, MINIMAL_JPEG, fileA), fileA);
+    assert.equal(uploadPostCount, 4);
+
+    // tool.ts 捕获 ComfyExecutionFailed(rejectedBeforeRun: true) 时自动驱逐本次上传的静态图缓存
+    const faux2 = fauxProvider();
+    faux2.setResponses([
+      fauxAssistantMessage([
+        fauxToolCall("draw", {
+          layout_prompt: "Image 1 character smiling",
+          prompt: "1girl, smile",
+          characters: ["deepseek"],
+        }),
+      ]),
+      fauxAssistantMessage([
+        fauxToolCall("draw", {
+          layout_prompt: "Image 1 character smiling",
+          prompt: "1girl, smile",
+          characters: ["deepseek"],
+        }),
+      ]),
+    ]);
+    const models2 = createModels();
+    models2.setProvider(faux2.provider);
+    let rejectFirstExec = true;
+    const beforeToolPosts = uploadPostCount;
+    const toolWithRealUpload = createDrawTool(manifests.get("draw")!, {
+      prompts,
+      mediaRoot: mkdtempSync(join(WORK, "media-cards-evict-")),
+      comfyUrl: comfyBase,
+      models: models2,
+      drawerModel: { provider: faux2.provider.id, modelId: faux2.models[0].id },
+      drawCardsRoot: cardsRoot,
+      drawExec: async (_url, _graph, opts) => {
+        opts.onSubmitted();
+        if (rejectFirstExec) {
+          rejectFirstExec = false;
+          throw new ComfyExecutionFailed("400 missing image", { rejectedBeforeRun: true });
+        }
+        return PNG;
+      },
+      react: () => {},
+    });
+    const apiEvict = {
+      conversationId: "conv-cards-evict",
+      callId: "c1",
+      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+      commit: async () => {},
+    } as never;
+
+    await assert.rejects(
+      () => toolWithRealUpload.execute({ instruction: "画鲸鱼娘" } as never, apiEvict, {} as never),
+      (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_failed"],
+    );
+    assert.equal(uploadPostCount - beforeToolPosts, 4, "首次上传 4 张静态图");
+
+    const okAfterEvict = (await toolWithRealUpload.execute(
+      { instruction: "画鲸鱼娘" } as never,
+      apiEvict,
+      {} as never,
+    )) as { output: Array<{ text: string }> };
+    assert.match(okAfterEvict.output[0]!.text, /^gen\/.*\.png/);
+    assert.equal(uploadPostCount - beforeToolPosts, 8, "rejectedBeforeRun 驱逐缓存后，同轮重试重新上传 4 张静态图");
+  } finally {
+    await new Promise<void>((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    });
+  }
 });

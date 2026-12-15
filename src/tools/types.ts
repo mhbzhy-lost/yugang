@@ -271,6 +271,10 @@ export interface ToolPackageDeps {
   drawExec?: typeof import("./draw/engine.ts").execGraph;
   /** 测试注入用：替代参考图上传 uploadRefImage。 */
   drawUploadRef?: typeof import("./draw/engine.ts").uploadRefImage;
+  /** 测试注入用：覆盖角色卡静态资产根目录（缺省 DRAW_CARDS_ROOT）。 */
+  drawCardsRoot?: string;
+  /** 测试注入用：替代静态参考图缓存上传 uploadStaticRefImage。 */
+  drawUploadStaticRef?: typeof import("./draw/engine.ts").uploadStaticRefImage;
   /** fish.reminder 任务定义（宿主装配时注入）：remind 工具 add 时建任务用；缺省不注册该工具。 */
   reminderTask?: AnyTask;
   /**

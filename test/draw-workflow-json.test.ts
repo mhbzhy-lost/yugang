@@ -33,10 +33,14 @@ const NO_FACEDETAILER_SINGLE_BACKENDS: ReadonlySet<string> = new Set(["anima2b-v
 
 /** 按 capabilities 推导每个后端目录必须恰好存在的显式 JSON 文件集（严禁多出或缺失）。 */
 function expectedJsonFiles(backend: DrawBackend): string[] {
-  const { modes, hd } = backend.capabilities;
+  const { modes, hd, characterCards } = backend.capabilities;
   const files: string[] = ["single.json"];
   if (modes.fast) files.push("single-fast.json");
   if (hd) files.push("single-hd.json");
+  if (characterCards) {
+    files.push("card.json");
+    if (hd) files.push("card-hd.json");
+  }
   if (modes.multi) {
     files.push("multi.json");
     if (modes.fast) files.push("multi-fast.json");
@@ -249,7 +253,7 @@ test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
     }
   }
 
-  assert.equal(totalJsonFiles, 52, `全仓显式工作流 JSON 总数必须为 52，实际 ${totalJsonFiles}`);
+  assert.equal(totalJsonFiles, 54, `全仓显式工作流 JSON 总数必须为 54，实际 ${totalJsonFiles}`);
 });
 
 test("2.9B 四后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 24 份两两一致）", () => {
@@ -268,10 +272,21 @@ test("2.9B 四后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 24 
 
 /** 按 capabilities 推导运行时用例：fast / hd / ref / multi 仅在后端声明支持时才纳入（宽高由调用方按 3:4 补齐）。 */
 function runtimeCases(backend: DrawBackend, refInputName: string, twoParts: readonly { text: string }[]): Omit<DrawBuildRequest, "width" | "height">[] {
-  const { modes, hd } = backend.capabilities;
+  const { modes, hd, characterCards } = backend.capabilities;
   const cases: Omit<DrawBuildRequest, "width" | "height">[] = [{ mode: "single", fast: false, hd: false, prompt: "" }];
   if (hd) cases.push({ mode: "single", fast: false, hd: true, prompt: "beach" });
   if (modes.fast) cases.push({ mode: "fast", fast: true, hd: false, prompt: "" });
+  if (characterCards) {
+    const cardRefNames = [
+      "yugang-card-claude-0123456789ab.jpg",
+      "yugang-style-01-abcdef012345.jpg",
+      "yugang-style-02-abcdef012345.jpg",
+      "yugang-style-03-abcdef012345.jpg",
+    ];
+    cases.push({ mode: "single", fast: false, hd: false, prompt: "1girl", layoutPrompt: "Girl smiling", cardRefNames });
+    if (hd) cases.push({ mode: "single", fast: false, hd: true, prompt: "1girl", layoutPrompt: "Girl smiling", cardRefNames });
+    if (modes.fast) cases.push({ mode: "fast", fast: true, hd: false, prompt: "1girl", layoutPrompt: "Girl smiling", cardRefNames });
+  }
   if (modes.ref) {
     cases.push({ mode: "ref", fast: false, hd: false, prompt: "red dress", refInputName });
     if (hd) cases.push({ mode: "ref", fast: false, hd: true, prompt: "red dress", refInputName });

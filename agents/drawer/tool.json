@@ -36,6 +36,15 @@
       "fast": {
         "type": "boolean",
         "description": "快速模式（与 hd 互斥）"
+      },
+      "characters": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "maxItems": 3,
+        "description": "可选：使用系统提示角色卡库中列出的角色卡 key（1–3 个），让 Wan 2.7 直接参考原设三视图生成角色；未列出角色不要乱填；与 ref 改图严格互斥（传 ref 时禁止传 characters）"
       }
     },
     "required": [

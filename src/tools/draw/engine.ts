@@ -465,3 +465,61 @@ export async function uploadRefImage(url: string, data: Buffer, ext: "png" | "jp
   if (upload.name !== name || upload.subfolder || upload.type !== "input") throw new Error("unexpected ComfyUI upload path");
   return name;
 }
+
+const STATIC_CARD_NAME_RE = /^yugang-(card|style)-[a-z0-9_-]+-[a-f0-9]{12}\.(png|jpg)$/;
+const STATIC_REF_CACHE_MAX = 256;
+const staticRefUploadCache = new Map<string, Promise<string>>();
+
+/** 按内容哈希命名上传静态角色卡 / 风格锚点到 ComfyUI input（带 256 条有界进程级缓存，失败自动驱逐）。 */
+export async function uploadStaticRefImage(
+  baseUrl: string,
+  bytes: Buffer,
+  filename: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const base = comfyUrl(baseUrl);
+  if (!STATIC_CARD_NAME_RE.test(filename)) {
+    throw new Error(`invalid static ref filename: ${filename}`);
+  }
+  const cacheKey = `${base}::${filename}`;
+  const cached = staticRefUploadCache.get(cacheKey);
+  if (cached) return await cached;
+
+  if (staticRefUploadCache.size >= STATIC_REF_CACHE_MAX) {
+    const oldest = staticRefUploadCache.keys().next().value;
+    if (oldest !== undefined) staticRefUploadCache.delete(oldest);
+  }
+
+  const pending = (async () => {
+    const mime = filename.endsWith(".png") ? "image/png" : "image/jpeg";
+    const form = new FormData();
+    form.set("image", new Blob([new Uint8Array(bytes)], { type: mime }), filename);
+    form.set("type", "input");
+    form.set("overwrite", "true");
+    const upload = (await (
+      await request(`${base}/upload/image`, { method: "POST", body: form }, 30_000, signal)
+    ).json()) as { name?: string; subfolder?: string; type?: string };
+    if (upload.name !== filename || upload.subfolder || upload.type !== "input") {
+      throw new Error("unexpected ComfyUI upload path");
+    }
+    return filename;
+  })();
+
+  staticRefUploadCache.set(cacheKey, pending);
+  try {
+    return await pending;
+  } catch (err) {
+    if (staticRefUploadCache.get(cacheKey) === pending) {
+      staticRefUploadCache.delete(cacheKey);
+    }
+    throw err;
+  }
+}
+
+/** 驱逐指定 ComfyUI 实例上已缓存的静态参考图上传记录（用于 400 缺图自愈）。 */
+export function evictStaticRefImages(baseUrl: string, filenames: readonly string[]): void {
+  const base = comfyUrl(baseUrl);
+  for (const filename of filenames) {
+    staticRefUploadCache.delete(`${base}::${filename}`);
+  }
+}

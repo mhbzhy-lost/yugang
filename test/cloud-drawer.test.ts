@@ -10,6 +10,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { loadPrompts } from "../src/prompt/index.ts";
 import type { Models } from "@earendil-works/pi-ai";
@@ -24,7 +26,9 @@ import {
 import { anima38bBackend } from "../src/tools/draw/backends/anima3.8b/index.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const PROMPTS = loadPrompts(join(ROOT, "prompt"));
+const DRAW_MESSAGES = JSON.parse(readFileSync(join(ROOT, "src/tools/draw/messages.json"), "utf8")) as Record<string, string>;
+const BASE_PROMPTS = loadPrompts(join(ROOT, "prompt"));
+const PROMPTS = { ...BASE_PROMPTS, messages: { ...BASE_PROMPTS.messages, ...DRAW_MESSAGES } };
 const MODEL_REF = { provider: "gw", modelId: "Planner" };
 const FAKE_MODEL = { id: "Planner", provider: "gw", api: "openai-completions" };
 
@@ -148,13 +152,13 @@ test("streamSimple 以 maxTokens=8192 调用；stopReason=length 截断直接抛
   assert.equal(truncated.calls.length, 1, "截断不得用原样长消息再跑一次");
 });
 
-test("explicitRef：user 消息标注双轨改图模式（无不要传 characters）；写入历史的 argsJson 剥掉 ref", async () => {
+test("explicitRef：user 消息标注双轨改图模式（含不要传 characters）；写入历史的 argsJson 剥掉 ref", async () => {
   const { models, calls } = makeModels([toolCall({ ...VALID_DUAL, ref: "inbound/a.png", ratio: "1:1" })]);
   const plan = await planCloudDraw(baseInput(models, new LocalDrawSessionStore(), { explicitRef: "inbound/a.png" }));
   const user = JSON.stringify(calls[0].messages[0]);
   assert.match(user, /参考图/);
   assert.match(user, /改图/);
-  assert.doesNotMatch(user, /不要传 characters/);
+  assert.match(user, /不要传 characters/);
   assert.match(user, /layout_prompt/);
   assert.match(user, /忽略 ratio|ratio/);
   assert.equal(plan.args.ref, "inbound/a.png", "提交参数保留 ref");
@@ -221,7 +225,7 @@ test("双轨校验与 Review Focus 2：2000 字放行、旧键剥离锁定 anima
   ]).models, new LocalDrawSessionStore()));
   assert.equal(over2000.args.prompt, VALID_DUAL.prompt);
 
-  // 3. 旧键（model/character/characters/layout）剥离，且即使传入 drawBackend: () => "krea2" 也强锁定 anima3.8b-wan
+  // 3. 旧键（model/character/style/layout）剥离，且即使传入 drawBackend: () => "krea2" 也强锁定 anima3.8b-wan
   const legacyPlan = await planCloudDraw(baseInput(
     makeModels([
       toolCall({
@@ -229,7 +233,6 @@ test("双轨校验与 Review Focus 2：2000 字放行、旧键剥离锁定 anima
         model: "Krea 2 Anime-tuned",
         character: "elysia",
         style: "hsr",
-        characters: [{ description: "a" }, { description: "b" }],
         layout: "left_right",
         nonsense: 1,
       }),
@@ -238,7 +241,7 @@ test("双轨校验与 Review Focus 2：2000 字放行、旧键剥离锁定 anima
     { drawBackend: () => "krea2" },
   ));
   assert.equal(legacyPlan.resolved.backend.id, "anima3.8b-wan");
-  for (const oldKey of ["model", "character", "style", "characters", "layout", "nonsense"]) {
+  for (const oldKey of ["model", "character", "style", "layout", "nonsense"]) {
     assert.equal(Object.hasOwn(legacyPlan.args, oldKey), false, `旧键 ${oldKey} 必须剥离`);
   }
 
@@ -425,4 +428,148 @@ test("anima3.8b buildGraph 的 layoutPrompt 行为：single/fast 优先 layoutPr
   const refPos = String(refBuilt.graph["4"].inputs.text);
   assert.match(refPos, /target image description for ref/);
   assert.doesNotMatch(refPos, /edit instruction should not replace ref prompt/);
+});
+
+test("角色卡端到端规划：目录注入、characters 解析、fast 兼容、互斥/非法校验自纠与能力门控", async () => {
+  const MINIMAL_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+  const cardsRoot = mkdtempSync(join(tmpdir(), "yg-cd-cards-"));
+  const emptyRoot = mkdtempSync(join(tmpdir(), "yg-cd-empty-"));
+  try {
+    mkdirSync(join(cardsRoot, "characters"), { recursive: true });
+    mkdirSync(join(cardsRoot, "style-anchors"), { recursive: true });
+    for (const id of ["01", "02", "03"]) writeFileSync(join(cardsRoot, "style-anchors", `${id}.jpg`), MINIMAL_JPEG);
+    for (const key of ["claude", "deepseek", "qwen", "glm"]) {
+      writeFileSync(join(cardsRoot, "characters", `${key}.jpg`), MINIMAL_JPEG);
+    }
+
+    // 1. 磁盘就绪 + anima3.8b-wan：注入角色卡目录，放行 characters=["claude","deepseek"]，写入历史还原 characters 键
+    const okMock = makeModels([
+      toolCall({
+        layout_prompt: "Image 1 character on the left, Image 2 character on the right having tea.",
+        prompt: "2girls, garden tea party, warm afternoon light",
+        characters: ["claude", "deepseek"],
+      }),
+    ]);
+    const okPlan = await planCloudDraw(baseInput(okMock.models, new LocalDrawSessionStore(), { drawCardsRoot: cardsRoot }));
+    assert.doesNotMatch(String(okMock.calls[0].systemPrompt), /\{\{characterCards\}\}/);
+    assert.match(String(okMock.calls[0].systemPrompt), /claude/);
+    assert.match(String(okMock.calls[0].systemPrompt), /deepseek/);
+    assert.ok(okPlan.cardBundle);
+    assert.deepEqual(okPlan.cardBundle.keys, ["claude", "deepseek"]);
+    assert.deepEqual(okPlan.cardBundle.cardLoras, [{ file: "aigrilsV1.0.safetensors", weight: 0.45 }]);
+    assert.equal(okPlan.cardBundle.cardV8Tags.length, 2);
+    assert.deepEqual(JSON.parse(okPlan.argsJson).characters, ["claude", "deepseek"]);
+    assert.equal(Object.hasOwn(JSON.parse(okPlan.argsJson), "cardCharacters"), false);
+
+    // 2. fast: true + characters 不触发 draw_fast_scope
+    const fastMock = makeModels([
+      toolCall({ ...VALID_DUAL, fast: true, characters: ["claude"] }),
+    ]);
+    const fastPlan = await planCloudDraw(baseInput(fastMock.models, new LocalDrawSessionStore(), { drawCardsRoot: cardsRoot }));
+    assert.equal(fastPlan.resolved.isFast, true);
+    assert.deepEqual(fastPlan.cardBundle?.keys, ["claude"]);
+
+    // 3. 互斥与非法输入触发 1 次自纠：ref+characters、RS 对象数组、重复 key、未知 key、>3 角色
+    for (const badArgs of [
+      { ...VALID_DUAL, characters: ["claude"], ref: "inbound/a.png" },
+      { ...VALID_DUAL, characters: [{ description: "a" }, { description: "b" }] },
+      { ...VALID_DUAL, characters: ["deepseek", "deepseek"] },
+      { ...VALID_DUAL, characters: ["nobody"] },
+      { ...VALID_DUAL, characters: ["claude", "deepseek", "qwen", "glm"] },
+    ]) {
+      const retryMock = makeModels([toolCall(badArgs), toolCall(VALID_DUAL)]);
+      const recovered = await planCloudDraw(baseInput(retryMock.models, new LocalDrawSessionStore(), { drawCardsRoot: cardsRoot }));
+      assert.equal(retryMock.calls.length, 2, `应当触发 1 次自纠：${JSON.stringify(badArgs)}`);
+      assert.equal(recovered.cardBundle, undefined);
+    }
+
+    // explicitRef：不加载/注入角色卡目录；且若模型仍传 characters，返回单向提示保留 ref 并去掉 characters
+    const explicitRefNoCatalog = makeModels([toolCall({ ...VALID_DUAL, ref: "inbound/a.png" })]);
+    await planCloudDraw(baseInput(
+      explicitRefNoCatalog.models,
+      new LocalDrawSessionStore(),
+      { drawCardsRoot: cardsRoot, explicitRef: "inbound/a.png" },
+    ));
+    assert.match(String(explicitRefNoCatalog.calls[0].systemPrompt), /当前未配置角色卡/);
+    assert.doesNotMatch(String(explicitRefNoCatalog.calls[0].systemPrompt), /`claude`/);
+
+    const explicitConflict = makeModels([
+      toolCall({ ...VALID_DUAL, characters: ["claude"] }),
+      toolCall({ ...VALID_DUAL, ref: "inbound/a.png" }),
+    ]);
+    const recoveredRef = await planCloudDraw(baseInput(
+      explicitConflict.models,
+      new LocalDrawSessionStore(),
+      { drawCardsRoot: cardsRoot, explicitRef: "inbound/a.png" },
+    ));
+    assert.equal(explicitConflict.calls.length, 2);
+    assert.equal(recoveredRef.args.ref, "inbound/a.png");
+    const conflictRetryMsg = explicitConflict.calls[1].messages[2] as { content: Array<{ text: string }> };
+    assert.match(conflictRetryMsg.content[0].text, /请保留 ref 并去掉 characters/);
+    assert.doesNotMatch(conflictRetryMsg.content[0].text, /或去掉 ref/);
+
+    // characters: [] / null 视作省略，非空含非字符串或空白串触发自纠
+    for (const omitted of [[], null]) {
+      const omitMock = makeModels([toolCall({ ...VALID_DUAL, characters: omitted })]);
+      const omitPlan = await planCloudDraw(baseInput(omitMock.models, new LocalDrawSessionStore(), { drawCardsRoot: cardsRoot }));
+      assert.equal(omitMock.calls.length, 1);
+      assert.equal(omitPlan.cardBundle, undefined);
+    }
+    for (const badElems of [["  "], [123]]) {
+      const badElemMock = makeModels([toolCall({ ...VALID_DUAL, characters: badElems }), toolCall(VALID_DUAL)]);
+      await planCloudDraw(baseInput(badElemMock.models, new LocalDrawSessionStore(), { drawCardsRoot: cardsRoot }));
+      assert.equal(badElemMock.calls.length, 2);
+    }
+
+    // 4. 热切到不支持 characterCards 的后端（anima3.8b）或未部署角色卡目录：隐藏目录，纯文生图放行，传 characters 拒绝
+    const animaSwitch = makeModels([toolCall(VALID_DUAL)]);
+    await planCloudDraw(baseInput(
+      animaSwitch.models,
+      new LocalDrawSessionStore(),
+      { drawCardsRoot: cardsRoot, drawMainBackend: () => "anima3.8b" },
+    ));
+    assert.match(String(animaSwitch.calls[0].systemPrompt), /当前未配置角色卡/);
+
+    const animaReject = makeModels([
+      toolCall({ ...VALID_DUAL, characters: ["claude"] }),
+      toolCall({ ...VALID_DUAL, characters: ["claude"] }),
+    ]);
+    await assert.rejects(
+      planCloudDraw(baseInput(
+        animaReject.models,
+        new LocalDrawSessionStore(),
+        { drawCardsRoot: cardsRoot, drawMainBackend: () => "anima3.8b" },
+      )),
+      (err: unknown) => err instanceof CloudDrawerError && err.code === "invalid_args",
+    );
+
+    const emptyDisk = makeModels([toolCall(VALID_DUAL)]);
+    await planCloudDraw(baseInput(emptyDisk.models, new LocalDrawSessionStore(), { drawCardsRoot: emptyRoot }));
+    assert.match(String(emptyDisk.calls[0].systemPrompt), /当前未配置角色卡/);
+
+    // 5. CardAssetError（规划期间磁盘资产被删或损坏）：立即 fail-closed 退出循环，严禁进入 drawerRetry 降级出图
+    let deletedOnCall = false;
+    const toctouBase = makeModels([
+      toolCall({ ...VALID_DUAL, characters: ["claude"] }),
+      toolCall(VALID_DUAL),
+    ]);
+    const toctouModels = {
+      getModel: toctouBase.models.getModel,
+      streamSimple: (model: unknown, context: Call, options?: Record<string, unknown>) => {
+        if (!deletedOnCall) {
+          deletedOnCall = true;
+          unlinkSync(join(cardsRoot, "characters", "claude.jpg"));
+        }
+        return toctouBase.models.streamSimple(model as never, context as never, options as never);
+      },
+    } as never;
+    await assert.rejects(
+      planCloudDraw(baseInput(toctouModels, new LocalDrawSessionStore(), { drawCardsRoot: cardsRoot })),
+      (err: unknown) => err instanceof CloudDrawerError && err.code === "invalid_args",
+    );
+    assert.equal(toctouBase.calls.length, 1, "CardAssetError 绝不得进入 drawerRetry");
+  } finally {
+    rmSync(cardsRoot, { recursive: true, force: true });
+    rmSync(emptyRoot, { recursive: true, force: true });
+  }
 });

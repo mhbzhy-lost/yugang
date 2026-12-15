@@ -100,19 +100,50 @@ function collectRuntimeGraphs(): Graph[] {
         graphs.push(backend.buildGraph(baseReq).graph);
       }
     }
+
+    if (backend.capabilities.characterCards) {
+      const cardRefNames = [
+        "yugang-card-deepseek-0123456789ab.jpg",
+        "yugang-style-01-abcdef012345.jpg",
+        "yugang-style-02-abcdef012345.jpg",
+        "yugang-style-03-abcdef012345.jpg",
+      ];
+      const cardLoras = [{ file: "aigrilsV1.0.safetensors", weight: 0.45 }];
+      for (const opts of [
+        { mode: "single" as const, fast: false, hd: false },
+        { mode: "single" as const, fast: false, hd: true },
+        { mode: "fast" as const, fast: true, hd: false },
+      ]) {
+        graphs.push(
+          backend.buildGraph({
+            ...opts,
+            prompt: "1girl, solo, standing outdoors",
+            layoutPrompt: "Deepseek standing outdoors",
+            width: w,
+            height: h,
+            seed: 42,
+            modelFile: spec.file,
+            promptProfile: spec.promptProfile,
+            cardRefNames,
+            cardLoras,
+            cardPromptTags: ["aigirls（deepseek）, blue hair"],
+          }).graph,
+        );
+      }
+    }
   }
 
-  // 同时纳入全部 52 份显式静态工作流 JSON（single-fast/single/single-hd + multi-fast/multi/multi-hd；anima2b-v30 仅 single.json）
+  // 同时纳入全部 54 份显式静态工作流 JSON（single-fast/single/single-hd + multi-fast/multi/multi-hd + anima3.8b-wan card/card-hd；anima2b-v30 仅 single.json）
   const backendsDir = join(REPO_ROOT, "src", "tools", "draw", "backends");
   let staticWorkflowCount = 0;
   for (const file of walkFiles(backendsDir)) {
     const base = file.split(/[\\/]/).pop() ?? "";
-    if (/^(?:single|multi)(?:-fast|-hd)?\.json$/.test(base)) {
+    if (/^(?:single|multi|card)(?:-fast|-hd)?\.json$/.test(base)) {
       staticWorkflowCount += 1;
       graphs.push(JSON.parse(readFileSync(file, "utf8")) as Graph);
     }
   }
-  assert.equal(staticWorkflowCount, 52, `显式静态工作流 JSON 总数必须为 52，实际 ${staticWorkflowCount}`);
+  assert.equal(staticWorkflowCount, 54, `显式静态工作流 JSON 总数必须为 54，实际 ${staticWorkflowCount}`);
 
   // Qwen-Image-2.1：质量档 + 快速档 + 参考图模式
   graphs.push(makeQwenGraph({ prompt: "a cat", ratio: "1:1", resolution: 1024, fast: false, seed: 1 }));

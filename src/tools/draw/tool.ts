@@ -14,7 +14,7 @@ import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { normalizeInitViaWorkerAsync, usesSips } from "../../media/image-ops.ts";
 import { spawnCapture } from "../../media/spawn-capture.ts";
 import { enqueueOutbound, isQuoteForced, type OutboundPayload } from "../say-shared.ts";
-import { ComfyBusy, ComfyExecutionFailed, execGraph, runExclusive, uploadRefImage, type DrawStage } from "./engine.ts";
+import { ComfyBusy, ComfyExecutionFailed, evictStaticRefImages, execGraph, runExclusive, uploadRefImage, uploadStaticRefImage, type DrawStage } from "./engine.ts";
 import { validateAllDrawBackends } from "./backends/registry.ts";
 import { CloudDrawerError, normalizeRefInput, planCloudDraw, type CloudDrawPlanResult, type PlanCloudDrawInput } from "./cloud-drawer.ts";
 import { LocalDrawSessionStore } from "./local-llm.ts";
@@ -130,6 +130,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
             ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
+            ...(deps.drawCardsRoot !== undefined ? { drawCardsRoot: deps.drawCardsRoot } : {}),
             store: drawSessions,
             signal: context.abortSignal,
           } as PlanCloudDrawInput);
@@ -148,6 +149,7 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
             ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
             ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
+            ...(deps.drawCardsRoot !== undefined ? { drawCardsRoot: deps.drawCardsRoot } : {}),
             store: drawSessions,
             signal: context.abortSignal,
           });
@@ -173,14 +175,32 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       state.pending = true;
       rounds.set(api.conversationId, state);
       const uploadRef = deps.drawUploadRef ?? uploadRefImage;
+      const uploadStaticRef = deps.drawUploadStaticRef ?? uploadStaticRefImage;
       const exec = deps.drawExec ?? execGraph;
+      let uploadedCardRefNames: string[] = [];
       try {
         const stageCb = deps.onDrawStage && round !== undefined ? (stage: DrawStage) => deps.onDrawStage?.(round, stage) : undefined;
         const bp = deps.bypassOf?.(round);
         const png = await runExclusive(async () => {
           const refInputName = ref ? await uploadRef(deps.comfyUrl!, ref.png, "png", context.abortSignal) : undefined;
+          uploadedCardRefNames = [];
+          if (plan.cardBundle) {
+            for (const asset of plan.cardBundle.characterAssets) {
+              const name = `yugang-card-${asset.id}-${asset.sha256.slice(0, 12)}.${asset.ext}`;
+              uploadedCardRefNames.push(await uploadStaticRef(deps.comfyUrl!, asset.bytes, name, context.abortSignal));
+            }
+            for (const asset of plan.cardBundle.styleAssets) {
+              const name = `yugang-style-${asset.id}-${asset.sha256.slice(0, 12)}.${asset.ext}`;
+              uploadedCardRefNames.push(await uploadStaticRef(deps.comfyUrl!, asset.bytes, name, context.abortSignal));
+            }
+          }
           const built = buildDrawGraph(resolved, {
             ...(refInputName ? { refInputName } : {}),
+            ...(uploadedCardRefNames.length ? {
+              cardRefNames: uploadedCardRefNames,
+              cardLoras: plan.cardBundle!.cardLoras,
+              cardPromptTags: plan.cardBundle!.cardV8Tags,
+            } : {}),
             ...(bp?.pos ? { pos: bp.pos } : {}),
             ...(bp?.neg ? { neg: bp.neg } : {}),
           });
@@ -249,6 +269,9 @@ export function createDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         }
         if (error instanceof ComfyExecutionFailed && (!resolved.backend.noRetryOnExecError || error.rejectedBeforeRun)) {
           state.submitted = false;
+          if (error.rejectedBeforeRun && uploadedCardRefNames.length > 0) {
+            evictStaticRefImages(deps.comfyUrl!, uploadedCardRefNames);
+          }
         }
         const detail = error instanceof Error ? error.message : "unknown";
         console.error(`[fish] draw failed: ${detail}`);

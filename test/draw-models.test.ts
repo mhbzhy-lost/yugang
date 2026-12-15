@@ -292,7 +292,7 @@ test("每个底模声明的 backendId 都已登记在 DRAW_BACKEND_IDS 中", () 
   }
 });
 
-test("主模型 draw/schema.json 收敛为三参数；agents/drawer/tool.json 收口为 6 参数双轨规划", () => {
+test("主模型 draw/schema.json 收敛为三参数；agents/drawer/tool.json 收口为 7 参数双轨规划", () => {
   const toolSchema = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "schema.json"), "utf8")) as {
     parameters?: { properties?: Record<string, unknown>; required?: string[] };
   };
@@ -302,7 +302,7 @@ test("主模型 draw/schema.json 收敛为三参数；agents/drawer/tool.json �
   const drawerSchema = JSON.parse(readFileSync(join(ROOT, "agents", "drawer", "tool.json"), "utf8")) as {
     parameters?: { properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
   };
-  assert.deepEqual(Object.keys(drawerSchema.parameters?.properties ?? {}).sort(), ["fast", "hd", "layout_prompt", "prompt", "ratio", "ref"]);
+  assert.deepEqual(Object.keys(drawerSchema.parameters?.properties ?? {}).sort(), ["characters", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref"]);
   assert.deepEqual(drawerSchema.parameters?.required, ["layout_prompt", "prompt"]);
   assert.equal(drawerSchema.parameters?.additionalProperties, false);
 });
