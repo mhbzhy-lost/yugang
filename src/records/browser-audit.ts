@@ -1,10 +1,11 @@
 /**
  * 隔离浏览器（browser）工具的只读审计查询与格式化。
  *
- * 从 pi-durable 的 SQLite（var/fish.db）只读抽取 `pi.tool-result`（toolName === "browser"）记录，
- * 并兼容联表读取 `fish.chats` 文档（`document_revisions` 或 `documents.record`）补全群/人格信息：
+ * 从 pi-durable 的 SQLite（var/fish.db）只读抽取 `pi.tool-result`（toolName === "browser"）记录：
  * - 严格使用 `new DatabaseSync(dbPath, { readOnly: true })` 打开，绝不写库；
- * - 直接扫描 `entries` 表，不按 `head` 截断，完整保留换页（reset）前的历史记录；
+ * - 只读 `entries` 表、不按 `head` 截断，完整保留换页（reset）前的历史记录；不读取 `pi.session-doc` /
+ *   `documents.record` 的 `fish.chats` 映射，也不再手工重放 pi-durable 的 delta 编码；
+ * - 群 / 人格信息只取审计条目自带的 `details.chatKey` / `details.persona`，缺省直接回退 `conversation_id` 与「默认」；
  * - 切日口径统一使用本地时区 `localDay()`。
  */
 import { existsSync } from "node:fs";
@@ -62,11 +63,6 @@ export interface BrowserAuditEntry {
   outputText?: string;
 }
 
-interface ChatMapping {
-  chatKey: string;
-  persona: string;
-}
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -95,137 +91,6 @@ function formatLocalDateTime(ts: number): string {
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${localDay(ts)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-/** 轻量应用 chord delta 对 `chats` / `personas` 对象的 `s`（设值）与 `d`（删键）操作。 */
-function applySimpleChatsDelta(state: Record<string, unknown>, wireOps: unknown): void {
-  if (!Array.isArray(wireOps)) return;
-  const pathTable = new Map<number, unknown[]>();
-  let prevPath: unknown[] | undefined;
-
-  for (const op of wireOps) {
-    if (!Array.isArray(op) || typeof op[0] !== "string") continue;
-    const tag = op[0];
-    if (tag === "#") {
-      if (typeof op[1] === "number" && Array.isArray(op[2])) pathTable.set(op[1], op[2]);
-      continue;
-    }
-    if (tag === "r") {
-      pathTable.clear();
-      prevPath = undefined;
-      continue;
-    }
-
-    const isShort = (tag === "d" && op.length === 1) || (tag !== "d" && op.length === 2);
-    let path: unknown[] | undefined;
-    if (isShort) {
-      path = prevPath;
-    } else if (typeof op[1] === "number") {
-      path = pathTable.get(op[1]);
-    } else if (Array.isArray(op[1])) {
-      path = op[1];
-    }
-    if (!path || path.length === 0) continue;
-    prevPath = path;
-
-    if (tag !== "s" && tag !== "d") continue;
-    let cur: Record<string, unknown> = state;
-    let valid = true;
-    for (let i = 0; i < path.length - 1; i++) {
-      const seg = String(path[i]);
-      if (!isPlainObject(cur[seg])) {
-        if (tag === "s") cur[seg] = {};
-        else {
-          valid = false;
-          break;
-        }
-      }
-      cur = cur[seg] as Record<string, unknown>;
-    }
-    if (!valid) continue;
-    const leaf = String(path[path.length - 1]);
-    if (tag === "s") {
-      cur[leaf] = isShort ? op[1] : op[2];
-    } else {
-      delete cur[leaf];
-    }
-  }
-}
-
-function extractChatsStateFromRecord(record: unknown): Record<string, unknown> | undefined {
-  if (!isPlainObject(record)) return undefined;
-  for (const candidate of [record["value"], record["content"], record["data"], record]) {
-    if (isPlainObject(candidate) && isPlainObject(candidate["chats"])) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
-function loadChatsMapping(db: DatabaseSync, tables: Set<string>): Map<number, ChatMapping> {
-  const result = new Map<number, ChatMapping>();
-  if (!tables.has("documents")) return result;
-
-  const docCols = new Set(
-    (db.prepare("PRAGMA table_info(documents)").all() as { name: string }[]).map((c) => c.name),
-  );
-  const whereClauses = ["(kind = ? OR kind = ? OR json_extract(record, '$.kind') = ?)"];
-  if (docCols.has("retired_at")) whereClauses.push("retired_at IS NULL");
-  const orderBy = docCols.has("created_at") ? "created_at DESC, id DESC" : "id DESC";
-
-  const docRow = db
-    .prepare(`SELECT id, record FROM documents WHERE ${whereClauses.join(" AND ")} ORDER BY ${orderBy} LIMIT 1`)
-    .get(JSON.stringify("fish.chats"), "fish.chats", "fish.chats") as { id: number; record: string } | undefined;
-  if (!docRow) return result;
-
-  let state: Record<string, unknown> | undefined;
-
-  if (tables.has("document_revisions")) {
-    const baseRow = db
-      .prepare(
-        "SELECT seq, content FROM document_revisions WHERE document_id = ? AND kind = 'base' ORDER BY seq DESC LIMIT 1",
-      )
-      .get(docRow.id) as { seq: number; content: string } | undefined;
-    if (baseRow) {
-      try {
-        const parsed = JSON.parse(baseRow.content);
-        if (isPlainObject(parsed)) {
-          state = parsed;
-          const deltas = db
-            .prepare("SELECT content FROM document_revisions WHERE document_id = ? AND kind = 'delta' AND seq > ? ORDER BY seq ASC")
-            .all(docRow.id, baseRow.seq) as { content: string }[];
-          for (const d of deltas) {
-            try {
-              applySimpleChatsDelta(state, JSON.parse(d.content));
-            } catch {
-              // 单条 delta 异常不影响已有 base 解析
-            }
-          }
-        }
-      } catch {
-        state = undefined;
-      }
-    }
-  }
-
-  if (!state) {
-    try {
-      state = extractChatsStateFromRecord(JSON.parse(docRow.record));
-    } catch {
-      state = undefined;
-    }
-  }
-
-  if (!state || !isPlainObject(state["chats"])) return result;
-
-  for (const [mapKey, convId] of Object.entries(state["chats"])) {
-    if (typeof convId !== "number" || !Number.isFinite(convId)) continue;
-    const hash = mapKey.lastIndexOf("#");
-    const chatKey = hash >= 0 ? mapKey.slice(0, hash) : mapKey;
-    const persona = hash >= 0 ? mapKey.slice(hash + 1) || DEFAULT_PERSONA : DEFAULT_PERSONA;
-    result.set(convId, { chatKey, persona });
-  }
-  return result;
 }
 
 function normalizeSteps(raw: unknown): BrowserAuditStepEntry[] {
@@ -268,10 +133,7 @@ function matchesChatFilter(actualChatKey: string, filter: string): boolean {
   return false;
 }
 
-function parseBrowserEntry(
-  row: { id: number; conversation_id: number; record: string },
-  chatByConvId: Map<number, ChatMapping>,
-): BrowserAuditEntry[] {
+function parseBrowserEntry(row: { id: number; conversation_id: number; record: string }): BrowserAuditEntry[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(row.record);
@@ -284,7 +146,6 @@ function parseBrowserEntry(
   const model = parsed["model"];
   if (!Array.isArray(model)) return [];
 
-  const fallback = chatByConvId.get(row.conversation_id);
   const out: BrowserAuditEntry[] = [];
 
   for (const msg of model) {
@@ -303,8 +164,9 @@ function parseBrowserEntry(
 
     const rawChatKey = typeof details?.["chatKey"] === "string" ? details["chatKey"].trim() : "";
     const rawPersona = typeof details?.["persona"] === "string" ? details["persona"].trim() : "";
-    const chatKey = rawChatKey || fallback?.chatKey || String(row.conversation_id);
-    const persona = rawPersona || fallback?.persona || DEFAULT_PERSONA;
+    // 计划 B 起不再联表 fish.chats：历史条目缺 details.chatKey / persona 时直接回退 conversation_id 与「默认」
+    const chatKey = rawChatKey || String(row.conversation_id);
+    const persona = rawPersona || DEFAULT_PERSONA;
 
     const triggeredBy =
       typeof details?.["triggeredBy"] === "string" && details["triggeredBy"].trim()
@@ -379,7 +241,6 @@ export function queryBrowserAudit(dbPath: string, opts: BrowserAuditQueryOptions
       throw new Error(`fish.db 缺少 entries 表：${dbPath}`);
     }
 
-    const chatByConvId = loadChatsMapping(db, tables);
     const rows = db
       .prepare(
         `SELECT id, conversation_id, record
@@ -392,7 +253,7 @@ export function queryBrowserAudit(dbPath: string, opts: BrowserAuditQueryOptions
 
     const items: BrowserAuditEntry[] = [];
     for (const row of rows) {
-      for (const entry of parseBrowserEntry(row, chatByConvId)) {
+      for (const entry of parseBrowserEntry(row)) {
         if (sinceMs !== undefined && entry.timestamp < sinceMs) continue;
         if (opts.runId !== undefined && entry.runId !== opts.runId) continue;
         if (opts.persona !== undefined && entry.persona !== opts.persona) continue;

@@ -92,6 +92,7 @@ function createFullPiDurableDb(dbPath: string): void {
     JSON.stringify({ id: 1, kind: "fish.chats", scope: { kind: "session" }, version: 1, createdAt: 1 }),
   );
 
+  // 故意保留一份 fish.chats 映射（conv 20 → qq:group:200#凯尔希）：审计查询已不再读取它，用例必须证明映射被忽略
   db.prepare(
     `INSERT INTO document_revisions (document_id, seq, kind, version, content)
      VALUES (?, ?, 'base', 1, ?)`,
@@ -167,7 +168,7 @@ function createFullPiDurableDb(dbPath: string): void {
     }),
   );
 
-  // 3) 2 天前（换页 reset 之前），qq:group:200#凯尔希，details 故意缺省 chatKey/persona 触发 fish.chats 联表回填
+  // 3) 2 天前（换页 reset 之前），details 故意缺省 chatKey/persona：fish.chats 映射已不再读取，直接回退 conversation_id=20 与「默认」
   insertEntry.run(
     3,
     20,
@@ -321,19 +322,21 @@ test("queryBrowserAudit 只读打开真实 pi-durable 库、保留 reset 前条�
     ["run-latest", "run-1000", "run-kalsit-pre-reset"],
   );
 
-  // 验证 fish.chats 联表回填（#3 details 里 chatKey/persona 为空）
+  // #3 details 里 chatKey/persona 为空：不再联表 fish.chats，直接回退 conversation_id 与「默认」
   const kalsit = recent[2]!;
-  assert.equal(kalsit.chatKey, "qq:group:200");
-  assert.equal(kalsit.persona, "凯尔希");
+  assert.equal(kalsit.chatKey, "20");
+  assert.equal(kalsit.persona, "默认");
+  assert.equal(kalsit.conversationId, 20);
   assert.equal(kalsit.aborted, true);
   assert.equal(kalsit.isError, true);
   assert.equal(kalsit.steps.length, 2);
 
-  // 按 persona 筛选
-  const byPersona = queryBrowserAudit(dbPath, { persona: "凯尔希", now: NOW });
+  // fish.chats 里的「凯尔希」人格映射被彻底忽略
+  assert.deepEqual(queryBrowserAudit(dbPath, { persona: "凯尔希", now: NOW }), []);
+  const byPersona = queryBrowserAudit(dbPath, { persona: "默认", now: NOW });
   assert.deepEqual(
     byPersona.map((e) => e.runId),
-    ["run-kalsit-pre-reset"],
+    ["run-latest", "run-1000", "run-kalsit-pre-reset"],
   );
 
   // 按 chatKey 精确筛选（qq:group:100 不得匹配 qq:group:1000）
@@ -357,10 +360,26 @@ test("queryBrowserAudit 只读打开真实 pi-durable 库、保留 reset 前条�
     ["run-latest", "run-1000"],
   );
 
+  // 裸群号 --chat 100：按 `:100` 后缀命中 qq:group:100（含窗口外的 run-old），绝不误命中 qq:group:1000
+  const bare100 = queryBrowserAudit(dbPath, { chatKey: "100", days: 15, now: NOW });
+  assert.deepEqual(
+    bare100.map((e) => e.runId),
+    ["run-latest", "run-old"],
+  );
+  assert.deepEqual(
+    queryBrowserAudit(dbPath, { chatKey: "1000", days: 15, now: NOW }).map((e) => e.runId),
+    ["run-1000"],
+  );
+  // 带 #人格 后缀的筛选值只按群号部分匹配
+  assert.deepEqual(
+    queryBrowserAudit(dbPath, { chatKey: "100#默认", days: 15, now: NOW }).map((e) => e.runId),
+    ["run-latest", "run-old"],
+  );
+
   chmodSync(dbPath, 0o644);
 });
 
-test("queryBrowserAudit 兼容 documents.record 内嵌 fish.chats 与 { type: 'pi.tool-result' } 格式", () => {
+test("queryBrowserAudit 兼容 { type: 'pi.tool-result' } 格式，缺 details.chatKey 回退 conversation_id 且忽略 documents.record 内嵌的 fish.chats", () => {
   const dir = join(WORK, "compat");
   mkdirSync(dir, { recursive: true });
   const dbPath = join(dir, "fish.db");
@@ -379,10 +398,11 @@ test("queryBrowserAudit 兼容 documents.record 内嵌 fish.chats 与 { type: 'p
       record TEXT NOT NULL CHECK (json_valid(record))
     ) STRICT;
   `);
+  // 故意写入一份指向 conv 30 的 fish.chats 映射：审计必须忽略它
   db.prepare("INSERT INTO documents (id, kind, record) VALUES (1, 'fish.chats', ?)").run(
     JSON.stringify({
       kind: "fish.chats",
-      value: { chats: { "qq:private:999": 30 } },
+      value: { chats: { "qq:private:999#凯尔希": 30 } },
     }),
   );
   db.prepare("INSERT INTO entries (id, conversation_id, head, commit_seq, record) VALUES (1, 30, NULL, 1, ?)").run(
@@ -426,23 +446,25 @@ test("queryBrowserAudit 兼容 documents.record 内嵌 fish.chats 与 { type: 'p
 
   const items = queryBrowserAudit(dbPath, { now: NOW });
   assert.equal(items.length, 1);
-  assert.equal(items[0]!.chatKey, "qq:private:999");
+  assert.equal(items[0]!.chatKey, "30");
   assert.equal(items[0]!.persona, "默认");
   assert.equal(items[0]!.runId, "run-priv");
+  assert.deepEqual(queryBrowserAudit(dbPath, { persona: "凯尔希", now: NOW }), []);
 });
 
-test("formatBrowserAudit 渲染时间、群/人格、触发人、任务、每步动作/参数/URL跳转/摘录/截图与告警", () => {
+test("formatBrowserAudit 渲染时间、群/人格回退值、触发人、任务、每步动作/参数/URL跳转/摘录/历史截图与告警", () => {
   const dir = join(WORK, "fmt");
   mkdirSync(dir, { recursive: true });
   const dbPath = join(dir, "fish.db");
   createFullPiDurableDb(dbPath);
 
-  const items = queryBrowserAudit(dbPath, { persona: "凯尔希", now: NOW });
+  const items = queryBrowserAudit(dbPath, { runId: "run-kalsit-pre-reset", now: NOW });
   const rendered = formatBrowserAudit(items);
 
   assert.match(rendered, /run-kalsit-pre-reset/);
-  assert.match(rendered, /qq:group:200/);
-  assert.match(rendered, /凯尔希/);
+  // 缺 details.chatKey/persona 时渲染回退值：conversation_id 与「默认」
+  assert.match(rendered, /\| 20 \(默认\) \|/);
+  assert.doesNotMatch(rendered, /qq:group:200|凯尔希/);
   assert.match(rendered, /20001/);
   assert.match(rendered, /调研罗德岛公开资料/);
   assert.match(rendered, /goto/);
@@ -469,31 +491,12 @@ test("parseBrowserAuditCliArgs 与异常/边界场景处理", () => {
   assert.throws(() => queryBrowserAudit(join(WORK, "missing.db")), /不存在/);
 });
 
-test("queryBrowserAudit 支持 document_revisions delta 与裸群号匹配", () => {
-  const dir = join(WORK, "delta");
+test("queryBrowserAudit 仅凭 entries 表（无 documents / document_revisions）即可工作，裸群号 100 绝不误命中 1000", () => {
+  const dir = join(WORK, "bare");
   mkdirSync(dir, { recursive: true });
   const dbPath = join(dir, "fish.db");
   const db = new DatabaseSync(dbPath);
   db.exec(`
-    CREATE TABLE documents (
-      id INTEGER PRIMARY KEY,
-      kind TEXT NOT NULL,
-      family INTEGER NOT NULL CHECK (family IN (0, 1)),
-      key_value TEXT NOT NULL,
-      scope_kind TEXT NOT NULL CHECK (scope_kind IN ('session', 'conversation', 'task')),
-      owner_id INTEGER NOT NULL,
-      created_at INTEGER NOT NULL,
-      retired_at INTEGER,
-      record TEXT NOT NULL CHECK (json_valid(record))
-    ) STRICT;
-    CREATE TABLE document_revisions (
-      document_id INTEGER NOT NULL,
-      seq INTEGER NOT NULL,
-      kind TEXT NOT NULL CHECK (kind IN ('base', 'delta')),
-      version INTEGER NOT NULL,
-      content TEXT NOT NULL CHECK (json_valid(content)),
-      PRIMARY KEY (document_id, seq)
-    ) STRICT;
     CREATE TABLE entries (
       id INTEGER PRIMARY KEY,
       conversation_id INTEGER NOT NULL,
@@ -502,38 +505,40 @@ test("queryBrowserAudit 支持 document_revisions delta 与裸群号匹配", () 
       record TEXT NOT NULL CHECK (json_valid(record))
     ) STRICT;
   `);
-
-  db.prepare(
-    `INSERT INTO documents (id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record)
-     VALUES (1, ?, 0, '""', 'session', 0, 1, NULL, ?)`,
-  ).run(JSON.stringify("fish.chats"), JSON.stringify({ id: 1, kind: "fish.chats", version: 1 }));
-  db.prepare("INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (1, 1, 'base', 1, ?)").run(
-    JSON.stringify({ chats: {} }),
-  );
-  db.prepare("INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (1, 2, 'delta', 1, ?)").run(
-    JSON.stringify([["s", ["chats", "qq:group:777#阿米娅"], 77]]),
-  );
-  db.prepare("INSERT INTO entries (id, conversation_id, head, commit_seq, record) VALUES (1, 77, NULL, 1, ?)").run(
+  const insert = db.prepare("INSERT INTO entries (id, conversation_id, head, commit_seq, record) VALUES (?, ?, NULL, ?, ?)");
+  const mk = (runId: string, chatKey: string, ts: number) =>
     JSON.stringify({
       kind: "pi.tool-result",
       model: [
         {
           role: "toolResult",
-          toolCallId: "tc-77",
+          toolCallId: `tc-${runId}`,
           toolName: "browser",
           content: [{ type: "text", text: "ok" }],
-          details: makeDetails({ runId: "run-77", chatKey: "", persona: "" }),
+          details: makeDetails({ runId, chatKey, persona: "默认" }),
           isError: false,
-          timestamp: dayAt(0, 9, 0),
+          timestamp: ts,
         },
       ],
-    }),
-  );
+    });
+  insert.run(1, 10, 1, mk("run-g100", "qq:group:100", dayAt(0, 9, 0)));
+  insert.run(2, 11, 2, mk("run-g1000", "qq:group:1000", dayAt(0, 9, 5)));
+  insert.run(3, 12, 3, mk("run-g10000", "qq:group:10000", dayAt(0, 9, 10)));
+  insert.run(4, 13, 4, mk("run-p100", "qq:private:100", dayAt(0, 9, 15)));
   db.close();
 
-  const byBareId = queryBrowserAudit(dbPath, { chatKey: "777", now: NOW });
-  assert.equal(byBareId.length, 1);
-  assert.equal(byBareId[0]!.chatKey, "qq:group:777");
-  assert.equal(byBareId[0]!.persona, "阿米娅");
-  assert.equal(queryBrowserAudit(dbPath, { chatKey: "77", now: NOW }).length, 0);
+  // 裸群号按 `:<id>` 后缀匹配：qq:group:100 命中，qq:group:1000 / qq:group:10000 不命中
+  assert.deepEqual(
+    queryBrowserAudit(dbPath, { chatKey: "100", now: NOW }).map((e) => e.runId),
+    ["run-p100", "run-g100"],
+  );
+  assert.deepEqual(
+    queryBrowserAudit(dbPath, { chatKey: "qq:group:100", now: NOW }).map((e) => e.runId),
+    ["run-g100"],
+  );
+  assert.deepEqual(
+    queryBrowserAudit(dbPath, { chatKey: "1000", now: NOW }).map((e) => e.runId),
+    ["run-g1000"],
+  );
+  assert.equal(queryBrowserAudit(dbPath, { chatKey: "10", now: NOW }).length, 0);
 });
