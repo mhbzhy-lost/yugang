@@ -8,12 +8,10 @@ import { join } from "node:path";
 import {
   isBlockedHost,
   isBlockedIp,
-  sanitizePersonaDirName,
   validateBrowserUrl,
   validateRunId,
 } from "../src/browser/ssrf.ts";
 import { startGuardProxy } from "../browser-server/guard-proxy.mjs";
-import { mergeStorageStates } from "../browser-server/storage-merge.mjs";
 import { cleanupStaleSingletonLocks } from "../browser-server/server.mjs";
 
 function listenHttp(server: http.Server): Promise<number> {
@@ -425,132 +423,7 @@ test("startGuardProxy 拒绝 https 上游与非明文 HTTP/Upgrade 目标，且�
   }
 });
 
-test("mergeStorageStates 保留已有站点状态、按 (domain,path,name) 覆盖、合并 origins 并将 session cookie 长期化", () => {
-  const nowSec = 1_700_000_000;
-  const expectedPromoted = nowSec + 90 * 86_400;
-
-  const existing = {
-    cookies: [
-      {
-        name: "sid",
-        value: "siteA-old",
-        domain: ".a.example.com",
-        path: "/",
-        expires: nowSec + 3600,
-        httpOnly: true,
-        secure: true,
-        sameSite: "Lax" as const,
-      },
-      {
-        name: "shared",
-        value: "from-A",
-        domain: ".b.example.com",
-        path: "/",
-        expires: nowSec + 1000,
-        httpOnly: false,
-        secure: true,
-        sameSite: "Lax" as const,
-      },
-      {
-        name: "shared",
-        value: "from-B-subpath",
-        domain: ".b.example.com",
-        path: "/sub",
-        expires: nowSec + 1000,
-        httpOnly: false,
-        secure: true,
-        sameSite: "Lax" as const,
-      },
-    ],
-    origins: [
-      {
-        origin: "https://a.example.com",
-        localStorage: [
-          { name: "theme", value: "dark" },
-          { name: "token", value: "a-secret" },
-        ],
-        indexedDB: [
-          { name: "dbA", version: 1, stores: [] },
-        ],
-      },
-    ],
-  };
-
-  const incoming = {
-    cookies: [
-      {
-        name: "shared",
-        value: "from-B-new",
-        domain: ".b.example.com",
-        path: "/",
-        expires: -1,
-        httpOnly: true,
-        secure: true,
-        sameSite: "None" as const,
-      },
-      {
-        name: "b_session",
-        value: "sess-val",
-        domain: ".b.example.com",
-        path: "/app",
-        expires: -1,
-        httpOnly: true,
-        secure: true,
-        sameSite: "Lax" as const,
-      },
-    ],
-    origins: [
-      {
-        origin: "https://a.example.com",
-        localStorage: [{ name: "token", value: "a-refreshed" }],
-        indexedDB: [{ name: "dbA2", version: 1, stores: [] }],
-      },
-      {
-        origin: "https://b.example.com",
-        localStorage: [{ name: "uid", value: "42" }],
-        indexedDB: [{ name: "fbAuth", version: 1, stores: [] }],
-      },
-    ],
-  };
-
-  const merged = mergeStorageStates(existing, incoming, nowSec);
-
-  // Inputs remain unmutated
-  assert.equal(existing.cookies[1]?.value, "from-A");
-  assert.equal(incoming.cookies[0]?.expires, -1);
-
-  // Site A cookie preserved; (domain, path, name) matched cookie overwritten & promoted; subpath preserved
-  assert.equal(merged.cookies.length, 4);
-  const byKey = new Map(merged.cookies.map((c) => [`${c.domain}|${c.path}|${c.name}`, c]));
-  assert.equal(byKey.get(".a.example.com|/|sid")?.value, "siteA-old");
-  assert.equal(byKey.get(".b.example.com|/|shared")?.value, "from-B-new");
-  assert.equal(byKey.get(".b.example.com|/|shared")?.expires, expectedPromoted);
-  assert.equal(byKey.get(".b.example.com|/sub|shared")?.value, "from-B-subpath");
-  assert.equal(byKey.get(".b.example.com|/app|b_session")?.expires, expectedPromoted);
-
-  // Origins merged cleanly
-  assert.equal(merged.origins.length, 2);
-  const originA = merged.origins.find((o) => o.origin === "https://a.example.com");
-  const originB = merged.origins.find((o) => o.origin === "https://b.example.com");
-  assert.ok(originA && originB);
-  assert.deepEqual(originA.localStorage, [
-    { name: "theme", value: "dark" },
-    { name: "token", value: "a-refreshed" },
-  ]);
-  assert.equal(originA.indexedDB?.length, 2);
-  assert.deepEqual(originB.localStorage, [{ name: "uid", value: "42" }]);
-  assert.equal(originB.indexedDB?.length, 1);
-});
-
-test("sanitizePersonaDirName 与 validateRunId 拦截路径穿越、分隔符与空串", () => {
-  assert.equal(sanitizePersonaDirName("default"), "default");
-  assert.equal(sanitizePersonaDirName("鱼缸"), "鱼缸");
-  assert.equal(sanitizePersonaDirName("fish_01-prod"), "fish_01-prod");
-
-  for (const bad of ["", "   ", ".", "..", "a..b", "a/b", "a\\b", ".hidden", "foo\0bar", "_shared", "_SHARED", " _Shared "]) {
-    assert.throws(() => sanitizePersonaDirName(bad), `应当拒绝非法 persona: ${JSON.stringify(bad)}`);
-  }
-
+test("validateRunId 拦截路径穿越、分隔符与空串", () => {
   assert.equal(validateRunId("run-12345678"), "run-12345678");
   assert.equal(validateRunId("a1b2c3d4-e5f6-7890"), "a1b2c3d4-e5f6-7890");
   for (const bad of ["", "short", "..", "run/123456", "run\\123456", "RUN-12345678", "a".repeat(65)]) {
@@ -568,7 +441,7 @@ test("cleanupStaleSingletonLocks 递归清理残留 SingletonLock/Socket/Cookie�
   writeFileSync(join(defaultDir, "SingletonSocket"), "");
   writeFileSync(join(defaultDir, "SingletonCookie"), "");
   writeFileSync(join(defaultDir, "storage-state.json"), "{}");
-  // 历史多人格目录残留也一并清理
+  // 旧架构遗留的多人格目录残留也一并清理锁文件（不删真实 profile 内容）
   const legacyDir = join(profilesDir, "鱼缸");
   mkdirSync(legacyDir, { recursive: true });
   symlinkSync("dead-host-5678", join(legacyDir, "SingletonLock"));

@@ -1,79 +1,75 @@
-# 隔离浏览器预登录参考手册
+# 隔离浏览器预登录参考手册（单 profile）
 
 ## 命令与参数参考
 
 ```bash
-# 有头 Playwright 模式
-npm run browser:login -- --persona <人格名> [--domains d1,d2] [--url <起始网址>] [--proxy http://127.0.0.1:7897] [--channel chrome] [--fish | --ssh <host>]
-npm run browser:login -- --shared [--domains d1,d2] [--url <起始网址>] [--proxy http://127.0.0.1:7897] [--channel chrome] [--fish | --ssh <host>]
+# 有头 Playwright 模式（普通站点）
+npm run browser:login -- [--url <起始网址>] [--proxy http://127.0.0.1:7897] [--channel chrome] [--replace] [--ssh <host> [--compose-dir <dir>]]
 
-# 外部 Cookie 导入模式（不启动浏览器）
-npm run browser:login -- --shared --from-clipboard [--domains d1,d2] [--fish | --ssh <host>]
-npm run browser:login -- --persona <人格名> --from-file <path> [--delete-file] [--domains d1,d2] [--fish | --ssh <host>]
-
-# 只读查询与公共池撤销
-npm run browser:login -- --list [--fish | --ssh <host>]
-npm run browser:login -- --shared --revoke <domain> [--fish | --ssh <host>]
+# 外部 Cookie 导入模式（不启动浏览器；只接受 JSON）
+npm run browser:login -- --from-clipboard [--replace] [--ssh <host>]
+npm run browser:login -- --from-file <path> [--delete-file] [--replace] [--ssh <host>]
 ```
 
-- `--persona <name>`：对应 `var/browser-profiles/<name>`（如 `qwen`、`默认`），与 `--shared` 互斥（保留名 `_shared` 不可作为人格名）。
-- `--shared`：操作公共凭据池（`/profiles/_shared/`）。
-- `--domains <d1,d2>`：仅导出并导入命中任一指定域名及其子域的条目（逗号分隔或多次传入，多域名取并集）；仅当过滤后整份总命中数为 0 时跳过推送。
-- `--list`：只读查询公共池与各人格元数据摘要（域名、revision、同步版本、更新时间）。
-- `--revoke <domain>`：搭配 `--shared`，从公共池清理该域名及其子域并递增 revision，各人格下次冷启自动清理（不动私有域名）。
-- `--url <startUrl>` / `--proxy <url>` / `--channel <name>`：仅 Playwright 模式；`--channel` 限 1..32 位 `[a-zA-Z0-9_-]`；无本地仓库 `playwright` 时可用 `PLAYWRIGHT_MODULE_PATH=<包路径>` 加载外部包。
-- `--from-file <path>` / `--from-clipboard`：外部 Cookie 导入，互斥，须配 `--shared` 或 `--persona`，不可与 `--url`/`--proxy`/`--channel`/`--list`/`--revoke` 混用。
-- `--delete-file`：仅配 `--from-file`，导入**成功**后删除源文件；失败（含 `409 busy`）保留以便重试。`--from-clipboard` 仅支持 macOS（`pbpaste`/`pbcopy`），在读取后、推送前立即清空剪贴板（清空失败则中止导入；若后续遇 `409 busy` 失败需重新复制导出）。
-- `--fish` / `--ssh <host>`：远端投递通道，互斥（`--compose-dir` 默认 `~/yugang`）。
+| 参数 | 作用 | 约束 |
+| --- | --- | --- |
+| `--url <startUrl>` | 有头登录起始页 | 仅 `http:` / `https:`；与 `--from-*` 互斥 |
+| `--proxy <url>` | 有头登录代理 | 仅 `http:` / `https:` / `socks5:`；与 `--from-*` 互斥 |
+| `--channel <name>` | 有头登录浏览器 channel（如 `chrome`、`msedge`） | 1..32 位 `[a-zA-Z0-9_-]`；与 `--from-*` 互斥；无本地 `playwright` 时配 `PLAYWRIGHT_MODULE_PATH=<包路径>` |
+| `--from-file <path>` / `--from-clipboard` | 外部 Cookie JSON 导入，二者互斥 | `--from-file` 仅绝对路径；`--from-clipboard` 仅 macOS（`pbpaste`/`pbcopy`），读取后、写入前立即清空剪贴板（清空失败则中止） |
+| `--delete-file` | 导入**成功**后删除 `--from-file` 源文件 | 必须搭配 `--from-file`；失败时保留以便重试 |
+| `--replace` | 覆盖写：跳过与既有登录态合并（远端也跳过读取） | 缺省合并写 |
+| `--ssh <host>` | 远端落盘目标（主机别名 / `user@host`） | 字母数字 `. _ @ -`，≤128 字符；缺省落本机 |
+| `--compose-dir <dir>` | 远端仓库目录 | 必须搭配 `--ssh`；缺省 `~/yugang`；profile 根目录 = `<compose-dir>/var/browser-profiles` |
 
-### 外部导入支持的三种格式
+**已删除、传入即报「未知参数」**：`--persona` / `--shared` / `--domains` / `--list` / `--revoke` / `--fish`（多人格 profile、公共凭据池与 `fish.sh` 透传通道随 agent-browser 迁移整体下线）。
+
+### 外部导入支持的格式
 
 | 格式 | 来源 | 说明 |
 | --- | --- | --- |
-| Playwright `storageState` JSON | `context.storageState()` | `{ cookies: [...], origins?: [...] }`，保留 `localStorage`/`indexedDB` |
-| Cookie-Editor JSON 数组 | 开源版 `cgagnier/Moustachauve`「Export as JSON」 | 顶层数组；`sameSite: no_restriction` 在 `secure` 时归一为 `None`，否则降为 `Lax` |
-| Netscape `cookies.txt` | Get cookies.txt LOCALLY 等扩展 | 支持 `#HttpOnly_` 前缀，按 Tab 切 7 列 |
+| Playwright `storageState` JSON | `context.storageState()` | `{ cookies: [...], origins?: [...] }`，保留 `localStorage` / `indexedDB`；Cookie 项可含 `expirationDate` 与任意大小写 `sameSite` |
+| Cookie-Editor JSON 数组 | 开源版 `cgagnier/Moustachauve`「Export as JSON」 | 顶层数组；`sameSite: no_restriction` 在 `secure` 时归一为 `None`，否则降为 `Lax`；`hostOnly` / `session` / `storeId` 不透传 |
 
-`expirationDate` 向下取整，缺失或 `<= 0` 记 `-1`，容器侧自动将新登录会话 Cookie 提升为 +90 天持久化。
+- Netscape `cookies.txt` 纯文本**不再支持**（解析直接报错并提示改用 JSON）。
+- `expirationDate` / `expires` 向下取整，缺失或 `<= 0` 记 `-1`（会话 Cookie 原样保留，由 agent-browser `state load` 按 Playwright 语义回放，不再做 +90 天提升）。
 
-## 线上实测验收脚本（macmini `home_exec(target="mac")`）
+## 落盘契约
 
-每次验收使用新的 `runId`（匹配 `^[a-z0-9-]{8,64}$`，避免复用到已退役 `stale_run`），并在 `finally` 中确保调用 `/session/close` 释放独占会话：
+- **路径**：`var/browser-profiles/default/storage-state.json`（本机 `BROWSER_PROFILES_ROOT` 缺省 `<DATA_HOME>/browser-profiles`；容器内挂载为 `/profiles`）。
+- **本机直写**：`writeJsonAtomic`（`wx` 独占 `.tmp` → `rename`，`fileMode 0600` / `dirMode 0700`），不留 `.tmp`；既有文件被放宽权限时写后钉回 `0600`。
+- **远端 `--ssh`**（两步）：
+  1. 非 `--replace`：`ssh <host> -- cat <root>/default/storage-state.json` 读取既有登录态到内存合并（stderr 含 `No such file` 视为空；其它失败直接抛错不写入；内容损坏 fail closed 提示 `--replace`）。
+  2. 写入：`ssh <host> -- sh -c '<固定脚本>' sh <root>/default`，载荷只经 `stdin`：
+     ```sh
+     umask 077 && mkdir -p "$1" && f="$1/storage-state.json" && t="$f.tmp.$$" && cat > "$t" && mv -f "$t" "$f" && chmod 600 "$f"
+     ```
+     `umask 077` 保证目录 `0700` / 文件 `0600`，同目录 `.tmp.$$` 写完 `mv -f` 原子替换，半截写入不会污染正式文件。
+- **合并语义**：Cookie 按 `(domain, path, name)` 新值覆盖、其它站点保留；`origins` 按 `origin` 合并，`localStorage` / `indexedDB` 按 `name` 覆盖。摘要只含去重域名与计数，绝不含任何 cookie / localStorage 值。
+- **生效时机**：`browser-server` 每轮任务结束 `close` daemon；下一轮新 daemon 首次启动若文件存在，带完整代理与安全参数执行 `state load`。无需重启容器。
+
+## 线上验收脚本
 
 ```bash
-cd ~/yugang && /usr/local/bin/docker compose exec -T browser node -e '
-(async () => {
-  const base = "http://127.0.0.1:" + (process.env.BROWSER_PORT || "9333");
-  const headers = { "content-type": "application/json", authorization: "Bearer " + (process.env.BROWSER_SERVER_TOKEN || "") };
-  const persona = "默认";
-  const url = "https://e-hentai.org/home.php";
-  const runId = "verify-login-" + Date.now();
-  const post = (path, body) => fetch(base + path, { method: "POST", headers, body: JSON.stringify(body) });
-  try {
-    const res = await post("/session/action", { persona, runId, step: 0, action: "navigate", params: { url } });
-    const data = await res.json();
-    console.log(JSON.stringify({ httpStatus: res.status, ok: data.ok, navStatus: data.status, finalUrl: data.finalUrl, title: data.title, error: data.error, textHead: String(data.text || "").slice(0, 200) }));
-  } finally {
-    const closed = await post("/session/close", { persona }).catch(() => null);
-    if (closed) console.log(JSON.stringify({ closeStatus: closed.status, close: await closed.json() }));
-  }
-  const list = await (await fetch(base + "/profile/list", { headers })).json();
-  console.log(JSON.stringify({ sharedRevision: list.shared.revision, personas: list.personas.map((p) => ({ name: p.name, syncedSharedRevision: p.syncedSharedRevision })) }));
-})().catch((err) => { console.error(err.message); process.exit(1); });
-' </dev/null
+# 1) 权限与存在性（期望 -rw------- 且属主为运行 compose 的用户）
+ssh macmini -- ls -l ~/yugang/var/browser-profiles/default/storage-state.json
+
+# 2) 让鱼跑一次 browser 任务后查审计（navigate 的 status / finalUrl / Markdown 正文）
+.agents/skills/ops/scripts/fish.sh browser --days 1 --limit 5
 ```
 
 ## 设计原理与安全契约
 
-- **离线水合与增量合并**：`POST /profile/import-storage-state` 通过离线拦截桩页面将 `storageState` 写入 Linux profile（零外网请求、不留明文状态文件）；Cookie 按 `(domain, path, name)` 覆盖，`localStorage`/`indexedDB` 按 `name` 增量合并，保留既有站点登录态。
-- **公共凭据池与私有优先**：`--shared` 写入 `/profiles/_shared/` 并递增 `.yugang-shared-meta.json`（`0600`，零凭据值）中的 `revision`。各人格首次打开会话且 `syncedSharedRevision < shared.revision` 时，在安装 SSRF 守卫前先清理被撤销域名再增量水合；`--persona` 导入的域名记入 `privateDomains`，不会被公共池更新或撤销覆盖。
-- **零明文泄露**：载荷仅经 `stdin` 进入容器，容器内读 `process.env.BROWSER_SERVER_TOKEN` 鉴权，命令行参数、日志与错误提示均零明文。
-- **镜像部署提示**：`browser-server/` 由 `docker/Dockerfile.browser` 打包进镜像而非 bind mount，升级侧车代码后须 `docker compose build browser && docker compose up -d`。
+- **单 profile**：多个人格 profile 与 `_shared` 公共凭据池已删除；`default/` 是唯一 profile，`eh_browse` 工具与 `browser` 子代理共用同一份登录态。
+- **零明文泄露**：载荷只经内存、原子写或 `stdin` 进入远端；命令行参数、日志、错误提示与摘要均零明文（校验错误按下标定位字段，不回显值）。
+- **不依赖容器端口**：落盘走宿主文件系统而非 `docker compose exec` / `:9333`，鱼正在浏览时也能安全写入（下一次新 daemon 才会读取）。
+- **镜像部署提示**：`browser-server/` 由 `docker/Dockerfile.browser` 打包进镜像而非 bind mount，升级侧车代码后须 `docker compose build browser && docker compose up -d`；`var/browser-profiles` 为 bind mount，登录态随宿主 Time Machine 备份。
 
 ## 常见故障
 
-- **`HTTP 409 busy`**：鱼正在执行浏览任务，等数十秒后直接重试（`--from-file --delete-file` 失败时不删源文件）。
-- **`HTTP 401`**：核对宿主机 `.env` 与容器 `BROWSER_SERVER_TOKEN` 一致，必要时 `docker compose up -d --force-recreate browser`。
-- **`--fish` 找不到 `connect.sh`**：通过 `HOME_CONNECT=<路径>` 显式指定 home-connect 的 `connect.sh`。
-- **`--ssh macmini` 报 `docker: command not found`**：确认远端 `~/.zshenv` 的 `PATH` 含 `/usr/local/bin`。
-- **审计核验**：`npm run ops -- browser --persona <人格名> --days 7`。
+- **`未知参数: --shared`（或 `--persona` / `--list` …）**：旧语法已删除，按上表改用单 profile 参数。
+- **`现有登录态文件无法解析 … 请确认后用 --replace 覆盖`**：目标文件损坏（常见于手工编辑或半截写入），确认无需保留后加 `--replace`。
+- **`读取远端登录态失败` / `写入远端登录态失败`**：按尾部 stderr 排查；`ssh: connect to host … timed out` 多为不在家中网络，确认 home-connect / Tailscale 连通后重试。
+- **`--ssh macmini` 报 `sh: No such file or directory`**：远端仓库目录不在 `~/yugang`，加 `--compose-dir <dir>`。
+- **导入后页面仍是未登录**：等下一轮浏览任务（新 daemon 才 `state load`）；仍不行则核对摘要里的域名是否包含站点主域（如 `.e-hentai.org`），Cookie-Editor 导出时需在站点页面内操作。
+- **审计核验**：`npm run ops -- browser --days 7`。

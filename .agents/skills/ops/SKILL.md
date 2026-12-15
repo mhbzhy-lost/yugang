@@ -15,7 +15,7 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 | 鱼 `yugang-fish` | 容器，源码 bind mount `.:/app` | 改代码只需 `git pull` + `restart fish`，不重建镜像；鱼的 `restart` 工具 = 退出交给 restart 策略拉起 |
 | 新闻源 `yugang-60s` / 订阅网关 `yugang-cliproxyapi` | 同栈容器 | 仅内网 `http://sixty:4399` / `http://cliproxyapi:8317`，不发布宿主端口 |
 | 受限沙盒 `yugang-sandbox` | 同栈无网容器（`internal: true`） | 仅内网 `http://sandbox:8090`，只读根文件系统、按会话独立 UID 隔离，承接 `sandbox_*` 工具组 |
-| 隔离浏览器 `yugang-browser` | 同栈有网 Playwright 容器 | 仅内网 `http://browser:8091`，双层 SSRF 守卫代理，仅挂 `var/browser-profiles` 与 `var/media/browser`，承接 `browser` 子代理 |
+| 隔离浏览器 `yugang-browser` | 同栈有网 agent-browser + 原生 Chromium 容器 | 仅内网 `http://browser:9333`，双层 SSRF 守卫代理，rootfs 只读、仅挂 `var/browser-profiles`（单 profile `default/`，登录态 `storage-state.json` 恒 0600），承接 `browser` 子代理；无截屏，页面内容经 Markdown / ARIA 快照落沙盒 |
 | 协议端 QQ + NapCat | **宿主 native**，LaunchAgent `com.yugang.qq-native` | OneBot 正向 WS `127.0.0.1:3001`（容器经 `host.docker.internal` 连）；`com.yugang.qq-restart` 每日 05:00 触发、44h 冷却闸 ⇒ 每 48h 自动重启 QQ |
 | 数据 | 宿主 `~/yugang/var/`（`./var:/data`，零 named volume） | `fish.db` / `chatlog/` / `usage/<day>/` / `media/` / `sent.json` / `cliproxyapi/` |
 | ComfyUI + Magnitude | Native Ubuntu (`ubuntu-5090d`, `192.168.31.25:8188` / `8895`)，宿主 SSH 隧道 `18190` / `18195` | 本地 `draw` 与 `/draw` 前置 LLM 后端；容器内由 socat 转发到 loopback |
@@ -78,7 +78,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 
 - **语音**：`voices[人格名]` 是唯一音色来源，**无兜底**，没配 = 该人格没有语音（`voice_off`）。主路径 `engine: "qwen-tts"`（`url` / `model` / `voice` 必填，`provider` 缺省 `qwen-token-plan-cn`，key 由宿主运行时从 `config/auth.json` 现读注入内存）；本地 GPT-SoVITS（省略 engine 或 `gpt-sovits`：`url` / `gptModel` / `sovitsModel` / `referWav` / `referText` 必填）为兼容引擎。把 `apiKey` 写进 `fish.config.json` 会被整块拒绝。
 - 四大协议 `baseUrl`：`openai-completions` / `openai-responses` 带 `/v1`；`anthropic-messages` **不带** `/v1`；`google-generative-ai` **必须带** `/v1beta`。`compose.yaml` 的 `NO_PROXY` 必须含 `cliproxyapi` / `sixty` / `sandbox` / `browser` / `host.docker.internal`。
-- 已删除、写了只告警的旧键：`thinkingLevel`（改 `thinking`）、`ambientMinIntervalSeconds` / `watchAmbientChance` / `engagement`、`ambientChance` / `ambientChanceByGroup`、`salvagePlainReply`、`compact.maxEntries` / `maxChars`。
+- 已删除、写了只告警的旧键：`thinkingLevel`（改 `thinking`）、`ambientMinIntervalSeconds` / `watchAmbientChance` / `engagement`、`ambientChance` / `ambientChanceByGroup`、`salvagePlainReply`、`compact.maxEntries` / `maxChars`、`browserScreenshotSend`（浏览器截屏直发已下线，`browser/` 目录下的截图没有直发出口）。
 
 ## 故障分流
 

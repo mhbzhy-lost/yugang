@@ -1,35 +1,29 @@
 /**
- * 隔离浏览器侧车登录态同步模块。
+ * 隔离浏览器侧车登录态同步模块（单 profile）。
  *
- * 将本机 Playwright 导出的 `storageState({ indexedDB: true })`（或外部 Cookie 导入解析结果）通过 stdin 管道
- * 推送到本机或远端（直连 `--ssh <host>`，或经 `.agents/skills/ops/scripts/fish.sh` → home-connect 的 `--fish` 通道）
- * 的 `browser` 容器 `/profile/import-storage-state`。
- * 容器内直接读取 `process.env.BROWSER_SERVER_TOKEN` 鉴权，命令行参数与日志零明文泄露。
+ * 将本机 Playwright 导出的 `storageState({ indexedDB: true })`（或外部 Cookie 导入解析结果）落到
+ * `var/browser-profiles/default/storage-state.json`（严格 `0600`），远端经 `ssh <host>` 先读合并再由 stdin
+ * 投递、`umask 077` + `tmp` + `mv` 原子落盘。容器内 agent-browser 在下轮新 daemon 首次启动时自动 `state load`，
+ * 不依赖容器内任何 HTTP 端口；命令行参数、日志与错误提示零明文泄露。
  */
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-// @ts-ignore 纯 JS sidecar 模块无 .d.ts，复用唯一事实源避免重复实现
-import { filterStorageStateByDomains as rawFilterStorageStateByDomains } from "../../browser-server/storage-merge.mjs";
-import { REPO_ROOT } from "../paths.ts";
-import { normalizeDomainRule, sanitizePersonaDirName } from "./ssrf.ts";
+import { writeJsonAtomic } from "../lib/fs.ts";
+import { BROWSER_PROFILES_ROOT } from "../paths.ts";
 
 const MAX_PAYLOAD_BYTES = 20 * 1024 * 1024;
-const DEFAULT_REMOTE_COMPOSE_DIR = "~/yugang";
-const DEFAULT_TOKEN_ENV = "BROWSER_SERVER_TOKEN";
+const DEFAULT_REMOTE_PROFILES_ROOT = "~/yugang/var/browser-profiles";
+const DEFAULT_PROFILE_DIRNAME = "default";
+export const STORAGE_STATE_FILENAME = "storage-state.json";
 const DEFAULT_TIMEOUT_MS = 60_000;
 
-/**
- * `--fish` 通道脚本：仓库内唯一运维入口（路径只从 `REPO_ROOT` 派生，不写死任何本机绝对路径）。
- * 默认 `cd ~/yugang` 后原样透传命令，并经 home-connect 连到 macmini；未传 `composeDir` 时省略 `-f`。
- */
-function defaultFishScriptPath(): string {
-  return join(REPO_ROOT, ".agents", "skills", "ops", "scripts", "fish.sh");
-}
-
 const SAFE_SSH_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}$/;
-const SAFE_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const SAFE_TILDE_DIR_RE = /^~(\/[a-zA-Z0-9._-]+)*$/;
-const SAFE_PLAIN_PATH_RE = /^[a-zA-Z0-9_./-]+$/;
+const SAFE_TILDE_DIR_RE = /^~(\/[a-zA-Z0-9._-]+)+$/;
+const SAFE_PLAIN_PATH_RE = /^\/[a-zA-Z0-9_./-]+$/;
+
+/** 远端 `cat` 未命中文件时的 stderr 特征（macOS / Linux coreutils 一致）。 */
+const REMOTE_MISSING_FILE_RE = /No such file|not found|does not exist/i;
 
 export interface StorageStateCookie {
   name: string;
@@ -64,35 +58,6 @@ export interface StorageStateSummary {
   originCount: number;
 }
 
-export interface ImportSummary extends StorageStateSummary {
-  ok: true;
-  persona?: string;
-  shared?: true;
-  revision?: number;
-}
-
-export type BrowserProfileEndpoint =
-  | "/profile/import-storage-state"
-  | "/profile/shared/revoke"
-  | "/profile/list";
-
-export interface BuildDockerExecArgsOptions {
-  /** 经 `fish.sh` → home-connect 连到 macmini 线上容器（与 `sshHost` 互斥）。 */
-  readonly viaFish?: boolean;
-  /** `fish.sh` 路径；缺省取 `<REPO_ROOT>/.agents/skills/ops/scripts/fish.sh`（主要供测试注入）。 */
-  readonly fishScriptPath?: string;
-  readonly sshHost?: string;
-  readonly composeDir?: string;
-  readonly tokenEnv?: string;
-  readonly method?: "GET" | "POST";
-  readonly endpoint?: BrowserProfileEndpoint;
-}
-
-export interface DockerExecCommand {
-  readonly cmd: string;
-  readonly args: string[];
-}
-
 export type ExecRunner = (
   cmd: string,
   args: readonly string[],
@@ -100,79 +65,22 @@ export type ExecRunner = (
   timeoutMs: number,
 ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
-export interface PushStorageStateOptions {
-  readonly persona?: string;
-  readonly shared?: boolean;
-  readonly storageState: StorageStatePayload;
-  readonly viaFish?: boolean;
-  readonly fishScriptPath?: string;
-  readonly sshHost?: string;
-  readonly composeDir?: string;
-  readonly tokenEnv?: string;
-  readonly token?: string;
+export interface WriteSharedStorageStateOptions {
+  /** `storage-state.json` 所在目录；缺省 `<BROWSER_PROFILES_ROOT>/default`。 */
+  readonly profileDir?: string;
+  /** 覆盖写：跳过与既有登录态合并。 */
+  readonly replace?: boolean;
+}
+
+export interface PushStorageStateOverSshOptions {
+  /** `ssh` 目标（主机别名 / `user@host`），按 `SAFE_SSH_HOST_RE` 校验。 */
+  readonly sshTarget: string;
+  /** 远端 profile 根目录（`default/` 的父目录）；缺省 `~/yugang/var/browser-profiles`。 */
+  readonly remoteRoot?: string;
+  /** 覆盖写：跳过读取远端既有登录态。 */
+  readonly replace?: boolean;
+  readonly execRunner?: ExecRunner;
   readonly timeoutMs?: number;
-  readonly runExec?: ExecRunner;
-}
-
-export interface RevokeSharedDomainOptions {
-  readonly domain: string;
-  readonly viaFish?: boolean;
-  readonly fishScriptPath?: string;
-  readonly sshHost?: string;
-  readonly composeDir?: string;
-  readonly tokenEnv?: string;
-  readonly timeoutMs?: number;
-  readonly runExec?: ExecRunner;
-}
-
-export interface RevokeSharedDomainResult {
-  readonly ok: true;
-  readonly domain: string;
-  readonly revision: number;
-  readonly removedCookies: number;
-  readonly removedOrigins: number;
-  readonly remainingDomains: string[];
-}
-
-export interface ListProfilesOptions {
-  readonly viaFish?: boolean;
-  readonly fishScriptPath?: string;
-  readonly sshHost?: string;
-  readonly composeDir?: string;
-  readonly tokenEnv?: string;
-  readonly timeoutMs?: number;
-  readonly runExec?: ExecRunner;
-}
-
-export interface SharedProfileSummary {
-  readonly exists: boolean;
-  readonly revision: number;
-  readonly domains: string[];
-  readonly revokedDomains: Record<string, number>;
-  readonly updatedAt: string | null;
-}
-
-export interface PersonaProfileSummary {
-  readonly name: string;
-  readonly privateDomains: string[];
-  readonly syncedSharedRevision: number;
-  readonly updatedAt: string | null;
-}
-
-export interface ProfileListResult {
-  readonly ok: true;
-  readonly shared: SharedProfileSummary;
-  readonly personas: PersonaProfileSummary[];
-}
-
-/**
- * 按域名白名单过滤 storageState（复用 browser-server/storage-merge.mjs 唯一事实源）。
- */
-export function filterStorageStateByDomains(
-  state: StorageStatePayload,
-  domains: readonly string[],
-): StorageStatePayload {
-  return rawFilterStorageStateByDomains(state, domains) as StorageStatePayload;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -251,6 +159,7 @@ function validateOrigin(raw: unknown, index: number): StorageStateOrigin {
 
 /**
  * 校验 Playwright `storageState({ indexedDB: true })` 结构，拒绝畸形数据且不在异常中泄露敏感值。
+ * 会话 Cookie 的 `expires: -1` 原样保留（agent-browser `state load` 直接按 Playwright 语义回放）。
  */
 export function validateStorageState(raw: unknown): StorageStatePayload {
   if (!isPlainObject(raw)) {
@@ -271,9 +180,6 @@ export function validateStorageState(raw: unknown): StorageStatePayload {
   return { cookies, origins };
 }
 
-const NETSCAPE_HTTPONLY_PREFIX = "#HttpOnly_";
-const NETSCAPE_FIELD_COUNT = 7;
-
 function toFiniteNumber(value: unknown): number {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : NaN;
@@ -285,7 +191,7 @@ function toFiniteNumber(value: unknown): number {
 }
 
 /**
- * 过期时间规范化：`expirationDate`（Cookie-Editor）优先，其次 `expires`（Playwright / cookies.txt）；
+ * 过期时间规范化：`expirationDate`（Cookie-Editor）优先，其次 `expires`（Playwright）；
  * 浮点或整数 Unix 秒一律向下取整，缺失 / 非数值 / `<= 0`（会话 Cookie）统一为 `-1`。
  */
 function normalizeExternalExpires(expirationDate: unknown, expires: unknown): number {
@@ -321,7 +227,7 @@ function normalizeExternalCookie(raw: unknown): unknown {
   }
   const secure = raw["secure"] === true;
   const path = typeof raw["path"] === "string" && raw["path"].length > 0 ? raw["path"] : "/";
-  const cookie: Record<string, unknown> = {
+  return {
     name: raw["name"],
     value: raw["value"],
     domain: raw["domain"],
@@ -331,60 +237,13 @@ function normalizeExternalCookie(raw: unknown): unknown {
     secure,
     sameSite: normalizeExternalSameSite(raw["sameSite"], secure),
   };
-  return cookie;
 }
 
-function parseNetscapeCookiesInput(text: string): StorageStatePayload {
-  const cookies: unknown[] = [];
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    let line = lines[i].trimStart();
-    if (!line || !line.trim()) {
-      continue;
-    }
-    let httpOnly = false;
-    if (line.startsWith(NETSCAPE_HTTPONLY_PREFIX)) {
-      httpOnly = true;
-      line = line.slice(NETSCAPE_HTTPONLY_PREFIX.length);
-    } else if (line.startsWith("#")) {
-      continue;
-    }
-
-    const fields = line.split("\t");
-    if (fields.length < NETSCAPE_FIELD_COUNT) {
-      throw new Error(
-        `无法识别的 Cookie 导出格式：cookies.txt 第 ${i + 1} 行不足 7 列 Tab 分隔字段（domain / flag / path / secure / expires / name / value）`,
-      );
-    }
-    const [domain, , path, secureFlag, expires, name, ...rest] = fields;
-    const secure = secureFlag.trim().toUpperCase() === "TRUE";
-    cookies.push(
-      normalizeExternalCookie({
-        name,
-        value: rest.join("\t"),
-        domain,
-        path,
-        expires,
-        httpOnly,
-        secure,
-      }),
-    );
-  }
-
-  if (cookies.length === 0) {
-    throw new Error("Cookie 导入内容为空（cookies.txt 没有任何有效数据行）");
-  }
-  return validateStorageState({ cookies, origins: [] });
+function looksLikeNetscapeCookiesTxt(rawNoBom: string): boolean {
+  return rawNoBom.startsWith("# Netscape HTTP Cookie File") || rawNoBom.startsWith("#HttpOnly_");
 }
 
-function parseJsonCookiesInput(trimmedText: string, rawNoBom: string = trimmedText): StorageStatePayload {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmedText);
-  } catch {
-    return parseNetscapeCookiesInput(rawNoBom);
-  }
-
+function parseJsonCookiesInput(parsed: unknown): StorageStatePayload {
   // 开源版 Cookie-Editor（cgagnier/Moustachauve）「Export as JSON」：顶层数组
   if (Array.isArray(parsed)) {
     return validateStorageState({ cookies: parsed.map(normalizeExternalCookie), origins: [] });
@@ -411,16 +270,16 @@ function parseJsonCookiesInput(trimmedText: string, rawNoBom: string = trimmedTe
 }
 
 /**
- * 解析外部 Cookie 导入正文为 storageState，兼容三种标准格式：
+ * 解析外部 Cookie 导入正文为 storageState，只接受两种 JSON 格式：
  * 1. Playwright `storageState` JSON（`{ cookies, origins? }`，Cookie 项可含 `expirationDate` 与任意大小写 `sameSite`）；
- * 2. 开源版 Cookie-Editor（cgagnier/Moustachauve）JSON 数组；
- * 3. Netscape `cookies.txt`（支持 `#HttpOnly_` 前缀，忽略空行与 `#` 注释行，按 Tab 切 7 列）。
+ * 2. 开源版 Cookie-Editor（cgagnier/Moustachauve）JSON 数组。
  *
+ * Netscape `cookies.txt` 纯文本一律拒绝（会话 Cookie 无法可靠表达且易丢字段），提示改用 Cookie-Editor / Playwright 导出 JSON。
  * 规范化：`expirationDate` / `expires` 向下取整，缺失或 `<= 0` 记为 `-1`；`sameSite` 忽略大小写归一到
  * `Strict` / `Lax` / `None`（`None` 仅在 `secure` 时保留）；最终一律过 `validateStorageState`。
  * 任何错误分支都不回显原始正文或任何 Cookie 值。
  */
-export function parseExternalCookiesInput(rawText: string): StorageStatePayload {
+export function parseExternalCookiesJson(rawText: string): StorageStatePayload {
   if (typeof rawText !== "string") {
     throw new Error("Cookie 导入内容必须是字符串");
   }
@@ -429,7 +288,78 @@ export function parseExternalCookiesInput(rawText: string): StorageStatePayload 
   if (!trimmed) {
     throw new Error("Cookie 导入内容为空");
   }
-  return parseJsonCookiesInput(trimmed, noBom);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    if (looksLikeNetscapeCookiesTxt(trimmed)) {
+      throw new Error(
+        "不再支持 Netscape cookies.txt 纯文本：请在 Cookie-Editor（cgagnier/Moustachauve）或 Playwright storageState 中改用「Export as JSON」导出 JSON 后重试",
+      );
+    }
+    throw new Error("无法识别的 Cookie 导出格式：正文不是合法 JSON（也不接受 cookies.txt 纯文本，请用 Cookie-Editor / Playwright 导出 JSON）");
+  }
+  return parseJsonCookiesInput(parsed);
+}
+
+function cookieKey(cookie: StorageStateCookie): string {
+  return `${cookie.domain}|${cookie.path ?? "/"}|${cookie.name}`;
+}
+
+/**
+ * 按 `(domain, path, name)` 合并 Cookie、按 origin 合并 `localStorage` / `indexedDB`（按 `name` 覆盖），
+ * 新值优先、既有站点登录态全部保留，会话 Cookie 的 `expires: -1` 原样透传。输入不被改写。
+ */
+export function mergeStorageStatesSimple(
+  existing: StorageStatePayload | undefined,
+  incoming: StorageStatePayload,
+): StorageStatePayload {
+  if (!existing) {
+    return validateStorageState(incoming);
+  }
+
+  const cookies = new Map<string, StorageStateCookie>();
+  for (const cookie of existing.cookies) cookies.set(cookieKey(cookie), { ...cookie });
+  for (const cookie of incoming.cookies) cookies.set(cookieKey(cookie), { ...cookie });
+
+  const origins = new Map<string, StorageStateOrigin>();
+  for (const origin of existing.origins) {
+    origins.set(origin.origin, {
+      origin: origin.origin,
+      localStorage: origin.localStorage.map((e) => ({ ...e })),
+      ...(origin.indexedDB !== undefined
+        ? { indexedDB: origin.indexedDB.map((db) => (isPlainObject(db) ? { ...db } : db)) }
+        : {}),
+    });
+  }
+  for (const origin of incoming.origins) {
+    const merged = origins.get(origin.origin);
+    if (!merged) {
+      origins.set(origin.origin, {
+        origin: origin.origin,
+        localStorage: origin.localStorage.map((e) => ({ ...e })),
+        ...(origin.indexedDB !== undefined ? { indexedDB: origin.indexedDB.map((db) => db) } : {}),
+      });
+      continue;
+    }
+    const localStorage = new Map<string, StorageStateLocalStorageEntry>();
+    for (const entry of merged.localStorage) localStorage.set(entry.name, entry);
+    for (const entry of origin.localStorage) localStorage.set(entry.name, { ...entry });
+    merged.localStorage = Array.from(localStorage.values());
+
+    if (origin.indexedDB !== undefined) {
+      const byName = new Map<string, unknown>();
+      for (const db of merged.indexedDB ?? []) {
+        if (isPlainObject(db) && typeof db["name"] === "string") byName.set(db["name"], db);
+      }
+      for (const db of origin.indexedDB) {
+        if (isPlainObject(db) && typeof db["name"] === "string") byName.set(db["name"], db);
+      }
+      merged.indexedDB = Array.from(byName.values());
+    }
+  }
+
+  return validateStorageState({ cookies: Array.from(cookies.values()), origins: Array.from(origins.values()) });
 }
 
 /**
@@ -459,24 +389,12 @@ export function summarizeStorageState(state: StorageStatePayload): StorageStateS
 }
 
 /**
- * 将摘要格式化为终端可读文本（仅含目标、域名列表与计数，零明文泄露）。
+ * 将摘要格式化为终端可读文本（仅含目标路径、域名列表与计数，零明文泄露）。
  */
-export function formatStorageStateSummary(
-  summary: StorageStateSummary & {
-    readonly persona?: string;
-    readonly shared?: boolean;
-    readonly revision?: number;
-  },
-): string {
+export function formatStorageStateSummary(summary: StorageStateSummary & { readonly target?: string }): string {
   const lines: string[] = [];
-  if (summary.shared) {
-    lines.push(
-      summary.revision !== undefined
-        ? `目标: 公共凭据池 (_shared, rev=${summary.revision})`
-        : "目标: 公共凭据池 (_shared)",
-    );
-  } else if (summary.persona) {
-    lines.push(`人格: ${summary.persona}`);
+  if (summary.target) {
+    lines.push(`目标: ${summary.target}`);
   }
   lines.push(`域名 (${summary.domains.length}): ${summary.domains.length ? summary.domains.join(", ") : "无"}`);
   lines.push(`Cookie 数量: ${summary.cookieCount}`);
@@ -484,146 +402,66 @@ export function formatStorageStateSummary(
   return lines.join("\n");
 }
 
-const ALLOWED_BRIDGE_ENDPOINTS: ReadonlyMap<BrowserProfileEndpoint, "GET" | "POST"> = new Map([
-  ["/profile/import-storage-state", "POST"],
-  ["/profile/shared/revoke", "POST"],
-  ["/profile/list", "GET"],
-]);
-
-function buildContainerBridgeScript(
-  tokenEnv: string,
-  method: "GET" | "POST",
-  endpoint: BrowserProfileEndpoint,
-): string {
-  // 故意不使用单引号、反引号或 $，使单引号包裹传入 ssh 远程 shell 时无歧义且零转义风险。
-  const lines = ["(async () => {"];
-  if (method === "POST") {
-    lines.push("  const chunks = [];");
-    lines.push("  for await (const c of process.stdin) chunks.push(c);");
-    lines.push('  const body = Buffer.concat(chunks).toString("utf8");');
+/** 读取并校验既有 `storage-state.json`；文件缺失 / 空文件视为无既有登录态，损坏则 fail closed 提示 `--replace`。 */
+function readExistingStorageState(filePath: string): StorageStatePayload | undefined {
+  if (!existsSync(filePath)) return undefined;
+  const text = readFileSync(filePath, "utf8");
+  if (!text.trim()) return undefined;
+  try {
+    return validateStorageState(JSON.parse(text));
+  } catch {
+    throw new Error(`现有登录态文件无法解析（${STORAGE_STATE_FILENAME}），请确认后用 --replace 覆盖`);
   }
-  lines.push(`  const token = process.env["${tokenEnv}"] || "";`);
-  lines.push(
-    method === "POST"
-      ? '  const headers = { "content-type": "application/json" };'
-      : "  const headers = {};",
-  );
-  lines.push('  if (token) headers["authorization"] = "Bearer " + token;');
-  lines.push('  const port = process.env["BROWSER_PORT"] || "9333";');
-  lines.push(`  const res = await fetch("http://127.0.0.1:" + port + "${endpoint}", {`);
-  lines.push(`    method: "${method}",`);
-  lines.push("    headers,");
-  if (method === "POST") {
-    lines.push("    body,");
-  }
-  lines.push("  });");
-  lines.push("  const text = await res.text();");
-  lines.push("  process.stdout.write(JSON.stringify({ status: res.status, body: text }));");
-  lines.push("})().catch((err) => {");
-  lines.push('  process.stderr.write((err && err.message) ? err.message : String(err));');
-  lines.push("  process.exit(1);");
-  lines.push("});");
-  return lines.join(" ");
-}
-
-function formatRemoteComposeFile(composeDir: string): string {
-  const cleanDir = composeDir.trim().replace(/\/+$/, "");
-  if (!cleanDir || /[\u0000-\u001F\u007F]/.test(cleanDir)) {
-    throw new Error("composeDir 非法");
-  }
-  if (cleanDir.startsWith("~")) {
-    if (!SAFE_TILDE_DIR_RE.test(cleanDir)) {
-      throw new Error(`远端 composeDir 包含不安全字符: ${cleanDir}`);
-    }
-    return `${cleanDir}/compose.yaml`;
-  }
-  const file = `${cleanDir}/compose.yaml`;
-  if (SAFE_PLAIN_PATH_RE.test(file)) {
-    return file;
-  }
-  if (file.includes("'")) {
-    throw new Error("composeDir 不能包含单引号");
-  }
-  return `'${file}'`;
 }
 
 /**
- * 构造执行 `docker compose exec -T browser node -e ...` 的命令与参数，支持三条通道：
- * - 本机：直接 `docker compose ...`；
- * - 直连 SSH：`ssh <host> -- docker compose -f <compose> ...`；
- * - `--fish`：`fish.sh "<远端命令>"`（fish.sh 自带 `cd ~/yugang`，仅在显式传 `composeDir` 时追加 `-f`）。
- * 所有凭据均由容器环境变量读取，业务载荷由 stdin 传入，命令行参数不含任何敏感信息。
+ * 原子写 `var/browser-profiles/default/storage-state.json`（严格 `0600`、目录 `0700`），非 `replace` 时先与既有登录态内存合并。
+ * 下轮新 `runId` 启动 daemon 时由 sidecar 自动 `state load` 热生效，无需重启容器。
  */
-export function buildDockerExecArgs(opts: BuildDockerExecArgsOptions = {}): DockerExecCommand {
-  const tokenEnv = (opts.tokenEnv ?? DEFAULT_TOKEN_ENV).trim();
-  if (!SAFE_ENV_NAME_RE.test(tokenEnv)) {
-    throw new Error(`非法环境变量名: ${tokenEnv}`);
-  }
+export function writeSharedStorageState(
+  state: StorageStatePayload,
+  options: WriteSharedStorageStateOptions = {},
+): { path: string; summary: StorageStateSummary } {
+  const profileDir = options.profileDir ?? join(BROWSER_PROFILES_ROOT, DEFAULT_PROFILE_DIRNAME);
+  const filePath = join(profileDir, STORAGE_STATE_FILENAME);
+  const incoming = validateStorageState(state);
+  const merged = options.replace ? incoming : mergeStorageStatesSimple(readExistingStorageState(filePath), incoming);
 
-  const endpoint: BrowserProfileEndpoint = opts.endpoint ?? "/profile/import-storage-state";
-  const expectedMethod = ALLOWED_BRIDGE_ENDPOINTS.get(endpoint);
-  if (!expectedMethod) {
-    throw new Error(`不允许的容器桥接端点: ${String(endpoint)}`);
-  }
-  const method = opts.method ?? expectedMethod;
-  if (method !== expectedMethod) {
-    throw new Error(`端点 ${endpoint} 仅支持 ${expectedMethod}，收到 ${method}`);
-  }
+  writeJsonAtomic(filePath, merged, { fileMode: 0o600, dirMode: 0o700 });
 
-  const viaFish = opts.viaFish === true;
-  const sshHost = opts.sshHost?.trim();
-  if (viaFish && sshHost) {
-    throw new Error("--fish 与 --ssh 不能同时指定");
+  return { path: filePath, summary: summarizeStorageState(merged) };
+}
+
+function validateSshTarget(sshTarget: string): string {
+  const trimmed = sshTarget.trim();
+  if (!SAFE_SSH_HOST_RE.test(trimmed)) {
+    throw new Error("非法 sshTarget：仅允许主机别名或 user@host（字母数字 . _ @ -，≤128 字符）");
   }
+  return trimmed;
+}
 
-  const script = buildContainerBridgeScript(tokenEnv, method, endpoint);
-
-  if (viaFish) {
-    const injectedFishScript = opts.fishScriptPath?.trim();
-    const cmd = injectedFishScript || defaultFishScriptPath();
-    const composeFlag = opts.composeDir?.trim()
-      ? ` -f ${formatRemoteComposeFile(opts.composeDir.trim())}`
-      : "";
-    // fish.sh 把唯一参数原样交给远端 shell：桥接脚本已保证不含单引号 / 反引号 / $，单引号包裹零转义风险。
-    const remoteCmd = `/usr/local/bin/docker compose${composeFlag} exec -T browser node -e '${script}'`;
-    return { cmd, args: [remoteCmd] };
+/** 原文校验（不 trim，含空白的路径一律拒绝），通过后去掉尾部 `/`。 */
+function validateRemoteRoot(remoteRoot: string): string {
+  if (!SAFE_TILDE_DIR_RE.test(remoteRoot) && !SAFE_PLAIN_PATH_RE.test(remoteRoot)) {
+    throw new Error("非法 remoteRoot：仅允许 ~/path 或 /path 形式（字母数字 . _ / -，不允许空白、引号或 shell 元字符）");
   }
+  return remoteRoot.replace(/\/+$/, "");
+}
 
-  if (sshHost) {
-    if (!SAFE_SSH_HOST_RE.test(sshHost)) {
-      throw new Error(`非法 sshHost: ${sshHost}`);
-    }
-    const composeFile = formatRemoteComposeFile(opts.composeDir ?? DEFAULT_REMOTE_COMPOSE_DIR);
-    return {
-      cmd: "ssh",
-      args: [
-        sshHost,
-        "--",
-        "docker",
-        "compose",
-        "-f",
-        composeFile,
-        "exec",
-        "-T",
-        "browser",
-        "node",
-        "-e",
-        `'${script}'`,
-      ],
-    };
-  }
-
-  const localComposeArgs: string[] = ["compose"];
-  if (opts.composeDir?.trim()) {
-    const cleanDir = opts.composeDir.trim().replace(/\/+$/, "");
-    localComposeArgs.push("-f", `${cleanDir}/compose.yaml`);
-  }
-  localComposeArgs.push("exec", "-T", "browser", "node", "-e", script);
-
-  return {
-    cmd: "docker",
-    args: localComposeArgs,
-  };
+/**
+ * 远端原子落盘脚本：固定文本经 `sh -c` 执行，目录走位置参数 `$1`，载荷只经 stdin；`umask 077` 保证目录 `0700` / 文件 `0600`，
+ * 同目录 `.tmp.$$` 写完后 `mv -f` 原子替换，最后显式 `chmod 600` 钉回权限。脚本不得含单引号（远端 shell 以单引号包裹整段脚本）。
+ */
+function buildRemoteWriteScript(): string {
+  return [
+    "umask 077",
+    'mkdir -p "$1"',
+    'f="$1/storage-state.json"',
+    't="$f.tmp.$$"',
+    'cat > "$t"',
+    'mv -f "$t" "$f"',
+    'chmod 600 "$f"',
+  ].join(" && ");
 }
 
 function defaultExecRunner(
@@ -677,311 +515,53 @@ function defaultExecRunner(
   });
 }
 
-/**
- * 解析桥接脚本的响应信封 `{ status, body }`。
- * 直连与 `--ssh` 通道 stdout 只含这一行 JSON；`--fish` 通道经 fish.sh 的 `2>&1` 会把 stderr 并入 stdout，
- * docker compose 的告警行可能混在前面，故整体解析失败时从尾部逐行回找首个含数字 `status` 的 JSON 对象。
- */
-function parseBridgeEnvelope(stdout: string): { status?: number; body?: string } {
-  try {
-    const direct = JSON.parse(stdout) as unknown;
-    if (isPlainObject(direct)) {
-      return direct as { status?: number; body?: string };
-    }
-  } catch {
-    // 交给尾部逐行回找
-  }
+function trimRemoteError(stderr: string): string {
+  return stderr.trim().split(/\r?\n/).at(-1) ?? "";
+}
 
-  const lines = stdout.split("\n");
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i].trim();
-    if (!line.startsWith("{")) continue;
-    try {
-      const candidate = JSON.parse(line) as unknown;
-      if (isPlainObject(candidate) && typeof candidate["status"] === "number") {
-        return candidate as { status?: number; body?: string };
+/**
+ * 经 `ssh <target>` 把登录态落到远端 `var/browser-profiles/default/storage-state.json`：
+ * 非 `replace` 时先 `cat` 读取远端既有文件内存合并（缺失视为空、损坏 fail closed），
+ * 再经 `ssh <target> sh -c '<固定脚本>' sh <dir>` 由 stdin 投递 JSON，`umask 077` + `tmp` + `mv` 原子落盘 `0600`。
+ * 避免 `scp` 整目录覆盖其它站点或半截写入；载荷绝不进入命令行参数。
+ */
+export async function pushStorageStateOverSsh(
+  state: StorageStatePayload,
+  options: PushStorageStateOverSshOptions,
+): Promise<{ summary: StorageStateSummary }> {
+  const sshTarget = validateSshTarget(options.sshTarget);
+  const remoteRoot = validateRemoteRoot(options.remoteRoot ?? DEFAULT_REMOTE_PROFILES_ROOT);
+  const remoteDir = `${remoteRoot}/${DEFAULT_PROFILE_DIRNAME}`;
+  const remoteFile = `${remoteDir}/${STORAGE_STATE_FILENAME}`;
+  const runExec = options.execRunner ?? defaultExecRunner;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const incoming = validateStorageState(state);
+
+  let merged = incoming;
+  if (!options.replace) {
+    const read = await runExec("ssh", [sshTarget, "--", "cat", remoteFile], "", timeoutMs);
+    if (read.exitCode !== 0) {
+      if (!REMOTE_MISSING_FILE_RE.test(read.stderr)) {
+        throw new Error(`读取远端登录态失败（ssh ${sshTarget}）：${trimRemoteError(read.stderr)}`);
       }
-    } catch {
-      // 继续向前找
-    }
-  }
-  throw new Error("browser 容器返回格式异常（无法解析桥接响应 JSON）");
-}
-
-async function invokeContainerBridge(opts: {
-  readonly method: "GET" | "POST";
-  readonly endpoint: BrowserProfileEndpoint;
-  readonly stdin: string;
-  readonly actionLabel: string;
-  readonly viaFish?: boolean;
-  readonly fishScriptPath?: string;
-  readonly sshHost?: string;
-  readonly composeDir?: string;
-  readonly tokenEnv?: string;
-  readonly timeoutMs?: number;
-  readonly runExec?: ExecRunner;
-}): Promise<Record<string, unknown>> {
-  const { cmd, args } = buildDockerExecArgs({
-    viaFish: opts.viaFish,
-    fishScriptPath: opts.fishScriptPath,
-    sshHost: opts.sshHost,
-    composeDir: opts.composeDir,
-    tokenEnv: opts.tokenEnv,
-    method: opts.method,
-    endpoint: opts.endpoint,
-  });
-
-  const runner = opts.runExec ?? defaultExecRunner;
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const result = await runner(cmd, args, opts.stdin, timeoutMs);
-
-  if (result.exitCode !== 0) {
-    const detail = result.stderr.trim() || result.stdout.trim() || `exit code ${result.exitCode}`;
-    throw new Error(`${opts.actionLabel}失败：${detail}`);
-  }
-
-  const envelope = parseBridgeEnvelope(result.stdout);
-
-  const status = typeof envelope.status === "number" ? envelope.status : 0;
-  let parsedBody: Record<string, unknown> = {};
-  if (typeof envelope.body === "string" && envelope.body.trim()) {
-    try {
-      const candidate = JSON.parse(envelope.body) as unknown;
-      if (isPlainObject(candidate)) parsedBody = candidate;
-    } catch {
-      // 保留空对象，走统一状态码分支处理
+    } else if (read.stdout.trim()) {
+      try {
+        merged = mergeStorageStatesSimple(validateStorageState(JSON.parse(read.stdout)), incoming);
+      } catch {
+        throw new Error("远端现有登录态文件无法解析，请确认后用 --replace 覆盖");
+      }
     }
   }
 
-  if (status === 409) {
-    throw new Error(
-      "浏览器侧车当前正忙（HTTP 409 busy：有活跃浏览任务正在执行），请等待当前任务完成后重试",
-    );
-  }
-  if (status === 401) {
-    const tokenEnv = opts.tokenEnv ?? DEFAULT_TOKEN_ENV;
-    throw new Error(
-      `浏览器侧车鉴权失败（HTTP 401），请确认宿主 .env 与 browser 容器内的 ${tokenEnv} 一致并已重建/重启容器`,
-    );
-  }
-  if (status < 200 || status >= 300 || parsedBody["ok"] !== true) {
-    const errText =
-      typeof parsedBody["error"] === "string"
-        ? parsedBody["error"]
-        : `HTTP ${status || "unknown"}`;
-    throw new Error(`${opts.actionLabel}被 browser 容器拒绝：${errText}`);
-  }
-
-  return parsedBody;
-}
-
-/**
- * 将校验后的 `storageState` 通过 stdin 推送到运行中的 `browser` 容器并合并持久化。
- */
-export async function pushStorageStateToContainer(
-  opts: PushStorageStateOptions,
-): Promise<ImportSummary> {
-  const isShared = opts.shared === true;
-  if (isShared && opts.persona) {
-    throw new Error("shared 与 persona 不能同时指定");
-  }
-  const safePersona = isShared ? undefined : sanitizePersonaDirName(opts.persona ?? "");
-  const validState = validateStorageState(opts.storageState);
-  const payload = JSON.stringify(
-    isShared
-      ? { shared: true, storageState: validState }
-      : { persona: safePersona, storageState: validState },
-  );
-
+  const payload = JSON.stringify(merged);
   if (Buffer.byteLength(payload, "utf8") > MAX_PAYLOAD_BYTES) {
-    throw new Error("登录态载荷超过 20MB 上限，请清理无关站点后重试");
+    throw new Error(`登录态载荷超过 ${Math.round(MAX_PAYLOAD_BYTES / 1024 / 1024)}MB 上限，拒绝推送`);
   }
 
-  const parsedBody = await invokeContainerBridge({
-    method: "POST",
-    endpoint: "/profile/import-storage-state",
-    stdin: payload,
-    actionLabel: isShared ? "导入公共登录态" : "向 browser 容器同步登录态",
-    viaFish: opts.viaFish,
-    fishScriptPath: opts.fishScriptPath,
-    sshHost: opts.sshHost,
-    composeDir: opts.composeDir,
-    tokenEnv: opts.tokenEnv,
-    timeoutMs: opts.timeoutMs,
-    runExec: opts.runExec,
-  });
-
-  const domains = Array.isArray(parsedBody["domains"])
-    ? parsedBody["domains"].filter((d): d is string => typeof d === "string")
-    : [];
-  const cookieCount =
-    typeof parsedBody["cookieCount"] === "number" ? parsedBody["cookieCount"] : 0;
-  const originCount =
-    typeof parsedBody["originCount"] === "number" ? parsedBody["originCount"] : 0;
-
-  if (isShared) {
-    return {
-      ok: true,
-      shared: true,
-      ...(typeof parsedBody["revision"] === "number" ? { revision: parsedBody["revision"] } : {}),
-      domains,
-      cookieCount,
-      originCount,
-    };
+  const written = await runExec("ssh", [sshTarget, "--", "sh", "-c", buildRemoteWriteScript(), "sh", remoteDir], payload, timeoutMs);
+  if (written.exitCode !== 0) {
+    throw new Error(`写入远端登录态失败（ssh ${sshTarget}）：${trimRemoteError(written.stderr)}`);
   }
 
-  return {
-    ok: true,
-    persona: typeof parsedBody["persona"] === "string" ? parsedBody["persona"] : safePersona,
-    domains,
-    cookieCount,
-    originCount,
-  };
-}
-
-/**
- * 从容器公共凭据池撤销指定域名（支持子域匹配），并递增值班 revision。
- */
-export async function revokeSharedDomainInContainer(
-  opts: RevokeSharedDomainOptions,
-): Promise<RevokeSharedDomainResult> {
-  const domain = normalizeDomainRule(opts.domain);
-  const parsedBody = await invokeContainerBridge({
-    method: "POST",
-    endpoint: "/profile/shared/revoke",
-    stdin: JSON.stringify({ domain }),
-    actionLabel: "撤销公共凭据域名",
-    viaFish: opts.viaFish,
-    fishScriptPath: opts.fishScriptPath,
-    sshHost: opts.sshHost,
-    composeDir: opts.composeDir,
-    tokenEnv: opts.tokenEnv,
-    timeoutMs: opts.timeoutMs,
-    runExec: opts.runExec,
-  });
-
-  const remainingRaw = Array.isArray(parsedBody["remainingDomains"])
-    ? parsedBody["remainingDomains"]
-    : Array.isArray(parsedBody["domains"])
-      ? parsedBody["domains"]
-      : [];
-
-  return {
-    ok: true,
-    domain:
-      typeof parsedBody["domain"] === "string"
-        ? parsedBody["domain"]
-        : typeof parsedBody["revoked"] === "string"
-          ? parsedBody["revoked"]
-          : domain,
-    revision: typeof parsedBody["revision"] === "number" ? parsedBody["revision"] : 0,
-    removedCookies:
-      typeof parsedBody["removedCookies"] === "number" ? parsedBody["removedCookies"] : 0,
-    removedOrigins:
-      typeof parsedBody["removedOrigins"] === "number" ? parsedBody["removedOrigins"] : 0,
-    remainingDomains: remainingRaw.filter((d): d is string => typeof d === "string"),
-  };
-}
-
-/**
- * 查询容器内公共凭据池与各人格 profile 的非敏感元数据摘要。
- */
-export async function listProfilesInContainer(
-  opts: ListProfilesOptions = {},
-): Promise<ProfileListResult> {
-  const parsedBody = await invokeContainerBridge({
-    method: "GET",
-    endpoint: "/profile/list",
-    stdin: "",
-    actionLabel: "查询 browser profile 列表",
-    viaFish: opts.viaFish,
-    fishScriptPath: opts.fishScriptPath,
-    sshHost: opts.sshHost,
-    composeDir: opts.composeDir,
-    tokenEnv: opts.tokenEnv,
-    timeoutMs: opts.timeoutMs,
-    runExec: opts.runExec,
-  });
-
-  const rawShared = isPlainObject(parsedBody["shared"]) ? parsedBody["shared"] : {};
-  const rawRevoked = isPlainObject(rawShared["revokedDomains"]) ? rawShared["revokedDomains"] : {};
-  const revokedDomains: Record<string, number> = {};
-  for (const [k, v] of Object.entries(rawRevoked)) {
-    if (typeof v === "number" && Number.isFinite(v)) {
-      revokedDomains[k] = v;
-    }
-  }
-
-  const shared: SharedProfileSummary = {
-    exists: rawShared["exists"] === true,
-    revision: typeof rawShared["revision"] === "number" ? rawShared["revision"] : 0,
-    domains: Array.isArray(rawShared["domains"])
-      ? rawShared["domains"].filter((d): d is string => typeof d === "string")
-      : [],
-    revokedDomains,
-    updatedAt: typeof rawShared["updatedAt"] === "string" ? rawShared["updatedAt"] : null,
-  };
-
-  const personas: PersonaProfileSummary[] = [];
-  if (Array.isArray(parsedBody["personas"])) {
-    for (const item of parsedBody["personas"]) {
-      if (!isPlainObject(item)) continue;
-      const personaName =
-        typeof item["persona"] === "string"
-          ? item["persona"]
-          : typeof item["name"] === "string"
-            ? item["name"]
-            : null;
-      if (!personaName) continue;
-      personas.push({
-        name: personaName,
-        privateDomains: Array.isArray(item["privateDomains"])
-          ? item["privateDomains"].filter((d): d is string => typeof d === "string")
-          : [],
-        syncedSharedRevision:
-          typeof item["syncedSharedRevision"] === "number" ? item["syncedSharedRevision"] : 0,
-        updatedAt: typeof item["updatedAt"] === "string" ? item["updatedAt"] : null,
-      });
-    }
-  }
-
-  return { ok: true, shared, personas };
-}
-
-/**
- * 格式化 profile 列表为终端可读文本（仅含域名、版本号与更新时间，零明文凭据）。
- */
-export function formatProfileListSummary(list: ProfileListResult): string {
-  const lines: string[] = [];
-  lines.push(
-    `公共凭据池 (_shared): ${list.shared.exists ? `已初始化 (rev=${list.shared.revision})` : "未初始化"}`,
-  );
-  lines.push(
-    `  生效域名 (${list.shared.domains.length}): ${list.shared.domains.length ? list.shared.domains.join(", ") : "无"}`,
-  );
-  const revokedEntries = Object.entries(list.shared.revokedDomains).sort(([a], [b]) =>
-    a.localeCompare(b),
-  );
-  if (revokedEntries.length > 0) {
-    lines.push(
-      `  已撤销域名 (${revokedEntries.length}): ${revokedEntries.map(([d, rev]) => `${d}@r${rev}`).join(", ")}`,
-    );
-  }
-  if (list.shared.updatedAt) {
-    lines.push(`  更新时间: ${list.shared.updatedAt}`);
-  }
-
-  lines.push(`人格 Profile (${list.personas.length}):`);
-  if (list.personas.length === 0) {
-    lines.push("  无");
-  } else {
-    for (const p of list.personas) {
-      const priv = p.privateDomains.length ? p.privateDomains.join(", ") : "无";
-      lines.push(
-        `  - ${p.name}: syncedRev=${p.syncedSharedRevision}, 私有域名 (${p.privateDomains.length}): ${priv}`,
-      );
-    }
-  }
-
-  return lines.join("\n");
+  return { summary: summarizeStorageState(merged) };
 }
