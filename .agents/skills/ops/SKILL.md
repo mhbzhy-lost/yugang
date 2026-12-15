@@ -93,6 +93,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 | 鱼记不住 / 记歪了 / 别的群知道私聊的事 / 要删敏感记忆 | `npm run memory -- --pending`、私聊 `/记忆` | `references/memory.md` |
 | 表情包召回率 / 发图率 / 打标质量 | — | `yugang-meme-eval` skill |
 | 梗百科召回 / 预匹配误报 / `slang_lookup` 漏召 | — | `yugang-slang-eval` skill |
+| 人格背景词条（`lore.md` / `[人设参考]`）召回率 / 误触 / 向量覆盖 | — | `yugang-lore-eval` skill |
 
 ## Common Mistakes
 
