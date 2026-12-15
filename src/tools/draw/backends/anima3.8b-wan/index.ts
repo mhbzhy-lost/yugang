@@ -5,6 +5,10 @@
  * - `single-hd.json`：同 `single.json`（无 902）+ 静态 95–97 纯像素 1.5×（累计 2.1×）；
  * - `card.json`：角色卡单段抛光（跳 Stage 1，"50" 接 2–6 张参考图直连 "22" → 40 步 V8 / cfg 4.0 / HaDeS / d=0.40 → FaceDetailer）；
  * - `card-hd.json`：同 `card.json`（无 902）+ 静态 95–97 纯像素 1.5×。
+ * 动态注入器仅在非角色卡单人路径（single / fast / hd / ref）按 `request.role` 按需挂载：
+ * - `role.lora` 存在时在无冲突号段 "310" 挂 `AnimaLoRARemapTagLoader`（接 902/901 之后、CLIPLoader "2" 之后），下游 model / CLIP 消费者全部改接 ["310", 0] / ["310", 1]；
+ * - `role.inject` 非空时去重后经 insertRoleAfterSubjectCount 并入 V8 正向词（保留下划线与全角触发词，Wan 2.7 节点 "50" 的 layoutPrompt 永不改动）；
+ * - 无 `request.role` 时图拓扑与文案与 0-LoRA 静态 JSON 100% 字节级一致。
  */
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -16,6 +20,7 @@ import {
   escapeInjected,
   fitFastBaseSize,
   insertRoleAfterSubjectCount,
+  isMultiSubjectPrompt,
   joinPromptSegments,
   LAYOUT_PROMPT_SLOT,
   normalizeAnimaPrompt,
@@ -116,6 +121,9 @@ const CARD_LORA_NODE_BASE = 310;
 const CARD_LORA_MIN_WEIGHT = 0.4;
 const CARD_LORA_MAX_WEIGHT = 0.6;
 const MAX_CARD_LORAS = 3;
+/** 无角色卡单人路径的角色 LoRA 挂载节点（与角色卡路径的 310..312 同号段，两者互斥永不同时出现）。 */
+const ROLE_LORA_NODE_ID = "310";
+const ROLE_LORA_ERROR = "invalid draw lora";
 
 type FbCacheProfile = "fast" | "single";
 const FBCACHE_PROFILES: Readonly<Record<FbCacheProfile, Readonly<Record<string, number>>>> = {
@@ -304,6 +312,9 @@ function buildCardGraph(request: DrawBuildRequest): DrawBuiltGraph {
   if (request.mode === "ref") {
     throw new Error("character cards cannot be combined with ref mode");
   }
+  if (request.role?.lora !== undefined) {
+    throw new Error("character cards cannot be combined with role LoRA");
+  }
   const isFast = request.fast === true || request.mode === "fast";
   const isHd = request.hd === true;
   if (isFast && isHd) {
@@ -444,6 +455,8 @@ function buildCardGraph(request: DrawBuildRequest): DrawBuiltGraph {
 export const anima38bWanBackend: DrawBackend = {
   id: "anima3.8b-wan",
   loraFamily: "anima-wan",
+  /** V8 精修段可挂 Anima 家族角色 LoRA；loraFamily 保持 anima-wan 以维持本地画图目录隔离。 */
+  roleLoraFamily: "anima",
   defaultModelFile: "DeltaMix 3.8B V8.safetensors",
   ratioSizes: ANIMA38B_WAN_RATIO_SIZES,
   capabilities: {
@@ -467,9 +480,6 @@ export const anima38bWanBackend: DrawBackend = {
   buildGraph(request: DrawBuildRequest): DrawBuiltGraph {
     if (request.mode !== "single" && request.mode !== "fast" && request.mode !== "ref") {
       throw new Error(`unsupported draw mode: ${String(request.mode)}`);
-    }
-    if (request.role?.lora !== undefined) {
-      throw new Error("anima3.8b-wan does not support role LoRA");
     }
     if (request.style !== undefined) {
       throw new Error("anima3.8b-wan does not support style LoRA");
@@ -503,6 +513,26 @@ export const anima38bWanBackend: DrawBackend = {
 
     g["1"].inputs.unet_name = request.modelFile ?? anima38bWanBackend.defaultModelFile;
 
+    // 无角色卡单人路径：按需在 "310" 挂 Anima 家族角色 LoRA，下游 model / CLIP 消费者全部改接（Wan 2.7 节点 "50" 不经此模型，不受影响）
+    const roleLora = request.role?.lora;
+    if (roleLora !== undefined) {
+      assertValidAnimaLora(roleLora.file, roleLora.weight, ROLE_LORA_ERROR);
+      const baseModelNode = g[FIRST_BLOCK_CACHE_NODE_ID] ? FIRST_BLOCK_CACHE_NODE_ID : SAGE_ATTENTION_NODE_ID;
+      g[ROLE_LORA_NODE_ID] = createAnimaLoraNode([baseModelNode, 0], ["2", 0], roleLora.file, roleLora.weight, "remap");
+      const modelOut: Link = [ROLE_LORA_NODE_ID, 0];
+      const clipOut: Link = [ROLE_LORA_NODE_ID, 1];
+      if (isFast) {
+        g["101"].inputs.model = modelOut;
+        g["72"].inputs.model = modelOut;
+        for (const clipId of ["4", "5", "71"]) g[clipId].inputs.clip = clipOut;
+      } else {
+        g["101"].inputs.model = modelOut;
+        g["27"].inputs.model = modelOut;
+        g["213"].inputs.model = modelOut;
+        for (const clipId of ["7", "8", "25", "26", "212", "213"]) g[clipId].inputs.clip = clipOut;
+      }
+    }
+
     const [wanW, wanH] = isFast
       ? fitFastBaseSize(request.width, request.height, FAST_TARGET_PIXELS)
       : [request.width, request.height];
@@ -524,9 +554,27 @@ export const anima38bWanBackend: DrawBackend = {
       beforeSuffix: [request.pos],
     };
 
+    // 角色 inject：保留下划线与全角触发词（严禁经过会抹 `_` 的 normalizeAnimaPrompt），按 [,.;!?] 切分去重后并入 V8 正向词
+    const roleInject = request.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(request.role.inject))) : "";
+    const baseTokens = normPrompt.split(/[,.;!?]/).map((t) => t.trim()).filter(Boolean);
+    const seenTokens = new Set(baseTokens.map((t) => t.toLowerCase()));
+    const uniqueRoleTags: string[] = [];
+    for (const rawTag of roleInject.split(",")) {
+      const tok = rawTag.trim();
+      if (!tok) continue;
+      const lower = tok.toLowerCase();
+      if (!seenTokens.has(lower)) {
+        seenTokens.add(lower);
+        uniqueRoleTags.push(tok);
+      }
+    }
+    const mergedPrompt = uniqueRoleTags.length > 0
+      ? insertRoleAfterSubjectCount(normPrompt, uniqueRoleTags.join(", "))
+      : normPrompt;
+
     if (isFast) {
-      g["4"].inputs.text = renderPromptTemplate(String(g["4"].inputs.text), [normPrompt], tplOpts);
-      g["71"].inputs.text = renderPromptTemplate(String(g["71"].inputs.text), [normPrompt], tplOpts);
+      g["4"].inputs.text = renderPromptTemplate(String(g["4"].inputs.text), [mergedPrompt], tplOpts);
+      g["71"].inputs.text = renderPromptTemplate(String(g["71"].inputs.text), [mergedPrompt], tplOpts);
       g["5"].inputs.text = renderNegativeTemplate(String(g["5"].inputs.text), {
         overrideBase: request.promptProfile?.negativeBaseline,
         neg: request.neg,
@@ -545,7 +593,7 @@ export const anima38bWanBackend: DrawBackend = {
       };
     }
 
-    const positive = renderPromptTemplate(String(g["7"].inputs.text), [normPrompt], tplOpts);
+    const positive = renderPromptTemplate(String(g["7"].inputs.text), [mergedPrompt], tplOpts);
     const negative = renderNegativeTemplate(String(g["8"].inputs.text), {
       overrideBase: request.promptProfile?.negativeBaseline,
       neg: request.neg,
@@ -564,9 +612,11 @@ export const anima38bWanBackend: DrawBackend = {
     const stage2aW = Math.round(wanW * stage2aScale);
     const stage2aH = Math.round(wanH * stage2aScale);
     g["211"].inputs.max_value = calcRemoteFaceMaxArea(stage2aW, stage2aH, DETAILER_CROP_FACTOR, DETAILER_MAX_FACE_RATIO);
+    // FaceDetailer 只在单人和 roleInject 非空时带角色触发词（多人时传空，防止瞳色 / 发色串染到别的脸）
+    const faceDetailerBody = roleInject && !isMultiSubjectPrompt(normPrompt) ? [roleInject] : [];
     g["212"].inputs.text = renderPromptTemplate(
       String(g["212"].inputs.text),
-      [],
+      faceDetailerBody,
       {
         stripScoreTags,
         prefixOverride: request.promptProfile?.qualityPrefix !== undefined

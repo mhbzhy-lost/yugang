@@ -1,6 +1,6 @@
 /** 共享的画图参数校验、模型/词表解析与 ComfyUI 图装配（供 draw 工具与 /draw 机械命令共用）。 */
 import { renderTemplate } from "../../prompt/index.ts";
-import { resolveCharacterParts, resolveStyle, type CharacterPartsOptions } from "../characters.ts";
+import { resolveCharacterParts, resolveStyle, type CharacterPartsOptions, type LoraTarget } from "../characters.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type {
@@ -217,6 +217,11 @@ function characterPartsOf<T extends CharacterPartsOptions>(source: T): Character
   return { ...(clothes !== undefined ? { clothes } : {}), ...(shoes !== undefined ? { shoes } : {}) };
 }
 
+/** 角色 LoRA 解析目标：后端可用 roleLoraFamily 声明精修段可挂的 LoRA 家族（缺省同 loraFamily）。 */
+export function roleLoraTargetOf(backend: Pick<DrawBackend, "id" | "loraFamily" | "roleLoraFamily">): LoraTarget {
+  return { backendId: backend.id, loraFamily: backend.roleLoraFamily ?? backend.loraFamily };
+}
+
 /** 完整解析并校验画图请求（模型/后端/能力/比例/角色/画风），不执行网络与锁操作。 */
 export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): ResolvedDrawRequest {
   const { messages } = opts;
@@ -283,8 +288,9 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   const [width, height] = backend.ratioSizes[ratio as DrawRatio];
 
   const target = { backendId: backend.id, loraFamily: backend.loraFamily };
+  const roleTarget = roleLoraTargetOf(backend);
   const lookupRole = (key: string, parts: CharacterPartsOptions): DrawRoleInput => {
-    const lookup = resolveCharacterParts(key, target, parts);
+    const lookup = resolveCharacterParts(key, roleTarget, parts);
     if (!lookup.ok) {
       throw new Error(renderTemplate(messages["draw_character"] ?? "{{key}}", { key }));
     }

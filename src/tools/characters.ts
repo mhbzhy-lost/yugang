@@ -530,3 +530,74 @@ export function characterKeys(): readonly string[] {
 export function styleKeys(): readonly string[] {
   return CHARACTERS.filter((entry) => entry.group === "style").map((entry) => entry.key);
 }
+
+const CJK_CHAR_RE = /[\u3400-\u9fff\u3040-\u30ff]/;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 角色条目是否命中查询文本（供本地画图目录与云端 drawer 按需召回共用的无副作用纯函数）：
+ * 中文别名按子串包含（rawLower），英文别名按词边界（normQuery），任一 key / name / match 命中即真。
+ */
+export function entryMatchesQuery(entry: CharacterEntry, rawLower: string, normQuery: string): boolean {
+  const candidates = [entry.key, entry.name, ...entry.match];
+  for (const raw of candidates) {
+    const aliasLower = raw.normalize("NFKC").toLowerCase().trim();
+    if (!aliasLower) continue;
+    if (CJK_CHAR_RE.test(aliasLower)) {
+      if (rawLower.includes(aliasLower)) return true;
+      continue;
+    }
+    const aliasNorm = normalizeKey(aliasLower);
+    if (aliasNorm.length < 2) continue;
+    if (new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(aliasNorm)}(?:$|[^a-z0-9])`).test(normQuery)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 按需召回选项：excludeKeys = 已落盘角色卡 key（避免与角色卡目录重复）；loraTarget = 只返回在该目标下有可用 LoRA 的条目。 */
+export interface RecallCharactersOptions {
+  readonly excludeKeys?: ReadonlySet<string>;
+  readonly loraTarget?: LoraTarget;
+  readonly maxResults?: number;
+}
+
+const RECALL_MAX_RESULTS = 16;
+
+/**
+ * 按查询文本召回「无角色卡但有可用 LoRA」的角色候选（无副作用纯函数，保护 systemPrompt 前缀缓存）：
+ *  - 命中语义同 buildAnimaCatalogVars：entryMatchesQuery + 同角色多皮肤联带（`key.startsWith(mk + "_")` 及其反向）；
+ *  - 排除 style 组与 excludeKeys；loraTarget 给定时只返回 resolveEntryLora 可解析的条目；
+ *  - 保持词表顺序，最多 maxResults 条（默认 16）。
+ */
+export function recallCharactersForQuery(queryText: string, opts: RecallCharactersOptions = {}): readonly CharacterEntry[] {
+  const rawLower = queryText.normalize("NFKC").toLowerCase();
+  const normQuery = normalizeKey(queryText);
+  const excludeKeys = opts.excludeKeys;
+  const candidates = CHARACTERS.filter((entry) => entry.group !== "style" && !excludeKeys?.has(entry.key));
+  const matchedKeys = new Set<string>();
+  for (const entry of candidates) {
+    if (entryMatchesQuery(entry, rawLower, normQuery)) matchedKeys.add(entry.key);
+  }
+  if (matchedKeys.size === 0) return [];
+  const isRecalled = (key: string): boolean => {
+    if (matchedKeys.has(key)) return true;
+    for (const mk of matchedKeys) {
+      if (key.startsWith(`${mk}_`) || mk.startsWith(`${key}_`)) return true;
+    }
+    return false;
+  };
+  const maxResults = opts.maxResults ?? RECALL_MAX_RESULTS;
+  const out: CharacterEntry[] = [];
+  for (const entry of candidates) {
+    if (!isRecalled(entry.key)) continue;
+    if (opts.loraTarget !== undefined && resolveEntryLora(entry, opts.loraTarget) === undefined) continue;
+    out.push(entry);
+    if (out.length >= maxResults) break;
+  }
+  return out;
+}

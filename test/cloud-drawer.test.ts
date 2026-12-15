@@ -225,13 +225,12 @@ test("双轨校验与 Review Focus 2：2000 字放行、旧键剥离锁定 anima
   ]).models, new LocalDrawSessionStore()));
   assert.equal(over2000.args.prompt, VALID_DUAL.prompt);
 
-  // 3. 旧键（model/character/style/layout）剥离，且即使传入 drawBackend: () => "krea2" 也强锁定 anima3.8b-wan
+  // 3. 旧键（model/style/layout）剥离，且即使传入 drawBackend: () => "krea2" 也强锁定 anima3.8b-wan（character 已是合法键，见无卡 LoRA 兜底专项测试）
   const legacyPlan = await planCloudDraw(baseInput(
     makeModels([
       toolCall({
         ...VALID_DUAL,
         model: "Krea 2 Anime-tuned",
-        character: "elysia",
         style: "hsr",
         layout: "left_right",
         nonsense: 1,
@@ -241,7 +240,7 @@ test("双轨校验与 Review Focus 2：2000 字放行、旧键剥离锁定 anima
     { drawBackend: () => "krea2" },
   ));
   assert.equal(legacyPlan.resolved.backend.id, "anima3.8b-wan");
-  for (const oldKey of ["model", "character", "style", "layout", "nonsense"]) {
+  for (const oldKey of ["model", "style", "layout", "nonsense"]) {
     assert.equal(Object.hasOwn(legacyPlan.args, oldKey), false, `旧键 ${oldKey} 必须剥离`);
   }
 
@@ -574,5 +573,136 @@ test("角色卡端到端规划：目录注入、characters 解析、fast 兼容�
   } finally {
     rmSync(cardsRoot, { recursive: true, force: true });
     rmSync(emptyRoot, { recursive: true, force: true });
+  }
+});
+
+test("无卡角色 LoRA 兜底：按需召回只进当轮 user 消息（systemPrompt 保持静态）；character + clothes 解析出 resolved.role.lora 并落历史", async () => {
+  const store = new LocalDrawSessionStore();
+  // 1. 点名无卡角色（伊甸 / eden）：召回块进 user 消息，systemPrompt 不含任何召回文字
+  const edenMock = makeModels([
+    toolCall({ ...VALID_DUAL, prompt: "1girl, long brown hair, garden. Soft sunlight.", character: "eden", clothes: true }),
+  ]);
+  const edenPlan = await planCloudDraw(baseInput(edenMock.models, store, { instruction: "画一张伊甸站在花园里的竖图" }));
+  const edenUser = String((edenMock.calls[0].messages as Array<{ content: string }>)[0].content);
+  assert.match(edenUser, /【可用角色 LoRA 兜底（无角色卡，仅单人可用）】/);
+  assert.match(edenUser, /- eden \| /);
+  assert.match(edenUser, /别名：eden\//);
+  assert.doesNotMatch(String(edenMock.calls[0].systemPrompt), /别名：|^- \w+ \| /m, "systemPrompt 绝不得混入动态召回条目（保护前缀缓存；静态章节文字仅引用块名）");
+  assert.doesNotMatch(String(edenMock.calls[0].systemPrompt), /- eden \| /);
+  assert.equal(edenPlan.args.character, "eden");
+  assert.equal(edenPlan.args.clothes, true);
+  assert.equal(edenPlan.args.shoes, undefined);
+  assert.deepEqual(edenPlan.resolved.role?.lora, { file: "Eden_Hi3_Anima-01.safetensors", weight: 0.8 });
+  assert.match(edenPlan.resolved.role?.inject ?? "", /EdenHi3/);
+  assert.equal(edenPlan.resolved.backend.id, "anima3.8b-wan");
+  assert.equal(edenPlan.cardBundle, undefined);
+  // 历史 argsJson 保留 character / clothes / shoes（与 characters 一致），不带 cardCharacters / ref
+  const historyArgs = JSON.parse(edenPlan.argsJson) as Record<string, unknown>;
+  assert.equal(historyArgs.character, "eden");
+  assert.equal(historyArgs.clothes, true);
+  assert.equal(Object.hasOwn(historyArgs, "shoes"), false);
+
+  // 2. 未点名任何角色：不附加任何召回文字
+  const plainMock = makeModels([toolCall(VALID_DUAL)]);
+  await planCloudDraw(baseInput(plainMock.models, new LocalDrawSessionStore(), { instruction: "画一个黑发少女" }));
+  const plainUser = String((plainMock.calls[0].messages as Array<{ content: string }>)[0].content);
+  assert.doesNotMatch(plainUser, /可用角色 LoRA 兜底/);
+  assert.equal(plainUser, "画一个黑发少女", "未命中时 user 消息零附加文字");
+
+  // 3. 历史上下文里的 character 也可驱动召回（追加 store 历史，第二只轮指令不含角色名）
+  store.append("qq:group:1", { user: "画一张伊甸站在花园里的竖图", argsJson: edenPlan.argsJson, at: Date.now() }, store.snapshot("qq:group:1").generation);
+  const followMock = makeModels([toolCall(VALID_DUAL)]);
+  await planCloudDraw(baseInput(followMock.models, store, { instruction: "改成夜景" }));
+  const followUser = String((followMock.calls[0].messages as Array<{ content: string }>)[0].content);
+  assert.match(followUser, /【可用角色 LoRA 兜底（无角色卡，仅单人可用）】/);
+  assert.match(followUser, /- eden \| /);
+  assert.ok(followUser.indexOf("【可用角色 LoRA 兜底") < followUser.indexOf("【历史上下文】"), "召回块位于模式说明之后、历史之前");
+
+  // 4. 显式 reset：无历史但仍按当轮指令召回
+  const resetMock = makeModels([toolCall(VALID_DUAL)]);
+  await planCloudDraw(baseInput(resetMock.models, store, { instruction: "画一张伊甸", reset: true }));
+  assert.match(String((resetMock.calls[0].messages as Array<{ content: string }>)[0].content), /- eden \| /);
+
+  // 5. shoes: true 与 character 归一：null / 空白 character 视作省略
+  const shoesMock = makeModels([toolCall({ ...VALID_DUAL, character: " eden ", shoes: true, clothes: null })]);
+  const shoesPlan = await planCloudDraw(baseInput(shoesMock.models, new LocalDrawSessionStore()));
+  assert.equal(shoesPlan.args.character, "eden");
+  assert.equal(shoesPlan.args.shoes, true);
+  assert.equal(Object.hasOwn(shoesPlan.args, "clothes"), false);
+
+  // 6. ref 改图 + character：不强绑角色卡自纠，仍解析 role.lora（Wan 参考图打底 + V8 精修挂 LoRA）
+  const refMock = makeModels([toolCall({ ...VALID_DUAL, ref: "inbound/a.png", character: "eden" })]);
+  const refPlan = await planCloudDraw(baseInput(refMock.models, new LocalDrawSessionStore(), { instruction: "把参考图里的人物改成伊甸", explicitRef: "inbound/a.png" }));
+  assert.deepEqual(refPlan.resolved.role?.lora, { file: "Eden_Hi3_Anima-01.safetensors", weight: 0.8 });
+  assert.equal(refPlan.args.ref, "inbound/a.png");
+  assert.equal(Object.hasOwn(JSON.parse(refPlan.argsJson), "ref"), false);
+
+  // 7. 类型闸：character 非字符串 → draw_character_type 自纠；clothes 非布尔 → draw_clothes_type 自纠（prepare.ts）
+  for (const [badArgs, needle] of [
+    [{ ...VALID_DUAL, character: 123 }, DRAW_MESSAGES.draw_character_type],
+    [{ ...VALID_DUAL, character: "eden", clothes: "yes" }, DRAW_MESSAGES.draw_clothes_type],
+    [{ ...VALID_DUAL, character: "eden", shoes: 1 }, DRAW_MESSAGES.draw_shoes_type],
+  ] as const) {
+    const badMock = makeModels([toolCall(badArgs), toolCall(VALID_DUAL)]);
+    await planCloudDraw(baseInput(badMock.models, new LocalDrawSessionStore()));
+    assert.equal(badMock.calls.length, 2, `应触发 1 次自纠：${JSON.stringify(badArgs)}`);
+    const retry = (badMock.calls[1].messages as Array<{ role: string; content: Array<{ text: string }> }>)[2];
+    assert.equal(retry.role, "toolResult");
+    assert.ok(retry.content[0].text.includes(needle), `自纠文案应含 ${needle}`);
+  }
+
+  // 8. 热切到非 Anima 家族后端（krea2）：不召回、不挂 LoRA
+  const kreaMock = makeModels([toolCall(VALID_DUAL)]);
+  await planCloudDraw(baseInput(kreaMock.models, new LocalDrawSessionStore(), { instruction: "画一张伊甸", drawMainBackend: () => "krea2" }));
+  assert.doesNotMatch(String((kreaMock.calls[0].messages as Array<{ content: string }>)[0].content), /【可用角色 LoRA 兜底/);
+});
+
+test("已落盘角色卡的角色传 character：召回列表排除角色卡 key，并触发 draw_card_prefer_characters 自纠改走 characters", async () => {
+  const MINIMAL_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+  const cardsRoot = mkdtempSync(join(tmpdir(), "yg-cd-role-card-"));
+  try {
+    mkdirSync(join(cardsRoot, "characters"), { recursive: true });
+    mkdirSync(join(cardsRoot, "style-anchors"), { recursive: true });
+    for (const id of ["01", "02", "03"]) writeFileSync(join(cardsRoot, "style-anchors", `${id}.jpg`), MINIMAL_JPEG);
+    for (const key of ["claude", "deepseek"]) writeFileSync(join(cardsRoot, "characters", `${key}.jpg`), MINIMAL_JPEG);
+
+    // 1. 点名已有角色卡的克劳德：召回列表不得再列 claude（避免与 systemPrompt 角色卡目录重复）
+    const claudeMock = makeModels([toolCall({ ...VALID_DUAL, characters: ["claude"] })]);
+    await planCloudDraw(baseInput(claudeMock.models, new LocalDrawSessionStore(), { instruction: "画一张克劳德喝茶", drawCardsRoot: cardsRoot }));
+    const claudeUser = String((claudeMock.calls[0].messages as Array<{ content: string }>)[0].content);
+    assert.doesNotMatch(claudeUser, /【可用角色 LoRA 兜底/, "已落盘角色卡的角色不进无卡召回列表");
+    assert.match(String(claudeMock.calls[0].systemPrompt), /`claude`/);
+
+    // 2. 无卡的伊甸仍可召回；目录就绪时对 claude 传 character 触发自纠改走 characters
+    const edenMock = makeModels([toolCall({ ...VALID_DUAL, character: "eden" })]);
+    const edenPlan = await planCloudDraw(baseInput(edenMock.models, new LocalDrawSessionStore(), { instruction: "画一张伊甸", drawCardsRoot: cardsRoot }));
+    assert.match(String((edenMock.calls[0].messages as Array<{ content: string }>)[0].content), /- eden \| /);
+    assert.deepEqual(edenPlan.resolved.role?.lora, { file: "Eden_Hi3_Anima-01.safetensors", weight: 0.8 });
+
+    const preferMock = makeModels([
+      toolCall({ ...VALID_DUAL, character: "claude", clothes: true }),
+      toolCall({ ...VALID_DUAL, characters: ["claude"] }),
+    ]);
+    const recovered = await planCloudDraw(baseInput(preferMock.models, new LocalDrawSessionStore(), { instruction: "画一张克劳德", drawCardsRoot: cardsRoot }));
+    assert.equal(preferMock.calls.length, 2, "应触发 1 次自纠");
+    const retryMsg = (preferMock.calls[1].messages as Array<{ role: string; content: Array<{ text: string }> }>)[2];
+    assert.equal(retryMsg.role, "toolResult");
+    assert.ok(retryMsg.content[0].text.includes(DRAW_MESSAGES.draw_card_prefer_characters.replaceAll("{{key}}", "claude")), `自纠文案：${retryMsg.content[0].text}`);
+    assert.deepEqual(recovered.cardBundle?.keys, ["claude"]);
+    assert.equal(recovered.args.character, undefined);
+    assert.equal(recovered.resolved.role, undefined);
+
+    // 3. 角色卡目录未就绪时（资产缺失），claude 走 character 不触发自纠，退化为无卡 LoRA 兜底
+    const notReady = makeModels([toolCall({ ...VALID_DUAL, character: "claude" })]);
+    const fallbackPlan = await planCloudDraw(baseInput(notReady.models, new LocalDrawSessionStore(), { instruction: "画一张克劳德", drawCardsRoot: mkdtempSync(join(tmpdir(), "yg-cd-noready-")) }));
+    assert.equal(notReady.calls.length, 1);
+    assert.deepEqual(fallbackPlan.resolved.role?.lora, { file: "claude_girl_anima_lora_clean.safetensors", weight: 0.8 });
+
+    // 4. 大小写 / 空格 key 归一后仍识别为角色卡：Claude → claude
+    const casedMock = makeModels([toolCall({ ...VALID_DUAL, character: "Claude" }), toolCall({ ...VALID_DUAL, characters: ["claude"] })]);
+    await planCloudDraw(baseInput(casedMock.models, new LocalDrawSessionStore(), { instruction: "画一张克劳德", drawCardsRoot: cardsRoot }));
+    assert.equal(casedMock.calls.length, 2);
+  } finally {
+    rmSync(cardsRoot, { recursive: true, force: true });
   }
 });

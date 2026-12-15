@@ -1,9 +1,10 @@
 /**
  * 云端专职画图规划器（models.drawer，锁定 Wan 2.7 + DeltaMix 3.8B V8 双轨管线）：
- *  - 走 pi-ai `streamSimple`（四大标准协议），agents/drawer/system.md + agents/drawer/tool.json（6 参数）；
- *  - 始终强绑定 anima3.8b-wan（忽略/剥离旧多模、角色/画风 LoRA、RS 双人参数）；
+ *  - 走 pi-ai `streamSimple`（四大标准协议），agents/drawer/system.md + agents/drawer/tool.json（10 参数：双轨 + 角色卡 characters + 无卡角色 LoRA 兜底 character / clothes / shoes）；
+ *  - 始终强绑定 anima3.8b-wan（忽略/剥离旧多模、画风 LoRA、RS 双人参数）；
  *  - 双轨强制校验：layout_prompt 必填 ≤2000 字（允许中文）、prompt 必填 ≤2000 字且纯英文硬闸；
  *  - 历史上下文以纯文本结构化块拼入当轮 user 消息（不伪造 AssistantMessage，保护前缀缓存）；
+ *  - 无卡角色 LoRA 兜底按需召回只拼入当轮 user 消息（systemPrompt 保持静态，仅 {{characterCards}}），已落盘角色卡的角色传 character 时自纠改走 characters；
  *  - 严格按 stopReason 分流：error / aborted 立即抛、不自纠；上游错误正文绝不回显给主模型；
  *  - `ref` 白名单硬绑定：explicitRef 强覆写，否则只放行本会话历史 turn.genRef，杜绝路径编造；
  *  - 校验失败最多自纠 1 次，自纠消息保留原样 AssistantMessage + toolResult(isError: true)。
@@ -24,10 +25,12 @@ import {
   formatCardCatalogForDrawer,
   loadAvailableCharacterCards,
   resolveCardBundle,
+  type AvailableCardCatalog,
   type ResolvedCardBundle,
 } from "./character-cards.ts";
 import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
-import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
+import { resolveDrawRequest, roleLoraTargetOf, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
+import { normalizeKey, recallCharactersForQuery } from "../characters.ts";
 
 export const MAIN_DRAW_BACKEND_ID = "anima3.8b-wan";
 export const MAIN_DRAW_MODEL_KEY = "Wan + DeltaMix 3.8B V8";
@@ -85,18 +88,25 @@ export interface PlanCloudDrawInput {
 
 const DEFAULT_TIMEOUT_MS = 90_000;
 const MAX_ATTEMPTS = 2;
-/** drawer 允许输出的顶层键（7 参数双轨收口，含角色卡 characters）；旧多模/单人 LoRA/RS 键一律剔除。 */
-const KNOWN_KEYS = ["layout_prompt", "prompt", "ratio", "ref", "hd", "fast", "characters"] as const;
+/** drawer 允许输出的顶层键（10 参数：双轨 + 角色卡 characters + 无卡角色 LoRA 兜底 character / clothes / shoes）；旧多模 / RS 键一律剔除。 */
+const KNOWN_KEYS = ["layout_prompt", "prompt", "ratio", "ref", "hd", "fast", "characters", "character", "clothes", "shoes"] as const;
 
 type PlanMessage = AssistantMessage | ToolResultMessage | { role: "user"; content: string; timestamp: number };
 
-/** 历史上下文以纯文本结构化块拼入当轮 user 消息（不伪造 AssistantMessage）。 */
-function buildUserContent(instruction: string, turns: readonly LocalDrawTurn[], reset: boolean, explicitRef: string | undefined): string {
+/** 历史上下文以纯文本结构化块拼入当轮 user 消息（不伪造 AssistantMessage）；无卡角色 LoRA 兜底召回块（可选）置于模式说明之后、历史之前。 */
+function buildUserContent(
+  instruction: string,
+  turns: readonly LocalDrawTurn[],
+  reset: boolean,
+  explicitRef: string | undefined,
+  roleRecall?: string,
+): string {
   let head = instruction.trim();
   if (reset) head += "\n\n（本次为全新画面：忽略历史上下文，完整重写）";
   if (explicitRef !== undefined) {
     head += "\n\n（上层已提供参考图，本次为改图模式：忽略 ratio；不要传 characters；不要照搬历史里旧文生图的设定，在 layout_prompt 写清基于参考图改什么、保留什么，在 prompt 写改后画面的 V8 质感描述，ref 必须原样填入给定的参考图路径）";
   }
+  if (roleRecall) head += `\n\n${roleRecall}`;
   if (reset || turns.length === 0) return head;
   const lines = turns.map((turn, index) => {
     const ref = turn.genRef ? `，出图路径 ${turn.genRef}` : "";
@@ -126,7 +136,7 @@ function extractToolArgs(message: AssistantMessage): { ok: true; args: unknown; 
   }
 }
 
-/** 只保留 7 参数双轨顶层键；characters 仅允许 string[] 并映射到 DrawArgs.cardCharacters；非对象一律拒绝。 */
+/** 只保留 10 参数顶层键；characters 仅允许 string[] 并映射到 DrawArgs.cardCharacters；character 归一为非空字符串；非对象一律拒绝。 */
 function pickKnownKeys(raw: unknown, messages: Record<string, string>): DrawArgs {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("tool arguments must be a JSON object");
   const out: Record<string, unknown> = {};
@@ -148,9 +158,50 @@ function pickKnownKeys(raw: unknown, messages: Record<string, string>): DrawArgs
       out["cardCharacters"] = trimmed;
       continue;
     }
+    if (key === "character") {
+      if (val === undefined || val === null) continue;
+      if (typeof val !== "string") {
+        throw new Error(messages["draw_character_type"] ?? "draw_character_type");
+      }
+      const trimmed = val.trim();
+      if (trimmed) out[key] = trimmed;
+      continue;
+    }
+    if (key === "clothes" || key === "shoes") {
+      if (val === undefined || val === null) continue;
+      // 布尔以外的值留给 prepare.ts 抛 draw_clothes_type / draw_shoes_type
+      out[key] = val;
+      continue;
+    }
     out[key] = val;
   }
   return out as DrawArgs;
+}
+
+/**
+ * 无卡角色 LoRA 兜底按需召回：以 instruction + 历史 turns 的 user / argsJson 做查询，仅当命中 ≥1 个「无角色卡且在后端 LoRA 目标下可解析」的角色时返回紧凑段落。
+ * 纯文本拼入当轮 user 消息，绝不进入 systemPrompt（保护前缀缓存）。
+ */
+function buildRoleRecallBlock(
+  instruction: string,
+  turns: readonly LocalDrawTurn[],
+  activeBackend: DrawBackend | undefined,
+  cardCatalog: AvailableCardCatalog | undefined,
+  explicitRef: string | undefined,
+): string | undefined {
+  if (!activeBackend) return undefined;
+  const loraTarget = roleLoraTargetOf(activeBackend);
+  if (loraTarget.loraFamily !== "anima") return undefined;
+  const excludeKeys = explicitRef === undefined && cardCatalog?.ready ? new Set(cardCatalog.byKey.keys()) : undefined;
+  const queryText = [instruction, ...turns.flatMap((turn) => [turn.user, turn.argsJson])].join("\n");
+  const recalled = recallCharactersForQuery(queryText, { excludeKeys, loraTarget });
+  if (recalled.length === 0) return undefined;
+  const lines = ["【可用角色 LoRA 兜底（无角色卡，仅单人可用）】", "以下是用户可能点名、已有本地 LoRA 但未制作角色卡的角色；仅单人画面时在 character 传入对应 key，prompt 仍需写清人物外貌："];
+  for (const entry of recalled) {
+    const aliases = entry.match.slice(0, 4).join("/");
+    lines.push(`- ${entry.key} | ${entry.name}（别名：${aliases}）`);
+  }
+  return lines.join("\n");
 }
 
 /** ref 归一化与白名单硬绑定：explicitRef 强覆写；否则只放行本会话历史 turn.genRef。 */
@@ -235,7 +286,17 @@ async function planCloudDrawWithModel(
     description: typeof schema.description === "string" ? schema.description : "",
     parameters: (schema.parameters ?? {}) as Tool["parameters"],
   };
-  const messages: PlanMessage[] = [{ role: "user", content: buildUserContent(input.instruction, turns, input.reset === true, explicitRef), timestamp: Date.now() }];
+  const messages: PlanMessage[] = [{
+    role: "user",
+    content: buildUserContent(
+      input.instruction,
+      turns,
+      input.reset === true,
+      explicitRef,
+      buildRoleRecallBlock(input.instruction, turns, activeBackend, cardCatalog, explicitRef),
+    ),
+    timestamp: Date.now(),
+  }];
 
   let lastError = "";
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -292,6 +353,13 @@ async function planCloudDrawWithModel(
           throw new Error(input.prompts.messages["draw_layout_prompt"] ?? "draw_layout_prompt");
         }
         assertPureEnglishTags(args);
+        // 已落盘角色卡的角色不得误降级为无卡 LoRA 兜底（d=0.75）：自纠改走 characters（角色卡 d=0.40 更还原）
+        const cardKey = args.character !== undefined ? normalizeKey(args.character).replace(/ /g, "_") : undefined;
+        if (
+          explicitRef === undefined && cardKey !== undefined && cardCatalog?.ready && cardCatalog.byKey.has(cardKey)
+        ) {
+          throw new Error(renderTemplate(input.prompts.messages["draw_card_prefer_characters"] ?? "draw_card_prefer_characters", { key: cardKey }));
+        }
         const resolved = resolveDrawRequest(args, {
           messages: input.prompts.messages,
           drawBackend: () => backendId,
@@ -310,7 +378,7 @@ async function planCloudDrawWithModel(
           }
           cardBundle = resolveCardBundle(args.cardCharacters, cardCatalog);
         }
-        // 写入增量历史的 argsJson 剥掉 ref，并将 cardCharacters 还原为 schema 一致的 characters 键名
+        // 写入增量历史的 argsJson 剥掉 ref，将 cardCharacters 还原为 schema 一致的 characters 键名，并保留 character / clothes / shoes
         const { ref: _ref, cardCharacters, ...restArgs } = args;
         const historyArgs = cardCharacters !== undefined ? { ...restArgs, characters: cardCharacters } : restArgs;
         return {

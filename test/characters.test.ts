@@ -26,6 +26,7 @@ import {
   styleBook,
   normalizeLoraFamily,
   parseCharacterEntry,
+  recallCharactersForQuery,
   resolveEntryLora,
 } from "../src/tools/characters.ts";
 
@@ -450,3 +451,51 @@ test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规
   assert.match(elysia.cardV8Tags ?? "", /Ely_One/);
 });
 
+
+test("recallCharactersForQuery：中文子串 + 英文词边界 + 同角色多皮肤联带；排除 style / excludeKeys；仅返回目标下有 LoRA 的条目且上限 16", () => {
+  const wanTarget = { backendId: "anima3.8b-wan", loraFamily: "anima" } as const;
+  const animaTarget = { backendId: "anima3.8b", loraFamily: "anima" } as const;
+  const cardKeys = new Set(["claude", "deepseek", "qwen", "glm", "kimi", "gpt", "gemini", "grok", "elysia"]);
+
+  // 中文别名子串命中：伊甸 → eden 及其全部皮肤（联带）
+  const eden = recallCharactersForQuery("画一张伊甸的海边照", { excludeKeys: cardKeys, loraTarget: wanTarget });
+  assert.ok(eden.length >= 1);
+  assert.ok(eden.every((e) => e.key === "eden" || e.key.startsWith("eden_")), eden.map((e) => e.key).join(","));
+  assert.equal(eden[0]!.key, "eden", "保持词表顺序，基础皮肤在前");
+  assert.ok(eden.every((e) => e.group !== "style" && !e.card), "不得混入 style 组或已落盘角色卡的角色");
+
+  // 英文别名词边界命中（eden 命中，但 golden 不应作为子串误命中）
+  const english = recallCharactersForQuery("a girl named Eden, portrait", { loraTarget: wanTarget });
+  assert.ok(english.some((e) => e.key === "eden"));
+  const noHit = recallCharactersForQuery("golden retriever running on the beach", { loraTarget: wanTarget });
+  assert.equal(noHit.length, 0, "英文别名必须按词边界匹配，不做子串匹配");
+
+  // 同角色多皮肤反向联带：命中皮肤 eden_biker 时也带回基础 eden
+  const skin = recallCharactersForQuery("eden biker", { loraTarget: wanTarget });
+  assert.ok(skin.some((e) => e.key === "eden_biker"));
+  assert.ok(skin.some((e) => e.key === "eden"));
+
+  // excludeKeys：已落盘角色卡的 claude 不返回，且不因联带误返回
+  const claude = recallCharactersForQuery("画一张克劳德", { excludeKeys: cardKeys, loraTarget: wanTarget });
+  assert.equal(claude.length, 0);
+  const claudeNoExclude = recallCharactersForQuery("画一张克劳德", { loraTarget: wanTarget });
+  assert.ok(claudeNoExclude.some((e) => e.key === "claude"));
+
+  // loraTarget 过滤：同 anima 家族的 anima3.8b 与 anima3.8b-wan 均可解析；无关目标（krea）返回空
+  const anima = recallCharactersForQuery("画一张伊甸", { loraTarget: animaTarget });
+  assert.equal(anima.length, eden.length);
+  assert.deepEqual(anima.map((e) => e.key), eden.map((e) => e.key));
+  assert.equal(recallCharactersForQuery("画一张伊甸", { loraTarget: { backendId: "krea2", loraFamily: "krea" } }).length, 0);
+  const noTarget = recallCharactersForQuery("画一张克劳德", {});
+  assert.ok(noTarget.some((e) => e.key === "claude"), "不传 loraTarget 时不过滤 LoRA 可用性");
+
+  // 上限：默认 16 条，可显式覆盖
+  const capped = recallCharactersForQuery("画一张伊甸", { loraTarget: wanTarget });
+  assert.ok(capped.length <= 16);
+  assert.equal(recallCharactersForQuery("画一张伊甸", { loraTarget: wanTarget, maxResults: 3 }).length, 3);
+
+  // 无副作用：连续调用结果一致，且词表未被修改
+  const again = recallCharactersForQuery("画一张伊甸的海边照", { excludeKeys: cardKeys, loraTarget: wanTarget });
+  assert.deepEqual(again.map((e) => e.key), eden.map((e) => e.key));
+  assert.equal(recallCharactersForQuery("一个没有任何角色的风景", { loraTarget: wanTarget }).length, 0);
+});

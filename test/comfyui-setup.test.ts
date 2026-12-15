@@ -133,6 +133,33 @@ function collectRuntimeGraphs(): Graph[] {
     }
   }
 
+  // 声明了 roleLoraFamily 的后端（anima3.8b-wan）：无角色卡单人路径按需挂 role.lora 到 310 的运行时图（single / hd / fast / ref+fast）
+  for (const backend of DRAW_BACKENDS.values()) {
+    if (backend.roleLoraFamily !== "anima") continue;
+    const [w, h] = backend.ratioSizes["3:4"];
+    const role = { inject: "EdenHi3, Edn_1, long brown hair", lora: { file: "Eden_Hi3_Anima-01.safetensors", weight: 0.8 } };
+    for (const opts of [
+      { mode: "single" as const, fast: false, hd: false },
+      { mode: "single" as const, fast: false, hd: true },
+      { mode: "fast" as const, fast: true, hd: false },
+      { mode: "ref" as const, fast: true, hd: false },
+    ]) {
+      const built = backend.buildGraph({
+        ...opts,
+        prompt: "1girl, standing outdoors",
+        layoutPrompt: "A girl standing outdoors",
+        width: w,
+        height: h,
+        seed: 42,
+        modelFile: backend.defaultModelFile,
+        role,
+        refInputName: opts.mode === "ref" ? "yugang-ref-00000000-0000-4000-8000-000000000001.png" : undefined,
+      }).graph;
+      assert.equal(built["310"]?.class_type, "AnimaLoRARemapTagLoader", `${backend.id} ${opts.mode} 应挂 310 role LoRA`);
+      graphs.push(built);
+    }
+  }
+
   // 同时纳入全部 54 份显式静态工作流 JSON（single-fast/single/single-hd + multi-fast/multi/multi-hd + anima3.8b-wan card/card-hd；anima2b-v30 仅 single.json）
   const backendsDir = join(REPO_ROOT, "src", "tools", "draw", "backends");
   let staticWorkflowCount = 0;

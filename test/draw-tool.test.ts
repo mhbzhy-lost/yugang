@@ -1492,3 +1492,115 @@ test("角色卡端到端出图：单飞锁内按内容哈希上传角色卡与�
     });
   }
 });
+
+test("无卡角色 LoRA 兜底端到端：drawer 按需召回进 user 消息 → character + clothes 解析 role.lora → single.json 图在 310 挂 AnimaLoRARemapTagLoader", async () => {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+
+  let seenContext: { systemPrompt?: string; messages: unknown[] } | undefined;
+  const faux = fauxProvider();
+  faux.setResponses([
+    (context) => {
+      seenContext = context as unknown as { systemPrompt?: string; messages: unknown[] };
+      return fauxAssistantMessage([
+        fauxToolCall("draw", {
+          layout_prompt: "A girl with long brown hair standing in a garden, sunlight",
+          prompt: "1girl, long brown hair, garden, sunlight. Soft warm light",
+          ratio: "3:4",
+          character: "eden",
+          clothes: true,
+        }),
+      ]);
+    },
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const capturedGraphs: Graph[] = [];
+  const tool = createDrawTool(manifests.get("draw")!, {
+    prompts,
+    mediaRoot: mkdtempSync(join(WORK, "media-role-")),
+    comfyUrl: "http://127.0.0.1:18190/",
+    models,
+    drawerModel: { provider: faux.provider.id, modelId: faux.models[0].id },
+    drawExec: async (_url, graph, opts) => {
+      capturedGraphs.push(graph);
+      opts.onSubmitted();
+      return PNG;
+    },
+    react: () => {},
+  });
+  const conv = "conv-role-lora-e2e";
+  const api = {
+    conversationId: conv,
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+    commit: async () => {},
+  } as never;
+
+  const res = (await tool.execute({ instruction: "画一张伊甸站在花园里" } as never, api, {} as never)) as { output: Array<{ type: string; text: string }> };
+  assert.match(res.output[0]!.text, /^gen\/.*\.png/);
+
+  // 1. drawer 侧：召回块只进当轮 user 消息，systemPrompt 不含动态条目
+  assert.ok(seenContext);
+  const userContent = JSON.stringify(seenContext.messages);
+  assert.match(userContent, /【可用角色 LoRA 兜底（无角色卡，仅单人可用）】/);
+  assert.match(userContent, /- eden \| /);
+  assert.doesNotMatch(String(seenContext.systemPrompt), /- eden \| /);
+
+  // 2. 出图侧：走 single.json（非角色卡 card.json），310 挂 Anima 家族角色 LoRA，下游全部改接
+  const g = capturedGraphs[0]!;
+  assert.equal(g["11"]?.class_type, "KSampler", "无角色卡时仍走 single.json 两段精修");
+  assert.equal(g["50"]?.inputs.reference_image, undefined, "不得误入角色卡参考图模式");
+  assert.deepEqual(g["310"], {
+    class_type: "AnimaLoRARemapTagLoader",
+    inputs: {
+      model: ["902", 0],
+      clip: ["2", 0],
+      text: "<lora:Eden_Hi3_Anima-01.safetensors:0.8>",
+      default_weight: 1,
+      weight_multiplier: 1,
+      auto_remap: true,
+      save_remapped: false,
+      extend_to_new_layers: false,
+      extend_strength: 0.5,
+      manifest: "Auto (Recommended)",
+    },
+  });
+  for (const id of ["101", "27", "213"]) assert.deepEqual(g[id]?.inputs.model, ["310", 0], `节点 ${id} model 应改接 310`);
+  for (const id of ["7", "8", "25", "26", "212", "213"]) assert.deepEqual(g[id]?.inputs.clip, ["310", 1], `节点 ${id} clip 应改接 310`);
+  assert.deepEqual(g["11"]?.inputs.model, ["101", 0]);
+  const positive = String(g["25"]?.inputs.text);
+  assert.match(positive, /1girl, EdenHi3, Edn_1, /, "角色触发词（保留下划线）并入 V8 正向词");
+  assert.equal(String(g["7"]?.inputs.text), positive);
+  assert.match(String(g["212"]?.inputs.text), /EdenHi3/, "单人 FaceDetailer 带角色触发词");
+  assert.doesNotMatch(String(g["50"]?.inputs.prompt), /EdenHi3/, "Wan 2.7 打底 layoutPrompt 不混入角色触发词");
+
+  // 3. 第二轮：历史上下文以纯文本块拼入 user 消息，保留 character / clothes（不含 ref），且历史里的角色名同样驱动按需召回
+  faux.setResponses([
+    (context) => {
+      seenContext = context as unknown as { systemPrompt?: string; messages: unknown[] };
+      return fauxAssistantMessage([
+        fauxToolCall("draw", {
+          layout_prompt: "A girl with long brown hair standing in a garden at night",
+          prompt: "1girl, long brown hair, garden, night. Cool moonlight",
+          ratio: "3:4",
+          character: "eden",
+          clothes: true,
+        }),
+      ]);
+    },
+  ]);
+  const api2 = { ...api, snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r2"] } } : undefined) } as never;
+  await tool.execute({ instruction: "改成夜景" } as never, api2, {} as never);
+  assert.equal(capturedGraphs.length, 2);
+  assert.equal(capturedGraphs[1]!["310"]?.class_type, "AnimaLoRARemapTagLoader");
+  // faux provider 的 context.messages 为 pi-ai 规范化格式：messages[0] 是 system，user 在其后
+  const secondRoles = seenContext!.messages.map((m) => (m as { role: string }).role);
+  assert.equal(secondRoles.filter((r) => r === "assistant").length, 0, "历史以纯文本块拼入 user 消息，不伪造 assistant 历史消息");
+  const secondUser = String((seenContext!.messages.find((m) => (m as { role: string }).role === "user") as { content: string }).content);
+  assert.match(secondUser, /【历史上下文】/);
+  assert.match(secondUser, /"character":"eden"/, "历史 draw 参数保留 character");
+  assert.match(secondUser, /"clothes":true/, "历史 draw 参数保留 clothes");
+  assert.match(secondUser, /- eden \| /, "不含角色名的本轮指令仍可由历史驱动召回");
+});

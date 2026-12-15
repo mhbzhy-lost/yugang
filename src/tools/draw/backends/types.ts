@@ -97,6 +97,12 @@ export interface DrawBackend {
   readonly id: string;
   /** LoRA 兼容族（如 "anima" / "sdxl" / "krea"）；Anima 2B / 2.9B / 3.8B 共享 "anima" 族 */
   readonly loraFamily: string;
+  /**
+   * 可选：解析 `character` 角色 LoRA 时使用的模型族（缺省等于 loraFamily）。
+   * 供混合管线声明「精修段可挂某家族 LoRA」而无需改动 loraFamily 的目录隔离语义
+   * （如 anima3.8b-wan 的 V8 精修段挂 Anima 家族 LoRA，但 loraFamily 仍保持 "anima-wan" 以排除出本地画图目录）。
+   */
+  readonly roleLoraFamily?: string;
   /** 本后端缺省使用的底模文件名（未显式传 modelFile 时使用） */
   readonly defaultModelFile: string;
   /** 本底模的 8 种比例对应宽高（像素，必须为 8 的倍数） */

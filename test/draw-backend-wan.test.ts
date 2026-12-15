@@ -11,7 +11,7 @@ import { anima38bWanBackend, ANIMA38B_WAN_RATIO_SIZES } from "../src/tools/draw/
 import { DRAW_BACKEND_IDS, CONFIGURABLE_DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_MODEL_ALIASES, resolveDrawModel, resolveDrawModelByFile } from "../src/tools/draw/models.ts";
 import { buildAnimaCatalogVars } from "../src/tools/draw/local-llm.ts";
-import { resolveDrawRequest } from "../src/tools/draw/prepare.ts";
+import { buildDrawGraph, resolveDrawRequest } from "../src/tools/draw/prepare.ts";
 
 const VALID_REF = "yugang-ref-12345678-1234-1234-1234-1234567890ab.png";
 
@@ -291,7 +291,17 @@ test("anima3.8b-wan ref 守卫（Review Focus 3）与 M3 0-LoRA / multi 拒绝�
     /invalid draw input name/,
   );
 
-  // M3：无 lora 的 role 静默忽略且不注 LoRA
+  // M3：无 lora 的 role 只并入正向词、不注 LoRA 节点、不改图拓扑
+  const noRole = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "1girl, smile",
+    layoutPrompt: "Girl smiling",
+    width: 1248,
+    height: 1664,
+    hd: false,
+    seed: 7,
+  });
   const withBareRole = anima38bWanBackend.buildGraph({
     mode: "single",
     fast: false,
@@ -300,23 +310,21 @@ test("anima3.8b-wan ref 守卫（Review Focus 3）与 M3 0-LoRA / multi 拒绝�
     width: 1248,
     height: 1664,
     hd: false,
+    seed: 7,
     role: { inject: "blue hair" },
   });
   assert.ok(!Object.values(withBareRole.graph).some((n) => n.class_type.includes("Lora") || n.class_type.includes("LoRA")));
-  assert.ok(!String(withBareRole.graph["7"]?.inputs.text).includes("blue hair"));
+  const barePositive = String(withBareRole.graph["7"]?.inputs.text);
+  assert.ok(barePositive.includes("blue hair"), "无 lora 的 role.inject 仍并入 V8 正向词");
+  assert.ok(barePositive.indexOf("1girl") < barePositive.indexOf("blue hair"), "角色词插在人数词之后");
+  assert.ok(!String(withBareRole.graph["50"]?.inputs.prompt).includes("blue hair"), "Wan 2.7 layoutPrompt 不受 role 影响");
+  assert.ok(String(withBareRole.graph["212"]?.inputs.text).includes("blue hair"), "单人时 FaceDetailer 带角色词");
+  // 27 / 213 的 seed 每次随机，比较时排除；其余节点必须完全一致
+  const { "7": _a, "25": _b, "212": _c, "27": _s27, "213": _s213, ...restWithRole } = withBareRole.graph;
+  const { "7": _d, "25": _e, "212": _f, "27": _t27, "213": _t213, ...restNoRole } = noRole.graph;
+  assert.deepEqual(restWithRole, restNoRole, "无 lora 的 role 不改变其它任何节点");
 
-  // 带 lora 的 role / style / multi 明确抛错
-  assert.throws(
-    () => anima38bWanBackend.buildGraph({
-      mode: "single",
-      fast: false,
-      prompt: "1girl",
-      width: 1248,
-      height: 1664,
-      hd: false,
-      role: { inject: "a", lora: { file: "a.safetensors", weight: 0.8 } },
-    }),
-  );
+  // style / multi 明确抛错（role.lora 已放开，见下方专项测试）
   assert.throws(
     () => anima38bWanBackend.buildGraph({
       mode: "single",
@@ -560,4 +568,142 @@ test("anima3.8b-wan 角色卡 tag 去重（含句号前末词）与人数词后/
   );
   assert.equal(pos25.match(/blue hair/g)?.length ?? 0, 1, `blue hair 不得重复注入: ${pos25}`);
   assert.doesNotMatch(pos25, /glass\. aigirls/);
+});
+
+test("anima3.8b-wan 无角色卡单人路径按需在 310 挂 Anima 角色 LoRA（single / fast / hd / ref）并改接全部下游消费者", () => {
+  const role = {
+    inject: "EdenHi3, Edn_1, eden (golden diva) (honkai impact), 1girl, solo, long brown hair, aigirls（deepseek）",
+    lora: { file: "EdenHi3_Anima.safetensors", weight: 0.8 },
+  };
+  const cases = [
+    { mode: "single" as const, fast: false, hd: false, baseNode: "902", samplers: ["101", "27", "213"], clips: ["7", "8", "25", "26", "212", "213"], passthrough: "11", posNode: "7", negNode: "8" },
+    { mode: "fast" as const, fast: true, hd: false, baseNode: "902", samplers: ["101", "72"], clips: ["4", "5", "71"], passthrough: "7", posNode: "4", negNode: "5" },
+    { mode: "single" as const, fast: false, hd: true, baseNode: "901", samplers: ["101", "27", "213"], clips: ["7", "8", "25", "26", "212", "213"], passthrough: "11", posNode: "7", negNode: "8" },
+    { mode: "ref" as const, fast: false, hd: false, baseNode: "902", samplers: ["101", "27", "213"], clips: ["7", "8", "25", "26", "212", "213"], passthrough: "11", posNode: "7", negNode: "8" },
+    { mode: "ref" as const, fast: true, hd: false, baseNode: "902", samplers: ["101", "72"], clips: ["4", "5", "71"], passthrough: "7", posNode: "4", negNode: "5" },
+  ];
+  for (const c of cases) {
+    const built = anima38bWanBackend.buildGraph({
+      mode: c.mode,
+      fast: c.fast,
+      hd: c.hd,
+      prompt: "1girl, solo, standing outdoors, long brown hair",
+      layoutPrompt: "A girl standing outdoors",
+      width: 1200,
+      height: 1600,
+      seed: 42,
+      refInputName: c.mode === "ref" ? VALID_REF : undefined,
+      role,
+    });
+    const g = built.graph;
+    // 310 = AnimaLoRARemapTagLoader，接在 902（无 902 的 hd 为 901）与 CLIPLoader 2 之后
+    assert.deepEqual(g["310"], {
+      class_type: "AnimaLoRARemapTagLoader",
+      inputs: {
+        model: [c.baseNode, 0],
+        clip: ["2", 0],
+        text: "<lora:EdenHi3_Anima.safetensors:0.8>",
+        default_weight: 1,
+        weight_multiplier: 1,
+        auto_remap: true,
+        save_remapped: false,
+        extend_to_new_layers: false,
+        extend_strength: 0.5,
+        manifest: "Auto (Recommended)",
+      },
+    });
+    for (const id of c.samplers) assert.deepEqual(g[id]?.inputs.model, ["310", 0], `${c.mode}/${c.hd ? "hd" : c.fast ? "fast" : "std"} 节点 ${id} model 应改接 310`);
+    for (const id of c.clips) assert.deepEqual(g[id]?.inputs.clip, ["310", 1], `${c.mode} 节点 ${id} clip 应改接 310`);
+    // 已接在 101 之后的采样器保持 ["101", 0]（经 101 间接吃到 LoRA）
+    assert.deepEqual(g[c.passthrough]?.inputs.model, ["101", 0]);
+    // Wan 2.7 打底节点 50 不经 LoRA 模型，layoutPrompt 原样
+    assert.equal(g["50"]?.class_type, "YugangDashScopeImage");
+    assert.ok(String(g["50"]?.inputs.prompt).startsWith("A girl standing outdoors"), `layoutPrompt 原样: ${g["50"]?.inputs.prompt}`);
+    assert.ok(!String(g["50"]?.inputs.prompt).includes("EdenHi3"), "Wan 2.7 layoutPrompt 不得混入角色触发词");
+    // V8 正向词：人数词后插入角色词（solo 不是人数词，与 anima3.8b / 角色卡路径同语义），保留下划线与全角触发词，括号转义，去重（prompt 已有 long brown hair / 1girl / solo）
+    const positive = String(g[c.posNode]?.inputs.text);
+    assert.ok(positive.includes("1girl, EdenHi3, Edn_1, eden \\(golden diva\\) \\(honkai impact\\), aigirls（deepseek）, solo, standing outdoors, long brown hair"), `unexpected positive: ${positive}`);
+    assert.equal(positive.match(/long brown hair/g)?.length, 1, `不得重复注入: ${positive}`);
+    if (!c.fast) {
+      assert.equal(String(g["25"]?.inputs.text), positive, "25 与 7 正向词一致");
+      // 单人：FaceDetailer 212 带角色词
+      assert.ok(String(g["212"]?.inputs.text).includes("EdenHi3, Edn_1"), "单人 FaceDetailer 应带角色触发词");
+    }
+    // 负向词只换 clip 来源，内容不含角色词
+    assert.ok(!String(g[c.negNode]?.inputs.text).includes("EdenHi3"));
+  }
+
+  // 多人：FaceDetailer 212 不带角色词（防瞳色 / 发色串染），但 V8 正向词仍并入角色词
+  const multi = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    hd: false,
+    prompt: "2girls, standing outdoors",
+    layoutPrompt: "Two girls standing outdoors",
+    width: 1200,
+    height: 1600,
+    seed: 42,
+    role,
+  });
+  assert.ok(!String(multi.graph["212"]?.inputs.text).includes("EdenHi3"), "多人 FaceDetailer 不得带角色词");
+  assert.ok(String(multi.graph["7"]?.inputs.text).includes("2girls, EdenHi3, Edn_1"), "多人 V8 正向词人数词后仍并入角色词");
+
+  // 非法 LoRA（权重越界 / 文件名带路径）拒绝
+  for (const bad of [
+    { file: "EdenHi3_Anima.safetensors", weight: 0.3 },
+    { file: "EdenHi3_Anima.safetensors", weight: 1.5 },
+    { file: "../evil.safetensors", weight: 0.8 },
+  ]) {
+    assert.throws(
+      () => anima38bWanBackend.buildGraph({
+        mode: "single",
+        fast: false,
+        hd: false,
+        prompt: "1girl",
+        width: 1200,
+        height: 1600,
+        role: { inject: "EdenHi3", lora: bad },
+      }),
+      /invalid draw lora/,
+    );
+  }
+
+  // 角色卡路径与 role.lora 互斥
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "single",
+      fast: false,
+      hd: false,
+      prompt: "1girl",
+      width: 1200,
+      height: 1600,
+      cardRefNames: ["yugang-card-deepseek-0123456789ab.jpg", "yugang-style-01-abcdef012345.jpg", "yugang-style-02-abcdef012345.jpg", "yugang-style-03-abcdef012345.jpg"],
+      role,
+    }),
+    /cannot be combined with role LoRA/,
+  );
+
+  // 零回归：无 role 时不出现 310，也没有任何节点链接到 310
+  for (const [mode, fast, hd] of [["single", false, false], ["fast", true, false], ["single", false, true]] as const) {
+    const g = anima38bWanBackend.buildGraph({ mode, fast, hd, prompt: "1girl, smile", width: 1200, height: 1600, seed: 1 }).graph;
+    assert.equal(g["310"], undefined, `${mode} 无 role 不得挂 310`);
+    for (const node of Object.values(g)) {
+      for (const value of Object.values(node.inputs)) {
+        if (Array.isArray(value)) assert.notEqual(value[0], "310", `${mode} 无 role 不得链接到 310`);
+      }
+    }
+    assert.ok(!Object.values(g).some((n) => n.class_type === "AnimaLoRARemapTagLoader"));
+  }
+
+  // roleLoraFamily 让 prepare 能为 anima3.8b-wan 解析出 Anima 家族 LoRA，而 loraFamily 仍保持 anima-wan（本地画图目录隔离不变）
+  assert.equal(anima38bWanBackend.roleLoraFamily, "anima");
+  const resolved = resolveDrawRequest(
+    { prompt: "1girl", layout_prompt: "A girl", character: "eden", clothes: true, shoes: true },
+    { messages: {}, drawBackend: () => "anima3.8b-wan", maxPromptLength: 2000 },
+  );
+  assert.deepEqual(resolved.role?.lora, { file: "Eden_Hi3_Anima-01.safetensors", weight: 0.8 });
+  assert.ok(resolved.role?.inject.includes("EdenHi3"));
+  const wanGraph = buildDrawGraph(resolved);
+  assert.equal(wanGraph.graph["310"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.ok(String(wanGraph.graph["7"]?.inputs.text).includes("EdenHi3"));
 });

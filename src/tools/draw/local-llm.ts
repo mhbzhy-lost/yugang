@@ -1,6 +1,6 @@
 /** 本地轻量画图 LLM 客户端（/draw 机械命令用）：loopback 校验、分会话增量上下文与 Anima 参数规划。 */
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
-import { listCharacters, normalizeKey, type CharacterEntry } from "../characters.ts";
+import { entryMatchesQuery, listCharacters, normalizeKey } from "../characters.ts";
 import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
@@ -133,29 +133,6 @@ function totalChars(turns: readonly LocalDrawTurn[]): number {
 }
 
 const LOCAL_CATALOG_MAX_CHARACTERS = 16;
-const CJK_CHAR_RE = /[\u3400-\u9fff\u3040-\u30ff]/;
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function entryMatchesQuery(entry: CharacterEntry, rawLower: string, normQuery: string): boolean {
-  const candidates = [entry.key, entry.name, ...entry.match];
-  for (const raw of candidates) {
-    const aliasLower = raw.normalize("NFKC").toLowerCase().trim();
-    if (!aliasLower) continue;
-    if (CJK_CHAR_RE.test(aliasLower)) {
-      if (rawLower.includes(aliasLower)) return true;
-      continue;
-    }
-    const aliasNorm = normalizeKey(aliasLower);
-    if (aliasNorm.length < 2) continue;
-    if (new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(aliasNorm)}(?:$|[^a-z0-9])`).test(normQuery)) {
-      return true;
-    }
-  }
-  return false;
-}
 
 /**
  * 从现有单一事实源动态构造目录变量；传入 queryText 时按本轮与历史按需召回角色，避免角色表膨胀撑爆本地 8k 上下文。
