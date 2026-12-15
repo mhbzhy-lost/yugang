@@ -4,7 +4,8 @@
  * 两份受控配置、一个入口：
  *   ① fish.config.json 受控字段（白名单制）：校验规格与 parseFile 同源（../../fish-config.ts 的
  *      FISH_CONFIG_FIELDS），逐字段标注热加载 / 需重启，非法或越界的值直接拒绝、不落盘；
- *   ② config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image / image）与 models.byGroup 按群覆盖：
+ *   ② config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image / image）与 models.byGroup 按会话覆盖
+ *      （群键 = QQ 裸群号 / <platform>:<id>；私聊统一用 "private"，所有平台的主人私聊共用）：
  *      写盘后由运维流程 restart 生效，对话角色必须能在所选 provider 清单里查到，wan_image / image 为透传通道不校验模型名；
  *   ③ 读现状：read / models_list 一次看清两份配置的当前生效值（含逐字段生效时机）。
  *
@@ -25,7 +26,7 @@ import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
 import { loadFishConfig, FISH_CONFIG_FIELDS, type FieldCheck, type FishConfigFieldSpec } from "../../fish-config.ts";
 import { getBiliClient } from "../../external/bili-client.ts";
-import { assertGroupKey, GROUP_ROLES, type GroupModelRole, type ModelsFile } from "../../model/config.ts";
+import { assertGroupKey, GROUP_ROLES, PRIVATE_OVERRIDE_KEY, type GroupModelRole, type ModelsFile } from "../../model/config.ts";
 import { probeFishModel } from "../../model/probe.ts";
 import { writeJsonAtomic } from "../../lib/fs.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
@@ -390,9 +391,12 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
         return {
           output: [{
             type: "text",
-            text: group
-              ? renderTemplate(p.messages["models_switch_group_done"] ?? "{{group}}.{{role}}", { group, role, provider, model })
-              : renderTemplate(p.messages["models_switch_done"] ?? "{{role}}", { role, provider, model }),
+            // 私聊覆盖（group="private"，所有平台的主人私聊共用）与按群覆盖分开回执
+            text: group === PRIVATE_OVERRIDE_KEY
+              ? renderTemplate(p.messages["models_switch_private_done"] ?? "{{role}}", { role, provider, model })
+              : group
+                ? renderTemplate(p.messages["models_switch_group_done"] ?? "{{group}}.{{role}}", { group, role, provider, model })
+                : renderTemplate(p.messages["models_switch_done"] ?? "{{role}}", { role, provider, model }),
           }],
         };
       }
@@ -429,7 +433,9 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
           return {
             output: [{
               type: "text",
-              text: renderTemplate(p.messages["models_clear_group_role_done"] ?? "{{group}}.{{role}}", { group, role }),
+              text: group === PRIVATE_OVERRIDE_KEY
+                ? renderTemplate(p.messages["models_clear_private_role_done"] ?? "{{role}}", { role })
+                : renderTemplate(p.messages["models_clear_group_role_done"] ?? "{{group}}.{{role}}", { group, role }),
             }],
           };
         }
@@ -450,7 +456,9 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
           return {
             output: [{
               type: "text",
-              text: renderTemplate(p.messages["models_clear_group_all_done"] ?? "{{group}}", { group }),
+              text: group === PRIVATE_OVERRIDE_KEY
+                ? renderTemplate(p.messages["models_clear_private_all_done"] ?? "", {})
+                : renderTemplate(p.messages["models_clear_group_all_done"] ?? "{{group}}", { group }),
             }],
           };
         }
@@ -500,7 +508,9 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
         return {
           output: [{
             type: "text",
-            text: renderTemplate(p.messages["models_disable_done"] ?? "{{group}}.{{role}}", { group, role }),
+            text: group === PRIVATE_OVERRIDE_KEY
+              ? renderTemplate(p.messages["models_disable_private_done"] ?? "{{role}}", { role })
+              : renderTemplate(p.messages["models_disable_done"] ?? "{{group}}.{{role}}", { group, role }),
           }],
         };
       }

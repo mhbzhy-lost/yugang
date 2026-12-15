@@ -1,9 +1,9 @@
 ---
 name: config
-description: 查看、探测或修改自己的运行配置：fish.config.json 受控字段与 config/models.json 角色表及按群覆盖；只有主人在私聊里能用，标「需重启」的改动要重启进程才生效。
+description: 查看、探测或修改自己的运行配置：fish.config.json 受控字段与 config/models.json 角色表及按群 / 私聊覆盖；只有主人在私聊里能用，标「需重启」的改动要重启进程才生效。
 ---
 
-查看和修改你自己的运行配置，两个能力：fish.config.json 的行为参数、config/models.json 的模型角色表（含按群覆盖）。
+查看和修改你自己的运行配置，两个能力：fish.config.json 的行为参数、config/models.json 的模型角色表（含按群 / 私聊覆盖）。
 只有主人在私聊里发起的轮次才能用，群里调用一律被拒。
 
 - `read`：一次看清两边现状——受控字段的当前生效值（含生效时机）和角色表及按群覆盖现状。
@@ -15,9 +15,10 @@ description: 查看、探测或修改自己的运行配置：fish.config.json �
   或 field=`video.dailyBudget`、value=300。
 - `models_list` / `models_probe` / `models_switch` / `models_clear` / `models_disable`：看（含全局与按群 `fallbacks` 兜底链）、真实探测、切换、清除或按群禁用 models 角色表
   （7 个可写角色：`main` / `vision` / `vision_fallback` / `drawer` / `browser` / `wan_image` / `image`，加只读 `embedding`），全部改动均需 `restart` 后生效：
-  - `models_switch`：切全局角色或带 `group` 切按群覆盖（QQ 群用裸数字群号，其他平台用 `<platform>:<id>`，未覆盖的角色回落全局）。对话角色（`main` / `vision` / `vision_fallback` / `drawer` / `browser`）的 provider 与 model 必须来自 `models_list` 的结果，切换前先用 `models_probe` 探测目标，成功才切换；`wan_image`（百炼 Wan 图生视频通道，供 `wan_gif` 使用）与 `image`（兼容保留的旧图片透传角色）是非对话透传通道，切换时不校验模型名，也不用对话探测。
-  - `models_clear`：传 `group` + `role` 清除该群单角色覆盖（回落全局），只传 `group` 清除该群全部覆盖，只传 `role` 清除全局可选角色（不允许清除全局 `main` 与 `embedding`）。
-  - `models_disable`：必须同时传 `group` 与 `role`（仅限 `vision_fallback` 或 `wan_image`），在 `models.byGroup[group]` 写入 `null` 显式禁用，阻止该群回落全局。
+  - `models_switch`：切全局角色或带 `group` 切按会话覆盖（`group` 是会话键：QQ 群用裸数字群号，其他平台用 `<platform>:<id>`，全部平台的主人私聊统一写 `"private"`——含各人格的私聊会话；未覆盖的角色回落全局）。对话角色（`main` / `vision` / `vision_fallback` / `drawer` / `browser`）的 provider 与 model 必须来自 `models_list` 的结果，切换前先用 `models_probe` 探测目标，成功才切换；`wan_image`（百炼 Wan 图生视频通道，供 `wan_gif` 使用）与 `image`（兼容保留的旧图片透传角色）是非对话透传通道，切换时不校验模型名，也不用对话探测。
+  - `models_clear`：传 `group` + `role` 清除该会话单角色覆盖（回落全局），只传 `group` 清除该会话全部覆盖，只传 `role` 清除全局可选角色（不允许清除全局 `main` 与 `embedding`）；`group` 同样可以是 `"private"`。
+  - `models_disable`：必须同时传 `group` 与 `role`（仅限 `vision_fallback` 或 `wan_image`），在 `models.byGroup[group]` 写入 `null` 显式禁用，阻止该会话回落全局；`group` 同样可以是 `"private"`。
+  - `models_list` 按会话键逐行列出覆盖（如 `byGroup[174408629]`、`byGroup[private]`），`null` 显示为 `off`。私聊主模型要换本地模型时写 `group: "private"`，全局 `main` 保持不动，群聊不受影响；私聊的兜底链若要回落到线上模型，需手工在 `config/models.json` 的 `byGroup["private"].fallbacks.main` 里写（本工具不写 `fallbacks`）。
   - `drawer` 是本地 `draw` 工具背后云端专职画图 Agent 用的模型，`browser` 是隔离浏览器子代理使用的模型，省略即回退 `main`。远程生图 `draw_remote` 由 fish.config.json 的 `drawRemote` 热配置决定（主人要换通道就 `set drawRemote.provider`，换模型就 `set drawRemote.models.<通道>`，不要用 `models_switch` 去切 `image`）。`embedding` 全局独占且仅作只读展示，如需修改请手动编辑 `config/models.json` 后重启。
 
 主人没让改就别自己动。改完回话说清楚改了什么、什么时候生效；标「需重启」的字段

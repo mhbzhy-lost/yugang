@@ -2,6 +2,7 @@
  * config 工具的模型角色表与 models.byGroup 全生命周期测试：
  *  - read / models_list：展示全部 7 个可写角色 + 只读 embedding + byGroup（含 null -> off、空对象告警、零密钥泄露）
  *  - models_switch：全局切 wan_image（透传不校验 model 清单）、按群覆盖（QQ 裸数字 + wechat:room1）、非法群键与 embedding 拒绝
+ *  - group="private"：私聊覆盖的切换 / 清除 / 显式禁用 / 展示与按群同款（回执文案区分私聊），落盘后 resolveGroupModels 只对私聊命中
  *  - models_disable：按群显式禁用 vision_fallback / wan_image（写 null），落盘后 resolveGroupModels 返回 undefined；其余角色与缺参拒绝
  *  - models_clear：按群单角色 / 整群 / 全局可选角色清除与空对象自动裁剪、noop 与拒绝清除 main/embedding
  *  - 每次落盘均经 loadFishModels + resolveGroupModels 验证无格式回归
@@ -237,7 +238,7 @@ test("models_disable：按群写 null 显式禁用 vision_fallback / wan_image�
   for (const role of ["main", "vision", "drawer", "browser", "image", "embedding"]) {
     await assert.rejects(
       () => exec({ action: "models_disable", group: "174408629", role }),
-      /仅支持为群显式禁用/,
+      /仅支持为群或私聊显式禁用/,
       `models_disable 应拒绝 ${role}`,
     );
   }
@@ -283,4 +284,73 @@ test("models_clear：单角色/整群/全局清除、空对象自动裁剪、noo
   // 拒绝清除全局 main 与 embedding
   await assert.rejects(() => exec({ action: "models_clear", role: "main" }), /全局 main 角色不能清除/);
   await assert.rejects(() => exec({ action: "models_clear", role: "embedding" }), /role 只能是/);
+});
+
+test("group=\"private\"：models_switch / models_disable / models_clear / models_list 读写 byGroup.private，只对私聊生效且回执区分私聊", async (t) => {
+  const { exec, modelsPath, credentialsPath } = makeTempConfigEnv(t);
+
+  // 切换私聊 main → p2/m-group-main；群聊与全局不动
+  const sw = await exec({ action: "models_switch", group: "private", role: "main", provider: "p2", model: "m-group-main" });
+  assert.match(sw, /已切换私聊的 main/);
+  assert.match(sw, /p2\/m-group-main/);
+  assert.match(sw, /restart/);
+  assert.doesNotMatch(sw, /已切换群/, "私聊回执不得写成「群」");
+
+  // 私聊视觉走 p2/m-fallback，并显式禁用私聊 wan_image
+  const swVision = await exec({ action: "models_switch", group: "private", role: "vision", provider: "p2", model: "m-fallback" });
+  assert.match(swVision, /已切换私聊的 vision/);
+  const dis = await exec({ action: "models_disable", group: "private", role: "wan_image" });
+  assert.match(dis, /已为私聊显式禁用 wan_image/);
+
+  // 展示：按文件键 byGroup[private] 逐行列出，null 显示为 off
+  const list = await exec({ action: "models_list" });
+  assert.ok(list.includes("byGroup[private]: main=p2/m-group-main, vision=p2/m-fallback, wan_image=off"), list);
+
+  let sel = loadFishModels({ modelsPath, credentialsPath });
+  const priv = resolveGroupModels(sel, "qq:private:10001#爱莉希雅");
+  assert.equal(priv.main.providerId, "p2");
+  assert.equal(priv.main.modelId, "m-group-main");
+  assert.equal(priv.vision.modelId, "m-fallback");
+  assert.equal(priv.wanImage, undefined, "私聊显式禁用后不得回落全局 wan_image");
+  assert.equal(priv.drawer.modelId, "m-drawer", "私聊未覆盖的角色回落全局");
+  for (const chatKey of ["qq:group:174408629", "wechat:group:room1", undefined]) {
+    const label = `chatKey=${String(chatKey)}`;
+    const resolved = resolveGroupModels(sel, chatKey);
+    assert.equal(resolved.main.modelId, "m-main", label);
+    assert.equal(resolved.vision.modelId, "m-vision", label);
+    assert.equal(resolved.wanImage?.modelId, "wan2.6-i2v", label);
+  }
+
+  // 清除私聊单角色 → 回执区分私聊；清除到空自动裁剪 byGroup.private，再清整条 → noop
+  const c1 = await exec({ action: "models_clear", group: "private", role: "wan_image" });
+  assert.match(c1, /已清除私聊的 wan_image 覆盖/);
+  const c2 = await exec({ action: "models_clear", group: "private" });
+  assert.match(c2, /已清除私聊的全部覆盖/);
+  let raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { models: { byGroup?: Record<string, unknown> } };
+  assert.equal("private" in (raw.models.byGroup ?? {}), false, "清空后 byGroup.private 应被裁剪");
+  const noop = await exec({ action: "models_clear", group: "private" });
+  assert.match(noop, /无需清除/);
+  sel = loadFishModels({ modelsPath, credentialsPath });
+  assert.equal(resolveGroupModels(sel, "qq:private:10001").main.modelId, "m-main", "清除后私聊回落全局");
+
+  // 重建 private 条目并清整条：空 byGroup 自动删除
+  await exec({ action: "models_switch", group: "private", role: "main", provider: "p2", model: "m-group-main" });
+  await exec({ action: "models_clear", group: "private" });
+  raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { models: { byGroup?: Record<string, unknown> } };
+  assert.equal("byGroup" in raw.models, false, "空 byGroup 应被自动删除");
+
+  // 大小写变体与 private:xxx 仍按非法会话键拒绝且不落盘；embedding 同样拒绝
+  const before = readFileSync(modelsPath, "utf8");
+  for (const badGroup of ["Private", "private:10001", "qq:private:10001", "private#爱莉希雅"]) {
+    await assert.rejects(
+      () => exec({ action: "models_switch", group: badGroup, role: "main", provider: "p1", model: "m-alt" }),
+      /群键/,
+      `应拒绝非法会话键 ${badGroup}`,
+    );
+  }
+  await assert.rejects(
+    () => exec({ action: "models_switch", group: "private", role: "embedding", provider: "p-emb", model: "emb-2" }),
+    /role 只能是/,
+  );
+  assert.equal(readFileSync(modelsPath, "utf8"), before, "非法调用不得落盘");
 });

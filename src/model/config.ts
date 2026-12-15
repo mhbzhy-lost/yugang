@@ -3,7 +3,8 @@
  *
  * 两件事分开：
  *   config/models.json           provider 地址、角色（main / vision / vision_fallback / image）、模型清单、兼容值；
- *                                可选 models.byGroup 按群覆盖会话级角色（未覆盖的角色 / 未列进的会话一律回落全局）；
+ *                                可选 models.byGroup 按会话覆盖角色（群键 = QQ 裸群号 / 其他平台 <platform>:<id>，私聊统一用 "private"；
+ *                                未覆盖的角色 / 未列进的会话一律回落全局）；
  *                                模板是 config/models.example.json（进仓库），首次使用 cp 一份再改
  *   config/auth.json             只有 API key —— gitignore，由 `npm run creds` 写，权限 0600
  *
@@ -52,10 +53,10 @@ export interface EmbeddingRoleRef extends RoleRef {
   dimensions?: number; // 64–2048，缺省 512
 }
 
-/** models.byGroup 里允许出现的角色（文件形状）：会话级角色都可按群覆盖；embedding 全局独占，写进来直接拒启。 */
+/** models.byGroup 里允许出现的角色（文件形状）：会话级角色都可按群 / 私聊覆盖；embedding 全局独占，写进来直接拒启。 */
 export type GroupModelRole = "main" | "vision" | "vision_fallback" | "drawer" | "browser" | "image" | "wan_image";
 
-/** models.byGroup[群键] 的文件形状：全部可选，只写要覆盖的角色；vision_fallback / wan_image / fallbacks.* 可写 null 显式禁用。 */
+/** models.byGroup[会话键] 的文件形状：全部可选，只写要覆盖的角色；vision_fallback / wan_image / fallbacks.* 可写 null 显式禁用。 */
 export interface GroupModelsOverrideFile {
   main?: RoleRef;
   vision?: RoleRef;
@@ -71,7 +72,10 @@ export interface ModelsFile {
   models?: Partial<Record<ModelRole, RoleRef>> & {
     embedding?: EmbeddingRoleRef;
     fallbacks?: FallbacksFile;
-    /** 按群覆盖（群键 → 角色覆盖）；键：QQ 群用裸数字群号，其他平台 `<platform>:<id>`。 */
+    /**
+     * 按会话覆盖（会话键 → 角色覆盖）；键：QQ 群用裸数字群号，其他平台 `<platform>:<id>`，
+     * 私聊（qq:private:* / wechat:private:*，含带 #人格 后缀的会话）统一用精确小写 "private"。
+     */
     byGroup?: Record<string, GroupModelsOverrideFile>;
   };
   providers: Record<string, ProviderConfig>;
@@ -196,26 +200,26 @@ export interface FishModelsSelection {
   wanImage?: { provider: string; modelId: string; apiKey: string; baseUrl: string; proxy?: string };
   /** 向量检索模型（models.embedding）：热梗百科（slang）可选消费；省略或无 key 时降级为词面/FTS5 检索。 */
   embedding?: EmbeddingModelConfig;
-  /** 按群覆盖（models.byGroup）；缺省或空对象时不挂该字段，保持旧的 FishModelsSelection 形状。 */
+  /** 按会话覆盖（models.byGroup，含 "private" 私聊条目）；缺省或空对象时不挂该字段，保持旧的 FishModelsSelection 形状。 */
   byGroup?: Record<string, GroupModelsOverride>;
 }
 
-/** models.byGroup 的单群覆盖（已解析）：字段缺席 = 未覆盖（回落全局）。 */
+/** models.byGroup 的单会话覆盖（已解析；群或 "private" 私聊条目）：字段缺席 = 未覆盖（回落全局）。 */
 export interface GroupModelsOverride {
   main?: FishModelConfig;
   vision?: FishModelConfig;
-  /** undefined = 未覆盖（回落全局）；null = 显式禁用该群兜底。 */
+  /** undefined = 未覆盖（回落全局）；null = 显式禁用该会话兜底。 */
   visionFallback?: FishModelConfig | null;
   drawer?: FishModelConfig;
   browser?: FishModelConfig;
-  /** undefined = 未覆盖（回落全局）；null 或 [] = 显式禁用该群对应角色的兜底。 */
+  /** undefined = 未覆盖（回落全局）；null 或 [] = 显式禁用该会话对应角色的兜底。 */
   fallbacks?: Partial<Record<FallbackModelRole, readonly FishModelConfig[] | null>>;
   image?: { provider: string; modelId: string; proxy?: string };
-  /** undefined = 未覆盖（回落全局）；null = 显式禁用该群 wan_gif。 */
+  /** undefined = 未覆盖（回落全局）；null = 显式禁用该会话 wan_gif。 */
   wanImage?: FishModelsSelection["wanImage"] | null;
 }
 
-/** 某个会话最终生效的全角色表：群覆盖命中优先，否则全局；可选角色缺席即禁用。 */
+/** 某个会话最终生效的全角色表：会话覆盖（群 / 私聊）命中优先，否则全局；可选角色缺席即禁用。 */
 export interface ResolvedGroupModels {
   main: FishModelConfig;
   vision: FishModelConfig;
@@ -440,8 +444,15 @@ function buildImage(
 const QQ_GROUP_KEY = /^\d+$/;
 export const GROUP_ROLES: readonly GroupModelRole[] = ["main", "vision", "vision_fallback", "drawer", "browser", "image", "wan_image"];
 
-/** byGroup 群键校验：QQ 群用裸数字群号，其他平台 `<platform>:<id>`（与 parseChatAddress 合法平台表同源）；直接贴 chatKey 或带 #人格 后缀一律拒启并指路。 */
+/** models.byGroup 的私聊覆盖键：所有平台的主人私聊会话（qq:private:* / wechat:private:*，含带 #人格 后缀）共用这一条；精确小写，不是平台名。 */
+export const PRIVATE_OVERRIDE_KEY = "private";
+
+/**
+ * byGroup 会话键校验：QQ 群用裸数字群号，其他平台 `<platform>:<id>`（与 parseChatAddress 合法平台表同源），私聊用精确小写 "private"；
+ * 直接贴 chatKey 或带 #人格 后缀一律拒启并指路。
+ */
 export function assertGroupKey(key: string): void {
+  if (key === PRIVATE_OVERRIDE_KEY) return;
   if (QQ_GROUP_KEY.test(key)) return;
   const sep = key.indexOf(":");
   if (sep > 0 && !/\s/.test(key)) {
@@ -455,7 +466,7 @@ export function assertGroupKey(key: string): void {
     }
   }
   throw new Error(
-    `models.byGroup 的群键「${key}」不合法：QQ 群用裸数字群号（如 "123456"），其他平台用 <platform>:<id>（如 "wechat:room1"）；不要写 chatKey、未注册平台或 #人格 后缀`,
+    `models.byGroup 的群键「${key}」不合法：QQ 群用裸数字群号（如 "123456"），其他平台用 <platform>:<id>（如 "wechat:room1"），私聊用 "private"；不要写 chatKey、未注册平台或 #人格 后缀`,
   );
 }
 
@@ -488,8 +499,8 @@ function parseFallbacksBlock<TAllowNull extends boolean>(
 }
 
 /**
- * 解析 models.byGroup：逐群逐角色严格校验，任何一处不合法直接拒启（与全局角色表同款口径，不做静默剔除）。
- * embedding 是全进程共享的向量索引，不能按群分化，写进来直接报错。
+ * 解析 models.byGroup：逐会话（群或 "private" 私聊）逐角色严格校验，任何一处不合法直接拒启（与全局角色表同款口径，不做静默剔除）。
+ * embedding 是全进程共享的向量索引，不能按会话分化，写进来直接报错。
  */
 function loadByGroup(
   raw: unknown,
@@ -498,7 +509,7 @@ function loadByGroup(
   shared: (where: string, ref: RoleRef) => FishModelConfig,
 ): Record<string, GroupModelsOverride> | undefined {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error("models.byGroup 必须是对象（群键 → 角色覆盖）");
+    throw new Error("models.byGroup 必须是对象（会话键 → 角色覆盖）");
   }
   const byGroup: Record<string, GroupModelsOverride> = {};
   for (const [groupKey, rawEntry] of Object.entries(raw as Record<string, unknown>)) {
@@ -515,7 +526,7 @@ function loadByGroup(
     for (const role of entryRoles) {
       if (role === "embedding") {
         throw new Error(
-          `${where} 里的 embedding 是全局独占角色：向量索引（表情包 / 记忆 / 热梗百科）全进程共享同一份，不能按群覆盖，请只写在 models.embedding`,
+          `${where} 里的 embedding 是全局独占角色：向量索引（表情包 / 记忆 / 热梗百科）全进程共享同一份，不能按群 / 私聊覆盖，请只写在 models.embedding`,
         );
       }
       if (role !== "fallbacks" && !(GROUP_ROLES as readonly string[]).includes(role)) {
@@ -549,10 +560,14 @@ function loadByGroup(
   return Object.keys(byGroup).length > 0 ? byGroup : undefined;
 }
 
-/** byGroup 的群键（与 engage.byGroup 同口径）：QQ 群用裸群号，其他平台 `<platform>:<id>`；私聊 / 非法键 / worker 会话返回 undefined。 */
+/**
+ * byGroup 的会话键：群与 engage.byGroup 同口径（QQ 群用裸群号，其他平台 `<platform>:<id>`）；
+ * 任何平台的私聊（qq:private:* / wechat:private:*，含 #人格 后缀）统一映射到 "private"；非法键 / worker 会话返回 undefined。
+ */
 export function modelsGroupOverrideKey(chatKey: string): string | undefined {
   const address = parseChatAddress(chatKey);
-  if (address === undefined || address.kind !== "group") return undefined;
+  if (address === undefined) return undefined;
+  if (address.kind === "private") return PRIVATE_OVERRIDE_KEY;
   return address.platform === "qq" ? address.id : `${address.platform}:${address.id}`;
 }
 
@@ -562,8 +577,8 @@ function optionalRole<T>(value: T | null | undefined, fallback: T | undefined): 
 }
 
 /**
- * 某个会话最终生效的全角色表：群覆盖命中优先，没覆盖的角色与没列进 byGroup 的会话（私聊 / worker / 未配置群）回落全局。
- * chatKey 可带 #人格 后缀（先剥离再查表）。
+ * 某个会话最终生效的全角色表：会话覆盖（群 / "private" 私聊）命中优先，没覆盖的角色与没列进 byGroup 的会话（worker / 未配置群 / 未配置私聊）回落全局。
+ * chatKey 可带 #人格 后缀（先剥离再查表）；不给 chatKey 恒为全局。
  */
 export function resolveGroupModels(
   selection: Pick<FishModelsSelection, "main" | "vision" | "visionFallback" | "drawer" | "browser" | "image" | "wanImage" | "byGroup"> & {

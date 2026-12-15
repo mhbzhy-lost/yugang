@@ -23,6 +23,7 @@ import {
   describeModel,
   loadFishModels,
   loadProviderConfig,
+  modelsGroupOverrideKey,
   readCredentialFile,
   resolveGroupModels,
   thinkingOffWarning,
@@ -894,4 +895,160 @@ test("resolveGroupModels：按群覆盖优先、未覆盖角色与未配置会�
   assert.equal(fromPlain.main, selection.main);
   assert.equal(fromPlain.visionFallback, undefined);
   assert.equal(fromPlain.wanImage, undefined);
+});
+
+// ─── models.byGroup["private"]：私聊会话统一覆盖键 ───
+// 所有平台的私聊（qq:private:* / wechat:private:*，含带 #人格 后缀的映射键）都映射到精确小写 "private"；
+// 群键口径不变；worker / 非法键仍回落全局（undefined）。条目与普通群同款：全角色可覆盖、embedding 拒绝、空对象拒启。
+
+test("modelsGroupOverrideKey：私聊映射到 \"private\"（含 #人格 后缀与微信私聊），群键不变，worker / 非法键为 undefined", () => {
+  assert.equal(modelsGroupOverrideKey("qq:private:123"), "private");
+  assert.equal(modelsGroupOverrideKey("qq:private:123#爱莉希雅"), "private");
+  assert.equal(modelsGroupOverrideKey("wechat:private:wx1"), "private");
+  assert.equal(modelsGroupOverrideKey("wechat:private:wx1#鲸鱼娘"), "private");
+  assert.equal(modelsGroupOverrideKey("qq:group:659976571"), "659976571");
+  assert.equal(modelsGroupOverrideKey("qq:group:659976571#爱莉希雅"), "659976571");
+  assert.equal(modelsGroupOverrideKey("wechat:group:room1"), "wechat:room1");
+  assert.equal(modelsGroupOverrideKey("worker:news"), undefined);
+  assert.equal(modelsGroupOverrideKey("private:10001"), undefined, "private 不是平台名，不能当 chatKey");
+  assert.equal(modelsGroupOverrideKey(""), undefined);
+});
+
+test("models.byGroup[\"private\"]：覆盖 main / vision / drawer / fallbacks 只对私聊生效，群聊与无 chatKey 仍回落全局", (t) => {
+  const { dir, modelsPath, credentialsPath } = groupScratch({
+    main: { provider: "gw", model: "Fast" },
+    vision: { provider: "vlm", model: "Eye" },
+    drawer: { provider: "gw", model: "Fast" },
+    fallbacks: { main: [{ provider: "gw", model: "Slow" }], drawer: [{ provider: "vlm", model: "Eye" }] },
+    byGroup: {
+      private: {
+        main: { provider: "gw", model: "Slow" },
+        vision: { provider: "gw", model: "Fast" },
+        drawer: { provider: "vlm", model: "Eye" },
+        vision_fallback: null,
+        fallbacks: { main: [{ provider: "vlm", model: "Eye" }], drawer: null },
+      },
+      "659976571": { main: { provider: "vlm", model: "Eye" } },
+    },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const selection = loadFishModels({ modelsPath, credentialsPath });
+  const entry = selection.byGroup?.private;
+  assert.ok(entry, "byGroup.private 要挂到 FishModelsSelection 上");
+  assert.deepEqual(Object.keys(selection.byGroup!).sort(), ["659976571", "private"]);
+
+  // 私聊（各平台、带 #人格 后缀）命中 private 条目：main / vision / drawer / fallbacks 全部按条目，null 显式禁用不回落
+  for (const chatKey of ["qq:private:123", "qq:private:123#爱莉希雅", "wechat:private:wx1"]) {
+    const label = `chatKey=${chatKey}`;
+    const resolved = resolveGroupModels(selection, chatKey);
+    assert.equal(resolved.main, entry.main, label);
+    assert.equal(resolved.vision, entry.vision, label);
+    assert.equal(resolved.drawer, entry.drawer, label);
+    assert.equal(resolved.visionFallback, undefined, `${label}：vision_fallback: null 不得回落全局`);
+    assert.deepEqual(resolved.fallbacks.main.map((m) => `${m.providerId}/${m.modelId}`), ["vlm/Eye"], label);
+    assert.deepEqual(resolved.fallbacks.drawer, [], `${label}：fallbacks.drawer: null 不得回落全局`);
+    // 条目没写的角色（browser / image / wan_image）照常回落全局
+    assert.equal(resolved.browser, selection.browser, label);
+  }
+
+  // 群聊不受 private 条目影响：659976571 用自己的覆盖，其余群回落全局；不给 chatKey 恒为全局
+  const own = resolveGroupModels(selection, "qq:group:659976571");
+  assert.equal(own.main, selection.byGroup!["659976571"]!.main);
+  assert.equal(own.vision, selection.vision);
+  for (const chatKey of ["qq:group:333", "wechat:group:room9", "worker:news", undefined]) {
+    const label = `chatKey=${String(chatKey)}`;
+    const resolved = resolveGroupModels(selection, chatKey);
+    assert.equal(resolved.main, selection.main, label);
+    assert.equal(resolved.vision, selection.vision, label);
+    assert.equal(resolved.drawer, selection.drawer, label);
+    assert.deepEqual(resolved.fallbacks.main.map((m) => m.modelId), ["Slow"], label);
+    assert.deepEqual(resolved.fallbacks.drawer.map((m) => m.modelId), ["Eye"], label);
+  }
+});
+
+test("models.byGroup[\"private\"] 与普通群同款严格校验：拒绝 embedding / 空对象 / 大小写变体 / private:xxx，并更新报错指路", (t) => {
+  const mainOnly = { provider: "gw", model: "Slow" };
+  const cases: Array<{ name: string; byGroup: unknown; pattern: RegExp }> = [
+    { name: "embedding（全局独占）", byGroup: { private: { embedding: mainOnly } }, pattern: /models\.byGroup\["private"\].*embedding.*全局独占/ },
+    { name: "空对象", byGroup: { private: {} }, pattern: /models\.byGroup\["private"\] 不能为空对象/ },
+    { name: "条目非对象", byGroup: { private: "gw/Slow" }, pattern: /models\.byGroup\["private"\] 必须是对象/ },
+    { name: "未知角色", byGroup: { private: { voice: mainOnly } }, pattern: /models\.byGroup\["private"\] 里不认识的角色：voice/ },
+    { name: "fallbacks 空对象", byGroup: { private: { fallbacks: {} } }, pattern: /不能为空/ },
+    { name: "大写 Private", byGroup: { Private: { main: mainOnly } }, pattern: /群键「Private」.*私聊用 "private"/ },
+    { name: "带下划线 private_", byGroup: { private_: { main: mainOnly } }, pattern: /群键「private_」/ },
+    { name: "private:10001", byGroup: { "private:10001": { main: mainOnly } }, pattern: /群键「private:10001」/ },
+    { name: "带人格后缀", byGroup: { "private#爱莉希雅": { main: mainOnly } }, pattern: /群键「private#爱莉希雅」/ },
+    { name: "未知 provider", byGroup: { private: { main: { provider: "nope", model: "Slow" } } }, pattern: /models\.byGroup\["private"\]\.main 的 provider 不在 providers 里：nope/ },
+  ];
+  for (const c of cases) {
+    const { dir, modelsPath, credentialsPath } = groupScratch({ main: { provider: "gw", model: "Fast" }, byGroup: c.byGroup });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    assert.throws(
+      () => loadFishModels({ modelsPath, credentialsPath }),
+      c.pattern,
+      `${c.name} 应被拒绝`,
+    );
+  }
+});
+
+test("私聊本地模型 + 线上兜底的写法：全局 main 与全局 fallbacks.main 同模型合法加载（仅去重），byGroup.private.fallbacks.main 可写全局 main", (t) => {
+  // 线上 glm-5.4 为全局 main；本地 magnitude-local 只给私聊（659976571 群同理）
+  const { dir, modelsPath, credentialsPath } = groupScratch({
+    main: { provider: "gw", model: "glm-5.4" },
+    vision: { provider: "gw", model: "glm-5.4" },
+    fallbacks: { main: [{ provider: "gw", model: "glm-5.4" }] },
+    byGroup: {
+      private: {
+        main: { provider: "vlm", model: "magnitude-local" },
+        fallbacks: { main: [{ provider: "gw", model: "glm-5.4" }] },
+      },
+      "659976571": { main: { provider: "vlm", model: "magnitude-local" } },
+    },
+  }, {
+    gw: { key: FAKE_KEY },
+    vlm: { key: FAKE_KEY },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // 这里没有 deepseek / dashscope 等依赖，groupScratch 的 providers 固定为 gw / vlm / wan，模型清单按需补
+  const raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { providers: Record<string, { models: Array<{ id: string }> }> };
+  raw.providers.gw!.models = [{ id: "glm-5.4" }];
+  raw.providers.vlm!.models = [{ id: "magnitude-local" }];
+  writeFileSync(modelsPath, JSON.stringify(raw));
+
+  const selection = loadFishModels({ modelsPath, credentialsPath });
+  // 全局：fallbacks.main 与 main 同模型不报错，只是被去重成空链（对群聊等于没写）
+  assert.equal(selection.main.modelId, "glm-5.4");
+  assert.deepEqual(selection.fallbacks.main, [], "全局兜底与全局 main 同模型应被去重，不重复入链");
+  // 私聊：本地模型在前，线上 glm-5.4 兜底（与全局 main 同 ref，共用一份 FishModelConfig）
+  const priv = resolveGroupModels(selection, "qq:private:10001");
+  assert.deepEqual(priv.fallbacks.main.map((m) => `${m.providerId}/${m.modelId}`), ["gw/glm-5.4"]);
+  assert.equal(priv.fallbacks.main[0], selection.main, "与全局 main 同 ref 应共用同一对象");
+  // 659976571 群没写 fallbacks：继承全局 fallbacks.main（已被全局去重成空），不会替它把 glm-5.4 补回去
+  const group = resolveGroupModels(selection, "qq:group:659976571");
+  assert.equal(group.main.modelId, "magnitude-local");
+  assert.deepEqual(group.fallbacks.main, [], "群条目未写 fallbacks 时原样继承全局（已去重为空）");
+});
+
+test("私聊本地模型仅靠全局 fallbacks.main 兜底时：全局 main 与兜底同模型会被去重，私聊继承不到线上模型，必须写在 byGroup.private.fallbacks", (t) => {
+  const { dir, modelsPath, credentialsPath } = groupScratch({
+    main: { provider: "gw", model: "glm-5.4" },
+    fallbacks: { main: [{ provider: "gw", model: "glm-5.4" }] },
+    byGroup: { private: { main: { provider: "vlm", model: "magnitude-local" } } },
+  }, { gw: { key: FAKE_KEY }, vlm: { key: FAKE_KEY } });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { providers: Record<string, { models: Array<{ id: string }> }> };
+  raw.providers.gw!.models = [{ id: "glm-5.4" }];
+  raw.providers.vlm!.models = [{ id: "magnitude-local" }];
+  writeFileSync(modelsPath, JSON.stringify(raw));
+
+  const selection = loadFishModels({ modelsPath, credentialsPath });
+  assert.deepEqual(selection.fallbacks.main, []);
+  // 关键事实：全局兜底在全局作用域就被去重，私聊继承到的也是空链——想兜底线上模型必须显式写 byGroup.private.fallbacks.main
+  assert.deepEqual(resolveGroupModels(selection, "qq:private:10001").fallbacks.main, []);
+});
+
+test("config/models.example.json：byGroup.private 示例与全局 main 同 ref（模板 cp 后私聊行为不变）", () => {
+  const selection = loadFishModels({ modelsPath: EXAMPLE_MODELS, credentialsPath: "/nonexistent" });
+  assert.ok(selection.byGroup?.private?.main, "模板应包含 byGroup.private 示例");
+  assert.equal(selection.byGroup!.private!.main, selection.main, "模板里私聊覆盖应与全局 main 一致，避免 cp 后悄悄改变私聊模型");
 });

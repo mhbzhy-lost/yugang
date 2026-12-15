@@ -24,6 +24,14 @@
         }
       ]
     },
+    "byGroup": {
+      "private": {
+        "main": {
+          "provider": "zai-coding-cn",
+          "model": "glm-5.3-flash"
+        }
+      }
+    },
     "image": {
       "provider": "cliproxyapi-codex",
       "model": "gpt-image-2.6-flare"

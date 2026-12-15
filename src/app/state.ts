@@ -294,9 +294,9 @@ export const visionFallbackModel = modelSelection.visionFallback
   ? { provider: modelSelection.visionFallback.providerId, modelId: modelSelection.visionFallback.modelId }
   : undefined;
 
-// 分群覆盖与全部兜底链（models.byGroup / models.fallbacks，重启生效、严禁热切）：
+// 分群 / 私聊覆盖与全部兜底链（models.byGroup / models.fallbacks，重启生效、严禁热切）：
 // 各处引用的不同 provider 同样挂进同一个 Models 池，每个角色与兜底启动即核对模型确实在池里（缺了直接拒启）；
-// 未列入的群 / 私聊 / worker 会话一律回落全局。
+// 未列入的群 / 未配置私聊覆盖的私聊 / worker 会话一律回落全局（私聊命中 byGroup["private"]，键由 modelsGroupOverrideKey 派生）。
 const registeredProviders = new Set(
   [modelSelection.main, modelSelection.vision, modelSelection.visionFallback, modelSelection.drawer, modelSelection.browser]
     .filter((cfg): cfg is FishModelConfig => cfg !== undefined)
@@ -388,7 +388,8 @@ export function effectiveMainForChat(chatKey?: string): FishModelConfig {
 
 /**
  * 某会话生效的全角色表（models.byGroup 命中优先，否则全局 models.<role>）：chatKey 可带 #人格 后缀；
- * 私聊 / worker / 未列入 byGroup 的群恒为全局。渲染只读、不写库，宿主各消费点统一从这里现解析。
+ * 私聊（qq:private:* / wechat:private:*，含 #人格 后缀）统一命中 byGroup["private"]，worker / 未列入 byGroup 的会话恒为全局。
+ * 渲染只读、不写库，宿主各消费点统一从这里现解析。
  */
 export function modelsForChat(chatKey?: string): ResolvedGroupModels {
   return resolveGroupModels(modelSelection, chatKey);
