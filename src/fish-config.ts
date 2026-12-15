@@ -14,6 +14,16 @@ import { join } from "node:path";
 import { FISH_CONFIG_PATH } from "./paths.ts";
 import { parseChatAddress } from "./channel/address.ts";
 import { CONFIGURABLE_DRAW_BACKEND_IDS, DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "./tools/draw/backends/ids.ts";
+import { arr, bool, compile, int, map, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import {
+  checkBySchema,
+  checkSoftField,
+  checkSoftObjectBlock,
+  coerceNumericInput,
+  isPlainObject,
+  trimStringInput,
+  type SoftFieldSpec,
+} from "./fish-config-schema.ts";
 
 /** 搭话模式标记（兼容 harness 的 runtime 裁剪）：next = 开窗两态；free = 自由活动模式
  *  （专用白名单群恒可搭话、60 秒一拍合并）；非群会话（私聊 / worker）标 legacy 以裁掉
@@ -395,8 +405,9 @@ export interface ConfigLoadResult {
 export type FishConfigEffect = "hot" | "restart";
 
 /** 单字段校验结果：ok 时 value 是规整后可直接写盘的值；失败 reason 是完整告警文案（不含结尾「，已忽略」）。
- *  ok 且 problems 非空 = 部分字段非法已回默认（终审 #5）：合法字段照用，逐字段告警由 parseFile / config 工具透出。 */
-export type FieldCheck = { ok: true; value: unknown; problems?: string[] } | { ok: false; reason: string };
+ *  ok 且 problems 非空 = 部分字段非法已回默认（终审 #5）：合法字段照用，逐字段告警由 parseFile / config 工具透出。
+ *  默认泛型让无参引用等价于旧签名；带类型时 value 直接是该字段的类型。 */
+export type FieldCheck<T = unknown> = { ok: true; value: T; problems?: string[] } | { ok: false; reason: string };
 
 /** fish.config.json 受控字段规格：config 工具的白名单与 parseFile 共用这一份，别处不得另写校验。 */
 export interface FishConfigFieldSpec {
@@ -408,58 +419,70 @@ export interface FishConfigFieldSpec {
   check: (raw: unknown) => FieldCheck;
 }
 
-function num(raw: unknown): number | undefined {
-  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
-  return Number.isFinite(n) ? n : undefined;
+/** 顶层布尔标量的校验（strict：只认 JSON true/false，"true" / 1 一律拒绝）。 */
+function boolCheck(reason: string): (raw: unknown) => FieldCheck<boolean> {
+  return checkBySchema(bool(), reason);
 }
 
-function chance(raw: unknown): number | undefined {
-  const n = num(raw);
-  return n !== undefined && n >= 0 && n <= 1 ? n : undefined;
-}
-
-/** 数值范围校验；floor 为真时向下取整（compact 子字段的现行行为）。 */
-function numberIn(reason: string, min: number, max: number, floor = false) {
-  return (raw: unknown): FieldCheck => {
-    const n = num(raw);
-    if (n === undefined || n < min || n > max) return { ok: false, reason };
-    return { ok: true, value: floor ? Math.floor(n) : n };
+/** 区间数值的软校验规格（数字串兼容）；floor 为真时向下取整（条数/秒数/预算），概率类小数不取整。 */
+function rangedField(label: string, lo: number, hi: number, suffix = "", floor = true): SoftFieldSpec<number> {
+  return {
+    schema: num({ minimum: lo, maximum: hi }),
+    reason: `${label} 必须在 ${lo}–${hi}${suffix}`,
+    preprocess: coerceNumericInput,
+    ...(floor ? { normalize: Math.floor } : {}),
   };
 }
 
-/** 整数范围校验（拒绝小数与越界值）。 */
-function intIn(reason: string, min: number, max: number) {
-  return (raw: unknown): FieldCheck => {
-    const n = num(raw);
-    if (n === undefined || !Number.isInteger(n) || n < min || n > max) return { ok: false, reason };
-    return { ok: true, value: n };
-  };
+/** 顶层区间数值的校验：不取整（配速 / 超时 / 冷却允许小数，沿用旧行为）。 */
+function rangedCheck(label: string, lo: number, hi: number): (raw: unknown) => FieldCheck<number> {
+  const { schema, reason, preprocess } = rangedField(label, lo, hi);
+  return checkBySchema(schema, reason, { preprocess });
 }
+
+/** 顶层区间整数的校验（拒绝小数；数字串兼容）。 */
+function integerCheck(label: string, lo: number, hi: number): (raw: unknown) => FieldCheck<number> {
+  return checkBySchema(int({ minimum: lo, maximum: hi }), `${label} 必须是 ${lo}–${hi} 的整数`, { preprocess: coerceNumericInput });
+}
+
+/** HH:MM 时点：00:00–23:59，另认 24:00（当天末尾）。 */
+const TIME_OF_DAY_SCHEMA = str({ pattern: "^(?:[01]\\d|2[0-3]):[0-5]\\d$|^24:00$" });
+
+/** HH:MM 时点校验（数组逐项用）：合法时返回 trim 后的原样字符串。 */
+function checkTimeOfDay(label: string): (raw: unknown) => FieldCheck<string> {
+  return checkBySchema(TIME_OF_DAY_SCHEMA, `${label} 必须是 HH:MM 时点`, { preprocess: trimStringInput });
+}
+
+/** 群号（纯数字）或空串（= 不启用）：先 trim 再校验。 */
+const GROUP_ID_SCHEMA = str({ pattern: "^(?:\\d+)?$" });
+
+const COMPACT_MODEL_KEY_VALIDATOR = compile(str({ pattern: "^[^\\s/]+(?:\\/[^\\s/]+)?$" }));
+const checkCompactTokens = checkBySchema(num({ minimum: 1_000, maximum: 1_000_000 }), "compact.maxTokens 必须在 1000–1000000", {
+  preprocess: coerceNumericInput,
+  normalize: Math.floor,
+});
 
 function checkCompact(raw: unknown): FieldCheck {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "compact 必须是对象" };
-  const c = raw as Record<string, unknown>;
+  if (!isPlainObject(raw)) return { ok: false, reason: "compact 必须是对象" };
+  const c = raw;
   const problems: string[] = [];
   for (const legacy of ["maxEntries", "maxChars"]) {
     if (c[legacy] !== undefined) problems.push(`compact.${legacy} 已停用，换页只按 tokens`);
   }
-  const maxTokens = c["maxTokens"] === undefined ? 100_000 : num(c["maxTokens"]);
-  if (maxTokens === undefined || maxTokens < 1_000 || maxTokens > 1_000_000) {
-    return { ok: false, reason: "compact.maxTokens 必须在 1000–1000000" };
-  }
+  const maxTokens = c["maxTokens"] === undefined ? { ok: true, value: 100_000 } as FieldCheck<number> : checkCompactTokens(c["maxTokens"]);
+  if (!maxTokens.ok) return { ok: false, reason: "compact.maxTokens 必须在 1000–1000000" };
   const byModel: Record<string, number> = {};
   const rawOverrides = c["byModel"];
-  if (rawOverrides !== undefined && (!rawOverrides || typeof rawOverrides !== "object" || Array.isArray(rawOverrides))) {
+  if (rawOverrides !== undefined && !isPlainObject(rawOverrides)) {
     return { ok: false, reason: "compact.byModel 必须是 provider/model 到 token 阈值的对象" };
   }
-  for (const [key, rawLimit] of Object.entries((rawOverrides ?? {}) as Record<string, unknown>)) {
-    const limit = num(rawLimit);
-    const validKey = /^[^\s/]+(?:\/[^\s/]+)?$/.test(key);
-    if (!validKey || limit === undefined || limit < 1_000 || limit > 1_000_000) {
+  for (const [key, rawLimit] of Object.entries(rawOverrides ?? {})) {
+    const limit = checkCompactTokens(rawLimit);
+    if (!COMPACT_MODEL_KEY_VALIDATOR.check(key) || !limit.ok) {
       problems.push(`compact.byModel.${key || "(空键)"} 非法，已忽略`);
       continue;
     }
-    byModel[key] = Math.floor(limit);
+    byModel[key] = limit.value;
   }
   for (const key of Object.keys(c)) {
     if (!["maxTokens", "byModel", "maxEntries", "maxChars"].includes(key)) problems.push(`compact.${key} 不是受控字段，已忽略`);
@@ -467,22 +490,12 @@ function checkCompact(raw: unknown): FieldCheck {
   return {
     ok: true,
     value: {
-      maxTokens: Math.floor(maxTokens),
+      maxTokens: maxTokens.value,
       // 未写 byModel 时保留内置覆盖；只有显式写 {} 才是清空全部模型覆盖。
       ...(rawOverrides !== undefined ? { byModel } : {}),
     },
     ...(problems.length > 0 ? { problems } : {}),
   };
-}
-
-function checkGifAutoCollect(raw: unknown): FieldCheck {
-  if (typeof raw === "boolean") return { ok: true, value: raw };
-  return { ok: false, reason: "gifAutoCollect 必须是 true/false" };
-}
-
-function checkDrawEnabled(raw: unknown): FieldCheck {
-  if (typeof raw === "boolean") return { ok: true, value: raw };
-  return { ok: false, reason: "drawEnabled 必须是 true/false" };
 }
 
 export interface BrowserScreenshotSendConfig {
@@ -517,35 +530,38 @@ export function isBrowserScreenshotSendAllowed(
   return cfg.default === true;
 }
 
-function checkBrowserEnabled(raw: unknown): FieldCheck {
-  if (typeof raw === "boolean") return { ok: true, value: raw };
-  return { ok: false, reason: "browserEnabled 必须是 true/false" };
-}
+const BOOLEAN_VALIDATOR = compile(bool());
+/** byGroup 键：非空且不含空白（裸 QQ 群号或 `<platform>:<id>`）。 */
+const OVERRIDE_KEY_VALIDATOR = compile(str({ pattern: "^\\S+$" }));
 
+/**
+ * browserScreenshotSend 的独立校验（硬拒边界不并入软校验块）：裸 boolean 是 { default } 的简写；
+ * default / byGroup 形状不对整块拒绝，byGroup 里的坏键逐条剔除并告警。
+ */
 function checkBrowserScreenshotSend(raw: unknown): FieldCheck {
   if (typeof raw === "boolean") {
     return { ok: true, value: { default: raw } satisfies BrowserScreenshotSendConfig };
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+  if (!isPlainObject(raw)) {
     return { ok: false, reason: "browserScreenshotSend 必须是 true/false 或 { default, byGroup } 对象" };
   }
-  const obj = raw as Record<string, unknown>;
+  const obj = raw;
   const problems: string[] = [];
   let defaultVal = false;
   if (obj["default"] !== undefined) {
-    if (typeof obj["default"] !== "boolean") {
+    if (!BOOLEAN_VALIDATOR.check(obj["default"])) {
       return { ok: false, reason: "browserScreenshotSend.default 必须是 true/false" };
     }
     defaultVal = obj["default"];
   }
   let byGroup: Record<string, boolean> | undefined;
   if (obj["byGroup"] !== undefined) {
-    if (!obj["byGroup"] || typeof obj["byGroup"] !== "object" || Array.isArray(obj["byGroup"])) {
+    if (!isPlainObject(obj["byGroup"])) {
       return { ok: false, reason: "browserScreenshotSend.byGroup 必须是群号到 true/false 的对象" };
     }
     const parsedByGroup: Record<string, boolean> = {};
-    for (const [key, val] of Object.entries(obj["byGroup"] as Record<string, unknown>)) {
-      if (!key || /\s/.test(key) || typeof val !== "boolean") {
+    for (const [key, val] of Object.entries(obj["byGroup"])) {
+      if (!OVERRIDE_KEY_VALIDATOR.check(key) || !BOOLEAN_VALIDATOR.check(val)) {
         problems.push(`browserScreenshotSend.byGroup.${key || "(空键)"} 非法，已忽略`);
         continue;
       }
@@ -568,18 +584,8 @@ function checkBrowserScreenshotSend(raw: unknown): FieldCheck {
   };
 }
 
-function checkDrawBackend(raw: unknown): FieldCheck {
-  if (typeof raw === "string" && (CONFIGURABLE_DRAW_BACKEND_IDS as readonly string[]).includes(raw)) {
-    return { ok: true, value: raw };
-  }
-  return { ok: false, reason: `drawBackend 仅支持 ${CONFIGURABLE_DRAW_BACKEND_IDS.join(" / ")}` };
-}
-
 export function checkDrawMainBackend(raw: unknown): FieldCheck {
-  if (typeof raw === "string" && (DRAW_BACKEND_IDS as readonly string[]).includes(raw)) {
-    return { ok: true, value: raw };
-  }
-  return { ok: false, reason: `drawMainBackend 仅支持 ${DRAW_BACKEND_IDS.join(" / ")}` };
+  return checkBySchema(oneOf(DRAW_BACKEND_IDS), `drawMainBackend 仅支持 ${DRAW_BACKEND_IDS.join(" / ")}`)(raw);
 }
 
 const UNCENSORED_MODEL_ENTRY_RE = /^[^\s/]+(?:\/[^\s/]+)?$/;
@@ -627,25 +633,7 @@ export function isUncensoredModel(
   return false;
 }
 
-/** 凭据样键名（大小写不敏感的子串）：apiKey / key / token / access / refresh / secret。 */
-const DRAW_REMOTE_CREDENTIAL_KEY = /apikey|key|token|access|refresh|secret/i;
-
-/**
- * 在 drawRemote 块里递归找第一个像凭据的键，返回它相对块根的点路径（如 drawRemote.models.apiKey）；没有返回 undefined。
- * 顶层与 models 子层都要扫，所以不写死层数；深度封顶只为防环形对象，JSON 来源的数据到不了这么深。
- */
-function findCredentialKey(value: unknown, path: string, depth: number): string | undefined {
-  if (!value || typeof value !== "object" || depth > 16) return undefined;
-  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    const at = `${path}.${key}`;
-    if (DRAW_REMOTE_CREDENTIAL_KEY.test(key)) return at;
-    const nested = findCredentialKey(child, at, depth + 1);
-    if (nested !== undefined) return nested;
-  }
-  return undefined;
-}
-
-/** drawRemote 的局部覆盖（checkDrawRemote 的解析中间态）：只有写到的字段才有值。 */
+/** drawRemote 的局部覆盖（checkSoftObjectBlock 的解析中间态）：只有写到的字段才有值。 */
 interface DrawRemoteOverride {
   enabled?: boolean;
   provider?: DrawRemoteProvider;
@@ -669,6 +657,33 @@ function mergeDrawRemote(override: DrawRemoteOverride | undefined): DrawRemoteCo
   });
 }
 
+/** drawRemote.models 的逐通道校验：非对象回默认；未知通道 / 空模型名剔除并告警，合法通道照用。 */
+function checkDrawRemoteModels(
+  raw: unknown,
+  prefix: string,
+  problems: string[],
+): { valid: boolean; value?: Readonly<Partial<Record<DrawRemoteProvider, string>>> } {
+  if (!isPlainObject(raw)) {
+    problems.push(`${prefix} 必须是对象`);
+    return { valid: false };
+  }
+  const models: Partial<Record<DrawRemoteProvider, string>> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!(DRAW_REMOTE_PROVIDERS as readonly string[]).includes(key)) {
+      problems.push(`${prefix}.${key} 不是受控通道，已忽略`);
+      continue;
+    }
+    const model = nonBlankText(value);
+    if (model === undefined) {
+      problems.push(`${prefix}.${key} 必须是非空字符串`);
+      continue;
+    }
+    models[key as DrawRemoteProvider] = model;
+  }
+  // 空对象也是显式合法值（计数为有效字段），只是没有可合并的通道
+  return Object.keys(models).length > 0 ? { valid: true, value: models } : { valid: true };
+}
+
 /**
  * drawRemote 块的校验（config 工具 set 与 parseFile 共用这一份，语义同 engage / video 等块）：
  *  - 凭据红线先于一切形状校验：块内任何一层出现凭据样键名就整块拒绝，不当「未知键」放过；
@@ -679,126 +694,88 @@ function mergeDrawRemote(override: DrawRemoteOverride | undefined): DrawRemoteCo
  *    文案里的路径不能省，否则非法值会被静默回默认后照常落盘。
  * 导出只为能单独测试；运行时消费方（config 工具 / parseFile）一律经 FISH_CONFIG_FIELDS 取用。
  */
-export function checkDrawRemote(raw: unknown): FieldCheck {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "drawRemote 必须是对象" };
-  const d = raw as Record<string, unknown>;
-  const leak = findCredentialKey(d, "drawRemote", 0);
-  if (leak !== undefined) {
-    return { ok: false, reason: `${leak} 不得写入 fish.config.json，凭据放 config/auth.json` };
-  }
+export const checkDrawRemote: (raw: unknown) => FieldCheck<DrawRemoteConfig> = checkSoftObjectBlock<DrawRemoteOverride, DrawRemoteConfig>("drawRemote", {
+  enabled: { schema: bool(), reason: "drawRemote.enabled 必须是 true/false" },
+  provider: { schema: oneOf(DRAW_REMOTE_PROVIDERS), reason: "drawRemote.provider 仅支持 gpt / wan / qwen / gemini" },
+  models: { schema: map(str()), reason: "drawRemote.models 必须是对象" },
+}, {
+  finalize: mergeDrawRemote,
+  requireAtLeastOne: {
+    emptyReason: "drawRemote 至少要有一个合法字段（enabled / provider / models）",
+    withProblemsPrefix: "drawRemote 至少要有一个合法字段",
+  },
+  scanCredentials: true,
+  customFields: { models: checkDrawRemoteModels },
+});
 
-  const parsed: DrawRemoteOverride = {};
-  const problems: string[] = [];
-  let any = false;
+const VOICE_ENGINE_VALIDATOR = compile(oneOf(["gpt-sovits", "qwen-tts"]));
+const VOICE_HTTP_URL_VALIDATOR = compile(str({ pattern: "^https?:\\/\\/" }));
+const NON_BLANK_TEXT_VALIDATOR = compile(str({ pattern: "\\S" }));
+const VOICE_SPEED_SCHEMA = num({ minimum: 0.5, maximum: 2 });
 
-  if (d["enabled"] !== undefined) {
-    if (typeof d["enabled"] === "boolean") {
-      parsed.enabled = d["enabled"];
-      any = true;
-    } else problems.push("drawRemote.enabled 必须是 true/false");
-  }
-
-  if (d["provider"] !== undefined) {
-    const provider = d["provider"];
-    if (typeof provider === "string" && (DRAW_REMOTE_PROVIDERS as readonly string[]).includes(provider)) {
-      parsed.provider = provider as DrawRemoteProvider;
-      any = true;
-    } else problems.push("drawRemote.provider 仅支持 gpt / wan / qwen / gemini");
-  }
-
-  const rawModels = d["models"];
-  if (rawModels !== undefined) {
-    if (!rawModels || typeof rawModels !== "object" || Array.isArray(rawModels)) {
-      problems.push("drawRemote.models 必须是对象");
-    } else {
-      any = true;
-      const models: Partial<Record<DrawRemoteProvider, string>> = {};
-      for (const [key, value] of Object.entries(rawModels as Record<string, unknown>)) {
-        if (!(DRAW_REMOTE_PROVIDERS as readonly string[]).includes(key)) {
-          problems.push(`drawRemote.models.${key} 不是受控通道，已忽略`);
-          continue;
-        }
-        const model = typeof value === "string" ? value.trim() : "";
-        if (!model) {
-          problems.push(`drawRemote.models.${key} 必须是非空字符串`);
-          continue;
-        }
-        models[key as DrawRemoteProvider] = model;
-      }
-      if (Object.keys(models).length > 0) parsed.models = models;
-    }
-  }
-
-  for (const key of Object.keys(d)) {
-    if (key === "enabled" || key === "provider" || key === "models") continue;
-    problems.push(`drawRemote.${key} 不是受控字段，已忽略`);
-  }
-
-  if (!any) {
-    return {
-      ok: false,
-      reason: problems.length > 0
-        ? `drawRemote 至少要有一个合法字段（${problems.join("；")}）`
-        : "drawRemote 至少要有一个合法字段（enabled / provider / models）",
-    };
-  }
-  return { ok: true, value: mergeDrawRemote(parsed), ...(problems.length > 0 ? { problems } : {}) };
+/** trim 后非空的字符串；缺失 / 空白 / 非字符串返回 undefined。 */
+function nonBlankText(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const text = raw.trim();
+  return NON_BLANK_TEXT_VALIDATOR.check(text) ? text : undefined;
 }
 
-function checkThinking(raw: unknown): FieldCheck {
-  if (typeof raw === "boolean") return { ok: true, value: raw };
-  return { ok: false, reason: "thinking 必须是 true/false（false=关思考，true=该模型最低档）" };
-}
-
+/**
+ * voices 的独立校验（硬拒边界不并入软校验块）：每个人格条目任一必填项缺失或类型不对即整块拒绝，
+ * apiKey 拒收；engine / speed / url 走 pi-schema（速度区间 0.5–2，qwen-tts 的 url 必须是 http/https）。
+ */
 function checkVoices(raw: unknown): FieldCheck {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "voices 必须是对象" };
+  if (!isPlainObject(raw)) return { ok: false, reason: "voices 必须是对象" };
   const voices: Record<string, VoiceConfig> = {};
-  for (const [persona, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, reason: `voices.${persona} 必须是对象` };
-    const v = value as Record<string, unknown>;
+  for (const [persona, value] of Object.entries(raw)) {
+    if (!isPlainObject(value)) return { ok: false, reason: `voices.${persona} 必须是对象` };
+    const v = value;
     if (v["apiKey"] !== undefined) {
       return { ok: false, reason: `voices.${persona}.apiKey 不得写入 fish.config.json，凭据放 config/auth.json 并用 provider 引用` };
     }
     const engineRaw = v["engine"];
-    if (engineRaw !== undefined && engineRaw !== "gpt-sovits" && engineRaw !== "qwen-tts") {
+    if (engineRaw !== undefined && !VOICE_ENGINE_VALIDATOR.check(engineRaw)) {
       return { ok: false, reason: `voices.${persona}.engine 仅支持 gpt-sovits 或 qwen-tts` };
     }
-    const url = typeof v["url"] === "string" ? v["url"].trim() : "";
-    if (!url) return { ok: false, reason: `voices.${persona}.url 缺失` };
-    const speedRaw = num(v["speed"]);
-    const speed = speedRaw !== undefined && speedRaw >= 0.5 && speedRaw <= 2 ? speedRaw : undefined;
-    if (speedRaw !== undefined && speed === undefined) return { ok: false, reason: `voices.${persona}.speed 必须在 0.5–2.0` };
+    const url = nonBlankText(v["url"]);
+    if (url === undefined) return { ok: false, reason: `voices.${persona}.url 缺失` };
+    const speed = v["speed"] === undefined
+      ? undefined
+      : checkBySchema(VOICE_SPEED_SCHEMA, `voices.${persona}.speed 必须在 0.5–2.0`, { preprocess: coerceNumericInput })(v["speed"]);
+    if (speed !== undefined && !speed.ok) return { ok: false, reason: speed.reason };
+    const speedField = speed === undefined ? {} : { speed: speed.value };
 
     if (engineRaw === "qwen-tts") {
-      if (!/^https?:\/\//.test(url)) return { ok: false, reason: `voices.${persona}.url 必须是 http/https 地址` };
-      const model = typeof v["model"] === "string" ? v["model"].trim() : "";
-      if (!model) return { ok: false, reason: `voices.${persona}.model 缺失` };
-      const voice = typeof v["voice"] === "string" ? v["voice"].trim() : "";
-      if (!voice) return { ok: false, reason: `voices.${persona}.voice 缺失` };
-      const provider = typeof v["provider"] === "string" && v["provider"].trim() ? v["provider"].trim() : undefined;
-      const language = typeof v["language"] === "string" && v["language"].trim() ? v["language"].trim() : undefined;
-      const instruction = typeof v["instruction"] === "string" && v["instruction"].trim() ? v["instruction"].trim() : undefined;
+      if (!VOICE_HTTP_URL_VALIDATOR.check(url)) return { ok: false, reason: `voices.${persona}.url 必须是 http/https 地址` };
+      const model = nonBlankText(v["model"]);
+      if (model === undefined) return { ok: false, reason: `voices.${persona}.model 缺失` };
+      const voice = nonBlankText(v["voice"]);
+      if (voice === undefined) return { ok: false, reason: `voices.${persona}.voice 缺失` };
+      const provider = nonBlankText(v["provider"]);
+      const language = nonBlankText(v["language"]);
+      const instruction = nonBlankText(v["instruction"]);
       voices[persona] = {
         engine: "qwen-tts",
         url,
         model,
         voice,
-        ...(provider ? { provider } : {}),
-        ...(language ? { language } : {}),
-        ...(instruction ? { instruction } : {}),
-        ...(speed !== undefined ? { speed } : {}),
+        ...(provider !== undefined ? { provider } : {}),
+        ...(language !== undefined ? { language } : {}),
+        ...(instruction !== undefined ? { instruction } : {}),
+        ...speedField,
       };
       continue;
     }
 
-    const gptModel = typeof v["gptModel"] === "string" ? v["gptModel"].trim() : "";
-    if (!gptModel) return { ok: false, reason: `voices.${persona}.gptModel 缺失` };
-    const sovitsModel = typeof v["sovitsModel"] === "string" ? v["sovitsModel"].trim() : "";
-    if (!sovitsModel) return { ok: false, reason: `voices.${persona}.sovitsModel 缺失` };
-    const referWav = typeof v["referWav"] === "string" ? v["referWav"].trim() : "";
-    if (!referWav) return { ok: false, reason: `voices.${persona}.referWav 缺失` };
-    const referText = typeof v["referText"] === "string" ? v["referText"].trim() : "";
-    if (!referText) return { ok: false, reason: `voices.${persona}.referText 缺失` };
+    const gptModel = nonBlankText(v["gptModel"]);
+    if (gptModel === undefined) return { ok: false, reason: `voices.${persona}.gptModel 缺失` };
+    const sovitsModel = nonBlankText(v["sovitsModel"]);
+    if (sovitsModel === undefined) return { ok: false, reason: `voices.${persona}.sovitsModel 缺失` };
+    const referWav = nonBlankText(v["referWav"]);
+    if (referWav === undefined) return { ok: false, reason: `voices.${persona}.referWav 缺失` };
+    const referText = nonBlankText(v["referText"]);
+    if (referText === undefined) return { ok: false, reason: `voices.${persona}.referText 缺失` };
+    const referLanguage = nonBlankText(v["referLanguage"]);
     voices[persona] = {
       ...(engineRaw === "gpt-sovits" ? { engine: "gpt-sovits" as const } : {}),
       url,
@@ -806,252 +783,187 @@ function checkVoices(raw: unknown): FieldCheck {
       sovitsModel,
       referWav,
       referText,
-      ...(typeof v["referLanguage"] === "string" && v["referLanguage"].trim() ? { referLanguage: v["referLanguage"].trim() } : {}),
-      ...(speed !== undefined ? { speed } : {}),
+      ...(referLanguage !== undefined ? { referLanguage } : {}),
+      ...speedField,
     };
   }
   return { ok: true, value: voices };
 }
 
-function checkWeeklyGroup(raw: unknown): FieldCheck {
-  if (raw === "") return { ok: true, value: "" }; // 空串 = 不发周报
-  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) return { ok: true, value: raw.trim() };
-  return { ok: false, reason: "weeklyGroupId 必须是群号（纯数字）" };
+/** engage 数值字段的区间（全局块与 byGroup 覆盖共用）；freeBrowseChance 是概率，允许小数不取整。 */
+const ENGAGE_RANGES = {
+  freeSeconds: [15, 3600],
+  freeBrowseChance: [0, 1],
+  freeBatchMax: [1, 200],
+  answerContextSize: [1, 100],
+  answerSenderHistorySize: [0, 20],
+} as const satisfies Record<keyof EngageGroupOverride, readonly [number, number]>;
+type EngageNumericKey = keyof typeof ENGAGE_RANGES;
+const ENGAGE_OVERRIDE_KEYS: ReadonlySet<string> = new Set(Object.keys(ENGAGE_RANGES));
+/** 各字段的告警片段（不带范围前缀）：freeBrowseChance 是区间 0–1 的概率，文案用「是」。 */
+const ENGAGE_RANGE_TEXT: Record<EngageNumericKey, string> = {
+  freeSeconds: "freeSeconds 必须在 15–3600",
+  freeBrowseChance: "freeBrowseChance 必须是 0–1",
+  freeBatchMax: "freeBatchMax 必须在 1–200",
+  answerContextSize: "answerContextSize 必须在 1–100",
+  answerSenderHistorySize: "answerSenderHistorySize 必须在 0–20",
+};
+
+/** engage 数值字段规格：`scope` 是点路径前缀（engage 或 engage.byGroup.<群号>），告警 = `${scope}.${片段}${suffix}`。 */
+function engageNumericField(key: EngageNumericKey, scope: string, suffix: string): SoftFieldSpec<number> {
+  const [lo, hi] = ENGAGE_RANGES[key];
+  return {
+    schema: num({ minimum: lo, maximum: hi }),
+    reason: `${scope}.${ENGAGE_RANGE_TEXT[key]}${suffix}`,
+    preprocess: coerceNumericInput,
+    ...(key === "freeBrowseChance" ? {} : { normalize: Math.floor }),
+  };
 }
 
 /**
- * 受控字段白名单（config 工具与 parseFile 的唯一来源）。
- * 逐字段的说明文案在 src/tools/config/TOOL.md 的字段表，两边必须同步改。
+ * engage.byGroup 的逐群校验：键必须纯数字群号，值按与全局同款范围逐键校验（非法键剔除并告警，
+ * 覆盖块整体非法则丢弃该群覆盖）；answerContextSize / answerSenderHistorySize 同语义（undefined = 不覆盖，回落全局）。
  */
+function checkEngageByGroup(
+  rawBy: unknown,
+  prefix: string,
+  problems: string[],
+): { valid: boolean; value?: Record<string, EngageGroupOverride> } {
+  if (!isPlainObject(rawBy)) {
+    problems.push(`${prefix} 必须是对象（群号 → 参数覆盖）`);
+    return { valid: false };
+  }
+  const kept: Record<string, EngageGroupOverride> = {};
+  for (const [group, rawOv] of Object.entries(rawBy)) {
+    if (!/^\d+$/.test(group)) {
+      problems.push(`${prefix}.${group} 不是群号，已剔除`);
+      continue;
+    }
+    if (!isPlainObject(rawOv)) {
+      problems.push(`${prefix}.${group} 必须是对象，已剔除`);
+      continue;
+    }
+    const scope = `${prefix}.${group}`;
+    const ov: Record<string, number> = {};
+    for (const key of Object.keys(ENGAGE_RANGES) as EngageNumericKey[]) {
+      const raw = rawOv[key];
+      if (raw === undefined) continue;
+      const r = checkSoftField(engageNumericField(key, scope, "，已剔除该键"), raw);
+      if (r.ok) ov[key] = r.value;
+      else problems.push(r.reason);
+    }
+    for (const key of Object.keys(rawOv)) {
+      if (!ENGAGE_OVERRIDE_KEYS.has(key)) problems.push(`${scope}.${key} 不是受控字段，已忽略`);
+    }
+    if (Object.keys(ov).length > 0) kept[group] = ov;
+  }
+  return Object.keys(kept).length > 0 ? { valid: true, value: kept } : { valid: false };
+}
+
 /**
  * engage 块的校验（config 工具 set 与 parseFile 共用这一份，区间以此处为准）：
- * 逐字段校验，非法字段回默认并记入 problems（终审 #5：保留「非法回默认、合法照用」
- * 语义但必须告警）；全部非法才整块拒绝。
+ * 逐字段校验，非法字段回默认并记入 problems（终审 #5：保留「非法回默认、合法照用」语义但必须告警）；
+ * 全部非法才整块拒绝。byGroup 走自定义钩子（逐群、逐键告警带完整点路径）。
  */
-function checkEngageBlock(raw: unknown): FieldCheck {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "engage 必须是对象" };
-  const e = raw as Record<string, unknown>;
-  const specs: Array<[keyof EngageConfig, string]> = [
-    ["freeSeconds", "freeSeconds 必须在 15–3600"],
-    ["freeBrowseChance", "freeBrowseChance 必须是 0–1"],
-    ["freeBatchMax", "freeBatchMax 必须在 1–200"],
-    ["answerContextSize", "answerContextSize 必须在 1–100"],
-    ["answerSenderHistorySize", "answerSenderHistorySize 必须在 0–20"],
-  ];
-  const ranges: Record<string, [number, number]> = {
-    freeSeconds: [15, 3600],
-    freeBrowseChance: [0, 1],
-    freeBatchMax: [1, 200],
-    answerContextSize: [1, 100],
-    answerSenderHistorySize: [0, 20],
-  };
-  const parsed: Partial<EngageConfig> = {};
-  const problems: string[] = [];
-  let any = false;
-  const known = new Set<string>([...specs.map(([key]) => key), "byGroup"]);
-  const groupKnown = new Set<string>(specs.map(([key]) => key));
-  for (const [key, reason] of specs) {
-    if (e[key] === undefined) continue;
-    const [lo, hi] = ranges[key];
-    // freeBrowseChance 是概率（允许小数），其余是条数/秒数（向下取整）
-    const r = numberIn(`engage.${reason}`, lo, hi, key !== "freeBrowseChance")(e[key]);
-    if (r.ok) {
-      (parsed as Record<string, number>)[key] = r.value as number;
-      any = true;
-    } else {
-      problems.push(`engage.${reason}，已回默认`);
-    }
-  }
-  // byGroup：按群覆盖。键必须纯数字群号，值按与全局同款范围逐键校验（非法键剔除并告警，
-  // 覆盖块整体非法则丢弃该群覆盖）；answerContextSize / answerSenderHistorySize 同语义（undefined = 不覆盖，回落全局）
-  if (e["byGroup"] !== undefined) {
-    const rawBy = e["byGroup"];
-    if (!rawBy || typeof rawBy !== "object" || Array.isArray(rawBy)) {
-      problems.push("engage.byGroup 必须是对象（群号 → 参数覆盖）");
-    } else {
-      const kept: Record<string, EngageGroupOverride> = {};
-      let keptAny = false;
-      for (const [group, rawOv] of Object.entries(rawBy as Record<string, unknown>)) {
-        if (!/^\d+$/.test(group)) {
-          problems.push(`engage.byGroup.${group} 不是群号，已剔除`);
-          continue;
-        }
-        if (!rawOv || typeof rawOv !== "object" || Array.isArray(rawOv)) {
-          problems.push(`engage.byGroup.${group} 必须是对象，已剔除`);
-          continue;
-        }
-        const ov: Record<string, number> = {};
-        for (const [key, reason] of specs) {
-          const raw = (rawOv as Record<string, unknown>)[key];
-          if (raw === undefined) continue;
-          const [lo, hi] = ranges[key];
-          const r = numberIn(`engage.byGroup.${group}.${reason}`, lo, hi, key !== "freeBrowseChance")(raw);
-          if (r.ok) ov[key] = r.value as number;
-          else problems.push(`engage.byGroup.${group}.${reason}，已剔除该键`);
-        }
-        for (const key of Object.keys(rawOv as Record<string, unknown>)) {
-          if (!groupKnown.has(key)) problems.push(`engage.byGroup.${group}.${key} 不是受控字段，已忽略`);
-        }
-        if (Object.keys(ov).length > 0) {
-          kept[group] = ov;
-          keptAny = true;
-        }
-      }
-      if (keptAny) {
-        parsed.byGroup = kept;
-        any = true;
-      }
-    }
-  }
-  // 未知嵌套键显式告警（终验 #8）：拼错的键名不再静默——保留忽略语义，但 problems 必须可见
-  for (const key of Object.keys(e)) {
-    if (known.has(key)) continue;
-    problems.push(`engage.${key} 不是受控字段，已忽略`);
-  }
-  if (!any) {
-    return { ok: false, reason: problems.length > 0 ? `engage 至少要有一个合法参数（${problems.join("；")}）` : "engage 至少要有一个合法参数" };
-  }
-  const value: EngageConfig = { ...ENGAGE_DEFAULTS, ...parsed };
-  return { ok: true, value, ...(problems.length > 0 ? { problems } : {}) };
-}
+const checkEngageBlock: (raw: unknown) => FieldCheck<EngageConfig> = checkSoftObjectBlock<EngageConfig, EngageConfig>("engage", {
+  freeSeconds: engageNumericField("freeSeconds", "engage", "，已回默认"),
+  freeBrowseChance: engageNumericField("freeBrowseChance", "engage", "，已回默认"),
+  freeBatchMax: engageNumericField("freeBatchMax", "engage", "，已回默认"),
+  answerContextSize: engageNumericField("answerContextSize", "engage", "，已回默认"),
+  answerSenderHistorySize: engageNumericField("answerSenderHistorySize", "engage", "，已回默认"),
+  byGroup: {
+    schema: map(obj({
+      freeSeconds: opt(num()),
+      freeBrowseChance: opt(num()),
+      freeBatchMax: opt(num()),
+      answerContextSize: opt(num()),
+      answerSenderHistorySize: opt(num()),
+    }, { open: true })),
+    reason: "engage.byGroup 必须是对象（群号 → 参数覆盖）",
+  },
+}, {
+  finalize: (partial) => ({ ...ENGAGE_DEFAULTS, ...partial }),
+  requireAtLeastOne: { emptyReason: "engage 至少要有一个合法参数", withProblemsPrefix: "engage 至少要有一个合法参数" },
+  customFields: { byGroup: checkEngageByGroup },
+});
 
-/** HH:MM 时点校验：00:00–23:59，另认 24:00（当天末尾）；合法时返回 trim 后的原样字符串。 */
-function checkTimeOfDay(label: string) {
-  return (raw: unknown): FieldCheck => {
-    const text = typeof raw === "string" ? raw.trim() : "";
-    const m = /^(\d{2}):(\d{2})$/.exec(text);
-    const hh = m ? Number(m[1]) : NaN;
-    const mm = m ? Number(m[2]) : NaN;
-    const valid = m !== null && (hh === 24 ? mm === 0 : hh <= 23 && mm <= 59);
-    if (!valid) return { ok: false, reason: `${label} 必须是 HH:MM 时点` };
-    return { ok: true, value: text };
-  };
+/** ammo.slots 的逐项校验：非数组回默认；空表合法（纯事件驱动补货），坏时点剔除并告警，合法时点去重照用。 */
+function checkAmmoSlots(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: string[] } {
+  if (!Array.isArray(raw)) {
+    problems.push(`${prefix} 必须是 HH:MM 数组，已回默认`);
+    return { valid: false };
+  }
+  const times: string[] = [];
+  const check = checkTimeOfDay(prefix);
+  for (const item of raw) {
+    const r = check(item);
+    if (r.ok) times.push(r.value);
+    else problems.push(`${r.reason}，该时点已忽略`);
+  }
+  return { valid: true, value: [...new Set(times)] };
 }
 
 /**
  * ammo 块的校验（config 工具 set 与 parseFile 共用这一份，区间以此处为准）：
- * 逐字段校验，非法字段回默认并记入 problems（沿用 checkEngageBlock 的「非法回默认、
- * 合法照用」语义）；slots 空表合法（事件驱动补货的缺省形态）、坏时点剔除并告警；
- * 全部字段非法才整块拒绝。
+ * 逐字段校验，非法字段回默认并记入 problems（沿用 engage 的「非法回默认、合法照用」语义）；
+ * slots 走自定义钩子；全部字段非法才整块拒绝。
  */
-function checkAmmoBlock(raw: unknown): FieldCheck {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "ammo 必须是对象" };
-  const a = raw as Record<string, unknown>;
-  const parsed: Partial<AmmoConfig> = {};
-  const problems: string[] = [];
-  let any = false;
-
-  if (a["slots"] !== undefined) {
-    const list = a["slots"];
-    if (Array.isArray(list)) {
-      const times: string[] = [];
-      const check = checkTimeOfDay("ammo.slots");
-      for (const item of list) {
-        const r = check(item);
-        if (r.ok) times.push(r.value as string);
-        else problems.push(`${r.reason}，该时点已忽略`);
-      }
-      // 空表合法（2026-11-04 计划 T1）：空表 = 纯事件驱动补货；坏时点剔除后合法时点照用
-      parsed.slots = [...new Set(times)];
-      any = true;
-    } else problems.push("ammo.slots 必须是 HH:MM 数组，已回默认");
-  }
-
-  const ranges: Array<[keyof AmmoConfig, number, number]> = [
-    ["browseMinutes", 1, 60],
-    ["ttlHours", 1, 168],
-    ["dailyBudget", 10, 500],
-    ["maxPicksPerRun", 1, 10],
-    ["refillTarget", 0, 20],
-  ];
-  for (const [key, lo, hi] of ranges) {
-    if (a[key] === undefined) continue;
-    const r = numberIn(`ammo.${key} 必须在 ${lo}–${hi}`, lo, hi, true)(a[key]);
-    if (r.ok) {
-      (parsed as Record<string, number>)[key] = r.value as number;
-      any = true;
-    } else {
-      problems.push(`${r.reason}，已回默认`);
-    }
-  }
-  // 未知嵌套键显式告警（与 engage 同款）：拼错的键名保留忽略语义，但 problems 必须可见
-  const known = new Set<string>(["slots", ...ranges.map(([key]) => key)]);
-  for (const key of Object.keys(a)) {
-    if (known.has(key)) continue;
-    problems.push(`ammo.${key} 不是受控字段，已忽略`);
-  }
-  if (!any) {
-    return { ok: false, reason: problems.length > 0 ? `ammo 至少要有一个合法参数（${problems.join("；")}）` : "ammo 至少要有一个合法参数" };
-  }
-  return { ok: true, value: { ...AMMO_DEFAULTS, ...parsed }, ...(problems.length > 0 ? { problems } : {}) };
-}
+const checkAmmoBlock: (raw: unknown) => FieldCheck<AmmoConfig> = checkSoftObjectBlock<AmmoConfig, AmmoConfig>("ammo", {
+  slots: { schema: arr(TIME_OF_DAY_SCHEMA), reason: "ammo.slots 必须是 HH:MM 数组，已回默认" },
+  browseMinutes: rangedField("ammo.browseMinutes", 1, 60, "，已回默认"),
+  ttlHours: rangedField("ammo.ttlHours", 1, 168, "，已回默认"),
+  dailyBudget: rangedField("ammo.dailyBudget", 10, 500, "，已回默认"),
+  maxPicksPerRun: rangedField("ammo.maxPicksPerRun", 1, 10, "，已回默认"),
+  refillTarget: rangedField("ammo.refillTarget", 0, 20, "，已回默认"),
+}, {
+  finalize: (partial) => ({ ...AMMO_DEFAULTS, ...partial }),
+  requireAtLeastOne: { emptyReason: "ammo 至少要有一个合法参数", withProblemsPrefix: "ammo 至少要有一个合法参数" },
+  customFields: { slots: checkAmmoSlots },
+});
 
 /**
  * video 块的校验（config 工具 set 与 parseFile 共用这一份，区间以此处为准）：
- * 逐字段校验，非法字段回默认并记入 problems（沿用 checkAmmoBlock 的「非法回默认、
- * 合法照用」语义）；全部字段非法才整块拒绝。
+ * 逐字段校验，非法字段回默认并记入 problems；全部字段非法才整块拒绝。
  */
-function checkVideoBlock(raw: unknown): FieldCheck {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "video 必须是对象" };
-  const v = raw as Record<string, unknown>;
-  const parsed: Partial<VideoConfig> = {};
-  const problems: string[] = [];
-  let any = false;
+const checkVideoBlock: (raw: unknown) => FieldCheck<VideoConfig> = checkSoftObjectBlock<VideoConfig, VideoConfig>("video", {
+  browseMaxViewsPerRound: rangedField("video.browseMaxViewsPerRound", 1, 20, "，已回默认"),
+  dailyBudget: rangedField("video.dailyBudget", 10, 500, "，已回默认"),
+}, {
+  finalize: (partial) => ({ ...VIDEO_DEFAULTS, ...partial }),
+  requireAtLeastOne: { emptyReason: "video 至少要有一个合法参数", withProblemsPrefix: "video 至少要有一个合法参数" },
+});
 
-  const ranges: Array<[keyof VideoConfig, number, number]> = [
-    ["browseMaxViewsPerRound", 1, 20],
-    ["dailyBudget", 10, 500],
-  ];
-  for (const [key, lo, hi] of ranges) {
-    if (v[key] === undefined) continue;
-    const r = numberIn(`video.${key} 必须在 ${lo}–${hi}`, lo, hi, true)(v[key]);
-    if (r.ok) {
-      (parsed as Record<string, number>)[key] = r.value as number;
-      any = true;
-    } else {
-      problems.push(`${r.reason}，已回默认`);
-    }
-  }
-
-  // 未知嵌套键显式告警（与 engage/ammo 同款）：拼错的键名保留忽略语义，但 problems 必须可见
-  const known = new Set<string>(ranges.map(([key]) => key));
-  for (const key of Object.keys(v)) {
-    if (known.has(key)) continue;
-    problems.push(`video.${key} 不是受控字段，已忽略`);
-  }
-  if (!any) {
-    return { ok: false, reason: problems.length > 0 ? `video 至少要有一个合法参数（${problems.join("；")}）` : "video 至少要有一个合法参数" };
-  }
-  return { ok: true, value: { ...VIDEO_DEFAULTS, ...parsed }, ...(problems.length > 0 ? { problems } : {}) };
-}
+const STRING_LIST_VALIDATOR = compile(arr(str()));
 
 /** 字符串数组（topic 的 keywords/exclude）：结构非法返回 undefined，由调用方回空并告警。 */
 function stringList(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw) || !raw.every((x) => typeof x === "string")) return undefined;
-  return raw as string[];
+  return STRING_LIST_VALIDATOR.check(raw) ? raw : undefined;
 }
 
-/** topics 数组校验：坏 topic 整条剔除并告警，合法 topic 照用；结构非法（非数组）返回 undefined（回缺省五 topic）。 */
-function checkNewsTopics(raw: unknown, problems: string[]): NewsTopicConfig[] | undefined {
+const NEWS_TOPIC_KEYS: ReadonlySet<string> = new Set(["name", "sources", "keywords", "exclude"]);
+const NEWS_TOPIC_SCHEMA = arr(obj({ name: str(), sources: arr(str()), keywords: arr(str()), exclude: arr(str()) }, { open: true }));
+
+/** topics 数组的逐条校验：非数组回默认；坏 topic 整条剔除并告警，合法 topic 照用。 */
+function checkNewsTopics(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: NewsTopicConfig[] } {
   if (!Array.isArray(raw)) {
-    problems.push("news.topics 必须是 topic 数组，已回默认");
-    return undefined;
+    problems.push(`${prefix} 必须是 topic 数组，已回默认`);
+    return { valid: false };
   }
   const topics: NewsTopicConfig[] = [];
   raw.forEach((item, index) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      problems.push(`news.topics[${index}] 必须是对象，已忽略`);
+    if (!isPlainObject(item)) {
+      problems.push(`${prefix}[${index}] 必须是对象，已忽略`);
       return;
     }
-    const t = item as Record<string, unknown>;
+    const t = item;
+    const at = `${prefix}[${index}]`;
     // topic 内未知键同样显式告警（嵌套 topics 的 key 校验）
     for (const key of Object.keys(t)) {
-      if (key === "name" || key === "sources" || key === "keywords" || key === "exclude") continue;
-      problems.push(`news.topics[${index}].${key} 不是受控字段，已忽略`);
+      if (!NEWS_TOPIC_KEYS.has(key)) problems.push(`${at}.${key} 不是受控字段，已忽略`);
     }
-    const name = typeof t["name"] === "string" ? t["name"].trim() : "";
-    if (!name) {
-      problems.push(`news.topics[${index}].name 必须是非空字符串，已忽略`);
+    const name = nonBlankText(t["name"]);
+    if (name === undefined) {
+      problems.push(`${at}.name 必须是非空字符串，已忽略`);
       return;
     }
     const sourcesRaw = t["sources"];
@@ -1059,83 +971,38 @@ function checkNewsTopics(raw: unknown, problems: string[]): NewsTopicConfig[] | 
       ? [...new Set(sourcesRaw.filter((s): s is string => typeof s === "string" && NEWS_SOURCES.includes(s)))]
       : [];
     if (sources.length === 0) {
-      problems.push(`news.topics[${index}].sources 必须是来源枚举，该 topic 已忽略`);
+      problems.push(`${at}.sources 必须是来源枚举，该 topic 已忽略`);
       return;
     }
     if (Array.isArray(sourcesRaw) && sources.length < new Set(sourcesRaw).size) {
-      problems.push(`news.topics[${index}].sources 有来源不在枚举内，已剔除`);
+      problems.push(`${at}.sources 有来源不在枚举内，已剔除`);
     }
     const keywords = stringList(t["keywords"]);
-    if (keywords === undefined && t["keywords"] !== undefined) problems.push(`news.topics[${index}].keywords 必须是字符串数组，已回空`);
+    if (keywords === undefined && t["keywords"] !== undefined) problems.push(`${at}.keywords 必须是字符串数组，已回空`);
     const exclude = stringList(t["exclude"]);
-    if (exclude === undefined && t["exclude"] !== undefined) problems.push(`news.topics[${index}].exclude 必须是字符串数组，已回空`);
+    if (exclude === undefined && t["exclude"] !== undefined) problems.push(`${at}.exclude 必须是字符串数组，已回空`);
     topics.push({ name, sources, keywords: keywords ?? [], exclude: exclude ?? [] });
   });
-  return topics;
+  return { valid: true, value: topics };
 }
 
 /**
  * news 块的校验（config 工具 set 与 parseFile 共用这一份，区间以此处为准）：
  * 逐字段校验，非法字段回默认并记入 problems；targetGroup 只做格式校验（纯数字群号或空串），
- * GROUPS 白名单域校验在运行时消费处（E7）；全部字段非法才整块拒绝。
+ * GROUPS 白名单域校验在运行时消费处（E7）；topics 走自定义钩子；全部字段非法才整块拒绝。
  */
-function checkNewsBlock(raw: unknown): FieldCheck {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "news 必须是对象" };
-  const n = raw as Record<string, unknown>;
-  const parsed: Partial<NewsConfig> = {};
-  const problems: string[] = [];
-  let any = false;
-
-  if (n["at"] !== undefined) {
-    const r = checkTimeOfDay("news.at")(n["at"]);
-    if (r.ok) {
-      parsed.at = r.value as string;
-      any = true;
-    } else problems.push(`${r.reason}，已回默认`);
-  }
-
-  if (n["targetGroup"] !== undefined) {
-    const g = n["targetGroup"];
-    if (g === "" || (typeof g === "string" && /^\d+$/.test(g.trim()))) {
-      parsed.targetGroup = typeof g === "string" ? g.trim() : "";
-      any = true;
-    } else problems.push("news.targetGroup 必须是数字群号，已回默认");
-  }
-
-  const ranges: Array<[keyof NewsConfig, number, number]> = [
-    ["preparationMinutes", 1, 30],
-    ["perTopicInput", 1, 20],
-    ["perTopicOutput", 1, 5],
-  ];
-  for (const [key, lo, hi] of ranges) {
-    if (n[key] === undefined) continue;
-    const r = numberIn(`news.${key} 必须在 ${lo}–${hi}`, lo, hi, true)(n[key]);
-    if (r.ok) {
-      (parsed as Record<string, number>)[key] = r.value as number;
-      any = true;
-    } else {
-      problems.push(`${r.reason}，已回默认`);
-    }
-  }
-
-  if (n["topics"] !== undefined) {
-    const topics = checkNewsTopics(n["topics"], problems);
-    if (topics !== undefined) {
-      parsed.topics = topics;
-      any = true;
-    }
-  }
-
-  const known = new Set<string>(["at", "targetGroup", "preparationMinutes", "topics", "perTopicInput", "perTopicOutput"]);
-  for (const key of Object.keys(n)) {
-    if (known.has(key)) continue;
-    problems.push(`news.${key} 不是受控字段，已忽略`);
-  }
-  if (!any) {
-    return { ok: false, reason: problems.length > 0 ? `news 至少要有一个合法参数（${problems.join("；")}）` : "news 至少要有一个合法参数" };
-  }
-  return { ok: true, value: { ...NEWS_DEFAULTS, ...parsed }, ...(problems.length > 0 ? { problems } : {}) };
-}
+const checkNewsBlock: (raw: unknown) => FieldCheck<NewsConfig> = checkSoftObjectBlock<NewsConfig, NewsConfig>("news", {
+  at: { schema: TIME_OF_DAY_SCHEMA, reason: "news.at 必须是 HH:MM 时点，已回默认", preprocess: trimStringInput },
+  targetGroup: { schema: GROUP_ID_SCHEMA, reason: "news.targetGroup 必须是数字群号，已回默认", preprocess: trimStringInput },
+  preparationMinutes: rangedField("news.preparationMinutes", 1, 30, "，已回默认"),
+  perTopicInput: rangedField("news.perTopicInput", 1, 20, "，已回默认"),
+  perTopicOutput: rangedField("news.perTopicOutput", 1, 5, "，已回默认"),
+  topics: { schema: NEWS_TOPIC_SCHEMA, reason: "news.topics 必须是 topic 数组，已回默认" },
+}, {
+  finalize: (partial) => ({ ...NEWS_DEFAULTS, ...partial }),
+  requireAtLeastOne: { emptyReason: "news 至少要有一个合法参数", withProblemsPrefix: "news 至少要有一个合法参数" },
+  customFields: { topics: checkNewsTopics },
+});
 
 function mergeSlang(override: Partial<SlangConfig> | undefined): SlangConfig {
   if (override === undefined) return SLANG_DEFAULTS;
@@ -1147,129 +1014,103 @@ function mergeSlang(override: Partial<SlangConfig> | undefined): SlangConfig {
   });
 }
 
+/** slang.syncSlots 的逐项校验：非数组回默认；[] = 关闭定时同步（合法）；全坏回默认（不置 []），部分坏剔除并告警。 */
+function checkSlangSyncSlots(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: string[] } {
+  if (!Array.isArray(raw)) {
+    problems.push(`${prefix} 必须是 HH:MM 数组，已回默认`);
+    return { valid: false };
+  }
+  if (raw.length === 0) return { valid: true, value: [] };
+  const times: string[] = [];
+  const slotProblems: string[] = [];
+  const check = checkTimeOfDay(prefix);
+  for (const item of raw) {
+    const r = check(item);
+    if (r.ok) times.push(r.value);
+    else slotProblems.push(`${r.reason}，该时点已忽略`);
+  }
+  if (times.length === 0) {
+    problems.push(`${prefix} 必须是 HH:MM 时点，已回默认`);
+    return { valid: false };
+  }
+  problems.push(...slotProblems);
+  return { valid: true, value: [...new Set(times)] };
+}
+
+function isSlangHotlistSource(item: unknown): item is SlangHotlistSourceId {
+  return typeof item === "string" && (SLANG_HOTLIST_SOURCES as readonly string[]).includes(item);
+}
+
+/** slang.hotlistSources 的逐项校验：非数组 / 全不在枚举内回默认，部分不在枚举内剔除并告警。 */
+function checkSlangHotlistSources(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: SlangHotlistSourceId[] } {
+  if (!Array.isArray(raw)) {
+    problems.push(`${prefix} 必须是来源枚举数组，已回默认`);
+    return { valid: false };
+  }
+  const valid = [...new Set(raw.filter(isSlangHotlistSource))];
+  if (valid.length === 0) {
+    problems.push(`${prefix} 仅支持 weibo_hot / baidu_hot / zhihu_hot / bili_hot，已回默认`);
+    return { valid: false };
+  }
+  if (raw.some((item) => !isSlangHotlistSource(item))) problems.push(`${prefix} 有来源不在枚举内，已剔除`);
+  return { valid: true, value: valid };
+}
+
 /**
  * slang 块的校验（config 工具 set 与 parseFile 共用这一份）：
  *  - 凭据红线先于一切形状校验：块内任何一层出现凭据样键名就整块拒绝；
- *  - syncSlots 复用 checkTimeOfDay，允许空数组 []（关闭定时同步）；
+ *  - syncSlots 复用 HH:MM 校验，允许空数组 []（关闭定时同步）；
  *  - 非法子值告警并回默认（告警带完整点路径以配合 config 工具 targetProblem 拦截），全部非法才整块拒绝。
+ * 导出只为能单独测试；运行时消费方（config 工具 / parseFile）一律经 FISH_CONFIG_FIELDS 取用。
  */
-export function checkSlangBlock(raw: unknown): FieldCheck {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "slang 必须是对象" };
-  const s = raw as Record<string, unknown>;
-  const leak = findCredentialKey(s, "slang", 0);
-  if (leak !== undefined) {
-    return { ok: false, reason: `${leak} 不得写入 fish.config.json，凭据放 config/auth.json` };
-  }
+export const checkSlangBlock: (raw: unknown) => FieldCheck<SlangConfig> = checkSoftObjectBlock<SlangConfig, SlangConfig>("slang", {
+  enabled: { schema: bool(), reason: "slang.enabled 必须是 true/false" },
+  syncSlots: { schema: arr(TIME_OF_DAY_SCHEMA), reason: "slang.syncSlots 必须是 HH:MM 数组，已回默认" },
+  hotlistSources: { schema: arr(oneOf(SLANG_HOTLIST_SOURCES)), reason: "slang.hotlistSources 必须是来源枚举数组，已回默认" },
+  maxMissPerSync: rangedField("slang.maxMissPerSync", 1, 50, "，已回默认"),
+}, {
+  finalize: mergeSlang,
+  requireAtLeastOne: {
+    emptyReason: "slang 至少要有一个合法字段（enabled / syncSlots / hotlistSources / maxMissPerSync）",
+    withProblemsPrefix: "slang 至少要有一个合法字段",
+  },
+  scanCredentials: true,
+  customFields: { syncSlots: checkSlangSyncSlots, hotlistSources: checkSlangHotlistSources },
+});
 
-  const parsed: Partial<SlangConfig> = {};
-  const problems: string[] = [];
-  let any = false;
-
-  if (s["enabled"] !== undefined) {
-    if (typeof s["enabled"] === "boolean") {
-      parsed.enabled = s["enabled"];
-      any = true;
-    } else problems.push("slang.enabled 必须是 true/false");
-  }
-
-  if (s["syncSlots"] !== undefined) {
-    const list = s["syncSlots"];
-    if (!Array.isArray(list)) {
-      problems.push("slang.syncSlots 必须是 HH:MM 数组，已回默认");
-    } else if (list.length === 0) {
-      parsed.syncSlots = [];
-      any = true;
-    } else {
-      const times: string[] = [];
-      const check = checkTimeOfDay("slang.syncSlots");
-      const slotProblems: string[] = [];
-      for (const item of list) {
-        const r = check(item);
-        if (r.ok) times.push(r.value as string);
-        else slotProblems.push(`${r.reason}，该时点已忽略`);
-      }
-      if (times.length > 0) {
-        parsed.syncSlots = [...new Set(times)];
-        any = true;
-        problems.push(...slotProblems);
-      } else {
-        problems.push("slang.syncSlots 必须是 HH:MM 时点，已回默认");
-      }
-    }
-  }
-
-  if (s["hotlistSources"] !== undefined) {
-    const list = s["hotlistSources"];
-    if (!Array.isArray(list)) {
-      problems.push("slang.hotlistSources 必须是来源枚举数组，已回默认");
-    } else {
-      const valid = [...new Set(
-        list.filter((item): item is SlangHotlistSourceId =>
-          typeof item === "string" && (SLANG_HOTLIST_SOURCES as readonly string[]).includes(item)),
-      )];
-      if (valid.length === 0) {
-        problems.push("slang.hotlistSources 仅支持 weibo_hot / baidu_hot / zhihu_hot / bili_hot，已回默认");
-      } else {
-        parsed.hotlistSources = valid;
-        any = true;
-        const hasInvalid = list.some(
-          (item) => typeof item !== "string" || !(SLANG_HOTLIST_SOURCES as readonly string[]).includes(item),
-        );
-        if (hasInvalid) problems.push("slang.hotlistSources 有来源不在枚举内，已剔除");
-      }
-    }
-  }
-
-  if (s["maxMissPerSync"] !== undefined) {
-    const r = numberIn("slang.maxMissPerSync 必须在 1–50", 1, 50, true)(s["maxMissPerSync"]);
-    if (r.ok) {
-      parsed.maxMissPerSync = r.value as number;
-      any = true;
-    } else {
-      problems.push(`${r.reason}，已回默认`);
-    }
-  }
-
-  const known = new Set(["enabled", "syncSlots", "hotlistSources", "maxMissPerSync"]);
-  for (const key of Object.keys(s)) {
-    if (known.has(key)) continue;
-    problems.push(`slang.${key} 不是受控字段，已忽略`);
-  }
-
-  if (!any) {
-    return {
-      ok: false,
-      reason: problems.length > 0
-        ? `slang 至少要有一个合法字段（${problems.join("；")}）`
-        : "slang 至少要有一个合法字段（enabled / syncSlots / hotlistSources / maxMissPerSync）",
-    };
-  }
-  return { ok: true, value: mergeSlang(parsed), ...(problems.length > 0 ? { problems } : {}) };
-}
-
+/**
+ * 受控字段白名单（config 工具与 parseFile 的唯一来源）。
+ * 逐字段的说明文案在 src/tools/config/TOOL.md 的字段表，两边必须同步改。
+ * 顶层标量走 checkBySchema（布尔 strict、区间数值不取整但数字串兼容、browser* 为整数）；
+ * drawBackend 枚举直接由 ids.ts 的清单生成，和 /draw 的热切换清单永远一致。
+ */
 export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "engage", effect: "hot", check: checkEngageBlock },
   { name: "ammo", effect: "hot", check: checkAmmoBlock },
   { name: "video", effect: "hot", check: checkVideoBlock },
   { name: "news", effect: "hot", check: checkNewsBlock },
-  { name: "sendPacingSeconds", effect: "hot", check: numberIn("sendPacingSeconds 必须在 0–60", 0, 60) },
-  { name: "thinking", effect: "restart", check: checkThinking },
+  { name: "sendPacingSeconds", effect: "hot", check: rangedCheck("sendPacingSeconds", 0, 60) },
+  { name: "thinking", effect: "restart", check: boolCheck("thinking 必须是 true/false（false=关思考，true=该模型最低档）") },
   { name: "compact", effect: "hot", check: checkCompact },
-  { name: "toolTimeoutSeconds", effect: "restart", check: numberIn("toolTimeoutSeconds 必须在 5–600", 5, 600) },
-  { name: "memeCooldownMinutes", effect: "hot", check: numberIn("memeCooldownMinutes 必须在 0–240", 0, 240) },
-  { name: "gifAutoCollect", effect: "hot", check: checkGifAutoCollect },
-  { name: "drawEnabled", effect: "hot", check: checkDrawEnabled },
-  { name: "drawBackend", effect: "hot", check: checkDrawBackend },
+  { name: "toolTimeoutSeconds", effect: "restart", check: rangedCheck("toolTimeoutSeconds", 5, 600) },
+  { name: "memeCooldownMinutes", effect: "hot", check: rangedCheck("memeCooldownMinutes", 0, 240) },
+  { name: "gifAutoCollect", effect: "hot", check: boolCheck("gifAutoCollect 必须是 true/false") },
+  { name: "drawEnabled", effect: "hot", check: boolCheck("drawEnabled 必须是 true/false") },
+  {
+    name: "drawBackend",
+    effect: "hot",
+    check: checkBySchema(oneOf(CONFIGURABLE_DRAW_BACKEND_IDS), `drawBackend 仅支持 ${CONFIGURABLE_DRAW_BACKEND_IDS.join(" / ")}`),
+  },
   { name: "drawMainBackend", effect: "hot", check: checkDrawMainBackend },
   { name: "uncensoredModels", effect: "restart", check: checkUncensoredModels },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
   { name: "slang", effect: "hot", check: checkSlangBlock },
-  { name: "browserEnabled", effect: "hot", check: checkBrowserEnabled },
-  { name: "browserMaxSteps", effect: "hot", check: intIn("browserMaxSteps 必须是 1–30 的整数", 1, 30) },
-  { name: "browserMaxPerRound", effect: "hot", check: intIn("browserMaxPerRound 必须是 1–5 的整数", 1, 5) },
+  { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
+  { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
+  { name: "browserMaxPerRound", effect: "hot", check: integerCheck("browserMaxPerRound", 1, 5) },
   { name: "browserScreenshotSend", effect: "hot", check: checkBrowserScreenshotSend },
   { name: "voices", effect: "hot", check: checkVoices },
-  { name: "weeklyGroupId", effect: "hot", check: checkWeeklyGroup },
+  { name: "weeklyGroupId", effect: "hot", check: checkBySchema(GROUP_ID_SCHEMA, "weeklyGroupId 必须是群号（纯数字）", { preprocess: trimStringInput }) },
 ];
 
 function parseFile(raw: unknown, problems: string[]): Partial<FishConfig> {
