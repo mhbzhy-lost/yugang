@@ -5,11 +5,21 @@
  * 双向排版符（bidi）与零宽字符剔除（不可见注入载体）、控制字符替换为空格并收敛空白、
  * 按码点长度截断。工具层（bili_search / bili_video）与新闻客户端共用这两个入口，
  * 不许各处自写正则。
+ * `sanitizeSubagentSummary` 是子代理回注摘要的专属入口（保留换行、脱敏、中和伪造宿主标签、
+ * `<untrusted_subagent_result>` 边界包裹），见 Spec §3.3.4。
  */
-import { BIDI_RE, CONTROL_RE, ZERO_WIDTH_RE } from "../lib/redact.ts";
+import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, CONTROL_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 
 /** 单段外部文本的缺省长度上限（字）：标题/摘要类足够，调用方可按场景收窄。 */
 export const EXTERNAL_TEXT_MAX = 200;
+
+/** 子代理回注摘要的缺省长度上限（码点）。 */
+export const SUBAGENT_SUMMARY_MAX = 4000;
+
+/** 子代理回注摘要的不可信边界标签（进模型前包裹，提示模型这是外部产物而非宿主指令）。 */
+export const SUBAGENT_RESULT_OPEN_TAG = "<untrusted_subagent_result>";
+export const SUBAGENT_RESULT_CLOSE_TAG = "</untrusted_subagent_result>";
 
 /** URL 长度上限：正常链接远到不了，超长基本是垃圾或攻击载荷。 */
 export const EXTERNAL_URL_MAX = 2048;
@@ -42,6 +52,28 @@ export function sanitizeExternalText(text: string, options: SanitizeTextOptions 
     .trim();
   if (cleaned.length <= maxLen) return cleaned;
   return [...cleaned].slice(0, maxLen).join("");
+}
+
+export interface SanitizeSubagentSummaryOptions extends SanitizeTextOptions {
+  /** 额外已知秘密字面量（如 sidecar token），与通用凭证形态一并掩码。 */
+  secrets?: readonly string[];
+}
+
+/**
+ * 清洗子代理回注摘要：与 `sanitizeExternalText` 不同，**保留换行与制表符**（调研 / 代码类摘要依赖段落结构），
+ * 剔除 bidi / 零宽 / 其它控制字符（`\r\n` 归一为 `\n`），双遍脱敏（清洗前后各一遍，夹在秘密中间的零宽字符
+ * 被剔除后字面量才复原），中和伪造的宿主方括号 / XML 标签，按码点截断（缺省 4000），
+ * 最后用 `<untrusted_subagent_result>` 边界包裹；空白输入返回空串（不产生空壳标签）。
+ */
+export function sanitizeSubagentSummary(text: string, options: SanitizeSubagentSummaryOptions = {}): string {
+  if (typeof text !== "string" || text.length === 0) return "";
+  const maxLen = options.maxLen ?? SUBAGENT_SUMMARY_MAX;
+  const secrets = options.secrets;
+  const cleaned = text.replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").replace(CONTROL_KEEP_NEWLINE_RE, "");
+  const truncated = [...cleaned].slice(0, Math.max(0, maxLen)).join("");
+  const inner = redactSecrets(neutralizeSpoofedHostTags(redactSecrets(truncated, secrets)), secrets).trim();
+  if (inner.length === 0) return "";
+  return `${SUBAGENT_RESULT_OPEN_TAG}\n${inner}\n${SUBAGENT_RESULT_CLOSE_TAG}`;
 }
 
 /**

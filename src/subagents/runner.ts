@@ -1,0 +1,406 @@
+/**
+ * 统一 Subagent 运行器（Spec §3.2）：进程内、无写库的多步工具循环，基于 `deps.models.streamSimple` 抽象。
+ *
+ * 两种模式：
+ *  1. Clean（`runCleanSubagent`）：独立 system prompt + 内部工具表 + 用户任务；模型候选链经 `runWithModelFallback`
+ *     与进程级共享 `modelCircuit` 熔断；每轮 LLM 用量逐条落 `usage`；工具显式返回的 `verifiedUrls` / `mediaPaths`
+ *     去重聚合；最终文本经 `sanitizeSubagentSummary` 清洗（保留换行 + 脱敏 + 中和伪造宿主标签 + 不可信边界包裹）。
+ *     超过 `maxSteps` 的工具轮不执行直接 `failed`；外部 abort / 超时一律 `aborted`。
+ *  2. Context-Fork（`runForkSubagent`）：严格以 `[...snapshot.trimmedMessages, taskUserMessage]` 直传 `streamSimple`
+ *     以完整复用主鱼上一轮请求的 Prompt Cache 前缀——**绝不**再传 `systemPrompt` / `tools`（`normalizeContext` 会
+ *     重复插一条 `SystemMessage` 直接打穿前缀缓存），也绝不走兜底链（换模型即换前缀）。模型若调用主鱼工具
+ *     （不在 `allowedTools` 白名单内，缺省空集），执行层绝不触达宿主，机械返回 `{ isError: true, text: "fork_tool_blocked" }`
+ *     促使其直接输出结构化结果；`summary` 保留模型原始文本由调用方校验 / 解析。
+ */
+import type { AssistantMessage, Message, Tool, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { FallbackModelRole } from "../model/config.ts";
+import {
+  classifyFallbackError,
+  runWithModelFallback,
+  type FallbackErrorClassification,
+  type FallbackModelRef,
+  type ModelCircuitBreaker,
+} from "../model/fallback.ts";
+import { sanitizeExternalText, sanitizeSubagentSummary, sanitizeUrl } from "../external/sanitize.ts";
+import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
+import type {
+  ForkContextSnapshot,
+  SubagentModelRef,
+  SubagentModels,
+  SubagentOutcome,
+  SubagentStatus,
+  SubagentTool,
+  SubagentToolContext,
+  SubagentToolResult,
+  SubagentUsageEntry,
+} from "./types.ts";
+
+const DEFAULT_CLEAN_MAX_STEPS = 8;
+const DEFAULT_CLEAN_TIMEOUT_MS = 600_000;
+const DEFAULT_FORK_MAX_TURNS = 4;
+const DEFAULT_FORK_TIMEOUT_MS = 300_000;
+/** 单条工具观测回给子代理模型的上限（码点），防止整页网页 / 目录列表撑爆上下文。 */
+const MAX_TOOL_RESULT_CHARS = 16_000;
+/** Fork 原始文本上限（码点），仅防内存失控，不做内容清洗。 */
+const MAX_FORK_SUMMARY_CHARS = 64_000;
+const ERROR_TEXT_MAX = 300;
+
+export const FORK_TOOL_BLOCKED_TEXT = "fork_tool_blocked";
+
+export type SubagentRunnerErrorKind = "model_missing" | "aborted" | "max_steps" | "max_turns";
+
+export class SubagentRunnerError extends Error {
+  readonly kind: SubagentRunnerErrorKind;
+  constructor(kind: SubagentRunnerErrorKind, message: string) {
+    super(message);
+    this.name = kind === "aborted" ? "AbortError" : "SubagentRunnerError";
+    this.kind = kind;
+  }
+}
+
+export interface CleanSubagentOptions {
+  /** 仅用于日志 / 熔断标签。 */
+  readonly agentName: string;
+  /** 熔断与兜底角色（决定 `runWithModelFallback` 的 label / role），缺省 `worker`。 */
+  readonly role?: FallbackModelRole;
+  readonly systemPrompt: string;
+  readonly tools: readonly SubagentTool[];
+  readonly task: string;
+  /** 有序候选链（自身 → fallbacks → 下一跳 → main），已由 `resolveSubagentModelChain` 去重。 */
+  readonly candidates: readonly SubagentModelRef[];
+  readonly models: SubagentModels;
+  readonly circuit?: ModelCircuitBreaker;
+  readonly maxSteps?: number;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly reasoning?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+  readonly maxTokens?: number;
+  readonly extraSecrets?: readonly string[];
+}
+
+export interface ForkSubagentOptions {
+  readonly models: SubagentModels;
+  readonly snapshot: ForkContextSnapshot;
+  /** Fork 轮尾部任务消息（字符串自动包成 `UserMessage`）。 */
+  readonly task: string | UserMessage;
+  /** 允许在 Fork 轮执行的内部工具白名单，缺省空集；其余一律 `fork_tool_blocked`。 */
+  readonly allowedTools?: readonly SubagentTool[];
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  /** 允许的最大工具轮数（含被拦截的），超出即 `failed`，缺省 4。 */
+  readonly maxTurns?: number;
+  readonly maxTokens?: number;
+  readonly extraSecrets?: readonly string[];
+}
+
+interface RunContext {
+  readonly startedAt: number;
+  readonly secrets: readonly string[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function truncateChars(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return [...text].slice(0, maxChars).join("");
+}
+
+function safeErrorText(err: unknown, secrets: readonly string[]): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return sanitizeExternalText(redactSecrets(raw, secrets), { maxLen: ERROR_TEXT_MAX }) || "unknown error";
+}
+
+function pushUnique(list: string[], item: string): void {
+  if (!list.includes(item)) list.push(item);
+}
+
+function collectEvidence(result: SubagentToolResult, verifiedUrls: string[], mediaPaths: string[]): void {
+  for (const raw of result.verifiedUrls ?? []) {
+    const url = sanitizeUrl(raw);
+    if (url) pushUnique(verifiedUrls, url);
+  }
+  for (const raw of result.mediaPaths ?? []) {
+    if (typeof raw === "string" && raw.length > 0) pushUnique(mediaPaths, raw);
+  }
+}
+
+function usageEntryOf(ref: SubagentModelRef, message: AssistantMessage): SubagentUsageEntry {
+  const usage: Record<string, unknown> = isRecord(message.usage) ? message.usage : {};
+  const num = (key: string): number => {
+    const value = usage[key];
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  };
+  return {
+    provider: ref.provider,
+    model: ref.modelId,
+    input: num("input"),
+    output: num("output"),
+    cacheRead: num("cacheRead"),
+    cacheWrite: num("cacheWrite"),
+  };
+}
+
+function textOf(message: AssistantMessage): string {
+  return message.content
+    .filter((block): block is { type: "text"; text: string } => block.type === "text")
+    .map((block) => block.text)
+    .join("\n");
+}
+
+function toolCallsOf(message: AssistantMessage): ToolCall[] {
+  return message.content.filter((block): block is ToolCall => block.type === "toolCall");
+}
+
+function combineSignal(external: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(Math.max(1, timeoutMs));
+  return external ? AbortSignal.any([external, timeout]) : timeout;
+}
+
+function abortOutcomeKind(runSignal: AbortSignal, external: AbortSignal | undefined): "aborted" | "timeout" {
+  if (external?.aborted) return "aborted";
+  return runSignal.reason instanceof Error && runSignal.reason.name === "TimeoutError" ? "timeout" : "aborted";
+}
+
+function buildToolDeclarations(tools: readonly SubagentTool[]): Tool[] {
+  return tools.map(({ name, description, parameters }) => ({ name, description, parameters }) as Tool);
+}
+
+function toolResultMessage(call: ToolCall, toolName: string, text: string, isError: boolean): ToolResultMessage {
+  return {
+    role: "toolResult",
+    toolCallId: call.id,
+    toolName,
+    content: [{ type: "text", text }],
+    isError,
+    timestamp: Date.now(),
+  } as ToolResultMessage;
+}
+
+function reasoningOf(level: ForkContextSnapshot["thinkingLevel"]): CleanSubagentOptions["reasoning"] {
+  return level === "off" ? undefined : level;
+}
+
+async function executeTool(
+  tool: SubagentTool,
+  args: Record<string, unknown>,
+  ctx: SubagentToolContext,
+  secrets: readonly string[],
+): Promise<SubagentToolResult> {
+  try {
+    const result = await tool.execute(args, ctx);
+    return { ...result, text: truncateChars(typeof result.text === "string" ? result.text : "", MAX_TOOL_RESULT_CHARS) };
+  } catch (err) {
+    return { text: safeErrorText(err, secrets), isError: true };
+  }
+}
+
+/** 执行一轮工具调用并回填 toolResult 消息；返回本轮实际执行的（白名单内）工具数。 */
+async function runToolTurn(
+  calls: readonly ToolCall[],
+  toolTable: ReadonlyMap<string, SubagentTool>,
+  messages: Message[],
+  step: number,
+  run: RunContext,
+  signal: AbortSignal,
+  verifiedUrls: string[],
+  mediaPaths: string[],
+  blockedText: string,
+): Promise<number> {
+  let executed = 0;
+  const ctx: SubagentToolContext = { signal, step };
+  for (const call of calls) {
+    const tool = toolTable.get(call.name);
+    if (!tool) {
+      messages.push(toolResultMessage(call, call.name, blockedText, true));
+      continue;
+    }
+    if (call.argumentsError) {
+      messages.push(toolResultMessage(call, call.name, `invalid_arguments: ${safeErrorText(call.argumentsError, run.secrets)}`, true));
+      continue;
+    }
+    executed += 1;
+    const result = await executeTool(tool, isRecord(call.arguments) ? call.arguments : {}, ctx, run.secrets);
+    collectEvidence(result, verifiedUrls, mediaPaths);
+    messages.push(toolResultMessage(call, call.name, result.text, result.isError === true));
+  }
+  return executed;
+}
+
+function finish(
+  status: SubagentStatus,
+  summary: string,
+  verifiedUrls: string[],
+  mediaPaths: string[],
+  usage: SubagentUsageEntry[],
+  steps: number,
+  run: RunContext,
+  error?: string,
+): SubagentOutcome {
+  return {
+    status,
+    summary,
+    verifiedUrls,
+    mediaPaths,
+    usage,
+    ...(error !== undefined ? { error } : {}),
+    steps,
+    durationMs: Math.max(0, Date.now() - run.startedAt),
+  };
+}
+
+/**
+ * Clean 模式：独立 system prompt 的多步工具循环。
+ */
+export async function runCleanSubagent(options: CleanSubagentOptions): Promise<SubagentOutcome> {
+  const run: RunContext = { startedAt: Date.now(), secrets: options.extraSecrets ?? [] };
+  const maxSteps = Math.max(1, options.maxSteps ?? DEFAULT_CLEAN_MAX_STEPS);
+  const runSignal = combineSignal(options.signal, options.timeoutMs ?? DEFAULT_CLEAN_TIMEOUT_MS);
+  const toolTable = new Map(options.tools.map((tool) => [tool.name, tool] as const));
+  const verifiedUrls: string[] = [];
+  const mediaPaths: string[] = [];
+  const usage: SubagentUsageEntry[] = [];
+  const messages: Message[] = [{ role: "user", content: options.task, timestamp: Date.now() } as UserMessage];
+  const declarations = buildToolDeclarations(options.tools);
+  const reasoning = options.reasoning ?? "low";
+  let candidates = [...options.candidates];
+  let steps = 0;
+  const role = options.role ?? "worker";
+  const classify = (err: unknown): FallbackErrorClassification =>
+    err instanceof SubagentRunnerError && err.kind === "model_missing"
+      ? { failover: true, tripWeight: "none", kind: "capability_mismatch" }
+      : classifyFallbackError(err instanceof Error ? err.message : String(err), undefined, { aborted: runSignal.aborted });
+
+  while (true) {
+    if (runSignal.aborted) {
+      return finish("aborted", "", verifiedUrls, mediaPaths, usage, steps, run, abortOutcomeKind(runSignal, options.signal));
+    }
+    let message: AssistantMessage;
+    try {
+      const res = await runWithModelFallback<AssistantMessage, SubagentModelRef>(
+        { role, candidates, circuit: options.circuit, signal: runSignal, label: options.agentName, classifyError: classify },
+        async (ref) => {
+          const activeModel = options.models.getModel(ref.provider, ref.modelId);
+          if (!activeModel) {
+            throw new SubagentRunnerError("model_missing", `model_missing: ${ref.provider}/${ref.modelId} 未挂载`);
+          }
+          return await options.models
+            .streamSimple(
+              activeModel as never,
+              { systemPrompt: options.systemPrompt, messages: [...messages], tools: declarations } as never,
+              { signal: runSignal, reasoning, ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}) } as never,
+            )
+            .result();
+        },
+      );
+      message = res.value;
+      // 兜底成功后粘住该候选，后续步骤不再回头试探已熔断的上游
+      if (res.usedFallback) {
+        const idx = candidates.findIndex((c) => c.provider === res.model.provider && c.modelId === res.model.modelId);
+        if (idx >= 0) candidates = candidates.slice(idx);
+      }
+      usage.push(usageEntryOf(res.model, message));
+    } catch (err) {
+      if (runSignal.aborted) {
+        return finish("aborted", "", verifiedUrls, mediaPaths, usage, steps, run, abortOutcomeKind(runSignal, options.signal));
+      }
+      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, safeErrorText(err, run.secrets));
+    }
+
+    if (message.stopReason === "aborted" || runSignal.aborted) {
+      return finish("aborted", "", verifiedUrls, mediaPaths, usage, steps, run, abortOutcomeKind(runSignal, options.signal));
+    }
+    if (message.stopReason === "error") {
+      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, safeErrorText(message.errorMessage ?? "upstream error", run.secrets));
+    }
+
+    const calls = toolCallsOf(message);
+    if (calls.length === 0) {
+      const summary = sanitizeSubagentSummary(textOf(message), { secrets: run.secrets });
+      if (!summary) {
+        return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, "empty_summary: 子代理未产出任何文本");
+      }
+      return finish("ok", summary, verifiedUrls, mediaPaths, usage, steps, run);
+    }
+
+    if (steps >= maxSteps) {
+      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, `max_steps_exceeded: 已达最大工具轮数 ${maxSteps}`);
+    }
+    steps += 1;
+    messages.push(message);
+    await runToolTurn(calls, toolTable, messages, steps, run, runSignal, verifiedUrls, mediaPaths, "unknown_tool: 该工具不存在");
+  }
+}
+
+/**
+ * Context-Fork 模式：复用主鱼完整前缀（只读快照）的纯推理轮，输出由调用方校验。
+ */
+export async function runForkSubagent(options: ForkSubagentOptions): Promise<SubagentOutcome> {
+  const run: RunContext = { startedAt: Date.now(), secrets: options.extraSecrets ?? [] };
+  const maxTurns = Math.max(1, options.maxTurns ?? DEFAULT_FORK_MAX_TURNS);
+  const runSignal = combineSignal(options.signal, options.timeoutMs ?? DEFAULT_FORK_TIMEOUT_MS);
+  const allowed = new Map((options.allowedTools ?? []).map((tool) => [tool.name, tool] as const));
+  const taskUserMessage: UserMessage =
+    typeof options.task === "string" ? { role: "user", content: options.task, timestamp: Date.now() } : options.task;
+  const messages: Message[] = [...options.snapshot.trimmedMessages, taskUserMessage];
+  const verifiedUrls: string[] = [];
+  const mediaPaths: string[] = [];
+  const usage: SubagentUsageEntry[] = [];
+  const ref = options.snapshot.activeModel;
+  let steps = 0;
+
+  const activeModel = options.models.getModel(ref.provider, ref.modelId);
+  if (!activeModel) {
+    return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, `model_missing: ${ref.provider}/${ref.modelId} 未挂载`);
+  }
+  const reasoning = reasoningOf(options.snapshot.thinkingLevel);
+
+  while (true) {
+    if (runSignal.aborted) {
+      return finish("aborted", "", verifiedUrls, mediaPaths, usage, steps, run, abortOutcomeKind(runSignal, options.signal));
+    }
+    let message: AssistantMessage;
+    try {
+      // 严格只传 messages：前缀 = [...trimmedMessages, ...fork 内存历史]，绝不传 systemPrompt / tools，也不走兜底链。
+      message = (await options.models
+        .streamSimple(
+          activeModel as never,
+          { messages: [...messages] } as never,
+          {
+            signal: runSignal,
+            ...(reasoning !== undefined ? { reasoning } : {}),
+            ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+          } as never,
+        )
+        .result());
+    } catch (err) {
+      if (runSignal.aborted) {
+        return finish("aborted", "", verifiedUrls, mediaPaths, usage, steps, run, abortOutcomeKind(runSignal, options.signal));
+      }
+      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, safeErrorText(err, run.secrets));
+    }
+    usage.push(usageEntryOf(ref, message));
+
+    if (message.stopReason === "aborted" || runSignal.aborted) {
+      return finish("aborted", "", verifiedUrls, mediaPaths, usage, steps, run, abortOutcomeKind(runSignal, options.signal));
+    }
+    if (message.stopReason === "error") {
+      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, safeErrorText(message.errorMessage ?? "upstream error", run.secrets));
+    }
+
+    const calls = toolCallsOf(message);
+    if (calls.length === 0) {
+      // 原始文本：只剔不可见字符与 \r，不包裹边界标签，由调用方按自身 Schema 解析 / 校验后再渲染。
+      const raw = textOf(message).replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").replace(CONTROL_KEEP_NEWLINE_RE, "");
+      return finish("ok", truncateChars(raw, MAX_FORK_SUMMARY_CHARS), verifiedUrls, mediaPaths, usage, steps, run);
+    }
+    if (steps >= maxTurns) {
+      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, `max_turns_exceeded: 已达最大 Fork 轮数 ${maxTurns}`);
+    }
+    steps += 1;
+    messages.push(message);
+    // 白名单（allowed）外的调用在 runToolTurn 里找不到工具 → 机械返回 fork_tool_blocked（零宿主触达）；白名单内的照常执行并聚合证据。
+    await runToolTurn(calls, allowed, messages, steps, run, runSignal, verifiedUrls, mediaPaths, FORK_TOOL_BLOCKED_TEXT);
+  }
+}
