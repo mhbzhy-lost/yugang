@@ -10,9 +10,11 @@
  *   缺失条目在后台 fire-and-forget 增量补算；仅调用方外部 `signal?.aborted` 上抛 AbortError，
  *   内部超时与上游异常一律限频记账并静默降级。
  */
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { toAbortError } from "../lib/abort.ts";
+import { writeJsonAtomic } from "../lib/fs.ts";
 import { EmbeddingUnavailableError, type EmbeddingClient } from "../slang/embed.ts";
 import type { MemoryCard, MemoryLore, MemoryState } from "./model.ts";
 
@@ -100,13 +102,6 @@ function classifyErrorReason(err: unknown, timedOut: boolean): string {
   return "error";
 }
 
-function toAbortError(reason: unknown): Error {
-  if (reason instanceof Error && reason.name === "AbortError") return reason;
-  const err = new Error(typeof reason === "string" && reason.length > 0 ? reason : "Aborted");
-  err.name = "AbortError";
-  return err;
-}
-
 function roundVec(vec: Float32Array): number[] {
   const out = new Array<number>(vec.length);
   for (let i = 0; i < vec.length; i++) {
@@ -186,15 +181,10 @@ function loadVectorCache(cacheKey: string, modelId: string, dimensions: number):
 }
 
 function writeVectorCacheAtomic(cacheKey: string, data: VectorCacheFile): void {
-  const tmp = `${cacheKey}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   try {
-    mkdirSync(dirname(cacheKey), { recursive: true });
-    writeFileSync(tmp, `${JSON.stringify(data)}\n`);
-    renameSync(tmp, cacheKey);
+    writeJsonAtomic(cacheKey, data, { trailingNewline: true });
   } catch {
     // 落盘失败不影响当次检索（fail-open）
-  } finally {
-    rmSync(tmp, { force: true });
   }
 }
 

@@ -9,9 +9,9 @@
  *
  * 写入一律「同目录临时文件 + rename」原子替换；任何错误信息都不含 botToken。
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { AUTH_PATH, WECHAT_CURSOR_PATH } from "../../paths.ts";
+import { writeJsonAtomic } from "../../lib/fs.ts";
 
 export interface IlinkAuthRecord {
   botToken: string;
@@ -50,23 +50,8 @@ function readJsonFile(path: string): Record<string, unknown> | undefined {
   return parsed as Record<string, unknown>;
 }
 
-function writeJsonAtomic(path: string, value: unknown, fileMode: number, dirMode: number): void {
-  mkdirSync(dirname(path), { recursive: true, mode: dirMode });
-  const tmp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: fileMode });
-  try {
-    renameSync(tmp, path);
-  } catch (error) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      /* 清不掉也不阻塞 */
-    }
-    throw error;
-  }
-  // rename 保留临时文件的 mode，但目标文件系统 / 既有文件可能不认，显式再钉一次
-  chmodSync(path, fileMode);
-}
+/** auth.json / state.json 落盘形状：两空格缩进 + 末尾换行；权限位按各自常量随调用传入。 */
+const JSON_WRITE_SHAPE = { indent: 2, trailingNewline: true } as const;
 
 /** context_token 缓存的封顶对端数：陌生人私聊会不断新增对端，不设上限 state.json 会无限膨胀；超出淘汰最久未续签的。 */
 export const CONTEXT_TOKEN_MAX = 200;
@@ -141,7 +126,7 @@ export class IlinkStateStore {
       apiBase: record.apiBase,
       updatedAt: record.updatedAt,
     };
-    writeJsonAtomic(this.authPath, parsed, AUTH_FILE_MODE, 0o755);
+    writeJsonAtomic(this.authPath, parsed, { ...JSON_WRITE_SHAPE, fileMode: AUTH_FILE_MODE, dirMode: 0o755 });
   }
 
   /** 删除 wechat 条目（登出）：文件与其他 provider 条目保留。 */
@@ -149,7 +134,7 @@ export class IlinkStateStore {
     const parsed = readJsonFile(this.authPath);
     if (!parsed || parsed[AUTH_KEY] === undefined) return;
     delete parsed[AUTH_KEY];
-    writeJsonAtomic(this.authPath, parsed, AUTH_FILE_MODE, 0o755);
+    writeJsonAtomic(this.authPath, parsed, { ...JSON_WRITE_SHAPE, fileMode: AUTH_FILE_MODE, dirMode: 0o755 });
   }
 
   /** 凭据文件是否为 0600（体检用；不存在视为合规）。 */
@@ -201,6 +186,6 @@ export class IlinkStateStore {
   }
 
   private writeState(state: IlinkCursorState): void {
-    writeJsonAtomic(this.statePath, state, STATE_FILE_MODE, STATE_DIR_MODE);
+    writeJsonAtomic(this.statePath, state, { ...JSON_WRITE_SHAPE, fileMode: STATE_FILE_MODE, dirMode: STATE_DIR_MODE });
   }
 }

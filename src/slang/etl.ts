@@ -8,6 +8,7 @@
  *   4. 末尾触发 `store.archiveStale(now())` 与写入 `meta.last_sync_at`。
  */
 import type { SlangHotlistSourceId } from "../fish-config.ts";
+import { isAbortError, toAbortError } from "../lib/abort.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { localDay } from "../records/usage.ts";
@@ -32,17 +33,6 @@ export interface SlangSyncReport {
 }
 
 const SEMANTIC_MERGE_THRESHOLD = 0.86;
-
-function toAbortError(reason: unknown): Error {
-  if (reason instanceof Error && reason.name === "AbortError") return reason;
-  const message = reason instanceof Error ? reason.message : "The operation was aborted.";
-  return new DOMException(message, "AbortError");
-}
-
-function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true;
-  return error instanceof Error && error.name === "AbortError";
-}
 
 /** 三视图向量化文本（entity_alias / association / meaning）；wiki 批量导入复用同一份。 */
 export function buildEntryViewTexts(entry: SlangEntryInput): [string, string, string] {

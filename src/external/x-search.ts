@@ -19,6 +19,7 @@
 import { readFileSync } from "node:fs";
 import { cleanSearchText, SearchResponseError } from "./deepseek-search.ts";
 import { createProxyFetch, validProxy } from "../media/proxy-fetch.ts";
+import { readBodyCapped, ResponseTooLargeError } from "../lib/http.ts";
 import { sanitizeUrl } from "./sanitize.ts";
 
 /** FxTwitter 详情接口根地址（只支持 https，createProxyFetch 也只放行 https）。 */
@@ -289,46 +290,14 @@ function composeSignal(external: AbortSignal | undefined, timeoutMs: number, lab
   };
 }
 
-/** FxTwitter 响应体读取：固定 512KiB 封顶，超限是响应错误。 */
-function readBodyCapped(res: Response): Promise<string> {
-  return readBodyCappedWith(res, FX_RESPONSE_MAX_BYTES, (message) => new XSearchResponseError(message));
-}
-
-/** 读取响应体并封顶（兼容没有 ReadableStream body 的测试 Response）；超限按调用方给的错误类型抛。 */
-async function readBodyCappedWith(res: Response, maxBytes: number, error: (message: string) => Error): Promise<string> {
-  const declared = Number(res.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await Promise.resolve(res.body?.cancel()).catch(() => undefined);
-    throw error(`响应超限(>${maxBytes}B)`);
+/** 读取 FxTwitter / syndication / Gemini 响应体并封顶（兼容没有 ReadableStream body 的测试 Response）；超限是响应错误。 */
+async function readXResponse(res: Response, maxBytes: number): Promise<string> {
+  try {
+    return await readBodyCapped(res, maxBytes);
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) throw new XSearchResponseError(`响应超限(>${maxBytes}B)`);
+    throw error;
   }
-  const reader = res.body?.getReader();
-  if (reader === undefined) {
-    const textBody = await res.text();
-    if (Buffer.byteLength(textBody, "utf8") > maxBytes) {
-      throw error(`响应超限(>${maxBytes}B)`);
-    }
-    return textBody;
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value === undefined) continue;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw error(`响应超限(>${maxBytes}B)`);
-    }
-    chunks.push(value);
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder("utf-8").decode(merged);
 }
 
 /**
@@ -364,7 +333,7 @@ export async function fetchFxTweet(options: FetchFxTweetOptions): Promise<FxTwee
       void Promise.resolve(res.body?.cancel()).catch(() => undefined);
       throw new XSearchResponseError(`HTTP ${res.status}`);
     }
-    const body = await readBodyCapped(res);
+    const body = await readXResponse(res, FX_RESPONSE_MAX_BYTES);
     let j: unknown;
     try {
       j = JSON.parse(body);
@@ -513,7 +482,7 @@ export async function fetchSyndicationTimeline(options: FetchSyndicationTimeline
       void Promise.resolve(res.body?.cancel()).catch(() => undefined);
       throw new XSearchResponseError(`HTTP ${res.status}`);
     }
-    const body = await readBodyCappedWith(res, SYNDICATION_RESPONSE_MAX_BYTES, (message) => new XSearchResponseError(message));
+    const body = await readXResponse(res, SYNDICATION_RESPONSE_MAX_BYTES);
     const nextData = extractNextDataJson(body);
     if (nextData === undefined) throw new XSearchResponseError("响应格式不对");
     return parseSyndicationTimeline(nextData, options.handle, limit);
@@ -734,7 +703,7 @@ export async function geminiGoogleSearch(options: GeminiGoogleSearchOptions): Pr
       void Promise.resolve(res.body?.cancel()).catch(() => undefined);
       throw new XSearchResponseError(`HTTP ${res.status}`);
     }
-    const body = await readBodyCappedWith(res, GEMINI_RESPONSE_MAX_BYTES, (message) => new XSearchResponseError(message));
+    const body = await readXResponse(res, GEMINI_RESPONSE_MAX_BYTES);
     let j: unknown;
     try {
       j = JSON.parse(body);

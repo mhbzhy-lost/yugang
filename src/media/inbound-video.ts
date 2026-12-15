@@ -5,8 +5,9 @@
  */
 import { randomUUID } from "node:crypto";
 import { parseChatAddress } from "../channel/address.ts";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { writeJsonAtomic } from "../lib/fs.ts";
 import { downloadQqVideo } from "./video-download.ts";
 
 export interface VideoAttachment { ref: string; name: string }
@@ -70,9 +71,7 @@ export class InboundVideoStore {
     const path = this.#path(chatKey, name);
     mkdirSync(join(this.root, this.#group(chatKey)), { recursive: true, mode: 0o700 });
     this.#path(chatKey, name);
-    const tmp = `${path}.${randomUUID()}.tmp`;
-    try { writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flag: "wx" }); renameSync(tmp, path); }
-    finally { rmSync(tmp, { force: true }); }
+    writeJsonAtomic(path, value, { fileMode: 0o600 });
   }
   resolve(chatKey: string, ref: string): Registration | undefined {
     const id = REF.exec(ref)?.[1];

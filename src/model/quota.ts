@@ -15,6 +15,9 @@ import { dirname, join } from "node:path";
 import { MODELS_CONFIG_PATH } from "../paths.ts";
 import { readCredentialFile, type ModelRole, type ModelsFile, type ProviderConfig } from "./config.ts";
 import { createProxyFetch } from "../media/proxy-fetch.ts";
+import { redactSecrets } from "../lib/redact.ts";
+
+export { redactSecrets };
 
 export type QuotaStatus = "ok" | "unsupported" | "unconfigured" | "error";
 export type QuotaKind = "deepseek" | "zai";
@@ -120,22 +123,6 @@ function detectKind(providerId: string, provider: ProviderConfig): QuotaKind | u
 /** 收集本 provider 已知的秘密字面量，用于错误文案脱敏（这些值永不进报告）。 */
 function collectSecrets(key: string | undefined): string[] {
   return key && key.length >= 4 ? [key] : [];
-}
-
-/** 抹除已知秘密字面量 + 通用 Bearer/sk- 与 JSON 引号键名形态，错误文案才能安全出境。 */
-export function redactSecrets(text: string, secrets: string[]): string {
-  let out = text;
-  for (const secret of secrets) {
-    if (secret && secret.length >= 4) out = out.split(secret).join("***");
-  }
-  out = out.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer ***");
-  out = out.replace(/\bsk-[A-Za-z0-9_-]{6,}/g, "***");
-  out = out.replace(
-    /(\\"|")((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret))\1\s*:\s*\1(?:\\.|[^"\\])*\1/gi,
-    "$1$2$1: $1***$1",
-  );
-  out = out.replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*)[^\s,;"]+/gi, "$1***");
-  return out;
 }
 
 function sanitizeError(error: unknown, secrets: string[]): string {

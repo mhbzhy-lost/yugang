@@ -7,6 +7,7 @@
  *  - 路 C（fts）：FTS5 CJK-bigram + 英文/数字词元召回；
  *  - 路 D（vector）：多视图向量余弦点积；embedder 缺失或非取消异常时静默降级 `degraded: true`。
  */
+import { isAbortError, toAbortError } from "../lib/abort.ts";
 import { EmbeddingUnavailableError, type EmbeddingClient } from "./embed.ts";
 import { normalizeTerm, type SlangStore } from "./store.ts";
 import type {
@@ -67,16 +68,6 @@ function dedupeTerms(values: readonly string[] | undefined): string[] {
 function clampLimit(limit: number | undefined): number {
   if (typeof limit !== "number" || !Number.isFinite(limit)) return DEFAULT_LIMIT;
   return Math.min(MAX_LIMIT, Math.max(1, Math.floor(limit)));
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-function toAbortError(reason: unknown): Error {
-  if (isAbortError(reason)) return reason as Error;
-  const message = reason instanceof Error ? reason.message : "The operation was aborted.";
-  return new DOMException(message, "AbortError");
 }
 
 function redactErrorText(text: string): string {

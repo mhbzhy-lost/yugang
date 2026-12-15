@@ -11,6 +11,7 @@
  */
 import { request as httpsRequest } from "node:https";
 import { HttpsProxyAgent } from "https-proxy-agent";
+import { toAbortError } from "../lib/abort.ts";
 
 /** 代理 URL 只认 http / https（CONNECT 隧道），socks / PAC 不认；不合法返回 false，由调用方回落到直连。 */
 export function validProxy(value: unknown): value is string {
@@ -60,13 +61,6 @@ function getProxyAgent(proxyUrl: string): HttpsProxyAgent<string> {
     agentPool.set(proxyUrl, agent);
   }
   return agent;
-}
-
-function toAbortError(reason: unknown): Error {
-  if (reason instanceof Error && reason.name === "AbortError") return reason;
-  const err = new Error(reason instanceof Error ? reason.message : "The operation was aborted.");
-  err.name = "AbortError";
-  return err;
 }
 
 interface ResolvedBody {

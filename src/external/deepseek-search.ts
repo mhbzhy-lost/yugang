@@ -15,6 +15,7 @@
  *
  * 这里不放任何模型可见文案。
  */
+import { readBodyCapped, ResponseTooLargeError } from "../lib/http.ts";
 import { sanitizeExternalText, sanitizeUrl } from "./sanitize.ts";
 
 export const DEEPSEEK_SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search";
@@ -80,7 +81,7 @@ export async function deepseekSearch(options: DeepSeekSearchOptions): Promise<De
       await Promise.resolve(res.body?.cancel()).catch(() => undefined);
       throw new SearchResponseError(`HTTP ${res.status}`);
     }
-    const body = await readResponseBodyCapped(res);
+    const body = await readSearchResponseBody(res);
     let j: unknown;
     try {
       j = JSON.parse(body);
@@ -124,40 +125,12 @@ export async function deepseekSearch(options: DeepSeekSearchOptions): Promise<De
   }
 }
 
-/** 读取响应体并封顶；兼容没有 ReadableStream body 的测试/运行时 Response。 */
-async function readResponseBodyCapped(res: Response): Promise<string> {
-  const declared = Number(res.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > SEARCH_RESPONSE_MAX_BYTES) {
-    await Promise.resolve(res.body?.cancel()).catch(() => undefined);
-    throw new SearchResponseError(`响应超限(>${SEARCH_RESPONSE_MAX_BYTES}B)`);
+/** 读取响应体并封顶；兼容没有 ReadableStream body 的测试/运行时 Response。读流过程中的 abort/网络异常原样上抛（不伪装成响应错误）；只有超限才在这里收口。 */
+async function readSearchResponseBody(res: Response): Promise<string> {
+  try {
+    return await readBodyCapped(res, SEARCH_RESPONSE_MAX_BYTES);
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) throw new SearchResponseError(`响应超限(>${SEARCH_RESPONSE_MAX_BYTES}B)`);
+    throw error;
   }
-  const reader = res.body?.getReader();
-  if (reader === undefined) {
-    const text = await res.text();
-    if (Buffer.byteLength(text, "utf8") > SEARCH_RESPONSE_MAX_BYTES) {
-      throw new SearchResponseError(`响应超限(>${SEARCH_RESPONSE_MAX_BYTES}B)`);
-    }
-    return text;
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  // 读流过程中的 abort/网络异常原样上抛（不伪装成响应错误）；只有超限才在这里收口。
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value === undefined) continue;
-    total += value.byteLength;
-    if (total > SEARCH_RESPONSE_MAX_BYTES) {
-      await reader.cancel().catch(() => undefined);
-      throw new SearchResponseError(`响应超限(>${SEARCH_RESPONSE_MAX_BYTES}B)`);
-    }
-    chunks.push(value);
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder("utf-8").decode(merged);
 }

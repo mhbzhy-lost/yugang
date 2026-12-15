@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { isAbortError, toAbortError } from "../src/lib/abort.ts";
 import { writeJsonAtomic, writeTextAtomic } from "../src/lib/fs.ts";
 import { readBodyCapped, readBytesCapped, ResponseTooLargeError } from "../src/lib/http.ts";
@@ -100,4 +101,95 @@ test("redact: *** 掩码、双遍脱敏、保留 \\t/\\n 与无状态 hasInvisib
   assert.equal(hasInvisibleChars("忽\u200B略"), true);
   assert.equal(hasInvisibleChars("忽\u200B略"), true);
   assert.equal(hasInvisibleChars("正常文本\t\n"), false);
+});
+
+const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
+
+function readSource(relativePath: string): string {
+  return readFileSync(join(REPO_ROOT, relativePath), "utf8");
+}
+
+test("侧车隔离: src/sandbox 除 client.ts 外零 ../ 跨目录 import、零第三方包（含动态 import）", () => {
+  const dir = join(REPO_ROOT, "src", "sandbox");
+  const files = readdirSync(dir).filter((file) => file.endsWith(".ts") && file !== "client.ts");
+  assert.ok(files.length >= 6, `sandbox 服务端模块数异常：${files.join(", ")}`);
+  // 静态 from "x" / 副作用 import "x" / 动态 import("x") / export ... from "x" 一网打尽
+  const importRe = /\b(?:from|import)\s*\(?\s*["']([^"']+)["']/g;
+  for (const file of files) {
+    const source = readFileSync(join(dir, file), "utf8");
+    for (const match of source.matchAll(importRe)) {
+      const spec = match[1]!;
+      assert.ok(!spec.startsWith("../"), `src/sandbox/${file} 禁止跨目录 import：${spec}`);
+      assert.ok(
+        spec.startsWith("node:") || spec.startsWith("./"),
+        `src/sandbox/${file} 禁止引入第三方包：${spec}`,
+      );
+    }
+  }
+});
+
+test("迁移完整: 全部目标文件已改用 src/lib 且不再保留私有副本", () => {
+  const targets: Record<string, readonly string[]> = {
+    // abort
+    "src/slang/etl.ts": ["abort"],
+    "src/slang/hotlist.ts": ["abort", "http"],
+    "src/slang/wiki-import.ts": ["abort"],
+    "src/slang/moegirl.ts": ["abort"],
+    "src/slang/retrieve.ts": ["abort"],
+    "src/media/proxy-fetch.ts": ["abort"],
+    "src/media/draw-remote/types.ts": ["abort"],
+    "src/browser/client.ts": ["abort"],
+    // fs
+    "src/app/runtime-helpers.ts": ["fs"],
+    "src/adapters/wechat/ilink-state.ts": ["fs"],
+    "src/media/meme-search.ts": ["fs"],
+    "src/media/meme-store.ts": ["fs"],
+    "src/media/inbound-video.ts": ["fs"],
+    "src/records/usage.ts": ["fs"],
+    "src/tools/config/tool.ts": ["fs"],
+    // http
+    "src/external/x-search.ts": ["http"],
+    "src/external/news-client.ts": ["http"],
+    "src/external/deepseek-search.ts": ["http"],
+    "src/tts.ts": ["http"],
+    // redact
+    "src/model/quota.ts": ["redact"],
+    "src/media/draw-remote/redact.ts": ["redact"],
+    "src/external/sanitize.ts": ["redact"],
+    "src/slang/guard.ts": ["redact"],
+    // 多组共用
+    "src/slang/embed.ts": ["abort", "http", "redact"],
+    "src/memory/vectors.ts": ["abort", "fs"],
+    "src/external/bili-client.ts": ["fs", "http"],
+    "src/sandbox/client.ts": ["abort", "http", "redact"],
+  };
+  const privateCopyRe =
+    /\b(?:function|const|let|class)\s+(?:toAbortError|isAbortError|writeJsonAtomic|writeIndexAtomic|readBodyCapped|readBoundedBytes|readBiliBodyCapped|readResponseTextCapped|readResponseBodyCapped|readBodyBounded|redactSecrets)\b/;
+  for (const [file, modules] of Object.entries(targets)) {
+    const source = readSource(file);
+    for (const module of modules) {
+      assert.match(
+        source,
+        new RegExp(`from\\s+["'][./]+lib/${module}\\.ts["']`),
+        `${file} 尚未从 src/lib/${module}.ts 导入`,
+      );
+    }
+    const privateCopy = privateCopyRe.exec(source);
+    assert.equal(privateCopy, null, `${file} 仍保留私有副本声明：${privateCopy?.[0]}`);
+  }
+});
+
+test("不可见字符正则: sanitize / sandbox client / slang guard 不再私藏副本，guard 走无状态谓词", () => {
+  const privateRegexRe = /\bconst (?:BIDI_RE|ZERO_WIDTH_RE|EXTRA_HIDDEN_RE|CONTROL_EXCEPT_NL_TAB_RE|CONTROL_RE|CONTROL_KEEP_NEWLINE_RE)\b/;
+  for (const file of ["src/external/sanitize.ts", "src/sandbox/client.ts", "src/slang/guard.ts"]) {
+    const source = readSource(file);
+    const privateRegex = privateRegexRe.exec(source);
+    assert.equal(privateRegex, null, `${file} 仍私藏不可见字符正则：${privateRegex?.[0]}`);
+  }
+  // 沙盒输出清洗必须保留 \t 与 \n（缩进输出依赖）
+  assert.match(readSource("src/sandbox/client.ts"), /\.replace\(CONTROL_KEEP_NEWLINE_RE, ""\)/);
+  // guard.ts 只能调无 /g 状态的谓词，不得对 /g 正则 .test()
+  const guard = readSource("src/slang/guard.ts");
+  assert.match(guard, /\bhasInvisibleChars\(/);
+  assert.doesNotMatch(guard, /const \w+_RE = \/.*\/[a-z]*g[a-z]*;/, "guard.ts 不得再声明带 /g 的正则常量");
 });

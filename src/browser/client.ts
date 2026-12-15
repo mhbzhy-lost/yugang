@@ -7,6 +7,7 @@
  *  - `POST /session/close`
  * 所有请求携带 `Authorization: Bearer <token>`，对错误正文执行双遍脱敏与控制字符清洗，确保密钥不外泄。
  */
+import { isAbortError } from "../lib/abort.ts";
 import { sanitizeBrowserCaptureText } from "./sandbox-sink.ts";
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
@@ -107,13 +108,6 @@ export interface CreateHttpBrowserClientOptions {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof Error && err.name === "AbortError") ||
-    (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "AbortError")
-  );
 }
 
 function parseTabs(raw: unknown): BrowserTabInfo[] | undefined {

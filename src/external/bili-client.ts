@@ -16,9 +16,10 @@
  * TS 注释为准）与 mtime 热加载器，供工具层（bili_search 文本硬筛等）共用。
  */
 import { DATA_HOME } from "../paths.ts";
-import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { writeJsonAtomic } from "../lib/fs.ts";
+import { readBodyCapped, ResponseTooLargeError } from "../lib/http.ts";
 import { localDay } from "../records/usage.ts";
 
 const BILI_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -291,21 +292,6 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    writeFileSync(tmp, JSON.stringify(data));
-    renameSync(tmp, filePath);
-  } finally {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // 清理临时文件失败不影响结果
-    }
-  }
-}
-
 function abortReasonOf(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("The operation was aborted", "AbortError");
 }
@@ -338,50 +324,25 @@ function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-async function readBiliBodyCapped(
+/** 封顶读 B 站响应体（随 AbortSignal race，挂死流也能被超时打断）；超限统一包成带 endpoint 的中文错因。 */
+async function readBiliBody(
   res: Response,
   maxBytes: number,
   signal: AbortSignal,
   endpoint: BiliEndpoint,
 ): Promise<string> {
-  const declared = Number(res.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await Promise.resolve(res.body?.cancel()).catch(() => undefined);
-    throw new Error(`B站响应超限（${declared}B > ${maxBytes}B，${endpoint}）`);
-  }
-  const reader = res.body?.getReader();
-  if (reader === undefined) {
-    const text = await raceAbort(res.text(), signal);
-    if (Buffer.byteLength(text, "utf8") > maxBytes) {
-      throw new Error(`B站响应超限（>${maxBytes}B，${endpoint}）`);
-    }
-    return text;
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
   try {
-    for (;;) {
-      const { done, value } = await raceAbort(reader.read(), signal);
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await Promise.resolve(reader.cancel()).catch(() => undefined);
-        throw new Error(`B站响应超限（>${maxBytes}B，${endpoint}）`);
-      }
-      chunks.push(value);
-    }
+    return await readBodyCapped(res, maxBytes, { signal });
   } catch (error) {
-    await Promise.resolve(reader.cancel()).catch(() => undefined);
+    if (error instanceof ResponseTooLargeError) {
+      throw new Error(
+        error.declaredBytes === undefined
+          ? `B站响应超限（>${maxBytes}B，${endpoint}）`
+          : `B站响应超限（${error.declaredBytes}B > ${maxBytes}B，${endpoint}）`,
+      );
+    }
     throw error;
   }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder("utf-8").decode(merged);
 }
 
 export function createBiliClient(options: BiliClientOptions = {}): BiliClient {
@@ -577,7 +538,7 @@ export function createBiliClient(options: BiliClientOptions = {}): BiliClient {
           persistBudget();
 
           try {
-            raw = await readBiliBodyCapped(res, BILI_MAX_RESPONSE_BYTES, ctrl.signal, endpoint);
+            raw = await readBiliBody(res, BILI_MAX_RESPONSE_BYTES, ctrl.signal, endpoint);
           } catch (error) {
             if (external?.aborted) throw abortReasonOf(external);
             if (ctrl.signal.aborted) throw new Error(`B站请求超时（${endpoint}）`, { cause: error });
