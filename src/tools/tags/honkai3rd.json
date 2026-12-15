@@ -751,7 +751,10 @@
         "title": "鞋 / 默认服装",
         "tags": "high heels"
       }
-    ]
+    ],
+    "card": "cyrene.jpg",
+    "cardSummary": "极长粉发渐变水蓝发尾、紫瞳菱形瞳孔、精灵尖耳，右彩羽蓝玫瑰左白叶冠发饰；无肩白花礼服配胸口虹彩心形镂空与星空紫蓝内衬长拖尾，右腿白蕾丝腿环与蓝玫瑰脚饰、银白高跟鞋",
+    "cardV8Tags": "cyrenehsr, very long pink hair, pink hair with blue tips, purple eyes, diamond-shaped pupils, pointy ears, white leaf hair ornament, blue rose"
   },
   {
     "key": "cyrene_small",
@@ -778,7 +781,10 @@
         "title": "默认服装",
         "tags": "purple jacket, white dress, blue diamond chest ornament"
       }
-    ]
+    ],
+    "card": "cyrene_small.jpg",
+    "cardSummary": "粉色蓬松短卷发、精灵尖耳、紫瞳，左鬓白色羽毛发饰；露肩深紫金纹宽袖外套内搭白色百褶短裙配蓝菱形腰饰，紫金绑带凉鞋",
+    "cardV8Tags": "Cyrene, short pink hair, pointy ears, purple eyes, purple jacket, white dress, blue diamond chest ornament"
   },
   {
     "key": "cyrene_small_holiday",
@@ -803,7 +809,10 @@
         "title": "默认服装",
         "tags": "blue jacket, white jacket, open jacket, crop top, pleated skirt, gray skirt, heart necklace, shoulder bag, mem keychain"
       }
-    ]
+    ],
+    "card": "cyrene_small_holiday.jpg",
+    "cardSummary": "粉色短发左侧麻花小辫、精灵尖耳、紫瞳，戴深蓝丝带贝雷帽与黑色发夹；蓝白连帽棒球外套敞穿配深蓝露脐内搭、灰色百褶格纹短裙、单肩斜挎蓝包挂粉色迷迷玩偶挂件，白袜蓝白运动鞋",
+    "cardV8Tags": "Cyrene Holiday Costume, short pink hair, braid, pointy ears, purple eyes, blue headwear, hairclip, blue jacket, white jacket, shoulder bag, mem keychain"
   },
   {
     "key": "aglaea",
@@ -829,7 +838,10 @@
         "title": "默认服装",
         "tags": "bare shoulders, white dress, greco-roman clothes, jewelry, bracelet, thigh strap, yellow nails"
       }
-    ]
+    ],
+    "card": "aglaea.jpg",
+    "cardSummary": "金色波浪短发、青绿双眸，头戴金色月桂叶冠与小白花；白金刺绣古希腊露背不对称长摆礼服配金颈饰、分体金白臂饰与手镯，右腿黑金月桂腿环、金色绑带高跟凉鞋",
+    "cardV8Tags": "aglaea \\(honkai: star rail\\), laurel crown, hair ornament, hair flower, white dress, greco-roman clothes, thigh strap"
   },
   {
     "key": "castorice",
@@ -856,7 +868,10 @@
         "title": "默认服装",
         "tags": "white dress, bare shoulders, purple gloves, elbow gloves, asymmetrical gloves, white thighhighs, butterfly"
       }
-    ]
+    ],
+    "card": "castorice.jpg",
+    "cardSummary": "银紫及肩发加脑后两条白色双蝴蝶结低双马尾、精灵尖耳、紫瞳，戴单尖黑哥特花冠与额链；无肩白色荷叶短裙配紫色蝶翼分体长尾摆、露背绑带，不对称袖套（左臂长紫肘套、右裸臂配蝶饰与短紫手套），白镂空过膝袜配白紫蝶饰高跟鞋",
+    "cardV8Tags": "castorice \\(honkai: star rail\\), black tiara, hair flower, hair ornament, white dress, purple gloves, elbow gloves, asymmetrical gloves, white thighhighs"
   },
   {
     "key": "castorice_gossamer",
@@ -883,7 +898,10 @@
         "title": "默认服装",
         "tags": "purple dress, bare shoulders, detached sleeves, purple sleeves, butterfly"
       }
-    ]
+    ],
+    "card": "castorice_gossamer.jpg",
+    "cardSummary": "银紫编冠低马尾配黑蝴蝶结、精灵尖耳、紫瞳，左鬓大型紫蓝蝴蝶发饰；深紫渐变蝶翼抹胸露背礼服配白荷叶衬裙、紫黑长袖分体袖套与右腰白飘带，深紫蓝蝴蝶结绑带高跟鞋",
+    "cardV8Tags": "castorice \\(gossamer flutter\\) \\(honkai: star rail\\), butterfly hair ornament, hair ornament, purple dress, detached sleeves, purple sleeves"
   },
   {
     "key": "evanescia",
@@ -915,7 +933,10 @@
         "title": "鞋 / 默认服装",
         "tags": "black boots"
       }
-    ]
+    ],
+    "card": "evanescia.jpg",
+    "cardSummary": "粉色高马尾与长立粉兔耳、紫瞳，头戴大红蝴蝶结与樱花发饰；白金刺绣短外套配白衬衫红领结、黑百褶短裙加粉色兔尾与右腰粉兔挂饰，不对称手套（右白左黑）、黑透丝袜配左腿环，红蝴蝶结黑系带短靴",
+    "cardV8Tags": "evanesciahsr, hair flower, hair bow, white jacket, black skirt, black pantyhose, mismatched gloves, thigh strap"
   },
   {
     "key": "evernight",
@@ -942,7 +963,10 @@
         "title": "默认服装",
         "tags": "black dress, half-jacket, long sleeves, white shirt, single bare shoulder, black gloves, thigh strap"
       }
-    ]
+    ],
+    "card": "evernight.jpg",
+    "cardSummary": "浅粉层次短发、红瞳，左鬓黑花发饰、单侧红耳坠；哥特黑半截外套左肩配右露肩红花白蓬袖、黑连衣裙白衬摆与背腰红花，黑手套、右腿黑红腿环、白翻边红底黑高跟短靴",
+    "cardV8Tags": "evernight \\(honkai: star rail\\), hair flower, black flower, hairclip, single earring, black dress, half-jacket, single bare shoulder, black gloves"
   },
   {
     "key": "feixiao",
@@ -968,7 +992,10 @@
         "title": "默认服装",
         "tags": "chinese clothes, blue shirt, sleeveless, bare shoulders, white coat, open clothes, long sleeves, black gloves, white belt, black shorts, thigh strap"
       }
-    ]
+    ],
+    "card": "feixiao.jpg",
+    "cardSummary": "白发青尾高马尾、青尖白狐耳配耳钉、眉心菱形金饰、青瞳；深青中式无袖挂脖上衣外披白青金纹敞襟大衣配红流苏与背青凤纹，白双腰带配黑短裤、左腿环、黑露指手套、黑红里搭扣高跟长靴",
+    "cardV8Tags": "feixiao \\(honkai: star rail\\), forehead jewel, earrings, white coat, blue shirt, black shorts, black gloves, thigh strap"
   },
   {
     "key": "himeko_nova",
@@ -995,7 +1022,10 @@
         "title": "默认服装",
         "tags": "white dress, red cape, epaulettes, asymmetrical gloves"
       }
-    ]
+    ],
+    "card": "himeko_nova.jpg",
+    "cardSummary": "绯红渐变黑尾大波浪长发、金瞳，右鬓红玫瑰白羽发饰；白红褶皱无袖礼服配金色流苏肩章与红白金纹长披风，不对称手套（右裸臂金镯配红短手套、左臂白长袖套配红手套），金色尖头高跟鞋",
+    "cardV8Tags": "himekonovahsr, earrings, white dress, red cape, epaulettes, asymmetrical gloves"
   },
   {
     "key": "hyacine",
@@ -1022,7 +1052,10 @@
         "title": "默认服装",
         "tags": "red dress, long sleeves, aqua bowtie, white pantyhose"
       }
-    ]
+    ],
+    "card": "hyacine.jpg",
+    "cardSummary": "粉发渐变青蓝发尾双钻卷、青瞳，戴白翼金圈深红贝雷帽；红白金绣欧式长泡袖洋装配青色领结、背腰粉青宝石蝴蝶结与分体粉里红斗篷，白裤袜配红结黑玛丽珍鞋",
+    "cardV8Tags": "hyacine \\(honkai: star rail\\), red hat, beret, hair ornament, red dress, aqua bowtie, white pantyhose"
   },
   {
     "key": "hyacine_cotton",
@@ -1049,7 +1082,10 @@
         "title": "默认服装",
         "tags": "bare shoulders, red dress, pink dress, short sleeves, puffy sleeves, white gloves, jewelry"
       }
-    ]
+    ],
+    "card": "hyacine_cotton.jpg",
+    "cardSummary": "粉发青尾双钻卷、青瞳，头戴深红蝴蝶结与脑后心形大红结；一字肩红粉荷叶蓬短袖甜美洋装配珍珠腰链、右腰粉玫瑰与背腰长飘粉尾，白手套、白裤袜配深红珍珠绑带高跟鞋",
+    "cardV8Tags": "hyacine \\(warm cotton skies\\) \\(honkai: star rail\\), hair bow, hair ornament, red dress, pink dress, puffy sleeves, white gloves"
   },
   {
     "key": "hysilens",
@@ -1075,7 +1111,10 @@
         "title": "默认服装",
         "tags": "shrug \\(clothing\\), long sleeves, see-through clothes, red gloves, black gloves, asymmetrical gloves, dress, blue dress, black thighhighs, torn thighhighs"
       }
-    ]
+    ],
+    "card": "hysilens.jpg",
+    "cardSummary": "极长深蓝黑发紫红内挑、紫蓝瞳，左侧高耸白棘鳍发饰；黑透蕾丝喇叭长袖披肩配靛蓝白紧身短裙与紫蓝分体燕尾，不对称手套（右手红、左手黑）、微破黑蕾丝过膝袜配银跟黑短靴",
+    "cardV8Tags": "hysilens \\(honkai: star rail\\), hair ornament, earrings, shrug \\(clothing\\), red gloves, black gloves, asymmetrical gloves, black thighhighs"
   },
   {
     "key": "kuchiba",
@@ -1106,7 +1145,10 @@
         "title": "鞋 / 默认服装",
         "tags": "thigh boots, asymmetrical footwear, black footwear"
       }
-    ]
+    ],
+    "card": "kuchiba.jpg",
+    "cardSummary": "浅灰粉尾层次短发、青绿瞳；黑高领内搭珍珠项链配收腰搭扣黑皮军装外套（左臂徽章）、白百褶短裙与黑手套，严格不对称腿部（右裸腿配黑短靴、左腿黑丝腿环配高筒过膝黑皮靴）",
+    "cardV8Tags": "kuchibahsr, black jacket, black gloves, white skirt, single thighhigh, thigh boots, asymmetrical footwear"
   },
   {
     "key": "nihilux",
@@ -1132,7 +1174,10 @@
         "title": "默认服装",
         "tags": "baseout, white coat, grey vest, black skirt, pantyhose, black gloves"
       }
-    ]
+    ],
+    "card": "nihilux.jpg",
+    "cardSummary": "银白长直发紫红内衬、紫瞳戴细框眼镜与黑色飘带贝雷帽；白紫暗纹敞襟长风衣内搭紫蓝领巾、灰马甲与黑短裙，黑蕾丝长手套、深灰透黑裤袜配右腿环，紫底黑扣高跟短靴",
+    "cardV8Tags": "nihiluxhsr, baseout, glasses, black hat, white coat, grey vest, black skirt, pantyhose, black gloves"
   },
   {
     "key": "nihilux_aha",
@@ -1163,7 +1208,10 @@
         "title": "鞋 / 默认服装",
         "tags": "thigh boots"
       }
-    ]
+    ],
+    "card": "nihilux_aha.jpg",
+    "cardSummary": "银白红挑长波浪发、紫粉瞳，戴黑银红心扑克皇冠；红白菱格露背抹胸华丽礼服配长红分体拖摆，不对称分体长袖（右红袖、左黑袖），红菱白蕾丝边黑过膝高跟长靴",
+    "cardV8Tags": "nihiluxhsr, ahaout, crown, red dress, white dress, detached sleeves, asymmetrical sleeves, thigh boots"
   },
   {
     "key": "pearl",
@@ -1194,7 +1242,10 @@
         "title": "鞋 / 默认服装",
         "tags": "high heels"
       }
-    ]
+    ],
+    "card": "pearl.jpg",
+    "cardSummary": "淡金渐变海蓝发尾长波浪发、紫蓝瞳，戴银弧头冠、蓝菱额饰、半透蓝鳍耳与脑后贝壳夹；白蓝渐变贝壳无袖礼服配粉蓝贝壳腰结与宽大白蓝荷叶分体袖，白贝膝护腿配米金高跟鞋",
+    "cardV8Tags": "pearl \\(honkai: star rail\\), headpiece, forehead jewel, shell hair ornament, white dress, blue dress, detached sleeves, wide sleeves"
   },
   {
     "key": "rappa",
@@ -1224,7 +1275,10 @@
         "title": "鞋 / 默认服装",
         "tags": "boots"
       }
-    ]
+    ],
+    "card": "rappa.jpg",
+    "cardSummary": "粉发青挑高马尾、绿瞳，戴黑红双角棒球帽；白涂鸦打结露脐T恤叠黑网衣外搭不对称袖红连帽短外套（右长红袖、左白短袖）与背彩焰涂鸦长飘带，黑皮短裤配白腰带、不对称左腿袜套、渔网红跟黑中筒靴",
+    "cardV8Tags": "rappa \\(honkai: star rail\\), baseball cap, horned headwear, red jacket, asymmetrical sleeves, crop top, black shorts, fingerless gloves"
   },
   {
     "key": "robin_summeretto",
@@ -1251,7 +1305,10 @@
         "title": "默认服装",
         "tags": "white bikini, sarong, necklace, choker, sunflower, navel"
       }
-    ]
+    ],
+    "card": "robin_summeretto.jpg",
+    "cardSummary": "淡蓝紫侧扎长卷发配头顶悬浮金色细光环、白羽耳翼与左鬓白海星发饰、浅青瞳；白蓝星纹挂脖比基尼配腰链与白渐变天蓝星空长纱裙，腰间缀明黄向日葵与小白花，白色绑带厚底凉鞋",
+    "cardV8Tags": "robinsumerettohsr, starfish hair ornament, white bikini, sarong, sunflower, choker"
   },
   {
     "key": "sparxie",
@@ -1277,7 +1334,10 @@
         "title": "默认服装",
         "tags": "long sleeves, black gloves, black choker, dress, bow, frills"
       }
-    ]
+    ],
+    "card": "sparxie.jpg",
+    "cardSummary": "银白长双马尾、粉瞳，右斜戴白兔耳黑红迷你礼帽、左红X发夹；红黑白菱格振袖风哥特短裙配长流苏垂袖与腰间白兔玩偶，黑手套、右腿环、左小腿双绑带、红底黑高跟短靴",
+    "cardV8Tags": "sparxie \\(honkai: star rail\\), mini top hat, rabbit hat ornament, black hat, black gloves, black choker, dress"
   },
   {
     "key": "sparxie_candy",
@@ -1304,7 +1364,10 @@
         "title": "默认服装",
         "tags": "black choker, long sleeves, black shirt, off shoulder, red skirt, plaid skirt, jewelry"
       }
-    ]
+    ],
+    "card": "sparxie_candy.jpg",
+    "cardSummary": "银白红挑长双马尾、粉瞳，头顶架红色心形墨镜配黑发结与红X发夹；斜露肩黑色长袖潮牌卫衣配红格百褶短裙、铆钉双腰带与白印花蝴蝶结，右心形腿环、左长右短不对称黑堆堆袜与厚底黑皮鞋",
+    "cardV8Tags": "sparxie \\(candy-coated waves\\) \\(honkai: star rail\\), sunglasses, eyewear on head, heart-shaped eyewear, black shirt, off shoulder, red skirt, plaid skirt"
   },
   {
     "key": "the_herta",
@@ -1331,7 +1394,10 @@
         "title": "默认服装",
         "tags": "bare shoulders, black dress, strapless dress, detached sleeves, long sleeves, key necklace, choker, black pantyhose, purple nails"
       }
-    ]
+    ],
+    "card": "the_herta.jpg",
+    "cardSummary": "灰棕大波浪长发、紫瞳，戴紫色暗纹内檐大黑尖顶魔女帽配紫花饰；黑银刺绣抹胸哥特礼服配钥匙项链、黑长分体荷叶袖与黑紫双燕尾摆，黑透裤袜配左腿皮带环、紫结黑绑带高跟短靴",
+    "cardV8Tags": "the herta \\(honkai: star rail\\), witch hat, black hat, hat flower, purple flower, black dress, detached sleeves, black pantyhose"
   },
   {
     "key": "yaoguang",
@@ -1358,6 +1424,43 @@
         "title": "默认服装",
         "tags": "white dress, sleeveless dress, bracelet, blue nails"
       }
-    ]
+    ],
+    "card": "yaoguang.jpg",
+    "cardSummary": "银白青尾波浪侧马尾与右侧蓝紫金孔雀羽发饰、紫粉瞳；挂脖露背白色修身高开叉礼服配背腰孔雀羽饰与深蓝渐变孔雀青星空长拖尾，银镯蓝甲、银色绑带高跟鞋",
+    "cardV8Tags": "yaoguanghsr, hair ornament, earrings, white dress, sleeveless dress, blue nails"
+  },
+  {
+    "key": "fugue",
+    "group": "honkai3rd",
+    "name": "忘归人（崩铁）",
+    "lora": "Fugue__Honkai__Star_Rail__Anima.safetensors",
+    "inject": "fugue \\(honkai: star rail\\), long brown hair, green eyes, fox ears, fox tail, hair ornament, earrings",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.com/models/1572947",
+    "match": [
+      "fugue",
+      "忘归人",
+      "帰忘の流離人",
+      "fugue (honkai: star rail)",
+      "fuguehsr"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "fugue \\(honkai: star rail\\), long brown hair, green eyes, fox ears, fox tail, hair ornament, earrings"
+      },
+      {
+        "title": "默认服装",
+        "tags": "chinese clothes, red dress, white dress, detached sleeves, wide sleeves, sash, gold trim"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "black high heels, red bow"
+      }
+    ],
+    "card": "fugue.jpg",
+    "cardSummary": "深棕长卷发带暗红挑染、白绒深棕长狐耳、翠绿双眸、脑后白花发饰与红流苏；红白金绣中式旗袍风礼服配金花腰带、红黑宽袖分体袖套与长金绣飘带，身后蓬松粉白大狐尾、黑金红结高跟鞋",
+    "cardV8Tags": "fugue \\(honkai: star rail\\), long brown hair, green eyes, fox ears, fox tail, chinese clothes, red dress, white dress"
   }
 ]

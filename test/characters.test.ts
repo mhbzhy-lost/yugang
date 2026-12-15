@@ -243,7 +243,7 @@ test("全量词表严格遵循「1 皮肤 = 1 条目」，且人物特征、服�
   const h3 = listCharacters("honkai3rd");
   const ai = listCharacters("aigirls");
   assert.equal(ai.length, 9);
-  assert.equal(h3.length, 47);
+  assert.equal(h3.length, 48);
   assert.equal(ba.length, 36);
   assert.equal(ak.length, 32);
   assert.equal(zzz.length, 46);
@@ -449,6 +449,23 @@ test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规
   assert.ok(elysia.cardSummary && elysia.cardSummary.trim().length > 0);
   assert.match(elysia.cardV8Tags ?? "", /ElysiaHi3/);
   assert.match(elysia.cardV8Tags ?? "", /Ely_One/);
+
+  const hsrCardKeys = [
+    "cyrene", "cyrene_small", "cyrene_small_holiday", "aglaea",
+    "castorice", "castorice_gossamer", "evanescia", "evernight",
+    "feixiao", "himeko_nova", "hyacine", "hyacine_cotton",
+    "hysilens", "kuchiba", "nihilux", "nihilux_aha",
+    "pearl", "rappa", "robin_summeretto", "sparxie",
+    "sparxie_candy", "the_herta", "yaoguang", "fugue",
+  ];
+  const h3List = listCharacters("honkai3rd");
+  for (const key of hsrCardKeys) {
+    const entry = h3List.find((e) => e.key === key);
+    assert.ok(entry, `缺少崩铁条目 ${key}`);
+    assert.equal(entry.card, `${key}.jpg`, `${key} 缺少合法 card`);
+    assert.ok(entry.cardSummary && entry.cardSummary.trim().length > 0, `${key} 缺少 cardSummary`);
+    assert.ok(entry.cardV8Tags && entry.cardV8Tags.trim().length > 0, `${key} 缺少 cardV8Tags`);
+  }
 });
 
 
