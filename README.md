@@ -78,13 +78,11 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 };
 ```
 
-四个出口 `say_words` / `say_media` / `say_meme` / `say_voice`、`react` / `tool_search` 初始可见（eager）；
-其余已启用工具统一 `deferred: true`（`ammo_list` / `ammo_submit` 在 `DISABLED_TOOL_PACKAGES`，只做完整性校验、不进任何工具面），
-模型先用 `tool_search`（中文/英文都行）检索，命中后从下一次模型请求起才能调用。
-主人专属工具在没配 `MASTER_QQ` 时 factory 返回 `undefined`，不进任何工具面
-（`agent.tools` / `agent.deferred` / `tool_catalog` 都没有它）。
+主鱼工具面全静态：所有已启用工具一律 eager，没有 `deferred`、没有 `tool_search`（`ammo_list` / `ammo_submit` 在 `DISABLED_TOOL_PACKAGES`，只做完整性校验、不进任何工具面）。
+主人专属工具在没配 `MASTER_QQ` 时 factory 返回 `undefined`，不进任何工具面；
+私聊专属工具（目前只有 `config`）由 `catalog.ts` 的 `sessionToolChangeFor` 按会话落盘 `AgentChange.tools`：群聊 / `chatKey` 未知为 `{ remove: [...] }`，私聊为 `null`（全量）。
 每个工具的说明与参数 Schema 唯一来自它的四件套：`TOOL.md` frontmatter 摘要 + 正文指南、`schema.json`、可选 `messages.json`；
-`tool_catalog` section 只注入 `name + 摘要`。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
+唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
 
 ## 什么时候开口
 
@@ -189,7 +187,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 src/
   index.ts          只做注册：app.use / onFlush / onStart / onStop 与启动调用
   harness.ts        只做装配：.install(...) 链式调用，能力放 src/fish/
-  app/              runtime.ts 懒取值依赖装配 + 中间件链（闸 / 窗口 / 新闻冻结）+ 启动横幅
+  app/              runtime.ts 懒取值依赖装配 + 中间件链（闸 / 窗口 / 私聊）+ 启动横幅
   commands/         机械 / 指令路由器 createCommandHandler（draw / eval / memory / meta / admin）
   fish/             openFish()：storage + models + registry(persona + tools) + 每群一个 conversation
                     drain.ts（outbox 两阶段发送与自愈）compactor.ts（换页 + 记忆对账）memory-snapshot.ts
@@ -214,8 +212,8 @@ src/
     curfew.ts       禁言时段表
   tools/
     manifest.ts     四件套严格解析器（TOOL.md + schema.json + 可选 messages.json + 动态词表）
-    loader.ts       工具包发现注册：manifest ↔ factory 一一对应，eager/deferred 在这里定
-    catalog.ts      tool_catalog section 渲染（只列 name + 顶部摘要）
+    loader.ts       工具包发现注册：manifest ↔ factory 一一对应，全静态工具面在这里装配
+    catalog.ts      私聊专属工具的会话级隔离 sessionToolChangeFor（群聊剔除 config）
     <name>/         工具包四件套：TOOL.md + schema.json + tool.ts + 可选 messages.json
                     （say_* 是唯一出口，也住这里；draw 内含 engine.ts 与 backends/<id>/ 插件后端）
   fish-config.ts   fish.config.json 受控字段白名单、校验与热加载
@@ -396,8 +394,8 @@ npm start
 
 1. **正文不出境**：脚本化的模型先 `say_words("在的")` 再输出长段正文，断言群里只收到前者。
 2. **抄写被拦**：`say_words` 里塞入本轮 thinking 的片段，断言被拒、原因为 tool 错误、重说的那句才放行。
-3. **工具面可枚举**：初始 `agent.tools` 恰好是 say_words / say_media / say_meme / say_voice / react / tool_search，其余已启用工具
-   （含 `meme_import`）在 `agent.deferred` 里等 `tool_search` 加载；且断言 `bash`、`shell` 都不存在。
+3. **工具面可枚举且全静态**：主鱼启用工具全部 eager（`agent.deferred` 恒空，没有 `tool_search`），群聊会话落盘 `{ remove: [configReg] }`
+   不含 `config`、私聊保留全量；且断言 `bash`、`shell` 都不存在。
 4. **看图全链路**：模型调 `look` 拿到逐张文字视觉描述，图片不进入主会话；普通轮最多 2 张，
    导入轮仅对本轮 manifest 里的图片受控放宽到最多 50 张；越界路径（`/etc/passwd`）和非媒体路径被拦。
 
