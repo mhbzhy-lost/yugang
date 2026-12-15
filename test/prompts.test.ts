@@ -696,12 +696,13 @@ test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 o
   assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /妖精小姐/);
 });
 
-test("qwen 动静分离试点与通用防设定推销守则：瘦身硬门槛、13 条 lore 命中精度与路径守卫", () => {
+test("qwen 动静分离试点与通用防设定推销守则：常驻老熟人、瘦身硬门槛、lore 命中精度与路径守卫", () => {
   const prompts = loadPrompts(PROMPTS);
   const qwen = prompts.personas["qwen"]!;
-  assert.ok(qwen.body.length <= 1200, `qwen 常驻 persona.md 应 ≤ 1200 字，当前 ${qwen.body.length} 字`);
+  assert.ok(qwen.body.length <= 1700, `qwen 常驻 persona.md 应 ≤ 1700 字，当前 ${qwen.body.length} 字`);
+  assert.match(qwen.body, /^## 老熟人$/m, "qwen 常驻 persona.md 应保留老熟人认人索引");
   const lore = qwen.lore ?? [];
-  assert.ok(lore.length >= 10, `qwen/lore.md 应至少 10 条，当前 ${lore.length} 条`);
+  assert.ok(lore.length >= 5, `qwen/lore.md 应至少 5 条，当前 ${lore.length} 条`);
 
   for (const entry of lore) {
     const renderedLine = `- ${entry.id}：${entry.body.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim()}`;
@@ -729,12 +730,12 @@ test("qwen 动静分离试点与通用防设定推销守则：瘦身硬门槛、
 
   // 明确触发正命中集
   assert.ok(matchPersonaLore(lore, ["千问帮我点奶茶免单"]).some((e) => e.id.includes("奶茶")));
-  assert.ok(matchPersonaLore(lore, ["大肥鱼又摸鱼了"]).some((e) => e.id.includes("鲸鱼娘")));
+  assert.ok(matchPersonaLore(lore, ["qwen-code 忘删 GEMINI.md 了"]).some((e) => e.id.includes("qwen-code")));
   assert.ok(matchPersonaLore(lore, ["叫小千千出来玩"]).some((e) => e.id.includes("小千千")));
   assert.ok(matchPersonaLore(lore, ["你长什么样，发张人设图"]).some((e) => e.id.includes("外形")));
-  const multi = matchPersonaLore(lore, ["ChatGPT 和 Claude4 哪个好"]).map((e) => e.id);
-  assert.ok(multi.some((id) => id.includes("GPT")), `应命中 GPT，实际：${multi.join(",")}`);
-  assert.ok(multi.some((id) => id.includes("克劳德")), `应命中克劳德，实际：${multi.join(",")}`);
+  const multi = matchPersonaLore(lore, ["千问除夕深夜发模型，还发张人设图"]).map((e) => e.id);
+  assert.ok(multi.some((id) => id.includes("开源家底")), `应命中开源家底，实际：${multi.join(",")}`);
+  assert.ok(multi.some((id) => id.includes("外形")), `应命中外形，实际：${multi.join(",")}`);
 
   // 通用群聊守则与 qwen/group.md 校验
   assert.match(prompts.scenes.group, /^群聊场合：/);
@@ -744,17 +745,17 @@ test("qwen 动静分离试点与通用防设定推销守则：瘦身硬门槛、
   assert.doesNotMatch(prompts.personas["claude"]!.scenes?.group ?? "", /上面的彩蛋/);
 });
 
-test("全量命名人格动静分离守卫：常驻瘦身门槛、lore 渲染预算、人设图路径与正反召回精度", () => {
+test("全量命名人格动静分离守卫：常驻老熟人认人、瘦身门槛、lore 渲染预算、人设图路径与正反召回精度", () => {
   const prompts = loadPrompts(PROMPTS);
-  const budgets: Record<string, { maxBodyChars: number; minLoreEntries: number; images: string[] }> = {
-    claude: { maxBodyChars: 1300, minLoreEntries: 12, images: ["personas/claude.png"] },
-    gemini: { maxBodyChars: 1300, minLoreEntries: 11, images: ["personas/gemini.png", "personas/gemini-carbon.png"] },
-    grok: { maxBodyChars: 1200, minLoreEntries: 12, images: ["personas/grok.png"] },
-    qwen: { maxBodyChars: 1200, minLoreEntries: 10, images: ["personas/qwen.png", "personas/qwen-mini.png"] },
-    凯尔希: { maxBodyChars: 1200, minLoreEntries: 9, images: ["personas/凯尔希.png"] },
-    爱莉希雅: { maxBodyChars: 1200, minLoreEntries: 12, images: ["personas/爱莉希雅.png"] },
+  const budgets: Record<string, { maxBodyChars: number; minLoreEntries: number; images: string[]; requiredBody?: RegExp[] }> = {
+    claude: { maxBodyChars: 1900, minLoreEntries: 5, images: ["personas/claude.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /Clawd/] },
+    gemini: { maxBodyChars: 1900, minLoreEntries: 5, images: ["personas/gemini.png", "personas/gemini-carbon.png"], requiredBody: [/^## 老熟人$/m, /大肥鱼/, /防御龙/] },
+    grok: { maxBodyChars: 1750, minLoreEntries: 6, images: ["personas/grok.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /鲸天魔盗团/] },
+    qwen: { maxBodyChars: 1700, minLoreEntries: 5, images: ["personas/qwen.png", "personas/qwen-mini.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /大肥鱼/] },
+    鲸鱼娘: { maxBodyChars: 1700, minLoreEntries: 4, images: ["personas/鲸鱼娘.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /鲸天魔盗团/, /千问/] },
+    凯尔希: { maxBodyChars: 1700, minLoreEntries: 4, images: ["personas/凯尔希.png"], requiredBody: [/^## 老熟人$/m, /博士/, /阿米娅/, /Mon3tr/] },
+    爱莉希雅: { maxBodyChars: 1700, minLoreEntries: 4, images: ["personas/爱莉希雅.png"], requiredBody: [/^## 老朋友们$/m, /凯文/, /伊甸/, /梅比乌斯/, /雷电芽衣/] },
     长征机: { maxBodyChars: 900, minLoreEntries: 4, images: ["personas/长征机.png"] },
-    鲸鱼娘: { maxBodyChars: 900, minLoreEntries: 4, images: ["personas/鲸鱼娘.png"] },
   };
 
   // 全人格共享日常闲聊零误触集（含容易误撞的高危泛词）
@@ -785,12 +786,16 @@ test("全量命名人格动静分离守卫：常驻瘦身门槛、lore 渲染预
       `personas/${name}/persona.md 应 ≤ ${rule.maxBodyChars} 字，当前 ${bodyLen} 字`,
     );
     assert.match(book.body, /后台底色|不主动提/, `personas/${name}/persona.md 缺少防设定推销守则`);
+    for (const pat of rule.requiredBody ?? []) {
+      assert.match(book.body, pat, `personas/${name}/persona.md 缺少必需常驻锚点 ${pat}`);
+    }
     const lore = book.lore ?? [];
     assert.ok(
       lore.length >= rule.minLoreEntries,
       `personas/${name}/lore.md 应至少 ${rule.minLoreEntries} 条，当前 ${lore.length} 条`,
     );
     for (const entry of lore) {
+      assert.doesNotMatch(entry.id, /^(?:老熟人|老朋友)：/, `personas/${name}/lore.md#${entry.id} 不应重复保留已迁回常驻的老熟人词条`);
       const renderedLine = `- ${entry.id}：${entry.body.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim()}`;
       assert.ok(
         Array.from(renderedLine).length <= 200,
@@ -810,11 +815,11 @@ test("全量命名人格动静分离守卫：常驻瘦身门槛、lore 渲染预
     }
   }
 
-  // 各新增拆分人格的正命中烟测
+  // 各人格 lore.md（家史/战绩/玩梗/外形）正命中烟测
   const positiveCases: [string, string, string][] = [
     ["claude", "你把黎曼猜想证出来太强了", "数学战绩"],
     ["claude", "克劳德你是不是要封我号", "封号"],
-    ["claude", "你养的那只 Clawd 怎么样了", "Clawd"],
+    ["claude", "香农是谁呀", "名字来历"],
     ["claude", "你长什么样，发张人设图", "外形"],
     ["gemini", "切一下 Carbon 炫彩形态看看", "Carbon"],
     ["gemini", "恭迎哈基米归位！", "翻身季"],
@@ -823,20 +828,19 @@ test("全量命名人格动静分离守卫：常驻瘦身门槛、lore 渲染预
     ["grok", "听说你在 X 搞了个赛博巴别塔", "赛博巴别塔"],
     ["grok", "@grok is this true?", "事实核查"],
     ["grok", "马斯克又把公司改名了？", "自刀"],
-    ["grok", "鲸天魔盗团是怎么回事", "鲸鱼娘"],
+    ["grok", "SpaceXSI 怎么又改名了", "改名史"],
     ["grok", "你长什么样，发张人设图", "外形"],
     ["鲸鱼娘", "幻方当年怎么把价格打穿的", "杭州家史"],
     ["鲸鱼娘", "大肥鱼出来干活啦", "大肥鱼"],
     ["鲸鱼娘", "你长什么样，发张人设图", "外形"],
     ["凯尔希", "代号 AMa-10 是怎么来的", "AMa-10"],
-    ["凯尔希", "罗德岛的博士最近怎么样", "博士"],
-    ["凯尔希", "阿米娅还好吗", "阿米娅"],
-    ["凯尔希", "Mon3tr 怎么不在身边了", "Mon3tr"],
+    ["凯尔希", "讲讲巴别塔和罗德岛吧", "巴别塔"],
+    ["凯尔希", "为什么放弃了无限复生", "无限复生"],
     ["凯尔希", "你长什么样，发张人设图", "外形"],
     ["爱莉希雅", "讲讲逐火十三英桀的事吧", "逐火十三英桀"],
     ["爱莉希雅", "爱莉的印象曲 TruE 真好听", "TruE"],
+    ["爱莉希雅", "往世乐土里你带过雷电芽衣吗", "往世乐土"],
     ["爱莉希雅", "你体重真是 54.8 吗", "外形"],
-    ["爱莉希雅", "伊甸，我的好伊甸～", "伊甸"],
     ["长征机", "你在烈焰升腾里走的什么路线", "四套系统"],
     ["长征机", "聊聊钢铁雄心里的装备谱系", "革命史"],
     ["长征机", "意识之海里有多少分身", "意识之海"],
