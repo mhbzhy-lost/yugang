@@ -27,7 +27,7 @@
 
 现在实际在用的文件：`runtime.md`、`scenes/group.md`、`scenes/private.md`、`conduct/group-standard.md`、`conduct/group-uncensored.md`、`ops.md`、`people.md`、`group-profile.md`、
 `handoff.md`、`messages.md`、`meme-tags.md`、`memory-extract.md`、`memory-reconcile.md`、`memory-publicize.md`、
-`news-digest.md`、`slang-extract.md`、`slang-wiki-enrich.md`、`personas/<名>/{persona.md,group.md?,private.md?,lore.md?}`（含 `personas/默认/`；`meme-retag.md` 仅由 `scripts/retag-memes.ts` 离线使用）。
+`slang-extract.md`、`slang-wiki-enrich.md`、`personas/<名>/{persona.md,group.md?,private.md?,lore.md?}`（含 `personas/默认/`；`meme-retag.md` 仅由 `scripts/retag-memes.ts` 离线使用）。
 工具说明与工具专属文案不在本目录：它们唯一来自 `src/tools/<name>/` 四件套——`TOOL.md`（frontmatter 摘要 + 正文使用指南）、
 `schema.json`（严格 JSON Schema，`parameters` 是唯一顶层键）、`tool.ts`（实现，由 `src/tools/loader.ts` 校验存在）、
 可选 `messages.json`（工具专属回执文案）。`src/tools/manifest.ts` 严格解析，`src/tools/loader.ts` 注册并把工具文案合并进全局 messages 视图；

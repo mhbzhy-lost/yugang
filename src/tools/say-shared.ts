@@ -92,9 +92,6 @@ export async function resolveSayContext(api: SayApi, deps: ToolPackageDeps, cont
   // 出口计数：进了 execute 就算模型开了口（成败都算一次），宿主据此识别「零出口轮」。
   // 未登记的轮（如收图轮）由宿主回调自行忽略，不产生孤儿计数；只加计数，不改校验与出口语义。
   if (round !== undefined) deps.onSayCall?.(round);
-  if (round !== undefined && deps.silentOf?.(round)) {
-    throw new Error(deps.prompts.messages["say_silent"] ?? "say_silent");
-  }
   const trigger = round !== undefined ? deps.triggerOf?.(round) : undefined;
   // worker 轮（弹药逛轮，外部计划 E4）：后台作业不是聊天，say_* 一律机械拒绝——
   // 模型只能用 ammo_submit 提交结构化候选，出口零开放（复用收图轮同款的轮闸思路）

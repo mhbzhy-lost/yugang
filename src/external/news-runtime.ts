@@ -2,39 +2,30 @@
  * 新闻播报运行时子系统（实现 RuntimeModule）。
  *
  * 零加载期副作用：不创建定时器、不打开外部连接；所有状态封装在 createNewsModule() 实例内。
+ * 新闻改写由独立 Clean Subagent（agents/news/）完成：不借用目标群主鱼会话、不冻结群聊、
+ * 成品经 `fish.enqueue(..., { recordTranscript: true })` 入 outbox 并立即 drain。
  */
 import type { Context } from "@earendil-works/chord/context";
-import type { Conversation, SettledSubmissionRecord } from "@earendil-works/pi-durable";
-import type { Fish, FishOptions } from "../harness.ts";
+import type { Conversation } from "@earendil-works/pi-durable";
+import type { Fish } from "../harness.ts";
 import type { RuntimeModule } from "../app/module.ts";
-import type { BurstMessage, PendingBurst } from "../channel/debounce.ts";
-import type { EngageShardItem } from "../channel/engage-next.ts";
 import { formatChatKey } from "../channel/address.ts";
 import type { NewsTopicConfig } from "../fish-config.ts";
-import { MEMORY_ENGAGE_KIND } from "../compact.ts";
-import { renderTemplate } from "../prompt/index.ts";
-import { localDay } from "../records/usage.ts";
+import type { FishModelConfig } from "../model/config.ts";
+import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { OutboxDoc } from "../store.ts";
-import type { RoundTrigger } from "../tools/types.ts";
+import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
+import { NEWS_AGENT_NAME, runNewsSubagent } from "./news-agent.ts";
+import type { NewsTopicFeed } from "./news-client.ts";
+import { createNewsClient } from "./news-client.ts";
 import {
   buildNewsCandidateInput,
   renderNewsBroadcast,
-  validateNewsDigest,
   type NewsCandidateInput,
-  type NewsDigest,
 } from "./news-broadcast.ts";
-import { createNewsClient, type NewsTopicFeed } from "./news-client.ts";
-import { createNewsFreeze, splitNewsBurst } from "./news-freeze.ts";
-import { createNewsJob, type NewsJob } from "./news-job.ts";
-import { createNewsRunStore, isCompleteNewsRun, newsRunKeyOf, type NewsRunStore } from "./news-runs.ts";
+import { createNewsJob, NEWS_JOB_TIMEOUT_MS, type NewsJob } from "./news-job.ts";
+import { createNewsRunStore, newsOutboxKeyOf, type NewsBroadcast, type NewsRunRecord, type NewsRunStore } from "./news-runs.ts";
 import { createScheduler, nodeTimers, type Scheduler } from "./scheduler.ts";
-
-export class NewsDeadlineError extends Error {
-  constructor() {
-    super("news_timeout");
-    this.name = "NewsDeadlineError";
-  }
-}
 
 export interface NewsRuntimeConfig {
   topics: readonly NewsTopicConfig[];
@@ -42,18 +33,6 @@ export interface NewsRuntimeConfig {
   perTopicOutput: number;
   at: string;
   targetGroup: string;
-  preparationMinutes: number;
-}
-
-export interface SubmitNewsRoundInput {
-  chatKey: string;
-  conv: Conversation;
-  content: string;
-  trigger: RoundTrigger;
-  reply: false;
-  entryKind: typeof MEMORY_ENGAGE_KIND;
-  modelAttempts: 1;
-  deadline: number;
 }
 
 export interface NewsModuleDeps {
@@ -66,18 +45,47 @@ export interface NewsModuleDeps {
   conversations: Map<string, Conversation>;
   chatKeys: Map<string, string>;
   mappingKeys: Map<string, string>;
-  conversationBusy: (id: string | number) => boolean;
   conversationDrainable: (conversationId: number) => boolean;
-  drainLoop: () => Promise<void>;
-  collectShard: (chatKey: string, item: EngageShardItem) => void;
-  submitNewsRound: (input: SubmitNewsRoundInput) => Promise<SettledSubmissionRecord["status"]>;
+  /** 子代理模型面与 news 角色候选链（`resolveSubagentModelChain(..., "news")`）。 */
+  models: SubagentModels;
+  circuit?: ModelCircuitBreaker;
+  chainOf: (chatKey: string) => readonly FishModelConfig[];
+  /** 子代理用量入账（`var/usage/<day>/`）。 */
+  recordUsage: (chatKey: string, entries: readonly SubagentUsageEntry[], label: string) => void;
 }
 
-export interface NewsModule extends RuntimeModule {
-  readonly freezes: ReturnType<typeof createNewsFreeze>;
-  assertAdmission(chatKey: string, conv: Conversation, trigger: RoundTrigger): void;
-  holdBurstForNews(burst: PendingBurst, conv: Conversation): Promise<void>;
+export interface NewsPublisher {
+  /** 成品同事务写 `fish.outbound` 并入 outbox；账本已先 CAS 落 done。 */
+  enqueue(input: { conversationId: string; key: string; broadcast: NewsBroadcast }): Promise<void>;
+  drain(conversationId: string): Promise<number>;
+  outbox(conversationId: string, key: string): Promise<"absent" | "queued" | "sending">;
 }
+
+export function createNewsPublisher(deps: {
+  ctx: Context;
+  getFish: () => Fish;
+  conversationDrainable?: (conversationId: number) => boolean;
+}): NewsPublisher {
+  return {
+    async enqueue({ conversationId, key, broadcast }) {
+      await deps.getFish().enqueue(
+        Number(conversationId),
+        { items: [broadcast.text], quote: false, at: Date.now(), key },
+        { recordTranscript: true },
+      );
+    },
+    async drain(conversationId) {
+      const id = Number(conversationId);
+      return deps.conversationDrainable && !deps.conversationDrainable(id) ? 0 : deps.getFish().drain([id]);
+    },
+    async outbox(conversationId, key) {
+      const box = await deps.getFish().harness.snapshot(OutboxDoc, Number(conversationId), deps.ctx);
+      return box?.queue.find((entry) => entry.key === key)?.status ?? "absent";
+    },
+  };
+}
+
+export interface NewsModule extends RuntimeModule {}
 
 export function createNewsModule(deps: NewsModuleDeps): NewsModule {
   const {
@@ -90,19 +98,13 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
     conversations,
     chatKeys,
     mappingKeys,
-    conversationBusy,
     conversationDrainable,
-    drainLoop,
-    collectShard,
-    submitNewsRound,
+    models,
+    circuit,
+    chainOf,
+    recordUsage,
   } = deps;
 
-  const freezes = createNewsFreeze();
-  const newsPreparationCandidates = new Map<string, {
-    feeds: NewsTopicFeed[];
-    input: NewsCandidateInput;
-    perTopicOutput: number;
-  }>();
   let newsClient: ReturnType<typeof createNewsClient> | undefined;
   let newsRunStore: NewsRunStore | undefined;
   let newsJob: NewsJob | undefined;
@@ -120,89 +122,17 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
     return newsRunStore;
   }
 
-  async function sendNewsPreparingReplies(conv: Conversation, messages: readonly BurstMessage[]): Promise<void> {
-    const fish = getFish();
-    let queued = false;
-    for (const message of messages) {
-      if (!message.mentionsBot || message.messageId === undefined) continue;
-      await fish.enqueue(conv.id, {
-        items: [fish.prompts.messages["news_preparing_reply"] ?? "news_preparing_reply"],
-        quote: true,
-        quoteId: message.messageId,
-        quoteForce: true,
-        at: Date.now(),
-        key: `news-preparing:${localDay(Date.now())}:${message.messageId}`,
-      });
-      queued = true;
-    }
-    if (queued) await drainLoop();
-  }
-
-  function recycleNewsNonMentions(chatKey: string, messages: readonly BurstMessage[]): void {
-    for (const message of messages) {
-      if (message.mentionsBot) continue;
-      collectShard(chatKey, {
-        userId: message.userId,
-        nickname: message.nickname,
-        text: message.text,
-        at: message.at,
-        ...(message.arrivalSeq !== undefined ? { arrivalSeq: message.arrivalSeq } : {}),
-        ...(message.messageId !== undefined ? { messageId: message.messageId } : {}),
-        ...(message.mediaOnly !== undefined ? { mediaOnly: message.mediaOnly } : {}),
-        ...(message.payload !== undefined ? { payload: message.payload } : {}),
-        replyIds: message.replyIds,
-        ...(message.quoted !== undefined ? { quoted: message.quoted } : {}),
-        ...(message.videoRefs?.length ? { videoRefs: message.videoRefs } : {}),
-        ...(message.mentionTargets !== undefined ? { mentionTargets: message.mentionTargets } : {}),
-      });
-    }
-  }
-
-  async function holdBurstForNews(burst: PendingBurst, conv: Conversation): Promise<void> {
-    const { mentions, nonMentions } = splitNewsBurst(burst.messages);
-    await sendNewsPreparingReplies(conv, mentions);
-    recycleNewsNonMentions(burst.chatKey, nonMentions);
-    console.log(`[鱼缸] ${burst.chatKey} 新闻冻结回收待定组 ${burst.messages.length}`);
-  }
-
-  async function prepareNewsFromTool(input: {
-    runId: string;
-    attempt: number;
-    conversationId: string;
-    digest: NewsDigest;
-  }): Promise<{ status: "prepared" | "rejected"; reason?: string }> {
-    const separator = input.runId.indexOf(" ");
-    if (separator <= 0) return { status: "rejected", reason: "run_id" };
-    const day = input.runId.slice(0, separator);
-    const group = input.runId.slice(separator + 1);
-    const run = await newsStore().read(day, group);
-    if (!isCompleteNewsRun(run) || run.state !== "preparing") return { status: "rejected", reason: "run_state" };
-    if (run.conversationId !== input.conversationId || run.attempts !== input.attempt) {
-      return { status: "rejected", reason: "stale_attempt" };
-    }
-    const now = Date.now();
-    if (now >= run.publishAt) return { status: "rejected", reason: "news_timeout" };
-    const cached = newsPreparationCandidates.get(input.runId);
-    if (!cached) return { status: "rejected", reason: "candidates_missing" };
-    const checked = validateNewsDigest(input.digest, cached.feeds, cached.input, cached.perTopicOutput);
-    if (!checked.ok) return { status: "rejected", reason: checked.reason };
-    const broadcast = renderNewsBroadcast(day, checked.digest, cached.input.index, getFish().prompts.messages);
-    if (!broadcast.text || broadcast.links.length === 0) return { status: "rejected", reason: "render_empty" };
-    const status = await newsStore().prepare({
-      day,
-      group,
-      attempt: input.attempt,
-      conversationId: input.conversationId,
-      now,
-      broadcast,
-    });
-    return status === "prepared" ? { status: "prepared" } : { status: "rejected", reason: status };
+  /** 目标群当前人格正文：默认人格走 prompts.persona，其余走人格书；缺书回落默认。 */
+  function personaBody(name: string): string {
+    const prompts = getFish().prompts;
+    return name === "默认" ? prompts.persona : (prompts.personas[name]?.body ?? prompts.persona);
   }
 
   function installNewsJob(): void {
     const fish = getFish();
     newsRunStore = createNewsRunStore(fish.harness, ctx);
     const store = newsRunStore;
+    const publisher = createNewsPublisher({ ctx, getFish, conversationDrainable });
     newsJob = createNewsJob({
       store,
       now: Date.now,
@@ -235,71 +165,30 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
           mappingKey: run.mappingKey,
         };
       },
-      freeze: (chatKey, run) => {
-        if (!isCompleteNewsRun(run)) return;
-        freezes.freeze(chatKey, {
-          runId: newsRunKeyOf(run.localDay, run.targetGroup),
-          conversationId: run.conversationId,
-          attempt: run.attempts,
-          publishAt: run.publishAt,
-        });
-      },
-      attempt: freezes.attempt,
-      expire: freezes.expire,
-      unfreeze: freezes.unfreeze,
-      setCandidates: (runId, value) => {
-        if (!value) {
-          newsPreparationCandidates.delete(runId);
-          return;
-        }
-        newsPreparationCandidates.set(runId, {
-          ...value,
+      agent: async ({ run, chatKey, feeds, candidates, signal }) => {
+        const result = await runNewsSubagent({
+          persona: personaBody(run.effectivePersona),
+          feeds,
           perTopicOutput: getNewsConfig().perTopicOutput,
+          candidates,
+          modelChain: chainOf(chatKey).map((config) => ({ provider: config.providerId, modelId: config.modelId })),
+          models,
+          ...(circuit ? { circuit } : {}),
+          signal,
         });
+        recordUsage(chatKey, result.usage, NEWS_AGENT_NAME);
+        if (!result.ok) return { ok: false, reason: result.reason };
+        const broadcast = renderNewsBroadcast(run.localDay, result.digest, candidates.index, getFish().prompts.messages);
+        if (!broadcast.text || broadcast.links.length === 0) return { ok: false, reason: "render_empty" };
+        return { ok: true, broadcast };
       },
-      submit: async ({ run, chatKey, attempt, candidates }) => {
-        const curFish = getFish();
-        const content = renderTemplate(curFish.prompts.newsDigest, {
-          topics: candidates.prompt,
-          max: String(getNewsConfig().perTopicOutput),
-        });
-        return submitNewsRound({
-          chatKey,
-          conv: (await curFish.harness.conversation(Number(run.conversationId), ctx))!,
-          content,
-          trigger: {
-            mentionsBot: false,
-            kind: "news",
-            newsRunId: newsRunKeyOf(run.localDay, run.targetGroup),
-            newsAttempt: attempt,
-          },
-          reply: false,
-          entryKind: MEMORY_ENGAGE_KIND,
-          modelAttempts: 1,
-          deadline: run.publishAt,
-        });
-      },
-      waitIdle: async (run, deadline) => {
-        const conv = await getFish().harness.conversation(Number(run.conversationId), ctx);
-        if (!conv) return false;
-        while (conversationBusy(conv.id) && Date.now() < deadline) {
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, 100);
-            timer.unref?.();
-          });
-        }
-        return Date.now() < deadline;
-      },
-      abort: async (conversationId) => {
-        const conv = await getFish().harness.conversation(Number(conversationId), ctx);
-        await conv?.abort(ctx);
-      },
-      drain: async (conversationId) => (conversationDrainable(Number(conversationId)) ? getFish().drain([Number(conversationId)]) : 0),
-      outbox: async (conversationId, key) => {
-        const box = await getFish().harness.snapshot(OutboxDoc, Number(conversationId), ctx);
-        const item = box?.queue.find((entry) => entry.key === key);
-        return item?.status ?? "absent";
-      },
+      enqueue: ({ run, broadcast }) => publisher.enqueue({
+        conversationId: run.conversationId,
+        key: newsOutboxKeyOf(run.localDay, run.targetGroup),
+        broadcast,
+      }),
+      drain: (conversationId) => publisher.drain(conversationId),
+      outbox: (conversationId, key) => publisher.outbox(conversationId, key),
       log: (message) => console.log(`[鱼缸] ${message}`),
       setTimer: (callback, ms) => {
         const timer = setTimeout(callback, ms);
@@ -312,19 +201,6 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
 
   return {
     name: "news",
-    freezes,
-
-    assertAdmission(chatKey, conv, trigger) {
-      freezes.assert(chatKey, String(conv.id), trigger);
-    },
-
-    holdBurstForNews,
-
-    fishOptions(): Partial<FishOptions> {
-      return {
-        newsPrepare: (input) => prepareNewsFromTool(input),
-      };
-    },
 
     afterOpenFish() {
       installNewsJob();
@@ -344,11 +220,12 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
               return;
             }
             if (!newsJob) throw new Error("news_job_not_ready");
-            await newsJob.start(slot, date, formatChatKey("qq", "group", group), news.preparationMinutes);
+            await newsJob.start(slot, date, formatChatKey("qq", "group", group));
           },
           now: () => new Date(),
           ...nodeTimers,
-          jobTimeoutMs: () => (getNewsConfig().preparationMinutes + 2) * 60_000,
+          // 作业自带硬超时与退避；调度器只是再宽一分钟的保险丝。
+          jobTimeoutMs: () => NEWS_JOB_TIMEOUT_MS + 60_000,
           log: (message) => console.log(`[鱼缸] news ${message}`),
         });
       }

@@ -51,7 +51,6 @@ function boot() {
     },
     react: () => {},
     master: "1",
-    newsPrepare: async () => ({ status: "rejected", reason: "test_only" }),
     // remind 工具的底座任务（宿主没传就不注册；工具面断言要求它在册）
     reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
     // 异步任务控制面（宿主没传 job_control 就不注册；工具面断言要求它在册）
@@ -78,7 +77,7 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
     // drawRemote 配置 / 凭据 / modelsPath 缺失也不影响注册（恒返回注册，缺凭据在执行期回执）
     assert.deepEqual(
       agent.deferred.map((t) => t.name),
-      ["bili_search", "bili_video", "browser", "config", "draw", "draw_remote", "eh_browse", "grep", "job_control", "look", "meme", "meme_add", "meme_import", "news_prepare", "qwen_draw", "read", "remind", "restart", "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write", "search", "slang_lookup", "tags", "tree", "video", "wan_gif", "watch", "write", "x_search"],
+      ["bili_search", "bili_video", "browser", "config", "draw", "draw_remote", "eh_browse", "grep", "job_control", "look", "meme", "meme_add", "meme_import", "qwen_draw", "read", "remind", "restart", "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write", "search", "slang_lookup", "tags", "tree", "video", "wan_gif", "watch", "write", "x_search"],
     );
   } finally {
     await open.close();

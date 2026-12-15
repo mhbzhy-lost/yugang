@@ -35,7 +35,7 @@
     "slang": "node --env-file-if-exists=.env scripts/slang.ts",
     "tts": "node --env-file-if-exists=.env scripts/tts.ts",
     "deps": "node --env-file-if-exists=.env scripts/deps.ts",
-    "smoke:news": "node scripts/news-real-model-smoke.ts && node scripts/news-runtime-smoke.ts",
+    "smoke:news": "node scripts/news-real-model-smoke.ts",
     "itbed": "node scripts/itbed/driver.ts --all",
     "itbed:all": "node scripts/itbed/driver.ts --all",
     "itbed:self-test": "node scripts/itbed/driver.ts --self-test",

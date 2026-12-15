@@ -32,8 +32,6 @@ import {
 } from "../memory/index.ts";
 import { engageSettingsOf } from "../fish-config.ts";
 import { clearViewedVideos } from "../external/video-browse.ts";
-import { NewsFrozenError } from "../external/news-freeze.ts";
-import { NewsDeadlineError } from "../external/news-runtime.ts";
 import { shouldNudgeZeroEgress } from "../zero-egress-nudge.ts";
 import {
   canContinueOnEntry,
@@ -112,8 +110,6 @@ export interface SubmitRoundInput {
     kind?: RoundKind;
     browseWindow?: string;
     browseTopic?: string;
-    newsRunId?: string;
-    newsAttempt?: number;
   };
   reply: boolean;
   /** 入站剥离的 pos: / neg: 直通段（burst / shard 多条已合并），仅画图工具消费。 */
@@ -126,7 +122,6 @@ export interface SubmitRoundInput {
   /** 宿主在 gifAutoCollect=true 且本轮真实标注了直发 GIF 候选项时传 true。 */
   hasGifAutoCollect?: boolean;
   modelAttempts?: number;
-  deadline?: number;
   /**
    * 随轮预置的 seen-links 白名单（异步子代理回注轮的显式 verifiedUrls）：拿到 subId 后立即登记、轮 finally 清理；
    * 只有底层工具显式核验过的 URL 才能进来，绝不用摘要全文做通用 withSeenLinkHarvest（防链接洗白）。
@@ -142,9 +137,6 @@ export interface SubmitRoundInput {
 export interface RoundEngineDeps {
   conversationFor: (chatKey: string) => Promise<Conversation>;
   sendBusyReplies: (conv: Conversation, messageIds: readonly (number | string | undefined)[]) => Promise<void>;
-  hasNewsFreeze: (chatKey: string) => boolean;
-  assertNewsAdmission: (chatKey: string, conv: Conversation, trigger: RoundTrigger) => void;
-  holdBurstForNews: (burst: PendingBurst, conv: Conversation) => Promise<void>;
   collectShard: (chatKey: string, item: EngageShardItem) => boolean;
   enrichRound: (input: RoundEnrichInput) => Promise<string[]>;
   /** 会话彻底空闲（activeSubmitRounds 归零且不换页、无在途轮）时在轮收尾最外层 finally 回调：异步回注队列据此出队。 */
@@ -168,9 +160,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const {
     conversationFor,
     sendBusyReplies,
-    hasNewsFreeze,
-    assertNewsAdmission,
-    holdBurstForNews,
     collectShard,
     enrichRound,
     notifyIdle,
@@ -218,7 +207,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const roundView: BootRoundView = {
     triggerOf: (roundId) => triggerOf.get(roundId),
     bypassOf: (roundId) => bypassOf.get(roundId),
-    silentOf: (roundId) => triggerOf.get(roundId)?.kind === "news",
     onSayCall: (roundId) => {
       const count = sayCalled.get(roundId);
       if (count !== undefined) sayCalled.set(roundId, count + 1);
@@ -232,8 +220,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const fish = getFish();
     const { chatKey, conv, trigger } = input;
     const roundKind: RoundKind = trigger.kind ?? "answer";
-    assertNewsAdmission(chatKey, conv, trigger);
-    if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
     const convKey = String(conv.id);
     // Plan Review #2：必须在登记当前轮前判定是否已有在途并发轮 / 换页，避免与同会话在途轮互斥冲突；
     // 这里用 submitRound 自身计数而非 inFlight（因 flushBurst / submitShardRound 已提前 preRegister），
@@ -261,8 +247,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     let roundActiveToken: symbol | undefined;
     try {
       await absorbSecrets(conv);
-      assertNewsAdmission(chatKey, conv, trigger);
-      if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
 
       const timedContent = prependRoundTimeHint(input.content, fish.prompts.messages);
       const hintedContent = appendConditionalRoundHints(timedContent, {
@@ -319,8 +303,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ...(input.quoteIds !== undefined && input.quoteIds.size > 0 ? { quoteIds: input.quoteIds } : {}),
           ...(trigger.browseWindow !== undefined ? { browseWindow: trigger.browseWindow } : {}),
           ...(trigger.browseTopic !== undefined ? { browseTopic: trigger.browseTopic } : {}),
-          ...(trigger.newsRunId !== undefined ? { newsRunId: trigger.newsRunId } : {}),
-          ...(trigger.newsAttempt !== undefined ? { newsAttempt: trigger.newsAttempt } : {}),
         });
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);
@@ -391,9 +373,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           let lastClassification: FallbackErrorClassification | undefined;
           try {
             for (let attempt = 1; ; attempt++) {
-              assertNewsAdmission(chatKey, conv, trigger);
-              if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
-              if (roundKind !== "news" && attempt === MAX_MODEL_ATTEMPTS && MAX_MODEL_ATTEMPTS > 1 && lastClassification?.tripWeight !== "immediate" && !forcedCompactRan) {
+              if (attempt === MAX_MODEL_ATTEMPTS && MAX_MODEL_ATTEMPTS > 1 && lastClassification?.tripWeight !== "immediate" && !forcedCompactRan) {
                 forcedCompactRan = true;
                 const cleared = await compactWithGuard(conv, true, chatKey);
                 if (cleared.compacted) {
@@ -436,7 +416,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 const detail = (settled as { detail?: string }).detail ?? "";
                 const classification = classifyFallbackError(detail);
                 lastClassification = classification;
-                if (classification.kind === "context_overflow" && roundKind !== "news" && !forcedCompactRan && totalSayCount === 0) {
+                if (classification.kind === "context_overflow" && !forcedCompactRan && totalSayCount === 0) {
                   forcedCompactRan = true;
                   const cleared = await compactWithGuard(conv, true, chatKey);
                   if (cleared.compacted) {
@@ -485,8 +465,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
             try {
               for (;;) {
-                assertNewsAdmission(chatKey, conv, trigger);
-                if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
                 totalSubmits += 1;
                 const stillOnPage = totalSubmits > 1 && await canContinueOnEntry(conv, lastPlacedEntryId, ctx);
                 const mode = totalSubmits === 1 ? "input" : retrySubmissionMode(stillOnPage);
@@ -534,7 +512,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
                 const detail = (settled as { detail?: string }).detail ?? "";
                 const classification = classifyFallbackError(detail);
-                if (classification.kind === "context_overflow" && roundKind !== "news" && !forcedCompactRan) {
+                if (classification.kind === "context_overflow" && !forcedCompactRan) {
                   forcedCompactRan = true;
                   const cleared = await compactWithGuard(conv, true, chatKey);
                   if (cleared.compacted) {
@@ -577,7 +555,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                   sameModelRetried = false;
                   break;
                 }
-                if (!next && classification.tripWeight === "normal" && roundKind !== "news" && !sameModelRetried) {
+                if (!next && classification.tripWeight === "normal" && !sameModelRetried) {
                   sameModelRetried = true;
                   console.log(`[鱼缸] ${chatKey} 末级模型瞬态错误，轮内重试 1/1`);
                   continue;
@@ -633,11 +611,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           .join(" · ");
         if (totalSayCount > 0) {
           console.warn(`[鱼缸] ${chatKey} 这一轮已开口（say=${totalSayCount}），收尾模型异常不再重试：${why}`);
-          if (roundKind !== "news") await drainLoop();
+          await drainLoop();
         } else {
           console.error(`[鱼缸] ${chatKey} 这一轮没答上来：${why}`);
         }
-        if (roundKind === "news") return settled.status;
         const compacted = await compactWithGuard(conv, false, chatKey);
         if (compacted.compacted) {
           console.log(`[鱼缸] ${chatKey} 换页 ${compacted.entries}条/${compacted.chars}字/${compacted.tokens ?? "-"}tok`);
@@ -655,7 +632,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         console.log(`[鱼缸] ${chatKey} +${delta.total} tokens / ${delta.cost}`);
       }
 
-      if (roundKind === "news") return settled.status;
       const compacted = await compactWithGuard(conv, false, chatKey);
       if (compacted.compacted) {
         console.log(`[鱼缸] ${chatKey} 换页 ${compacted.entries}条/${compacted.chars}字/${compacted.tokens ?? "-"}tok`);
@@ -688,11 +664,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const mustAnswer = burst.mustAnswer;
     const conv = (burst.binding as Conversation | undefined) ?? (await conversationFor(anchor.chatKey));
 
-    if (hasNewsFreeze(anchor.chatKey)) {
-      await holdBurstForNews(burst, conv);
-      return;
-    }
-
     if (compactQueue.isCompacting(conv.id)) {
       console.log(`[鱼缸] ${anchor.chatKey} 会话忙，丢弃待定组 ${burst.messages.length}`);
       await sendBusyReplies(conv, burst.messages.filter((m) => m.mentionsBot).map((m) => m.messageId));
@@ -711,11 +682,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         await sendBusyReplies(conv, burst.messages.filter((m) => m.mentionsBot).map((m) => m.messageId));
         return;
       }
-    }
-
-    if (hasNewsFreeze(anchor.chatKey)) {
-      await holdBurstForNews(burst, conv);
-      return;
     }
 
     const preTrack = engageNextOf(anchor.chatKey);
@@ -834,9 +800,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       // 更早被 answerContextSize 截断的旧消息序号更小，已自动落在水位之下；
       // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。
       advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...roundContext.seen]));
-    } catch (error) {
-      if (!(error instanceof NewsFrozenError)) throw error;
-      await holdBurstForNews(burst, conv);
     } finally {
       if (preRegistered) inFlight.release(conv.id, "answer");
     }

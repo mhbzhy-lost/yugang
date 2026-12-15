@@ -154,7 +154,6 @@ test("fish-config：默认 topics 的 sources 全部在枚举内且与 fish.conf
     JSON.stringify({
       news: {
         at: "09:00",
-        preparationMinutes: 15,
         targetGroup: "123456",
         topics: [
           { name: "AI", sources: ["60s", "jiemian", "people"], keywords: ["AI"], exclude: [] },

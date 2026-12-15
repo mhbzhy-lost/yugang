@@ -56,7 +56,6 @@ test("createInboundPipeline 零加载期副作用，normalizeInbound 拦截未�
     sendBusyReplies: async () => {},
     compactWithGuard: async () => { throw new Error("unused"); },
     drainLoop: async () => {},
-    hasNewsFreeze: () => false,
     collectShard: () => false,
     inlineVisionOn: () => false,
     submitRound: async () => "done",
@@ -119,7 +118,6 @@ function makeRig(opts: { bypassGroups?: string[] } = {}) {
     sendBusyReplies: async () => {},
     compactWithGuard: async () => { throw new Error("unused"); },
     drainLoop: async () => {},
-    hasNewsFreeze: () => false,
     collectShard: (_chatKey: string, item: EngageShardItem) => {
       shards.push(item);
       return true;

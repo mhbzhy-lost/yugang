@@ -46,7 +46,6 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
     customUserText: "你好",
     master,
     includeRemind: false,
-    includeNewsPrepare: false,
     groupProfile: profile,
   });
 
@@ -407,7 +406,6 @@ test("DB 只读校准：冷启动精确一致（match）、listDbConversations �
       master,
       engageMode: "free",
       includeRemind: false,
-      includeNewsPrepare: false,
     });
     const afterStat = statSync(dbPath);
 
@@ -471,7 +469,6 @@ test("DB 只读校准：动态 WatchDoc patch 与 conv.reset 换页后仍精确�
       master,
       engageMode: "free",
       includeRemind: false,
-      includeNewsPrepare: false,
     });
 
     assert.equal(cal.db?.headMarkerKind, "pi.reset");
@@ -528,7 +525,6 @@ test("DB 只读校准：检出 prompt 漂移（drift）并定位变更 section �
       engageMode: "free",
       promptRoot: patchedPromptRoot,
       includeRemind: false,
-      includeNewsPrepare: false,
     });
 
     assert.equal(cal.status, "drift");

@@ -21,7 +21,7 @@
 另有 react：只贴表情回应，不说话
 ```
 
-其余是可枚举的能力工具（`look` / `meme` / `search` / `x_search` / `video` / `bili_search` / `bili_video` / `draw` / `draw_remote` / `qwen_draw` / `wan_gif` / `tags` / `slang_lookup` / `news_prepare` / `now` / `remind` / `job_control`）
+其余是可枚举的能力工具（`look` / `meme` / `search` / `x_search` / `video` / `bili_search` / `bili_video` / `draw` / `draw_remote` / `qwen_draw` / `wan_gif` / `tags` / `slang_lookup` / `now` / `remind` / `job_control`）
 和主人专属的工具（`meme_add` / `meme_import` / `read` / `grep` / `write` / `tree` / `config` / `restart` / `watch`）。
 完整清单就是 `src/tools/loader.ts` 里那份 factory 名单。
 
@@ -121,12 +121,13 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   outbox 入队同事务。旧弹药库、后台逛轮和 `ammo_*` 工具只保留兼容源码，不进入 active 工具面或调度。
   B 站元数据/观看请求全走 `bili-client` 频控内核（白名单端点、串行 + 同端点 ≥2s、`video.dailyBudget`
   缺省 60/天 + 风控当日熔断），`video` / `bili_video` 共用；`bili_search` 不消耗该预算。
-- **新闻备料与机械播报**：每天 `news.at`（缺省 10:30）开始取料，`news.preparationMinutes`
-  （缺省 10）是目标群准备窗口。窗口内 @ 只机械回复「正在准备新闻哦，请稍后。」且不补答，非 @ 留在
-  自由拍收集器，解冻后继续。目标群当前人格在既有会话内经 `tool_search` 加载 `news_prepare`，自主选材并
-  提交 sections/closing，全程不调用 `say_*`；首次 + 最多 3 次重试，均不得越过截止时间。宿主按 sourceRef
-  渲染 canonical 链接与 ≤1200 字成品（单条超预算跳过单条，不连坐截断后续板块），到点原子写入 outbox + `fish.news_runs` done 后解冻并 drain。
-  全状态 CAS、独立 deadline、安全看门狗和启动恢复保证不重复发布、不永久封群；超过 2 小时的陈旧成品不补发。
+- **新闻播报（独立 Agent）**：每天 `news.at`（缺省 10:30）宿主定时取料，交给独立 Clean Subagent
+  `agents/news/`（system 渲染目标群当前人格与条数上限，user 任务就是候选清单，唯一工具 `submit_news_digest`
+  经 `validateNewsDigest` 严格校验、结构错误同轮自纠）。不借用主鱼会话、不冻结群聊，没有 10 分钟准备窗口；
+  成品按 sourceRef 渲染 canonical 链接与 ≤1200 字（单条超预算跳过单条），`fish.news_runs` CAS 落 done 后
+  `fish.enqueue(..., { recordTranscript: true })` 写 `fish.outbound` 并立即 drain。首次 + 最多 3 次退避重试，
+  单次 Agent 180s / 整个作业 15 分钟硬超时；启动 `recover()` 对旧版残留 `preparing`/`prepared` 平滑收口
+  （窗口内直接补发 / 复活重跑，超窗 failed），超过 2 小时的陈旧成品不补发。
   新闻源以 `dailyhot` 侧车（imsyy/DailyHotApi 社区热榜聚合，内网 `http://dailyhot:6688`）为主，`sixty`（60s）保留供
   微博/百度热榜与 slang 梗百科同步，再加 RSS 与知乎日报；单源失败降级，目标群必须 ∈ `.env GROUPS`。
 
@@ -329,8 +330,7 @@ npm run token             # 生成 OneBot token，同步到 .env 和 NapCat 配�
 |---|---|---|
 | `video.browseMaxViewsPerRound` | `5` | 每个 browse 轮最多实际观看视频数 |
 | `video.dailyBudget` | `60` | B 站每日请求总预算（次），跨重启持久计数；缺省时回退旧 `ammo.dailyBudget` |
-| `news.at` | `"10:30"` | 每天开始备料时点（HH:MM） |
-| `news.preparationMinutes` | `10` | 目标群备料窗口分钟数（1–30），到点机械入队并解冻 |
+| `news.at` | `"10:30"` | 每天开始取料并交独立新闻 Agent 改写的时点（HH:MM） |
 | `news.targetGroup` | `""` | 播报目标群号（纯数字；空串 = 不启用；必须 ∈ `.env GROUPS`，域校验在运行时） |
 | `news.topics` | 缺省五 topic | topic 表，每条只认 `name` / `sources` / `keywords` / `exclude`；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot/36kr/geekpark/ifanr/sspai/thepaper/qq_news/sina_news/toutiao/yystv/bilibili_hot/zhihu_hot（共 19 源，后 11 个经 `dailyhot` 侧车）；显式给 topics 就整体覆盖缺省五 topic（AI/时政/军事/科技数码/趣闻二次元，趣闻二次元自带娱乐圈 exclude 词表） |
 | `news.perTopicInput` | `20` | 每 topic 送模型的输入上限（条） |

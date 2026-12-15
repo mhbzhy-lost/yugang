@@ -48,8 +48,6 @@ export interface NewsTopicConfig {
 export interface NewsConfig {
   /** 每天开始备料时点（HH:MM）。 */
   at: string;
-  /** 备料窗口分钟数（1–30，缺省 10）；到点停止备料并机械入队。 */
-  preparationMinutes: number;
   /** 播报目标群号（纯数字）；空串 = 不启用。必须是 .env GROUPS 白名单内的群号——域校验在运行时消费处（E7），这里只做格式校验。 */
   targetGroup: string;
   /** 播报 topic 表；显式给 topics 就整体覆盖缺省五 topic。 */
@@ -63,7 +61,6 @@ export interface NewsConfig {
 /** 缺省五 topic（AI/时政/军事/科技数码/趣闻二次元）；缺省源以 DailyHotApi 社区聚合为主（界面 RSS 已停、60s 退出缺省），趣闻二次元带娱乐圈 exclude 词表，词表可热改。 */
 export const NEWS_DEFAULTS: NewsConfig = {
   at: "10:30",
-  preparationMinutes: 10,
   targetGroup: "",
   topics: [
     { name: "AI", sources: ["36kr", "ithome", "sspai", "geekpark"], keywords: ["AI", "人工智能", "大模型", "机器学习", "AIGC"], exclude: [] },

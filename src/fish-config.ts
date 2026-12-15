@@ -799,7 +799,6 @@ const NEWS_TOPIC_SCHEMA = arr(obj({ name: str(), sources: arr(str()), keywords: 
 const checkNewsBlock: (raw: unknown) => FieldCheck<NewsConfig> = checkSoftObjectBlock<NewsConfig, NewsConfig>("news", {
   at: { schema: TIME_OF_DAY_SCHEMA, reason: "news.at 必须是 HH:MM 时点，已回默认", preprocess: trimStringInput },
   targetGroup: { schema: GROUP_ID_SCHEMA, reason: "news.targetGroup 必须是数字群号，已回默认", preprocess: trimStringInput },
-  preparationMinutes: rangedField("news.preparationMinutes", 1, 30, "，已回默认"),
   perTopicInput: rangedField("news.perTopicInput", 1, 20, "，已回默认"),
   perTopicOutput: rangedField("news.perTopicOutput", 1, 5, "，已回默认"),
   topics: { schema: NEWS_TOPIC_SCHEMA, reason: "news.topics 必须是 topic 数组，已回默认" },

@@ -28,7 +28,7 @@ test("shouldNudgeZeroEgress：仅在 answer 轮正常结束且零出口时补跑
   );
 
   // 非 answer 轮（自由拍/主动浏览/新闻）：零出口合法，绝不补跑
-  for (const roundKind of ["ambient", "injection", "news"] as const) {
+  for (const roundKind of ["ambient", "injection"] as const) {
     assert.equal(
       shouldNudgeZeroEgress({ roundKind, status: "done", sayCount: 0, alreadyNudged: false }),
       false,

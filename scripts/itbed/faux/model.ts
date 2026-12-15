@@ -2,7 +2,7 @@
  * IT bed 确定性 OpenAI Completions 假模型。
  *
  * 只供本地 sandbox 使用，不访问外网、不读取凭据。它根据最后一条用户输入和
- * 当前工具面返回固定 SSE，足够覆盖出口、tool_search、look、news_prepare、
+ * 当前工具面返回固定 SSE，足够覆盖出口、tool_search、look、
  * 零出口与模型失败路径。
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -81,14 +81,8 @@ function choose(body: Record<string, unknown>): { tool?: string; args?: Record<s
   const called = calledToolNames(messages);
   // 工具结果会再次触发模型请求；根据此前 assistant tool call 判断是否已经完成，
   // 不要只看结果文本（真实工具回执未必包含工具名），否则 faux 会无限重复调工具。
-  if (called.has("say_words") || called.has("news_prepare") || called.has("look")) {
+  if (called.has("say_words") || called.has("look")) {
     return { text: "IT bed 已收到。" };
-  }
-  if (userText.includes("新闻") && names.has("news_prepare")) {
-    return {
-      tool: "news_prepare",
-      args: { sections: [], closing: "IT bed 新闻准备完成" },
-    };
   }
   if (userText.includes("看图")) {
     if (called.has("tool_search") && names.has("look")) {

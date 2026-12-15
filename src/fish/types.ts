@@ -158,8 +158,6 @@ export interface FishOptions {
   ttsOf?: (conversationId: string) => TtsConfig | undefined;
   /** 搭话模式现取（热）：runtime 的「自由活动群」小节仅 free（GROUPS 群）注入；缺省 = legacy（裁掉）。 */
   engagementOf?: (chatKey: string) => EngagementMode;
-  /** 新闻备料工具的生产适配；缺省不注册 news_prepare。 */
-  newsPrepare?: ToolPackageDeps["newsPrepare"];
   /** 热梗百科总开关（fish.config.json 的 slang.enabled，热加载）；缺省视为开启。 */
   slangEnabled?: ToolPackageDeps["slangEnabled"];
   /** 热梗百科结构化检索实现；缺失时执行期报 slang_unavailable（工具本身恒注册）。 */
@@ -192,8 +190,6 @@ export interface FishOptions {
   sessionScopeOf?: ToolPackageDeps["sessionScopeOf"];
   /** 异步任务控制面（src/app/async-jobs.ts 协调器）：注入后 job_control 才进工具面，按 chatKey 隔离查/取消在途任务。 */
   asyncJobs?: ToolPackageDeps["asyncJobs"];
-  /** 静默轮（自动收表情包）：这一轮 say_* 一律拒绝。 */
-  silentOf?: (roundId: unknown) => boolean;
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。 */
   onSayCall?: (roundId: unknown) => void;
   /** 重耗时工具 execute 入口的宿主回调：本轮第一次调用时发「正在执行」机械提示；restart 会 await 返回的 Promise。 */

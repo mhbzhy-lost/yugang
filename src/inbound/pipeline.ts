@@ -15,7 +15,6 @@ import { renderTemplate } from "../prompt/index.ts";
 import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts";
 import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
-import { localDay } from "../records/usage.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
 import { isDrawDirectCommandText } from "../commands/draw.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
@@ -114,7 +113,6 @@ export interface InboundPipelineDeps {
   sendBusyReplies: (conv: Conversation, messageIds: readonly (number | string | undefined)[]) => Promise<void>;
   compactWithGuard: (conv: Conversation, force?: boolean, chatKey?: string) => Promise<CompactResult>;
   drainLoop: () => Promise<void>;
-  hasNewsFreeze: (chatKey: string) => boolean;
   collectShard: (chatKey: string, item: EngageShardItem) => boolean;
   /** 该会话是否 inline 直读（models.byGroup 按群比对生效的 main 与 vision）；入参为会话的原始 chatKey。 */
   inlineVisionOn: (chatKey?: string) => boolean;
@@ -128,7 +126,6 @@ export interface InboundPipeline {
   normalizeInbound: Middleware<MessageCtx>;
   commandsStage: Middleware<MessageCtx>;
   gateStage: Middleware<MessageCtx>;
-  newsFreezeStage: Middleware<MessageCtx>;
   groupWindowStage: Middleware<MessageCtx>;
   privateChatStage: Middleware<MessageCtx>;
   listenMessages(app: { dispatch(ctx: MessageCtx): Promise<void> }): () => void;
@@ -170,7 +167,6 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     sendBusyReplies,
     compactWithGuard,
     drainLoop,
-    hasNewsFreeze,
     collectShard,
     inlineVisionOn,
     submitRound,
@@ -330,45 +326,6 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     await next();
   };
 
-  /** 新闻准备窗口：目标群 @ 只机械接待，非 @ 留在自由拍收集器。 */
-  const newsFreezeStage: Middleware<MessageCtx> = async (mctx, next) => {
-    const msg = mctx.msg;
-    if (!hasNewsFreeze(msg.chatKey)) {
-      await next();
-      return;
-    }
-    const conv = await conversationFor(msg.chatKey);
-    if (msg.mentionsBot) {
-      if (msg.messageId !== undefined) {
-        const fish = getFish();
-        await fish.enqueue(conv.id, {
-          items: [fish.prompts.messages["news_preparing_reply"] ?? "news_preparing_reply"],
-          quote: true,
-          quoteId: msg.messageId,
-          quoteForce: true,
-          at: Date.now(),
-          key: `news-preparing:${localDay(Date.now())}:${msg.messageId}`,
-        });
-        await drainLoop();
-      }
-      return;
-    }
-    collectShard(msg.chatKey, {
-      userId: msg.userId,
-      nickname: msg.nickname,
-      text: mctx.burstText,
-      at: Date.now(),
-      ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
-      ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
-      ...(msg.mediaOnly !== undefined ? { mediaOnly: msg.mediaOnly } : {}),
-      ...(mctx.bypass ? { payload: payloadOf(mctx.bypass) } : {}),
-      replyIds: msg.replyIds,
-      ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
-      ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
-      ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
-    });
-  };
-
   /** ⑤ 群消息去向：open 态 free_pass 进 shard 收集器；其余进按发送者的 15 秒窗口。 */
   const groupWindowStage: Middleware<MessageCtx> = async (mctx, next) => {
     const msg = mctx.msg;
@@ -493,7 +450,6 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     normalizeInbound,
     commandsStage,
     gateStage,
-    newsFreezeStage,
     groupWindowStage,
     privateChatStage,
     listenMessages,

@@ -5,11 +5,10 @@
  *   归一（末条自言/原文/卡片/流水/昵称/chatlog/bypass）
  *   → 主人 `/` 指令（闸前机械通道）
  *   → 规则闸（白名单 / @ / 开窗）
- *   → 新闻准备冻结（目标群 @ 机械接待 / 非 @ 留拍）
  *   → 群消息：shard 或 10 秒窗口
  *   → 私聊：即时提交
  *
- * （动图自动收的独立阶段已于 2026-11-06 退役：GIF 随 ambient 轮进上下文。）
+ * （动图自动收的独立阶段已于 2026-11-06 退役：GIF 随 ambient 轮进上下文；新闻准备冻结阶段已于 2026-12-15 退役：新闻改写拆为独立子 Agent，不再借用主鱼会话。）
  *
  * debounce 攒满后的整组提交走 app 的第二入口（onFlush）；生命周期（开窗、新闻、
  * 连各平台适配器、恢复、横幅、退出冲刷）走 onStart/onStop。具体实现在 src/app/runtime.ts，
@@ -29,7 +28,6 @@ import {
   installSignals,
   listenMessages,
   normalizeInbound,
-  newsFreezeStage,
   printBanner,
   privateChatStage,
   restoreSessions,
@@ -51,7 +49,6 @@ const app = createApp<MessageCtx, PendingBurst>();
 app.use(normalizeInbound);
 app.use(commandsStage);
 app.use(gateStage);
-app.use(newsFreezeStage);
 app.use(groupWindowStage);
 app.use(privateChatStage);
 

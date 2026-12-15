@@ -79,7 +79,6 @@ export interface PromptInspectOptions {
   round?: InspectRoundKind;
   master?: string | null;
   includeRemind?: boolean;
-  includeNewsPrepare?: boolean;
   /** 群聊 fresh 阶段默认注入示例 GroupProfile；显式传 null 可关闭。 */
   groupProfile?: GroupProfile | null;
   /** 若提供则直接覆盖写入 GroupProfileDoc.text 原文（优先级高于 groupProfile）；传 null 时不写群档。 */
@@ -294,7 +293,6 @@ export interface PromptCalibrationOptions {
   master?: string | null;
   promptRoot?: string;
   includeRemind?: boolean;
-  includeNewsPrepare?: boolean;
 }
 
 export interface CalibrationSectionDiff {
@@ -666,7 +664,6 @@ export async function inspectInitialSessionPrompt(
   const round: InspectRoundKind = options.round ?? (kind === "private" ? "private" : "burst");
   const master = options.master === undefined ? DEFAULT_MASTER_QQ : options.master;
   const includeRemind = options.includeRemind ?? true;
-  const includeNewsPrepare = options.includeNewsPrepare ?? true;
   const promptRoot = options.promptRoot ?? PROMPT_ROOT;
   const nowTs = options.now ?? 1_700_000_000_000;
 
@@ -699,11 +696,6 @@ export async function inspectInitialSessionPrompt(
               drain: async () => {},
               log: () => {},
             }),
-          }
-        : {}),
-      ...(includeNewsPrepare
-        ? {
-            newsPrepare: async () => ({ status: "rejected", reason: "inspect_stub" }),
           }
         : {}),
       emit: () => {},
@@ -1912,7 +1904,6 @@ export async function calibratePromptFromDb(
     ...(options.master !== undefined ? { master: options.master } : {}),
     ...(options.promptRoot ? { promptRoot: options.promptRoot } : {}),
     ...(options.includeRemind !== undefined ? { includeRemind: options.includeRemind } : {}),
-    ...(options.includeNewsPrepare !== undefined ? { includeNewsPrepare: options.includeNewsPrepare } : {}),
     groupProfileText: fixtures.groupProfileText ?? null,
     memorySnapshot: memorySnapshotOpt,
     watched: fixtures.watched,

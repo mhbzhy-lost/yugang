@@ -56,7 +56,6 @@ media_big: 图片太大了（{{size}}MB）
 media_magic: 文件头不是图片，拒绝发送
 voice_with_media: 语音不能和图片、表情包一起发，选一个
 quote_msg_invalid: quoteMsgId 对不上这一轮里的任何消息（要用 [m:…] 里的数字），这次没发出去，也不占这轮开口额度
-say_silent: 这一轮是收图用的，不用说话
 say_link_not_allowed: 这个链接不是你这轮工具结果里出现过的（{{url}}），不要自己编链接；要看某个视频就先用 video 打开，链接会由它返回
 busy_reply: 正在忙，稍等一下再叫我
 
@@ -79,10 +78,8 @@ watch_is_master: 你是我的主人，不入特别关注名单——名单只收
 # 合集（静默收图轮已于 2026-11-06 退役：GIF 随 ambient 轮进上下文，双边标记引导收录）
 forward_collapsed: [转发合集（内容略）]
 
-# 新闻备料与机械播报：news_preparing_reply 是冻结期 @ 的固定回执；其余为宿主成品模板。
-# 人格在 news 轮通过 news_prepare 提交选材，不调用 say_*；宿主按 sourceRef 渲染 canonical
-# 链接，整份 ≤500 字，超限按 topic 顺序裁剪；行首保持出口策略接受的符号。
-news_preparing_reply: 正在准备新闻哦，请稍后。
+# 新闻机械播报成品模板：独立新闻 Agent（agents/news/）只负责选材改写，不调用 say_*；宿主按 sourceRef
+# 渲染 canonical 链接，整份 ≤1200 字，超限按 topic 顺序裁剪；行首保持出口策略接受的符号。
 news_header: 「{{date}} 新闻速递」
 news_topic: ▸ {{topic}}
 news_item: · {{summary}}（{{source}}）{{url}}

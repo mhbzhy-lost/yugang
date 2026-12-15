@@ -12,8 +12,8 @@
  *  - open injection / shard / 零新增：真 `createEngageNext` 状态机（假时钟推进）触发
  *    onPhase(open, backlog) / onShard(items)，回调里调 `renderOpenMessageList` /
  *    `renderBrowseOpportunity`（与 index.ts L1277/L1298/L1335 同一入口）；
- *  - GIF：随 ambient 标准消息列表；新闻：`buildNewsCandidateInput` + `news-digest.md`
- *   （人格备料输入）；换页：`buildProfileHandoff`（src/compact.ts）。
+ *  - GIF：随 ambient 标准消息列表；新闻：独立 Agent 的 user 任务 `buildNewsAgentTask`
+ *   （候选清单，system 在 agents/news/）；换页：`buildProfileHandoff`（src/compact.ts）。
  * 测试只提供固定内存输入（消息/合集/卡片/entry）与文案表，不做任何文本拼装。
  *
  * 比较口径（decisions §10）：多段模板按矩阵顺序以一个空行连接后 `assert.equal` 精确比较
@@ -25,8 +25,8 @@
  * 已观测到的真实差异（保持失败、不迁就实现、不改权威模板，交回对应生产 repair）：
  *  1. answer_burst_voice：语音提示的机械门已于 2026-11-14 移除，本节场景只剩 @ 轮视频规范；
  *     场景 id 仅作历史标识保留，不再比对语音段。
- *  2. news：2026-11-07 起改为人格备料候选输入，模型经 news_prepare 提交结构化选材，
- *     不再把宿主成品交给模型用 say_words 重发；
+ *  2. news：2026-12-15 起改为独立 Agent（agents/news/）候选清单任务，模型唯一可调
+ *     submit_news_digest，不再借用主鱼会话；
  *  3. history_forward：换页尾巴是被压缩页输入的**逐字投影**，合集父消息行带
  *     `[转发合集][这条消息@了你]` 机械标签（renderMessageLine；自带合集只有在 @ 时才会被
  *     展开，所以这一行必然同时带 @ 标签），decisions §7.2 的 history-forward-tail 该行
@@ -56,6 +56,7 @@ import {
   type RoundContentBlock,
 } from "../src/qq/round-input.ts";
 import { buildNewsCandidateInput } from "../src/external/news-broadcast.ts";
+import { buildNewsAgentTask } from "../src/external/news-agent.ts";
 import { MEMORY_RECALL_PREFIX } from "../src/memory/render.ts";
 import { PERSONA_LORE_PREFIX } from "../src/prompt/lore.ts";
 import { createEngageNext, type EngageShardItem } from "../src/qq/engage-next.ts";
@@ -493,7 +494,7 @@ const TRIGGERS: Record<string, () => Triggered | Promise<Triggered>> = {
   free_shard: () => triggerFreeShard(),
   free_browse: () => triggerFreeBrowse(),
 
-  // 新闻准备（decisions §5.7：人格候选输入，不再是宿主成品 + say_words）
+  // 新闻选材（decisions §5.7：独立 Agent 的 user 任务就是候选清单，system 在 agents/news/）
   news: () => {
     const candidates = buildNewsCandidateInput([{
       topic: "AI",
@@ -502,8 +503,8 @@ const TRIGGERS: Record<string, () => Triggered | Promise<Triggered>> = {
         { title: "示例芯片开始量产", url: "https://example.com/news/chip-2", source: "ithome", publishedAt: "2026-11-04T02:00:00Z" },
       ],
     }]);
-    const text = renderTemplate(loadPrompts(PROMPTS).newsDigest, { topics: candidates.prompt, max: "5" });
-    return { text, submit: submitContentOf(text, []), via: "buildNewsCandidateInput → news-digest.md" };
+    const text = buildNewsAgentTask(candidates);
+    return { text, submit: submitContentOf(text, []), via: "buildNewsCandidateInput → buildNewsAgentTask" };
   },
 
   // 自带合集且 @（decisions §5.9 forward-direct）：父消息标准行 + 后置附件 + 子图压缩 block

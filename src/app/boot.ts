@@ -87,7 +87,6 @@ function wanImageOptions(channel: FishModelsSelection["wanImage"] | undefined): 
 export interface BootRoundView {
   triggerOf: (roundId: string) => RoundTrigger | undefined;
   bypassOf: (roundId: string) => BypassPayload | undefined;
-  silentOf: (roundId: string) => boolean;
   onSayCall: (roundId: string) => void;
   roundConvOf: (roundId: string) => Conversation | undefined;
   workingSent: Map<string, Set<string>>;
@@ -292,7 +291,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
           return adapter.resolveVideoUrl(chatKey, source, abort);
         }, signal);
       },
-      silentOf: (roundId) => roundView.silentOf(String(roundId)),
       engagementOf: (chatKey: string) => engageModeOf(chatKey, groupsByPlatform),
       onSayCall: (roundId) => roundView.onSayCall(String(roundId)),
       onLongWork: (tool, submissionId) => {

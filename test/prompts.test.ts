@@ -45,6 +45,8 @@ const AGENT_FILES = [
   "local-draw/direct-tool.json",
   "browser/system.md",
   "browser/tools.json",
+  "news/system.md",
+  "news/tool.json",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
@@ -386,7 +388,6 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
     emit: () => {},
     react: () => {},
     master: "1",
-    newsPrepare: async () => ({ status: "rejected", reason: "test_only" }),
     // remind 工具的底座任务（宿主没传就不注册；这里给个最小 host 让它进工具面）
     reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
     // 异步任务控制面（宿主没传 job_control 就不注册；这里给个空实现让它进工具面）

@@ -39,6 +39,8 @@ const AGENT_FILES = [
   "local-draw/direct-tool.json",
   "browser/system.md",
   "browser/tools.json",
+  "news/system.md",
+  "news/tool.json",
 ];
 
 /** 人格书：frontmatter 属性 + 正文。frontmatter 只认单行 `key: value`（目前用 opener）。 */
@@ -74,8 +76,6 @@ export interface PromptSet {
   memoryReconcile: string;
   /** 记忆公共化脱敏提示词（批准闸公共轨道用），含 {{patch}}。 */
   memoryPublicize: string;
-  /** 新闻归纳提示词（每日播报管线，外部计划 E7），含 {{topics}} / {{max}}。 */
-  newsDigest: string;
   /** 热梗百科夜间自动提炼与闭环核验提示词，含 {{source_kind}} / {{payload}} / {{today}}。 */
   slangExtract: string;
   /** 开源梗百科（CHIME 等）批量结构化补全提示词，含 {{payload}} / {{today}}。 */
@@ -145,7 +145,6 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     memoryExtract: read(join(root, "memory-extract.md")),
     memoryReconcile: read(join(root, "memory-reconcile.md")),
     memoryPublicize: read(join(root, "memory-publicize.md")),
-    newsDigest: read(join(root, "news-digest.md")),
     slangExtract: read(join(root, "slang-extract.md")),
     slangWikiEnrich: read(join(root, "slang-wiki-enrich.md")),
     groupProfile: read(join(root, "group-profile.md")),
@@ -442,7 +441,6 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "memory-extract.md",
     "memory-reconcile.md",
     "memory-publicize.md",
-    "news-digest.md",
     "slang-extract.md",
     "slang-wiki-enrich.md",
     "group-profile.md",

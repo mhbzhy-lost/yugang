@@ -8,7 +8,9 @@ import { engageSettingsOf } from "../fish-config.ts";
 import { createEngageNext } from "../channel/engage-next.ts";
 import { createInboundPipeline, createMessageCtx, gifIngestRetired, type MessageCtx } from "../inbound/pipeline.ts";
 import { getBiliClient } from "../external/bili-client.ts";
-import { createNewsModule, NewsDeadlineError } from "../external/news-runtime.ts";
+import { createNewsModule } from "../external/news-runtime.ts";
+import { resolveSubagentModelChain } from "../model/config.ts";
+import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { createMemoryPublicizer } from "../memory/approval.ts";
 import { createWeeklyModule } from "../records/weekly.ts";
 import { createSlangModule, tryOpenSlangStore } from "../slang/runtime.ts";
@@ -29,7 +31,7 @@ export {
   runtimeFish,
   senderHistoryKey,
 } from "./state.ts";
-export { createMessageCtx, gifIngestRetired, NewsDeadlineError, tryOpenSlangStore, type MessageCtx };
+export { createMessageCtx, gifIngestRetired, tryOpenSlangStore, type MessageCtx };
 
 export const runtimeRegistry = createRuntimeRegistry();
 
@@ -46,6 +48,17 @@ const sessions = createSessionResolver({
 });
 export const { conversationFor } = sessions;
 
+/** 子代理走 deps.models.streamSimple 不经 pi-durable 会话，拿到的已是单次增量：直接记入 var/usage/<day>/（不参与基线差分）。 */
+const recordSubagentUsage = (chatKey: string, entry: SubagentUsageEntry, label: string): void => {
+  state.usage.record(
+    chatKey,
+    { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 },
+    Date.now(),
+    label,
+  );
+};
+
+// 新闻改写是宿主定时的独立 Clean Subagent（agents/news/）：不借用主鱼会话、不冻结群聊，成品经 outbox 直发。
 const newsModule = createNewsModule({
   ctx: state.ctx,
   getFish: state.getFish,
@@ -56,14 +69,13 @@ const newsModule = createNewsModule({
   conversations: state.conversations,
   chatKeys: state.chatKeys,
   mappingKeys: state.mappingKeys,
-  conversationBusy: state.conversationBusy,
   conversationDrainable: state.conversationDrainable,
-  drainLoop: state.drainLoop,
-  collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
-  submitNewsRound: (input) => roundEngine.submitRound(input),
+  models: state.models,
+  circuit: state.modelCircuit,
+  chainOf: (chatKey) => resolveSubagentModelChain(state.modelsForChat(chatKey), "news"),
+  recordUsage: (chatKey, entries, label) => { for (const entry of entries) recordSubagentUsage(chatKey, entry, label); },
 });
 runtimeRegistry.register(newsModule);
-export const newsFreezes = newsModule.freezes;
 
 const slangModule = createSlangModule({
   dbPath: SLANG_DB_PATH,
@@ -92,9 +104,6 @@ runtimeRegistry.register(weeklyModule);
 const roundEngine = createRoundEngine({
   conversationFor: sessions.conversationFor,
   sendBusyReplies: sessions.sendBusyReplies,
-  hasNewsFreeze: (chatKey) => newsFreezes.has(chatKey),
-  assertNewsAdmission: (chatKey, conv, trigger) => newsModule.assertAdmission(chatKey, conv, trigger),
-  holdBurstForNews: (burst, conv) => newsModule.holdBurstForNews(burst, conv),
   collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
   enrichRound: (input) => runtimeRegistry.runEnrichRound(input),
   // 异步回注队列的唤醒点与在途尾段：协调器在下方创建，这里只做懒取值（闭包运行时它已就位）
@@ -118,15 +127,7 @@ const asyncJobsModule: AsyncJobCoordinator = createAsyncJobCoordinator({
   isConversationBusy: roundEngine.isConversationBusy,
   conversationFor: sessions.conversationFor,
   submitRound: roundEngine.submitRound,
-  // 子代理走 deps.models.streamSimple 不经 pi-durable 会话，拿到的已是单次增量：直接记入 var/usage/<day>/（不参与基线差分）
-  recordUsage: (chatKey, entry, label) => {
-    state.usage.record(
-      chatKey,
-      { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 },
-      Date.now(),
-      label,
-    );
-  },
+  recordUsage: recordSubagentUsage,
   messages: () => state.getFish().prompts.messages,
   log: (message) => console.log(`[鱼缸] ${message}`),
 });
@@ -157,7 +158,6 @@ syncBiliBudget();
 const engageNext = createEngageNext({
   groups: () => state.engageChatKeys(),
   busy: (chatKey) => {
-    if (newsFreezes.has(chatKey)) return true;
     for (const conv of state.conversations.values()) {
       if (state.chatKeys.get(String(conv.id)) === chatKey && state.conversationBusy(conv.id)) return true;
     }
@@ -206,7 +206,6 @@ const inbound = createInboundPipeline({
   sendBusyReplies: sessions.sendBusyReplies,
   compactWithGuard: roundEngine.compactWithGuard,
   drainLoop: state.drainLoop,
-  hasNewsFreeze: (chatKey) => newsFreezes.has(chatKey),
   collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
   inlineVisionOn: state.inlineVisionOn,
   submitRound: roundEngine.submitRound,
@@ -218,7 +217,6 @@ export const {
   normalizeInbound,
   commandsStage,
   gateStage,
-  newsFreezeStage,
   groupWindowStage,
   privateChatStage,
   listenMessages,

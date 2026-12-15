@@ -21,7 +21,7 @@ test("collectFishOptions 合并多模块字段，并在 key 冲突时抛错", ()
   registry.register({
     name: "m2",
     fishOptions: () => ({
-      newsPrepare: async () => ({ status: "prepared" as const }),
+      engagementOf: () => "free" as const,
     }),
   });
 
@@ -29,7 +29,7 @@ test("collectFishOptions 合并多模块字段，并在 key 冲突时抛错", ()
   const merged = registry.collectFishOptions(base);
   assert.equal(merged.dbPath, ":memory:");
   assert.equal(typeof merged.slangEnabled, "function");
-  assert.equal(typeof merged.newsPrepare, "function");
+  assert.equal(typeof merged.engagementOf, "function");
 
   // 与 base 冲突抛错
   const conflictWithBase = createRuntimeRegistry();

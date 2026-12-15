@@ -32,7 +32,7 @@ export type EnumFromContextKey = "memeTags";
  * 主人专属工具一律 fail closed；按 injection 级登记 round-guard）。
  * legacy 轮全部 answer。
  */
-export type RoundKind = "ambient" | "injection" | "answer" | "worker" | "news" | "subagent_result";
+export type RoundKind = "ambient" | "injection" | "answer" | "worker" | "subagent_result";
 
 /** 在途异步任务的只读快照（job_control 的 list 输出；brief 已清洗，不含伪造宿主标签）。 */
 export interface AsyncJobInfo {
@@ -95,9 +95,6 @@ export interface RoundTrigger {
    */
   browseWindow?: string;
   browseTopic?: string;
-  /** 新闻备料轮：run key 与本次尝试序号，工具只认这一组宿主绑定。 */
-  newsRunId?: string;
-  newsAttempt?: number;
 }
 
 /** loadToolManifests 的动态上下文；词表为空时对应属性退化为普通字符串（与现行为一致）。 */
@@ -246,15 +243,6 @@ export interface ToolPackageDeps {
   ttsOf?: (conversationId: string) => import("../tts.ts").TtsConfig | undefined;
   /** 语音合成实现；测试可注入桩，线上用 synthesizeToMedia。signal 是工具超时/宿主取消的合并信号（可选，桩可忽略）。 */
   ttsSynthesize?: (config: import("../tts.ts").TtsConfig, text: string, mediaRoot: string, signal?: AbortSignal) => Promise<{ ref: string; bytes: Buffer }>;
-  /** 新闻备料窄接口：宿主核验 run/attempt/会话、候选与截止，并原子保存成品。 */
-  newsPrepare?: (input: {
-    runId: string;
-    attempt: number;
-    conversationId: string;
-    digest: import("../external/news-broadcast.ts").NewsDigest;
-  }) => Promise<{ status: "prepared" | "rejected"; reason?: string }>;
-  /** 静默轮（如收图轮）：这一轮不许说话。 */
-  silentOf?: (roundId: unknown) => boolean;
   /** 本轮出口工具的 execute 被进入时回调（成败都算一次）；宿主据此识别「零出口轮」。 */
   onSayCall?: (roundId: unknown) => void;
   /**

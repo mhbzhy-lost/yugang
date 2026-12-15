@@ -59,7 +59,6 @@ test("resolveSuitePlan: all 展开、去重保序与未知套件报错", () => {
     "tools",
     "prompt",
     "news",
-    "news-runtime",
     "itbed",
   ]);
   assert.deepEqual(resolveSuitePlan(["news", "news", "itbed"]), ["news", "itbed"]);

@@ -1,21 +1,38 @@
-/** 可注入的新闻备料状态机：调度、恢复、硬截止与机械发布共用同一条路径。 */
-import type { NewsCandidateInput } from "./news-broadcast.ts";
+/**
+ * 可注入的新闻备料状态机：定时触发 → 抓料 → 独立 Agent 改写 → 校验落账 → 入队 → drain。
+ * 没有 10 分钟准备窗口、不冻结群聊；保留单次作业硬超时与有界重试。
+ * 旧版窗口遗留的 preparing / prepared 账由 recover() / start() 平滑收口。
+ */
 import { parseChatAddress } from "../channel/address.ts";
+import { localDay } from "../records/usage.ts";
+import type { NewsCandidateInput } from "./news-broadcast.ts";
 import type { NewsTopicFeed } from "./news-client.ts";
 import {
   NEWS_MAX_ATTEMPTS,
   NEWS_RECOVERY_WINDOW_MS,
-  isCompleteNewsRun,
+  isLegacyNewsRun,
+  isLiveNewsRun,
+  newsOutboxKeyOf,
   newsRunKeyOf,
+  type NewsBroadcast,
   type NewsRunRecord,
   type NewsRunStore,
 } from "./news-runs.ts";
+
+/** 单次作业（含退避重试）的硬超时：到点落 failed(news_timeout) 并中止在途 Agent。 */
+export const NEWS_JOB_TIMEOUT_MS = 15 * 60_000;
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 160);
 
 export interface NewsJobBinding {
   conversationId: string;
   effectivePersona: string;
   mappingKey: string;
 }
+
+export type NewsAgentResult =
+  | { ok: true; broadcast: NewsBroadcast }
+  | { ok: false; reason: string };
 
 export interface NewsJobDeps {
   store: NewsRunStore;
@@ -24,21 +41,16 @@ export interface NewsJobDeps {
   candidates(feeds: readonly NewsTopicFeed[]): NewsCandidateInput;
   bind(chatKey: string): Promise<NewsJobBinding>;
   bindExisting(run: NewsRunRecord): Promise<NewsJobBinding | undefined>;
-  freeze(chatKey: string, run: NewsRunRecord): void;
-  attempt(chatKey: string, runId: string, attempt: number): void;
-  expire(chatKey: string, runId: string): void;
-  unfreeze(chatKey: string, runId: string): void;
-  setCandidates(runId: string, value: { feeds: NewsTopicFeed[]; input: NewsCandidateInput } | undefined): void;
-  submit(input: {
-    run: NewsRunRecord;
+  /** 独立新闻 Agent：候选料 + 目标群人格 → 已渲染成品；signal 随 stop() / 硬超时中止。 */
+  agent(input: {
+    run: NewsRunRecord & NewsJobBinding;
     chatKey: string;
-    attempt: number;
-    feeds: NewsTopicFeed[];
+    feeds: readonly NewsTopicFeed[];
     candidates: NewsCandidateInput;
-    deadline: number;
-  }): Promise<string>;
-  waitIdle(run: NewsRunRecord, deadline: number): Promise<boolean>;
-  abort(conversationId: string): Promise<void>;
+    signal: AbortSignal;
+  }): Promise<NewsAgentResult>;
+  /** 成品入队（`fish.enqueue(..., { recordTranscript: true })`）。 */
+  enqueue(input: { run: NewsRunRecord & NewsJobBinding; chatKey: string; broadcast: NewsBroadcast }): Promise<void>;
   drain(conversationId: string): Promise<number>;
   outbox(conversationId: string, key: string): Promise<"absent" | "queued" | "sending">;
   log(message: string): void;
@@ -56,17 +68,16 @@ export function newsScheduledStartAt(date: string, slot: string, now: number): n
 
 export function createNewsJob(deps: NewsJobDeps) {
   const active = new Set<string>();
-  const expired = new Set<string>();
-  const timers = new Map<string, { deadline: unknown; watchdog: unknown }>();
+  const timedOut = new Set<string>();
+  const timers = new Map<string, unknown>();
   const backoffs = new Map<string, () => void>();
-  const submitting = new Set<string>();
+  const inflight = new Map<string, AbortController>();
   let stopEpoch = 0;
 
   const backoffDelayMs = (attempts: number): number => (attempts <= 1 ? 15_000 : 30_000);
 
-  const sleepBackoff = async (key: string, delayMs: number, publishAt: number, epoch: number): Promise<void> => {
-    const waitMs = Math.min(delayMs, Math.max(0, publishAt - deps.now()));
-    if (waitMs <= 0 || epoch !== stopEpoch || expired.has(key)) return;
+  const sleepBackoff = async (key: string, delayMs: number, epoch: number): Promise<void> => {
+    if (epoch !== stopEpoch || timedOut.has(key)) return;
     await new Promise<void>((resolve) => {
       let settled = false;
       let timer: unknown;
@@ -78,138 +89,101 @@ export function createNewsJob(deps: NewsJobDeps) {
         resolve();
       };
       backoffs.set(key, done);
-      timer = deps.setTimer(done, waitMs);
+      timer = deps.setTimer(done, delayMs);
     });
   };
 
-  const clearTimers = (key: string): void => {
-    const current = timers.get(key);
-    if (!current) return;
-    deps.clearTimer(current.deadline);
-    deps.clearTimer(current.watchdog);
+  const clearTimer = (key: string): void => {
+    const timer = timers.get(key);
+    if (timer === undefined) return;
+    deps.clearTimer(timer);
     timers.delete(key);
   };
 
-  const finish = (key: string, chatKey: string): void => {
-    clearTimers(key);
+  const finish = (key: string): void => {
+    clearTimer(key);
     backoffs.get(key)?.();
-    deps.unfreeze(chatKey, key);
-    deps.setCandidates(key, undefined);
+    inflight.get(key)?.abort();
+    inflight.delete(key);
     active.delete(key);
-    expired.delete(key);
-    submitting.delete(key);
+    timedOut.delete(key);
   };
 
-  const publish = async (run: NewsRunRecord, chatKey: string): Promise<void> => {
+  /** 成品入队 → 立即 drain；账本已先 CAS 落 done，这里失败只记日志不回滚（at-most-once）。 */
+  const deliver = async (
+    run: NewsRunRecord & NewsJobBinding,
+    chatKey: string,
+    broadcast: NewsBroadcast,
+  ): Promise<void> => {
     const key = newsRunKeyOf(run.localDay, run.targetGroup);
     try {
-      const result = await deps.store.publish(run.localDay, run.targetGroup, deps.now());
-      if (result !== "done" && result !== "already_done") throw new Error(`publish_${result}`);
+      await deps.enqueue({ run, chatKey, broadcast });
       deps.log(`新闻已入队 ${key}`);
-      finish(key, chatKey);
-      const sent = await deps.drain(run.conversationId!);
-      const box = await deps.outbox(run.conversationId!, `news:${run.localDay}:${run.targetGroup}`);
-      deps.log(`新闻发送核对 ${key} sent=${sent} outbox=${box}`);
+      finish(key);
+      const sent = await deps.drain(run.conversationId);
+      const box = await deps.outbox(run.conversationId, newsOutboxKeyOf(run.localDay, run.targetGroup));
+      deps.log(`新闻发布 ${key} sent=${sent} outbox=${box}`);
     } catch (error) {
-      deps.log(`新闻发布失败 ${key} ${error instanceof Error ? error.message : String(error)}`);
-      finish(key, chatKey);
+      deps.log(`新闻发布失败 ${key} ${errorText(error)}`);
+      finish(key);
     }
   };
 
-  const onDeadline = async (run: NewsRunRecord, chatKey: string): Promise<void> => {
+  const failRun = async (run: NewsRunRecord, reason: string): Promise<void> => {
     const key = newsRunKeyOf(run.localDay, run.targetGroup);
-    expired.add(key);
+    try {
+      const result = await deps.store.fail(run.localDay, run.targetGroup, reason, deps.now());
+      if (result === "failed") deps.log(`新闻失败 ${key} ${reason}`);
+    } catch (error) {
+      deps.log(`新闻落账失败 ${key} ${reason} ${errorText(error)}`);
+    }
+  };
+
+  const onTimeout = async (run: NewsRunRecord): Promise<void> => {
+    const key = newsRunKeyOf(run.localDay, run.targetGroup);
+    timedOut.add(key);
     backoffs.get(key)?.();
-    deps.expire(chatKey, key);
-    let current: NewsRunRecord | undefined;
-    try {
-      current = await deps.store.read(run.localDay, run.targetGroup);
-    } catch (error) {
-      deps.log(`新闻截止读账失败 ${key} ${error instanceof Error ? error.message : String(error)}`);
-      deps.unfreeze(chatKey, key);
-      return;
-    }
-    if (current?.state === "prepared") {
-      await publish(current, chatKey);
-      return;
-    }
-    deps.unfreeze(chatKey, key);
-    if (submitting.has(key)) {
-      try { await deps.abort(run.conversationId!); } catch (error) {
-        deps.log(`新闻中止失败 ${key} ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    try {
-      const failed = await deps.store.fail(run.localDay, run.targetGroup, "news_timeout", deps.now());
-      if (failed === "prepared" && current) {
-        const latest = await deps.store.read(run.localDay, run.targetGroup);
-        if (latest) await publish(latest, chatKey);
-        return;
-      }
-      deps.log(`新闻失败 ${key} news_timeout`);
-    } catch (error) {
-      deps.log(`新闻超时落账失败 ${key} ${error instanceof Error ? error.message : String(error)}`);
-    }
-    finish(key, chatKey);
+    inflight.get(key)?.abort();
+    await failRun(run, "news_timeout");
+    finish(key);
   };
 
-  const arm = (run: NewsRunRecord, chatKey: string): void => {
+  const arm = (run: NewsRunRecord): void => {
     const key = newsRunKeyOf(run.localDay, run.targetGroup);
-    clearTimers(key);
-    const left = Math.max(0, run.publishAt! - deps.now());
-    const deadline = deps.setTimer(() => { void onDeadline(run, chatKey); }, left);
-    const watchdog = deps.setTimer(() => {
-      deps.log(`新闻安全看门狗解冻 ${key}`);
-      deps.unfreeze(chatKey, key);
-      // 看门狗只解除内存冻结；执行权仍由原协程持有，避免存储恢复后recover另起重复备料/发布。
-    }, Math.max(0, run.publishAt! + 5_000 - deps.now()));
-    timers.set(key, { deadline, watchdog });
+    clearTimer(key);
+    const left = Math.max(0, run.startedAt + NEWS_JOB_TIMEOUT_MS - deps.now());
+    timers.set(key, deps.setTimer(() => { void onTimeout(run); }, left));
   };
 
   const execute = async (initial: NewsRunRecord, chatKey: string, recover: boolean): Promise<void> => {
     const key = newsRunKeyOf(initial.localDay, initial.targetGroup);
     if (active.has(key)) return;
-    if (!isCompleteNewsRun(initial)) {
-      await deps.store.fail(initial.localDay, initial.targetGroup, "invalid_run", deps.now());
+    if (!isLiveNewsRun(initial)) {
+      await failRun(initial, "invalid_run");
       return;
     }
     active.add(key);
-    expired.delete(key);
-    deps.freeze(chatKey, initial);
-    arm(initial, chatKey);
-
-    if (initial.state === "prepared") {
-      if (deps.now() >= initial.publishAt) await publish(initial, chatKey);
-      return;
-    }
-    if (deps.now() >= initial.publishAt) {
-      await deps.store.fail(initial.localDay, initial.targetGroup, "news_timeout", deps.now());
-      finish(key, chatKey);
-      return;
-    }
+    timedOut.delete(key);
+    // 恢复续跑拿全新的硬超时预算；崩溃前的 startedAt 不能让续跑一上来就超时。
+    arm(recover ? { ...initial, startedAt: deps.now() } : initial);
 
     const epoch = stopEpoch;
     let cached: { feeds: NewsTopicFeed[]; input: NewsCandidateInput } | undefined;
     try {
       for (;;) {
-        if (epoch !== stopEpoch || expired.has(key) || deps.now() >= initial.publishAt) return;
-        let current = await deps.store.read(initial.localDay, initial.targetGroup);
+        if (epoch !== stopEpoch || timedOut.has(key)) return;
+        const current = await deps.store.read(initial.localDay, initial.targetGroup);
         if (epoch !== stopEpoch) return;
-        if (!current || current.state !== "preparing") {
-          if (current?.state === "prepared") return;
-          finish(key, chatKey);
+        if (!current || current.state !== "running") {
+          finish(key);
           return;
         }
         const claimed = await deps.store.claim(initial.localDay, initial.targetGroup, deps.now());
         if (epoch !== stopEpoch) return;
-        if (!claimed) {
-          current = await deps.store.read(initial.localDay, initial.targetGroup);
-          if (current?.state === "prepared") return;
-          const result = await deps.store.fail(initial.localDay, initial.targetGroup,
-            (current?.attempts ?? 0) >= NEWS_MAX_ATTEMPTS ? "attempts_exhausted" : "news_timeout", deps.now());
-          if (result === "prepared") return;
-          deps.log(`新闻失败 ${key} ${result}`);
-          finish(key, chatKey);
+        if (!isLiveNewsRun(claimed)) {
+          const latest = await deps.store.read(initial.localDay, initial.targetGroup);
+          await failRun(initial, (latest?.attempts ?? 0) >= NEWS_MAX_ATTEMPTS ? "attempts_exhausted" : "news_timeout");
+          finish(key);
           return;
         }
         if (!cached) {
@@ -217,74 +191,124 @@ export function createNewsJob(deps: NewsJobDeps) {
           try {
             feeds = await deps.collect();
           } catch (error) {
-            deps.log(`新闻取料失败 ${key} ${error instanceof Error ? error.message : String(error)}`);
-            if (epoch !== stopEpoch) return;
-            if (claimed.attempts! < NEWS_MAX_ATTEMPTS && deps.now() < initial.publishAt) {
-              await sleepBackoff(key, backoffDelayMs(claimed.attempts!), initial.publishAt, epoch);
-              continue;
+            deps.log(`新闻取料失败 ${key} ${errorText(error)}`);
+            if (epoch !== stopEpoch || timedOut.has(key)) return;
+            if (claimed.attempts! >= NEWS_MAX_ATTEMPTS) {
+              await failRun(initial, "attempts_exhausted");
+              finish(key);
+              return;
             }
-            throw error;
+            await sleepBackoff(key, backoffDelayMs(claimed.attempts!), epoch);
+            continue;
           }
-          if (epoch !== stopEpoch || expired.has(key) || deps.now() >= initial.publishAt) return;
+          if (epoch !== stopEpoch || timedOut.has(key)) return;
           const present = feeds.filter((feed) => feed.items.length > 0);
           if (present.length === 0) {
-            cached = undefined;
-            if (claimed.attempts! < NEWS_MAX_ATTEMPTS && deps.now() < initial.publishAt) {
-              await sleepBackoff(key, backoffDelayMs(claimed.attempts!), initial.publishAt, epoch);
+            deps.log(`新闻取料为空 ${key} attempt=${claimed.attempts}`);
+            if (claimed.attempts! >= NEWS_MAX_ATTEMPTS) {
+              await failRun(initial, "attempts_exhausted");
+              finish(key);
+              return;
             }
+            await sleepBackoff(key, backoffDelayMs(claimed.attempts!), epoch);
             continue;
           }
           cached = { feeds: present, input: deps.candidates(present) };
-          deps.setCandidates(key, cached);
         }
-        deps.attempt(chatKey, key, claimed.attempts!);
-        if (!(await deps.waitIdle(claimed, initial.publishAt))) continue;
-        if (expired.has(key) || deps.now() >= initial.publishAt) return;
-        deps.log(`新闻备料尝试 ${key} ${claimed.attempts}/${NEWS_MAX_ATTEMPTS}${recover ? " recover" : ""}`);
-        submitting.add(key);
+        deps.log(`新闻改写尝试 ${key} ${claimed.attempts}/${NEWS_MAX_ATTEMPTS}${recover ? " recover" : ""}`);
+        const controller = new AbortController();
+        inflight.set(key, controller);
+        let result: NewsAgentResult;
         try {
-          await deps.submit({
-            run: claimed,
-            chatKey,
-            attempt: claimed.attempts!,
-            feeds: cached.feeds,
-            candidates: cached.input,
-            deadline: initial.publishAt,
-          });
+          result = await deps.agent({ run: claimed, chatKey, feeds: cached.feeds, candidates: cached.input, signal: controller.signal });
         } catch (error) {
-          deps.log(`新闻备料轮失败 ${key} ${error instanceof Error ? error.message : String(error)}`);
+          result = { ok: false, reason: errorText(error) };
         } finally {
-          submitting.delete(key);
+          if (inflight.get(key) === controller) inflight.delete(key);
         }
-        current = await deps.store.read(initial.localDay, initial.targetGroup);
-        if (current?.state === "prepared") {
-          deps.log(`新闻备料完成 ${key}`);
+        if (epoch !== stopEpoch || timedOut.has(key)) return;
+        if (result.ok) {
+          const status = await deps.store.complete({
+            day: initial.localDay,
+            group: initial.targetGroup,
+            attempt: claimed.attempts!,
+            conversationId: claimed.conversationId,
+            now: deps.now(),
+            broadcast: result.broadcast,
+          });
+          if (status === "done") {
+            await deliver(claimed, chatKey, result.broadcast);
+            return;
+          }
+          deps.log(`新闻成品落账 ${key} ${status}`);
+          finish(key);
           return;
         }
-        if (expired.has(key) || deps.now() >= initial.publishAt) return;
-        if ((current?.attempts ?? claimed.attempts) >= NEWS_MAX_ATTEMPTS) {
-          const result = await deps.store.fail(initial.localDay, initial.targetGroup, "attempts_exhausted", deps.now());
-          if (result === "prepared") return;
-          deps.log(`新闻失败 ${key} attempts_exhausted`);
-          finish(key, chatKey);
+        deps.log(`新闻改写失败 ${key} ${result.reason.slice(0, 120)}`);
+        if (claimed.attempts! >= NEWS_MAX_ATTEMPTS) {
+          await failRun(initial, "attempts_exhausted");
+          finish(key);
           return;
         }
+        await sleepBackoff(key, backoffDelayMs(claimed.attempts!), epoch);
       }
     } catch (error) {
-      if (!expired.has(key) && deps.now() < initial.publishAt) {
-        const reason = error instanceof Error ? error.message : String(error);
-        const current = await deps.store.read(initial.localDay, initial.targetGroup).catch(() => undefined);
-        if (current?.state !== "prepared") {
-          await deps.store.fail(initial.localDay, initial.targetGroup, reason, deps.now()).catch(() => "stale");
-          deps.log(`新闻失败 ${key} ${reason.slice(0, 120)}`);
-          finish(key, chatKey);
-        }
-      }
+      if (epoch !== stopEpoch || timedOut.has(key)) return;
+      const reason = errorText(error);
+      const current = await deps.store.read(initial.localDay, initial.targetGroup).catch(() => undefined);
+      if (current?.state === "running") await failRun(initial, reason);
+      finish(key);
     }
   };
 
+  /** 旧版 10 分钟窗口遗留账的收口：窗口内成品直接发、备料复活重跑；超窗一律 failed。 */
+  const settleLegacy = async (run: NewsRunRecord, chatKey: string): Promise<void> => {
+    const now = deps.now();
+    const pastWindow = typeof run.publishAt !== "number" || now - run.publishAt > NEWS_RECOVERY_WINDOW_MS;
+    if (run.state === "prepared") {
+      if (pastWindow) {
+        try {
+          const missed = await deps.store.miss(run.localDay, run.targetGroup, now);
+          if (missed === "failed") deps.log(`新闻失败 ${newsRunKeyOf(run.localDay, run.targetGroup)} missed_window`);
+        } catch (error) {
+          deps.log(`新闻旧账收口失败 ${newsRunKeyOf(run.localDay, run.targetGroup)} ${errorText(error)}`);
+        }
+        return;
+      }
+      if (!run.broadcast || !isLegacyNewsRun(run)) {
+        await failRun(run, "prepared_incomplete");
+        return;
+      }
+      const binding = await deps.bindExisting(run);
+      if (!binding) {
+        await failRun(run, "conversation_missing");
+        return;
+      }
+      const status = await deps.store.publish(run.localDay, run.targetGroup, now);
+      if (status !== "done") {
+        deps.log(`新闻旧成品收口 ${newsRunKeyOf(run.localDay, run.targetGroup)} ${status}`);
+        return;
+      }
+      await deliver({ ...run, ...binding }, chatKey, run.broadcast);
+      return;
+    }
+    if (pastWindow) {
+      await failRun(run, "news_timeout");
+      return;
+    }
+    const binding = await deps.bindExisting(run);
+    if (!binding) {
+      await failRun(run, "conversation_missing");
+      return;
+    }
+    const revived = await deps.store.revive(run.localDay, run.targetGroup, now);
+    if (!revived || !isLiveNewsRun(revived)) return;
+    deps.log(`新闻旧备料复活 ${newsRunKeyOf(run.localDay, run.targetGroup)}`);
+    await execute({ ...revived, ...binding }, chatKey, true);
+  };
+
   return {
-    async start(slot: string, date: string, chatKey: string, preparationMinutes: number): Promise<void> {
+    async start(slot: string, date: string, chatKey: string): Promise<void> {
       // 新闻播报本期保持 QQ 群专属：targetGroup = 会话键里的 QQ 群号（parseChatAddress 取 id，不再硬切前缀）
       const targetGroup = parseChatAddress(chatKey)?.id;
       if (targetGroup === undefined) throw new Error(`新闻会话键非法：${chatKey}`);
@@ -296,6 +320,10 @@ export function createNewsJob(deps: NewsJobDeps) {
           deps.log(`新闻跳过 ${key}（已 ${prior.state}）`);
           return;
         }
+        if (prior.state === "preparing" || prior.state === "prepared") {
+          await settleLegacy(prior, chatKey);
+          return;
+        }
         await execute(prior, chatKey, true);
         return;
       }
@@ -304,10 +332,9 @@ export function createNewsJob(deps: NewsJobDeps) {
       const run: NewsRunRecord = {
         localDay: date,
         targetGroup,
-        state: "preparing",
+        state: "running",
         scheduledStartAt,
         startedAt: deps.now(),
-        publishAt: scheduledStartAt + preparationMinutes * 60_000,
         attempts: 0,
         ...binding,
       };
@@ -317,48 +344,43 @@ export function createNewsJob(deps: NewsJobDeps) {
 
     async recover(chatKeyFor: (group: string) => string): Promise<void> {
       const runs = await deps.store.list();
+      const today = localDay(deps.now());
       for (const run of runs) {
         if (run.state === "done" || run.state === "failed") continue;
-        const chatKey = chatKeyFor(run.targetGroup);
         const key = newsRunKeyOf(run.localDay, run.targetGroup);
         if (active.has(key)) continue;
-        if (run.state === "running" || !isCompleteNewsRun(run)) {
-          await deps.store.fail(run.localDay, run.targetGroup, "legacy_running", deps.now());
+        const chatKey = chatKeyFor(run.targetGroup);
+        if (run.state === "preparing" || run.state === "prepared") {
+          await settleLegacy(run, chatKey);
           continue;
         }
-        if (run.state === "prepared" && deps.now() - run.publishAt! > NEWS_RECOVERY_WINDOW_MS) {
-          await deps.store.miss(run.localDay, run.targetGroup, deps.now());
+        if (!isLiveNewsRun(run)) {
+          await failRun(run, "legacy_running");
           continue;
         }
-        if (run.state === "preparing" && deps.now() >= run.publishAt!) {
-          await deps.store.fail(run.localDay, run.targetGroup, "news_timeout", deps.now());
+        // 崩溃前遗留的在途账只在当日续跑；隔日标题配今日候选是错位的早报。
+        if (run.localDay !== today) {
+          await failRun(run, "stale_day");
           continue;
         }
         const binding = await deps.bindExisting(run);
         if (!binding) {
-          await deps.store.fail(run.localDay, run.targetGroup, "conversation_missing", deps.now());
+          await failRun(run, "conversation_missing");
           continue;
         }
-        const bound = { ...run, ...binding };
-        if (run.state === "prepared" && deps.now() >= run.publishAt!) {
-          deps.freeze(chatKey, bound);
-          active.add(key);
-          await publish(bound, chatKey);
-          continue;
-        }
-        await execute(bound, chatKey, true);
+        await execute({ ...run, ...binding }, chatKey, true);
       }
     },
 
     stop(): void {
       stopEpoch += 1;
-      for (const key of [...timers.keys()]) clearTimers(key);
+      for (const key of [...timers.keys()]) clearTimer(key);
       for (const cancel of [...backoffs.values()]) cancel();
       backoffs.clear();
-      for (const key of [...active]) deps.setCandidates(key, undefined);
+      for (const controller of inflight.values()) controller.abort();
+      inflight.clear();
       active.clear();
-      expired.clear();
-      submitting.clear();
+      timedOut.clear();
     },
   };
 }

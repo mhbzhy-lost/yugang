@@ -1,4 +1,6 @@
 {
+  "name": "submit_news_digest",
+  "description": "提交你挑选并改写的当日新闻：sections 按 topic 分组、每条只给 summary 与 sourceRef，closing 是收尾一句。",
   "parameters": {
     "type": "object",
     "properties": {

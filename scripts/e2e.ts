@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { REPO_ROOT } from "../src/paths.ts";
 import { PROMPT_SCENARIOS, runPromptE2E } from "./e2e-prompt-behavior.ts";
 
-export type E2eSuiteName = "prompt" | "tools" | "news" | "news-runtime" | "itbed";
+export type E2eSuiteName = "prompt" | "tools" | "news" | "itbed";
 
 export interface E2eSuiteSpec {
   name: E2eSuiteName;
@@ -28,7 +28,6 @@ export const E2E_SUITE_ORDER: readonly E2eSuiteName[] = [
   "prompt",
   "tools",
   "news",
-  "news-runtime",
   "itbed",
 ];
 
@@ -49,13 +48,7 @@ export const E2E_SUITES: Record<E2eSuiteName, E2eSuiteSpec> = {
     name: "news",
     script: "scripts/news-real-model-smoke.ts",
     modelDependency: "真实模型（config/models.json models.main + auth.json）",
-    summary: "新闻全管线真实模型 smoke（虚构新闻源 + 真实 agent loop）",
-  },
-  "news-runtime": {
-    name: "news-runtime",
-    script: "scripts/news-runtime-smoke.ts",
-    modelDependency: "真实模型（config/models.json models.main + auth.json）",
-    summary: "生产 runtime 新闻竞态 smoke（独立隔离 ROOT + submitRound / freeze / engage）",
+    summary: "新闻独立 Agent 真实模型 smoke（虚构新闻源 + agents/news 子代理 + 成品渲染）",
   },
   itbed: {
     name: "itbed",
