@@ -176,7 +176,7 @@ test("engage-next：字符串 userId 的微信 shard 照常收集并在拍到期
     onShard: (chatKey, messages) => {
       shards.push({ chatKey, messages });
     },
-    config: () => ({ freeSeconds: 1, freeBrowseChance: 0, freeBatchMax: 50 }),
+    config: () => ({ freeSeconds: 1, freeBrowsePerHour: 0, freeBatchMax: 50 }),
     now: () => now,
     setTimer: (flush) => {
       timer = { flush };

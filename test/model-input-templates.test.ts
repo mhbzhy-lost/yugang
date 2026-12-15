@@ -234,7 +234,7 @@ function triggerFreeShard(): Triggered & { collected: boolean } {
     onShard: (chatKey, items) => {
       text = renderOpenMessageList(items, messages, masterOf, notWatched);
     },
-    config: () => ({ freeSeconds: 60, freeBrowseChance: 0, freeBatchMax: 50 }),
+    config: () => ({ freeSeconds: 60, freeBrowsePerHour: 0, freeBatchMax: 50 }),
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
@@ -250,9 +250,9 @@ function triggerFreeShard(): Triggered & { collected: boolean } {
   return { text, submit, via: "engage-next collectShard → onShard(items) → renderOpenMessageList → submitContentOf", collected };
 }
 
-/** 自由拍空拍自主轮（2026-11-06 合并）：空拍掷 freeBrowseChance 门，门开 onFreeIdle。 */
-function triggerFreeBrowse(): Triggered & { gateOpen: boolean } {
-  // 白天（2026-11-04 10:00）：宵禁（本地 00:00–08:00）内空拍不掷门
+/** 自由拍静默自主轮（2026-12-15 按小时期望改造）：纯安静累计到 freeBrowsePerHour 抖动区间采样点到点 → onFreeIdle。 */
+function triggerFreeBrowse(): Triggered & { gateOpen: boolean; gateOpenEarly: boolean } {
+  // 白天（2026-11-04 10:00）：宵禁（本地 00:00–08:00）内静默计时暂停，不到点
   const clock = fakeClock(stamp(10, 0));
   let text = "";
   let gateOpen = false;
@@ -264,18 +264,21 @@ function triggerFreeBrowse(): Triggered & { gateOpen: boolean } {
       gateOpen = gate.open;
       text = renderBrowseOpportunity(messages);
     },
-    config: () => ({ freeSeconds: 60, freeBrowseChance: 1, freeBatchMax: 50 }),
+    // 4 次/小时：均值 15 分钟；random=0 取抖动下界 10.5 分钟（630s）
+    config: () => ({ freeSeconds: 60, freeBrowsePerHour: 4, freeBatchMax: 50 }),
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
     tickMs: 1_000,
-    random: () => 0, // 严格小于：0 < 1 → 门开；topic 取 VIDEO_TOPICS[0]
+    random: () => 0, // 抖动下界：间隔 = 0.7 × 15 分钟 = 10.5 分钟；topic 取 VIDEO_TOPICS[0]
   });
   engage.start();
-  clock.advance(61_000); // 空拍：收集器无消息 → 掷门 → onFreeIdle
+  clock.advance(61_000);
+  const gateOpenEarly = gateOpen; // 旧「空拍掷门」语义首拍就开门；静默计时语义下 61 秒绝不到点
+  clock.advance(632_000 - 61_000); // 首 tick 建相位（dt=0），次 tick 采样；静默累计 630s 到点 → onFreeIdle
   const submit = submitContentOf(text, []);
   engage.stop();
-  return { text, submit, via: "engage-next 空拍 freeBrowseChance 门开 → onFreeIdle → renderBrowseOpportunity → submitContentOf", gateOpen };
+  return { text, submit, via: "engage-next 静默计时到点（freeBrowsePerHour=4 抖动下界）→ onFreeIdle → renderBrowseOpportunity → submitContentOf", gateOpen, gateOpenEarly };
 }
 
 /** 合集子消息（只有 API 真实给了 ID/QQ 才有对应字段）。 */
@@ -754,14 +757,15 @@ test("helper 严格性：缺标记 / 重复标记 / 非法 JSON / 缺场景 / �
   );
 });
 
-test("自由拍 shard 由真实路径触发；空拍自主轮走 onFreeIdle", () => {
+test("自由拍 shard 由真实路径触发；静默自主轮走 onFreeIdle", () => {
   const shard = triggerFreeShard();
   assert.match(shard.via, /collectShard/, "shard 不是收集器路径");
   assert.equal(shard.collected, true, "collectShard 没收下消息");
   assert.ok(shard.text.length > 0, "shard 轮没有渲染出标准消息列表");
-  // browse 授权不挂在 shard 上：freeBrowseChance=0 的拍不掷门，shard 文本无浏览语义
+  // browse 授权不挂在 shard 上：freeBrowsePerHour=0 恒关不起自主门，shard 文本无浏览语义
   const browse = triggerFreeBrowse();
-  assert.equal(browse.gateOpen, true, "freeBrowseChance=1 时空拍门应打开");
+  assert.equal(browse.gateOpenEarly, false, "静默未满抖动下界 10.5 分钟前不得开门（不再是空拍掷骰）");
+  assert.equal(browse.gateOpen, true, "静默计时到点时自主门应打开");
   assert.match(browse.text, /主动交流|自由决定/, "自主轮模板未渲染");
 });
 
