@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildNewsCandidateInput, renderNewsBroadcast, validateNewsDigest } from "../src/external/news-broadcast.ts";
+import {
+  buildNewsCandidateInput,
+  NEWS_BROADCAST_MAX_CHARS,
+  renderNewsBroadcast,
+  validateNewsDigest,
+} from "../src/external/news-broadcast.ts";
 import { createNewsFreeze, NewsFrozenError, splitNewsBurst } from "../src/external/news-freeze.ts";
 import { createNewsJob, newsScheduledStartAt, type NewsJobDeps } from "../src/external/news-job.ts";
 import {
@@ -31,6 +36,39 @@ const FEEDS: NewsTopicFeed[] = [{
   topic: "AI",
   items: [{ title: "虚构模型发布", url: "https://example.com/ai", source: "ithome", publishedAt: "2026-11-07T00:00:00Z" }],
 }];
+
+/** 跨 topic 归类与连坐截断专用夹具：AI=[0]、军事=[1]。 */
+const MULTI_FEEDS: NewsTopicFeed[] = [
+  {
+    topic: "AI",
+    items: [{ title: "虚构模型发布", url: "https://example.com/ai", source: "ithome", publishedAt: "2026-11-07T00:00:00Z" }],
+  },
+  {
+    topic: "军事",
+    items: [{ title: "虚构军情通报", url: "https://example.com/mil", source: "ithome", publishedAt: "2026-11-07T00:00:00Z" }],
+  },
+];
+
+const BROADCAST_MESSAGES = {
+  news_header: "「{{date}} 新闻速递」",
+  news_topic: "▸ {{topic}}",
+  news_item: "· {{summary}}（{{source}}）{{url}}",
+  news_closing: "——{{closing}}",
+};
+
+/** 断言校验拒绝并取出中文错因，供逐条定位断言复用。 */
+function reasonOf(result: ReturnType<typeof validateNewsDigest>): string {
+  assert.equal(result.ok, false);
+  if (result.ok) throw new Error("unreachable");
+  return result.reason;
+}
+
+function feedOf(topic: string, urls: readonly string[]): NewsTopicFeed {
+  return {
+    topic,
+    items: urls.map((url, i) => ({ title: `${topic}标题${i}`, url, source: "ithome", publishedAt: "2026-11-07T00:00:00Z" })),
+  };
+}
 
 interface Box { key: string; status: "queued" | "sending"; at: number }
 
@@ -424,18 +462,154 @@ test("新闻配置与候选成品校验守住窗口合同", () => {
   }, FEEDS, input, 5);
   assert.equal(valid.ok, true);
   if (valid.ok) {
-    const rendered = renderNewsBroadcast(DAY, valid.digest, input.index, {
-      news_header: "「{{date}} 新闻速递」",
-      news_topic: "▸ {{topic}}",
-      news_item: "· {{summary}}（{{source}}）{{url}}",
-      news_closing: "——{{closing}}",
-    });
-    assert.ok(rendered.text.length <= 500);
+    const rendered = renderNewsBroadcast(DAY, valid.digest, input.index, BROADCAST_MESSAGES);
+    assert.ok(rendered.text.length <= NEWS_BROADCAST_MAX_CHARS);
     assert.deepEqual(rendered.links, ["https://example.com/ai"]);
   }
-  assert.equal(validateNewsDigest({
-    sections: [{ topic: "AI", items: [{ summary: "错 topic 引用", sourceRef: "1" }] }], closing: "",
-  }, FEEDS, input, 5).ok, false);
+  const unknownRef = reasonOf(validateNewsDigest({
+    sections: [{ topic: "AI", items: [{ summary: "引用了不存在的编号", sourceRef: "1" }] }], closing: "今天先聊这些",
+  }, FEEDS, input, 5));
+  assert.ok(unknownRef.includes("1") && unknownRef.includes("AI"), unknownRef);
+});
+
+test("validateNewsDigest：跨 topic 归类合法，重复/未知引用与格式错误给出精确中文错因", () => {
+  const input = buildNewsCandidateInput(MULTI_FEEDS);
+  const crossTopic = validateNewsDigest({
+    sections: [
+      { topic: "AI", items: [{ summary: "军情通报改归 AI 板块", sourceRef: "1" }] },
+      { topic: "军事", items: [] },
+    ],
+    closing: "今天先聊这些",
+  }, MULTI_FEEDS, input, 5);
+  assert.equal(crossTopic.ok, true);
+  if (crossTopic.ok) {
+    const rendered = renderNewsBroadcast(DAY, crossTopic.digest, input.index, BROADCAST_MESSAGES);
+    assert.ok(rendered.text.includes("https://example.com/mil"), rendered.text);
+    assert.deepEqual(rendered.links, ["https://example.com/mil"]);
+  }
+
+  const unknownRef = reasonOf(validateNewsDigest({
+    sections: [
+      { topic: "AI", items: [{ summary: "引用了不存在的编号", sourceRef: "999" }] },
+      { topic: "军事", items: [] },
+    ],
+    closing: "今天先聊这些",
+  }, MULTI_FEEDS, input, 5));
+  assert.ok(unknownRef.includes("999") && unknownRef.includes("AI"), unknownRef);
+
+  const duplicated = reasonOf(validateNewsDigest({
+    sections: [
+      { topic: "AI", items: [{ summary: "模型发布新能力", sourceRef: "0" }] },
+      { topic: "军事", items: [{ summary: "同一条被引用两次", sourceRef: "0" }] },
+    ],
+    closing: "今天先聊这些",
+  }, MULTI_FEEDS, input, 5));
+  assert.ok(duplicated.includes("重复") && duplicated.includes("0"), duplicated);
+
+  for (const summary of ["长".repeat(61), "带链接的摘要 https://example.com/x"]) {
+    const badSummary = reasonOf(validateNewsDigest({
+      sections: [
+        { topic: "AI", items: [{ summary, sourceRef: "0" }] },
+        { topic: "军事", items: [] },
+      ],
+      closing: "今天先聊这些",
+    }, MULTI_FEEDS, input, 5));
+    assert.ok(badSummary.includes("AI") && badSummary.includes("第 1 条"), badSummary);
+  }
+
+  const badClosing = reasonOf(validateNewsDigest({
+    sections: [
+      { topic: "AI", items: [{ summary: "模型发布新能力", sourceRef: "0" }] },
+      { topic: "军事", items: [] },
+    ],
+    closing: "收".repeat(31),
+  }, MULTI_FEEDS, input, 5));
+  assert.ok(badClosing.includes("closing"), badClosing);
+
+  const missingTopic = reasonOf(validateNewsDigest({
+    sections: [{ topic: "AI", items: [{ summary: "模型发布新能力", sourceRef: "0" }] }],
+    closing: "今天先聊这些",
+  }, MULTI_FEEDS, input, 5));
+  assert.ok(missingTopic.includes("军事"), missingTopic);
+
+  const overLimit = reasonOf(validateNewsDigest({
+    sections: [
+      { topic: "AI", items: [{ summary: "第一条", sourceRef: "0" }, { summary: "第二条", sourceRef: "1" }] },
+      { topic: "军事", items: [] },
+    ],
+    closing: "今天先聊这些",
+  }, MULTI_FEEDS, input, 1));
+  assert.ok(overLimit.includes("AI") && overLimit.includes("上限"), overLimit);
+
+  const unknownTopic = reasonOf(validateNewsDigest({
+    sections: [
+      { topic: "AI", items: [{ summary: "模型发布新能力", sourceRef: "0" }] },
+      { topic: "军事", items: [] },
+      { topic: "体育", items: [] },
+    ],
+    closing: "今天先聊这些",
+  }, MULTI_FEEDS, input, 5));
+  assert.ok(unknownTopic.includes("体育"), unknownTopic);
+});
+
+test("renderNewsBroadcast：单条超预算只跳过该条，不连坐截断后续板块，无条目板块不留孤立标题", () => {
+  const longUrl = "https://example.com/mil/" + "m".repeat(196);
+  assert.equal(longUrl.length, 220);
+  const feeds = [
+    feedOf("AI", ["https://example.com/ai"]),
+    feedOf("军事", [longUrl]),
+    feedOf("趣闻", ["https://example.com/fun"]),
+  ];
+  const index = buildNewsCandidateInput(feeds).index;
+
+  // 1. 第 2 板块唯一条目放不下：跳过它继续渲染第 3 板块，且不留孤立「▸ 军事」
+  const rendered = renderNewsBroadcast(DAY, {
+    sections: [
+      { topic: "AI", items: [{ summary: "模型发布新能力", sourceRef: "0" }] },
+      { topic: "军事", items: [{ summary: "超长链接放不下", sourceRef: "1" }] },
+      { topic: "趣闻", items: [{ summary: "趣闻一则", sourceRef: "2" }] },
+    ],
+    closing: "今天先聊这些",
+  }, index, BROADCAST_MESSAGES, 260);
+  assert.ok(rendered.text.includes("https://example.com/ai"), rendered.text);
+  assert.ok(rendered.text.includes("https://example.com/fun"), rendered.text);
+  assert.equal(rendered.text.includes("▸ 军事"), false, rendered.text);
+  assert.deepEqual(rendered.links, ["https://example.com/ai", "https://example.com/fun"]);
+  assert.ok(rendered.text.length <= 260, String(rendered.text.length));
+
+  // 2. 同板块第 1 条超预算、第 2 条放得下：板块标题与第 2 条都要保留
+  const sameSection = renderNewsBroadcast(DAY, {
+    sections: [{ topic: "军事", items: [{ summary: "超长链接", sourceRef: "0" }, { summary: "短讯", sourceRef: "1" }] }],
+    closing: "",
+  }, buildNewsCandidateInput([feedOf("军事", [longUrl, "https://example.com/short"])]).index, BROADCAST_MESSAGES, 200);
+  assert.ok(sameSection.text.includes("▸ 军事"), sameSection.text);
+  assert.deepEqual(sameSection.links, ["https://example.com/short"]);
+
+  // 3. 全篇一条也放不下：返回空成品，不发只有头部与收尾的空早报
+  const empty = renderNewsBroadcast(DAY, {
+    sections: [{ topic: "军事", items: [{ summary: "超长链接", sourceRef: "0" }] }],
+    closing: "今天先聊这些",
+  }, buildNewsCandidateInput([feedOf("军事", [longUrl])]).index, BROADCAST_MESSAGES, 60);
+  assert.deepEqual(empty, { text: "", links: [] });
+});
+
+test("renderNewsBroadcast：默认预算放宽到 1200 字，多板块 6 条正常新闻不被旧 500 上限腰斩", () => {
+  assert.equal(NEWS_BROADCAST_MAX_CHARS, 1200);
+  const url = (n: number) => `https://example.com/news/${n}/` + "n".repeat(45);
+  const feeds = [feedOf("AI", [url(1), url(2)]), feedOf("时政", [url(3), url(4)]), feedOf("趣闻", [url(5), url(6)])];
+  const input = buildNewsCandidateInput(feeds);
+  const digest = {
+    sections: feeds.map((feed, s) => ({
+      topic: feed.topic,
+      items: feed.items.map((_, i) => ({ summary: `${feed.topic}摘要${s}${i}`.padEnd(50, "字"), sourceRef: String(s * 2 + i) })),
+    })),
+    closing: "今天先聊这些",
+  };
+  const rendered = renderNewsBroadcast(DAY, digest, input.index, BROADCAST_MESSAGES);
+  assert.equal(rendered.links.length, 6);
+  assert.deepEqual(rendered.links, feeds.flatMap((feed) => feed.items.map((item) => item.url)));
+  assert.ok(rendered.text.length > 500, String(rendered.text.length));
+  assert.ok(rendered.text.length <= NEWS_BROADCAST_MAX_CHARS, String(rendered.text.length));
 });
 
 test("news-client：!res.ok 与 content-length 超限调用 body.cancel()；parseRss 走 textOf 并支持 GBK 编码", async () => {
