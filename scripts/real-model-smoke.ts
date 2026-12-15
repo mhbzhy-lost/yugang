@@ -849,7 +849,9 @@ try {
                 reacts.push({ emoji, messageId, sink: "fish2" });
               },
             });
-            const MASTER_TOOLS = ["read", "grep", "write", "tree", "config", "restart", "watch", "meme_add", "meme_import"];
+            // 主人专属工具（与 src/tools/catalog.ts MASTER_ONLY_TOOL_NAMES 同口径）：无主人部署时不得注册；
+            // read / grep / write / tree / meme_add / meme_import 已是子代理内核，不进主鱼任何工具面
+            const MASTER_TOOLS = ["config", "restart", "watch", "dispatch_repo"];
             const conv2 = await fish2.group("smoke:group:2", { name: "无主人验收群", groupId: "999998", count: MEMBERS.length, owner: "100000", master: "", members: MEMBERS });
             const agent2 = await conv2.agent(ctx);
             const visible = agent2.tools.map((t) => t.name);
