@@ -707,8 +707,8 @@ test("qwen 动静分离试点与通用防设定推销守则：常驻老熟人、
   for (const entry of lore) {
     const renderedLine = `- ${entry.id}：${entry.body.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim()}`;
     assert.ok(
-      Array.from(renderedLine).length <= 200,
-      `qwen/lore.md#${entry.id} 渲染行超 200 字（${Array.from(renderedLine).length} 字），可能挤掉第二条命中`,
+      Array.from(renderedLine).length <= 700,
+      `qwen/lore.md#${entry.id} 渲染行超 700 字（${Array.from(renderedLine).length} 字），可能挤掉第二条命中`,
     );
   }
   const allLoreText = lore.map((e) => e.body).join("\n");
@@ -798,8 +798,8 @@ test("全量命名人格动静分离守卫：常驻老熟人认人、瘦身门�
       assert.doesNotMatch(entry.id, /^(?:老熟人|老朋友)：/, `personas/${name}/lore.md#${entry.id} 不应重复保留已迁回常驻的老熟人词条`);
       const renderedLine = `- ${entry.id}：${entry.body.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim()}`;
       assert.ok(
-        Array.from(renderedLine).length <= 200,
-        `personas/${name}/lore.md#${entry.id} 渲染行超 200 字（${Array.from(renderedLine).length} 字）`,
+        Array.from(renderedLine).length <= 700,
+        `personas/${name}/lore.md#${entry.id} 渲染行超 700 字（${Array.from(renderedLine).length} 字）`,
       );
     }
     const allLoreText = lore.map((e) => e.body).join("\n");

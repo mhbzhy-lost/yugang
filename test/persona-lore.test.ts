@@ -194,7 +194,7 @@ test("renderPersonaLoreHint：单行折叠防切裂、读 messages.persona_lore_
   assert.equal(lines[2], "- 第二个词条：第二条简短背景。");
 
   // 预算截断：先裁掉第 2 条；仅剩首条仍超预算时按 Unicode 码点安全截断（不切碎 emoji 代理对）
-  assert.equal(LORE_MAX_CHARS, 480);
+  assert.equal(LORE_MAX_CHARS, 1400);
   const tightTwo = renderPersonaLoreHint(entries, ["触发一 触发二"], messages, {
     maxChars: Array.from(lines[0]!).length + 1 + Array.from(lines[1]!).length + 5,
   });

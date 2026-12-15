@@ -15,7 +15,7 @@ import type { EmbeddingClient } from "../slang/embed.ts";
 
 export const PERSONA_LORE_PREFIX = "[人设参考]";
 export const LORE_MAX_HITS = 2;
-export const LORE_MAX_CHARS = 480;
+export const LORE_MAX_CHARS = 1400;
 export const PERSONA_LORE_SEMANTIC_THRESHOLD = 0.60;
 
 export interface PersonaLoreEntry {
