@@ -281,7 +281,9 @@ test("六个软校验块迁到 checkSoftObjectBlock 后：合并语义、点路�
   });
   assert.equal(rejectReason(spec("engage").check({ freeSeconds: "x" })), "engage 至少要有一个合法参数（engage.freeSeconds 必须在 15–3600，已回默认）");
   assert.equal(rejectReason(spec("engage").check([])), "engage 必须是对象");
-  assert.equal((okValue(spec("engage").check({ freeBrowseChance: "0.1", freeSeconds: "61.9" })) as EngageConfig).freeSeconds, 61);
+  const parsedEngage = okValue(spec("engage").check({ freeBrowsePerHour: "1.5", freeSeconds: "61.9" })) as EngageConfig;
+  assert.equal(parsedEngage.freeBrowsePerHour, 1.5);
+  assert.equal(parsedEngage.freeSeconds, 61);
 
   const ammo = spec("ammo").check({ slots: ["09:00", "bad", "09:00"], dailyBudget: 5 });
   assert.deepEqual(ammo, {
@@ -353,6 +355,55 @@ test("顶层标量字段改走 checkBySchema：数字串兼容、小数/空串�
   assert.deepEqual(spec("weeklyGroupId").check(" 12345 "), { ok: true, value: "12345" });
   assert.deepEqual(spec("weeklyGroupId").check(""), { ok: true, value: "" });
   assert.deepEqual(spec("weeklyGroupId").check("12a"), { ok: false, reason: "weeklyGroupId 必须是群号（纯数字）" });
+});
+
+ test("engage.freeBrowsePerHour：0–12 合法且保留小数，越界告警回默认 1；旧键 freeBrowseChance 只告警忽略、同块合法字段保留", () => {
+  // 合法区间两端与小数：0 = 恒关、12 = 上界，数字串兼容且不取整
+  for (const legal of [0, 0.5, 1.5, 12]) {
+    assert.deepEqual(
+      spec("engage").check({ freeBrowsePerHour: legal }),
+      { ok: true, value: { ...ENGAGE_DEFAULTS, freeBrowsePerHour: legal } },
+      `${legal} 合法且不告警`,
+    );
+  }
+  assert.deepEqual(
+    spec("engage").check({ freeBrowsePerHour: "2.5" }),
+    { ok: true, value: { ...ENGAGE_DEFAULTS, freeBrowsePerHour: 2.5 } },
+    "数字串兼容、保留小数不取整",
+  );
+  // 越界：逐字段告警回默认（1），同块合法字段照用
+  for (const illegal of [-0.1, 12.1]) {
+    assert.deepEqual(spec("engage").check({ freeBrowsePerHour: illegal, freeSeconds: 600 }), {
+      ok: true,
+      value: { ...ENGAGE_DEFAULTS, freeSeconds: 600 },
+      problems: ["engage.freeBrowsePerHour 必须在 0–12，已回默认"],
+    });
+  }
+  assert.equal(
+    rejectReason(spec("engage").check({ freeBrowsePerHour: 12.1 })),
+    "engage 至少要有一个合法参数（engage.freeBrowsePerHour 必须在 0–12，已回默认）",
+    "全部非法才整块拒绝",
+  );
+  // 旧键退役：存量配置含 freeBrowseChance 只告警忽略，不拒启，同块合法字段保留
+  assert.deepEqual(spec("engage").check({ freeBrowseChance: 0.1, freeSeconds: 600 }), {
+    ok: true,
+    value: { ...ENGAGE_DEFAULTS, freeSeconds: 600 },
+    problems: ["engage.freeBrowseChance 不是受控字段，已忽略"],
+  });
+  // byGroup 同款：越界只剔该键并带群号告警，旧键告警忽略，合法覆盖保留
+  assert.deepEqual(
+    spec("engage").check({ freeSeconds: 600, byGroup: { "123": { freeBrowsePerHour: 1.5 }, "456": { freeBrowsePerHour: 13 }, "789": { freeBrowseChance: 0.1 } } }),
+    {
+      ok: true,
+      value: { ...ENGAGE_DEFAULTS, freeSeconds: 600, byGroup: { "123": { freeBrowsePerHour: 1.5 } } },
+      problems: [
+        "engage.byGroup.456.freeBrowsePerHour 必须在 0–12，已剔除该键",
+        "engage.byGroup.789.freeBrowseChance 不是受控字段，已忽略",
+      ],
+    },
+  );
+  assert.equal(ENGAGE_DEFAULTS.freeBrowsePerHour, 1, "缺省 1");
+  assert.ok(!("freeBrowseChance" in ENGAGE_DEFAULTS), "旧键不得残留在 ENGAGE_DEFAULTS");
 });
 
 const MASTER = "1";
@@ -447,6 +498,24 @@ test("config set 联动：未建档对象块写非法子字段时点路径精准
   const saved = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as Record<string, unknown>;
   assert.deepEqual(saved.ammo, { ...AMMO_DEFAULTS, ttlHours: 24, slots: ["09:00"] });
   assert.deepEqual(saved.engage, { ...ENGAGE_DEFAULTS, byGroup: { "123": { freeSeconds: 1200 } } });
+
+  // engage 与 byGroup["123"] 已建档：合法小数经点路径落盘；越界与退役旧键经 targetProblem 精准拒盘且不改动原文件
+  assert.match(await runSet(tool, "engage.byGroup.123.freeBrowsePerHour", "1.5"), /已把 engage 改成/);
+  const beforeFreeBrowse = readFileSync(CONFIG_PATH, "utf8");
+  assert.equal(
+    await setRejection(tool, "engage.byGroup.123.freeBrowsePerHour", 13),
+    "engage.byGroup.123.freeBrowsePerHour 的值不合法：engage.byGroup.123.freeBrowsePerHour 必须在 0–12，已剔除该键",
+  );
+  assert.equal(
+    await setRejection(tool, "engage.freeBrowseChance", 0.1),
+    "engage.freeBrowseChance 的值不合法：engage.freeBrowseChance 不是受控字段，已忽略",
+  );
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), beforeFreeBrowse, "越界 / 旧键被拒后文件不得改动");
+  assert.equal(
+    (JSON.parse(beforeFreeBrowse) as { engage: { byGroup: Record<string, { freeBrowsePerHour?: number }> } }).engage.byGroup["123"]?.freeBrowsePerHour,
+    1.5,
+    "合法小数已落盘",
+  );
 });
 
 test("源码守卫：fish-config.ts 走 fish-config-schema 底座，手写范围校验已删，ids.ts 导入仍在", () => {

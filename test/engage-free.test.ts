@@ -276,8 +276,8 @@ test("engage.byGroup：按群覆盖校验与运行侧合并（engageSettingsOf�
   const write = (value: unknown): void => writeFileSync(path, JSON.stringify(value));
   const load = () => loadFishConfig({ path });
 
-  write({ engage: { freeSeconds: 60, freeBrowseChance: 0.03, freeBatchMax: 50, byGroup: {
-    "174408629": { freeSeconds: 1200, freeBatchMax: 20, answerContextSize: 20 },
+  write({ engage: { freeSeconds: 60, freeBrowsePerHour: 1.5, freeBatchMax: 50, byGroup: {
+    "174408629": { freeSeconds: 1200, freeBatchMax: 20, answerContextSize: 20, freeBrowsePerHour: 0.5 },
     "abc": { freeSeconds: 30 },
     "999": { freeSeconds: 99999 },
     "777": { freeSeconds: 30, badKey: 1 },
@@ -300,12 +300,15 @@ test("engage.byGroup：按群覆盖校验与运行侧合并（engageSettingsOf�
   assert.equal(settings("qq:group:174408629").answerContextSize, 20);
   assert.equal(settings("qq:group:659976571").freeSeconds, 60, "未命中群回落全局");
   assert.equal(settings("qq:group:659976571").answerContextSize, undefined, "未覆盖键回落全局（不设）");
-  assert.equal(settings("qq:group:659976571").freeBrowseChance, 0.03);
+  assert.equal(settings("qq:group:174408629").freeBrowsePerHour, 0.5, "命中群覆盖 freeBrowsePerHour");
+  assert.equal(settings("qq:group:659976571").freeBrowsePerHour, 1.5, "未命中群回落全局 freeBrowsePerHour");
   assert.equal(settings("qq:private:1").freeSeconds, 60, "私聊走全局");
 
   // 超长拍长合法（大群降频旋钮）
   write({ engage: { freeSeconds: 1200 } });
   assert.equal(load().config.engage.freeSeconds, 1200, "freeSeconds 全局也放宽到 3600");
+  assert.equal(load().config.engage.freeBrowsePerHour, 1, "不写 freeBrowsePerHour 取缺省 1");
+  assert.equal(engageSettingsOf(load().config, "qq:group:42").freeBrowsePerHour, 1, "运行侧合并同样缺省 1");
 });
 
 test("engage.answerSenderHistorySize：全局与 byGroup 合法范围 0–20、越界告警剔除、engageSettingsOf 合并", () => {

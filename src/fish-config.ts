@@ -37,8 +37,9 @@ export type EngagementMode = "legacy" | "free";
 export interface EngageConfig {
   /** 自由活动模式的拍长（秒，15–3600，缺省 60）：一拍把这段时间内全部发送者的非 @ 消息合成一轮。 */
   freeSeconds: number;
-  /** 空拍时的自主开口概率（0–1，缺省 0.03）：门开才提交「主动交流机会」；0 = 恒关；宵禁恒关。 */
-  freeBrowseChance: number;
+  /** 纯安静非禁言状态下每小时期望自主开口次数（0–12，缺省 1，允许小数不取整）：按 ±30% 抖动间隔均匀触发，
+   *  群聊活跃时顺手重置静默计时，禁言时段暂停不欠账；0 = 恒关。 */
+  freeBrowsePerHour: number;
   /** 单拍提交上限（条，1–200，缺省 50）：超出留最近 N 条、丢弃最旧并计数留日志——唯一收集器有损点。 */
   freeBatchMax: number;
   /** @ 轮背景条数（1–100，可选）：不设 = 全量未读（补到 lastmsg flag，recent 30 条天然上限）；
@@ -57,7 +58,7 @@ export interface EngageConfig {
 /** engage.byGroup 的单群覆盖形状：全部可选，只覆盖显式给出的键。 */
 export interface EngageGroupOverride {
   freeSeconds?: number;
-  freeBrowseChance?: number;
+  freeBrowsePerHour?: number;
   freeBatchMax?: number;
   answerContextSize?: number;
   answerSenderHistorySize?: number;
@@ -66,7 +67,7 @@ export interface EngageGroupOverride {
 /** engage 参数的运行侧合并视图（消费点统一走它，不各自读 config.engage）。 */
 export interface EngageSettings {
   freeSeconds: number;
-  freeBrowseChance: number;
+  freeBrowsePerHour: number;
   freeBatchMax: number;
   answerContextSize?: number;
   answerSenderHistorySize?: number;
@@ -85,7 +86,7 @@ export function engageSettingsOf(config: { engage: EngageConfig }, chatKey: stri
   const override = overrideKey !== undefined ? config.engage.byGroup?.[overrideKey] : undefined;
   return {
     freeSeconds: override?.freeSeconds ?? config.engage.freeSeconds,
-    freeBrowseChance: override?.freeBrowseChance ?? config.engage.freeBrowseChance,
+    freeBrowsePerHour: override?.freeBrowsePerHour ?? config.engage.freeBrowsePerHour,
     freeBatchMax: override?.freeBatchMax ?? config.engage.freeBatchMax,
     ...(override?.answerContextSize !== undefined || config.engage.answerContextSize !== undefined
       ? { answerContextSize: override?.answerContextSize ?? config.engage.answerContextSize }
@@ -98,7 +99,7 @@ export function engageSettingsOf(config: { engage: EngageConfig }, chatKey: stri
 
 export const ENGAGE_DEFAULTS: EngageConfig = {
   freeSeconds: 60,
-  freeBrowseChance: 0.03,
+  freeBrowsePerHour: 1,
   freeBatchMax: 50,
 };
 
@@ -135,7 +136,7 @@ export const AMMO_DEFAULTS: AmmoConfig = {
 
 /**
  * 视频浏览管线的行为参数：单轮观看上限与 B 站每日预算。逐字段校验，非法告警保留缺省，
- * 热生效。主动门概率在 engage.freeBrowseChance（2026-11-06 开窗两态退役，
+ * 热生效。自主行动频率在 engage.freeBrowsePerHour（2026-11-06 开窗两态退役，
  * 旧开窗门概率已删）；取代已停用的 ammo 管线：旧 ammo.dailyBudget 仅在
  * video.dailyBudget 缺省时作回退（见 loadFishConfig）。
  */
@@ -646,20 +647,20 @@ function checkVoices(raw: unknown): FieldCheck {
   return { ok: true, value: voices };
 }
 
-/** engage 数值字段的区间（全局块与 byGroup 覆盖共用）；freeBrowseChance 是概率，允许小数不取整。 */
+/** engage 数值字段的区间（全局块与 byGroup 覆盖共用）；freeBrowsePerHour 是按小时期望次数，允许小数不取整。 */
 const ENGAGE_RANGES = {
   freeSeconds: [15, 3600],
-  freeBrowseChance: [0, 1],
+  freeBrowsePerHour: [0, 12],
   freeBatchMax: [1, 200],
   answerContextSize: [1, 100],
   answerSenderHistorySize: [0, 20],
 } as const satisfies Record<keyof EngageGroupOverride, readonly [number, number]>;
 type EngageNumericKey = keyof typeof ENGAGE_RANGES;
 const ENGAGE_OVERRIDE_KEYS: ReadonlySet<string> = new Set(Object.keys(ENGAGE_RANGES));
-/** 各字段的告警片段（不带范围前缀）：freeBrowseChance 是区间 0–1 的概率，文案用「是」。 */
+/** 各字段的告警片段（不带范围前缀）。 */
 const ENGAGE_RANGE_TEXT: Record<EngageNumericKey, string> = {
   freeSeconds: "freeSeconds 必须在 15–3600",
-  freeBrowseChance: "freeBrowseChance 必须是 0–1",
+  freeBrowsePerHour: "freeBrowsePerHour 必须在 0–12",
   freeBatchMax: "freeBatchMax 必须在 1–200",
   answerContextSize: "answerContextSize 必须在 1–100",
   answerSenderHistorySize: "answerSenderHistorySize 必须在 0–20",
@@ -672,7 +673,7 @@ function engageNumericField(key: EngageNumericKey, scope: string, suffix: string
     schema: num({ minimum: lo, maximum: hi }),
     reason: `${scope}.${ENGAGE_RANGE_TEXT[key]}${suffix}`,
     preprocess: coerceNumericInput,
-    ...(key === "freeBrowseChance" ? {} : { normalize: Math.floor }),
+    ...(key === "freeBrowsePerHour" ? {} : { normalize: Math.floor }),
   };
 }
 
@@ -723,14 +724,14 @@ function checkEngageByGroup(
  */
 const checkEngageBlock: (raw: unknown) => FieldCheck<EngageConfig> = checkSoftObjectBlock<EngageConfig, EngageConfig>("engage", {
   freeSeconds: engageNumericField("freeSeconds", "engage", "，已回默认"),
-  freeBrowseChance: engageNumericField("freeBrowseChance", "engage", "，已回默认"),
+  freeBrowsePerHour: engageNumericField("freeBrowsePerHour", "engage", "，已回默认"),
   freeBatchMax: engageNumericField("freeBatchMax", "engage", "，已回默认"),
   answerContextSize: engageNumericField("answerContextSize", "engage", "，已回默认"),
   answerSenderHistorySize: engageNumericField("answerSenderHistorySize", "engage", "，已回默认"),
   byGroup: {
     schema: map(obj({
       freeSeconds: opt(num()),
-      freeBrowseChance: opt(num()),
+      freeBrowsePerHour: opt(num()),
       freeBatchMax: opt(num()),
       answerContextSize: opt(num()),
       answerSenderHistorySize: opt(num()),
