@@ -10,7 +10,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { loadPrompts } from "../src/prompt/index.ts";
@@ -26,7 +26,9 @@ import {
 import { anima38bBackend } from "../src/tools/draw/backends/anima3.8b/index.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const PROMPTS = loadPrompts(join(ROOT, "prompt"));
+const DRAW_MESSAGES = JSON.parse(readFileSync(join(ROOT, "src/tools/draw/messages.json"), "utf8")) as Record<string, string>;
+const BASE_PROMPTS = loadPrompts(join(ROOT, "prompt"));
+const PROMPTS = { ...BASE_PROMPTS, messages: { ...BASE_PROMPTS.messages, ...DRAW_MESSAGES } };
 const MODEL_REF = { provider: "gw", modelId: "Planner" };
 const FAKE_MODEL = { id: "Planner", provider: "gw", api: "openai-completions" };
 
@@ -481,7 +483,16 @@ test("角色卡端到端规划：目录注入、characters 解析、fast 兼容�
       assert.equal(recovered.cardBundle, undefined);
     }
 
-    // explicitRef + characters 同样因 ref 互斥触发自纠
+    // explicitRef：不加载/注入角色卡目录；且若模型仍传 characters，返回单向提示保留 ref 并去掉 characters
+    const explicitRefNoCatalog = makeModels([toolCall({ ...VALID_DUAL, ref: "inbound/a.png" })]);
+    await planCloudDraw(baseInput(
+      explicitRefNoCatalog.models,
+      new LocalDrawSessionStore(),
+      { drawCardsRoot: cardsRoot, explicitRef: "inbound/a.png" },
+    ));
+    assert.match(String(explicitRefNoCatalog.calls[0].systemPrompt), /当前未配置角色卡/);
+    assert.doesNotMatch(String(explicitRefNoCatalog.calls[0].systemPrompt), /`claude`/);
+
     const explicitConflict = makeModels([
       toolCall({ ...VALID_DUAL, characters: ["claude"] }),
       toolCall({ ...VALID_DUAL, ref: "inbound/a.png" }),
@@ -493,6 +504,22 @@ test("角色卡端到端规划：目录注入、characters 解析、fast 兼容�
     ));
     assert.equal(explicitConflict.calls.length, 2);
     assert.equal(recoveredRef.args.ref, "inbound/a.png");
+    const conflictRetryMsg = explicitConflict.calls[1].messages[2] as { content: Array<{ text: string }> };
+    assert.match(conflictRetryMsg.content[0].text, /请保留 ref 并去掉 characters/);
+    assert.doesNotMatch(conflictRetryMsg.content[0].text, /或去掉 ref/);
+
+    // characters: [] / null 视作省略，非空含非字符串或空白串触发自纠
+    for (const omitted of [[], null]) {
+      const omitMock = makeModels([toolCall({ ...VALID_DUAL, characters: omitted })]);
+      const omitPlan = await planCloudDraw(baseInput(omitMock.models, new LocalDrawSessionStore(), { drawCardsRoot: cardsRoot }));
+      assert.equal(omitMock.calls.length, 1);
+      assert.equal(omitPlan.cardBundle, undefined);
+    }
+    for (const badElems of [["  "], [123]]) {
+      const badElemMock = makeModels([toolCall({ ...VALID_DUAL, characters: badElems }), toolCall(VALID_DUAL)]);
+      await planCloudDraw(baseInput(badElemMock.models, new LocalDrawSessionStore(), { drawCardsRoot: cardsRoot }));
+      assert.equal(badElemMock.calls.length, 2);
+    }
 
     // 4. 热切到不支持 characterCards 的后端（anima3.8b）或未部署角色卡目录：隐藏目录，纯文生图放行，传 characters 拒绝
     const animaSwitch = makeModels([toolCall(VALID_DUAL)]);
@@ -519,6 +546,28 @@ test("角色卡端到端规划：目录注入、characters 解析、fast 兼容�
     const emptyDisk = makeModels([toolCall(VALID_DUAL)]);
     await planCloudDraw(baseInput(emptyDisk.models, new LocalDrawSessionStore(), { drawCardsRoot: emptyRoot }));
     assert.match(String(emptyDisk.calls[0].systemPrompt), /当前未配置角色卡/);
+
+    // 5. CardAssetError（规划期间磁盘资产被删或损坏）：立即 fail-closed 退出循环，严禁进入 drawerRetry 降级出图
+    let deletedOnCall = false;
+    const toctouBase = makeModels([
+      toolCall({ ...VALID_DUAL, characters: ["claude"] }),
+      toolCall(VALID_DUAL),
+    ]);
+    const toctouModels = {
+      getModel: toctouBase.models.getModel,
+      streamSimple: (model: unknown, context: Call, options?: Record<string, unknown>) => {
+        if (!deletedOnCall) {
+          deletedOnCall = true;
+          unlinkSync(join(cardsRoot, "characters", "claude.jpg"));
+        }
+        return toctouBase.models.streamSimple(model as never, context as never, options as never);
+      },
+    } as never;
+    await assert.rejects(
+      planCloudDraw(baseInput(toctouModels, new LocalDrawSessionStore(), { drawCardsRoot: cardsRoot })),
+      (err: unknown) => err instanceof CloudDrawerError && err.code === "invalid_args",
+    );
+    assert.equal(toctouBase.calls.length, 1, "CardAssetError 绝不得进入 drawerRetry");
   } finally {
     rmSync(cardsRoot, { recursive: true, force: true });
     rmSync(emptyRoot, { recursive: true, force: true });

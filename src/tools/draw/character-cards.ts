@@ -2,7 +2,7 @@
  * 角色卡与风格锚点资产加载、磁盘安全校验及轻 LoRA 去重解析。
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative } from "node:path";
 import { DRAW_CARDS_ROOT } from "../../paths.ts";
 import {
@@ -19,8 +19,16 @@ export const MAX_CARD_CHARACTERS = 3;
 export const REQUIRED_STYLE_ANCHORS = ["01", "02", "03"] as const;
 const MAX_STATIC_CARD_BYTES = 15 * 1024 * 1024;
 const SAFE_CARD_FILE_RE = /^[a-z0-9][a-z0-9_-]*\.(?:png|jpg|jpeg)$/;
-const STYLE_ANCHOR_EXTS = [".jpg", ".jpeg", ".png"] as const;
+const IMAGE_CANDIDATE_EXTS = [".jpg", ".jpeg", ".png"] as const;
 const ANIMA_WAN_TARGET = { backendId: "anima3.8b-wan", loraFamily: "anima" } as const;
+
+/** 角色卡 / 风格锚点磁盘资产校验或读取失败（宿主资产故障，不得退化为参数自纠）。 */
+export class CardAssetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CardAssetError";
+  }
+}
 
 export interface DiskAsset {
   readonly id: string;
@@ -86,6 +94,15 @@ function probeSafeFile(
     if (!st.isFile() || st.size <= 0 || st.size > MAX_STATIC_CARD_BYTES) return undefined;
     const realFile = realpathSync(candidate);
     if (!isInsideRealDir(realDir, realFile)) return undefined;
+    const header = Buffer.alloc(8);
+    const fd = openSync(realFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+    let bytesRead = 0;
+    try {
+      bytesRead = readSync(fd, header, 0, 8, 0);
+    } finally {
+      closeSync(fd);
+    }
+    if (!hasValidImageMagic(header.subarray(0, bytesRead), ext)) return undefined;
     return { absPath: realFile, ext };
   } catch {
     return undefined;
@@ -115,22 +132,27 @@ function readVerifiedAsset(id: string, absPath: string, ext: "png" | "jpg"): Dis
   try {
     const st = lstatSync(absPath);
     if (!st.isFile() || st.size <= 0 || st.size > MAX_STATIC_CARD_BYTES) {
-      throw new Error(`静态图片资产不可用或大小越界：${id}`);
+      throw new CardAssetError(`静态图片资产不可用或大小越界：${id}`);
     }
     realFile = realpathSync(absPath);
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith("静态图片资产")) throw err;
-    throw new Error(`静态图片资产读取失败（文件不存在或权限异常）：${id}`);
+    if (err instanceof CardAssetError) throw err;
+    throw new CardAssetError(`静态图片资产读取失败（文件不存在或权限异常）：${id}`);
   }
   if (!isInsideRealDir(expectedDir, realFile) || realFile !== absPath) {
-    throw new Error(`静态图片资产路径校验失败（疑似符号链接逃逸）：${id}`);
+    throw new CardAssetError(`静态图片资产路径校验失败（疑似符号链接逃逸）：${id}`);
   }
-  const bytes = readFileSync(realFile);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(realFile);
+  } catch {
+    throw new CardAssetError(`静态图片资产读取失败（文件不存在或权限异常）：${id}`);
+  }
   if (bytes.length === 0 || bytes.length > MAX_STATIC_CARD_BYTES) {
-    throw new Error(`静态图片资产字节大小越界：${id}`);
+    throw new CardAssetError(`静态图片资产字节大小越界：${id}`);
   }
   if (!hasValidImageMagic(bytes, ext)) {
-    throw new Error(`静态图片资产格式校验失败（非合法 ${ext.toUpperCase()} 文件）：${id}`);
+    throw new CardAssetError(`静态图片资产格式校验失败（非合法 ${ext.toUpperCase()} 文件）：${id}`);
   }
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return { id, absPath: realFile, ext, sha256, bytes };
@@ -147,7 +169,7 @@ export function loadAvailableCharacterCards(
   const styleAnchors: { readonly id: string; readonly absPath: string; readonly ext: "png" | "jpg" }[] = [];
   if (stylesDir) {
     for (const id of REQUIRED_STYLE_ANCHORS) {
-      for (const extSuffix of STYLE_ANCHOR_EXTS) {
+      for (const extSuffix of IMAGE_CANDIDATE_EXTS) {
         const found = probeSafeFile(stylesDir, `${id}${extSuffix}`);
         if (found) {
           styleAnchors.push({ id, absPath: found.absPath, ext: found.ext });
@@ -161,9 +183,20 @@ export function loadAvailableCharacterCards(
   const byKey = new Map<string, AvailableCardEntry>();
   if (charsDir) {
     for (const entry of entries) {
-      if (entry.group === "style" || !entry.card || !SAFE_CARD_FILE_RE.test(entry.card)) continue;
+      if (entry.group === "style") continue;
       if (byKey.has(entry.key)) continue;
-      const found = probeSafeFile(charsDir, entry.card);
+      let found: { readonly absPath: string; readonly ext: "png" | "jpg" } | undefined;
+      if (entry.card) {
+        if (!SAFE_CARD_FILE_RE.test(entry.card)) continue;
+        found = probeSafeFile(charsDir, entry.card);
+      } else {
+        for (const extSuffix of IMAGE_CANDIDATE_EXTS) {
+          const candidate = `${entry.key}${extSuffix}`;
+          if (!SAFE_CARD_FILE_RE.test(candidate)) continue;
+          found = probeSafeFile(charsDir, candidate);
+          if (found) break;
+        }
+      }
       if (!found) continue;
       const item: AvailableCardEntry = { entry, cardPath: found.absPath, cardExt: found.ext };
       cards.push(item);
@@ -227,7 +260,7 @@ export function resolveCardBundle(
   const loraWeights = new Map<string, number>();
   const cardV8Tags: string[] = [];
   for (const { entry } of resolvedEntries) {
-    const tags = entry.cardV8Tags?.trim();
+    const tags = entry.cardV8Tags?.trim() || entry.inject.trim();
     if (tags) cardV8Tags.push(tags);
 
     const effectiveWeight = entry.cardLoraWeight ?? DEFAULT_CARD_LORA_WEIGHT;

@@ -4,8 +4,9 @@
  * 用法：
  *   node scripts/draw-cards/sync-ai-chan-sheets.ts --source /path/to/ai-chan-sheets [--only deepseek,claude] [--dry-run]
  */
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { basename, extname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { DRAW_CARDS_ROOT } from "../../src/paths.ts";
 import { listCharacters } from "../../src/tools/characters.ts";
@@ -81,7 +82,12 @@ function walkImages(dir: string): string[] {
   return out.sort();
 }
 
-function findSourceForKey(files: readonly string[], key: string, aliases: readonly string[]): string | undefined {
+export function findSourceForKey(
+  files: readonly string[],
+  sourceRoot: string,
+  key: string,
+  aliases: readonly string[] = [],
+): string | undefined {
   const needles = [key, ...aliases]
     .map((s) => s.toLowerCase().replace(/[\s_-]+/g, ""))
     .filter((s) => s.length >= 2);
@@ -91,10 +97,19 @@ function findSourceForKey(files: readonly string[], key: string, aliases: readon
     if (needles.some((n) => stem === n)) return file;
   }
   for (const file of files) {
-    const hay = file.toLowerCase().replace(/[\s_-]+/g, "");
+    const rel = relative(sourceRoot, file);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+    const hay = rel.toLowerCase().replace(/[\s_-]+/g, "");
     if (needles.some((n) => hay.includes(n))) return file;
   }
   return undefined;
+}
+
+export function assertJpegCardFilename(card: string): void {
+  const ext = extname(card).toLowerCase();
+  if (ext !== ".jpg" && ext !== ".jpeg") {
+    throw new Error(`角色卡目标文件 ${card} 非 .jpg/.jpeg 后缀，拒绝写入 JPEG 字节`);
+  }
 }
 
 function findIntervals(flags: readonly boolean[], minGap: number): Segment[] {
@@ -303,7 +318,8 @@ async function main(): Promise<void> {
 
   let synced = 0;
   for (const entry of targets) {
-    const src = findSourceForKey(allFiles, entry.key, entry.match);
+    assertJpegCardFilename(entry.card!);
+    const src = findSourceForKey(allFiles, sourceRoot, entry.key, entry.match);
     if (!src) {
       console.warn(`[sync-ai-chan-sheets] 未找到 ${entry.key}（${entry.name}）的原图，跳过`);
       continue;
@@ -321,7 +337,14 @@ async function main(): Promise<void> {
   console.log(`完成：处理 ${synced}/${targets.length} 张角色卡，目标目录 ${outDir}`);
 }
 
-const isCliEntry = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
+const isCliEntry = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
 if (isCliEntry) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));

@@ -144,7 +144,7 @@
   "yugangNodes": {
     "repo": "git@github.com:mhbzhy-lost/yugang-comfyui-nodes.git",
     "httpsRepo": "https://github.com/mhbzhy-lost/yugang-comfyui-nodes.git",
-    "sha": "cd6c2c727ee5690cd4784f6df7aba6f9922a1a28",
+    "sha": "e496387fcb8a1390b8ce9c170b5ddc82083228ac",
     "dirs": [
       "yugang_pose_layout",
       "yugang_composition",

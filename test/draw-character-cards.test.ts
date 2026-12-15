@@ -8,12 +8,14 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CHARACTERS, type CharacterEntry } from "../src/tools/characters.ts";
 import {
+  CardAssetError,
   MAX_CARD_CHARACTERS,
   REQUIRED_STYLE_ANCHORS,
   formatCardCatalogForDrawer,
   loadAvailableCharacterCards,
   resolveCardBundle,
 } from "../src/tools/draw/character-cards.ts";
+import { assertJpegCardFilename, findSourceForKey } from "../scripts/draw-cards/sync-ai-chan-sheets.ts";
 
 const MINIMAL_JPEG = Buffer.from([
   0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9,
@@ -185,12 +187,91 @@ test("规划后磁盘文件被删除或替换为非图片内容时 fail-closed�
     const catalog = loadAvailableCharacterCards(root);
 
     unlinkSync(join(root, "characters", "deepseek.jpg"));
-    assert.throws(() => resolveCardBundle(["deepseek"], catalog), /读取|不存在|ENOENT|不可用/);
+    assert.throws(
+      () => resolveCardBundle(["deepseek"], catalog),
+      (err: unknown) => err instanceof CardAssetError && /读取|不存在|ENOENT|不可用/.test(err.message),
+    );
 
     // 替换为伪造非 JPEG 文本
     writeFileSync(join(root, "characters", "claude.jpg"), "not a jpeg");
-    assert.throws(() => resolveCardBundle(["claude"], catalog), /格式|魔数|图片/);
+    assert.throws(
+      () => resolveCardBundle(["claude"], catalog),
+      (err: unknown) => err instanceof CardAssetError && /格式|魔数|图片/.test(err.message),
+    );
   } finally {
     cleanup();
   }
+});
+
+test("扫描期魔数校验降级跳过伪造图片（F-56f26a1ad9e3）", () => {
+  const { root, cleanup } = makeCardsFixture();
+  try {
+    writeStyleAnchors(root);
+    // PNG 字节错存为 .jpg、非图片文本存为 .jpg
+    writeFileSync(join(root, "characters", "claude.jpg"), MINIMAL_PNG);
+    writeFileSync(join(root, "characters", "deepseek.jpg"), "not an image");
+    writeFileSync(join(root, "characters", "qwen.jpg"), MINIMAL_JPEG);
+
+    const catalog = loadAvailableCharacterCards(root);
+    assert.equal(catalog.ready, true);
+    assert.deepEqual(catalog.cards.map((c) => c.entry.key), ["qwen"]);
+
+    // 风格锚点 01.jpg 被替换成 PNG 字节时整个目录降级为未就绪
+    writeFileSync(join(root, "style-anchors", "01.jpg"), MINIMAL_PNG);
+    const badAnchorCatalog = loadAvailableCharacterCards(root);
+    assert.equal(badAnchorCatalog.ready, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("未显式配 card/cardV8Tags 的非 style 条目按 key.jpg/.jpeg/.png 自动探测并回退 inject（F-9290e39d4240）", () => {
+  const { root, cleanup } = makeCardsFixture();
+  try {
+    writeStyleAnchors(root);
+    // elysia 已在 honkai3rd.json 显式配置 card: elysia.jpg
+    writeFileSync(join(root, "characters", "elysia.jpg"), MINIMAL_JPEG);
+    // 无显式 card 与 cardV8Tags 的条目（如 yuuka）自动按 .png 回退探测并回退 inject
+    const yuukaBare: CharacterEntry = {
+      ...CHARACTERS.find((e) => e.key === "yuuka")!,
+      card: undefined,
+      cardSummary: undefined,
+      cardV8Tags: undefined,
+    };
+    writeFileSync(join(root, "characters", "yuuka.png"), MINIMAL_PNG);
+
+    const entries = CHARACTERS.map((e) => (e.key === "yuuka" ? yuukaBare : e));
+    const catalog = loadAvailableCharacterCards(root, entries);
+    assert.equal(catalog.ready, true);
+    assert.ok(catalog.byKey.has("elysia"));
+    assert.ok(catalog.byKey.has("yuuka"));
+    assert.equal(catalog.byKey.get("yuuka")?.cardExt, "png");
+
+    const bundle = resolveCardBundle(["elysia", "yuuka"], catalog);
+    assert.match(bundle.cardV8Tags[0]!, /ElysiaHi3/);
+    assert.equal(bundle.cardV8Tags[1], yuukaBare.inject);
+
+    const rendered = formatCardCatalogForDrawer(catalog);
+    assert.match(rendered, /elysia/);
+    assert.match(rendered, /yuuka/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("sync-ai-chan-sheets 匹配范围隔离与非 JPEG 后缀拒绝（F-47f873a708c5 & F-4ea95b762b32）", () => {
+  const sourceRoot = "/tmp/claude-sheets-cache";
+  const files = [
+    "/tmp/claude-sheets-cache/other/unknown_sheet.png",
+    "/tmp/claude-sheets-cache/sub/deepseek_v2.png",
+  ];
+  assert.equal(findSourceForKey(files, sourceRoot, "claude", ["克劳德"]), undefined);
+  assert.equal(
+    findSourceForKey(files, sourceRoot, "deepseek", ["鲸鱼娘"]),
+    "/tmp/claude-sheets-cache/sub/deepseek_v2.png",
+  );
+
+  assert.doesNotThrow(() => assertJpegCardFilename("claude.jpg"));
+  assert.doesNotThrow(() => assertJpegCardFilename("claude.JPEG"));
+  assert.throws(() => assertJpegCardFilename("claude.png"), /\.jpg\/\.jpeg/);
 });

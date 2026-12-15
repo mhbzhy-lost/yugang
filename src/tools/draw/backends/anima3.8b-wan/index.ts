@@ -15,6 +15,7 @@ import {
   createAnimaLoraNode,
   escapeInjected,
   fitFastBaseSize,
+  insertRoleAfterSubjectCount,
   joinPromptSegments,
   LAYOUT_PROMPT_SLOT,
   normalizeAnimaPrompt,
@@ -367,7 +368,7 @@ function buildCardGraph(request: DrawBuildRequest): DrawBuiltGraph {
 
   const stripScoreTags = request.promptProfile?.stripScoreTags;
   const normPrompt = normalizeAnimaPrompt(request.prompt, { stripScoreTags });
-  const baseTokens = normPrompt.split(",").map((t) => t.trim()).filter(Boolean);
+  const baseTokens = normPrompt.split(/[,.;!?]/).map((t) => t.trim()).filter(Boolean);
   const seenTokens = new Set(baseTokens.map((t) => t.toLowerCase()));
   const uniqueCardTags: string[] = [];
   for (const rawTag of request.cardPromptTags ?? []) {
@@ -383,6 +384,10 @@ function buildCardGraph(request: DrawBuildRequest): DrawBuiltGraph {
     }
   }
 
+  const mergedPrompt = uniqueCardTags.length > 0
+    ? insertRoleAfterSubjectCount(normPrompt, uniqueCardTags.join(", "))
+    : normPrompt;
+
   const tplOpts = {
     stripScoreTags,
     prefixOverride: request.promptProfile?.qualityPrefix,
@@ -391,7 +396,7 @@ function buildCardGraph(request: DrawBuildRequest): DrawBuiltGraph {
   };
   g["25"].inputs.text = renderPromptTemplate(
     String(g["25"].inputs.text),
-    [normPrompt, ...uniqueCardTags],
+    [mergedPrompt],
     tplOpts,
   );
   g["26"].inputs.text = renderNegativeTemplate(String(g["26"].inputs.text), {

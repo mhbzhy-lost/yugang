@@ -533,3 +533,31 @@ test("anima3.8b-wan 角色卡模式：card / card-hd / fast、6 槽参考图、3
     }),
   );
 });
+
+test("anima3.8b-wan 角色卡 tag 去重（含句号前末词）与人数词后/光影句前逗号插入（F-d324af9d0728）", () => {
+  const cardRefs4 = [
+    "yugang-card-deepseek-0123456789ab.jpg",
+    "yugang-style-01-abcdef012345.jpg",
+    "yugang-style-02-abcdef012345.jpg",
+    "yugang-style-03-abcdef012345.jpg",
+  ];
+  const built = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    hd: false,
+    prompt: "1girl, blue hair. Soft warm afternoon sunlight filters through glass.",
+    layoutPrompt: "Image 1 character sitting by a window.",
+    width: 1200,
+    height: 1600,
+    seed: 123,
+    cardRefNames: cardRefs4,
+    cardPromptTags: ["aigirls（deepseek）, blue hair, whale print"],
+  });
+  const pos25 = String(built.graph["25"]?.inputs.text);
+  assert.ok(
+    pos25.includes("1girl, aigirls（deepseek）, whale print, blue hair. Soft warm afternoon sunlight filters through glass."),
+    `unexpected pos25: ${pos25}`,
+  );
+  assert.equal(pos25.match(/blue hair/g)?.length ?? 0, 1, `blue hair 不得重复注入: ${pos25}`);
+  assert.doesNotMatch(pos25, /glass\. aigirls/);
+});

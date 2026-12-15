@@ -441,5 +441,11 @@ test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规
   }
   const claude = aiGirls.find((e) => e.key === "claude")!;
   assert.equal(claude.cardLoraWeight, 0);
+
+  const elysia = listCharacters("honkai3rd").find((e) => e.key === "elysia")!;
+  assert.equal(elysia.card, "elysia.jpg");
+  assert.ok(elysia.cardSummary && elysia.cardSummary.trim().length > 0);
+  assert.match(elysia.cardV8Tags ?? "", /ElysiaHi3/);
+  assert.match(elysia.cardV8Tags ?? "", /Ely_One/);
 });
 

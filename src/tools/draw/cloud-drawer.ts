@@ -20,6 +20,7 @@ import type { AssistantMessage, Models, Tool, ToolResultMessage } from "@earendi
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import {
+  CardAssetError,
   formatCardCatalogForDrawer,
   loadAvailableCharacterCards,
   resolveCardBundle,
@@ -133,11 +134,18 @@ function pickKnownKeys(raw: unknown, messages: Record<string, string>): DrawArgs
     if (!Object.hasOwn(raw, key)) continue;
     const val = (raw as Record<string, unknown>)[key];
     if (key === "characters") {
-      if (val === undefined) continue;
-      if (!Array.isArray(val) || val.length === 0 || val.some((item) => typeof item !== "string")) {
+      if (val === undefined || val === null || (Array.isArray(val) && val.length === 0)) continue;
+      if (!Array.isArray(val)) {
         throw new Error(messages["draw_card_characters_type"] ?? "draw_card_characters_type");
       }
-      out["cardCharacters"] = val.map((item) => item.trim());
+      const trimmed: string[] = [];
+      for (const item of val) {
+        if (typeof item !== "string" || !item.trim()) {
+          throw new Error(messages["draw_card_characters_type"] ?? "draw_card_characters_type");
+        }
+        trimmed.push(item.trim());
+      }
+      out["cardCharacters"] = trimmed;
       continue;
     }
     out[key] = val;
@@ -214,10 +222,11 @@ async function planCloudDrawWithModel(
 
   const snap = input.store.snapshot(input.sessionKey);
   const turns = input.reset ? [] : snap.turns;
+  const explicitRef = normalizeRefInput(input.explicitRef);
   const backendId = input.drawMainBackend?.() ?? MAIN_DRAW_BACKEND_ID;
   const activeBackend = getDrawBackend(backendId, input.drawBackends);
   const supportsCards = activeBackend?.capabilities.characterCards === true;
-  const cardCatalog = supportsCards ? loadAvailableCharacterCards(input.drawCardsRoot) : undefined;
+  const cardCatalog = supportsCards && explicitRef === undefined ? loadAvailableCharacterCards(input.drawCardsRoot) : undefined;
   const characterCardsText = cardCatalog ? formatCardCatalogForDrawer(cardCatalog) : "当前未配置角色卡";
   const systemPrompt = renderTemplate(input.prompts.drawer, { characterCards: characterCardsText });
   const schema = input.prompts.drawerToolSchema;
@@ -226,7 +235,6 @@ async function planCloudDrawWithModel(
     description: typeof schema.description === "string" ? schema.description : "",
     parameters: (schema.parameters ?? {}) as Tool["parameters"],
   };
-  const explicitRef = normalizeRefInput(input.explicitRef);
   const messages: PlanMessage[] = [{ role: "user", content: buildUserContent(input.instruction, turns, input.reset === true, explicitRef), timestamp: Date.now() }];
 
   let lastError = "";
@@ -313,6 +321,9 @@ async function planCloudDrawWithModel(
           ...(cardBundle ? { cardBundle } : {}),
         };
       } catch (error) {
+        if (error instanceof CardAssetError) {
+          throw new CloudDrawerError("invalid_args", error.message);
+        }
         lastError = error instanceof Error ? error.message : String(error);
       }
     }
