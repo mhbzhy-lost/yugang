@@ -1,0 +1,143 @@
+{
+  "tools": [
+    {
+      "name": "tags",
+      "description": "角色 / 画风 LoRA 词表（含服装名清单）+ Danbooru 热门词（通用 / 画师 / 作品 / 角色）+ Anima 双人 / 遮挡构图速查。画角色、画风或点名画师前先查这里，拿到准确的 LoRA key、触发词与 tag 写法",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "keyword": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "角色 / 画风 / 画师名或 Danbooru 高频通用视觉词（如 elysia / 爱莉希雅 / hsr / wlop / @wlop / backlighting），或构图主题词（双人 / 遮挡）。不填或填 lora 时列出全部 LoRA 总表"
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "description": "批量查词：一次查多个角色、画风、画师、高频通用 tag 或构图主题词（≤10 项）。按【词】分段返回，每段规则同 keyword；与 keyword 同传时合并去重，keyword 排最前"
+          },
+          "category": {
+            "type": "string",
+            "enum": ["general", "character", "artist", "copyright"],
+            "description": "可选：只看 Danbooru 词表的指定类别——general 高频通用 tag、artist 画师（回执自动带 @ 前缀）、copyright 作品、character 角色。不影响 LoRA 条目与构图速查"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "draw",
+      "description": "本地动漫向画图 / 改图（同步执行，出图后自动发到群里）：自然语言描述画面，由专职规划模型转成画图参数；适合动漫角色、单人 / 双人、多轮增量修改。一轮只画一张",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "instruction": {
+            "type": "string",
+            "description": "清晰的自然语言画图要求（中文即可，2000 字以内）：写清画面内容、人物外貌发色与衣着、动作互动、前后遮挡、镜头视角与景别、场景氛围，并原样保留任务里点名的比例 / 快速 / 高清等要求。不用自己写 danbooru tag 或挑参数，专职画图模型会据此规划"
+          },
+          "ref": {
+            "type": "string",
+            "description": "可选：改图用的参考图，填任务给出的 inbound/… 路径（只认任务里真实出现过的路径，不要编）。填了就按改图处理，比例沿用参考图"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "可选：画全新画面时传 true，不带上一次的画图设定（默认在上一次基础上增量修改）"
+          }
+        },
+        "required": ["instruction"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "qwen_draw",
+      "description": "本地 Qwen-Image 画图 / 改图（同步执行，出图后自动发到群里）：自然语言句子描述，适合要出现文字的图、2K 高清大图、按参考图重绘。与 draw 共用同一台 ComfyUI，一次只能跑一个",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "画面描述，自然语言完整句子（中文或英文都行，不是 danbooru tag）：主体放句首，再写场景、光线、风格；要图里出现文字时用引号框住内容（如招牌写「鱼缸咖啡」）。800 字以内"
+          },
+          "resolution": {
+            "type": "integer",
+            "enum": [1024, 2048],
+            "description": "分辨率档：1024 标准域（约 1MP，快）/ 2048 原生 2K 高清（约一分钟）；不填默认 1024。带 ref 时是重绘的目标域"
+          },
+          "ratio": {
+            "type": "string",
+            "enum": ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "9:19.5"],
+            "description": "画面宽高比：方图 1:1、竖图 3:4 / 2:3 / 9:16、手机竖屏壁纸 9:19.5、横图 4:3 / 3:2 / 16:9；不填默认 1:1。带 ref 时无效（沿用参考图比例）"
+          },
+          "fast": {
+            "type": "boolean",
+            "description": "true 用 turbo 速度档（8 步，更快、细节略降）；不填用质量档（25 步）"
+          },
+          "ref": {
+            "type": "string",
+            "description": "参考图路径（任务给出的 inbound/… 路径，png / jpg / webp）：2.1 会真的看图并锚定构图重绘——改内容、换风格、提分辨率都靠它；不填从零画"
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "随机种子：想复现同一张图时填上次的结果；不填每次随机"
+          }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "draw_remote",
+      "description": "远程在线画图 / 改图（同步执行，出图后自动发到群里）。通道（GPT Image / Wan / Qwen / Gemini）由主人在配置里热配置，你不选通道、不填模型名；适合任务点名在线 / 云端画图、多张参考图改图。一次最多 5 张参考图",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "画面描述，自然语言句子，中文或英文，4000 字以内。想要横版 / 竖版可以传 aspect_ratio，或把构图写进去"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "description": "参考图路径列表，填任务给出的 inbound/… 或 gen/… 路径（可带方括号），最多 5 张（qwen 通道最多 3 张），单张 10MB 以内；传了就是改图，不传是纯文生图"
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "enum": ["1:1", "3:4", "4:3", "9:16", "16:9", "9:19.5"],
+            "description": "画面比例；qwen / wan 通道全部生效，gemini 通道不支持 9:19.5（传了会被拒，可改 9:16），gpt 通道忽略（在 prompt 里写构图）"
+          }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "wan_gif",
+      "description": "固定低规格 Wan 动图（同步执行，出图后自动发到群里）：输出 280×280、5fps 的 GIF。只在任务要动图时用",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "GIF 画面与动作描述，自然语言，800 字以内"
+          },
+          "ref": {
+            "type": "string",
+            "description": "可选参考图路径，只能是任务给出的 inbound/… 或 gen/… 图片"
+          }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
