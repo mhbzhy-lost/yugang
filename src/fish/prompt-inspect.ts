@@ -51,7 +51,7 @@ import {
   type ChatsState,
   type WatchedPerson,
 } from "../store.ts";
-import { DISABLED_TOOL_PACKAGES } from "../tools/loader.ts";
+import { DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../tools/loader.ts";
 import { MASTER_ONLY_TOOL_NAMES } from "../tools/catalog.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
@@ -177,6 +177,8 @@ export interface PromptInspectReport {
     eagerTotalChars: number;
     masterOnlyTools: string[];
     disabledPackages: string[];
+    /** 已下沉为子代理内核、不进主鱼工具面的旧工具包（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES）。 */
+    subagentInternalPackages: string[];
   };
   userMessage: {
     text: string;
@@ -700,6 +702,12 @@ export async function inspectInitialSessionPrompt(
         : {}),
       emit: () => {},
       react: () => {},
+      // 异步任务面（生产由 src/app/runtime.ts 恒注入协调器）：job_control 与 6 个 dispatch_* 派单入口都是 eager，
+      // 审查视图必须与真实工具面一致；这里只验注册不派单，给拖底抛错的桩即可
+      asyncJobs: { listForChat: () => [], cancel: () => false },
+      asyncJobCoordinator: { enqueue: () => {
+        throw new Error("prompt 审查不派单");
+      } },
       now: () => nowTs,
     });
     fishRef = fish;
@@ -1045,6 +1053,7 @@ export async function inspectInitialSessionPrompt(
         eagerTotalChars,
         masterOnlyTools,
         disabledPackages: [...DISABLED_TOOL_PACKAGES].sort(),
+        subagentInternalPackages: [...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(),
       },
       userMessage: {
         text: userText,

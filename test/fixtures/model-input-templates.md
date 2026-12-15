@@ -185,10 +185,13 @@ fallback 视觉模型路径：
 当前没有新消息。你可以自由决定是否使用 say_* 工具开口。
 
 [可选动作]
-用 bili_search 按你的兴趣或群里最近的话题搜 B 站视频；遇到有意思的，用 video 看过后可以用 say_words 分享到群里。
+想找 B 站视频可以派 dispatch_research 去搜；拿到链接后用 video 看过觉得有意思，再用 say_words 分享到群里。
 ```
 
 不预选具体视频，不注入 ammoId，不附加“后续有新的动作可以加在这里”等元说明。
+
+> 2026-12-15 工具全面异步化（async-subagents Task 12）：`bili_search` 已下沉为调研子代理内核，末行由“用 bili_search 按你的兴趣……”
+> 改为上方现行文本；唯一事实源仍是 prompt/messages.md 的 ctx_browse_actions_line。
 
 ### 5.7 新闻选材（独立 Agent）
 

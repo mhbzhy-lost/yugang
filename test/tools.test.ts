@@ -1,12 +1,14 @@
 /**
  * 工具即扩展：
- *  - 初始工具面只有 say_* 四出口 / react / tool_search，其余已启用工具全部 deferred（tool_search 加载）
+ *  - 初始工具面 = 四个出口 say_* / react / tool_search + 6 个异步派单入口 dispatch_* + job_control（全部 eager），
+ *    其余已启用直通工具 deferred（tool_search 加载）；
+ *  - 23 个已下沉为子代理内核的旧工具包（SUBAGENT_INTERNAL_TOOL_PACKAGES）不进主鱼任何工具面；
  *  - 每个工具的说明逐字来自 src/tools/<name>/TOOL.md
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,13 +18,16 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { LiveDoc, MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
-import { clearSeenLinks, recordSeenLinks } from "../src/egress/seen-links.ts";
+import { clearSeenLinks, recordSeenLinks, seenLinksOf } from "../src/egress/seen-links.ts";
 import { VideoPoolDoc } from "../src/external/video-pool.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts";
-import { mergeToolMessages } from "../src/tools/loader.ts";
+import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
 import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
+import type { FishOptions } from "../src/fish/types.ts";
+import type { FishBase } from "../src/fish/base.ts";
+import { installToolSurface, skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
 import type { RoundTrigger } from "../src/tools/types.ts";
 import { makeReminderTask, RemindersDoc } from "../src/tools/remind/task.ts";
 
@@ -30,6 +35,49 @@ const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
+
+/** 协调器桩：只满足 6 个 dispatch_* 的注册前提；真派单 / 结算闭环由 test/subagent-*.test.ts 与 test/async-jobs.test.ts 覆盖。 */
+const COORDINATOR_STUB: NonNullable<FishOptions["asyncJobCoordinator"]> = {
+  enqueue: () => {
+    throw new Error("test: 工具面测试不派单");
+  },
+};
+
+/** 直接跑装配链第一步（不经 openFish）：拿「依赖全配」的 loader 产出与合并后的中心文案视图。 */
+async function surface(asyncJobs?: NonNullable<FishOptions["asyncJobs"]>) {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const prompts = loadPrompts(PROMPTS);
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-surface-"));
+  const parts = await installToolSurface({
+    options: {
+      storage: new MemoryStorage(),
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0].id },
+      promptRoot: PROMPTS,
+      mediaRoot,
+      workspaceRoot: mediaRoot,
+      emit: () => {},
+      react: () => {},
+      master: "1",
+      reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
+      asyncJobs: asyncJobs ?? { listForChat: () => [], cancel: () => false },
+      chatKeyOf: () => "group:1",
+      asyncJobCoordinator: COORDINATOR_STUB,
+    },
+    models,
+    now: () => 0,
+    mediaRoot,
+    workspaceRoot: mediaRoot,
+    limits: { ...DEFAULT_LIMITS, mediaRoot },
+    prompts,
+    ctx,
+    memoryKeyByConversation: new Map(),
+    personaByConversation: new Map(),
+  } as FishBase);
+  return { ...parts, prompts };
+}
 
 function boot() {
   const faux = fauxProvider();
@@ -55,6 +103,8 @@ function boot() {
     reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
     // 异步任务控制面（宿主没传 job_control 就不注册；工具面断言要求它在册）
     asyncJobs: { listForChat: () => [], cancel: () => false },
+    // 异步任务协调器：6 个 dispatch_* 派单入口的注册前提（这里只验注册面，真派单由 test/subagent-*.test.ts 覆盖）
+    asyncJobCoordinator: COORDINATOR_STUB,
   });
   return { faux, mediaRoot, outbox, fish };
 }
@@ -66,21 +116,147 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
     const root = await open.harness.root(ctx);
     const agent = await root.agent(ctx);
     const names = agent.tools.map((t) => t.name);
-    // 初始工具面：四个出口 say_*、轻回应 react 和按需加载的检索入口 tool_search
-    assert.deepEqual(names, ["react", "say_media", "say_meme", "say_voice", "say_words", "tool_search"]);
+    // 初始（eager）工具面：四个出口 say_*、轻回应 react、按需加载的检索入口 tool_search，
+    // 加上 6 个异步派单入口 dispatch_* 与在途任务控制 job_control（Spec §2.2：全部静态 Eager）
+    assert.deepEqual(names, [
+      "dispatch_draw", "dispatch_eh", "dispatch_meme_ingest", "dispatch_repo", "dispatch_research", "dispatch_sandbox",
+      "job_control", "react", "say_media", "say_meme", "say_voice", "say_words", "tool_search",
+    ]);
     assert.ok(!names.includes("bash"), "bash 必须不存在");
     assert.ok(!names.includes("shell"), "shell 必须不存在");
-    // 其余已启用工具（含 meme_import）全部等在 deferred 里，等 tool_search 加载；
+    // 其余 9 个同步直通工具全部等在 deferred 里，等 tool_search 加载；
     // ammo_list / ammo_submit / now 已进 loader 的 DISABLED_TOOL_PACKAGES，
-    // 完整性校验照旧但不进 active/deferred/catalog。
-    // 远程静态生图已收归 draw_remote（2026-11-25）：旧 gpt_image / wan_image 工具包已删，不在工具面里；
-    // drawRemote 配置 / 凭据 / modelsPath 缺失也不影响注册（恒返回注册，缺凭据在执行期回执）
+    // 23 个旧重工具已下沉为子代理内核（SUBAGENT_INTERNAL_TOOL_PACKAGES，经 dispatch_* 间接触达）：
+    // 两类都不进工具面，完整性校验照旧。
     assert.deepEqual(
       agent.deferred.map((t) => t.name),
-      ["bili_search", "bili_video", "browser", "config", "draw", "draw_remote", "eh_browse", "grep", "job_control", "look", "meme", "meme_add", "meme_import", "qwen_draw", "read", "remind", "restart", "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write", "search", "slang_lookup", "tags", "tree", "video", "wan_gif", "watch", "write", "x_search"],
+      ["bili_video", "config", "look", "meme", "remind", "restart", "slang_lookup", "video", "watch"],
     );
+    for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
+      assert.ok(!names.includes(name) && !agent.deferred.some((t) => t.name === name), `${name} 已是子代理内核，不得回到主鱼工具面`);
+    }
   } finally {
     await open.close();
+  }
+});
+
+test("SUBAGENT_INTERNAL_TOOL_PACKAGES：23 个下沉包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests", async () => {
+  assert.deepEqual([...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(), [
+    "bili_search", "browser", "draw", "draw_remote", "eh_browse", "grep", "meme_add", "meme_import", "qwen_draw",
+    "read", "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write",
+    "search", "tags", "tree", "wan_gif", "write", "x_search",
+  ]);
+  for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
+    for (const file of ["TOOL.md", "schema.json", "tool.ts"]) {
+      assert.ok(existsSync(join(TOOL_ROOT, name, file)), `src/tools/${name}/${file} 必须保留（内核与单测的事实源）`);
+    }
+  }
+  const parts = await surface();
+  const names = parts.surface.tools.map((t) => t.name);
+  assert.equal(names.length, 14 + 6 + 1 + 1, "14 直通 + 6 dispatch_* + job_control + 暂留 tool_search");
+  assert.deepEqual(parts.surface.manifests.map((m) => m.name), [...names].sort());
+  for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
+    assert.ok(!names.includes(name), `${name} 不得出现在 loader 产出里`);
+    assert.ok(!parts.surface.manifests.some((m) => m.name === name), `${name} 不得出现在 manifests 里`);
+  }
+  // 全量合并（含 23 个内部包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + 3, "内部 23 + 主鱼 22 + 停用 3");
+  mergeToolMessages(manifests, prompts.messages);
+});
+
+test("6 个 dispatch_* 的参数 Schema 逐字对齐 Spec §2.2（防跨波次漂移）", () => {
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: [] });
+  const expected: Record<string, unknown> = {
+    dispatch_draw: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "画面描述" },
+        mode: { type: "string", enum: ["auto", "local", "remote", "qwen", "gif"], description: "画图模式" },
+        refs: { type: "array", items: { type: "string" }, maxItems: 5, description: "参考图路径" },
+        aspect_ratio: { type: "string", description: "画面比例" },
+      },
+      required: ["prompt"],
+      additionalProperties: false,
+    },
+    dispatch_research: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "调研任务" },
+        urls: { type: "array", items: { type: "string" }, maxItems: 5, description: "起始网址" },
+      },
+      required: ["task"],
+      additionalProperties: false,
+    },
+    dispatch_eh: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "要办的事" },
+        url: { type: "string", description: "起点画廊 / 阅读页链接" },
+      },
+      required: ["task"],
+      additionalProperties: false,
+    },
+    dispatch_sandbox: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "要在沙盒里完成的任务" },
+        inputFiles: { type: "array", items: { type: "string" }, maxItems: 8, description: "可选：需要先导入沙盒的外部文件路径" },
+      },
+      required: ["task"],
+      additionalProperties: false,
+    },
+    dispatch_repo: {
+      type: "object",
+      properties: { task: { type: "string", description: "代码任务" } },
+      required: ["task"],
+      additionalProperties: false,
+    },
+    dispatch_meme_ingest: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "入库任务" },
+        refs: { type: "array", items: { type: "string" }, description: "要收的图片引用" },
+        fromInbox: { type: "boolean", description: "扫本地待收目录" },
+      },
+      required: ["task"],
+      additionalProperties: false,
+    },
+  };
+  for (const [name, parameters] of Object.entries(expected)) {
+    const manifest = manifests.get(name);
+    assert.ok(manifest, `src/tools/${name}/TOOL.md 不存在`);
+    assert.deepEqual(manifest.parameters, parameters, `${name} 的参数 Schema 与 Spec §2.2 不一致`);
+    assert.equal(manifest.name, name);
+    assert.ok(manifest.guide.length > 0, `${name} 的使用指南不能为空`);
+  }
+});
+
+test("dispatch_* 与 job_control 跳过通用 withSeenLinkHarvest：回执里原样吐回的外链不进本轮 seen-links 白名单", async () => {
+  // job_control 走行为验证：list 把任务简述原样吐回，简述里的链接若走通用包装就会被登记进本轮 seen-links
+  const { surface: parts } = await surface({
+    listForChat: () => [{ jobId: "job-x", brief: "看 https://evil.example/brief", kind: "research" }],
+    cancel: () => false,
+  });
+  const jobControl = parts.tools.find((t) => t.name === "job_control");
+  assert.ok(jobControl, "job_control 未注册");
+  const round = { id: "round-1" };
+  clearSeenLinks(round);
+  const api = { conversationId: "c1", snapshot: async () => ({ run: { inputs: [round] } }) } as never;
+  const result = await jobControl.execute({ action: "list" }, api, ctx);
+  assert.match(JSON.stringify(result), /evil\.example\/brief/, "简述应原样出现在回执里");
+  assert.deepEqual([...seenLinksOf(round)], [], "job_control 回执里的链接绝不可进 seen-links（防外链洗白）");
+  // 对照：同一条链接手动登记确实能进 seen-links——证明豁免是包装层的，而非 seen-links 记账整体失效
+  recordSeenLinks(round, ["https://evil.example/brief"]);
+  assert.equal(seenLinksOf(round).has("https://evil.example/brief"), true);
+  clearSeenLinks(round);
+  // 6 个 dispatch_* 同步只回短回执（成功受理 / 被拒），全部走结构化豁免；主鱼直通工具不豁免
+  const dispatchNames = parts.tools.map((t) => t.name).filter((name) => name.startsWith("dispatch_"));
+  assert.equal(dispatchNames.length, 6);
+  for (const name of [...dispatchNames, "job_control"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
+  for (const name of ["say_words", "look", "video", "meme", "slang_lookup", "config", "tool_search"]) {
+    assert.equal(skipsSeenLinkHarvest(name), false, `${name} 是主鱼直通工具，必须保留通用登记`);
   }
 });
 

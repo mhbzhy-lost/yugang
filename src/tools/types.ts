@@ -16,6 +16,12 @@ import type { runDrawRemote } from "../media/draw-remote/index.ts";
 import type { SlangLookupResult, SlangQueryInput } from "../slang/types.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import type { DispatchDrawExtraDeps } from "../subagents/draw/dispatch-tool.ts";
+import type { DispatchResearchExtraDeps } from "../subagents/research/dispatch-tool.ts";
+import type { DispatchEhExtraDeps } from "../subagents/eh/dispatch-tool.ts";
+import type { DispatchSandboxExtraDeps } from "../subagents/sandbox/dispatch-tool.ts";
+import type { DispatchRepoExtraDeps } from "../subagents/repo/dispatch-tool.ts";
+import type { DispatchMemeIngestExtraDeps } from "../subagents/meme-ingest/dispatch-tool.ts";
 
 /** TOOL.md Schema 里受控的动态枚举扩展键；x-yugang-* 是保留命名空间，其它键一律拒绝。 */
 export const ENUM_FROM_KEY = "x-yugang-enum-from";
@@ -331,6 +337,48 @@ export interface ToolPackageDeps {
   sessionScopeOf?: (conversationId: string) => { chatKey: string; persona: string } | undefined;
   /** 异步任务控制面（job_control 工具的注册前提：缺了就不注册，工具面里没有它）。 */
   asyncJobs?: AsyncJobControl;
+
+  /* ─────────────────────────────────────────────────────────────────────────────
+   * 异步派单入口（dispatch_*）的宿主依赖（Wave 4 Task 12 接线）。
+   * 类型直接借用各派单内核的 *ExtraDeps（import type，运行时零依赖），这里不写第二份定义：
+   *  - asyncJobCoordinator 是 6 个 dispatch_* 的注册前提（与 job_control 的 asyncJobs 同源，生产传同一个协调器）；
+   *  - 其余全部可选，缺项由派单内核在执行期机械拒绝（不猜、不静默降级）。
+   * ───────────────────────────────────────────────────────────────────────────── */
+  /** 异步任务协调器：受理 / 占槽 / 停机闸；没注入则 6 个 dispatch_* 都不注册。 */
+  asyncJobCoordinator?: DispatchDrawExtraDeps["asyncJobCoordinator"];
+  /** dispatch_draw 成功直发出口（deliverDrawRemote 同款）。 */
+  deliverOutbound?: DispatchDrawExtraDeps["deliverOutbound"];
+  /** conversationId → 该会话生效的各子代理角色有序候选链（已去重；宿主经 subagentChainOf 现解析）。 */
+  drawerChainOf?: DispatchDrawExtraDeps["drawerChainOf"];
+  researchChainOf?: DispatchResearchExtraDeps["researchChainOf"];
+  ehChainOf?: DispatchEhExtraDeps["ehChainOf"];
+  sandboxChainOf?: DispatchSandboxExtraDeps["sandboxChainOf"];
+  repoChainOf?: DispatchRepoExtraDeps["repoChainOf"];
+  /** 调研子代理的任务期内核选项（代理 / 本群视频去重表读写口等）。 */
+  researchKernelOptions?: DispatchResearchExtraDeps["researchKernelOptions"];
+  /** roundId → 正在跑这一轮的会话只读快照源（dispatch_meme_ingest 的 Context-Fork 前缀快照需要 context / agent 两个只读视图）。 */
+  roundConversationOf?: DispatchMemeIngestExtraDeps["roundConversationOf"];
+  /** 会话是否正在换页（compactQueue.isCompacting）：为真时 Context-Fork 派单同步拒绝。 */
+  isCompactingOf?: DispatchMemeIngestExtraDeps["isCompactingOf"];
+  /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）。 */
+  gifRefsOf?: DispatchMemeIngestExtraDeps["gifRefsOf"];
+  /** dispatch_meme_ingest 取图 / 图注实现注入缝（测试与排障用）；缺省走 inline 压缩 / vision 图注。 */
+  prepareMemeIngestBatch?: DispatchMemeIngestExtraDeps["prepareBatch"];
+  /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
+  onDrawJobSettled?: DispatchDrawExtraDeps["onDrawJobSettled"];
+  onResearchJobSettled?: DispatchResearchExtraDeps["onResearchJobSettled"];
+  onEhJobSettled?: DispatchEhExtraDeps["onEhJobSettled"];
+  onSandboxJobSettled?: DispatchSandboxExtraDeps["onSandboxJobSettled"];
+  onRepoJobSettled?: DispatchRepoExtraDeps["onRepoJobSettled"];
+  onMemeIngestJobSettled?: DispatchMemeIngestExtraDeps["onMemeIngestJobSettled"];
+  /** agents/ 根目录（派单内核装配子代理 bundle 用）；缺省 AGENTS_ROOT（src/paths.ts）。 */
+  agentsRoot?: string;
+  /**
+   * 测试专用开关（生产永不设置）：把 SUBAGENT_INTERNAL_TOOL_PACKAGES 也注册进主鱼工具面并并入中心视图，
+   * 让旧主鱼面的内核集成单测（test/sandbox-tool / browser-tool / slang-runtime 等）继续走同一条装配链回归
+   * 超时包装、seen-links 豁免、主人闸与轮内限额等宿主行为——内核目录、单测零搬迁。
+   */
+  exposeSubagentInternalTools?: boolean;
 }
 
 /** 工具包工厂：manifest + 依赖 → 注册对象；依赖不齐时返回 undefined，由 loader 跳过。 */

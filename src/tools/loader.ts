@@ -21,8 +21,14 @@
  * messages.json 格式），但不进 active/deferred/catalog，factory 不调用，disabled 包的
  * tool-messages 也不并入 active messages 合并视图；目录与源码保留作兼容，不得删目录规避校验。
  *
- * eager/deferred 只在这里定：say_words / say_media / say_meme / say_voice / react /
- * tool_search 初始可见，其余已启用工具统一 deferred: true（factory 本体不写 deferred）。deferred 标记加在注册对象上，后续
+ * 子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES，2026-12-15 工具全面异步化 Spec §2.4）：23 个已下沉为
+ * 异步子代理内核的旧主鱼工具包（draw / search / browser / sandbox_* / read / meme_import …），与 disabled 包
+ * 同款待遇——完整性校验照旧、不进主鱼 tools / manifests / 中心 messages、factory 不调用；区别是它们的目录、
+ * 内核与单测仍是 /draw 命令、画图工作流 JSON 与各子代理 bundle 的事实源，且 tool-messages 经下面单独构造的
+ * 「子代理视图」只喂给 6 个 dispatch_* 派单内核（它们转调的内核从 deps.prompts.messages 现读回执）。
+ *
+ * eager/deferred 只在这里定：say_words / say_media / say_meme / say_voice / react / tool_search /
+ * 6 个 dispatch_* / job_control 初始可见，其余已启用工具统一 deferred: true（factory 本体不写 deferred）。deferred 标记加在注册对象上，后续
  * withToolTimeout 用展开拷贝包装，会原样保留 deferred / callers / parameters / description。
  */
 import { existsSync } from "node:fs";
@@ -40,6 +46,12 @@ import { createConfigTool } from "./config/tool.ts";
 import { createDrawTool } from "./draw/tool.ts";
 import { createQwenDrawTool } from "./qwen_draw/tool.ts";
 import { createDrawRemoteTool } from "./draw_remote/tool.ts";
+import { createDispatchDrawTool } from "./dispatch_draw/tool.ts";
+import { createDispatchEhTool } from "./dispatch_eh/tool.ts";
+import { createDispatchMemeIngestTool } from "./dispatch_meme_ingest/tool.ts";
+import { createDispatchRepoTool } from "./dispatch_repo/tool.ts";
+import { createDispatchResearchTool } from "./dispatch_research/tool.ts";
+import { createDispatchSandboxTool } from "./dispatch_sandbox/tool.ts";
 import { createEhBrowseTool } from "./eh_browse/tool.ts";
 import { createGrepTool } from "./grep/tool.ts";
 import { createJobControlTool } from "./job_control/tool.ts";
@@ -74,7 +86,7 @@ import { createWriteTool } from "./write/tool.ts";
 import { createWanGifTool } from "./wan_gif/tool.ts";
 import { createXSearchTool } from "./x_search/tool.ts";
 
-/** 43 个工具包的 Node factory；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
+/** 全部工具包的 Node factory（主鱼 22 + 子代理内部 23 + 停用 3）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   ammo_list: createAmmoListTool,
   ammo_submit: createAmmoSubmitTool,
@@ -84,6 +96,12 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   config: createConfigTool,
   draw: createDrawTool,
   draw_remote: createDrawRemoteTool,
+  dispatch_draw: createDispatchDrawTool,
+  dispatch_eh: createDispatchEhTool,
+  dispatch_meme_ingest: createDispatchMemeIngestTool,
+  dispatch_repo: createDispatchRepoTool,
+  dispatch_research: createDispatchResearchTool,
+  dispatch_sandbox: createDispatchSandboxTool,
   eh_browse: createEhBrowseTool,
   grep: createGrepTool,
   job_control: createJobControlTool,
@@ -120,8 +138,11 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   x_search: createXSearchTool,
 };
 
-/** 初始就提供给模型的工具：四个出口 say_*、轻回应 react、按需加载的检索入口 tool_search。 */
-const EAGER_TOOLS: ReadonlySet<string> = new Set(["say_words", "say_media", "say_meme", "say_voice", "react", "tool_search"]);
+/** 初始就提供给模型的工具：四个出口 say_*、轻回应 react、按需加载的检索入口 tool_search、6 个异步派单入口 dispatch_*、在途任务控制 job_control。 */
+const EAGER_TOOLS: ReadonlySet<string> = new Set([
+  "say_words", "say_media", "say_meme", "say_voice", "react", "tool_search",
+  "dispatch_draw", "dispatch_research", "dispatch_eh", "dispatch_sandbox", "dispatch_repo", "dispatch_meme_ingest", "job_control",
+]);
 
 /**
  * 停用工具包（完整性校验照旧：孤儿 manifest / 孤儿 factory / 缺 tool.ts / messages.json 非法都仍报错，
@@ -132,9 +153,35 @@ const EAGER_TOOLS: ReadonlySet<string> = new Set(["say_words", "say_media", "say
  */
 export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set(["ammo_list", "ammo_submit", "now"]);
 
+/**
+ * 子代理内部包（2026-12-15 工具全面异步化 Spec §2.4，23 个）：已下沉为异步子代理内核的旧主鱼工具包。
+ * 完整性校验照旧（孤儿 manifest / 孤儿 factory / 缺 tool.ts / messages.json 非法都仍报错），但不进主鱼
+ * tools / manifests / 中心 messages 合并视图、factory 不调用；目录、内核与单测原样保留，不得删目录规避校验。
+ * 主鱼经 6 个 dispatch_*（SUBAGENT_DISPATCH_TOOL_PACKAGES）间接触达；tool-messages 只喂给派单内核的「子代理视图」。
+ *  - 画师：draw / qwen_draw / draw_remote / wan_gif / tags（54 份工作流 JSON 与角色词表仍是 /draw 与内核单测的事实源）
+ *  - 调研：search / x_search / bili_search / browser
+ *  - EH：eh_browse
+ *  - 沙盒：sandbox_exec / sandbox_read / sandbox_write / sandbox_edit / sandbox_grep / sandbox_import / sandbox_export
+ *  - 代码助理：read / grep / tree / write
+ *  - 表情入库：meme_import / meme_add
+ */
+export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
+  "draw", "qwen_draw", "draw_remote", "wan_gif", "tags",
+  "search", "x_search", "bili_search", "browser",
+  "eh_browse",
+  "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_import", "sandbox_export",
+  "read", "grep", "tree", "write",
+  "meme_import", "meme_add",
+]);
+
+/** 6 个异步派单入口（极薄四件套壳，转调 src/subagents/<name>/dispatch-tool.ts）：唯一能看到子代理视图文案的主鱼工具。 */
+export const SUBAGENT_DISPATCH_TOOL_PACKAGES: ReadonlySet<string> = new Set([
+  "dispatch_draw", "dispatch_research", "dispatch_eh", "dispatch_sandbox", "dispatch_repo", "dispatch_meme_ingest",
+]);
+
 /** loader 的产出：已启用工具的注册对象与 manifest（同序，按工具名排序）。 */
 export interface ToolSurface {
-  /** 全部已启用工具（eager + deferred），按 name 排序。 */
+  /** 全部已启用工具（eager + deferred），按 name 排序；不含 disabled 与子代理内部包。 */
   readonly tools: readonly ToolRegistration[];
   /** 与 tools 同集合、同序的 manifest；tool_catalog section 只消费这份 trusted 数据。 */
   readonly manifests: readonly ToolManifest[];
@@ -143,21 +190,32 @@ export interface ToolSurface {
 /**
  * 扫描 src/tools 包根、校验一一对应、逐个调 factory 注册。
  * 动态词表（meme 的 mood enum）在 loadToolManifests 里按 deps.prompts.memeTags 解析；
- * 各工具的 tool-messages 在注册前合并进 deps.prompts.messages（全局合并视图，
- * 消费侧零改动）。
+ * 各工具的 tool-messages 在注册前合并进 deps.prompts.messages（主鱼中心视图，
+ * 消费侧零改动）。子代理内部包的 tool-messages 另起一份「子代理视图」只喂给 dispatch_* 派单内核。
  */
 export async function loadToolSurface(deps: ToolPackageDeps): Promise<ToolSurface> {
   // manifest 与工具实现同住源码包根，按模块自身路径定位（不依赖 cwd 或 promptRoot）
   const root = fileURLToPath(new URL("./", import.meta.url));
   const manifests = loadToolManifests(root, { memeTags: deps.prompts.memeTags });
-  // 合并视图：active 工具包的专属文案就地并入 deps.prompts.messages，工具执行代码、宿主 section
-  // 与 scripts 都只认这一个 map。撞车（工具 ↔ 工具、工具 ↔ 中心）在 mergeToolMessages 里
-  // 直接抛错，绝不静默覆盖。disabled 包的 tool-messages 不并入（T3：停用包不进 active
-  // messages 合并视图，其文案不再是模型可见面）。
-  const activeManifests = new Map([...manifests].filter(([name]) => !DISABLED_TOOL_PACKAGES.has(name)));
+  // 中心视图：active 工具包（不含 disabled / 子代理内部包）的专属文案就地并入 deps.prompts.messages，工具执行代码、
+  // 宿主 section 与 scripts 都只认这一个 map。撞车（工具 ↔ 工具、工具 ↔ 中心）在 mergeToolMessages 里直接抛错，
+  // 绝不静默覆盖。disabled 包与子代理内部包的 tool-messages 都不并入这里（内部包文案不是主鱼模型可见面）。
+  // 唯一例外是测试专用开关 exposeSubagentInternalTools：内部包照旧进工具面与中心视图（旧主鱼面内核集成单测零搬迁），
+  // 此时不再另起子代理视图。
+  const exposeInternal = deps.exposeSubagentInternalTools === true;
+  const hidden = (name: string): boolean =>
+    DISABLED_TOOL_PACKAGES.has(name) || (!exposeInternal && SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name));
+  const activeManifests = new Map([...manifests].filter(([name]) => !hidden(name)));
   mergeToolMessages(activeManifests, deps.prompts.messages);
+  // 子代理视图：中心视图的拷贝 + 23 个内部包的 tool-messages，只喂给 6 个 dispatch_* 的 factory（薄壳转调的
+  // src/subagents/<name>/dispatch-tool.ts 内核从 deps.prompts.messages 现读自己与底层内核的回执）。与中心视图同样
+  // 禁止 key 撞车；主鱼任何代码都拿不到这份 map（防内部回执泄进主鱼模型可见面）。
+  const subagentManifests = new Map([...manifests].filter(([name]) => !exposeInternal && SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
+  const subagentMessages: Record<string, string> = { ...deps.prompts.messages };
+  mergeToolMessages(subagentManifests, subagentMessages);
+  const subagentDeps: ToolPackageDeps = { ...deps, prompts: { ...deps.prompts, messages: subagentMessages } };
 
-  // 完整性校验对全部包（含 disabled）照旧：双向一一对应 + tool.ts 存在性
+  // 完整性校验对全部包（含 disabled 与子代理内部包）照旧：双向一一对应 + tool.ts 存在性
   for (const name of Object.keys(FACTORIES)) {
     if (!manifests.has(name)) throw new Error(`有 factory 但缺少工具 manifest：src/tools/${name}/TOOL.md`);
   }
@@ -168,9 +226,10 @@ export async function loadToolSurface(deps: ToolPackageDeps): Promise<ToolSurfac
 
   const tools: ToolRegistration[] = [];
   for (const name of [...manifests.keys()].sort()) {
-    // disabled 包：校验已做完，不调 factory、不进任何模型面（active/deferred/catalog）
-    if (DISABLED_TOOL_PACKAGES.has(name)) continue;
-    const registration = await FACTORIES[name]!(manifests.get(name)!, deps);
+    // disabled（及未开启测试开关时的子代理内部包）：校验已做完，不调 factory、不进任何模型面（active/deferred/catalog）
+    if (hidden(name)) continue;
+    // 派单入口是唯一拿到「子代理视图」的 factory；其余工具一律用中心视图
+    const registration = await FACTORIES[name]!(manifests.get(name)!, SUBAGENT_DISPATCH_TOOL_PACKAGES.has(name) ? subagentDeps : deps);
     // 依赖闸：factory 返回 undefined = 这个能力当前不可用（如无 master 的主人工具），
     // 不进入任何模型面（agent.tools / agent.deferred / tool_catalog 都没有它）
     if (!registration) continue;
@@ -184,7 +243,7 @@ export async function loadToolSurface(deps: ToolPackageDeps): Promise<ToolSurfac
 }
 
 /**
- * 把全部工具的 tool-messages 合并进全局 messages map（与 loadPrompts 读出的中心层合并）。
+ * 把工具包的 tool-messages 合并进给定 messages map（与 loadPrompts 读出的中心层合并，或拷贝出子代理视图）。
  * key 撞车（工具 ↔ 工具、工具 ↔ 中心文件 prompt/messages.md）直接抛错，报出 key 与
  * 两个来源——同一句文案有两份定义就是事故，绝不静默择一。
  */

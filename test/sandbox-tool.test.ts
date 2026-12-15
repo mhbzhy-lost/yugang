@@ -149,6 +149,8 @@ function makeBoot(
       outbox.push(payload.items.join("|"));
     },
     react: () => {},
+    // 旧主鱼面内核集成单测：经测试专用开关把已下沉的子代理内部包照旧注册进工具面（Task 12：内核目录与单测零搬迁）
+    exposeSubagentInternalTools: true,
   });
 
   return { faux, outbox, fishPromise, mediaRoot, model: { provider: faux.provider.id, modelId: faux.models[0].id } };

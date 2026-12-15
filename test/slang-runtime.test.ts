@@ -457,6 +457,8 @@ test("5. 端到端闭环：slang_lookup 未命中 → search 查证 → miss_log
     slangLookup: (input, signal) => retrieveSlang(store, undefined, input, { signal }),
     onSlangLookupGap: (event) => feedback.recordLookupGap(event),
     onSearchSuccess: (event) => feedback.onSearchSuccess(event),
+    // 旧主鱼面内核集成单测：经测试专用开关把已下沉的子代理内部包照旧注册进工具面（Task 12：内核目录与单测零搬迁）
+    exposeSubagentInternalTools: true,
   });
 
   try {

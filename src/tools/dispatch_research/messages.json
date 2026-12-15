@@ -1,0 +1,14 @@
+{
+  "research_dispatch_accepted": "已交给调研代理后台查资料，查完会把结论带回群里",
+  "research_dispatch_task": "调研任务写一句清楚的话（1–2000 字）",
+  "research_dispatch_task_long": "调研任务太长了，2000 字以内",
+  "research_dispatch_round_missing": "无法确认当前轮次，暂时不能派调研任务",
+  "research_dispatch_bad_url": "起始网址 {{url}} 用不了",
+  "research_dispatch_unavailable": "目前没有可用的调研通道",
+  "research_dispatch_inflight": "这个群还有一项调研在后台跑",
+  "research_dispatch_group_busy": "这个群后台任务太多了",
+  "research_dispatch_stopped": "后台任务已停机",
+  "research_dispatch_no_model": "调研模型没配置好",
+  "research_dispatch_timeout": "调研超时",
+  "research_dispatch_no_output": "调研代理没有给出结论"
+}

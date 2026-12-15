@@ -9,17 +9,17 @@
 import { renderTemplate } from "../prompt/index.ts";
 import type { ToolManifest } from "./types.ts";
 
-/** 主人专属工具集合（与 AGENTS.md §2 / §3 保持一致，唯一事实源）。 */
+/**
+ * 主人专属工具集合（与 AGENTS.md §2 / §3 保持一致，唯一事实源）：群聊工具目录里不出现这些条目。
+ *  - dispatch_repo：仅主人可用（配有主人才注册，入口同步核 isTriggeredByMaster）；
+ *  - dispatch_meme_ingest 不在此列：配了主人或 gifAutoCollect 开启时全员可见，由入口双态硬闸（fromInbox / 非本轮动图必须主人）管控。
+ * 旧 read / grep / write / tree / meme_add / meme_import 已下沉为子代理内核（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES），不再是主鱼工具。
+ */
 export const MASTER_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "read",
-  "grep",
-  "write",
-  "tree",
   "config",
   "restart",
   "watch",
-  "meme_add",
-  "meme_import",
+  "dispatch_repo",
 ]);
 
 /**

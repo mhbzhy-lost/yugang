@@ -1,0 +1,23 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "task": {
+        "type": "string",
+        "description": "调研任务"
+      },
+      "urls": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "description": "起始网址"
+      }
+    },
+    "required": [
+      "task"
+    ],
+    "additionalProperties": false
+  }
+}

@@ -21,7 +21,8 @@ import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
 import { compactTokenLimitOf } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
-import type { AsyncJobControl, RoundTrigger } from "../tools/types.ts";
+import type { RoundTrigger } from "../tools/types.ts";
+import type { AsyncJobCoordinator } from "./async-jobs.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
@@ -35,6 +36,7 @@ import {
   browserModel,
   chatKeys,
   chatlog,
+  compactQueue,
   config,
   conversationDrainable,
   ctx,
@@ -66,7 +68,12 @@ import {
   workingTextOf,
 } from "./state.ts";
 
-/** draw 的本地管线变体：onLongWork 里归入同一个 "draw" 家族（同轮只发一条提示）。 */
+/**
+ * draw 的本地管线变体：onLongWork 里归入同一个 "draw" 家族（同轮只发一条提示）。
+ * 2026-12-15 工具全面异步化后主鱼不再直接调 draw / qwen_draw / wan_gif（走 dispatch_draw，受理后由主鱼自行 say_words，
+ * 不触发 onLongWork / onDrawStage）；本表与 working_draw* / draw_stage_* 文案只服务 /draw 与 /draw-direct 机械命令路径（src/commands）
+ * 及经子代理内核的旧工具包单测，故原样保留。
+ */
 const DRAW_VARIANTS = new Set(["draw_fast", "draw_interaction"]);
 
 /** FishModelConfig → 会话 / 工具面用的 { provider, modelId } 引用。 */
@@ -99,8 +106,11 @@ export interface BootRuntimeDeps {
   runtimeRegistry: RuntimeRegistry;
   chatKeyFor: (conversationId: string | number) => string | undefined;
   roundView: BootRoundView;
-  /** 异步任务控制面（job_control 工具的注册前提）。 */
-  asyncJobs: AsyncJobControl;
+  /**
+   * 异步任务协调器（完整 AsyncJobCoordinator，不只控制面）：既是 job_control 的查/取消面，也是 6 个 dispatch_*
+   * 派单入口的受理前提；宿主没传则这两类工具都不进工具面（运行时由 src/app/runtime.ts 注入）。
+   */
+  asyncJobs: AsyncJobCoordinator;
   onFishOpened?: (fish: Fish) => void;
 }
 
@@ -155,6 +165,17 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
     // uncensoredModels 跟随模型生效，启动时冻结快照，改配置需重启生效
     const uncensoredModelsAtBoot = [...fishConfig().config.uncensoredModels];
 
+    // 异步出图成功直发（draw_remote 与 dispatch_draw 共用同一条出口）：fish.enqueue 记 fish.outbound + 立即 drain；停机信号共用 drawRemoteAbort
+    const deliverDrawnOutbound: NonNullable<FishOptions["deliverOutbound"]> = async (conversationId, payloads) => {
+      if (drawRemoteAbort.signal.aborted) return;
+      const fish = getFish();
+      for (const payload of payloads) {
+        if (drawRemoteAbort.signal.aborted) return;
+        await fish.enqueue(conversationId, payload, { recordTranscript: true });
+      }
+      if (!drawRemoteAbort.signal.aborted) await drainLoop();
+    };
+
     const baseOptions: FishOptions = {
       storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
       models,
@@ -170,6 +191,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       },
       toolTimeoutSeconds: fishConfig().config.toolTimeoutSeconds,
       // sandbox_import / sandbox_export 走原生二进制流（HTTP 超时 45s），给到 60s 以容纳读盘与传输
+      // 单次工具超时覆盖（秒）：draw / qwen_draw / wan_gif / browser / eh_browse / sandbox_import / sandbox_export 已下沉为
+      // 子代理内核（主鱼面不再经 withToolTimeout 包装它们），条目仅为测试开关暴露内部包时保留
       toolTimeoutOverrides: {
         say_voice: 250,
         video: 90,
@@ -231,6 +254,18 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       subagentChainOf: (conversationId, role) => resolveSubagentModelChain(modelsForChat(chatKeyFor(conversationId)), role),
       // 异步任务控制面：job_control 按会话 chatKey 隔离查/取消在途任务
       asyncJobs,
+      // ── 异步派单入口（dispatch_*）宿主接线（Wave 4 Task 12）：协调器同一个实例；成功直发出口与 draw_remote 共用；
+      // Context-Fork 入库需要本轮会话只读快照、换页避让与本轮 GIF 凭据；任务收尾只打日志 ──
+      asyncJobCoordinator: asyncJobs,
+      roundConversationOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.roundConvOf(String(roundId))),
+      isCompactingOf: (conversationId) => compactQueue.isCompacting(String(conversationId)),
+      gifRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.gifRefsOf(String(roundId))),
+      onDrawJobSettled: (event) => console.log(`[鱼缸] 画师后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
+      onResearchJobSettled: (event) => console.log(`[鱼缸] 调研后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
+      onEhJobSettled: (event) => console.log(`[鱼缸] EH后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
+      onSandboxJobSettled: (event) => console.log(`[鱼缸] 沙盒后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
+      onRepoJobSettled: (event) => console.log(`[鱼缸] 代码助理后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
+      onMemeIngestJobSettled: (event) => console.log(`[鱼缸] 表情入库后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       modelCircuit,
       ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
       ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),
@@ -251,15 +286,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       drawRemote: () => fishConfig().config.drawRemote,
       drawRemoteRun: runDrawRemote,
       drawRemoteSignal: drawRemoteAbort.signal,
-      deliverDrawRemote: async (conversationId, payloads) => {
-        if (drawRemoteAbort.signal.aborted) return;
-        const fish = getFish();
-        for (const payload of payloads) {
-          if (drawRemoteAbort.signal.aborted) return;
-          await fish.enqueue(conversationId, payload, { recordTranscript: true });
-        }
-        if (!drawRemoteAbort.signal.aborted) await drainLoop();
-      },
+      // dispatch_draw 成功直发（画师子代理成品直发并记 fish.outbound，不唤醒主鱼）
+      deliverOutbound: deliverDrawnOutbound,
+      deliverDrawRemote: deliverDrawnOutbound,
       modelsPath: modelSelection.main.configSource,
       chatKeyOf: (conversationId) => chatKeyFor(conversationId),
       selfOf: (conversationId) => {

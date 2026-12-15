@@ -1,0 +1,19 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "task": {
+        "type": "string",
+        "description": "要办的事"
+      },
+      "url": {
+        "type": "string",
+        "description": "起点画廊 / 阅读页链接"
+      }
+    },
+    "required": [
+      "task"
+    ],
+    "additionalProperties": false
+  }
+}

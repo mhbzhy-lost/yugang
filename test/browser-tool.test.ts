@@ -345,6 +345,8 @@ test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 li
       outbox.push(payload.items.join("|"));
     },
     react: () => {},
+    // 旧主鱼面内核集成单测：经测试专用开关把已下沉的子代理内部包照旧注册进工具面（Task 12：内核目录与单测零搬迁）
+    exposeSubagentInternalTools: true,
   });
 
   try {
@@ -576,6 +578,8 @@ test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保
     triggerOf: () => ({ mentionsBot: true, userId: 777 }),
     emit: () => {},
     react: () => {},
+    // 旧主鱼面内核集成单测：经测试专用开关把已下沉的子代理内部包照旧注册进工具面（Task 12：内核目录与单测零搬迁）
+    exposeSubagentInternalTools: true,
   });
 
   try {

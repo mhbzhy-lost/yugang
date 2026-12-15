@@ -64,6 +64,10 @@ const surface = await loadToolSurface({
   reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
   // 异步任务控制面（宿主没传 job_control 就不注册；审查视图要看到它）
   asyncJobs: { listForChat: () => [], cancel: () => false },
+  // 异步任务协调器（宿主没传 6 个 dispatch_* 就不注册；审查脚本只读不派单，给一个拖底抛错的桩即可）
+  asyncJobCoordinator: { enqueue: () => {
+    throw new Error("prompts 审查脚本不派单");
+  } },
 });
 
 console.log(`\n== 工具包 ${surface.manifests.length} 个（src/tools/<name>/ 的 TOOL.md + schema.json + messages.json + tool.ts，loader 实际注册结果）\n`);

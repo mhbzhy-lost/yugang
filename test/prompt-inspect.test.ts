@@ -80,6 +80,11 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
     engagementOf: () => "free",
     emit: () => {},
     react: () => {},
+    // 与 inspectInitialSessionPrompt 同款「生产恒有」的异步任务面：job_control + 6 个 dispatch_* 均为 eager，两边必须一致
+    asyncJobs: { listForChat: () => [], cancel: () => false },
+    asyncJobCoordinator: { enqueue: () => {
+      throw new Error("test: 审查不派单");
+    } },
   });
   try {
     const conv = await fish.group(chatKey, profile);
@@ -385,6 +390,11 @@ test("DB 只读校准：冷启动精确一致（match）、listDbConversations �
       engagementOf: () => "free",
       emit: () => {},
       react: () => {},
+      // 与 inspectInitialSessionPrompt 同款「生产恒有」的异步任务面（job_control + dispatch_* 均为 eager），两边必须一致
+      asyncJobs: { listForChat: () => [], cancel: () => false },
+      asyncJobCoordinator: { enqueue: () => {
+        throw new Error("test: 审查不派单");
+      } },
     });
 
     const conv = await fish.group(chatKey, defaultGroupProfileFixture(chatKey, master));
@@ -447,6 +457,11 @@ test("DB 只读校准：动态 WatchDoc patch 与 conv.reset 换页后仍精确�
       engagementOf: () => "free",
       emit: () => {},
       react: () => {},
+      // 与 inspectInitialSessionPrompt 同款「生产恒有」的异步任务面（job_control + dispatch_* 均为 eager），两边必须一致
+      asyncJobs: { listForChat: () => [], cancel: () => false },
+      asyncJobCoordinator: { enqueue: () => {
+        throw new Error("test: 审查不派单");
+      } },
     });
 
     const conv = await fish.group(chatKey, defaultGroupProfileFixture(chatKey, master));

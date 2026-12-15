@@ -7,10 +7,24 @@
 import { LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import { recordTurnSecret } from "../egress/absorb.ts";
 import { REJECTION_CODES } from "../egress/policy.ts";
+import { researchRefsOfChain as subagentRefsOfChain } from "../subagents/research/dispatch-tool.ts";
 import { loadToolSurface, type ToolSurface } from "../tools/loader.ts";
 import { withSeenLinkHarvest, withToolTimeout } from "../tools/timeout.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import type { FishBase } from "./base.ts";
+import type { SubagentModelRole } from "../model/config.ts";
+import type { SubagentModelRef } from "../subagents/types.ts";
+
+/**
+ * 跳过通用 withSeenLinkHarvest 的工具（安全红线，防外链洗白）：
+ *  - sandbox_* / browser / eh_browse 产出的文本可能来自网页 / 群友输入 / 脚本打印，仅各自 tool.ts 内对校验通过的网址显式 recordSeenLinks；
+ *  - dispatch_*（六个异步派单入口）同步只回「已受理 / 被拒」短回执，子代理结论走回注轮，其 seen-links 只认协调器显式登记的 verifiedUrls；
+ *  - job_control 只回内存里的任务简述（外部文本清洗过），不做链接收集。
+ * 返回文本里出现的 URL 一律不进本轮 say_* 出站白名单。
+ */
+export function skipsSeenLinkHarvest(name: string): boolean {
+  return name.startsWith("sandbox_") || name.startsWith("dispatch_") || name === "browser" || name === "eh_browse" || name === "job_control";
+}
 
 export interface ToolSurfaceParts {
   surface: ToolSurface;
@@ -24,7 +38,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const { options, prompts, mediaRoot, limits, now, models } = base;
 
   // 最终 loader：扫描 src/tools/<name>/TOOL.md + tool.ts，严格一一对应后调 factory 注册；
-  // say_* 四工具 / react / tool_search eager，其余已启用工具 deferred。依赖不满足（无 master、
+  // say_* 四工具 / react / tool_search / 6 个 dispatch_* / job_control eager，其余已启用工具 deferred。依赖不满足（无 master、
   // 无出口限额等）的 factory 返回 undefined：不进 agent.tools、agent.deferred、tool_catalog。
   const packageDeps: ToolPackageDeps = {
     prompts,
@@ -102,6 +116,30 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.sessionScopeOf ? { sessionScopeOf: options.sessionScopeOf } : {}),
     // 异步任务控制面（job_control）：宿主注入协调器窄接口，不传则 job_control 不进工具面
     ...(options.asyncJobs ? { asyncJobs: options.asyncJobs } : {}),
+    // ── 异步派单入口（dispatch_*，Wave 4 Task 12）：协调器是 6 个入口的注册前提；各角色候选链由 subagentChainOf
+    // 按会话现解析（FishModelConfig → SubagentModelRef 保序去重），生产与 job_control 共用同一个 AsyncJobCoordinator ──
+    ...(options.asyncJobCoordinator ? { asyncJobCoordinator: options.asyncJobCoordinator } : {}),
+    ...(options.deliverDrawRemote ? { deliverOutbound: options.deliverDrawRemote } : {}),
+    ...(options.subagentChainOf
+      ? {
+          drawerChainOf: chainRefsOf(options.subagentChainOf, "drawer"),
+          researchChainOf: chainRefsOf(options.subagentChainOf, "research"),
+          ehChainOf: chainRefsOf(options.subagentChainOf, "eh"),
+          sandboxChainOf: chainRefsOf(options.subagentChainOf, "sandbox"),
+          repoChainOf: chainRefsOf(options.subagentChainOf, "repo"),
+        }
+      : {}),
+    ...(options.roundConversationOf ? { roundConversationOf: options.roundConversationOf } : {}),
+    ...(options.isCompactingOf ? { isCompactingOf: options.isCompactingOf } : {}),
+    ...(options.gifRefsOf ? { gifRefsOf: options.gifRefsOf } : {}),
+    ...(options.onDrawJobSettled ? { onDrawJobSettled: options.onDrawJobSettled } : {}),
+    ...(options.onResearchJobSettled ? { onResearchJobSettled: options.onResearchJobSettled } : {}),
+    ...(options.onEhJobSettled ? { onEhJobSettled: options.onEhJobSettled } : {}),
+    ...(options.onSandboxJobSettled ? { onSandboxJobSettled: options.onSandboxJobSettled } : {}),
+    ...(options.onRepoJobSettled ? { onRepoJobSettled: options.onRepoJobSettled } : {}),
+    ...(options.onMemeIngestJobSettled ? { onMemeIngestJobSettled: options.onMemeIngestJobSettled } : {}),
+    // 测试专用：旧主鱼面内核集成单测要求内部包也进工具面（生产永不设置）
+    ...(options.exposeSubagentInternalTools ? { exposeSubagentInternalTools: true } : {}),
     // 宿主侧 limits 与 react 是 FishOptions 硬性要求，这里只是统一交给 factory
     react: options.react,
   };
@@ -159,10 +197,9 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const tools: readonly ToolRegistration[] = surface.tools.map((tool) => {
     const override = options.toolTimeoutOverrides?.[tool.name];
     const wrapped = withToolTimeout(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
-    // 安全红线：sandbox_*、browser 与 eh_browse 产出的文本可能来自网页/群友输入或脚本打印，严禁进入 seen-links 出站白名单（防链接洗白）；
-    // browser / eh_browse 仅在各自 tool.ts 内对校验通过的网址显式调用 recordSeenLinks；
-    // job_control 只回内存里的任务简述（外部文本清洗过），不做链接收集：回注轮的 seen-links 只认显式 verifiedUrls
-    const linkHarvested = tool.name.startsWith("sandbox_") || tool.name === "browser" || tool.name === "eh_browse" || tool.name === "job_control"
+    // 安全红线（skipsSeenLinkHarvest）：dispatch_* / job_control / sandbox_* / browser / eh_browse 的返回文本不进 seen-links 出站白名单；
+    // 其余工具返回后把文本里的 URL 登记进本轮白名单（say_words 出口校验消费）。
+    const linkHarvested = skipsSeenLinkHarvest(tool.name)
       ? wrapped
       : withSeenLinkHarvest(wrapped, async (api, context) => {
           const live = (await (api as { snapshot: (doc: unknown, id: string, c: unknown) => Promise<unknown>; conversationId: string })
@@ -201,4 +238,16 @@ function withTurnSecretHarvest<T extends ToolRegistration>(tool: T): T {
       return result;
     }) as T["execute"],
   };
+}
+
+/**
+ * FishOptions.subagentChainOf → 某个角色（drawer / research / eh / sandbox / repo）的派单候选链解析器：
+ * 每次派单现读该会话当前生效的 FishModelConfig 链，压成运行器要的 { provider, modelId }（保序去重，
+ * research/dispatch-tool.ts 导出的通用适配器）。切人格 / 热改模型后下一次派单即生效，不在装配期冻结。
+ */
+function chainRefsOf(
+  chainOf: NonNullable<FishBase["options"]["subagentChainOf"]>,
+  role: SubagentModelRole,
+): (conversationId: string) => readonly SubagentModelRef[] {
+  return (conversationId) => subagentRefsOfChain(chainOf(conversationId, role));
 }

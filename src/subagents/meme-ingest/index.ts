@@ -394,8 +394,13 @@ export async function runMemeIngestSubagent(input: MemeIngestInput): Promise<Mem
   if (input.fromInbox === true) {
     const scan = scanMemeInbox(join(root, "meme-inbox"), maxBytes);
     if (scan.status !== "ok") {
-      const key = scan.status === "nodir" ? "dispatch_meme_ingest_inbox_nodir" : scan.status === "denied" ? "dispatch_meme_ingest_inbox_denied" : "dispatch_meme_ingest_inbox_linkdir";
-      return failWith(messages[key] ?? key);
+      // 三个回执 key 逐条静态写出（死文案审查按 messages["key"] 字面量计数，不走拼 key）
+      const reason = scan.status === "nodir"
+        ? (messages["dispatch_meme_ingest_inbox_nodir"] ?? "dispatch_meme_ingest_inbox_nodir")
+        : scan.status === "denied"
+          ? (messages["dispatch_meme_ingest_inbox_denied"] ?? "dispatch_meme_ingest_inbox_denied")
+          : (messages["dispatch_meme_ingest_inbox_linkdir"] ?? "dispatch_meme_ingest_inbox_linkdir");
+      return failWith(reason);
     }
     refs = scan.valid.slice(0, MEME_INGEST_MAX_REFS).map((name) => `meme-inbox/${name}`);
   } else {

@@ -1,0 +1,18 @@
+{
+  "draw_dispatch_accepted": "已交给画师后台绘制（{{mode}}），画好会自动发到群里",
+  "draw_dispatch_round_missing": "无法确认当前轮次，暂时不能派画图任务",
+  "draw_dispatch_prompt": "画面描述不合适：写一句清楚的话（1–4000 字）",
+  "draw_dispatch_prompt_long": "画面描述不合适：太长了，4000 字以内",
+  "draw_dispatch_bad_mode": "画图模式 {{mode}} 不认识",
+  "draw_dispatch_bad_ratio": "画面比例 {{aspect_ratio}} 不支持",
+  "draw_dispatch_bad_ref": "参考图 {{ref}} 用不了",
+  "draw_dispatch_unavailable": "目前没有可用的画图通道",
+  "draw_dispatch_mode_unavailable": "{{mode}} 画图通道目前不可用",
+  "draw_dispatch_inflight": "这个群还有一张图在后台画",
+  "draw_dispatch_group_busy": "这个群后台任务太多了",
+  "draw_dispatch_stopped": "后台任务已停机",
+  "draw_dispatch_unconfigured": "宿主未装配异步出图投递回调",
+  "draw_dispatch_no_model": "画师模型没配置好",
+  "draw_dispatch_timeout": "画师生图超时",
+  "draw_dispatch_no_output": "画师没有产出任何图片"
+}

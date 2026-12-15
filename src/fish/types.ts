@@ -190,6 +190,31 @@ export interface FishOptions {
   sessionScopeOf?: ToolPackageDeps["sessionScopeOf"];
   /** 异步任务控制面（src/app/async-jobs.ts 协调器）：注入后 job_control 才进工具面，按 chatKey 隔离查/取消在途任务。 */
   asyncJobs?: ToolPackageDeps["asyncJobs"];
+
+  /* ─────────────────────────────────────────────────────────────────────────────
+   * 异步派单入口（dispatch_*）的宿主依赖（Wave 4 Task 12）：类型同 ToolPackageDeps，installToolSurface 原样透传；
+   * 协调器缺了 6 个 dispatch_* 都不注册，其余缺项在执行期机械拒绝。各角色候选链不单独透传，
+   * 由 subagentChainOf（下方）在装配期按角色派生。
+   * ───────────────────────────────────────────────────────────────────────────── */
+  /** 异步任务协调器：与 job_control 的 asyncJobs 同源，生产传同一个 AsyncJobCoordinator。 */
+  asyncJobCoordinator?: ToolPackageDeps["asyncJobCoordinator"];
+  /** dispatch_draw 成功直发出口（deliverDrawRemote 同款，生产传同一实现）。 */
+  deliverOutbound?: ToolPackageDeps["deliverOutbound"];
+  /** roundId → 正在跑这一轮的会话只读快照源（dispatch_meme_ingest 的 Context-Fork 前缀快照）。 */
+  roundConversationOf?: ToolPackageDeps["roundConversationOf"];
+  /** 会话是否正在换页（dispatch_meme_ingest 换页避让）。 */
+  isCompactingOf?: ToolPackageDeps["isCompactingOf"];
+  /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径凭据）。 */
+  gifRefsOf?: ToolPackageDeps["gifRefsOf"];
+  /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
+  onDrawJobSettled?: ToolPackageDeps["onDrawJobSettled"];
+  onResearchJobSettled?: ToolPackageDeps["onResearchJobSettled"];
+  onEhJobSettled?: ToolPackageDeps["onEhJobSettled"];
+  onSandboxJobSettled?: ToolPackageDeps["onSandboxJobSettled"];
+  onRepoJobSettled?: ToolPackageDeps["onRepoJobSettled"];
+  onMemeIngestJobSettled?: ToolPackageDeps["onMemeIngestJobSettled"];
+  /** 测试专用：把 23 个子代理内部包也注册进主鱼工具面（生产永不设置；见 ToolPackageDeps 同名字段）。 */
+  exposeSubagentInternalTools?: ToolPackageDeps["exposeSubagentInternalTools"];
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。 */
   onSayCall?: (roundId: unknown) => void;
   /** 重耗时工具 execute 入口的宿主回调：本轮第一次调用时发「正在执行」机械提示；restart 会 await 返回的 Promise。 */

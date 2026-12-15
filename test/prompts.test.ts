@@ -16,7 +16,7 @@ import { openFish } from "../src/harness.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
 import { auditAgents, auditPrompts, loadPrompts, parseDrawModelGuides, parseMessageTable, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
-import { mergeToolMessages, DISABLED_TOOL_PACKAGES } from "../src/tools/loader.ts";
+import { mergeToolMessages, DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
@@ -31,7 +31,7 @@ const PROMPTS = join(ROOT, "prompt");
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const ctx = BACKGROUND_CONTEXT;
 
-/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）。 */
+/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）：10 个子目录，审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "drawer/system.md",
@@ -47,6 +47,21 @@ const AGENT_FILES = [
   "browser/tools.json",
   "news/system.md",
   "news/tool.json",
+  "draw/system.md",
+  "draw/tools.json",
+  "research/system.md",
+  "research/tools.json",
+  "eh/system.md",
+  "eh/tools.json",
+  "sandbox/system.md",
+  "sandbox/tools.json",
+  "repo/system.md",
+  "repo/tools.json",
+  "meme-ingest/fork.md",
+];
+/** agents/ 下的全部子 Agent 目录（Spec §2：两个画图 Agent、浏览器、新闻、画师、调研、EH、沙盒、代码助理、Context-Fork 表情入库）。 */
+const AGENT_DIRS = [
+  "browser", "draw", "drawer", "eh", "local-draw", "meme-ingest", "news", "repo", "research", "sandbox",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
@@ -191,6 +206,9 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
   const agents = auditAgents(AGENTS_ROOT);
   assert.deepEqual(agents.map((f) => f.file).sort(), [...AGENT_FILES].sort());
   for (const file of agents) assert.ok(file.bytes > 0, `${file.file} 是空的`);
+  // agents/ 下只允许这 10 个子目录（每个异步子代理一个，Spec §2）；多出的目录必须同步登记进 AGENT_FILES
+  const dirs = readdirSync(AGENTS_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+  assert.deepEqual(dirs, AGENT_DIRS);
   const prompts = auditPrompts(PROMPTS).map((f) => f.file);
   for (const file of MIGRATED_PROMPT_FILES) {
     assert.equal(existsSync(join(PROMPTS, file)), false, `prompt/${file} 应已迁出到 agents/`);
@@ -392,6 +410,10 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
     reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
     // 异步任务控制面（宿主没传 job_control 就不注册；这里给个空实现让它进工具面）
     asyncJobs: { listForChat: () => [], cancel: () => false },
+    // 异步任务协调器（宿主没传 6 个 dispatch_* 就不注册；审查要看到完整工具面，只验注册不派单）
+    asyncJobCoordinator: { enqueue: () => {
+      throw new Error("test: 文案审查不派单");
+    } },
   });
 
   try {
@@ -400,15 +422,16 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
     // loader 已把它们就地并入 fish.prompts.messages）
     const referenced = new Set<string>([...REJECTION_CODES, "say_sent"]);
     for (const source of sourceLiterals(join(ROOT, "src"))) {
-      for (const match of source.matchAll(/messages\["([a-z0-9_]+)"\]/g)) referenced.add(match[1]);
+      for (const key of referencedMessageKeys(source)) referenced.add(key);
     }
     const defined = new Set(Object.keys(fish.prompts.messages));
     assert.deepEqual([...defined].filter((k) => !referenced.has(k)), [], "合并视图里有没人用的文案（中心或工具块）");
     // 两处定义的 key 不许重复：合并视图条数 = 中心条数 + 各 active 工具块条数
-    //（disabled 包（DISABLED_TOOL_PACKAGES，2026-11-04 T3）的 tool-messages 不并入合并视图，
-    // 完整性校验照旧但不计入 active 断言）
+    //（disabled 包（DISABLED_TOOL_PACKAGES，2026-11-04 T3）与子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES，
+    // 2026-12-15 工具全面异步化）的 tool-messages 都不并入主鱼中心视图，完整性校验照旧但不计入 active 断言）
     const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-    const activeManifests = new Map([...manifests].filter(([name]) => !DISABLED_TOOL_PACKAGES.has(name)));
+    const internalManifests = new Map([...manifests].filter(([name]) => SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
+    const activeManifests = new Map([...manifests].filter(([name]) => !DISABLED_TOOL_PACKAGES.has(name) && !SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
     const toolKeys = [...activeManifests.values()].flatMap((m) => Object.keys(m.messages));
     assert.equal(new Set(toolKeys).size, toolKeys.length, "不同工具的 tool-messages 里有重复 key");
     assert.equal(
@@ -416,8 +439,17 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
       Object.keys(prompts.messages).length + toolKeys.length,
       "合并视图条数与中心+active 工具块之和对不上",
     );
+    // 23 个子代理内部包的专属回执只喂给 dispatch_* 派单内核（loader 的子代理视图），绝不进主鱼中心视图
+    const internalKeys = [...internalManifests.values()].flatMap((m) => Object.keys(m.messages));
+    assert.ok(internalKeys.length > 100, "内部包文案应原样保留在各自 messages.json（零破坏）");
+    assert.deepEqual(internalKeys.filter((key) => defined.has(key)), [], "子代理内部包的 tool-messages 不得并入主鱼中心视图");
+    // 内部包仍受完整性校验：每个都有 TOOL.md + schema.json + tool.ts（loader 每次启动都会核）
+    for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
+      assert.ok(manifests.has(name), `src/tools/${name}/TOOL.md 缺失（内部包不得删目录规避校验）`);
+      for (const file of ["schema.json", "tool.ts"]) assert.ok(existsSync(join(TOOL_ROOT, name, file)), `src/tools/${name}/${file} 缺失`);
+    }
 
-    // 工具包：每个 active TOOL.md 都要对应一个真实注册的工具（disabled 包不进工具面）
+    // 工具包：每个 active TOOL.md 都要对应一个真实注册的工具（disabled / 子代理内部包不进工具面）
     assert.deepEqual(
       [...activeManifests.keys()].filter((name) => !fish.toolNames.includes(name)),
       [],
@@ -934,4 +966,36 @@ function sourceLiterals(dir: string): string[] {
     else if (entry.name.endsWith(".ts")) out.push(readFileSync(path, "utf8"));
   }
   return out;
+}
+
+/**
+ * 一份源码里显式引用的文案 key：既认 messages["key"]，也认派单内核的 say("key", …) 形参字面量
+ * （src/subagents/<name>/dispatch-tool.ts 经 say(key) 现读回执；实参括号内可嵌套三元与函数调用）。
+ */
+function referencedMessageKeys(source: string): string[] {
+  const keys = new Set<string>();
+  for (const match of source.matchAll(/messages\["([a-z0-9_]+)"\]/g)) keys.add(match[1]!);
+  for (let index = 0; (index = source.indexOf("say(", index)) !== -1; index += 4) {
+    let depth = 0;
+    let quote: string | undefined;
+    let argument = "";
+    for (let cursor = index + 3; cursor < source.length; cursor++) {
+      const char = source[cursor]!;
+      if (quote !== undefined) {
+        if (char === "\\") cursor++;
+        else if (char === quote) quote = undefined;
+        argument += char;
+        continue;
+      }
+      if (char === "\"" || char === "'" || char === "`") quote = char;
+      else if (char === "(") depth++;
+      else if (char === ")") {
+        if (depth === 0) break;
+        depth--;
+      }
+      argument += char;
+    }
+    for (const match of argument.matchAll(/"([a-z][a-z0-9_]+)"/g)) keys.add(match[1]!);
+  }
+  return [...keys];
 }

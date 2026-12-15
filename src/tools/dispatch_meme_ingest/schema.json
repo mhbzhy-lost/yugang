@@ -1,0 +1,26 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "task": {
+        "type": "string",
+        "description": "入库任务"
+      },
+      "refs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "要收的图片引用"
+      },
+      "fromInbox": {
+        "type": "boolean",
+        "description": "扫本地待收目录"
+      }
+    },
+    "required": [
+      "task"
+    ],
+    "additionalProperties": false
+  }
+}

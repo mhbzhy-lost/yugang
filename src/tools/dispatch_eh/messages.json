@@ -1,0 +1,13 @@
+{
+  "eh_dispatch_accepted": "已交给 EH 管家后台去找，找到会把结果送来",
+  "eh_dispatch_task": "任务描述不合适：写一句清楚的话（1–1000 字）",
+  "eh_dispatch_task_long": "任务描述不合适：太长了，1000 字以内",
+  "eh_dispatch_url_bad": "起点链接 {{url}} 不是 EH 画廊（/g/…）或阅读页（/s/…）",
+  "eh_dispatch_disabled": "EH 浏览总开关当前已关闭",
+  "eh_dispatch_no_model": "EH 管家模型没配置好",
+  "eh_dispatch_inflight": "这个群还有一个 EH 任务在后台跑",
+  "eh_dispatch_group_busy": "这个群后台任务太多了",
+  "eh_dispatch_stopped": "后台任务已停机",
+  "eh_dispatch_timeout": "EH 管家跑超时了",
+  "eh_dispatch_no_output": "EH 管家没有产出任何结果"
+}
