@@ -29,6 +29,9 @@ export const SLANG_SYNC_LOG_PATH = resolve(process.env.SLANG_SYNC_LOG_PATH ?? jo
 /** 长期记忆语义向量缓存（与 fish.db 物理隔离，按内容哈希增量维护）。 */
 export const MEMORY_VECTORS_PATH = join(DATA_HOME, "memory-vectors.json");
 
+/** 人格 Lorebook 语义向量缓存（与 memory-vectors.json 及 fish.db 物理隔离）。 */
+export const PERSONA_LORE_VECTORS_PATH = join(DATA_HOME, "persona-lore-vectors.json");
+
 /** 媒体根（inbound / gen / personas / memes / meme-inbox）。 */
 export const MEDIA_ROOT = resolve(process.env.MEDIA_ROOT ?? join(DATA_HOME, "media"));
 

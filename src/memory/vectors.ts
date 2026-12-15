@@ -23,8 +23,16 @@ const EMBED_BATCH_SIZE = 10;
 const WARN_THROTTLE_MS = 10 * 60 * 1_000;
 const CIRCUIT_FAILURE_THRESHOLD = 3;
 const CIRCUIT_COOLDOWN_MS = 5 * 60 * 1_000;
+const QUERY_VEC_TTL_MS = 5_000;
+const QUERY_VEC_CACHE_MAX = 32;
 
 export type MemoryVectorKind = "lore" | "card";
+
+export interface TextVectorEntry {
+  readonly id: string;
+  readonly key: string;
+  readonly text: string;
+}
 
 export interface MemoryVectorSnapshot {
   readonly lore: ReadonlyMap<string, readonly number[]>;
@@ -43,6 +51,8 @@ const touchedMaps = new Map<string, Map<string, number>>();
 const vectorLocks = new Map<string, Promise<unknown>>();
 const warnThrottle = new Map<string, { lastAt: number; suppressed: number }>();
 let circuitStates = new WeakMap<EmbeddingClient, { failures: number; openUntil: number }>();
+let queryVecCache = new WeakMap<EmbeddingClient, Map<string, { vec: Float32Array; expiresAt: number }>>();
+let queryInFlight = new WeakMap<EmbeddingClient, Map<string, Promise<Float32Array | undefined>>>();
 
 function isCircuitOpen(embedder: EmbeddingClient): boolean {
   const st = circuitStates.get(embedder);
@@ -122,9 +132,13 @@ export function cosineDot(a: Float32Array, b: readonly number[]): number {
   return sum;
 }
 
+export function textContentKey(namespace: string, embedText: string): string {
+  const hash = createHash("sha256").update(`${namespace}\0${embedText}`).digest("hex").slice(0, 24);
+  return `${namespace}:${hash}`;
+}
+
 export function memoryContentKey(kind: MemoryVectorKind, embedText: string): string {
-  const hash = createHash("sha256").update(`${kind}\0${embedText}`).digest("hex").slice(0, 24);
-  return `${kind}:${hash}`;
+  return textContentKey(kind, embedText);
 }
 
 export function buildLoreEmbedText(item: MemoryLore): string {
@@ -211,11 +225,8 @@ function evictOverflow(cache: VectorCacheFile, touched: Map<string, number>): bo
   return true;
 }
 
-interface PendingEntry {
+interface PendingEntry extends TextVectorEntry {
   kind: MemoryVectorKind;
-  id: string;
-  key: string;
-  text: string;
 }
 
 function collectStateEntries(state: MemoryState): PendingEntry[] {
@@ -290,7 +301,7 @@ async function runWithTimeout<T>(
 
 async function warmMissingEntries(
   cacheKey: string,
-  missing: readonly PendingEntry[],
+  missing: readonly TextVectorEntry[],
   embedder: EmbeddingClient,
   options: { signal?: AbortSignal; deadline: number },
 ): Promise<void> {
@@ -348,6 +359,69 @@ async function warmMissingEntries(
   });
 }
 
+function buildTextMapFromCache(
+  entries: readonly TextVectorEntry[],
+  cache: VectorCacheFile,
+  touched: Map<string, number>,
+  dimensions: number,
+): { vectors: Map<string, readonly number[]>; missing: TextVectorEntry[] } {
+  const vectors = new Map<string, readonly number[]>();
+  const missing: TextVectorEntry[] = [];
+  const seenMissing = new Set<string>();
+  const now = Date.now();
+
+  for (const entry of entries) {
+    const vec = cache.items[entry.key];
+    if (vec && vec.length === dimensions) {
+      touched.set(entry.key, now);
+      vectors.set(entry.id, vec);
+    } else if (!seenMissing.has(entry.key)) {
+      seenMissing.add(entry.key);
+      missing.push(entry);
+    }
+  }
+  return { vectors, missing };
+}
+
+/**
+ * 通用文本向量读取与懒预热：
+ * - 默认热路径（awaitWarm=false）：立即返回已有缓存映射，缺失条目后台 fire-and-forget 预热；
+ * - awaitWarm=true（测试或显式预热）：在 timeoutMs 预算内等待补算后返回最新映射。
+ */
+export async function readOrWarmTextVectors(options: {
+  cachePath: string;
+  entries: readonly TextVectorEntry[];
+  embedder: EmbeddingClient;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  awaitWarm?: boolean;
+}): Promise<ReadonlyMap<string, readonly number[]>> {
+  if (options.signal?.aborted) throw toAbortError(options.signal.reason);
+  const cacheKey = resolve(options.cachePath);
+  const cache = loadVectorCache(cacheKey, options.embedder.modelId, options.embedder.dimensions);
+  const touched = getTouchedMap(cacheKey);
+  const initial = buildTextMapFromCache(options.entries, cache, touched, options.embedder.dimensions);
+
+  if (initial.missing.length === 0) {
+    return initial.vectors;
+  }
+
+  if (options.awaitWarm) {
+    const budget = options.timeoutMs ?? MEMORY_RECALL_EMBED_TIMEOUT_MS;
+    await warmMissingEntries(cacheKey, initial.missing, options.embedder, {
+      signal: options.signal,
+      deadline: Date.now() + budget,
+    });
+    const refreshed = loadVectorCache(cacheKey, options.embedder.modelId, options.embedder.dimensions);
+    return buildTextMapFromCache(options.entries, refreshed, touched, options.embedder.dimensions).vectors;
+  }
+
+  void warmMissingEntries(cacheKey, initial.missing, options.embedder, {
+    deadline: Date.now() + BG_WARM_TIMEOUT_MS,
+  }).catch(() => undefined);
+  return initial.vectors;
+}
+
 /**
  * 读取当前 state 已缓存的向量；若有缺失条目：
  * - 默认热路径（awaitWarm=false）：立即返回已有缓存快照，缺失条目后台 fire-and-forget 预热；
@@ -395,27 +469,71 @@ export async function embedRecallQuery(
   embedder: EmbeddingClient,
   options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<Float32Array | undefined> {
+  if (options?.signal?.aborted) throw toAbortError(options.signal.reason);
   const trimmed = text.trim();
   if (trimmed.length === 0) return undefined;
+
+  const now = Date.now();
+  const cachedMap = queryVecCache.get(embedder);
+  const cached = cachedMap?.get(trimmed);
+  if (cached) {
+    if (now < cached.expiresAt) return cached.vec;
+    cachedMap!.delete(trimmed);
+  }
+
   if (isCircuitOpen(embedder)) return undefined;
-  const timeoutMs = options?.timeoutMs ?? MEMORY_RECALL_EMBED_TIMEOUT_MS;
-  const result = await runWithTimeout(
-    (sig) => embedder.embedTexts([trimmed], sig),
-    { signal: options?.signal, timeoutMs },
-  );
-  if (!result.ok) {
-    logDegradedThrottled(classifyErrorReason(result.error, result.timedOut));
-    recordEmbedFailure(embedder);
-    return undefined;
+  const timeoutMs = Math.max(1, options?.timeoutMs ?? MEMORY_RECALL_EMBED_TIMEOUT_MS);
+
+  const runEmbed = async (): Promise<Float32Array | undefined> => {
+    const result = await runWithTimeout(
+      (sig) => embedder.embedTexts([trimmed], sig),
+      { signal: options?.signal, timeoutMs },
+    );
+    if (!result.ok) {
+      logDegradedThrottled(classifyErrorReason(result.error, result.timedOut));
+      recordEmbedFailure(embedder);
+      return undefined;
+    }
+    const vec = result.value[0];
+    if (!vec || vec.length !== embedder.dimensions) {
+      logDegradedThrottled("dimension_mismatch");
+      recordEmbedFailure(embedder);
+      return undefined;
+    }
+    recordEmbedSuccess(embedder);
+    let map = queryVecCache.get(embedder);
+    if (!map) {
+      map = new Map();
+      queryVecCache.set(embedder, map);
+    }
+    map.delete(trimmed);
+    map.set(trimmed, { vec, expiresAt: Date.now() + QUERY_VEC_TTL_MS });
+    while (map.size > QUERY_VEC_CACHE_MAX) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+    return vec;
+  };
+
+  if (options?.signal) {
+    return runEmbed();
   }
-  const vec = result.value[0];
-  if (!vec || vec.length !== embedder.dimensions) {
-    logDegradedThrottled("dimension_mismatch");
-    recordEmbedFailure(embedder);
-    return undefined;
+
+  let inFlightMap = queryInFlight.get(embedder);
+  if (!inFlightMap) {
+    inFlightMap = new Map();
+    queryInFlight.set(embedder, inFlightMap);
   }
-  recordEmbedSuccess(embedder);
-  return vec;
+  const inFlightKey = `${timeoutMs}\0${trimmed}`;
+  const existing = inFlightMap.get(inFlightKey);
+  if (existing) return existing;
+
+  const promise = runEmbed().finally(() => {
+    inFlightMap.delete(inFlightKey);
+  });
+  inFlightMap.set(inFlightKey, promise);
+  return promise;
 }
 
 export function resetMemoryVectorCacheForTest(): void {
@@ -424,4 +542,6 @@ export function resetMemoryVectorCacheForTest(): void {
   vectorLocks.clear();
   warnThrottle.clear();
   circuitStates = new WeakMap();
+  queryVecCache = new WeakMap();
+  queryInFlight = new WeakMap();
 }

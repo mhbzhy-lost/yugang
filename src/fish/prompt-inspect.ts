@@ -897,7 +897,7 @@ export async function inspectInitialSessionPrompt(
         const firstKey = entries?.[0]?.keys[0];
         if (firstKey) loreProbeTexts = [firstKey.replaceAll("+", " ")];
       }
-      personaLoreHint = fish.recallPersonaLoreHint(conv.id, loreProbeTexts);
+      personaLoreHint = await fish.recallPersonaLoreHint(conv.id, loreProbeTexts);
     }
 
     const timedUserText = prependRoundTimeHint(

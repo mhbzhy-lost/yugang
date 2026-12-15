@@ -5,14 +5,34 @@
  * - 单行化渲染到 `[人设参考]` 尾段，防止空行切裂被摘要剥离器漏剥。
  */
 
+import {
+  cosineDot,
+  embedRecallQuery,
+  readOrWarmTextVectors,
+  textContentKey,
+} from "../memory/vectors.ts";
+import type { EmbeddingClient } from "../slang/embed.ts";
+
 export const PERSONA_LORE_PREFIX = "[人设参考]";
 export const LORE_MAX_HITS = 2;
 export const LORE_MAX_CHARS = 480;
+export const PERSONA_LORE_SEMANTIC_THRESHOLD = 0.60;
 
 export interface PersonaLoreEntry {
   readonly id: string;
   readonly keys: readonly string[];
   readonly body: string;
+}
+
+export interface PersonaLoreRecallOptions {
+  maxHits?: number;
+  maxChars?: number;
+  semanticText?: string;
+  embedder?: EmbeddingClient;
+  cachePath?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  awaitWarm?: boolean;
 }
 
 const HOST_PLACEHOLDER_RE = /\[(?:图片|视频|转发合集|语音|文件|合集#|表情)[^\]]*\]/g;
@@ -219,17 +239,18 @@ export function matchPersonaLore(
   return scored.slice(0, maxHits).map((item) => item.entry);
 }
 
-/** 渲染命中的人格背景词条为 `[人设参考]` 尾段；无命中返回 undefined。 */
-export function renderPersonaLoreHint(
-  entries: readonly PersonaLoreEntry[],
-  texts: readonly (string | undefined)[],
+export function buildPersonaLoreEmbedText(entry: PersonaLoreEntry): string {
+  const keys = entry.keys.map((k) => k.replaceAll("+", " ").trim()).filter(Boolean).join(" ");
+  return [collapseSingleLine(entry.id), keys, collapseSingleLine(entry.body)].filter(Boolean).join(" ");
+}
+
+function formatPersonaLoreSelection(
+  matched: readonly PersonaLoreEntry[],
   messages: Readonly<Record<string, string>>,
-  options?: { maxHits?: number; maxChars?: number },
+  maxChars = LORE_MAX_CHARS,
 ): string | undefined {
-  const matched = matchPersonaLore(entries, texts, { maxHits: options?.maxHits });
   if (matched.length === 0) return undefined;
 
-  const maxChars = options?.maxChars ?? LORE_MAX_CHARS;
   const header = collapseSingleLine(messages["persona_lore_header"] || PERSONA_LORE_PREFIX);
   const renderedLines = matched.map((entry) => {
     const safeId = collapseSingleLine(entry.id);
@@ -254,4 +275,108 @@ export function renderPersonaLoreHint(
   }
 
   return [header, ...kept].join("\n");
+}
+
+/** 渲染命中的人格背景词条为 `[人设参考]` 尾段；无命中返回 undefined。 */
+export function renderPersonaLoreHint(
+  entries: readonly PersonaLoreEntry[],
+  texts: readonly (string | undefined)[],
+  messages: Readonly<Record<string, string>>,
+  options?: { maxHits?: number; maxChars?: number },
+): string | undefined {
+  const matched = matchPersonaLore(entries, texts, { maxHits: options?.maxHits });
+  return formatPersonaLoreSelection(matched, messages, options?.maxChars);
+}
+
+/** 规则优先 + 语义向量兜底混合召回人格背景词条；fail-open（仅外部 signal 取消上抛 AbortError）。 */
+export async function recallPersonaLoreHint(
+  entries: readonly PersonaLoreEntry[],
+  texts: readonly (string | undefined)[],
+  messages: Readonly<Record<string, string>>,
+  options?: PersonaLoreRecallOptions,
+): Promise<string | undefined> {
+  const maxHits = options?.maxHits ?? LORE_MAX_HITS;
+  if (entries.length === 0 || maxHits <= 0) return undefined;
+
+  const picked = [...matchPersonaLore(entries, texts, { maxHits })];
+  const queryText = (options?.semanticText ?? "").trim();
+
+  if (
+    picked.length < maxHits
+    && options?.embedder
+    && options?.cachePath
+    && codepointLength(queryText) >= 2
+    && entries.length > picked.length
+  ) {
+    const embedder = options.embedder;
+    const cachePath = options.cachePath;
+    const vecEntries = entries.map((entry) => {
+      const embedText = buildPersonaLoreEmbedText(entry);
+      return {
+        id: entry.id,
+        key: textContentKey("persona-lore", embedText),
+        text: embedText,
+      };
+    });
+
+    const pickedIds = new Set(picked.map((entry) => entry.id));
+    let vecMap: Map<string, number[]>;
+    let queryVec: number[] | undefined;
+
+    if (options.awaitWarm) {
+      [vecMap, queryVec] = await Promise.all([
+        readOrWarmTextVectors({
+          cachePath,
+          entries: vecEntries,
+          embedder,
+          signal: options.signal,
+          timeoutMs: options.timeoutMs,
+          awaitWarm: true,
+        }),
+        embedRecallQuery(queryText, embedder, {
+          signal: options.signal,
+          timeoutMs: options.timeoutMs,
+        }),
+      ]);
+    } else {
+      // 热路径（awaitWarm=false）：先查内存/磁盘缓存并触发后台预热；若无任何未命中候选已有缓存向量，
+      // 直接短路跳过查询向量嵌入，避免冷缓存白等上游 RTT 及故障时触发双重熔断计次
+      vecMap = await readOrWarmTextVectors({
+        cachePath,
+        entries: vecEntries,
+        embedder,
+        signal: options.signal,
+        timeoutMs: options.timeoutMs,
+        awaitWarm: false,
+      });
+      const hasCandidateVec = entries.some((entry) => !pickedIds.has(entry.id) && vecMap.has(entry.id));
+      queryVec = hasCandidateVec
+        ? await embedRecallQuery(queryText, embedder, {
+          signal: options.signal,
+          timeoutMs: options.timeoutMs,
+        })
+        : undefined;
+    }
+
+    if (queryVec && vecMap.size > 0) {
+      const scored: { entry: PersonaLoreEntry; score: number; index: number }[] = [];
+      for (let index = 0; index < entries.length; index++) {
+        const entry = entries[index]!;
+        if (pickedIds.has(entry.id)) continue;
+        const vec = vecMap.get(entry.id);
+        if (!vec) continue;
+        const score = cosineDot(queryVec, vec);
+        if (score >= PERSONA_LORE_SEMANTIC_THRESHOLD) {
+          scored.push({ entry, score, index });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score || a.index - b.index);
+      for (const item of scored) {
+        if (picked.length >= maxHits) break;
+        picked.push(item.entry);
+      }
+    }
+  }
+
+  return formatPersonaLoreSelection(picked, messages, options?.maxChars);
 }

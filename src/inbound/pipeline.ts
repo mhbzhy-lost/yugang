@@ -56,6 +56,26 @@ export function createMessageCtx(msg: ChannelMessage): MessageCtx {
   return { msg, bucket: [], bypass: null, burstText: msg.text };
 }
 
+/**
+ * 构造私聊本轮的 lore.md 检索窗口与语义查询文本：
+ * - 不回填历史 bucket（避免短句、纯图、水话或 `/new`、`/切换人格` 后被旧轮文本误召回）；
+ * - 纯 `pos:/neg:` 画图直通轮使用 `bypass.clean`，避免把宿主占位文案送去嵌入。
+ */
+export function buildPrivateLoreRecallInput(
+  msgText: string,
+  quotedText: string | undefined,
+  bypass: Pick<ReturnType<typeof splitBypass>, "clean"> | null | undefined,
+): { windows: string[]; semanticText: string } {
+  const rawText = bypass ? bypass.clean : msgText;
+  const joined = [rawText, quotedText]
+    .filter((s): s is string => typeof s === "string" && s.length > 0)
+    .join("\n");
+  return {
+    windows: joined ? [joined] : [],
+    semanticText: buildSemanticRecallQuery([rawText, quotedText]),
+  };
+}
+
 /** 直通段载荷：只透传 pos / neg（clean 已在归一阶段替换成占位文本，不再需要）。 */
 function payloadOf(bypass: NonNullable<MessageCtx["bypass"]>): BypassPayload {
   return { ...(bypass.pos ? { pos: bypass.pos } : {}), ...(bypass.neg ? { neg: bypass.neg } : {}) };
@@ -416,12 +436,13 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       [memoryInbound.text, msg.quoted?.text],
       mctx.bucket.slice(-3).map((m) => memoryTextOf(m.text)),
     );
-    const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText });
-    // 私聊使用已展开分享卡片的 msg.text（而非剥卡片的 memoryInbound.text），让转发卡片也能命中 lore.md
-    const dmLoreWindow = [msg.text, msg.quoted?.text]
-      .filter((s): s is string => typeof s === "string" && s.length > 0)
-      .join("\n");
-    const personaLoreHint = fish.recallPersonaLoreHint(conv.id, dmLoreWindow ? [dmLoreWindow] : []);
+    // 私聊使用已展开分享卡片的 msg.text（而非剥卡片的 memoryInbound.text），让转发卡片也能命中 lore.md；
+    // 不回填历史 bucket 且直通轮使用 bypass.clean，防止短句/纯图/`/new` 后或纯 pos:/neg: 占位串误触发
+    const dmLore = buildPrivateLoreRecallInput(msg.text, msg.quoted?.text, mctx.bypass);
+    const [memoryHint, personaLoreHint] = await Promise.all([
+      fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText }),
+      fish.recallPersonaLoreHint(conv.id, dmLore.windows, { semanticText: dmLore.semanticText }),
+    ]);
     const plan = await planPrivateRoundImages(msg, mediaRoot, inlineVisionOn(msg.chatKey), fish.prompts.messages);
     const dmBase = withContext(plan.anchor, mctx.bucket, [], {
       master: masters,
