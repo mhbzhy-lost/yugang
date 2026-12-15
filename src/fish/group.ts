@@ -121,7 +121,7 @@ export function installGroup(
         // chatKey 照常登记，scenes/private.md、用量记账与 handoff 换页不受影响。
         const isWorker = key.startsWith("worker:");
         if (!isWorker) {
-          state.personaByConversation.set(String(conversation.id), memoryKeyOf(key));
+          state.personaByConversation?.set(String(conversation.id), memoryKeyOf(key));
         }
         const participatesMemory = !isWorker && !isPrivateChatKey(groupKey);
         if (participatesMemory) {
