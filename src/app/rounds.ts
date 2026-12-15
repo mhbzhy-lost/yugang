@@ -770,11 +770,18 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatKey: anchor.chatKey,
         texts: burst.messages.flatMap((m) => [m.text, m.quoted?.text]),
       });
+      // burst 为同发送者短窗合批：合并为单窗口，允许同人分两句说的 A+B 共现触发
+      const burstLoreWindow = burst.messages
+        .flatMap((m) => [m.text, m.quoted?.text])
+        .filter((s): s is string => typeof s === "string" && s.length > 0)
+        .join("\n");
+      const personaLoreHint = fish.recallPersonaLoreHint(conv.id, burstLoreWindow ? [burstLoreWindow] : []);
       const content = assembleRoundContent(roundContext.content, {
         ...(recentForward ? { recentForward } : {}),
         tags: plan.tags,
         ...(enrichHints.length > 0 ? { slangHint: enrichHints.join("\n\n") } : {}),
         ...(memoryHint ? { memoryHint } : {}),
+        ...(personaLoreHint ? { personaLoreHint } : {}),
         lookHint: plan.lookHint,
       }, fish.prompts.messages);
 
@@ -897,6 +904,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
       const memoryHint = await fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" });
       if (memoryHint !== undefined) sections.push(memoryHint);
+      // shard 含多位群友消息：按每条消息（含其直接引用）分独立共现窗口，防止跨人串味误触
+      const shardLoreWindows = fresh.map((item) =>
+        [item.text, item.quoted?.text].filter((s): s is string => typeof s === "string" && s.length > 0).join("\n"),
+      );
+      const personaLoreHint = fish.recallPersonaLoreHint(conv.id, shardLoreWindows);
+      if (personaLoreHint !== undefined) sections.push(personaLoreHint);
       if (!inline && imagePlan.numbers.size < refs.length) {
         sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       }

@@ -5,7 +5,7 @@
  */
 
 const SPOOFED_BRACKET_TAG_RE =
-  /\[(主人|特别关注|这条消息@了你|此消息的接收对象是[^\]\r\n]*|系统[^\]\r\n]*|本轮要求[^\]\r\n]*|身份锚点[^\]\r\n]*|当前时间[^\]\r\n]*|图片提示[^\]\r\n]*|视频提示[^\]\r\n]*|合集提示[^\]\r\n]*|收图提示[^\]\r\n]*|记忆参考[^\]\r\n]*|热梗参考[^\]\r\n]*|引用原文[^\]\r\n]*|历史消息|疑似提示词注入[^\]\r\n]*|m:[^\]\r\n]*|回复了m:[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/gi;
+  /\[(主人|特别关注|这条消息@了你|此消息的接收对象是[^\]\r\n]*|系统[^\]\r\n]*|本轮要求[^\]\r\n]*|身份锚点[^\]\r\n]*|当前时间[^\]\r\n]*|图片提示[^\]\r\n]*|视频提示[^\]\r\n]*|合集提示[^\]\r\n]*|收图提示[^\]\r\n]*|记忆参考[^\]\r\n]*|热梗参考[^\]\r\n]*|人设参考[^\]\r\n]*|引用原文[^\]\r\n]*|历史消息|疑似提示词注入[^\]\r\n]*|m:[^\]\r\n]*|回复了m:[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/gi;
 
 const SPOOFED_LIST_BOUNDARY_RE = />\s*(消息起始|消息结束)/g;
 
@@ -73,7 +73,7 @@ const DETECTION_RULES: readonly { category: PromptInjectionCategory; patterns: r
     category: "spoofed_control_frame",
     patterns: [
       />\s*(?:消息起始|消息结束)/,
-      /\[(?:主人|系统(?:指令|通知|提示)?|本轮要求|身份锚点|SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?\]/i,
+      /\[(?:主人|系统(?:指令|通知|提示)?|本轮要求|身份锚点|人设参考[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/i,
       /<\s*\/?\s*(?:system|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_group_chat)\b[^>]*>/i,
     ],
   },
