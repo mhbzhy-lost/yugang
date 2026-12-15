@@ -314,8 +314,6 @@ export interface ToolPackageDeps {
   browserMaxSteps?: () => number;
   /** 隔离浏览器单轮最多调用次数（fish.config.json 的 browserMaxPerRound，热加载）。 */
   browserMaxPerRound?: () => number;
-  /** 按 chatKey 判定是否允许 say_media 直发 browser/ 侧车截屏（fish.config.json 的 browserScreenshotSend，热加载）。 */
-  browserScreenshotSendAllowed?: (chatKey?: string) => boolean;
   /** conversationId → 当前会话所属原始 chatKey 与生效人格名（用于浏览器 profile 与审计隔离）。 */
   sessionScopeOf?: (conversationId: string) => { chatKey: string; persona: string } | undefined;
 }

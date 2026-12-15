@@ -113,9 +113,5 @@
   "browserEnabled": false,
   "browserMaxSteps": 12,
   "browserMaxPerRound": 2,
-  "browserScreenshotSend": {
-    "default": false,
-    "byGroup": {}
-  },
-  "_browser": "注释：隔离浏览器子代理热配置，改完下一轮生效不重启。browserEnabled=总开关（缺省 false；true 时允许 browser 工具调度侧车）；browserMaxSteps=单次调用最大动作步数（1–30 整数，缺省 12）；browserMaxPerRound=单轮最多调用 browser 工具次数（1–5 整数，缺省 2）；browserScreenshotSend=是否允许 say_media 直发 browser/ 截屏（缺省 { default: false }，支持布尔简写或 byGroup 按群覆盖，私聊不命中 byGroup）"
+  "_browser": "注释：隔离浏览器子代理热配置，改完下一轮生效不重启。browserEnabled=总开关（缺省 false；true 时允许 browser 工具调度侧车）；browserMaxSteps=单次调用最大动作步数（1–30 整数，缺省 12）；browserMaxPerRound=单轮最多调用 browser 工具次数（1–5 整数，缺省 2）。旧的 browserScreenshotSend（截屏直发开关）已随浏览器截屏功能下线，可删除"
 }

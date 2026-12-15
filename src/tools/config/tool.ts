@@ -60,7 +60,6 @@ const OBJECT_CONFIG_FIELDS = new Set([
   "voices",
   "drawRemote",
   "slang",
-  "browserScreenshotSend",
 ]);
 
 /** 值的回执显示：字符串裸显，其余 JSON 化。 */
@@ -222,9 +221,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       const parent = current[spec.name];
       const merged = parent && typeof parent === "object" && !Array.isArray(parent)
         ? structuredClone(parent) as Record<string, unknown>
-        : spec.name === "browserScreenshotSend" && typeof parent === "boolean"
-          ? { default: parent }
-          : {};
+        : {};
       let cursor = merged;
       for (const segment of path.slice(0, -1)) {
         const next = cursor[segment];

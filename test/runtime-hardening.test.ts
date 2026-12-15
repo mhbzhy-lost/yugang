@@ -248,7 +248,7 @@ test("isQuoteForced 与出口工具：reply 触发强制引用不依赖全局 la
   const manifests = loadToolManifests(join(ROOT, "src/tools"), { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
 
-  const outbox: Array<{ quoteForce?: boolean; quoteId?: number | string }> = [];
+  const outbox: Array<{ quoteForce?: boolean; quoteId?: number | string; media?: string }> = [];
   const api = {
     conversationId: "conv-quote-test",
     callId: "call-1",
@@ -292,25 +292,37 @@ test("isQuoteForced 与出口工具：reply 触发强制引用不依赖全局 la
     new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
   );
 
-  // 按群热控放开 browser/ 截屏出口：命中允许群放行，未命中群仍拒，且 browser/../meme-inbox/ 仍被 meme-inbox 围栏拦截
+  // browser/ 没有按群放行开关：任何会话（含群聊）、任何大小写/归一化绕过写法都无条件拒绝；
+  // browser/../meme-inbox/ 与大写 meme-inbox 变体仍被 meme-inbox 围栏优先拦截
   mkdirSync(join(mediaRoot, "meme-inbox"), { recursive: true });
   writeFileSync(join(mediaRoot, "meme-inbox", "x.png"), PNG);
-  const sayMediaWithGate = createSayMediaTool(manifests.get("say_media")!, {
+  const sayMediaGroup = createSayMediaTool(manifests.get("say_media")!, {
     prompts,
     mediaRoot,
     limits: { ...DEFAULT_LIMITS, mediaRoot },
     sessionScopeOf: (convId) => ({ chatKey: convId === "conv-allow" ? "qq:group:659976571" : "qq:group:174408629", persona: "默认" }),
-    browserScreenshotSendAllowed: (chatKey) => chatKey === "qq:group:659976571",
     triggerOf: () => ({ messageId: 9004, mentionsBot: false, reply: false, kind: "answer" }),
   })!;
-  await sayMediaWithGate.execute(
-    { media: "browser/run-1/step-01.png" } as never,
-    { ...api, conversationId: "conv-allow", callId: "call-2d" } as never,
-    {} as never,
+  const browserRejected = [
+    ["conv-allow", "call-2d", "browser/run-1/step-01.png"],
+    ["conv-deny", "call-2f", "browser/run-1/step-01.png"],
+    ["conv-deny", "call-2g", "Browser/run-1/step-01.png"],
+    ["conv-deny", "call-2h", "inbound/../BROWSER/run-1/step-01.png"],
+  ] as const;
+  for (const [conversationId, callId, ref] of browserRejected) {
+    await assert.rejects(
+      () => sayMediaGroup.execute({ media: ref } as never, { ...api, conversationId, callId } as never, {} as never),
+      new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
+      `${ref} 必须被无条件拒绝`,
+    );
+  }
+  assert.equal(
+    outbox.some((item) => typeof item.media === "string" && item.media.toLowerCase().includes("browser")),
+    false,
+    "任何 browser/ 截屏都不得入队出站",
   );
-  assert.equal(outbox.at(-1)?.media, "browser/run-1/step-01.png");
   await assert.rejects(
-    () => sayMediaWithGate.execute(
+    () => sayMediaGroup.execute(
       { media: "browser/../meme-inbox/x.png" } as never,
       { ...api, conversationId: "conv-allow", callId: "call-2e" } as never,
       {} as never,
@@ -318,32 +330,7 @@ test("isQuoteForced 与出口工具：reply 触发强制引用不依赖全局 la
     new RegExp(prompts.messages["say_media_inbox"] ?? "say_media_inbox"),
   );
   await assert.rejects(
-    () => sayMediaWithGate.execute(
-      { media: "browser/run-1/step-01.png" } as never,
-      { ...api, conversationId: "conv-deny", callId: "call-2f" } as never,
-      {} as never,
-    ),
-    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
-  );
-  // 大小写不敏感文件系统（macOS/OrbStack）大写目录变体也必须被拦截
-  await assert.rejects(
-    () => sayMediaWithGate.execute(
-      { media: "Browser/run-1/step-01.png" } as never,
-      { ...api, conversationId: "conv-deny", callId: "call-2g" } as never,
-      {} as never,
-    ),
-    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
-  );
-  await assert.rejects(
-    () => sayMediaWithGate.execute(
-      { media: "inbound/../BROWSER/run-1/step-01.png" } as never,
-      { ...api, conversationId: "conv-deny", callId: "call-2h" } as never,
-      {} as never,
-    ),
-    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
-  );
-  await assert.rejects(
-    () => sayMediaWithGate.execute(
+    () => sayMediaGroup.execute(
       { media: "Meme-Inbox/x.png" } as never,
       { ...api, conversationId: "conv-allow", callId: "call-2i" } as never,
       {} as never,

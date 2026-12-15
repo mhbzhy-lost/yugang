@@ -54,14 +54,11 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
       if (inMemeInbox(limits.mediaRoot, media)) {
         throw new Error(deps.prompts.messages["say_media_inbox"] ?? "say_media_inbox");
       }
-      // 隔离浏览器侧车截屏目录（browser/）默认禁止直接发到群里，防止未脱敏登录页外泄；
-      // 仅当当前会话显式开启 browserScreenshotSend 热开关时放行（inMemeInbox 已在上方优先校验）
+      // 隔离浏览器媒体目录（browser/）无条件禁止直发：浏览器抓包与截图只落会话沙盒供读取，
+      // 不再产出可外发的媒体文件；存量 browser/ 残留（未脱敏登录页截图）没有放行开关
+      // （inMemeInbox 已在上方优先校验）
       if (inBrowserMedia(limits.mediaRoot, media)) {
-        const convKey = String(api.conversationId);
-        const chatKey = deps.sessionScopeOf?.(convKey)?.chatKey ?? deps.chatKeyOf?.(convKey);
-        if (deps.browserScreenshotSendAllowed?.(chatKey) !== true) {
-          throw new Error(deps.prompts.messages["say_media_browser"] ?? "say_media_browser");
-        }
+        throw new Error(deps.prompts.messages["say_media_browser"] ?? "say_media_browser");
       }
       const ledger = ledgerOf(api.conversationId);
 

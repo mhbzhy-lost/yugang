@@ -387,8 +387,6 @@ export interface FishConfig {
   browserMaxSteps: number;
   /** 单轮内允许调用 browser 工具的最大次数（1–5 的整数，缺省 2，热生效）。 */
   browserMaxPerRound: number;
-  /** 隔离浏览器截屏直发出口热开关（2026-12-14 新增）：缺省关闭，支持布尔简写或 { default, byGroup } 按群覆盖。 */
-  browserScreenshotSend: BrowserScreenshotSendConfig;
   /** 按人格配置的语音：人格名 → 单实例热切配置。缺字段时该音色 fail closed。 */
   voices: Record<string, VoiceConfig>;
   /** 周报发到哪个群；空 = 不发。 */
@@ -494,92 +492,6 @@ function checkCompact(raw: unknown): FieldCheck {
       // 未写 byModel 时保留内置覆盖；只有显式写 {} 才是清空全部模型覆盖。
       ...(rawOverrides !== undefined ? { byModel } : {}),
     },
-    ...(problems.length > 0 ? { problems } : {}),
-  };
-}
-
-export interface BrowserScreenshotSendConfig {
-  /** 全局默认是否允许 say_media 直发 browser/ 截屏（缺省 false）。 */
-  default: boolean;
-  /** 按群覆盖（键为裸 QQ 群号或 `<platform>:<id>`，值为 true/false）；私聊永不命中 byGroup。 */
-  byGroup?: Record<string, boolean>;
-}
-
-export const BROWSER_SCREENSHOT_SEND_DEFAULTS: BrowserScreenshotSendConfig = {
-  default: false,
-};
-
-/** 判定当前会话是否允许 say_media 直发 browser/ 侧车截屏；按群覆盖优先，私聊与缺省 chatKey 回落 default（缺省 false）。 */
-export function isBrowserScreenshotSendAllowed(
-  cfg: BrowserScreenshotSendConfig | undefined,
-  chatKey?: string,
-): boolean {
-  if (!cfg) return false;
-  if (chatKey && cfg.byGroup) {
-    const overrideKey = engageGroupOverrideKey(chatKey);
-    if (overrideKey !== undefined) {
-      if (Object.prototype.hasOwnProperty.call(cfg.byGroup, overrideKey)) {
-        return cfg.byGroup[overrideKey] === true;
-      }
-      const qualifiedQqKey = `qq:${overrideKey}`;
-      if (/^\d+$/.test(overrideKey) && Object.prototype.hasOwnProperty.call(cfg.byGroup, qualifiedQqKey)) {
-        return cfg.byGroup[qualifiedQqKey] === true;
-      }
-    }
-  }
-  return cfg.default === true;
-}
-
-const BOOLEAN_VALIDATOR = compile(bool());
-/** byGroup 键：非空且不含空白（裸 QQ 群号或 `<platform>:<id>`）。 */
-const OVERRIDE_KEY_VALIDATOR = compile(str({ pattern: "^\\S+$" }));
-
-/**
- * browserScreenshotSend 的独立校验（硬拒边界不并入软校验块）：裸 boolean 是 { default } 的简写；
- * default / byGroup 形状不对整块拒绝，byGroup 里的坏键逐条剔除并告警。
- */
-function checkBrowserScreenshotSend(raw: unknown): FieldCheck {
-  if (typeof raw === "boolean") {
-    return { ok: true, value: { default: raw } satisfies BrowserScreenshotSendConfig };
-  }
-  if (!isPlainObject(raw)) {
-    return { ok: false, reason: "browserScreenshotSend 必须是 true/false 或 { default, byGroup } 对象" };
-  }
-  const obj = raw;
-  const problems: string[] = [];
-  let defaultVal = false;
-  if (obj["default"] !== undefined) {
-    if (!BOOLEAN_VALIDATOR.check(obj["default"])) {
-      return { ok: false, reason: "browserScreenshotSend.default 必须是 true/false" };
-    }
-    defaultVal = obj["default"];
-  }
-  let byGroup: Record<string, boolean> | undefined;
-  if (obj["byGroup"] !== undefined) {
-    if (!isPlainObject(obj["byGroup"])) {
-      return { ok: false, reason: "browserScreenshotSend.byGroup 必须是群号到 true/false 的对象" };
-    }
-    const parsedByGroup: Record<string, boolean> = {};
-    for (const [key, val] of Object.entries(obj["byGroup"])) {
-      if (!OVERRIDE_KEY_VALIDATOR.check(key) || !BOOLEAN_VALIDATOR.check(val)) {
-        problems.push(`browserScreenshotSend.byGroup.${key || "(空键)"} 非法，已忽略`);
-        continue;
-      }
-      parsedByGroup[key] = val;
-    }
-    byGroup = parsedByGroup;
-  }
-  for (const key of Object.keys(obj)) {
-    if (key !== "default" && key !== "byGroup") {
-      problems.push(`browserScreenshotSend.${key} 不是受控字段，已忽略`);
-    }
-  }
-  return {
-    ok: true,
-    value: {
-      default: defaultVal,
-      ...(byGroup !== undefined ? { byGroup } : {}),
-    } satisfies BrowserScreenshotSendConfig,
     ...(problems.length > 0 ? { problems } : {}),
   };
 }
@@ -1108,7 +1020,6 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
   { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
   { name: "browserMaxPerRound", effect: "hot", check: integerCheck("browserMaxPerRound", 1, 5) },
-  { name: "browserScreenshotSend", effect: "hot", check: checkBrowserScreenshotSend },
   { name: "voices", effect: "hot", check: checkVoices },
   { name: "weeklyGroupId", effect: "hot", check: checkBySchema(GROUP_ID_SCHEMA, "weeklyGroupId 必须是群号（纯数字）", { preprocess: trimStringInput }) },
 ];
@@ -1135,6 +1046,11 @@ function parseFile(raw: unknown, problems: string[]): Partial<FishConfig> {
   // 是静默空档（映射为 null 时 SDK 不发字段，服务端按默认高档跑）。
   if (src["thinkingLevel"] !== undefined) {
     problems.push("thinkingLevel 已改为 thinking: true/false（false=关，true=最低档），可删除");
+  }
+  // 浏览器截屏功能随 agent-browser 迁移下线（2026-12-15）：截屏只落会话沙盒不再产出媒体文件，
+  // 旧的按群直发开关失效；存量配置只提醒清理，不报错拒启
+  if (src["browserScreenshotSend"] !== undefined) {
+    problems.push("browserScreenshotSend 已随浏览器截屏功能下线，可删除");
   }
 
   // 白名单循环：不在 FISH_CONFIG_FIELDS 里的顶层键一律不认；字段校验与告警文案只有这一份
@@ -1172,7 +1088,6 @@ const DEFAULTS: FishConfig = {
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,
-  browserScreenshotSend: BROWSER_SCREENSHOT_SEND_DEFAULTS,
 };
 
 /** 读一次（不缓存），供热加载与启动各取所需。 */
