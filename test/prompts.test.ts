@@ -389,6 +389,8 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
     newsPrepare: async () => ({ status: "rejected", reason: "test_only" }),
     // remind 工具的底座任务（宿主没传就不注册；这里给个最小 host 让它进工具面）
     reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
+    // 异步任务控制面（宿主没传 job_control 就不注册；这里给个空实现让它进工具面）
+    asyncJobs: { listForChat: () => [], cancel: () => false },
   });
 
   try {

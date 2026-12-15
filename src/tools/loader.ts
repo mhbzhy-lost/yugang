@@ -42,6 +42,7 @@ import { createQwenDrawTool } from "./qwen_draw/tool.ts";
 import { createDrawRemoteTool } from "./draw_remote/tool.ts";
 import { createEhBrowseTool } from "./eh_browse/tool.ts";
 import { createGrepTool } from "./grep/tool.ts";
+import { createJobControlTool } from "./job_control/tool.ts";
 import { createLookTool } from "./look/tool.ts";
 import { createMemeTool } from "./meme/tool.ts";
 import { createMemeAddTool } from "./meme_add/tool.ts";
@@ -74,7 +75,7 @@ import { createWriteTool } from "./write/tool.ts";
 import { createWanGifTool } from "./wan_gif/tool.ts";
 import { createXSearchTool } from "./x_search/tool.ts";
 
-/** 41 个工具包的 Node factory；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
+/** 43 个工具包的 Node factory；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   ammo_list: createAmmoListTool,
   ammo_submit: createAmmoSubmitTool,
@@ -86,6 +87,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   draw_remote: createDrawRemoteTool,
   eh_browse: createEhBrowseTool,
   grep: createGrepTool,
+  job_control: createJobControlTool,
   look: createLookTool,
   meme: createMemeTool,
   meme_add: createMemeAddTool,

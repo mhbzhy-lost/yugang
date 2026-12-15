@@ -1,0 +1,8 @@
+{
+  "job_list_header": "本会话在途的后台任务：",
+  "job_list_line": "- {{jobId}}：{{brief}}（{{kind}}）",
+  "job_list_empty": "本会话现在没有在跑的后台任务",
+  "job_cancel_ok": "已取消 {{jobId}}",
+  "job_not_found": "本会话没有这个在途任务（{{jobId}}），只能查、取消本会话自己的任务",
+  "job_no_chat": "拿不到当前会话，查不了任务"
+}

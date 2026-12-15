@@ -40,6 +40,7 @@ import {
   stopEngage,
   stopNews,
   stopSlang,
+  stopAsyncJobs,
   type MessageCtx,
 } from "./app/runtime.ts";
 import type { PendingBurst } from "./channel/debounce.ts";
@@ -67,10 +68,12 @@ app.onStart(connectAdapters);
 app.onStart(restoreSessions);
 app.onStart(printBanner);
 
-// —— 退出（逆序：停新闻 → 停热梗 → 停开窗 → 冲刷 → 断 WS → 关库）——
+// —— 退出（逆序：停新闻 → 停热梗 → 停开窗 → 中止异步任务 → 冲刷 → 断 WS → 关库）——
 app.onStop(closeFish);
 app.onStop(closeAdapters);
 app.onStop(drainOnStop);
+// 逆序执行：注册在 drainOnStop 之后 = 先于它执行——先中止全部在途异步任务（零回注），再冲刷 outbox
+app.onStop(stopAsyncJobs);
 app.onStop(stopEngage);
 app.onStop(stopSlang);
 app.onStop(stopNews);

@@ -20,7 +20,7 @@ import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { clearMemeImportRound } from "../tools/meme_import/shared.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
-import { clearSeenLinks } from "../egress/seen-links.ts";
+import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { sumUsage } from "../records/usage.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import {
@@ -127,6 +127,16 @@ export interface SubmitRoundInput {
   hasGifAutoCollect?: boolean;
   modelAttempts?: number;
   deadline?: number;
+  /**
+   * 随轮预置的 seen-links 白名单（异步子代理回注轮的显式 verifiedUrls）：拿到 subId 后立即登记、轮 finally 清理；
+   * 只有底层工具显式核验过的 URL 才能进来，绝不用摘要全文做通用 withSeenLinkHarvest（防链接洗白）。
+   */
+  pendingSeenUrls?: readonly string[];
+  /**
+   * 强制把本轮登记到 round-guard（即使会话不是 engage 群 / 私聊）：异步回注轮用它以 injection 级占位，
+   * 让回注轮在途时群友 @ 走 waitAmbientClear 等待，而不是被 pi-durable 合并进同一个 run 串味。
+   */
+  registerInFlight?: boolean;
 }
 
 export interface RoundEngineDeps {
@@ -137,6 +147,10 @@ export interface RoundEngineDeps {
   holdBurstForNews: (burst: PendingBurst, conv: Conversation) => Promise<void>;
   collectShard: (chatKey: string, item: EngageShardItem) => boolean;
   enrichRound: (input: RoundEnrichInput) => Promise<string[]>;
+  /** 会话彻底空闲（activeSubmitRounds 归零且不换页、无在途轮）时在轮收尾最外层 finally 回调：异步回注队列据此出队。 */
+  notifyIdle?: (chatKey: string) => void;
+  /** 本会话在途异步任务的尾段（[在途任务]…，已清洗；无在途返回空串），拼在当轮 user 尾部、不进 system。 */
+  inflightHint?: (chatKey: string) => string;
 }
 
 export interface RoundEngine {
@@ -146,6 +160,8 @@ export interface RoundEngine {
   submitBrowseOpportunity(chatKey: string, gate: { windowId: string; topic: string }): Promise<void>;
   submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<void>;
   readonly roundView: BootRoundView;
+  /** 统一忙态访问器：本引擎在途提交 > 0 || 换页中 || round-guard 有在途轮（覆盖群聊、非 engage 群与私聊）。 */
+  isConversationBusy(convKey: string | number): boolean;
 }
 
 export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
@@ -157,6 +173,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     holdBurstForNews,
     collectShard,
     enrichRound,
+    notifyIdle,
+    inflightHint,
   } = deps;
 
   // ── 已读标记（决策 20）─────────────────────────────────────────────
@@ -193,6 +211,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const drawStageSent = new Map<string, Set<string>>();
   const activeSubmitRounds = new Map<string, number>();
 
+  /** 统一忙态：在途提交计数 || 换页中 || round-guard 在途轮（engage 群 / 强制登记的回注轮）。 */
+  const isConversationBusy = (convKey: string | number): boolean =>
+    (activeSubmitRounds.get(String(convKey)) ?? 0) > 0 || compactQueue.isCompacting(convKey) || inFlight.isBusy(convKey);
+
   const roundView: BootRoundView = {
     triggerOf: (roundId) => triggerOf.get(roundId),
     bypassOf: (roundId) => bypassOf.get(roundId),
@@ -223,16 +245,18 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (prev <= 1) activeSubmitRounds.delete(convKey);
       else activeSubmitRounds.set(convKey, prev - 1);
     };
-    const trackInFlight = engageNextOf(chatKey);
+    // 异步回注轮（subagent_result）按 injection 级登记 round-guard，且不受 engage 群限制（registerInFlight）
+    const guardKind: RoundKind = roundKind === "subagent_result" ? "injection" : roundKind;
+    const trackInFlight = engageNextOf(chatKey) || input.registerInFlight === true;
     let inFlightRegistered = false;
     if (trackInFlight) {
-      inFlight.register(conv.id, roundKind);
+      inFlight.register(conv.id, guardKind);
       inFlightRegistered = true;
     }
     const releaseTrackedInFlight = (): void => {
       if (!inFlightRegistered) return;
       inFlightRegistered = false;
-      inFlight.release(conv.id, roundKind);
+      inFlight.release(conv.id, guardKind);
     };
     let roundActiveToken: symbol | undefined;
     try {
@@ -253,6 +277,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
           })
         : hintedContent;
+      // 在途异步任务轻感知（[在途任务]…）：拼在身份锚点之后、只进当轮 user 尾段（保护前缀缓存），任何轮型都叠（回注轮自身也能看到其它在途任务）
+      const inflightTail = inflightHint?.(chatKey) ?? "";
+      if (inflightTail) content = `${content}\n\n${inflightTail}`;
       let activeImageBlocks = [...(input.imageBlocks ?? [])];
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
 
@@ -277,6 +304,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               ctx,
             );
         const subId = String(submission.id);
+        // 异步回注轮的显式 verifiedUrls：拿到 subId 立即登记，随本轮 finally 清账（其它轮不传即零开销）
+        if (input.pendingSeenUrls !== undefined && input.pendingSeenUrls.length > 0) recordSeenLinks(subId, input.pendingSeenUrls);
         if (isGroupChatKey(chatKey)) {
           try { onebot.videos?.bind(String(conv.id), subId, chatKey, input.videoRefs ?? []); }
           catch { console.warn("[鱼缸] 视频轮级授权登记失败", chatKey); }
@@ -635,6 +664,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     } finally {
       releaseTrackedInFlight();
       releaseActiveSubmit();
+      // 空闲通知必须在在途计数递减之后：只有真正空闲（无在途提交、不换页、round-guard 清空）才唤醒异步回注队列
+      if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(chatKey);
     }
   }
 
@@ -947,6 +978,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     flushBurst,
     submitBrowseOpportunity,
     submitShardRound,
+    isConversationBusy,
     roundView,
   };
 }

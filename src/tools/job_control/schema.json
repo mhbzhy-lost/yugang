@@ -1,0 +1,22 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "list",
+          "cancel"
+        ],
+        "description": "list=看看本会话在途的后台任务；cancel=取消其中一个（要带 jobId）"
+      },
+      "jobId": {
+        "type": "string",
+        "description": "要取消的任务 id（list 里给出的那个）；action=cancel 时必填"
+      }
+    },
+    "required": [
+      "action"
+    ]
+  }
+}

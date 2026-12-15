@@ -63,6 +63,8 @@ const surface = await loadToolSurface({
   newsPrepare: async () => ({ status: "rejected", reason: "audit_only" }),
   // remind 工具的底座任务（宿主没传就不注册；审查视图要看到它）
   reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
+  // 异步任务控制面（宿主没传 job_control 就不注册；审查视图要看到它）
+  asyncJobs: { listForChat: () => [], cancel: () => false },
 });
 
 console.log(`\n== 工具包 ${surface.manifests.length} 个（src/tools/<name>/ 的 TOOL.md + schema.json + messages.json + tool.ts，loader 实际注册结果）\n`);

@@ -84,7 +84,8 @@ test("runtime.ts 接线契约：submitRound 必须登记在途、已开口不重
   assert.ok(start !== -1 && end > start);
   const body = src.slice(start, end);
 
-  assert.match(body, /if\s*\(trackInFlight\)\s*\{[\s\S]*inFlight\.register\(conv\.id,\s*roundKind\)/, "submitRound 必须真实调用 inFlight.register");
+  // guardKind = roundKind（回注轮 subagent_result 映射为 injection）：登记的仍是本轮的 round-guard 类别
+  assert.match(body, /if\s*\(trackInFlight\)\s*\{[\s\S]*inFlight\.register\(conv\.id,\s*guardKind\)/, "submitRound 必须真实调用 inFlight.register");
   assert.match(body, /shouldRetryRoundAttempt\(/, "重试条件必须走 shouldRetryRoundAttempt（含 sayCount 门控）");
   assert.match(body, /totalSayCount\s*>\s*0[\s\S]*await drainLoop\(\)/, "已开口但收尾失败的轮次也必须 drainLoop 发出已入队回复");
 });

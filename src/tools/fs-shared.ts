@@ -221,9 +221,12 @@ export function mastersOf(gate: { master?: string; masters?: MasterMap }): Maste
 /**
  * 触发者是否主人（多平台全链路统一口径）：会话平台由 chatKeyOf(conversationId) 解析，
  * 按该平台主人号严格比对；平台不可判定时只在恰好配了一个平台的主人时按它比对，否则 false。
+ * 异步子代理回注轮（kind=subagent_result）一律拒绝：它的 trigger.userId 必空，且摘要来自外部资料，
+ * 不得在回注轮调用任何主人专属工具（防提示词注入提权）。
  */
 export function isTriggeredByMaster(gate: MasterGateDeps, conversationId: string, trigger: RoundTrigger | undefined): boolean {
   if (trigger === undefined || trigger.userId === undefined) return false;
+  if (trigger.kind === "subagent_result") return false;
   const chatKey = gate.chatKeyOf?.(conversationId);
   return isMasterUserOn(mastersOf(gate), chatKey === undefined ? undefined : platformOfChatKey(chatKey), trigger.userId);
 }

@@ -21,7 +21,7 @@ import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
 import { compactTokenLimitOf } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
-import type { RoundTrigger } from "../tools/types.ts";
+import type { AsyncJobControl, RoundTrigger } from "../tools/types.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
@@ -98,11 +98,13 @@ export interface BootRuntimeDeps {
   runtimeRegistry: RuntimeRegistry;
   chatKeyFor: (conversationId: string | number) => string | undefined;
   roundView: BootRoundView;
+  /** 异步任务控制面（job_control 工具的注册前提）。 */
+  asyncJobs: AsyncJobControl;
   onFishOpened?: (fish: Fish) => void;
 }
 
 export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
-  const { runtimeRegistry, chatKeyFor, roundView, onFishOpened } = deps;
+  const { runtimeRegistry, chatKeyFor, roundView, asyncJobs, onFishOpened } = deps;
   let embedUsageSeq = 0;
 
   /** 表情包语义检索 embedding 消耗记入独立日账本 system:meme-embed 桶，避免与热梗账本混淆。 */
@@ -226,6 +228,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       browserFallbacksOf: (conversationId) => modelsForChat(chatKeyFor(conversationId)).fallbacks.browser.map(modelRefOf),
       // 子代理角色候选链（models.byGroup 命中优先；Spec §3.1 缺省回落链 + fallbacks.*，保序去重）：运行器按角色现取，不缓存
       subagentChainOf: (conversationId, role) => resolveSubagentModelChain(modelsForChat(chatKeyFor(conversationId)), role),
+      // 异步任务控制面：job_control 按会话 chatKey 隔离查/取消在途任务
+      asyncJobs,
       modelCircuit,
       ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
       ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),

@@ -27,10 +27,31 @@ export type EnumFromContextKey = "memeTags";
  * 轮类型（搭话 next，决策 7 + 外部计划 E4）：answer = 既有必答 / 私聊 / legacy 轮
  * （语义不变）；ambient = open 窗的 shard 轮（free_pass 消息每拍合并提交，非必答）；
  * injection = 开窗瞬间的积压注入轮（背景板语义）；worker = 后台作业轮（弹药逛轮，
- * 独立 worker 会话，say_* 机械拒绝，模型只经 ammo_submit 提交结构化候选）。
+ * 独立 worker 会话，say_* 机械拒绝，模型只经 ammo_submit 提交结构化候选）；
+ * subagent_result = 异步子代理结果回注轮（src/app/async-jobs.ts：会话空闲后才提交，userId 必空，
+ * 主人专属工具一律 fail closed；按 injection 级登记 round-guard）。
  * legacy 轮全部 answer。
  */
-export type RoundKind = "ambient" | "injection" | "answer" | "worker" | "news";
+export type RoundKind = "ambient" | "injection" | "answer" | "worker" | "news" | "subagent_result";
+
+/** 在途异步任务的只读快照（job_control 的 list 输出；brief 已清洗，不含伪造宿主标签）。 */
+export interface AsyncJobInfo {
+  jobId: string;
+  kind: string;
+  brief: string;
+  startedAt: number;
+  status: "running" | "delivering" | "done" | "failed" | "aborted";
+}
+
+/**
+ * 异步任务控制面（src/app/async-jobs.ts 的协调器实现；工具侧只消费这个窄接口）：
+ * 全部按 chatKey 严格隔离——工具只能看到 / 取消本会话的任务，拿不到他群 jobId 也没用。
+ */
+export interface AsyncJobControl {
+  listForChat(chatKey: string): readonly AsyncJobInfo[];
+  /** 取消本会话的在途任务；jobId 不属于该会话或已结束返回 false。 */
+  cancel(chatKey: string, jobId: string): boolean;
+}
 
 /**
  * triggerOf 的值：本轮触发消息 + 轮类型 + quoteMsgId 窗口。
@@ -320,6 +341,8 @@ export interface ToolPackageDeps {
   browserMaxPerRound?: () => number;
   /** conversationId → 当前会话所属原始 chatKey 与生效人格名（用于浏览器 profile 与审计隔离）。 */
   sessionScopeOf?: (conversationId: string) => { chatKey: string; persona: string } | undefined;
+  /** 异步任务控制面（job_control 工具的注册前提：缺了就不注册，工具面里没有它）。 */
+  asyncJobs?: AsyncJobControl;
 }
 
 /** 工具包工厂：manifest + 依赖 → 注册对象；依赖不齐时返回 undefined，由 loader 跳过。 */

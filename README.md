@@ -21,7 +21,7 @@
 另有 react：只贴表情回应，不说话
 ```
 
-其余是可枚举的能力工具（`look` / `meme` / `search` / `x_search` / `video` / `bili_search` / `bili_video` / `draw` / `draw_remote` / `qwen_draw` / `wan_gif` / `tags` / `slang_lookup` / `news_prepare` / `now` / `remind`）
+其余是可枚举的能力工具（`look` / `meme` / `search` / `x_search` / `video` / `bili_search` / `bili_video` / `draw` / `draw_remote` / `qwen_draw` / `wan_gif` / `tags` / `slang_lookup` / `news_prepare` / `now` / `remind` / `job_control`）
 和主人专属的工具（`meme_add` / `meme_import` / `read` / `grep` / `write` / `tree` / `config` / `restart` / `watch`）。
 完整清单就是 `src/tools/loader.ts` 里那份 factory 名单。
 

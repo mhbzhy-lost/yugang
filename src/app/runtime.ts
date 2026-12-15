@@ -17,6 +17,7 @@ import { createLifecycle } from "./lifecycle.ts";
 import { createRuntimeRegistry } from "./module.ts";
 import { createRoundEngine } from "./rounds.ts";
 import { createSessionResolver } from "./sessions.ts";
+import { createAsyncJobCoordinator, type AsyncJobCoordinator } from "./async-jobs.ts";
 import * as state from "./state.ts";
 
 export {
@@ -96,13 +97,48 @@ const roundEngine = createRoundEngine({
   holdBurstForNews: (burst, conv) => newsModule.holdBurstForNews(burst, conv),
   collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
   enrichRound: (input) => runtimeRegistry.runEnrichRound(input),
+  // 异步回注队列的唤醒点与在途尾段：协调器在下方创建，这里只做懒取值（闭包运行时它已就位）
+  notifyIdle: (chatKey) => {
+    asyncJobsModule.notifyIdle(chatKey).catch((error: unknown) => {
+      console.error(`[鱼缸] 异步回注出队异常 ${chatKey}`, error instanceof Error ? error.message : String(error));
+    });
+  },
+  inflightHint: (chatKey) => asyncJobsModule.formatInFlightHint(chatKey),
 });
 export const { submitRound, flushBurst } = roundEngine;
+export const isConversationBusy = roundEngine.isConversationBusy;
+export const roundView = roundEngine.roundView;
+
+/**
+ * 异步任务调度器（Spec §3.3）：并发槽、空闲排队回注、停机、用量记账与 [在途任务] 尾段。
+ * 忙判定统一走 roundEngine.isConversationBusy（覆盖群聊 / 非 engage 群 / 私聊）；回注轮走 roundEngine.submitRound，
+ * 由 rounds.ts 以 injection 级登记 round-guard 并在 triggerOf 里保持 userId 必空。
+ */
+const asyncJobsModule: AsyncJobCoordinator = createAsyncJobCoordinator({
+  isConversationBusy: roundEngine.isConversationBusy,
+  conversationFor: sessions.conversationFor,
+  submitRound: roundEngine.submitRound,
+  // 子代理走 deps.models.streamSimple 不经 pi-durable 会话，拿到的已是单次增量：直接记入 var/usage/<day>/（不参与基线差分）
+  recordUsage: (chatKey, entry, label) => {
+    state.usage.record(
+      chatKey,
+      { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 },
+      Date.now(),
+      label,
+    );
+  },
+  messages: () => state.getFish().prompts.messages,
+  log: (message) => console.log(`[鱼缸] ${message}`),
+});
+export const asyncJobs: AsyncJobCoordinator = asyncJobsModule;
+/** 停机钩子：src/index.ts 经 app.onStop 注册在 drainOnStop 之后（逆序执行 ⇒ 先中止在途任务再冲刷 outbox）。 */
+export const stopAsyncJobs = asyncJobsModule.stop;
 
 export const bootRuntime = createBootRuntime({
   runtimeRegistry,
   chatKeyFor: (conversationId) => sessions.chatKeyFor(conversationId),
   roundView: roundEngine.roundView,
+  asyncJobs: asyncJobsModule,
 });
 
 const publicizePendingForApproval = createMemoryPublicizer({

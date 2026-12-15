@@ -190,6 +190,8 @@ export interface FishOptions {
   browserMaxPerRound?: ToolPackageDeps["browserMaxPerRound"];
   /** conversationId → 当前会话所属原始 chatKey 与生效人格名。 */
   sessionScopeOf?: ToolPackageDeps["sessionScopeOf"];
+  /** 异步任务控制面（src/app/async-jobs.ts 协调器）：注入后 job_control 才进工具面，按 chatKey 隔离查/取消在途任务。 */
+  asyncJobs?: ToolPackageDeps["asyncJobs"];
   /** 静默轮（自动收表情包）：这一轮 say_* 一律拒绝。 */
   silentOf?: (roundId: unknown) => boolean;
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。 */

@@ -53,6 +53,13 @@ export { MEMORY_ENGAGE_KIND };
  */
 export const MEMORY_WORKER_KIND = "fish.worker_round";
 
+/**
+ * 异步子代理结果回注轮（src/app/async-jobs.ts，trigger.kind=subagent_result）的 entry kind：触发语是宿主拼的
+ * `[子代理回执]` 帧（任务简述 + <untrusted_subagent_result> 脱敏摘要），不是群友原话——不写 fish.inbound、
+ * 不进摘要与记忆抽取（renderMemoryTranscriptFromView 只认 pi.user / fish.inbound / fish.outbound），但计入换页阈值。
+ */
+export const MEMORY_SUBAGENT_RESULT_KIND = "fish.subagent_result";
+
 /** 记忆抽取阶段的失败标记：onError 据此区分换页失败与抽取失败，只携带安全的错误摘要。 */
 export class MemoryExtractError extends Error {
   constructor(cause: unknown) {
@@ -824,6 +831,8 @@ const HOST_TAIL_STRIP_PREFIXES = [
   "[视频提示]",
   "[合集提示]",
   "[收图提示]",
+  "[在途任务]",
+  "[子代理回执]",
 ] as const;
 
 /**
@@ -944,8 +953,8 @@ function renderCountedEntriesFromView(view: ContextView, self: { nickname: strin
           tailAttachments: projection.attachments,
           ...(speaker ? { speaker } : {}),
         });
-      } else if (entry.kind === MEMORY_ENGAGE_KIND || entry.kind === MEMORY_WORKER_KIND) {
-        // engage_tick / worker_round：计入阈值（entries 与 chars），不进摘要输入；原文行只进换页尾巴（tailLines），
+      } else if (entry.kind === MEMORY_ENGAGE_KIND || entry.kind === MEMORY_WORKER_KIND || entry.kind === MEMORY_SUBAGENT_RESULT_KIND) {
+        // engage_tick / worker_round / subagent_result：计入阈值（entries 与 chars），不进摘要输入；原文行只进换页尾巴（tailLines），
         // 时间戳保留给时间头
         const text = entryText(entry.model);
         const projection = historyInputProjection(text);

@@ -127,6 +127,14 @@ export function createUsageLedger(root: string) {
       saveBaseline(baselinePath, last);
       return write(chat, delta, at, conv);
     },
+
+    /**
+     * 直接记一笔增量（不参与基线差分）：给没有「会话累计值」的消费者用——异步子代理（src/app/async-jobs.ts）
+     * 走 deps.models.streamSimple 不经 pi-durable 会话，拿到的已是单次请求用量；conv 传任务标签即可。
+     */
+    record(chat: string, delta: UsageSnapshot, at: number, conv?: string): UsageRecord {
+      return write(chat, delta, at, conv);
+    },
   };
 
   function write(chat: string, snapshot: UsageSnapshot, at: number, conv?: string): UsageRecord {

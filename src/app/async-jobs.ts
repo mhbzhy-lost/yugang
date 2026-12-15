@@ -1,0 +1,400 @@
+/**
+ * Async Job Coordinator（Spec §3.3，2026-12-15 工具全面异步化）：异步子代理任务的进程内调度器。
+ *
+ * 职责边界（纯内存、零库写）：
+ *  1. 受理与并发槽：每个任务唯一 jobId，按 (chatKey, kind) 单飞（缺省 1）、单群总在途上限（缺省 3）；
+ *     browser / draw / qwen_draw 的全局单飞锁仍由各自领域在执行层叠加，这里不管。
+ *  2. 独立生命周期：每个任务独立 AbortController（jobTimeoutMs 硬超时 + 停机信号），绝不绑定当轮 abortSignal；
+ *     任务结束（成功 / 失败 / 直发 / 回注 / 取消）统一先把 outcome.usage 写入用量账本，再释放槽位。
+ *  3. 空闲排队回注：会话忙（在途提交 / 换页 / round-guard 在途轮，由 rounds.ts 的 isConversationBusy 统一判定）时
+ *     推入按 chatKey 隔离的 FIFO，等 rounds.ts 轮收尾 finally 的 notifyIdle 再出队；等待超过 TTL 丢弃并记日志。
+ *     回注轮解析当前 chatKey 最新映射的会话（切人格后不往冷会话投递），trigger.userId 必空、kind=subagent_result。
+ *  4. 在途轻感知：formatInFlightHint 渲染 `[在途任务]` 尾段（简述经 sanitizeExternalText maxLen 60 + 中和伪造宿主标签），
+ *     由 rounds.ts 拼在当轮 user 尾部，绝不进 system prompt。
+ *
+ * 安全红线：回注摘要一律经 sanitizeSubagentSummary（脱敏 + 中和宿主标签 + <untrusted_subagent_result> 边界）；
+ * seen-links 只放行底层工具显式核验的 verifiedUrls（随轮登记 / 清理），绝不对摘要做通用链接收集；
+ * 停机或 cancel 中止的任务记 aborted，释放槽位与 jobId，**不**回注。
+ */
+import type { Conversation } from "@earendil-works/pi-durable";
+import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts";
+import type { AsyncJobControl, AsyncJobInfo } from "../tools/types.ts";
+import type { SubmitRoundInput } from "./rounds.ts";
+import { MEMORY_SUBAGENT_RESULT_KIND } from "../compact.ts";
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
+import { sanitizeExternalText, sanitizeSubagentSummary } from "../external/sanitize.ts";
+import { renderTemplate } from "../prompt/index.ts";
+
+/** 在途简述上限（码点）；与 prompt/messages.md 的 inflight_jobs_line 配套。 */
+export const ASYNC_JOB_BRIEF_MAX = 60;
+/** 缺省并发：单群同 kind 1 个在途、单群总在途 3 个。 */
+export const ASYNC_JOB_MAX_PER_KIND = 1;
+export const ASYNC_JOB_MAX_PER_CHAT = 3;
+/** 回注排队最长等待：超时丢弃并记日志，防无限积压。 */
+export const ASYNC_DELIVERY_TTL_MS = 10 * 60_000;
+/** 任务硬超时缺省值（独立 AbortController 叠加停机信号）。 */
+export const ASYNC_JOB_DEFAULT_TIMEOUT_MS = 600_000;
+/** stop() 等待在途任务收尾的上限：超时不再等（信号已发出，迟到的 settle 也不会回注）。 */
+const STOP_GRACE_MS = 3_000;
+const INFLIGHT_HINT_MAX_LINES = 5;
+
+export type AsyncJobDelivery = "inject" | "none";
+
+export interface AsyncJobEnqueueInput {
+  chatKey: string;
+  /** 任务类型（browser / draw / research / eh_browse / sandbox / repo / meme_ingest …），自由字符串，按 (chatKey, kind) 单飞。 */
+  kind: string;
+  /** 任务简述（外部文本）：登记时即清洗截断，用于 [在途任务] 尾段、job_control 列表与回注帧。 */
+  brief: string;
+  /** 原请求消息 id：回注轮 trigger.messageId 并进 quoteIds，供主鱼自然引用原请求。 */
+  originMsgId?: number | string;
+  /** 硬超时；缺省 ASYNC_JOB_DEFAULT_TIMEOUT_MS。 */
+  timeoutMs?: number;
+}
+
+export interface AsyncJobHandle {
+  readonly jobId: string;
+  /** 交给运行器的中止信号（硬超时 / cancel / 停机都会触发）。 */
+  readonly signal: AbortSignal;
+  /**
+   * 任务结束统一入口（幂等）：用量落账 → 释放槽位 → 按 delivery 决定排队回注或直接收口。
+   * delivery 缺省：ok / failed 回注，aborted 不回注；停机或信号已中止时一律不回注。
+   */
+  settle(outcome: SubagentOutcome, delivery?: AsyncJobDelivery): Promise<void>;
+}
+
+/** 并发槽满：reason = slot_busy（同群同 kind 在途）| group_busy（单群总在途达上限）。 */
+export class AsyncJobBusyError extends Error {
+  readonly reason: "slot_busy" | "group_busy";
+  readonly chatKey: string;
+  readonly kind: string;
+  constructor(reason: "slot_busy" | "group_busy", chatKey: string, kind: string) {
+    super(`${reason}: ${chatKey}/${kind}`);
+    this.name = "AsyncJobBusyError";
+    this.reason = reason;
+    this.chatKey = chatKey;
+    this.kind = kind;
+  }
+}
+
+/** 停机后拒绝新任务。 */
+export class AsyncJobsStoppedError extends Error {
+  constructor() {
+    super("async_jobs_stopped");
+    this.name = "AsyncJobsStoppedError";
+  }
+}
+
+export interface AsyncJobCoordinatorDeps {
+  /** 统一忙态（rounds.ts 导出）：在途提交 > 0 || 换页中 || round-guard 在途轮。 */
+  isConversationBusy: (convKey: string) => boolean;
+  /** chatKey → 当前映射的会话（切人格后拿到的是新会话）。 */
+  conversationFor: (chatKey: string) => Promise<Conversation>;
+  submitRound: (input: SubmitRoundInput) => Promise<unknown>;
+  /** 用量落账：label 形如 subagent:<kind>:<jobId>:<seq>，写 var/usage/<day>/ 增量账本。 */
+  recordUsage: (chatKey: string, entry: SubagentUsageEntry, label: string) => void;
+  /** 合并后的文案表（中心 prompt/messages.md）；回注帧与在途尾段的唯一文案来源。 */
+  messages: () => Readonly<Record<string, string>>;
+  maxPerKind?: number;
+  maxPerChat?: number;
+  deliveryTtlMs?: number;
+  defaultTimeoutMs?: number;
+  now?: () => number;
+  log?: (message: string) => void;
+}
+
+export interface AsyncJobCoordinator extends AsyncJobControl {
+  /** 受理：分配 jobId、占槽、起独立 AbortController；槽满抛 AsyncJobBusyError。 */
+  enqueue(input: AsyncJobEnqueueInput): AsyncJobHandle;
+  /** 会话空闲通知（rounds.ts 轮收尾 finally 调用）：出队回注；忙则原地等待下一次通知。 */
+  notifyIdle(chatKey: string): Promise<void>;
+  /** `[在途任务]` 尾段（已清洗）；无在途返回空串。 */
+  formatInFlightHint(chatKey: string): string;
+  briefsForChat(chatKey: string): readonly string[];
+  pendingCount(chatKey: string): number;
+  inflightCount(): number;
+  /** 停机：中止全部在途、清空排队、释放槽位；之后 enqueue 拒绝、迟到 settle 不回注。 */
+  stop(): Promise<void>;
+}
+
+interface Job {
+  jobId: string;
+  chatKey: string;
+  kind: string;
+  brief: string;
+  originMsgId: number | string | undefined;
+  startedAt: number;
+  status: AsyncJobInfo["status"];
+  controller: AbortController;
+  released: boolean;
+  settled: boolean;
+}
+
+interface PendingDelivery {
+  chatKey: string;
+  jobId: string;
+  brief: string;
+  originMsgId: number | string | undefined;
+  status: SubagentOutcome["status"];
+  summary: string;
+  verifiedUrls: readonly string[];
+  enqueuedAt: number;
+}
+
+/** 回注帧：prompt/messages.md 的 subagent_result_frame / subagent_result_failed_frame，缺文案直接抛错。 */
+export function renderSubagentResultFrame(
+  input: { status: SubagentOutcome["status"]; brief: string; summary: string },
+  messages: Readonly<Record<string, string>>,
+): string {
+  const missing = input.status === "ok" ? "subagent_result_frame" : "subagent_result_failed_frame";
+  const template = input.status === "ok" ? messages["subagent_result_frame"] : messages["subagent_result_failed_frame"];
+  if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
+  return renderTemplate(template, { brief: input.brief, summary: input.summary }).replaceAll("\\n", "\n");
+}
+
+/** 简述清洗：外部文本清洗截断（60 码点）+ 中和伪造的宿主方括号 / XML 标签。 */
+export function sanitizeJobBrief(raw: string): string {
+  return neutralizeSpoofedHostTags(sanitizeExternalText(raw, { maxLen: ASYNC_JOB_BRIEF_MAX }));
+}
+
+export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJobCoordinator {
+  const maxPerKind = deps.maxPerKind ?? ASYNC_JOB_MAX_PER_KIND;
+  const maxPerChat = deps.maxPerChat ?? ASYNC_JOB_MAX_PER_CHAT;
+  const ttlMs = deps.deliveryTtlMs ?? ASYNC_DELIVERY_TTL_MS;
+  const defaultTimeoutMs = deps.defaultTimeoutMs ?? ASYNC_JOB_DEFAULT_TIMEOUT_MS;
+  const now = deps.now ?? (() => Date.now());
+  const log = deps.log ?? ((message: string) => console.log(`[鱼缸] ${message}`));
+
+  const jobs = new Map<string, Job>();
+  const perKind = new Map<string, number>();
+  const perChat = new Map<string, number>();
+  const pending = new Map<string, PendingDelivery[]>();
+  const pumpTasks = new Map<string, Promise<void>>();
+  const settleDone = new Map<string, Promise<void>>();
+  let seq = 0;
+  let shutdown = false;
+
+  const kindKeyOf = (chatKey: string, kind: string): string => `${chatKey}\0${kind}`;
+  const inc = (map: Map<string, number>, key: string): void => void map.set(key, (map.get(key) ?? 0) + 1);
+  const dec = (map: Map<string, number>, key: string): void => {
+    const next = (map.get(key) ?? 0) - 1;
+    if (next > 0) map.set(key, next);
+    else map.delete(key);
+  };
+
+  function release(job: Job): void {
+    if (job.released) return;
+    job.released = true;
+    jobs.delete(job.jobId);
+    dec(perKind, kindKeyOf(job.chatKey, job.kind));
+    dec(perChat, job.chatKey);
+  }
+
+  function enqueue(input: AsyncJobEnqueueInput): AsyncJobHandle {
+    if (shutdown) throw new AsyncJobsStoppedError();
+    const kindKey = kindKeyOf(input.chatKey, input.kind);
+    if ((perKind.get(kindKey) ?? 0) >= maxPerKind) throw new AsyncJobBusyError("slot_busy", input.chatKey, input.kind);
+    if ((perChat.get(input.chatKey) ?? 0) >= maxPerChat) throw new AsyncJobBusyError("group_busy", input.chatKey, input.kind);
+    const jobId = `job-${now().toString(36)}-${(seq++).toString(36)}`;
+    const controller = new AbortController();
+    const job: Job = {
+      jobId,
+      chatKey: input.chatKey,
+      kind: input.kind,
+      brief: sanitizeJobBrief(input.brief),
+      originMsgId: input.originMsgId,
+      startedAt: now(),
+      status: "running",
+      controller,
+      released: false,
+      settled: false,
+    };
+    jobs.set(jobId, job);
+    inc(perKind, kindKey);
+    inc(perChat, input.chatKey);
+    settleDone.set(
+      jobId,
+      new Promise<void>((resolve) => {
+        doneResolvers.set(jobId, resolve);
+      }),
+    );
+    const timer = setTimeout(() => {
+      if (!job.settled) controller.abort("timeout");
+    }, input.timeoutMs ?? defaultTimeoutMs);
+    timer.unref?.();
+
+    return {
+      jobId,
+      signal: controller.signal,
+      settle: async (outcome, delivery) => {
+        if (job.settled) return;
+        job.settled = true;
+        clearTimeout(timer);
+        const inject = (delivery ?? (outcome.status === "aborted" ? "none" : "inject")) === "inject";
+        try {
+          for (const [index, entry] of outcome.usage.entries()) {
+            try {
+              deps.recordUsage(job.chatKey, entry, `subagent:${job.kind}:${jobId}:${index}`);
+            } catch (error) {
+              log(`异步任务用量落账失败 ${jobId}: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+          job.status = outcome.status;
+          release(job);
+          if (inject && !shutdown && !controller.signal.aborted) {
+            const summary = sanitizeSubagentSummary(outcome.summary);
+            if (!summary) {
+              log(`异步任务 ${jobId} 回注摘要为空，丢弃`);
+            } else {
+              const queue = pending.get(job.chatKey) ?? [];
+              queue.push({
+                chatKey: job.chatKey,
+                jobId,
+                brief: job.brief,
+                originMsgId: job.originMsgId,
+                status: outcome.status,
+                summary,
+                verifiedUrls: [...new Set(outcome.verifiedUrls)],
+                enqueuedAt: now(),
+              });
+              pending.set(job.chatKey, queue);
+            }
+          }
+        } finally {
+          doneResolvers.get(jobId)?.();
+          doneResolvers.delete(jobId);
+          settleDone.delete(jobId);
+        }
+        if (!shutdown) {
+          pump(job.chatKey).catch((error: unknown) => {
+            log(`异步回注出队异常 ${job.chatKey}: ${error instanceof Error ? error.message : String(error)}`);
+          });
+        }
+      },
+    };
+  }
+
+  const doneResolvers = new Map<string, () => void>();
+
+  function listForChat(chatKey: string): readonly AsyncJobInfo[] {
+    const out: AsyncJobInfo[] = [];
+    for (const job of jobs.values()) {
+      if (job.chatKey !== chatKey) continue;
+      out.push({ jobId: job.jobId, kind: job.kind, brief: job.brief, startedAt: job.startedAt, status: job.status });
+    }
+    return out;
+  }
+
+  function cancel(chatKey: string, jobId: string): boolean {
+    const job = jobs.get(jobId);
+    if (!job || job.chatKey !== chatKey) return false;
+    job.controller.abort("cancel");
+    job.status = "aborted";
+    release(job);
+    log(`异步任务已取消 ${jobId}（${chatKey}/${job.kind}）`);
+    return true;
+  }
+
+  function briefsForChat(chatKey: string): readonly string[] {
+    return listForChat(chatKey).map((job) => job.brief);
+  }
+
+  function formatInFlightHint(chatKey: string): string {
+    const briefs = briefsForChat(chatKey);
+    if (briefs.length === 0) return "";
+    const messages = deps.messages();
+    const hint = messages["inflight_jobs_hint"];
+    if (!hint) throw new Error("prompt/messages.md 缺少文案：inflight_jobs_hint");
+    const line = messages["inflight_jobs_line"] ?? "- {{brief}}";
+    const items = briefs
+      .slice(0, INFLIGHT_HINT_MAX_LINES)
+      .map((brief) => renderTemplate(line, { brief }))
+      .join("\n");
+    return renderTemplate(hint, { items }).replaceAll("\\n", "\n");
+  }
+
+  async function pumpPass(chatKey: string): Promise<void> {
+    for (;;) {
+      if (shutdown) return;
+      const queue = pending.get(chatKey);
+      if (!queue || queue.length === 0) {
+        if (queue) pending.delete(chatKey);
+        return;
+      }
+      let conv: Conversation;
+      try {
+        conv = await deps.conversationFor(chatKey);
+      } catch (error) {
+        log(`异步回注取会话失败 ${chatKey}: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+      if (deps.isConversationBusy(String(conv.id))) return;
+      const item = queue.shift()!;
+      if (now() - item.enqueuedAt > ttlMs) {
+        log(`异步回注等待超时丢弃（ttl ${ttlMs}ms）${chatKey}: ${item.brief}`);
+        continue;
+      }
+      if (shutdown) return;
+      try {
+        await deps.submitRound({
+          chatKey,
+          conv,
+          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary }, deps.messages()),
+          trigger: {
+            ...(item.originMsgId !== undefined ? { messageId: item.originMsgId } : {}),
+            mentionsBot: false,
+            kind: "subagent_result",
+          },
+          reply: false,
+          entryKind: MEMORY_SUBAGENT_RESULT_KIND,
+          ...(item.originMsgId !== undefined ? { quoteIds: new Set([String(item.originMsgId)]) } : {}),
+          ...(item.verifiedUrls.length > 0 ? { pendingSeenUrls: item.verifiedUrls } : {}),
+          registerInFlight: true,
+        });
+      } catch (error) {
+        log(`异步回注轮提交失败 ${chatKey}/${item.jobId}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  /** 同一 chatKey 串行出队；已有通道在跑时排在其后再跑一遍，保证后到的回注不会被漏掉。 */
+  function pump(chatKey: string): Promise<void> {
+    const running = pumpTasks.get(chatKey);
+    if (running) return running.then(() => pump(chatKey), () => pump(chatKey));
+    const task = pumpPass(chatKey).finally(() => pumpTasks.delete(chatKey));
+    pumpTasks.set(chatKey, task);
+    return task;
+  }
+
+  async function stop(): Promise<void> {
+    if (shutdown) return;
+    shutdown = true;
+    for (const job of [...jobs.values()]) {
+      job.controller.abort("shutdown");
+      job.status = "aborted";
+      release(job);
+    }
+    pending.clear();
+    const drains = [...settleDone.values()];
+    await Promise.race([
+      Promise.allSettled(drains),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, STOP_GRACE_MS);
+        timer.unref?.();
+      }),
+    ]);
+    log(`异步任务调度器已停机（在途 ${drains.length} 个已中止）`);
+  }
+
+  return {
+    enqueue,
+    listForChat,
+    cancel,
+    notifyIdle: pump,
+    formatInFlightHint,
+    briefsForChat,
+    pendingCount: (chatKey) => pending.get(chatKey)?.length ?? 0,
+    inflightCount: () => jobs.size,
+    stop,
+  };
+}

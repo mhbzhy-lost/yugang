@@ -102,6 +102,8 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.browserMaxSteps ? { browserMaxSteps: options.browserMaxSteps } : {}),
     ...(options.browserMaxPerRound ? { browserMaxPerRound: options.browserMaxPerRound } : {}),
     ...(options.sessionScopeOf ? { sessionScopeOf: options.sessionScopeOf } : {}),
+    // 异步任务控制面（job_control）：宿主注入协调器窄接口，不传则 job_control 不进工具面
+    ...(options.asyncJobs ? { asyncJobs: options.asyncJobs } : {}),
     // 宿主侧 limits 与 react 是 FishOptions 硬性要求，这里只是统一交给 factory
     react: options.react,
   };
@@ -160,8 +162,9 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     const override = options.toolTimeoutOverrides?.[tool.name];
     const wrapped = withToolTimeout(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
     // 安全红线：sandbox_*、browser 与 eh_browse 产出的文本可能来自网页/群友输入或脚本打印，严禁进入 seen-links 出站白名单（防链接洗白）；
-    // browser / eh_browse 仅在各自 tool.ts 内对校验通过的网址显式调用 recordSeenLinks
-    const linkHarvested = tool.name.startsWith("sandbox_") || tool.name === "browser" || tool.name === "eh_browse"
+    // browser / eh_browse 仅在各自 tool.ts 内对校验通过的网址显式调用 recordSeenLinks；
+    // job_control 只回内存里的任务简述（外部文本清洗过），不做链接收集：回注轮的 seen-links 只认显式 verifiedUrls
+    const linkHarvested = tool.name.startsWith("sandbox_") || tool.name === "browser" || tool.name === "eh_browse" || tool.name === "job_control"
       ? wrapped
       : withSeenLinkHarvest(wrapped, async (api, context) => {
           const live = (await (api as { snapshot: (doc: unknown, id: string, c: unknown) => Promise<unknown>; conversationId: string })
