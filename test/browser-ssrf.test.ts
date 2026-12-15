@@ -122,6 +122,9 @@ test("validateBrowserUrl 放行合法公网 HTTP(S) 并拦截非 HTTP 协议、�
     "http://yugang-fish:3000/",
     "http://sixty/",
     "http://yugang-60s/",
+    // dailyhot 新闻聚合侧车（compose-dailyhot.test.ts 锁死 BLOCKED_HOSTNAMES 的显式条目；此处为行为回归锁）
+    "http://dailyhot:6688/",
+    "http://yugang-dailyhot:6688/",
     "http://cliproxyapi:8317/",
     "http://yugang-cliproxyapi:8317/",
     "http://sandbox:8090/",

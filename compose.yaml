@@ -9,7 +9,7 @@
 # 鱼是快速迭代项目，源码从宿主仓库 bind mount 进 /app，改代码只需 git pull + 重启容器。
 # 镜像里只有运行时环境（node / ffmpeg / socat / python+av / heif-convert）与 node_modules 初值。
 #
-# 五个容器服务：fish（鱼）/ sixty（新闻源）/ cliproxyapi（订阅模型与生图协议网关）/ sandbox（无网受限沙盒）/ browser（隔离 Playwright 浏览器）。
+# 六个容器服务：fish（鱼）/ sixty（60s 新闻源）/ dailyhot（社区热榜聚合新闻源）/ cliproxyapi（订阅模型与生图协议网关）/ sandbox（无网受限沙盒）/ browser（隔离 Playwright 浏览器）。
 # 协议端 QQ+NapCat 在宿主机 native 运行；语音在云端 Qwen TTS 或宿主机 GPT-SoVITS。
 # ComfyUI + Magnitude 在 ubuntu-5090d（Native Ubuntu），经宿主机 SSH 隧道，容器内由 socat 转发。
 #
@@ -38,6 +38,7 @@ services:
     user: "501:501"
     depends_on:
       - sixty
+      - dailyhot
       - cliproxyapi
       - sandbox
       - browser
@@ -54,16 +55,17 @@ services:
       # 一条挂载就够，媒体与数据库同属 var/（能力保留：将来想把媒体放其它盘再设 MEDIA_ROOT）。
       ONEBOT_WS_URL: ws://host.docker.internal:3001
       SIXTY_BASE_URL: http://sixty:4399
+      DAILYHOT_BASE_URL: http://dailyhot:6688
       SANDBOX_URL: http://sandbox:8090
       BROWSER_SERVER_URL: http://browser:9333
       BROWSER_SERVER_TOKEN: ${BROWSER_SERVER_TOKEN:-}
       VIDEO_PYTHON: /opt/video-venv/bin/python
       # 代理：.env 里是宿主 loopback，容器内必须改指宿主（否则 npm ci / 模型请求
       # / 外部 HTTP 全部 ECONNREFUSED）。NO_PROXY 补上内网服务名与宿主别名，
-      # 让 napcat/sixty/cliproxyapi/sandbox/browser/socat 转发走直连，不绕代理。
+      # 让 napcat/sixty/dailyhot/cliproxyapi/sandbox/browser/socat 转发走直连，不绕代理。
       HTTP_PROXY: http://host.docker.internal:7897
       HTTPS_PROXY: http://host.docker.internal:7897
-      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,cliproxyapi,sandbox,browser,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
+      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
       # COMFYUI_URL 故意不覆盖：保持 .env 里的 http://127.0.0.1:18190，
       # 由 entrypoint 的 socat 转发到宿主机隧道（安全不变量不放宽）。
       # fish.config.json 用仓库根默认路径（仓库整目录挂载，原子写可用），
@@ -89,10 +91,19 @@ services:
       start_period: 90s
 
   sixty:
-    # 新闻源。原为独立容器 60s，收进本栈统一管；不发布宿主端口（fish 走内网）。
-    # digest 固定（2026-11-14 实测可拉）：与 napcat 同口径，不用浮动 latest。
+    # 新闻源（微博/百度热榜 + slang 梗百科同步；社区热榜新闻主源见下方 dailyhot）。原为独立容器 60s，收进本栈统一管；
+    # 不发布宿主端口（fish 走内网）。digest 固定（2026-11-14 实测可拉）：与 napcat 同口径，不用浮动 latest。
     image: vikiboss/60s@sha256:4fb543c55bb0187325c564f6fc7759dbb6cb701229748f59fcd6589a6e8d11f4
     container_name: yugang-60s
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+
+  dailyhot:
+    # 社区热榜聚合新闻源（imsyy/DailyHotApi 多架构 OCI index，amd64/arm64）。
+    # 仅内网暴露 http://dailyhot:6688，不发布宿主端口；与 sixty 互补（sixty 保留供 slang 与微博/百度热榜）。
+    image: ghcr.io/imsyy/dailyhotapi@sha256:748fc79d29a422f512018e8a58ef1a0e20306dd6254637933960573fa37b1e5e
+    container_name: yugang-dailyhot
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai

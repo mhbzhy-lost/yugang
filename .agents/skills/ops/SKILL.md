@@ -13,7 +13,7 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 | 部件 | 在哪 | 备注 |
 |---|---|---|
 | 鱼 `yugang-fish` | 容器，源码 bind mount `.:/app` | 改代码只需 `git pull` + `restart fish`，不重建镜像；鱼的 `restart` 工具 = 退出交给 restart 策略拉起 |
-| 新闻源 `yugang-60s` / 订阅网关 `yugang-cliproxyapi` | 同栈容器 | 仅内网 `http://sixty:4399` / `http://cliproxyapi:8317`，不发布宿主端口 |
+| 新闻聚合主源 `yugang-dailyhot`（imsyy/DailyHotApi 社区热榜）/ 新闻源 `yugang-60s`（微博/百度热榜 + slang）/ 订阅网关 `yugang-cliproxyapi` | 同栈容器 | 仅内网 `http://dailyhot:6688` / `http://sixty:4399` / `http://cliproxyapi:8317`，不发布宿主端口 |
 | 受限沙盒 `yugang-sandbox` | 同栈无网容器（`internal: true`） | 仅内网 `http://sandbox:8090`，只读根文件系统、按会话独立 UID 隔离，承接 `sandbox_*` 工具组 |
 | 隔离浏览器 `yugang-browser` | 同栈有网 Playwright 容器 | 仅内网 `http://browser:8091`，双层 SSRF 守卫代理，仅挂 `var/browser-profiles` 与 `var/media/browser`，承接 `browser` 子代理 |
 | 协议端 QQ + NapCat | **宿主 native**，LaunchAgent `com.yugang.qq-native` | OneBot 正向 WS `127.0.0.1:3001`（容器经 `host.docker.internal` 连）；`com.yugang.qq-restart` 每日 05:00 触发、44h 冷却闸 ⇒ 每 48h 自动重启 QQ |
@@ -49,7 +49,7 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 
 ```bash
 cd ~/yugang
-/usr/local/bin/docker compose ps                                                   # 五容器状态
+/usr/local/bin/docker compose ps                                                   # 六容器状态
 /usr/local/bin/docker compose logs -f fish                                         # 鱼日志
 /usr/local/bin/docker compose exec -T fish node scripts/doctor.ts </dev/null       # 容器内体检
 /usr/local/bin/docker compose exec -T fish node scripts/quota.ts </dev/null        # 额度（可加 provider / --json）
@@ -61,6 +61,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 ```
 
 - `docker compose exec -T` **会吞 stdin**：多行脚本里每条都要加 `</dev/null`，否则后面的命令被吃掉。
+- `dailyhot` 新闻聚合侧车上线 / SSRF 黑名单变更：标准 `fish.sh deploy` 拉到含 `dailyhot` 的 `compose.yaml` 后经 `fish.depends_on` 自动拉起并使 `DAILYHOT_BASE_URL` / `NO_PROXY` 生效；但 `browser-server/ssrf.mjs` 是构建期 `COPY` 进 `browser` 镜像的，改了 SSRF 黑名单必须 `/usr/local/bin/docker compose build browser && /usr/local/bin/docker compose up -d browser` 重建侧车才生效。验活：`/usr/local/bin/docker compose exec -T fish node -e "fetch('http://dailyhot:6688/36kr').then(r=>r.json()).then(j=>{if(j.code!==200||!Array.isArray(j.data))process.exit(1);console.log('dailyhot ok')})" </dev/null`
 - 订阅网关登录刷新（凭据落 `var/cliproxyapi/auth/`）：推荐直接放入已登录的 auth JSON；或一次性临时映射回调端口无头登录——
   `docker compose run --rm -it -p 127.0.0.1:1455:1455 cliproxyapi ./CLIProxyAPI -config /data/config.yaml -no-browser -codex-login`
   （Claude 端口 54545 / `-claude-login`，Antigravity 8085 / `-antigravity-login`），详见 `config/cliproxyapi.example.yaml`。
@@ -77,7 +78,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 | `config/auth.json`（模板 `config/auth.example.json`，0600） | 纯 API key：`providerId → { key }`（含语音用的 `qwen-token-plan-cn`） | `npm run creds show` 只报长度；key 只驻内存，绝不进 prompt / 日志 / 仓库 |
 
 - **语音**：`voices[人格名]` 是唯一音色来源，**无兜底**，没配 = 该人格没有语音（`voice_off`）。主路径 `engine: "qwen-tts"`（`url` / `model` / `voice` 必填，`provider` 缺省 `qwen-token-plan-cn`，key 由宿主运行时从 `config/auth.json` 现读注入内存）；本地 GPT-SoVITS（省略 engine 或 `gpt-sovits`：`url` / `gptModel` / `sovitsModel` / `referWav` / `referText` 必填）为兼容引擎。把 `apiKey` 写进 `fish.config.json` 会被整块拒绝。
-- 四大协议 `baseUrl`：`openai-completions` / `openai-responses` 带 `/v1`；`anthropic-messages` **不带** `/v1`；`google-generative-ai` **必须带** `/v1beta`。`compose.yaml` 的 `NO_PROXY` 必须含 `cliproxyapi` / `sixty` / `sandbox` / `browser` / `host.docker.internal`。
+- 四大协议 `baseUrl`：`openai-completions` / `openai-responses` 带 `/v1`；`anthropic-messages` **不带** `/v1`；`google-generative-ai` **必须带** `/v1beta`。`compose.yaml` 的 `NO_PROXY` 必须含 `cliproxyapi` / `sixty` / `dailyhot` / `sandbox` / `browser` / `host.docker.internal`。
 - 已删除、写了只告警的旧键：`thinkingLevel`（改 `thinking`）、`ambientMinIntervalSeconds` / `watchAmbientChance` / `engagement`、`ambientChance` / `ambientChanceByGroup`、`salvagePlainReply`、`compact.maxEntries` / `maxChars`。
 
 ## 故障分流

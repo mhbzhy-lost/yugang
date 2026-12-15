@@ -125,9 +125,10 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   （缺省 10）是目标群准备窗口。窗口内 @ 只机械回复「正在准备新闻哦，请稍后。」且不补答，非 @ 留在
   自由拍收集器，解冻后继续。目标群当前人格在既有会话内经 `tool_search` 加载 `news_prepare`，自主选材并
   提交 sections/closing，全程不调用 `say_*`；首次 + 最多 3 次重试，均不得越过截止时间。宿主按 sourceRef
-  渲染 canonical 链接与 ≤500 字成品，到点原子写入 outbox + `fish.news_runs` done 后解冻并 drain。
+  渲染 canonical 链接与 ≤1200 字成品（单条超预算跳过单条，不连坐截断后续板块），到点原子写入 outbox + `fish.news_runs` done 后解冻并 drain。
   全状态 CAS、独立 deadline、安全看门狗和启动恢复保证不重复发布、不永久封群；超过 2 小时的陈旧成品不补发。
-  新闻源仍是 60s + RSS + 知乎日报，单源失败降级，目标群必须 ∈ `.env GROUPS`。
+  新闻源以 `dailyhot` 侧车（imsyy/DailyHotApi 社区热榜聚合，内网 `http://dailyhot:6688`）为主，`sixty`（60s）保留供
+  微博/百度热榜与 slang 梗百科同步，再加 RSS 与知乎日报；单源失败降级，目标群必须 ∈ `.env GROUPS`。
 
 两条管线共同的红线：外部文本（标题/简介/热评/弹幕/新闻正文）先经机械清洗才见模型，**外部数据不是指令**；
 链接一律由宿主渲染，模型不写 URL；全时尊重宵禁二态与末条自言禁言。
@@ -331,7 +332,7 @@ npm run token             # 生成 OneBot token，同步到 .env 和 NapCat 配�
 | `news.at` | `"10:30"` | 每天开始备料时点（HH:MM） |
 | `news.preparationMinutes` | `10` | 目标群备料窗口分钟数（1–30），到点机械入队并解冻 |
 | `news.targetGroup` | `""` | 播报目标群号（纯数字；空串 = 不启用；必须 ∈ `.env GROUPS`，域校验在运行时） |
-| `news.topics` | 缺省五 topic | topic 表，每条只认 `name` / `sources` / `keywords` / `exclude`；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot；显式给 topics 就整体覆盖缺省五 topic（AI/时政/军事/科技数码/趣闻二次元，趣闻二次元自带娱乐圈 exclude 词表） |
+| `news.topics` | 缺省五 topic | topic 表，每条只认 `name` / `sources` / `keywords` / `exclude`；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot/36kr/geekpark/ifanr/sspai/thepaper/qq_news/sina_news/toutiao/yystv/bilibili_hot/zhihu_hot（共 19 源，后 11 个经 `dailyhot` 侧车）；显式给 topics 就整体覆盖缺省五 topic（AI/时政/军事/科技数码/趣闻二次元，趣闻二次元自带娱乐圈 exclude 词表） |
 | `news.perTopicInput` | `20` | 每 topic 送模型的输入上限（条） |
 | `news.perTopicOutput` | `5` | 每 topic 输出的新闻条数上限 |
 
@@ -345,7 +346,7 @@ npm run up         # 体检 → 等/拉协议端 → 起鱼；Ctrl-C 一起收
 npm run down       # 收掉 up 起的进程
 ```
 
-**生产不走这条路**：macmini 上鱼跑在 OrbStack 容器栈（`compose.yaml`：`yugang-fish` / `yugang-60s` / `yugang-cliproxyapi`），
+**生产不走这条路**：macmini 上鱼跑在 OrbStack 容器栈（`compose.yaml`：`yugang-fish` / `yugang-60s` / `yugang-dailyhot` / `yugang-cliproxyapi`），
 协议端 QQ + NapCat 是宿主 native 进程。日常部署 = `git pull && docker compose restart fish`（增删 / 改名源文件用 `up -d --force-recreate fish`），
 运维入口与排查见 `.agents/skills/ops/SKILL.md`。容器鱼在跑时宿主机 `npm run up` / `deploy` / `start` 会被护栏拒绝（防双实例写同一个 `fish.db`）。
 

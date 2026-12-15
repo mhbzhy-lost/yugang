@@ -12,6 +12,8 @@ const BLOCKED_HOSTNAMES = new Set([
   "yugang-fish",
   "sixty",
   "yugang-60s",
+  "dailyhot",
+  "yugang-dailyhot",
   "cliproxyapi",
   "yugang-cliproxyapi",
   "sandbox",

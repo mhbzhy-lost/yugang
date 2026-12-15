@@ -41,7 +41,7 @@
   - `anthropic-messages`: `baseUrl` **不带 `/v1`**
   - `google-generative-ai`: `baseUrl` **必须带 `/v1beta`**（pi-ai 拒绝自定义 `options.fetch`，探活路径不对其注入局部 `proxyFetch`）
 - **provider 级代理**：走 `providers.<id>.proxy`（仅用于 `https://` 外部直连，不设进程级 `NODE_USE_ENV_PROXY`）；`cliproxyapi-*` 不配 `proxy`，其出站代理在 sidecar 的 `requests.proxy-url`。
-- **`compose.yaml` 规范**：固定镜像 `@sha256:` digest、零 named volume（全 bind mount 留宿主供 Time Machine 备份）、`TZ=Asia/Shanghai`、`NO_PROXY` 必须包含 `cliproxyapi` / `sixty` / `sandbox` / `browser` / `host.docker.internal`。
+- **`compose.yaml` 规范**：固定镜像 `@sha256:` digest、零 named volume（全 bind mount 留宿主供 Time Machine 备份）、`TZ=Asia/Shanghai`、`NO_PROXY` 必须包含 `cliproxyapi` / `sixty` / `dailyhot` / `sandbox` / `browser` / `host.docker.internal`。
 - **增改 `fish.config.json` 受控字段四处必同步**（缺一环 `config` 工具即失效）：
   1. `src/fish-config.ts`：`FishConfig`、校验函数、`FISH_CONFIG_FIELDS`（标注 `hot`/`restart`）、`DEFAULTS`；
   2. `src/tools/config/TOOL.md` 白名单表；
