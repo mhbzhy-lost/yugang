@@ -214,10 +214,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const { chatKey, conv, trigger } = input;
     const roundKind: RoundKind = trigger.kind ?? "answer";
     assertNewsAdmission(chatKey, conv, trigger);
-    // 一切非自主浏览轮（@ 轮 / ambient 轮 / 新闻播报轮等）起跑即群聊活跃：顺手重置 engage 静默自主计时；
-    // 自主浏览轮自身（browseWindow 已设）不调，不误清自己的门。置于新闻准入断言之后，不在拒盘前产生副作用。
-    if (trigger.browseWindow === undefined) noteActivity?.(chatKey);
     if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
+    // 一切非自主浏览轮（@ 轮 / ambient 轮 / 新闻播报轮等）起跑即群聊活跃：顺手重置 engage 静默自主计时；
+    // 自主浏览轮自身（browseWindow 已设）不调，不误清自己的门。置于准入与 deadline 拒盘之后，不在拒盘前产生副作用。
+    if (trigger.browseWindow === undefined) noteActivity?.(chatKey);
     const convKey = String(conv.id);
     // Plan Review #2：必须在登记当前轮前判定是否已有在途并发轮 / 换页，避免与同会话在途轮互斥冲突；
     // 这里用 submitRound 自身计数而非 inFlight（因 flushBurst / submitShardRound 已提前 preRegister），
