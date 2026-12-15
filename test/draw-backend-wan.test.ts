@@ -26,6 +26,7 @@ test("anima3.8b-wan 元信息、能力声明、尺寸守卫（C1/S1）与隔离�
   assert.deepEqual(anima38bWanBackend.capabilities, {
     modes: { single: true, fast: true, ref: true, multi: false },
     hd: true,
+    characterCards: true,
     styleModes: [],
     framing: false,
     spacing: false,
@@ -336,6 +337,199 @@ test("anima3.8b-wan ref 守卫（Review Focus 3）与 M3 0-LoRA / multi 拒绝�
       height: 1664,
       hd: false,
       parts: [{ text: "a" }, { text: "b" }],
+    }),
+  );
+});
+
+test("anima3.8b-wan 角色卡模式：card / card-hd / fast、6 槽参考图、310–312 轻 LoRA 无撞车与下划线标签保留", () => {
+  const cardRefs4 = [
+    "yugang-card-claude-0123456789ab.jpg",
+    "yugang-style-01-abcdef012345.jpg",
+    "yugang-style-02-abcdef012345.jpg",
+    "yugang-style-03-abcdef012345.jpg",
+  ];
+
+  // 1. 标准 card 模式：跳 Stage 1（无 11/51），50 直连 22，27 锁死 40步/cfg 4.0/d=0.40/model=["101",0]
+  const card = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    hd: false,
+    prompt: "1girl, garden tea party",
+    layoutPrompt: "Image 1 character having tea in a sunlit garden, matching the style of Images 2, 3, and 4.",
+    width: 1248,
+    height: 1664,
+    seed: 555,
+    cardRefNames: cardRefs4,
+  });
+  assert.equal(card.outputNode, "38");
+  assert.equal(card.outputType, "output");
+  assert.equal(card.graph["11"], undefined);
+  assert.equal(card.graph["51"], undefined);
+  assert.deepEqual(card.graph["22"]?.inputs.image, ["50", 0]);
+  assert.equal(card.graph["50"]?.inputs.match_reference_aspect, false);
+  assert.ok(!String(card.graph["50"]?.inputs.prompt).includes("flat cel-shaded"));
+  assert.ok(String(card.graph["50"]?.inputs.prompt).includes("detailed Japanese anime illustration"));
+  assert.equal(card.graph["52"]?.inputs.image, cardRefs4[0]);
+  assert.equal(card.graph["53"]?.inputs.image, cardRefs4[1]);
+  assert.equal(card.graph["54"]?.inputs.image, cardRefs4[2]);
+  assert.equal(card.graph["55"]?.inputs.image, cardRefs4[3]);
+  assert.equal(card.graph["56"], undefined);
+  assert.deepEqual(card.graph["50"]?.inputs.reference_image, ["52", 0]);
+  assert.deepEqual(card.graph["50"]?.inputs.reference_image_2, ["53", 0]);
+  assert.deepEqual(card.graph["50"]?.inputs.reference_image_3, ["54", 0]);
+  assert.deepEqual(card.graph["50"]?.inputs.reference_image_4, ["55", 0]);
+  assert.equal(card.graph["27"]?.inputs.steps, 40);
+  assert.equal(card.graph["27"]?.inputs.cfg, 4.0);
+  assert.equal(card.graph["27"]?.inputs.denoise, 0.4);
+  assert.deepEqual(card.graph["27"]?.inputs.model, ["101", 0]);
+  assert.equal(card.graph["902"]?.class_type, "AnimaFirstBlockCache");
+  assert.deepEqual(card.stageMap, { refine: ["22", "27"], detail: ["213"] });
+
+  // 2. fast + cardRefNames：复用 card.json（steps=30, d=0.40, outputNode="38", fitFastBaseSize）
+  const cardFast = anima38bWanBackend.buildGraph({
+    mode: "fast",
+    fast: true,
+    hd: false,
+    prompt: "1girl, garden",
+    layoutPrompt: "Image 1 character in garden",
+    width: 1248,
+    height: 1664,
+    seed: 666,
+    cardRefNames: cardRefs4,
+  });
+  assert.equal(cardFast.outputNode, "38");
+  assert.equal(cardFast.outputType, "output");
+  assert.equal(cardFast.workingVariant, "draw_fast");
+  assert.equal(cardFast.graph["50"]?.inputs.width, 864);
+  assert.equal(cardFast.graph["50"]?.inputs.height, 1152);
+  assert.equal(cardFast.graph["27"]?.inputs.steps, 30);
+  assert.equal(cardFast.graph["27"]?.inputs.denoise, 0.4);
+  assert.equal(cardFast.graph["9"], undefined);
+
+  // fast && hd 互斥拒绝
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "single",
+      fast: true,
+      hd: true,
+      prompt: "1girl",
+      width: 1248,
+      height: 1664,
+      cardRefNames: cardRefs4,
+    }),
+    /fast.*hd|互斥/,
+  );
+
+  // 3. hd + 3 异文件 cardLoras + 6 槽参考图：LoRA 占 310..312 不与 95 UpscaleModelLoader 撞车，保留 95–97 且无 902
+  const sixRefs = [
+    "yugang-card-deepseek-0123456789ab.jpg",
+    "yugang-card-qwen-0123456789ab.jpg",
+    "yugang-card-elysia-0123456789ab.png",
+    "yugang-style-01-abcdef012345.jpg",
+    "yugang-style-02-abcdef012345.jpg",
+    "yugang-style-03-abcdef012345.jpg",
+  ];
+  const cardHd = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    hd: true,
+    prompt: "3girls, tea party",
+    layoutPrompt: "Three girls having tea",
+    width: 1248,
+    height: 1664,
+    seed: 777,
+    cardRefNames: sixRefs,
+    cardLoras: [
+      { file: "aigrilsV1.0.safetensors", weight: 0.45 },
+      { file: "Elysia_Hi3_Part01_Anima-01.safetensors", weight: 0.5 },
+      { file: "third_char.safetensors", weight: 0.42 },
+    ],
+    cardPromptTags: ["aigirls（deepseek）, Ely_One"],
+  });
+  assert.equal(cardHd.graph["902"], undefined);
+  assert.equal(cardHd.graph["95"]?.class_type, "UpscaleModelLoader");
+  assert.deepEqual(cardHd.graph["96"]?.inputs.upscale_model, ["95", 0]);
+  assert.deepEqual(cardHd.graph["38"]?.inputs.images, ["97", 0]);
+  assert.deepEqual(cardHd.stageMap, { refine: ["22", "27"], detail: ["213", "96"] });
+  assert.deepEqual(cardHd.graph["50"]?.inputs.reference_image_6, ["57", 0]);
+  assert.equal(cardHd.graph["310"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.deepEqual(cardHd.graph["310"]?.inputs.model, ["901", 0]);
+  assert.equal(cardHd.graph["311"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.deepEqual(cardHd.graph["311"]?.inputs.model, ["310", 0]);
+  assert.equal(cardHd.graph["312"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.deepEqual(cardHd.graph["312"]?.inputs.model, ["311", 0]);
+  assert.deepEqual(cardHd.graph["101"]?.inputs.model, ["312", 0]);
+  assert.deepEqual(cardHd.graph["27"]?.inputs.model, ["101", 0]);
+  assert.deepEqual(cardHd.graph["213"]?.inputs.model, ["312", 0]);
+  for (const clipConsumer of ["25", "26", "212", "213"]) {
+    assert.deepEqual(cardHd.graph[clipConsumer]?.inputs.clip, ["312", 1]);
+  }
+  // cardPromptTags 保留下划线与全角括号仅并入 25，212 FaceDetailer 保持纯 detailed eyes, detailed face
+  const pos25 = String(cardHd.graph["25"]?.inputs.text);
+  assert.ok(pos25.includes("aigirls（deepseek）"), pos25);
+  assert.ok(pos25.includes("Ely_One"), pos25);
+  assert.equal(cardHd.graph["212"]?.inputs.text, "detailed eyes, detailed face");
+
+  // 4. 非法权重、非法 ref 名、超 6 张、mode=ref 互斥均抛错
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "ref",
+      fast: false,
+      hd: false,
+      prompt: "1girl",
+      width: 1248,
+      height: 1664,
+      refInputName: VALID_REF,
+      cardRefNames: cardRefs4,
+    }),
+    /ref/,
+  );
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "single",
+      fast: false,
+      hd: false,
+      prompt: "1girl",
+      width: 1248,
+      height: 1664,
+      cardRefNames: ["../bad.jpg"],
+    }),
+  );
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "single",
+      fast: false,
+      hd: false,
+      prompt: "1girl",
+      width: 1248,
+      height: 1664,
+      cardRefNames: [...sixRefs, "yugang-style-04-abcdef012345.jpg"],
+    }),
+  );
+  for (const badWeight of [0.35, 0.65]) {
+    assert.throws(
+      () => anima38bWanBackend.buildGraph({
+        mode: "single",
+        fast: false,
+        hd: false,
+        prompt: "1girl",
+        width: 1248,
+        height: 1664,
+        cardRefNames: cardRefs4,
+        cardLoras: [{ file: "aigrilsV1.0.safetensors", weight: badWeight }],
+      }),
+    );
+  }
+  assert.throws(
+    () => anima38bWanBackend.buildGraph({
+      mode: "single",
+      fast: false,
+      hd: false,
+      prompt: "1girl",
+      width: 1248,
+      height: 1664,
+      cardRefNames: cardRefs4,
+      cardLoras: [{ file: "../evil.safetensors", weight: 0.45 }],
     }),
   );
 });
