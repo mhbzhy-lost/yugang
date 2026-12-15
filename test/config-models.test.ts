@@ -235,7 +235,7 @@ test("models_disable：按群写 null 显式禁用 vision_fallback / wan_image�
 
   await assert.rejects(() => exec({ action: "models_disable", role: "vision_fallback" }), /需要 group 和 role/);
   await assert.rejects(() => exec({ action: "models_disable", group: "174408629" }), /需要 group 和 role/);
-  for (const role of ["main", "vision", "drawer", "browser", "image", "embedding"]) {
+  for (const role of ["main", "vision", "drawer", "browser", "image", "embedding", "worker", "news", "research", "eh", "sandbox", "repo"]) {
     await assert.rejects(
       () => exec({ action: "models_disable", group: "174408629", role }),
       /仅支持为群或私聊显式禁用/,

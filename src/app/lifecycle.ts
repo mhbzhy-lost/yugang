@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { DATA_HOME } from "../paths.ts";
-import { describeModel, type GroupModelsOverride } from "../model/config.ts";
+import { describeModel, SUBAGENT_DIALOGUE_ROLE_IDS, type GroupModelsOverride } from "../model/config.ts";
 import type { Fish } from "../harness.ts";
 import { baseChatKey, hasAnyMaster, type MasterMap, type PlatformId } from "../channel/address.ts";
 import type { AdapterRegistry } from "../channel/registry.ts";
@@ -161,6 +161,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
         ...role("vision_fallback", entry.visionFallback),
         ...role("drawer", entry.drawer),
         ...role("browser", entry.browser),
+        ...SUBAGENT_DIALOGUE_ROLE_IDS.flatMap((subRole) => role(subRole, entry[subRole])),
         ...channel("image", entry.image),
         ...channel("wan_image", entry.wanImage),
       ];

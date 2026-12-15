@@ -12,6 +12,7 @@ import { AUTH_PATH, DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, WORKSPACE_ROO
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import {
   FALLBACK_ROLES,
+  SUBAGENT_DIALOGUE_ROLE_IDS,
   loadFishModels,
   modelSupportsImage,
   resolveGroupModels,
@@ -311,6 +312,11 @@ const ensureFallbackRegistered = (cfg: FishModelConfig | null | undefined, label
   }
   assertModelExists(models, cfg.providerId, cfg.modelId);
 };
+// 子代理细粒度角色（worker / news / research / eh / sandbox / repo）：与 drawer / browser 同款待遇——
+// 未配置时与 main 同一对象（provider 已在池里，零动作）；配了独立 provider 则挂进池并核对模型
+for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
+  ensureFallbackRegistered(modelSelection[role], `子代理角色(${role})`);
+}
 for (const role of FALLBACK_ROLES) {
   const list = modelSelection.fallbacks[role];
   for (const cfg of list) {
@@ -321,7 +327,7 @@ for (const role of FALLBACK_ROLES) {
   }
 }
 for (const [groupKey, entry] of Object.entries(modelSelection.byGroup ?? {})) {
-  for (const cfg of [entry.main, entry.vision, entry.visionFallback, entry.drawer, entry.browser]) {
+  for (const cfg of [entry.main, entry.vision, entry.visionFallback, entry.drawer, entry.browser, ...SUBAGENT_DIALOGUE_ROLE_IDS.map((role) => entry[role])]) {
     ensureFallbackRegistered(cfg, `分群模型(${groupKey})`);
   }
   for (const role of FALLBACK_ROLES) {

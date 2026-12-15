@@ -30,10 +30,16 @@
           "vision_fallback",
           "drawer",
           "browser",
+          "worker",
+          "news",
+          "research",
+          "eh",
+          "sandbox",
+          "repo",
           "wan_image",
           "image"
         ],
-        "description": "models_switch / models_disable 必填，models_clear 可选：main 主对话 / vision 看图看视频 / vision_fallback 视觉兜底 / drawer 本地 draw 工具的云端画图专职模型 / browser 隔离浏览器子代理模型 / wan_image 百炼 Wan 图生视频通道（供 wan_gif） / image 兼容保留的旧图片透传通道"
+        "description": "models_switch / models_disable 必填，models_clear 可选：main 主对话 / vision 看图看视频 / vision_fallback 视觉兜底 / drawer 本地 draw 工具的云端画图专职模型 / browser 隔离浏览器子代理模型 / worker 通用子代理缺省模型 / news 独立新闻 Agent / research 调研与浏览 Agent / eh EH 专职 Agent / sandbox 沙盒工程师 Agent / repo 主人代码助理 Agent / wan_image 百炼 Wan 图生视频通道（供 wan_gif） / image 兼容保留的旧图片透传通道"
       },
       "group": {
         "type": "string",

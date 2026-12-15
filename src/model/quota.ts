@@ -73,7 +73,11 @@ export interface QuotaQueryOptions {
   fetchImpl?: typeof fetch;
 }
 
-const ROLE_ORDER: ModelRole[] = ["main", "vision", "image", "wan_image", "vision_fallback"];
+/** 额度报告里按序列出的角色（provider 绑定展示）；子代理细粒度角色与 main / vision 同款参与绑定。 */
+const ROLE_ORDER: ModelRole[] = [
+  "main", "vision", "image", "wan_image", "vision_fallback",
+  "worker", "news", "research", "eh", "sandbox", "repo",
+];
 const QUOTA_REQUEST_TIMEOUT_MS = 15_000;
 const UNCONFIGURED_API_KEY_MESSAGE = "未配置 API key（config/auth.json 缺该 provider 的有效 key）";
 const UNSUPPORTED_MESSAGE = "暂无公开额度查询接口（订阅制渠道请在 CLIProxyAPI 侧查看）";

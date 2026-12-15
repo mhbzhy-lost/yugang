@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { MEMORY_VECTORS_PATH, PERSONA_LORE_VECTORS_PATH } from "../paths.ts";
-import { modelsGroupOverrideKey, resolveThinking, type FishModelConfig, type FishModelsSelection } from "../model/config.ts";
+import { modelsGroupOverrideKey, resolveSubagentModelChain, resolveThinking, type FishModelConfig, type FishModelsSelection } from "../model/config.ts";
 import { openFish, type Fish, type FishOptions } from "../harness.ts";
 import type { ModelRef } from "../fish/types.ts";
 import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
@@ -224,6 +224,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       browserFallbacks: modelSelection.fallbacks.browser.map(modelRefOf),
       browserModelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).browser),
       browserFallbacksOf: (conversationId) => modelsForChat(chatKeyFor(conversationId)).fallbacks.browser.map(modelRefOf),
+      // 子代理角色候选链（models.byGroup 命中优先；Spec §3.1 缺省回落链 + fallbacks.*，保序去重）：运行器按角色现取，不缓存
+      subagentChainOf: (conversationId, role) => resolveSubagentModelChain(modelsForChat(chatKeyFor(conversationId)), role),
       modelCircuit,
       ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
       ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),

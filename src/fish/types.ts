@@ -27,6 +27,7 @@ import type { RoundScope } from "../memory/scope.ts";
 import type { WatchedPerson } from "../store.ts";
 import type { TtsConfig } from "../tts.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import type { FishModelConfig, SubagentModelRole } from "../model/config.ts";
 
 /** emit 的返回值：实际发出的 QQ 消息 id 列表（群文本/图片逐条；void = 无可记录 id，如私聊发送）。 */
 export type SentMessageIds = (number | string)[];
@@ -247,6 +248,11 @@ export interface FishOptions {
   browserFallbacks?: readonly ModelRef[];
   /** conversationId → 该会话生效的有序浏览器子代理兜底链。 */
   browserFallbacksOf?: (conversationId: string) => readonly ModelRef[];
+  /**
+   * conversationId → 该会话生效的某个子代理角色的完整有序候选链（FishModelConfig，带凭据与 provider 级代理；
+   * Spec §3.1 缺省回落链 + fallbacks.*，保序去重）。子代理运行器统一经 deps.models.streamSimple 按链调用，与主鱼共享 modelCircuit。
+   */
+  subagentChainOf?: (conversationId: string, role: SubagentModelRole) => readonly FishModelConfig[];
   emit: (conversationId: ConversationId, payload: OutboundPayload) => void | SentMessageIds | Promise<void | SentMessageIds>;
   /** 贴表情回应，只带表情编号；目标消息由本轮触发绑定（不取会话级 lastMessageId）；messageId 平台无关字符串。 */
   react: (conversationId: ConversationId, emoji: string, messageId?: number | string) => void | Promise<void>;

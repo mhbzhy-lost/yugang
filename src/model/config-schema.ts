@@ -83,9 +83,34 @@ export interface RoleRef {
   model: string;
 }
 
-export type FallbackModelRole = "main" | "vision" | "drawer" | "browser";
+/**
+ * 角色级兜底链可配置的角色（models.fallbacks.* 与 byGroup[g].fallbacks.*）：
+ * 对话角色 main / vision / drawer / browser + 子代理细粒度角色 worker / news / research / eh / sandbox / repo（Spec §3.1）。
+ */
+export type FallbackModelRole =
+  | "main"
+  | "vision"
+  | "drawer"
+  | "browser"
+  | "worker"
+  | "news"
+  | "research"
+  | "eh"
+  | "sandbox"
+  | "repo";
 
-export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze(["main", "vision", "drawer", "browser"]);
+export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze([
+  "main",
+  "vision",
+  "drawer",
+  "browser",
+  "worker",
+  "news",
+  "research",
+  "eh",
+  "sandbox",
+  "repo",
+]);
 
 /** 根形状校验只保证 providers 是表、models 若存在是对象；provider 条目惰性校验。 */
 export interface ModelsFileShape {
@@ -190,7 +215,7 @@ function describeErrors(errors: readonly ValidationError[]): string {
 export function validateModelsRootShape(raw: unknown, filePath: string): asserts raw is ModelsFileShape {
   if (!isPlainRecord(raw)) throw new Error(`models.json 不是对象（${filePath}）`);
   if ("default" in raw) {
-    throw new Error("config/models.json 的 default 已废弃：改成 models.main（可选 models.vision / models.vision_fallback / models.image / models.drawer / models.browser）");
+    throw new Error("config/models.json 的 default 已废弃：改成 models.main（可选 models.vision / models.vision_fallback / models.image / models.drawer / models.browser，以及子代理角色 models.worker / news / research / eh / sandbox / repo）");
   }
   const errors = ModelsRootValidator.errors(raw);
   const providers = errors.find((error) => error.path === "/providers");
