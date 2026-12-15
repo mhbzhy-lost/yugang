@@ -1404,7 +1404,7 @@
     "group": "honkai3rd",
     "name": "爻光（崩铁）",
     "lora": "yaoguang_anima_v1.safetensors",
-    "inject": "yaoguanghsr, hair ornament, earrings",
+    "inject": "yaoguanghsr, very long white hair, blue eyes, half updo, side bun, low-tied long hair, hair rings, peacock feathers hair ornament, hair ornament, tassel earrings, single earring",
     "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.com/models/2962601?modelVersionId=3356451",
@@ -1417,27 +1417,31 @@
     ],
     "sections": [
       {
-        "title": "触发词 / 头部外观",
-        "tags": "yaoguanghsr, hair ornament, earrings"
+        "title": "触发词 / 人物特征",
+        "tags": "yaoguanghsr, very long white hair, blue eyes, half updo, side bun, low-tied long hair, hair rings, peacock feathers hair ornament, hair ornament, tassel earrings, single earring"
       },
       {
         "title": "默认服装",
-        "tags": "white dress, sleeveless dress, bracelet, blue nails"
+        "tags": "white dress, two-tone dress, aqua dress, sleeveless dress, short dress, asymmetrical skirt, feather boa, changmingsuo, armlet, bracelet, waist gem, side ruffle, thigh strap, blue nails"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "high heels, ankle strap"
       }
     ],
     "card": "yaoguang.jpg",
-    "cardSummary": "银白青尾波浪侧马尾与右侧蓝紫金孔雀羽发饰、紫粉瞳；挂脖露背白色修身高开叉礼服配背腰孔雀羽饰与深蓝渐变孔雀青星空长拖尾，银镯蓝甲、银色绑带高跟鞋",
-    "cardV8Tags": "yaoguanghsr, hair ornament, earrings, white dress, sleeveless dress, blue nails"
+    "cardSummary": "极长银白发渐浅冰蓝发尾，右侧松盘小髻配孔雀羽发饰与单只红流苏耳坠、银环低束长尾，蓝瞳；无袖挂脖白青双色不对称短旗袍配胸前银色长命锁、腰际孔雀眼饰与右侧白荷叶边高开叉，左肩搭蓬松藏蓝羽毛披肩，右臂银臂环手镯、右大腿银链腿环、蓝指甲、藏蓝银扣细带高跟鞋",
+    "cardV8Tags": "yaoguanghsr, very long white hair, blue eyes, half updo, side bun, low-tied long hair, hair rings, peacock feathers hair ornament, tassel earrings, two-tone dress, aqua dress, feather boa, changmingsuo, thigh strap, blue nails"
   },
   {
     "key": "fugue",
     "group": "honkai3rd",
     "name": "忘归人（崩铁）",
     "lora": "Fugue__Honkai__Star_Rail__Anima.safetensors",
-    "inject": "fugue \\(honkai: star rail\\), long brown hair, green eyes, fox ears, fox tail, hair ornament, earrings",
+    "inject": "fuguehsr, 1girl, fox ears, fox tail, multiple tails, green eyes, very long hair, multicolored hair, brown hair, red streaks, hair between eyes, hair ornament, hair sticks",
     "weight": 0.8,
     "base": "Anima",
-    "source": "https://civitai.com/models/1572947",
+    "source": "https://civitai.com/models/917977?modelVersionId=3297017",
     "match": [
       "fugue",
       "忘归人",
@@ -1448,19 +1452,19 @@
     "sections": [
       {
         "title": "触发词 / 人物特征",
-        "tags": "fugue \\(honkai: star rail\\), long brown hair, green eyes, fox ears, fox tail, hair ornament, earrings"
+        "tags": "fuguehsr, 1girl, fox ears, fox tail, multiple tails, green eyes, very long hair, multicolored hair, brown hair, red streaks, hair between eyes, hair ornament, hair sticks"
       },
       {
         "title": "默认服装",
-        "tags": "chinese clothes, red dress, white dress, detached sleeves, wide sleeves, sash, gold trim"
+        "tags": "brown dress, kimono, collarbone, long sleeves, wide sleeves, bare shoulders, cleavage, sash, red nails"
       },
       {
         "title": "鞋 / 默认服装",
-        "tags": "black high heels, red bow"
+        "tags": "black footwear, high heels"
       }
     ],
     "card": "fugue.jpg",
-    "cardSummary": "深棕长卷发带暗红挑染、白绒深棕长狐耳、翠绿双眸、脑后白花发饰与红流苏；红白金绣中式旗袍风礼服配金花腰带、红黑宽袖分体袖套与长金绣飘带，身后蓬松粉白大狐尾、黑金红结高跟鞋",
-    "cardV8Tags": "fugue \\(honkai: star rail\\), long brown hair, green eyes, fox ears, fox tail, chinese clothes, red dress, white dress"
+    "cardSummary": "极长深棕卷发带暗红挑染、高立深棕白绒狐耳、翠绿双眸、右侧白花金簪红流苏发饰；深棕金绣露肩宽袖中式和风长裙配红领边与白蕾丝袖口、金花宽腰封配右胯白花紫红流苏、右腿高开叉，身后展开多条蓬松粉白渐淡紫尖大狐尾，红指甲、金饰红底黑高跟鞋",
+    "cardV8Tags": "fuguehsr, fox ears, fox tail, multiple tails, green eyes, very long hair, multicolored hair, brown hair, red streaks, hair ornament, hair sticks, brown dress, kimono, wide sleeves, sash, red nails"
   }
 ]
