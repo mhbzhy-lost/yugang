@@ -26,9 +26,6 @@ fish.config.json
 *.bak-*
 .env.bak*
 
-# 过程性计划/报告/决策文档一律不入库（测试夹具放在 test/fixtures/）
-/docs/
-
 # 本地模型训练与实验脚本不入库
 /scripts/regional-training/
 
