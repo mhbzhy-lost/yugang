@@ -306,6 +306,14 @@ export interface Fish {
     scope: RoundScope,
     options?: { mode?: "answer" | "ambient"; awaitWarm?: boolean; bypassCooldown?: boolean },
   ): Promise<string | undefined>;
+  /**
+   * 轮内按需人设背景召回（[人设参考]）：按会话当前人格的 lore.md 同步纯内存匹配，
+   * 覆盖群聊与私聊、worker:* fail-closed；无命中返回 undefined。
+   */
+  recallPersonaLoreHint(
+    conversationId: ConversationId,
+    texts: readonly (string | undefined)[],
+  ): string | undefined;
   /** 把 outbox 里排队的消息发出去；返回实际发了几条。队首卡在 sending 的会话会被跳过（不重发）。 */
   drain(extra?: readonly ConversationId[]): Promise<number>;
   /** 不经模型直接往 outbox 里排队一条（宿主侧机械回复专用，同样走唯一出口）；recordTranscript=true 时同事务写入 fish.outbound。 */

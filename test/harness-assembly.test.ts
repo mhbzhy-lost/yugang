@@ -24,6 +24,7 @@ test("harness.ts 的 install 顺序就是装配依赖顺序", () => {
     "installDrain",
     "installMemoryAdmin",
     "installGroup",
+    "installPersonaLore",
     "installCompact",
     "installEnqueue",
     "installClose",

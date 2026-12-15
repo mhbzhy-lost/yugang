@@ -10,6 +10,7 @@ import type { ExtensionParts } from "./extensions.ts";
 import type { GroupParts } from "./group.ts";
 import type { MemoryAdminParts } from "./memory-admin.ts";
 import type { MemorySnapshotParts } from "./memory-snapshot.ts";
+import type { PersonaLoreParts } from "./persona-lore.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
 import { DEFAULT_PERSONA, type Fish } from "./types.ts";
 
@@ -21,6 +22,7 @@ export type FishParts = FishBase
   & MemoryAdminParts
   & GroupParts
   & Pick<MemorySnapshotParts, "recallMemoryHint">
+  & PersonaLoreParts
   & Pick<Fish, "compact" | "enqueue" | "close">;
 
 export function buildFish(state: FishParts): Fish {
@@ -40,6 +42,7 @@ export function buildFish(state: FishParts): Fish {
     group: state.group,
     setConversationModel: state.setConversationModel,
     recallMemoryHint: state.recallMemoryHint,
+    recallPersonaLoreHint: state.recallPersonaLoreHint,
     drain: state.drain,
     enqueue: state.enqueue,
     close: state.close,

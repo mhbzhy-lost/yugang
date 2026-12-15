@@ -42,9 +42,11 @@ export async function warmMemoryMappings(state: FishBase & { harness: Harness })
     if (mappingKey.startsWith("worker:") || typeof id !== "number") continue;
     const conversationId = String(id);
     const chatKey = baseChatKeyOf(mappingKey);
+    const persona = memoryKeyOf(mappingKey);
     state.chatKeyByConversation.set(conversationId, chatKey);
+    state.personaByConversation.set(conversationId, persona);
     if (isPrivateChatKey(chatKey)) continue;
-    state.memoryKeyByConversation.set(conversationId, memoryKeyOf(mappingKey));
+    state.memoryKeyByConversation.set(conversationId, persona);
     ids.push(id as ConversationId);
   }
   return ids;
