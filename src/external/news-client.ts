@@ -1,5 +1,5 @@
 /**
- * 新闻客户端：八源取数 + 源探活降级 + topic 两层映射（外部计划 E6，决策 11/13）。
+ * 新闻客户端：多源取数（60s 热榜 / RSS / 知乎日报 / DailyHotApi 社区聚合）+ 源探活降级 + topic 两层映射（外部计划 E6，决策 11/13）。
  *
  * 源与端点（决策 11 的 sources 枚举一一对应）：
  *   - 60s / weibo_hot / baidu_hot：自建 60s 服务（vikiboss/60s，Docker loopback 4399，
@@ -8,6 +8,9 @@
  *   - jiemian / huxiu / ithome / people：RSS 2.0，fast-xml-parser 受限解析
  *     （决策 13：响应 ≤2MB、超时 10s、实体展开限制，只取 title/link/pubDate/description≤200）；
  *   - zhihu_daily：知乎日报官方 API。
+ *   - 36kr / geekpark / ifanr / sspai / thepaper / qq_news / sina_news / toutiao / yystv /
+ *     bilibili_hot / zhihu_hot：自建 DailyHotApi 聚合服务（Docker loopback 6688，部署属运维），
+ *     每源一路由；code≠200、data 非数组或空数组均判单源失败；条目主 url 非法时回退 mobileUrl；
  *
  * 源探活冗余：健康状态只在内存（每次进程重启重探），单源失败降内容不阻断，
  * 状态翻转才落日志（一次性）；一次收集的全部源都失败才抛 NewsAllSourcesDownError。
@@ -27,6 +30,9 @@ export const DEFAULT_60S_API_ROOT = "http://127.0.0.1:4399";
 
 /** 知乎日报官方 API（最新一期 stories）。 */
 export const DEFAULT_ZHIHU_DAILY_API = "https://news-at.zhihu.com/api/4/news/latest";
+
+/** DailyHotApi 服务根地址（自建 Docker loopback 6688；环境变量 DAILYHOT_BASE_URL 可覆盖缺省，测试注入 fixture 仍最高）。 */
+export const DEFAULT_DAILYHOT_API_ROOT = "http://127.0.0.1:6688";
 
 /** RSS 源的缺省端点（RSS 2.0）；结构体可在构造时按源覆盖（如镜像/自建转发）。 */
 export const DEFAULT_NEWS_FEEDS: Readonly<Record<RssSourceId, string>> = {
@@ -55,6 +61,35 @@ export const NEWS_TEXT_MAX = 200;
 const PINNED_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
+/** DailyHotApi 社区聚合源（技术/科技媒体 + 综合门户 + 热榜），路由见 DAILYHOT_ROUTES。 */
+export type DailyHotSourceId =
+  | "36kr"
+  | "geekpark"
+  | "ifanr"
+  | "sspai"
+  | "thepaper"
+  | "qq_news"
+  | "sina_news"
+  | "toutiao"
+  | "yystv"
+  | "bilibili_hot"
+  | "zhihu_hot";
+
+/** DailyHotApi 各源路由（挂在 dailyhotRoot 下）。 */
+export const DAILYHOT_ROUTES: Readonly<Record<DailyHotSourceId, string>> = {
+  "36kr": "/36kr",
+  geekpark: "/geekpark",
+  ifanr: "/ifanr",
+  sspai: "/sspai",
+  thepaper: "/thepaper",
+  qq_news: "/qq-news",
+  sina_news: "/sina-news",
+  toutiao: "/toutiao",
+  yystv: "/yystv",
+  bilibili_hot: "/bilibili",
+  zhihu_hot: "/zhihu",
+};
+
 /** 与 fish-config 的 NEWS_SOURCES 同集的窄类型（配置侧是 string，消费处再窄化）。 */
 export type NewsSourceId =
   | "60s"
@@ -64,7 +99,8 @@ export type NewsSourceId =
   | "people"
   | "zhihu_daily"
   | "weibo_hot"
-  | "baidu_hot";
+  | "baidu_hot"
+  | DailyHotSourceId;
 
 export const NEWS_SOURCE_IDS: readonly NewsSourceId[] = [
   "60s",
@@ -75,6 +111,17 @@ export const NEWS_SOURCE_IDS: readonly NewsSourceId[] = [
   "zhihu_daily",
   "weibo_hot",
   "baidu_hot",
+  "36kr",
+  "geekpark",
+  "ifanr",
+  "sspai",
+  "thepaper",
+  "qq_news",
+  "sina_news",
+  "toutiao",
+  "yystv",
+  "bilibili_hot",
+  "zhihu_hot",
 ];
 
 type RssSourceId = "jiemian" | "huxiu" | "ithome" | "people";
@@ -92,6 +139,17 @@ export const NEWS_SOURCE_LABELS: Readonly<Record<NewsSourceId, string>> = {
   zhihu_daily: "知乎日报",
   weibo_hot: "微博热搜",
   baidu_hot: "百度热搜",
+  "36kr": "36氪",
+  geekpark: "极客公园",
+  ifanr: "爱范儿",
+  sspai: "少数派",
+  thepaper: "澎湃",
+  qq_news: "腾讯新闻",
+  sina_news: "新浪新闻",
+  toutiao: "今日头条",
+  yystv: "游研社",
+  bilibili_hot: "B站热搜",
+  zhihu_hot: "知乎热榜",
 };
 
 /** 来源显示名：未知枚举原样回退（旧配置/新增源的兼容路径），不抛错。 */
@@ -161,6 +219,8 @@ const nodeTimers: NewsTimers = {
 export interface NewsClientOptions {
   /** 60s 服务根地址；缺省环境变量 SIXTY_BASE_URL，未设置/空值回退 loopback 4399。 */
   api60sRoot?: string;
+  /** DailyHotApi 服务根地址；缺省环境变量 DAILYHOT_BASE_URL，未设置/空值回退 loopback 6688。 */
+  dailyhotRoot?: string;
   /** RSS 端点覆盖（按源）。 */
   feeds?: Partial<Record<RssSourceId, string>>;
   /** 知乎日报 API 覆盖。 */
@@ -308,6 +368,7 @@ function parseRssRawItems(text: string): RawRecord[] {
 
 export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
   const api60sRoot = (options.api60sRoot ?? (process.env.SIXTY_BASE_URL || DEFAULT_60S_API_ROOT)).replace(/\/+$/, "");
+  const dailyhotRoot = (options.dailyhotRoot ?? (process.env.DAILYHOT_BASE_URL || DEFAULT_DAILYHOT_API_ROOT)).replace(/\/+$/, "");
   const feeds: Readonly<Record<RssSourceId, string>> = { ...DEFAULT_NEWS_FEEDS, ...options.feeds };
   const zhihuDailyApi = options.zhihuDailyApi ?? DEFAULT_ZHIHU_DAILY_API;
   const timeoutMs = Math.max(1, Math.floor(options.timeoutMs ?? NEWS_FETCH_TIMEOUT_MS));
@@ -495,6 +556,28 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
     return out;
   }
 
+  /**
+   * DailyHotApi 聚合源：{code, updateTime, data: [{title, url, mobileUrl, timestamp, desc}]}。
+   * code≠200、data 非数组或无可用条目均判单源失败；主 url 非空但非法（javascript: / 脏多行）时
+   * 回退合法的 mobileUrl，两者皆非法才丢弃；日期优先条目 timestamp，缺省回 envelope.updateTime。
+   */
+  function parseDailyHot(json: unknown, source: DailyHotSourceId): CollectedItem[] {
+    const envelope = rec(json);
+    if (numOf(envelope["code"]) !== 200) throw new Error(`${source} code=${numOf(envelope["code"])}`);
+    const data = envelope["data"];
+    if (!Array.isArray(data)) throw new Error(`${source} 无可用条目`);
+    const out: CollectedItem[] = [];
+    for (const entry of data) {
+      const r = rec(entry);
+      const url = sanitizeUrl(strOf(r["url"])) ?? sanitizeUrl(strOf(r["mobileUrl"]));
+      const item = toItem(source, r["title"], url ?? "", r["timestamp"] ?? envelope["updateTime"], r["desc"]);
+      if (item !== undefined) out.push(item);
+      if (out.length >= NEWS_MAX_ITEMS_PER_SOURCE) break;
+    }
+    if (out.length === 0) throw new Error(`${source} 无可用条目`);
+    return out;
+  }
+
   // ===== 健康记账（内存 + 状态翻转一次性日志） =====
 
   interface HealthState {
@@ -535,6 +618,8 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
       case "ithome":
       case "people":
         return parseRss(await requestText(feeds[source]), source);
+      default:
+        return parseDailyHot(await requestJson(`${dailyhotRoot}${DAILYHOT_ROUTES[source]}`), source);
     }
   }
 

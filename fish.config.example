@@ -22,31 +22,31 @@
     "topics": [
       {
         "name": "AI",
-        "sources": ["60s", "huxiu", "ithome", "zhihu_daily"],
+        "sources": ["36kr", "ithome", "sspai", "geekpark"],
         "keywords": ["AI", "人工智能", "大模型", "机器学习", "AIGC"],
         "exclude": []
       },
       {
         "name": "时政",
-        "sources": ["people", "60s", "jiemian"],
+        "sources": ["thepaper", "qq_news", "sina_news", "people"],
         "keywords": ["时政", "国内", "国际", "外交", "政策"],
         "exclude": []
       },
       {
         "name": "军事",
-        "sources": ["60s", "people", "weibo_hot"],
+        "sources": ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"],
         "keywords": ["军事", "国防", "军演", "战机", "军舰"],
         "exclude": []
       },
       {
         "name": "科技数码",
-        "sources": ["ithome", "huxiu", "zhihu_daily"],
+        "sources": ["36kr", "ithome", "sspai", "geekpark", "ifanr"],
         "keywords": ["科技", "数码", "手机", "芯片", "发布会"],
         "exclude": []
       },
       {
         "name": "趣闻二次元",
-        "sources": ["weibo_hot", "baidu_hot", "zhihu_daily"],
+        "sources": ["yystv", "bilibili_hot", "zhihu_hot", "weibo_hot", "baidu_hot"],
         "keywords": ["趣闻", "热梗", "二次元", "动漫", "游戏"],
         "exclude": ["明星", "综艺", "出轨", "官宣恋情", "红毯", "颁奖礼", "八卦", "热搜第一"]
       }
@@ -81,7 +81,7 @@
   "_sendPacingSeconds": "注释：出站配速（秒）——发送队列同会话相邻两次实际发送至少隔这么多秒，防连珠炮；0 = 关闭。对全部消息生效（@ 轮/环境轮/机械回执一样配速），改完下一拍生效。合法 0–60，非法告警保留缺省",
   "_video": "注释：会话自主浏览参数。browseMaxViewsPerRound=每个 browse 轮最多实际观看视频数（缺省 5）、dailyBudget=B 站每日请求总预算（缺省 60，跨重启持久计数）；主动门概率在 engage.freeBrowseChance（video.browseChance 已随开窗模式退役）。逐字段校验，非法值告警保留缺省，未知键告警，热生效",
   "_ammo": "注释：旧弹药管线已停用，源码仅作兼容保留。只有 dailyBudget 在 video.dailyBudget 缺失时回退使用；slots/browseMinutes/ttlHours/maxPicksPerRun 等旧字段不再驱动 active 调度、工具或分享",
-  "_news": "注释：新闻播报参数。at=每天开始备料时点（HH:MM）、preparationMinutes=备料窗口分钟数（1–30，缺省 10，到点机械入队）、targetGroup=播报目标群号（纯数字，空串 = 不启用；必须是 .env GROUPS 白名单内的群号，域校验在运行时播报编排处执行，config 工具改值时会提示）、topics=topic 表（每条只认 name/sources/keywords/exclude；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot；显式给 topics 就整体覆盖缺省五 topic：AI/时政/军事/科技数码/趣闻二次元，趣闻二次元自带娱乐圈 exclude 词表，词表可热改）、perTopicInput=每 topic 送模型输入上限（条）、perTopicOutput=每 topic 输出上限（条）。逐字段校验，非法值告警保留缺省，未知键告警，热生效",
+  "_news": "注释：新闻播报参数。at=每天开始备料时点（HH:MM）、preparationMinutes=备料窗口分钟数（1–30，缺省 10，到点机械入队）、targetGroup=播报目标群号（纯数字，空串 = 不启用；必须是 .env GROUPS 白名单内的群号，域校验在运行时播报编排处执行，config 工具改值时会提示）、topics=topic 表（每条只认 name/sources/keywords/exclude；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot/36kr/geekpark/ifanr/sspai/thepaper/qq_news/sina_news/toutiao/yystv/bilibili_hot/zhihu_hot（后 11 个走自建 DailyHotApi 聚合服务，根地址环境变量 DAILYHOT_BASE_URL，缺省 loopback 6688）；显式给 topics 就整体覆盖缺省五 topic：AI/时政/军事/科技数码/趣闻二次元（缺省源以 DailyHotApi 社区聚合为主），趣闻二次元自带娱乐圈 exclude 词表，词表可热改）、perTopicInput=每 topic 送模型输入上限（条）、perTopicOutput=每 topic 输出上限（条）。逐字段校验，非法值告警保留缺省，未知键告警，热生效",
   "_gifAutoCollect": "注释：GIF 自动收录开关——false（缺省）= 动图同静态图，ambient 轮不附双边收录标记，meme_add 只在主人点头的轮收 inbound 动图；true 恢复旧自动收行为。布尔，非法告警保留缺省",
   "gifAutoCollect": false,
   "_drawEnabled": "注释：本地画图总开关（资源闸）——true（缺省）= draw 正常提交 ComfyUI；false = draw 入口即拒、真正 POST 前再复核一次，热生效不重启，用来临时让出 GPU（如离线实验期）。COMFYUI_URL 仍只作连接地址，不再兼作停用手段。布尔，非法告警保留缺省",

@@ -138,7 +138,7 @@ export const VIDEO_DEFAULTS: VideoConfig = {
   dailyBudget: 60,
 };
 
-/** 新闻 topic 的来源枚举：与新闻客户端（外部计划 E6）的取数实现一一对应。 */
+/** 新闻 topic 的来源枚举：与新闻客户端（外部计划 E6）的取数实现一一对应（60s 热榜 / RSS / 知乎日报 + DailyHotApi 社区聚合 11 源）。 */
 export const NEWS_SOURCES: readonly string[] = [
   "60s",
   "jiemian",
@@ -148,6 +148,17 @@ export const NEWS_SOURCES: readonly string[] = [
   "zhihu_daily",
   "weibo_hot",
   "baidu_hot",
+  "36kr",
+  "geekpark",
+  "ifanr",
+  "sspai",
+  "thepaper",
+  "qq_news",
+  "sina_news",
+  "toutiao",
+  "yystv",
+  "bilibili_hot",
+  "zhihu_hot",
 ];
 
 /** 单个新闻 topic：按 sources+keywords 取料，exclude 词表先过滤（如娱乐圈）。 */
@@ -178,19 +189,19 @@ export interface NewsConfig {
   perTopicOutput: number;
 }
 
-/** 缺省五 topic（AI/时政/军事/科技数码/趣闻二次元）；趣闻二次元带娱乐圈 exclude 词表，词表可热改。 */
+/** 缺省五 topic（AI/时政/军事/科技数码/趣闻二次元）；缺省源以 DailyHotApi 社区聚合为主（界面 RSS 已停、60s 退出缺省），趣闻二次元带娱乐圈 exclude 词表，词表可热改。 */
 export const NEWS_DEFAULTS: NewsConfig = {
   at: "10:30",
   preparationMinutes: 10,
   targetGroup: "",
   topics: [
-    { name: "AI", sources: ["60s", "huxiu", "ithome", "zhihu_daily"], keywords: ["AI", "人工智能", "大模型", "机器学习", "AIGC"], exclude: [] },
-    { name: "时政", sources: ["people", "60s", "jiemian"], keywords: ["时政", "国内", "国际", "外交", "政策"], exclude: [] },
-    { name: "军事", sources: ["60s", "people", "weibo_hot"], keywords: ["军事", "国防", "军演", "战机", "军舰"], exclude: [] },
-    { name: "科技数码", sources: ["ithome", "huxiu", "zhihu_daily"], keywords: ["科技", "数码", "手机", "芯片", "发布会"], exclude: [] },
+    { name: "AI", sources: ["36kr", "ithome", "sspai", "geekpark"], keywords: ["AI", "人工智能", "大模型", "机器学习", "AIGC"], exclude: [] },
+    { name: "时政", sources: ["thepaper", "qq_news", "sina_news", "people"], keywords: ["时政", "国内", "国际", "外交", "政策"], exclude: [] },
+    { name: "军事", sources: ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"], keywords: ["军事", "国防", "军演", "战机", "军舰"], exclude: [] },
+    { name: "科技数码", sources: ["36kr", "ithome", "sspai", "geekpark", "ifanr"], keywords: ["科技", "数码", "手机", "芯片", "发布会"], exclude: [] },
     {
       name: "趣闻二次元",
-      sources: ["weibo_hot", "baidu_hot", "zhihu_daily"],
+      sources: ["yystv", "bilibili_hot", "zhihu_hot", "weibo_hot", "baidu_hot"],
       keywords: ["趣闻", "热梗", "二次元", "动漫", "游戏"],
       exclude: ["明星", "综艺", "出轨", "官宣恋情", "红毯", "颁奖礼", "八卦", "热搜第一"],
     },
