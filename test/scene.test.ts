@@ -77,10 +77,10 @@ test("默认人格：群聊拼 group 规则，私聊拼 private 规则，runtime
   try {
     const root = await fish.harness.root(ctx);
     const keys = (await root.agent(ctx)).sections.map((s) => s.key);
-    // 层次顺序：协议 → 人格 → 场合 → 工具目录
+    // 层次顺序：协议 → 人格 → 场合（工具面全静态 eager，不再有 tool_catalog section）
     assert.ok(keys.indexOf("runtime") < keys.indexOf("persona"));
     assert.ok(keys.indexOf("persona") < keys.indexOf("scene"));
-    assert.ok(keys.indexOf("scene") < keys.indexOf("tool_catalog"));
+    assert.ok(!keys.includes("tool_catalog"), "不得再有 tool_catalog section");
 
     const groupChat = "qq:group:4242";
     const groupScene = await renderSection(fish, groupChat, "scene");
@@ -185,7 +185,6 @@ test("section(scene) 冷启动回退：chatKeyOf 为空时从 ChatsDoc.chats 还
     {
       tools: [],
       prompts,
-      manifests: [],
       memoryKeyOf: () => undefined,
       chatKeyOf: () => undefined,
       engagementOf: (chatKey) => (chatKey === "qq:group:100" ? "free" : "legacy"),
@@ -251,7 +250,6 @@ test("makeFishExtension：群聊按 isUncensoredModelOf 选择 conduct section�
     {
       tools: [],
       prompts,
-      manifests: [],
       memoryKeyOf: () => undefined,
       chatKeyOf: (id) => chatMap[id],
       engagementOf: () => "legacy",

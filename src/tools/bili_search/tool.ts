@@ -434,7 +434,7 @@ export async function execBiliSearchKernel({ args, scope, deps, search: searchOp
 
 /**
  * bili_search 工具：模型侧只见 TOOL.md；执行侧是上面的机械漏斗。
- * loader 对非 eager 工具统一加 deferred，factory 本体不写；缺 searchKey 仍注册
+ * factory 本体不写 deferred（主鱼工具面全静态 eager）；缺 searchKey 仍注册
  * （与 search 一致），仅 execute 时抛 bili_search_nokey。
  */
 export function createBiliSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, options: BiliSearchToolOptions = {}): ToolRegistration {

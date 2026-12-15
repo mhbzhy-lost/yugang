@@ -4,6 +4,8 @@
  * 映射键：默认人格 = 原键（存量零迁移）；人格 X = 原键#X。会话创建后同时登记
  * memoryKey（人格名）与原始 chatKey（人格名@chatKey 的私有层 key 由它现算），并刷新 /
  * 幂等初始化会话级头部记忆快照（MemorySnapshotDoc；写入异常只告警，不让 group() reject）。
+ * 会话级工具面在建会话时静态落盘：私聊全量（含 config），群聊 / worker / 未知键经 sessionToolChangeFor
+ * 剔除私聊专属工具（`{ remove: [configReg] }`），模型零加载、不靠提示词。
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -12,8 +14,10 @@ import { ChatsDoc, GroupProfileDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { memoryKeyOf } from "../memory/scope.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
+import { sessionToolChangeFor } from "../tools/catalog.ts";
 import type { FishBase } from "./base.ts";
 import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel, type FishOptions, type GroupProfile, type ModelRef } from "./types.ts";
+import type { ToolSurfaceParts } from "./tool-surface.ts";
 
 export interface GroupParts {
   group(groupKey: string, profile?: GroupProfile, persona?: string): Promise<Conversation>;
@@ -41,9 +45,10 @@ function safeName(key: string): string {
 }
 
 export function installGroup(
-  state: FishBase & { harness: Harness; personaExtensions: Map<string, Extension> } & GroupMemorySnapshotDeps,
+  state: FishBase & { harness: Harness; personaExtensions: Map<string, Extension> } & GroupMemorySnapshotDeps
+    & Pick<ToolSurfaceParts, "registered">,
 ): GroupParts {
-  const { harness, options, prompts, ctx, groups, workspaceRoot, personaExtensions } = state;
+  const { harness, options, prompts, ctx, groups, workspaceRoot, personaExtensions, registered } = state;
   const { refreshMemorySnapshot, ensureMemorySnapshot } = state;
 
   function group(groupKey: string, profile?: GroupProfile, persona: string = DEFAULT_PERSONA): Promise<Conversation> {
@@ -92,6 +97,8 @@ export function installGroup(
               ...initialModel,
               maxTurns: AGENT_MAX_TURNS,
               cwd,
+              // 会话级工具面：私聊 null（全量含 config），群聊 / worker / 未知键 fail-closed 剔除 config
+              tools: sessionToolChangeFor(registered, groupKey),
               ...(extension ? { extensions: [extension] } : {}),
             },
           },

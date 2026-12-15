@@ -52,12 +52,12 @@ import {
   type WatchedPerson,
 } from "../store.ts";
 import { DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../tools/loader.ts";
-import { MASTER_ONLY_TOOL_NAMES } from "../tools/catalog.ts";
+import { PRIVATE_ONLY_TOOL_NAMES } from "../tools/catalog.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
 import { fileURLToPath } from "node:url";
 
-export { MASTER_ONLY_TOOL_NAMES };
+export { PRIVATE_ONLY_TOOL_NAMES };
 
 const INSPECT_CLOUD_PROVIDER = "inspect-cloud";
 const DEFAULT_MASTER_QQ = "2928390812";
@@ -155,7 +155,6 @@ export interface PromptInspectReport {
       persona: RatioEntry;
       scene: RatioEntry;
       conduct: RatioEntry;
-      tool_catalog: RatioEntry;
       ops: RatioEntry;
       people: RatioEntry;
       watched: RatioEntry;
@@ -169,13 +168,15 @@ export interface PromptInspectReport {
       schemaChars: number;
       totalChars: number;
     }[];
+    /** 已启用但未进送模工具面的工具：主鱼全静态 eager 下必须为空（有值即有人重新引入了 deferred）。 */
     deferred: {
       name: string;
       descriptionChars: number;
-      isMasterOnly: boolean;
+      isPrivateOnly: boolean;
     }[];
     eagerTotalChars: number;
-    masterOnlyTools: string[];
+    /** 送模工具面里实际出现的私聊专属工具（config）：群聊 / worker / root 路由必须为空。 */
+    privateOnlyTools: string[];
     disabledPackages: string[];
     /** 已下沉为子代理内核、不进主鱼工具面的旧工具包（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES）。 */
     subagentInternalPackages: string[];
@@ -355,6 +356,10 @@ export interface PromptMatrixRow {
   sectionCount: number;
   eagerTools: number;
   eagerTotalChars: number;
+  /** 已启用但未进送模工具面的工具数：全静态 eager 下所有路由都必须为 0。 */
+  deferredTools: number;
+  /** 送模工具面里实际出现的私聊专属工具：群聊路由必须为空。 */
+  privateOnlyTools: string[];
   p0Count: number;
   p1Count: number;
   diagnosticCodes: string[];
@@ -563,27 +568,16 @@ function resolveEntryKinds(
   });
 }
 
-/** 从 tool_catalog section 文本中提取实际暴露给模型的主人专属工具名。 */
-export function extractExposedMasterTools(toolCatalogText: string): string[] {
-  if (!toolCatalogText) return [];
-  const exposed: string[] = [];
-  for (const name of MASTER_ONLY_TOOL_NAMES) {
-    if (toolCatalogText.includes(`- ${name}：`) || toolCatalogText.includes(`- ${name}:`)) {
-      exposed.push(name);
-    }
-  }
-  return exposed;
-}
-
 export function buildDiagnostics(params: {
   kind: InspectChatKind;
   rawMessages: readonly RawMessageSummary[];
   leadingContentChars: number;
   sections: readonly CollapsedSectionInfo[];
-  masterOnlyTools: readonly string[];
+  privateOnlyTools: readonly string[];
+  deferredToolCount?: number;
 }): PromptInspectDiagnostic[] {
   const diags: PromptInspectDiagnostic[] = [];
-  const { kind, rawMessages, leadingContentChars, sections, masterOnlyTools } = params;
+  const { kind, rawMessages, leadingContentChars, sections, privateOnlyTools } = params;
 
   const firstUserIdx = rawMessages.findIndex((m) => m.role === "user");
   const priorNonPiSystem = rawMessages.some(
@@ -617,11 +611,27 @@ export function buildDiagnostics(params: {
     });
   }
 
-  if (kind === "group" && masterOnlyTools.length > 0) {
+  // 主鱼工具面全静态 eager（Plan Task 13）：任何路由都不允许出现 deferred / tool_search / tool_catalog
+  if ((params.deferredToolCount ?? 0) > 0) {
     diags.push({
-      code: "group_chat_exposes_master_tools",
-      severity: "P1",
-      message: `群聊会话工具面/目录暴露主人专属工具（${masterOnlyTools.length} 个：${masterOnlyTools.join(", ")}）。`,
+      code: "deferred_tools_present",
+      severity: "P0",
+      message: `已启用工具里有 ${params.deferredToolCount} 个未进送模工具面（deferred 残留），主鱼工具面必须全静态 eager。`,
+    });
+  }
+  if (sectionKeys.includes("tool_catalog")) {
+    diags.push({
+      code: "tool_catalog_section_present",
+      severity: "P0",
+      message: "system prompt 里出现 tool_catalog section（已随 deferred / tool_search 一并移除）。",
+    });
+  }
+  // 私聊专属工具（config）由 sessionToolChangeFor 在建会话时静态剔除：群聊 / worker / root 路由一个都不能出现
+  if (kind !== "private" && privateOnlyTools.length > 0) {
+    diags.push({
+      code: "group_chat_exposes_private_tools",
+      severity: "P0",
+      message: `${kind === "group" ? "群聊" : kind}会话工具面暴露私聊专属工具（${privateOnlyTools.length} 个：${privateOnlyTools.join(", ")}）。`,
     });
   }
 
@@ -988,26 +998,28 @@ export async function inspectInitialSessionPrompt(
     const toolsRoot = fileURLToPath(new URL("../tools/", import.meta.url));
     const manifestByName = loadToolManifests(toolsRoot, { memeTags: fish.prompts.memeTags });
 
+    // 已启用但没进送模工具面、也不是会话级静态剔除的私聊专属工具 = deferred 残留：全静态 eager 下必须为空
     const deferred = fish.toolNames
-      .filter((name) => !eagerSet.has(name))
+      .filter((name) => !eagerSet.has(name) && !PRIVATE_ONLY_TOOL_NAMES.has(name))
       .map((name) => {
         const m = manifestByName.get(name);
         return {
           name,
           descriptionChars: m ? m.description.length : 0,
-          isMasterOnly: MASTER_ONLY_TOOL_NAMES.has(name),
+          isPrivateOnly: PRIVATE_ONLY_TOOL_NAMES.has(name),
         };
       });
 
-    const toolCatalogText = sections.find((s) => s.key === "tool_catalog")?.text ?? "";
-    const masterOnlyTools = extractExposedMasterTools(toolCatalogText);
+    // 送模工具面里实际出现的私聊专属工具：群聊 / worker / root 必须为空，私聊允许
+    const privateOnlyTools = eagerToolsRaw.map((tool) => tool.name).filter((name) => PRIVATE_ONLY_TOOL_NAMES.has(name));
 
     const diagnostics = buildDiagnostics({
       kind,
       rawMessages,
       leadingContentChars: leadingChars,
       sections,
-      masterOnlyTools,
+      privateOnlyTools,
+      deferredToolCount: deferred.length,
     });
 
     return {
@@ -1040,7 +1052,6 @@ export async function inspectInitialSessionPrompt(
           persona: ratioOf(sectionChars("persona")),
           scene: ratioOf(sectionChars("scene")),
           conduct: ratioOf(sectionChars("conduct")),
-          tool_catalog: ratioOf(sectionChars("tool_catalog")),
           ops: ratioOf(sectionChars("ops")),
           people: ratioOf(sectionChars("people")),
           watched: ratioOf(sectionChars("watched")),
@@ -1051,7 +1062,7 @@ export async function inspectInitialSessionPrompt(
         eager,
         deferred,
         eagerTotalChars,
-        masterOnlyTools,
+        privateOnlyTools,
         disabledPackages: [...DISABLED_TOOL_PACKAGES].sort(),
         subagentInternalPackages: [...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(),
       },
@@ -2101,6 +2112,8 @@ export async function inspectPromptMatrix(options?: {
       sectionCount: report.collapsed.sections.length,
       eagerTools: report.tools.eager.length,
       eagerTotalChars: report.tools.eagerTotalChars,
+      deferredTools: report.tools.deferred.length,
+      privateOnlyTools: report.tools.privateOnlyTools,
       p0Count: report.diagnostics.filter((d) => d.severity === "P0").length,
       p1Count: report.diagnostics.filter((d) => d.severity === "P1").length,
       diagnosticCodes: report.diagnostics.map((d) => d.code),

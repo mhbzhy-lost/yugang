@@ -60,7 +60,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-test("C1 恒注册契约：openFish 未注 slangLookup 时仍注册 slang_lookup (deferred: true)，执行期抛 slang_unavailable / slang_disabled", async () => {
+test("C1 恒注册契约：openFish 未注 slangLookup 时仍注册 slang_lookup（静态 eager），执行期抛 slang_unavailable / slang_disabled", async () => {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -77,8 +77,8 @@ test("C1 恒注册契约：openFish 未注 slangLookup 时仍注册 slang_lookup
   try {
     const root = await fish.harness.root(ctx);
     const agent = await root.agent(ctx);
-    assert.ok(!agent.tools.some((t) => t.name === "slang_lookup"), "slang_lookup 不得在 eager tools 中");
-    assert.ok(agent.deferred.some((t) => t.name === "slang_lookup"), "slang_lookup 必须恒注册在 deferred 中");
+    assert.ok(agent.tools.some((t) => t.name === "slang_lookup"), "slang_lookup 必须恒注册在静态 eager 工具面");
+    assert.ok(!agent.deferred.some((t) => t.name === "slang_lookup"), "全静态 eager：slang_lookup 不得在 deferred 中");
   } finally {
     await fish.close();
   }

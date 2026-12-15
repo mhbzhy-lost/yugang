@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { installStartupMigrations } from "../src/fish/startup.ts";
 
 const FATAL = new Set(["TS2304", "TS2448", "TS2454", "TS2451", "TS2552"]);
@@ -54,6 +55,7 @@ test("入口脚本能通过「未声明/重复声明/提前使用」检查", () 
 
 test("installStartupMigrations 将多会话 configure 合并进单次事务提交", async () => {
   const configured: number[] = [];
+  const docStates: Record<string, unknown>[] = [];
   let commitCalls = 0;
   const fakeHarness = {
     async snapshot() {
@@ -67,7 +69,10 @@ test("installStartupMigrations 将多会话 configure 合并进单次事务提�
       const fakeTx = {
         async doc(_token: unknown, convId: number) {
           configured.push(convId);
-          return { model: undefined, maxTurns: 1 };
+          // 每个会话的 pi.agent 草稿：configure 就地写 model / maxTurns / tools / modelTools
+          const state: Record<string, unknown> = { maxTurns: 1 };
+          docStates.push(state);
+          return state;
         },
       };
       await fn(fakeTx);
@@ -78,11 +83,17 @@ test("installStartupMigrations 将多会话 configure 合并进单次事务提�
     harness: fakeHarness as never,
     options: { model: { provider: "faux", modelId: "faux-1" } } as never,
     personaExtensions: new Map(),
+    registered: new Map<string, ToolRegistration>([["config", { name: "config" } as ToolRegistration]]),
     ctx: BACKGROUND_CONTEXT,
   } as never);
 
   assert.equal(commitCalls, 1, "多会话 configure 应合并为单次事务提交");
   assert.equal(configured.length, 3);
+  // 工具面与建会话同口径：群聊键 fail-closed 剔除已注册的 config，旧库 modelTools 残留被 null 清除
+  for (const state of docStates) {
+    assert.deepEqual(state.tools, { remove: ["config"] });
+    assert.equal("modelTools" in state, false, "modelTools: null 应删除字段而非写入");
+  }
 });
 
 test("installStartupMigrations 按会话各自的模型对齐：modelForChat 收到剥离 #人格 的 chatKey，未配置会话回落全局，仍单事务提交", async () => {
@@ -125,6 +136,7 @@ test("installStartupMigrations 按会话各自的模型对齐：modelForChat 收
       },
     } as never,
     personaExtensions: new Map(),
+    registered: new Map(),
     ctx: BACKGROUND_CONTEXT,
   } as never);
 
@@ -164,6 +176,7 @@ test("installStartupMigrations 在全局与分群均未设 thinkingLevel 时写 
       modelForChat: () => ({ model: { provider: "faux", modelId: "faux-global" } }),
     } as never,
     personaExtensions: new Map(),
+    registered: new Map(),
     ctx: BACKGROUND_CONTEXT,
   } as never);
 

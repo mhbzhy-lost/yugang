@@ -157,6 +157,10 @@ function makeRig(options: RigOptions = {}) {
     prompts: { messages },
     personas: ["默认", "傲娇"],
     openers: { 傲娇: "哼，来了啊" } as Record<string, string>,
+    sessionToolChangeFor: (chatKey: string | undefined) => {
+      events.push(`sessionToolChangeFor:${chatKey}`);
+      return null;
+    },
     harness: {
       commit: async (fn: (t: typeof tx) => Promise<void>) => {
         events.push("commit");
@@ -476,14 +480,16 @@ test("/new：仅主人且仅私聊可用；非主人静默、群聊拒绝对话�
   assert.equal(await busy.handler(makeMsg("/new", { userId: MASTER, chatKey: PRIVATE })), messages["busy_reply"]);
   assert.deepEqual(busy.events, ["conversationFor:" + PRIVATE, "enqueue:cmd:100", "drain"]);
 
-  // 4. 主人私聊空闲发 /new（含大小写 /New）：执行无 handoff 的干净 reset 并清 deferred 工具配置
+  // 4. 主人私聊空闲发 /new（含大小写 /New）：执行无 handoff 的干净 reset 并按私聊口径重写工具面
   const idle = makeRig();
   assert.equal(await idle.handler(makeMsg("/New", { userId: MASTER, chatKey: PRIVATE })), messages["cmd_new_ok"]);
-  assert.deepEqual(idle.events, ["conversationFor:" + PRIVATE, "reset:clean", "commit", "enqueue:cmd:100", "drain"]);
+  assert.deepEqual(idle.events, [
+    "conversationFor:" + PRIVATE, "reset:clean", "commit", "sessionToolChangeFor:" + PRIVATE, "enqueue:cmd:100", "drain",
+  ]);
   assert.deepEqual(lastOf(idle, "cmd:100").items, [messages["cmd_new_ok"]]);
 });
 
-test("/new 真实 openFish 闭环：清空私聊上下文与已加载 deferred 工具，下一轮重建干净 baseline", async () => {
+test("/new 真实 openFish 闭环：清空私聊上下文，工具面按私聊口径保持全量，下一轮重建干净 baseline", async () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-cmd-new-"));
   const mediaRoot = join(dir, "media");
   const workspaceRoot = join(dir, "ws");
@@ -492,7 +498,6 @@ test("/new 真实 openFish 闭环：清空私聊上下文与已加载 deferred �
 
   const faux = fauxProvider({ provider: "test-faux" });
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("tool_search", { query: "read" })], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxToolCall("say_words", { text: "旧会话收到" })], { stopReason: "toolUse" }),
     fauxAssistantMessage("done"),
     fauxAssistantMessage([fauxToolCall("say_words", { text: "新会话你好" })], { stopReason: "toolUse" }),

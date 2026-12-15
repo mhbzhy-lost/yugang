@@ -6,11 +6,9 @@
  */
 import { AgentDoc, defineExtension, section, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { PersonaBook, PromptSet } from "../prompt/index.ts";
-import type { ToolManifest } from "../tools/types.ts";
 import type { EngagementMode } from "../fish-config.ts";
 import type { ModelRef } from "./types.ts";
 import { sceneKindOf, sceneTextOf } from "./scene-text.ts";
-import { MASTER_ONLY_TOOL_NAMES, renderToolCatalog } from "../tools/catalog.ts";
 import { baseChatKeyOf } from "../memory/scope.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
 import { ChatsDoc, GroupProfileDoc, MEMORY_SNAPSHOT_SCHEMA, MemorySnapshotDoc, WatchDoc } from "../store.ts";
@@ -39,7 +37,6 @@ export function makeFishExtension(
   parts: {
     tools: readonly ToolRegistration[];
     prompts: PromptSet;
-    manifests: readonly ToolManifest[];
     /** 是否配置了主人（与工具面主人闸同口径）；未配置时 ops section 永不注入 */
     hasMaster?: boolean;
     /** conversationId → 原始 chatKey（人格后缀已去掉）；root 会话没有记忆，返回 undefined */
@@ -52,11 +49,6 @@ export function makeFishExtension(
     isUncensoredModelOf?: (chatKey: string, activeModel?: ModelRef) => boolean;
   },
 ): Extension {
-  const fullToolCatalog = renderToolCatalog(parts.manifests, parts.prompts.messages);
-  const groupToolCatalog = renderToolCatalog(
-    parts.manifests.filter((m) => !MASTER_ONLY_TOOL_NAMES.has(m.name)),
-    parts.prompts.messages,
-  );
   const resolveChatKey = async (
     input: { conversationId: unknown; read?: { snapshot(doc: typeof ChatsDoc, context: unknown): Promise<unknown> } },
     context: unknown,
@@ -68,7 +60,7 @@ export function makeFishExtension(
     name,
     tools: parts.tools,
     sections: [
-      // 运行时协议：能力边界、输入信任、出口、错误处理、渐进加载；人格、场合都无关，不随人格换页。
+      // 运行时协议：能力边界、输入信任、出口、错误处理；人格、场合都无关，不随人格换页。
       section("runtime", () => parts.prompts.runtime, { tag: false }),
       // 人格设定：身份、口吻、来历、与主人的关系——不含场合规则，所以任何设定都能拼群聊或私聊。
       section("persona", () => book.body, { tag: false }),
@@ -84,16 +76,6 @@ export function makeFishExtension(
           parts.engagementOf(chatKey ?? ""),
         );
       }, { tag: false }),
-      // 工具目录：启动期由 trusted manifest 预渲染，只列已启用工具的 name + 顶部摘要；
-      // 群聊目录剔除主人专属工具，私聊 / root 保留全量目录；
-      // 「目录 ≠ 已加载」的行为说明在 prompt/runtime.md，这里不内嵌提示词
-      section("tool_catalog", async (input, context) => {
-        const chatKey = await resolveChatKey(input, context);
-        if (chatKey && !chatKey.startsWith("worker:") && !isPrivateChatKey(chatKey)) {
-          return groupToolCatalog;
-        }
-        return fullToolCatalog;
-      }, { tag: true }),
       // 运维书：只给主人用的管理工具怎么用（模型切换 + 重启），仅配置了主人且为私聊会话时注入
       section("ops", async (input, context) => {
         if (!parts.hasMaster) return undefined;
@@ -139,7 +121,7 @@ export function makeFishExtension(
       }, { tag: true }),
       // 群聊道德与尺度标准：仅群聊会话注入（私聊 / worker / root 返回 undefined），两份互斥标准按启动期冻结的 uncensoredModels
       // 对当前会话实际运行模型（AgentDoc.model，fallback 切模 / 探针回切时自动同步；拿不到时回退静态主模型）判定；
-      // 置于 system prompt 最末尾（紧邻对话历史），避免被中段长文（tool_catalog / people / memory）稀释注意力。
+      // 置于 system prompt 最末尾（紧邻对话历史），避免被中段长文（people / memory）稀释注意力。
       section("conduct", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         if (sceneKindOf(chatKey) !== "group") return undefined;

@@ -4,7 +4,7 @@
  * TOOL.md 的解析实现在 ./manifest.ts；T3–T5 的工具包 factory 与 T6 的 loader 都从这里取类型。
  * 合同要点：一个工具包 = src/tools/<name>/ 下的 TOOL.md + tool.ts；factory 只消费 manifest 的
  * Schema，不得再写第二份运行时参数定义；依赖不齐（无主人、无出口限额）时 factory 返回 undefined，
- * 由 loader 跳过，不进入 agent.tools / deferred / tool_catalog。
+ * 由 loader 跳过，不进入 agent.tools / manifests。
  */
 import type { Models } from "@earendil-works/pi-ai";
 import type { AnyTask, ConversationId, ToolRegistration } from "@earendil-works/pi-durable";

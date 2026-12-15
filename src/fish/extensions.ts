@@ -4,7 +4,6 @@
  */
 import { mkdirSync } from "node:fs";
 import { createRegistry, defineExtension, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import type { ToolManifest } from "../tools/types.ts";
 import { hasAnyMasterConfigured } from "../tools/fs-shared.ts";
 import type { FishBase } from "./base.ts";
 import type { ModelRef } from "./types.ts";
@@ -47,7 +46,6 @@ export function installExtensions(
   const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes }, {
     tools,
     prompts,
-    manifests: surface.manifests as readonly ToolManifest[],
     hasMaster,
     memoryKeyOf: memoryKeyOfConversation,
     chatKeyOf: chatKeyOfConversation,
@@ -60,7 +58,6 @@ export function installExtensions(
     personaExtensions.set(name, makeFishExtension(`fish:${name}`, { body: book.body, scenes: book.scenes }, {
       tools: tools as readonly ToolRegistration[],
       prompts,
-      manifests: surface.manifests as readonly ToolManifest[],
       hasMaster,
       memoryKeyOf: memoryKeyOfConversation,
       chatKeyOf: chatKeyOfConversation,

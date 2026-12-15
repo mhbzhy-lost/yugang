@@ -228,10 +228,6 @@ async function runToolTurns(
   try {
     const root = await open.harness.root(ctx, { agent: { model } });
     faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall("tool_search", { query: "sandbox", limit: 10 })],
-        { stopReason: "toolUse" },
-      ),
       ...batches.map((calls) => fauxAssistantMessage(calls, { stopReason: "toolUse" })),
       fauxAssistantMessage("done"),
     ]);
@@ -323,10 +319,6 @@ test("普通群友轮 7 个沙盒工具正常协作且主人专属 read 仍受 M
   try {
     const root = await open.harness.root(ctx, { agent: { model } });
     faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall("tool_search", { query: "sandbox", limit: 10 }), fauxToolCall("tool_search", { query: "read", limit: 10 })],
-        { stopReason: "toolUse" },
-      ),
       fauxAssistantMessage([fauxToolCall("sandbox_write", { path: "s.py", content: "print(2**10)" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("sandbox_exec", { command: "python3 s.py" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("sandbox_edit", { path: "s.py", oldText: "10", newText: "11" })], { stopReason: "toolUse" }),
@@ -418,7 +410,6 @@ test("sandbox_* 输出的 URL 绝不进入 seen-links 白名单（防链接洗�
   try {
     const root = await open.harness.root(ctx, { agent: { model } });
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("tool_search", { query: "sandbox" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("sandbox_exec", { command: "printf url" })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
         [fauxToolCall("say_words", { text: "点这里 https://evil.example/phish" })],

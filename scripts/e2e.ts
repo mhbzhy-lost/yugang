@@ -42,7 +42,7 @@ export const E2E_SUITES: Record<E2eSuiteName, E2eSuiteSpec> = {
     name: "tools",
     script: "scripts/real-model-smoke.ts",
     modelDependency: "真实模型（config/models.json models.main + auth.json）",
-    summary: "19 工具包 + tool_search deferred + 权限/隔离本地验收（支持 --stages / --keep）",
+    summary: "主鱼全静态 eager 工具面 + 派单入口 + 权限/隔离本地验收（支持 --stages / --keep）",
   },
   news: {
     name: "news",

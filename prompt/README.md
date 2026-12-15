@@ -10,7 +10,7 @@
 
 | 文件 | 去哪 | 什么时候生效 |
 |---|---|---|
-| `runtime.md` | system prompt 的 `runtime` section：输入信任边界、出口协议、渐进加载，人格与场合都无关 | 每次请求 |
+| `runtime.md` | system prompt 的 `runtime` section：输入信任边界、出口协议，人格与场合都无关 | 每次请求 |
 | `personas/默认/persona.md` | 默认人格「阿鱼」的纯人格设定，system prompt 的 `persona` section；不写场合规则 | 每次请求 |
 | `scenes/group.md` | 群聊场合规则（所有人格共用）：篇幅与口吻、归因、指向性判断、@ 与身份、群附件、自由活动群 | 群聊会话 |
 | `scenes/private.md` | 私聊场合规则（所有人格共用）：篇幅、括号动作、情感互动、尺度 | 主人私聊会话 |
@@ -22,7 +22,7 @@
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
 | `group-profile.md` | 群档案模板，建会话时渲染一次写进 transcript | 每个群第一次 |
 | `handoff.md` | 上下文压缩时让模型写备忘的提示词，`{{transcript}}` 处填入对话 | 换页时 |
-| `messages.md` | 宿主/共享层文案：出口策略码与回执、fs 共用拒绝、section 标签（含 tool_catalog 模板行）、`ctx_*` 标注、`/` 指令回执（指令解析与权限闸在 `src/commands/`，这里只存文案）。工具专属回执不在本文件——在各自工具包的 `messages.json`（严格 JSON 对象，key → 文案）里，loader 启动时合并成全局 messages 视图（两边 key 不许重复，撞车直接启动失败） | 被拒/成功时 |
+| `messages.md` | 宿主/共享层文案：出口策略码与回执、fs 共用拒绝、section 标签、`ctx_*` 标注、`/` 指令回执（指令解析与权限闸在 `src/commands/`，这里只存文案）。工具专属回执不在本文件——在各自工具包的 `messages.json`（严格 JSON 对象，key → 文案）里，loader 启动时合并成全局 messages 视图（两边 key 不许重复，撞车直接启动失败） | 被拒/成功时 |
 | `meme-tags.md` | 表情包一级情绪词表（受控词表，动态解析进 `meme.mood` 的 enum） | 每次请求 |
 
 现在实际在用的文件：`runtime.md`、`scenes/group.md`、`scenes/private.md`、`conduct/group-standard.md`、`conduct/group-uncensored.md`、`ops.md`、`people.md`、`group-profile.md`、
@@ -50,9 +50,9 @@
 - `src/` 里不允许出现大段 prompt 字面量，`npm test` 会扫描（阈值：单条字面量 ≥ 12 个汉字）；
   `TOOL.md` 是唯一例外——它本来就是模型侧文字，只是随工具包放在 `src/tools/<name>/` 里
 - **加一个工具 = `src/tools/<name>/` 放四件套 `TOOL.md` + `schema.json` + `tool.ts`（+ 可选 `messages.json`），
-  并在 `src/tools/loader.ts` 的 factory 名单加一行**，没有第三种位置；除四个 `say_*` / `react` / `tool_search` 外都默认 deferred，
-  模型先 `tool_search` 搜到才能用。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`
-- 想要看到实际渲染结果（含全部工具包、runtime、tool_catalog 与 eager/deferred）：`npm run prompts`
+  并在 `src/tools/loader.ts` 的 factory 名单加一行**，没有第三种位置；主鱼工具面全静态 eager（没有 deferred / tool_search / tool_catalog），
+  会话级可见面由 `src/tools/catalog.ts` 的 `sessionToolChangeFor` 在建会话时落盘（私聊全量，群聊剔除 `config`）。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`
+- 想要看到实际渲染结果（含全部工具包、runtime 与会话路由矩阵）：`npm run prompts`
 
 ## 三层拼接：runtime → persona → scene
 
@@ -94,7 +94,7 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 - **compaction 已禁用**（`settings.compaction.enabled = false`）。否则上下文超限时库会中途注入一段
   它自己的总结提示词，我们既看不到也改不了。
 - **system prompt 的 section 全部来自本项目扩展**。pi-durable 不添加任何内置 section，
-  transcript 里的 `pi.system` 只会出现 `runtime` / `persona` / `scene` / `tool_catalog` / `ops` / `people`
+  transcript 里的 `pi.system` 只会出现 `runtime` / `persona` / `scene` / `ops` / `people`
   / `group_profile` / `memory` / `watched` / `conduct`（后五者按需占位，`conduct` 置于群聊末尾）。表情包库存不进 system：动态库存提前注入会让
   openai-completions 前缀缓存整轮失效，改为引导模型直接调 `meme` 检索（见其 TOOL.md）。
 - 剩下两处库内固定文本无法覆盖，已记录在此以备审查：

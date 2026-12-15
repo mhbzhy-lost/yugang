@@ -37,9 +37,9 @@ export interface ToolSurfaceParts {
 export async function installToolSurface(base: FishBase): Promise<ToolSurfaceParts> {
   const { options, prompts, mediaRoot, limits, now, models } = base;
 
-  // 最终 loader：扫描 src/tools/<name>/TOOL.md + tool.ts，严格一一对应后调 factory 注册；
-  // say_* 四工具 / react / tool_search / 6 个 dispatch_* / job_control eager，其余已启用工具 deferred。依赖不满足（无 master、
-  // 无出口限额等）的 factory 返回 undefined：不进 agent.tools、agent.deferred、tool_catalog。
+  // 最终 loader：扫描 src/tools/<name>/TOOL.md + tool.ts，严格一一对应后调 factory 注册；全部已启用工具静态 eager
+  // （没有 deferred / tool_search / tool_catalog），会话级可见面由 sessionToolChangeFor 在建会话时落盘。依赖不满足（无 master、
+  // 无出口限额等）的 factory 返回 undefined：不进 agent.tools / manifests。
   const packageDeps: ToolPackageDeps = {
     prompts,
     mediaRoot,
@@ -152,13 +152,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     "say_sent",
     "say_once",
     "busy_reply",
-    "tool_catalog_header",
-    "tool_catalog_line",
-    "tool_search_ok",
-    "tool_search_line",
-    "tool_search_none",
-    "tool_search_empty",
-    "tool_search_bad_limit",
     "memory_section_header",
     "memory_lore_header",
     "memory_cards_header",
@@ -181,13 +174,17 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   }
 
   const registered = new Map(surface.tools.map((tool) => [tool.name, tool]));
-  for (const name of ["say_words", "say_media", "say_meme", "say_voice", "react", "tool_search"]) {
+  for (const name of ["say_words", "say_media", "say_meme", "say_voice", "react"]) {
     if (!registered.has(name)) throw new Error(`核心工具未注册：${name}`);
-    if (registered.get(name)!.deferred === true) throw new Error(`核心工具必须是 eager：${name}`);
+  }
+  // 全静态 eager 守卫（Review Focus #1）：任何工具都不得打 deferred: true，也不得再有 tool_search
+  if (registered.has("tool_search")) throw new Error("tool_search 已移除：主鱼工具面全静态 eager");
+  for (const tool of registered.values()) {
+    if (tool.deferred === true) throw new Error(`工具不得打 deferred: true（全静态 eager）：${tool.name}`);
   }
 
   // 单次工具调用超时（默认 30 秒）：卡住的通常是某一个工具，不是整轮。
-  // withToolTimeout 用展开拷贝包装：deferred / callers / parameters / description 原样保留；
+  // withToolTimeout 用展开拷贝包装：callers / parameters / description 原样保留；
   // 每次 execute 造独立 AbortController，经 chord withAbortSignal 并进第三参数 context
   //（宿主取消与本次超时任一生效），超时先 abort 再报错，工具内的 HTTP/WS/子进程与
   // say_* 的 outbox 提交都消费合并后的 signal，晚到副作用被取消闸拦住。

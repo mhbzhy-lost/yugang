@@ -1,5 +1,5 @@
 /**
- * browser —— 主鱼隔离浏览器工具包（deferred: true）。
+ * browser —— 隔离浏览器子代理内核工具包（经 agents/browser/ bundle 加载，主鱼不直连）。
  *
  * 契约要点：
  *  - 恒返回 ToolRegistration（即使未配置 browserServerUrl，确保 npm run prompts 与工具目录一致）；
@@ -151,7 +151,7 @@ function formatBrowserToolOutput(
   }
   if (result.indexFile || result.sandboxFiles.length > 0) {
     lines.push(
-      "提示：如需核对完整网页正文、表格或长列表，请用 tool_search 加载 sandbox_grep / sandbox_read / sandbox_exec（可用 python3 解析 index.json 与 step-NN.md / step-NN.txt / step-NN-pK.* 分片）读取上述沙盒文件。",
+      "提示：如需核对完整网页正文、表格或长列表，请用 sandbox_grep / sandbox_read / sandbox_exec（可用 python3 解析 index.json 与 step-NN.md / step-NN.txt / step-NN-pK.* 分片）读取上述沙盒文件。",
     );
   }
   const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];

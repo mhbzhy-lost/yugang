@@ -153,6 +153,7 @@ function formatMatrixTable(rows: readonly PromptMatrixRow[]): string {
     "前导".padStart(5),
     "段数".padStart(4),
     "Eager".padStart(5),
+    "Def".padStart(3),
     "P0".padStart(3),
     "P1".padStart(3),
     "  告警",
@@ -160,6 +161,7 @@ function formatMatrixTable(rows: readonly PromptMatrixRow[]): string {
   lines.push(header);
   lines.push("-".repeat(100));
   for (const r of rows) {
+    const privateOnly = r.privateOnlyTools.length > 0 ? `私聊专属:${r.privateOnlyTools.join(",")}` : "";
     lines.push(
       [
         r.label.padEnd(28),
@@ -168,9 +170,10 @@ function formatMatrixTable(rows: readonly PromptMatrixRow[]): string {
         String(r.leadingChars).padStart(5),
         String(r.sectionCount).padStart(4),
         String(r.eagerTools).padStart(5),
+        String(r.deferredTools).padStart(3),
         String(r.p0Count).padStart(3),
         String(r.p1Count).padStart(3),
-        `  ${r.diagnosticCodes.join(", ") || "无"}`,
+        `  ${[privateOnly, ...r.diagnosticCodes].filter(Boolean).join(", ") || "无"}`,
       ].join(" "),
     );
   }
@@ -189,7 +192,7 @@ function formatSingleReport(report: PromptInspectReport): string {
     `汇总：systemPrompt=${collapsed.totalChars} 字（约 ${collapsed.approxTokens} tokens），前导 content=${collapsed.leadingContent.chars} 字（${collapsed.leadingContent.sharePct}%），sections=${collapsed.sections.length} 段`,
   );
   lines.push(
-    `工具：eager=${tools.eager.length} 个（${tools.eagerTotalChars} 字），deferred=${tools.deferred.length} 个，masterOnly=${tools.masterOnlyTools.length} 个，disabled=${tools.disabledPackages.join(",") || "无"}，subagentInternal=${tools.subagentInternalPackages.length} 个（经 dispatch_* 间接触达）`,
+    `工具：eager=${tools.eager.length} 个（${tools.eagerTotalChars} 字），deferred=${tools.deferred.length} 个（全静态 eager 下必须为 0），privateOnly=${tools.privateOnlyTools.length} 个（${tools.privateOnlyTools.join(",") || "无"}），disabled=${tools.disabledPackages.join(",") || "无"}，subagentInternal=${tools.subagentInternalPackages.length} 个（经 dispatch_* 间接触达）`,
   );
   lines.push(`首轮 User：round=${userMessage.round}，${userMessage.chars} 字`);
 

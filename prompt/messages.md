@@ -128,10 +128,6 @@ subagent_result_failed_frame: [子代理回执]\n你之前接下的后台任务�
 # 换页（compact）期间 Context-Fork 派单入口（dispatch_meme_ingest）同步拒绝的回执：换页期快照前缀即将失效，等换页结束再派。
 subagent_busy_compacting: 正在整理对话记忆，稍后再派后台任务
 
-# 工具目录 section（tool_catalog）的渲染文案；行为说明在 prompt/runtime.md，这里只留标签与行格式
-tool_catalog_header: 当前可用的能力目录（按名字排序）：
-tool_catalog_line: - {{name}}：{{summary}}
-
 # 图片输入（decisions §5.4 fallback-image）：[图片#N inbound/…] 编号标签始终带路径——
 # 模型可直接把路径填给 dispatch_draw 等吃图片引用的工具；读图本身走 inline 压缩图，
 # 不需要 look。inline 开启时不加 look 提示（look 已机械锁死）；inline 关闭（fallback 模式）

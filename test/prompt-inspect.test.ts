@@ -115,7 +115,8 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
   assert.equal(fresh.diagnostics.filter((d) => d.severity === "P1").length, 0, "fresh 群聊 P1 应清零");
   assert.ok(fresh.collapsed.ratios.groupProfile.chars > 0, "fresh 群聊应通过 group_profile section 注入群档案");
   assert.equal(fresh.collapsed.sections.some((s) => s.key === "ops"), false, "群聊不应注入 ops section");
-  assert.deepEqual(fresh.tools.masterOnlyTools, [], "群聊 tool_catalog 不应暴露主人专属工具");
+  assert.deepEqual(fresh.tools.privateOnlyTools, [], "群聊工具面不得暴露私聊专属工具 config");
+  assert.deepEqual(fresh.tools.deferred, [], "全静态 eager：群聊不得有 deferred 残留");
 
   const compacted = await inspectInitialSessionPrompt({
     kind: "group",
@@ -159,7 +160,7 @@ test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduc
   assert.equal(priv.rawMessages[0]?.entryKind, "pi.system", "私聊 leadWithSystem 重排后首条应标注为 pi.system");
   assert.equal(priv.rawMessages[1]?.entryKind, "pi.user", "私聊第二条应标注为 pi.user");
   assert.equal(priv.collapsed.sections.some((s) => s.key === "ops"), true, "有主私聊应包含 ops section");
-  assert.ok(priv.tools.masterOnlyTools.length > 0, "有主私聊 tool_catalog 应包含主人专属工具");
+  assert.deepEqual(priv.tools.privateOnlyTools, ["config"], "有主私聊工具面应包含私聊专属工具 config");
   assert.equal(privNoMaster.collapsed.sections.some((s) => s.key === "ops"), false, "无主私聊不应包含 ops section");
   assert.equal(
     priv.collapsed.sections.some((s) => s.key === "memory"),
@@ -235,7 +236,7 @@ test("withPersonaLore：按需召回仅拼入 userMessage，不污染 system pro
   }
 });
 
-test("buildDiagnostics 回归守卫：准确检出全部 6 类 P0/P1 诊断", () => {
+test("buildDiagnostics 回归守卫：准确检出全部 P0/P1 诊断（含全静态 eager 与私聊专属工具隔离）", () => {
   const groupDiags = buildDiagnostics({
     kind: "group",
     rawMessages: [
@@ -250,23 +251,40 @@ test("buildDiagnostics 回归守卫：准确检出全部 6 类 P0/P1 诊断", ()
       { key: "watched", chars: 20, sharePct: 10, tagged: true, text: "" },
       { key: "memory", chars: 30, sharePct: 15, tagged: true, text: "" },
     ],
-    masterOnlyTools: ["read", "write"],
+    privateOnlyTools: ["config"],
   });
   const groupCodes = new Set(groupDiags.map((d) => d.code));
   assert.ok(groupCodes.has("baseline_displaced_by_prior_system"));
   assert.ok(groupCodes.has("system_content_precedes_sections"));
   assert.ok(groupCodes.has("group_chat_has_ops_section"));
-  assert.ok(groupCodes.has("group_chat_exposes_master_tools"));
+  assert.ok(groupCodes.has("group_chat_exposes_private_tools"));
   assert.ok(groupCodes.has("dynamic_section_before_frozen_memory"));
+  assert.equal(groupDiags.find((d) => d.code === "group_chat_exposes_private_tools")?.severity, "P0");
+
+  // 全静态 eager 守卫：deferred 残留 / tool_catalog section 都是 P0；worker / root 路由暴露私聊专属工具同样是 P0
+  const eagerDiags = buildDiagnostics({
+    kind: "root",
+    rawMessages: [],
+    leadingContentChars: 0,
+    sections: [{ key: "tool_catalog", chars: 10, sharePct: 100, tagged: true, text: "" }],
+    privateOnlyTools: ["config"],
+    deferredToolCount: 2,
+  });
+  const eagerCodes = new Set(eagerDiags.map((d) => d.code));
+  assert.ok(eagerCodes.has("deferred_tools_present"));
+  assert.ok(eagerCodes.has("tool_catalog_section_present"));
+  assert.ok(eagerCodes.has("group_chat_exposes_private_tools"));
+  assert.ok(eagerDiags.filter((d) => eagerCodes.has(d.code)).every((d) => d.severity === "P0"));
 
   const privDiags = buildDiagnostics({
     kind: "private",
     rawMessages: [],
     leadingContentChars: 0,
     sections: [{ key: "memory", chars: 30, sharePct: 100, tagged: true, text: "" }],
-    masterOnlyTools: [],
+    privateOnlyTools: ["config"],
   });
   assert.ok(privDiags.some((d) => d.code === "private_chat_has_memory_section"));
+  assert.equal(privDiags.some((d) => d.code === "group_chat_exposes_private_tools"), false, "私聊允许出现 config");
 });
 
 test("readDbInspectFixtures 只读水合 SQLite 临时库且不写库", async () => {

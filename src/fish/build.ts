@@ -12,6 +12,7 @@ import type { MemoryAdminParts } from "./memory-admin.ts";
 import type { MemorySnapshotParts } from "./memory-snapshot.ts";
 import type { PersonaLoreParts } from "./persona-lore.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
+import { sessionToolChangeFor } from "../tools/catalog.ts";
 import { DEFAULT_PERSONA, type Fish } from "./types.ts";
 
 export type FishParts = FishBase
@@ -41,6 +42,7 @@ export function buildFish(state: FishParts): Fish {
     memoryCommandReply: state.memoryCommandReply,
     group: state.group,
     setConversationModel: state.setConversationModel,
+    sessionToolChangeFor: (chatKey) => sessionToolChangeFor(state.registered, chatKey),
     recallMemoryHint: state.recallMemoryHint,
     recallPersonaLoreHint: state.recallPersonaLoreHint,
     drain: state.drain,

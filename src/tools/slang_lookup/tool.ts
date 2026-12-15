@@ -1,5 +1,5 @@
 /**
- * slang_lookup —— 互联网热梗百科结构化检索工具（恒注册，deferred: true）。
+ * slang_lookup —— 互联网热梗百科结构化检索工具（恒注册，静态 eager）。
  *
  * 契约要点：
  *  - 恒注册：绝不因 `deps.slangLookup` 缺失返回 undefined（保证活跃 TOOL.md 与注册工具一致）；

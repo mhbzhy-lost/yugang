@@ -351,15 +351,14 @@ test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 li
 
   try {
     const root = await open.harness.root(ctx, { agent: { model: mainModel } });
-    // 验证未配置 browserServerUrl 仅凭 browserClient 或无 URL 也已注册进 deferred
+    // 验证未配置 browserServerUrl 仅凭 browserClient 或无 URL 也已注册进静态 eager 工具面
     const agent = await root.agent(ctx);
-    assert.ok(agent.deferred.some((t) => t.name === "browser"));
+    assert.ok(agent.tools.some((t) => t.name === "browser"));
 
-    // 主鱼第1轮：tool_search("browser") -> 主鱼第2轮：调 browser ->
+    // 主鱼第1轮：调 browser ->
     // 子代理第1轮：navigate -> 子代理第2轮：click -> 子代理第3轮：总结（含未访问的恶意钓鱼 URL）->
-    // 主鱼第3轮：先尝试用 say_words 发恶意 URL（应被 seen-links 拒），再用 verifiedFinalUrl 发言
+    // 主鱼第2轮：先尝试用 say_words 发恶意 URL（应被 seen-links 拒），再用 verifiedFinalUrl 发言
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("tool_search", { query: "browser" })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
         [fauxToolCall("browser", { task: "查详情页", startUrl: "https://example.com/start" })],
         { stopReason: "toolUse" },
@@ -585,7 +584,6 @@ test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保
   try {
     const root = await open.harness.root(ctx, { agent: { model: mainModel } });
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("tool_search", { query: "browser" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("browser", { task: "三步超时测试" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("navigate", { url: "https://example.com/p1" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("snapshot", {})], { stopReason: "toolUse" }),

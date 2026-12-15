@@ -7,6 +7,7 @@ import { baseChatKey } from "../channel/address.ts";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
 import type {
+  AgentChange,
   AnyTask,
   Conversation,
   ConversationId,
@@ -326,6 +327,11 @@ export interface Fish {
     conversationId: ConversationId,
     change: { model: ModelRef; thinkingLevel?: FishOptions["thinkingLevel"] | null },
   ): Promise<void>;
+  /**
+   * 会话级工具面（与建会话 / 启动对齐同一口径）：私聊返回 null（全量含 config），群聊 / worker / 未知 chatKey
+   * fail-closed 返回 `{ remove: [configReg] }`。私聊 `/new` 重置时经 configure 重写。
+   */
+  sessionToolChangeFor(chatKey: string | undefined): AgentChange["tools"];
   /**
    * 轮内动态记忆召回（[记忆参考]）：按本轮在场人物与正文现算，只读不写库；宿主拼在当轮
    * user content 尾部。无 memoryKey（worker:* 会话）或无命中返回 undefined。

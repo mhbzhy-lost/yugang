@@ -7,7 +7,7 @@
  * 独立子 Agent（两个画图 Agent 的 system.md / retry.md / tool.json 与浏览器子代理的 system.md / tools.json；
  * 另有 agents/draw-model-guides.md 底模专属使用指南，注入两个画图 Agent 的底模目录），以及每个工具包的
  * src/tools/<name>/（TOOL.md 摘要与使用指南 + schema.json + messages.json 工具专属文案，
- * 唯一模型侧来源）。本脚本三处都列，并按 loader 的真实注册结果标出 eager/deferred；工具文案
+ * 唯一模型侧来源）。本脚本三处都列，并按 loader 的真实注册结果列出全静态 eager 工具面；工具文案
  * 按归属分别列出（中心 prompt/messages.md 与各工具的 messages.json，后者已由 loader 合并
  * 进全局 messages 视图）。
  * 只读仓库文件，不读 .env、不读凭据。
@@ -22,7 +22,6 @@ import { auditAgents, auditPrompts, loadPrompts } from "../src/prompt/index.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { loadToolSurface } from "../src/tools/index.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
-import { renderToolCatalog } from "../src/tools/catalog.ts";
 import { sceneTextOf } from "../src/fish/scene-text.ts";
 import { inspectPromptMatrix } from "../src/fish/prompt-inspect.ts";
 
@@ -52,7 +51,7 @@ for (const key of guideKeys) {
 }
 
 // 用一份「依赖全配」的 deps 跑真实 loader：主人工具也会注册（本脚本只读不写，不连 QQ）。
-// 生产上没配 MASTER_QQ 时，主人专属工具不进 agent.tools / agent.deferred / tool_catalog。
+// 生产上没配 MASTER_QQ 时，主人专属工具不进 agent.tools / manifests。
 const mediaRoot = mkdtempSync(join(tmpdir(), "yg-prompts-"));
 const surface = await loadToolSurface({
   prompts,
@@ -72,8 +71,6 @@ const surface = await loadToolSurface({
 
 console.log(`\n== 工具包 ${surface.manifests.length} 个（src/tools/<name>/ 的 TOOL.md + schema.json + messages.json + tool.ts，loader 实际注册结果）\n`);
 for (const manifest of surface.manifests) {
-  const registration = surface.tools.find((tool) => tool.name === manifest.name);
-  const status = registration?.deferred === true ? "deferred" : "eager";
   const sha256 = createHash("sha256").update(readFileSync(manifest.path, "utf8")).digest("hex").slice(0, 12);
   const properties = Object.keys(manifest.parameters.properties ?? {});
   const required = manifest.parameters.required ?? [];
@@ -82,7 +79,7 @@ for (const manifest of surface.manifests) {
     : `[${properties.map((p) => (required.includes(p) ? p : `${p}?`)).join(", ")}]`;
   const guideLines = manifest.guide.split("\n").length;
   const messageKeys = Object.keys(manifest.messages);
-  console.log(`  ${manifest.name}  ${status.padEnd(8)} sha256:${sha256}  指南 ${guideLines} 行  文案 ${messageKeys.length} key`);
+  console.log(`  ${manifest.name}  ${"eager".padEnd(8)} sha256:${sha256}  指南 ${guideLines} 行  文案 ${messageKeys.length} key`);
   console.log(`    路径：${relative(repoRoot, manifest.path)}`);
   console.log(`    摘要：${manifest.description}`);
   console.log(`    参数：${params}`);
@@ -93,15 +90,12 @@ for (const manifest of surface.manifests) {
   );
 }
 const deferredNames = surface.tools.filter((t) => t.deferred === true).map((t) => t.name);
-console.log(`\n  eager：${surface.tools.filter((t) => t.deferred !== true).map((t) => t.name).join(", ")}`);
-console.log(`  deferred（${deferredNames.length} 个，先 tool_search 加载、下一次请求起可调用）：${deferredNames.join(", ")}`);
-console.log("  注：生产未配 MASTER_QQ 时，主人专属工具不进任何工具面。");
+if (deferredNames.length > 0) throw new Error(`主鱼工具面必须全静态 eager，发现 deferred：${deferredNames.join(", ")}`);
+console.log(`\n  全部静态 eager（${surface.tools.length} 个，无 deferred / tool_search / tool_catalog）：${surface.tools.map((t) => t.name).join(", ")}`);
+console.log("  注：生产未配 MASTER_QQ 时，主人专属工具不进任何工具面；群聊 / worker 会话建会话时静态剔除 config（sessionToolChangeFor）。");
 
 console.log("\n== runtime section（prompt/runtime.md，人格无关的运行时协议）\n");
 for (const paragraph of prompts.runtime.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
-
-console.log("== tool_catalog section（每次请求注入的已启用工具目录）\n");
-for (const line of renderToolCatalog(surface.manifests, prompts.messages).split("\n")) console.log(`  ${line}`);
 
 const totalMessages = Object.keys(prompts.messages).length;
 console.log(
@@ -162,7 +156,7 @@ for (const [name, body, overlays] of books) {
 
 console.log("\n== pi-durable 注入的 prompt\n");
 console.log("  compaction: 已禁用（默认会注入一段库自带的总结提示词）");
-console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / tool_catalog / ops / people / group_profile / memory / watched / conduct）");
+console.log("  system prompt: 全部 section 来自本项目扩展（runtime / persona / scene / ops / people / group_profile / memory / watched / conduct）");
 
 console.log("\n== 同源初始会话 Prompt 路由矩阵与诊断门禁（openFish + pi-durable 实测）\n");
 const matrix = await inspectPromptMatrix({ promptRoot: root, agentsRoot: AGENTS_ROOT });
@@ -174,6 +168,7 @@ console.log(
     "前导".padStart(5),
     "段数".padStart(4),
     "Eager".padStart(5),
+    "Def".padStart(3),
     "P0".padStart(3),
     "P1".padStart(3),
     "  告警",
@@ -181,6 +176,7 @@ console.log(
 );
 console.log("  " + "-".repeat(98));
 for (const r of matrix) {
+  const privateOnly = r.privateOnlyTools.length > 0 ? `私聊专属:${r.privateOnlyTools.join(",")}` : "";
   console.log(
     [
       "  " + r.label.padEnd(28),
@@ -189,9 +185,10 @@ for (const r of matrix) {
       String(r.leadingChars).padStart(5),
       String(r.sectionCount).padStart(4),
       String(r.eagerTools).padStart(5),
+      String(r.deferredTools).padStart(3),
       String(r.p0Count).padStart(3),
       String(r.p1Count).padStart(3),
-      `  ${r.diagnosticCodes.join(", ") || "无"}`,
+      `  ${[privateOnly, ...r.diagnosticCodes].filter(Boolean).join(", ") || "无"}`,
     ].join(" "),
   );
 }

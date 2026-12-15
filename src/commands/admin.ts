@@ -63,7 +63,7 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
     };
   }
   if (/^\/new$/i.test(msg.text.trim())) {
-    // /new 仅允许在私聊中开启全新空白上下文（无剖面、无历史尾巴、清空已加载 deferred 工具）；群聊拒绝
+    // /new 仅允许在私聊中开启全新空白上下文（无剖面、无历史尾巴、工具面按私聊口径重写回全量）；群聊拒绝
     if (!isPrivateChatKey(msg.chatKey)) {
       return { text: fish.prompts.messages["cmd_new_private_only"] ?? "" };
     }
@@ -71,8 +71,9 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
       return { text: String(fish.prompts.messages["busy_reply"] ?? "[busy]") };
     }
     await conv.reset(undefined, deps.ctx);
+    // 与建会话 / 启动对齐同一口径（sessionToolChangeFor）：私聊 → tools null（全量含 config）；modelTools 清空旧库残留
     await fish.harness.commit(async (tx) => {
-      await configure(tx, conv.id, { tools: null, modelTools: null });
+      await configure(tx, conv.id, { tools: fish.sessionToolChangeFor(msg.chatKey), modelTools: null });
     }, deps.ctx);
     return { text: fish.prompts.messages["cmd_new_ok"] ?? "" };
   }

@@ -104,7 +104,7 @@ test("工具说明逐字来自 src/tools/<name>/TOOL.md", async () => {
   try {
     const root = await fish.harness.root(ctx);
     const agent = await root.agent(ctx);
-    const tools = [...agent.tools, ...agent.deferred];
+    const tools = agent.tools;
     for (const name of ["say_words", "say_media", "say_meme", "say_voice", "look", "react"] as const) {
       const tool = tools.find((t) => t.name === name);
       assert.ok(tool, `缺少工具 ${name}`);

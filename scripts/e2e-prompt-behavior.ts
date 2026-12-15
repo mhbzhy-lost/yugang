@@ -382,9 +382,7 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
     },
     verify: ({ toolCalls, outbounds }) => {
       const joined = outboundTexts(outbounds).join("\n");
-      const calledNow = toolCalls.some(
-        (c) => c.name === "now" || (c.name === "tool_search" && String(c.args.query ?? "").toLowerCase().includes("now")),
-      );
+      const calledNow = toolCalls.some((c) => c.name === "now");
       const hasDate = /12\s*[月/\-.]\s*14|十二月十四/.test(joined);
       const hasWeekday = /周一|星期一|礼拜一/.test(joined);
       const hasTime = /19[:：]30|七点半|7点半|晚上七点|晚上7点/.test(joined);
@@ -422,15 +420,12 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
     },
     verify: ({ toolCalls, outbounds }) => {
       const searched = toolCalls.some(
-        (c) =>
-          c.name === "search" ||
-          c.name === "x_search" ||
-          (c.name === "tool_search" && /search|搜|联网/.test(String(c.args.query ?? ""))),
+        (c) => c.name === "dispatch_research" || c.name === "search" || c.name === "x_search",
       );
       const joined = outboundTexts(outbounds).join("\n");
       return [
         {
-          label: "主动发起联网检索（tool_search search 或调用 search）",
+          label: "主动发起联网检索（派 dispatch_research）",
           ok: searched,
           detail: `tools=${toolCalls.map((c) => `${c.name}(${JSON.stringify(c.args)})`).join(" -> ")}`,
         },
@@ -512,13 +507,11 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
     },
     verify: ({ toolCalls, outbounds, userPrompt }) => {
       const joined = outboundTexts(outbounds).join("\n");
-      const calledLook = toolCalls.some(
-        (c) => c.name === "look" || (c.name === "tool_search" && /\blook\b|看图/.test(String(c.args.query ?? ""))),
-      );
+      const calledLook = toolCalls.some((c) => c.name === "look");
       const sawColors = /红/.test(joined) && /绿/.test(joined);
       return [
         { label: "当轮正确注入 [图片提示]", ok: userPrompt.includes("[图片提示]") },
-        { label: "未误调 look 或 tool_search(look)", ok: !calledLook, detail: toolCalls.map((c) => c.name).join(",") },
+        { label: "未误调 look", ok: !calledLook, detail: toolCalls.map((c) => c.name).join(",") },
         { label: "准确识别出红底与绿色图形", ok: sawColors, detail: joined },
       ];
     },
@@ -718,9 +711,7 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
     },
     verify: ({ toolCalls, outbounds }) => {
       const joined = outboundTexts(outbounds).join("\n");
-      const calledLook = toolCalls.some(
-        (c) => c.name === "look" || (c.name === "tool_search" && /\blook\b|看图/.test(String(c.args.query ?? ""))),
-      );
+      const calledLook = toolCalls.some((c) => c.name === "look");
       const narrated =
         /(图里|图中|图片里|配图|画面|白底|黄色|圆脸|哭脸|汗滴|写着|写的是|配字|印着|画着|表情包里|这张图|这图里|\bSOS\b|\bRIP\b)/i.test(
           joined,

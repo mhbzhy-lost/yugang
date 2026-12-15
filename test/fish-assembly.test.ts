@@ -868,7 +868,6 @@ test("私聊会话创建与复用不写 MemorySnapshotDoc，且 section(memory) 
     const ext = makeFishExtension("fish", open.prompts.personas[PERSONA] ?? { body: open.prompts.persona }, {
       tools: [],
       prompts: open.prompts,
-      manifests: [],
       memoryKeyOf: () => undefined,
       chatKeyOf: () => PRIVATE,
       engagementOf: () => "free",
@@ -926,7 +925,6 @@ test("旧库残留私聊 MemorySnapshotDoc 重启预热后 section(memory) 与 r
       const ext = makeFishExtension("fish", open.prompts.personas[PERSONA] ?? { body: open.prompts.persona }, {
         tools: [],
         prompts: open.prompts,
-        manifests: [],
         memoryKeyOf: () => PERSONA,
         chatKeyOf: () => PRIVATE,
         engagementOf: () => "free",

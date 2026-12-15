@@ -17,12 +17,14 @@ import { openFish } from "../src/harness.ts";
 import { installDrain } from "../src/fish/drain.ts";
 import { installGroup } from "../src/fish/group.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
+import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { ChatsDoc, OutboxDoc } from "../src/store.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 
-async function boot(dbPath: string, outbox: string[], failFirst = 0) {
+/** `withReminder` 为真时注册 remind 工具的底座任务（provenance 抄写拦截测试需要一段成功回执）。 */
+async function boot(dbPath: string, outbox: string[], failFirst = 0, withReminder = false) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -44,6 +46,9 @@ async function boot(dbPath: string, outbox: string[], failFirst = 0) {
       outbox.push(payload.items.join("|"));
     },
     react: () => {},
+    ...(withReminder
+      ? { reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }) }
+      : {}),
   });
   return { faux, fish, emitCalls: () => emitCalls };
 }
@@ -149,6 +154,7 @@ test("installGroup 首次失败后不永久缓存坏 Promise，下次重试可�
     groups: new Map(),
     workspaceRoot: mkdtempSync(join(tmpdir(), "yg-grp-")),
     personaExtensions: new Map(),
+    registered: new Map(),
     memoryKeyByConversation: new Map(),
     chatKeyByConversation: new Map(),
     sending: new Set(),
@@ -197,6 +203,7 @@ test("installGroup 按群解析模型：modelForChat 命中的群用该群的 mo
     groups: new Map(),
     workspaceRoot: mkdtempSync(join(tmpdir(), "yg-grp-model-")),
     personaExtensions: new Map(),
+    registered: new Map(),
     memoryKeyByConversation: new Map(),
     chatKeyByConversation: new Map(),
     sending: new Set(),
@@ -314,15 +321,17 @@ test("drain() 对多会话并发派发 emit 并记录 rejected 日志，notSent 
 test("tool-surface 同轮增量记录工具返回到 secrets 并拦截 say_words 抄写", async () => {
   const db = join(mkdtempSync(join(tmpdir(), "yg-turn-secret-")), "fish.db");
   const outbox: string[] = [];
-  const built = await boot(db, outbox);
+  // remind 的成功回执 remind_added 含 note 原文（≥ 24 字），正好用来验证当轮 secrets 记账与抄写拦截
+  const NOTE = "记得下午三点去楼下取快递然后顺路买两斤排骨回来炖汤";
+  const built = await boot(db, outbox, 0, true);
   const { faux } = built;
   const fish = await built.fish;
   try {
     const conv = await fish.group("qq:group:secret");
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("tool_search", { query: "say_words" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("remind", { action: "add", note: NOTE, offset_minutes: 30 })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
-        [fauxToolCall("say_words", { text: "一次调用就是一条消息；不带 markdown，不要解释你做了什么，不要复述思考过程" })],
+        [fauxToolCall("say_words", { text: NOTE })],
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage([fauxToolCall("say_words", { text: "好的知道了" })], { stopReason: "toolUse" }),

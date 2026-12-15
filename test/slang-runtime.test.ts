@@ -177,9 +177,9 @@ test("1. openFish 透传 slang 回调与开关，且 system prompt 不含动态 
       !sectionKeys.some((k) => k.toLowerCase().includes("slang")),
       `system prompt 不得注入动态 slang section，实际 sections: ${JSON.stringify(sectionKeys)}`,
     );
-    assert.ok(!agent.tools.some((t) => t.name === "slang_lookup"), "slang_lookup 不得在 eager 工具面");
-    const slangTool = agent.deferred.find((t) => t.name === "slang_lookup");
-    assert.ok(slangTool, "slang_lookup 必须注册在 deferred 中");
+    const slangTool = agent.tools.find((t) => t.name === "slang_lookup");
+    assert.ok(slangTool, "slang_lookup 必须注册在静态 eager 工具面");
+    assert.deepEqual(agent.deferred, [], "全静态 eager：不得有任何 deferred 工具");
 
     const api = {
       conversationId: root.id,
@@ -232,7 +232,7 @@ test("2. C5 坏库容错：tryOpenSlangStore 遇损坏文件打告警返回 unde
   try {
     const root = await fish.harness.root(ctx);
     const agent = await root.agent(ctx);
-    const slangTool = agent.deferred.find((t) => t.name === "slang_lookup");
+    const slangTool = agent.tools.find((t) => t.name === "slang_lookup");
     assert.ok(slangTool, "降级态仍恒注册 slang_lookup");
 
     const api = {
@@ -464,9 +464,8 @@ test("5. 端到端闭环：slang_lookup 未命中 → search 查证 → miss_log
   try {
     const conv = await fish.group("qq:group:999");
 
-    // Round 1: 模型先 tool_search 加载 slang_lookup 和 search，先查 slang_lookup 未命中，再调 search
+    // Round 1: slang_lookup 与 search 都是静态 eager 工具（测试开关 exposeSubagentInternalTools），先查 slang_lookup 未命中，再调 search
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("tool_search", { query: "slang_lookup search" })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
         [fauxToolCall("slang_lookup", { entities: ["金正恩"], clues: ["升温"], query: "金正恩 升温" })],
         { stopReason: "toolUse" },

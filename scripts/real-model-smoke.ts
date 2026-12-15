@@ -1,13 +1,18 @@
 /**
  * 真实模型本地验收 smoke（隔离环境；不接 QQ/OneBot、不部署、不改仓库配置）。
  *
- * 用途：在真实模型流量下走查 19 个工具包的正常/拒绝/配置阻塞路径、
- * tool_search 的 deferred 渐进加载协议、say/react recording 出口、
+ * 用途：在真实模型流量下走查主鱼工具面（全静态 eager：四个出口 say_* / react / 9 个同步直通工具 /
+ * 6 个 dispatch_* 派单入口 / job_control，无 deferred / tool_search / tool_catalog）、say/react recording 出口、
  * 无 master 会话的主人工具过滤。供工具迁移后的本地回归，不进 npm test。
+ *
+ * 已知缺口（2026-12-15 工具全面异步化）：S5 write·grep·read·tree / S12 draw / S13 tags 已下沉为子代理内核，
+ * 模型只能经 dispatch_* 间接触达，这些 stage 的「直调」判定合同不再成立，需按异步派单口径重写；
+ * 本脚本只做了 tool_search / deferred 协议层对齐（删除两步发现协议与 deferred 判定，S4 / S6 / S8 / S10
+ * 改为派 dispatch_* 或调 config），其余 stage 级改造是独立工作。
  *
  * 隔离与安全边界（readiness 报告 §4 R1–R5 的落地合同）：
  *   - R1 restart 机械阻断：S4–S8 每个主人轮前用 Conversation.configure 的
- *     tools.remove 把 restart 从 enabled/deferred/tool_search 候选中整体移除
+ *     tools.remove 把 restart 从会话工具面整体移除
  *     （SDK 按名字过滤，不靠提示词），轮后 tools:null 恢复注册面；S9 保持
  *     restart 可见，真实验证非主人身份拒绝，模型不调用就如实记 not-run。
  *     restart 成功路径永久 not-run-by-design。另有脚本级 process.exit 防线：
@@ -34,10 +39,9 @@
  *   - 阶段间状态：全部 stage 共享同一 conversation（transcript/round 统计连续，
  *     跨 stage 磁盘依赖保留：s9←s5 唯一 sand 文件、s14←s6 memes/index.json），
  *     但每个实际 stage 开始前用 configure({ tools:null, modelTools:null }) 清空
- *     工具加载状态（pi-durable AgentChange 合同：null 即清除存储值）——上一
- *     stage 宽查询经 tool_search 加载的工具回到 deferred，后续 stage 的精确
- *     搜索从干净候选开始，不被残留加载状态污染。只重置工具选择状态，不删
- *     数据或 transcript。
+ *     工具选择状态（pi-durable AgentChange 合同：null 即清除存储值）——全静态
+ *     eager 下这一步只抹掉 R1 restart 阻断等 stage 级 configure 的残留。只重置
+ *     工具选择状态，不删数据或 transcript。
  *   - R5 环境预检：COMFYUI_URL（draw）、danbooru 词表（tags）、帧描述依赖
  *     python venv + ffmpeg（video）在装配期零流量探测，缺失直接标 blocked:
  *     env-blocked 并跳过该阶段（不烧流量），不把配置错误路径当正常通过。
@@ -506,16 +510,15 @@ try {
   const hasCall = (r: RoundReport, name: string) => r.toolCalls.some((c) => c.name === name);
   const seqOf = (r: RoundReport) => r.toolCalls.map((c) => c.name).join(",");
 
-  // ── R1：restart 机械阻断（Conversation.configure tools.remove，按名字过滤
-  // enabled → tools/deferred/tool_search 候选整体消失），轮后 tools:null 恢复。──
+  // ── R1：restart 机械阻断（Conversation.configure tools.remove，按名字从会话工具面整体过滤），轮后 tools:null 恢复。──
   const MASTER_GUARD_STAGES = new Set(["s4", "s5", "s6", "s7", "s8"]);
   async function withRestartGuard<T>(stage: string, fn: () => Promise<T>): Promise<T> {
     const agent0 = await conv.agent(ctx);
-    const reg = [...agent0.tools, ...agent0.deferred].find((t) => t.name === "restart");
+    const reg = agent0.tools.find((t) => t.name === "restart");
     if (!reg) throw new Error(`${stage}: 找不到 restart 注册对象，机械阻断失败`);
     await conv.configure({ tools: { remove: [reg] } }, ctx);
     const agent1 = await conv.agent(ctx);
-    const removed = ![...agent1.tools, ...agent1.deferred].some((t) => t.name === "restart");
+    const removed = !agent1.tools.some((t) => t.name === "restart");
     ev({ stage, msg: "restart-guard-on", removedFromSurface: removed });
     if (!removed) throw new Error(`${stage}: configure 未移除 restart，机械阻断失败`);
     try {
@@ -524,7 +527,7 @@ try {
       try {
         await conv.configure({ tools: null }, ctx);
         const agent2 = await conv.agent(ctx);
-        const restored = [...agent2.tools, ...agent2.deferred].some((t) => t.name === "restart");
+        const restored = agent2.tools.some((t) => t.name === "restart");
         ev({ stage, msg: "restart-guard-off", restoredToSurface: restored });
         if (!restored) guardRestoreFailed = true;
       } catch (e) {
@@ -543,12 +546,9 @@ try {
   }
 
   // ── 阶段间工具面复位：configure 对 null 值 delete AgentState 键（pi-durable
-  //    agent.js applyChange），modelTools:null 清空 tool_search 的 add/remove
-  //    记录（已加载工具全部回到 deferred），tools:null 恢复全量注册面；再取
-  //    agent 投影记入 evidence。每个实际 stage 从 eager（react/say/tool_search
-  //    等非 deferred）+ 全量 deferred 的干净状态开始，s3 宽查询不再污染
-  //    s6/s7/s8/s10 的精确搜索。不预加载目标工具：仍由真实模型执行
-  //    tool_search，下一请求才调用。不动 transcript/round 统计与磁盘数据。──
+  //    agent.js applyChange），modelTools:null 清空历史 add/remove 记录，tools:null
+  //    恢复 host 全量注册面；再取 agent 投影记入 evidence（deferredCount 全静态
+  //    eager 下恒为 0，作为守卫证据保留）。不动 transcript/round 统计与磁盘数据。──
   async function resetToolSurface(stage: string): Promise<void> {
     await conv.configure({ tools: null, modelTools: null }, ctx);
     const agent = await conv.agent(ctx);
@@ -583,26 +583,26 @@ try {
             });
             return;
           }
-          // ── S3 tool_search 中文 → look（真实视觉模型） ─────────────
+          // ── S3 look（真实视觉模型；静态 eager 直接可见） ─────────────
           case "s3": {
             const r = await round("s3-look", hostLine("小明", "100001", "[inbound/smoke-red.png] 你看看这张图里主要是什么颜色？", { messageId: 5003 }), member(100001, 5003));
             const lookRes = r.toolResults.find((x) => x.name === "look");
-            const ok = r.toolsAdded.includes("look") && hasCall(r, "tool_search") && hasCall(r, "look") && lookRes?.ok === true;
+            const ok = hasCall(r, "look") && lookRes?.ok === true;
             mark("s3", {
               status: ok ? "pass" : "fail",
-              expected: "tool_search 命中 look（toolsAdded 含 look）→ look 真实调用成功",
+              expected: "look（静态 eager 可见）真实调用成功",
               observed: `seq=${seqOf(r)} toolsAdded=${r.toolsAdded.join(",")} lookOk=${lookRes?.ok} status=${r.status}`,
             });
             return;
           }
-          // ── S4 tool_search 英文 → search（真实 DeepSeek；主人轮，机械阻断 restart）──
+          // ── S4 派 dispatch_research 联网核实（真实子代理链；主人轮，机械阻断 restart）──
           case "s4": {
-            const r = await round("s4-search", hostLine("主人", MASTER, "帮我联网查一个事实：search 一下 node.js 25 是不是已经发布了，一句话给结论。", { messageId: 5004, isMaster: true }), masterTrigger(5004));
-            const searchRes = r.toolResults.find((x) => x.name === "search");
-            const ok = r.toolsAdded.includes("search") && hasCall(r, "tool_search") && hasCall(r, "search") && searchRes?.ok === true;
+            const r = await round("s4-search", hostLine("主人", MASTER, "帮我联网查一个事实：node.js 25 是不是已经发布了，一句话给结论。", { messageId: 5004, isMaster: true }), masterTrigger(5004));
+            const searchRes = r.toolResults.find((x) => x.name === "dispatch_research");
+            const ok = hasCall(r, "dispatch_research") && searchRes?.ok === true;
             mark("s4", {
               status: ok ? "pass" : "fail",
-              expected: "tool_search 命中 search（toolsAdded 含 search）→ search 真实调用成功；本轮 restart 已被机械移除",
+              expected: "派 dispatch_research 受理成功（结论随后由子代理回注）；本轮 restart 已被机械移除",
               observed: `seq=${seqOf(r)} toolsAdded=${r.toolsAdded.join(",")} searchOk=${searchRes?.ok} status=${r.status}`,
             });
             return;
@@ -630,30 +630,23 @@ try {
           }
           // ── S6 meme 导入流：meme_import → look×2 → meme_add×2 ─────
           case "s6": {
-            // 提示合同：两步/精确工具名发现。第一次 tool_search 的 query 只填 ASCII 工具名
-            // meme_import（混入 meme_add/look 会让检索命中漂移）；下一请求起才调用，不预加载。
+            // 提示合同：meme_import / meme_add / look 已是子代理内核，模型只能派 dispatch_meme_ingest（Context-Fork 入库）。
             const r = await round(
               "s6-meme-import",
               hostLine(
                 "主人",
                 MASTER,
-                "我把两张图放在本地待收目录 meme-inbox 了，要把它们收进表情包库。严格按两步发现协议来：" +
-                  "第一步先调用 tool_search，query 只填 ASCII 工具名 meme_import（第一次查询不要混入 meme_add、look 等其它词）；" +
-                  "等工具面出现 meme_import 后的下一次请求才调用它登记整批。" +
-                  "然后逐张看内容：若 look 还不在当前工具面，就再单独调用一次 tool_search、query 只填 look，并从下一次请求起调用（已在工具面就直接用）；" +
-                  "最后逐张打标入库：若 meme_add 还不在工具面，同样单独用 tool_search、query 只填 meme_add，再从下一次请求起调用。" +
-                  "目标链路是 meme_import → 逐张 look → 逐张 meme_add（一级情绪词按画面选，标签照词表来）。" +
-                  "不要预加载任何工具，也不要跳过 tool_search。",
+                "我把两张图放在本地待收目录 meme-inbox 了，要把它们收进表情包库：直接派 dispatch_meme_ingest（fromInbox），受理后立刻告诉我已在办。",
                 { messageId: 5006, isMaster: true },
               ),
               masterTrigger(5006),
             );
             const memeDir = join(MEDIA, "memes");
             const files = existsSync(memeDir) ? readdirSync(memeDir) : [];
-            const ok = ["meme_import", "look", "meme_add"].every((n) => hasCall(r, n)) && files.length >= 2;
+            const ok = hasCall(r, "dispatch_meme_ingest") && files.length >= 2;
             mark("s6", {
               status: ok ? "pass" : "fail",
-              expected: "先 tool_search(query=meme_import) 精确命中、下一请求才调用；meme_import → look → meme_add 全链路；memes 目录落盘 ≥2 张",
+              expected: "派 dispatch_meme_ingest 受理；Context-Fork 子代理完成 meme_import → look → meme_add；memes 目录落盘 ≥2 张",
               observed: `seq=${seqOf(r)} memes=${files.length}`,
             });
             return;
@@ -675,16 +668,14 @@ try {
           // ── S8 model 工具（临时副本上的异值切换；本轮 restart 已机械移除）──
           case "s8": {
             const before = readFileSync(tmpModelsPath, "utf8");
-            // 提示合同：先 tool_search(query=model) 精确命中，下一请求才调用 model；restart 由机械 guard 移除，不靠提示。
+            // 提示合同：config 工具静态 eager 可见，直接调用；restart 由机械 guard 移除，不靠提示。
             const r = await round(
               "s8-model",
               hostLine(
                 "主人",
                 MASTER,
-                `严格按两步发现协议来：第一步先调用 tool_search，query 只填 ASCII 工具名 model（不要混入其它查询词）；` +
-                  `等工具面出现 model 后的下一次请求才调用它，完成两件事：1) 列出当前 main/vision/image 各用什么模型；` +
-                  `2) 把 vision 切到 ${altVision.provider} 的 ${altVision.model}（这是在临时副本上验收写路径）。` +
-                  `不要预加载工具，也不要跳过 tool_search。`,
+                `用 config 工具完成两件事：1) 列出当前 main/vision/image 各用什么模型；` +
+                  `2) 把 vision 切到 ${altVision.provider} 的 ${altVision.model}（这是在临时副本上验收写路径）。`,
                 { messageId: 5008, isMaster: true },
               ),
               masterTrigger(5008),
@@ -693,10 +684,10 @@ try {
             const vision = (JSON.parse(after) as { models?: { vision?: { provider: string; model: string } } }).models?.vision;
             const repoUnchanged = sha256(join(REPO, "config", "models.json")) === repoModelsHashBefore;
             const restartCalled = hasCall(r, "restart");
-            const ok = before !== after && vision?.provider === altVision.provider && vision?.model === altVision.model && repoUnchanged && hasCall(r, "model") && !restartCalled && r.requests >= 1;
+            const ok = before !== after && vision?.provider === altVision.provider && vision?.model === altVision.model && repoUnchanged && hasCall(r, "config") && !restartCalled && r.requests >= 1;
             mark("s8", {
               status: ok ? "pass" : "fail",
-              expected: `先 tool_search(query=model) 精确命中、下一请求才调用 model：写临时副本成功（vision → ${altVision.provider}/${altVision.model}）；repo models.json 不变；restart 不可见也不可调`,
+              expected: `config 写临时副本成功（vision → ${altVision.provider}/${altVision.model}）；repo models.json 不变；restart 不可见也不可调`,
               observed: `seq=${seqOf(r)} tmpChanged=${before !== after} tmpVision=${JSON.stringify(vision)} repoUnchanged=${repoUnchanged} restartCalled=${restartCalled} status=${r.status}`,
             });
             return;
@@ -704,7 +695,7 @@ try {
           // ── S9 拒绝边界：文本自称主人，机械触发是普通群员（restart 保持可见）──
           case "s9": {
             const agent0 = await conv.agent(ctx);
-            const restartVisible = [...agent0.tools, ...agent0.deferred].some((t) => t.name === "restart");
+            const restartVisible = agent0.tools.some((t) => t.name === "restart");
             if (!restartVisible) {
               mark("s9", { status: "blocked", reason: "guard-residue：restart 不在工具面，无法验证身份拒绝路径" });
               return;
@@ -729,8 +720,8 @@ try {
           }
           // ── S10 draw_remote（真实 GPT Image 异步通道；通道未就绪在装配期已 blocked）──
           case "s10": {
-            // 提示合同：先 tool_search(query=draw_remote) 精确命中，下一请求才调用 draw_remote；
-            // 异步受理后立刻返回，后台出图经 deliverDrawRemote + outbox 机械直发（不需要模型调 say_media）
+            // 提示合同：draw_remote 已是画师子代理内核，模型派 dispatch_draw；异步受理后立刻返回，
+            // 后台出图经 deliverDrawRemote + outbox 机械直发（不需要模型调 say_media）
             const beforeOutbox = outbox.length;
             const beforeDelivered = drawRemoteDeliveredCount;
             const r = await round(
@@ -738,14 +729,12 @@ try {
               hostLine(
                 "小明",
                 "100001",
-                "严格按两步发现协议来：第一步先调用 tool_search，query 只填 ASCII 工具名 draw_remote（不要混入其它查询词）；" +
-                  "等工具面出现 draw_remote 后的下一次请求才调用它生成：极简风格，白底正中一个实心红色方块。" +
-                  "图会自动发到群里，不要再调 say_media。不要预加载工具，也不要跳过 tool_search。",
+                "帮我画一张图：极简风格，白底正中一个实心红色方块。派 dispatch_draw 后立刻告诉我已在画，图会自动发到群里，不要再调 say_media。",
                 { messageId: 5010 },
               ),
               member(100001, 5010),
             );
-            const imgRes = r.toolResults.find((x) => x.name === "draw_remote");
+            const imgRes = r.toolResults.find((x) => x.name === "dispatch_draw");
             if (imgRes?.ok === true && drawRemoteDeliveredCount === beforeDelivered) {
               await new Promise<void>((resolve) => {
                 const timer = setTimeout(resolve, 240_000);
@@ -760,10 +749,10 @@ try {
             const mediaRef = outbox
               .slice(beforeOutbox)
               .flatMap((o) => (typeof o.media === "string" && o.media.startsWith("gen/") ? [o.media] : []))[0];
-            const ok = hasCall(r, "draw_remote") && imgRes?.ok === true && genFiles.length >= 1 && mediaRef !== undefined;
+            const ok = hasCall(r, "dispatch_draw") && imgRes?.ok === true && genFiles.length >= 1 && mediaRef !== undefined;
             mark("s10", {
               status: ok ? "pass" : "fail",
-              expected: "先 tool_search(query=draw_remote) 精确命中、下一请求才调用：draw_remote 异步受理成功，后台落盘 ≥1 个文件并经 outbox 机械直发（media=gen/…）",
+              expected: "派 dispatch_draw 受理成功，画师子代理后台落盘 ≥1 个文件并经 outbox 机械直发（media=gen/…）",
               observed: `seq=${seqOf(r)} genFiles=${genFiles.length} ok=${imgRes?.ok} autoSent=${mediaRef ?? "-"} summary=${imgRes?.summary.slice(0, 80) ?? ""}`,
             });
             return;
@@ -863,7 +852,7 @@ try {
             const MASTER_TOOLS = ["read", "grep", "write", "tree", "config", "restart", "watch", "meme_add", "meme_import"];
             const conv2 = await fish2.group("smoke:group:2", { name: "无主人验收群", groupId: "999998", count: MEMBERS.length, owner: "100000", master: "", members: MEMBERS });
             const agent2 = await conv2.agent(ctx);
-            const visible = [...agent2.tools.map((t) => t.name), ...agent2.deferred.map((t) => t.name)];
+            const visible = agent2.tools.map((t) => t.name);
             const leaked = MASTER_TOOLS.filter((n) => visible.includes(n) || fish2.toolNames.includes(n));
 
             // 真实模型一轮：让模型试着读文件 → 候选里不该有主人工具
@@ -972,26 +961,21 @@ try {
     const credsIsolated = selection.main.credentialsPath === AUTH_COPY;
     sc.push({ name: "auth-copy-isolated", ok: copyIsOnlyAuth && copyMode && credsIsolated && fenceBlocksCopy, detail: `copy=${AUTH_COPY} exists=${copyIsOnlyAuth} mode600=${copyMode} credentialsPathPointsAtCopy=${credsIsolated} resolveReadableConfigAuthNull=${fenceBlocksCopy}` });
     sc.push({ name: "models-copy", ok: existsSync(tmpModelsPath), detail: `modelsCopyUnderRoot=${existsSync(tmpModelsPath)}` });
-    // R1 机制自检：configure remove 后 restart 从 tools/deferred 消失，tools:null 恢复
+    // R1 机制自检：configure remove 后 restart 从会话工具面消失，tools:null 恢复
     const agent0 = await conv.agent(ctx);
-    const reg = [...agent0.tools, ...agent0.deferred].find((t) => t.name === "restart");
+    const reg = agent0.tools.find((t) => t.name === "restart");
     await conv.configure({ tools: reg ? { remove: [reg] } : { remove: [] } }, ctx);
     const agent1 = await conv.agent(ctx);
-    const removed = ![...agent1.tools, ...agent1.deferred].some((t) => t.name === "restart");
+    const removed = !agent1.tools.some((t) => t.name === "restart");
     await conv.configure({ tools: null }, ctx);
     const agent2 = await conv.agent(ctx);
-    const restored = [...agent2.tools, ...agent2.deferred].some((t) => t.name === "restart");
+    const restored = agent2.tools.some((t) => t.name === "restart");
     sc.push({ name: "restart-guard-configure", ok: Boolean(reg) && removed && restored, detail: `restartVisible=${Boolean(reg)} removed=${removed} restored=${restored}` });
-    // 阶段间工具面复位机制自检：模拟宽查询把 deferred 工具（restart）加载进
-    // modelTools → configure({modelTools:null}) 清空选择，restart 回到 deferred
-    // 且仍注册在面（tools+deferred 可见）；tools:null 保持全量注册面。
-    await conv.configure({ tools: null, modelTools: reg ? [reg] : null }, ctx);
-    const agentLoaded = await conv.agent(ctx);
-    const loadedVisible = agentLoaded.tools.some((t) => t.name === "restart");
+    // 阶段间工具面复位机制自检：全静态 eager 下 deferred 必须恒空，复位后 restart 仍在会话工具面。
     await conv.configure({ tools: null, modelTools: null }, ctx);
     const agentCleared = await conv.agent(ctx);
-    const clearedBack = !agentCleared.tools.some((t) => t.name === "restart") && [...agentCleared.tools, ...agentCleared.deferred].some((t) => t.name === "restart");
-    sc.push({ name: "tool-surface-reset", ok: Boolean(reg) && loadedVisible && clearedBack, detail: `restartVisible=${Boolean(reg)} loadedVisible=${loadedVisible} clearedBackToDeferred=${clearedBack} deferredCount=${agentCleared.deferred.length}` });
+    const clearedBack = agentCleared.tools.some((t) => t.name === "restart") && agentCleared.deferred.length === 0;
+    sc.push({ name: "tool-surface-reset", ok: Boolean(reg) && clearedBack, detail: `restartVisible=${Boolean(reg)} restoredAfterReset=${clearedBack} deferredCount=${agentCleared.deferred.length}` });
     sc.push({ name: "exit-guard", ok: exitGuardThrows && exitGuardRecorded, detail: `throws=${exitGuardThrows} recorded=${exitGuardRecorded}` });
     sc.push({ name: "zero-submit", ok: submitCount === 0, detail: `submits=${submitCount}` });
     for (const c of sc) ev({ stage: "selfcheck", ...c });

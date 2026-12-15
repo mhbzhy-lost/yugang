@@ -326,7 +326,7 @@ export async function execXSearchKernel({ args, scope, deps, proxyFetch, proxyUr
 
 /**
  * x_search 工具：模型侧只见 TOOL.md；执行侧是上面的三条分支。
- * loader 对非 eager 工具统一加 deferred，factory 本体不写；缺 geminiSearch 仍注册，
+ * factory 本体不写 deferred（主鱼工具面全静态 eager）；缺 geminiSearch 仍注册，
  * 关键词分支执行时才抛 x_search_noconfig，直拉与时间线分支不需要它。
  */
 export function createXSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, options: XSearchToolOptions = {}): ToolRegistration {

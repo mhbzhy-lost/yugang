@@ -29,7 +29,7 @@ const LIST_CAP = 20;
 
 /**
  * ammo_list 工具：模型侧只见 TOOL.md；执行侧是只读快照 + 门状态汇报。
- * loader 对非 eager 工具统一加 deferred，factory 本体不写。
+ * factory 本体不写 deferred（主鱼工具面全静态 eager）。
  */
 export function createAmmoListTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   const messages = deps.prompts.messages;

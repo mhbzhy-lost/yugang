@@ -81,9 +81,10 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
   const legacy = loadFishConfig({ path: legacyPath });
   assert.equal(compactTokenLimitOf(legacy.config.compact, "cliproxyapi-claude", "claude-sonnet-4-5"), 90_000);
   assert.equal(compactTokenLimitOf(legacy.config.compact, "zai-coding-cn", "glm-5.3-flash"), 100_000);
-  // faux usage 按请求文本估算：第一轮基线 = system prompt + 工具目录（root 会话无 scene/conduct，瘦身后约 1900 tokens），
-  // 阈值须落在「第一轮基线」与「第一轮 + 长消息（约 2700+）」之间并两侧留足余量。改 prompt/runtime.md 篇幅或工具数量后按实测重标。
-  const COMPACT_THRESHOLD_TOKENS = 2_250;
+  // faux usage 按请求文本估算：第一轮基线 = system prompt + 全部 21 个静态 eager 工具的 schema（root 会话无 scene/conduct，
+  // 工具全面异步化 + 去 tool_catalog 后实测约 2870 tokens；长消息后约 3650），阈值落在两者中间并两侧留余量。
+  // 改 prompt/runtime.md 篇幅或工具数量后按实测重标。
+  const COMPACT_THRESHOLD_TOKENS = 3_200;
   const { faux, fish } = boot({ maxTokens: COMPACT_THRESHOLD_TOKENS });
   const open = await fish;
   try {
