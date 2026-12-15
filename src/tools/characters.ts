@@ -59,12 +59,25 @@ export interface CharacterEntry {
   readonly sections: readonly CharacterSection[];
   /** 可选多底模 LoRA 覆盖表（键为 backendId 或 loraFamily）。 */
   readonly loras?: Readonly<Record<string, LoraVariant>>;
+  /** 可选角色卡文件名（位于 <DRAW_CARDS_ROOT>/characters/<card>）。 */
+  readonly card?: string;
+  /** 可选角色卡外观摘要（供 drawer 规划参考）。 */
+  readonly cardSummary?: string;
+  /** 可选角色卡阶段自动注入 V8 positive 的精选触发词。 */
+  readonly cardV8Tags?: string;
+  /** 可选角色卡轻抛光 LoRA 权重（0 表示跳过挂载，否则 0.4–0.6；默认 0.45）。 */
+  readonly cardLoraWeight?: number;
 }
+
+export const DEFAULT_CARD_LORA_WEIGHT = 0.45;
+export const MIN_CARD_LORA_WEIGHT = 0.4;
+export const MAX_CARD_LORA_WEIGHT = 0.6;
 
 const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "zzz", "style"];
 const KEY_RE = /^[a-z][a-z0-9_]*$/;
 const LORA_KEY_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const LORA_FILE_RE = /^[\w .@()-]+\.safetensors$/;
+const CARD_FILE_RE = /^[a-z0-9][a-z0-9_-]*\.(?:png|jpg|jpeg)$/;
 const WEIGHT_MIN = 0.4;
 const WEIGHT_MAX = 1.1;
 const FILES = [
@@ -102,6 +115,14 @@ function readList(rel: string): unknown[] {
 
 function isValidWeight(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= WEIGHT_MIN && value <= WEIGHT_MAX;
+}
+
+function isValidCardLoraWeight(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    (value === 0 || (value >= MIN_CARD_LORA_WEIGHT && value <= MAX_CARD_LORA_WEIGHT))
+  );
 }
 
 function parseLoras(raw: unknown, where: string): Readonly<Record<string, LoraVariant>> {
@@ -168,6 +189,22 @@ export function parseCharacterEntry(raw: unknown, where: string): CharacterEntry
   });
   const lorasRaw = raw["loras"];
   const loras = lorasRaw === undefined ? undefined : parseLoras(lorasRaw, where);
+  const card = raw["card"];
+  if (card !== undefined && (typeof card !== "string" || !CARD_FILE_RE.test(card))) {
+    fail(`${where} card 必须是合法的 png/jpg/jpeg 文件名`);
+  }
+  const cardSummary = raw["cardSummary"];
+  if (cardSummary !== undefined && (typeof cardSummary !== "string" || !cardSummary.trim())) {
+    fail(`${where} cardSummary 必须是非空字符串`);
+  }
+  const cardV8Tags = raw["cardV8Tags"];
+  if (cardV8Tags !== undefined && (typeof cardV8Tags !== "string" || !cardV8Tags.trim())) {
+    fail(`${where} cardV8Tags 必须是非空字符串`);
+  }
+  const cardLoraWeight = raw["cardLoraWeight"];
+  if (cardLoraWeight !== undefined && !isValidCardLoraWeight(cardLoraWeight)) {
+    fail(`${where} cardLoraWeight 必须为 0 或在 ${MIN_CARD_LORA_WEIGHT}–${MAX_CARD_LORA_WEIGHT}`);
+  }
   const entry: CharacterEntry = {
     key,
     group: group as EntryGroup,
@@ -180,6 +217,10 @@ export function parseCharacterEntry(raw: unknown, where: string): CharacterEntry
     match: match as string[],
     sections,
     ...(loras === undefined ? {} : { loras }),
+    ...(card === undefined ? {} : { card }),
+    ...(cardSummary === undefined ? {} : { cardSummary }),
+    ...(cardV8Tags === undefined ? {} : { cardV8Tags }),
+    ...(cardLoraWeight === undefined ? {} : { cardLoraWeight }),
   };
   return entry;
 }

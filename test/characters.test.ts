@@ -3,8 +3,13 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { DATA_HOME, DRAW_CARDS_ROOT } from "../src/paths.ts";
 import {
   CHARACTERS,
+  DEFAULT_CARD_LORA_WEIGHT,
+  MAX_CARD_LORA_WEIGHT,
+  MIN_CARD_LORA_WEIGHT,
   defaultClothesSection,
   findCharacters,
   findShoeSection,
@@ -354,5 +359,87 @@ test("findCharacters / sameCharacterSkins：搜基础角色名返回全部皮肤
   assert.deepEqual(sameCharacterSkins(listCharacters("aigirls").find((e) => e.key === "deepseek")!).map((e) => e.key), ["deepseek", "deepseek_winter"]);
   assert.deepEqual(findCharacters("hsr").map((e) => e.key), ["hsr"]);
   assert.deepEqual(findCharacters("no_such_key"), []);
+});
+
+test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规", () => {
+  assert.equal(DRAW_CARDS_ROOT, join(DATA_HOME, "draw-cards"));
+  assert.equal(DEFAULT_CARD_LORA_WEIGHT, 0.45);
+  assert.equal(MIN_CARD_LORA_WEIGHT, 0.4);
+  assert.equal(MAX_CARD_LORA_WEIGHT, 0.6);
+
+  const ok = parseCharacterEntry(
+    validRaw({
+      card: "deepseek.jpg",
+      cardSummary: "蓝发鲸鱼耳鳍女仆装",
+      cardV8Tags: "aigirls（deepseek）, blue hair, whale print",
+      cardLoraWeight: 0.45,
+    }),
+    "card_ok[0]",
+  );
+  assert.equal(ok.card, "deepseek.jpg");
+  assert.equal(ok.cardLoraWeight, 0.45);
+
+  const okZero = parseCharacterEntry(
+    validRaw({
+      card: "claude.png",
+      cardSummary: "橘发白色欧式连衣裙",
+      cardLoraWeight: 0,
+    }),
+    "card_ok[1]",
+  );
+  assert.equal(okZero.cardLoraWeight, 0);
+
+  for (const badCard of ["../secret.jpg", "sub/a.png", "a.gif", ".jpg", "", 123]) {
+    assert.throws(
+      () => parseCharacterEntry(validRaw({ card: badCard }), "card_bad"),
+      /characters\.json:/,
+      `应当拒绝非法 card: ${String(badCard)}`,
+    );
+  }
+
+  for (const badWeight of [-0.1, 0.3, 0.39, 0.61, 0.65, Number.NaN, Number.POSITIVE_INFINITY, "0.45"]) {
+    assert.throws(
+      () => parseCharacterEntry(validRaw({ cardLoraWeight: badWeight }), "weight_bad"),
+      /characters\.json:/,
+      `应当拒绝非法 cardLoraWeight: ${String(badWeight)}`,
+    );
+  }
+
+  for (const field of ["cardSummary", "cardV8Tags"] as const) {
+    for (const badText of ["", "   ", 123]) {
+      assert.throws(
+        () => parseCharacterEntry(validRaw({ [field]: badText }), "text_bad"),
+        /characters\.json:/,
+        `应当拒绝非法 ${field}: ${String(badText)}`,
+      );
+    }
+  }
+
+  const bareWhaleRe = /(?:^|,)\s*whale\s*(?:,|$)/i;
+  const aiGirls = listCharacters("aigirls");
+  for (const entry of aiGirls) {
+    assert.doesNotMatch(entry.inject, bareWhaleRe, `${entry.key}.inject 不得含裸 whale`);
+    for (const sec of entry.sections) {
+      assert.doesNotMatch(sec.tags, bareWhaleRe, `${entry.key}/${sec.title} 不得含裸 whale`);
+    }
+    if (entry.cardV8Tags) {
+      assert.doesNotMatch(entry.cardV8Tags, bareWhaleRe, `${entry.key}.cardV8Tags 不得含裸 whale`);
+      assert.doesNotMatch(entry.cardV8Tags, /\bear fins\b/i, `${entry.key}.cardV8Tags 不得含 ear fins`);
+    }
+  }
+
+  const deepseek = aiGirls.find((e) => e.key === "deepseek")!;
+  const deepseekWinter = aiGirls.find((e) => e.key === "deepseek_winter")!;
+  assert.match(defaultClothesSection(deepseek)!.tags, /\bwhale print\b/);
+  assert.match(defaultClothesSection(deepseekWinter)!.tags, /\bwhale print\b/);
+
+  for (const key of ["claude", "deepseek", "qwen", "glm", "kimi", "gpt", "gemini", "grok"]) {
+    const entry = aiGirls.find((e) => e.key === key)!;
+    assert.equal(entry.card, `${key}.jpg`, `${key} 缺少合法 card`);
+    assert.ok(entry.cardSummary && entry.cardSummary.trim().length > 0, `${key} 缺少 cardSummary`);
+    assert.ok(entry.cardV8Tags && entry.cardV8Tags.trim().length > 0, `${key} 缺少 cardV8Tags`);
+  }
+  const claude = aiGirls.find((e) => e.key === "claude")!;
+  assert.equal(claude.cardLoraWeight, 0);
 });
 
