@@ -15,7 +15,7 @@
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { validateOutbound } from "../../egress/policy.ts";
+import { FREE_SPEAK_MAX_SEGMENTS, validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf, recordSent } from "../../egress/ledger.ts";
 import { extractLinks, seenLinksOf } from "../../egress/seen-links.ts";
 import { ExternalAmmoDoc, ammoVideoUrlOf, applyAmmoClaim } from "../../external/ammo-store.ts";
@@ -26,7 +26,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isQuoteForced, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, registerAmmoShare, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
+import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, registerAmmoShare, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 对应（quote 是 schema 已移除的旧布尔，运行时容忍）；
  *  运行时 Schema 只有 manifest 这一份。 */
@@ -56,6 +56,7 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
     parameters: manifestParameters<SayWordsArgs>(manifest),
     execute: async (args, api, context) => {
       const { round, trigger } = await resolveSayContext(api, deps, context);
+      const chatKey = deps.chatKeyOf?.(String(api.conversationId));
 
       const text = normalizeTextInput(args.text);
       if (!text) throw new Error(deps.prompts.messages["empty"] ?? "empty");
@@ -71,9 +72,12 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
 
       const ts = now();
       const ledger = ledgerOf(api.conversationId);
+      // 群聊没被 @ 自由接话：单条最多 FREE_SPEAK_MAX_SEGMENTS 段，超出以 tool 错误回模型压短重写；
+      // 这一步在 chargeSayRound 之前，被拒的尝试不占开口额度。被 @ / 私聊 / 无 trigger 的轮不钉上限
+      const maxSegments = isFreeSpeakRound(trigger, chatKey) ? FREE_SPEAK_MAX_SEGMENTS : undefined;
       const rejection = validateOutbound(
         { messages: [text] },
-        { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets },
+        { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets, ...(maxSegments !== undefined ? { maxSegments } : {}) },
       );
       if (rejection) throwSayRejection(deps.prompts.messages, rejection);
 
@@ -126,7 +130,6 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       if (ammoId.length > 0) {
         peekSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
         // 门与宵禁：fail closed——chatKey 拿不到 / 非 open 窗 / 门未开 / 深夜，一律拒不 claim
-        const chatKey = deps.chatKeyOf?.(String(api.conversationId));
         const gate = chatKey === undefined ? undefined : ammoShareGateOf(chatKey);
         if (gate === undefined || !gate.open) {
           throw new Error(deps.prompts.messages["ammo_gate_closed"] ?? "ammo_gate_closed");

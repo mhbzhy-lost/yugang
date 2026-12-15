@@ -44,6 +44,7 @@ say_sent: 已发到群里
 say_once: 这一轮已经开口 3 次了，就此打住
 empty: 空消息，没什么可说的
 too_long: 太长了（{{length}} 字，上限 {{limit}}），压成一句群里的话
+too_many_segments: 没被 @ 自由接话时单条最多 {{limit}} 段（按标点、换行、空格切成了 {{count}} 段），精简到 {{limit}} 段以内再发，这次不占开口额度
 markdown: 不要用 {{what}}
 secret: {{what}}
 duplicate: 刚说过一样的话，换个说法或者别说

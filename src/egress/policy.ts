@@ -42,6 +42,11 @@ export interface EgressContext {
   now: number;
   recent: readonly RecentMessage[];
   secrets: readonly string[];
+  /**
+   * 单条文本最多几「段」（按标点 / 换行 / 空格切，见 splitSpeakSegments）；缺省不限。
+   * 只有群聊没被 @ 的自由接话轮的 say_words 会钉这个上限（FREE_SPEAK_MAX_SEGMENTS）。
+   */
+  maxSegments?: number;
 }
 
 export interface Rejection {
@@ -54,6 +59,7 @@ export interface Rejection {
 export const REJECTION_CODES = [
   "empty",
   "too_long",
+  "too_many_segments",
   "markdown",
   "secret",
   "duplicate",
@@ -67,6 +73,117 @@ export const REJECTION_CODES = [
 ] as const;
 
 export type RejectionCode = (typeof REJECTION_CODES)[number];
+
+/**
+ * 群聊没被 @ 的自由接话轮，单次 say_words 最多说几段；被 @ / 私聊 / 没有 trigger 的轮不限。
+ * 「一段」= 被标点、换行或空格（含聊天常用的 ~ / ～）隔开的一截，连续与首尾分隔符不产生空段。
+ */
+export const FREE_SPEAK_MAX_SEGMENTS = 4;
+
+/** 切段规则：空白、任何 Unicode 标点，外加 ~ / ～（二者是 Sm 符号，不在 \p{P} 里）。 */
+const SEGMENT_SEPARATOR = /[\s\p{P}~～]+/u;
+
+/** 受保护字符换成私有区占位符后要掩掉的分隔符：标点 + 波浪号（URL 体里没有空白）。 */
+const SEGMENT_PUNCT = /[\p{P}~～]/gu;
+
+/**
+ * 原子 URL：ASCII URL 字符集（与 seen-links.ts extractLinks 同款，但不含括号，免得吞掉外层括注；
+ * 大小写不敏感，HTTPS:// 也算），尾部的英文句末标点留在链接外照常分隔。
+ */
+const URL_ATOM = /https?:\/\/[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]+/gi;
+const URL_TAIL_PUNCT = /[.,!?;:]+$/;
+
+/**
+ * 成对引号 / 书名号 / 括号：迭代剥除开闭符号本身（内部正文保留，内部的分隔符照常切段）；
+ * 直引号 '…' 不夹在英文字母中间才算配对（don't 不算）。
+ */
+const PAIRED_WRAPS: readonly RegExp[] = [
+  /《([^《》]*)》/g,
+  /〈([^〈〉]*)〉/g,
+  /「([^「」]*)」/g,
+  /『([^『』]*)』/g,
+  /“([^“”]*)”/g,
+  /‘([^‘’]*)’/g,
+  /（([^（）]*)）/g,
+  /\(([^()]*)\)/g,
+  /【([^【】]*)】/g,
+  /\[([^\[\]]*)\]/g,
+  /"([^"]*)"/g,
+  /(?<![A-Za-z])'([^']*)'(?![A-Za-z])/g,
+];
+const PAIR_STRIP_ROUNDS = 8;
+
+/** 数字内标点、千分位逗号、紧跟数字的百分号、字母数字间的连字符与撇号：不切段。 */
+const INLINE_KEEP: readonly RegExp[] = [
+  /(?<=\d)[.:/\-~～](?=\d)/g,
+  /(?<=\d),(?=\d{3}(?!\d))/g,
+  /(?<=\d)[%％]/g,
+  /(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])/g,
+  /(?<=[A-Za-z])'(?=[A-Za-z])/g,
+];
+
+/** 把受保护字符换成私有区（PUA）占位符：既非空白也非标点，切段正则切不动；切完再逐段还原。 */
+class SegmentProtector {
+  private readonly toMask = new Map<string, string>();
+  private readonly fromMask = new Map<string, string>();
+
+  mask(ch: string): string {
+    let masked = this.toMask.get(ch);
+    if (masked === undefined) {
+      masked = String.fromCharCode(0xe000 + this.toMask.size);
+      this.toMask.set(ch, masked);
+      this.fromMask.set(masked, ch);
+    }
+    return masked;
+  }
+
+  /** 掩掉一段文本里的全部分隔符（用于 URL 体）。 */
+  maskPunct(text: string): string {
+    return text.replace(SEGMENT_PUNCT, (sep) => [...sep].map((ch) => this.mask(ch)).join(""));
+  }
+
+  restore(text: string): string {
+    return text.replace(/[\ue000-\uf8ff]/g, (ch) => this.fromMask.get(ch) ?? ch);
+  }
+}
+
+/**
+ * 把一条待发文本按「段」切开：
+ * 1. 先保护 URL —— http(s) 链接整体是一个原子 token，不因内部 : / . ? = & - _ 切段，
+ *    链接末尾紧跟的 . , ! ? ; : 留在链接外参与分隔；
+ * 2. 再迭代剥除成对引号 / 书名号 / 括号的开闭符号（保留内部正文，最多 8 轮直至稳定），
+ *    这样《三体》「没问题」不会被符号本身切碎，但引号内部的逗号 / 空格 / 换行仍照常切段；
+ * 3. 再保护数字内标点（12:30 / 3.5 / 2026-12-15 / 3/4 / 3~5）、千分位（1,000）、紧跟数字的
+ *    百分号（80%）、字母数字间的连字符（GPT-5）与字母间撇号（don't）；
+ * 4. 最后按 /[\s\p{P}~～]+/u 切分并过滤空串。
+ */
+export function splitSpeakSegments(text: string): string[] {
+  const protector = new SegmentProtector();
+  // 1. URL 原子化：整体不切，尾部句末标点留在链接外
+  let masked = text.replace(URL_ATOM, (match) => {
+    const tail = URL_TAIL_PUNCT.exec(match)?.[0] ?? "";
+    const body = tail.length === 0 ? match : match.slice(0, -tail.length);
+    return protector.maskPunct(body) + tail;
+  });
+  // 2. 成对引号 / 书名号 / 括号：迭代剥除开闭符号本身（嵌套靠多轮收敛）
+  for (let round = 0; round < PAIR_STRIP_ROUNDS; round++) {
+    const next = PAIRED_WRAPS.reduce((acc, re) => acc.replace(re, "$1"), masked);
+    if (next === masked) break;
+    masked = next;
+  }
+  // 3. 数字内标点 / 千分位 / 百分号 / 词内连字符与撇号：不切
+  for (const re of INLINE_KEEP) masked = masked.replace(re, (match) => protector.mask(match));
+  // 4. 切段：首尾与连续分隔符不产生空段
+  return masked
+    .split(SEGMENT_SEPARATOR)
+    .filter(Boolean)
+    .map((segment) => protector.restore(segment));
+}
+
+/** 一条文本按 splitSpeakSegments 切出来几段。 */
+export function countSpeakSegments(text: string): number {
+  return splitSpeakSegments(text).length;
+}
 
 /** null 表示放行。 */
 export function validateOutbound(intent: EgressIntent, ctx: EgressContext): Rejection | null {
@@ -99,6 +216,13 @@ function validateOne(text: string, ctx: EgressContext): Rejection | null {
   if (text.length === 0) return { code: "empty" };
   if (text.length > ctx.limits.maxChars) {
     return { code: "too_long", vars: { length: String(text.length), limit: String(ctx.limits.maxChars) } };
+  }
+  // 段数上限（只有自由接话轮的 say_words 钉了 maxSegments）：超出以 too_many_segments 回模型压短重写
+  if (ctx.maxSegments !== undefined && Number.isFinite(ctx.maxSegments)) {
+    const segments = countSpeakSegments(text);
+    if (segments > ctx.maxSegments) {
+      return { code: "too_many_segments", vars: { count: String(segments), limit: String(ctx.maxSegments) } };
+    }
   }
 
   const markup = findMarkup(text);

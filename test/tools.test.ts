@@ -15,9 +15,15 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { LiveDoc, MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
-import { loadPrompts } from "../src/prompt/index.ts";
+import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
+import { clearSeenLinks, recordSeenLinks } from "../src/egress/seen-links.ts";
+import { VideoPoolDoc } from "../src/external/video-pool.ts";
+import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
+import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
+import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
+import type { RoundTrigger } from "../src/tools/types.ts";
 import { makeReminderTask, RemindersDoc } from "../src/tools/remind/task.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -120,6 +126,124 @@ test("say_* 每轮硬上限 3 次调用：四工具任意组合第 4 次拒，�
   } finally {
     await open.close();
   }
+});
+
+test("say_words 群聊自由接话（没被 @）单条最多 4 段：超出被拒不占开口额度、改短重试成功；被 @ / 私聊 / 无 trigger 不限", async (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-free-speak-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  const prompts = loadPrompts(PROMPTS);
+  // 与 loader 同款合并：拿到含 too_many_segments / say_once / say_sent 的全局文案视图
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const manifest = manifests.get("say_words")!;
+
+  // 轮标识可切换（say_* 的 3 次开口额度按轮计）；outbox 收集入队结果
+  let round: string | undefined = "r1";
+  const outbox: { items: string[]; voice?: string }[] = [];
+  const api = {
+    conversationId: "conv-free-speak",
+    callId: "call",
+    snapshot: async (doc: unknown) => (doc === LiveDoc && round !== undefined ? { run: { inputs: [round] } } : undefined),
+    commit: async (fn: (tx: unknown) => Promise<void>) =>
+      fn({
+        appendEntry: async () => ({ id: 1 }),
+        doc: async (doc: unknown) => (doc === VideoPoolDoc ? { items: [] } : { queue: outbox }),
+      }),
+  };
+  const say = (trigger: RoundTrigger | undefined, chatKey: string | undefined) =>
+    createSayWordsTool(manifest, {
+      prompts,
+      mediaRoot,
+      limits: { ...DEFAULT_LIMITS, mediaRoot },
+      triggerOf: () => trigger,
+      chatKeyOf: () => chatKey,
+    })!;
+  const run = (tool: ReturnType<typeof say>, text: string, callId: string) =>
+    tool.execute({ text } as never, { ...api, callId } as never, {} as never);
+  // 被拒文案 = 中心 too_many_segments 模板渲染后的原文（带切成的段数与上限），前置「（第 N 条）」定位
+  const tooManyText = (count: number, limit = 4) =>
+    renderTemplate(prompts.messages["too_many_segments"] ?? "", { count: String(count), limit: String(limit) });
+  const rejectedTooMany = (count: number, limit = 4) =>
+    (error: unknown) => error instanceof Error && error.message.includes(tooManyText(count, limit));
+  const sayOnce = (error: unknown) => error instanceof Error && error.message === prompts.messages["say_once"];
+  const sent = () => outbox.map((o) => o.items[0]);
+  const FIVE = "一。二。三。四。五";
+
+  // ① 群 ambient 轮（没被 @）：5 段被拒，文案带切成的段数与上限
+  const ambient = say({ mentionsBot: false, kind: "ambient" }, "qq:group:123");
+  assert.ok(tooManyText(5).includes("最多 4 段") && tooManyText(5).includes("切成了 5 段"), "文案模板必须带 {{limit}} / {{count}} 变量");
+  await assert.rejects(() => run(ambient, FIVE, "a1"), (error: unknown) =>
+    error instanceof Error && error.message === `（第 1 条）${tooManyText(5)}`);
+  // ② 群 injection 轮（主动交流机会，没被 @）：同样受限
+  const injection = say({ mentionsBot: false, kind: "injection" }, "qq:group:123");
+  await assert.rejects(() => run(injection, FIVE, "a2"), rejectedTooMany(5));
+  assert.equal(outbox.length, 0, "被拒的尝试不入队");
+  // ③ 被拒不占额度：同一轮内连拒两次后，仍能连续成功开口满 3 次，第 4 次才撞 say_once
+  await assert.rejects(() => run(ambient, FIVE, "a3"), rejectedTooMany(5));
+  await run(ambient, "一。二。三。四", "ok-0");
+  await run(ambient, "甲。乙。丙。丁", "ok-1");
+  await run(ambient, "春。夏。秋。冬", "ok-2");
+  assert.deepEqual(sent(), ["一。二。三。四", "甲。乙。丙。丁", "春。夏。秋。冬"], "改短到 4 段重试成功，恰好 4 段放行");
+  await assert.rejects(() => run(ambient, "天。地。玄。黄", "once"), sayOnce, "第 4 次成功开口才撞额度，证明前两次被拒没计数");
+  // ④ 换行 / 空格同样是分隔符：4 行放行，5 截被拒（文本避开已发内容的去标点归一化形式，不触发 duplicate）
+  round = "r2";
+  await run(ambient, "东\n南\n西\n北", "b1");
+  await assert.rejects(() => run(ambient, "东 南 西 北 中", "b2"), rejectedTooMany(5));
+  // ⑤ 1 句评语 + B 站 URL 放行：链接整体 1 段，且过链接白名单
+  round = "r3";
+  const url = "https://www.bilibili.com/video/BV1xx411c7mD";
+  recordSeenLinks("r3", [url]);
+  t.after(() => clearSeenLinks("r3"));
+  await run(ambient, `这视频绝了 ${url} 快去看`, "c1");
+  assert.equal(outbox.at(-1)?.items[0], `这视频绝了 ${url} 快去看`);
+  // ⑥ 被 @ 的群聊轮：不限
+  round = "r4";
+  const mentioned = say({ mentionsBot: true, kind: "answer" }, "qq:group:123");
+  await run(mentioned, FIVE, "d1");
+  await run(mentioned, "一。二。三。四。五。六。七。八", "d2");
+  // ⑦ 私聊（没被 @）：不限
+  round = "r5";
+  const privateChat = say({ mentionsBot: false, kind: "answer" }, "qq:private:10001");
+  await run(privateChat, "赵。钱。孙。李。周", "e1");
+  // ⑧ 无 trigger（reminder_due 定时提醒 / 旧调用）：即使是群也不限
+  round = "r6";
+  const noTrigger = say(undefined, "qq:group:123");
+  await run(noTrigger, "梅。兰。竹。菊。松", "f1");
+  assert.equal(outbox.length, 3 + 1 + 1 + 2 + 1 + 1, "③×3 ④×1 ⑤×1 ⑥×2 ⑦×1 ⑧×1 全部入队，被拒的 4 次一条都没入队");
+});
+
+test("say_voice 不受自由接话段数限制（仍只受 200 字台词上限）", async (t) => {
+  const voiceRoot = mkdtempSync(join(tmpdir(), "yg-free-speak-voice-"));
+  mkdirSync(join(voiceRoot, "voice"), { recursive: true });
+  t.after(() => rmSync(voiceRoot, { recursive: true, force: true }));
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const outbox: { items: string[]; voice?: string }[] = [];
+  const api = {
+    conversationId: "conv-free-speak-voice",
+    callId: "call",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+    commit: async (fn: (tx: unknown) => Promise<void>) =>
+      fn({ appendEntry: async () => ({ id: 1 }), doc: async () => ({ queue: outbox }) }),
+  };
+  const sayVoice = createSayVoiceTool(manifests.get("say_voice")!, {
+    prompts,
+    mediaRoot: voiceRoot,
+    limits: { ...DEFAULT_LIMITS, mediaRoot: voiceRoot },
+    ttsOf: () => ({ url: "http://127.0.0.1:9/tts" }),
+    ttsSynthesize: async (_config, _text, root) => {
+      const file = "voice/free-speak.wav";
+      writeFileSync(join(root, file), Buffer.alloc(64, 1));
+      return { bytes: Buffer.alloc(64, 1), ref: file };
+    },
+    // 群聊 ambient 轮且没被 @：对 say_words 是受限轮，对 say_voice 不应生效
+    triggerOf: () => ({ mentionsBot: false, kind: "ambient" }),
+    chatKeyOf: () => "qq:group:123",
+  })!;
+  await sayVoice.execute({ text: "一。二。三。四。五" } as never, api as never, {} as never);
+  assert.equal(outbox.at(-1)?.voice, "voice/free-speak.wav", "5 段台词在群 ambient 轮照常合成入队");
+  assert.deepEqual(outbox.at(-1)?.items, []);
 });
 
 test("工具说明逐字来自 src/tools/<name>/TOOL.md，缺文件就报错", async () => {

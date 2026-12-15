@@ -16,6 +16,7 @@ import { LiveDoc, defineEntry } from "@earendil-works/pi-durable";
 import { BROWSER_MEDIA_ROOT } from "../paths.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { isCurfewAt } from "../qq/curfew.ts";
+import { isGroupChatKey } from "../channel/address.ts";
 import { OutboxDoc } from "../store.ts";
 import type { Rejection } from "../egress/policy.ts";
 import type { RoundTrigger, ToolPackageDeps } from "./types.ts";
@@ -67,6 +68,15 @@ export interface SayRound {
 /** 本轮触发是否要求强制引用：@ 了鱼或本轮触发消息本身是回复。 */
 export function isQuoteForced(trigger: RoundTrigger | undefined): boolean {
   return Boolean(trigger?.mentionsBot || trigger?.reply);
+}
+
+/**
+ * 自由接话轮：群聊里这一轮没被 @（ambient 自由拍、injection 主动交流机会，以及一切
+ * mentionsBot === false 的群聊轮）。被 @（mentionsBot）、私聊、以及没有 trigger 的轮
+ * （reminder_due 定时提醒 / 旧调用）都不算；上限本身见 egress/policy.ts 的 FREE_SPEAK_MAX_SEGMENTS。
+ */
+export function isFreeSpeakRound(trigger: RoundTrigger | undefined, chatKey?: string): boolean {
+  return trigger !== undefined && !trigger.mentionsBot && (chatKey === undefined || isGroupChatKey(chatKey));
 }
 
 /**

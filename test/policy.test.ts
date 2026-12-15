@@ -5,8 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_LIMITS,
+  FREE_SPEAK_MAX_SEGMENTS,
+  REJECTION_CODES,
+  countSpeakSegments,
   findProvenanceLeak,
   longestCommonSubstring,
+  splitSpeakSegments,
   validateMedia,
   validateOutbound,
   type EgressContext,
@@ -143,4 +147,102 @@ test("longestCommonSubstring 支持早退与超长输入不溢出，validateMedi
   PNG.copy(bigTail, 0);
   writeFileSync(file, bigTail);
   assert.equal(validateMedia(file, { ...DEFAULT_LIMITS, mediaRoot: root }), null);
+});
+
+test("splitSpeakSegments：按标点 / 换行 / 空格 / ~ ～ 切段，首尾与连续分隔符不产生空段", () => {
+  assert.deepEqual(splitSpeakSegments("今天天气不错。去打球吧，顺便吃饭"), ["今天天气不错", "去打球吧", "顺便吃饭"]);
+  assert.deepEqual(splitSpeakSegments("一\n二\n三\n四"), ["一", "二", "三", "四"]);
+  assert.deepEqual(splitSpeakSegments("一 二  三\t四"), ["一", "二", "三", "四"]);
+  assert.deepEqual(splitSpeakSegments("好呀~哈哈～嘻嘻"), ["好呀", "哈哈", "嘻嘻"], "~ 与 ～ 是 Sm 符号不在 \\p{P} 里，必须显式列为分隔符");
+  assert.deepEqual(splitSpeakSegments("。。。今天。。。不错。。。"), ["今天", "不错"], "连续与首尾分隔符不产生空段");
+  assert.deepEqual(splitSpeakSegments(""), []);
+  // 纯标点 / 纯表情：标点全是分隔符 → 0 段；emoji 是 So 符号不算分隔符 → 1 段
+  assert.equal(countSpeakSegments("？？？"), 0);
+  assert.equal(countSpeakSegments("！！！。。。"), 0);
+  assert.equal(countSpeakSegments("🤣🤣"), 1);
+  assert.equal(countSpeakSegments("[捂脸][大笑]"), 1, "QQ 表情码是成对括号，剥除开闭符号后是 1 段");
+  assert.equal(countSpeakSegments("今天天气不错。去打球吧，顺便吃饭"), 3, "countSpeakSegments 与 splitSpeakSegments 同口径");
+});
+
+test("splitSpeakSegments：URL 整体是原子 token，尾部句末标点留在链接外参与分隔", () => {
+  const bili = "https://www.bilibili.com/video/BV1xx411c7mD";
+  assert.deepEqual(splitSpeakSegments(`这视频绝了 ${bili} 快去看`), ["这视频绝了", bili, "快去看"], "链接内部的 : / . / ? / = 不能切段");
+  assert.deepEqual(splitSpeakSegments("看这个 https://a.com/x?y=1&z=2 还有"), ["看这个", "https://a.com/x?y=1&z=2", "还有"]);
+  assert.deepEqual(splitSpeakSegments("推荐 https://a.com. 很好"), ["推荐", "https://a.com", "很好"], "链接末尾紧跟的英文句号留在链接外");
+  assert.deepEqual(splitSpeakSegments("https://a.com, b, c"), ["https://a.com", "b", "c"], "链接后紧跟的逗号不能被吞进链接");
+  assert.deepEqual(splitSpeakSegments("看（https://a.com）哈哈"), ["看https://a.com哈哈"], "外层括注成对剥除后链接仍是 1 个原子 token");
+  assert.equal(countSpeakSegments("HTTPS://A.IO/X?Q=1."), 1, "大小写不敏感，尾部标点留在链接外");
+  assert.equal(countSpeakSegments("https://a.com/x,1,000"), 1, "链接体内的千分位逗号属于 URL");
+});
+
+test("splitSpeakSegments：数字内标点、千分位、百分号、词内连字符与撇号不切段", () => {
+  for (const one of ["12:30", "3.5", "2026-12-15", "3/4", "3~5", "1～2", "1,000", "1,234,567", "80%的把握", "80％的把握", "GPT-5", "so-vits-svc", "don't"]) {
+    assert.deepEqual(splitSpeakSegments(one), [one], `${one} 应是 1 段`);
+  }
+  assert.deepEqual(splitSpeakSegments("1,2,3"), ["1", "2", "3"], "枚举逗号不是千分位，照常切");
+  assert.deepEqual(splitSpeakSegments("1,0000"), ["1", "0000"], "千分位只认恰好三位");
+  assert.deepEqual(splitSpeakSegments("1.一 2.二"), ["1", "一", "2", "二"], "数字后跟中文的「1.」是枚举序号，照常切");
+  assert.deepEqual(splitSpeakSegments("12:30 见，GPT-5 别迟到"), ["12:30", "见", "GPT-5", "别迟到"]);
+});
+
+test("splitSpeakSegments：成对引号 / 书名号 / 括号剥除开闭符号但不吞内部正文，内部逗号仍切段", () => {
+  assert.deepEqual(splitSpeakSegments("我看过《三体》，挺好看的"), ["我看过三体", "挺好看的"]);
+  assert.deepEqual(splitSpeakSegments("他说的「没问题」我不太信"), ["他说的没问题我不太信"]);
+  assert.deepEqual(splitSpeakSegments("「真的吗？」"), ["真的吗"], "「？」不会留下孤立的 」变成 2 段");
+  assert.deepEqual(splitSpeakSegments("「真的吗？」，确实"), ["真的吗", "确实"]);
+  assert.deepEqual(splitSpeakSegments("这个（好像）挺好的，买吧"), ["这个好像挺好的", "买吧"]);
+  assert.deepEqual(splitSpeakSegments("「他说“不行”」"), ["他说不行"], "嵌套配对靠多轮收敛");
+  assert.deepEqual(
+    splitSpeakSegments("他跟我说「今天加班，明天也加班，后天还要开会」"),
+    ["他跟我说今天加班", "明天也加班", "后天还要开会"],
+    "引号内部的逗号仍照常切段，防在引号内偷渡多句",
+  );
+  for (const wrapped of ["〈书名〉", "『日式』", "‘单引号’", "【提示】", "（括号）", "(paren)", "\"quoted\"", "'quoted'"]) {
+    assert.equal(countSpeakSegments(wrapped), 1, `${wrapped} 应是 1 段`);
+  }
+});
+
+test("splitSpeakSegments：未配对的括号 / 引号仍按标点切段，字母间撇号不算配对引号", () => {
+  assert.deepEqual(splitSpeakSegments("他说的「没问题我不太信"), ["他说的", "没问题我不太信"]);
+  assert.deepEqual(splitSpeakSegments("这个（好像挺好的"), ["这个", "好像挺好的"]);
+  assert.deepEqual(splitSpeakSegments("it's 'fine'"), ["it's", "fine"]);
+  assert.deepEqual(splitSpeakSegments("don't say 'ok'"), ["don't", "say", "ok"]);
+  assert.deepEqual(splitSpeakSegments("这个)挺好的"), ["这个", "挺好的"]);
+});
+
+test("validateOutbound：maxSegments 钉段数上限（缺省不限），too_many_segments 带 count / limit", () => {
+  assert.equal(FREE_SPEAK_MAX_SEGMENTS, 4);
+  assert.ok(REJECTION_CODES.includes("too_many_segments"), "too_many_segments 必须是注册过的出口错误码");
+  const four = "一。二。三。四";
+  const five = "一。二。三。四。五";
+  // 缺省：不限段数（被 @ / 私聊 / 无 trigger 的轮就是这条路径）
+  assert.equal(validateOutbound({ messages: [five] }, ctx()), null);
+  assert.equal(validateOutbound({ messages: ["一。二。三。四。五。六。七。八"] }, ctx()), null);
+  assert.equal(validateOutbound({ messages: [five] }, ctx({ maxSegments: undefined })), null, "显式 undefined 等同不限");
+  // 上限 4：≤4 段放行，5 段拒且带 count / limit
+  assert.equal(validateOutbound({ messages: [four] }, ctx({ maxSegments: 4 })), null);
+  assert.deepEqual(validateOutbound({ messages: [five] }, ctx({ maxSegments: 4 })), {
+    code: "too_many_segments",
+    vars: { count: "5", limit: "4" },
+    index: 0,
+  });
+  // 上限按传入值算，不写死
+  assert.equal(validateOutbound({ messages: ["一。二"] }, ctx({ maxSegments: 2 })), null);
+  assert.equal(validateOutbound({ messages: ["一。二。三"] }, ctx({ maxSegments: 2 }))?.code, "too_many_segments");
+  // 非有限值视为不限
+  assert.equal(validateOutbound({ messages: [five] }, ctx({ maxSegments: Number.NaN })), null);
+  assert.equal(validateOutbound({ messages: [five] }, ctx({ maxSegments: Number.POSITIVE_INFINITY })), null);
+  // 多条消息：index 定位到出问题的那条
+  assert.equal(validateOutbound({ messages: ["好的", five] }, ctx({ maxSegments: 4 }))?.index, 1);
+  // 纯标点 / 纯表情不算多段
+  assert.equal(validateOutbound({ messages: ["？？？？"] }, ctx({ maxSegments: 4 })), null);
+  // 保护规则在段数判定里同样生效：链接、数字内符号、词内连字符各算 1 段
+  assert.equal(
+    validateOutbound({ messages: ["这视频绝了 https://www.bilibili.com/video/BV1xx411c7mD，12:30 看"] }, ctx({ maxSegments: 4 })),
+    null,
+  );
+  assert.equal(validateOutbound({ messages: ["我看过《三体》，挺好看的"] }, ctx({ maxSegments: 2 })), null);
+  assert.equal(validateOutbound({ messages: ["我看过《三体》，挺好看的，真的"] }, ctx({ maxSegments: 2 }))?.code, "too_many_segments");
+  // 段数在 too_long 之后判：字数超限仍先报 too_long
+  assert.equal(validateOutbound({ messages: [five] }, ctx({ limits: { ...DEFAULT_LIMITS, mediaRoot: "/tmp/yugang-media", maxChars: 3 }, maxSegments: 2 }))?.code, "too_long");
 });
