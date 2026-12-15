@@ -114,13 +114,15 @@ for (const manifest of surface.manifests) {
   console.log(`    ${manifest.name.padEnd(12)} ${keys.length} key`);
 }
 
-console.log(`\n== 人格 ${prompts.persona.length} 字，来自 prompt/personas/默认/persona.md\n`);
+const defaultLore = prompts.personaLore?.length ? `，[lore ${prompts.personaLore.length} 条]` : "";
+console.log(`\n== 人格 ${prompts.persona.length} 字${defaultLore}，来自 prompt/personas/默认/persona.md\n`);
 console.log(`${prompts.persona.split("\n").slice(0, 3).join("\n")}\n…`);
 
 console.log(`\n== 人格书 ${Object.keys(prompts.personas).length} 本（prompt/personas/<名>/persona.md）\n`);
 for (const [name, book] of Object.entries(prompts.personas)) {
   const opener = book.opener ? "，[开场白 ✓]" : "";
-  console.log(`  ${name}: ${book.body.length} 字${opener}，首行「${book.body.split("\n")[0]}」`);
+  const lore = book.lore?.length ? `，[lore ${book.lore.length} 条]` : "";
+  console.log(`  ${name}: ${book.body.length} 字${opener}${lore}，首行「${book.body.split("\n")[0]}」`);
 }
 
 const SCENE_KINDS = ["group", "private"] as const;

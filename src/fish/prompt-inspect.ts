@@ -90,6 +90,7 @@ export interface PromptInspectOptions {
   memoryPublic?: MemoryState;
   memoryPrivate?: MemoryState;
   withMemoryRecall?: boolean;
+  withPersonaLore?: boolean;
   customUserText?: string;
   handoffText?: string;
   promptRoot?: string;
@@ -886,8 +887,21 @@ export async function inspectInitialSessionPrompt(
       );
     }
 
+    let personaLoreHint: string | undefined;
+    if (options.withPersonaLore) {
+      let loreProbeTexts: string[] = [baseUserText];
+      if (!options.customUserText) {
+        const entries = effectivePersona === DEFAULT_PERSONA
+          ? fish.prompts.personaLore
+          : fish.prompts.personas[effectivePersona]?.lore;
+        const firstKey = entries?.[0]?.keys[0];
+        if (firstKey) loreProbeTexts = [firstKey.replaceAll("+", " ")];
+      }
+      personaLoreHint = fish.recallPersonaLoreHint(conv.id, loreProbeTexts);
+    }
+
     const timedUserText = prependRoundTimeHint(
-      assembleRoundContent(baseUserText, { memoryHint }, messages),
+      assembleRoundContent(baseUserText, { memoryHint, personaLoreHint }, messages),
       messages,
       nowTs,
     );
