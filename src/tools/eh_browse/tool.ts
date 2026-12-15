@@ -1,8 +1,9 @@
 /**
  * eh_browse 工具包 —— E-Hentai / ExHentai 确定性窄接口。
  *
- * 通过 browser-server 白名单 `POST /eh/fetch` 复用 `_shared` / 人格登录态与双层 SSRF 守卫：
- * - Cookie 永不出侧车；
+ * 走宿主直连的受控 HTTPS 闭环（`./eh-http.ts`，计划 B Task 2），与 `browser` 子代理 / 侧车单飞锁彻底解耦：
+ * - Cookie 仅在宿主内存里从浏览器 profile 的 `storage-state.json` 按当前跳 URL 拼装，永不出宿主、绝不发给非 E-Hentai 域；
+ * - https + 白名单主机 + DNS 预检 + 逐跳复核，全部在 eh-http.ts 内完成；
  * - 全部外部文本经 sanitizeExternalText 清洗后见模型；
  * - 跳过通用 withSeenLinkHarvest，仅对校验通过的 e-hentai / exhentai 网址显式 recordSeenLinks；
  * - 抓取的原图经魔数与占位图校验后落盘 `<MEDIA_ROOT>/eh/<ts>-<rand>.<ext>` 供 say_media 直发。
@@ -11,13 +12,14 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
-import { BrowserClientError, createHttpBrowserClient, type BrowserClient } from "../../browser/client.ts";
+import { toAbortError } from "../../lib/abort.ts";
+import { BROWSER_PROFILES_ROOT, MEDIA_ROOT } from "../../paths.ts";
 import { recordSeenLinks } from "../../egress/seen-links.ts";
+import { resolveXSearchProxy } from "../../external/x-search.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
-import { MEDIA_ROOT } from "../../paths.ts";
-import { isBrowserBusy, tryAcquireBrowserLock } from "../browser-shared.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { EhHttpFetchError, ehHttpFetch, type EhHttpFetch } from "./eh-http.ts";
 import {
   buildEhSearchUrl,
   detectImageExtFromBytes,
@@ -40,17 +42,38 @@ interface EhBrowseArgs {
   downloadCover?: boolean;
 }
 
-const DEFAULT_PERSONA = "默认";
 const MAX_QUERY_CHARS = 300;
+/** 单 profile 登录态（与 browser-server 的 DEFAULT_PROFILE_DIRNAME / STORAGE_STATE_FILENAME 同源）。 */
+const DEFAULT_PROFILE_DIRNAME = "default";
+const STORAGE_STATE_FILENAME = "storage-state.json";
+const HTML_FETCH_TIMEOUT_MS = 20_000;
+const IMAGE_FETCH_TIMEOUT_MS = 25_000;
 
-function resolveClient(deps: ToolPackageDeps): BrowserClient | undefined {
-  if (deps.browserClient) return deps.browserClient;
-  const baseUrl = deps.browserServerUrl?.trim();
-  if (!baseUrl) return undefined;
-  return createHttpBrowserClient({
-    baseUrl,
-    token: deps.browserServerToken,
-  });
+/** 守卫类拒绝码：URL / DNS / 跳转被 SSRF 守卫拦下，一律对外报 eh_browse_blocked。 */
+const BLOCKED_CODES: ReadonlySet<string> = new Set([
+  "invalid_url",
+  "blocked_scheme",
+  "blocked_credentials",
+  "blocked_port",
+  "blocked_host",
+  "host_not_allowed",
+  "dns_blocked",
+  "redirect_blocked",
+  "too_many_redirects",
+]);
+/** 传输类失败码：超时 / 断网 / 代理不可用 / DNS 解析失败。 */
+const NETWORK_CODES: ReadonlySet<string> = new Set(["timeout", "network", "dns_lookup_failed"]);
+/** 图片类失败码：非 2xx / 非图片 / 空体。 */
+const IMAGE_BAD_CODES: ReadonlySet<string> = new Set(["upstream_http_error", "non_image_response", "empty_image_response"]);
+
+/**
+ * 抓取实现：宿主注入（测试桩）优先；缺省用 ehHttpFetch 本体，读单 profile 登录态、代理按 resolveXSearchProxy 模式。
+ */
+function resolveEhFetch(deps: ToolPackageDeps): EhHttpFetch {
+  if (deps.ehFetch) return deps.ehFetch;
+  const stateFilePath = join(BROWSER_PROFILES_ROOT, DEFAULT_PROFILE_DIRNAME, STORAGE_STATE_FILENAME);
+  const proxyUrl = deps.xSearchProxy ?? resolveXSearchProxy();
+  return (options) => ehHttpFetch({ stateFilePath, proxyUrl, ...options });
 }
 
 function cleanText(raw: string, maxChars: number): string {
@@ -78,20 +101,22 @@ function writeEhImage(mediaRoot: string, imageUrl: string, bytes: Buffer, messag
   return `eh/${fileName}`;
 }
 
-function mapClientError(err: unknown, messages: Record<string, string>): Error {
-  if (err instanceof BrowserClientError) {
-    if (err.kind === "busy") {
-      return new Error(messages["eh_browse_busy"] ?? "浏览器侧车正忙");
+/** 把 eh-http 的领域错误映射为模型可读文案；宿主取消原样以 AbortError 上抛；其它错误透传。 */
+function mapFetchError(err: unknown, messages: Record<string, string>): Error {
+  if (err instanceof EhHttpFetchError) {
+    if (err.code === "aborted") {
+      return toAbortError(err);
     }
-    if (err.kind === "unavailable") {
-      return new Error(messages["eh_browse_unavailable"] ?? "浏览器侧车不可用");
+    if (BLOCKED_CODES.has(err.code)) {
+      return new Error(messages["eh_browse_blocked"] ?? "目标网址被安全守卫拦截，已拒绝访问");
     }
-    if (
-      err.status === 422 ||
-      err.remoteCode === "non_image_response" ||
-      err.remoteCode === "empty_image_response" ||
-      err.remoteCode === "upstream_http_error"
-    ) {
+    if (NETWORK_CODES.has(err.code)) {
+      return new Error(messages["eh_browse_network"] ?? "访问 e-hentai / exhentai 超时或网络错误");
+    }
+    if (err.code === "response_too_large") {
+      return new Error(messages["eh_browse_too_large"] ?? "上游响应超过大小上限");
+    }
+    if (IMAGE_BAD_CODES.has(err.code)) {
       return new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
     }
   }
@@ -99,64 +124,40 @@ function mapClientError(err: unknown, messages: Record<string, string>): Error {
 }
 
 async function fetchHtml(
-  client: BrowserClient,
-  persona: string,
+  ehFetch: EhHttpFetch,
   url: string,
   signal: AbortSignal | undefined,
   messages: Record<string, string>,
 ): Promise<{ html: string; finalUrl: string; status: number }> {
-  if (typeof client.ehFetch !== "function") {
-    throw new Error(messages["eh_browse_unavailable"] ?? "浏览器侧车不支持 /eh/fetch");
-  }
   try {
-    const res = await client.ehFetch({ persona, url, mode: "html", timeoutMs: 20_000 }, signal);
-    if (!res.ok) {
-      throw new Error(res.error || `HTTP ${res.status ?? "unknown"}`);
-    }
-    return {
-      html: res.bodyText ?? "",
-      finalUrl: res.finalUrl ?? url,
-      status: res.status ?? 200,
-    };
+    const res = await ehFetch({ url, mode: "html", timeoutMs: HTML_FETCH_TIMEOUT_MS, signal });
+    return { html: res.html ?? "", finalUrl: res.finalUrl || url, status: res.status };
   } catch (err) {
-    throw mapClientError(err, messages);
+    throw mapFetchError(err, messages);
   }
 }
 
 async function fetchImage(
-  client: BrowserClient,
-  persona: string,
+  ehFetch: EhHttpFetch,
   url: string,
   signal: AbortSignal | undefined,
   messages: Record<string, string>,
 ): Promise<{ bytes: Buffer; finalUrl: string }> {
-  if (typeof client.ehFetch !== "function") {
-    throw new Error(messages["eh_browse_unavailable"] ?? "浏览器侧车不支持 /eh/fetch");
-  }
   try {
-    const res = await client.ehFetch({ persona, url, mode: "image", timeoutMs: 25_000 }, signal);
-    const upstreamStatus = res.status ?? 200;
-    if (
-      !res.ok ||
-      upstreamStatus < 200 ||
-      upstreamStatus >= 300 ||
-      !res.bodyBytes ||
-      res.bodyBytes.byteLength === 0
-    ) {
+    const res = await ehFetch({ url, mode: "image", timeoutMs: IMAGE_FETCH_TIMEOUT_MS, signal });
+    if (res.status < 200 || res.status >= 300 || !res.bytes || res.bytes.byteLength === 0) {
       throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
     }
-    return {
-      bytes: res.bodyBytes,
-      finalUrl: res.finalUrl ?? url,
-    };
+    return { bytes: res.bytes, finalUrl: res.finalUrl || url };
   } catch (err) {
-    throw mapClientError(err, messages);
+    throw mapFetchError(err, messages);
   }
 }
 
 export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   const messages = deps.prompts.messages;
   const mediaRoot = deps.mediaRoot ?? MEDIA_ROOT;
+  const ehFetch = resolveEhFetch(deps);
 
   return defineTool({
     name: manifest.name,
@@ -168,18 +169,6 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
         throw new Error(messages["eh_browse_disabled"] ?? "隔离浏览器总开关已关闭");
       }
 
-      const client = resolveClient(deps);
-      if (!client || typeof client.ehFetch !== "function") {
-        throw new Error(messages["eh_browse_unavailable"] ?? "隔离浏览器服务当前不可用");
-      }
-
-      if (isBrowserBusy()) {
-        throw new Error(messages["eh_browse_busy"] ?? "浏览器侧车正忙");
-      }
-
-      const convKey = String(api.conversationId);
-      const scope = deps.sessionScopeOf?.(convKey);
-      const persona = scope?.persona || DEFAULT_PERSONA;
       const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
 
       const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as
@@ -187,12 +176,6 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
         | undefined;
       const round = live?.run?.inputs?.[0];
 
-      const releaseBrowserLock = tryAcquireBrowserLock();
-      if (!releaseBrowserLock) {
-        throw new Error(messages["eh_browse_busy"] ?? "浏览器侧车正忙");
-      }
-
-      try {
       if (args.action === "search") {
         const site: EhSite = args.site === "e-hentai" ? "e-hentai" : "exhentai";
         const query = typeof args.query === "string" ? args.query.trim().slice(0, MAX_QUERY_CHARS) : "";
@@ -201,7 +184,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
             ? Math.max(1, Math.min(20, Math.floor(args.limit)))
             : 10;
         const targetUrl = buildEhSearchUrl(site, query);
-        const { html, finalUrl, status } = await fetchHtml(client, persona, targetUrl, signal, messages);
+        const { html, finalUrl, status } = await fetchHtml(ehFetch, targetUrl, signal, messages);
         const parsed = parseEhSearchHtml(html, limit);
         if (parsed.blocked) {
           throw new Error(`访问 ${site} 受阻（HTTP ${status}）：${parsed.blocked}`);
@@ -242,7 +225,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
         if (!ref) {
           throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊链接");
         }
-        const { html, status } = await fetchHtml(client, persona, ref.canonicalUrl, signal, messages);
+        const { html, status } = await fetchHtml(ehFetch, ref.canonicalUrl, signal, messages);
         const gal = parseEhGalleryHtml(html, ref.canonicalUrl);
         if (gal.blocked) {
           throw new Error(`打开画廊受阻（HTTP ${status}）：${gal.blocked}`);
@@ -251,7 +234,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
 
         let coverRelPath: string | undefined;
         if (args.downloadCover === true && gal.coverUrl) {
-          const img = await fetchImage(client, persona, gal.coverUrl, signal, messages);
+          const img = await fetchImage(ehFetch, gal.coverUrl, signal, messages);
           coverRelPath = writeEhImage(mediaRoot, gal.coverUrl, img.bytes, messages);
         }
 
@@ -311,13 +294,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
               ? Math.max(1, Math.min(2000, Math.floor(args.page)))
               : 1;
           verifiedUrls.push(galleryRef!.canonicalUrl);
-          const { html: gHtml, status: gStatus } = await fetchHtml(
-            client,
-            persona,
-            galleryRef!.canonicalUrl,
-            signal,
-            messages,
-          );
+          const { html: gHtml, status: gStatus } = await fetchHtml(ehFetch, galleryRef!.canonicalUrl, signal, messages);
           let gal = parseEhGalleryHtml(gHtml, galleryRef!.canonicalUrl);
           if (gal.blocked) {
             throw new Error(`打开画廊受阻（HTTP ${gStatus}）：${gal.blocked}`);
@@ -330,13 +307,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
             const perSlice = Math.max(1, gal.pageLinks.length);
             const sliceIdx = Math.floor((requestedPage - 1) / perSlice);
             const sliceUrl = `${galleryRef!.canonicalUrl}?p=${sliceIdx}`;
-            const { html: sliceHtml, status: sliceStatus } = await fetchHtml(
-              client,
-              persona,
-              sliceUrl,
-              signal,
-              messages,
-            );
+            const { html: sliceHtml, status: sliceStatus } = await fetchHtml(ehFetch, sliceUrl, signal, messages);
             gal = parseEhGalleryHtml(sliceHtml, galleryRef!.canonicalUrl);
             if (gal.blocked) {
               throw new Error(`打开画廊分页受阻（HTTP ${sliceStatus}）：${gal.blocked}`);
@@ -351,7 +322,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
           verifiedUrls.push(matched.url);
         }
 
-        const { html: rHtml, status: rStatus } = await fetchHtml(client, persona, targetReaderUrl, signal, messages);
+        const { html: rHtml, status: rStatus } = await fetchHtml(ehFetch, targetReaderUrl, signal, messages);
         const reader = parseEhReaderHtml(rHtml);
         if (reader.blocked) {
           throw new Error(`打开阅读页受阻（HTTP ${rStatus}）：${reader.blocked}`);
@@ -364,7 +335,7 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
           throw new Error(messages["eh_browse_image_bad"] ?? "未在阅读页找到图片地址");
         }
 
-        const img = await fetchImage(client, persona, reader.imageUrl, signal, messages);
+        const img = await fetchImage(ehFetch, reader.imageUrl, signal, messages);
         const relPath = writeEhImage(mediaRoot, reader.imageUrl, img.bytes, messages);
 
         if (reader.nextUrl) {
@@ -384,9 +355,6 @@ export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps
       }
 
       throw new Error("不支持的 action");
-      } finally {
-        releaseBrowserLock();
-      }
     },
   });
 }
