@@ -346,16 +346,26 @@ export async function createBrowserServer(opts) {
   };
 }
 
+/**
+ * 容器入口监听地址。必须是 `0.0.0.0`：fish 容器经 Docker 网络访问 `http://browser:9333`、宿主经发布端口访问，
+ * 都落在容器 eth0 而非 loopback；若监听 `127.0.0.1`，两者全部 ECONNREFUSED，而容器内 healthcheck（loopback）照常 healthy，
+ * 会把故障整个盖住（2026-12-15 真实容器 E2E 实测）。库层 `createBrowserServer` 缺省仍为 loopback，仅供本机直连调试。
+ */
+export const CONTAINER_LISTEN_HOST = "0.0.0.0";
+
 async function main() {
   const port = Number(process.env.BROWSER_PORT ?? 8091);
   const srv = await createBrowserServer({
+    host: CONTAINER_LISTEN_HOST,
     port: Number.isFinite(port) && port > 0 ? port : 8091,
     token: process.env.BROWSER_SERVER_TOKEN ?? "",
     profilesRoot: process.env.BROWSER_PROFILES_ROOT ?? "/profiles",
     proxyUrl: process.env.BROWSER_PROXY ?? undefined,
     executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH ?? undefined,
   });
-  console.log(`[browser-server] listening on port ${srv.port} (guard proxy: ${srv.guardProxyUrl})`);
+  console.log(
+    `[browser-server] listening on ${CONTAINER_LISTEN_HOST}:${srv.port} (guard proxy: ${srv.guardProxyUrl})`,
+  );
 
   const shutdown = async () => {
     await srv.close();

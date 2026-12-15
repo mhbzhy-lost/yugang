@@ -4,10 +4,13 @@
  * 职责：
  * - 以固定安全参数组装每一条 CLI 调用（代理 / profile / 禁下载目录 / 内容边界 / Chromium 加固参数）；
  * - 只暴露白名单动作，每步动作后复核 `finalUrl`（仅 http/https 公网）；
- * - 跨 `runId` 强清场：切换前 `close`，新 daemon 首次启动若存在 `storage-state.json` 必带完整参数 `state load`；
+ * - 跨 `runId` 强清场：切换前 `close`，新 daemon 首次启动若存在 `storage-state.json` 必带完整参数 `state load <path>`；
  * - `closeSession()` 配 5s 硬超时 + `pkill -KILL` 兜底，并发调用串行合并。
  *
  * 已知 CLI 事实（0.45.1 实测）：
+ * - `state` 子命令语法为 `state load <path>` / `state save <path>`（动词在前、路径在后），写反即 `Unknown subcommand` exit 1；
+ * - `state load` 为注入 `origins[].localStorage` 会把活动标签页导航到该 origin 根路径（加载失败的 origin 进 `skippedOrigins`），
+ *   因此只在新 daemon 启动时调用，绝不因参数校验失败重跑；
  * - `close` 之后再执行任何命令都会自动拉起一个「裸」daemon（`data.lifecycle.launched === true`），
  *   因此清场与 `state load` 必须成对出现，且 `closeSession()` 后一律视作新 daemon；
  * - `tab` 切换只接受稳定 ID `t<N>`（非位置整数），`tab list` 返回 `tabs[].tabId`；
@@ -245,6 +248,8 @@ export function createAgentBrowserRunner(opts) {
 
   let currentRunId = null;
   let sessionAlive = false;
+  /** 本次动作期间是否有 CLI 本身失败（非零退出 / 超时 / 输出不可解析）；与抛出类型无关，避免 fail-open 漏判 daemon 已死 */
+  let cliFailedInAction = false;
   /** @type {Promise<void> | null} */
   let closePromise = null;
   /** @type {{ runId: string; aborted: boolean } | null} */
@@ -266,16 +271,25 @@ export function createAgentBrowserRunner(opts) {
    */
   async function cli(command, extra = {}) {
     const args = [...baseArgs, "--json", ...command];
-    const { stdout, stderr } = await execCli("agent-browser", args, {
-      timeout: CLI_TIMEOUT_MS,
-      maxBuffer: CLI_MAX_BUFFER_BYTES,
-      ...(extra.signal ? { signal: extra.signal } : {}),
-      env,
-    });
+    let raw;
+    try {
+      raw = await execCli("agent-browser", args, {
+        timeout: CLI_TIMEOUT_MS,
+        maxBuffer: CLI_MAX_BUFFER_BYTES,
+        ...(extra.signal ? { signal: extra.signal } : {}),
+        env,
+      });
+    } catch (err) {
+      // CLI 进程本身失败（非零退出 / 超时 / 无法拉起）：可能意味着 daemon 已死
+      cliFailedInAction = true;
+      throw err;
+    }
+    const { stdout, stderr } = raw;
     let data;
     try {
       data = parseAgentBrowserJson(stdout);
     } catch (err) {
+      cliFailedInAction = true;
       if (stderr && stderr.trim()) err.message = `${err.message} | ${stderr.trim().slice(0, 500)}`;
       throw err;
     }
@@ -324,7 +338,9 @@ export function createAgentBrowserRunner(opts) {
     if (!sessionAlive) {
       cleanupProfileSingletonLocks(opts.profileDir);
       if (stateFilePath && existsSync(stateFilePath)) {
-        await cli(["state", stateFilePath, "load"]);
+        // 0.45.1 真实语法是 `state load <path>`（`state --help`：`load <path>  Load state from file`）；
+        // 顺序写反会得到 `Unknown subcommand: <path>` exit 1，每次会话启动必挂（2026-12-15 真实容器 E2E 实测）。
+        await cli(["state", "load", stateFilePath]);
       }
       sessionAlive = true;
     }
@@ -421,11 +437,16 @@ export function createAgentBrowserRunner(opts) {
     if (!isPlainObject(params)) return { ...base, error: "params 必须是对象" };
 
     const signal = req.signal;
+    /** @type {string | undefined} */
+    let ref;
+
+    // 请求前校验（不触碰 CLI）。这类拒绝不代表 daemon 已死，绝不能置 sessionAlive=false：
+    // 否则下一动作会重跑 `state load`，而 0.45.1 的 `state load` 为注入 origins[].localStorage 会把活动标签页
+    // 导航到登录站 origin 根路径，直接冲掉当前页（ref 失效、表单内容丢失）——2026-12-15 真实容器 E2E 实测。
     try {
-      // 请求前校验（不触碰 CLI）
       if (action === "navigate") assertPublicHttpUrl(requireString(params, "url", "navigate"), "navigate url");
       if (action === "read" && params.url !== undefined) throw new Error("read 只读取当前活动标签页，不接受 url 参数");
-      const ref = normalizeRef(params.ref);
+      ref = normalizeRef(params.ref);
       if (action === "click" && ref === undefined && typeof params.selector !== "string") {
         throw new Error("click 需要 ref 或 selector");
       }
@@ -435,7 +456,21 @@ export function createAgentBrowserRunner(opts) {
       if (action === "type" && params.text !== undefined && ref === undefined && typeof params.selector !== "string") {
         throw new Error("type 需要 ref 或 selector");
       }
+      if (action === "type" && params.key !== undefined && (typeof params.key !== "string" || !KEY_PATTERN.test(params.key))) {
+        throw new Error("type 需要合法 key");
+      }
+      if (action === "switch_tab" && (!Number.isInteger(params.index) || /** @type {number} */ (params.index) < 0)) {
+        throw new Error("switch_tab 需要非负整数 index");
+      }
+      if (action === "wait" && params.load !== undefined && !LOAD_STATES.has(String(params.load))) {
+        throw new Error(`wait load 非法：${String(params.load)}`);
+      }
+    } catch (err) {
+      return { ...base, error: (err instanceof Error ? err.message : String(err)).slice(0, 1000) };
+    }
 
+    try {
+      cliFailedInAction = false;
       await ensureSession(runId);
       inFlight = { runId, aborted: false };
 
@@ -473,7 +508,6 @@ export function createAgentBrowserRunner(opts) {
           await cli(["wait", String(clampInteger(params.ms, 0, 20_000, 0))], { signal });
         } else {
           const state = params.load === undefined ? "load" : String(params.load);
-          if (!LOAD_STATES.has(state)) throw new Error(`wait load 非法：${state}`);
           await cli(["wait", "--load", state], { signal });
         }
         return { ...(await finishInteractive(undefined, signal)), action, step: req.step };
@@ -486,9 +520,6 @@ export function createAgentBrowserRunner(opts) {
         return { ok: true, action, step: req.step, finalUrl: active?.url ?? "", title: active?.title ?? "", tabs };
       }
       if (action === "switch_tab") {
-        if (!Number.isInteger(params.index) || /** @type {number} */ (params.index) < 0) {
-          throw new Error("switch_tab 需要非负整数 index");
-        }
         const listed = await cli(["tab", "list"], { signal });
         const tabs = normalizeTabs(listed.data);
         const target = tabs[/** @type {number} */ (params.index)];
@@ -519,8 +550,9 @@ export function createAgentBrowserRunner(opts) {
       }
       throw new Error(`不支持的浏览器动作：${action}`);
     } catch (err) {
-      // 任何 CLI 失败都可能意味着 daemon 已死：标记需重建，下一次动作先 state load
-      sessionAlive = false;
+      // 只有 CLI 本身失败（非零退出 / 超时 / 输出不可解析）才可能意味着 daemon 已死；动作后的语义复核
+      //（finalUrl 被拒 / switch_tab 越界）不置 sessionAlive，否则无谓的 state load 会把当前页冲掉
+      if (cliFailedInAction) sessionAlive = false;
       const message = err instanceof Error ? err.message : String(err);
       return { ...base, error: message.slice(0, 1000) };
     } finally {

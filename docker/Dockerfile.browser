@@ -6,8 +6,9 @@ FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d18
 
 ENV NODE_ENV=production
 # chromium：agent-browser 驱动的浏览器；procps：closeSession 在 close 超时后 pkill -KILL 兜底所需。
-RUN apt-get update \
- && apt-get install -y --no-install-recommends chromium procps ca-certificates \
+# Acquire::Retries=3：经代理拉 Debian 源时连接可能瞬断（实测 `Unable to connect to <proxy>` 直接 exit 100），重试兜底。
+RUN apt-get -o Acquire::Retries=3 update \
+ && apt-get install -o Acquire::Retries=3 -y --no-install-recommends chromium procps ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 # 运行用户与 compose `user: "501:501"` 一致；HOME 指向 tmpfs，daemon 会话状态不落盘。
@@ -24,15 +25,17 @@ RUN npm install -g --omit=dev agent-browser@0.45.1 \
 COPY browser-server/server.mjs browser-server/ssrf.mjs browser-server/guard-proxy.mjs browser-server/agent-browser-runner.mjs ./browser-server/
 
 # 构建期 smoke check（以最终运行用户执行）：
-# 1. CLI 版本必须精确为 0.45.1；
-# 2. runner 用到的全部 flag 必须被真实 CLI 接受——用 `close` 做免启动探针（不会拉起 Chrome），
+# 1. CLI 版本必须精确为 0.45.1——`--version` 实际输出带包名前缀 `agent-browser 0.45.1`（整行精确匹配须含前缀）；
+# 2. runner 用到的全部 flag 必须被真实 CLI 接受——用 `close` 做免启动探针（无 daemon 时返回 `"closed":false`，不会拉起 Chrome），
 #    `--json` 模式下未知 flag 也返回 exit 0，故必须检查输出里的 "success":true 而非退出码；
 # 3. Chromium 可执行路径必须存在且可执行。
+# 注：npm ≥11 默认拦截 agent-browser 的 postinstall（allowScripts），实测不影响——原生二进制随 optionalDependencies
+# `@agent-browser/cli-linux-arm64-gnu` 落盘，launcher 在脚本被拦时仍能直接执行原生二进制。
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
 USER 501:501
 RUN set -eu; \
     test -x /usr/bin/chromium; \
-    agent-browser --version | grep -qx '0.45.1'; \
+    agent-browser --version | grep -qx 'agent-browser 0.45.1'; \
     OUT="$(AGENT_BROWSER_SESSION=build-smoke agent-browser \
       --session build-smoke \
       --profile /tmp/build-smoke-profile \

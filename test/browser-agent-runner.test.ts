@@ -88,7 +88,8 @@ const PAGE_HANDLER = (cmd: string[]) => {
   if (c0 === "get" && c1 === "title") return { title: "Example Domain" };
   if (c0 === "snapshot") return SNAPSHOT_PAGE;
   if (c0 === "close") return { closed: true };
-  if (c0 === "state") return { loaded: true };
+  // 0.45.1 真实语法：`state load <path>`（动词在前、路径在后）；顺序写反的真实 CLI 会回 Unknown subcommand exit 1
+  if (c0 === "state" && c1 === "load" && typeof cmd[2] === "string" && cmd[2]) return { loaded: true };
   throw new Error(`unexpected cli command: ${cmd.join(" ")}`);
 };
 
@@ -332,7 +333,7 @@ test("runId 切换必先 closeSession()，新 daemon 若存在 storage-state.jso
       execCli: stub.execCli,
     });
     await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 0, params: { url: "https://example.com" } });
-    assert.equal(stub.commands()[0], `state ${join(dir, "storage-state.json")} load`, "首个 daemon 启动必先 state load");
+    assert.equal(stub.commands()[0], `state load ${join(dir, "storage-state.json")}`, "首个 daemon 启动必先 state load <path>（0.45.1 真实语法：动词在前）");
     const loadCall = stub.calls[0];
     for (const flag of ["--proxy", "--profile", "--download-path", "--content-boundaries", "--args"]) {
       assert.ok(loadCall.args.includes(flag), `state load 必带 ${flag}`);
@@ -340,7 +341,7 @@ test("runId 切换必先 closeSession()，新 daemon 若存在 storage-state.jso
     stub.calls.length = 0;
     await runner.executeAction({ runId: "run-bbbb", action: "navigate", step: 0, params: { url: "https://example.org" } });
     assert.equal(stub.commands()[0], "close", "跨 runId 必先 close 清场");
-    assert.equal(stub.commands()[1], `state ${join(dir, "storage-state.json")} load`);
+    assert.equal(stub.commands()[1], `state load ${join(dir, "storage-state.json")}`);
     assert.equal(stub.commands()[2], "open https://example.org");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -411,7 +412,106 @@ test("execFile 超时 / CLI 报错：返回 ok:false 且把 daemon 标为需重�
     stub.calls.length = 0;
     const res2 = await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 1, params: { url: "https://example.com" } });
     assert.equal(res2.ok, true);
-    assert.equal(stub.commands()[0], `state ${join(dir, "storage-state.json")} load`);
+    assert.equal(stub.commands()[0], `state load ${join(dir, "storage-state.json")}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("请求前校验失败（内网 URL / read 带 url / 缺 ref）不触碰 CLI，也不把 daemon 标为需重建：下一动作不重跑 state load", async () => {
+  // 0.45.1 的 state load 会把活动标签页导航到 storage-state 的 origin 根路径；若参数校验失败也触发它，当前页会被冲掉
+  const dir = tmpDir();
+  try {
+    writeFileSync(join(dir, "storage-state.json"), JSON.stringify({ cookies: [], origins: [] }));
+    const stub = makeCliStub(PAGE_HANDLER);
+    const runner = createAgentBrowserRunner({
+      profileDir: "/p",
+      proxyUrl: "http://127.0.0.1:1",
+      downloadDir: "/d",
+      stateFilePath: join(dir, "storage-state.json"),
+      execCli: stub.execCli,
+    });
+    // 首个动作建立会话（state load + open）
+    assert.equal((await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 0, params: { url: "https://example.com" } })).ok, true);
+    const callsAfterWarmup = stub.calls.length;
+
+    const rejected: Array<[string, Record<string, unknown>, RegExp]> = [
+      ["navigate", { url: "http://127.0.0.1:9333/health" }, /被拒绝/],
+      ["navigate", { url: "file:///etc/passwd" }, /被拒绝/],
+      ["read", { url: "https://example.com" }, /不接受 url 参数/],
+      ["click", {}, /需要 ref 或 selector/],
+      ["type", { text: "x" }, /需要 ref 或 selector/],
+      ["switch_tab", { index: -1 }, /非负整数 index/],
+    ];
+    for (const [action, params, pattern] of rejected) {
+      const res = await runner.executeAction({ runId: "run-aaaa", action, step: 1, params });
+      assert.equal(res.ok, false, `${action} 应被拒`);
+      assert.match(res.error ?? "", pattern);
+    }
+    assert.equal(stub.calls.length, callsAfterWarmup, "请求前校验失败不得触碰 CLI");
+
+    // 下一动作直接执行，不得重跑 state load（否则当前页被导航到登录站根路径）
+    stub.calls.length = 0;
+    const next = await runner.executeAction({ runId: "run-aaaa", action: "snapshot", step: 2, params: {} });
+    assert.equal(next.ok, true);
+    assert.deepEqual(stub.commands(), ["get url", "get title", "snapshot -i -c"]);
+
+    // CLI 之后的语义复核失败（导航后落到内网 URL）同样不代表 daemon 已死：下一动作仍不重跑 state load
+    let landedOnLoopback = true;
+    const stub2 = makeCliStub((cmd) => {
+      if (cmd[0] === "get" && cmd[1] === "url" && landedOnLoopback) return { url: "http://127.0.0.1:9333/health" };
+      return PAGE_HANDLER(cmd);
+    });
+    const runner2 = createAgentBrowserRunner({
+      profileDir: "/p",
+      proxyUrl: "http://127.0.0.1:1",
+      downloadDir: "/d",
+      stateFilePath: join(dir, "storage-state.json"),
+      execCli: stub2.execCli,
+    });
+    assert.equal((await runner2.executeAction({ runId: "run-bbbb", action: "navigate", step: 0, params: { url: "https://example.com" } })).ok, false);
+    landedOnLoopback = false;
+    stub2.calls.length = 0;
+    const after = await runner2.executeAction({ runId: "run-bbbb", action: "snapshot", step: 1, params: {} });
+    assert.equal(after.ok, true);
+    assert.deepEqual(stub2.commands(), ["get url", "get title", "snapshot -i -c"], "finalUrl 被拒不触发 state load");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI 抛出非 Error 值（裸字符串）同样把 daemon 标为需重建：下一动作先 state load（不因抛错类型 fail-open）", async () => {
+  const dir = tmpDir();
+  try {
+    writeFileSync(join(dir, "storage-state.json"), JSON.stringify({ cookies: [], origins: [] }));
+    const calls: CliCall[] = [];
+    let fail = true;
+    const execCli = async (file: string, args: string[], opts: CliCall["opts"]) => {
+      calls.push({ file, args, opts });
+      if (file === "pkill") return { stdout: "", stderr: "" };
+      const cmd = commandOf(args);
+      if (cmd[0] === "open" && fail) throw "boom-not-an-error";
+      return {
+        stdout: JSON.stringify({ data: { ...PAGE_HANDLER(cmd), lifecycle: { launched: false } }, error: null, success: true }),
+        stderr: "",
+      };
+    };
+    const commands = () => calls.filter((c) => c.file !== "pkill").map((c) => commandOf(c.args).join(" "));
+    const runner = createAgentBrowserRunner({
+      profileDir: "/p",
+      proxyUrl: "http://127.0.0.1:1",
+      downloadDir: "/d",
+      stateFilePath: join(dir, "storage-state.json"),
+      execCli,
+    });
+    const res = await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 0, params: { url: "https://example.com" } });
+    assert.equal(res.ok, false);
+    assert.match(res.error ?? "", /boom-not-an-error/);
+    fail = false;
+    calls.length = 0;
+    const res2 = await runner.executeAction({ runId: "run-aaaa", action: "snapshot", step: 1, params: {} });
+    assert.equal(res2.ok, true);
+    assert.equal(commands()[0], `state load ${join(dir, "storage-state.json")}`, "裸字符串抛出也必须重建 daemon");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
