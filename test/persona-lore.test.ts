@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { buildPrivateLoreRecallInput } from "../src/inbound/pipeline.ts";
 import { DATA_HOME, PERSONA_LORE_VECTORS_PATH } from "../src/paths.ts";
 import {
   embedRecallQuery,
@@ -438,7 +439,7 @@ test("recallPersonaLoreHint：语义兜底阈值 0.60、冷缓存两轮懒预热
       });
     });
 
-    // 1) 冷缓存热路径（awaitWarm: false）两轮行为
+    // 1) 冷缓存热路径（awaitWarm: false）两轮行为：冷缓存 vecMap 为空时直接短路，不发起浪费性的查询嵌入
     const round1 = await recallPersonaLoreHint(entries, ["最近杭州AI圈怎么样"], messages, {
       semanticText: "查询杭州同城AI",
       embedder,
@@ -446,6 +447,11 @@ test("recallPersonaLoreHint：语义兜底阈值 0.60、冷缓存两轮懒预热
       awaitWarm: false,
     });
     assert.equal(round1, undefined, "冷缓存首轮不阻塞，返回 undefined");
+    assert.equal(
+      calls.some((batch) => batch.includes("查询杭州同城AI")),
+      false,
+      "冷缓存 vecMap 为空时不得等待并浪费一次查询向量请求",
+    );
 
     // 等待后台预热落盘
     await new Promise((r) => setTimeout(r, 40));
@@ -551,4 +557,27 @@ test("recallPersonaLoreHint：语义兜底阈值 0.60、冷缓存两轮懒预热
     resetMemoryVectorCacheForTest();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("buildPrivateLoreRecallInput：私聊不回填历史 bucket 且纯 pos:/neg: 直通轮不送入 bypass_placeholder", () => {
+  const shortTurn = buildPrivateLoreRecallInput("你好呀", undefined, null);
+  assert.deepEqual(shortTurn.windows, ["你好呀"]);
+  assert.equal(shortTurn.semanticText, "你好呀");
+
+  const chatterTurn = buildPrivateLoreRecallInput("哈哈哈", undefined, null);
+  assert.deepEqual(chatterTurn.windows, ["哈哈哈"]);
+  assert.equal(chatterTurn.semanticText, "");
+
+  const imageOnlyTurn = buildPrivateLoreRecallInput("", undefined, null);
+  assert.deepEqual(imageOnlyTurn.windows, []);
+  assert.equal(imageOnlyTurn.semanticText, "");
+
+  const pureBypass = buildPrivateLoreRecallInput("（占位文案）", undefined, { clean: "" });
+  assert.deepEqual(pureBypass.windows, []);
+  assert.equal(pureBypass.semanticText, "");
+
+  const mixedBypass = buildPrivateLoreRecallInput("placeholder", "看看小千千的图", { clean: "帮我画一张" });
+  assert.deepEqual(mixedBypass.windows, ["帮我画一张\n看看小千千的图"]);
+  assert.ok(mixedBypass.semanticText.includes("帮我画一张"));
+  assert.ok(mixedBypass.semanticText.includes("看看小千千的图"));
 });

@@ -319,23 +319,46 @@ export async function recallPersonaLoreHint(
       };
     });
 
-    const [vecMap, queryVec] = await Promise.all([
-      readOrWarmTextVectors({
+    const pickedIds = new Set(picked.map((entry) => entry.id));
+    let vecMap: Map<string, number[]>;
+    let queryVec: number[] | undefined;
+
+    if (options.awaitWarm) {
+      [vecMap, queryVec] = await Promise.all([
+        readOrWarmTextVectors({
+          cachePath,
+          entries: vecEntries,
+          embedder,
+          signal: options.signal,
+          timeoutMs: options.timeoutMs,
+          awaitWarm: true,
+        }),
+        embedRecallQuery(queryText, embedder, {
+          signal: options.signal,
+          timeoutMs: options.timeoutMs,
+        }),
+      ]);
+    } else {
+      // 热路径（awaitWarm=false）：先查内存/磁盘缓存并触发后台预热；若无任何未命中候选已有缓存向量，
+      // 直接短路跳过查询向量嵌入，避免冷缓存白等上游 RTT 及故障时触发双重熔断计次
+      vecMap = await readOrWarmTextVectors({
         cachePath,
         entries: vecEntries,
         embedder,
         signal: options.signal,
         timeoutMs: options.timeoutMs,
-        awaitWarm: options.awaitWarm,
-      }),
-      embedRecallQuery(queryText, embedder, {
-        signal: options.signal,
-        timeoutMs: options.timeoutMs,
-      }),
-    ]);
+        awaitWarm: false,
+      });
+      const hasCandidateVec = entries.some((entry) => !pickedIds.has(entry.id) && vecMap.has(entry.id));
+      queryVec = hasCandidateVec
+        ? await embedRecallQuery(queryText, embedder, {
+          signal: options.signal,
+          timeoutMs: options.timeoutMs,
+        })
+        : undefined;
+    }
 
     if (queryVec && vecMap.size > 0) {
-      const pickedIds = new Set(picked.map((entry) => entry.id));
       const scored: { entry: PersonaLoreEntry; score: number; index: number }[] = [];
       for (let index = 0; index < entries.length; index++) {
         const entry = entries[index]!;
