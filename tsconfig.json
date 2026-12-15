@@ -20,6 +20,8 @@
     "src/adapters/**/*.ts",
     "src/app/adapters.ts",
     "src/qq/types.ts",
+    "src/lib/**/*.ts",
+    "test/lib-shared.test.ts",
     "test/channel-*.test.ts",
     "test/qq-adapter.test.ts",
     "test/wechat-*.test.ts",
