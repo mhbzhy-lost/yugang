@@ -7,6 +7,7 @@ import { createRegistry, defineExtension, type Extension, type ToolRegistration 
 import type { ToolManifest } from "../tools/types.ts";
 import { hasAnyMasterConfigured } from "../tools/fs-shared.ts";
 import type { FishBase } from "./base.ts";
+import type { ModelRef } from "./types.ts";
 import { isUncensoredModel } from "../fish-config.ts";
 import { makeFishExtension } from "./extension.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
@@ -36,9 +37,9 @@ export function installExtensions(
   const chatKeyOfConversation = (conversationId: string): string | undefined =>
     state.chatKeyByConversation.get(conversationId);
   const engagementOf = (chatKey: string) => options.engagementOf?.(chatKey) ?? "legacy";
-  // chatKey → 当前会话生效的主模型是否命中 uncensoredModels（启动时冻结，改配置需重启生效）
-  const isUncensoredModelOf = (chatKey: string): boolean => {
-    const model = options.modelForChat?.(chatKey)?.model ?? options.model;
+  // chatKey + 当前运行模型 → 是否命中 uncensoredModels（优先当前 AgentDoc.model，fallback 切换/回切自动同步；规则名单启动时冻结）
+  const isUncensoredModelOf = (chatKey: string, activeModel?: ModelRef): boolean => {
+    const model = activeModel ?? options.modelForChat?.(chatKey)?.model ?? options.model;
     return isUncensoredModel(options.uncensoredModels?.() ?? [], model?.provider, model?.modelId);
   };
   const hasMaster = hasAnyMasterConfigured({ master: options.master, masters: options.masters });

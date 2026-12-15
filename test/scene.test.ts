@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { MemoryStorage } from "@earendil-works/pi-durable";
+import { AgentDoc, MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish, type Fish } from "../src/harness.ts";
 import { makeFishExtension } from "../src/fish/extension.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
@@ -279,4 +279,53 @@ test("makeFishExtension：群聊按 isUncensoredModelOf 选择 conduct section�
 
   // worker / 未登记会话也不注入 conduct
   assert.equal(await conductSection.render({ conversationId: 999 } as never, ctx), undefined);
+});
+
+test("conduct 跟随当前会话实际运行模型（AgentDoc.model）：fallback 切模与回切自动切换两份准则", async () => {
+  const prompts = loadPrompts(PROMPTS);
+  const models = createModels();
+  models.setProvider(fauxProvider().provider);
+  const fish = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: "magnitude-local", modelId: "local-qwen" },
+    uncensoredModels: () => ["magnitude-local/*"],
+    promptRoot: PROMPTS,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-conduct-media-")),
+    workspaceRoot: mkdtempSync(join(tmpdir(), "yg-conduct-work-")),
+    emit: () => {},
+    react: () => {},
+  });
+  try {
+    const conv = await fish.group("qq:group:659976571");
+    const conductSection = fish.settings.extensions[0]?.sections?.find((s) => s.key === "conduct");
+    assert.ok(conductSection, "缺少 conduct section");
+
+    const renderConduct = async () =>
+      conductSection.render(
+        {
+          conversationId: conv.id,
+          read: {
+            snapshot: async (doc: unknown, idOrCtx: unknown, maybeCtx?: unknown) =>
+              doc === AgentDoc
+                ? fish.harness.snapshot(AgentDoc, idOrCtx as never, maybeCtx as never)
+                : fish.harness.snapshot(doc as never, idOrCtx as never),
+          },
+        } as never,
+        ctx,
+      );
+
+    // 初始主模型（本地无审查）→ 开放版准则
+    assert.equal(await renderConduct(), prompts.conduct.groupUncensored);
+
+    // fallback 切到线上模型 → 自动切回标准版准则
+    await fish.setConversationModel(conv.id, { model: { provider: "zai-coding-cn", modelId: "glm-5.4" } });
+    assert.equal(await renderConduct(), prompts.conduct.groupStandard);
+
+    // 探针恢复切回本地模型 → 自动恢复开放版准则
+    await fish.setConversationModel(conv.id, { model: { provider: "magnitude-local", modelId: "local-qwen" } });
+    assert.equal(await renderConduct(), prompts.conduct.groupUncensored);
+  } finally {
+    await fish.close();
+  }
 });

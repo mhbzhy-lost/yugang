@@ -4,10 +4,11 @@
  * 默认人格 fish + 每本人格书一个 fish:<名>；工具实例共享，会话按名只选其一。
  * `harness.ts` 的 installExtensions 调这里的 makeFishExtension。
  */
-import { defineExtension, section, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
+import { AgentDoc, defineExtension, section, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { PersonaBook, PromptSet } from "../prompt/index.ts";
 import type { ToolManifest } from "../tools/types.ts";
 import type { EngagementMode } from "../fish-config.ts";
+import type { ModelRef } from "./types.ts";
 import { sceneKindOf, sceneTextOf } from "./scene-text.ts";
 import { MASTER_ONLY_TOOL_NAMES, renderToolCatalog } from "../tools/catalog.ts";
 import { baseChatKeyOf } from "../memory/scope.ts";
@@ -47,8 +48,8 @@ export function makeFishExtension(
     chatKeyOf: (conversationId: string) => string | undefined;
     /** 搭话模式现取（热）：runtime 的「自由活动群」小节仅 free（GROUPS 群）注入（决策 18）。 */
     engagementOf: (chatKey: string) => EngagementMode;
-    /** chatKey → 当前会话生效的主模型是否命中 uncensoredModels（缺省 false，走默认群聊道德标准）。 */
-    isUncensoredModelOf?: (chatKey: string) => boolean;
+    /** chatKey + 当前会话实际运行模型 → 是否命中 uncensoredModels（缺省 false，走默认群聊道德标准）。 */
+    isUncensoredModelOf?: (chatKey: string, activeModel?: ModelRef) => boolean;
   },
 ): Extension {
   const fullToolCatalog = renderToolCatalog(parts.manifests, parts.prompts.messages);
@@ -136,12 +137,20 @@ export function makeFishExtension(
         const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
         return [header, ...lines].filter((line) => line.length > 0).join("\n");
       }, { tag: true }),
-      // 群聊道德与尺度标准：仅群聊会话注入（私聊 / worker / root 返回 undefined），两份互斥标准按启动期冻结的 uncensoredModels 判定；
+      // 群聊道德与尺度标准：仅群聊会话注入（私聊 / worker / root 返回 undefined），两份互斥标准按启动期冻结的 uncensoredModels
+      // 对当前会话实际运行模型（AgentDoc.model，fallback 切模 / 探针回切时自动同步；拿不到时回退静态主模型）判定；
       // 置于 system prompt 最末尾（紧邻对话历史），避免被中段长文（tool_catalog / people / memory）稀释注意力。
       section("conduct", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         if (sceneKindOf(chatKey) !== "group") return undefined;
-        return parts.isUncensoredModelOf?.(chatKey ?? "")
+        const agent = input.read
+          ? (await input.read.snapshot(AgentDoc, input.conversationId, context)) as { model?: ModelRef } | undefined
+          : undefined;
+        const activeModel =
+          agent?.model && typeof agent.model.provider === "string" && typeof agent.model.modelId === "string"
+            ? agent.model
+            : undefined;
+        return parts.isUncensoredModelOf?.(chatKey ?? "", activeModel)
           ? parts.prompts.conduct.groupUncensored
           : parts.prompts.conduct.groupStandard;
       }, { tag: false }),
