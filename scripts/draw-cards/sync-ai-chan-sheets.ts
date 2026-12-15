@@ -17,7 +17,7 @@ const JPEG_QUALITY = 92;
 const MARGIN_X = 36;
 const MARGIN_Y = 30;
 const COL_GAP = 24;
-const WHITE_THRESHOLD = 244;
+const WHITE_THRESHOLD = 232;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
 interface Box {
@@ -192,7 +192,7 @@ export function detectThreeViewBoxes(rgb: Buffer, width: number, height: number)
         rowActive[y] = true;
       }
     }
-    const rowSegments = findIntervals(rowActive, Math.max(4, Math.floor(height * 0.015)))
+    const rowSegments = findIntervals(rowActive, Math.max(4, Math.floor(height * 0.008)))
       .filter((seg) => seg.end - seg.start >= Math.max(16, Math.floor(height * 0.04)));
     const mainRow = rowSegments.sort((a, b) => (b.end - b.start) - (a.end - a.start))[0]
       ?? { start: yPad, end: height - yPad };
