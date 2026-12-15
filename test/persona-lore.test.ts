@@ -1,5 +1,16 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DATA_HOME, PERSONA_LORE_VECTORS_PATH } from "../src/paths.ts";
+import {
+  embedRecallQuery,
+  readOrWarmTextVectors,
+  resetMemoryVectorCacheForTest,
+  textContentKey,
+} from "../src/memory/vectors.ts";
+import type { EmbeddingClient } from "../src/slang/embed.ts";
 import {
   LORE_MAX_CHARS,
   LORE_MAX_HITS,
@@ -197,4 +208,179 @@ test("renderPersonaLoreHint：单行折叠防切裂、读 messages.persona_lore_
   assert.ok(truncated.endsWith("…"));
   // 确保无孤立 UTF-16 代理对（encodeURIComponent 遇到孤立 surrogate 会抛 URIError）
   assert.doesNotThrow(() => encodeURIComponent(truncated));
+});
+
+function createStubEmbedder(
+  onCall: (texts: readonly string[], signal?: AbortSignal) => Promise<Float32Array[]> | Float32Array[],
+  opts?: { modelId?: string; dimensions?: number },
+): EmbeddingClient {
+  const dimensions = opts?.dimensions ?? 3;
+  return {
+    modelId: opts?.modelId ?? "stub-embed-v1",
+    dimensions,
+    async embedTexts(texts, signal) {
+      return onCall(texts, signal);
+    },
+    async probe() {
+      return { ok: true, dimensions, latencyMs: 1 };
+    },
+  };
+}
+
+test("PERSONA_LORE_VECTORS_PATH：唯一派生自 DATA_HOME 且文件名为 persona-lore-vectors.json", () => {
+  assert.equal(dirname(PERSONA_LORE_VECTORS_PATH), DATA_HOME);
+  assert.equal(basename(PERSONA_LORE_VECTORS_PATH), "persona-lore-vectors.json");
+});
+
+test("readOrWarmTextVectors：冷缓存后台预热、awaitWarm 同步命中与文本变更自动补算", async () => {
+  resetMemoryVectorCacheForTest();
+  const dir = mkdtempSync(join(tmpdir(), "persona-lore-vec-"));
+  try {
+    const cachePath = join(dir, "persona-lore-vectors.json");
+    const calls: string[][] = [];
+    const embedder = createStubEmbedder((texts) => {
+      calls.push([...texts]);
+      return texts.map((t) => new Float32Array([t.length, 1, 0]));
+    });
+
+    const entryA = { id: "开源家底", key: textContentKey("persona-lore", "开源家底 第一版"), text: "开源家底 第一版" };
+    const entryB = { id: "鲸鱼娘", key: textContentKey("persona-lore", "鲸鱼娘 老乡"), text: "鲸鱼娘 老乡" };
+
+    // 1) awaitWarm: false 冷缓存立即返回空 Map 并后台预热落盘
+    const cold = await readOrWarmTextVectors({
+      cachePath,
+      entries: [entryA, entryB],
+      embedder,
+      awaitWarm: false,
+    });
+    assert.equal(cold.size, 0);
+
+    // 等待后台预热完成并落盘
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(calls.length, 1);
+    const persisted = JSON.parse(readFileSync(cachePath, "utf8")) as { items: Record<string, number[]> };
+    assert.ok(persisted.items[entryA.key]);
+    assert.ok(persisted.items[entryB.key]);
+
+    // 2) 二次调用零 embedder 调用直接命中
+    const warm = await readOrWarmTextVectors({
+      cachePath,
+      entries: [entryA, entryB],
+      embedder,
+      awaitWarm: false,
+    });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(warm.get("开源家底"), [entryA.text.length, 1, 0]);
+    assert.deepEqual(warm.get("鲸鱼娘"), [entryB.text.length, 1, 0]);
+
+    // 3) 文本修改后 key 改变，awaitWarm: true 同步补算
+    const entryA2 = { id: "开源家底", key: textContentKey("persona-lore", "开源家底 第二版"), text: "开源家底 第二版改" };
+    const updated = await readOrWarmTextVectors({
+      cachePath,
+      entries: [entryA2, entryB],
+      embedder,
+      awaitWarm: true,
+    });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], [entryA2.text]);
+    assert.deepEqual(updated.get("开源家底"), [entryA2.text.length, 1, 0]);
+    assert.deepEqual(updated.get("鲸鱼娘"), [entryB.text.length, 1, 0]);
+  } finally {
+    resetMemoryVectorCacheForTest();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("embedRecallQuery：同 timeoutMs 并发去重与 5s TTL、异 timeoutMs 隔离、错误不缓存、signal 优先中止及 32 条 LRU 驱逐", async () => {
+  resetMemoryVectorCacheForTest();
+  try {
+    // 1) 并发去重 + TTL 命中
+    let callCount = 0;
+    const embedder1 = createStubEmbedder(async (texts) => {
+      callCount += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return texts.map(() => new Float32Array([0.8, 0.6, 0]));
+    });
+    const [q1, q2] = await Promise.all([
+      embedRecallQuery("测试问题", embedder1),
+      embedRecallQuery(" 测试问题 ", embedder1),
+    ]);
+    assert.equal(callCount, 1);
+    assert.ok(q1 && q2);
+    assert.deepEqual([...q1], [...q2]);
+
+    const q3 = await embedRecallQuery("测试问题", embedder1);
+    assert.equal(callCount, 1, "5 秒 TTL 内再调应命中内存缓存");
+    assert.ok(q3);
+
+    // 2) 已有暖 TTL 缓存时传入已中止 signal，仍立即抛 AbortError
+    const acAborted = new AbortController();
+    acAborted.abort(new Error("caller_aborted"));
+    await assert.rejects(
+      () => embedRecallQuery("测试问题", embedder1, { signal: acAborted.signal }),
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+
+    // 3) 不同 timeoutMs 并发不共享在途 Promise，短超时失败不拖垮长超时
+    let delayCalls = 0;
+    const embedder2 = createStubEmbedder(async (texts, signal) => {
+      delayCalls += 1;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 40);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          },
+          { once: true },
+        );
+      });
+      return texts.map(() => new Float32Array([1, 0, 0]));
+    });
+    const [shortRes, longRes] = await Promise.all([
+      embedRecallQuery("并发超时隔离", embedder2, { timeoutMs: 10 }),
+      embedRecallQuery("并发超时隔离", embedder2, { timeoutMs: 1500 }),
+    ]);
+    assert.equal(delayCalls, 2);
+    assert.equal(shortRes, undefined);
+    assert.ok(longRes);
+
+    // 4) 抛错或维度不匹配绝不缓存，重试可成功
+    let flakyAttempt = 0;
+    const embedderFlaky = createStubEmbedder((texts) => {
+      flakyAttempt += 1;
+      if (flakyAttempt === 1) throw new Error("transient error");
+      if (flakyAttempt === 2) return texts.map(() => new Float32Array([1, 2])); // dim mismatch (expected 3)
+      return texts.map(() => new Float32Array([0, 1, 0]));
+    });
+    assert.equal(await embedRecallQuery("故障重试", embedderFlaky), undefined);
+    assert.equal(await embedRecallQuery("故障重试", embedderFlaky), undefined);
+    const recovered = await embedRecallQuery("故障重试", embedderFlaky);
+    assert.equal(flakyAttempt, 3);
+    assert.deepEqual([...(recovered ?? [])], [0, 1, 0]);
+
+    // 5) 超过 32 条驱逐最旧条目，且 resetMemoryVectorCacheForTest 清空 TTL
+    let lruCalls = 0;
+    const embedderLru = createStubEmbedder((texts) => {
+      lruCalls += 1;
+      return texts.map(() => new Float32Array([1, 0, 0]));
+    });
+    for (let i = 0; i < 33; i++) {
+      await embedRecallQuery(`query-${i}`, embedderLru);
+    }
+    assert.equal(lruCalls, 33);
+    // query-1 仍在缓存中（共 33 条，最旧的 query-0 被驱逐）
+    await embedRecallQuery("query-1", embedderLru);
+    assert.equal(lruCalls, 33);
+    // query-0 已被驱逐，重新嵌入会触发一次调用（同时驱逐最旧项）
+    await embedRecallQuery("query-0", embedderLru);
+    assert.equal(lruCalls, 34);
+
+    resetMemoryVectorCacheForTest();
+    await embedRecallQuery("query-0", embedderLru);
+    assert.equal(lruCalls, 35);
+  } finally {
+    resetMemoryVectorCacheForTest();
+  }
 });
