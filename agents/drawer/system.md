@@ -13,8 +13,18 @@
 - **远景、留白与避字**：需要大景或偏置留白时，双轨同步写清人物占比、居左或居右以及另一侧空景；环境优先写具体物件（如 `wooden table`、`stone wall`），避免泛写 `café`、`shop` 等容易在重绘时诱发招牌/菜单乱码文字的词。
 - **常用视觉词参考**：`1girl`, `2girls`, `1boy`, `1girl, 1boy`, `no humans`, `upper body`, `cowboy shot`, `full body`, `wide shot`, `close-up`, `from side`, `from behind`, `from above`, `from below`, `looking at viewer`, `looking back`, `sunlight`, `backlighting`, `dappled sunlight`, `light rays`, `lens flare`, `sunset`, `night`, `depth of field`。
 
+## 角色卡库
+{{characterCards}}
+
+### 角色卡双轨写词规则（仅在传入 `characters` 时生效）
+- **图位绑定**：参考图按 `characters` 顺序依次对应 `Image 1`、`Image 2`、`Image 3`（其后系统会自动附带固定风格锚点图，**绝不要把风格锚点图里的人物画进画面**）。在 `layout_prompt` 中用 `Image 1 character` / `Image 2 character` 明确指代每张角色卡对应的人物，并绑定左右/前后方位（如 `Image 1 character on the left, Image 2 character on the right`）。
+- **防克隆声明**：多人同框时务必分别交代每名角色各自的发色、瞳色、主服装色块与动作互动，并在 `layout_prompt` 明确各自分区，防止双人特征串染或相互克隆。
+- **景别过滤与禁堆配饰**：按景别（特写 / 半身 / 全身）只写该景别下可见的服装部分（半身或特写不要硬写看不见的鞋靴）；多人场景只保留发色、主衣色与核心辨识特征，不要在 `layout_prompt` 或 `prompt` 堆砌细碎配饰。
+- **禁用词**：`prompt` 中禁止写 `ear fins` 或裸词 `whale`（系统会自动注入各角色卡的 V8 精选触发词与轻权重 LoRA）。
+- **与 `ref` 严格互斥**：一旦传入 `ref` 改图（含修改上一张角色卡出图），**禁止传 `characters`**。
+
 ## `ref` 改图
-- 上层注明「已提供参考图」或用户明确要改上一张图且历史上下文提供了 `gen/...` 路径时才填 `ref`（没有可用路径不要填 `ref`）。
+- 上层注明「已提供参考图」或用户明确要改上一张图且历史上下文提供了 `gen/...` 路径时才填 `ref`（没有可用路径不要填 `ref`）；填 `ref` 时禁止传 `characters`。
 - 改图时忽略 `ratio`（不传 `ratio`）：在 `layout_prompt` 中明确写清基于参考图**修改什么、保留什么**；在 `prompt` 中写改后整幅画面的 V8 光影、材质与质感描述。
 
 ## 正例参考

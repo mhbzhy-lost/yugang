@@ -17,7 +17,14 @@ import {
   type ModelCircuitBreaker,
 } from "../../model/fallback.ts";
 import type { AssistantMessage, Models, Tool, ToolResultMessage } from "@earendil-works/pi-ai";
+import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
+import {
+  formatCardCatalogForDrawer,
+  loadAvailableCharacterCards,
+  resolveCardBundle,
+  type ResolvedCardBundle,
+} from "./character-cards.ts";
 import { assertPureEnglishTags, type LocalDrawSessionStore, type LocalDrawTurn } from "./local-llm.ts";
 import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
@@ -43,6 +50,7 @@ export interface CloudDrawPlanResult {
   readonly resolved: ResolvedDrawRequest;
   readonly argsJson: string;
   readonly generation: number;
+  readonly cardBundle?: ResolvedCardBundle;
 }
 
 /** `ref` 入参归一化：trim、去首尾方括号；空值归一为 undefined。 */
@@ -67,6 +75,8 @@ export interface PlanCloudDrawInput {
   /** 主鱼 draw 工具使用的 ComfyUI workflow 管线（热配置 drawMainBackend）；缺省保持 anima3.8b-wan。 */
   drawMainBackend?: () => string;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
+  /** 可选：覆盖角色卡静态资产根目录（缺省 DRAW_CARDS_ROOT）。 */
+  drawCardsRoot?: string;
   store: LocalDrawSessionStore;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -74,8 +84,8 @@ export interface PlanCloudDrawInput {
 
 const DEFAULT_TIMEOUT_MS = 90_000;
 const MAX_ATTEMPTS = 2;
-/** drawer 允许输出的顶层键（6 参数双轨收口）；旧多模/LoRA/RS 键一律剔除。 */
-const KNOWN_KEYS = ["layout_prompt", "prompt", "ratio", "ref", "hd", "fast"] as const;
+/** drawer 允许输出的顶层键（7 参数双轨收口，含角色卡 characters）；旧多模/单人 LoRA/RS 键一律剔除。 */
+const KNOWN_KEYS = ["layout_prompt", "prompt", "ratio", "ref", "hd", "fast", "characters"] as const;
 
 type PlanMessage = AssistantMessage | ToolResultMessage | { role: "user"; content: string; timestamp: number };
 
@@ -84,7 +94,7 @@ function buildUserContent(instruction: string, turns: readonly LocalDrawTurn[], 
   let head = instruction.trim();
   if (reset) head += "\n\n（本次为全新画面：忽略历史上下文，完整重写）";
   if (explicitRef !== undefined) {
-    head += "\n\n（上层已提供参考图，本次为改图模式：忽略 ratio；不要照搬历史里旧文生图的设定，在 layout_prompt 写清基于参考图改什么、保留什么，在 prompt 写改后画面的 V8 质感描述，ref 必须原样填入给定的参考图路径）";
+    head += "\n\n（上层已提供参考图，本次为改图模式：忽略 ratio；不要传 characters；不要照搬历史里旧文生图的设定，在 layout_prompt 写清基于参考图改什么、保留什么，在 prompt 写改后画面的 V8 质感描述，ref 必须原样填入给定的参考图路径）";
   }
   if (reset || turns.length === 0) return head;
   const lines = turns.map((turn, index) => {
@@ -115,12 +125,22 @@ function extractToolArgs(message: AssistantMessage): { ok: true; args: unknown; 
   }
 }
 
-/** 只保留 6 参数双轨顶层键；非对象一律拒绝。 */
-function pickKnownKeys(raw: unknown): DrawArgs {
+/** 只保留 7 参数双轨顶层键；characters 仅允许 string[] 并映射到 DrawArgs.cardCharacters；非对象一律拒绝。 */
+function pickKnownKeys(raw: unknown, messages: Record<string, string>): DrawArgs {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("tool arguments must be a JSON object");
   const out: Record<string, unknown> = {};
   for (const key of KNOWN_KEYS) {
-    if (Object.hasOwn(raw, key)) out[key] = (raw as Record<string, unknown>)[key];
+    if (!Object.hasOwn(raw, key)) continue;
+    const val = (raw as Record<string, unknown>)[key];
+    if (key === "characters") {
+      if (val === undefined) continue;
+      if (!Array.isArray(val) || val.length === 0 || val.some((item) => typeof item !== "string")) {
+        throw new Error(messages["draw_card_characters_type"] ?? "draw_card_characters_type");
+      }
+      out["cardCharacters"] = val.map((item) => item.trim());
+      continue;
+    }
+    out[key] = val;
   }
   return out as DrawArgs;
 }
@@ -194,7 +214,12 @@ async function planCloudDrawWithModel(
 
   const snap = input.store.snapshot(input.sessionKey);
   const turns = input.reset ? [] : snap.turns;
-  const systemPrompt = input.prompts.drawer;
+  const backendId = input.drawMainBackend?.() ?? MAIN_DRAW_BACKEND_ID;
+  const activeBackend = getDrawBackend(backendId, input.drawBackends);
+  const supportsCards = activeBackend?.capabilities.characterCards === true;
+  const cardCatalog = supportsCards ? loadAvailableCharacterCards(input.drawCardsRoot) : undefined;
+  const characterCardsText = cardCatalog ? formatCardCatalogForDrawer(cardCatalog) : "当前未配置角色卡";
+  const systemPrompt = renderTemplate(input.prompts.drawer, { characterCards: characterCardsText });
   const schema = input.prompts.drawerToolSchema;
   const drawTool: Tool = {
     name: "draw",
@@ -253,13 +278,12 @@ async function planCloudDrawWithModel(
       lastError = extracted.error;
     } else {
       try {
-        const args = bindRef(pickKnownKeys(extracted.args), explicitRef, turns);
+        const args = bindRef(pickKnownKeys(extracted.args, input.prompts.messages), explicitRef, turns);
         const layoutPrompt = typeof args.layout_prompt === "string" ? args.layout_prompt.trim() : "";
         if (!layoutPrompt || layoutPrompt.length > MAIN_DRAW_MAX_PROMPT_LENGTH) {
           throw new Error(input.prompts.messages["draw_layout_prompt"] ?? "draw_layout_prompt");
         }
         assertPureEnglishTags(args);
-        const backendId = input.drawMainBackend?.() ?? MAIN_DRAW_BACKEND_ID;
         const resolved = resolveDrawRequest(args, {
           messages: input.prompts.messages,
           drawBackend: () => backendId,
@@ -268,9 +292,26 @@ async function planCloudDrawWithModel(
           allowRef: true,
           maxPromptLength: MAIN_DRAW_MAX_PROMPT_LENGTH,
         });
-        // 写入增量历史的 argsJson 剥掉 ref：只留画面内容，避免 inbound/… 混入历史被下一轮只认 genRef 的 bindRef 拒绝
-        const { ref: _ref, ...historyArgs } = args;
-        return { args, resolved, argsJson: JSON.stringify(historyArgs), generation: snap.generation };
+        let cardBundle: ResolvedCardBundle | undefined;
+        if (args.cardCharacters !== undefined) {
+          if (!supportsCards) {
+            throw new Error(input.prompts.messages["draw_card_unsupported"] ?? "draw_card_unsupported");
+          }
+          if (!cardCatalog || !cardCatalog.ready) {
+            throw new Error(input.prompts.messages["draw_card_unavailable"] ?? "draw_card_unavailable");
+          }
+          cardBundle = resolveCardBundle(args.cardCharacters, cardCatalog);
+        }
+        // 写入增量历史的 argsJson 剥掉 ref，并将 cardCharacters 还原为 schema 一致的 characters 键名
+        const { ref: _ref, cardCharacters, ...restArgs } = args;
+        const historyArgs = cardCharacters !== undefined ? { ...restArgs, characters: cardCharacters } : restArgs;
+        return {
+          args,
+          resolved,
+          argsJson: JSON.stringify(historyArgs),
+          generation: snap.generation,
+          ...(cardBundle ? { cardBundle } : {}),
+        };
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);
       }

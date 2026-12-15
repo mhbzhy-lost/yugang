@@ -295,9 +295,10 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   assert.match(prompts.messages["cmd_draw_direct_usage"], /pos:/);
 });
 
-test("云端专职画图 Agent 提示词与工具 Schema 收口为 Wan+V8 双轨 6 参数", () => {
+test("云端专职画图 Agent 提示词与工具 Schema 收口为 Wan+V8 双轨 7 参数（含角色卡）", () => {
   const prompts = loadPrompts(PROMPTS);
   assert.doesNotMatch(prompts.drawer, /\{\{(?:models|characters|styles)\}\}/);
+  assert.match(prompts.drawer, /\{\{characterCards\}\}/);
   assert.match(prompts.drawer, /layout_prompt/);
   assert.match(prompts.drawer, /Wan 2\.7/);
   assert.match(prompts.drawer, /DeltaMix 3\.8B V8/);
@@ -306,20 +307,23 @@ test("云端专职画图 Agent 提示词与工具 Schema 收口为 Wan+V8 双轨
   const schema = prompts.drawerToolSchema as {
     description?: string;
     parameters?: {
-      properties?: Record<string, { enum?: string[]; type?: string; description?: string }>;
+      properties?: Record<string, { enum?: string[]; type?: string; description?: string; minItems?: number; maxItems?: number; items?: { type?: string } }>;
       required?: string[];
       additionalProperties?: boolean;
     };
   };
   assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
   assert.ok(schema.parameters && schema.parameters.properties);
-  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["fast", "hd", "layout_prompt", "prompt", "ratio", "ref"]);
+  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["characters", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref"]);
   assert.deepEqual(schema.parameters.required, ["layout_prompt", "prompt"]);
   assert.equal(schema.parameters.additionalProperties, false);
   assert.equal(Object.hasOwn(schema.parameters.properties, "model"), false);
-  assert.equal(Object.hasOwn(schema.parameters.properties, "characters"), false);
   assert.equal(Object.hasOwn(schema.parameters.properties, "character"), false);
   assert.equal(Object.hasOwn(schema.parameters.properties, "style"), false);
+  assert.equal(schema.parameters.properties.characters?.type, "array");
+  assert.equal(schema.parameters.properties.characters?.items?.type, "string");
+  assert.equal(schema.parameters.properties.characters?.minItems, 1);
+  assert.equal(schema.parameters.properties.characters?.maxItems, 3);
   assert.equal(schema.parameters.properties.layout_prompt?.type, "string");
   assert.equal(schema.parameters.properties.prompt?.type, "string");
   assert.deepEqual(schema.parameters.properties.ratio?.enum, ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:19.5"]);

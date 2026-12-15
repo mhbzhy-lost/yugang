@@ -31,6 +31,8 @@ export interface DrawArgs {
   clothes?: boolean;
   /** 可选：true = 注入该角色皮肤的鞋段（无独立鞋段静默跳过）；默认 false。必须搭配 character。 */
   shoes?: boolean;
+  /** 角色卡模式：已落盘角色卡 key 列表（1–3 个），与 RS 双人 characters 严格分开。 */
+  cardCharacters?: readonly string[];
   characters?: DrawMultiPartInput[];
   layout?: DrawMultiLayout;
   framing?: DrawMultiFraming;
@@ -72,15 +74,19 @@ export interface ResolvedDrawRequest {
   readonly role?: DrawRoleInput;
   readonly style?: DrawLoraRef;
   readonly parts?: readonly DrawMultiPart[];
+  readonly cardCharacters?: readonly string[];
   readonly layout?: DrawMultiLayout;
   readonly framing?: DrawMultiFraming;
   readonly spacing?: "together" | "apart";
   readonly placement?: DrawMultiPlacement;
 }
 
-/** buildDrawGraph 的运行时注入项：ref 图名与入站 `pos:` / `neg:` 直通词（与 BypassPayload 同形）。 */
+/** buildDrawGraph 的运行时注入项：ref 图名、角色卡参考图/轻 LoRA/tag 与入站 `pos:` / `neg:` 直通词（与 BypassPayload 同形）。 */
 export interface BuildDrawGraphRuntime {
   readonly refInputName?: string;
+  readonly cardRefNames?: readonly string[];
+  readonly cardLoras?: readonly DrawLoraRef[];
+  readonly cardPromptTags?: readonly string[];
   readonly pos?: string;
   readonly neg?: string;
 }
@@ -140,6 +146,22 @@ export function validateDrawArgs(
   }
   if (args.fast === true && (args.hd === true || args.characters !== undefined)) {
     throw new Error(messages["draw_fast_scope"] ?? "draw_fast_scope");
+  }
+  if (args.cardCharacters !== undefined) {
+    if (
+      !Array.isArray(args.cardCharacters) ||
+      args.cardCharacters.length === 0 ||
+      args.cardCharacters.length > 3 ||
+      args.cardCharacters.some((k) => typeof k !== "string" || !k.trim())
+    ) {
+      throw new Error(messages["draw_card_characters_type"] ?? "draw_card_characters_type");
+    }
+    if (args.ref !== undefined) {
+      throw new Error(messages["draw_card_ref_conflict"] ?? "draw_card_ref_conflict");
+    }
+    if (args.character !== undefined || args.characters !== undefined || args.style !== undefined) {
+      throw new Error(messages["draw_characters_conflict"] ?? "draw_characters_conflict");
+    }
   }
   if (
     (args.framing !== undefined && !["normal", "wide", "very_wide"].includes(args.framing)) ||
@@ -239,6 +261,9 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   if (args.hd === true && !backend.capabilities.hd) {
     throw new Error(messages["draw_hd_unsupported"] ?? "draw_hd_unsupported");
   }
+  if (args.cardCharacters !== undefined && !backend.capabilities.characterCards) {
+    throw new Error(messages["draw_card_unsupported"] ?? "draw_card_unsupported");
+  }
   if (args.style !== undefined && !backend.capabilities.styleModes.includes(mode)) {
     throw new Error(messages["draw_style_mode_unsupported"] ?? "draw_style_mode_unsupported");
   }
@@ -302,6 +327,7 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
     ...(role ? { role } : {}),
     ...(style ? { style } : {}),
     ...(parts ? { parts } : {}),
+    ...(args.cardCharacters ? { cardCharacters: [...args.cardCharacters] } : {}),
     ...(args.layout !== undefined ? { layout: args.layout } : {}),
     ...(args.framing !== undefined ? { framing: args.framing } : {}),
     ...(args.spacing !== undefined ? { spacing: args.spacing } : {}),
@@ -325,6 +351,9 @@ export function buildDrawGraph(resolved: ResolvedDrawRequest, runtime: BuildDraw
     ...(resolved.parts ? { parts: resolved.parts } : {}),
     ...(resolved.layout !== undefined ? { layout: resolved.layout } : {}),
     ...(runtime.refInputName ? { refInputName: runtime.refInputName } : {}),
+    ...(runtime.cardRefNames?.length ? { cardRefNames: runtime.cardRefNames } : {}),
+    ...(runtime.cardLoras?.length ? { cardLoras: runtime.cardLoras } : {}),
+    ...(runtime.cardPromptTags?.length ? { cardPromptTags: runtime.cardPromptTags } : {}),
     ...(resolved.framing !== undefined ? { framing: resolved.framing } : {}),
     ...(resolved.spacing !== undefined ? { spacing: resolved.spacing } : {}),
     ...(resolved.placement !== undefined ? { placement: resolved.placement } : {}),
