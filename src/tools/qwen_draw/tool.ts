@@ -2,9 +2,10 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative, resolve, sep } from "node:path";
-import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
+import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { enqueueOutbound, isQuoteForced, type OutboundPayload } from "../say-shared.ts";
 import { ComfyExecutionFailed, ComfyBusy } from "../draw/comfy.ts";
@@ -19,122 +20,146 @@ interface QwenDrawToolArgs {
   seed?: number;
 }
 
-type RoundState = { round: unknown; pending: boolean; submitted: boolean; used: boolean };
-const rounds = new Map<string, RoundState>();
+/** 单会话单状态：pending 跨 scopeKey 互斥，submitted / used 只在同一 scopeKey（轮 / 任务）内生效。 */
+type RoundState = { scopeKey: string; pending: boolean; submitted: boolean; used: boolean };
+const scopes = new ScopeStateTable<RoundState>();
 const REF_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
-class QwenDrawDisabledError extends Error {}
+class QwenDrawDisabledError extends Error{}
 
-export function createQwenDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
+export interface QwenDrawKernelInput {
+  args: QwenDrawToolArgs;
+  /** 主鱼 = scopeOf(conversationId, round)；子代理 = { conversationId: 任务所属会话, scopeKey: jobId, round: jobId }。 */
+  scope: KernelScope;
+  deps: ToolPackageDeps;
+  /** 出站入队（主鱼 = enqueueOutbound(api, payload, context)；子代理收集后走自己的出口，不得直发）。 */
+  send: (payload: OutboundPayload) => Promise<void>;
+  signal?: AbortSignal;
+}
+
+/**
+ * 参考图：只做路径安全校验 + 原样读字节（png/jpg/jpeg/webp 直传，ComfyUI LoadImage 原生支持，
+ * 不做分辨率预算——2.1 的 TextEncodeQwenImage21 内部按 resolution 等比缩放）。
+ */
+function prepareRef(deps: ToolPackageDeps, root: string, realRoot: string, raw: string): { bytes: Buffer; ext: "png" | "jpg" | "jpeg" | "webp" } {
+  const ref = raw.trim().replace(/^\[|\]$/g, "");
+  const full = resolve(root, ref);
+  const rel = relative(root, full).split(sep).join("/");
+  const err = (message: string | undefined) => new Error(renderTemplate(message ?? "{{ref}}", { ref }));
+  if (!full.startsWith(root + sep) || !["inbound/", "gen/"].some((prefix) => rel.startsWith(prefix))) throw err(deps.prompts.messages["qwen_ref_outside"]);
+  let real: string;
+  try { real = realpathSync(full); } catch { throw err(deps.prompts.messages["qwen_ref_missing"]); }
+  if (!real.startsWith(realRoot + sep)) throw err(deps.prompts.messages["qwen_ref_outside"]);
+  let st;
+  try { st = statSync(real); } catch { throw err(deps.prompts.messages["qwen_ref_missing"]); }
+  if (!st.isFile()) throw err(deps.prompts.messages["qwen_ref_missing"]);
+  const ext = extname(full).toLowerCase().slice(1);
+  if (!REF_EXTS.has(`.${ext}`)) throw err(deps.prompts.messages["qwen_ref_type"]);
+  if (st.size > 20 * 1024 * 1024) throw err(deps.prompts.messages["qwen_ref_big"]);
+  return { bytes: readFileSync(real), ext: ext as "png" | "jpg" | "jpeg" | "webp" };
+}
+
+/** qwen_draw 纯内核：资源闸、校验、draw_uncertain 禁重 POST 锁、出图与入队，全靠显式 scopeKey，不读 LiveDoc。 */
+export async function execQwenDrawKernel({ args, scope, deps, send, signal }: QwenDrawKernelInput): Promise<KernelTextOutput> {
   const root = resolve(deps.mediaRoot);
   const realRoot = (() => { try { return realpathSync(root); } catch { return root; } })();
   // GPU 资源闸复用 drawEnabled（2026-11-16 主人裁定）：qwen_draw 与 draw 共用同一台 WSL ComfyUI，
   // 让出 GPU 时两者一起关；缺省视为开，入口与提交前各复核一次（语义与 draw 一致）。
   const enabled = () => (deps.drawEnabled?.() ?? true) !== false;
-
-  /** 参考图：只做路径安全校验 + 原样读字节（png/jpg/jpeg/webp 直传，ComfyUI LoadImage 原生支持，
-   *  不做分辨率预算——2.1 的 TextEncodeQwenImage21 内部按 resolution 等比缩放）。 */
-  const prepareRef = (raw: string): { bytes: Buffer; ext: "png" | "jpg" | "jpeg" | "webp" } => {
-    const ref = raw.trim().replace(/^\[|\]$/g, "");
-    const full = resolve(root, ref);
-    const rel = relative(root, full).split(sep).join("/");
-    const err = (message: string | undefined) => new Error(renderTemplate(message ?? "{{ref}}", { ref }));
-    if (!full.startsWith(root + sep) || !["inbound/", "gen/"].some((prefix) => rel.startsWith(prefix))) throw err(deps.prompts.messages["qwen_ref_outside"]);
-    let real: string;
-    try { real = realpathSync(full); } catch { throw err(deps.prompts.messages["qwen_ref_missing"]); }
-    if (!real.startsWith(realRoot + sep)) throw err(deps.prompts.messages["qwen_ref_outside"]);
-    let st;
-    try { st = statSync(real); } catch { throw err(deps.prompts.messages["qwen_ref_missing"]); }
-    if (!st.isFile()) throw err(deps.prompts.messages["qwen_ref_missing"]);
-    const ext = extname(full).toLowerCase().slice(1);
-    if (!REF_EXTS.has(`.${ext}`)) throw err(deps.prompts.messages["qwen_ref_type"]);
-    if (st.size > 20 * 1024 * 1024) throw err(deps.prompts.messages["qwen_ref_big"]);
-    return { bytes: readFileSync(real), ext: ext as "png" | "jpg" | "jpeg" | "webp" };
+  const round = scope.round;
+  // 资源闸：关闭时尽早拒绝（与 draw 同一开关、同一语义——让出 GPU）。
+  if (!enabled()) throw new Error(deps.prompts.messages["draw_disabled"] ?? "draw_disabled");
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (typeof args.prompt !== "string" || !prompt || prompt.length > 800) throw new Error(deps.prompts.messages["qwen_prompt"] ?? "qwen_prompt");
+  if (!deps.comfyUrl) throw new Error(deps.prompts.messages["draw_off"] ?? "draw_off");
+  if (args.resolution !== undefined && args.resolution !== 1024 && args.resolution !== 2048) throw new Error(deps.prompts.messages["qwen_resolution"] ?? "qwen_resolution");
+  if (args.ratio !== undefined && !Object.hasOwn(RATIO_SIZES, args.ratio)) throw new Error(deps.prompts.messages["qwen_ratio"] ?? "qwen_ratio");
+  if (args.fast !== undefined && typeof args.fast !== "boolean") throw new Error(deps.prompts.messages["qwen_fast"] ?? "qwen_fast");
+  if (args.seed !== undefined && (!Number.isInteger(args.seed) || args.seed < 0 || args.seed > 4294967295)) throw new Error(deps.prompts.messages["qwen_seed"] ?? "qwen_seed");
+  if (args.ref !== undefined && typeof args.ref !== "string") throw new Error(renderTemplate(deps.prompts.messages["qwen_ref_type"] ?? "{{ref}}", { ref: String(args.ref) }));
+  if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
+  const previous = scopes.get(scope.conversationId);
+  if (previous?.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
+  if (previous?.scopeKey === scope.scopeKey && previous.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
+  if (previous?.scopeKey === scope.scopeKey && previous.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
+  const ref = args.ref !== undefined ? prepareRef(deps, root, realRoot, args.ref) : undefined;
+  const state: RoundState = { scopeKey: scope.scopeKey, pending: true, submitted: false, used: false };
+  scopes.set(scope.conversationId, state);
+  // 提交前二次复核：execGraph 在真正 POST 前同步调 onSubmitted，关闭则抛、不置 submitted（可重试）。
+  const onSubmitted = () => {
+    if (!enabled()) throw new QwenDrawDisabledError();
+    state.submitted = true;
+    deps.onLongWork?.("qwen_draw", round);
   };
+  try {
+    const bp = deps.bypassOf?.(round);
+    const png = await runQwenDraw(deps.comfyUrl, {
+      prompt,
+      ratio: args.ratio ?? "1:1",
+      resolution: args.resolution ?? 1024,
+      fast: args.fast === true,
+      ...(ref ? { ref: { name: "", bytes: ref.bytes, ext: ref.ext } } : {}),
+      ...(args.seed !== undefined ? { seed: args.seed } : {}),
+      ...(bp?.pos ? { pos: bp.pos } : {}),
+      ...(bp?.neg ? { neg: bp.neg } : {}),
+    }, onSubmitted, signal);
+    signal?.throwIfAborted();
+    const dir = join(root, "gen");
+    mkdirSync(dir, { recursive: true });
+    const file = `${Date.now()}-${randomUUID()}.png`;
+    writeFileSync(join(dir, file), png, { flag: "wx" });
+    state.used = true;
+    // 机械直发（同 draw 2026-11-13 主人裁定）：出图即经 outbox 发出，不占开口额度；
+    // 入队失败回退提示模型手动 say_media 补发，图不丢。
+    const trigger = deps.triggerOf?.(round);
+    const ts = Date.now();
+    try {
+      const payload: OutboundPayload = {
+        items: [],
+        media: `gen/${file}`,
+        quote: false,
+        ...(trigger?.messageId !== undefined ? { quoteId: trigger.messageId } : {}),
+        ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
+        at: ts,
+        key: `${scope.conversationId}:qwengen:${String(round)}`,
+      };
+      await send(payload);
+      try { deps.onOutboundEnqueued?.(scope.conversationId as ConversationId); } catch { /* 冲刷异常不影响出图结果 */ }
+      return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["qwen_done"] ?? "gen/{{file}}", { file }) }] };
+    } catch (sendError) {
+      console.error("[fish] qwen_draw auto-send failed", sendError instanceof Error ? sendError.message : sendError);
+      return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["qwen_done_fallback"] ?? "gen/{{file}}", { file }) }] };
+    }
+  } catch (error) {
+    if (error instanceof QwenDrawDisabledError) {
+      console.error("[fish] qwen_draw disabled before submit");
+      throw new Error(deps.prompts.messages["draw_disabled"] ?? "draw_disabled");
+    }
+    if (error instanceof ComfyExecutionFailed) state.submitted = false;
+    const detail = error instanceof Error ? error.message : "unknown";
+    console.error(`[fish] qwen_draw failed: ${detail}`);
+    throw new Error(error instanceof ComfyBusy ? (deps.prompts.messages["draw_busy"] ?? "draw_busy") : (deps.prompts.messages["qwen_failed"] ?? "qwen_failed"));
+  } finally {
+    state.pending = false;
+  }
+}
 
+export function createQwenDrawTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
     parameters: manifestParameters<QwenDrawToolArgs>(manifest),
     execute: async (args, api, context) => {
-      // 资源闸：关闭时尽早拒绝（与 draw 同一开关、同一语义——让出 GPU）。
-      if (!enabled()) throw new Error(deps.prompts.messages["draw_disabled"] ?? "draw_disabled");
+      // 主鱼：轮标识只在这里从 LiveDoc 快照派生一次，内核与子代理共用同一把 scopeKey 锁
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
-      const round = live?.run?.inputs?.[0];
-      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
-      if (typeof args.prompt !== "string" || !prompt || prompt.length > 800) throw new Error(deps.prompts.messages["qwen_prompt"] ?? "qwen_prompt");
-      if (!deps.comfyUrl) throw new Error(deps.prompts.messages["draw_off"] ?? "draw_off");
-      if (args.resolution !== undefined && args.resolution !== 1024 && args.resolution !== 2048) throw new Error(deps.prompts.messages["qwen_resolution"] ?? "qwen_resolution");
-      if (args.ratio !== undefined && !Object.hasOwn(RATIO_SIZES, args.ratio)) throw new Error(deps.prompts.messages["qwen_ratio"] ?? "qwen_ratio");
-      if (args.fast !== undefined && typeof args.fast !== "boolean") throw new Error(deps.prompts.messages["qwen_fast"] ?? "qwen_fast");
-      if (args.seed !== undefined && (!Number.isInteger(args.seed) || args.seed < 0 || args.seed > 4294967295)) throw new Error(deps.prompts.messages["qwen_seed"] ?? "qwen_seed");
-      if (args.ref !== undefined && typeof args.ref !== "string") throw new Error(renderTemplate(deps.prompts.messages["qwen_ref_type"] ?? "{{ref}}", { ref: String(args.ref) }));
-      if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
-      const previous = rounds.get(api.conversationId);
-      if (previous?.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
-      if (previous?.round === round && previous.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
-      if (previous?.round === round && previous.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
-      const ref = args.ref !== undefined ? prepareRef(args.ref) : undefined;
-      const state: RoundState = { round, pending: true, submitted: false, used: false };
-      rounds.set(api.conversationId, state);
-      // 提交前二次复核：execGraph 在真正 POST 前同步调 onSubmitted，关闭则抛、不置 submitted（可重试）。
-      const onSubmitted = () => {
-        if (!enabled()) throw new QwenDrawDisabledError();
-        state.submitted = true;
-        deps.onLongWork?.("qwen_draw", round);
-      };
-      try {
-        const bp = deps.bypassOf?.(round);
-        const png = await runQwenDraw(deps.comfyUrl, {
-          prompt,
-          ratio: args.ratio ?? "1:1",
-          resolution: args.resolution ?? 1024,
-          fast: args.fast === true,
-          ...(ref ? { ref: { name: "", bytes: ref.bytes, ext: ref.ext } } : {}),
-          ...(args.seed !== undefined ? { seed: args.seed } : {}),
-          ...(bp?.pos ? { pos: bp.pos } : {}),
-          ...(bp?.neg ? { neg: bp.neg } : {}),
-        }, onSubmitted, context.abortSignal);
-        context.abortSignal?.throwIfAborted();
-        const dir = join(root, "gen");
-        mkdirSync(dir, { recursive: true });
-        const file = `${Date.now()}-${randomUUID()}.png`;
-        writeFileSync(join(dir, file), png, { flag: "wx" });
-        state.used = true;
-        // 机械直发（同 draw 2026-11-13 主人裁定）：出图即经 outbox 发出，不占开口额度；
-        // 入队失败回退提示模型手动 say_media 补发，图不丢。
-        const trigger = deps.triggerOf?.(round);
-        const ts = Date.now();
-        try {
-          const payload: OutboundPayload = {
-            items: [],
-            media: `gen/${file}`,
-            quote: false,
-            ...(trigger?.messageId !== undefined ? { quoteId: trigger.messageId } : {}),
-            ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
-            at: ts,
-            key: `${api.conversationId}:qwengen:${String(round)}`,
-          };
-          await enqueueOutbound(api, payload, context);
-          try { deps.onOutboundEnqueued?.(api.conversationId); } catch { /* 冲刷异常不影响出图结果 */ }
-          return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["qwen_done"] ?? "gen/{{file}}", { file }) }] };
-        } catch (sendError) {
-          console.error("[fish] qwen_draw auto-send failed", sendError instanceof Error ? sendError.message : sendError);
-          return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["qwen_done_fallback"] ?? "gen/{{file}}", { file }) }] };
-        }
-      } catch (error) {
-        if (error instanceof QwenDrawDisabledError) {
-          console.error("[fish] qwen_draw disabled before submit");
-          throw new Error(deps.prompts.messages["draw_disabled"] ?? "draw_disabled");
-        }
-        if (error instanceof ComfyExecutionFailed) state.submitted = false;
-        const detail = error instanceof Error ? error.message : "unknown";
-        console.error(`[fish] qwen_draw failed: ${detail}`);
-        throw new Error(error instanceof ComfyBusy ? (deps.prompts.messages["draw_busy"] ?? "draw_busy") : (deps.prompts.messages["qwen_failed"] ?? "qwen_failed"));
-      } finally {
-        state.pending = false;
-      }
+      return execQwenDrawKernel({
+        args,
+        scope: scopeOf(api.conversationId, live?.run?.inputs?.[0]),
+        deps,
+        send: (payload) => enqueueOutbound(api, payload, context),
+        signal: context?.abortSignal,
+      });
     },
   });
 }

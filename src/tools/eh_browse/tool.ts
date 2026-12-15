@@ -7,6 +7,9 @@
  * - 全部外部文本经 sanitizeExternalText 清洗后见模型；
  * - 跳过通用 withSeenLinkHarvest，仅对校验通过的 e-hentai / exhentai 网址显式 recordSeenLinks；
  * - 抓取的原图经魔数与占位图校验后落盘 `<MEDIA_ROOT>/eh/<ts>-<rand>.<ext>` 供 say_media 直发。
+ *
+ * 核心执行在导出的纯内核 execEhBrowseKernel（显式 scopeKey，不读 LiveDoc）：createEhBrowseTool 只负责从快照派生
+ * 轮标识再调用它，异步子代理以 jobId 作 scopeKey 直接复用。
  */
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -17,6 +20,7 @@ import { BROWSER_PROFILES_ROOT, MEDIA_ROOT } from "../../paths.ts";
 import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { resolveXSearchProxy } from "../../external/x-search.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
+import { scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { EhHttpFetchError, ehHttpFetch, type EhHttpFetch } from "./eh-http.ts";
@@ -154,207 +158,227 @@ async function fetchImage(
   }
 }
 
-export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
+export interface EhBrowseKernelInput {
+  args: EhBrowseArgs;
+  /** 主鱼 = scopeOf(conversationId, round)；子代理 = { conversationId: 任务所属会话, scopeKey: jobId, round: jobId }。 */
+  scope: KernelScope;
+  deps: ToolPackageDeps;
+  /** 抓取实现：缺省 resolveEhFetch(deps)（测试桩优先，否则 ehHttpFetch 本体 + 单 profile 登录态）。 */
+  ehFetch?: EhHttpFetch;
+  signal?: AbortSignal;
+}
+
+/**
+ * eh_browse 纯内核：总开关、三个 action（search / gallery / page）、清洗与落盘、verifiedUrls 按 scope.round 登记
+ * seen-links；全靠显式 scopeKey，不读 LiveDoc。
+ */
+export async function execEhBrowseKernel({ args, scope, deps, ehFetch: ehFetchOption, signal }: EhBrowseKernelInput): Promise<KernelTextOutput> {
   const messages = deps.prompts.messages;
   const mediaRoot = deps.mediaRoot ?? MEDIA_ROOT;
-  const ehFetch = resolveEhFetch(deps);
+  const ehFetch = ehFetchOption ?? resolveEhFetch(deps);
+  const round = scope.round;
+  if (deps.browserEnabled?.() === false) {
+    throw new Error(messages["eh_browse_disabled"] ?? "隔离浏览器总开关已关闭");
+  }
 
+  if (args.action === "search") {
+    const site: EhSite = args.site === "e-hentai" ? "e-hentai" : "exhentai";
+    const query = typeof args.query === "string" ? args.query.trim().slice(0, MAX_QUERY_CHARS) : "";
+    const limit =
+      typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(20, Math.floor(args.limit)))
+        : 10;
+    const targetUrl = buildEhSearchUrl(site, query);
+    const { html, finalUrl, status } = await fetchHtml(ehFetch, targetUrl, signal, messages);
+    const parsed = parseEhSearchHtml(html, limit);
+    if (parsed.blocked) {
+      throw new Error(`访问 ${site} 受阻（HTTP ${status}）：${parsed.blocked}`);
+    }
+    assertHtmlStatusOk(status, `访问 ${site}`);
+
+    const verifiedUrls: string[] = [finalUrl];
+    const lines: string[] = [
+      `[eh_browse search] site=${site} status=${status}${query ? ` query=${cleanText(query, 80)}` : " (首页)"}`,
+    ];
+    if (parsed.totalResultsText) {
+      lines.push(`统计：${cleanText(parsed.totalResultsText, 80)}`);
+    }
+    if (parsed.items.length === 0) {
+      lines.push("未找到匹配的画廊条目。");
+    } else {
+      for (let i = 0; i < parsed.items.length; i += 1) {
+        const item = parsed.items[i]!;
+        verifiedUrls.push(item.url);
+        const meta = [
+          item.category ? cleanText(item.category, 30) : "",
+          item.pages !== null ? `${item.pages}p` : "",
+          item.uploader ? `by ${cleanText(item.uploader, 40)}` : "",
+          item.posted ? cleanText(item.posted, 25) : "",
+        ].filter(Boolean);
+        const tagLine = item.tags.length > 0 ? ` | tags: ${item.tags.slice(0, 8).map((t) => cleanText(t, 40)).join(", ")}` : "";
+        lines.push(
+          `${i + 1}. ${cleanText(item.title, 140)} (${meta.join(" / ") || "gallery"})\n   url: ${item.url}${tagLine}`,
+        );
+      }
+    }
+    if (round !== undefined) recordSeenLinks(round, verifiedUrls);
+    return { output: [{ type: "text", text: lines.join("\n") }] };
+  }
+
+  if (args.action === "gallery") {
+    const ref = typeof args.url === "string" ? parseEhGalleryUrl(args.url) : null;
+    if (!ref) {
+      throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊链接");
+    }
+    const { html, status } = await fetchHtml(ehFetch, ref.canonicalUrl, signal, messages);
+    const gal = parseEhGalleryHtml(html, ref.canonicalUrl);
+    if (gal.blocked) {
+      throw new Error(`打开画廊受阻（HTTP ${status}）：${gal.blocked}`);
+    }
+    assertHtmlStatusOk(status, "打开画廊");
+
+    let coverRelPath: string | undefined;
+    if (args.downloadCover === true && gal.coverUrl) {
+      const img = await fetchImage(ehFetch, gal.coverUrl, signal, messages);
+      coverRelPath = writeEhImage(mediaRoot, gal.coverUrl, img.bytes, messages);
+    }
+
+    const verifiedUrls: string[] = [ref.canonicalUrl];
+    const lines: string[] = [
+      `[eh_browse gallery] ${cleanText(gal.title || `Gallery ${ref.gid}`, 180)}`,
+      ...(gal.titleJpn ? [`日文标题：${cleanText(gal.titleJpn, 180)}`] : []),
+      `链接：${ref.canonicalUrl}`,
+      `信息：${[
+        gal.category ? cleanText(gal.category, 30) : "",
+        gal.pages !== null ? `${gal.pages} 页` : "",
+        gal.fileSize ? cleanText(gal.fileSize, 30) : "",
+        gal.rating ? `评分 ${cleanText(gal.rating, 16)}` : "",
+        gal.uploader ? `上传者 ${cleanText(gal.uploader, 40)}` : "",
+        gal.posted ? `发布 ${cleanText(gal.posted, 30)}` : "",
+      ].filter(Boolean).join(" | ")}`,
+    ];
+
+    const tagLines: string[] = [];
+    for (const [ns, vals] of Object.entries(gal.tags)) {
+      tagLines.push(`  - ${cleanText(ns, 24)}: ${vals.slice(0, 15).map((v) => cleanText(v, 40)).join(", ")}`);
+    }
+    if (tagLines.length > 0) {
+      lines.push(`标签：\n${tagLines.slice(0, 12).join("\n")}`);
+    }
+    if (gal.pageLinks.length > 0) {
+      const sample = gal.pageLinks.slice(0, 5);
+      for (const pl of sample) verifiedUrls.push(pl.url);
+      lines.push(`前几页阅读链接：${sample.map((p) => `P${p.page}=${p.url}`).join(" ; ")}`);
+    }
+    if (coverRelPath) {
+      lines.push(`封面已保存（可直接传给 say_media 发送）：${coverRelPath}`);
+    }
+
+    if (round !== undefined) recordSeenLinks(round, verifiedUrls);
+    return { output: [{ type: "text", text: lines.join("\n") }] };
+  }
+
+  if (args.action === "page") {
+    const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+    const readerRef = parseEhReaderUrl(rawUrl);
+    const galleryRef = readerRef ? null : parseEhGalleryUrl(rawUrl);
+    if (!readerRef && !galleryRef) {
+      throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊或阅读页链接");
+    }
+
+    const verifiedUrls: string[] = [];
+    let targetReaderUrl: string;
+    let galleryTitle = "";
+
+    if (readerRef) {
+      targetReaderUrl = readerRef.canonicalUrl;
+      verifiedUrls.push(readerRef.canonicalUrl);
+    } else {
+      const requestedPage =
+        typeof args.page === "number" && Number.isFinite(args.page)
+          ? Math.max(1, Math.min(2000, Math.floor(args.page)))
+          : 1;
+      verifiedUrls.push(galleryRef!.canonicalUrl);
+      const { html: gHtml, status: gStatus } = await fetchHtml(ehFetch, galleryRef!.canonicalUrl, signal, messages);
+      let gal = parseEhGalleryHtml(gHtml, galleryRef!.canonicalUrl);
+      if (gal.blocked) {
+        throw new Error(`打开画廊受阻（HTTP ${gStatus}）：${gal.blocked}`);
+      }
+      assertHtmlStatusOk(gStatus, "打开画廊");
+      galleryTitle = gal.title;
+
+      let matched = gal.pageLinks.find((p) => p.page === requestedPage);
+      if (!matched && gal.pageLinks.length > 0 && requestedPage > gal.pageLinks[gal.pageLinks.length - 1]!.page) {
+        const perSlice = Math.max(1, gal.pageLinks.length);
+        const sliceIdx = Math.floor((requestedPage - 1) / perSlice);
+        const sliceUrl = `${galleryRef!.canonicalUrl}?p=${sliceIdx}`;
+        const { html: sliceHtml, status: sliceStatus } = await fetchHtml(ehFetch, sliceUrl, signal, messages);
+        gal = parseEhGalleryHtml(sliceHtml, galleryRef!.canonicalUrl);
+        if (gal.blocked) {
+          throw new Error(`打开画廊分页受阻（HTTP ${sliceStatus}）：${gal.blocked}`);
+        }
+        assertHtmlStatusOk(sliceStatus, "打开画廊分页");
+        matched = gal.pageLinks.find((p) => p.page === requestedPage);
+      }
+      if (!matched) {
+        throw new Error(messages["eh_browse_page_missing"] ?? `未能定位到第 ${requestedPage} 页阅读链接`);
+      }
+      targetReaderUrl = matched.url;
+      verifiedUrls.push(matched.url);
+    }
+
+    const { html: rHtml, status: rStatus } = await fetchHtml(ehFetch, targetReaderUrl, signal, messages);
+    const reader = parseEhReaderHtml(rHtml);
+    if (reader.blocked) {
+      throw new Error(`打开阅读页受阻（HTTP ${rStatus}）：${reader.blocked}`);
+    }
+    assertHtmlStatusOk(rStatus, "打开阅读页");
+    if (reader.is509) {
+      throw new Error(messages["eh_browse_509"] ?? "站点返回 509 限流图");
+    }
+    if (!reader.imageUrl) {
+      throw new Error(messages["eh_browse_image_bad"] ?? "未在阅读页找到图片地址");
+    }
+
+    const img = await fetchImage(ehFetch, reader.imageUrl, signal, messages);
+    const relPath = writeEhImage(mediaRoot, reader.imageUrl, img.bytes, messages);
+
+    if (reader.nextUrl) {
+      verifiedUrls.push(reader.nextUrl);
+    }
+    if (round !== undefined) recordSeenLinks(round, verifiedUrls);
+    const lines: string[] = [
+      `[eh_browse page]${galleryTitle ? ` ${cleanText(galleryTitle, 140)}` : ""}`,
+      `阅读页：${targetReaderUrl}`,
+      ...(reader.page !== undefined && reader.totalPages !== undefined
+        ? [`页码：${reader.page} / ${reader.totalPages}`]
+        : []),
+      ...(reader.nextUrl ? [`下一页：${reader.nextUrl}`] : []),
+      `图片已保存（${img.bytes.byteLength} 字节，可直接传给 say_media 发送）：${relPath}`,
+    ];
+    return { output: [{ type: "text", text: lines.join("\n") }] };
+  }
+
+  throw new Error("不支持的 action");
+}
+
+export function createEhBrowseTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
     parameters: manifestParameters<EhBrowseArgs>(manifest),
     execute: async (args, api, context) => {
-      if (deps.browserEnabled?.() === false) {
-        throw new Error(messages["eh_browse_disabled"] ?? "隔离浏览器总开关已关闭");
-      }
-
-      const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
-
+      // 主鱼：轮标识只在这里从 LiveDoc 快照派生一次，内核与子代理共用同一套 seen-links 登记口径
       const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as
         | { run?: { inputs?: unknown[] } }
         | undefined;
-      const round = live?.run?.inputs?.[0];
-
-      if (args.action === "search") {
-        const site: EhSite = args.site === "e-hentai" ? "e-hentai" : "exhentai";
-        const query = typeof args.query === "string" ? args.query.trim().slice(0, MAX_QUERY_CHARS) : "";
-        const limit =
-          typeof args.limit === "number" && Number.isFinite(args.limit)
-            ? Math.max(1, Math.min(20, Math.floor(args.limit)))
-            : 10;
-        const targetUrl = buildEhSearchUrl(site, query);
-        const { html, finalUrl, status } = await fetchHtml(ehFetch, targetUrl, signal, messages);
-        const parsed = parseEhSearchHtml(html, limit);
-        if (parsed.blocked) {
-          throw new Error(`访问 ${site} 受阻（HTTP ${status}）：${parsed.blocked}`);
-        }
-        assertHtmlStatusOk(status, `访问 ${site}`);
-
-        const verifiedUrls: string[] = [finalUrl];
-        const lines: string[] = [
-          `[eh_browse search] site=${site} status=${status}${query ? ` query=${cleanText(query, 80)}` : " (首页)"}`,
-        ];
-        if (parsed.totalResultsText) {
-          lines.push(`统计：${cleanText(parsed.totalResultsText, 80)}`);
-        }
-        if (parsed.items.length === 0) {
-          lines.push("未找到匹配的画廊条目。");
-        } else {
-          for (let i = 0; i < parsed.items.length; i += 1) {
-            const item = parsed.items[i]!;
-            verifiedUrls.push(item.url);
-            const meta = [
-              item.category ? cleanText(item.category, 30) : "",
-              item.pages !== null ? `${item.pages}p` : "",
-              item.uploader ? `by ${cleanText(item.uploader, 40)}` : "",
-              item.posted ? cleanText(item.posted, 25) : "",
-            ].filter(Boolean);
-            const tagLine = item.tags.length > 0 ? ` | tags: ${item.tags.slice(0, 8).map((t) => cleanText(t, 40)).join(", ")}` : "";
-            lines.push(
-              `${i + 1}. ${cleanText(item.title, 140)} (${meta.join(" / ") || "gallery"})\n   url: ${item.url}${tagLine}`,
-            );
-          }
-        }
-        if (round !== undefined) recordSeenLinks(round, verifiedUrls);
-        return { output: [{ type: "text", text: lines.join("\n") }] };
-      }
-
-      if (args.action === "gallery") {
-        const ref = typeof args.url === "string" ? parseEhGalleryUrl(args.url) : null;
-        if (!ref) {
-          throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊链接");
-        }
-        const { html, status } = await fetchHtml(ehFetch, ref.canonicalUrl, signal, messages);
-        const gal = parseEhGalleryHtml(html, ref.canonicalUrl);
-        if (gal.blocked) {
-          throw new Error(`打开画廊受阻（HTTP ${status}）：${gal.blocked}`);
-        }
-        assertHtmlStatusOk(status, "打开画廊");
-
-        let coverRelPath: string | undefined;
-        if (args.downloadCover === true && gal.coverUrl) {
-          const img = await fetchImage(ehFetch, gal.coverUrl, signal, messages);
-          coverRelPath = writeEhImage(mediaRoot, gal.coverUrl, img.bytes, messages);
-        }
-
-        const verifiedUrls: string[] = [ref.canonicalUrl];
-        const lines: string[] = [
-          `[eh_browse gallery] ${cleanText(gal.title || `Gallery ${ref.gid}`, 180)}`,
-          ...(gal.titleJpn ? [`日文标题：${cleanText(gal.titleJpn, 180)}`] : []),
-          `链接：${ref.canonicalUrl}`,
-          `信息：${[
-            gal.category ? cleanText(gal.category, 30) : "",
-            gal.pages !== null ? `${gal.pages} 页` : "",
-            gal.fileSize ? cleanText(gal.fileSize, 30) : "",
-            gal.rating ? `评分 ${cleanText(gal.rating, 16)}` : "",
-            gal.uploader ? `上传者 ${cleanText(gal.uploader, 40)}` : "",
-            gal.posted ? `发布 ${cleanText(gal.posted, 30)}` : "",
-          ].filter(Boolean).join(" | ")}`,
-        ];
-
-        const tagLines: string[] = [];
-        for (const [ns, vals] of Object.entries(gal.tags)) {
-          tagLines.push(`  - ${cleanText(ns, 24)}: ${vals.slice(0, 15).map((v) => cleanText(v, 40)).join(", ")}`);
-        }
-        if (tagLines.length > 0) {
-          lines.push(`标签：\n${tagLines.slice(0, 12).join("\n")}`);
-        }
-        if (gal.pageLinks.length > 0) {
-          const sample = gal.pageLinks.slice(0, 5);
-          for (const pl of sample) verifiedUrls.push(pl.url);
-          lines.push(`前几页阅读链接：${sample.map((p) => `P${p.page}=${p.url}`).join(" ; ")}`);
-        }
-        if (coverRelPath) {
-          lines.push(`封面已保存（可直接传给 say_media 发送）：${coverRelPath}`);
-        }
-
-        if (round !== undefined) recordSeenLinks(round, verifiedUrls);
-        return { output: [{ type: "text", text: lines.join("\n") }] };
-      }
-
-      if (args.action === "page") {
-        const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
-        const readerRef = parseEhReaderUrl(rawUrl);
-        const galleryRef = readerRef ? null : parseEhGalleryUrl(rawUrl);
-        if (!readerRef && !galleryRef) {
-          throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊或阅读页链接");
-        }
-
-        const verifiedUrls: string[] = [];
-        let targetReaderUrl: string;
-        let galleryTitle = "";
-
-        if (readerRef) {
-          targetReaderUrl = readerRef.canonicalUrl;
-          verifiedUrls.push(readerRef.canonicalUrl);
-        } else {
-          const requestedPage =
-            typeof args.page === "number" && Number.isFinite(args.page)
-              ? Math.max(1, Math.min(2000, Math.floor(args.page)))
-              : 1;
-          verifiedUrls.push(galleryRef!.canonicalUrl);
-          const { html: gHtml, status: gStatus } = await fetchHtml(ehFetch, galleryRef!.canonicalUrl, signal, messages);
-          let gal = parseEhGalleryHtml(gHtml, galleryRef!.canonicalUrl);
-          if (gal.blocked) {
-            throw new Error(`打开画廊受阻（HTTP ${gStatus}）：${gal.blocked}`);
-          }
-          assertHtmlStatusOk(gStatus, "打开画廊");
-          galleryTitle = gal.title;
-
-          let matched = gal.pageLinks.find((p) => p.page === requestedPage);
-          if (!matched && gal.pageLinks.length > 0 && requestedPage > gal.pageLinks[gal.pageLinks.length - 1]!.page) {
-            const perSlice = Math.max(1, gal.pageLinks.length);
-            const sliceIdx = Math.floor((requestedPage - 1) / perSlice);
-            const sliceUrl = `${galleryRef!.canonicalUrl}?p=${sliceIdx}`;
-            const { html: sliceHtml, status: sliceStatus } = await fetchHtml(ehFetch, sliceUrl, signal, messages);
-            gal = parseEhGalleryHtml(sliceHtml, galleryRef!.canonicalUrl);
-            if (gal.blocked) {
-              throw new Error(`打开画廊分页受阻（HTTP ${sliceStatus}）：${gal.blocked}`);
-            }
-            assertHtmlStatusOk(sliceStatus, "打开画廊分页");
-            matched = gal.pageLinks.find((p) => p.page === requestedPage);
-          }
-          if (!matched) {
-            throw new Error(messages["eh_browse_page_missing"] ?? `未能定位到第 ${requestedPage} 页阅读链接`);
-          }
-          targetReaderUrl = matched.url;
-          verifiedUrls.push(matched.url);
-        }
-
-        const { html: rHtml, status: rStatus } = await fetchHtml(ehFetch, targetReaderUrl, signal, messages);
-        const reader = parseEhReaderHtml(rHtml);
-        if (reader.blocked) {
-          throw new Error(`打开阅读页受阻（HTTP ${rStatus}）：${reader.blocked}`);
-        }
-        assertHtmlStatusOk(rStatus, "打开阅读页");
-        if (reader.is509) {
-          throw new Error(messages["eh_browse_509"] ?? "站点返回 509 限流图");
-        }
-        if (!reader.imageUrl) {
-          throw new Error(messages["eh_browse_image_bad"] ?? "未在阅读页找到图片地址");
-        }
-
-        const img = await fetchImage(ehFetch, reader.imageUrl, signal, messages);
-        const relPath = writeEhImage(mediaRoot, reader.imageUrl, img.bytes, messages);
-
-        if (reader.nextUrl) {
-          verifiedUrls.push(reader.nextUrl);
-        }
-        if (round !== undefined) recordSeenLinks(round, verifiedUrls);
-        const lines: string[] = [
-          `[eh_browse page]${galleryTitle ? ` ${cleanText(galleryTitle, 140)}` : ""}`,
-          `阅读页：${targetReaderUrl}`,
-          ...(reader.page !== undefined && reader.totalPages !== undefined
-            ? [`页码：${reader.page} / ${reader.totalPages}`]
-            : []),
-          ...(reader.nextUrl ? [`下一页：${reader.nextUrl}`] : []),
-          `图片已保存（${img.bytes.byteLength} 字节，可直接传给 say_media 发送）：${relPath}`,
-        ];
-        return { output: [{ type: "text", text: lines.join("\n") }] };
-      }
-
-      throw new Error("不支持的 action");
+      return execEhBrowseKernel({
+        args,
+        scope: scopeOf(api.conversationId, live?.run?.inputs?.[0]),
+        deps,
+        signal: (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal,
+      });
     },
   });
 }

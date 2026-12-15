@@ -296,8 +296,8 @@ test("grep 跳过 var/ 并拦截嵌套量词 ReDoS；read 分段模式超限报 
     () => grep.execute({ pattern: "(a+)+b", path: "src/tools/grep" } as never, api, ctx),
     new RegExp(prompts.messages["grep_bad_regex"]!),
   );
-  // 验证 grep 默认跳过 var/
-  const grepSrc = readFileSync(fileURLToPath(new URL("../src/tools/grep/tool.ts", import.meta.url)), "utf8");
+  // 验证 grep 默认跳过 var/（实现已迁入 fs-shared 的纯内核 execRepoFsKernel，grep/tool.ts 只剩薄包装）
+  const grepSrc = readFileSync(fileURLToPath(new URL("../src/tools/fs-shared.ts", import.meta.url)), "utf8");
   assert.match(grepSrc, /"var"/);
 
   // read 分段模式超 READ_CAP 报 fs_too_big

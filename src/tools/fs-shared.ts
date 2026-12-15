@@ -1,18 +1,22 @@
 /**
- * fs 工具组共享 helper：路径围栏、敏感目录封禁、二进制判定、审计日志与主人身份闸。
+ * fs 工具组共享 helper：路径围栏、敏感目录封禁、二进制判定、审计日志与主人身份闸，
+ * 以及 read / grep / tree / write 四个主人专属操作的纯内核 execRepoFsKernel（2026-12-15 异步子代理 Wave 1 Task 4）。
  *
- * read / grep / write 三个主人专属工具（各自 src/tools/<name>/tool.ts）共用这里；
- * 围栏与封禁只有这一份实现，三个工具不得各自漂移。这里不暴露任何模型可调的工具。
+ * read / grep / tree / write 四个主人专属工具（各自 src/tools/<name>/tool.ts）只做薄包装：
+ * 从 LiveDoc 快照取本轮 trigger 后交给内核；围栏、封禁、身份闸与执行只有这一份实现，
+ * 异步子代理（repo 代码助理 Agent）传任务所属会话的 trigger 直接复用，绕不过主人闸。
+ * 这里不暴露任何模型可调的工具。
  *
  * 可读范围 = 仓库工作区 + /tmp/yugang（鱼的草稿区）；write 只能写 /tmp/yugang——仓库与本机配置的
  * 文件（含 config/models.json）由专门的管理工具改，不提供通用写入能力。
  * .env、config/auth.json、.git/、node_modules/、.trash/、.pi/、var/cliproxyapi/、var/browser-profiles/、var/wechat/ 一律硬封禁。全部操作打审计日志。
  */
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { BROWSER_PROFILES_ROOT, REPO_ROOT, WECHAT_STATE_DIR } from "../paths.ts";
 import { isMasterPrivateChat, isMasterUserOn, normalizeMasters, platformOfChatKey, type MasterMap } from "../channel/address.ts";
+import type { KernelTextOutput } from "./kernel-scope.ts";
 import type { RoundTrigger, ToolPackageDeps } from "./types.ts";
 
 export const READ_CAP = 32_000;
@@ -258,4 +262,362 @@ export async function assertTriggeredByMaster(
 /** 是否配置了任一平台的主人（主人专属工具的注册闸）：多平台 masters 优先，旧单字符串视作 QQ 主人。 */
 export function hasAnyMasterConfigured(deps: { master?: string; masters?: MasterMap }): boolean {
   return Object.values(mastersOf(deps)).length > 0;
+}
+
+/** 主鱼 execute 里取本轮 trigger（身份闸的输入）：快照拿不到轮标识时为 undefined → 主人闸拒。 */
+export async function snapshotTrigger(gate: MasterGateDeps, api: SnapshotApi, context: unknown): Promise<RoundTrigger | undefined> {
+  const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as
+    | { run?: { inputs?: unknown[] } }
+    | undefined;
+  const round = live?.run?.inputs?.[0];
+  return round !== undefined ? gate.triggerOf?.(round) : undefined;
+}
+
+// =====================================================================================
+// 纯内核：read / grep / tree / write（args 与各 schema.json 一一对应；运行时 Schema 只有 manifest 那一份）
+// =====================================================================================
+
+export interface RepoFsReadArgs {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+}
+export interface RepoFsGrepArgs {
+  pattern: string;
+  path?: string;
+  glob?: string;
+  ignoreCase?: boolean;
+  limit?: number;
+}
+export interface RepoFsTreeArgs {
+  path?: string;
+  depth?: number;
+}
+export interface RepoFsWriteArgs {
+  path: string;
+  content: string;
+}
+
+export type RepoFsOp = "read" | "grep" | "tree" | "write";
+export interface RepoFsOpArgs {
+  read: RepoFsReadArgs;
+  grep: RepoFsGrepArgs;
+  tree: RepoFsTreeArgs;
+  write: RepoFsWriteArgs;
+}
+
+/** 主人闸 + 回执文案依赖（ToolPackageDeps 的子集，单测与子代理只需给这几项）。 */
+export type RepoFsKernelDeps = MasterGateDeps & { prompts: Pick<ToolPackageDeps, "prompts"> };
+
+export interface RepoFsKernelInput<Op extends RepoFsOp> {
+  args: RepoFsOpArgs[Op];
+  /** 会话 id：决定会话平台（chatKeyOf）以比对主人号。 */
+  conversationId: string;
+  /** 本轮触发：主鱼 = snapshotTrigger(deps, api, context)；子代理 = 任务所属轮的 trigger（undefined → 拒）。 */
+  trigger: RoundTrigger | undefined;
+  deps: RepoFsKernelDeps;
+}
+
+const TREE_SKIP_INTO = new Set([".git", "node_modules", ".trash", ".pi"]);
+const TREE_MAX_LINES = 200;
+const MAX_GREP_FILES = 1000;
+const MAX_GREP_BYTES = 20 * 1024 * 1024;
+const MAX_PATTERN_LENGTH = 500;
+
+/** 线性通配符匹配（支持 * 和 ?），避免多通配符正则回溯。 */
+function matchGlob(pattern: string, text: string): boolean {
+  let pi = 0;
+  let ti = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (ti < text.length) {
+    if (pi < pattern.length && (pattern[pi] === "?" || pattern[pi] === text[ti])) {
+      pi++;
+      ti++;
+    } else if (pi < pattern.length && pattern[pi] === "*") {
+      starIdx = pi;
+      matchIdx = ti;
+      pi++;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      ti = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pattern.length && pattern[pi] === "*") pi++;
+  return pi === pattern.length;
+}
+
+/** 尽力检测高危嵌套量词（如 (a+)+、(a*)*、([a-z]+)+），拦截指数级 ReDoS。 */
+function hasNestedQuantifier(pattern: string): boolean {
+  const stack: Array<{ hasQuantifier: boolean }> = [];
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === "\\") { i++; continue; }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      continue;
+    }
+    if (ch === "[") { inClass = true; continue; }
+    if (ch === "(") {
+      stack.push({ hasQuantifier: false });
+      if (pattern[i + 1] === "?") i++;
+      continue;
+    }
+    if (ch === ")") {
+      const frame = stack.pop();
+      if (!frame) continue;
+      const next = pattern[i + 1];
+      if (next === "*" || next === "+" || next === "{") {
+        if (frame.hasQuantifier) return true;
+        if (stack.length > 0) stack[stack.length - 1]!.hasQuantifier = true;
+      } else if (frame.hasQuantifier && stack.length > 0) {
+        stack[stack.length - 1]!.hasQuantifier = true;
+      }
+      continue;
+    }
+    if (ch === "*" || ch === "+") {
+      if (stack.length > 0) stack[stack.length - 1]!.hasQuantifier = true;
+      continue;
+    }
+    if (ch === "?" && i > 0) {
+      const prev = pattern[i - 1];
+      if (prev !== "*" && prev !== "+" && prev !== "?" && prev !== "}") {
+        if (stack.length > 0) stack[stack.length - 1]!.hasQuantifier = true;
+      }
+      continue;
+    }
+    if (ch === "{") {
+      const rest = pattern.slice(i);
+      const brace = /^\{\d+(?:,\d*)?\}/.exec(rest);
+      if (brace) {
+        if (stack.length > 0) stack[stack.length - 1]!.hasQuantifier = true;
+        i += brace[0].length - 1;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * read / grep / tree / write 纯内核：主人身份闸（机械判 trigger.userId，非主人 / 无触发 / subagent_result 回注轮一律拒）
+ * → 路径围栏与封禁 → 执行与审计，不读 LiveDoc。主鱼与 repo 子代理共用这一份实现。
+ */
+export async function execRepoFsKernel<Op extends RepoFsOp>(op: Op, input: RepoFsKernelInput<Op>): Promise<KernelTextOutput> {
+  const { args, deps } = input;
+  const p = deps.prompts;
+  // 身份闸：机械判定，看本轮触发消息的 userId 是不是主人（与 fs 系列同源）；内核内二次核对，子代理也绕不过
+  if (!isTriggeredByMaster(deps, input.conversationId, input.trigger)) {
+    throw new Error(p.messages["fs_locked"] ?? "fs_locked");
+  }
+  const root = REPO_ROOT;
+
+  switch (op) {
+    case "read": {
+      ensureSandRoot();
+      const target = resolveReadable(root, args.path);
+      if (!target) throw new Error(p.messages["fs_outside"] ?? "fs_outside");
+      // 符号链接围栏：最终分量是链接或 realpath 越界都拒，防止越界读凭据或仓库外文件
+      const fence = fenceReadablePath(isAbsolute(args.path) ? SAND_ROOT : root, target.full);
+      if (!fence.ok) {
+        if (fence.reason === "missing") throw new Error(p.messages["fs_missing"] ?? "fs_missing");
+        if (fence.reason === "link") throw new Error(p.messages["fs_link"] ?? "fs_link");
+        throw new Error(p.messages["fs_outside"] ?? "fs_outside");
+      }
+      let st;
+      try {
+        st = statSync(target.full);
+      } catch {
+        throw new Error(p.messages["fs_missing"] ?? "fs_missing");
+      }
+      if (!st.isFile()) throw new Error(p.messages["fs_missing"] ?? "fs_missing");
+      if (BIN_EXT.has(extname(target.full).toLowerCase())) throw new Error(p.messages["fs_binary"] ?? "fs_binary");
+
+      const from = args.startLine !== undefined ? Math.max(1, Math.floor(args.startLine)) : undefined;
+      const to = args.endLine !== undefined ? Math.max(1, Math.floor(args.endLine)) : undefined;
+
+      // 不带行号：整文件，受大小上限保护；带行号：按行切片，同样受文件大小与返回字符数上限保护
+      if (from === undefined && to === undefined) {
+        if (st.size > READ_CAP) throw new Error(p.messages["fs_too_big"] ?? "fs_too_big");
+        audited("read", target.label, `${st.size}B`);
+        return { output: [{ type: "text", text: readFileSync(target.full, "utf8") }] };
+      }
+
+      if (st.size > 2 * 1024 * 1024) throw new Error(p.messages["fs_too_big"] ?? "fs_too_big");
+      const lines = readFileSync(target.full, "utf8").split("\n");
+      const start = (from ?? 1) - 1;
+      const end = Math.min(lines.length, to ?? lines.length);
+      if (start >= lines.length) throw new Error(p.messages["fs_missing"] ?? "fs_missing");
+      const slice = lines.slice(start, Math.max(start + 1, end));
+      const text = slice.map((line, i) => `${start + i + 1}\t${line}`).join("\n");
+      if (text.length > READ_CAP) throw new Error(p.messages["fs_too_big"] ?? "fs_too_big");
+      audited("read", target.label, `${start + 1}-${start + slice.length}行`);
+      return { output: [{ type: "text", text }] };
+    }
+    case "grep": {
+      const wanted = args.path ?? ".";
+      const base = isAbsolute(wanted) ? withinSand(wanted) : wanted === "." || wanted === "" ? root : resolveInside(root, wanted);
+      if (!base) throw new Error(p.messages["fs_outside"] ?? "fs_outside");
+      // 起点本身过符号链接围栏：目录链接逃逸会让整个 walk 落到允许范围外（walk 内部本就跳过链接项）
+      const fence = fenceReadablePath(isAbsolute(wanted) ? SAND_ROOT : root, base);
+      if (!fence.ok) {
+        if (fence.reason === "missing") throw new Error(p.messages["fs_missing"] ?? "fs_missing");
+        if (fence.reason === "link") throw new Error(p.messages["fs_link"] ?? "fs_link");
+        throw new Error(p.messages["fs_outside"] ?? "fs_outside");
+      }
+      if (typeof args.pattern !== "string" || args.pattern.length > MAX_PATTERN_LENGTH || hasNestedQuantifier(args.pattern)) {
+        throw new Error(p.messages["grep_bad_regex"] ?? "grep_bad_regex");
+      }
+      let re: RegExp;
+      try {
+        re = new RegExp(args.pattern, args.ignoreCase ? "i" : "");
+      } catch {
+        throw new Error(p.messages["grep_bad_regex"] ?? "grep_bad_regex");
+      }
+      const limit = Math.min(Math.max(1, Math.floor(args.limit ?? 60)), 200);
+      const glob = args.glob;
+      const label = (full: string): string => (full.startsWith(root + sep) ? full.slice(root.length + 1) : full);
+      const varRoot = join(root, "var");
+      const distRoot = join(root, "dist");
+      const explicitVar = base === varRoot || base.startsWith(varRoot + sep);
+      const explicitDist = base === distRoot || base.startsWith(distRoot + sep);
+
+      const hits: string[] = [];
+      let filesScanned = 0;
+      let bytesScanned = 0;
+      const scanFile = (full: string): void => {
+        if (filesScanned >= MAX_GREP_FILES || bytesScanned >= MAX_GREP_BYTES) return;
+        if (isBlockedRepoPath(root, full)) return;
+        const rel = label(full);
+        if (BIN_EXT.has(extname(full).toLowerCase())) return;
+        if (glob && !matchGlob(glob, full.split(sep).pop() ?? "") && !matchGlob(glob, rel)) return;
+        let stat;
+        try {
+          stat = statSync(full);
+        } catch {
+          return;
+        }
+        if (!stat.isFile() || stat.size > 2_000_000) return;
+        if (filesScanned >= MAX_GREP_FILES || bytesScanned + stat.size > MAX_GREP_BYTES) return;
+        filesScanned++;
+        bytesScanned += stat.size;
+        let content: string;
+        try {
+          content = readFileSync(full, "utf8");
+        } catch {
+          return;
+        }
+        const lines = content.split("\n");
+        for (let i = 0; i < lines.length && hits.length < limit; i++) {
+          const line = lines[i] ?? "";
+          if (line.length > 300) continue;
+          if (re.test(line)) hits.push(`${rel}:${i + 1}:${line.trim().slice(0, 200)}`);
+        }
+      };
+
+      const walk = (dir: string, depth: number): void => {
+        if (hits.length >= limit || filesScanned >= MAX_GREP_FILES || bytesScanned >= MAX_GREP_BYTES || depth > 6) return;
+        let entries;
+        try {
+          entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          if (hits.length >= limit || filesScanned >= MAX_GREP_FILES || bytesScanned >= MAX_GREP_BYTES) return;
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (isBlockedRepoPath(root, full)) continue;
+            if (!explicitVar && full === varRoot) continue;
+            if (!explicitDist && full === distRoot) continue;
+            walk(full, depth + 1);
+            continue;
+          }
+          if (!entry.isFile()) continue;
+          scanFile(full);
+        }
+      };
+      try {
+        if (statSync(base).isFile()) scanFile(base);
+        else walk(base, 0);
+      } catch {
+        throw new Error(p.messages["fs_missing"] ?? "fs_missing");
+      }
+
+      audited("grep", `${args.pattern} @ ${label(base) || "."}`, `${hits.length}命中`);
+      const text = hits.length === 0
+        ? (p.messages["grep_none"] ?? "grep_none")
+        : hits.join("\n") + "\n" + (p.messages["grep_done_hint"] ?? "");
+      return { output: [{ type: "text", text }] };
+    }
+    case "tree": {
+      const resolved = resolveReadable(root, args.path ?? ".");
+      if (!resolved) {
+        throw new Error(p.messages["fs_outside"] ?? "fs_outside");
+      }
+      const { full: start, label } = resolved;
+      // 起点过符号链接围栏：目录链接逃逸不许整个 tree 落到仓库外；不存在的起点维持旧行为（空清单）
+      const fenceRoot = start === SAND_ROOT || start.startsWith(SAND_ROOT + sep) ? SAND_ROOT : root;
+      const fence = fenceReadablePath(fenceRoot, start);
+      if (!fence.ok && fence.reason !== "missing") {
+        if (fence.reason === "link") throw new Error(p.messages["fs_link"] ?? "fs_link");
+        throw new Error(p.messages["fs_outside"] ?? "fs_outside");
+      }
+      const maxDepth = Math.min(Math.max(args.depth ?? 2, 1), 4);
+
+      const lines: string[] = [];
+      const walk = (dir: string, prefix: string, depth: number): void => {
+        if (lines.length >= TREE_MAX_LINES) return;
+        let entries;
+        try {
+          entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+        for (const e of entries) {
+          if (lines.length >= TREE_MAX_LINES) {
+            lines.push(`${prefix}…（超过 ${TREE_MAX_LINES} 行截断）`);
+            return;
+          }
+          const child = join(dir, e.name);
+          if (e.isDirectory()) {
+            const pruned = TREE_SKIP_INTO.has(e.name);
+            if (!pruned && isBlockedRepoPath(root, child)) continue;
+            lines.push(`${prefix}${e.name}/${pruned ? " （不展开）" : ""}`);
+            if (!pruned && depth > 1) walk(child, `${prefix}  `, depth - 1);
+          } else {
+            if (isBlockedRepoPath(root, child)) continue;
+            lines.push(`${prefix}${e.name}`);
+          }
+        }
+      };
+
+      lines.push(".");
+      walk(start, "  ", maxDepth);
+      console.log(`[fish] tree ${label} depth=${maxDepth} (${lines.length} lines)`);
+      return { output: [{ type: "text", text: lines.join("\n") }] };
+    }
+    case "write": {
+      ensureSandRoot();
+      const target = resolveWritable(args.path);
+      if (!target) throw new Error(p.messages["fs_write_outside"] ?? "fs_write_outside");
+      // 符号链接围栏：路径上任何链接分量或已存在祖先 realpath 越界都拒（覆盖与新建两种情形）
+      const fence = fenceWritablePath(SAND_ROOT, target.full);
+      if (!fence.ok) {
+        if (fence.reason === "link") throw new Error(p.messages["fs_link"] ?? "fs_link");
+        throw new Error(p.messages["fs_write_outside"] ?? "fs_write_outside");
+      }
+      if (args.content.length > WRITE_CAP) throw new Error(p.messages["fs_too_big"] ?? "fs_too_big");
+      const existed = existsSync(target.full);
+      mkdirSync(dirname(target.full), { recursive: true });
+      writeFileSync(target.full, args.content);
+      audited("write", target.label, `${existed ? "overwrite" : "create"} ${args.content.length}c`);
+      return { output: [{ type: "text", text: "ok" }] };
+    }
+  }
+  throw new Error(`不支持的仓库文件操作：${op}`);
 }

@@ -21,9 +21,13 @@
  * 经 video 实际观看后由宿主 canonical 渲染，防止 seen-links 白名单被提前污染。
  * 审计只打元数据（BV + 规则名 + 正则来源），不打标题/简介内容。
  *
+ * 核心执行在导出的纯内核 execBiliSearchKernel（显式 scopeKey，不读 LiveDoc；本群去重表经 pool.read / pool.update
+ * 注入）：createBiliSearchTool 只负责从快照派生轮标识并接上 api.snapshot / api.commit，异步子代理以 jobId 作
+ * scopeKey 直接复用同一份额度锁。
+ *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它）。
  */
-import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
   SearchResponseError,
   cleanSearchText,
@@ -40,6 +44,7 @@ import {
   type VideoPoolState,
 } from "../../external/video-pool.ts";
 import { renderTemplate } from "../../prompt/index.ts";
+import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
@@ -253,8 +258,179 @@ export function runBiliSearchFunnel(
 // 工具注册
 // =====================================================================================
 
-/** conversationId → 当前轮搜索计数（成功留账；空结果/失败/中止递减释放）。 */
-const BILI_SEARCHED = new Map<ConversationId, { round: unknown; count: number }>();
+/** 会话 → 当前 scopeKey（轮 / 任务）的搜索计数（成功留账；空结果/失败/中止递减释放）。 */
+const BILI_SEARCHED = new ScopeStateTable<{ scopeKey: string; count: number }>();
+
+/** 本群去重表（fish.video_pool）的读写口：主鱼接 api.snapshot(VideoPoolDoc) / api.commit(tx.doc)，子代理接自己的存储。 */
+export interface BiliSearchPoolAccess {
+  /** 读本群去重表快照（无则 undefined）。 */
+  read(): Promise<VideoPoolState | undefined>;
+  /** 事务内改写去重表（写 seen）；mutator 收到的 doc 由实现方在同一事务里取到。 */
+  update(mutator: (doc: VideoPoolState) => void): Promise<void>;
+}
+
+export interface BiliSearchKernelInput {
+  args: BiliSearchArgs;
+  /** 主鱼 = scopeOf(conversationId, round)；子代理 = { conversationId: 任务所属会话, scopeKey: jobId, round: jobId }。 */
+  scope: KernelScope;
+  deps: ToolPackageDeps;
+  /** 同 BiliSearchToolOptions：缺省走共享客户端 + var/bili-filters.json 热加载 + console 审计。 */
+  search?: typeof deepseekSearch;
+  filters?: () => BiliFilters;
+  audit?: (line: string) => void;
+  pool: BiliSearchPoolAccess;
+  signal?: AbortSignal;
+}
+
+/**
+ * bili_search 纯内核：参数校验、每轮 2 次额度租约、本群去重、机械漏斗与放宽重搜、写 seen，全靠显式 scopeKey，不读 LiveDoc。
+ * 缺 searchKey 时抛 bili_search_nokey（与 search 一致）。
+ */
+export async function execBiliSearchKernel({ args, scope, deps, search: searchOption, filters: filtersOption, audit: auditOption, pool, signal }: BiliSearchKernelInput): Promise<KernelTextOutput> {
+  const messages = deps.prompts.messages;
+  const search = searchOption ?? deepseekSearch;
+  const getFilters = filtersOption ?? createBiliFiltersLoader();
+  const audit = auditOption ?? ((line: string): void => {
+    console.log(`[bili_search 审计] ${line}`);
+  });
+  const clock = deps.now ?? Date.now;
+
+  const query = normalizeBiliSearchQuery(typeof args.query === "string" ? args.query : "");
+  if (query.length < 1 || query.length > 80) {
+    throw new Error(messages["bili_search_query"] ?? "bili_search_query");
+  }
+  const days = args.days ?? DEFAULT_BILI_SEARCH_DAYS;
+  if (!Number.isInteger(days) || days < 0 || days > 365) {
+    throw new Error(messages["bili_search_bad_days"] ?? "bili_search_bad_days");
+  }
+  if (!deps.searchKey) {
+    throw new Error(messages["bili_search_nokey"] ?? "bili_search_nokey");
+  }
+
+  // 每轮限 2 次：scopeKey 与 search / 出口工具同源。缺轮标识拒绝，避免无法绑定额度。
+  const round = scope.round;
+  if (round === undefined || round === null) {
+    throw new Error(messages["bili_search_round_missing"] ?? "bili_search_round_missing");
+  }
+  // 检查与占位之间没有 await：同一会话/轮的并发调用不会一起越过上限。
+  const lease = BILI_SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, count: 0 }));
+  if (lease.count >= BILI_SEARCH_MAX_PER_ROUND) {
+    throw new Error(messages["bili_search_used"] ?? "bili_search_used");
+  }
+  lease.count += 1;
+  const held = lease;
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    if (BILI_SEARCHED.get(scope.conversationId) === held) {
+      held.count -= 1;
+      if (held.count <= 0) BILI_SEARCHED.delete(scope.conversationId);
+    }
+  };
+
+  // 本群去重表（chatKey 绑定）：shared 永久挡、seen 只挡 7 天；租约占位后即进 try，
+  // 任何快照/配置/检索异常都确保 release 归还本轮额度。
+  const nowMs = clock();
+  const startedAt = nowMs;
+  // 首轮时间窗兜底：多放 1 天容差，避免时区/边界误杀
+  const minPublishedAtMs = days > 0 ? nowMs - (days + 1) * DAY_MS : undefined;
+
+  try {
+    const poolState = await pool.read();
+    const activeSeen = activeSeenOf(poolState, nowMs);
+    const inLibrary = new Map<string, string>();
+    for (const poolItem of poolState?.items ?? []) {
+      if (poolItem.state === "seen" && !activeSeen.has(poolItem.bvid)) continue;
+      inLibrary.set(poolItem.bvid, poolItem.state);
+    }
+    const filters = getFilters();
+    const primaryItems = await search({
+      apiKey: deps.searchKey,
+      query: buildBiliSearchQuery(query, days, nowMs),
+      count: BILI_SEARCH_FETCH_COUNT,
+      timeoutMs: BILI_SEARCH_PRIMARY_TIMEOUT_MS,
+      signal,
+    });
+    let result = runBiliSearchFunnel(primaryItems, BILI_SEARCH_LIMIT, { filters, inLibrary, audit, minPublishedAtMs });
+    let fallbackUsed = false;
+    if (days > 0 && result.rows.length < BILI_SEARCH_FALLBACK_MIN) {
+      const remaining = BILI_SEARCH_TOTAL_TIMEOUT_MS - (clock() - startedAt);
+      if (remaining >= FALLBACK_MIN_REMAINING_MS) {
+        try {
+          const more = await search({
+            apiKey: deps.searchKey,
+            query: buildBiliSearchQuery(query, 0, nowMs),
+            count: BILI_SEARCH_FETCH_COUNT,
+            timeoutMs: remaining,
+            signal,
+          });
+          // 合并去重：时间窗内首轮排最前 → 放宽重搜结果次之 → 首轮超窗旧条目垫底（避免旧条目挤掉窗口内与放宽命中）
+          const inWindowPrimary: DeepSeekSearchItem[] = [];
+          const outOfWindowPrimary: DeepSeekSearchItem[] = [];
+          for (const entry of primaryItems) {
+            if (minPublishedAtMs !== undefined && entry.publishedAtMs !== undefined && entry.publishedAtMs < minPublishedAtMs) {
+              outOfWindowPrimary.push(entry);
+            } else {
+              inWindowPrimary.push(entry);
+            }
+          }
+          result = runBiliSearchFunnel(
+            [...inWindowPrimary, ...more, ...outOfWindowPrimary],
+            BILI_SEARCH_LIMIT,
+            { filters, inLibrary, audit },
+          );
+          fallbackUsed = true;
+        } catch (error) {
+          // 放宽失败：网络/取消原样上抛；SearchResponseError 时保留首次 1–2 条，如实不标放宽
+          if (!(error instanceof SearchResponseError)) throw error;
+          if (result.rows.length === 0) throw error;
+        }
+      }
+    }
+    if (result.rows.length === 0) {
+      release();
+      return { output: [{ type: "text", text: messages["bili_search_empty"] ?? "bili_search_empty" }] };
+    }
+    // 写池前复查取消信号：中止路径不记 seen、不占额度
+    if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+    try {
+      await pool.update((doc) => {
+        applyVideoPoolSeen(doc, result.bvids, nowMs);
+      });
+    } catch (error) {
+      if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+        release();
+        throw error;
+      }
+      console.warn("[鱼缸] bili_search 展示记账失败", error instanceof Error ? error.message : error);
+    }
+    const text = [
+      messages["bili_search_header"] ?? "",
+      ...result.rows,
+      renderTemplate(messages["bili_search_stats"] ?? "", {
+        raw: String(result.stats.raw),
+        bili: String(result.stats.bili),
+        in_library: String(result.stats.inLibrary),
+        hard_veto: String(result.stats.hardVeto),
+        returned: String(result.stats.returned),
+        fallback_note: fallbackUsed ? renderTemplate(messages["bili_search_fallback_note"] ?? "", { days: String(days) }) : "",
+      }),
+    ]
+      .filter((line) => line.length > 0)
+      .join("\n");
+    // 成功：计数留在 BILI_SEARCHED 里就是本轮的账，同轮第 3 次一律 bili_search_used。
+    return { output: [{ type: "text", text }] };
+  } catch (error) {
+    release();
+    // AbortError 与网络异常原样透出；仅 SearchResponseError 翻为 bili_search_failed。
+    if (!(error instanceof SearchResponseError)) throw error;
+    throw new Error(renderTemplate(messages["bili_search_failed"] ?? "bili_search_failed", {
+      query,
+      reason: error.message,
+    }));
+  }
+}
 
 /**
  * bili_search 工具：模型侧只见 TOOL.md；执行侧是上面的机械漏斗。
@@ -262,163 +438,31 @@ const BILI_SEARCHED = new Map<ConversationId, { round: unknown; count: number }>
  * （与 search 一致），仅 execute 时抛 bili_search_nokey。
  */
 export function createBiliSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, options: BiliSearchToolOptions = {}): ToolRegistration {
-  const messages = deps.prompts.messages;
-  const search = options.search ?? deepseekSearch;
-  const getFilters = options.filters ?? createBiliFiltersLoader();
-  const audit = options.audit ?? ((line: string): void => {
-    console.log(`[bili_search 审计] ${line}`);
-  });
-  const clock = deps.now ?? Date.now;
-
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
     parameters: manifestParameters<BiliSearchArgs>(manifest),
     execute: async (args, api, context) => {
-      const query = normalizeBiliSearchQuery(typeof args.query === "string" ? args.query : "");
-      if (query.length < 1 || query.length > 80) {
-        throw new Error(messages["bili_search_query"] ?? "bili_search_query");
-      }
-      const days = args.days ?? DEFAULT_BILI_SEARCH_DAYS;
-      if (!Number.isInteger(days) || days < 0 || days > 365) {
-        throw new Error(messages["bili_search_bad_days"] ?? "bili_search_bad_days");
-      }
-      if (!deps.searchKey) {
-        throw new Error(messages["bili_search_nokey"] ?? "bili_search_nokey");
-      }
-
-      // 每轮限 2 次：轮标识与 search / 出口工具同源。缺轮标识拒绝，避免无法绑定额度。
+      // 主鱼：轮标识只在这里从 LiveDoc 快照派生一次，内核与子代理共用同一把 scopeKey 额度锁
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
-      const round = live?.run?.inputs?.[0];
-      if (round === undefined || round === null) {
-        throw new Error(messages["bili_search_round_missing"] ?? "bili_search_round_missing");
-      }
-      // 检查与占位之间没有 await：同一会话/轮的并发调用不会一起越过上限。
-      let lease = BILI_SEARCHED.get(api.conversationId);
-      if (lease === undefined || !Object.is(lease.round, round)) {
-        lease = { round, count: 0 };
-        BILI_SEARCHED.set(api.conversationId, lease);
-      }
-      if (lease.count >= BILI_SEARCH_MAX_PER_ROUND) {
-        throw new Error(messages["bili_search_used"] ?? "bili_search_used");
-      }
-      lease.count += 1;
-      const held = lease;
-      let released = false;
-      const release = (): void => {
-        if (released) return;
-        released = true;
-        if (BILI_SEARCHED.get(api.conversationId) === held) {
-          held.count -= 1;
-          if (held.count <= 0) BILI_SEARCHED.delete(api.conversationId);
-        }
-      };
-
-      // 本群去重表（chatKey 绑定）：shared 永久挡、seen 只挡 7 天；租约占位后即进 try，
-      // 任何快照/配置/检索异常都确保 release 归还本轮额度。
-      const nowMs = clock();
-      const startedAt = nowMs;
       const poolKey = videoPoolKeyOf(deps.chatKeyOf?.(String(api.conversationId)), api.conversationId);
-      const signal = context?.abortSignal;
-      // 首轮时间窗兜底：多放 1 天容差，避免时区/边界误杀
-      const minPublishedAtMs = days > 0 ? nowMs - (days + 1) * DAY_MS : undefined;
-
-      try {
-        const pool = (await api.snapshot(VideoPoolDoc, poolKey, context)) as VideoPoolState | undefined;
-        const activeSeen = activeSeenOf(pool, nowMs);
-        const inLibrary = new Map<string, string>();
-        for (const poolItem of pool?.items ?? []) {
-          if (poolItem.state === "seen" && !activeSeen.has(poolItem.bvid)) continue;
-          inLibrary.set(poolItem.bvid, poolItem.state);
-        }
-        const filters = getFilters();
-        const primaryItems = await search({
-          apiKey: deps.searchKey,
-          query: buildBiliSearchQuery(query, days, nowMs),
-          count: BILI_SEARCH_FETCH_COUNT,
-          timeoutMs: BILI_SEARCH_PRIMARY_TIMEOUT_MS,
-          signal,
-        });
-        let result = runBiliSearchFunnel(primaryItems, BILI_SEARCH_LIMIT, { filters, inLibrary, audit, minPublishedAtMs });
-        let fallbackUsed = false;
-        if (days > 0 && result.rows.length < BILI_SEARCH_FALLBACK_MIN) {
-          const remaining = BILI_SEARCH_TOTAL_TIMEOUT_MS - (clock() - startedAt);
-          if (remaining >= FALLBACK_MIN_REMAINING_MS) {
-            try {
-              const more = await search({
-                apiKey: deps.searchKey,
-                query: buildBiliSearchQuery(query, 0, nowMs),
-                count: BILI_SEARCH_FETCH_COUNT,
-                timeoutMs: remaining,
-                signal,
-              });
-              // 合并去重：时间窗内首轮排最前 → 放宽重搜结果次之 → 首轮超窗旧条目垫底（避免旧条目挤掉窗口内与放宽命中）
-              const inWindowPrimary: DeepSeekSearchItem[] = [];
-              const outOfWindowPrimary: DeepSeekSearchItem[] = [];
-              for (const entry of primaryItems) {
-                if (minPublishedAtMs !== undefined && entry.publishedAtMs !== undefined && entry.publishedAtMs < minPublishedAtMs) {
-                  outOfWindowPrimary.push(entry);
-                } else {
-                  inWindowPrimary.push(entry);
-                }
-              }
-              result = runBiliSearchFunnel(
-                [...inWindowPrimary, ...more, ...outOfWindowPrimary],
-                BILI_SEARCH_LIMIT,
-                { filters, inLibrary, audit },
-              );
-              fallbackUsed = true;
-            } catch (error) {
-              // 放宽失败：网络/取消原样上抛；SearchResponseError 时保留首次 1–2 条，如实不标放宽
-              if (!(error instanceof SearchResponseError)) throw error;
-              if (result.rows.length === 0) throw error;
-            }
-          }
-        }
-        if (result.rows.length === 0) {
-          release();
-          return { output: [{ type: "text", text: messages["bili_search_empty"] ?? "bili_search_empty" }] };
-        }
-        // 写池前复查取消信号：中止路径不记 seen、不占额度
-        if (signal?.aborted) throw signal.reason ?? new Error("aborted");
-        try {
-          await api.commit(async (tx) => {
-            const doc = await tx.doc(VideoPoolDoc, poolKey);
-            applyVideoPoolSeen(doc, result.bvids, nowMs);
-          }, context);
-        } catch (error) {
-          if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
-            release();
-            throw error;
-          }
-          console.warn("[鱼缸] bili_search 展示记账失败", error instanceof Error ? error.message : error);
-        }
-        const text = [
-          messages["bili_search_header"] ?? "",
-          ...result.rows,
-          renderTemplate(messages["bili_search_stats"] ?? "", {
-            raw: String(result.stats.raw),
-            bili: String(result.stats.bili),
-            in_library: String(result.stats.inLibrary),
-            hard_veto: String(result.stats.hardVeto),
-            returned: String(result.stats.returned),
-            fallback_note: fallbackUsed ? renderTemplate(messages["bili_search_fallback_note"] ?? "", { days: String(days) }) : "",
-          }),
-        ]
-          .filter((line) => line.length > 0)
-          .join("\n");
-        // 成功：计数留在 BILI_SEARCHED 里就是本轮的账，同轮第 3 次一律 bili_search_used。
-        return { output: [{ type: "text", text }] };
-      } catch (error) {
-        release();
-        // AbortError 与网络异常原样透出；仅 SearchResponseError 翻为 bili_search_failed。
-        if (!(error instanceof SearchResponseError)) throw error;
-        throw new Error(renderTemplate(messages["bili_search_failed"] ?? "bili_search_failed", {
-          query,
-          reason: error.message,
-        }));
-      }
+      return execBiliSearchKernel({
+        args,
+        scope: scopeOf(api.conversationId, live?.run?.inputs?.[0]),
+        deps,
+        ...(options.search ? { search: options.search } : {}),
+        ...(options.filters ? { filters: options.filters } : {}),
+        ...(options.audit ? { audit: options.audit } : {}),
+        pool: {
+          read: () => api.snapshot(VideoPoolDoc, poolKey, context) as Promise<VideoPoolState | undefined>,
+          update: (mutator) =>
+            api.commit(async (tx) => {
+              mutator(await tx.doc(VideoPoolDoc, poolKey));
+            }, context),
+        },
+        signal: context?.abortSignal,
+      });
     },
   });
 }

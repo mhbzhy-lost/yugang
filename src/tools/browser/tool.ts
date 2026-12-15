@@ -4,8 +4,8 @@
  * 契约要点：
  *  - 恒返回 ToolRegistration（即使未配置 browserServerUrl，确保 npm run prompts 与工具目录一致）；
  *    browserEnabled() === false 报 browser_disabled，缺侧车地址/桩报 browser_unavailable。
- *  - 全局单飞锁（browserBusy，finally 释放，并发报 browser_busy）+ LiveDoc 每轮限额
- *    （browserMaxPerRound，参照 sandbox-shared.ts 同步原子占位）。
+ *  - 全局单飞锁（browserBusy，finally 释放，并发报 browser_busy）+ 每轮限额 browserMaxPerRound（按 scopeKey 计数：
+ *    主鱼 roundScopeKey(round)、子代理 jobId，参照 kernel-scope.ts 同步原子占位）。
  *  - 通过 runBrowserSubagent 驱动独立子代理（models.browser），将保留换行的全量抓包写入
  *    resolveSandboxClient(deps) 对应的 `(group × persona)` 沙盒工作区；
  *  - 每步在 onStep 回调中立刻调用 await api.details(partial, context) 渐进提交审计详情，
@@ -23,6 +23,7 @@ import { createBrowserSandboxSink, sanitizeBrowserCaptureText } from "../../brow
 import { validateBrowserUrl } from "../../browser/ssrf.ts";
 import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
+import { roundScopeKey, ScopeStateTable } from "../kernel-scope.ts";
 import { isBrowserBusy, tryAcquireBrowserLock } from "../browser-shared.ts";
 import { resolveSandboxClient } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
@@ -67,13 +68,14 @@ export interface BrowserToolAuditDetails {
   }>;
 }
 
-type RoundSlotState = { round: unknown; inFlight: number; succeeded: number };
-const BROWSER_SLOTS_BY_DEPS = new WeakMap<ToolPackageDeps, Map<ConversationId, RoundSlotState>>();
+/** 会话 → 当前 scopeKey（主鱼 = roundScopeKey(round)、子代理 = jobId）的轮内额度；按 deps 隔离（测试各自新建 deps）。 */
+type RoundSlotState = { scopeKey: string; inFlight: number; succeeded: number };
+const BROWSER_SLOTS_BY_DEPS = new WeakMap<ToolPackageDeps, ScopeStateTable<RoundSlotState>>();
 
-function slotTableFor(deps: ToolPackageDeps): Map<ConversationId, RoundSlotState> {
+function slotTableFor(deps: ToolPackageDeps): ScopeStateTable<RoundSlotState> {
   let table = BROWSER_SLOTS_BY_DEPS.get(deps);
   if (!table) {
-    table = new Map<ConversationId, RoundSlotState>();
+    table = new ScopeStateTable<RoundSlotState>();
     BROWSER_SLOTS_BY_DEPS.set(deps, table);
   }
   return table;
@@ -90,22 +92,20 @@ function resolveBrowserClient(deps: ToolPackageDeps, extraSecrets: readonly stri
   });
 }
 
+/** browserMaxPerRound 轮内额度：scopeKey 相同才累计（主鱼 roundScopeKey(round)、子代理 jobId），检查与占位之间无 await。 */
 function acquireBrowserRoundSlot(
   deps: ToolPackageDeps,
   conversationId: ConversationId,
-  round: unknown,
+  scopeKey: string,
   limitReachedMessage: string,
 ): { settle: (ok: boolean) => void } {
   const rawMax = deps.browserMaxPerRound?.() ?? DEFAULT_MAX_PER_ROUND;
   const limit = Math.max(1, Math.min(5, Math.floor(rawMax)));
   const table = slotTableFor(deps);
+  const owner = String(conversationId);
 
   // 检查与占位之间无 await，保证并发调用原子生效
-  let state = table.get(conversationId);
-  if (state === undefined || !Object.is(state.round, round)) {
-    state = { round, inFlight: 0, succeeded: 0 };
-    table.set(conversationId, state);
-  }
+  const state = table.resolve(owner, scopeKey, (key) => ({ scopeKey: key, inFlight: 0, succeeded: 0 }));
   if (state.inFlight + state.succeeded >= limit) {
     throw new Error(limitReachedMessage);
   }
@@ -117,12 +117,12 @@ function acquireBrowserRoundSlot(
     settle(ok: boolean) {
       if (settled) return;
       settled = true;
-      if (table.get(conversationId) !== entry) return;
+      if (table.get(owner) !== entry) return;
       entry.inFlight = Math.max(0, entry.inFlight - 1);
       if (ok) {
         entry.succeeded += 1;
       } else if (entry.inFlight === 0 && entry.succeeded === 0) {
-        table.delete(conversationId);
+        table.delete(owner);
       }
     },
   };
@@ -227,7 +227,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
       }
 
       const limitMessage = messages["browser_limit_reached"] ?? "这一轮浏览器调用次数已达上限";
-      const slot = acquireBrowserRoundSlot(deps, api.conversationId, round, limitMessage);
+      const slot = acquireBrowserRoundSlot(deps, api.conversationId, roundScopeKey(round), limitMessage);
       const releaseBrowserLock = tryAcquireBrowserLock();
       if (!releaseBrowserLock) {
         slot.settle(false);

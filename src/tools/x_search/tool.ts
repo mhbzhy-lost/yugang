@@ -10,13 +10,16 @@
  * 模型正文里的任何 URL 已在共享客户端剥除；工具输出里只会有 groundingChunks 解出的真实 URL 或
  * FxTwitter / Syndication 的 canonical 推文链接。
  *
- * 轮内额度与 search 同源：LiveDoc 轮标识 + 同步原子占位，每轮最多成功 3 次，空结果/失败/中止
- * 释放占位，缺轮标识 fail closed。输出每条只带一条规范 https://x.com/<handle>/status/<id> 链接
+ * 轮内额度与 search 同源：scopeKey（主鱼 LiveDoc 轮标识、子代理 jobId）+ 同步原子占位，每轮最多成功 3 次，
+ * 空结果/失败/中止释放占位，缺轮标识 fail closed。输出每条只带一条规范 https://x.com/<handle>/status/<id> 链接
  * （供 withSeenLinkHarvest 收割）。
+ *
+ * 核心执行在导出的纯内核 execXSearchKernel（显式 scopeKey，不读 LiveDoc）：createXSearchTool 只负责从快照派生
+ * 轮标识再调用它，异步子代理以 jobId 作 scopeKey 直接复用同一份额度锁。
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它）。
  */
-import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SearchResponseError } from "../../external/deepseek-search.ts";
 import {
   FX_DEFAULT_TIMEOUT_MS,
@@ -33,6 +36,7 @@ import {
   type XStatusRef,
 } from "../../external/x-search.ts";
 import { renderTemplate } from "../../prompt/index.ts";
+import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
@@ -132,9 +136,193 @@ export function renderGeminiFallback(summary: string, sources: readonly { title:
 // 工具注册
 // =====================================================================================
 
-/** conversationId → 当前轮检索状态（对象身份用于结算时核对仍是本轮实例）。 */
-const X_SEARCHED = new Map<ConversationId, XSearchRoundState>();
-type XSearchRoundState = { round: unknown; inFlight: number; succeeded: number };
+/** 会话 → 当前 scopeKey（轮 / 任务）的检索状态（对象身份用于结算时核对仍是本实例）。 */
+const X_SEARCHED = new ScopeStateTable<XSearchRoundState>();
+type XSearchRoundState = { scopeKey: string; inFlight: number; succeeded: number };
+
+export interface XSearchKernelInput {
+  args: XSearchArgs;
+  /** 主鱼 = scopeOf(conversationId, round)；子代理 = { conversationId: 任务所属会话, scopeKey: jobId, round: jobId }。 */
+  scope: KernelScope;
+  deps: ToolPackageDeps;
+  /** 同 XSearchToolOptions：proxyFetch 缺省时由共享客户端内部强制 createProxyFetch（7897），绝不回落成直连 fetch。 */
+  proxyFetch?: typeof fetch;
+  proxyUrl?: string;
+  now?: () => number;
+  signal?: AbortSignal;
+}
+
+/**
+ * x_search 纯内核：参数校验、每轮 3 次额度锁与三条分支（直拉 / 时间线 / 关键词），全靠显式 scopeKey，不读 LiveDoc。
+ * 缺 geminiSearch 时关键词分支才抛 x_search_noconfig，直拉与时间线分支不需要它。
+ */
+export async function execXSearchKernel({ args, scope, deps, proxyFetch, proxyUrl, now, signal }: XSearchKernelInput): Promise<KernelTextOutput> {
+  const messages = deps.prompts.messages;
+  const rawQuery = typeof args.query === "string" ? args.query : "";
+  const authorArg = args.author;
+  const author = authorArg === undefined ? undefined : normalizeXAuthor(String(authorArg));
+  // 参数校验：author（若传）必须合法；days / limit 整数且在范围内。
+  if (authorArg !== undefined && author === undefined) {
+    throw new Error(messages["x_search_author"] ?? "x_search_author");
+  }
+  const days = args.days ?? DEFAULT_X_SEARCH_DAYS;
+  if (!Number.isInteger(days) || days < 0 || days > X_SEARCH_MAX_DAYS) {
+    throw new Error(messages["x_search_bad_days"] ?? "x_search_bad_days");
+  }
+  const limit = args.limit ?? DEFAULT_X_SEARCH_LIMIT;
+  if (!Number.isInteger(limit) || limit < 1 || limit > X_SEARCH_LIMIT) {
+    throw new Error(messages["x_search_bad_limit"] ?? "x_search_bad_limit");
+  }
+
+  const direct = parseXStatusUrl(rawQuery.trim());
+  if (direct !== undefined && authorArg !== undefined) {
+    throw new Error(messages["x_search_author"] ?? "x_search_author");
+  }
+  // 分支判定：直拉（推文链接且无 author）/ 时间线（有 author）/ 关键词搜索
+  const query = direct === undefined ? normalizeXSearchQuery(rawQuery) : rawQuery.trim();
+  if (direct === undefined && author === undefined && (query.length < 1 || query.length > 80)) {
+    throw new Error(messages["x_search_query"] ?? "x_search_query");
+  }
+  if (direct === undefined && author !== undefined && rawQuery.trim().length > 0 && (query.length < 1 || query.length > 80)) {
+    throw new Error(messages["x_search_query"] ?? "x_search_query");
+  }
+  if (direct === undefined && author === undefined && !deps.geminiSearch) {
+    throw new Error(messages["x_search_noconfig"] ?? "x_search_noconfig");
+  }
+
+  // 每轮限 3 次：scopeKey 与 search / 出口工具同源。缺轮标识时拒绝，避免无法绑定额度。
+  const round = scope.round;
+  if (round === undefined || round === null) {
+    throw new Error(messages["x_search_round_missing"] ?? "x_search_round_missing");
+  }
+  // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。
+  const state = X_SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, inFlight: 0, succeeded: 0 }));
+  if (state.inFlight + state.succeeded >= X_SEARCH_MAX_PER_ROUND) {
+    throw new Error(messages["x_search_used"] ?? "x_search_used");
+  }
+  state.inFlight += 1;
+  const entry = state;
+  let settled = false;
+  const settle = (ok: boolean): void => {
+    if (settled) return;
+    settled = true;
+    if (X_SEARCHED.get(scope.conversationId) !== entry) return;
+    entry.inFlight = Math.max(0, entry.inFlight - 1);
+    if (ok) {
+      entry.succeeded += 1;
+    } else if (entry.inFlight === 0 && entry.succeeded === 0) {
+      X_SEARCHED.delete(scope.conversationId);
+    }
+  };
+
+  const fxOptions = {
+    ...(proxyFetch !== undefined ? { fetch: proxyFetch } : {}),
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+  };
+  const label = direct !== undefined ? `x.com/${direct.handle}/status/${direct.tweetId}` : author !== undefined ? `@${author}${query.length > 0 ? ` ${query}` : ""}` : query;
+  const failed = (error: unknown): Error =>
+    new Error(renderTemplate(messages["x_search_failed"] ?? "x_search_failed", {
+      query: label,
+      reason: error instanceof Error ? error.message : String(error),
+    }));
+  const startedAt = Date.now();
+  const remaining = (): number => X_SEARCH_TOTAL_TIMEOUT_MS - (Date.now() - startedAt);
+
+  try {
+    // ---------- 分支 1：推文链接直拉 ----------
+    if (direct !== undefined) {
+      let detail: FxTweetDetail;
+      try {
+        detail = await fetchFxTweet({ ...direct, ...fxOptions, timeoutMs: X_SEARCH_STAGE2_TIMEOUT_MS, signal });
+      } catch (error) {
+        if (!(error instanceof XSearchResponseError)) throw error;
+        throw failed(error);
+      }
+      settle(true);
+      return { output: [{ type: "text", text: renderXTweet(1, detail) }] };
+    }
+
+    // ---------- 分支 2：author 时间线 ----------
+    if (author !== undefined) {
+      let timeline: FxTweetDetail[];
+      try {
+        timeline = await fetchSyndicationTimeline({
+          handle: author,
+          limit: query.length > 0 ? X_SEARCH_TIMELINE_FETCH_LIMIT : limit,
+          ...fxOptions,
+          timeoutMs: Math.min(X_SEARCH_SYNDICATION_TIMEOUT_MS, Math.max(1, remaining())),
+          signal,
+        });
+      } catch (error) {
+        if (!(error instanceof XSearchResponseError)) throw error;
+        throw failed(error);
+      }
+      const matched = filterTimelineByQuery(timeline, query);
+      if (matched.length === 0 && query.length === 0) {
+        settle(false);
+        return { output: [{ type: "text", text: renderTemplate(messages["x_search_timeline_empty"] ?? "x_search_timeline_empty", { author }) }] };
+      }
+      settle(true);
+      const body = (matched.length > 0 ? matched : timeline.slice(0, limit)).map((detail, i) => renderXTweet(i + 1, detail)).join("\n\n");
+      if (matched.length > 0) return { output: [{ type: "text", text: body }] };
+      return {
+        output: [{
+          type: "text",
+          text: `${renderTemplate(messages["x_search_timeline_nofilter"] ?? "x_search_timeline_nofilter", { author, query })}\n\n${body}`,
+        }],
+      };
+    }
+
+    // ---------- 分支 3：Gemini Google Search 关键词检索 ----------
+    const geminiConfig: GeminiSearchConfig = deps.geminiSearch!;
+    const searched = await geminiGoogleSearch({
+      config: geminiConfig,
+      query,
+      days,
+      timeoutMs: Math.min(X_SEARCH_GEMINI_TIMEOUT_MS, Math.max(1, remaining())),
+      signal,
+      ...(now ? { now } : {}),
+      ...(proxyFetch !== undefined ? { fetch: proxyFetch, redirectFetch: proxyFetch } : {}),
+      ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    });
+    if (searched.statusRefs.length > 0) {
+      if (signal?.aborted) throw signal.reason;
+      const perItem = Math.min(X_SEARCH_STAGE2_TIMEOUT_MS, Math.max(1, remaining()));
+      const enriched = await Promise.all(
+        searched.statusRefs.slice(0, limit).map(async (ref): Promise<XSearchCandidate> => {
+          try {
+            return { ref, detail: await fetchFxTweet({ ...ref, ...fxOptions, timeoutMs: perItem, signal }) };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            return { ref, detail: undefined };
+          }
+        }),
+      );
+      const rendered = enriched.filter((c) => c.detail !== undefined).map((c, i) => renderXCandidate(i + 1, c)).join("\n\n");
+      if (rendered.length > 0) {
+        settle(true);
+        const extra = searched.sources.filter((s) => parseXStatusUrl(s.url) === undefined).slice(0, limit);
+        const tail = extra.length > 0 ? `\n\n${renderGeminiFallback("", extra, limit)}` : "";
+        return { output: [{ type: "text", text: rendered + tail }] };
+      }
+      // 推文全部拉不到：降级为摘要 + 来源
+    }
+    if (searched.summary.length > 0 || searched.sources.length > 0) {
+      settle(true);
+      const text = renderGeminiFallback(searched.summary, searched.sources, limit);
+      if (text.length > 0) {
+        return { output: [{ type: "text", text: `${messages["x_search_summary_header"] ?? ""}\n${text}`.trim() }] };
+      }
+    }
+    settle(false);
+    return { output: [{ type: "text", text: messages["x_search_empty"] ?? "x_search_empty" }] };
+  } catch (error) {
+    settle(false);
+    // x_search_used / x_search_failed 在请求前或翻译后抛出；AbortError 与网络异常原样透出。
+    if (!(error instanceof SearchResponseError)) throw error;
+    throw failed(error);
+  }
+}
 
 /**
  * x_search 工具：模型侧只见 TOOL.md；执行侧是上面的三条分支。
@@ -142,189 +330,24 @@ type XSearchRoundState = { round: unknown; inFlight: number; succeeded: number }
  * 关键词分支执行时才抛 x_search_noconfig，直拉与时间线分支不需要它。
  */
 export function createXSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, options: XSearchToolOptions = {}): ToolRegistration {
-  const messages = deps.prompts.messages;
-  // 切记不要回落成 fetch：传 undefined 时由共享客户端内部强制 createProxyFetch（7897）。
-  const proxyFetch = options.proxyFetch;
-  const proxyUrl = options.proxyUrl ?? deps.xSearchProxy;
-  const clock = options.now ?? deps.now ?? Date.now;
-
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
     parameters: manifestParameters<XSearchArgs>(manifest),
     execute: async (args, api, context) => {
-      const signal = context?.abortSignal;
-      const rawQuery = typeof args.query === "string" ? args.query : "";
-      const authorArg = args.author;
-      const author = authorArg === undefined ? undefined : normalizeXAuthor(String(authorArg));
-      // 参数校验：author（若传）必须合法；days / limit 整数且在范围内。
-      if (authorArg !== undefined && author === undefined) {
-        throw new Error(messages["x_search_author"] ?? "x_search_author");
-      }
-      const days = args.days ?? DEFAULT_X_SEARCH_DAYS;
-      if (!Number.isInteger(days) || days < 0 || days > X_SEARCH_MAX_DAYS) {
-        throw new Error(messages["x_search_bad_days"] ?? "x_search_bad_days");
-      }
-      const limit = args.limit ?? DEFAULT_X_SEARCH_LIMIT;
-      if (!Number.isInteger(limit) || limit < 1 || limit > X_SEARCH_LIMIT) {
-        throw new Error(messages["x_search_bad_limit"] ?? "x_search_bad_limit");
-      }
-
-      const directLink = parseXStatusUrl(rawQuery.trim());
-      if (directLink !== undefined && authorArg !== undefined) {
-        throw new Error(messages["x_search_author"] ?? "x_search_author");
-      }
-      // 分支判定：直拉（推文链接且无 author）/ 时间线（有 author）/ 关键词搜索
-      const direct = directLink;
-      const query = direct === undefined ? normalizeXSearchQuery(rawQuery) : rawQuery.trim();
-      if (direct === undefined && author === undefined && (query.length < 1 || query.length > 80)) {
-        throw new Error(messages["x_search_query"] ?? "x_search_query");
-      }
-      if (direct === undefined && author !== undefined && rawQuery.trim().length > 0 && (query.length < 1 || query.length > 80)) {
-        throw new Error(messages["x_search_query"] ?? "x_search_query");
-      }
-      if (direct === undefined && author === undefined && !deps.geminiSearch) {
-        throw new Error(messages["x_search_noconfig"] ?? "x_search_noconfig");
-      }
-
-      // 每轮限 3 次：轮标识与 search / 出口工具同源。缺轮标识时拒绝，避免无法绑定额度。
+      // 主鱼：轮标识只在这里从 LiveDoc 快照派生一次，内核与子代理共用同一把 scopeKey 额度锁
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
-      const round = live?.run?.inputs?.[0];
-      if (round === undefined || round === null) {
-        throw new Error(messages["x_search_round_missing"] ?? "x_search_round_missing");
-      }
-      // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。
-      let state = X_SEARCHED.get(api.conversationId);
-      if (state === undefined || !Object.is(state.round, round)) {
-        state = { round, inFlight: 0, succeeded: 0 };
-        X_SEARCHED.set(api.conversationId, state);
-      }
-      if (state.inFlight + state.succeeded >= X_SEARCH_MAX_PER_ROUND) {
-        throw new Error(messages["x_search_used"] ?? "x_search_used");
-      }
-      state.inFlight += 1;
-      const entry = state;
-      let settled = false;
-      const settle = (ok: boolean): void => {
-        if (settled) return;
-        settled = true;
-        if (X_SEARCHED.get(api.conversationId) !== entry) return;
-        entry.inFlight = Math.max(0, entry.inFlight - 1);
-        if (ok) {
-          entry.succeeded += 1;
-        } else if (entry.inFlight === 0 && entry.succeeded === 0) {
-          X_SEARCHED.delete(api.conversationId);
-        }
-      };
-
-      const fxOptions = {
-        ...(proxyFetch !== undefined ? { fetch: proxyFetch } : {}),
+      const proxyUrl = options.proxyUrl ?? deps.xSearchProxy;
+      return execXSearchKernel({
+        args,
+        scope: scopeOf(api.conversationId, live?.run?.inputs?.[0]),
+        deps,
+        ...(options.proxyFetch !== undefined ? { proxyFetch: options.proxyFetch } : {}),
         ...(proxyUrl !== undefined ? { proxyUrl } : {}),
-      };
-      const label = direct !== undefined ? `x.com/${direct.handle}/status/${direct.tweetId}` : author !== undefined ? `@${author}${query.length > 0 ? ` ${query}` : ""}` : query;
-      const failed = (error: unknown): Error =>
-        new Error(renderTemplate(messages["x_search_failed"] ?? "x_search_failed", {
-          query: label,
-          reason: error instanceof Error ? error.message : String(error),
-        }));
-      const startedAt = Date.now();
-      const remaining = (): number => X_SEARCH_TOTAL_TIMEOUT_MS - (Date.now() - startedAt);
-
-      try {
-        // ---------- 分支 1：推文链接直拉 ----------
-        if (direct !== undefined) {
-          let detail: FxTweetDetail;
-          try {
-            detail = await fetchFxTweet({ ...direct, ...fxOptions, timeoutMs: X_SEARCH_STAGE2_TIMEOUT_MS, signal });
-          } catch (error) {
-            if (!(error instanceof XSearchResponseError)) throw error;
-            throw failed(error);
-          }
-          settle(true);
-          return { output: [{ type: "text", text: renderXTweet(1, detail) }] };
-        }
-
-        // ---------- 分支 2：author 时间线 ----------
-        if (author !== undefined) {
-          let timeline: FxTweetDetail[];
-          try {
-            timeline = await fetchSyndicationTimeline({
-              handle: author,
-              limit: query.length > 0 ? X_SEARCH_TIMELINE_FETCH_LIMIT : limit,
-              ...fxOptions,
-              timeoutMs: Math.min(X_SEARCH_SYNDICATION_TIMEOUT_MS, Math.max(1, remaining())),
-              signal,
-            });
-          } catch (error) {
-            if (!(error instanceof XSearchResponseError)) throw error;
-            throw failed(error);
-          }
-          const matched = filterTimelineByQuery(timeline, query);
-          if (matched.length === 0 && query.length === 0) {
-            settle(false);
-            return { output: [{ type: "text", text: renderTemplate(messages["x_search_timeline_empty"] ?? "x_search_timeline_empty", { author }) }] };
-          }
-          settle(true);
-          const body = (matched.length > 0 ? matched : timeline.slice(0, limit)).map((detail, i) => renderXTweet(i + 1, detail)).join("\n\n");
-          if (matched.length > 0) return { output: [{ type: "text", text: body }] };
-          return {
-            output: [{
-              type: "text",
-              text: `${renderTemplate(messages["x_search_timeline_nofilter"] ?? "x_search_timeline_nofilter", { author, query })}\n\n${body}`,
-            }],
-          };
-        }
-
-        // ---------- 分支 3：Gemini Google Search 关键词检索 ----------
-        const geminiConfig: GeminiSearchConfig = deps.geminiSearch!;
-        const searched = await geminiGoogleSearch({
-          config: geminiConfig,
-          query,
-          days,
-          timeoutMs: Math.min(X_SEARCH_GEMINI_TIMEOUT_MS, Math.max(1, remaining())),
-          signal,
-          ...(options.now ? { now: options.now } : {}),
-          ...(proxyFetch !== undefined ? { fetch: proxyFetch, redirectFetch: proxyFetch } : {}),
-          ...(proxyUrl !== undefined ? { proxyUrl } : {}),
-        });
-        if (searched.statusRefs.length > 0) {
-          if (signal?.aborted) throw signal.reason;
-          const perItem = Math.min(X_SEARCH_STAGE2_TIMEOUT_MS, Math.max(1, remaining()));
-          const enriched = await Promise.all(
-            searched.statusRefs.slice(0, limit).map(async (ref): Promise<XSearchCandidate> => {
-              try {
-                return { ref, detail: await fetchFxTweet({ ...ref, ...fxOptions, timeoutMs: perItem, signal }) };
-              } catch (error) {
-                if (signal?.aborted) throw signal.reason;
-                return { ref, detail: undefined };
-              }
-            }),
-          );
-          const rendered = enriched.filter((c) => c.detail !== undefined).map((c, i) => renderXCandidate(i + 1, c)).join("\n\n");
-          if (rendered.length > 0) {
-            settle(true);
-            const extra = searched.sources.filter((s) => parseXStatusUrl(s.url) === undefined).slice(0, limit);
-            const tail = extra.length > 0 ? `\n\n${renderGeminiFallback("", extra, limit)}` : "";
-            return { output: [{ type: "text", text: rendered + tail }] };
-          }
-          // 推文全部拉不到：降级为摘要 + 来源
-        }
-        if (searched.summary.length > 0 || searched.sources.length > 0) {
-          settle(true);
-          const text = renderGeminiFallback(searched.summary, searched.sources, limit);
-          if (text.length > 0) {
-            return { output: [{ type: "text", text: `${messages["x_search_summary_header"] ?? ""}\n${text}`.trim() }] };
-          }
-        }
-        settle(false);
-        return { output: [{ type: "text", text: messages["x_search_empty"] ?? "x_search_empty" }] };
-      } catch (error) {
-        settle(false);
-        // x_search_used / x_search_failed 在请求前或翻译后抛出；AbortError 与网络异常原样透出。
-        if (!(error instanceof SearchResponseError)) throw error;
-        throw failed(error);
-      }
+        ...(options.now ? { now: options.now } : {}),
+        signal: context?.abortSignal,
+      });
     },
   });
 }

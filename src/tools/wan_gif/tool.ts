@@ -4,70 +4,94 @@ import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-d
 import { renderTemplate } from "../../prompt/index.ts";
 import { generateWanGif, readWanGifRef } from "../../media/wan-video.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
+import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { enqueueOutbound, isQuoteForced, type OutboundPayload } from "../say-shared.ts";
 
 interface WanGifArgs { prompt: string; ref?: string }
-type RoundState = { round: unknown; pending: boolean; submitted: boolean; used: boolean };
-const rounds = new Map<string, RoundState>();
+/** 单会话单状态：pending 跨 scopeKey 互斥，submitted / used 只在同一 scopeKey（轮 / 任务）内生效。 */
+type RoundState = { scopeKey: string; pending: boolean; submitted: boolean; used: boolean };
+const scopes = new ScopeStateTable<RoundState>();
+
+export interface WanGifKernelInput {
+  args: WanGifArgs;
+  /** 主鱼 = scopeOf(conversationId, round)；子代理 = { conversationId: 任务所属会话, scopeKey: jobId, round: jobId }。 */
+  scope: KernelScope;
+  deps: ToolPackageDeps;
+  /** 出站入队（主鱼 = enqueueOutbound(api, payload, context)；子代理收集后走自己的出口，不得直发）。 */
+  send: (payload: OutboundPayload) => Promise<void>;
+  signal?: AbortSignal;
+}
+
+/** wan_gif 纯内核：入口闸、校验、draw_uncertain 禁重 POST 锁、生成与入队，全靠显式 scopeKey，不读 LiveDoc。 */
+export async function execWanGifKernel({ args, scope, deps, send, signal }: WanGifKernelInput): Promise<KernelTextOutput> {
+  const root = deps.mediaRoot;
+  const round = scope.round;
+  // Wan 通道按会话现解析（models.byGroup）：必须用三元而不是 ??——回调返回 undefined 表示该群显式禁用
+  //（wan_image: null），?? 会被静态全局值顶回来
+  const wanImage = deps.wanImageOf ? deps.wanImageOf(String(scope.conversationId)) : deps.wanImage;
+  if (!wanImage) throw new Error(deps.prompts.messages["wan_gif_unconfigured"] ?? "wan_gif_unconfigured");
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt || prompt.length > 800) throw new Error(deps.prompts.messages["wan_gif_prompt"] ?? "wan_gif_prompt");
+  if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
+  const previous = scopes.get(scope.conversationId);
+  if (previous?.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
+  if (previous?.scopeKey === scope.scopeKey && previous.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
+  if (previous?.scopeKey === scope.scopeKey && previous.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
+  let ref;
+  if (args.ref !== undefined) {
+    if (typeof args.ref !== "string") throw new Error(deps.prompts.messages["wan_gif_ref_bad"] ?? "wan_gif_ref_bad");
+    try {
+      ref = readWanGifRef(root, args.ref);
+    } catch {
+      throw new Error(deps.prompts.messages["wan_gif_ref_bad"] ?? "wan_gif_ref_bad");
+    }
+  }
+  signal?.throwIfAborted();
+  const state: RoundState = { scopeKey: scope.scopeKey, pending: true, submitted: false, used: false };
+  scopes.set(scope.conversationId, state);
+  deps.onLongWork?.("wan_gif", round);
+  try {
+    state.submitted = true;
+    const file = await generateWanGif({ ...wanImage, prompt, ...(ref ? { ref } : {}), mediaRoot: root, signal });
+    signal?.throwIfAborted();
+    state.used = true;
+    const trigger = deps.triggerOf?.(round);
+    const payload: OutboundPayload = {
+      items: [], media: `gen/${file}`, quote: false,
+      ...(trigger?.messageId !== undefined ? { quoteId: trigger.messageId } : {}),
+      ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
+      at: Date.now(), key: `${scope.conversationId}:wangif:${String(round)}:${randomUUID()}`,
+    };
+    await send(payload);
+    return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["wan_gif_done"] ?? "gen/{{file}}", { file }) }] };
+  } catch (error) {
+    if (error instanceof Error && /^wan_gif_http_4\d\d$/.test(error.message)) {
+      state.submitted = false;
+    }
+    console.error("[fish] wan_gif failed", error instanceof Error ? error.message : error);
+    throw new Error(deps.prompts.messages["wan_gif_failed"] ?? "wan_gif_failed");
+  } finally {
+    state.pending = false;
+  }
+}
 
 export function createWanGifTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
-  const root = deps.mediaRoot;
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
     parameters: manifestParameters<WanGifArgs>(manifest),
     execute: async (args, api, context) => {
-      // Wan 通道按会话现解析（models.byGroup）：必须用三元而不是 ??——回调返回 undefined 表示该群显式禁用
-      //（wan_image: null），?? 会被静态全局值顶回来
-      const wanImage = deps.wanImageOf ? deps.wanImageOf(String(api.conversationId)) : deps.wanImage;
-      if (!wanImage) throw new Error(deps.prompts.messages["wan_gif_unconfigured"] ?? "wan_gif_unconfigured");
+      // 主鱼：轮标识只在这里从 LiveDoc 快照派生一次，内核与子代理共用同一把 scopeKey 锁
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
-      const round = live?.run?.inputs?.[0];
-      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
-      if (!prompt || prompt.length > 800) throw new Error(deps.prompts.messages["wan_gif_prompt"] ?? "wan_gif_prompt");
-      if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
-      const previous = rounds.get(api.conversationId);
-      if (previous?.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
-      if (previous?.round === round && previous.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
-      if (previous?.round === round && previous.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
-      let ref;
-      if (args.ref !== undefined) {
-        if (typeof args.ref !== "string") throw new Error(deps.prompts.messages["wan_gif_ref_bad"] ?? "wan_gif_ref_bad");
-        try {
-          ref = readWanGifRef(root, args.ref);
-        } catch {
-          throw new Error(deps.prompts.messages["wan_gif_ref_bad"] ?? "wan_gif_ref_bad");
-        }
-      }
-      context.abortSignal?.throwIfAborted();
-      const state: RoundState = { round, pending: true, submitted: false, used: false };
-      rounds.set(api.conversationId, state);
-      deps.onLongWork?.("wan_gif", round);
-      try {
-        state.submitted = true;
-        const file = await generateWanGif({ ...wanImage, prompt, ...(ref ? { ref } : {}), mediaRoot: root, signal: context.abortSignal });
-        context.abortSignal?.throwIfAborted();
-        state.used = true;
-        const trigger = deps.triggerOf?.(round);
-        const payload: OutboundPayload = {
-          items: [], media: `gen/${file}`, quote: false,
-          ...(trigger?.messageId !== undefined ? { quoteId: trigger.messageId } : {}),
-          ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
-          at: Date.now(), key: `${api.conversationId}:wangif:${String(round)}:${randomUUID()}`,
-        };
-        await enqueueOutbound(api, payload, context);
-        return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["wan_gif_done"] ?? "gen/{{file}}", { file }) }] };
-      } catch (error) {
-        if (error instanceof Error && /^wan_gif_http_4\d\d$/.test(error.message)) {
-          state.submitted = false;
-        }
-        console.error("[fish] wan_gif failed", error instanceof Error ? error.message : error);
-        throw new Error(deps.prompts.messages["wan_gif_failed"] ?? "wan_gif_failed");
-      } finally {
-        state.pending = false;
-      }
+      return execWanGifKernel({
+        args,
+        scope: scopeOf(api.conversationId, live?.run?.inputs?.[0]),
+        deps,
+        send: (payload) => enqueueOutbound(api, payload, context),
+        signal: context?.abortSignal,
+      });
     },
   });
 }

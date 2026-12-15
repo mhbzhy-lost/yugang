@@ -9,12 +9,16 @@
  * 空结果/失败仅释放自己占位（不抹掉同轮已成功计数），成功提交计数并触发通用 onSearchSuccess；
  * 缺轮标识 fail closed。
  *
+ * 核心执行在导出的纯内核 execSearchKernel（显式 scopeKey，不读 LiveDoc）：createSearchTool 只负责从快照派生
+ * 轮标识再调用它，异步子代理以 jobId 作 scopeKey 直接复用同一份额度锁。
+ *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
  */
 import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SearchResponseError, cleanSearchText, deepseekSearch } from "../../external/deepseek-search.ts";
 import { geminiGoogleSearch } from "../../external/x-search.ts";
 import { renderTemplate } from "../../prompt/index.ts";
+import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
@@ -27,10 +31,9 @@ interface SearchArgs {
   scope?: "cn" | "global";
 }
 
-const SEARCHED = new Map<ConversationId, SearchRoundState>(); // conversationId → 当前轮搜索状态
-
-/** 当前轮搜索状态：对象身份用于结算时核对仍是本轮实例，避免跨轮误改。 */
-type SearchRoundState = { round: unknown; inFlight: number; succeeded: number };
+/** 会话 → 当前 scopeKey（轮 / 任务）的搜索状态；对象身份用于结算时核对仍是本实例，避免跨轮误改。 */
+type SearchRoundState = { scopeKey: string; inFlight: number; succeeded: number };
+const SEARCHED = new ScopeStateTable<SearchRoundState>();
 
 /** 注入口：fetch / redirectFetch / proxyUrl 可替换供测试，线上未注入时由底层客户端按配置走直连或 7897 代理。 */
 export interface SearchToolOptions {
@@ -39,137 +42,159 @@ export interface SearchToolOptions {
   proxyUrl?: string;
 }
 
-export function createSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, options: SearchToolOptions = {}): ToolRegistration {
+export interface SearchKernelInput {
+  args: SearchArgs;
+  /** 主鱼 = scopeOf(conversationId, round)；子代理 = { conversationId: 任务所属会话, scopeKey: jobId, round: jobId }。 */
+  scope: KernelScope;
+  deps: ToolPackageDeps;
+  /** 同 SearchToolOptions：缺省由底层客户端按配置走直连或代理。 */
+  fetch?: typeof fetch;
+  redirectFetch?: typeof fetch;
+  proxyUrl?: string;
+  signal?: AbortSignal;
+}
+
+/** search 纯内核：参数校验、每轮 3 次额度锁、cn / global 两条通道与回执渲染，全靠显式 scopeKey，不读 LiveDoc。 */
+export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch, proxyUrl, signal }: SearchKernelInput): Promise<KernelTextOutput> {
   const count = 4;
   const timeoutMs = 20_000;
-  const proxyUrl = options.proxyUrl ?? deps.xSearchProxy;
+  const conversationId = scope.conversationId as ConversationId;
+  const query = args.query.trim();
+  if (!query || query.length > 128) {
+    throw new Error(deps.prompts.messages["search_query"] ?? "query 长度不对");
+  }
+  const searchScope = args.scope ?? "cn";
+  if (searchScope !== "cn" && searchScope !== "global") {
+    throw new Error(deps.prompts.messages["search_scope"] ?? "scope 只能填 cn 或 global");
+  }
+  if (searchScope === "cn" && !deps.searchKey) {
+    throw new Error(deps.prompts.messages["search_nokey"] ?? "没有配置搜索凭据");
+  }
+  if (searchScope === "global" && !deps.geminiSearch) {
+    throw new Error(deps.prompts.messages["search_global_noconfig"] ?? "没有配置外网 Google 搜索通道");
+  }
 
+  // 每轮限 3 次：scopeKey 与出口工具的轮计数同源（主鱼 = 轮标识，子代理 = jobId）。缺轮标识时拒绝联网，避免无法绑定额度。
+  const round = scope.round;
+  if (round === undefined || round === null) {
+    throw new Error(deps.prompts.messages["search_round_missing"] ?? "当前轮次不可用，无法搜索");
+  }
+
+  // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。
+  const state = SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, inFlight: 0, succeeded: 0 }));
+  if (state.inFlight + state.succeeded >= SEARCH_MAX_PER_ROUND) {
+    throw new Error(deps.prompts.messages["search_used"] ?? "这一轮搜满了");
+  }
+  state.inFlight += 1;
+  const entry = state;
+  let settled = false;
+  const settle = (ok: boolean): void => {
+    if (settled) return;
+    settled = true;
+    if (SEARCHED.get(scope.conversationId) !== entry) return;
+    entry.inFlight = Math.max(0, entry.inFlight - 1);
+    if (ok) {
+      entry.succeeded += 1;
+    } else if (entry.inFlight === 0 && entry.succeeded === 0) {
+      SEARCHED.delete(scope.conversationId);
+    }
+  };
+
+  try {
+    if (searchScope === "global") {
+      const searched = await geminiGoogleSearch({
+        config: deps.geminiSearch!,
+        query,
+        mode: "web",
+        timeoutMs,
+        signal,
+        ...(fetch !== undefined ? { fetch } : {}),
+        ...(redirectFetch !== undefined ? { redirectFetch } : {}),
+        ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+      });
+      const sources = searched.sources.slice(0, 5);
+      if (searched.summary.length === 0 && sources.length === 0) {
+        settle(false);
+        return { output: [{ type: "text", text: "没搜到相关结果" }] };
+      }
+      settle(true);
+      try {
+        deps.onSearchSuccess?.({
+          conversationId,
+          round,
+          query,
+          results: sources.map((s) => ({ title: s.title, url: s.url, brief: "" })),
+        });
+      } catch {
+        // 通用观察回调异常不得影响搜索主返回
+      }
+      const parts: string[] = [];
+      if (searched.summary.length > 0) parts.push(searched.summary);
+      if (sources.length > 0) {
+        parts.push(sources.map((s, i) => `${i + 1}. ${s.title}\n${s.url}`).join("\n\n"));
+      }
+      return { output: [{ type: "text", text: parts.join("\n\n") }] };
+    }
+
+    const results = await deepseekSearch({
+      apiKey: deps.searchKey!,
+      query,
+      count,
+      timeoutMs,
+      signal,
+      fetch,
+    });
+    const list = results.map((r) => ({
+      title: cleanSearchText(r.rawTitle, 80),
+      url: r.url,
+      brief: cleanSearchText(r.rawSummary, 300) || cleanSearchText(r.rawSnippet, 300),
+    }));
+    if (list.length === 0) {
+      settle(false);
+      return { output: [{ type: "text", text: "没搜到相关结果" }] };
+    }
+    settle(true);
+    try {
+      deps.onSearchSuccess?.({
+        conversationId,
+        round,
+        query,
+        results: list,
+      });
+    } catch {
+      // 通用观察回调异常不得影响搜索主返回
+    }
+    const text = list
+      .map((r, i) => `${i + 1}. ${r.title}\n${r.url}\n${r.brief}`)
+      .join("\n\n");
+    return { output: [{ type: "text", text }] };
+  } catch (error) {
+    settle(false);
+    // search_used 在请求前抛出；AbortError 与网络异常也必须原样透出，不能伪装成 search_failed。
+    if (!(error instanceof SearchResponseError)) throw error;
+    throw new Error(renderTemplate(deps.prompts.messages["search_failed"] ?? "搜索没成功，换个说法或直接说不知道", { query }));
+  }
+}
+
+export function createSearchTool(manifest: ToolManifest, deps: ToolPackageDeps, options: SearchToolOptions = {}): ToolRegistration {
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
     parameters: manifestParameters<SearchArgs>(manifest),
     execute: async (args, api, context) => {
-      const query = args.query.trim();
-      if (!query || query.length > 128) {
-        throw new Error(deps.prompts.messages["search_query"] ?? "query 长度不对");
-      }
-      const scope = args.scope ?? "cn";
-      if (scope !== "cn" && scope !== "global") {
-        throw new Error(deps.prompts.messages["search_scope"] ?? "scope 只能填 cn 或 global");
-      }
-      if (scope === "cn" && !deps.searchKey) {
-        throw new Error(deps.prompts.messages["search_nokey"] ?? "没有配置搜索凭据");
-      }
-      if (scope === "global" && !deps.geminiSearch) {
-        throw new Error(deps.prompts.messages["search_global_noconfig"] ?? "没有配置外网 Google 搜索通道");
-      }
-
-      // 每轮限 3 次：轮标识与出口工具的轮计数同源。缺轮标识时拒绝联网，避免无法绑定额度。
+      // 主鱼：轮标识只在这里从 LiveDoc 快照派生一次，内核与子代理共用同一把 scopeKey 额度锁
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
-      const round = live?.run?.inputs?.[0];
-      if (round === undefined || round === null) {
-        throw new Error(deps.prompts.messages["search_round_missing"] ?? "当前轮次不可用，无法搜索");
-      }
-
-      // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。
-      let state = SEARCHED.get(api.conversationId);
-      if (state === undefined || !Object.is(state.round, round)) {
-        state = { round, inFlight: 0, succeeded: 0 };
-        SEARCHED.set(api.conversationId, state);
-      }
-      if (state.inFlight + state.succeeded >= SEARCH_MAX_PER_ROUND) {
-        throw new Error(deps.prompts.messages["search_used"] ?? "这一轮搜满了");
-      }
-      state.inFlight += 1;
-      const entry = state;
-      let settled = false;
-      const settle = (ok: boolean): void => {
-        if (settled) return;
-        settled = true;
-        if (SEARCHED.get(api.conversationId) !== entry) return;
-        entry.inFlight = Math.max(0, entry.inFlight - 1);
-        if (ok) {
-          entry.succeeded += 1;
-        } else if (entry.inFlight === 0 && entry.succeeded === 0) {
-          SEARCHED.delete(api.conversationId);
-        }
-      };
-
-      try {
-        if (scope === "global") {
-          const searched = await geminiGoogleSearch({
-            config: deps.geminiSearch!,
-            query,
-            mode: "web",
-            timeoutMs,
-            signal: context?.abortSignal,
-            ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
-            ...(options.redirectFetch !== undefined ? { redirectFetch: options.redirectFetch } : {}),
-            ...(proxyUrl !== undefined ? { proxyUrl } : {}),
-          });
-          const sources = searched.sources.slice(0, 5);
-          if (searched.summary.length === 0 && sources.length === 0) {
-            settle(false);
-            return { output: [{ type: "text", text: "没搜到相关结果" }] };
-          }
-          settle(true);
-          try {
-            deps.onSearchSuccess?.({
-              conversationId: api.conversationId,
-              round,
-              query,
-              results: sources.map((s) => ({ title: s.title, url: s.url, brief: "" })),
-            });
-          } catch {
-            // 通用观察回调异常不得影响搜索主返回
-          }
-          const parts: string[] = [];
-          if (searched.summary.length > 0) parts.push(searched.summary);
-          if (sources.length > 0) {
-            parts.push(sources.map((s, i) => `${i + 1}. ${s.title}\n${s.url}`).join("\n\n"));
-          }
-          return { output: [{ type: "text", text: parts.join("\n\n") }] };
-        }
-
-        const results = await deepseekSearch({
-          apiKey: deps.searchKey!,
-          query,
-          count,
-          timeoutMs,
-          signal: context?.abortSignal,
-          fetch: options.fetch,
-        });
-        const list = results.map((r) => ({
-          title: cleanSearchText(r.rawTitle, 80),
-          url: r.url,
-          brief: cleanSearchText(r.rawSummary, 300) || cleanSearchText(r.rawSnippet, 300),
-        }));
-        if (list.length === 0) {
-          settle(false);
-          return { output: [{ type: "text", text: "没搜到相关结果" }] };
-        }
-        settle(true);
-        try {
-          deps.onSearchSuccess?.({
-            conversationId: api.conversationId,
-            round,
-            query,
-            results: list,
-          });
-        } catch {
-          // 通用观察回调异常不得影响搜索主返回
-        }
-        const text = list
-          .map((r, i) => `${i + 1}. ${r.title}\n${r.url}\n${r.brief}`)
-          .join("\n\n");
-        return { output: [{ type: "text", text }] };
-      } catch (error) {
-        settle(false);
-        // search_used 在请求前抛出；AbortError 与网络异常也必须原样透出，不能伪装成 search_failed。
-        if (!(error instanceof SearchResponseError)) throw error;
-        throw new Error(renderTemplate(deps.prompts.messages["search_failed"] ?? "搜索没成功，换个说法或直接说不知道", { query }));
-      }
+      const proxyUrl = options.proxyUrl ?? deps.xSearchProxy;
+      return execSearchKernel({
+        args,
+        scope: scopeOf(api.conversationId, live?.run?.inputs?.[0]),
+        deps,
+        ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+        ...(options.redirectFetch !== undefined ? { redirectFetch: options.redirectFetch } : {}),
+        ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+        signal: context?.abortSignal,
+      });
     },
   });
 }
