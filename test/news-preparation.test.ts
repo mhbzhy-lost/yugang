@@ -552,6 +552,76 @@ test("validateNewsDigest：跨 topic 归类合法，重复/未知引用与格式
   assert.ok(unknownTopic.includes("体育"), unknownTopic);
 });
 
+test("validateNewsDigest：closing 允许空串与纯空白（渲染不出现收尾行），超长 / 含链接 / 非字符串仍被拒", () => {
+  const input = buildNewsCandidateInput(MULTI_FEEDS);
+  const sections = [
+    { topic: "AI", items: [{ summary: "模型发布新能力", sourceRef: "0" }] },
+    { topic: "军事", items: [] },
+  ];
+  // schema 允许空串、renderNewsBroadcast 对空 closing 不渲染收尾行：校验不得误报
+  for (const closing of ["", "   ", "\n\t "]) {
+    const result = validateNewsDigest({ sections, closing }, MULTI_FEEDS, input, 5);
+    assert.equal(result.ok, true, `closing=${JSON.stringify(closing)} 应放行：${result.ok ? "" : result.reason}`);
+    if (!result.ok) continue;
+    assert.equal(result.digest.closing, "", "空白收尾应归一为空串");
+    const rendered = renderNewsBroadcast(DAY, result.digest, input.index, BROADCAST_MESSAGES);
+    assert.ok(rendered.text.includes("https://example.com/ai"), rendered.text);
+    assert.equal(rendered.text.includes("——"), false, `空收尾不得渲染收尾行：${rendered.text}`);
+  }
+  // 中间空白收敛、首尾空白去除后仍有内容的收尾照常保留
+  const padded = validateNewsDigest({ sections, closing: "  今天 先聊 这些 \t" }, MULTI_FEEDS, input, 5);
+  assert.equal(padded.ok, true, padded.ok ? "" : padded.reason);
+  if (padded.ok) assert.equal(padded.digest.closing, "今天 先聊 这些");
+
+  // 30 字恰好合法；31 字 / 含链接 / 非字符串一律拒绝并给出带 closing 的中文错因
+  const thirty = validateNewsDigest({ sections, closing: "收".repeat(30) }, MULTI_FEEDS, input, 5);
+  assert.equal(thirty.ok, true, thirty.ok ? "" : thirty.reason);
+  for (const closing of ["收".repeat(31), "详见 https://example.com/x", "详见 www.example.com", "详见 HTTP://EXAMPLE.COM", 42, null, { text: "x" }, ["x"]]) {
+    const reason = reasonOf(validateNewsDigest({ sections, closing }, MULTI_FEEDS, input, 5));
+    assert.ok(reason.includes("closing"), `closing=${JSON.stringify(closing)} → ${reason}`);
+  }
+});
+
+test("validateNewsDigest：不同 sourceRef 指向同篇新闻（同 url+title）跨板块重复时拒绝，错因指出重复与双方编号", () => {
+  const shared = { title: "同源同篇新闻", url: "https://example.com/shared", source: "ithome", publishedAt: "2026-11-07T00:00:00Z" };
+  const feeds: NewsTopicFeed[] = [
+    { topic: "AI", items: [shared] },
+    { topic: "军事", items: [{ ...shared }, { title: "军事独有", url: "https://example.com/mil", source: "thepaper", publishedAt: "2026-11-07T00:00:00Z" }] },
+  ];
+  const input = buildNewsCandidateInput(feeds);
+  const reason = reasonOf(validateNewsDigest({
+    sections: [
+      { topic: "AI", items: [{ summary: "首条", sourceRef: "0" }] },
+      { topic: "军事", items: [{ summary: "换编号重复同篇", sourceRef: "1" }, { summary: "军事独有", sourceRef: "2" }] },
+    ],
+    closing: "今天先聊这些",
+  }, feeds, input, 5));
+  assert.ok(reason.includes("重复"), reason);
+  assert.ok(reason.includes("军事") && reason.includes("第 1 条"), reason);
+  assert.ok(reason.includes('"1"') && reason.includes('"0"'), reason);
+
+  // 同标题不同链接（60s 共用日链）或同链接不同标题不算同篇，照常放行
+  const nearFeeds: NewsTopicFeed[] = [
+    { topic: "AI", items: [shared] },
+    {
+      topic: "军事",
+      items: [
+        { ...shared, url: "https://example.com/mil-same-title" },
+        { ...shared, title: "同链接不同标题" },
+        { title: "军事独有", url: "https://example.com/mil", source: "thepaper", publishedAt: "2026-11-07T00:00:00Z" },
+      ],
+    },
+  ];
+  const near = validateNewsDigest({
+    sections: [
+      { topic: "AI", items: [{ summary: "首条", sourceRef: "0" }] },
+      { topic: "军事", items: [{ summary: "同题异链", sourceRef: "1" }, { summary: "同链异题", sourceRef: "2" }, { summary: "军事独有", sourceRef: "3" }] },
+    ],
+    closing: "今天先聊这些",
+  }, nearFeeds, buildNewsCandidateInput(nearFeeds), 5);
+  assert.equal(near.ok, true, near.ok ? "" : near.reason);
+});
+
 test("renderNewsBroadcast：单条超预算只跳过该条，不连坐截断后续板块，无条目板块不留孤立标题", () => {
   const longUrl = "https://example.com/mil/" + "m".repeat(196);
   assert.equal(longUrl.length, 220);

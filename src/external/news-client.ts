@@ -24,15 +24,14 @@
  */
 import { XMLParser } from "fast-xml-parser";
 import { sanitizeExternalText, sanitizeUrl } from "./sanitize.ts";
+import { DEFAULT_DAILYHOT_API_ROOT, DEFAULT_60S_API_ROOT, DAILYHOT_ROUTES, type DailyHotSourceId } from "./news-services.ts";
 
-/** 60s 服务根地址（自建 Docker，缺省 loopback 4399；环境变量 SIXTY_BASE_URL 可覆盖缺省，测试注入 fixture 仍最高）。 */
-export const DEFAULT_60S_API_ROOT = "http://127.0.0.1:4399";
+// 服务根地址缺省与 DailyHotApi 路由的唯一定义在 news-services.ts（零第三方依赖，供部署脚本引用）；此处原地 re-export 保持对外 API 不变。
+export { DEFAULT_DAILYHOT_API_ROOT, DEFAULT_60S_API_ROOT, DAILYHOT_ROUTES } from "./news-services.ts";
+export type { DailyHotSourceId } from "./news-services.ts";
 
 /** 知乎日报官方 API（最新一期 stories）。 */
 export const DEFAULT_ZHIHU_DAILY_API = "https://news-at.zhihu.com/api/4/news/latest";
-
-/** DailyHotApi 服务根地址（自建 Docker loopback 6688；环境变量 DAILYHOT_BASE_URL 可覆盖缺省，测试注入 fixture 仍最高）。 */
-export const DEFAULT_DAILYHOT_API_ROOT = "http://127.0.0.1:6688";
 
 /** RSS 源的缺省端点（RSS 2.0）；结构体可在构造时按源覆盖（如镜像/自建转发）。 */
 export const DEFAULT_NEWS_FEEDS: Readonly<Record<RssSourceId, string>> = {
@@ -61,36 +60,7 @@ export const NEWS_TEXT_MAX = 200;
 const PINNED_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-/** DailyHotApi 社区聚合源（技术/科技媒体 + 综合门户 + 热榜），路由见 DAILYHOT_ROUTES。 */
-export type DailyHotSourceId =
-  | "36kr"
-  | "geekpark"
-  | "ifanr"
-  | "sspai"
-  | "thepaper"
-  | "qq_news"
-  | "sina_news"
-  | "toutiao"
-  | "yystv"
-  | "bilibili_hot"
-  | "zhihu_hot";
-
-/** DailyHotApi 各源路由（挂在 dailyhotRoot 下）。 */
-export const DAILYHOT_ROUTES: Readonly<Record<DailyHotSourceId, string>> = {
-  "36kr": "/36kr",
-  geekpark: "/geekpark",
-  ifanr: "/ifanr",
-  sspai: "/sspai",
-  thepaper: "/thepaper",
-  qq_news: "/qq-news",
-  sina_news: "/sina-news",
-  toutiao: "/toutiao",
-  yystv: "/yystv",
-  bilibili_hot: "/bilibili",
-  zhihu_hot: "/zhihu",
-};
-
-/** 与 fish-config 的 NEWS_SOURCES 同集的窄类型（配置侧是 string，消费处再窄化）。 */
+/** 与 fish-config 的 NEWS_SOURCES 同集的窄类型（配置侧是 string，消费处再窄化）。DailyHotApi 子集见 news-services.ts。 */
 export type NewsSourceId =
   | "60s"
   | "jiemian"
@@ -366,9 +336,14 @@ function parseRssRawItems(text: string): RawRecord[] {
   return arrOf(channel["item"]).filter((entry): entry is RawRecord => entry !== null && typeof entry === "object" && !Array.isArray(entry));
 }
 
+/** 服务根地址：入参与环境变量都先 trim，空串 / 纯空白逐级回退到缺省，最后剥尾斜杠。 */
+function resolveRoot(explicit: string | undefined, env: string | undefined, fallback: string): string {
+  return (explicit?.trim() || env?.trim() || fallback).replace(/\/+$/, "");
+}
+
 export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
-  const api60sRoot = (options.api60sRoot ?? (process.env.SIXTY_BASE_URL || DEFAULT_60S_API_ROOT)).replace(/\/+$/, "");
-  const dailyhotRoot = (options.dailyhotRoot ?? (process.env.DAILYHOT_BASE_URL || DEFAULT_DAILYHOT_API_ROOT)).replace(/\/+$/, "");
+  const api60sRoot = resolveRoot(options.api60sRoot, process.env.SIXTY_BASE_URL, DEFAULT_60S_API_ROOT);
+  const dailyhotRoot = resolveRoot(options.dailyhotRoot, process.env.DAILYHOT_BASE_URL, DEFAULT_DAILYHOT_API_ROOT);
   const feeds: Readonly<Record<RssSourceId, string>> = { ...DEFAULT_NEWS_FEEDS, ...options.feeds };
   const zhihuDailyApi = options.zhihuDailyApi ?? DEFAULT_ZHIHU_DAILY_API;
   const timeoutMs = Math.max(1, Math.floor(options.timeoutMs ?? NEWS_FETCH_TIMEOUT_MS));
@@ -492,7 +467,14 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
       const item =
         typeof entry === "string"
           ? toItem("60s", entry, dayLink, date)
-          : toItem("60s", rec(entry)["title"], strOf(rec(entry)["link"]) || dayLink, date, rec(entry)["description"]);
+          // 与 parseDailyHot 同口径：逐个候选 sanitizeUrl，脏主链不短路合法备用链（全天日链）
+          : toItem(
+            "60s",
+            rec(entry)["title"],
+            sanitizeUrl(strOf(rec(entry)["link"])) ?? sanitizeUrl(dayLink),
+            date,
+            rec(entry)["description"],
+          );
       if (item !== undefined) out.push(item);
       if (out.length >= NEWS_MAX_ITEMS_PER_SOURCE) break;
     }
@@ -507,11 +489,16 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
     const out: CollectedItem[] = [];
     for (const entry of arrOf(envelope["data"])) {
       const r = rec(entry);
-      const url = strOf(r["url"]) || strOf(r["link"]) || strOf(r["url_m"]) || strOf(r["url_pc"]);
+      // 与 parseDailyHot 同口径：逐个候选 sanitizeUrl，脏主链不短路合法备用链
+      const url =
+        sanitizeUrl(strOf(r["url"])) ??
+        sanitizeUrl(strOf(r["link"])) ??
+        sanitizeUrl(strOf(r["url_m"])) ??
+        sanitizeUrl(strOf(r["url_pc"]));
       const item = toItem(
         source,
         strOf(r["title"]) || strOf(r["word"]) || strOf(r["query"]),
-        url,
+        url ?? "",
         r["created_at"] ?? undefined,
         r["desc"] ?? r["detail"],
       );
@@ -547,8 +534,11 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
     for (const entry of arrOf(root["stories"])) {
       const r = rec(entry);
       const id = strOf(r["id"]);
-      const url = strOf(r["url"]) || (id.length > 0 ? `https://daily.zhihu.com/story/${id}` : "");
-      const item = toItem("zhihu_daily", r["title"], url, date, r["hint"]);
+      // 与 parseDailyHot 同口径：脏主链不短路 canonical story 链接
+      const url =
+        sanitizeUrl(strOf(r["url"])) ??
+        (id.length > 0 ? sanitizeUrl(`https://daily.zhihu.com/story/${id}`) : undefined);
+      const item = toItem("zhihu_daily", r["title"], url ?? "", date, r["hint"]);
       if (item !== undefined) out.push(item);
       if (out.length >= NEWS_MAX_ITEMS_PER_SOURCE) break;
     }

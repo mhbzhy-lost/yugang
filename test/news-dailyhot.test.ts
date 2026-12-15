@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  DEFAULT_60S_API_ROOT,
   DEFAULT_DAILYHOT_API_ROOT,
   DAILYHOT_ROUTES,
   NEWS_SOURCE_IDS,
@@ -169,4 +170,109 @@ test("fish-config：默认 topics 的 sources 全部在枚举内且与 fish.conf
   assert.equal(loaded.source, "file");
   assert.equal(loaded.config.news.at, "09:00");
   assert.equal(loaded.config.news.topics.length, 2);
+});
+
+test("news-client：api60sRoot / dailyhotRoot 先 trim 再剥尾斜杠；入参或环境变量为空串/纯空白时回退缺省根地址", async () => {
+  const fixedNow = new Date("2026-12-15T02:30:00.000Z");
+  const seen: string[] = [];
+  const fetchImpl = (async (target: string | URL) => {
+    const url = String(target);
+    seen.push(url);
+    const body = url.endsWith("/v2/60s")
+      ? { code: 200, data: { link: "https://example.com/60s/day", created_at: "2026-12-15", news: ["标题一"] } }
+      : { code: 200, updateTime: "2026-12-15T01:00:00.000Z", data: [{ title: "标题一", url: "https://example.com/36kr" }] };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+
+  // 1. 显式入参：首尾空白 + 尾斜杠 → 先 trim 再剥尾斜杠
+  const explicit = createNewsClient({
+    api60sRoot: "  http://sixty.test:4399/ \n",
+    dailyhotRoot: "\thttp://dailyhot.test:6688// ",
+    fetchImpl,
+    now: () => fixedNow,
+  });
+  await explicit.fetchSource("60s");
+  await explicit.fetchSource("36kr");
+  assert.deepEqual(seen, ["http://sixty.test:4399/v2/60s", "http://dailyhot.test:6688/36kr"]);
+
+  // 2. 入参纯空白 → 落到环境变量；环境变量纯空白 → 回退缺省根地址（环境变量首尾空白同样先 trim）
+  const savedSixty = process.env["SIXTY_BASE_URL"];
+  const savedDailyhot = process.env["DAILYHOT_BASE_URL"];
+  process.env["SIXTY_BASE_URL"] = "   ";
+  process.env["DAILYHOT_BASE_URL"] = " http://dailyhot.test:6688/ ";
+  try {
+    seen.length = 0;
+    const viaEnv = createNewsClient({ api60sRoot: "", dailyhotRoot: "  ", fetchImpl, now: () => fixedNow });
+    await viaEnv.fetchSource("60s");
+    await viaEnv.fetchSource("36kr");
+    assert.deepEqual(seen, [`${DEFAULT_60S_API_ROOT}/v2/60s`, "http://dailyhot.test:6688/36kr"]);
+  } finally {
+    if (savedSixty === undefined) delete process.env["SIXTY_BASE_URL"];
+    else process.env["SIXTY_BASE_URL"] = savedSixty;
+    if (savedDailyhot === undefined) delete process.env["DAILYHOT_BASE_URL"];
+    else process.env["DAILYHOT_BASE_URL"] = savedDailyhot;
+  }
+});
+
+test("news-client：60s / 热榜 / 知乎日报 主链非法时回退合法备用链，不被脏主链短路；全部合法时优先级不变", async () => {
+  const fixedNow = new Date("2026-12-15T02:30:00.000Z");
+  const ZHIHU_API = "https://zhihu.test/api/4/news/latest";
+  const fetchImpl = (async (target: string | URL) => {
+    const url = String(target);
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    if (url === "http://sixty.test:4399/v2/60s") {
+      return json({
+        code: 200,
+        data: {
+          link: "https://example.com/60s/day",
+          created_at: "2026-12-15",
+          news: [
+            { title: "脏主链回退全天日链", link: "https://example.com/a b", description: "d" },
+            { title: "合法主链照常保留", link: "https://example.com/own" },
+          ],
+        },
+      });
+    }
+    if (url === "http://sixty.test:4399/v2/weibo") {
+      return json({
+        code: 200,
+        data: [
+          { title: "主链含空格回退 url_m", url: "https://weibo.com/x y", url_m: "https://m.weibo.cn/1" },
+          { title: "url 与 url_m 皆脏回退 url_pc", url: "https://weibo.com/x y", url_m: "https://m.weibo.cn/a b", url_pc: "https://weibo.com/2" },
+          { title: "全部候选皆脏应丢弃", url: "javascript:alert(1)", link: "https://weibo.com/1 2", url_m: "", url_pc: "https://weibo.com/3\t4" },
+          { title: "全合法时优先 url", url: "https://weibo.com/u", link: "https://weibo.com/l", url_m: "https://weibo.com/m", url_pc: "https://weibo.com/p" },
+          { title: "缺 url 时退 link", link: "https://weibo.com/l", url_m: "https://weibo.com/m" },
+        ],
+      });
+    }
+    if (url === ZHIHU_API) {
+      return json({
+        date: "20261215",
+        stories: [
+          { title: "知乎脏主链回退 story 链接", id: "123", url: "https://daily.zhihu.com/a b" },
+          { title: "知乎合法主链照常保留", id: "124", url: "https://daily.zhihu.com/story/124" },
+        ],
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+  const client = createNewsClient({ api60sRoot: "http://sixty.test:4399", zhihuDailyApi: ZHIHU_API, fetchImpl, now: () => fixedNow });
+
+  assert.deepEqual(
+    (await client.fetchSource("60s")).map((item) => item.url),
+    ["https://example.com/60s/day", "https://example.com/own"],
+  );
+  assert.deepEqual(
+    (await client.fetchSource("weibo_hot")).map((item) => item.url),
+    ["https://m.weibo.cn/1", "https://weibo.com/2", "https://weibo.com/u", "https://weibo.com/l"],
+  );
+  assert.deepEqual(
+    (await client.fetchSource("zhihu_daily")).map((item) => item.url),
+    ["https://daily.zhihu.com/story/123", "https://daily.zhihu.com/story/124"],
+  );
+  assert.deepEqual(
+    (await client.fetchSource("60s")).map((item) => item.title),
+    ["脏主链回退全天日链", "合法主链照常保留"],
+  );
 });

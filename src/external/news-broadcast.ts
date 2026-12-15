@@ -131,6 +131,9 @@ export function validateNewsDigest(
   }
   const byTopic = new Map<string, NewsDigestSection>();
   const usedRefs = new Set<string>();
+  // 同篇识别键与 news-client 的 collect 去重同口径（url + title）：60s 多条共用一条日链，仅凭 url 会误判；
+  // 共享同源的不同 topic 候选池会给同一篇新闻发不同 sourceRef，仅凭 sourceRef 会漏判。value = 首次引用的 sourceRef。
+  const usedArticles = new Map<string, string>();
   for (const value of root["sections"]) {
     const section = objectOf(value);
     if (!section || !exactKeys(section, ["topic", "items"]) || !Array.isArray(section["items"])) {
@@ -154,14 +157,24 @@ export function validateNewsDigest(
       if (!summary) {
         return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条 summary 须为 1–60 字且不含链接` };
       }
-      // 允许把候选清单里任意条目归入任意板块；只禁全篇重复引用。
-      if (!candidates.index.has(sourceRef)) {
+      // 允许把候选清单里任意条目归入任意板块；只禁全篇重复引用（同 sourceRef 与同篇两种口径）。
+      const news = candidates.index.get(sourceRef);
+      if (!news) {
         return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条引用了不存在的 sourceRef "${sourceRef}"` };
       }
       if (usedRefs.has(sourceRef)) {
         return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条重复引用了 sourceRef "${sourceRef}"` };
       }
+      const articleKey = articleKeyOf(news);
+      const firstRef = usedArticles.get(articleKey);
+      if (firstRef !== undefined) {
+        return {
+          ok: false,
+          reason: `板块「${topic}」第 ${idx + 1} 条 sourceRef "${sourceRef}" 与已引用的 sourceRef "${firstRef}" 是同一篇新闻，不得重复播报`,
+        };
+      }
       usedRefs.add(sourceRef);
+      usedArticles.set(articleKey, sourceRef);
       items.push({ summary, sourceRef });
     }
     byTopic.set(topic, { topic, items });
@@ -175,7 +188,17 @@ export function validateNewsDigest(
   }
   if (byTopic.size > 0) return { ok: false, reason: `存在未知板块「${[...byTopic.keys()].join("」「")}」` };
   if (sections.length === 0) return { ok: false, reason: "至少需要保留 1 条新闻" };
-  const closing = cleanText(root["closing"], 30);
-  if (closing === undefined) return { ok: false, reason: "closing 超过 30 字或包含链接" };
+  // closing 与 schema（无 minLength）及 renderNewsBroadcast（空串不渲染收尾行）对齐：
+  // 只拒非字符串、超 30 字或含链接；空串 / 纯空白合法，清洗后为空串即不渲染收尾行。
+  if (typeof root["closing"] !== "string") return { ok: false, reason: "closing 须为不超过 30 字且不含链接的字符串" };
+  const closing = sanitizeExternalText(root["closing"], { maxLen: 30 });
+  if ([...root["closing"]].length > 30 || /(?:https?:\/\/|www\.)/i.test(closing)) {
+    return { ok: false, reason: "closing 超过 30 字或包含链接" };
+  }
   return { ok: true, digest: { sections, closing } };
+}
+
+/** 同篇新闻识别键（url + title），与 news-client.collect 的去重键一致。 */
+function articleKeyOf(news: NewsItem): string {
+  return `${news.url}\n${news.title}`;
 }

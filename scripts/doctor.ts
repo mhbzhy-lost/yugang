@@ -6,7 +6,8 @@ import { AUTH_PATH, DATA_HOME as HOME, REPO_ROOT } from "../src/paths.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { newsTargetGroup, sixtyHealth } from "./lib/deps.ts";
+import { newsTargetGroup, sixtyHealth, dailyhotHealth, effectiveNewsTopics, needsDailyhotSource, needsSixtySource, serviceBaseUrl } from "./lib/deps.ts";
+import { DEFAULT_DAILYHOT_API_ROOT, DEFAULT_60S_API_ROOT } from "../src/external/news-services.ts";
 import { IlinkStateStore } from "../src/adapters/wechat/ilink-state.ts";
 
 
@@ -70,10 +71,18 @@ const models = resolve("config/models.json");
 check(existsSync(models), "config/models.json", "cp config/models.example.json config/models.json（本机配置，gitignore）");
 check(existsSync(resolve("config/auth.json")), "config/auth.json", "npm run creds import");
 
-// 新闻：只有配置了 targetGroup 才查 60s（开发机不需要）
+// 新闻：只有配置了 targetGroup 才查（开发机不需要）。按当前生效 topics 实际引用的源按需探活：
+// 缺省 topic 以 DailyHotApi 为主，既不漏检 dailyhot，也不在纯 DailyHot 配置下误报 60s。
 if (newsTargetGroup().length > 0) {
-  const base = process.env.SIXTY_BASE_URL ?? "http://127.0.0.1:4399";
-  check(await sixtyHealth(base), `60s 新闻服务 ${base} 可达`, "npm run deps，或按 runbook 起 60s 容器");
+  const topics = effectiveNewsTopics();
+  if (needsDailyhotSource(topics)) {
+    const base = serviceBaseUrl(process.env.DAILYHOT_BASE_URL, DEFAULT_DAILYHOT_API_ROOT);
+    check(await dailyhotHealth(base), `dailyhot 新闻服务 ${base} 可达`, "docker compose up -d dailyhot（compose.yaml 侧车），或核对 DAILYHOT_BASE_URL");
+  }
+  if (needsSixtySource(topics)) {
+    const base = serviceBaseUrl(process.env.SIXTY_BASE_URL, DEFAULT_60S_API_ROOT);
+    check(await sixtyHealth(base), `60s 新闻服务 ${base} 可达`, "npm run deps，或按 runbook 起 60s 容器");
+  }
 }
 
 // 视频抽帧依赖（可缺省：缺了只是没有画面描述，元信息仍可用）

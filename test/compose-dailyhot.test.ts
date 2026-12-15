@@ -10,7 +10,7 @@ const DAILYHOT_IMAGE =
   "ghcr.io/imsyy/dailyhotapi@sha256:748fc79d29a422f512018e8a58ef1a0e20306dd6254637933960573fa37b1e5e";
 
 /**
- * 从 compose.yaml 切出指定服务的文本块：从 `  <service>:` 行之后到下一个顶层键（`networks:` 等）
+ * 从 compose.yaml 切出指定服务的文本块：从 `  <service>:` 行之后到下一个顶层键（`networks:` 等，第 0 列）
  * 或下一个二空格缩进的服务键为止。
  */
 function extractServiceBlock(compose: string, service: string): string | undefined {
@@ -18,7 +18,7 @@ function extractServiceBlock(compose: string, service: string): string | undefin
   const match = headerRe.exec(compose);
   if (!match) return undefined;
   const rest = compose.slice(match.index + match[0].length);
-  const nextTop = rest.search(/^(?:\\S| {2}[a-z][a-z0-9_-]*:)/m);
+  const nextTop = rest.search(/^(?:\S| {2}[a-z][a-z0-9_-]*:)/m);
   return nextTop >= 0 ? rest.slice(0, nextTop) : rest;
 }
 
@@ -55,28 +55,69 @@ test("compose.yaml 新增 dailyhot 侧车：固定 digest、内网 container_nam
   assert.doesNotMatch(compose, /^volumes:/m, "compose.yaml 不得引入顶层 named volume");
 });
 
+test("extractServiceBlock：目标服务位于 services 末尾、紧邻顶层 networks: 时不吞入 networks 段；注释里的示例不参与结构断言", () => {
+  // 合成样例：dailyhot 是最后一个服务，紧邻第 0 列的顶层 networks:（第 0 列非空白 = 顶层键边界）
+  const synthetic = [
+    "services:",
+    "  fish:",
+    "    depends_on:",
+    "      - sixty",
+    "      # - dailyhot  ← 注释里的示例不算数",
+    "  dailyhot:",
+    "    image: ghcr.io/imsyy/dailyhotapi@sha256:abc",
+    "",
+    "networks:",
+    "  default:",
+    "  sandbox-net:",
+    "    internal: true",
+    "",
+    "# **没有任何 named volume**",
+    "",
+  ].join("\n");
+
+  const tail = extractServiceBlock(synthetic, "dailyhot");
+  assert.ok(tail !== undefined && tail.length > 0, "必须能切出位于 services 末尾的服务块");
+  assert.match(tail, /^\s+image:\s*ghcr\.io\/imsyy\/dailyhotapi@sha256:abc\s*$/m);
+  assert.doesNotMatch(tail, /^networks:/m, "服务块必须在第 0 列顶层键处截止，不得吞入 networks: 段");
+  assert.doesNotMatch(tail, /sandbox-net/, "服务块不得夹带 networks: 下的条目");
+
+  // 注释剥离后，注释里的示例不得替真实配置背书：fish 的 depends_on 实际只有 sixty
+  const fishOnly = stripComments(extractServiceBlock(synthetic, "fish") ?? "");
+  assert.match(fishOnly, /depends_on:\s*\n\s+-\s+sixty\b/, "剥离注释不影响真实条目");
+  assert.doesNotMatch(fishOnly, /depends_on:\s*(?:\n\s+-\s+\S+)*\n\s+-\s+dailyhot\b/, "注释里的「- dailyhot」不得被当成 depends_on 条目");
+
+  // 真实 compose.yaml：最后一个服务 browser 后面紧跟顶层 networks:，同样不得被吞入
+  const real = readFileSync(`${ROOT}compose.yaml`, "utf8");
+  const browser = extractServiceBlock(real, "browser") ?? "";
+  assert.match(browser, /^\s+BROWSER_PORT:\s*"9333"\s*$/m, "必须切到 browser 服务自己的环境变量");
+  assert.doesNotMatch(browser, /^networks:/m, "browser 块不得吞入顶层 networks: 段");
+  assert.doesNotMatch(browser, /internal:\s*true/, "browser 块不得夹带 sandbox-net 的 internal: true");
+});
+
 test("fish 服务接入 dailyhot：depends_on、DAILYHOT_BASE_URL 与 NO_PROXY 同步，且既有 NO_PROXY 清单零回归", () => {
   const compose = readFileSync(`${ROOT}compose.yaml`, "utf8");
 
+  // 结构断言一律针对剥离注释后的 fish 块：注释里的示例（如「- dailyhot」「NO_PROXY: …」）不得替真实配置背书
+  const fishBlock = stripComments(extractServiceBlock(compose, "fish") ?? "");
+  assert.ok(fishBlock.length > 0, "compose.yaml 必须能切出 fish 服务块");
+
   assert.match(
-    compose,
+    fishBlock,
     /depends_on:\s*(?:\n\s+-\s+\S+)*\n\s+-\s+dailyhot\b/,
     "fish.depends_on 必须保持 list 语法并包含 dailyhot",
   );
   for (const dep of ["sixty", "cliproxyapi", "sandbox", "browser"]) {
     assert.match(
-      compose,
+      fishBlock,
       new RegExp(`depends_on:\\s*(?:\\n\\s+-\\s+\\S+)*\\n\\s+-\\s+${dep}\\b`),
       `fish.depends_on 必须仍然包含 ${dep}`,
     );
   }
 
-  const fishBlock = stripComments(extractServiceBlock(compose, "fish") ?? "");
-  assert.ok(fishBlock.length > 0, "compose.yaml 必须能切出 fish 服务块");
   assert.match(fishBlock, /^\s+DAILYHOT_BASE_URL:\s*http:\/\/dailyhot:6688\s*$/m, "fish 必须注入 DAILYHOT_BASE_URL=http://dailyhot:6688");
   assert.match(fishBlock, /^\s+SIXTY_BASE_URL:\s*http:\/\/sixty:4399\s*$/m, "sixty 保留（slang 与微博/百度热榜仍依赖），SIXTY_BASE_URL 不得被移除");
 
-  const noProxyLine = compose.split("\n").find((line) => line.includes("NO_PROXY:")) ?? "";
+  const noProxyLine = fishBlock.split("\n").find((line) => line.includes("NO_PROXY:")) ?? "";
   assert.ok(noProxyLine.length > 0, "fish 必须声明 NO_PROXY");
   for (const host of ["dailyhot", "cliproxyapi", "sixty", "sandbox", "browser", "host.docker.internal"]) {
     assert.ok(noProxyLine.includes(host), `fish.NO_PROXY 必须包含 ${host}：${noProxyLine}`);
