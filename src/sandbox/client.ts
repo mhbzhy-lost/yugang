@@ -250,11 +250,11 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
 
   /**
    * 封顶读二进制响应体：累计超过 limit 立即 cancel 读取器并抛 invalid_response，不整包缓冲后才校验；
-   * 没有 body 的响应对象退回 arrayBuffer()。
+   * 没有 body 的响应对象退回 arrayBuffer()。signal 让挂起的读流也能被取消打断（中止原样上抛，不裹成「读取失败」）。
    */
-  async function readBinaryBody(res: Response, limit: number): Promise<Buffer> {
+  async function readBinaryBody(res: Response, limit: number, signal?: AbortSignal): Promise<Buffer> {
     try {
-      return await readBytesCapped(res, limit);
+      return await readBytesCapped(res, limit, { signal });
     } catch (error) {
       if (error instanceof ResponseTooLargeError) {
         throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
@@ -383,7 +383,7 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
       }
       let data: Buffer;
       try {
-        data = await readBinaryBody(res, limit);
+        data = await readBinaryBody(res, limit, signal);
       } catch (err) {
         // 分块读取自己抛出的「超过大小上限」原样透传，不裹成「读取失败」
         if (err instanceof SandboxClientError) throw err;

@@ -62,10 +62,10 @@ const services = new Map<string, ServiceState>();
 const MODEL_SWITCH_TIMEOUT_MS = 180_000;
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 
-/** 封顶读音频字节；超限统一抛 errMsg（tts_audio_too_large），读流过程中的 abort/网络异常原样上抛。 */
-async function readAudioBounded(res: Response, limit: number, errMsg: string): Promise<Buffer> {
+/** 封顶读音频字节；超限统一抛 errMsg（tts_audio_too_large），读流过程中的 abort/网络异常原样上抛；signal 让挂起的读流也能被超时 / 取消打断。 */
+async function readAudioBounded(res: Response, limit: number, errMsg: string, signal?: AbortSignal): Promise<Buffer> {
   try {
-    return await readBytesCapped(res, limit);
+    return await readBytesCapped(res, limit, { signal });
   } catch (error) {
     if (error instanceof ResponseTooLargeError) throw new Error(errMsg);
     throw error;
@@ -204,17 +204,18 @@ async function synthesizeLocked(config: TtsConfig, text: string, mediaRoot: stri
     if (config.speed !== undefined) body["speed"] = config.speed;
 
     const timeout = AbortSignal.timeout(config.timeoutMs ?? 120_000);
+    const reqSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
     const response = await fetch(config.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+      signal: reqSignal,
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       throw new Error(`tts_http_${response.status}`);
     }
-    return await readAudioBounded(response, MAX_AUDIO_BYTES, "tts_audio_too_large");
+    return await readAudioBounded(response, MAX_AUDIO_BYTES, "tts_audio_too_large", reqSignal);
   };
 
   try {
@@ -341,7 +342,7 @@ async function synthesizeQwenTts(config: TtsConfig, text: string, mediaRoot: str
         await dl.body?.cancel().catch(() => {});
         throw new Error(`tts_download_http_${dl.status}`);
       }
-      raw = await readAudioBounded(dl, MAX_AUDIO_BYTES, "tts_audio_too_large");
+      raw = await readAudioBounded(dl, MAX_AUDIO_BYTES, "tts_audio_too_large", mergedSignal);
     } else {
       throw new Error("tts_invalid_response");
     }

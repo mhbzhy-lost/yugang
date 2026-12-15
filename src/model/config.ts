@@ -345,6 +345,8 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     const embRef = roleRef(roles, "embedding") as EmbeddingRoleRef;
     const embProvider = file.providers[embRef.provider];
     if (!embProvider) throw new Error(`models.embedding 的 provider 不在 providers 里：${embRef.provider}`);
+    // 与对话角色同款结构校验（不要求 models 数组）：非字符串 baseUrl / proxy 在这里落回中文错因，不漏成运行时 TypeError
+    validateProviderConfigShape(embProvider, embRef.provider, { requireModels: false });
     const baseUrl = typeof embProvider.baseUrl === "string" ? embProvider.baseUrl.trim() : "";
     if (!baseUrl) throw new Error(`models.embedding 的 provider「${embRef.provider}」缺少 baseUrl`);
     const dimensions = embRef.dimensions === undefined ? 512 : validateEmbeddingDimensions(embRef.dimensions, "models.embedding.dimensions");
@@ -414,6 +416,8 @@ function buildWanImage(
 ): NonNullable<FishModelsSelection["wanImage"]> {
   const provider = providers[ref.provider];
   if (!provider) throw new Error(`${where} 的 provider 不在 providers 里：${ref.provider}`);
+  // 不要求 models 数组（wan 通道只认 baseUrl / proxy），但结构必须合法：数字 baseUrl 不能漏到下面 .replace 炸 TypeError
+  validateProviderConfigShape(provider, ref.provider, { requireModels: false });
   const stored = readCredentialFile(credentialsPath, ref.provider);
   const apiKey = stored?.type === "api_key" ? stored.key : undefined;
   if (!apiKey) throw new Error(`${where} 没有可用 API key：${credentialsPath}`);
@@ -429,6 +433,7 @@ function buildImage(
 ): NonNullable<FishModelsSelection["image"]> {
   const provider = providers[ref.provider];
   if (!provider) throw new Error(`${where} 的 provider 不在 providers 里：${ref.provider}`);
+  validateProviderConfigShape(provider, ref.provider, { requireModels: false });
   return { provider: ref.provider, modelId: ref.model, ...(provider.proxy ? { proxy: provider.proxy } : {}) };
 }
 

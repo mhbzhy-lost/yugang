@@ -124,10 +124,10 @@ function cleanHotlistTitle(rawTitle: string): string {
   return sanitized.replace(/^#+|#+$/g, "").trim();
 }
 
-async function readJsonCapped(res: Response, maxBytes: number): Promise<unknown> {
+async function readJsonCapped(res: Response, maxBytes: number, signal?: AbortSignal): Promise<unknown> {
   let text: string;
   try {
-    text = await readBodyCapped(res, maxBytes);
+    text = await readBodyCapped(res, maxBytes, { signal });
   } catch (error) {
     if (error instanceof ResponseTooLargeError) throw new Error(`响应超限(>${maxBytes}B)`);
     throw error;
@@ -247,7 +247,7 @@ export async function fetchSlangHotlistCandidates(options: {
           await Promise.resolve(res.body?.cancel()).catch(() => undefined);
           throw new Error(`HTTP ${res.status}`);
         }
-        const json = await readJsonCapped(res, maxBytes);
+        const json = await readJsonCapped(res, maxBytes, reqSignal);
         const titles = extractTitlesFromEnvelope(json, source);
         markHealthOk(healthStates, source, log);
         return { source, titles };

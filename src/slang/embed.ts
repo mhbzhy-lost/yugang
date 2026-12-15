@@ -121,10 +121,10 @@ function isAbortOrTimeoutName(error: unknown): boolean {
   return name === "AbortError" || name === "TimeoutError";
 }
 
-/** 封顶读 Embedding 响应体，超限统一包成 bad_response（保持既有文案）。 */
-async function readEmbeddingBodyText(res: Response, maxBytes: number): Promise<string> {
+/** 封顶读 Embedding 响应体，超限统一包成 bad_response（保持既有文案）；signal 让挂起的读流也能被超时 / 取消打断。 */
+async function readEmbeddingBodyText(res: Response, maxBytes: number, signal?: AbortSignal): Promise<string> {
   try {
-    return await readBodyCapped(res, maxBytes);
+    return await readBodyCapped(res, maxBytes, { signal });
   } catch (error) {
     if (error instanceof ResponseTooLargeError) {
       throw new EmbeddingUnavailableError("bad_response", `Embedding 响应超限(>${maxBytes}B)`);
@@ -263,7 +263,7 @@ export function createEmbeddingClient(
         throw new EmbeddingUnavailableError("http_error", `Embedding HTTP ${res.status}${suffix}`);
       }
 
-      const bodyText = await readEmbeddingBodyText(res, MAX_RESPONSE_BYTES);
+      const bodyText = await readEmbeddingBodyText(res, MAX_RESPONSE_BYTES, reqSignal);
       const { vectors, promptTokens, totalTokens } = parseEmbeddingsResponse(bodyText, batch.length);
       if (options?.onUsage && (promptTokens > 0 || totalTokens > 0)) {
         try {

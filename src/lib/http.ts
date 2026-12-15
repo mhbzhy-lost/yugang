@@ -4,7 +4,7 @@
  * 8 处私有 `readBodyCapped` / `readBytesCapped` 的唯一事实源：
  * - 先看 `content-length` 声明，超限立即 cancel 并抛带 `declaredBytes` 的 `ResponseTooLargeError`；
  * - 流式分块累计超限同样立即 cancel 读取器，绝不整包缓冲后才校验；
- * - `reader.read()` 与 `AbortSignal` race：挂死的流也能被超时 / 取消信号打断并 cancel；
+ * - `reader.read()`（以及无流回退的 `arrayBuffer()` / `text()`）与 `AbortSignal` race：挂死的流也能被超时 / 取消信号打断并 cancel；
  * - 没有 ReadableStream body 的响应对象（204 / 测试替身）退回 `arrayBuffer()` / `text()` 并同样封顶。
  *
  * 调用方按各自领域错误类型（SearchResponseError / SandboxClientError / ...）重新包装，`ResponseTooLargeError`
@@ -13,7 +13,7 @@
 import { toAbortError } from "./abort.ts";
 
 export interface ReadCappedOptions {
-  /** 与每次 `reader.read()` race 的中止信号。 */
+  /** 与每次 `reader.read()`（及无流回退的 `arrayBuffer()` / `text()`）race 的中止信号。 */
   readonly signal?: AbortSignal;
   /** 报错文案前缀（如 `B站`），仅用于拼 `ResponseTooLargeError.message`。 */
   readonly label?: string;
@@ -74,13 +74,13 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Pro
   });
 }
 
-/** 读取没有 ReadableStream body 的响应（204 / 测试替身），同样按 maxBytes 封顶。 */
-async function readBodyless(response: Response, maxBytes: number, label?: string): Promise<Buffer> {
+/** 读取没有 ReadableStream body 的响应（204 / 测试替身），同样按 maxBytes 封顶，并与 AbortSignal race：挂起的 arrayBuffer() / text() 也能被超时 / 取消信号打断。 */
+async function readBodyless(response: Response, maxBytes: number, signal: AbortSignal | undefined, label?: string): Promise<Buffer> {
   let bytes: Buffer;
   if (typeof response.arrayBuffer === "function") {
-    bytes = Buffer.from(await response.arrayBuffer());
+    bytes = Buffer.from(await raceAbort(response.arrayBuffer(), signal));
   } else {
-    bytes = Buffer.from(await response.text(), "utf8");
+    bytes = Buffer.from(await raceAbort(response.text(), signal), "utf8");
   }
   if (bytes.byteLength > maxBytes) throw new ResponseTooLargeError(maxBytes, undefined, label);
   return bytes;
@@ -104,7 +104,7 @@ export async function readBytesCapped(response: Response, maxBytes: number, opti
 
   const body = response.body as ReadableStream<Uint8Array> | null | undefined;
   const reader = body && typeof body.getReader === "function" ? body.getReader() : undefined;
-  if (!reader) return await readBodyless(response, maxBytes, label);
+  if (!reader) return await readBodyless(response, maxBytes, signal, label);
 
   const chunks: Uint8Array[] = [];
   let total = 0;

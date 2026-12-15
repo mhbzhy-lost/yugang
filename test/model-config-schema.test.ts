@@ -54,6 +54,10 @@ test("validateSseTimeoutShape：合法值换算毫秒，未知键 / 越界 / 非
   assert.equal(validateSseTimeoutShape(undefined, "p"), undefined);
 
   assert.throws(() => validateSseTimeoutShape({ badKey: 10 }, "p"), /provider「p」的 sseTimeout 包含不支持的键「badKey」/);
+  // 未知键按原始键名报，不走点路径格式化（否则带连字符 / 数字 / 特殊字符的键会变成 ["first-event-seconds"]）
+  assert.throws(() => validateSseTimeoutShape({ "first-event-seconds": 10 }, "p"), /sseTimeout 包含不支持的键「first-event-seconds」/);
+  assert.throws(() => validateSseTimeoutShape({ "3600": 1 }, "p"), /sseTimeout 包含不支持的键「3600」/);
+  assert.throws(() => validateSseTimeoutShape({ "a/b~c": 1 }, "p"), /sseTimeout 包含不支持的键「a\/b~c」/);
   for (const bad of [0, 601, NaN, "25", null]) {
     assert.throws(
       () => validateSseTimeoutShape({ firstEventSeconds: bad }, "p"),
@@ -207,4 +211,40 @@ test("全局角色引用与 loadProviderConfig：形状错误走 schema 模块�
   });
   throwsMessage(() => loadFishModels({ modelsPath, credentialsPath }), "models.drawer 必须同时写 provider 和 model");
   assert.throws(() => loadProviderConfig("empty", { modelsPath, credentialsPath }), /provider「empty」缺少 models 数组/);
+});
+
+test("wan_image / image / embedding 引用的 provider 同样过结构校验（requireModels: false）：非字符串 proxy / baseUrl 不再漏成运行时 TypeError", () => {
+  const main = { provider: "gw", model: "Fast" };
+  const wanRef = { provider: "wan", model: "wan25" };
+  // 旧实现在这里直接拿 number 调 .replace / 当代理 URL 用，报的是未包装的 TypeError；现在必须落回既有结构错因
+  const badProxy = scratch({ models: { main, wan_image: wanRef }, providers: { gw: GW, wan: { baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", proxy: 7897 } } });
+  assert.throws(() => loadFishModels(badProxy), /models\.json 的 provider「wan」结构不合法.*\bproxy\b/);
+  const badBaseUrl = scratch({ models: { main, wan_image: wanRef }, providers: { gw: GW, wan: { baseUrl: 123 } } });
+  assert.throws(() => loadFishModels(badBaseUrl), /provider「wan」结构不合法.*\bbaseUrl\b/);
+  const badImage = scratch({
+    models: { main, image: { provider: "img", model: "dall-e" } },
+    providers: { gw: GW, img: { baseUrl: "https://x/v1", proxy: ["http://proxy"] } },
+  });
+  assert.throws(() => loadFishModels(badImage), /provider「img」结构不合法.*\bproxy\b/);
+  const badEmbedding = scratch({
+    models: { main, embedding: { provider: "emb", model: "text-embedding-v3", dimensions: 1024 } },
+    providers: { gw: GW, emb: { baseUrl: "https://x/v1", proxy: { host: "http://proxy" } } },
+  });
+  assert.throws(() => loadFishModels(badEmbedding), /provider「emb」结构不合法.*\bproxy\b/);
+
+  // 合法 provider 照常：models 省略 / null / 空数组都不要求（requireModels: false），可选键类型正确即可
+  const ok = scratch({
+    models: { main, wan_image: wanRef, image: { provider: "img", model: "dall-e" }, embedding: { provider: "emb", model: "text-embedding-v3", dimensions: 1024 } },
+    providers: {
+      gw: GW,
+      wan: { baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1/" },
+      img: { baseUrl: "https://x/v1", models: null },
+      emb: { baseUrl: "https://x/v1", models: [] },
+    },
+  });
+  writeFileSync(ok.credentialsPath, JSON.stringify({ gw: { key: FAKE_KEY }, wan: { key: FAKE_KEY }, emb: { key: FAKE_KEY } }), { mode: 0o600 });
+  const selection = loadFishModels(ok);
+  assert.equal(selection.wanImage?.baseUrl, "https://dashscope.aliyuncs.com", "合法 wan 通道照常解析，仍剥掉 /compatible-mode/v1 后缀");
+  assert.equal(selection.image?.provider, "img");
+  assert.equal(selection.embedding?.dimensions, 1024);
 });

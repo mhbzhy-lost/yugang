@@ -240,6 +240,19 @@ test("checkSoftObjectBlock：凭据红线先于形状校验整块拒绝；findCr
     "任意深度、大小写不敏感",
   );
   assert.equal(check({ enabled: true, tags: ["key"] }).ok, true, "值里出现凭据词不算，只看键名");
+  // 数组元素里的对象同样下探：嵌在数组里的凭据键不能绕过整块拒绝（旧实现遇数组停止递归）
+  assert.equal(findCredentialKey({ models: [{ apiKey: "sk-x" }] }, "demo"), "demo.models.0.apiKey");
+  assert.equal(findCredentialKey({ list: [{ nested: { token: "t" } }] }, "demo"), "demo.list.0.nested.token");
+  assert.equal(
+    rejectReason(check({ enabled: true, tags: [], extra: [{ apiKey: "sk-..." }] })),
+    "demo.extra.0.apiKey 不得写入 fish.config.json，凭据放 config/auth.json",
+    "未知数组键内含凭据样键名同样整块拒绝",
+  );
+  assert.equal(
+    rejectReason(spec("drawRemote").check({ enabled: true, extra: [{ apiKey: "sk-..." }] })),
+    "drawRemote.extra.0.apiKey 不得写入 fish.config.json，凭据放 config/auth.json",
+    "真实块同款：数组嵌套的凭据键不能绕过 drawRemote 红线",
+  );
 
   assert.equal(findCredentialKey({ models: { apiKey: 1 } }, "drawRemote"), "drawRemote.models.apiKey");
   assert.equal(findCredentialKey({ x: { refresh: "r" } }, "slang"), "slang.x.refresh");

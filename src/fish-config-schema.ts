@@ -171,9 +171,10 @@ export function checkSoftObjectBlock<T extends object, R = Partial<T>>(
 /**
  * 在块里递归找第一个像凭据的键，返回它相对块根的点路径（如 drawRemote.models.apiKey）；没有返回 undefined。
  * 顶层与嵌套层都要扫，所以不写死层数；深度封顶（CREDENTIAL_SCAN_MAX_DEPTH）只为防环形对象。
+ * 数组也要下探（Object.entries 对数组给出索引键，路径形如 `demo.models.0.apiKey`）：凭据键嵌在数组元素里同样命中。
  */
 export function findCredentialKey(raw: unknown, prefix: string, depth = 0): string | undefined {
-  if (!isPlainObject(raw) || depth > CREDENTIAL_SCAN_MAX_DEPTH) return undefined;
+  if (!raw || typeof raw !== "object" || depth > CREDENTIAL_SCAN_MAX_DEPTH) return undefined;
   for (const [key, child] of Object.entries(raw)) {
     const at = `${prefix}.${key}`;
     if (CREDENTIAL_KEY_RE.test(key)) return at;

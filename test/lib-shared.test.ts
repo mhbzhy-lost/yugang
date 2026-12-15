@@ -84,6 +84,42 @@ test("http: readBytesCapped 封顶、保留 declaredBytes 并对挂起流响应 
   assert.equal(hungCancelled, true);
 });
 
+test("http: readBytesCapped 无流回退分支（body: null）同样响应 AbortSignal，挂起的 arrayBuffer() / text() 立即中止", async () => {
+  const hungBodyless = (method: "arrayBuffer" | "text"): Response =>
+    ({
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: method === "arrayBuffer" ? () => new Promise<ArrayBuffer>(() => {}) : undefined,
+      text: method === "text" ? () => new Promise<string>(() => {}) : () => Promise.resolve(""),
+    }) as unknown as Response;
+  // 用计时器兜底：修复前回退分支不与信号 race，挂起的 arrayBuffer() 会让测试永远不结束
+  const settlesQuickly = <T>(promise: Promise<T>): Promise<T> =>
+    Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("无流回退分支未被 AbortSignal 中断（挂起超过 1s）")), 1000);
+        timer.unref?.();
+      }),
+    ]);
+
+  const ac = new AbortController();
+  const pending = readBytesCapped(hungBodyless("arrayBuffer"), 1024, { signal: ac.signal });
+  ac.abort(new DOMException("timeout", "AbortError"));
+  await assert.rejects(() => settlesQuickly(pending), (err: unknown) => isAbortError(err));
+
+  // 信号已中止：无流响应也在读之前直接以 AbortError 拒绝
+  await assert.rejects(() => settlesQuickly(readBytesCapped(hungBodyless("arrayBuffer"), 1024, { signal: ac.signal })), (err: unknown) => isAbortError(err));
+
+  // 没有 arrayBuffer 只有 text() 的替身同样可中止
+  const ac2 = new AbortController();
+  const pendingText = readBytesCapped(hungBodyless("text"), 1024, { signal: ac2.signal });
+  ac2.abort();
+  await assert.rejects(() => settlesQuickly(pendingText), (err: unknown) => isAbortError(err));
+
+  // 对照：正常无流响应（204 / 空体）照旧读到空 Buffer，不受影响
+  assert.equal((await readBytesCapped(new Response(null, { status: 204 }), 16)).byteLength, 0);
+});
+
 test("redact: *** 掩码、双遍脱敏、保留 \\t/\\n 与无状态 hasInvisibleChars", () => {
   const broken = "line1\tcol2\nsk-\u200bsecret1234567890\nline3";
   const cleaned = redactSecretsTwice(

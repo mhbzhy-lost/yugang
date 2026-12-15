@@ -174,6 +174,11 @@ function pointerToLabel(pointer: string): string {
   return labels.join("").replace(/^\./, "");
 }
 
+/** JSON Pointer 最后一段解转义为原始键名（`/a~1b` → `a/b`）：additionalProperties 的 path 就是 `/<未知键>`，报错要原样显示键名而不是点路径格式化。 */
+function pointerKeyOf(pointer: string): string {
+  return pointer.slice(pointer.lastIndexOf("/") + 1).replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
 function describeErrors(errors: readonly ValidationError[]): string {
   return errors.map((error) => `${pointerToLabel(error.path)}: ${error.message}`).join("；");
 }
@@ -215,10 +220,10 @@ export function validateSseTimeoutShape(raw: unknown, providerId: string): SseTi
     if (first.path === "") {
       throw new Error(`provider「${providerId}」的 sseTimeout 必须是对象（支持 firstEventSeconds / chunkIdleSeconds）`);
     }
-    const field = pointerToLabel(first.path);
     if (first.keyword === "additionalProperties") {
-      throw new Error(`provider「${providerId}」的 sseTimeout 包含不支持的键「${field}」（仅支持 firstEventSeconds / chunkIdleSeconds）`);
+      throw new Error(`provider「${providerId}」的 sseTimeout 包含不支持的键「${pointerKeyOf(first.path)}」（仅支持 firstEventSeconds / chunkIdleSeconds）`);
     }
+    const field = pointerToLabel(first.path);
     throw new Error(
       `provider「${providerId}」的 sseTimeout.${field} 必须是 ${SSE_TIMEOUT_MIN_SECONDS}..${SSE_TIMEOUT_MAX_SECONDS} 的有限数值（收到 ${String((raw as Record<string, unknown>)[field])}）`,
     );
