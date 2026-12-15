@@ -1,0 +1,598 @@
+/**
+ * agent-browser@0.45.1 引擎适配器 + 薄壳 HTTP server 契约。
+ *
+ * 全部经注入的 execCli stub 断言真实 CLI 调用序列与参数，不依赖 Chrome 与网络。
+ */
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import {
+  ALLOWED_ACTIONS,
+  CLI_MAX_BUFFER_BYTES,
+  CLI_TIMEOUT_MS,
+  CLOSE_TIMEOUT_MS,
+  MAX_CAPTURE_BYTES,
+  buildAgentBrowserArgs,
+  buildAgentBrowserEnv,
+  createAgentBrowserRunner,
+  normalizeRef,
+  parseAgentBrowserJson,
+} from "../browser-server/agent-browser-runner.mjs";
+import { createBrowserServer, cleanupStaleSingletonLocks } from "../browser-server/server.mjs";
+
+interface CliCall {
+  file: string;
+  args: string[];
+  opts: { timeout?: number; maxBuffer?: number; signal?: AbortSignal; env?: Record<string, string> };
+}
+
+interface CliStub {
+  calls: CliCall[];
+  /** 仅返回命令词（去掉全局 flag），便于断言调用序列 */
+  commands: () => string[];
+  execCli: (file: string, args: string[], opts: CliCall["opts"]) => Promise<{ stdout: string; stderr: string }>;
+}
+
+const BASE = [
+  "--session",
+  "default",
+  "--profile",
+  "/p",
+  "--proxy",
+  "http://127.0.0.1:1",
+  "--download-path",
+  "/run/no-downloads",
+  "--content-boundaries",
+  "--args",
+  "--no-sandbox",
+];
+
+/** 去掉全局 flag，仅保留命令词：从 `--json` 之后开始 */
+function commandOf(args: string[]): string[] {
+  const i = args.indexOf("--json");
+  return i >= 0 ? args.slice(i + 1) : args;
+}
+
+function makeCliStub(
+  handler: (cmd: string[], call: CliCall) => unknown,
+  options: { launched?: boolean } = {},
+): CliStub {
+  const calls: CliCall[] = [];
+  const lifecycle = { launched: options.launched ?? false };
+  const execCli = async (file: string, args: string[], opts: CliCall["opts"]) => {
+    calls.push({ file, args, opts });
+    if (file === "pkill") return { stdout: "", stderr: "" };
+    const cmd = commandOf(args);
+    const out = handler(cmd, calls[calls.length - 1]);
+    if (out instanceof Error) throw out;
+    if (typeof out === "string") return { stdout: out, stderr: "" };
+    return { stdout: JSON.stringify({ data: { ...out, lifecycle }, error: null, success: true }), stderr: "" };
+  };
+  return { calls, execCli, commands: () => calls.filter((c) => c.file !== "pkill").map((c) => commandOf(c.args).join(" ")) };
+}
+
+const SNAPSHOT_PAGE = {
+  snapshot: '- link "Learn more" [ref=e1]',
+  refs: { e1: { name: "Learn more", role: "link" } },
+  origin: "https://example.com/",
+};
+const PAGE_HANDLER = (cmd: string[]) => {
+  const [c0, c1] = cmd;
+  if (c0 === "open") return { url: "https://example.com/", title: "Example Domain" };
+  if (c0 === "get" && c1 === "url") return { url: "https://example.com/" };
+  if (c0 === "get" && c1 === "title") return { title: "Example Domain" };
+  if (c0 === "snapshot") return SNAPSHOT_PAGE;
+  if (c0 === "close") return { closed: true };
+  if (c0 === "state") return { loaded: true };
+  throw new Error(`unexpected cli command: ${cmd.join(" ")}`);
+};
+
+function tmpDir(): string {
+  return mkdtempSync(join(tmpdir(), "yg-ab-runner-"));
+}
+
+test("ALLOWED_ACTIONS 只暴露白名单动作，不含 download/upload/eval/screenshot/select/back/press", () => {
+  assert.deepEqual([...ALLOWED_ACTIONS], [
+    "navigate",
+    "click",
+    "type",
+    "scroll",
+    "wait",
+    "tabs",
+    "switch_tab",
+    "snapshot",
+    "read",
+  ]);
+  for (const banned of ["download", "upload", "eval", "screenshot", "select", "back", "press"]) {
+    assert.ok(!ALLOWED_ACTIONS.includes(banned as never), `不得暴露 ${banned}`);
+  }
+});
+
+test("normalizeRef 统一补 @ 前缀并拒绝非法标识", () => {
+  assert.equal(normalizeRef("e12"), "@e12");
+  assert.equal(normalizeRef("@e12"), "@e12");
+  assert.equal(normalizeRef("  e3  "), "@e3");
+  assert.equal(normalizeRef(undefined), undefined);
+  assert.equal(normalizeRef(""), undefined);
+  assert.equal(normalizeRef("   "), undefined);
+  for (const bad of ["e 1", "a/b", "-1", "x".repeat(33), 42 as unknown as string]) {
+    assert.throws(() => normalizeRef(bad), /ref/, `应拒绝 ${String(bad)}`);
+  }
+});
+
+test("buildAgentBrowserArgs 强制包含代理 / profile / 禁下载目录 / 内容边界与安全 Chromium 参数", () => {
+  const args = buildAgentBrowserArgs({
+    profileDir: "/profiles/default",
+    proxyUrl: "http://127.0.0.1:8899",
+    downloadDir: "/run/no-downloads",
+  });
+  const value = (flag: string) => args[args.indexOf(flag) + 1];
+  assert.equal(value("--session"), "default");
+  assert.equal(value("--profile"), "/profiles/default");
+  assert.equal(value("--proxy"), "http://127.0.0.1:8899");
+  assert.equal(value("--download-path"), "/run/no-downloads");
+  assert.ok(args.includes("--content-boundaries"));
+  const launch = value("--args");
+  for (const required of [
+    "--no-sandbox",
+    "--disable-gpu",
+    "--proxy-bypass-list=<-loopback>",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--disable-webrtc",
+  ]) {
+    assert.ok(launch.split(",").includes(required), `--args 必须包含 ${required}`);
+  }
+  assert.ok(!args.includes("--executable-path"), "executablePath 只经 env 透传");
+  assert.ok(!args.includes("--allowed-domains"), "不得使用与 profile/state 互斥的 --allowed-domains");
+});
+
+test("buildAgentBrowserArgs 缺 profileDir / proxyUrl 直接抛错（fail closed）", () => {
+  assert.throws(() => buildAgentBrowserArgs({ profileDir: "", proxyUrl: "http://x" }), /profile/);
+  assert.throws(() => buildAgentBrowserArgs({ profileDir: "/p", proxyUrl: "" }), /proxy/);
+  assert.throws(() => buildAgentBrowserArgs({ profileDir: "/p", proxyUrl: "socks5://x" }), /proxy/);
+});
+
+test("buildAgentBrowserEnv 经 AGENT_BROWSER_EXECUTABLE_PATH 透传可执行路径", () => {
+  const env = buildAgentBrowserEnv("/usr/bin/chromium", { PATH: "/bin", HOME: "/tmp" });
+  assert.equal(env.AGENT_BROWSER_EXECUTABLE_PATH, "/usr/bin/chromium");
+  assert.equal(env.PATH, "/bin");
+  assert.equal(env.HOME, "/tmp");
+  assert.equal(buildAgentBrowserEnv(undefined, {}).AGENT_BROWSER_EXECUTABLE_PATH, undefined);
+});
+
+test("parseAgentBrowserJson 解析 --json 输出并把 success=false / 非 JSON 转为错误", () => {
+  assert.deepEqual(parseAgentBrowserJson('{"data":{"url":"https://a/"},"error":null,"success":true}'), {
+    url: "https://a/",
+  });
+  assert.equal(parseAgentBrowserJson('{"data":"plain","error":null,"success":true}'), "plain");
+  assert.throws(() => parseAgentBrowserJson('{"data":null,"error":"Unknown ref: e1","success":false}'), /Unknown ref: e1/);
+  assert.throws(() => parseAgentBrowserJson("not json at all"), /not json at all/);
+});
+
+test("navigate：open → get url 复核 → get title → snapshot，返回单轨 content + contentKind", async () => {
+  const stub = makeCliStub(PAGE_HANDLER);
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+  const res = await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 0, params: { url: "https://example.com" } });
+  assert.equal(res.ok, true);
+  assert.equal(res.finalUrl, "https://example.com/");
+  assert.equal(res.title, "Example Domain");
+  assert.equal(res.contentKind, "snapshot");
+  assert.match(res.content ?? "", /ref=e1/);
+  assert.equal(res.requestUrl, "https://example.com");
+  assert.deepEqual(stub.commands(), ["open https://example.com", "get url", "get title", "snapshot -i -c"]);
+  for (const call of stub.calls) {
+    assert.equal(call.opts.timeout, CLI_TIMEOUT_MS);
+    assert.equal(call.opts.maxBuffer, CLI_MAX_BUFFER_BYTES);
+    assert.ok(call.args.includes("--proxy"), "每次调用都带完整代理参数");
+  }
+});
+
+test("非 navigate 动作后同样复核 finalUrl；动作后落到内网 URL 直接判失败", async () => {
+  const stub = makeCliStub((cmd) => {
+    if (cmd[0] === "get" && cmd[1] === "url") return { url: "http://169.254.169.254/latest/meta-data/" };
+    if (cmd[0] === "scroll") return { scrolled: true, x: 0, y: 300 };
+    if (cmd[0] === "snapshot") return SNAPSHOT_PAGE;
+    throw new Error(`unexpected ${cmd.join(" ")}`);
+  });
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+  const res = await runner.executeAction({ runId: "run-aaaa", action: "scroll", step: 1, params: { direction: "down", amount: 300 } });
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? "", /finalUrl|内网|非法/);
+});
+
+test("click / type 的 ref 经 normalizeRef 补 @；type 无 text 仅传 key 走页面级 press；两者皆缺则报错", async () => {
+  const stub = makeCliStub((cmd) => {
+    if (cmd[0] === "fill") return { filled: true };
+    if (cmd[0] === "press") return { pressed: true };
+    if (cmd[0] === "get" && cmd[1] === "url") return { url: "https://example.com/" };
+    if (cmd[0] === "get" && cmd[1] === "title") return { title: "Example Domain" };
+    if (cmd[0] === "snapshot") return SNAPSHOT_PAGE;
+    throw new Error(`unexpected ${cmd.join(" ")}`);
+  });
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+  await runner.executeAction({ runId: "run-aaaa", action: "click", step: 0, params: { ref: "e1" } });
+  await runner.executeAction({ runId: "run-aaaa", action: "type", step: 1, params: { ref: "e2", text: "hello", submit: true } });
+  await runner.executeAction({ runId: "run-aaaa", action: "type", step: 2, params: { selector: "#q", text: "world", key: "Escape" } });
+  await runner.executeAction({ runId: "run-aaaa", action: "type", step: 3, params: { key: "PageDown" } });
+  const cmds = stub.commands().filter((c) => !/^(get (url|title)|snapshot)/.test(c));
+  assert.deepEqual(cmds, ["click @e1", "fill @e2 hello", "press Enter", "fill #q world", "press Escape", "press PageDown"]);
+  const res = await runner.executeAction({ runId: "run-aaaa", action: "type", step: 4, params: { ref: "e2" } });
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? "", /text|key/);
+});
+
+test("白名单外动作一律拒绝且不触碰 CLI", async () => {
+  const stub = makeCliStub(PAGE_HANDLER);
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+  for (const action of ["download", "upload", "eval", "screenshot", "select", "back", "press", "reload", "__proto__"]) {
+    const res = await runner.executeAction({ runId: "run-aaaa", action, step: 0, params: {} });
+    assert.equal(res.ok, false, `${action} 应被拒绝`);
+    assert.match(res.error ?? "", /不支持|动作/);
+  }
+  assert.equal(stub.calls.length, 0);
+});
+
+test("非 http(s) 导航 URL 与 read 带 url 参数均在触碰 CLI 前拒绝", async () => {
+  const stub = makeCliStub(PAGE_HANDLER);
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+  for (const url of ["file:///etc/passwd", "chrome://settings", "javascript:alert(1)", "ftp://x/", "http://127.0.0.1/x", "http://browser:8091/health", "ws://x"]) {
+    const res = await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 0, params: { url } });
+    assert.equal(res.ok, false, `${url} 应被拒绝`);
+  }
+  const read = await runner.executeAction({ runId: "run-aaaa", action: "read", step: 0, params: { url: "https://example.com" } });
+  assert.equal(read.ok, false);
+  assert.equal(stub.calls.length, 0);
+});
+
+test("read 只读活动标签页并落 markdown；tabs / switch_tab 经 tab list 映射位置到 t<N>", async () => {
+  const tabs = [
+    { active: false, tabId: "t1", title: "example.com", type: "page", url: "https://example.com/" },
+    { active: true, tabId: "t2", title: "example.org", type: "page", url: "https://example.org/" },
+  ];
+  const stub = makeCliStub((cmd) => {
+    if (cmd[0] === "read") return { content: "# Hello", contentType: "text/markdown", finalUrl: "https://example.org/", url: "https://example.org/", truncated: false };
+    if (cmd[0] === "tab" && cmd[1] === "list") return { tabs };
+    if (cmd[0] === "tab") return { tabId: "t1" };
+    if (cmd[0] === "get" && cmd[1] === "url") return { url: "https://example.com/" };
+    if (cmd[0] === "get" && cmd[1] === "title") return { title: "example.com" };
+    if (cmd[0] === "snapshot") return SNAPSHOT_PAGE;
+    throw new Error(`unexpected ${cmd.join(" ")}`);
+  });
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+  const read = await runner.executeAction({ runId: "run-aaaa", action: "read", step: 0, params: {} });
+  assert.equal(read.ok, true);
+  assert.equal(read.contentKind, "markdown");
+  assert.equal(read.content, "# Hello");
+  const listed = await runner.executeAction({ runId: "run-aaaa", action: "tabs", step: 1, params: {} });
+  assert.equal(listed.ok, true);
+  assert.deepEqual(
+    listed.tabs?.map((t) => ({ index: t.index, tabId: t.tabId, active: t.active })),
+    [
+      { index: 0, tabId: "t1", active: false },
+      { index: 1, tabId: "t2", active: true },
+    ],
+  );
+  const switched = await runner.executeAction({ runId: "run-aaaa", action: "switch_tab", step: 2, params: { index: 0 } });
+  assert.equal(switched.ok, true);
+  assert.equal(switched.finalUrl, "https://example.com/");
+  const seq = stub.commands();
+  assert.ok(seq.includes("tab t1"), `应按 tabId 切换：${seq.join(" | ")}`);
+  assert.equal(seq.filter((c) => c === "tab list").length, 2);
+});
+
+test("wait 映射 selector / ms / load 三种模式", async () => {
+  const stub = makeCliStub((cmd) => {
+    if (cmd[0] === "wait") return { state: "load" };
+    if (cmd[0] === "get") return { url: "https://example.com/", title: "T" };
+    if (cmd[0] === "snapshot") return SNAPSHOT_PAGE;
+    throw new Error(`unexpected ${cmd.join(" ")}`);
+  });
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+  await runner.executeAction({ runId: "run-0000", action: "wait", step: 0, params: { selector: "#ok", ms: 1500 } });
+  await runner.executeAction({ runId: "run-0000", action: "wait", step: 1, params: { ms: 800 } });
+  await runner.executeAction({ runId: "run-0000", action: "wait", step: 2, params: { load: "domcontentloaded" } });
+  await runner.executeAction({ runId: "run-0000", action: "wait", step: 3, params: {} });
+  assert.deepEqual(stub.commands().filter((c) => c.startsWith("wait")), [
+    "wait #ok --timeout 1500",
+    "wait 800",
+    "wait --load domcontentloaded",
+    "wait --load load",
+  ]);
+});
+
+test("超长 content 超过 MAX_CAPTURE_BYTES 截断并标记 truncated", async () => {
+  const big = "x".repeat(MAX_CAPTURE_BYTES + 10);
+  const stub = makeCliStub((cmd) => {
+    if (cmd[0] === "snapshot") return { ...SNAPSHOT_PAGE, snapshot: big };
+    if (cmd[0] === "get" && cmd[1] === "url") return { url: "https://example.com/" };
+    if (cmd[0] === "get" && cmd[1] === "title") return { title: "T" };
+    throw new Error(`unexpected ${cmd.join(" ")}`);
+  });
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+  const res = await runner.executeAction({ runId: "run-0000", action: "snapshot", step: 0, params: {} });
+  assert.equal(res.truncated, true);
+  assert.ok((res.content ?? "").length <= MAX_CAPTURE_BYTES);
+});
+
+test("runId 切换必先 closeSession()，新 daemon 若存在 storage-state.json 必带完整参数 state load", async () => {
+  const dir = tmpDir();
+  try {
+    writeFileSync(join(dir, "storage-state.json"), JSON.stringify({ cookies: [], origins: [] }));
+    const stub = makeCliStub(PAGE_HANDLER);
+    const runner = createAgentBrowserRunner({
+      profileDir: "/p",
+      proxyUrl: "http://127.0.0.1:1",
+      downloadDir: "/d",
+      stateFilePath: join(dir, "storage-state.json"),
+      execCli: stub.execCli,
+    });
+    await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 0, params: { url: "https://example.com" } });
+    assert.equal(stub.commands()[0], `state ${join(dir, "storage-state.json")} load`, "首个 daemon 启动必先 state load");
+    const loadCall = stub.calls[0];
+    for (const flag of ["--proxy", "--profile", "--download-path", "--content-boundaries", "--args"]) {
+      assert.ok(loadCall.args.includes(flag), `state load 必带 ${flag}`);
+    }
+    stub.calls.length = 0;
+    await runner.executeAction({ runId: "run-bbbb", action: "navigate", step: 0, params: { url: "https://example.org" } });
+    assert.equal(stub.commands()[0], "close", "跨 runId 必先 close 清场");
+    assert.equal(stub.commands()[1], `state ${join(dir, "storage-state.json")} load`);
+    assert.equal(stub.commands()[2], "open https://example.org");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("无 storage-state.json 时新 daemon 跳过 state load，直接以完整参数执行首个动作", async () => {
+  const stub = makeCliStub(PAGE_HANDLER);
+  const runner = createAgentBrowserRunner({
+    profileDir: "/p",
+    proxyUrl: "http://127.0.0.1:1",
+    downloadDir: "/d",
+    stateFilePath: "/nonexistent/storage-state.json",
+    execCli: stub.execCli,
+  });
+  await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 0, params: { url: "https://example.com" } });
+  assert.equal(stub.commands().some((c) => c.startsWith("state ")), false);
+  assert.equal(stub.commands()[0], "open https://example.com");
+});
+
+test("closeSession：close 5s 硬超时后 SIGKILL 兜底（pkill），并发调用串行合并，再释放", async () => {
+  const calls: CliCall[] = [];
+  let closeAttempts = 0;
+  const execCli = async (file: string, args: string[], opts: CliCall["opts"]) => {
+    calls.push({ file, args, opts });
+    if (file === "pkill") return { stdout: "", stderr: "" };
+    const cmd = commandOf(args);
+    if (cmd[0] === "close") {
+      closeAttempts++;
+      throw new Error("close timed out");
+    }
+    return { stdout: JSON.stringify({ data: { ...PAGE_HANDLER(cmd), lifecycle: { launched: false } }, error: null, success: true }), stderr: "" };
+  };
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli });
+  await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 0, params: { url: "https://example.com" } });
+  const before = calls.length;
+  await Promise.all([runner.closeSession(), runner.closeSession(), runner.closeSession()]);
+  assert.equal(closeAttempts, 1, "并发 closeSession 必须串行合并为一次 close");
+  const tail = calls.slice(before);
+  assert.equal(tail[0].opts.timeout, CLOSE_TIMEOUT_MS);
+  assert.ok(tail.some((c) => c.file === "pkill" && c.args.includes("-KILL")), "close 失败必 pkill -KILL 兜底");
+  // closeSession 之后再有动作 → 视作新 daemon
+  calls.length = 0;
+  await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 1, params: { url: "https://example.com" } });
+  assert.equal(calls.some((c) => c.file === "pkill"), false);
+});
+
+test("execFile 超时 / CLI 报错：返回 ok:false 且把 daemon 标为需重建，下一次动作先 state load", async () => {
+  const dir = tmpDir();
+  try {
+    writeFileSync(join(dir, "storage-state.json"), JSON.stringify({ cookies: [], origins: [] }));
+    let fail = true;
+    const stub = makeCliStub((cmd) => {
+      if (cmd[0] === "open" && fail) return new Error("Command timed out");
+      return PAGE_HANDLER(cmd);
+    });
+    const runner = createAgentBrowserRunner({
+      profileDir: "/p",
+      proxyUrl: "http://127.0.0.1:1",
+      downloadDir: "/d",
+      stateFilePath: join(dir, "storage-state.json"),
+      execCli: stub.execCli,
+    });
+    const res = await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 0, params: { url: "https://example.com" } });
+    assert.equal(res.ok, false);
+    assert.match(res.error ?? "", /timed out/);
+    fail = false;
+    stub.calls.length = 0;
+    const res2 = await runner.executeAction({ runId: "run-aaaa", action: "navigate", step: 1, params: { url: "https://example.com" } });
+    assert.equal(res2.ok, true);
+    assert.equal(stub.commands()[0], `state ${join(dir, "storage-state.json")} load`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cleanupStaleSingletonLocks 清掉陈旧锁与 SingletonSocket 但保留真实 profile 文件", () => {
+  const dir = tmpDir();
+  try {
+    writeFileSync(join(dir, "SingletonLock"), "host-123");
+    writeFileSync(join(dir, "SingletonSocket"), "");
+    writeFileSync(join(dir, "SingletonCookie"), "");
+    writeFileSync(join(dir, "storage-state.json"), "{}");
+    mkdirSync(join(dir, "Default"));
+    writeFileSync(join(dir, "Default", "Preferences"), "{}");
+    const removed = cleanupStaleSingletonLocks(dir);
+    assert.equal(removed, 3);
+    for (const f of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) assert.equal(existsSync(join(dir, f)), false);
+    assert.equal(existsSync(join(dir, "storage-state.json")), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 薄壳 HTTP server 契约
+// ---------------------------------------------------------------------------
+
+interface ServerHandle {
+  baseUrl: string;
+  token: string;
+  close: () => Promise<void>;
+}
+
+async function startTestServer(
+  overrides: Partial<Parameters<typeof createBrowserServer>[0]> & { cli?: CliStub } = {},
+): Promise<ServerHandle & { stub: CliStub }> {
+  const profilesRoot = tmpDir();
+  const stub = overrides.cli ?? makeCliStub(PAGE_HANDLER);
+  const handle = await createBrowserServer({
+    port: 0,
+    host: "127.0.0.1",
+    token: "t0ken",
+    profilesRoot,
+    downloadDir: join(profilesRoot, "no-downloads"),
+    execCli: stub.execCli,
+    ...(overrides as object),
+  });
+  // @ts-expect-error 测试替身
+  return { ...handle, stub };
+}
+
+async function post(baseUrl: string, path: string, body: unknown, token = "t0ken", headers: Record<string, string> = {}) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json: unknown = text;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // 非 JSON
+  }
+  return { status: res.status, json };
+}
+
+test("server：/health 无需鉴权返回 agent-browser 引擎标识", async () => {
+  const s = await startTestServer();
+  try {
+    const res = await fetch(`${s.baseUrl}/health`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, engine: "agent-browser" });
+    const bad = await post(s.baseUrl, "/session/action", { runId: "run-0000", action: "snapshot", step: 0, params: {} }, "wrong");
+    assert.equal(bad.status, 401);
+  } finally {
+    await s.close();
+  }
+});
+
+test("server：/session/action 透传到 runner 并回传 ActionResult；非法请求 400", async () => {
+  const s = await startTestServer();
+  try {
+    const ok = await post(s.baseUrl, "/session/action", { runId: "run-1111", action: "navigate", step: 0, params: { url: "https://example.com" } });
+    assert.equal(ok.status, 200);
+    assert.equal((ok.json as { ok: boolean }).ok, true);
+    assert.equal((ok.json as { finalUrl: string }).finalUrl, "https://example.com/");
+    for (const bad of [
+      { runId: "run-1111", action: "", step: 0, params: {} },
+      { runId: "run-1111", action: "x", step: -1, params: {} },
+      { runId: "run-1111", action: "x", step: 0, params: [] },
+      { runId: "", action: "x", step: 0, params: {} },
+    ]) {
+      const r = await post(s.baseUrl, "/session/action", bad);
+      assert.equal(r.status, 400, JSON.stringify(bad));
+    }
+  } finally {
+    await s.close();
+  }
+});
+
+test("server：并发冲突 409 busy；abort 触发 closeSession 并释放 inFlightRun；已 abort 的 runId 再来 409 stale_run", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  const slowCalls: CliCall[] = [];
+  // 让 open 挂起直到 release()
+  const slowStub: CliStub = {
+    calls: slowCalls,
+    commands: () => slowCalls.filter((c) => c.file !== "pkill").map((c) => commandOf(c.args).join(" ")),
+    execCli: async (file, args, opts) => {
+      slowCalls.push({ file, args, opts });
+      if (file === "pkill") return { stdout: "", stderr: "" };
+      const cmd = commandOf(args);
+      if (cmd[0] === "open") await gate;
+      return { stdout: JSON.stringify({ data: { ...PAGE_HANDLER(cmd), lifecycle: { launched: false } }, error: null, success: true }), stderr: "" };
+    },
+  };
+  const s = await startTestServer({ cli: slowStub });
+  try {
+    const first = post(s.baseUrl, "/session/action", { runId: "run-aaaa", action: "navigate", step: 0, params: { url: "https://example.com" } });
+    await new Promise((r) => setTimeout(r, 50));
+    const conflict = await post(s.baseUrl, "/session/action", { runId: "run-bbbb", action: "snapshot", step: 0, params: {} });
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(conflict.json, { ok: false, error: "busy" });
+    const crossAbort = await post(s.baseUrl, "/session/abort", { runId: "run-bbbb" });
+    assert.equal(crossAbort.status, 409, "其它 runId 在途时 abort 不得误杀");
+    assert.deepEqual(crossAbort.json, { ok: false, error: "busy" });
+    const crossClose = await post(s.baseUrl, "/session/close", { runId: "run-bbbb" });
+    assert.equal(crossClose.status, 409, "其它 runId 在途时 close 不得误杀");
+    const abortRes = await post(s.baseUrl, "/session/abort", { runId: "run-aaaa" });
+    assert.equal(abortRes.status, 200);
+    const afterAbort = await post(s.baseUrl, "/session/action", { runId: "run-aaaa", action: "snapshot", step: 1, params: {} });
+    assert.equal(afterAbort.status, 409);
+    assert.equal((afterAbort.json as { error: string }).error, "stale_run");
+    release();
+    const firstRes = await first;
+    assert.equal(firstRes.status, 409);
+    assert.equal((firstRes.json as { error: string }).error, "stale_run");
+    assert.ok(s.stub.calls.some((c) => c.file !== "pkill" && commandOf(c.args)[0] === "close"), "abort 必触发 closeSession");
+    const fresh = await post(s.baseUrl, "/session/action", { runId: "run-cccc", action: "snapshot", step: 0, params: {} });
+    assert.equal(fresh.status, 200, "abort 后 inFlightRun 已释放，后续请求不再 409");
+  } finally {
+    release();
+    await s.close();
+  }
+});
+
+test("server：/session/close 正常收口并释放 inFlightRun（幂等）；close 后原 runId 再来 409 stale_run；非法 runId 400", async () => {
+  const s = await startTestServer();
+  try {
+    const ok = await post(s.baseUrl, "/session/action", { runId: "run-aaaa", action: "snapshot", step: 0, params: {} });
+    assert.equal(ok.status, 200);
+    const closed = await post(s.baseUrl, "/session/close", { runId: "run-aaaa" });
+    assert.equal(closed.status, 200);
+    assert.deepEqual(closed.json, { ok: true });
+    assert.ok(s.stub.commands().includes("close"), "close 必触发 closeSession");
+    const afterClose = await post(s.baseUrl, "/session/action", { runId: "run-aaaa", action: "snapshot", step: 1, params: {} });
+    assert.equal(afterClose.status, 409);
+    assert.equal((afterClose.json as { error: string }).error, "stale_run");
+    const next = await post(s.baseUrl, "/session/action", { runId: "run-bbbb", action: "snapshot", step: 0, params: {} });
+    assert.equal(next.status, 200, "close 后 inFlightRun 已释放");
+    for (const bad of [{ runId: "" }, {}, { runId: "BAD_RUN" }]) {
+      const r = await post(s.baseUrl, "/session/close", bad);
+      assert.equal(r.status, 400, `close ${JSON.stringify(bad)} 应 400`);
+    }
+    const idempotent = await post(s.baseUrl, "/session/close", { runId: "run-dddd" });
+    assert.equal(idempotent.status, 200, "非在途 runId 的 close 为幂等收口");
+  } finally {
+    await s.close();
+  }
+});
+
+test("server：请求体超过 20MB 上限返回 413", async () => {
+  const s = await startTestServer();
+  try {
+    const huge = JSON.stringify({ runId: "run-aaaa", action: "snapshot", step: 0, params: { pad: "x".repeat(20 * 1024 * 1024 + 64) } });
+    const r = await post(s.baseUrl, "/session/action", huge);
+    assert.equal(r.status, 413);
+  } finally {
+    await s.close();
+  }
+});
