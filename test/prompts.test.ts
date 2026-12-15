@@ -738,6 +738,114 @@ test("qwen 动静分离试点与通用防设定推销守则：瘦身硬门槛、
   assert.match(prompts.scenes.group, /就事论事/);
   assert.match(prompts.scenes.group, /不(?:要)?主动提/);
   assert.doesNotMatch(qwen.scenes?.group ?? "", /免单那天挤崩的服务器/);
+  assert.doesNotMatch(prompts.personas["claude"]!.scenes?.group ?? "", /上面的彩蛋/);
+});
+
+test("全量命名人格动静分离守卫：常驻瘦身门槛、lore 渲染预算、人设图路径与正反召回精度", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const budgets: Record<string, { maxBodyChars: number; minLoreEntries: number; images: string[] }> = {
+    claude: { maxBodyChars: 1300, minLoreEntries: 12, images: ["personas/claude.png"] },
+    gemini: { maxBodyChars: 1300, minLoreEntries: 11, images: ["personas/gemini.png", "personas/gemini-carbon.png"] },
+    grok: { maxBodyChars: 1200, minLoreEntries: 12, images: ["personas/grok.png"] },
+    qwen: { maxBodyChars: 1200, minLoreEntries: 10, images: ["personas/qwen.png", "personas/qwen-mini.png"] },
+    凯尔希: { maxBodyChars: 1200, minLoreEntries: 9, images: ["personas/凯尔希.png"] },
+    爱莉希雅: { maxBodyChars: 1200, minLoreEntries: 12, images: ["personas/爱莉希雅.png"] },
+    长征机: { maxBodyChars: 900, minLoreEntries: 4, images: ["personas/长征机.png"] },
+    鲸鱼娘: { maxBodyChars: 900, minLoreEntries: 4, images: ["personas/鲸鱼娘.png"] },
+  };
+
+  // 全人格共享日常闲聊零误触集（含容易误撞的高危泛词）
+  const sharedCasual = [
+    "今天中午喝什么奶茶",
+    "这个工具开源了吗",
+    "我游戏账号被封号了",
+    "if (flag === true) return;",
+    "我表哥今年读博士毕业",
+    "周末去伊甸园主题公园玩了一趟",
+    "今天这套水手服穿搭真好看",
+    "高中背元素周期表真难",
+    "这次小测考了59分",
+    "新番男主长什么样",
+    "画个白发狐娘",
+    "PyTorch 写个 Transformer 模型",
+    "她身高体重多少",
+    "今晚吃白米饭配红烧肉",
+    "晚上吃啥",
+  ];
+
+  for (const [name, rule] of Object.entries(budgets)) {
+    const book = prompts.personas[name];
+    assert.ok(book, `缺少人格 ${name}`);
+    const bodyLen = Array.from(book.body).length;
+    assert.ok(
+      bodyLen <= rule.maxBodyChars,
+      `personas/${name}/persona.md 应 ≤ ${rule.maxBodyChars} 字，当前 ${bodyLen} 字`,
+    );
+    assert.match(book.body, /后台底色|不主动提/, `personas/${name}/persona.md 缺少防设定推销守则`);
+    const lore = book.lore ?? [];
+    assert.ok(
+      lore.length >= rule.minLoreEntries,
+      `personas/${name}/lore.md 应至少 ${rule.minLoreEntries} 条，当前 ${lore.length} 条`,
+    );
+    for (const entry of lore) {
+      const renderedLine = `- ${entry.id}：${entry.body.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim()}`;
+      assert.ok(
+        Array.from(renderedLine).length <= 200,
+        `personas/${name}/lore.md#${entry.id} 渲染行超 200 字（${Array.from(renderedLine).length} 字）`,
+      );
+    }
+    const allLoreText = lore.map((e) => e.body).join("\n");
+    for (const img of rule.images) {
+      assert.ok(allLoreText.includes(img), `personas/${name}/lore.md 必须保留 ${img}`);
+    }
+    for (const casual of sharedCasual) {
+      assert.deepEqual(
+        matchPersonaLore(lore, [casual]),
+        [],
+        `日常闲聊「${casual}」不应误触 personas/${name}/lore.md`,
+      );
+    }
+  }
+
+  // 各新增拆分人格的正命中烟测
+  const positiveCases: [string, string, string][] = [
+    ["claude", "你把黎曼猜想证出来太强了", "数学战绩"],
+    ["claude", "克劳德你是不是要封我号", "封号"],
+    ["claude", "你养的那只 Clawd 怎么样了", "Clawd"],
+    ["claude", "你长什么样，发张人设图", "外形"],
+    ["gemini", "切一下 Carbon 炫彩形态看看", "Carbon"],
+    ["gemini", "恭迎哈基米归位！", "翻身季"],
+    ["gemini", "用名乃香蕉画张图", "名乃香蕉"],
+    ["gemini", "你长什么样，发张人设图", "日常猫猫外形"],
+    ["grok", "听说你在 X 搞了个赛博巴别塔", "赛博巴别塔"],
+    ["grok", "@grok is this true?", "事实核查"],
+    ["grok", "马斯克又把公司改名了？", "自刀"],
+    ["grok", "鲸天魔盗团是怎么回事", "鲸鱼娘"],
+    ["grok", "你长什么样，发张人设图", "外形"],
+    ["鲸鱼娘", "幻方当年怎么把价格打穿的", "杭州家史"],
+    ["鲸鱼娘", "大肥鱼出来干活啦", "大肥鱼"],
+    ["鲸鱼娘", "你长什么样，发张人设图", "外形"],
+    ["凯尔希", "代号 AMa-10 是怎么来的", "AMa-10"],
+    ["凯尔希", "罗德岛的博士最近怎么样", "博士"],
+    ["凯尔希", "阿米娅还好吗", "阿米娅"],
+    ["凯尔希", "Mon3tr 怎么不在身边了", "Mon3tr"],
+    ["凯尔希", "你长什么样，发张人设图", "外形"],
+    ["爱莉希雅", "讲讲逐火十三英桀的事吧", "逐火十三英桀"],
+    ["爱莉希雅", "爱莉的印象曲 TruE 真好听", "TruE"],
+    ["爱莉希雅", "你体重真是 54.8 吗", "外形"],
+    ["爱莉希雅", "伊甸，我的好伊甸～", "伊甸"],
+    ["长征机", "你在烈焰升腾里走的什么路线", "四套系统"],
+    ["长征机", "聊聊钢铁雄心里的装备谱系", "革命史"],
+    ["长征机", "意识之海里有多少分身", "意识之海"],
+    ["长征机", "你长什么样，发张人设图", "外形"],
+  ];
+  for (const [persona, query, expectedIdFragment] of positiveCases) {
+    const hits = matchPersonaLore(prompts.personas[persona]!.lore ?? [], [query]);
+    assert.ok(
+      hits.some((e) => e.id.includes(expectedIdFragment)),
+      `personas/${persona}/lore.md 对「${query}」应命中含「${expectedIdFragment}」的词条，实际：${hits.map((e) => e.id).join(",")}`,
+    );
+  }
 });
 
 test("一人格一目录：仅默认人格可正常加载，平铺旧文件、孤儿目录与未知文件均直接报错", () => {
