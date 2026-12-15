@@ -137,6 +137,8 @@ export interface RoundEngineDeps {
   holdBurstForNews: (burst: PendingBurst, conv: Conversation) => Promise<void>;
   collectShard: (chatKey: string, item: EngageShardItem) => boolean;
   enrichRound: (input: RoundEnrichInput) => Promise<string[]>;
+  /** 群聊活跃顺手重置 engage 静默自主计时（@ 轮起跑与一切非自主浏览轮提交时调用；自主浏览轮自身不调，不误清自己的门）。 */
+  noteActivity?: (chatKey: string) => void;
 }
 
 export interface RoundEngine {
@@ -157,6 +159,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     holdBurstForNews,
     collectShard,
     enrichRound,
+    noteActivity,
   } = deps;
 
   // ── 已读标记（决策 20）─────────────────────────────────────────────
@@ -211,6 +214,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const { chatKey, conv, trigger } = input;
     const roundKind: RoundKind = trigger.kind ?? "answer";
     assertNewsAdmission(chatKey, conv, trigger);
+    // 一切非自主浏览轮（@ 轮 / ambient 轮 / 新闻播报轮等）起跑即群聊活跃：顺手重置 engage 静默自主计时；
+    // 自主浏览轮自身（browseWindow 已设）不调，不误清自己的门。置于新闻准入断言之后，不在拒盘前产生副作用。
+    if (trigger.browseWindow === undefined) noteActivity?.(chatKey);
     if (input.deadline !== undefined && Date.now() >= input.deadline) throw new NewsDeadlineError();
     const convKey = String(conv.id);
     // Plan Review #2：必须在登记当前轮前判定是否已有在途并发轮 / 换页，避免与同会话在途轮互斥冲突；
@@ -654,6 +660,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   async function flushBurst(burst: PendingBurst): Promise<void> {
     const fish = getFish();
     const anchor = burst.anchor;
+    // @ 组到达即群聊活跃：顺手重置 engage 静默自主计时（经 deps 回调通知，无环依赖）
+    noteActivity?.(anchor.chatKey);
     const mustAnswer = burst.mustAnswer;
     const conv = (burst.binding as Conversation | undefined) ?? (await conversationFor(anchor.chatKey));
 

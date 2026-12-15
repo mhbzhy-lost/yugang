@@ -350,7 +350,7 @@ async function scenarioN2(): Promise<void> {
       recoveredPromise = h.submitOrdinary(h.conv, "冻结期保留的非 @ 消息恢复处理", "ambient");
       return recoveredPromise;
     },
-    config: () => ({ freeSeconds: 1, freeBrowseChance: 0, freeBatchMax: 50 }),
+    config: () => ({ freeSeconds: 1, freeBrowsePerHour: 0, freeBatchMax: 50 }),
     now: () => h.clock.now,
     setTimer: h.clock.setTimer,
     clearTimer: h.clock.clearTimer,

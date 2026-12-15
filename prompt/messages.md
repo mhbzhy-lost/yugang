@@ -140,7 +140,7 @@ image_gif_compressed_tag: [图片#{{n}} 压缩图 ·动图{{frames}}帧按时间
 image_gif_collect_hint: 值得收就用meme_add收它，不值得就不收
 
 # 搭话的零新增主动轮文案（2026-11-04 模型输入决策 §5.6；2026-11-06 开窗两态退役后唯一入口是
-# 自由活动群空拍一次掷开的 engage.freeBrowseChance 门——门开时提交「主动交流机会」轮）；
+# 自由活动群静默计时到点打开的 engage.freeBrowsePerHour 自主门——门开时提交「主动交流机会」轮）；
 # 模板四段逐字拼装（header + line + 空行 + actions header + actions line），不预选具体视频、
 # 不附加元说明。browseWindow/browseTopic 钉在轮触发上，不在模板文本里。有消息的拍走标准
 # 消息列表（message_group_header），旧的 ctx_engage_* 系 key 已随开窗机制删除。

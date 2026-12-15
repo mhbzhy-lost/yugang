@@ -24,7 +24,7 @@ symlinkSync(join(REPO, "prompt"), join(ROOT, "prompt"), "dir");
 symlinkSync(join(REPO, "agents"), join(ROOT, "agents"), "dir");
 symlinkSync(join(REPO, "assets"), join(ROOT, "assets"), "dir");
 writeFileSync(join(ROOT, "fish.config.json"), JSON.stringify({
-  engage: { freeSeconds: 15, freeBrowseChance: 0, freeBatchMax: 50 },
+  engage: { freeSeconds: 15, freeBrowsePerHour: 0, freeBatchMax: 50 },
 }, null, 2));
 process.env.YUGANG_ROOT = ROOT;
 process.env.YUGANG_HOME = join(ROOT, "var");

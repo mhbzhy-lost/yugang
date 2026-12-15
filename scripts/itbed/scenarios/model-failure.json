@@ -1,7 +1,7 @@
 {
   "name": "model_failure",
   "configOverride": {
-    "engage": { "freeBrowseChance": 0 }
+    "engage": { "freeBrowsePerHour": 0 }
   },
   "steps": [
     {

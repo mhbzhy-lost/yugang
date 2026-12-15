@@ -96,6 +96,8 @@ const roundEngine = createRoundEngine({
   holdBurstForNews: (burst, conv) => newsModule.holdBurstForNews(burst, conv),
   collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
   enrichRound: (input) => runtimeRegistry.runEnrichRound(input),
+  // 惰性箭头：engageNext 在下方才建，但回调只在轮次提交时才调用，无环无 TDZ
+  noteActivity: (chatKey) => engageNext.noteActivity(chatKey),
 });
 export const { submitRound, flushBurst } = roundEngine;
 
@@ -133,7 +135,7 @@ const engageNext = createEngageNext({
   config: (chatKey: string) => {
     syncBiliBudget();
     const s = engageSettingsOf(state.fishConfig().config, chatKey);
-    return { freeSeconds: s.freeSeconds, freeBrowseChance: s.freeBrowseChance, freeBatchMax: s.freeBatchMax };
+    return { freeSeconds: s.freeSeconds, freeBrowsePerHour: s.freeBrowsePerHour, freeBatchMax: s.freeBatchMax };
   },
   log: (message) => console.log(`[鱼缸] ${message}`),
   onError: (error) => console.error("[鱼缸] 搭话回调失败", error instanceof Error ? error.message : error),

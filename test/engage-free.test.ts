@@ -630,3 +630,18 @@ test("热改配置：省略 freeBrowsePerHour 按 DEFAULT_FREE_BROWSE_PER_HOUR�
   assert.equal(r.idles.length, 1, "缺省速率 1/h → 60 分钟触发");
   r.stop();
 });
+
+test("runtime 与 rounds 接线：透传 freeBrowsePerHour 并在非自主浏览轮调用 noteActivity 重置静默计时", () => {
+  const runtime = readFileSync(`${ROOT}src/app/runtime.ts`, "utf8");
+  assert.ok(runtime.includes("freeBrowsePerHour: s.freeBrowsePerHour"), "runtime 必须透传 freeBrowsePerHour");
+  assert.ok(!runtime.includes("freeBrowseChance"), "runtime 不得残留 freeBrowseChance");
+  assert.ok(runtime.includes("noteActivity: (chatKey) => engageNext.noteActivity(chatKey)"), "runtime 必须向 roundEngine 注入 noteActivity");
+
+  const rounds = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
+  assert.ok(rounds.includes("noteActivity?: (chatKey: string) => void"), "RoundEngineDeps 必须声明 noteActivity");
+  assert.ok(rounds.includes("noteActivity?.(anchor.chatKey)"), "flushBurst 入口必须顺手重置静默计时");
+  assert.ok(
+    rounds.includes("trigger.browseWindow === undefined") && rounds.includes("noteActivity?.(chatKey)"),
+    "submitRound 必须对非自主浏览轮调用 noteActivity",
+  );
+});

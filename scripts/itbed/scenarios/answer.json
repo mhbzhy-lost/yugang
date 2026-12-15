@@ -1,7 +1,7 @@
 {
   "name": "answer_echo",
   "configOverride": {
-    "engage": { "freeBrowseChance": 0 }
+    "engage": { "freeBrowsePerHour": 0 }
   },
   "steps": [
     {

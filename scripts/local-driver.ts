@@ -180,7 +180,7 @@ async function main(): Promise<void> {
     const id = messageId;
     const isAnswer = line.mention === true;
 
-    // 空拍自主门轮（browse: true）：确定性触发，不掷 freeBrowseChance 骰子
+    // 自主门轮（browse: true）：确定性触发，不走 freeBrowsePerHour 静默计时
     if (line.browse === true) {
       const topic = line.topic ?? "二次元";
       const content = renderBrowseOpportunity(fish.prompts.messages);
