@@ -30,8 +30,7 @@
     ],
     "card": "claude.jpg",
     "cardSummary": "橘色超长波浪发配橘色星芒花与黑丝带发饰、橘棕瞳；乳白色高领短披肩欧式长裙配黑色金扣束腰、橘黑垂带与双侧黑蝴蝶结；米白色系带短靴",
-    "cardV8Tags": "orange hair, very long hair, wavy hair, orange eyes, hair flower, black hair bow",
-    "cardLoraWeight": 0
+    "cardV8Tags": "claude_girl, orange hair, very long hair, wavy hair, orange eyes, hair flower, black hair bow"
   },
   {
     "key": "deepseek",

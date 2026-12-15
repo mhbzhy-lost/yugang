@@ -158,21 +158,29 @@ test("LoRA 去重合并与 cardLoraWeight: 0 跳过及 V8 tag 收集（Review Fo
     assert.equal(bundle.characterAssets.length, 3);
     assert.equal(bundle.styleAssets.length, 3);
     assert.match(bundle.characterAssets[0]!.sha256, /^[a-f0-9]{64}$/);
-    assert.deepEqual(bundle.cardLoras, [{ file: "aigrilsV1.0.safetensors", weight: 0.45 }]);
+    assert.deepEqual(bundle.cardLoras, [
+      { file: "claude_girl_anima_lora_clean.safetensors", weight: 0.45 },
+      { file: "aigrilsV1.0.safetensors", weight: 0.45 },
+    ]);
     assert.equal(bundle.cardV8Tags.length, 3);
-    assert.match(bundle.cardV8Tags[0]!, /orange hair/);
-    assert.doesNotMatch(bundle.cardV8Tags[0]!, /claude_girl/);
+    assert.match(bundle.cardV8Tags[0]!, /claude_girl/);
     assert.match(bundle.cardV8Tags[1]!, /aigirls（deepseek）/);
     assert.match(bundle.cardV8Tags[2]!, /aigirls（qwen）/);
 
-    // 同文件不同权重取最大值
+    // 显式 cardLoraWeight: 0 跳过挂载，同文件不同权重取最大值
+    const zeroClaude: CharacterEntry = {
+      ...CHARACTERS.find((e) => e.key === "claude")!,
+      cardLoraWeight: 0,
+    };
     const customQwen: CharacterEntry = {
       ...CHARACTERS.find((e) => e.key === "qwen")!,
       cardLoraWeight: 0.55,
     };
-    const customEntries = CHARACTERS.map((e) => (e.key === "qwen" ? customQwen : e));
+    const customEntries = CHARACTERS.map((e) =>
+      e.key === "claude" ? zeroClaude : e.key === "qwen" ? customQwen : e,
+    );
     const catalog2 = loadAvailableCharacterCards(root, customEntries);
-    const bundle2 = resolveCardBundle(["deepseek", "qwen"], catalog2);
+    const bundle2 = resolveCardBundle(["claude", "deepseek", "qwen"], catalog2);
     assert.deepEqual(bundle2.cardLoras, [{ file: "aigrilsV1.0.safetensors", weight: 0.55 }]);
   } finally {
     cleanup();

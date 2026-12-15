@@ -456,7 +456,10 @@ test("角色卡端到端规划：目录注入、characters 解析、fast 兼容�
     assert.match(String(okMock.calls[0].systemPrompt), /deepseek/);
     assert.ok(okPlan.cardBundle);
     assert.deepEqual(okPlan.cardBundle.keys, ["claude", "deepseek"]);
-    assert.deepEqual(okPlan.cardBundle.cardLoras, [{ file: "aigrilsV1.0.safetensors", weight: 0.45 }]);
+    assert.deepEqual(okPlan.cardBundle.cardLoras, [
+      { file: "claude_girl_anima_lora_clean.safetensors", weight: 0.45 },
+      { file: "aigrilsV1.0.safetensors", weight: 0.45 },
+    ]);
     assert.equal(okPlan.cardBundle.cardV8Tags.length, 2);
     assert.deepEqual(JSON.parse(okPlan.argsJson).characters, ["claude", "deepseek"]);
     assert.equal(Object.hasOwn(JSON.parse(okPlan.argsJson), "cardCharacters"), false);

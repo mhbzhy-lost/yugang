@@ -440,7 +440,8 @@ test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规
     assert.ok(entry.cardV8Tags && entry.cardV8Tags.trim().length > 0, `${key} 缺少 cardV8Tags`);
   }
   const claude = aiGirls.find((e) => e.key === "claude")!;
-  assert.equal(claude.cardLoraWeight, 0);
+  assert.equal(claude.cardLoraWeight, undefined);
+  assert.match(claude.cardV8Tags ?? "", /\bclaude_girl\b/);
 
   const elysia = listCharacters("honkai3rd").find((e) => e.key === "elysia")!;
   assert.equal(elysia.card, "elysia.jpg");
