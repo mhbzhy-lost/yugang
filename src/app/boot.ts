@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Conversation } from "@earendil-works/pi-durable";
-import { MEMORY_VECTORS_PATH } from "../paths.ts";
+import { MEMORY_VECTORS_PATH, PERSONA_LORE_VECTORS_PATH } from "../paths.ts";
 import { modelsGroupOverrideKey, resolveThinking, type FishModelConfig, type FishModelsSelection } from "../model/config.ts";
 import { openFish, type Fish, type FishOptions } from "../harness.ts";
 import type { ModelRef } from "../fish/types.ts";
@@ -182,6 +182,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       ...(memeEmbedder ? { memeEmbedder } : {}),
       ...(memoryEmbedder ? { memoryEmbedder } : {}),
       memoryVectorsPath: MEMORY_VECTORS_PATH,
+      personaLoreVectorsPath: PERSONA_LORE_VECTORS_PATH,
       gifAutoCollect: () => fishConfig().config.gifAutoCollect,
       drawEnabled: () => fishConfig().config.drawEnabled,
       drawBackend: () => fishConfig().config.drawBackend,

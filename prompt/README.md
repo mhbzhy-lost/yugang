@@ -17,7 +17,7 @@
 | `conduct/group-standard.md` | 群聊默认道德标准，system prompt 的 `conduct` section（未命中 `uncensoredModels` 时注入） | 群聊会话 |
 | `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |
 | `personas/默认/group.md` / `private.md` | 默认人格的场合补丁（可选），与人格书补丁同规 | 群聊 / 私聊会话 |
-| `personas/<名>/lore.md` | 人格按需背景词条（可选，纯 Markdown，`## 标题` + `keys:`），不进 system prompt，仅本轮命中触发词时拼入当轮 user 尾部 `[人设参考]` | 命中触发词的当轮 |
+| `personas/<名>/lore.md` | 人格按需背景词条（可选，纯 Markdown，`## 标题` + `keys:`），不进 system prompt，按 `keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底（独立缓存 `var/persona-lore-vectors.json`）命中后拼入当轮 user 尾部 `[人设参考]` | 规则或语义命中的当轮 |
 | `ops.md` | 运维书，管理工具（`config` / `restart`）的使用约束，system section `ops` | 每次请求 |
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
 | `group-profile.md` | 群档案模板，建会话时渲染一次写进 transcript | 每个群第一次 |
@@ -81,7 +81,7 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 
 - 人格书正文不得出现场合规则（「群聊里一次开口一两句」「## 攻防」「（私聊不受此限）」），`test/prompts.test.ts` 守卫
 - 补丁位于 `personas/<名>/group.md` / `personas/<名>/private.md`，按需背景词条位于 `personas/<名>/lore.md`，目录内必须有 `persona.md`；孤儿补丁目录、平铺旧文件、未知文件、带 opener、空正文、非法 `lore.md` 语法都在加载期报错
-- 补丁与 `lore.md` 均不进开场白、不另成一本人格书；`lore.md` 不进 system prompt（保护前缀缓存），轮内命中后以 `[人设参考]` 拼入 user 尾段并在摘要、换页、记忆抽取与防注入四处隔离
+- 补丁与 `lore.md` 均不进开场白、不另成一本人格书；`lore.md` 不进 system prompt（保护前缀缓存），轮内经 `keys:` 规则优先 + 单人 `burst`/私聊语义兜底（独立缓存 `var/persona-lore-vectors.json`，`shard` 仅走逐消息规则）命中后以 `[人设参考]` 拼入 user 尾段并在摘要、换页、记忆抽取与防注入四处隔离
 - **不靠层间优先级自圆其说**：任何一层都不得写「优先于 / 叠加生效 / 按下方场合规则」这类表述，也不得转指别的层；
   每条链路（群聊、私聊）拼出来的全文要自己读得通、前后不打架，`test/prompts.test.ts` 守卫。改动时按 `npm run prompts`
   逐条链路通读，而不是只看单个文件

@@ -764,18 +764,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           .filter((m) => m !== anchor)
           .flatMap((m) => [rawMemoryText.get(m) ?? memoryTextOf(m.text), m.quoted?.text]),
       );
-      const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: recallText, semanticText });
-      const enrichHints = await enrichRound({
-        kind: "burst",
-        chatKey: anchor.chatKey,
-        texts: burst.messages.flatMap((m) => [m.text, m.quoted?.text]),
-      });
-      // burst 为同发送者短窗合批：合并为单窗口，允许同人分两句说的 A+B 共现触发
+      // burst 为同发送者短窗合批：合并为单窗口，允许同人分两句说的 A+B 共现触发，并与记忆召回并发共享同轮查询嵌入
       const burstLoreWindow = burst.messages
         .flatMap((m) => [m.text, m.quoted?.text])
         .filter((s): s is string => typeof s === "string" && s.length > 0)
         .join("\n");
-      const personaLoreHint = fish.recallPersonaLoreHint(conv.id, burstLoreWindow ? [burstLoreWindow] : []);
+      const [memoryHint, personaLoreHint, enrichHints] = await Promise.all([
+        fish.recallMemoryHint(conv.id, { speakers, text: recallText, semanticText }),
+        fish.recallPersonaLoreHint(conv.id, burstLoreWindow ? [burstLoreWindow] : [], { semanticText }),
+        enrichRound({
+          kind: "burst",
+          chatKey: anchor.chatKey,
+          texts: burst.messages.flatMap((m) => [m.text, m.quoted?.text]),
+        }),
+      ]);
       const content = assembleRoundContent(roundContext.content, {
         ...(recentForward ? { recentForward } : {}),
         tags: plan.tags,
@@ -902,13 +904,15 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       });
       for (const hint of enrichHints) sections.push(hint);
       const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
-      const memoryHint = await fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" });
-      if (memoryHint !== undefined) sections.push(memoryHint);
-      // shard 含多位群友消息：按每条消息（含其直接引用）分独立共现窗口，防止跨人串味误触
+      // shard 含多位群友消息：按每条消息（含其直接引用）分独立共现窗口，且不传多人聚合 semanticText，防止跨人串味误触
       const shardLoreWindows = fresh.map((item) =>
         [item.text, item.quoted?.text].filter((s): s is string => typeof s === "string" && s.length > 0).join("\n"),
       );
-      const personaLoreHint = fish.recallPersonaLoreHint(conv.id, shardLoreWindows);
+      const [memoryHint, personaLoreHint] = await Promise.all([
+        fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" }),
+        fish.recallPersonaLoreHint(conv.id, shardLoreWindows),
+      ]);
+      if (memoryHint !== undefined) sections.push(memoryHint);
       if (personaLoreHint !== undefined) sections.push(personaLoreHint);
       if (!inline && imagePlan.numbers.size < refs.length) {
         sections.push(fish.prompts.messages["image_look_hint"] ?? "");

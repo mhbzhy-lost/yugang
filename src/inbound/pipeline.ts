@@ -416,12 +416,18 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       [memoryInbound.text, msg.quoted?.text],
       mctx.bucket.slice(-3).map((m) => memoryTextOf(m.text)),
     );
-    const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText });
     // 私聊使用已展开分享卡片的 msg.text（而非剥卡片的 memoryInbound.text），让转发卡片也能命中 lore.md
     const dmLoreWindow = [msg.text, msg.quoted?.text]
       .filter((s): s is string => typeof s === "string" && s.length > 0)
       .join("\n");
-    const personaLoreHint = fish.recallPersonaLoreHint(conv.id, dmLoreWindow ? [dmLoreWindow] : []);
+    const dmSemanticText = buildSemanticRecallQuery(
+      [msg.text, msg.quoted?.text],
+      mctx.bucket.slice(-3).map((m) => memoryTextOf(m.text)),
+    );
+    const [memoryHint, personaLoreHint] = await Promise.all([
+      fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText }),
+      fish.recallPersonaLoreHint(conv.id, dmLoreWindow ? [dmLoreWindow] : [], { semanticText: dmSemanticText }),
+    ]);
     const plan = await planPrivateRoundImages(msg, mediaRoot, inlineVisionOn(msg.chatKey), fish.prompts.messages);
     const dmBase = withContext(plan.anchor, mctx.bucket, [], {
       master: masters,
