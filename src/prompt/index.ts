@@ -19,6 +19,9 @@ import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { AGENTS_ROOT } from "../paths.ts";
 import type { ChatKind } from "../channel/address.ts";
+import { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
+
+export { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
 
 /** 独立子 Agent 的全部文件（相对 agentsRoot）：审查与加载都只认这份清单。 */
 const AGENT_FILES = [
@@ -44,6 +47,8 @@ export interface PersonaBook {
   opener?: string;
   /** 场合补丁：同目录 group.md / private.md 的正文，接在通用场合规则之后；没写就没有。 */
   scenes?: Partial<Record<ChatKind, string>>;
+  /** 按需背景词条：同目录 lore.md，不进 system prompt，仅在当轮命中触发词时拼入 user 尾段。 */
+  lore?: readonly PersonaLoreEntry[];
 }
 
 export interface PromptSet {
@@ -53,6 +58,8 @@ export interface PromptSet {
   persona: string;
   /** 默认人格的场合补丁：prompt/personas/默认/group.md / private.md（可选，缺省没有）。 */
   personaScenes: Partial<Record<ChatKind, string>>;
+  /** 默认人格的按需背景词条：prompt/personas/默认/lore.md（可选，缺省没有）。 */
+  personaLore?: readonly PersonaLoreEntry[];
   /** 场合规则（人格无关）：group / private 各一份，按会话 chatKey 的 kind 注入 scene section。 */
   scenes: Record<ChatKind, string>;
   /** 群聊道德标准（人格无关，两份互斥）：仅群聊会话注入 conduct section（位于 system 末尾），按 uncensoredModels（冷启配置）判定。 */
@@ -109,7 +116,7 @@ export interface PromptSet {
 }
 
 const DEFAULT_PERSONA_DIR = "默认";
-const ALLOWED_PERSONA_FILES = new Set(["persona.md", "group.md", "private.md"]);
+const ALLOWED_PERSONA_FILES = new Set(["persona.md", "group.md", "private.md", "lore.md"]);
 
 /**
  * 加载全部模型可见文案：主鱼从 `root`（prompt/），独立子 Agent 从 `agentsRoot`（agents/）。
@@ -123,6 +130,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     runtime: read(join(root, "runtime.md")),
     persona: defaultBook.body,
     personaScenes: defaultBook.scenes ?? {},
+    ...(defaultBook.lore ? { personaLore: defaultBook.lore } : {}),
     scenes: {
       group: read(join(root, "scenes", "group.md")),
       private: read(join(root, "scenes", "private.md")),
@@ -169,11 +177,11 @@ function loadWordList(path: string): string[] {
 }
 
 /**
- * 一人格一目录：`prompt/personas/<名>/{persona.md, group.md?, private.md?}`。
- * - `默认/` 必须存在且加载进 `persona` / `personaScenes`，绝不放入 `personas` 字典；
+ * 一人格一目录：`prompt/personas/<名>/{persona.md, group.md?, private.md?, lore.md?}`。
+ * - `默认/` 必须存在且加载进 `persona` / `personaScenes` / `personaLore`，绝不放入 `personas` 字典；
  * - 根目录禁止平铺 `.md` / `.json` 文件（防旧结构残留静默失效）；
- * - 每个子目录名不得含 `#`，必须含非空 `persona.md`（防孤儿补丁目录），且只允许 `persona.md` / `group.md` / `private.md`；
- * - 场合补丁 `group.md` / `private.md` 必须非空且不得带 `opener` frontmatter。
+ * - 每个子目录名不得含 `#`，必须含非空 `persona.md`（防孤儿补丁目录），且只允许 `persona.md` / `group.md` / `private.md` / `lore.md`；
+ * - 场合补丁 `group.md` / `private.md` 必须非空且不得带 `opener` frontmatter；`lore.md` 经 `parsePersonaLore` 强校验。
  */
 function loadAllPersonas(dir: string): { defaultBook: PersonaBook; personas: Record<string, PersonaBook> } {
   if (!existsSync(dir)) {
@@ -186,7 +194,7 @@ function loadAllPersonas(dir: string): { defaultBook: PersonaBook; personas: Rec
     if (entry.isFile()) {
       if (entry.name.endsWith(".md") || entry.name.endsWith(".json")) {
         throw new Error(
-          `personas/ 根目录不允许平铺文件「${entry.name}」，请改为 personas/<名>/{persona.md,group.md,private.md}`,
+          `personas/ 根目录不允许平铺文件「${entry.name}」，请改为 personas/<名>/{persona.md,group.md,private.md,lore.md}`,
         );
       }
       continue;
@@ -215,7 +223,7 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
     if (entry.isFile() && (entry.name.endsWith(".md") || entry.name.endsWith(".json"))) {
       if (!ALLOWED_PERSONA_FILES.has(entry.name)) {
         throw new Error(
-          `personas/${name}/ 包含未允许的文件「${entry.name}」，只允许 persona.md / group.md / private.md`,
+          `personas/${name}/ 包含未允许的文件「${entry.name}」，只允许 persona.md / group.md / private.md / lore.md`,
         );
       }
     }
@@ -238,6 +246,11 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
     scenes[kind] = overlay.body;
   }
   if (Object.keys(scenes).length > 0) book.scenes = scenes;
+
+  const lorePath = join(personaDir, "lore.md");
+  if (existsSync(lorePath)) {
+    book.lore = parsePersonaLore(read(lorePath), `personas/${name}/lore.md`);
+  }
   return book;
 }
 
@@ -363,6 +376,7 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     for (const kind of ["group", "private"] as const) {
       if (existsSync(join(dir, `${kind}.md`))) files.push(join("personas", name, `${kind}.md`));
     }
+    if (existsSync(join(dir, "lore.md"))) files.push(join("personas", name, "lore.md"));
   };
   collectPersonaDir(DEFAULT_PERSONA_DIR);
   if (existsSync(personasDir)) {

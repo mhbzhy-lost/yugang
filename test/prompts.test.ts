@@ -22,6 +22,7 @@ import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
 import { REJECTION_CODES } from "../src/egress/policy.ts";
 import { sceneTextOf } from "../src/fish/scene-text.ts";
+import { PERSONA_LORE_PREFIX, matchPersonaLore } from "../src/prompt/lore.ts";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -624,6 +625,11 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.doesNotMatch(prompts.persona, /^## 攻防/m);
   assert.doesNotMatch(prompts.persona, /^- 群聊里一次开口/m);
   // 任何一层都不得靠「后文覆盖前文」自圆其说：每条链路拼出来的文本要自己读得通
+  assert.ok(
+    prompts.messages["persona_lore_header"]?.startsWith(PERSONA_LORE_PREFIX)
+      && !prompts.messages["persona_lore_header"]?.includes("\n"),
+    "messages.persona_lore_header 必须以 [人设参考] 开头且为单行",
+  );
   for (const [label, text] of [
     ["runtime", prompts.runtime],
     ["persona", prompts.persona],
@@ -632,9 +638,11 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
     ["conduct/group-standard", prompts.conduct.groupStandard],
     ["conduct/group-uncensored", prompts.conduct.groupUncensored],
     ...Object.entries(prompts.personaScenes).map(([k, v]): [string, string] => [`personas/默认/${k}.md`, v!]),
+    ...(prompts.personaLore ?? []).map((entry): [string, string] => [`personas/默认/lore.md#${entry.id}`, entry.body]),
     ...Object.entries(prompts.personas).flatMap(([name, book]): [string, string][] => [
       [`personas/${name}/persona.md`, book.body],
       ...Object.entries(book.scenes ?? {}).map(([k, v]): [string, string] => [`personas/${name}/${k}.md`, v!]),
+      ...(book.lore ?? []).map((entry): [string, string] => [`personas/${name}/lore.md#${entry.id}`, entry.body]),
     ]),
   ]) {
     assert.doesNotMatch(text, /优先于|叠加生效|按当前场合规则|下方场合规则/, `${label} 仍含层间优先级 / 转指其他层的表述`);
@@ -656,6 +664,10 @@ test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 o
     // 人格设定与场合无关：不得出现群 / 群友这类只在群聊才成立的概念（开场白同理）
     assert.doesNotMatch(book.body, GROUP_WORDS, `personas/${name}/persona.md 仍含群聊概念`);
     if (book.opener) assert.doesNotMatch(book.opener, /群/, `personas/${name}/persona.md 的开场白仍含群聊概念`);
+    for (const entry of book.lore ?? []) {
+      assert.doesNotMatch(entry.body, /你主人/, `personas/${name}/lore.md#${entry.id} 仍含陈旧的「你主人」措辞`);
+      assert.doesNotMatch(entry.body, GROUP_WORDS, `personas/${name}/lore.md#${entry.id} 仍含群聊概念`);
+    }
     // 人格书 = 纯设定：群聊专属的篇幅 / 插话 / 攻防已移进 personas/<名>/group.md（场合补丁）
     assert.doesNotMatch(book.body, /私聊不受此限/, `personas/${name}/persona.md 仍含群聊篇幅豁免措辞`);
     assert.doesNotMatch(book.body, /^## 攻防/m, `personas/${name}/persona.md 的攻防应移进 personas/${name}/group.md`);
@@ -712,6 +724,37 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   writeFileSync(join(orphanDir, "group.md"), "## 补丁\n- 一条");
   assert.throws(() => loadPrompts(dir), /缺少 persona\.md/);
   rmSync(orphanDir, { recursive: true, force: true });
+
+  // 合法 lore.md 可加载进 default / 命名人格并进入 auditPrompts 清单；非法 lore.md 拒启
+  const defaultLorePath = join(dir, "personas", "默认", "lore.md");
+  writeFileSync(defaultLorePath, "## 水缸故事\nkeys: 水缸, 过滤泵\n住在桌角的小鱼缸里。\n");
+  const loadedWithLore = loadPrompts(dir);
+  assert.equal(loadedWithLore.personaLore?.length, 1);
+  assert.equal(loadedWithLore.personaLore?.[0]?.id, "水缸故事");
+  assert.ok(auditPrompts(dir).some((f) => f.file === "personas/默认/lore.md"));
+  assert.equal(matchPersonaLore(loadedWithLore.personaLore!, ["过滤泵坏了"]).length, 1);
+
+  const testPersonaDir = join(dir, "personas", "试作");
+  mkdirSync(testPersonaDir, { recursive: true });
+  writeFileSync(join(testPersonaDir, "persona.md"), "你是试作人格。\n");
+  writeFileSync(join(testPersonaDir, "lore.md"), "## 来历\nkeys: 试作来历\n用于校验加载。\n");
+  const loadedNamed = loadPrompts(dir);
+  assert.equal(loadedNamed.personas["试作"]?.lore?.length, 1);
+  assert.ok(auditPrompts(dir).some((f) => f.file === "personas/试作/lore.md"));
+
+  // 非法 lore.md（带 opener / 缺 keys / 空词表 / 单字词 / 空正文）均抛错
+  writeFileSync(join(testPersonaDir, "lore.md"), "---\nopener: hi\n---\n## 节\nkeys: 合法\n正文\n");
+  assert.throws(() => loadPrompts(dir), /opener/);
+  writeFileSync(join(testPersonaDir, "lore.md"), "## 节\n缺少触发词行\n");
+  assert.throws(() => loadPrompts(dir), /keys:/);
+  writeFileSync(join(testPersonaDir, "lore.md"), "## 节\nkeys: , ， \n正文\n");
+  assert.throws(() => loadPrompts(dir), /触发词/);
+  writeFileSync(join(testPersonaDir, "lore.md"), "## 节\nkeys: 鱼\n正文\n");
+  assert.throws(() => loadPrompts(dir), /长度|单字/);
+  writeFileSync(join(testPersonaDir, "lore.md"), "## 节\nkeys: 合法\n   \n");
+  assert.throws(() => loadPrompts(dir), /正文/);
+  rmSync(testPersonaDir, { recursive: true, force: true });
+  rmSync(defaultLorePath);
 });
 
 function sourceLiterals(dir: string): string[] {
