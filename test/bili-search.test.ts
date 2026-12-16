@@ -4,10 +4,10 @@
  * 全部注入 mock search 与假 LiveDoc/VideoPoolDoc，不发真实外网请求：
  *  - normalizeBiliSearchQuery / buildBiliSearchQuery：算子剥离、UTF-16 长度边界、UTC+8 跨日；
  *  - cleanBiliVideoTitle：B 站页面后缀剥离与空标题兜底；
- *  - runBiliSearchFunnel：严格 /video/BV 过滤、多锚点去重、去重表剔除、时间窗兜底、
- *    4 条文本硬筛、snippet 优先、无 URL 泄露与竖线冲突；
- *  - createBiliSearchTool：缺省 60 天 + 不足自动放宽合并、放宽失败降级、错误分类、
- *    参数/凭据/轮标识/每轮 2 次额度、abortSignal 取消安全与 search 租约互不干扰。
+ *  - runBiliSearchFunnel：严格 /video/BV 过滤、多锚点去重、去重表仅提示不阻断（shared / seen 行尾标状态）、
+ *    时间窗兜底、4 条文本硬筛、snippet 优先、无 URL 泄露与竖线冲突；
+ *  - createBiliSearchTool：缺省 60 天 + 不足自动放宽合并（新鲜候选不足也放宽）、历史命中仅提示不阻断、
+ *    放宽失败降级、错误分类、参数/凭据/轮标识/每轮 2 次额度、abortSignal 取消安全与 search 租约互不干扰。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -147,7 +147,7 @@ test("cleanBiliVideoTitle 精准去除 B 站页面后缀并兜底空标题", () 
   assert.equal(cleanBiliVideoTitle("_哔哩哔哩_bilibili"), "无标题");
 });
 
-test("runBiliSearchFunnel：严格 /video/BV 过滤、多锚点 BV 去重、inLibrary 剔除、minPublishedAtMs 兜底、4 条文本硬筛、优先 snippet、无 URL 与竖线冲突", () => {
+test("runBiliSearchFunnel：严格 /video/BV 过滤、多锚点 BV 去重、inLibrary 仅提示不阻断（行尾标状态）、minPublishedAtMs 兜底、4 条文本硬筛、优先 snippet、无 URL 与竖线冲突", () => {
   const items: DeepSeekSearchItem[] = [
     item("BV1eqZJYaESc", { url: "https://example.com/video/BV1eqZJYaESc" }), // 非 B 站域
     item("BV1eqZJYaESc", { url: "https://www.bilibili.com/video/av123" }), // av 号
@@ -156,41 +156,50 @@ test("runBiliSearchFunnel：严格 /video/BV 过滤、多锚点 BV 去重、inLi
     item("BV1eqZJYaESc", { rawTitle: "正常视频A", rawSnippet: "简介A", publishedAtMs: NOW - 5 * DAY }),
     item("BV1eqZJYaESc", { url: "https://www.bilibili.com/video/BV1eqZJYaESc/#2", rawTitle: "重复A2" }),
     item("BV1eqZJYaESc", { url: "https://www.bilibili.com/video/BV1eqZJYaESc?spm_id_from=x#5", rawTitle: "重复A5" }),
-    item("BV2eqZJYaESc"), // 已在去重表
+    item("BV2eqZJYaESc"), // 已在去重表（shared → 本群已分享）
     item("BV3eqZJYaESc", { rawTitle: "震惊！这是标题" }), // titleBait
     item("BV4eqZJYaESc", { rawSnippet: "不看后悔系列" }), // uc（简介命中）
     item("BV6eqZJYaESc", { rawTitle: "年度大盘点" }), // listicle
     item("BV7eqZJYaESc", { rawSnippet: "关注领优惠券" }), // promoDesc
     item("BV8eqZJYaESc", { rawTitle: "日期未知的视频", rawSnippet: "简介8" }), // 无日期保留
-    item("BV9eqZJYaESc", { rawSnippet: "正常简介", rawSummary: "侧栏噪音\n推荐列表" }), // snippet 优先
+    item("BV9eqZJYaESc", { rawSnippet: "正常简介", rawSummary: "侧栏噪音\n推荐列表" }), // snippet 优先；已在去重表（seen → 近期已见）
     item("BVaeqZJYaESc", { rawSnippet: "", rawSummary: "# 首段简介\n侧栏推荐" }), // summary 首段回退
     item("BVbeqZJYaESc", { rawTitle: "左|右 https://evil.example/x 看看", rawSnippet: "带链接 https://evil.example/y 的简介" }),
   ];
   const audits: string[] = [];
   const result = runBiliSearchFunnel(items, 10, {
     filters: DEFAULT_BILI_FILTERS,
-    inLibrary: new Map([["BV2eqZJYaESc", "shared"]]),
+    inLibrary: new Map([["BV2eqZJYaESc", "shared"], ["BV9eqZJYaESc", "seen"]]),
     audit: (line) => audits.push(line),
     minPublishedAtMs: NOW - 61 * DAY,
   });
 
-  assert.deepEqual(result.bvids, ["BV1eqZJYaESc", "BV8eqZJYaESc", "BV9eqZJYaESc", "BVaeqZJYaESc", "BVbeqZJYaESc"]);
-  assert.deepEqual(result.stats, { raw: 16, bili: 10, inLibrary: 1, hardVeto: 4, returned: 5 });
+  // 历史命中（shared / seen）一律不再剔除：条目按原序保留，只是行尾多一列状态
+  assert.deepEqual(result.bvids, ["BV1eqZJYaESc", "BV2eqZJYaESc", "BV8eqZJYaESc", "BV9eqZJYaESc", "BVaeqZJYaESc", "BVbeqZJYaESc"]);
+  assert.deepEqual(result.stats, { raw: 16, bili: 10, inLibrary: 2, hardVeto: 4, returned: 6 });
   // 多锚点去重保留首条；日期按 UTC+8 渲染；无日期条目标「日期未知」
-  assert.ok(result.rows[0]!.startsWith("正常视频A|2026-11-20|简介A|BV1eqZJYaESc"));
-  assert.ok(result.rows[1]!.includes("|日期未知|"));
-  assert.ok(result.rows[2]!.includes("正常简介"));
-  assert.ok(!result.rows[2]!.includes("侧栏噪音"));
-  assert.ok(result.rows[3]!.includes("首段简介"));
-  assert.ok(!result.rows[3]!.includes("侧栏推荐"));
+  assert.equal(result.rows[0], "正常视频A|2026-11-20|简介A|BV1eqZJYaESc", "未命中历史池的行保持 4 列");
+  assert.equal(result.rows[1], "标题BV2eqZJYaESc|日期未知|简介BV2eqZJYaESc|BV2eqZJYaESc|本群已分享");
+  assert.ok(result.rows[2]!.includes("|日期未知|"));
+  assert.equal(result.rows[3], "标题BV9eqZJYaESc|日期未知|正常简介|BV9eqZJYaESc|近期已见");
+  assert.ok(!result.rows[3]!.includes("侧栏噪音"));
+  assert.ok(result.rows[4]!.includes("首段简介"));
+  assert.ok(!result.rows[4]!.includes("侧栏推荐"));
   // 无 URL 泄露、字段内竖线替换为全角
   assert.deepEqual(extractLinks(result.rows.join("\n")), []);
-  assert.ok(result.rows[4]!.includes("左｜右"));
-  assert.ok(!result.rows[4]!.includes("evil.example"));
+  assert.ok(result.rows[5]!.includes("左｜右"));
+  assert.ok(!result.rows[5]!.includes("evil.example"));
   for (const row of result.rows) assert.ok(!row.includes("http"));
+  // 列数契约：未命中 4 列；命中 5 列且第 5 列只能是两种状态词（绝不引入链接，防污染 seen-links）
+  for (const row of result.rows) {
+    const cols = row.split("|");
+    if (cols.length === 5) assert.ok(cols[4] === "本群已分享" || cols[4] === "近期已见", row);
+    else assert.equal(cols.length, 4, row);
+  }
 
-  // 审计：in_library 与 4 条硬筛都有元数据行，且不含标题/简介原文
+  // 审计：in_library（shared / seen 各一行）与 4 条硬筛都有元数据行，且不含标题/简介原文
   assert.ok(audits.some((l) => l.includes("BV=BV2eqZJYaESc") && l.includes("rule=in_library") && l.includes("value=shared")));
+  assert.ok(audits.some((l) => l.includes("BV=BV9eqZJYaESc") && l.includes("rule=in_library") && l.includes("value=seen")));
   for (const rule of ["hard.titleBaitPatterns", "hard.ucPatterns", "hard.listiclePatterns", "hard.promoDescPatterns"]) {
     assert.ok(audits.some((l) => l.includes(`rule=${rule}`)), `缺审计 ${rule}`);
   }
@@ -230,6 +239,83 @@ test("createBiliSearchTool：缺省 days=60 生效；近 60 天结果 < 3 条自
   // seen 记账：A/B/C 全部入池
   assert.deepEqual(poolState.items.map((i) => i.bvid).sort(), ["BV1eqZJYaESc", "BV2eqZJYaESc", "BV3eqZJYaESc"]);
   assert.ok(poolState.items.every((i) => i.state === "seen" && i.at === NOW));
+});
+
+test("createBiliSearchTool：本群历史池仅提示不阻断——shared / seen 条目照常返回并在行尾标状态、stats.inLibrary 计历史提示数、既有条目状态不动、仍零 URL", async () => {
+  const a = item("BV1eqZJYaESc", { rawTitle: "视频A", publishedAtMs: NOW - 5 * DAY });
+  const b = item("BV2eqZJYaESc", { rawTitle: "视频B", publishedAtMs: NOW - 5 * DAY });
+  const c = item("BV3eqZJYaESc", { rawTitle: "视频C", publishedAtMs: NOW - 5 * DAY });
+  const d = item("BV4eqZJYaESc", { rawTitle: "视频D", publishedAtMs: NOW - 5 * DAY });
+  const e = item("BV5eqZJYaESc", { rawTitle: "视频E", publishedAtMs: NOW - 5 * DAY });
+  const sharedAt = NOW - 30 * DAY;
+  const seenAt = NOW - 1 * DAY;
+  const { api, poolState } = makeApi("conv-hint-only", {
+    pool: {
+      items: [
+        { bvid: "BV2eqZJYaESc", title: "视频B", note: "推荐语", topic: "游戏", at: sharedAt, state: "shared" },
+        { bvid: "BV3eqZJYaESc", title: "", note: "", topic: "", at: seenAt, state: "seen" },
+      ],
+    },
+  });
+  const { tool, calls } = makeTool(makeDeps(), [[a, b, c, d, e]]);
+  const text = textOf(await tool.execute({ query: "爱莉希雅" } as never, api, ctx) as never);
+
+  assert.equal(calls.length, 1, "窗口内新鲜候选（A/D/E）已 ≥3 条，不触发放宽");
+  // 5 条全部返回：命中行尾多一列状态；未命中行保持 4 列（行尾就是 BV 号）
+  assert.ok(text.includes("视频A|2026-11-20|简介BV1eqZJYaESc|BV1eqZJYaESc\n"), "未命中行 4 列且无状态列");
+  assert.ok(text.includes("视频B|2026-11-20|简介BV2eqZJYaESc|BV2eqZJYaESc|本群已分享"));
+  assert.ok(text.includes("视频C|2026-11-20|简介BV3eqZJYaESc|BV3eqZJYaESc|近期已见"));
+  assert.ok(text.includes("视频D|2026-11-20|简介BV4eqZJYaESc|BV4eqZJYaESc\n"));
+  assert.ok(!text.includes("|BV1eqZJYaESc|") && !text.includes("|BV4eqZJYaESc|") && !text.includes("|BV5eqZJYaESc|"), "未命中行不得带状态列");
+  assert.ok(text.includes("含历史提示 2"), "stats 行改为「含历史提示」且计数为历史命中条数");
+  assert.ok(!text.includes("本群去重"));
+  assert.ok(text.includes("返回 5"));
+  assert.deepEqual(extractLinks(text), []);
+  // seen 记账照旧：只给未入池的 A / D / E 追加；shared / seen 既有条目（含标题 / 推荐语 / 时间）原样不动
+  assert.deepEqual(poolState.items, [
+    { bvid: "BV2eqZJYaESc", title: "视频B", note: "推荐语", topic: "游戏", at: sharedAt, state: "shared" },
+    { bvid: "BV3eqZJYaESc", title: "", note: "", topic: "", at: seenAt, state: "seen" },
+    { bvid: "BV1eqZJYaESc", title: "", note: "", topic: "", at: NOW, state: "seen" },
+    { bvid: "BV4eqZJYaESc", title: "", note: "", topic: "", at: NOW, state: "seen" },
+    { bvid: "BV5eqZJYaESc", title: "", note: "", topic: "", at: NOW, state: "seen" },
+  ]);
+});
+
+test("createBiliSearchTool：窗口内返回全是历史命中（新鲜 < 3）时仍自动放宽重搜补充新鲜候选，历史条目保留并标提示且排最前；合并后 rows ≤ limit", async () => {
+  const a = item("BV1eqZJYaESc", { rawTitle: "视频A", publishedAtMs: NOW - 5 * DAY }); // 本群已分享
+  const b = item("BV2eqZJYaESc", { rawTitle: "视频B", publishedAtMs: NOW - 200 * DAY });
+  const c = item("BV3eqZJYaESc", { rawTitle: "视频C", publishedAtMs: NOW - 300 * DAY });
+  const sharedPool: VideoPoolState = { items: [{ bvid: "BV1eqZJYaESc", title: "", note: "", topic: "", at: NOW - DAY, state: "shared" }] };
+
+  // 新鲜 0 条（总返回 1 条全是历史命中）→ 必须放宽；放宽结果补进来，窗口内历史条目保留并标提示
+  {
+    const { api } = makeApi("conv-stale-fallback", { pool: sharedPool });
+    const { tool, calls } = makeTool(makeDeps(), [[a], [b, c]]);
+    const text = textOf(await tool.execute({ query: "爱莉希雅" } as never, api, ctx) as never);
+    assert.equal(calls.length, 2, "新鲜候选 0 < 3 必须放宽重搜");
+    assert.equal(calls[1]!.query, "site:bilibili.com/video 爱莉希雅", "放宽后不带 after:");
+    assert.ok(text.includes("视频A|2026-11-20|简介BV1eqZJYaESc|BV1eqZJYaESc|本群已分享"), "窗口内历史条目保留并标提示");
+    assert.ok(text.includes("视频B|") && text.includes("视频C|"), "放宽结果补充进来");
+    assert.ok(text.indexOf("视频A|") < text.indexOf("视频B|") && text.indexOf("视频B|") < text.indexOf("视频C|"), "时间窗内命中排最前");
+    assert.ok(!text.includes("|BV2eqZJYaESc|") && !text.includes("|BV3eqZJYaESc|"), "放宽结果不带状态列");
+    assert.ok(text.includes("含历史提示 1"));
+    assert.ok(text.includes("返回 3，近60天不足已自动放宽时间"));
+    assert.deepEqual(extractLinks(text), []);
+  }
+
+  // 放宽结果超出 limit：截到 limit，窗口内历史命中仍在最前
+  {
+    const many = Array.from({ length: 12 }, (_, idx) =>
+      item(`BV1rel${String(idx).padStart(6, "0")}`, { rawTitle: `放宽${idx}`, publishedAtMs: NOW - (100 + idx) * DAY }),
+    );
+    const { api } = makeApi("conv-stale-fallback-limit", { pool: sharedPool });
+    const { tool } = makeTool(makeDeps(), [[a], many]);
+    const text = textOf(await tool.execute({ query: "爱莉希雅" } as never, api, ctx) as never);
+    const rows = text.split("\n").filter((line) => /\|BV[0-9A-Za-z]{10}(?:\|.*)?$/.test(line));
+    assert.equal(rows.length, 10);
+    assert.ok(rows[0]!.endsWith("|BV1eqZJYaESc|本群已分享"));
+    assert.ok(text.includes("返回 10，近60天不足已自动放宽时间"));
+  }
 });
 
 test("createBiliSearchTool：放宽重搜时首轮超窗旧条目不得挤掉窗口内与放宽结果（I-1 回归），且读取去重池失败释放租约（M1 回归）", async () => {
@@ -364,7 +450,7 @@ test("createBiliSearchTool：参数/凭据/轮标识/每轮 2 次上限校验", 
     const { tool } = makeTool(makeDeps(), [[a, b, c]]);
     await assert.rejects(tool.execute({ query: "q" } as never, api, ctx), (e: Error) => e.message === msg("bili_search_round_missing"));
   }
-  // 成功 2 次后第 3 次拒（两次用不同 BV，避免第二次被 seen 去重筛空）
+  // 成功 2 次后第 3 次拒（历史命中不再筛空，两次仍用不同 BV 以便断言清晰）
   {
     const { api } = makeApi("conv-quota");
     const d = item("BV4eqZJYaESc");

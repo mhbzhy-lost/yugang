@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
+import { VideoPoolDoc, type VideoPoolState } from "../src/external/video-pool.ts";
 import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
 import { extractLinks } from "../src/egress/seen-links.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
@@ -1232,6 +1233,96 @@ test("派单闭环：受理秒回 → 后台调研（任务帧带 urls，urls �
   assert.ok(fixture.settled[0]!.jobId.startsWith("job-"));
   assert.equal(fixture.browser.closedRunIds.length, 1);
   assert.equal(isBrowserBusy(), false);
+});
+
+test("dispatch_research 派单期读本群 fish.video_pool 只读快照：子代理 bili_search 对本群已分享 BV 标「本群已分享」不阻断、全程零主库写入；快照异常降级空表；显式注入 biliPool 不被覆盖", async () => {
+  // 1) 正常路径：快照里有 shared 条目 → 子代理 bili_search 行尾带提示、条目照常返回、主库快照对象不被改动
+  const fixture = makeFixture({
+    replies: {
+      research: [
+        researchToolCalls([{ id: "r1", name: "bili_search", arguments: { query: "崩坏3 新版本", days: 0 } }]),
+        researchText("结论：BV1xx411c7mD 讲了新版本"),
+      ],
+    },
+  });
+  const tool = createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!;
+  const sharedAt = 1_700_000_000_000;
+  const poolBefore: VideoPoolState = {
+    items: [{ bvid: "BV1xx411c7mD", title: "正常标题", note: "推荐语", topic: "游戏", at: sharedAt, state: "shared" }],
+  };
+  const snapshotDocs: unknown[] = [];
+  let commits = 0;
+  const api = {
+    conversationId: fixture.conversationId,
+    callId: "call-1",
+    snapshot: async (doc: unknown) => {
+      snapshotDocs.push(doc);
+      if (doc === LiveDoc) return { run: { inputs: ["round-1"] } };
+      if (doc === VideoPoolDoc) return poolBefore;
+      return undefined;
+    },
+    commit: async () => {
+      commits += 1;
+      throw new Error("dispatch_research 派单期不得写主库");
+    },
+  } as never;
+  const result = await tool.execute({ task: "查一下崩坏3 新版本有什么视频" } as never, api, ctx());
+  assert.equal(text(result), RECEIPTS["research_dispatch_accepted"]);
+  assert.ok(snapshotDocs.includes(VideoPoolDoc), "派单同步期必须读本群 VideoPoolDoc 快照（原轮收尾后 api 即失效）");
+  assert.equal(commits, 0, "同步期零主库写入");
+  await waitFor(() => fixture.settled.length === 1, "调研收尾");
+  assert.equal(fixture.settled[0]!.status, "ok");
+  assert.equal(commits, 0, "子代理运行期零主库写入");
+  const biliObs = toolResultsOf(fixture.calls.filter((c) => c.agent === "research").at(-1)!.messages).find((r) => r.toolName === "bili_search")!;
+  assert.ok(biliObs !== undefined && !biliObs.isError, "bili_search 正常返回");
+  assert.ok(biliObs.text.includes("正常标题|日期未知|片段|BV1xx411c7mD|本群已分享"), `本群已分享的 BV 行尾标提示且不阻断：${biliObs.text}`);
+  assert.ok(biliObs.text.includes("含历史提示 1"));
+  assert.doesNotMatch(biliObs.text, /https?:\/\//, "提示列绝不引入 URL");
+  // 深拷贝隔离：子代理 applyVideoPoolSeen 只改任务期内存副本，主库快照对象原样
+  assert.deepEqual(poolBefore, { items: [{ bvid: "BV1xx411c7mD", title: "正常标题", note: "推荐语", topic: "游戏", at: sharedAt, state: "shared" }] });
+
+  // 2) 快照异常 → 优雅降级为空表：派单照常受理、bili_search 照常返回但不带提示
+  const broken = makeFixture({
+    replies: { research: [researchToolCalls([{ id: "r2", name: "bili_search", arguments: { query: "崩坏3", days: 0 } }]), researchText("结论")] },
+  });
+  const brokenTool = createDispatchResearchTool(DISPATCH_MANIFEST, broken.deps)!;
+  const brokenApi = {
+    conversationId: broken.conversationId,
+    callId: "call-1",
+    snapshot: async (doc: unknown) => {
+      if (doc === LiveDoc) return { run: { inputs: ["round-1"] } };
+      if (doc === VideoPoolDoc) throw new Error("pool snapshot failed");
+      return undefined;
+    },
+    commit: async () => {
+      throw new Error("不得写主库");
+    },
+  } as never;
+  const brokenResult = await brokenTool.execute({ task: "查一下崩坏3" } as never, brokenApi, ctx());
+  assert.equal(text(brokenResult), RECEIPTS["research_dispatch_accepted"], "快照异常不阻断派单");
+  await waitFor(() => broken.settled.length === 1, "降级路径收尾");
+  assert.equal(broken.settled[0]!.status, "ok");
+  const brokenObs = toolResultsOf(broken.calls.filter((c) => c.agent === "research").at(-1)!.messages).find((r) => r.toolName === "bili_search")!;
+  assert.ok(brokenObs.text.includes("|片段|BV1xx411c7mD"), "空表降级后条目照常返回");
+  assert.ok(!brokenObs.text.includes("本群已分享") && !brokenObs.text.includes("近期已见"), "空表无提示");
+
+  // 3) 宿主显式注入 biliPool 时不被快照覆盖：注入表把该 BV 记为 seen → 提示为「近期已见」而非快照里的「本群已分享」
+  let injectedReads = 0;
+  const injected: VideoPoolState = { items: [{ bvid: "BV1xx411c7mD", title: "", note: "", topic: "", at: Date.now(), state: "seen" }] };
+  const explicit = makeFixture({
+    deps: {
+      researchKernelOptions: { ...kernelStubs(), biliPool: { read: async () => { injectedReads += 1; return injected; }, update: async () => {} } },
+    } as never,
+    replies: { research: [researchToolCalls([{ id: "r3", name: "bili_search", arguments: { query: "崩坏3", days: 0 } }]), researchText("结论")] },
+  });
+  const explicitTool = createDispatchResearchTool(DISPATCH_MANIFEST, explicit.deps)!;
+  await explicitTool.execute({ task: "查一下崩坏3" } as never, apiFor(explicit.conversationId), ctx());
+  await waitFor(() => explicit.settled.length === 1, "显式注入路径收尾");
+  assert.equal(explicit.settled[0]!.status, "ok");
+  assert.equal(injectedReads, 1, "显式注入的 biliPool 原样透传给子代理");
+  const explicitObs = toolResultsOf(explicit.calls.filter((c) => c.agent === "research").at(-1)!.messages).find((r) => r.toolName === "bili_search")!;
+  assert.ok(explicitObs.text.includes("|BV1xx411c7mD|近期已见"), `显式注入表优先于快照表：${explicitObs.text}`);
+  assert.ok(!explicitObs.text.includes("本群已分享"));
 });
 
 test("dispatch_research 槽满 / 群忙 / 停机同步回执不占槽；失败（模型全未挂载）脱敏回注；停机中止零回注", async () => {

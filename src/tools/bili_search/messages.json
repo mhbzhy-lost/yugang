@@ -5,8 +5,8 @@
   "bili_search_round_missing": "当前轮次不可用，无法搜索",
   "bili_search_used": "这一轮已经搜过两次 B 站视频了，直接从刚拿到的候选里挑就行",
   "bili_search_failed": "B 站视频搜索没成功（{{query}}）：{{reason}}",
-  "bili_search_header": "B 站视频候选（标题|发布|简介|BV）：",
-  "bili_search_stats": "（搜索命中 {{raw}} → 有效 B 站视频 {{bili}} → 本群去重 {{in_library}} → 文本过滤 {{hard_veto}} → 返回 {{returned}}{{fallback_note}}）",
+  "bili_search_header": "B 站视频候选（标题|发布|简介|BV[|状态]）：",
+  "bili_search_stats": "（搜索命中 {{raw}} → 有效 B 站视频 {{bili}} → 含历史提示 {{in_library}} → 文本过滤 {{hard_veto}} → 返回 {{returned}}{{fallback_note}}）",
   "bili_search_fallback_note": "，近{{days}}天不足已自动放宽时间",
   "bili_search_empty": "这轮没搜到合适的 B 站视频，换个关键词或下次再逛"
 }

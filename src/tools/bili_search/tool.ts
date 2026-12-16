@@ -8,17 +8,17 @@
  *
  * 机械漏斗：严格 BV 过滤 + 多锚点去重（同 BV 带 #2/#5 或 query 只留首条）→
  * 时间窗兜底（days > 0 的首轮按 publishedAtMs 剔除超窗条目，无日期保留）→
- * 本群 fish.video_pool 去重（shared 永久 + seen 7 天）→ 4 条文本硬筛
- * （titleBait / uc / listicle / promoDesc，配置与 bili-client 共用）→ 紧凑行式返回。
- * 窗口内有效结果 < 3 条时在总预算内自动去掉 after: 放宽重搜一次并合并去重
- * （时间窗结果优先），放宽失败保留首次结果、如实不标已放宽。
+ * 本群 fish.video_pool 历史提示（shared 永久 + seen 7 天；**仅标提示不阻断**，命中条目保留并在行尾
+ * 追加「本群已分享 / 近期已见」）→ 4 条文本硬筛（titleBait / uc / listicle / promoDesc，配置与
+ * bili-client 共用）→ 紧凑行式返回。窗口内**新鲜**候选（未命中历史池）< 3 条时在总预算内自动
+ * 去掉 after: 放宽重搜一次并合并去重（时间窗结果优先），放宽失败保留首次结果、如实不标已放宽。
  *
  * 资源与取消安全：整次执行（首呼 + 放宽）共享 24s 总预算（首呼 ≤14s，剩余 ≥4s
  * 才放宽），透传 context.abortSignal；写 VideoPoolDoc 前复查取消信号，中止/失败/
  * 空结果不占轮内额度（每轮最多 2 次，支持换词重试一次）、不写 seen。
  *
- * 输出行只含 BV 号、不含任何链接（标题/简介的内嵌 URL 已抹除）：分享链接必须
- * 经 video 实际观看后由宿主 canonical 渲染，防止 seen-links 白名单被提前污染。
+ * 输出行只含 BV 号、不含任何链接（标题/简介的内嵌 URL 已抹除；第 5 列状态词也只是纯文本）：
+ * 分享链接必须经 video 实际观看后由宿主 canonical 渲染，防止 seen-links 白名单被提前污染。
  * 审计只打元数据（BV + 规则名 + 正则来源），不打标题/简介内容。
  *
  * 核心执行在导出的纯内核 execBiliSearchKernel（显式 scopeKey，不读 LiveDoc；本群去重表经 pool.read / pool.update
@@ -58,8 +58,10 @@ export const DEFAULT_BILI_SEARCH_DAYS = 60;
 export const BILI_SEARCH_LIMIT = 10;
 /** 单次向 DeepSeek Search 请求的结果条数（多抓再筛）。 */
 export const BILI_SEARCH_FETCH_COUNT = 20;
-/** 窗口内有效结果低于此数才触发自动放宽重搜。 */
+/** 窗口内新鲜候选（未命中本群历史池的返回条目）低于此数才触发自动放宽重搜。 */
 export const BILI_SEARCH_FALLBACK_MIN = 3;
+/** 命中本群历史池的行尾状态词（纯文本，绝不是链接）。 */
+export const BILI_SEARCH_LIBRARY_HINT = { shared: "本群已分享", seen: "近期已见" } as const;
 /** 每轮最多成功搜索次数（支持换词重试一次；空结果/失败/中止不计数）。 */
 export const BILI_SEARCH_MAX_PER_ROUND = 2;
 /** 整次执行（首呼 + 放宽）的总超时预算；外层工具超时缺省 30s，这里留足余量。 */
@@ -137,13 +139,14 @@ function briefOf(item: DeepSeekSearchItem): string {
 }
 
 // =====================================================================================
-// 漏斗：严格 BV 过滤去重 → 时间窗兜底 → 去重表剔除 → 文本硬筛 → 行式渲染
+// 漏斗：严格 BV 过滤去重 → 时间窗兜底 → 历史池标提示（不剔除）→ 文本硬筛 → 行式渲染
 // =====================================================================================
 
 /** 漏斗各段计数（审计汇总与返回尾行用）。 */
 export interface BiliSearchFunnelStats {
   raw: number;
   bili: number;
+  /** 命中本群历史池（被标提示）的条目数；2026-12-16 起仅提示不阻断，与 rule=in_library 审计行一一对应。 */
   inLibrary: number;
   hardVeto: number;
   returned: number;
@@ -172,7 +175,8 @@ function matchRule(patterns: readonly RegExp[], text: string, rule: string): { r
 /**
  * 纯函数漏斗（注入假结果即可内联验证）：
  * 严格 /video/BV 过滤 + 同 BV 多锚点去重（保留排序最靠前的一条）→ minPublishedAtMs
- * 时间窗兜底（无日期条目保留）→ inLibrary 剔除 → 4 条文本硬筛 → 截 limit → 行式渲染。
+ * 时间窗兜底（无日期条目保留）→ inLibrary **仅标提示不剔除**（命中条目保留，行尾追加状态词）
+ * → 4 条文本硬筛 → 截 limit → 行式渲染。
  * 规则命中逐条审计元数据（BV + 规则名 + 正则来源），不打标题/简介内容。
  */
 export function runBiliSearchFunnel(
@@ -200,13 +204,14 @@ export function runBiliSearchFunnel(
     unique.push({ bvid, item });
   }
 
-  // 2) 去重表剔除（元数据审计：BV + 状态）
-  const fresh = unique.filter(({ bvid }) => {
+  // 2) 本群历史池仅标提示不阻断：命中条目照常进入后续筛选与返回，只在行尾追加状态词（元数据审计：BV + 状态）
+  const libraryHit = new Map<string, "shared" | "seen">();
+  for (const { bvid } of unique) {
     const state = deps.inLibrary.get(bvid);
-    if (state === undefined) return true;
+    if (state === undefined) continue;
+    libraryHit.set(bvid, state === "shared" ? "shared" : "seen");
     audit(`BV=${bvid} rule=in_library value=${state}`);
-    return false;
-  });
+  }
 
   // 3) 文本硬筛一票否决（无播放/UP 元数据，只保留 4 条文本规则；正则来源是配置元数据）
   const hard = deps.filters.hard;
@@ -218,7 +223,7 @@ export function runBiliSearchFunnel(
   };
   const survivors: { bvid: string; item: DeepSeekSearchItem; title: string; brief: string }[] = [];
   let hardVeto = 0;
-  for (const entry of fresh) {
+  for (const entry of unique) {
     const title = cleanBiliVideoTitle(entry.item.rawTitle);
     const brief = briefOf(entry.item);
     const veto =
@@ -235,18 +240,20 @@ export function runBiliSearchFunnel(
     survivors.push({ ...entry, title, brief });
   }
 
-  // 4) 行式渲染：标题|发布|简介|BV；字段内竖线换全角，内嵌 URL 已在清洗时抹除
+  // 4) 行式渲染：标题|发布|简介|BV[|状态]；命中历史池的行尾多一列纯文本状态词（本群已分享 / 近期已见，绝不引入链接），
+  //    字段内竖线换全角，内嵌 URL 已在清洗时抹除
   const picked = survivors.slice(0, limit);
   const rows = picked.map(({ bvid, item, title, brief }) => {
     const t = cleanSearchText(title, 60).replaceAll("|", "｜") || "无标题";
     const b = cleanSearchText(brief, 60).replaceAll("|", "｜");
     const date = item.publishedAtMs !== undefined ? utc8DateOf(item.publishedAtMs) : "日期未知";
-    return [t, date, b, bvid].join("|");
+    const hit = libraryHit.get(bvid);
+    return [t, date, b, bvid, ...(hit !== undefined ? [BILI_SEARCH_LIBRARY_HINT[hit]] : [])].join("|");
   });
   const stats: BiliSearchFunnelStats = {
     raw: items.length,
     bili: unique.length,
-    inLibrary: unique.length - fresh.length,
+    inLibrary: libraryHit.size,
     hardVeto,
     returned: rows.length,
   };
@@ -261,7 +268,7 @@ export function runBiliSearchFunnel(
 /** 会话 → 当前 scopeKey（轮 / 任务）的搜索计数（成功留账；空结果/失败/中止递减释放）。 */
 const BILI_SEARCHED = new ScopeStateTable<{ scopeKey: string; count: number }>();
 
-/** 本群去重表（fish.video_pool）的读写口：主鱼接 api.snapshot(VideoPoolDoc) / api.commit(tx.doc)，子代理接自己的存储。 */
+/** 本群历史池（fish.video_pool）的读写口：主鱼接 api.snapshot(VideoPoolDoc) / api.commit(tx.doc)，子代理接任务期内存表（dispatch_research 派单期用本群快照深拷贝初始化）。 */
 export interface BiliSearchPoolAccess {
   /** 读本群去重表快照（无则 undefined）。 */
   read(): Promise<VideoPoolState | undefined>;
@@ -282,8 +289,15 @@ export interface BiliSearchKernelInput {
   signal?: AbortSignal;
 }
 
+/** 返回条目里未命中本群历史池（新鲜）的条数：放宽重搜的触发口径。 */
+function freshCountOf(result: BiliSearchFunnelResult, inLibrary: ReadonlyMap<string, string>): number {
+  let fresh = 0;
+  for (const bvid of result.bvids) if (!inLibrary.has(bvid)) fresh += 1;
+  return fresh;
+}
+
 /**
- * bili_search 纯内核：参数校验、每轮 2 次额度租约、本群去重、机械漏斗与放宽重搜、写 seen，全靠显式 scopeKey，不读 LiveDoc。
+ * bili_search 纯内核：参数校验、每轮 2 次额度租约、本群历史池标提示、机械漏斗与放宽重搜、写 seen，全靠显式 scopeKey，不读 LiveDoc。
  * 缺 searchKey 时抛 bili_search_nokey（与 search 一致）。
  */
 export async function execBiliSearchKernel({ args, scope, deps, search: searchOption, filters: filtersOption, audit: auditOption, pool, signal }: BiliSearchKernelInput): Promise<KernelTextOutput> {
@@ -329,7 +343,7 @@ export async function execBiliSearchKernel({ args, scope, deps, search: searchOp
     }
   };
 
-  // 本群去重表（chatKey 绑定）：shared 永久挡、seen 只挡 7 天；租约占位后即进 try，
+  // 本群历史池（chatKey 绑定）：shared 永久提示、seen 只提示 7 天；租约占位后即进 try，
   // 任何快照/配置/检索异常都确保 release 归还本轮额度。
   const nowMs = clock();
   const startedAt = nowMs;
@@ -354,7 +368,9 @@ export async function execBiliSearchKernel({ args, scope, deps, search: searchOp
     });
     let result = runBiliSearchFunnel(primaryItems, BILI_SEARCH_LIMIT, { filters, inLibrary, audit, minPublishedAtMs });
     let fallbackUsed = false;
-    if (days > 0 && result.rows.length < BILI_SEARCH_FALLBACK_MIN) {
+    // 放宽触发看「新鲜」候选：历史命中仅标提示不阻断，但若窗口内几乎全是群里发过的旧视频，仍按原预算放宽
+    // 重搜一次补充新鲜候选（放宽结果不带 minPublishedAtMs，历史条目保留并继续标提示；新鲜 ≤ 总返回，故同时覆盖总返回不足的情形）
+    if (days > 0 && freshCountOf(result, inLibrary) < BILI_SEARCH_FALLBACK_MIN) {
       const remaining = BILI_SEARCH_TOTAL_TIMEOUT_MS - (clock() - startedAt);
       if (remaining >= FALLBACK_MIN_REMAINING_MS) {
         try {

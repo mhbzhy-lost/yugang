@@ -12,7 +12,8 @@
  *    `verifiedUrls` 清空——失败回注里没有任何可供放行的链接；
  *  - 停机 / 取消中止：原样交回（协调器缺省不回注）。
  *
- * 零 `var/fish.db` 写入、零主鱼 api：浏览器抓包只落沙盒，bili 去重表为任务期内存表（宿主可经 kernelOptions 透传）。
+ * 零 `var/fish.db` 写入、零主鱼 api：浏览器抓包只落沙盒，bili 历史池为任务期内存表（dispatch_research 派单期用本群 fish.video_pool
+ * 只读快照深拷贝初始化，命中仅标提示不阻断；宿主也可经 kernelOptions.biliPool 显式透传）。
  */
 import { runCleanSubagent } from "../runner.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";

@@ -155,7 +155,10 @@ export interface ResearchKernelOptions {
   biliSearch?: (options: { query: string }) => Promise<unknown>;
   biliFilters?: () => BiliFilters;
   biliAudit?: (line: string) => void;
-  /** bili_search 本群去重表读写口（主鱼接 fish.video_pool；子代理缺省任务期内存表，不落库）。 */
+  /**
+   * bili_search 本群历史池读写口（主鱼接 fish.video_pool；子代理缺省任务期内存表，不落库——dispatch_research 派单期会用
+   * 本群 fish.video_pool 的只读快照深拷贝初始化它，命中条目仅标提示不阻断）。
+   */
   biliPool?: BiliSearchPoolAccess;
 }
 
@@ -314,7 +317,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
     deps.onSlangLookupGap !== undefined
       ? ({ ...deps, onSlangLookupGap: (event) => deps.onSlangLookupGap!({ ...event, conversationId: feedbackConversationId }) } as ToolPackageDeps)
       : ({ ...deps, onSlangLookupGap: undefined } as ToolPackageDeps);
-  // bili_search 本群去重表：宿主显式给了就用（Task 12 接线可透传 fish.video_pool 读写口），否则任务期内存表、不落库
+  // bili_search 本群历史池：宿主显式给了就用（dispatch_research 派单期注入本群 fish.video_pool 只读快照的内存副本），否则任务期内存表、不落库
   const pool: BiliSearchPoolAccess = kernel.biliPool ?? memoryVideoPool();
 
   add("search", (args, ctx) =>
@@ -517,7 +520,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
   return { tools, tracker };
 }
 
-/** 任务期内存版本群去重表（子代理零 DB 写入；宿主可经 kernelOptions.biliPool 换成真实读写口）。 */
+/** 任务期内存版本群历史池（子代理零 DB 写入；宿主可经 kernelOptions.biliPool 换成真实读写口或快照副本）。 */
 function memoryVideoPool(): BiliSearchPoolAccess {
   const doc: VideoPoolState = { items: [] };
   return {

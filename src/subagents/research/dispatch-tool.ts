@@ -10,6 +10,9 @@
  *   3. 通道：至少一条调研通道就绪（search / x_search / bili_search 任一有凭据，或 browser 热开关开 + 客户端 + 模型，或 slang_lookup 热梗百科已装配）；
  *   4. 模型链：researchChainOf(conversationId) 非空（宿主经 resolveSubagentModelChain(…, "research") 预解析）；
  *   5. 会话快照：persona / chatKey 同步冻结（原轮在工具返回后即收尾，后台调研只能用这份只读副本）；
+ *   5b. 本群视频池快照：同步期读一次 fish.video_pool（videoPoolKeyOf(chatKey, conversationId)），深拷贝成任务期内存去重表
+ *      交给子代理 bili_search 标「本群已分享 / 近期已见」——只读快照 + 内存写入，绝不落主库；读失败降级为空表，不阻断派单；
+ *      宿主已经显式注入 researchKernelOptions.biliPool 时不覆盖；
  *   6. 并发槽：AsyncJobCoordinator.enqueue（(chatKey, "research") 单飞）——槽满 / 停机同步回执，不占位。
  *
  * 受理后立即返回 research_dispatch_accepted，由主鱼本轮自行 say_words 告知群友（不触发 onLongWork，不发机械回执）。
@@ -42,6 +45,8 @@ import { validateBrowserUrl } from "../../browser/ssrf.ts";
 import { extractLinks } from "../../egress/seen-links.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
+import type { BiliSearchPoolAccess } from "../../tools/bili_search/tool.ts";
+import { VideoPoolDoc, videoPoolKeyOf, type VideoPoolState } from "../../external/video-pool.ts";
 import type { SubagentModelRef } from "../types.ts";
 import {
   EH_DISPATCH_TASK_MAX,
@@ -149,6 +154,26 @@ export function researchRefsOfChain(chain: readonly FishModelConfig[]): Subagent
   return out;
 }
 
+/**
+ * 派单同步期读本群 fish.video_pool 并深拷贝成任务期内存去重表（子代理 bili_search 零主库写入：read 返回内存态、
+ * update 只改内存态）。原轮在工具返回后即收尾、api 即失效，所以必须在同步期读；快照异常降级为空表，绝不阻断派单。
+ */
+export async function snapshotBiliPoolOf(read: () => Promise<unknown>): Promise<BiliSearchPoolAccess> {
+  let poolSnap: VideoPoolState | undefined;
+  try {
+    poolSnap = (await read()) as VideoPoolState | undefined;
+  } catch (error) {
+    console.warn(`[鱼缸] dispatch_research 读取本群视频池快照失败，按空表降级：${error instanceof Error ? error.message : String(error)}`);
+  }
+  const state: VideoPoolState = { items: (poolSnap?.items ?? []).map((item) => ({ ...item })) };
+  return {
+    read: async () => state,
+    update: async (mutator) => {
+      mutator(state);
+    },
+  };
+}
+
 export function createDispatchResearchTool(manifest: ToolManifest, deps: DispatchResearchDeps): ToolRegistration | undefined {
   const coordinator = deps.asyncJobCoordinator;
   if (!coordinator) return undefined;
@@ -240,6 +265,17 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
         chatKey: scope?.chatKey ?? deps.chatKeyOf?.(convKey) ?? convKey,
       };
 
+      // 5b. 本群视频池只读快照 → 任务期内存去重表（同群调研子代理的 bili_search 能看到本群已分享过的 BV 并标提示；
+      //     宿主显式注入了 biliPool 时不覆盖）。必须在同步期读：原轮收尾后 api 即失效。
+      const injectedKernel = deps.researchKernelOptions;
+      const kernelOptions: ResearchKernelOptions | undefined =
+        injectedKernel?.biliPool !== undefined
+          ? injectedKernel
+          : {
+              ...injectedKernel,
+              biliPool: await snapshotBiliPoolOf(() => api.snapshot(VideoPoolDoc, videoPoolKeyOf(snapshot.chatKey, api.conversationId), context)),
+            };
+
       // 6. 并发槽：同群同 kind 单飞；停机后拒绝
       const trigger = deps.triggerOf?.(round);
       let handle: ReturnType<typeof coordinator.enqueue>;
@@ -261,7 +297,6 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
       const jobId = handle.jobId;
       const models = deps.models;
       const circuit = deps.modelCircuit;
-      const kernelOptions = deps.researchKernelOptions;
 
       // 后台独立执行：不碰当前轮的 api / context，不触发 onLongWork；结算只走协调器 settle
       void (async () => {
