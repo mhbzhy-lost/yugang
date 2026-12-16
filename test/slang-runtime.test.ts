@@ -253,6 +253,47 @@ test("2. C5 坏库容错：tryOpenSlangStore 遇损坏文件打告警返回 unde
   }
 });
 
+test("2b. 生产态 slang_unavailable 文案（F-7a56249313d7）：不传 exposeSubagentInternalTools 时中心视图也拿得到中文文案，不退化为裸 key", async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  // 生产配置：零 exposeSubagentInternalTools（内部包的 tool-messages 不并入中心视图）
+  const fish = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
+    promptRoot: PROMPTS,
+    mediaRoot: mkdtempSync(join(WORK, "m2b-")),
+    workspaceRoot: mkdtempSync(join(WORK, "w2b-")),
+    emit: () => {},
+    react: () => {},
+    slangEnabled: () => true,
+  });
+  try {
+    const text = fish.prompts.messages["slang_unavailable"];
+    assert.equal(typeof text, "string", "生产态中心视图必须定义 slang_unavailable");
+    assert.ok((text ?? "").length > 0 && text !== "slang_unavailable", `不得退化为裸 key：${text}`);
+    assert.match(text!, /热梗百科/);
+    // 中心 prompt/messages.md 是唯一来源：内部包 messages.json 不得再定义同名 key（否则 47 包 mergeToolMessages 撞车拒启）
+    const manifests = loadToolManifests(join(TOOL_ROOT), { memeTags: fish.prompts.memeTags });
+    assert.equal("slang_unavailable" in (manifests.get("slang_lookup")!.messages as Record<string, string>), false, "slang_lookup/messages.json 不得再定义 slang_unavailable");
+    const merged: Record<string, string> = {};
+    assert.doesNotThrow(() => mergeToolMessages(manifests, merged), "47 包全量 mergeToolMessages 零冲突");
+    assert.equal(merged["slang_unavailable"], undefined, "工具包视图里没有 slang_unavailable（它住中心）");
+    // 生产态 slang_lookup 内核缺 deps.slangLookup 时，经中心视图现读的也是中文文案
+    const { createSlangLookupTool } = await import("../src/tools/slang_lookup/tool.ts");
+    const tool = createSlangLookupTool(manifests.get("slang_lookup")!, { prompts: fish.prompts } as never);
+    const api = {
+      conversationId: "conv-2b",
+      callId: "call-2b",
+      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ r: 1 }] } } : undefined),
+    } as never;
+    await assert.rejects(() => tool.execute({ query: "哈基米" } as never, api, ctx), (err: unknown) => err instanceof Error && err.message === text);
+  } finally {
+    await fish.close();
+  }
+});
+
 test("3. S1 真 harness 调度器命名空间落账：slang: 前缀隔离且与无 name / 其它 name 互不撞 key", async () => {
   assert.equal(jobKeyOf("2026-11-30", "03:30"), "2026-11-30 03:30");
   assert.equal(jobKeyOf("2026-11-30", "03:30", "slang"), "slang:2026-11-30 03:30");

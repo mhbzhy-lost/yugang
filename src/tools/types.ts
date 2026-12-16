@@ -260,6 +260,8 @@ export interface ToolPackageDeps {
   onLongWork?: (tool: string, submissionId: unknown) => void | Promise<void>;
   /** 测试专用：接管 config(action=restart) 的延迟退出（生产缺省走 process.exit）；单测注入无副作用桩，不真退进程。 */
   onRestartExit?: (code: number) => void;
+  /** 测试专用：config(action=restart) 落 restart.notice.json 的目录（缺省 DATA_HOME）；单测注入 mkdtemp 临时目录，绝不触碰仓库 var/。 */
+  restartDataDir?: string;
   /** draw 阶段进度机械提示（不过模型）：sketch / refine / detail 节点回调，
    *  宿主经 outbox 发拟人文案（prompt/messages.md 的 draw_stage_*），幂等键 stage:draw:<round>:<stage>；
    *  缺省时不发（ws 不可用/测试环境），不影响出图。 */

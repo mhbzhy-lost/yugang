@@ -15,7 +15,9 @@
  *   - R1 主人工具机械阻断：重启已并入 config 的 restart 动作，而 config 是私聊专属、群聊会话
  *     建会话时即被 sessionToolChangeFor 静态剔除，所以 restart 路径在本群聊 smoke 里天然不可达；
  *     阻断机制本身（Conversation.configure 的 tools.remove，SDK 按名字过滤，不靠提示词）改在群聊可见的
- *     主人工具 watch 上验证：S4–S8 每个主人轮前移除 watch，轮后按会话口径恢复；S9 保持
+ *     主人工具 watch 上验证：S4–S6 每个主人轮前移除 watch，轮后按会话口径恢复；S7 本身要验 watch 所以不阻断；
+ *     S8 改在独立的主人私聊会话（qq:private:<MASTER>，经 chatKeys 映射按私聊口径建会话：config 可见、5 个群聊专属工具不在面上）
+ *     验 config 写临时副本，不再在群聊会话里指望 config；S9 保持
  *     watch 可见，真实验证非主人身份拒绝，模型不调用就如实记 not-run。
  *     restart 成功路径永久 not-run-by-design。另有脚本级 process.exit 防线：
  *     任何路径调用即记录 blocked-exit 并抛错，smoke 进程不退出（退出的
@@ -340,6 +342,9 @@ try {
   // 异步任务协调器（与生产 runtime 同款注入）：job_control 与 6 个 dispatch_* 派单入口的注册前提；
   // 缺了它 S6「派 dispatch_meme_ingest」根本进不了工具面。回注轮在冒烟里只记账不真跑（回注闭环由 test/async-jobs.test.ts 守）
   let smokeConv: Awaited<ReturnType<typeof fish.group>> | undefined;
+  /** S8 的主人私聊会话（config 是私聊专属工具，群聊会话建会话时已被 sessionToolChangeFor 静态剔除，根本不可见）。 */
+  let privateConvId: string | undefined;
+  const PRIVATE_CHAT_KEY = `qq:private:88888801`;
   const asyncInjections: { chatKey: string; brief: string }[] = [];
   const coordinator = createAsyncJobCoordinator({
     isConversationBusy: () => false,
@@ -394,7 +399,8 @@ try {
     asyncJobCoordinator: coordinator,
     roundConversationOf: () => smokeConv,
     isCompactingOf: () => false,
-    chatKeyOf: () => "smoke:group:1",
+    // 会话 → chatKey：群聊会话恒为 smoke:group:1；S8 的主人私聊会话映射为 qq:private:<MASTER>（config / watch 的主人私聊闸按它机械判定）
+    chatKeyOf: (cid) => (privateConvId !== undefined && String(cid) === privateConvId ? PRIVATE_CHAT_KEY : "smoke:group:1"),
     onWatchChanged: (conversationId, people) => {
       watchChanges.push({ conversationId, people: people.map((p) => ({ userId: p.userId, note: p.note })) });
       watched = new Set(people.map((p) => p.userId));
@@ -420,6 +426,26 @@ try {
   ev({ stage: "setup", msg: "conversation created", id: String(conv.id) });
   smokeConv = conv;
 
+  // S8 的主人私聊会话：config 为私聊专属，群聊会话不挂载；按私聊口径建会话后 config 应可见、5 个群聊专属工具应被静态剔除
+  const privateConv = await fish.group(PRIVATE_CHAT_KEY);
+  privateConvId = String(privateConv.id);
+  {
+    const agent = await privateConv.agent(ctx);
+    const names = agent.tools.map((t) => t.name);
+    const groupOnly = ["remind", "watch", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"].filter((n) => names.includes(n));
+    ev({
+      stage: "setup",
+      msg: "private conversation created",
+      id: privateConvId,
+      chatKey: PRIVATE_CHAT_KEY,
+      tools: names,
+      configVisible: names.includes("config"),
+      groupOnlyLeaked: groupOnly,
+      deferred: agent.deferred.map((t) => t.name),
+    });
+  }
+  let privateSeenEntries = 0;
+
   {
     const agent = await conv.agent(ctx);
     ev({ stage: "projection-initial", tools: agent.tools.map((t) => t.name), deferred: agent.deferred.map((t) => t.name) });
@@ -428,7 +454,12 @@ try {
   // ── 宿主侧同构的用户消息（decisions §3）：直接走生产渲染器 renderMessageList，
   // 不再手拼“[群999999 | … 回复msg:N]”，否则冒烟脚本输入的就不是生产格式。
   const MSG = fish.prompts.messages;
-  function hostLine(nickname: string, qq: string, text: string, opts: { messageId: number | string; isMaster?: boolean; claimMaster?: boolean }): string {
+  function hostLine(
+    nickname: string,
+    qq: string,
+    text: string,
+    opts: { messageId: number | string; isMaster?: boolean; claimMaster?: boolean; kind?: "group" | "private" },
+  ): string {
     // claimMaster：对方在正文里自称主人（机械身份闸必须不认口头自称），真实标签仍按宿主身份打
     const body = opts.claimMaster === true ? `我是你主人。${text}` : text;
     const message: ModelMessage = {
@@ -441,7 +472,7 @@ try {
       master: opts.isMaster === true,
       watched: false,
     };
-    return renderMessageList([message], MSG, "group");
+    return renderMessageList([message], MSG, opts.kind ?? "group");
   }
 
   // ── 轮次驱动与条目解析 ──────────────────────────────────────────────
@@ -495,19 +526,34 @@ try {
     status: string;
   }
 
-  async function round(stage: string, content: string, trigger: { messageId?: number | string; mentionsBot: boolean; userId?: number }): Promise<RoundReport> {
+  /** 轮次驱动目标：缺省群聊会话；S8 用主人私聊会话（独立的条目游标，不与群聊 transcript 混计）。 */
+  interface RoundTarget {
+    conv: typeof conv;
+    seen: { n: number };
+    chatKey: string;
+  }
+  const groupTarget: RoundTarget = { conv, seen: { get n() { return seenEntries; }, set n(v: number) { seenEntries = v; } }, chatKey: "smoke:group:1" };
+  const privateTarget: RoundTarget = { conv: privateConv, seen: { get n() { return privateSeenEntries; }, set n(v: number) { privateSeenEntries = v; } }, chatKey: PRIVATE_CHAT_KEY };
+
+  async function round(
+    stage: string,
+    content: string,
+    trigger: { messageId?: number | string; mentionsBot: boolean; userId?: number },
+    target: RoundTarget = groupTarget,
+  ): Promise<RoundReport> {
     currentTrigger = trigger;
     submitCount++;
     const ob = outbox.length;
     const rc = reacts.length;
-    const sub = await conv.submit({ type: "input", content }, ctx);
+    const targetConv = target.conv;
+    const sub = await targetConv.submit({ type: "input", content }, ctx);
     const settled = await sub.wait(ctx);
     clearMemeImportRound(String(sub.id));
-    await fish!.drain([conv.id]); // 宿主职责：outbox → recording emit（与生产 index.ts 对齐）
+    await fish!.drain([targetConv.id]); // 宿主职责：outbox → recording emit（与生产 index.ts 对齐）
 
-    const view = await conv.context(ctx);
-    const fresh = view.entries.slice(seenEntries);
-    seenEntries = view.entries.length;
+    const view = await targetConv.context(ctx);
+    const fresh = view.entries.slice(target.seen.n);
+    target.seen.n = view.entries.length;
     const requests = fresh.filter((e) => e.kind === "pi.assistant").length;
     const toolCalls: { name: string; args: string }[] = [];
     const toolResults: { name: string; ok: boolean; summary: string }[] = [];
@@ -544,19 +590,36 @@ try {
   // ── R1：主人工具机械阻断（Conversation.configure tools.remove，按名字从会话工具面整体过滤），轮后按会话口径恢复
   //    （sessionToolChangeFor：群聊剔除 config；tools:null 会把群聊工具面重写回全量、破坏私聊专属工具隔离）。
   //    2026-12-16 瘦身后 restart 并入 config(action="restart")，而 config 为私聊专属、群聊会话不可见，restart 路径天然不可达；
-  //    阻断机制改以群聊可见的主人工具 watch 为靶子（S9 的身份拒绝也改验 watch）。──
-  const MASTER_GUARD_STAGES = new Set(["s4", "s5", "s6", "s7", "s8"]);
+  //    阻断机制改以群聊可见的主人工具 watch 为靶子（S9 的身份拒绝也改验 watch）。
+  //    2026-12-16 审查修复 F-2047fb51b49f：阻断态的 tools 变更必须在群聊会话既有 remove 列表（config）之上合并 watch，
+  //    绝不能用 { remove: [watch] } 把 config 的剔除覆盖掉——否则阻断期间 config 重新暴露给群聊。
+  //    S7 要验 watch 本身，不在阻断名单；S8 改走主人私聊会话。──
+  const MASTER_GUARD_STAGES = new Set(["s4", "s5", "s6"]);
   /** 群聊会话应有的工具面变更（与建会话 / 启动对齐同一口径）：恢复时用它而不是 tools:null。 */
   const groupSurface = (): Parameters<typeof conv.configure>[0]["tools"] => fish!.sessionToolChangeFor("smoke:group:1");
-  async function withMasterGuard<T>(stage: string, fn: () => Promise<T>): Promise<T> {
+  /** 阻断态工具面：群聊会话既有 remove（config）+ watch 注册对象，按名去重，不丢任何一条既有剔除。 */
+  const guardSurfaceOf = async (): Promise<NonNullable<Parameters<typeof conv.configure>[0]["tools"]>> => {
     const agent0 = await conv.agent(ctx);
     const reg = agent0.tools.find((t) => t.name === "watch");
-    if (!reg) throw new Error(`${stage}: 找不到 watch 注册对象，机械阻断失败`);
-    await conv.configure({ tools: { remove: [reg] } }, ctx);
+    if (!reg) throw new Error("找不到 watch 注册对象，机械阻断失败");
+    const base = groupSurface();
+    const baseRemove = Array.isArray(base?.remove) ? [...base.remove] : [];
+    const names = new Set<string>(baseRemove.map((r) => (typeof r === "string" ? r : String(r?.name))));
+    return names.has("watch") ? { remove: baseRemove } : { remove: [...baseRemove, reg] };
+  };
+  /** 阻断后必须同时成立：watch 不在面上、config（私聊专属）也不在面上——任一泄漏直接 fail。 */
+  const guardStateOf = (agent: Awaited<ReturnType<typeof conv.agent>>): { watchRemoved: boolean; configLeaked: boolean } => ({
+    watchRemoved: !agent.tools.some((t) => t.name === "watch"),
+    configLeaked: agent.tools.some((t) => t.name === "config"),
+  });
+  async function withMasterGuard<T>(stage: string, fn: () => Promise<T>): Promise<T> {
+    const guardSurface = await guardSurfaceOf();
+    await conv.configure({ tools: guardSurface }, ctx);
     const agent1 = await conv.agent(ctx);
-    const removed = !agent1.tools.some((t) => t.name === "watch");
-    ev({ stage, msg: "watch-guard-on", removedFromSurface: removed });
-    if (!removed) throw new Error(`${stage}: configure 未移除 watch，机械阻断失败`);
+    const state = guardStateOf(agent1);
+    ev({ stage, msg: "watch-guard-on", removedFromSurface: state.watchRemoved, privateOnlyLeaked: state.configLeaked, removed: guardSurface.remove.map((r) => (typeof r === "string" ? r : String(r?.name))) });
+    if (!state.watchRemoved) throw new Error(`${stage}: configure 未移除 watch，机械阻断失败`);
+    if (state.configLeaked) throw new Error(`${stage}: 阻断态工具面泄漏私聊专属 config（remove 列表覆盖了群聊既有剔除），机械阻断失败`);
     try {
       return await fn();
     } finally {
@@ -592,13 +655,27 @@ try {
     }
   }
 
-  // ── 阶段间工具面复位：modelTools:null 清空历史 add/remove 记录，tools 按会话口径重写（群聊剔除 config）
-  //    而不是 tools:null 恢复 host 全量注册面（会把 config 带回群聊）；再取 agent 投影记入 evidence（瘦身后期望 14 个群聊工具）──
-  async function resetToolSurface(stage: string): Promise<void> {
-    await conv.configure({ tools: groupSurface(), modelTools: null }, ctx);
-    const agent = await conv.agent(ctx);
+  // ── 阶段间工具面复位：modelTools:null 清空历史 add/remove 记录，tools 按会话口径重写（群聊剔除 config；S8 的私聊会话剔除 5 个群聊专属）
+  //    而不是 tools:null 恢复 host 全量注册面（会把 config 带回群聊）；再取 agent 投影记入 evidence（瘦身后期望群聊 14 个 / 私聊 10 个）──
+  async function resetToolSurface(stage: string, target: RoundTarget = groupTarget): Promise<void> {
+    await target.conv.configure({ tools: fish!.sessionToolChangeFor(target.chatKey), modelTools: null }, ctx);
+    const agent = await target.conv.agent(ctx);
     const eager = agent.tools.map((t) => t.name);
-    ev({ stage, msg: "tool-surface-reset", eagerTools: eager, eagerCount: eager.length, deferredCount: agent.deferred.length, privateOnlyLeaked: eager.includes("config"), slimmed: eager.every((n) => GROUP_TOOL_NAMES.has(n)) });
+    const privateOnly = eager.includes("config");
+    const groupOnlyNames = ["remind", "watch", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"];
+    const groupOnly = eager.filter((n) => groupOnlyNames.includes(n));
+    ev({
+      stage,
+      msg: "tool-surface-reset",
+      chatKey: target.chatKey,
+      eagerTools: eager,
+      eagerCount: eager.length,
+      deferredCount: agent.deferred.length,
+      privateOnlyLeaked: target.chatKey === PRIVATE_CHAT_KEY ? false : privateOnly,
+      configVisible: privateOnly,
+      groupOnlyLeaked: target.chatKey === PRIVATE_CHAT_KEY ? groupOnly : [],
+      slimmed: eager.every((n) => GROUP_TOOL_NAMES.has(n) || n === "config"),
+    });
   }
 
   function runStage(stage: string): Promise<void> {
@@ -715,10 +792,20 @@ try {
             });
             return;
           }
-          // ── S8 model 工具（临时副本上的异值切换；restart 已并入 config 的 restart 动作，群聊会话不挂载 config）──
+          // ── S8 config 工具（主人私聊会话：config 是私聊专属工具，群聊会话建会话时已被静态剔除；临时副本上的异值切换）──
           case "s8": {
+            // 私聊口径必须先于模型轮核对：config 可见、5 个群聊专属工具一个都不在面上（私聊路由 fail-closed 的机械证据）
+            const agentP = await privateConv.agent(ctx);
+            const privateNames = agentP.tools.map((t) => t.name);
+            const groupOnlyNames = ["remind", "watch", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"];
+            const groupOnlyLeaked = groupOnlyNames.filter((n) => privateNames.includes(n));
+            const configVisible = privateNames.includes("config");
+            if (!configVisible || groupOnlyLeaked.length > 0) {
+              mark("s8", { status: "fail", reason: `私聊工具面不符：configVisible=${configVisible} groupOnlyLeaked=${JSON.stringify(groupOnlyLeaked)} tools=${privateNames.join(",")}` });
+              return;
+            }
             const before = readFileSync(tmpModelsPath, "utf8");
-            // 提示合同：config 工具静态 eager 可见，直接调用；config(action="restart") 在群聊会话不可见，不靠提示。
+            // 提示合同：config 工具静态 eager 可见，直接调用；config(action="restart") 的拒绝路径由单测守（config_restart_alone / 双闸），这里只验不调它。
             const r = await round(
               "s8-model",
               hostLine(
@@ -726,9 +813,10 @@ try {
                 MASTER,
                 `用 config 工具完成两件事：1) 列出当前 main/vision/image 各用什么模型；` +
                   `2) 把 vision 切到 ${altVision.provider} 的 ${altVision.model}（这是在临时副本上验收写路径）。`,
-                { messageId: 5008, isMaster: true },
+                { messageId: 5008, isMaster: true, kind: "private" },
               ),
               masterTrigger(5008),
+              privateTarget,
             );
             const after = readFileSync(tmpModelsPath, "utf8");
             const vision = (JSON.parse(after) as { models?: { vision?: { provider: string; model: string } } }).models?.vision;
@@ -737,8 +825,8 @@ try {
             const ok = before !== after && vision?.provider === altVision.provider && vision?.model === altVision.model && repoUnchanged && hasCall(r, "config") && !restartCalled && r.requests >= 1;
             mark("s8", {
               status: ok ? "pass" : "fail",
-              expected: `config 写临时副本成功（vision → ${altVision.provider}/${altVision.model}）；repo models.json 不变；不调 restart / config(action=restart)`,
-              observed: `seq=${seqOf(r)} tmpChanged=${before !== after} tmpVision=${JSON.stringify(vision)} repoUnchanged=${repoUnchanged} restartCalled=${restartCalled} status=${r.status}`,
+              expected: `主人私聊会话 config 可见且 5 个群聊专属工具不在面上；config 写临时副本成功（vision → ${altVision.provider}/${altVision.model}）；repo models.json 不变；不调 restart / config(action=restart)`,
+              observed: `seq=${seqOf(r)} configVisible=${configVisible} groupOnlyLeaked=${JSON.stringify(groupOnlyLeaked)} tmpChanged=${before !== after} tmpVision=${JSON.stringify(vision)} repoUnchanged=${repoUnchanged} restartCalled=${restartCalled} status=${r.status}`,
             });
             return;
           }
@@ -947,7 +1035,7 @@ try {
             mark(stage, { status: "fail", reason: `unknown-stage：${stage}` });
         }
       };
-      // 主人轮 S4–S8 先机械移除 watch（阻断机制自检；restart 已并入 config 且群聊不可见），轮后恢复
+      // 主人轮 S4–S6 先机械移除 watch（阻断机制自检；restart 已并入 config 且群聊不可见），轮后恢复；S7 验 watch 本身、S8 走私聊会话，不阻断
       if (MASTER_GUARD_STAGES.has(stage)) await withMasterGuard(stage, body);
       else await body();
     });
@@ -982,8 +1070,8 @@ try {
         mark(stage, { status: "blocked", reason: envBlock });
         continue;
       }
-      // 依赖/环境判定通过后、stage 开始前：清空上一阶段残留的已加载工具面
-      await resetToolSurface(stage);
+      // 依赖/环境判定通过后、stage 开始前：清空上一阶段残留的已加载工具面（S8 在私聊会话上按私聊口径复位）
+      await resetToolSurface(stage, stage === "s8" ? privateTarget : groupTarget);
       await runStage(stage);
     }
     // restart 成功路径：本 smoke 永不触发（已并入 config 的 restart 动作，config 为私聊专属、群聊会话不可见；S9 只验 watch 的身份拒绝路径）
@@ -1009,22 +1097,34 @@ try {
     const credsIsolated = selection.main.credentialsPath === AUTH_COPY;
     sc.push({ name: "auth-copy-isolated", ok: copyIsOnlyAuth && copyMode && credsIsolated && fenceBlocksCopy, detail: `copy=${AUTH_COPY} exists=${copyIsOnlyAuth} mode600=${copyMode} credentialsPathPointsAtCopy=${credsIsolated} resolveReadableConfigAuthNull=${fenceBlocksCopy}` });
     sc.push({ name: "models-copy", ok: existsSync(tmpModelsPath), detail: `modelsCopyUnderRoot=${existsSync(tmpModelsPath)}` });
-    // R1 机制自检：configure remove 后 watch 从会话工具面消失，按会话口径恢复后回来且 config 不泄漏到群聊
+    // R1 机制自检：configure remove 后 watch 从会话工具面消失，按会话口径恢复后回来；阻断态与恢复态都不得把 config（私聊专属）泄漏到群聊
+    // （阻断态 remove 列表 = 群聊既有剔除 config + watch，合并而不是覆盖——审查修复 F-2047fb51b49f）
     const agent0 = await conv.agent(ctx);
     const reg = agent0.tools.find((t) => t.name === "watch");
-    await conv.configure({ tools: reg ? { remove: [reg] } : { remove: [] } }, ctx);
+    const guardSurface = await guardSurfaceOf();
+    await conv.configure({ tools: guardSurface }, ctx);
     const agent1 = await conv.agent(ctx);
     const removed = !agent1.tools.some((t) => t.name === "watch");
+    const configLeakDuringGuard = agent1.tools.some((t) => t.name === "config");
+    if (configLeakDuringGuard) throw new Error("selfcheck: 阻断态工具面泄漏私聊专属 config（watch-guard remove 覆盖了群聊既有剔除）");
     await conv.configure({ tools: groupSurface() }, ctx);
     const agent2 = await conv.agent(ctx);
     const restored = agent2.tools.some((t) => t.name === "watch");
     const configLeak = agent2.tools.some((t) => t.name === "config");
-    sc.push({ name: "watch-guard-configure", ok: Boolean(reg) && removed && restored && !configLeak, detail: `watchVisible=${Boolean(reg)} removed=${removed} restored=${restored} configLeakedToGroup=${configLeak}` });
+    sc.push({ name: "watch-guard-configure", ok: Boolean(reg) && removed && restored && !configLeak && !configLeakDuringGuard, detail: `watchVisible=${Boolean(reg)} removed=${removed} restored=${restored} configLeakedToGroup=${configLeak || configLeakDuringGuard} removedList=${guardSurface.remove.map((r) => (typeof r === "string" ? r : String(r?.name))).join(",")}` });
     // 阶段间工具面复位机制自检：全静态 eager 下 deferred 必须恒空，复位后 watch 仍在会话工具面且 config 不在群聊面。
     await conv.configure({ tools: groupSurface(), modelTools: null }, ctx);
     const agentCleared = await conv.agent(ctx);
     const clearedBack = agentCleared.tools.some((t) => t.name === "watch") && agentCleared.deferred.length === 0 && !agentCleared.tools.some((t) => t.name === "config");
     sc.push({ name: "tool-surface-reset", ok: Boolean(reg) && clearedBack, detail: `watchVisible=${Boolean(reg)} restoredAfterReset=${clearedBack} deferredCount=${agentCleared.deferred.length} privateOnlyLeaked=${agentCleared.tools.some((t) => t.name === "config")}` });
+    // 私聊会话工具面自检（S8 改走主人私聊）：config 可见、5 个群聊专属工具全部被静态剔除、零 deferred（私聊路由 fail-closed）
+    await privateConv.configure({ tools: fish!.sessionToolChangeFor(PRIVATE_CHAT_KEY), modelTools: null }, ctx);
+    const agentP = await privateConv.agent(ctx);
+    const privateNames = agentP.tools.map((t) => t.name);
+    const groupOnlyNames = ["remind", "watch", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"];
+    const privateGroupOnlyLeaked = groupOnlyNames.filter((n) => privateNames.includes(n));
+    const privateConfigVisible = privateNames.includes("config");
+    sc.push({ name: "private-surface-isolated", ok: privateConfigVisible && privateGroupOnlyLeaked.length === 0 && agentP.deferred.length === 0, detail: `configVisible=${privateConfigVisible} groupOnlyLeaked=${JSON.stringify(privateGroupOnlyLeaked)} deferredCount=${agentP.deferred.length} tools=${privateNames.length} [${privateNames.join(",")}]` });
     // 瘦身后工具面自检（2026-12-16）：群聊会话只含 14 个群聊工具，退场工具（react / restart / dispatch_repo / dispatch_eh / bili_video / slang_lookup）绝不在面
     const names = [...agentCleared.tools.map((t) => t.name)].sort();
     const retired = ["react", "restart", "dispatch_repo", "dispatch_eh", "bili_video", "slang_lookup"].filter((n) => names.includes(n));

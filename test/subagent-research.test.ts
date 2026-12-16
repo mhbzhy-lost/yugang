@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
+import { extractLinks } from "../src/egress/seen-links.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { DISABLED_TOOL_PACKAGES, SUBAGENT_DISPATCH_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
 import { createAsyncJobCoordinator, AsyncJobBusyError } from "../src/app/async-jobs.ts";
@@ -512,15 +513,23 @@ async function runResearch(fixture: Fixture, options: { task?: string; urls?: st
   return { result, ctrl };
 }
 
-/** 直接执行某个内部工具（聚焦浏览器锁 / 限额 / finally）。 */
-async function execTool(fixture: Fixture, name: "browser" | "sandbox_read" | "slang_lookup", args: Record<string, unknown>, jobId: string): Promise<SubagentToolResult> {
+/** 直接执行某个内部工具（聚焦浏览器锁 / 限额 / finally）；`withKernel=true` 时把夹具的 researchKernelOptions 喂给工具装配（search / x_search / bili_search 的零网络桩）。 */
+async function execTool(
+  fixture: Fixture,
+  name: "browser" | "sandbox_read" | "slang_lookup" | "search" | "x_search",
+  args: Record<string, unknown>,
+  jobId: string,
+  withKernel = false,
+): Promise<SubagentToolResult> {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "research");
+  const kernelOptions = (fixture.deps as { researchKernelOptions?: ResearchKernelOptions }).researchKernelOptions;
   const { tools } = createResearchSubagentTools({
     deps: fixture.deps,
     specs: bundle.tools,
     conversationId: fixture.conversationId,
     jobId,
     visibleTools: RESEARCH_SUBAGENT_TOOL_NAMES,
+    ...(withKernel && kernelOptions ? { kernelOptions } : {}),
   });
   const tool = tools.find((t) => t.name === name);
   if (!tool) throw new Error(`工具 ${name} 未装配`);
@@ -748,7 +757,7 @@ test("工具面按通道裁剪：零配置会话里 search / browser / sandbox_r
   assert.deepEqual(result.outcome.verifiedUrls, []);
 });
 
-test("slang_lookup 只读复用：每 job 3 次上限机械生效，且不触发宿主的 onSlangLookupGap 观察回调", async () => {
+test("slang_lookup 只读复用：每 job 3 次上限机械生效（合成会话 id 隔离额度），缺口事件按真实会话 + jobId 归一后接回宿主 onSlangLookupGap", async () => {
   const fixture = makeFixture();
   const jobId = "job-slang-1";
   let lookups = 0;
@@ -756,8 +765,9 @@ test("slang_lookup 只读复用：每 job 3 次上限机械生效，且不触发
     lookups += 1;
     return { hits: [], matchLevel: "none", bridgeMatched: false, suggestedSearchQueries: ["a"], degraded: false };
   };
-  (fixture.deps as { onSlangLookupGap: unknown }).onSlangLookupGap = () => {
-    throw new Error("子代理不得触发宿主观察回调");
+  const gaps: Array<{ conversationId: string; round: unknown }> = [];
+  (fixture.deps as { onSlangLookupGap: unknown }).onSlangLookupGap = (event: { conversationId: string; round: unknown }) => {
+    gaps.push({ conversationId: event.conversationId, round: event.round });
   };
   for (let i = 0; i < 3; i += 1) {
     const r = await execTool(fixture, "slang_lookup", { query: "鸡你太美" }, jobId);
@@ -773,6 +783,172 @@ test("slang_lookup 只读复用：每 job 3 次上限机械生效，且不触发
   const next = await execTool(fixture, "slang_lookup", { query: "鸡你太美" }, "job-slang-2");
   assert.equal(next.isError, undefined);
   assert.equal(lookups, 4);
+  // 缺口事件（matchLevel none）真实触发宿主回调：conversationId 归一为真实会话（不是 research:<conv>:<job> 合成 id），round = jobId
+  assert.deepEqual(gaps, [
+    { conversationId: fixture.conversationId, round: jobId },
+    { conversationId: fixture.conversationId, round: jobId },
+    { conversationId: fixture.conversationId, round: jobId },
+    { conversationId: fixture.conversationId, round: "job-slang-2" },
+  ]);
+});
+
+test("热梗反哺闭环（F-7a56249313d7）：调研子代理内 slang_lookup 未命中 → search 成功，onSlangLookupGap 与 onSearchSuccess 同会话同轮真实触发", async () => {
+  const fixture = makeFixture();
+  const jobId = "job-feedback-1";
+  let lookups = 0;
+  (fixture.deps as { slangLookup: unknown }).slangLookup = async () => {
+    lookups += 1;
+    return { hits: [], matchLevel: "none", bridgeMatched: false, suggestedSearchQueries: ["鸡你太美 梗"], degraded: false };
+  };
+  const gaps: Array<{ conversationId: string; round: unknown }> = [];
+  const successes: Array<{ conversationId: string; round: unknown; query: string; urls: string[] }> = [];
+  (fixture.deps as { onSlangLookupGap: unknown }).onSlangLookupGap = (event: { conversationId: string; round: unknown }) => {
+    gaps.push({ conversationId: event.conversationId, round: event.round });
+  };
+  (fixture.deps as { onSearchSuccess: unknown }).onSearchSuccess = (event: { conversationId: string; round: unknown; query: string; results: Array<{ url: string }> }) => {
+    successes.push({ conversationId: event.conversationId, round: event.round, query: event.query, urls: event.results.map((r) => r.url) });
+  };
+
+  const miss = await execTool(fixture, "slang_lookup", { query: "鸡你太美" }, jobId);
+  assert.equal(miss.isError, undefined);
+  assert.equal(lookups, 1);
+  const found = await execTool(fixture, "search", { query: "鸡你太美 梗 出处", scope: "cn" }, jobId, true);
+  assert.equal(found.isError, undefined, `search 应成功：${found.text}`);
+
+  assert.equal(gaps.length, 1, "slang_lookup 未闭环应触发一次 onSlangLookupGap");
+  assert.equal(successes.length, 1, "search 成功应触发一次 onSearchSuccess");
+  // 两侧事件的 conversationId / round 完全一致（真实会话 + jobId）——宿主 SlangFeedbackTracker 的「同会话同轮」关联条件成立
+  assert.equal(gaps[0]!.conversationId, fixture.conversationId);
+  assert.equal(successes[0]!.conversationId, fixture.conversationId);
+  assert.equal(gaps[0]!.conversationId, successes[0]!.conversationId, "缺口与搜索成功的 conversationId 必须一致");
+  assert.equal(gaps[0]!.round, jobId);
+  assert.equal(successes[0]!.round, jobId);
+  assert.ok(Object.is(gaps[0]!.round, successes[0]!.round), "round 按 Object.is 相等");
+  assert.equal(successes[0]!.query, "鸡你太美 梗 出处");
+  assert.deepEqual(successes[0]!.urls, [SEARCH_URL, "https://openai.com/index/gpt-5/"]);
+
+  // 换一个 job：search 的 round 跟着 jobId 变，不会把上个 job 的缺口与这个 job 的搜索成功串起来
+  await execTool(fixture, "search", { query: "鸡你太美 梗 出处 二", scope: "cn" }, "job-feedback-2", true);
+  assert.equal(successes[1]!.round, "job-feedback-2");
+  assert.notEqual(gaps[0]!.round, successes[1]!.round);
+});
+
+test("dispatch_research 通道闸（F-ce074d511a1d）：无搜索凭据、无浏览器、仅 slang_lookup 可用时仍受理派单（research_dispatch_unavailable 不误拒）", async () => {
+  const fixture = makeFixture({
+    deps: { searchKey: undefined, geminiSearch: undefined, browserClient: undefined, browserEnabled: () => false } as never,
+    replies: { research: [researchToolCalls([{ id: "r1", name: "slang_lookup", arguments: { query: "哈基米" } }]), researchText("热梗百科里有")] },
+  });
+  const tool = createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!;
+  const receipt = text(await tool.execute({ task: "查一下哈基米是什么梗" } as never, apiFor(fixture.conversationId), ctx()));
+  assert.equal(receipt, RECEIPTS["research_dispatch_accepted"], "仅 slang_lookup 一条腿也必须受理");
+  assert.equal(fixture.harness.coordinator.inflightCount(), 1, "受理后占一个调研槽");
+
+  // 对照：连 slang_lookup 都没有（slangLookup 未装配）→ 零通道，仍同步拒绝不占槽
+  const none = makeFixture({
+    deps: { searchKey: undefined, geminiSearch: undefined, browserClient: undefined, browserEnabled: () => false, slangLookup: undefined } as never,
+    replies: { research: [researchText("ok")] },
+  });
+  const noneTool = createDispatchResearchTool(DISPATCH_MANIFEST, none.deps)!;
+  assert.equal(await rejection(() => noneTool.execute({ task: "查" } as never, apiFor(none.conversationId), ctx())), RECEIPTS["research_dispatch_unavailable"]);
+  assert.equal(none.harness.coordinator.inflightCount(), 0);
+});
+
+test("dispatch_research 围栏覆盖 task 正文（F-8ad6c6386e48）：urls 干净但 task 里写 EH 链接 → general / 缺省 mode 均硬拒 research_eh_mode_required；显式 eh 照常放行", async () => {
+  const fixture = makeFixture({ replies: { research: [researchText("ok")], eh: [ehText("ok")] } });
+  const tool = createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!;
+  const run = (args: Record<string, unknown>) => rejection(() => tool.execute(args as never, apiFor(fixture.conversationId), ctx()));
+  const EH_IN_TASK = "https://e-hentai.org/favorites.php";
+
+  // 1. 显式 general + task 里的 EH 链接（含方括号 / 中文标点包裹）→ 硬拒
+  for (const task of [`看 ${EH_IN_TASK} 有什么`, `先看看 [${EH_IN_TASK}]，再总结`, `翻一下 https://exhentai.org/g/12345/abcdef0123/ 的评论。`]) {
+    assert.equal(
+      await run({ task, mode: "general" }),
+      `起始网址 ${extractLinks(task).find((u) => u.includes("hentai"))} 是 EH 站点，不能走普通调研：要查 EH 请把 mode 改为 eh`,
+      `task=${task}`,
+    );
+  }
+  // 2. mode 缺省 + urls 干净（或没给 urls）+ task 里的 EH 链接 → 同样硬拒（不许普通调研偷偷绕道）
+  for (const args of [
+    { task: `看 ${EH_IN_TASK}` },
+    { task: `看看 ${EH_IN_TASK} 和 https://example.com/ok`, urls: ["https://example.com/ok"] },
+  ]) {
+    assert.equal(
+      await run(args),
+      `起始网址 ${EH_IN_TASK} 是 EH 站点，不能走普通调研：要查 EH 请把 mode 改为 eh`,
+      JSON.stringify(args),
+    );
+  }
+  // 3. 普通 task（无 EH 域名）零影响：显式 general + 普通链接照常放行
+  assert.equal(
+    text(await tool.execute({ task: "看看 https://example.com/ok 讲了什么", urls: ["https://example.com/ok"], mode: "general" } as never, apiFor(fixture.conversationId), ctx())),
+    RECEIPTS["research_dispatch_accepted"],
+  );
+  // 4. 显式 eh：task 里写 EH 链接是合法的（EH 任务描述本就该带画廊链接）→ 走 EH 路径受理
+  assert.equal(
+    text(await tool.execute({ task: `看 ${EH_GALLERY_URL}`, mode: "eh" } as never, apiFor(fixture.conversationId), ctx())),
+    EH_RECEIPTS["research_eh_accepted"],
+  );
+  assert.equal(fixture.harness.coordinator.inflightCount(), 2, "两次受理各占一槽（research + eh）");
+  assert.equal(fixture.ehFetchOptions.length, 0, "同步受理阶段零网络");
+});
+
+test("调研子代理纵深防御（F-8ad6c6386e48）：browser startUrl 命中 EH 域名直接拒绝且客户端零调用；search / browser 返回里的 EH 链接绝不进 verifiedUrls", async () => {
+  // 1. browser.startUrl 命中 EH 域名（画廊 / 阅读页 / 收藏页 / 方括号包裹）→ browser_eh_blocked，零客户端动作、零 runId、不消耗额度
+  const fixture = makeFixture({ loopBrowser: true, replies: { browser: [browserText("ok")] } });
+  for (const startUrl of [EH_GALLERY_URL, EH_READER_URL, "https://exhentai.org/favorites.php", `  [${EH_GALLERY_URL}]  `]) {
+    const r = await execTool(fixture, "browser", { task: "打开看看", startUrl }, "job-eh-browser");
+    assert.equal(r.isError, true, `${startUrl} 应被拒`);
+    assert.equal(r.text, MESSAGES["browser_eh_blocked"]);
+    assert.equal(r.verifiedUrls, undefined);
+  }
+  assert.deepEqual(fixture.browser.actions, [], "EH 站点绝不进普通浏览器客户端");
+  assert.equal(fixture.browser.closedRunIds.length, 0, "被拒不起 runId");
+  // 被拒不消耗 browserMaxPerRound=2 的额度：同 job 两次正常调用仍可用
+  const ok = await execTool(fixture, "browser", { task: "正常任务", startUrl: SEARCH_URL }, "job-eh-browser");
+  assert.equal(ok.isError, undefined);
+  assert.equal(isBrowserBusy(), false, "finally 必释放全局锁");
+
+  // 2. search 来源行里混进 EH 域名链接 → verifiedUrls 过滤掉它，普通链接照收
+  const ehSearch = makeFixture({
+    deps: {
+      researchKernelOptions: {
+        ...kernelStubs(),
+        searchFetch: (async () =>
+          jsonResponse({
+            results: [
+              { url: EH_GALLERY_URL, title: "EH 画廊页", summary: "摘要", snippet: "片段" },
+              { url: SEARCH_URL, title: "OpenAI 官网", summary: "摘要", snippet: "片段" },
+            ],
+          })) as never,
+      } as never,
+    } as never,
+  });
+  const searched = await execTool(ehSearch, "search", { query: "某个本子", scope: "cn" }, "job-eh-search", true);
+  assert.equal(searched.isError, undefined);
+  assert.match(searched.text, /e-hentai\.org\/g\/12345\/abcdef0123\//, "EH 链接对模型可见（只是资料）");
+  assert.deepEqual(searched.verifiedUrls, [SEARCH_URL], "verifiedUrls 只收普通链接，EH 域名一律过滤");
+
+  // 3. browser 的 verifiedFinalUrls 里混进 EH 域名（侧车最终停留页被重定向到 EH）→ 同样过滤
+  const ehBrowser = makeFixture({
+    browser: {
+      action: (req) => ({
+        ok: true,
+        action: req.action,
+        finalUrl: String(req.url).includes("example.com") ? EH_GALLERY_URL : "https://example.com/landing/9",
+        title: "Landing",
+        contentKind: "markdown",
+        content: "# 正文",
+      }),
+    },
+    replies: { browser: [browserToolCalls([{ id: "b1", name: "navigate", arguments: { url: "https://example.com/away" } }]), browserText("ok")] },
+  });
+  const browsed = await execTool(ehBrowser, "browser", { task: "打开一个会被重定向的页", startUrl: "https://example.com/away" }, "job-eh-browser-2");
+  assert.equal(browsed.isError, undefined, browsed.text);
+  assert.deepEqual(
+    browsed.verifiedUrls?.filter((u) => u.includes("hentai")),
+    [],
+    `browser verifiedUrls 不得含 EH 链接：${JSON.stringify(browsed.verifiedUrls)}`,
+  );
 });
 
 // =====================================================================================
@@ -981,10 +1157,11 @@ test("dispatch_research 同步拒绝（零 I/O、不占槽）：空 task / 超�
   assert.equal(await rejection(() => tool.execute({ task: "查" } as never, apiFor(fixture.conversationId, null), ctx())), "无法确认当前轮次，暂时不能派调研任务");
 
   const noChannel = makeFixture({
-    deps: { searchKey: undefined, geminiSearch: undefined, browserClient: undefined, browserEnabled: () => false } as never,
+    deps: { searchKey: undefined, geminiSearch: undefined, browserClient: undefined, browserEnabled: () => false, slangLookup: undefined, slangEnabled: () => false } as never,
   });
   const noChannelTool = createDispatchResearchTool(DISPATCH_MANIFEST, noChannel.deps)!;
   assert.equal(await rejection(() => noChannelTool.execute({ task: "查" } as never, apiFor(noChannel.conversationId), ctx())), RECEIPTS["research_dispatch_unavailable"]);
+  // 连热梗百科都没装配才算零通道：只开 slangLookup 一条腿也必须受理（审查修复 F-ce074d511a1d，详见下方通道闸用例）
 
   const noModel = makeFixture({ deps: { researchChainOf: () => [] } as never });
   const noModelTool = createDispatchResearchTool(DISPATCH_MANIFEST, noModel.deps)!;

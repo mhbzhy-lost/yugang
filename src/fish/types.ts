@@ -283,6 +283,8 @@ export interface FishOptions {
   /** 贴表情回应，只带表情编号；目标消息由本轮触发绑定（不取会话级 lastMessageId）；messageId 平台无关字符串。 */
   react: (conversationId: ConversationId, emoji: string, messageId?: number | string) => void | Promise<void>;
   now?: () => number;
+  /** 测试专用：config(action=restart) 落 restart.notice.json 的目录（缺省 DATA_HOME），单测注入临时目录隔离仓库 var/。 */
+  restartDataDir?: string;
 }
 
 /**

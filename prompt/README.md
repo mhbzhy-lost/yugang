@@ -10,9 +10,9 @@
 
 | 文件 | 去哪 | 什么时候生效 |
 |---|---|---|
-| `runtime.md` | system prompt 的 `runtime` section：输入信任边界、出口协议，人格与场合都无关 | 每次请求 |
+| `runtime.md` | system prompt 的 `runtime` section：输入信任边界、出口协议、后台任务的通用协议（不点名群聊专属工具，私聊链路同样自洽），人格与场合都无关 | 每次请求 |
 | `personas/默认/persona.md` | 默认人格「阿鱼」的纯人格设定，system prompt 的 `persona` section；不写场合规则 | 每次请求 |
-| `scenes/group.md` | 群聊场合规则（所有人格共用）：篇幅与口吻、归因、指向性判断、@ 与身份、群附件、自由活动群 | 群聊会话 |
+| `scenes/group.md` | 群聊场合规则（所有人格共用）：篇幅与口吻、归因、指向性判断、@ 与身份、群附件、自由活动群、群聊专属后台派单（`dispatch_research` / `dispatch_sandbox` / `dispatch_meme_ingest`） | 群聊会话 |
 | `scenes/private.md` | 私聊场合规则（所有人格共用）：篇幅、括号动作、情感互动、尺度 | 主人私聊会话 |
 | `conduct/group-standard.md` | 群聊默认道德标准，system prompt 的 `conduct` section（未命中 `uncensoredModels` 时注入） | 群聊会话 |
 | `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |

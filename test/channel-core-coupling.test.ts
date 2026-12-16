@@ -34,7 +34,6 @@ import { InboundVideoStore } from "../src/media/inbound-video.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
-import { DATA_HOME } from "../src/paths.ts";
 import type { AdapterCapabilities } from "../src/channel/types.ts";
 
 const ctx = { span: () => ({}) } as never;
@@ -229,23 +228,27 @@ test("多平台主人闸：config / write / restart 对微信主人私聊放行�
   await assert.rejects(() => watchStranger.execute({ action: "list" } as never, masterApi("conv-wx-group"), ctx), locked);
 });
 
-test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触发 onLongWork、落盘 restart.notice.json 并回 ok: restarting", async (t) => {
+test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触发 onLongWork、落盘 restart.notice.json 并回 ok: restarting（落盘目录经 restartDataDir 隔离，不触碰仓库 var/）", async (t) => {
   const { prompts, manifests } = loadMergedManifests();
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-restart-"));
   const modelsPath = join(mediaRoot, "models.json");
   writeFileSync(modelsPath, "{}");
   const masters = { qq: "1001", wechat: "wx_master" };
-  const noticePath = join(DATA_HOME, "restart.notice.json");
+  // 审查修复 F-04bf5b106cd5：restart.notice.json 落盘目录经 deps.restartDataDir 指向独立临时目录，绝不写仓库 var/restart.notice.json
+  const restartDataDir = mkdtempSync(join(tmpdir(), "yg-restart-notice-"));
+  const noticePath = join(restartDataDir, "restart.notice.json");
+  const repoNotice = fileURLToPath(new URL("../var/restart.notice.json", import.meta.url));
   // 容器形态：不再 spawn 第二条鱼（测试进程里更不能）；退出走 onRestartExit 无副作用桩
   const prevContainer = process.env.YUGANG_CONTAINER;
   process.env.YUGANG_CONTAINER = "1";
+  const repoNoticeBefore = existsSync(repoNotice);
   t.after(() => {
     if (prevContainer === undefined) delete process.env.YUGANG_CONTAINER;
     else process.env.YUGANG_CONTAINER = prevContainer;
-    rmSync(noticePath, { force: true });
+    rmSync(restartDataDir, { recursive: true, force: true });
     rmSync(mediaRoot, { recursive: true, force: true });
   });
-  rmSync(noticePath, { force: true });
+  assert.equal(repoNoticeBefore, false, "前置：仓库 var/restart.notice.json 不存在（存在说明别的测试污染了仓库）");
 
   // schema：action 枚举含 restart，且 0 新增属性（仍是 action / field / value / role / group / provider / model）
   const schema = manifests.get("config")!.parameters as { properties?: Record<string, unknown> };
@@ -273,6 +276,7 @@ test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触�
     onRestartExit: (code: number) => {
       exits += code === 0 ? 1 : 0;
     },
+    restartDataDir,
   });
   const lockedTexts = [prompts.messages["fs_locked"], prompts.messages["config_locked"]].filter((s): s is string => typeof s === "string");
   const locked = (error: unknown): boolean => error instanceof Error && lockedTexts.some((text) => error.message.includes(text));
@@ -293,9 +297,11 @@ test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触�
   assert.deepEqual(longWork, ["restart:round-7"], "触发宿主「我去重启一下」机械提示");
   assert.ok(existsSync(noticePath), "落盘 restart.notice.json");
   assert.deepEqual(JSON.parse(readFileSync(noticePath, "utf8")), { conversationId: "conv-wx", key: "1700000000000" }, "只记会话定位信息，不保存模型文本");
+  assert.equal(existsSync(repoNotice), false, "仓库 var/restart.notice.json 全程不被触碰（单测污染隔离，审查修复 F-04bf5b106cd5）");
   // 延迟退出走 onRestartExit 测试桩（不真退出）：给出口工具留的 1.5 秒窗口到期后触发一次
   await new Promise((resolve) => setTimeout(resolve, 1700));
   assert.equal(exits, 1, "延迟退出恰好经过一次 onRestartExit(0)");
+  assert.equal(existsSync(repoNotice), false, "延迟退出后仓库 var/ 仍干净");
 
   // 宿主重启回执 restart_done 迁入中心 prompt/messages.md 且不退化；restart 包不再持有 messages.json（避免 47 包全量合并撞车）
   assert.equal(prompts.messages["restart_done"], "重启完成，配置已生效。");
@@ -310,6 +316,78 @@ test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触�
   // 停用的 restart 旧包只剩薄委托：仍按主人闸拒绝非主人
   const legacy = createRestartTool(manifests.get("restart")!, depsFor("wechat:private:wx_master", "wx_other") as never)!;
   await assert.rejects(() => legacy.execute({} as never, masterApi("conv-wx"), ctx), locked, "restart 旧包薄委托仍核主人");
+});
+
+test("config(action=restart) 拒绝混带改配参数（F-33f14c686544）：任一其它属性有值 → config_restart_alone，绝不静默丢弃并重启", async (t) => {
+  const { prompts, manifests } = loadMergedManifests();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-restart-alone-"));
+  const modelsPath = join(mediaRoot, "models.json");
+  writeFileSync(modelsPath, JSON.stringify({ models: { main: { provider: "a", model: "m1" }, vision: { provider: "a", model: "v1" } } }));
+  const restartDataDir = mkdtempSync(join(tmpdir(), "yg-restart-alone-notice-"));
+  const noticePath = join(restartDataDir, "restart.notice.json");
+  const prevContainer = process.env.YUGANG_CONTAINER;
+  process.env.YUGANG_CONTAINER = "1";
+  t.after(() => {
+    if (prevContainer === undefined) delete process.env.YUGANG_CONTAINER;
+    else process.env.YUGANG_CONTAINER = prevContainer;
+    rmSync(mediaRoot, { recursive: true, force: true });
+    rmSync(restartDataDir, { recursive: true, force: true });
+  });
+  const aloneText = prompts.messages["config_restart_alone"];
+  assert.equal(typeof aloneText, "string", "config_restart_alone 文案必须定义在 src/tools/config/messages.json");
+  assert.match(aloneText!, /单独调用/);
+
+  let longWork = 0;
+  let exits = 0;
+  const config = createConfigTool(manifests.get("config")!, {
+    prompts,
+    mediaRoot,
+    modelsPath,
+    masters: { qq: "1001" },
+    triggerOf: () => ({ mentionsBot: false, userId: "1001" }),
+    chatKeyOf: () => "qq:private:1001",
+    now: () => 1700000000000,
+    onLongWork: () => { longWork += 1; },
+    onRestartExit: () => { exits += 1; },
+    restartDataDir,
+  } as never)!;
+  const api = masterApi("conv-alone", "round-alone");
+  const modelsBefore = readFileSync(modelsPath, "utf8");
+  // fish.config.json 是真实路径（无注入点）：闸必须在任何写入之前拒绝，所以真实文件必须逐字节不变
+  const fishConfigPath = fileURLToPath(new URL("../fish.config.json", import.meta.url));
+  const fishConfigBefore = existsSync(fishConfigPath) ? readFileSync(fishConfigPath, "utf8") : undefined;
+
+  // schema 里除 action 外的每一个属性（field / value / role / group / provider / model）单独或组合混带都拒
+  for (const args of [
+    { action: "restart", field: "engage.freeSeconds", value: 120 },
+    { action: "restart", value: 120 },
+    { action: "restart", role: "vision", provider: "a", model: "b" },
+    { action: "restart", role: "vision" },
+    { action: "restart", provider: "a" },
+    { action: "restart", model: "b" },
+    { action: "restart", group: "qq:group:1" },
+    { action: "restart", group: "qq:group:1", role: "vision", provider: "a", model: "b" },
+  ]) {
+    await assert.rejects(
+      () => config.execute(args as never, api, ctx),
+      (error: unknown) => error instanceof Error && error.message === aloneText,
+      `${JSON.stringify(args)} 应被 config_restart_alone 拒绝`,
+    );
+  }
+  assert.equal(longWork, 0, "拒绝不触发 onLongWork");
+  assert.equal(exits, 0, "拒绝不触发 onRestartExit");
+  assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore, "models.json 原样（没有先改配置）");
+  assert.equal(existsSync(fishConfigPath) ? readFileSync(fishConfigPath, "utf8") : undefined, fishConfigBefore, "真实 fish.config.json 逐字节不变");
+  assert.equal(existsSync(noticePath), false, "拒绝不落盘 restart.notice.json");
+
+  // 其它 action 混带无关属性不属于本闸（由各自分支校验）；显式 undefined 视为没传，单独 restart 照常放行
+  const allowed = await config.execute({ action: "restart", role: undefined, value: undefined } as never, api, ctx);
+  assert.deepEqual(allowed, { output: [{ type: "text", text: "ok: restarting" }] }, "只传 action（其余 undefined）的 restart 放行");
+  assert.equal(longWork, 1, "放行并触发 onLongWork");
+  assert.ok(existsSync(noticePath), "放行后落盘到隔离目录");
+  assert.equal(existsSync(fileURLToPath(new URL("../var/restart.notice.json", import.meta.url))), false, "仓库 var/ 仍干净");
+  await new Promise((resolve) => setTimeout(resolve, 1700));
+  assert.equal(exits, 1, "延迟退出恰好经过一次 onRestartExit(0)");
 });
 
 test("drawCommandAllowed：按会话平台判主人（跨平台值不匹配）、非主人按 QQ 群白名单", () => {

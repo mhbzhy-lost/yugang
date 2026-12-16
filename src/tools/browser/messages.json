@@ -4,6 +4,7 @@
   "browser_model_missing": "隔离浏览器子代理模型未配置或未挂载",
   "browser_task_bad": "task 不能为空且长度不能超过 2000 字",
   "browser_url_bad": "startUrl 必须是合法的公网 http/https 网址",
+  "browser_eh_blocked": "startUrl 是 EH 站点，不能经普通浏览器打开：EH 画廊 / 阅读页只能由主鱼以 dispatch_research 的 mode: eh 派单；这里请改用 search 换其它来源",
   "browser_round_missing": "当前轮次不可用，无法执行浏览器任务",
   "browser_limit_reached": "这一轮浏览器调用次数已达上限，先整理已有结果吧",
   "browser_busy": "当前已有其他浏览器任务正在运行，请稍后再试"

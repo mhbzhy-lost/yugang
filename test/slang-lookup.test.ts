@@ -537,7 +537,17 @@ test("TOOL.md 与 prompt/runtime.md 文案契约检查", () => {
   assert.match(toolMd, /谐音梗/);
 
   const runtimeMd = readFileSync(join(PROMPTS, "runtime.md"), "utf8");
+  const groupMd = readFileSync(join(PROMPTS, "scenes", "group.md"), "utf8");
   // 2026-12-16 瘦身：主鱼不再直调 slang_lookup，梗百科只经 dispatch_research 内部调用，runtime 不得再指引直调
   assert.doesNotMatch(runtimeMd, /slang_lookup/);
-  assert.match(runtimeMd, /dispatch_research[^。]*热梗百科/);
+  // 2026-12-16 审查修复 F-c0b07eb4313f：runtime.md 是人格与场合无关的协议层，不得无条件点名群聊专属工具
+  // （私聊静态剔除 dispatch_research / dispatch_sandbox / dispatch_meme_ingest，点名会让私聊链路指引调用不存在的工具）；
+  // 具体派单指引下沉到 scenes/group.md，群聊 / 私聊两条链路各自自洽
+  assert.doesNotMatch(runtimeMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "runtime.md 不得点名群聊专属工具");
+  assert.match(runtimeMd, /联网调研类后台工具/, "runtime 用通用协议表述覆盖「有则派、无则直说不知道」");
+  assert.match(groupMd, /dispatch_research[^。]*热梗百科/, "热梗派单指引住在群聊场合层");
+  assert.match(groupMd, /dispatch_sandbox/, "沙盒派单指引住在群聊场合层");
+  assert.match(groupMd, /dispatch_meme_ingest/, "表情包入库派单指引住在群聊场合层");
+  const privateMd = readFileSync(join(PROMPTS, "scenes", "private.md"), "utf8");
+  assert.doesNotMatch(privateMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "私聊场合层不得指引群聊专属工具");
 });

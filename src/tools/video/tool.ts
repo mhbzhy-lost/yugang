@@ -28,6 +28,12 @@
  * buildBiliVideoReport 内核，共享同一 bili-client 单例与日预算），不抽帧、不占每轮观看额度，
  * 也绝不登记 viewed —— 「分享前必须真正看过」的硬闸不能被一张卡片绕过。
  *
+ * seen-links 隔离（2026-12-16 审查修复 F-7c3aa87ad91c）：本工具跳过通用 withSeenLinkHarvest，返回文本里
+ * 简介 / 热评 / 动态正文 / 图文描述夹带的第三方 URL 一律不进出站白名单；只有 watch 模式真正看完
+ * 视频 / 图文动态后才由这里显式登记 canonical 链接（video_canonical_url 渲染的那一条），card 模式绝不登记。
+ * card 模式的 BV 提取同样严格：只认裸 BV 号或 bilibili.com/video/BV… 链接（biliVideoBvidOfUrl），
+ * 无边界子串匹配会把 /opus/、非 B 站链接里的 BV 字样误认成可核实的视频。
+ *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
  */
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -37,8 +43,9 @@ import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-d
 import { getBiliClient, type BiliClient } from "../../external/bili-client.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { recordViewedVideo, recordVideoResource, viewedResourceCount } from "../../external/video-browse.ts";
-import { biliOpusUrl, biliVideoUrl } from "../../external/video-links.ts";
+import { biliOpusUrl, biliVideoBvidOfUrl, biliVideoUrl } from "../../external/video-links.ts";
 import { rememberViewedVideoTitle } from "../../external/video-pool.ts";
+import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { loadFishConfig } from "../../fish-config.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { describeImage, type DescribeDeps } from "../../media/describe.ts";
@@ -136,6 +143,18 @@ export function videoErrorText(raw: string, error: unknown, messages: Record<str
   return renderTemplate(messages["video_failed"] ?? "视频没打开：{{url}}", { url: raw });
 }
 
+/**
+ * card 核实模式的 BV 提取（审查修复 F-7c3aa87ad91c）：只认两种写法——
+ *  ① 裸 BV 号：去首尾空白后整串恰好 `BV` + 10 位字母数字；
+ *  ② B 站视频链接：经 biliVideoBvidOfUrl 严格解析（http(s) + bilibili.com 域 + pathname 以 /video/BV… 开头）。
+ * /opus/、/read/、av 号、非 B 站链接、带 12 位 BV 字样的畸形串、query 里夹带 BV 的一律 undefined。
+ */
+export function cardBvidOf(target: string): string | undefined {
+  const trimmed = target.trim();
+  if (/^BV[0-9A-Za-z]{10}$/.test(trimmed)) return trimmed;
+  return biliVideoBvidOfUrl(trimmed);
+}
+
 export function createVideoTool(
   manifest: ToolManifest,
   deps: ToolPackageDeps,
@@ -170,11 +189,15 @@ export function createVideoTool(
     return await res.json();
   }
 
-  /** b23.tv 短链展开（不在 bili-client 白名单内，直连 fetch）：拿到最终 URL 后立刻释放 body；watch / card 共用。 */
+  /** b23.tv 短链展开（不在 bili-client 白名单内，直连 fetch）：拿到最终 URL 后立刻释放 body；watch / card 共用。
+   *  非 2xx 一律先释放 body 再抛 HTTP 状态（经 videoErrorText 分诊成「没能打开」），不能把 b23.tv 故障当成坏链接。 */
   async function expandShortLink(short: string, signal?: AbortSignal): Promise<string> {
     const res = await doFetch(short, { headers: HEADERS, redirect: "follow", signal: mergedSignal(signal) });
     const target = res.url;
+    const ok = res.ok;
+    const status = res.status;
     await Promise.resolve(res.body?.cancel()).catch(() => undefined);
+    if (!ok) throw new Error(`B站短链展开失败：HTTP ${status}`);
     return target;
   }
 
@@ -263,12 +286,15 @@ export function createVideoTool(
             throw new Error(videoErrorText(raw, error, deps.prompts.messages));
           }
         }
-        // 卡片只认 B 站视频：图文动态 / av 号 / 其它链接一律明确拒绝（同样不落入 videoErrorText）
-        const bvid = target.match(/BV[0-9A-Za-z]{10}/)?.[0];
+        // 卡片只认 B 站视频：图文动态 / av 号 / 其它链接一律明确拒绝（同样不落入 videoErrorText）。
+        // 严格校验（审查修复 F-7c3aa87ad91c）：只认裸 BV 号（整串）或 bilibili.com/video/BV… 链接，
+        // 不再无边界子串匹配——否则 /opus/、非 B 站链接、带 12 位 BV 字样的畸形串都会被误认成可核实的视频。
+        const bvid = cardBvidOf(target);
         if (!bvid) throw new Error(deps.prompts.messages["video_card_invalid"] ?? "video_card_invalid");
         const client = options.client ?? getBiliClient();
         try {
-          // 不登记 viewed、不缓存标题、不计额度；不发 working_video 回执（快查，与原 bili_video 一致）
+          // 不登记 viewed、不缓存标题、不计额度、不登记 seen-links（未真正观看的 BV 绝不进出站白名单）；
+          // 不发 working_video 回执（快查，与原 bili_video 一致）
           const text = await buildBiliVideoReport(
             client,
             { bvid, withComments: args.withComments === true, withDanmaku: args.withDanmaku === true },
@@ -367,7 +393,11 @@ export function createVideoTool(
             }
 
             signal?.throwIfAborted();
-            if (round !== undefined) recordVideoResource(round, `opus:${opusId}`);
+            if (round !== undefined) {
+              recordVideoResource(round, `opus:${opusId}`);
+              // 只有真正读完的图文动态才登记 canonical 链接：正文里的第三方 URL 一概不入出站白名单
+              recordSeenLinks(round, [biliOpusUrl(opusId)]);
+            }
             console.log("[鱼缸] video opus", opusId, "总用时", Date.now() - startedAt, "ms");
             return { output: [{ type: "text", text: head.join("\n") + picText }] };
           }
@@ -448,6 +478,9 @@ export function createVideoTool(
         if (round !== undefined) {
           recordViewedVideo(round, bv);
           rememberViewedVideoTitle(round, bv, sanitizeExternalText(d.title, { maxLen: 60 }));
+          // 只有真正看完的视频才登记 canonical 链接（与上面 video_canonical_url 渲染的同一条）：
+          // 简介 / 热评 / 弹幕 / 画面描述里的第三方 URL 一概不入出站白名单
+          recordSeenLinks(round, [biliVideoUrl(bv)]);
         }
         console.log("[鱼缸] video", bv, "总用时", Date.now() - startedAt, "ms");
         return { output: [{ type: "text", text }] };

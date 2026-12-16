@@ -10,7 +10,13 @@
  *        `bili_search` 内核刻意零 URL，所以天然不贡献任何链接，这里也绝不合成 BV 链接）；
  *      • `browser`：只上报 `runBrowserSubagent` 经 `validateBrowserUrl` 守卫核验过的 `verifiedFinalUrls`；
  *      • `sandbox_read` / `sandbox_grep` / `slang_lookup`：**永不**上报——页面正文里的链接对模型可见但只是资料，
- *        总结正文里的 URL 同样不入白名单（运行器只收 `verifiedUrls`，绝不从文本正则提取）。
+ *        总结正文里的 URL 同样不入白名单（运行器只收 `verifiedUrls`，绝不从文本正则提取）；
+ *      • **EH 域名一律过滤**（2026-12-16 审查修复 F-8ad6c6386e48）：search / x_search 来源行与 browser verifiedFinalUrls 里
+ *        命中 `isEhDomainUrl` 的链接绝不进 `verifiedUrls`（EH 只能由主鱼以 `mode: "eh"` 派单，普通调研绝不把 EH 链接洗进主鱼 seen-links），
+ *        browser 的 `startUrl` 命中 EH 域名也直接拒绝（普通有网 browser 侧车不得打开 EH 站点）。
+ *  - **热梗反哺闭环**（2026-12-16 审查修复 F-7a56249313d7）：子代理内 `slang_lookup` 未闭环 → `search` 补查成功时，
+ *    宿主的 `SlangFeedbackTracker` 必须能关联两者：缺口事件与搜索成功事件都按真实会话 `input.conversationId` + `round: jobId`
+ *    归一后接回宿主回调（slang_lookup 自身的额度状态仍用合成会话 id 隔离，每任务 3 次上限不受影响）。
  *  - 浏览器机械闸与主鱼 `src/tools/browser/tool.ts` 同款：热开关 → 参数校验 → 按 jobId 的 `browserMaxPerRound` 限额
  *    （检查与占位之间无 await）→ 全局单飞锁 `tryAcquireBrowserLock` → 嵌套代理 → `finally` 先 `client.close(runId)`
  *    （5s 超时，失败只记 `client_close_failed:` 告警）再释放锁；锁被占 / 限额拒绝都发生在起 runId 之前，不消耗额度。
@@ -19,6 +25,7 @@
  * 本文件零 prompt 文案：说明与 Schema 唯一来自 `agents/research/tools.json`（经 `loadAgentBundle` 装配后传入）。
  */
 import { randomUUID } from "node:crypto";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { runBrowserSubagent, type BrowserSubagentResult } from "../../browser/agent.ts";
 import { createHttpBrowserClient, type BrowserClient } from "../../browser/client.ts";
 import { createBrowserSandboxSink } from "../../browser/sandbox-sink.ts";
@@ -38,6 +45,7 @@ import { execSearchKernel } from "../../tools/search/tool.ts";
 import { execXSearchKernel } from "../../tools/x_search/tool.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
+import { isEhDomainUrl } from "../eh/dispatch-tool.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult, SubagentUsageEntry } from "../types.ts";
 
 /** 调研子代理的全部内部工具名（与 `agents/research/tools.json` 一一对应）。 */
@@ -194,7 +202,8 @@ function textOf(output: KernelTextOutput["output"]): string {
 /** 检索类观测：内核文本原样给模型，结构化来源 URL 作为 verifiedUrls 显式上报（与主鱼 withSeenLinkHarvest 同口径）。 */
 function searchObservation(output: KernelTextOutput["output"]): SubagentToolResult {
   const text = textOf(output);
-  const verifiedUrls = extractLinks(text);
+  // EH 域名过滤：搜索结果里的 EH 链接对模型可见但只是资料，绝不进 verifiedUrls（EH 只能由主鱼 mode: eh 派单）
+  const verifiedUrls = extractLinks(text).filter((url) => !isEhDomainUrl(url));
   return verifiedUrls.length > 0 ? { text, verifiedUrls } : { text };
 }
 
@@ -293,9 +302,18 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
   };
 
   // ---- 三条检索腿：scopeKey = jobId，每任务额度锁在内核里按 jobId 生效 ----
-  // 子代理视角的内核依赖：摘掉主鱼的观察回调（onSearchSuccess / onSlangLookupGap 以主鱼轮为键，子代理 jobId 对它们没有意义）
-  const jobDeps = { ...deps, onSearchSuccess: undefined } as ToolPackageDeps;
-  const slangDeps = { ...deps, onSlangLookupGap: undefined } as ToolPackageDeps;
+  // 子代理视角的内核依赖：热梗反哺回调按「真实会话 + jobId」归一后接回宿主（slang_lookup 的缺口事件原本带合成会话 id，
+  // search 的成功事件已经按 scope 带 input.conversationId + round=jobId）——两者 conversationId / round 一致，
+  // 宿主 SlangFeedbackTracker 才能「同会话同轮」关联并落 miss_log（审查修复 F-7a56249313d7）
+  const feedbackConversationId = input.conversationId as ConversationId;
+  const jobDeps =
+    deps.onSearchSuccess !== undefined
+      ? ({ ...deps, onSearchSuccess: (event) => deps.onSearchSuccess!({ ...event, conversationId: feedbackConversationId, round: input.jobId }) } as ToolPackageDeps)
+      : ({ ...deps, onSearchSuccess: undefined } as ToolPackageDeps);
+  const slangDeps =
+    deps.onSlangLookupGap !== undefined
+      ? ({ ...deps, onSlangLookupGap: (event) => deps.onSlangLookupGap!({ ...event, conversationId: feedbackConversationId }) } as ToolPackageDeps)
+      : ({ ...deps, onSlangLookupGap: undefined } as ToolPackageDeps);
   // bili_search 本群去重表：宿主显式给了就用（Task 12 接线可透传 fish.video_pool 读写口），否则任务期内存表、不落库
   const pool: BiliSearchPoolAccess = kernel.biliPool ?? memoryVideoPool();
 
@@ -397,6 +415,8 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
       let startUrl: string | undefined;
       if (a.startUrl !== undefined && a.startUrl !== null) {
         if (typeof a.startUrl !== "string") throw new Error(say("browser_url_bad"));
+        // EH 域名纵深防御：普通有网 browser 侧车不得打开 EH 站点（主鱼派单层另有围栏，这里再堵子代理自己拼出来的链接）
+        if (isEhDomainUrl(a.startUrl)) throw new Error(say("browser_eh_blocked"));
         const check = validateBrowserUrl(a.startUrl.trim());
         if (!check.ok) throw new Error(say("browser_url_bad"));
         startUrl = check.url;
@@ -475,8 +495,11 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         }
         // 成功拿到结果：先清场再回执（close 失败只记告警，不影响已出结果）
         await closeSession();
-        // 仅上报浏览器经 SSRF 守卫核验过的 finalUrl；页面正文里的链接一概不入
-        const verifiedUrls = result.verifiedFinalUrls.map((url) => sanitizeUrl(url)).filter((url): url is string => url !== undefined);
+        // 仅上报浏览器经 SSRF 守卫核验过的 finalUrl；页面正文里的链接一概不入，EH 域名链接也一律过滤（不洗进主鱼 seen-links）
+        const verifiedUrls = result.verifiedFinalUrls
+          .filter((url) => !isEhDomainUrl(url))
+          .map((url) => sanitizeUrl(url))
+          .filter((url): url is string => url !== undefined);
         for (const url of verifiedUrls) if (!verifiedByBrowser.includes(url)) verifiedByBrowser.push(url);
         const empty = result.aborted && result.steps.length === 0;
         slot.settle(!empty);

@@ -21,7 +21,8 @@ description: 查看、探测或修改自己的运行配置，或重启自己：f
   - `models_list` 按会话键逐行列出覆盖（如 `byGroup[174408629]`、`byGroup[private]`），`null` 显示为 `off`。私聊主模型要换本地模型时写 `group: "private"`，全局 `main` 保持不动，群聊不受影响；私聊的兜底链若要回落到线上模型，需手工在 `config/models.json` 的 `byGroup["private"].fallbacks.main` 里写（本工具不写 `fallbacks`）。
   - `drawer` 是本地 `draw` 工具背后云端专职画图 Agent 用的模型，`browser` 是隔离浏览器子代理使用的模型，省略即回退 `main`。6 个子代理角色都是可选的：`worker` 是通用子代理的缺省模型，`news` 给独立新闻 Agent，`research` 给调研与浏览 Agent，`eh` / `sandbox` / `repo` 分别给 EH、沙盒、主人代码助理 Agent；不配时按固定回落链走（`news` 回落 `main`，`research` 回落 `browser` → `worker` → `main`，其余回落 `worker` → `main`，全部最终兜到该群 `main`），想单独指定就配对应角色。远程生图 `draw_remote` 由 fish.config.json 的 `drawRemote` 热配置决定（主人要换通道就 `set drawRemote.provider`，换模型就 `set drawRemote.models.<通道>`，不要用 `models_switch` 去切 `image`）。`embedding` 全局独占且仅作只读展示，如需修改请手动编辑 `config/models.json` 后重启。
 
-- `restart`：重启自己，让代码、配置、人格书的改动生效。只在主人明确让你重启时用；它没有其它参数，想解释为什么重启、
+- `restart`：重启自己，让代码、配置、人格书的改动生效。只在主人明确让你重启时用；它没有其它参数，也不能和 `set` / `models_switch` 等改配置的参数
+  混在一次调用里（混带会被整体拒绝、不重启）——先把配置改好，再单独调一次 `restart`。想解释为什么重启、
   重启前想交代什么，先把要说的话说完再调它（调了之后 1.5 秒进程退出）。重启完成后宿主会自动向这个会话发一条固定确认，
   不需要（也没法）提前留话。
 

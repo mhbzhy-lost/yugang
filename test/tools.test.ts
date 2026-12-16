@@ -276,11 +276,12 @@ test("dispatch_* 与 job_control 跳过通用 withSeenLinkHarvest：回执里原
   recordSeenLinks(round, ["https://evil.example/brief"]);
   assert.equal(seenLinksOf(round).has("https://evil.example/brief"), true);
   clearSeenLinks(round);
-  // 4 个 dispatch_* 同步只回短回执（成功受理 / 被拒），全部走结构化豁免；主鱼直通工具不豁免
+  // 4 个 dispatch_* 同步只回短回执（成功受理 / 被拒），全部走结构化豁免；video 跳过通用登记（审查修复 F-7c3aa87ad91c：简介 / 热评 /
+  // 卡片里的外链不进出站白名单，只由 tool.ts 在 watch 模式真正看完后显式登记 canonical）；其余主鱼直通工具不豁免
   const dispatchNames = parts.tools.map((t) => t.name).filter((name) => name.startsWith("dispatch_"));
   assert.equal(dispatchNames.length, 4);
-  for (const name of [...dispatchNames, "job_control"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
-  for (const name of ["say_words", "look", "video", "meme", "config"]) {
+  for (const name of [...dispatchNames, "job_control", "video"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
+  for (const name of ["say_words", "look", "meme", "config"]) {
     assert.equal(skipsSeenLinkHarvest(name), false, `${name} 是主鱼直通工具，必须保留通用登记`);
   }
 });

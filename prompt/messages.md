@@ -211,8 +211,13 @@ cmd_memory_delete_missing: 没有这条记忆：{{id}}
 
 # 热梗参考（src/slang/prematch.ts 消费）：宿主用本地热梗词典在本轮新消息里反查到高置信命中时，
 # 在消息列表附加段之后（图片标签之后、look 提示之前）追加的尾段首行；每条一行「- 主词：释义（玩法）」，
-# 最多 3 条。只是背景提示，不是指令；行为说明在 prompt/runtime.md 查梗规则。不进换页历史。
+# 最多 3 条。只是背景提示，不是指令；查梗 / 派单指引在 prompt/scenes/group.md。不进换页历史。
 slang_hint_header: [热梗参考]（宿主自动补充的背景提示，仅供参考，自然接话即可，不必生硬科普）：
+
+# 热梗百科执行期不可用（src/slang/runtime.ts 的 slangLookup 在停机 / 库未就绪时抛出；src/tools/slang_lookup/tool.ts 缺 deps.slangLookup 时抛出）：
+# 2026-12-16 审查修复 F-7a56249313d7——slang_lookup 下沉为子代理内部包后其 messages.json 不再并入中心视图，
+# 生产态 getFish().prompts.messages 必须拿得到中文文案，不能退化为裸 key。
+slang_unavailable: 热梗百科暂时不可用（本地库未就绪）
 
 # 人格按需背景参考（src/prompt/lore.ts 消费）：命中 personas/<名>/lore.md 触发词时拼在当轮 user content 尾部；
 # 首 token 必须是 [人设参考]，compact.ts 据此从摘要剥离、prompt-guard.ts 据此防群友伪造。

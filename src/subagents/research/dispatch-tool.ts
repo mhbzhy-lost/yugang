@@ -7,7 +7,7 @@
  *      内网 / 容器名 / 非 HTTP 协议一律拒）。urls 只渲染进任务帧供模型优先访问，**不**进 seen-links——
  *      链接能否放行只看浏览器实际核验的 verifiedFinalUrls；
  *   2. 轮次：LiveDoc 快照取本轮 round，拿不到即拒（回注轮要引用原请求，无法快照轮次就不派单）；
- *   3. 通道：至少一条调研通道就绪（search / x_search / bili_search 任一有凭据，或 browser 热开关开 + 客户端 + 模型）；
+ *   3. 通道：至少一条调研通道就绪（search / x_search / bili_search 任一有凭据，或 browser 热开关开 + 客户端 + 模型，或 slang_lookup 热梗百科已装配）；
  *   4. 模型链：researchChainOf(conversationId) 非空（宿主经 resolveSubagentModelChain(…, "research") 预解析）；
  *   5. 会话快照：persona / chatKey 同步冻结（原轮在工具返回后即收尾，后台调研只能用这份只读副本）；
  *   6. 并发槽：AsyncJobCoordinator.enqueue（(chatKey, "research") 单飞）——槽满 / 停机同步回执，不占位。
@@ -28,6 +28,9 @@
  * validateBrowserUrl 逐条规范化**之前**完成，否则 EH 链接会以「公网 https」身份混进普通调研。EH 分支回执用本工具包的
  * research_eh_* 键，经 ehDispatchDepsOf 映射成内核认的 eh_dispatch_*（11 键全覆盖，含运行器 failureOf 直读的
  * eh_dispatch_timeout / eh_dispatch_no_output），缺一就会退化为裸 key。
+ * 围栏同样覆盖 task 正文（2026-12-16 审查修复 F-8ad6c6386e48）：urls 干净但 task 里写了 EH 链接，调研子代理会把它当成
+ * 起始网址交给普通 browser（或用 search 搜到 EH 页）——所以 task 里的 EH 域名链接（extractLinks 抽取）与 urls 同等对待：
+ * 显式 general 或未自动识别到 EH 模式时一律 research_eh_mode_required，要求显式 mode: "eh" 且把合法画廊 / 阅读页链接放进 urls。
  */
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
@@ -36,6 +39,7 @@ import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } fr
 import type { FishModelConfig } from "../../model/config.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { validateBrowserUrl } from "../../browser/ssrf.ts";
+import { extractLinks } from "../../egress/seen-links.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentModelRef } from "../types.ts";
@@ -171,12 +175,19 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
 
       // 1b. EH 分流围栏：必须先于下面 validateBrowserUrl 逐条规范化——EH 域名链接只要进了普通校验就会以「公网 https」
       //     身份流进有网 browser 侧车。显式 general + EH 域名硬拒；eh 或自动识别到 EH 域名 → 校验 urls 0–1 条后转交 EH 内核。
+      //     task 正文里的 EH 链接与 urls 同等对待（子代理会把它当起始网址 / 搜索词用）：除 mode: eh 外一律硬拒。
       const ehMode =
         args.mode === "eh" ||
         (args.mode !== "general" && Array.isArray(args.urls) && args.urls.some((raw) => isEhDomainUrl(raw)));
+      const shownOf = (raw: unknown): string => String(typeof raw === "string" ? raw.trim() : raw);
+      const ehInTask = args.mode === "eh" ? undefined : extractLinks(task).find((u) => isEhDomainUrl(u));
       if (args.mode === "general") {
-        const hit = Array.isArray(args.urls) ? args.urls.find((raw) => isEhDomainUrl(raw)) : undefined;
-        if (hit !== undefined) throw new Error(say("research_eh_mode_required", { url: String(typeof hit === "string" ? hit.trim() : hit) }));
+        const hit = (Array.isArray(args.urls) ? args.urls.find((raw) => isEhDomainUrl(raw)) : undefined) ?? ehInTask;
+        if (hit !== undefined) throw new Error(say("research_eh_mode_required", { url: shownOf(hit) }));
+      } else if (!ehMode && ehInTask !== undefined) {
+        // mode 缺省且 urls 没命中 EH：task 里的 EH 链接说明这是 EH 任务，必须显式 mode: "eh"（合法画廊 / 阅读页链接放进 urls），
+        // 不许普通调研偷偷绕道
+        throw new Error(say("research_eh_mode_required", { url: shownOf(ehInTask) }));
       }
       if (ehMode) {
         if (task.length > EH_DISPATCH_TASK_MAX) throw new Error(say("research_eh_task_long"));
@@ -212,10 +223,10 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
       const round = live?.run?.inputs?.[0];
       if (round === undefined) throw new Error(say("research_dispatch_round_missing"));
 
-      // 3. 通道：至少一条调研腿可用
+      // 3. 通道：至少一条调研腿可用（slang_lookup 只读热梗百科也是一条腿：无搜索凭据、无浏览器时仍能受理派单，审查修复 F-ce074d511a1d）
       const convKey = String(api.conversationId);
       const channels = probeResearchChannels(deps, convKey);
-      if (!(channels.search || channels.xSearch || channels.biliSearch || channels.browser)) throw new Error(say("research_dispatch_unavailable"));
+      if (!(channels.search || channels.xSearch || channels.biliSearch || channels.browser || channels.slang)) throw new Error(say("research_dispatch_unavailable"));
 
       // 4. 调研模型链
       const candidates = deps.researchChainOf?.(convKey) ?? [];

@@ -1,5 +1,6 @@
 {
   "config_locked": "这个工具只能在主人的私聊里用",
+  "config_restart_alone": "重启必须单独调用，不能和改配置或切模型的参数一起传；请先改好配置，再单独调用 restart",
   "config_read_config_header": "fish.config.json 受控字段（当前生效值）：",
   "config_read_models_header": "config/models.json 角色表（当前值）：",
   "config_read_problems": "配置告警：{{problems}}",

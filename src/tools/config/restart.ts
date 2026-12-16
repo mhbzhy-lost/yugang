@@ -38,10 +38,12 @@ export async function scheduleMasterRestart(deps: ToolPackageDeps, api: Snapshot
   await deps.onLongWork?.("restart", live?.run?.inputs?.[0]);
   // 重启通知：只记会话定位信息（宿主启动成功后发固定确认），不保存模型文本。
   // key 是调度那一刻的时间戳：稳定（启动中途崩掉重放也派生同一个 outbox 幂等键），不跨重启复用
+  // 落盘目录缺省 DATA_HOME；测试经 deps.restartDataDir 注入临时目录，绝不触碰仓库 var/（审查修复 F-04bf5b106cd5）
   try {
-    mkdirSync(DATA_HOME, { recursive: true });
+    const noticeDir = deps.restartDataDir ?? DATA_HOME;
+    mkdirSync(noticeDir, { recursive: true });
     writeFileSync(
-      join(DATA_HOME, "restart.notice.json"),
+      join(noticeDir, "restart.notice.json"),
       JSON.stringify({ conversationId: String(api.conversationId), key: String(deps.now?.() ?? Date.now()) }),
     );
   } catch {}

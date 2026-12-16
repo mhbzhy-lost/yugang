@@ -9,6 +9,9 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
@@ -18,8 +21,10 @@ import type { BiliClient } from "../src/external/bili-client.ts";
 import { viewedVideoTitleOf } from "../src/external/video-pool.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { clearAllSeenLinks, extractLinks, recordSeenLinks, seenLinksOf } from "../src/egress/seen-links.ts";
+import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { shouldSendWorkingReceipt } from "../src/working-receipt.ts";
-import { createVideoTool } from "../src/tools/video/tool.ts";
+import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
+import { cardBvidOf, createVideoTool } from "../src/tools/video/tool.ts";
 import { buildBiliVideoReport, createBiliVideoTool } from "../src/tools/bili_video/tool.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { DISABLED_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
@@ -424,4 +429,202 @@ test("video card 核实模式：卡片不登记 viewed / 不计观看额度，re
   // 7. bili_video 退出主鱼工具面（目录与内核保留，card 模式复用 buildBiliVideoReport）
   assert.equal(DISABLED_TOOL_PACKAGES.has("bili_video"), true);
   assert.equal(manifests.get("video")!.parameters.properties?.mode?.enum?.join(","), "watch,card");
+});
+
+test("video seen-links 隔离（F-7c3aa87ad91c）：card 模式的简介 / 热评外链与未观看 BV 绝不进 seen-links、不登记 viewed；watch 模式只登记 canonical", async () => {
+  const round = { id: "round-video-seen" };
+  clearAllSeenLinks();
+  clearViewedVideos(round);
+  const api = () => ({
+    conversationId: "conv-video-seen",
+    callId: 1,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+  }) as never;
+  const deps = { prompts } as ToolPackageDeps;
+  const BV = "BV1GJ411x7h7";
+  const EVIL = "https://evil.example/desc";
+  const EVIL_REPLY = "https://evil.example/reply";
+  const mockClient: BiliClient = {
+    popular: async () => [],
+    ranking: async () => [],
+    related: async () => [],
+    view: async () => ({
+      bvid: BV,
+      aid: 100,
+      title: "测试视频",
+      desc: `简介里的外链 ${EVIL}`,
+      durationSeconds: 120,
+      pubdate: 1700000000,
+      owner: { mid: 1, name: "UP" },
+      stat: { view: 10, danmaku: 1, reply: 1, favorite: 1, coin: 1, share: 1, like: 1 },
+      cid: 200,
+    }),
+    danmakuXml: async () => "",
+    hotReplies: async () => [{ message: `${biliVideoUrl(BV)} 推荐` }, { message: `${EVIL_REPLY} 哈哈` }] as never,
+    upCard: async () => ({ mid: 1, name: "UP", fans: 1, level: 5, officialType: -1 }),
+    setDailyBudget: () => {},
+    snapshot: () => ({ day: "2026-12-16", used: 0, budget: 60, intervalMs: 0, tripped: [], hasBuvid3: true }),
+  } as BiliClient;
+  const tool = (createVideoTool as (m: unknown, d: unknown, o?: unknown) => ReturnType<typeof createVideoTool>)(
+    manifests.get("video")!,
+    deps,
+    { client: mockClient },
+  );
+
+  // ① card 模式：返回文本含简介外链 / 热评外链 / 未观看的 BV 链接，seen-links 必须仍为空，viewed 也为空
+  const card = await tool.execute({ url: BV, mode: "card", withComments: true } as never, api(), { abortSignal: new AbortController().signal } as never);
+  const cardText = (card as { output: Array<{ type: string; text?: string }> }).output.map((o) => o.text ?? "").join("");
+  assert.match(cardText, /热评：/, "前置：热评已渲染进卡片");
+  assert.ok(cardText.includes(EVIL_REPLY), "前置：热评外链原样出现在卡片文本里（模型可见）");
+  assert.ok(cardText.includes(biliVideoUrl(BV)) || cardText.includes(BV), "前置：未观看视频的 BV 出现在卡片文本里");
+  assert.deepEqual([...seenLinksOf(round)], [], "card 模式绝不登记 seen-links（简介 / 热评里的任何 URL 都不进出站白名单）");
+  assert.equal(viewedVideoOf(round).size, 0, "card 模式绝不登记 viewed");
+  // 随后 say_words 带该 BV 链接或热评外链 → 一律被拒（绕不过「分享前必须真正看过」硬闸）
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-video-seen-"));
+  const say = createSayWordsTool(manifests.get("say_words")!, {
+    prompts,
+    mediaRoot,
+    limits: { ...DEFAULT_LIMITS, mediaRoot },
+  } as ToolPackageDeps)!;
+  const sayApi = () => ({
+    conversationId: "conv-video-seen",
+    callId: 2,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+    commit: async (fn: (tx: unknown) => Promise<void>) =>
+      fn({ appendEntry: async () => ({ id: 1 }), doc: async () => ({ queue: [], items: [] }) }),
+  }) as never;
+  for (const text of [`看看这个 ${biliVideoUrl(BV)}`, `热评里有个链接 ${EVIL_REPLY}`, `简介里的 ${EVIL}`]) {
+    await assert.rejects(
+      () => say.execute({ text } as never, sayApi(), { abortSignal: new AbortController().signal } as never),
+      (e: unknown) => e instanceof Error && e.message === renderTemplate(prompts.messages["say_link_not_allowed"] ?? "", { url: extractLinks(text)[0]! }),
+      `card 之后 say_words 带「${text}」应被链接白名单拒绝`,
+    );
+  }
+
+  // ② watch 模式：真正看完视频后只有 canonical 链接进 seen-links，简介 / 热评里的第三方外链不进；viewed 按 BV 登记
+  const watched = await tool.execute({ url: `https://www.bilibili.com/video/${BV}/?spm_id_from=1` } as never, api(), { abortSignal: new AbortController().signal } as never);
+  const watchedText = (watched as { output: Array<{ type: string; text?: string }> }).output.map((o) => o.text ?? "").join("");
+  assert.ok(watchedText.includes(EVIL_REPLY), "前置：热评外链对模型可见");
+  assert.deepEqual([...seenLinksOf(round)], [biliVideoUrl(BV)], "watch 模式只登记 canonical 视频链接");
+  assert.equal(viewedVideoOf(round).has(BV), true, "watch 模式按 BV 登记 viewed");
+  await say.execute({ text: `安利一下 ${biliVideoUrl(BV)}` } as never, sayApi(), { abortSignal: new AbortController().signal } as never);
+  await assert.rejects(
+    () => say.execute({ text: `热评链接 ${EVIL_REPLY}` } as never, sayApi(), { abortSignal: new AbortController().signal } as never),
+    (e: unknown) => e instanceof Error && e.message === renderTemplate(prompts.messages["say_link_not_allowed"] ?? "", { url: EVIL_REPLY }),
+    "看完视频也不等于可以把简介 / 热评里的第三方外链播出去",
+  );
+
+  // ②′ watch 模式看完图文动态：只有 opus canonical 链接进 seen-links，正文里的第三方 URL 不进
+  clearAllSeenLinks();
+  clearViewedVideos(round);
+  const opusFetch = (async (url: string | URL | Request) => {
+    assert.ok(String(url).includes("opus/detail"), "图文动态应走 opus 端点");
+    return new Response(JSON.stringify({
+      code: 0,
+      data: {
+        item: {
+          modules: [
+            { module_type: "MODULE_TYPE_AUTHOR", module_author: { name: "作者", pub_time: "昨天" } },
+            { module_type: "MODULE_TYPE_CONTENT", module_content: { paragraphs: [{ text: { nodes: [{ type: "TEXT_NODE_TYPE_WORD", word: { words: `正文里夹带 ${EVIL}` } }] } }] } },
+          ],
+        },
+      },
+    }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const opusTool = (createVideoTool as (m: unknown, d: unknown, o?: unknown) => ReturnType<typeof createVideoTool>)(
+    manifests.get("video")!,
+    deps,
+    { fetch: opusFetch, client: mockClient },
+  );
+  await opusTool.execute({ url: "https://www.bilibili.com/opus/123456" } as never, api(), { abortSignal: new AbortController().signal } as never);
+  assert.deepEqual([...seenLinksOf(round)], [biliOpusUrl("123456")], "watch 模式看完图文动态只登记 opus canonical 链接");
+  assert.equal(viewedVideoOf(round).has(BV), false, "图文动态不登记视频 viewed");
+  await assert.rejects(
+    () => say.execute({ text: `动态正文 ${EVIL}` } as never, sayApi(), { abortSignal: new AbortController().signal } as never),
+    (e: unknown) => e instanceof Error && e.message === renderTemplate(prompts.messages["say_link_not_allowed"] ?? "", { url: EVIL }),
+    "动态正文里的第三方 URL 不进出站白名单",
+  );
+  await say.execute({ text: `这条动态 ${biliOpusUrl("123456")}` } as never, sayApi(), { abortSignal: new AbortController().signal } as never);
+
+  clearAllSeenLinks();
+  clearViewedVideos(round);
+});
+
+test("video card 模式 BV 严格校验（F-7c3aa87ad91c）：畸形串 / 非视频 URL 含 BV 子串一律 video_card_invalid，且不触达 B 站客户端", async () => {
+  // 纯函数层：裸 BV（整串）与 bilibili.com/video/BV… 链接才算，其余一律 undefined
+  assert.equal(cardBvidOf("BV1GJ411x7h7"), "BV1GJ411x7h7");
+  assert.equal(cardBvidOf("  BV1GJ411x7h7  "), "BV1GJ411x7h7", "去首尾空白后整串匹配");
+  assert.equal(cardBvidOf("https://www.bilibili.com/video/BV1GJ411x7h7"), "BV1GJ411x7h7");
+  assert.equal(cardBvidOf("https://m.bilibili.com/video/BV1GJ411x7h7/?p=2"), "BV1GJ411x7h7");
+  for (const bad of [
+    "BV1GJ411x7h7XX",
+    "前缀BV1GJ411x7h7",
+    "BV1GJ411x7h7后缀",
+    "av115138879295226",
+    "",
+    "https://www.bilibili.com/opus/123?ref=BV1GJ411x7h7",
+    "https://www.bilibili.com/read/cv123/BV1GJ411x7h7",
+    "https://evil.example/video/BV1GJ411x7h7",
+    "https://bilibili.com.evil.example/video/BV1GJ411x7h7",
+    "https://www.bilibili.com/video/BV1GJ411x7h7XX",
+  ]) {
+    assert.equal(cardBvidOf(bad), undefined, `${JSON.stringify(bad)} 不该被认成可核实的 B 站视频`);
+  }
+
+  // 工具层：card 模式报 video_card_invalid（参数校验阶段，不落入 videoErrorText），且零客户端触达
+  let touched = 0;
+  const client: BiliClient = {
+    ...({} as BiliClient),
+    view: async () => { touched += 1; throw new Error("不应触达"); },
+    upCard: async () => { touched += 1; throw new Error("不应触达"); },
+    hotReplies: async () => { touched += 1; throw new Error("不应触达"); },
+  } as BiliClient;
+  const tool = createVideoTool(manifests.get("video")!, { prompts } as ToolPackageDeps, { client });
+  const api = () => ({
+    conversationId: "conv-video-strict",
+    callId: 1,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r-strict"] } } : undefined),
+  }) as never;
+  for (const url of [
+    "BV1GJ411x7h7XX",
+    "看看这个 https://www.bilibili.com/opus/123456 里有 BV1GJ411x7h7",
+    "https://evil.example/video/BV1GJ411x7h7",
+    "https://www.bilibili.com/video/BV1GJ411x7h7XX",
+  ]) {
+    await assert.rejects(
+      () => tool.execute({ url, mode: "card" } as never, api(), { abortSignal: new AbortController().signal } as never),
+      (e: unknown) => e instanceof Error && e.message === prompts.messages["video_card_invalid"],
+      `${JSON.stringify(url)} 应报 video_card_invalid`,
+    );
+  }
+  assert.equal(touched, 0, "畸形串绝不触达 B 站客户端");
+});
+
+test("video b23.tv 短链非 2xx：先释放 body 再报打开失败（videoErrorText 分诊），不得误判为 video_card_invalid（F-08d0a2b917a3）", async () => {
+  let cancelled = false;
+  const fetch503 = (async () => {
+    const res = new Response(new ReadableStream({ start() {}, cancel() { cancelled = true; } }), { status: 503 });
+    Object.defineProperty(res, "url", { value: "https://b23.tv/broken" });
+    return res;
+  }) as unknown as typeof fetch;
+  const tool = (createVideoTool as (m: unknown, d: unknown, o?: unknown) => ReturnType<typeof createVideoTool>)(
+    manifests.get("video")!,
+    { prompts } as ToolPackageDeps,
+    { fetch: fetch503, client: { view: async () => { throw new Error("不应触达"); } } as BiliClient },
+  );
+  const api = () => ({
+    conversationId: "conv-video-b23",
+    callId: 1,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r-b23"] } } : undefined),
+  }) as never;
+  for (const args of [{ url: "https://b23.tv/broken", mode: "card" }, { url: "https://b23.tv/broken" }]) {
+    await assert.rejects(
+      () => tool.execute(args as never, api(), { abortSignal: new AbortController().signal } as never),
+      (e: unknown) =>
+        e instanceof Error &&
+        e.message === renderTemplate(prompts.messages["video_unavailable"] ?? "", { reason: "B站短链展开失败：HTTP 503" }),
+      `${JSON.stringify(args)} 应按「没能打开」分诊并带上 HTTP 状态`,
+    );
+  }
+  assert.equal(cancelled, true, "非 2xx 也必须先 cancel body 再抛错");
 });

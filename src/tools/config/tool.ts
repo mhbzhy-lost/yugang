@@ -339,8 +339,14 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       // 双重身份闸：主人触发 + 主人私聊会话（群内轮 tool error 拒绝）
       await assertMasterPrivateRound(api as never, context);
 
-      // 重启：双闸已过，直接调度（落 restart.notice.json + 延迟退出；完成后的固定确认由宿主发送）
+      // 重启：双闸已过；必须单独调用——除 action 外任一属性（field / value / role / group / provider / model）有值直接拒绝，
+      // 绝不静默丢掉混带的改配参数再重启（审查修复 F-33f14c686544）
       if (args.action === "restart") {
+        const mixed = Object.keys(args).filter((key) => key !== "action" && (args as Record<string, unknown>)[key] !== undefined);
+        if (mixed.length > 0) {
+          console.log(`[鱼缸] config restart 拒绝混带参数: ${mixed.join(",")}`);
+          throw new Error(p.messages["config_restart_alone"] ?? "config_restart_alone");
+        }
         const text = await scheduleMasterRestart(deps, api as never, context);
         return { output: [{ type: "text", text }] };
       }
