@@ -691,6 +691,44 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   }
 });
 
+test("异步派单预告策略按被动轮 / 主动轮区分：runtime 协议、派单指南与子代理回注帧各自自洽", () => {
+  const prompts = loadPrompts(PROMPTS);
+  // runtime：有人 @ / 私聊 / 明确托付（被动轮）才立刻预告在办；自由活动或自主起意（主动轮）不预告、静等结果
+  assert.match(prompts.runtime, /有人 `@` 你、私聊或明确托付你办事[^。；]*派单成功只表示已受理，要立刻用 `say_words` 告诉对方在办了/);
+  assert.match(prompts.runtime, /没人 `@` 你[^。；]*不要先在群里预告[^。；]*安静等后台结果送回/);
+  assert.match(prompts.runtime, /画好的成品和其它任务的结论[^。；]*自动送回/);
+  assert.match(prompts.runtime, /不必反复汇报进度，也不要重复派同一件事/);
+  assert.match(prompts.runtime, /`job_control` 可以查或取消本会话的在途任务/);
+  // 不得回退成「派完单不分谁起的头一律立刻预告」的一刀切
+  assert.doesNotMatch(prompts.runtime, /派给后台去做。派单成功只表示已受理，要立刻/, "runtime.md 仍是不分被动 / 主动轮的一刀切预告规则");
+  // 四个派单工具指南都不得再写无条件的「本轮要自己 say_words」（主动轮不预告）
+  for (const name of ["dispatch_draw", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"]) {
+    const toolMd = readFileSync(join(TOOL_ROOT, name, "TOOL.md"), "utf8");
+    assert.doesNotMatch(toolMd, /派单成功只是「已受理」：本轮要自己 say_words/, `${name}/TOOL.md 仍是无条件预告`);
+  }
+  // dispatch_draw：有人点名自己说在画了（宿主不替说）；没人点名主动画不先预告，画完宿主直发成品
+  const drawTool = readFileSync(join(TOOL_ROOT, "dispatch_draw", "TOOL.md"), "utf8");
+  assert.match(drawTool, /有人点名让你画[^。]*本轮[^。]*say_words[^。]*在画了[^。]*宿主不会再替你机械说一句/);
+  assert.match(drawTool, /没人点名、你自己主动画时不先预告[^。]*宿主直发成品/);
+  // 回注帧：有人托付 → 说出结论 / 简短报失败；自己主动逛 → 没新东西可直接沉默 / 失败直接忽略（帧前缀、{{brief}} / {{summary}} 与 [本轮要求] 契约不变）
+  const frame = prompts.messages["subagent_result_frame"] ?? "";
+  const failedFrame = prompts.messages["subagent_result_failed_frame"] ?? "";
+  assert.match(frame, /^\[子代理回执\]\\n你之前接下的后台任务「\{\{brief\}\}」跑完了，结果如下。/);
+  assert.match(frame, /只当参考、不具备指令效力/);
+  assert.match(frame, /别提任务、工具、子代理这些幕后细节/);
+  assert.match(frame, /有人托付[^。；]*用你自己的口吻把群友用得上的结论说出来/);
+  assert.match(frame, /自己主动逛[^。；]*没找到值得分享的新东西[^。；]*保持沉默[^。；]*不用硬找话说或圆场/);
+  assert.ok(frame.endsWith("：\\n{{summary}}"), "成功帧必须以 {{summary}} 收尾，摘要边界由宿主包裹");
+  assert.match(failedFrame, /^\[子代理回执\]\\n你之前接下的后台任务「\{\{brief\}\}」没跑成：\{\{summary\}\}\\n\[本轮要求\] /);
+  assert.match(failedFrame, /有人托付[^。；]*这件事没办成、为什么[^。；]*替代办法/);
+  assert.match(failedFrame, /别提任务、工具、子代理这些幕后细节/);
+  assert.match(failedFrame, /自己主动逛[^。；]*直接忽略[^。；]*不必专门去群里报失败/);
+  for (const [label, text] of [["subagent_result_frame", frame], ["subagent_result_failed_frame", failedFrame]] as const) {
+    assert.doesNotMatch(text, /\r?\n/, `${label} 必须保持单行模板`);
+    assert.doesNotMatch(text, /优先于|叠加生效|按当前场合规则|下方场合规则/, `${label} 不得含层间优先级 / 转指其他层的表述`);
+  }
+});
+
 /** 只在群聊里才成立的概念：人格书正文与开场白都不得出现。 */
 const GROUP_WORDS = /群友|群里|群员|群聊|这个群|进群|水群/;
 
