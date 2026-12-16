@@ -109,7 +109,7 @@ export interface BootRuntimeDeps {
   conversationFor?: (chatKey: string) => Promise<{ id: ConversationId }>;
   roundView: BootRoundView;
   /**
-   * 异步任务协调器（完整 AsyncJobCoordinator，不只控制面）：既是 job_control 的查/取消面，也是 6 个 dispatch_*
+   * 异步任务协调器（完整 AsyncJobCoordinator，不只控制面）：既是 job_control 的查/取消面，也是 4 个 dispatch_*
    * 派单入口的受理前提；宿主没传则这两类工具都不进工具面（运行时由 src/app/runtime.ts 注入）。
    */
   asyncJobs: AsyncJobCoordinator;

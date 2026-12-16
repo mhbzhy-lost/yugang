@@ -2,7 +2,7 @@
  * QQ 侧三件事：
  *  - 群档案只在建会话时写一次，身份只用群号/人数/成员 QQ 号锚定（无群名/昵称）
  *  - look 只能看媒体目录里的图，且一轮最多两次
- *  - react 只贴表情，不产生文本，但会被限流
+ *  - react 已停用（2026-12-16 工具面瘦身）：主鱼工具面不挂载，模型误调只得工具错误、不触达宿主 react 回调
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -127,108 +127,27 @@ test("look 能看图，越界和不存在都被拦", async () => {
   }
 });
 
-test("react 贴表情，重复贴被限流", async () => {
+test("react 已停用：主鱼工具面不挂载 react，模型误调只得到工具错误且绝不触达宿主 react 回调", async () => {
   const { faux, reacts, fish } = boot();
   const open = await fish;
   try {
     const root = await open.harness.root(ctx, {
       agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
     });
+    const agent = await root.agent(ctx);
+    assert.ok(!agent.tools.some((t) => t.name === "react"), "react 已进 DISABLED_TOOL_PACKAGES，不得出现在主鱼工具面");
+    assert.ok(!agent.deferred.some((t) => t.name === "react"), "也不得在 deferred 中");
 
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("react", { emoji: "124" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("贴了"),
+      fauxAssistantMessage([fauxToolCall("say_words", { text: "看到了" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("完事"),
     ]);
     await (await root.submit({ type: "input", content: "在吗" }, ctx)).wait(ctx);
-    assert.deepEqual(reacts, ["124"]);
-
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("react", { emoji: "124" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("又贴"),
-    ]);
-    await (await root.submit({ type: "input", content: "人呢" }, ctx)).wait(ctx);
-    assert.deepEqual(reacts, ["124"], "同一个表情不该连贴");
-  } finally {
-    await open.close();
-  }
-});
-
-test("react 只贴本轮触发的那条，不拿会话级最后一条消息", async () => {
-  const { faux, reactCalls, fish } = boot({
-    // 本轮触发消息就是这一条：本轮之外的后到消息不参与
-    triggerOf: () => ({ messageId: 4242, mentionsBot: true, userId: 1 }),
-  });
-  const open = await fish;
-  try {
-    const root = await open.harness.root(ctx, {
-      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
-    });
-    faux.setResponses([
-      // 换个表情编号：同进程里前一个用例已经贴过 124，会撞上 60 秒冷却
-      fauxAssistantMessage([fauxToolCall("react", { emoji: "185" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("贴了"),
-    ]);
-    await (await root.submit({ type: "input", content: "在吗" }, ctx)).wait(ctx);
-    assert.deepEqual(reactCalls, [{ emoji: "185", messageId: 4242 }]);
-  } finally {
-    await open.close();
-  }
-});
-
-test("react 自由拍多条消息：未传 quoteMsgId 报错且不占冷却，传合法 quoteMsgId 精准贴对应消息", async () => {
-  const { faux, reactCalls, fish } = boot({
-    triggerOf: () => ({
-      mentionsBot: false,
-      kind: "ambient",
-      quoteIds: new Set(["1001", "1002"]),
-    }),
-  });
-  const open = await fish;
-  try {
-    const root = await open.harness.root(ctx, {
-      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
-    });
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("react", { emoji: "178" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("react", { emoji: "178", quoteMsgId: "9999" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("react", { emoji: "178", quoteMsgId: "[m:1002]" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("贴好了"),
-    ]);
-    await (await root.submit({ type: "input", content: "[m:1001] A\n[m:1002] B" }, ctx)).wait(ctx);
-    assert.deepEqual(reactCalls, [{ emoji: "178", messageId: "1002" }]);
-  } finally {
-    await open.close();
-  }
-});
-
-test("react 自由拍单条消息未传 quoteMsgId 时自动贴唯一消息；空拍无目标时报错不假成功", async () => {
-  let currentTrigger: { mentionsBot: boolean; kind: "ambient" | "injection"; quoteIds?: Set<string> } = {
-    mentionsBot: false,
-    kind: "ambient",
-    quoteIds: new Set(["2001"]),
-  };
-  const { faux, reactCalls, fish } = boot({
-    triggerOf: () => currentTrigger,
-  });
-  const open = await fish;
-  try {
-    const root = await open.harness.root(ctx, {
-      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
-    });
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("react", { emoji: "182" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("贴了"),
-    ]);
-    await (await root.submit({ type: "input", content: "[m:2001] 只有一条" }, ctx)).wait(ctx);
-    assert.deepEqual(reactCalls, [{ emoji: "182", messageId: "2001" }]);
-
-    currentTrigger = { mentionsBot: false, kind: "injection" };
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("react", { emoji: "187" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("贴不上"),
-    ]);
-    await (await root.submit({ type: "input", content: "空拍主动轮" }, ctx)).wait(ctx);
-    assert.deepEqual(reactCalls, [{ emoji: "182", messageId: "2001" }], "无目标消息时不应调用底层 react");
+    assert.deepEqual(reacts, [], "模型路径不得触达宿主 react 回调");
+    const view = await root.context(ctx);
+    const results = view.entries.filter((e) => e.kind === "pi.tool-result").map((e) => JSON.stringify((e as { model?: unknown }).model));
+    assert.ok(results.length === 2 && results[0]!.includes("react"), `react 误调应以工具错误返回模型：${JSON.stringify(results)}`);
   } finally {
     await open.close();
   }

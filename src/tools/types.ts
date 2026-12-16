@@ -343,10 +343,10 @@ export interface ToolPackageDeps {
   /* ─────────────────────────────────────────────────────────────────────────────
    * 异步派单入口（dispatch_*）的宿主依赖（Wave 4 Task 12 接线）。
    * 类型直接借用各派单内核的 *ExtraDeps（import type，运行时零依赖），这里不写第二份定义：
-   *  - asyncJobCoordinator 是 6 个 dispatch_* 的注册前提（与 job_control 的 asyncJobs 同源，生产传同一个协调器）；
+   *  - asyncJobCoordinator 是 4 个 dispatch_* 的注册前提（与 job_control 的 asyncJobs 同源，生产传同一个协调器）；
    *  - 其余全部可选，缺项由派单内核在执行期机械拒绝（不猜、不静默降级）。
    * ───────────────────────────────────────────────────────────────────────────── */
-  /** 异步任务协调器：受理 / 占槽 / 停机闸；没注入则 6 个 dispatch_* 都不注册。 */
+  /** 异步任务协调器：受理 / 占槽 / 停机闸；没注入则 4 个 dispatch_* 都不注册。 */
   asyncJobCoordinator?: DispatchDrawExtraDeps["asyncJobCoordinator"];
   /** dispatch_draw 成功直发出口（deliverDrawRemote 同款）。 */
   deliverOutbound?: DispatchDrawExtraDeps["deliverOutbound"];

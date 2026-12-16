@@ -728,7 +728,7 @@ export async function inspectInitialSessionPrompt(
         : {}),
       emit: () => {},
       react: () => {},
-      // 异步任务面（生产由 src/app/runtime.ts 恒注入协调器）：job_control 与 6 个 dispatch_* 派单入口都是 eager，
+      // 异步任务面（生产由 src/app/runtime.ts 恒注入协调器）：job_control 与 4 个 dispatch_* 派单入口都是 eager，
       // 审查视图必须与真实工具面一致；这里只验注册不派单，给拖底抛错的桩即可
       asyncJobs: { listForChat: () => [], cancel: () => false },
       asyncJobCoordinator: { enqueue: () => {

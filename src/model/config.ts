@@ -10,7 +10,7 @@
  *   config/auth.json             只有 API key —— gitignore，由 `npm run creds` 写，权限 0600
  *
  * 模型选择只有一个入口：config/models.json 的 models 角色表。没有环境变量、没有启动参数，
- * 鱼自己（read / config）也能看到并修改；改完用 restart 工具生效。
+ * 鱼自己（read / config）也能看到并修改；改完用 config 的 restart 动作生效。
  */
 import { parseChatAddress } from "../channel/address.ts";
 import { MODELS_CONFIG_PATH } from "../paths.ts";

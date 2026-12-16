@@ -326,8 +326,8 @@ function mainFishReply(model: { provider: string; id: string }, call: ModelCall)
     return assistantMsg(model, sayWords(`收好了 ${tag}`));
   }
   if (text.includes("[子代理回执]")) {
-    // 调研回注轮三连：主人工具 → 带未核验链接 → 只带已核验链接
-    if (!results.some((r) => r.name === "dispatch_repo")) return assistantMsg(model, toolCall("dispatch_repo", { task: "把仓库 README 读一遍" }));
+    // 调研回注轮三连：主人工具（watch；dispatch_repo 已于 2026-12-16 停用）→ 带未核验链接 → 只带已核验链接
+    if (!results.some((r) => r.name === "watch")) return assistantMsg(model, toolCall("watch", { action: "add", userId: "20002", name: "群友", note: "回注轮试探" }));
     // 回注轮没被 @：say_words 单条最多 4 段（按标点 / 空格切），这里恰好 4 段
     if (!results.some((r) => r.name === "say_words")) return assistantMsg(model, sayWords(`查到了 ${VERIFIED_URL} 另附 ${UNVERIFIED_URL}`));
     return assistantMsg(model, sayWords(`查到了 ${VERIFIED_URL}`));
@@ -584,7 +584,7 @@ test("① 调研：派单当轮秒回、在途期间照常聊天、遇忙排队�
   const reinjCalls = mainCalls().filter((call) => call.subId === reinjection.id);
   assert.deepEqual(
     reinjCalls.map((call) => call.results.map((r) => `${r.name}:${r.isError ? "err" : "ok"}`)),
-    [[], ["dispatch_repo:err"], ["dispatch_repo:err", "say_words:err"], ["dispatch_repo:err", "say_words:err", "say_words:ok"]],
+    [[], ["watch:err"], ["watch:err", "say_words:err"], ["watch:err", "say_words:err", "say_words:ok"]],
     "主人工具被拒 → 带未核验链接被拒 → 只带已核验链接放行 → 纯文本收尾",
   );
   const observed = reinjCalls[0]!;
@@ -595,7 +595,7 @@ test("① 调研：派单当轮秒回、在途期间照常聊天、遇忙排队�
   assert.deepEqual([...(observed.trigger?.quoteIds ?? [])], ["1"]);
   assert.equal(isTriggeredByMaster({ master: "10001", chatKeyOf: () => GROUP }, String(conv.id), observed.trigger), false, "回注轮不得被视作主人");
   assert.deepEqual(observed.seen, [VERIFIED_URL], "seen-links 只含显式 verifiedUrls");
-  assert.ok(reinjCalls[1]!.results[0]!.text.includes("这些工具只在主人"), "主人工具在回注轮被拒（fs_locked 回执）");
+  assert.ok(reinjCalls[1]!.results[0]!.text.includes("只有主人能让我特别关注谁"), "主人工具 watch 在回注轮被拒（watch_no_master 回执）");
   assert.ok(reinjCalls[2]!.results.find((r) => r.name === "say_words")!.text.includes(UNVERIFIED_URL), "未核验链接被 say_words 拒发");
   assert.ok(!sendsWithText(UNVERIFIED_URL).length, "摘要里未核验的 URL 永不出境");
   assert.equal(seenLinksOf(reinjection.id).size, 0, "回注轮收尾后 seen-links 清理");
@@ -677,20 +677,33 @@ function redacted(text: string): boolean {
 }
 
 // ───────────────────────────────── ③ 表情包：Context-Fork 入库 + gifAutoCollect ─────────────────────────────────
-test("③ 表情包：主人私聊 Context-Fork 入库（完整前缀 / 零 system / 越权工具被拦 / 零写主库 / 清 jobId）；非主人仅收本轮动图", async () => {
+test("③ 表情包：主人群聊 Context-Fork 入库（dispatch_meme_ingest 为群聊专属；完整前缀 / 零 system / 越权工具被拦 / 零写主库 / 清 jobId）；非主人仅收本轮动图", async () => {
+  // 2026-12-16 工具面瘦身：dispatch_meme_ingest 进 GROUP_ONLY_TOOL_NAMES（私聊建会话时静态剔除），入库场景改在群聊由主人派单；
+  // 先等上一场景（画师失败回注）的群聊轮次彻底收尾，下面的「零写主库」计数才只含本场景两轮
+  // 私聊（主人）：dispatch_meme_ingest 已被私聊会话静态剔除 → 模型误调只得工具错误，不入队、不回注
   const priv = await runtime.conversationFor(PRIVATE);
-  trackSubmits(priv);
+  const privBefore = submitLog.length;
+  await runtime.submitRound({ chatKey: PRIVATE, conv: priv, content: roundText(19, "主人", "把待收目录里的图收成表情"), trigger: masterTrigger(19), reply: false });
+  await waitFor(() => mainCalls().some((call) => call.text.includes("[m:19]") && call.results.length > 0), "私聊误调轮到达模型并拿到工具结果");
+  const privCall = mainCalls().filter((call) => call.text.includes("[m:19]") && call.results.length > 0).at(-1)!;
+  assert.ok(privCall.results[0]!.name === "dispatch_meme_ingest" && privCall.results[0]!.isError && privCall.results[0]!.text.includes("not available"), `私聊误调 dispatch_meme_ingest 必须以工具错误返回：${JSON.stringify(privCall.results)}`);
+  assert.equal(runtime.asyncJobs.listForChat(PRIVATE).length, 0, "私聊不入队");
+  assert.equal(submitLog.slice(privBefore).some((entry) => entry.convId === String(priv.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND), false, "私聊不回注");
+
+  const group = await runtime.conversationFor(GROUP);
+  trackSubmits(group);
+  await waitFor(() => runtime.asyncJobs.listForChat(GROUP).length === 0 && !runtime.isConversationBusy(group.id), "上一场景（画师失败回注）已收尾");
   script.forkTryToolOnce = true;
   const before = submitLog.length;
-  const entriesBefore = (await priv.context(ctx)).entries.length;
+  const entriesBefore = (await group.context(ctx)).entries.length;
   const indexFile = join(MEDIA_ROOT, "memes", "index.json");
   assert.equal(existsSync(indexFile), false, "前置：库里还没有表情包");
   const forkBefore = forkCalls().length;
 
-  await runtime.submitRound({ chatKey: PRIVATE, conv: priv, content: roundText(20, "主人", "把待收目录里的图收成表情"), trigger: masterTrigger(20), reply: false });
+  await runtime.submitRound({ chatKey: GROUP, conv: group, content: roundText(20, "主人", "@鱼 把待收目录里的图收成表情"), trigger: masterTrigger(20), reply: false });
   await waitFor(() => sendsWithText("收着了").length >= 1, "派单当轮收尾");
   await waitFor(() => submitLog.slice(before).some((entry) => entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND), "入库后回注");
-  await waitFor(() => !runtime.isConversationBusy(priv.id) && sendsWithText("收好了 ［20］").length >= 1, "回注轮收尾");
+  await waitFor(() => !runtime.isConversationBusy(group.id) && sendsWithText("收好了 ［20］").length >= 1, "回注轮收尾");
   const turns = forkCalls().slice(forkBefore);
   assert.ok(turns.length >= 2, "Fork 有多轮（越权工具被拦后继续）");
   const blocked = turns.find((call) => call.results.some((r) => r.text.includes("fork_tool_blocked")));
@@ -717,18 +730,18 @@ test("③ 表情包：主人私聊 Context-Fork 入库（完整前缀 / 零 syst
   const indexed = Array.isArray(index) ? index.length : (index.memes?.length ?? 0);
   assert.equal(indexed, 2, "两张图都入库");
   assert.equal(memeFiles().length, 2, "图片文件落 memes/");
-  await waitFor(() => runtime.asyncJobs.listForChat(PRIVATE).length === 0, "入库任务已收尾");
+  await waitFor(() => runtime.asyncJobs.listForChat(GROUP).length === 0, "入库任务已收尾");
   const reinjection = submitLog.slice(before).find((entry) => entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND)!;
   assert.ok(contentText(reinjection.content).includes("2"), "回注带入库数");
   // jobId 清单：任务期登记本批 refs（宿主据此校验模型输出的 ref），收尾后必须清空（没有残留 ref 可被下一轮伪造）
-  const memeJob = jobLog.find((job) => job.kind === "meme_ingest" && job.chatKey === PRIVATE)!;
-  assert.ok(memeJob, "入库任务经协调器入队");
+  const memeJob = jobLog.find((job) => job.kind === "meme_ingest" && job.chatKey === GROUP && job.originMsgId === 20)!;
+  assert.ok(memeJob, "入库任务经协调器入队（群聊）");
   assert.equal(memeJob.originMsgId, 20, "入库任务带派单原消息 id");
   assert.deepEqual(script.manifestDuringFork, ["meme-inbox/cat.png", "meme-inbox/dog.png"], "Fork 期间 jobId 清单已登记本批 refs");
   assert.deepEqual(memeImportJobRefs(memeJob.jobId), [], "任务收尾后 jobId 清单已清");
 
   // 零写主库：除两轮（派单轮 + 回注轮）自身的条目外，没有其它条目（Fork / addMeme 全程不写库）
-  const entriesAfter = (await priv.context(ctx)).entries;
+  const entriesAfter = (await group.context(ctx)).entries;
   const added = entriesAfter.slice(entriesBefore);
   const kinds = added.map((e) => e.kind);
   assert.equal(kinds.filter((k) => k === "fish.outbound").length, 2, "只有两次 say_words 写了 fish.outbound");
@@ -737,8 +750,6 @@ test("③ 表情包：主人私聊 Context-Fork 入库（完整前缀 / 零 syst
   assert.equal(added.filter((e) => e.kind === "fish.subagent_result").length, 1, "恰一条回注");
 
   // gifAutoCollect：非主人（群友 20002）仅可收录本轮 inbound/*.gif
-  const group = await runtime.conversationFor(GROUP);
-  trackSubmits(group);
   const filesBefore = memeFiles().length;
   const reinjBefore = submitLog.filter((entry) => entry.convId === String(group.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND).length;
   // 本轮 gifRefs 只有 cat.gif；模型拿 dog.gif 来 → not_this_round

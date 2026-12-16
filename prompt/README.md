@@ -18,7 +18,7 @@
 | `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |
 | `personas/默认/group.md` / `private.md` | 默认人格的场合补丁（可选），与人格书补丁同规 | 群聊 / 私聊会话 |
 | `personas/<名>/lore.md` | 人格按需背景词条（可选，纯 Markdown，`## 标题` + `keys:`），不进 system prompt，按 `keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底（独立缓存 `var/persona-lore-vectors.json`）命中后拼入当轮 user 尾部 `[人设参考]` | 规则或语义命中的当轮 |
-| `ops.md` | 运维书，管理工具（`config` / `restart`）的使用约束，system section `ops` | 每次请求 |
+| `ops.md` | 运维书，管理工具 `config`（含 `restart` 动作）的使用约束，system section `ops` | 每次请求 |
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
 | `group-profile.md` | 群档案模板，建会话时渲染一次写进 transcript | 每个群第一次 |
 | `handoff.md` | 上下文压缩时让模型写备忘的提示词，`{{transcript}}` 处填入对话 | 换页时 |
@@ -51,7 +51,7 @@
   `TOOL.md` 是唯一例外——它本来就是模型侧文字，只是随工具包放在 `src/tools/<name>/` 里
 - **加一个工具 = `src/tools/<name>/` 放四件套 `TOOL.md` + `schema.json` + `tool.ts`（+ 可选 `messages.json`），
   并在 `src/tools/loader.ts` 的 factory 名单加一行**，没有第三种位置；主鱼工具面全静态 eager（没有 deferred / tool_search / tool_catalog），
-  会话级可见面由 `src/tools/catalog.ts` 的 `sessionToolChangeFor` 在建会话时落盘（私聊全量，群聊剔除 `config`）。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`
+  会话级可见面由 `src/tools/catalog.ts` 的 `sessionToolChangeFor` 在建会话时落盘（私聊静态剔除 5 个群聊专属工具，群聊与未知会话 fail-closed 剔除 `config`）。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`
 - 想要看到实际渲染结果（含全部工具包、runtime 与会话路由矩阵）：`npm run prompts`
 
 ## 三层拼接：runtime → persona → scene

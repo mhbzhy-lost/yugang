@@ -60,7 +60,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-test("C1 恒注册契约：openFish 未注 slangLookup 时仍注册 slang_lookup（静态 eager），执行期抛 slang_unavailable / slang_disabled", async () => {
+test("C1 注册契约：slang_lookup 已下沉为子代理内部包——主鱼 root 会话不注册，仅 exposeSubagentInternalTools 的子代理视图可见；执行期抛 slang_unavailable / slang_disabled", async () => {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -77,10 +77,34 @@ test("C1 恒注册契约：openFish 未注 slangLookup 时仍注册 slang_lookup
   try {
     const root = await fish.harness.root(ctx);
     const agent = await root.agent(ctx);
-    assert.ok(agent.tools.some((t) => t.name === "slang_lookup"), "slang_lookup 必须恒注册在静态 eager 工具面");
-    assert.ok(!agent.deferred.some((t) => t.name === "slang_lookup"), "全静态 eager：slang_lookup 不得在 deferred 中");
+    assert.ok(!agent.tools.some((t) => t.name === "slang_lookup"), "slang_lookup 已是子代理内核（2026-12-16 瘦身），不得回到主鱼工具面");
+    assert.ok(!agent.deferred.some((t) => t.name === "slang_lookup"), "也不得在 deferred 中");
+    assert.deepEqual(agent.deferred, [], "主鱼工具面全静态 eager");
   } finally {
     await fish.close();
+  }
+
+  // 子代理视图（测试开关 exposeSubagentInternalTools）：内部包照旧静态注册，供派单内核单测直测
+  const internalModels = createModels();
+  internalModels.setProvider(faux.provider);
+  const internal = await openFish({
+    storage: new MemoryStorage(),
+    models: internalModels,
+    model: { provider: faux.provider.id, modelId: faux.models[0].id },
+    promptRoot: PROMPTS,
+    mediaRoot: mkdtempSync(join(WORK, "media-internal-")),
+    workspaceRoot: mkdtempSync(join(WORK, "ws-internal-")),
+    emit: () => {},
+    react: () => {},
+    exposeSubagentInternalTools: true,
+  });
+  try {
+    const root = await internal.harness.root(ctx);
+    const agent = await root.agent(ctx);
+    assert.ok(agent.tools.some((t) => t.name === "slang_lookup"), "子代理视图中 slang_lookup 必须静态注册");
+    assert.ok(!agent.deferred.some((t) => t.name === "slang_lookup"), "全静态 eager：slang_lookup 不得在 deferred 中");
+  } finally {
+    await internal.close();
   }
 
   const { prompts, manifests } = loadMerged();
@@ -513,5 +537,7 @@ test("TOOL.md 与 prompt/runtime.md 文案契约检查", () => {
   assert.match(toolMd, /谐音梗/);
 
   const runtimeMd = readFileSync(join(PROMPTS, "runtime.md"), "utf8");
-  assert.match(runtimeMd, /slang_lookup/);
+  // 2026-12-16 瘦身：主鱼不再直调 slang_lookup，梗百科只经 dispatch_research 内部调用，runtime 不得再指引直调
+  assert.doesNotMatch(runtimeMd, /slang_lookup/);
+  assert.match(runtimeMd, /dispatch_research[^。]*热梗百科/);
 });

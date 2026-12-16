@@ -167,6 +167,8 @@ test("1. openFish 透传 slang 回调与开关，且 system prompt 不含动态 
     },
     onSlangLookupGap: (event) => gapEvents.push(event),
     onSearchSuccess: (event) => searchEvents.push(event),
+    // slang_lookup 已下沉为子代理内部包：本用例直测其行为，走测试开关把它挂进子代理视图
+    exposeSubagentInternalTools: true,
   });
 
   try {
@@ -178,7 +180,7 @@ test("1. openFish 透传 slang 回调与开关，且 system prompt 不含动态 
       `system prompt 不得注入动态 slang section，实际 sections: ${JSON.stringify(sectionKeys)}`,
     );
     const slangTool = agent.tools.find((t) => t.name === "slang_lookup");
-    assert.ok(slangTool, "slang_lookup 必须注册在静态 eager 工具面");
+    assert.ok(slangTool, "子代理视图中 slang_lookup 必须静态注册（主鱼工具面已不挂载）");
     assert.deepEqual(agent.deferred, [], "全静态 eager：不得有任何 deferred 工具");
 
     const api = {
@@ -226,6 +228,7 @@ test("2. C5 坏库容错：tryOpenSlangStore 遇损坏文件打告警返回 unde
     emit: () => {},
     react: () => {},
     slangEnabled: () => true,
+    exposeSubagentInternalTools: true,
     // store 为 undefined 时不传 slangLookup / onSlangLookupGap / onSearchSuccess
   });
 
@@ -233,7 +236,7 @@ test("2. C5 坏库容错：tryOpenSlangStore 遇损坏文件打告警返回 unde
     const root = await fish.harness.root(ctx);
     const agent = await root.agent(ctx);
     const slangTool = agent.tools.find((t) => t.name === "slang_lookup");
-    assert.ok(slangTool, "降级态仍恒注册 slang_lookup");
+    assert.ok(slangTool, "降级态子代理视图仍静态注册 slang_lookup");
 
     const api = {
       conversationId: root.id,

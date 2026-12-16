@@ -194,7 +194,7 @@ export interface FishOptions {
 
   /* ─────────────────────────────────────────────────────────────────────────────
    * 异步派单入口（dispatch_*）的宿主依赖（Wave 4 Task 12）：类型同 ToolPackageDeps，installToolSurface 原样透传；
-   * 协调器缺了 6 个 dispatch_* 都不注册，其余缺项在执行期机械拒绝。各角色候选链不单独透传，
+   * 协调器缺了 4 个 dispatch_* 都不注册，其余缺项在执行期机械拒绝。各角色候选链不单独透传，
    * 由 subagentChainOf（下方）在装配期按角色派生。
    * ───────────────────────────────────────────────────────────────────────────── */
   /** 异步任务协调器：与 job_control 的 asyncJobs 同源，生产传同一个 AsyncJobCoordinator。 */
@@ -216,7 +216,7 @@ export interface FishOptions {
   onSandboxJobSettled?: ToolPackageDeps["onSandboxJobSettled"];
   onRepoJobSettled?: ToolPackageDeps["onRepoJobSettled"];
   onMemeIngestJobSettled?: ToolPackageDeps["onMemeIngestJobSettled"];
-  /** 测试专用：把 23 个子代理内部包也注册进主鱼工具面（生产永不设置；见 ToolPackageDeps 同名字段）。 */
+  /** 测试专用：把 24 个子代理内部包也注册进主鱼工具面（生产永不设置；见 ToolPackageDeps 同名字段）。 */
   exposeSubagentInternalTools?: ToolPackageDeps["exposeSubagentInternalTools"];
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。 */
   onSayCall?: (roundId: unknown) => void;

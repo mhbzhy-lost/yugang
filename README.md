@@ -18,12 +18,17 @@
   say_media   图片 / 视频（只能发 MEDIA_ROOT 里的文件）
   say_meme    表情包（按情绪标签检索库存）
   say_voice   语音（按人格音色合成，单条 ≤200 字）
-另有 react：只贴表情回应，不说话
 ```
 
-其余是可枚举的能力工具（`look` / `meme` / `search` / `x_search` / `video` / `bili_search` / `bili_video` / `draw` / `draw_remote` / `qwen_draw` / `wan_gif` / `tags` / `slang_lookup` / `now` / `remind` / `job_control`）
-和主人专属的工具（`meme_add` / `meme_import` / `read` / `grep` / `write` / `tree` / `config` / `restart` / `watch`）。
-完整清单就是 `src/tools/loader.ts` 里那份 factory 名单。
+主鱼工具面全静态 eager，2026-12-16 瘦身后共 15 个注册工具（群聊 14 / 私聊 10）= 10 直通 + 4 派单 + 1 控制：
+  直通  say_* ×4 / look / meme / video（`mode: "card"` 并入原 bili_video 核实）/ remind / config（含 `action: "restart"`）/ watch
+  派单  dispatch_draw / dispatch_research（`mode: "eh"` 并入原 dispatch_eh；内部先查梗百科再联网）/ dispatch_sandbox / dispatch_meme_ingest
+  控制  job_control
+群聊与私聊双向静态隔离：`config` 仅私聊可见；`remind` / `watch` / `dispatch_research` / `dispatch_sandbox` / `dispatch_meme_ingest` 仅群聊可见。
+原 `search` / `x_search` / `bili_search` / `browser` / `slang_lookup` / `eh_browse` / `draw` / `qwen_draw` / `draw_remote` / `wan_gif` / `tags` /
+`sandbox_*` / `read` / `grep` / `tree` / `write` / `meme_add` / `meme_import` 共 24 个已下沉为子代理内部包（只经 `dispatch_*` 间接触达）；
+`bili_video` / `dispatch_eh` / `restart` 已并入上位工具，`react` / `dispatch_repo` / `ammo_*` / `now` 停用（目录保留、不进任何工具面）。
+完整清单就是 `src/tools/loader.ts` 里那份 factory 名单与 `DISABLED_TOOL_PACKAGES` / `SUBAGENT_INTERNAL_TOOL_PACKAGES`。
 
 ## 为什么出口是一个 tool
 
@@ -52,9 +57,8 @@
   没有 shell，没有脚本解释器，没有 MCP server。
 - **每个工具是一个狭窄的函数**：确定的入参、确定的路径、确定的副作用。想让它危险，
   得有人显式写一行危险的代码，而不是模型自己拼一条命令。
-- **`read` / `grep` 能读仓库和 `/tmp/yugang`**；`.env`、`config/auth.json`、`.git`、`node_modules`、`.trash` 硬封禁。
-- **`write` 只能写 `/tmp/yugang`**（鱼自己的草稿区），仓库文件写不进去；
-  改行为参数与模型配置用 `config` 管理工具，需重启类改动靠 `restart` 生效。
+- **`read` / `grep` / `write` / `tree` 已下沉为子代理内核**，不再挂在主鱼工具面：`.env`、`config/auth.json`、`.git`、`node_modules`、`.trash` 硬封禁，
+  `write` 只能写 `/tmp/yugang`；改行为参数与模型配置用 `config` 管理工具，需重启类改动用 `config` 的 `restart` 动作生效。
 - **工具说明全在 `src/tools/<name>/TOOL.md` + `schema.json`**：加一个工具 = 一个四件套目录 + loader 名单一行，没有第三种位置。
 
 **唯一能读媒体图片的是 `look`**，它只能读 `MEDIA_ROOT` 里的图片，**普通一轮最多 2 张**。
@@ -119,7 +123,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   `say_words` 把推荐语和宿主 canonical 链接发到群里。`fish.video_pool` 按 chatKey（群/私聊）绑定去重，跨会话同 BV 不互斥；写入与
   outbox 入队同事务。旧弹药库、后台逛轮和 `ammo_*` 工具只保留兼容源码，不进入 active 工具面或调度。
   B 站元数据/观看请求全走 `bili-client` 频控内核（白名单端点、串行 + 同端点 ≥2s、`video.dailyBudget`
-  缺省 60/天 + 风控当日熔断），`video` / `bili_video` 共用；`bili_search` 不消耗该预算。
+  缺省 60/天 + 风控当日熔断），`video` 的观看与 `mode: "card"` 核实共用；`bili_search` 不消耗该预算。
 - **新闻播报（独立 Agent）**：每天 `news.at`（缺省 10:30）宿主定时取料，交给独立 Clean Subagent
   `agents/news/`（system 渲染目标群当前人格与条数上限，user 任务就是候选清单，唯一工具 `submit_news_digest`
   经 `validateNewsDigest` 严格校验、结构错误同轮自纠）。不借用主鱼会话、不冻结群聊，没有 10 分钟准备窗口；
@@ -214,7 +218,7 @@ src/
   tools/
     manifest.ts     四件套严格解析器（TOOL.md + schema.json + 可选 messages.json + 动态词表）
     loader.ts       工具包发现注册：manifest ↔ factory 一一对应，全静态工具面在这里装配
-    catalog.ts      私聊专属工具的会话级隔离 sessionToolChangeFor（群聊剔除 config）
+    catalog.ts      会话级双向静态隔离 sessionToolChangeFor（私聊剔除 5 个群聊专属工具，群聊 / 未知会话 fail-closed 剔除 config）
     <name>/         工具包四件套：TOOL.md + schema.json + tool.ts + 可选 messages.json
                     （say_* 是唯一出口，也住这里；draw 内含 engine.ts 与 backends/<id>/ 插件后端）
   fish-config.ts   fish.config.json 受控字段白名单、校验与热加载
@@ -283,7 +287,7 @@ config/auth.example.json   模板，说明格式                                
 订阅制渠道（Codex / Claude / Gemini）统一经 `compose.yaml` 内的 `cliproxyapi` sidecar（内网 `http://cliproxyapi:8317`，模板 `config/cliproxyapi.example.yaml`）承接。
 `providers.<name>.proxy`（只认 http/https）让这一个 provider 的全部请求走隧道（模型流与 `draw_remote`），其它 provider 仍直连。
 
-鱼自己能 `read` 这个文件；主人可以让它用 `config` 工具切换这些角色，改完用 `restart` 生效。
+主人可以让它用 `config` 工具切换这些角色，改完用 `config` 的 `restart` 动作重启生效。
 切换对话模型前可先用 `config` 的 `models_probe` 对目标 provider/model 发一次最小真实请求；它不改角色表，
 返回停止原因、耗时和用量，错误、中止或空文本都判失败。
 

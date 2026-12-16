@@ -63,7 +63,7 @@ const surface = await loadToolSurface({
   reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
   // 异步任务控制面（宿主没传 job_control 就不注册；审查视图要看到它）
   asyncJobs: { listForChat: () => [], cancel: () => false },
-  // 异步任务协调器（宿主没传 6 个 dispatch_* 就不注册；审查脚本只读不派单，给一个拖底抛错的桩即可）
+  // 异步任务协调器（宿主没传 4 个 dispatch_* 就不注册；审查脚本只读不派单，给一个拖底抛错的桩即可）
   asyncJobCoordinator: { enqueue: () => {
     throw new Error("prompts 审查脚本不派单");
   } },
@@ -92,7 +92,7 @@ for (const manifest of surface.manifests) {
 const deferredNames = surface.tools.filter((t) => t.deferred === true).map((t) => t.name);
 if (deferredNames.length > 0) throw new Error(`主鱼工具面必须全静态 eager，发现 deferred：${deferredNames.join(", ")}`);
 console.log(`\n  全部静态 eager（${surface.tools.length} 个，无 deferred / tool_search / tool_catalog）：${surface.tools.map((t) => t.name).join(", ")}`);
-console.log("  注：生产未配 MASTER_QQ 时，主人专属工具不进任何工具面；群聊 / worker 会话建会话时静态剔除 config（sessionToolChangeFor）。");
+console.log("  注：生产未配 MASTER_QQ 时，主人专属工具（config / watch）不进任何工具面；会话级双向静态隔离（sessionToolChangeFor）：私聊建会话时剔除 5 个群聊专属工具（remind / watch / dispatch_research / dispatch_sandbox / dispatch_meme_ingest），群聊 / worker / 未知会话 fail-closed 剔除 config。");
 
 console.log("\n== runtime section（prompt/runtime.md，人格无关的运行时协议）\n");
 for (const paragraph of prompts.runtime.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
