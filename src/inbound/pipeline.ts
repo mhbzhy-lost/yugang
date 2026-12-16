@@ -118,6 +118,8 @@ export interface InboundPipelineDeps {
   inlineVisionOn: (chatKey?: string) => boolean;
   submitRound: (input: SubmitRoundInput) => Promise<SettledSubmissionRecord["status"]>;
   onFlushBurst: (burst: PendingBurst) => Promise<void>;
+  /** 群聊发言策略的入站观测（仅群聊会话回调；统计失败不影响入站）：at 为入站时刻，repliedToBot 为「引用鱼且未 @ 别人」。 */
+  onPolicyInbound?: (chatKey: string, event: { at: number; repliedToBot?: boolean }) => void;
 }
 
 export interface InboundPipeline {
@@ -234,7 +236,16 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
       ...(msg.quoted !== undefined ? { quotedAuthor: msg.quoted.nickname } : {}),
       ...(msg.quoted?.fromSelf === true ? { quotedAuthorIsSelf: true } : {}),
+      // 策略层补齐跳拍未读要还原 [引用原文] 与「是不是合集父消息」（合集父消息不进裁判旁白、不补齐）
+      ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
+      ...(msg.repliedForward === true || (msg.forwardIds?.length ?? 0) > 0 ? { hasForward: true } : {}),
     };
+    if (isGroupChatKey(msg.chatKey)) {
+      deps.onPolicyInbound?.(msg.chatKey, {
+        at: Date.now(),
+        repliedToBot: msg.quoted?.fromSelf === true && mentionTargetsOf(msg.mentions) === undefined,
+      });
+    }
     const bucket = orderByArrival([...(recent.get(msg.chatKey) ?? []), recentEntry]);
     const cap = recentCap();
     if (bucket.length > cap) bucket.splice(0, bucket.length - cap);

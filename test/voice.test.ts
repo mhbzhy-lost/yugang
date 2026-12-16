@@ -61,9 +61,10 @@ function setup(over: { tts?: boolean; capabilitiesOf?: (conversationId: string) 
       now: () => 1_000,
       ...(over.tts === false ? {} : { ttsOf: () => ({ url: "http://127.0.0.1:9/tts" }) }),
       ...(over.capabilitiesOf ? { capabilitiesOf: over.capabilitiesOf } : {}),
-      // 出口计数：与宿主 onSayCall 同款，每次进入 say_* 的 execute 就 +1（平台能力闸必须在它之前）
-      onSayCall: () => {
-        counters.sayCalls += 1;
+      // 出口计数：与宿主 onSayCall 同款，每次进入 say_* 的 execute 就 +1（平台能力闸必须在它之前）；
+      // 成功入队后还会再带 summary 回调一次（出站摘要，只记摘要不计数），这里只数不带 summary 的
+      onSayCall: (_roundId, summary) => {
+        if (summary === undefined) counters.sayCalls += 1;
       },
       // 假合成：写一个真文件，返回相对引用
       ttsSynthesize: async (_config, text, root) => {

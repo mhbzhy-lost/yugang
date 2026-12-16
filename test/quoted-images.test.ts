@@ -205,7 +205,8 @@ test("自由拍接线契约：submitShardRound 传入 SHARD_INLINE_IMAGE_MAX 与
   const runtimeSrc = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
   const start = runtimeSrc.indexOf("async function submitShardRound(");
   assert.notEqual(start, -1, "未找到 submitShardRound");
-  const snippet = runtimeSrc.slice(start, start + 1800);
+  // 窗口覆盖函数头到 planInlineImages 调用：中间还有会话忙退避与群聊策略闸（gateShardBeat），留足余量
+  const snippet = runtimeSrc.slice(start, start + 2600);
   assert.match(snippet, /planInlineImages\([\s\S]*SHARD_INLINE_IMAGE_MAX[\s\S]*SHARD_GIF_MAX_FRAMES/);
 });
 

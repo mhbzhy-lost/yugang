@@ -94,7 +94,8 @@ function wanImageOptions(channel: FishModelsSelection["wanImage"] | undefined): 
 export interface BootRoundView {
   triggerOf: (roundId: string) => RoundTrigger | undefined;
   bypassOf: (roundId: string) => BypassPayload | undefined;
-  onSayCall: (roundId: string) => void;
+  /** 进入 say_* 的 execute 时计数；带 summary 的调用 = 已成功入队的出站摘要（只记摘要、不再计数）。 */
+  onSayCall: (roundId: string, summary?: string) => void;
   roundConvOf: (roundId: string) => Conversation | undefined;
   /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）；没附过 GIF 的轮为 undefined。 */
   gifRefsOf: (roundId: string) => readonly string[] | undefined;
@@ -328,7 +329,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         }, signal);
       },
       engagementOf: (chatKey: string) => engageModeOf(chatKey, groupsByPlatform),
-      onSayCall: (roundId) => roundView.onSayCall(String(roundId)),
+      onSayCall: (roundId, summary) => roundView.onSayCall(String(roundId), summary),
       onLongWork: (tool, submissionId) => {
         const round = submissionId === undefined || submissionId === null ? "" : String(submissionId);
         const conv = round === "" ? undefined : roundView.roundConvOf(round);

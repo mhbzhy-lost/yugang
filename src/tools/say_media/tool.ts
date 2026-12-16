@@ -18,6 +18,7 @@ import {
   inBrowserMedia,
   inMemeInbox,
   isQuoteForced,
+  noteSayEnqueued,
   resolveQuoteArg,
   resolveSayContext,
   throwSayRejection,
@@ -90,6 +91,8 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
         key: `${api.conversationId}:${api.callId}`,
       };
       await enqueueOutbound(api, payload, context);
+      // 真正入队成功：出站摘要交给宿主
+      noteSayEnqueued(deps, round, "[图片]");
       // meme → say_media 闭环记账：发的是表情包库里的图时记入近期发送队列，供后续选图避重（不改 say_media 无冷却语义）
       const memesDir = resolve(limits.mediaRoot, "memes");
       const fullMedia = resolve(limits.mediaRoot, media);

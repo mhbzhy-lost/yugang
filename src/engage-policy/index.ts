@@ -54,14 +54,14 @@ export interface EngagePolicyDeps {
   readonly modeOf: (chatKey: string) => EngagePolicyMode;
   /** 按群热读 models.planner 候选链；未配 / 按群 null / 禁用一律空数组。 */
   readonly plannerCandidatesOf: (chatKey: string) => readonly SubagentModelRef[];
-  /** 当前群生效人格文本（persona.md + 群聊补丁），只在 planner 模式读取。 */
-  readonly personaTextOf: (chatKey: string) => string;
+  /** 当前群生效人格文本（persona.md + 群聊补丁），只在 planner 模式读取；允许 async（人格生效名来自会话快照）。 */
+  readonly personaTextOf: (chatKey: string) => string | Promise<string>;
   readonly models: SubagentModels;
-  /** 合并后的 messages 视图（prompt/messages.md），`engage_policy_*` 模板唯一来源。 */
-  readonly messages: Readonly<Record<string, string | undefined>>;
+  /** 合并后的 messages 视图（prompt/messages.md），`engage_policy_*` 模板唯一来源；宿主传 getter（鱼启动后才可读）。 */
+  readonly messages: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
   readonly circuit?: ModelCircuitBreaker;
-  /** 裁判用量回调（宿主记 `system:planner`）。 */
-  readonly onUsage?: (entries: readonly SubagentUsageEntry[]) => void;
+  /** 裁判用量回调（宿主按群记 `system:planner`）。 */
+  readonly onUsage?: (chatKey: string, entries: readonly SubagentUsageEntry[]) => void;
   readonly log?: (line: string) => void;
   readonly agentsRoot?: string;
   /** 测试注入：覆盖 20s 缺省超时。 */
@@ -74,6 +74,9 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
   const tracker = createSocialStateTracker(deps.windowMs !== undefined ? { windowMs: deps.windowMs } : {});
   const nowOf = deps.now ?? Date.now;
   const log = deps.log ?? ((line: string) => console.log(line));
+  /** 文案视图每拍现取（宿主传 getter 时鱼启动后才有对象）；读取失败按空表处理，附注为 undefined。 */
+  const messagesOf = (): Readonly<Record<string, string | undefined>> =>
+    typeof deps.messages === "function" ? deps.messages() : deps.messages;
 
   /** 安全读一个热配置：抛错时按「未配置」处理（policy 回落 guide、候选链回落空）。 */
   function safeRead<T>(read: () => T, fallback: T): T {
@@ -84,10 +87,19 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
     }
   }
 
+  /** 同 safeRead 的异步版：人格文本读失败按空人格处理（裁判照常跑，只是少了人设参考）。 */
+  async function safeReadAsync<T>(read: () => T | Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await read();
+    } catch {
+      return fallback;
+    }
+  }
+
   const guideFallback = (snapshot: SocialStateSnapshot, reason: string): EngagePolicyDecision => {
     let guidance: string | undefined;
     try {
-      guidance = renderGuideGuidance(snapshot, deps.messages);
+      guidance = renderGuideGuidance(snapshot, messagesOf());
     } catch {
       guidance = undefined;
     }
@@ -114,7 +126,7 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
     const snapshot = tracker.snapshot(input.chatKey, now);
     if (mode === "guide") {
       const mood = classifyGuideMood(snapshot);
-      const guidance = renderGuideGuidance(snapshot, deps.messages);
+      const guidance = renderGuideGuidance(snapshot, messagesOf());
       return finish({
         action: "allow",
         mode: "guide",
@@ -128,7 +140,7 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
     if (!Array.isArray(chain) || chain.length === 0) return finish(guideFallback(snapshot, "planner_model_missing"));
 
     try {
-      const persona = safeRead(() => deps.personaTextOf(input.chatKey), "");
+      const persona = await safeReadAsync(() => deps.personaTextOf(input.chatKey), "");
       const result = await runEngagePlanner({
         persona,
         modelChain: chain,
@@ -144,7 +156,7 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
       });
       if (result.usage.length > 0) {
         try {
-          deps.onUsage?.(result.usage);
+          deps.onUsage?.(input.chatKey, result.usage);
         } catch {
           // 用量落账失败不影响决策
         }
@@ -158,7 +170,7 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
       const guidance = renderPlannerGuidance(
         snapshot,
         { angle: decision.angle, targetMsgId: decision.targetMsgId },
-        deps.messages,
+        messagesOf(),
       );
       return finish({
         action: "allow",

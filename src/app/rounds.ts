@@ -14,7 +14,7 @@ import {
 import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, platformOfChatKey } from "../channel/address.ts";
 import { gifTagOf, imageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
-import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst } from "../channel/debounce.ts";
+import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
@@ -39,6 +39,7 @@ import {
   stripRoundImages,
 } from "../round-image-strip.ts";
 import { shouldRetryRoundAttempt } from "../round-guard.ts";
+import type { EngagePolicyMiddleware } from "../engage-policy/types.ts";
 import {
   IMAGE_REF_PATTERN,
   planInlineImages,
@@ -148,6 +149,12 @@ export interface RoundEngineDeps {
   notifyIdle?: (chatKey: string) => void;
   /** 本会话在途异步任务的尾段（[在途任务]…，已清洗；无在途返回空串），拼在当轮 user 尾部、不进 system。 */
   inflightHint?: (chatKey: string) => string;
+  /**
+   * 群聊发言策略中间件（自由拍前的「要不要开口」闸）：缺省不装 = 自由拍行为与接入前完全一致。
+   * 装上后每拍先评估，skip 不惊动主鱼且不推进已读水位，allow 时补齐跳拍未读并拼 [群聊旁听状态] 尾段；
+   * 任何群聊轮结束（answer / ambient / injection / subagent_result）都回报出站摘要，统计失败绝不影响出站。
+   */
+  engagePolicy?: EngagePolicyMiddleware;
   /** 群聊活跃顺手重置 engage 静默自主计时（@ 轮起跑与一切非自主浏览轮提交时调用；自主浏览轮自身不调，不误清自己的门）。 */
   noteActivity?: (chatKey: string) => void;
 }
@@ -163,6 +170,49 @@ export interface RoundEngine {
   isConversationBusy(convKey: string | number): boolean;
 }
 
+/**
+ * 策略层跳拍后的未读补齐：从本拍冻结的 recent 快照里捞回「已读水位之后、本拍 fresh 之前」的未读消息
+ *（此前被策略 skip 的拍留下的），按时间序拼在 fresh 之前，整体受 freeBatchMax 封顶（保最新、绝不挤掉 fresh）。
+ * 合集父消息（hasForward）不补（裁判旁白不收合集）；没有 arrivalSeq 的旧流水无法证明未读，不补；
+ * 与 fresh 同 arrivalSeq / 同 messageId 的条目视为已在本拍，不重复。
+ */
+export function mergeSkippedRecentItems(
+  recent: readonly RecentChatMessage[],
+  fresh: readonly EngageShardItem[],
+  seenSeq: number,
+  maxItems: number,
+): EngageShardItem[] {
+  let minFreshSeq: number | undefined;
+  for (const item of fresh) {
+    if (item.arrivalSeq !== undefined && (minFreshSeq === undefined || item.arrivalSeq < minFreshSeq)) minFreshSeq = item.arrivalSeq;
+  }
+  const freshSeqs = new Set(fresh.flatMap((item) => (item.arrivalSeq !== undefined ? [item.arrivalSeq] : [])));
+  const freshMsgIds = new Set(fresh.flatMap((item) => (item.messageId !== undefined ? [String(item.messageId)] : [])));
+  const skipped: EngageShardItem[] = [];
+  for (const line of recent) {
+    const seq = line.arrivalSeq;
+    if (seq === undefined || seq <= seenSeq) continue;
+    if (minFreshSeq !== undefined && seq >= minFreshSeq) continue;
+    if (line.hasForward === true) continue;
+    if (freshSeqs.has(seq)) continue;
+    if (line.messageId !== undefined && freshMsgIds.has(String(line.messageId))) continue;
+    skipped.push({
+      arrivalSeq: seq,
+      ...(line.messageId !== undefined ? { messageId: line.messageId } : {}),
+      userId: line.userId,
+      nickname: line.nickname,
+      text: line.text,
+      at: line.at,
+      ...(line.mediaOnly !== undefined ? { mediaOnly: line.mediaOnly } : {}),
+      ...(line.quoted !== undefined ? { quoted: line.quoted } : {}),
+      ...(line.videoRefs !== undefined ? { videoRefs: line.videoRefs } : {}),
+      ...(line.mentionTargets !== undefined ? { mentionTargets: line.mentionTargets } : {}),
+    });
+  }
+  const merged = [...skipped, ...fresh];
+  return merged.length > maxItems ? merged.slice(merged.length - maxItems) : merged;
+}
+
 export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const {
     conversationFor,
@@ -172,6 +222,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     notifyIdle,
     inflightHint,
     noteActivity,
+    engagePolicy,
   } = deps;
 
   // ── 已读标记（决策 20）─────────────────────────────────────────────
@@ -203,6 +254,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const triggerOf = new Map<string, RoundTrigger>();
   const bypassOf = new Map<string, BypassPayload>();
   const sayCalled = new Map<string, number>();
+  /** 轮级出站摘要（say_* 真正入队后经 onSayCall(round, summary) 回写）：轮结束交给策略层做「鱼刚说了什么」，随 sayCalled 一起清理。 */
+  const roundSpokenTexts = new Map<string, string[]>();
   const roundConv = new Map<string, Conversation>();
   const roundGifRefs = new Map<string, readonly string[]>();
   const workingSent = new Map<string, Set<string>>();
@@ -216,9 +269,17 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const roundView: BootRoundView = {
     triggerOf: (roundId) => triggerOf.get(roundId),
     bypassOf: (roundId) => bypassOf.get(roundId),
-    onSayCall: (roundId) => {
+    onSayCall: (roundId, summary) => {
       const count = sayCalled.get(roundId);
-      if (count !== undefined) sayCalled.set(roundId, count + 1);
+      if (count === undefined) return;
+      if (summary !== undefined) {
+        // 带 summary = 已成功入队的出站摘要：只记摘要，不重复计数（计数在进入 execute 时已记）
+        const texts = roundSpokenTexts.get(roundId);
+        if (texts !== undefined) texts.push(summary);
+        else roundSpokenTexts.set(roundId, [summary]);
+        return;
+      }
+      sayCalled.set(roundId, count + 1);
     },
     roundConvOf: (roundId) => roundConv.get(roundId),
     gifRefsOf: (roundId) => roundGifRefs.get(roundId),
@@ -258,6 +319,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       inFlight.release(conv.id, guardKind);
     };
     let roundActiveToken: symbol | undefined;
+    /** 本轮真正入队的出站摘要（按出站顺序）：轮结束回报策略层；被拒 / 取消的 say_* 调用不在其中。 */
+    const spokenTexts: string[] = [];
+    let totalSayCount = 0;
     try {
       await absorbSecrets(conv);
 
@@ -328,6 +392,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           const workingTools = new Set(workingSent.get(subId) ?? []);
           return { result, sayCount, workingTools };
         } finally {
+          // say_* 的 execute 都在本轮 settle 之前返回，摘要此刻已齐；随轮级登记一起清账
+          const spoken = roundSpokenTexts.get(subId);
+          if (spoken !== undefined) {
+            spokenTexts.push(...spoken);
+            roundSpokenTexts.delete(subId);
+          }
           triggerOf.delete(subId);
           onebot.videos?.clear(subId);
           clearViewedVideos(subId);
@@ -368,7 +438,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           })()
         : modelCircuit.selectCandidates(chainRefs);
 
-      let totalSayCount = 0;
       let lastWorkingTools: ReadonlySet<string> = new Set();
       const placedImageEntries: EntryId[] = [];
       let lastPlacedEntryId: EntryId | undefined;
@@ -654,6 +723,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     } finally {
       releaseTrackedInFlight();
       releaseActiveSubmit();
+      // 群聊轮结束回报（仅群聊）：轮级登记全部释放之后、空闲通知之前；非阻塞容错，统计失败绝不影响出站
+      if (engagePolicy !== undefined && isGroupChatKey(chatKey) && guardKind !== "worker") {
+        try {
+          engagePolicy.onRoundFinished(chatKey, {
+            at: Date.now(),
+            kind: guardKind,
+            // 真正入队出站的次数（被拒调用不计）：零发言轮让策略层知道鱼这一拍没开口
+            spokeCount: spokenTexts.length,
+            spokenTexts,
+          });
+        } catch (error) {
+          console.warn("[鱼缸] 群聊策略轮回报失败", chatKey, error instanceof Error ? error.message : String(error));
+        }
+      }
       // 空闲通知必须在在途计数递减之后：只有真正空闲（无在途提交、不换页、round-guard 清空）才唤醒异步回注队列
       if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(chatKey);
     }
@@ -860,6 +943,25 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     });
   }
 
+  /**
+   * 自由拍策略闸（入参 recentSnapshot 必须是调用方在 await 之前冻结的近期快照；未装中间件时原样放行，与接入前一致）：
+   *  - skip → undefined：本拍不惊动主鱼，已读水位绝不推进，下一拍由 mergeSkippedRecentItems 把未读补齐；
+   *  - allow → 合并了跳拍未读的 fresh（受 freeBatchMax 封顶）与 [群聊旁听状态] 附注（可为空）。
+   */
+  async function gateShardBeat(
+    chatKey: string,
+    incoming: readonly EngageShardItem[],
+    seenSeq: number,
+    recentSnapshot: readonly RecentChatMessage[],
+  ): Promise<{ fresh: readonly EngageShardItem[]; policyGuidance: string | undefined } | undefined> {
+    if (engagePolicy === undefined) return { fresh: incoming, policyGuidance: undefined };
+    const decision = await engagePolicy.evaluate({ chatKey, items: incoming, recent: recentSnapshot, now: Date.now() });
+    if (decision.action === "skip") return undefined;
+    const { freeBatchMax } = engageSettingsOf(fishConfig().config, chatKey);
+    const fresh = mergeSkippedRecentItems(recentSnapshot, incoming, seenSeq, freeBatchMax);
+    return fresh.length === 0 ? undefined : { fresh, policyGuidance: decision.guidance };
+  }
+
   async function submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<void> {
     const fish = getFish();
     if (items.length === 0) return;
@@ -878,8 +980,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       preRegistered = true;
     }
     try {
-      const fresh = items.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > seenSeqOf(conv.id));
-      if (fresh.length === 0) return;
+      const seenSeq = seenSeqOf(conv.id);
+      const incoming = items.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > seenSeq);
+      if (incoming.length === 0) return;
+      // 近期快照在 await 前冻结：策略评估与未读补齐只读这一份，之后绝不再读 recent
+      const recentSnapshot = (recent.get(chatKey) ?? []).slice();
+      const gated = await gateShardBeat(chatKey, incoming, seenSeq, recentSnapshot);
+      if (gated === undefined) return;
+      const { fresh, policyGuidance } = gated;
       const inline = inlineVisionOn(chatKey);
       const refs: string[] = [];
       const seenRefs = new Set<string>();
@@ -951,6 +1059,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (!inline && imagePlan.numbers.size < refs.length) {
         sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       }
+      // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪
+      if (policyGuidance !== undefined && policyGuidance.length > 0) sections.push(policyGuidance);
       const content = sections.filter((s) => s.length > 0).join("\n\n");
       // 整拍多条分片各自带的 pos: / neg: 段同类逗号合并（只取最后一条会丢掉前面分片的直通词）
       const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));

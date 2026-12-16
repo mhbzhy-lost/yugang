@@ -69,6 +69,8 @@ export interface RecentChatMessage {
   /** 指向性标签专用：引用作者昵称与「是不是鱼自己」（不携带完整 quoted）。 */
   quotedAuthor?: string;
   quotedAuthorIsSelf?: boolean;
+  /** 这条消息自带合并转发合集（引用了合集或带 forward 段）：策略层补齐跳拍未读时整条跳过，不进裁判旁白。 */
+  hasForward?: boolean;
   at: number;
   /** 纯媒体消息形态（解析层透传，自由拍过滤消费）：
  *  gif = 纯 GIF 消息，image = 纯图片无文字。undefined = 普通消息。 */

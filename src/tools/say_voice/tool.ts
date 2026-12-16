@@ -14,7 +14,7 @@ import { synthesizeToMedia } from "../../tts.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { chargeSayRound, enqueueOutbound, isQuoteForced, normalizeTextInput, peekSayRound, resolveSayContext, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
+import { chargeSayRound, enqueueOutbound, isQuoteForced, noteSayEnqueued, normalizeTextInput, peekSayRound, resolveSayContext, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface SayVoiceArgs {
@@ -94,6 +94,8 @@ export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps
         if (voicePath.startsWith(mediaRoot + sep)) rmSync(voicePath, { force: true });
         throw error;
       }
+      // 真正入队成功（入队失败会在上面删音频并抛出）：出站摘要交给宿主
+      noteSayEnqueued(deps, round, spoken);
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
     },
   });

@@ -242,7 +242,7 @@ test("EngagePolicyMiddleware：mode=planner 判 no_reply 返回 skip 并记录 q
     textMsg("好"),
   ]);
   const usage: unknown[] = [];
-  const mw = createEngagePolicyMiddleware(makeDeps(noReply.models, { onUsage: (entries) => usage.push(...entries) }));
+  const mw = createEngagePolicyMiddleware(makeDeps(noReply.models, { onUsage: (_chatKey, entries) => usage.push(...entries) }));
   mw.onRoundFinished(CHAT, { at: NOW - 1, kind: "ambient", spokeCount: 0 });
   const d1 = await mw.evaluate({ chatKey: CHAT, items: [msg(101, "今天天气不错")], recent: [], now: NOW });
   assert.equal(d1.action, "skip");

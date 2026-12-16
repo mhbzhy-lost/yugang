@@ -18,6 +18,7 @@ import {
   enqueueOutbound,
   inMemeInbox,
   isQuoteForced,
+  noteSayEnqueued,
   peekSayRound,
   resolveQuoteArg,
   resolveSayContext,
@@ -108,6 +109,8 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
         key: `${api.conversationId}:${api.callId}`,
       };
       await enqueueOutbound(api, payload, context);
+      // 真正入队成功：出站摘要交给宿主（表情包记 caption）
+      noteSayEnqueued(deps, round, `[表情包:${matched.entry.caption}]`);
       ledger.lastMemeAt = ts;
       recordMemeSent(convId, matched.entry.file, ts);
       const text = renderTemplate(deps.prompts.messages["say_meme_sent"] ?? "已发到群里（{{caption}}）", {

@@ -86,6 +86,20 @@ export function isFreeSpeakRound(trigger: RoundTrigger | undefined, chatKey?: st
   );
 }
 
+/** 出站摘要上限（字）：只给群聊旁听策略看「刚才说了什么」，不是正文副本。 */
+export const SAY_SUMMARY_MAX = 120;
+
+/**
+ * 出站摘要回执：say_* 在校验通过并成功 enqueueOutbound 之后调用，把极简摘要交给宿主的 onSayCall(round, summary)。
+ * 进入 execute 时的计数（resolveSayContext）不变；带 summary 的调用宿主只记摘要不再计数。
+ * 被拒绝 / 取消 / 入队失败的调用绝不走到这里。
+ */
+export function noteSayEnqueued(deps: Pick<ToolPackageDeps, "onSayCall">, round: unknown, summary: string): void {
+  if (round === undefined) return;
+  const chars = Array.from(summary);
+  deps.onSayCall?.(round, chars.length > SAY_SUMMARY_MAX ? chars.slice(0, SAY_SUMMARY_MAX).join("") : summary);
+}
+
 /**
  * 解析本轮出口上下文：snapshot 取轮标识 → onSayCall 回调（成败都算一次开口）→
  * 静默轮（自动收表情包）拒绝 → triggerOf 取触发消息 → worker 轮拒绝（逛轮禁言）。

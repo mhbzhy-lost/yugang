@@ -4,7 +4,9 @@
  * 保持向 src/index.ts 与既有测试/脚本的导出面不变。
  */
 import { SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../paths.ts";
+import { formatChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
+import { createEngagePolicyMiddleware } from "../engage-policy/index.ts";
 import { createEngageNext } from "../channel/engage-next.ts";
 import { createInboundPipeline, createMessageCtx, gifIngestRetired, type MessageCtx } from "../inbound/pipeline.ts";
 import { getBiliClient } from "../external/bili-client.ts";
@@ -20,6 +22,7 @@ import { createRuntimeRegistry } from "./module.ts";
 import { createRoundEngine } from "./rounds.ts";
 import { createSessionResolver } from "./sessions.ts";
 import { createAsyncJobCoordinator, type AsyncJobCoordinator } from "./async-jobs.ts";
+import { DEFAULT_PERSONA_NAME } from "../qq/voice-route.ts";
 import * as state from "./state.ts";
 
 export {
@@ -47,6 +50,60 @@ const sessions = createSessionResolver({
   drainLoop: state.drainLoop,
 });
 export const { conversationFor } = sessions;
+
+/**
+ * 群聊发言策略中间件（自由拍前的「要不要开口」闸）：纯内存社交场感统计 + 可选 models.planner 裁判。
+ * 全部依赖懒取值（鱼启动后才触碰 prompts / 会话快照）；modeOf 每拍热读 engage.policy（含 byGroup 覆盖）。
+ */
+const engagePolicy = createEngagePolicyMiddleware({
+  modeOf: (chatKey) => engageSettingsOf(state.fishConfig().config, chatKey).policy,
+  // models.planner 候选链：未配 / 按群 null 禁用一律空数组 → 中间件自动降级 guide，绝不偷跑 main
+  plannerCandidatesOf: (chatKey) => state.plannerChainForChat(chatKey),
+  // 人格生效名的唯一事实源是会话快照（ChatsDoc.personas），不在 runtime 用映射键反查
+  personaTextOf: async (chatKey) => personaTextOf((await sessions.personaOfChatKey(chatKey)).effective),
+  models: state.models,
+  messages: () => state.getFish().prompts.messages,
+  circuit: state.modelCircuit,
+  onUsage: (chatKey, entries) => {
+    for (const entry of entries) recordSubagentUsage(chatKey, entry, "system:planner");
+  },
+  log: (message) => console.log(message),
+});
+
+/** 人格文本单一事实源：prompt/personas/<名>/persona.md 正文（截 800 字）+ 群聊补丁 group.md（若存在）。 */
+function personaTextOf(persona: string): string {
+  const prompts = state.getFish().prompts;
+  const book = persona === DEFAULT_PERSONA_NAME
+    ? { body: prompts.persona, scenes: prompts.personaScenes }
+    : prompts.personas[persona];
+  if (book === undefined) return "";
+  return [Array.from(book.body).slice(0, 800).join(""), book.scenes?.group]
+    .filter((text): text is string => typeof text === "string" && text.length > 0)
+    .join("\n\n");
+}
+
+/**
+ * 启动体检：白名单群里凡是生效 engage.policy=planner 却没有 models.planner 候选链的，提示一行（运行时已自动降级 guide，不阻塞）。
+ */
+function warnPlannerWithoutModel(): void {
+  const hinted = new Set<string>();
+  for (const [platform, ids] of Object.entries(state.groupsByPlatform)) {
+    for (const id of ids ?? []) {
+      const chatKey = formatChatKey(platform as PlatformId, "group", id);
+      let planner = false;
+      let chain: readonly unknown[] = [];
+      try {
+        planner = engageSettingsOf(state.fishConfig().config, chatKey).policy === "planner";
+        chain = state.plannerChainForChat(chatKey);
+      } catch {
+        // 配置读失败：中间件自身会降级，这里不重复提示
+      }
+      if (!planner || chain.length > 0) continue;
+      hinted.add(`${platform}:${id}`);
+    }
+  }
+  if (hinted.size > 0) console.log(`[鱼缸] engage.policy=planner 但未配置 models.planner，已自动降级为 guide 模式（${[...hinted].join("、")}）`);
+}
 
 /** 子代理走 deps.models.streamSimple 不经 pi-durable 会话，拿到的已是单次增量：直接记入 var/usage/<day>/（不参与基线差分）。 */
 const recordSubagentUsage = (chatKey: string, entry: SubagentUsageEntry, label: string): void => {
@@ -115,6 +172,8 @@ const roundEngine = createRoundEngine({
   inflightHint: (chatKey) => asyncJobsModule.formatInFlightHint(chatKey),
   // 惰性箭头：engageNext 在下方才建，但回调只在轮次提交时才调用，无环无 TDZ
   noteActivity: (chatKey) => engageNext.noteActivity(chatKey),
+  // 群聊发言策略：自由拍 skip / allow + 跳拍未读补齐 + 轮结束出站摘要回报
+  engagePolicy,
 });
 export const { submitRound, flushBurst } = roundEngine;
 export const isConversationBusy = roundEngine.isConversationBusy;
@@ -216,6 +275,8 @@ const inbound = createInboundPipeline({
   inlineVisionOn: state.inlineVisionOn,
   submitRound: roundEngine.submitRound,
   onFlushBurst: roundEngine.flushBurst,
+  // 群聊入站观测（社交场感统计）：仅群聊会话回调，失败不影响入站
+  onPolicyInbound: (chatKey, event) => engagePolicy.onInbound(chatKey, event),
 });
 export const {
   debouncer,
@@ -257,6 +318,7 @@ export const {
 export async function startEngage(): Promise<void> {
   await weeklyModule.onStart?.();
   engageNext.start();
+  warnPlannerWithoutModel();
 }
 export async function stopEngage(): Promise<void> {
   await weeklyModule.onStop?.();

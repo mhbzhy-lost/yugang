@@ -249,8 +249,9 @@ export interface ToolPackageDeps {
   ttsOf?: (conversationId: string) => import("../tts.ts").TtsConfig | undefined;
   /** 语音合成实现；测试可注入桩，线上用 synthesizeToMedia。signal 是工具超时/宿主取消的合并信号（可选，桩可忽略）。 */
   ttsSynthesize?: (config: import("../tts.ts").TtsConfig, text: string, mediaRoot: string, signal?: AbortSignal) => Promise<{ ref: string; bytes: Buffer }>;
-  /** 本轮出口工具的 execute 被进入时回调（成败都算一次）；宿主据此识别「零出口轮」。 */
-  onSayCall?: (roundId: unknown) => void;
+  /** 本轮出口工具的 execute 被进入时回调（成败都算一次）；宿主据此识别「零出口轮」。
+   *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（经 noteSayEnqueued），被拒 / 取消 / 入队失败绝不带摘要。 */
+  onSayCall?: (roundId: unknown, summary?: string) => void;
   /**
    * 重耗时工具（video/draw/draw_remote/meme_import/meme_add/restart）execute 入口的宿主回调：
    * 传本轮轮标识（LiveDoc 的 run.inputs[0]，拿不到就不调），宿主按「submissionId × 工具名」

@@ -218,8 +218,9 @@ export interface FishOptions {
   onMemeIngestJobSettled?: ToolPackageDeps["onMemeIngestJobSettled"];
   /** 测试专用：把 24 个子代理内部包也注册进主鱼工具面（生产永不设置；见 ToolPackageDeps 同名字段）。 */
   exposeSubagentInternalTools?: ToolPackageDeps["exposeSubagentInternalTools"];
-  /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。 */
-  onSayCall?: (roundId: unknown) => void;
+  /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。
+   *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（极简出站摘要，单条截断 120 字），宿主只记摘要不再计数。 */
+  onSayCall?: (roundId: unknown, summary?: string) => void;
   /** 重耗时工具 execute 入口的宿主回调：本轮第一次调用时发「正在执行」机械提示；config 的 restart 会 await 返回的 Promise。 */
   onLongWork?: (tool: string, submissionId: unknown) => void | Promise<void>;
   /** draw 阶段进度机械提示（不过模型）：sketch=初采样完成、refine=二阶精修、detail=细节收尾；宿主经 outbox 立即发出。 */
