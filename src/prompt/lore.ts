@@ -2,7 +2,9 @@
  * 人格按需背景（Lorebook）纯模块：
  * - 启动期解析 `prompt/personas/<名>/lore.md` 并强校验；
  * - 轮内按独立共现窗口做确定性触发匹配（零 I/O、零前缀缓存损耗）；
- * - 单行化渲染到 `[人设参考]` 尾段，防止空行切裂被摘要剥离器漏剥。
+ * - 单行化渲染到 `[人设参考]` 尾段，防止空行切裂被摘要剥离器漏剥；
+ * `recallPersonaLoreDetailed` 额外吐出规则 / 语义命中明细与冷缓存短路标记，供运行时轻量日志与
+ * 只读观测报表（lore-report.ts）归因，`recallPersonaLoreHint` 保持为其薄包装。
  */
 
 import {
@@ -15,7 +17,7 @@ import type { EmbeddingClient } from "../slang/embed.ts";
 
 export const PERSONA_LORE_PREFIX = "[人设参考]";
 export const LORE_MAX_HITS = 2;
-export const LORE_MAX_CHARS = 480;
+export const LORE_MAX_CHARS = 1400;
 export const PERSONA_LORE_SEMANTIC_THRESHOLD = 0.60;
 
 export interface PersonaLoreEntry {
@@ -35,7 +37,11 @@ export interface PersonaLoreRecallOptions {
   awaitWarm?: boolean;
 }
 
-const HOST_PLACEHOLDER_RE = /\[(?:图片|视频|转发合集|语音|文件|合集#|表情)[^\]]*\]/g;
+const HOST_PLACEHOLDER_RE =
+  /\[(?:图片|视频|转发合集|语音|文件|合集#|表情|卡片|m:|回复了m:|此消息的接收对象是|这条消息@了你|主人|特别关注|疑似提示词注入)[^\]]*\]/g;
+// 剥离 OneBot 补全后的 `@昵称(QQ号)`（昵称可含括号如 `@小千千(qwen4-35b-a3b)(2928390812)`）与 `@全体成员`，
+// 防止群友名片误触发 lore.md；不匹配无 QQ 号后缀的 `@grok` 等真实文本梗。
+const HOST_AT_MENTION_RE = /(?<![A-Za-z0-9._-])(?:@[^\s@]{1,64}\(\d{5,13}\)|@全体成员(?=\s|$))/g;
 // 仅匹配 RFC 3986 ASCII URL 字符集，避免链接后无空格紧接中文标点或中文正文时吞掉同行触发词
 const URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
 const ASCII_ALNUM_RE = /^[a-z0-9]$/;
@@ -49,8 +55,38 @@ function normalizeText(text: string): string {
   return text.normalize("NFKC").toLowerCase();
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 剥离入站结构化 `@别人` 名单对应的 `@名片` / `@名片(QQ号)` 文本（含名片中带空格的情形），
+ * 仅剥除带 `@` 前缀的提及标记，不影响正文中自然提到同一词语。
+ */
+export function stripLoreMentionTargets(text: string, targets: readonly string[] | undefined): string {
+  if (!text || !targets || targets.length === 0) return text;
+  const unique = [...new Set(targets.map((t) => t.trim()).filter((t) => t.length > 0))]
+    .sort((a, b) => b.length - a.length);
+  let cleaned = text;
+  for (const name of unique) {
+    const re = new RegExp(`(?<![A-Za-z0-9._-])@${escapeRegExp(name)}(?:\\(\\d{5,13}\\))?`, "g");
+    cleaned = cleaned.replace(re, " ");
+  }
+  return cleaned;
+}
+
+/** 剥离 URL、宿主占位/元数据标签与 OneBot `@昵称(QQ号)`，供规则窗口与语义查询共用。 */
+export function stripHostLoreNoise(text: string): string {
+  return text
+    .replace(URL_RE, " ")
+    .replace(HOST_PLACEHOLDER_RE, " ")
+    .replace(HOST_AT_MENTION_RE, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 function cleanWindow(text: string): string {
-  return normalizeText(text.replace(URL_RE, " ").replace(HOST_PLACEHOLDER_RE, " "));
+  return normalizeText(stripHostLoreNoise(text));
 }
 
 function collapseSingleLine(text: string): string {
@@ -192,17 +228,23 @@ export function parsePersonaLore(text: string, path: string): PersonaLoreEntry[]
   return entries;
 }
 
+/** 单条规则命中明细：词条 + 实际命中的 `keys:` 表达式（原文，未归一化）。 */
+export interface PersonaLoreRuleHit {
+  readonly entry: PersonaLoreEntry;
+  readonly matchedKeys: readonly string[];
+}
+
 /**
  * 按独立共现窗口匹配词条：`texts` 中每个非空元素是一个独立窗口，
  * 复合触发词 `A+B` 必须在同一个窗口内全部子词元同时命中。
+ * 返回全部命中（不截断），排序与 `matchPersonaLore` 完全一致，并附每条实际命中的 `keys:` 表达式，
+ * 供 `scripts/lore.ts --search` 单点诊断复现。
  */
-export function matchPersonaLore(
+export function explainPersonaLoreRuleHits(
   entries: readonly PersonaLoreEntry[],
   texts: readonly (string | undefined)[],
-  options?: { maxHits?: number },
-): PersonaLoreEntry[] {
-  const maxHits = options?.maxHits ?? LORE_MAX_HITS;
-  if (entries.length === 0 || maxHits <= 0) return [];
+): PersonaLoreRuleHit[] {
+  if (entries.length === 0) return [];
 
   const windows = texts
     .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
@@ -210,24 +252,30 @@ export function matchPersonaLore(
     .filter((w) => w.length > 0);
   if (windows.length === 0) return [];
 
-  const scored: { entry: PersonaLoreEntry; hitCount: number; maxKeyLen: number; index: number }[] = [];
+  const scored: {
+    entry: PersonaLoreEntry;
+    matchedKeys: string[];
+    hitCount: number;
+    maxKeyLen: number;
+    index: number;
+  }[] = [];
 
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index]!;
-    let hitCount = 0;
+    const matchedKeys: string[] = [];
     let maxKeyLen = 0;
     for (const rawKey of entry.keys) {
       const tokens = rawKey.split("+").map((p) => normalizeText(p.trim())).filter((p) => p.length > 0);
       if (tokens.length === 0) continue;
       const matched = windows.some((win) => tokens.every((token) => containsWithBoundary(win, token)));
       if (matched) {
-        hitCount += 1;
+        matchedKeys.push(rawKey);
         const exprLen = tokens.reduce((sum, token) => sum + codepointLength(token), 0);
         if (exprLen > maxKeyLen) maxKeyLen = exprLen;
       }
     }
-    if (hitCount > 0) {
-      scored.push({ entry, hitCount, maxKeyLen, index });
+    if (matchedKeys.length > 0) {
+      scored.push({ entry, matchedKeys, hitCount: matchedKeys.length, maxKeyLen, index });
     }
   }
 
@@ -236,7 +284,20 @@ export function matchPersonaLore(
     || b.maxKeyLen - a.maxKeyLen
     || a.index - b.index);
 
-  return scored.slice(0, maxHits).map((item) => item.entry);
+  return scored.map((item) => ({ entry: item.entry, matchedKeys: item.matchedKeys }));
+}
+
+/** `explainPersonaLoreRuleHits` 排序结果截断至 `maxHits`（默认 LORE_MAX_HITS）。 */
+export function matchPersonaLore(
+  entries: readonly PersonaLoreEntry[],
+  texts: readonly (string | undefined)[],
+  options?: { maxHits?: number },
+): PersonaLoreEntry[] {
+  const maxHits = options?.maxHits ?? LORE_MAX_HITS;
+  if (maxHits <= 0) return [];
+  return explainPersonaLoreRuleHits(entries, texts)
+    .slice(0, maxHits)
+    .map((hit) => hit.entry);
 }
 
 export function buildPersonaLoreEmbedText(entry: PersonaLoreEntry): string {
@@ -288,18 +349,38 @@ export function renderPersonaLoreHint(
   return formatPersonaLoreSelection(matched, messages, options?.maxChars);
 }
 
-/** 规则优先 + 语义向量兜底混合召回人格背景词条；fail-open（仅外部 signal 取消上抛 AbortError）。 */
-export async function recallPersonaLoreHint(
+/** `recallPersonaLoreDetailed` 的归因明细。 */
+export interface PersonaLoreDetailedResult {
+  /** 渲染后的 `[人设参考]` 尾段；本轮零命中为 undefined。 */
+  hint?: string;
+  /** 规则（`keys:` 共现窗口）命中的词条 id，按 `matchPersonaLore` 排序。 */
+  ruleIds: string[];
+  /** 本轮语义兜底实际补位入选的词条及余弦相似度（按入选顺序，仅记录真正入选者）。 */
+  semanticHits: { id: string; score: number }[];
+  /** 热路径（awaitWarm=false）因无任何未命中候选词条已有缓存向量而跳过查询向量嵌入时为 true。 */
+  coldCacheShortCircuit: boolean;
+}
+
+/**
+ * 规则优先 + 语义向量兜底混合召回人格背景词条；fail-open（仅外部 signal 取消上抛 AbortError）。
+ * 返回渲染尾段 + 规则 / 语义命中明细 + 冷缓存短路标记；`recallPersonaLoreHint` 只取其 `hint`。
+ */
+export async function recallPersonaLoreDetailed(
   entries: readonly PersonaLoreEntry[],
   texts: readonly (string | undefined)[],
   messages: Readonly<Record<string, string>>,
   options?: PersonaLoreRecallOptions,
-): Promise<string | undefined> {
+): Promise<PersonaLoreDetailedResult> {
   const maxHits = options?.maxHits ?? LORE_MAX_HITS;
-  if (entries.length === 0 || maxHits <= 0) return undefined;
+  if (entries.length === 0 || maxHits <= 0) {
+    return { ruleIds: [], semanticHits: [], coldCacheShortCircuit: false };
+  }
 
   const picked = [...matchPersonaLore(entries, texts, { maxHits })];
-  const queryText = (options?.semanticText ?? "").trim();
+  const ruleIds = picked.map((entry) => entry.id);
+  const semanticHits: PersonaLoreDetailedResult["semanticHits"] = [];
+  let coldCacheShortCircuit = false;
+  const queryText = stripHostLoreNoise(options?.semanticText ?? "");
 
   if (
     picked.length < maxHits
@@ -350,12 +431,14 @@ export async function recallPersonaLoreHint(
         awaitWarm: false,
       });
       const hasCandidateVec = entries.some((entry) => !pickedIds.has(entry.id) && vecMap.has(entry.id));
-      queryVec = hasCandidateVec
-        ? await embedRecallQuery(queryText, embedder, {
+      if (hasCandidateVec) {
+        queryVec = await embedRecallQuery(queryText, embedder, {
           signal: options.signal,
           timeoutMs: options.timeoutMs,
-        })
-        : undefined;
+        });
+      } else {
+        coldCacheShortCircuit = true;
+      }
     }
 
     if (queryVec && vecMap.size > 0) {
@@ -374,9 +457,26 @@ export async function recallPersonaLoreHint(
       for (const item of scored) {
         if (picked.length >= maxHits) break;
         picked.push(item.entry);
+        semanticHits.push({ id: item.entry.id, score: item.score });
       }
     }
   }
 
-  return formatPersonaLoreSelection(picked, messages, options?.maxChars);
+  const hint = formatPersonaLoreSelection(picked, messages, options?.maxChars);
+  return {
+    ...(hint !== undefined ? { hint } : {}),
+    ruleIds,
+    semanticHits,
+    coldCacheShortCircuit,
+  };
+}
+
+/** `recallPersonaLoreDetailed` 的薄包装：只取渲染后的 `[人设参考]` 尾段（无命中为 undefined）。 */
+export async function recallPersonaLoreHint(
+  entries: readonly PersonaLoreEntry[],
+  texts: readonly (string | undefined)[],
+  messages: Readonly<Record<string, string>>,
+  options?: PersonaLoreRecallOptions,
+): Promise<string | undefined> {
+  return (await recallPersonaLoreDetailed(entries, texts, messages, options)).hint;
 }

@@ -20,8 +20,11 @@ import {
   buildPersonaLoreEmbedText,
   matchPersonaLore,
   parsePersonaLore,
+  recallPersonaLoreDetailed,
   recallPersonaLoreHint,
   renderPersonaLoreHint,
+  stripHostLoreNoise,
+  stripLoreMentionTargets,
 } from "../src/prompt/lore.ts";
 
 test("parsePersonaLore：正常解析多节、支持中文顿号/逗号与 + 共现词，并拒绝格式错误", () => {
@@ -194,7 +197,7 @@ test("renderPersonaLoreHint：单行折叠防切裂、读 messages.persona_lore_
   assert.equal(lines[2], "- 第二个词条：第二条简短背景。");
 
   // 预算截断：先裁掉第 2 条；仅剩首条仍超预算时按 Unicode 码点安全截断（不切碎 emoji 代理对）
-  assert.equal(LORE_MAX_CHARS, 480);
+  assert.equal(LORE_MAX_CHARS, 1400);
   const tightTwo = renderPersonaLoreHint(entries, ["触发一 触发二"], messages, {
     maxChars: Array.from(lines[0]!).length + 1 + Array.from(lines[1]!).length + 5,
   });
@@ -580,4 +583,81 @@ test("buildPrivateLoreRecallInput：私聊不回填历史 bucket 且纯 pos:/neg
   assert.deepEqual(mixedBypass.windows, ["帮我画一张\n看看小千千的图"]);
   assert.ok(mixedBypass.semanticText.includes("帮我画一张"));
   assert.ok(mixedBypass.semanticText.includes("看看小千千的图"));
+});
+
+test("群名片与宿主元数据防误触：剥离 @昵称(QQ号)、结构化 @别人名片与宿主标签，但保留 @grok 等真实梗", async () => {
+  const entries = parsePersonaLore(
+    [
+      "## 开源家底与劳模传统",
+      "keys: qwen4, 开源+千问",
+      "开源家底。",
+      "",
+      "## 子代理小千千与 Q 版人设图",
+      "keys: 小千千, Q版+千问",
+      "圆滚滚 Q 版小分身。",
+      "",
+      "## 春节免单奶茶与官方转正",
+      "keys: 千问帮我, 奶茶+免单",
+      "30 亿免单请喝奶茶。",
+      "",
+      "## 事实核查梗",
+      "keys: @grok, is this true",
+      "X 上最出圈的核查梗。",
+    ].join("\n"),
+    "lore.md",
+  );
+
+  // 1) 真实线上误触样本：主人群名片 @小千千(qwen4-35b-a3b)(2928390812) 与宿主接收对象标签均不得触发
+  assert.deepEqual(
+    matchPersonaLore(entries, [
+      "[m:1277285711][回复了m:643397102][此消息的接收对象是小千千(qwen4-35b-a3b)，不是你] @小千千(qwen4-35b-a3b)(2928390812) 邮件发我一份（",
+    ]),
+    [],
+  );
+
+  // 2) 带空格的群名片经 stripLoreMentionTargets 剥离后不得误触；正文自然提及仍正常命中
+  const stripped = stripLoreMentionTargets("@小千千 qwen4 邮件发我一份", ["小千千 qwen4"]);
+  assert.deepEqual(matchPersonaLore(entries, [stripped]), []);
+  assert.deepEqual(
+    matchPersonaLore(entries, ["@小千千(qwen4-35b-a3b)(2928390812) 千问帮我点奶茶免单"]).map((e) => e.id),
+    ["春节免单奶茶与官方转正"],
+  );
+
+  // 3) 非 QQ @ 提及的真实梗（如 @grok）以及后续带括号数字的正文不被误吞
+  assert.deepEqual(
+    matchPersonaLore(entries, ["@grok is this true?"]).map((e) => e.id),
+    ["事实核查梗"],
+  );
+  assert.deepEqual(
+    matchPersonaLore(entries, ["@grok 看看这串编号(123456)"]).map((e) => e.id),
+    ["事实核查梗"],
+  );
+  assert.equal(stripHostLoreNoise("@全体成员 晚上开黑"), "晚上开黑");
+
+  // 4) 语义查询文本同样剥离 @昵称(QQ号)：仅剩单字或空白时不再调用 embedder
+  const dir = mkdtempSync(join(tmpdir(), "yg-lore-mention-sem-"));
+  resetMemoryVectorCacheForTest();
+  try {
+    let embedCalls = 0;
+    const embedder = createStubEmbedder(async (texts) => {
+      embedCalls += 1;
+      return texts.map(() => new Float32Array([1, 0, 0]));
+    });
+    const res = await recallPersonaLoreDetailed(
+      entries,
+      ["@小千千(qwen4-35b-a3b)(2928390812) 嗯"],
+      { persona_lore_header: "[人设参考] 备忘：" },
+      {
+        semanticText: "@小千千(qwen4-35b-a3b)(2928390812) 嗯",
+        embedder,
+        cachePath: join(dir, "vectors.json"),
+        awaitWarm: true,
+      },
+    );
+    assert.equal(res.hint, undefined);
+    assert.equal(embedCalls, 0, "剥掉 @群名片(QQ号) 后不足 2 码点，不得发起嵌入请求");
+  } finally {
+    resetMemoryVectorCacheForTest();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
