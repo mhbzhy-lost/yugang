@@ -26,7 +26,7 @@ import { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
 
 export { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
 
-/** 独立子 Agent 的全部文件（相对 agentsRoot）：10 个子目录（两个画图 Agent、浏览器、新闻与 6 个异步子代理 + Context-Fork 入库），审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（相对 agentsRoot）：11 个子目录（两个画图 Agent、浏览器、新闻、群聊旁听裁判与 6 个异步子代理 + Context-Fork 入库），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "drawer/system.md",
@@ -42,6 +42,8 @@ const AGENT_FILES = [
   "browser/tools.json",
   "news/system.md",
   "news/tool.json",
+  "engage-planner/system.md",
+  "engage-planner/tool.json",
   "draw/system.md",
   "draw/tools.json",
   "research/system.md",

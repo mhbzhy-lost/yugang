@@ -31,7 +31,7 @@ const PROMPTS = join(ROOT, "prompt");
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const ctx = BACKGROUND_CONTEXT;
 
-/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）：10 个子目录，审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）：11 个子目录，审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "drawer/system.md",
@@ -47,6 +47,8 @@ const AGENT_FILES = [
   "browser/tools.json",
   "news/system.md",
   "news/tool.json",
+  "engage-planner/system.md",
+  "engage-planner/tool.json",
   "draw/system.md",
   "draw/tools.json",
   "research/system.md",
@@ -59,9 +61,9 @@ const AGENT_FILES = [
   "repo/tools.json",
   "meme-ingest/fork.md",
 ];
-/** agents/ 下的全部子 Agent 目录（Spec §2：两个画图 Agent、浏览器、新闻、画师、调研、EH、沙盒、代码助理、Context-Fork 表情入库）。 */
+/** agents/ 下的全部子 Agent 目录（Spec §2：两个画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、沙盒、代码助理、Context-Fork 表情入库）。 */
 const AGENT_DIRS = [
-  "browser", "draw", "drawer", "eh", "local-draw", "meme-ingest", "news", "repo", "research", "sandbox",
+  "browser", "draw", "drawer", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "repo", "research", "sandbox",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */

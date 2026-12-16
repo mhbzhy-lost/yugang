@@ -1,0 +1,114 @@
+/**
+ * 宿主附注渲染（Spec §3.4.3）：全部文案经 prompt/messages.md 的 `engage_policy_*` 模板渲染，src/ 不内嵌模型可见文案。
+ *  - guide 模式按客观场感三选一：dense / quiet / neutral；
+ *  - planner 判 reply 时给切入角度与重点消息（`[m:id]` 已在捕获时核验为真实 id），再补一行客观场感；
+ *  - 整段以 `[群聊旁听状态]` 开头、内部不得有空行（compact 剥离按段落识别，prompt-guard 按标签防伪）。
+ * 任何渲染异常都只返回 undefined（放行无附注），绝不阻断群聊。
+ */
+import { renderTemplate } from "../prompt/index.ts";
+import type { SocialStateSnapshot } from "./types.ts";
+
+export type GuideMood = "dense" | "quiet" | "neutral";
+
+export type GuidanceMessages = Readonly<Record<string, string | undefined>>;
+
+/** 近 10 分钟鱼插话次数达到此值 → dense。 */
+export const GUIDE_DENSE_SPEAKS = 3;
+/** 占屏比（%）与发言轮数同时达到 → dense。 */
+export const GUIDE_DENSE_SHARE = 35;
+export const GUIDE_DENSE_SHARE_SPEAKS = 2;
+/** 距上次发言（毫秒）与连续未开口拍数同时达到 → quiet。 */
+export const GUIDE_QUIET_MS = 30 * 60_000;
+export const GUIDE_QUIET_BEATS = 3;
+
+export function classifyGuideMood(snapshot: SocialStateSnapshot): GuideMood {
+  if (
+    snapshot.botSpeaksInWindow >= GUIDE_DENSE_SPEAKS
+    || (snapshot.botSharePercent >= GUIDE_DENSE_SHARE && snapshot.botSpeaksInWindow >= GUIDE_DENSE_SHARE_SPEAKS)
+  ) {
+    return "dense";
+  }
+  if (
+    snapshot.msSinceLastBotSpeak !== undefined
+    && snapshot.msSinceLastBotSpeak >= GUIDE_QUIET_MS
+    && snapshot.consecutiveQuietBeats >= GUIDE_QUIET_BEATS
+  ) {
+    return "quiet";
+  }
+  return "neutral";
+}
+
+/** 客观场感三选一对应的模板（逐字面量引用 messages key，供死文案守卫识别）。 */
+function objectiveTemplate(mood: GuideMood, messages: GuidanceMessages): string | undefined {
+  switch (mood) {
+    case "dense":
+      return messages["engage_policy_guide_dense"];
+    case "quiet":
+      return messages["engage_policy_guide_quiet"];
+    default:
+      return messages["engage_policy_guide_neutral"];
+  }
+}
+
+function objectiveLine(snapshot: SocialStateSnapshot, messages: GuidanceMessages): string | undefined {
+  const mood = classifyGuideMood(snapshot);
+  const template = objectiveTemplate(mood, messages);
+  if (!template) return undefined;
+  if (mood === "dense") {
+    return renderTemplate(template, {
+      speaks: String(snapshot.botSpeaksInWindow),
+      peers: String(snapshot.peerMsgsInWindow),
+      share: String(snapshot.botSharePercent),
+    });
+  }
+  if (mood === "quiet") {
+    const minutes = Math.max(1, Math.round((snapshot.msSinceLastBotSpeak ?? 0) / 60_000));
+    return renderTemplate(template, { minutes: String(minutes), beats: String(snapshot.consecutiveQuietBeats) });
+  }
+  return template;
+}
+
+/** 把若干行拼成一段附注：`[群聊旁听状态]` 开头，行间单换行，空行剔除。 */
+export function joinGuidance(lines: readonly (string | undefined)[], messages: GuidanceMessages): string | undefined {
+  const header = messages["engage_policy_header"];
+  if (!header) return undefined;
+  const body = lines
+    .filter((line): line is string => typeof line === "string" && line.trim().length > 0)
+    .flatMap((line) => line.split(/\r?\n/))
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (body.length === 0) return undefined;
+  return [header, ...body].join("\n");
+}
+
+/** guide 模式（含 planner 降级）：只按客观场感出附注。 */
+export function renderGuideGuidance(snapshot: SocialStateSnapshot, messages: GuidanceMessages): string | undefined {
+  try {
+    return joinGuidance([objectiveLine(snapshot, messages)], messages);
+  } catch {
+    return undefined;
+  }
+}
+
+/** planner 判 reply：切入角度 + 重点消息 + 一行客观场感；角度与重点都缺时退化为纯客观场感。 */
+export function renderPlannerGuidance(
+  snapshot: SocialStateSnapshot,
+  focus: { readonly angle?: string; readonly targetMsgId?: string },
+  messages: GuidanceMessages,
+): string | undefined {
+  try {
+    const lines: (string | undefined)[] = [];
+    if (focus.angle) {
+      const template = messages["engage_policy_planner_line"];
+      lines.push(template ? renderTemplate(template, { angle: focus.angle }) : undefined);
+    }
+    if (focus.targetMsgId) {
+      const template = messages["engage_policy_planner_target"];
+      lines.push(template ? renderTemplate(template, { id: focus.targetMsgId }) : undefined);
+    }
+    lines.push(objectiveLine(snapshot, messages));
+    return joinGuidance(lines, messages);
+  } catch {
+    return undefined;
+  }
+}

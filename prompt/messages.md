@@ -41,6 +41,16 @@ forward_read_failed: [转发合集读取失败]
 
 video_attachment: [视频 {{ref}} {{name}}]
 
+# 群聊发言策略中间件（src/engage-policy/）的宿主附注：拼在自由拍 user content 尾部、> 消息结束 之后，作为独立段落（内部不得有空行）；
+# compact.ts 的 HOST_TAIL_STRIP_PREFIXES 剥离、prompt-guard.ts 的 SPOOFED_BRACKET_TAG_RE 防伪均认 header 标签。
+# guide 模式按客观场感三选一；planner 判 reply 时给切入角度与重点消息（[m:id] 必须是本拍或近期出现过的真实 id）。
+engage_policy_header: [群聊旁听状态]
+engage_policy_planner_line: 建议切入：{{angle}}（可参考结合眼前群聊自然接话，不须强行逐条回）
+engage_policy_planner_target: 重点可接消息 [m:{{id}}]
+engage_policy_guide_dense: 近 10 分钟你已插话 {{speaks}} 次（群友 {{peers}} 条，你占 {{share}}%），这拍若无强话头可直接沉默不调 say_*，把屏幕留给群友。
+engage_policy_guide_quiet: 你已安静看屏约 {{minutes}} 分钟（连续略过 {{beats}} 拍），若本拍没有真正值得接的话头可以继续不说话，但别彻底消失：有自然话头就接一句。
+engage_policy_guide_neutral: 旁听常态：默认只看不说，仅在话头正好落在你熟领域、或你能给出别人给不了的增量时接一句。
+
 # 出口共享：四个 say_* 的策略码、回执与轮内状态
 say_sent: 已发到群里
 say_once: 这一轮已经开口 3 次了，就此打住

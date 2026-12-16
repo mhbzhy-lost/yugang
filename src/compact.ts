@@ -833,6 +833,7 @@ const HOST_TAIL_STRIP_PREFIXES = [
   "[收图提示]",
   "[在途任务]",
   "[子代理回执]",
+  "[群聊旁听状态]",
 ] as const;
 
 /**

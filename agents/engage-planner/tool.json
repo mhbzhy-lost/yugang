@@ -1,0 +1,15 @@
+{
+  "name": "submit_engage_decision",
+  "description": "提交你对这一拍的旁听裁判结论：action 为 reply 或 no_reply，reason 简述依据；选 reply 时尽量给出 targetMsgId 与 angle。",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": { "type": "string", "enum": ["reply", "no_reply"] },
+      "reason": { "type": "string", "minLength": 1, "maxLength": 120 },
+      "targetMsgId": { "type": "string", "description": "建议主鱼重点接的那条消息 id：必须是 [本拍新消息] 或 [近期旁听] 里出现过的 [m:id] 中的 id；不要编造。" },
+      "angle": { "type": "string", "maxLength": 60, "description": "一句话点明切入角度或值得接的理由，不替主鱼写台词。" }
+    },
+    "required": ["action", "reason"],
+    "additionalProperties": false
+  }
+}

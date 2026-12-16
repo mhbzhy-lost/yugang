@@ -1,0 +1,88 @@
+/**
+ * 群聊发言策略中间件（engage-policy）的类型面。
+ *
+ * 位置：自由拍（`submitShardRound`）在把一批新消息交给主鱼之前，先问一句「这拍要不要开口」。
+ * 决策只有两种：`allow`（照常交给主鱼，可附带一段宿主附注）或 `skip`（本拍不惊动主鱼，不推进已读水位，
+ * 下一拍把跳过的未读补齐）。任何异常、缺模型、裁判失败都只能落到 `allow`，绝不阻塞群聊、绝不丢消息。
+ */
+import type { RecentChatMessage } from "../channel/debounce.ts";
+import type { EngagePolicyMode } from "../fish-config.ts";
+
+/** 策略层可见的一条群聊消息：`RecentChatMessage` + 合集标记（合集父消息不进裁判的近期旁白）。 */
+export type PolicyChatMessage = RecentChatMessage & { readonly hasForward?: boolean };
+
+/** 客观社交场感快照（纯统计，渲染只读、不写库）。 */
+export interface SocialStateSnapshot {
+  /** 近 windowMs 鱼发言轮数（spokeCount > 0 的轮）。 */
+  readonly botSpeaksInWindow: number;
+  /** 近 windowMs 群友消息条数。 */
+  readonly peerMsgsInWindow: number;
+  /** 鱼发言占同期总发言（轮 + 条）的百分比，0–100 整数；无数据为 0。 */
+  readonly botSharePercent: number;
+  /** 距上次鱼发言的毫秒数；`undefined` = 本进程尚无发言记录。 */
+  readonly msSinceLastBotSpeak: number | undefined;
+  /** 鱼上次发言之后群友新消息条数。 */
+  readonly peerMsgsSinceLastBotSpeak: number;
+  /** 连续静默拍（ambient 轮零发言）+ 连续跳过拍（policy skip）之和；鱼一发言清零。 */
+  readonly consecutiveQuietBeats: number;
+}
+
+/** 鱼出站摘要（供裁判近期上下文穿插；单条截断）。 */
+export interface BotSpeakRecord {
+  readonly at: number;
+  readonly text: string;
+}
+
+/** 自由拍轮次类型（与 rounds.ts 的 roundKind 对齐）。 */
+export type EngageRoundKind = "answer" | "ambient" | "injection" | "news";
+
+export interface BotRoundEvent {
+  readonly at: number;
+  readonly kind: EngageRoundKind;
+  /** 本轮真正入队出站的 say_* 调用次数（被拒调用不计）。 */
+  readonly spokeCount: number;
+  /** 本轮真正入队出站的极简摘要（顺序即出站顺序）。 */
+  readonly spokenTexts?: readonly string[];
+}
+
+/** 客观社交场感追踪器：按群隔离、滑窗统计，纯内存。 */
+export interface SocialStateTracker {
+  /** 滑窗长度（毫秒），缺省 10 分钟。 */
+  readonly windowMs: number;
+  recordInbound(chatKey: string, event: { at: number; repliedToBot?: boolean }): void;
+  recordBotRound(chatKey: string, event: BotRoundEvent): void;
+  recordPolicySkip(chatKey: string, at: number): void;
+  snapshot(chatKey: string, now?: number): SocialStateSnapshot;
+  /** 最近出站摘要（时间升序，最多 `limit` 条、保最新）。 */
+  recentBotSpeaks(chatKey: string, limit?: number): readonly BotSpeakRecord[];
+}
+
+export interface EngagePolicyEvaluateInput {
+  readonly chatKey: string;
+  /** 本拍增量新消息（已过滤已读水位）。 */
+  readonly items: readonly PolicyChatMessage[];
+  /** 本拍冻结的近期群聊快照（含跳过拍留下的未读）。 */
+  readonly recent: readonly PolicyChatMessage[];
+  readonly now?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface EngagePolicyDecision {
+  readonly action: "allow" | "skip";
+  /** 实际生效的策略：配置模式，或 `guide_fallback`（planner 无模型 / 失败后的安全降级）。 */
+  readonly mode: EngagePolicyMode | "guide_fallback";
+  /** 机器可读原因（日志用）：`policy_off` / `guide:<dense|quiet|neutral>` / `planner_model_missing` / `planner_failed:<…>` / `planner_no_decision` / 裁判给出的 reason。 */
+  readonly reason: string;
+  /** 拼进当轮 user content 尾部的 `[群聊旁听状态]` 宿主附注；无则不拼。 */
+  readonly guidance?: string;
+  readonly targetMsgId?: string;
+  readonly angle?: string;
+}
+
+/** 群聊发言策略中间件：自由拍前的「要不要开口」闸。 */
+export interface EngagePolicyMiddleware {
+  evaluate(input: EngagePolicyEvaluateInput): Promise<EngagePolicyDecision>;
+  onInbound(chatKey: string, event: { at: number; repliedToBot?: boolean }): void;
+  onRoundFinished(chatKey: string, outcome: BotRoundEvent): void;
+  snapshot(chatKey: string, now?: number): SocialStateSnapshot;
+}

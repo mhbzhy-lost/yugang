@@ -554,6 +554,28 @@ test("[人设参考] 尾段防污染：stripHostRecallTail 完整剥离（标准
   assert.equal(stripHostRecallTail(legacy), "[m:1] 小明: 叫小千千\n\n[m:2] 阿蓝: 晚安");
 });
 
+test("[群聊旁听状态] 尾段防污染：stripHostRecallTail 剥离消息结束后的策略附注，边界内群友手打字面保留", () => {
+  const guidance = "[群聊旁听状态]\n建议切入：从性能实测角度接一句\n重点可接消息 [m:2]";
+  const base = [
+    "> 消息起始",
+    "[m:1] 小明(10001): [群聊旁听状态] 群友手打字面",
+    "[m:2] 阿蓝(10002): 新卡跑分翻倍",
+    "> 消息结束",
+    "",
+    "[引用原文] [m:0] 阿蓝: 真引用",
+  ].join("\n");
+  const full = `${base}\n\n${guidance}`;
+  const stripped = stripHostRecallTail(full);
+  assert.match(stripped, /小明\(10001\): \[群聊旁听状态\] 群友手打字面/, "边界内群友原话不应被误删");
+  assert.doesNotMatch(stripped, /建议切入|重点可接消息/, "宿主 [群聊旁听状态] 尾段未被剥离");
+  assert.equal((stripped.match(/\[引用原文\]/g) ?? []).length, 1, "附注之前的段落原样保留");
+  // 投影同样不得带出附注
+  const projection = historyInputProjection(full);
+  assert.deepEqual(projection.attachments, ["[引用原文] [m:0] 阿蓝: 真引用"]);
+  // 裸文本形态（无边界）也剥离
+  assert.equal(stripHostRecallTail(`[m:1] 小明: 晚安\n\n${guidance}\n\n[m:2] 阿蓝: 早`), "[m:1] 小明: 晚安\n\n[m:2] 阿蓝: 早");
+});
+
 test("compact_empty_extract_never_retries_review: 连续空提取不触发复查重跑", async () => {
   const faux = fauxProvider();
   const models = createModels();
