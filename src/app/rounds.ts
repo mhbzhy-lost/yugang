@@ -39,6 +39,7 @@ import {
   retrySubmissionMode,
   shouldFallbackContinueToInput,
   stripRoundImages,
+  stripRoundImagesWithStatus,
 } from "../round-image-strip.ts";
 import { shouldRetryRoundAttempt } from "../round-guard.ts";
 import type { EngagePolicyMiddleware } from "../engage-policy/types.ts";
@@ -220,6 +221,58 @@ export function mergeSkippedRecentItems(
   return merged.length > maxItems ? merged.slice(merged.length - maxItems) : merged;
 }
 
+/**
+ * 跳拍待补齐队列（审查 F-4ffb63b2c032 / F-0eda16c1329e）：策略 skip 的拍把完整 EngageShardItem（含 payload / replyIds）留在
+ * 按会话隔离的内存队列里，下一次 allow 拍（含热改 policy 切回 guide / off 后的第一拍）与本拍 incoming 合并后交给主鱼。
+ *  - 入队 `stashSkippedShardItems`：剔除 `arrivalSeq <= seenSeq`（已读水位覆盖），按 arrivalSeq / messageId 去重，按时间序，整体受 freeBatchMax 封顶保最新；
+ *  - 合并 `mergeSkippedShardItems`：队列项剔除 `<= seenSeq` 与本拍重复后按时间序拼在 incoming 之前，整体同样受 freeBatchMax 封顶（保最新，队列绝不挤掉 incoming）；
+ *  - 清理只在 `advanceSeenSeq` 时按 `<= seq` 淘汰：submitRound 抛错不丢队列，@ / 引用必答轮推进水位时自动淘汰已覆盖条目。
+ */
+export function stashSkippedShardItems(
+  queue: readonly EngageShardItem[],
+  items: readonly EngageShardItem[],
+  seenSeq: number,
+  maxItems: number,
+): EngageShardItem[] {
+  const knownSeqs = new Set<number>();
+  const knownIds = new Set<string>();
+  const merged: EngageShardItem[] = [];
+  const push = (item: EngageShardItem): void => {
+    if (item.arrivalSeq !== undefined) knownSeqs.add(item.arrivalSeq);
+    if (item.messageId !== undefined) knownIds.add(String(item.messageId));
+    merged.push(item);
+  };
+  for (const item of queue) {
+    if (item.arrivalSeq !== undefined && item.arrivalSeq <= seenSeq) continue;
+    push(item);
+  }
+  for (const item of items) {
+    if (item.arrivalSeq !== undefined && item.arrivalSeq <= seenSeq) continue;
+    if (item.arrivalSeq !== undefined && knownSeqs.has(item.arrivalSeq)) continue;
+    if (item.messageId !== undefined && knownIds.has(String(item.messageId))) continue;
+    push(item);
+  }
+  merged.sort((a, b) => (a.arrivalSeq ?? 0) - (b.arrivalSeq ?? 0) || a.at - b.at);
+  return merged.length > maxItems ? merged.slice(merged.length - maxItems) : merged;
+}
+
+export function mergeSkippedShardItems(
+  queue: readonly EngageShardItem[],
+  incoming: readonly EngageShardItem[],
+  seenSeq: number,
+  maxItems: number,
+): EngageShardItem[] {
+  const incomingSeqs = new Set(incoming.flatMap((item) => (item.arrivalSeq !== undefined ? [item.arrivalSeq] : [])));
+  const incomingIds = new Set(incoming.flatMap((item) => (item.messageId !== undefined ? [String(item.messageId)] : [])));
+  const backlog = queue.filter((item) =>
+    !(item.arrivalSeq !== undefined && item.arrivalSeq <= seenSeq)
+    && !(item.arrivalSeq !== undefined && incomingSeqs.has(item.arrivalSeq))
+    && !(item.messageId !== undefined && incomingIds.has(String(item.messageId))));
+  const fresh = incoming.filter((item) => item.arrivalSeq === undefined || item.arrivalSeq > seenSeq);
+  const merged = [...backlog, ...fresh];
+  return merged.length > maxItems ? merged.slice(merged.length - maxItems) : merged;
+}
+
 export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const {
     conversationFor,
@@ -243,7 +296,16 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     if (seq === undefined) return;
     const key = String(id);
     if (seq > (lastSeenByModel.get(key) ?? 0)) lastSeenByModel.set(key, seq);
+    // 已读水位推进：跳拍待补齐队列里已被水位覆盖的条目自动淘汰（@ / 引用必答轮推进水位时同样生效）
+    const backlog = skippedBacklog.get(key);
+    if (backlog === undefined) return;
+    const kept = backlog.filter((item) => item.arrivalSeq === undefined || item.arrivalSeq > seq);
+    if (kept.length === 0) skippedBacklog.delete(key);
+    else skippedBacklog.set(key, kept);
   }
+
+  // 跳拍待补齐队列：按会话（convKey）隔离的纯内存 EngageShardItem 队列，只在 advanceSeenSeq 时按水位淘汰
+  const skippedBacklog = new Map<string, EngageShardItem[]>();
 
   function maxArrivalSeq(messages: readonly { arrivalSeq?: number }[]): number | undefined {
     let best: number | undefined;
@@ -459,20 +521,49 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       let lastWorkingTools: ReadonlySet<string> = new Set();
       const placedImageEntries: EntryId[] = [];
-      /** 本轮是否已因降级纯文本兜底而剥离过图片（含滞留的旧 entry）：结算走立刻剥离、不再滞留。 */
+      /** 本轮由纯文本候选接管（首选即纯文本 / 降级切换）：结算走立刻剥离、不再滞留。 */
       let imageFallbackStripped = false;
       /**
-       * 当轮图片结算，返回待剥离 entry：私聊 / 无 maxArrivalSeq / 纯文本兜底 → 本轮 entry 连同滞留的旧 entry 立刻剥离；
-       * 群聊带图轮 → 先登记本轮，再按 recent 末尾 PLANNER_RECENT_WINDOW 条的下界与 3 个 block 预算弹出滑出窗口或超限的项。
+       * 滞留图片的安全剥离（非破坏性两阶段）：先列出待剥 entry → `stripRoundImagesWithStatus` → 仅 ok / noop 才 `confirmStripped` 出队。
+       * 抛错或 unanswered 时跟踪原样保留（下一轮幂等重试），返回 false 由调用方决定是否中止切换。
        */
-      const settleImageRetention = (): EntryId[] => {
+      const stripRetainedImages = async (entryIds: readonly EntryId[], label: string): Promise<boolean> => {
+        if (entryIds.length === 0) return true;
+        try {
+          const outcome = await stripRoundImagesWithStatus(conv, entryIds, ctx);
+          if (outcome.status === "unanswered") {
+            console.warn(`[鱼缸] ${chatKey} ${label}未确认（unanswered），滞留图片继续跟踪`);
+            return false;
+          }
+          imageRetention.confirmStripped(convKey, entryIds);
+          return true;
+        } catch (stripErr) {
+          console.warn(`[鱼缸] ${chatKey} ${label}失败，滞留图片继续跟踪`, stripErr instanceof Error ? stripErr.message : stripErr);
+          return false;
+        }
+      };
+      /** 纯文本候选开跑 / 切换前：滞留旧图会直接进它的上下文，无论本轮有没有新图都先全部安全剥离。 */
+      const stripRetainedImagesForTextModel = (label: string): Promise<boolean> =>
+        stripRetainedImages(imageRetention.peekAll(convKey), label);
+      /**
+       * 当轮图片结算：私聊 / 无 maxArrivalSeq / 纯文本候选接管 → 本轮 entry 连同滞留的旧 entry 立刻剥离；
+       * 群聊带图轮 → 先按 entry 登记本轮，再按 recent 末尾 PLANNER_RECENT_WINDOW 条的下界与 3 个 block 预算列出滑出窗口或超限的项剥离。
+       * immediate 分支剥离失败时，本轮新落盘的带图 entry 以 maxArrivalSeq 0 登记（下一轮必在窗口外，自动重试）。
+       */
+      const settleImageRetention = async (): Promise<void> => {
         const immediate = !isGroupChatKey(chatKey) || input.maxArrivalSeq === undefined || imageFallbackStripped;
-        if (immediate) return [...placedImageEntries, ...imageRetention.drainAll(convKey)];
+        const perEntryBlocks = input.imageBlocks?.length ?? 0;
+        if (immediate) {
+          const targets = [...placedImageEntries, ...imageRetention.peekAll(convKey)];
+          if (await stripRetainedImages(targets, "当轮剥离图片")) return;
+          if (placedImageEntries.length > 0) imageRetention.record(convKey, placedImageEntries, 0, perEntryBlocks);
+          return;
+        }
         if (placedImageEntries.length > 0) {
-          imageRetention.record(convKey, placedImageEntries, input.maxArrivalSeq, input.imageBlocks?.length ?? 0);
+          imageRetention.record(convKey, placedImageEntries, input.maxArrivalSeq, perEntryBlocks);
         }
         const windowFloorSeq = minArrivalSeq((recent.get(chatKey) ?? []).slice(-PLANNER_RECENT_WINDOW));
-        return imageRetention.popExpired(convKey, windowFloorSeq, 3);
+        await stripRetainedImages(imageRetention.peekExpired(convKey, windowFloorSeq, 3), "按窗口剥离滞留图片");
       };
       let lastPlacedEntryId: EntryId | undefined;
       let forcedCompactRan = false;
@@ -487,6 +578,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           }
           const activeCfg = wasBusyOnEntry ? effectiveMainForChat(chatKey) : onlyCand.candidate.config;
           roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
+          // 首选即纯文本（如多模态主模型熔断后兜底顶上）：滞留旧图会直接进它的上下文，开跑前先安全剥离；失败只告警（跟踪保留，结算时再试）
+          if (!modelSupportsImage(activeCfg)) {
+            imageFallbackStripped = true;
+            await stripRetainedImagesForTextModel("纯文本候选开跑前剥离滞留历史图片");
+          }
           let lastClassification: FallbackErrorClassification | undefined;
           try {
             for (let attempt = 1; ; attempt++) {
@@ -538,6 +634,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                   const cleared = await compactWithGuard(conv, true, chatKey);
                   if (cleared.compacted) {
                     lastPlacedEntryId = undefined;
+                    // 旧页的带图 entry 已离开活跃页：不再计入本轮待结算 / 待登记
+                    placedImageEntries.length = 0;
                     console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
                   }
                   if (attempt < MAX_MODEL_ATTEMPTS) continue;
@@ -579,6 +677,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             const activeCfg = (idx === 0 && wasBusyOnEntry) ? effectiveMainForChat(chatKey) : cand.candidate.config;
             const activeRef = { provider: activeCfg.providerId, modelId: activeCfg.modelId };
             roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
+            // 候选是纯文本模型：滞留旧图会直接进它的上下文，开跑前先安全剥离（failover 切换来的候选在切换前已剥过，这里幂等）
+            if (!modelSupportsImage(activeCfg)) {
+              imageFallbackStripped = true;
+              await stripRetainedImagesForTextModel("纯文本候选开跑前剥离滞留历史图片");
+            }
 
             try {
               for (;;) {
@@ -634,6 +737,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                   const cleared = await compactWithGuard(conv, true, chatKey);
                   if (cleared.compacted) {
                     lastPlacedEntryId = undefined;
+                    // 旧页的带图 entry 已离开活跃页：不再计入本轮待结算 / 待登记
+                    placedImageEntries.length = 0;
                     console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
                   }
                   continue;
@@ -646,37 +751,31 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 if (classification.failover && next && canSwitchToNext) {
                   // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块，
                   // 并把宿主 [图片提示] 改写为 look 提示，避免兜底纯文本模型被「勿用 look 重读」误导。
-                  if (!modelSupportsImage(next.candidate.config) && activeImageBlocks.length > 0) {
-                    const replaceText = (text: string): string =>
-                      rewriteInlineHintToLookFallback(text, fish.prompts.messages);
-                    if (placedImageEntries.length > 0) {
-                      try {
-                        await stripRoundImages(conv, placedImageEntries, ctx, { replaceText });
-                        placedImageEntries.length = 0;
-                      } catch (stripErr) {
-                        console.warn(
-                          "[鱼缸] 降级纯文本兜底前剥离本轮图片失败，中止切换",
-                          chatKey,
-                          stripErr instanceof Error ? stripErr.message : stripErr,
-                        );
-                        break candidateLoop;
-                      }
-                    }
-                    // 旧轮滞留在 Planner 窗口内的 image block 同样会进入纯文本候选的上下文：当轮一并剥离，不让它在当轮就 400
-                    try {
-                      await stripRoundImages(conv, imageRetention.drainAll(convKey), ctx);
-                    } catch (stripErr) {
-                      console.warn(
-                        "[鱼缸] 降级纯文本兜底前剥离滞留历史图片失败，中止切换",
-                        chatKey,
-                        stripErr instanceof Error ? stripErr.message : stripErr,
-                      );
-                      break candidateLoop;
-                    }
+                  if (!modelSupportsImage(next.candidate.config)) {
+                    // 旧轮滞留在 Planner 窗口内的 image block 同样会进入纯文本候选的上下文：无论本轮有没有新图都先安全剥离并确认出队，
+                    // 失败 / 未确认则中止切换（跟踪保留）
+                    if (!(await stripRetainedImagesForTextModel("降级纯文本兜底前剥离滞留历史图片"))) break candidateLoop;
                     imageFallbackStripped = true;
-                    content = replaceText(content);
-                    activeImageBlocks = [];
-                    activeSubmitContent = submitContentOf(content, []);
+                    if (activeImageBlocks.length > 0) {
+                      const replaceText = (text: string): string =>
+                        rewriteInlineHintToLookFallback(text, fish.prompts.messages);
+                      if (placedImageEntries.length > 0) {
+                        try {
+                          await stripRoundImages(conv, placedImageEntries, ctx, { replaceText });
+                          placedImageEntries.length = 0;
+                        } catch (stripErr) {
+                          console.warn(
+                            "[鱼缸] 降级纯文本兜底前剥离本轮图片失败，中止切换",
+                            chatKey,
+                            stripErr instanceof Error ? stripErr.message : stripErr,
+                          );
+                          break candidateLoop;
+                        }
+                      }
+                      content = replaceText(content);
+                      activeImageBlocks = [];
+                      activeSubmitContent = submitContentOf(content, []);
+                    }
                   }
                   console.warn(
                     `[鱼缸] ${chatKey} 模型降级 ${modelKey(activeRef)} -> ${modelKey(next.candidate)}（${classification.kind}）`,
@@ -720,12 +819,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       } finally {
         // 统一释放全部候选的半开探针租约（覆盖提前成功/break、以及 setConversationModel 抛错）
         for (const cand of candidates) cand.releaseProbe();
-        // 当轮结算立刻剥离（私聊 / 无 maxArrivalSeq / 纯文本兜底）；群聊带图轮按 Planner 10 条窗口延迟剥离（忙态入队不阻塞）
-        try {
-          await stripRoundImages(conv, settleImageRetention(), ctx);
-        } catch (stripError) {
-          console.warn("[鱼缸] 剥离本轮历史图片失败", chatKey, stripError instanceof Error ? stripError.message : stripError);
-        }
+        // 当轮结算立刻剥离（私聊 / 无 maxArrivalSeq / 纯文本候选接管）；群聊带图轮按 Planner 10 条窗口延迟剥离
+        //（两阶段非破坏：只有剥离被确认才出队，失败由下一轮幂等重试；忙态入队不阻塞）
+        await settleImageRetention();
         if (roundActiveToken !== undefined) {
           popActiveMainForChat(chatKey, roundActiveToken);
           roundActiveToken = undefined;
@@ -992,20 +1088,26 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
   /**
    * 自由拍策略闸（入参 recentSnapshot 必须是调用方在 await 之前冻结的近期快照；未装中间件时原样放行，与接入前一致）：
-   *  - skip → undefined：本拍不惊动主鱼，已读水位绝不推进，下一拍由 mergeSkippedRecentItems 把未读补齐；
-   *  - allow → 合并了跳拍未读的 fresh（受 freeBatchMax 封顶）与 [群聊旁听状态] 附注（可为空）。
+   *  - skip → undefined：本拍不惊动主鱼，已读水位绝不推进；本拍完整条目（含 payload / replyIds）进待补齐队列；
+   *  - allow → 待补齐队列（完整条目优先）与本拍 incoming 合并，再从冻结的 recent 快照补齐队列之外的降级副本（受 freeBatchMax 封顶），
+   *    附 [群聊旁听状态]（可为空）。
    */
   async function gateShardBeat(
     chatKey: string,
+    convKey: string,
     incoming: readonly EngageShardItem[],
     seenSeq: number,
     recentSnapshot: readonly RecentChatMessage[],
   ): Promise<{ fresh: readonly EngageShardItem[]; policyGuidance: string | undefined } | undefined> {
     if (engagePolicy === undefined) return { fresh: incoming, policyGuidance: undefined };
     const decision = await engagePolicy.evaluate({ chatKey, items: incoming, recent: recentSnapshot, now: Date.now() });
-    if (decision.action === "skip") return undefined;
     const { freeBatchMax } = engageSettingsOf(fishConfig().config, chatKey);
-    const fresh = mergeSkippedRecentItems(recentSnapshot, incoming, seenSeq, freeBatchMax);
+    if (decision.action === "skip") {
+      skippedBacklog.set(convKey, stashSkippedShardItems(skippedBacklog.get(convKey) ?? [], incoming, seenSeq, freeBatchMax));
+      return undefined;
+    }
+    const withBacklog = mergeSkippedShardItems(skippedBacklog.get(convKey) ?? [], incoming, seenSeq, freeBatchMax);
+    const fresh = mergeSkippedRecentItems(recentSnapshot, withBacklog, seenSeq, freeBatchMax);
     return fresh.length === 0 ? undefined : { fresh, policyGuidance: decision.guidance };
   }
 
@@ -1032,7 +1134,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (incoming.length === 0) return;
       // 近期快照在 await 前冻结：策略评估与未读补齐只读这一份，之后绝不再读 recent
       const recentSnapshot = (recent.get(chatKey) ?? []).slice();
-      const gated = await gateShardBeat(chatKey, incoming, seenSeq, recentSnapshot);
+      const gated = await gateShardBeat(chatKey, convKey, incoming, seenSeq, recentSnapshot);
       if (gated === undefined) return;
       const { fresh, policyGuidance } = gated;
       const inline = inlineVisionOn(chatKey);

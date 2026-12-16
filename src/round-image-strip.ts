@@ -7,7 +7,8 @@
  *     延迟剥离（`createWindowImageRetention`）——image block 仍落在 Planner 最近读取窗口内时保留，滑出窗口或滞留
  *     超过 3 个 block 才在后续轮的 `finally` 里统一剥离，既避免关联图分落相邻两拍时第 2 拍跨拍失明，又把前缀缓存
  *     失效限制在尾部窗口内。剥离通过 pi-durable 的 `ContextEdit`（`fish.image_strip`）仅替换带图 user entry 为
- *     纯文本 messages，忙态入队后直接返回不阻塞等待，避免并发必答轮死锁。
+ *     纯文本 messages，忙态入队后直接返回不阻塞等待，避免并发必答轮死锁；跟踪队列采用非破坏性两阶段
+ *     （peek → `stripRoundImagesWithStatus` → 仅 ok / noop 才 confirm），剥离失败时活跃页残留图绝不脱离跟踪与预算。
  */
 import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
@@ -52,21 +53,30 @@ export function stripImagesFromMessages(
   return { changed, messages: next };
 }
 
+/** 剥离结果三态：`ok`（write 已结算 done / queued，可确认移除跟踪）、`noop`（目标已无图或已离开活跃页，可安全确认移除）、`unanswered`（不可确认移除）。 */
+export type StripImagesStatus = "ok" | "noop" | "unanswered";
+
+export interface StripImagesOutcome {
+  readonly status: StripImagesStatus;
+  /** 本次 write 替换的带图 entry 数（noop / unanswered 恒为 0）。 */
+  readonly stripped: number;
+}
+
 /**
- * 仅对本轮落盘且仍在活跃上下文中带有 image block 的 entry 写入一次 `fish.image_strip` edit。
- * - 基底取 `view.contributions[i]`，保证幂等（已剥离的不再重复写入）；
- * - 目标已因强制换页退出活跃页或无图时安静返回 0，绝不提交空 `edits: []`；
- * - 忙态下 write 进入 `pi.inbox` 排队（status === "queued"）时立刻返回，不 `wait()` 防死锁；
- * - `status === "unanswered"`（如 stale）返回 0。
+ * 仅对仍在活跃上下文中带有 image block 的目标 entry 写入一次 `fish.image_strip` edit，并返回明确状态（两阶段剥离的第一阶段）：
+ * - 基底取 `view.contributions[i]`，保证幂等（已剥离的不再重复写入）；`conv.context` / `conv.submit` / `sub.status` 抛错原样上抛，由调用方保留跟踪；
+ * - 目标已因强制换页退出活跃页或无图 → `"noop"`（绝不提交空 `edits: []`），跟踪可安全移除；
+ * - 忙态下 write 进入 `pi.inbox` 排队（status === "queued"）时立刻返回不 `wait()` 防死锁，视为 `"ok"`；
+ * - `status === "unanswered"`（如 stale）→ `"unanswered"`，调用方不得移除跟踪（下一轮幂等重试）。
  */
-export async function stripRoundImages(
+export async function stripRoundImagesWithStatus(
   conv: Conversation,
   entryIds: readonly EntryId[],
   context: Context,
   options?: StripImagesOptions,
-): Promise<number> {
+): Promise<StripImagesOutcome> {
   const targets = new Set(entryIds);
-  if (targets.size === 0) return 0;
+  if (targets.size === 0) return { status: "noop", stripped: 0 };
 
   const view = await conv.context(context);
   const edits: ContextEdit[] = [];
@@ -78,7 +88,7 @@ export async function stripRoundImages(
     if (!stripped.changed) continue;
     edits.push({ target: entry.id, action: "replace", messages: stripped.messages });
   }
-  if (edits.length === 0) return 0;
+  if (edits.length === 0) return { status: "noop", stripped: 0 };
 
   const sub = await conv.submit(
     {
@@ -88,8 +98,18 @@ export async function stripRoundImages(
     context,
   );
   const rec = await sub.status(context);
-  if (rec.status === "unanswered") return 0;
-  return edits.length;
+  if (rec.status === "unanswered") return { status: "unanswered", stripped: 0 };
+  return { status: "ok", stripped: edits.length };
+}
+
+/** 兼容包装：只关心替换了多少个 entry（unanswered 视为 0）；需要区分「未确认」的调用方一律用 `stripRoundImagesWithStatus`。 */
+export function stripRoundImages(
+  conv: Conversation,
+  entryIds: readonly EntryId[],
+  context: Context,
+  options?: StripImagesOptions,
+): Promise<number> {
+  return stripRoundImagesWithStatus(conv, entryIds, context, options).then((outcome) => outcome.stripped);
 }
 
 /** 轮内重试提交模式：当前活跃页已有本轮落盘输入时优先复用（continue），否则重新 input。 */
@@ -127,23 +147,32 @@ export function shouldFallbackContinueToInput(result: SettledSubmissionRecord): 
  */
 export const PLANNER_RECENT_WINDOW = 10;
 
-/** 一轮落盘的带图 entry：entry 列表、本轮覆盖的最大 arrivalSeq、image block 数。 */
+/** 一个被跟踪的带图 entry：本轮覆盖的最大 arrivalSeq 与它自身携带的 image block 数。 */
 export interface RetainedImageEntry {
-  readonly entryIds: readonly EntryId[];
+  readonly entryId: EntryId;
   readonly maxArrivalSeq: number;
   readonly blockCount: number;
 }
 
+/**
+ * 非破坏性两阶段剥离的跟踪队列：peek 只「列出」待剥离项，真正的剥离（`stripRoundImagesWithStatus`）拿到 ok / noop 后才
+ * `confirmStripped` 出队；抛错或 unanswered 时跟踪原样保留，下一轮幂等重试，活跃页残留永远不会脱离 3 个 block 预算。
+ */
 export interface WindowImageRetention {
-  /** 登记一轮落盘的带图 entry（严格去重：已在队列中的 entryId 不重复入队，全是旧 id 的记录整条跳过、不占预算）。 */
+  /**
+   * 登记本轮落盘的带图 entry：`entryIds` 里每个新 entryId 各登记一条记录、各记 `blockCount`（continue → input 回退留下 2 个各 2 图的
+   * entry 时合计 4 blocks，而不是 2 blocks）；已在队列中的 entryId 不重复登记。
+   */
   record(convKey: string, entryIds: readonly EntryId[], maxArrivalSeq: number, blockCount: number): void;
   /**
-   * 先弹出所有滑出窗口（`maxArrivalSeq < windowFloorSeq`）的项，再从队首弹出最旧轮直到总 blockCount ≤ maxRetainedBlocks
-   * （于是单轮本身超限的合集多图会连同旧滞留一起全部弹出）；返回待剥离 entryId（按入队顺序）。windowFloorSeq 未知时不按窗口剥离。
+   * 列出（不移除）所有滑出窗口（`maxArrivalSeq < windowFloorSeq`）的项，再从队首列出最旧 entry 直到总 blockCount ≤ maxRetainedBlocks
+   * （于是单轮本身超限的合集多图会连同旧滞留一起全部列出）；按入队顺序返回。windowFloorSeq 未知时不按窗口列出。
    */
-  popExpired(convKey: string, windowFloorSeq: number | undefined, maxRetainedBlocks?: number): EntryId[];
-  /** 返回并清空该会话全部滞留 entry（私聊 / 无序号 / 纯文本兜底：立刻剥离）。 */
-  drainAll(convKey: string): EntryId[];
+  peekExpired(convKey: string, windowFloorSeq: number | undefined, maxRetainedBlocks?: number): EntryId[];
+  /** 列出（不移除）该会话全部滞留 entry（私聊 / 无序号 / 纯文本候选：立刻全部剥离）。 */
+  peekAll(convKey: string): EntryId[];
+  /** 剥离已确认（ok / noop）后把对应 entry 移出跟踪；未列出的 id 忽略。 */
+  confirmStripped(convKey: string, entryIds: readonly EntryId[]): void;
   /** 换页成功后清空：entry 已离开活跃页，无需也无法再剥离。 */
   clear(convKey: string): void;
 }
@@ -152,49 +181,58 @@ export interface WindowImageRetention {
 export function createWindowImageRetention(): WindowImageRetention {
   const queues = new Map<string, RetainedImageEntry[]>();
 
+  /** 列出待剥离项但不改队列：窗口 → 预算两步。 */
+  const collect = (convKey: string, windowFloorSeq: number | undefined, maxRetainedBlocks: number): { queue: RetainedImageEntry[]; listed: EntryId[] } => {
+    const queue = queues.get(convKey) ?? [];
+    const listed: EntryId[] = [];
+    const kept: RetainedImageEntry[] = [];
+    let total = 0;
+    for (const item of queue) {
+      if (windowFloorSeq !== undefined && item.maxArrivalSeq < windowFloorSeq) {
+        listed.push(item.entryId);
+        continue;
+      }
+      kept.push(item);
+      total += item.blockCount;
+    }
+    let drop = 0;
+    while (drop < kept.length && total > maxRetainedBlocks) {
+      listed.push(kept[drop]!.entryId);
+      total -= kept[drop]!.blockCount;
+      drop += 1;
+    }
+    return { queue, listed };
+  };
+
   return {
     record(convKey, entryIds, maxArrivalSeq, blockCount) {
       const queue = queues.get(convKey) ?? [];
-      const known = new Set<EntryId>(queue.flatMap((item) => item.entryIds));
-      const fresh: EntryId[] = [];
+      const known = new Set<EntryId>(queue.map((item) => item.entryId));
+      let added = false;
       for (const entryId of entryIds) {
         if (known.has(entryId)) continue;
         known.add(entryId);
-        fresh.push(entryId);
+        queue.push({ entryId, maxArrivalSeq, blockCount });
+        added = true;
       }
-      if (fresh.length === 0) return;
-      queue.push({ entryIds: fresh, maxArrivalSeq, blockCount });
-      queues.set(convKey, queue);
+      if (added) queues.set(convKey, queue);
     },
 
-    popExpired(convKey, windowFloorSeq, maxRetainedBlocks = 3) {
+    peekExpired(convKey, windowFloorSeq, maxRetainedBlocks = 3) {
+      return collect(convKey, windowFloorSeq, maxRetainedBlocks).listed;
+    },
+
+    peekAll(convKey) {
+      return (queues.get(convKey) ?? []).map((item) => item.entryId);
+    },
+
+    confirmStripped(convKey, entryIds) {
       const queue = queues.get(convKey);
-      if (queue === undefined || queue.length === 0) return [];
-      const popped: EntryId[] = [];
-      const kept: RetainedImageEntry[] = [];
-      let total = 0;
-      for (const item of queue) {
-        if (windowFloorSeq !== undefined && item.maxArrivalSeq < windowFloorSeq) {
-          popped.push(...item.entryIds);
-          continue;
-        }
-        kept.push(item);
-        total += item.blockCount;
-      }
-      while (kept.length > 0 && total > maxRetainedBlocks) {
-        const oldest = kept.shift()!;
-        popped.push(...oldest.entryIds);
-        total -= oldest.blockCount;
-      }
+      if (queue === undefined || queue.length === 0) return;
+      const confirmed = new Set<EntryId>(entryIds);
+      const kept = queue.filter((item) => !confirmed.has(item.entryId));
       if (kept.length === 0) queues.delete(convKey);
       else queues.set(convKey, kept);
-      return popped;
-    },
-
-    drainAll(convKey) {
-      const queue = queues.get(convKey);
-      queues.delete(convKey);
-      return queue === undefined ? [] : queue.flatMap((item) => [...item.entryIds]);
     },
 
     clear(convKey) {

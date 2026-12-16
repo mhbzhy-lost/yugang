@@ -21,7 +21,8 @@ const RT_HOME = join(WORK, "rt-home");
 mkdirSync(join(RT_ROOT, "config"), { recursive: true });
 mkdirSync(RT_HOME, { recursive: true });
 
-// 隔离环境（与 async-jobs 同款）：纯 API key 本地 provider，不打网络；main 与 vision 不同模型 → inline 直读关闭
+// 隔离环境（与 async-jobs 同款）：纯 API key 本地 provider，不打网络；main 与 vision 不同模型 → inline 直读关闭。
+// main 多模态、fallback m-text 纯文本：群聊带图轮在多模态 main 下延迟剥离；main 失败可降级到纯文本候选（审查 F-b501b705201f）。
 const model = (id: string, input: string[]) => ({
   id,
   input,
@@ -30,15 +31,20 @@ const model = (id: string, input: string[]) => ({
   maxTokens: 8192,
   thinkingLevelMap: { off: "off", low: "low" },
 });
+const MAIN_REF = { provider: "p-cloud", modelId: "m-main" };
 writeFileSync(
   join(RT_ROOT, "config", "models.json"),
   JSON.stringify({
-    models: { main: { provider: "p-cloud", model: "m-main" }, vision: { provider: "p-cloud", model: "m-vision" } },
+    models: {
+      main: { provider: "p-cloud", model: "m-main" },
+      vision: { provider: "p-cloud", model: "m-vision" },
+      fallbacks: { main: [{ provider: "p-cloud", model: "m-text" }] },
+    },
     providers: {
       "p-cloud": {
         api: "openai-completions",
         baseUrl: "http://127.0.0.1:9/v1",
-        models: [model("m-main", ["text"]), model("m-vision", ["text", "image"])],
+        models: [model("m-main", ["text", "image"]), model("m-vision", ["text", "image"]), model("m-text", ["text"])],
       },
     },
   }, null, 2),
@@ -386,74 +392,141 @@ test("接线守卫：runtime.ts 装配策略中间件并注入轮引擎与入站
 
 // ───────────────────────── 群聊图片按 Planner 窗口延迟剥离（Spec §3.7 / Task 7） ─────────────────────────
 
-/** 能落 entry、按真实 `Message[]` 形态回放 contributions、应用 `fish.image_strip` write 的假会话（entry id 从 1 递增）。 */
+/**
+ * 能落 entry、按真实 `Message[]` 形态回放 contributions、应用 `fish.image_strip` write 的假会话（entry id 从 1 递增）。
+ *  - `events`：有序事件日志（`input#<entry>` / `input#-`（不落 entry 的 input，如零出口补跑）/ `continue` / `write:[ids]`）；
+ *  - `faults`：故障注入——`context` / `submit` / `status` 各自剩余抛错次数、`unanswered` 剩余次数（write 结算返回 unanswered 且不生效）、
+ *    `waitResults`：按序覆盖 wait 结算（模拟 model_error 触发 failover）。
+ *  - 与真实 pi-durable 一致：write 只有在 status 结算非 unanswered 且不抛错后才视为生效。
+ */
 function imageAwareConv() {
   type Message = { role: "user"; content: unknown };
   type Entry = { id: number; kind: string; messages: Message[] };
+  type Edit = { target: number; action: string; messages: Message[] };
   const entries: Entry[] = [];
   const writes: { kind: string; targets: number[] }[] = [];
+  const events: string[] = [];
+  const faults = { context: 0, submit: 0, status: 0, unanswered: 0, waitResults: [] as Array<Record<string, unknown>> };
+  const applyEdits = (kind: string, edits: Edit[]): number[] => {
+    const targets: number[] = [];
+    for (const edit of edits) {
+      if (edit.action !== "replace") continue;
+      const entry = entries.find((e) => e.id === edit.target);
+      if (!entry) continue;
+      entry.messages = edit.messages;
+      targets.push(edit.target);
+    }
+    writes.push({ kind, targets });
+    events.push(`write:[${targets.join(",")}]`);
+    return targets;
+  };
   let subSeq = 0;
+  /** 每次 wait 结算前的钩子（故障在模型推理期间武装，只命中结算处的剥离）。 */
+  let waitHook: ((subId: string) => void) | undefined;
   const imageBlockCount = (entryId: number): number =>
     (entries.find((e) => e.id === entryId)?.messages ?? [])
       .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
       .filter((block) => (block as { type?: unknown })?.type === "image").length;
   const conv = {
     id: CONV_ID,
-    context: async () => ({
-      entries: entries.map((e) => ({ id: e.id, kind: e.kind })),
-      contributions: entries.map((e) => e.messages),
-      head: undefined,
-    }),
+    context: async () => {
+      if (faults.context > 0) {
+        faults.context -= 1;
+        throw new Error("context boom");
+      }
+      return {
+        entries: entries.map((e) => ({ id: e.id, kind: e.kind })),
+        contributions: entries.map((e) => e.messages),
+        head: undefined,
+      };
+    },
     submit: async (input: { type: string; content?: unknown; entry?: { kind: string; edits?: unknown } }) => {
       const subId = `sub-${++subSeq}`;
       let entryId: number | undefined;
+      let pending: { kind: string; edits: Edit[] } | undefined;
       if (input.type === "input") {
         // 与真实 conv.submit 一致：不带 entry 的提交（如 continue 回退、零出口补跑）不落 entry
         if (input.entry) {
           entryId = entries.length + 1;
           entries.push({ id: entryId, kind: "pi.user", messages: [{ role: "user", content: input.content }] });
+          events.push(`input#${entryId}`);
+        } else {
+          events.push("input#-");
         }
+      } else if (input.type === "continue") {
+        events.push("continue");
       } else if (input.type === "write" && input.entry?.kind === "fish.image_strip") {
-        const edits = (input.entry.edits ?? []) as { target: number; action: string; messages: Message[] }[];
-        const targets: number[] = [];
-        for (const edit of edits) {
-          if (edit.action !== "replace") continue;
-          const entry = entries.find((e) => e.id === edit.target);
-          if (!entry) continue;
-          entry.messages = edit.messages;
-          targets.push(edit.target);
+        if (faults.submit > 0) {
+          faults.submit -= 1;
+          throw new Error("submit boom");
         }
-        writes.push({ kind: input.entry.kind, targets });
+        pending = { kind: input.entry.kind, edits: (input.entry.edits ?? []) as Edit[] };
       }
       return {
         id: subId,
-        wait: async () => ({ status: "done", ...(entryId !== undefined ? { entry: entryId } : {}) }),
-        status: async () => ({ status: "done" }),
+        wait: async () => {
+          waitHook?.(subId);
+          const rec = faults.waitResults.shift() ?? { status: "done", ...(entryId !== undefined ? { entry: entryId } : {}) };
+          return rec;
+        },
+        status: async () => {
+          if (faults.status > 0) {
+            faults.status -= 1;
+            throw new Error("status boom");
+          }
+          if (pending !== undefined && faults.unanswered > 0) {
+            faults.unanswered -= 1;
+            pending = undefined;
+            return { status: "unanswered" };
+          }
+          if (pending !== undefined) applyEdits(pending.kind, pending.edits);
+          return { status: "done" };
+        },
       };
     },
   } as unknown as Conversation;
-  return { conv, writes, imageBlockCount };
+  return {
+    conv,
+    writes,
+    events,
+    faults,
+    imageBlockCount,
+    onWait(fn: ((subId: string) => void) | undefined) {
+      waitHook = fn;
+    },
+  };
+}
+
+/** 群聊带图轮的提交助手：固定 answer 触发，可选本轮覆盖的最大 arrivalSeq。 */
+function imageRound(
+  h: ReturnType<typeof setupEngine>,
+  text: string,
+  imageBlocks: unknown[],
+  maxArrivalSeq?: number,
+  chatKey: string = CHAT,
+): Promise<string> {
+  return h.engine.submitRound({
+    chatKey,
+    conv: h.conv,
+    content: text,
+    trigger: { mentionsBot: true, kind: "answer", messageId: 1 },
+    reply: false,
+    imageBlocks: imageBlocks as never,
+    ...(maxArrivalSeq !== undefined ? { maxArrivalSeq } : {}),
+  });
+}
+const IMG = (tag: string) => ({ type: "image" as const, data: Buffer.from(tag).toString("base64"), mimeType: "image/jpeg" });
+function recentRange(from: number, to: number): RecentChatMessage[] {
+  const list: RecentChatMessage[] = [];
+  for (let seq = from; seq <= to; seq++) list.push(recentEntry(seq, `消息${seq}`));
+  return list;
 }
 
 test("submitRound：群聊带图轮按 Planner 10 条窗口延迟剥离，滑出窗口 / 预算超限 / 无 maxArrivalSeq 才剥离", async () => {
   const fake = imageAwareConv();
   const h = setupEngine(fake.conv);
-  const IMG = (tag: string) => ({ type: "image" as const, data: Buffer.from(tag).toString("base64"), mimeType: "image/jpeg" });
-  const recentOf = (from: number, to: number): RecentChatMessage[] => {
-    const list: RecentChatMessage[] = [];
-    for (let seq = from; seq <= to; seq++) list.push(recentEntry(seq, `消息${seq}`));
-    return list;
-  };
-  const round = (text: string, imageBlocks: unknown[], maxArrivalSeq?: number) =>
-    h.engine.submitRound({
-      chatKey: CHAT,
-      conv: h.conv,
-      content: text,
-      trigger: { mentionsBot: true, kind: "answer", messageId: 1 },
-      reply: false,
-      imageBlocks: imageBlocks as never,
-      ...(maxArrivalSeq !== undefined ? { maxArrivalSeq } : {}),
-    });
+  const recentOf = recentRange;
+  const round = (text: string, imageBlocks: unknown[], maxArrivalSeq?: number) => imageRound(h, text, imageBlocks, maxArrivalSeq);
 
   // 第 1 轮：带图（seq 1–3）→ 轮结束仍在 Planner 窗口内，绝不剥离
   state.recent.set(CHAT, recentOf(1, 3));
@@ -491,4 +564,205 @@ test("submitRound：群聊带图轮按 Planner 10 条窗口延迟剥离，滑出
   assert.deepEqual(fake.writes[2]?.targets, [5], "无 maxArrivalSeq 当轮立刻剥离");
   assert.equal(fake.imageBlockCount(5), 0);
   assert.equal(h.finished.length, 5, "每一轮都正常回报策略层");
+});
+
+// ───────────────────────── 跳拍待补齐队列（审查 F-4ffb63b2c032 / F-0eda16c1329e） ─────────────────────────
+
+test("stashSkippedShardItems / mergeSkippedShardItems：按 arrivalSeq / messageId 去重、剔除已读、按时间序、受 freeBatchMax 封顶保最新且不挤掉本拍", () => {
+  const item = (seq: number, extra: Partial<EngageShardItem> = {}): EngageShardItem => ({ ...shardItem(seq, `消息${seq}`), ...extra });
+  // 入队：已读（<= seenSeq）不进；同 arrivalSeq 或同 messageId 的重放副本不重复；按时间序；超 maxItems 保最新
+  const queue = rounds.stashSkippedShardItems([], [item(5), item(3), item(4), item(4, { messageId: "m4-dup" })], 3, 10);
+  assert.deepEqual(queue.map((m) => m.arrivalSeq), [4, 5], "seq 3 已读不入队；同 arrivalSeq 的副本不重复；按 arrivalSeq 时间序");
+  const queue2 = rounds.stashSkippedShardItems(queue, [item(2), item(6), item(6, { text: "重放副本" }), item(7, { messageId: "m6" })], 3, 10);
+  assert.deepEqual(queue2.map((m) => m.arrivalSeq), [4, 5, 6], "seq 2 已读；与队列同 arrivalSeq / 同 messageId 的重放副本不再入队");
+  const capped = rounds.stashSkippedShardItems(queue2, [item(8), item(9)], 3, 4);
+  assert.deepEqual(capped.map((m) => m.arrivalSeq), [5, 6, 8, 9], "超过 freeBatchMax 时丢最旧保最新");
+  // 合并：队列项剔除已读与本拍重复后按时间序拼在 incoming 之前；整体超限保最新、绝不因队列挤掉 incoming
+  const merged = rounds.mergeSkippedShardItems(capped, [item(10), item(11, { messageId: "m6" })], 5, 10);
+  assert.deepEqual(merged.map((m) => m.arrivalSeq), [8, 9, 10, 11], "seq 5 已被水位覆盖；与 incoming 同 messageId 的队列项（seq 6）让位给本拍；队列按时间序拼在本拍之前");
+  const mergedCapped = rounds.mergeSkippedShardItems(capped, [item(10), item(11)], 0, 3);
+  assert.deepEqual(mergedCapped.map((m) => m.arrivalSeq), [9, 10, 11], "整体超 freeBatchMax：保最新，incoming 完整保留");
+  assert.deepEqual(rounds.mergeSkippedShardItems([], [item(9)], 0, 10).map((m) => m.arrivalSeq), [9], "队列为空时原样返回 incoming");
+  // 完整字段保真：payload / replyIds / quoted / videoRefs / mentionTargets 原样保留
+  const rich = item(11, { payload: { pos: "masterpiece", neg: "lowres" }, replyIds: ["m9"], quoted: QUOTED, videoRefs: ["v-1"], mentionTargets: ["己"] });
+  const kept = rounds.mergeSkippedShardItems(rounds.stashSkippedShardItems([], [rich], 0, 10), [item(12)], 0, 10)[0]!;
+  assert.deepEqual(kept, rich, "跳拍条目必须是同一个完整对象（含 payload / replyIds）");
+});
+
+test("submitShardRound 待补齐队列：freeBatchMax=50 > recentCap=30 时 45 条 skip + 5 条 allow 主鱼收到全部 50 条；超 freeBatchMax 截断保最新", async () => {
+  const h = setupEngine();
+  const item = (seq: number): EngageShardItem => shardItem(seq, `「消息${seq}」`);
+  const seqs = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  // 第 1 拍：45 条 → skip；recent 只留最近 30 条（模拟真实容量 recentCap=30）
+  h.decisions.push({ action: "skip", mode: "planner", reason: "topic_not_for_me" });
+  state.recent.set(CHAT, recentRange(16, 45));
+  await h.engine.submitShardRound(CHAT, seqs(1, 45).map(item));
+  assert.equal(h.submissions.length, 0, "skip 拍不惊动主鱼");
+  // 第 2 拍：5 条 → allow（默认放行：覆盖热改配置切回 guide / off 后的下一拍）
+  state.recent.set(CHAT, recentRange(21, 50));
+  await h.engine.submitShardRound(CHAT, seqs(46, 50).map(item));
+  assert.equal(h.submissions.length, 1, "allow 拍恰好提交一次");
+  const content = h.contentOf(0);
+  for (const seq of seqs(1, 50)) assert.ok(content.includes(`「消息${seq}」`), `第 ${seq} 条不能丢（recent 只剩 30 条也必须从待补齐队列补回）`);
+  assert.ok(content.indexOf("「消息1」") < content.indexOf("「消息45」") && content.indexOf("「消息45」") < content.indexOf("「消息46」"), "按时间序：跳拍未读在本拍新消息之前");
+  // 截断：60 条 skip + 5 条 allow → freeBatchMax=50 保最新（66..115），最旧的 65 条明确丢弃
+  h.decisions.push({ action: "skip", mode: "planner", reason: "topic_not_for_me" });
+  state.recent.set(CHAT, recentRange(86, 115));
+  await h.engine.submitShardRound(CHAT, seqs(51, 110).map(item));
+  assert.equal(h.submissions.length, 1);
+  await h.engine.submitShardRound(CHAT, seqs(111, 115).map(item));
+  assert.equal(h.submissions.length, 2);
+  const capped = h.contentOf(1);
+  for (const seq of seqs(66, 115)) assert.ok(capped.includes(`「消息${seq}」`), `截断后第 ${seq} 条必须在`);
+  for (const seq of seqs(51, 65)) assert.ok(!capped.includes(`「消息${seq}」`), `超出 freeBatchMax 的第 ${seq} 条按上限明确截断`);
+  assert.ok(!capped.includes("「消息45」"), "已提交过的消息不重放");
+  // 水位联动：allow 拍推进到 115 后，队列里 <= 115 的条目全部淘汰（再来一拍只剩增量）
+  const before = h.evaluated.length;
+  await h.engine.submitShardRound(CHAT, seqs(111, 115).map(item));
+  assert.equal(h.submissions.length, 2, "重复投递同一拍不再提交");
+  assert.equal(h.evaluated.length, before, "空增量不进策略评估");
+});
+
+test("submitShardRound 待补齐队列：主人非 @ 内联画图直通 payload 与批内 replyIds 跨 skip 拍保真（submitRound 收到 bypass，列表渲染 [回复了m:id]）", async () => {
+  const h = setupEngine();
+  h.decisions.push({ action: "skip", mode: "planner", reason: "topic_not_for_me" });
+  const drawItem: EngageShardItem = { ...shardItem(1, "主人：画一只猫"), payload: { pos: "masterpiece, best quality", neg: "lowres" } };
+  const replyItem: EngageShardItem = { ...shardItem(2, "群友乙：这个我也要"), replyIds: ["m1"] };
+  state.recent.set(CHAT, [recentEntry(1, "主人：画一只猫"), recentEntry(2, "群友乙：这个我也要")]);
+  await h.engine.submitShardRound(CHAT, [drawItem, replyItem]);
+  assert.equal(h.submissions.length, 0);
+  let bypass: { pos?: string; neg?: string } | undefined;
+  h.onWait((subId) => {
+    bypass = h.engine.roundView.bypassOf(subId);
+  });
+  await h.engine.submitShardRound(CHAT, [shardItem(3, "群友丙：第三条")]);
+  assert.equal(h.submissions.length, 1);
+  assert.deepEqual(bypass, { pos: "masterpiece, best quality", neg: "lowres" }, "跳拍丢失的直通 payload 必须原样进入 submitRound 的 bypass");
+  const content = h.contentOf(0);
+  assert.ok(content.includes("画一只猫") && content.includes("这个我也要") && content.includes("第三条"));
+  assert.ok(content.includes("[回复了m:m1]"), "批内回复关系（replyIds）必须随跳拍条目保真");
+  assert.ok(content.indexOf("画一只猫") < content.indexOf("这个我也要") && content.indexOf("这个我也要") < content.indexOf("第三条"));
+});
+
+// ───────────────────────── 纯文本候选与滞留旧图（审查 F-b501b705201f） ─────────────────────────
+
+test("纯文本候选切换：上一轮滞留旧图 + 本轮纯文本无新图，主模型失败切纯文本兜底前先剥离旧滞留图；剥离失败则中止切换且跟踪保留", async () => {
+  // 场景 A：切换前先 write:[1]，再跑纯文本候选；纯文本模型绝收不到历史 image block
+  {
+    const fake = imageAwareConv();
+    const h = setupEngine(fake.conv);
+    state.recent.set(CHAT, recentRange(1, 3));
+    await imageRound(h, "看这张图", [IMG("a")], 3);
+    assert.equal(fake.writes.length, 0, "第 1 轮带图滞留在窗口内");
+    const firstRoundEvents = fake.events.length;
+    // 第 2 轮：无新图；main 报「不支持图片」→ failover 到纯文本 m-text
+    fake.faults.waitResults.push({ status: "errored", reason: "model_error", detail: "model takes no image input" });
+    await imageRound(h, "接着聊", [], 3);
+    const events = fake.events.slice(firstRoundEvents);
+    const mainRun = events.indexOf("input#2");
+    const stripWrite = events.indexOf("write:[1]");
+    assert.ok(mainRun !== -1, "主模型先跑了一次");
+    assert.ok(stripWrite > mainRun, "切到纯文本候选前必须先剥离滞留旧图");
+    const afterWrite = events[stripWrite + 1];
+    assert.ok(stripWrite !== -1 && (afterWrite === "continue" || afterWrite?.startsWith("input#")), `纯文本候选在剥离之后才开跑（事件：${events.join(" → ")}）`);
+    assert.equal(fake.imageBlockCount(1), 0, "旧滞留图被剥离");
+    assert.equal(fake.imageBlockCount(2), 0);
+  }
+  // 场景 B：剥离失败（context 抛错）→ 中止切换（纯文本候选从不开跑），跟踪保留 → 下一轮滑出窗口时重剥成功
+  {
+    const fake = imageAwareConv();
+    const h = setupEngine(fake.conv);
+    state.recent.set(CHAT, recentRange(1, 3));
+    await imageRound(h, "看这张图", [IMG("a")], 3);
+    const firstRoundEvents = fake.events.length;
+    fake.faults.waitResults.push({ status: "errored", reason: "model_error", detail: "model takes no image input" });
+    // 故障在模型 wait 期间武装：只命中切换前的剥离（轮首 absorbSecrets 的 context 读取不受影响）
+    fake.onWait(() => {
+      fake.faults.context = 1;
+    });
+    await imageRound(h, "接着聊", [], 3);
+    fake.onWait(undefined);
+    const events = fake.events.slice(firstRoundEvents);
+    assert.ok(!events.includes("continue") && events.filter((e) => e.startsWith("input#")).length === 1, "剥离失败必须中止切换：纯文本候选从不开跑");
+    assert.equal(fake.writes.length, 0, "没有成功的剥离");
+    assert.equal(fake.imageBlockCount(1), 1, "旧图仍在活跃页");
+    // 第 3 轮：窗口滑出 → 上一轮保留的跟踪让 entry 1 被重剥并确认出队
+    state.recent.set(CHAT, recentRange(11, 20));
+    await imageRound(h, "第三张", [IMG("c")], 20);
+    assert.deepEqual(fake.writes.at(-1)?.targets, [1], "跟踪未丢：下一轮成功重剥 entry 1");
+    assert.equal(fake.imageBlockCount(1), 0);
+    assert.equal(fake.imageBlockCount(3), 1, "第 3 轮自己的图仍在窗口内");
+  }
+});
+
+test("首选即纯文本（主模型熔断顶上）：开跑前先剥离上一轮滞留旧图，再提交纯文本轮", async () => {
+  const fake = imageAwareConv();
+  const h = setupEngine(fake.conv);
+  state.recent.set(CHAT, recentRange(1, 3));
+  await imageRound(h, "看这张图", [IMG("a")], 3);
+  assert.equal(fake.writes.length, 0);
+  const firstRoundEvents = fake.events.length;
+  // 硬不可用 1 次熔断：main 开路，本轮首选候选即纯文本 m-text
+  state.modelCircuit.recordFailure(MAIN_REF, { failover: true, tripWeight: "immediate", kind: "unavailable" });
+  try {
+    await imageRound(h, "接着聊", [], 3);
+    const events = fake.events.slice(firstRoundEvents);
+    assert.ok(events[0] === "write:[1]", `开跑前先剥离滞留旧图（实际事件：${events.join(" → ")}）`);
+    assert.equal(fake.imageBlockCount(1), 0, "旧滞留图在纯文本候选开跑前被剥离");
+  } finally {
+    state.modelCircuit.recordSuccess(MAIN_REF);
+  }
+});
+
+// ───────────────────────── 两阶段剥离失败保护（审查 F-14ecbc65620d / F-fd875fccd638 / F-2d7a1a444b54） ─────────────────────────
+
+test("两阶段剥离失败保护：context / submit / status 抛错与 unanswered 四种路径下跟踪不丢，下一次正常结算重剥并确认出队", async () => {
+  for (const fault of ["context", "submit", "status", "unanswered"] as const) {
+    const fake = imageAwareConv();
+    const h = setupEngine(fake.conv);
+    state.recent.set(CHAT, recentRange(1, 3));
+    await imageRound(h, "第一张", [IMG("a")], 3);
+    assert.equal(fake.writes.length, 0);
+    // 第 2 轮：entry 1 已滑出窗口应被剥离，但注入故障（模型 wait 期间武装，只命中结算处的剥离）→ 活跃页仍有图且跟踪必须保留
+    fake.onWait(() => {
+      fake.faults[fault] = 1;
+    });
+    state.recent.set(CHAT, recentRange(11, 20));
+    await imageRound(h, "第二张", [IMG("b")], 20);
+    fake.onWait(undefined);
+    assert.equal(fake.imageBlockCount(1), 1, `${fault}：entry 1 的图仍在活跃页`);
+    assert.equal(fake.writes.filter((w) => w.targets.includes(1)).length, 0, `${fault}：没有成功的剥离`);
+    // 第 3 轮：窗口继续滑出 → entry 1（上轮失败）与 entry 2 一起被重剥并确认出队，本轮 entry 3 保留
+    state.recent.set(CHAT, recentRange(21, 30));
+    await imageRound(h, "第三张", [IMG("c")], 30);
+    assert.deepEqual(fake.writes.at(-1)?.targets, [1, 2], `${fault}：跟踪未丢，下一轮按原顺序重剥`);
+    assert.equal(fake.imageBlockCount(1), 0);
+    assert.equal(fake.imageBlockCount(2), 0);
+    assert.equal(fake.imageBlockCount(3), 1);
+    // 第 4 轮：已确认出队的 entry 不再重复剥离（只剩 entry 3 的窗口判定）
+    const writesBefore = fake.writes.length;
+    state.recent.set(CHAT, recentRange(31, 40));
+    await imageRound(h, "第四张", [IMG("d")], 40);
+    assert.equal(fake.writes.length, writesBefore + 1);
+    assert.deepEqual(fake.writes.at(-1)?.targets, [3], "确认出队后不会把 entry 1 / 2 再列一次");
+  }
+});
+
+test("immediate 分支剥离失败：本轮新落盘的带图 entry 以 maxArrivalSeq 0 登记，下一轮按窗口自动重试剥离", async () => {
+  const fake = imageAwareConv();
+  const h = setupEngine(fake.conv);
+  // 无 maxArrivalSeq（自主浏览 / 回注轮）→ immediate：剥离失败（context 抛错，模型 wait 期间武装）后不能丢跟踪
+  fake.onWait(() => {
+    fake.faults.context = 1;
+  });
+  state.recent.set(CHAT, recentRange(1, 3));
+  await imageRound(h, "无序号轮", [IMG("a")]);
+  fake.onWait(undefined);
+  assert.equal(fake.imageBlockCount(1), 1, "剥离失败：图仍在活跃页");
+  assert.equal(fake.writes.length, 0);
+  // 下一轮群聊带图轮：maxArrivalSeq 0 < 窗口下界 → entry 1 被重剥，本轮 entry 2 滞留
+  await imageRound(h, "第二张", [IMG("b")], 10);
+  assert.deepEqual(fake.writes.map((w) => w.targets), [[1]], "上一轮失败的 entry 在下一轮自动重试并确认出队");
+  assert.equal(fake.imageBlockCount(1), 0);
+  assert.equal(fake.imageBlockCount(2), 1);
 });

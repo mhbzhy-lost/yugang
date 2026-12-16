@@ -6,6 +6,7 @@
  * 任何渲染异常都只返回 undefined（放行无附注），绝不阻断群聊。
  */
 import { renderTemplate } from "../prompt/index.ts";
+import { cleanPlannerLine, PLANNER_ANGLE_MAX } from "./planner-agent.ts";
 import type { SocialStateSnapshot } from "./types.ts";
 
 export type GuideMood = "dense" | "quiet" | "neutral";
@@ -90,7 +91,11 @@ export function renderGuideGuidance(snapshot: SocialStateSnapshot, messages: Gui
   }
 }
 
-/** planner 判 reply：切入角度 + 重点消息 + 一行客观场感；角度与重点都缺时退化为纯客观场感。 */
+/**
+ * planner 判 reply：切入角度 + 重点消息 + 一行客观场感；角度与重点都缺时退化为纯客观场感。
+ * 纵深防御第二层：即使调用方绕过 validateEngageDecision 直接渲染，angle 也绝不多出一行、绝不带未中和的宿主控制帧标签，
+ * targetMsgId 只保留 id 字符（不夹带换行 / 标签）。
+ */
 export function renderPlannerGuidance(
   snapshot: SocialStateSnapshot,
   focus: { readonly angle?: string; readonly targetMsgId?: string },
@@ -98,13 +103,15 @@ export function renderPlannerGuidance(
 ): string | undefined {
   try {
     const lines: (string | undefined)[] = [];
-    if (focus.angle) {
+    const angle = focus.angle !== undefined ? cleanPlannerLine(focus.angle, PLANNER_ANGLE_MAX) : "";
+    if (angle) {
       const template = messages["engage_policy_planner_line"];
-      lines.push(template ? renderTemplate(template, { angle: focus.angle }) : undefined);
+      lines.push(template ? renderTemplate(template, { angle }) : undefined);
     }
-    if (focus.targetMsgId) {
+    const targetMsgId = focus.targetMsgId !== undefined ? focus.targetMsgId.replace(/[^A-Za-z0-9_.:-]/g, "") : "";
+    if (targetMsgId) {
       const template = messages["engage_policy_planner_target"];
-      lines.push(template ? renderTemplate(template, { id: focus.targetMsgId }) : undefined);
+      lines.push(template ? renderTemplate(template, { id: targetMsgId }) : undefined);
     }
     lines.push(objectiveLine(snapshot, messages));
     return joinGuidance(lines, messages);

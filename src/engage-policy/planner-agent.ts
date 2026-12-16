@@ -32,7 +32,8 @@ export const PLANNER_RECENT_CONTEXT_MAX = 10;
 export const PLANNER_BOT_CONTEXT_MAX = 3;
 const PLANNER_LINE_TEXT_MAX = 300;
 const PLANNER_REASON_MAX = 120;
-const PLANNER_ANGLE_MAX = 60;
+/** angle 上限（原始 trim 长度校验 + 清洗后截断，两层渲染共用）。 */
+export const PLANNER_ANGLE_MAX = 60;
 const DECISION_KEYS = new Set(["action", "reason", "targetMsgId", "angle"]);
 
 export interface SubagentToolSpecLike {
@@ -91,9 +92,12 @@ export function validateEngageDecision(args: unknown, knownMsgIds: ReadonlySet<s
   if (action !== "reply" && action !== "no_reply") return { ok: false, reason: "action 只能是 reply 或 no_reply" };
   const rawReason = record.reason;
   if (typeof rawReason !== "string") return { ok: false, reason: "reason 必须是字符串" };
-  const reason = rawReason.trim();
-  if (reason.length === 0) return { ok: false, reason: "reason 不能为空" };
-  if (reason.length > PLANNER_REASON_MAX) return { ok: false, reason: `reason 超过 ${PLANNER_REASON_MAX} 字` };
+  // 原始 trim 长度先按上限校验（清洗不放宽上限），再压成单行并中和伪宿主标签（裁判产出会进入日志）
+  const rawReasonTrimmed = rawReason.trim();
+  if (rawReasonTrimmed.length === 0) return { ok: false, reason: "reason 不能为空" };
+  if (rawReasonTrimmed.length > PLANNER_REASON_MAX) return { ok: false, reason: `reason 超过 ${PLANNER_REASON_MAX} 字` };
+  const reason = cleanPlannerLine(rawReasonTrimmed, PLANNER_REASON_MAX);
+  if (reason.length === 0) return { ok: false, reason: "reason 清洗后为空" };
   const decision: { action: EngagePlannerDecision["action"]; reason: string; targetMsgId?: string; angle?: string } = { action, reason };
   if (record.targetMsgId !== undefined) {
     // 允许整数 id 以 number 形式给出（QQ 消息 id 本就是数字串），其余类型拒绝
@@ -106,8 +110,10 @@ export function validateEngageDecision(args: unknown, knownMsgIds: ReadonlySet<s
   }
   if (record.angle !== undefined) {
     if (typeof record.angle !== "string") return { ok: false, reason: "angle 必须是字符串" };
-    const angle = record.angle.trim();
-    if (angle.length > PLANNER_ANGLE_MAX) return { ok: false, reason: `angle 超过 ${PLANNER_ANGLE_MAX} 字` };
+    // angle 会被原样拼进主鱼受信任的 [群聊旁听状态] 尾段：原始长度先校验，再压成单行 + 中和伪宿主 / XML 控制标签（纵深防御第一层）
+    const rawAngle = record.angle.trim();
+    if (rawAngle.length > PLANNER_ANGLE_MAX) return { ok: false, reason: `angle 超过 ${PLANNER_ANGLE_MAX} 字` };
+    const angle = cleanPlannerLine(rawAngle, PLANNER_ANGLE_MAX);
     if (action === "reply" && angle.length > 0) decision.angle = angle;
   }
   return { ok: true, decision };
@@ -126,6 +132,14 @@ function messageIdOf(m: PolicyChatMessage): string | undefined {
 /** 群友文本清洗：去 bidi / 零宽 / 控制字符、收敛空白、截断、中和伪造宿主标签（`[m:id]` 锚在清洗后由宿主前置）。 */
 export function cleanPeerText(text: string, maxLen = PLANNER_LINE_TEXT_MAX): string {
   return neutralizeSpoofedHostTags(sanitizeExternalText(text, { maxLen }));
+}
+
+/**
+ * 裁判产出的单行文案（angle / reason）：显式折叠所有换行为单空格（绝不多出一行），再去 bidi / 控制字符、收敛空白、
+ * 中和伪宿主标签与 XML 控制标签（`[记忆参考]` / `[群聊旁听状态]` / `<system>` 等），最后截断到 maxLen。
+ */
+export function cleanPlannerLine(text: string, maxLen: number): string {
+  return cleanPeerText(text.replace(/[\r\n]+/g, " "), maxLen).trim();
 }
 
 function peerLine(m: PolicyChatMessage): string {
