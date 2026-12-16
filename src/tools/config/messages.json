@@ -20,7 +20,7 @@
   "models_probe_ok": "{{provider}}/{{model}} 通了：{{elapsedMs}}ms，stop={{stopReason}}，回复={{text}}，用量 in={{input}} / out={{output}} / 计费={{cost}}",
   "models_probe_failed": "{{provider}}/{{model}} 探测失败：{{reason}}；不要切换到这个模型",
   "models_switch_missing": "models_switch 需要 role、provider、model 三个参数",
-  "models_bad_role": "role 只能是 main / vision / vision_fallback / drawer / browser / wan_image / image / worker / news / research / eh / sandbox / repo",
+  "models_bad_role": "role 只能是 main / vision / vision_fallback / drawer / browser / wan_image / image / worker / news / research / eh / sandbox / repo / planner",
   "models_unknown_provider": "providers 里没有 {{provider}}；现有：{{providers}}",
   "models_unknown_model": "{{provider}} 没有模型 {{model}}；可用：{{models}}",
   "models_write_failed": "写 config/models.json 失败：{{error}}",
@@ -37,8 +37,9 @@
   "models_clear_private_role_done": "已清除私聊的 {{role}} 覆盖（回落全局），restart 后生效",
   "models_clear_private_all_done": "已清除私聊的全部覆盖（回落全局），restart 后生效",
   "models_clear_global_done": "已清除全局 {{role}} 配置，restart 后生效",
-  "models_disable_missing": "models_disable 需要 group 和 role 两个参数",
-  "models_disable_bad_role": "models_disable 仅支持为群或私聊显式禁用 vision_fallback 或 wan_image",
+  "models_disable_missing": "models_disable 需要 group 和 role 两个参数（仅 role=planner 可省 group 写全局禁用）",
+  "models_disable_bad_role": "models_disable 仅支持为群或私聊显式禁用 vision_fallback 或 wan_image，或显式禁用 planner（全局或指定会话）",
   "models_disable_done": "已为群 {{group}} 显式禁用 {{role}}（不回落全局），restart 后生效",
-  "models_disable_private_done": "已为私聊显式禁用 {{role}}（不回落全局），restart 后生效"
+  "models_disable_private_done": "已为私聊显式禁用 {{role}}（不回落全局），restart 后生效",
+  "models_disable_global_done": "已全局显式禁用 {{role}}（策略中间件自动降级 guide，绝不回退 main），restart 后生效"
 }

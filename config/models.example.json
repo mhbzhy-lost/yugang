@@ -16,6 +16,10 @@
       "provider": "zai-coding-cn",
       "model": "glm-5.3-flash"
     },
+    "planner": {
+      "provider": "deepseek",
+      "model": "deepseek-flash"
+    },
     "fallbacks": {
       "main": [
         {

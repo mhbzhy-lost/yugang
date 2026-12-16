@@ -54,10 +54,16 @@ const providers = {
     baseUrl: "https://example.invalid/research/v1",
     models: [{ id: "m-research", input: ["text"] }],
   },
+  "p-planner": {
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/planner/v1",
+    models: [{ id: "m-planner", input: ["text"] }],
+  },
 };
 const auth = Object.fromEntries(Object.keys(providers).map((id) => [id, { type: "api_key", key: KEY }]));
 
-/** state.ts 的隔离根：全局 research 走独立 provider，byGroup["10001"] 把 research 覆盖到 worker 同款模型。 */
+/** state.ts 的隔离根：全局 research 走独立 provider，byGroup["10001"] 把 research 覆盖到 worker 同款模型；
+ *  全局 planner 走独立 provider + fallbacks.planner 回落 worker，byGroup["10002"].planner=null 显式禁用该群裁判。 */
 writeFileSync(
   join(RT_ROOT, "config", "models.json"),
   JSON.stringify({
@@ -65,7 +71,12 @@ writeFileSync(
       main: { provider: "p-main", model: "m-main" },
       worker: { provider: "p-worker", model: "m-worker" },
       research: { provider: "p-research", model: "m-research" },
-      byGroup: { "10001": { research: { provider: "p-worker", model: "m-worker" } } },
+      planner: { provider: "p-planner", model: "m-planner" },
+      fallbacks: { planner: [{ provider: "p-worker", model: "m-worker" }] },
+      byGroup: {
+        "10001": { research: { provider: "p-worker", model: "m-worker" } },
+        "10002": { planner: null },
+      },
     },
     providers,
   }),
@@ -114,6 +125,8 @@ after(() => rmSync(WORK, { recursive: true, force: true }));
 const NEW_ROLES = ["worker", "news", "research", "eh", "sandbox", "repo"] as const;
 const key = (cfg: { providerId: string; modelId: string }): string => `${cfg.providerId}/${cfg.modelId}`;
 const keys = (chain: readonly { providerId: string; modelId: string }[]): string[] => chain.map(key);
+/** SubagentModelRef 形状（provider + modelId）的候选链键：与 FishModelConfig 的 keys 区分。 */
+const refKeys = (chain: readonly { provider: string; modelId: string }[]): string[] => chain.map((c) => `${c.provider}/${c.modelId}`);
 
 function scratch(t: { after: (fn: () => void) => void }, models: Record<string, unknown>): {
   modelsPath: string;
@@ -287,6 +300,12 @@ test("state.ts：新角色 provider 挂载进共享 Models 池，byGroup 覆盖�
   assert.equal(other.research, state.modelSelection.research);
   assert.deepEqual(keys(resolveSubagentModelChain(other, "research")), ["p-research/m-research", "p-worker/m-worker", "p-main/m-main"], "browser 未配置跳过，worker 已配置在链上");
   assert.equal(other.news, state.modelSelection.main, "未配置的 news 与 main 同一对象");
+
+  // planner：独立 provider 挂进池，候选链只含 planner + fallbacks.planner，绝不夹带 main；byGroup null 该群为空
+  assert.ok(state.models.getModel("p-planner", "m-planner"), "全局 planner 的独立 provider 应已挂载");
+  assert.deepEqual(refKeys(state.plannerChainForChat("qq:group:20002")), ["p-planner/m-planner", "p-worker/m-worker"], "候选链不得夹带 main");
+  assert.deepEqual(refKeys(state.plannerChainForChat("qq:group:10002")), [], "byGroup[10002].planner=null 该群禁用");
+  assert.deepEqual(refKeys(state.plannerChainForChat("qq:group:10001")), ["p-planner/m-planner", "p-worker/m-worker"], "未覆盖 planner 的群照常走全局链");
 });
 
 test("config 工具：models_switch / models_clear 接受新角色，models_disable 一律拒绝", async (t) => {
