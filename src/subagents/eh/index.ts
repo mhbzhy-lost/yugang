@@ -19,7 +19,7 @@ import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
-import { SUBAGENT_RESULT_CLOSE_TAG, SUBAGENT_RESULT_OPEN_TAG, sanitizeSubagentSummary } from "../../external/sanitize.ts";
+import { sanitizeSubagentSummary, stripSubagentSummaryWrapper } from "../../external/sanitize.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import { runCleanSubagent } from "../runner.ts";
@@ -79,17 +79,14 @@ export function renderEhTask(input: { readonly task: string; readonly url?: stri
   return lines.join("\n");
 }
 
-/** 剥掉 runner 包的 `<untrusted_subagent_result>` 边界（只在首尾严格匹配时剥），拿到里面的正文。 */
+/** 剥掉已包裹的最外层宿主围栏（含旧版叠层），拿到里面的正文；与 sanitizeSubagentSummary 的幂等剥离同源。 */
 function unwrapSubagentSummary(summary: string): string {
-  if (summary.startsWith(SUBAGENT_RESULT_OPEN_TAG) && summary.endsWith(SUBAGENT_RESULT_CLOSE_TAG)) {
-    return summary.slice(SUBAGENT_RESULT_OPEN_TAG.length, summary.length - SUBAGENT_RESULT_CLOSE_TAG.length).trim();
-  }
-  return summary;
+  return stripSubagentSummaryWrapper(summary);
 }
 
 /**
  * 把宿主落盘的 `eh/…` 图片路径确定性地追加进回注摘要：剥掉已有边界 → 追加「已落盘图片」清单 → 重新
- * `sanitizeSubagentSummary` 包一层（保持单层边界、不嵌套）。空摘要或无落盘图原样返回。
+ * `sanitizeSubagentSummary` 包一层（保持单层边界、不嵌套；sanitizeSubagentSummary 本身幂等）。空摘要或无落盘图原样返回。
  */
 export function renderEhSummary(summary: string, mediaPaths: readonly string[]): string {
   if (!summary || mediaPaths.length === 0) return summary;

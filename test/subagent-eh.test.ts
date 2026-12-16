@@ -578,10 +578,9 @@ test("编排闭环：search → gallery（下封面）→ page 抓原图落 medi
   assert.match(round.content, /找 stockings 的本子并抓第一页看看/);
   assert.match(round.content, /找到 \[Artist\] Sample Title/);
   for (const rel of event.mediaPaths) assert.ok(round.content.includes(rel), `回注帧必须带上落盘图路径 ${rel}`);
-  // renderEhSummary 自身只包一层（见上方单测）；协调器 settle 会对已包边的 outcome.summary 再包一层（共享协调器的既有行为，
-  // draw / research 同样如此），所以帧内最多 2 层——多出来就说明本模块重复包边了
-  assert.ok(round.content.split(SUBAGENT_RESULT_OPEN_TAG).length - 1 <= 2, "回注帧边界不超过「本模块 1 层 + 协调器 1 层」");
-  assert.equal(round.content.split(SUBAGENT_RESULT_OPEN_TAG).length, round.content.split(SUBAGENT_RESULT_CLOSE_TAG).length, "边界成对");
+  // renderEhSummary 自身只包一层；协调器 settle 的 sanitizeSubagentSummary 幂等（先剥最外层再包），所以帧内恰好 1 层
+  assert.equal(round.content.split(SUBAGENT_RESULT_OPEN_TAG).length - 1, 1, "回注帧边界恰好 1 层（协调器再洗不叠层）");
+  assert.equal(round.content.split(SUBAGENT_RESULT_CLOSE_TAG).length - 1, 1, "回注帧闭合边界恰好 1 层");
 
   // 4) Cookie 零可见：子代理上下文（system prompt / 任务帧 / 工具观测）、结局摘要、回注帧、收尾事件里都没有
   const modelSaw = fixture.calls.map(visibleText).join("\n");

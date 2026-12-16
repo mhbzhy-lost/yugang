@@ -82,14 +82,16 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal }: D
   // 2. 轮 / 任务状态检查（scopeKey 相同才沿用上一状态；pending 跨 scopeKey 互斥）
   if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
   const previous = scopes.get(scope.conversationId);
+  // pending 跨 scopeKey 互斥：在途 pending 必须在换 scopeKey 的新状态覆盖它之前拦下，否则另一轮会把在途状态顶掉、
+  // 两个画图并发跑且在途状态的 finally 释放不到新对象（后续该会话永远 draw_inflight）
+  if (previous?.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
   const state: RoundState = previous?.scopeKey === scope.scopeKey
     ? previous
     : { scopeKey: scope.scopeKey, pending: false, submitted: false, used: false, planFailures: 0 };
-  if (state.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
   if (state.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
   if (state.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
   if (state.planFailures >= MAX_PLAN_FAILURES_PER_ROUND) throw new Error(deps.prompts.messages["draw_plan_limit"] ?? "draw_plan_limit");
-  // 规划前即置 pending（finally 复位）：防止同条消息并行重入
+  // 规划前即置 pending（最外层 finally 复位）：防止同条消息并行重入；两段 prepareRef 都在持锁期内，中间无互斥空窗
   state.pending = true;
   scopes.set(scope.conversationId, state);
 
@@ -99,170 +101,168 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal }: D
   const drawerFallbacks = deps.drawerFallbacksOf ? deps.drawerFallbacksOf(convId) : deps.drawerFallbacks;
   let plan: CloudDrawPlanResult;
   let refBuffer: { png: Buffer } | undefined;
+  // pending 从规划前一直持有到出图 / 入队收尾：最外层 finally 统一复位（含两段 prepareRef 与单飞锁内执行）
   try {
-    // 3. 主模型显式传的参考图先过 prepareRef 围栏：越界/缺失不白消耗云端规划；预读的缓冲在单飞锁内直接复用
-    if (explicitRef !== undefined) refBuffer = await prepareRef(deps, root, realRoot, explicitRef, signal);
-    // 4. 云端专职画图规划（bypass 绝不进入规划输入）
-    if (deps.drawPlan) {
-      plan = await deps.drawPlan({
-        sessionKey: scope.conversationId,
-        instruction,
-        ...(explicitRef !== undefined ? { explicitRef } : {}),
-        ...(args.reset !== undefined ? { reset: args.reset } : {}),
-        models: deps.models!,
-        modelRef: drawerModel!,
-        ...(drawerFallbacks !== undefined ? { fallbackModelRefs: drawerFallbacks } : {}),
-        ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
-        prompts: deps.prompts,
-        ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
-        ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
-        ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
-        ...(deps.drawCardsRoot !== undefined ? { drawCardsRoot: deps.drawCardsRoot } : {}),
-        store: drawSessions,
-        signal,
-      } as PlanCloudDrawInput);
-    } else {
-      if (!deps.models || !drawerModel) throw new CloudDrawerError("model_missing", "drawer not configured");
-      plan = await planCloudDraw({
-        sessionKey: scope.conversationId,
-        instruction,
-        ...(explicitRef !== undefined ? { explicitRef } : {}),
-        ...(args.reset !== undefined ? { reset: args.reset } : {}),
-        models: deps.models,
-        modelRef: drawerModel,
-        ...(drawerFallbacks !== undefined ? { fallbackModelRefs: drawerFallbacks } : {}),
-        ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
-        prompts: deps.prompts,
-        ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
-        ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
-        ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
-        ...(deps.drawCardsRoot !== undefined ? { drawCardsRoot: deps.drawCardsRoot } : {}),
-        store: drawSessions,
-        signal,
-      });
-    }
-  } catch (error) {
-    if (error instanceof CloudDrawerError) {
-      // 规划失败：递增本轮计数并抛固定文案（不透上游原文、不置 submitted/used）
-      state.planFailures += 1;
-      console.error(`[fish] draw plan failed (${error.code}): ${error.message}`.slice(0, 300));
-      throw new Error(deps.prompts.messages["draw_plan_failed"] ?? "draw_plan_failed");
-    }
-    throw error;
-  } finally {
-    state.pending = false;
-  }
-  const resolved = plan.resolved;
-
-  // 5. 无 explicitRef 但 drawer 选了历史 genRef：规划后再过 prepareRef 围栏；已有预读缓冲则直接复用
-  const ref = resolved.mode === "ref" && plan.args.ref !== undefined
-    ? (refBuffer ?? await prepareRef(deps, root, realRoot, plan.args.ref, signal))
-    : undefined;
-  if (state.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
-  state.pending = true;
-  scopes.set(scope.conversationId, state);
-  const uploadRef = deps.drawUploadRef ?? uploadRefImage;
-  const uploadStaticRef = deps.drawUploadStaticRef ?? uploadStaticRefImage;
-  const exec = deps.drawExec ?? execGraph;
-  let uploadedCardRefNames: string[] = [];
-  try {
-    const stageCb = deps.onDrawStage && round !== undefined ? (stage: DrawStage) => deps.onDrawStage?.(round, stage) : undefined;
-    const bp = deps.bypassOf?.(round);
-    const png = await runExclusive(async () => {
-      const refInputName = ref ? await uploadRef(deps.comfyUrl!, ref.png, "png", signal) : undefined;
-      uploadedCardRefNames = [];
-      if (plan.cardBundle) {
-        for (const asset of plan.cardBundle.characterAssets) {
-          const name = `yugang-card-${asset.id}-${asset.sha256.slice(0, 12)}.${asset.ext}`;
-          uploadedCardRefNames.push(await uploadStaticRef(deps.comfyUrl!, asset.bytes, name, signal));
-        }
-        for (const asset of plan.cardBundle.styleAssets) {
-          const name = `yugang-style-${asset.id}-${asset.sha256.slice(0, 12)}.${asset.ext}`;
-          uploadedCardRefNames.push(await uploadStaticRef(deps.comfyUrl!, asset.bytes, name, signal));
-        }
-      }
-      const built = buildDrawGraph(resolved, {
-        ...(refInputName ? { refInputName } : {}),
-        ...(uploadedCardRefNames.length ? {
-          cardRefNames: uploadedCardRefNames,
-          cardLoras: plan.cardBundle!.cardLoras,
-          cardPromptTags: plan.cardBundle!.cardV8Tags,
-        } : {}),
-        ...(bp?.pos ? { pos: bp.pos } : {}),
-        ...(bp?.neg ? { neg: bp.neg } : {}),
-      });
-      // 提交前二次复核：execGraph 在真正 POST 前同步调 onSubmitted（其间无 await），
-      // 关闭则抛 DrawDisabledError 阻止 POST，且 submitted 保持 false（可重试）；正常放行再同步发 onLongWork。
-      const onSubmitted = () => {
-        if (!enabled()) throw new DrawDisabledError();
-        state.submitted = true;
-        deps.onLongWork?.(built.workingVariant, round);
-      };
-      const hasStageTracking = Boolean(
-        stageCb && (built.stageNodes?.length || (built.stageMap && Object.keys(built.stageMap).length > 0)),
-      );
-      return await exec(deps.comfyUrl!, built.graph, {
-        deadline: built.deadline,
-        outputNode: built.outputNode,
-        outputType: built.outputType,
-        onSubmitted,
-        ...(hasStageTracking ? {
-          onStage: stageCb,
-          ...(built.stageNodes?.length ? { stageNodes: built.stageNodes } : {}),
-          ...(built.stageMap ? { stageMap: built.stageMap } : {}),
-        } : {}),
-        ...(resolved.backend.extraModelFileFields ? { extraModelFileFields: resolved.backend.extraModelFileFields } : {}),
-        signal,
-      });
-    });
-    // 出图后、落盘/入队前的取消闸：超时晚到的图不再写 gen/ 也不再入 outbox；
-    // submitted 保持 true（作业已被接受），本轮重试吃 draw_uncertain，不重 POST。
-    signal?.throwIfAborted();
-    const dir = join(root, "gen");
-    mkdirSync(dir, { recursive: true });
-    const file = `${Date.now()}-${randomUUID()}.png`;
-    writeFileSync(join(dir, file), png, { flag: "wx" });
-    state.used = true;
-    // 增量历史：reset 在出图成功后才清旧写新（规划失败不动历史）；genRef 供下一轮改图引用
-    const genRef = `gen/${file}`;
-    if (args.reset === true) drawSessions.reset(scope.conversationId);
-    const snap = drawSessions.snapshot(scope.conversationId);
-    drawSessions.append(scope.conversationId, { user: instruction, argsJson: plan.argsJson, at: Date.now(), genRef }, args.reset === true ? snap.generation : plan.generation);
-    // 机械发图（主人裁定 2026-11-13）：出图即经 outbox 直发，不再让模型调 say_media。
-    const trigger = deps.triggerOf?.(round);
-    const ts = Date.now();
     try {
-      const payload: OutboundPayload = {
-        items: [],
-        media: `gen/${file}`,
-        quote: false,
-        ...(trigger?.messageId !== undefined ? { quoteId: trigger.messageId } : {}),
-        ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
-        at: ts,
-        key: `${scope.conversationId}:drawimg:${String(round)}`,
-      };
-      await send(payload);
-      // 入队即冲：不等模型下一轮 / onFlush，图立刻经 fish.drain 发出（宿主回调自行 catch）
-      try { deps.onOutboundEnqueued?.(scope.conversationId as ConversationId); } catch { /* 冲刷异常不影响出图结果 */ }
-      return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["draw_done"] ?? "gen/{{file}}", { file }) }] };
-    } catch (sendError) {
-      console.error("[fish] draw auto-send failed", sendError instanceof Error ? sendError.message : sendError);
-      return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["draw_done_fallback"] ?? "gen/{{file}}", { file }) }] };
-    }
-  } catch (error) {
-    if (error instanceof DrawDisabledError) {
-      console.error("[fish] draw disabled before submit");
-      throw new Error(deps.prompts.messages["draw_disabled"] ?? "draw_disabled");
-    }
-    if (error instanceof ComfyExecutionFailed && (!resolved.backend.noRetryOnExecError || error.rejectedBeforeRun)) {
-      state.submitted = false;
-      if (error.rejectedBeforeRun && uploadedCardRefNames.length > 0) {
-        evictStaticRefImages(deps.comfyUrl!, uploadedCardRefNames);
+      // 3. 主模型显式传的参考图先过 prepareRef 围栏：越界/缺失不白消耗云端规划；预读的缓冲在单飞锁内直接复用
+      if (explicitRef !== undefined) refBuffer = await prepareRef(deps, root, realRoot, explicitRef, signal);
+      // 4. 云端专职画图规划（bypass 绝不进入规划输入）
+      if (deps.drawPlan) {
+        plan = await deps.drawPlan({
+          sessionKey: scope.conversationId,
+          instruction,
+          ...(explicitRef !== undefined ? { explicitRef } : {}),
+          ...(args.reset !== undefined ? { reset: args.reset } : {}),
+          models: deps.models!,
+          modelRef: drawerModel!,
+          ...(drawerFallbacks !== undefined ? { fallbackModelRefs: drawerFallbacks } : {}),
+          ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
+          prompts: deps.prompts,
+          ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
+          ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
+          ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
+          ...(deps.drawCardsRoot !== undefined ? { drawCardsRoot: deps.drawCardsRoot } : {}),
+          store: drawSessions,
+          signal,
+        } as PlanCloudDrawInput);
+      } else {
+        if (!deps.models || !drawerModel) throw new CloudDrawerError("model_missing", "drawer not configured");
+        plan = await planCloudDraw({
+          sessionKey: scope.conversationId,
+          instruction,
+          ...(explicitRef !== undefined ? { explicitRef } : {}),
+          ...(args.reset !== undefined ? { reset: args.reset } : {}),
+          models: deps.models,
+          modelRef: drawerModel,
+          ...(drawerFallbacks !== undefined ? { fallbackModelRefs: drawerFallbacks } : {}),
+          ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
+          prompts: deps.prompts,
+          ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
+          ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
+          ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
+          ...(deps.drawCardsRoot !== undefined ? { drawCardsRoot: deps.drawCardsRoot } : {}),
+          store: drawSessions,
+          signal,
+        });
       }
+    } catch (error) {
+      if (error instanceof CloudDrawerError) {
+        // 规划失败：递增本轮计数并抛固定文案（不透上游原文、不置 submitted/used）
+        state.planFailures += 1;
+        console.error(`[fish] draw plan failed (${error.code}): ${error.message}`.slice(0, 300));
+        throw new Error(deps.prompts.messages["draw_plan_failed"] ?? "draw_plan_failed");
+      }
+      throw error;
     }
-    const detail = error instanceof Error ? error.message : "unknown";
-    console.error(`[fish] draw failed: ${detail}`);
-    throw new Error(error instanceof ComfyBusy ? (deps.prompts.messages["draw_busy"] ?? "draw_busy") : (deps.prompts.messages["draw_failed"] ?? "draw_failed"));
+    const resolved = plan.resolved;
+
+    // 5. 无 explicitRef 但 drawer 选了历史 genRef：规划后再过 prepareRef 围栏；已有预读缓冲则直接复用
+    const ref = resolved.mode === "ref" && plan.args.ref !== undefined
+      ? (refBuffer ?? await prepareRef(deps, root, realRoot, plan.args.ref, signal))
+      : undefined;
+    const uploadRef = deps.drawUploadRef ?? uploadRefImage;
+    const uploadStaticRef = deps.drawUploadStaticRef ?? uploadStaticRefImage;
+    const exec = deps.drawExec ?? execGraph;
+    let uploadedCardRefNames: string[] = [];
+    try {
+      const stageCb = deps.onDrawStage && round !== undefined ? (stage: DrawStage) => deps.onDrawStage?.(round, stage) : undefined;
+      const bp = deps.bypassOf?.(round);
+      const png = await runExclusive(async () => {
+        const refInputName = ref ? await uploadRef(deps.comfyUrl!, ref.png, "png", signal) : undefined;
+        uploadedCardRefNames = [];
+        if (plan.cardBundle) {
+          for (const asset of plan.cardBundle.characterAssets) {
+            const name = `yugang-card-${asset.id}-${asset.sha256.slice(0, 12)}.${asset.ext}`;
+            uploadedCardRefNames.push(await uploadStaticRef(deps.comfyUrl!, asset.bytes, name, signal));
+          }
+          for (const asset of plan.cardBundle.styleAssets) {
+            const name = `yugang-style-${asset.id}-${asset.sha256.slice(0, 12)}.${asset.ext}`;
+            uploadedCardRefNames.push(await uploadStaticRef(deps.comfyUrl!, asset.bytes, name, signal));
+          }
+        }
+        const built = buildDrawGraph(resolved, {
+          ...(refInputName ? { refInputName } : {}),
+          ...(uploadedCardRefNames.length ? {
+            cardRefNames: uploadedCardRefNames,
+            cardLoras: plan.cardBundle!.cardLoras,
+            cardPromptTags: plan.cardBundle!.cardV8Tags,
+          } : {}),
+          ...(bp?.pos ? { pos: bp.pos } : {}),
+          ...(bp?.neg ? { neg: bp.neg } : {}),
+        });
+        // 提交前二次复核：execGraph 在真正 POST 前同步调 onSubmitted（其间无 await），
+        // 关闭则抛 DrawDisabledError 阻止 POST，且 submitted 保持 false（可重试）；正常放行再同步发 onLongWork。
+        const onSubmitted = () => {
+          if (!enabled()) throw new DrawDisabledError();
+          state.submitted = true;
+          deps.onLongWork?.(built.workingVariant, round);
+        };
+        const hasStageTracking = Boolean(
+          stageCb && (built.stageNodes?.length || (built.stageMap && Object.keys(built.stageMap).length > 0)),
+        );
+        return await exec(deps.comfyUrl!, built.graph, {
+          deadline: built.deadline,
+          outputNode: built.outputNode,
+          outputType: built.outputType,
+          onSubmitted,
+          ...(hasStageTracking ? {
+            onStage: stageCb,
+            ...(built.stageNodes?.length ? { stageNodes: built.stageNodes } : {}),
+            ...(built.stageMap ? { stageMap: built.stageMap } : {}),
+          } : {}),
+          ...(resolved.backend.extraModelFileFields ? { extraModelFileFields: resolved.backend.extraModelFileFields } : {}),
+          signal,
+        });
+      });
+      // 出图后、落盘/入队前的取消闸：超时晚到的图不再写 gen/ 也不再入 outbox；
+      // submitted 保持 true（作业已被接受），本轮重试吃 draw_uncertain，不重 POST。
+      signal?.throwIfAborted();
+      const dir = join(root, "gen");
+      mkdirSync(dir, { recursive: true });
+      const file = `${Date.now()}-${randomUUID()}.png`;
+      writeFileSync(join(dir, file), png, { flag: "wx" });
+      state.used = true;
+      // 增量历史：reset 在出图成功后才清旧写新（规划失败不动历史）；genRef 供下一轮改图引用
+      const genRef = `gen/${file}`;
+      if (args.reset === true) drawSessions.reset(scope.conversationId);
+      const snap = drawSessions.snapshot(scope.conversationId);
+      drawSessions.append(scope.conversationId, { user: instruction, argsJson: plan.argsJson, at: Date.now(), genRef }, args.reset === true ? snap.generation : plan.generation);
+      // 机械发图（主人裁定 2026-11-13）：出图即经 outbox 直发，不再让模型调 say_media。
+      const trigger = deps.triggerOf?.(round);
+      const ts = Date.now();
+      try {
+        const payload: OutboundPayload = {
+          items: [],
+          media: `gen/${file}`,
+          quote: false,
+          ...(trigger?.messageId !== undefined ? { quoteId: trigger.messageId } : {}),
+          ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
+          at: ts,
+          key: `${scope.conversationId}:drawimg:${String(round)}`,
+        };
+        await send(payload);
+        // 入队即冲：不等模型下一轮 / onFlush，图立刻经 fish.drain 发出（宿主回调自行 catch）
+        try { deps.onOutboundEnqueued?.(scope.conversationId as ConversationId); } catch { /* 冲刷异常不影响出图结果 */ }
+        return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["draw_done"] ?? "gen/{{file}}", { file }) }] };
+      } catch (sendError) {
+        console.error("[fish] draw auto-send failed", sendError instanceof Error ? sendError.message : sendError);
+        return { output: [{ type: "text", text: renderTemplate(deps.prompts.messages["draw_done_fallback"] ?? "gen/{{file}}", { file }) }] };
+      }
+    } catch (error) {
+      if (error instanceof DrawDisabledError) {
+        console.error("[fish] draw disabled before submit");
+        throw new Error(deps.prompts.messages["draw_disabled"] ?? "draw_disabled");
+      }
+      if (error instanceof ComfyExecutionFailed && (!resolved.backend.noRetryOnExecError || error.rejectedBeforeRun)) {
+        state.submitted = false;
+        if (error.rejectedBeforeRun && uploadedCardRefNames.length > 0) {
+          evictStaticRefImages(deps.comfyUrl!, uploadedCardRefNames);
+        }
+      }
+      const detail = error instanceof Error ? error.message : "unknown";
+      console.error(`[fish] draw failed: ${detail}`);
+      throw new Error(error instanceof ComfyBusy ? (deps.prompts.messages["draw_busy"] ?? "draw_busy") : (deps.prompts.messages["draw_failed"] ?? "draw_failed"));
+    }
   } finally {
     state.pending = false;
   }

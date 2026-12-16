@@ -592,6 +592,23 @@ test("同步拒绝：isCompacting → subagent_busy_compacting；round 缺失 / 
   assert.equal(fx.calls.length, 0, "全部同步拒绝：不起子代理");
 });
 
+test("缺 models 必须在占槽与登记清单之前同步拒绝：不留幽灵在途任务、不登记 jobId 清单", async () => {
+  const fx = makeFixture({ replies: [textMsg(jsonOf(["inbound/1.gif"]))] });
+  const { models: _drop, ...rest } = fx.deps as unknown as Record<string, unknown>;
+  const noModels = createDispatchMemeIngestTool(MANIFEST, rest as unknown as DispatchMemeIngestDeps)!;
+  writeImage(fx.mediaRoot, "inbound/1.gif", 1);
+  const { ctx } = ctxOf();
+  // 修复前：先 enqueue 占槽 + registerMemeImportJob 再检查 models → 抛 no_model 但槽位与清单已留下，且后台协程照跑
+  assert.equal(await rejection(() => noModels.execute({ task: "收", refs: ["inbound/1.gif"] } as never, apiFor(), ctx)), RECEIPTS["dispatch_meme_ingest_no_model"]);
+  assert.equal(fx.harness.coordinator.inflightCount(), 0, "不占槽");
+  assert.equal(fx.harness.coordinator.listForChat(CHAT).length, 0, "没有幽灵在途任务");
+  assert.equal(fx.calls.length, 0, "不起子代理");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fx.settled.length, 0, "没有后台协程收尾事件");
+  const jobsBefore = fx.harness.coordinator.listForChat(CHAT).length;
+  assert.equal(jobsBefore, 0);
+});
+
 // =====================================================================================
 // 完整前缀蹭缓存 + 图片分批 + 越权拦截 + 自纠 + 批量入库 + finally 清理
 // =====================================================================================
@@ -801,6 +818,50 @@ test("cancel 中止：settle none 不回注，清单照样清理；运行器超�
   assert.equal(fx.harness.submitted.length, 0, "中止不回注");
   assert.equal(memeImportJobRefs(job.jobId).length, 0, "finally 清理");
   assert.equal(fx.harness.coordinator.inflightCount(), 0);
+});
+
+test("cancel 落在分批之间（第 2 批预处理期）：第 1 批已入库结果保留、按 aborted 收尾且不再写第 2 批；addMeme 循环内每次落盘前查 signal", async () => {
+  // 9 张 → [8, 1] 两批；第 1 批 Fork ok 并全部入库，第 2 批预处理期间 cancel
+  const refs = Array.from({ length: 9 }, (_, i) => `inbound/g${i + 1}.gif`);
+  const fx = makeFixture({
+    replies: [textMsg(jsonOf(refs.slice(0, 8))), textMsg(jsonOf(refs.slice(8)))],
+  });
+  const tool = createDispatchMemeIngestTool(MANIFEST, fx.deps)!;
+  for (const [i, ref] of refs.entries()) writeImage(fx.mediaRoot, ref, i + 1);
+  const stub = stubPrepare();
+  let prepareCalls = 0;
+  (fx.deps as unknown as { prepareBatch: typeof stub.prepare }).prepareBatch = async (...args: Parameters<typeof stub.prepare>) => {
+    prepareCalls += 1;
+    const out = await stub.prepare(...args);
+    if (prepareCalls === 2) {
+      const job = fx.harness.coordinator.listForChat(CHAT)[0]!;
+      assert.equal(fx.harness.coordinator.cancel(CHAT, job.jobId), true, "第 2 批预处理期 cancel");
+    }
+    return out;
+  };
+  const { ctx } = ctxOf();
+  await tool.execute({ task: "收", refs } as never, apiFor(), ctx);
+  await waitFor(() => fx.settled.length === 1, "取消收尾");
+  assert.equal(prepareCalls, 2, "第 2 批确实进了预处理");
+  assert.equal(fx.calls.length, 1, "第 2 批不再起 Fork");
+  // 修复前：第 2 批 pre-Fork 检查 break 后被当成「自纠仍不合格」计 failed(no_output)，整体按 ok 收尾（取消被流成成功）
+  assert.equal(fx.settled[0]!.status, "aborted", "取消后按 aborted 收尾");
+  assert.deepEqual([...fx.settled[0]!.added], refs.slice(0, 8), "第 1 批已入库结果原样保留（不被丢弃也不重写）");
+  assert.equal(fx.settled[0]!.duplicates.length, 0);
+  assert.deepEqual(fx.settled[0]!.failed, [], "取消不是入库失败，不得伪造 no_output 失败条目");
+  assert.equal(loadMemeIndex(fx.mediaRoot).length, 8, "只落盘第 1 批 8 张");
+  assert.equal(fx.harness.submitted.length, 0, "取消零回注");
+  assert.equal(fx.harness.coordinator.inflightCount(), 0, "收尾后释槽");
+  // 源码形态：addMeme 写入循环内每次落盘前都查 signal.aborted（cancel 在循环内到达时不再继续写盘）
+  const src = readFileSync(join(ROOT, "src/subagents/meme-ingest/index.ts"), "utf8");
+  const loopStart = src.indexOf("for (const item of accepted) {");
+  assert.ok(loopStart > 0, "未找到 addMeme 写入循环");
+  const loopEnd = src.indexOf("// 5. 汇总", loopStart);
+  const loopBody = src.slice(loopStart, loopEnd);
+  const guardIdx = loopBody.indexOf("input.signal.aborted");
+  assert.ok(guardIdx > -1, "写入循环内必须有 signal.aborted 检查");
+  assert.ok(guardIdx < loopBody.indexOf("addMeme("), "检查必须在 addMeme 落盘之前");
+  assert.ok(!/addMeme\([\s\S]*addMeme\(/.test(loopBody) || loopBody.split("addMeme(").length - 1 === 1, "单次 addMeme 调用点，守卫在其前");
 });
 
 test("fromInbox 主人路径：后台确定性扫 meme-inbox（跳过符号链接 / 非图片，稳定排序）并按 jobId 登记；空目录按失败回注", async () => {

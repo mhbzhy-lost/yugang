@@ -202,7 +202,9 @@ const inbound = createInboundPipeline({
   mappingKeys: state.mappingKeys,
   publicizePendingForApproval,
   conversationFor: sessions.conversationFor,
-  conversationBusy: state.conversationBusy,
+  // 入站管线（机械命令 /new /压缩 与私聊轮）的忙判定必须覆盖 activeSubmitRounds：私聊轮不登记 engage inFlight，
+  // state.conversationBusy 看不到在途私聊轮，会让 /new、/压缩 或新私聊消息并发压坏活跃轮
+  conversationBusy: roundEngine.isConversationBusy,
   sendBusyReplies: sessions.sendBusyReplies,
   compactWithGuard: roundEngine.compactWithGuard,
   drainLoop: state.drainLoop,

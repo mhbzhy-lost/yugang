@@ -290,8 +290,9 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
     if (!job || job.chatKey !== chatKey) return false;
     job.controller.abort("cancel");
     job.status = "aborted";
-    release(job);
-    log(`异步任务已取消 ${jobId}（${chatKey}/${job.kind}）`);
+    // 不在这里释放并发槽：后台协程收到 abort 后仍在收尾（可能还在写库 / 收尾回调），提前释槽会让取消后立即重派的
+    // 同 kind 协程与之重叠；槽位统一在协程真正 settle 时释放（settle 内已按 aborted 不回注），stop() 停机则同步全释。
+    log(`异步任务已取消 ${jobId}（${chatKey}/${job.kind}），等待协程收尾释放槽位`);
     return true;
   }
 

@@ -496,12 +496,20 @@ export async function runMemeIngestSubagent(input: MemeIngestInput): Promise<Mem
       lastError = errors.join("\n");
     }
     if (accepted === undefined) {
+      // cancel / 停机落在本批 Fork 之前：不是「自纠不合格」，按 aborted 收尾并保留前序批次已入库结果
+      if (input.signal.aborted) {
+        return { outcome: finish("aborted", "", usage, steps, startedAt, "aborted"), added, duplicates, failed, batches };
+      }
       for (const ref of seen) failed.push({ ref, reason: lastError ?? "no_output" });
       continue;
     }
 
     // 4. 宿主确定性入库：库内再做来源校验 + md5 去重；重复与拒绝分别计
+    //    cancel 在循环内到达时立即停写：已落盘的保留（它们是真实文件），剩余条目不再写，整体按 aborted 收尾
     for (const item of accepted) {
+      if (input.signal.aborted) {
+        return { outcome: finish("aborted", "", usage, steps, startedAt, "aborted"), added, duplicates, failed, batches };
+      }
       const result = await addMeme({ mediaRoot: root, source: join(root, item.ref), caption: item.caption, tags: item.tags, maxBytes });
       if (result.status === "added") {
         added.push(item.ref);

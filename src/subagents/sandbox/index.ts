@@ -17,7 +17,7 @@ import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
-import { SUBAGENT_RESULT_CLOSE_TAG, SUBAGENT_RESULT_OPEN_TAG } from "../../external/sanitize.ts";
+import { stripSubagentSummaryWrapper } from "../../external/sanitize.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import { runCleanSubagent } from "../runner.ts";
@@ -87,14 +87,11 @@ export function renderSandboxTask(input: { readonly task: string; readonly input
 }
 
 /**
- * 协调器 settle 时会再做一次 sanitizeSubagentSummary 包裹边界；运行器成功摘要已经包过一层，这里先剥掉外层
- * （内容不变、协调器仍会重新脱敏），避免回注帧里出现嵌套的 <untrusted_subagent_result>。
+ * 协调器 settle 时会再做一次 sanitizeSubagentSummary（本身幂等：先剥最外层再包）；运行器成功摘要已经包过一层，
+ * 这里先剥掉外层拿到正文（内容不变、协调器仍会重新脱敏），与 sanitizeSubagentSummary 的剥离逻辑同源。
  */
 function unwrapSummary(summary: string): string {
-  const open = `${SUBAGENT_RESULT_OPEN_TAG}\n`;
-  const close = `\n${SUBAGENT_RESULT_CLOSE_TAG}`;
-  if (summary.startsWith(open) && summary.endsWith(close)) return summary.slice(open.length, -close.length);
-  return summary;
+  return stripSubagentSummaryWrapper(summary);
 }
 
 /**

@@ -90,6 +90,7 @@ const { mergeToolMessages } = await import("../src/tools/loader.ts");
 const { loadPrompts } = await import("../src/prompt/index.ts");
 const { seenLinksOf } = await import("../src/egress/seen-links.ts");
 const { createUsageLedger } = await import("../src/records/usage.ts");
+const { createMessageCtx } = await import("../src/inbound/pipeline.ts");
 type SubmitRoundInput = import("../src/app/rounds.ts").SubmitRoundInput;
 type SubagentOutcome = import("../src/subagents/types.ts").SubagentOutcome;
 type SubagentUsageEntry = import("../src/subagents/types.ts").SubagentUsageEntry;
@@ -251,9 +252,22 @@ test("job_control：按 chatKey 严格隔离——跨群 cancel 返回 not_found
   assert.match(ok, new RegExp(`已取消.*${job.jobId}|${job.jobId}.*已取消`), "本群 cancel 成功");
   assert.equal(job.signal.aborted, true);
   assert.equal(h.coordinator.cancel("qq:group:1", "no-such"), false);
-  assert.equal(h.coordinator.inflightCount(), 0, "取消释放槽位");
+  // cancel 只置取消标记并中止信号：后台协程仍在收尾（可能还在写库 / 发请求），并发槽必须保留到它真正 settle，
+  // 否则取消后立即重派会让两个同 kind 协程重叠
+  assert.equal(h.coordinator.inflightCount(), 1, "取消后槽位保留到 settle");
+  assert.equal(h.coordinator.listForChat("qq:group:1")[0]?.status, "aborted", "但状态已标记 aborted（list 可见）");
+  assert.throws(
+    () => h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "同 kind 重派" }),
+    (error: unknown) => error instanceof AsyncJobBusyError && error.reason === "slot_busy",
+    "取消后协程未 settle 前同 kind 仍 slot_busy",
+  );
   await job.settle(outcome("aborted", "aborted"));
+  assert.equal(h.coordinator.inflightCount(), 0, "协程 settle 后才释放槽位");
   assert.equal(h.submitted.length, 0, "取消后零回注");
+  h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "settle 后可重派" });
+  assert.equal(h.coordinator.inflightCount(), 1);
+  await h.coordinator.stop();
+  assert.equal(h.coordinator.inflightCount(), 0, "stop() 仍同步释放全部槽位（停机语义不变）");
 });
 
 test("空闲排队：忙时只排队不丢，notifyIdle 空闲后严格 FIFO 出队；回注轮参数（entryKind/trigger/quoteIds/pendingSeenUrls/registerInFlight）齐全", async () => {
@@ -541,8 +555,12 @@ function armGate(): { release: () => void } {
 }
 
 function trackSubmits(conv: Conversation): void {
+  // 幂等：同一会话被多个测试重复追踪时只包一层，每次 submit 恰记 1 条
+  const marker = conv as unknown as { __tracked?: boolean; submit?: unknown };
+  if (marker.__tracked) return;
+  marker.__tracked = true;
   const orig = conv.submit.bind(conv);
-  (conv as unknown as { submit: unknown }).submit = async (input: { entry?: { kind: string }; content?: unknown }, c: unknown) => {
+  marker.submit = async (input: { entry?: { kind: string }; content?: unknown }, c: unknown) => {
     const submission = await orig(input as never, c as never);
     submitLog.push({ convId: String(conv.id), id: String(submission.id), entry: input.entry, content: input.content });
     return submission;
@@ -676,6 +694,72 @@ test("集成·私聊在途：回注排队，空闲后投递；私聊无 engage �
   assert.equal(runtime.asyncJobs.pendingCount("qq:private:10001"), 0);
 });
 
+test("集成·私聊在途轮期间 /new 不得并发压坏：入站命令闸的忙判定必须覆盖 activeSubmitRounds（roundEngine.isConversationBusy）", async () => {
+  const PRIVATE = "qq:private:10001";
+  // 源码级：runtime.ts 给 createInboundPipeline 的 conversationBusy 必须是 roundEngine.isConversationBusy（含 activeSubmitRounds），
+  // 不得回退 state.conversationBusy（只看换页 / engage 在途，私聊轮在 GROUPS 外 → 永远看不到私聊在途轮）
+  const runtimeSrc = readFileSync(join(ROOT, "src", "app", "runtime.ts"), "utf8");
+  const pipelineStart = runtimeSrc.indexOf("const inbound = createInboundPipeline({");
+  assert.ok(pipelineStart > 0, "未找到 createInboundPipeline 装配");
+  const pipelineBlock = runtimeSrc.slice(pipelineStart, runtimeSrc.indexOf("export const {", pipelineStart));
+  assert.ok(pipelineBlock.includes("conversationBusy: roundEngine.isConversationBusy"), "入站管线忙判定必须用 roundEngine.isConversationBusy");
+  assert.ok(!pipelineBlock.includes("conversationBusy: state.conversationBusy"), "入站管线不得回退 state.conversationBusy");
+
+  // 行为级：私聊轮在途（私聊无 engage → 不登记 inFlight，只有 activeSubmitRounds>0）时 /new 必须被 busy_reply 拦下
+  const priv = await runtime.conversationFor(PRIVATE);
+  trackSubmits(priv);
+  let resetCalls = 0;
+  const origReset = priv.reset.bind(priv);
+  (priv as unknown as { reset: unknown }).reset = (...args: unknown[]) => {
+    resetCalls += 1;
+    return (origReset as (...a: unknown[]) => unknown)(...args);
+  };
+  const sends: string[] = [];
+  const adapter = state.registry.forChatKey(PRIVATE) as unknown as { isConnected?: () => boolean; sendText?: (chatKey: string, items: string[]) => Promise<string[]> } | undefined;
+  assert.ok(adapter?.sendText, "私聊适配器必须存在");
+  adapter.isConnected = () => true; // drainLoop 只冲在线平台：测试里没有 WS，显式声明在线
+  const origSendText = adapter.sendText!.bind(adapter);
+  adapter.sendText = async (chatKey, items) => {
+    sends.push(items.join("|"));
+    return origSendText(chatKey, items);
+  };
+  const before = submitLog.length;
+  const { release } = armGate();
+  const roundP = runtime.submitRound({
+    chatKey: PRIVATE,
+    conv: priv,
+    content: "> 消息起始\n[m:6] 主人: 看看仓库\n> 消息结束",
+    trigger: { messageId: 6, mentionsBot: true, userId: 10001, kind: "answer" },
+    reply: false,
+  });
+  await waitFor(() => submitLog.length >= before + 1, "私聊轮提交");
+  assert.equal(state.inFlight.isBusy(priv.id), false, "私聊轮不登记 inFlight");
+  assert.equal(state.conversationBusy(priv.id), false, "旧判定 state.conversationBusy 看不到在途私聊轮（这正是问题根源）");
+  assert.equal(runtime.isConversationBusy(priv.id), true, "新判定覆盖 activeSubmitRounds");
+  let nextCalled = false;
+  await runtime.commandsStage(createMessageCtx({
+    chatKey: PRIVATE, platform: "qq", kind: "private", userId: "10001", nickname: "主人",
+    text: "/new", messageId: "951", mentionsBot: true, images: [], imageSegments: [], replyIds: [],
+  } as never), async () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false, "机械命令被 commandsStage 吃掉");
+  assert.equal(resetCalls, 0, "私聊轮在途期间 /new 必须被 busy_reply 拦下，不得 reset 会话");
+  await waitFor(() => sends.length > 0, "busy_reply 经 outbox 发出");
+  assert.ok(sends.some((text) => text.includes(prompts.messages["busy_reply"] ?? "[busy]")), `必须回忙碌语，实际发出：${JSON.stringify(sends)}`);
+  release();
+  await roundP;
+  // 空闲后 /new 正常生效（证明拦截是忙态而非身份 / 路由问题）
+  await runtime.commandsStage(createMessageCtx({
+    chatKey: PRIVATE, platform: "qq", kind: "private", userId: "10001", nickname: "主人",
+    text: "/new", messageId: "952", mentionsBot: true, images: [], imageSegments: [], replyIds: [],
+  } as never), async () => {
+    nextCalled = true;
+  });
+  assert.equal(resetCalls, 1, "空闲后 /new 正常 reset");
+  assert.equal(nextCalled, false);
+});
+
 test("集成·换页中：即使无在途轮也排队；换页结束后由下一轮收尾的 notifyIdle 出队", async () => {
   const conv = await runtime.conversationFor("qq:group:999");
   trackSubmits(conv);
@@ -708,6 +792,37 @@ test("集成·换页中：即使无在途轮也排队；换页结束后由下一
   await waitFor(() => submitLog.length >= before + 2, "普通轮 + 回注轮");
   assert.ok(submitLog.slice(before).some((entry) => entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND));
   assert.equal(runtime.asyncJobs.pendingCount("qq:group:999"), 0);
+});
+
+test("集成·flushBurst 预登记在途轮：回注不得因 preRegistered 引用计数滞留，@ 轮收尾后必须唤醒出队", async () => {
+  const CHAT = "qq:group:222";
+  const conv = await runtime.conversationFor(CHAT);
+  trackSubmits(conv);
+  const before = submitLog.length;
+  assert.equal(state.engageNextOf(CHAT), true, "该群在 GROUPS 内 → flushBurst 会预登记 inFlight(answer)");
+  const job = runtime.asyncJobs.enqueue({ chatKey: CHAT, kind: "research", brief: "预登记轮期间完成", originMsgId: 901 });
+  const { release } = armGate();
+  const anchor = {
+    chatKey: CHAT, platform: "qq", kind: "group", groupId: "222", userId: "1001", nickname: "群友",
+    text: "@鱼 在吗", mentionsBot: true, messageId: "901", arrivalSeq: 1, images: [], imageSegments: [], replyIds: [],
+  } as never;
+  const flushed = runtime.flushBurst({
+    chatKey: CHAT, userId: "1001", messages: [{ ...anchor, at: 0 }], lastReceivedAt: 0, mustAnswer: true, quoteFromReply: false, anchor, binding: conv,
+  } as never);
+  await waitFor(() => submitLog.length >= before + 1, "@ 轮提交");
+  assert.equal(state.inFlight.isBusy(conv.id), true, "flushBurst 预登记 answer 在途（submitRound 自身登记已随轮收尾释放，剩下的是 preRegistered）");
+  // 忙时任务完成：只排队
+  await job.settle(outcome("ok", "预登记轮期间的结论"), "inject");
+  assert.equal(runtime.asyncJobs.pendingCount(CHAT), 1, "忙时只排队");
+  assert.equal(submitLog.length, before + 1, "忙时不得提交回注轮");
+  release();
+  await flushed;
+  assert.equal(runtime.isConversationBusy(conv.id), false, "轮收尾：preRegistered 已释放，会话彻底空闲");
+  // 修复前：submitRound 内层 finally 因 flushBurst 的 preRegistered 仍占 inFlight 而跳过 notifyIdle，
+  // 外层 finally 释放后无人唤醒 → 回注永久滞留到下一条群消息
+  await waitFor(() => submitLog.slice(before).some((entry) => entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND), "回注轮出队");
+  assert.equal(runtime.asyncJobs.pendingCount(CHAT), 0, "队列清空");
+  assert.ok(submitLog.slice(before).some((entry) => contentText(entry.content).includes("预登记轮期间的结论")), "回注帧带结论");
 });
 
 test("集成·停机：stopAsyncJobs 中止在途、零回注；停机后迟到 settle 不回注", async () => {

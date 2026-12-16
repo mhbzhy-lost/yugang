@@ -193,6 +193,9 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
       // 6. 完整前缀快照：必须在当轮调用栈内同步抓（ctx 过期后不可再用）
       const conv = deps.roundConversationOf?.(round);
       if (!conv) throw new Error(say("dispatch_meme_ingest_no_conv"));
+      // 模型面缺失必须在占槽与登记清单之前同步拒绝：否则抛错后槽位与 jobId 清单已留下（幽灵在途任务）
+      const models = deps.models;
+      if (!models) throw new Error(say("dispatch_meme_ingest_no_model"));
       let snapshot;
       try {
         snapshot = await captureForkSnapshot(conv, context as Context);
@@ -222,8 +225,6 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
       const jobId = handle.jobId;
       // 显式 refs 的 jobId 清单同步登记（后台校验模型输出的 ref 必须落在清单内）；fromInbox 由后台扫描后登记
       if (refs.length > 0) registerMemeImportJob(jobId, refs);
-      const models = deps.models;
-      if (!models) throw new Error(say("dispatch_meme_ingest_no_model"));
 
       // 后台独立执行：不碰当前轮的 api / context，不触发 onLongWork；结算只走协调器 settle
       void (async () => {

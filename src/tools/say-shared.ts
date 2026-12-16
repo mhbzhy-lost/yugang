@@ -73,10 +73,17 @@ export function isQuoteForced(trigger: RoundTrigger | undefined): boolean {
 /**
  * 自由接话轮：群聊里这一轮没被 @（ambient 自由拍、injection 主动交流机会，以及一切
  * mentionsBot === false 的群聊轮）。被 @（mentionsBot）、私聊、以及没有 trigger 的轮
- * （reminder_due 定时提醒 / 旧调用）都不算；上限本身见 egress/policy.ts 的 FREE_SPEAK_MAX_SEGMENTS。
+ * （reminder_due 定时提醒 / 旧调用）都不算；子代理回注轮（kind === "subagent_result"，Spec §3.3）也不算——
+ * 调研 / 沙盒结论含英文空格与链接，按空格切段的 FREE_SPEAK_MAX_SEGMENTS 会把它误压成 too_many_segments；
+ * 上限本身见 egress/policy.ts 的 FREE_SPEAK_MAX_SEGMENTS。
  */
 export function isFreeSpeakRound(trigger: RoundTrigger | undefined, chatKey?: string): boolean {
-  return trigger !== undefined && !trigger.mentionsBot && (chatKey === undefined || isGroupChatKey(chatKey));
+  return (
+    trigger !== undefined &&
+    !trigger.mentionsBot &&
+    trigger.kind !== "subagent_result" &&
+    (chatKey === undefined || isGroupChatKey(chatKey))
+  );
 }
 
 /**

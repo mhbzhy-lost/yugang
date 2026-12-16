@@ -60,16 +60,34 @@ export interface SanitizeSubagentSummaryOptions extends SanitizeTextOptions {
 }
 
 /**
+ * 剥掉摘要里已包裹的最外层宿主围栏（只在首尾严格匹配时剥，可叠层残留一并剥净），拿到里面的正文。
+ * 运行器（runCleanSubagent）已经包过一次，协调器 settle 时再洗一遍必须先剥再包，否则会叠成双层。
+ */
+export function stripSubagentSummaryWrapper(text: string): string {
+  let out = text.trim();
+  for (;;) {
+    if (!out.startsWith(SUBAGENT_RESULT_OPEN_TAG) || !out.endsWith(SUBAGENT_RESULT_CLOSE_TAG)) break;
+    if (out.length < SUBAGENT_RESULT_OPEN_TAG.length + SUBAGENT_RESULT_CLOSE_TAG.length) break;
+    out = out.slice(SUBAGENT_RESULT_OPEN_TAG.length, out.length - SUBAGENT_RESULT_CLOSE_TAG.length).trim();
+  }
+  return out;
+}
+
+/**
  * 清洗子代理回注摘要：与 `sanitizeExternalText` 不同，**保留换行与制表符**（调研 / 代码类摘要依赖段落结构），
  * 剔除 bidi / 零宽 / 其它控制字符（`\r\n` 归一为 `\n`），双遍脱敏（清洗前后各一遍，夹在秘密中间的零宽字符
- * 被剔除后字面量才复原），中和伪造的宿主方括号 / XML 标签，按码点截断（缺省 4000），
- * 最后用 `<untrusted_subagent_result>` 边界包裹；空白输入返回空串（不产生空壳标签）。
+ * 被剔除后字面量才复原），中和伪造的宿主方括号 / XML 标签（**含 `</untrusted_subagent_result>` 闭合标签**，外部文本
+ * 无法提前逃出围栏），按码点截断正文（缺省 4000，标签不计入预算、闭合标签永不被劈断），
+ * 最后用**单层** `<untrusted_subagent_result>` 边界包裹。幂等：已包边的摘要再洗一次结果逐字节不变（先剥最外层再包）；
+ * 空白输入返回空串（不产生空壳标签）。
  */
 export function sanitizeSubagentSummary(text: string, options: SanitizeSubagentSummaryOptions = {}): string {
   if (typeof text !== "string" || text.length === 0) return "";
   const maxLen = options.maxLen ?? SUBAGENT_SUMMARY_MAX;
   const secrets = options.secrets;
-  const cleaned = text.replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").replace(CONTROL_KEEP_NEWLINE_RE, "");
+  // 幂等：运行器已包边一次，这里先剥掉最外层宿主围栏再清洗，保证最终只有一层
+  const stripped = stripSubagentSummaryWrapper(text);
+  const cleaned = stripped.replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").replace(CONTROL_KEEP_NEWLINE_RE, "");
   const truncated = [...cleaned].slice(0, Math.max(0, maxLen)).join("");
   const inner = redactSecrets(neutralizeSpoofedHostTags(redactSecrets(truncated, secrets)), secrets).trim();
   if (inner.length === 0) return "";

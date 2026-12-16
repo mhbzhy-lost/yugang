@@ -662,6 +662,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         console.error(`[鱼缸] ${tpl ? renderTemplate(tpl, { chatKey, reason }) : `换页摘要失败 ${reason}`}`);
       }
       return result;
+    }).then((result) => {
+      // 独立 `/压缩` 路径：换页期间到达的回注只会排队（换页中判忙），换页结束且会话已空闲时必须在这里唤醒出队；
+      // 轮末自动换页仍在 submitRound 的 activeSubmitRounds 计数内（判忙），由其 finally 统一唤醒，这里不会重复。
+      if (notifyIdle !== undefined && !isConversationBusy(conv.id)) notifyIdle(chatKey);
+      return result;
     });
   }
 
@@ -670,6 +675,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const anchor = burst.anchor;
     const mustAnswer = burst.mustAnswer;
     const conv = (burst.binding as Conversation | undefined) ?? (await conversationFor(anchor.chatKey));
+    const convKey = String(conv.id);
 
     if (compactQueue.isCompacting(conv.id)) {
       console.log(`[鱼缸] ${anchor.chatKey} 会话忙，丢弃待定组 ${burst.messages.length}`);
@@ -810,6 +816,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...roundContext.seen]));
     } finally {
       if (preRegistered) inFlight.release(conv.id, "answer");
+      // 空闲通知必须放在预登记释放之后：submitRound 内层 finally 跑到这里时 preRegistered 仍占 inFlight
+      // （引用计数为 1）而跳过了 notifyIdle，外层释放后若不再补一次，异步回注会一直滞留到下一条群消息
+      if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(anchor.chatKey);
     }
   }
 
@@ -836,6 +845,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const fish = getFish();
     if (items.length === 0) return;
     const conv = await conversationFor(chatKey);
+    const convKey = String(conv.id);
     if (conversationBusy(conv.id)) {
       const held = items.every((item) => collectShard(chatKey, item));
       if (held) console.log(`[鱼缸] ${chatKey} shard 在途退避，并入下一拍`);
@@ -941,6 +951,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
     } finally {
       if (preRegistered) inFlight.release(conv.id, "ambient");
+      // 与 flushBurst 同理：预登记释后才能判定真正空闲，此处必须补 notifyIdle
+      if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(chatKey);
     }
   }
 

@@ -27,6 +27,19 @@ import { OutboundEntry } from "../src/tools/say-shared.ts";
 import { OutboxDoc } from "../src/store.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+/** 轮询等待条件成立（上限 5s），否则抛错。 */
+function waitFor(cond: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const tick = (): void => {
+      if (cond()) return resolve();
+      if (Date.now() - started > timeoutMs) return reject(new Error(`等待超时：${label}`));
+      setTimeout(tick, 5);
+    };
+    tick();
+  });
+}
 const WORK = mkdtempSync(join(tmpdir(), "yg-draw-tool-"));
 
 const PNG = Buffer.from([
@@ -1125,6 +1138,45 @@ test("drawSessions 上下文字符预算为 12000：两轮合计 >6000 且 <1200
   await runRound("r3");
   // 每轮 user(300) + argsJson(~3430) ≈ 3730 chars；2 轮 ≈ 7460 chars（>6000 且 <12000），第 3 轮应看到 2 轮而非被 6000 裁剪为 1 轮
   assert.deepEqual(seenTurnCounts, [0, 1, 2]);
+});
+
+test("pending 跨 scopeKey 互斥：同会话另一轮（不同 scopeKey）不得用 pending:false 的新状态覆盖在途状态；pending 复位只在最外层 finally", async () => {
+  // 用一个可放行的规划闸把第 1 次画图卡在 pending 期间
+  let release!: () => void;
+  let planCalls = 0;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const textPlan = makeTextPlan(prompts);
+  const h = createHarness({
+    planImpl: async (input) => {
+      planCalls += 1;
+      if (planCalls === 1) await gate;
+      return textPlan(input);
+    },
+  });
+  const conv = "conv-cross-scope";
+  // 修复前：第 2 次调用因 scopeKey 不同新建 { pending: false } 覆盖在途状态 → 不报 draw_inflight 且并发跑了第 2 次规划；
+  // 第 1 次收尾时释放的是已被替换的旧状态对象，新状态对象的 pending 永远为 true → 该会话后续全部 draw_inflight
+  const first = h.run({ instruction: "第一张" }, conv, "round-a");
+  await waitFor(() => planCalls === 1, "第 1 次进入规划");
+  assert.equal(await h.expectReject({ instruction: "第二张" }, conv, "round-b"), h.prompts.messages["draw_inflight"], "在途期间同会话另一轮必须 draw_inflight");
+  assert.equal(planCalls, 1, "被拒的调用不得起规划");
+  release();
+  assert.match(await first, /^gen\/.*\.png/, "第 1 张正常出图");
+  // 在途结束后同会话恢复可画（证明在途状态的 finally 真正复位了 pending）
+  assert.match(await h.run({ instruction: "第三张" }, conv, "round-c"), /^gen\/.*\.png/, "在途结束后恢复可画");
+  assert.equal(planCalls, 2);
+  assert.equal(h.execCalls.length, 2);
+  // 源码形态：pending 置位 / 复位各只一处，复位在最外层 finally（覆盖两段 prepareRef，中间无互斥空窗）
+  const src = readFileSync(join(ROOT, "src/tools/draw/tool.ts"), "utf8");
+  const start = src.indexOf("export async function execLocalDrawKernel(");
+  const body = src.slice(start, src.indexOf("\n}\n", src.indexOf("const resolved = plan.resolved;", start)) + 3);
+  assert.equal(body.split("state.pending = true;").length - 1, 1, "pending 只置位一次");
+  assert.equal(body.split("state.pending = false;").length - 1, 1, "pending 只在最外层 finally 复位一次");
+  const outerTry = body.indexOf("// pending 从规划前");
+  assert.ok(outerTry > 0, "必须有最外层 try/finally 注释锁定位");
+  const secondPrepare = body.indexOf("refBuffer ?? await prepareRef(");
+  assert.ok(secondPrepare > outerTry && secondPrepare < body.lastIndexOf("} finally {"), "第二段 prepareRef 必须落在最外层 try 内");
 });
 
 test("规划失败：固定 draw_plan_failed 不透上游原文、不锁轮、不计 submitted；单轮超 2 次被拒；下一轮恢复", async () => {

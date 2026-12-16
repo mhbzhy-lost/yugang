@@ -25,6 +25,7 @@ import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts
 import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
 import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
+import { isFreeSpeakRound } from "../src/tools/say-shared.ts";
 import type { FishOptions } from "../src/fish/types.ts";
 import type { FishBase } from "../src/fish/base.ts";
 import { installToolSurface, skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
@@ -383,7 +384,16 @@ test("say_words 群聊自由接话（没被 @）单条最多 4 段：超出被�
   round = "r6";
   const noTrigger = say(undefined, "qq:group:123");
   await run(noTrigger, "梅。兰。竹。菊。松", "f1");
-  assert.equal(outbox.length, 3 + 1 + 1 + 2 + 1 + 1, "③×3 ④×1 ⑤×1 ⑥×2 ⑦×1 ⑧×1 全部入队，被拒的 4 次一条都没入队");
+  // ⑨ 子代理回注轮（kind=subagent_result，群聊、mentionsBot=false）：调研 / 沙盒结论含英文空格与链接，
+  //    不是自由接话，不得被 FREE_SPEAK_MAX_SEGMENTS 压成 too_many_segments（Spec §3.3）
+  round = "r7";
+  const subagentResult = say({ mentionsBot: false, kind: "subagent_result" }, "qq:group:123");
+  assert.equal(isFreeSpeakRound({ mentionsBot: false, kind: "subagent_result" }, "qq:group:123"), false, "回注轮不算自由接话轮");
+  assert.equal(isFreeSpeakRound({ mentionsBot: false, kind: "ambient" }, "qq:group:123"), true, "ambient 自由拍仍受限");
+  assert.equal(isFreeSpeakRound({ mentionsBot: false, kind: "injection" }, "qq:group:123"), true, "injection 主动交流机会仍受限");
+  await run(subagentResult, "查到了 three things: one two three four five six seven eight", "g1");
+  assert.equal(outbox.at(-1)?.items[0], "查到了 three things: one two three four five six seven eight", "回注轮多段正文完整入队不被压短");
+  assert.equal(outbox.length, 3 + 1 + 1 + 2 + 1 + 1 + 1, "③×3 ④×1 ⑤×1 ⑥×2 ⑦×1 ⑧×1 ⑨×1 全部入队，被拒的 4 次一条都没入队");
 });
 
 test("say_voice 不受自由接话段数限制（仍只受 200 字台词上限）", async (t) => {
