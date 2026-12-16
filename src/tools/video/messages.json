@@ -23,5 +23,8 @@
   "video_vision_missing": "当前没有可用的视觉模型，暂时看不了视频画面",
   "video_no_frames": "这次没能读出任何视频画面，不能判断视频内容",
   "video_qq_header": "群视频《{{name}}》· 时长 {{duration}} · 抽样范围前 {{covered}}；只有关键画面，没有声音或完整台词",
-  "video_partial": "部分画面未能读取，以上仅包含成功描述的时间点"
+  "video_partial": "部分画面未能读取，以上仅包含成功描述的时间点",
+  "video_card_bili_only": "核实卡片只支持 B 站视频：把链接或 BV 号填进 url，群视频附件（ref）没有可核实的卡片",
+  "video_card_options_need_card": "withComments / withDanmaku 只在 mode 为 card 时生效：要核实卡片就把 mode 改成 card，要真正看视频就去掉这两个参数",
+  "video_card_invalid": "核实卡片只认 B 站视频（BV 号、bilibili.com/video/BV… 链接或 b23.tv 短链）；图文动态请用默认的 watch 模式看"
 }

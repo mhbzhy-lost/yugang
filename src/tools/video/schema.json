@@ -9,6 +9,19 @@
       "ref": {
         "type": "string",
         "description": "群消息标签里的 qqvideo:... 视频附件引用；与 url 二选一"
+      },
+      "mode": {
+        "type": "string",
+        "enum": ["watch", "card"],
+        "description": "watch（缺省）：真正看视频，抽帧描述并计入本轮已看；card：只核实 B 站视频卡片与 UP 评级，不抽帧、不算看过"
+      },
+      "withComments": {
+        "type": "boolean",
+        "description": "仅 card 模式生效：附带热评前 5"
+      },
+      "withDanmaku": {
+        "type": "boolean",
+        "description": "仅 card 模式生效：附带高能弹幕前 10"
       }
     },
     "additionalProperties": false

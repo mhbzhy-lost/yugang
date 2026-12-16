@@ -143,8 +143,9 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
  * 目录与源码保留作兼容，不得删目录规避校验）：
  *  - ammo_list / ammo_submit：弹药管线停用（2026-11-04 T3）
  *  - now：已改为每轮用户输入头部直接注入 `[当前时间 YYYY-MM-DD 周X HH:mm]` 本地时间锚点，无需再占目录与工具轮次
+ *  - bili_video：2026-12-16 工具面瘦身并入 video 的 `mode: "card"`（内核 buildBiliVideoReport 仍被 video 复用，目录保留）
  */
-export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set(["ammo_list", "ammo_submit", "now"]);
+export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set(["ammo_list", "ammo_submit", "now", "bili_video"]);
 
 /**
  * 子代理内部包（2026-12-15 工具全面异步化 Spec §2.4，23 个）：已下沉为异步子代理内核的旧主鱼工具包。

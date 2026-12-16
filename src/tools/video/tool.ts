@@ -23,6 +23,11 @@
  * video.browseMaxViewsPerRound（缺省 5，每轮热读），以及「只有实际成功观看才
  * recordViewedVideo 绑定当前轮」（宿主 settle 清理），作为「这轮真的看过」的机械记录。
  *
+ * 核实卡片模式（2026-12-16 工具面瘦身：bili_video 并入本工具）：`mode: "card"`，或 mode 缺省但带了
+ * `withComments` / `withDanmaku` 任一开关（隐式 card）。只查元数据与 UP 评级（复用 bili_video 的
+ * buildBiliVideoReport 内核，共享同一 bili-client 单例与日预算），不抽帧、不占每轮观看额度，
+ * 也绝不登记 viewed —— 「分享前必须真正看过」的硬闸不能被一张卡片绕过。
+ *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
  */
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -38,6 +43,7 @@ import { loadFishConfig } from "../../fish-config.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { describeImage, type DescribeDeps } from "../../media/describe.ts";
 import { extractVideoFrames, describeVideoFrames, pickVideoTimestamps, videoTime } from "../../media/video.ts";
+import { buildBiliVideoReport } from "../bili_video/tool.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
@@ -45,6 +51,11 @@ import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 interface VideoArgs {
   url?: string;
   ref?: string;
+  /** 缺省 "watch"：真正看视频并计入本轮已看；"card"：只核实 B 站视频卡片，不抽帧、不算看过。 */
+  mode?: "watch" | "card";
+  /** 仅 card 模式生效的两个开关；mode 缺省时任一为 true 即隐式 card。 */
+  withComments?: boolean;
+  withDanmaku?: boolean;
 }
 
 const activeVideoTemps = new Set<string>();
@@ -159,6 +170,14 @@ export function createVideoTool(
     return await res.json();
   }
 
+  /** b23.tv 短链展开（不在 bili-client 白名单内，直连 fetch）：拿到最终 URL 后立刻释放 body；watch / card 共用。 */
+  async function expandShortLink(short: string, signal?: AbortSignal): Promise<string> {
+    const res = await doFetch(short, { headers: HEADERS, redirect: "follow", signal: mergedSignal(signal) });
+    const target = res.url;
+    await Promise.resolve(res.body?.cancel()).catch(() => undefined);
+    return target;
+  }
+
   /** 弹幕 XML → {time, text}[]；拿不到返回空数组（不影响主流程）。XML 经 bili-client 取。 */
   async function fetchDanmaku(client: BiliClient, cid: string, signal?: AbortSignal): Promise<{ time: number; text: string }[]> {
     try {
@@ -200,11 +219,16 @@ export function createVideoTool(
         ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
       };
 
+      // 核实卡片模式：显式 mode: "card"，或 mode 缺省但带了任一核实开关（隐式 card）。
+      const cardOptions = args.withComments === true || args.withDanmaku === true;
+      const isCardMode = args.mode === "card" || (args.mode === undefined && cardOptions);
+
       // 策略在调用侧，工具不做轮类型授权：能不能看由 prompt 的 `[本轮要求]` 与宿主给的
       // 工具面决定。这里只留纯资源闸——每轮成功观看数上限（video.browseMaxViewsPerRound，
       // 缺省 5，每轮热读），计数口径 = 本轮已登记的 viewed BV（轮末宿主清理，跨轮不残留）。
+      // 核实卡片不抽帧、不算看过，不占这份额度：否则本轮看满视频后连核实一张卡片都会被误拦。
       const maxViews = Math.max(1, loadFishConfig().config.video.browseMaxViewsPerRound);
-      if (round !== undefined && viewedResourceCount(round) >= maxViews) {
+      if (!isCardMode && round !== undefined && viewedResourceCount(round) >= maxViews) {
         throw new Error(deps.prompts.messages["video_browse_limit"] ?? "video_browse_limit");
       }
 
@@ -213,9 +237,48 @@ export function createVideoTool(
       if (!raw || raw.length > 4096) {
         throw new Error(deps.prompts.messages["video_invalid"] ?? "链接不对");
       }
+      // 核实模式的参数校验一律在任何 try 之外抛出（与 video_source_choice / video_invalid 同位）：
+      // 这些是模型填错了参数，必须原话告知怎么改，不能落进下面的 catch 被 videoErrorText 吞成「视频没打开」。
+      // 带了核实开关却不是 card 模式（含显式 mode: "watch"）：拒绝，不静默吞参数。
+      if (!isCardMode && cardOptions) {
+        throw new Error(deps.prompts.messages["video_card_options_need_card"] ?? "video_card_options_need_card");
+      }
+      // 群视频附件没有可核实的 B 站卡片
+      if (isCardMode && args.ref !== undefined) {
+        throw new Error(deps.prompts.messages["video_card_bili_only"] ?? "video_card_bili_only");
+      }
       if (args.ref !== undefined) {
         if (!deps.downloadVideo || round === undefined) throw new Error(qqErrors["video_ref_denied"] ?? "video_ref_denied");
         if (!vision.models || !vision.visionModel) throw new Error(qqErrors["video_vision_missing"] ?? "video_vision_missing");
+      }
+
+      if (isCardMode) {
+        // 与 watch 路径同一套短链展开 + BV 号提取；网络异常同样经 videoErrorText 分诊
+        let target = raw;
+        if (/^https?:\/\/b23\.tv\//.test(raw)) {
+          try {
+            target = await expandShortLink(raw, signal);
+          } catch (error) {
+            if (isAbortOrCancelled(error, signal)) throw error;
+            throw new Error(videoErrorText(raw, error, deps.prompts.messages));
+          }
+        }
+        // 卡片只认 B 站视频：图文动态 / av 号 / 其它链接一律明确拒绝（同样不落入 videoErrorText）
+        const bvid = target.match(/BV[0-9A-Za-z]{10}/)?.[0];
+        if (!bvid) throw new Error(deps.prompts.messages["video_card_invalid"] ?? "video_card_invalid");
+        const client = options.client ?? getBiliClient();
+        try {
+          // 不登记 viewed、不缓存标题、不计额度；不发 working_video 回执（快查，与原 bili_video 一致）
+          const text = await buildBiliVideoReport(
+            client,
+            { bvid, withComments: args.withComments === true, withDanmaku: args.withDanmaku === true },
+            signal,
+          );
+          return { output: [{ type: "text", text }] };
+        } catch (error) {
+          if (isAbortOrCancelled(error, signal)) throw error;
+          throw new Error(videoErrorText(raw, error, deps.prompts.messages));
+        }
       }
 
       // 宿主机械提示：参数与额度校验通过后再发送「在做了」（working_video）
@@ -240,13 +303,8 @@ export function createVideoTool(
           recordVideoResource(round, `qq:${raw}`);
           return { output: [{ type: "text", text }] };
         }
-        // 短链先展开
-        let target = raw;
-        if (/^https?:\/\/b23\.tv\//.test(raw)) {
-          const res = await doFetch(raw, { headers: HEADERS, redirect: "follow", signal: mergedSignal(signal) });
-          target = res.url;
-          await Promise.resolve(res.body?.cancel()).catch(() => undefined);
-        }
+        // 短链先展开（watch 路径）
+        const target = /^https?:\/\/b23\.tv\//.test(raw) ? await expandShortLink(raw, signal) : raw;
         const bv = target.match(/BV[0-9A-Za-z]{10}/)?.[0];
         if (!bv) {
           // 不是视频：图文动态（/opus/<id>）也支持——B 站分享卡片经常指向这里

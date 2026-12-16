@@ -15,13 +15,15 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 import { biliOpusUrl, biliVideoBvidOfUrl, biliVideoUrl, bvidOfUrl } from "../src/external/video-links.ts";
 import { clearViewedVideos, recordViewedVideo, viewedResourceCount, viewedVideoOf } from "../src/external/video-browse.ts";
 import type { BiliClient } from "../src/external/bili-client.ts";
+import { viewedVideoTitleOf } from "../src/external/video-pool.ts";
+import { loadFishConfig } from "../src/fish-config.ts";
 import { clearAllSeenLinks, extractLinks, recordSeenLinks, seenLinksOf } from "../src/egress/seen-links.ts";
 import { shouldSendWorkingReceipt } from "../src/working-receipt.ts";
 import { createVideoTool } from "../src/tools/video/tool.ts";
 import { buildBiliVideoReport, createBiliVideoTool } from "../src/tools/bili_video/tool.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
-import { mergeToolMessages } from "../src/tools/loader.ts";
-import { loadPrompts } from "../src/prompt/index.ts";
+import { DISABLED_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
+import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -270,4 +272,156 @@ test("bili_video：透传 signal 到 BiliClient", async () => {
   );
   assert.deepEqual(seenSignals, [ctrl.signal, ctrl.signal, ctrl.signal, ctrl.signal]);
   void createBiliVideoTool;
+});
+
+test("video card 核实模式：卡片不登记 viewed / 不计观看额度，ref / watch+选项 / 非 BV 链接明确报错，bili_video 停用", async () => {
+  const round = "round-video-card";
+  clearViewedVideos(round);
+  let longWorkCalls = 0;
+  const makeApi = () => ({
+    conversationId: "conv-video",
+    callId: 1,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+  }) as never;
+  const makeDeps = (): ToolPackageDeps => ({
+    prompts,
+    onLongWork: () => { longWorkCalls += 1; },
+  } as ToolPackageDeps);
+
+  const calls: string[] = [];
+  const ctrl = new AbortController();
+  const mockClient: BiliClient = {
+    popular: async () => [],
+    ranking: async () => [],
+    related: async () => [],
+    view: async (bvid: string, sig?: AbortSignal) => {
+      calls.push(`view:${bvid}`);
+      assert.equal(sig, ctrl.signal, "card 模式应透传 abortSignal 给 BiliClient");
+      return {
+        bvid,
+        aid: 100,
+        title: "测试视频",
+        desc: "简介",
+        tname: "游戏",
+        durationSeconds: 120,
+        pubdate: 1700000000,
+        owner: { mid: 1, name: "UP" },
+        stat: { view: 10, danmaku: 1, reply: 1, favorite: 1, coin: 1, share: 1, like: 1 },
+        cid: 200,
+      };
+    },
+    upCard: async () => { calls.push("upCard"); return { mid: 1, name: "UP", fans: 100, level: 6, officialType: -1 }; },
+    hotReplies: async () => {
+      calls.push("hotReplies");
+      return [{ rpid: 1, like: 1, ctime: 1, message: "热评一条", mid: 2, uname: "路人", level: 5, officialType: -1 }];
+    },
+    danmakuXml: async () => {
+      calls.push("danmakuXml");
+      return '<d p="10,1,25,1638320800,0,0,abc,123">高能弹幕</d>';
+    },
+    setDailyBudget: () => {},
+    snapshot: () => ({ day: "2026-11-28", used: 0, budget: 60, intervalMs: 0, tripped: [], hasBuvid3: true }),
+  } as BiliClient;
+  let b23Cancelled = false;
+  const mockFetch = (async () => {
+    const res = new Response(new ReadableStream({ start() {}, cancel() { b23Cancelled = true; } }), { status: 200 });
+    Object.defineProperty(res, "url", { value: "https://www.bilibili.com/video/BV1GJ411x7h7" });
+    return res;
+  }) as unknown as typeof fetch;
+  const makeTool = () =>
+    (createVideoTool as (m: unknown, d: unknown, o?: unknown) => ReturnType<typeof createVideoTool>)(
+      manifests.get("video")!,
+      makeDeps(),
+      { fetch: mockFetch, client: mockClient },
+    );
+  const run = (args: unknown) =>
+    makeTool().execute(args as never, makeApi(), { abortSignal: ctrl.signal } as never) as Promise<{
+      output: { type: string; text: string }[];
+    }>;
+  const textOf = async (args: unknown): Promise<string> => (await run(args)).output.map((o) => o.text).join("\n");
+
+  // 1. 显式 card：完整卡片（UP 评级 / 热评 / 高能弹幕），不登记 viewed、不缓存标题、不计额度、不发「在看了」回执
+  longWorkCalls = 0;
+  const t1 = await textOf({ url: "BV1GJ411x7h7", mode: "card", withComments: true, withDanmaku: true });
+  assert.match(t1, /《测试视频》/);
+  assert.match(t1, /UP 评级（软筛参考）：UP · 粉丝 100 · 等级 6 · 无认证/);
+  assert.match(t1, /热评：\n1\. 热评一条/);
+  assert.match(t1, /高能弹幕：\n· 高能弹幕/);
+  assert.deepEqual(calls, ["view:BV1GJ411x7h7", "upCard", "hotReplies", "danmakuXml"]);
+  assert.equal(viewedVideoOf(round).size, 0, "card 模式不得登记 viewed（分享闸不能被伪造）");
+  assert.equal(viewedVideoTitleOf(round, "BV1GJ411x7h7"), "", "card 模式不得缓存已看标题");
+  assert.equal(viewedResourceCount(round), 0, "card 模式不得计入观看额度");
+  assert.equal(longWorkCalls, 0, "核实卡片是快查，不发 working_video 回执");
+
+  // 2. 隐式 card（只传 withComments）：走卡片路径且不拉弹幕
+  calls.length = 0;
+  const t2 = await textOf({ url: "https://www.bilibili.com/video/BV1GJ411x7h7", withComments: true });
+  assert.match(t2, /热评：\n1\. 热评一条/);
+  assert.doesNotMatch(t2, /高能弹幕：/);
+  assert.deepEqual(calls, ["view:BV1GJ411x7h7", "upCard", "hotReplies"]);
+  assert.equal(viewedResourceCount(round), 0);
+
+  // 3. 短链 b23.tv 在 card 模式同样先展开再取 BV（展开后释放 body）
+  calls.length = 0;
+  b23Cancelled = false;
+  const t3 = await textOf({ url: "https://b23.tv/abc123", mode: "card" });
+  assert.match(t3, /UP 评级（软筛参考）/);
+  assert.equal(b23Cancelled, true, "card 模式展开 b23.tv 后应立即 cancel body");
+  assert.deepEqual(calls, ["view:BV1GJ411x7h7", "upCard"]);
+
+  // 4. 本轮已看满 browseMaxViewsPerRound 时 card 仍放行；watch 模式照旧被拦
+  const maxViews = loadFishConfig().config.video.browseMaxViewsPerRound;
+  for (let i = 0; i < maxViews; i++) recordViewedVideo(round, `BVfiller${String(i).padStart(2, "0")}xxx`);
+  assert.equal(viewedResourceCount(round), maxViews);
+  assert.match(await textOf({ url: "BV1GJ411x7h7", mode: "card" }), /UP 评级（软筛参考）/);
+  assert.equal(viewedResourceCount(round), maxViews, "card 模式不消耗观看额度");
+  await assert.rejects(
+    run({ url: "BV1GJ411x7h7", mode: "watch" }),
+    (e: unknown) => e instanceof Error && e.message === prompts.messages["video_browse_limit"],
+  );
+  clearViewedVideos(round);
+
+  // 5. 三条参数校验在 try 外明确报错（不被 videoErrorText 吞成 video_failed），不触达 B 站客户端、不触发 onLongWork
+  calls.length = 0;
+  longWorkCalls = 0;
+  const rejects = (args: unknown, key: "video_card_bili_only" | "video_card_options_need_card" | "video_card_invalid") =>
+    assert.rejects(
+      run(args),
+      (e: unknown) => e instanceof Error && e.message === prompts.messages[key],
+      `${JSON.stringify(args)} 应命中 ${key}，而不是泛化 video_failed`,
+    );
+  await rejects({ ref: "qqvideo:abc", mode: "card" }, "video_card_bili_only");
+  await rejects({ ref: "qqvideo:abc", withComments: true }, "video_card_bili_only");
+  await rejects({ ref: "qqvideo:abc", withDanmaku: true }, "video_card_bili_only");
+  await rejects({ url: "BV1GJ411x7h7", mode: "watch", withComments: true }, "video_card_options_need_card");
+  await rejects({ url: "BV1GJ411x7h7", mode: "watch", withDanmaku: true }, "video_card_options_need_card");
+  await rejects({ url: "https://www.bilibili.com/opus/123456", mode: "card" }, "video_card_invalid");
+  await rejects({ url: "https://www.bilibili.com/opus/123456", withComments: true }, "video_card_invalid");
+  await rejects({ url: "https://example.com/not-bili", mode: "card" }, "video_card_invalid");
+  await rejects({ url: "av115138879295226", mode: "card" }, "video_card_invalid");
+  assert.deepEqual(calls, [], "参数校验失败不应触达 B 站客户端");
+  assert.equal(longWorkCalls, 0, "参数校验失败不应触发 onLongWork");
+
+  // 6. card 模式的运行期异常（B 站客户端错误）仍走 videoErrorText 统一分诊（按 reason 前缀映射，不会被当成参数错误）
+  const failingTool = (createVideoTool as (m: unknown, d: unknown, o?: unknown) => ReturnType<typeof createVideoTool>)(
+    manifests.get("video")!,
+    makeDeps(),
+    {
+      fetch: mockFetch,
+      client: {
+        ...mockClient,
+        view: async () => { throw new Error("B站接口返回 -412"); },
+      } as BiliClient,
+    },
+  );
+  await assert.rejects(
+    failingTool.execute({ url: "BV1GJ411x7h7", mode: "card" } as never, makeApi(), { abortSignal: ctrl.signal } as never),
+    (e: unknown) =>
+      e instanceof Error &&
+      e.message === renderTemplate(prompts.messages["video_unavailable"] ?? "", { reason: "B站接口返回 -412" }),
+  );
+
+  // 7. bili_video 退出主鱼工具面（目录与内核保留，card 模式复用 buildBiliVideoReport）
+  assert.equal(DISABLED_TOOL_PACKAGES.has("bili_video"), true);
+  assert.equal(manifests.get("video")!.parameters.properties?.mode?.enum?.join(","), "watch,card");
 });
