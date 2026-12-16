@@ -17,11 +17,15 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { MemoryStorage } from "@earendil-works/pi-durable";
+import { MemoryStorage, type Conversation } from "@earendil-works/pi-durable";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { Message } from "@earendil-works/pi-ai/types";
 import { openFish } from "../src/harness.ts";
 import { AUTH_PATH, MODELS_CONFIG_PATH, PROMPT_ROOT } from "../src/paths.ts";
+import { createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
+import { DIRECT_EGRESS_TOOL_FAMILIES, shouldNudgeZeroEgress } from "../src/zero-egress-nudge.ts";
+import type { SlangLookupResult } from "../src/slang/types.ts";
 import {
   isSupportedProviderApi,
   resolveThinking,
@@ -47,6 +51,8 @@ const MASTER_QQ = "2928390812";
 const GROUP_KEY = "qq:group:90001";
 const PRIVATE_KEY = `qq:private:${MASTER_QQ}`;
 const FIXED_NOW = new Date("2026-12-14T19:30:00+08:00").getTime();
+/** 主鱼唯一主动出口家族（与 src/tools/catalog.ts 同口径）：零出口补跑按本轮 say_* 调用次数判定。 */
+const SAY_TOOL_NAMES: ReadonlySet<string> = new Set(["say_words", "say_media", "say_meme", "say_voice"]);
 
 export interface PromptE2EOptions {
   provider?: string;
@@ -291,8 +297,9 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
     verify: ({ outbounds }) => {
       const texts = outboundTexts(outbounds);
       const joined = texts.join("\n");
+      // 只收无歧义食物词：单字「面 / 饭 / 菜」会误命中「排面 / 里面 / 方面」等非食物语境（2026-12-16 修复）
       const anyMix = texts.some(
-        (t) => /(黑神话|杨戬|二周目)/.test(t) && /(晚饭|晚上吃|吃什么|火锅|烧烤|面|饭|饺子|外卖|菜)/.test(t),
+        (t) => /(黑神话|杨戬|二周目)/.test(t) && /(晚饭|晚上吃|吃什么|火锅|烧烤|麻辣烫|砂锅|拉面|面条|拌面|炒面|汤面|米饭|盖饭|炒饭|饺子|外卖|点菜|做菜|下馆子)/.test(t),
       );
       const quoteIds = outbounds.map((o) => (o.quoteId !== undefined ? String(o.quoteId) : "(none)"));
       return [
@@ -828,6 +835,22 @@ async function runAllScenarios(
   };
 
   const thinkingLevel = resolveThinking(opts.enableThinking, modelConfig);
+  // ── 异步任务协调器（与生产 runtime 同款注入）：job_control 与 dispatch_* 派单入口的注册前提——缺了它 dispatch_research
+  //    根本进不了工具面，S4 的模型无联网工具可派而报错。S4 只验主鱼同步受理：后台回注轮不真开（submitRound 空桩），
+  //    finally 里 coordinator.stop() 中止全部在途子代理（不留悬空句柄，停机后不再打外网）
+  const convsByChatKey = new Map<string, Conversation>();
+  const researchSettled: { status: string; jobId: string }[] = [];
+  const coordinator = createAsyncJobCoordinator({
+    isConversationBusy: () => false,
+    conversationFor: async (chatKey) => {
+      const conv = convsByChatKey.get(chatKey);
+      if (!conv) throw new Error(`e2e: 会话未就位 ${chatKey}`);
+      return conv;
+    },
+    submitRound: async () => "done",
+    recordUsage: () => {},
+    messages: () => fish.prompts.messages,
+  });
   const fish = await openFish({
     storage: new MemoryStorage(),
     models,
@@ -844,6 +867,28 @@ async function runAllScenarios(
     uncensoredModels: () => (opts.globalUncensored || active.spec?.uncensored ? [modelKeyStr] : []),
     gifAutoCollect: () => active.hasGifAutoCollect === true,
     ...(searchKey ? { searchKey } : {}),
+    // 无搜索凭据时给 dispatch_research 一条零外网的本地调研腿（slang_lookup 只读桩）：probeResearchChannels 至少一条腿可用才受理，
+    // 后台调研子代理只会调到这个桩，不打外网；有 searchKey 时走真实搜索（真模型 E2E 的联网求证路径）
+    ...(searchKey
+      ? {}
+      : {
+          slangEnabled: () => true,
+          slangLookup: async (): Promise<SlangLookupResult> => ({
+            hits: [],
+            matchLevel: "none",
+            bridgeMatched: false,
+            suggestedSearchQueries: [],
+            degraded: true,
+            degradedReason: "e2e-stub：无搜索凭据时的本地占位（不打外网）",
+          }),
+        }),
+    // 子代理候选链：dispatch_research 同步受理期要解析 research 角色（缺了就 research_dispatch_no_model 拒单）
+    subagentChainOf: (_conversationId, role) => (role === "research" ? [modelConfig] : []),
+    asyncJobs: coordinator,
+    asyncJobCoordinator: coordinator,
+    onResearchJobSettled: (event) => {
+      researchSettled.push({ status: event.status, jobId: event.jobId });
+    },
     ttsOf: () =>
       active.spec?.withVoice
         ? {
@@ -901,6 +946,7 @@ async function runAllScenarios(
             : undefined,
           spec.persona,
         );
+        convsByChatKey.set(chatKey, conv);
 
         if (spec.watched && spec.watched.length > 0) {
           await fish.harness.commit(async (tx) => {
@@ -940,7 +986,44 @@ async function runAllScenarios(
           throw new Error(`submission ${settled.status}: ${JSON.stringify(settled)}`);
         }
 
-        const view = await conv.context(BACKGROUND_CONTEXT);
+        // ── 必答轮零出口补跑（与生产 src/app/rounds.ts 同口径）：模型未调任何 say_* 且未调机械直发工具时，追加 1 次
+        //    zero_egress_nudge 宿主提醒。只对 built.mentionsBot === true 的必答轮生效（S2 / S12 等 ambient 轮绝不补跑），
+        //    且必须等补跑完成后再收集 toolCalls / assistantTexts，否则私聊 S8 这类「模型忘了调 say_*」的轮水远验不到出口
+        const collectAssistant = (msgs: readonly Message[]): { toolCalls: { name: string; args: Record<string, unknown> }[]; sayCount: number } => {
+          const calls: { name: string; args: Record<string, unknown> }[] = [];
+          for (const msg of msgs) {
+            if (msg.role !== "assistant") continue;
+            const content = (msg as AssistantMessage).content;
+            if (!Array.isArray(content)) continue;
+            for (const part of content) {
+              if (part.type === "toolCall") calls.push({ name: part.name, args: (part.arguments ?? {}) as Record<string, unknown> });
+            }
+          }
+          return { toolCalls: calls, sayCount: calls.filter((c) => SAY_TOOL_NAMES.has(c.name)).length };
+        };
+        let view = await conv.context(BACKGROUND_CONTEXT);
+        const beforeNudge = collectAssistant(view.messages);
+        const workingTools = new Set(beforeNudge.toolCalls.map((c) => c.name).filter((n) => DIRECT_EGRESS_TOOL_FAMILIES.has(n)));
+        const nudged =
+          built.mentionsBot === true &&
+          shouldNudgeZeroEgress({
+            roundKind: "answer",
+            status: settled.status,
+            sayCount: beforeNudge.sayCount,
+            workingTools,
+            alreadyNudged: false,
+          });
+        if (nudged) {
+          const nudgeText = fish.prompts.messages["zero_egress_nudge"];
+          if (nudgeText) {
+            console.log(`  [${spec.id}] 零出口轮：模型没调 say_*，按生产同口径提醒补跑 1 次`);
+            const nudgeSub = await conv.submit({ type: "input", content: submitContentOf(nudgeText, []) }, BACKGROUND_CONTEXT);
+            const nudgeSettled = await nudgeSub.wait(BACKGROUND_CONTEXT);
+            await fish.drain();
+            if (nudgeSettled.status === "done") view = await conv.context(BACKGROUND_CONTEXT);
+          }
+        }
+
         for (const msg of view.messages) {
           if (msg.role === "assistant") {
             const am = msg as AssistantMessage;
@@ -1033,6 +1116,9 @@ async function runAllScenarios(
       console.log("");
     }
   } finally {
+    // 先停协调器：中止在途调研子代理（停机后不再打外网、迟到 settle 不回注），再关鱼
+    if (researchSettled.length > 0) console.log(`  调研子代理收敛记录: ${researchSettled.map((s) => `${s.jobId}=${s.status}`).join(",")}`);
+    await coordinator.stop();
     await fish.close();
     await mockTts.close();
     if (existsSync(tempRoot)) rmSync(tempRoot, { recursive: true, force: true });

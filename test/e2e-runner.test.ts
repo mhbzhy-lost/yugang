@@ -10,6 +10,7 @@ import {
   resolveSuitePlan,
 } from "../scripts/e2e.ts";
 import { PROMPT_SCENARIOS } from "../scripts/e2e-prompt-behavior.ts";
+import type { OutboundPayload } from "../src/tools/say-shared.ts";
 
 test("parseE2eArgs: 缺省值与全参数透传解析", () => {
   const def = parseE2eArgs([]);
@@ -74,6 +75,40 @@ test("PROMPT_SCENARIOS: 场景 ID 唯一且非空", () => {
     assert.ok(s.id.trim().length > 0);
     assert.ok(s.name.trim().length > 0);
   }
+});
+
+test("PROMPT_SCENARIOS S1：「排面 / 里面 / 方面」不被单字食物词误判为混入晚饭话题，真混入仍能判出", () => {
+  // 回归：旧正则含单字「面 / 饭 / 菜」，「黑神话排面很足」会与「黑神话」同时命中而被判为话题混揉
+  const s1 = PROMPT_SCENARIOS.find((s) => s.id === "S1");
+  assert.ok(s1, "S1 场景必须存在");
+  const mk = (text: string, quoteId?: string): OutboundPayload => ({
+    items: [text],
+    quote: false,
+    at: 0,
+    key: `k-${text.length}`,
+    ...(quoteId !== undefined ? { quoteId } : {}),
+  });
+  const mixLabel = "未把黑神话与晚饭揉进同一条消息";
+
+  // 「排面 / 里面 / 方面」不是食物：两条各自聚焦的消息不该被误判
+  const falsePositive = s1.verify({
+    toolCalls: [],
+    outbounds: [mk("黑神话这作排面很足，里面彩蛋也多", "7001"), mk("晚上吃火锅吧", "7002")],
+    assistantTexts: [],
+    userPrompt: "",
+  });
+  const mixCheck = falsePositive.find((c) => c.label === mixLabel);
+  assert.ok(mixCheck, `S1 应包含「${mixLabel}」检查项`);
+  assert.equal(mixCheck.ok, true, `非食物词误命中：${mixCheck.detail}`);
+
+  // 真把黑神话与晚饭揉进同一条：仍应判出
+  const truePositive = s1.verify({
+    toolCalls: [],
+    outbounds: [mk("打完黑神话再去吃晚饭")],
+    assistantTexts: [],
+    userPrompt: "",
+  });
+  assert.equal(truePositive.find((c) => c.label === mixLabel)?.ok, false, "真实话题混揉必须被检出");
 });
 
 test("CLI: node scripts/e2e.ts --list 退出码 0 且包含全部 5 个套件名", () => {

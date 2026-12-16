@@ -271,17 +271,6 @@ async function runSuite(name: E2eSuiteName, args: E2eArgs): Promise<SuiteRunSumm
     };
   }
 
-  if (name === "news-runtime") {
-    const res = runNodeScript(E2E_SUITES["news-runtime"].script, []);
-    return {
-      name,
-      ok: res.exitCode === 0,
-      exitCode: res.exitCode,
-      elapsedMs: Date.now() - t0,
-      ...(res.error ? { detail: res.error } : {}),
-    };
-  }
-
   // itbed
   const itbedArgs = args.scenario ? [args.scenario] : ["--all"];
   const res = runNodeScript(E2E_SUITES.itbed.script, itbedArgs);

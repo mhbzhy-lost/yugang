@@ -216,7 +216,8 @@ export function renderQuotedOriginal(
       who,
     });
   }
-  const images = quoted.images
+  // 防御：旧库 / 外部夹具可能缺 images（videos 同样可选），缺失时按无图渲染而不是抛错
+  const images = (quoted.images ?? [])
     .map((ref) => {
       const n = imageNumbers?.get(ref);
       if (n === undefined) return renderTemplate(messages["quoted_image"] ?? "[图片 {{ref}}]", { ref });

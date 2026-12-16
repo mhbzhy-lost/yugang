@@ -859,7 +859,9 @@ export async function inspectInitialSessionPrompt(
           quoted: {
             id: "8001",
             nickname: "张三",
+            userId: "100001",
             text: "周五晚上有人一起看新番吗？",
+            images: [],
           },
         },
       ];

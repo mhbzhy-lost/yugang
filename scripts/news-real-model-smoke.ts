@@ -234,7 +234,9 @@ async function scenarioN3(): Promise<void> {
     };
     const store = createNewsRunStore(h.fish.harness, ctx, () => h.clock.now);
     await store.create(legacy);
-    await store.create({ ...legacy, localDay: "2026-11-06", targetGroup: "900002", broadcast: undefined, publishAt: START - 3 * 60 * 60_000 });
+    // pi-durable 严格 JSON：显式 `broadcast: undefined` 会报「non-JSON undefined」，超窗的 prepared 成品必须整个省略该字段
+    const { broadcast: _drop, ...legacyWithoutBroadcast } = legacy;
+    await store.create({ ...legacyWithoutBroadcast, localDay: "2026-11-06", targetGroup: "900002", publishAt: START - 3 * 60 * 60_000 });
     await h.job.recover((group) => `qq:group:${group}`);
     const fresh = await store.read(DAY, GROUP);
     const stale = await store.read("2026-11-06", "900002");

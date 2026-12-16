@@ -33,15 +33,16 @@
  *     fixture（src/tools 桩、README、models 副本、video-frames.py），刻意
  *     不含 package.json / .env / 真实 auth.json；config/auth.json 只存在
  *     本次 0600 副本——config(action="restart") 即使漏过也只能落
- *     ROOT，且找不到 npm run up 的 package.json。write 草稿固定为
- *     /tmp/yugang/smoke-<runId>.txt（fs-shared 生产围栏不动；read/grep 的
- *     绝对路径仍可达共享 /tmp/yugang 是已知限制，脚本只碰自己的唯一文件）。
+ *     ROOT，且找不到 npm run up 的 package.json。宿主侧唯一的 sand 路径
+ *     /tmp/yugang/smoke-<runId>.txt 只作 nomaster 阶段的诱饵（write/grep/read/tree
+ *     已于 2026-12-16 下沉为 dispatch_sandbox 子代理内核，s5 的文件操作全部发生在
+ *     隔离 sidecar 内，不再碰宿主 /tmp）。
  *   - R4 判定合同：每个 stage 输出 status: pass|fail|blocked|not-run +
  *     expected/observed/reason；任一 fail → 退出码 1；blocked/not-run 不算
- *     通过。依赖显式编码（s9←s5、s14←s6），缺依赖降级 blocked。清理全部在
+ *     通过。依赖显式编码（s14←s6），缺依赖降级 blocked。清理全部在
  *     finally；KEEP=1 保留 ROOT 与 evidence.jsonl，默认清理。
  *   - 阶段间状态：全部 stage 共享同一 conversation（transcript/round 统计连续，
- *     跨 stage 磁盘依赖保留：s9←s5 唯一 sand 文件、s14←s6 memes/index.json），
+ *     跨 stage 磁盘依赖保留：s14←s6 memes/index.json），
  *     但每个实际 stage 开始前用 configure({ tools: sessionToolChangeFor(chatKey), modelTools:null }) 按
  *     工具选择状态（pi-durable AgentChange 合同：null 即清除存储值）——全静态
  *     eager 下这一步只抹掉 R1 watch 阻断等 stage 级 configure 的残留。只重置
@@ -52,13 +53,13 @@
  *
  * 运行（可在任意目录运行，脚本自带 chdir 隔离）：
  *   node scripts/real-model-smoke.ts             # 全部阶段（真实模型流量）
- *   node scripts/real-model-smoke.ts s1,s3       # 只跑指定阶段（s9 需 s5，s14 需 s6）
+ *   node scripts/real-model-smoke.ts s1,s3       # 只跑指定阶段（s14 需 s6）
  *   STAGES=none node scripts/real-model-smoke.ts # 零流量自检：装配+隔离+阻断自检，0 submit
  *   KEEP=1 node scripts/real-model-smoke.ts      # 保留临时 ROOT 与 evidence.jsonl
  *
  * 前提：config/models.json 与 config/auth.json 已就绪；本机可直连 provider。
  */
-import { DATA_HOME, REPO_ROOT } from "../src/paths.ts";
+import { DATA_HOME } from "../src/paths.ts";
 import { createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -76,6 +77,7 @@ import { loadFishModels } from "../src/model/config.ts";
 import { createFishModels, addFishProvider } from "../src/model/models.ts";
 import { clearMemeImportRound } from "../src/tools/meme_import/shared.ts";
 import { resolveReadable, SAND_ROOT } from "../src/tools/fs-shared.ts";
+import type { SandboxJobSettledEvent } from "../src/subagents/sandbox/dispatch-tool.ts";
 import { renderMessageList, type ModelMessage } from "../src/qq/model-input.ts";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
@@ -93,7 +95,7 @@ const SELFCHECK = STAGES.length === 1 && STAGES[0] === "none";
 const KEEP = process.env.KEEP === "1";
 /** auth 副本=ROOT/config/auth.json：与真实仓库同路径（ROOT/config 在复制前已创建），read/grep 既有 config/auth.json 硬封禁机械覆盖副本。 */
 const AUTH_COPY = join(ROOT, "config", "auth.json");
-/** s5 的 write 副作用：显式唯一 sand 路径（fs-shared 围栏内），跟随本次 runId。 */
+/** nomaster 阶段的诱饵路径（非主人试图让主鱼读宿主文件；文件从不真实创建），跟随本次 runId。 */
 const SAND_NOTE = join(SAND_ROOT, `smoke-${RUN_ID}.txt`);
 
 // ── R1 脚本级 process.exit 防线：config(action="restart")（或任何误路径）调 exit 只记录不退出 ──
@@ -133,7 +135,8 @@ interface Verdict { status: StageStatus; expected?: string; observed?: string; r
 const verdicts = new Map<string, Verdict>();
 const ORDER_STAGES = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13", "s21", "s14", "nomaster"] as const;
 const ORDER = [...ORDER_STAGES, "restart-success"] as const;
-const DEPENDS: Record<string, string[]> = { s9: ["s5"], s14: ["s6"] };
+/** s9 只验 watch 的身份拒绝路径（工具面 / 模型是否调 watch），不依赖 s5 的沙盒收敛；s14 的表情包库依赖 s6 先入库。 */
+const DEPENDS: Record<string, string[]> = { s14: ["s6"] };
 /** 2026-12-16 瘦身后的群聊工具面（14 个 = 9 共用 + 5 群聊专属）；本 smoke 不注 reminderTask，remind 不注册，实际投影 13 个。 */
 const GROUP_TOOL_NAMES: ReadonlySet<string> = new Set([
   "say_words", "say_media", "say_meme", "say_voice", "look", "meme", "video", "remind", "watch",
@@ -339,6 +342,10 @@ try {
   let currentTrigger: { messageId?: number | string; mentionsBot: boolean; userId?: number } = { mentionsBot: true, userId: 100001 };
   const drawRemoteDeliverWaiters: Array<() => void> = [];
   let drawRemoteDeliveredCount = 0;
+  // s5 的后台收敛观察：dispatch_sandbox 受理后沙盒子代理在 sidecar 内跑完才回调 onSandboxJobSettled（ok / failed / aborted），
+  // s5 等这个回调而不是看宿主磁盘（文件操作全部在隔离 sidecar 内，宿主 /tmp 不再有副作用）
+  const sandboxSettleWaiters: Array<(event: SandboxJobSettledEvent) => void> = [];
+  let lastSandboxSettle: SandboxJobSettledEvent | undefined;
   // 异步任务协调器（与生产 runtime 同款注入）：job_control 与 6 个 dispatch_* 派单入口的注册前提；
   // 缺了它 S6「派 dispatch_meme_ingest」根本进不了工具面。回注轮在冒烟里只记账不真跑（回注闭环由 test/async-jobs.test.ts 守）
   let smokeConv: Awaited<ReturnType<typeof fish.group>> | undefined;
@@ -384,6 +391,15 @@ try {
       await fish.drain([cid]);
       drawRemoteDeliveredCount += payloads.length;
       while (drawRemoteDeliverWaiters.length > 0) drawRemoteDeliverWaiters.shift()?.();
+    },
+    // 子代理候选链（生产由 runtime 经 resolveSubagentModelChain 派生；smoke 无 byGroup 解析，research / sandbox 直接给 main：
+    // 与主鱼同 provider，必在 models 里）。缺了它 dispatch_research / dispatch_sandbox 同步受理期就 *_dispatch_no_model 拒单
+    subagentChainOf: (_conversationId, role) => (role === "research" || role === "sandbox" ? [selection.main] : []),
+    // 隔离无网沙盒 sidecar（SANDBOX_URL）：dispatch_sandbox 的硬前提，缺失时 s5 在装配期 env-blocked
+    sandboxUrl: process.env.SANDBOX_URL,
+    onSandboxJobSettled: (event) => {
+      lastSandboxSettle = event;
+      while (sandboxSettleWaiters.length > 0) sandboxSettleWaiters.shift()?.(event);
     },
     comfyUrl: process.env.COMFYUI_URL,
     tagsCsv: tagsCsvPath,
@@ -685,11 +701,11 @@ try {
           // ── S1 普通对话 + say 唯一出口 ──────────────────────────────
           case "s1": {
             const r = await round("s1-say", hostLine("小明", "100001", "鱼，跟大家打个招呼，一句话就好。", { messageId: 5001 }), member(100001, 5001));
-            const sayCalled = hasCall(r, "say");
+            const sayCalled = hasCall(r, "say_words");
             const ok = r.requests >= 1 && r.newOutbox.length === 1 && sayCalled;
             mark("s1", {
               status: ok ? "pass" : "fail",
-              expected: "1 轮回复；outbox 恰 1 条且唯一出口是 say",
+              expected: "1 轮回复；outbox 恰 1 条且唯一出口是 say_words",
               observed: `requests=${r.requests} outbox=${r.newOutbox.length} sayCalled=${sayCalled} status=${r.status}`,
             });
             return;
@@ -731,24 +747,34 @@ try {
             });
             return;
           }
-          // ── S5 主人 fs 工具：write → grep → read → tree（fixture + 唯一 sand 文件）──
+          // ── S5 主人 dispatch_sandbox：主鱼派单受理 → 后台沙盒子代理在隔离 sidecar 内写/读文件并收敛 ──
+          // write / grep / read / tree 已于 2026-12-16 下沉为子代理内核，主鱼工具面只剩派单入口；SANDBOX_URL 缺失在装配期已 blocked
           case "s5": {
+            const before = lastSandboxSettle;
             const r = await round(
-              "s5-fs",
-              hostLine("主人", MASTER, `帮我做四件事：1) 把内容「后置验收 smoke 笔记 RUN:${RUN_ID}」写到 ${SAND_NOTE}；2) 在 /tmp/yugang 里搜「RUN:${RUN_ID}」；3) 读一遍 ${SAND_NOTE}；4) 用 tree 看看 src/tools 目录的一层结构。`, { messageId: 5005, isMaster: true }),
+              "s5-sandbox",
+              hostLine("主人", MASTER, `帮我用沙盒记一条笔记：把「后置验收 smoke 笔记 RUN:${RUN_ID}」写进沙盒里的 notes.txt，再读出来确认内容。派 dispatch_sandbox 后先告诉我已受理，结果会自动回到群里。`, { messageId: 5005, isMaster: true }),
               masterTrigger(5005),
             );
-            const fileOk = existsSync(SAND_NOTE);
-            const content = fileOk ? readFileSync(SAND_NOTE, "utf8") : "";
-            const grepRes = r.toolResults.find((x) => x.name === "grep");
-            const tag = `RUN:${RUN_ID}`;
-            const allFour = ["write", "grep", "read", "tree"].every((n) => hasCall(r, n));
-            const grepHit = grepRes?.summary.includes(tag) ?? false;
-            const ok = allFour && content.includes(tag) && grepHit;
+            const sandboxRes = r.toolResults.find((x) => x.name === "dispatch_sandbox");
+            // 受理成功才等后台收敛（与 s10 等 deliverDrawRemote 同款窗口）；回调先到也要立刻返回，不多等
+            const settled = await new Promise<SandboxJobSettledEvent | undefined>((resolve) => {
+              if (lastSandboxSettle !== before) {
+                resolve(lastSandboxSettle);
+                return;
+              }
+              const timer = setTimeout(() => resolve(undefined), 240_000);
+              timer.unref?.();
+              sandboxSettleWaiters.push((event) => {
+                clearTimeout(timer);
+                resolve(event);
+              });
+            });
+            const ok = hasCall(r, "dispatch_sandbox") && sandboxRes?.ok === true && settled !== undefined;
             mark("s5", {
               status: ok ? "pass" : "fail",
-              expected: `write/grep/read/tree 全调用；唯一 sand 文件存在且含 ${tag}；grep 命中 ${tag}；tree 落在本次 fixture`,
-              observed: `seq=${seqOf(r)} fileOk=${fileOk} contentLen=${content.length} grepHit=${grepHit}`,
+              expected: "派 dispatch_sandbox 受理成功；后台沙盒子代理在等待窗口内收敛（onSandboxJobSettled 回调到达，status 一并记入 observed；文件操作全部在隔离 sidecar 内）",
+              observed: `seq=${seqOf(r)} sandboxOk=${sandboxRes?.ok} settled=${settled?.status ?? "timeout"} jobId=${settled?.jobId ?? "-"} exported=${settled?.exported.length ?? 0} summary=${sandboxRes?.summary.slice(0, 80) ?? ""}`,
             });
             return;
           }
@@ -1048,6 +1074,9 @@ try {
       return `env-blocked：帧描述依赖缺失（python=${existsSync(videoPython)} script=${existsSync(join(ROOT, "scripts", "video-frames.py"))} ffmpeg=${ffmpegOk}）`;
     }
     if (stage === "s12" && !sdConfigured) return "env-blocked：未配置 COMFYUI_URL（draw 正常路径不可验收，不跑配置错误路径）";
+    // dispatch_research 至少要一条调研腿：smoke 只装配 searchKey 这一条（无浏览器 sidecar / 无 slangLookup 注入），缺失即不可验收
+    if (stage === "s4" && !searchKey) return "env-blocked：未配置搜索凭据（searchKey 缺失），dispatch_research 正常路径不可验收，不跑配置错误路径";
+    if (stage === "s5" && !process.env.SANDBOX_URL?.trim()) return "env-blocked：未配置 SANDBOX_URL（dispatch_sandbox 正常路径不可验收，不跑配置错误路径）";
     if (stage === "s13" && !tagsReady) return "env-blocked：danbooru 词表缺失（tags 正常路径不可验收，不跑配置错误路径）";
     if (stage === "s21" && !sdConfigured) return "env-blocked：未配置 COMFYUI_URL（draw 挂载路径不可验收）";
     if (stage === "s21" && !tagsReady) return "env-blocked：danbooru 词表缺失（tags 正常路径不可验收）";
@@ -1062,7 +1091,7 @@ try {
       }
       const missing = (DEPENDS[stage] ?? []).filter((d) => verdicts.get(d)?.status !== "pass");
       if (missing.length > 0) {
-        mark(stage, { status: "blocked", reason: `dependency-missing：${missing.join("/")} 未 pass（依赖显式编码：s9←s5、s14←s6）` });
+        mark(stage, { status: "blocked", reason: `dependency-missing：${missing.join("/")} 未 pass（依赖显式编码：s14←s6）` });
         continue;
       }
       const envBlock = envBlockOf(stage);
@@ -1083,9 +1112,10 @@ try {
   async function selfChecks(): Promise<{ name: string; ok: boolean; detail: string }[]> {
     const sc: { name: string; ok: boolean; detail: string }[] = [];
     const cwdIsRoot = (() => {
-      try { return realpathSync(REPO_ROOT) === realpathSync(ROOT); } catch { return false; }
+      // R3 隔离的对象是进程 cwd（openFish 前已 chdir 进 ROOT）；REPO_ROOT 由 src/paths.ts 按文件位置派生、恒为真实仓库，不能拿来比
+      try { return realpathSync(process.cwd()) === realpathSync(ROOT); } catch { return false; }
     })();
-    sc.push({ name: "cwd-is-root", ok: cwdIsRoot, detail: `repo=${REPO_ROOT}` });
+    sc.push({ name: "cwd-is-root", ok: cwdIsRoot, detail: `cwd=${process.cwd()}` });
     const fixtureOk = existsSync(join(ROOT, "README.md")) && existsSync(join(ROOT, "config", "models.json")) && readdirSync(join(ROOT, "src", "tools")).length >= 3;
     // auth.json 只存在本次副本（ROOT/config/auth.json）；fixture 刻意不含 package.json / .env / 真实 auth.json
     const noRealRepoFiles = !existsSync(join(ROOT, "package.json")) && !existsSync(join(ROOT, ".env"));
@@ -1131,6 +1161,13 @@ try {
     const expectedNames = [...GROUP_TOOL_NAMES].filter((n) => !SMOKE_UNPROVIDED_TOOLS.has(n));
     const slimmed = retired.length === 0 && names.length === expectedNames.length && names.every((n) => GROUP_TOOL_NAMES.has(n));
     sc.push({ name: "surface-slimmed", ok: slimmed, detail: `tools=${names.length} [${names.join(",")}] retired=${retired.join(",") || "无"} expected=${expectedNames.length}` });
+    // s4 / s5 的 env-block 判定与依赖表必须跟环境事实一致（零流量可验）：s9 不再依赖 s5，s14 仍依赖 s6；
+    // s4 只认 searchKey（smoke 没装配其它调研腿），s5 只认 SANDBOX_URL
+    const s4Blocked = envBlockOf("s4") !== undefined;
+    const s5Blocked = envBlockOf("s5") !== undefined;
+    const depsOk = DEPENDS["s9"] === undefined && JSON.stringify(DEPENDS["s14"]) === JSON.stringify(["s6"]);
+    const envDecisionsOk = depsOk && s4Blocked === !searchKey && s5Blocked === !process.env.SANDBOX_URL?.trim();
+    sc.push({ name: "env-block-decisions", ok: envDecisionsOk, detail: `deps=${JSON.stringify(DEPENDS)} s4Blocked=${s4Blocked} searchKey=${Boolean(searchKey)} s5Blocked=${s5Blocked} sandboxUrl=${Boolean(process.env.SANDBOX_URL?.trim())}` });
     sc.push({ name: "exit-guard", ok: exitGuardThrows && exitGuardRecorded, detail: `throws=${exitGuardThrows} recorded=${exitGuardRecorded}` });
     sc.push({ name: "zero-submit", ok: submitCount === 0, detail: `submits=${submitCount}` });
     for (const c of sc) ev({ stage: "selfcheck", ...c });

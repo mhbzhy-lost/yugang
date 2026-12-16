@@ -424,6 +424,18 @@ test("每轮用户输入头部携带本地时间锚点且不进 system prompt �
   assert.equal(report.collapsed.systemPrompt.includes("2026-12-14 周一 17:07"), false, "动态时间绝不进 system prompt");
 });
 
+test("round=shard：引用夹具带 images，inspectInitialSessionPrompt 不抛错且正常渲染 [引用原文]", async () => {
+  // 回归：shard 夹具的 quoted 曾缺 images，renderQuotedOriginal 在 quoted.images.map 上抛 TypeError，
+  // `npm run prompt:inspect -- --round shard --full` 直接崩溃（2026-12-16 修复：夹具补 images + 渲染层防御）
+  const report = await inspectInitialSessionPrompt({ kind: "group", round: "shard" });
+  assert.equal(report.route.round, "shard");
+  const userText = report.userMessage.text;
+  assert.ok(userText.includes("[引用原文]"), `shard 用户输入应渲染 [引用原文]：${userText.slice(0, 240)}`);
+  assert.ok(userText.includes("周五晚上有人一起看新番吗？"), "被引原文照常渲染");
+  assert.ok(userText.includes("可以啊，几点开始？"), "回复消息正文照常渲染");
+  assert.ok(report.collapsed.sections.length > 0 && report.collapsed.systemPrompt.length > 0, "system prompt 四层照常拼装");
+});
+
 test("DB 只读校准：冷启动精确一致（match）、listDbConversations 与零写入验证", async () => {
   const tempDir = mkdtempSync(join(tmpdir(), "yg-cal-fresh-"));
   const dbPath = join(tempDir, "fish.db");
