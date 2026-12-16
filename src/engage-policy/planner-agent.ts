@@ -22,6 +22,15 @@ import type { SubagentModelRef, SubagentModels, SubagentTool, SubagentToolContex
 import { BOT_SPEAK_KEEP, BOT_SPEAK_TEXT_MAX } from "./social-state.ts";
 import type { BotSpeakRecord, PolicyChatMessage, SocialStateSnapshot } from "./types.ts";
 
+/**
+ * 本次裁判实际命中的模型 `provider/modelId`（取最后一次成功落账的用量条目：兜底成功后候选会粘住，后续步骤不再回头试探，
+ * 故最后一条即产出决策的模型）；未触碰模型面（空链 / 首跳即失败）时无 usage，返回 undefined。
+ */
+function modelOfUsage(usage: readonly SubagentUsageEntry[]): string | undefined {
+  const last = usage.at(-1);
+  return last === undefined ? undefined : `${last.provider}/${last.model}`;
+}
+
 export const ENGAGE_PLANNER_AGENT_NAME = "engage-planner";
 export const ENGAGE_PLANNER_TOOL_NAME = "submit_engage_decision";
 export const PLANNER_TIMEOUT_MS = 20_000;
@@ -217,9 +226,10 @@ export interface EngagePlannerOptions {
   readonly botSpeaks: readonly BotSpeakRecord[];
 }
 
+/** 成功 / 降级两种结果都带 `model`（真实命中模型，可能缺省）与逐次 LLM 用量 `usage`。 */
 export type EngagePlannerResult =
-  | { readonly ok: true; readonly decision: EngagePlannerDecision; readonly usage: readonly SubagentUsageEntry[]; readonly steps: number }
-  | { readonly ok: false; readonly reason: string; readonly usage: readonly SubagentUsageEntry[]; readonly steps: number };
+  | { readonly ok: true; readonly decision: EngagePlannerDecision; readonly model?: string; readonly usage: readonly SubagentUsageEntry[]; readonly steps: number }
+  | { readonly ok: false; readonly reason: string; readonly model?: string; readonly usage: readonly SubagentUsageEntry[]; readonly steps: number };
 
 /** 已知消息 id 集合：本拍 + 近期（含合集），`targetMsgId` 只能从中取。 */
 export function knownMessageIdsOf(items: readonly PolicyChatMessage[], recent: readonly PolicyChatMessage[]): Set<string> {
@@ -277,12 +287,14 @@ export async function runEngagePlanner(options: EngagePlannerOptions): Promise<E
     });
     usage = outcome.usage;
     steps = outcome.steps;
-    if (draft !== undefined) return { ok: true, decision: draft, usage, steps };
-    if (outcome.status === "aborted") return { ok: false, reason: `planner_aborted:${outcome.error ?? "aborted"}`, usage, steps };
-    if (outcome.status === "failed") return { ok: false, reason: `planner_failed:${outcome.error ?? "unknown"}`, usage, steps };
-    return { ok: false, reason: "planner_no_decision: 裁判未调用 submit_engage_decision", usage, steps };
+    const model = modelOfUsage(usage);
+    if (draft !== undefined) return { ok: true, decision: draft, ...(model !== undefined ? { model } : {}), usage, steps };
+    if (outcome.status === "aborted") return { ok: false, reason: `planner_aborted:${outcome.error ?? "aborted"}`, ...(model !== undefined ? { model } : {}), usage, steps };
+    if (outcome.status === "failed") return { ok: false, reason: `planner_failed:${outcome.error ?? "unknown"}`, ...(model !== undefined ? { model } : {}), usage, steps };
+    return { ok: false, reason: "planner_no_decision: 裁判未调用 submit_engage_decision", ...(model !== undefined ? { model } : {}), usage, steps };
   } catch (err) {
     const detail = sanitizeExternalText(err instanceof Error ? err.message : String(err), { maxLen: 160 }) || "unknown";
-    return { ok: false, reason: `planner_failed:${detail}`, usage, steps };
+    const model = modelOfUsage(usage);
+    return { ok: false, reason: `planner_failed:${detail}`, ...(model !== undefined ? { model } : {}), usage, steps };
   }
 }

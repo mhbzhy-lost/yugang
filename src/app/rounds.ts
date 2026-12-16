@@ -146,6 +146,8 @@ export interface SubmitRoundInput {
    * 让回注轮在途时群友 @ 走 waitAmbientClear 等待，而不是被 pi-durable 合并进同一个 run 串味。
    */
   registerInFlight?: boolean;
+  /** 自由拍策略闸的决策 beatId（gateShardBeat 透传）：轮结束时随 onRoundFinished 回报，供审计关联「放行 → 是否开口」。 */
+  policyBeatId?: string;
 }
 
 export interface RoundEngineDeps {
@@ -872,6 +874,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             // 真正入队出站的次数（被拒调用不计）：零发言轮让策略层知道鱼这一拍没开口
             spokeCount: spokenTexts.length,
             spokenTexts,
+            // 自由拍放行轮带上策略决策 beatId，审计日志靠它把 decision 与 outcome 关联起来
+            ...(input.policyBeatId !== undefined ? { beatId: input.policyBeatId } : {}),
           });
         } catch (error) {
           console.warn("[鱼缸] 群聊策略轮回报失败", chatKey, error instanceof Error ? error.message : String(error));
@@ -1090,7 +1094,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
    * 自由拍策略闸（入参 recentSnapshot 必须是调用方在 await 之前冻结的近期快照；未装中间件时原样放行，与接入前一致）：
    *  - skip → undefined：本拍不惊动主鱼，已读水位绝不推进；本拍完整条目（含 payload / replyIds）进待补齐队列；
    *  - allow → 待补齐队列（完整条目优先）与本拍 incoming 合并，再从冻结的 recent 快照补齐队列之外的降级副本（受 freeBatchMax 封顶），
-   *    附 [群聊旁听状态]（可为空）。
+   *    附 [群聊旁听状态]（可为空）；同时透传决策 `beatId`（`policyBeatId`），由 submitRound 在轮回报时带回。
    */
   async function gateShardBeat(
     chatKey: string,
@@ -1098,8 +1102,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     incoming: readonly EngageShardItem[],
     seenSeq: number,
     recentSnapshot: readonly RecentChatMessage[],
-  ): Promise<{ fresh: readonly EngageShardItem[]; policyGuidance: string | undefined } | undefined> {
-    if (engagePolicy === undefined) return { fresh: incoming, policyGuidance: undefined };
+  ): Promise<{ fresh: readonly EngageShardItem[]; policyGuidance: string | undefined; policyBeatId: string | undefined } | undefined> {
+    if (engagePolicy === undefined) return { fresh: incoming, policyGuidance: undefined, policyBeatId: undefined };
     const decision = await engagePolicy.evaluate({ chatKey, items: incoming, recent: recentSnapshot, now: Date.now() });
     const { freeBatchMax } = engageSettingsOf(fishConfig().config, chatKey);
     if (decision.action === "skip") {
@@ -1108,7 +1112,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     }
     const withBacklog = mergeSkippedShardItems(skippedBacklog.get(convKey) ?? [], incoming, seenSeq, freeBatchMax);
     const fresh = mergeSkippedRecentItems(recentSnapshot, withBacklog, seenSeq, freeBatchMax);
-    return fresh.length === 0 ? undefined : { fresh, policyGuidance: decision.guidance };
+    return fresh.length === 0 ? undefined : { fresh, policyGuidance: decision.guidance, policyBeatId: decision.beatId };
   }
 
   async function submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<void> {
@@ -1136,7 +1140,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const recentSnapshot = (recent.get(chatKey) ?? []).slice();
       const gated = await gateShardBeat(chatKey, convKey, incoming, seenSeq, recentSnapshot);
       if (gated === undefined) return;
-      const { fresh, policyGuidance } = gated;
+      const { fresh, policyGuidance, policyBeatId } = gated;
       const inline = inlineVisionOn(chatKey);
       const refs: string[] = [];
       const seenRefs = new Set<string>();
@@ -1227,6 +1231,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
         maxArrivalSeq: maxArrivalSeq(fresh),
+        ...(policyBeatId !== undefined ? { policyBeatId } : {}),
       });
       // 只按本拍实际提交的 fresh 末条推进水位（更早因 freeBatchMax 丢弃的旧消息序号更小，已自动落在水位之下）；
       // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。

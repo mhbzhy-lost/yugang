@@ -3,10 +3,10 @@
  * 接线核心引擎（sessions / rounds / boot / inbound / lifecycle / engageNext），
  * 保持向 src/index.ts 与既有测试/脚本的导出面不变。
  */
-import { SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../paths.ts";
+import { PLANNER_LOG_DIR, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../paths.ts";
 import { formatChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
-import { createEngagePolicyMiddleware } from "../engage-policy/index.ts";
+import { createEngagePolicyMiddleware, createPlannerAuditLogger } from "../engage-policy/index.ts";
 import { createEngageNext } from "../channel/engage-next.ts";
 import { createInboundPipeline, createMessageCtx, gifIngestRetired, type MessageCtx } from "../inbound/pipeline.ts";
 import { getBiliClient } from "../external/bili-client.ts";
@@ -61,6 +61,10 @@ const engagePolicy = createEngagePolicyMiddleware({
   plannerCandidatesOf: (chatKey) => state.plannerChainForChat(chatKey),
   // 人格生效名的唯一事实源是会话快照（ChatsDoc.personas），不在 runtime 用映射键反查
   personaTextOf: async (chatKey) => personaTextOf((await sessions.personaOfChatKey(chatKey)).effective),
+  // 决策审计：每拍 decision / 放行拍 outcome 追加写 <PLANNER_LOG_DIR>/<YYYY-MM-DD>.jsonl（写失败静默，绝不影响群聊）；
+  // 人格名同源于会话快照，只在落审计时懒读
+  personaNameOf: async (chatKey) => (await sessions.personaOfChatKey(chatKey)).effective,
+  onAudit: createPlannerAuditLogger(PLANNER_LOG_DIR),
   models: state.models,
   messages: () => state.getFish().prompts.messages,
   circuit: state.modelCircuit,

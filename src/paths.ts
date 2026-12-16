@@ -26,6 +26,9 @@ export const SLANG_DB_PATH = resolve(process.env.SLANG_DB_PATH ?? join(DATA_HOME
 /** 热梗百科同步历史日志（定时 / 手动 --sync 每次一行 JSON，含 LLM 与 embedding token 消耗）。 */
 export const SLANG_SYNC_LOG_PATH = resolve(process.env.SLANG_SYNC_LOG_PATH ?? join(DATA_HOME, "slang-sync.jsonl"));
 
+/** 群聊发言策略（Planner）决策审计日志目录：按本地日一文件 `<YYYY-MM-DD>.jsonl`（decision / outcome 两类记录），只追加。 */
+export const PLANNER_LOG_DIR = resolve(process.env.PLANNER_LOG_DIR ?? join(DATA_HOME, "planner-log"));
+
 /** 长期记忆语义向量缓存（与 fish.db 物理隔离，按内容哈希增量维护）。 */
 export const MEMORY_VECTORS_PATH = join(DATA_HOME, "memory-vectors.json");
 

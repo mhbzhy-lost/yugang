@@ -43,6 +43,8 @@ export interface BotRoundEvent {
   readonly spokeCount: number;
   /** 本轮真正入队出站的极简摘要（顺序即出站顺序）。 */
   readonly spokenTexts?: readonly string[];
+  /** 自由拍放行时由 `submitRound` 透传的策略决策 `beatId`（@ 轮 / 自主浏览轮等非策略放行轮不带），供审计日志关联「放行 → 是否开口」。 */
+  readonly beatId?: string;
 }
 
 /** 客观社交场感追踪器：按群隔离、滑窗统计，纯内存。 */
@@ -77,6 +79,8 @@ export interface EngagePolicyDecision {
   readonly guidance?: string;
   readonly targetMsgId?: string;
   readonly angle?: string;
+  /** 本拍唯一 ID（空拍 `empty_beat` 不分配）：决策审计 `decision` 记录与放行后轮回报 `outcome` 记录靠它关联。 */
+  readonly beatId?: string;
 }
 
 /** 群聊发言策略中间件：自由拍前的「要不要开口」闸。 */

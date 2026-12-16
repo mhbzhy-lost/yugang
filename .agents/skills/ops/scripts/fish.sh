@@ -73,6 +73,7 @@ case "$CMD" in
     ;;
   memes)             remote "$IN_FISH node scripts/memes.ts status </dev/null 2>&1" ;;
   browser)           remote "$IN_FISH node scripts/ops.ts browser $* </dev/null 2>&1" ;;
+  planner)            remote "$IN_FISH node scripts/planner.ts $* </dev/null 2>&1" ;;
   help|--help|-h)
     cat <<'EOF'
 用法：fish.sh <子命令> [参数]   —— 全部在 macmini 的 ~/yugang 下执行（Node 脚本在 yugang-fish 容器内执行）
@@ -88,6 +89,8 @@ case "$CMD" in
   compact [参数]         在一次性容器内运行离线全量压缩（scripts/compact-all.ts；仅在停鱼后或加 --dry-run 使用）
   memes     表情包库状态
   browser [参数]   隔离浏览器审计查询（--days/--chat/--persona/--run/--limit）
+  planner [参数]   Planner 决策审计（严格只读 var/planner-log/）：缺省 --report 统计（通过/拒绝/降级/开口转化/耗时），
+                   --cases <skip|allow|fallback|silent_allow|all> 抽样具体拍；支持 --days/--group/--limit/--json
   其它任意命令原样透传，如：fish.sh docker compose ps
 EOF
     ;;
