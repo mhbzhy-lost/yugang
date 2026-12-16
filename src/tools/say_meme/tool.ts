@@ -71,6 +71,8 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       const matched = await pickMemeMatch({
         mediaRoot: limits.mediaRoot,
         keyword: args.meme,
+        // 一级情绪词表唯一事实源 prompt/meme-tags.md：「一级词 + 自由词」时钉在该情绪池内选图
+        primaryMoods: deps.prompts.memeTags,
         embedder: deps.memeEmbedder,
         recentFiles: recentMemeFiles(convId),
         ...(signal ? { signal } : {}),

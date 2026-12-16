@@ -3,6 +3,8 @@
  *
  * - 词面检索：支持一级情绪词精确过滤 / 字面兜底 / 二级自由词过滤，以及 say_meme 的空格分词打分；
  *   所有 tag 匹配均跳过空串（防 kw.includes("") 恒真假命中）。
+ *   say_meme 的「一级词 + 自由词」关键词钉在该一级情绪池内选图（池内词面 → 池内语义 → 池内避重随机），
+ *   不再被全库 OR 打分里一级词的 +2 分截胡成盲抽。
  * - 语义向量兜底（fail-open）：复用 `EmbeddingClient`，在 `<mediaRoot>/memes/vectors.json`
  *   增量持久化缓存每条表情包的归一化向量；按 `resolve(mediaRoot)` 串行保护写回与内存缓存；
  *   仅当外部 `signal?.aborted` 为真时上抛 AbortError，其余任何异常一律静默降级为词面结果。
@@ -213,6 +215,21 @@ async function ensureEntryVectors(
 
 function normalizedTags(entry: MemeEntry): string[] {
   return entry.tags.map((t) => t.trim().toLowerCase()).filter(Boolean);
+}
+
+/** say_meme 的词面打分：tag 命中 +2、caption 命中 +1（空串已在 normalizedTags / terms 阶段滤掉）。 */
+function scoreLexical(entry: MemeEntry, kws: readonly string[]): number {
+  const tags = normalizedTags(entry);
+  const caption = entry.caption.toLowerCase();
+  let score = 0;
+  for (const kw of kws) {
+    if (tags.some((t) => t.includes(kw) || kw.includes(t))) {
+      score += 2;
+    } else if (caption.includes(kw)) {
+      score += 1;
+    }
+  }
+  return score;
 }
 
 /** 近期优先级：未在 recentFiles 中最高（Infinity），在列表中越旧（索引越大）越优先。 */
@@ -428,10 +445,38 @@ export async function searchMemesByMood(
 }
 
 /**
+ * 把关键词拆成「命中的一级情绪词」与「其余自由词」：两侧都小写折叠、一级词只认整词精确匹配。
+ * 无词表、没命中一级词或没有自由词时返回 undefined，由调用方沿用全库旧逻辑。
+ */
+function splitMoodTerms(
+  terms: readonly string[],
+  primaryMoods: readonly string[] | undefined,
+): { matchedMoods: ReadonlySet<string>; extras: string[] } | undefined {
+  if (!primaryMoods || primaryMoods.length === 0) return undefined;
+  const moods = new Set(primaryMoods.map((m) => m.trim().toLowerCase()).filter(Boolean));
+  const matchedMoods = new Set<string>();
+  const extras: string[] = [];
+  for (const term of terms) {
+    if (moods.has(term)) matchedMoods.add(term);
+    else extras.push(term);
+  }
+  if (matchedMoods.size === 0 || extras.length === 0) return undefined;
+  return { matchedMoods, extras };
+}
+
+/**
  * 面向 `say_meme` 的关键词直发选图：词面优先（tag +2 / caption +1）→ 语义兜底 → 近期发图降权。
+ *
+ * 传入 `primaryMoods`（唯一事实源 prompt/meme-tags.md，由调用方透传，这里不硬编码）且关键词为
+ * 「一级情绪词 + 自由词」时，候选钉在该一级情绪池内用自由词选图：池内词面 → 池内语义 → 池内避重随机；
+ * 否则（无词表 / 无一级词 / 无自由词 / 库里该情绪 0 张）完全沿用全库词面 → 全库语义的旧逻辑。
  */
 export async function pickMemeMatch(
-  opts: MemeSearchOptions & { keyword: string },
+  opts: MemeSearchOptions & {
+    keyword: string;
+    /** 一级情绪词表；给出时「一级词 + 自由词」关键词只在该情绪池内选图。 */
+    primaryMoods?: readonly string[];
+  },
 ): Promise<{ entry: MemeEntry; mode: "lexical" | "semantic" } | undefined> {
   const cleanKeyword = String(opts.keyword ?? "").trim();
   if (!cleanKeyword) return undefined;
@@ -443,20 +488,43 @@ export async function pickMemeMatch(
   const random = opts.random ?? Math.random;
   const threshold = opts.semanticThreshold ?? DEFAULT_SEMANTIC_THRESHOLD;
 
-  const lexicalScored = entries
-    .map((entry) => {
-      const tags = normalizedTags(entry);
-      const caption = entry.caption.toLowerCase();
-      let score = 0;
-      for (const kw of terms) {
-        if (tags.some((t) => t.includes(kw) || kw.includes(t))) {
-          score += 2;
-        } else if (caption.includes(kw)) {
-          score += 1;
-        }
+  const pinned = splitMoodTerms(terms, opts.primaryMoods);
+  if (pinned) {
+    const pool = entries.filter((e) => normalizedTags(e).some((t) => pinned.matchedMoods.has(t)));
+    if (pool.length > 0) {
+      const poolScored = pool
+        .map((entry) => ({ entry, score: scoreLexical(entry, pinned.extras) }))
+        .filter((x) => x.score > 0);
+      if (poolScored.length > 0) {
+        const ranked = rankWithRecencyAndShuffle(poolScored, opts.recentFiles, random);
+        return ranked[0] ? { entry: ranked[0], mode: "lexical" } : undefined;
       }
-      return { entry, score };
-    })
+      if (opts.embedder) {
+        const semanticHits = await semanticSearchPool(
+          opts.mediaRoot,
+          entries,
+          pool,
+          pinned.extras.join(" "),
+          opts.embedder,
+          threshold,
+          opts.recentFiles,
+          random,
+          opts.signal,
+        );
+        if (semanticHits[0]) return { entry: semanticHits[0], mode: "semantic" };
+      }
+      // 无 embedder 或池内语义未达阈值：仍在一级情绪池内避重随机，既不越池也不退化成 nomatch
+      const fallbackRanked = rankWithRecencyAndShuffle(
+        pool.map((entry) => ({ entry, score: 1 })),
+        opts.recentFiles,
+        random,
+      );
+      return fallbackRanked[0] ? { entry: fallbackRanked[0], mode: "lexical" } : undefined;
+    }
+  }
+
+  const lexicalScored = entries
+    .map((entry) => ({ entry, score: scoreLexical(entry, terms) }))
     .filter((x) => x.score > 0);
 
   if (lexicalScored.length > 0) {

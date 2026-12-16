@@ -436,3 +436,228 @@ test("meme-search: 按批 checkpoint 落盘、维度变更重建、孤儿清理�
   assert.equal(savedV2.items["gone.png"], undefined);
   assert.equal(savedV2.items["f0.png"]?.vec.length, 4);
 });
+
+// =====================================================================================
+// pickMemeMatch：「一级词 + 自由词」钉住一级情绪池选图（池内词面 → 池内语义 → 池内避重随机）
+// =====================================================================================
+
+/** 一级情绪词唯一事实源（prompt/meme-tags.md），测试不自造词表。 */
+const MOODS = loadPrompts(PROMPT_ROOT).memeTags;
+
+/**
+ * 固定夹具：尴尬池两张（p1 带「捂脸」）+ 池外一张（无语档、同样带「捂脸」）。
+ * 池外 out.png 在词面与语义上都比池内更能打，用来验证「绝不越池」。
+ */
+function makeMoodPoolLib(): string {
+  return makeTempMemeLib([
+    { file: "p1.png", caption: "捂脸尴尬", tags: ["尴尬", "捂脸"], at: 1 },
+    { file: "p2.png", caption: "尴尬地挠头冒汗", tags: ["尴尬"], at: 2 },
+    { file: "out.png", caption: "捂脸无语", tags: ["无语", "捂脸"], at: 3 },
+  ]);
+}
+
+/**
+ * 语义夹具：查询「掩面」与池外 out.png 最贴（sim 1.0），池内 p1 次之（0.9），p2 再次（0.6）。
+ * 全库语义会选 out.png；钉池后只能在 p1 / p2 里选，且语义最贴的是 p1。
+ */
+function makeMaskEmbedder(onTexts?: (texts: readonly string[]) => void): EmbeddingClient {
+  return fakeEmbedder(
+    (text) => {
+      if (text === "掩面" || text.includes("无语")) return [1, 0, 0];
+      if (text.includes("捂脸")) return [0.9, 0.436, 0];
+      if (text.includes("挠头")) return [0.6, 0.8, 0];
+      return [0, 0, 1];
+    },
+    { onCall: onTexts },
+  );
+}
+
+test("pickMemeMatch 一级词 + 自由词：池内词面命中走 lexical，且不调 embedder", async () => {
+  const root = makeMoodPoolLib();
+  let embedCalls = 0;
+  const embedder = makeMaskEmbedder(() => {
+    embedCalls++;
+  });
+
+  const hit = await pickMemeMatch({ mediaRoot: root, keyword: "尴尬 捂脸", embedder, primaryMoods: MOODS, random: () => 0 });
+  assert.equal(hit?.entry.file, "p1.png");
+  assert.equal(hit?.mode, "lexical");
+  assert.equal(embedCalls, 0, "池内词面已命中，不该白发远端 embedding");
+});
+
+test("pickMemeMatch 一级词 + 自由词字面未中：钉在一级情绪池内走 semanticSearchPool，绝不越池选到池外更高分的图", async () => {
+  const root = makeMoodPoolLib();
+  const seenTexts: string[] = [];
+  const embedder = makeMaskEmbedder((texts) => {
+    seenTexts.push(...texts);
+  });
+
+  // 修复前：全库词面打分里一级词「尴尬」+2 直接截胡（p1/p2 平分盲抽），语义兜底永远不触发
+  const hit = await pickMemeMatch({ mediaRoot: root, keyword: "尴尬 掩面", embedder, primaryMoods: MOODS, random: () => 0 });
+  assert.equal(hit?.entry.file, "p1.png", "应在尴尬池内选出语义最贴的 p1，而不是池外 sim 更高的 out.png");
+  assert.equal(hit?.mode, "semantic");
+  assert.ok(seenTexts.includes("掩面"), "语义查询只送自由词");
+  assert.ok(!seenTexts.includes("尴尬 掩面"), "一级词不混进池内语义查询");
+  const embedCallsBefore = seenTexts.length;
+
+  // 对照：不传 primaryMoods 走旧路径，同一关键词被全库词面（一级词 +2）截胡，根本不进语义
+  const legacy = await pickMemeMatch({ mediaRoot: root, keyword: "尴尬 掩面", embedder, random: () => 0 });
+  assert.equal(legacy?.mode, "lexical");
+  assert.equal(seenTexts.length, embedCallsBefore, "旧路径不调 embedder");
+
+  // 对照：关键词不含一级词时不受池约束，全库语义会选到池外 out.png——证明钉池确实改变了选图范围
+  const full = await pickMemeMatch({ mediaRoot: root, keyword: "掩面", embedder, primaryMoods: MOODS, random: () => 0 });
+  assert.equal(full?.entry.file, "out.png");
+  assert.equal(full?.mode, "semantic");
+});
+
+test("pickMemeMatch 一级词 + 自由词：无 embedder 或池内语义未达阈值时，兜底在一级情绪池内避重随机而非 nomatch / 越池", async () => {
+  // a) 无 embedder：自由词「捂脸」只在池外 out.png 字面命中，也不许越池；池内按近期避重选
+  const rootA = makeTempMemeLib([
+    { file: "p1.png", caption: "尴尬地挠头", tags: ["尴尬"], at: 1 },
+    { file: "p2.png", caption: "尴尬冒汗", tags: ["尴尬"], at: 2 },
+    { file: "out.png", caption: "捂脸无语", tags: ["无语", "捂脸"], at: 3 },
+  ]);
+  const a = await pickMemeMatch({
+    mediaRoot: rootA,
+    keyword: "尴尬 捂脸",
+    primaryMoods: MOODS,
+    recentFiles: ["p1.png"],
+    random: () => 0,
+  });
+  assert.equal(a?.entry.file, "p2.png", "p1 刚发过，池内避重选 p2；池外字面命中的 out.png 不入选");
+  assert.equal(a?.mode, "lexical");
+  // 对照旧路径：全库词面把 out.png（+2）与 p1/p2（+2）拉平，会越池选到 out.png
+  const legacyA = await pickMemeMatch({ mediaRoot: rootA, keyword: "尴尬 捂脸", recentFiles: ["p1.png"], random: () => 0 });
+  assert.equal(legacyA?.entry.file, "out.png");
+
+  // b) 有 embedder 但池内语义全部低于阈值：确实尝试过语义，仍兜底在池内避重随机，mode lexical
+  const rootB = makeMoodPoolLib();
+  let embedCalls = 0;
+  const orthogonal = fakeEmbedder(
+    (text) => (text === "飞船" ? [1, 0, 0] : [0, 1, 0]),
+    {
+      onCall: () => {
+        embedCalls++;
+      },
+    },
+  );
+  const b = await pickMemeMatch({
+    mediaRoot: rootB,
+    keyword: "尴尬 飞船",
+    embedder: orthogonal,
+    primaryMoods: MOODS,
+    recentFiles: ["p1.png"],
+    random: () => 0,
+  });
+  assert.equal(b?.entry.file, "p2.png");
+  assert.equal(b?.mode, "lexical");
+  assert.ok(embedCalls > 0, "确实尝试过池内语义兜底");
+});
+
+test("pickMemeMatch：不传 primaryMoods / 无一级词 / 无自由词 / 该一级词库存为空时完全沿用全库旧逻辑", async () => {
+  const root = makeMoodPoolLib();
+  let embedCalls = 0;
+  const embedder = makeMaskEmbedder(() => {
+    embedCalls++;
+  });
+
+  // 不传 primaryMoods：「无语」全库词面命中，out.png 是唯一无语档
+  const noMoods = await pickMemeMatch({ mediaRoot: root, keyword: "无语", random: () => 0 });
+  assert.equal(noMoods?.entry.file, "out.png");
+  assert.equal(noMoods?.mode, "lexical");
+
+  // 传了 primaryMoods 但关键词不含一级词：「捂脸」全库词面，p1 与 out 同分，按近期避重选 p1（不看池）
+  const freeOnly = await pickMemeMatch({
+    mediaRoot: root,
+    keyword: "捂脸",
+    primaryMoods: MOODS,
+    recentFiles: ["out.png"],
+    random: () => 0,
+  });
+  assert.equal(freeOnly?.entry.file, "p1.png");
+  assert.equal(freeOnly?.mode, "lexical");
+
+  // 只有一级词、无自由词：等同旧逻辑，不进池内语义，不调 embedder
+  const moodOnly = await pickMemeMatch({
+    mediaRoot: root,
+    keyword: "尴尬",
+    embedder,
+    primaryMoods: MOODS,
+    recentFiles: ["p1.png"],
+    random: () => 0,
+  });
+  assert.equal(moodOnly?.entry.file, "p2.png");
+  assert.equal(moodOnly?.mode, "lexical");
+  assert.equal(embedCalls, 0);
+
+  // 两个一级词、无自由词：同样走全库词面
+  const twoMoods = await pickMemeMatch({ mediaRoot: root, keyword: "尴尬 无语", primaryMoods: MOODS, random: () => 0 });
+  assert.equal(twoMoods?.mode, "lexical");
+
+  // 该一级词在库里 0 张（嘲讽档空）：池为空，落回全库旧逻辑，自由词「捂脸」仍能全库命中
+  const emptyMood = await pickMemeMatch({
+    mediaRoot: root,
+    keyword: "嘲讽 捂脸",
+    primaryMoods: MOODS,
+    recentFiles: ["out.png"],
+    random: () => 0,
+  });
+  assert.equal(emptyMood?.entry.file, "p1.png");
+  assert.equal(emptyMood?.mode, "lexical");
+});
+
+test("pickMemeMatch：primaryMoods 两侧大小写 / 空白折叠后精确匹配，且只认整词不做子串匹配", async () => {
+  const root = makeTempMemeLib([
+    { file: "x.png", caption: "smile", tags: ["joy"], at: 1 },
+    { file: "y.png", caption: "laugh out loud", tags: ["joyful"], at: 2 },
+  ]);
+  // 「 JOY 」带空白与大写仍精确命中 x.png 的 joy 池（y 的「joyful」是另一个词，不入池）；
+  // 自由词 laugh 池内 0 命中、无 embedder → 池内避重仍选 x.png
+  const cased = await pickMemeMatch({
+    mediaRoot: root,
+    keyword: "JOY laugh",
+    primaryMoods: [" Joy "],
+    random: () => 0,
+  });
+  assert.equal(cased?.entry.file, "x.png");
+  assert.equal(cased?.mode, "lexical");
+  // 旧路径对照：全库词面里 y.png（joyful ⊃ joy +2、caption laugh +1 = 3 分）压过 x.png
+  const legacy = await pickMemeMatch({ mediaRoot: root, keyword: "JOY laugh", random: () => 0 });
+  assert.equal(legacy?.entry.file, "y.png");
+
+  // 「joyful」不是一级词（子串不算精确命中）：不钉池，与不传 primaryMoods 的全库旧逻辑结果一致
+  const substring = await pickMemeMatch({
+    mediaRoot: root,
+    keyword: "joyful laugh",
+    primaryMoods: ["joy"],
+    random: () => 0,
+  });
+  const substringLegacy = await pickMemeMatch({ mediaRoot: root, keyword: "joyful laugh", random: () => 0 });
+  assert.equal(substring?.entry.file, "y.png");
+  assert.deepEqual(substring, substringLegacy);
+});
+
+test("say_meme 工具透传 prompts.memeTags：一级词 + 自由词时钉在该情绪池内选图", async () => {
+  const root = makeMoodPoolLib();
+  for (const f of ["p1.png", "p2.png", "out.png"]) {
+    writeFileSync(join(root, "memes", f), TINY_PNG);
+  }
+  let embedCalls = 0;
+  const embedder = makeMaskEmbedder(() => {
+    embedCalls++;
+  });
+  const { manifests, deps } = makeToolEnv(root, { memeEmbedder: embedder });
+  const sayMeme = createSayMemeTool(manifests.get("say_meme")!, deps)!;
+  const conv = `conv-say-meme-pool-${Date.now()}`;
+
+  // 修复前：「尴尬 掩面」被全库词面里一级词的 +2 截胡，在 p1/p2 间盲抽且从不调 embedder
+  const res = await (sayMeme as unknown as { execute: Function }).execute(
+    { meme: "尴尬 掩面" },
+    makeFakeApi(conv, "r1").api,
+    {},
+  );
+  assert.match(res.output[0].text as string, /已发到群里（捂脸尴尬）/);
+  assert.equal(recentMemeFiles(conv)[0], "p1.png");
+  assert.ok(embedCalls > 0, "池内词面 0 命中后确实走了语义兜底");
+});
