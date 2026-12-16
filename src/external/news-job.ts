@@ -324,7 +324,13 @@ export function createNewsJob(deps: NewsJobDeps) {
           await settleLegacy(prior, chatKey);
           return;
         }
-        await execute(prior, chatKey, true);
+        // 存量 running（崩溃 / 停机前遗留）：先核验会话仍有效（含 GROUPS 白名单）再续跑，不信存量账里的旧绑定
+        const priorBinding = await deps.bindExisting(prior);
+        if (!priorBinding) {
+          await failRun(prior, "conversation_missing");
+          return;
+        }
+        await execute({ ...prior, ...priorBinding }, chatKey, true);
         return;
       }
       const binding = await deps.bind(chatKey);
@@ -342,10 +348,15 @@ export function createNewsJob(deps: NewsJobDeps) {
       await execute(run, chatKey, false);
     },
 
-    async recover(chatKeyFor: (group: string) => string): Promise<void> {
+    /** 恢复存量账；`signal` 中止后不再处理后续账（已在中途的由 stop() 收口），每条账之间检查。 */
+    async recover(chatKeyFor: (group: string) => string, signal?: AbortSignal): Promise<void> {
       const runs = await deps.store.list();
       const today = localDay(deps.now());
       for (const run of runs) {
+        if (signal?.aborted) {
+          deps.log("新闻存量账恢复已中止（停机），剩余账留待下次");
+          return;
+        }
         if (run.state === "done" || run.state === "failed") continue;
         const key = newsRunKeyOf(run.localDay, run.targetGroup);
         if (active.has(key)) continue;
@@ -367,6 +378,11 @@ export function createNewsJob(deps: NewsJobDeps) {
         if (!binding) {
           await failRun(run, "conversation_missing");
           continue;
+        }
+        // bindExisting 期间收到停机：不再起改写（stop() 已让 execute 空转，这里显式跳过避免白发）
+        if (signal?.aborted) {
+          deps.log("新闻存量账恢复已中止（停机），剩余账留待下次");
+          return;
         }
         await execute({ ...run, ...binding }, chatKey, true);
       }

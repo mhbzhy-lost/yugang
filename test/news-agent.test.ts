@@ -518,6 +518,31 @@ test("stop()：中止在途 Agent、清定时器、不发布；同日再次 star
   assert.equal(calls.enqueue.length, 1);
 });
 
+test("start() 命中存量 running 账：先走 bindExisting 核验会话有效再跑改写；会话已丢按 conversation_missing 落账、零 Agent 调用", async () => {
+  // 修复前：直接 execute(prior, chatKey, true) 拿存量账里的旧绑定跑，会话被回收 / 移出白名单后仍向已失效会话改写并发布
+  const clock = new Clock();
+  const store = new MemoryRuns();
+  store.runs.set(newsRunKeyOf(DAY, GROUP), { localDay: DAY, targetGroup: GROUP, state: "running", startedAt: clock.now - 60_000, attempts: 0, conversationId: "404", effectivePersona: "人格A", mappingKey: `${CHAT}#人格A` });
+  const { job, calls, logs } = fixture({ store, clock });
+  await job.start("10:30", DAY, CHAT);
+  const run = await store.read(DAY, GROUP);
+  assert.equal(run?.state, "failed", "会话已丢不得续跑");
+  assert.equal(run?.error, "conversation_missing");
+  assert.equal(calls.agent, 0, "零 Agent 调用");
+  assert.equal(calls.collect, 0, "零取料");
+  assert.equal(calls.enqueue.length, 0, "零发布");
+  assert.ok(logs.some((line) => line.includes("conversation_missing")), `日志记原因：${logs.join(" | ")}`);
+  assert.equal(clock.timers.size, 0, "不留定时器");
+  // 会话有效：按 bindExisting 返回的绑定续跑（以它为准，不信存量账里的旧字段）
+  const okStore = new MemoryRuns();
+  okStore.runs.set(newsRunKeyOf(DAY, GROUP), { localDay: DAY, targetGroup: GROUP, state: "running", startedAt: clock.now - 60_000, attempts: 0, conversationId: "9", effectivePersona: "人格A", mappingKey: `${CHAT}#人格A` });
+  const { job: okJob, calls: okCalls } = fixture({ store: okStore, clock });
+  await okJob.start("10:30", DAY, CHAT);
+  assert.equal((await okStore.read(DAY, GROUP))?.state, "done");
+  assert.equal(okCalls.agent, 1);
+  assert.equal(okCalls.enqueue.length, 1);
+});
+
 // ───────────────────────── recover()：旧库残留平滑收口 ─────────────────────────
 
 test("recover()：旧 prepared 在窗口内直接发布，超窗 missed_window；旧 preparing 窗口内复活重跑、超窗 news_timeout；旧 running 收口 failed", async () => {

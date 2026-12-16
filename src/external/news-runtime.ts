@@ -24,7 +24,7 @@ import {
   type NewsCandidateInput,
 } from "./news-broadcast.ts";
 import { createNewsJob, NEWS_JOB_TIMEOUT_MS, type NewsJob } from "./news-job.ts";
-import { createNewsRunStore, newsOutboxKeyOf, type NewsBroadcast, type NewsRunRecord, type NewsRunStore } from "./news-runs.ts";
+import { createNewsRunStore, newsOutboxKeyOf, newsRunKeyOf, type NewsBroadcast, type NewsRunRecord, type NewsRunStore } from "./news-runs.ts";
 import { createScheduler, nodeTimers, type Scheduler } from "./scheduler.ts";
 
 export interface NewsRuntimeConfig {
@@ -109,6 +109,8 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
   let newsRunStore: NewsRunStore | undefined;
   let newsJob: NewsJob | undefined;
   let newsScheduler: Scheduler | undefined;
+  /** 后台恢复（onStart 不阻塞）：onStop 时先中止，避免恢复期的改写与停机并发。 */
+  let recovery: { controller: AbortController; done: Promise<void> } | undefined;
 
   function client(): ReturnType<typeof createNewsClient> {
     if (!newsClient) {
@@ -152,6 +154,11 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
       },
       bindExisting: async (run) => {
         if (!run.conversationId || !run.effectivePersona || !run.mappingKey) return undefined;
+        // 白名单先于会话：群已移出 GROUPS（配置改了）就不得再绑定、不得再向群外发早报，哪怕存量账里的会话还在
+        if (!qqGroupAllowed(run.targetGroup)) {
+          console.log(`[鱼缸] 新闻存量账 ${newsRunKeyOf(run.localDay, run.targetGroup)} 所属群已移出 GROUPS，拒绝绑定`);
+          return undefined;
+        }
         const conv = await getFish().harness.conversation(Number(run.conversationId), ctx);
         if (!conv) return undefined;
         // 新闻播报本期保持 QQ 群专属：targetGroup 即 QQ 群号
@@ -208,7 +215,18 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
 
     async onStart() {
       if (!newsJob) throw new Error("news_job_not_ready");
-      await newsJob.recover((group) => formatChatKey("qq", "group", group));
+      // 存量账恢复（旧 prepared 发布 / running 续跑）可能要跑一轮改写、耗时数分钟：放后台，不阻塞启动；
+      // 调度器与恢复期靠 newsJob 的 active 单飞互斥（同日同群不会双跑），停机时 onStop 先中止恢复再停调度器与作业
+      const controller = new AbortController();
+      const done = newsJob
+        .recover((group) => formatChatKey("qq", "group", group), controller.signal)
+        .catch((error: unknown) => {
+          console.error(`[鱼缸] 新闻存量账恢复异常 ${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => {
+          if (recovery?.controller === controller) recovery = undefined;
+        });
+      recovery = { controller, done };
       if (!newsScheduler) {
         newsScheduler = createScheduler({
           slots: () => (getNewsConfig().targetGroup.trim().length > 0 ? [getNewsConfig().at] : []),
@@ -233,6 +251,8 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
     },
 
     onStop() {
+      // 先标记恢复中止（recover 在每条存量账之间检查 signal），再停调度器与作业（作业 stop 中止在途改写）
+      recovery?.controller.abort("stop");
       newsScheduler?.stop();
       newsJob?.stop();
     },

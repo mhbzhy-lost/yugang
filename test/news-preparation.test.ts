@@ -20,6 +20,7 @@ import { loadFishConfig } from "../src/fish-config.ts";
 import { createSession, MemoryStorage } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createNewsRunStore } from "../src/external/news-runs.ts";
+import { createNewsJob, type NewsJobDeps } from "../src/external/news-job.ts";
 
 const DAY = "2026-11-07";
 const GROUP = "10001";
@@ -349,4 +350,161 @@ test("renderNewsBroadcast：默认预算放宽到 1200 字，多板块 6 条正�
   assert.deepEqual(rendered.links, feeds.flatMap((feed) => feed.items.map((item) => item.url)));
   assert.ok(rendered.text.length > 500, String(rendered.text.length));
   assert.ok(rendered.text.length <= NEWS_BROADCAST_MAX_CHARS, String(rendered.text.length));
+});
+
+test("news-client：!res.ok 与 content-length 超限均 cancel body；parseRss 混合节点 textOf 与 GBK 编码解码", async () => {
+  // 1. !res.ok 与 content-length 超限均 cancel body（不 abort 信号，与超时语义解耦）
+  {
+    let errCancelled = false;
+    let overCancelled = false;
+    let call = 0;
+    const client = createNewsClient({
+      fetchImpl: (async () => {
+        call += 1;
+        if (call === 1) {
+          return new Response(new ReadableStream({ start() {}, cancel() { errCancelled = true; } }), { status: 503 });
+        }
+        return new Response(new ReadableStream({ start() {}, cancel() { overCancelled = true; } }), {
+          status: 200,
+          headers: { "content-length": String(5_000_000) },
+        });
+      }) as unknown as typeof fetch,
+    });
+    await assert.rejects(client.fetchSource("ithome"), /HTTP 503/);
+    assert.equal(errCancelled, true, "!res.ok 应 cancel body");
+    await assert.rejects(client.fetchSource("ithome"), /响应超限/);
+    assert.equal(overCancelled, true, "content-length 超限应 cancel body");
+  }
+
+  // 2. parseRss 混合节点 textOf（含子节点 / 数组）与 GBK XML encoding（人民网 RSS）
+  {
+    const gbkBytes = Buffer.from([
+      ...Buffer.from('<?xml version="1.0" encoding="GBK"?><rss><channel><item><title>'),
+      0xd6, 0xd0, 0xce, 0xc4, // "中文" in GBK
+      ...Buffer.from('<b>新闻</b></title><link>https://example.com/gbk</link><link>https://example.com/dup</link><description>简介<i>补充</i></description></item></channel></rss>'),
+    ]);
+    const client = createNewsClient({
+      fetchImpl: (async () =>
+        new Response(gbkBytes, {
+          status: 200,
+          headers: { "content-type": "application/rss+xml" },
+        })) as unknown as typeof fetch,
+    });
+    const items = await client.fetchSource("people");
+    assert.equal(items.length, 1);
+    assert.ok(items[0]!.title.includes("中文"), `GBK 标题应正确解码，实际: ${items[0]!.title}`);
+    assert.equal(items[0]!.url, "https://example.com/gbk", "多个 link 节点取第一个");
+  }
+});
+
+/** news-job 守卫用的假时钟（setTimer / clearTimer 可推进）。 */
+class FakeClock {
+  readonly start: number;
+  now: number;
+  seq = 0;
+  timers = new Map<number, { at: number; callback: () => void }>();
+  constructor(start: number) {
+    this.start = start;
+    this.now = start;
+  }
+  setTimer = (callback: () => void, ms: number): unknown => {
+    const id = ++this.seq;
+    this.timers.set(id, { at: this.now + Math.max(0, ms), callback });
+    return id;
+  };
+  clearTimer = (handle: unknown): void => {
+    this.timers.delete(handle as number);
+  };
+  async advanceTo(at: number): Promise<void> {
+    for (;;) {
+      const due = [...this.timers.entries()].filter(([, timer]) => timer.at <= at).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+      if (!due) break;
+      this.timers.delete(due[0]);
+      this.now = Math.max(this.now, due[1].at);
+      due[1].callback();
+      await flush();
+    }
+    this.now = Math.max(this.now, at);
+  }
+}
+
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+function jobFixture(clock: FakeClock, collect: NewsJobDeps["collect"], agent?: NewsJobDeps["agent"]): { job: ReturnType<typeof createNewsJob>; store: ReturnType<typeof createNewsRunStore>; calls: { agent: number } } {
+  const session = createSession(new MemoryStorage());
+  const store = createNewsRunStore(session, BACKGROUND_CONTEXT, () => clock.now);
+  const calls = { agent: 0 };
+  const deps: NewsJobDeps = {
+    store,
+    now: () => clock.now,
+    collect,
+    candidates: buildNewsCandidateInput,
+    bind: async () => ({ conversationId: "7", effectivePersona: "默认", mappingKey: CHAT }),
+    bindExisting: async () => undefined,
+    agent: async () => {
+      calls.agent += 1;
+      return agent ? agent() : { ok: true, broadcast: { text: "早报", links: ["https://example.com/ai"] } };
+    },
+    enqueue: async () => {},
+    drain: async () => 1,
+    outbox: async () => "sent",
+    log: () => {},
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  };
+  return { job: createNewsJob(deps), store, calls };
+}
+
+test("news-job：collect 返回空料触发 15s → 30s 退避而非零延迟紧循环；退避期 stop() 立即唤醒 start() 收尾、零 Agent 调用", async () => {
+  // 1. 空候选退避：第 1 次 0s 空料 → 15s 后第 2 次仍空 → 30s 后第 3 次有料 → 改写 → done
+  {
+    const clock = new FakeClock(new Date(`${DAY}T10:30:00+08:00`).getTime());
+    const times: number[] = [];
+    let attempt = 0;
+    const { job, store, calls } = jobFixture(clock, async () => {
+      times.push(clock.now - clock.start);
+      attempt += 1;
+      if (attempt <= 2) return [];
+      return structuredClone(FEEDS);
+    });
+    const starting = job.start("10:30", DAY, CHAT);
+    await flush();
+    assert.deepEqual(times, [0], "启动只触发第 1 次 collect，不得零延迟紧循环");
+    assert.equal(calls.agent, 0, "空料不起 Agent");
+    await clock.advanceTo(clock.start + 14_000);
+    assert.deepEqual(times, [0], "14s 仍未重试");
+    await clock.advanceTo(clock.start + 15_000);
+    assert.deepEqual(times, [0, 15_000], "第 1 次空料退避 15s");
+    await clock.advanceTo(clock.start + 44_000);
+    assert.deepEqual(times, [0, 15_000], "第 2 次空料退避 30s（44s 仍未重试）");
+    await clock.advanceTo(clock.start + 45_000);
+    assert.deepEqual(times, [0, 15_000, 45_000], "45s 触发第 3 次 collect 并成功");
+    await starting;
+    assert.equal(calls.agent, 1);
+    assert.equal((await store.read(DAY, GROUP))?.state, "done");
+    assert.equal(clock.timers.size, 0, "发布后不留定时器");
+  }
+
+  // 2. 退避期 stop()：唤醒在途 start() 立即收尾，不留悬挂的作业 promise；零 Agent 调用；账本保持 running
+  {
+    const clock = new FakeClock(new Date(`${DAY}T10:30:00+08:00`).getTime());
+    let collects = 0;
+    const { job, store, calls } = jobFixture(clock, async () => {
+      collects += 1;
+      return [];
+    });
+    const starting = job.start("10:30", DAY, CHAT);
+    await flush();
+    assert.equal(collects, 1);
+    assert.equal(clock.timers.size, 2, "在途期间只有看门狗 + 一次退避定时器");
+    job.stop();
+    await Promise.race([starting, new Promise((_, reject) => setTimeout(() => reject(new Error("stop() 后 start() 仍悬挂，退避未被唤醒")), 1_000))]);
+    assert.equal(collects, 1, "stop() 后不再重试 collect");
+    assert.equal(calls.agent, 0, "零 Agent 调用");
+    assert.equal(clock.timers.size, 0, "stop() 清空全部定时器");
+    const run = await store.read(DAY, GROUP);
+    assert.equal(run?.state, "running", "stop 不改账本状态，留给下次 recover / start");
+  }
 });
