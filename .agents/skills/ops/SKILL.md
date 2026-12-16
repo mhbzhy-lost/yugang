@@ -1,6 +1,6 @@
 ---
 name: yugang-ops
-description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) — checking status or logs, replaying a day's group chat (原话簿 / digest), deploying to the macmini container stack, querying model 额度 / 配额 / 余额 / quota, or troubleshooting 掉线、不说话、话少、答非所问、语音没声音、视频看不了、新闻没发、表情包导不进、记忆没记上 / 记歪 / 跨群可见 / 含敏感信息. 触发词：鱼缸、鱼、QQ 机器人、掉线、不说话、群里聊了什么、原话簿、用量、额度、quota、部署、deploy、协议端、NapCat、容器、重启 QQ、/记忆。
+description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) — checking status or logs, tuning per-group engagement/free-browse configs, replaying a day's group chat (原话簿 / digest), deploying to the macmini container stack, querying model 额度 / 配额 / 余额 / quota, or troubleshooting 掉线、不说话、话少、答非所问、语音没声音、视频看不了、新闻没发、表情包导不进、记忆没记上 / 记歪 / 跨群可见 / 含敏感信息. 触发词：鱼缸、鱼、QQ 机器人、掉线、不说话、群策略、自由拍、自由行动、调配置、群里聊了什么、原话簿、用量、额度、quota、部署、deploy、协议端、NapCat、容器、重启 QQ、/记忆。
 ---
 
 # 鱼缸运维
@@ -73,13 +73,32 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 | 文件 | 放什么 | 关键点 |
 |---|---|---|
 | `.env`（模板 `.env.example`） | **必填五项** `ONEBOT_WS_URL` / `ONEBOT_TOKEN` / `MASTER_QQ` / `GROUPS` / `PROTOCOL_QQ`；可选 `COMFYUI_URL`（仅 127.0.0.1）、`LOCAL_DRAW_LLM_URL`、`DRAW_GROUPS` / `BYPASS_GROUPS`、`X_SEARCH_PROXY`、路径覆盖 | **行为参数不在这里**。容器内地址由 `compose.yaml` 覆盖（`ONEBOT_WS_URL=ws://host.docker.internal:3001`、代理、`TZ=Asia/Shanghai`） |
-| `fish.config.json`（模板 `fish.config.example`） | 行为参数，mtime **热加载**（写坏保留上一份有效值） | 受控字段 = `src/fish-config.ts` 的 `FISH_CONFIG_FIELDS`。热生效：`engage`（`freeSeconds` 15–3600 / `freeBrowseChance` 0–1 / `freeBatchMax` 1–200 / `answerContextSize` / `answerSenderHistorySize` / `byGroup`）、`video`、`news`、`slang`、`drawRemote`、`drawEnabled`、`drawBackend`、`browserEnabled`、`browserMaxSteps`、`browserMaxPerRound`、`compact`（`maxTokens` 缺省 100000，`byModel` 按 provider 或 provider/model 覆盖）、`sendPacingSeconds`、`memeCooldownMinutes`、`gifAutoCollect`、`voices`、`weeklyGroupId`、`ammo`（兼容保留）；需重启：`thinking`（true/false）、`toolTimeoutSeconds`。字段语义看 `src/tools/config/TOOL.md` 白名单表 |
+| `fish.config.json`（模板 `fish.config.example`） | 行为参数，mtime **热加载**（写坏保留上一份有效值） | 受控字段 = `src/fish-config.ts` 的 `FISH_CONFIG_FIELDS`。热生效：`engage`（`freeSeconds` 15–3600 / `freeBrowsePerHour` 0–12 / `freeBatchMax` 1–200 / `answerContextSize` / `answerSenderHistorySize` / `byGroup`）、`video`、`news`、`slang`、`drawRemote`、`drawEnabled`、`drawBackend`、`browserEnabled`、`browserMaxSteps`、`browserMaxPerRound`、`compact`（`maxTokens` 缺省 100000，`byModel` 按 provider 或 provider/model 覆盖）、`sendPacingSeconds`、`memeCooldownMinutes`、`gifAutoCollect`、`voices`、`weeklyGroupId`、`ammo`（兼容保留）；需重启：`thinking`（true/false）、`toolTimeoutSeconds`。字段语义看 `src/tools/config/TOOL.md` 白名单表 |
 | `config/models.json`（模板 `config/models.example.json`） | `providers.<id>`（`api` / `baseUrl` / `compat` / `proxy` / `models[]`）+ `models` 角色表 `main` / `vision` / `vision_fallback` / `drawer` / `browser` / `wan_image` / `embedding`（`image` 兼容保留，`wan_image` 供 `wan_gif`）+ 可选 `models.byGroup`（按群覆盖 + 全局回落，`vision_fallback` / `wan_image` 支持 `null` 显式禁用，`embedding` 全局独占） | 没有任何模型类 env 变量；可经主人私聊 `config` 工具的 `models_switch` / `models_clear` / `models_disable` 管理，均需 `restart` 生效。远程生图通道由 `fish.config.json` 的 `drawRemote` 决定，不看 `models.image` |
 | `config/auth.json`（模板 `config/auth.example.json`，0600） | 纯 API key：`providerId → { key }`（含语音用的 `qwen-token-plan-cn`） | `npm run creds show` 只报长度；key 只驻内存，绝不进 prompt / 日志 / 仓库 |
 
 - **语音**：`voices[人格名]` 是唯一音色来源，**无兜底**，没配 = 该人格没有语音（`voice_off`）。主路径 `engine: "qwen-tts"`（`url` / `model` / `voice` 必填，`provider` 缺省 `qwen-token-plan-cn`，key 由宿主运行时从 `config/auth.json` 现读注入内存）；本地 GPT-SoVITS（省略 engine 或 `gpt-sovits`：`url` / `gptModel` / `sovitsModel` / `referWav` / `referText` 必填）为兼容引擎。把 `apiKey` 写进 `fish.config.json` 会被整块拒绝。
 - 四大协议 `baseUrl`：`openai-completions` / `openai-responses` 带 `/v1`；`anthropic-messages` **不带** `/v1`；`google-generative-ai` **必须带** `/v1beta`。`compose.yaml` 的 `NO_PROXY` 必须含 `cliproxyapi` / `sixty` / `dailyhot` / `sandbox` / `browser` / `host.docker.internal`。
-- 已删除、写了只告警的旧键：`thinkingLevel`（改 `thinking`）、`ambientMinIntervalSeconds` / `watchAmbientChance` / `engagement`、`ambientChance` / `ambientChanceByGroup`、`salvagePlainReply`、`compact.maxEntries` / `maxChars`、`browserScreenshotSend`（浏览器截屏直发已下线，`browser/` 目录下的截图没有直发出口）。
+- 已删除、写了只告警的旧键：`thinkingLevel`（改 `thinking`）、`engage.freeBrowseChance`（改 `engage.freeBrowsePerHour`）、`ambientMinIntervalSeconds` / `watchAmbientChance` / `engagement`、`ambientChance` / `ambientChanceByGroup`、`salvagePlainReply`、`compact.maxEntries` / `maxChars`、`browserScreenshotSend`（浏览器截屏直发已下线，`browser/` 目录下的截图没有直发出口）。
+
+### 群搭话策略速调（模糊说法 → `engage` 参数）
+
+全部写在 macmini `~/yugang/fish.config.json` 的 `engage`（全局默认）与 `engage.byGroup.<群号>`（单群覆盖，未写键回落全局），**mtime 热加载，下一秒即生效，无需重启**。
+
+- **机制速记（免翻 `src/channel/engage-next.ts`）**：
+  - `freeSeconds`（读消息拍长）与 `freeBrowsePerHour`（安静时主动启动频率）**完全解耦**；
+  - 没新消息且未到主动计时时**绝不触发 agent turn**；
+  - 主动启动采用**无欠账 ±30% 均匀抖动间隔**（均值 `M = 60 / rate` 分钟，每次在 `[0.7M, 1.3M]` 内抽签），绝不为了凑期望在短时间内连发；群里只要有新消息 / `@` / 播报立刻**顺手重置计时**；禁言时段（本地 `00:00–08:00` / `12:00–14:00` / `18:00–19:00`）**暂停不累加**且不提交普通消息拍（`@` 必答照常）。
+
+| 用户的模糊说法 | 对应字段（`engage` 或 `engage.byGroup.<群号>`） | 换算公式 / 常用档位 |
+|---|---|---|
+| 「每 N 分钟看一眼群里新消息 / 自由拍 N 分钟」 | `freeSeconds`（15–3600，秒） | `N × 60`（小群 `60`–`180`，大群降频 `600`–`1200`） |
+| 「安静时每小时自己启动 / 主动找话题 X 次」 | `freeBrowsePerHour`（0–12，可小数，`0` = 关） | 直接填 `X` |
+| 「大概每 T 分钟（或 H 小时）自己启动一次」 | `freeBrowsePerHour` | `60 / T` 或 `1 / H`：15 分钟=`4`（10.5–19.5 分）、30 分钟=`2`（21–39 分）、40 分钟=`1.5`（28–52 分）、1 小时=`1`（42–78 分）、2 小时=`0.5`（84–156 分）、4 小时=`0.25`（2.8–5.2 时） |
+| 「大群一次最多读最近 K 条普通消息」 | `freeBatchMax`（1–200，条） | 直接填 `K`（超出丢最旧） |
+| 「被 `@` 时最多带多少条群背景 / 发起人最近几条」 | `answerContextSize`（1–100）/ `answerSenderHistorySize`（0–20） | 不设 = 全量未读；`answerSenderHistorySize: 0` = 关 |
+
+- **调参三步**：① `scripts/fish.sh probe` 查群名对应群号；② 在 macmini 原子改写 `~/yugang/fish.config.json`（或主人私聊用 `config` 工具点路径 `set`，如 `engage.byGroup.<群号>.freeBrowsePerHour`；不要写已废弃的 `freeBrowseChance`）；③ 在 `fish` 容器内跑 `loadFishConfig()` + `engageSettingsOf(r.config, "qq:group:<群号>")` 核验 `problems: []` 与三群生效值。
 
 ## 故障分流
 
@@ -98,6 +117,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 ## Common Mistakes
 
 - **双进程写同一个 `var/fish.db`**：容器鱼在跑时，宿主机 `npm run up` / `deploy` / `start` 会被护栏拒绝——别绕。`npm run memory -- --approve/--reject/--delete` 检测到活鱼同样拒绝；加 `--force` 写完**必须** `fish.sh deploy`。审批首选主人私聊 `/记忆`。
+- **`ubuntu-5090d` 给 Magnitude 换模型必须同步改 8895 shim**：鱼缸经 `18195 → 8895` 走 `~/magnitude_openai_shim.py`，该脚本会把所有请求强行覆写为硬编码的 `DEFAULT_MODEL`；只跑 `magnitude models load` 不改 `DEFAULT_MODEL` 并 `sudo systemctl restart magnitude-openai-shim.service`，来一条鱼缸请求就会立刻把新模型 `Replacement` 顶回旧模型（完整步骤见 `home-ai-service` skill）。
 - **只重启 QQ 时不要顺手重启鱼**：`src/qq/onebot.ts` 自带指数退避重连（1s→30s）与 90s `get_status` 心跳探测，native QQ 起来后鱼自动重连；`scripts/qq-restart.sh` 默认也只动 QQ。
 - **不要删 `var/sent.json`**（幂等表，删了崩溃恢复会重复发）、不要手改 `var/fish.db`（transcript 与 pi-durable 状态一体）。
 - `这一轮没答上来` 多数是模型 / 额度 / 网关问题，先 `ping` / `quota`，不要靠重启。
