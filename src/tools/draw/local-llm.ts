@@ -351,9 +351,12 @@ async function requestCompletion(
   });
 
   try {
+    const apiKey = process.env.LOCAL_DRAW_LLM_API_KEY?.trim();
     const resp = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: apiKey
+        ? { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` }
+        : { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: LOCAL_DRAW_MODEL_ALIAS,
         messages,
