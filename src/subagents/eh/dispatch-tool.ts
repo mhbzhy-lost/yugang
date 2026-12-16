@@ -19,13 +19,18 @@
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它）；回执文案逐 key 字面取（prompt 审查的死文案扫描
  * 只认 messages["…"] 这种写法），缺 key 退化成 key 名——与其它工具 `messages["x"] ?? "x"` 的容错一致。
+ *
+ * 2026-12-16 工具面瘦身：dispatch_eh 工具包停用，EH 分流作为薄分支并入 dispatch_research（mode: "eh" / EH 域名自动识别）。
+ * 本文件保留为 EH 派单内核：`isEhDomainUrl`（分流围栏）、`canonicalEhUrl`（起点链接规范化）、`executeEhDispatch`（受理全流程，
+ * 由 dispatch_research 与停用包的 createDispatchEhTool 薄壳共用，回执文案经 say 回调由调用方按自己的 key 提供）。
  */
-import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
+import { LiveDoc, defineTool, type ToolExecutionApi, type ToolRegistration } from "@earendil-works/pi-durable";
+import { loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import { sanitizeSubagentSummary } from "../../external/sanitize.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
+import { isAllowedEhHost } from "../../tools/eh_browse/eh-http.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import { parseEhGalleryUrl, parseEhReaderUrl } from "../../tools/eh_browse/parser.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
@@ -70,6 +75,27 @@ export interface DispatchEhExtraDeps {
 
 export type DispatchEhDeps = ToolPackageDeps & DispatchEhExtraDeps;
 
+/** 派单回执取词回调：按 eh_dispatch_<k> 取文案并渲染 {{var}}（调用方决定文案来自哪个工具包的 key）。 */
+export type EhDispatchSay = (key: string, vars?: Record<string, string>) => string;
+
+/**
+ * EH 域名判定（dispatch_research 分流围栏用）：去首尾空白与方括号后经 new URL 取主机名，复用 eh-http 的
+ * EH_HOST_RULES_HTML（e-hentai.org / exhentai.org 及其子域，后缀伪造拒绝）——与内核白名单同一事实源。
+ * 只看域名不看路径：任何 EH 站点链接（含 /tag/ /uploader/ 等非法子路径）都不得流进普通有网浏览器。
+ */
+export function isEhDomainUrl(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim().replace(/^\[|\]$/g, "");
+  if (!trimmed) return false;
+  let host: string;
+  try {
+    host = new URL(trimmed).hostname;
+  } catch {
+    return false;
+  }
+  return isAllowedEhHost(host, "html");
+}
+
 /**
  * 起点链接围栏：只认 e-hentai.org / exhentai.org 的画廊（/g/<gid>/<token>/）或阅读页（/s/<ptoken>/<gid>-<page>），
  * 返回规范链接；非字符串 / 空 / 别的站点或路径一律 undefined。模型偶尔把链接包在方括号里，先剥掉。
@@ -87,113 +113,130 @@ export function createDispatchEhTool(manifest: ToolManifest, deps: DispatchEhDep
   // 装配包在工厂期读一次（缺文件 / 空文件 / Schema 不合法直接抛错拒启，与 loadPrompts 同口径）
   const bundle = loadAgentBundle(deps.agentsRoot ?? AGENTS_ROOT, "eh");
   const messages = deps.prompts.messages;
-  const say = (key: string, vars: Record<string, string> = {}): string =>
-    renderTemplate(manifest.messages[key] ?? messages[key] ?? key, vars);
+  const say: EhDispatchSay = (key, vars = {}) => renderTemplate(manifest.messages[key] ?? messages[key] ?? key, vars);
 
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
     parameters: manifestParameters<DispatchEhArgs>(manifest),
-    execute: async (args, api, context) => {
-      // 1. 参数（纯校验，先于一切 I/O）
-      const task = typeof args.task === "string" ? args.task.trim() : "";
-      if (!task) throw new Error(say("eh_dispatch_task"));
-      if (task.length > EH_DISPATCH_TASK_MAX) throw new Error(say("eh_dispatch_task_long"));
-      let url: string | undefined;
-      if (args.url !== undefined) {
-        url = canonicalEhUrl(args.url);
-        if (url === undefined) throw new Error(say("eh_dispatch_url_bad", { url: typeof args.url === "string" ? args.url : String(args.url) }));
-      }
-      const convKey = String(api.conversationId);
-
-      // 2. 热开关
-      if (deps.browserEnabled?.() === false) throw new Error(say("eh_dispatch_disabled"));
-
-      // 3. 模型链
-      const candidates = deps.ehChainOf?.(convKey) ?? [];
-      const models = deps.models;
-      if (candidates.length === 0 || !models) throw new Error(say("eh_dispatch_no_model"));
-      const circuit = deps.modelCircuit;
-
-      // 4. 轮次快照：原请求消息 id 只为回注轮引用，拿不到不拒单
-      let originMsgId: number | string | undefined;
-      try {
-        const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
-        const round = live?.run?.inputs?.[0];
-        const messageId = round !== undefined ? deps.triggerOf?.(round)?.messageId : undefined;
-        if (typeof messageId === "number" || typeof messageId === "string") originMsgId = messageId;
-      } catch {
-        // 轮次只是锦上添花：快照失败照常派单，回注不带引用
-      }
-
-      // 5. 并发槽：同群同 kind 单飞；停机后拒绝
-      const chatKey = deps.chatKeyOf?.(convKey) ?? convKey;
-      let handle: ReturnType<typeof coordinator.enqueue>;
-      try {
-        handle = coordinator.enqueue({
-          chatKey,
-          kind: EH_SUBAGENT_KIND,
-          brief: task.slice(0, BRIEF_MAX),
-          ...(originMsgId !== undefined ? { originMsgId } : {}),
-          timeoutMs: EH_DISPATCH_JOB_TIMEOUT_MS,
-        });
-      } catch (error) {
-        if (error instanceof AsyncJobBusyError) {
-          throw new Error(say(error.reason === "slot_busy" ? "eh_dispatch_inflight" : "eh_dispatch_group_busy"));
-        }
-        if (error instanceof AsyncJobsStoppedError) throw new Error(say("eh_dispatch_stopped"));
-        throw error;
-      }
-      const jobId = handle.jobId;
-
-      // 后台独立执行：不碰当前轮的 api / context，不触发 onLongWork；结算只走协调器 settle
-      void (async () => {
-        let result: EhSubagentResult;
-        try {
-          result = await runEhSubagent({
-            conversationId: convKey,
-            jobId,
-            task,
-            ...(url !== undefined ? { url } : {}),
-            signal: handle.signal,
-            deps,
-            systemPrompt: bundle.systemPrompt,
-            specs: bundle.tools,
-            models: models as never,
-            ...(circuit ? { circuit } : {}),
-            candidates,
-          });
-        } catch (error) {
-          // 运行器内部全 catch，这里是兜底：按失败回注，绝不静默吞掉
-          const failure = cleanUpstreamText(error instanceof Error ? error.message : String(error), [], EH_SUBAGENT_FAILURE_MAX) || say("eh_dispatch_no_output");
-          result = {
-            outcome: { status: "failed", summary: sanitizeSubagentSummary(failure), verifiedUrls: [], mediaPaths: [], usage: [], steps: 0, durationMs: 0 },
-            failure,
-          };
-        }
-        const status = result.outcome.status;
-        try {
-          await handle.settle(result.outcome, status === "aborted" ? "none" : "inject");
-        } finally {
-          try {
-            deps.onEhJobSettled?.({
-              conversationId: convKey,
-              jobId,
-              status,
-              mediaPaths: result.outcome.mediaPaths,
-              verifiedUrls: result.outcome.verifiedUrls,
-              ...(result.failure !== undefined ? { failure: result.failure } : {}),
-            });
-          } catch {
-            // 观察回调异常不影响收尾
-          }
-        }
-      })().catch((error: unknown) => {
-        console.error(`[fish] eh subagent job crashed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
-      });
-
-      return { output: [{ type: "text", text: say("eh_dispatch_accepted") }] };
-    },
+    execute: (args, api, context) => executeEhDispatch(args, api, context, deps, bundle, say),
   });
+}
+
+/**
+/**
+ * EH 派单受理全流程（同步阶段零网络、任何一步失败都不占槽、不起 EH 管家；受理后立即返回，后台独立跑完经协调器回注）。
+ * 由 dispatch_research 的 EH 分支（传入 research_eh_* 映射后的 deps 与 say）与停用包 dispatch_eh 的薄壳共用；
+ * 起点链接的规范化在这里完成（canonicalEhUrl），调用方无需预处理。
+ */
+export async function executeEhDispatch(
+  args: DispatchEhArgs,
+  api: ToolExecutionApi,
+  context: { readonly abortSignal?: AbortSignal },
+  deps: DispatchEhDeps,
+  bundle: AgentBundle,
+  say: EhDispatchSay,
+): Promise<{ output: Array<{ type: string; text: string }> }> {
+  const coordinator = deps.asyncJobCoordinator;
+  if (!coordinator) throw new Error(say("eh_dispatch_stopped"));
+
+  // 1. 参数（纯校验，先于一切 I/O）
+  const task = typeof args.task === "string" ? args.task.trim() : "";
+  if (!task) throw new Error(say("eh_dispatch_task"));
+  if (task.length > EH_DISPATCH_TASK_MAX) throw new Error(say("eh_dispatch_task_long"));
+  let url: string | undefined;
+  if (args.url !== undefined) {
+    url = canonicalEhUrl(args.url);
+    if (url === undefined) throw new Error(say("eh_dispatch_url_bad", { url: typeof args.url === "string" ? args.url : String(args.url) }));
+  }
+  const convKey = String(api.conversationId);
+
+  // 2. 热开关
+  if (deps.browserEnabled?.() === false) throw new Error(say("eh_dispatch_disabled"));
+
+  // 3. 模型链
+  const candidates = deps.ehChainOf?.(convKey) ?? [];
+  const models = deps.models;
+  if (candidates.length === 0 || !models) throw new Error(say("eh_dispatch_no_model"));
+  const circuit = deps.modelCircuit;
+
+  // 4. 轮次快照：原请求消息 id 只为回注轮引用，拿不到不拒单
+  let originMsgId: number | string | undefined;
+  try {
+    const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
+    const round = live?.run?.inputs?.[0];
+    const messageId = round !== undefined ? deps.triggerOf?.(round)?.messageId : undefined;
+    if (typeof messageId === "number" || typeof messageId === "string") originMsgId = messageId;
+  } catch {
+    // 轮次只是锦上添花：快照失败照常派单，回注不带引用
+  }
+
+  // 5. 并发槽：同群同 kind 单飞；停机后拒绝
+  const chatKey = deps.chatKeyOf?.(convKey) ?? convKey;
+  let handle: ReturnType<typeof coordinator.enqueue>;
+  try {
+    handle = coordinator.enqueue({
+      chatKey,
+      kind: EH_SUBAGENT_KIND,
+      brief: task.slice(0, BRIEF_MAX),
+      ...(originMsgId !== undefined ? { originMsgId } : {}),
+      timeoutMs: EH_DISPATCH_JOB_TIMEOUT_MS,
+    });
+  } catch (error) {
+    if (error instanceof AsyncJobBusyError) {
+      throw new Error(say(error.reason === "slot_busy" ? "eh_dispatch_inflight" : "eh_dispatch_group_busy"));
+    }
+    if (error instanceof AsyncJobsStoppedError) throw new Error(say("eh_dispatch_stopped"));
+    throw error;
+  }
+  const jobId = handle.jobId;
+
+  // 后台独立执行：不碰当前轮的 api / context，不触发 onLongWork；结算只走协调器 settle
+  void (async () => {
+    let result: EhSubagentResult;
+    try {
+      result = await runEhSubagent({
+        conversationId: convKey,
+        jobId,
+        task,
+        ...(url !== undefined ? { url } : {}),
+        signal: handle.signal,
+        deps,
+        systemPrompt: bundle.systemPrompt,
+        specs: bundle.tools,
+        models: models as never,
+        ...(circuit ? { circuit } : {}),
+        candidates,
+      });
+    } catch (error) {
+      // 运行器内部全 catch，这里是兜底：按失败回注，绝不静默吞掉
+      const failure = cleanUpstreamText(error instanceof Error ? error.message : String(error), [], EH_SUBAGENT_FAILURE_MAX) || say("eh_dispatch_no_output");
+      result = {
+        outcome: { status: "failed", summary: sanitizeSubagentSummary(failure), verifiedUrls: [], mediaPaths: [], usage: [], steps: 0, durationMs: 0 },
+        failure,
+      };
+    }
+    const status = result.outcome.status;
+    try {
+      await handle.settle(result.outcome, status === "aborted" ? "none" : "inject");
+    } finally {
+      try {
+        deps.onEhJobSettled?.({
+          conversationId: convKey,
+          jobId,
+          status,
+          mediaPaths: result.outcome.mediaPaths,
+          verifiedUrls: result.outcome.verifiedUrls,
+          ...(result.failure !== undefined ? { failure: result.failure } : {}),
+        });
+      } catch {
+        // 观察回调异常不影响收尾
+      }
+    }
+  })().catch((error: unknown) => {
+    console.error(`[fish] eh subagent job crashed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
+  });
+
+  return { output: [{ type: "text", text: say("eh_dispatch_accepted") }] };
 }

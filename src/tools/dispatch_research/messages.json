@@ -10,5 +10,17 @@
   "research_dispatch_stopped": "后台任务已停机",
   "research_dispatch_no_model": "调研模型没配置好",
   "research_dispatch_timeout": "调研超时",
-  "research_dispatch_no_output": "调研代理没有给出结论"
+  "research_dispatch_no_output": "调研代理没有给出结论",
+  "research_eh_mode_required": "起始网址 {{url}} 是 EH 站点，不能走普通调研：要查 EH 请把 mode 改为 eh",
+  "research_eh_task": "EH 任务写一句清楚的话（1–1000 字）",
+  "research_eh_task_long": "EH 任务描述太长了，1000 字以内",
+  "research_eh_url_bad": "EH 起点链接 {{url}} 用不了：只能给 1 条 EH 画廊（/g/…）或阅读页（/s/…）链接，或不给链接按关键词搜",
+  "research_eh_disabled": "EH 浏览总开关当前已关闭",
+  "research_eh_no_model": "EH 管家模型没配置好",
+  "research_eh_inflight": "这个群还有一个 EH 任务在后台跑",
+  "research_eh_group_busy": "这个群后台任务太多了，EH 任务先不派",
+  "research_eh_stopped": "后台任务已停机，EH 任务没派出去",
+  "research_eh_timeout": "EH 管家跑超时了",
+  "research_eh_no_output": "EH 管家没有产出任何结果",
+  "research_eh_accepted": "已交给 EH 管家后台去找，找到会把结果送来"
 }

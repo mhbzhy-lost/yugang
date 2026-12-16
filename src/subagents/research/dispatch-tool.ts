@@ -21,9 +21,16 @@
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它）；回执文案逐 key 字面取（prompt 审查的死文案扫描
  * 只认 messages["…"] 这种写法），缺 key 退化成 key 名——与其它工具 `messages["x"] ?? "x"` 的容错一致。
+ *
+ * EH 薄分流（2026-12-16 工具面瘦身：dispatch_eh 并入本入口）：`mode: "eh"`，或 mode 缺省但 urls 任一条命中 EH 域名
+ * （isEhDomainUrl：e-hentai.org / exhentai.org 及子域，只看域名不看路径）→ 转交 EH 内核 executeEhDispatch（独立 Cookie 内存隔离，
+ * 绝不经普通 browser 侧车）；`mode: "general"` 携 EH 域名硬拒（research_eh_mode_required）。分流与围栏必须在
+ * validateBrowserUrl 逐条规范化**之前**完成，否则 EH 链接会以「公网 https」身份混进普通调研。EH 分支回执用本工具包的
+ * research_eh_* 键，经 ehDispatchDepsOf 映射成内核认的 eh_dispatch_*（11 键全覆盖，含运行器 failureOf 直读的
+ * eh_dispatch_timeout / eh_dispatch_no_output），缺一就会退化为裸 key。
  */
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
+import { loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import type { FishModelConfig } from "../../model/config.ts";
@@ -32,6 +39,15 @@ import { validateBrowserUrl } from "../../browser/ssrf.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentModelRef } from "../types.ts";
+import {
+  EH_DISPATCH_TASK_MAX,
+  canonicalEhUrl,
+  executeEhDispatch,
+  isEhDomainUrl,
+  type DispatchEhDeps,
+  type EhDispatchSay,
+  type EhJobSettledEvent,
+} from "../eh/dispatch-tool.ts";
 import { RESEARCH_SUBAGENT_KIND, RESEARCH_SUBAGENT_TIMEOUT_MS, runResearchSubagent, type ResearchRoundSnapshot } from "./index.ts";
 import { probeResearchChannels, type ResearchKernelOptions } from "./tools.ts";
 
@@ -39,6 +55,8 @@ import { probeResearchChannels, type ResearchKernelOptions } from "./tools.ts";
 export interface DispatchResearchArgs {
   task: string;
   urls?: string[];
+  /** 缺省按 urls 域名自动识别：eh = 交给 EH 管家；general = 普通调研（携 EH 域名硬拒）。 */
+  mode?: "general" | "eh";
 }
 
 export const RESEARCH_DISPATCH_TASK_MAX = 2000;
@@ -72,11 +90,47 @@ export interface DispatchResearchExtraDeps {
   researchKernelOptions?: ResearchKernelOptions;
   /** 任务收尾观察回调（日志 / 测试），异常不影响收尾。 */
   onResearchJobSettled?: (event: ResearchJobSettledEvent) => void;
+  /** conversationId → 该会话生效的 eh 角色有序候选链（宿主经 resolveSubagentModelChain(…, "eh") 预解析）；EH 分支用。 */
+  ehChainOf?: (conversationId: string) => readonly SubagentModelRef[];
+  /** EH 分支任务收尾观察回调（日志 / 测试），异常不影响收尾。 */
+  onEhJobSettled?: (event: EhJobSettledEvent) => void;
   /** agents/ 根目录；缺省 AGENTS_ROOT（src/paths.ts）。 */
   agentsRoot?: string;
 }
 
 export type DispatchResearchDeps = ToolPackageDeps & DispatchResearchExtraDeps;
+
+/**
+ * 把 dispatch_research 的 research_eh_* 回执映射成 EH 内核认的视图：返回给 executeEhDispatch 的 deps
+ * （prompts.messages 就地补全 11 个 eh_dispatch_* 键，research_eh_* 优先于中央视图里的同名 eh_dispatch_*）
+ * 与按 eh_dispatch_<k> 取词的 say。工厂期调用一次，与 EH 装配包一起复用。
+ * 11 键逐 key 字面取（prompt 审查的死文案扫描只认 messages["…"] 写法）：运行器 failureOf 直读
+ * deps.prompts.messages["eh_dispatch_timeout" / "eh_dispatch_no_output"]，映射缺一即退化为裸 key。
+ */
+export function ehDispatchDepsOf(deps: DispatchResearchDeps, manifest: ToolManifest): { deps: DispatchEhDeps; say: EhDispatchSay } {
+  const messages = deps.prompts.messages;
+  const ehKeyMap: Record<string, string> = {};
+  const put = (target: string, text: string | undefined): void => {
+    if (text !== undefined) ehKeyMap[target] = text;
+  };
+  put("eh_dispatch_accepted", manifest.messages["research_eh_accepted"] ?? messages["research_eh_accepted"]);
+  put("eh_dispatch_task", manifest.messages["research_eh_task"] ?? messages["research_eh_task"]);
+  put("eh_dispatch_task_long", manifest.messages["research_eh_task_long"] ?? messages["research_eh_task_long"]);
+  put("eh_dispatch_url_bad", manifest.messages["research_eh_url_bad"] ?? messages["research_eh_url_bad"]);
+  put("eh_dispatch_disabled", manifest.messages["research_eh_disabled"] ?? messages["research_eh_disabled"]);
+  put("eh_dispatch_no_model", manifest.messages["research_eh_no_model"] ?? messages["research_eh_no_model"]);
+  put("eh_dispatch_inflight", manifest.messages["research_eh_inflight"] ?? messages["research_eh_inflight"]);
+  put("eh_dispatch_group_busy", manifest.messages["research_eh_group_busy"] ?? messages["research_eh_group_busy"]);
+  put("eh_dispatch_stopped", manifest.messages["research_eh_stopped"] ?? messages["research_eh_stopped"]);
+  put("eh_dispatch_timeout", manifest.messages["research_eh_timeout"] ?? messages["research_eh_timeout"]);
+  put("eh_dispatch_no_output", manifest.messages["research_eh_no_output"] ?? messages["research_eh_no_output"]);
+  const mappedDeps = {
+    ...deps,
+    prompts: { ...deps.prompts, messages: { ...deps.prompts.messages, ...ehKeyMap } },
+  } as DispatchEhDeps;
+  const say: EhDispatchSay = (key, vars = {}) => renderTemplate(ehKeyMap[key] ?? mappedDeps.prompts.messages[key] ?? key, vars);
+  return { deps: mappedDeps, say };
+}
 
 /** `resolveSubagentModelChain(…, "research")` 的 FishModelConfig 链 → 运行器候选（providerId / modelId 保序去重）。 */
 export function researchRefsOfChain(chain: readonly FishModelConfig[]): SubagentModelRef[] {
@@ -94,11 +148,15 @@ export function researchRefsOfChain(chain: readonly FishModelConfig[]): Subagent
 export function createDispatchResearchTool(manifest: ToolManifest, deps: DispatchResearchDeps): ToolRegistration | undefined {
   const coordinator = deps.asyncJobCoordinator;
   if (!coordinator) return undefined;
-  // 装配包在工厂期读一次（缺文件 / 空文件 / Schema 不合法直接抛错拒启，与 loadPrompts 同口径）
-  const bundle = loadAgentBundle(deps.agentsRoot ?? AGENTS_ROOT, RESEARCH_SUBAGENT_KIND);
+  // 装配包在工厂期读一次（缺文件 / 空文件 / Schema 不合法直接抛错拒启，与 loadPrompts 同口径）；
+  // EH 装配包同样工厂期加载并就绪（agents/eh 缺文件同样拒启，不能等模型用到才发现）
+  const agentsRoot = deps.agentsRoot ?? AGENTS_ROOT;
+  const bundle = loadAgentBundle(agentsRoot, RESEARCH_SUBAGENT_KIND);
+  const ehBundle: AgentBundle = loadAgentBundle(agentsRoot, "eh");
   const messages = deps.prompts.messages;
   const say = (key: string, vars: Record<string, string> = {}): string =>
     renderTemplate(manifest.messages[key] ?? messages[key] ?? key, vars);
+  const eh = ehDispatchDepsOf(deps, manifest);
 
   return defineTool({
     name: manifest.name,
@@ -110,6 +168,33 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
       const task = typeof args.task === "string" ? args.task.trim() : "";
       if (!task) throw new Error(say("research_dispatch_task"));
       if (task.length > RESEARCH_DISPATCH_TASK_MAX) throw new Error(say("research_dispatch_task_long"));
+
+      // 1b. EH 分流围栏：必须先于下面 validateBrowserUrl 逐条规范化——EH 域名链接只要进了普通校验就会以「公网 https」
+      //     身份流进有网 browser 侧车。显式 general + EH 域名硬拒；eh 或自动识别到 EH 域名 → 校验 urls 0–1 条后转交 EH 内核。
+      const ehMode =
+        args.mode === "eh" ||
+        (args.mode !== "general" && Array.isArray(args.urls) && args.urls.some((raw) => isEhDomainUrl(raw)));
+      if (args.mode === "general") {
+        const hit = Array.isArray(args.urls) ? args.urls.find((raw) => isEhDomainUrl(raw)) : undefined;
+        if (hit !== undefined) throw new Error(say("research_eh_mode_required", { url: String(typeof hit === "string" ? hit.trim() : hit) }));
+      }
+      if (ehMode) {
+        if (task.length > EH_DISPATCH_TASK_MAX) throw new Error(say("research_eh_task_long"));
+        let url: string | undefined;
+        if (args.urls !== undefined && args.urls !== null) {
+          const shown = (raw: unknown): string => (typeof raw === "string" ? raw : String(raw));
+          const bad = (raw: unknown): Error => new Error(say("research_eh_url_bad", { url: shown(raw) }));
+          if (!Array.isArray(args.urls)) throw bad(args.urls);
+          // 最多 1 条：多于 1 条时报第 2 条（与普通路径「起始网址 …/5 用不了」的报法一致）
+          if (args.urls.length > 1) throw bad(args.urls[1]);
+          if (args.urls.length === 1) {
+            url = canonicalEhUrl(args.urls[0]);
+            if (url === undefined) throw bad(args.urls[0]);
+          }
+        }
+        return executeEhDispatch({ task, ...(url !== undefined ? { url } : {}) }, api, context, eh.deps, ehBundle, eh.say);
+      }
+
       const urls: string[] = [];
       if (args.urls !== undefined && args.urls !== null) {
         if (!Array.isArray(args.urls)) throw new Error(say("research_dispatch_bad_url", { url: String(args.urls) }));

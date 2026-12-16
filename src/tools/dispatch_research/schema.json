@@ -4,7 +4,7 @@
     "properties": {
       "task": {
         "type": "string",
-        "description": "调研任务"
+        "description": "调研任务（EH 模式下 1000 字以内）"
       },
       "urls": {
         "type": "array",
@@ -12,7 +12,12 @@
           "type": "string"
         },
         "maxItems": 5,
-        "description": "起始网址"
+        "description": "起始网址；EH 模式最多 1 条（画廊 /g/… 或阅读页 /s/…），不给就按关键词搜"
+      },
+      "mode": {
+        "type": "string",
+        "enum": ["general", "eh"],
+        "description": "缺省按网址域名自动识别；eh 交给 EH 管家找本子 / 翻画廊，general 为普通调研（不能携带 EH 站点链接）"
       }
     },
     "required": [

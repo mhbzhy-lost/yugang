@@ -144,8 +144,9 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
  *  - ammo_list / ammo_submit：弹药管线停用（2026-11-04 T3）
  *  - now：已改为每轮用户输入头部直接注入 `[当前时间 YYYY-MM-DD 周X HH:mm]` 本地时间锚点，无需再占目录与工具轮次
  *  - bili_video：2026-12-16 工具面瘦身并入 video 的 `mode: "card"`（内核 buildBiliVideoReport 仍被 video 复用，目录保留）
+ *  - dispatch_eh：2026-12-16 工具面瘦身作为薄分流并入 dispatch_research 的 `mode: "eh"`（EH 内核 src/subagents/eh 仍被复用，目录保留）
  */
-export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set(["ammo_list", "ammo_submit", "now", "bili_video"]);
+export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set(["ammo_list", "ammo_submit", "now", "bili_video", "dispatch_eh"]);
 
 /**
  * 子代理内部包（2026-12-15 工具全面异步化 Spec §2.4，23 个）：已下沉为异步子代理内核的旧主鱼工具包。
@@ -168,9 +169,9 @@ export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
   "meme_import", "meme_add",
 ]);
 
-/** 6 个异步派单入口（极薄四件套壳，转调 src/subagents/<name>/dispatch-tool.ts）：唯一能看到子代理视图文案的主鱼工具。 */
+/** 异步派单入口（极薄四件套壳，转调 src/subagents/<name>/dispatch-tool.ts）：唯一能看到子代理视图文案的主鱼工具（dispatch_eh 已并入 dispatch_research 的 EH 分支）。 */
 export const SUBAGENT_DISPATCH_TOOL_PACKAGES: ReadonlySet<string> = new Set([
-  "dispatch_draw", "dispatch_research", "dispatch_eh", "dispatch_sandbox", "dispatch_repo", "dispatch_meme_ingest",
+  "dispatch_draw", "dispatch_research", "dispatch_sandbox", "dispatch_repo", "dispatch_meme_ingest",
 ]);
 
 /** loader 的产出：已启用工具的注册对象与 manifest（同序，按工具名排序）。 */
