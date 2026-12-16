@@ -201,6 +201,8 @@ export interface FishOptions {
   asyncJobCoordinator?: ToolPackageDeps["asyncJobCoordinator"];
   /** dispatch_draw 成功直发出口（deliverDrawRemote 同款，生产传同一实现）。 */
   deliverOutbound?: ToolPackageDeps["deliverOutbound"];
+  /** chatKey → 当前最新活跃会话数值 id（画师直发时现解析，/切换人格 后成品落新会话）；生产传 sessions.conversationFor(chatKey).id。 */
+  activeConversationIdOf?: ToolPackageDeps["activeConversationIdOf"];
   /** roundId → 正在跑这一轮的会话只读快照源（dispatch_meme_ingest 的 Context-Fork 前缀快照）。 */
   roundConversationOf?: ToolPackageDeps["roundConversationOf"];
   /** 会话是否正在换页（dispatch_meme_ingest 换页避让）。 */

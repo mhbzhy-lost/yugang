@@ -78,6 +78,8 @@ export interface DispatchDrawExtraDeps {
   asyncJobCoordinator?: Pick<AsyncJobCoordinator, "enqueue">;
   /** 成功直发出口（deliverDrawRemote 同款：fish.enqueue(…, { recordTranscript: true }) + drain）。 */
   deliverOutbound?: DrawDeliverOutbound;
+  /** chatKey → 当前最新活跃会话的数值 ConversationId：出图时现解析，生图期间 /切换人格 后成品落当前会话而非旧冷会话。 */
+  activeConversationIdOf?: (chatKey: string) => Promise<ConversationId | undefined>;
   /** conversationId → 该会话生效的 drawer 角色有序候选链（已去重）。 */
   drawerChainOf?: (conversationId: string) => readonly SubagentModelRef[];
   /** 任务收尾观察回调（日志 / 测试），异常不影响收尾。 */
@@ -227,6 +229,8 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
             conversationId: convKey,
             // 直发出口只认 pi-durable 的数值会话 id：convKey 是 String() 后的查表键，不能 cast 回去喂 fish.enqueue
             deliverConversationId: api.conversationId as ConversationId,
+            // 出图时按 chatKey 现解析当前活跃会话（生图期间 /切换人格 后成品落新会话）；解析不到退回上面的派单时会话
+            ...(deps.activeConversationIdOf ? { resolveDeliverConversationId: () => deps.activeConversationIdOf!(chatKey) } : {}),
             jobId,
             prompt,
             mode,

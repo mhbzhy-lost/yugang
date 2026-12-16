@@ -138,6 +138,8 @@ export const stopAsyncJobs = asyncJobsModule.stop;
 export const bootRuntime = createBootRuntime({
   runtimeRegistry,
   chatKeyFor: (conversationId) => sessions.chatKeyFor(conversationId),
+  // 画师直发时按 chatKey 现解析当前活跃会话（生图期间 /切换人格 后成品落新会话）
+  conversationFor: sessions.conversationFor,
   roundView: roundEngine.roundView,
   asyncJobs: asyncJobsModule,
 });

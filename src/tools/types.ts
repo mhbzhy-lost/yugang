@@ -348,6 +348,8 @@ export interface ToolPackageDeps {
   asyncJobCoordinator?: DispatchDrawExtraDeps["asyncJobCoordinator"];
   /** dispatch_draw 成功直发出口（deliverDrawRemote 同款）。 */
   deliverOutbound?: DispatchDrawExtraDeps["deliverOutbound"];
+  /** chatKey → 当前最新活跃会话的数值 ConversationId（画师直发时现解析：生图期间 /切换人格 后成品落当前会话而非旧冷会话）。 */
+  activeConversationIdOf?: (chatKey: string) => Promise<ConversationId | undefined>;
   /** conversationId → 该会话生效的各子代理角色有序候选链（已去重；宿主经 subagentChainOf 现解析）。 */
   drawerChainOf?: DispatchDrawExtraDeps["drawerChainOf"];
   researchChainOf?: DispatchResearchExtraDeps["researchChainOf"];

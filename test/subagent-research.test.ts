@@ -147,10 +147,10 @@ function browserText(text: string): AssistantMessage {
   return asst(BROWSER_REF.provider, BROWSER_REF.modelId, [{ type: "text", text }], "stop");
 }
 
-function makeFakeModels(replies: { research?: Reply[]; browser?: Reply[] }, settings: { loopBrowser?: boolean } = {}) {
+function makeFakeModels(replies: { research?: Reply[]; browser?: Reply[] }, settings: { loopBrowser?: boolean; mount?: ReadonlyArray<{ provider: string; modelId: string }> } = {}) {
   const calls: StreamCall[] = [];
   const counters = { research: 0, browser: 0 };
-  const mounted = new Set([`${RESEARCH_REF.provider}/${RESEARCH_REF.modelId}`, `${BROWSER_REF.provider}/${BROWSER_REF.modelId}`]);
+  const mounted = new Set([`${RESEARCH_REF.provider}/${RESEARCH_REF.modelId}`, `${BROWSER_REF.provider}/${BROWSER_REF.modelId}`, ...(settings.mount ?? []).map((ref) => `${ref.provider}/${ref.modelId}`)]);
   const models = {
     getModel: (provider: string, modelId: string) =>
       mounted.has(`${provider}/${modelId}`) ? { id: modelId, provider, api: "openai-completions", reasoning: true } : undefined,
@@ -376,9 +376,11 @@ function makeFixture(options: {
   loopBrowser?: boolean;
   browser?: Parameters<typeof makeBrowserClient>[0];
   deps?: Partial<ToolPackageDeps>;
+  /** 额外挂载的模型（如浏览器兜底链）。 */
+  mount?: ReadonlyArray<{ provider: string; modelId: string }>;
 } = {}): Fixture {
   const harness = makeHarness();
-  const fake = makeFakeModels(options.replies ?? {}, { loopBrowser: options.loopBrowser });
+  const fake = makeFakeModels(options.replies ?? {}, { loopBrowser: options.loopBrowser, ...(options.mount ? { mount: options.mount } : {}) });
   const browser = makeBrowserClient(options.browser ?? {});
   const sandbox = makeMemorySandboxClient();
   const settled: ResearchJobSettledEvent[] = [];
@@ -795,10 +797,87 @@ test("browser 子代理抛错路径：finally 仍 close + 释放锁，回执 isE
   assert.equal(isBrowserBusy(), false);
 });
 
+test("search / x_search 内核：未注入内核级代理桩时回退读 deps.xSearchProxy（与主鱼工具同口径），x_search 的固定时钟回退读 deps.now", async () => {
+  // 1. 代理回退：deps.xSearchProxy 给一个非法代理 → 两条分支都必须在请求前拒绝，而不是静默走默认 7897 / 直连
+  const badProxy = makeFixture({ deps: { xSearchProxy: "socks5://127.0.0.1:7897" } });
+  const noProxyStubs = { ...badProxy.kernel, xSearchProxyFetch: undefined, xSearchProxyUrl: undefined, searchFetch: undefined, searchRedirectFetch: undefined, searchProxyUrl: undefined } as ResearchKernelOptions;
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "research");
+  const make = (kernelOptions: ResearchKernelOptions, deps: ToolPackageDeps) =>
+    createResearchSubagentTools({ deps: deps as never, specs: bundle.tools, conversationId: "conv-research-1", jobId: `job-proxy-${Math.random()}`, visibleTools: RESEARCH_SUBAGENT_TOOL_NAMES, kernelOptions });
+  const direct = make(noProxyStubs, badProxy.deps as unknown as ToolPackageDeps);
+  const xSearch = direct.tools.find((t) => t.name === "x_search")!;
+  const rejected = await xSearch.execute({ query: "https://x.com/elonmusk/status/1700000000000000001" }, { signal: new AbortController().signal, step: 1 });
+  assert.equal(rejected.isError, true, "x_search 直拉分支必须在请求前拒绝");
+  assert.match(rejected.text, /代理地址不合法/, "拒绝原因来自 deps.xSearchProxy 的非法代理校验（证明读到了 deps.xSearchProxy）");
+  // 2. 固定时钟回退：deps.now 必须进入关键词分支的 after: 日期（修复前 kernel.now 缺省就落回 Date.now，测试日期不可控）
+  const FIXED_NOW = Date.UTC(2026, 2, 8, 0, 0, 0); // 2026-03-08 08:00 (UTC+8)
+  const bodies: string[] = [];
+  const clockFixture = makeFixture({ deps: { now: () => FIXED_NOW } as Partial<ToolPackageDeps> });
+  const clockTools = make({
+    ...clockFixture.kernel,
+    xSearchProxyFetch: (async (_input: string | URL | Request, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: "没有相关推文" }], role: "model" } }] });
+    }) as never,
+  }, clockFixture.deps as unknown as ToolPackageDeps);
+  const xSearchClock = clockTools.tools.find((t) => t.name === "x_search")!;
+  const out = await xSearchClock.execute({ query: "GPT-5 发布", days: 7 }, { signal: new AbortController().signal, step: 1 });
+  assert.equal(out.isError, undefined, `关键词分支应正常返回：${out.text}`);
+  assert.equal(bodies.length, 1);
+  assert.ok(bodies[0]!.includes("2026-03-01"), `时间窗口下界应按 deps.now（2026-03-08）减 7 天算：${bodies[0]!.slice(0, 300)}`);
+  assert.ok(!/20\d\d-\d\d-\d\d 之后/.test(bodies[0]!.replace("2026-03-01 之后", "")), "不得出现其它（真实当前）日期");
+});
+
+test("嵌套 browser：abort / 超时分支也归集已消耗 usage，且用量按实际命中模型（含兜底）记录 provider/model", async () => {
+  const FALLBACK = { provider: "mock-browser", modelId: "browser-fb" };
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "research");
+  // 1. 兜底模型接管：主模型 stopReason=error → 兜底出总结；用量必须记兜底的 provider/model，而不是主模型
+  const fx = makeFixture({
+    loopBrowser: true,
+    mount: [FALLBACK],
+    deps: { browserFallbacks: [FALLBACK] } as Partial<ToolPackageDeps>,
+    replies: { browser: [
+      asst(BROWSER_REF.provider, BROWSER_REF.modelId, [{ type: "text", text: "upstream boom" }], "error", usage(10, 1)),
+      asst(FALLBACK.provider, FALLBACK.modelId, [{ type: "text", text: "兜底总结" }], "stop", usage(100, 20)),
+    ] },
+  });
+  const okTools = createResearchSubagentTools({ deps: fx.deps as never, specs: bundle.tools, conversationId: fx.conversationId, jobId: "job-fb-ok", visibleTools: ["browser"] });
+  const browserOk = okTools.tools.find((t) => t.name === "browser")!;
+  const okOut = await browserOk.execute({ task: "一" }, { signal: new AbortController().signal, step: 1 });
+  assert.equal(okOut.isError, undefined, `兜底接管后应正常返回：${okOut.text}`);
+  assert.equal(okTools.tracker.browserUsage.length, 1);
+  assert.deepEqual(
+    { provider: okTools.tracker.browserUsage[0]!.provider, model: okTools.tracker.browserUsage[0]!.model },
+    { provider: FALLBACK.provider, model: FALLBACK.modelId },
+    "用量按实际出结论的兜底模型记录",
+  );
+  // 2. abort 分支：浏览器子代理 LLM 调用在途中外部取消 → 修复前该次用量不进 browserUsage（账本漏记）
+  const abortFx = makeFixture({
+    loopBrowser: true,
+    replies: { browser: [({ signal }: { signal?: AbortSignal }) => new Promise<AssistantMessage>((resolve) => {
+      // 调用在途（用量已消耗）时被取消：模拟超时 / cancel 落在浏览器子代理运行期间
+      signal?.addEventListener("abort", () => resolve(asst(BROWSER_REF.provider, BROWSER_REF.modelId, [], "aborted", usage(77, 7))));
+      setTimeout(() => resolve(asst(BROWSER_REF.provider, BROWSER_REF.modelId, [{ type: "text" }], "stop", usage(1, 1))), 3_000);
+    })] },
+  });
+  const abortTools = createResearchSubagentTools({ deps: abortFx.deps as never, specs: bundle.tools, conversationId: abortFx.conversationId, jobId: "job-fb-abort", visibleTools: ["browser"] });
+  const browserAbort = abortTools.tools.find((t) => t.name === "browser")!;
+  const ctrl = new AbortController();
+  const pending = browserAbort.execute({ task: "二" }, { signal: ctrl.signal, step: 1 });
+  // 等嵌套代理真正跑起来（LLM 调用在途）再取消
+  await waitFor(() => abortFx.calls.some((c) => c.agent === "browser"), "浏览器 LLM 调用已发出");
+  ctrl.abort(new Error("job cancelled"));
+  await assert.rejects(() => pending, /cancel|中止|abort/i);
+  assert.equal(abortTools.tracker.browserUsage.length, 1, "abort 分支也必须归集已消耗的用量");
+  assert.equal(abortTools.tracker.browserUsage[0]!.input, 77, "在途那次的 input 用量不丢");
+  assert.equal(abortTools.tracker.browserUsage[0]!.output, 7);
+  assert.equal(isBrowserBusy(), false, "finally 仍释放全局锁");
+  assert.equal(abortFx.browser.closedRunIds.length, 1, "finally 仍 close");
+});
+
 // =====================================================================================
 // 3. dispatch_research 派单入口
 // =====================================================================================
-
 test("createDispatchResearchTool：缺协调器返回 undefined；装配后 callers=model 且 parameters 透传 manifest", () => {
   const fixture = makeFixture();
   (fixture.deps as { asyncJobCoordinator: unknown }).asyncJobCoordinator = undefined;

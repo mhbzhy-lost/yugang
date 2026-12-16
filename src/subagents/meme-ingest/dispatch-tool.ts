@@ -240,7 +240,8 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
             deps,
             models: models as never,
             template,
-            ...(deps.prepareBatch ? { prepareBatch: deps.prepareBatch } : {}),
+            // 兼容两种字段名：ToolPackageDeps.prepareMemeIngestBatch（宿主注入缝）与 DispatchMemeIngestDeps.prepareBatch（测试注入，优先）
+            ...(deps.prepareBatch || deps.prepareMemeIngestBatch ? { prepareBatch: deps.prepareBatch ?? deps.prepareMemeIngestBatch! } : {}),
           });
         } catch (error) {
           // 运行器内部全 catch，这里是兜底：按失败回注，绝不静默吞掉

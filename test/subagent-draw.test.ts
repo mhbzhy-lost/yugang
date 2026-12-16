@@ -488,6 +488,59 @@ test("直发出口收到 pi-durable 的数值会话 id：convKey（String 后的
   assert.equal(fixture.settled[0]!.status, "delivered");
 });
 
+test("直发会话在出图时按 chatKey 现解析：生图期间 /切换人格 后成品落当前活跃会话；解析不到时退回派单时的数值会话 id", async () => {
+  // 修复前：派单时一次性 cast api.conversationId，生图耗时期间 /切换人格 后 fish.outbound 仍落到旧冷会话
+  const resolverCalls: string[] = [];
+  let activeNow: number | undefined = 3030;
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "draw_remote", arguments: { prompt: "一只橘猫" } }], usage(100, 10)),
+      textMsg("done", usage(50, 5)),
+    ],
+  });
+  fixture.setRemoteImpl(async () => ({ files: ["cat.png"] }));
+  const deps = {
+    ...fixture.deps,
+    activeConversationIdOf: async (chatKey: string) => {
+      resolverCalls.push(chatKey);
+      return activeNow as never;
+    },
+  } as typeof fixture.deps;
+  const tool = createDispatchDrawTool(DISPATCH_MANIFEST, deps)!;
+  const result = await tool.execute({ prompt: "一只橘猫", mode: "remote" } as never, apiFor(2026 as never), ctx());
+  assert.equal(text(result), "已交给画师后台绘制（remote），画好会自动发到群里");
+  await waitFor(() => fixture.settled.length === 1, "画师任务收尾");
+  assert.deepEqual(resolverCalls, ["qq:group-1"], "出图时才按 chatKey 现解析当前活跃会话");
+  assert.equal(fixture.delivered.length, 1);
+  assert.equal(fixture.delivered[0]!.conversationId, 3030, "成品落当前活跃会话（/切换人格 后的新会话）而非派单时的旧会话");
+  assert.equal(fixture.settled[0]!.conversationId, "2026", "回注 / 观察回调仍用派单时的字符串键");
+
+  // 解析不到（会话已被回收 / 回调未注入）→ 退回派单时的 deliverConversationId
+  const fallback = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "draw_remote", arguments: { prompt: "一只柴犬" } }], usage(100, 10)),
+      textMsg("done", usage(50, 5)),
+    ],
+  });
+  fallback.setRemoteImpl(async () => ({ files: ["dog.png"] }));
+  const noActive = createDispatchDrawTool(DISPATCH_MANIFEST, { ...fallback.deps, activeConversationIdOf: async () => undefined })!;
+  await noActive.execute({ prompt: "一只柴犬", mode: "remote" } as never, apiFor(4040 as never), ctx());
+  await waitFor(() => fallback.settled.length === 1, "退回路径收尾");
+  assert.equal(fallback.delivered[0]!.conversationId, 4040, "解析不到时退回派单时的数值会话 id");
+  // 未注入回调：行为与旧版一致
+  const plain = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "draw_remote", arguments: { prompt: "一只仓鼠" } }], usage(100, 10)),
+      textMsg("done", usage(50, 5)),
+    ],
+  });
+  plain.setRemoteImpl(async () => ({ files: ["hamster.png"] }));
+  await createDispatchDrawTool(DISPATCH_MANIFEST, plain.deps)!.execute({ prompt: "一只仓鼠", mode: "remote" } as never, apiFor(5050 as never), ctx());
+  await waitFor(() => plain.settled.length === 1, "未注入回调路径收尾");
+  assert.equal(plain.delivered[0]!.conversationId, 5050);
+  assert.equal(activeNow, 3030);
+});
+
 test("显式模式只暴露该通道工具：mode=gif 且远程关闭时画师只看到 tags + wan_gif；没产出作品按失败回注 draw_dispatch_no_output", async () => {
   const fixture = makeFixture({
     replies: [textMsg("我不画了")],

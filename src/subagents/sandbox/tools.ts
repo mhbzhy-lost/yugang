@@ -6,10 +6,9 @@
  *     与主鱼 `sandbox_*` 工具、调研 Agent 的浏览器落盘共用同一沙盒工作区，跨群 / 跨人格天然隔离；
  *  2. 输出清洗：回给子代理模型的全部文本（含工具错误）经 `sanitizeSandboxOutput`（保留换行 / 制表符，剔 bidi / 零宽 / 控制字符）
  *     + 双遍 `redactSecrets`（第二遍捕获被零宽字符打断、清洗后才复原的密钥字面量）；
- *  3. 证据只收显式的：`sandbox_export` 回执里的 `sandbox/<文件名>` 解析成媒体根绝对路径经 `mediaPaths` 上报
- *     （供 `say_media` / `look`）；整组工具**绝不**返回 `verifiedUrls`——脚本打印或文件里的 URL 一律不洗白。
+ *  3. 证据只收显式的：`sandbox_export` 回执里的 `sandbox/<文件名>` 作为媒体根相对路径经 `mediaPaths` 上报
+ *     （与 `say_media` / `look` 口径一致，可直接使用）；整组工具**绝不**返回 `verifiedUrls`——脚本打印或文件里的 URL 一律不洗白。
  */
-import { join } from "node:path";
 import type { AgentToolSpec } from "../../prompt/index.ts";
 import { sanitizeSandboxOutput, type SandboxClient } from "../../sandbox/client.ts";
 import { redactSecretsTwice } from "../../lib/redact.ts";
@@ -67,7 +66,7 @@ export interface SandboxToolTracker {
   calls: number;
   /** 最近一次工具错误（已清洗），供失败回注；成功调用不覆盖。 */
   lastError?: string;
-  /** sandbox_export 落盘的媒体根绝对路径（去重，按导出顺序）。 */
+  /** sandbox_export 落盘的媒体根相对路径 `sandbox/<安全名>`（去重，按导出顺序；可直接喂 say_media / look）。 */
   exported: string[];
 }
 
@@ -114,9 +113,9 @@ export function createSandboxSubagentTools(input: SandboxSubagentToolsInput): { 
           if (op !== "export") return { text: body };
           const ref = exportedMediaRefOf(body);
           if (ref === undefined) return { text: body };
-          const absolute = join(mediaRoot, ref);
-          if (!tracker.exported.includes(absolute)) tracker.exported.push(absolute);
-          return { text: body, mediaPaths: [absolute] };
+          // 记相对 mediaRoot 的 sandbox/<安全名>（与 say_media / look 口径一致）：回注给主鱼的就是可直接用的引用，绝不吐绝对路径
+          if (!tracker.exported.includes(ref)) tracker.exported.push(ref);
+          return { text: body, mediaPaths: [ref] };
         } catch (error) {
           const body = sanitizeSandboxToolText(error instanceof Error ? error.message : String(error)) || "unknown error";
           tracker.lastError = body;

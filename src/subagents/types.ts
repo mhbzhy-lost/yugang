@@ -38,7 +38,7 @@ export interface SubagentToolResult {
   readonly isError?: boolean;
   /** 工具**显式**核验通过的 URL（宿主只从这里收集，绝不从文本正则提取）。 */
   readonly verifiedUrls?: readonly string[];
-  /** 工具产出的媒体绝对路径（供 `say_media` / `look` 使用）。 */
+  /** 工具产出的媒体引用：相对 mediaRoot 的路径（如 `sandbox/<安全名>`、`eh/<文件>`），供 `say_media` / `look` 直接使用；绝不吐绝对路径。 */
   readonly mediaPaths?: readonly string[];
 }
 

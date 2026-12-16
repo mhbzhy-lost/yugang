@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import type { Conversation } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { MEMORY_VECTORS_PATH, PERSONA_LORE_VECTORS_PATH } from "../paths.ts";
 import { modelsGroupOverrideKey, resolveSubagentModelChain, resolveThinking, type FishModelConfig, type FishModelsSelection } from "../model/config.ts";
 import { openFish, type Fish, type FishOptions } from "../harness.ts";
@@ -105,6 +105,8 @@ export interface BootRoundView {
 export interface BootRuntimeDeps {
   runtimeRegistry: RuntimeRegistry;
   chatKeyFor: (conversationId: string | number) => string | undefined;
+  /** chatKey → 当前活跃会话（画师直发时现解析成品落哪个会话）；生产传 sessions.conversationFor。 */
+  conversationFor?: (chatKey: string) => Promise<{ id: ConversationId }>;
   roundView: BootRoundView;
   /**
    * 异步任务协调器（完整 AsyncJobCoordinator，不只控制面）：既是 job_control 的查/取消面，也是 6 个 dispatch_*
@@ -289,6 +291,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       // dispatch_draw 成功直发（画师子代理成品直发并记 fish.outbound，不唤醒主鱼）
       deliverOutbound: deliverDrawnOutbound,
       deliverDrawRemote: deliverDrawnOutbound,
+      // 画师直发时按 chatKey 现解析当前活跃会话（生图耗时期间 /切换人格 后 fish.outbound 落新会话而非旧冷会话）；
+      // 解析失败（群已不在白名单 / 会话回收）由派单层吞掉并退回派单时的会话 id
+      ...(deps.conversationFor ? { activeConversationIdOf: async (chatKey: string) => (await deps.conversationFor!(chatKey)).id } : {}),
       modelsPath: modelSelection.main.configSource,
       chatKeyOf: (conversationId) => chatKeyFor(conversationId),
       selfOf: (conversationId) => {

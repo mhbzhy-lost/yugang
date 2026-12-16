@@ -119,7 +119,10 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     // ── 异步派单入口（dispatch_*，Wave 4 Task 12）：协调器是 6 个入口的注册前提；各角色候选链由 subagentChainOf
     // 按会话现解析（FishModelConfig → SubagentModelRef 保序去重），生产与 job_control 共用同一个 AsyncJobCoordinator ──
     ...(options.asyncJobCoordinator ? { asyncJobCoordinator: options.asyncJobCoordinator } : {}),
-    ...(options.deliverDrawRemote ? { deliverOutbound: options.deliverDrawRemote } : {}),
+    // dispatch_draw 成功直发出口：显式 deliverOutbound 优先，缺省回落 deliverDrawRemote（生产传同一实现）
+    ...(options.deliverOutbound || options.deliverDrawRemote ? { deliverOutbound: options.deliverOutbound ?? options.deliverDrawRemote } : {}),
+    // 画师直发会话现解析：生图期间 /切换人格 后成品落当前活跃会话
+    ...(options.activeConversationIdOf ? { activeConversationIdOf: options.activeConversationIdOf } : {}),
     ...(options.subagentChainOf
       ? {
           drawerChainOf: chainRefsOf(options.subagentChainOf, "drawer"),

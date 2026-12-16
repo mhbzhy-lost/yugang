@@ -17,7 +17,7 @@ import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
-import { stripSubagentSummaryWrapper } from "../../external/sanitize.ts";
+import { sanitizeSubagentSummary, stripSubagentSummaryWrapper } from "../../external/sanitize.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import { runCleanSubagent } from "../runner.ts";
@@ -72,7 +72,7 @@ export interface SandboxSubagentResult {
   readonly outcome: SubagentOutcome;
   /** 失败回注摘要（已脱敏清洗 ≤500 字）；成功或停机 / 取消中止时缺省。 */
   readonly failure?: string;
-  /** sandbox_export 落盘的媒体根绝对路径。 */
+  /** sandbox_export 落盘的媒体根相对路径 `sandbox/<安全名>`（可直接喂 say_media / look）。 */
   readonly exported: readonly string[];
 }
 
@@ -84,6 +84,20 @@ export function renderSandboxTask(input: { readonly task: string; readonly input
   if (files.length > 0) lines.push(`输入文件：${files.join("、")}`);
   lines.push("要求：", clean(input.task));
   return lines.join("\n");
+}
+
+/** 回注摘要里宿主追加的「已导出文件」清单标题（协调器回注帧会再过一次幂等的 sanitizeSubagentSummary，仍单层边界）。 */
+const EXPORTED_FOOTER = "已导出文件（相对媒体目录，可直接 say_media / look）：";
+
+/**
+ * 把宿主落盘的 `sandbox/<安全名>` 导出路径确定性地附进回注摘要：模型总结经常漏提成品质，主鱼就不知道拿什么去 say_media。
+ * 先剥掉运行器已包的边界 → 追加清单 → 重新 sanitizeSubagentSummary（幂等，保持单层边界、不嵌套）。无导出原样返回。
+ */
+export function appendExportedToSummary(summary: string, exported: readonly string[]): string {
+  if (exported.length === 0) return summary;
+  const inner = stripSubagentSummaryWrapper(summary);
+  const paths = [...new Set(exported)].join("\n");
+  return sanitizeSubagentSummary(`${inner}\n\n${EXPORTED_FOOTER}\n${paths}`);
 }
 
 /**
@@ -138,5 +152,5 @@ export async function runSandboxSubagent(input: SandboxSubagentInput): Promise<S
     return { outcome: { ...outcome, status: "failed", summary: failure }, failure, exported };
   }
   if (outcome.status !== "ok") return { outcome, exported };
-  return { outcome: { ...outcome, summary: unwrapSummary(outcome.summary) }, exported };
+  return { outcome: { ...outcome, summary: appendExportedToSummary(unwrapSummary(outcome.summary), exported), mediaPaths: exported }, exported };
 }

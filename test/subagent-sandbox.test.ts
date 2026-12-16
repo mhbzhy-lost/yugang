@@ -472,12 +472,8 @@ test("完整闭环：同一匿名 sessionId 跑完 import → write → exec（�
     toolCalls([{ id: "c6", name: "sandbox_export", arguments: { path: "charts/plot.png", name: "plot.png" } }], usage(340, 8)),
   ];
   const fixture = makeFixture({ replies });
-  // 最后一步：模型按观测到的导出回执给结论（fake 在第 7 轮读自己前一轮的工具观测）
-  replies.push(({ index }) => {
-    const observed = toolResultsOf(fixture.calls[index]!.context.messages);
-    const ref = /sandbox\/\S+?（/.exec(observed[5]!.text)![0].slice(0, -1);
-    return textMsg(`平均亮度 42，直方图已导出：${ref}`, usage(50, 5));
-  });
+  // 最后一步：模型给结论但**没提**成品路径（真实模型经常漏）；宿主必须确定性把 sandbox/ 导出路径附进回注摘要
+  replies.push(() => textMsg("平均亮度 42，直方图已画好。", usage(50, 5)));
   const tool = createDispatchSandboxTool(DISPATCH_MANIFEST, fixture.deps)!;
 
   const result = await tool.execute(
@@ -526,7 +522,7 @@ test("完整闭环：同一匿名 sessionId 跑完 import → write → exec（�
   assert.equal(fixture.stub.log[1]!.path, "plot.py");
   assert.equal(fixture.stub.log[5]!.path, "charts/plot.png");
 
-  // 导出成品原子落盘到 <mediaRoot>/sandbox/，字节与沙盒内文件一致；outcome.mediaPaths 上报绝对路径
+  // 导出成品原子落盘到 <mediaRoot>/sandbox/，字节与沙盒内文件一致；exported / mediaPaths 记相对 mediaRoot 的 sandbox/<安全名>（与 say_media 口径一致）
   const exportedDir = join(fixture.mediaRoot, "sandbox");
   const exportedName = /sandbox\/(\d+-[0-9a-f]{6}-plot\.png)/.exec(final[5]!.text)![1]!;
   assert.deepEqual(readdirSync(exportedDir), [exportedName], "临时文件已 rename，不留 .sb-export-tmp-*");
@@ -545,8 +541,10 @@ test("完整闭环：同一匿名 sessionId 跑完 import → write → exec（�
   assert.equal(injected.pendingSeenUrls, undefined, "沙盒工程师不核验任何 URL，回注轮零 seen-links 白名单");
   assert.match(injected.content, /^\[子代理回执\]\n你之前接下的后台任务「算这张图的平均亮度并画个直方图」跑完了/);
   assert.equal((injected.content.match(/<untrusted_subagent_result>/g) ?? []).length, 1, "回注边界只包一层");
-  assert.ok(injected.content.includes(`平均亮度 42，直方图已导出：sandbox/${exportedName}`), "结论带上计算结果与成品路径");
-
+  assert.ok(injected.content.includes("平均亮度 42，直方图已画好。"), "模型结论原样进入回注");
+  assert.ok(injected.content.includes(`sandbox/${exportedName}`), "模型没提成品路径时，宿主确定性附入 sandbox/ 导出路径（主鱼才知道拿什么去 say_media）");
+  assert.ok(!injected.content.includes(fixture.mediaRoot), "回注里绝不出现媒体根绝对路径");
+  assert.equal((injected.content.match(/已导出文件/g) ?? []).length, 1, "导出清单只附一段，不嵌套不重复");
   // 用量逐轮入账（chatKey 来自 sessionScope）；槽位释放；收尾事件
   assert.equal(fixture.harness.usage.length, 7);
   assert.ok(fixture.harness.usage.every((u) => u.chatKey === "qq:group-1" && /^subagent:sandbox:job-/.test(u.label)));
@@ -554,7 +552,8 @@ test("完整闭环：同一匿名 sessionId 跑完 import → write → exec（�
   const jobId = fixture.settled[0]!.jobId;
   assert.ok(jobId.startsWith("job-"));
   assert.equal(seenLinksOf(jobId).size, 0);
-  assert.deepEqual(fixture.settled, [{ conversationId: fixture.conversationId, jobId, status: "ok", exported: [join(exportedDir, exportedName)] }]);
+  // exported / outcome.mediaPaths 是相对 mediaRoot 的 sandbox/<安全名>，可直接喂 say_media / look（修复前是绝对路径）
+  assert.deepEqual(fixture.settled, [{ conversationId: fixture.conversationId, jobId, status: "ok", exported: [`sandbox/${exportedName}`] }]);
 });
 
 // =====================================================================================

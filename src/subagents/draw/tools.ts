@@ -165,6 +165,8 @@ export interface DrawSubagentToolInput {
   readonly conversationId: string;
   /** 直发出口用的 pi-durable 会话 id；缺省由 conversationId 原样 cast。 */
   readonly deliverConversationId?: ConversationId;
+  /** 出图时现解析当前活跃会话的数值 id（生图期间 /切换人格 后成品落新会话）；返回 undefined 则退回 deliverConversationId。 */
+  readonly resolveDeliverConversationId?: () => Promise<ConversationId | undefined>;
   /** 异步任务 id：作内核 scopeKey 与 round，`draw_uncertain` 等轮级状态按它隔离。 */
   readonly jobId: string;
   readonly snapshot: DrawRoundSnapshot;
@@ -259,12 +261,20 @@ function prepareRemoteReferences(
   return images;
 }
 
-/** 把会话键（string）按 pi-durable 的擦除品牌还原成 ConversationId（内核与宿主出口都用 string 传透，这里只在出口处标回类型）。 */
 /**
- * 直发用的会话 id：优先用派单入口显式透传的 pi-durable `ConversationId`（brand 过的 number，`fish.enqueue` 只认它）；
- * 未提供时退回原样 cast（仅供直调单测的假 deliverOutbound）。
+ * 直发用的会话 id：出图时先问现解析回调（生图期间 /切换人格 后成品要落当前活跃会话），拿不到再退回派单入口显式透传的
+ * pi-durable `ConversationId`（brand 过的 number，`fish.enqueue` 只认它）；两者都没有时退回原样 cast（仅供直调单测的假 deliverOutbound）。
+ * 解析回调自身抛错不吞：会话解析失败说明 chatKey 已失效，让 deliver 走派单时会话并由宿主出口自行处理。
  */
-function conversationIdOf(value: string, explicit?: ConversationId): ConversationId {
+async function conversationIdOf(value: string, explicit?: ConversationId, resolve?: () => Promise<ConversationId | undefined>): Promise<ConversationId> {
+  if (resolve) {
+    try {
+      const active = await resolve();
+      if (active !== undefined) return active;
+    } catch {
+      // 退回派单时会话
+    }
+  }
   return explicit ?? (value as unknown as ConversationId);
 }
 
@@ -354,7 +364,7 @@ async function execDrawRemoteInSubagent(
         at: Date.now(),
         key: `${conversationId}:draw_remote:${jobId}:${file}`,
       };
-      await deliverOutbound(conversationIdOf(conversationId, input.deliverConversationId), [payload]);
+      await deliverOutbound(await conversationIdOf(conversationId, input.deliverConversationId, input.resolveDeliverConversationId), [payload]);
       tracker.delivered.push(`gen/${file}`);
     }
     return textOutput(files.map((file) => `gen/${file}`).join("\n"), files.map((file) => `gen/${file}`));
@@ -398,10 +408,9 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
     onOutboundEnqueued: undefined,
   };
   const scope = { conversationId, scopeKey: jobId, round: jobId } as const;
-  const convId = conversationIdOf(conversationId, input.deliverConversationId);
   const send = async (payload: OutboundPayload): Promise<void> => {
     try {
-      await deliverOutbound(convId, [payload]);
+      await deliverOutbound(await conversationIdOf(conversationId, input.deliverConversationId, input.resolveDeliverConversationId), [payload]);
     } catch (error) {
       tracker.lastError = `deliver_failed: ${error instanceof Error ? error.message : String(error)}`;
       throw error;

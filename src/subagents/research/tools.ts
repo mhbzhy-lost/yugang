@@ -307,7 +307,8 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         deps: jobDeps,
         ...(kernel.searchFetch !== undefined ? { fetch: kernel.searchFetch } : {}),
         ...(kernel.searchRedirectFetch !== undefined ? { redirectFetch: kernel.searchRedirectFetch } : {}),
-        ...(kernel.searchProxyUrl !== undefined ? { proxyUrl: kernel.searchProxyUrl } : {}),
+        // 代理回退读 deps.xSearchProxy（与主鱼 search 工具同口径）：内核级桩只给测试用，生产不得因缺桩而静默直连
+        ...((kernel.searchProxyUrl ?? deps.xSearchProxy) !== undefined ? { proxyUrl: (kernel.searchProxyUrl ?? deps.xSearchProxy)! } : {}),
         signal: ctx.signal,
       });
       return searchObservation(output.output);
@@ -320,8 +321,9 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         scope,
         deps: jobDeps,
         ...(kernel.xSearchProxyFetch !== undefined ? { proxyFetch: kernel.xSearchProxyFetch } : {}),
-        ...(kernel.xSearchProxyUrl !== undefined ? { proxyUrl: kernel.xSearchProxyUrl } : {}),
-        ...(kernel.now !== undefined ? { now: kernel.now } : {}),
+        ...((kernel.xSearchProxyUrl ?? deps.xSearchProxy) !== undefined ? { proxyUrl: (kernel.xSearchProxyUrl ?? deps.xSearchProxy)! } : {}),
+        // 固定时钟回退读 deps.now：主鱼工具同口径，子代理不得落回裸 Date.now
+        ...((kernel.now ?? deps.now) !== undefined ? { now: (kernel.now ?? deps.now)! } : {}),
         signal: ctx.signal,
       });
       return searchObservation(output.output);
@@ -453,23 +455,26 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
           extraSecrets,
           signal: ctx.signal,
         });
-        if (ctx.signal.aborted) {
-          slot.settle(result.steps.length > 0);
-          throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error(result.error ?? "浏览器任务已中止");
-        }
-        // 成功拿到结果：先清场再回执（close 失败只记告警，不影响已出结果）
-        await closeSession();
+        // 用量在 abort / 超时分支同样归集：嵌套代理已消耗的 LLM 调用不能因取消而漏账；
+        // provider / model 按实际命中模型（含兜底链接管）记录，而不是派单时的首选 modelRef
+        const usedModel = result.model ?? modelRef;
         if (result.usage) {
           const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
           browserUsage.push({
-            provider: modelRef.provider,
-            model: modelRef.modelId,
+            provider: usedModel.provider,
+            model: usedModel.modelId,
             input: num(result.usage.input),
             output: num(result.usage.output),
             cacheRead: num(result.usage.cacheRead),
             cacheWrite: num(result.usage.cacheWrite),
           });
         }
+        if (ctx.signal.aborted) {
+          slot.settle(result.steps.length > 0);
+          throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error(result.error ?? "浏览器任务已中止");
+        }
+        // 成功拿到结果：先清场再回执（close 失败只记告警，不影响已出结果）
+        await closeSession();
         // 仅上报浏览器经 SSRF 守卫核验过的 finalUrl；页面正文里的链接一概不入
         const verifiedUrls = result.verifiedFinalUrls.map((url) => sanitizeUrl(url)).filter((url): url is string => url !== undefined);
         for (const url of verifiedUrls) if (!verifiedByBrowser.includes(url)) verifiedByBrowser.push(url);

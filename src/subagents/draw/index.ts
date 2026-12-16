@@ -61,6 +61,8 @@ export interface DrawSubagentInput {
   readonly conversationId: string;
   /** 直发出口用的 pi-durable 会话 id（fish.enqueue 只认 brand number）；缺省由 conversationId 原样 cast。 */
   readonly deliverConversationId?: ConversationId;
+  /** 出图时现解析当前活跃会话的数值 id；拿不到时退回 deliverConversationId。 */
+  readonly resolveDeliverConversationId?: () => Promise<ConversationId | undefined>;
   /** 异步任务 id（内核 scopeKey / round）。 */
   readonly jobId: string;
   readonly prompt: string;
@@ -133,6 +135,7 @@ export async function runDrawSubagent(input: DrawSubagentInput): Promise<DrawSub
     specs: input.specs,
     conversationId: input.conversationId,
     ...(input.deliverConversationId !== undefined ? { deliverConversationId: input.deliverConversationId } : {}),
+    ...(input.resolveDeliverConversationId !== undefined ? { resolveDeliverConversationId: input.resolveDeliverConversationId } : {}),
     jobId: input.jobId,
     snapshot: input.snapshot,
     deliverOutbound: input.deliverOutbound,

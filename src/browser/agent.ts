@@ -85,6 +85,8 @@ export interface BrowserSubagentResult {
   readonly aborted: boolean;
   readonly error?: string;
   readonly usage?: Usage;
+  /** 实际出结论的模型（含兜底链接管后）：主模型报错切到兜底时这里是兜底，供调用方按真实命中模型记账。 */
+  readonly model?: { readonly provider: string; readonly modelId: string };
 }
 
 type AgentMessage = AssistantMessage | ToolResultMessage | { role: "user"; content: string; timestamp: number };
@@ -308,6 +310,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
   let needRemoteAbort = false;
   let finalError: string | undefined;
   let totalUsage: Usage | undefined;
+  let usedModel: { provider: string; modelId: string } | undefined;
 
   const maxLlmTurns = maxSteps + 4;
   let llmTurns = 0;
@@ -348,6 +351,8 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
             )
             .result();
           if (runSignal.aborted || msg.stopReason === "aborted") {
+            // 中止 / 超时前先把这次已消耗的用量记上：调用方在 abort 分支也要归集，不能因取消漏账
+            totalUsage = accumulateUsage(totalUsage, msg.usage);
             const abortErr = new Error("浏览器子代理执行已中止或超时");
             abortErr.name = "AbortError";
             throw abortErr;
@@ -365,6 +370,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       );
       message = res.value;
       totalUsage = accumulateUsage(totalUsage, message.usage);
+      usedModel = { provider: res.model.provider, modelId: res.model.modelId };
       if (res.usedFallback) {
         const idx = activeCandidates.findIndex((c) => modelKey(c) === modelKey(res.model));
         if (idx > 0) activeCandidates = activeCandidates.slice(idx);
@@ -581,5 +587,6 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
     aborted,
     ...(finalError ? { error: finalError } : {}),
     ...(totalUsage ? { usage: totalUsage } : {}),
+    ...(usedModel ? { model: usedModel } : {}),
   };
 }

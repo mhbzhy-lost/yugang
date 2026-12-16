@@ -30,6 +30,7 @@ import { planInlineImages, type RoundImageBlock } from "../../qq/round-images.ts
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import { MEME_IMPORT_MAX, clearMemeImportJob, registerMemeImportJob, scanMemeInbox } from "../../tools/meme_import/shared.ts";
 import { runForkSubagent } from "../runner.ts";
+import { isLookDisabled } from "../../tools/look/tool.ts";
 import type { ForkContextSnapshot, SubagentModels, SubagentOutcome, SubagentStatus, SubagentUsageEntry } from "../types.ts";
 
 /** 异步任务 kind（AsyncJobCoordinator 按 (chatKey, kind) 单飞：一群同时最多一个入库任务）。 */
@@ -40,6 +41,8 @@ export const MAX_INLINE_IMAGES_PER_FORK_BATCH = 8;
 export const MEME_INGEST_MAX_REFS = MEME_IMPORT_MAX;
 /** Fork 运行器硬超时（每批一次 Fork）：短于派单层的作业硬超时。 */
 export const MEME_INGEST_TIMEOUT_MS = 300_000;
+/** 跨批次总预算（严格小于协调器 360s 硬超时）：所有批次共享，每批 Fork 超时按剩余预算封顶；耗尽按失败收敛并保留已入库结果。 */
+export const MEME_INGEST_TOTAL_TIMEOUT_MS = 300_000;
 /** caption 上限（码点），与 meme_add 一致。 */
 export const MEME_INGEST_CAPTION_MAX = 60;
 /** tags 上限，与 meme_add 一致。 */
@@ -99,6 +102,8 @@ export interface MemeIngestInput {
   readonly prepareBatch?: MemeIngestPrepareBatch;
   readonly timeoutMs?: number;
   readonly maxTurns?: number;
+  /** 跨批次总预算（缺省 MEME_INGEST_TOTAL_TIMEOUT_MS）：每批 Fork 超时按剩余预算封顶，耗尽按失败收敛并保留已入库结果。 */
+  readonly totalTimeoutMs?: number;
 }
 
 export interface MemeIngestResult {
@@ -234,6 +239,10 @@ export async function prepareMemeIngestBatch(
     mediaRoot: string;
     maxBytes: number;
     deps: ToolPackageDeps;
+    /** 任务所属会话（visionModelOf / visionFallbacksOf 按会话现解析）。 */
+    conversationId?: string;
+    /** 看图开关（缺省读宿主 isLookDisabled）：/关看图 后 caption 模式显式失败，零视觉请求。 */
+    lookDisabled?: () => boolean;
     describe?: typeof describeImage;
   },
 ): Promise<PreparedMemeIngestImage[]> {
@@ -256,9 +265,20 @@ export async function prepareMemeIngestBatch(
   }
   const describe = context.describe ?? describeImage;
   const out: PreparedMemeIngestImage[] = [];
+  // /关看图 是主人的止损指令：caption 模式全靠视觉模型出图注，关了就不该再强调视觉模型（否则等于绕过开关）
+  const lookOff = (context.lookDisabled ?? isLookDisabled)();
+  // 视觉模型与兜底链按会话现解析（models.byGroup）：回调给了就盖过静态全局值，与 look 同口径
+  const conversationId = context.conversationId ?? "";
+  const visionModel = context.deps.visionModelOf?.(conversationId) ?? context.deps.visionModel;
+  const visionFallbackModel = context.deps.visionFallbackModelOf ? context.deps.visionFallbackModelOf(conversationId) : context.deps.visionFallbackModel;
+  const visionFallbacks = context.deps.visionFallbacksOf ? context.deps.visionFallbacksOf(conversationId) : context.deps.visionFallbacks;
   for (const ref of refs) {
     if (signal.aborted) {
       out.push({ ref, error: "已取消" });
+      continue;
+    }
+    if (lookOff) {
+      out.push({ ref, error: "看不了（已关看图）" });
       continue;
     }
     const full = join(context.mediaRoot, ref);
@@ -298,9 +318,9 @@ export async function prepareMemeIngestBatch(
       {
         models: context.deps.models,
         prompts: context.deps.prompts,
-        visionModel: context.deps.visionModel,
-        ...(context.deps.visionFallbackModel ? { visionFallbackModel: context.deps.visionFallbackModel } : {}),
-        ...(context.deps.visionFallbacks ? { visionFallbacks: context.deps.visionFallbacks } : {}),
+        ...(visionModel !== undefined ? { visionModel } : {}),
+        ...(visionFallbackModel !== undefined ? { visionFallbackModel: visionFallbackModel } : {}),
+        ...(visionFallbacks !== undefined ? { visionFallbacks: visionFallbacks } : {}),
         ...(context.deps.modelCircuit ? { circuit: context.deps.modelCircuit } : {}),
       },
       data,
@@ -382,12 +402,21 @@ export async function runMemeIngestSubagent(input: MemeIngestInput): Promise<Mem
   const failed: MemeIngestFailure[] = [];
   let steps = 0;
   let batches = 0;
-  const prepare = input.prepareBatch ?? ((refs, mode, signal) => prepareMemeIngestBatch(refs, mode, signal, { mediaRoot: root, maxBytes, deps }));
+  const prepare = input.prepareBatch ?? ((refs, mode, signal) => prepareMemeIngestBatch(refs, mode, signal, { mediaRoot: root, maxBytes, deps, conversationId: input.conversationId }));
   /** 失败结局：summary 即失败原因（可直接交给协调器回注），与其它子代理「失败时 summary 改写为 failure」同口径。 */
   const failWith = (reason: string): MemeIngestResult => ({
     outcome: finish("failed", reason, usage, steps, startedAt, reason),
     added, duplicates, failed: [...failed], batches,
   });
+  // 跨批次总预算：所有批次共享，每批 Fork 超时按剩余预算封顶；耗尽按失败收敛，但前序批次已入库 / 重复结果随摘要一并回注
+  const totalBudgetMs = Math.max(1, Math.floor(input.totalTimeoutMs ?? MEME_INGEST_TOTAL_TIMEOUT_MS));
+  const deadline = startedAt + totalBudgetMs;
+  const remainingMs = (): number => deadline - Date.now();
+  const timeoutReason = (): string => {
+    const head = messages["dispatch_meme_ingest_timeout"] ?? "dispatch_meme_ingest_timeout";
+    const partial = renderMemeIngestSummary(messages, { added, duplicates, failed: failed.filter((f) => f.reason !== "timeout") });
+    return partial ? `${head}；${partial}` : head;
+  };
 
   // 1. 清单：显式 refs 直接登记；fromInbox 由后台确定性扫固定目录（符号链接 / 目录 / 非图片 / 超限逐项跳过）
   let refs: string[] = [];
@@ -417,6 +446,10 @@ export async function runMemeIngestSubagent(input: MemeIngestInput): Promise<Mem
   for (const [chunkIndex, chunk] of chunks.entries()) {
     if (input.signal.aborted) {
       return { outcome: finish("aborted", "", usage, steps, startedAt, "aborted"), added, duplicates, failed, batches };
+    }
+    if (remainingMs() <= 0) {
+      for (const ref of chunk) failed.push({ ref, reason: "timeout" });
+      return failWith(timeoutReason());
     }
     const prepared = await prepare(chunk, mode, input.signal);
     const byRef = new Map(prepared.map((image) => [image.ref, image] as const));
@@ -463,7 +496,8 @@ export async function runMemeIngestSubagent(input: MemeIngestInput): Promise<Mem
         task: buildMemeIngestTaskMessage(text, images),
         allowedTools: [],
         signal: input.signal,
-        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+        // 每批 Fork 超时按剩余总预算封顶：单批不得越过跨批次总预算
+        timeoutMs: Math.max(1, Math.min(input.timeoutMs ?? MEME_INGEST_TIMEOUT_MS, remainingMs())),
         ...(input.maxTurns !== undefined ? { maxTurns: input.maxTurns } : {}),
       });
       batches += 1;
@@ -473,7 +507,8 @@ export async function runMemeIngestSubagent(input: MemeIngestInput): Promise<Mem
       if (outcome.status === "aborted") {
         // 运行器超时按失败回注；外部停机 / cancel 中止不回注
         if (outcome.error === RUNNER_TIMEOUT) {
-          return failWith(messages["dispatch_meme_ingest_timeout"] ?? "dispatch_meme_ingest_timeout");
+          for (const ref of seen) failed.push({ ref, reason: "timeout" });
+          return failWith(timeoutReason());
         }
         return { outcome: finish("aborted", "", usage, steps, startedAt, outcome.error), added, duplicates, failed, batches };
       }

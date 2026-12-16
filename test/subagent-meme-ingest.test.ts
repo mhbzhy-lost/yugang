@@ -23,6 +23,7 @@ import { MEMORY_SUBAGENT_RESULT_KIND } from "../src/compact.ts";
 import type { RoundTrigger } from "../src/tools/types.ts";
 import { loadMemeIndex } from "../src/media/meme-store.ts";
 import { clearMemeImportJob, memeImportJobRefs } from "../src/tools/meme_import/shared.ts";
+import type { MemeIngestPrepareBatch } from "../src/subagents/meme-ingest/index.ts";
 import {
   fenceMemeIngestRef,
   isInboundGifRef,
@@ -970,4 +971,130 @@ test("看图附件不落 var/fish.db：全程只读快照，不调用任何 Conv
   assert.deepEqual(writes, []);
   assert.equal(readdirSync(join(mediaRoot, "memes")).filter((f) => f !== "index.json").length, 1, "唯一落盘点是 memes/ 库");
   clearMemeImportJob("job-ro");
+});
+
+test("宿主注入缝 prepareMemeIngestBatch 必须被派单入口采用（不再只认测试用的 prepareBatch 字段）", async () => {
+  // 修复前：派单入口只读 deps.prepareBatch，宿主经 ToolPackageDeps.prepareMemeIngestBatch 注入的实现被静默忽略
+  const fx = makeFixture({ inline: false, replies: [textMsg(jsonOf(["inbound/1.gif"]))] });
+  writeImage(fx.mediaRoot, "inbound/1.gif", 1);
+  const seen: string[] = [];
+  const hostPrepare: MemeIngestPrepareBatch = async (refs, mode) => {
+    seen.push(`${mode}:${refs.join(",")}`);
+    return refs.map((ref) => ({ ref, caption: `宿主图注:${ref}` }));
+  };
+  const { prepareBatch: _dropped, ...rest } = fx.deps as unknown as Record<string, unknown>;
+  const tool = createDispatchMemeIngestTool(MANIFEST, { ...rest, prepareMemeIngestBatch: hostPrepare } as unknown as DispatchMemeIngestDeps)!;
+  await tool.execute({ task: "收", refs: ["inbound/1.gif"] } as never, apiFor(), ctxOf().ctx);
+  await waitFor(() => fx.settled.length === 1, "收尾");
+  assert.deepEqual(seen, ["caption:inbound/1.gif"], "宿主注入的取图实现必须被采用");
+  const taskText = JSON.stringify(fx.calls[0]!.context.messages.at(-1)?.content ?? "");
+  assert.ok(taskText.includes("宿主图注:inbound/1.gif"), `宿主图注拼进任务文本：${taskText.slice(0, 200)}`);
+  assert.equal(fx.settled[0]!.status, "ok");
+  // 测试注入 prepareBatch 仍优先
+  const fx2 = makeFixture({ inline: false, replies: [textMsg(jsonOf(["inbound/1.gif"]))] });
+  writeImage(fx2.mediaRoot, "inbound/1.gif", 1);
+  const seen2: string[] = [];
+  const tool2 = createDispatchMemeIngestTool(MANIFEST, {
+    ...fx2.deps,
+    prepareBatch: (async (refs: readonly string[], mode: string) => {
+      seen2.push(`${mode}:${refs.join(",")}`);
+      return refs.map((ref) => ({ ref, caption: `测试图注:${ref}` }));
+    }) as MemeIngestPrepareBatch,
+    prepareMemeIngestBatch: async () => {
+      seen2.push("host");
+      return [];
+    },
+  } as unknown as DispatchMemeIngestDeps)!;
+  await tool2.execute({ task: "收", refs: ["inbound/1.gif"] } as never, apiFor(), ctxOf().ctx);
+  await waitFor(() => fx2.settled.length === 1, "收尾");
+  assert.deepEqual(seen2, ["caption:inbound/1.gif"], "显式 prepareBatch 优先于 prepareMemeIngestBatch");
+});
+
+test("caption 模式：视觉模型与兜底链按会话现解析（visionModelOf / visionFallbacksOf），/关看图 后显式失败不再强调视觉模型", async () => {
+  const mediaRoot = mediaRootOf();
+  writeImage(mediaRoot, "inbound/real.png", 7);
+  const signal = new AbortController().signal;
+  const captured: Array<{ visionModel?: { modelId: string }; visionFallbacks?: readonly { modelId: string }[] }> = [];
+  const base = { prompts: { ...prompts, messages: MESSAGES }, mediaRoot, chatKeyOf: () => CHAT } as unknown as DispatchMemeIngestDeps;
+  const sessionDeps = {
+    ...base,
+    visionModel: { provider: "g", modelId: "vision-global" },
+    visionFallbacks: [{ provider: "g", modelId: "fb-global" }],
+    visionModelOf: (conversationId: string) => ({ provider: "g", modelId: `vision-${conversationId}` }),
+    visionFallbacksOf: (conversationId: string) => [{ provider: "g", modelId: `fb-${conversationId}` }],
+  } as unknown as DispatchMemeIngestDeps;
+  const described = await prepareMemeIngestBatch(["inbound/real.png"], "caption", signal, {
+    mediaRoot,
+    maxBytes: 10 * 1024 * 1024,
+    deps: sessionDeps,
+    conversationId: "qq:group-42",
+    describe: (async (d) => {
+      captured.push({ visionModel: d.visionModel, visionFallbacks: d.visionFallbacks });
+      return { ok: true, text: "一个点" };
+    }) as never,
+  });
+  assert.equal(described[0]!.caption, "一个点");
+  assert.equal(captured[0]!.visionModel?.modelId, "vision-qq:group-42", "视觉模型按会话现解析（models.byGroup），不用全局静态值");
+  assert.deepEqual(captured[0]!.visionFallbacks?.map((f) => f.modelId), ["fb-qq:group-42"], "视觉兜底链同样按会话现解析");
+  // /关看图：caption 模式显式失败，零视觉请求（修复前会继续调 vision 描述，等于绕过主人的关图指令）
+  let visionCalls = 0;
+  const off = await prepareMemeIngestBatch(["inbound/real.png"], "caption", signal, {
+    mediaRoot,
+    maxBytes: 10 * 1024 * 1024,
+    deps: sessionDeps,
+    conversationId: "qq:group-42",
+    lookDisabled: () => true,
+    describe: (async () => {
+      visionCalls += 1;
+      return { ok: true, text: "不该被调用" };
+    }) as never,
+  });
+  assert.equal(visionCalls, 0, "/关看图 后不得再调视觉模型");
+  assert.equal(off[0]!.error, "看不了（已关看图）", "显式失败并说明原因");
+  assert.equal(off[0]!.caption, undefined);
+  // 未注入回调时缺省读宿主开关（inline 模式不受影响）
+  if (process.platform === "darwin") {
+    const inline = await prepareMemeIngestBatch(["inbound/real.png"], "inline", signal, { mediaRoot, maxBytes: 10 * 1024 * 1024, deps: sessionDeps, conversationId: "qq:group-42", lookDisabled: () => true });
+    assert.equal(inline[0]!.blocks?.length, 1, "inline 模式不关心看图开关");
+  }
+});
+
+test("跨批次总超时预算：前序批次已入库结果保留并随超时失败一并回注（绝不静默丢弃）", async () => {
+  // 17 张 → [8, 8, 1] 三批；第 1 批正常入库 8 张，第 2 批 Fork 期间总预算（80ms）耗尽 → 运行器超时按失败收尾，
+  // 但第 1 批 added 必须原样保留并随失败摘要一并回注（修复前：每批各 300s 硬超时、无跨批次总预算，摘要只有「超时」）
+  const mediaRoot = mediaRootOf();
+  const refs = Array.from({ length: 17 }, (_, i) => `inbound/t${i + 1}.gif`);
+  for (const [i, ref] of refs.entries()) writeImage(mediaRoot, ref, i + 1);
+  const fake = makeFakeModels([
+    textMsg(jsonOf(refs.slice(0, 8))),
+    ({ signal }) => new Promise<AssistantMessage>((resolve) => {
+      signal!.addEventListener("abort", () => resolve(asst([], "aborted")));
+      setTimeout(() => resolve(asst([], "aborted")), 1_500); // 修复前无总预算时的快速失败护栏
+    }),
+  ]);
+  const deps = { prompts: { ...prompts, messages: MESSAGES }, mediaRoot, master: String(MASTER), chatKeyOf: () => CHAT, inlineVisionOn: () => true } as unknown as DispatchMemeIngestDeps;
+  const result = await runMemeIngestSubagent({
+    conversationId: CONV, jobId: "job-budget", task: "收", refs, snapshot: { activeModel: MAIN_REF, thinkingLevel: "low", trimmedMessages: TRIMMED, removedTailCount: 1 },
+    signal: new AbortController().signal, deps, models: fake.models, template: TEMPLATE, prepareBatch: stubPrepare().prepare,
+    totalTimeoutMs: 80,
+  });
+  clearMemeImportJob("job-budget");
+  assert.equal(result.outcome.status, "failed", "总预算耗尽按失败收尾（非 aborted：这是预算超时不是外部取消）");
+  assert.match(result.outcome.summary, /超时/, `失败原因是超时：${result.outcome.summary}`);
+  assert.match(result.outcome.summary, /入库 8 张/, `失败摘要必须带上前序已入库汇总：${result.outcome.summary}`);
+  assert.ok(result.outcome.summary.includes("inbound/t1.gif") && result.outcome.summary.includes("inbound/t8.gif"), `带上已入库文件清单：${result.outcome.summary}`);
+  assert.ok(!result.outcome.summary.includes("inbound/t9.gif"), "未入库的不得出现在已入库清单");
+  assert.deepEqual([...result.added], refs.slice(0, 8), "第 1 批已入库 8 张原样保留");
+  assert.equal(result.batches, 2, "第 3 批不再起 Fork");
+  assert.equal(fake.calls.length, 2);
+  assert.equal(loadMemeIndex(mediaRoot).length, 8, "只落盘第 1 批");
+  // 预算充足时行为不变：单批正常 ok，summary 只有入库汇总
+  const okFake = makeFakeModels([textMsg(jsonOf(refs.slice(0, 2)))]);
+  const ok = await runMemeIngestSubagent({
+    conversationId: CONV, jobId: "job-budget-ok", task: "收", refs: refs.slice(0, 2), snapshot: { activeModel: MAIN_REF, thinkingLevel: "low", trimmedMessages: TRIMMED, removedTailCount: 1 },
+    signal: new AbortController().signal, deps, models: okFake.models, template: TEMPLATE, prepareBatch: stubPrepare().prepare,
+  });
+  clearMemeImportJob("job-budget-ok");
+  assert.equal(ok.outcome.status, "ok");
+  assert.doesNotMatch(ok.outcome.summary, /超时/);
 });

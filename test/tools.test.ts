@@ -45,7 +45,7 @@ const COORDINATOR_STUB: NonNullable<FishOptions["asyncJobCoordinator"]> = {
 };
 
 /** 直接跑装配链第一步（不经 openFish）：拿「依赖全配」的 loader 产出与合并后的中心文案视图。 */
-async function surface(asyncJobs?: NonNullable<FishOptions["asyncJobs"]>) {
+async function surface(asyncJobs?: NonNullable<FishOptions["asyncJobs"]>, extra: Partial<FishOptions> = {}) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -66,6 +66,7 @@ async function surface(asyncJobs?: NonNullable<FishOptions["asyncJobs"]>) {
       asyncJobs: asyncJobs ?? { listForChat: () => [], cancel: () => false },
       chatKeyOf: () => "group:1",
       asyncJobCoordinator: COORDINATOR_STUB,
+      ...extra,
     },
     models,
     now: () => 0,
@@ -109,6 +110,36 @@ function boot() {
   });
   return { faux, mediaRoot, outbox, fish };
 }
+
+test("installToolSurface：显式 FishOptions.deliverOutbound 是 dispatch_draw 的直发出口（不再只认 deliverDrawRemote）", async () => {
+  // 修复前：tool-surface 只透传 deliverDrawRemote → 宿主显式注入 deliverOutbound 时 dispatch_draw 永远回 unconfigured
+  const { registered } = await surface(undefined, { deliverOutbound: async () => {} });
+  const tool = registered.get("dispatch_draw")!;
+  assert.ok(tool, "dispatch_draw 必须在册");
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const msgs = prompts.messages;
+  const api = { conversationId: "conv-deliver", callId: "c1", snapshot: async () => ({ run: { inputs: ["r1"] } }) } as never;
+  await assert.rejects(
+    () => tool.execute({ prompt: "猫" } as never, api, {} as never),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.notEqual(error.message, msgs["draw_dispatch_unconfigured"], "显式 deliverOutbound 必须被装配，不得回 unconfigured");
+      assert.ok([msgs["draw_dispatch_unavailable"], msgs["draw_dispatch_no_model"]].includes(error.message), `越过投递闸后应落在通道 / 模型校验：${error.message}`);
+      return true;
+    },
+  );
+  // deliverDrawRemote 仍兼容；两者都给时显式 deliverOutbound 优先
+  const both = await surface(undefined, { deliverDrawRemote: async () => {}, deliverOutbound: async () => {} });
+  assert.ok(both.registered.get("dispatch_draw"));
+  const legacyOnly = await surface(undefined, { deliverDrawRemote: async () => {} });
+  await assert.rejects(
+    () => legacyOnly.registered.get("dispatch_draw")!.execute({ prompt: "猫" } as never, api, {} as never),
+    (error: unknown) => error instanceof Error && error.message !== msgs["draw_dispatch_unconfigured"],
+    "仅给 deliverDrawRemote 的旧接线照常透传",
+  );
+});
 
 test("工具面为窄接口：无 bash，自改工具已注册", async () => {
   const { fish } = boot();
