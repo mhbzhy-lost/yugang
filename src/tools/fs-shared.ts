@@ -306,8 +306,8 @@ export interface RepoFsOpArgs {
   write: RepoFsWriteArgs;
 }
 
-/** 主人闸 + 回执文案依赖（ToolPackageDeps 的子集，单测与子代理只需给这几项）。 */
-export type RepoFsKernelDeps = MasterGateDeps & { prompts: Pick<ToolPackageDeps, "prompts"> };
+/** 主人闸 + 回执文案依赖（ToolPackageDeps 的子集，单测与子代理只需给这几项）：内核读的是 deps.prompts.messages。 */
+export type RepoFsKernelDeps = MasterGateDeps & Pick<ToolPackageDeps, "prompts">;
 
 export interface RepoFsKernelInput<Op extends RepoFsOp> {
   args: RepoFsOpArgs[Op];

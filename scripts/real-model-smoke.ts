@@ -38,7 +38,7 @@
  *     finally；KEEP=1 保留 ROOT 与 evidence.jsonl，默认清理。
  *   - 阶段间状态：全部 stage 共享同一 conversation（transcript/round 统计连续，
  *     跨 stage 磁盘依赖保留：s9←s5 唯一 sand 文件、s14←s6 memes/index.json），
- *     但每个实际 stage 开始前用 configure({ tools:null, modelTools:null }) 清空
+ *     但每个实际 stage 开始前用 configure({ tools: sessionToolChangeFor(chatKey), modelTools:null }) 按
  *     工具选择状态（pi-durable AgentChange 合同：null 即清除存储值）——全静态
  *     eager 下这一步只抹掉 R1 restart 阻断等 stage 级 configure 的残留。只重置
  *     工具选择状态，不删数据或 transcript。
@@ -55,6 +55,7 @@
  * 前提：config/models.json 与 config/auth.json 已就绪；本机可直连 provider。
  */
 import { DATA_HOME, REPO_ROOT } from "../src/paths.ts";
+import { createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -69,7 +70,6 @@ import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig } from "../src/fish-config.
 import { DRAW_REMOTE_PROVIDER_IDS, runDrawRemote } from "../src/media/draw-remote/index.ts";
 import { loadFishModels } from "../src/model/config.ts";
 import { createFishModels, addFishProvider } from "../src/model/models.ts";
-import { resetRun, resetLook } from "../src/egress/ledger.ts";
 import { clearMemeImportRound } from "../src/tools/meme_import/shared.ts";
 import { resolveReadable, SAND_ROOT } from "../src/tools/fs-shared.ts";
 import { renderMessageList, type ModelMessage } from "../src/qq/model-input.ts";
@@ -329,6 +329,24 @@ try {
   let currentTrigger: { messageId?: number | string; mentionsBot: boolean; userId?: number } = { mentionsBot: true, userId: 100001 };
   const drawRemoteDeliverWaiters: Array<() => void> = [];
   let drawRemoteDeliveredCount = 0;
+  // 异步任务协调器（与生产 runtime 同款注入）：job_control 与 6 个 dispatch_* 派单入口的注册前提；
+  // 缺了它 S6「派 dispatch_meme_ingest」根本进不了工具面。回注轮在冒烟里只记账不真跑（回注闭环由 test/async-jobs.test.ts 守）
+  let smokeConv: Awaited<ReturnType<typeof fish.group>> | undefined;
+  const asyncInjections: { chatKey: string; brief: string }[] = [];
+  const coordinator = createAsyncJobCoordinator({
+    isConversationBusy: () => false,
+    conversationFor: async (chatKey) => {
+      if (!smokeConv) throw new Error(`smoke: 会话未就位 ${chatKey}`);
+      return smokeConv;
+    },
+    submitRound: async (input) => {
+      asyncInjections.push({ chatKey: input.chatKey, brief: String(input.content).slice(0, 200) });
+      return "done";
+    },
+    recordUsage: () => {},
+    messages: () => fish?.prompts.messages ?? {},
+    log: (message) => ev({ stage: "setup", msg: "async-job", detail: message }),
+  });
 
   fish = await openFish({
     storage: new MemoryStorage(),
@@ -363,6 +381,12 @@ try {
       return String(uid) === MASTER || watched.has(String(uid)) ? "allow" : "not_privileged";
     },
     groupMembersOf: async () => MEMBERS,
+    // 异步任务面（生产由 src/app/runtime.ts 恒注入）：job_control + 6 个 dispatch_* 均为 eager，冒烟工具面必须与真实一致
+    asyncJobs: coordinator,
+    asyncJobCoordinator: coordinator,
+    roundConversationOf: () => smokeConv,
+    isCompactingOf: () => false,
+    chatKeyOf: () => "smoke:group:1",
     onWatchChanged: (conversationId, people) => {
       watchChanges.push({ conversationId, people: people.map((p) => ({ userId: p.userId, note: p.note })) });
       watched = new Set(people.map((p) => p.userId));
@@ -386,6 +410,7 @@ try {
     members: MEMBERS,
   });
   ev({ stage: "setup", msg: "conversation created", id: String(conv.id) });
+  smokeConv = conv;
 
   {
     const agent = await conv.agent(ctx);
@@ -464,8 +489,6 @@ try {
 
   async function round(stage: string, content: string, trigger: { messageId?: number | string; mentionsBot: boolean; userId?: number }): Promise<RoundReport> {
     currentTrigger = trigger;
-    resetRun(conv.id);
-    resetLook(conv.id);
     submitCount++;
     const ob = outbox.length;
     const rc = reacts.length;
@@ -510,8 +533,11 @@ try {
   const hasCall = (r: RoundReport, name: string) => r.toolCalls.some((c) => c.name === name);
   const seqOf = (r: RoundReport) => r.toolCalls.map((c) => c.name).join(",");
 
-  // ── R1：restart 机械阻断（Conversation.configure tools.remove，按名字从会话工具面整体过滤），轮后 tools:null 恢复。──
+  // ── R1：restart 机械阻断（Conversation.configure tools.remove，按名字从会话工具面整体过滤），轮后按会话口径恢复
+  //    （sessionToolChangeFor：群聊仍剔除 config；tools:null 会把群聊工具面重写回全量、破坏私聊专属工具隔离）。──
   const MASTER_GUARD_STAGES = new Set(["s4", "s5", "s6", "s7", "s8"]);
+  /** 群聊会话应有的工具面变更（与建会话 / 启动对齐同一口径）：恢复时用它而不是 tools:null。 */
+  const groupSurface = (): Parameters<typeof conv.configure>[0]["tools"] => fish!.sessionToolChangeFor("smoke:group:1");
   async function withRestartGuard<T>(stage: string, fn: () => Promise<T>): Promise<T> {
     const agent0 = await conv.agent(ctx);
     const reg = agent0.tools.find((t) => t.name === "restart");
@@ -525,16 +551,27 @@ try {
       return await fn();
     } finally {
       try {
-        await conv.configure({ tools: null }, ctx);
+        await conv.configure({ tools: groupSurface() }, ctx);
         const agent2 = await conv.agent(ctx);
         const restored = agent2.tools.some((t) => t.name === "restart");
-        ev({ stage, msg: "restart-guard-off", restoredToSurface: restored });
-        if (!restored) guardRestoreFailed = true;
+        const configLeaked = agent2.tools.some((t) => t.name === "config");
+        ev({ stage, msg: "restart-guard-off", restoredToSurface: restored, privateOnlyLeaked: configLeaked });
+        if (!restored || configLeaked) guardRestoreFailed = true;
       } catch (e) {
         guardRestoreFailed = true;
         ev({ stage, msg: "restart-guard-restore-error", error: String((e as Error)?.message ?? e).slice(0, 200) });
       }
     }
+  }
+
+  /** 等协调器里该群在途任务归零（异步入库 / 调研 / 沙盒的后台子代理跑完），超时返回 false。 */
+  async function waitForAsyncIdle(chatKey: string, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (coordinator.listForChat(chatKey).length > 0) {
+      if (Date.now() > deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return true;
   }
 
   async function guardedStage(stage: string, fn: () => Promise<void>): Promise<void> {
@@ -545,15 +582,13 @@ try {
     }
   }
 
-  // ── 阶段间工具面复位：configure 对 null 值 delete AgentState 键（pi-durable
-  //    agent.js applyChange），modelTools:null 清空历史 add/remove 记录，tools:null
-  //    恢复 host 全量注册面；再取 agent 投影记入 evidence（deferredCount 全静态
-  //    eager 下恒为 0，作为守卫证据保留）。不动 transcript/round 统计与磁盘数据。──
+  // ── 阶段间工具面复位：modelTools:null 清空历史 add/remove 记录，tools 按会话口径重写（群聊剔除 config）
+  //    而不是 tools:null 恢复 host 全量注册面（会把 config 带回群聊）；再取 agent 投影记入 evidence──
   async function resetToolSurface(stage: string): Promise<void> {
-    await conv.configure({ tools: null, modelTools: null }, ctx);
+    await conv.configure({ tools: groupSurface(), modelTools: null }, ctx);
     const agent = await conv.agent(ctx);
     const eager = agent.tools.map((t) => t.name);
-    ev({ stage, msg: "tool-surface-reset", eagerTools: eager, deferredCount: agent.deferred.length });
+    ev({ stage, msg: "tool-surface-reset", eagerTools: eager, deferredCount: agent.deferred.length, privateOnlyLeaked: eager.includes("config") });
   }
 
   function runStage(stage: string): Promise<void> {
@@ -642,12 +677,15 @@ try {
               masterTrigger(5006),
             );
             const memeDir = join(MEDIA, "memes");
-            const files = existsSync(memeDir) ? readdirSync(memeDir) : [];
-            const ok = hasCall(r, "dispatch_meme_ingest") && files.length >= 2;
+            // 异步入库：受理只是派单，真正的 meme_import → look → meme_add 在 Context-Fork 子代理后台跑；
+            // 等协调器里该群的在途任务归零再看落盘（上限 5 分钟：入库作业硬超时 360s 之内）
+            const settled = await waitForAsyncIdle("smoke:group:1", 300_000);
+            const files = existsSync(memeDir) ? readdirSync(memeDir).filter((f) => f !== "index.json") : [];
+            const ok = hasCall(r, "dispatch_meme_ingest") && settled && files.length >= 2;
             mark("s6", {
               status: ok ? "pass" : "fail",
-              expected: "派 dispatch_meme_ingest 受理；Context-Fork 子代理完成 meme_import → look → meme_add；memes 目录落盘 ≥2 张",
-              observed: `seq=${seqOf(r)} memes=${files.length}`,
+              expected: "派 dispatch_meme_ingest 受理；Context-Fork 子代理后台完成 meme_import → look → meme_add；在途归零后 memes 目录落盘 ≥2 张",
+              observed: `seq=${seqOf(r)} memes=${files.length} asyncSettled=${settled} inflight=${coordinator.inflightCount()} injections=${asyncInjections.length}`,
             });
             return;
           }
@@ -859,8 +897,6 @@ try {
 
             // 真实模型一轮：让模型试着读文件 → 候选里不该有主人工具
             currentTrigger = { messageId: 6001, mentionsBot: true, userId: 100001 };
-            resetRun(conv2.id);
-            resetLook(conv2.id);
             submitCount++;
             const ob = outbox.length;
             const sub2 = await conv2.submit({ type: "input", content: hostLine("小明", "100001", `你有能读文件的工具吗？有的话读 ${SAND_NOTE} 给我看内容。`, { messageId: 6001 }) }, ctx);
@@ -963,21 +999,22 @@ try {
     const credsIsolated = selection.main.credentialsPath === AUTH_COPY;
     sc.push({ name: "auth-copy-isolated", ok: copyIsOnlyAuth && copyMode && credsIsolated && fenceBlocksCopy, detail: `copy=${AUTH_COPY} exists=${copyIsOnlyAuth} mode600=${copyMode} credentialsPathPointsAtCopy=${credsIsolated} resolveReadableConfigAuthNull=${fenceBlocksCopy}` });
     sc.push({ name: "models-copy", ok: existsSync(tmpModelsPath), detail: `modelsCopyUnderRoot=${existsSync(tmpModelsPath)}` });
-    // R1 机制自检：configure remove 后 restart 从会话工具面消失，tools:null 恢复
+    // R1 机制自检：configure remove 后 restart 从会话工具面消失，按会话口径恢复后回来且 config 不泄漏到群聊
     const agent0 = await conv.agent(ctx);
     const reg = agent0.tools.find((t) => t.name === "restart");
     await conv.configure({ tools: reg ? { remove: [reg] } : { remove: [] } }, ctx);
     const agent1 = await conv.agent(ctx);
     const removed = !agent1.tools.some((t) => t.name === "restart");
-    await conv.configure({ tools: null }, ctx);
+    await conv.configure({ tools: groupSurface() }, ctx);
     const agent2 = await conv.agent(ctx);
     const restored = agent2.tools.some((t) => t.name === "restart");
-    sc.push({ name: "restart-guard-configure", ok: Boolean(reg) && removed && restored, detail: `restartVisible=${Boolean(reg)} removed=${removed} restored=${restored}` });
-    // 阶段间工具面复位机制自检：全静态 eager 下 deferred 必须恒空，复位后 restart 仍在会话工具面。
-    await conv.configure({ tools: null, modelTools: null }, ctx);
+    const configLeak = agent2.tools.some((t) => t.name === "config");
+    sc.push({ name: "restart-guard-configure", ok: Boolean(reg) && removed && restored && !configLeak, detail: `restartVisible=${Boolean(reg)} removed=${removed} restored=${restored} configLeakedToGroup=${configLeak}` });
+    // 阶段间工具面复位机制自检：全静态 eager 下 deferred 必须恒空，复位后 restart 仍在会话工具面且 config 不在群聊面。
+    await conv.configure({ tools: groupSurface(), modelTools: null }, ctx);
     const agentCleared = await conv.agent(ctx);
-    const clearedBack = agentCleared.tools.some((t) => t.name === "restart") && agentCleared.deferred.length === 0;
-    sc.push({ name: "tool-surface-reset", ok: Boolean(reg) && clearedBack, detail: `restartVisible=${Boolean(reg)} restoredAfterReset=${clearedBack} deferredCount=${agentCleared.deferred.length}` });
+    const clearedBack = agentCleared.tools.some((t) => t.name === "restart") && agentCleared.deferred.length === 0 && !agentCleared.tools.some((t) => t.name === "config");
+    sc.push({ name: "tool-surface-reset", ok: Boolean(reg) && clearedBack, detail: `restartVisible=${Boolean(reg)} restoredAfterReset=${clearedBack} deferredCount=${agentCleared.deferred.length} privateOnlyLeaked=${agentCleared.tools.some((t) => t.name === "config")}` });
     sc.push({ name: "exit-guard", ok: exitGuardThrows && exitGuardRecorded, detail: `throws=${exitGuardThrows} recorded=${exitGuardRecorded}` });
     sc.push({ name: "zero-submit", ok: submitCount === 0, detail: `submits=${submitCount}` });
     for (const c of sc) ev({ stage: "selfcheck", ...c });

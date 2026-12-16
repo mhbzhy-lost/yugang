@@ -363,11 +363,11 @@ function drawerReply(model: { provider: string; id: string }, call: ModelCall): 
   return assistantMsg(model, say(last.isError ? "画不了" : "画好了"), "stop");
 }
 
-/** 新闻子代理：只能调 submit_news_digest；候选清单里的 sourceRef 原样回引。 */
+/** 新闻子代理：只能调 submit_news_digest；候选清单里的 sourceRef 原样回引（只选首条，其余候选不得进播报）。 */
 function newsReply(model: { provider: string; id: string }, call: ModelCall): AssistantMessage {
   if (call.results.length > 0) return assistantMsg(model, say("播报已提交"), "stop");
   const topic = /## (\S[^\n]*)/.exec(call.text)?.[1]?.trim() ?? "AI";
-  const items = [...call.text.matchAll(/^\[(\d+)\] (.+)$/gm)].slice(0, 2).map((m) => ({ summary: m[2]!.slice(0, 30), sourceRef: m[1]! }));
+  const items = [...call.text.matchAll(/^\[(\d+)\] (.+)$/gm)].slice(0, 1).map((m) => ({ summary: m[2]!.slice(0, 30), sourceRef: m[1]! }));
   return assistantMsg(model, toolCall("submit_news_digest", { sections: [{ topic, items }], closing: "今天就这些" }));
 }
 
@@ -808,7 +808,10 @@ test("④ 新闻：独立 Agent 定时触发无冻结窗口、群聊不降级、
   const newsOutbound = outbounds.slice(outboundsBefore).find((entry) => JSON.stringify(entry.data).includes("AI 大模型再突破"))!;
   assert.ok(newsOutbound, "新闻播报记 fish.outbound");
   assert.ok(JSON.stringify(newsOutbound.data).includes("AI 大模型再突破") && JSON.stringify(newsOutbound.data).includes("https://daily.zhihu.com/story/101"), "播报正文带标题与宿主索引的链接");
-  assert.ok(!JSON.stringify(newsOutbound.data).includes("story/102") || true);
+  // 未入选候选（story/102）绝不进播报：链接只由宿主按入选 sourceRef 索引渲染，不得把整份候选都带上
+  assert.ok(!JSON.stringify(newsOutbound.data).includes("story/102"), "未入选候选 story/102 不得出现在播报里");
+  assert.ok(!JSON.stringify(newsOutbound.data).includes("大模型推理成本降至十分之一"), "未入选候选标题同样不得出现");
+  assert.equal((JSON.stringify(newsOutbound.data).match(/https:\/\/daily\.zhihu\.com\/story\//g) ?? []).length, 1, "播报只带入选那一条链接");
   assert.equal(mainCalls().filter((call) => call.text.includes("## AI")).length, 0, "群聊不降级：候选清单从不进主鱼");
   assert.equal(modelCalls.filter((call) => call.model === "m-news").length, 2, "新闻 Agent 恰两步：submit_news_digest → 收尾");
   const newsUsage = readUsageLines().find((line) => String(line.conv) === "news");

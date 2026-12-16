@@ -753,7 +753,8 @@ export async function inspectInitialSessionPrompt(
 
     let conv: Conversation;
     if (kind === "root" || chatKey === null) {
-      conv = await fish.harness.root(ctx, { agent: { model: modelRef } });
+      // root 路由（chatKey 未知）与建会话 / 启动对齐同一口径：fail-closed 剔除私聊专属 config，审查视图才与真实工具面一致
+      conv = await fish.harness.root(ctx, { agent: { model: modelRef, tools: fish.sessionToolChangeFor(undefined) } });
     } else {
       const profile =
         options.groupProfileText !== undefined

@@ -102,6 +102,19 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
   );
 });
 
+test("root 路由审查视图与建会话同口径：套用 sessionToolChangeFor 剔除私聊专属 config，零 group_chat_exposes_private_tools", async () => {
+  // 修复前：harness.root(ctx, { agent: { model } }) 不落 tools 变更 → 审查视图里 root 会话暴露 config，诊断报 P0
+  const report = await inspectInitialSessionPrompt({ kind: "root", includeRemind: false });
+  const names = report.tools.eager.map((t) => t.name);
+  assert.ok(!names.includes("config"), `root 路由工具面不得含 config，实际：${names.join(",")}`);
+  assert.deepEqual([...report.tools.privateOnlyTools], [], "审查报告不得再把 config 计为暴露的私聊专属工具");
+  assert.ok(!report.diagnostics.some((d) => d.code === "group_chat_exposes_private_tools"), `root 路由零 P0 工具面泄漏：${JSON.stringify(report.diagnostics.filter((d) => d.severity === "P0"))}`);
+  assert.ok(names.includes("say_words") && names.includes("dispatch_research"), "其余 eager 工具照常在册");
+  // 群聊 / 私聊路由行为不变：私聊仍全量含 config
+  const priv = await inspectInitialSessionPrompt({ kind: "private", includeRemind: false });
+  assert.ok(priv.tools.eager.map((t) => t.name).includes("config"), "私聊仍含 config");
+});
+
 test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归入 group_profile section", async () => {
   const fresh = await inspectInitialSessionPrompt({
     kind: "group",

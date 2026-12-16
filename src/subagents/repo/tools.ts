@@ -58,10 +58,8 @@ export function createRepoSubagentTools(input: RepoSubagentToolsInput): readonly
             args: (isRecord(args) ? args : {}) as never,
             conversationId: input.conversationId,
             trigger: input.trigger,
-            // fs-shared 的 RepoFsKernelDeps 类型把 Pick<ToolPackageDeps, "prompts"> 多包了一层 { prompts: … }（类型笔误，
-            // 运行时内核读的就是 deps.prompts.messages）；字段面与 RepoSubagentKernelDeps 完全一致，与主鱼 read / write 工具一样
-            // 把整份依赖交给内核，这里只绕过那个笔误（fs-shared 修正后可直接去掉）
-            deps: input.deps as never,
+            // 字段面与 RepoSubagentKernelDeps 完全一致，与主鱼 read / write 工具一样把整份依赖交给内核
+            deps: input.deps,
           });
           // 只带 text：仓库文本里的 URL 不是已核验链接，verifiedUrls / mediaPaths 永不从这里产出
           return { text: result.output.map((item) => item.text).join("") } satisfies SubagentToolResult;
