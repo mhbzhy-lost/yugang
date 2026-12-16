@@ -4,8 +4,8 @@
  * 映射键：默认人格 = 原键（存量零迁移）；人格 X = 原键#X。会话创建后同时登记
  * memoryKey（人格名）与原始 chatKey（人格名@chatKey 的私有层 key 由它现算），并刷新 /
  * 幂等初始化会话级头部记忆快照（MemorySnapshotDoc；写入异常只告警，不让 group() reject）。
- * 会话级工具面在建会话时静态落盘：私聊全量（含 config），群聊 / worker / 未知键经 sessionToolChangeFor
- * 剔除私聊专属工具（`{ remove: [configReg] }`），模型零加载、不靠提示词。
+ * 会话级工具面在建会话时静态落盘（双向隔离）：私聊剔除 5 个群聊专属工具（`{ remove: [...groupOnlyRegs] }`，只留共用 9 + config），
+ * 群聊 / worker / 未知键经 sessionToolChangeFor 剔除私聊专属 config（`{ remove: [configReg] }`），模型零加载、不靠提示词。
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -97,7 +97,7 @@ export function installGroup(
               ...initialModel,
               maxTurns: AGENT_MAX_TURNS,
               cwd,
-              // 会话级工具面：私聊 null（全量含 config），群聊 / worker / 未知键 fail-closed 剔除 config
+              // 会话级工具面：私聊剔除 5 个群聊专属（只留共用 9 + config），群聊 / worker / 未知键 fail-closed 剔除 config
               tools: sessionToolChangeFor(registered, groupKey),
               ...(extension ? { extensions: [extension] } : {}),
             },

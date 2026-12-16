@@ -99,7 +99,7 @@ export interface FishOptions {
   modelsPath?: string;
   /** ComfyUI 环回隧道地址；给了才有本地画图。 */
   comfyUrl?: string;
-  /** 主人 QQ（旧形态）：fs/config/restart 自改工具的身份闸，等价于 masters: { qq }。 */
+  /** 主人 QQ（旧形态）：fs/config 自改工具的身份闸，等价于 masters: { qq }。 */
   master?: string;
   /** 各平台主人账号（多平台）：主人专属工具按会话平台取主人号； masters 与 master 都缺省则不注册这些工具。 */
   masters?: import("../channel/address.ts").MasterMap;
@@ -220,7 +220,7 @@ export interface FishOptions {
   exposeSubagentInternalTools?: ToolPackageDeps["exposeSubagentInternalTools"];
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。 */
   onSayCall?: (roundId: unknown) => void;
-  /** 重耗时工具 execute 入口的宿主回调：本轮第一次调用时发「正在执行」机械提示；restart 会 await 返回的 Promise。 */
+  /** 重耗时工具 execute 入口的宿主回调：本轮第一次调用时发「正在执行」机械提示；config 的 restart 会 await 返回的 Promise。 */
   onLongWork?: (tool: string, submissionId: unknown) => void | Promise<void>;
   /** draw 阶段进度机械提示（不过模型）：sketch=初采样完成、refine=二阶精修、detail=细节收尾；宿主经 outbox 立即发出。 */
   onDrawStage?: (roundId: unknown, stage: "sketch" | "refine" | "detail") => void;

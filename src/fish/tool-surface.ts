@@ -143,7 +143,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.onMemeIngestJobSettled ? { onMemeIngestJobSettled: options.onMemeIngestJobSettled } : {}),
     // 测试专用：旧主鱼面内核集成单测要求内部包也进工具面（生产永不设置）
     ...(options.exposeSubagentInternalTools ? { exposeSubagentInternalTools: true } : {}),
-    // 宿主侧 limits 与 react 是 FishOptions 硬性要求，这里只是统一交给 factory
+    // 宿主侧 react 回调保留给停用的 react 包与协议层直接调用（主鱼已不挂载 react，2026-12-16 工具面瘦身）
     react: options.react,
   };
   const surface = await loadToolSurface(packageDeps);
@@ -177,7 +177,8 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   }
 
   const registered = new Map(surface.tools.map((tool) => [tool.name, tool]));
-  for (const name of ["say_words", "say_media", "say_meme", "say_voice", "react"]) {
+  // 四个出口是硬前提（2026-12-16 工具面瘦身：react 已停用，不再是核心工具）
+  for (const name of ["say_words", "say_media", "say_meme", "say_voice"]) {
     if (!registered.has(name)) throw new Error(`核心工具未注册：${name}`);
   }
   // 全静态 eager 守卫（Review Focus #1）：任何工具都不得打 deferred: true，也不得再有 tool_search

@@ -60,7 +60,9 @@ say_link_not_allowed: 这个链接不是你这轮工具结果里出现过的（{
 busy_reply: 正在忙，稍等一下再叫我
 
 # 平台能力显式拒绝（多平台）：会话所在平台没有该能力时以工具错误返回，不静默降级、不拖出 TypeError
+# react 工具 2026-12-16 已停用（主鱼不再挂载），宿主贴表情回调 src/app/emit.ts 仍现读 react_no_target，故收在中心文件
 platform_unsupported_react: 这个平台不支持贴表情回应，这次没贴，也不要再试
+react_no_target: 这一轮没有可贴表情的目标消息，没贴上
 platform_unsupported_voice: 这个平台不支持发语音，这次没发也不占开口额度；想说的改用文字说，不要再试语音
 
 # fs 工具共用（read / grep / tree / write）的拒绝文案
@@ -100,7 +102,7 @@ tool_timeout: 这个工具卡住超过半分钟了，先别重试，换个办法
 # 只在 answer 轮发（有人正在等）；ambient / injection / 自己逛的破窗轮不发——没人问，
 # 冒一句「稍等」像和空气说话（src/working-receipt.ts 是唯一判定）。
 # 2026-12-15 工具全面异步化后主鱼画图 / 收表情都走 dispatch_*（受理后由主鱼自行 say_words，不发机械提示）：
-# working_draw* 与 draw_stage_* 只服务 /draw、/draw-direct 机械命令，working_video / working_restart 仍由直通工具触发，
+# working_draw* 与 draw_stage_* 只服务 /draw、/draw-direct 机械命令，working_video / working_restart 仍由直通工具触发（后者走 config 的 restart），
 # working_qwen_draw / working_meme_import / working_meme_add 仅余旧内核单测引用。
 working_video: 我去把这个视频翻出来看看，稍等
 working_draw: 在画了，单人一张大概两分钟，稍等一下下
@@ -167,6 +169,9 @@ cmd_compacted: 已压缩：{{tokens}} tokens 换成新页（原 {{entries}} 条/
 cmd_compact_skip: 这个会话没什么可压的
 cmd_new_ok: 已开启全新的空白私聊会话，之前的对话已清空。
 cmd_new_private_only: /new 仅支持在私聊中使用；群聊换页请用 /压缩。
+# 主人经 config(action=restart) 重启后，宿主启动恢复（src/app/lifecycle.ts）按 restart.notice.json 向原会话发的固定确认；
+# 2026-12-16 随 restart 并入 config 从工具包 messages.json 迁入中心（停用包不再持有 tool-messages）
+restart_done: 重启完成，配置已生效。
 cmd_personas: 可用人格：{{list}}（用 /切换人格 <名> 切换）
 cmd_switched: 切换完成，当前人格：{{persona}}
 cmd_bad_persona: 没有这个人格：{{persona}}。{{list}}

@@ -18,6 +18,7 @@ import { privateMemoryKeyOf } from "../src/memory/scope.ts";
 import { historyInputProjection } from "../src/compact.ts";
 import { formatLocalRoundTime, prependRoundTimeHint } from "../src/qq/round-input.ts";
 import { MemoryDoc, MemoryPrivateDoc, WatchDoc } from "../src/store.ts";
+import { GROUP_ONLY_TOOL_NAMES } from "../src/fish/prompt-inspect.ts";
 import {
   buildDiagnostics,
   calibratePromptFromDb,
@@ -247,6 +248,32 @@ test("withPersonaLore：按需召回仅拼入 userMessage，不污染 system pro
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("双向静态隔离：私聊剔除 5 个群聊专属工具后 deferred 归零、零 P0；群聊专属工具泄进私聊路由判 P0", async () => {
+  const priv = await inspectInitialSessionPrompt({ kind: "private", includeRemind: false });
+  const names = priv.tools.eager.map((t) => t.name);
+  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), ["dispatch_meme_ingest", "dispatch_research", "dispatch_sandbox", "remind", "watch"]);
+  for (const name of GROUP_ONLY_TOOL_NAMES) {
+    assert.ok(!names.includes(name), `私聊工具面不得含群聊专属工具 ${name}，实际：${names.join(",")}`);
+  }
+  assert.equal(names.length, 10, `私聊工具面必须恰好 10 个（9 共用 + config），实际：${names.join(",")}`);
+  assert.deepEqual([...priv.tools.privateOnlyTools], ["config"]);
+  assert.deepEqual([...priv.tools.groupOnlyTools], [], "私聊送模工具面里不得出现群聊专属工具");
+  assert.deepEqual(priv.tools.deferred, [], "群聊专属工具是会话级静态剔除，不得被计为 deferred 残留");
+  assert.equal(priv.diagnostics.filter((d) => d.severity === "P0").length, 0, `私聊路由 P0 应清零：${JSON.stringify(priv.diagnostics)}`);
+
+  // buildDiagnostics 向后兼容：不传 groupOnlyTools 时既有调用零变化；群聊 / root 带群聊专属工具是预期
+  const base = { rawMessages: [], leadingContentChars: 0, sections: [], privateOnlyTools: [] as string[] };
+  assert.deepEqual(buildDiagnostics({ kind: "private", ...base }), []);
+  assert.deepEqual(buildDiagnostics({ kind: "group", ...base, groupOnlyTools: ["watch", "remind"] }), [], "群聊允许群聊专属工具");
+  assert.deepEqual(buildDiagnostics({ kind: "root", ...base, groupOnlyTools: ["watch"] }), [], "worker / root 路由不剔除群聊专属工具");
+  // 私聊泄露门禁：与 group_chat_exposes_private_tools 对称的 P0
+  const leak = buildDiagnostics({ kind: "private", ...base, groupOnlyTools: ["remind", "watch"] });
+  assert.equal(leak.length, 1);
+  assert.equal(leak[0]?.code, "private_chat_exposes_group_tools");
+  assert.equal(leak[0]?.severity, "P0");
+  assert.ok(leak[0]?.message.includes("remind, watch"), leak[0]?.message);
 });
 
 test("buildDiagnostics 回归守卫：准确检出全部 P0/P1 诊断（含全静态 eager 与私聊专属工具隔离）", () => {

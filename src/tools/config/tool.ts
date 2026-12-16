@@ -1,16 +1,17 @@
 /**
- * config —— 统一配置工具：fish.config.json 受控字段 + config/models.json 角色表（仅主人私聊）。
+ * config —— 统一配置工具：fish.config.json 受控字段 + config/models.json 角色表 + 重启（仅主人私聊）。
  *
  * 两份受控配置、一个入口：
  *   ① fish.config.json 受控字段（白名单制）：校验规格与 parseFile 同源（../../fish-config.ts 的
  *      FISH_CONFIG_FIELDS），逐字段标注热加载 / 需重启，非法或越界的值直接拒绝、不落盘；
  *   ② config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image / image + 子代理 worker / news / research / eh / sandbox / repo）与 models.byGroup 按会话覆盖
  *      （群键 = QQ 裸群号 / <platform>:<id>；私聊统一用 "private"，所有平台的主人私聊共用）：
- *      写盘后由运维流程 restart 生效，对话角色必须能在所选 provider 清单里查到，wan_image / image 为透传通道不校验模型名；
- *   ③ 读现状：read / models_list 一次看清两份配置的当前生效值（含逐字段生效时机）。
+ *      写盘后由 action=restart 生效，对话角色必须能在所选 provider 清单里查到，wan_image / image 为透传通道不校验模型名；
+ *   ③ 读现状：read / models_list 一次看清两份配置的当前生效值（含逐字段生效时机）；
+ *   ④ restart：重启自己让代码、配置、人格书的改动生效（2026-12-16 由独立 restart 工具并入，实现在 ./restart.ts）。
  *
  * 身份闸是双重的（二者缺一即以 tool 错误拒绝，群内轮一律拒绝）：
- *   1. 触发者 = 主人：与 fs / restart 同源，机械判 triggerOf 的 userId（../fs-shared.ts）；
+ *   1. 触发者 = 主人：与 fs 同源，机械判 triggerOf 的 userId（../fs-shared.ts）；
  *   2. 会话 = 主人私聊：chatKeyOf（FishOptions → packageDeps 接线）解析当前会话的原始 chatKey，
  *      必须是该平台主人的私聊（qq:private:<MASTER_QQ> / wechat:private:<MASTER_WECHAT>）。
  *      chatKeyOf 缺失时无法机械判定，同样拒绝（fail closed）。
@@ -33,10 +34,11 @@ import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import { FISH_CONFIG_PATH, MODELS_CONFIG_PATH } from "../../paths.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { assertTriggeredByMaster, hasAnyMasterConfigured, isMasterPrivateConversation, type SnapshotApi } from "../fs-shared.ts";
+import { scheduleMasterRestart } from "./restart.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface ConfigArgs {
-  action: "read" | "set" | "models_list" | "models_probe" | "models_switch" | "models_clear" | "models_disable";
+  action: "read" | "set" | "models_list" | "models_probe" | "models_switch" | "models_clear" | "models_disable" | "restart";
   field?: string;
   value?: unknown;
   role?: string;
@@ -336,6 +338,12 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     execute: async (args, api, context) => {
       // 双重身份闸：主人触发 + 主人私聊会话（群内轮 tool error 拒绝）
       await assertMasterPrivateRound(api as never, context);
+
+      // 重启：双闸已过，直接调度（落 restart.notice.json + 延迟退出；完成后的固定确认由宿主发送）
+      if (args.action === "restart") {
+        const text = await scheduleMasterRestart(deps, api as never, context);
+        return { output: [{ type: "text", text }] };
+      }
 
       if (args.action === "read") {
         console.log("[鱼缸] config read");

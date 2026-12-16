@@ -6,7 +6,7 @@
  *  2. 存量会话的 pi.agent 钉着启动时的 model 引用：换模型后旧引用查不到 provider，
  *     每轮直接 no_model；这里把 model 对齐回当前配置，不动 extensions/cwd。
  *  3. 存量会话的工具面钉着旧库形态（tools 全量 + tool_search 时代的 modelTools.add）：按 sessionToolChangeFor
- *     重新落盘（群聊 / worker / 未知键剔除 config，私聊全量）并清空 modelTools，全静态 eager 下旧库重启即对齐。
+ *     重新落盘（群聊 / worker / 未知键剔除 config，私聊剔除 5 个群聊专属工具）并清空 modelTools，全静态 eager 下旧库重启即对齐。
  */
 import { configure, type ConversationId, type Harness } from "@earendil-works/pi-durable";
 import { ChatsDoc } from "../store.ts";

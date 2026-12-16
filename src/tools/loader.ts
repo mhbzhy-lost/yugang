@@ -22,14 +22,15 @@
  * messages.json 格式），但不进 tools / manifests，factory 不调用，disabled 包的
  * tool-messages 也不并入 active messages 合并视图；目录与源码保留作兼容，不得删目录规避校验。
  *
- * 子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES，2026-12-15 工具全面异步化 Spec §2.4）：23 个已下沉为
- * 异步子代理内核的旧主鱼工具包（draw / search / browser / sandbox_* / read / meme_import …），与 disabled 包
+ * 子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES，2026-12-15 工具全面异步化 Spec §2.4）：24 个已下沉为
+ * 异步子代理内核的旧主鱼工具包（draw / search / browser / sandbox_* / read / meme_import / slang_lookup …），与 disabled 包
  * 同款待遇——完整性校验照旧、不进主鱼 tools / manifests / 中心 messages、factory 不调用；区别是它们的目录、
  * 内核与单测仍是 /draw 命令、画图工作流 JSON 与各子代理 bundle 的事实源，且 tool-messages 经下面单独构造的
- * 「子代理视图」只喂给 6 个 dispatch_* 派单内核（它们转调的内核从 deps.prompts.messages 现读回执）。
+ * 「子代理视图」只喂给 4 个 dispatch_* 派单内核（它们转调的内核从 deps.prompts.messages 现读回执）。
  *
- * 全部已启用工具一律 eager：四个出口 say_*、轻回应 react、6 个 dispatch_*、job_control 与 9 个同步直通工具
- * 在每个会话里都静态可见（factory 本体不写 deferred，loader 也不加）。
+ * 全部已启用工具一律 eager：四个出口 say_*、4 个 dispatch_*、job_control 与 6 个同步直通工具（look / meme / video /
+ * remind / watch / config）在每个会话里都静态可见（factory 本体不写 deferred，loader 也不加）；群聊 / 私聊的可见差异
+ * 由 sessionToolChangeFor 在建会话时静态落盘（2026-12-16 工具面瘦身：群聊 14 / 私聊 10）。
  */
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -85,7 +86,7 @@ import { createWriteTool } from "./write/tool.ts";
 import { createWanGifTool } from "./wan_gif/tool.ts";
 import { createXSearchTool } from "./x_search/tool.ts";
 
-/** 全部工具包的 Node factory（主鱼 21 + 子代理内部 23 + 停用 3）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
+/** 全部工具包的 Node factory（主鱼 15 + 子代理内部 24 + 停用 8 = 47）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   ammo_list: createAmmoListTool,
   ammo_submit: createAmmoSubmitTool,
@@ -145,16 +146,21 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
  *  - now：已改为每轮用户输入头部直接注入 `[当前时间 YYYY-MM-DD 周X HH:mm]` 本地时间锚点，无需再占目录与工具轮次
  *  - bili_video：2026-12-16 工具面瘦身并入 video 的 `mode: "card"`（内核 buildBiliVideoReport 仍被 video 复用，目录保留）
  *  - dispatch_eh：2026-12-16 工具面瘦身作为薄分流并入 dispatch_research 的 `mode: "eh"`（EH 内核 src/subagents/eh 仍被复用，目录保留）
+ *  - restart：2026-12-16 工具面瘦身并入 config 的 `action: "restart"`（实现迁至 src/tools/config/restart.ts，本包 tool.ts 只剩薄委托）
+ *  - dispatch_repo：2026-12-16 停用（主人代码助理无需求；内核 src/subagents/repo 与单测原样保留）
+ *  - react：2026-12-16 停用（主鱼不再挂载贴表情；宿主 FishOptions.react 回调保留给协议层直接调用）
  */
-export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set(["ammo_list", "ammo_submit", "now", "bili_video", "dispatch_eh"]);
+export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set([
+  "ammo_list", "ammo_submit", "now", "bili_video", "dispatch_eh", "restart", "dispatch_repo", "react",
+]);
 
 /**
- * 子代理内部包（2026-12-15 工具全面异步化 Spec §2.4，23 个）：已下沉为异步子代理内核的旧主鱼工具包。
+ * 子代理内部包（2026-12-15 工具全面异步化 Spec §2.4，24 个）：已下沉为异步子代理内核的旧主鱼工具包。
  * 完整性校验照旧（孤儿 manifest / 孤儿 factory / 缺 tool.ts / messages.json 非法都仍报错），但不进主鱼
  * tools / manifests / 中心 messages 合并视图、factory 不调用；目录、内核与单测原样保留，不得删目录规避校验。
- * 主鱼经 6 个 dispatch_*（SUBAGENT_DISPATCH_TOOL_PACKAGES）间接触达；tool-messages 只喂给派单内核的「子代理视图」。
+ * 主鱼经 4 个 dispatch_*（SUBAGENT_DISPATCH_TOOL_PACKAGES）间接触达；tool-messages 只喂给派单内核的「子代理视图」。
  *  - 画师：draw / qwen_draw / draw_remote / wan_gif / tags（54 份工作流 JSON 与角色词表仍是 /draw 与内核单测的事实源）
- *  - 调研：search / x_search / bili_search / browser
+ *  - 调研：search / x_search / bili_search / browser / slang_lookup（梗百科只由 dispatch_research 内部调用，每轮 [梗参考] 预匹配注入不受影响）
  *  - EH：eh_browse
  *  - 沙盒：sandbox_exec / sandbox_read / sandbox_write / sandbox_edit / sandbox_grep / sandbox_import / sandbox_export
  *  - 代码助理：read / grep / tree / write
@@ -162,16 +168,16 @@ export const DISABLED_TOOL_PACKAGES: ReadonlySet<string> = new Set(["ammo_list",
  */
 export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
   "draw", "qwen_draw", "draw_remote", "wan_gif", "tags",
-  "search", "x_search", "bili_search", "browser",
+  "search", "x_search", "bili_search", "browser", "slang_lookup",
   "eh_browse",
   "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_import", "sandbox_export",
   "read", "grep", "tree", "write",
   "meme_import", "meme_add",
 ]);
 
-/** 异步派单入口（极薄四件套壳，转调 src/subagents/<name>/dispatch-tool.ts）：唯一能看到子代理视图文案的主鱼工具（dispatch_eh 已并入 dispatch_research 的 EH 分支）。 */
+/** 异步派单入口（极薄四件套壳，转调 src/subagents/<name>/dispatch-tool.ts）：唯一能看到子代理视图文案的主鱼工具（dispatch_eh 已并入 dispatch_research 的 EH 分支，dispatch_repo 已停用）。 */
 export const SUBAGENT_DISPATCH_TOOL_PACKAGES: ReadonlySet<string> = new Set([
-  "dispatch_draw", "dispatch_research", "dispatch_sandbox", "dispatch_repo", "dispatch_meme_ingest",
+  "dispatch_draw", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest",
 ]);
 
 /** loader 的产出：已启用工具的注册对象与 manifest（同序，按工具名排序）。 */
@@ -202,7 +208,7 @@ export async function loadToolSurface(deps: ToolPackageDeps): Promise<ToolSurfac
     DISABLED_TOOL_PACKAGES.has(name) || (!exposeInternal && SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name));
   const activeManifests = new Map([...manifests].filter(([name]) => !hidden(name)));
   mergeToolMessages(activeManifests, deps.prompts.messages);
-  // 子代理视图：中心视图的拷贝 + 23 个内部包的 tool-messages，只喂给 6 个 dispatch_* 的 factory（薄壳转调的
+  // 子代理视图：中心视图的拷贝 + 24 个内部包的 tool-messages，只喂给 4 个 dispatch_* 的 factory（薄壳转调的
   // src/subagents/<name>/dispatch-tool.ts 内核从 deps.prompts.messages 现读自己与底层内核的回执）。与中心视图同样
   // 禁止 key 撞车；主鱼任何代码都拿不到这份 map（防内部回执泄进主鱼模型可见面）。
   const subagentManifests = new Map([...manifests].filter(([name]) => !exposeInternal && SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));

@@ -1,9 +1,9 @@
 ---
 name: config
-description: 查看、探测或修改自己的运行配置：fish.config.json 受控字段与 config/models.json 角色表及按群 / 私聊覆盖；只有主人在私聊里能用，标「需重启」的改动要重启进程才生效。
+description: 查看、探测或修改自己的运行配置，或重启自己：fish.config.json 受控字段与 config/models.json 角色表及按群 / 私聊覆盖，以及 restart；只有主人在私聊里能用，标「需重启」的改动要重启进程才生效。
 ---
 
-查看和修改你自己的运行配置，两个能力：fish.config.json 的行为参数、config/models.json 的模型角色表（含按群 / 私聊覆盖）。
+查看和修改你自己的运行配置，三个能力：fish.config.json 的行为参数、config/models.json 的模型角色表（含按群 / 私聊覆盖）、重启自己。
 只有主人在私聊里发起的轮次才能用，群里调用一律被拒。
 
 - `read`：一次看清两边现状——受控字段的当前生效值（含生效时机）和角色表及按群覆盖现状。
@@ -21,8 +21,12 @@ description: 查看、探测或修改自己的运行配置：fish.config.json �
   - `models_list` 按会话键逐行列出覆盖（如 `byGroup[174408629]`、`byGroup[private]`），`null` 显示为 `off`。私聊主模型要换本地模型时写 `group: "private"`，全局 `main` 保持不动，群聊不受影响；私聊的兜底链若要回落到线上模型，需手工在 `config/models.json` 的 `byGroup["private"].fallbacks.main` 里写（本工具不写 `fallbacks`）。
   - `drawer` 是本地 `draw` 工具背后云端专职画图 Agent 用的模型，`browser` 是隔离浏览器子代理使用的模型，省略即回退 `main`。6 个子代理角色都是可选的：`worker` 是通用子代理的缺省模型，`news` 给独立新闻 Agent，`research` 给调研与浏览 Agent，`eh` / `sandbox` / `repo` 分别给 EH、沙盒、主人代码助理 Agent；不配时按固定回落链走（`news` 回落 `main`，`research` 回落 `browser` → `worker` → `main`，其余回落 `worker` → `main`，全部最终兜到该群 `main`），想单独指定就配对应角色。远程生图 `draw_remote` 由 fish.config.json 的 `drawRemote` 热配置决定（主人要换通道就 `set drawRemote.provider`，换模型就 `set drawRemote.models.<通道>`，不要用 `models_switch` 去切 `image`）。`embedding` 全局独占且仅作只读展示，如需修改请手动编辑 `config/models.json` 后重启。
 
+- `restart`：重启自己，让代码、配置、人格书的改动生效。只在主人明确让你重启时用；它没有其它参数，想解释为什么重启、
+  重启前想交代什么，先把要说的话说完再调它（调了之后 1.5 秒进程退出）。重启完成后宿主会自动向这个会话发一条固定确认，
+  不需要（也没法）提前留话。
+
 主人没让改就别自己动。改完回话说清楚改了什么、什么时候生效；标「需重启」的字段
-要提醒主人调 restart。每次改动都会留审计日志。
+要提醒主人用本工具的 `restart`。每次改动都会留审计日志。
 
 fish.config.json 受控字段白名单（生效时机逐字段标注）：
 

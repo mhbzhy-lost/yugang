@@ -52,12 +52,12 @@ import {
   type WatchedPerson,
 } from "../store.ts";
 import { DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../tools/loader.ts";
-import { PRIVATE_ONLY_TOOL_NAMES } from "../tools/catalog.ts";
+import { GROUP_ONLY_TOOL_NAMES, PRIVATE_ONLY_TOOL_NAMES } from "../tools/catalog.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
 import { fileURLToPath } from "node:url";
 
-export { PRIVATE_ONLY_TOOL_NAMES };
+export { GROUP_ONLY_TOOL_NAMES, PRIVATE_ONLY_TOOL_NAMES };
 
 const INSPECT_CLOUD_PROVIDER = "inspect-cloud";
 const DEFAULT_MASTER_QQ = "2928390812";
@@ -168,7 +168,7 @@ export interface PromptInspectReport {
       schemaChars: number;
       totalChars: number;
     }[];
-    /** 已启用但未进送模工具面的工具：主鱼全静态 eager 下必须为空（有值即有人重新引入了 deferred）。 */
+    /** 已启用但未进送模工具面的工具：主鱼全静态 eager 下必须为空（有值即有人重新引入了 deferred）；会话级静态剔除（私聊剔群聊专属 / 非私聊剔 config）不计入。 */
     deferred: {
       name: string;
       descriptionChars: number;
@@ -177,6 +177,8 @@ export interface PromptInspectReport {
     eagerTotalChars: number;
     /** 送模工具面里实际出现的私聊专属工具（config）：群聊 / worker / root 路由必须为空。 */
     privateOnlyTools: string[];
+    /** 送模工具面里实际出现的群聊专属工具（remind / watch / dispatch_research / dispatch_sandbox / dispatch_meme_ingest）：私聊路由必须为空。 */
+    groupOnlyTools: string[];
     disabledPackages: string[];
     /** 已下沉为子代理内核、不进主鱼工具面的旧工具包（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES）。 */
     subagentInternalPackages: string[];
@@ -360,6 +362,8 @@ export interface PromptMatrixRow {
   deferredTools: number;
   /** 送模工具面里实际出现的私聊专属工具：群聊路由必须为空。 */
   privateOnlyTools: string[];
+  /** 送模工具面里实际出现的群聊专属工具：私聊路由必须为空。 */
+  groupOnlyTools: string[];
   p0Count: number;
   p1Count: number;
   diagnosticCodes: string[];
@@ -574,6 +578,8 @@ export function buildDiagnostics(params: {
   leadingContentChars: number;
   sections: readonly CollapsedSectionInfo[];
   privateOnlyTools: readonly string[];
+  /** 送模工具面里实际出现的群聊专属工具（可选，保持既有直接调用向后兼容）：私聊路由非空即 P0。 */
+  groupOnlyTools?: readonly string[];
   deferredToolCount?: number;
 }): PromptInspectDiagnostic[] {
   const diags: PromptInspectDiagnostic[] = [];
@@ -632,6 +638,16 @@ export function buildDiagnostics(params: {
       code: "group_chat_exposes_private_tools",
       severity: "P0",
       message: `${kind === "group" ? "群聊" : kind}会话工具面暴露私聊专属工具（${privateOnlyTools.length} 个：${privateOnlyTools.join(", ")}）。`,
+    });
+  }
+  // 群聊专属工具（remind / watch / dispatch_research / dispatch_sandbox / dispatch_meme_ingest）同样由 sessionToolChangeFor
+  // 在私聊建会话时静态剔除（2026-12-16 工具面瘦身 §2.5）：私聊路由一个都不能出现，与上一条对称
+  const groupOnlyTools = params.groupOnlyTools ?? [];
+  if (kind === "private" && groupOnlyTools.length > 0) {
+    diags.push({
+      code: "private_chat_exposes_group_tools",
+      severity: "P0",
+      message: `私聊会话工具面暴露群聊专属工具（${groupOnlyTools.length} 个：${groupOnlyTools.join(", ")}）。`,
     });
   }
 
@@ -999,9 +1015,10 @@ export async function inspectInitialSessionPrompt(
     const toolsRoot = fileURLToPath(new URL("../tools/", import.meta.url));
     const manifestByName = loadToolManifests(toolsRoot, { memeTags: fish.prompts.memeTags });
 
-    // 已启用但没进送模工具面、也不是会话级静态剔除的私聊专属工具 = deferred 残留：全静态 eager 下必须为空
+    // 已启用但没进送模工具面、也不是本路由预期静态剔除集（私聊剔群聊专属、其余剔 config）的工具 = deferred 残留：全静态 eager 下必须为空
+    const staticallyRemoved = kind === "private" ? GROUP_ONLY_TOOL_NAMES : PRIVATE_ONLY_TOOL_NAMES;
     const deferred = fish.toolNames
-      .filter((name) => !eagerSet.has(name) && !PRIVATE_ONLY_TOOL_NAMES.has(name))
+      .filter((name) => !eagerSet.has(name) && !staticallyRemoved.has(name))
       .map((name) => {
         const m = manifestByName.get(name);
         return {
@@ -1011,8 +1028,10 @@ export async function inspectInitialSessionPrompt(
         };
       });
 
-    // 送模工具面里实际出现的私聊专属工具：群聊 / worker / root 必须为空，私聊允许
-    const privateOnlyTools = eagerToolsRaw.map((tool) => tool.name).filter((name) => PRIVATE_ONLY_TOOL_NAMES.has(name));
+    // 送模工具面里实际出现的私聊专属工具：群聊 / worker / root 必须为空，私聊允许；群聊专属工具则私聊必须为空
+    const eagerNames = eagerToolsRaw.map((tool) => tool.name);
+    const privateOnlyTools = eagerNames.filter((name) => PRIVATE_ONLY_TOOL_NAMES.has(name));
+    const groupOnlyTools = eagerNames.filter((name) => GROUP_ONLY_TOOL_NAMES.has(name));
 
     const diagnostics = buildDiagnostics({
       kind,
@@ -1020,6 +1039,7 @@ export async function inspectInitialSessionPrompt(
       leadingContentChars: leadingChars,
       sections,
       privateOnlyTools,
+      groupOnlyTools,
       deferredToolCount: deferred.length,
     });
 
@@ -1064,6 +1084,7 @@ export async function inspectInitialSessionPrompt(
         deferred,
         eagerTotalChars,
         privateOnlyTools,
+        groupOnlyTools,
         disabledPackages: [...DISABLED_TOOL_PACKAGES].sort(),
         subagentInternalPackages: [...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(),
       },
@@ -2115,6 +2136,7 @@ export async function inspectPromptMatrix(options?: {
       eagerTotalChars: report.tools.eagerTotalChars,
       deferredTools: report.tools.deferred.length,
       privateOnlyTools: report.tools.privateOnlyTools,
+      groupOnlyTools: report.tools.groupOnlyTools,
       p0Count: report.diagnostics.filter((d) => d.severity === "P0").length,
       p1Count: report.diagnostics.filter((d) => d.severity === "P1").length,
       diagnosticCodes: report.diagnostics.map((d) => d.code),

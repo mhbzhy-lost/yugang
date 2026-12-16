@@ -33,7 +33,8 @@ import { drawCommandAllowed } from "../src/commands/draw.ts";
 import { InboundVideoStore } from "../src/media/inbound-video.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
-import { mergeToolMessages } from "../src/tools/loader.ts";
+import { DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
+import { DATA_HOME } from "../src/paths.ts";
 import type { AdapterCapabilities } from "../src/channel/types.ts";
 
 const ctx = { span: () => ({}) } as never;
@@ -226,6 +227,89 @@ test("多平台主人闸：config / write / restart 对微信主人私聊放行�
   await assert.rejects(() => restartStranger.execute({} as never, masterApi("conv-wx-group"), ctx), locked);
   const watchStranger = createWatchTool(manifests.get("watch")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
   await assert.rejects(() => watchStranger.execute({ action: "list" } as never, masterApi("conv-wx-group"), ctx), locked);
+});
+
+test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触发 onLongWork、落盘 restart.notice.json 并回 ok: restarting", async (t) => {
+  const { prompts, manifests } = loadMergedManifests();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-restart-"));
+  const modelsPath = join(mediaRoot, "models.json");
+  writeFileSync(modelsPath, "{}");
+  const masters = { qq: "1001", wechat: "wx_master" };
+  const noticePath = join(DATA_HOME, "restart.notice.json");
+  // 容器形态：不再 spawn 第二条鱼（测试进程里更不能）；退出走 onRestartExit 无副作用桩
+  const prevContainer = process.env.YUGANG_CONTAINER;
+  process.env.YUGANG_CONTAINER = "1";
+  t.after(() => {
+    if (prevContainer === undefined) delete process.env.YUGANG_CONTAINER;
+    else process.env.YUGANG_CONTAINER = prevContainer;
+    rmSync(noticePath, { force: true });
+    rmSync(mediaRoot, { recursive: true, force: true });
+  });
+  rmSync(noticePath, { force: true });
+
+  // schema：action 枚举含 restart，且 0 新增属性（仍是 action / field / value / role / group / provider / model）
+  const schema = manifests.get("config")!.parameters as { properties?: Record<string, unknown> };
+  const action = schema.properties?.["action"] as { enum?: string[] };
+  assert.ok(action.enum?.includes("restart"), "config 的 action 枚举必须含 restart");
+  assert.deepEqual(
+    Object.keys(schema.properties ?? {}).sort(),
+    ["action", "field", "group", "model", "provider", "role", "value"],
+    "并入 restart 不得新增任何属性",
+  );
+
+  const longWork: string[] = [];
+  let exits = 0;
+  const depsFor = (chatKey: string, userId: string | number) => ({
+    prompts,
+    mediaRoot,
+    modelsPath,
+    masters,
+    triggerOf: () => ({ mentionsBot: false, userId }),
+    chatKeyOf: () => chatKey,
+    now: () => 1700000000000,
+    onLongWork: (tool: string, round: unknown) => {
+      longWork.push(`${tool}:${String(round)}`);
+    },
+    onRestartExit: (code: number) => {
+      exits += code === 0 ? 1 : 0;
+    },
+  });
+  const lockedTexts = [prompts.messages["fs_locked"], prompts.messages["config_locked"]].filter((s): s is string => typeof s === "string");
+  const locked = (error: unknown): boolean => error instanceof Error && lockedTexts.some((text) => error.message.includes(text));
+
+  // 群聊会话：即使是主人也被私聊闸拒绝
+  const configGroup = createConfigTool(manifests.get("config")!, depsFor("wechat:group:room_1", "wx_master") as never)!;
+  await assert.rejects(() => configGroup.execute({ action: "restart" } as never, masterApi("conv-wx-group"), ctx), locked, "群聊里的 restart 被私聊闸拒绝");
+  // 非主人在主人私聊：被主人闸拒绝
+  const configStranger = createConfigTool(manifests.get("config")!, depsFor("wechat:private:wx_master", "wx_other") as never)!;
+  await assert.rejects(() => configStranger.execute({ action: "restart" } as never, masterApi("conv-wx"), ctx), locked, "非主人的 restart 被主人闸拒绝");
+  assert.deepEqual(longWork, [], "被闸拒绝的调用不触发宿主提示");
+  assert.equal(existsSync(noticePath), false, "被闸拒绝的调用不落盘重启通知");
+
+  // 主人私聊：放行
+  const config = createConfigTool(manifests.get("config")!, depsFor("wechat:private:wx_master", "wx_master") as never)!;
+  const result = await config.execute({ action: "restart" } as never, masterApi("conv-wx", "round-7"), ctx);
+  assert.deepEqual(result, { output: [{ type: "text", text: "ok: restarting" }] });
+  assert.deepEqual(longWork, ["restart:round-7"], "触发宿主「我去重启一下」机械提示");
+  assert.ok(existsSync(noticePath), "落盘 restart.notice.json");
+  assert.deepEqual(JSON.parse(readFileSync(noticePath, "utf8")), { conversationId: "conv-wx", key: "1700000000000" }, "只记会话定位信息，不保存模型文本");
+  // 延迟退出走 onRestartExit 测试桩（不真退出）：给出口工具留的 1.5 秒窗口到期后触发一次
+  await new Promise((resolve) => setTimeout(resolve, 1700));
+  assert.equal(exits, 1, "延迟退出恰好经过一次 onRestartExit(0)");
+
+  // 宿主重启回执 restart_done 迁入中心 prompt/messages.md 且不退化；restart 包不再持有 messages.json（避免 47 包全量合并撞车）
+  assert.equal(prompts.messages["restart_done"], "重启完成，配置已生效。");
+  assert.equal(existsSync(join(TOOL_ROOT, "restart", "messages.json")), false);
+  assert.equal(manifests.get("restart")!.messages["restart_done"], undefined);
+
+  // 停用 / 内部包集合口径
+  assert.equal(DISABLED_TOOL_PACKAGES.has("restart"), true);
+  assert.equal(DISABLED_TOOL_PACKAGES.has("dispatch_repo"), true);
+  assert.equal(DISABLED_TOOL_PACKAGES.has("react"), true);
+  assert.equal(SUBAGENT_INTERNAL_TOOL_PACKAGES.has("slang_lookup"), true);
+  // 停用的 restart 旧包只剩薄委托：仍按主人闸拒绝非主人
+  const legacy = createRestartTool(manifests.get("restart")!, depsFor("wechat:private:wx_master", "wx_other") as never)!;
+  await assert.rejects(() => legacy.execute({} as never, masterApi("conv-wx"), ctx), locked, "restart 旧包薄委托仍核主人");
 });
 
 test("drawCommandAllowed：按会话平台判主人（跨平台值不匹配）、非主人按 QQ 群白名单", () => {

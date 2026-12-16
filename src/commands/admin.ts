@@ -71,7 +71,7 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
       return { text: String(fish.prompts.messages["busy_reply"] ?? "[busy]") };
     }
     await conv.reset(undefined, deps.ctx);
-    // 与建会话 / 启动对齐同一口径（sessionToolChangeFor）：私聊 → tools null（全量含 config）；modelTools 清空旧库残留
+    // 与建会话 / 启动对齐同一口径（sessionToolChangeFor）：私聊 → 剔除 5 个群聊专属（共用 9 + config）；modelTools 清空旧库残留
     await fish.harness.commit(async (tx) => {
       await configure(tx, conv.id, { tools: fish.sessionToolChangeFor(msg.chatKey), modelTools: null });
     }, deps.ctx);
