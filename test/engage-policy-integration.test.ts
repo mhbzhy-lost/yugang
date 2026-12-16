@@ -167,11 +167,14 @@ interface FinishedRound {
   busyAtCallback: boolean;
 }
 
-function setupEngine() {
+/**
+ * 装配轮引擎。传入 `conv` 时用它替换默认的「零 entry」假会话（图片滞留链路需要能落 entry、回放 contributions 并处理 write）。
+ */
+function setupEngine(convOverride?: Conversation) {
   const submissions: SubmittedRound[] = [];
   let duringWait: ((subId: string) => void) | undefined;
   let subSeq = 0;
-  const conv = {
+  const conv = convOverride ?? ({
     id: CONV_ID,
     context: async () => ({ entries: [], head: undefined }),
     submit: async (input: { type: string; content?: unknown }) => {
@@ -179,7 +182,7 @@ function setupEngine() {
       const subId = `sub-${++subSeq}`;
       return { id: subId, wait: async () => (duringWait?.(subId), { status: "done" }) };
     },
-  } as unknown as Conversation;
+  } as unknown as Conversation);
 
   // 最小宿主鱼：真实 prompt 文案 + 记忆 / lore / 换页 / 补发全部空转
   state.setFish({
@@ -379,4 +382,113 @@ test("接线守卫：runtime.ts 装配策略中间件并注入轮引擎与入站
   const pipelineSrc = readFileSync(join(ROOT, "src", "inbound", "pipeline.ts"), "utf8");
   assert.ok(pipelineSrc.includes("hasForward: true"), "合集父消息必须标 hasForward 进 recent");
   assert.ok(pipelineSrc.includes("deps.onPolicyInbound?.("), "入站必须回调 onPolicyInbound");
+});
+
+// ───────────────────────── 群聊图片按 Planner 窗口延迟剥离（Spec §3.7 / Task 7） ─────────────────────────
+
+/** 能落 entry、按真实 `Message[]` 形态回放 contributions、应用 `fish.image_strip` write 的假会话（entry id 从 1 递增）。 */
+function imageAwareConv() {
+  type Message = { role: "user"; content: unknown };
+  type Entry = { id: number; kind: string; messages: Message[] };
+  const entries: Entry[] = [];
+  const writes: { kind: string; targets: number[] }[] = [];
+  let subSeq = 0;
+  const imageBlockCount = (entryId: number): number =>
+    (entries.find((e) => e.id === entryId)?.messages ?? [])
+      .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+      .filter((block) => (block as { type?: unknown })?.type === "image").length;
+  const conv = {
+    id: CONV_ID,
+    context: async () => ({
+      entries: entries.map((e) => ({ id: e.id, kind: e.kind })),
+      contributions: entries.map((e) => e.messages),
+      head: undefined,
+    }),
+    submit: async (input: { type: string; content?: unknown; entry?: { kind: string; edits?: unknown } }) => {
+      const subId = `sub-${++subSeq}`;
+      let entryId: number | undefined;
+      if (input.type === "input") {
+        // 与真实 conv.submit 一致：不带 entry 的提交（如 continue 回退、零出口补跑）不落 entry
+        if (input.entry) {
+          entryId = entries.length + 1;
+          entries.push({ id: entryId, kind: "pi.user", messages: [{ role: "user", content: input.content }] });
+        }
+      } else if (input.type === "write" && input.entry?.kind === "fish.image_strip") {
+        const edits = (input.entry.edits ?? []) as { target: number; action: string; messages: Message[] }[];
+        const targets: number[] = [];
+        for (const edit of edits) {
+          if (edit.action !== "replace") continue;
+          const entry = entries.find((e) => e.id === edit.target);
+          if (!entry) continue;
+          entry.messages = edit.messages;
+          targets.push(edit.target);
+        }
+        writes.push({ kind: input.entry.kind, targets });
+      }
+      return {
+        id: subId,
+        wait: async () => ({ status: "done", ...(entryId !== undefined ? { entry: entryId } : {}) }),
+        status: async () => ({ status: "done" }),
+      };
+    },
+  } as unknown as Conversation;
+  return { conv, writes, imageBlockCount };
+}
+
+test("submitRound：群聊带图轮按 Planner 10 条窗口延迟剥离，滑出窗口 / 预算超限 / 无 maxArrivalSeq 才剥离", async () => {
+  const fake = imageAwareConv();
+  const h = setupEngine(fake.conv);
+  const IMG = (tag: string) => ({ type: "image" as const, data: Buffer.from(tag).toString("base64"), mimeType: "image/jpeg" });
+  const recentOf = (from: number, to: number): RecentChatMessage[] => {
+    const list: RecentChatMessage[] = [];
+    for (let seq = from; seq <= to; seq++) list.push(recentEntry(seq, `消息${seq}`));
+    return list;
+  };
+  const round = (text: string, imageBlocks: unknown[], maxArrivalSeq?: number) =>
+    h.engine.submitRound({
+      chatKey: CHAT,
+      conv: h.conv,
+      content: text,
+      trigger: { mentionsBot: true, kind: "answer", messageId: 1 },
+      reply: false,
+      imageBlocks: imageBlocks as never,
+      ...(maxArrivalSeq !== undefined ? { maxArrivalSeq } : {}),
+    });
+
+  // 第 1 轮：带图（seq 1–3）→ 轮结束仍在 Planner 窗口内，绝不剥离
+  state.recent.set(CHAT, recentOf(1, 3));
+  await round("看这张图", [IMG("a")], 3);
+  assert.equal(fake.writes.length, 0, "窗口内不写 image_strip");
+  assert.equal(fake.imageBlockCount(1), 1, "第 1 轮的 image block 保留");
+  assert.equal(state.inFlight.isBusy(CONV_ID), false, "轮结束后在途登记必须释放");
+
+  // 第 2 轮：recent 推进到 3–12（下界 3）→ 第 1 轮 maxArrivalSeq=3 仍在窗口内；本轮 2 个 block，滞留合计 3 ≤ 3
+  state.recent.set(CHAT, recentOf(3, 12));
+  await round("再看这张", [IMG("b"), IMG("c")], 12);
+  assert.equal(fake.writes.length, 0, "两轮共 3 个 block 都在窗口内：不剥离");
+  assert.equal(fake.imageBlockCount(1), 1);
+  assert.equal(fake.imageBlockCount(2), 2);
+
+  // 第 3 轮：recent 推进到 13–22（下界 13）→ 第 1、2 轮滑出窗口，一次 write 剥离 entry 1、2；本轮保留
+  state.recent.set(CHAT, recentOf(13, 22));
+  await round("第三张", [IMG("d")], 22);
+  assert.equal(fake.writes.length, 1, "滑出窗口后恰好一次 image_strip write");
+  assert.deepEqual(fake.writes[0]?.targets, [1, 2], "只剥离滑出窗口的两轮");
+  assert.equal(fake.imageBlockCount(1), 0);
+  assert.equal(fake.imageBlockCount(2), 0);
+  assert.equal(fake.imageBlockCount(3), 1, "本轮自己的图仍在窗口内，保留");
+
+  // 第 4 轮：单轮一次 8 个 block（> 3）→ 连同滞留的第 3 轮一起当轮立刻剥离（不滞留超限大图）
+  await round("八张合集", Array.from({ length: 8 }, (_, i) => IMG(`e${i}`)), 22);
+  assert.equal(fake.writes.length, 2, "预算超限当轮结算立刻剥离");
+  assert.deepEqual(fake.writes[1]?.targets, [3, 4], "旧滞留与超限本轮全部弹出");
+  assert.equal(fake.imageBlockCount(3), 0);
+  assert.equal(fake.imageBlockCount(4), 0);
+
+  // 第 5 轮：群聊但没传 maxArrivalSeq（自主浏览 / 回注轮等）→ 维持当轮立刻剥离，行为不变
+  await round("无序号轮", [IMG("f")]);
+  assert.equal(fake.writes.length, 3);
+  assert.deepEqual(fake.writes[2]?.targets, [5], "无 maxArrivalSeq 当轮立刻剥离");
+  assert.equal(fake.imageBlockCount(5), 0);
+  assert.equal(h.finished.length, 5, "每一轮都正常回报策略层");
 });

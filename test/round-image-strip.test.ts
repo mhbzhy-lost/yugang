@@ -13,12 +13,15 @@ import { openFish } from "../src/harness.ts";
 import { MEMORY_ENGAGE_KIND, renderTranscript } from "../src/compact.ts";
 import {
   canContinueOnEntry,
+  createWindowImageRetention,
   IMAGE_STRIP_ENTRY_KIND,
+  PLANNER_RECENT_WINDOW,
   retrySubmissionMode,
   shouldFallbackContinueToInput,
   stripImagesFromMessages,
   stripRoundImages,
 } from "../src/round-image-strip.ts";
+import { PLANNER_RECENT_CONTEXT_MAX } from "../src/engage-policy/planner-agent.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -398,6 +401,138 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
   assert.ok(idxStrip !== -1 && idxRelease !== -1, "finally 块缺少关键清理调用");
   assert.ok(idxStrip < idxRelease, "finally 顺序必须为 stripRoundImages → releaseTrackedInFlight");
   assert.doesNotMatch(body, /pushScope|shiftScope|scopeToken/, "动态记忆召回已改为 recallMemoryHint，submitRound 不应再操作 scope 队列");
+});
+
+const eid = (n: number): EntryId => n as EntryId;
+
+test("WindowImageRetention：在 Planner 10 条窗口内保留带图 entry，滑出窗口或总 block 数超过 3 时精确弹出待剥离列表", () => {
+  const retention = createWindowImageRetention();
+  const K = "conv-A";
+  assert.deepEqual(retention.popExpired(K, 0, 3), [], "未知会话没有待剥离项");
+  assert.deepEqual(retention.drainAll(K), [], "未知会话 drainAll 为空");
+
+  // 1. seq=10（1 block）仍在窗口内（floor=8 ≤ 10）：不剥离
+  retention.record(K, [eid(1)], 10, 1);
+  assert.deepEqual(retention.popExpired(K, 8, 3), [], "窗口内不剥离");
+  // 2. 群消息推进到 floor=11：seq=10 滑出 10 条窗口 → 弹出且队列清空
+  assert.deepEqual(retention.popExpired(K, 11, 3), [eid(1)], "滑出窗口才剥离");
+  assert.deepEqual(retention.popExpired(K, 11, 3), [], "弹出后不再重复");
+  assert.deepEqual(retention.drainAll(K), [], "弹出后队列为空");
+
+  // 3. 窗口内依次记录 1+1+1+1 个 block（共 4 > 3）：弹最旧 1 轮，保留最新 3 个 block
+  retention.record(K, [eid(21)], 1, 1);
+  retention.record(K, [eid(22)], 2, 1);
+  retention.record(K, [eid(23)], 3, 1);
+  assert.deepEqual(retention.popExpired(K, 0, 3), [], "3 个 block 恰好在预算内");
+  retention.record(K, [eid(24)], 4, 1);
+  assert.deepEqual(retention.popExpired(K, 0, 3), [eid(21)], "超预算：从队首弹最旧一轮");
+  assert.deepEqual(retention.popExpired(K, 0, 3), [], "回到预算内不再弹");
+  assert.deepEqual(retention.drainAll(K), [eid(22), eid(23), eid(24)], "保留的是最新 3 个 block（按入队顺序）");
+
+  // 4. 单轮一次性进来 8 个 block（> 3）：连同旧滞留与本轮全部弹出立刻剥离（不滞留超限大图）
+  retention.record(K, [eid(31)], 1, 1);
+  retention.record(K, [eid(32), eid(33)], 2, 8);
+  assert.deepEqual(retention.popExpired(K, 0, 3), [eid(31), eid(32), eid(33)], "单轮超限：旧滞留与本轮全部弹出");
+  assert.deepEqual(retention.drainAll(K), [], "超限大图不滞留");
+  // 单轮恰为 3 个 block：可以滞留；再来 1 个 block 才把最旧的挤出去
+  retention.record(K, [eid(34)], 1, 3);
+  assert.deepEqual(retention.popExpired(K, 0, 3), [], "单轮 3 个 block 不超限");
+  retention.record(K, [eid(35)], 2, 1);
+  assert.deepEqual(retention.popExpired(K, 0, 3), [eid(34)], "4 > 3：挤掉最旧一轮");
+  assert.deepEqual(retention.drainAll(K), [eid(35)], "清场进入下一组");
+
+  // 5. drainAll 返回并清空全部滞留 entry（纯文本降级兜底立即剥离）
+  retention.record(K, [eid(41)], 1, 1);
+  retention.record(K, [eid(42), eid(43)], 2, 2);
+  assert.deepEqual(retention.drainAll(K), [eid(41), eid(42), eid(43)], "drainAll 按入队顺序返回全部");
+  assert.deepEqual(retention.drainAll(K), [], "drainAll 后队列为空");
+  assert.deepEqual(retention.popExpired(K, 100, 3), [], "drainAll 后不再有待剥离项");
+});
+
+test("WindowImageRetention：严格去重保持入队顺序、windowFloorSeq 未知名不按窗口剥离、按会话隔离、clear 只清不返回、默认预算 3", () => {
+  const retention = createWindowImageRetention();
+  const K = "conv-B";
+
+  // 严格去重：已在队列里的 entryId 不重复入队；整条都是旧 id 的记录直接跳过（不占预算）
+  retention.record(K, [eid(1)], 10, 1);
+  retention.record(K, [eid(1), eid(2)], 11, 2);
+  retention.record(K, [eid(1)], 12, 5);
+  assert.deepEqual(retention.popExpired(K, 0, 3), [], "去重后总 block = 1 + 2 ≤ 3，全旧 id 的第三条不计 5 个 block");
+  assert.deepEqual(retention.drainAll(K), [eid(1), eid(2)], "按首次出现顺序返回、无重复");
+
+  // windowFloorSeq 未知（recent 为空 / 无 arrivalSeq）：不按窗口剥离，只受预算约束
+  retention.record(K, [eid(5)], 3, 1);
+  assert.deepEqual(retention.popExpired(K, undefined, 3), [], "窗口下界未知时不能把窗口内的图提前剥掉");
+  retention.record(K, [eid(6)], 4, 3);
+  assert.deepEqual(retention.popExpired(K, undefined), [eid(5)], "第三参缺省 = 3：预算仍然生效");
+  assert.deepEqual(retention.drainAll(K), [eid(6)], "清场进入下一组");
+
+  // 按会话隔离：另一个会话的记录互不可见
+  retention.record("conv-C", [eid(7)], 1, 1);
+  assert.deepEqual(retention.popExpired(K, 100, 3), [], "conv-B 的弹出结果不含 conv-C 的记录");
+  assert.deepEqual(retention.popExpired("conv-C", 100, 3), [eid(7)]);
+
+  // clear（换页成功后）：只清不返回
+  retention.record(K, [eid(8)], 1, 1);
+  assert.equal(retention.clear(K), undefined);
+  assert.deepEqual(retention.drainAll(K), [], "clear 后队列为空");
+
+  // 弹出顺序：先按窗口弹出（跨多条、保持入队顺序），再按预算从队首弹
+  retention.record(K, [eid(61), eid(62)], 1, 1);
+  retention.record(K, [eid(63)], 2, 1);
+  retention.record(K, [eid(64)], 3, 2);
+  retention.record(K, [eid(65)], 100, 2);
+  assert.deepEqual(
+    retention.popExpired(K, 3, 3),
+    [eid(61), eid(62), eid(63), eid(64)],
+    "先按窗口弹出 seq 1、2（maxArrivalSeq < 下界）；seq 3 恰在下界保留，但余 2 + 2 > 3 → 再从队首弹出 64",
+  );
+  assert.deepEqual(retention.drainAll(K), [eid(65)], "只留最新的 2 个 block");
+});
+
+test("PLANNER_RECENT_WINDOW 与 Planner 近期群聊窗口同源且为 10", () => {
+  assert.equal(PLANNER_RECENT_WINDOW, 10);
+  assert.equal(PLANNER_RECENT_WINDOW, PLANNER_RECENT_CONTEXT_MAX, "图片滞留窗口必须与 Planner 读取的最近 N 条群消息一致，不得各自漂移");
+});
+
+test("runtime.ts 接线契约：群聊带图轮按 Planner 窗口延迟剥离，私聊 / 无 maxArrivalSeq / 纯文本兜底立刻剥离", () => {
+  const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
+  // SubmitRoundInput.maxArrivalSeq 可选
+  const inputIface = src.slice(src.indexOf("export interface SubmitRoundInput {"), src.indexOf("export interface RoundEngineDeps {"));
+  assert.match(inputIface, /maxArrivalSeq\?: number/, "SubmitRoundInput 应声明可选 maxArrivalSeq");
+
+  const engineStart = src.indexOf("export function createRoundEngine(");
+  const submitStart = src.indexOf("async function submitRound(", engineStart);
+  const compactStart = src.indexOf("async function compactWithGuard(", submitStart);
+  const burstStart = src.indexOf("async function flushBurst(", compactStart);
+  const shardStart = src.indexOf("async function submitShardRound(", burstStart);
+  assert.ok(engineStart !== -1 && submitStart > engineStart && compactStart > submitStart && burstStart > compactStart && shardStart > burstStart);
+  const engineHead = src.slice(engineStart, submitStart);
+  const submitBody = src.slice(submitStart, compactStart);
+  const compactBody = src.slice(compactStart, burstStart);
+  const burstBody = src.slice(burstStart, shardStart);
+  const shardBody = src.slice(shardStart, src.indexOf("\nasync function ", shardStart + 1));
+
+  assert.match(engineHead, /const imageRetention = createWindowImageRetention\(\)/, "轮引擎应持有一份纯内存图片滞留追踪器");
+  // submitRound：先记后弹；私聊 / 无 maxArrivalSeq / 纯文本兜底走 drainAll 立刻剥离
+  assert.match(submitBody, /imageRetention\.record\(convKey, placedImageEntries, input\.maxArrivalSeq,/, "群聊带图轮先登记到滞留队列");
+  assert.match(submitBody, /imageRetention\.popExpired\(convKey, windowFloorSeq, 3\)/, "按窗口下界与 3 个 block 预算弹出");
+  assert.match(submitBody, /imageRetention\.drainAll\(convKey\)/, "私聊 / 无 maxArrivalSeq / 纯文本兜底应 drainAll 立刻剥离");
+  assert.match(submitBody, /PLANNER_RECENT_WINDOW/, "窗口下界取 recent 末尾 PLANNER_RECENT_WINDOW 条");
+  assert.match(submitBody, /imageFallbackStripped = true/, "纯文本兜底降级剥离本轮图片时应打标记");
+  // 窗口下界在 submitRound 的结算闭包里读当前 recent（flushBurst / submitShardRound 在 await submitRound 之后不得读 recent）
+  assert.match(submitBody, /recent\.get\(chatKey\)[^;]*\.slice\(-PLANNER_RECENT_WINDOW\)/, "窗口下界应取当前 recent 末尾 PLANNER_RECENT_WINDOW 条");
+  // finally 顺序契约（既有守卫）：标记后 800 字符内先 stripRoundImages( 再 releaseTrackedInFlight()
+  const settle = submitBody.slice(submitBody.indexOf("// 当轮结算立刻剥离"), submitBody.indexOf("// 当轮结算立刻剥离") + 800);
+  assert.ok(settle.indexOf("stripRoundImages(") !== -1 && settle.indexOf("stripRoundImages(") < settle.indexOf("releaseTrackedInFlight()"), "finally 中剥离必须在释放在途登记之前");
+  assert.ok(burstBody.indexOf("recent.get(") < burstBody.indexOf("await submitRound("), "flushBurst 读取 recent 必须在 await submitRound 之前");
+  assert.ok(!shardBody.slice(shardBody.indexOf("await submitRound(")).includes("recent.get("), "submitShardRound 在 await submitRound 之后不得读 recent");
+  // flushBurst / submitShardRound 传入本轮覆盖的最大 arrivalSeq
+  assert.match(burstBody, /maxArrivalSeq: maxArrivalSeq\(\[...burst\.messages, ...roundContext\.seen\]\)/, "answer 轮应传入 burst + 注入背景的最大 arrivalSeq");
+  assert.match(shardBody, /maxArrivalSeq: maxArrivalSeq\(fresh\)/, "ambient 轮应传入本拍 fresh 的最大 arrivalSeq");
+  // 换页成功后清空该会话队列
+  const compactGuard = compactBody.slice(compactBody.indexOf("const result = await fish.compact(conv, force);"));
+  assert.match(compactGuard, /if \(result\.compacted\) imageRetention\.clear\(String\(conv\.id\)\)/, "换页成功后应清空该会话的图片滞留队列");
 });
 
 test("runtime 源码接线守卫：memoryEmbedder 记账、flushBurst 整批文本与 submitShardRound ambient 召回", () => {
