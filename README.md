@@ -104,15 +104,16 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   @ 轮背景由 `engage.answerContextSize` 控制：不设 = 从已读标记到锚点的全部未读（recent 30 条封顶），
   设 N = 最近 N 条再剔已读。主人 `/` 指令与私聊不走这条回复延时。
 - **自由拍（非 @ 消息）**：按 `engage.freeSeconds`（缺省 60 秒）一拍合并全部发送者成一轮 ambient；
-  空拍不提交，空拍掷 `engage.freeBrowseChance` 门起 `[主动交流机会]`；禁言时段（宵禁 00:00–08:00、午休 12:00–14:00、晚饭 18:00–19:00）拍不提交不掷门。
+  空拍不提交；另有一条与拍长解耦的静默计时：纯安静累计到 `engage.freeBrowsePerHour`（缺省 1 次/小时，间隔 ±30% 抖动）
+  的采样间隔即起 `[主动交流机会]`；禁言时段（宵禁 00:00–08:00、午休 12:00–14:00、晚饭 18:00–19:00）拍不提交、静默计时暂停。
 - **门内还可以沉默**：模型可以选择不调用 `say_*`——沉默是合法终态。
 
 ## 外部信息源两管线
 
 鱼不止被动接话，还有自主浏览与定时新闻两条外部链路：
 
-- **会话自主浏览**：自由活动群在**空拍**（收集器无消息的拍）按 `engage.freeBrowseChance`（缺省 0.03，
-  宵禁恒关）掷一次门，门开才给当前（群 × 人格）会话一个零新增主动交流机会。会话用 `bili_search`
+- **会话自主浏览**：自由活动群按 `engage.freeBrowsePerHour`（缺省 1 次/小时，0 = 恒关，禁言时段暂停）
+  的静默计时（间隔 ±30% 抖动，群聊活跃即重置、不欠账）到点开门，才给当前（群 × 人格）会话一个零新增主动交流机会。会话用 `bili_search`
   按自由关键词经 DeepSeek Search 检索 B 站视频候选（默认近 60 天、不足自动放宽，零 B 站配额），
   用 `video` 实际观看（每轮最多 `video.browseMaxViewsPerRound`，缺省 5），再通过
   `say_words` 把推荐语和宿主 canonical 链接发到群里。`fish.video_pool` 按 chatKey（群/私聊）绑定去重，跨会话同 BV 不互斥；写入与
@@ -381,7 +382,7 @@ npm test                 # 全量单测，用 faux provider 跑，不需要网�
 export ONEBOT_WS_URL=ws://127.0.0.1:3001
 export ONEBOT_TOKEN=...            # 没有就不填
 # 模型在 config/models.json 的 models.main 里配，没有环境变量
-# 搭话频率在 fish.config.json 里调（engage.freeSeconds / freeBatchMax / freeBrowseChance），没有对应的 env 开关
+# 搭话频率在 fish.config.json 里调（engage.freeSeconds / freeBatchMax / freeBrowsePerHour），没有对应的 env 开关
 npm start
 ```
 

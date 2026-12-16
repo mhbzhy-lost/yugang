@@ -13,11 +13,18 @@
  * 单拍超限（engage.freeBatchMax，缺省 50）在收集时丢最旧并计数，flush 时留一行日志
  * ——这是唯一的有损点（防爆闸）。
  *
- * 空拍不提交；只在空拍、会话不忙、禁言时段（本地 00:00–08:00 / 12:00–14:00 / 18:00–19:00）外时掷一次自主门
- * （engage.freeBrowseChance，缺省 0.03，严格 random() < 概率：0 永不开放），门开才
- * 回调 onFreeIdle（宿主提交「主动交流机会」轮）。windowId 用 free- 前缀
- * （chatKey+拍时刻 sha256 派生），语义只是「本拍的浏览授权」，下一拍作废；
- * 宿主与工具侧经 videoBrowseGateOf 查询（fail closed）。
+ * 自主开口（2026-12-15：按小时期望次数改造）：消息拍与静默计时是两套正交逻辑，各自推进。
+ * 每个群维护一条「纯安静静默计时」：engage.freeBrowsePerHour（缺省 1，0 = 恒关）是纯安静
+ * 非禁言状态下每小时期望自主开口次数，基准间隔 M = 3_600_000 / rate，每次采样目标间隔
+ * T = M · (1 + (2r − 1) · FREE_BROWSE_JITTER) ∈ [0.7M, 1.3M]（±30% 均匀抖动，长期期望频率
+ * 严格等于 rate）。静默累计到 T 即开门并回调 onFreeIdle（宿主提交「主动交流机会」轮），
+ * 开门瞬间立即清空计时器（无余数结转、无欠账），下一 tick 重新采样。群聊活跃——非 @ 消息
+ * 入队、消息拍提交、yieldTo 让行、宿主经 noteActivity 报告的 @ 轮 / ambient 轮等一切非自主
+ * 浏览轮——顺手清零静默计时并作废浏览门；会话忙与禁言时段（本地 00:00–08:00 / 12:00–14:00 /
+ * 18:00–19:00）只暂停不重置（不欠账也不补发）；单次 tick 的 dt 封顶 10 秒，休眠跳跃 /
+ * 解忙首 tick 不会一次性累满。windowId 用 free- 前缀（chatKey+时刻 sha256 派生），语义只是
+ * 「此刻的浏览授权」，下一次群聊活跃即作废；宿主与工具侧经 videoBrowseGateOf 查询（纯观测，
+ * fail closed）。
  *
  * 相位与收集器都只活在内存里：重启丢弃在途拍（宁少说一句，不补陈年旧话），
  * stop 清掉全部并留日志。
@@ -30,6 +37,13 @@ import { parseChatAddress, type PlatformId } from "./address.ts";
 import { isCurfewAt } from "./curfew.ts";
 import { VIDEO_TOPICS } from "../external/video-browse.ts";
 import type { BypassPayload, QuotedMessage } from "./types.ts";
+
+/** 自主开口间隔的均匀抖动幅度（±30%）：T = M · (1 + (2r − 1) · JITTER) ∈ [0.7M, 1.3M]。 */
+export const FREE_BROWSE_JITTER = 0.3;
+/** engage.freeBrowsePerHour 缺省：纯安静状态下平均每小时 1 次自主开口。 */
+export const DEFAULT_FREE_BROWSE_PER_HOUR = 1;
+/** 单次 tick 可累计的静默时长上限（毫秒）：封顶休眠跳跃 / 解忙首 tick 的时钟步进。 */
+const MAX_TICK_DT_MS = 10_000;
 
 /** 群白名单：旧形态 readonly string[] 只认 QQ 群；多平台形态按平台各看各的名单。 */
 export type EngageGroups = readonly string[] | Partial<Record<PlatformId, readonly string[]>>;
@@ -75,10 +89,17 @@ export interface EngageShardItem {
 export interface EngageTickConfig {
   /** 拍长（秒，engage.freeSeconds）：缺省 60，每 tick 现读热生效。 */
   freeSeconds?: number;
-  /** 空拍的自主开口概率（engage.freeBrowseChance）：缺省 0.03，宵禁内恒关。 */
-  freeBrowseChance?: number;
+  /** 纯安静非禁言状态下每小时期望自主开口次数（engage.freeBrowsePerHour）：缺省 1，允许小数不取整；0 = 恒关。 */
+  freeBrowsePerHour?: number;
   /** 单拍收集上限（条，engage.freeBatchMax）：缺省 50，超出丢最旧并计数。 */
   freeBatchMax?: number;
+}
+
+/** 自主门（onFreeIdle 回调与 videoBrowseGateOf 观测共用）：到点即 open: true，没有「掷了但没开」的门。 */
+export interface FreeBrowseGate {
+  windowId: string;
+  topic: string;
+  open: true;
 }
 
 export type EngageTimer = ReturnType<typeof setTimeout>;
@@ -86,17 +107,17 @@ export type EngageTimer = ReturnType<typeof setTimeout>;
 export interface EngageNextDeps {
   /** 可搭话群的全量会话键（各平台 `platform:group:<id>`）：状态机只为这些群维护相位；空名单 = 没有可搭话的群。 */
   groups(): readonly string[];
-  /** 会话忙（在途轮 / 换页 / 收图）：忙时本拍作废（消息留到下一拍），不掷门。 */
+  /** 会话忙（在途轮 / 换页 / 收图）：忙时本拍作废（消息留到下一拍）；静默计时暂停不累计、不到点。 */
   busy(chatKey: string): boolean;
   /** 拍到期回调：把这拍收集的全部 free_pass 消息合成一轮 ambient 提交（宿主实现）。
    *  提供了 shard 机制才生效；不提供时 collectShard 恒 false（宿主丢弃并留日志）。 */
   onShard?(chatKey: string, messages: readonly EngageShardItem[]): void | Promise<void>;
-  /** 空拍且自主门开时的回调：宿主提交「主动交流机会」轮（browseWindow/browseTopic 用
-   *  传进来的 gate）。门没开不回调；忙 / 让行时不掷门也不回调。 */
-  onFreeIdle?(chatKey: string, gate: { windowId: string; topic: string }): void | Promise<void>;
-  /** 本拍是否让行（有正在攒的 @ 组）：true 时本拍不提交、不掷门，消息顺延到下一拍。 */
+  /** 静默计时到点时的回调：宿主提交「主动交流机会」轮（browseWindow/browseTopic 用传进来的 gate）。
+   *  门只在纯安静累计到采样间隔时开；忙 / 让行 / 禁言 / 有未读消息时计时不会走到点，不回调。 */
+  onFreeIdle?(chatKey: string, gate: FreeBrowseGate): void | Promise<void>;
+  /** 本拍是否让行（有正在攒的 @ 组）：true 时本拍不提交，消息顺延到下一拍；让行 tick 顺手清零静默计时。 */
   yieldTo?(chatKey: string): boolean;
-  /** 每 tick 现读（带 chatKey，支持按群覆盖）：拍长与概率都从这里来（无消息也生效）。 */
+  /** 每 tick 现读（带 chatKey，支持按群覆盖）：拍长与自主开口频率都从这里来（每群每 tick 只读一次）。 */
   config(chatKey: string): EngageTickConfig;
   now?: () => number;
   setTimer?: (flush: () => void, ms: number) => EngageTimer;
@@ -105,7 +126,7 @@ export interface EngageNextDeps {
   tickMs?: number;
   /** 拍长覆盖（毫秒）；缺省每 tick 现读 config().freeSeconds（缺省 60 秒）。留参数只为验证时注入。 */
   freeMs?: number;
-  /** 随机门 RNG 注入（内联验证用）；缺省 Math.random。 */
+  /** 随机数注入（静默间隔采样与话题抽取用；内联验证用）；缺省 Math.random。 */
   random?: () => number;
   /** 启动/停止等状态机自身事件的日志出口；缺省静默。 */
   log?: (message: string) => void;
@@ -114,20 +135,25 @@ export interface EngageNextDeps {
 }
 
 export interface EngageNext {
-  /** 开始 tick 循环（幂等）；拍长热改由 tick 现读消化。 */
+  /** 开始 tick 循环（幂等）；拍长与自主开口频率的热改由 tick 现读消化。 */
   start(): void;
   /** 停止 tick 并清掉全部群相位与收集器：未提交的消息丢弃并留日志。 */
   stop(): void;
   /**
    * 往收集器里塞一条 free_pass 消息（宿主路由）；相位懒建并总是收（启动首秒也认）。
-   * 未接 onShard 时返回 false（宿主丢弃并留日志）。
+   * 未接 onShard 时返回 false（宿主丢弃并留日志）。入队即视为群聊活跃：顺手清零静默计时并作废浏览门。
    */
   collectShard(chatKey: string, message: EngageShardItem): boolean;
   /**
-   * 最近一次掷出的视频浏览门（空拍自主门）：windowId + topic + 门结果；没掷过 = undefined
+   * 群聊活跃顺手重置（宿主在 @ 轮 / ambient 轮等一切非自主浏览轮起跑时调用）：已建相位的群清零
+   * 静默计时并作废浏览门；未建相位的会话（私聊 / 域外群）零副作用、不懒建相位。不改动消息拍与收集器。
+   */
+  noteActivity(chatKey: string): void;
+  /**
+   * 最近一次开的自主门（纯观测查询）：windowId + topic + open: true；没开过 / 已被群聊活跃作废 = undefined
    * （宿主与工具侧据此拒绝零新增主动轮与一切浏览授权，fail closed）。
    */
-  videoBrowseGateOf(chatKey: string): { windowId: string; topic: string; open: boolean } | undefined;
+  videoBrowseGateOf(chatKey: string): FreeBrowseGate | undefined;
 }
 
 interface GroupPhase {
@@ -137,10 +163,16 @@ interface GroupPhase {
   lastBeatAt?: number;
   /** 本拍因超限被丢弃的最旧消息条数（flush 时打一行日志后归零）。 */
   droppedSinceBeat?: number;
-  /** 最近一次自主门的 windowId / topic / 结果（free- 前缀，下一拍作废）。 */
+  /** 最近一次开的自主门（free- 前缀）；下一次群聊活跃即作废。 */
   windowId?: string;
   videoTopic?: string;
-  videoBrowseOpen?: boolean;
+  videoBrowseOpen?: true;
+  /** 上一次 tick 时刻（毫秒）：静默计时 dt 的基准；ensureState 不初始化——首 tick dt=0 只建相位，不提前采样。 */
+  lastTickAt?: number;
+  /** 纯安静静默累计（毫秒）/ 本次采样目标（毫秒）/ 目标对应的速率（热改检测：idleRate !== rate 即清零重抽）。 */
+  idleElapsedMs?: number;
+  idleTargetMs?: number;
+  idleRate?: number;
 }
 
 export function createEngageNext(deps: EngageNextDeps): EngageNext {
@@ -148,26 +180,37 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
   const setTimer = deps.setTimer ?? ((flush, ms) => setTimeout(flush, ms));
   const clearTimer = deps.clearTimer ?? ((timer) => clearTimeout(timer));
   const tickMs = deps.tickMs ?? 1_000;
+  /** 单次 tick 可累计的静默时长上限：取 tick 周期的 5 倍与 10 秒的较大者（默认 10 秒）。 */
+  const maxTickDtMs = Math.max(tickMs * 5, MAX_TICK_DT_MS);
   const shardEnabled = deps.onShard !== undefined;
   const random = deps.random ?? Math.random;
 
-  /** 拍长（毫秒）：验证注入优先；否则每 tick 现读 engage.freeSeconds（缺省 60，热改下一拍生效）。 */
-  const freeMsOf = (chatKey: string): number => deps.freeMs ?? (deps.config(chatKey).freeSeconds ?? 60) * 1000;
+  /** 拍长（毫秒）：验证注入优先；否则用本 tick 现读的 engage.freeSeconds（缺省 60，热改下一拍生效）。 */
+  const freeMsOf = (cfg: EngageTickConfig): number => deps.freeMs ?? (cfg.freeSeconds ?? 60) * 1000;
   /** 拍收集上限（条）：缺省 50，超出丢最旧并计数。 */
-  const freeCapOf = (chatKey: string): number => Math.max(1, Math.floor(deps.config(chatKey).freeBatchMax ?? 50));
+  const freeCapOf = (cfg: EngageTickConfig): number => Math.max(1, Math.floor(cfg.freeBatchMax ?? 50));
+  /** 自主开口速率（次/小时）：engage.freeBrowsePerHour，缺省 DEFAULT_FREE_BROWSE_PER_HOUR。 */
+  const freeBrowsePerHourOf = (cfg: EngageTickConfig): number => cfg.freeBrowsePerHour ?? DEFAULT_FREE_BROWSE_PER_HOUR;
 
   const phases = new Map<string, GroupPhase>();
   let running = false;
   let timer: EngageTimer | undefined;
 
-  /** 浏览门作废：每拍开头清一次。 */
+  /** 浏览门作废：群聊活跃时清一次。 */
   const clearBrowseGate = (state: GroupPhase): void => {
     state.windowId = undefined;
     state.videoBrowseOpen = undefined;
     state.videoTopic = undefined;
   };
 
-  /** 群相位懒建（首条消息 / 首 tick），本刻起算拍。 */
+  /** 清空静默计时：累计与本次采样目标一并作废，下一 tick 按当前速率重新采样（无余数结转、无欠账）。 */
+  const resetIdle = (state: GroupPhase): void => {
+    state.idleElapsedMs = undefined;
+    state.idleTargetMs = undefined;
+    state.idleRate = undefined;
+  };
+
+  /** 群相位懒建（首条消息 / 首 tick），本刻起算拍；不初始化 lastTickAt（首 tick dt=0 建相位）。 */
   const ensureState = (chatKey: string, at: number): GroupPhase => {
     let state = phases.get(chatKey);
     if (!state) {
@@ -212,45 +255,82 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     }
   };
 
-  /** 空拍的自主门：只在空拍且不忙时掷一次（严格小于：概率 0 永不开放）。
-   *  windowId 用 free- 前缀，语义只是「本拍的浏览授权」；宵禁由调用方提前拦掉。 */
-  const rollFreeBrowse = (chatKey: string, state: GroupPhase, at: number): { windowId: string; topic: string; open: boolean } => {
-    const topic = VIDEO_TOPICS[Math.floor(random() * VIDEO_TOPICS.length)] ?? VIDEO_TOPICS[0]!;
-    const windowId = "free-" + createHash("sha256").update(chatKey + "@" + String(at)).digest("hex").slice(0, 16);
-    const open = random() < (deps.config(chatKey).freeBrowseChance ?? 0.03);
-    state.windowId = windowId;
-    state.videoTopic = topic;
-    state.videoBrowseOpen = open;
-    return { windowId, topic, open };
+  /** 抖动区间采样：基准间隔 M = 1 小时 / rate，目标 T = M · (1 + (2r − 1) · JITTER) ∈ [0.7M, 1.3M]；
+   *  每次只消耗一个随机数，长期期望频率严格等于 rate。 */
+  const sampleIdleMs = (rate: number): number => {
+    const r = Math.min(1, Math.max(0, random()));
+    return (3_600_000 / rate) * (1 + (2 * r - 1) * FREE_BROWSE_JITTER);
   };
 
-  /** 一拍（由 1 秒 tick 比对 lastBeatAt 驱动，热改下一拍生效）：
-   *  - 在途（轮 / 换页 / 收图）→ 本拍作废，消息留到下一拍，不掷门；
-   *  - 有正在攒的 @ 组 → 让行，不提交不掷门；
+  /** 开自主门：windowId 用 free- 前缀，语义只是「此刻的浏览授权」；topic 随机抽一个视频话题。 */
+  const openBrowseGate = (chatKey: string, state: GroupPhase, at: number): FreeBrowseGate => {
+    const topic = VIDEO_TOPICS[Math.floor(random() * VIDEO_TOPICS.length)] ?? VIDEO_TOPICS[0]!;
+    const windowId = "free-" + createHash("sha256").update(chatKey + "@" + String(at)).digest("hex").slice(0, 16);
+    state.windowId = windowId;
+    state.videoTopic = topic;
+    state.videoBrowseOpen = true;
+    return { windowId, topic, open: true };
+  };
+
+  /** 消息拍（由 1 秒 tick 比对 lastBeatAt 驱动，热改下一拍生效）：只负责非空 shard 的提交。
+   *  - 在途（轮 / 换页 / 收图）→ 本拍作废，消息留到下一拍；
+   *  - 有正在攒的 @ 组 → 让行，不提交；
    *  - 禁言时段（本地 00:00–08:00 宵禁 / 12:00–14:00 午休 / 18:00–19:00 晚饭）→ 不提交拍
-   *    （消息留收集器顺延到解禁第一拍；拍间可能超上限丢最旧），也不掷门；
-   *    @ 必答不经这里，照常；
-   *  - 有消息 → 提交一拍 ambient（背压与失败回收沿用 flushShard），超限丢弃条数留日志；
-   *  - 空拍 → 掷一次自主门，门开才回调 onFreeIdle。 */
-  const freeBeat = (chatKey: string, state: GroupPhase, at: number): void => {
+   *    （消息留收集器顺延到解禁第一拍；拍间可能超上限丢最旧）；@ 必答不经这里，照常；
+   *  - 空拍 → 什么都不做（不掷骰、不回调、不作废门）；静默自主计时由 tickIdle 独立推进；
+   *  - 有消息 → 顺手作废浏览门、清零静默计时后提交一拍 ambient（背压与失败回收沿用 flushShard），
+   *    超限丢弃条数留日志。
+   *  返回 true 表示本拍刚提交了消息拍（调用方跳过本 tick 的静默累计，避免同 tick 累计或提前消耗随机数）。 */
+  const freeBeat = (chatKey: string, state: GroupPhase, at: number, cfg: EngageTickConfig): boolean => {
     state.lastBeatAt = at;
-    if (deps.busy(chatKey)) return;
-    if (deps.yieldTo?.(chatKey) === true) return;
-    clearBrowseGate(state);
+    if (deps.busy(chatKey)) return false;
+    if (deps.yieldTo?.(chatKey) === true) return false;
     // 禁言时段（宵禁/午休/晚饭）：不主动起 ambient 轮、不自起话题；@ 必答与 pending 组合并不受影响
-    if (isCurfewAt(at)) return;
-    if ((state.shard?.messages.length ?? 0) > 0) {
-      const dropped = state.droppedSinceBeat ?? 0;
-      const size = state.shard?.messages.length ?? 0;
-      deps.log?.(`自由拍 ${chatKey} 提交 ${size} 条`);
-      if (dropped > 0) deps.log?.(`自由拍 ${chatKey} 超限丢弃 ${dropped} 条`);
-      state.droppedSinceBeat = 0;
-      flushShard(chatKey, state);
+    if (isCurfewAt(at)) return false;
+    if ((state.shard?.messages.length ?? 0) === 0) return false;
+    clearBrowseGate(state);
+    resetIdle(state);
+    const dropped = state.droppedSinceBeat ?? 0;
+    const size = state.shard?.messages.length ?? 0;
+    deps.log?.(`自由拍 ${chatKey} 提交 ${size} 条`);
+    if (dropped > 0) deps.log?.(`自由拍 ${chatKey} 超限丢弃 ${dropped} 条`);
+    state.droppedSinceBeat = 0;
+    flushShard(chatKey, state);
+    return true;
+  };
+
+  /** 静默自主计时（每 tick 在消息拍之后推进；dt 已在 tick 顶层算好并推进 lastTickAt）：
+   *  - 速率 ≤ 0 / 非有限数 → 恒关：清空计时与浏览门（videoBrowseGateOf 返回 undefined）；
+   *  - 群里有未读消息 / 正在攒的 @ 组 → 群聊活跃，顺手清零计时与浏览门；
+   *  - 会话忙 / 禁言时段 → 暂停（不加 dt、不采样、不到点；先前的累计保留，只有不经消息到达的
+   *    busy——如换页 / 收图——才会走到这里，正常群聊忙期已由 collectShard / noteActivity 重置）；
+   *  - dt ≤ 0（首 tick 建相位）→ 只登记时刻，不提前采样；
+   *  - 未采样或速率热改（idleRate !== rate）→ 清零并按当前速率重抽目标；
+   *  - 累计到点 → 开门、立即清空计时（无余数结转、无欠账）、异步容错回调 onFreeIdle。 */
+  const tickIdle = (chatKey: string, state: GroupPhase, at: number, dt: number, cfg: EngageTickConfig): void => {
+    const rate = freeBrowsePerHourOf(cfg);
+    if (!(rate > 0) || !Number.isFinite(rate)) {
+      resetIdle(state);
+      clearBrowseGate(state);
       return;
     }
-    // 宵禁已在本拍开头统一拦截（不提交、不掷门）；这里只掷门
-    const gate = rollFreeBrowse(chatKey, state, at);
-    if (!gate.open) return;
+    if ((state.shard?.messages.length ?? 0) > 0 || deps.yieldTo?.(chatKey) === true) {
+      resetIdle(state);
+      clearBrowseGate(state);
+      return;
+    }
+    if (deps.busy(chatKey) || isCurfewAt(at)) return;
+    if (dt <= 0) return;
+    if (state.idleTargetMs === undefined || state.idleRate !== rate) {
+      state.idleRate = rate;
+      state.idleElapsedMs = 0;
+      state.idleTargetMs = sampleIdleMs(rate);
+    }
+    const elapsed = (state.idleElapsedMs ?? 0) + dt;
+    state.idleElapsedMs = elapsed;
+    if (elapsed < state.idleTargetMs) return;
+    const gate = openBrowseGate(chatKey, state, at);
+    resetIdle(state);
     deps.log?.(`自由拍 ${chatKey} 自主门开`);
     try {
       const result = deps.onFreeIdle?.(chatKey, gate);
@@ -264,7 +344,14 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     const at = now();
     for (const chatKey of deps.groups()) {
       const state = ensureState(chatKey, at);
-      if (state.lastBeatAt !== undefined && at - state.lastBeatAt >= freeMsOf(chatKey)) freeBeat(chatKey, state, at);
+      // 每 tick 只读一次配置：消息拍与静默计时共用（避免双倍触发宿主的配置读取）
+      const cfg = deps.config(chatKey);
+      // 无条件推进 lastTickAt：dt 封顶防休眠跳跃 / 解忙首 tick 一次性累满；首 tick dt=0 只建相位
+      const dt = state.lastTickAt === undefined ? 0 : Math.min(Math.max(0, at - state.lastTickAt), maxTickDtMs);
+      state.lastTickAt = at;
+      let flushed = false;
+      if (state.lastBeatAt !== undefined && at - state.lastBeatAt >= freeMsOf(cfg)) flushed = freeBeat(chatKey, state, at, cfg);
+      if (!flushed) tickIdle(chatKey, state, at, dt, cfg);
     }
   };
 
@@ -300,10 +387,13 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     collectShard(chatKey, message) {
       if (!shardEnabled) return false;
       const state = ensureState(chatKey, now());
+      // 非 @ 群消息入队即群聊活跃：顺手清零静默计时并作废浏览门（拍提交时会再清一次）
+      resetIdle(state);
+      clearBrowseGate(state);
       const shard = (state.shard ??= { messages: [] });
       shard.messages.push(message);
       // 拍有界：超出上限丢最旧并计数（flush 时留一行日志）——唯一的有损点
-      const cap = freeCapOf(chatKey);
+      const cap = freeCapOf(deps.config(chatKey));
       const over = shard.messages.length - cap;
       if (over > 0) {
         shard.messages.splice(0, over);
@@ -311,10 +401,16 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
       }
       return true;
     },
+    noteActivity(chatKey) {
+      const state = phases.get(chatKey);
+      if (!state) return;
+      resetIdle(state);
+      clearBrowseGate(state);
+    },
     videoBrowseGateOf(chatKey) {
       const state = phases.get(chatKey);
-      if (!state || state.windowId === undefined || state.videoTopic === undefined) return undefined;
-      return { windowId: state.windowId, topic: state.videoTopic, open: state.videoBrowseOpen === true };
+      if (!state || state.windowId === undefined || state.videoTopic === undefined || state.videoBrowseOpen !== true) return undefined;
+      return { windowId: state.windowId, topic: state.videoTopic, open: true };
     },
   };
 }

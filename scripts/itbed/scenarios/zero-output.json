@@ -1,7 +1,7 @@
 {
   "name": "zero_output",
   "configOverride": {
-    "engage": { "freeBrowseChance": 0 }
+    "engage": { "freeBrowsePerHour": 0 }
   },
   "steps": [
     {

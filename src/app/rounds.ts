@@ -147,6 +147,8 @@ export interface RoundEngineDeps {
   notifyIdle?: (chatKey: string) => void;
   /** 本会话在途异步任务的尾段（[在途任务]…，已清洗；无在途返回空串），拼在当轮 user 尾部、不进 system。 */
   inflightHint?: (chatKey: string) => string;
+  /** 群聊活跃顺手重置 engage 静默自主计时（@ 轮起跑与一切非自主浏览轮提交时调用；自主浏览轮自身不调，不误清自己的门）。 */
+  noteActivity?: (chatKey: string) => void;
 }
 
 export interface RoundEngine {
@@ -168,6 +170,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     enrichRound,
     notifyIdle,
     inflightHint,
+    noteActivity,
   } = deps;
 
   // ── 已读标记（决策 20）─────────────────────────────────────────────
@@ -226,6 +229,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const fish = getFish();
     const { chatKey, conv, trigger } = input;
     const roundKind: RoundKind = trigger.kind ?? "answer";
+    // 一切非自主浏览轮（@ 轮 / ambient 轮 / 异步回注轮等）起跑即群聊活跃：顺手重置 engage 静默自主计时；
+    // 自主浏览轮自身（browseWindow 已设）不调，不误清自己的门。
+    if (trigger.browseWindow === undefined) noteActivity?.(chatKey);
     const convKey = String(conv.id);
     // Plan Review #2：必须在登记当前轮前判定是否已有在途并发轮 / 换页，避免与同会话在途轮互斥冲突；
     // 这里用 submitRound 自身计数而非 inFlight（因 flushBurst / submitShardRound 已提前 preRegister），
@@ -673,6 +679,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   async function flushBurst(burst: PendingBurst): Promise<void> {
     const fish = getFish();
     const anchor = burst.anchor;
+    // @ 组到达即群聊活跃：顺手重置 engage 静默自主计时（经 deps 回调通知，无环依赖）
+    noteActivity?.(anchor.chatKey);
     const mustAnswer = burst.mustAnswer;
     const conv = (burst.binding as Conversation | undefined) ?? (await conversationFor(anchor.chatKey));
     const convKey = String(conv.id);

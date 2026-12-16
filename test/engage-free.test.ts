@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { createEngageNext, type EngageShardItem } from "../src/qq/engage-next.ts";
+import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BROWSE_JITTER, type EngageShardItem, type EngageTickConfig } from "../src/qq/engage-next.ts";
 import { isCurfewAt } from "../src/qq/curfew.ts";
 import { engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -24,16 +24,44 @@ function shardItem(seq: number): EngageShardItem {
   return { arrivalSeq: seq, messageId: 9000 + seq, userId: 1000 + seq, nickname: `甲${seq}`, text: `消息${seq}`, at: seq };
 }
 
+/** 自主门到点时 onFreeIdle 收到的回调快照（含触发时刻）。 */
+interface IdleFire {
+  chatKey: string;
+  at: number;
+  gate: { windowId: string; topic: string; open: boolean };
+}
+
 interface Rig {
   engage: ReturnType<typeof createEngageNext>;
   clock: ReturnType<typeof fakeClock>;
   submits: { chatKey: string; items: readonly EngageShardItem[] }[];
+  idles: IdleFire[];
+  logs: string[];
+  /** random() 被调用次数（采样一次 = 1；门开时 topic 再用 1）。 */
+  randomCalls(): number;
   stop(): void;
 }
 
-function rig(options: { base?: number; busy?: () => boolean; yieldTo?: () => boolean } = {}): Rig {
+interface RigOptions {
+  base?: number;
+  busy?: () => boolean;
+  yieldTo?: () => boolean;
+  /** 每 tick 现读的配置；缺省 freeBrowsePerHour=0（自主门恒关，shard 用例不受静默计时干扰）。 */
+  config?: EngageTickConfig | ((chatKey: string) => EngageTickConfig);
+  random?: () => number;
+}
+
+const IDLE_OFF: EngageTickConfig = { freeSeconds: 60, freeBrowsePerHour: 0, freeBatchMax: 50 };
+/** 4 次/小时：均值 15 分钟，抖动区间 10.5–19.5 分钟。 */
+const IDLE_4_PER_HOUR: EngageTickConfig = { freeSeconds: 60, freeBrowsePerHour: 4, freeBatchMax: 50 };
+
+function rig(options: RigOptions = {}): Rig {
   const clock = fakeClock(options.base ?? localAt(10));
   const submits: { chatKey: string; items: readonly EngageShardItem[] }[] = [];
+  const idles: IdleFire[] = [];
+  const logs: string[] = [];
+  let randomCalls = 0;
+  const fixed = options.config && typeof options.config !== "function" ? options.config : undefined;
   const engage = createEngageNext({
     groups: () => [GROUP],
     busy: options.busy ?? (() => false),
@@ -41,20 +69,37 @@ function rig(options: { base?: number; busy?: () => boolean; yieldTo?: () => boo
     onShard: (chatKey, items) => {
       submits.push({ chatKey, items });
     },
-    config: () => ({ freeSeconds: 60, freeBrowseChance: 0, freeBatchMax: 50 }),
+    onFreeIdle: (chatKey, gate) => {
+      idles.push({ chatKey, at: clock.now(), gate });
+    },
+    config: (chatKey) => (typeof options.config === "function" ? options.config(chatKey) : (fixed ?? IDLE_OFF)),
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
     tickMs: 1_000,
-    random: () => 0.9,
+    random: () => {
+      randomCalls += 1;
+      return options.random?.() ?? 0.9;
+    },
+    log: (message) => {
+      logs.push(message);
+    },
   });
   engage.start();
   return {
     engage,
     clock,
     submits,
+    idles,
+    logs,
+    randomCalls: () => randomCalls,
     stop: () => engage.stop(),
   };
+}
+
+/** 建相位：首 tick（dt=0）只登记 lastTickAt，静默计时从这一刻起算。 */
+function phase(r: Rig): void {
+  r.clock.advance(1_000);
 }
 
 test("自由拍：到期一次性提交收集器全部消息，保到达序", () => {
@@ -97,7 +142,7 @@ test("禁言时段边界：宵禁 00:00–08:00、午休 12:00–14:00、晚饭 
   assert.equal(isCurfewAt(localAt(19, 0)), false);
 });
 
-test("午休与晚饭禁言拍：不提交自由拍也不掷空拍自主门，解禁第一拍顺延提交", () => {
+test("午休与晚饭禁言拍：不提交自由拍也不推进静默自主计时，解禁第一拍顺延提交", () => {
   for (const [label, startHour, endHour] of [
     ["午休", 12, 14],
     ["晚饭", 18, 19],
@@ -114,7 +159,8 @@ test("午休与晚饭禁言拍：不提交自由拍也不掷空拍自主门，�
       onFreeIdle: () => {
         idleCount += 1;
       },
-      config: () => ({ freeSeconds: 60, freeBrowseChance: 1, freeBatchMax: 50 }),
+      // 最高速率 12/h（下界 3.5 分钟）配下界随机数：若禁言期不暂停，解禁前一定会触发
+      config: () => ({ freeSeconds: 60, freeBrowsePerHour: 12, freeBatchMax: 50 }),
       now: clock.now,
       setTimer: clock.setTimer,
       clearTimer: clock.clearTimer,
@@ -122,9 +168,9 @@ test("午休与晚饭禁言拍：不提交自由拍也不掷空拍自主门，�
       random: () => 0,
     });
     engage.start();
-    // 空拍不掷自主门
+    // 禁言期：静默计时暂停
     clock.advance(61_000);
-    assert.equal(idleCount, 0, `${label}空拍不得触发自主门`);
+    assert.equal(idleCount, 0, `${label}内不得触发自主门`);
     // 有消息也不提交自由拍
     engage.collectShard(GROUP, shardItem(1));
     engage.collectShard(GROUP, shardItem(2));
@@ -135,6 +181,7 @@ test("午休与晚饭禁言拍：不提交自由拍也不掷空拍自主门，�
     clock.advance(remainMs + 60_000);
     assert.equal(submits.length, 1, `${label}解禁后第一拍应提交攒下的消息`);
     assert.deepEqual(submits[0]?.items.map((m) => m.arrivalSeq), [1, 2]);
+    assert.equal(idleCount, 0, `${label}解禁后首拍（拍提交顺手重置）前不得触发自主门`);
     engage.stop();
   }
 });
@@ -276,8 +323,8 @@ test("engage.byGroup：按群覆盖校验与运行侧合并（engageSettingsOf�
   const write = (value: unknown): void => writeFileSync(path, JSON.stringify(value));
   const load = () => loadFishConfig({ path });
 
-  write({ engage: { freeSeconds: 60, freeBrowseChance: 0.03, freeBatchMax: 50, byGroup: {
-    "174408629": { freeSeconds: 1200, freeBatchMax: 20, answerContextSize: 20 },
+  write({ engage: { freeSeconds: 60, freeBrowsePerHour: 1.5, freeBatchMax: 50, byGroup: {
+    "174408629": { freeSeconds: 1200, freeBatchMax: 20, answerContextSize: 20, freeBrowsePerHour: 0.5 },
     "abc": { freeSeconds: 30 },
     "999": { freeSeconds: 99999 },
     "777": { freeSeconds: 30, badKey: 1 },
@@ -300,12 +347,15 @@ test("engage.byGroup：按群覆盖校验与运行侧合并（engageSettingsOf�
   assert.equal(settings("qq:group:174408629").answerContextSize, 20);
   assert.equal(settings("qq:group:659976571").freeSeconds, 60, "未命中群回落全局");
   assert.equal(settings("qq:group:659976571").answerContextSize, undefined, "未覆盖键回落全局（不设）");
-  assert.equal(settings("qq:group:659976571").freeBrowseChance, 0.03);
+  assert.equal(settings("qq:group:174408629").freeBrowsePerHour, 0.5, "命中群覆盖 freeBrowsePerHour");
+  assert.equal(settings("qq:group:659976571").freeBrowsePerHour, 1.5, "未命中群回落全局 freeBrowsePerHour");
   assert.equal(settings("qq:private:1").freeSeconds, 60, "私聊走全局");
 
   // 超长拍长合法（大群降频旋钮）
   write({ engage: { freeSeconds: 1200 } });
   assert.equal(load().config.engage.freeSeconds, 1200, "freeSeconds 全局也放宽到 3600");
+  assert.equal(load().config.engage.freeBrowsePerHour, 1, "不写 freeBrowsePerHour 取缺省 1");
+  assert.equal(engageSettingsOf(load().config, "qq:group:42").freeBrowsePerHour, 1, "运行侧合并同样缺省 1");
 });
 
 test("engage.answerSenderHistorySize：全局与 byGroup 合法范围 0–20、越界告警剔除、engageSettingsOf 合并", () => {
@@ -355,8 +405,8 @@ test("按群拍长驱动状态机：byGroup 群按覆盖拍长提交，其它群
       submits.push(chatKey);
     },
     config: (chatKey: string) => (chatKey === "qq:group:99"
-      ? { freeSeconds: 120, freeBrowseChance: 0, freeBatchMax: 50 }
-      : { freeSeconds: 60, freeBrowseChance: 0, freeBatchMax: 50 }),
+      ? { freeSeconds: 120, freeBrowsePerHour: 0, freeBatchMax: 50 }
+      : { freeSeconds: 60, freeBrowsePerHour: 0, freeBatchMax: 50 }),
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
@@ -372,4 +422,226 @@ test("按群拍长驱动状态机：byGroup 群按覆盖拍长提交，其它群
   clock.advance(60_000);
   assert.deepEqual(submits, ["qq:group:42", "qq:group:99"], "120 秒拍的群到点提交");
   engage.stop();
+});
+
+// ─── 静默计时驱动的自主门（freeBrowsePerHour：按小时期望次数 + ±30% 抖动，无欠账） ───
+
+test("抖动区间与解耦拍长：freeBrowsePerHour=4 → 间隔 10.5 / 15 / 19.5 分钟，不被 600s 拍长拖慢", () => {
+  for (const [r0, minutes] of [[0, 10.5], [0.5, 15], [1, 19.5]] as const) {
+    const r = rig({ config: { freeSeconds: 600, freeBrowsePerHour: 4, freeBatchMax: 50 }, random: () => r0 });
+    phase(r);
+    const target = minutes * 60_000;
+    r.clock.advance(target - 1_000);
+    assert.equal(r.idles.length, 0, `random=${r0}：到点前 1 秒不得触发`);
+    r.clock.advance(1_000);
+    assert.equal(r.idles.length, 1, `random=${r0}：静默满 ${minutes} 分钟应触发第 1 次`);
+    const gate = r.engage.videoBrowseGateOf(GROUP);
+    assert.ok(gate, "触发后应可观测到浏览门");
+    assert.equal(gate.open, true);
+    assert.match(gate.windowId, /^free-[0-9a-f]{16}$/);
+    assert.equal(gate.topic, r.idles[0]!.gate.topic);
+    assert.equal(r.submits.length, 0, "纯安静无 shard 提交");
+    r.stop();
+  }
+});
+
+test("高频防连发（无追债）：持续忙 50 分钟后转安静，首次不早于下界 10.5 分钟，相邻间隔全部 ≥ 630s", () => {
+  let busy = true;
+  const r = rig({ base: localAt(9), busy: () => busy, config: IDLE_4_PER_HOUR, random: () => 0 });
+  r.clock.advance(50 * 60_000); // 持续忙：暂停累计、零触发、零采样
+  assert.equal(r.idles.length, 0);
+  assert.equal(r.randomCalls(), 0, "忙期不消耗随机数");
+  busy = false;
+  r.clock.advance(10 * 60_000); // 转安静 10 分钟：未到下界 10.5 分钟
+  assert.equal(r.idles.length, 0, "转安静后 10 分钟内不得触发");
+  const start = r.clock.now();
+  r.clock.advance(60 * 60_000);
+  assert.equal(r.idles.length, 6, `一小时内恰好 6 次（10:00:30 起每 630s 一次）：${r.idles.length}`);
+  const times = r.idles.map((fire) => fire.at);
+  assert.equal(times[0]! - start, 30_000, "忙期不得积攒「欠账」：首次在转安静后满下界 10.5 分钟");
+  for (let i = 1; i < times.length; i++) {
+    assert.ok(times[i]! - times[i - 1]! >= 630_000, `相邻间隔 ${times[i]! - times[i - 1]!} 不得小于下界 630s`);
+  }
+  r.stop();
+});
+
+test("顺手重置：非 @ 群消息入队即清零静默计时，该拍提交后再静默满 15 分钟才触发", () => {
+  const r = rig({ config: IDLE_4_PER_HOUR, random: () => 0.5 });
+  phase(r);
+  r.clock.advance(14 * 60_000);
+  assert.equal(r.idles.length, 0);
+  r.engage.collectShard(GROUP, shardItem(1)); // 安静 14 分钟时来消息 → 清零
+  r.clock.advance(60_000); // 该拍提交（60s 拍长）
+  assert.equal(r.submits.length, 1, "消息应随下一拍提交");
+  assert.equal(r.idles.length, 0);
+  r.clock.advance(14 * 60_000); // 提交后再安静 14 分钟
+  assert.equal(r.idles.length, 0, "重置后 14 分钟不得触发");
+  r.clock.advance(60_000 + 1_000);
+  assert.equal(r.idles.length, 1, "重置后满 15 分钟才触发");
+  r.stop();
+});
+
+test("顺手重置：yieldTo 为 true 的 tick 清零静默计时", () => {
+  let yielding = false;
+  const r = rig({ yieldTo: () => yielding, config: IDLE_4_PER_HOUR, random: () => 0.5 });
+  phase(r);
+  r.clock.advance(14 * 60_000);
+  assert.equal(r.idles.length, 0);
+  yielding = true;
+  r.clock.advance(1_000); // 让行 1 tick → 清零
+  yielding = false;
+  r.clock.advance(14 * 60_000);
+  assert.equal(r.idles.length, 0, "让行 tick 重置后 14 分钟不得触发");
+  r.clock.advance(60_000 + 1_000);
+  assert.equal(r.idles.length, 1, "让行 tick 重置后满 15 分钟才触发");
+  r.stop();
+});
+
+test("noteActivity：已建相位的群清零静默计时并清浏览门；未建相位的私聊零副作用", () => {
+  const r = rig({ config: IDLE_4_PER_HOUR, random: () => 0.5 });
+  phase(r);
+  r.clock.advance(15 * 60_000); // 满 15 分钟触发第 1 次，浏览门可见
+  assert.equal(r.idles.length, 1);
+  assert.ok(r.engage.videoBrowseGateOf(GROUP), "触发后浏览门可观测");
+  r.engage.noteActivity(GROUP);
+  assert.equal(r.engage.videoBrowseGateOf(GROUP), undefined, "noteActivity 清浏览门");
+  r.engage.noteActivity("qq:private:1");
+  assert.ok(!r.logs.some((line) => line.includes("qq:private:1")), "未建相位的会话不得懒建相位");
+  r.clock.advance(14 * 60_000);
+  assert.equal(r.idles.length, 1, "重置后 14 分钟不得触发");
+  r.clock.advance(60_000 + 1_000);
+  assert.equal(r.idles.length, 2, "重置后满 15 分钟才触发第 2 次");
+  r.stop();
+});
+
+test("禁言时段暂停与解禁防齐射：跨午休 2 小时零触发零累加，解禁后只补足剩余静默（14:05:01）", () => {
+  const r = rig({ base: localAt(11, 50), config: IDLE_4_PER_HOUR, random: () => 0.5 });
+  r.clock.advance(10 * 60_000); // 11:50 → 12:00:00，已安静累计约 10 分钟
+  assert.equal(r.idles.length, 0);
+  r.clock.advance(2 * 3_600_000); // 跨午休 12:00–14:00
+  assert.equal(r.idles.length, 0, "午休内零触发");
+  assert.equal(r.randomCalls(), 1, "午休内不重抽（只有入睡前那一次采样）");
+  r.clock.advance(4 * 60_000); // 14:04:00
+  assert.equal(r.idles.length, 0, "解禁后不得瞬间齐射（累计被暂停而非清零，仍差 5 分钟）");
+  r.clock.advance(2 * 60_000); // 14:06:00
+  assert.equal(r.idles.length, 1, "解禁后补足剩余静默恰好触发 1 次");
+  assert.equal(r.idles[0]!.at, localAt(14, 5) + 1_000, "触发点 = 解禁 + (15 分钟 − 入睡前累计)");
+  r.stop();
+});
+
+test("宵禁中启动：到 08:00 解禁前零随机零触发，解禁后满 15 分钟才触发第 1 次", () => {
+  const r = rig({ base: localAt(3), config: IDLE_4_PER_HOUR, random: () => 0.5 });
+  r.clock.advance(5 * 3_600_000 - 1_000); // 03:00 → 07:59:59
+  assert.equal(r.randomCalls(), 0, "宵禁内不采样");
+  assert.equal(r.idles.length, 0, "宵禁内零触发");
+  r.clock.advance(1_000 + 14 * 60_000); // 08:14:00
+  assert.equal(r.idles.length, 0, "解禁后 14 分钟不得触发");
+  r.clock.advance(60_000 + 2_000); // 08:15:02
+  assert.equal(r.idles.length, 1, "解禁后满 15 分钟才触发");
+  assert.equal(r.idles[0]!.at, localAt(8, 14) + 59_000);
+  r.stop();
+});
+
+test("时钟跳跃封顶：手动 now 单步 +3 小时，单次 dt 封顶 10 秒不触发", () => {
+  let now = localAt(14, 30);
+  let timer: { flush: () => void } | undefined;
+  const idles: number[] = [];
+  const engage = createEngageNext({
+    groups: () => [GROUP],
+    busy: () => false,
+    onShard: () => {},
+    onFreeIdle: () => {
+      idles.push(now);
+    },
+    config: () => IDLE_4_PER_HOUR,
+    now: () => now,
+    setTimer: (flush) => {
+      timer = { flush };
+      return timer as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer: () => {
+      timer = undefined;
+    },
+    tickMs: 1_000,
+    random: () => 0.5,
+  });
+  engage.start();
+  now += 1_000;
+  timer!.flush(); // 建相位（dt=0）
+  now += 1_000;
+  timer!.flush(); // 采样（15 分钟）并累计 1 秒
+  now += 3 * 3_600_000;
+  timer!.flush(); // 单步跳跃 3 小时（14:30 → 17:30，非禁言）
+  assert.equal(idles.length, 0, "时钟跳跃不得一次性累满 15 分钟");
+  // 封顶值精确为 10 秒：累计 11 秒后，再走 888 秒仍不触发、第 889 秒到点
+  for (let i = 0; i < 888; i++) {
+    now += 1_000;
+    timer!.flush();
+  }
+  assert.equal(idles.length, 0, "封顶后累计 899 秒仍不触发");
+  now += 1_000;
+  timer!.flush();
+  assert.equal(idles.length, 1, "封顶后累计满 900 秒才触发");
+  engage.stop();
+});
+
+test("热改配置：速率 0.5 → 4 立即清零重抽且不补发，满新速率 15 分钟才触发", () => {
+  let perHour = 0.5;
+  const r = rig({ config: () => ({ freeSeconds: 60, freeBrowsePerHour: perHour, freeBatchMax: 50 }), random: () => 0.5 });
+  phase(r);
+  r.clock.advance(30 * 60_000); // 0.5/h 的目标间隔是 120 分钟：安静 30 分钟不触发
+  assert.equal(r.idles.length, 0);
+  assert.equal(r.randomCalls(), 1);
+  perHour = 4;
+  r.clock.advance(1_000); // 下一 tick 发现速率变化：清零 + 重抽
+  assert.equal(r.randomCalls(), 2, "热改后必须重抽一次");
+  r.clock.advance(10 * 60_000);
+  assert.equal(r.idles.length, 0, "热改后不得按旧累计立刻补发");
+  r.clock.advance(4 * 60_000);
+  assert.equal(r.idles.length, 0, "热改后 14 分钟仍不触发");
+  r.clock.advance(60_000 + 1_000);
+  assert.equal(r.idles.length, 1, "热改后满 15 分钟（新速率）才触发");
+  r.stop();
+});
+
+test("热改配置：改为 0 永不触发并清浏览门", () => {
+  let perHour = 4;
+  const r = rig({ base: localAt(14), config: () => ({ freeSeconds: 60, freeBrowsePerHour: perHour, freeBatchMax: 50 }), random: () => 0.5 });
+  phase(r);
+  r.clock.advance(15 * 60_000);
+  assert.equal(r.idles.length, 1, "先触发一次让浏览门可见");
+  assert.ok(r.engage.videoBrowseGateOf(GROUP));
+  perHour = 0;
+  r.clock.advance(1_000);
+  assert.equal(r.engage.videoBrowseGateOf(GROUP), undefined, "热改为 0 清浏览门");
+  r.clock.advance(3 * 3_600_000);
+  assert.equal(r.idles.length, 1, "热改为 0 后永不触发");
+  r.stop();
+});
+
+test("热改配置：省略 freeBrowsePerHour 按 DEFAULT_FREE_BROWSE_PER_HOUR（1/h，random 0.5 → 60 分钟）兜底", () => {
+  assert.equal(DEFAULT_FREE_BROWSE_PER_HOUR, 1);
+  assert.equal(FREE_BROWSE_JITTER, 0.3);
+  const r = rig({ base: localAt(14), config: { freeSeconds: 60, freeBatchMax: 50 }, random: () => 0.5 });
+  phase(r);
+  r.clock.advance(59 * 60_000);
+  assert.equal(r.idles.length, 0, "59 分钟不触发");
+  r.clock.advance(60_000 + 1_000);
+  assert.equal(r.idles.length, 1, "缺省速率 1/h → 60 分钟触发");
+  r.stop();
+});
+
+test("runtime 与 rounds 接线：透传 freeBrowsePerHour 并在非自主浏览轮调用 noteActivity 重置静默计时", () => {
+  const runtime = readFileSync(`${ROOT}src/app/runtime.ts`, "utf8");
+  assert.ok(runtime.includes("freeBrowsePerHour: s.freeBrowsePerHour"), "runtime 必须透传 freeBrowsePerHour");
+  assert.ok(!runtime.includes("freeBrowseChance"), "runtime 不得残留 freeBrowseChance");
+  assert.ok(runtime.includes("noteActivity: (chatKey) => engageNext.noteActivity(chatKey)"), "runtime 必须向 roundEngine 注入 noteActivity");
+
+  const rounds = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
+  assert.ok(rounds.includes("noteActivity?: (chatKey: string) => void"), "RoundEngineDeps 必须声明 noteActivity");
+  assert.ok(rounds.includes("noteActivity?.(anchor.chatKey)"), "flushBurst 入口必须顺手重置静默计时");
+  assert.ok(
+    rounds.includes("trigger.browseWindow === undefined") && rounds.includes("noteActivity?.(chatKey)"),
+    "submitRound 必须对非自主浏览轮调用 noteActivity",
+  );
 });

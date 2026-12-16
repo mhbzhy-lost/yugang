@@ -2,7 +2,7 @@
  * 视频浏览 topic 枚举与当前轮 viewed 登记（2026-11-04 模型输入计划 T3；
  * 2026-11-06 开窗两态退役：浏览门单例查询已删，授权由 RoundTrigger 直接携带）。
  *
- * 浏览授权：engage-next 空拍掷门（engage.freeBrowseChance）→ onFreeIdle → 宿主把
+ * 浏览授权：engage-next 静默计时到点开门（engage.freeBrowsePerHour）→ onFreeIdle → 宿主把
  * browseWindow/browseTopic 钉上 RoundTrigger（submitBrowseOpportunity）；ambient 拍
  * 与其它轮一律不携带——工具与出口侧不需要查询任何全局门。
  *
