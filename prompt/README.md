@@ -87,6 +87,9 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
   逐条链路通读，而不是只看单个文件
 - 没有 chatKey 的会话（root / worker 任务）没有场合，不注入 `scene` section，runtime 也不再带任何场合专属段落
 - `scenes/group.md` 的「自由活动群…」段是稳定锚：free 搭话群保留、其余群裁掉（决策 18；原在 runtime，2026-12-13 随拆分迁入）
+- 群聊场景与人格补丁不写「不必每条都回 / 刚说过话就收一收 / 没话接就安静看着」这类开拍自判套话：开不开口由 `engage.policy`
+  中间件在拍前判定，`allow` 时以 `[群聊旁听状态]` 宿主附注拼在当轮 user 尾部（不进 system prompt，compact 剥离、prompt-guard 防伪）；
+  补丁只写口吻篇幅、熟领域、被 `@` 应答风格与攻防底线，`[这条消息回复了你]` 与 `[这条消息@了你]` 同等必答（`test/prompts.test.ts` 守卫）
 - 改 `runtime.md` 篇幅后按实测重标 `test/compact.test.ts` 的 `COMPACT_THRESHOLD_TOKENS`
 
 ## pi-durable 自带注入的处理

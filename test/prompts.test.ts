@@ -693,6 +693,44 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   }
 });
 
+test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不再重复自我克制套话，差异信息保留", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const group = prompts.scenes.group;
+  // 通用场景：开头只留角色定位，不再写「不必等点名 / 没话接就安静看着」的自判引导
+  assert.match(group, /^群聊场合：你真实接入在一个 QQ 群里，是普通群友的一员，不是在演舞台剧：顺着当前话题与人格自然接话。\n\n/);
+  assert.doesNotMatch(group, /不必等点名才说话|没话接就安静看着|实在没话接就保持沉默/, "scenes/group.md 仍含开拍自判引导（开口与否已由策略中间件把关）");
+  // @ 与身份：引用回复鱼与 @ 同等必答
+  assert.match(group, /@ 与身份：[^\n]*\[这条消息@了你\][^\n]*\[这条消息回复了你\][^\n]*同等必答/);
+  // 自由活动群：段首锚 + [主动交流机会] + [群聊旁听状态] 提示并存，且不泄露宿主内部概念
+  const freeSection = group.split("\n\n").find((p) => p.startsWith("自由活动群：")) ?? "";
+  assert.match(freeSection, /1–2 个/);
+  assert.match(freeSection, /\[群聊旁听状态\]/);
+  assert.match(freeSection, /\[主动交流机会\]/);
+  assert.doesNotMatch(group, /planner|裁判|中间件|policy/i, "scenes/group.md 不得泄露策略中间件内部概念");
+  // 9 份人格补丁：删重复套话（默认人格补丁 + 8 个人格）
+  const overlays = [
+    prompts.personaScenes.group ?? "",
+    ...Object.values(prompts.personas).map((book) => book.scenes?.group ?? ""),
+  ];
+  assert.equal(overlays.length, 9);
+  for (const overlay of overlays) {
+    assert.doesNotMatch(overlay, /不必每条都回|没新话头就先收一收|没话接就安静|你自己刚说过话/, "人格群聊补丁仍含重复的自我克制套话");
+  }
+  // 差异信息保留：口吻篇幅 / 被 @ 应答示范 / 熟领域 / 攻防底线（凯尔希保留极克制、冷评与医嘱）
+  assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /压住话痨本能/);
+  assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /在呢，怎么啦|请讲/);
+  assert.match(prompts.personas["gemini"]!.scenes?.group ?? "", /压成一两句利落口语/);
+  assert.match(prompts.personas["grok"]!.scenes?.group ?? "", /短促口语/);
+  assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /大小姐的体面与锋利/);
+  assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /日常反应示范/);
+  assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /崩坏3、往世乐土/);
+  assert.match(prompts.personas["鲸鱼娘"]!.scenes?.group ?? "", /AI、模型、DeepSeek、画图/);
+  assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /沉默是默认/);
+  assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /明日方舟、罗德岛、矿石病、泰拉、医疗健康、考古与历史/);
+  assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /一句冷评/);
+  assert.match(prompts.personas["长征机"]!.scenes?.group ?? "", /AI、军事、历史、游戏/);
+});
+
 test("异步派单预告策略按被动轮 / 主动轮区分：runtime 协议、派单指南与子代理回注帧各自自洽", () => {
   const prompts = loadPrompts(PROMPTS);
   // runtime：有人 @ / 私聊 / 明确托付（被动轮）才立刻预告在办；自由活动或自主起意（主动轮）不预告、静等结果
@@ -765,7 +803,7 @@ test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 o
   assert.match(prompts.personas["gemini"]!.body, /脑子里常忍不住列一二三/);
   assert.match(prompts.personas["凯尔希"]!.body, /办完了。改了两处，一处要你拍板。/);
   assert.match(prompts.personas["爱莉希雅"]!.body, /这可难倒爱莉希雅了/);
-  assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /自己刚说过话且没新话头就先收一收/);
+  assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /压住话痨本能/, "claude 的群聊篇幅口吻应住在 personas/claude/group.md");
   // 场合补丁不进开场白、不另成一本人格书
   assert.equal(prompts.personas["爱莉希雅.group"], undefined);
   assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /妖精小姐/);
