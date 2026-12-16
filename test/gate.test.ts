@@ -69,3 +69,32 @@ test("群白名单照旧拒掉名单外的群", async () => {
   assert.equal(other.enter, false);
   assert.equal(other.reason, "group_not_allowed");
 });
+
+test("引用回复鱼且非合集直通 replied_to_bot；引用合集仍优先拦为 next_pending；真 @ 仍返回 mentioned", async () => {
+  const gate = build();
+  assert.deepEqual(
+    await gate.decide({ msg: { ...msg(), mentionsBot: false, repliedToBot: true } }),
+    { enter: true, reason: "replied_to_bot" },
+  );
+  // Review Focus #1：引用合集（即便 repliedToBot=true）仍必须被合集硬闸拦截
+  assert.deepEqual(
+    await gate.decide({ msg: { ...msg(), mentionsBot: false, repliedToBot: true, repliedForward: true } }),
+    { enter: false, reason: "next_pending" },
+  );
+  // 自带合集同理
+  assert.deepEqual(
+    await gate.decide({ msg: { ...msg(), mentionsBot: false, repliedToBot: true, forwardIds: ["f1"] } }),
+    { enter: false, reason: "next_pending" },
+  );
+  // 真 @ 优先返回 mentioned
+  assert.deepEqual(
+    await gate.decide({ msg: { ...msg(), mentionsBot: true, repliedToBot: true } }),
+    { enter: true, reason: "mentioned" },
+  );
+  // repliedToBot 非严格 true（缺省 / false）不触发，照常 free_pass
+  assert.deepEqual(await gate.decide({ msg: msg() }), { enter: true, reason: "free_pass" });
+  assert.deepEqual(
+    await gate.decide({ msg: { ...msg(), mentionsBot: false, repliedToBot: false } }),
+    { enter: true, reason: "free_pass" },
+  );
+});

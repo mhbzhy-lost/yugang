@@ -137,6 +137,10 @@ export function renderMessageLine(
     // 有 @ 时（哪怕 @ 的是鱼/全体）一律以 @ 为准，不再回退到引用——否则
     // 「@全体 + 引用别人」会被错标成「接收对象是别人」（2026-11-05 验收 A4）
     const atTargets = message.mentionTargets;
+    const quoteIsSelf = message.quoted?.fromSelf === true || message.quotedAuthorIsSelf === true;
+    // 引用回复鱼且谁都没 @：标 [这条消息回复了你]（与 [这条消息@了你] 同等必答）；@ 别人 / @全体 时仍以 @ 为准不标
+    const repliedTag = atTargets === undefined && quoteIsSelf ? messages["message_replied_to_bot"] : undefined;
+    if (repliedTag !== undefined) tags.push(repliedTag);
     const quoteWho =
       message.quoted !== undefined
         ? message.quoted.fromSelf === true ? "" : message.quoted.nickname.trim()

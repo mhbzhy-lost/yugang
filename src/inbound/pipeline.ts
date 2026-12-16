@@ -308,7 +308,10 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
   /** ④ 规则闸：判决留痕；被拦的同发送者 follow-up 并进已有窗口（一组话不拆两轮）。 */
   const gateStage: Middleware<MessageCtx> = async (mctx, next) => {
     const msg = mctx.msg;
-    const decision = await gate.decide({ msg });
+    // 引用回复鱼且未明确 @ 别人才算「回复鱼」：@ 优先于引用，引用合集 / 自带合集在闸内仍先被硬闸拦
+    const decision = await gate.decide({
+      msg: { ...msg, repliedToBot: msg.quoted?.fromSelf === true && mentionTargetsOf(msg.mentions) === undefined },
+    });
     const verdict = (decision.enter ? "enter:" : "skip:") + decision.reason;
     console.log("[fish] gate " + msg.chatKey + " " + msg.nickname.slice(0, 12) + " -> " + verdict);
     mctx.decision = decision;

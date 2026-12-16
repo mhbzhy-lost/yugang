@@ -206,8 +206,9 @@ export function createDebouncer<M extends DebounceMessage = ChannelMessage>(opti
       // 处理完成顺序可能倒过来，整组不能跟着乱。没序号的旧流水保持并入顺序。
       burst.messages = orderByArrival(burst.messages);
       burst.lastReceivedAt = line.at;
-      // 整组语义：任何一条 @鱼 / 任何一条是回复，都算整组
-      burst.mustAnswer = burst.messages.some((m) => m.mentionsBot);
+      // 整组语义：任何一条 @鱼 / 任何一条是引用回复鱼且未 @ 别人，都算整组
+      // （引用回复鱼：quoted.fromSelf === true 且 mentionTargetsOf === undefined——@ 优先于引用，明确 @ 别人不算对鱼说）
+      burst.mustAnswer = burst.messages.some((m) => m.mentionsBot || (m.quoted?.fromSelf === true && m.mentionTargets === undefined));
       burst.quoteFromReply = burst.messages.some((m) => m.replyIds.length > 0);
       // 锚点 = 按收到顺序最后一条；乱序完成时后 push 的那条不一定更晚
       if (isLaterArrival(msg, burst.anchor)) burst.anchor = msg;

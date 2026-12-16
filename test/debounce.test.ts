@@ -21,6 +21,9 @@ import {
 } from "../src/qq/debounce.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";
 import type { RecentChatMessage } from "../src/qq/round-input.ts";
+import { renderMessageLine, type QuotedMessage } from "../src/channel/model-input.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { fileURLToPath } from "node:url";
 
 const CHAT = "qq:group:42";
 
@@ -302,5 +305,71 @@ test("withContext：发送者历史与群背景重叠去重，0 或未设不注�
   for (const limit of [0, undefined]) {
     const off = withContext(anchor, bucket, burst, { master: "", messages: {}, backgroundLimit: 1, senderHistoryLimit: limit, senderHistory: history }).content;
     assert.ok(!off.includes("甲-b"), `limit=${limit} 不额外补读（甲-b 只能来自发送者历史）：\n${off}`);
+  }
+});
+
+test("引用回复鱼且未 @ 别人：整组 mustAnswer 并渲染 [这条消息回复了你]；@鱼 同时引用不重复标；引用鱼但 @ 别人不置 mustAnswer 且指向别人", () => {
+  const messages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  const quotedSelf: QuotedMessage = { id: "1", nickname: "鱼", userId: "bot", text: "我之前说的", images: [], fromSelf: true };
+  const line = (m: BurstMessage): string => renderMessageLine({ ...m, master: false, watched: false }, messages);
+
+  // 1. quoted.fromSelf=true 且无 @ → mustAnswer=true，行内含 [这条消息回复了你] 且不含 [这条消息@了你]
+  {
+    const { clock, flushed, debouncer } = setup();
+    debouncer.push({ msg: msg({ userId: 1, text: "这句怎么讲", quoted: quotedSelf }), text: "这句怎么讲" });
+    clock.fireAll();
+    assert.equal(flushed.length, 1);
+    assert.equal(flushed[0]!.mustAnswer, true, "引用回复鱼且未 @ 别人 → 整组必答");
+    const out = line(flushed[0]!.messages[0]!);
+    assert.match(out, /\[这条消息回复了你\]/);
+    assert.doesNotMatch(out, /\[这条消息@了你\]/);
+    assert.doesNotMatch(out, /接收对象是/, "引用鱼不得被标成「接收对象是别人」");
+  }
+
+  // 2. mentionsBot=true 且 quoted.fromSelf=true → 只含 [这条消息@了你]，绝不重复出现 [这条消息回复了你]
+  {
+    const { clock, flushed, debouncer } = setup();
+    debouncer.push({ msg: msg({ userId: 1, text: "鱼你看", mentionsBot: true, quoted: quotedSelf }), text: "鱼你看" });
+    clock.fireAll();
+    assert.equal(flushed[0]!.mustAnswer, true);
+    const out = line(flushed[0]!.messages[0]!);
+    assert.match(out, /\[这条消息@了你\]/);
+    assert.doesNotMatch(out, /\[这条消息回复了你\]/, "@鱼 同时引用鱼不重复标");
+  }
+
+  // 3. Review Focus #2：quoted.fromSelf=true 且 @ 别人 → mustAnswer=false，行内含 [此消息的接收对象是张三，不是你] 且不含 [这条消息回复了你]
+  {
+    const { clock, flushed, debouncer } = setup();
+    const mentions = [{ name: "张三", kind: "other" as const }];
+    debouncer.push({
+      msg: msg({ userId: 1, text: "张三你说呢", mentions, quoted: quotedSelf }),
+      text: "张三你说呢",
+    });
+    clock.fireAll();
+    assert.equal(flushed[0]!.mustAnswer, false, "引用鱼但明确 @ 别人 → 不是对鱼说，不置必答");
+    const out = line(flushed[0]!.messages[0]!);
+    assert.match(out, /\[此消息的接收对象是张三，不是你\]/);
+    assert.doesNotMatch(out, /\[这条消息回复了你\]/);
+  }
+
+  // 4. 引用别人（fromSelf 缺省）且无 @ → 沿用原「接收对象是别人」逻辑，不置必答
+  {
+    const { clock, flushed, debouncer } = setup();
+    const quotedOther: QuotedMessage = { id: "2", nickname: "李四", userId: "4", text: "原文", images: [] };
+    debouncer.push({ msg: msg({ userId: 1, text: "这句怎么讲", quoted: quotedOther }), text: "这句怎么讲" });
+    clock.fireAll();
+    assert.equal(flushed[0]!.mustAnswer, false);
+    const out = line(flushed[0]!.messages[0]!);
+    assert.match(out, /\[此消息的接收对象是李四，不是你\]/);
+    assert.doesNotMatch(out, /\[这条消息回复了你\]/);
+  }
+
+  // 5. 背景行只带 quotedAuthorIsSelf（无完整 quoted）同样渲染回复标签
+  {
+    const out = renderMessageLine(
+      { userId: 1, nickname: "张三", text: "这句怎么讲", mentionsBot: false, replyIds: ["1"], master: false, watched: false, quotedAuthor: "鱼", quotedAuthorIsSelf: true },
+      messages,
+    );
+    assert.match(out, /\[这条消息回复了你\]/);
   }
 });

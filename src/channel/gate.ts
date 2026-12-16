@@ -27,6 +27,9 @@ export interface GateMessage {
   mentionsBot: boolean;
   repliedForward?: boolean;
   forwardIds?: readonly string[];
+  /** 群友在 QQ 里直接引用回复鱼且未明确 @ 别人（由 pipeline 按 quoted.fromSelf && mentionTargetsOf === undefined 算好）：
+   *  视同必答直通；get_msg 失败时 quoted 缺席天然为 undefined（fail closed）。合集硬闸优先于它。 */
+  repliedToBot?: boolean;
 }
 
 /** 旧形态（兼容 GROUPS / MASTER_QQ）：master 视作 QQ 主人，groups 视作 QQ 群名单（其它平台没有可放行的群）。 */
@@ -50,7 +53,7 @@ export interface GateInput {
 }
 
 export type GateDecision =
-  | { enter: true; reason: "private" | "mentioned" | "free_pass" }
+  | { enter: true; reason: "private" | "mentioned" | "replied_to_bot" | "free_pass" }
   | { enter: false; reason: "stranger_private" | "group_not_allowed" | "next_pending" | "curfew" };
 
 export interface Gate {
@@ -90,6 +93,10 @@ export function createGate(options: AnyGateOptions): Gate {
       // 回复只是引用动作，决定展开的是 @（主人定案 2026-11-04：看合集得 @）。
       if (msg.repliedForward === true) return { enter: false, reason: "next_pending" };
       if ((msg.forwardIds?.length ?? 0) > 0) return { enter: false, reason: "next_pending" };
+
+      // 引用回复鱼（非合集、未明确 @ 别人）视同必答直通：群友直接回了鱼的话却没 @，不该落慢拍显得冷漠。
+      // 顺序不能动：合集硬闸（主人 2026-11-04 定案）在前，这里只收真正的「回复鱼」。
+      if (msg.repliedToBot === true) return { enter: true, reason: "replied_to_bot" };
 
       // 自由活动模式（2026-11-06 合并：所有 GROUPS 群）：非 @ 一律放行 free_pass
       // （非必答：走 ambient 轮语义，零出口合法），进收集器每 engage.freeSeconds 一拍合并。
