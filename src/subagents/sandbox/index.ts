@@ -36,8 +36,8 @@ export {
 
 /** 异步任务 kind（AsyncJobCoordinator 按 (chatKey, kind) 单飞：一群同时最多一个沙盒任务）。 */
 export const SANDBOX_SUBAGENT_KIND = "sandbox";
-/** 最多 12 个工具轮：导入 → 写脚本 → 跑 → 读报错 → 改 → 再跑 → 导出，留足一次自修与一次导出重试。 */
-export const SANDBOX_SUBAGENT_MAX_STEPS = 12;
+/** 最多 50 个工具轮（另有 10 分钟硬超时兜底）：允许复杂多步验算、多次调试与绘图导出，避免高精度验证任务提前撞步数上限。 */
+export const SANDBOX_SUBAGENT_MAX_STEPS = 50;
 /** 运行器硬超时：与协调器缺省作业超时同款 10 分钟；短于派单层的作业硬超时，超时才能按失败回注而非被当作停机中止。 */
 export const SANDBOX_SUBAGENT_TIMEOUT_MS = 600_000;
 /** 失败回注摘要上限（码点），清洗后生效。 */
