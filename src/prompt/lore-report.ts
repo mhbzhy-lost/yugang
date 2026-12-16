@@ -177,7 +177,9 @@ export function loadPersonaLoreInventory(promptRoot: string, persona?: string): 
   const prompts = loadPrompts(promptRoot);
   const books: { persona: string; entries?: readonly PersonaLoreEntry[] }[] = [
     { persona: DEFAULT_PERSONA, entries: prompts.personaLore },
-    ...Object.entries(prompts.personas).map(([name, book]) => ({ persona: name, entries: book.lore })),
+    ...Object.entries(prompts.personas)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, book]) => ({ persona: name, entries: book.lore })),
   ];
   const inventory: LorePersonaInventory[] = [];
   for (const book of books) {
