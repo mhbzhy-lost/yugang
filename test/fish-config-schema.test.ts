@@ -27,9 +27,11 @@ const {
 const {
   AMMO_DEFAULTS,
   ENGAGE_DEFAULTS,
+  ENGAGE_POLICY_MODES,
   FISH_CONFIG_FIELDS,
   NEWS_DEFAULTS,
   VIDEO_DEFAULTS,
+  engageSettingsOf,
   loadFishConfig,
 } = await import("../src/fish-config.ts");
 const { FISH_CONFIG_PATH } = await import("../src/paths.ts");
@@ -516,6 +518,75 @@ test("config set 联动：未建档对象块写非法子字段时点路径精准
     1.5,
     "合法小数已落盘",
   );
+});
+
+test("engage.policy 与 byGroup.<g>.policy：默认值、合法枚举透传、非法回退与热字段校验", async () => {
+  // 缺省默认 policy === "planner"；枚举表顺序固定；engage 块整体保持 hot
+  assert.equal(ENGAGE_DEFAULTS.policy, "planner");
+  assert.deepEqual([...ENGAGE_POLICY_MODES], ["planner", "guide", "off"]);
+  assert.equal(spec("engage").effect, "hot");
+
+  // 合法值透传生效且零告警；byGroup 覆盖全局（含 #人格 后缀的 chatKey）
+  for (const mode of ENGAGE_POLICY_MODES) {
+    assert.deepEqual(spec("engage").check({ policy: mode }), { ok: true, value: { ...ENGAGE_DEFAULTS, policy: mode } });
+    const v = okValue<EngageConfig>(spec("engage").check({ policy: mode, byGroup: { "100": { policy: "guide" } } }));
+    assert.equal(v.policy, mode);
+    assert.equal(v.byGroup?.["100"]?.policy, "guide");
+  }
+  const cfg = { engage: { ...ENGAGE_DEFAULTS, policy: "off" as const, byGroup: { "100": { policy: "planner" as const } } } };
+  assert.deepEqual(engageSettingsOf(cfg, "qq:group:100"), { ...ENGAGE_DEFAULTS, policy: "planner" });
+  assert.equal(engageSettingsOf(cfg, "qq:group:200").policy, "off", "未覆盖的群回落全局");
+  assert.equal(engageSettingsOf(cfg, "qq:group:100#爱莉希雅").policy, "planner", "#人格 后缀也认前缀");
+  assert.equal(engageSettingsOf(cfg, "qq:private:10001").policy, "off", "私聊无群覆盖，回落全局");
+
+  // 全局非法值：块内另有合法字段时软回退 "planner" 并告警；单独非法则沿用「全部非法才整块拒绝」通用规则
+  assert.deepEqual(spec("engage").check({ policy: "auto", freeSeconds: 120 }), {
+    ok: true,
+    value: { ...ENGAGE_DEFAULTS, freeSeconds: 120 },
+    problems: ["engage.policy 必须是 planner / guide / off，已回默认"],
+  });
+  assert.equal(
+    rejectReason(spec("engage").check({ policy: "auto" })),
+    "engage 至少要有一个合法参数（engage.policy 必须是 planner / guide / off，已回默认）",
+  );
+  // 文件级解析：engage 块整体非法 → 回默认并记 problems（不拒启）
+  writeFileSync(CONFIG_PATH, JSON.stringify({ engage: { policy: "auto" } }));
+  const parsedBad = loadFishConfig();
+  assert.deepEqual(parsedBad.config.engage, { ...ENGAGE_DEFAULTS });
+  assert.ok(parsedBad.problems.some((p) => p.includes("engage.policy 必须是 planner / guide / off，已回默认")), parsedBad.problems.join("；"));
+  rmSync(CONFIG_PATH, { force: true });
+
+  // byGroup 非法值：告警并剔除该键，同群其余合法键照用
+  assert.deepEqual(spec("engage").check({ byGroup: { "100": { policy: "yolo", freeSeconds: 120 } } }), {
+    ok: true,
+    value: { ...ENGAGE_DEFAULTS, byGroup: { "100": { freeSeconds: 120 } } },
+    problems: ["engage.byGroup.100.policy 必须是 planner / guide / off，已剔除该键"],
+  });
+  // byGroup 只写非法 policy → 该群覆盖被丢弃；此时块内零有效字段，沿用「全部非法才整块拒绝」通用规则，明细仍带点路径
+  assert.equal(
+    rejectReason(spec("engage").check({ byGroup: { "100": { policy: 1 } } })),
+    "engage 至少要有一个合法参数（engage.byGroup.100.policy 必须是 planner / guide / off，已剔除该键）",
+  );
+
+  // 热字段：config set 点路径落盘并可被 loadFishConfig 热读；非法值拒盘不改动原文件
+  assert.equal(FISH_CONFIG_PATH, CONFIG_PATH, "config 工具写盘路径必须已指到临时目录");
+  rmSync(CONFIG_PATH, { force: true });
+  const tool = makeConfigTool();
+  assert.match(await runSet(tool, "engage.policy", "guide"), /已把 engage 改成/);
+  assert.match(await runSet(tool, "engage.byGroup.100.policy", "off"), /已把 engage 改成/);
+  const hot = loadFishConfig().config;
+  assert.equal(hot.engage.policy, "guide");
+  assert.equal(hot.engage.byGroup?.["100"]?.policy, "off");
+  const before = readFileSync(CONFIG_PATH, "utf8");
+  assert.equal(
+    await setRejection(tool, "engage.policy", "yolo"),
+    "engage.policy 的值不合法：engage.policy 必须是 planner / guide / off，已回默认",
+  );
+  assert.equal(
+    await setRejection(tool, "engage.byGroup.100.policy", 1),
+    "engage.byGroup.100.policy 的值不合法：engage.byGroup.100.policy 必须是 planner / guide / off，已剔除该键",
+  );
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法 policy 不得改动原文件");
 });
 
 test("源码守卫：fish-config.ts 走 fish-config-schema 底座，手写范围校验已删，ids.ts 导入仍在", () => {

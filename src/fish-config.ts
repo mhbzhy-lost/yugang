@@ -33,8 +33,16 @@ import {
  *  runtime 的窗口协议小节（行为与历史一致），不再有开关语义。 */
 export type EngagementMode = "legacy" | "free";
 
+/** 群聊发言策略中间件模式：planner = 轻量裁判决定接不接；guide = 只附客观场感放行；off = 直接放行无附注。 */
+export type EngagePolicyMode = "planner" | "guide" | "off";
+
+export const ENGAGE_POLICY_MODES: readonly EngagePolicyMode[] = Object.freeze(["planner", "guide", "off"]);
+
 /** 搭话参数（2026-11-06 合并：自由活动模式唯一，开窗两态已退役）；逐字段校验，非法告警保留缺省，热生效。 */
 export interface EngageConfig {
+  /** 群聊发言策略中间件模式（缺省 planner）：按群可经 byGroup 覆盖；planner 模式下未配 models.planner 时
+   *  由中间件自动降级 guide，绝不偷跑 main。 */
+  policy: EngagePolicyMode;
   /** 自由活动模式的拍长（秒，15–3600，缺省 60）：一拍把这段时间内全部发送者的非 @ 消息合成一轮。 */
   freeSeconds: number;
   /** 纯安静非禁言状态下每小时期望自主开口次数（0–12，缺省 1，允许小数不取整）：按 ±30% 抖动间隔均匀触发，
@@ -57,6 +65,7 @@ export interface EngageConfig {
 
 /** engage.byGroup 的单群覆盖形状：全部可选，只覆盖显式给出的键。 */
 export interface EngageGroupOverride {
+  policy?: EngagePolicyMode;
   freeSeconds?: number;
   freeBrowsePerHour?: number;
   freeBatchMax?: number;
@@ -66,6 +75,7 @@ export interface EngageGroupOverride {
 
 /** engage 参数的运行侧合并视图（消费点统一走它，不各自读 config.engage）。 */
 export interface EngageSettings {
+  policy: EngagePolicyMode;
   freeSeconds: number;
   freeBrowsePerHour: number;
   freeBatchMax: number;
@@ -85,6 +95,7 @@ export function engageSettingsOf(config: { engage: EngageConfig }, chatKey: stri
   const overrideKey = engageGroupOverrideKey(chatKey);
   const override = overrideKey !== undefined ? config.engage.byGroup?.[overrideKey] : undefined;
   return {
+    policy: override?.policy ?? config.engage.policy,
     freeSeconds: override?.freeSeconds ?? config.engage.freeSeconds,
     freeBrowsePerHour: override?.freeBrowsePerHour ?? config.engage.freeBrowsePerHour,
     freeBatchMax: override?.freeBatchMax ?? config.engage.freeBatchMax,
@@ -98,6 +109,7 @@ export function engageSettingsOf(config: { engage: EngageConfig }, chatKey: stri
 }
 
 export const ENGAGE_DEFAULTS: EngageConfig = {
+  policy: "planner",
   freeSeconds: 60,
   freeBrowsePerHour: 1,
   freeBatchMax: 50,
@@ -647,16 +659,16 @@ function checkVoices(raw: unknown): FieldCheck {
   return { ok: true, value: voices };
 }
 
-/** engage 数值字段的区间（全局块与 byGroup 覆盖共用）；freeBrowsePerHour 是按小时期望次数，允许小数不取整。 */
+/** engage 数值字段的区间（全局块与 byGroup 覆盖共用）；freeBrowsePerHour 是按小时期望次数，允许小数不取整。policy 是枚举字符串，走独立的 engagePolicyField。 */
 const ENGAGE_RANGES = {
   freeSeconds: [15, 3600],
   freeBrowsePerHour: [0, 12],
   freeBatchMax: [1, 200],
   answerContextSize: [1, 100],
   answerSenderHistorySize: [0, 20],
-} as const satisfies Record<keyof EngageGroupOverride, readonly [number, number]>;
+} as const satisfies Record<Exclude<keyof EngageGroupOverride, "policy">, readonly [number, number]>;
 type EngageNumericKey = keyof typeof ENGAGE_RANGES;
-const ENGAGE_OVERRIDE_KEYS: ReadonlySet<string> = new Set(Object.keys(ENGAGE_RANGES));
+const ENGAGE_OVERRIDE_KEYS: ReadonlySet<string> = new Set([...Object.keys(ENGAGE_RANGES), "policy"]);
 /** 各字段的告警片段（不带范围前缀）。 */
 const ENGAGE_RANGE_TEXT: Record<EngageNumericKey, string> = {
   freeSeconds: "freeSeconds 必须在 15–3600",
@@ -674,6 +686,14 @@ function engageNumericField(key: EngageNumericKey, scope: string, suffix: string
     reason: `${scope}.${ENGAGE_RANGE_TEXT[key]}${suffix}`,
     preprocess: coerceNumericInput,
     ...(key === "freeBrowsePerHour" ? {} : { normalize: Math.floor }),
+  };
+}
+
+/** engage.policy 枚举字段规格：全局与 byGroup 共用，告警 = `${scope}.policy 必须是 planner / guide / off${suffix}`。 */
+function engagePolicyField(scope: string, suffix: string): SoftFieldSpec<EngagePolicyMode> {
+  return {
+    schema: oneOf(ENGAGE_POLICY_MODES),
+    reason: `${scope}.policy 必须是 planner / guide / off${suffix}`,
   };
 }
 
@@ -701,7 +721,7 @@ function checkEngageByGroup(
       continue;
     }
     const scope = `${prefix}.${group}`;
-    const ov: Record<string, number> = {};
+    const ov: Record<string, unknown> = {};
     for (const key of Object.keys(ENGAGE_RANGES) as EngageNumericKey[]) {
       const raw = rawOv[key];
       if (raw === undefined) continue;
@@ -709,10 +729,15 @@ function checkEngageByGroup(
       if (r.ok) ov[key] = r.value;
       else problems.push(r.reason);
     }
+    if (rawOv["policy"] !== undefined) {
+      const r = checkSoftField(engagePolicyField(scope, "，已剔除该键"), rawOv["policy"]);
+      if (r.ok) ov["policy"] = r.value;
+      else problems.push(r.reason);
+    }
     for (const key of Object.keys(rawOv)) {
       if (!ENGAGE_OVERRIDE_KEYS.has(key)) problems.push(`${scope}.${key} 不是受控字段，已忽略`);
     }
-    if (Object.keys(ov).length > 0) kept[group] = ov;
+    if (Object.keys(ov).length > 0) kept[group] = ov as EngageGroupOverride;
   }
   return Object.keys(kept).length > 0 ? { valid: true, value: kept } : { valid: false };
 }
@@ -723,6 +748,7 @@ function checkEngageByGroup(
  * 全部非法才整块拒绝。byGroup 走自定义钩子（逐群、逐键告警带完整点路径）。
  */
 const checkEngageBlock: (raw: unknown) => FieldCheck<EngageConfig> = checkSoftObjectBlock<EngageConfig, EngageConfig>("engage", {
+  policy: engagePolicyField("engage", "，已回默认"),
   freeSeconds: engageNumericField("freeSeconds", "engage", "，已回默认"),
   freeBrowsePerHour: engageNumericField("freeBrowsePerHour", "engage", "，已回默认"),
   freeBatchMax: engageNumericField("freeBatchMax", "engage", "，已回默认"),
@@ -730,6 +756,7 @@ const checkEngageBlock: (raw: unknown) => FieldCheck<EngageConfig> = checkSoftOb
   answerSenderHistorySize: engageNumericField("answerSenderHistorySize", "engage", "，已回默认"),
   byGroup: {
     schema: map(obj({
+      policy: opt(oneOf(ENGAGE_POLICY_MODES)),
       freeSeconds: opt(num()),
       freeBrowsePerHour: opt(num()),
       freeBatchMax: opt(num()),
