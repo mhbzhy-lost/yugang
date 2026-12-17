@@ -7,11 +7,18 @@
  * 落盘用「临时文件 + rename」原子替换：要么是旧索引，要么是新索引，不存在半截文件。
  *
  * 这里不放 src/tools：它没有模型可调用的语义，只是文件与索引的实现细节。
+ *
+ * 写入原语三件：addMeme（收图）/ updateMeme（改描述与标签）/ removeMeme（删图）。
+ * 三者都把 caption / tags 先过 sanitizeMemeMetaText 再落库：这两项是模型写的、会在以后每一轮
+ * 检索时重新见模型，不净化就等于一条能跨轮存活的后门。历史条目缺 md5 的，由 addMeme 顺带
+ * 一次性补全（backfillMissingMd5），不用每次重算全库指纹。
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { extname, join, resolve, sep } from "node:path";
 import { writeJsonAtomic } from "../lib/fs.ts";
+import { BIDI_RE, CONTROL_RE, ZERO_WIDTH_RE } from "../lib/redact.ts";
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { DEFAULT_LIMITS } from "../egress/policy.ts";
 import { readFileHead } from "./image-ops.ts";
 
@@ -191,6 +198,81 @@ export function dedupeMemeTags(tags: readonly string[]): string[] {
   return out;
 }
 
+/** caption 与单个 tag 的落库长度上限（按码点计）。 */
+export const MEME_CAPTION_MAX = 60;
+export const MEME_TAG_MAX = 24;
+
+const URL_RE = /(?:https?:\/\/|www\.)\S+/gi;
+
+/**
+ * 表情包元数据落库净化：中和伪造的宿主控制帧 → 剔双向排版 / 零宽 / 控制字符 → 剔 URL →
+ * 折叠空白 → 按码点截断。caption 与 tags 会在以后每一轮检索时重新见模型，所以这里比
+ * sanitizeExternalText 更狠：链接一律不留（表情包描述没有必须带外链的理由）。
+ */
+export function sanitizeMemeMetaText(raw: string, maxLen: number): string {
+  if (!raw) return "";
+  const cleaned = neutralizeSpoofedHostTags(raw)
+    .replace(BIDI_RE, "")
+    .replace(ZERO_WIDTH_RE, "")
+    .replace(CONTROL_RE, "")
+    .replace(URL_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return Array.from(cleaned).slice(0, Math.max(0, maxLen)).join("");
+}
+
+function sanitizeMemeTags(tags: readonly string[]): string[] {
+  return dedupeMemeTags(tags.map((t) => sanitizeMemeMetaText(t, MEME_TAG_MAX)));
+}
+
+/** 库内文件只认裸文件名：带路径分隔符 / 空名 / `.` `..` 的一律拒绝，防穿越。 */
+function isBareMemeFile(file: unknown): file is string {
+  return typeof file === "string" && file.length > 0 && file !== "." && file !== ".." && !file.includes("/") && !file.includes("\\");
+}
+
+/** memes/<file> 的绝对路径（裸文件名 + 解析后仍在 memes/ 里才算数）。 */
+function resolveMemeFile(memesDir: string, file: unknown): string | undefined {
+  if (!isBareMemeFile(file)) return undefined;
+  const dir = resolve(memesDir);
+  const full = resolve(dir, file);
+  return full.startsWith(dir + sep) ? full : undefined;
+}
+
+function memesDirOf(mediaRoot: string): string {
+  return join(resolve(mediaRoot), "memes");
+}
+
+/**
+ * 给历史条目补 md5：只处理缺 md5 且文件读得出来的条目，逐个 try/catch——文件丢了、
+ * 被目录占住、读一半出错都不会让整次写入失败，也不编造指纹。原地改 entries，返回是否有改动
+ * （调用方据此决定要不要写回）。全部补齐之后再跑是 O(N) 的空扫，不再读任何文件。
+ */
+export function backfillMissingMd5(memesDir: string, entries: MemeEntry[]): boolean {
+  let changed = false;
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || entry.md5) continue;
+    const full = resolveMemeFile(memesDir, entry.file);
+    if (!full) continue;
+    try {
+      if (!statSync(full).isFile()) continue;
+      entry.md5 = md5OfFile(full);
+      changed = true;
+    } catch {
+      /* 文件丢了 / 读不出来：留着下次再试 */
+    }
+  }
+  return changed;
+}
+
+export function findMemeByFile(mediaRoot: string, file: string): MemeEntry | undefined {
+  if (!isBareMemeFile(file)) return undefined;
+  return loadMemeIndex(mediaRoot).find((e) => e.file === file);
+}
+
+export function findMemeByMd5(mediaRoot: string, md5: string): MemeEntry | undefined {
+  return loadMemeIndex(mediaRoot).find((e) => e.md5 === md5);
+}
+
 /**
  * 收一张图：来源校验 → 按 md5 去重 → 读成内存 → 写进 memes/ → 原子替换 index.json。
  * 整个过程在串行队列里完成，所以并发收图不会丢条目。
@@ -212,16 +294,123 @@ export function addMeme(input: AddMemeInput): Promise<AddMemeResult> {
 
     const md5 = createHash("md5").update(bytes).digest("hex");
     const entries = loadMemeIndexForWrite(root);
+    // 判重之前先给历史条目补 md5：老库里没指纹的同一张图才会被认出来，不会一收再收
+    const healed = backfillMissingMd5(memesDir, entries);
     const existing = entries.find((e) => e.md5 === md5);
-    if (existing) return { status: "duplicate" as const, entry: existing };
+    if (existing) {
+      // 补全结果要落盘（哪怕这次是判重），下一次就不用再读文件算指纹
+      if (healed) writeJsonAtomic(memeIndexPath(root), entries, { indent: 1, trailingNewline: true });
+      return { status: "duplicate" as const, entry: existing };
+    }
 
     const ext = extname(check.file).toLowerCase();
     const file = `${md5.slice(0, 10)}${ext}`;
     mkdirSync(memesDir, { recursive: true });
     writeFileSync(join(memesDir, file), bytes);
-    const entry: MemeEntry = { file, md5, caption: input.caption, tags: dedupeMemeTags(input.tags), at: input.now ?? Date.now() };
+    const entry: MemeEntry = {
+      file,
+      md5,
+      caption: sanitizeMemeMetaText(input.caption, MEME_CAPTION_MAX),
+      tags: sanitizeMemeTags(input.tags),
+      at: input.now ?? Date.now(),
+    };
     entries.push(entry);
     writeJsonAtomic(memeIndexPath(root), entries, { indent: 1, trailingNewline: true });
     return { status: "added" as const, entry, count: entries.length };
+  });
+}
+
+export interface UpdateMemeInput {
+  mediaRoot: string;
+  /** 库内裸文件名（index.json 的 file 字段）；带路径分隔符或穿越的一律当 not_found。 */
+  file: string;
+  /** 整体替换描述。 */
+  caption?: string;
+  /** 整体替换标签（再接 appendTags）。 */
+  tags?: readonly string[];
+  /** 在替换后的标签之后追加（大小写无关去重）。 */
+  appendTags?: readonly string[];
+  /** 兼容字段：改标不算重新入库，at 保持首次入库时间。 */
+  now?: number;
+}
+
+export type UpdateMemeResult =
+  | { status: "updated"; entry: MemeEntry; previous: MemeEntry }
+  | { status: "not_found"; file: string };
+
+function cloneMemeEntry(entry: MemeEntry): MemeEntry {
+  return { ...entry, tags: Array.isArray(entry.tags) ? [...entry.tags] : [] };
+}
+
+/**
+ * 改一张已入库图的描述 / 标签：同 file 的历史重复条目顺带只留这一条，file / md5 / at 不动。
+ * 索引原子替换，改一半断电只会看到旧索引或新索引。
+ */
+export function updateMeme(input: UpdateMemeInput): Promise<UpdateMemeResult> {
+  const { file } = input;
+  if (!isBareMemeFile(file)) return Promise.resolve({ status: "not_found", file });
+  return withMemeStore(input.mediaRoot, () => {
+    const root = resolve(input.mediaRoot);
+    const entries = loadMemeIndexForWrite(root);
+    const matches = entries.filter((e) => e.file === file);
+    const first = matches[0];
+    if (!first) return { status: "not_found" as const, file };
+
+    const previous = cloneMemeEntry(first);
+    const baseTags = input.tags !== undefined ? sanitizeMemeTags(input.tags) : dedupeMemeTags(previous.tags);
+    const tags = input.appendTags ? dedupeMemeTags([...baseTags, ...sanitizeMemeTags(input.appendTags)]) : baseTags;
+    const entry: MemeEntry = {
+      file: previous.file,
+      md5: previous.md5,
+      caption: input.caption !== undefined ? sanitizeMemeMetaText(input.caption, MEME_CAPTION_MAX) : previous.caption,
+      tags,
+      at: previous.at,
+    };
+
+    const next: MemeEntry[] = [];
+    let placed = false;
+    for (const e of entries) {
+      if (e.file !== file) {
+        next.push(e);
+        continue;
+      }
+      if (!placed) {
+        next.push(entry);
+        placed = true;
+      }
+    }
+    writeJsonAtomic(memeIndexPath(root), next, { indent: 1, trailingNewline: true });
+    return { status: "updated" as const, entry, previous };
+  });
+}
+
+export interface RemoveMemeInput {
+  mediaRoot: string;
+  /** 库内裸文件名；带路径分隔符或穿越的一律当 not_found。 */
+  file: string;
+}
+
+export type RemoveMemeResult =
+  | { status: "removed"; entry: MemeEntry; removedEntries: number; count: number }
+  | { status: "not_found"; file: string };
+
+/**
+ * 删一张图：索引里所有同 file 的条目一起清掉，先原子落盘索引，再删 memes/<file>。
+ * 顺序不能反——中间崩了最多留一个没人引用的孤儿文件，不会留下指向空文件的悬空条目。
+ */
+export function removeMeme(input: RemoveMemeInput): Promise<RemoveMemeResult> {
+  const { file } = input;
+  if (!isBareMemeFile(file)) return Promise.resolve({ status: "not_found", file });
+  return withMemeStore(input.mediaRoot, () => {
+    const root = resolve(input.mediaRoot);
+    const target = resolveMemeFile(memesDirOf(root), file);
+    if (!target) return { status: "not_found" as const, file };
+    const entries = loadMemeIndexForWrite(root);
+    const first = entries.find((e) => e.file === file);
+    if (!first) return { status: "not_found" as const, file };
+    const keep = entries.filter((e) => e.file !== file);
+    writeJsonAtomic(memeIndexPath(root), keep, { indent: 1, trailingNewline: true });
+    rmSync(target, { force: true });
+    return { status: "removed" as const, entry: cloneMemeEntry(first), removedEntries: entries.length - keep.length, count: keep.length };
   });
 }
