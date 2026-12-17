@@ -271,6 +271,41 @@ export function validateEmbeddingDimensions(raw: unknown, label: string): number
   return raw;
 }
 
+/** models.asr.language 长度上界（trim 后按码点计）：语种提示只需一个短标签（zh / Chinese / 中英日），不收长句。 */
+export const ASR_LANGUAGE_MAX_LENGTH = 16;
+
+/** models.asr 的可选扩展键（解析结果）：两项都省略时为空对象。 */
+export interface AsrOptions {
+  language?: string;
+  enableItn?: boolean;
+}
+
+/**
+ * models.asr 的可选扩展键（where 形如 `models.asr`）：
+ *  - language：可选语种提示，trim 后 1..ASR_LANGUAGE_MAX_LENGTH 个字符；省略 / null 交给模型自动语种识别。
+ *  - enableItn：可选布尔（是否开启逆文本标准化）；省略 / null 由运行时取缺省（开）。
+ * 对象保持 open，provider / model 成对非空由 validateRoleRefShape 另行校验；可选键写 null 等同省略（与 provider 可选键同口径）。
+ */
+export function validateAsrOptions(raw: unknown, where: string): AsrOptions {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const record = raw as Record<string, unknown>;
+  const out: AsrOptions = {};
+  const language = record.language;
+  if (language !== undefined && language !== null) {
+    const trimmed = typeof language === "string" ? language.trim() : undefined;
+    if (trimmed === undefined || trimmed.length < 1 || Array.from(trimmed).length > ASR_LANGUAGE_MAX_LENGTH) {
+      throw new Error(`${where}.language 必须是 1..${ASR_LANGUAGE_MAX_LENGTH} 个非空白字符（收到 ${JSON.stringify(language)}）`);
+    }
+    out.language = trimmed;
+  }
+  const enableItn = record.enableItn;
+  if (enableItn !== undefined && enableItn !== null) {
+    if (typeof enableItn !== "boolean") throw new Error(`${where}.enableItn 必须是布尔（收到 ${JSON.stringify(enableItn)}）`);
+    out.enableItn = enableItn;
+  }
+  return out;
+}
+
 /**
  * fallbacks 块（角色 → 兜底模型数组）：角色白名单用 FALLBACK_ROLES，条目走 validateRoleRefShape。
  * allowNull 决定 `<role>: null`（显式禁用）是否合法；rejectEmptyObject 决定 `{}` 是否拒收（byGroup 里空对象视为误配）。

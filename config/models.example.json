@@ -44,6 +44,12 @@
       "provider": "dashscope",
       "model": "text-embedding-v4",
       "dimensions": 512
+    },
+    "asr": {
+      "provider": "qwen-token-plan-cn",
+      "model": "qwen-audio-3.0-asr-flash",
+      "language": "zh",
+      "enableItn": true
     }
   },
   "providers": {

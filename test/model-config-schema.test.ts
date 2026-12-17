@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   SUPPORTED_PROVIDER_APIS,
+  validateAsrOptions,
   validateAuthCredentialEntry,
   validateEmbeddingDimensions,
   validateFallbacksShape,
@@ -20,7 +21,7 @@ import {
   validateRoleRefShape,
   validateSseTimeoutShape,
 } from "../src/model/config-schema.ts";
-import { loadFishModels, loadProviderConfig } from "../src/model/config.ts";
+import { loadFishModels, loadProviderConfig, type ModelsFile } from "../src/model/config.ts";
 
 const FAKE_KEY = "test-key-0123456789abcdef";
 
@@ -247,4 +248,53 @@ test("wan_image / image / embedding 引用的 provider 同样过结构校验（r
   assert.equal(selection.wanImage?.baseUrl, "https://dashscope.aliyuncs.com", "合法 wan 通道照常解析，仍剥掉 /compatible-mode/v1 后缀");
   assert.equal(selection.image?.provider, "img");
   assert.equal(selection.embedding?.dimensions, 1024);
+});
+
+test("validateAsrOptions：language 为 trim 后 1..16 个非空白字符、enableItn 为布尔，省略 / null 等同省略，错因带点路径与原值", () => {
+  assert.deepEqual(
+    validateAsrOptions({ provider: "p", model: "m", language: "zh", enableItn: false }, "models.asr"),
+    { language: "zh", enableItn: false },
+  );
+  assert.deepEqual(validateAsrOptions({ provider: "p", model: "m" }, "models.asr"), {}, "两项都省略时返回空对象");
+  assert.deepEqual(validateAsrOptions({ provider: "p", model: "m", language: "  Chinese  " }, "models.asr"), { language: "Chinese" }, "language 两端空白 trim 后保留");
+  assert.deepEqual(
+    validateAsrOptions({ provider: "p", model: "m", language: null, enableItn: null }, "models.asr"),
+    {},
+    "可选扩展键写 null 等同省略（与 provider 可选键同口径）",
+  );
+  assert.deepEqual(validateAsrOptions({ provider: "p", model: "m", language: "x".repeat(16) }, "models.asr"), { language: "x".repeat(16) }, "16 字符是上界");
+
+  for (const bad of ["", "   ", "x".repeat(17), 1, true, {}, []]) {
+    throwsMessage(
+      () => validateAsrOptions({ provider: "p", model: "m", language: bad }, "models.asr"),
+      `models.asr.language 必须是 1..16 个非空白字符（收到 ${JSON.stringify(bad)}）`,
+    );
+  }
+  for (const bad of ["true", 0, 1, {}, []]) {
+    throwsMessage(
+      () => validateAsrOptions({ provider: "p", model: "m", enableItn: bad }, "models.asr"),
+      `models.asr.enableItn 必须是布尔（收到 ${JSON.stringify(bad)}）`,
+    );
+  }
+  throwsMessage(
+    () => validateAsrOptions({ provider: "p", model: "m", enableItn: "yes" }, 'models.byGroup["1"].asr'),
+    'models.byGroup["1"].asr.enableItn 必须是布尔（收到 "yes"）',
+  );
+});
+
+test("ModelsFile 类型显式接受 models.asr: null（与 Exclude<ModelRole, planner | asr> 基础映射零交叉类型冲突），运行时 null 等同未配置", () => {
+  // 编译期断言：asr 与 planner 同样独立于基础映射，写字面量 null 不得报「不能将 null 分配给类型 AsrRoleRef」
+  const typed: ModelsFile = {
+    models: { main: { provider: "gw", model: "Fast" }, asr: null, embedding: { provider: "gw", model: "emb" } },
+    providers: { gw: { baseUrl: "http://127.0.0.1:9/v1", models: [] } },
+  };
+  assert.equal(typed.models?.asr, null);
+  const withRef: ModelsFile["models"] = { main: { provider: "gw", model: "Fast" }, asr: { provider: "gw", model: "asr", language: "zh", enableItn: false } };
+  assert.equal(withRef?.asr?.enableItn, false);
+
+  const { modelsPath, credentialsPath } = scratch({
+    models: { main: { provider: "gw", model: "Fast" }, asr: null },
+    providers: { gw: GW },
+  });
+  assert.equal(loadFishModels({ modelsPath, credentialsPath }).asr, undefined, "asr: null 等同省略");
 });

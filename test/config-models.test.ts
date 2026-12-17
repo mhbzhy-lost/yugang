@@ -6,6 +6,7 @@
  *  - models_disable：按群显式禁用 vision_fallback / wan_image（写 null），落盘后 resolveGroupModels 返回 undefined；其余角色与缺参拒绝
  *  - models_clear：按群单角色 / 整群 / 全局可选角色清除与空对象自动裁剪、noop 与拒绝清除 main/embedding
  *  - models.planner：models_switch / models_disable（全局或按群写 null）/ models_clear 全生命周期，候选链绝不回退 main
+ *  - models.asr：全局独占的只读可选角色，loadFishModels 完整解析 / 缺凭据不拒启 / null 与省略即未配置 / 非法配置与 byGroup 覆盖拒启
  *  - 每次落盘均经 loadFishModels + resolveGroupModels 验证无格式回归
  */
 import test from "node:test";
@@ -35,7 +36,12 @@ function loadMerged() {
   return { prompts, manifests };
 }
 
-function makeTempConfigEnv(t: { after: (fn: () => void) => void }, modelsOverride?: Record<string, unknown>) {
+/** extra：追加 provider 与凭据条目（合并到内置表里），供 asr 这类独立 provider 的角色使用；不传时与原先完全一致。 */
+function makeTempConfigEnv(
+  t: { after: (fn: () => void) => void },
+  modelsOverride?: Record<string, unknown>,
+  extra?: { providers?: Record<string, unknown>; auth?: Record<string, unknown> },
+) {
   const dir = mkdtempSync(join(tmpdir(), "yg-config-models-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const modelsPath = join(dir, "models.json");
@@ -87,6 +93,7 @@ function makeTempConfigEnv(t: { after: (fn: () => void) => void }, modelsOverrid
         baseUrl: "https://example.invalid/emb/v1",
         models: [],
       },
+      ...(extra?.providers ?? {}),
     },
   };
   writeFileSync(modelsPath, `${JSON.stringify(baseModels, null, 2)}\n`);
@@ -98,6 +105,7 @@ function makeTempConfigEnv(t: { after: (fn: () => void) => void }, modelsOverrid
       "p-wan": { type: "api_key", key: SECRET_WAN },
       "p-img": { type: "api_key", key: SECRET_MAIN },
       "p-emb": { type: "api_key", key: SECRET_MAIN },
+      ...(extra?.auth ?? {}),
     }, null, 2)}\n`,
   );
 
@@ -407,4 +415,70 @@ test("models.planner：models_switch 落盘 / models_disable 写 null（全局�
   await exec({ action: "models_disable", role: "planner" });
   const listOff = await exec({ action: "models_list" });
   assert.match(listOff, /planner=off/);
+});
+
+test("models.asr：全局独占只读角色，完整解析 / 缺凭据不拒启 / null 与省略即未配置 / 非法配置与 byGroup 覆盖拒启", (t) => {
+  const asrProvider = {
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/asr/compatible-mode/v1/",
+    proxy: "http://proxy.invalid:7897",
+  };
+  const asrRef = { provider: "p-asr", model: "qwen-audio-3.0-asr-flash", language: "zh", enableItn: false };
+  const SECRET_ASR = "sk-test-secret-asr-key-do-not-leak";
+  const withAsr = { providers: { "p-asr": asrProvider }, auth: { "p-asr": { type: "api_key", key: SECRET_ASR } } };
+
+  // 完整解析：provider 不要求 models 数组，baseUrl / proxy 原样透传，language / enableItn 来自角色引用
+  const full = makeTempConfigEnv(t, { asr: asrRef }, withAsr);
+  const sel = loadFishModels({ modelsPath: full.modelsPath, credentialsPath: full.credentialsPath });
+  assert.deepEqual(sel.asr, {
+    provider: "p-asr",
+    modelId: "qwen-audio-3.0-asr-flash",
+    baseUrl: "https://example.invalid/asr/compatible-mode/v1/",
+    apiKey: SECRET_ASR,
+    enableItn: false,
+    proxy: "http://proxy.invalid:7897",
+    language: "zh",
+  });
+
+  // 缺凭据不拒启：apiKey 为空串交由运行时 fail closed；enableItn 缺省 true，language 省略不挂字段
+  const noKey = makeTempConfigEnv(t, { asr: { provider: "p-asr", model: "qwen-audio-3.0-asr-flash" } }, { providers: { "p-asr": asrProvider } });
+  const selNoKey = loadFishModels({ modelsPath: noKey.modelsPath, credentialsPath: noKey.credentialsPath });
+  assert.deepEqual(selNoKey.asr, {
+    provider: "p-asr",
+    modelId: "qwen-audio-3.0-asr-flash",
+    baseUrl: "https://example.invalid/asr/compatible-mode/v1/",
+    apiKey: "",
+    enableItn: true,
+    proxy: "http://proxy.invalid:7897",
+  });
+
+  // null 与省略都等同未配置
+  const nullEnv = makeTempConfigEnv(t, { asr: null });
+  assert.equal(loadFishModels({ modelsPath: nullEnv.modelsPath, credentialsPath: nullEnv.credentialsPath }).asr, undefined, "asr: null 等同省略");
+  const omitted = makeTempConfigEnv(t);
+  assert.equal(loadFishModels({ modelsPath: omitted.modelsPath, credentialsPath: omitted.credentialsPath }).asr, undefined, "省略 asr 即未配置");
+
+  // provider 不存在 / provider 缺 baseUrl / 扩展键非法：中文错因拒启
+  const missing = makeTempConfigEnv(t, { asr: { provider: "missing-asr", model: "x" } });
+  assert.throws(
+    () => loadFishModels({ modelsPath: missing.modelsPath, credentialsPath: missing.credentialsPath }),
+    /models\.asr 的 provider 不在 providers 里：missing-asr/,
+  );
+  const noUrl = makeTempConfigEnv(t, { asr: asrRef }, { providers: { "p-asr": { api: "openai-completions" } } });
+  assert.throws(
+    () => loadFishModels({ modelsPath: noUrl.modelsPath, credentialsPath: noUrl.credentialsPath }),
+    /models\.asr 的 provider「p-asr」缺少 baseUrl/,
+  );
+  const badOpt = makeTempConfigEnv(t, { asr: { ...asrRef, language: "" } }, withAsr);
+  assert.throws(
+    () => loadFishModels({ modelsPath: badOpt.modelsPath, credentialsPath: badOpt.credentialsPath }),
+    /models\.asr\.language 必须是 1\.\.16 个非空白字符/,
+  );
+
+  // 全局独占：byGroup 里写 asr 一律拒启
+  const byGroup = makeTempConfigEnv(t, { byGroup: { "123456": { asr: asrRef } } }, withAsr);
+  assert.throws(
+    () => loadFishModels({ modelsPath: byGroup.modelsPath, credentialsPath: byGroup.credentialsPath }),
+    /byGroup\["123456"\] 里的 asr 是全局独占角色.*仅写在 models\.asr/,
+  );
 });

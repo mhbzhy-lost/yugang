@@ -3,7 +3,7 @@
  *
  * 两件事分开：
  *   config/models.json           provider 地址、角色（main / vision / vision_fallback / image / wan_image / drawer / browser
- *                                + 子代理 worker / news / research / eh / sandbox / repo + 可选群聊策略裁判 planner）、模型清单、兼容值；
+ *                                + 子代理 worker / news / research / eh / sandbox / repo + 可选群聊策略裁判 planner + 全局独占 ASR asr）、模型清单、兼容值；
  *                                可选 models.fallbacks 角色级有序兜底链、models.byGroup 按会话覆盖角色（群键 = QQ 裸群号 / 其他平台 <platform>:<id>，私聊统一用 "private"；
  *                                未覆盖的角色 / 未列进的会话一律回落全局）；
  *                                模板是 config/models.example.json（进仓库），首次使用 cp 一份再改
@@ -20,6 +20,7 @@ import type { SubagentModelRef } from "../subagents/types.ts";
 import {
   FALLBACK_ROLES,
   isSupportedProviderApi,
+  validateAsrOptions,
   validateAuthCredentialEntry,
   validateEmbeddingDimensions,
   validateFallbacksShape,
@@ -47,7 +48,8 @@ export const DEFAULT_BASE_URLS: Readonly<Record<SupportedProviderApi, string>> =
 
 /**
  * 对话角色全集（文件形状 models.<role> 的合法键）：main / vision / image / wan_image / vision_fallback / embedding / drawer / browser
- * + 子代理细粒度角色 worker / news / research / eh / sandbox / repo（Spec §3.1，可选，缺省与 main 同一对象）。
+ * + 子代理细粒度角色 worker / news / research / eh / sandbox / repo（Spec §3.1，可选，缺省与 main 同一对象）
+ * + 全局独占的语音转写通道 asr（可选，不经对话模型通用循环）。
  */
 export type ModelRole =
   | "main"
@@ -59,7 +61,8 @@ export type ModelRole =
   | "drawer"
   | "browser"
   | SubagentDialogueRole
-  | "planner";
+  | "planner"
+  | "asr";
 
 /** 子代理细粒度对话角色（models.json 可选键；全部缺省回退 main，支持 fallbacks.* 与 byGroup[g].* 覆盖）。 */
 export type SubagentDialogueRole = "worker" | "news" | "research" | "eh" | "sandbox" | "repo";
@@ -98,7 +101,30 @@ export interface EmbeddingRoleRef extends RoleRef {
   dimensions?: number; // 64–2048，缺省 512
 }
 
-/** models.byGroup 里允许出现的角色（文件形状）：会话级角色都可按群 / 私聊覆盖；embedding 全局独占，写进来直接拒启。 */
+/** models.asr 角色引用：RoleRef 之上带可选语种提示与逆文本标准化开关（形状校验见 validateAsrOptions）。 */
+export interface AsrRoleRef extends RoleRef {
+  language?: string; // trim 后 1..16 个字符；省略交给模型自动语种识别
+  enableItn?: boolean; // 缺省 true
+}
+
+/**
+ * 语音转写通道（models.asr，全局独占）：统一 ASR 底座按 baseUrl + apiKey 直连 OpenAI 兼容 /chat/completions，
+ * 与 pi-ai 的四大标准协议 provider 体系无关（不要求 models 数组）；省略或缺 key 时语音转写 fail closed，绝不影响对话主链路。
+ */
+export interface AsrModelConfig {
+  provider: string;
+  modelId: string;
+  baseUrl: string;
+  /** 从 auth.json 的 `{ type: "api_key", key }` 读取；缺失凭据时为空串，不阻断启动，运行时据此 fail closed；只驻留内存，绝不打印。 */
+  apiKey: string;
+  proxy?: string;
+  /** 语种提示（models.asr.language）；省略时交给模型自动语种识别。 */
+  language?: string;
+  /** 是否开启逆文本标准化（models.asr.enableItn，缺省 true），透传至上游请求体 asr_options.enable_itn。 */
+  enableItn: boolean;
+}
+
+/** models.byGroup 里允许出现的角色（文件形状）：会话级角色都可按群 / 私聊覆盖；embedding / asr 全局独占，写进来直接拒启。 */
 export type GroupModelRole = "main" | "vision" | "vision_fallback" | "drawer" | "browser" | "image" | "wan_image" | SubagentDialogueRole | "planner";
 
 /** models.byGroup[会话键] 的文件形状：全部可选，只写要覆盖的角色；vision_fallback / wan_image / planner / fallbacks.* 可写 null 显式禁用。 */
@@ -122,9 +148,12 @@ export interface GroupModelsOverrideFile {
 }
 
 export interface ModelsFile {
-  models?: Partial<Record<Exclude<ModelRole, "planner">, RoleRef>> & {
+  // asr 与 planner 同样独立于基础映射（可写 null = 未配置），所以基础映射要 Exclude 它们，否则 `asr: null` 会撞上交叉类型报错
+  models?: Partial<Record<Exclude<ModelRole, "planner" | "asr">, RoleRef>> & {
     /** 群聊策略裁判（可选）：省略或全局 null 均表示未配，策略中间件自动降级 guide，绝不回退 main。 */
     planner?: RoleRef | null;
+    /** 语音转写通道（可选，全局独占）：省略或 null 均表示未配，语音转写 fail closed。 */
+    asr?: AsrRoleRef | null;
     embedding?: EmbeddingRoleRef;
     fallbacks?: FallbacksFile;
     /**
@@ -264,6 +293,8 @@ export interface FishModelsSelection {
   wanImage?: { provider: string; modelId: string; apiKey: string; baseUrl: string; proxy?: string };
   /** 向量检索模型（models.embedding）：热梗百科（slang）可选消费；省略或无 key 时降级为词面/FTS5 检索。 */
   embedding?: EmbeddingModelConfig;
+  /** 语音转写通道（models.asr，可选、全局独占）：QQ 语音自动转写消费；省略或无 key 时语音转写 fail closed。 */
+  asr?: AsrModelConfig;
   /** 按会话覆盖（models.byGroup，含 "private" 私聊条目）；缺省或空对象时不挂该字段，保持旧的 FishModelsSelection 形状。 */
   byGroup?: Record<string, GroupModelsOverride>;
 }
@@ -330,6 +361,7 @@ export const MODEL_ROLES: readonly ModelRole[] = [
   "main", "vision", "image", "wan_image", "vision_fallback", "embedding", "drawer", "browser",
   ...SUBAGENT_DIALOGUE_ROLE_IDS,
   "planner",
+  "asr",
 ];
 
 function defaultModelsPath(): string {
@@ -351,11 +383,11 @@ function readModelsFile(path: string): { file: ModelsFile; configSource: string 
   return { file: file as ModelsFile, configSource };
 }
 
-/** models 角色表的文件形状（models.<role>）：planner 可写 null（全局显式禁用），其余角色写 null 等同省略。 */
-type ModelsRolesFile = Partial<Record<Exclude<ModelRole, "planner">, RoleRef>> & { planner?: RoleRef | null };
+/** models 角色表的文件形状（models.<role>）：planner / asr 可写 null（全局显式未配置），其余角色写 null 等同省略。 */
+type ModelsRolesFile = Partial<Record<Exclude<ModelRole, "planner" | "asr">, RoleRef>> & { planner?: RoleRef | null; asr?: AsrRoleRef | null };
 
-/** 读必填对话角色的引用；planner 走独立分支（允许 null），不经这里。 */
-function roleRef(roles: ModelsRolesFile, role: Exclude<ModelRole, "planner">): RoleRef {
+/** 读必填对话角色的引用；planner / asr 走独立分支（允许 null），不经这里。 */
+function roleRef(roles: ModelsRolesFile, role: Exclude<ModelRole, "planner" | "asr">): RoleRef {
   return validateRoleRefShape(roles[role], `models.${role}`);
 }
 
@@ -468,6 +500,29 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     };
   }
 
+  // 语音转写通道（models.asr）：全局独占可选角色，省略或 null 均为 undefined；不要求 provider.models 数组（ASR 走独立直连，不经 pi-ai provider 体系）
+  let asr: FishModelsSelection["asr"];
+  if (roles.asr) {
+    const asrRef = roles.asr;
+    const opts = validateAsrOptions(asrRef, "models.asr");
+    const asrProvider = file.providers[asrRef.provider];
+    if (!asrProvider) throw new Error(`models.asr 的 provider 不在 providers 里：${asrRef.provider}`);
+    validateProviderConfigShape(asrProvider, asrRef.provider, { requireModels: false });
+    const baseUrl = typeof asrProvider.baseUrl === "string" ? asrProvider.baseUrl.trim() : "";
+    if (!baseUrl) throw new Error(`models.asr 的 provider「${asrRef.provider}」缺少 baseUrl`);
+    const stored = readCredentialFile(credentialsPath, asrRef.provider);
+    const apiKey = stored?.type === "api_key" ? stored.key : "";
+    asr = {
+      provider: asrRef.provider,
+      modelId: asrRef.model,
+      baseUrl,
+      apiKey,
+      ...(asrProvider.proxy ? { proxy: asrProvider.proxy } : {}),
+      ...(opts.language !== undefined ? { language: opts.language } : {}),
+      enableItn: opts.enableItn ?? true,
+    };
+  }
+
   const rawGlobalFallbacks = (roles as { fallbacks?: unknown }).fallbacks;
   const parsedGlobalFallbacks = rawGlobalFallbacks === undefined
     ? undefined
@@ -502,6 +557,7 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     ...(image ? { image } : {}),
     ...(wanImage ? { wanImage } : {}),
     ...(embedding ? { embedding } : {}),
+    ...(asr ? { asr } : {}),
     ...(byGroup ? { byGroup } : {}),
   };
 }
@@ -646,6 +702,11 @@ function loadByGroup(
       if (role === "embedding") {
         throw new Error(
           `${where} 里的 embedding 是全局独占角色：向量索引（表情包 / 记忆 / 热梗百科）全进程共享同一份，不能按群 / 私聊覆盖，请只写在 models.embedding`,
+        );
+      }
+      if (role === "asr") {
+        throw new Error(
+          `${where} 里的 asr 是全局独占角色：语音转写通道（baseUrl / key / 语种提示）全进程共享同一份，不能按群 / 私聊覆盖，请仅写在 models.asr`,
         );
       }
       if (role !== "fallbacks" && !(GROUP_ROLES as readonly string[]).includes(role)) {
