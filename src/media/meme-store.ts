@@ -344,6 +344,7 @@ function cloneMemeEntry(entry: MemeEntry): MemeEntry {
 
 /**
  * 改一张已入库图的描述 / 标签：同 file 的历史重复条目顺带只留这一条，file / md5 / at 不动。
+ * 没传的 caption / tags 沿用旧值，但沿用前同样过净化（触达即自愈：存量未清洗条目不得借改标继续带着伪宿主标签 / 外链）。
  * 索引原子替换，改一半断电只会看到旧索引或新索引。
  */
 export function updateMeme(input: UpdateMemeInput): Promise<UpdateMemeResult> {
@@ -357,12 +358,12 @@ export function updateMeme(input: UpdateMemeInput): Promise<UpdateMemeResult> {
     if (!first) return { status: "not_found" as const, file };
 
     const previous = cloneMemeEntry(first);
-    const baseTags = input.tags !== undefined ? sanitizeMemeTags(input.tags) : dedupeMemeTags(previous.tags);
+    const baseTags = sanitizeMemeTags(input.tags ?? previous.tags);
     const tags = input.appendTags ? dedupeMemeTags([...baseTags, ...sanitizeMemeTags(input.appendTags)]) : baseTags;
     const entry: MemeEntry = {
       file: previous.file,
       md5: previous.md5,
-      caption: input.caption !== undefined ? sanitizeMemeMetaText(input.caption, MEME_CAPTION_MAX) : previous.caption,
+      caption: sanitizeMemeMetaText(input.caption ?? previous.caption, MEME_CAPTION_MAX),
       tags,
       at: previous.at,
     };

@@ -5,7 +5,8 @@
  *  - 只认 10 个白名单键（双轨 + ratio / ref / hd / fast + 角色卡 characters + 无卡角色 LoRA 兜底 character / clothes / shoes），
  *    绝不收 `model` / `style`（底模由热配置 drawMainBackend 决定，画师不得覆盖）；
  *  - `ref` 硬绑定白名单 `[...allowedExplicitRefs, ...sessionGenRefs]`（宿主核验过的参考图 + 本会话历史出图），杜绝路径编造；
- *  - 默认双轨底模 anima3.8b-wan 强校验 layout_prompt 必填 ≤2000；其它底模允许单轨（缺省 layout_prompt 直接丢弃）；
+ *  - 默认双轨底模 anima3.8b-wan 强校验 layout_prompt 必填 ≤2000；其它底模一律剥离 layout_prompt、只走单轨 prompt
+ *    （layout_prompt 不过英文 / tag 闸，若保留会被 backends/anima3.8b 的 `layoutPrompt ?? prompt` 回落拿去覆盖画师的英文 prompt）；
  *  - 所有底模 `prompt` 纯英文硬闸，tag-only 底模再过 Danbooru 纯 tag 闸；
  *  - 已落盘角色卡的角色传 `character` 时抛 draw_card_prefer_characters（提示改走 characters），由画师自纠。
  *
@@ -44,7 +45,8 @@ export function normalizeRefInput(raw: string | undefined): string | undefined {
 
 /**
  * 只保留 10 个白名单键；`characters` 仅允许 string[] 并映射到 DrawArgs.cardCharacters（与 RS 双人 `DrawArgs.characters` 严格分开）；
- * `character` 归一为非空字符串；`model` / `style` 等一律静默丢弃；非对象一律拒绝。
+ * `character` 归一为非空字符串；可选字段的 `null` 一律归一为省略（OpenAI 兼容模型常把「没填」吐成 null，不该白耗画师的 argFailures）；
+ * `model` / `style` 等一律静默丢弃；非对象一律拒绝。
  */
 export function pickCloudDrawArgs(raw: unknown, messages: Record<string, string>): DrawArgs {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("tool arguments must be a JSON object");
@@ -70,6 +72,7 @@ export function pickCloudDrawArgs(raw: unknown, messages: Record<string, string>
       if (trimmed) out[key] = trimmed;
       continue;
     }
+    if (val === null) continue;
     out[key] = val;
   }
   return out as unknown as DrawArgs;
@@ -111,14 +114,15 @@ export function prepareCloudDrawArgs(input: PrepareCloudDrawArgsInput): Prepared
   // 0. 10 键白名单挑拣（model / style 等丢弃；characters → cardCharacters）
   // 1. ref 白名单硬绑定：只能引用宿主核验过的参考图或本会话历史出图；编造路径直接拒
   let args = bindRefWhitelist(pickCloudDrawArgs(input.args, messages), input.allowedExplicitRefs ?? [], input.sessionGenRefs ?? [], messages);
-  // 2. 双轨：默认底模 layout_prompt 必填 ≤2000；其它底模允许单轨（缺省即丢弃，不强求）
+  // 2. 双轨：默认底模 layout_prompt 必填 ≤2000；其它底模无条件剥离 layout_prompt（不论是否为空）——它不过英文 / tag 闸，
+  //    若保留会被 backends/anima3.8b 的 `layoutPrompt ?? prompt` 回落拿去覆盖画师的英文 prompt；非 Wan 本地管线只认单轨 prompt
   const isWan = backendId === MAIN_DRAW_BACKEND_ID;
-  const layoutPrompt = typeof args.layout_prompt === "string" ? args.layout_prompt.trim() : "";
   if (isWan) {
+    const layoutPrompt = typeof args.layout_prompt === "string" ? args.layout_prompt.trim() : "";
     if (!layoutPrompt || layoutPrompt.length > MAIN_DRAW_MAX_PROMPT_LENGTH) {
       throw new Error(messages["draw_layout_prompt"] ?? "draw_layout_prompt");
     }
-  } else if (!layoutPrompt) {
+  } else {
     const { layout_prompt: _dropped, ...rest } = args;
     args = rest as DrawArgs;
   }

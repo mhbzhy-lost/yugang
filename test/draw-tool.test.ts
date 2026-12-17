@@ -39,6 +39,7 @@ import {
   sessionGenRefsOf,
 } from "../src/tools/draw/cloud-args.ts";
 import { loadAvailableCharacterCards } from "../src/tools/draw/character-cards.ts";
+import type { AvailableCardCatalog } from "../src/tools/draw/character-cards.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../src/tools/draw/backends/types.ts";
 import type { BypassPayload } from "../src/qq/bypass.ts";
 import { ComfyExecutionFailed, evictStaticRefImages, uploadStaticRefImage, type ExecOpts, type Graph } from "../src/tools/draw/engine.ts";
@@ -409,6 +410,8 @@ test("pickCloudDrawArgs：只认 10 键，model / style / RS 双人键一律丢�
   assert.throws(() => pickCloudDrawArgs({ prompt: "a", character: 42 }, messages), new RegExp(messages["draw_character_type"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   // 空数组 / null / undefined 的 characters 与 character 归一为不传
   assert.deepEqual(pickCloudDrawArgs({ prompt: "a", characters: [], character: null }, messages), { prompt: "a" });
+  // 可选字段的 null 同样归一为省略（OpenAI 兼容模型常吐 null，不该白耗画师的 argFailures）
+  assert.deepEqual(pickCloudDrawArgs({ prompt: "a", layout_prompt: null, ratio: null, ref: null, hd: null, fast: null, clothes: null, shoes: null }, messages), { prompt: "a" });
   assert.equal(normalizeRefInput("  [inbound/a.png]  "), "inbound/a.png");
   assert.equal(normalizeRefInput(""), undefined);
   assert.equal(normalizeRefInput(undefined), undefined);
@@ -428,12 +431,13 @@ test("prepareCloudDrawArgs：默认 Wan 底模 layout_prompt 必填 ≤2000；�
   assert.equal(wan.resolved.layoutPrompt, WAN_ARGS.layout_prompt);
   assert.equal(wan.resolved.mode, "single");
 
-  // 非 Wan（fake_sdxl）：缺省 layout_prompt 直接丢弃、单轨放行；传了则保留
+  // 非 Wan（fake_sdxl）：layout_prompt 一律剥离（传没传都一样），只走单轨 prompt
   const single = prepareCloudDrawArgs({ args: { prompt: "1girl, smile" }, messages, backendId: "fake_sdxl", drawBackends: backends });
   assert.equal(single.resolved.layoutPrompt, undefined);
   assert.equal(single.resolved.backend.id, "fake_sdxl", "底模由 backendId（drawMainBackend）决定，参数里的 model 被忽略");
   const dual = prepareCloudDrawArgs({ args: { ...WAN_ARGS }, messages, backendId: "fake_sdxl", drawBackends: backends });
-  assert.equal(dual.resolved.layoutPrompt, WAN_ARGS.layout_prompt);
+  assert.equal(dual.resolved.layoutPrompt, undefined, "非 Wan 底模即使传了合法 layout_prompt 也剥离：本地管线只认 prompt");
+  assert.equal(dual.args.layout_prompt, undefined, "args 同样不带 layout_prompt");
 
   // prompt：缺失 / 空白 / 含中文 一律拒绝（所有底模）
   assert.throws(() => prepareCloudDrawArgs({ args: { layout_prompt: "a" }, messages, backendId: "fake_sdxl", drawBackends: backends }), (e: unknown) => e instanceof Error && e.message === messages["draw_prompt"]);
@@ -461,6 +465,23 @@ test("prepareCloudDrawArgs：默认 Wan 底模 layout_prompt 必填 ≤2000；�
     assert.ok(!("cardCharacters" in parsed));
     assert.equal(withCards.cardBundle?.characterAssets.length, 1);
   }
+});
+
+test("prepareCloudDrawArgs：非 Wan 底模（drawMainBackend=anima3.8b）无条件剥离 layout_prompt——未过英文闸的中文 layout_prompt 不得静默覆盖画师的英文 prompt", () => {
+  const messages = mergedMessages();
+  const backends = makeFixtureBackends([]);
+  // anima3.8b 用 fake 能力替身登记（只测校验层：isWan 只看 backendId）
+  const anima = new Map<string, DrawBackend>([...backends, ["anima3.8b", { ...backends.get("fake_anima2b")!, id: "anima3.8b" }]]);
+  const prompt = "1girl, solo, black hair, smile, sakura petals";
+  const resolved = prepareCloudDrawArgs({ args: { layout_prompt: "一个黑长直少女站在樱花树下微笑", prompt }, messages, backendId: "anima3.8b", drawBackends: anima });
+  assert.equal(resolved.resolved.layoutPrompt, undefined, "layout_prompt 被剥离：backends/anima3.8b 的 `layoutPrompt ?? prompt` 回落再也拿不到它");
+  assert.equal(resolved.resolved.positive, prompt, "画师的英文 prompt 原样保留为唯一正向词");
+  assert.equal(resolved.args.layout_prompt, undefined, "args 不带 layout_prompt");
+  assert.equal((JSON.parse(resolved.argsJson) as Record<string, unknown>).layout_prompt, undefined, "历史 argsJson 不带 layout_prompt");
+  // 英文 layout_prompt 同样剥离（非 Wan 本地管线只认单轨 prompt）
+  const english = prepareCloudDrawArgs({ args: { ...WAN_ARGS }, messages, backendId: "anima3.8b", drawBackends: anima });
+  assert.equal(english.resolved.layoutPrompt, undefined);
+  assert.equal(english.resolved.positive, WAN_ARGS.prompt);
 });
 
 test("prepareCloudDrawArgs：ref 硬绑定 [...allowedExplicitRefs, ...sessionGenRefs]，编造路径拒绝且不静默退化成文生图", () => {
@@ -505,12 +526,8 @@ test("prepareCloudDrawArgs：tag-only 底模再过 Danbooru 纯 tag 闸；已落
   // 角色卡自纠：仓库 assets/draw-cards 就绪时（capabilities.characterCards 为真且非 ref）character=已有卡角色 → 提示改用 characters
   const cardsRoot = join(ROOT, "assets", "draw-cards");
   const catalog = loadAvailableCharacterCards(cardsRoot);
-  if (!catalog.ready) {
-    // 资产未入 git 时无法端到端验证，改用内存目录 + 自定义条目在下方角色卡端到端用例覆盖；这里只验证目录未就绪不拦
-    const noCards = prepareCloudDrawArgs({ args: { prompt: "1girl", character: "deepseek" }, messages, backendId: "fake_sdxl", drawBackends: backends, cardCatalog: catalog });
-    assert.ok(noCards.resolved.role !== undefined || noCards.resolved.role === undefined);
-    return;
-  }
+  // 目录未就绪时的 draw_card_unavailable 由上方专门用例以合成目录覆盖；这里只剩依赖真实角色卡的自纠断言
+  if (!catalog.ready) return;
   const [firstCard] = [...catalog.byKey.keys()];
   assert.ok(firstCard, "角色卡目录就绪时至少有 1 张卡");
   assert.throws(
@@ -523,6 +540,22 @@ test("prepareCloudDrawArgs：tag-only 底模再过 Danbooru 纯 tag 闸；已落
   // characters 传角色卡 key：解析成 cardBundle
   const bundle = prepareCloudDrawArgs({ args: { ...WAN_ARGS, characters: [firstCard] }, messages, backendId: MAIN_DRAW_BACKEND_ID, drawBackends: new Map([...backends, [MAIN_DRAW_BACKEND_ID, { ...backends.get("fake_sdxl")!, id: MAIN_DRAW_BACKEND_ID, capabilities: { ...backends.get("fake_sdxl")!.capabilities, characterCards: true } }]]), cardCatalog: catalog });
   assert.equal(bundle.cardBundle?.characterAssets.length, 1);
+});
+
+test("prepareCloudDrawArgs：characters 的两条拒绝路径——角色卡目录未就绪 / 未注入 → draw_card_unavailable；底模不支持角色卡 → resolveDrawRequest 先以 draw_card_unsupported 拦下", () => {
+  const messages = mergedMessages();
+  const backends = makeFixtureBackends([]);
+  const notReady: AvailableCardCatalog = { ready: false, cards: [], byKey: new Map(), styleAnchors: [] };
+  const ready: AvailableCardCatalog = { ready: true, cards: [], byKey: new Map(), styleAnchors: [] };
+  const cardCapable = new Map<string, DrawBackend>([...backends, ["fake_sdxl", { ...backends.get("fake_sdxl")!, capabilities: { ...backends.get("fake_sdxl")!.capabilities, characterCards: true } }]]);
+  const withCards = { prompt: "1girl", characters: ["deepseek"] };
+  const throwsMsg = (key: string) => (e: unknown) => e instanceof Error && e.message === messages[key];
+  // 路径 1：目录未就绪（底模哪怕声称支持角色卡）／宿主根本没注入目录 → draw_card_unavailable
+  assert.throws(() => prepareCloudDrawArgs({ args: withCards, messages, backendId: "fake_sdxl", drawBackends: cardCapable, cardCatalog: notReady }), throwsMsg("draw_card_unavailable"));
+  assert.throws(() => prepareCloudDrawArgs({ args: withCards, messages, backendId: "fake_sdxl", drawBackends: cardCapable }), throwsMsg("draw_card_unavailable"), "未注入目录同样不可用");
+  // 路径 2：目录就绪但底模 capabilities.characterCards 不为 true —— 能力闸在 resolveDrawRequest（步骤 5）先于角色卡绑定（步骤 6）拦下，
+  // 给画师的是更具体的「切回 anima3.8b-wan」提示；cloud-args 步骤 6 的能力分支只是影子兜底
+  assert.throws(() => prepareCloudDrawArgs({ args: withCards, messages, backendId: "fake_sdxl", drawBackends: backends, cardCatalog: ready }), throwsMsg("draw_card_unsupported"));
 });
 
 test("buildDrawHistoryBlock / buildRoleRecallBlock / sessionGenRefsOf：纯文本块只拼 user 消息", () => {
@@ -812,6 +845,8 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
     "draw_mode_unsupported",
     "draw_hd_unsupported",
     "draw_card_prefer_characters",
+    "draw_card_unavailable",
+    "draw_card_unsupported",
   ]) {
     assert.ok(typeof msgs[added] === "string" && msgs[added].length > 0, `缺少新 key: ${added}`);
   }

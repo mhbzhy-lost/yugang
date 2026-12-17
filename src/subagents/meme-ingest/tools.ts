@@ -7,7 +7,8 @@
  *     `meme-inbox/` 仅主人、`memes/` 限库内已有条目），再看 realpath / 魔数 / 大小；
  *  2. **落库前强校验**：`meme_add` / `meme_update` 的 caption 1–60 字、tags 1–8 个且至少一个一级情绪词，净化后为空的算不合格；
  *     撞 md5 时把库内已有条目的 file / caption / tags 原样带回去并指路 `meme_update`（崩坏狗窝自愈）；
- *  3. **输出清洗**：回给子代理模型的全部文本（含工具错误）经 sanitizeExternalText / cleanUpstreamText；
+ *  3. **输出清洗**：回给子代理模型的全部文本（含工具错误）经 sanitizeExternalText / cleanUpstreamText，并中和伪造宿主标签——
+ *     库内条目的 caption / tags 回显（meme_list / meme_search / 撞库 / 改标回执）同样过闸，存量未清洗条目带不出伪宿主标签；
  *  4. **证据只收显式的**：整组工具**绝不**返回 `verifiedUrls`——搜索结果与图注里的 URL 一律不洗白；也不产出 `mediaPaths`
  *     （表情库文件是宿主的，不是给 say_media 用的成品）。
  *
@@ -35,6 +36,7 @@ import {
 } from "../../media/meme-store.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
+import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
 import { isLookDisabled, readLookImage } from "../../tools/look/tool.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
 import { execSlangLookupKernel } from "../../tools/slang_lookup/tool.ts";
@@ -132,7 +134,6 @@ const int = (value: unknown, fallback: number): number => {
   return Number.isFinite(n) ? Math.trunc(n) : fallback;
 };
 const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, n));
-const lineOf = (entry: MemeEntry): string => `${entry.file}｜${entry.caption}｜${entry.tags.join("、")}`;
 
 /** 装配 9 个内部工具：每个工具 = 内核执行 → 文本清洗；内核抛出的错误在这里接住并记入 tracker.lastError。 */
 export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManagerTools {
@@ -147,7 +148,9 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
     tracker.lastError = text;
     return { text, isError: true };
   };
-  const clean = (text: string, max = MEME_INGEST_ERROR_TEXT_MAX): string => cleanUpstreamText(text, [], max);
+  /** 回给子代理模型的文本出口：基础清洗后再中和伪造宿主标签（先清洗，夹着零宽 / 控制字符的伪标签拼回原形才拦得住）。 */
+  const clean = (text: string, max = MEME_INGEST_ERROR_TEXT_MAX): string => neutralizeSpoofedHostTags(cleanUpstreamText(text, [], max));
+  const lineOf = (entry: MemeEntry): string => `${entry.file}｜${clean(entry.caption)}｜${entry.tags.map((tag) => clean(tag)).join("、")}`;
   const guard =
     (run: (args: Args, ctx: SubagentToolContext) => Promise<SubagentToolResult>): SubagentToolExecutor =>
     async (args, ctx) => {
@@ -307,7 +310,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
         // 崩坏狗窝自愈：库里已有同一张图——不重复入库，把已有条目原样带回去并指路 meme_update
         tracker.duplicates.push(result.entry.file);
         return {
-          text: say("dispatch_meme_ingest_add_duplicate", { file: result.entry.file, caption: result.entry.caption, tags: result.entry.tags.join("、") }),
+          text: say("dispatch_meme_ingest_add_duplicate", { file: result.entry.file, caption: clean(result.entry.caption), tags: result.entry.tags.map((tag) => clean(tag)).join("、") }),
         };
       }
       tracker.failed.push({ ref, reason: result.code });
@@ -336,7 +339,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
       });
       if (result.status === "not_found") return err(say("dispatch_meme_ingest_update_missing", { file }));
       tracker.updated.push(result.entry.file);
-      return { text: say("dispatch_meme_ingest_update_done", { file: result.entry.file, caption: result.entry.caption, tags: result.entry.tags.join("、") }) };
+      return { text: say("dispatch_meme_ingest_update_done", { file: result.entry.file, caption: clean(result.entry.caption), tags: result.entry.tags.map((tag) => clean(tag)).join("、") }) };
     }),
 
     meme_remove: masterOnly(async (args) => {

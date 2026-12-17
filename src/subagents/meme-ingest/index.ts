@@ -2,7 +2,7 @@
  * 表情包管理子代理（Clean 模式；Plan 2026-12-17 Wave 1 Group A / Task 3）：`agents/meme-ingest/{system.md,tools.json}` 经
  * `loadAgentBundle` 装配，内部工具表由 `./tools.ts` 收拢 9 个工具（look / meme_search / meme_list / meme_inbox_scan / meme_add /
  * meme_update / meme_remove / slang_lookup / search，全部薄封装主鱼同一份内核），运行交给统一 `runCleanSubagent`
- * （`role: "worker"`、16 个工具轮、5 分钟硬超时）。不依赖 Context-Fork：不抓会话快照、不看会话换页状态，
+ * （`role: "worker"`、工具轮上限按任务规模 16–40、5 分钟硬超时）。不依赖 Context-Fork：不抓会话快照、不看会话换页状态，
  * 派单入口在入队前同步拿最近 15 条旁听原话，只拼进 user 任务帧。
  *
  * 与画师的双态交付不同，表情包管理员**总是回注主鱼**：
@@ -10,6 +10,9 @@
  *    没收成）时宿主在摘要尾上追加确定性的「宿主核对」清单（模型总结经常漏提文件名，主鱼就不知道库里到底变了什么）；
  *  - 失败（非停机 / 非取消）：`failure` = 超时文案 / 无产出的机械文案 / 最近一次工具错误 / 运行器错误，经 cleanUpstreamText
  *    脱敏清洗 ≤500 字，`outcome` 改写为 `status: "failed"` + `summary: failure` → 同样回注；
+ *    终态原因以运行器 `outcome.error` 为准（超时文案 / 无产出文案 / 运行器 error），与最近一次工具错误并存且不同时合并为
+ *    `<终态原因>（最近工具错误：…）`——早已恢复的瞬时校验错不得掩盖 max_steps_exceeded 这类任务级结局；动过库时失败摘要之后
+ *    同样附「宿主核对」清单：前序已入库 / 改标 / 删图的结果绝不因后续失败而静默丢失；
  *  - 停机 / cancel 中止：`failure` 为空且 status 保持 aborted → 不回注。
  *
  * 任务帧（user 消息）只装派单身份 / 权限 / 本次可收的图 / 一级情绪词 / 任务 / 最近原话；文本来自主鱼的工具参数（经群聊转述）与
@@ -44,7 +47,7 @@ export {
 export const MEME_INGEST_SUBAGENT_KIND = "meme_ingest";
 /** `loadAgentBundle(agentsRoot, name)` 的目录名，也是运行器日志 / 熔断标签。 */
 export const MEME_INGEST_AGENT_NAME = "meme-ingest";
-/** 最多 16 个工具轮（看图 → 查梗 → 逐张入库 → 撞库改标，几十张图够用），另有硬超时兜底。 */
+/** 工具轮上限基线（纯查库 / 小批量够用）；未显式传 maxSteps 时按任务规模放宽（见 `memeIngestMaxStepsOf`），另有硬超时兜底。 */
 export const MEME_INGEST_MAX_STEPS = 16;
 /** 运行器硬超时 5 分钟；派单层作业硬超时晚于它整 60s，超时才能按失败回注而非被当作停机中止。 */
 export const MEME_INGEST_TIMEOUT_MS = 300_000;
@@ -54,6 +57,15 @@ export const MEME_INGEST_RECENT_LINES = 15;
 export const MEME_INGEST_FAILURE_MAX = 500;
 /** 运行器超时的 outcome.error 标记（见 runner.ts abortOutcomeKind）。 */
 const RUNNER_TIMEOUT = "timeout";
+
+/**
+ * 未显式传 maxSteps 时的工具轮上限：待收目录整扫（fromInbox）放宽到 32；显式 refs 每张按 2 轮（看图 → 入库 / 撞库改标）计，
+ * 再加 4 轮查库 / 总结余量，封顶 40、不低于基线 16——一次收 8 张以上不再结构性撞 16 轮上限。
+ */
+export function memeIngestMaxStepsOf(input: Pick<MemeIngestInput, "fromInbox" | "refs">): number {
+  if (input.fromInbox) return 32;
+  return Math.min(40, Math.max(MEME_INGEST_MAX_STEPS, input.refs.length * 2 + 4));
+}
 
 /** 表情包管理子代理入参。 */
 export interface MemeIngestInput {
@@ -196,21 +208,24 @@ export function appendMemeMutationFooter(summary: string, footer: string): strin
 
 /**
  * 失败回注摘要：成功与停机 / 取消中止一律不回注；其余按
- * 「运行器超时 → 无产出 → 最近一次工具错误 → 运行器错误 → 无产出的机械文案」取第一条，脱敏清洗后截到 ≤500 字。
- * 超时与空产出优先于工具错误：那两种是任务级的结局，报早先某次瞬时工具错误会误导上级。
+ * 「运行器超时 → 超时文案；empty_summary → 无产出文案；其它 → 运行器 error，缺 error 才退到最近一次工具错误」取终态原因，
+ * 脱敏清洗后截到 ≤500 字。终态原因与最近工具错误并存且不同（且非 empty_summary）时合并为 `<终态原因>（最近工具错误：<lastError>）`：
+ * 终态原因永远在前，早已恢复的瞬时校验错不得掩盖 max_steps_exceeded / 超时这类任务级结局。
  */
 function failureSummaryOf(outcome: SubagentOutcome, tracker: MemeManagerToolTracker, messages: Readonly<Record<string, string>>): string | undefined {
   if (outcome.status === "ok") return undefined;
   if (outcome.status === "aborted" && outcome.error !== RUNNER_TIMEOUT) return undefined;
   const noOutput = messages["dispatch_meme_ingest_no_output"] ?? "dispatch_meme_ingest_no_output";
   const error = outcome.error ?? "";
-  const raw =
+  const lastError = tracker.lastError;
+  let reason =
     error === RUNNER_TIMEOUT
       ? (messages["dispatch_meme_ingest_timeout"] ?? noOutput)
       : error.startsWith("empty_summary")
         ? noOutput
-        : (tracker.lastError ?? (error || noOutput));
-  return cleanUpstreamText(raw, [], MEME_INGEST_FAILURE_MAX) || noOutput;
+        : (error || lastError || noOutput);
+  if (lastError && !error.startsWith("empty_summary") && lastError !== reason) reason = `${reason}（最近工具错误：${lastError}）`;
+  return cleanUpstreamText(reason, [], MEME_INGEST_FAILURE_MAX) || noOutput;
 }
 
 /** 跑一次表情包管理任务：装配 9 个工具 → runCleanSubagent → 结算（成功 / 失败均回注，停机 / 取消不回注）。 */
@@ -244,7 +259,7 @@ export async function runMemeIngestSubagent(input: MemeIngestInput): Promise<Mem
     candidates: input.candidates,
     models: input.models,
     ...(input.circuit ? { circuit: input.circuit } : {}),
-    maxSteps: input.maxSteps ?? MEME_INGEST_MAX_STEPS,
+    maxSteps: input.maxSteps ?? memeIngestMaxStepsOf(input),
     timeoutMs: input.timeoutMs ?? MEME_INGEST_TIMEOUT_MS,
     signal: input.signal,
   });
@@ -252,7 +267,11 @@ export async function runMemeIngestSubagent(input: MemeIngestInput): Promise<Mem
   const verifiedUrls: readonly string[] = [];
   const mediaPaths: readonly string[] = [];
   const failure = failureSummaryOf(outcome, tracker, input.messages);
-  if (failure !== undefined) return { outcome: { ...outcome, status: "failed", summary: failure, verifiedUrls, mediaPaths }, failure, tracker };
+  if (failure !== undefined) {
+    // 失败同样附宿主核对清单：前序已入库 / 改标 / 删图的结果绝不因后续超时 / 步数耗尽而静默丢失
+    const summary = appendMemeMutationFooter(failure, renderMemeMutationFooter(input.messages, tracker));
+    return { outcome: { ...outcome, status: "failed", summary, verifiedUrls, mediaPaths }, failure, tracker };
+  }
   if (outcome.status !== "ok") return { outcome: { ...outcome, verifiedUrls, mediaPaths }, tracker };
   const footer = renderMemeMutationFooter(input.messages, tracker);
   return { outcome: { ...outcome, summary: appendMemeMutationFooter(outcome.summary, footer), verifiedUrls, mediaPaths }, tracker };
