@@ -31,6 +31,8 @@ const {
   ENGAGE_POLICY_MODES,
   FISH_CONFIG_FIELDS,
   NEWS_DEFAULTS,
+  VIDEO_AUDIO_MAX_SECONDS_MAX,
+  VIDEO_AUDIO_MAX_SECONDS_MIN,
   VIDEO_DEFAULTS,
   engageSettingsOf,
   loadFishConfig,
@@ -689,6 +691,101 @@ test("config set asr：点路径热改 enabled / maxSeconds 落盘完整合并�
     "asr 的值不合法：asr.token 不得写入 fish.config.json，凭据放 config/auth.json",
   );
   assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法值与凭据键被拒后文件不得改动");
+  rmSync(CONFIG_PATH, { force: true });
+});
+
+test("video 块：缺省 audioEnabled=true / audioMaxSeconds=180，合法值透传，非法值告警回默认，单键全非法整块拒绝", () => {
+  assert.deepEqual(VIDEO_DEFAULTS, { browseMaxViewsPerRound: 5, dailyBudget: 60, audioEnabled: true, audioMaxSeconds: 180 });
+  assert.equal(VIDEO_AUDIO_MAX_SECONDS_MIN, 15);
+  assert.equal(VIDEO_AUDIO_MAX_SECONDS_MAX, 300);
+  assert.equal(spec("video").effect, "hot", "video 热生效：改完下一次看视频即按新值执行");
+  rmSync(CONFIG_PATH, { force: true });
+  assert.deepEqual(loadFishConfig().config.video, VIDEO_DEFAULTS, "缺省块回落 VIDEO_DEFAULTS");
+
+  // 合法值透传（区间两端 / 布尔 / 整数串兼容），未写的键回默认
+  assert.deepEqual(spec("video").check({ audioEnabled: false, audioMaxSeconds: 15 }), { ok: true, value: { ...VIDEO_DEFAULTS, audioEnabled: false, audioMaxSeconds: 15 } });
+  assert.deepEqual(spec("video").check({ audioMaxSeconds: 300 }), { ok: true, value: { ...VIDEO_DEFAULTS, audioMaxSeconds: 300 } });
+  assert.deepEqual(spec("video").check({ audioMaxSeconds: "120" }), { ok: true, value: { ...VIDEO_DEFAULTS, audioMaxSeconds: 120 } }, "整数串兼容");
+  assert.deepEqual(spec("video").check({ audioEnabled: true, dailyBudget: 80 }), { ok: true, value: { ...VIDEO_DEFAULTS, dailyBudget: 80 } }, "新键与旧键并列，缺省不变");
+
+  // 非法值：块内另有合法键时软回默认并逐字段告警（完整点路径供 config 工具 targetProblem 拦截）
+  assert.deepEqual(
+    spec("video").check({ audioEnabled: "yes", audioMaxSeconds: 90 }),
+    { ok: true, value: { ...VIDEO_DEFAULTS, audioMaxSeconds: 90 }, problems: ["video.audioEnabled 必须是 true/false"] },
+    '字符串 "yes" 不是布尔',
+  );
+  for (const bad of [14, 301, 60.5, NaN, "abc"]) {
+    assert.deepEqual(
+      spec("video").check({ audioEnabled: false, audioMaxSeconds: bad }),
+      { ok: true, value: { ...VIDEO_DEFAULTS, audioEnabled: false }, problems: ["video.audioMaxSeconds 必须是 15–300 的整数，已回默认"] },
+      `audioMaxSeconds=${String(bad)}`,
+    );
+  }
+
+  // 未知键告警忽略；单键全非法 / 空对象 / 非对象整块拒绝
+  assert.deepEqual(
+    spec("video").check({ audioMaxSeconds: 60, extra: 1 }),
+    { ok: true, value: { ...VIDEO_DEFAULTS, audioMaxSeconds: 60 }, problems: ["video.extra 不是受控字段，已忽略"] },
+  );
+  assert.equal(
+    rejectReason(spec("video").check({ audioEnabled: 1, audioMaxSeconds: 14 })),
+    "video 至少要有一个合法参数（video.audioEnabled 必须是 true/false；video.audioMaxSeconds 必须是 15–300 的整数，已回默认）",
+  );
+  assert.equal(rejectReason(spec("video").check({ audioMaxSeconds: 301 })), "video 至少要有一个合法参数（video.audioMaxSeconds 必须是 15–300 的整数，已回默认）");
+  assert.equal(rejectReason(spec("video").check({})), "video 至少要有一个合法参数");
+  assert.equal(rejectReason(spec("video").check([])), "video 必须是对象");
+
+  // 文件级解析：合法块照用；单键全非法则整块拒绝回默认（不拒启）
+  writeFileSync(CONFIG_PATH, JSON.stringify({ video: { audioEnabled: false, audioMaxSeconds: 240 } }));
+  assert.deepEqual(loadFishConfig().config.video, { ...VIDEO_DEFAULTS, audioEnabled: false, audioMaxSeconds: 240 });
+  writeFileSync(CONFIG_PATH, JSON.stringify({ video: { audioMaxSeconds: 301 } }));
+  const parsed = loadFishConfig();
+  assert.deepEqual(parsed.config.video, VIDEO_DEFAULTS, "整块拒绝后回落 VIDEO_DEFAULTS，不拒启");
+  assert.ok(
+    parsed.problems.includes("video 至少要有一个合法参数（video.audioMaxSeconds 必须是 15–300 的整数，已回默认），已忽略"),
+    parsed.problems.join("；"),
+  );
+  rmSync(CONFIG_PATH, { force: true });
+});
+
+test("config set video.audioEnabled / video.audioMaxSeconds：点路径热改落盘保留同块其它字段，非布尔 / 小数 / 越界拒盘不落盘", async () => {
+  assert.equal(FISH_CONFIG_PATH, CONFIG_PATH, "config 工具写盘路径必须已指到临时目录");
+  rmSync(CONFIG_PATH, { force: true });
+  const tool = makeConfigTool();
+  assert.equal(existsSync(CONFIG_PATH), false, "前置：尚未建档");
+
+  const off = await runSet(tool, "video.audioEnabled", false);
+  assert.match(off, /已把 video 改成/);
+  assert.match(off, /热加载/);
+  assert.doesNotMatch(off, /需重启/);
+  assert.deepEqual(
+    JSON.parse(readFileSync(CONFIG_PATH, "utf8")),
+    { video: { browseMaxViewsPerRound: 5, dailyBudget: 60, audioEnabled: false, audioMaxSeconds: 180 } },
+    "点路径只改目标键，其余键回默认铺底",
+  );
+  assert.deepEqual(loadFishConfig().config.video, { ...VIDEO_DEFAULTS, audioEnabled: false });
+
+  const ninety = await runSet(tool, "video.audioMaxSeconds", 90);
+  assert.match(ninety, /已把 video 改成/);
+  assert.match(ninety, /热加载/);
+  assert.deepEqual(
+    JSON.parse(readFileSync(CONFIG_PATH, "utf8")).video,
+    { browseMaxViewsPerRound: 5, dailyBudget: 60, audioEnabled: false, audioMaxSeconds: 90 },
+    "点路径保留同块其它配置（含旧键与新键）",
+  );
+
+  // 整块设置：对象 JSON 串
+  assert.match(await runSet(tool, "video", '{"dailyBudget":100,"audioEnabled":true,"audioMaxSeconds":300}'), /热加载/);
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).video, { browseMaxViewsPerRound: 5, dailyBudget: 100, audioEnabled: true, audioMaxSeconds: 300 });
+
+  // 非布尔 / 小数 / 越界：点路径告警命中写入目标即拒盘，不得静默回默认后照常落盘（"true"/"false" 串由 config 工具统一转布尔，不算非法）
+  const before = readFileSync(CONFIG_PATH, "utf8");
+  assert.equal(await setRejection(tool, "video.audioEnabled", 1), "video.audioEnabled 的值不合法：video.audioEnabled 必须是 true/false");
+  assert.equal(await setRejection(tool, "video.audioEnabled", "yes"), "video.audioEnabled 的值不合法：video.audioEnabled 必须是 true/false");
+  assert.equal(await setRejection(tool, "video.audioMaxSeconds", 60.5), "video.audioMaxSeconds 的值不合法：video.audioMaxSeconds 必须是 15–300 的整数，已回默认");
+  assert.equal(await setRejection(tool, "video.audioMaxSeconds", 14), "video.audioMaxSeconds 的值不合法：video.audioMaxSeconds 必须是 15–300 的整数，已回默认");
+  assert.equal(await setRejection(tool, "video.audioMaxSeconds", 301), "video.audioMaxSeconds 的值不合法：video.audioMaxSeconds 必须是 15–300 的整数，已回默认");
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法值被拒后文件不得改动");
   rmSync(CONFIG_PATH, { force: true });
 });
 

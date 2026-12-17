@@ -147,7 +147,7 @@ export const AMMO_DEFAULTS: AmmoConfig = {
 };
 
 /**
- * 视频浏览管线的行为参数：单轮观看上限与 B 站每日预算。逐字段校验，非法告警保留缺省，
+ * 视频浏览管线的行为参数：单轮观看上限、B 站每日预算与音轨转写开关。逐字段校验，非法告警保留缺省，
  * 热生效。自主行动频率在 engage.freeBrowsePerHour（2026-11-06 开窗两态退役，
  * 旧开窗门概率已删）；取代已停用的 ammo 管线：旧 ammo.dailyBudget 仅在
  * video.dailyBudget 缺省时作回退（见 loadFishConfig）。
@@ -157,11 +157,21 @@ export interface VideoConfig {
   browseMaxViewsPerRound: number;
   /** bili-client 每日请求总预算（次，缺省 60），跨重启持久计数；取代 ammo.dailyBudget。 */
   dailyBudget: number;
+  /** 看视频（B 站 / QQ 群视频）时是否启用音轨语音转写（缺省 true）：false 时跳过音轨下载 / 提取 / 转写，热生效。 */
+  audioEnabled: boolean;
+  /** 单个视频最多转写开头多少秒音轨（整数 15–300，缺省 180）：超出部分不转写，返回里明确标注覆盖范围。 */
+  audioMaxSeconds: number;
 }
+
+/** video.audioMaxSeconds 的合法区间（闭区间两端）：上限对齐云端 ASR 单次 300s。 */
+export const VIDEO_AUDIO_MAX_SECONDS_MIN = 15;
+export const VIDEO_AUDIO_MAX_SECONDS_MAX = 300;
 
 export const VIDEO_DEFAULTS: VideoConfig = {
   browseMaxViewsPerRound: 5,
   dailyBudget: 60,
+  audioEnabled: true,
+  audioMaxSeconds: 180,
 };
 
 /** news 相关常量与类型唯一定义在 src/news-config.ts（供零第三方依赖部署脚本复用），此处已原地 re-export。 */
@@ -284,9 +294,11 @@ export const SLANG_DEFAULTS: SlangConfig = Object.freeze<SlangConfig>({
 /**
  * 语音转写（ASR）热配置：与 config/models.json 的 models.asr 及有效 apiKey 共同构成门控
  * （三者任一缺席 / 关闭即零 get_record / 零下载 / 零 ASR 请求，占位回落 [语音]）。改完下一条入站语音即按新值执行。
+ * enabled 是全局 ASR 总开关：同时管控 QQ 入站语音与视频音轨转写（video 工具）；maxSeconds 只管入站语音时长，
+ * 视频音轨的时长上限在 video.audioMaxSeconds，两者解耦。
  */
 export interface AsrConfig {
-  /** 总开关：false 时入站语音不触发任何网络请求，热生效。 */
+  /** 总开关：false 时入站语音与视频音轨均不发起任何网络请求，热生效。 */
   enabled: boolean;
   /** 单条语音允许识别的最大秒数（整数 5–300）：超出严格拒收 too_long，不静默截断。 */
   maxSeconds: number;
@@ -827,10 +839,17 @@ const checkAmmoBlock: (raw: unknown) => FieldCheck<AmmoConfig> = checkSoftObject
 /**
  * video 块的校验（config 工具 set 与 parseFile 共用这一份，区间以此处为准）：
  * 逐字段校验，非法字段回默认并记入 problems；全部字段非法才整块拒绝。
+ * audioMaxSeconds 是时长安全闸：与 asr.maxSeconds 同款严格整数（小数视为非法回默认而非悄悄缩短）。
  */
 const checkVideoBlock: (raw: unknown) => FieldCheck<VideoConfig> = checkSoftObjectBlock<VideoConfig, VideoConfig>("video", {
   browseMaxViewsPerRound: rangedField("video.browseMaxViewsPerRound", 1, 20, "，已回默认"),
   dailyBudget: rangedField("video.dailyBudget", 10, 500, "，已回默认"),
+  audioEnabled: { schema: bool(), reason: "video.audioEnabled 必须是 true/false" },
+  audioMaxSeconds: {
+    schema: int({ minimum: VIDEO_AUDIO_MAX_SECONDS_MIN, maximum: VIDEO_AUDIO_MAX_SECONDS_MAX }),
+    reason: `video.audioMaxSeconds 必须是 ${VIDEO_AUDIO_MAX_SECONDS_MIN}–${VIDEO_AUDIO_MAX_SECONDS_MAX} 的整数，已回默认`,
+    preprocess: coerceNumericInput,
+  },
 }, {
   finalize: (partial) => ({ ...VIDEO_DEFAULTS, ...partial }),
   requireAtLeastOne: { emptyReason: "video 至少要有一个合法参数", withProblemsPrefix: "video 至少要有一个合法参数" },
@@ -967,6 +986,7 @@ export const checkAsrBlock: (raw: unknown) => FieldCheck<AsrConfig> = checkSoftO
 export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "engage", effect: "hot", check: checkEngageBlock },
   { name: "ammo", effect: "hot", check: checkAmmoBlock },
+  // video：browseMaxViewsPerRound / dailyBudget / audioEnabled / audioMaxSeconds 四键，热生效
   { name: "video", effect: "hot", check: checkVideoBlock },
   { name: "news", effect: "hot", check: checkNewsBlock },
   { name: "sendPacingSeconds", effect: "hot", check: rangedCheck("sendPacingSeconds", 0, 60) },
@@ -985,6 +1005,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "uncensoredModels", effect: "restart", check: checkUncensoredModels },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
   { name: "slang", effect: "hot", check: checkSlangBlock },
+  // asr：enabled 同时管控 QQ 入站语音与视频音轨转写（video.audioEnabled 为视频侧独立开关），热生效
   { name: "asr", effect: "hot", check: checkAsrBlock },
   { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
   { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
