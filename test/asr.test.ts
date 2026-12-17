@@ -34,8 +34,8 @@ const MIB = 1024 * 1024;
 
 function makeConfig(overrides: Partial<AsrModelConfig> = {}): AsrModelConfig {
   return {
-    provider: "qwen-token-plan-cn",
-    modelId: "qwen-audio-3.0-asr-flash",
+    provider: "dashscope",
+    modelId: "qwen3-asr-flash",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     apiKey: TEST_KEY,
     enableItn: true,
@@ -241,7 +241,7 @@ test("合法 WAV 零转码直传：URL、Bearer、单条 user input_audio、enab
   assert.equal(call.method, "POST");
   assert.equal(call.headers.get("authorization"), `Bearer ${TEST_KEY}`);
   assert.equal(call.headers.get("content-type"), "application/json");
-  assert.equal(call.body.model, "qwen-audio-3.0-asr-flash");
+  assert.equal(call.body.model, "qwen3-asr-flash");
   assert.equal(call.body.stream, false);
   assert.deepEqual(call.body.messages.map((m) => m.role), ["user"], "只有一条 user 消息，绝无 system 消息");
   const audio = inputAudioOf(call);
@@ -251,8 +251,8 @@ test("合法 WAV 零转码直传：URL、Bearer、单条 user input_audio、enab
 
   assert.deepEqual(call.body.asr_options, { enable_itn: true });
   assert.equal(usage.length, 1);
-  assert.equal(usage[0]!.provider, "qwen-token-plan-cn");
-  assert.equal(usage[0]!.modelId, "qwen-audio-3.0-asr-flash");
+  assert.equal(usage[0]!.provider, "dashscope");
+  assert.equal(usage[0]!.modelId, "qwen3-asr-flash");
   assert.equal(usage[0]!.format, "wav");
   assert.equal(usage[0]!.durationSeconds, 2);
   assert.equal(usage[0]!.totalTokens, 127);
@@ -708,4 +708,64 @@ test("maxConcurrency: 2 下并发 4 个请求，同时在途数严格 <= 2 且�
   assert.equal(results.length, 4);
   assert.ok(results.every((r) => r.text === "ok"));
   assert.ok(peak <= 2, `峰值在途 ${peak} 应 <= 2`);
+});
+
+test("qwen-audio-3.0-asr-flash 自动走 DashScope 多模态端点与请求/响应协议", async () => {
+  const wav = makeWav({ seconds: 2 });
+  const received: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    received.push({
+      url,
+      headers: new Headers(init?.headers),
+      body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+    });
+    return new Response(
+      JSON.stringify({
+        sentence: { sentence_id: 1, text: "晚上好呀，小狐狸。" },
+        output: { text: "晚上好呀，小狐狸。", sentence: { text: "晚上好呀，小狐狸。" } },
+        usage: { duration: 2 },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  const client = createAsrClient(
+    makeConfig({
+      provider: "qwen-token-plan-cn",
+      modelId: "qwen-audio-3.0-asr-flash",
+      baseUrl: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+      language: "zh",
+    }),
+    { fetchImpl },
+  );
+  const res = await client.transcribeAudio({ bytes: wav });
+  assert.equal(res.text, "晚上好呀，小狐狸。");
+  assert.equal(res.empty, false);
+  assert.equal(res.totalTokens, 0);
+  assert.equal(received.length, 1);
+  assert.equal(received[0]!.url, "https://token-plan.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation");
+  assert.equal(received[0]!.headers.get("x-dashscope-sse"), "disable");
+  assert.deepEqual(received[0]!.body, {
+    model: "qwen-audio-3.0-asr-flash",
+    input: {
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "input_audio", input_audio: { data: `data:audio/wav;base64,${Buffer.from(wav).toString("base64")}` } }],
+        },
+      ],
+    },
+    parameters: { format: "wav", language_hints: ["zh"] },
+  });
+
+  // 缺文本字段 → bad_response
+  const badClient = createAsrClient(
+    makeConfig({
+      provider: "qwen-token-plan-cn",
+      modelId: "qwen-audio-3.0-asr-flash",
+      baseUrl: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+    }),
+    { fetchImpl: async () => new Response(JSON.stringify({ output: {} }), { status: 200 }) },
+  );
+  await assertUnavailable(badClient.transcribeAudio({ bytes: wav }), "bad_response");
 });

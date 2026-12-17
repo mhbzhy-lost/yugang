@@ -389,6 +389,24 @@ export function chatCompletionsEndpoint(baseUrl: string): string {
   return base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
 }
 
+const DASHSCOPE_MULTIMODAL_PATH = "/api/v1/services/aigc/multimodal-generation/generation";
+const DASHSCOPE_MULTIMODAL_ASR_MODEL_RE = /^(?:qwen-audio-3\.\d+-asr-|fun-asr-flash)/i;
+
+/** 是否走 DashScope 原生多模态生成协议（qwen-audio-3.x-asr-* / fun-asr-flash* 或显式 multimodal-generation 端点）。 */
+export function isDashScopeMultimodalAsr(modelId: string, baseUrl: string): boolean {
+  const trimmedModel = modelId.trim();
+  const trimmedBase = baseUrl.trim().replace(/\/+$/, "");
+  return DASHSCOPE_MULTIMODAL_ASR_MODEL_RE.test(trimmedModel) || trimmedBase.endsWith(DASHSCOPE_MULTIMODAL_PATH);
+}
+
+/** 从 provider 的 baseUrl（常见为 `.../compatible-mode/v1`）派生 DashScope 多模态生成端点。 */
+export function dashScopeMultimodalEndpoint(baseUrl: string): string {
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  if (base.endsWith(DASHSCOPE_MULTIMODAL_PATH)) return base;
+  const origin = base.replace(/\/compatible-mode\/v1$/i, "").replace(/\/api\/v1$/i, "");
+  return `${origin}${DASHSCOPE_MULTIMODAL_PATH}`;
+}
+
 function toBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 }
@@ -652,7 +670,39 @@ function parseNonNegativeInt(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0;
 }
 
-function parseTranscription(bodyText: string): ParsedTranscription {
+function parseDashScopeMultimodalTranscription(root: Record<string, unknown>): ParsedTranscription {
+  const output = root.output && typeof root.output === "object" && !Array.isArray(root.output)
+    ? (root.output as Record<string, unknown>)
+    : undefined;
+  const outSentence = output?.sentence && typeof output.sentence === "object" && !Array.isArray(output.sentence)
+    ? (output.sentence as Record<string, unknown>)
+    : undefined;
+  const topSentence = root.sentence && typeof root.sentence === "object" && !Array.isArray(root.sentence)
+    ? (root.sentence as Record<string, unknown>)
+    : undefined;
+  let rawText: string | undefined;
+  if (typeof output?.text === "string") rawText = output.text;
+  else if (typeof root.text === "string") rawText = root.text;
+  else if (typeof outSentence?.text === "string") rawText = outSentence.text;
+  else if (typeof topSentence?.text === "string") rawText = topSentence.text;
+  else if (Array.isArray(output?.choices) && output.choices.length > 0 && output.choices[0] && typeof output.choices[0] === "object") {
+    const msg = (output.choices[0] as { message?: unknown }).message;
+    if (msg && typeof msg === "object") rawText = extractContentText((msg as { content?: unknown }).content);
+  }
+  if (rawText === undefined) {
+    throw new AsrUnavailableError("bad_response", "ASR 多模态响应缺少转写文本");
+  }
+  const usage = root.usage && typeof root.usage === "object" && !Array.isArray(root.usage)
+    ? (root.usage as Record<string, unknown>)
+    : {};
+  const promptTokens = parseNonNegativeInt(usage.input_tokens ?? usage.prompt_tokens);
+  const completionTokens = parseNonNegativeInt(usage.output_tokens ?? usage.completion_tokens);
+  const totalTokens =
+    parseNonNegativeInt(usage.total_tokens) || (promptTokens > 0 || completionTokens > 0 ? promptTokens + completionTokens : 0);
+  return { rawText, promptTokens, completionTokens, totalTokens };
+}
+
+function parseTranscription(bodyText: string, dashScopeMultimodal: boolean): ParsedTranscription {
   let parsed: unknown;
   try {
     parsed = JSON.parse(bodyText);
@@ -661,6 +711,9 @@ function parseTranscription(bodyText: string): ParsedTranscription {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new AsrUnavailableError("bad_response", "ASR 响应根结构非法");
+  }
+  if (dashScopeMultimodal) {
+    return parseDashScopeMultimodalTranscription(parsed as Record<string, unknown>);
   }
   const choices = (parsed as { choices?: unknown }).choices;
   if (!Array.isArray(choices) || choices.length === 0 || !choices[0] || typeof choices[0] !== "object") {
@@ -705,7 +758,10 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
   const transcode = options.transcodeImpl ?? defaultTranscode;
   const proxyFetch = config.proxy?.trim() ? createProxyFetch(config.proxy) : undefined;
   const doFetch = options.fetchImpl ?? proxyFetch ?? fetch;
-  const endpoint = chatCompletionsEndpoint(config.baseUrl);
+  const dashScopeMultimodal = isDashScopeMultimodalAsr(config.modelId, config.baseUrl);
+  const endpoint = dashScopeMultimodal
+    ? dashScopeMultimodalEndpoint(config.baseUrl)
+    : chatCompletionsEndpoint(config.baseUrl);
   const semaphore = createSemaphore(maxConcurrency);
 
   const normalizeDeps: NormalizeDeps = {
@@ -735,36 +791,62 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
       : timeoutController.signal;
 
     // 请求体只有单条 user input_audio 消息：不接受、也不拼接任何外部文本到 system role
-    const asrOptions: { enable_itn: boolean; language?: string } = { enable_itn: config.enableItn !== false };
-    if (language) asrOptions.language = language;
-    const body = {
-      model: config.modelId,
-      messages: [
-        {
-          role: "user",
-          content: [
+    const dataUri = `data:audio/${MIME_BY_FORMAT[audio.format]};base64,${toBase64(audio.bytes)}`;
+    let headers: Record<string, string>;
+    let body: Record<string, unknown>;
+    if (dashScopeMultimodal) {
+      headers = {
+        "content-type": "application/json",
+        authorization: `Bearer ${config.apiKey}`,
+        "x-dashscope-sse": "disable",
+      };
+      const parameters: Record<string, unknown> = { format: audio.format };
+      if (language) parameters.language_hints = [language];
+      body = {
+        model: config.modelId,
+        input: {
+          messages: [
             {
-              type: "input_audio",
-              input_audio: {
-                data: `data:audio/${MIME_BY_FORMAT[audio.format]};base64,${toBase64(audio.bytes)}`,
-                format: audio.format,
-              },
+              role: "user",
+              content: [{ type: "input_audio", input_audio: { data: dataUri } }],
             },
           ],
         },
-      ],
-      stream: false,
-      asr_options: asrOptions,
-    };
+        parameters,
+      };
+    } else {
+      headers = {
+        "content-type": "application/json",
+        authorization: `Bearer ${config.apiKey}`,
+      };
+      const asrOptions: { enable_itn: boolean; language?: string } = { enable_itn: config.enableItn !== false };
+      if (language) asrOptions.language = language;
+      body = {
+        model: config.modelId,
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "input_audio",
+                input_audio: {
+                  data: dataUri,
+                  format: audio.format,
+                },
+              },
+            ],
+          },
+        ],
+        stream: false,
+        asr_options: asrOptions,
+      };
+    }
 
     try {
       const res = await doFetch(endpoint, {
         method: "POST",
         signal: reqSignal,
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${config.apiKey}`,
-        },
+        headers,
         body: JSON.stringify(body),
       });
 
@@ -781,7 +863,7 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
       }
 
       const bodyText = await readAsrBodyText(res, MAX_RESPONSE_BYTES, reqSignal);
-      const parsed = parseTranscription(bodyText);
+      const parsed = parseTranscription(bodyText, dashScopeMultimodal);
       return { ...parsed, text: cleanTranscript(parsed.rawText, maxChars) };
     } catch (error) {
       if (externalSignal?.aborted) throw toAbortError(externalSignal.reason);
