@@ -78,7 +78,7 @@ async function surface(asyncJobs?: NonNullable<FishOptions["asyncJobs"]>, extra:
     memoryKeyByConversation: new Map(),
     personaByConversation: new Map(),
   } as FishBase);
-  return { ...parts, prompts };
+  return { ...parts, prompts, mediaRoot, faux };
 }
 
 function boot() {
@@ -277,11 +277,13 @@ test("dispatch_* 与 job_control 跳过通用 withSeenLinkHarvest：回执里原
   assert.equal(seenLinksOf(round).has("https://evil.example/brief"), true);
   clearSeenLinks(round);
   // 4 个 dispatch_* 同步只回短回执（成功受理 / 被拒），全部走结构化豁免；video 跳过通用登记（审查修复 F-7c3aa87ad91c：简介 / 热评 /
-  // 卡片里的外链不进出站白名单，只由 tool.ts 在 watch 模式真正看完后显式登记 canonical）；其余主鱼直通工具不豁免
+  // 卡片里的外链不进出站白名单，只由 tool.ts 在 watch 模式真正看完后显式登记 canonical）；look / remind / meme 跳过通用登记
+  // （F-493e7a68ff93 / F-8d79c1cd6b27：视觉描述里 OCR 出的 URL、note 与 caption 回显里的 URL 都不得洗进出站白名单）；
+  // 其余主鱼直通工具不豁免
   const dispatchNames = parts.tools.map((t) => t.name).filter((name) => name.startsWith("dispatch_"));
   assert.equal(dispatchNames.length, 4);
-  for (const name of [...dispatchNames, "job_control", "video"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
-  for (const name of ["say_words", "look", "meme", "config"]) {
+  for (const name of [...dispatchNames, "job_control", "video", "look", "remind", "meme"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
+  for (const name of ["say_words", "config"]) {
     assert.equal(skipsSeenLinkHarvest(name), false, `${name} 是主鱼直通工具，必须保留通用登记`);
   }
 });
@@ -563,6 +565,109 @@ test("look 透传 abortSignal 给 describeImage", async () => {
   };
   assert.equal(res.output[0]?.text, "一只小猫");
   assert.equal(seenSignal, ac.signal, "context.abortSignal 必须透传到视觉模型请求");
+});
+
+test("look：browser/ 残留截屏在围栏之前就拒（文件不存在也拒），视觉描述返回前过 sanitizeExternalText（F-493e7a68ff93 / F-1ae19995659e）", async (t) => {
+  const { createLookTool } = await import("../src/tools/look/tool.ts");
+  const { prompts, manifests } = loadMergedManifests();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-look-fence-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "ok.png"), PNG);
+  mkdirSync(join(mediaRoot, "browser"), { recursive: true });
+  writeFileSync(join(mediaRoot, "browser", "login.png"), PNG);
+
+  // 图里 OCR 出的第三方 URL 原样回给模型，但 bidi / 零宽 / 换行必须剔掉
+  const described = "图里是一只猫。\u202E gpj.exe\u202C\n图上的文字：\u200B你好，还有 https://evil.example/ocr";
+  let describedCalls = 0;
+  const models = {
+    getModel: () => ({ id: "v-1", provider: "mock" }),
+    streamSimple: () => {
+      describedCalls++;
+      return { result: async () => ({ content: [{ type: "text", text: described }], stopReason: "stop" }) };
+    },
+  } as never;
+  const look = createLookTool(manifests.get("look")!, { prompts, mediaRoot, models, visionModel: { provider: "mock", modelId: "v-1" }, react: () => {} });
+  const api = {
+    conversationId: "conv-look-fence",
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r-look"] } } : undefined),
+  } as never;
+  const outside = (ref: string) => (error: unknown) =>
+    error instanceof Error && error.message === renderTemplate(prompts.messages["look_outside"]!, { ref });
+
+  // ① browser/：存量截屏、不存在的文件、方括号与大小写变体都在 fenceReadablePath 之前以 look_outside 拒（不是 look_missing），不惊动视觉模型
+  for (const ref of ["browser/login.png", "[browser/login.png]", "Browser/login.png", "browser/gone.png", "./browser/login.png", "inbound/../browser/login.png"]) {
+    await assert.rejects(() => look.execute({ ref } as never, api, ctx), outside(ref.replace(/^\[|\]$/g, "").trim()));
+  }
+  assert.equal(describedCalls, 0, "browser/ 必须在读图与视觉描述之前就拒");
+
+  // ② 正常群图：描述经基础清洗后返回（bidi / 零宽剔除、换行收敛为空格，URL 与正文原样）
+  const res = (await look.execute({ ref: "inbound/ok.png" } as never, api, ctx)) as { output: Array<{ text: string }> };
+  assert.equal(res.output[0]?.text, "图里是一只猫。 gpj.exe 图上的文字：你好，还有 https://evil.example/ocr");
+  assert.doesNotMatch(res.output[0]?.text ?? "", /[\u202E\u202C\u200B\n]/);
+});
+
+test("装配层：look / remind / meme 经 withSeenLinkHarvest 豁免——回执里的 URL 绝不进本轮 seen-links，回显文本已基础清洗", async (t) => {
+  const { tools, prompts, mediaRoot, faux } = await surface();
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  const text = (result: unknown) =>
+    ((result as { output?: Array<{ text?: string }> })?.output ?? []).map((item) => item.text ?? "").join("");
+  const round = { id: "r-look-remind-meme" };
+  clearSeenLinks(round);
+
+  // look：视觉描述里 OCR 出的链接
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "a.png"), PNG);
+  faux.setResponses([fauxAssistantMessage("图里的横幅写着 https://evil.example/ocr，\u200B还有一只猫")]);
+  const look = tools.find((tool) => tool.name === "look")!;
+  const api = {
+    conversationId: "conv-echo",
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : { items: [] }),
+    commit: async () => {},
+  } as never;
+  const looked = text(await look.execute({ ref: "inbound/a.png" } as never, api, ctx));
+  assert.match(looked, /https:\/\/evil\.example\/ocr/, "描述原样回给模型（模型看得见）");
+  assert.doesNotMatch(looked, /\u200B/, "零宽字符必须被剔掉");
+  assert.deepEqual([...seenLinksOf(round)], [], "look 回执里的链接绝不可进 seen-links");
+
+  // remind：note 里的链接原样回显（清洗只剔不可见字符），不入白名单
+  const remind = tools.find((tool) => tool.name === "remind")!;
+  const items: Array<{ id: string; at: number; note: string; repeat: "none"; by: string; target?: string; createdAt: number }> = [];
+  const remindApi = {
+    ...api,
+    conversationId: "conv-echo-remind",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : { items }),
+    commit: async (fn: (tx: unknown) => Promise<void>) =>
+      fn({
+        doc: async () => ({ get items() { return items; }, set items(next: unknown[]) { items.length = 0; items.push(...(next as typeof items)); } }),
+        createTask: async () => 501,
+      }),
+  } as never;
+  const added = text(
+    await remind.execute({ action: "add", offset_minutes: 10, note: "看\u200B这个 https://evil.example/note\n\u202E记得", by: "小明", target: "大肥鱼" } as never, remindApi, ctx),
+  );
+  assert.match(added, /看这个 https:\/\/evil\.example\/note 记得/, "note 回显已剔零宽 / bidi、换行收敛");
+  assert.doesNotMatch(added, /[\u200B\u202E\n]/);
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.note, "看这个 https://evil.example/note 记得", "落库的是清洗后的 note");
+  const listed = text(await remind.execute({ action: "list" } as never, remindApi, ctx));
+  assert.match(listed, /看这个 https:\/\/evil\.example\/note 记得（提醒对象：大肥鱼）/);
+  assert.deepEqual([...seenLinksOf(round)], [], "remind 回执里的链接绝不可进 seen-links");
+
+  // meme：caption 里的链接原样回显，零宽剔掉，不入白名单
+  mkdirSync(join(mediaRoot, "memes"), { recursive: true });
+  writeFileSync(
+    join(mediaRoot, "memes", "index.json"),
+    JSON.stringify([{ file: "a.png", caption: "猫猫歪头\u202E https://evil.example/cap\u200B", tags: ["开心"], at: 1 }]),
+  );
+  const meme = tools.find((tool) => tool.name === "meme")!;
+  const picked = text(await meme.execute({ mood: "开心" } as never, api, ctx));
+  assert.match(picked, /猫猫歪头 https:\/\/evil\.example\/cap（开心）/);
+  assert.doesNotMatch(picked, /[\u202E\u200B]/);
+  assert.deepEqual([...seenLinksOf(round)], [], "meme 回执里的链接绝不可进 seen-links");
+  clearSeenLinks(round);
 });
 
 test("tags 无 danbooru.csv 时仍可查询 lora 与内置角色/风格", async () => {

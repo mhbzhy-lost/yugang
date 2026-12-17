@@ -15,7 +15,7 @@
  *
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
  */
-import { extname, resolve, sep } from "node:path";
+import { extname, relative, resolve, sep } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
 import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig, type DrawRemoteProvider } from "../../fish-config.ts";
@@ -49,6 +49,8 @@ interface DrawRemoteArgs {
 }
 
 const MAX_REFERENCE_BYTES = 10 * 1024 * 1024;
+/** 参考图相对路径白名单（与 draw / qwen_draw 的 prepareRef 同口径）：只有群图 inbound/ 与出图 gen/。 */
+const REFERENCE_PREFIXES: readonly string[] = ["inbound/", "gen/"];
 /** gemini 的参考图走 inline 载荷：原始字节合计上限（给约 20MB 的 inline 上限留余量）。 */
 const TOTAL_REFERENCE_BYTES: Readonly<Partial<Record<DrawRemoteProvider, number>>> = { gemini: 15 * 1024 * 1024 };
 
@@ -120,7 +122,8 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
   const badRef = (ref: string): Error => new Error(say("bad_ref", { ref }));
 
   /**
-   * 参考图安全围栏（全部在同步受理之前，任何一张不过整批拒）：路径只在媒体目录内、
+   * 参考图安全围栏（全部在同步受理之前，任何一张不过整批拒）：路径只认媒体目录内 inbound/ 与 gen/ 白名单前缀
+   * （与 draw / qwen_draw 对齐：browser/ 截屏、meme-inbox/ 待收图、sandbox/ 导出件都不得 POST 给外部生图通道）、
    * 不跟随符号链接、按真实字节魔数定类型且与后缀一致、通道认这个类型、单张与聚合体积、张数。
    * 返回的 bytes 是原始文件内容，只在内存里过一遍直接交给后台适配器。
    */
@@ -134,7 +137,9 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
     let total = 0;
     for (const ref of refs) {
       const full = resolve(root, ref);
-      const fence = ref && (full !== root && full.startsWith(root + sep)) ? fenceReadablePath(root, full) : undefined;
+      const rel = ref ? relative(root, full).split(sep).join("/") : "";
+      // 前缀白名单按解算后的相对路径判（./inbound/x 与 inbound/../browser/x 都先归一）；命中白名单即必然在媒体目录内
+      const fence = REFERENCE_PREFIXES.some((prefix) => rel.startsWith(prefix)) ? fenceReadablePath(root, full) : undefined;
       if (!fence?.ok) throw badRef(ref);
       const bytes = readBoundedFile(fence.real, MAX_REFERENCE_BYTES);
       if (!bytes || bytes.length === 0) throw badRef(ref);

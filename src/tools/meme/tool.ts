@@ -7,6 +7,7 @@
  */
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { recentMemeFiles } from "../../egress/ledger.ts";
+import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { searchMemesByMood } from "../../media/meme-search.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
@@ -20,6 +21,9 @@ interface MemeArgs {
 }
 
 const USED = new Map<string, unknown>();
+
+/** 库内文本（caption / tags 由当年的模型或导入轮按图写入）回显前过基础清洗：剔 bidi / 零宽 / 控制字符，不改可读内容。 */
+const cleanEcho = (text: string): string => sanitizeExternalText(text);
 
 export function createMemeTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   return defineTool({
@@ -81,7 +85,7 @@ export function createMemeTool(manifest: ToolManifest, deps: ToolPackageDeps): T
 
       markUsed();
       const list = result.entries
-        .map((e) => `memes/${e.file} — ${e.caption}（${e.tags.join(" ")}）`)
+        .map((e) => `memes/${e.file} — ${cleanEcho(e.caption)}（${e.tags.map(cleanEcho).join(" ")}）`)
         .join("\n");
       const text =
         result.mode === "mood_fallback"

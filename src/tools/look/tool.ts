@@ -24,12 +24,13 @@ import { join, resolve, sep, extname, relative } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
 
+import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
 import { readBoundedFile, sniffImageMagic } from "../../media/image-ops.ts";
 import { shrinkForModelAsync } from "../../media/shrink-image.ts";
 import { checkMemeSource } from "../../media/meme-store.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
-import { isQuoteForced, throwIfSayCancelled, type OutboundPayload } from "../say-shared.ts";
+import { inBrowserMedia, isQuoteForced, throwIfSayCancelled, type OutboundPayload } from "../say-shared.ts";
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
@@ -42,6 +43,9 @@ interface LookArgs {
   ref: string;
   mode?: "view" | "metadata";
 }
+
+/** 视觉描述进主会话前的清洗上限（码点）：describe 的 maxTokens 为 1500，正常两三句话远到不了，只防失控长文。 */
+const DESCRIBED_TEXT_MAX = 2000;
 
 /** 看图快捷开关：主人 /关看图 后置位（var/look-off.marker），重启保持；网关视觉管线不稳时止损用。 */
 const LOOK_OFF_MARKER = join(DATA_HOME, "look-off.marker");
@@ -104,6 +108,11 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (outside) throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
 
       const localRef = relative(root, full).split(sep).join("/");
+      // browser/ 残留截屏不是看图来源（与 say_media 同一道闸，且必须先于 realpath 围栏：文件不存在 / 已被删也拒）：
+      // 登录页等未脱敏页面既不能发到群里，也不能经视觉描述以文字形式外泄（F-1ae19995659e）
+      if (inBrowserMedia(root, localRef)) {
+        throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
+      }
       const inInbox = full === inboxDir || full.startsWith(inboxDir + sep);
       // 符号链接围栏：最终分量是链接或 realpath 越界都拒。inbox 图不在这查——下面的
       // checkMemeSource（lstat/realpath）已按同一语义 fail-closed，拒绝文案走 look_missing。
@@ -245,9 +254,15 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (!described.ok) {
         return { output: [{ type: "text", text: deps.prompts.messages["look_unstable"] ?? "看不了" }] };
       }
+      // 视觉描述是外部不可信文本（图里 OCR 出的第三方 URL / 零宽 / bidi 都可能夹带）：进主会话前过基础清洗；
+      // 链接不做登记（look 在 skipsSeenLinkHarvest 名单内），清洗不掉的 URL 也进不了出站白名单（F-493e7a68ff93）
+      const describedText = sanitizeExternalText(described.text, { maxLen: DESCRIBED_TEXT_MAX });
+      if (describedText.length === 0) {
+        return { output: [{ type: "text", text: deps.prompts.messages["look_unstable"] ?? "看不了" }] };
+      }
       // 真的看成了才打标（导入轮清单额度）：没描述成功不算「看过」（否则清单里的图永远 meme_add 不了）
       if (importing && roundId !== undefined) memeImportMarkLooked(roundId, localRef);
-      return { output: [{ type: "text", text: described.text }] };
+      return { output: [{ type: "text", text: describedText }] };
     },
   });
 }

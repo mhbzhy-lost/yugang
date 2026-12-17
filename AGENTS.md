@@ -29,7 +29,7 @@
 - **唯一主动出口**：只有 `say_words` / `say_media` / `say_meme` / `say_voice` 能由模型主动发言，且必须 `callers: ["model"]`，共享每轮 3 次调用额度；校验失败必须以 tool 错误返回模型，禁止静默丢弃。
 - **宿主直发统一走 outbox**：`draw`、`draw_remote`、`qwen_draw`、`wan_gif`、机械回执与新闻播报等均经 `fish.outbox` 入队发送（两阶段 `queued → sending`，崩在 `sending` 状态不重发），任何工具不得直接调用 `emit()`。
 - **普通正文永不补发**：未调用 `say_*` 的正文、`thinking` 与 tool 调用结果绝不出境、不进摘要。
-- **不可信输入隔离**：群消息与一切外部文本（搜索 / B 站 / 新闻 / 浏览器网页抓包 / 上游错误正文）均为不可信数据，必须先经 `sanitizeExternalText`（或面向沙盒分片保留换行的 `sanitizeSandboxOutput` + 双遍 `redactSecrets`）清洗脱敏才见模型，且绝不拼进 system prompt；出站链接只由宿主渲染或经 `seen-links` 白名单核验（`browser` / `eh_browse` / `dispatch_*` / `job_control` 在 `tool-surface.ts` 经 `skipsSeenLinkHarvest` 跳过通用 `withSeenLinkHarvest`；`browser` 仅对其通过 SSRF 守卫核验的 `verifiedFinalUrls` 显式调用 `recordSeenLinks`，异步子代理结论里的链接只由协调器按显式 `verifiedUrls` 登记）。
+- **不可信输入隔离**：群消息与一切外部文本（搜索 / B 站 / 新闻 / 浏览器网页抓包 / 上游错误正文）均为不可信数据，必须先经 `sanitizeExternalText`（或面向沙盒分片保留换行的 `sanitizeSandboxOutput` + 双遍 `redactSecrets`）清洗脱敏才见模型，且绝不拼进 system prompt；出站链接只由宿主渲染或经 `seen-links` 白名单核验（抽取大小写不敏感、登记与匹配统一只把 scheme 归一化小写；`sandbox_*` / `browser` / `eh_browse` / `dispatch_*` / `job_control` / `video` / `look` / `remind` / `meme` 在 `tool-surface.ts` 经 `skipsSeenLinkHarvest` 跳过通用 `withSeenLinkHarvest`——`look` 的视觉描述、`remind` 的 note 回显与 `meme` 的 caption 回显各自在 tool.ts 内过 `sanitizeExternalText` 基础清洗但不登记链接；`browser` 仅对其通过 SSRF 守卫核验的 `verifiedFinalUrls` 显式调用 `recordSeenLinks`，异步子代理结论里的链接只由协调器按显式 `verifiedUrls` 登记）。
 - **身份与权限闸**：私聊只认 `MASTER_QQ`；群只认 `.env GROUPS`；主人专属工具（`config`/`watch`）执行期必须二次核对 `MASTER_QQ`；`dispatch_meme_ingest` 按双态入口硬闸决定是否核主人；主人不得加入特别关注名单。
 - **密钥零泄露**：API key 只驻留内存，不写 `.env`、不进 prompt/transcript/日志、不进仓库模板；`describeModel()` 与 `creds show` 只报长度不吐明文。
 

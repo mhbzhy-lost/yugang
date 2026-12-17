@@ -23,10 +23,23 @@ import type { SubagentModelRef } from "../subagents/types.ts";
  *    canonical 链接，否则「分享前必须真正看过」的硬闸可被一张卡片绕过；
  *  - dispatch_*（四个异步派单入口）同步只回「已受理 / 被拒」短回执，子代理结论走回注轮，其 seen-links 只认协调器显式登记的 verifiedUrls；
  *  - job_control 只回内存里的任务简述（外部文本清洗过），不做链接收集。
+ *  - look / meme（2026-12-17 审查修复 F-493e7a68ff93）：视觉描述与表情包 caption 都可能夹带图里 OCR 出的第三方 URL，
+ *    各自 tool.ts 内过 sanitizeExternalText 基础清洗，但不做链接登记；
+ *  - remind（F-8d79c1cd6b27）：回执原样回显模型写入的 note / by / target（源头是群聊），其中的 URL 不得洗进白名单。
  * 返回文本里出现的 URL 一律不进本轮 say_* 出站白名单。
  */
 export function skipsSeenLinkHarvest(name: string): boolean {
-  return name.startsWith("sandbox_") || name.startsWith("dispatch_") || name === "browser" || name === "eh_browse" || name === "job_control" || name === "video";
+  return (
+    name.startsWith("sandbox_") ||
+    name.startsWith("dispatch_") ||
+    name === "browser" ||
+    name === "eh_browse" ||
+    name === "job_control" ||
+    name === "video" ||
+    name === "look" ||
+    name === "remind" ||
+    name === "meme"
+  );
 }
 
 export interface ToolSurfaceParts {
@@ -202,7 +215,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const tools: readonly ToolRegistration[] = surface.tools.map((tool) => {
     const override = options.toolTimeoutOverrides?.[tool.name];
     const wrapped = withToolTimeout(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
-    // 安全红线（skipsSeenLinkHarvest）：dispatch_* / job_control / sandbox_* / browser / eh_browse / video 的返回文本不进 seen-links 出站白名单；
+    // 安全红线（skipsSeenLinkHarvest）：dispatch_* / job_control / sandbox_* / browser / eh_browse / video / look / remind / meme 的返回文本不进 seen-links 出站白名单；
     // 其余工具返回后把文本里的 URL 登记进本轮白名单（say_words 出口校验消费）。
     const linkHarvested = skipsSeenLinkHarvest(tool.name)
       ? wrapped

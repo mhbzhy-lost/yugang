@@ -10,32 +10,44 @@
  * 生命周期与轮绑定：宿主在轮 settle 时 clearSeenLinks(round)，跨轮不残留（与
  * viewed 登记同款收口方式）；同一 conversation 只保留当前轮的集合，上限
  * SEEN_LINKS_CAP，超出丢最旧的，避免长轮把内存撑大。
+ *
+ * 大小写（2026-12-17 审查修复 F-bdcbbc689b10）：抽取大小写不敏感，且登记与匹配两侧统一只把
+ * scheme（http:// / https://）归一成小写——大写 HTTPS:// 不再因为抽不到而整段跳过白名单核验；
+ * 主机与路径的大小写原样保留（不是同一套归一化就不算同一条链接）。
  */
 
 export const SEEN_LINKS_CAP = 40;
 
-/** roundId（内部统一 String(round) 归一化）→ 本轮见过的链接（按出现顺序）。 */
+/** scheme 归一化：只小写开头的 http:// / https://，其余字符一概不碰。 */
+export function normalizeSeenUrl(url: string): string {
+  return url.replace(/^https?:\/\//i, (scheme) => scheme.toLowerCase());
+}
+
+/** roundId（内部统一 String(round) 归一化）→ 本轮见过的链接（按出现顺序，均为归一化形态）。 */
 const seen = new Map<string, string[]>();
 
-/** 从任意工具结果里抽 http(s) 链接：只认绝对 URL，去掉尾部标点，去重保序。 */
+/** 从任意工具结果里抽 http(s) 链接：只认绝对 URL（大小写不敏感），去掉尾部标点，scheme 归一化小写，去重保序。 */
 export function extractLinks(text: string): string[] {
   const out: string[] = [];
   // 只吃 ASCII URL 字符（RFC 3986 的 unreserved + reserved 常见集）：中文标点、全角括号
-  // 与空格天然终止匹配，避免把「链接后面的中文」一起吃进去；尾部标点再削一次
-  for (const match of text.matchAll(/https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g)) {
-    const url = (match[0] ?? "").replace(/[.,;:!?]+$/, "");
+  // 与空格天然终止匹配，避免把「链接后面的中文」一起吃进去；尾部标点再削一次。
+  // i 标志与 policy.ts 的 URL_ATOM / maskUrls 同款：HTTPS:// 也是链接，不能漏抽
+  for (const match of text.matchAll(/https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/gi)) {
+    const url = normalizeSeenUrl((match[0] ?? "").replace(/[.,;:!?]+$/, ""));
     if (url.length === 0 || out.includes(url)) continue;
     out.push(url);
   }
   return out;
 }
 
-/** 登记本轮工具结果里出现过的链接（宿主在工具返回后调用；幂等、有上限）。 */
+/** 登记本轮工具结果里出现过的链接（宿主在工具返回后调用；幂等、有上限、与抽取侧同一套 scheme 归一化）。 */
 export function recordSeenLinks(round: unknown, urls: readonly string[]): void {
   if (round === undefined || urls.length === 0) return;
   const key = String(round);
   const list = seen.get(key) ?? [];
-  for (const url of urls) {
+  for (const raw of urls) {
+    if (typeof raw !== "string" || raw.length === 0) continue;
+    const url = normalizeSeenUrl(raw);
     if (!list.includes(url)) list.push(url);
   }
   while (list.length > SEEN_LINKS_CAP) list.shift();

@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmdirSync,
   rmSync,
   symlinkSync,
@@ -35,7 +36,17 @@ import {
   normalizeImportSource,
   type ImportPathRoots,
 } from "../src/tools/sandbox_import/tool.ts";
-import { SANDBOX_MAX_TRANSFER_BYTES } from "../src/tools/sandbox-shared.ts";
+import { SANDBOX_MAX_TRANSFER_BYTES, execSandboxOpKernel, type SandboxImporterIdentity } from "../src/tools/sandbox-shared.ts";
+import { SAND_ROOT } from "../src/tools/fs-shared.ts";
+
+/** sandbox_import 的工具回执文案（内核按 key 翻译宿主侧失败）。 */
+const IMPORT_MESSAGES: Readonly<Record<string, string>> = JSON.parse(
+  readFileSync(new URL("../src/tools/sandbox_import/messages.json", import.meta.url), "utf8"),
+);
+
+function textOf(result: { output: { type: string; text?: string }[] }): string {
+  return result.output.map((item) => item.text ?? "").join("\n");
+}
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -535,7 +546,7 @@ test("isBlockedImportPath 双侧小写折叠：封禁凭据/备份/伪文件系�
   assert.equal(isBlockedImportPath(join(MEDIA_ROOT, "inbound", "cat.png"), mediaRoot), true);
 });
 
-test("sandbox_import：群友轮把 inbound 图片按原始字节导入沙盒，默认 dest 取 basename，显式 dest 与绝对路径可用", async (t) => {
+test("sandbox_import：群友轮把 inbound 图片按原始字节导入沙盒，默认 dest 取 basename、显式 dest 可用，绝对路径一律拒绝", async (t) => {
   const writes: SandboxWriteBinaryRequest[] = [];
   const stub = makeStubClient({
     writeBinary: async (req) => {
@@ -558,28 +569,144 @@ test("sandbox_import：群友轮把 inbound 图片按原始字节导入沙盒，
     fauxToolCall("sandbox_import", { source: "[图片 inbound/cat.png]" }),
     fauxToolCall("sandbox_import", { source: "[图片#1 inbound/cat.png]" }),
     fauxToolCall("sandbox_import", { source: "inbound/cat.png", dest: "images/input.png" }),
+    // 非主人轮（triggerUserId 99999 ≠ master 10001）：绝对路径硬拒，不探测存在性、不触达 writeBinary
     fauxToolCall("sandbox_import", { source: absFile }),
     // 16 MiB + 1：宿主不再硬编码 16 MiB，原样交给 sidecar 按 maxImportBytes 裁定
     fauxToolCall("sandbox_import", { source: "inbound/sixteen.bin" }),
   ]);
   const results = toolResults.filter((r) => r.toolName === "sandbox_import");
   assert.equal(results.length, 6);
-  for (const r of results.slice(0, 5)) {
+  for (const r of [results[0], results[1], results[2], results[3]]) {
     assert.equal(r.isError, false, `应成功：${r.text}`);
     assert.match(r.text, /已将外部文件导入沙盒：\S+（16 字节）/);
     assert.ok(!r.text.includes(tmpdir()), "回执不得泄露宿主路径");
   }
+  assert.equal(results[4]!.isError, true, "非主人轮的绝对路径必须被拒");
+  assert.match(results[4]!.text, /不允许导入/);
+  assert.ok(!results[4]!.text.includes(tmpdir()) && !results[4]!.text.includes(basename(absFile)), "拒绝回执不得回显宿主路径");
   assert.deepEqual(
     writes.map((w) => w.path),
-    ["cat.png", "cat.png", "cat.png", "images/input.png", basename(absFile), "sixteen.bin"],
+    ["cat.png", "cat.png", "cat.png", "images/input.png", "sixteen.bin"],
   );
-  for (const w of writes.slice(0, 5)) {
+  for (const w of writes.slice(0, 4)) {
     assert.ok(Buffer.isBuffer(w.data) && w.data.equals(PNG), "必须原样传入 PNG 字节（含 NUL）");
   }
-  assert.equal(writes[5]!.data.byteLength, 16 * 1024 * 1024 + 1, "16 MiB + 1 应原样交给 sidecar 裁定");
+  assert.equal(writes[4]!.data.byteLength, 16 * 1024 * 1024 + 1, "16 MiB + 1 应原样交给 sidecar 裁定");
   assert.match(results[5]!.text, /sixteen\.bin（16777217 字节）/);
   assert.equal(new Set(writes.map((w) => w.sessionId)).size, 1, "同一会话只对应一个沙盒 session");
   assert.match(writes[0]!.sessionId, /^[a-f0-9]{32}$/);
+});
+
+test("sandbox_import 非主人围栏：草稿区 / 媒体根内绝对路径 / 宿主其它文件、`..` 逃逸、指向媒体根外的符号链接与仓库根文件一律拒绝且不触达 sidecar", async (t) => {
+  let writes = 0;
+  const stub = makeStubClient({
+    writeBinary: async (req) => {
+      writes += 1;
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+  });
+  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
+  const outside = join(tmpdir(), `yg-imp-outside-${process.pid}.png`);
+  writeFileSync(outside, PNG);
+  t.after(() => rmSync(outside, { force: true }));
+  symlinkSync(outside, join(mediaRoot, "inbound", "link-outside.png"));
+
+  // /tmp/yugang 纳入绝对路径封禁列表：词法、realpath（macOS 的 /private/tmp）与小写折叠写法都封
+  assert.equal(isBlockedImportPath(join(SAND_ROOT, "draft.md"), mediaRoot), true);
+  assert.equal(isBlockedImportPath(join(realpathSync("/tmp"), "yugang", "draft.md"), mediaRoot), true);
+  assert.equal(isBlockedImportPath("/TMP/YUGANG/draft.md", mediaRoot), true);
+
+  const blockedSources = [
+    join(SAND_ROOT, "draft.md"),
+    join(mediaRoot, "inbound", "cat.png"),
+    outside,
+    `inbound/../../${basename(outside)}`,
+    "inbound/link-outside.png",
+    "package.json",
+  ];
+  // 越界来源逐个拒绝（每批 1 个调用保证顺序），最后 1 批是媒体根内相对路径：非主人照常可用
+  const batches = blockedSources.map((source) => [fauxToolCall("sandbox_import", { source })]);
+  batches.push([fauxToolCall("sandbox_import", { source: "inbound/cat.png" })]);
+  const { toolResults } = await runToolTurns(fishPromise, faux, model, batches);
+  const results = toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(results.length, blockedSources.length + 1);
+  for (const r of results.slice(0, blockedSources.length)) {
+    assert.equal(r.isError, true, "非主人轮的越界来源必须被拒");
+    assert.match(r.text, /不允许导入/, "越界来源一律按封禁回执");
+    assert.ok(
+      !r.text.includes(mediaRoot) && !r.text.includes(tmpdir()) && !r.text.includes(SAND_ROOT),
+      `拒绝回执不得回显宿主路径：${r.text}`,
+    );
+  }
+  assert.equal(writes, 1, "越界来源绝不能触达 writeBinary：只有最后的合法相对路径触达 1 次");
+  const ok = results[blockedSources.length]!;
+  assert.equal(ok.isError, false, `媒体根内相对路径应成功：${ok.text}`);
+  assert.match(ok.text, /已将外部文件导入沙盒：cat\.png（16 字节）/);
+});
+
+test("sandbox_import 主人档由内核亲自核对 trigger：核对为主人才放行绝对路径与仓库根回退，草稿区对主人同样封禁", async (t) => {
+  const writes: SandboxWriteBinaryRequest[] = [];
+  const stub = makeStubClient({
+    writeBinary: async (req) => {
+      writes.push(req);
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+  });
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-imp-master-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
+  const absFile = join(tmpdir(), `yg-imp-master-abs-${process.pid}.png`);
+  writeFileSync(absFile, PNG);
+  t.after(() => rmSync(absFile, { force: true }));
+  symlinkSync(absFile, join(mediaRoot, "inbound", "link-abs.png"));
+
+  const run = (source: string, importer?: SandboxImporterIdentity) =>
+    execSandboxOpKernel("import", {
+      args: { source },
+      conversationId: "conv-import",
+      client: stub,
+      messages: IMPORT_MESSAGES,
+      mediaRoot,
+      ...(importer ? { importer } : {}),
+    });
+  const gate = { master: "10001" } as never;
+  const master: SandboxImporterIdentity = { trigger: { mentionsBot: false, userId: "10001" }, gate };
+  const groupMember: SandboxImporterIdentity = { trigger: { mentionsBot: true, userId: "20002" }, gate };
+  const subagentResult: SandboxImporterIdentity = { trigger: { mentionsBot: false, userId: "10001", kind: "subagent_result" }, gate };
+  const blocked = (err: unknown) => err instanceof Error && err.message === IMPORT_MESSAGES["sandbox_import_blocked"];
+
+  // 主人：媒体根外的绝对路径、媒体根内的绝对路径、指向媒体根外的符号链接与仓库根回退照旧可用
+  const abs = await run(absFile, master);
+  assert.match(textOf(abs), new RegExp(`已将外部文件导入沙盒：${basename(absFile)}（16 字节）`));
+  await run(join(mediaRoot, "inbound", "cat.png"), master);
+  await run("inbound/link-abs.png", master);
+  await run("package.json", master);
+  // 草稿区对主人同样封禁：/tmp/yugang 在绝对路径封禁列表里，与身份无关
+  await assert.rejects(() => run(join(SAND_ROOT, "draft.md"), master), blocked);
+
+  // 非主人 / subagent_result 回注轮 / 没传身份的调用方（主鱼工具面与子代理当前都不传）：绝对路径硬拒，不探测存在性、不回退仓库根
+  for (const [label, importer] of [
+    ["群友", groupMember],
+    ["回注轮", subagentResult],
+    ["未传身份", undefined],
+  ] as const) {
+    await assert.rejects(() => run(absFile, importer), blocked, `${label}：媒体根外的绝对路径`);
+    await assert.rejects(() => run(join(mediaRoot, "inbound", "cat.png"), importer), blocked, `${label}：媒体根内的绝对路径`);
+    await assert.rejects(() => run(join(mediaRoot, "inbound", "nope.png"), importer), blocked, `${label}：绝对路径不探测存在性`);
+    await assert.rejects(() => run("inbound/link-abs.png", importer), blocked, `${label}：符号链接指向媒体根外`);
+    await assert.rejects(() => run("package.json", importer), blocked, `${label}：仓库根回退只给主人`);
+    await assert.rejects(() => run("inbound/../../escape.png", importer), blocked, `${label}：\`..\` 逃出媒体根`);
+  }
+  // 非主人的媒体根内相对路径照常可用
+  await run("inbound/cat.png", groupMember);
+  await run("inbound/cat.png");
+  assert.deepEqual(
+    writes.map((w) => w.path),
+    [basename(absFile), "cat.png", "link-abs.png", "package.json", "cat.png", "cat.png"],
+  );
 });
 
 test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号链接绕过，且绝不触达 writeBinary", async (t) => {
@@ -715,7 +842,8 @@ test("sandbox_import 区分 missing / not_file / too_big 与非法 source、dest
 
   const cases: Array<[Record<string, string>, RegExp]> = [
     [{ source: "inbound/nope.png" }, /不存在/],
-    [{ source: join(mediaRoot, "inbound", "nope.png") }, /不存在/],
+    // 非主人轮的绝对路径硬拒：不探测存在性（不是「不存在」），也不回显宿主路径
+    [{ source: join(mediaRoot, "inbound", "nope.png") }, /不允许导入/],
     [{ source: "inbound/dir.png" }, /不是普通文件/],
     [{ source: "inbound/huge.bin" }, /过大/],
     [{ source: "   " }, /source/],
