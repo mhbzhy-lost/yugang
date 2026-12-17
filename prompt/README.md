@@ -18,6 +18,7 @@
 | `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |
 | `personas/默认/group.md` / `private.md` | 默认人格的场合补丁（可选），与人格书补丁同规 | 群聊 / 私聊会话 |
 | `personas/<名>/lore.md` | 人格按需背景词条（可选，纯 Markdown，`## 标题` + `keys:`），不进 system prompt，按 `keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底（独立缓存 `var/persona-lore-vectors.json`）命中后拼入当轮 user 尾部 `[人设参考]` | 规则或语义命中的当轮 |
+| `personas/<名>/engage.md` | 人格独立开口策略（可选，纯 Markdown，9 个人格各一份）：该人格在群聊的开口门槛、沉默偏好与熟领域接茬偏置。只给群聊旁听裁判（`agents/engage-planner/`）读，绝不进主鱼 system prompt、开场白或 user 附注 | 群聊旁听裁判每一拍 |
 | `ops.md` | 运维书，管理工具 `config`（含 `restart` 动作）的使用约束，system section `ops` | 每次请求 |
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
 | `group-profile.md` | 群档案模板，建会话时渲染一次写进 transcript | 每个群第一次 |
@@ -27,7 +28,7 @@
 
 现在实际在用的文件：`runtime.md`、`scenes/group.md`、`scenes/private.md`、`conduct/group-standard.md`、`conduct/group-uncensored.md`、`ops.md`、`people.md`、`group-profile.md`、
 `handoff.md`、`messages.md`、`meme-tags.md`、`memory-extract.md`、`memory-reconcile.md`、`memory-publicize.md`、
-`slang-extract.md`、`slang-wiki-enrich.md`、`personas/<名>/{persona.md,group.md?,private.md?,lore.md?}`（含 `personas/默认/`；`meme-retag.md` 仅由 `scripts/retag-memes.ts` 离线使用）。
+`slang-extract.md`、`slang-wiki-enrich.md`、`personas/<名>/{persona.md,group.md?,private.md?,lore.md?,engage.md?}`（含 `personas/默认/`；`meme-retag.md` 仅由 `scripts/retag-memes.ts` 离线使用）。
 工具说明与工具专属文案不在本目录：它们唯一来自 `src/tools/<name>/` 四件套——`TOOL.md`（frontmatter 摘要 + 正文使用指南）、
 `schema.json`（严格 JSON Schema，`parameters` 是唯一顶层键）、`tool.ts`（实现，由 `src/tools/loader.ts` 校验存在）、
 可选 `messages.json`（工具专属回执文案）。`src/tools/manifest.ts` 严格解析，`src/tools/loader.ts` 注册并把工具文案合并进全局 messages 视图；
@@ -69,7 +70,7 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 - **群聊** = runtime + persona + `scenes/group.md` + 该人格的 `personas/<名>/group.md`（可选）
 - **私聊** = runtime + persona + `scenes/private.md` + 该人格的 `personas/<名>/private.md`（可选）
 
-人格补丁是同一人格在某个场合下自己的分寸（篇幅上的个性、何时插话、对群友的攻防），原样接在通用规则之后；
+人格补丁是同一人格在某个场合下自己的分寸（篇幅上的个性、被 `@` 的应答、熟领域、对群友的攻防），原样接在通用规则之后；
 通用规则只写所有人格共用的东西（怎么读群消息、@ 与身份、附件、自由活动协议），凡是个人格说法不同的都住进补丁，
 所以同一条链路里不会出现两份攻防、两条篇幅。没写补丁的场合只拼通用规则。默认人格的补丁是
 `personas/默认/group.md` / `personas/默认/private.md`（同样可选）。
@@ -80,16 +81,20 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 约束：
 
 - 人格书正文不得出现场合规则（「群聊里一次开口一两句」「## 攻防」「（私聊不受此限）」），`test/prompts.test.ts` 守卫
-- 补丁位于 `personas/<名>/group.md` / `personas/<名>/private.md`，按需背景词条位于 `personas/<名>/lore.md`，目录内必须有 `persona.md`；孤儿补丁目录、平铺旧文件、未知文件、带 opener、空正文、非法 `lore.md` 语法都在加载期报错
+- 补丁位于 `personas/<名>/group.md` / `personas/<名>/private.md`，按需背景词条位于 `personas/<名>/lore.md`，开口策略位于 `personas/<名>/engage.md`，目录内必须有 `persona.md`；孤儿补丁目录、平铺旧文件、未知文件、带 opener、空正文、非法 `lore.md` 语法都在加载期报错（软链进来的目录与文件走同一套规则，软链的未知文件同样拒启）
 - 补丁与 `lore.md` 均不进开场白、不另成一本人格书；`lore.md` 不进 system prompt（保护前缀缓存），轮内经 `keys:` 规则优先 + 单人 `burst`/私聊语义兜底（独立缓存 `var/persona-lore-vectors.json`，`shard` 仅走逐消息规则）命中后以 `[人设参考]` 拼入 user 尾段并在摘要、换页、记忆抽取与防注入四处隔离
 - **不靠层间优先级自圆其说**：任何一层都不得写「优先于 / 叠加生效 / 按下方场合规则」这类表述，也不得转指别的层；
   每条链路（群聊、私聊）拼出来的全文要自己读得通、前后不打架，`test/prompts.test.ts` 守卫。改动时按 `npm run prompts`
   逐条链路通读，而不是只看单个文件
 - 没有 chatKey 的会话（root / worker 任务）没有场合，不注入 `scene` section，runtime 也不再带任何场合专属段落
 - `scenes/group.md` 的「自由活动群…」段是稳定锚：free 搭话群保留、其余群裁掉（决策 18；原在 runtime，2026-12-13 随拆分迁入）
-- 群聊场景与人格补丁不写「不必每条都回 / 刚说过话就收一收 / 没话接就安静看着」这类开拍自判套话：开不开口由 `engage.policy`
+- 群聊场景与人格补丁不写「不必每条都回 / 刚说过话就收一收 / 没话接就安静看着 / 沉默是默认 / 琐碎日常可以不理」这类开拍自判套话：开不开口由 `engage.policy`
   中间件在拍前判定，`allow` 时以 `[群聊旁听状态]` 宿主附注拼在当轮 user 尾部（不进 system prompt，compact 剥离、prompt-guard 防伪）；
   补丁只写口吻篇幅、熟领域、被 `@` 应答风格与攻防底线，`[这条消息回复了你]` 与 `[这条消息@了你]` 同等必答（`test/prompts.test.ts` 守卫）
+- 开口门槛、沉默偏好与熟领域接茬偏置只写在 `personas/<名>/engage.md`（人格独立开口策略，给旁听裁判读，是通用解而不是在裁判那儿堆小群特判）：
+  `src/prompt/index.ts` 把它单独加载进 `PromptSet.personaEngages`，只经 `personaEngageOf(prompts, name?)` 读取（未登记人格回退「默认」，
+  没有任何 `engage.md` 时为空串）；主鱼任何 system section、开场白与 `prompt:inspect` 渲染结果都不得出现 `engage.md` 的内容——
+  主鱼被放行后只管按人格自然说话，不再自己掂量要不要开口（`test/prompts.test.ts` 与 `test/prompt-inspect.test.ts` 守卫）
 - 改 `runtime.md` 篇幅后按实测重标 `test/compact.test.ts` 的 `COMPACT_THRESHOLD_TOKENS`
 
 ## pi-durable 自带注入的处理
