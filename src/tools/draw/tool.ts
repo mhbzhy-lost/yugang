@@ -1,7 +1,9 @@
 /**
- * 本地画图工具面（主模型入口）：主模型只传自然语言 instruction（+ 可选 ref / reset），
- * 由云端专职画图 Agent（models.drawer，cloud-drawer.ts）规划成全底模画图参数，再做 ref 安全围栏 +
- * 单飞锁内 ComfyUI 执行；出图经 outbox 机械直发。bypass 只在锁内经 buildDrawGraph 注入，不进规划输入。
+ * 本地画图工具面（画师子代理内核）：画师（agents/draw）自己写出 10 键双轨画图参数（`layout_prompt` / `prompt` / `ratio` /
+ * `ref` / `hd` / `fast` / `characters` / `character` / `clothes` / `shoes`）+ 可选 `reset`，本内核用 `prepareCloudDrawArgs`
+ * 做零 LLM 的确定性校验（ref 白名单硬绑定、双轨必填、纯英文闸、角色卡互斥与自纠提示），再做 ref 安全围栏 +
+ * 单飞锁内 ComfyUI 执行；出图经 outbox 机械直发。bypass 只在锁内经 buildDrawGraph 注入，不进校验输入。
+ * 参数校验失败原样作为工具错误返回画师自纠，每 scope 最多 3 次（复用 draw_plan_limit 文案）。
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -16,34 +18,69 @@ import { normalizeInitViaWorkerAsync, usesSips } from "../../media/image-ops.ts"
 import { spawnCapture } from "../../media/spawn-capture.ts";
 import { enqueueOutbound, isQuoteForced, type OutboundPayload } from "../say-shared.ts";
 import { ComfyBusy, ComfyExecutionFailed, evictStaticRefImages, execGraph, runExclusive, uploadRefImage, uploadStaticRefImage, type DrawStage } from "./engine.ts";
-import { validateAllDrawBackends } from "./backends/registry.ts";
-import { CloudDrawerError, normalizeRefInput, planCloudDraw, type CloudDrawPlanResult, type PlanCloudDrawInput } from "./cloud-drawer.ts";
-import { LocalDrawSessionStore } from "./local-llm.ts";
+import { getDrawBackend, validateAllDrawBackends } from "./backends/registry.ts";
+import { loadAvailableCharacterCards } from "./character-cards.ts";
+import { MAIN_DRAW_BACKEND_ID, normalizeRefInput, prepareCloudDrawArgs, sessionGenRefsOf } from "./cloud-args.ts";
+import { LocalDrawSessionStore, type LocalDrawSnapshot } from "./local-llm.ts";
 import { buildDrawGraph, type DrawArgs } from "./prepare.ts";
 
 export type { DrawArgs };
 
-/** 主模型可见的 draw 入参：自然语言 instruction + 可选参考图 + 可选全新画面标记。 */
+/**
+ * 画师 `draw` 的入参：10 键双轨画图参数 + 可选 `reset`。绝不暴露 `model` / `style`（底模由热配置 drawMainBackend 决定）。
+ * `characters` 为角色卡 key 列表（映射到 DrawArgs.cardCharacters，与 RS 双人 DrawArgs.characters 严格分开）。
+ */
 export interface DrawToolArgs {
-  instruction: string;
+  layout_prompt?: string;
+  prompt: string;
+  ratio?: string;
   ref?: string;
+  hd?: boolean;
+  fast?: boolean;
+  characters?: string[];
+  character?: string;
+  clothes?: boolean;
+  shoes?: boolean;
   reset?: boolean;
 }
 
-const MAX_INSTRUCTION_CHARS = 2000;
-/** 单轮规划失败上限：超过即拒绝本轮再画（避免 drawer 反复失败时模型无休止重试）。 */
-const MAX_PLAN_FAILURES_PER_ROUND = 2;
+/** 单 scope 参数校验失败上限：超过即拒绝本轮再画（画师反复写错参数时模型无休止重试）。 */
+export const MAX_ARG_FAILURES_PER_ROUND = 3;
+/** 历史上下文里用户要求回落文本的截断长度（没有 userSummary 时取 layout_prompt / prompt 开头）。 */
+const USER_SUMMARY_FALLBACK_CHARS = 200;
 
-/** 单会话单状态：pending 跨 scopeKey 互斥，submitted / used / planFailures 只在同一 scopeKey（轮 / 任务）内累计。 */
-type RoundState = { scopeKey: string; pending: boolean; submitted: boolean; used: boolean; planFailures: number };
+/** 单会话单状态：pending 跨 scopeKey 互斥，submitted / used / argFailures 只在同一 scopeKey（轮 / 任务）内累计。 */
+type RoundState = { scopeKey: string; pending: boolean; submitted: boolean; used: boolean; argFailures: number };
 const scopes = new ScopeStateTable<RoundState>();
-/** 云端 drawer 的增量上下文（按 conversationId 隔离，双轨提示词字符预算提升至 12000；与 /draw 机械命令的 localDrawStore 互不相干）。 */
+/** 画师的增量上下文（按 conversationId 隔离，双轨提示词字符预算 12000；与 /draw 机械命令的 localDrawStore 互不相干）。 */
 const drawSessions = new LocalDrawSessionStore({ maxChars: 12_000 });
 const REF_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif"]);
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 /** 提交前二次复核发现画图已被热关闭：在 onSubmitted 回调里抛出，阻止真正 POST，且不置 submitted。 */
 class DrawDisabledError extends Error {}
+
+/** 画师任务帧用的历史快照（只读；`buildDrawHistoryBlock(snapshot.turns)` 拼入 user 消息）。 */
+export function snapshotDrawSession(conversationId: string): LocalDrawSnapshot {
+  return drawSessions.snapshot(conversationId);
+}
+
+/** 单测用：清空指定会话的画师增量历史。 */
+export function resetDrawSessionForTest(conversationId: string): void {
+  drawSessions.reset(conversationId);
+}
+
+/** 当前主鱼 `draw` 底模（热配置 drawMainBackend；缺省 anima3.8b-wan）。 */
+export function activeMainDrawBackendId(deps: Pick<ToolPackageDeps, "drawMainBackend">): string {
+  return deps.drawMainBackend?.() ?? MAIN_DRAW_BACKEND_ID;
+}
+
+/** 角色卡目录：底模支持角色卡时加载（drawCardsRoot 可覆盖资产根）；不支持时为 undefined。 */
+function loadCardCatalogForDraw(deps: ToolPackageDeps, backendId: string): ReturnType<typeof loadAvailableCharacterCards> | undefined {
+  const backend = getDrawBackend(backendId, deps.drawBackends);
+  if (!backend || backend.capabilities.characterCards !== true) return undefined;
+  return loadAvailableCharacterCards(deps.drawCardsRoot);
+}
 
 export interface DrawKernelInput {
   args: DrawToolArgs;
@@ -53,13 +90,17 @@ export interface DrawKernelInput {
   /** 出站入队（主鱼 = enqueueOutbound(api, payload, context)；子代理收集后走自己的出口，不得直发）。 */
   send: (payload: OutboundPayload) => Promise<void>;
   signal?: AbortSignal;
+  /** 宿主核验过的参考图白名单（派单 refs）；`ref` 只能落在这或本会话历史出图内。缺省只放行历史出图。 */
+  allowedExplicitRefs?: readonly string[];
+  /** 写入增量历史的用户要求摘要；缺省回落 layout_prompt / prompt 开头 200 字。 */
+  userSummary?: string;
 }
 
 /**
- * 本地画图纯内核：入口总闸、参数校验、draw_uncertain 禁重 POST 锁、云端规划、ref 围栏、单飞锁内 ComfyUI 执行、
+ * 本地画图纯内核：入口总闸、确定性参数校验（零 LLM）、draw_uncertain 禁重 POST 锁、ref 围栏、单飞锁内 ComfyUI 执行、
  * 出图与入队，全靠显式 scopeKey（主鱼 roundScopeKey(round)、子代理 jobId），不读 LiveDoc。
  */
-export async function execLocalDrawKernel({ args, scope, deps, send, signal }: DrawKernelInput): Promise<KernelTextOutput> {
+export async function execLocalDrawKernel({ args, scope, deps, send, signal, allowedExplicitRefs, userSummary }: DrawKernelInput): Promise<KernelTextOutput> {
   const root = resolve(deps.mediaRoot);
   const realRoot = (() => { try { return realpathSync(root); } catch { return root; } })();
   // 画图总开关（fish.config.json 的 drawEnabled，热加载，资源闸）：缺省视为开；每次现读，
@@ -68,96 +109,53 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal }: D
   const round = scope.round;
   // 1. 入口总闸与基础参数校验
   if (!enabled()) throw new Error(deps.prompts.messages["draw_disabled"] ?? "draw_disabled");
-      const instruction = typeof args.instruction === "string" ? args.instruction.trim() : "";
-      if (!instruction || instruction.length > MAX_INSTRUCTION_CHARS) throw new Error(deps.prompts.messages["draw_instruction"] ?? "draw_instruction");
-      if (!deps.comfyUrl) throw new Error(deps.prompts.messages["draw_off"] ?? "draw_off");
-      // 主模型显式传了 ref：非字符串 / 空白归一后为空一律拒绝，绝不静默退化成从零画图
-      let explicitRef: string | undefined;
-      if (args.ref !== undefined) {
-        if (typeof args.ref !== "string") throw new Error(deps.prompts.messages["draw_ref_type"] ?? "draw_ref_type");
-        explicitRef = normalizeRefInput(args.ref);
-        if (explicitRef === undefined) throw new Error(renderTemplate(deps.prompts.messages["draw_ref_outside"] ?? "{{ref}}", { ref: String(args.ref) }));
-      }
+  if (typeof args?.prompt !== "string" || !args.prompt.trim()) throw new Error(deps.prompts.messages["draw_prompt"] ?? "draw_prompt");
+  if (!deps.comfyUrl) throw new Error(deps.prompts.messages["draw_off"] ?? "draw_off");
 
-  // 2. 轮 / 任务状态检查（submitted / used / planFailures 只在同一 scopeKey 内累计；pending 跨 scopeKey 会话级单飞）
+  // 2. 轮 / 任务状态检查（submitted / used / argFailures 只在同一 scopeKey 内累计；pending 跨 scopeKey 会话级单飞）
   if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
   // pending 跨 scopeKey 互斥（会话级单飞）：任一作用域在途即拒，两个画图绝不并发跑
   if (scopes.hasPending(scope.conversationId)) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
   // 守卫只读当前 scopeKey 的状态：同会话异步任务的 jobId 作用域顶不掉主鱼轮的 draw_uncertain / draw_used
-  const state: RoundState = scopes.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, pending: false, submitted: false, used: false, planFailures: 0 }));
+  const state: RoundState = scopes.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, pending: false, submitted: false, used: false, argFailures: 0 }));
   if (state.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
   if (state.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
-  if (state.planFailures >= MAX_PLAN_FAILURES_PER_ROUND) throw new Error(deps.prompts.messages["draw_plan_limit"] ?? "draw_plan_limit");
-  // 规划前即置 pending（最外层 finally 复位）：防止同条消息并行重入；两段 prepareRef 都在持锁期内，中间无互斥空窗
+  if (state.argFailures >= MAX_ARG_FAILURES_PER_ROUND) throw new Error(deps.prompts.messages["draw_plan_limit"] ?? "draw_plan_limit");
+  // 校验前即置 pending（最外层 finally 复位）：防止同条消息并行重入
   state.pending = true;
   scopes.set(scope.conversationId, state);
 
-  // 画图规划模型按会话现解析（models.byGroup）：回调给了就盖过静态 drawerModel，未覆盖的会话仍用静态值
-  const convId = String(scope.conversationId);
-  const drawerModel = deps.drawerModelOf?.(convId) ?? deps.drawerModel;
-  const drawerFallbacks = deps.drawerFallbacksOf ? deps.drawerFallbacksOf(convId) : deps.drawerFallbacks;
-  let plan: CloudDrawPlanResult;
-  let refBuffer: { png: Buffer } | undefined;
-  // pending 从规划前一直持有到出图 / 入队收尾：最外层 finally 统一复位（含两段 prepareRef 与单飞锁内执行）
+  const backendId = activeMainDrawBackendId(deps);
+  let prepared: ReturnType<typeof prepareCloudDrawArgs>;
+  // 校验前记下历史 generation：出图后按它写回（规划期间被别的任务改过历史就不写，fail-closed）
+  let generation: number;
+  // pending 从校验前一直持有到出图 / 入队收尾：最外层 finally 统一复位（含 prepareRef 与单飞锁内执行）
   try {
     try {
-      // 3. 主模型显式传的参考图先过 prepareRef 围栏：越界/缺失不白消耗云端规划；预读的缓冲在单飞锁内直接复用
-      if (explicitRef !== undefined) refBuffer = await prepareRef(deps, root, realRoot, explicitRef, signal);
-      // 4. 云端专职画图规划（bypass 绝不进入规划输入）
-      if (deps.drawPlan) {
-        plan = await deps.drawPlan({
-          sessionKey: scope.conversationId,
-          instruction,
-          ...(explicitRef !== undefined ? { explicitRef } : {}),
-          ...(args.reset !== undefined ? { reset: args.reset } : {}),
-          models: deps.models!,
-          modelRef: drawerModel!,
-          ...(drawerFallbacks !== undefined ? { fallbackModelRefs: drawerFallbacks } : {}),
-          ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
-          prompts: deps.prompts,
-          ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
-          ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
-          ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
-          ...(deps.drawCardsRoot !== undefined ? { drawCardsRoot: deps.drawCardsRoot } : {}),
-          store: drawSessions,
-          signal,
-        } as PlanCloudDrawInput);
-      } else {
-        if (!deps.models || !drawerModel) throw new CloudDrawerError("model_missing", "drawer not configured");
-        plan = await planCloudDraw({
-          sessionKey: scope.conversationId,
-          instruction,
-          ...(explicitRef !== undefined ? { explicitRef } : {}),
-          ...(args.reset !== undefined ? { reset: args.reset } : {}),
-          models: deps.models,
-          modelRef: drawerModel,
-          ...(drawerFallbacks !== undefined ? { fallbackModelRefs: drawerFallbacks } : {}),
-          ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
-          prompts: deps.prompts,
-          ...(deps.drawBackend ? { drawBackend: deps.drawBackend } : {}),
-          ...(deps.drawMainBackend ? { drawMainBackend: deps.drawMainBackend } : {}),
-          ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
-          ...(deps.drawCardsRoot !== undefined ? { drawCardsRoot: deps.drawCardsRoot } : {}),
-          store: drawSessions,
-          signal,
-        });
-      }
+      // 3. 确定性参数校验（零 LLM）：ref 白名单硬绑定、双轨必填、纯英文闸、角色卡互斥与自纠提示
+      const session = drawSessions.snapshot(scope.conversationId);
+      generation = session.generation;
+      prepared = prepareCloudDrawArgs({
+        args: pickDrawToolArgs(args),
+        messages: deps.prompts.messages,
+        backendId,
+        ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
+        ...(allowedExplicitRefs ? { allowedExplicitRefs } : {}),
+        sessionGenRefs: sessionGenRefsOf(session),
+        ...(args.ref === undefined ? { cardCatalog: loadCardCatalogForDraw(deps, backendId) } : {}),
+      });
     } catch (error) {
-      if (error instanceof CloudDrawerError) {
-        // 规划失败：递增本轮计数并抛固定文案（不透上游原文、不置 submitted/used）
-        state.planFailures += 1;
-        console.error(`[fish] draw plan failed (${error.code}): ${error.message}`.slice(0, 300));
-        throw new Error(deps.prompts.messages["draw_plan_failed"] ?? "draw_plan_failed");
-      }
+      // 参数校验失败：递增本轮计数并把具体原因原样返回画师自纠（不置 submitted / used）
+      state.argFailures += 1;
+      console.error(`[fish] draw args rejected: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));
       throw error;
     }
-    const resolved = plan.resolved;
+    const resolved = prepared.resolved;
 
-    // 5. 无 explicitRef 但 drawer 选了历史 genRef：规划后再过 prepareRef 围栏；已有预读缓冲则直接复用
-    const ref = resolved.mode === "ref" && plan.args.ref !== undefined
-      ? (refBuffer ?? await prepareRef(deps, root, realRoot, plan.args.ref, signal))
-      : undefined;
-    const uploadRef = deps.drawUploadRef ?? uploadRefImage;
+    // 4. 参考图过 prepareRef 围栏（校验已确认在白名单内；越界 / 缺失 / 损坏一律拒），预读的缓冲在单飞锁内直接复用
+    const ref = resolved.mode === "ref" && prepared.args.ref !== undefined
+      ? await prepareRef(deps, root, realRoot, prepared.args.ref, signal)
+      : undefined;    const uploadRef = deps.drawUploadRef ?? uploadRefImage;
     const uploadStaticRef = deps.drawUploadStaticRef ?? uploadStaticRefImage;
     const exec = deps.drawExec ?? execGraph;
     let uploadedCardRefNames: string[] = [];
@@ -167,12 +165,12 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal }: D
       const png = await runExclusive(async () => {
         const refInputName = ref ? await uploadRef(deps.comfyUrl!, ref.png, "png", signal) : undefined;
         uploadedCardRefNames = [];
-        if (plan.cardBundle) {
-          for (const asset of plan.cardBundle.characterAssets) {
+        if (prepared.cardBundle) {
+          for (const asset of prepared.cardBundle.characterAssets) {
             const name = `yugang-card-${asset.id}-${asset.sha256.slice(0, 12)}.${asset.ext}`;
             uploadedCardRefNames.push(await uploadStaticRef(deps.comfyUrl!, asset.bytes, name, signal));
           }
-          for (const asset of plan.cardBundle.styleAssets) {
+          for (const asset of prepared.cardBundle.styleAssets) {
             const name = `yugang-style-${asset.id}-${asset.sha256.slice(0, 12)}.${asset.ext}`;
             uploadedCardRefNames.push(await uploadStaticRef(deps.comfyUrl!, asset.bytes, name, signal));
           }
@@ -181,8 +179,8 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal }: D
           ...(refInputName ? { refInputName } : {}),
           ...(uploadedCardRefNames.length ? {
             cardRefNames: uploadedCardRefNames,
-            cardLoras: plan.cardBundle!.cardLoras,
-            cardPromptTags: plan.cardBundle!.cardV8Tags,
+            cardLoras: prepared.cardBundle!.cardLoras,
+            cardPromptTags: prepared.cardBundle!.cardV8Tags,
           } : {}),
           ...(bp?.pos ? { pos: bp.pos } : {}),
           ...(bp?.neg ? { neg: bp.neg } : {}),
@@ -219,11 +217,12 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal }: D
       const file = `${Date.now()}-${randomUUID()}.png`;
       writeFileSync(join(dir, file), png, { flag: "wx" });
       state.used = true;
-      // 增量历史：reset 在出图成功后才清旧写新（规划失败不动历史）；genRef 供下一轮改图引用
+      // 增量历史：reset 在出图成功后才清旧写新（参数校验失败不动历史）；genRef 供下一轮改图引用
       const genRef = `gen/${file}`;
       if (args.reset === true) drawSessions.reset(scope.conversationId);
       const snap = drawSessions.snapshot(scope.conversationId);
-      drawSessions.append(scope.conversationId, { user: instruction, argsJson: plan.argsJson, at: Date.now(), genRef }, args.reset === true ? snap.generation : plan.generation);
+      const user = userSummary ?? fallbackUserSummary(args);
+      drawSessions.append(scope.conversationId, { user, argsJson: prepared.argsJson, at: Date.now(), genRef }, args.reset === true ? snap.generation : generation);
       // 机械发图（主人裁定 2026-11-13）：出图即经 outbox 直发，不再让模型调 say_media。
       const trigger = deps.triggerOf?.(round);
       const ts = Date.now();
@@ -262,14 +261,26 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal }: D
     }
   } finally {
     state.pending = false;
-    // 释放：没有守卫价值的干净状态按 (owner, scopeKey) 精确清理；submitted / used / planFailures 留作本轮守卫
-    if (!state.submitted && !state.used && state.planFailures === 0) scopes.delete(scope.conversationId, scope.scopeKey);
+    // 释放：没有守卫价值的干净状态按 (owner, scopeKey) 精确清理；submitted / used / argFailures 留作本轮守卫
+    if (!state.submitted && !state.used && state.argFailures === 0) scopes.delete(scope.conversationId, scope.scopeKey);
   }
+}
+
+/** 画师入参 → 10 键白名单挑拣前的预处理：`reset` 不进画图参数（其余由 prepareCloudDrawArgs 内的 pickCloudDrawArgs 挑拣）。 */
+function pickDrawToolArgs(args: DrawToolArgs): Record<string, unknown> {
+  const { reset: _reset, ...rest } = args;
+  return rest;
+}
+
+/** 没给 userSummary 时，历史里的用户要求回落为 layout_prompt / prompt 开头 200 字。 */
+function fallbackUserSummary(args: DrawToolArgs): string {
+  const source = typeof args.layout_prompt === "string" && args.layout_prompt.trim() ? args.layout_prompt : args.prompt;
+  return source.trim().slice(0, USER_SUMMARY_FALLBACK_CHARS);
 }
 
 /** 参考图围栏：路径安全校验 + 缩到受限像素预算并转 PNG（与 prepare.ts 的围栏口径一致，越界 / 缺失 / 损坏一律拒）。 */
 async function prepareRef(deps: ToolPackageDeps, root: string, realRoot: string, raw: string, signal?: AbortSignal): Promise<{ png: Buffer }> {
-  const ref = raw.trim().replace(/^\[|\]$/g, "");
+  const ref = normalizeRefInput(raw) ?? "";
   const full = resolve(root, ref);
   const rel = relative(root, full).split(sep).join("/");
   const err = (message: string | undefined) => new Error(renderTemplate(message ?? "{{ref}}", { ref }));

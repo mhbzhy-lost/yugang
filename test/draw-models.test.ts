@@ -292,17 +292,34 @@ test("每个底模声明的 backendId 都已登记在 DRAW_BACKEND_IDS 中", () 
   }
 });
 
-test("主模型 draw/schema.json 收敛为三参数；agents/drawer/tool.json 收口为 10 参数（双轨 + 角色卡 + 无卡角色 LoRA 兜底）", () => {
+test("主模型 draw/schema.json 收敛为 11 参数（双轨 + 角色卡 + 无卡角色 LoRA 兜底 + reset，无 model / style）；agents/draw/tools.json 的 draw 与之一致", () => {
   const toolSchema = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "schema.json"), "utf8")) as {
-    parameters?: { properties?: Record<string, unknown>; required?: string[] };
-  };
-  assert.deepEqual(Object.keys(toolSchema.parameters?.properties ?? {}).sort(), ["instruction", "ref", "reset"]);
-  assert.deepEqual(toolSchema.parameters?.required, ["instruction"]);
-
-  const drawerSchema = JSON.parse(readFileSync(join(ROOT, "agents", "drawer", "tool.json"), "utf8")) as {
     parameters?: { properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
   };
-  assert.deepEqual(Object.keys(drawerSchema.parameters?.properties ?? {}).sort(), ["character", "characters", "clothes", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "shoes"]);
-  assert.deepEqual(drawerSchema.parameters?.required, ["layout_prompt", "prompt"]);
-  assert.equal(drawerSchema.parameters?.additionalProperties, false);
+  const expected = ["character", "characters", "clothes", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"];
+  assert.deepEqual(Object.keys(toolSchema.parameters?.properties ?? {}).sort(), expected);
+  // layout_prompt 只在默认 Wan 双轨底模下必填（非 Wan drawMainBackend 允许单轨），由内核按底模强校验，Schema 只钉 prompt
+  assert.deepEqual(toolSchema.parameters?.required, ["prompt"]);
+  assert.equal(toolSchema.parameters?.additionalProperties, false);
+  // 绝不暴露 model / style：底模由热配置 drawMainBackend 决定，画师不得覆盖
+  for (const banned of ["model", "style", "layout", "framing", "spacing", "placement"]) {
+    assert.ok(!(banned in (toolSchema.parameters?.properties ?? {})), `draw schema 不得暴露 ${banned}`);
+  }
+
+  // agents/draw/tools.json：7 个工具（前置 tags / look / search + 4 条生图通道），draw 的参数与 schema.json 逐键一致
+  const drawTools = JSON.parse(readFileSync(join(ROOT, "agents", "draw", "tools.json"), "utf8")) as {
+    tools: Array<{ name: string; parameters?: { properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean } }>;
+  };
+  assert.deepEqual(drawTools.tools.map((t) => t.name), ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"]);
+  const drawTool = drawTools.tools.find((t) => t.name === "draw");
+  assert.ok(drawTool, "agents/draw/tools.json 必须声明 draw");
+  assert.deepEqual(Object.keys(drawTool.parameters?.properties ?? {}).sort(), expected);
+  assert.deepEqual(drawTool.parameters?.required, ["prompt"]);
+  assert.equal(drawTool.parameters?.additionalProperties, false);
+  const look = drawTools.tools.find((t) => t.name === "look");
+  assert.deepEqual(Object.keys(look?.parameters?.properties ?? {}).sort(), ["question", "ref"]);
+  assert.deepEqual(look?.parameters?.required, ["ref"]);
+  const search = drawTools.tools.find((t) => t.name === "search");
+  assert.deepEqual(Object.keys(search?.parameters?.properties ?? {}).sort(), ["query", "scope"]);
+  assert.deepEqual(search?.parameters?.required, ["query"]);
 });

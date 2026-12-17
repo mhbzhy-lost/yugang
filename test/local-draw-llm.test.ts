@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import {
   assertPureDanbooruTags,
   buildAnimaCatalogVars,
   localDrawLlmUrl,
+  lookLocalDrawImage,
   planLocalDraw,
   planLocalDrawDirect,
   pickDrawDirectArgs,
@@ -1210,7 +1211,7 @@ test("planLocalDraw + tags：有效 tagsCsv 挂载 [draw, tags]，支持单查/�
   }
 });
 
-test("planLocalDraw + tags：达到 3 轮 tags 上限后，第 4 次请求 tools 收敛为仅 [draw]", async () => {
+test("planLocalDraw + tags：达到 4 轮 tags 上限（与 look 共享 MAX_PRE_DRAW_ROUNDS）后，第 5 次请求 tools 收敛为仅 [draw]", async () => {
   const { csvPath, cleanup } = makeTempTagsCsv(["backlighting,0,50000,\"\""]);
   try {
     const seenTools: string[][] = [];
@@ -1219,7 +1220,7 @@ test("planLocalDraw + tags：达到 3 轮 tags 上限后，第 4 次请求 tools
       const body = JSON.parse(String(init?.body)) as { tools: Array<{ function: { name: string } }> };
       seenTools.push(body.tools.map((t) => t.function.name));
       step += 1;
-      if (step <= 3) return tagsToolResponse([{ args: { keyword: "backlighting" } }]);
+      if (step <= 4) return tagsToolResponse([{ args: { keyword: "backlighting" } }]);
       return okToolResponse({ prompt: "1girl, solo, backlighting" });
     };
 
@@ -1237,9 +1238,527 @@ test("planLocalDraw + tags：达到 3 轮 tags 上限后，第 4 次请求 tools
       ["draw", "tags"],
       ["draw", "tags"],
       ["draw", "tags"],
+      ["draw", "tags"],
       ["draw"],
     ]);
     assert.match(res.resolved.positive, /backlighting/);
+  } finally {
+    cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// look：本地 /draw 的零云端出境识图（Task 5）
+// ---------------------------------------------------------------------------
+
+/** 构造最小合法 PNG（含指定 tEXt 块，CRC 占位，decodePngText 不验 CRC）。 */
+function makePngWithText(entries: Array<{ keyword: string; text: string }>): Buffer {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    return Buffer.concat([len, Buffer.from(type, "ascii"), data, Buffer.alloc(4)]);
+  };
+  const ihdr = chunk("IHDR", Buffer.alloc(13));
+  const texts = entries.map(({ keyword, text }) =>
+    chunk("tEXt", Buffer.concat([Buffer.from(keyword, "latin1"), Buffer.from([0]), Buffer.from(text, "utf8")])),
+  );
+  const iend = chunk("IEND", Buffer.alloc(0));
+  return Buffer.concat([sig, ihdr, ...texts, iend]);
+}
+
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00]);
+
+const LOOK_LLM_URL = "http://127.0.0.1:8895";
+const LOOK_PROMPTS = PROMPTS;
+
+function makeTempMediaRoot(files: Record<string, Buffer>): { mediaRoot: string; cleanup: () => void } {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-local-draw-look-"));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  mkdirSync(join(mediaRoot, "gen"), { recursive: true });
+  for (const [ref, bytes] of Object.entries(files)) writeFileSync(join(mediaRoot, ref), bytes);
+  return { mediaRoot, cleanup: () => rmSync(mediaRoot, { recursive: true, force: true }) };
+}
+
+function visionResponse(content: unknown): Response {
+  return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function namedToolCallsResponse(calls: Array<{ id?: string; name: string; args: unknown }>): Response {
+  return new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: null,
+            tool_calls: calls.map((c, i) => ({
+              id: c.id ?? `call_${c.name}_${i}`,
+              type: "function",
+              function: { name: c.name, arguments: typeof c.args === "string" ? c.args : JSON.stringify(c.args) },
+            })),
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+interface LookRequestBody {
+  model: string;
+  tools?: unknown;
+  messages: Array<{ role: string; content: unknown; tool_calls?: Array<{ id?: string; function: { name: string } }> }>;
+}
+
+/** 拆开本地 LLM 的两类请求：look 视觉请求没有 tools 且最后一条 user content 是数组；普通补全带 tools。 */
+function splitLocalLlmRequests(bodies: LookRequestBody[]): { completions: LookRequestBody[]; visions: LookRequestBody[] } {
+  const isVision = (b: LookRequestBody) => b.tools === undefined && Array.isArray(b.messages.at(-1)?.content);
+  return {
+    completions: bodies.filter((b) => !isVision(b)),
+    visions: bodies.filter(isVision),
+  };
+}
+
+test("lookLocalDrawImage：ref 白名单硬闸——不在 allowedRefs 的 gen/、../、目录穿越、空串一律拒绝且零读盘零请求", async () => {
+  const { mediaRoot, cleanup } = makeTempMediaRoot({ "inbound/a.png": makePngWithText([]) });
+  try {
+    let fetchCalls = 0;
+    for (const ref of ["gen/x.png", "../etc/passwd", "inbound/../../etc/passwd", "inbound/missing.png", "/etc/passwd", "", "inbound/.."]) {
+      await assert.rejects(
+        () =>
+          lookLocalDrawImage({
+            ref,
+            allowedRefs: ["inbound/a.png"],
+            mediaRoot,
+            llmUrl: LOOK_LLM_URL,
+            prompts: LOOK_PROMPTS,
+            fetchImpl: async () => {
+              fetchCalls += 1;
+              return visionResponse("不该被调用");
+            },
+          }),
+        (err: unknown) => err instanceof Error && !(err instanceof LocalDrawLlmError) && /只能看清单/.test(err.message),
+        `ref=${JSON.stringify(ref)} 必须被白名单拒绝`,
+      );
+    }
+    assert.equal(fetchCalls, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test("lookLocalDrawImage：inbound PNG 视觉成功——只向 loopback /v1/chat/completions 发 base64 image_url 且无 tools；返回画面描述 + PNG 元数据", async () => {
+  const png = makePngWithText([{ keyword: "prompt", text: "1girl, solo, silver hair" }]);
+  const { mediaRoot, cleanup } = makeTempMediaRoot({ "inbound/a.png": png });
+  try {
+    const urls: string[] = [];
+    const bodies: LookRequestBody[] = [];
+    const out = await lookLocalDrawImage({
+      ref: "inbound/a.png",
+      question: "发色与瞳色",
+      allowedRefs: ["inbound/a.png"],
+      mediaRoot,
+      llmUrl: LOOK_LLM_URL,
+      prompts: LOOK_PROMPTS,
+      fetchImpl: async (url, init) => {
+        urls.push(String(url));
+        bodies.push(JSON.parse(String(init?.body)) as LookRequestBody);
+        return visionResponse("银发红瞳少女，白色连衣裙");
+      },
+    });
+    assert.deepEqual(urls, ["http://127.0.0.1:8895/v1/chat/completions"], "look 只打 loopback 本地模型");
+    assert.equal(bodies.length, 1);
+    const body = bodies[0]!;
+    assert.equal(body.model, "local-draw");
+    assert.equal(body.tools, undefined, "视觉请求不带 tools");
+    assert.equal(body.tool_choice, undefined);
+    const parts = body.messages.at(-1)!.content as Array<Record<string, unknown>>;
+    assert.equal(parts[0]!.type, "text");
+    assert.match(String(parts[0]!.text), /发色与瞳色/, "question 进入文本段");
+    assert.equal(parts[1]!.type, "image_url");
+    const imageUrl = (parts[1]!.image_url as { url: string }).url;
+    assert.equal(imageUrl, `data:image/png;base64,${png.toString("base64")}`, "原始字节的 base64 data URL");
+    assert.equal(body.messages.some((m) => /\/v1\/|http/.test(JSON.stringify(m.content)) && m.role === "user"), false);
+
+    assert.match(out, /银发红瞳少女，白色连衣裙/);
+    assert.match(out, /正向 Prompt：\n1girl, solo, silver hair/, "PNG 元数据随看图结果一并给出");
+    assert.doesNotMatch(out, /不支持视觉看图/);
+    assert.doesNotMatch(out, /\{\{/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("lookLocalDrawImage：gen/ PNG 无论视觉成败都无条件附本地 PNG 元数据；纯文本模型回 400 / 422 / 501 / 空文本时优雅返回元数据 + 提示，绝不抛 LocalDrawLlmError", async () => {
+  const genPng = makePngWithText([
+    { keyword: "prompt", text: "1girl, solo, silver hair, red eyes" },
+    { keyword: "negative_prompt", text: "lowres" },
+  ]);
+  const { mediaRoot, cleanup } = makeTempMediaRoot({ "gen/1700000000000-abcd.png": genPng, "inbound/photo.jpg": JPEG_MAGIC });
+  try {
+    // 1) 纯文本模型：400 / 422 / 501 → 元数据 + 提示，不抛
+    for (const status of [400, 422, 501]) {
+      const out = await lookLocalDrawImage({
+        ref: "gen/1700000000000-abcd.png",
+        allowedRefs: ["gen/1700000000000-abcd.png"],
+        mediaRoot,
+        llmUrl: LOOK_LLM_URL,
+        prompts: LOOK_PROMPTS,
+        fetchImpl: async (url) => {
+          assert.match(String(url), /^http:\/\/127\.0\.0\.1:8895\//);
+          return new Response(`{"error":"no image input modalities expected","status":${status}}`, { status });
+        },
+      });
+      assert.match(out, /正向 Prompt：\n1girl, solo, silver hair, red eyes/, "视觉失败也必须有本地元数据");
+      assert.match(out, /负向 Prompt：\nlowres/);
+      assert.match(out, /当前本地模型不支持视觉看图，已仅提供本地元数据/);
+      assert.doesNotMatch(out, /no image input|status/, "不透上游错误正文");
+    }
+    // 2) 200 但空文本 / 纯 <think> → 同样走元数据 + 提示
+    for (const content of ["   ", "<think>嗯，这张图…</think>", null]) {
+      const out = await lookLocalDrawImage({
+        ref: "gen/1700000000000-abcd.png",
+        allowedRefs: ["gen/1700000000000-abcd.png"],
+        mediaRoot,
+        llmUrl: LOOK_LLM_URL,
+        prompts: LOOK_PROMPTS,
+        fetchImpl: async () => visionResponse(content),
+      });
+      assert.match(out, /正向 Prompt/);
+      assert.match(out, /当前本地模型不支持视觉看图，已仅提供本地元数据/);
+    }
+    // 3) 视觉成功时 gen/ PNG 仍附元数据；<think> 剥离、数组型 content 兼容
+    const okOut = await lookLocalDrawImage({
+      ref: "gen/1700000000000-abcd.png",
+      allowedRefs: ["gen/1700000000000-abcd.png"],
+      mediaRoot,
+      llmUrl: LOOK_LLM_URL,
+      prompts: LOOK_PROMPTS,
+      fetchImpl: async () =>
+        visionResponse([{ type: "text", text: "<think>看图</think>一位银发红瞳少女站在窗边" }]),
+    });
+    assert.match(okOut, /一位银发红瞳少女站在窗边/);
+    assert.doesNotMatch(okOut, /<think>/);
+    assert.match(okOut, /正向 Prompt：\n1girl, solo, silver hair, red eyes/, "gen/ 视觉成功也无条件附元数据");
+    assert.doesNotMatch(okOut, /不支持视觉看图/);
+    // 4) 视觉请求网络不可达 / 超时：同样优雅降级（随后主补全会自己分类报错），绝不抛
+    const unreachableOut = await lookLocalDrawImage({
+      ref: "gen/1700000000000-abcd.png",
+      allowedRefs: ["gen/1700000000000-abcd.png"],
+      mediaRoot,
+      llmUrl: LOOK_LLM_URL,
+      prompts: LOOK_PROMPTS,
+      fetchImpl: async () => {
+        throw new TypeError("fetch failed");
+      },
+    });
+    assert.match(unreachableOut, /正向 Prompt/);
+    assert.match(unreachableOut, /不支持视觉看图|看图失败/);
+    // 5) 非 PNG（JPEG 附图）+ 纯文本模型：没有元数据也要给提示，不抛
+    const jpegOut = await lookLocalDrawImage({
+      ref: "inbound/photo.jpg",
+      allowedRefs: ["inbound/photo.jpg"],
+      mediaRoot,
+      llmUrl: LOOK_LLM_URL,
+      prompts: LOOK_PROMPTS,
+      fetchImpl: async () => new Response("unsupported", { status: 400 }),
+    });
+    assert.match(jpegOut, /当前本地模型不支持视觉看图/);
+    assert.doesNotMatch(jpegOut, /正向 Prompt/);
+    assert.doesNotMatch(jpegOut, /ref: /);
+  } finally {
+    cleanup();
+  }
+});
+
+test("lookLocalDrawImage：围栏——白名单内但文件缺失 / 超限 / 魔数不符一律报错且零请求；非法 llmUrl 直接拒绝", async () => {
+  const { mediaRoot, cleanup } = makeTempMediaRoot({
+    "inbound/big.png": Buffer.concat([makePngWithText([]), Buffer.alloc(11 * 1024 * 1024)]),
+    "inbound/fake.png": Buffer.from("not a png at all, definitely not"),
+  });
+  try {
+    let fetchCalls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      fetchCalls += 1;
+      return visionResponse("x");
+    };
+    const cases: Array<[string, RegExp]> = [
+      ["inbound/missing.png", /inbound\/missing\.png/],
+      ["inbound/big.png", /图片太大了/],
+      ["inbound/fake.png", /inbound\/fake\.png/],
+      ["inbound", /^inbound$/],
+    ];
+    for (const [ref, expected] of cases) {
+      await assert.rejects(
+        () =>
+          lookLocalDrawImage({ ref, allowedRefs: [ref], mediaRoot, llmUrl: LOOK_LLM_URL, prompts: LOOK_PROMPTS, fetchImpl }),
+        (err: unknown) => err instanceof Error && !(err instanceof LocalDrawLlmError) && expected.test(err.message),
+        `ref=${ref} 必须被围栏拦下`,
+      );
+    }
+    assert.equal(fetchCalls, 0);
+    assert.throws(
+      () => localDrawLlmUrl("https://example.com"),
+      "look 只允许 loopback 本地模型地址",
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("planLocalDraw + look：有允许的 imageRefs 且配了 mediaRoot 与 Schema 时挂载 [draw, look, tags]、用户轮附【可看图片】清单；look 走 loopback、结果进对话后 draw 早退；缺 mediaRoot / Schema / 安全 refs 时不挂 look", async () => {
+  const png = makePngWithText([{ keyword: "prompt", text: "1girl, solo, silver hair, red eyes" }]);
+  const { mediaRoot, cleanup } = makeTempMediaRoot({ "inbound/1700000000000-abc123.png": png });
+  const { csvPath, cleanup: cleanupCsv } = makeTempTagsCsv(["backlighting,0,50000,\"\""]);
+  try {
+    const bodies: LookRequestBody[] = [];
+    let completions = 0;
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as LookRequestBody;
+      bodies.push(body);
+      if (body.tools === undefined) return visionResponse("银发红瞳少女，站在窗边");
+      completions += 1;
+      if (completions === 1) {
+        return namedToolCallsResponse([{ id: "look_1", name: "look", args: { ref: "inbound/1700000000000-abc123.png", question: "发色" } }]);
+      }
+      return okToolResponse({ prompt: "1girl, solo, silver hair, red eyes, backlighting", ratio: "3:4" });
+    };
+    const store = new LocalDrawSessionStore();
+    const res = await planLocalDraw({
+      chatKey: "look-inbound",
+      userText: "照这张图画一张竖图",
+      llmUrl: LOOK_LLM_URL,
+      prompts: LOOK_PROMPTS,
+      tagsCsv: csvPath,
+      store,
+      fetchImpl,
+      mediaRoot,
+      imageRefs: ["inbound/1700000000000-abc123.png", "gen/forged.png", "../etc/passwd"],
+      now: () => 1000,
+    });
+    assert.match(res.resolved.positive, /silver hair, red eyes/);
+    const { completions: comp, visions } = splitLocalLlmRequests(bodies);
+    assert.equal(comp.length, 2);
+    assert.equal(visions.length, 1, "look 恰好打一次 loopback 视觉请求");
+    assert.match(String((visions[0]!.messages.at(-1)!.content as Array<{ image_url?: { url: string } }>)[1]!.image_url!.url), /^data:image\/png;base64,/);
+    assert.equal(visions[0]!.model, "local-draw");
+
+    // 第 1 次补全：tools 顺序 [draw, look, tags]；用户轮附清单且只列安全的 inbound/， forged gen/ 与 ../ 被丢弃
+    const toolNames = (comp[0]!.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
+    assert.deepEqual(toolNames, ["draw", "look", "tags"]);
+    const userText = String(comp[0]!.messages.at(-1)!.content);
+    assert.match(userText, /照这张图画一张竖图/);
+    assert.match(userText, /【可看图片】/);
+    assert.match(userText, /inbound\/1700000000000-abc123\.png/);
+    assert.doesNotMatch(userText, /gen\/forged|etc\/passwd/);
+    assert.doesNotMatch(userText, /本会话历史出图/, "没有历史出图就不列该组");
+
+    // 第 2 次补全：look 的 assistant tool_calls + tool 结果（画面 + 元数据）进入对话历史，然后 draw 早退
+    const msgs = comp[1]!.messages;
+    assert.equal(msgs.length, 4, "system + user + assistant(look) + tool");
+    const assistant = msgs[2]!;
+    assert.equal(assistant.role, "assistant");
+    assert.deepEqual(assistant.tool_calls?.map((c) => [c.id, c.function.name]), [["look_1", "look"]]);
+    assert.equal(msgs[3]!.role, "tool");
+    const toolMsg = msgs[3] as { tool_call_id?: string; content: string };
+    assert.equal(toolMsg.tool_call_id, "look_1");
+    assert.match(toolMsg.content, /银发红瞳少女，站在窗边/);
+    assert.match(toolMsg.content, /正向 Prompt：\n1girl, solo, silver hair, red eyes/);
+    assert.deepEqual((comp[1]!.tools as Array<{ function: { name: string } }>).map((t) => t.function.name), ["draw", "look", "tags"], "look 后 tools 不收敛");
+    assert.equal(store.snapshot("look-inbound", 1000).turns.length, 0, "look 中间轮不写 store");
+
+    // 缺 mediaRoot → 不挂 look；缺 Schema → 不挂 look；imageRefs 只有不安全的 gen/ 与 ../ → 不挂 look
+    const seenTools: string[][] = [];
+    const probeFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tools: Array<{ function: { name: string } }>; messages: Array<{ content: unknown }> };
+      seenTools.push(body.tools.map((t) => t.function.name));
+      assert.doesNotMatch(String(body.messages.at(-1)!.content), /【可看图片】/);
+      return okToolResponse({ prompt: "1girl, solo" });
+    };
+    const base = { chatKey: "look-neg", userText: "银发少女", llmUrl: LOOK_LLM_URL, store, fetchImpl: probeFetch, tagsCsv: csvPath };
+    const safeRef = "inbound/1700000000000-abc123.png";
+    await planLocalDraw({ ...base, prompts: LOOK_PROMPTS, imageRefs: [safeRef] });
+    const { drawLlmLookToolSchema: _omit, ...noLookSchema } = LOOK_PROMPTS;
+    await planLocalDraw({ ...base, prompts: noLookSchema as typeof LOOK_PROMPTS, mediaRoot, imageRefs: [safeRef] });
+    await planLocalDraw({ ...base, prompts: LOOK_PROMPTS, mediaRoot, imageRefs: ["gen/x.png", "../etc/passwd", "inbound/../../etc/passwd"] });
+    await planLocalDraw({ ...base, prompts: LOOK_PROMPTS, mediaRoot, imageRefs: [] });
+    assert.deepEqual(seenTools, [
+      ["draw", "tags"],
+      ["draw", "tags"],
+      ["draw", "tags"],
+      ["draw", "tags"],
+    ]);
+  } finally {
+    cleanupCsv();
+    cleanup();
+  }
+});
+
+test("planLocalDraw + look：历史 genRef 暴露 look（无需 imageRefs）；纯文本模型回 400 走元数据 + 提示且绝不触发 HTTP-400 清历史重试；白名单外 ref 回工具错误后继续（也计入轮次预算）", async () => {
+  const genPng = makePngWithText([{ keyword: "prompt", text: "1girl, solo, silver hair" }]);
+  const { mediaRoot, cleanup } = makeTempMediaRoot({ "gen/1700000000000-abcd.png": genPng });
+  try {
+    const store = new LocalDrawSessionStore();
+    const s0 = store.snapshot("look-gen", 100);
+    assert.equal(
+      store.append("look-gen", { user: "银发少女", argsJson: '{"prompt":"1girl, solo, silver hair"}', at: 100, genRef: "gen/1700000000000-abcd.png" }, s0.generation, 100),
+      true,
+    );
+
+    const bodies: LookRequestBody[] = [];
+    let completions = 0;
+    let visions = 0;
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as LookRequestBody;
+      bodies.push(body);
+      if (body.tools === undefined) {
+        visions += 1;
+        return new Response("no image input", { status: 400 }); // 纯文本本地模型
+      }
+      completions += 1;
+      if (completions === 1) return namedToolCallsResponse([{ id: "look_a", name: "look", args: { ref: "gen/1700000000000-abcd.png" } }]);
+      if (completions === 2) return namedToolCallsResponse([{ id: "look_b", name: "look", args: { ref: "gen/9999-forged.png" } }]);
+      if (completions === 3) return namedToolCallsResponse([{ id: "look_c", name: "look", args: { ref: "gen/1700000000000-abcd.png" } }]);
+      return okToolResponse({ prompt: "1girl, solo, silver hair, twintails" });
+    };
+    const res = await planLocalDraw({
+      chatKey: "look-gen",
+      userText: "在上一张基础上换成双马尾",
+      llmUrl: LOOK_LLM_URL,
+      prompts: LOOK_PROMPTS,
+      store,
+      fetchImpl,
+      mediaRoot,
+      now: () => 200,
+    });
+    assert.match(res.resolved.positive, /twintails/);
+    assert.equal(visions, 2, "白名单外的 ref 绝不发视觉请求（look_a 与 look_c 各一次）");
+    const comp = bodies.filter((b) => b.tools !== undefined);
+    assert.equal(comp.length, 4, "look 的 HTTP 400 不得触发清历史重试：1 轮 user + 3 次 look 交换后的第 4 次补全出图");
+    // 清单：历史出图组列出 genRef 且标「最近一张」
+    const userText = String(comp[0]!.messages.at(-1)!.content);
+    assert.match(userText, /在上一张基础上换成双马尾/);
+    assert.match(userText, /本会话历史出图：/);
+    assert.match(userText, /gen\/1700000000000-abcd\.png（最近一张）/);
+    assert.doesNotMatch(userText, /本轮附图/);
+    // 第 2 次补全：历史轮次仍在（system + 历史 user/assistant + user + assistant(look) + tool = 6）
+    assert.equal(comp[1]!.messages.length, 6);
+    assert.equal(comp[1]!.messages[1]!.content, "银发少女", "look 视觉请求的 HTTP 400 不得清历史");
+    const tool1 = comp[1]!.messages.at(-1) as { tool_call_id?: string; content: string };
+    assert.equal(tool1.tool_call_id, "look_a");
+    assert.match(tool1.content, /正向 Prompt：\n1girl, solo, silver hair/, "纯文本模型仍拿到本地元数据");
+    assert.match(tool1.content, /当前本地模型不支持视觉看图/);
+    // 第 3 次补全：伪造 ref 得到工具错误（含 ref），没有 vision 请求
+    const tool2 = comp[2]!.messages.at(-1) as { tool_call_id?: string; content: string };
+    assert.equal(tool2.tool_call_id, "look_b");
+    assert.match(tool2.content, /只能看清单/);
+    assert.match(tool2.content, /gen\/9999-forged\.png/);
+    // 第 4 次补全：3 次 look 轮（含被拒的伪造 ref）都计入共享预算，第 4 轮仍开着，但模型此时直接出图
+    assert.deepEqual((comp[3]!.tools as Array<{ function: { name: string } }>).map((t) => t.function.name), ["draw", "look"]);
+    assert.deepEqual(comp.map((b) => (b.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)).slice(0, 3), [
+      ["draw", "look"],
+      ["draw", "look"],
+      ["draw", "look"],
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("planLocalDraw：look 与 tags 共享 MAX_PRE_DRAW_ROUNDS = 4，交替调用到第 5 次请求 tools 收敛为仅 [draw]", async () => {
+  const { mediaRoot, cleanup } = makeTempMediaRoot({ "inbound/1700000000000-abc123.png": makePngWithText([]) });
+  const { csvPath, cleanup: cleanupCsv } = makeTempTagsCsv(["backlighting,0,50000,\"\""]);
+  try {
+    const seenTools: string[][] = [];
+    let completions = 0;
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tools?: Array<{ function: { name: string } }>; messages: Array<{ content: unknown }> };
+      if (body.tools === undefined) return visionResponse("画面");
+      seenTools.push(body.tools!.map((t) => t.function.name));
+      completions += 1;
+      if (completions <= 4 && completions % 2 === 1) return namedToolCallsResponse([{ name: "look", args: { ref: "inbound/1700000000000-abc123.png" } }]);
+      if (completions <= 4) return tagsToolResponse([{ args: { keyword: "backlighting" } }]);
+      return okToolResponse({ prompt: "1girl, solo, backlighting" });
+    };
+    const res = await planLocalDraw({
+      chatKey: "look-mixed",
+      userText: "逆光",
+      llmUrl: LOOK_LLM_URL,
+      prompts: LOOK_PROMPTS,
+      tagsCsv: csvPath,
+      store: new LocalDrawSessionStore(),
+      fetchImpl,
+      mediaRoot,
+      imageRefs: ["inbound/1700000000000-abc123.png"],
+    });
+    assert.match(res.resolved.positive, /backlighting/);
+    assert.deepEqual(seenTools, [
+      ["draw", "look", "tags"],
+      ["draw", "look", "tags"],
+      ["draw", "look", "tags"],
+      ["draw", "look", "tags"],
+      ["draw"],
+    ]);
+    assert.equal(completions, 5);
+  } finally {
+    cleanupCsv();
+    cleanup();
+  }
+});
+
+test("planLocalDraw：look 参数非法（缺 ref / 非对象）回工具错误后继续，不消耗 vision 请求；/draw reset 后 genRef 清空则不再挂 look", async () => {
+  const { mediaRoot, cleanup } = makeTempMediaRoot({ "gen/1700000000000-abcd.png": makePngWithText([]) });
+  try {
+    const store = new LocalDrawSessionStore();
+    const s0 = store.snapshot("look-args", 100);
+    store.append("look-args", { user: "u", argsJson: "{}", at: 100, genRef: "gen/1700000000000-abcd.png" }, s0.generation, 100);
+    let completions = 0;
+    let visions = 0;
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tools?: unknown };
+      if (body.tools === undefined) {
+        visions += 1;
+        return visionResponse("x");
+      }
+      completions += 1;
+      if (completions === 1) return namedToolCallsResponse([{ id: "look_x", name: "look", args: { question: "没有 ref" } }, { id: "look_y", name: "look", args: "not json" }]);
+      return okToolResponse({ prompt: "1girl, solo" });
+    };
+    const res = await planLocalDraw({
+      chatKey: "look-args",
+      userText: "改一下",
+      llmUrl: LOOK_LLM_URL,
+      prompts: LOOK_PROMPTS,
+      store,
+      fetchImpl,
+      mediaRoot,
+    });
+    assert.match(res.resolved.positive, /1girl/);
+    assert.equal(visions, 0);
+    assert.equal(completions, 2);
+
+    // reset 后无 genRef → 不挂 look、无清单
+    store.reset("look-args");
+    const seen: string[][] = [];
+    await planLocalDraw({
+      chatKey: "look-args",
+      userText: "重画",
+      llmUrl: LOOK_LLM_URL,
+      prompts: LOOK_PROMPTS,
+      store,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { tools: Array<{ function: { name: string } }>; messages: Array<{ content: unknown }> };
+        seen.push(body.tools.map((t) => t.function.name));
+        assert.doesNotMatch(String(body.messages.at(-1)!.content), /【可看图片】/);
+        return okToolResponse({ prompt: "1girl" });
+      },
+      mediaRoot,
+    });
+    assert.deepEqual(seen, [["draw"]]);
   } finally {
     cleanup();
   }

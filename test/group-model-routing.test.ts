@@ -3,7 +3,7 @@
  *  - look：inline 锁按该会话的 chatKey 判定（A 群锁死、B 群放行）；视觉 / 兜底走 visionModelOf / visionFallbackModelOf，
  *    visionFallbackModelOf 返回 undefined（该群显式 vision_fallback: null）时绝不回落静态 visionFallbackModel
  *  - meme_import：把 chatKeyOf(conversationId) 传给 inlineVisionOn(chatKey)
- *  - draw / browser：drawerModelOf / browserModelOf 按会话解析，未给回调时回落静态值
+ *  - draw（画师子代理）：模型链经 drawerChainOf(conversationId) 预解析后作为 candidates 透传 runDrawSubagent；browser：browserModelOf 按会话解析，未给回调时回落静态值
  *  - wan_gif：wanImageOf 按会话解析；返回 undefined（显式 wan_image: null）报未配置而不是回落静态 wanImage
  *  - config models_list：只读展示 byGroup（null 显示为 off），不泄露任何凭据
  *
@@ -25,8 +25,6 @@ import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { createLookTool } from "../src/tools/look/tool.ts";
 import { createMemeImportTool } from "../src/tools/meme_import/tool.ts";
-import { createDrawTool } from "../src/tools/draw/tool.ts";
-import { CloudDrawerError } from "../src/tools/draw/cloud-drawer.ts";
 import { createBrowserTool } from "../src/tools/browser/tool.ts";
 import type { BrowserActionRequest, BrowserActionResult, BrowserClient } from "../src/browser/client.ts";
 import type { SandboxClient } from "../src/sandbox/client.ts";
@@ -170,51 +168,79 @@ test("meme_import：把 chatKeyOf(conversationId) 传给 inlineVisionOn(chatKey)
   assert.match(textOf(res), /meme-inbox\/a\.png/);
 });
 
-test("draw：drawerModelOf 按会话解析，未给回调回落静态 drawerModel（规划钩子与 planCloudDraw 两条路径）", async (t) => {
-  const { prompts, manifests } = loadMerged();
+test("draw（画师子代理）：模型链按会话经 drawerChainOf 预解析后作为 candidates 透传 runDrawSubagent，画师实际调用的就是该会话的链首；底模由 drawMainBackend 现解析而非画师参数", async (t) => {
+  const { prompts } = loadMerged();
   const mediaRoot = tempMediaRoot(t);
   const STATIC = { provider: "d-a", modelId: "d-a-1" };
   const GROUP_B = { provider: "d-b", modelId: "d-b-1" };
-  const base = { prompts, mediaRoot, comfyUrl: "http://127.0.0.1:8188", react: () => {} };
-  const planFailed = messageIs(prompts.messages["draw_plan_failed"]);
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  const { runDrawSubagent } = await import("../src/subagents/draw/index.ts");
+  const { loadAgentBundle } = await import("../src/prompt/index.ts");
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
+  const args = { layout_prompt: "A cat sitting on a windowsill, smiling.", prompt: "1girl, cat, smile" };
 
-  // ① 注入规划钩子：拿到的 modelRef 就是该会话解析出的画图规划模型
-  const planned: Array<{ provider: string; modelId: string }> = [];
-  const hooked = createDrawTool(manifests.get("draw")!, {
-    ...base,
-    models: {} as never,
-    drawerModel: STATIC,
-    drawerModelOf: (conversationId) => (conversationId === "conv-b" ? GROUP_B : STATIC),
-    drawPlan: async (input) => {
-      planned.push(input.modelRef);
-      throw new CloudDrawerError("upstream", "test");
+  const streamed: string[] = [];
+  const makeModels = (reply: unknown) => ({
+    getModel: (provider: string, modelId: string) => ({ id: modelId, provider, api: "openai-completions" }),
+    streamSimple: (model: { provider: string; id: string }) => {
+      streamed.push(`${model.provider}/${model.id}`);
+      return { result: async () => reply };
     },
+  }) as never;
+  const toolCall = (name: string, callArgs: Record<string, unknown>) => ({
+    role: "assistant",
+    content: [{ type: "toolCall", id: "tc1", name, arguments: callArgs }],
+    api: "openai-completions",
+    provider: "x",
+    model: "y",
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: {} },
+    stopReason: "toolUse",
+    timestamp: 1,
   });
-  for (const conversationId of ["conv-a", "conv-b"]) {
-    await assert.rejects(() => hooked.execute({ instruction: "画一只猫" } as never, apiFor(conversationId), ctx), planFailed);
-  }
-  assert.deepEqual(planned, [STATIC, GROUP_B], "未覆盖的会话回落静态 drawerModel，覆盖的用该群的");
-
-  // ② 缺省 planCloudDraw：未给回调 → 静态 drawerModel；给了回调 → 该会话解析出的
-  const lookedUp: string[] = [];
-  const models = {
-    getModel: (provider: string, modelId: string) => {
-      lookedUp.push(`${provider}/${modelId}`);
-      return undefined;
+  const graphs: unknown[] = [];
+  const deps = {
+    prompts,
+    mediaRoot,
+    comfyUrl: "http://127.0.0.1:8188",
+    drawBackends: new Map([["anima3.8b-wan", anima38bWanBackend]]),
+    drawMainBackend: () => "anima3.8b-wan",
+    drawExec: async (_url: string, graph: unknown, opts: { onSubmitted: () => void }) => {
+      graphs.push(graph);
+      opts.onSubmitted();
+      return PNG;
     },
+    drawUploadRef: async () => "yugang-ref-x.png",
+    react: () => {},
   } as never;
-  const plain = createDrawTool(manifests.get("draw")!, { ...base, models, drawerModel: STATIC });
-  await assert.rejects(() => plain.execute({ instruction: "画一只猫" } as never, apiFor("conv-b"), ctx), planFailed);
-  assert.deepEqual(lookedUp, ["d-a/d-a-1"]);
-
-  const routed = createDrawTool(manifests.get("draw")!, {
-    ...base,
-    models,
-    drawerModel: STATIC,
-    drawerModelOf: (conversationId) => (conversationId === "conv-b" ? GROUP_B : STATIC),
-  });
-  await assert.rejects(() => routed.execute({ instruction: "画一只猫" } as never, apiFor("conv-b"), ctx), planFailed);
-  assert.deepEqual(lookedUp, ["d-a/d-a-1", "d-b/d-b-1"]);
+  const deliverOutbound = async () => {};
+  let seq = 0;
+  const runFor = async (conversationId: string, candidates: readonly { provider: string; modelId: string }[]) => {
+    seq += 1;
+    return runDrawSubagent({
+      conversationId,
+      jobId: `job-${seq}`,
+      prompt: "画一只猫",
+      mode: "local",
+      refs: [],
+      snapshot: {},
+      signal: new AbortController().signal,
+      deps,
+      deliverOutbound,
+      systemPrompt: bundle.systemPrompt,
+      specs: bundle.tools,
+      models: makeModels(toolCall("draw", { ...args, model: "Krea 2 Anime-tuned" })),
+      candidates,
+    } as never);
+  };
+  // 未覆盖的会话用静态链，覆盖的会话用该群的链：画师实际 stream 的模型就是链首
+  const a = await runFor("conv-a", [STATIC]);
+  assert.equal(a.outcome.status, "ok");
+  const b = await runFor("conv-b", [GROUP_B]);
+  assert.equal(b.outcome.status, "ok");
+  assert.deepEqual(streamed, ["d-a/d-a-1", "d-b/d-b-1"], "画师模型按会话的 candidates 解析，不以静态值为隐式终点");
+  // 画师在参数里塞 model 不得覆盖 drawMainBackend：两张图都走 anima3.8b-wan
+  assert.equal(graphs.length, 2);
+  for (const g of graphs) assert.ok(Object.values(g as Record<string, { class_type: string }>).some((n) => n.class_type === "YugangDashScopeImage"), "底模仍为 anima3.8b-wan");
 });
 
 test("browser：browserModelOf 按会话解析，未给回调回落静态 browserModel", async (t) => {

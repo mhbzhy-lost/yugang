@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,8 @@ import { runExclusive } from "../src/tools/draw/engine.ts";
 import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
 import {
   drawCommandAllowed,
+  extractDrawImageRefs,
+  isDrawCommandText,
   parseDrawCommand,
   parseDrawDirectCommand,
   runLocalDrawCommand,
@@ -716,4 +718,132 @@ test("接线守卫：/draw-direct 仅在 isMaster 闸之后解析，命中后剔
   assert.match(inboundSrc, /drawRemoteAbort: \(\) => drawRemoteAbort/);
   assert.equal(inboundSrc.includes("parseDrawDirectCommand("), false, "/draw-direct 解析不得回流 inbound.ts");
   assert.equal(runtimeSrc.includes("parseDrawDirectCommand("), false, "/draw-direct 解析不得回流 runtime.ts");
+});
+
+test("isDrawCommandText / extractDrawImageRefs / parseDrawCommand：[图片 ...] 占位符前缀只放行 /draw（严格排除 /draw-direct）；refs 只收 inbound/*（占位符 + 引用图），手打 gen/ 与 ../ 被丢弃", () => {
+  // 入口闸：剥掉占位符后判定 /draw，/draw-direct 不剥、不放行
+  assert.equal(isDrawCommandText("/draw 银发"), true);
+  assert.equal(isDrawCommandText("/draw"), true);
+  assert.equal(isDrawCommandText("[图片 inbound/1700000000000-abc123.png] /draw 银发"), true);
+  assert.equal(isDrawCommandText("[图片 inbound/a.png][图片 inbound/b.jpg] /draw　银发"), true);
+  assert.equal(isDrawCommandText("[图片 inbound/a.png]/draw"), true);
+  assert.equal(isDrawCommandText("[图片 inbound/a.png] /draw-direct pos: 1girl"), false, "/draw-direct 保持 ^ 锚定，绝不剥占位符");
+  assert.equal(isDrawCommandText("/draw-direct pos: 1girl"), false);
+  assert.equal(isDrawCommandText("[图片 inbound/a.png] /drawing 银发"), false);
+  assert.equal(isDrawCommandText("普通消息 /draw 银发"), false);
+  assert.equal(isDrawCommandText("[图片 inbound/a.png] 普通消息 /draw 银发"), false);
+  assert.equal(isDrawCommandText(""), false);
+
+  // parseDrawCommand 与入口闸同口径
+  assert.deepEqual(parseDrawCommand("[图片 inbound/a.png] /draw 银发"), { kind: "draw", text: "银发" });
+  assert.deepEqual(parseDrawCommand("/draw [图片 inbound/a.png] 银发  少女"), { kind: "draw", text: "银发 少女" }, "正文里的占位符一并剥掉并收敛空白");
+  assert.deepEqual(parseDrawCommand("[图片 inbound/a.png] /draw reset"), { kind: "reset" });
+  assert.equal(parseDrawCommand("[图片 inbound/a.png] /draw-direct pos: 1girl"), null);
+  assert.equal(parseDrawCommand("普通消息 /draw 银发"), null);
+
+  // refs：严格 IMAGE_REF_PATTERN 只认 inbound/*，再叠加引用图；gen/、../、目录穿越、非图片后缀一律不收
+  assert.deepEqual(
+    extractDrawImageRefs("[图片 inbound/a.png] /draw 照这张画[图片 inbound/b.jpg]", []),
+    ["inbound/a.png", "inbound/b.jpg"],
+  );
+  assert.deepEqual(
+    extractDrawImageRefs("/draw 改一下", ["inbound/q1.png", "inbound/q2.jpg", "inbound/q1.png"]),
+    ["inbound/q1.png", "inbound/q2.jpg"],
+  );
+  assert.deepEqual(
+    extractDrawImageRefs("[图片 inbound/a.png] /draw x", ["inbound/q1.png", "inbound/a.png"]),
+    ["inbound/a.png", "inbound/q1.png"],
+    "先占位符后引用图，去重",
+  );
+  assert.deepEqual(extractDrawImageRefs("[图片 gen/1700000000000-abcd.png] /draw 画", []), [], "手打 gen/ 不收");
+  assert.deepEqual(extractDrawImageRefs("[图片 ../etc/passwd] /draw 画", []), []);
+  assert.deepEqual(extractDrawImageRefs("/draw [图片 inbound/../../etc/passwd]", []), [], "inbound/ 下的目录穿越也不收");
+  assert.deepEqual(extractDrawImageRefs("/draw [图片 inbound/a.txt]", []), [], "占位符不收非图片后缀");
+  assert.deepEqual(extractDrawImageRefs("/draw 画", ["gen/x.png", "../etc/passwd", "inbound/..", "", "/etc/passwd"]), []);
+  assert.deepEqual(extractDrawImageRefs("/draw 画", undefined), []);
+});
+
+test("runLocalDrawCommand：出图成功把 genRef 写进会话历史，同会话下一轮 /draw 暴露 look 并能看上一张（仅 loopback）；/draw reset 清空后不再挂 look", async () => {
+  const store = new LocalDrawSessionStore();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ldraw-look-"));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  assert.ok(prompts.drawLlmLookToolSchema, "agents/local-draw/look-tool.json 必须已被 loadPrompts 可选加载");
+
+  const bodies: Array<{ tools?: Array<{ function: { name: string } }>; messages: Array<{ role: string; content: unknown }> }> = [];
+  const completionsSeen: Array<(typeof bodies)[number]> = [];
+  let completions = 0;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    assert.match(String(url), /^http:\/\/127\.0\.0\.1:8895\//);
+    const body = JSON.parse(String(init?.body)) as (typeof bodies)[number];
+    bodies.push(body);
+    if (body.tools !== undefined) completionsSeen.push(body);
+    if (body.tools === undefined) {
+      // 视觉请求：确认只带了 gen/ 出图的 base64
+      const parts = body.messages.at(-1)!.content as Array<{ type: string; image_url?: { url: string } }>;
+      assert.equal(parts[1]!.type, "image_url");
+      assert.match(parts[1]!.image_url!.url, /^data:image\/png;base64,/);
+      return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "银发少女，站姿" } }] }), { status: 200 });
+    }
+    completions += 1;
+    if (completions === 1) return okToolResponse({ prompt: "1girl, solo, silver hair" });
+    if (completions === 2) {
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "look_1", type: "function", function: { name: "look", arguments: JSON.stringify({ ref: store.snapshot("qq:private:1").turns.at(-1)!.genRef }) } }] } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return okToolResponse({ prompt: "1girl, solo, silver hair, twintails" });
+  };
+  const deps = {
+    mediaRoot,
+    prompts,
+    store,
+    inFlightChats: new Set<string>(),
+    drawEnabled: () => true,
+    comfyUrl: "http://127.0.0.1:18190",
+    localDrawLlmUrl: "http://127.0.0.1:8895",
+    fetchImpl,
+    drawExec: async () => FAKE_PNG,
+  };
+
+  // 第 1 轮：出图 → 历史 turn 带 genRef
+  const r1 = await runLocalDrawCommand(deps, { chatKey: "qq:private:1", command: { kind: "draw", text: "银发少女" } });
+  assert.match(r1.media ?? "", /^gen\/.+\.png$/);
+  const turn1 = store.snapshot("qq:private:1").turns;
+  assert.equal(turn1.length, 1);
+  assert.equal(turn1[0]!.genRef, r1.media, "成功出图必须把 genRef 写进会话历史");
+  assert.equal(turn1[0]!.user, "银发少女");
+  assert.deepEqual((completionsSeen[0]!.tools ?? []).map((t) => t.function.name), ["draw"], "首轮没有可看图片时不挂 look");
+  assert.doesNotMatch(String(completionsSeen[0]!.messages.at(-1)!.content), /【可看图片】/);
+
+  // 第 2 轮：历史 genRef 暴露 look，本地模型先 look 再 draw；本轮附图（inbound/）也一并列出
+  writeFileSync(join(mediaRoot, "inbound", "1700000000000-abc123.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]));
+  const r2 = await runLocalDrawCommand(deps, {
+    chatKey: "qq:private:1",
+    command: { kind: "draw", text: "换成双马尾" },
+    imageRefs: ["inbound/1700000000000-abc123.jpg"],
+  });
+  assert.match(r2.media ?? "", /^gen\//);
+  assert.deepEqual((completionsSeen[1]!.tools ?? []).map((t) => t.function.name), ["draw", "look"]);
+  const userTurn = String(completionsSeen[1]!.messages.at(-1)!.content);
+  assert.match(userTurn, /换成双马尾\n\n【可看图片】\n/);
+  assert.match(userTurn, /本轮附图 \/ 引用图：inbound\/1700000000000-abc123\.jpg/);
+  assert.ok(userTurn.includes(`本会话历史出图：${r1.media}（最近一张）`), "历史出图组列出 genRef 且标最近一张");
+  const toolMsg = completionsSeen[2]!.messages.at(-1) as { role: string; content: string };
+  assert.equal(toolMsg.role, "tool");
+  assert.match(toolMsg.content, /银发少女，站姿/);
+  assert.match(toolMsg.content, /ref: gen\//, "gen/ PNG 无条件附本地元数据");
+  assert.equal(store.snapshot("qq:private:1").turns.length, 2);
+  assert.equal(store.snapshot("qq:private:1").turns[1]!.genRef, r2.media);
+
+  // /draw reset 清空（含 genRef）→ 下一轮不再挂 look
+  const rReset = await runLocalDrawCommand(deps, { chatKey: "qq:private:1", command: { kind: "reset" } });
+  assert.equal(rReset.text, prompts.messages["cmd_draw_reset"]);
+  assert.equal(store.snapshot("qq:private:1").turns.length, 0);
+  await runLocalDrawCommand(deps, { chatKey: "qq:private:1", command: { kind: "draw", text: "重画" } });
+  assert.deepEqual((completionsSeen.at(-1)!.tools ?? []).map((t) => t.function.name), ["draw"]);
+  assert.doesNotMatch(String(completionsSeen.at(-1)!.messages.at(-1)!.content), /【可看图片】/);
 });

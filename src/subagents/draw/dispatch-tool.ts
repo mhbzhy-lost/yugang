@@ -256,6 +256,7 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
             models: models as never,
             ...(circuit ? { circuit } : {}),
             candidates,
+            drawModelGuides: deps.prompts.drawModelGuides,
           });
         } catch (error) {
           // 运行器内部全 catch，这里是兜底：按失败回注，绝不静默吞掉

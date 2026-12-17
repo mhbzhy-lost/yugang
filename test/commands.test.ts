@@ -249,7 +249,7 @@ test("非主人 /评：群内与私聊均静默返回 null 且零入队（已移
   assert.deepEqual(silent.events, []);
 });
 
-test("非主人 /draw：DRAW_GROUPS 白名单群放行（scrub → 执行 → 发图，键 cmd-draw:${id}）；非白名单群返回 null 且零入队零 scrub", async () => {
+test("非主人 /draw：DRAW_GROUPS 白名单群放行（scrub 同步先于取会话 → 执行 → 发图，键 cmd-draw:${id}）；非白名单群返回 null 且零入队零 scrub", async () => {
   const seen: unknown[] = [];
   const rig = makeRig({
     drawGroups: ["100"],
@@ -266,11 +266,12 @@ test("非主人 /draw：DRAW_GROUPS 白名单群放行（scrub → 执行 → �
   assert.equal(payload.media, "draw/cat.png");
   assert.equal(payload.quote, false);
   assert.equal(payload.quoteId, "100");
-  assert.deepEqual(rig.events, ["conversationFor:" + GROUP, "scrub", "enqueue:cmd-draw:100", "drain"]);
-  const call = seen[0] as { deps: { drawEnabled: () => boolean; drawBackend: () => string; comfyUrl: string | undefined }; ctx: { sessionKey: string; bypass: unknown; command: unknown } };
+  assert.deepEqual(rig.events, ["scrub", "conversationFor:" + GROUP, "enqueue:cmd-draw:100", "drain"], "命中 /draw 后必须同步 scrub（不得 await 之后再剔，杜绝异步泄漏窗口）再取会话");
+  const call = seen[0] as { deps: { drawEnabled: () => boolean; drawBackend: () => string; comfyUrl: string | undefined }; ctx: { sessionKey: string; bypass: unknown; command: unknown; imageRefs?: string[] } };
   assert.equal(call.ctx.sessionKey, `${GROUP}:10001`, "群内 /draw 按人分会话");
   assert.deepEqual(call.ctx.command, { kind: "draw", text: "画一只猫" });
   assert.equal(call.ctx.bypass, null);
+  assert.deepEqual(call.ctx.imageRefs ?? [], [], "纯文字 /draw 没有可看图片");
   assert.equal(call.deps.drawEnabled(), true);
   assert.equal(call.deps.drawBackend(), "anima");
   assert.equal(call.deps.comfyUrl, undefined);
@@ -280,6 +281,49 @@ test("非主人 /draw：DRAW_GROUPS 白名单群放行（scrub → 执行 → �
   assert.equal(denied.enqueued.length, 0);
   assert.equal(denied.scrubs.length, 0);
   assert.deepEqual(denied.events, []);
+});
+
+test("带图 /draw：[图片 ...] 占位符前缀经入口闸放行，scrub 同步先于取会话，ctx.imageRefs 只收 inbound/*（占位符 + 引用图），手打 gen/ 与 ../ 被丢弃；带占位符前缀的 /draw-direct 不剥不放行", async () => {
+  const seen: unknown[] = [];
+  const rig = makeRig({
+    drawGroups: ["100"],
+    runLocalDraw: async (_deps, ctx) => {
+      seen.push(ctx);
+      return { media: "draw/cat.png" };
+    },
+  });
+  const result = await rig.handler(
+    makeMsg("[图片 inbound/1700000000000-abc123.jpg] /draw 照这张画一只猫[图片 gen/1700000000000-abcd.png]", {
+      arrivalSeq: 8,
+      quoted: { id: "99", nickname: "路人", userId: "10002", text: "原图", images: ["inbound/1700000000000-q0001.png", "gen/forged.png", "../etc/passwd"] },
+    }),
+    { clean: "[图片 inbound/1700000000000-abc123.jpg] /draw 照这张画一只猫", pos: "1girl, cat" },
+  );
+  assert.equal(result, "[draw]");
+  assert.deepEqual(rig.events, ["scrub", "conversationFor:" + GROUP, "enqueue:cmd-draw:100", "drain"]);
+  assert.deepEqual(rig.scrubs, [[GROUP, 10001, "100", 8]], "原文（含占位符）在取会话之前已从 recent 剔除");
+  const ctx = seen[0] as { command: unknown; imageRefs?: string[]; bypass: unknown };
+  assert.deepEqual(ctx.command, { kind: "draw", text: "照这张画一只猫" }, "占位符（含手打的 gen/）全部剥掉，不进本地 LLM 正文");
+  assert.deepEqual(ctx.imageRefs, ["inbound/1700000000000-abc123.jpg", "inbound/1700000000000-q0001.png"], "只收占位符与引用图里的 inbound/*");
+  assert.deepEqual(ctx.bypass, { pos: "1girl, cat" });
+
+  // 非白名单群发带图 /draw：仍走原聊天链路（返回 null、零 scrub、零入队），占位符原样留给主鱼
+  const denied = makeRig({ drawGroups: ["999"], runLocalDraw: async () => { throw new Error("非白名单群不得执行 /draw"); } });
+  assert.equal(await denied.handler(makeMsg("[图片 inbound/a.png] /draw 画一只猫")), null);
+  assert.deepEqual(denied.events, []);
+  assert.equal(denied.scrubs.length, 0);
+
+  // 带占位符前缀的 /draw-direct：不剥占位符、不按直通拦截（主人也不行），静默放行到普通聊天链路
+  const text = "[图片 inbound/a.png] /draw-direct pos: 1girl";
+  {
+    const passthrough = makeRig({
+      runLocalDrawDirect: async () => { throw new Error("不得按 /draw-direct 拦截"); },
+    });
+    assert.equal(await passthrough.handler(makeMsg(text, { userId: MASTER })), null, text);
+    assert.deepEqual(passthrough.events, [], text);
+    assert.equal(passthrough.enqueued.length, 0, text);
+    assert.equal(passthrough.scrubs.length, 0, text);
+  }
 });
 
 test("bypass 剥离：splitBypass 的 pos / neg 直接映射为 LocalDrawBypass（丢弃 clean 文本），空段不传", async () => {
