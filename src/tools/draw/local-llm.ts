@@ -1,7 +1,12 @@
-/** 本地轻量画图 LLM 客户端（/draw 机械命令用）：loopback 校验、分会话增量上下文与 Anima 参数规划。 */
+/**
+ * 本地轻量画图 LLM 客户端（/draw 机械命令用）：loopback 校验、分会话增量上下文、Anima 参数规划与零云端出境的 look 识图。
+ * 全部请求只打 127.0.0.1 的本地模型（LOCAL_DRAW_LLM_URL），图片原始字节绝不离开本机。
+ */
+import { resolve } from "node:path";
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
 import { entryMatchesQuery, listCharacters, normalizeKey } from "../characters.ts";
 import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
+import { formatPngMetadata, readLookImage } from "../look/tool.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
@@ -31,7 +36,7 @@ export interface LocalDrawTurn {
   readonly user: string;
   readonly argsJson: string;
   readonly at: number;
-  /** 可选：该轮出图落盘后的 gen/… 相对路径（云端 drawer 增量改图时作为 ref 白名单来源；/draw 不写）。 */
+  /** 可选：该轮出图落盘后的 gen/… 相对路径（/draw 出图成功后写入；同会话下一轮作为 look 的白名单与「最近一张」来源）。 */
   readonly genRef?: string;
 }
 
@@ -209,7 +214,7 @@ export interface PlanLocalDrawInput {
   userText: string;
   llmUrl: string;
   prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages"> &
-    Partial<Pick<PromptSet, "drawLlmTagsToolSchema" | "drawModelGuides">>;
+    Partial<Pick<PromptSet, "drawLlmTagsToolSchema" | "drawLlmLookToolSchema" | "drawModelGuides">>;
   tagsCsv?: string;
   drawBackend?: () => string;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
@@ -218,6 +223,10 @@ export interface PlanLocalDrawInput {
   timeoutMs?: number;
   now?: () => number;
   signal?: AbortSignal;
+  /** 媒体根目录：有可看图片时 look 据此读图（缺省不挂 look）。 */
+  mediaRoot?: string;
+  /** 本轮附图 / 引用图（extractDrawImageRefs 抽出的安全 inbound/*）；这里再过一遍形状闸，手打的 gen/、../ 一律不收。 */
+  imageRefs?: readonly string[];
 }
 
 export interface LocalDrawPlanResult {
@@ -233,19 +242,26 @@ interface AssistantToolCall {
   function: { name: string; arguments: string };
 }
 
+/** look 视觉请求的 user content 分段（OpenAI 兼容 chat.completions 多模态形态；只打 loopback 本地模型）。 */
+export type LocalDrawVisionPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 type ChatMsg =
-  | { role: "system" | "user"; content: string }
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | LocalDrawVisionPart[] }
   | { role: "assistant"; content: string | null; tool_calls?: AssistantToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string };
 
 interface ToolSpec {
-  name: "draw" | "tags";
+  name: "draw" | "tags" | "look";
   schema: Record<string, unknown>;
 }
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const LOCAL_DRAW_MODEL_ALIAS = "local-draw";
-const MAX_TAG_ROUNDS = 3;
+/** tags / look 等出图前工具共享的轮次上限：用满后 tools 收敛为仅 [draw]。 */
+const MAX_PRE_DRAW_ROUNDS = 4;
 const MAX_DRAW_ATTEMPTS = 2;
 
 function buildBaseMessages(systemPrompt: string, turns: readonly LocalDrawTurn[], userText: string): ChatMsg[] {
@@ -305,20 +321,31 @@ function extractToolArgs(data: unknown): { ok: true; args: DrawArgs; raw: string
   return { ok: true, args: parsed as DrawArgs, raw };
 }
 
-function extractTagsToolCalls(data: unknown): { content: string | null; calls: RawToolCall[] } | null {
+/**
+ * 出图前工具轮：本轮 tool_calls 非空、没有任何 draw 调用、也没有旧式无名调用（无名调用按 draw 处理）时，返回全部调用。
+ * tags / look 混在同一轮也一并返回，逐个给出 tool 结果（不能让任何 tool_call 悬空）。
+ */
+function extractPreDrawToolCalls(data: unknown): { content: string | null; calls: RawToolCall[] } | null {
   const msg = getChoiceMessage(data);
   if (!msg || !Array.isArray(msg.tool_calls) || msg.tool_calls.length === 0) return null;
-  if (msg.tool_calls.some((call) => call?.function?.name === "draw")) return null;
-  const tagsCalls = msg.tool_calls.filter((call) => call?.function?.name === "tags");
-  if (tagsCalls.length === 0) return null;
+  if (msg.tool_calls.some((call) => call?.function?.name === "draw" || call?.function?.name === undefined)) return null;
   const content = typeof msg.content === "string" ? msg.content : null;
-  return { content, calls: tagsCalls };
+  return { content, calls: msg.tool_calls };
 }
 
+interface CompletionRequest {
+  messages: readonly ChatMsg[];
+  /** 缺省不带 tools（look 视觉请求）；带 tools 时 tool_choice = required。 */
+  tools?: readonly ToolSpec[];
+  temperature: number;
+  maxTokens: number;
+  enableThinking: boolean;
+}
+
+/** 唯一的本地模型 HTTP 出口（loopback）：带超时 / 外部中止 / 分类报错；非 2xx 不抛，交调用方按场景处理。 */
 async function requestCompletion(
   baseUrl: string,
-  messages: ChatMsg[],
-  tools: readonly ToolSpec[],
+  req: CompletionRequest,
   fetchImpl: typeof fetch,
   timeoutMs: number,
   signal?: AbortSignal,
@@ -335,7 +362,7 @@ async function requestCompletion(
     controller.abort(new Error("timeout"));
   }, timeoutMs);
 
-  const wireTools = tools.map((tool) => {
+  const wireTools = (req.tools ?? []).map((tool) => {
     const description = typeof tool.schema.description === "string" ? tool.schema.description : "";
     const parameters = (tool.schema.parameters && typeof tool.schema.parameters === "object"
       ? tool.schema.parameters
@@ -359,12 +386,11 @@ async function requestCompletion(
         : { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: LOCAL_DRAW_MODEL_ALIAS,
-        messages,
-        tools: wireTools,
-        tool_choice: "required",
-        temperature: 0.4,
-        max_tokens: 3072,
-        chat_template_kwargs: { enable_thinking: true },
+        messages: req.messages,
+        ...(wireTools.length > 0 ? { tools: wireTools, tool_choice: "required" } : {}),
+        temperature: req.temperature,
+        max_tokens: req.maxTokens,
+        chat_template_kwargs: { enable_thinking: req.enableThinking },
       }),
       signal: controller.signal,
     });
@@ -452,7 +478,163 @@ export function assertPureDanbooruTags(args: DrawArgs): void {
   }
 }
 
-/** 将中文自然语言描述经本地轻量 LLM 规划为通过预检的 Anima 画图请求（不提前写 store）。 */
+// ---------------------------------------------------------------------------
+// look：本地 /draw 的零云端出境识图（图只交给 loopback 本地模型；云端零出境）
+// 文案说明：/draw 拿到的 messages 视图不含子代理内部工具包的 tool-messages（同 tags_local_* 的字面回落），
+// look 的工具结果与用户轮附注因此以本模块常量为唯一来源；何时调 look 的协议写在 agents/local-draw/system.md。
+// ---------------------------------------------------------------------------
+
+/** look 单图读取上限（与 look 工具同款量级；base64 后约 13MB，loopback 可接受）。 */
+export const LOCAL_DRAW_LOOK_MAX_BYTES = 10 * 1024 * 1024;
+const LOOK_TIMEOUT_MS = 30_000;
+const LOOK_MAX_TOKENS = 512;
+/** 清单最多列出的本轮附图 / 历史出图数（本地 8k 上下文）。 */
+const LOOK_MAX_INBOUND_REFS = 6;
+const LOOK_MAX_GEN_REFS = 3;
+
+/** 可交给 look 的 ref 形状闸：inbound/ 直系文件、文件名以字母数字开头（杜绝 `..`、子目录）；gen/ 只认 .png 出图。 */
+const INBOUND_REF_RE = /^inbound\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const GEN_REF_RE = /^gen\/[A-Za-z0-9][A-Za-z0-9._-]*\.png$/;
+
+const LOOK_SYSTEM_PROMPT =
+  "你是本地画图助手的看图模块。用简短中文客观描述画面里与画图有关的信息：人物（人数、发色、瞳色、表情、服装、鞋）、动作与姿势、构图与镜头（景别、视角）、场景、光影与画风。只写看得见的内容，不推测图外信息，不给人名或地点，不给建议。";
+const LOOK_DEFAULT_QUESTION = "描述这张图的画面：人物外貌与服装、动作、构图与镜头、场景与光影。";
+const LOOK_REF_NOT_ALLOWED = "只能看清单里列出的图（inbound/… 或 gen/…）：{{ref}}（清单没列的路径不要编造）";
+const LOOK_ARGS_INVALID = "look 参数格式不正确：需要 JSON 对象，ref 必须是清单里的图片路径字符串";
+const LOOK_FALLBACK_WITH_METADATA = "当前本地模型不支持视觉看图，已仅提供本地元数据，请依据文字要求与已知参数规划";
+const LOOK_FALLBACK_PLAIN = "当前本地模型不支持视觉看图，这张图没有可读的本地元数据，请依据文字要求与已知参数规划";
+const LOOK_FAILED = "本地看图失败（{{reason}}），请依据文字要求与已知参数规划，别硬编图里的内容";
+const LOOK_NOTE_HEADER = "【可看图片】";
+const LOOK_NOTE_INBOUND_LABEL = "本轮附图 / 引用图：";
+const LOOK_NOTE_GEN_LABEL = "本会话历史出图：";
+const LOOK_NOTE_LATEST_MARK = "（最近一张）";
+
+export interface LocalDrawLookInput {
+  ref: string;
+  question?: string;
+  /** 允许看的 ref 白名单（本轮 inbound/ 附图 + 本会话 gen/ 出图），逐字精确匹配；不在其中连盘都不读。 */
+  allowedRefs: readonly string[];
+  mediaRoot: string;
+  llmUrl: string;
+  prompts: Pick<PromptSet, "messages">;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/** 从视觉响应里取正文：兼容字符串与 [{type:"text"}] 分段；剥掉 <think>…</think>；空文本返回 null。 */
+function extractVisionText(data: unknown): string | null {
+  const content = getChoiceMessage(data)?.content;
+  let text: string | null = null;
+  if (typeof content === "string") text = content;
+  else if (Array.isArray(content)) {
+    text = content
+      .map((part) =>
+        part && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string"
+          ? (part as { text: string }).text
+          : "",
+      )
+      .join("");
+  }
+  if (text === null) return null;
+  const stripped = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  return stripped || null;
+}
+
+/**
+ * 零云端出境 look：ref 白名单硬闸 → 围栏读图（readLookImage：inbound/ 与 gen/ 内、≤10MB、魔数与扩展名一致）→
+ * 把原始字节以 base64 `image_url` 独立发给 loopback 本地模型看一眼（绝不经过 planLocalDraw 的 HTTP-400 清历史重试分支，
+ * 也绝不调用任何云端端点）。PNG 一律附本地元数据（gen/ 出图无论视觉成败都必须带上）；纯文本本地模型回 400 / 422 / 501、
+ * 空文本、断连或超时都优雅返回「元数据 + 提示」，只对白名单 / 围栏失败抛普通 Error（由调用方转成工具错误让模型自纠），
+ * 绝不抛 LocalDrawLlmError。
+ */
+export async function lookLocalDrawImage(input: LocalDrawLookInput): Promise<string> {
+  const ref = typeof input.ref === "string" ? input.ref.trim() : "";
+  if (!ref || ref.length > 200 || !input.allowedRefs.includes(ref)) {
+    throw new Error(renderTemplate(LOOK_REF_NOT_ALLOWED, { ref }));
+  }
+  const baseUrl = localDrawLlmUrl(input.llmUrl);
+  const root = resolve(input.mediaRoot);
+  const messages = input.prompts.messages;
+  const { bytes, mime } = readLookImage(root, resolve(root, ref), ref, LOCAL_DRAW_LOOK_MAX_BYTES, messages, false);
+  const isPng = mime === "image/png";
+  const metadata = isPng
+    ? formatPngMetadata(
+        bytes,
+        ref,
+        messages["look_metadata_empty"] ?? "这张 PNG 没有可读的正向 prompt",
+        messages["look_metadata_invalid"] ?? "这不是可解析的 PNG 文件",
+      )
+    : null;
+
+  let visionText: string | null = null;
+  let failure: "unsupported" | { reason: string } | null = null;
+  try {
+    const res = await requestCompletion(
+      baseUrl,
+      {
+        messages: [
+          { role: "system", content: LOOK_SYSTEM_PROMPT },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: (input.question ?? "").trim() || LOOK_DEFAULT_QUESTION },
+              { type: "image_url", image_url: { url: `data:${mime};base64,${bytes.toString("base64")}` } },
+            ],
+          },
+        ],
+        temperature: 0.2,
+        maxTokens: LOOK_MAX_TOKENS,
+        enableThinking: false,
+      },
+      input.fetchImpl ?? fetch,
+      input.timeoutMs ?? LOOK_TIMEOUT_MS,
+      input.signal,
+    );
+    if (res.status >= 200 && res.status < 300) {
+      visionText = extractVisionText(res.data);
+      if (visionText === null) failure = "unsupported";
+    } else if (res.status === 400 || res.status === 415 || res.status === 422 || res.status === 501) {
+      // 纯文本本地模型不认 image_url：这是能力缺失而非故障，不透上游正文
+      failure = "unsupported";
+    } else {
+      failure = { reason: `HTTP ${res.status}` };
+    }
+  } catch (err) {
+    // 断连 / 超时 / 中止：look 自己降级，随后的主补全会按同一原因分类报错；这里绝不向上抛 LocalDrawLlmError
+    failure = { reason: err instanceof LocalDrawLlmError ? err.code : err instanceof Error ? err.name : "error" };
+  }
+
+  const blocks: string[] = [];
+  if (visionText) blocks.push(visionText);
+  if (metadata !== null) blocks.push(metadata);
+  if (failure !== null) {
+    blocks.push(
+      failure === "unsupported"
+        ? metadata !== null ? LOOK_FALLBACK_WITH_METADATA : LOOK_FALLBACK_PLAIN
+        : renderTemplate(LOOK_FAILED, { reason: failure.reason }),
+    );
+  }
+  return blocks.join("\n\n");
+}
+
+function dedupe(values: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const v of values) if (v && !out.includes(v)) out.push(v);
+  return out;
+}
+
+/** 用户轮尾部的机械附注：只列可看的 ref，何时调 look 由 agents/local-draw/system.md 交代。 */
+function renderLookNote(inboundRefs: readonly string[], genRefs: readonly string[]): string {
+  const lines = [LOOK_NOTE_HEADER];
+  if (inboundRefs.length > 0) lines.push(`${LOOK_NOTE_INBOUND_LABEL}${inboundRefs.join("、")}`);
+  if (genRefs.length > 0) {
+    lines.push(`${LOOK_NOTE_GEN_LABEL}${genRefs.map((ref, i) => (i === 0 ? `${ref}${LOOK_NOTE_LATEST_MARK}` : ref)).join("、")}`);
+  }
+  return lines.join("\n");
+}
+
+/** 将中文自然语言描述经本地轻量 LLM 规划为通过预检的 Anima 画图请求（不提前写 store）；有可看图片时先经零云端出境 look。 */
 export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDrawPlanResult> {
   const baseUrl = localDrawLlmUrl(input.llmUrl);
   const fetchImpl = input.fetchImpl ?? fetch;
@@ -465,7 +647,16 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
     input.prompts.drawLlm,
     buildAnimaCatalogVars(input.drawBackends, recallQuery, input.prompts.drawModelGuides),
   );
-  let messages = buildBaseMessages(systemPrompt, snap.turns, input.userText);
+
+  // look：本轮附图 / 引用图（只认安全 inbound/）+ 本会话历史出图 genRef（最近一张在前）；三者齐备才挂 look
+  const inboundRefs = dedupe((input.imageRefs ?? []).filter((ref) => INBOUND_REF_RE.test(ref))).slice(0, LOOK_MAX_INBOUND_REFS);
+  const genRefs = dedupe([...snap.turns].reverse().map((t) => t.genRef).filter((g): g is string => Boolean(g)).filter((g) => GEN_REF_RE.test(g)))
+    .slice(0, LOOK_MAX_GEN_REFS);
+  const allowedRefs = [...inboundRefs, ...genRefs.filter((g) => !inboundRefs.includes(g))];
+  const lookSchema = input.mediaRoot ? input.prompts.drawLlmLookToolSchema : undefined;
+  const lookTool: ToolSpec | null = lookSchema && allowedRefs.length > 0 ? { name: "look", schema: lookSchema } : null;
+  const userTurnText = lookTool ? `${input.userText}\n\n${renderLookNote(inboundRefs, genRefs)}` : input.userText;
+  let messages = buildBaseMessages(systemPrompt, snap.turns, userTurnText);
   let clearedHistory = false;
 
   const drawTool: ToolSpec = { name: "draw", schema: input.prompts.drawLlmToolSchema };
@@ -477,12 +668,24 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
     : null;
 
   const callOnce = async (msgs: ChatMsg[], tools: readonly ToolSpec[]): Promise<unknown> => {
-    let res = await requestCompletion(baseUrl, msgs, tools, fetchImpl, timeoutMs, input.signal);
-    // HTTP 400（常见于 8k 上下文溢出）且携带了历史时：自动清历史重试 1 次
+    let res = await requestCompletion(
+      baseUrl,
+      { messages: msgs, tools, temperature: 0.4, maxTokens: 3072, enableThinking: true },
+      fetchImpl,
+      timeoutMs,
+      input.signal,
+    );
+    // HTTP 400（常见于 8k 上下文溢出）且携带了历史时：自动清历史重试 1 次（look 视觉请求不走这里，其 400 绝不清历史）
     if (res.status === 400 && snap.turns.length > 0 && !clearedHistory && msgs.length > 2) {
       clearedHistory = true;
-      messages = buildBaseMessages(systemPrompt, [], input.userText);
-      res = await requestCompletion(baseUrl, messages, tools, fetchImpl, timeoutMs, input.signal);
+      messages = buildBaseMessages(systemPrompt, [], userTurnText);
+      res = await requestCompletion(
+        baseUrl,
+        { messages, tools, temperature: 0.4, maxTokens: 3072, enableThinking: true },
+        fetchImpl,
+        timeoutMs,
+        input.signal,
+      );
     }
     if (res.status < 200 || res.status >= 300) {
       throw new LocalDrawLlmError("http_error", `local draw LLM HTTP ${res.status}: ${(res.text ?? "").slice(0, 200)}`);
@@ -490,46 +693,85 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
     return res.data;
   };
 
+  /** 执行一次 look 调用：参数闸 → lookLocalDrawImage；失败一律转成工具错误文本交模型自纠，绝不打断规划。 */
+  const execLookCall = async (rawArg: unknown): Promise<string> => {
+    let parsed: unknown = rawArg;
+    if (typeof rawArg === "string") {
+      try {
+        parsed = JSON.parse(rawArg);
+      } catch {
+        parsed = undefined;
+      }
+    }
+    const ref = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { ref?: unknown }).ref : undefined;
+    const question = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { question?: unknown }).question : undefined;
+    if (typeof ref !== "string" || !ref.trim() || (question !== undefined && typeof question !== "string")) return LOOK_ARGS_INVALID;
+    try {
+      return await lookLocalDrawImage({
+        ref,
+        ...(typeof question === "string" && question.trim() ? { question: question.trim().slice(0, 200) } : {}),
+        allowedRefs,
+        mediaRoot: input.mediaRoot!,
+        llmUrl: baseUrl,
+        prompts: input.prompts,
+        fetchImpl,
+        signal: input.signal,
+      });
+    } catch (err) {
+      return err instanceof Error && !(err instanceof LocalDrawLlmError) ? err.message : renderTemplate(LOOK_FAILED, { reason: "fence" });
+    }
+  };
+
   let lastError = "";
-  let tagRounds = 0;
+  let preDrawRounds = 0;
   let drawAttempts = 0;
   while (drawAttempts < MAX_DRAW_ATTEMPTS) {
-    const tools = tagsTool && tagRounds < MAX_TAG_ROUNDS ? [drawTool, tagsTool] : [drawTool];
+    // 出图前工具（tags / look）共享轮次预算，用满后 tools 收敛为仅 [draw]
+    const preDrawOpen = preDrawRounds < MAX_PRE_DRAW_ROUNDS;
+    const tools: ToolSpec[] = [drawTool];
+    if (preDrawOpen) {
+      if (lookTool) tools.push(lookTool);
+      if (tagsTool) tools.push(tagsTool);
+    }
     const data = await callOnce(messages, tools);
 
-    const tagsTurn = tagsTool && tagRounds < MAX_TAG_ROUNDS ? extractTagsToolCalls(data) : null;
-    if (tagsTurn) {
+    const preDraw = preDrawOpen ? extractPreDrawToolCalls(data) : null;
+    if (preDraw) {
+      const roundIndex = preDrawRounds;
+      preDrawRounds += 1;
       const normalizedCalls: AssistantToolCall[] = [];
       const toolResults: ChatMsg[] = [];
-      for (let i = 0; i < tagsTurn.calls.length; i++) {
-        const call = tagsTurn.calls[i]!;
-        const id = typeof call.id === "string" && call.id.trim() ? call.id : `call_tags_${tagRounds}_${i}`;
+      for (let i = 0; i < preDraw.calls.length; i++) {
+        const call = preDraw.calls[i]!;
+        const name = typeof call.function?.name === "string" ? call.function.name : "tool";
+        const id = typeof call.id === "string" && call.id.trim() ? call.id : `call_${name}_${roundIndex}_${i}`;
         const rawArg = call.function?.arguments;
         const argStr = typeof rawArg === "string" ? rawArg : JSON.stringify(rawArg ?? {});
-        normalizedCalls.push({
-          id,
-          type: "function",
-          function: { name: "tags", arguments: argStr },
-        });
+        normalizedCalls.push({ id, type: "function", function: { name, arguments: argStr } });
         let resultText: string;
-        if (typeof rawArg === "string") {
-          try {
-            const parsed: unknown = JSON.parse(rawArg);
-            resultText = lookupDanbooruTags(input.tagsCsv!, parsed, input.prompts.messages);
-          } catch {
-            resultText = "tool arguments is not valid JSON";
+        if (name === "look" && lookTool) {
+          resultText = await execLookCall(rawArg);
+        } else if (name === "tags" && tagsTool && input.tagsCsv) {
+          if (typeof rawArg === "string") {
+            try {
+              const parsed: unknown = JSON.parse(rawArg);
+              resultText = lookupDanbooruTags(input.tagsCsv, parsed, input.prompts.messages);
+            } catch {
+              resultText = "tool arguments is not valid JSON";
+            }
+          } else {
+            resultText = lookupDanbooruTags(input.tagsCsv, rawArg, input.prompts.messages);
           }
         } else {
-          resultText = lookupDanbooruTags(input.tagsCsv!, rawArg, input.prompts.messages);
+          resultText = `unknown tool: ${name}`;
         }
         toolResults.push({ role: "tool", tool_call_id: id, content: resultText });
       }
       messages = [
         ...messages,
-        { role: "assistant", content: tagsTurn.content, tool_calls: normalizedCalls },
+        { role: "assistant", content: preDraw.content, tool_calls: normalizedCalls },
         ...toolResults,
       ];
-      tagRounds += 1;
       continue;
     }
 
@@ -655,8 +897,7 @@ export async function planLocalDrawDirect(
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await requestCompletion(
       baseUrl,
-      messages,
-      [{ name: "draw", schema: input.prompts.drawDirectToolSchema }],
+      { messages, tools: [{ name: "draw", schema: input.prompts.drawDirectToolSchema }], temperature: 0.4, maxTokens: 3072, enableThinking: true },
       fetchImpl,
       timeoutMs,
       input.signal,

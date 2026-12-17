@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { PromptSet } from "../prompt/index.ts";
 import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
+import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import { ComfyBusy, comfyUrl as normalizeComfyUrl, execGraph, runExclusive, type DrawStage } from "../tools/draw/engine.ts";
 import type { DrawBackend, DrawWorkingVariant } from "../tools/draw/backends/types.ts";
 import {
@@ -75,17 +76,55 @@ export function drawCommandAllowed(
 
 /**
  * 解析 /draw 机械命令：
+ * - 先剥掉 `[图片 xxx]` 占位符（发图时附带 /draw 的形态；与 isDrawCommandText 同口径），再按 `^` 锚定判定；
  * - 大小写不敏感（/draw / /DRAW），支持全角空格与多行正文；
- * - 不误拦截 /drawing 等前缀相似词；
+ * - 不误拦截 /drawing 等前缀相似词，也不碰 /draw-direct（命令名后须为空白或结束）；
  * - 仅当命令体恰好为 reset/重置/新图/清空（无后续正文）时判为 reset。
  */
 export function parseDrawCommand(raw: string): DrawCommand | null {
-  const match = /^\/draw(?=$|[\s\u3000])([\s\S]*)$/i.exec(raw);
+  // 只有真剥掉了占位符才顺手去掉随之暴露的前导空白；纯文字仍按 ^ 锚定（前导空格的 "/draw x" 照旧放行）
+  const stripped = raw.replace(IMAGE_PLACEHOLDER_RE, "");
+  const candidate = stripped === raw ? raw : stripped.replace(/^[\s\u3000]+/, "");
+  const match = /^\/draw(?=$|[\s\u3000])([\s\S]*)$/i.exec(candidate);
   if (!match) return null;
-  const body = match[1].replace(/^[\s\u3000]+|[\s\u3000]+$/g, "");
+  // 占位符剥掉后残留的连续横向空白收敛成一个空格（换行保持原样，多行描述不被压扁）
+  const body = match[1].replace(/^[\s\u3000]+|[\s\u3000]+$/g, "").replace(/[\t\u3000 ]{2,}/g, " ");
   if (!body) return { kind: "usage" };
   if (RESET_TOKENS.has(body.toLowerCase())) return { kind: "reset" };
   return { kind: "draw", text: body };
+}
+
+/** 入站 `[图片 xxx]` 占位符（含正文中间的）；/draw 剥掉它再识别，/draw-direct 不剥。 */
+const IMAGE_PLACEHOLDER_RE = /\[图片\s+[^\]]+\]/g;
+
+/** 可交给本地 /draw `look` 的入站图：inbound/ 直系文件、文件名以字母数字开头、图片后缀（杜绝 `..`、子目录与非图片）。 */
+const DRAW_IMAGE_REF_RE = /^inbound\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|gif|webp|bmp|tiff?)$/i;
+
+/** 单轮最多交给 look 的附图数（引用图 + 占位符；本地 8k 上下文，多了也看不过来）。 */
+const MAX_DRAW_IMAGE_REFS = 6;
+
+/**
+ * 是否 /draw 命令文本：先剥掉 `[图片 xxx]` 占位符再判定（与 isMetaCommand 同款；发图时附带 /draw 的形态）。
+ * 严格排除 /draw-direct：带占位符前缀的 /draw-direct 不剥、不放行，静默走普通聊天链路。
+ */
+export function isDrawCommandText(raw: string): boolean {
+  return parseDrawCommand(raw) !== null;
+}
+
+/**
+ * 抽出本轮可交给本地 `look` 看的图：正文里的 `[图片 inbound/…]` 占位符（严格按 IMAGE_REF_PATTERN，先出现先列）
+ * 与被引消息的 `quoted.images`，都只收安全形状的 `inbound/*`——手打的 `gen/…`、`../`、目录穿越、非图片后缀一律丢弃，
+ * 去重且最多 MAX_DRAW_IMAGE_REFS 张。
+ */
+export function extractDrawImageRefs(text: string, quotedImages?: readonly string[]): string[] {
+  const refs: string[] = [];
+  const push = (ref: unknown): void => {
+    if (typeof ref !== "string" || !DRAW_IMAGE_REF_RE.test(ref) || refs.includes(ref)) return;
+    if (refs.length < MAX_DRAW_IMAGE_REFS) refs.push(ref);
+  };
+  for (const match of text.matchAll(IMAGE_REF_PATTERN)) push(match[1]);
+  for (const ref of quotedImages ?? []) push(ref);
+  return refs;
 }
 
 export type DrawDirectCommand =
@@ -142,7 +181,7 @@ export function parseDrawDirectCommand(raw: string): DrawDirectCommand | null {
 export interface LocalDrawCommandDeps {
   mediaRoot: string;
   prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages"> &
-    Partial<Pick<PromptSet, "drawLlmTagsToolSchema" | "drawModelGuides">>;
+    Partial<Pick<PromptSet, "drawLlmTagsToolSchema" | "drawLlmLookToolSchema" | "drawModelGuides">>;
   tagsCsv?: string;
   store: LocalDrawSessionStore;
   inFlightChats?: Set<string>;
@@ -184,8 +223,8 @@ export interface LocalDrawPipelineContext {
   /** 端点校验与在途检查通过后才调用（保持与 /draw 相同的锁内规划时序）。 */
   plan: () => Promise<{ resolved: ResolvedDrawRequest }>;
   bypass?: LocalDrawBypass | null;
-  /** 出图落盘成功后的钩子（/draw 用它回写增量上下文；/draw-direct 无状态不传）。 */
-  onSuccess?: () => void;
+  /** 出图落盘成功后的钩子（入参为 gen/… 路径；/draw 用它回写增量上下文与 genRef，/draw-direct 无状态不传）。 */
+  onSuccess?: (media: string) => void;
   logLabel: string;
 }
 
@@ -258,8 +297,9 @@ async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: Local
     const file = `${Date.now()}-${randomUUID()}.png`;
     writeFileSync(join(dir, file), png, { flag: "wx" });
 
-    ctx.onSuccess?.();
-    return { media: `gen/${file}` };
+    const media = `gen/${file}`;
+    ctx.onSuccess?.(media);
+    return { media };
   } catch (err) {
     if (err instanceof DrawDisabledBeforeSubmitError) {
       return { text: messages["cmd_draw_disabled"] ?? "本地画图已关闭。" };
@@ -286,7 +326,14 @@ async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: Local
 
 export async function runLocalDrawCommand(
   deps: LocalDrawCommandDeps,
-  ctx: { chatKey: string; sessionKey?: string; command: DrawCommand; bypass?: LocalDrawBypass | null },
+  ctx: {
+    chatKey: string;
+    sessionKey?: string;
+    command: DrawCommand;
+    bypass?: LocalDrawBypass | null;
+    /** 本轮附图 / 引用图（extractDrawImageRefs 抽出的安全 inbound/*），供本地模型零云端出境 look。 */
+    imageRefs?: readonly string[];
+  },
 ): Promise<LocalDrawCommandResult> {
   const messages = deps.prompts.messages;
   const sessionKey = ctx.sessionKey ?? ctx.chatKey;
@@ -317,13 +364,15 @@ export async function runLocalDrawCommand(
         store: deps.store,
         fetchImpl: deps.fetchImpl,
         signal: deps.signal,
+        mediaRoot: deps.mediaRoot,
+        imageRefs: ctx.imageRefs,
       });
       plan = planned;
       return planned;
     },
-    onSuccess: () => {
-      // 仅在出图成功且 generation 未被并发 reset 推进时落库增量上下文
-      if (plan) deps.store.append(sessionKey, { user: ctx.command.text, argsJson: plan.argsJson, at: Date.now() }, plan.generation);
+    onSuccess: (media) => {
+      // 仅在出图成功且 generation 未被并发 reset 推进时落库增量上下文；genRef 供同会话下一轮 look 看上一张
+      if (plan) deps.store.append(sessionKey, { user: ctx.command.text, argsJson: plan.argsJson, at: Date.now(), genRef: media }, plan.generation);
     },
   });
 }

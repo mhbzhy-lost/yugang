@@ -2,8 +2,8 @@
  * 机械 `/` 指令统一路由器（闸前通道，不进模型、不进 gate、不进 conversation）。
  *
  * 拦截顺序本身就是权限闸（Review Focus #3），不得调换：
- *   ① 非 `/` 且非 /meta → 放行给闸前链路；
- *   ② /draw → 主人或 DRAW_GROUPS 白名单群放行（命中即剔除 recent，防敏感描述泄入云端）；非白名单非主人 null；
+ *   ① 非 `/` 且非 /meta、非带 [图片 ...] 占位符前缀的 /draw → 放行给闸前链路；
+ *   ② /draw → 主人或 DRAW_GROUPS 白名单群放行（命中即同步剔除 recent，再取回执会话，防敏感描述泄入云端）；非白名单非主人 null；
  *   ③ 非主人其余一律静默 null（不剔除 recent）；
  *   ④ 先取回执落点会话（切换人格前定落点）；
  *   ⑤ 主人 /draw-direct；⑥ 主人 /meta；
@@ -25,6 +25,8 @@ import type { DrawWorkingVariant } from "../tools/draw/backends/types.ts";
 import type { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
 import {
   drawCommandAllowed,
+  extractDrawImageRefs,
+  isDrawCommandText,
   parseDrawCommand,
   parseDrawDirectCommand,
   runLocalDrawCommand,
@@ -162,25 +164,34 @@ async function sendDrawResult(
 /** 统一机械命令入口（平台无关消息）：返回回执文本表示已拦截（不再进闸前链路），返回 null 表示放行。 */
 export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
   return async function handleCommand(msg: ChannelMessage, bypass?: CommandBypass): Promise<string | null> {
-    // ① 非 `/` 且非 /meta（/meta 可带 [图片 ...] 占位符前缀）：放行
+    // ① 非 `/` 且非 /meta（/meta 可带 [图片 ...] 占位符前缀）、非带占位符前缀的 /draw：放行。
+    //   /draw-direct 保持 ^ 锚定不剥占位符，带图前缀的 /draw-direct 不在此被拦。
     const isMetaCmd = isMetaCommand(msg.text);
-    if (!msg.text.startsWith("/") && !isMetaCmd) return null;
+    const isDrawCmd = isDrawCommandText(msg.text);
+    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd) return null;
     // 主人判定按消息所在平台取号（isMasterUserOn）：平台无法判定时只在恰好配了一个平台的主人时回退比对
     const isMaster = isMasterUserOn(deps.master, platformOfChatKey(msg.chatKey), msg.userId);
     const fish = deps.getFish();
 
     // ② /draw 机械命令（主人或 DRAW_GROUPS 白名单群，闸前直通本地无审查 Anima 链路，不进云端主模型）：
-    //   命中后立即从 recent / recentBySender 剔除原文，防止后续群聊把敏感描述带给云端模型。
+    //   命中后立即（同步，在 await conversationFor 之前）从 recent / recentBySender 剔除原文，杜绝异步窗口里
+    //   后续群聊把敏感描述带给云端模型；本轮附图 / 引用图只以安全 inbound/* 交给本地 look，零云端出境。
     const drawCommand = parseDrawCommand(msg.text);
     if (drawCommand) {
       if (!drawCommandAllowed(msg.userId, msg.groupId, deps.master, Array.from(deps.drawGroups), platformOfChatKey(msg.chatKey))) return null;
-      const conv = await deps.conversationFor(msg.chatKey);
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+      const conv = await deps.conversationFor(msg.chatKey);
       const cmdKey = String(msg.messageId ?? Date.now());
       const sessionKey = isGroupChatKey(msg.chatKey) ? `${msg.chatKey}:${msg.userId}` : msg.chatKey;
       const drawResult = await (deps.runLocalDraw ?? runLocalDrawCommand)(
         { ...drawDepsOf(deps, conv, cmdKey, "cmd-draw", new Set<string>()), prompts: fish.prompts, store: deps.getLocalDrawStore() },
-        { chatKey: msg.chatKey, sessionKey, command: drawCommand, bypass: toLocalDrawBypass(bypass) },
+        {
+          chatKey: msg.chatKey,
+          sessionKey,
+          command: drawCommand,
+          bypass: toLocalDrawBypass(bypass),
+          imageRefs: extractDrawImageRefs(msg.text, msg.quoted?.images),
+        },
       );
       return sendDrawResult(deps, conv, msg, drawResult, "cmd-draw");
     }
