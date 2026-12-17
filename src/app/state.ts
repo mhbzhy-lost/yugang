@@ -56,6 +56,7 @@ import type { TtsConfig } from "../tts.ts";
 import { createChatlog } from "../records/chatlog.ts";
 import { createUsageLedger } from "../records/usage.ts";
 import { createConfigLoader } from "../fish-config.ts";
+import { AsrUnavailableError, createAsrClient, type AsrClient } from "../asr.ts";
 import { createInFlightTracker } from "../round-guard.ts";
 import { createCompactQueue, createSentStore } from "./runtime-helpers.ts";
 
@@ -194,6 +195,19 @@ console.log(`[鱼缸] 数据目录 ${HOME}（仓库根 ${REPO_ROOT}）`);
 cleanupStaleVideoTemps(); // 清掉上次被打断的抽帧临时目录（正常路径在 finally 里删）
 
 export const modelSelection = loadFishModels();
+
+/** 统一 ASR 客户端（models.asr 全局独占角色；未配置角色则 undefined = 语音不转写）。缺凭据时仍构造，
+ *  但 voiceAsrEnabled 恒为 false、客户端自身也 no_key 零请求。供 onebot 消费并预留给 Phase 2 的 video 音轨。 */
+export const asrClient: AsrClient | undefined = modelSelection.asr
+  ? createAsrClient(modelSelection.asr, {
+      onUsage: (event) => {
+        console.log(`[鱼缸] ASR ${event.provider}/${event.modelId} ${event.format} ${event.latencyMs}ms tokens=${event.totalTokens}`);
+      },
+    })
+  : undefined;
+if (modelSelection.asr && !modelSelection.asr.apiKey) {
+  console.warn("[鱼缸] ⚠ models.asr 缺少凭据，入站语音识别将跳过并降级为占位");
+}
 
 export const config = {
   onebotUrl: process.env.ONEBOT_WS_URL ?? "ws://127.0.0.1:3001",
@@ -471,6 +485,20 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
   // 出站配速下沉到 onebot 发送层（终验 #3）：每条物理消息实际发送前按会话等待，
   // 热读取 fishConfig（改配置下一拍生效）；0 = 关闭
   pacingSeconds: () => fishConfig().config.sendPacingSeconds,
+  // 入站语音转写：热读 fish.config.asr.enabled，缺 models.asr 凭据时恒 false（零 get_record / 零下载 / 零 ASR 请求）
+  voiceAsrEnabled: () => Boolean(modelSelection.asr?.apiKey) && fishConfig().config.asr.enabled !== false,
+  transcribeVoice: asrClient
+    ? async (audio, signal) => {
+        try {
+          const result = await asrClient.transcribeAudio({ ...audio, maxSeconds: fishConfig().config.asr.maxSeconds }, signal);
+          return { ok: true as const, text: result.text, empty: result.empty };
+        } catch (error) {
+          if (error instanceof AsrUnavailableError) return { ok: false as const, reason: error.reason };
+          // 其它异常（含预算取消）：不透出任何上游文本，只报类别，由 onebot 降级 [语音]
+          return { ok: false as const, reason: error instanceof Error && error.name === "AbortError" ? "timeout" : "error" };
+        }
+      }
+    : undefined,
 });
 
 // ── 多平台适配器注册表（src/app/adapters.ts 装配）：入站汇流、出站按会话键路由，QQ 只是其中一个平台 ──
