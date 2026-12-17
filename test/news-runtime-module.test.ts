@@ -9,8 +9,10 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Fish } from "../src/harness.ts";
 import { createNewsModule, createNewsPublisher } from "../src/external/news-runtime.ts";
 import { newsRunKeyOf, type NewsRunRecord } from "../src/external/news-runs.ts";
+import { localDay } from "../src/records/usage.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
+import type { SandboxClient } from "../src/sandbox/client.ts";
 
 test("createNewsModule 导入与构造无副作用：无 freezes / assertAdmission / holdBurstForNews，fishOptions 不注入 newsPrepare，未启动时 onStop 幂等", async () => {
   const mod = createNewsModule({
@@ -74,9 +76,10 @@ test("createNewsPublisher：enqueue 走 recordTranscript，drain 只冲目标会
 
 test("onStart 非阻塞：存量账恢复在后台异步进行，启动立即返回；onStop 能中止恢复中任务；恢复期调度器不与恢复撞车", async () => {
   const session = createSession(new MemoryStorage());
-  const DAY = "2026-12-16";
   const prompts = loadPrompts(PROMPT_ROOT);
-  let now = new Date(`${DAY}T10:00:00+08:00`).getTime();
+  // 账本日必须取真实今天：recover() 把非今日的 running 账判为 stale_day，写死日期隔天起就会误判
+  let now = Date.now();
+  const DAY = localDay(now);
   const seed: NewsRunRecord[] = [
     { localDay: DAY, targetGroup: "10001", state: "running", startedAt: now - 60_000, attempts: 0, conversationId: "7", effectivePersona: "默认", mappingKey: "qq:group:10001" },
     { localDay: DAY, targetGroup: "10002", state: "running", startedAt: now - 60_000, attempts: 0, conversationId: "8", effectivePersona: "默认", mappingKey: "qq:group:10002" },
@@ -144,9 +147,9 @@ test("onStart 非阻塞：存量账恢复在后台异步进行，启动立即返
 
 test("bindExisting 先校验 GROUPS 白名单：移出白名单的群拒绝绑定返回 undefined，不查会话、不改写、不向群外发早报", async () => {
   const session = createSession(new MemoryStorage());
-  const DAY = "2026-12-16";
   const prompts = loadPrompts(PROMPT_ROOT);
-  const now = new Date(`${DAY}T10:00:00+08:00`).getTime();
+  const now = Date.now();
+  const DAY = localDay(now);
   const outsider: NewsRunRecord = { localDay: DAY, targetGroup: "888001", state: "running", startedAt: now - 60_000, attempts: 0, conversationId: "7", effectivePersona: "默认", mappingKey: "qq:group:888001" };
   await session.commit(async (tx) => {
     const doc = await tx.doc((await import("../src/external/news-runs.ts")).NewsRunsDoc);
@@ -190,4 +193,124 @@ test("bindExisting 先校验 GROUPS 白名单：移出白名单的群拒绝绑�
   const after = await store.read(DAY, "888001");
   assert.equal(after?.state, "failed", `白名单外存量 running 必须收口：${JSON.stringify(after)}`);
   assert.equal(after?.error, "conversation_missing");
+});
+
+test("沙盒模式接线：注入沙盒客户端后候选池放宽到 60 条、源料落沙盒 news/、播报日期与 search 凭据透传给编辑，成品照常发布", async () => {
+  const session = createSession(new MemoryStorage());
+  const prompts = loadPrompts(PROMPT_ROOT);
+  // 时点取「现在 - 30 分钟」落在调度器 2h 补跑窗内（启动即补跑，不等真实定时）
+  const nowDate = new Date();
+  const slotDate = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), nowDate.getHours(), nowDate.getMinutes() - 30);
+  const slot = `${String(slotDate.getHours()).padStart(2, "0")}:${String(slotDate.getMinutes()).padStart(2, "0")}`;
+  const DAY = localDay(nowDate.getTime());
+  const GROUP = "10001";
+
+  // fetch 桩：/genshin 回 45 条（配置 perTopicInput=10；内联模式只拿得到 10 条，沙盒模式应放宽到 45 条）
+  const realFetch = globalThis.fetch;
+  const realDailyhot = process.env.DAILYHOT_BASE_URL;
+  process.env.DAILYHOT_BASE_URL = "http://dailyhot.test:6688";
+  const seen: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    seen.push(url);
+    if (url !== "http://dailyhot.test:6688/genshin") return new Response("not found", { status: 404 });
+    return new Response(
+      JSON.stringify({
+        code: 200,
+        updateTime: new Date().toISOString(),
+        data: Array.from({ length: 45 }, (_, i) => ({ id: String(i), title: `原神热帖 ${i}`, url: `https://acg.test/${i}`, timestamp: Date.now() - i * 1000 })),
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+  const writes: Array<{ sessionId: string; path: string; content: string }> = [];
+  const sandboxClient = {
+    write: async (req: { sessionId: string; path: string; content: string }) => {
+      writes.push(req);
+      return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") };
+    },
+  } as unknown as SandboxClient;
+  const enqueued: string[] = [];
+  const llmCalls: Array<{ tools: string[]; task: string }> = [];
+  const REF = { provider: "faux", modelId: "faux-news" };
+  let searchDepsResolved = 0;
+  try {
+    const base = session as unknown as { snapshot: (...a: unknown[]) => Promise<unknown>; commit: (...a: unknown[]) => Promise<unknown> };
+    const harness = {
+      snapshot: base.snapshot.bind(session),
+      commit: base.commit.bind(session),
+      conversation: async (id: number) => ({ id }) as never,
+    } as unknown as Fish["harness"];
+    const fish = {
+      harness,
+      prompts,
+      personas: [],
+      enqueue: async (_id: number, payload: { items: string[] }) => { enqueued.push(...payload.items); },
+      drain: async () => 1,
+    } as unknown as Fish;
+    const mod = createNewsModule({
+      ctx: BACKGROUND_CONTEXT,
+      getFish: () => fish,
+      getNewsConfig: () => ({ topics: [{ name: "原神", sources: ["genshin"], keywords: ["原神"], exclude: [] }], perTopicInput: 10, perTopicOutput: 3, at: slot, targetGroup: GROUP }),
+      qqGroupAllowed: () => true,
+      conversationFor: async () => ({ id: 7 }) as never,
+      personaOfChatKey: async () => ({ persona: "默认", effective: "默认" }),
+      conversations: new Map(),
+      chatKeys: new Map(),
+      mappingKeys: new Map(),
+      conversationDrainable: () => true,
+      models: {
+        getModel: (provider: string, modelId: string) =>
+          provider === REF.provider && modelId === REF.modelId ? { id: modelId, provider, api: "openai-completions", reasoning: true } : undefined,
+        streamSimple: (_model: unknown, context: { tools?: unknown[]; messages: Array<{ content: unknown }> }) => ({
+          result: async () => {
+            llmCalls.push({ tools: (context.tools ?? []).map((tool) => (tool as { name: string }).name), task: String(context.messages[0]!.content) });
+            return {
+              role: "assistant",
+              content: [{ type: "toolCall", id: "c1", name: "submit_news_digest", arguments: { sections: [{ topic: "原神", items: [{ summary: "原神新版本热帖汇总", sourceRef: "0" }] }], closing: "就这些" } }],
+              stopReason: "toolUse",
+              api: "faux",
+              provider: REF.provider,
+              model: REF.modelId,
+              timestamp: Date.now(),
+            };
+          },
+        }),
+      } as never,
+      chainOf: () => [{ providerId: REF.provider, modelId: REF.modelId } as never],
+      recordUsage: () => {},
+      sandboxClient: () => sandboxClient,
+      searchDeps: () => {
+        searchDepsResolved += 1;
+        return { searchKey: "sk-news-verify" };
+      },
+    });
+    await mod.afterOpenFish!();
+    await mod.onStart!();
+    const store = (await import("../src/external/news-runs.ts")).createNewsRunStore(harness as never, BACKGROUND_CONTEXT);
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && (await store.read(DAY, GROUP))?.state !== "done") {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await mod.onStop!();
+    assert.equal((await store.read(DAY, GROUP))?.state, "done", "沙盒模式成品照常落账发布");
+
+    // 取料：沙盒模式把 perTopicInput 从 10 放宽到 NEWS_SANDBOX_PER_TOPIC_INPUT（60），45 条全部进候选池
+    assert.deepEqual(seen, ["http://dailyhot.test:6688/genshin"]);
+    assert.deepEqual(writes.map((write) => write.path), ["news/topic-1.md", "news/index.md"], "源料按 topic 落盘 + 索引");
+    assert.equal(writes[0]!.content.split("\n").filter((line) => line.startsWith("[")).length, 45, "候选池放宽到 45 条而不是配置的 10 条");
+    assert.ok(writes.every((write) => !write.content.includes("https://")), "沙盒源料绝不含 URL");
+    assert.match(writes[0]!.sessionId, /^[0-9a-f]{32}$/);
+    // 编辑任务：播报日期 + 四件套工具面（沙盒两腿 + search + submit）
+    assert.equal(llmCalls.length, 1);
+    assert.ok(llmCalls[0]!.task.startsWith(`播报日期：${DAY}\n`), llmCalls[0]!.task);
+    assert.deepEqual(llmCalls[0]!.tools, ["sandbox_read", "sandbox_grep", "search", "submit_news_digest"]);
+    assert.equal(searchDepsResolved, 1, "搜索凭据在改写期才解析一次");
+    assert.equal(enqueued.length, 1);
+    assert.ok(enqueued[0]!.includes("原神新版本热帖汇总（原神）") && enqueued[0]!.includes("https://acg.test/0"), `出站链接仍唯一由宿主索引渲染：${enqueued[0]}`);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (realDailyhot === undefined) delete process.env.DAILYHOT_BASE_URL;
+    else process.env.DAILYHOT_BASE_URL = realDailyhot;
+  }
 });

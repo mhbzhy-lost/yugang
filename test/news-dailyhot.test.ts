@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,6 +14,7 @@ import {
   type NewsSourceId,
 } from "../src/external/news-client.ts";
 import { NEWS_DEFAULTS, NEWS_SOURCES, loadFishConfig } from "../src/fish-config.ts";
+import { REPO_ROOT } from "../src/paths.ts";
 
 const DAILYHOT_SOURCE_IDS = [
   "36kr",
@@ -27,9 +28,18 @@ const DAILYHOT_SOURCE_IDS = [
   "yystv",
   "bilibili_hot",
   "zhihu_hot",
+  "acfun",
+  "ngabbs",
+  "miyoushe",
+  "genshin",
+  "starrail",
+  "honkai",
 ] as const satisfies readonly NewsSourceId[];
 
-test("news-client：登记 11 个 DailyHotApi 源、路由与中文显示名，默认 topic 换用社区源", () => {
+/** 2026-12-17 接入的 6 个二次元 / 二游源（生产 yugang-dailyhot:6688 实测）。 */
+const ACG_SOURCE_IDS = ["acfun", "ngabbs", "miyoushe", "genshin", "starrail", "honkai"] as const satisfies readonly NewsSourceId[];
+
+test("news-client：登记 17 个 DailyHotApi 源（含 6 个二次元/二游源）、路由与中文显示名，默认 topic 换用社区源", () => {
   assert.equal(DEFAULT_DAILYHOT_API_ROOT, "http://127.0.0.1:6688");
   assert.deepEqual(DAILYHOT_ROUTES, {
     "36kr": "/36kr",
@@ -43,7 +53,14 @@ test("news-client：登记 11 个 DailyHotApi 源、路由与中文显示名，�
     yystv: "/yystv",
     bilibili_hot: "/bilibili",
     zhihu_hot: "/zhihu",
+    acfun: "/acfun",
+    ngabbs: "/ngabbs",
+    miyoushe: "/miyoushe",
+    genshin: "/genshin",
+    starrail: "/starrail",
+    honkai: "/honkai",
   });
+  assert.equal(Object.keys(DAILYHOT_ROUTES).length, 17);
   assert.deepEqual(
     [...NEWS_SOURCES].sort(),
     [...NEWS_SOURCE_IDS].sort(),
@@ -52,18 +69,27 @@ test("news-client：登记 11 个 DailyHotApi 源、路由与中文显示名，�
     assert.ok(NEWS_SOURCES.includes(id), `NEWS_SOURCES 缺 ${id}`);
     assert.ok(NEWS_SOURCE_LABELS[id as NewsSourceId], `缺 ${id} 显示名`);
   }
-  // 旧枚举保留兼容
+  // 旧枚举保留兼容（people 人民网已停更，仅兼容老配置）
   for (const legacy of ["60s", "jiemian", "huxiu", "ithome", "people", "zhihu_daily", "weibo_hot", "baidu_hot"] as const) {
     assert.ok(NEWS_SOURCES.includes(legacy), `NEWS_SOURCES 缺旧源 ${legacy}`);
   }
   const defaultSources = new Set(NEWS_DEFAULTS.topics.flatMap((t) => [...t.sources]));
-  assert.ok(!defaultSources.has("jiemian") && !defaultSources.has("60s"));
+  assert.ok(!defaultSources.has("jiemian") && !defaultSources.has("60s") && !defaultSources.has("people"), "停更的人民网与已退役源不在缺省里");
   for (const id of ["36kr", "geekpark", "thepaper", "qq_news", "sina_news", "yystv", "bilibili_hot"] as const) {
     assert.ok(defaultSources.has(id), `默认 topics 缺 ${id}`);
   }
+  for (const id of ACG_SOURCE_IDS) assert.ok(defaultSources.has(id), `默认趣闻二次元缺二次元/二游源 ${id}`);
+  const acg = NEWS_DEFAULTS.topics.find((t) => t.name === "趣闻二次元")!;
+  assert.ok(acg.sources.includes("weibo_hot"), "保留微博热搜兼顾漫展 / cos（同时维持 sixty + dailyhot 双服务探测契约）");
+  for (const keyword of ["cos", "cosplay", "漫展", "手办", "二游", "原神", "星穹铁道", "崩坏", "明日方舟", "终末地", "绝区零", "鸣潮", "碧蓝档案", "蔚蓝档案"]) {
+    assert.ok(acg.keywords.includes(keyword), `趣闻二次元关键词缺 ${keyword}`);
+  }
+  assert.deepEqual(acg.exclude, ["明星", "综艺", "出轨", "官宣恋情", "红毯", "颁奖礼", "八卦", "热搜第一"]);
+  assert.deepEqual(NEWS_DEFAULTS.topics.find((t) => t.name === "时政")!.sources, ["thepaper", "qq_news", "sina_news"]);
   assert.equal(newsSourceLabelOf("36kr"), "36氪");
   assert.equal(newsSourceLabelOf("thepaper"), "澎湃");
   assert.equal(newsSourceLabelOf("yystv"), "游研社");
+  assert.deepEqual(ACG_SOURCE_IDS.map((id) => newsSourceLabelOf(id)), ["AcFun", "NGA", "米游社", "原神", "星穹铁道", "崩坏3"]);
 });
 
 test("news-client：DailyHotApi 取数——mobileUrl 回退、脏 URL 丢弃、单源空/非数组判失败", async () => {
@@ -116,18 +142,22 @@ test("news-client：DailyHotApi 取数——mobileUrl 回退、脏 URL 丢弃、
       url: "https://www.36kr.com/p/1001",
       source: "36kr",
       publishedAt: new Date(1797281265271).toISOString(),
+      dateKnown: true,
+      summary: "桌面操控能力升级",
     },
     {
       title: "仅含 mobileUrl 的条目",
       url: "https://m.36kr.com/p/1002",
       source: "36kr",
       publishedAt: "2026-12-15T01:00:00.000Z",
+      dateKnown: true,
     },
     {
       title: "主 URL 非法但 mobileUrl 合法",
       url: "https://m.36kr.com/p/1003",
       source: "36kr",
       publishedAt: fixedNow.toISOString(),
+      dateKnown: false,
     },
   ]);
   const health = client.health();
@@ -143,10 +173,59 @@ test("news-client：DailyHotApi 取数——mobileUrl 回退、脏 URL 丢弃、
   ]);
 });
 
+test("news-client：6 个二次元/二游源（AcFun / NGA / 米游社 / 原神 / 星穹铁道 / 崩坏3）按各自路由取数，带简介与日期已知标记", async () => {
+  const fixedNow = new Date("2026-12-17T02:30:00.000Z");
+  const seen: string[] = [];
+  const json = (body: unknown): Response =>
+    new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  const entry = (id: number, title: string, extra: Record<string, unknown> = {}): Record<string, unknown> =>
+    ({ id: String(id), title, url: `https://acg.test/${id}`, timestamp: 1797281265271, ...extra });
+  const data: Record<string, unknown[]> = {
+    acfun: [entry(1, "AcFun 番剧区新番讨论"), entry(2, "AcFun 无时间戳条目", { timestamp: undefined })],
+    ngabbs: [entry(3, "NGA 新版讨论", { desc: "玩家社区热帖" })],
+    miyoushe: [entry(7, "米游社 官方公告")],
+    genshin: [entry(4, "原神 新版本前瞻直播汇总", { desc: "<p>新角色 <b>实装</b>时间确定</p>" })],
+    starrail: [entry(5, "星穹铁道 版本更新公告")],
+    honkai: [entry(6, "崩坏3 往世乐土复刻")],
+  };
+  const fetchImpl = (async (target: string | URL) => {
+    const url = String(target);
+    seen.push(url);
+    const id = Object.keys(DAILYHOT_ROUTES).find((key) => `http://dailyhot.test:6688${DAILYHOT_ROUTES[key as NewsSourceId]}` === url) as NewsSourceId | undefined;
+    return id && data[id] ? json({ code: 200, updateTime: "2026-12-17T01:00:00.000Z", data: data[id] }) : new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+  const client = createNewsClient({ dailyhotRoot: "http://dailyhot.test:6688", fetchImpl, now: () => fixedNow });
+
+  const feeds = await client.collectForTopics(
+    [{ name: "趣闻二次元", sources: [...ACG_SOURCE_IDS], keywords: ["新番", "原神"], exclude: [] }],
+    { perTopicInput: 20 },
+  );
+  assert.equal(feeds.length, 1);
+  // 两层映射：命中关键词的在前（acfun → genshin），其余按源顺序兜底
+  assert.deepEqual(
+    feeds[0]!.items.map((item) => [item.source, item.title, item.dateKnown, item.summary ?? null]),
+    [
+      ["acfun", "AcFun 番剧区新番讨论", true, null],
+      ["genshin", "原神 新版本前瞻直播汇总", true, "新角色 实装 时间确定"],
+      ["acfun", "AcFun 无时间戳条目", true, null],
+      ["ngabbs", "NGA 新版讨论", true, "玩家社区热帖"],
+      ["miyoushe", "米游社 官方公告", true, null],
+      ["starrail", "星穹铁道 版本更新公告", true, null],
+      ["honkai", "崩坏3 往世乐土复刻", true, null],
+    ],
+  );
+  assert.equal(feeds[0]!.items[2]!.publishedAt, "2026-12-17T01:00:00.000Z", "条目无时间戳时回落榜单 updateTime 且视为日期已知");
+  assert.deepEqual([...seen].sort(), [...ACG_SOURCE_IDS].map((id) => `http://dailyhot.test:6688${DAILYHOT_ROUTES[id]}`).sort());
+  for (const id of ACG_SOURCE_IDS) assert.equal(client.health()[id]?.ok, true, `${id} 应健康`);
+});
+
 test("fish-config：默认 topics 的 sources 全部在枚举内且与 fish.config.example 同步", () => {
   for (const topic of NEWS_DEFAULTS.topics) {
     for (const s of topic.sources) assert.ok(NEWS_SOURCES.includes(s), `默认 topic ${topic.name} 的 sources 含未知源 ${s}`);
   }
+  // 四处同步之一：模板里的 news.topics 必须与 NEWS_DEFAULTS 逐字一致（含停更的 people 已移出、6 个二次元/二游源已并入）
+  const example = JSON.parse(readFileSync(join(REPO_ROOT, "fish.config.example"), "utf8")) as { news: { topics: unknown } };
+  assert.deepEqual(example.news.topics, NEWS_DEFAULTS.topics);
   const dir = mkdtempSync(join(tmpdir(), "news-dailyhot-"));
   const cfgPath = join(dir, "fish.config.json");
   writeFileSync(

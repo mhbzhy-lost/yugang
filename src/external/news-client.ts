@@ -64,6 +64,15 @@ export const NEWS_MAX_ITEMS_PER_SOURCE = 60;
 /** 标题与 description 的清洗上限（description≤200 属决策 13 解析范围）。 */
 export const NEWS_TEXT_MAX = 200;
 
+/** 简介（源 desc 去标签清洗后）保留给编辑看的上限（码点）。 */
+export const NEWS_SUMMARY_MAX = 120;
+
+/**
+ * 机械时效闸（缺省 72 小时）：源给出的真实日期、或 URL 路径里的归档日期超过该时长的旧闻在客户端即剔除，
+ * 不进候选池；`NewsClientOptions.maxAgeMs` 传 `0` 或 `Infinity` 可显式关闭。
+ */
+export const NEWS_MAX_AGE_MS = 72 * 3600 * 1000;
+
 /** 重定向最多跟随的跳数；超出即整源失败。 */
 export const NEWS_MAX_REDIRECTS = 3;
 
@@ -105,6 +114,12 @@ export const NEWS_SOURCE_IDS: readonly NewsSourceId[] = [
   "yystv",
   "bilibili_hot",
   "zhihu_hot",
+  "acfun",
+  "ngabbs",
+  "miyoushe",
+  "genshin",
+  "starrail",
+  "honkai",
 ];
 
 type RssSourceId = "jiemian" | "huxiu" | "ithome" | "people";
@@ -133,6 +148,12 @@ export const NEWS_SOURCE_LABELS: Readonly<Record<NewsSourceId, string>> = {
   yystv: "游研社",
   bilibili_hot: "B站热搜",
   zhihu_hot: "知乎热榜",
+  acfun: "AcFun",
+  ngabbs: "NGA",
+  miyoushe: "米游社",
+  genshin: "原神",
+  starrail: "星穹铁道",
+  honkai: "崩坏3",
 };
 
 /** 来源显示名：未知枚举原样回退（旧配置/新增源的兼容路径），不抛错。 */
@@ -151,10 +172,15 @@ export interface NewsItem {
   source: NewsSourceId;
   /** ISO 8601（UTC）；源没有日期时用取数时刻。 */
   publishedAt: string;
+  /** 简介（源 desc 去标签 + 面向模型清洗，≤ NEWS_SUMMARY_MAX 码点）；源没给、为空或与标题重复时省略。旧字面构造可缺省。 */
+  summary?: string;
+  /** `publishedAt` 是否来自源的真实日期；`false` = 源缺失/非法、已回落取数时刻（时效闸不据此判定）。旧字面构造可缺省。 */
+  dateKnown?: boolean;
 }
 
 /** 内部形态：多带一层 matchText（标题+简介小写化）供两层映射匹配，不出客户端。 */
 interface CollectedItem extends NewsItem {
+  dateKnown: boolean;
   matchText: string;
 }
 
@@ -220,8 +246,12 @@ export interface NewsClientOptions {
   maxResponseBytes?: number;
   /** fetch 注入（缺省全局 fetch）。 */
   fetchImpl?: typeof fetch;
+  /** 重定向目标的 DNS 预检注入（缺省 node:dns/promises lookup）。 */
+  lookup?: NewsDnsLookup;
   /** 时钟注入（无日期源的 publishedAt 与健康时间戳用它）。 */
   now?: () => Date;
+  /** 时效闸（ms）：超过它的旧闻整条剔除；缺省 NEWS_MAX_AGE_MS（72h），`0` 或 `Infinity` 关闭。 */
+  maxAgeMs?: number;
   /** 定时器注入（超时用；缺省 unref 的 node 定时器）。 */
   timers?: NewsTimers;
   log?: (message: string) => void;
@@ -296,7 +326,7 @@ function decodeResponseBytes(bytes: Uint8Array, contentType: string | null): str
   return new TextDecoder("utf-8").decode(bytes);
 }
 
-/** 简介里的 HTML 标签换成空格（只在匹配文本里做，不产出给模型）。 */
+/** 简介里的 HTML 标签换成空格（之后的简介既参与关键词匹配，也可能作为 summary 留给编辑）。 */
 function stripTags(value: string): string {
   return value.replace(/<[^>]*>/g, " ");
 }
@@ -304,10 +334,10 @@ function stripTags(value: string): string {
 // ===== 日期规整：全部归一成 UTC ISO =====
 
 /**
- * 未知/无法解析时退到 fallback（取数时刻）。中国媒体源的裸日期（YYYY-MM-DD[ HH:MM[:SS]]
- * 与知乎 YYYYMMDD）按 +08:00 读，避免宿主时区漂移；RFC822 由 Date 原生解析。
+ * 解析源日期；缺失/非法返回 undefined（调用方回落取数时刻并标 dateKnown=false）。中国媒体源的裸日期
+ * （YYYY-MM-DD[ HH:MM[:SS]] 与知乎 YYYYMMDD）按 +08:00 读，避免宿主时区漂移；RFC822 由 Date 原生解析。
  */
-function toIsoDate(value: unknown, fallback: Date): string {
+function parseNewsDate(value: unknown): Date | undefined {
   let parsed: Date | undefined;
   if (typeof value === "number" && Number.isFinite(value) && value > 0) {
     parsed = new Date(value > 1e12 ? value : value * 1000);
@@ -324,8 +354,44 @@ function toIsoDate(value: unknown, fallback: Date): string {
       parsed = Number.isNaN(t.getTime()) ? undefined : t;
     }
   }
-  const chosen = parsed !== undefined && !Number.isNaN(parsed.getTime()) ? parsed : fallback;
-  return chosen.toISOString();
+  return parsed !== undefined && !Number.isNaN(parsed.getTime()) ? parsed : undefined;
+}
+
+/** URL 路径里可识别的归档日期形态：人民网式 `/YYYY/MMDD/`、`/YYYY/MM/DD/`、`/YYYY-MM-DD/`、腾讯 `/rain/a/YYYYMMDD`。 */
+const URL_DATE_PATTERNS: readonly RegExp[] = [
+  /\/(20\d{2})\/(\d{2})(\d{2})\//,
+  /\/(20\d{2})\/(\d{2})\/(\d{2})(?:\/|$|[?#])/,
+  /\/(20\d{2})-(\d{2})-(\d{2})(?:\/|$|[?#])/,
+  /\/rain\/a\/(20\d{2})(\d{2})(\d{2})(?![0-9])/,
+];
+
+/** 年 2000–2099 / 月 1–12 / 日 1–31，且必须是真实存在的日历日（02-30、04-31 不算归档日期）。 */
+function archiveDayMs(year: number, month: number, day: number): number | undefined {
+  if (year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const ms = Date.UTC(year, month - 1, day);
+  return new Date(ms).getUTCDate() === day ? ms : undefined;
+}
+
+/**
+ * 抽取 URL 路径里的明确归档日期（UTC 零点毫秒数），供时效闸拦截「源日期缺失/被刷新、但链接本身是陈年旧文」的条目。
+ * 只看路径段（query / hash 不参与），多种形态并存时取最先出现的一处；认不出返回 undefined。
+ */
+export function extractUrlArchiveDateMs(url: string): number | undefined {
+  if (typeof url !== "string" || url.length === 0) return undefined;
+  let path = url;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    // 非法 URL 按原串扫一遍即可
+  }
+  let best: { index: number; ms: number } | undefined;
+  for (const pattern of URL_DATE_PATTERNS) {
+    const match = pattern.exec(path);
+    if (!match) continue;
+    const ms = archiveDayMs(Number(match[1]), Number(match[2]), Number(match[3]));
+    if (ms !== undefined && (best === undefined || match.index < best.index)) best = { index: match.index, ms };
+  }
+  return best?.ms;
 }
 
 // ===== RSS 受限解析（fast-xml-parser） =====
@@ -488,17 +554,30 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
     const url = sanitizeUrl(strOf(rawUrl));
     if (title.length === 0 || url === undefined) return undefined;
     const desc = sanitizeExternalForModel(stripTags(strOf(rawDesc)), { maxLen: NEWS_TEXT_MAX });
+    // 源日期真实解析成功才标 dateKnown：回落取数时刻的条目不参与时效判定
+    const parsedDate = parseNewsDate(rawDate);
+    // 简介：为空或与标题重复就不留给编辑（重复的「简介」只是噪音）
+    const summary = [...desc].slice(0, NEWS_SUMMARY_MAX).join("").trim();
     return {
       title,
       url,
       source,
-      publishedAt: toIsoDate(rawDate, now()),
+      publishedAt: (parsedDate ?? now()).toISOString(),
+      dateKnown: parsedDate !== undefined,
+      ...(summary.length > 0 && summary !== title ? { summary } : {}),
       matchText: `${title} ${desc}`.toLowerCase(),
     };
   }
 
   function toPublic(item: CollectedItem): NewsItem {
-    return { title: item.title, url: item.url, source: item.source, publishedAt: item.publishedAt };
+    return {
+      title: item.title,
+      url: item.url,
+      source: item.source,
+      publishedAt: item.publishedAt,
+      dateKnown: item.dateKnown,
+      ...(item.summary !== undefined ? { summary: item.summary } : {}),
+    };
   }
 
   // ===== 各源解析 =====
@@ -641,7 +720,8 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
     healthStates.set(source, { ok: false, lastError: message, failureStreak: streak });
   }
 
-  async function fetchRaw(source: NewsSourceId): Promise<CollectedItem[]> {
+  /** 各源解析（不做时效过滤）。 */
+  async function fetchSourceItems(source: NewsSourceId): Promise<CollectedItem[]> {
     switch (source) {
       case "60s":
         return parse60s(await requestJson(`${api60sRoot}/v2/60s`));
@@ -659,6 +739,25 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
       default:
         return parseDailyHot(await requestJson(`${dailyhotRoot}${DAILYHOT_ROUTES[source]}`), source);
     }
+  }
+
+  /**
+   * 机械时效闸：源日期已知且超期的、或 URL 路径带归档日期且超期的旧闻整条剔除（源日期未知的条目不凭取数时刻误杀）。
+   * 原本有条目但过滤后剩 0 条 → 抛语义错（`<source> 全为过期旧闻`），由 fetchWithHealth 记健康失败，不污染候选池。
+   */
+  async function fetchRaw(source: NewsSourceId): Promise<CollectedItem[]> {
+    const items = await fetchSourceItems(source);
+    const maxAgeMs = options.maxAgeMs ?? NEWS_MAX_AGE_MS;
+    // 0 / Infinity / 非正数 / NaN 一律视为关闭
+    if (!(maxAgeMs > 0) || !Number.isFinite(maxAgeMs)) return items;
+    const nowMs = now().getTime();
+    const fresh = items.filter((item) => {
+      if (item.dateKnown && nowMs - Date.parse(item.publishedAt) > maxAgeMs) return false;
+      const urlDateMs = extractUrlArchiveDateMs(item.url);
+      return urlDateMs === undefined || nowMs - urlDateMs <= maxAgeMs;
+    });
+    if (items.length > 0 && fresh.length === 0) throw new Error(`${source} 全为过期旧闻`);
+    return fresh;
   }
 
   async function fetchWithHealth(source: NewsSourceId): Promise<CollectedItem[]> {

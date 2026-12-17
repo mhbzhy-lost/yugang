@@ -216,8 +216,8 @@ function assertSafeRunId(runId: string): string {
   return trimmed;
 }
 
-/** 按 UTF-8 字节上限切分文本，优先在换行边界切分，单行超限时按码点切分以防截断多字节字符。 */
-function splitUtf8ByBytes(text: string, maxBytes: number): string[] {
+/** 按 UTF-8 字节上限切分文本，优先在换行边界切分，单行超限时按码点切分以防截断多字节字符（新闻源料落盘同源复用）。 */
+export function splitUtf8ByBytes(text: string, maxBytes: number): string[] {
   if (text.length === 0) return [""];
   if (Buffer.byteLength(text, "utf8") <= maxBytes) return [text];
 

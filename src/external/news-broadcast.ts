@@ -68,16 +68,58 @@ export function renderNewsBroadcast(
   return { text: lines.join("\n"), links };
 }
 
+export interface NewsCandidateEntry {
+  readonly ref: string;
+  readonly topic: string;
+  readonly item: NewsItem;
+}
+
 export interface NewsCandidateInput {
   prompt: string;
   index: Map<string, NewsItem>;
   refsByTopic: Map<string, Set<string>>;
+  /** 按 feeds 顺序连号的扁平条目（内联清单与沙盒源料共用同一套编号）。 */
+  entries: readonly NewsCandidateEntry[];
 }
 
-/** 标题级候选输入：URL 只在宿主索引里，模型只看 sourceRef 与标题。 */
-export function buildNewsCandidateInput(feeds: readonly NewsTopicFeed[]): NewsCandidateInput {
+export interface NewsCandidateOptions {
+  /** 播报日期（YYYY-MM-DD）：给了就在内联清单顶部标一行，供编辑对照剔除旧闻。 */
+  localDay?: string;
+}
+
+const NEWS_DATE_OFFSET_MS = 8 * 3600 * 1000;
+
+/** 内联清单 / 沙盒任务顶部的播报日期行前缀。 */
+export const NEWS_DAY_HEADER_PREFIX = "播报日期：";
+
+/** 候选行日期标签：源给了真实日期 → `YYYY-MM-DD`（按 +08:00 读，与 news-client 解析裸日期同口径，不受宿主时区影响）；否则「日期未知」。 */
+export function newsDateLabelOf(item: NewsItem): string {
+  const ms = Date.parse(item.publishedAt);
+  if (item.dateKnown === false || !Number.isFinite(ms)) return "日期未知";
+  const d = new Date(ms + NEWS_DATE_OFFSET_MS);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+/** 候选行（内联清单与沙盒源料文件共用同一格式）：`[ref] (来源 · 日期) 标题 — 简介`；绝不带 URL。 */
+export function formatNewsCandidateLine(item: NewsItem, ref: string): string {
+  return `[${ref}] (${newsSourceLabelOf(item.source)} · ${newsDateLabelOf(item)}) ${item.title}${item.summary ? ` — ${item.summary}` : ""}`;
+}
+
+/** 内联清单顶部可选的播报日期行；清单已自带时不重复。 */
+export function withNewsDayHeader(prompt: string, localDay: string | undefined): string {
+  if (!localDay || prompt.startsWith(`${NEWS_DAY_HEADER_PREFIX}${localDay}`)) return prompt;
+  return `${NEWS_DAY_HEADER_PREFIX}${localDay}\n\n${prompt}`;
+}
+
+/** 标题级候选输入：URL 只在宿主索引里，模型只看 sourceRef、来源、日期、标题与简介。 */
+export function buildNewsCandidateInput(
+  feeds: readonly NewsTopicFeed[],
+  options: NewsCandidateOptions = {},
+): NewsCandidateInput {
   const index = new Map<string, NewsItem>();
   const refsByTopic = new Map<string, Set<string>>();
+  const entries: NewsCandidateEntry[] = [];
   const blocks: string[] = [];
   let seq = 0;
   for (const feed of feeds) {
@@ -87,12 +129,18 @@ export function buildNewsCandidateInput(feeds: readonly NewsTopicFeed[]): NewsCa
       const ref = String(seq++);
       index.set(ref, item);
       refs.add(ref);
-      lines.push(`[${ref}] ${item.title}`);
+      entries.push({ ref, topic: feed.topic, item });
+      lines.push(formatNewsCandidateLine(item, ref));
     }
     refsByTopic.set(feed.topic, refs);
     blocks.push([`## ${feed.topic}`, ...lines].join("\n"));
   }
-  return { prompt: blocks.join("\n\n"), index, refsByTopic };
+  return {
+    prompt: withNewsDayHeader(blocks.join("\n\n"), options.localDay),
+    index,
+    refsByTopic,
+    entries,
+  };
 }
 
 function objectOf(value: unknown): Record<string, unknown> | undefined {

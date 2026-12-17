@@ -12,7 +12,10 @@ export const DEFAULT_60S_API_ROOT = "http://127.0.0.1:4399";
 /** DailyHotApi 服务根地址（自建 Docker loopback 6688；环境变量 DAILYHOT_BASE_URL 可覆盖缺省，测试注入 fixture 仍最高）。 */
 export const DEFAULT_DAILYHOT_API_ROOT = "http://127.0.0.1:6688";
 
-/** DailyHotApi 社区聚合源（技术/科技媒体 + 综合门户 + 热榜），路由见 DAILYHOT_ROUTES。 */
+/**
+ * DailyHotApi 社区聚合源（技术/科技媒体 + 综合门户 + 热榜 + 二次元/二游社区），路由见 DAILYHOT_ROUTES。
+ * 末 6 个为 2026-12-17 接入的二次元/二游源（生产 `yugang-dailyhot:6688` 实测各路由可取数）。
+ */
 export type DailyHotSourceId =
   | "36kr"
   | "geekpark"
@@ -24,7 +27,13 @@ export type DailyHotSourceId =
   | "toutiao"
   | "yystv"
   | "bilibili_hot"
-  | "zhihu_hot";
+  | "zhihu_hot"
+  | "acfun"
+  | "ngabbs"
+  | "miyoushe"
+  | "genshin"
+  | "starrail"
+  | "honkai";
 
 /** DailyHotApi 各源路由（挂在 dailyhotRoot 下）。 */
 export const DAILYHOT_ROUTES: Readonly<Record<DailyHotSourceId, string>> = {
@@ -39,4 +48,10 @@ export const DAILYHOT_ROUTES: Readonly<Record<DailyHotSourceId, string>> = {
   yystv: "/yystv",
   bilibili_hot: "/bilibili",
   zhihu_hot: "/zhihu",
+  acfun: "/acfun",
+  ngabbs: "/ngabbs",
+  miyoushe: "/miyoushe",
+  genshin: "/genshin",
+  starrail: "/starrail",
+  honkai: "/honkai",
 };

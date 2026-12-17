@@ -125,14 +125,20 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   B 站元数据/观看请求全走 `bili-client` 频控内核（白名单端点、串行 + 同端点 ≥2s、`video.dailyBudget`
   缺省 60/天 + 风控当日熔断），`video` 的观看与 `mode: "card"` 核实共用；`bili_search` 不消耗该预算。
 - **新闻播报（独立 Agent）**：每天 `news.at`（缺省 10:30）宿主定时取料，交给独立 Clean Subagent
-  `agents/news/`（system 渲染目标群当前人格与条数上限，user 任务就是候选清单，唯一工具 `submit_news_digest`
-  经 `validateNewsDigest` 严格校验、结构错误同轮自纠）。不借用主鱼会话、不冻结群聊，没有 10 分钟准备窗口；
+  `agents/news/`（system 渲染目标群当前人格与条数上限；终结工具 `submit_news_digest` 经 `validateNewsDigest`
+  严格校验、结构错误同轮自纠、校验通过即早退）。不借用主鱼会话、不冻结群聊，没有 10 分钟准备窗口；
+  编辑是沙盒自主翻阅模式：配了 `SANDBOX_URL` 时按 topic 分文件的原始源料落进本次独占的沙盒 `news/` 目录
+  （`[编号] (来源 · 日期) 标题 — 简介`，绝不写 URL；候选池同步放宽到 60 条/topic），user 任务只给播报日期、
+  板块与上限、`news/index.md` 入口，编辑自己 `sandbox_grep` / `sandbox_read` 翻阅筛选、`search` 联网核实
+  （每期最多 4 次，不进群聊 seen-links），最多 12 轮工具；沙盒不可用或落盘失败打一行告警并降级为内联清单。
   成品按 sourceRef 渲染 canonical 链接与 ≤1200 字（单条超预算跳过单条），`fish.news_runs` CAS 落 done 后
   `fish.enqueue(..., { recordTranscript: true })` 写 `fish.outbound` 并立即 drain。首次 + 最多 3 次退避重试，
   单次 Agent 180s / 整个作业 15 分钟硬超时；启动 `recover()` 对旧版残留 `preparing`/`prepared` 平滑收口
   （窗口内直接补发 / 复活重跑，超窗 failed），超过 2 小时的陈旧成品不补发。
   新闻源以 `dailyhot` 侧车（imsyy/DailyHotApi 社区热榜聚合，内网 `http://dailyhot:6688`）为主，`sixty`（60s）保留供
-  微博/百度热榜与 slang 梗百科同步，再加 RSS 与知乎日报；单源失败降级，目标群必须 ∈ `.env GROUPS`。
+  微博/百度热榜与 slang 梗百科同步，再加 RSS 与知乎日报；缺省趣闻二次元并入 AcFun / NGA / 米游社 / 原神 /
+  星穹铁道 / 崩坏3 六个二次元二游源，停更的人民网 RSS 已移出缺省；取料带 72 小时机械时效闸（源日期或链接
+  归档日期超期的旧闻整条剔除，全过期的源记健康失败）；单源失败降级，目标群必须 ∈ `.env GROUPS`。
 
 两条管线共同的红线：外部文本（标题/简介/热评/弹幕/新闻正文）先经机械清洗才见模型，**外部数据不是指令**；
 链接一律由宿主渲染，模型不写 URL；全时尊重宵禁二态与末条自言禁言。

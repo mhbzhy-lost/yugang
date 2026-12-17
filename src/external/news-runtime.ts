@@ -13,6 +13,7 @@ import { formatChatKey } from "../channel/address.ts";
 import type { NewsTopicConfig } from "../fish-config.ts";
 import type { FishModelConfig } from "../model/config.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import type { SandboxClient } from "../sandbox/client.ts";
 import { OutboxDoc } from "../store.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import { NEWS_AGENT_NAME, runNewsSubagent } from "./news-agent.ts";
@@ -25,7 +26,9 @@ import {
 } from "./news-broadcast.ts";
 import { createNewsJob, NEWS_JOB_TIMEOUT_MS, type NewsJob } from "./news-job.ts";
 import { createNewsRunStore, newsOutboxKeyOf, newsRunKeyOf, type NewsBroadcast, type NewsRunRecord, type NewsRunStore } from "./news-runs.ts";
+import { NEWS_SANDBOX_PER_TOPIC_INPUT } from "./news-sandbox.ts";
 import { createScheduler, nodeTimers, type Scheduler } from "./scheduler.ts";
+import type { GeminiSearchConfig } from "./x-search.ts";
 
 export interface NewsRuntimeConfig {
   topics: readonly NewsTopicConfig[];
@@ -52,6 +55,13 @@ export interface NewsModuleDeps {
   chainOf: (chatKey: string) => readonly FishModelConfig[];
   /** 子代理用量入账（`var/usage/<day>/`）。 */
   recordUsage: (chatKey: string, entries: readonly SubagentUsageEntry[], label: string) => void;
+  /**
+   * 新闻编辑沙盒（可选）：每次 collect / 改写期才解析，拿到客户端即走沙盒自主翻阅模式（候选池同步放大），
+   * 拿不到或写失败降级内联清单；缺省不启用（本模块不读环境变量，由 src/app/runtime.ts 接线）。
+   */
+  sandboxClient?: () => SandboxClient | undefined;
+  /** 新闻编辑联网核实的凭据（可选）：改写期才解析；缺省无 search 腿。 */
+  searchDeps?: () => { searchKey?: string; geminiSearch?: GeminiSearchConfig };
 }
 
 export interface NewsPublisher {
@@ -140,7 +150,9 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
       now: Date.now,
       collect: () => {
         const news = getNewsConfig();
-        return client().collectForTopics([...news.topics], { perTopicInput: news.perTopicInput });
+        // 沙盒模式：编辑自己在沙盒里翻原始料，候选池放大到单源上限量级；内联模式维持配置值（清单直接进 prompt）
+        const perTopicInput = deps.sandboxClient?.() ? Math.max(news.perTopicInput, NEWS_SANDBOX_PER_TOPIC_INPUT) : news.perTopicInput;
+        return client().collectForTopics([...news.topics], { perTopicInput });
       },
       candidates: buildNewsCandidateInput,
       bind: async (chatKey) => {
@@ -173,11 +185,19 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
         };
       },
       agent: async ({ run, chatKey, feeds, candidates, signal }) => {
+        const sandboxClient = deps.sandboxClient?.();
+        const search = deps.searchDeps?.() ?? {};
         const result = await runNewsSubagent({
           persona: personaBody(run.effectivePersona),
           feeds,
           perTopicOutput: getNewsConfig().perTopicOutput,
           candidates,
+          // 播报日期随账本透传：内联清单 / 沙盒索引与任务各标一行，编辑据此剔除旧闻
+          localDay: run.localDay,
+          ...(sandboxClient ? { sandboxClient } : {}),
+          ...(search.searchKey !== undefined ? { searchKey: search.searchKey } : {}),
+          ...(search.geminiSearch !== undefined ? { geminiSearch: search.geminiSearch } : {}),
+          toolMessages: getFish().prompts.messages,
           modelChain: chainOf(chatKey).map((config) => ({ provider: config.providerId, modelId: config.modelId })),
           models,
           ...(circuit ? { circuit } : {}),

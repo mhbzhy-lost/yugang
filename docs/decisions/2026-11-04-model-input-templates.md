@@ -197,15 +197,18 @@ fallback 视觉模型路径：
 
 2026-12-15 起，新闻改写拆为宿主定时的独立 Clean Subagent（`agents/news/`）：system prompt 由
 `agents/news/system.md` 渲染目标群当前人格与每 topic 条数上限；user 任务就是
-`buildNewsCandidateInput` 产出的候选清单（标题 + sourceRef，URL 只在宿主索引里），模型唯一可调
-工具是 `submit_news_digest`。不再借用主鱼会话，没有 10 分钟准备窗口与群聊冻结。
-权威 user 输入为：
+`buildNewsCandidateInput` 产出的候选清单（每条 `[sourceRef] (来源 · 日期) 标题 — 简介`，URL 只在宿主
+索引里）。不再借用主鱼会话，没有 10 分钟准备窗口与群聊冻结。
+2026-12-17 起编辑升级为沙盒自主翻阅：配了沙盒时原始源料按 topic 落进沙盒 `news/` 目录，user 任务只给
+播报日期、板块与上限、文件入口，模型按需 `sandbox_grep` / `sandbox_read` 翻阅、`search` 联网核实，最后调
+终结工具 `submit_news_digest` 交稿；无沙盒时降级为下列内联清单（顶部另标一行 `播报日期：YYYY-MM-DD`）。
+权威 user 输入（无沙盒的内联清单）为：
 
 <!-- input-template:news -->
 ```text
 ## AI
-[0] 示例模型发布新能力
-[1] 示例芯片开始量产
+[0] (人民网 · 2026-11-04) 示例模型发布新能力
+[1] (IT之家 · 2026-11-04) 示例芯片开始量产
 ```
 
 ### 5.8 GIF 静默收图

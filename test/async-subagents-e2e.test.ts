@@ -156,6 +156,7 @@ const savedEnv = {
   YUGANG_CONTAINER: process.env.YUGANG_CONTAINER,
   GROUPS: process.env.GROUPS,
   MASTER_QQ: process.env.MASTER_QQ,
+  SANDBOX_URL: process.env.SANDBOX_URL,
 };
 process.env.YUGANG_ROOT = RT_ROOT;
 process.env.YUGANG_HOME = RT_HOME;
@@ -167,6 +168,8 @@ process.env.WORKSPACE_ROOT = join(RT_HOME, "workspace");
 process.env.YUGANG_CONTAINER = "1";
 process.env.GROUPS = "111,222";
 process.env.MASTER_QQ = "10001";
+// 新闻编辑的沙盒自主翻阅模式需要 sidecar（SANDBOX_URL）：e2e 没有沙盒，显式清掉保证走内联清单（降级路径由 news-agent 单测覆盖）
+delete process.env.SANDBOX_URL;
 
 // ── 网络 IO mock：所有 fetch 都在这里应答，零外网 ─────────────────────────────────────────────
 const fetchLog: string[] = [];
@@ -191,8 +194,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ data: [{ b64_json: DRAWN_PNG.toString("base64") }] });
   }
   if (url.startsWith("https://news-at.zhihu.com/api/4/news/latest")) {
+    // 知乎日报日期取真实今天：客户端带 72h 机械时效闸，写死历史日期会被整源判为过期旧闻
+    const today = new Date();
+    const pad = (n: number): string => String(n).padStart(2, "0");
     return json({
-      date: "20261215",
+      date: `${today.getFullYear()}${pad(today.getMonth() + 1)}${pad(today.getDate())}`,
       stories: [
         { id: 101, title: "AI 大模型再突破：新架构省一半算力", url: "https://daily.zhihu.com/story/101", hint: "AI" },
         { id: 102, title: "大模型推理成本降至十分之一", url: "https://daily.zhihu.com/story/102", hint: "AI" },
@@ -363,11 +369,11 @@ function drawerReply(model: { provider: string; id: string }, call: ModelCall): 
   return assistantMsg(model, say(last.isError ? "画不了" : "画好了"), "stop");
 }
 
-/** 新闻子代理：只能调 submit_news_digest；候选清单里的 sourceRef 原样回引（只选首条，其余候选不得进播报）。 */
+/** 新闻子代理（内联清单模式）：读候选清单后直接 submit_news_digest；候选行形如 `[n] (来源 · 日期) 标题 — 简介`，sourceRef 原样回引、标题去掉来源日期前缀作 summary（只选首条，其余候选不得进播报）。 */
 function newsReply(model: { provider: string; id: string }, call: ModelCall): AssistantMessage {
   if (call.results.length > 0) return assistantMsg(model, say("播报已提交"), "stop");
   const topic = /## (\S[^\n]*)/.exec(call.text)?.[1]?.trim() ?? "AI";
-  const items = [...call.text.matchAll(/^\[(\d+)\] (.+)$/gm)].slice(0, 1).map((m) => ({ summary: m[2]!.slice(0, 30), sourceRef: m[1]! }));
+  const items = [...call.text.matchAll(/^\[(\d+)\] (.+)$/gm)].slice(0, 1).map((m) => ({ summary: m[2]!.replace(/^\([^)]*\) /, "").slice(0, 30), sourceRef: m[1]! }));
   return assistantMsg(model, toolCall("submit_news_digest", { sections: [{ topic, items }], closing: "今天就这些" }));
 }
 
@@ -801,7 +807,9 @@ test("④ 新闻：独立 Agent 定时触发无冻结窗口、群聊不降级、
   const newsFirst = modelCalls.find((call) => call.model === "m-news")!;
   assert.deepEqual(newsFirst.ctxKeys, ["systemPrompt", "messages", "tools"], "子代理走 runCleanSubagent：独立 system prompt + 极窄工具面");
   assert.equal((modelCalls.find((call) => call.model === "m-news")!.messages as unknown[]).length, 1, "任务就是候选清单本身，不借用任何会话");
-  assert.ok(newsFirst.text.includes("## AI") && newsFirst.text.includes("[0] AI 大模型再突破"), "候选清单是任务本体");
+  // 候选行带来源与日期（+08:00）供编辑剔除旧闻；顶部标播报日期
+  assert.ok(newsFirst.text.includes("## AI") && /\[0\] \(知乎日报 · \d{4}-\d{2}-\d{2}\) AI 大模型再突破/.test(newsFirst.text), "候选清单是任务本体");
+  assert.match(newsFirst.text, /^播报日期：\d{4}-\d{2}-\d{2}\n\n## AI/, "内联清单顶部标播报日期");
   assert.ok(!newsFirst.text.includes("https://"), "URL 只在宿主索引里，不进任务正文");
   assert.ok(fetchLog.some((url) => url.startsWith("https://news-at.zhihu.com/api/4/news/latest")), "新闻客户端真的取数了（fetch mock）");
 

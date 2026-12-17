@@ -47,7 +47,7 @@ const AGENT_FILES = [
   "browser/system.md",
   "browser/tools.json",
   "news/system.md",
-  "news/tool.json",
+  "news/tools.json",
   "engage-planner/system.md",
   "engage-planner/tool.json",
   "draw/system.md",

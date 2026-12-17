@@ -6,7 +6,9 @@
  *     `submit_news_digest` 必须过 `validateNewsDigest`，首次结构错误同轮自纠；
  *  2. 定时任务触发后不等 10 分钟、不冻结群聊，成品经 `fish.enqueue(..., { recordTranscript: true })`
  *     写 `fish.outbound` 并 `drain` 出站；旧库残留 `preparing` / `prepared` 由 `recover()` 平滑收口；
- *  3. 10 分钟窗口、`newsFreezeStage`、`news_prepare`、`silentOf`、`preparationMinutes` 彻底拆除。
+ *  3. 10 分钟窗口、`newsFreezeStage`、`news_prepare`、`silentOf`、`preparationMinutes` 彻底拆除；
+ *  4. 2026-12-17 新闻编辑升级：原始源料落沙盒 `news/` 目录，子代理自己 `sandbox_grep` / `sandbox_read` 翻阅、
+ *     `search` 联网核实后 `submit_news_digest` 交稿；沙盒不可用 / 写失败降级内联清单，绝不阻塞早报。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -26,14 +28,43 @@ import {
   type NewsCandidateInput,
   type NewsTopicFeed,
 } from "../src/external/news-broadcast.ts";
+import type { NewsItem } from "../src/external/news-client.ts";
 import {
   NEWS_AGENT_TIMEOUT_MS,
   NEWS_AGENT_TOOL_NAME,
+  NEWS_AGENT_TOOL_NAMES,
+  NEWS_AGENT_MAX_STEPS,
+  NEWS_SEARCH_MAX_PER_RUN,
   buildNewsAgentTask,
   loadNewsAgentBundle,
   renderNewsAgentSystemPrompt,
   runNewsSubagent,
 } from "../src/external/news-agent.ts";
+import { formatNewsCandidateLine, newsDateLabelOf } from "../src/external/news-broadcast.ts";
+import {
+  NEWS_SANDBOX_MAX_FILE_BYTES,
+  NEWS_SANDBOX_PER_TOPIC_INPUT,
+  buildNewsSandboxTask,
+  writeNewsCandidatesToSandbox,
+} from "../src/external/news-sandbox.ts";
+import { DEEPSEEK_SEARCH_ENDPOINT } from "../src/external/deepseek-search.ts";
+import type { SandboxClient } from "../src/sandbox/client.ts";
+import type {
+  SandboxEditRequest,
+  SandboxEditResult,
+  SandboxExecRequest,
+  SandboxExecResult,
+  SandboxGrepRequest,
+  SandboxGrepResult,
+  SandboxReadBinaryRequest,
+  SandboxReadBinaryResult,
+  SandboxReadRequest,
+  SandboxReadResult,
+  SandboxWriteBinaryRequest,
+  SandboxWriteRequest,
+  SandboxWriteResult,
+} from "../src/sandbox/types.ts";
+import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import {
   NEWS_JOB_TIMEOUT_MS,
   createNewsJob,
@@ -195,11 +226,12 @@ test("runNewsSubagent：模型不调工具只说话 → ok:false（no_digest）�
   assert.equal(r1.usage.length, 1);
 
   const invalid = () => toolCall("x", NEWS_AGENT_TOOL_NAME, { sections: [], closing: "x" }, usageOf(1, 1));
-  const stubborn = makeFakeModels([invalid(), invalid(), invalid(), invalid(), invalid(), invalid(), invalid(), invalid()]);
+  const stubborn = makeFakeModels(Array.from({ length: NEWS_AGENT_MAX_STEPS + 1 }, invalid));
   const r2 = await runNewsSubagent(agentOptions(stubborn.models));
   assert.equal(r2.ok, false);
   if (!r2.ok) assert.match(r2.reason, /max_steps|failed/);
-  assert.equal(stubborn.calls.length, 4 + 1, "maxSteps=4：4 轮工具后第 5 次仍带工具调用即收束");
+  assert.equal(NEWS_AGENT_MAX_STEPS, 12, "grep / read / search / submit 各留余量的 12 轮契约");
+  assert.equal(stubborn.calls.length, NEWS_AGENT_MAX_STEPS + 1, "maxSteps=12：12 轮工具后第 13 次仍带工具调用即收束");
 });
 
 test("runNewsSubagent：缺 news 模型链 → ok:false model_missing；超时/中止信号透传且零发布", async () => {
@@ -224,14 +256,35 @@ test("runNewsSubagent：缺 news 模型链 → ok:false model_missing；超时/�
   assert.equal(NEWS_AGENT_TIMEOUT_MS, 180_000, "单次硬超时 180s 契约");
 });
 
-test("agents/news bundle：system.md 渲染 {{persona}}/{{max}} 无残留占位符，tool.json 唯一工具为 submit_news_digest", () => {
-  const bundle = loadNewsAgentBundle();
-  assert.equal(bundle.tool.name, NEWS_AGENT_TOOL_NAME);
-  assert.deepEqual(loadAgentBundle(AGENTS_ROOT, "news").tools[0]!.name, bundle.tool.name);
-  const rendered = renderNewsAgentSystemPrompt(bundle.systemPrompt, { persona: PERSONA, max: 3 });
+test("agents/news bundle：system.md 渲染 {{persona}}/{{max}} 无残留占位符，tools.json 精确声明沙盒两腿 + search + submit_news_digest 四件套", () => {
+  const loaded = loadNewsAgentBundle();
+  assert.deepEqual(loaded.tools.map((tool) => tool.name).sort(), [...NEWS_AGENT_TOOL_NAMES].sort());
+  // 终结工具的 Schema 原样保留（与旧 tool.json 逐字等价：只收 sections + closing，不收 URL）
+  const submit = loaded.tools.find((tool) => tool.name === NEWS_AGENT_TOOL_NAME)!;
+  assert.deepEqual(Object.keys(submit.parameters["properties"] as object), ["sections", "closing"]);
+  assert.deepEqual(submit.parameters["required"], ["sections", "closing"]);
+  for (const name of ["sandbox_read", "sandbox_grep", "search"] as const) {
+    // 与调研子代理的参数 Schema 同形（字段 / 类型 / 必填 / 枚举一致）；描述按新闻场景改写
+    const shape = (tool: { parameters: Record<string, unknown> }): unknown => {
+      const properties = tool.parameters["properties"] as Record<string, Record<string, unknown>>;
+      return {
+        required: tool.parameters["required"],
+        additionalProperties: tool.parameters["additionalProperties"],
+        properties: Object.fromEntries(Object.entries(properties).map(([key, schema]) => [key, { type: schema["type"], enum: schema["enum"] }])),
+      };
+    };
+    assert.deepEqual(
+      shape(loaded.tools.find((tool) => tool.name === name)!),
+      shape(loadAgentBundle(AGENTS_ROOT, "research").tools.find((tool) => tool.name === name)!),
+      `${name} 的参数 Schema 与调研子代理同形`,
+    );
+  }
+  const rendered = renderNewsAgentSystemPrompt(loaded.systemPrompt, { persona: PERSONA, max: 3 });
   assert.ok(rendered.includes(PERSONA));
   assert.ok(rendered.includes("3"));
   assert.doesNotMatch(rendered, /\{\{[a-z]+\}\}/, "占位符必须全部替换");
+  for (const name of NEWS_AGENT_TOOL_NAMES) assert.ok(rendered.includes(name), `system.md 必须提到 ${name}`);
+  assert.doesNotMatch(rendered, /提交成功后只需回复/, "过时的「提交后再回复确认」已删");
   assert.equal(buildNewsAgentTask(buildNewsCandidateInput(FEEDS)), buildNewsCandidateInput(FEEDS).prompt);
 });
 
@@ -696,4 +749,279 @@ test("彻底拆除：preparationMinutes / newsFreezeStage / news_prepare / silen
   assert.doesNotMatch(toolDoc, /preparationMinutes/);
   const loader = readFileSync(join(REPO_ROOT, "src", "tools", "loader.ts"), "utf8");
   assert.doesNotMatch(loader, /news_prepare/);
+});
+
+// ───────────────────────── 沙盒自主翻阅模式（2026-12-17 新闻编辑升级） ─────────────────────────
+
+/** 内存沙盒桩：按 sessionId 隔离的文件表，只实现新闻编辑用得到的 write / read / grep；其余操作一律抛错。 */
+class FakeSandbox implements SandboxClient {
+  readonly files = new Map<string, Map<string, string>>();
+  readonly ops: Array<{ op: "write" | "read" | "grep"; sessionId: string; path?: string; pattern?: string }> = [];
+  /** 置真后 write 抛连接拒绝，模拟 sidecar 不可用。 */
+  failWrites = false;
+  exec(): Promise<SandboxExecResult> { return Promise.reject(new Error("news 编辑不得 exec")); }
+  edit(): Promise<SandboxEditResult> { return Promise.reject(new Error("news 编辑不得 edit")); }
+  writeBinary(): Promise<SandboxWriteResult> { return Promise.reject(new Error("news 编辑不得 writeBinary")); }
+  readBinary(): Promise<SandboxReadBinaryResult> { return Promise.reject(new Error("news 编辑不得 readBinary")); }
+  async write(req: SandboxWriteRequest): Promise<SandboxWriteResult> {
+    this.ops.push({ op: "write", sessionId: req.sessionId, path: req.path });
+    if (this.failWrites) throw new Error("connect ECONNREFUSED 127.0.0.1:8090");
+    const fs = this.files.get(req.sessionId) ?? new Map<string, string>();
+    fs.set(req.path, req.content);
+    this.files.set(req.sessionId, fs);
+    return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") };
+  }
+  async read(req: SandboxReadRequest): Promise<SandboxReadResult> {
+    this.ops.push({ op: "read", sessionId: req.sessionId, path: req.path });
+    const content = this.files.get(req.sessionId)?.get(req.path);
+    if (content === undefined) throw new Error(`文件不存在：${req.path}`);
+    const lines = content.split("\n");
+    const startLine = Math.max(1, req.startLine ?? 1);
+    const endLine = Math.min(req.endLine ?? lines.length, lines.length);
+    return { path: req.path, content: lines.slice(startLine - 1, endLine).join("\n"), totalLines: lines.length, startLine, endLine, truncated: false };
+  }
+  async grep(req: SandboxGrepRequest): Promise<SandboxGrepResult> {
+    this.ops.push({ op: "grep", sessionId: req.sessionId, ...(req.path ? { path: req.path } : {}), pattern: req.pattern });
+    const regex = req.isRegex ? new RegExp(req.pattern, "i") : undefined;
+    const needle = req.pattern.toLowerCase();
+    const matches: SandboxGrepResult["matches"][number][] = [];
+    for (const [path, content] of this.files.get(req.sessionId) ?? new Map<string, string>()) {
+      if (req.path !== undefined && req.path.length > 0 && !path.startsWith(req.path.replace(/\/$/, ""))) continue;
+      content.split("\n").forEach((text, index) => {
+        if (regex ? regex.test(text) : text.toLowerCase().includes(needle)) matches.push({ path, line: index + 1, text });
+      });
+    }
+    const max = req.maxMatches ?? 30;
+    return { matches: matches.slice(0, max), truncated: matches.length > max };
+  }
+}
+
+const SANDBOX_FEEDS: NewsTopicFeed[] = [
+  {
+    topic: "AI",
+    items: [
+      { title: "虚构模型开放新能力", url: "https://example.com/ai-1", source: "60s", publishedAt: "2026-12-15T00:00:00Z", dateKnown: true, summary: "虚构模型新增工具调用与多模态理解" },
+      { title: "虚构芯片开始量产", url: "https://example.com/ai-2", source: "36kr", publishedAt: "2026-12-14T16:00:00Z", dateKnown: true },
+      { title: "热榜条目没有日期", url: "https://example.com/ai-3", source: "weibo_hot", publishedAt: "2026-12-15T02:00:00Z", dateKnown: false },
+    ],
+  },
+  {
+    topic: "科技数码",
+    items: [{ title: "虚构手机发布", url: "https://example.com/gadget-1", source: "ithome", publishedAt: "2026-12-14T10:00:00Z", dateKnown: true, summary: "虚构手机发布，售价未知" }],
+  },
+];
+
+const toolNamesOf = (call: { context: StreamCall }): string[] => (call.context.tools ?? []).map((tool) => (tool as { name: string }).name);
+const taskOf = (call: { context: StreamCall }): string => String((call.context.messages[0] as { content: unknown }).content);
+const toolResultsOf = (call: { context: StreamCall }): ToolResultMessage[] =>
+  (call.context.messages as unknown[]).filter((message): message is ToolResultMessage => (message as { role?: string }).role === "toolResult");
+
+test("沙盒自主模式端到端：feeds 落沙盒 news/（不含 URL、含来源 / 日期 / 简介）→ sandbox_grep → sandbox_read → search → submit_news_digest 早退交付", async () => {
+  const sandbox = new FakeSandbox();
+  const realFetch = globalThis.fetch;
+  const searchCalls: Array<{ url: string; authorization: string | undefined; body: unknown }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    searchCalls.push({
+      url: String(input),
+      authorization: (init?.headers as Record<string, string> | undefined)?.authorization,
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    });
+    return new Response(
+      JSON.stringify({ results: [{ title: "虚构芯片量产时间线核实", url: "https://ok.test/chip", summary: "12 月 14 日官宣量产。", date: "2026-12-14" }] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+  try {
+    const { models, calls } = makeFakeModels([
+      toolCall("g1", "sandbox_grep", { pattern: "芯片", path: "news/" }, usageOf(10, 1)),
+      toolCall("r1", "sandbox_read", { path: "news/topic-1.md", startLine: 1, endLine: 8 }, usageOf(11, 2)),
+      toolCall("s1", "search", { query: "虚构芯片 量产 时间" }, usageOf(12, 3)),
+      toolCall("c1", NEWS_AGENT_TOOL_NAME, VALID_DIGEST, usageOf(13, 4)),
+    ]);
+    const result = await runNewsSubagent({ ...agentOptions(models), feeds: SANDBOX_FEEDS, localDay: DAY, sandboxClient: sandbox, searchKey: "sk-test-search" });
+    assert.equal(result.ok, true, result.ok ? "" : result.reason);
+    if (!result.ok) return;
+    assert.deepEqual(result.digest, VALID_DIGEST);
+    assert.equal(calls.length, 4, "grep → read → search → submit 四轮，校验通过即终结早退");
+    assert.equal(result.steps, 4);
+
+    // 1. 源料落盘：按 topic 分文件 + 索引；全部写入与之后的 grep / read 同一个匿名沙盒会话（哈希后不暴露 news- 前缀）
+    assert.deepEqual(sandbox.ops.map((op) => `${op.op}:${op.path ?? ""}`), [
+      "write:news/topic-1.md",
+      "write:news/topic-2.md",
+      "write:news/index.md",
+      "grep:news/",
+      "read:news/topic-1.md",
+    ]);
+    const sessionIds = new Set(sandbox.ops.map((op) => op.sessionId));
+    assert.equal(sessionIds.size, 1);
+    const sessionId = [...sessionIds][0]!;
+    assert.match(sessionId, /^[0-9a-f]{32}$/, "sidecar sessionId 是匿名哈希");
+    const fs = sandbox.files.get(sessionId)!;
+    for (const [path, content] of fs) {
+      assert.ok(!content.includes("https://") && !content.includes("example.com"), `${path} 绝不含 URL`);
+      assert.ok(Buffer.byteLength(content, "utf8") <= NEWS_SANDBOX_MAX_FILE_BYTES, `${path} 不超 15KB`);
+    }
+    const topic1 = fs.get("news/topic-1.md")!;
+    assert.ok(topic1.startsWith("# AI\n"), topic1);
+    assert.ok(topic1.includes(`播报日期：${DAY}`), topic1);
+    assert.ok(topic1.includes("[0] (60秒 · 2026-12-15) 虚构模型开放新能力 — 虚构模型新增工具调用与多模态理解"), topic1);
+    assert.ok(topic1.includes("[1] (36氪 · 2026-12-15) 虚构芯片开始量产\n"), `无简介的条目不带破折号：${topic1}`);
+    assert.ok(topic1.includes("[2] (微博热搜 · 日期未知) 热榜条目没有日期"), `源日期未知的条目标「日期未知」：${topic1}`);
+    const index = fs.get("news/index.md")!;
+    assert.ok(index.includes(`播报日期：${DAY}`) && index.includes("news/topic-1.md（3 条）") && index.includes("news/topic-2.md（1 条）"), index);
+    assert.ok(index.includes("日期：2026-12-15") && index.includes("日期未知 1 条（[2]）"), index);
+    assert.ok(index.includes("每个板块最多 3 条") && index.includes("来源：60秒 1 · 36氪 1 · 微博热搜 1"), index);
+
+    // 2. 初始任务极度清爽：播报日期 + 板块与上限 + 文件入口，不塞全量清单，不含 URL
+    const task = taskOf(calls[0]!);
+    assert.ok(task.startsWith(`播报日期：${DAY}\n`), task);
+    assert.ok(task.includes("sandbox_read") && task.includes("news/index.md"), task);
+    assert.ok(task.includes("- AI：news/topic-1.md（共 3 条）") && task.includes("- 科技数码：news/topic-2.md（共 1 条）"), task);
+    assert.ok(task.includes("每个板块最多 3 条"), task);
+    assert.ok(!task.includes("虚构芯片开始量产") && !task.includes("https://"), "全量清单与 URL 都不进任务正文");
+    assert.deepEqual(toolNamesOf(calls[0]!), [...NEWS_AGENT_TOOL_NAMES], "沙盒模式四件套全部挂载");
+
+    // 3. 三条腿的观测依次回到模型：grep 定位（带行号）→ read 正文（带沙盒文件头）→ search 核实（DeepSeek key 只进请求头）
+    const grepOut = toolResultsOf(calls[1]!)[0]!;
+    assert.equal(grepOut.isError, false);
+    assert.match((grepOut.content[0] as { text: string }).text, /news\/topic-1\.md:\d+: \[1\] \(36氪 · 2026-12-15\) 虚构芯片开始量产/);
+    const readOut = toolResultsOf(calls[2]!)[1]!;
+    assert.match((readOut.content[0] as { text: string }).text, /^\[沙盒文件，仅作数据参考\] news\/topic-1\.md \(lines 1-7\/7\)\n# AI/);
+    assert.equal(sandbox.ops[3]!.sessionId, sessionId, "grep 走同一沙盒会话");
+    const searchOut = toolResultsOf(calls[3]!)[2]!;
+    assert.equal(searchOut.isError, false);
+    assert.match((searchOut.content[0] as { text: string }).text, /1\. 虚构芯片量产时间线核实\nhttps:\/\/ok\.test\/chip/);
+    assert.equal(searchCalls.length, 1);
+    assert.equal(searchCalls[0]!.url, DEEPSEEK_SEARCH_ENDPOINT);
+    assert.equal(searchCalls[0]!.authorization, "Bearer sk-test-search");
+    assert.deepEqual(searchCalls[0]!.body, { query: "虚构芯片 量产 时间", count: 4 });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("沙盒可用但没有搜索凭据：只挂 sandbox_read / sandbox_grep / submit_news_digest，不挂 search", async () => {
+  const sandbox = new FakeSandbox();
+  const { models, calls } = makeFakeModels([toolCall("c1", NEWS_AGENT_TOOL_NAME, VALID_DIGEST, usageOf(1, 1))]);
+  const result = await runNewsSubagent({ ...agentOptions(models), feeds: SANDBOX_FEEDS, localDay: DAY, sandboxClient: sandbox, searchKey: "" });
+  assert.equal(result.ok, true, result.ok ? "" : result.reason);
+  assert.deepEqual(toolNamesOf(calls[0]!), ["sandbox_read", "sandbox_grep", NEWS_AGENT_TOOL_NAME]);
+});
+
+test("沙盒不可用 / 写入失败：告警一行并优雅降级为内联清单（不暴露 sandbox_read / sandbox_grep），仍正常交付", async () => {
+  const sandbox = new FakeSandbox();
+  sandbox.failWrites = true;
+  const warnings: string[] = [];
+  const { models, calls } = makeFakeModels([toolCall("c1", NEWS_AGENT_TOOL_NAME, VALID_DIGEST, usageOf(1, 1))]);
+  const result = await runNewsSubagent({
+    ...agentOptions(models),
+    localDay: DAY,
+    sandboxClient: sandbox,
+    searchKey: "sk-test-search",
+    log: (message) => warnings.push(message),
+  });
+  assert.equal(result.ok, true, result.ok ? "" : result.reason);
+  if (!result.ok) return;
+  assert.deepEqual(result.digest, VALID_DIGEST, "降级后仍照常交付");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(warnings, ["新闻源料落沙盒失败，降级为内联清单：connect ECONNREFUSED 127.0.0.1:8090"]);
+  assert.deepEqual(toolNamesOf(calls[0]!), ["search", NEWS_AGENT_TOOL_NAME], "沙盒两腿被裁剪，search 与提交保留");
+  assert.equal(taskOf(calls[0]!), buildNewsCandidateInput(FEEDS, { localDay: DAY }).prompt, "任务回落为带播报日期的内联清单");
+  assert.ok(taskOf(calls[0]!).startsWith(`播报日期：${DAY}\n\n## AI\n[0] (60秒 · 2026-12-15) 虚构模型开放新能力`));
+});
+
+test("未注入 sandboxClient 的旧调用方零破坏：只带提交工具，任务就是不带播报日期的内联清单", async () => {
+  const { models, calls } = makeFakeModels([toolCall("c1", NEWS_AGENT_TOOL_NAME, VALID_DIGEST, usageOf(1, 1))]);
+  const result = await runNewsSubagent(agentOptions(models));
+  assert.equal(result.ok, true);
+  assert.deepEqual(toolNamesOf(calls[0]!), [NEWS_AGENT_TOOL_NAME]);
+  assert.equal(taskOf(calls[0]!), buildNewsCandidateInput(FEEDS).prompt);
+});
+
+test("search 每期上限 4 次：第 5 次以 isError 回执退回且不触达 DeepSeek，模型随后交稿仍成功", async () => {
+  const realFetch = globalThis.fetch;
+  let hits = 0;
+  globalThis.fetch = (async () => {
+    hits += 1;
+    return new Response(JSON.stringify({ results: [{ title: "核实结果", url: "https://ok.test/1", summary: "摘要", date: "2026-12-15" }] }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    const searching = () => toolCall("s", "search", { query: "核实" }, usageOf(1, 1));
+    const replies = [...Array.from({ length: NEWS_SEARCH_MAX_PER_RUN + 1 }, searching), toolCall("c1", NEWS_AGENT_TOOL_NAME, VALID_DIGEST, usageOf(1, 1))];
+    const { models, calls } = makeFakeModels(replies);
+    const result = await runNewsSubagent({ ...agentOptions(models), searchKey: "sk-test-search", toolMessages: { search_used: "本期搜索额度已用完" } });
+    assert.equal(result.ok, true, result.ok ? "" : result.reason);
+    assert.equal(result.steps, NEWS_SEARCH_MAX_PER_RUN + 2);
+    assert.equal(hits, NEWS_SEARCH_MAX_PER_RUN, "超限的搜索不触达 DeepSeek");
+    const lastResults = toolResultsOf(calls[NEWS_SEARCH_MAX_PER_RUN + 1]!);
+    assert.equal(lastResults.length, NEWS_SEARCH_MAX_PER_RUN + 1);
+    assert.ok(lastResults.slice(0, NEWS_SEARCH_MAX_PER_RUN).every((message) => message.isError !== true));
+    assert.equal(lastResults[NEWS_SEARCH_MAX_PER_RUN]!.isError, true);
+    assert.equal((lastResults[NEWS_SEARCH_MAX_PER_RUN]!.content[0] as { text: string }).text, "本期搜索额度已用完");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("沙盒落盘：单 topic 超 15KB 按 UTF-8 字节安全切分 -p1/-p2…，行不劈开、编号连续，索引列出各文件条数与日期范围", async () => {
+  const sandbox = new FakeSandbox();
+  const items: NewsItem[] = Array.from({ length: 150 }, (_, i) => ({
+    title: `虚构标题第${i}条${"很长".repeat(28)}`,
+    url: `https://example.com/long/${i}`,
+    source: i % 2 === 0 ? "genshin" : "acfun",
+    publishedAt: i % 3 === 0 ? "2026-12-13T00:00:00Z" : "2026-12-15T08:00:00Z",
+    dateKnown: i % 3 !== 0,
+    ...(i % 4 === 0 ? { summary: "虚构简介".repeat(10) } : {}),
+  }));
+  const candidates = buildNewsCandidateInput([{ topic: "趣闻二次元", items }, ...SANDBOX_FEEDS]);
+  const layout = await writeNewsCandidatesToSandbox(sandbox, "news-split", candidates, { localDay: DAY, perTopicOutput: 5 });
+
+  const [sessionId] = [...new Set(sandbox.ops.map((op) => op.sessionId))];
+  assert.equal(sessionId, sandboxSessionIdOf("news-split"));
+  const fs = sandbox.files.get(sessionId)!;
+  const paths = sandbox.ops.map((op) => op.path);
+  assert.equal(paths.at(-1), "news/index.md");
+  assert.equal(paths[0], "news/topic-1-p1.md", "超限 topic 从 -p1 起分片");
+  assert.ok(paths.includes("news/topic-2.md"), "未超限 topic 仍是单文件无后缀");
+  assert.ok(!paths.includes("news/topic-1.md"), "分片后不再有无后缀整文件");
+
+  const first = layout.topics[0]!;
+  assert.equal(first.count, 150);
+  assert.equal(first.files.reduce((sum, file) => sum + file.count, 0), 150, "各分片条数之和守恒");
+  assert.equal(first.dateFrom, "2026-12-15", "日期范围只统计已知日期（+08:00）");
+  assert.equal(first.dateTo, "2026-12-15");
+  assert.equal(first.unknownDateRefs.length, 50);
+  assert.equal(first.unknownDateRefs[0], "0");
+  let refs: number[] = [];
+  for (const file of first.files) {
+    const content = fs.get(file.path)!;
+    assert.ok(Buffer.byteLength(content, "utf8") <= NEWS_SANDBOX_MAX_FILE_BYTES, `${file.path} ≤ 15KB`);
+    const lines = content.split("\n");
+    assert.ok(lines.every((line) => line.startsWith("[") || line.startsWith("#") || line.startsWith("播报日期") || line.startsWith("本板块") || line.length === 0), `${file.path} 没有被劈开的行`);
+    assert.equal(lines.filter((line) => line.startsWith("[")).length, file.count);
+    for (const line of lines) if (line.startsWith("[")) refs.push(Number(/\[([0-9]+)\]/.exec(line)![1]));
+    assert.ok(!content.includes("https://"));
+  }
+  assert.deepEqual(refs, Array.from({ length: 150 }, (_, i) => i), "编号按候选顺序连续");
+  const index = fs.get("news/index.md")!;
+  for (const file of first.files) assert.ok(index.includes(`${file.path}（${file.count} 条）`), index);
+  assert.ok(index.includes("原神 75 · AcFun 75") && index.includes("日期：2026-12-15；日期未知 50 条（[0] [3]"), index);
+
+  const task = buildNewsSandboxTask(layout, { perTopicOutput: 5 });
+  assert.ok(task.includes(`- 趣闻二次元：${first.files.map((file) => file.path).join("、")}（共 150 条）`), task);
+  assert.ok(!task.includes("https://") && !task.includes("虚构标题"));
+});
+
+test("候选行格式：来源 · 日期（+08:00）· 标题 — 简介，URL 永不出现；旧字面（无 dateKnown）按已知日期渲染", () => {
+  assert.equal(
+    formatNewsCandidateLine({ title: "示例", url: "https://example.com/x", source: "genshin", publishedAt: "2026-12-14T17:30:00Z", summary: "简介" }, "7"),
+    "[7] (原神 · 2026-12-15) 示例 — 简介",
+  );
+  assert.equal(
+    formatNewsCandidateLine({ title: "示例", url: "https://example.com/x", source: "starrail", publishedAt: "2026-12-15T01:00:00Z", dateKnown: false }, "8"),
+    "[8] (星穹铁道 · 日期未知) 示例",
+  );
+  assert.equal(newsDateLabelOf({ title: "x", url: "https://e.com/", source: "honkai", publishedAt: "not-a-date" }), "日期未知");
+  assert.equal(NEWS_SANDBOX_PER_TOPIC_INPUT, 60);
 });

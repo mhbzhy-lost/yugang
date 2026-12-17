@@ -9,6 +9,7 @@ import { engageSettingsOf } from "../fish-config.ts";
 import { createEngagePolicyMiddleware, createPlannerAuditLogger, sweepPlannerAuditLogs } from "../engage-policy/index.ts";
 import { personaEngageOf } from "../prompt/index.ts";
 import { createEngageNext } from "../channel/engage-next.ts";
+import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { createInboundPipeline, createMessageCtx, gifIngestRetired, type MessageCtx } from "../inbound/pipeline.ts";
 import { getBiliClient } from "../external/bili-client.ts";
 import { createNewsModule } from "../external/news-runtime.ts";
@@ -23,7 +24,9 @@ import { createRuntimeRegistry } from "./module.ts";
 import { createRoundEngine } from "./rounds.ts";
 import { createSessionResolver } from "./sessions.ts";
 import { createAsyncJobCoordinator, type AsyncJobCoordinator } from "./async-jobs.ts";
+import { resolveDeepSeekSearchKey } from "./boot.ts";
 import { DEFAULT_PERSONA_NAME } from "../qq/voice-route.ts";
+import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
 import * as state from "./state.ts";
 
 export {
@@ -123,6 +126,11 @@ const recordSubagentUsage = (chatKey: string, entry: SubagentUsageEntry, label: 
 };
 
 // 新闻改写是宿主定时的独立 Clean Subagent（agents/news/）：不借用主鱼会话、不冻结群聊，成品经 outbox 直发。
+// 沙盒自主翻阅模式与主鱼 sandbox_* 工具共用同一个 sidecar（SANDBOX_URL）；联网核实腿与主鱼 search 工具同源取凭据。
+const newsSandboxClient = (): SandboxClient | undefined => {
+  const url = process.env.SANDBOX_URL?.trim();
+  return url ? createSandboxClient({ baseUrl: url }) : undefined;
+};
 const newsModule = createNewsModule({
   ctx: state.ctx,
   getFish: state.getFish,
@@ -138,6 +146,11 @@ const newsModule = createNewsModule({
   circuit: state.modelCircuit,
   chainOf: (chatKey) => resolveSubagentModelChain(state.modelsForChat(chatKey), "news"),
   recordUsage: (chatKey, entries, label) => { for (const entry of entries) recordSubagentUsage(chatKey, entry, label); },
+  sandboxClient: newsSandboxClient,
+  searchDeps: () => ({
+    searchKey: resolveDeepSeekSearchKey(state.modelSelection.main.credentialsPath),
+    geminiSearch: resolveGeminiSearchConfig(state.modelSelection.main.configSource, state.modelSelection.main.credentialsPath),
+  }),
 });
 runtimeRegistry.register(newsModule);
 

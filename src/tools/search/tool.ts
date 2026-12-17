@@ -52,10 +52,12 @@ export interface SearchKernelInput {
   redirectFetch?: typeof fetch;
   proxyUrl?: string;
   signal?: AbortSignal;
+  /** 本 scope 的搜索次数上限；缺省 SEARCH_MAX_PER_ROUND（主鱼与调研子代理共用），新闻编辑每期单独放宽。 */
+  maxCalls?: number;
 }
 
 /** search 纯内核：参数校验、每轮 3 次额度锁、cn / global 两条通道与回执渲染，全靠显式 scopeKey，不读 LiveDoc。 */
-export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch, proxyUrl, signal }: SearchKernelInput): Promise<KernelTextOutput> {
+export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch, proxyUrl, signal, maxCalls }: SearchKernelInput): Promise<KernelTextOutput> {
   const count = 4;
   const timeoutMs = 20_000;
   const conversationId = scope.conversationId as ConversationId;
@@ -81,8 +83,9 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
   }
 
   // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。
+  const limit = maxCalls !== undefined && Number.isInteger(maxCalls) && maxCalls > 0 ? maxCalls : SEARCH_MAX_PER_ROUND;
   const state = SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, inFlight: 0, succeeded: 0 }));
-  if (state.inFlight + state.succeeded >= SEARCH_MAX_PER_ROUND) {
+  if (state.inFlight + state.succeeded >= limit) {
     throw new Error(deps.prompts.messages["search_used"] ?? "这一轮搜满了");
   }
   state.inFlight += 1;

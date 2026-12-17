@@ -79,6 +79,18 @@ const DRAW_VARIANTS = new Set(["draw_fast", "draw_interaction"]);
 /** FishModelConfig → 会话 / 工具面用的 { provider, modelId } 引用。 */
 const modelRefOf = (cfg: FishModelConfig): ModelRef => ({ provider: cfg.providerId, modelId: cfg.modelId });
 
+/**
+ * DeepSeek Search 的 key：只认 auth.json 的 `deepseek.key`（主鱼 `search` 工具与新闻编辑的联网核实腿同源）；
+ * 文件缺席 / 损坏 / 未配置一律返回 undefined（= 无搜索能力），绝不抛错、绝不打印。
+ */
+export function resolveDeepSeekSearchKey(credentialsPath: string): string | undefined {
+  try {
+    return (JSON.parse(readFileSync(credentialsPath, "utf8")) as { deepseek?: { key?: string } }).deepseek?.key ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** models.wan_image（全局或某群的）→ 工具面用的 Wan 通道；apiKey 只在内存里传递，绝不打印。 */
 function wanImageOptions(channel: FishModelsSelection["wanImage"] | undefined): FishOptions["wanImage"] {
   return channel
@@ -240,13 +252,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       promptRoot: config.promptRoot,
       mediaRoot: config.mediaRoot,
       tagsCsv: join(HOME, "danbooru.csv"),
-      searchKey: (() => {
-        try {
-          return (JSON.parse(readFileSync(modelSelection.main.credentialsPath, "utf8")) as { deepseek?: { key?: string } }).deepseek?.key ?? undefined;
-        } catch {
-          return undefined;
-        }
-      })(),
+      searchKey: resolveDeepSeekSearchKey(modelSelection.main.credentialsPath),
       geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
       ...(process.env.SANDBOX_URL?.trim() ? { sandboxUrl: process.env.SANDBOX_URL.trim() } : {}),
       browserModel,
