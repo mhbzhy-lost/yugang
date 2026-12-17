@@ -184,7 +184,7 @@ function makeHarness(): Harness {
   const submitted: SubmitRoundInput[] = [];
   const usageLog: Harness["usage"] = [];
   const busy = new Set<string>();
-  const convs = new Map<string, { id: string }>([["qq:group-1", { id: "conv-draw-1" }]]);
+  const convs = new Map<string, { id: string }>([["qq:group:1", { id: "conv-draw-1" }]]);
   const coordinator = createAsyncJobCoordinator({
     isConversationBusy: (key) => busy.has(key),
     conversationFor: async (chatKey) => {
@@ -282,7 +282,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     onLongWork: (tool: string, round: unknown) => {
       longWorks.push([tool, round]);
     },
-    chatKeyOf: () => "qq:group-1",
+    chatKeyOf: () => "qq:group:1",
     drawRemote: () => ({ enabled: options.remoteEnabled ?? true, provider: "qwen", models: DRAW_REMOTE_DEFAULTS.models }),
     drawRemotePreflight: (req: { provider: "qwen"; prompt: string; imagesCount: number }) => validateDrawRemoteInput(req.provider, req.prompt, req.imagesCount),
     drawRemoteRun: async (request: DrawRemoteRunRequest) => {
@@ -407,12 +407,11 @@ test("renderDrawTask：任务帧带模式 / 参考图 / 比例 / 要求，要求
 // 1. 成功直发不唤醒主鱼
 // =====================================================================================
 
-test("成功直发不唤醒主鱼：tags 查词 → draw 出图 → deliverOutbound 直发，零回注轮、零 working 回执，用量逐轮落账并释放槽位", async () => {
+test("成功直发不唤醒主鱼：tags 查词 → draw 出图 → deliverOutbound 直发即终结早退（不再发收尾轮），零回注轮、零 working 回执，用量逐轮落账并释放槽位", async () => {
   const fixture = makeFixture({
     replies: [
       toolCalls([{ id: "c1", name: "tags", arguments: { keyword: "爱莉希雅" } }], usage(100, 10)),
       toolCalls([{ id: "c2", name: "draw", arguments: { instruction: "画爱莉希雅，粉色长发，微笑" } }], usage(200, 20, 50, 5)),
-      textMsg("done", usage(50, 5)),
     ],
   });
   await attachLocalBackend(fixture);
@@ -430,7 +429,7 @@ test("成功直发不唤醒主鱼：tags 查词 → draw 出图 → deliverOutbo
 
   // 画师内部：第一轮看到全部可用工具与装配包 system prompt；tags 观测回填后再出图
   const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
-  assert.equal(fixture.calls.length, 3, "tags → draw → 总结 共 3 次 LLM 调用");
+  assert.equal(fixture.calls.length, 2, "tags → draw 共 2 次 LLM 调用：draw 交付成功即终结早退，不再发收尾轮");
   assert.equal(fixture.calls[0]!.context.systemPrompt, bundle.systemPrompt);
   assert.deepEqual(
     fixture.calls[0]!.context.tools?.map((t) => t.name),
@@ -459,9 +458,9 @@ test("成功直发不唤醒主鱼：tags 查词 → draw 出图 → deliverOutbo
   // 零主鱼回注轮、零机械 working 回执；用量逐轮入账；槽位释放
   assert.equal(fixture.harness.submitted.length, 0, "成功直发不回注主鱼");
   assert.equal(fixture.longWorks.length, 0, "不发 working_draw 机械回执");
-  assert.equal(fixture.harness.usage.length, 3);
-  assert.deepEqual(fixture.harness.usage.map((u) => [u.entry.input, u.entry.output]), [[100, 10], [200, 20], [50, 5]]);
-  assert.ok(fixture.harness.usage.every((u) => u.chatKey === "qq:group-1" && /^subagent:draw:job-/.test(u.label)));
+  assert.equal(fixture.harness.usage.length, 2);
+  assert.deepEqual(fixture.harness.usage.map((u) => [u.entry.input, u.entry.output]), [[100, 10], [200, 20]]);
+  assert.ok(fixture.harness.usage.every((u) => u.chatKey === "qq:group:1" && /^subagent:draw:job-/.test(u.label)));
   assert.equal(fixture.harness.coordinator.inflightCount(), 0);
   assert.deepEqual(fixture.settled, [{ conversationId: fixture.conversationId, jobId: fixture.settled[0]!.jobId, status: "delivered", delivered: [payload.media!] }]);
   assert.ok(fixture.settled[0]!.jobId.startsWith("job-"));
@@ -510,7 +509,7 @@ test("直发会话在出图时按 chatKey 现解析：生图期间 /切换人格
   const result = await tool.execute({ prompt: "一只橘猫", mode: "remote" } as never, apiFor(2026 as never), ctx());
   assert.equal(text(result), "已交给画师后台绘制（remote），画好会自动发到群里");
   await waitFor(() => fixture.settled.length === 1, "画师任务收尾");
-  assert.deepEqual(resolverCalls, ["qq:group-1"], "出图时才按 chatKey 现解析当前活跃会话");
+  assert.deepEqual(resolverCalls, ["qq:group:1"], "出图时才按 chatKey 现解析当前活跃会话");
   assert.equal(fixture.delivered.length, 1);
   assert.equal(fixture.delivered[0]!.conversationId, 3030, "成品落当前活跃会话（/切换人格 后的新会话）而非派单时的旧会话");
   assert.equal(fixture.settled[0]!.conversationId, "2026", "回注 / 观察回调仍用派单时的字符串键");
@@ -592,7 +591,7 @@ test("失败脱敏回注主鱼：远程通道非停机失败不向群里直发�
   assert.equal(observed[0]!.isError, true);
 
   const injected = fixture.harness.submitted[0]!;
-  assert.equal(injected.chatKey, "qq:group-1");
+  assert.equal(injected.chatKey, "qq:group:1");
   assert.equal(injected.entryKind, MEMORY_SUBAGENT_RESULT_KIND);
   assert.equal(injected.trigger.kind, "subagent_result");
   assert.equal(injected.trigger.userId, undefined, "回注轮绝不继承 originUserId");
@@ -646,10 +645,10 @@ test("会话忙时失败回注排队，空闲后经 notifyIdle 出队（不往�
   const tool = createDispatchDrawTool(DISPATCH_MANIFEST, fixture.deps)!;
   await tool.execute({ prompt: "猫", mode: "local" } as never, apiFor(fixture.conversationId), ctx());
   await waitFor(() => fixture.settled.length === 1, "任务收尾");
-  assert.equal(fixture.harness.coordinator.pendingCount("qq:group-1"), 1, "忙时回注进 FIFO 排队");
+  assert.equal(fixture.harness.coordinator.pendingCount("qq:group:1"), 1, "忙时回注进 FIFO 排队");
   assert.equal(fixture.harness.submitted.length, 0);
   fixture.harness.setBusy("conv-draw-1", false);
-  await fixture.harness.coordinator.notifyIdle("qq:group-1");
+  await fixture.harness.coordinator.notifyIdle("qq:group:1");
   assert.equal(fixture.harness.submitted.length, 1);
 });
 
@@ -874,10 +873,126 @@ test("runDrawSubagent：运行器硬超时按失败回注 draw_dispatch_timeout�
 test("AsyncJobBusyError 槽满 reason 透传：slot_busy → draw_dispatch_inflight（不混淆为 group_busy）", async () => {
   const fixture = makeFixture({ replies: [textMsg("x")] });
   const tool = createDispatchDrawTool(DISPATCH_MANIFEST, fixture.deps)!;
-  fixture.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: "draw", brief: "占位" });
+  fixture.harness.coordinator.enqueue({ chatKey: "qq:group:1", kind: "draw", brief: "占位" });
   assert.throws(
-    () => fixture.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: "draw", brief: "第二个" }),
+    () => fixture.harness.coordinator.enqueue({ chatKey: "qq:group:1", kind: "draw", brief: "第二个" }),
     (error: unknown) => error instanceof AsyncJobBusyError && error.reason === "slot_busy",
   );
   assert.equal(await rejection(() => tool.execute({ prompt: "猫", mode: "local" } as never, apiFor(fixture.conversationId), ctx())), MESSAGES["draw_dispatch_inflight"]);
+});
+
+// =====================================================================================
+// 交付即终结早退（F-6b2197711d3f 配套）：交付工具成功 deliverOutbound 后不再发收尾轮；校验失败保留重试；超时优先于工具错误
+// =====================================================================================
+
+test("交付即终结早退：draw / draw_remote 出图并 deliverOutbound 后恰 1 次 LLM 调用即 ok 收口（无收尾轮），delivered 与 mediaPaths 齐全（四个交付工具共用同一 tracked 包装）", async () => {
+  // qwen_draw / wan_gif 的内核直连 ComfyUI / Wan 接口（零网络不可桩），成功路径由同一个 tracked 包装覆盖，
+  // 它们的「校验失败不早退」在下一个用例里验；这里跑能桩的 draw 与 draw_remote
+  // 夹具只给 1 条回复：运行器若多发一轮收尾 LLM，fake 模型会抛 unexpected extra call；jobId 各用各的（内核 scope 状态跨用例存活）
+  const cases: Array<{ name: "draw" | "draw_remote"; args: Record<string, unknown>; prepare?: (fx: Fixture) => void }> = [
+    { name: "draw", args: { instruction: "画一只猫" }, prepare: async (fx) => attachLocalBackend(fx) },
+    { name: "draw_remote", args: { prompt: "一只橘猫" }, prepare: (fx) => fx.setRemoteImpl(async () => ({ files: ["cat.png"] })) },
+  ];
+  for (const c of cases) {
+    const fixture = makeFixture({ replies: [toolCalls([{ id: "c1", name: c.name, arguments: c.args }], usage(100, 10))] });
+    await c.prepare?.(fixture);
+    const result = await runDrawSubagent(subagentInput(fixture, { jobId: `job-early-exit-${c.name}` }));
+    assert.equal(result.outcome.status, "ok", `${c.name}: ${result.outcome.status} / ${result.failure}`);
+    assert.equal(result.failure, undefined, `${c.name}: 成功直发不回注`);
+    assert.equal(fixture.calls.length, 1, `${c.name}: 交付成功即终结早退，不再发收尾轮 LLM`);
+    assert.equal(fixture.delivered.length, 1, `${c.name}: deliverOutbound 恰一次`);
+    assert.match(fixture.delivered[0]!.payloads[0]!.media ?? "", /^gen\/.+\.png$/, `${c.name}: 成品落 gen/`);
+    assert.deepEqual(result.delivered, [fixture.delivered[0]!.payloads[0]!.media], `${c.name}: delivered 账本与直发一致`);
+    assert.deepEqual(result.outcome.mediaPaths, [fixture.delivered[0]!.payloads[0]!.media], `${c.name}: mediaPaths 供 outcome 复核`);
+  }
+});
+
+test("校验失败不早退：工具报错（isError）后画师照常修正重试，重试交付成功才早退；wan_gif / qwen_draw 参数校验失败同样按 isError 回模型而不早退", async () => {
+  // 1. 第一次 draw 缺 instruction → 参数校验错误（isError，不早退）；第二次修正 → 出图交付 → 早退，不再有第 3 轮
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "draw", arguments: { ref: "inbound/none.png" } }], usage(10, 1)),
+      toolCalls([{ id: "c2", name: "draw", arguments: { instruction: "画一只猫" } }], usage(20, 2)),
+    ],
+  });
+  await attachLocalBackend(fixture);
+  const result = await runDrawSubagent(subagentInput(fixture, { jobId: "job-retry-then-deliver" }));
+  assert.equal(fixture.calls.length, 2, "报错后保留重试；重试交付成功后不再发收尾轮");
+  assert.equal(fixture.execGraphs.length, 1, "校验失败的那次不进入生图");
+  const observed = toolResultsOf(fixture.calls[1]!.context.messages);
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0]!.isError, true, "参数校验失败按 isError 回模型");
+  assert.equal(result.outcome.status, "ok");
+  assert.equal(result.failure, undefined);
+  assert.deepEqual(result.delivered.length, 1);
+
+  // 2. wan_gif / qwen_draw 参数校验失败（空描述）：按 isError 回模型（不早退），模型随后自行收尾；全程零网络
+  const gif = makeFixture({
+    replies: [
+      toolCalls([{ id: "g1", name: "wan_gif", arguments: { prompt: "   " } }], usage(10, 1)),
+      textMsg("通道没开", usage(5, 1)),
+    ],
+  });
+  const gifResult = await runDrawSubagent(subagentInput(gif, { mode: "gif", jobId: "job-gif-invalid" }));
+  assert.equal(gif.calls.length, 2, "isError 绝不早退：模型拿到错误观测后还有一轮收尾");
+  const gifObserved = toolResultsOf(gif.calls[1]!.context.messages);
+  assert.deepEqual(gifObserved.map((o) => [o.toolName, o.isError]), [["wan_gif", true]]);
+  assert.equal(gif.delivered.length, 0);
+  // 模型自行收尾后：一件都没交付 + 有工具错误 → 按失败回注最近一次工具错误（既有口径，与早退无关）
+  assert.equal(gifResult.outcome.status, "failed");
+  assert.equal(gifResult.failure, gifObserved[0]!.text, "回注文案 = 最近一次工具错误");
+  const qwen = makeFixture({
+    replies: [toolCalls([{ id: "q1", name: "qwen_draw", arguments: { prompt: "" } }], usage(10, 1)), textMsg("没画", usage(5, 1))],
+  });
+  const qwenResult = await runDrawSubagent(subagentInput(qwen, { mode: "qwen", jobId: "job-qwen-invalid" }));
+  assert.equal(qwen.calls.length, 2, "qwen_draw 校验失败同样不早退");
+  const qwenObserved = toolResultsOf(qwen.calls[1]!.context.messages);
+  assert.deepEqual(qwenObserved.map((o) => [o.toolName, o.isError]), [["qwen_draw", true]]);
+  assert.equal(qwenResult.outcome.status, "failed");
+  assert.equal(qwenResult.failure, qwenObserved[0]!.text);
+});
+
+test("runDrawSubagent 失败摘要优先级：同时存在最近一次工具错误与运行器超时时按 draw_dispatch_timeout 回注（超时才是任务没跑完的真因）", async () => {
+  const hanging = async ({ signal }: { signal: AbortSignal | undefined }) =>
+    new Promise<AssistantMessage>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    });
+  const fixture = makeFixture({
+    replies: [toolCalls([{ id: "c1", name: "draw_remote", arguments: { prompt: "一只橘猫" } }], usage(10, 1)), hanging],
+  });
+  fixture.setRemoteImpl(async () => {
+    throw new DrawRemoteError("qwen", "failed", "上游返回 502 Bad Gateway", false);
+  });
+  const timedOut = await runDrawSubagent(subagentInput(fixture, { timeoutMs: 300, jobId: "job-timeout-after-error" }));
+  const observed = toolResultsOf(fixture.calls[1]!.context.messages);
+  assert.equal(observed[0]!.isError, true, "前置条件：第一次工具调用确实报错（tracker.lastError 已落账）");
+  assert.equal(timedOut.outcome.status, "failed");
+  assert.equal(timedOut.failure, MESSAGES["draw_dispatch_timeout"], "超时优先于最近一次工具错误");
+  assert.match(timedOut.outcome.summary, /画师生图超时/);
+  assert.deepEqual(timedOut.delivered, []);
+});
+
+// =====================================================================================
+// 派单 chatKey fail-closed（F-f5fbd233b714）
+// =====================================================================================
+
+test("派单 chatKey fail-closed：chatKeyOf 未注入 / 返回空 / 吐回裸 conversationId / 非法键一律同步拒单，裸 conversationId 绝不进协调器", async () => {
+  const bads: Array<(conversationId: string) => string | undefined> = [() => undefined, (convKey) => convKey, () => "", () => "not a chat key"];
+  for (const chatKeyOf of [undefined, ...bads]) {
+    const fixture = makeFixture({ replies: [textMsg("x")] });
+    const tool = createDispatchDrawTool(DISPATCH_MANIFEST, { ...fixture.deps, chatKeyOf } as DispatchDrawDeps)!;
+    assert.equal(
+      await rejection(() => tool.execute({ prompt: "猫", mode: "remote" } as never, apiFor(fixture.conversationId), ctx())),
+      "拿不到当前会话归属，暂时不能派画图任务",
+      `chatKeyOf=${String(chatKeyOf)}`,
+    );
+    assert.equal(fixture.harness.coordinator.inflightCount(), 0, "fail-closed 拒单不占槽");
+    assert.equal(fixture.harness.coordinator.listForChat(fixture.conversationId).length, 0, "裸 conversationId 绝不成为协调器 chatKey（幽灵群会话）");
+    assert.equal(fixture.calls.length, 0, "拒单不起画师");
+  }
+  // 合法三段式 chatKey 照常受理
+  const ok = makeFixture({ replies: [textMsg("x")] });
+  ok.setRemoteImpl(async () => ({ files: ["cat.png"] }));
+  assert.equal(text(await createDispatchDrawTool(DISPATCH_MANIFEST, ok.deps)!.execute({ prompt: "猫", mode: "remote" } as never, apiFor(ok.conversationId), ctx())), "已交给画师后台绘制（remote），画好会自动发到群里");
+  await waitFor(() => ok.settled.length === 1, "合法 chatKey 任务收尾");
 });

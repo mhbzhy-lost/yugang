@@ -25,6 +25,7 @@ import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-d
 import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
+import { parseChatAddress } from "../../channel/address.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { resolveSandboxClient } from "../../tools/sandbox-shared.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
@@ -47,6 +48,9 @@ export const SANDBOX_DISPATCH_FILE_MAX = 300;
 export const SANDBOX_DISPATCH_JOB_TIMEOUT_MS = SANDBOX_SUBAGENT_TIMEOUT_MS + 60_000;
 /** 在途简述截断上限（协调器登记时还会再清洗到 60 码点）。 */
 const BRIEF_MAX = 200;
+/** chatKey 解析不出合法会话地址时的同步回执 key（文案表暂无此键则回落内联文案，绝不裸吐 key 给模型）。 */
+const CHAT_UNKNOWN_KEY = "sandbox_dispatch_chat_unknown";
+const CHAT_UNKNOWN_TEXT = "拿不到当前会话归属，暂时不能派沙盒任务";
 
 export interface SandboxJobSettledEvent {
   readonly conversationId: string;
@@ -72,9 +76,15 @@ export interface DispatchSandboxExtraDeps {
 
 export type DispatchSandboxDeps = ToolPackageDeps & DispatchSandboxExtraDeps;
 
-/** 当前会话所属 chatKey：sessionScope 优先（与 browser 工具同口径），其次 chatKeyOf，最后 conversationId 兜底。 */
-function chatKeyOf(deps: DispatchSandboxDeps, conversationId: string): string {
-  return deps.sessionScopeOf?.(conversationId)?.chatKey || deps.chatKeyOf?.(conversationId) || conversationId;
+/**
+ * 当前会话所属 chatKey：sessionScope 优先（与 browser 工具同口径），其次 chatKeyOf；两者都给不出合法三段式地址
+ * （platform:kind:id）时返回 undefined，由调用方 fail-closed 拒单——绝不回退裸 conversationId（回注阶段会按它新建幽灵群会话）。
+ */
+function chatKeyOf(deps: DispatchSandboxDeps, conversationId: string): string | undefined {
+  for (const raw of [deps.sessionScopeOf?.(conversationId)?.chatKey, deps.chatKeyOf?.(conversationId)]) {
+    if (typeof raw === "string" && parseChatAddress(raw) !== undefined) return raw;
+  }
+  return undefined;
 }
 
 export function createDispatchSandboxTool(manifest: ToolManifest, deps: DispatchSandboxDeps): ToolRegistration | undefined {
@@ -127,10 +137,15 @@ export function createDispatchSandboxTool(manifest: ToolManifest, deps: Dispatch
       if (candidates.length === 0 || !deps.models) throw new Error(say("sandbox_dispatch_no_model"));
 
       // 5. 并发槽：同群同 kind 单飞；停机后拒绝
+      const chatKey = chatKeyOf(deps, convKey);
+      if (chatKey === undefined) {
+        const text = say(CHAT_UNKNOWN_KEY);
+        throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
+      }
       let handle: ReturnType<typeof coordinator.enqueue>;
       try {
         handle = coordinator.enqueue({
-          chatKey: chatKeyOf(deps, convKey),
+          chatKey,
           kind: SANDBOX_SUBAGENT_KIND,
           brief: task.slice(0, BRIEF_MAX),
           ...(originMsgId !== undefined ? { originMsgId } : {}),

@@ -145,7 +145,8 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
     return { outcome: { ...outcome, summary: renderEhSummary(outcome.summary, outcome.mediaPaths) } };
   }
   return {
-    outcome: { ...outcome, status: "failed", summary: renderEhSummary(failure, outcome.mediaPaths) },
+    // 失败降级显式清空核验链接：运行器已从工具结果收集到的 verifiedUrls 不得随失败回注登进主鱼 seen-links
+    outcome: { ...outcome, status: "failed", summary: renderEhSummary(failure, outcome.mediaPaths), verifiedUrls: [] },
     failure,
   };
 }

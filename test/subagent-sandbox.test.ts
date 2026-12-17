@@ -184,7 +184,7 @@ interface Harness {
 function makeHarness(): Harness {
   const submitted: SubmitRoundInput[] = [];
   const usageLog: Harness["usage"] = [];
-  const convs = new Map<string, { id: string }>([["qq:group-1", { id: "conv-sandbox-1" }]]);
+  const convs = new Map<string, { id: string }>([["qq:group:1", { id: "conv-sandbox-1" }]]);
   const coordinator = createAsyncJobCoordinator({
     isConversationBusy: () => false,
     conversationFor: async (chatKey) => {
@@ -370,7 +370,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
   writeFileSync(join(mediaRoot, "browser", "shot.png"), PNG);
   symlinkSync(join(mediaRoot, "browser", "shot.png"), join(mediaRoot, "inbound", "link-to-browser.png"));
   // 生产会话键：默认人格 = chatKey；人格 X = chatKey#X（src/fish/group.ts），内核据此派生匿名 sessionId
-  const conversationId = "qq:group-1#qwen";
+  const conversationId = "qq:group:1#qwen";
   const settled: SettledEvent[] = [];
   const trigger: RoundTrigger = { messageId: 5001, mentionsBot: true, userId: 10001 };
   const deps = {
@@ -380,7 +380,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     models: fake.models,
     triggerOf: () => trigger,
     // sessionScopeOf 优先于 chatKeyOf：证明协调器 chatKey 严格取自当前会话的 sessionScope
-    sessionScopeOf: (convId: string) => (convId === conversationId ? { chatKey: "qq:group-1", persona: "qwen" } : undefined),
+    sessionScopeOf: (convId: string) => (convId === conversationId ? { chatKey: "qq:group:1", persona: "qwen" } : undefined),
     chatKeyOf: () => "chatKeyOf-must-not-win",
     ...(options.model === false ? {} : { sandboxChainOf: () => [SANDBOX_REF] }),
     ...(options.coordinator === false ? {} : { asyncJobCoordinator: harness.coordinator }),
@@ -530,7 +530,7 @@ test("完整闭环：同一匿名 sessionId 跑完 import → write → exec（�
 
   // 结论：模型按观测到的 sandbox/ 路径给精炼结论
   const injected = fixture.harness.submitted[0]!;
-  assert.equal(injected.chatKey, "qq:group-1", "协调器 chatKey 严格取自 sessionScopeOf(conversationId)");
+  assert.equal(injected.chatKey, "qq:group:1", "协调器 chatKey 严格取自 sessionScopeOf(conversationId)");
   assert.equal(injected.entryKind, MEMORY_SUBAGENT_RESULT_KIND);
   assert.equal(injected.trigger.kind, "subagent_result");
   assert.equal(injected.trigger.userId, undefined, "回注轮绝不继承 originUserId");
@@ -547,7 +547,7 @@ test("完整闭环：同一匿名 sessionId 跑完 import → write → exec（�
   assert.equal((injected.content.match(/已导出文件/g) ?? []).length, 1, "导出清单只附一段，不嵌套不重复");
   // 用量逐轮入账（chatKey 来自 sessionScope）；槽位释放；收尾事件
   assert.equal(fixture.harness.usage.length, 7);
-  assert.ok(fixture.harness.usage.every((u) => u.chatKey === "qq:group-1" && /^subagent:sandbox:job-/.test(u.label)));
+  assert.ok(fixture.harness.usage.every((u) => u.chatKey === "qq:group:1" && /^subagent:sandbox:job-/.test(u.label)));
   assert.equal(fixture.harness.coordinator.inflightCount(), 0);
   const jobId = fixture.settled[0]!.jobId;
   assert.ok(jobId.startsWith("job-"));
@@ -847,14 +847,48 @@ test("经派单入口的取消：cancel 后任务 aborted、不回注、释放�
   const tool = createDispatchSandboxTool(DISPATCH_MANIFEST, fixture.deps)!;
   await tool.execute({ task: "算" } as never, apiFor(fixture.conversationId), ctx());
   await waitFor(() => fixture.calls.length === 1, "子代理起跑");
-  const info = fixture.harness.coordinator.listForChat("qq:group-1")[0]!;
+  const info = fixture.harness.coordinator.listForChat("qq:group:1")[0]!;
   assert.equal(info.kind, "sandbox");
-  assert.equal(fixture.harness.coordinator.cancel("qq:group-1", info.jobId), true);
+  assert.equal(fixture.harness.coordinator.cancel("qq:group:1", info.jobId), true);
   await waitFor(() => fixture.settled.length === 1, "取消收尾");
   assert.equal(fixture.settled[0]!.status, "aborted");
   assert.equal(fixture.settled[0]!.failure, undefined);
-  await fixture.harness.coordinator.notifyIdle("qq:group-1");
+  await fixture.harness.coordinator.notifyIdle("qq:group:1");
   assert.equal(fixture.harness.submitted.length, 0, "取消的任务不回注");
   assert.equal(fixture.harness.coordinator.inflightCount(), 0);
   assert.ok(fixture.harness.usage.every((u) => /^subagent:sandbox:job-/.test(u.label)), "已产生的那次调用的用量照常按任务标签落账");
+});
+
+test("派单 chatKey fail-closed（F-f5fbd233b714）：sessionScopeOf / chatKeyOf 都给不出合法三段式 chatKey 一律同步拒单，裸 conversationId 绝不进协调器；sessionScope 非法时取 chatKeyOf 的合法键", async () => {
+  const rejectMessage = async (fn: () => Promise<unknown>): Promise<string> => {
+    try {
+      await fn();
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    return assert.fail("期望拒单但成功返回了") as never;
+  };
+  const bads: Array<{ sessionScopeOf?: unknown; chatKeyOf?: unknown }> = [
+    { sessionScopeOf: undefined, chatKeyOf: undefined },
+    { sessionScopeOf: () => undefined, chatKeyOf: () => undefined },
+    // 生产 boot.ts sessionScopeOf 的回退形态：拿不到 chatKey 就吐回裸（数值）conversationId
+    { sessionScopeOf: () => ({ chatKey: "98765", persona: "qwen" }), chatKeyOf: undefined },
+    { sessionScopeOf: () => ({ chatKey: "", persona: "qwen" }), chatKeyOf: () => "not a chat key" },
+  ];
+  for (const bad of bads) {
+    const fixture = makeFixture({ replies: [textMsg("x")] });
+    const tool = createDispatchSandboxTool(DISPATCH_MANIFEST, { ...fixture.deps, ...bad } as never)!;
+    assert.equal(await rejectMessage(() => tool.execute({ task: "跑脚本" } as never, apiFor(fixture.conversationId), ctx())), "拿不到当前会话归属，暂时不能派沙盒任务", JSON.stringify(bad));
+    assert.equal(fixture.harness.coordinator.inflightCount(), 0, "fail-closed 拒单不占槽");
+    assert.equal(fixture.harness.coordinator.listForChat(fixture.conversationId).length, 0, "裸 conversationId 绝不成为协调器 chatKey（幽灵群会话）");
+    assert.equal(fixture.calls.length, 0, "拒单不起沙盒工程师");
+  }
+  // sessionScope 吐回裸 conversationId、chatKeyOf 给合法键 → 取先合法者 chatKeyOf
+  const fallback = makeFixture({ replies: [textMsg("x")] });
+  (fallback.deps as { sessionScopeOf?: unknown }).sessionScopeOf = () => ({ chatKey: "98765", persona: "qwen" });
+  (fallback.deps as { chatKeyOf?: unknown }).chatKeyOf = () => "qq:group:1";
+  await createDispatchSandboxTool(DISPATCH_MANIFEST, fallback.deps)!.execute({ task: "跑脚本" } as never, apiFor(fallback.conversationId), ctx());
+  assert.equal(fallback.harness.coordinator.listForChat("qq:group:1").length, 1, "协调器按合法 chatKey 登记");
+  assert.equal(fallback.harness.coordinator.listForChat("98765").length, 0);
+  await waitFor(() => fallback.settled.length === 1, "收尾");
 });

@@ -761,3 +761,19 @@ test("经派单入口的外部 cancel：任务记 aborted、槽位释放、零�
   assert.equal(fixture.harness.submitted.length, 0, "取消不回注");
   assert.equal(fixture.harness.coordinator.inflightCount(), 0);
 });
+
+test("派单 chatKey fail-closed（F-f5fbd233b714）：chatKeyOf 未注入 / 返回空 / 吐回裸 conversationId / 非法键一律同步拒单，裸 conversationId 绝不进协调器", async () => {
+  const bads: Array<undefined | ((conversationId: string) => string | undefined)> = [undefined, () => undefined, (convKey) => convKey, () => "", () => "not a chat key"];
+  for (const chatKeyOf of bads) {
+    const fixture = makeFixture({ replies: [textMsg("x")] });
+    const tool = createDispatchRepoTool(DISPATCH_MANIFEST, { ...fixture.deps, chatKeyOf } as DispatchRepoDeps)!;
+    assert.equal(
+      await rejection(() => tool.execute({ task: "看看" } as never, apiFor(fixture.conversationId), ctx())),
+      "拿不到当前会话归属，暂时不能派仓库任务",
+      `chatKeyOf=${String(chatKeyOf)}`,
+    );
+    assert.equal(fixture.harness.coordinator.inflightCount(), 0, "fail-closed 拒单不占槽");
+    assert.equal(fixture.harness.coordinator.listForChat(fixture.conversationId).length, 0, "裸 conversationId 绝不成为协调器 chatKey（幽灵群会话）");
+    assert.equal(fixture.calls.length, 0, "拒单不起代码助理");
+  }
+});

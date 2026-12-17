@@ -71,6 +71,11 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
   const tracker: MutableTracker = { mediaPaths: [], calls: 0, okCalls: 0 };
   const mediaRoot = input.deps.mediaRoot;
   const jobId = input.jobId;
+  // 声明集必须与期望集完全相等：多出的声明在下面逐条拒启；缺声明（tools.json 为空 / 漏写 eh_browse）同样拒启，
+  // 绝不静默零工具运行（子代理会空转几轮后按无产出失败）
+  const declared = new Set(input.specs.map((spec) => spec.name));
+  const missing = EH_SUBAGENT_TOOL_NAMES.filter((name) => !declared.has(name));
+  if (missing.length > 0) throw new Error(`agents/eh/tools.json 缺少工具声明：${missing.join("、")}`);
 
   const tools: SubagentTool[] = input.specs.map((spec): SubagentTool => {
     if (!EH_SUBAGENT_TOOL_NAMES.includes(spec.name as EhSubagentToolName)) {

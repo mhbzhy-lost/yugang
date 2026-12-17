@@ -1098,3 +1098,21 @@ test("跨批次总超时预算：前序批次已入库结果保留并随超时�
   assert.equal(ok.outcome.status, "ok");
   assert.doesNotMatch(ok.outcome.summary, /超时/);
 });
+
+test("派单 chatKey fail-closed（F-f5fbd233b714）：chatKeyOf 未注入 / 返回空 / 吐回裸 conversationId / 非法键一律同步拒单（复用「拿不到当前会话」回执），裸 conversationId 绝不进协调器", async () => {
+  const bads: Array<undefined | ((conversationId: string) => string | undefined)> = [undefined, () => undefined, (convKey) => convKey, () => "", () => "not a chat key"];
+  for (const chatKeyOf of bads) {
+    const fx = makeFixture({ replies: [textMsg(jsonOf(["inbound/1.gif"]))] });
+    writeImage(fx.mediaRoot, "inbound/1.gif", 1);
+    const tool = createDispatchMemeIngestTool(MANIFEST, { ...fx.deps, chatKeyOf } as never)!;
+    const { ctx } = ctxOf();
+    assert.equal(
+      await rejection(() => tool.execute({ task: "收", refs: ["inbound/1.gif"] } as never, apiFor(), ctx)),
+      RECEIPTS["dispatch_meme_ingest_no_conv"],
+      `chatKeyOf=${String(chatKeyOf)}`,
+    );
+    assert.equal(fx.harness.coordinator.inflightCount(), 0, "fail-closed 拒单不占槽");
+    assert.equal(fx.harness.coordinator.listForChat(CONV).length, 0, "裸 conversationId 绝不成为协调器 chatKey（幽灵群会话）");
+    assert.equal(fx.calls.length, 0, "拒单不起表情包入库子代理");
+  }
+});
