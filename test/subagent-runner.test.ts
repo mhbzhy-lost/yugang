@@ -326,6 +326,35 @@ test("Clean：503 经 runWithModelFallback 与共享 modelCircuit 切候选 2 �
   assert.equal(circuit.snapshot(FALLBACK_REF).state, "closed");
 });
 
+test("Clean：上游 .result() 以 stopReason=error resolve（如 SSE 流中断超时）→ 必须抛出触发兜底链切换并记熔断", async () => {
+  const timeoutErr: AssistantMessage = {
+    ...asst([], "error", usage(0, 0)),
+    errorMessage: "SSE 流中断/无响应超时（15s）",
+  };
+  const { models, calls } = makeFakeModels(
+    [timeoutErr, textMsg("recovered on backup")],
+    { fallbackRef: FALLBACK_REF },
+  );
+  const circuit = createModelCircuitBreaker();
+  const outcome = await runCleanSubagent({
+    agentName: "news-agent",
+    role: "main",
+    systemPrompt: "sys",
+    tools: [],
+    task: "t",
+    candidates: [MAIN_REF, FALLBACK_REF],
+    models,
+    circuit,
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.summary.includes("recovered on backup"), true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]!.model.id, "MainModel");
+  assert.equal(calls[1]!.model.id, "BackupModel");
+  assert.equal(circuit.snapshot(MAIN_REF).failures, 1, "主模型须被记一次失败而非 recordSuccess");
+  assert.equal(circuit.snapshot(FALLBACK_REF).state, "closed");
+});
+
 test("Clean：候选模型未挂载 → failed model_missing；上游 stopReason=error → failed", async () => {
   {
     const { models } = makeFakeModels([textMsg("unused")], {});

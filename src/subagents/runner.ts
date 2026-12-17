@@ -51,7 +51,7 @@ const ERROR_TEXT_MAX = 300;
 
 export const FORK_TOOL_BLOCKED_TEXT = "fork_tool_blocked";
 
-export type SubagentRunnerErrorKind = "model_missing" | "aborted" | "max_steps" | "max_turns";
+export type SubagentRunnerErrorKind = "model_missing" | "aborted" | "max_steps" | "max_turns" | "upstream_error";
 
 export class SubagentRunnerError extends Error {
   readonly kind: SubagentRunnerErrorKind;
@@ -307,13 +307,23 @@ export async function runCleanSubagent(options: CleanSubagentOptions): Promise<S
           if (!activeModel) {
             throw new SubagentRunnerError("model_missing", `model_missing: ${ref.provider}/${ref.modelId} 未挂载`);
           }
-          return await options.models
+          const msg = await options.models
             .streamSimple(
               activeModel as never,
               { systemPrompt: options.systemPrompt, messages: [...messages], tools: declarations } as never,
               { signal: runSignal, reasoning, ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}) } as never,
             )
             .result();
+          if (msg.stopReason === "error") {
+            // pi-ai 的 .result() 在 SSE 超时 / 上游 429 / 5xx 时会以 stopReason="error" 正常 resolve；
+            // 必须在此抛出，runWithModelFallback 才能记熔断并切换后续兜底候选，而非误判为成功。
+            const u = msg.usage;
+            if ((u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) > 0) {
+              usage.push(usageEntryOf(ref, msg));
+            }
+            throw new SubagentRunnerError("upstream_error", msg.errorMessage ?? "upstream error");
+          }
+          return msg;
         },
       );
       message = res.value;

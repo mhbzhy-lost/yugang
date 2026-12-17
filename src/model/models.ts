@@ -25,9 +25,9 @@ import {
   type SupportedProviderApi,
 } from "./config.ts";
 
-/** 分阶段 SSE 无响应超时：首包等待 25s（含建连与 prefill），收到首个实际内容事件后任意两事件间隔 5s 无响应即视为挂死并掐断。 */
+/** 分阶段 SSE 无响应超时：首包等待 25s（含建连与 prefill），收到首个实际内容事件后任意两事件间隔 15s 无响应即视为挂死并掐断。 */
 export const MODEL_FIRST_EVENT_TIMEOUT_MS = 25_000;
-export const MODEL_CHUNK_IDLE_TIMEOUT_MS = 5_000;
+export const MODEL_CHUNK_IDLE_TIMEOUT_MS = 15_000;
 
 export interface SseIdleTimeoutOptions {
   firstEventTimeoutMs?: number;
@@ -37,7 +37,7 @@ export interface SseIdleTimeoutOptions {
 export interface BuildFishModelsOptions {
   /** 是否将 provider.proxy 写入全局 scopedProxies 表（默认 true；探活路径传 false 以避免污染全局表）。 */
   registerGlobalProxy?: boolean;
-  /** 可选覆盖分阶段 SSE 无响应超时（缺省读 provider 配置，再回落全局首包 25s、流中空闲 5s）。 */
+  /** 可选覆盖分阶段 SSE 无响应超时（缺省读 provider 配置，再回落全局首包 25s、流中空闲 15s）。 */
   sseTimeout?: SseIdleTimeoutOptions;
 }
 
@@ -90,7 +90,7 @@ function buildTimeoutErrorMessage(model: Model<Api>, stage: "first_event" | "idl
 /**
  * 为任意协议的 AssistantMessageEventStream 包一层分阶段 SSE 无响应超时：
  * - 等待首包阶段用 firstEventTimeoutMs（默认 25s）；
- * - 收到任意事件后切换为 chunkIdleTimeoutMs（默认 5s），每收到新事件即重置；
+ * - 收到任意事件后切换为 chunkIdleTimeoutMs（默认 15s），每收到新事件即重置；
  * - 超时后立即 abort 合并 signal 掐断底层连接，并主动结束代理流，防止底层忽略 abort 造成会话永久挂死。
  * 不碰 options.fetch，天然兼容拒绝自定义 fetch 的 google-generative-ai 适配器。
  */
