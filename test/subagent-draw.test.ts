@@ -26,7 +26,6 @@ import { MEMORY_SUBAGENT_RESULT_KIND } from "../src/compact.ts";
 import { DRAW_REMOTE_DEFAULTS } from "../src/fish-config.ts";
 import { DrawRemoteError, validateDrawRemoteInput, type DrawRemoteRunRequest } from "../src/media/draw-remote/index.ts";
 import { ComfyExecutionFailed, type ExecOpts, type Graph } from "../src/tools/draw/engine.ts";
-import { resolveDrawRequest } from "../src/tools/draw/prepare.ts";
 import type { BypassPayload } from "../src/qq/bypass.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
 import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
@@ -312,7 +311,6 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     comfyUrl: "http://127.0.0.1:18190/",
     drawEnabled: () => true,
     drawBackends: new Map<string, never>(),
-    drawPlan: null as never,
     drawExec: (url: string, graph: Graph, opts: ExecOpts) => {
       execGraphs.push(graph);
       return execImpl(graph, opts);
@@ -752,11 +750,6 @@ test("本地 draw / qwen_draw 共享 engine.ts 单飞锁：draw 在锁内执行�
     comfyUrl: "http://127.0.0.1:1/",
     drawEnabled: () => true,
     drawBackends: backends,
-    drawPlan: async (input: { sessionKey: string; store: { snapshot: (key: string) => { generation: number } } }) => {
-      const args = { prompt: "1girl" };
-      const resolved = resolveDrawRequest(args, { messages: MESSAGES, drawBackend: () => "anima3.8b-wan", drawBackends: backends });
-      return { args, resolved, argsJson: JSON.stringify(args), generation: input.store.snapshot(input.sessionKey).generation };
-    },
     drawExec: async (_url: string, _graph: Graph, opts: ExecOpts) => {
       opts.onSubmitted();
       await gate;

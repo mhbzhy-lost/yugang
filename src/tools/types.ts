@@ -238,10 +238,8 @@ export interface ToolPackageDeps {
   triggerOf?: (roundId: unknown) => RoundTrigger | undefined;
   /** QQ 视频只经宿主校验当前会话/轮次的已见附件后下载；不接受任意 URL 或路径。 */
   downloadVideo?: (conversationId: string, roundId: string, ref: string, directory: string, signal?: AbortSignal) => Promise<{ file: string; name: string }>;
-  /** submissionId → 本轮触发消息自带的 pos: / neg: 直通段；仅 draw 在单飞锁内经 buildDrawGraph 注入，绝不进入云端 drawer 规划输入。 */
+  /** submissionId → 本轮触发消息自带的 pos: / neg: 直通段；仅 draw 在单飞锁内经 buildDrawGraph 注入，绝不进入画师写的 layout_prompt / prompt。 */
   bypassOf?: (roundId: unknown) => BypassPayload | undefined;
-  /** draw 规划器注入钩子（仅测试用）：缺省走 planCloudDraw（要求 models + drawerModel 齐备）。 */
-  drawPlan?: (input: import("./draw/cloud-drawer.ts").PlanCloudDrawInput) => Promise<import("./draw/cloud-drawer.ts").CloudDrawPlanResult>;
   /** 贴表情实现；已停用的 react 包曾必需（缺省时 factory 返回 undefined），现仅保留给内核复用。 */
   react?: (conversationId: ConversationId, emoji: string, messageId?: number | string) => void | Promise<void>;
   /** 出口工具主动 @ 用的群成员名单（宿主从当前群现拉）；与 watch 的 groupMembersOf 同源，字段名保持原样。 */
@@ -364,10 +362,6 @@ export interface ToolPackageDeps {
   repoChainOf?: DispatchRepoExtraDeps["repoChainOf"];
   /** 调研子代理的任务期内核选项（代理 / 本群视频去重表读写口等）。 */
   researchKernelOptions?: DispatchResearchExtraDeps["researchKernelOptions"];
-  /** roundId → 正在跑这一轮的会话只读快照源（dispatch_meme_ingest 的 Context-Fork 前缀快照需要 context / agent 两个只读视图）。 */
-  roundConversationOf?: DispatchMemeIngestExtraDeps["roundConversationOf"];
-  /** 会话是否正在换页（compactQueue.isCompacting）：为真时 Context-Fork 派单同步拒绝。 */
-  isCompactingOf?: DispatchMemeIngestExtraDeps["isCompactingOf"];
   /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）。 */
   gifRefsOf?: DispatchMemeIngestExtraDeps["gifRefsOf"];
   /**
@@ -386,8 +380,6 @@ export interface ToolPackageDeps {
    * 逐行过 `sanitizeExternalText({ maxLen: 300 })`；群聊 / 私聊通用，零 DB 读取）：Meme Manager 判断「梗的用法」的只读语境。
    */
   recentMessagesOf?: (chatKey: string, limit?: number) => readonly string[];
-  /** dispatch_meme_ingest 取图 / 图注实现注入缝（测试与排障用）；缺省走 inline 压缩 / vision 图注。 */
-  prepareMemeIngestBatch?: DispatchMemeIngestExtraDeps["prepareBatch"];
   /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
   onDrawJobSettled?: DispatchDrawExtraDeps["onDrawJobSettled"];
   onResearchJobSettled?: DispatchResearchExtraDeps["onResearchJobSettled"];

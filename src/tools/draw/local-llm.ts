@@ -440,7 +440,7 @@ export function assertPureEnglishTags(args: DrawArgs): void {
 /**
  * 严格纯 tag 底模（仅 oneObsessionAnima_v30，见 models.ts 的 isTagOnlyDrawBackend）自纠护栏（纯函数）：
  * prompt 与 characters[].description 不得混入英文自然语言长句。
- * 只在 planLocalDraw / planCloudDraw 解析出纯 tag 底模后调用；/draw-direct 主人直通词（planLocalDrawDirect）绝不经过这里。
+ * 只在 planLocalDraw / prepareCloudDrawArgs 解析出纯 tag 底模后调用；/draw-direct 主人直通词（planLocalDrawDirect）绝不经过这里。
  * 判定两条：① 句末标点 `.` `!` `?` 后接空白或行尾（前面是数字的 `:0.5` / `1.2` 与省略号 `...` 放行）；
  * ② 单个逗号分段 ≥ 8 个词且含 a / the / she / with 等虚词。报错文案用英文引导模型自纠重写。
  */

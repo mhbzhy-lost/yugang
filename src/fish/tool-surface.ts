@@ -175,8 +175,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
           memeChainOf: chainRefsOf(options.subagentChainOf, "worker"),
         }
       : {}),
-    ...(options.roundConversationOf ? { roundConversationOf: options.roundConversationOf } : {}),
-    ...(options.isCompactingOf ? { isCompactingOf: options.isCompactingOf } : {}),
     ...(options.gifRefsOf ? { gifRefsOf: options.gifRefsOf } : {}),
     // 2026-12-17 表情包管理改造 Wave 0：围栏后的本轮媒体凭据与最近原话只读视图（Meme Manager）
     ...(options.roundMediaRefsOf ? { roundMediaRefsOf: options.roundMediaRefsOf } : {}),

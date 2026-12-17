@@ -3,11 +3,11 @@
  *
  * 文案分两个目录（工具包在 src/tools/ 下，不在这里）：
  *  - prompt/：主鱼的人格书、共享文案与压缩/抽取提示词，纯 Markdown，不混 .json；
- *  - agents/<name>/：独立子 Agent 的 system.md / retry.md / tool.json / tools.json / fork.md（云端 drawer、本地
- *    local-draw 两个画图 Agent、浏览器 browser 与 6 个异步子代理 draw / research / eh / sandbox / repo / meme-ingest），
- *    由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取；
- *    异步子代理（Wave 2+ 的 news / draw / research / eh / sandbox / repo 等）统一经通用 loadAgentBundle(agentsRoot, name)
- *    装配 `{ systemPrompt, tools }`，Context-Fork 尾部任务模板（如 meme-ingest）经 loadAgentForkTemplate 读取；
+ *  - agents/<name>/：独立子 Agent 的 system.md / retry.md / tool.json / tools.json（本地 local-draw 画图 Agent、
+ *    浏览器 browser、新闻 news、群聊旁听裁判 engage-planner 与 6 个异步子代理 draw / research / eh / sandbox / repo /
+ *    meme-ingest），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取；
+ *    异步子代理（news / draw / research / eh / sandbox / repo / meme-ingest）统一经通用 loadAgentBundle(agentsRoot, name)
+ *    装配 `{ systemPrompt, tools }`；Context-Fork 尾部任务模板读取器 loadAgentForkTemplate 只是通用工具（当前无生产 fork.md）；
  *  - agents/draw-model-guides.md：底模专属使用指南（`## <底模 key>` 一节一个底模），渲染进两个画图 Agent 的
  *    底模目录，让「某底模只吃纯 Danbooru tag」这类差异不必写死在通用提示词或 src/ 代码里。
  *
@@ -26,16 +26,14 @@ import { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
 
 export { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
 
-/** 独立子 Agent 的全部文件（相对 agentsRoot）：11 个子目录（两个画图 Agent、浏览器、新闻、群聊旁听裁判与 6 个异步子代理 + Context-Fork 入库），审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（相对 agentsRoot）：10 个子目录（本地画图 Agent、浏览器、新闻、群聊旁听裁判与 6 个异步子代理），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
-  "drawer/system.md",
-  "drawer/retry.md",
-  "drawer/tool.json",
   "local-draw/system.md",
   "local-draw/retry.md",
   "local-draw/tool.json",
   "local-draw/tags-tool.json",
+  "local-draw/look-tool.json",
   "local-draw/direct-system.md",
   "local-draw/direct-tool.json",
   "browser/system.md",
@@ -54,7 +52,8 @@ const AGENT_FILES = [
   "sandbox/tools.json",
   "repo/system.md",
   "repo/tools.json",
-  "meme-ingest/fork.md",
+  "meme-ingest/system.md",
+  "meme-ingest/tools.json",
 ];
 
 /** 人格书：frontmatter 属性 + 正文。frontmatter 只认单行 `key: value`（目前用 opener）。 */
@@ -116,19 +115,10 @@ export interface PromptSet {
   drawDirectLlm: string;
   /** /draw-direct 直通画图的参数 Schema（来自 agents/local-draw/direct-tool.json；机械不含 prompt / characters 字段）。 */
   drawDirectToolSchema: Record<string, unknown>;
-  /** 云端专职画图 Agent 系统提示词（models.drawer，锁定 Wan 2.7 + V8 双轨；/draw 机械命令不用）；来自 agents/drawer/system.md。 */
-  drawer: string;
-  /** 云端专职画图 Agent 参数校验失败自纠提示词（含 {{error}}；来自 agents/drawer/retry.md）。 */
-  drawerRetry: string;
-  /** 云端专职画图 Agent 专用的双轨 draw 工具 Schema（来自 agents/drawer/tool.json）。 */
-  drawerToolSchema: Record<string, unknown>;
   /** 底模专属使用指南（来自 agents/draw-model-guides.md）：key = DRAW_MODELS 的底模 key，value = 该节正文；未列出的底模无条目。 */
   drawModelGuides: Readonly<Record<string, string>>;
-  /**
-   * 本地 /draw 的零云端出境 look 识图工具 Schema（来自 agents/local-draw/look-tool.json）。2026-12-17 改造 Wave 0 起为可选：
-   * 文件尚未落地（Group B Task 5 新增）时字段缺席；文件在则必须解析成功（坏 JSON 照样抛错），Task 6 收口后转必填。
-   */
-  drawLlmLookToolSchema?: Record<string, unknown>;
+  /** 本地 /draw 的零云端出境 look 识图工具 Schema（来自 agents/local-draw/look-tool.json；缺文件 / 坏 JSON 一律抛错）。 */
+  drawLlmLookToolSchema: Record<string, unknown>;
   /** 隔离浏览器子代理系统提示词（models.browser；来自 agents/browser/system.md）。 */
   browserAgent: string;
   /** 隔离浏览器子代理工具 Schema（来自 agents/browser/tools.json）。 */
@@ -164,7 +154,6 @@ export function personaEngageOf(prompts: PromptSet, name?: string): string {
  */
 export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): PromptSet {
   const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
-  const drawLlmLookToolSchema = optionalAgentJsonObject(agentsRoot, "local-draw", "look-tool.json");
   const personaEngages: Record<string, string> = {};
   if (defaultBook.engage) personaEngages[DEFAULT_PERSONA_DIR] = defaultBook.engage;
   for (const [name, book] of Object.entries(personas)) {
@@ -201,10 +190,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     drawLlmTagsToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "tags-tool.json")), join(agentsRoot, "local-draw", "tags-tool.json")),
     drawDirectLlm: readAgent(join(agentsRoot, "local-draw", "direct-system.md")),
     drawDirectToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "direct-tool.json")), join(agentsRoot, "local-draw", "direct-tool.json")),
-    ...(drawLlmLookToolSchema === undefined ? {} : { drawLlmLookToolSchema }),
-    drawer: readAgent(join(agentsRoot, "drawer", "system.md")),
-    drawerRetry: readAgent(join(agentsRoot, "drawer", "retry.md")),
-    drawerToolSchema: parseJsonObject(readAgent(join(agentsRoot, "drawer", "tool.json")), join(agentsRoot, "drawer", "tool.json")),
+    drawLlmLookToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "look-tool.json")), join(agentsRoot, "local-draw", "look-tool.json")),
     drawModelGuides: parseDrawModelGuides(readAgent(join(agentsRoot, "draw-model-guides.md")), join(agentsRoot, "draw-model-guides.md")),
     browserAgent: readAgent(join(agentsRoot, "browser", "system.md")),
     browserToolsSchema: parseJsonObject(readAgent(join(agentsRoot, "browser", "tools.json")), join(agentsRoot, "browser", "tools.json")),
@@ -230,7 +216,7 @@ export interface AgentBundle {
  * 通用子 Agent 装配包：`agents/<name>/system.md`（非空）+ 工具 Schema 文件二选一——
  * `tools.json`（工具数组，兼容 browser 的 `{ "tools": [...] }` 包装）或 `tool.json`（单个工具）。
  * 严格校验：缺文件、空文件、非法 JSON、Schema 形状不对（name / description 非字符串、parameters 不是
- * JSON Schema 对象）一律抛错，不静默跳过。既有 drawer / local-draw / browser 仍走 loadPrompts 的具名字段，
+ * JSON Schema 对象）一律抛错，不静默跳过。既有 local-draw / browser 仍走 loadPrompts 的具名字段，
  * 但同一份文件也能经这里装配（向后兼容）。
  */
 export function loadAgentBundle(agentsRoot: string, name: string): AgentBundle {
@@ -245,11 +231,14 @@ export function loadAgentBundle(agentsRoot: string, name: string): AgentBundle {
   if (hasTools) {
     return { systemPrompt, tools: parseAgentTools(readAgent(toolsPath), toolsPath) };
   }
-  // 单工具文件（drawer 遗留写法）没写 name 时按目录名补，与 loadPrompts 的 drawerToolSchema 兼容
+  // 单工具文件（如 local-draw/tool.json）没写 name 时按目录名补，与 loadPrompts 的具名 Schema 字段一致
   return { systemPrompt, tools: [parseAgentTool(parseAgentJson(readAgent(toolPath), toolPath), toolPath, name)] };
 }
 
-/** Context-Fork 尾部任务模板：`agents/<name>/fork.md`（缺失 / 为空抛错）。 */
+/**
+ * Context-Fork 尾部任务模板：`agents/<name>/fork.md`（缺失 / 为空抛错）。通用工具：仓库当前没有生产 fork.md
+ * （meme-ingest 已改为 Clean 多轮 bundle），只由 `runForkSubagent` 运行器契约测试用临时 fixture 守卫。
+ */
 export function loadAgentForkTemplate(agentsRoot: string, name: string): string {
   return readAgent(join(agentsRoot, name, "fork.md"));
 }
@@ -439,12 +428,6 @@ function parseJsonObject(text: string, path: string): Record<string, unknown> {
     throw new Error(`${path} 必须是 JSON 对象`);
   }
   return parsed as Record<string, unknown>;
-}
-
-/** 可选的子 Agent JSON Schema：文件在才解析（坏 JSON / 非对象照样抛错），不在返回 undefined（调用方按「字段缺席」展开）。 */
-function optionalAgentJsonObject(agentsRoot: string, dir: string, file: string): Record<string, unknown> | undefined {
-  const path = join(agentsRoot, dir, file);
-  return existsSync(path) ? parseJsonObject(readAgent(path), path) : undefined;
 }
 
 /** `key: text` 一行一条，`#` 开头是注释。 */

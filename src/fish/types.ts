@@ -203,10 +203,6 @@ export interface FishOptions {
   deliverOutbound?: ToolPackageDeps["deliverOutbound"];
   /** chatKey → 当前最新活跃会话数值 id（画师直发时现解析，/切换人格 后成品落新会话）；生产传 sessions.conversationFor(chatKey).id。 */
   activeConversationIdOf?: ToolPackageDeps["activeConversationIdOf"];
-  /** roundId → 正在跑这一轮的会话只读快照源（dispatch_meme_ingest 的 Context-Fork 前缀快照）。 */
-  roundConversationOf?: ToolPackageDeps["roundConversationOf"];
-  /** 会话是否正在换页（dispatch_meme_ingest 换页避让）。 */
-  isCompactingOf?: ToolPackageDeps["isCompactingOf"];
   /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径凭据）。 */
   gifRefsOf?: ToolPackageDeps["gifRefsOf"];
   /** 表情入库子代理（Meme Manager）的候选链解析器（宿主经 subagentChainOf 现解析 worker 角色）。 */

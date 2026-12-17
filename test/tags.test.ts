@@ -424,15 +424,16 @@ test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，c
   // TOOL.md：过时文案已修正，新能力与构图速查用法有说明
   const toolMd = readFileSync(join(REPO_ROOT, "src", "tools", "tags", "TOOL.md"), "utf8");
   assert.doesNotMatch(toolMd, /姿态线忽略|fast\/ref 直出生效/);
-  // draw 已收敛为自然语言 instruction：tags 文档教的是把角色名/画风名写进 instruction，不再教主模型传 13 个 draw 参数
-  assert.match(toolMd, /draw 只收自然语言 `instruction`/);
+  // draw 已拍平为 10 键直传（没有第二层规划模型）：tags 文档教的是把角色 key 直接传给 draw，不再提已下线的 instruction
+  assert.match(toolMd, /没有第二层规划模型/);
+  assert.doesNotMatch(toolMd, /instruction/);
   assert.doesNotMatch(toolMd, /`characters\[i\]\.character=<key>`|`style=<key>`|`layout`（`left_right`/);
   assert.match(toolMd, /机械注入/, "tags/TOOL.md 须说明触发词与服装词由宿主机械注入");
   for (const needle of ["keywords=[...]", "`category`", "全部皮肤条目", "画师 / 作品 / 角色名", "必须写成 `@名字` 才生效", 'tags(keyword="双人")', 'tags(keyword="遮挡")', "Anima 双人 / 遮挡构图速查"]) {
     assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺说明：${needle}`);
   }
   // 服装用法与 draw 的三字段分工（character 选皮肤默认只注人物 / clothes 原皮衣服 / shoes 原皮鞋）对齐
-  for (const needle of ["「人物 / 衣服 / 鞋」三块", "默认只注人物特征", "穿默认服装 / 原皮", "穿原皮的鞋 / 默认的鞋"]) {
+  for (const needle of ["「人物 / 衣服 / 鞋」三块", "默认只注人物特征", "`clothes: true`", "`shoes: true`", "`character: \"<key>\"`", "`characters: [\"<key>\"]`"]) {
     assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺服装用法说明：${needle}`);
   }
   assert.doesNotMatch(toolMd, /outfit/, "tags/TOOL.md 不得再教已下线的 outfit 字段");
@@ -442,14 +443,14 @@ test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，c
   assert.match(tagsMessagesJson, /tags_category_invalid": "category 只能是 general \/ character \/ artist \/ copyright 之一/);
   const tagsTool = readFileSync(join(REPO_ROOT, "src", "tools", "tags", "tool.ts"), "utf8");
   assert.doesNotMatch(tagsTool, /expandDanbooruAliases|general: 0|meta: 5/);
-  // draw/TOOL.md：只教自然语言 instruction / ref / reset 三参数，移除底模切换、LoRA 查表和 RS 双人模式引导
+  // draw/TOOL.md：拍平后的 10 键双轨契约（layout_prompt / prompt / character / characters / clothes / shoes / ref / reset），无 instruction、无底模切换与 LoRA 查表引导
   const drawMd = readFileSync(join(REPO_ROOT, "src", "tools", "draw", "TOOL.md"), "utf8");
-  for (const needle of ["`instruction`", "`ref`", "`reset`", "原样保留群友点名的要求", "不要编"]) {
+  for (const needle of ["`layout_prompt`", "`prompt`", "`character`", "`characters`", "`clothes`", "`shoes`", "`ref`", "`reset`", "原样保留群友点名的要求", "编造路径会被拒绝"]) {
     assert.ok(drawMd.includes(needle), `draw/TOOL.md 缺：${needle}`);
   }
-  assert.doesNotMatch(drawMd, /`characters\[i\]`|`placement="left"`|4 段式|On the left \/ On the right|姿态线忽略|暂时屏蔽|切勿传 `characters`|先用 tags|专属 LoRA|Krea 2 Anime-tuned|DeltaMix 3\.8B V8/);
+  assert.doesNotMatch(drawMd, /`instruction`|`characters\[i\]`|`placement="left"`|4 段式|On the left \/ On the right|姿态线忽略|暂时屏蔽|切勿传 `characters`|先用 tags|专属 LoRA|Krea 2 Anime-tuned/);
   const guideText = lookupGuide("双人")!;
-  assert.match(guideText, /instruction/);
+  assert.doesNotMatch(guideText, /instruction/);
   assert.match(guideText, /left_right/);
 
   // agents/local-draw/tool.json / agents/local-draw/system.md / guides.ts 四向构图（placement + framing + spacing）与 prompt 分工一致性断言
@@ -467,24 +468,26 @@ test("tags 文档与 Schema 契约：keyword / keywords / category 均可选，c
   for (const needle of ["`layout`", "`framing`", "`spacing`", "`placement`", "`left_right`", "`top_bottom`", "`foreground_background`", "`wide`", "`very_wide`", "`apart`", "另一侧留白环境"]) {
     assert.ok(localDrawMd.includes(needle), `agents/local-draw/system.md 缺四向构图说明：${needle}`);
   }
-  // 手册把四向构图讲成中文说法 + 括注底层档位，主模型只需写进 instruction
+  // 手册把四向构图讲成画师直写的英文锚定句式 + 括注本地 /draw 双人模式的底层档位
   for (const needle of ["left_right", "very_wide", "apart", "靠左", "靠右", "分列两边", "超远景"]) {
     assert.ok(guideText.includes(needle), `构图速查手册缺：${needle}`);
   }
-  // tags/TOOL.md：不再教主模型传构图参数，只教把构图拓扑用中文写进 instruction，并保留构图速查入口
-  for (const needle of ["双人 / 遮挡构图速查", "背人", "背后抱", "靠左留白", "tags(keyword=\"遮挡\")"]) {
+  // tags/TOOL.md：教画师把构图拓扑按锚定句式写进 layout_prompt / prompt，并保留构图速查入口
+  for (const needle of ["双人 / 遮挡构图速查", "背人", "背后抱", "靠左留白", "tags(keyword=\"遮挡\")", "`layout_prompt`", "`prompt`"]) {
     assert.ok(toolMd.includes(needle), `tags/TOOL.md 缺双人构图同步说明：${needle}`);
   }
-  // 回执文案与构图速查手册：统一指向 draw 的 instruction，不再教主模型给 draw 传 character=/style=/characters/layout/framing/spacing/placement
+  // 回执文案与构图速查手册：统一指向拍平后的 10 键直传契约（character / characters / clothes / shoes / layout_prompt / prompt），不再提 instruction 与旧 13 参数写法
   const tagsMessages = readFileSync(join(REPO_ROOT, "src", "tools", "tags", "messages.json"), "utf8");
-  for (const key of ["tags_character_hint", "tags_style_hint", "tags_list_hint"]) {
+  for (const key of ["tags_character_hint", "tags_style_hint", "tags_list_hint", "tags_multi_hint"]) {
     const line = tagsMessages.split("\n").find((l) => l.includes(`"${key}"`)) ?? "";
-    assert.match(line, /instruction/, `${key} 应指向 draw 的 instruction`);
+    assert.doesNotMatch(line, /instruction/, `${key} 不得再指向已下线的 instruction`);
+    assert.match(line, /character|layout_prompt/, `${key} 应指向 draw 的 character 或 layout_prompt / prompt`);
     assert.ok(!/character=<key>|style=<key>/.test(line), `${key} 不得再教传 character=/style=：${line}`);
   }
-  const legacyParams = /character\s*=\s*<key>|style\s*=\s*<key>|characters\[i\]|characters（2 项|framing\s*=|spacing\s*=|placement\s*=|layout（left_right|传 characters|传 character|传 style|只传 style/;
+  // 禁的是旧 13 参数写法（=<key> 记法、characters[i].x=、framing= 等枚举赋值）；本地 /draw 双人模式的底层档位名（layout（left_right…）允许作括注
+  const legacyParams = /character\s*=\s*<key>|style\s*=\s*<key>|characters\[i\]\.|characters（2 项|framing\s*=|spacing\s*=|placement\s*=|只传 style/;
   assert.doesNotMatch(guideText, legacyParams, "构图速查手册不得再教主模型传旧 draw 参数");
-  assert.match(guideText, /instruction/);
+  assert.match(guideText, /layout_prompt/);
   assert.match(guideText, /left_right|左右并排/);
   assert.match(guideText, /piggyback/);
 });

@@ -2,8 +2,8 @@
  * 表情包管理子代理（Clean 模式；Plan 2026-12-17 Wave 1 Group A / Task 3）：`agents/meme-ingest/{system.md,tools.json}` 经
  * `loadAgentBundle` 装配，内部工具表由 `./tools.ts` 收拢 9 个工具（look / meme_search / meme_list / meme_inbox_scan / meme_add /
  * meme_update / meme_remove / slang_lookup / search，全部薄封装主鱼同一份内核），运行交给统一 `runCleanSubagent`
- * （`role: "worker"`、16 个工具轮、5 分钟硬超时）。不再依赖 Context-Fork：不抓会话快照、不读 roundConversationOf /
- * isCompactingOf，派单入口在入队前同步拿最近 15 条旁听原话，只拼进 user 任务帧。
+ * （`role: "worker"`、16 个工具轮、5 分钟硬超时）。不依赖 Context-Fork：不抓会话快照、不看会话换页状态，
+ * 派单入口在入队前同步拿最近 15 条旁听原话，只拼进 user 任务帧。
  *
  * 与画师的双态交付不同，表情包管理员**总是回注主鱼**：
  *  - 成功：`outcome.status = "ok"`，摘要为模型结论（已由运行器 sanitizeSubagentSummary 清洗）；动过库（入库 / 撞库 / 改标 / 删图 /

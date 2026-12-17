@@ -1,7 +1,7 @@
 /**
  * 云端画师（agents/draw）直出 10 键画图参数的确定性校验层（纯函数，零 LLM 调用）。
  *
- * 二级规划器（cloud-drawer.ts）拍平后，`draw` 的参数由画师子代理自己写；本模块只做机械校验与绑定：
+ * 二级云端规划器拍平后，`draw` 的参数由画师子代理自己写；本模块只做机械校验与绑定：
  *  - 只认 10 个白名单键（双轨 + ratio / ref / hd / fast + 角色卡 characters + 无卡角色 LoRA 兜底 character / clothes / shoes），
  *    绝不收 `model` / `style`（底模由热配置 drawMainBackend 决定，画师不得覆盖）；
  *  - `ref` 硬绑定白名单 `[...allowedExplicitRefs, ...sessionGenRefs]`（宿主核验过的参考图 + 本会话历史出图），杜绝路径编造；

@@ -40,7 +40,6 @@ import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } fr
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import { isTriggeredByMaster } from "../../tools/fs-shared.ts";
-import type { ConversationSnapshotSource } from "../fork-context.ts";
 import type { SubagentModelRef, SubagentOutcome } from "../types.ts";
 import type { describeImage } from "../../media/describe.ts";
 import { MEME_IMPORT_MAX, clearMemeImportJob, registerMemeImportJob } from "../../tools/meme_import/shared.ts";
@@ -89,24 +88,18 @@ export interface MemeIngestJobSettledEvent {
 
 /**
  * 派单入口比工具包依赖多出来的宿主能力（并入 ToolPackageDeps；全部可选，缺即机械拒绝或不注册）。
- * 带 deprecated 的三个是 Wave 0 Context-Fork 时代的字段：Clean 子代理不再使用，仅为 src/tools/types.ts 的类型索引保留，
- * 待 Wave 2 随 ToolPackageDeps 一并清理。
+ * Context-Fork 时代的会话快照 / 换页状态 / 取图预处理注入字段已随 Wave 2 清理：Clean 子代理不抓会话快照、
+ * 不看换页状态，看图由子代理自己调 look。
  */
 export interface DispatchMemeIngestExtraDeps {
   /** 异步任务协调器：硬前提，宿主没注入就不注册（与 job_control / 其它 dispatch_* 同款）。 */
   asyncJobCoordinator?: Pick<AsyncJobCoordinator, "enqueue">;
-  /** @deprecated Clean 子代理不抓会话快照。 */
-  roundConversationOf?: (roundId: unknown) => ConversationSnapshotSource | undefined;
-  /** @deprecated Clean 子代理不读会话前缀，换页不影响派单。 */
-  isCompactingOf?: (conversationId: string) => boolean;
   /** roundId → 本轮真实附过的 inbound GIF 引用（非主人路径「本轮」凭据的回落源；优先 roundMediaRefsOf）。 */
   gifRefsOf?: (roundId: unknown) => readonly string[] | undefined;
   /** 任务收尾观察回调（日志 / 测试），异常不影响收尾。 */
   onMemeIngestJobSettled?: (event: MemeIngestJobSettledEvent) => void;
   /** agents/ 根目录；缺省 AGENTS_ROOT（src/paths.ts）。 */
   agentsRoot?: string;
-  /** @deprecated 看图由子代理自己调 look；保留类型索引。 */
-  prepareBatch?: (refs: readonly string[], mode: "inline" | "caption", signal: AbortSignal, context: Record<string, unknown>) => Promise<unknown[]>;
   /** 看图实现注入缝（测试 / 排障）；缺省子代理内走 describeImage。 */
   memeDescribeImage?: typeof describeImage;
 }

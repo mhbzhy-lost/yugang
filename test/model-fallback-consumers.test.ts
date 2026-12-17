@@ -12,8 +12,6 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { createModelCircuitBreaker } from "../src/model/fallback.ts";
 import { describeImage } from "../src/media/describe.ts";
-import { CloudDrawerError, planCloudDraw } from "../src/tools/draw/cloud-drawer.ts";
-import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
 import { BrowserSubagentError, runBrowserSubagent } from "../src/browser/agent.ts";
 import { createBrowserSandboxSink } from "../src/browser/sandbox-sink.ts";
 import type { BrowserActionRequest, BrowserActionResult, BrowserClient } from "../src/browser/client.ts";
@@ -33,6 +31,74 @@ const PROMPTS = loadPrompts(PROMPTS_DIR);
 const PRIMARY = { provider: "p-main", modelId: "m-primary" };
 const FB1 = { provider: "p-fb1", modelId: "m-fb1" };
 const FB2 = { provider: "p-fb2", modelId: "m-fb2" };
+/** 1×1 PNG 文件头 + 64 字节载荷：画师子代理 drawExec 桩的出图（内核只落盘与入队，不解码）。 */
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
+/** 画师直出的合法双轨 10 键参数（二级规划器已拍平：内核零 LLM 校验）。 */
+const DRAW_VALID_DUAL = {
+  layout_prompt: "A silver-haired girl smiles under soft indoor light.",
+  prompt: "1girl, solo, silver hair, smile, indoor window light.",
+};
+
+function assistantToolCall(name: string, args: Record<string, unknown>) {
+  return {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "tc1", name, arguments: args }],
+    api: "openai-completions",
+    provider: "x",
+    model: "y",
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: {} },
+    stopReason: "toolUse",
+    timestamp: 1,
+  };
+}
+
+/** 画师子代理（runDrawSubagent）最小夹具：agents/draw bundle + 默认 anima3.8b-wan 后端 + drawExec 桩；onWan 断言每张图都走默认底模。 */
+async function painterFixture(t: { after: (fn: () => void) => void }) {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-drawer-fallback-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  const { runDrawSubagent } = await import("../src/subagents/draw/index.ts");
+  const { loadAgentBundle } = await import("../src/prompt/index.ts");
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
+  const graphs: unknown[] = [];
+  const deps = {
+    prompts: PROMPTS,
+    mediaRoot,
+    comfyUrl: "http://127.0.0.1:8188",
+    drawBackends: new Map([["anima3.8b-wan", anima38bWanBackend]]),
+    drawExec: async (_url: string, graph: unknown, opts: { onSubmitted: () => void }) => {
+      graphs.push(graph);
+      opts.onSubmitted();
+      return PNG;
+    },
+    react: () => {},
+  } as never;
+  const run = (input: {
+    models: Models;
+    candidates: readonly { provider: string; modelId: string }[];
+    circuit: ReturnType<typeof createModelCircuitBreaker>;
+    jobId: string;
+    signal?: AbortSignal;
+  }) =>
+    runDrawSubagent({
+      conversationId: `conv-${input.jobId}`,
+      jobId: input.jobId,
+      prompt: "画一个银发少女",
+      mode: "local",
+      refs: [],
+      snapshot: {},
+      signal: input.signal ?? new AbortController().signal,
+      deps,
+      deliverOutbound: async () => {},
+      systemPrompt: bundle.systemPrompt,
+      specs: bundle.tools,
+      models: input.models,
+      circuit: input.circuit,
+      candidates: input.candidates,
+    } as never);
+  const onWan = () => graphs.every((graph) => Object.values(graph as Record<string, { class_type: string }>).some((node) => node.class_type === "YugangDashScopeImage"));
+  return { run, graphs, onWan };
+}
 
 test("vision (describeImage)：3 级兜底链、熔断后直跳 fb1、400/1301 不熔断、全链失败兼容旧 reason", async () => {
   const circuit = createModelCircuitBreaker({ cooldownMs: 180_000, log: () => {} });
@@ -132,14 +198,10 @@ test("vision (describeImage)：3 级兜底链、熔断后直跳 fb1、400/1301 �
   assert.deepEqual(r4, { ok: false, reason: "fallback_failed" });
 });
 
-test("drawer (planCloudDraw) & Review Focus #1：upstream 切云端兜底仍锁 anima3.8b；invalid_args 只自纠不切模型", async () => {
-  const VALID_DUAL = {
-    layout_prompt: "A silver-haired girl smiles under soft indoor light.",
-    prompt: "1girl, solo, silver hair, smile, indoor window light.",
-  };
+test("drawer (runDrawSubagent) & Review Focus #1：upstream 切云端兜底后画师仍走默认 anima3.8b-wan；draw 参数报错只同模型自纠不切模型", async (t) => {
+  const { run, graphs, onWan } = await painterFixture(t);
   const circuit = createModelCircuitBreaker({ cooldownMs: 180_000, log: () => {} });
   const called: string[] = [];
-
   const models = {
     getModel: (provider: string, modelId: string) => ({ id: modelId, provider, api: "openai-completions" }),
     streamSimple: (model: { provider: string; id: string }) => {
@@ -149,64 +211,41 @@ test("drawer (planCloudDraw) & Review Focus #1：upstream 切云端兜底仍锁 
           if (model.provider === PRIMARY.provider) {
             throw new Error("connect ECONNREFUSED 127.0.0.1:8080");
           }
-          return {
-            role: "assistant",
-            content: [{ type: "toolCall", id: "tc1", name: "draw", arguments: VALID_DUAL }],
-            stopReason: "toolUse",
-            timestamp: 1_700_000_000_000,
-          };
+          return assistantToolCall("draw", DRAW_VALID_DUAL);
         },
       };
     },
   } as unknown as Models;
-
-  const plan = await planCloudDraw({
-    sessionKey: "qq:group:1",
-    instruction: "画一个银发少女",
-    models,
-    modelRef: PRIMARY,
-    fallbackModelRefs: [FB1],
-    circuit,
-    drawMainBackend: () => "anima3.8b",
-    prompts: PROMPTS,
-    store: new LocalDrawSessionStore(),
-  } as never);
+  // 1) primary ECONNREFUSED → 同一工具步内切兜底 fb1 → 画师在 fb1 上写出合法双轨 10 键参数 → 内核零 LLM 校验放行；primary 立刻 open
+  const ok = await run({ models, candidates: [PRIMARY, FB1], circuit, jobId: "job-upstream" });
+  assert.equal(ok.outcome.status, "ok");
+  assert.equal(ok.failure, undefined);
+  assert.equal(ok.delivered.length, 1, "兜底模型上的画师照常交付");
   assert.deepEqual(called, ["p-main/m-primary", "p-fb1/m-fb1"]);
-  assert.equal(plan.resolved.backend.id, "anima3.8b", "切兜底后 drawMainBackend 仍严格路由至 anima3.8b");
   assert.equal(circuit.snapshot(PRIMARY).state, "open");
+  assert.equal(circuit.snapshot(FB1).state, "closed", "兜底成功的候选不记熔断");
+  assert.equal(graphs.length, 1);
+  assert.ok(onWan(), "切兜底后仍严格路由至默认 anima3.8b-wan（底模由 drawMainBackend 决定，与模型无关）");
 
-  // invalid_args 只走同模型自纠，不切兜底也不熔断
+  // 2) invalid_args 只走同模型自纠（工具 isError 回给画师），不切兜底也不熔断：第 2 次写对即交付
   const circuit2 = createModelCircuitBreaker({ cooldownMs: 180_000, log: () => {} });
   const badCalls: string[] = [];
   const badModels = {
     getModel: (provider: string, modelId: string) => ({ id: modelId, provider, api: "openai-completions" }),
     streamSimple: (model: { provider: string; id: string }) => {
       badCalls.push(`${model.provider}/${model.id}`);
+      const first = badCalls.length === 1;
       return {
-        result: async () => ({
-          role: "assistant",
-          content: [{ type: "toolCall", id: "tc1", name: "draw", arguments: { layout_prompt: "", prompt: "中文不行" } }],
-          stopReason: "toolUse",
-          timestamp: 1_700_000_000_000,
-        }),
+        result: async () => assistantToolCall("draw", first ? { layout_prompt: "", prompt: "中文不行" } : DRAW_VALID_DUAL),
       };
     },
   } as unknown as Models;
-  await assert.rejects(
-    () => planCloudDraw({
-      sessionKey: "qq:group:1",
-      instruction: "画一个银发少女",
-      models: badModels,
-      modelRef: PRIMARY,
-      fallbackModelRefs: [FB1],
-      circuit: circuit2,
-      prompts: PROMPTS,
-      store: new LocalDrawSessionStore(),
-    } as never),
-    (err: unknown) => err instanceof CloudDrawerError && err.code === "invalid_args",
-  );
+  const corrected = await run({ models: badModels, candidates: [PRIMARY, FB1], circuit: circuit2, jobId: "job-invalid-args" });
   assert.deepEqual(badCalls, ["p-main/m-primary", "p-main/m-primary"], "invalid_args 只自纠同模型 2 次，绝不切兜底");
   assert.equal(circuit2.snapshot(PRIMARY).state, "closed");
+  assert.equal(circuit2.snapshot(PRIMARY).failures, 0, "工具参数报错不是模型失败，不记熔断");
+  assert.equal(corrected.outcome.status, "ok");
+  assert.equal(corrected.delivered.length, 1, "修正后同任务重试交付成功");
 });
 
 test("browser (runBrowserSubagent)：503/ECONNREFUSED 步内切兜底并共享熔断；invalid_schema/abort 不切兜底", async () => {
@@ -642,60 +681,39 @@ test("F-b71412ff3481：describeImage 多视觉候选同为 half_open 时首候�
   assert.equal(circuit.snapshot(FB1).probing, false, "describeImage 成功返回后 FB1 探针租约不得泄漏");
 });
 
-test("F-dac6d3504247：planCloudDraw 单次请求超时应归类为 upstream 并触发熔断与兜底切换（区别于外部 signal.abort）", async () => {
+test("F-dac6d3504247：画师单次模型请求超时归类为 upstream 并触发熔断与兜底切换（区别于外部 signal.abort）", async (t) => {
+  const { run } = await painterFixture(t);
   const circuit = createModelCircuitBreaker({ cooldownMs: 60_000, log: () => {} });
   const called: string[] = [];
   const models = {
     getModel: (provider: string, modelId: string) => ({ id: modelId, provider, api: "openai-completions" }),
-    streamSimple: (model: { provider: string; id: string }, _ctx: unknown, opts?: { signal?: AbortSignal }) => {
+    streamSimple: (model: { provider: string; id: string }) => {
       called.push(`${model.provider}/${model.id}`);
       return {
-        result: () => new Promise((resolve, reject) => {
-          if (model.provider === PRIMARY.provider) {
-            const onAbort = () => {
-              const err = new Error("The operation was aborted due to timeout");
-              err.name = "TimeoutError";
-              reject(err);
-            };
-            if (opts?.signal?.aborted) onAbort();
-            else opts?.signal?.addEventListener("abort", onAbort, { once: true });
-            return;
-          }
-          resolve({
-            role: "assistant",
-            content: [
-              {
-                type: "toolCall",
-                id: "call-timeout-fb",
-                name: "draw",
-                arguments: {
-                  layout_prompt: "少女在夕阳屋顶",
-                  prompt: "1girl, solo, sunset rooftop, masterpiece, best quality",
-                  ratio: "3:4",
-                },
-              },
-            ],
-            stopReason: "toolUse",
-            timestamp: 1_700_000_000_000,
-          });
-        }),
+        // primary：模拟 pi-ai 的首包超时（运行器 signal 未中止，错误由上游抛出）；fb1 正常写参数
+        result: () => (model.provider === PRIMARY.provider
+          ? Promise.reject(new Error("SSE 首包无响应超时（30s）"))
+          : Promise.resolve(assistantToolCall("draw", { layout_prompt: "少女在夕阳屋顶", prompt: "1girl, solo, sunset rooftop, masterpiece, best quality", ratio: "3:4" }))),
       };
     },
   } as unknown as Models;
 
-  const plan = await planCloudDraw({
-    sessionKey: "qq:group:659976571",
-    instruction: "画一个屋顶少女",
-    models,
-    modelRef: PRIMARY,
-    fallbackModelRefs: [FB1],
-    circuit,
-    prompts: PROMPTS,
-    drawMainBackend: () => "anima3.8b",
-    store: new LocalDrawSessionStore(),
-    timeoutMs: 30,
-  } as never);
-  assert.equal(plan.resolved.backend.id, "anima3.8b");
+  // 1) 单次请求超时：upstream（immediate unavailable）→ 同一工具步内切兜底 fb1 → 交付成功；primary 记熔断，fb1 不记
+  const timedOut = await run({ models, candidates: [PRIMARY, FB1], circuit, jobId: "job-timeout" });
+  assert.equal(timedOut.outcome.status, "ok");
+  assert.equal(timedOut.delivered.length, 1);
   assert.deepEqual(called, ["p-main/m-primary", "p-fb1/m-fb1"]);
   assert.equal(circuit.snapshot(PRIMARY).state, "open");
+  assert.equal(circuit.snapshot(FB1).state, "closed");
+
+  // 2) 外部 signal.abort：aborted 收口，绝不切兜底、不记熔断（与单次请求超时严格区分）
+  called.length = 0;
+  const controller = new AbortController();
+  controller.abort();
+  const aborted = await run({ models, candidates: [PRIMARY, FB1], circuit, jobId: "job-abort", signal: controller.signal });
+  assert.equal(aborted.outcome.status, "aborted");
+  assert.equal(aborted.outcome.error, "aborted");
+  assert.equal(aborted.failure, undefined, "外部取消不回注");
+  assert.deepEqual(called, [], "外部取消直接中止，不再请求任何候选");
+  assert.equal(circuit.snapshot(FB1).state, "closed");
 });

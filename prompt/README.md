@@ -1,18 +1,22 @@
 # prompt/
 
-模型能看到的文字分三处：人格与宿主/共享层文案在这个目录（纯 Markdown），独立子 Agent（云端画图
-`drawer`、本地画图 `local-draw`）的提示词与工具 Schema JSON 在顶层 `agents/<name>/`（经 `AGENTS_ROOT`
+模型能看到的文字分三处：人格与宿主/共享层文案在这个目录（纯 Markdown），独立子 Agent（云端画师
+`draw`、本地画图 `local-draw`、表情包管理 `meme-ingest` 等）的提示词与工具 Schema JSON 在顶层 `agents/<name>/`（经 `AGENTS_ROOT`
 加载），每个工具的说明、参数 Schema、使用指南与工具专属回执文案在 `src/tools/<name>/` 四件套
 （`TOOL.md` + `schema.json` + `tool.ts` + 可选 `messages.json`；格式合同见仓库 `AGENTS.md` 第 2 条）。
 改动任何一处都等于改动它的行为，所以让它可 diff、可审查。
 画图 Agent 原先住在本目录的 `drawer*.md` / `draw-llm*.md` / `draw-direct-*.md` 与对应 `.json` 已迁至 `agents/`，
 本目录（含子目录）不再出现任何 `.json`。
+画图是两个单层 Agent：云端画师 `agents/draw/`（Clean 多轮，前置 `tags` / `look` / `search` 后自己写 `layout_prompt` + `prompt`
+双轨 10 键参数，旧二级云端规划器已退役）与本地 `/draw` 的 `agents/local-draw/`（含零云端出境的
+loopback `look`，只把围栏读到的图发给本机模型）；表情包管理 `agents/meme-ingest/` 是 Clean 多轮 bundle（`system.md` + `tools.json`，
+入队前同步取最近 15 条旁听原话拼进任务帧），不再有 Context-Fork 的 `fork.md`。
 
 | 文件 | 去哪 | 什么时候生效 |
 |---|---|---|
 | `runtime.md` | system prompt 的 `runtime` section：输入信任边界、出口协议、后台任务的通用协议（有人 `@` / 私聊 / 明确托付的被动轮派单后立刻 `say_words` 预告在办；自由活动或自主起意的主动轮不预告、静等结果送回；不点名群聊专属工具，私聊链路同样自洽），人格与场合都无关 | 每次请求 |
 | `personas/默认/persona.md` | 默认人格「阿鱼」的纯人格设定，system prompt 的 `persona` section；不写场合规则 | 每次请求 |
-| `scenes/group.md` | 群聊场合规则（所有人格共用）：篇幅与口吻、归因、指向性判断、@ 与身份、群附件、自由活动群、群聊专属后台派单（`dispatch_research` / `dispatch_sandbox` / `dispatch_meme_ingest`） | 群聊会话 |
+| `scenes/group.md` | 群聊场合规则（所有人格共用）：篇幅与口吻、归因、指向性判断、@ 与身份、群附件、自由活动群、群聊专属后台派单（`dispatch_research` / `dispatch_sandbox`）与表情包管理派单（`dispatch_meme_ingest`：群友可收本轮图 / 动图或纯查库改标，主人另可删图 / 扫收件箱；`gifAutoCollect` 只决定动图要不要主动打 `[收图提示]`） | 群聊会话 |
 | `scenes/private.md` | 私聊场合规则（所有人格共用）：篇幅、括号动作、情感互动、尺度 | 主人私聊会话 |
 | `conduct/group-standard.md` | 群聊默认道德标准，system prompt 的 `conduct` section（未命中 `uncensoredModels` 时注入） | 群聊会话 |
 | `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |

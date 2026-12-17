@@ -373,7 +373,7 @@ try {
     models,
     model: { provider: selection.main.providerId, modelId: selection.main.modelId },
     visionModel: { provider: selection.vision.providerId, modelId: selection.vision.modelId },
-    // 本地 draw（s21）背后的云端专职画图 Agent：models.drawer（未配置时 loadFishModels 回退 main）
+    // 云端画师（dispatch_draw 派单的 agents/draw/ 子代理）角色模型：models.drawer（未配置时 loadFishModels 回退 main）
     drawerModel: { provider: selection.drawer.providerId, modelId: selection.drawer.modelId },
     promptRoot: join(REPO, "prompt"),
     mediaRoot: MEDIA,
@@ -413,8 +413,6 @@ try {
     // 异步任务面（生产由 src/app/runtime.ts 恒注入）：job_control + 6 个 dispatch_* 均为 eager，冒烟工具面必须与真实一致
     asyncJobs: coordinator,
     asyncJobCoordinator: coordinator,
-    roundConversationOf: () => smokeConv,
-    isCompactingOf: () => false,
     // 会话 → chatKey：群聊会话恒为 smoke:group:1；S8 的主人私聊会话映射为 qq:private:<MASTER>（config / watch 的主人私聊闸按它机械判定）
     chatKeyOf: (cid) => (privateConvId !== undefined && String(cid) === privateConvId ? PRIVATE_CHAT_KEY : "smoke:group:1"),
     onWatchChanged: (conversationId, people) => {

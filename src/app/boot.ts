@@ -37,7 +37,6 @@ import {
   browserModel,
   chatKeys,
   chatlog,
-  compactQueue,
   config,
   conversationDrainable,
   ctx,
@@ -268,10 +267,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       // 异步任务控制面：job_control 按会话 chatKey 隔离查/取消在途任务
       asyncJobs,
       // ── 异步派单入口（dispatch_*）宿主接线（Wave 4 Task 12）：协调器同一个实例；成功直发出口与 draw_remote 共用；
-      // Context-Fork 入库需要本轮会话只读快照、换页避让与本轮 GIF 凭据；任务收尾只打日志 ──
+      // 表情入库派单需要本轮 GIF / 媒体凭据与最近原话（Clean 多轮子代理，不抓会话快照）；任务收尾只打日志 ──
       asyncJobCoordinator: asyncJobs,
-      roundConversationOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.roundConvOf(String(roundId))),
-      isCompactingOf: (conversationId) => compactQueue.isCompacting(String(conversationId)),
       gifRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.gifRefsOf(String(roundId))),
       roundMediaRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.mediaRefsOf?.(String(roundId))),
       // Meme Manager 只读最近原话：按 baseChatKey 取 recent 桶、nickname 格式化、逐行 sanitizeExternalText({ maxLen: 300 })

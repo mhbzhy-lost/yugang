@@ -603,7 +603,10 @@ test("buildAnimaCatalog / planLocalDraw：同角色全部皮肤按需召回；cl
   assert.match(PROMPTS.drawDirectLlm, /"character":"astra_yao","fast":true/);
   const tagsMd = readFileSync(join(ROOT, "src", "tools", "tags", "TOOL.md"), "utf8");
   assert.match(tagsMd, /「人物 \/ 衣服 \/ 鞋」三块/);
-  assert.match(tagsMd, /穿原皮的鞋 \/ 默认的鞋/);
+  // 拍平后的 10 键契约：原皮衣服 / 鞋由 `clothes: true` / `shoes: true` 开关表达，与本地 /draw 三字段分工一致
+  assert.match(tagsMd, /`clothes: true`/);
+  assert.match(tagsMd, /`shoes: true`/);
+  assert.doesNotMatch(tagsMd, /instruction/);
   assert.match(tagsMd, /机械注入/);
   assert.doesNotMatch(tagsMd, /outfit|variant/);
 });

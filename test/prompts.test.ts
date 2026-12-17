@@ -14,7 +14,7 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
-import { auditAgents, auditPrompts, loadPrompts, parseDrawModelGuides, parseMessageTable, personaEngageOf, renderTemplate } from "../src/prompt/index.ts";
+import { auditAgents, auditPrompts, loadAgentBundle, loadPrompts, parseDrawModelGuides, parseMessageTable, personaEngageOf, renderTemplate } from "../src/prompt/index.ts";
 import type { PersonaBook, PromptSet } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
@@ -32,16 +32,14 @@ const PROMPTS = join(ROOT, "prompt");
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const ctx = BACKGROUND_CONTEXT;
 
-/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）：11 个子目录，审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）：10 个子目录，审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
-  "drawer/system.md",
-  "drawer/retry.md",
-  "drawer/tool.json",
   "local-draw/system.md",
   "local-draw/retry.md",
   "local-draw/tool.json",
   "local-draw/tags-tool.json",
+  "local-draw/look-tool.json",
   "local-draw/direct-system.md",
   "local-draw/direct-tool.json",
   "browser/system.md",
@@ -60,11 +58,12 @@ const AGENT_FILES = [
   "sandbox/tools.json",
   "repo/system.md",
   "repo/tools.json",
-  "meme-ingest/fork.md",
+  "meme-ingest/system.md",
+  "meme-ingest/tools.json",
 ];
-/** agents/ 下的全部子 Agent 目录（Spec §2：两个画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、沙盒、代码助理、Context-Fork 表情入库）。 */
+/** agents/ 下的全部子 Agent 目录（Spec §2：本地画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、沙盒、代码助理、Clean 多轮表情包管理）。 */
 const AGENT_DIRS = [
-  "browser", "draw", "drawer", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "repo", "research", "sandbox",
+  "browser", "draw", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "repo", "research", "sandbox",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
@@ -209,7 +208,7 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
   const agents = auditAgents(AGENTS_ROOT);
   assert.deepEqual(agents.map((f) => f.file).sort(), [...AGENT_FILES].sort());
   for (const file of agents) assert.ok(file.bytes > 0, `${file.file} 是空的`);
-  // agents/ 下只允许这 10 个子目录（每个异步子代理一个，Spec §2）；多出的目录必须同步登记进 AGENT_FILES
+  // agents/ 下只允许这 9 个子目录（每个异步子代理一个，Spec §2）；多出的目录必须同步登记进 AGENT_FILES
   const dirs = readdirSync(AGENTS_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   assert.deepEqual(dirs, AGENT_DIRS);
   const prompts = auditPrompts(PROMPTS).map((f) => f.file);
@@ -255,16 +254,13 @@ test("loadPrompts(root) 只传 promptRoot 时独立 Agent 回落 AGENTS_ROOT（�
   assert.equal(existsSync(join(tmp, "agents")), false, "临时目录旁不应存在 agents/");
   const prompts = loadPrompts(tmpPromptDir);
   assert.equal(prompts.root, tmpPromptDir);
-  assert.doesNotMatch(prompts.drawer, /\{\{(?:models|characters|styles)\}\}/);
-  assert.match(prompts.drawer, /layout_prompt/);
-  assert.match(prompts.drawerRetry, /\{\{error\}\}/);
   assert.match(prompts.drawLlm, /\{\{models\}\}/);
   assert.match(prompts.drawLlmRetry, /\{\{error\}\}/);
   assert.match(prompts.drawDirectLlm, /\{\{models\}\}/);
   assert.ok(prompts.browserAgent.length > 0);
   assert.ok(Array.isArray((prompts.browserToolsSchema as { tools?: unknown[] }).tools));
   for (const [name, schema] of [
-    ["drawerToolSchema", prompts.drawerToolSchema],
+    ["drawLlmLookToolSchema", prompts.drawLlmLookToolSchema],
     ["drawLlmToolSchema", prompts.drawLlmToolSchema],
     ["drawLlmTagsToolSchema", prompts.drawLlmTagsToolSchema],
     ["drawDirectToolSchema", prompts.drawDirectToolSchema],
@@ -318,17 +314,22 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   assert.match(prompts.messages["cmd_draw_direct_usage"], /pos:/);
 });
 
-test("云端专职画图 Agent 提示词与工具 Schema 收口为 Wan+V8 双轨 10 参数（含角色卡 characters 与无卡角色 LoRA 兜底 character / clothes / shoes）", () => {
+test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 10 键直传（含角色卡 characters 与无卡角色 LoRA 兜底 character / clothes / shoes）+ 前置 tags / look / search；旧二级规划器、Context-Fork 入库模板与 PromptSet.drawer 已退役", () => {
   const prompts = loadPrompts(PROMPTS);
-  assert.doesNotMatch(prompts.drawer, /\{\{(?:models|characters|styles)\}\}/);
-  assert.match(prompts.drawer, /\{\{characterCards\}\}/);
-  assert.match(prompts.drawer, /layout_prompt/);
-  assert.match(prompts.drawer, /Wan 2\.7/);
-  assert.match(prompts.drawer, /DeltaMix 3\.8B V8/);
-  assert.match(prompts.drawer, /无卡角色 LoRA 兜底/);
-  assert.match(prompts.drawerRetry, /\{\{error\}\}/);
+  // 旧二级规划器退役：PromptSet 不再有 drawer 具名字段，旧规划器提示词目录已删除；meme-ingest 不再有 Context-Fork 模板
+  for (const key of ["drawer", "drawerRetry", "drawerToolSchema"]) assert.equal(Object.hasOwn(prompts, key), false, `PromptSet.${key} 应已随旧规划器退役移除`);
+  assert.equal(existsSync(join(AGENTS_ROOT, "drawer")), false, "旧规划器提示词目录应已删除");
+  assert.equal(existsSync(join(AGENTS_ROOT, "meme-ingest", "fork.md")), false, "meme-ingest 已改 Clean 多轮 bundle");
+  const bundle = loadAgentBundle(AGENTS_ROOT, "draw");
+  assert.doesNotMatch(bundle.systemPrompt, /\{\{(?:models|characters|styles)\}\}/);
+  assert.match(bundle.systemPrompt, /\{\{characterCards\}\}/);
+  assert.match(bundle.systemPrompt, /layout_prompt/);
+  assert.match(bundle.systemPrompt, /Wan 2\.7/);
+  assert.match(bundle.systemPrompt, /DeltaMix 3\.8B V8/);
+  assert.match(bundle.systemPrompt, /无卡角色 LoRA 兜底/);
+  assert.deepEqual(bundle.tools.map((tool) => tool.name), ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"]);
 
-  const schema = prompts.drawerToolSchema as {
+  const schema = bundle.tools.find((tool) => tool.name === "draw") as {
     description?: string;
     parameters?: {
       properties?: Record<string, { enum?: string[]; type?: string; description?: string; minItems?: number; maxItems?: number; items?: { type?: string } }>;
@@ -338,8 +339,9 @@ test("云端专职画图 Agent 提示词与工具 Schema 收口为 Wan+V8 双轨
   };
   assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
   assert.ok(schema.parameters && schema.parameters.properties);
-  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "shoes"]);
-  assert.deepEqual(schema.parameters.required, ["layout_prompt", "prompt"]);
+  // 10 键 + reset：拍平后画师自己写双轨参数；prompt 必填，默认双轨底模下 layout_prompt 由内核校验必填
+  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
+  assert.deepEqual(schema.parameters.required, ["prompt"]);
   assert.equal(schema.parameters.additionalProperties, false);
   assert.equal(Object.hasOwn(schema.parameters.properties, "model"), false);
   assert.equal(Object.hasOwn(schema.parameters.properties, "style"), false);
@@ -355,7 +357,13 @@ test("云端专职画图 Agent 提示词与工具 Schema 收口为 Wan+V8 双轨
   assert.deepEqual(schema.parameters.properties.ratio?.enum, ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:19.5"]);
   assert.equal(schema.parameters.properties.hd?.type, "boolean");
   assert.equal(schema.parameters.properties.fast?.type, "boolean");
+  assert.equal(schema.parameters.properties.reset?.type, "boolean");
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
+  // 本地 /draw 零云端出境 look：look-tool.json 必加载（ref 必填、可选 question）
+  const look = prompts.drawLlmLookToolSchema as { description?: string; parameters?: { properties?: Record<string, unknown>; required?: string[] } };
+  assert.equal(typeof look.description, "string");
+  assert.deepEqual(look.parameters?.required, ["ref"]);
+  assert.deepEqual(Object.keys(look.parameters?.properties ?? {}), ["ref", "question"]);
 });
 
 test("本地画图轻量模型提示词与工具 Schema 符合 Anima 专属约束", () => {

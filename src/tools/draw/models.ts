@@ -107,7 +107,7 @@ export const DRAW_MODELS: ReadonlyMap<string, DrawModelSpec> = new Map(
  * 严格纯 Danbooru tag 底模（仅 oneObsessionAnima_v30）：只吃纯英文逗号分隔的 Danbooru tag，不写英文自然语言长句。
  * 其余 Anima 底模（含 2B 的 oneObsessionAnima_v40 / Anima-Aesthetic v30e25）一律走「少量核心 tag + 英文自然语言画面描述」，
  * 各底模的写法差异由 agents/draw-model-guides.md 的专属指南承载，不在这里扩集合。
- * 唯一事实源：底模目录标注与 planLocalDraw / planCloudDraw 自纠护栏都从这里取（test/draw-models.test.ts 守卫）。
+ * 唯一事实源：底模目录标注与 planLocalDraw / prepareCloudDrawArgs 的自纠护栏都从这里取（test/draw-models.test.ts 守卫）。
  */
 export const TAG_ONLY_DRAW_BACKENDS: ReadonlySet<DrawBackendId> = new Set<DrawBackendId>([
   "anima2b-v30",

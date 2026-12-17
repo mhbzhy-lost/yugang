@@ -208,7 +208,7 @@ export function loadAvailableCharacterCards(
   return { ready, cards, byKey, styleAnchors };
 }
 
-/** 渲染给 agents/drawer 的静态角色卡目录文本；未就绪时明确提示未配置。 */
+/** 渲染给云端画师（agents/draw）的静态角色卡目录文本；未就绪时明确提示未配置。 */
 export function formatCardCatalogForDrawer(catalog: AvailableCardCatalog): string {
   if (!catalog.ready || catalog.cards.length === 0) {
     return "当前未配置角色卡";

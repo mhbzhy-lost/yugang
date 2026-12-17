@@ -230,7 +230,7 @@ src/
                     （say_* 是唯一出口，也住这里；draw 内含 engine.ts 与 backends/<id>/ 插件后端）
   fish-config.ts   fish.config.json 受控字段白名单、校验与热加载
   paths.ts          全部运行时 / 配置路径的唯一派生点（REPO_ROOT / DATA_HOME / PROMPT_ROOT / AGENTS_ROOT）
-agents/            独立子 Agent（drawer / local-draw）的提示词 md 与工具 Schema json，经 AGENTS_ROOT 加载；draw-model-guides.md 为底模专属使用指南（`## <底模 key>` 一节一个底模，注入两个画图 Agent 的底模目录）
+agents/            独立子 Agent（draw 云端画师 / local-draw 本地画图 / browser / engage-planner / 各 dispatch_* 子代理）的提示词 md 与工具 Schema json，经 AGENTS_ROOT 加载；draw-model-guides.md 为底模专属使用指南（`## <底模 key>` 一节一个底模，注入两个画图 Agent 的底模目录）
 prompt/            模型能看到的一切文字（见 prompt/README.md）
 scripts/           ops / ping / quota / creds / memory / memes / doctor 等 CLI，与 qq-restart.sh
 test/               node --test，全量单测不依赖网络和真实 key
@@ -281,7 +281,7 @@ config/auth.example.json   模板，说明格式                                
 | `main` | 主对话模型；压缩/备忘也用它 | 必填，缺了启动报错 |
 | `vision` | `look` / `video` 的识图模型 | 与 `main` 完全相同 |
 | `vision_fallback` | 识图兜底：主视觉失败或被内容审核拒时用它再试一轮 | 无兜底（不隐式兜底） |
-| `drawer` | 本地 `draw` 工具背后的云端专职画图 Agent（可选角色）：把主模型的自然语言 `instruction` 规划成全底模（Anima 族 / `Krea 2 Anime-tuned`）画图参数，含 `ref` 改图、角色/风格 LoRA 与双人构图决策；只做规划，出图仍走本地 ComfyUI，`/draw` 机械命令不用它（继续走本地模型）。写法同上：`"drawer": { "provider": "...", "model": "..." }`，改完需重启 | 与 `main` 完全相同 |
+| `drawer` | 云端画师子代理（`dispatch_draw` 派单的 `agents/draw/`，单层 Clean 多轮：前置 `tags` / `look` / `search` 后自己写 `layout_prompt` + `prompt` 双轨 10 键参数，含 `ref` 改图、角色卡 `characters` 与无卡角色 LoRA 兜底 `character` / `clothes` / `shoes`；旧二级云端规划器已退役），出图仍走本地 ComfyUI，`/draw` 机械命令不用它（走本地模型 `agents/local-draw/`）。写法同上：`"drawer": { "provider": "...", "model": "..." }`，改完需重启 | 与 `main` 完全相同 |
 | `image` | 远程生图角色，**兼容保留**：自 2026-11-25 起运行时不再消费（画图模型改由 `fish.config.json` 的 `drawRemote` 选，见下） | 无影响 |
 
 远程生图（`draw_remote`）不在这里选模型：通道（gpt / wan / qwen / gemini）、各通道模型与总开关在 `fish.config.json` 的

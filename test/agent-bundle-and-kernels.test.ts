@@ -1,7 +1,7 @@
 /**
  * Wave 1 Task 4：通用 `loadAgentBundle` / `loadAgentForkTemplate` 与底层工具纯内核导出。
  *  - loadAgentBundle：`agents/<name>/system.md` + `tools.json`（数组或 {tools:[…]}）/ `tool.json`（单工具），严格校验；
- *  - loadAgentForkTemplate：`agents/<name>/fork.md`；
+ *  - loadAgentForkTemplate：`agents/<name>/fork.md`（通用工具：仓库内已无生产 fork.md，用临时 fixture 守卫 runForkSubagent 契约）；
  *  - 内核纯函数：传入显式 scopeKey（不读 LiveDoc、不需要 api.snapshot）时行为与原工具一致，
  *    且 `draw_uncertain` 禁重 POST 机械锁按 scopeKey 独立隔离（主鱼 roundScopeKey(round)、子代理 jobId）。
  *  - ScopeStateTable 双层隔离（owner → scopeKey → state）：同会话交错 scopeKey 互不重置守卫 / 额度，
@@ -9,7 +9,7 @@
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,7 +92,7 @@ test("loadAgentBundle：读 agents/<name>/system.md + tools.json（数组），�
   assert.deepEqual(bundle.tools[1], CLICK_TOOL);
 });
 
-test("loadAgentBundle：tool.json 单工具与 {tools:[…]} 包装都接受；与现有 browser / drawer 加载向后兼容", () => {
+test("loadAgentBundle：tool.json 单工具与 {tools:[…]} 包装都接受；与现有 browser / local-draw / draw 加载向后兼容", () => {
   writeAgent("news", {
     "system.md": "新闻子代理",
     "tool.json": JSON.stringify({ ...NAVIGATE_TOOL, name: "news_pick" }),
@@ -105,18 +105,22 @@ test("loadAgentBundle：tool.json 单工具与 {tools:[…]} 包装都接受；�
   writeAgent("wrapped", { "system.md": "包装形式", "tools.json": JSON.stringify({ tools: [CLICK_TOOL] }) });
   assert.equal(loadAgentBundle(AGENTS_ROOT(), "wrapped").tools.length, 1);
 
-  // 既有 agents 目录：browser 的 tools.json 是 {tools:[…]}，drawer / local-draw 是单 tool.json
+  // 既有 agents 目录：browser 的 tools.json 是 {tools:[…]}，local-draw 是单 tool.json
   const browser = loadAgentBundle(join(ROOT, "agents"), "browser");
   assert.equal(browser.systemPrompt, prompts.browserAgent);
   assert.deepEqual(browser.tools, (prompts.browserToolsSchema as { tools: unknown[] }).tools);
-  const drawer = loadAgentBundle(join(ROOT, "agents"), "drawer");
-  assert.equal(drawer.systemPrompt, prompts.drawer);
-  assert.equal(drawer.tools.length, 1);
-  // 单 tool.json 遗留写法（无 name）：按目录名补，其余字段与 loadPrompts 的 drawerToolSchema 一致
-  assert.equal(drawer.tools[0]!.name, "drawer");
-  const drawerSchema = prompts.drawerToolSchema as { description: string; parameters: unknown };
-  assert.equal(drawer.tools[0]!.description, drawerSchema.description);
-  assert.deepEqual(drawer.tools[0]!.parameters, drawerSchema.parameters);
+  const localDraw = loadAgentBundle(join(ROOT, "agents"), "local-draw");
+  assert.equal(localDraw.systemPrompt, prompts.drawLlm);
+  assert.equal(localDraw.tools.length, 1);
+  // 单 tool.json 写法（无 name）：按目录名补，其余字段与 loadPrompts 的具名 Schema 字段一致
+  assert.equal(localDraw.tools[0]!.name, "local-draw");
+  const localDrawSchema = prompts.drawLlmToolSchema as { description: string; parameters: unknown };
+  assert.equal(localDraw.tools[0]!.description, localDrawSchema.description);
+  assert.deepEqual(localDraw.tools[0]!.parameters, localDrawSchema.parameters);
+  // 拍平后的单层云端画师：agents/draw/{system.md,tools.json} 只经通用包装配（PromptSet 不再有 drawer 具名字段）
+  const painter = loadAgentBundle(join(ROOT, "agents"), "draw");
+  assert.match(painter.systemPrompt, /layout_prompt/);
+  assert.deepEqual(painter.tools.map((tool) => tool.name), ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"]);
   // tool.json 显式写了坏 name 仍拒
   writeAgent("badname", { "system.md": "x", "tool.json": JSON.stringify({ name: "", description: "d", parameters: { type: "object" } }) });
   assert.equal(loadAgentBundle(AGENTS_ROOT(), "badname").tools[0]!.name, "badname");
@@ -153,12 +157,36 @@ test("loadAgentBundle：缺文件 / 空文件 / 非法 JSON / Schema 形状不�
   assert.throws(() => loadAgentBundle(AGENTS_ROOT(), "badshape4"), /parameters/);
 });
 
-test("loadAgentForkTemplate：读 agents/<name>/fork.md；缺失或为空抛错", () => {
-  writeAgent("meme-ingest", { "fork.md": "请把以下表情包打标：{{batch}}\n" });
-  assert.equal(loadAgentForkTemplate(AGENTS_ROOT(), "meme-ingest"), "请把以下表情包打标：{{batch}}");
+test("loadAgentForkTemplate：读 agents/<name>/fork.md；缺失或为空抛错（通用工具：仓库内已无生产 fork.md，用临时 fixture 守卫 runForkSubagent 契约）", () => {
+  writeAgent("fork-fixture", { "fork.md": "请把以下表情包打标：{{batch}}\n" });
+  assert.equal(loadAgentForkTemplate(AGENTS_ROOT(), "fork-fixture"), "请把以下表情包打标：{{batch}}");
   assert.throws(() => loadAgentForkTemplate(AGENTS_ROOT(), "nope"), /缺少 agent 文件/);
   writeAgent("empty-fork", { "fork.md": "" });
   assert.throws(() => loadAgentForkTemplate(AGENTS_ROOT(), "empty-fork"), /agent 文件是空的/);
+  // 真实 agents/：meme-ingest 已是 Clean 多轮 bundle，不再有 fork.md
+  assert.throws(() => loadAgentForkTemplate(join(ROOT, "agents"), "meme-ingest"), /缺少 agent 文件/);
+});
+
+test("agents/ 清单：meme-ingest 为 Clean 多轮 bundle（无 fork.md），旧二级规划器目录与内核已退役，local-draw/look-tool.json 必加载", () => {
+  const agentsRoot = join(ROOT, "agents");
+  const meme = loadAgentBundle(agentsRoot, "meme-ingest");
+  assert.ok(meme.systemPrompt.length > 0);
+  assert.deepEqual(
+    meme.tools.map((tool) => tool.name),
+    ["look", "meme_search", "meme_list", "meme_inbox_scan", "meme_add", "meme_update", "meme_remove", "slang_lookup", "search"],
+  );
+  assert.equal(existsSync(join(agentsRoot, "meme-ingest", "fork.md")), false, "meme-ingest 不再是 Context-Fork 入库");
+  // 旧二级规划器退役：目录、实现与单测一并删除（路径分段拼接，避免把退役名当作字面量留在仓库里）
+  assert.equal(existsSync(join(agentsRoot, "drawer")), false, "旧规划器提示词目录应已删除");
+  assert.equal(existsSync(join(ROOT, "src", "tools", "draw", ["cloud", "drawer.ts"].join("-"))), false, "旧规划器内核应已删除");
+  for (const key of ["drawer", "drawerRetry", "drawerToolSchema"]) assert.equal(Object.hasOwn(prompts, key), false, `PromptSet.${key} 应已移除`);
+  // 本地 /draw 零云端出境 look：look-tool.json 为必填字段（ref 必填、可选 question、与 local-draw/tool.json 同为无 name 的单工具 Schema）
+  const look = prompts.drawLlmLookToolSchema as { name?: string; description?: string; parameters?: { properties?: Record<string, unknown>; required?: string[] } };
+  assert.equal(typeof look.description, "string");
+  assert.ok(look.description!.length > 0);
+  assert.deepEqual(look.parameters?.required, ["ref"]);
+  assert.deepEqual(Object.keys(look.parameters?.properties ?? {}), ["ref", "question"]);
+  assert.equal(Object.hasOwn(look, "name"), false);
 });
 
 // =====================================================================================
@@ -325,9 +353,11 @@ test("execRepoFsKernel：主人闸机械判定（非主人 / subagent_result 回
   assert.match(textOf(tree), /^\.\n {2}(TOOL\.md|messages\.json|schema\.json|tool\.ts)\n/m);
 });
 
+/** 画师直出的合法双轨 10 键参数（二级规划器已拍平：没有规划注入钩子，内核零 LLM 校验这组参数）。 */
+const DRAW_ARGS = { layout_prompt: "A cat sitting on a windowsill, smiling.", prompt: "1girl, cat, smile, windowsill" };
+
 test("execLocalDrawKernel：draw_uncertain 禁重 POST 机械锁按 scopeKey 独立隔离，round 原样透传宿主回调", async () => {
   const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
-  const { resolveDrawRequest } = await import("../src/tools/draw/prepare.ts");
   const backends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
   let execCount = 0;
   const longWorks: unknown[] = [];
@@ -336,11 +366,6 @@ test("execLocalDrawKernel：draw_uncertain 禁重 POST 机械锁按 scopeKey 独
     mediaRoot: mkdtempSync(join(WORK, "draw-")),
     comfyUrl: "http://127.0.0.1:18190/",
     drawBackends: backends,
-    drawPlan: async (input: { sessionKey: string; instruction: string; store: { snapshot: (key: string) => { generation: number } } }) => {
-      const args = { prompt: "1girl, smile" };
-      const resolved = resolveDrawRequest(args, { messages: prompts.messages, drawBackend: () => "anima3.8b-wan", drawBackends: backends });
-      return { args, resolved, argsJson: JSON.stringify(args), generation: input.store.snapshot(input.sessionKey).generation };
-    },
     drawExec: async (_url: string, _graph: never, opts: { onSubmitted: () => void }) => {
       execCount += 1;
       opts.onSubmitted();
@@ -351,7 +376,7 @@ test("execLocalDrawKernel：draw_uncertain 禁重 POST 机械锁按 scopeKey 独
   } as never;
   const run = (scopeKey: string) =>
     execLocalDrawKernel({
-      args: { instruction: "画只猫" },
+      args: DRAW_ARGS,
       scope: { conversationId: "conv-kernel-draw", scopeKey, round: scopeKey },
       deps,
       send: async () => {},
@@ -368,11 +393,16 @@ test("execLocalDrawKernel：draw_uncertain 禁重 POST 机械锁按 scopeKey 独
   assert.equal(execCount, 2);
   assert.deepEqual(longWorks.map(([, round]) => round), ["job-a", "job-b"], "scope.round 原样透传 onLongWork");
 
-  // 3. 入口校验不需要快照
+  // 3. 入口校验不需要快照：缺 prompt 直接拒；默认双轨底模缺 layout_prompt 在参数校验层被拒（计入自纠次数）——都不触达 execGraph
   await assert.rejects(
-    () => execLocalDrawKernel({ args: { instruction: "" }, scope: { conversationId: "c", scopeKey: "s", round: "s" }, deps, send: async () => {} }),
-    (err: unknown) => err instanceof Error && err.message === messages["draw_instruction"],
+    () => execLocalDrawKernel({ args: { prompt: "" }, scope: { conversationId: "c", scopeKey: "s", round: "s" }, deps, send: async () => {} }),
+    (err: unknown) => err instanceof Error && err.message === messages["draw_prompt"],
   );
+  await assert.rejects(
+    () => execLocalDrawKernel({ args: { prompt: "1girl, smile" }, scope: { conversationId: "conv-kernel-draw-args", scopeKey: "job-args", round: "job-args" }, deps, send: async () => {} }),
+    (err: unknown) => err instanceof Error && err.message === messages["draw_layout_prompt"],
+  );
+  assert.equal(execCount, 2, "入口与参数校验失败都不得触达 execGraph");
 });
 
 test("execQwenDrawKernel / execWanGifKernel：入口闸与校验不依赖快照", async () => {
@@ -473,7 +503,6 @@ test("ScopeStateTable：每 owner LRU 上限 32，淘汰时绝不驱逐 pending 
 
 test("execLocalDrawKernel：会话级单飞跨 scopeKey 互斥；异步任务跑过后主鱼轮的 draw_uncertain 守卫仍在", async () => {
   const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
-  const { resolveDrawRequest } = await import("../src/tools/draw/prepare.ts");
   const backends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
   let execCount = 0;
   let releaseExec: () => void = () => {};
@@ -483,11 +512,6 @@ test("execLocalDrawKernel：会话级单飞跨 scopeKey 互斥；异步任务跑
     mediaRoot: mkdtempSync(join(WORK, "draw-inflight-")),
     comfyUrl: "http://127.0.0.1:18190/",
     drawBackends: backends,
-    drawPlan: async (input: { sessionKey: string; store: { snapshot: (key: string) => { generation: number } } }) => {
-      const args = { prompt: "1girl, smile" };
-      const resolved = resolveDrawRequest(args, { messages: prompts.messages, drawBackend: () => "anima3.8b-wan", drawBackends: backends });
-      return { args, resolved, argsJson: JSON.stringify(args), generation: input.store.snapshot(input.sessionKey).generation };
-    },
     drawExec: async (_url: string, _graph: never, opts: { onSubmitted: () => void }) => {
       execCount += 1;
       opts.onSubmitted();
@@ -501,7 +525,7 @@ test("execLocalDrawKernel：会话级单飞跨 scopeKey 互斥；异步任务跑
   const mainRound = { id: "round-main" };
   const mainKey = roundScopeKey(mainRound);
   const run = (scopeKey: string, round: unknown = scopeKey) =>
-    execLocalDrawKernel({ args: { instruction: "画只猫" }, scope: { conversationId: owner, scopeKey, round }, deps, send: async () => {} });
+    execLocalDrawKernel({ args: DRAW_ARGS, scope: { conversationId: owner, scopeKey, round }, deps, send: async () => {} });
   const drawFailed = (err: unknown) => err instanceof Error && err.message === messages["draw_failed"];
   const drawUncertain = (err: unknown) => err instanceof Error && err.message === messages["draw_uncertain"];
 
