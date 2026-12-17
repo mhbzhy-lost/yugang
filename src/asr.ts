@@ -59,6 +59,11 @@ export interface AsrTranscribeInput {
   maxChars?: number;
   /** 覆盖默认语种提示（入参优先、配置兜底）。 */
   language?: string;
+  /**
+   * 本次 HTTP 请求的超时（毫秒），仅覆盖这一次转写：缺省沿用 createAsrClient 的 timeoutMs（默认 20_000）；
+   * 正有限数采用并封顶 MAX_REQUEST_TIMEOUT_MS，非正数 / NaN / Infinity 回落客户端默认（视频音轨等长音频传入 30_000）。
+   */
+  timeoutMs?: number;
 }
 
 export interface AsrTranscribeResult {
@@ -118,6 +123,8 @@ export const MAX_INLINE_AUDIO_BYTES = 7 * 1024 * 1024;
 /** 上游响应体封顶。 */
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 20_000;
+/** 单次 HTTP 请求超时的绝对上限（毫秒）：单次覆盖的 input.timeoutMs 最多只能到它（客户端默认不受影响）。 */
+export const MAX_REQUEST_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_SECONDS = 60;
 export const DEFAULT_MAX_CHARS = 500;
 export const DEFAULT_MAX_CONCURRENCY = 3;
@@ -381,6 +388,14 @@ function isAbortOrTimeoutName(error: unknown): boolean {
 
 function positiveNumberOr(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+/**
+ * 本次请求实际生效的超时：单次入参为正有限数时采用并封顶 MAX_REQUEST_TIMEOUT_MS，否则原样回落客户端默认
+ * （口径与 createAsrClient 的 positiveNumberOr 一致，非正数 / NaN / Infinity / 非数字都算未指定）。
+ */
+export function resolveRequestTimeoutMs(value: unknown, clientDefaultMs: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(MAX_REQUEST_TIMEOUT_MS, value) : clientDefaultMs;
 }
 
 /** `<baseUrl>` 去尾斜杠；已以 `/chat/completions` 结尾则原样使用，不重复拼接。 */
@@ -778,13 +793,14 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
     maxChars: number,
     language: string | undefined,
     externalSignal: AbortSignal | undefined,
+    reqTimeoutMs: number,
   ): Promise<ParsedTranscription & { text: string }> {
     if (externalSignal?.aborted) throw toAbortError(externalSignal.reason);
 
     const timeoutController = new AbortController();
     const timer = setTimeout(() => {
-      timeoutController.abort(new DOMException(`ASR 请求超时（${timeoutMs}ms）`, "TimeoutError"));
-    }, timeoutMs);
+      timeoutController.abort(new DOMException(`ASR 请求超时（${reqTimeoutMs}ms）`, "TimeoutError"));
+    }, reqTimeoutMs);
     timer.unref?.();
     const reqSignal = externalSignal
       ? AbortSignal.any([externalSignal, timeoutController.signal])
@@ -855,7 +871,7 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
         const rawBody = await readBodyCapped(res, ERROR_BODY_MAX_BYTES, { signal: reqSignal }).catch(() => "");
         if (externalSignal?.aborted) throw toAbortError(externalSignal.reason);
         if (timeoutController.signal.aborted) {
-          throw new AsrUnavailableError("timeout", `ASR 请求超时（${timeoutMs}ms）`);
+          throw new AsrUnavailableError("timeout", `ASR 请求超时（${reqTimeoutMs}ms）`);
         }
         const safeDetail = cleanErrorDetail(rawBody, config.apiKey);
         const suffix = safeDetail ? `: ${safeDetail}` : "";
@@ -869,7 +885,7 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
       if (externalSignal?.aborted) throw toAbortError(externalSignal.reason);
       if (error instanceof AsrUnavailableError) throw error;
       if (timeoutController.signal.aborted || isAbortOrTimeoutName(error)) {
-        throw new AsrUnavailableError("timeout", `ASR 请求超时（${timeoutMs}ms）`);
+        throw new AsrUnavailableError("timeout", `ASR 请求超时（${reqTimeoutMs}ms）`);
       }
       const rawMessage = error instanceof Error ? error.message : String(error);
       const safeMessage = cleanErrorDetail(rawMessage, config.apiKey) || "请求失败";
@@ -904,7 +920,8 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
         { ...normalizeDeps, externalSignal: signal },
       );
       if (signal?.aborted) throw toAbortError(signal.reason);
-      const parsed = await requestTranscription(normalized, maxChars, language, signal);
+      const reqTimeoutMs = resolveRequestTimeoutMs(input.timeoutMs, timeoutMs);
+      const parsed = await requestTranscription(normalized, maxChars, language, signal, reqTimeoutMs);
       const latencyMs = Date.now() - startedAt;
       const result: AsrTranscribeResult = {
         text: parsed.text,

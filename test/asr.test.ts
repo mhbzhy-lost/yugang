@@ -20,10 +20,12 @@ import { join } from "node:path";
 import type { AsrModelConfig } from "../src/model/config.ts";
 import {
   AsrUnavailableError,
+  MAX_REQUEST_TIMEOUT_MS,
   buildFfmpegToMp3Args,
   buildFfmpegToWavArgs,
   buildFfprobeArgs,
   createAsrClient,
+  resolveRequestTimeoutMs,
   sniffAudioFormat,
   wavDurationSeconds,
   type AsrUsageEvent,
@@ -661,6 +663,47 @@ test("请求超时抛 timeout；网络异常脱敏后抛 network", async () => {
     assert.equal(error.message.includes(TEST_KEY), false);
     return true;
   });
+});
+
+test("AsrTranscribeInput.timeoutMs：单次覆盖客户端默认超时，非法值回落客户端默认，超 60_000 被夹到上限", async () => {
+  const hanging: typeof fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+    });
+
+  // 纯函数：正有限数采用并封顶；0 / 负数 / NaN / Infinity / 非数字一律回落客户端默认（与 positiveNumberOr 同口径）
+  assert.equal(MAX_REQUEST_TIMEOUT_MS, 60_000);
+  assert.equal(resolveRequestTimeoutMs(60, 5_000), 60);
+  assert.equal(resolveRequestTimeoutMs(60_000, 5_000), 60_000);
+  assert.equal(resolveRequestTimeoutMs(999_999, 5_000), 60_000, "超上限夹到 60_000");
+  for (const bad of [0, -1, NaN, Infinity, "60", null, undefined]) assert.equal(resolveRequestTimeoutMs(bad, 5_000), 5_000, `timeoutMs=${String(bad)} 应回落客户端默认`);
+
+  // 单次 timeoutMs 覆盖客户端默认：客户端默认 5s，单次传 60ms → 按单次超时抛 timeout 且文案报单次毫秒
+  const client = createAsrClient(makeConfig(), { fetchImpl: hanging, timeoutMs: 5_000 });
+  const started = Date.now();
+  const timedOut = await assertUnavailable(client.transcribeAudio({ bytes: makeWav({ seconds: 1 }), timeoutMs: 60 }), "timeout");
+  assert.ok(Date.now() - started < 2_000, "单次 timeoutMs=60 应盖过客户端默认 5000ms");
+  assert.match(timedOut.message, /（60ms）/);
+
+  // 非法值回落客户端默认：客户端默认 20ms，传 0 / -1 / NaN → 仍按 20ms 超时（既不是永不超时，也不是被当成有效值）
+  for (const bad of [0, -1, NaN]) {
+    const quick = createAsrClient(makeConfig(), { fetchImpl: hanging, timeoutMs: 20 });
+    const err = await assertUnavailable(quick.transcribeAudio({ bytes: makeWav({ seconds: 1 }), timeoutMs: bad }), "timeout");
+    assert.match(err.message, /（20ms）/);
+  }
+
+  // 超上限：传 999_999 不会回落客户端默认 20ms（否则 20ms 就 timeout），而是夹到 60s；这里用外部取消在 40ms 收口，
+  // 断言上抛的是调用方 AbortError 而非 AsrUnavailableError("timeout")
+  const capped = createAsrClient(makeConfig(), { fetchImpl: hanging, timeoutMs: 20 });
+  const ctrl = new AbortController();
+  const pending = capped.transcribeAudio({ bytes: makeWav({ seconds: 1 }), timeoutMs: 999_999 }, ctrl.signal);
+  setTimeout(() => ctrl.abort(new Error("caller_abort")), 40);
+  await assert.rejects(pending, (error: unknown) => error instanceof Error && error.message === "caller_abort");
+
+  // 不传 timeoutMs：客户端原有默认超时行为零变化（上一条测试已覆盖 20ms；这里再核一次客户端默认优先于一切）
+  const untouched = createAsrClient(makeConfig(), { fetchImpl: hanging, timeoutMs: 20 });
+  const err = await assertUnavailable(untouched.transcribeAudio({ bytes: makeWav({ seconds: 1 }) }), "timeout");
+  assert.match(err.message, /（20ms）/);
 });
 
 test("外部 AbortSignal 取消：请求进行中与信号量排队中均原样抛 AbortError", async () => {
