@@ -41,6 +41,27 @@ export interface BuildFishModelsOptions {
   sseTimeout?: SseIdleTimeoutOptions;
 }
 
+/**
+ * 一次模型流出的时序观测。只挂在模块级 WeakMap 上，绝不写进 AssistantMessage：
+ * 消息对象会原样进 transcript / 摘要 / 用量账本，多出任何属性都会污染持久化与缓存键。
+ */
+export interface StreamTiming {
+  /**
+   * 首个内容事件（text_start / thinking_start / toolcall_start / *_delta 等）到达时距流开启的毫秒数。
+   * 没有见过任何内容事件（例如首包超时直接构造错误消息）时为 undefined，绝不伪造 0。
+   */
+  readonly ttftMs?: number;
+  /** 从流开启到最终消息（done / 内层 error / 超时 / 底层异常）产出的总毫秒数，四处出口都会写入。 */
+  readonly totalMs: number;
+}
+
+const streamTimings = new WeakMap<AssistantMessage, StreamTiming>();
+
+/** 读取某条最终 AssistantMessage 的流时序；不是经 wrapStreamWithIdleTimeout 产出的消息返回 undefined。 */
+export function getStreamTiming(message: AssistantMessage): StreamTiming | undefined {
+  return streamTimings.get(message);
+}
+
 function buildTimeoutErrorMessage(model: Model<Api>, stage: "first_event" | "idle", ms: number): AssistantMessage {
   const sec = ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
   const errorMessage = stage === "first_event"
@@ -84,6 +105,16 @@ export function wrapStreamWithIdleTimeout(
   const proxy = createAssistantMessageEventStream();
   const idleCtrl = new AbortController();
   const combinedSignal = upstreamSignal ? AbortSignal.any([upstreamSignal, idleCtrl.signal]) : idleCtrl.signal;
+  // TTFT 埋点：以流开启为起点，首个内容事件到达时落 ttftMs；时序对象按引用共享，先登记后补值也能被读到。
+  const startedAt = Date.now();
+  const timing: { ttftMs?: number; totalMs?: number } = {};
+  const recordTiming = (message: AssistantMessage) => {
+    timing.totalMs = Math.max(0, Date.now() - startedAt);
+    streamTimings.set(message, timing);
+  };
+  const markFirstContentEvent = () => {
+    if (timing.ttftMs === undefined) timing.ttftMs = Date.now() - startedAt;
+  };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let receivedAny = false;
@@ -101,6 +132,7 @@ export function wrapStreamWithIdleTimeout(
     finished = true;
     clearTimer();
     const msg = buildTimeoutErrorMessage(model, stage, ms);
+    recordTiming(msg);
     console.warn(`[fish] ${model.provider}/${model.id} ${msg.errorMessage}`);
     idleCtrl.abort(new Error(msg.errorMessage));
     proxy.push({ type: "error", reason: "error", error: msg });
@@ -131,11 +163,14 @@ export function wrapStreamWithIdleTimeout(
         if (event.type === "done" || event.type === "error") {
           finished = true;
           clearTimer();
+          recordTiming(event.type === "done" ? event.message : event.error);
           proxy.push(event);
           proxy.end();
           return;
         }
         if (event.type !== "start") {
+          // start 只是流头（partial 消息），任何协议内容的首个事件才算首包到达
+          markFirstContentEvent();
           receivedAny = true;
           arm("idle", idleMs);
         }
@@ -156,6 +191,7 @@ export function wrapStreamWithIdleTimeout(
           stopReason: upstreamSignal?.aborted ? "aborted" : "error",
           errorMessage: reason,
         };
+        recordTiming(msg);
         proxy.push({ type: "error", reason: upstreamSignal?.aborted ? "aborted" : "error", error: msg });
         proxy.end(msg);
       }

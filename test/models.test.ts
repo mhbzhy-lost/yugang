@@ -28,8 +28,17 @@ import {
   resolveGroupModels,
   thinkingOffWarning,
   type SupportedProviderApi,
+  type FishModelConfig,
 } from "../src/model/config.ts";
-import { assertModelExists, createFishModels, providerProxyHosts } from "../src/model/models.ts";
+import type { AddressInfo } from "node:net";
+import type { Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Model } from "@earendil-works/pi-ai";
+import {
+  assertModelExists,
+  createFishModels,
+  getStreamTiming,
+  providerProxyHosts,
+  wrapStreamWithIdleTimeout,
+} from "../src/model/models.ts";
 import { probeModelConfig } from "../src/model/probe.ts";
 import { DATA_HOME, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../src/paths.ts";
 
@@ -483,6 +492,294 @@ test("probeModelConfig：不覆写全局 scopedProxies、通过局部代理发�
   assert.equal(directRes.status, 500);
   assert.equal(directHits, 1);
   assert.equal(proxyHits, hitsBefore, "probeModelConfig 不得覆写全局 scopedProxies");
+});
+
+test("F-d4a2aea55424：probeModelConfig 对带 proxy 的 google-generative-ai provider 经代理探活且结束后零残留", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "fish-probe-gemini-"));
+  const keyPath = join(dir, "key.pem");
+  const certPath = join(dir, "cert.pem");
+  const cert = spawnSync(
+    "openssl",
+    ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", keyPath, "-out", certPath],
+    { encoding: "utf8" },
+  );
+  if (cert.status !== 0) {
+    t.skip("需要 openssl");
+    return;
+  }
+
+  let proxyHits = 0;
+  let directHits = 0;
+  const tlsServer = https.createServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (req, res) => {
+    req.resume();
+    if (req.headers["x-via-proxy-check"] === "direct") directHits += 1;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const chunk = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
+    res.end(
+      chunk({
+        candidates: [{ content: { parts: [{ text: "在的" }], role: "model" }, index: 0 }],
+        usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
+        modelVersion: "gemini-test",
+      })
+      + chunk({
+        candidates: [{ content: { parts: [{ text: "" }], role: "model" }, finishReason: "STOP", index: 0 }],
+        usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
+        modelVersion: "gemini-test",
+      }),
+    );
+  });
+  await new Promise<void>((r) => tlsServer.listen(0, "127.0.0.1", r));
+  const tlsAddr = tlsServer.address() as AddressInfo;
+
+  const proxySockets = new Set<Duplex>();
+  const proxyServer = http.createServer();
+  proxyServer.on("connect", (req, clientSocket, head) => {
+    proxyHits += 1;
+    const [host, port] = String(req.url).split(":");
+    const upstream = net.connect(Number(port), host, () => {
+      clientSocket.write("HTTP/1.1 200 Connection established\r\n\r\n");
+      if (head.length > 0) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    proxySockets.add(clientSocket);
+    proxySockets.add(upstream);
+    const drop = () => {
+      upstream.destroy();
+      clientSocket.destroy();
+    };
+    upstream.on("error", drop);
+    clientSocket.on("error", drop);
+  });
+  await new Promise<void>((r) => proxyServer.listen(0, "127.0.0.1", r));
+  const proxyAddr = proxyServer.address() as AddressInfo;
+
+  const prevTls = process.env["NODE_TLS_REJECT_UNAUTHORIZED"];
+  process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0";
+  const fetchBefore = globalThis.fetch;
+  t.after(async () => {
+    if (prevTls === undefined) delete process.env["NODE_TLS_REJECT_UNAUTHORIZED"];
+    else process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = prevTls;
+    globalThis.fetch = fetchBefore;
+    for (const s of proxySockets) s.destroy();
+    proxyServer.closeAllConnections();
+    tlsServer.closeAllConnections();
+    await new Promise<void>((r) => proxyServer.close(() => r()));
+    await new Promise<void>((r) => tlsServer.close(() => r()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const result = await probeModelConfig({
+    providerId: "probe-gemini",
+    modelId: "gemini-test",
+    baseUrl: `https://127.0.0.1:${tlsAddr.port}/v1beta`,
+    api: "google-generative-ai",
+    models: [
+      {
+        id: "gemini-test",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 100000,
+        maxTokens: 4096,
+      },
+    ],
+    key: FAKE_KEY,
+    keySource: "/tmp/auth.json",
+    configSource: "",
+    credentialsPath: "/tmp/auth.json",
+    proxy: `http://127.0.0.1:${proxyAddr.port}`,
+  }).catch((e) => e as Error);
+
+  assert.ok(!(result instanceof Error), `google-generative-ai + proxy 探活不得假阴性：${result instanceof Error ? result.message : ""}`);
+  assert.ok(proxyHits >= 1, "google-generative-ai + proxy 的探活请求必须经 provider 代理发送");
+  assert.equal((result as { text: string }).text, "在的");
+
+  // finally 清理：探活结束后临时代理路由必须全部注销，globalThis.fetch 原样恢复
+  const hitsBefore = proxyHits;
+  const directRes = await fetch(`https://127.0.0.1:${tlsAddr.port}/direct`, {
+    headers: { "x-via-proxy-check": "direct" },
+  });
+  await directRes.text();
+  assert.equal(directHits, 1);
+  assert.equal(proxyHits, hitsBefore, "探活结束后不得残留 127.0.0.1 的临时代理路由");
+  assert.equal(globalThis.fetch, fetchBefore, "探活结束后 globalThis.fetch 必须原样恢复");
+});
+
+const TTFT_MODEL: Model<Api> = {
+  id: "m-ttft",
+  name: "m-ttft",
+  api: "openai-completions",
+  provider: "ttft",
+  baseUrl: "http://127.0.0.1:9/v1",
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 8192,
+  maxTokens: 512,
+};
+
+function partialAssistant(): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [],
+    api: TTFT_MODEL.api,
+    provider: TTFT_MODEL.provider,
+    model: TTFT_MODEL.id,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "stop",
+    timestamp: Date.now(),
+  };
+}
+
+/** 只实现 for-await 的假事件流：每步先睡 delayMs 再吐 event，用于确定性地制造首包延迟。 */
+function fakeEventStream(steps: Array<[delayMs: number, event: AssistantMessageEvent]>): AssistantMessageEventStream {
+  async function* gen(): AsyncIterableIterator<AssistantMessageEvent> {
+    for (const [delayMs, event] of steps) {
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+      yield event;
+    }
+  }
+  return { [Symbol.asyncIterator]: () => gen() } as unknown as AssistantMessageEventStream;
+}
+
+test("F-764454d457d4 TTFT：首个内容事件（text_start / thinking_start / toolcall_start）记 ttftMs，start 不算，时序只进 WeakMap", async () => {
+  const partial = partialAssistant();
+  const finalMsg: AssistantMessage = { ...partial, content: [{ type: "text", text: "在" }] };
+
+  // start 立即到、首个内容事件延迟 40ms：ttft 必须覆盖这段首包等待，且 start 自身不触发计时
+  const wrapped = wrapStreamWithIdleTimeout(TTFT_MODEL, () => fakeEventStream([
+    [0, { type: "start", partial }],
+    [40, { type: "text_start", contentIndex: 0, partial }],
+    [5, { type: "done", reason: "stop", message: finalMsg }],
+  ]));
+  const msg = await wrapped.result();
+  assert.equal(msg, finalMsg, "wrapper 必须原样透传 done 事件的 message");
+  const timing = getStreamTiming(msg);
+  assert.ok(timing, "done 事件的 message 必须挂载 StreamTiming");
+  assert.equal(typeof timing.ttftMs, "number");
+  assert.ok(timing.ttftMs! >= 30, `ttftMs 应覆盖首包前延迟，实际 ${timing.ttftMs}`);
+  assert.equal(typeof timing.totalMs, "number", "done 出口必须写 totalMs（S10）");
+  assert.ok(timing.totalMs >= timing.ttftMs!, "totalMs 覆盖到 done 的全程，不早于 ttftMs");
+  for (const key of Object.keys(msg)) {
+    assert.doesNotMatch(key, /ttft|timing/i, `时序不得注入 AssistantMessage 属性：${key}`);
+  }
+  assert.equal(getStreamTiming({ ...finalMsg }), undefined, "WeakMap 按对象身份：克隆消息不继承时序");
+
+  // 思考流与工具调用流同样以各自的首个内容事件计 TTFT
+  for (const firstContent of [
+    { type: "thinking_start", contentIndex: 0, partial } as AssistantMessageEvent,
+    { type: "toolcall_start", contentIndex: 0, partial } as AssistantMessageEvent,
+  ]) {
+    const probeMsg: AssistantMessage = { ...partial, content: [{ type: "text", text: "x" }] };
+    const stream = wrapStreamWithIdleTimeout(TTFT_MODEL, () => fakeEventStream([
+      [0, { type: "start", partial }],
+      [40, firstContent],
+      [0, { type: "done", reason: "stop", message: probeMsg }],
+    ]));
+    const settled = await stream.result();
+    assert.ok(getStreamTiming(settled)?.ttftMs !== undefined, `${firstContent.type} 必须记录 ttftMs`);
+  }
+});
+
+test("F-764454d457d4 TTFT：内层 error 事件、超时构造 msg 与 catch 构造 msg 三处同样写入 WeakMap", async () => {
+  const partial = partialAssistant();
+
+  // 1) 内层 error 事件：result() 以 event.error 解析，时序必须挂在同一条消息上
+  const errMsg: AssistantMessage = { ...partial, stopReason: "error", errorMessage: "boom" };
+  const errored = wrapStreamWithIdleTimeout(TTFT_MODEL, () => fakeEventStream([
+    [0, { type: "start", partial }],
+    [40, { type: "text_start", contentIndex: 0, partial }],
+    [0, { type: "error", reason: "error", error: errMsg }],
+  ]));
+  const settledErr = await errored.result();
+  assert.equal(settledErr, errMsg);
+  assert.ok(getStreamTiming(errMsg)?.ttftMs !== undefined, "内层 error 事件的 error 消息必须写入 WeakMap");
+  assert.equal(typeof getStreamTiming(errMsg)?.totalMs, "number", "内层 error 出口必须写 totalMs（S10）");
+
+  // 2) 首包超时：没有任何内容事件，msg 仍需挂载时序但 ttftMs 为 undefined
+  const timedOut = wrapStreamWithIdleTimeout(
+    TTFT_MODEL,
+    () => fakeEventStream([[10_000, { type: "start", partial }]]),
+    undefined,
+    { firstEventTimeoutMs: 30, chunkIdleTimeoutMs: 30 },
+  );
+  const timeoutMsg = await timedOut.result();
+  assert.equal(timeoutMsg.stopReason, "error");
+  assert.match(String(timeoutMsg.errorMessage), /首包无响应超时/);
+  assert.ok(getStreamTiming(timeoutMsg), "超时构造的 msg 必须写入 WeakMap");
+  assert.equal(getStreamTiming(timeoutMsg)?.ttftMs, undefined, "无内容事件时不得伪造 ttftMs");
+  assert.ok(getStreamTiming(timeoutMsg)!.totalMs >= 25, `超时出口必须写 totalMs 且覆盖超时时长（S10），实际 ${getStreamTiming(timeoutMsg)!.totalMs}`);
+
+  // 3) 底层流中途抛错：已见过内容事件，catch 构造的 msg 必须带 ttftMs
+  const broken = wrapStreamWithIdleTimeout(TTFT_MODEL, () => {
+    async function* gen(): AsyncIterableIterator<AssistantMessageEvent> {
+      yield { type: "start", partial };
+      await new Promise((r) => setTimeout(r, 40));
+      yield { type: "text_start", contentIndex: 0, partial };
+      throw new Error("socket hang up");
+    }
+    return { [Symbol.asyncIterator]: () => gen() } as unknown as AssistantMessageEventStream;
+  }, undefined, { firstEventTimeoutMs: 5_000, chunkIdleTimeoutMs: 5_000 });
+  const brokenMsg = await broken.result();
+  assert.equal(brokenMsg.stopReason, "error");
+  assert.match(String(brokenMsg.errorMessage), /socket hang up/);
+  assert.ok(getStreamTiming(brokenMsg)?.ttftMs !== undefined, "catch 构造的 msg 必须写入 WeakMap 并带 ttftMs");
+  assert.ok(getStreamTiming(brokenMsg)!.totalMs >= 35, `catch 出口必须写 totalMs（S10），实际 ${getStreamTiming(brokenMsg)!.totalMs}`);
+});
+
+test("F-764454d457d4 TTFT：真实 openai-completions SSE 经 createFishModels 端到端记录首包 TTFT", async (t) => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const t1 = setTimeout(() => {
+      if (res.writableEnded) return;
+      res.write(`data: ${JSON.stringify({
+        id: "cmpl-ttft",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "m-ttft-sse",
+        choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }],
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        id: "cmpl-ttft",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "m-ttft-sse",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    }, 180);
+    res.on("close", () => clearTimeout(t1));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  const cfg: FishModelConfig = {
+    providerId: "ttft-sse",
+    modelId: "m-ttft-sse",
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    api: "openai-completions",
+    models: [{ id: "m-ttft-sse", name: "m-ttft-sse", input: ["text"], contextWindow: 8192, maxTokens: 512 }],
+    key: FAKE_KEY,
+    keySource: "test",
+    configSource: "test",
+    credentialsPath: "test",
+  };
+  const models = createFishModels(cfg);
+  const model = models.getModel("ttft-sse", "m-ttft-sse")!;
+  const msg = await models.streamSimple(model, { messages: [{ role: "user", content: "hi", timestamp: Date.now() }] }).result();
+  assert.equal(msg.stopReason, "stop", msg.errorMessage);
+  const timing = getStreamTiming(msg);
+  assert.ok(timing, "真实流结束消息必须挂载 StreamTiming");
+  assert.ok(typeof timing.ttftMs === "number" && timing.ttftMs >= 150, `端到端 ttftMs 应覆盖 180ms 首包延迟，实际 ${timing.ttftMs}`);
+  for (const key of Object.keys(msg)) {
+    assert.doesNotMatch(key, /ttft|timing/i, `时序不得注入 AssistantMessage 属性：${key}`);
+  }
 });
 
 test("compose.yaml 与 config/cliproxyapi.example.yaml 结构兜底：sidecar 固定 digest、内网直连、NO_PROXY 与标准协议模板一致", () => {

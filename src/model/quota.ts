@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MODELS_CONFIG_PATH } from "../paths.ts";
-import { readCredentialFile, type ModelRole, type ModelsFile, type ProviderConfig } from "./config.ts";
+import { MODEL_ROLES, readCredentialFile, type ModelRole, type ModelsFile, type ProviderConfig } from "./config.ts";
 import { createProxyFetch } from "../media/proxy-fetch.ts";
 import { redactSecrets } from "../lib/redact.ts";
 
@@ -73,11 +73,6 @@ export interface QuotaQueryOptions {
   fetchImpl?: typeof fetch;
 }
 
-/** 额度报告里按序列出的角色（provider 绑定展示）；子代理细粒度角色与 main / vision 同款参与绑定。 */
-const ROLE_ORDER: ModelRole[] = [
-  "main", "vision", "image", "wan_image", "vision_fallback",
-  "worker", "news", "research", "eh", "sandbox", "repo",
-];
 const QUOTA_REQUEST_TIMEOUT_MS = 15_000;
 const UNCONFIGURED_API_KEY_MESSAGE = "未配置 API key（config/auth.json 缺该 provider 的有效 key）";
 const UNSUPPORTED_MESSAGE = "暂无公开额度查询接口（订阅制渠道请在 CLIProxyAPI 侧查看）";
@@ -231,7 +226,8 @@ async function queryZai(
 
 function rolesFor(file: ModelsFile, providerId: string): QuotaRoleBinding[] {
   const roles: QuotaRoleBinding[] = [];
-  for (const role of ROLE_ORDER) {
+  // 直接引用模型角色表单一事实源：新增角色（drawer / browser / planner / embedding …）不再漏列
+  for (const role of MODEL_ROLES) {
     const ref = file.models?.[role];
     if (ref?.provider === providerId) roles.push({ role, model: ref.model });
   }

@@ -297,3 +297,121 @@ test("F-40fa6a19e027 & F-94dd9830bfec：多候选同为 half_open 时提前返�
   assert.equal(circuit.snapshot(PRIMARY).probing, false);
   assert.equal(circuit.snapshot(FB1).probing, false, "不可切换异常退出后 FB1 探针租约不得泄漏");
 });
+
+test("F-764454d457d4：HTTP 404 / 422 判定为 capability_mismatch（切兜底 + 立即熔断），HTTP 400 仍 non_retryable", async () => {
+  for (const status of [404, 422]) {
+    const expected = { failover: true, tripWeight: "immediate", kind: "capability_mismatch" } as const;
+    assert.deepEqual(classifyFallbackError(`HTTP ${status}`, status), expected, `显式 status=${status}`);
+    assert.deepEqual(classifyFallbackError(`HTTP ${status} Not Found`), expected, `正文提取 status=${status}`);
+  }
+  assert.deepEqual(classifyFallbackError("400 invalid parameter", 400), { failover: false, tripWeight: "none", kind: "non_retryable" });
+  // 更具体的语义仍优先：422 正文明确是上下文超长 → context_overflow；404 正文明确是能力不匹配描述 → capability_mismatch（tripWeight none）
+  assert.equal(classifyFallbackError("maximum context length exceeded", 422).kind, "context_overflow");
+  assert.equal(classifyFallbackError("model does not support image input", 404).tripWeight, "none");
+
+  // 主模型 404：当轮切兜底成功，且主模型立即熔断；冷却到期后进入 half_open 单探针
+  let now = 1_000;
+  const circuit = createModelCircuitBreaker({ cooldownMs: 180_000, now: () => now, log: () => {} });
+  const chain = buildCandidateChain(PRIMARY, [FB1]);
+  const res = await runWithModelFallback({ role: "main", candidates: chain, circuit }, async (ref) => {
+    if (modelKey(ref) === modelKey(PRIMARY)) {
+      const err = new Error("HTTP 404 model not found") as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    }
+    return "ok-by-fallback";
+  });
+  assert.equal(res.value, "ok-by-fallback");
+  assert.equal(res.usedFallback, true);
+  assert.equal(circuit.snapshot(PRIMARY).state, "open", "404 必须计入熔断");
+  now += 180_001;
+  assert.equal(circuit.snapshot(PRIMARY).state, "half_open");
+});
+
+test("F-daf51ce81b5c：上游 5xx 正文含 aborted 字样不得判为主动取消；aborted 仅在 opts.aborted 或无 5xx 且明确 AbortError 时生效", () => {
+  const ABORTED = { failover: false, tripWeight: "none", kind: "aborted" } as const;
+
+  // 5xx 优先：调用方未声明 aborted 时，上游 5xx 正文里的 "aborted" 是服务端失败，必须可兜底且记账
+  for (const [detail, status, expected] of [
+    ["HTTP 502 upstream request aborted", 502, { failover: true, tripWeight: "immediate", kind: "unavailable" }],
+    ["upstream prematurely closed: aborted", 503, { failover: true, tripWeight: "immediate", kind: "unavailable" }],
+    ["504 gateway aborted", undefined, { failover: true, tripWeight: "immediate", kind: "unavailable" }],
+    ["HTTP 500 upstream aborted while streaming", 500, { failover: true, tripWeight: "normal", kind: "upstream" }],
+  ] as const) {
+    assert.deepEqual(classifyFallbackError(detail, status), expected, detail);
+  }
+
+  // opts.aborted === true（调用方确知本地取消）：维持主动取消语义
+  assert.deepEqual(classifyFallbackError("Request was aborted", undefined, { aborted: true }), ABORTED);
+  assert.deepEqual(classifyFallbackError("whatever happened", undefined, { aborted: true }), ABORTED);
+  // 无 5xx 且正文明确 AbortError：即便调用方没传 opts 也判取消
+  assert.deepEqual(classifyFallbackError("AbortError: This operation was aborted", undefined), ABORTED);
+  // 超时优先级不变：首包超时触发的 abort 仍算硬不可用
+  assert.deepEqual(
+    classifyFallbackError("SSE 首包无响应超时（25s）", undefined, { aborted: true }),
+    { failover: true, tripWeight: "immediate", kind: "unavailable" },
+  );
+  // 普通 "aborted" 字样但调用方未声明：不再视为取消，按上游异常兜底记账
+  const plain = classifyFallbackError("upstream request aborted", undefined);
+  assert.equal(plain.failover, true);
+  assert.equal(plain.kind, "upstream");
+  assert.equal(plain.tripWeight, "normal");
+});
+
+test("F-7d60db6b6727：全开降级时正在探活的 half_open 候选排至末尾，且非探针失败不清除他人的探针租约", async () => {
+  let now = 1_000;
+  const circuit = createModelCircuitBreaker({ cooldownMs: 180_000, now: () => now, log: () => {} });
+  const chain = buildCandidateChain(PRIMARY, [FB1]);
+
+  // PRIMARY 于 t=1000 熔断（openUntil=181000），FB1 于 t=100000 熔断（openUntil=280000）
+  circuit.recordFailure(PRIMARY, classifyFallbackError("ECONNREFUSED"));
+  now = 100_000;
+  circuit.recordFailure(FB1, classifyFallbackError("ECONNREFUSED"));
+  assert.equal(circuit.snapshot(PRIMARY).state, "open");
+  assert.equal(circuit.snapshot(FB1).state, "open");
+
+  // 两者同时 open：全开降级按 openUntil 最早优先（PRIMARY 先于 FB1），且都不是探针
+  const allOpen = circuit.selectCandidates(chain);
+  assert.deepEqual(allOpen.map((s) => modelKey(s.candidate)), [modelKey(PRIMARY), modelKey(FB1)]);
+  assert.ok(allOpen.every((s) => s.isHalfOpenProbe === false));
+  allOpen.forEach((s) => s.releaseProbe());
+
+  // t=200000：PRIMARY 冷却到期进入 half_open，第 1 个请求拿走唯一探针租约；FB1 仍 open
+  now = 200_000;
+  const probe = circuit.selectCandidates(chain);
+  assert.deepEqual(probe.map((s) => modelKey(s.candidate)), [modelKey(PRIMARY)]);
+  assert.equal(probe[0]!.isHalfOpenProbe, true);
+  assert.equal(circuit.snapshot(PRIMARY).probing, true);
+
+  // 第 2 个并发请求：ready 为空进入全开降级——正在探活的 PRIMARY 必须排到末尾，先尝试 FB1
+  const degraded = circuit.selectCandidates(chain);
+  assert.deepEqual(
+    degraded.map((s) => modelKey(s.candidate)),
+    [modelKey(FB1), modelKey(PRIMARY)],
+    "probing 的 half_open 候选排至 openPool 末尾",
+  );
+  assert.ok(degraded.every((s) => s.isHalfOpenProbe === false));
+
+  // 降级请求对 PRIMARY 失败（非探针、无租约）：不得清除持有租约请求的 probing
+  circuit.recordFailure(PRIMARY, classifyFallbackError("ECONNREFUSED"));
+  assert.equal(circuit.snapshot(PRIMARY).state, "open");
+  assert.equal(circuit.snapshot(PRIMARY).probing, true, "非探针失败不得清除他人探针租约");
+
+  // 持有租约的请求失败（带匹配 probeToken）才允许清 probing
+  circuit.recordFailure(PRIMARY, classifyFallbackError("ECONNREFUSED"), { probeToken: probe[0]!.probeToken });
+  assert.equal(circuit.snapshot(PRIMARY).probing, false);
+  probe[0]!.releaseProbe();
+  assert.equal(circuit.snapshot(PRIMARY).probing, false);
+
+  // 经 runWithModelFallback 的探针失败：自身租约经 recordFailure(probeToken) 与 finally 双重释放后 probing 必须为 false
+  now = 400_000;
+  await assert.rejects(
+    () => runWithModelFallback(
+      { role: "main", candidates: [PRIMARY], circuit },
+      async () => { throw new Error("ECONNREFUSED"); },
+    ),
+    /ECONNREFUSED/,
+  );
+  assert.equal(circuit.snapshot(PRIMARY).probing, false);
+  assert.equal(circuit.snapshot(PRIMARY).state, "open");
+});

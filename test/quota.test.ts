@@ -388,3 +388,24 @@ test("auth.json 损坏时仅将该 provider 标为 error 而不打崩整批 quer
   assert.ok(!deepseek.message?.includes("sk-secret-corrupt-value"), "损坏凭据报错不得泄露原文");
   assert.equal(qwen.status, "unsupported");
 });
+
+test("F-2cdb95623d01：额度报告角色列覆盖 drawer / browser / planner / embedding（与模型角色单一事实源一致）", async () => {
+  const paths = scratch(
+    { deepseek: { baseUrl: "https://api.deepseek.com", models: [] } },
+    {
+      main: { provider: "deepseek", model: "deepseek-chat" },
+      drawer: { provider: "deepseek", model: "deepseek-chat" },
+      browser: { provider: "deepseek", model: "deepseek-chat" },
+      planner: { provider: "deepseek", model: "deepseek-chat" },
+      embedding: { provider: "deepseek", model: "deepseek-chat" },
+    },
+    { deepseek: { key: "sk-deepseek-secret-key-123" } },
+  );
+  const report = await queryQuotas({ ...paths, fetchImpl: async () => jsonRes({ is_available: true, balance_infos: [] }) });
+  const deepseek = report.providers.find((p) => p.providerId === "deepseek")!;
+  assert.deepEqual(deepseek.roles.map((r) => r.role).sort(), ["browser", "drawer", "embedding", "main", "planner"]);
+  const text = formatQuotaReport(report);
+  for (const role of ["drawer", "browser", "planner", "embedding"]) {
+    assert.match(text, new RegExp(`${role}: deepseek-chat`), `报告文本必须列出 ${role} 绑定`);
+  }
+});

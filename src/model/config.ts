@@ -325,7 +325,8 @@ export interface ProviderLoadOptions extends LoadOptions {
   modelId?: string;
 }
 
-const ROLES: readonly ModelRole[] = [
+/** 模型角色表单一事实源（按序列出）：加载校验与额度报告的角色绑定都以此为准，新增角色不必再抄一份。 */
+export const MODEL_ROLES: readonly ModelRole[] = [
   "main", "vision", "image", "wan_image", "vision_fallback", "embedding", "drawer", "browser",
   ...SUBAGENT_DIALOGUE_ROLE_IDS,
   "planner",
@@ -367,12 +368,12 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const roles = file.models;
   if (!roles || typeof roles !== "object") throw new Error("config/models.json 缺少 models（至少要写 models.main）");
   for (const key of Object.keys(roles)) {
-    if (key !== "byGroup" && key !== "fallbacks" && !ROLES.includes(key as ModelRole)) {
+    if (key !== "byGroup" && key !== "fallbacks" && !MODEL_ROLES.includes(key as ModelRole)) {
       throw new Error(`models 里不认识的角色：${key}`);
     }
   }
   // 全局角色引用写了就必须是完整的 { provider, model }；可选角色写 null 等同省略（与下方 `?? mainRef` 回落一致）
-  for (const role of ROLES) {
+  for (const role of MODEL_ROLES) {
     const value = roles[role];
     if (value === undefined || value === null) continue;
     validateRoleRefShape(value, `models.${role}`);
@@ -471,7 +472,8 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const parsedGlobalFallbacks = rawGlobalFallbacks === undefined
     ? undefined
     : parseFallbacksBlock(rawGlobalFallbacks, "models.fallbacks", shared, { allowNull: false, rejectEmptyObject: false });
-  if (roles.vision_fallback !== undefined && parsedGlobalFallbacks?.vision !== undefined) {
+  // vision_fallback: null 等同省略，不算与 fallbacks.vision 同作用域并配
+  if (roles.vision_fallback != null && parsedGlobalFallbacks?.vision !== undefined) {
     throw new Error("models.vision_fallback 与 models.fallbacks.vision 不能同时配置（请统一使用其中一种写法）");
   }
   const fallbacks = {} as Record<FallbackModelRole, readonly FishModelConfig[]>;
