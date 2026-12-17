@@ -160,8 +160,8 @@ services:
     tmpfs:
       # /tmp tmpfs 扩到 256m：单会话工作区上限已放宽到 32 MiB（sandbox_import 导入图片、绘图产物），
       # 需容纳多个并发会话；tmpfs 按实际占用计费，且与进程内存一同受上方 mem_limit 约束。
-      - /tmp:rw,noexec,nosuid,nodev,size=256m
-      - /run/sandbox:rw,exec,nosuid,nodev,size=4m
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=0755
+      - /run/sandbox:rw,exec,nosuid,nodev,size=4m,mode=0755
     volumes:
       - ./config/sandbox:/etc/sandbox:ro
       - ./src/sandbox:/app/src/sandbox:ro

@@ -137,6 +137,10 @@ export function resolveWorkspacePath(
     if (isLast && st.isDirectory() && !options.allowDir) {
       throw new SandboxFsError("is_directory", `目标是目录而非文件：${rawSegments.join("/")}`);
     }
+    // FIFO / socket / 设备等非普通文件：路径式同步 IO 会在无对端时永久阻塞整个事件循环（全群 DoS），一律拒绝
+    if (isLast && !options.allowDir && !st.isFile()) {
+      throw new SandboxFsError("bad_path", `只支持访问普通文件：${rawSegments.join("/")}`);
+    }
   }
 
   const realTarget = realpathSync(candidate);
