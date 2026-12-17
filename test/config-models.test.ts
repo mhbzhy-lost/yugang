@@ -7,6 +7,7 @@
  *  - models_clear：按群单角色 / 整群 / 全局可选角色清除与空对象自动裁剪、noop 与拒绝清除 main/embedding
  *  - models.planner：models_switch / models_disable（全局或按群写 null）/ models_clear 全生命周期，候选链绝不回退 main
  *  - models.asr：全局独占的只读可选角色，loadFishModels 完整解析 / 缺凭据不拒启 / null 与省略即未配置 / 非法配置与 byGroup 覆盖拒启
+ *  - models_list / read 只读展示 asr=<provider>/<model> / asr=off / asr=(未配置)，models_switch / models_clear / models_disable 一律拒绝不落盘
  *  - 每次落盘均经 loadFishModels + resolveGroupModels 验证无格式回归
  */
 import test from "node:test";
@@ -481,4 +482,36 @@ test("models.asr：全局独占只读角色，完整解析 / 缺凭据不拒启 
     () => loadFishModels({ modelsPath: byGroup.modelsPath, credentialsPath: byGroup.credentialsPath }),
     /byGroup\["123456"\] 里的 asr 是全局独占角色.*仅写在 models\.asr/,
   );
+});
+
+test("models_list / read 只读展示 asr：asr=<provider>/<model>、asr=off（null）、asr=(未配置)；可写动作一律拒绝不落盘", async (t) => {
+  const asrProvider = { api: "openai-completions", baseUrl: "https://example.invalid/asr/compatible-mode/v1" };
+
+  const configured = makeTempConfigEnv(
+    t,
+    { asr: { provider: "qwen-token-plan-cn", model: "qwen-audio-3.0-asr-flash", language: "zh" } },
+    { providers: { "qwen-token-plan-cn": asrProvider } },
+  );
+  const listOn = await configured.exec({ action: "models_list" });
+  assert.ok(listOn.includes("asr=qwen-token-plan-cn/qwen-audio-3.0-asr-flash"), listOn);
+  assert.ok(listOn.startsWith("当前模型："), "角色行仍是首行");
+  const readOn = await configured.exec({ action: "read" });
+  assert.ok(readOn.includes("asr=qwen-token-plan-cn/qwen-audio-3.0-asr-flash"), readOn);
+  assert.ok(!readOn.includes("sk-") && !listOn.includes("sk-"), "展示不泄露任何密钥");
+
+  const off = makeTempConfigEnv(t, { asr: null });
+  const listOff = await off.exec({ action: "models_list" });
+  assert.ok(listOff.includes("asr=off"), listOff);
+
+  const missing = makeTempConfigEnv(t);
+  const listMissing = await missing.exec({ action: "models_list" });
+  assert.ok(listMissing.includes("asr=(未配置)"), listMissing);
+
+  // 只读角色：models_switch / models_clear / models_disable 一律拒绝且不落盘（全局独占，只能手改 config/models.json）
+  const before = readFileSync(missing.modelsPath, "utf8");
+  await assert.rejects(() => missing.exec({ action: "models_switch", role: "asr", provider: "p1", model: "m-x" }), /role 只能是/);
+  await assert.rejects(() => missing.exec({ action: "models_switch", role: "asr", provider: "p1", model: "m-x", group: "174408629" }), /role 只能是/);
+  await assert.rejects(() => missing.exec({ action: "models_clear", role: "asr" }), /role 只能是/);
+  await assert.rejects(() => missing.exec({ action: "models_disable", group: "174408629", role: "asr" }), /仅支持为群或私聊显式禁用/);
+  assert.equal(readFileSync(missing.modelsPath, "utf8"), before, "非法调用不得落盘");
 });

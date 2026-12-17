@@ -65,6 +65,7 @@ const OBJECT_CONFIG_FIELDS = new Set([
   "voices",
   "drawRemote",
   "slang",
+  "asr",
 ]);
 
 /** 值的回执显示：字符串裸显，其余 JSON 化。 */
@@ -162,6 +163,9 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     const embText = emb
       ? `embedding=${emb.provider}/${emb.model} (dims ${emb.dimensions ?? 512})`
       : "embedding=(未配置)";
+    // asr 与 embedding 同为全局独占只读角色：null = 显式关闭（off），缺失 = 未配置；改它要手改 config/models.json 后重启
+    const asr = file.models?.asr;
+    const asrText = asr === null ? "asr=off" : asr ? `asr=${asr.provider}/${asr.model}` : "asr=(未配置)";
     const rawGlobalFallbacks = (file.models as { fallbacks?: unknown } | undefined)?.fallbacks;
     const globalFallbackLines = rawGlobalFallbacks === undefined
       ? []
@@ -172,7 +176,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       ([name, provider]) => `- ${name}: ${(provider.models ?? []).map((m) => m.id).join(", ") || "(空)"}`,
     );
     return [
-      `${p.messages["models_list_prefix"] ?? ""}${current}; ${embText}`,
+      `${p.messages["models_list_prefix"] ?? ""}${current}; ${embText}; ${asrText}`,
       ...globalFallbackLines,
       ...byGroupLines(file),
       p.messages["models_list_available"] ?? "",

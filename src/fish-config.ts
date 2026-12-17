@@ -281,6 +281,23 @@ export const SLANG_DEFAULTS: SlangConfig = Object.freeze<SlangConfig>({
   maxMissPerSync: 20,
 });
 
+/**
+ * 语音转写（ASR）热配置：与 config/models.json 的 models.asr 及有效 apiKey 共同构成门控
+ * （三者任一缺席 / 关闭即零 get_record / 零下载 / 零 ASR 请求，占位回落 [语音]）。改完下一条入站语音即按新值执行。
+ */
+export interface AsrConfig {
+  /** 总开关：false 时入站语音不触发任何网络请求，热生效。 */
+  enabled: boolean;
+  /** 单条语音允许识别的最大秒数（整数 5–300）：超出严格拒收 too_long，不静默截断。 */
+  maxSeconds: number;
+}
+
+/** asr.maxSeconds 的合法区间（闭区间两端），供 asr.ts 与 config 工具文案共用。 */
+export const ASR_MAX_SECONDS_MIN = 5;
+export const ASR_MAX_SECONDS_MAX = 300;
+
+export const ASR_DEFAULTS: AsrConfig = Object.freeze<AsrConfig>({ enabled: true, maxSeconds: 60 });
+
 export interface FishConfig {
   /** next 搭话开窗参数：closed/open 节拍、积压与背景上限、nudge 阈值。 */
   engage: EngageConfig;
@@ -338,6 +355,8 @@ export interface FishConfig {
   drawRemote: DrawRemoteConfig;
   /** 互联网热梗百科（slang）热配置：总开关、同步时点、热榜来源与单次 miss_log 批量上限。 */
   slang: SlangConfig;
+  /** 语音转写（ASR）热配置：总开关与单条语音最大秒数；模型在 config/models.json 的 models.asr，凭据只读 config/auth.json。 */
+  asr: AsrConfig;
   /** 隔离浏览器子代理总开关（2026-12-08 新增，热生效）：缺省 false；true 时允许 browser 工具调度 sidecar。 */
   browserEnabled: boolean;
   /** 浏览器子代理单次调用最大动作步数（1–30 的整数，缺省 12，热生效）。 */
@@ -910,6 +929,35 @@ export const checkSlangBlock: (raw: unknown) => FieldCheck<SlangConfig> = checkS
   customFields: { syncSlots: checkSlangSyncSlots, hotlistSources: checkSlangHotlistSources },
 });
 
+function mergeAsr(override: Partial<AsrConfig>): AsrConfig {
+  return Object.freeze<AsrConfig>({
+    enabled: override.enabled ?? ASR_DEFAULTS.enabled,
+    maxSeconds: override.maxSeconds ?? ASR_DEFAULTS.maxSeconds,
+  });
+}
+
+/**
+ * asr 块（语音转写热配置）：enabled 布尔 strict，maxSeconds 整数 ASR_MAX_SECONDS_MIN..ASR_MAX_SECONDS_MAX
+ * （不向下取整：时长上限是安全闸，小数视为非法回默认而非悄悄缩短）；未知键告警忽略，全部非法才整块拒绝。
+ * 模型与凭据不在这里（models.asr 读 config/models.json，key 读 config/auth.json），块内任何一层出现凭据样键名整块拒绝。
+ * 导出只为能单独测试；运行时消费方（config 工具 / parseFile）一律经 FISH_CONFIG_FIELDS 取用。
+ */
+export const checkAsrBlock: (raw: unknown) => FieldCheck<AsrConfig> = checkSoftObjectBlock<AsrConfig, AsrConfig>("asr", {
+  enabled: { schema: bool(), reason: "asr.enabled 必须是 true/false" },
+  maxSeconds: {
+    schema: int({ minimum: ASR_MAX_SECONDS_MIN, maximum: ASR_MAX_SECONDS_MAX }),
+    reason: `asr.maxSeconds 必须是 ${ASR_MAX_SECONDS_MIN}–${ASR_MAX_SECONDS_MAX} 的整数，已回默认`,
+    preprocess: coerceNumericInput,
+  },
+}, {
+  finalize: mergeAsr,
+  requireAtLeastOne: {
+    emptyReason: "asr 至少要有一个合法字段（enabled / maxSeconds）",
+    withProblemsPrefix: "asr 至少要有一个合法字段",
+  },
+  scanCredentials: true,
+});
+
 /**
  * 受控字段白名单（config 工具与 parseFile 的唯一来源）。
  * 逐字段的说明文案在 src/tools/config/TOOL.md 的字段表，两边必须同步改。
@@ -937,6 +985,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "uncensoredModels", effect: "restart", check: checkUncensoredModels },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
   { name: "slang", effect: "hot", check: checkSlangBlock },
+  { name: "asr", effect: "hot", check: checkAsrBlock },
   { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
   { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
   { name: "browserMaxPerRound", effect: "hot", check: integerCheck("browserMaxPerRound", 1, 5) },
@@ -1005,6 +1054,7 @@ const DEFAULTS: FishConfig = {
   uncensoredModels: [],
   drawRemote: DRAW_REMOTE_DEFAULTS,
   slang: SLANG_DEFAULTS,
+  asr: ASR_DEFAULTS,
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,

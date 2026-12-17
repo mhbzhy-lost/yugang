@@ -1,6 +1,6 @@
 /**
  * fish.config.json 校验底座（pi-schema 声明式）：checkBySchema / checkSoftObjectBlock / coerceNumericInput /
- * findCredentialKey 的契约，以及 engage / ammo / news / video / drawRemote / slang 六个软校验块迁到新底座后
+ * findCredentialKey 的契约，以及 engage / ammo / news / video / drawRemote / slang / asr 七个软校验块迁到新底座后
  * 既有文案、合并语义与 config 工具点路径拦截 100% 不变。
  *
  * 参照 test/slang-config.test.ts，在首次 import 业务模块前将 YUGANG_FISH_CONFIG 指到临时目录，绝不碰仓库根的 fish.config.json。
@@ -26,6 +26,7 @@ const {
 } = await import("../src/fish-config-schema.ts");
 const {
   AMMO_DEFAULTS,
+  ASR_DEFAULTS,
   ENGAGE_DEFAULTS,
   ENGAGE_POLICY_MODES,
   FISH_CONFIG_FIELDS,
@@ -587,6 +588,108 @@ test("engage.policy 与 byGroup.<g>.policy：默认值、合法枚举透传、�
     "engage.byGroup.100.policy 的值不合法：engage.byGroup.100.policy 必须是 planner / guide / off，已剔除该键",
   );
   assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法 policy 不得改动原文件");
+});
+
+test("asr 块：缺省 { enabled: true, maxSeconds: 60 }，整数串兼容透传，越界 / 小数 / 非布尔告警回默认，凭据键整块拒绝", () => {
+  assert.deepEqual(ASR_DEFAULTS, { enabled: true, maxSeconds: 60 });
+  assert.equal(spec("asr").effect, "hot", "asr 热生效：改完下一条入站语音即按新值执行");
+  rmSync(CONFIG_PATH, { force: true });
+  assert.deepEqual(loadFishConfig().config.asr, { enabled: true, maxSeconds: 60 }, "缺省块回落 ASR_DEFAULTS");
+
+  // 合法值透传；maxSeconds 整数串兼容
+  assert.deepEqual(spec("asr").check({ enabled: false, maxSeconds: 120 }), { ok: true, value: { enabled: false, maxSeconds: 120 } });
+  assert.deepEqual(spec("asr").check({ maxSeconds: "90" }), { ok: true, value: { enabled: true, maxSeconds: 90 } });
+  assert.deepEqual(spec("asr").check({ enabled: false }), { ok: true, value: { enabled: false, maxSeconds: 60 } }, "只写一个键时另一键回默认");
+
+  // 越界 / 小数 / 非布尔：块内另有合法键时软回默认并告警（告警带完整点路径，供 config 工具 targetProblem 拦截）
+  for (const bad of [4, 301, 30.5]) {
+    assert.deepEqual(
+      spec("asr").check({ enabled: true, maxSeconds: bad }),
+      { ok: true, value: { enabled: true, maxSeconds: 60 }, problems: ["asr.maxSeconds 必须是 5–300 的整数，已回默认"] },
+      `maxSeconds=${bad}`,
+    );
+  }
+  assert.deepEqual(
+    spec("asr").check({ enabled: "false", maxSeconds: 120 }),
+    { ok: true, value: { enabled: true, maxSeconds: 120 }, problems: ["asr.enabled 必须是 true/false"] },
+    '字符串 "false" 不是布尔',
+  );
+
+  // 未知键告警忽略；全部非法 / 空对象 / 非对象整块拒绝
+  assert.deepEqual(
+    spec("asr").check({ maxSeconds: 30, extra: 1 }),
+    { ok: true, value: { enabled: true, maxSeconds: 30 }, problems: ["asr.extra 不是受控字段，已忽略"] },
+  );
+  assert.equal(
+    rejectReason(spec("asr").check({ enabled: 1, maxSeconds: 4 })),
+    "asr 至少要有一个合法字段（asr.enabled 必须是 true/false；asr.maxSeconds 必须是 5–300 的整数，已回默认）",
+  );
+  assert.equal(rejectReason(spec("asr").check({})), "asr 至少要有一个合法字段（enabled / maxSeconds）");
+  assert.equal(rejectReason(spec("asr").check([])), "asr 必须是对象");
+
+  // 凭据防呆：任何一层出现凭据样键名（不区分大小写）整块拒绝，不当未知键放过
+  assert.equal(
+    rejectReason(spec("asr").check({ enabled: true, apiKey: "sk-xxx" })),
+    "asr.apiKey 不得写入 fish.config.json，凭据放 config/auth.json",
+  );
+  assert.equal(rejectReason(spec("asr").check({ token: "abc" })), "asr.token 不得写入 fish.config.json，凭据放 config/auth.json");
+  assert.equal(
+    rejectReason(spec("asr").check({ maxSeconds: 60, nested: { Secret: "x" } })),
+    "asr.nested.Secret 不得写入 fish.config.json，凭据放 config/auth.json",
+  );
+
+  // 文件级解析：合法块照用；块内另有合法键时非法子值软回默认并逐字段告警（不拒启）；单键全非法则整块拒绝回默认
+  writeFileSync(CONFIG_PATH, JSON.stringify({ asr: { enabled: false, maxSeconds: 120 } }));
+  assert.deepEqual(loadFishConfig().config.asr, { enabled: false, maxSeconds: 120 });
+  writeFileSync(CONFIG_PATH, JSON.stringify({ asr: { enabled: false, maxSeconds: 4 } }));
+  const parsed = loadFishConfig();
+  assert.deepEqual(parsed.config.asr, { enabled: false, maxSeconds: 60 });
+  assert.ok(parsed.problems.includes("asr.maxSeconds 必须是 5–300 的整数，已回默认"), parsed.problems.join("；"));
+  writeFileSync(CONFIG_PATH, JSON.stringify({ asr: { maxSeconds: 4 } }));
+  const parsedAllBad = loadFishConfig();
+  assert.deepEqual(parsedAllBad.config.asr, { enabled: true, maxSeconds: 60 }, "整块拒绝后回落 ASR_DEFAULTS，不拒启");
+  assert.ok(
+    parsedAllBad.problems.includes("asr 至少要有一个合法字段（asr.maxSeconds 必须是 5–300 的整数，已回默认），已忽略"),
+    parsedAllBad.problems.join("；"),
+  );
+  rmSync(CONFIG_PATH, { force: true });
+});
+
+test("config set asr：点路径热改 enabled / maxSeconds 落盘完整合并对象并标注热加载，小数 / 越界 / 凭据键拒盘不落盘", async () => {
+  assert.equal(FISH_CONFIG_PATH, CONFIG_PATH, "config 工具写盘路径必须已指到临时目录");
+  rmSync(CONFIG_PATH, { force: true });
+  const tool = makeConfigTool();
+  assert.equal(existsSync(CONFIG_PATH), false, "前置：尚未建档");
+
+  const off = await runSet(tool, "asr.enabled", false);
+  assert.match(off, /已把 asr 改成/);
+  assert.match(off, /热加载/);
+  assert.doesNotMatch(off, /需重启/);
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")), { asr: { enabled: false, maxSeconds: 60 } }, "点路径只改目标键，另一键回默认铺底");
+  assert.deepEqual(loadFishConfig().config.asr, { enabled: false, maxSeconds: 60 });
+
+  const ninety = await runSet(tool, "asr.maxSeconds", 90);
+  assert.match(ninety, /已把 asr 改成/);
+  assert.match(ninety, /热加载/);
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")), { asr: { enabled: false, maxSeconds: 90 } }, "点路径保留同块其它配置");
+
+  // 整块设置：对象 JSON 串
+  assert.match(await runSet(tool, "asr", '{"enabled":true,"maxSeconds":120}'), /热加载/);
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")), { asr: { enabled: true, maxSeconds: 120 } });
+
+  // 小数与越界：点路径告警命中写入目标即拒盘，不得静默回默认后照常落盘
+  const before = readFileSync(CONFIG_PATH, "utf8");
+  assert.equal(await setRejection(tool, "asr.maxSeconds", 30.5), "asr.maxSeconds 的值不合法：asr.maxSeconds 必须是 5–300 的整数，已回默认");
+  assert.equal(await setRejection(tool, "asr.maxSeconds", 301), "asr.maxSeconds 的值不合法：asr.maxSeconds 必须是 5–300 的整数，已回默认");
+
+  // 凭据防呆：整块与点路径写法都拒绝，文件一字不改
+  assert.equal(await setRejection(tool, "asr", '{"apiKey":"sk-1"}'), "asr 的值不合法：asr.apiKey 不得写入 fish.config.json，凭据放 config/auth.json");
+  assert.equal(
+    await setRejection(tool, "asr", '{"enabled":true,"token":"abc"}'),
+    "asr 的值不合法：asr.token 不得写入 fish.config.json，凭据放 config/auth.json",
+  );
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法值与凭据键被拒后文件不得改动");
+  rmSync(CONFIG_PATH, { force: true });
 });
 
 test("源码守卫：fish-config.ts 走 fish-config-schema 底座，手写范围校验已删，ids.ts 导入仍在", () => {

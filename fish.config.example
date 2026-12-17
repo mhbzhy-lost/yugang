@@ -110,6 +110,11 @@
     "maxMissPerSync": 20
   },
   "_slang": "注释：互联网热梗百科（slang）热配置，改完下一轮/下次定时即生效不重启。enabled=总开关（true 缺省；false 时 slang_lookup 入口即拒）；syncSlots=每天定时同步时点（HH:MM 数组，缺省 [\"03:30\"]，空数组 [] = 关闭定时同步）；hotlistSources=热榜筛梗来源枚举（weibo_hot / baidu_hot / zhihu_hot / bili_hot，缺省全选）；maxMissPerSync=每次同步批量处理待提炼 miss_log 上限（1–50，缺省 20）。严禁把 apiKey / key / token / access / refresh / secret 之类的凭据键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝",
+  "asr": {
+    "enabled": true,
+    "maxSeconds": 60
+  },
+  "_asr": "注释：入站语音转写（ASR）热配置，改完下一条入站语音即生效不重启。enabled=总开关（true 缺省；false 时收到语音不发起任何网络请求，占位回落 [语音]）；maxSeconds=单条语音允许识别的最大秒数（5–300 的整数，缺省 60，超出严格拒收、不静默截断）。识别模型在 config/models.json 的 models.asr（全局独占，与 embedding 同级；缺省或写 null 即不转写），凭据只读 config/auth.json，严禁把 apiKey / key / token / access / refresh / secret 之类的键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝",
   "browserEnabled": false,
   "browserMaxSteps": 12,
   "browserMaxPerRound": 2,
