@@ -1,5 +1,6 @@
 import { renderTemplate } from "../prompt/index.ts";
-import { FACT_TEXT_CHARS, MEMORY_CAPS, stripInvisible, type MemoryPatch } from "./model.ts";
+import { FACT_TEXT_CHARS, MEMORY_CAPS, stripInvisible, type MemoryPatch, type MemoryPatchPerson } from "./model.ts";
+import { redactSecretsTwice } from "../lib/redact.ts";
 
 // ---------------------------------------------------------------- 公共批准的 AI 脱敏
 
@@ -58,19 +59,103 @@ export function sanitizeMemoryText(
   return text;
 }
 
+/** names 单项文本上限：与抽取侧 readProfile（extract.ts）的 names 截断同值。 */
+const NAME_TEXT_CHARS = 20;
+
+/** 可选改写的资料字段（决策 12 修订）：只收 names / style / catchphrases，其余结构一律以原 patch 为准。 */
+type ProfileFields = Pick<MemoryPatchPerson, "names" | "style" | "catchphrases">;
+
+/**
+ * 公共层资料字段的机械隐私清洗：先复用 src/lib/redact.ts 的秘密掩码双遍通道（脱敏 → 清不可见字符
+ * → 再脱敏），再过 sanitizeMemoryText 同款公共过滤（限长 / 控制字符 / <> 标记 / 注入与隐私模式）。
+ * 短标签（names / catchphrases）夹带秘密字面量的整项剔除——掩码后的标签失去身份意义；
+ * style 是自由描述，秘密掩码后保留（如「Bearer ***」），隐私模式命中才整项剔除。不合格返回 undefined。
+ */
+function sanitizeProfileText(value: string, max: number, shape: "label" | "style"): string | undefined {
+  const masked = redactSecretsTwice(value, (input) => stripInvisible(input).trim());
+  if (shape === "label" && masked !== stripInvisible(value).trim()) return undefined;
+  return sanitizeMemoryText(masked, max);
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+/**
+ * 模型输出里的可选资料字段：省略表示不改写、回退原值；给了就必须类型正确，且输入里本来就有这个
+ * 字段（模型不得凭空添加结构）。任一不合格返回 undefined（整体 shape_mismatch）。
+ */
+function readProfileFields(record: Record<string, unknown>, source: MemoryPatchPerson): ProfileFields | undefined {
+  const names = record["names"];
+  const style = record["style"];
+  const catchphrases = record["catchphrases"];
+  if (names !== undefined && (source.names === undefined || !isStringList(names))) return undefined;
+  if (style !== undefined && (source.style === undefined || typeof style !== "string")) return undefined;
+  if (catchphrases !== undefined && (source.catchphrases === undefined || !isStringList(catchphrases))) return undefined;
+  return {
+    ...(names !== undefined ? { names } : {}),
+    ...(style !== undefined ? { style } : {}),
+    ...(catchphrases !== undefined ? { catchphrases } : {}),
+  };
+}
+
+/** 把资料字段装回 person：来源优先取模型改写值（省略则原值），再机械清洗；清洗后为空的资料字段整项剔除。 */
+function withCleanProfile(person: MemoryPatchPerson, returned: ProfileFields | undefined): MemoryPatchPerson {
+  const out: MemoryPatchPerson = { ...person };
+  if (person.names !== undefined) {
+    const names = (returned?.names ?? person.names)
+      .slice(0, MEMORY_CAPS.namesPerPerson)
+      .map((name) => sanitizeProfileText(name, NAME_TEXT_CHARS, "label"))
+      .filter((name): name is string => name !== undefined);
+    if (names.length > 0) out.names = names;
+    else delete out.names;
+  }
+  if (person.style !== undefined) {
+    const style = sanitizeProfileText(returned?.style ?? person.style, MEMORY_CAPS.styleChars, "style");
+    if (style !== undefined) out.style = style;
+    else delete out.style;
+  }
+  if (person.catchphrases !== undefined) {
+    const catchphrases = (returned?.catchphrases ?? person.catchphrases)
+      .slice(0, MEMORY_CAPS.catchphrasesPerPerson)
+      .map((phrase) => sanitizeProfileText(phrase, MEMORY_CAPS.catchphraseChars, "label"))
+      .filter((phrase): phrase is string => phrase !== undefined);
+    if (catchphrases.length > 0) out.catchphrases = catchphrases;
+    else delete out.catchphrases;
+  }
+  return out;
+}
+
+/** 不调模型时的资料字段保底（纯资料 / 仅失效 patch）：同样只过机械隐私清洗与空项过滤。 */
+function cleanProfileOnly(patch: MemoryPatch): MemoryPatch {
+  const people = patch.people ?? [];
+  if (!people.some((person) => person.names !== undefined || person.style !== undefined || person.catchphrases !== undefined)) {
+    return patch;
+  }
+  return { ...patch, people: people.map((person) => withCleanProfile(person, undefined)) };
+}
+
 /**
  * 公共批准（AI 脱敏）的编排：把 patch 的文本字段（facts/lore/cards 的 text；subject/keys/
- * names/style/口头禅/supersede 等结构与其它字段不动）交给便宜模型按
- * prompt/memory-publicize.md 改写，去掉指向来源群的身份信息，让表述在该人格任何会话都成立。
+ * supersede 等结构与其它字段不动）交给便宜模型按 prompt/memory-publicize.md 改写，去掉指向
+ * 来源群的身份信息，让表述在该人格任何会话都成立。
  * 评价类（/评）的 feedback 通道不进模型：主人原话与机器装配的结构字段不做 AI 改写
  * （决策 12：公共化脱敏对 meta 结构同构保留，文本字段以原 patch 为准）——重建时
  * 经展开原样带回；fact 级 kind/meta 同样只在重建时原样保留。
+ * 决策 12 修订（2026-12-17，F-eb4698df2b0d）：资料字段 names / style / catchphrases 不再按「meta 结构」
+ * 原样直通——它们可能带着来源群的私人群昵称、群号或敏感口癖进入跨群共享的公共层，违背公共层脱敏
+ * 红线；而 reconcile.ts 不以 names 作唯一主键（人物身份以 subject 为准），改写它们不影响去重与自动
+ * 更新。处理口径：
+ *   - 作为可选改写字段随 facts 一并送进模型；模型返回就校验类型（数组 / 字符串），省略则回退原值，
+ *     模型不得为输入没有的字段凭空添加结构；
+ *   - 无论来自模型还是原 patch，最终输出统一过机械隐私清洗（复用 src/lib/redact.ts 的秘密掩码 +
+ *     sanitizeMemoryText 公共过滤）与空项过滤；纯资料 patch 不调模型也照过。
  * 模型输出全部当不可信数据：
  *   - 只接受与输入同构的 JSON（同数组长度、同 subject、同 keys），文本之外的字段一律
  *     以原 patch 为准重建，模型改不动；
  *   - 每条改写文本重过 sanitizePatch 同款机械过滤（限长/控制字符/<> 标记/注入与隐私模式），
  *     任一条不合格整体失败；
- *   - 没有可改写文本（空 patch / 只有 supersede）时不调模型，原样返回。
+ *   - 没有可改写文本（空 patch / 只有 supersede / 纯资料）时不调模型，只做资料字段机械清洗。
  */
 export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, signal?: AbortSignal): Promise<PublicizeOutcome> {
   const inPeople = patch.people ?? [];
@@ -81,14 +166,21 @@ export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, si
     ...inLore.map((item) => ({ keys: item.keys, text: item.text })),
     ...inLoreUpdates.map((item) => ({ keys: item.keys, text: item.text })),
   ];
+  // 资料字段作为可选改写字段一并送入（只在原 patch 有该字段时出现，保持同构）
   const input = {
-    people: inPeople.map((person) => ({ subject: person.subject, facts: (person.facts ?? []).map((fact) => fact.text) })),
+    people: inPeople.map((person) => ({
+      subject: person.subject,
+      ...(person.names !== undefined ? { names: person.names } : {}),
+      ...(person.style !== undefined ? { style: person.style } : {}),
+      ...(person.catchphrases !== undefined ? { catchphrases: person.catchphrases } : {}),
+      facts: (person.facts ?? []).map((fact) => fact.text),
+    })),
     lore: combinedLore,
     cards: inCards.map((card) => ({ text: card.text })),
   };
   const hasTexts =
     input.people.some((person) => person.facts.length > 0) || input.lore.length > 0 || input.cards.length > 0;
-  if (!hasTexts) return { status: "ok", patch };
+  if (!hasTexts) return { status: "ok", patch: cleanProfileOnly(patch) };
 
   let output: string;
   try {
@@ -119,20 +211,26 @@ export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, si
     return { status: "failed", reason: "shape_mismatch" };
   }
 
-  // 逐位对齐：同 subject、同 keys、同条数；只收 text，其余一切以原 patch 为准
+  // 逐位对齐：同 subject、同 keys、同条数；只收 text 与可选资料字段，其余一切以原 patch 为准
   const factTexts: string[][] = [];
+  const profileFields: ProfileFields[] = [];
   for (let i = 0; i < inPeople.length; i++) {
     const outPerson = outPeople[i];
     const inFacts = inPeople[i].facts ?? [];
-    const facts = (typeof outPerson === "object" && outPerson !== null ? (outPerson as Record<string, unknown>)["facts"] : undefined);
-    if (!Array.isArray(facts) || facts.length !== inFacts.length) return { status: "failed", reason: "shape_mismatch" };
-    if ((outPerson as Record<string, unknown>)["subject"] !== inPeople[i].subject) return { status: "failed", reason: "shape_mismatch" };
+    const record = typeof outPerson === "object" && outPerson !== null ? (outPerson as Record<string, unknown>) : undefined;
+    const facts = record?.["facts"];
+    if (!record || !Array.isArray(facts) || facts.length !== inFacts.length) return { status: "failed", reason: "shape_mismatch" };
+    if (record["subject"] !== inPeople[i].subject) return { status: "failed", reason: "shape_mismatch" };
     const row: string[] = [];
     for (const value of facts) {
       if (typeof value !== "string") return { status: "failed", reason: "shape_mismatch" };
       row.push(value);
     }
     factTexts.push(row);
+    // 资料字段可选：省略回退原值；给了就须类型正确且输入本来有（不得凭空添加）
+    const profile = readProfileFields(record, inPeople[i]);
+    if (profile === undefined) return { status: "failed", reason: "shape_mismatch" };
+    profileFields.push(profile);
   }
   const loreTexts: string[] = [];
   for (let i = 0; i < combinedLore.length; i++) {
@@ -176,10 +274,12 @@ export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, si
       ...patch,
       ...(inPeople.length > 0
         ? {
-            people: inPeople.map((person, i) => ({
-              ...person,
-              facts: (person.facts ?? []).map((fact, j) => ({ ...fact, text: factTexts[i]![j]! })),
-            })),
+            people: inPeople.map((person, i) =>
+              withCleanProfile(
+                { ...person, facts: (person.facts ?? []).map((fact, j) => ({ ...fact, text: factTexts[i]![j]! })) },
+                profileFields[i],
+              ),
+            ),
           }
         : {}),
       ...(inLore.length > 0 ? { lore: inLore.map((item, i) => ({ ...item, text: loreTexts[i]! })) } : {}),

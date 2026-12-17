@@ -15,6 +15,7 @@ import {
   emptyPendingMemory,
   fingerprintPatch,
   publicizePatch,
+  reconcileExtractedPatch,
   replacePendingItem,
   splitPendingPatch,
   type MemoryPatch,
@@ -300,6 +301,102 @@ test("auto_apply_toctou_deleted_target_falls_back_to_pending: 事务外窗口目
     const pendingAfter = await open.harness.snapshot(MemoryPendingDoc, "默认", ctx);
     assert.equal(pendingAfter?.entries.length, 1);
     assert.equal(pendingAfter?.entries[0]?.items?.[0]?.patch.people?.[0]?.facts?.[0]?.text, "搬去上海了");
+  } finally {
+    await open.close();
+  }
+});
+
+test("auto_apply_pending_lore_replacement_keeps_target_kind: 待审 lore 原地更新沿用目标既有分类而非候选 kind", async () => {
+  const chatKey = "qq:group:103";
+  const pendingPatch: MemoryPatch = { lore: [{ keys: ["崩铁"], text: "旧释义", kind: "meme" }] };
+  const plan = await reconcileExtractedPatch(
+    { lore: [{ keys: ["崩铁", "星铁"], text: "新释义", kind: "word" }] },
+    {
+      publicState: emptyMemory(),
+      privateState: emptyMemory(),
+      pendingEntries: [{ id: "p-lore", patch: pendingPatch, items: splitPendingPatch("p-lore", pendingPatch), originChatKey: chatKey, at: 1 }],
+      originChatKey: chatKey,
+    },
+    {
+      template: "{{pairs}}",
+      complete: async () => JSON.stringify({ decisions: [{ pairId: "pair-1", verdict: "UPDATE", targetId: "p-lore#01" }] }),
+    },
+  );
+  assert.equal(plan.pendingReplacements.length, 1);
+  assert.equal(plan.pendingReplacements[0]?.itemId, "p-lore#01");
+  assert.deepEqual(plan.pendingReplacements[0]?.patch.lore, [{ keys: ["崩铁", "星铁"], text: "新释义", kind: "meme" }]);
+  assert.equal(plan.autoPublic.loreUpdates, undefined);
+  assert.equal(plan.pendingAdd.lore, undefined);
+});
+
+test("auto_apply_toctou_deleted_lore_fallback_keeps_kind: lore 更新目标被并发删除退回待审时保留原分类", async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const chatKey = "qq:group:104";
+  const open = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0].id },
+    promptRoot: PROMPTS,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-m-")),
+    workspaceRoot: mkdtempSync(join(tmpdir(), "yg-w-")),
+    compact: { maxTokens: 1 },
+    emit: () => {},
+    react: () => {},
+  });
+  try {
+    const conv = await open.group(chatKey);
+    await open.harness.commit(async (tx) => {
+      const pub = await tx.doc(MemoryDoc, "默认", "默认");
+      pub.lore.push({ id: "l-pubdel1111111", keys: ["崩铁"], text: "旧释义", kind: "rule", at: 1, hits: 0 });
+    }, ctx);
+
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("say_words", { text: "记下了" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("好了"),
+    ]);
+    await (
+      await conv.submit(
+        {
+          type: "input",
+          content: "> 消息起始\n[m:1] 小明(1001): 崩铁现在叫星穹铁道\n> 消息结束",
+          entry: { kind: "fish.inbound", data: { chatKey, userId: "1001", nickname: "小明", text: "崩铁现在叫星穹铁道" } },
+        },
+        ctx,
+      )
+    ).wait(ctx);
+
+    // 换页响应顺序：1) 剖面摘要；2) 记忆抽取（lore 候选与既有 lore key 重叠）；3) 撞车裁判判 UPDATE；
+    // 4) 公共层脱敏（期间并发删除目标 lore，制造 TOCTOU 窗口）
+    faux.setResponses([
+      fauxAssistantMessage('{"threads":[],"promises":[{"quote":"记下了","status":"open"}],"mood":"闲聊"}'),
+      fauxAssistantMessage(
+        JSON.stringify({
+          candidates: [{ action: "ADD", type: "lore", keys: ["崩铁", "星铁"], text: "星穹铁道的俗称", kind: "word", confidence: "high" }],
+          skipped: 0,
+        }),
+      ),
+      fauxAssistantMessage(JSON.stringify({ decisions: [{ pairId: "pair-1", verdict: "UPDATE", targetId: "l-pubdel1111111" }] })),
+      () => {
+        void open.harness.commit(async (tx) => {
+          const pub = await tx.doc(MemoryDoc, "默认", "默认");
+          pub.lore = [];
+        }, ctx);
+        return fauxAssistantMessage(JSON.stringify({ people: [], lore: [{ keys: ["崩铁", "星铁"], text: "星穹铁道的俗称" }], cards: [] }));
+      },
+    ]);
+
+    const res = await open.compact(conv, true);
+    assert.equal(res.compacted, true);
+
+    const pubAfter = await open.harness.snapshot(MemoryDoc, "默认", ctx);
+    assert.equal(pubAfter?.lore.length ?? 0, 0, "目标已删，更新不得复活进公共库");
+    const pendingAfter = await open.harness.snapshot(MemoryPendingDoc, "默认", ctx);
+    assert.equal(pendingAfter?.entries.length, 1);
+    assert.deepEqual(pendingAfter?.entries[0]?.items?.[0]?.patch.lore, [
+      { keys: ["崩铁", "星铁"], text: "星穹铁道的俗称", kind: "rule" },
+    ]);
   } finally {
     await open.close();
   }
