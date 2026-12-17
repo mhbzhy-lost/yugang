@@ -199,18 +199,22 @@ export function sniffAudioFormat(bytes: Uint8Array, formatHint?: string): AsrAud
 }
 
 /**
- * 纯 JS 解析 PCM WAV 时长（秒）：遍历 RIFF 块取 `fmt ` 的 byteRate（缺失则按采样率 × 声道 × 位深重算）
- * 与 `data` 块字节数；`data` 被截断时按实际字节计。不是 WAV / 缺块 / 采样率非法一律返回 undefined。
+ * 纯 JS 解析 PCM / IEEE Float WAV 时长（秒）：校验 `fmt ` 块为线性 PCM（1）或 IEEE Float（3），
+ * 按 `sampleRate * channels * bitsPerSample / 8` 核验字节率（头部 `byteRate` 非零且不一致时一律拒信），
+ * 与 `data` 块实际可读字节数求商；非 PCM 压缩 WAV / 缺块 / 头部篡改 / 参数非法一律返回 undefined，
+ * 交由调用方落入隔离 ffmpeg 转码并按实测 PCM WAV 复核时长。
  */
 export function wavDurationSeconds(bytes: Uint8Array): number | undefined {
   if (!bytes || bytes.byteLength < 12 || !startsWithAscii(bytes, "RIFF") || !startsWithAscii(bytes, "WAVE", 8)) {
     return undefined;
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let audioFormat = 0;
   let sampleRate = 0;
   let channels = 0;
   let bitsPerSample = 0;
   let byteRate = 0;
+  let hasFmt = false;
   let dataBytes: number | undefined;
   let offset = 12;
   while (offset + 8 <= bytes.byteLength) {
@@ -224,10 +228,12 @@ export function wavDurationSeconds(bytes: Uint8Array): number | undefined {
     const bodyStart = offset + 8;
     const available = bytes.byteLength - bodyStart;
     if (id === "fmt " && size >= 16 && available >= 16) {
+      audioFormat = view.getUint16(bodyStart, true);
       channels = view.getUint16(bodyStart + 2, true);
       sampleRate = view.getUint32(bodyStart + 4, true);
       byteRate = view.getUint32(bodyStart + 8, true);
       bitsPerSample = view.getUint16(bodyStart + 14, true);
+      hasFmt = true;
     } else if (id === "data") {
       dataBytes = Math.min(size, available);
     }
@@ -235,15 +241,15 @@ export function wavDurationSeconds(bytes: Uint8Array): number | undefined {
     // RIFF 块按 2 字节对齐，奇数长度块尾随 1 个填充字节
     offset = bodyStart + size + (size & 1);
   }
-  if (dataBytes === undefined) return undefined;
-  const rate =
-    byteRate > 0
-      ? byteRate
-      : sampleRate > 0 && channels > 0 && bitsPerSample > 0
-        ? (sampleRate * channels * bitsPerSample) / 8
-        : 0;
-  if (!(rate > 0) || !Number.isFinite(rate)) return undefined;
-  const duration = dataBytes / rate;
+  if (!hasFmt || dataBytes === undefined) return undefined;
+  const isPcm = audioFormat === 1 && bitsPerSample >= 8 && bitsPerSample <= 64 && bitsPerSample % 8 === 0;
+  const isFloat = audioFormat === 3 && (bitsPerSample === 32 || bitsPerSample === 64);
+  if (!isPcm && !isFloat) return undefined;
+  if (!(channels >= 1) || !(sampleRate >= 1)) return undefined;
+  const expectedRate = (sampleRate * channels * bitsPerSample) / 8;
+  if (!(expectedRate > 0) || !Number.isFinite(expectedRate)) return undefined;
+  if (byteRate !== 0 && byteRate !== expectedRate) return undefined;
+  const duration = dataBytes / expectedRate;
   return Number.isFinite(duration) && duration >= 0 ? duration : undefined;
 }
 
@@ -251,22 +257,24 @@ export function wavDurationSeconds(bytes: Uint8Array): number | undefined {
 // ffmpeg / ffprobe 参数构造（纯函数，便于单测直接断言安全参数）
 // ---------------------------------------------------------------------------
 
-/** 容器类输入的通用隔离选项：只开 file / pipe 协议，关闭 MOV 外部数据引用与绝对路径。 */
-const FFPROBE_INPUT_ISOLATION_ARGS = [
-  "-protocol_whitelist",
-  "file,pipe",
-  "-enable_drefs",
-  "0",
-  "-use_absolute_path",
-  "0",
-] as const;
+/** 通用输入隔离选项（AVFormatContext 级）：只开 file / pipe 协议。 */
+const COMMON_INPUT_ISOLATION_ARGS = ["-protocol_whitelist", "file,pipe"] as const;
+/** MOV / ISO BMFF demuxer 私有隔离选项：关闭外部数据引用与绝对路径（仅 MOV/M4A 输入可传，非 MOV 传会被 CLI 拒绝）。 */
+const MOV_INPUT_ISOLATION_ARGS = ["-enable_drefs", "0", "-use_absolute_path", "0"] as const;
+const MOV_CONTAINER_EXT_RE = /\.(?:m4a|mp4|mov|3gp|3g2|mj2)$/i;
+
+function inputIsolationArgsFor(inputPath: string): readonly string[] {
+  return MOV_CONTAINER_EXT_RE.test(inputPath)
+    ? [...COMMON_INPUT_ISOLATION_ARGS, ...MOV_INPUT_ISOLATION_ARGS]
+    : COMMON_INPUT_ISOLATION_ARGS;
+}
 
 /** ffprobe 只取 format=duration（秒），禁用日志与交互。 */
 export function buildFfprobeArgs(inputPath: string): string[] {
   return [
     "-v",
     "error",
-    ...FFPROBE_INPUT_ISOLATION_ARGS,
+    ...inputIsolationArgsFor(inputPath),
     "-show_entries",
     "format=duration",
     "-of",
@@ -282,7 +290,7 @@ export function buildFfmpegToWavArgs(inputPath: string, outputPath: string): str
     "-hide_banner",
     "-loglevel",
     "error",
-    ...FFPROBE_INPUT_ISOLATION_ARGS,
+    ...inputIsolationArgsFor(inputPath),
     "-i",
     inputPath,
     "-vn",
@@ -301,14 +309,14 @@ export function buildFfmpegToWavArgs(inputPath: string, outputPath: string): str
   ];
 }
 
-/** ffmpeg 把 WAV 压成 64kbps MP3（超 7 MiB 的合规 WAV 二次压缩），同样不传 `-t`。 */
+/** ffmpeg 把 WAV 压成 64kbps MP3（超 7 MiB 的合规 WAV 二次压缩，输入恒为 WAV，不传 MOV 私有选项），同样不传 `-t`。 */
 export function buildFfmpegToMp3Args(inputPath: string, outputPath: string): string[] {
   return [
     "-nostdin",
     "-hide_banner",
     "-loglevel",
     "error",
-    ...FFPROBE_INPUT_ISOLATION_ARGS,
+    ...COMMON_INPUT_ISOLATION_ARGS,
     "-i",
     inputPath,
     "-vn",

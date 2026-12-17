@@ -1360,11 +1360,16 @@ async function withVoiceBot<T>(
         rpcs.push({ action: req.action, params: req.params });
         const data = respond(req);
         if (data === HANG) return;
-        queueMicrotask(() => {
+        const reply = (value: unknown): void => {
           ws.emit("message", {
-            data: JSON.stringify(data === FAIL ? { echo: req.echo, retcode: -1, message: "fail" } : { echo: req.echo, retcode: 0, data }),
+            data: JSON.stringify(value === FAIL ? { echo: req.echo, retcode: -1, message: "fail" } : { echo: req.echo, retcode: 0, data: value }),
           });
-        });
+        };
+        if (data && typeof (data as PromiseLike<unknown>).then === "function") {
+          void Promise.resolve(data).then(reply);
+        } else {
+          queueMicrotask(() => reply(data));
+        }
       };
       queueMicrotask(() => socket.open());
     };
@@ -1874,6 +1879,35 @@ test("同 chatKey 串行水合：慢语音先到、快文字后到按 arrivalSeq
       assert.equal(received[2]!.text, "快文字");
       assert.ok(received[1]!.arrivalSeq! < received[2]!.arrivalSeq!, "同群严格按 arrivalSeq 顺序投递");
       assert.equal(transcribeCalls, 1);
+    },
+  );
+});
+
+test("同 chatKey 串行水合：退化 @ 冷缓存查名片 RPC 挂起时不让同群后续快消息超车乱序", async () => {
+  await withVoiceBot(
+    {},
+    (req) => {
+      if (req.action === "get_group_member_info") {
+        return sleep(80).then(() => ({ card: "小鱼", nickname: "小鱼" }));
+      }
+      return FAIL;
+    },
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      // 群 42：第 1 条触发冷缓存退化 @ 查名片 RPC，第 2 条普通快消息紧随其后
+      ws.emit("message", { data: groupFrame(42, 7, [{ type: "text", data: { text: "@小鱼 看看这个" } }]) });
+      ws.emit("message", { data: groupFrame(42, 8, [{ type: "text", data: { text: "补充正文" } }]) });
+      // 群 43：快消息不得被群 42 阻塞
+      ws.emit("message", { data: groupFrame(43, 9, [{ type: "text", data: { text: "别的群" } }]) });
+      const other = await waitFor(() => received.find((m) => m.chatKey === "qq:group:43"));
+      assert.equal(other.text, "别的群");
+      assert.equal(received.length, 1, "退化 @ 名片查询尚未完成时，同群快消息不能超车交付");
+      await waitFor(() => (received.length >= 3 ? received : undefined));
+      assert.deepEqual(received.map((m) => m.chatKey), ["qq:group:43", "qq:group:42", "qq:group:42"]);
+      assert.equal(received[1]!.mentionsBot, true);
+      assert.equal(received[2]!.text, "补充正文");
+      assert.ok(received[1]!.arrivalSeq! < received[2]!.arrivalSeq!, "同群严格按 arrivalSeq 顺序投递");
     },
   );
 });

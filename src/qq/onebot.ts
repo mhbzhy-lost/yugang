@@ -435,18 +435,27 @@ export class OneBot {
     // 消息帧自己带 self_id：先落缓存，parseEvent 也优先认它（刚连上时缓存还是 0）
     if (frame.self_id) this.#selfId = frame.self_id;
     const arrivalSeq = ++this.#arrivalSeq;
-    let messageSegments = typeof frame.message === "string" ? parseCqSegments(frame.message) : frame.message;
     const self = frame.self_id || this.#selfId;
-    if (frame.message_type === "group" && frame.group_id && Array.isArray(messageSegments)) {
-      messageSegments = await this.#tryPromoteDegradedSelfMention(frame.group_id, self, messageSegments);
-    }
-    if (Array.isArray(messageSegments)) frame.message = messageSegments;
-    const parsed = parseEvent(frame, self);
-    if (!parsed) return;
-    parsed.arrivalSeq = arrivalSeq;
+    const queueKey = frame.message_type === "group" && frame.group_id
+      ? `qq:group:${frame.group_id}`
+      : frame.message_type === "private" && frame.user_id
+        ? `qq:private:${frame.user_id}`
+        : undefined;
+    if (!queueKey) return;
 
-    // 同会话串行水合：慢语音等异步补充不得让后到的快消息插队（跨轮乱序）；不同会话互不阻塞。
-    await this.#enqueueChatHydration(parsed.chatKey, () => this.#hydrateAndEmit(frame, parsed, upload));
+    // 同会话串行水合（含退化 @ 名片查询 RPC）：在任何 await 之前入队，
+    // 防止冷缓存查名片或慢语音被同群后到的快消息超车乱序；不同会话互不阻塞。
+    await this.#enqueueChatHydration(queueKey, async () => {
+      let messageSegments = typeof frame.message === "string" ? parseCqSegments(frame.message) : frame.message;
+      if (frame.message_type === "group" && frame.group_id && Array.isArray(messageSegments)) {
+        messageSegments = await this.#tryPromoteDegradedSelfMention(frame.group_id, self, messageSegments);
+      }
+      if (Array.isArray(messageSegments)) frame.message = messageSegments;
+      const parsed = parseEvent(frame, self);
+      if (!parsed) return;
+      parsed.arrivalSeq = arrivalSeq;
+      await this.#hydrateAndEmit(frame, parsed, upload);
+    });
   }
 
   /** 同会话入站串行水合：同一 chatKey 的帧按 arrivalSeq 顺序排队，前一条完成（或超时降级）后才轮到下一条；

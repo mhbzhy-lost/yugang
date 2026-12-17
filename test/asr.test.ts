@@ -188,6 +188,29 @@ test("wavDurationSeconds 精确解析 16kHz 单声道 16-bit PCM 时长，畸形
   const noData = Buffer.from(makeWav({ seconds: 1 }));
   noData.write("junk", 36);
   assert.equal(wavDurationSeconds(noData), undefined, "没有 data 块");
+
+  // IEEE Float (wFormatTag = 3) 且 byteRate 与采样率匹配：合法解析
+  const floatWav = Buffer.from(makeWav({ sampleRate: 16000, channels: 1, bits: 32, seconds: 2 }));
+  floatWav.writeUInt16LE(3, 20);
+  assert.equal(wavDurationSeconds(floatWav), 2);
+
+  // 非 PCM 压缩 WAV（ADPCM 0x0011 / MP3-in-WAV 0x0055）：拒绝直接信任，交由隔离 ffmpeg 复核
+  const adpcm = Buffer.from(makeWav({ seconds: 2 }));
+  adpcm.writeUInt16LE(0x0011, 20);
+  assert.equal(wavDurationSeconds(adpcm), undefined, "非 PCM 压缩 WAV 必须返回 undefined");
+  const mp3Wav = Buffer.from(makeWav({ seconds: 2 }));
+  mp3Wav.writeUInt16LE(0x0055, 20);
+  assert.equal(wavDurationSeconds(mp3Wav), undefined, "MP3-in-WAV 必须返回 undefined");
+
+  // 篡改头部 byteRate（真实 32000，谎报 320000 企图把 90s 伪装成 9s）：必须返回 undefined
+  const tampered = Buffer.from(makeWav({ seconds: 2 }));
+  tampered.writeUInt32LE(320000, 28);
+  assert.equal(wavDurationSeconds(tampered), undefined, "byteRate 与采样率×声道×位深不一致必须返回 undefined");
+
+  // byteRate 为 0 但 PCM 参数完整：按计算值正常解析
+  const zeroRate = Buffer.from(makeWav({ seconds: 2 }));
+  zeroRate.writeUInt32LE(0, 28);
+  assert.equal(wavDurationSeconds(zeroRate), 2);
 });
 
 test("合法 WAV 零转码直传：URL、Bearer、单条 user input_audio、enable_itn 严格取自配置、解析 usage", async () => {
@@ -509,19 +532,32 @@ test("畸形 WAV（算不出时长）落 ffprobe/转码校验", async () => {
   assert.equal(inputAudioOf(calls[0]!).format, "wav");
 });
 
-test("ffprobe / ffmpeg 参数强制安全白名单且不含 -t 静默截断", () => {
-  const probe = buildFfprobeArgs("/tmp/in.ogg");
-  assert.deepEqual(sliceFlag(probe, "-protocol_whitelist"), ["file,pipe"]);
-  assert.deepEqual(sliceFlag(probe, "-enable_drefs"), ["0"]);
-  assert.deepEqual(sliceFlag(probe, "-use_absolute_path"), ["0"]);
-  assert.equal(probe.includes("-t"), false);
-  assert.ok(probe.includes("-show_entries"));
-  assert.equal(probe.at(-1), "/tmp/in.ogg");
+test("ffprobe / ffmpeg 参数强制安全白名单（仅 MOV/M4A 传私有 drefs 选项）且不含 -t 静默截断", () => {
+  // 非 MOV/M4A 容器：严禁传 MOV 私有选项 -enable_drefs / -use_absolute_path（否则真实 CLI 报 Option not found）
+  const probeOgg = buildFfprobeArgs("/tmp/in.ogg");
+  assert.deepEqual(sliceFlag(probeOgg, "-protocol_whitelist"), ["file,pipe"]);
+  assert.equal(probeOgg.includes("-enable_drefs"), false, "非 M4A 禁止传 MOV 私有选项");
+  assert.equal(probeOgg.includes("-use_absolute_path"), false, "非 M4A 禁止传 MOV 私有选项");
+  assert.equal(probeOgg.includes("-t"), false);
+  assert.ok(probeOgg.includes("-show_entries"));
+  assert.equal(probeOgg.at(-1), "/tmp/in.ogg");
+
+  // M4A/MOV 容器：必须附带 -enable_drefs 0 与 -use_absolute_path 0 防止外部数据引用
+  for (const movInput of ["/tmp/in.m4a", "/tmp/in.M4A", "/tmp/in.mp4", "/tmp/in.mov"]) {
+    const probeMov = buildFfprobeArgs(movInput);
+    assert.deepEqual(sliceFlag(probeMov, "-protocol_whitelist"), ["file,pipe"]);
+    assert.deepEqual(sliceFlag(probeMov, "-enable_drefs"), ["0"]);
+    assert.deepEqual(sliceFlag(probeMov, "-use_absolute_path"), ["0"]);
+    const toWavMov = buildFfmpegToWavArgs(movInput, "/tmp/out.wav");
+    assert.deepEqual(sliceFlag(toWavMov, "-protocol_whitelist"), ["file,pipe"]);
+    assert.deepEqual(sliceFlag(toWavMov, "-enable_drefs"), ["0"]);
+    assert.deepEqual(sliceFlag(toWavMov, "-use_absolute_path"), ["0"]);
+  }
 
   for (const args of [buildFfmpegToWavArgs("/tmp/in.amr", "/tmp/out.wav"), buildFfmpegToMp3Args("/tmp/out.wav", "/tmp/out.mp3")]) {
     assert.deepEqual(sliceFlag(args, "-protocol_whitelist"), ["file,pipe"]);
-    assert.deepEqual(sliceFlag(args, "-enable_drefs"), ["0"]);
-    assert.deepEqual(sliceFlag(args, "-use_absolute_path"), ["0"]);
+    assert.equal(args.includes("-enable_drefs"), false, "amr/wav 输入禁止传 MOV 私有选项");
+    assert.equal(args.includes("-use_absolute_path"), false, "amr/wav 输入禁止传 MOV 私有选项");
     assert.equal(args.includes("-t"), false, "不传 -t，严禁静默截断");
     assert.deepEqual(sliceFlag(args, "-fs"), ["20M"]);
     assert.ok(args.includes("-nostdin"));
