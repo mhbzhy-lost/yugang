@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
-import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
+import { loadAgentBundle, loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { createAsyncJobCoordinator, AsyncJobBusyError } from "../src/app/async-jobs.ts";
@@ -32,7 +32,7 @@ import type { OutboundPayload } from "../src/tools/say-shared.ts";
 import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
 import type { SubagentTool, SubagentToolContext } from "../src/subagents/types.ts";
 import { createDrawSubagentTools } from "../src/subagents/draw/tools.ts";
-import { renderDrawTask, runDrawSubagent, type DrawSubagentInput, type DrawSubagentResult } from "../src/subagents/draw/index.ts";
+import type { DrawSubagentInput, DrawSubagentResult } from "../src/subagents/draw/index.ts";
 import {
   DRAW_DISPATCH_ASPECT_RATIOS,
   DRAW_DISPATCH_MODES,
@@ -40,6 +40,22 @@ import {
   type DispatchDrawDeps,
   type DrawDispatchMode,
 } from "../src/subagents/draw/dispatch-tool.ts";
+import {
+  DRAW_SUBAGENT_MAX_STEPS,
+  DRAW_SUBAGENT_TOOL_NAMES,
+  renderDrawSystemPrompt,
+  renderDrawTask,
+  runDrawSubagent,
+} from "../src/subagents/draw/index.ts";
+import {
+  DRAW_LOOK_MAX_PER_JOB,
+  DRAW_SEARCH_MAX_PER_JOB,
+  drawToolNamesForMode,
+  probeDrawChannels,
+  type DrawSubagentToolName,
+} from "../src/subagents/draw/tools.ts";
+import { loadAvailableCharacterCards } from "../src/tools/draw/character-cards.ts";
+import { snapshotDrawSession, resetDrawSessionForTest } from "../src/tools/draw/tool.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WORK = mkdtempSync(join(tmpdir(), "yg-subagent-draw-"));
@@ -142,12 +158,29 @@ function textMsg(text: string, u?: Usage): AssistantMessage {
   return asst([{ type: "text", text }], "stop", u);
 }
 
-function makeFakeModels(replies: Reply[]) {
+const VISION_REF = { provider: "gw", modelId: "VisionModel" };
+
+function makeFakeModels(replies: Reply[], visionReplies: Reply[] = []) {
   const calls: Array<{ model: { id: string; provider: string }; context: StreamCall; options: Record<string, unknown> | undefined }> = [];
+  const visionCalls: Array<{ context: { messages: Array<{ content: unknown }> }; options: Record<string, unknown> | undefined }> = [];
   const models = {
     getModel: (provider: string, modelId: string) =>
-      provider === DRAWER_REF.provider && modelId === DRAWER_REF.modelId ? { id: modelId, provider, api: "openai-completions", reasoning: true } : undefined,
+      (provider === DRAWER_REF.provider && modelId === DRAWER_REF.modelId) || (provider === VISION_REF.provider && modelId === VISION_REF.modelId)
+        ? { id: modelId, provider, api: "openai-completions", reasoning: true }
+        : undefined,
     streamSimple: (model: { id: string; provider: string }, context: StreamCall, options?: Record<string, unknown>) => {
+      // 视觉描述走独立队列（describeImage 直接调 models.streamSimple，不经画师的 LLM 轮）
+      if (model.provider === VISION_REF.provider && model.id === VISION_REF.modelId) {
+        const index = visionCalls.length;
+        visionCalls.push({ context: context as never, options });
+        return {
+          result: async () => {
+            const reply = visionReplies[index];
+            if (!reply) throw new Error(`unexpected extra vision call #${index}`);
+            return typeof reply === "function" ? reply({ index, signal: options?.signal as AbortSignal | undefined }) : reply;
+          },
+        };
+      }
       const index = calls.length;
       calls.push({ model, context, options });
       return {
@@ -159,7 +192,7 @@ function makeFakeModels(replies: Reply[]) {
       };
     },
   };
-  return { models: models as never, calls };
+  return { models: models as never, calls, visionCalls };
 }
 
 function toolResultsOf(messages: Message[]): Array<{ toolName: string; text: string; isError: boolean }> {
@@ -225,12 +258,19 @@ interface SettledEvent {
 interface FixtureOptions {
   replies?: Reply[];
   remoteEnabled?: boolean;
+  /** 配视觉模型（look 工具出现）；visionReplies 为 describeImage 的独立回复队列。 */
+  vision?: boolean;
+  visionReplies?: Reply[];
+  /** 配 cn 搜索凭据（search 工具出现）；searchFetch 为内核级桩。 */
+  searchKey?: string;
+  searchFetch?: typeof fetch;
 }
 
 interface Fixture {
   deps: DispatchDrawDeps;
   harness: Harness;
   calls: ReturnType<typeof makeFakeModels>["calls"];
+  visionCalls: ReturnType<typeof makeFakeModels>["visionCalls"];
   execGraphs: Graph[];
   remoteCalls: DrawRemoteRunRequest[];
   delivered: Array<{ conversationId: string; payloads: OutboundPayload[] }>;
@@ -240,13 +280,14 @@ interface Fixture {
   conversationId: string;
   setBypass(next: BypassPayload | undefined): void;
   setTrigger(next: RoundTrigger | undefined): void;
+  readonly searchFetch: typeof fetch | undefined;
   setExecImpl(next: (graph: Graph, opts: ExecOpts) => Promise<Buffer>): void;
   setRemoteImpl(next: (request: DrawRemoteRunRequest) => Promise<{ files: string[] }>): void;
 }
 
 function makeFixture(options: FixtureOptions = {}): Fixture {
   const harness = makeHarness();
-  const fake = makeFakeModels(options.replies ?? []);
+  const fake = makeFakeModels(options.replies ?? [], options.visionReplies ?? []);
   const mediaRoot = mkdtempSync(join(WORK, "media-"));
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
   const conversationId = "conv-draw-1";
@@ -292,6 +333,8 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     },
     wanImage: { apiKey: "k", baseUrl: "http://127.0.0.1:9/", model: "wan3.0-video" },
     models: fake.models,
+    ...(options.vision ? { visionModel: VISION_REF } : {}),
+    ...(options.searchKey ? { searchKey: options.searchKey } : {}),
     drawerChainOf: () => [DRAWER_REF],
     deliverOutbound: async (conversationId: string, payloads: readonly OutboundPayload[]) => {
       delivered.push({ conversationId, payloads: payloads.map((p) => ({ ...p })) });
@@ -306,6 +349,8 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     deps,
     harness,
     calls: fake.calls,
+    visionCalls: fake.visionCalls,
+    searchFetch: options.searchFetch,
     execGraphs,
     remoteCalls,
     delivered,
@@ -356,30 +401,31 @@ function text(result: unknown): string {
   return output.map((item) => item.text ?? "").join("");
 }
 
-/** 本地 draw 的云端规划桩：零模型调用，直接给出 anima3.8b-wan 的合法参数（与 agent-bundle-and-kernels.test 同款）。 */
+/** 画师自己写的合法 10 键双轨参数（Wan 2.7 打底 + V8 精修），内核零 LLM 校验直接放行。 */
+const DRAW_ARGS = { layout_prompt: "A cat sitting on a windowsill, smiling.", prompt: "1girl, cat, smile, windowsill" } as const;
+const DRAW_ARGS_2 = { layout_prompt: "Another cat lying on a sofa.", prompt: "cat, sofa, lying" } as const;
+
+/** 挂上真实 anima3.8b-wan 后端（二级规划器已拍平：没有 drawPlan 桩，画师直出 10 键参数）。 */
 async function attachLocalBackend(fixture: Fixture): Promise<void> {
   const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
-  const backends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
-  (fixture.deps as { drawBackends: unknown }).drawBackends = backends;
-  (fixture.deps as { drawPlan: unknown }).drawPlan = async (input: { sessionKey: string; store: { snapshot: (key: string) => { generation: number } } }) => {
-    const args = { prompt: "1girl, smile" };
-    const resolved = resolveDrawRequest(args, { messages: MESSAGES, drawBackend: () => "anima3.8b-wan", drawBackends: backends });
-    return { args, resolved, argsJson: JSON.stringify(args), generation: input.store.snapshot(input.sessionKey).generation };
-  };
+  (fixture.deps as { drawBackends: unknown }).drawBackends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
 }
 
 // =====================================================================================
 // agents/draw 包与派单 Schema
 // =====================================================================================
 
-test("agents/draw：loadAgentBundle 装配 5 个内部工具（tags / draw / qwen_draw / draw_remote / wan_gif），派单 Schema 精确等于 Spec §2.2", () => {
+test("agents/draw：loadAgentBundle 装配 7 个内部工具（tags / look / search / draw / qwen_draw / draw_remote / wan_gif），派单 Schema 精确等于 Spec §2.2", () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
   assert.ok(bundle.systemPrompt.length > 0);
+  assert.match(bundle.systemPrompt, /\{\{characterCards\}\}/, "角色卡库占位符由 runDrawSubagent 渲染进静态 systemPrompt");
   assert.deepEqual(
-    bundle.tools.map((tool) => tool.name).sort(),
-    ["draw", "draw_remote", "qwen_draw", "tags", "wan_gif"],
-    "画师收拢 5 个生图 / 词表工具",
+    bundle.tools.map((tool) => tool.name),
+    ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"],
+    "画师收拢 3 个前置工具 + 4 条生图通道（声明顺序即 DRAW_SUBAGENT_TOOL_NAMES）",
   );
+  assert.deepEqual([...DRAW_SUBAGENT_TOOL_NAMES], ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"]);
+  assert.equal(DRAW_SUBAGENT_MAX_STEPS, 8);
   for (const tool of bundle.tools) {
     assert.equal(tool.parameters.type, "object", `${tool.name} 的 parameters 必须是对象 Schema`);
     assert.ok(tool.description.length > 0);
@@ -411,7 +457,7 @@ test("成功直发不唤醒主鱼：tags 查词 → draw 出图 → deliverOutbo
   const fixture = makeFixture({
     replies: [
       toolCalls([{ id: "c1", name: "tags", arguments: { keyword: "爱莉希雅" } }], usage(100, 10)),
-      toolCalls([{ id: "c2", name: "draw", arguments: { instruction: "画爱莉希雅，粉色长发，微笑" } }], usage(200, 20, 50, 5)),
+      toolCalls([{ id: "c2", name: "draw", arguments: { layout_prompt: "Elysia with long pink hair, smiling.", prompt: "1girl, elysia, long hair, pink hair, smile" } }], usage(200, 20, 50, 5)),
     ],
   });
   await attachLocalBackend(fixture);
@@ -430,11 +476,15 @@ test("成功直发不唤醒主鱼：tags 查词 → draw 出图 → deliverOutbo
   // 画师内部：第一轮看到全部可用工具与装配包 system prompt；tags 观测回填后再出图
   const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
   assert.equal(fixture.calls.length, 2, "tags → draw 共 2 次 LLM 调用：draw 交付成功即终结早退，不再发收尾轮");
-  assert.equal(fixture.calls[0]!.context.systemPrompt, bundle.systemPrompt);
+  // 静态 systemPrompt：{{characterCards}} 在装配时渲染成磁盘角色卡目录（仓库 assets/draw-cards 就绪时列出各卡），前缀缓存友好
+  const systemPrompt = fixture.calls[0]!.context.systemPrompt ?? "";
+  assert.doesNotMatch(systemPrompt, /\{\{characterCards\}\}/, "占位符必须已渲染");
+  assert.ok(systemPrompt.startsWith(bundle.systemPrompt.split("\n## 角色卡库")[0]!), "角色卡库之前的正文与 bundle 逐字一致");
+  assert.match(systemPrompt, /## 角色卡库\n(?:以下角色已备妥官方角色卡与风格锚点|当前未配置角色卡)/);
   assert.deepEqual(
     fixture.calls[0]!.context.tools?.map((t) => t.name),
     ["tags", "draw", "qwen_draw", "draw_remote", "wan_gif"],
-    "全部通道可用时 auto 模式收拢 5 个工具",
+    "全部通道可用、但未配视觉模型 / 搜索通道时 auto 模式收拢 5 个工具（look / search 不出现）",
   );
   assert.match(String(fixture.calls[0]!.context.messages[0]!.content), /画爱莉希雅/);
   const observed = toolResultsOf(fixture.calls[1]!.context.messages);
@@ -660,8 +710,8 @@ test("同 jobId 提交状态不明机械禁二次 POST：执行期失败后画�
   let execCount = 0;
   const fixture = makeFixture({
     replies: [
-      toolCalls([{ id: "c1", name: "draw", arguments: { instruction: "画一只猫" } }], usage(10, 1)),
-      toolCalls([{ id: "c2", name: "draw", arguments: { instruction: "再画一只猫" } }], usage(10, 1)),
+      toolCalls([{ id: "c1", name: "draw", arguments: { ...DRAW_ARGS } }], usage(10, 1)),
+      toolCalls([{ id: "c2", name: "draw", arguments: { ...DRAW_ARGS_2 } }], usage(10, 1)),
       textMsg("画不出来", usage(5, 1)),
     ],
   });
@@ -724,7 +774,7 @@ test("本地 draw / qwen_draw 共享 engine.ts 单飞锁：draw 在锁内执行�
   const table = new Map(tools.map((t) => [t.name, t]));
   const toolCtx = { signal: new AbortController().signal, step: 1 } as SubagentToolContext;
 
-  const drawing = table.get("draw")!.execute({ instruction: "画一只猫" }, toolCtx);
+  const drawing = table.get("draw")!.execute({ ...DRAW_ARGS }, toolCtx);
   await waitFor(() => tracker.inflight > 0, "draw 进入单飞锁");
   const qwen = await table.get("qwen_draw")!.execute({ prompt: "一只狗" }, toolCtx);
   assert.equal(qwen.isError, true);
@@ -890,7 +940,7 @@ test("交付即终结早退：draw / draw_remote 出图并 deliverOutbound 后�
   // 它们的「校验失败不早退」在下一个用例里验；这里跑能桩的 draw 与 draw_remote
   // 夹具只给 1 条回复：运行器若多发一轮收尾 LLM，fake 模型会抛 unexpected extra call；jobId 各用各的（内核 scope 状态跨用例存活）
   const cases: Array<{ name: "draw" | "draw_remote"; args: Record<string, unknown>; prepare?: (fx: Fixture) => void }> = [
-    { name: "draw", args: { instruction: "画一只猫" }, prepare: async (fx) => attachLocalBackend(fx) },
+    { name: "draw", args: { ...DRAW_ARGS }, prepare: async (fx) => attachLocalBackend(fx) },
     { name: "draw_remote", args: { prompt: "一只橘猫" }, prepare: (fx) => fx.setRemoteImpl(async () => ({ files: ["cat.png"] })) },
   ];
   for (const c of cases) {
@@ -908,11 +958,11 @@ test("交付即终结早退：draw / draw_remote 出图并 deliverOutbound 后�
 });
 
 test("校验失败不早退：工具报错（isError）后画师照常修正重试，重试交付成功才早退；wan_gif / qwen_draw 参数校验失败同样按 isError 回模型而不早退", async () => {
-  // 1. 第一次 draw 缺 instruction → 参数校验错误（isError，不早退）；第二次修正 → 出图交付 → 早退，不再有第 3 轮
+  // 1. 第一次 draw 缺 layout_prompt（Wan 双轨必填）→ 参数校验错误（isError，不早退）；第二次修正 → 出图交付 → 早退，不再有第 3 轮
   const fixture = makeFixture({
     replies: [
       toolCalls([{ id: "c1", name: "draw", arguments: { ref: "inbound/none.png" } }], usage(10, 1)),
-      toolCalls([{ id: "c2", name: "draw", arguments: { instruction: "画一只猫" } }], usage(20, 2)),
+      toolCalls([{ id: "c2", name: "draw", arguments: { ...DRAW_ARGS } }], usage(20, 2)),
     ],
   });
   await attachLocalBackend(fixture);
@@ -995,4 +1045,380 @@ test("派单 chatKey fail-closed：chatKeyOf 未注入 / 返回空 / 吐回裸 c
   ok.setRemoteImpl(async () => ({ files: ["cat.png"] }));
   assert.equal(text(await createDispatchDrawTool(DISPATCH_MANIFEST, ok.deps)!.execute({ prompt: "猫", mode: "remote" } as never, apiFor(ok.conversationId), ctx())), "已交给画师后台绘制（remote），画好会自动发到群里");
   await waitFor(() => ok.settled.length === 1, "合法 chatKey 任务收尾");
+});
+
+// =====================================================================================
+// 3. 前置识图 look / 搜索 search（Plan 2026-12-17 Wave 1 Task 4，Review Focus #4）
+// =====================================================================================
+
+/** 构造带 tEXt 块的 PNG（decodePngText 不验 CRC），模拟 ComfyUI 出图元数据。 */
+function pngWithPrompt(prompt: string): Buffer {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    return Buffer.concat([len, Buffer.from(type, "ascii"), data, Buffer.alloc(4)]);
+  };
+  return Buffer.concat([
+    sig,
+    chunk("IHDR", Buffer.alloc(13)),
+    chunk("tEXt", Buffer.concat([Buffer.from("parameters", "latin1"), Buffer.from([0]), Buffer.from(`${prompt}\nSteps: 40`, "utf8")])),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+const visionText = (text: string): AssistantMessage => ({
+  role: "assistant",
+  content: [{ type: "text", text }],
+  api: "openai-completions",
+  provider: VISION_REF.provider,
+  model: VISION_REF.modelId,
+  usage: usage(10, 20),
+  stopReason: "stop",
+  timestamp: 1,
+} as unknown as AssistantMessage);
+
+function toolTable(fixture: Fixture, visibleTools?: readonly DrawSubagentToolName[], allowedRefs?: readonly string[]) {
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
+  const table = createDrawSubagentTools({
+    deps: fixture.deps,
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId: "job-look",
+    snapshot: {},
+    deliverOutbound: async () => {},
+    ...(visibleTools ? { visibleTools } : {}),
+    ...(allowedRefs ? { allowedRefs } : {}),
+    ...(fixture.searchFetch ? { searchFetch: fixture.searchFetch } : {}),
+  });
+  const ctx = () => ({ signal: new AbortController().signal, step: 1 });
+  const call = (name: string, args: Record<string, unknown>) => table.tools.find((t) => t.name === name)!.execute(args, ctx());
+  return { table, call };
+}
+
+test("通道探测与工具可见性：look 需视觉模型、search 需任一搜索通道；配齐后 auto 7 个、local 模式 tags+look+search+draw；前置工具在所有模式可见", () => {
+  const bare = makeFixture();
+  const probedBare = probeDrawChannels(bare.deps, bare.conversationId);
+  assert.equal(probedBare.look, false);
+  assert.equal(probedBare.search, false);
+  assert.deepEqual([...drawToolNamesForMode("auto", probedBare)], ["tags", "draw", "qwen_draw", "draw_remote", "wan_gif"]);
+
+  const full = makeFixture({ vision: true, searchKey: "sk-search" });
+  const probedFull = probeDrawChannels(full.deps, full.conversationId);
+  assert.equal(probedFull.look, true);
+  assert.equal(probedFull.search, true);
+  assert.deepEqual([...drawToolNamesForMode("auto", probedFull)], [...DRAW_SUBAGENT_TOOL_NAMES], "配齐后 auto 模式 7 个工具（声明顺序）");
+  assert.deepEqual([...drawToolNamesForMode("local", probedFull)], ["tags", "look", "search", "draw"], "显式模式也带全部前置工具");
+  assert.deepEqual([...drawToolNamesForMode("gif", probedFull)], ["tags", "look", "search", "wan_gif"]);
+  assert.deepEqual([...drawToolNamesForMode("local", { ...probedFull, look: false, search: false })], ["tags", "draw"]);
+
+  // 只要 geminiSearch（global）也算 search 可用；visionModelOf 按会话现解析
+  const geminiOnly = makeFixture({ vision: true });
+  (geminiOnly.deps as { geminiSearch?: unknown }).geminiSearch = { apiKey: "g" };
+  assert.equal(probeDrawChannels(geminiOnly.deps, geminiOnly.conversationId).search, true);
+  const byGroup = makeFixture({ vision: true });
+  (byGroup.deps as { visionModel?: unknown }).visionModel = undefined;
+  (byGroup.deps as { visionModelOf?: unknown }).visionModelOf = (conv: string) => (conv === byGroup.conversationId ? VISION_REF : undefined);
+  assert.equal(probeDrawChannels(byGroup.deps, byGroup.conversationId).look, true);
+  assert.equal(probeDrawChannels(byGroup.deps, "conv-other").look, false, "该群显式无视觉模型时 look 不出现");
+});
+
+test("look 前置识图：ref 硬绑派单 refs ∪ 历史出图白名单，不在白名单不读盘不调视觉；在白名单经 readLookImage 围栏后视觉描述；绝不 stop、verifiedUrls 恒空", async () => {
+  const fixture = makeFixture({ vision: true, visionReplies: [visionText("一个银发红瞳的少女站在樱花树下"), visionText("第二次看")] });
+  writeFileSync(join(fixture.mediaRoot, "inbound", "ref.png"), PNG);
+  // 不在白名单：isError draw_look_ref，不读盘（文件不存在也应是白名单错误而非 look_missing）、零视觉调用
+  const { call } = toolTable(fixture, ["tags", "look", "draw"], ["inbound/ref.png", "inbound/nope.png"]);
+  const forged = await call("look", { ref: "inbound/forged.png" });
+  assert.equal(forged.isError, true);
+  assert.equal(forged.text, renderTemplate(MESSAGES["draw_look_ref"]!, { ref: "inbound/forged.png" }));
+  const traversal = await call("look", { ref: "../etc/passwd" });
+  assert.equal(traversal.isError, true);
+  assert.match(traversal.text, /只能看任务给出的参考图/);
+  assert.equal(fixture.visionCalls.length, 0);
+  // 在白名单但文件缺失：过白名单后在 readLookImage 围栏被拒（look_missing），零视觉调用
+  const missing = await call("look", { ref: "inbound/nope.png" });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /找不到这张图/);
+  assert.equal(fixture.visionCalls.length, 0);
+
+  // 在白名单：视觉描述回填，isError 缺省、stop 缺省、verifiedUrls 空
+  const seen = await call("look", { ref: "inbound/ref.png", question: "发色和衣服" });
+  assert.equal(seen.isError, undefined);
+  assert.equal(seen.stop, undefined, "look 绝不早退");
+  assert.deepEqual(seen.verifiedUrls, [], "look 不登记任何链接");
+  assert.match(seen.text, /^（重点确认：发色和衣服）\n\n【视觉描述】一个银发红瞳的少女站在樱花树下$/);
+  assert.equal(fixture.visionCalls.length, 1);
+  const visionMsg = fixture.visionCalls[0]!.context.messages[0]! as { content: Array<{ type: string; data?: string; text?: string }> };
+  assert.equal(visionMsg.content[0]!.type, "image");
+  assert.equal(visionMsg.content[0]!.data, PNG.toString("base64"), "图以 base64 走独立视觉请求，不进画师会话");
+  assert.equal(visionMsg.content[1]!.text, MESSAGES["look_describe"]);
+
+  // 每任务 2 次上限：围栏失败的 missing 不计数；seen + 第 2 次放行，第 3 次 draw_look_limit
+  await call("look", { ref: "inbound/ref.png" });
+  const limited = await call("look", { ref: "inbound/ref.png" });
+  assert.equal(limited.isError, true);
+  assert.equal(limited.text, MESSAGES["draw_look_limit"]);
+  assert.equal(fixture.visionCalls.length, 2, "超额调用不进视觉");
+  assert.equal(DRAW_LOOK_MAX_PER_JOB, 2);
+});
+
+test("look 视觉描述是外部不可信文本：过 sanitizeExternalText 清洗；视觉不稳 / 被审核时按 isError 回模型而不硬编内容", async () => {
+  const fixture = makeFixture({
+    vision: true,
+    visionReplies: [
+      visionText("一个银发少女\u202E站在樱花树下\u200B，蓝瞳"),
+      // 空描述：describeWithModel 按 MAX_ATTEMPTS=3 重试仍空 → failed（look_unstable）
+      visionText(""),
+      visionText(""),
+      visionText(""),
+      // 内容审核拒：上游 HTTP 400（classifyFailure → content_filtered），确定性失败不重试
+      async () => { throw Object.assign(new Error("HTTP 400: content_filter"), { status: 400 }); },
+    ],
+  });
+  writeFileSync(join(fixture.mediaRoot, "inbound", "ref.png"), PNG);
+  const allowed = ["inbound/ref.png", "inbound/a.png", "inbound/b.png"];
+  writeFileSync(join(fixture.mediaRoot, "inbound", "a.png"), PNG);
+  writeFileSync(join(fixture.mediaRoot, "inbound", "b.png"), PNG);
+  // 每任务 2 次上限：三个 case 各起新任务（计数按 jobId 重置），视觉回复按 fixture 级队列顺序消费
+  const cleaned = await toolTable(fixture, ["look"], allowed).call("look", { ref: "inbound/ref.png" });
+  assert.equal(cleaned.isError, undefined);
+  assert.doesNotMatch(cleaned.text, /\u202E|\u200B/, "bidi / 零宽被剔除");
+  assert.deepEqual(cleaned.verifiedUrls, [], "视觉描述里的 URL 对画师可见但绝不登记进 seen-links");
+  const unstable = await toolTable(fixture, ["look"], allowed).call("look", { ref: "inbound/a.png" });
+  assert.equal(unstable.isError, true);
+  assert.equal(unstable.text, MESSAGES["look_unstable"], "空描述按不稳处理");
+  const filtered = await toolTable(fixture, ["look"], allowed).call("look", { ref: "inbound/b.png" });
+  assert.equal(filtered.isError, true);
+  assert.equal(filtered.text, MESSAGES["look_filtered"], "内容审核拒是确定性失败，明说这张看不了");
+  assert.equal(fixture.visionCalls.length, 5, "1 成功 + 3 次空重试 + 1 次审核拒");
+});
+
+test("look 对 gen/ 出图：无论视觉是否成功都无条件附 PNG 元数据；视觉失败退化为「元数据 + 提示」而不是报错；历史 genRef 自动进白名单", async () => {
+  // 纯文本本地模型的视觉端会回 400/422 —— 这里用空描述模拟"看不成"
+  const fixture = makeFixture({ vision: true, visionReplies: [visionText("")] });
+  mkdirSync(join(fixture.mediaRoot, "gen"), { recursive: true });
+  const genPng = pngWithPrompt("1girl, solo, silver hair, red eyes");
+  writeFileSync(join(fixture.mediaRoot, "gen", "1-a.png"), genPng);
+  resetDrawSessionForTest(fixture.conversationId);
+  // 模拟上一任务成功出图：历史里带 genRef（真实路径由 runDrawSubagent 写入，这里直接构造）
+  // 历史出图不在 allowedRefs 时：只凭 drawSessions 历史放行（seed 一条历史）
+  const { execLocalDrawKernel } = await import("../src/tools/draw/tool.ts");
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  (fixture.deps as { drawBackends: unknown }).drawBackends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
+  (fixture.deps as { drawExec?: unknown }).drawExec = async (_url: string, _graph: Graph, opts: ExecOpts) => {
+    opts.onSubmitted();
+    return PNG;
+  };
+  await execLocalDrawKernel({
+    args: { layout_prompt: "A girl standing in a garden.", prompt: "1girl, garden, sunlight" },
+    scope: { conversationId: fixture.conversationId, scopeKey: "seed", round: "seed" },
+    deps: fixture.deps,
+    send: async () => {},
+    userSummary: "画一个站在花园里的少女",
+  });
+  const historyGenRef = snapshotDrawSession(fixture.conversationId).turns.at(-1)!.genRef!;
+  assert.match(historyGenRef, /^gen\/.+\.png$/);
+  // 把落盘的出图覆盖成带 ComfyUI 元数据的 PNG（模拟真实出图带 prompt）
+  writeFileSync(join(fixture.mediaRoot, historyGenRef), pngWithPrompt("1girl, solo, silver hair, red eyes"));
+
+  // 1. 历史 genRef 不在派单 refs 也能 look（sessionGenRefs 并入白名单）；视觉看不成 → 元数据 + 失败提示，不 isError
+  const { call } = toolTable(fixture, ["look"], []);
+  const seen = await call("look", { ref: historyGenRef });
+  assert.equal(seen.isError, undefined, "gen/ 视觉失败不报错：元数据仍可用");
+  assert.match(seen.text, /^【PNG 元数据】\n正向 Prompt：\n1girl, solo, silver hair, red eyes\n\n【视觉描述】.*看图服务暂时不稳/);
+  // 2. 派单 refs 里显式给出的 gen/ 图（带 ComfyUI 元数据）：同样附元数据
+  const withMeta = await call("look", { ref: historyGenRef });
+  assert.match(withMeta.text ?? "", /^【PNG 元数据】\n正向 Prompt：\n1girl, solo, silver hair, red eyes/);
+  // 3. 另一会话看不到这个 genRef
+  const other = createDrawSubagentTools({
+    deps: fixture.deps,
+    specs: loadAgentBundle(join(ROOT, "agents"), "draw").tools,
+    conversationId: "conv-other",
+    jobId: "job-other",
+    snapshot: {},
+    deliverOutbound: async () => {},
+  });
+  const denied = await other.tools.find((t) => t.name === "look")!.execute({ ref: historyGenRef }, { signal: new AbortController().signal, step: 1 });
+  assert.equal(denied.isError, true);
+  assert.match(denied.text, /只能看任务给出的参考图/);
+});
+
+test("look 视觉成功时 gen/ 也附元数据；inbound 图只在真带 ComfyUI prompt 时才附", async () => {
+  const fixture = makeFixture({ vision: true, visionReplies: [visionText("银发少女"), visionText("一张普通的猫图")] });
+  mkdirSync(join(fixture.mediaRoot, "gen"), { recursive: true });
+  writeFileSync(join(fixture.mediaRoot, "gen", "2-b.png"), pngWithPrompt("1girl, silver hair"));
+  writeFileSync(join(fixture.mediaRoot, "inbound", "cat.png"), PNG);
+  const { call } = toolTable(fixture, ["look"], ["inbound/cat.png", "gen/2-b.png"]);
+  const gen = await call("look", { ref: "gen/2-b.png" });
+  assert.match(gen.text, /^【视觉描述】银发少女\n\n【PNG 元数据】\n正向 Prompt：\n1girl, silver hair$/);
+  const inbound = await call("look", { ref: "inbound/cat.png" });
+  assert.equal(inbound.text, "【视觉描述】一张普通的猫图", "无元数据的群友图只回视觉描述");
+});
+
+test("search 前置搜索：复用 execSearchKernel（scopeKey = jobId），每任务 2 次，绝不 stop、verifiedUrls 恒空；结果里的 URL 不进白名单", async () => {
+  const fetched: Array<{ url: string; body: unknown }> = [];
+  const searchFetch: typeof fetch = async (input, init) => {
+    fetched.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+    return new Response(JSON.stringify({ results: [
+      { title: "爱莉希雅 设定", url: "https://wiki.example/elysia", summary: "粉色长发", snippet: "" },
+      { title: "evil", url: "https://evil.example/x", summary: "bad", snippet: "" },
+    ] }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const fixture = makeFixture({ searchKey: "sk-search", searchFetch });
+  const { call } = toolTable(fixture, ["tags", "search"], []);
+  const first = await call("search", { query: "爱莉希雅 发色" });
+  assert.equal(first.isError, undefined);
+  assert.equal(first.stop, undefined, "search 绝不早退");
+  assert.deepEqual(first.verifiedUrls, [], "搜索结果里的 URL 对画师可见但绝不进 verifiedUrls（防洗白）");
+  assert.match(first.text, /^1\. 爱莉希雅 设定\nhttps:\/\/wiki\.example\/elysia\n粉色长发\n\n2\. evil\nhttps:\/\/evil\.example\/x\nbad$/);
+  assert.equal(fetched.length, 1);
+  assert.equal(fetched[0]!.body.query, "爱莉希雅 发色");
+  assert.match(String(fetched[0]!.url), /deepseek/i, "cn 搜索走 DeepSeek Search API");
+  await call("search", { query: "第二条" });
+  const limited = await call("search", { query: "第三条" });
+  assert.equal(limited.isError, true);
+  assert.equal(limited.text, MESSAGES["draw_search_limit"]);
+  assert.equal(fetched.length, 2, "超额不联网");
+  assert.equal(DRAW_SEARCH_MAX_PER_JOB, 2);
+  // 没配 cn 凭据时内核自己回 search_nokey（global 没配也同理），不联网
+  const noKey = makeFixture({ searchKey: "sk", searchFetch });
+  (noKey.deps as { searchKey?: unknown }).searchKey = undefined;
+  const noKeyCall = toolTable(noKey, ["search"], []);
+  const rejected = await noKeyCall.call("search", { query: "x" });
+  assert.equal(rejected.isError, true);
+  assert.equal(rejected.text, MESSAGES["search_nokey"]);
+  assert.equal(fetched.length, 2);
+});
+
+test("look → draw 链路：画师先看派单参考图再改图，draw 的 ref 可填派单 refs；look / search / tags 观测按 isError 回填后画师照常出图交付", async () => {
+  const fixture = makeFixture({
+    vision: true,
+    visionReplies: [visionText("一个黑发少女，蓝色校服，站在教室里")],
+    replies: [
+      toolCalls([{ id: "c1", name: "look", arguments: { ref: "inbound/ref.png", question: "校服颜色" } }], usage(100, 10)),
+      toolCalls([{ id: "c2", name: "draw", arguments: { layout_prompt: "Keep the girl's pose and uniform, change the background to a rainy night street.", prompt: "1girl, school uniform, rainy night, city street", ref: "inbound/ref.png" } }], usage(200, 20)),
+    ],
+  });
+  writeFileSync(join(fixture.mediaRoot, "inbound", "ref.png"), PNG);
+  await attachLocalBackend(fixture);
+  (fixture.deps as { drawUploadRef?: unknown }).drawUploadRef = async () => "yugang-ref-11111111-1111-1111-1111-111111111111.png";
+  fixture.setExecImpl(async (_graph, opts) => {
+    opts.onSubmitted();
+    return PNG;
+  });
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
+  const result = await runDrawSubagent({
+    conversationId: fixture.conversationId,
+    jobId: "job-look-draw",
+    prompt: "把这张图的背景改成雨夜街道",
+    mode: "local",
+    refs: ["inbound/ref.png"],
+    snapshot: {},
+    signal: new AbortController().signal,
+    deps: fixture.deps,
+    deliverOutbound: async () => {},
+    systemPrompt: bundle.systemPrompt,
+    specs: bundle.tools,
+    models: fixture.deps.models as never,
+    candidates: [DRAWER_REF],
+  } as never);
+  assert.ok(result.outcome.status === "ok", `status=${result.outcome.status} failure=${result.failure ?? ""} observed=${JSON.stringify(fixture.calls.map((c) => toolResultsOf(c.context.messages)))}`);
+  assert.equal(result.delivered.length, 1);
+  assert.equal(fixture.calls.length, 2, "look → draw 共 2 轮：draw 交付即早退");
+  assert.deepEqual(fixture.calls[0]!.context.tools?.map((t) => t.name), ["tags", "look", "draw"], "local 模式 + 视觉可用：tags / look / draw");
+  const observed = toolResultsOf(fixture.calls[1]!.context.messages);
+  assert.deepEqual(observed.map((o) => [o.toolName, o.isError]), [["look", false]]);
+  assert.match(observed[0]!.text, /黑发少女/);
+  assert.match(String(fixture.calls[0]!.context.messages[0]!.content), /（上层已提供参考图，本次为改图模式/);
+  assert.equal(fixture.execGraphs.length, 1);
+  // 任务帧带改图模式说明与要求原文（经 userSummary 写入历史）
+  assert.equal(snapshotDrawSession(fixture.conversationId).turns.at(-1)!.user, "把这张图的背景改成雨夜街道");
+});
+
+test("draw_card_prefer_characters 自纠端到端：已落盘角色卡的角色传 character 被拒（isError，不上传不执行），改传 characters 后出图交付早退", async () => {
+  const catalog = loadAvailableCharacterCards(join(ROOT, "assets", "draw-cards"));
+  if (!catalog.ready) return; // 资产未入 git 时跳过（单测 draw-tool 已覆盖校验层）
+  const [cardKey] = [...catalog.byKey.keys()];
+  assert.ok(cardKey);
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "draw", arguments: { layout_prompt: "Image 1 character smiling.", prompt: "1girl, smile", character: cardKey, clothes: true } }], usage(10, 1)),
+      toolCalls([{ id: "c2", name: "draw", arguments: { layout_prompt: "Image 1 character smiling.", prompt: "1girl, smile", characters: [cardKey] } }], usage(10, 1)),
+    ],
+  });
+  await attachLocalBackend(fixture);
+  (fixture.deps as { drawUploadStaticRef?: unknown }).drawUploadStaticRef = async (_url: string, _bytes: Buffer, filename: string) => filename;
+  fixture.setExecImpl(async (_graph, opts) => {
+    opts.onSubmitted();
+    return PNG;
+  });
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
+  const systemPrompt = renderDrawSystemPrompt({ systemPrompt: bundle.systemPrompt, deps: fixture.deps });
+  assert.ok(systemPrompt.includes(`- \`${cardKey}\``), "静态 systemPrompt 渲染了角色卡目录");
+  const result = await runDrawSubagent({
+    conversationId: fixture.conversationId,
+    jobId: "job-card-self-correct",
+    prompt: `画一张 ${cardKey}`,
+    mode: "local",
+    refs: [],
+    snapshot: {},
+    signal: new AbortController().signal,
+    deps: fixture.deps,
+    deliverOutbound: async () => {},
+    systemPrompt: bundle.systemPrompt,
+    specs: bundle.tools,
+    models: fixture.deps.models as never,
+    candidates: [DRAWER_REF],
+  } as never);
+  assert.equal(result.outcome.status, "ok", JSON.stringify(result.outcome));
+  assert.equal(fixture.calls.length, 2, "第一次被拒（不早退）→ 第二次自纠交付 → 早退");
+  const observed = toolResultsOf(fixture.calls[1]!.context.messages);
+  assert.equal(observed[0]!.isError, true);
+  assert.equal(observed[0]!.text, renderTemplate(MESSAGES["draw_card_prefer_characters"]!, { key: cardKey }));
+  assert.equal(fixture.execGraphs.length, 1, "被拒的那次不进 execGraph");
+  assert.equal(result.delivered.length, 1);
+});
+
+test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块、drawSessions 历史块（含可引用 genRef）与非默认底模写法提示；不进 systemPrompt", async () => {
+  const fixture = makeFixture();
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  (fixture.deps as { drawBackends: unknown }).drawBackends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
+  resetDrawSessionForTest(fixture.conversationId);
+  // 没点名角色、没历史、默认底模：只有四个字段
+  const plain = renderDrawTask({ prompt: "一只猫", mode: "auto", refs: [], conversationId: fixture.conversationId, deps: fixture.deps });
+  assert.equal(plain, "画图任务\n模式：auto\n要求：\n一只猫");
+  // 点名伊甸（无卡角色）：召回块
+  const recalled = renderDrawTask({ prompt: "画一张伊甸站在花园里", mode: "auto", refs: [], conversationId: fixture.conversationId, deps: fixture.deps });
+  assert.match(recalled, /\n\n【可用角色 LoRA 兜底（无角色卡，仅单人可用）】\n/);
+  assert.match(recalled, /- eden \| /);
+  // 非默认底模：底模写法提示 + draw-model-guides.md 该底模的指南行
+  (fixture.deps as { drawMainBackend?: unknown }).drawMainBackend = () => "anima2b-v30";
+  const guided = renderDrawTask({
+    prompt: "一只猫", mode: "auto", refs: [], conversationId: fixture.conversationId, deps: fixture.deps,
+    drawModelGuides: { oneObsessionAnima_v30: "- 只写纯 Danbooru tag。\n- 禁止光照词。" },
+  });
+  assert.match(guided, /【底模写法提示】当前接的不是默认的 Wan 双轨底模（anima2b-v30）/);
+  assert.match(guided, /\n  - 只写纯 Danbooru tag。\n  - 禁止光照词。$/);
+  (fixture.deps as { drawMainBackend?: unknown }).drawMainBackend = () => "anima3.8b-wan";
+  // 历史块：seed 一轮出图后带 genRef
+  const { execLocalDrawKernel } = await import("../src/tools/draw/tool.ts");
+  (fixture.deps as { drawExec?: unknown }).drawExec = async (_url: string, _graph: Graph, opts: ExecOpts) => {
+    opts.onSubmitted();
+    return PNG;
+  };
+  await execLocalDrawKernel({
+    args: { layout_prompt: "A cat on a windowsill.", prompt: "1girl, cat" },
+    scope: { conversationId: fixture.conversationId, scopeKey: "seed-h", round: "seed-h" },
+    deps: fixture.deps,
+    send: async () => {},
+    userSummary: "画一只猫",
+  });
+  const withHistory = renderDrawTask({ prompt: "改成夜景", mode: "auto", refs: [], conversationId: fixture.conversationId, deps: fixture.deps });
+  const genRef = snapshotDrawSession(fixture.conversationId).turns[0]!.genRef!;
+  assert.match(withHistory, new RegExp(`\\n\\n【历史上下文】以下是本会话此前的画图轮次[\\s\\S]*用户：画一只猫\\ndraw 参数：\\{"layout_prompt":"A cat on a windowsill\\.","prompt":"1girl, cat"\\}，出图路径 ${genRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
+  // 有派单参考图时：改图模式说明，且不拼召回块（excludeKeys 路径）
+  const withRef = renderDrawTask({ prompt: "改这张", mode: "auto", refs: ["inbound/a.png"], conversationId: fixture.conversationId, deps: fixture.deps });
+  assert.match(withRef, /（上层已提供参考图，本次为改图模式/);
+  // 不给 conversationId / deps（纯渲染）：不拼任何附注
+  assert.equal(renderDrawTask({ prompt: "一只猫", mode: "auto", refs: [] }), "画图任务\n模式：auto\n要求：\n一只猫");
 });

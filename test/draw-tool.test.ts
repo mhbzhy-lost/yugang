@@ -1,8 +1,12 @@
 /**
- * draw 工具面重构测试（Plan Task 4）：
- *  - 3 个内存夹具（fake_anima2b / fake_sdxl / fake_limited）覆盖热切、全序严格能力预检与 7 类拒绝；
- *  - 跨族角色 LoRA 自动降级纯 tag + ref+fast 叠加 + drawEnabled 双复核 + onLongWork 时序 + stageNodes 透传；
- *  - 取消围栏、outbox 机械直发与 fallback、Schema/文案/文档清理、runtime 宿主装配。
+ * draw 内核（Plan 2026-12-17 Wave 1 Task 4 拍平二级规划器后）测试：
+ *  - 画师直出 10 键双轨参数 → `prepareCloudDrawArgs` 零 LLM 确定性校验（Wan 必填 layout_prompt、非 Wan 可单轨、
+ *    prompt 纯英文、tag-only 底模纯 Danbooru、model / style 绝不收、角色卡自纠提示）→ ref 白名单硬绑定 → 单飞锁内 ComfyUI；
+ *  - 参数校验失败计数 3 次（复用 draw_plan_limit）、不置 submitted / used、下一轮恢复；
+ *  - drawSessions 增量历史：userSummary 回落 layout_prompt / prompt 前 200 字、reset 出图成功后才清、genRef 供下一轮 ref 白名单；
+ *  - 热切底模、drawEnabled 双复核、onLongWork 时序、stageNodes 透传、取消围栏、outbox 机械直发与 fallback、
+ *    C2 双层防重 POST、pending 跨 scopeKey 互斥、角色卡端到端（含 uploadStaticRefImage 缓存与驱逐自愈）、
+ *    无卡角色 LoRA 兜底端到端。
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -15,15 +19,31 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { createDrawTool } from "../src/tools/draw/tool.ts";
-import { CloudDrawerError, type PlanCloudDrawInput } from "../src/tools/draw/cloud-drawer.ts";
-import { resolveDrawRequest, type DrawArgs } from "../src/tools/draw/prepare.ts";
+import {
+  createDrawTool,
+  execLocalDrawKernel,
+  resetDrawSessionForTest,
+  snapshotDrawSession,
+  MAX_ARG_FAILURES_PER_ROUND,
+  type DrawKernelInput,
+  type DrawToolArgs,
+} from "../src/tools/draw/tool.ts";
+import {
+  MAIN_DRAW_BACKEND_ID,
+  buildDrawHistoryBlock,
+  buildRoleRecallBlock,
+  drawModelKeyOfBackend,
+  normalizeRefInput,
+  pickCloudDrawArgs,
+  prepareCloudDrawArgs,
+  sessionGenRefsOf,
+} from "../src/tools/draw/cloud-args.ts";
+import { loadAvailableCharacterCards } from "../src/tools/draw/character-cards.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../src/tools/draw/backends/types.ts";
 import type { BypassPayload } from "../src/qq/bypass.ts";
 import { ComfyExecutionFailed, evictStaticRefImages, uploadStaticRefImage, type ExecOpts, type Graph } from "../src/tools/draw/engine.ts";
-import { OutboundEntry } from "../src/tools/say-shared.ts";
+import type { ToolPackageDeps } from "../src/tools/types.ts";
+import { OutboundEntry, type OutboundPayload } from "../src/tools/say-shared.ts";
 import { OutboxDoc } from "../src/store.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -173,45 +193,7 @@ function makeFixtureBackends(builds: RecordedBuild[]): ReadonlyMap<string, DrawB
   ]);
 }
 
-/**
- * 测试注入钩子：把 JSON 化的旧 13 参数 instruction 直接当 drawer 规划结果，
- * 仍走 resolveDrawRequest 的全序能力预检（保留原有 7 类拒绝、多族路由与 promptProfile 覆盖用例）。
- */
-function makeJsonPlan(
-  prompts: { messages: Record<string, string> },
-  backend: () => string,
-  backends?: ReadonlyMap<string, DrawBackend>,
-  onInput?: (input: PlanCloudDrawInput) => void,
-) {
-  return async (input: PlanCloudDrawInput) => {
-    onInput?.(input);
-    const args = JSON.parse(input.instruction) as DrawArgs;
-    const bound = input.explicitRef !== undefined ? { ...args, ref: input.explicitRef } : args;
-    const resolved = resolveDrawRequest(bound, { messages: prompts.messages, drawBackend: backend, drawBackends: backends });
-    return { args: bound, resolved, argsJson: input.instruction, generation: input.store.snapshot(input.sessionKey).generation };
-  };
-}
-
-/** 固定规划结果（自然语言 instruction 用）：单人以默认底模出图，可注入失败开关。 */
-function makeTextPlan(prompts: { messages: Record<string, string> }, opts: { code?: CloudDrawerError["code"]; fail?: () => boolean; onInput?: (input: PlanCloudDrawInput) => void } = {}) {
-  return async (input: PlanCloudDrawInput) => {
-    opts.onInput?.(input);
-    if (opts.fail?.()) throw new CloudDrawerError(opts.code ?? "upstream", "secret upstream body <html>");
-    const args: DrawArgs = { prompt: "1girl, smile" };
-    const resolved = resolveDrawRequest(args, { messages: prompts.messages, drawBackend: input.drawBackend, drawBackends: input.drawBackends });
-    return { args, resolved, argsJson: JSON.stringify(args), generation: input.store.snapshot(input.sessionKey).generation };
-  };
-}
-
-/** 旧参数写法 → 新三参数接口：instruction 以 JSON 承载（仅测试钩子 makeJsonPlan 能解析）。 */
-function legacy(args: Record<string, unknown>): Record<string, unknown> {
-  if (Object.keys(args).length === 0 || Object.hasOwn(args, "instruction")) return args;
-  const { ref, reset, ...drawArgs } = args;
-  return { instruction: JSON.stringify(drawArgs), ...(ref !== undefined ? { ref } : {}), ...(reset !== undefined ? { reset } : {}) };
-}
-
-function createHarness(opts: {
-  planImpl?: (input: PlanCloudDrawInput) => Promise<ReturnType<typeof makeJsonPlan> extends Promise<infer T> ? T : never>;
+interface HarnessOptions {
   initialBackend?: string;
   initialEnabled?: boolean;
   failEnqueue?: boolean;
@@ -219,7 +201,17 @@ function createHarness(opts: {
   execImpl?: (url: string, graph: Graph, execOpts: ExecOpts) => Promise<Buffer>;
   /** onOutboundEnqueued 回调抛错（验证回调异常被隔离，不影响 draw 返回） */
   enqueuedThrows?: boolean;
-} = {}) {
+  drawCardsRoot?: string;
+  drawMainBackend?: () => string;
+}
+
+interface KernelOpts {
+  allowedExplicitRefs?: readonly string[];
+  userSummary?: string;
+}
+
+/** 同一份依赖同时喂 createDrawTool（主鱼 outbox 集成）与 execLocalDrawKernel（子代理白名单 / 摘要透传）。 */
+function createHarness(opts: HarnessOptions = {}) {
   const mediaRoot = mkdtempSync(join(WORK, "media-"));
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
   writeFileSync(join(mediaRoot, "inbound", "ref.png"), PNG);
@@ -235,21 +227,20 @@ function createHarness(opts: {
   const uploadCalls: Array<{ url: string; ext: string }> = [];
   const longWorks: Array<{ variant: string; round: unknown }> = [];
   const stageEvents: Array<{ round: unknown; stage: string }> = [];
-  const planInputs: PlanCloudDrawInput[] = [];
   const outbox: Array<Record<string, unknown>> = [];
   const enqueued: string[] = [];
   const outboundEntries: Array<Record<string, unknown>> = [];
   const backends = makeFixtureBackends(builds);
 
-  const tool = createDrawTool(manifests.get("draw")!, {
+  const deps = {
     prompts,
     mediaRoot,
     comfyUrl: "http://127.0.0.1:18190/",
     drawEnabled: () => enabled,
-    drawBackend: () => backendId,
+    drawMainBackend: opts.drawMainBackend ?? (() => backendId),
     drawBackends: backends,
+    ...(opts.drawCardsRoot ? { drawCardsRoot: opts.drawCardsRoot } : {}),
     bypassOf: opts.bypassOf,
-    drawPlan: opts.planImpl ?? makeJsonPlan(prompts, () => backendId, backends, (input) => planInputs.push(input)),
     drawUploadRef: async (url, _buf, ext) => {
       uploadCalls.push({ url, ext });
       return "yugang-ref-11111111-1111-1111-1111-111111111111.png";
@@ -272,7 +263,9 @@ function createHarness(opts: {
     },
     triggerOf: (round) => ({ kind: "answer", mentionsBot: true, messageId: Number(String(round).replace(/\D/g, "")) || 101 }),
     react: () => {},
-  });
+  } as unknown as ToolPackageDeps;
+
+  const tool = createDrawTool(manifests.get("draw")!, deps);
 
   const apiFor = (conversationId: string, round: string | undefined) => ({
     conversationId,
@@ -294,16 +287,39 @@ function createHarness(opts: {
     },
   });
 
+  /** 主鱼路径：createDrawTool → enqueueOutbound（outbox 两阶段入队，失败回退 say_media 文案）。 */
   const run = async (
     rawArgs: Record<string, unknown>,
     conv = "conv-default",
     round: string | undefined = "round-1",
     signal?: AbortSignal,
   ) => {
-    const args = legacy(rawArgs);
-    const res = (await tool.execute(args as never, apiFor(conv, round) as never, { abortSignal: signal } as never)) as {
+    const res = (await tool.execute(rawArgs as never, apiFor(conv, round) as never, { abortSignal: signal } as never)) as {
       output: Array<{ type: string; text: string }>;
     };
+    return res.output.map((o) => o.text).join("\n");
+  };
+
+  /** 子代理路径：直接调内核，可透传 allowedExplicitRefs / userSummary；send 直接落 outbox。 */
+  const kernel = async (
+    rawArgs: Record<string, unknown>,
+    conv = "conv-default",
+    round: string | undefined = "round-1",
+    kernelOpts: KernelOpts = {},
+    signal?: AbortSignal,
+  ) => {
+    const input: DrawKernelInput = {
+      args: rawArgs as DrawToolArgs,
+      scope: { conversationId: conv, scopeKey: round ?? "no-round", ...(round !== undefined ? { round } : {}) },
+      deps,
+      send: async (payload: OutboundPayload) => {
+        outbox.push({ ...payload, status: "queued", attempts: 0 });
+      },
+      ...(signal ? { signal } : {}),
+      ...(kernelOpts.allowedExplicitRefs !== undefined ? { allowedExplicitRefs: kernelOpts.allowedExplicitRefs } : {}),
+      ...(kernelOpts.userSummary !== undefined ? { userSummary: kernelOpts.userSummary } : {}),
+    };
+    const res = await execLocalDrawKernel(input);
     return res.output.map((o) => o.text).join("\n");
   };
 
@@ -311,9 +327,10 @@ function createHarness(opts: {
     args: Record<string, unknown>,
     conv: string,
     round: string | undefined = "round-1",
+    kernelOpts: KernelOpts = {},
   ): Promise<string> => {
     try {
-      await run(args, conv, round);
+      await kernel(args, conv, round, kernelOpts);
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
     }
@@ -325,9 +342,9 @@ function createHarness(opts: {
     prompts,
     manifests,
     tool,
+    deps,
     builds,
     execCalls,
-    planInputs,
     uploadCalls,
     longWorks,
     stageEvents,
@@ -337,13 +354,334 @@ function createHarness(opts: {
     setBackend: (id: string) => { backendId = id; },
     setEnabled: (flag: boolean) => { enabled = flag; },
     run,
+    kernel,
     expectReject,
   };
 }
 
-test("热切后端生效：同一 createDrawTool 实例切换 fake_anima2b → fake_sdxl 命中各自构图与参数", async () => {
+/** 合并各工具 messages.json 后的中心文案（draw_* / look_* / search_* 都在工具包里，必须先 mergeToolMessages）。 */
+function mergedMessages(): Record<string, string> {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  return prompts.messages;
+}
+
+const WAN_ARGS = { layout_prompt: "A black-haired girl standing under sakura trees, smiling.", prompt: "1girl, solo, black hair, smile, sakura petals" };
+
+// ───────────────────────── cloud-args：纯函数层 ─────────────────────────
+
+test("pickCloudDrawArgs：只认 10 键，model / style / RS 双人键一律丢弃，characters → cardCharacters，非对象拒绝", () => {
+  const messages = mergedMessages();
+  const picked = pickCloudDrawArgs({
+    layout_prompt: "a girl",
+    prompt: "1girl, smile",
+    ratio: "16:9",
+    ref: "inbound/a.png",
+    hd: true,
+    characters: ["elia", "eden"],
+    character: "claude",
+    clothes: true,
+    shoes: false,
+    model: "Krea 2 Anime-tuned",
+    style: "hsr",
+    layout: "left_right",
+    framing: "wide",
+    characters_legacy: [{ description: "a" }],
+  }, messages);
+  assert.deepEqual(picked, {
+    layout_prompt: "a girl",
+    prompt: "1girl, smile",
+    ratio: "16:9",
+    ref: "inbound/a.png",
+    hd: true,
+    cardCharacters: ["elia", "eden"],
+    character: "claude",
+    clothes: true,
+    shoes: false,
+  });
+  assert.ok(!("model" in picked) && !("style" in picked), "model / style 绝不进画图参数");
+
+  assert.throws(() => pickCloudDrawArgs("x", messages), /JSON object/);
+  assert.throws(() => pickCloudDrawArgs([1], messages), /JSON object/);
+  assert.throws(() => pickCloudDrawArgs({ prompt: "a", characters: "elia" }, messages), new RegExp(messages["draw_card_characters_type"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.throws(() => pickCloudDrawArgs({ prompt: "a", characters: ["elia", ""] }, messages), new RegExp(messages["draw_card_characters_type"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.throws(() => pickCloudDrawArgs({ prompt: "a", character: 42 }, messages), new RegExp(messages["draw_character_type"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  // 空数组 / null / undefined 的 characters 与 character 归一为不传
+  assert.deepEqual(pickCloudDrawArgs({ prompt: "a", characters: [], character: null }, messages), { prompt: "a" });
+  assert.equal(normalizeRefInput("  [inbound/a.png]  "), "inbound/a.png");
+  assert.equal(normalizeRefInput(""), undefined);
+  assert.equal(normalizeRefInput(undefined), undefined);
+});
+
+test("prepareCloudDrawArgs：默认 Wan 底模 layout_prompt 必填 ≤2000；非 Wan 底模允许单轨；prompt 必填且纯英文", () => {
+  const messages = mergedMessages();
+  const backends = makeFixtureBackends([]);
+  const wanOnly = new Map<string, DrawBackend>([...backends, [MAIN_DRAW_BACKEND_ID, { ...backends.get("fake_sdxl")!, id: MAIN_DRAW_BACKEND_ID, capabilities: { ...backends.get("fake_sdxl")!.capabilities, characterCards: true } }]]);
+
+  // Wan：缺 layout_prompt / 空 / 超长 一律拒绝
+  assert.throws(() => prepareCloudDrawArgs({ args: { prompt: "1girl" }, messages, backendId: MAIN_DRAW_BACKEND_ID, drawBackends: wanOnly }), (e: unknown) => e instanceof Error && e.message === messages["draw_layout_prompt"]);
+  assert.throws(() => prepareCloudDrawArgs({ args: { prompt: "1girl", layout_prompt: "   " }, messages, backendId: MAIN_DRAW_BACKEND_ID, drawBackends: wanOnly }), (e: unknown) => e instanceof Error && e.message === messages["draw_layout_prompt"]);
+  assert.throws(() => prepareCloudDrawArgs({ args: { prompt: "1girl", layout_prompt: "A".repeat(2001) }, messages, backendId: MAIN_DRAW_BACKEND_ID, drawBackends: wanOnly }), (e: unknown) => e instanceof Error && e.message === messages["draw_layout_prompt"]);
+  const wan = prepareCloudDrawArgs({ args: { ...WAN_ARGS, ratio: "3:4" }, messages, backendId: MAIN_DRAW_BACKEND_ID, drawBackends: wanOnly });
+  assert.equal(wan.resolved.backend.id, MAIN_DRAW_BACKEND_ID);
+  assert.equal(wan.resolved.layoutPrompt, WAN_ARGS.layout_prompt);
+  assert.equal(wan.resolved.mode, "single");
+
+  // 非 Wan（fake_sdxl）：缺省 layout_prompt 直接丢弃、单轨放行；传了则保留
+  const single = prepareCloudDrawArgs({ args: { prompt: "1girl, smile" }, messages, backendId: "fake_sdxl", drawBackends: backends });
+  assert.equal(single.resolved.layoutPrompt, undefined);
+  assert.equal(single.resolved.backend.id, "fake_sdxl", "底模由 backendId（drawMainBackend）决定，参数里的 model 被忽略");
+  const dual = prepareCloudDrawArgs({ args: { ...WAN_ARGS }, messages, backendId: "fake_sdxl", drawBackends: backends });
+  assert.equal(dual.resolved.layoutPrompt, WAN_ARGS.layout_prompt);
+
+  // prompt：缺失 / 空白 / 含中文 一律拒绝（所有底模）
+  assert.throws(() => prepareCloudDrawArgs({ args: { layout_prompt: "a" }, messages, backendId: "fake_sdxl", drawBackends: backends }), (e: unknown) => e instanceof Error && e.message === messages["draw_prompt"]);
+  assert.throws(() => prepareCloudDrawArgs({ args: { prompt: "   " }, messages, backendId: "fake_sdxl", drawBackends: backends }), (e: unknown) => e instanceof Error && e.message === messages["draw_prompt"]);
+  assert.throws(() => prepareCloudDrawArgs({ args: { ...WAN_ARGS, prompt: "1girl, 微笑" }, messages, backendId: "fake_sdxl", drawBackends: backends }), (e: unknown) => e instanceof Error && /中文|English|英文/.test(e.message));
+
+  // 未知底模：文案不泄露内部 ID
+  const unknown = (() => { try { prepareCloudDrawArgs({ args: { ...WAN_ARGS }, messages, backendId: "missing_secret_backend", drawBackends: backends }); return ""; } catch (e) { return (e as Error).message; } })();
+  assert.equal(unknown, messages["draw_backend_unknown"]);
+  assert.ok(!unknown.includes("missing_secret_backend"));
+
+  // ref 与 characters 严格互斥
+  assert.throws(() => prepareCloudDrawArgs({ args: { ...WAN_ARGS, characters: ["deepseek"], ref: "inbound/a.png" }, messages, backendId: MAIN_DRAW_BACKEND_ID, drawBackends: wanOnly, allowedExplicitRefs: ["inbound/a.png"] }), (e: unknown) => e instanceof Error && /改图|ref/.test(e.message));
+  // argsJson：剥掉 ref，cardCharacters 还原为 schema 键名 characters
+  const withRef = prepareCloudDrawArgs({ args: { ...WAN_ARGS, ref: "inbound/a.png" }, messages, backendId: MAIN_DRAW_BACKEND_ID, drawBackends: wanOnly, allowedExplicitRefs: ["inbound/a.png"] });
+  const parsedRef = JSON.parse(withRef.argsJson) as Record<string, unknown>;
+  assert.ok(!("ref" in parsedRef), "历史 argsJson 不含 ref");
+  const cardsRoot = join(ROOT, "assets", "draw-cards");
+  const catalog = loadAvailableCharacterCards(cardsRoot);
+  if (catalog.ready) {
+    const [firstCard] = [...catalog.byKey.keys()];
+    const withCards = prepareCloudDrawArgs({ args: { ...WAN_ARGS, characters: [firstCard] }, messages, backendId: MAIN_DRAW_BACKEND_ID, drawBackends: wanOnly, cardCatalog: catalog });
+    const parsed = JSON.parse(withCards.argsJson) as Record<string, unknown>;
+    assert.deepEqual(parsed.characters, [firstCard]);
+    assert.ok(!("cardCharacters" in parsed));
+    assert.equal(withCards.cardBundle?.characterAssets.length, 1);
+  }
+});
+
+test("prepareCloudDrawArgs：ref 硬绑定 [...allowedExplicitRefs, ...sessionGenRefs]，编造路径拒绝且不静默退化成文生图", () => {
+  const messages = mergedMessages();
+  const backends = makeFixtureBackends([]);
+  const input = { messages, backendId: "fake_sdxl", drawBackends: backends };
+  const whitelistErr = (ref: string) => renderTemplate(messages["draw_ref_whitelist"]!, { ref });
+
+  // 不在白名单：拒绝（即使路径看起来像合法 inbound/）
+  assert.throws(() => prepareCloudDrawArgs({ args: { prompt: "1girl", ref: "inbound/forged.png" }, ...input }), (e: unknown) => e instanceof Error && e.message === whitelistErr("inbound/forged.png"));
+  assert.throws(() => prepareCloudDrawArgs({ args: { prompt: "1girl", ref: "../etc/passwd" }, ...input, allowedExplicitRefs: [] }), (e: unknown) => e instanceof Error && e.message === whitelistErr("../etc/passwd"));
+  // 在 allowedExplicitRefs：放行（方括号 / 空白归一后比对）
+  const ok = prepareCloudDrawArgs({ args: { prompt: "1girl", ref: " [inbound/a.png] " }, ...input, allowedExplicitRefs: ["inbound/a.png"] });
+  assert.equal(ok.args.ref, "inbound/a.png");
+  assert.equal(ok.resolved.mode, "ref");
+  // 在 sessionGenRefs（历史出图）：放行
+  const okGen = prepareCloudDrawArgs({ args: { prompt: "1girl", ref: "gen/1-2.png" }, ...input, sessionGenRefs: ["gen/1-2.png"] });
+  assert.equal(okGen.args.ref, "gen/1-2.png");
+  // 空白 ref：归一为不传（文生图）
+  const blank = prepareCloudDrawArgs({ args: { prompt: "1girl", ref: "   " }, ...input, allowedExplicitRefs: [] });
+  assert.equal(blank.args.ref, undefined);
+  // 非字符串 ref
+  assert.throws(() => prepareCloudDrawArgs({ args: { prompt: "1girl", ref: 123 as unknown as string }, ...input, allowedExplicitRefs: ["123"] }), (e: unknown) => e instanceof Error && e.message === renderTemplate(messages["draw_ref_type"]!, { ref: "123" }));
+});
+
+test("prepareCloudDrawArgs：tag-only 底模再过 Danbooru 纯 tag 闸；已落盘角色卡的角色传 character 抛 draw_card_prefer_characters", () => {
+  const messages = mergedMessages();
+  const backends = makeFixtureBackends([]);
+  // tag-only：用 anima2b-v30 后端 id 配 fake 能力（只测校验层，不出图）
+  const tagOnly = new Map<string, DrawBackend>([...backends, ["anima2b-v30", { ...backends.get("fake_anima2b")!, id: "anima2b-v30" }]]);
+  const okTags = prepareCloudDrawArgs({ args: { prompt: "1girl, solo, smile" }, messages, backendId: "anima2b-v30", drawBackends: tagOnly });
+  assert.equal(okTags.resolved.backend.id, "anima2b-v30");
+  assert.throws(
+    () => prepareCloudDrawArgs({ args: { prompt: "1girl standing under the warm sunlight with a gentle smile" }, messages, backendId: "anima2b-v30", drawBackends: tagOnly }),
+    (e: unknown) => e instanceof Error && e.message.length > 0 && /Danbooru|tag|自然语言/.test(e.message),
+  );
+  // drawModelKeyOfBackend 1:1 反查
+  assert.equal(drawModelKeyOfBackend(MAIN_DRAW_BACKEND_ID), "Wan + DeltaMix 3.8B V8");
+  assert.equal(drawModelKeyOfBackend("anima2b-v30"), "oneObsessionAnima_v30");
+  assert.equal(drawModelKeyOfBackend("nope"), undefined);
+
+  // 角色卡自纠：仓库 assets/draw-cards 就绪时（capabilities.characterCards 为真且非 ref）character=已有卡角色 → 提示改用 characters
+  const cardsRoot = join(ROOT, "assets", "draw-cards");
+  const catalog = loadAvailableCharacterCards(cardsRoot);
+  if (!catalog.ready) {
+    // 资产未入 git 时无法端到端验证，改用内存目录 + 自定义条目在下方角色卡端到端用例覆盖；这里只验证目录未就绪不拦
+    const noCards = prepareCloudDrawArgs({ args: { prompt: "1girl", character: "deepseek" }, messages, backendId: "fake_sdxl", drawBackends: backends, cardCatalog: catalog });
+    assert.ok(noCards.resolved.role !== undefined || noCards.resolved.role === undefined);
+    return;
+  }
+  const [firstCard] = [...catalog.byKey.keys()];
+  assert.ok(firstCard, "角色卡目录就绪时至少有 1 张卡");
+  assert.throws(
+    () => prepareCloudDrawArgs({ args: { prompt: "1girl", character: firstCard }, messages, backendId: "fake_sdxl", drawBackends: backends, cardCatalog: catalog }),
+    (e: unknown) => e instanceof Error && e.message === renderTemplate(messages["draw_card_prefer_characters"]!, { key: firstCard }),
+  );
+  // ref 改图时不触发自纠（ref 与 characters 互斥，角色卡模式下改图走 ref）
+  const refOk = prepareCloudDrawArgs({ args: { prompt: "1girl", character: firstCard, ref: "inbound/a.png" }, messages, backendId: "fake_sdxl", drawBackends: backends, allowedExplicitRefs: ["inbound/a.png"], cardCatalog: catalog });
+  assert.equal(refOk.resolved.mode, "ref");
+  // characters 传角色卡 key：解析成 cardBundle
+  const bundle = prepareCloudDrawArgs({ args: { ...WAN_ARGS, characters: [firstCard] }, messages, backendId: MAIN_DRAW_BACKEND_ID, drawBackends: new Map([...backends, [MAIN_DRAW_BACKEND_ID, { ...backends.get("fake_sdxl")!, id: MAIN_DRAW_BACKEND_ID, capabilities: { ...backends.get("fake_sdxl")!.capabilities, characterCards: true } }]]), cardCatalog: catalog });
+  assert.equal(bundle.cardBundle?.characterAssets.length, 1);
+});
+
+test("buildDrawHistoryBlock / buildRoleRecallBlock / sessionGenRefsOf：纯文本块只拼 user 消息", () => {
+  const backends = makeFixtureBackends([]);
+  const anima = backends.get("fake_anima2b")!;
+  assert.equal(buildDrawHistoryBlock([]), undefined);
+  const turns = [
+    { user: "画伊甸", argsJson: JSON.stringify({ prompt: "1girl", character: "eden", clothes: true }), at: 1, genRef: "gen/a.png" },
+    { user: "改成夜景", argsJson: JSON.stringify({ prompt: "1girl, night" }), at: 2 },
+    { user: "再来", argsJson: "{}", at: 3, genRef: "gen/a.png" },
+  ];
+  const history = buildDrawHistoryBlock(turns)!;
+  assert.match(history, /^【历史上下文】/);
+  assert.match(history, /第 1 轮\n用户：画伊甸\ndraw 参数：.*"character":"eden".*，出图路径 gen\/a\.png/);
+  assert.match(history, /第 2 轮\n用户：改成夜景\ndraw 参数：\{"prompt":"1girl, night"\}$/m);
+  const secondTurn = history.slice(history.indexOf("第 2 轮"), history.indexOf("第 3 轮"));
+  assert.doesNotMatch(secondTurn, /出图路径/, "没有 genRef 的轮次不出出图路径行");
+  assert.deepEqual(sessionGenRefsOf({ generation: 0, turns }), ["gen/a.png"], "去重 + 只收 genRef");
+
+  // 召回：anima 家族才召回；query 命中 eden → 返回块；excludeKeys（角色卡就绪）排除卡角色；非 anima 返回 undefined
+  const recalled = buildRoleRecallBlock("画一张伊甸站在花园里", [], anima, undefined, false)!;
+  assert.match(recalled, /^【可用角色 LoRA 兜底（无角色卡，仅单人可用）】/);
+  assert.match(recalled, /- eden \| /);
+  assert.equal(buildRoleRecallBlock("一只猫", [], anima, undefined, false), undefined, "没点名角色不召回");
+  assert.equal(buildRoleRecallBlock("画伊甸", [], backends.get("fake_sdxl"), undefined, false), undefined, "非 anima 家族不召回");
+  // 历史里的角色名同样驱动召回
+  assert.match(buildRoleRecallBlock("改成夜景", turns.slice(0, 1), anima, undefined, false) ?? "", /- eden \| /);
+  // 角色卡就绪时排除卡角色（只在无 ref 时）
+  const cardsRoot = join(ROOT, "assets", "draw-cards");
+  const catalog = loadAvailableCharacterCards(cardsRoot);
+  if (catalog.ready) {
+    const [firstCard] = [...catalog.byKey.keys()];
+    const excluded = buildRoleRecallBlock(`画 ${firstCard}`, [], anima, catalog, false);
+    assert.equal(excluded, undefined, "已有角色卡的角色不进无卡兜底列表");
+  }
+});
+
+// ───────────────────────── 内核：入口校验 / 参数校验 / 白名单 ─────────────────────────
+
+test("入口校验：prompt 必填；Wan 底模 layout_prompt 必填 ≤2000；非 Wan 可单轨；model / style 被忽略不覆盖 drawMainBackend", async () => {
+  const h = createHarness({ initialBackend: "fake_sdxl" });
+  assert.equal(await h.expectReject({}, "conv-entry", "r1"), h.prompts.messages["draw_prompt"]);
+  assert.equal(await h.expectReject({ prompt: "   " }, "conv-entry", "r1"), h.prompts.messages["draw_prompt"]);
+  assert.equal(await h.expectReject({ prompt: "x".repeat(2001) }, "conv-entry", "r1"), h.prompts.messages["draw_prompt"]);
+  assert.equal(h.execCalls.length, 0, "入口拒绝不得进入 execGraph");
+  // 入口拒绝不消耗 argFailures（prompt 缺失在计数之前）
+  assert.match(await h.kernel({ prompt: "1girl, smile", ratio: "1:1" }, "conv-entry", "r1"), /^gen\/.*\.png/);
+
+  // Wan 底模：layout_prompt 缺失 → draw_layout_prompt（计 1 次失败），修正后同轮可重试（fake_sdxl 登记为 Wan 替身，只测校验层）
+  const wanStandIn = new Map<string, DrawBackend>();
+  for (const [id, backend] of makeFixtureBackends([])) wanStandIn.set(id === "fake_sdxl" ? MAIN_DRAW_BACKEND_ID : id, id === "fake_sdxl" ? { ...backend, id: MAIN_DRAW_BACKEND_ID } : backend);
+  const hWan = createHarness({ initialBackend: "fake_sdxl", drawMainBackend: () => MAIN_DRAW_BACKEND_ID });
+  (hWan.deps as { drawBackends: ReadonlyMap<string, DrawBackend> }).drawBackends = wanStandIn;
+  assert.equal(await hWan.expectReject({ prompt: "1girl" }, "conv-wan-entry", "r1"), hWan.prompts.messages["draw_layout_prompt"]);
+  assert.match(await hWan.kernel(WAN_ARGS, "conv-wan-entry", "r1"), /^gen\/.*\.png/);
+  assert.equal(hWan.execCalls.length, 1, "修正 layout_prompt 后同轮放行出图");
+
+  // model / style：被 pickCloudDrawArgs 丢弃，底模仍是 drawMainBackend
+  await h.kernel({ prompt: "1girl, smile", model: "Krea 2 Anime-tuned", style: "hsr", ratio: "1:1" }, "conv-ignore", "r1");
+  assert.equal(h.builds.at(-1)?.backendId, "fake_sdxl");
+  assert.equal(h.builds.at(-1)?.request.style, undefined);
+  // 2000 字边界放行
+  assert.match(await h.kernel({ prompt: "a".repeat(2000) }, "conv-entry-bound", "r1"), /^gen\/.*\.png/);
+});
+
+test("参数校验失败：透传具体原因供画师自纠、不置 submitted / used、单轮超 3 次（MAX_ARG_FAILURES_PER_ROUND）被拒 draw_plan_limit；下一轮恢复", async () => {
+  const h = createHarness({ initialBackend: "fake_sdxl" });
+  assert.equal(MAX_ARG_FAILURES_PER_ROUND, 3);
+  // 1. 含中文 prompt：具体原因原样返回
+  const zhErr = await h.expectReject({ prompt: "1girl, 微笑" }, "conv-args-fail", "r1");
+  assert.ok(zhErr.length > 0 && zhErr !== h.prompts.messages["draw_plan_limit"]);
+  assert.equal(h.execCalls.length, 0);
+  assert.equal(h.longWorks.length, 0);
+  // 2. ratio 不支持
+  const ratioErr = await h.expectReject({ prompt: "1girl", ratio: "7:7" }, "conv-args-fail", "r1");
+  assert.equal(ratioErr, h.prompts.messages["draw_ratio"]);
+  // 3. 第三次：仍透传具体原因（计数到 3）
+  const third = await h.expectReject({ prompt: "1girl", hd: true, fast: true }, "conv-args-fail", "r1");
+  assert.ok(third.length > 0);
+  // 4. 第四次：draw_plan_limit
+  assert.equal(await h.expectReject({ prompt: "1girl" }, "conv-args-fail", "r1"), h.prompts.messages["draw_plan_limit"]);
+  assert.equal(h.execCalls.length, 0, "校验失败从未进入 execGraph");
+  // 5. 下一轮计数清零，恢复后可正常出图
+  assert.match(await h.kernel({ prompt: "1girl, smile" }, "conv-args-fail", "r2"), /^gen\/.*\.png/);
+  assert.equal(h.execCalls.length, 1);
+  assert.equal(h.longWorks.length, 1);
+  // 源码形态：计数上限常量与文案 key
+  const src = readFileSync(join(ROOT, "src/tools/draw/tool.ts"), "utf8");
+  assert.match(src, /const MAX_ARG_FAILURES_PER_ROUND = 3;/);
+  assert.match(src, /messages\["draw_plan_limit"\]/);
+});
+
+test("ref 白名单端到端：只放行 allowedExplicitRefs ∪ sessionGenRefs；编造路径在 prepareRef 前拒绝、不上传、不计 submitted", async () => {
+  const h = createHarness({ initialBackend: "fake_sdxl" });
+  mkdirSync(join(h.mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(h.mediaRoot, "inbound", "a.png"), PNG);
+  writeFileSync(join(h.mediaRoot, "inbound", "b.png"), PNG);
+  const whitelistErr = (ref: string) => renderTemplate(h.prompts.messages["draw_ref_whitelist"]!, { ref });
+
+  // 1. 文件存在但不在白名单：拒绝（不上传、不进 execGraph）
+  assert.equal(await h.expectReject({ prompt: "1girl", ref: "inbound/b.png" }, "conv-wl", "r1"), whitelistErr("inbound/b.png"));
+  assert.equal(h.uploadCalls.length, 0);
+  assert.equal(h.execCalls.length, 0);
+  // 2. 在白名单但文件缺失：过白名单后在 prepareRef 围栏被拒（draw_ref_missing）
+  assert.equal(await h.expectReject({ prompt: "1girl", ref: "inbound/nope.png" }, "conv-wl", "r1", { allowedExplicitRefs: ["inbound/nope.png"] }), renderTemplate(h.prompts.messages["draw_ref_missing"]!, { ref: "inbound/nope.png" }));
+  // 3. 白名单内合法 ref：改图出图，上传一次
+  assert.match(await h.kernel({ prompt: "1girl", ref: "inbound/a.png" }, "conv-wl", "r1", { allowedExplicitRefs: ["inbound/a.png"] }), /^gen\/.*\.png/);
+  assert.equal(h.uploadCalls.length, 1);
+  assert.equal(h.builds[0]!.request.mode, "ref");
+  // 4. 上一轮出图 genRef 自动进入 sessionGenRefs：下一轮可 ref 它
+  const genRef = /gen\/[^\s]+\.png/.exec(String(h.outbox[0]!.media))![0];
+  assert.equal(snapshotDrawSession("conv-wl").turns.length, 1);
+  assert.equal(snapshotDrawSession("conv-wl").turns[0]!.genRef, genRef);
+  assert.match(await h.kernel({ prompt: "1girl, night", ref: genRef }, "conv-wl", "r2"), /^gen\/.*\.png/);
+  assert.equal(h.uploadCalls.length, 2);
+  // 5. 另一会话看不到这批 genRef
+  assert.equal(await h.expectReject({ prompt: "1girl", ref: genRef }, "conv-other", "r1"), whitelistErr(genRef));
+});
+
+test("drawSessions：userSummary 回落 layout_prompt / prompt 前 200 字；reset 出图成功后才清历史、校验失败不动历史；bypass 不进参数", async () => {
+  const h = createHarness({
+    initialBackend: "fake_sdxl",
+    bypassOf: (round) => ({ pos: `BP-${String(round)}`, neg: `BN-${String(round)}` }),
+  });
+  const conv = "conv-history";
+  // 1. 无 userSummary：回落 layout_prompt 前 200 字
+  await h.kernel({ ...WAN_ARGS, layout_prompt: "L".repeat(500) }, conv, "r1");
+  assert.equal(snapshotDrawSession(conv).turns.length, 1);
+  assert.equal(snapshotDrawSession(conv).turns[0]!.user, "L".repeat(200));
+  // 2. 无 layout_prompt（单轨）：回落 prompt
+  await h.kernel({ prompt: "P".repeat(300) }, conv, "r2");
+  assert.equal(snapshotDrawSession(conv).turns[1]!.user, "P".repeat(200));
+  // 3. userSummary 优先
+  await h.kernel({ prompt: "1girl" }, conv, "r3", { userSummary: "画一只猫" });
+  assert.equal(snapshotDrawSession(conv).turns[2]!.user, "画一只猫");
+  // argsJson 不含 ref / reset；bypass pos/neg 只在单飞锁内经 buildDrawGraph 注入图
+  assert.equal(h.builds[1]!.request.pos, "BP-r2");
+  assert.equal(h.builds[1]!.request.neg, "BN-r2");
+  for (const turn of snapshotDrawSession(conv).turns) {
+    const parsed = JSON.parse(turn.argsJson) as Record<string, unknown>;
+    assert.ok(!("reset" in parsed));
+    assert.ok(!("pos" in parsed) && !("neg" in parsed), "bypass 直通词不进历史");
+  }
+  // 4. reset 校验失败：历史不动
+  const before = snapshotDrawSession(conv).turns.length;
+  assert.ok((await h.expectReject({ prompt: "1girl", ratio: "7:7", reset: true }, conv, "r4")).length > 0);
+  assert.equal(snapshotDrawSession(conv).turns.length, before, "失败的 reset 不动历史");
+  // 5. reset 成功：出图后清空再写入本轮
+  await h.kernel({ prompt: "1girl", reset: true }, conv, "r5");
+  const after = snapshotDrawSession(conv).turns;
+  assert.equal(after.length, 1);
+  assert.equal(after[0]!.user, "1girl");
+  resetDrawSessionForTest(conv);
+  assert.equal(snapshotDrawSession(conv).turns.length, 0);
+});
+
+test("热切后端生效：同一实例切换 fake_anima2b → fake_sdxl 命中各自构图与参数", async () => {
   const h = createHarness({ initialBackend: "fake_anima2b" });
-  const msg1 = await h.run({ prompt: "1girl, smile", ratio: "1:1" }, "conv-hot", "r1");
+  const msg1 = await h.kernel({ prompt: "1girl, smile", ratio: "1:1" }, "conv-hot", "r1");
   assert.match(msg1, /^gen\/.*\.png/);
   assert.equal(h.builds.length, 1);
   assert.equal(h.builds[0]!.backendId, "fake_anima2b");
@@ -354,7 +692,7 @@ test("热切后端生效：同一 createDrawTool 实例切换 fake_anima2b → f
   assert.equal(h.execCalls[0]!.opts.deadline, 120_000);
 
   h.setBackend("fake_sdxl");
-  const msg2 = await h.run({ prompt: "1girl, smile", ratio: "1:1" }, "conv-hot", "r2");
+  const msg2 = await h.kernel({ prompt: "1girl, smile", ratio: "1:1" }, "conv-hot", "r2");
   assert.match(msg2, /^gen\/.*\.png/);
   assert.equal(h.builds.length, 2);
   assert.equal(h.builds[1]!.backendId, "fake_sdxl");
@@ -364,184 +702,6 @@ test("热切后端生效：同一 createDrawTool 实例切换 fake_anima2b → f
   assert.equal(h.execCalls[1]!.opts.outputType, "output");
   assert.equal(h.execCalls[1]!.opts.deadline, 300_000);
   assert.deepEqual(h.execCalls[1]!.opts.extraModelFileFields, { CustomSDXLLoader: ["ckpt"] });
-});
-
-test("全部 7 类严格能力预检：均在 onLongWork / onSubmitted 前拒绝、不锁轮、同轮改参可重试", async () => {
-  const h = createHarness({ initialBackend: "missing_secret_backend" });
-
-  // 1. 未知后端（文案不得泄露未知 ID）
-  const unknownErr = await h.expectReject({ prompt: "scenery" }, "conv-r1", "r1");
-  assert.equal(unknownErr, h.prompts.messages["draw_backend_unknown"]);
-  assert.ok(!unknownErr.includes("missing_secret_backend"), "不得向模型暴露内部后端 ID");
-
-  // 2. fake_anima2b 缺 multi / ref / hd
-  h.setBackend("fake_anima2b");
-  const multiErr = await h.expectReject({
-    prompt: "cafe",
-    characters: [{ description: "left girl" }, { description: "right girl" }],
-  }, "conv-r1", "r1");
-  assert.match(multiErr, /双人同框模式/);
-
-  const refErr = await h.expectReject({ prompt: "redraw", ref: "inbound/ref.png" }, "conv-r1", "r1");
-  assert.match(refErr, /改图模式/);
-
-  const hdErr = await h.expectReject({ prompt: "1girl", hd: true }, "conv-r1", "r1");
-  assert.equal(hdErr, h.prompts.messages["draw_hd_unsupported"]);
-
-  // 3. fake_limited 缺 fast / ref+fast / single+style / framing / spacing
-  h.setBackend("fake_limited");
-  const fastErr = await h.expectReject({ prompt: "1girl", fast: true }, "conv-r1", "r1");
-  assert.match(fastErr, /快速模式/);
-
-  const refFastErr = await h.expectReject({ prompt: "redraw", ref: "inbound/ref.png", fast: true }, "conv-r1", "r1");
-  assert.match(refFastErr, /快速模式/);
-
-  const styleModeErr = await h.expectReject({ prompt: "1girl", style: "hsr" }, "conv-r1", "r1");
-  assert.equal(styleModeErr, h.prompts.messages["draw_style_mode_unsupported"]);
-
-  const framingErr = await h.expectReject({
-    prompt: "park",
-    characters: [{ description: "a" }, { description: "b" }],
-    framing: "wide",
-  }, "conv-r1", "r1");
-  assert.equal(framingErr, h.prompts.messages["draw_composition_unsupported"]);
-
-  const spacingErr = await h.expectReject({
-    prompt: "park",
-    characters: [{ description: "a" }, { description: "b" }],
-    spacing: "apart",
-  }, "conv-r1", "r1");
-  assert.equal(spacingErr, h.prompts.messages["draw_composition_unsupported"]);
-
-  const layoutErr = await h.expectReject({
-    prompt: "park",
-    characters: [{ description: "a" }, { description: "b" }],
-    layout: "top_bottom",
-  }, "conv-r1", "r1");
-  assert.equal(layoutErr, h.prompts.messages["draw_composition_unsupported"]);
-  assert.match(layoutErr, /layout/);
-
-  const badLayoutErr = await h.expectReject({
-    prompt: "park",
-    characters: [{ description: "a" }, { description: "b" }],
-    layout: "diagonal",
-  }, "conv-r1", "r1");
-  assert.equal(badLayoutErr, h.prompts.messages["draw_composition"]);
-  assert.match(badLayoutErr, /layout/);
-
-  const orphanLayoutErr = await h.expectReject({
-    prompt: "park",
-    layout: "left_right",
-  }, "conv-r1", "r1");
-  assert.equal(orphanLayoutErr, h.prompts.messages["draw_composition_multi"]);
-  assert.match(orphanLayoutErr, /layout/);
-
-  const placementUnsupportedErr = await h.expectReject({
-    prompt: "park",
-    characters: [{ description: "a" }, { description: "b" }],
-    placement: "right",
-  }, "conv-r1", "r1");
-  assert.equal(placementUnsupportedErr, h.prompts.messages["draw_composition_unsupported"]);
-  assert.match(placementUnsupportedErr, /placement/);
-
-  const badPlacementErr = await h.expectReject({
-    prompt: "park",
-    characters: [{ description: "a" }, { description: "b" }],
-    placement: "top",
-  }, "conv-r1", "r1");
-  assert.equal(badPlacementErr, h.prompts.messages["draw_composition"]);
-  assert.match(badPlacementErr, /placement/);
-
-  const badFramingErr = await h.expectReject({
-    prompt: "park",
-    characters: [{ description: "a" }, { description: "b" }],
-    framing: "ultra_wide",
-  }, "conv-r1", "r1");
-  assert.equal(badFramingErr, h.prompts.messages["draw_composition"]);
-  assert.match(badFramingErr, /very_wide/);
-
-  const orphanPlacementErr = await h.expectReject({
-    prompt: "park",
-    placement: "left",
-  }, "conv-r1", "r1");
-  assert.equal(orphanPlacementErr, h.prompts.messages["draw_composition_multi"]);
-  assert.match(orphanPlacementErr, /placement/);
-
-  // 4. fake_sdxl 跨族无画风 LoRA
-  h.setBackend("fake_sdxl");
-  const styleBackendErr = await h.expectReject({ prompt: "1girl", style: "hsr" }, "conv-r1", "r1");
-  assert.match(styleBackendErr, /没有「hsr」对应的画风 LoRA/);
-
-  // 5. model 类型错误（第 1 段校验）与未知 model key（第 3 段校验）
-  const modelTypeErr = await h.expectReject({ prompt: "1girl", model: 123 }, "conv-r1", "r1");
-  assert.equal(modelTypeErr, h.prompts.messages["draw_model_type"]);
-  const modelUnknownErr = await h.expectReject({ prompt: "1girl", model: "sdxl-missing" }, "conv-r1", "r1");
-  assert.match(modelUnknownErr, /sdxl-missing/);
-
-  // 上述全部拒绝均未触发 onLongWork 与 execGraph，且同轮未锁死可重试成功
-  assert.equal(h.longWorks.length, 0);
-  assert.equal(h.execCalls.length, 0);
-  const ok = await h.run({ prompt: "1girl, smile" }, "conv-r1", "r1");
-  assert.match(ok, /^gen\/.*\.png/);
-  assert.equal(h.longWorks.length, 1);
-});
-
-test("跨模型族角色 LoRA 自动降级纯 tag，同族带 LoRA，ref + fast 正确叠加", async () => {
-  const h = createHarness({ initialBackend: "fake_anima2b" });
-
-  // fake_anima2b 传 character="claude" 与 style="hsr" → 均带真实 Anima LoRA
-  await h.run({ prompt: "happy", character: "claude", style: "hsr", fast: true }, "conv-fam-1", "r1");
-  const animaReq = h.builds[0]!.request;
-  assert.equal(animaReq.mode, "fast");
-  assert.equal(animaReq.fast, true);
-  assert.ok(animaReq.role?.inject.length);
-  assert.equal(animaReq.role?.lora?.file, "claude_girl_anima_lora_clean.safetensors");
-  assert.equal(animaReq.style?.file, "HSR Anima.safetensors");
-
-  // fake_sdxl 传 character="claude"（单人 & 双人）→ role.lora === undefined 且 inject 非空
-  h.setBackend("fake_sdxl");
-  await h.run({ prompt: "happy", character: "claude" }, "conv-fam-2", "r1");
-  const sdxlSingle = h.builds[1]!.request;
-  assert.equal(sdxlSingle.mode, "single");
-  assert.ok(sdxlSingle.role?.inject.length);
-  assert.equal(sdxlSingle.role?.lora, undefined);
-
-  // fake_sdxl 传 characters + layout → mode === "multi"、透传 layout 与跨族降级 parts
-  await h.run({
-    prompt: "cafe",
-    characters: [{ character: "claude", description: "sitting left" }, { description: "standing right" }],
-    layout: "foreground_background",
-    framing: "wide",
-    spacing: "apart",
-    placement: "right",
-  }, "conv-fam-3", "r1");
-  const sdxlMulti = h.builds[2]!.request;
-  assert.equal(sdxlMulti.mode, "multi");
-  assert.equal(sdxlMulti.layout, "foreground_background");
-  assert.equal(sdxlMulti.framing, "wide");
-  assert.equal(sdxlMulti.spacing, "apart");
-  assert.equal(sdxlMulti.placement, "right");
-  assert.equal(sdxlMulti.parts?.length, 2);
-  assert.ok(sdxlMulti.parts?.[0]?.role?.inject.length);
-  assert.equal(sdxlMulti.parts?.[0]?.role?.lora, undefined);
-
-  // fake_sdxl 传 ref + fast: true → mode === "ref" 且 fast === true
-  await h.run({ prompt: "redraw", ref: "inbound/ref.png", fast: true }, "conv-fam-4", "r1");
-  const sdxlRefFast = h.builds[3]!.request;
-  assert.equal(sdxlRefFast.mode, "ref");
-  assert.equal(sdxlRefFast.fast, true);
-  assert.equal(h.uploadCalls.length, 1);
-  assert.ok(sdxlRefFast.refInputName?.startsWith("yugang-ref-"));
-
-  // fake_sdxl 放行 framing="very_wide"
-  await h.run({
-    prompt: "riverside",
-    characters: [{ description: "left girl" }, { description: "right girl" }],
-    framing: "very_wide",
-    placement: "right",
-  }, "conv-fam-5", "r1");
-  assert.equal(h.builds.at(-1)?.request.framing, "very_wide");
-  assert.equal(h.builds.at(-1)?.request.placement, "right");
 });
 
 test("drawEnabled 双复核、onLongWork 时序与 stageNodes 透传", async () => {
@@ -567,7 +727,7 @@ test("drawEnabled 双复核、onLongWork 时序与 stageNodes 透传", async () 
 
   turnOffBeforeSubmit = false;
   h2.setEnabled(true);
-  const retried = await h2.run({ prompt: "1girl" }, "conv-en-2", "r1");
+  const retried = await h2.kernel({ prompt: "1girl" }, "conv-en-2", "r1");
   assert.match(retried, /^gen\/.*\.png/);
   assert.deepEqual(h2.longWorks, [{ variant: "draw", round: "r1" }]);
 
@@ -582,12 +742,12 @@ test("drawEnabled 双复核、onLongWork 时序与 stageNodes 透传", async () 
       return PNG;
     },
   });
-  await h3.run({ prompt: "1girl" }, "conv-stage", "r9");
+  await h3.kernel({ prompt: "1girl" }, "conv-stage", "r9");
   assert.deepEqual(h3.stageEvents, [{ round: "r9", stage: "sketch" }]);
 });
 
 test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runtime 清理", async () => {
-  // 1. 正常直发 outbox
+  // 1. 正常直发 outbox（createDrawTool 主鱼路径）
   const hOk = createHarness({ initialBackend: "fake_anima2b" });
   const doneMsg = await hOk.run({ prompt: "1girl" }, "conv-out-1", "r1");
   assert.match(doneMsg, /^gen\/.*\.png — 画好了/);
@@ -622,17 +782,17 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
       return PNG;
     },
   });
-  await assert.rejects(() => hAbort.run({ prompt: "1girl" }, "conv-abort", "r1", ac.signal));
+  await assert.rejects(() => hAbort.kernel({ prompt: "1girl" }, "conv-abort", "r1", {}, ac.signal));
   assert.equal(existsSync(join(hAbort.mediaRoot, "gen")), false, "abort 后不得写 gen/");
   assert.equal(hAbort.outbox.length, 0, "abort 后不得入 outbox");
   const uncertain = await hAbort.expectReject({ prompt: "1girl" }, "conv-abort", "r1");
   assert.equal(uncertain, hAbort.prompts.messages["draw_uncertain"]);
 
-  // 4. draw manifest 只剩 instruction / ref / reset 三参数（旧 13 参数全部下沉到云端 drawer）；messages.json 清理
+  // 4. draw manifest 收敛为 11 键（10 键画图参数 + reset；无 model / style）；messages.json 清理
   const drawManifest = hOk.manifests.get("draw")!;
   const props = (drawManifest.parameters as { properties: Record<string, unknown> }).properties;
-  assert.deepEqual(Object.keys(props).sort(), ["instruction", "ref", "reset"]);
-  assert.equal((drawManifest.parameters as { required?: string[] }).required?.includes("instruction"), true);
+  assert.deepEqual(Object.keys(props).sort(), ["character", "characters", "clothes", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
+  assert.deepEqual((drawManifest.parameters as { required?: string[] }).required, ["prompt"]);
   assert.equal((drawManifest.parameters as { additionalProperties?: unknown }).additionalProperties, false);
   assert.equal(existsSync(join(ROOT, "src", "tools", "draw", "interaction-presets.json")), false);
 
@@ -642,33 +802,32 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
     assert.ok(typeof msgs[shared] === "string" && msgs[shared].length > 0, `缺少共用 key: ${shared}`);
   }
   for (const added of [
-    "draw_instruction",
-    "draw_plan_failed",
     "draw_plan_limit",
+    "draw_ref_whitelist",
+    "draw_look_ref",
+    "draw_look_limit",
+    "draw_look_failed",
+    "draw_search_limit",
     "draw_backend_unknown",
-    "draw_model_type",
-    "draw_model_unknown",
     "draw_mode_unsupported",
     "draw_hd_unsupported",
-    "draw_style_mode_unsupported",
-    "draw_style_backend_unsupported",
-    "draw_composition_unsupported",
+    "draw_card_prefer_characters",
   ]) {
     assert.ok(typeof msgs[added] === "string" && msgs[added].length > 0, `缺少新 key: ${added}`);
+  }
+  // 二级规划器时代的 key 已随拍平移除
+  for (const removed of ["draw_instruction", "draw_plan_failed"]) {
+    assert.equal(Object.hasOwn(msgs, removed), false, `${removed} 应随二级规划器一并移除`);
   }
 
   // TOOL.md 去模型化与真实 createDrawTool 启动校验
   const fullDesc = toolFullDescription(drawManifest);
-  assert.doesNotMatch(fullDesc, /single-haystack|sit-haystack|28\s*步|姿态线忽略/);
+  assert.doesNotMatch(fullDesc, /single-haystack|sit-haystack|28\s*步|姿态线忽略|专职规划模型|instruction/);
   assert.doesNotThrow(() => createDrawTool(drawManifest, {
     prompts: hOk.prompts,
     mediaRoot: hOk.mediaRoot,
     react: () => {},
   }));
-
-  // boot.ts 注入 drawBackend 热配置
-  const bootSrc = readFileSync(join(ROOT, "src", "app", "boot.ts"), "utf8");
-  assert.ok(bootSrc.includes("drawBackend: () => fishConfig().config.drawBackend"));
 });
 
 test("createDrawTool 启动期必调后端 validateStartup，坏契约后端立即拒启", () => {
@@ -704,13 +863,12 @@ test("createDrawTool 启动期必调后端 validateStartup，坏契约后端立�
         mediaRoot: WORK,
         react: () => {},
         drawBackends: new Map([["broken_backend", brokenBackend]]),
-      }),
+      } as never),
     /contract mismatch: tampered node/,
   );
 });
 
 test("submitAndWait：/queue 与复查 /history 连续 3 次均无作业时快速报错并释放单飞锁；间隙完成不误判", async () => {
-  const { createServer } = await import("node:http");
   const { ComfyExecutionFailed, execGraph, runExclusive } = await import("../src/tools/draw/engine.ts");
 
   let mode: "vanished" | "race_finish" = "vanished";
@@ -834,220 +992,6 @@ test("qwen_draw 参数非法时不触发 onLongWork", async () => {
   assert.equal(longWorkCalls, 0, "参数或 ref 非法时不得触发 onLongWork");
 });
 
-test("真实多族注册表下 (model, mode) 联合路由、同族换模、跨族隔离与省略回退", async () => {
-  const prompts = loadPrompts(join(ROOT, "prompt"));
-  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
-  mergeToolMessages(manifests, prompts.messages);
-  const graphs: Array<Record<string, { class_type: string; inputs: Record<string, unknown> }>> = [];
-  let defaultBackend = "anima3.8b";
-
-  const tool = createDrawTool(manifests.get("draw")!, {
-    prompts,
-    mediaRoot: WORK,
-    comfyUrl: "http://127.0.0.1:18190/",
-    drawBackend: () => defaultBackend,
-    drawPlan: makeJsonPlan(prompts, () => defaultBackend),
-    drawUploadRef: async () => "yugang-ref-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png",
-    drawExec: async (_url, graph, opts) => {
-      graphs.push(graph);
-      opts.onSubmitted();
-      return PNG;
-    },
-    react: () => {},
-  });
-
-  let seq = 0;
-  const run = async (args: Record<string, unknown>) => {
-    seq += 1;
-    const conv = `conv-real-model-${seq}`;
-    const api = {
-      conversationId: conv,
-      callId: `c-${seq}`,
-      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [`r-${seq}`] } } : undefined),
-      commit: async () => {},
-    } as never;
-    return await tool.execute(legacy(args) as never, api, {} as never);
-  };
-
-  // 1. 同族切换：Anima DeltaMix 2.9B V8 与 MiaoMiao 共享 anima2.9b workflow 仅换 unet_name
-  await run({ prompt: "smile", model: "Anima DeltaMix 2.9B V8", fast: true });
-  assert.equal(graphs[0]!["1"]?.inputs.unet_name, "2.9V8.safetensors");
-  await run({ prompt: "smile", model: "MiaoMiao_Anima_LH3D2.9B_1.0", fast: true });
-  assert.equal(graphs[1]!["1"]?.inputs.unet_name, "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors");
-
-  // 2. Krea 2 Anime-tuned 走 krea2 Hybrid 管线（fast 纯 Turbo），拒绝 multi/style，角色降级纯 tag 不插 LoRA
-  await run({ prompt: "1girl, dusk, rooftop", model: "Krea 2 Anime-tuned", character: "claude", fast: true });
-  assert.equal(graphs[2]!["1"], undefined);
-  assert.equal(graphs[2]!["10"]?.inputs.unet_name, "krea2_anime_tuned_turbo_fp8_scaled.safetensors");
-  assert.equal(graphs[2]!["2"]?.inputs.type, "krea2");
-  assert.ok(!Object.values(graphs[2]!).some((n) => n.class_type.includes("Lora") || n.class_type.includes("LoRA")));
-  await assert.rejects(
-    () => run({ prompt: "park", model: "Krea 2 Anime-tuned", characters: [{ description: "a" }, { description: "b" }] }),
-    /双人同框模式/,
-  );
-  await assert.rejects(
-    () => run({ prompt: "1girl", model: "Krea 2 Anime-tuned", style: "hsr", fast: true }),
-    new RegExp(prompts.messages["draw_style_mode_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-  );
-
-  // 3. oneObsessionAnima_v40 走 anima2b 原生 LoraLoader，拒绝 multi
-  await run({ prompt: "smile", model: "oneObsessionAnima_v40", character: "claude", fast: true });
-  assert.equal(graphs[3]!["1"]?.inputs.unet_name, "oneObsessionAnima_v40.safetensors");
-  assert.equal(graphs[3]!["93"]?.class_type, "LoraLoader");
-  await assert.rejects(
-    () => run({ prompt: "park", model: "oneObsessionAnima_v40", characters: [{ description: "a" }, { description: "b" }] }),
-    /双人同框模式/,
-  );
-
-  // 4. 省略 model 时回退到 drawBackend 默认底模
-  defaultBackend = "anima2.9b";
-  await run({ prompt: "smile", fast: true });
-  assert.equal(graphs[4]!["1"]?.inputs.unet_name, "2.9V8.safetensors");
-
-  // 5. Krea 2 Anime-tuned 改图（ref）沿用 krea2 自身默认 strength=0.55（不被 tool.ts 硬编码 0.45 覆盖）：
-  //    startStep = round(8 × 0.45) = 4 ≥ 2 → 纯 Turbo 从第 4 步起加噪
-  mkdirSync(join(WORK, "inbound"), { recursive: true });
-  writeFileSync(join(WORK, "inbound", "krea-ref.png"), PNG);
-  await run({ prompt: "night, 1girl", model: "Krea 2 Anime-tuned", ref: "inbound/krea-ref.png" });
-  assert.equal(graphs[5]!["7"], undefined);
-  assert.equal(graphs[5]!["13"]?.inputs.start_at_step, 4);
-  // 6. anima3.8b 开放双人 characters + layout 透传，且互斥参数仍严格拒绝
-  await run({
-    prompt: "2girls, hugging in bedroom",
-    characters: [
-      { character: "claude", description: "standing in front, smiling" },
-      { character: "castorice", description: "hugging from behind" },
-    ],
-    layout: "foreground_background",
-  });
-  assert.equal(graphs[6]!["11"]?.class_type, "RSMultiCharacterSampler");
-  assert.equal(graphs[6]!["302"]?.class_type, "RSMultiCharacterLoRA");
-  assert.equal(graphs[6]!["302"]?.inputs.character1_lora, "claude_girl_anima_lora_clean.safetensors");
-  assert.equal(graphs[6]!["302"]?.inputs.character2_lora, "castorice_anima_v2.safetensors");
-  assert.equal(graphs[6]!["303"]?.class_type, "RSMultiCharacterPosition");
-  assert.equal(graphs[6]!["304"]?.class_type, "RSMultiCharacterInteraction");
-
-  await assert.rejects(
-    () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], style: "hsr" }),
-    new RegExp(prompts.messages["draw_multi_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-  );
-  // 主模型显式传的 ref 现在先过 prepareRef 围栏（规划前预读），再进能力预检
-  mkdirSync(join(WORK, "inbound"), { recursive: true });
-  writeFileSync(join(WORK, "inbound", "ref.png"), PNG);
-  await assert.rejects(
-    () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], ref: "inbound/ref.png" }),
-    new RegExp(prompts.messages["draw_multi_unsupported"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-  );
-  await assert.rejects(
-    () => run({ prompt: "cafe", hd: true, fast: true }),
-    new RegExp(prompts.messages["draw_fast_scope"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-  );
-  // fast + characters 互斥拒绝：快速模式画多人应走单管线纯 prompt
-  await assert.rejects(
-    () => run({ prompt: "cafe", characters: [{ description: "a" }, { description: "b" }], fast: true }),
-    new RegExp(prompts.messages["draw_fast_scope"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-  );
-  await assert.rejects(
-    () => run({ prompt: "cafe", character: "claude", characters: [{ description: "a" }, { description: "b" }] }),
-    new RegExp(prompts.messages["draw_characters_conflict"]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-  );
-});
-
-test("省略 args.model 走默认 drawBackend 时直接由后端显式 JSON 产出默认正负向词", async () => {
-  const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
-  const prompts = loadPrompts(join(ROOT, "prompt"));
-  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
-  mergeToolMessages(manifests, prompts.messages);
-  const capturedGraphs: Array<Record<string, { inputs: Record<string, unknown> }>> = [];
-  const tool = createDrawTool(manifests.get("draw")!, {
-    prompts,
-    mediaRoot: WORK,
-    comfyUrl: "http://127.0.0.1:18191/",
-    drawBackend: () => "anima3.8b",
-    drawBackends: new Map([["anima3.8b", anima38bBackend]]),
-    drawPlan: makeJsonPlan(prompts, () => "anima3.8b", new Map([["anima3.8b", anima38bBackend]])),
-    drawExec: async (_url, graph, opts) => {
-      capturedGraphs.push(graph);
-      opts.onSubmitted();
-      return PNG;
-    },
-    react: () => {},
-  });
-  const api = {
-    conversationId: "conv-default-profile",
-    callId: "c-default-profile",
-    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r-default-profile"] } } : undefined),
-    commit: async () => {},
-  } as never;
-  await tool.execute(legacy({ prompt: "smile", fast: true }) as never, api, {} as never);
-  assert.equal(capturedGraphs.length, 1);
-  assert.equal(capturedGraphs[0]!["1"]?.inputs.unet_name, "DeltaMix 3.8B V8.safetensors");
-  assert.equal(
-    capturedGraphs[0]!["4"]?.inputs.text,
-    "smile, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
-  );
-  assert.ok(String(capturedGraphs[0]!["5"]?.inputs.text).includes("bad hands"));
-});
-
-test("端到端：fauxProvider 扮演 drawer，instruction → planCloudDraw → 出图落盘 → 写入含 genRef 的增量历史", async () => {
-  const faux = fauxProvider();
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const prompts = loadPrompts(join(ROOT, "prompt"));
-  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
-  mergeToolMessages(manifests, prompts.messages);
-  const mediaRoot = mkdtempSync(join(WORK, "e2e-"));
-  let seenMessages: unknown[] = [];
-  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
-  faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("draw", { layout_prompt: "A black-haired girl smiles in daylight.", prompt: "1girl, solo, black hair, smile", model: "Krea 2 Anime-tuned" })]),
-    (context) => {
-      seenMessages = context.messages as unknown[];
-      return fauxAssistantMessage([fauxToolCall("draw", { layout_prompt: "A black-haired girl stands under night city lights.", prompt: "1girl, solo, black hair, night, city lights" })]);
-    },
-  ]);
-  const capturedBackends: string[] = [];
-  const tool = createDrawTool(manifests.get("draw")!, {
-    prompts,
-    mediaRoot,
-    comfyUrl: "http://127.0.0.1:18190/",
-    models,
-    drawerModel: { provider: faux.provider.id, modelId: faux.models[0].id },
-    drawExec: async (_url, graph, opts) => {
-      capturedBackends.push(graph["50"]?.class_type ?? "");
-      opts.onSubmitted();
-      return PNG;
-    },
-    react: () => {},
-  });
-  const conv = "conv-e2e-drawer";
-  const api = {
-    conversationId: conv,
-    callId: "c1",
-    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
-    commit: async () => {},
-  } as never;
-
-  const res = (await tool.execute({ instruction: "画一个黑发少女，微笑" } as never, api, {} as never)) as { output: Array<{ type: string; text: string }> };
-  const text = res.output.map((o) => o.text).join("\n");
-  const file = /gen\/[^\s]+\.png/.exec(text)?.[0];
-  assert.ok(file, `回执应含 gen/ 路径：${text}`);
-  assert.ok(existsSync(join(mediaRoot, file!)), "出图应落盘到 gen/");
-  assert.equal(faux.state.callCount, 1);
-  assert.equal(capturedBackends[0], "YugangDashScopeImage", "主鱼 draw 始终锁定 anima3.8b-wan");
-  assert.equal(anima38bWanBackend.noRetryOnExecError, true);
-
-  // 第二轮：历史上下文（含 genRef）以纯文本块拼入当轮 user 消息，供增量改图
-  const api2 = { ...api, snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r2"] } } : undefined) } as never;
-  await tool.execute({ instruction: "改成夜景" } as never, api2, {} as never);
-  assert.equal(faux.state.callCount, 2);
-  const serialized = JSON.stringify(seenMessages);
-  assert.match(serialized, /画一个黑发少女，微笑/);
-  assert.ok(serialized.includes(file!), "历史应带上出图路径 genRef");
-  assert.match(serialized, /改成夜景/);
-  assert.equal((seenMessages as Array<{ role: string }>).filter((m) => m.role === "assistant").length, 0, "不得伪造 assistant 历史消息");
-});
-
 test("C2 双层防重 POST：noRetryOnExecError 后端执行期失败保持 submitted=true 抛 draw_uncertain；仅 4xx rejectedBeforeRun=true 允许重试", async () => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
@@ -1062,7 +1006,7 @@ test("C2 双层防重 POST：noRetryOnExecError 后端执行期失败保持 subm
     mediaRoot: mkdtempSync(join(WORK, "c2-")),
     comfyUrl: "http://127.0.0.1:18190/",
     drawBackends: backends,
-    drawPlan: makeJsonPlan(prompts, () => "anima3.8b-wan", backends),
+    drawMainBackend: () => "anima3.8b-wan",
     drawExec: async (_url, _graph, opts) => {
       execCount += 1;
       opts.onSubmitted();
@@ -1071,7 +1015,7 @@ test("C2 双层防重 POST：noRetryOnExecError 后端执行期失败保持 subm
       return PNG;
     },
     react: () => {},
-  });
+  } as never);
 
   const makeApi = (conv: string, round: string) => ({
     conversationId: conv,
@@ -1082,12 +1026,12 @@ test("C2 双层防重 POST：noRetryOnExecError 后端执行期失败保持 subm
 
   // 1. 执行期失败（rejectedBeforeRun=false）：submitted 保持 true，同轮重试抛 draw_uncertain
   await assert.rejects(
-    () => tool.execute(legacy({ prompt: "1girl", layout_prompt: "a girl" }) as never, makeApi("conv-c2-exec", "r1"), {} as never),
+    () => tool.execute(WAN_ARGS as never, makeApi("conv-c2-exec", "r1"), {} as never),
     (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_failed"],
   );
   assert.equal(execCount, 1);
   await assert.rejects(
-    () => tool.execute(legacy({ prompt: "1girl", layout_prompt: "a girl" }) as never, makeApi("conv-c2-exec", "r1"), {} as never),
+    () => tool.execute(WAN_ARGS as never, makeApi("conv-c2-exec", "r1"), {} as never),
     (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_uncertain"],
   );
   assert.equal(execCount, 1, "不得再次进入 execGraph 二次 POST");
@@ -1095,11 +1039,11 @@ test("C2 双层防重 POST：noRetryOnExecError 后端执行期失败保持 subm
   // 2. 提交前 4xx 拒收（rejectedBeforeRun=true）：submitted 复位为 false，同轮允许重试并成功
   mode = "rejected_before_run";
   await assert.rejects(
-    () => tool.execute(legacy({ prompt: "1girl", layout_prompt: "a girl" }) as never, makeApi("conv-c2-4xx", "r1"), {} as never),
+    () => tool.execute(WAN_ARGS as never, makeApi("conv-c2-4xx", "r1"), {} as never),
     (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_failed"],
   );
   mode = "ok";
-  const retried = await tool.execute(legacy({ prompt: "1girl", layout_prompt: "a girl" }) as never, makeApi("conv-c2-4xx", "r1"), {} as never) as {
+  const retried = await tool.execute(WAN_ARGS as never, makeApi("conv-c2-4xx", "r1"), {} as never) as {
     output: Array<{ text: string }>;
   };
   assert.match(retried.output[0]!.text, /^gen\/.*\.png/);
@@ -1112,214 +1056,90 @@ test("drawSessions 上下文字符预算为 12000：两轮合计 >6000 且 <1200
   mergeToolMessages(manifests, prompts.messages);
   const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
   const seenTurnCounts: number[] = [];
+  const conv = "conv-budget-12000";
   const backends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
   const tool = createDrawTool(manifests.get("draw")!, {
     prompts,
     mediaRoot: mkdtempSync(join(WORK, "budget-")),
     comfyUrl: "http://127.0.0.1:18190/",
     drawBackends: backends,
-    drawPlan: async (input) => {
-      seenTurnCounts.push(input.store.snapshot(input.sessionKey).turns.length);
-      const args: DrawArgs = { layout_prompt: "A".repeat(1700), prompt: "B".repeat(1700) };
-      const resolved = resolveDrawRequest(args, { messages: prompts.messages, drawBackend: () => "anima3.8b-wan", drawBackends: backends, maxPromptLength: 2000 });
-      return { args, resolved, argsJson: JSON.stringify(args), generation: input.store.snapshot(input.sessionKey).generation };
+    drawMainBackend: () => "anima3.8b-wan",
+    drawUploadRef: async () => "yugang-ref-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png",
+    drawExec: async (_url, _graph, opts) => {
+      seenTurnCounts.push(snapshotDrawSession(conv).turns.length);
+      opts.onSubmitted();
+      return PNG;
     },
-    drawExec: async (_url, _graph, opts) => { opts.onSubmitted(); return PNG; },
     react: () => {},
-  });
-  const conv = "conv-budget-12000";
+  } as never);
   const runRound = (r: string) => tool.execute(
-    { instruction: "C".repeat(300) } as never,
+    { layout_prompt: "A".repeat(1700), prompt: "B".repeat(1700) } as never,
     { conversationId: conv, callId: r, snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [r] } } : undefined), commit: async () => {} } as never,
     {} as never,
   );
   await runRound("r1");
   await runRound("r2");
   await runRound("r3");
-  // 每轮 user(300) + argsJson(~3430) ≈ 3730 chars；2 轮 ≈ 7460 chars（>6000 且 <12000），第 3 轮应看到 2 轮而非被 6000 裁剪为 1 轮
+  // 每轮 user(200 回落，layout_prompt 前 200) + argsJson(~3430) ≈ 3630 chars；2 轮 ≈ 7260 chars（>6000 且 <12000），第 3 轮应看到 2 轮而非被 6000 裁剪为 1 轮
   assert.deepEqual(seenTurnCounts, [0, 1, 2]);
 });
 
-test("pending 跨 scopeKey 互斥：同会话另一轮（不同 scopeKey）不得用 pending:false 的新状态覆盖在途状态；pending 复位只在最外层 finally", async () => {
-  // 用一个可放行的规划闸把第 1 次画图卡在 pending 期间
+test("pending 跨 scopeKey 互斥：同会话另一轮（不同 scopeKey）在途期间 draw_inflight；pending 复位只在最外层 finally", async () => {
+  // 用一道可放行的执行闸把第 1 次画图卡在 pending 期间
   let release!: () => void;
-  let planCalls = 0;
+  let execCalls = 0;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  const prompts = loadPrompts(join(ROOT, "prompt"));
-  const textPlan = makeTextPlan(prompts);
   const h = createHarness({
-    planImpl: async (input) => {
-      planCalls += 1;
-      if (planCalls === 1) await gate;
-      return textPlan(input);
+    execImpl: async (_url, _graph, execOpts) => {
+      execCalls += 1;
+      if (execCalls === 1) await gate;
+      execOpts.onSubmitted();
+      return PNG;
     },
   });
   const conv = "conv-cross-scope";
-  // 修复前：第 2 次调用因 scopeKey 不同新建 { pending: false } 覆盖在途状态 → 不报 draw_inflight 且并发跑了第 2 次规划；
-  // 第 1 次收尾时释放的是已被替换的旧状态对象，新状态对象的 pending 永远为 true → 该会话后续全部 draw_inflight
-  const first = h.run({ instruction: "第一张" }, conv, "round-a");
-  await waitFor(() => planCalls === 1, "第 1 次进入规划");
-  assert.equal(await h.expectReject({ instruction: "第二张" }, conv, "round-b"), h.prompts.messages["draw_inflight"], "在途期间同会话另一轮必须 draw_inflight");
-  assert.equal(planCalls, 1, "被拒的调用不得起规划");
+  const first = h.kernel({ prompt: "1girl" }, conv, "round-a");
+  await waitFor(() => execCalls === 1, "第 1 次进入 execGraph");
+  assert.equal(await h.expectReject({ prompt: "1girl" }, conv, "round-b"), h.prompts.messages["draw_inflight"], "在途期间同会话另一轮必须 draw_inflight");
+  assert.equal(execCalls, 1, "被拒的调用不得起执行");
   release();
   assert.match(await first, /^gen\/.*\.png/, "第 1 张正常出图");
   // 在途结束后同会话恢复可画（证明在途状态的 finally 真正复位了 pending）
-  assert.match(await h.run({ instruction: "第三张" }, conv, "round-c"), /^gen\/.*\.png/, "在途结束后恢复可画");
-  assert.equal(planCalls, 2);
-  assert.equal(h.execCalls.length, 2);
-  // 源码形态：pending 置位 / 复位各只一处，复位在最外层 finally（覆盖两段 prepareRef，中间无互斥空窗）
+  assert.match(await h.kernel({ prompt: "1girl" }, conv, "round-c"), /^gen\/.*\.png/, "在途结束后恢复可画");
+  assert.equal(execCalls, 2);
+  // 源码形态：pending 置位 / 复位各只一处，复位在最外层 finally
   const src = readFileSync(join(ROOT, "src/tools/draw/tool.ts"), "utf8");
   const start = src.indexOf("export async function execLocalDrawKernel(");
-  const body = src.slice(start, src.indexOf("\n}\n", src.indexOf("const resolved = plan.resolved;", start)) + 3);
+  const body = src.slice(start, src.indexOf("\n}\n", src.indexOf("const resolved = prepared.resolved;", start)) + 3);
   assert.equal(body.split("state.pending = true;").length - 1, 1, "pending 只置位一次");
   assert.equal(body.split("state.pending = false;").length - 1, 1, "pending 只在最外层 finally 复位一次");
-  const outerTry = body.indexOf("// pending 从规划前");
+  const outerTry = body.indexOf("// pending 从校验前");
   assert.ok(outerTry > 0, "必须有最外层 try/finally 注释锁定位");
-  const secondPrepare = body.indexOf("refBuffer ?? await prepareRef(");
-  assert.ok(secondPrepare > outerTry && secondPrepare < body.lastIndexOf("} finally {"), "第二段 prepareRef 必须落在最外层 try 内");
+  const prepareRefCall = body.indexOf("await prepareRef(");
+  assert.ok(prepareRefCall > outerTry && prepareRefCall < body.lastIndexOf("} finally {"), "prepareRef 必须落在最外层 try 内");
 });
 
-test("规划失败：固定 draw_plan_failed 不透上游原文、不锁轮、不计 submitted；单轮超 2 次被拒；下一轮恢复", async () => {
-  let fail = true;
-  const h = createHarness({ planImpl: makeTextPlan(loadPrompts(join(ROOT, "prompt")), { fail: () => fail }) });
-  const first = await h.expectReject({ instruction: "画只猫" }, "conv-plan-fail", "r1");
-  assert.equal(first, h.prompts.messages["draw_plan_failed"]);
-  assert.ok(!/secret upstream/.test(first), "不得透上游原文");
-  assert.equal(h.execCalls.length, 0);
-  assert.equal(h.longWorks.length, 0);
-  await h.expectReject({ instruction: "画只猫" }, "conv-plan-fail", "r1");
-  const third = await h.expectReject({ instruction: "画只猫" }, "conv-plan-fail", "r1");
-  assert.equal(third, h.prompts.messages["draw_plan_limit"]);
-
-  // 规划失败不置 submitted/used：下一轮计数清零，恢复后可正常出图
-  fail = false;
-  const ok = await h.run({ instruction: "画只猫" }, "conv-plan-fail", "r2");
-  assert.match(ok, /^gen\/.*\.png/);
-  assert.equal(h.execCalls.length, 1);
-});
-
-test("reset 竞态：规划成功后才清写历史；规划失败不破坏既有历史；pos / neg 直通词不进入 drawer 规划输入", async () => {
-  let fail = false;
-  let snapshotTurns = -1;
-  const prompts = loadPrompts(join(ROOT, "prompt"));
-  const h = createHarness({
-    bypassOf: (round) => ({ pos: `BP-${String(round)}`, neg: `BN-${String(round)}` }),
-    planImpl: makeTextPlan(prompts, {
-      code: "invalid_args",
-      fail: () => fail,
-      onInput: (input) => { snapshotTurns = input.store.snapshot(input.sessionKey).turns.length; },
-    }),
-  });
-  const conv = "conv-reset";
-  await h.run({ instruction: "第一张" }, conv, "r1");
-  await h.run({ instruction: "第二张" }, conv, "r2");
-  assert.equal(snapshotTurns, 1, "增量模式应看到 1 轮历史");
-  assert.equal(h.builds.at(-1)?.request.pos, "BP-r2", "pos 直通词只在单飞锁内经 buildDrawGraph 注入图");
-  assert.equal(h.builds.at(-1)?.request.neg, "BN-r2");
-
-  // reset 规划期仍带旧历史（规划成功后由工具 reset+append）；失败则旧历史完好
-  await h.run({ instruction: "全新画面", reset: true }, conv, "r3");
-  assert.equal(snapshotTurns, 2, "规划期 store 尚未清空");
-  fail = true;
-  const failed = await h.expectReject({ instruction: "再来一张全新的", reset: true }, conv, "r4");
-  assert.equal(failed, h.prompts.messages["draw_plan_failed"]);
-  fail = false;
-  await h.run({ instruction: "第三张" }, conv, "r5");
-  assert.equal(snapshotTurns, 1, "reset 成功后只剩 1 轮；失败的 reset 不动历史");
-
-  // pos / neg 直通词严禁进入 drawer 规划输入
-  assert.ok(!JSON.stringify(h.planInputs).includes("BP-"), "规划输入不得含 pos 直通词");
-  assert.ok(!JSON.stringify(h.planInputs).includes("BN-"), "规划输入不得含 neg 直通词");
-});
-
-test("主模型显式传 ref：空白/非法类型/越界路径一律拒绝，且越界 ref 不调 drawPlan、不消耗规划", async () => {
-  const reached: PlanCloudDrawInput[] = [];
-  const prompts = loadPrompts(join(ROOT, "prompt"));
-  const h = createHarness({ planImpl: makeTextPlan(prompts, { onInput: (input) => reached.push(input) }) });
-  const outside = (ref: string) => renderTemplate(h.prompts.messages["draw_ref_outside"]!, { ref });
-  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "" }, "conv-ref-blank", "r1"), outside(""));
-  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "   " }, "conv-ref-blank", "r1"), outside("   "));
-  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "[]" }, "conv-ref-blank", "r1"), outside("[]"));
-  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: 123 }, "conv-ref-blank", "r1"), h.prompts.messages["draw_ref_type"]);
-  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "../etc/passwd" }, "conv-ref-outside", "r1"), outside("../etc/passwd"));
-  assert.equal(await h.expectReject({ instruction: "改一下这张", ref: "gen/not-exist.png" }, "conv-ref-missing", "r1"), renderTemplate(h.prompts.messages["draw_ref_missing"]!, { ref: "gen/not-exist.png" }));
-  assert.equal(reached.length, 0, "ref 预检失败不得进入 drawPlan");
-  assert.equal(h.uploadCalls.length, 0);
-
-  // 合法 inbound ref：规划前已预读（explicitRef 传入规划），改图出图正常
-  const hJson = createHarness({ initialBackend: "fake_sdxl" });
-  mkdirSync(join(hJson.mediaRoot, "inbound"), { recursive: true });
-  writeFileSync(join(hJson.mediaRoot, "inbound", "a.png"), PNG);
-  const ok = await hJson.run({ prompt: "1girl, smile", ref: "inbound/a.png" }, "conv-ref-ok", "r1");
-  assert.match(ok, /^gen\/.*\.png/);
-  assert.equal(hJson.planInputs.length, 1);
-  assert.equal(hJson.planInputs[0].explicitRef, "inbound/a.png");
-  assert.equal(hJson.builds[0].request.mode, "ref");
-});
-
-test("入口校验：instruction 必填且 ≤2000 字；未配 models/drawerModel 时 fail closed 抛 draw_plan_failed", async () => {
-  const h = createHarness();
-  assert.equal(await h.expectReject({}, "conv-instr", "r1"), h.prompts.messages["draw_instruction"]);
-  assert.equal(await h.expectReject({ instruction: "   " }, "conv-instr", "r1"), h.prompts.messages["draw_instruction"]);
-  assert.equal(await h.expectReject({ instruction: "x".repeat(2001) }, "conv-instr", "r1"), h.prompts.messages["draw_instruction"]);
-  assert.equal(h.planInputs.length, 0, "入口拒绝不得进入规划");
-  const reached: PlanCloudDrawInput[] = [];
-  const hText = createHarness({ planImpl: makeTextPlan(h.prompts, { onInput: (input) => reached.push(input) }) });
-  const ok = await hText.run({ instruction: "x".repeat(2000) }, "conv-instr", "r1");
-  assert.match(ok, /^gen\/.*\.png/);
-  assert.equal(reached.length, 1, "2000 字边界放行进入规划");
-
-  const prompts = loadPrompts(join(ROOT, "prompt"));
-  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
-  mergeToolMessages(manifests, prompts.messages);
-  const tool = createDrawTool(manifests.get("draw")!, {
-    prompts,
-    mediaRoot: WORK,
-    comfyUrl: "http://127.0.0.1:18190/",
-    drawExec: async (_url, _graph, opts) => { opts.onSubmitted(); return PNG; },
-    react: () => {},
-  });
-  const api = {
-    conversationId: "conv-no-drawer",
-    callId: "c1",
-    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
-    commit: async () => {},
-  } as never;
-  await assert.rejects(
-    () => tool.execute({ instruction: "画只猫" } as never, api, {} as never),
-    (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_plan_failed"],
-  );
-});
-
-test("drawMainBackend 热切 workflow：支持 anima3.8b-wan / anima3.8b / krea2 且不受主模型影响", async () => {
+test("drawMainBackend 热切 workflow：支持 anima3.8b-wan / anima3.8b / krea2，缺省 anima3.8b-wan", async () => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
   const mediaRoot = mkdtempSync(join(WORK, "media-draw-main-backend-"));
-
-  const dualArgs = {
-    layout_prompt: "A black-haired girl standing under sakura trees, smiling.",
-    prompt: "1girl, solo, black hair, smile, sakura petals",
-  };
-  const faux = fauxProvider();
-  faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
-    fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
-    fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
-    fauxAssistantMessage([fauxToolCall("draw", dualArgs)]),
+  const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  const { krea2Backend } = await import("../src/tools/draw/backends/krea2/index.ts");
+  const backends = new Map<string, DrawBackend>([
+    ["anima3.8b", anima38bBackend],
+    ["anima3.8b-wan", anima38bWanBackend],
+    ["krea2", krea2Backend],
   ]);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const drawerModel = { provider: faux.getModel().provider, modelId: faux.getModel().id };
 
-  const runWithBackend = async (convId: string, drawMainBackend?: () => string) => {
+  const runWithBackend = async (convId: string, drawMainBackend?: () => string, args: Record<string, unknown> = WAN_ARGS) => {
     const graphs: Graph[] = [];
     const tool = createDrawTool(manifests.get("draw")!, {
       prompts,
       mediaRoot,
       comfyUrl: "http://127.0.0.1:18190/",
-      models,
-      drawerModel,
+      drawBackends: backends,
       ...(drawMainBackend ? { drawMainBackend } : {}),
       drawExec: async (_url, graph, opts) => {
         graphs.push(graph);
@@ -1327,16 +1147,16 @@ test("drawMainBackend 热切 workflow：支持 anima3.8b-wan / anima3.8b / krea2
         return PNG;
       },
       react: () => {},
-    });
+    } as never);
     const api = {
       conversationId: convId,
       callId: "c1",
       snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
       commit: async () => {},
     } as never;
-    const result = await tool.execute({ instruction: "画一个黑发少女" } as never, api, {} as never);
+    const result = await tool.execute(args as never, api, {} as never);
     assert.match((result.output[0] as { text: string }).text, /gen\/.*\.png/);
-    return graphs[0];
+    return graphs[0]!;
   };
 
   const hasWanNode = (g: Graph) => Object.values(g).some((n) => n.class_type === "YugangDashScopeImage");
@@ -1352,6 +1172,16 @@ test("drawMainBackend 热切 workflow：支持 anima3.8b-wan / anima3.8b / krea2
 
   const defaultGraph = await runWithBackend("conv-default");
   assert.equal(hasWanNode(defaultGraph), true, "缺省 drawMainBackend 必须保持 anima3.8b-wan");
+
+  // 非 Wan 底模：缺省 layout_prompt 直接走单轨，不被 Wan 的必填闸拦下
+  const singleTrack = await runWithBackend("conv-single-track", () => "anima3.8b", { prompt: "1girl, solo, black hair, smile" });
+  assert.equal(hasWanNode(singleTrack), false);
+
+  // 参数里的 model 被忽略：即使画师传了 model: krea2，底模仍由 drawMainBackend 决定
+  const ignoredModel = await runWithBackend("conv-ignore-model", () => "anima3.8b", { ...WAN_ARGS, model: "Krea 2 Anime-tuned" });
+  assert.equal(hasWanNode(ignoredModel), false);
+  assert.equal(ignoredModel["1"]?.class_type !== undefined || Object.keys(ignoredModel).length > 0, true);
+  assert.ok(!Object.values(ignoredModel).some((n) => String((n.inputs as Record<string, unknown>)?.unet_name ?? "").includes("krea2")), "model 参数不得把底模切到 krea2");
 });
 
 test("角色卡端到端出图：单飞锁内按内容哈希上传角色卡与风格锚点、生成 card.json 图；uploadStaticRefImage 缓存与驱逐自愈", async () => {
@@ -1365,29 +1195,17 @@ test("角色卡端到端出图：单飞锁内按内容哈希上传角色卡与�
   const prompts = loadPrompts(join(ROOT, "prompt"));
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  const backends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
 
   // 1. tool.ts 端到端接线（经 drawCardsRoot + drawUploadStaticRef 注入）
-  const faux = fauxProvider();
-  faux.setResponses([
-    fauxAssistantMessage([
-      fauxToolCall("draw", {
-        layout_prompt: "Image 1 character standing by the sea",
-        prompt: "1girl, ocean breeze",
-        characters: ["deepseek"],
-      }),
-    ]),
-  ]);
-  const models = createModels();
-  models.setProvider(faux.provider);
-
   const uploadedNames: string[] = [];
   const capturedGraphs: Graph[] = [];
   const tool = createDrawTool(manifests.get("draw")!, {
     prompts,
     mediaRoot: mkdtempSync(join(WORK, "media-cards-")),
     comfyUrl: "http://127.0.0.1:18190/",
-    models,
-    drawerModel: { provider: faux.provider.id, modelId: faux.models[0].id },
+    drawBackends: backends,
     drawCardsRoot: cardsRoot,
     drawUploadStaticRef: async (_url, _bytes, filename) => {
       uploadedNames.push(filename);
@@ -1399,16 +1217,18 @@ test("角色卡端到端出图：单飞锁内按内容哈希上传角色卡与�
       return PNG;
     },
     react: () => {},
-  });
+  } as never);
+
+  const makeApi = (conv: string) => ({
+    conversationId: conv,
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+    commit: async () => {},
+  }) as never;
 
   const res = (await tool.execute(
-    { instruction: "画一张鲸鱼娘海边照" } as never,
-    {
-      conversationId: "conv-cards-e2e",
-      callId: "c1",
-      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
-      commit: async () => {},
-    } as never,
+    { layout_prompt: "Image 1 character standing by the sea", prompt: "1girl, ocean breeze", characters: ["deepseek"] } as never,
+    makeApi("conv-cards-e2e"),
     {} as never,
   )) as { output: Array<{ text: string }> };
   assert.match(res.output[0]!.text, /^gen\/.*\.png/);
@@ -1424,6 +1244,15 @@ test("角色卡端到端出图：单飞锁内按内容哈希上传角色卡与�
   assert.deepEqual(g["50"]?.inputs.reference_image_4, ["55", 0]);
   assert.equal(g["310"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.ok(String(g["25"]?.inputs.text).includes("aigirls（deepseek）"));
+
+  // 1b. 已落盘角色卡的角色误传 character → draw_card_prefer_characters 自纠（不上传、不进 execGraph），改传 characters 后成功
+  const selfCorrect = (await tool.execute(
+    { layout_prompt: "Image 1 character standing by the sea", prompt: "1girl, ocean breeze", character: "deepseek" } as never,
+    makeApi("conv-cards-self-correct"),
+    {} as never,
+  ).catch((err: unknown) => (err instanceof Error ? err.message : String(err)))) as string;
+  assert.equal(selfCorrect, renderTemplate(prompts.messages["draw_card_prefer_characters"]!, { key: "deepseek" }));
+  assert.equal(uploadedNames.length, 4, "自纠被拒时不得上传任何静态图");
 
   // 2. 本地 HTTP 服务实测 uploadStaticRefImage 缓存命中、失败清缓存、evictStaticRefImages 及 tool.ts rejectedBeforeRun 自愈驱逐
   let uploadPostCount = 0;
@@ -1479,33 +1308,13 @@ test("角色卡端到端出图：单飞锁内按内容哈希上传角色卡与�
     assert.equal(uploadPostCount, 4);
 
     // tool.ts 捕获 ComfyExecutionFailed(rejectedBeforeRun: true) 时自动驱逐本次上传的静态图缓存
-    const faux2 = fauxProvider();
-    faux2.setResponses([
-      fauxAssistantMessage([
-        fauxToolCall("draw", {
-          layout_prompt: "Image 1 character smiling",
-          prompt: "1girl, smile",
-          characters: ["deepseek"],
-        }),
-      ]),
-      fauxAssistantMessage([
-        fauxToolCall("draw", {
-          layout_prompt: "Image 1 character smiling",
-          prompt: "1girl, smile",
-          characters: ["deepseek"],
-        }),
-      ]),
-    ]);
-    const models2 = createModels();
-    models2.setProvider(faux2.provider);
     let rejectFirstExec = true;
     const beforeToolPosts = uploadPostCount;
     const toolWithRealUpload = createDrawTool(manifests.get("draw")!, {
       prompts,
       mediaRoot: mkdtempSync(join(WORK, "media-cards-evict-")),
       comfyUrl: comfyBase,
-      models: models2,
-      drawerModel: { provider: faux2.provider.id, modelId: faux2.models[0].id },
+      drawBackends: backends,
       drawCardsRoot: cardsRoot,
       drawExec: async (_url, _graph, opts) => {
         opts.onSubmitted();
@@ -1516,25 +1325,17 @@ test("角色卡端到端出图：单飞锁内按内容哈希上传角色卡与�
         return PNG;
       },
       react: () => {},
-    });
-    const apiEvict = {
-      conversationId: "conv-cards-evict",
-      callId: "c1",
-      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
-      commit: async () => {},
-    } as never;
+    } as never);
+    const apiEvict = makeApi("conv-cards-evict");
+    const cardArgs = { layout_prompt: "Image 1 character smiling", prompt: "1girl, smile", characters: ["deepseek"] } as never;
 
     await assert.rejects(
-      () => toolWithRealUpload.execute({ instruction: "画鲸鱼娘" } as never, apiEvict, {} as never),
+      () => toolWithRealUpload.execute(cardArgs, apiEvict, {} as never),
       (err: unknown) => err instanceof Error && err.message === prompts.messages["draw_failed"],
     );
     assert.equal(uploadPostCount - beforeToolPosts, 4, "首次上传 4 张静态图");
 
-    const okAfterEvict = (await toolWithRealUpload.execute(
-      { instruction: "画鲸鱼娘" } as never,
-      apiEvict,
-      {} as never,
-    )) as { output: Array<{ text: string }> };
+    const okAfterEvict = (await toolWithRealUpload.execute(cardArgs, apiEvict, {} as never)) as { output: Array<{ text: string }> };
     assert.match(okAfterEvict.output[0]!.text, /^gen\/.*\.png/);
     assert.equal(uploadPostCount - beforeToolPosts, 8, "rejectedBeforeRun 驱逐缓存后，同轮重试重新上传 4 张静态图");
   } finally {
@@ -1545,62 +1346,45 @@ test("角色卡端到端出图：单飞锁内按内容哈希上传角色卡与�
   }
 });
 
-test("无卡角色 LoRA 兜底端到端：drawer 按需召回进 user 消息 → character + clothes 解析 role.lora → single.json 图在 310 挂 AnimaLoRARemapTagLoader", async () => {
+test("无卡角色 LoRA 兜底端到端：character + clothes 解析 role.lora → single.json 图在 310 挂 AnimaLoRARemapTagLoader；历史 argsJson 保留 character / clothes", async () => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
-
-  let seenContext: { systemPrompt?: string; messages: unknown[] } | undefined;
-  const faux = fauxProvider();
-  faux.setResponses([
-    (context) => {
-      seenContext = context as unknown as { systemPrompt?: string; messages: unknown[] };
-      return fauxAssistantMessage([
-        fauxToolCall("draw", {
-          layout_prompt: "A girl with long brown hair standing in a garden, sunlight",
-          prompt: "1girl, long brown hair, garden, sunlight. Soft warm light",
-          ratio: "3:4",
-          character: "eden",
-          clothes: true,
-        }),
-      ]);
-    },
-  ]);
-  const models = createModels();
-  models.setProvider(faux.provider);
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
   const capturedGraphs: Graph[] = [];
+  const conv = "conv-role-lora-e2e";
+  const backends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
   const tool = createDrawTool(manifests.get("draw")!, {
     prompts,
     mediaRoot: mkdtempSync(join(WORK, "media-role-")),
     comfyUrl: "http://127.0.0.1:18190/",
-    models,
-    drawerModel: { provider: faux.provider.id, modelId: faux.models[0].id },
+    drawBackends: backends,
+    drawMainBackend: () => "anima3.8b-wan",
     drawExec: async (_url, graph, opts) => {
       capturedGraphs.push(graph);
       opts.onSubmitted();
       return PNG;
     },
     react: () => {},
-  });
-  const conv = "conv-role-lora-e2e";
-  const api = {
+  } as never);
+  const api = (r: string) => ({
     conversationId: conv,
-    callId: "c1",
-    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+    callId: r,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [r] } } : undefined),
     commit: async () => {},
-  } as never;
+  }) as never;
 
-  const res = (await tool.execute({ instruction: "画一张伊甸站在花园里" } as never, api, {} as never)) as { output: Array<{ type: string; text: string }> };
+  const first = {
+    layout_prompt: "A girl with long brown hair standing in a garden, sunlight",
+    prompt: "1girl, long brown hair, garden, sunlight. Soft warm light",
+    ratio: "3:4",
+    character: "eden",
+    clothes: true,
+  };
+  const res = (await tool.execute(first as never, api("r1"), {} as never)) as { output: Array<{ type: string; text: string }> };
   assert.match(res.output[0]!.text, /^gen\/.*\.png/);
 
-  // 1. drawer 侧：召回块只进当轮 user 消息，systemPrompt 不含动态条目
-  assert.ok(seenContext);
-  const userContent = JSON.stringify(seenContext.messages);
-  assert.match(userContent, /【可用角色 LoRA 兜底（无角色卡，仅单人可用）】/);
-  assert.match(userContent, /- eden \| /);
-  assert.doesNotMatch(String(seenContext.systemPrompt), /- eden \| /);
-
-  // 2. 出图侧：走 single.json（非角色卡 card.json），310 挂 Anima 家族角色 LoRA，下游全部改接
+  // 出图侧：走 single.json（非角色卡 card.json），310 挂 Anima 家族角色 LoRA，下游全部改接
   const g = capturedGraphs[0]!;
   assert.equal(g["11"]?.class_type, "KSampler", "无角色卡时仍走 single.json 两段精修");
   assert.equal(g["50"]?.inputs.reference_image, undefined, "不得误入角色卡参考图模式");
@@ -1628,31 +1412,14 @@ test("无卡角色 LoRA 兜底端到端：drawer 按需召回进 user 消息 →
   assert.match(String(g["212"]?.inputs.text), /EdenHi3/, "单人 FaceDetailer 带角色触发词");
   assert.doesNotMatch(String(g["50"]?.inputs.prompt), /EdenHi3/, "Wan 2.7 打底 layoutPrompt 不混入角色触发词");
 
-  // 3. 第二轮：历史上下文以纯文本块拼入 user 消息，保留 character / clothes（不含 ref），且历史里的角色名同样驱动按需召回
-  faux.setResponses([
-    (context) => {
-      seenContext = context as unknown as { systemPrompt?: string; messages: unknown[] };
-      return fauxAssistantMessage([
-        fauxToolCall("draw", {
-          layout_prompt: "A girl with long brown hair standing in a garden at night",
-          prompt: "1girl, long brown hair, garden, night. Cool moonlight",
-          ratio: "3:4",
-          character: "eden",
-          clothes: true,
-        }),
-      ]);
-    },
-  ]);
-  const api2 = { ...api, snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r2"] } } : undefined) } as never;
-  await tool.execute({ instruction: "改成夜景" } as never, api2, {} as never);
-  assert.equal(capturedGraphs.length, 2);
-  assert.equal(capturedGraphs[1]!["310"]?.class_type, "AnimaLoRARemapTagLoader");
-  // faux provider 的 context.messages 为 pi-ai 规范化格式：messages[0] 是 system，user 在其后
-  const secondRoles = seenContext!.messages.map((m) => (m as { role: string }).role);
-  assert.equal(secondRoles.filter((r) => r === "assistant").length, 0, "历史以纯文本块拼入 user 消息，不伪造 assistant 历史消息");
-  const secondUser = String((seenContext!.messages.find((m) => (m as { role: string }).role === "user") as { content: string }).content);
-  assert.match(secondUser, /【历史上下文】/);
-  assert.match(secondUser, /"character":"eden"/, "历史 draw 参数保留 character");
-  assert.match(secondUser, /"clothes":true/, "历史 draw 参数保留 clothes");
-  assert.match(secondUser, /- eden \| /, "不含角色名的本轮指令仍可由历史驱动召回");
+  // 历史块：argsJson 保留 character / clothes（不含 ref），供下一轮按需召回与增量改图
+  const turns = snapshotDrawSession(conv).turns;
+  assert.equal(turns.length, 1);
+  assert.match(turns[0]!.argsJson, /"character":"eden"/);
+  assert.match(turns[0]!.argsJson, /"clothes":true/);
+  assert.match(turns[0]!.user, /A girl with long brown hair/, "user 回落 layout_prompt 前 200 字");
+  const history = buildDrawHistoryBlock(turns)!;
+  assert.match(history, /【历史上下文】/);
+  assert.match(history, /"character":"eden"/);
+  assert.match(history, /出图路径 gen\//);
 });

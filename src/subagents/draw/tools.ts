@@ -1,13 +1,19 @@
 /**
- * 画师子代理的内部工具表（Spec §2.2 / Plan Wave 2 Task 6）：把主鱼原先的 5 个生图 / 词表工具收拢为
+ * 画师子代理的内部工具表（Spec §2.2 / Plan Wave 1 Task 4）：把主鱼原先的生图 / 词表工具与前置识图 / 搜索收拢为
  * Clean 子代理可调用的 `SubagentTool`，轮级机械状态一律以 jobId 为键：
  *  - `tags`：角色 / 画风 / Danbooru 词表——复用 `src/tools/tags` 的 `createTagsTool`，零第二份逻辑；
- *  - `draw` / `qwen_draw` / `wan_gif`：复用 Wave 1 Task 4 抽出的纯内核 `execLocalDrawKernel` /
- *    `execQwenDrawKernel` / `execWanGifKernel`，scope = `{ conversationId, scopeKey: jobId, round: jobId }`：
- *    `draw_uncertain` 禁重 POST 按 jobId 生效，本地 `draw` / `qwen_draw` 仍共享 engine.ts 的 `runExclusive` 单飞锁；
+ *  - `look`：前置识图——复用 `readLookImage` 围栏 + `describeImage` 视觉描述 + `formatPngMetadata`，ref 硬绑在
+ *    `[...派单 refs, ...本会话历史出图]` 白名单内，每任务最多 2 次；`gen/` 出图无论视觉是否成功都附 PNG 元数据；
+ *  - `search`：前置搜索——复用 `execSearchKernel`（scopeKey = jobId），每任务最多 2 次，没配搜索通道时整个工具不出现；
+ *  - `draw` / `qwen_draw` / `wan_gif`：复用纯内核 `execLocalDrawKernel` / `execQwenDrawKernel` / `execWanGifKernel`，
+ *    scope = `{ conversationId, scopeKey: jobId, round: jobId }`：`draw_uncertain` 禁重 POST 按 jobId 生效，本地 `draw` / `qwen_draw` 仍共享
+ *    engine.ts 的 `runExclusive` 单飞锁；`draw` 的 10 键参数由画师自己写，内核零 LLM 校验；
  *  - `draw_remote`：子代理内同步执行（没有「受理 / 后台」两段），复用 `runDrawRemote` 与同一套参考图安全围栏口径；
  *  - 出图一律经宿主注入的 `deliverOutbound`（`deliverDrawRemote` 同款：fish.outbound + outbox 直发），
  *    绝不经子代理的嘴、也不触发主鱼的 `onLongWork` / `onOutboundEnqueued`。
+ *
+ * 早退语义（Review Focus #4）：`tags` / `look` / `search` 绝不返回 `stop: true` 且 `verifiedUrls` 恒为空；生图工具只在
+ * 本次真的 deliverOutbound 成功时才带 `stop: true`，参数校验报错落 `isError: true` 允许画师同轮自纠。
  *
  * 轮级快照：主鱼原轮在派单返回后即收尾（`bypassOf` / `triggerOf` 随之清空），所以派单入口必须同步快照
  * `bypassOf(round)` 与 `triggerOf(round)`，这里把它们钉成任务期常量透传给内核（内核以 jobId 作 round 调用回调）。
@@ -28,15 +34,21 @@ import {
   type DrawRemoteReferenceImage,
 } from "../../media/draw-remote/index.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
+import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
 import { readBoundedFile, sniffImageMagic } from "../../media/image-ops.ts";
+import { shrinkForModelAsync } from "../../media/shrink-image.ts";
+import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { MODELS_CONFIG_PATH } from "../../paths.ts";
 import type { BypassPayload } from "../../channel/types.ts";
 import { fenceReadablePath } from "../../tools/fs-shared.ts";
 import { isQuoteForced, type OutboundPayload } from "../../tools/say-shared.ts";
-import { execLocalDrawKernel } from "../../tools/draw/tool.ts";
+import { normalizeRefInput, sessionGenRefsOf } from "../../tools/draw/cloud-args.ts";
+import { execLocalDrawKernel, snapshotDrawSession } from "../../tools/draw/tool.ts";
 import { execQwenDrawKernel } from "../../tools/qwen_draw/tool.ts";
 import { execWanGifKernel } from "../../tools/wan_gif/tool.ts";
 import { createTagsTool } from "../../tools/tags/tool.ts";
+import { formatPngMetadata, readLookImage } from "../../tools/look/tool.ts";
+import { execSearchKernel } from "../../tools/search/tool.ts";
 import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult } from "../types.ts";
 
@@ -46,12 +58,18 @@ import type { SubagentTool, SubagentToolContext, SubagentToolResult } from "../t
 export type DrawDispatchMode = "auto" | "local" | "remote" | "qwen" | "gif";
 export const DRAW_DISPATCH_MODES: readonly DrawDispatchMode[] = Object.freeze(["auto", "local", "remote", "qwen", "gif"]);
 
-/** 比例白名单：本地 draw（规划器）/ qwen_draw / draw_remote 三处支持集的并集；各通道工具内仍各自收窄校验。 */
+/** 比例白名单：本地 draw / qwen_draw / draw_remote 三处支持集的并集；各通道工具内仍各自收窄校验。 */
 export const DRAW_DISPATCH_ASPECT_RATIOS: readonly string[] = Object.freeze(["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:19.5"]);
 
-/** 画师内部工具名（与 agents/draw/tools.json 的声明顺序一致：tags 永远在最前）。 */
-export const DRAW_SUBAGENT_TOOL_NAMES = ["tags", "draw", "qwen_draw", "draw_remote", "wan_gif"] as const;
+/** 前置研究工具（所有模式可见，受通道探测约束）：tags 永远在，look / search 按配置出现。 */
+export const DRAW_RESEARCH_TOOL_NAMES = ["tags", "look", "search"] as const;
+type DrawResearchToolName = (typeof DRAW_RESEARCH_TOOL_NAMES)[number];
+/** 画师内部工具名（与 agents/draw/tools.json 的声明顺序一致：前置 tags / look / search 在前，生图通道在后）。 */
+export const DRAW_SUBAGENT_TOOL_NAMES = ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"] as const;
 export type DrawSubagentToolName = (typeof DRAW_SUBAGENT_TOOL_NAMES)[number];
+/** 每任务前置识图 / 搜索次数上限（画师反复看图 / 搜资料不画图时及时收手）。 */
+export const DRAW_LOOK_MAX_PER_JOB = 2;
+export const DRAW_SEARCH_MAX_PER_JOB = 2;
 
 const TOOL_OF_MODE: Readonly<Record<Exclude<DrawDispatchMode, "auto">, DrawSubagentToolName>> = Object.freeze({
   local: "draw",
@@ -75,6 +93,10 @@ export interface DrawChannelAvailability {
   readonly qwen: boolean;
   readonly remote: boolean;
   readonly gif: boolean;
+  /** 前置识图：视觉模型（静态或 byGroup 任一会话）与 models 都在才可用。 */
+  readonly look: boolean;
+  /** 前置搜索：searchKey（cn）或 geminiSearch（global）任一就绪即可用。 */
+  readonly search: boolean;
   /** 远程通道当前热配置（供同步预检与执行期取通道 / 模型）。 */
   readonly remoteConfig: DrawRemoteConfig;
   /** 远程通道不可用的机械原因（disabled / stopped / unconfigured / prompt / bad_ref / failed），可用时缺省。 */
@@ -82,8 +104,9 @@ export interface DrawChannelAvailability {
 }
 
 /**
- * 同步探测四条通道是否可用（零网络）：本地 draw / qwen_draw 共用 drawEnabled 热开关 + COMFYUI_URL；
- * 远程按 drawRemote 热配置总开关 + 停机信号 + 同步预检（models.json / auth.json）；gif 看 models.wan_image（byGroup 现解析）。
+ * 同步探测各通道是否可用（零网络）：本地 draw / qwen_draw 共用 drawEnabled 热开关 + COMFYUI_URL；
+ * 远程按 drawRemote 热配置总开关 + 停机信号 + 同步预检（models.json / auth.json）；gif 看 models.wan_image（byGroup 现解析）；
+ * look 看视觉模型（静态或该会话 byGroup）与 models；search 看 searchKey 或 geminiSearch 任一就绪。
  */
 export function probeDrawChannels(deps: ToolPackageDeps, conversationId: string): DrawChannelAvailability {
   const local = (deps.drawEnabled?.() ?? true) !== false && Boolean(deps.comfyUrl);
@@ -108,6 +131,9 @@ export function probeDrawChannels(deps: ToolPackageDeps, conversationId: string)
     }
   }
   const gif = Boolean(deps.wanImageOf ? deps.wanImageOf(conversationId) : deps.wanImage);
+  const visionModel = deps.visionModelOf?.(conversationId) ?? deps.visionModel;
+  const look = Boolean(deps.models) && visionModel !== undefined;
+  const search = Boolean(deps.searchKey) || Boolean(deps.geminiSearch);
   return {
     local,
     qwen: local,
@@ -115,14 +141,24 @@ export function probeDrawChannels(deps: ToolPackageDeps, conversationId: string)
     ...(remoteReason !== undefined ? { remoteReason } : {}),
     remoteConfig,
     gif,
+    look,
+    search,
   };
 }
 
-/** 某模式下面师能看到的工具：显式模式 = tags + 该通道工具；auto = tags + 全部可用通道工具（保持声明顺序）。 */
+/** 前置研究工具：tags 永远可见，look / search 只在通道探测可用时出现（保持声明顺序）。 */
+function researchToolNamesFor(availability: DrawChannelAvailability): readonly DrawSubagentToolName[] {
+  return DRAW_RESEARCH_TOOL_NAMES.filter((name): name is DrawResearchToolName & DrawSubagentToolName =>
+    name === "tags" || (name === "look" && availability.look) || (name === "search" && availability.search)
+  );
+}
+
+/** 某模式下面师能看到的工具：前置研究工具 + （显式模式 = 该通道工具；auto = 全部可用通道工具），保持声明顺序。 */
 export function drawToolNamesForMode(mode: DrawDispatchMode, availability: DrawChannelAvailability): readonly DrawSubagentToolName[] {
-  if (mode !== "auto") return ["tags", TOOL_OF_MODE[mode]];
+  const research = researchToolNamesFor(availability);
+  if (mode !== "auto") return [...research, TOOL_OF_MODE[mode]];
   return DRAW_SUBAGENT_TOOL_NAMES.filter((name) => {
-    if (name === "tags") return true;
+    if ((DRAW_RESEARCH_TOOL_NAMES as readonly string[]).includes(name)) return research.includes(name);
     const channel = CHANNEL_OF_TOOL[name];
     return channel !== undefined && availability[channel];
   });
@@ -173,6 +209,12 @@ export interface DrawSubagentToolInput {
   readonly deliverOutbound: DrawDeliverOutbound;
   /** 本模式可见的工具名（`drawToolNamesForMode`）；缺省按 specs 全量。 */
   readonly visibleTools?: readonly DrawSubagentToolName[];
+  /** 宿主核验过的参考图（派单 refs）：`look` 可看、`draw` 的 `ref` 可填；缺省只放行本会话历史出图。 */
+  readonly allowedRefs?: readonly string[];
+  /** 写入 drawSessions 历史的用户要求摘要（任务「要求」原文）；缺省由内核回落为 layout_prompt / prompt 开头。 */
+  readonly userSummary?: string;
+  /** 内核级 fetch 桩（仅测试）：生产不传，search 内核按配置走直连 / 代理。 */
+  readonly searchFetch?: typeof fetch;
 }
 
 const MAX_REFERENCE_BYTES = 10 * 1024 * 1024;
@@ -389,6 +431,98 @@ function kernelResult(result: { output: { type: "text"; text: string }[] }): Sub
   return textOutput(textValue, media ? [media] : undefined);
 }
 
+const DESCRIBED_TEXT_MAX = 2000;
+
+/** look 的 readLookImage 围栏（realpath / 普通文件 / ≤10MB / 魔数核对扩展名），任何一环不过都以 tool 错误拒绝。 */
+function fenceLookImage(deps: ToolPackageDeps, ref: string, messages: Record<string, string>): { real: string; bytes: Buffer; mime: string } {
+  const root = resolve(deps.mediaRoot);
+  return readLookImage(root, resolve(root, ref), ref, MAX_REFERENCE_BYTES, messages, false);
+}
+
+/**
+ * 前置识图：已过 readLookImage 围栏的图 → PNG 元数据 → 统一压缩管线 → 独立视觉请求把图描述成文字
+ * （图本身不进画师会话）。视觉描述是外部不可信文本（图里 OCR 出的 URL / 零宽 / bidi 都可能夹带）：过 sanitizeExternalText 清洗，
+ * 链接不登记（verifiedUrls 恒空）。PNG 一律尝试提取 ComfyUI 元数据；`gen/…` 出图无论视觉是否成功都无条件附上
+ * （画师可据此沿用上一张的人物特征），视觉不稳 / 被审核时退化为「元数据 + 提示」而不是硬编图里的内容。
+ */
+async function describeFencedImage(input: {
+  readonly deps: ToolPackageDeps;
+  readonly conversationId: string;
+  readonly ref: string;
+  readonly question: string;
+  readonly signal: AbortSignal | undefined;
+  readonly messages: Record<string, string>;
+  readonly fenced: { real: string; bytes: Buffer; mime: string };
+}): Promise<string> {
+  const { deps, conversationId, ref, question, signal, messages } = input;
+  const read = input.fenced;
+  const isGenRef = ref.startsWith("gen/");
+  const isPng = read.mime === "image/png";
+  const emptyMetadataText = messages["look_metadata_empty"] ?? "这张 PNG 没有可读的正向 prompt";
+  let metadata: string | undefined;
+  if (isPng) {
+    metadata = formatPngMetadata(
+      read.bytes,
+      ref,
+      emptyMetadataText,
+      messages["look_metadata_invalid"] ?? "这不是可解析的 PNG 文件",
+    );
+  }
+  // gen/ 出图无条件附元数据（即使没有可读 prompt 也说明）；群友图只在真的带 ComfyUI prompt 时才附
+  const metadataBlock = metadata !== undefined && (isGenRef || !metadata.startsWith(emptyMetadataText))
+    ? `【PNG 元数据】\n${metadata}`
+    : undefined;
+
+  let visionText: string | undefined;
+  try {
+    const shrunk = await shrinkForModelAsync({ file: read.real, signal });
+    let data: string;
+    let outMime: string;
+    if (shrunk.ok) {
+      data = shrunk.buffer.toString("base64");
+      outMime = shrunk.mimeType;
+    } else if (shrunk.reason === "too_large") {
+      throw new Error(renderTemplate(messages["look_type"] ?? "{{ref}}", { ref }));
+    } else {
+      data = read.bytes.toString("base64");
+      outMime = read.mime;
+    }
+    // 视觉角色按会话现解析（models.byGroup）：回调给了就盖过静态值；兜底链用三元而不是 ??（回调返回 [] 表示显式禁用）
+    const visionModel = deps.visionModelOf?.(conversationId) ?? deps.visionModel;
+    const visionFallbackModel = deps.visionFallbackModelOf ? deps.visionFallbackModelOf(conversationId) : deps.visionFallbackModel;
+    const visionFallbacks = deps.visionFallbacksOf ? deps.visionFallbacksOf(conversationId) : deps.visionFallbacks;
+    if (visionModel === undefined || !deps.models) throw new Error(messages["look_unstable"] ?? "look_unstable");
+    const described = await describeImage(
+      {
+        models: deps.models,
+        prompts: deps.prompts,
+        visionModel,
+        visionFallbackModel,
+        ...(visionFallbacks !== undefined ? { visionFallbacks } : {}),
+        ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
+      },
+      data,
+      outMime,
+      signal,
+    );
+    if (isDescribeFiltered(described)) throw new Error(messages["look_filtered"] ?? "look_filtered");
+    if (!described.ok) throw new Error(messages["look_unstable"] ?? "look_unstable");
+    const cleaned = sanitizeExternalText(described.text, { maxLen: DESCRIBED_TEXT_MAX });
+    if (cleaned.length === 0) throw new Error(messages["look_unstable"] ?? "look_unstable");
+    visionText = cleaned;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (signal?.aborted) throw error;
+    if (metadataBlock === undefined) throw new Error(reason);
+    // gen/ 出图：视觉没看成也把元数据交给画师，并说明看图失败（绝不硬编图里的内容）
+    return `${metadataBlock}\n\n【视觉描述】${messages["draw_look_failed"] ?? "draw_look_failed"}（${reason.slice(0, 120)}）`;
+  }
+  const blocks = [`【视觉描述】${visionText}`];
+  if (question) blocks.unshift(`（重点确认：${question}）`);
+  if (metadataBlock) blocks.push(metadataBlock);
+  return blocks.join("\n\n");
+}
+
 /**
  * 组装画师内部工具表：只装 `visibleTools`（缺省 specs 全量）里的工具，共享同一份任务期 deps（钉死快照）与交付跟踪。
  * 任何工具抛错都由运行器落为 isError 观测；这里额外把错误文本记进 tracker.lastError（失败回注的唯一文案来源）。
@@ -440,6 +574,13 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
   };
   const argsOf = (args: Record<string, unknown>): Record<string, unknown> => (isRecord(args) ? args : {});
   const remoteAccepted = { value: false };
+  // look / search 的 ref 白名单与计数：任务期常量，派单 refs + 本会话历史出图（归一化后比对）
+  const lookAllowedRefs = new Set<string>();
+  for (const ref of [...(input.allowedRefs ?? []), ...sessionGenRefsOf(snapshotDrawSession(conversationId))]) {
+    const normalized = normalizeRefInput(ref);
+    if (normalized) lookAllowedRefs.add(normalized);
+  }
+  const research = { looks: 0, searches: 0 };
 
   const tagsRegistration = (() => {
     const spec = specOf.get("tags");
@@ -469,8 +610,60 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
     if (!("output" in result) || result.output === undefined) return { text: "tags_unavailable", isError: true };
     return kernelResult({ output: result.output as { type: "text"; text: string }[] });
   });
+  /** 前置工具统一包装：错误落 isError 观测（运行器与直调方同一契约），记进 tracker.lastError；绝不 stop、verifiedUrls 恒空。 */
+  const researchTracked = async (fn: () => Promise<SubagentToolResult>, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
+    try {
+      const res = await fn();
+      return { ...res, stop: undefined, verifiedUrls: [] };
+    } catch (error) {
+      if (ctx.signal.aborted) throw error;
+      const text = error instanceof Error ? error.message : String(error);
+      if (!(error instanceof DrawGuardError)) tracker.lastError = text;
+      return { text, isError: true, verifiedUrls: [] };
+    }
+  };
+  add("look", spec("look"), (args, ctx) => researchTracked(async () => {
+    // 前置识图（Review Focus #4）：绝不 stop、绝不登记链接；ref 必须落在派单 refs ∪ 历史出图白名单内，再过 readLookImage 围栏
+    const messages = deps.prompts.messages;
+    const rawRef = typeof args.ref === "string" ? args.ref : "";
+    const ref = normalizeRefInput(rawRef);
+    if (ref === undefined || !lookAllowedRefs.has(ref)) {
+      throw new DrawGuardError(renderTemplate(messages["draw_look_ref"] ?? "draw_look_ref", { ref: rawRef || String(args.ref ?? "") }));
+    }
+    if (research.looks >= DRAW_LOOK_MAX_PER_JOB) throw new DrawGuardError(messages["draw_look_limit"] ?? "draw_look_limit");
+    // 围栏（realpath / 大小 / 魔数）失败不消耗计数：文件不在 / 不是图不算「看过」；过了围栏才计 1 次并调视觉
+    const fenced = fenceLookImage(jobDeps, ref, messages);
+    research.looks += 1;
+    const question = typeof args.question === "string" ? args.question.trim().slice(0, 200) : "";
+    const text = await describeFencedImage({ deps: jobDeps, conversationId, ref, question, signal: ctx.signal, messages, fenced });
+    return { text };
+  }, ctx));
+  add("search", spec("search"), (args, ctx) => researchTracked(async () => {
+    // 前置搜索：复用 search 纯内核（scopeKey = jobId，与主鱼 search 同一套额度锁），每任务 2 次；绝不 stop、绝不登记链接
+    if (research.searches >= DRAW_SEARCH_MAX_PER_JOB) throw new DrawGuardError(deps.prompts.messages["draw_search_limit"] ?? "draw_search_limit");
+    research.searches += 1;
+    const proxyUrl = deps.xSearchProxy;
+    const result = await execSearchKernel({
+      args: argsOf(args) as never,
+      scope: { conversationId, scopeKey: jobId, round: jobId },
+      deps: jobDeps,
+      signal: ctx.signal,
+      maxCalls: DRAW_SEARCH_MAX_PER_JOB,
+      ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+      ...(input.searchFetch !== undefined ? { fetch: input.searchFetch } : {}),
+    });
+    return { text: result.output.map((block) => block.text).join("\n") };
+  }, ctx));
   add("draw", spec("draw"), (args, ctx) =>
-    tracked("local", () => execLocalDrawKernel({ args: argsOf(args) as never, scope, deps: jobDeps, send, signal: ctx.signal }).then(kernelResult), ctx));
+    tracked("local", () => execLocalDrawKernel({
+      args: argsOf(args) as never,
+      scope,
+      deps: jobDeps,
+      send,
+      signal: ctx.signal,
+      ...(input.allowedRefs !== undefined ? { allowedExplicitRefs: input.allowedRefs } : {}),
+      ...(input.userSummary !== undefined ? { userSummary: input.userSummary } : {}),
+    }).then(kernelResult), ctx));
   add("qwen_draw", spec("qwen_draw"), (args, ctx) =>
     tracked("local", () => execQwenDrawKernel({ args: argsOf(args) as never, scope, deps: jobDeps, send, signal: ctx.signal }).then(kernelResult), ctx));
   add("draw_remote", spec("draw_remote"), (args, ctx) =>
