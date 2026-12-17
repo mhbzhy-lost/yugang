@@ -4,7 +4,8 @@
  *  - `PRIVATE_ONLY_TOOL_NAMES`：仅私聊可见的工具——群聊 / worker / 未知会话经 `sessionToolChangeFor`
  *    在建会话时静态剔除（`{ remove: [configReg] }`，零加载，不靠提示词）；
  *  - `GROUP_ONLY_TOOL_NAMES`：仅群聊可见的工具（2026-12-16 工具面瘦身 §2.5）——私聊建会话时静态剔除
- *    （`{ remove: [...groupOnlyRegs] }`），私聊只留 9 个共用工具 + config。
+ *    （`{ remove: [...groupOnlyRegs] }`），私聊只留 10 个共用工具 + config = 11 个
+ *    （2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给主人私聊，移出本集合）。
  *
  * 主鱼工具面是全静态 eager（无 deferred / tool_search / tool_catalog）：每个会话能看到的工具
  * 完全由建会话时落盘的 `AgentDoc.tools` 决定，启动对齐与私聊 `/new` 也都复用同一口径。
@@ -31,17 +32,17 @@ export const MASTER_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
 export const PRIVATE_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(["config"]);
 
 /**
- * 仅群聊可见的工具（5 个）：私聊建会话时按注册对象静态剔除。
+ * 仅群聊可见的工具（4 个）：私聊建会话时按注册对象静态剔除。
  *  - remind / watch：主人在群里点名 / 关注群友，私聊没有对象；
- *  - dispatch_research（含 EH 薄分流）/ dispatch_sandbox / dispatch_meme_ingest：重活派单面向群聊场景，
- *    私聊跑量化本地模型（甜点区 5–12 个），只留 9 个共用工具 + config。
+ *  - dispatch_research（含 EH 薄分流）/ dispatch_sandbox：重活派单面向群聊场景；
+ *  - dispatch_meme_ingest 不在此列（2026-12-17 表情包管理改造 Wave 0）：主人私聊可派表情入库（Meme Manager），
+ *    群聊非主人仍由入口双态硬闸（gifAutoCollect + 本轮围栏凭据）管控；私聊留 10 个共用工具 + config = 11 个。
  */
 export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "remind",
   "watch",
   "dispatch_research",
   "dispatch_sandbox",
-  "dispatch_meme_ingest",
 ]);
 
 /**
@@ -51,7 +52,7 @@ export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
  *  - 群聊、worker 或任何非私聊 / 未知 chatKey：一律 fail-closed 返回 `{ remove: privateOnlyRegs }`，
  *    绝不把运维配置工具泄露给未知会话。
  * 两种都按注册对象引用剔除（pi-durable `AgentChange.tools` 的对象形态，落盘为 `{ remove: ["config"] }` /
- * `{ remove: ["dispatch_meme_ingest", …] }`，绝不传 string[]）。
+ * `{ remove: ["dispatch_research", …] }`，绝不传 string[]）。
  */
 export function sessionToolChangeFor(
   registered: ReadonlyMap<string, ToolRegistration>,

@@ -17,6 +17,7 @@ import { modelsGroupOverrideKey, resolveSubagentModelChain, resolveThinking, typ
 import { openFish, type Fish, type FishOptions } from "../harness.ts";
 import type { ModelRef } from "../fish/types.ts";
 import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
+import { createRecentMessagesOf } from "../fish/tool-surface.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
 import { compactTokenLimitOf } from "../fish-config.ts";
@@ -58,6 +59,7 @@ import {
   modelSelection,
   modelsForChat,
   onebot,
+  recent,
   registry,
   sentStore,
   setFish,
@@ -111,6 +113,8 @@ export interface BootRoundView {
   roundConvOf: (roundId: string) => Conversation | undefined;
   /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）；没附过 GIF 的轮为 undefined。 */
   gifRefsOf: (roundId: string) => readonly string[] | undefined;
+  /** roundId → 本轮真实附过且已过围栏的 inbound/* 图与 GIF 引用（dispatch_meme_ingest 群友路径「本轮」机械凭据）；没附过图的轮为 undefined。 */
+  mediaRefsOf?: (roundId: string) => readonly string[] | undefined;
   workingSent: Map<string, Set<string>>;
   drawStageSent: Map<string, Set<string>>;
 }
@@ -269,6 +273,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       roundConversationOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.roundConvOf(String(roundId))),
       isCompactingOf: (conversationId) => compactQueue.isCompacting(String(conversationId)),
       gifRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.gifRefsOf(String(roundId))),
+      roundMediaRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.mediaRefsOf?.(String(roundId))),
+      // Meme Manager 只读最近原话：按 baseChatKey 取 recent 桶、nickname 格式化、逐行 sanitizeExternalText({ maxLen: 300 })
+      recentMessagesOf: createRecentMessagesOf(recent),
       onDrawJobSettled: (event) => console.log(`[鱼缸] 画师后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onResearchJobSettled: (event) => console.log(`[鱼缸] 调研后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onEhJobSettled: (event) => console.log(`[鱼缸] EH后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),

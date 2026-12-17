@@ -11,13 +11,15 @@ import { LiveDoc, MemoryStorage, type ConversationId } from "@earendil-works/pi-
 import { openFish } from "../src/harness.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { createSlangFeedbackTracker, isSlangLookupGap } from "../src/slang/feedback.ts";
+import { GROUP_ONLY_TOOL_NAMES } from "../src/tools/catalog.ts";
 import { retrieveSlang } from "../src/slang/retrieve.ts";
 import { SlangStore } from "../src/slang/store.ts";
 import type { SlangLookupResult, SlangQueryInput } from "../src/slang/types.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { createSearchTool } from "../src/tools/search/tool.ts";
-import { createSlangLookupTool, SLANG_MAX_PER_ROUND } from "../src/tools/slang_lookup/tool.ts";
+import { createSlangLookupTool, execSlangLookupKernel, SLANG_MAX_PER_ROUND } from "../src/tools/slang_lookup/tool.ts";
+import type { KernelScope } from "../src/tools/kernel-scope.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -218,6 +220,83 @@ test("参数校验、轮次标识缺失、同轮 3 次配额与并发占位释�
   // 切到新轮次恢复配额
   const apiRound2 = makeApi("conv-quota", { id: "r2" });
   await tool.execute({ query: "q8" } as never, apiRound2, ctx);
+});
+
+test("execSlangLookupKernel：零 LiveDoc，按 (conversationId, scopeKey) 计配额、maxPerScope 可覆盖、同 owner 不同 scopeKey 互不串台、失败释放占位", async () => {
+  // 2026-12-17 表情包管理改造 Wave 0（Stage ① S1 吸收项）：子代理只有 jobId 没有 LiveDoc 轮，热梗检索内核必须能脱离 defineTool 直接调用
+  const { prompts } = loadMerged();
+  assert.equal(SLANG_MAX_PER_ROUND, 3);
+  const entry = {
+    id: "korea-sun", canonicalName: "朝鲜太阳梗", kind: "entity_trope", aliases: ["将军的恩情"], entities: [], associations: [],
+    meaning: "网民将朝鲜领导人与太阳做反讽关联", usageHint: "拼图调侃", volatility: "evergreen", firstSeen: null, confidence: 0.9,
+    sourceKind: "seed", archived: false, hitCount: 0, lastHitAt: null, createdAt: 0, updatedAt: 0,
+  } as const;
+  const hitResult: SlangLookupResult = {
+    hits: [{ entry, score: 0.9 }] as unknown as SlangLookupResult["hits"],
+    matchLevel: "high", bridgeMatched: true, suggestedSearchQueries: [], degraded: false,
+  };
+  const missResult: SlangLookupResult = { hits: [], matchLevel: "none", bridgeMatched: false, suggestedSearchQueries: ["太阳 什么梗"], degraded: false };
+  const gates = [deferred<SlangLookupResult>(), deferred<SlangLookupResult>(), deferred<SlangLookupResult>()];
+  const lookupCalls: string[] = [];
+  const gaps: Array<{ conversationId: unknown; round: unknown }> = [];
+  const deps: ToolPackageDeps = {
+    prompts,
+    mediaRoot: WORK,
+    react: () => {},
+    slangEnabled: () => true,
+    slangLookup: async (input) => {
+      const q = input.query ?? "";
+      lookupCalls.push(q);
+      if (q.startsWith("gate")) return await gates[Number(q.slice(4))]!.promise;
+      if (q === "fail") throw new Error("kernel_fail");
+      return q === "miss" ? missResult : hitResult;
+    },
+    onSlangLookupGap: (ev) => gaps.push({ conversationId: ev.conversationId, round: ev.round }),
+  };
+  const scopeA: KernelScope = { conversationId: "conv-kernel", scopeKey: "job-a", round: "job-a" };
+  const run = (query: string, scope: KernelScope = scopeA, extra: Partial<ToolPackageDeps> = {}, maxPerScope?: number) =>
+    execSlangLookupKernel({ args: { query }, scope, deps: { ...deps, ...extra }, ...(maxPerScope === undefined ? {} : { maxPerScope }) });
+
+  // 1. 前置校验与 LiveDoc 无关：空查询 / 未就绪 / 已关闭都不消耗配额也不查库
+  await assert.rejects(() => run("   "), (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_empty_query"]);
+  await assert.rejects(() => run("x", scopeA, { slangLookup: undefined }), (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_unavailable"]);
+  await assert.rejects(() => run("x", scopeA, { slangEnabled: () => false }), (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_disabled"]);
+  assert.deepEqual(lookupCalls, []);
+
+  // 2. 同 scopeKey 并发 3 次挂起占位，第 4 次在 await 前立即 slang_limit（纯 scopeKey 判定，零快照）
+  const p1 = run("gate0");
+  const p2 = run("gate1");
+  const p3 = run("gate2");
+  await assert.rejects(() => run("q4"), (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_limit"]);
+  assert.equal(lookupCalls.length, 3, "超额调用不查库");
+  gates[0]!.resolve(hitResult);
+  gates[1]!.resolve(hitResult);
+  gates[2]!.reject(new Error("boom"));
+  const r1 = await p1;
+  await p2;
+  await assert.rejects(p3, /boom/);
+  assert.deepEqual(r1.output.map((b) => b.type), ["text"]);
+  assert.ok(r1.output[0]!.text.includes("朝鲜太阳梗") && r1.output[0]!.text.includes("将军的恩情"), `命中格式化照旧：${r1.output[0]!.text}`);
+
+  // 3. 失败释放占位、成功占名额：再失败 1 次、成功 1 次 → 已成功 3 次 → 第 7 次 slang_limit
+  await assert.rejects(() => run("fail"), /kernel_fail/);
+  await run("ok");
+  await assert.rejects(() => run("q7"), (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_limit"]);
+  assert.equal(lookupCalls.length, 5, "fail 与 ok 各查库一次，q7 被配额拒绝不查库");
+
+  // 4. 同 owner（同会话）不同 scopeKey（另一个任务）各有独立配额，不串台
+  const scopeB: KernelScope = { conversationId: "conv-kernel", scopeKey: "job-b", round: "job-b" };
+  await run("ok", scopeB);
+  await run("ok", scopeB);
+  await run("ok", scopeB);
+  await assert.rejects(() => run("ok", scopeB), (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_limit"]);
+
+  // 5. maxPerScope 覆盖缺省 3（子代理单任务可收紧）：scopeC 第 1 次成功，第 2 次即 slang_limit
+  const scopeC: KernelScope = { conversationId: "conv-kernel", scopeKey: "job-c", round: "job-c" };
+  await run("miss", scopeC, {}, 1);
+  await assert.rejects(() => run("ok", scopeC, {}, 1), (err: unknown) => err instanceof Error && err.message === prompts.messages["slang_limit"]);
+  // 未闭环回调带上 scope 的 conversationId / round（子代理 = jobId），供装配层无感收集后续 search 反哺
+  assert.deepEqual(gaps, [{ conversationId: "conv-kernel", round: "job-c" }]);
 });
 
 test("命中格式化与未闭环 gap 诊断回调（含桥接断裂与异常隔离）", async () => {
@@ -541,13 +620,17 @@ test("TOOL.md 与 prompt/runtime.md 文案契约检查", () => {
   // 2026-12-16 瘦身：主鱼不再直调 slang_lookup，梗百科只经 dispatch_research 内部调用，runtime 不得再指引直调
   assert.doesNotMatch(runtimeMd, /slang_lookup/);
   // 2026-12-16 审查修复 F-c0b07eb4313f：runtime.md 是人格与场合无关的协议层，不得无条件点名群聊专属工具
-  // （私聊静态剔除 dispatch_research / dispatch_sandbox / dispatch_meme_ingest，点名会让私聊链路指引调用不存在的工具）；
-  // 具体派单指引下沉到 scenes/group.md，群聊 / 私聊两条链路各自自洽
+  // （私聊静态剔除 dispatch_research / dispatch_sandbox，点名会让私聊链路指引调用不存在的工具）；
+  // 具体派单指引下沉到 scenes/group.md，群聊 / 私聊两条链路各自自洽。dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放，
+  // runtime.md 暂不点名它（私聊场景指引由 Group A 按需落到 scenes/private.md）
   assert.doesNotMatch(runtimeMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "runtime.md 不得点名群聊专属工具");
   assert.match(runtimeMd, /联网调研类后台工具/, "runtime 用通用协议表述覆盖「有则派、无则直说不知道」");
   assert.match(groupMd, /dispatch_research[^。]*热梗百科/, "热梗派单指引住在群聊场合层");
   assert.match(groupMd, /dispatch_sandbox/, "沙盒派单指引住在群聊场合层");
   assert.match(groupMd, /dispatch_meme_ingest/, "表情包入库派单指引住在群聊场合层");
   const privateMd = readFileSync(join(PROMPTS, "scenes", "private.md"), "utf8");
-  assert.doesNotMatch(privateMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "私聊场合层不得指引群聊专属工具");
+  // 2026-12-17 Wave 0：GROUP_ONLY_TOOL_NAMES 只剩 4 个（remind / watch / dispatch_research / dispatch_sandbox），私聊场合层仍不得指引它们；
+  // dispatch_meme_ingest 已开放给主人私聊，这里不再禁止它出现（是否写进 private.md 由 Group A 决定）
+  assert.doesNotMatch(privateMd, /dispatch_research|dispatch_sandbox|\bremind\b|\bwatch\b/, "私聊场合层不得指引剩余 4 个群聊专属工具");
+  assert.deepEqual(["remind", "watch", "dispatch_research", "dispatch_sandbox"].filter((n) => !GROUP_ONLY_TOOL_NAMES.has(n)), [], "私聊场合层守卫的 4 个工具名与 GROUP_ONLY_TOOL_NAMES 对齐");
 });

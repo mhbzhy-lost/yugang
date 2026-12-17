@@ -1,6 +1,6 @@
 /**
  * 工具即扩展：
- *  - 初始工具面 = 四个出口 say_* + 4 个异步派单入口 dispatch_* + job_control + 8 个同步直通工具（共 15 个，群聊 14 / 私聊 10），全部静态 eager
+ *  - 初始工具面 = 四个出口 say_* + 4 个异步派单入口 dispatch_* + job_control + 8 个同步直通工具（共 15 个，群聊 14 / 私聊 11），全部静态 eager
  *    （无 deferred / tool_search / tool_catalog；会话级可见面由 sessionToolChangeFor 在建会话时双向静态隔离）；
  *  - 24 个已下沉为子代理内核的旧工具包（SUBAGENT_INTERNAL_TOOL_PACKAGES）与 8 个停用包（DISABLED_TOOL_PACKAGES）不进主鱼任何工具面；
  *  - 每个工具的说明逐字来自 src/tools/<name>/TOOL.md
@@ -28,7 +28,10 @@ import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
 import { isFreeSpeakRound } from "../src/tools/say-shared.ts";
 import type { FishOptions } from "../src/fish/types.ts";
 import type { FishBase } from "../src/fish/base.ts";
-import { installToolSurface, skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
+import { createRecentMessagesOf, installToolSurface, skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
+import type { FishModelConfig } from "../src/model/config.ts";
+import { planInlineImages, planRoundImages } from "../src/qq/round-images.ts";
+import type { RecentChatMessage } from "../src/qq/debounce.ts";
 import type { RoundTrigger } from "../src/tools/types.ts";
 import { makeReminderTask, RemindersDoc } from "../src/tools/remind/task.ts";
 
@@ -141,6 +144,102 @@ test("installToolSurface：显式 FishOptions.deliverOutbound 是 dispatch_draw 
   );
 });
 
+test("installToolSurface 透传 Wave 0 宿主接线：memeChainOf（worker 角色链）/ roundMediaRefsOf / recentMessagesOf 原样进 ToolPackageDeps", async () => {
+  // 修复前：tool-surface 只装配 drawer / research / eh / sandbox / repo 五条角色链，宿主注入的 roundMediaRefsOf / recentMessagesOf 被丢弃
+  const recentMessagesOf: NonNullable<FishOptions["recentMessagesOf"]> = () => [];
+  const roundMediaRefsOf: NonNullable<FishOptions["roundMediaRefsOf"]> = () => undefined;
+  const roles: string[] = [];
+  const chain = [
+    { providerId: "p", modelId: "m1" },
+    { providerId: "p", modelId: "m1" },
+    { providerId: "p", modelId: "m2" },
+  ] as unknown as readonly FishModelConfig[];
+  const subagentChainOf: NonNullable<FishOptions["subagentChainOf"]> = (conversationId, role) => {
+    roles.push(`${conversationId}:${role}`);
+    return chain;
+  };
+  const { deps } = await surface(undefined, { subagentChainOf, roundMediaRefsOf, recentMessagesOf });
+  assert.equal(deps.recentMessagesOf, recentMessagesOf, "recentMessagesOf 必须原样透传（Meme Manager 只读最近原话）");
+  assert.equal(deps.roundMediaRefsOf, roundMediaRefsOf, "roundMediaRefsOf 必须原样透传（围栏后的本轮媒体凭据）");
+  assert.ok(deps.memeChainOf, "给了 subagentChainOf 就必须装配 memeChainOf");
+  assert.deepEqual(
+    deps.memeChainOf("conv-1"),
+    [
+      { provider: "p", modelId: "m1" },
+      { provider: "p", modelId: "m2" },
+    ],
+    "memeChainOf 按 worker 角色现解析该会话的候选链（FishModelConfig → SubagentModelRef 保序去重）",
+  );
+  assert.deepEqual(roles, ["conv-1:worker"], "memeChainOf 只向 subagentChainOf 要 worker 角色，绝不借 main 作隐式回退");
+  // 不给 subagentChainOf / 宿主回调时不凭空装配：缺省由子代理执行期机械拒绝，不猜
+  const bare = await surface(undefined, { roundMediaRefsOf });
+  assert.equal(bare.deps.memeChainOf, undefined);
+  assert.equal(bare.deps.recentMessagesOf, undefined);
+  assert.equal(bare.deps.roundMediaRefsOf, roundMediaRefsOf);
+});
+
+test("recentMessagesOf（宿主 createRecentMessagesOf）：按 baseChatKey 取桶、取末尾 limit 条（缺省 15、夹在 1..30）、nickname 优先、逐行 sanitizeExternalText({ maxLen: 300 })", () => {
+  const long = "长".repeat(400);
+  const bucket: RecentChatMessage[] = [
+    { userId: "10001", nickname: "", text: "甲", at: 1 },
+    { userId: "10002", nickname: "小红\u200b", text: "乙\u0000丙", at: 2 },
+    { userId: "10003", nickname: "老王", text: long, at: 3 },
+    { userId: "", nickname: "", text: "丁\n戊", at: 4 },
+  ];
+  const recentMessagesOf = createRecentMessagesOf(new Map([["qq:group:1", bucket]]));
+  assert.deepEqual(recentMessagesOf("qq:group:1#默认"), [
+    "10001: 甲",
+    "小红: 乙 丙",
+    `老王: ${"长".repeat(296)}`,
+    "群友: 丁 戊",
+  ], "人格后缀经 baseChatKey 剥掉；nickname 为空回落 userId、再回落「群友」；零宽 / 控制字符被清洗；整行硬截到 300 字");
+  assert.equal(recentMessagesOf("qq:group:1#默认")[2]!.length, 300, "maxLen 300 按码点截断");
+  assert.deepEqual(recentMessagesOf("qq:group:1", 2), [`老王: ${"长".repeat(296)}`, "群友: 丁 戊"], "limit 取末尾 N 条");
+  assert.equal(recentMessagesOf("qq:group:1", 0).length, 1, "limit 下限 1");
+  assert.equal(recentMessagesOf("qq:group:1", 99).length, bucket.length, "limit 上限 30（桶不足时整桶）");
+  assert.deepEqual(recentMessagesOf("qq:private:10001"), [], "没有原话的会话返回空数组，不抛错");
+  // 缺省 limit = 15：31 条只取末尾 15 条
+  const many = Array.from({ length: 31 }, (_, i) => ({ userId: String(i), nickname: `n${i}`, text: `t${i}`, at: i }));
+  const defaults = createRecentMessagesOf(new Map([["qq:group:9", many]]));
+  assert.deepEqual(defaults("qq:group:9").slice(0, 1), ["n16: t16"], "缺省 15 条从第 17 条（0 基 16）开始");
+  assert.equal(defaults("qq:group:9").length, 15);
+});
+
+test("planInlineImages / planRoundImages.verifiedRefs：只收录通过围栏的 inbound/* 引用，inline 关闭时同样计算、不受编号限额与解码成败影响、按首次出现去重", async (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-verified-refs-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  mkdirSync(join(mediaRoot, "meme-inbox"), { recursive: true });
+  mkdirSync(join(mediaRoot, "gen"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound/a.png"), "png");
+  writeFileSync(join(mediaRoot, "inbound/b.gif"), "gif");
+  writeFileSync(join(mediaRoot, "meme-inbox/c.png"), "png");
+  writeFileSync(join(mediaRoot, "gen/x.png"), "png");
+  symlinkSync(join(mediaRoot, "gen/x.png"), join(mediaRoot, "inbound/escape.png"));
+  const msgs = loadPrompts(PROMPTS).messages;
+  const refs = [
+    "inbound/a.png", "inbound/b.gif", "inbound/a.png",
+    "meme-inbox/c.png", // 非 inbound 根：不是「本轮入站」凭据
+    "inbound/../gen/x.png", "inbound/escape.png", // 穿越与符号链接逃逸
+    "inbound/missing.png", "inbound/", "", "inbound\\back.png", // 不存在 / 非规范形 / 空
+  ];
+  // inline 关闭（look 模式）：不编号、不读图，但围栏凭据照常计算——否则非 inline 群永远收不了本轮图
+  const off = await planInlineImages(refs, mediaRoot, false, msgs);
+  assert.equal(off.numbers.size, 0);
+  assert.deepEqual([...off.verifiedRefs], ["inbound/a.png", "inbound/b.gif"], "verifiedRefs 恒为围栏后的去重 inbound/* 清单");
+  // inline 开启 + 编号限额 1：b.gif 不占编号（且这里抽帧桩返回 null），但仍进本轮凭据
+  const shrink = (): { ok: true; buffer: Buffer; mimeType: string } => ({ ok: true, buffer: Buffer.from("c"), mimeType: "image/jpeg" });
+  const on = await planInlineImages(refs, mediaRoot, true, msgs, shrink, () => null, { maxImages: 1 });
+  assert.equal(on.numbers.size, 1, "编号仍受 maxImages 限额");
+  assert.deepEqual([...on.verifiedRefs], ["inbound/a.png", "inbound/b.gif"], "verifiedRefs 不受编号限额与解码成败影响");
+  // planRoundImages 把直发图 / 引用图 / 正文引用一并过同一道围栏
+  const anchor = { images: [{ ref: "inbound/a.png" }, { ref: "inbound/missing.png" }] } as never;
+  const burst = { arrivalSeq: 1, messageId: 1, userId: 1, nickname: "u", text: "看这张 [图片 inbound/b.gif] 和 [图片 inbound/../gen/x.png]", at: 1, quoted: { id: "9", nickname: "q", userId: "2", text: "", images: ["inbound/escape.png"] } } as never;
+  const plan = await planRoundImages(anchor, [burst], mediaRoot, false, msgs, shrink);
+  assert.deepEqual([...plan.verifiedRefs], ["inbound/a.png", "inbound/b.gif"]);
+  assert.deepEqual(plan.gifFrames, new Map(), "look 模式仍不抽帧（verifiedRefs 不改变既有行为）");
+});
+
 test("工具面为窄接口：无 bash，自改工具已注册", async () => {
   const { fish } = boot();
   const open = await fish;
@@ -150,7 +249,7 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
     const names = agent.tools.map((t) => t.name);
     // 全静态 eager 工具面（2026-12-16 瘦身后 Root Host 15 个 = 10 直通 + 4 派单 + 1 控制）：四个出口 say_*、
     // 4 个异步派单入口 dispatch_*、在途任务控制 job_control，加 8 个同步直通工具（root 是 host 默认面：配了主人就有 config / watch；
-    // 群聊会话经 sessionToolChangeFor 剔除 config，私聊会话剔除 5 个群聊专属工具）
+    // 群聊会话经 sessionToolChangeFor 剔除 config，私聊会话剔除 4 个群聊专属工具；dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放）
     assert.deepEqual(names, [
       "config", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "dispatch_sandbox", "job_control", "look", "meme", "remind",
       "say_media", "say_meme", "say_voice", "say_words", "video", "watch",

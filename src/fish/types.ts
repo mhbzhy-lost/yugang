@@ -209,6 +209,12 @@ export interface FishOptions {
   isCompactingOf?: ToolPackageDeps["isCompactingOf"];
   /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径凭据）。 */
   gifRefsOf?: ToolPackageDeps["gifRefsOf"];
+  /** 表情入库子代理（Meme Manager）的候选链解析器（宿主经 subagentChainOf 现解析 worker 角色）。 */
+  memeChainOf?: ToolPackageDeps["memeChainOf"];
+  /** roundId → 本轮真实附过且已过围栏的 inbound/* 图与 GIF 引用（planInlineImages.verifiedRefs，随轮登记、轮 finally 清理）。 */
+  roundMediaRefsOf?: ToolPackageDeps["roundMediaRefsOf"];
+  /** chatKey → 末尾 limit 条最近原话（按 baseChatKey 取桶，已清洗；零 DB 读取）。 */
+  recentMessagesOf?: ToolPackageDeps["recentMessagesOf"];
   /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
   onDrawJobSettled?: ToolPackageDeps["onDrawJobSettled"];
   onResearchJobSettled?: ToolPackageDeps["onResearchJobSettled"];

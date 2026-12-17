@@ -5,8 +5,9 @@
  *  - 主鱼全部启用工具静态 eager：无 deferred、无 tool_search、无 tool_catalog section；
  *  - 群聊 / 切人格群聊 / worker / 未知键 fail-closed：`AgentDoc.tools` 落盘 `{ remove: [configReg] }`，
  *    会话投影 = 注册面 15 − config = 14 个；
- *  - 私聊 / 私聊 /new：`AgentDoc.tools` 落盘 `{ remove: [...5 个群聊专属] }`，投影 = 共用 9 + config = 10 个；
- *  - 旧库重启对齐：存量群聊自动剔除 config、存量私聊自动剔除 5 个群聊专属、deferred 归零、旧 modelTools.add 残留清空。
+ *  - 私聊 / 私聊 /new：`AgentDoc.tools` 落盘 `{ remove: [...4 个群聊专属] }`，投影 = 共用 10 + config = 11 个
+ *    （2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给私聊，移出 GROUP_ONLY_TOOL_NAMES）；
+ *  - 旧库重启对齐：存量群聊自动剔除 config、存量私聊自动剔除 4 个群聊专属、deferred 归零、旧 modelTools.add 残留清空。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -36,15 +37,17 @@ const GROUP = "qq:group:10001";
 const PRIVATE = "qq:private:1";
 const MASTER = "1";
 
-/** 群聊可见 14 = 注册面 15 − config（9 共用 + 5 群聊专属），按名排序。 */
+/** 群聊可见 14 = 注册面 15 − config（10 共用 + 4 群聊专属），按名排序。 */
 const GROUP_TOOL_NAMES = [
   "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "dispatch_sandbox", "job_control", "look", "meme", "remind",
   "say_media", "say_meme", "say_voice", "say_words", "video", "watch",
 ];
-/** 主人私聊可见 10 = 9 共用 + config，按名排序（量化本地模型甜点区中心）。 */
-const PRIVATE_TOOL_NAMES = ["config", "dispatch_draw", "job_control", "look", "meme", "say_media", "say_meme", "say_voice", "say_words", "video"];
-/** 群聊专属 5 个：私聊建会话时静态剔除。 */
-const GROUP_ONLY_TOOL_NAME_LIST = ["dispatch_meme_ingest", "dispatch_research", "dispatch_sandbox", "remind", "watch"];
+/** 主人私聊可见 11 = 10 共用 + config，按名排序（2026-12-17 Wave 0 起含 dispatch_meme_ingest）。 */
+const PRIVATE_TOOL_NAMES = [
+  "config", "dispatch_draw", "dispatch_meme_ingest", "job_control", "look", "meme", "say_media", "say_meme", "say_voice", "say_words", "video",
+];
+/** 群聊专属 4 个：私聊建会话时静态剔除（dispatch_meme_ingest 已于 2026-12-17 Wave 0 移出，私聊可见）。 */
+const GROUP_ONLY_TOOL_NAME_LIST = ["dispatch_research", "dispatch_sandbox", "remind", "watch"];
 
 /** 协调器桩：只满足 4 个 dispatch_* 的注册前提，本测试不派单。 */
 const COORDINATOR_STUB: NonNullable<FishOptions["asyncJobCoordinator"]> = {
@@ -96,14 +99,15 @@ async function deferredNamesOf(conversation: Conversation): Promise<string[]> {
 }
 
 function assertGroupToolNames(names: readonly string[], label: string) {
-  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES, `${label}：群聊工具面必须恰好是 14 个（9 共用 + 5 群聊专属）`);
+  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES, `${label}：群聊工具面必须恰好是 14 个（10 共用 + 4 群聊专属）`);
   for (const name of ["config", "react", "restart", "slang_lookup", "bili_video", "dispatch_eh", "dispatch_repo", "tool_search"]) {
     assert.ok(!names.includes(name), `${label}：群聊工具面不得含 ${name}`);
   }
 }
 
 function assertPrivateToolNames(names: readonly string[], label: string) {
-  assert.deepEqual([...names].sort(), PRIVATE_TOOL_NAMES, `${label}：私聊工具面必须恰好是 10 个（9 共用 + config）`);
+  assert.deepEqual([...names].sort(), PRIVATE_TOOL_NAMES, `${label}：私聊工具面必须恰好是 11 个（10 共用 + config）`);
+  assert.ok(names.includes("dispatch_meme_ingest"), `${label}：dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放`);
   for (const name of [...GROUP_ONLY_TOOL_NAME_LIST, "react", "restart", "slang_lookup", "bili_video", "dispatch_eh", "dispatch_repo"]) {
     assert.ok(!names.includes(name), `${label}：私聊工具面不得含 ${name}`);
   }
@@ -159,7 +163,7 @@ test("全量静态 Eager：无 deferred、无 tool_search、无 tool_catalog sec
   }
 });
 
-test("sessionToolChangeFor：私聊返回 { remove: [5 个群聊专属] }，群聊 / worker / 未知键 fail-closed 返回 { remove: [configReg] }", () => {
+test("sessionToolChangeFor：私聊返回 { remove: [4 个群聊专属] }，群聊 / worker / 未知键 fail-closed 返回 { remove: [configReg] }；dispatch_meme_ingest 不再被私聊剔除", () => {
   const configReg = { name: "config", description: "config", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
   const sayReg = { name: "say_words", description: "say", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
   const watchReg = { name: "watch", description: "watch", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
@@ -170,6 +174,12 @@ test("sessionToolChangeFor：私聊返回 { remove: [5 个群聊专属] }，群�
   assert.deepEqual(PRIVATE_ONLY_TOOL_NAMES, new Set(["config"]));
   assert.deepEqual(MASTER_ONLY_TOOL_NAMES, new Set(["config", "watch"]));
   assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), GROUP_ONLY_TOOL_NAME_LIST);
+  assert.equal(GROUP_ONLY_TOOL_NAMES.size, 4, "群聊专属工具恰好 4 个");
+  assert.equal(GROUP_ONLY_TOOL_NAMES.has("dispatch_meme_ingest"), false, "dispatch_meme_ingest 已移出群聊专属集合（Wave 0）");
+  // 私聊里 dispatch_meme_ingest 的注册对象不被剔除
+  const memeReg = { name: "dispatch_meme_ingest", description: "meme", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
+  const withMeme = new Map<string, ToolRegistration>([["dispatch_meme_ingest", memeReg], ["say_words", sayReg]]);
+  assert.equal(sessionToolChangeFor(withMeme, PRIVATE), null, "私聊只注册了共用工具时无可剔除项 → null（全量）");
   for (const key of [PRIVATE, `${PRIVATE}#claude`, "wechat:private:wxid_abc"]) {
     const change = sessionToolChangeFor(registered, key);
     assert.deepEqual(change, { remove: [remindReg, watchReg] }, `私聊键 ${key} 必须剔除全部群聊专属注册对象（按名排序）`);
@@ -245,19 +255,19 @@ test("chatKey 未知 / worker 会话 fail-closed：同样剔除 config", async (
   }
 });
 
-test("主人私聊会话：AgentDoc 落盘 { remove: [5 个群聊专属] }，投影 = 共用 9 + config = 10 个", async () => {
+test("主人私聊会话：AgentDoc 落盘 { remove: [4 个群聊专属] }，投影 = 共用 10 + config = 11 个（含 dispatch_meme_ingest）", async () => {
   const { dir, mediaRoot, workspaceRoot } = dirs();
   try {
     const fish = await openFish(bootOptions(new MemoryStorage(), mediaRoot, workspaceRoot));
     try {
       const conv = await fish.group(PRIVATE);
       const doc = await agentDocOf(fish, conv.id);
-      assert.deepEqual(doc?.tools, { remove: GROUP_ONLY_TOOL_NAME_LIST }, "私聊 AgentDoc.tools 必须落盘 { remove: [...5 个群聊专属] }");
+      assert.deepEqual(doc?.tools, { remove: GROUP_ONLY_TOOL_NAME_LIST }, "私聊 AgentDoc.tools 必须落盘 { remove: [...4 个群聊专属] }");
       const names = await toolNamesOf(conv);
       assertPrivateToolNames(names, "主人私聊");
       assert.deepEqual(await deferredNamesOf(conv), []);
 
-      // 带人格后缀的私聊会话同样只留 10 个
+      // 带人格后缀的私聊会话同样只留 11 个
       const personaConv = await fish.group(PRIVATE, undefined, "claude");
       assert.deepEqual((await agentDocOf(fish, personaConv.id))?.tools, { remove: GROUP_ONLY_TOOL_NAME_LIST });
       assertPrivateToolNames(await toolNamesOf(personaConv), "私聊人格会话");
@@ -269,7 +279,7 @@ test("主人私聊会话：AgentDoc 落盘 { remove: [5 个群聊专属] }，投
   }
 });
 
-test("私聊 /new：重置后工具面仍按私聊口径（共用 9 + config）、AgentDoc.tools 落盘 { remove: [5 个群聊专属] }", async () => {
+test("私聊 /new：重置后工具面仍按私聊口径（共用 10 + config）、AgentDoc.tools 落盘 { remove: [4 个群聊专属] }", async () => {
   const { dir, mediaRoot, workspaceRoot } = dirs();
   try {
     const fish = await openFish({ ...bootOptions(new MemoryStorage(), mediaRoot, workspaceRoot), chatKeyOf: () => PRIVATE });
@@ -333,7 +343,7 @@ test("私聊 /new：重置后工具面仍按私聊口径（共用 9 + config）�
   }
 });
 
-test("旧库重启对齐：存量群聊剔除 config、存量私聊剔除 5 个群聊专属、deferred 归零、旧 modelTools.add 残留清空", async () => {
+test("旧库重启对齐：存量群聊剔除 config、存量私聊剔除 4 个群聊专属、deferred 归零、旧 modelTools.add 残留清空", async () => {
   const { dir, mediaRoot, workspaceRoot } = dirs();
   const dbPath = join(dir, "fish.db");
   try {
@@ -374,7 +384,7 @@ test("旧库重启对齐：存量群聊剔除 config、存量私聊剔除 5 个�
       assert.deepEqual(await deferredNamesOf(group), [], "存量群聊 deferred 必须归零");
 
       const alignedPrivate = await agentDocOf(fish2, priv.id);
-      assert.deepEqual(alignedPrivate?.tools, { remove: GROUP_ONLY_TOOL_NAME_LIST }, "存量私聊重启后自动剔除 5 个群聊专属工具");
+      assert.deepEqual(alignedPrivate?.tools, { remove: GROUP_ONLY_TOOL_NAME_LIST }, "存量私聊重启后自动剔除 4 个群聊专属工具");
       assert.equal(alignedPrivate?.modelTools, undefined);
       const privateNames = await toolNamesOf(priv);
       assertPrivateToolNames(privateNames, "重启对齐后的存量私聊");

@@ -20,7 +20,8 @@
   say_voice   语音（按人格音色合成，单条 ≤200 字）
 ```
 
-主鱼工具面全静态 eager，2026-12-16 瘦身后共 15 个注册工具（群聊 14 / 私聊 10）= 10 直通 + 4 派单 + 1 控制：
+主鱼工具面全静态 eager，2026-12-16 瘦身后共 15 个注册工具（群聊 14 / 私聊 11）= 10 直通 + 4 派单 + 1 控制
+（2026-12-17 起群聊专属只剩 `remind` / `watch` / `dispatch_research` / `dispatch_sandbox` 4 个，`dispatch_meme_ingest` 对主人私聊开放）：
   直通  say_* ×4 / look / meme / video（`mode: "card"` 并入原 bili_video 核实）/ remind / config（含 `action: "restart"`）/ watch
   派单  dispatch_draw / dispatch_research（`mode: "eh"` 并入原 dispatch_eh；内部先查梗百科再联网）/ dispatch_sandbox / dispatch_meme_ingest
   控制  job_control

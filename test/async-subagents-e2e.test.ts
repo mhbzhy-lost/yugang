@@ -682,17 +682,15 @@ function redacted(text: string): boolean {
 }
 
 // ───────────────────────────────── ③ 表情包：Context-Fork 入库 + gifAutoCollect ─────────────────────────────────
-test("③ 表情包：主人群聊 Context-Fork 入库（dispatch_meme_ingest 为群聊专属；完整前缀 / 零 system / 越权工具被拦 / 零写主库 / 清 jobId）；非主人仅收本轮动图", async () => {
-  // 2026-12-16 工具面瘦身：dispatch_meme_ingest 进 GROUP_ONLY_TOOL_NAMES（私聊建会话时静态剔除），入库场景改在群聊由主人派单；
+test("③ 表情包：主人群聊 Context-Fork 入库（dispatch_meme_ingest 群聊 / 私聊均可见；完整前缀 / 零 system / 越权工具被拦 / 零写主库 / 清 jobId）；非主人仅收本轮动图", async () => {
+  // 2026-12-16 工具面瘦身：入库场景在群聊由主人派单；2026-12-17 表情包管理改造 Wave 0 把 dispatch_meme_ingest 移出 GROUP_ONLY_TOOL_NAMES，
+  // 私聊建会话不再静态剔除它（私聊真派单与 Meme Manager 多轮闭环由 Group A 改造，这里只守「私聊可见 + 不派单的私聊轮零入队零回注」）；
   // 先等上一场景（画师失败回注）的群聊轮次彻底收尾，下面的「零写主库」计数才只含本场景两轮
-  // 私聊（主人）：dispatch_meme_ingest 已被私聊会话静态剔除 → 模型误调只得工具错误，不入队、不回注
   const priv = await runtime.conversationFor(PRIVATE);
+  assert.ok((await priv.agent(ctx)).tools.some((t) => t.name === "dispatch_meme_ingest"), "私聊会话工具面含 dispatch_meme_ingest（Wave 0 开放，不再被静态剔除）");
   const privBefore = submitLog.length;
-  await runtime.submitRound({ chatKey: PRIVATE, conv: priv, content: roundText(19, "主人", "把待收目录里的图收成表情"), trigger: masterTrigger(19), reply: false });
-  await waitFor(() => mainCalls().some((call) => call.text.includes("[m:19]") && call.results.length > 0), "私聊误调轮到达模型并拿到工具结果");
-  const privCall = mainCalls().filter((call) => call.text.includes("[m:19]") && call.results.length > 0).at(-1)!;
-  assert.ok(privCall.results[0]!.name === "dispatch_meme_ingest" && privCall.results[0]!.isError && privCall.results[0]!.text.includes("not available"), `私聊误调 dispatch_meme_ingest 必须以工具错误返回：${JSON.stringify(privCall.results)}`);
-  assert.equal(runtime.asyncJobs.listForChat(PRIVATE).length, 0, "私聊不入队");
+  await runtime.submitRound({ chatKey: PRIVATE, conv: priv, content: roundText(19, "主人", "在吗"), trigger: masterTrigger(19), reply: false });
+  assert.equal(runtime.asyncJobs.listForChat(PRIVATE).length, 0, "私聊不派单轮不入队");
   assert.equal(submitLog.slice(privBefore).some((entry) => entry.convId === String(priv.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND), false, "私聊不回注");
 
   const group = await runtime.conversationFor(GROUP);

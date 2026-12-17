@@ -22,6 +22,7 @@ import type { DispatchEhExtraDeps } from "../subagents/eh/dispatch-tool.ts";
 import type { DispatchSandboxExtraDeps } from "../subagents/sandbox/dispatch-tool.ts";
 import type { DispatchRepoExtraDeps } from "../subagents/repo/dispatch-tool.ts";
 import type { DispatchMemeIngestExtraDeps } from "../subagents/meme-ingest/dispatch-tool.ts";
+import type { SubagentModelRef } from "../subagents/types.ts";
 
 /** TOOL.md Schema 里受控的动态枚举扩展键；x-yugang-* 是保留命名空间，其它键一律拒绝。 */
 export const ENUM_FROM_KEY = "x-yugang-enum-from";
@@ -369,6 +370,22 @@ export interface ToolPackageDeps {
   isCompactingOf?: DispatchMemeIngestExtraDeps["isCompactingOf"];
   /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）。 */
   gifRefsOf?: DispatchMemeIngestExtraDeps["gifRefsOf"];
+  /**
+   * 表情入库子代理（Meme Manager）的候选链解析器：宿主经 `subagentChainOf(conv, "worker")` 按会话现解析
+   * （FishModelConfig → SubagentModelRef 保序去重）；缺省由子代理执行期机械拒绝，绝不以 main 作隐式回退。
+   */
+  memeChainOf?: (conversationId: string) => readonly SubagentModelRef[];
+  /**
+   * roundId → 本轮真实附过且已过 `resolveInlineImageRef` 围栏的 `inbound/*` 图与 GIF 引用
+   * （`planInlineImages().verifiedRefs`，与 inline 开关 / 编号限额 / 解码成败无关；随轮登记、轮 finally 清理）：
+   * dispatch_meme_ingest 群友路径「本轮」的机械凭据，手打穿越 / 非本轮引用一律不在此列。私聊轮不登记（主人私聊不需要）。
+   */
+  roundMediaRefsOf?: (roundId: unknown) => readonly string[] | undefined;
+  /**
+   * chatKey → 末尾 limit 条最近原话（按 baseChatKey 取 recent 桶，`${nickname || userId || "群友"}: ${text}`，
+   * 逐行过 `sanitizeExternalText({ maxLen: 300 })`；群聊 / 私聊通用，零 DB 读取）：Meme Manager 判断「梗的用法」的只读语境。
+   */
+  recentMessagesOf?: (chatKey: string, limit?: number) => readonly string[];
   /** dispatch_meme_ingest 取图 / 图注实现注入缝（测试与排障用）；缺省走 inline 压缩 / vision 图注。 */
   prepareMemeIngestBatch?: DispatchMemeIngestExtraDeps["prepareBatch"];
   /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */

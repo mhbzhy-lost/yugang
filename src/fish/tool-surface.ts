@@ -10,6 +10,9 @@ import { REJECTION_CODES } from "../egress/policy.ts";
 import { researchRefsOfChain as subagentRefsOfChain } from "../subagents/research/dispatch-tool.ts";
 import { loadToolSurface, type ToolSurface } from "../tools/loader.ts";
 import { withSeenLinkHarvest, withToolTimeout } from "../tools/timeout.ts";
+import { baseChatKey } from "../channel/address.ts";
+import type { RecentChatMessage } from "../channel/debounce.ts";
+import { sanitizeExternalText } from "../external/sanitize.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import type { FishBase } from "./base.ts";
 import type { SubagentModelRole } from "../model/config.ts";
@@ -48,6 +51,27 @@ export interface ToolSurfaceParts {
   registered: Map<string, ToolRegistration>;
   /** 实际挂给扩展的工具（已包超时 + 已包 seen-link 登记）。 */
   tools: readonly ToolRegistration[];
+  /** 装配进各工具包的依赖（宿主接线透传的可观测面：单测据此核对 memeChainOf / roundMediaRefsOf / recentMessagesOf 等）。 */
+  deps: ToolPackageDeps;
+}
+
+/**
+ * Meme Manager 的「最近原话」只读视图（2026-12-17 表情包管理改造 Wave 0）：按 `recent.get(baseChatKey(chatKey))` 取桶
+ * （人格后缀不隔离原话簿），取末尾 limit 条（缺省 15，夹在 1..30），逐行 `${nickname || userId || "群友"}: ${text}` 后过
+ * `sanitizeExternalText(line, { maxLen: 300 })`；群聊 / 私聊通用、零 DB 读取。放在装配层（零全局状态）便于单测直接验证，
+ * 宿主 bootRuntime 用 `createRecentMessagesOf(recent)` 注入 FishOptions.recentMessagesOf。
+ */
+export function createRecentMessagesOf(
+  recent: ReadonlyMap<string, readonly RecentChatMessage[]>,
+): NonNullable<FishBase["options"]["recentMessagesOf"]> {
+  return (chatKey, limit = 15) => {
+    const bucket = recent.get(baseChatKey(chatKey)) ?? [];
+    const wanted = Number.isFinite(limit) ? Math.floor(limit) : 15;
+    const size = Math.max(1, Math.min(30, wanted));
+    return bucket
+      .slice(-size)
+      .map((item) => sanitizeExternalText(`${item.nickname || item.userId || "群友"}: ${item.text}`, { maxLen: 300 }));
+  };
 }
 
 export async function installToolSurface(base: FishBase): Promise<ToolSurfaceParts> {
@@ -147,11 +171,16 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
           ehChainOf: chainRefsOf(options.subagentChainOf, "eh"),
           sandboxChainOf: chainRefsOf(options.subagentChainOf, "sandbox"),
           repoChainOf: chainRefsOf(options.subagentChainOf, "repo"),
+          // Meme Manager（表情入库）走通用 worker 角色链：与 main 完全解耦，绝不以 main 作隐式回退
+          memeChainOf: chainRefsOf(options.subagentChainOf, "worker"),
         }
       : {}),
     ...(options.roundConversationOf ? { roundConversationOf: options.roundConversationOf } : {}),
     ...(options.isCompactingOf ? { isCompactingOf: options.isCompactingOf } : {}),
     ...(options.gifRefsOf ? { gifRefsOf: options.gifRefsOf } : {}),
+    // 2026-12-17 表情包管理改造 Wave 0：围栏后的本轮媒体凭据与最近原话只读视图（Meme Manager）
+    ...(options.roundMediaRefsOf ? { roundMediaRefsOf: options.roundMediaRefsOf } : {}),
+    ...(options.recentMessagesOf ? { recentMessagesOf: options.recentMessagesOf } : {}),
     ...(options.onDrawJobSettled ? { onDrawJobSettled: options.onDrawJobSettled } : {}),
     ...(options.onResearchJobSettled ? { onResearchJobSettled: options.onResearchJobSettled } : {}),
     ...(options.onEhJobSettled ? { onEhJobSettled: options.onEhJobSettled } : {}),
@@ -227,7 +256,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     return withTurnSecretHarvest(linkHarvested);
   });
 
-  return { surface, registered, tools };
+  return { surface, registered, tools, deps: packageDeps };
 }
 
 /** 增量把工具返回文本写入当轮 secrets，零额外 SQLite 读取即可防同轮抄写泄漏。 */
@@ -259,7 +288,7 @@ function withTurnSecretHarvest<T extends ToolRegistration>(tool: T): T {
 }
 
 /**
- * FishOptions.subagentChainOf → 某个角色（drawer / research / eh / sandbox / repo）的派单候选链解析器：
+ * FishOptions.subagentChainOf → 某个角色（drawer / research / eh / sandbox / repo / worker）的派单候选链解析器：
  * 每次派单现读该会话当前生效的 FishModelConfig 链，压成运行器要的 { provider, modelId }（保序去重，
  * research/dispatch-tool.ts 导出的通用适配器）。切人格 / 热改模型后下一次派单即生效，不在装配期冻结。
  */

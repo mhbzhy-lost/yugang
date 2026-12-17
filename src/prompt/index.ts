@@ -124,6 +124,11 @@ export interface PromptSet {
   drawerToolSchema: Record<string, unknown>;
   /** 底模专属使用指南（来自 agents/draw-model-guides.md）：key = DRAW_MODELS 的底模 key，value = 该节正文；未列出的底模无条目。 */
   drawModelGuides: Readonly<Record<string, string>>;
+  /**
+   * 本地 /draw 的零云端出境 look 识图工具 Schema（来自 agents/local-draw/look-tool.json）。2026-12-17 改造 Wave 0 起为可选：
+   * 文件尚未落地（Group B Task 5 新增）时字段缺席；文件在则必须解析成功（坏 JSON 照样抛错），Task 6 收口后转必填。
+   */
+  drawLlmLookToolSchema?: Record<string, unknown>;
   /** 隔离浏览器子代理系统提示词（models.browser；来自 agents/browser/system.md）。 */
   browserAgent: string;
   /** 隔离浏览器子代理工具 Schema（来自 agents/browser/tools.json）。 */
@@ -159,6 +164,7 @@ export function personaEngageOf(prompts: PromptSet, name?: string): string {
  */
 export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): PromptSet {
   const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
+  const drawLlmLookToolSchema = optionalAgentJsonObject(agentsRoot, "local-draw", "look-tool.json");
   const personaEngages: Record<string, string> = {};
   if (defaultBook.engage) personaEngages[DEFAULT_PERSONA_DIR] = defaultBook.engage;
   for (const [name, book] of Object.entries(personas)) {
@@ -195,6 +201,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     drawLlmTagsToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "tags-tool.json")), join(agentsRoot, "local-draw", "tags-tool.json")),
     drawDirectLlm: readAgent(join(agentsRoot, "local-draw", "direct-system.md")),
     drawDirectToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "direct-tool.json")), join(agentsRoot, "local-draw", "direct-tool.json")),
+    ...(drawLlmLookToolSchema === undefined ? {} : { drawLlmLookToolSchema }),
     drawer: readAgent(join(agentsRoot, "drawer", "system.md")),
     drawerRetry: readAgent(join(agentsRoot, "drawer", "retry.md")),
     drawerToolSchema: parseJsonObject(readAgent(join(agentsRoot, "drawer", "tool.json")), join(agentsRoot, "drawer", "tool.json")),
@@ -432,6 +439,12 @@ function parseJsonObject(text: string, path: string): Record<string, unknown> {
     throw new Error(`${path} 必须是 JSON 对象`);
   }
   return parsed as Record<string, unknown>;
+}
+
+/** 可选的子 Agent JSON Schema：文件在才解析（坏 JSON / 非对象照样抛错），不在返回 undefined（调用方按「字段缺席」展开）。 */
+function optionalAgentJsonObject(agentsRoot: string, dir: string, file: string): Record<string, unknown> | undefined {
+  const path = join(agentsRoot, dir, file);
+  return existsSync(path) ? parseJsonObject(readAgent(path), path) : undefined;
 }
 
 /** `key: text` 一行一条，`#` 开头是注释。 */

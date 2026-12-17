@@ -135,6 +135,11 @@ export interface SubmitRoundInput {
    * 「本轮」机械凭据（gifAutoCollect 开启时群友只能收录这些动图），随轮登记、轮 finally 清理。
    */
   gifRefs?: readonly string[];
+  /**
+   * 本轮真实附过且已过围栏的 `inbound/*` 图与 GIF 引用（answer / shard 轮 `planInlineImages().verifiedRefs`，与 inline 开关无关）：
+   * dispatch_meme_ingest 群友路径「本轮」的机械凭据，随轮登记为 roundMediaRefsOf、轮 finally 清理；私聊轮不传。
+   */
+  mediaRefs?: readonly string[];
   modelAttempts?: number;
   /**
    * 随轮预置的 seen-links 白名单（异步子代理回注轮的显式 verifiedUrls）：拿到 subId 后立即登记、轮 finally 清理；
@@ -356,6 +361,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const roundSpokenTexts = new Map<string, string[]>();
   const roundConv = new Map<string, Conversation>();
   const roundGifRefs = new Map<string, readonly string[]>();
+  const roundMediaRefs = new Map<string, readonly string[]>();
   const workingSent = new Map<string, Set<string>>();
   const drawStageSent = new Map<string, Set<string>>();
   const activeSubmitRounds = new Map<string, number>();
@@ -381,6 +387,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     },
     roundConvOf: (roundId) => roundConv.get(roundId),
     gifRefsOf: (roundId) => roundGifRefs.get(roundId),
+    mediaRefsOf: (roundId) => roundMediaRefs.get(roundId),
     workingSent,
     drawStageSent,
   };
@@ -487,6 +494,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);
         if (input.gifRefs !== undefined && input.gifRefs.length > 0) roundGifRefs.set(subId, input.gifRefs);
+        if (input.mediaRefs !== undefined && input.mediaRefs.length > 0) roundMediaRefs.set(subId, input.mediaRefs);
         sayCalled.set(subId, 0);
 
         try {
@@ -507,6 +515,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           clearSeenLinks(subId);
           bypassOf.delete(subId);
           roundGifRefs.delete(subId);
+          roundMediaRefs.delete(subId);
           sayCalled.delete(subId);
           roundConv.delete(subId);
           workingSent.delete(subId);
@@ -1079,6 +1088,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         quoteIds: quoteIdsOf(roundContext.seen),
         videoRefs: roundContext.seen.flatMap((line) => line.videoRefs ?? []),
         ...(plan.gifFrames.size > 0 ? { gifRefs: [...plan.gifFrames.keys()] } : {}),
+        ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
         maxArrivalSeq: maxArrivalSeq([...burst.messages, ...roundContext.seen]),
@@ -1253,6 +1263,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         videoRefs: fresh.flatMap((line) => line.videoRefs ?? []),
         ...(hasGifAutoCollect ? { hasGifAutoCollect: true } : {}),
         ...(imagePlan.gifFrames.size > 0 ? { gifRefs: [...imagePlan.gifFrames.keys()] } : {}),
+        ...(imagePlan.verifiedRefs.length > 0 ? { mediaRefs: imagePlan.verifiedRefs } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
         maxArrivalSeq: maxArrivalSeq(fresh),

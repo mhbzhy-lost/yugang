@@ -32,6 +32,12 @@ export interface RoundImagePlan {
   tags: string[];
   /** GIF 路径 → 帧数（静态图不进表）：标签渲染「·动图N帧」用。 */
   gifFrames: Map<string, number>;
+  /**
+   * 本轮真实附过且已过 `resolveInlineImageRef` 围栏的 `inbound/*` 引用（按首次出现去重；2026-12-17 表情包管理改造 Wave 0）：
+   * 与 inline 开关、编号限额、解码成败无关——look 模式的群同样有凭据；`meme-inbox` / 穿越 / 符号链接 / 不存在的引用不进。
+   * 宿主随轮登记为 `roundMediaRefsOf`，是 dispatch_meme_ingest 群友路径「本轮」的机械凭据。
+   */
+  verifiedRefs: readonly string[];
   lookHint: boolean;
   messages: BurstMessage[];
 }
@@ -83,6 +89,25 @@ export function rewriteRoundForwardImages(
 export interface InlineImagePlan extends Pick<RoundImagePlan, "numbers" | "blocks" | "tags"> {
   /** GIF 路径 → 实际抽到的帧数（静态图不进这张表）。 */
   gifFrames: Map<string, number>;
+  /** 围栏后的本轮 `inbound/*` 引用凭据（语义同 RoundImagePlan.verifiedRefs；inline 关闭时同样计算）。 */
+  verifiedRefs: readonly string[];
+}
+
+/**
+ * 本轮入站引用的围栏凭据（2026-12-17 表情包管理改造 Wave 0）：只收 `inbound/*` 根（`meme-inbox` 是待收目录，
+ * 不是「本轮入站」），每个引用都过 resolveInlineImageRef（realpath 围栏 + 普通文件），按首次出现去重；
+ * 不读文件内容、不看 inline 开关与编号限额——look 模式的群同样要有「本轮真实附图」的机械凭据。
+ */
+function fencedInboundRefs(refs: readonly string[], mediaRoot: string): readonly string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const ref of refs) {
+    if (seen.has(ref) || !ref.startsWith("inbound/")) continue;
+    if (resolveInlineImageRef(ref, mediaRoot) === null) continue;
+    seen.add(ref);
+    out.push(ref);
+  }
+  return out;
 }
 
 async function mapConcurrent<T, R>(
@@ -148,7 +173,9 @@ export async function planInlineImages(
   const blocks: RoundImageBlock[] = [];
   const tags: string[] = [];
   const gifFrames = new Map<string, number>();
-  if (!inline) return { numbers, blocks, tags, gifFrames };
+  // 围栏凭据先于 inline 早退计算：look 模式（inline 关闭）的群也要有「本轮真实附图」的机械凭据
+  const verifiedRefs = fencedInboundRefs(refs, mediaRoot);
+  if (!inline) return { numbers, blocks, tags, gifFrames, verifiedRefs };
   const maxImages = limits?.maxImages ?? INLINE_IMAGE_MAX;
   const maxGifFrames = limits?.maxGifFrames ?? GIF_MAX_FRAMES;
   const extractGif = gifFramesOf ?? ((file: string, maxFrames: number) => extractGifFramesAsync(file, maxFrames, { shrink }));
@@ -192,7 +219,7 @@ export async function planInlineImages(
       tags.push(imageCompressedTagOf(n, messages));
     }
   }
-  return { numbers, blocks, tags, gifFrames };
+  return { numbers, blocks, tags, gifFrames, verifiedRefs };
 }
 
 /** 统一规划直发图与合集子图的编号、压缩 block、末尾标签和 look fallback。
@@ -232,7 +259,7 @@ export async function planRoundImages(
     for (const match of line.text.matchAll(IMAGE_REF_PATTERN)) push(match[1] ?? "");
   }
 
-  const { numbers, blocks, tags, gifFrames } = await planInlineImages(distinct, mediaRoot, inline, messages, shrink, gifFramesOf);
+  const { numbers, blocks, tags, gifFrames, verifiedRefs } = await planInlineImages(distinct, mediaRoot, inline, messages, shrink, gifFramesOf);
 
   // look 提示只在 fallback 模式出现（inline 模式下 look 已被机械锁死，提示反而误导）：
   // inline 时未编号的图（超 8 张、缺文件）就是「看不了」，模型没必要去调一个必被拒的工具
@@ -284,7 +311,7 @@ export async function planRoundImages(
     };
   });
 
-  return { numbers, blocks, tags, gifFrames, lookHint, messages: rewritten };
+  return { numbers, blocks, tags, gifFrames, verifiedRefs, lookHint, messages: rewritten };
 }
 
 /** 私聊轮可做图片规划锚点的最小形状（QQ IncomingMessage 与平台无关 ChannelMessage 都满足）。 */
