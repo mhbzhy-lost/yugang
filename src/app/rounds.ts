@@ -42,7 +42,7 @@ import {
   stripRoundImagesWithStatus,
 } from "../round-image-strip.ts";
 import { shouldRetryRoundAttempt } from "../round-guard.ts";
-import type { EngagePolicyMiddleware } from "../engage-policy/types.ts";
+import type { BotRoundEvent, EngagePolicyMiddleware } from "../engage-policy/types.ts";
 import {
   IMAGE_REF_PATTERN,
   planInlineImages,
@@ -275,6 +275,21 @@ export function mergeSkippedShardItems(
   return merged.length > maxItems ? merged.slice(merged.length - maxItems) : merged;
 }
 
+/**
+ * pi-durable 以 `status: "unanswered", reason: "aborted"` 结算被中止的提交；`status` 本身只有 done / unanswered，永远不是 "aborted"。
+ * 这里只作 `classifyFallbackError` 的 `opts.aborted` 布尔来源，`settled.status` 字符串绝不当作 HTTP 数字码传入（该函数自带 extractHttpStatus）。
+ */
+function submissionAborted(record: SettledSubmissionRecord | undefined): boolean {
+  return record !== undefined && record.status === "unanswered" && (record as { reason?: string }).reason === "aborted";
+}
+
+/** 轮结束回报状态：done 正常；aborted 提交被主动中止；error 模型报错 / 候选链全败 / 轮前异常（尚未结算）。 */
+function roundStatusOf(record: SettledSubmissionRecord | undefined): BotRoundEvent["status"] {
+  if (record === undefined) return "error";
+  if (record.status === "done") return "done";
+  return submissionAborted(record) ? "aborted" : "error";
+}
+
 export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const {
     conversationFor,
@@ -405,6 +420,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     /** 本轮真正入队的出站摘要（按出站顺序）：轮结束回报策略层；被拒 / 取消的 say_* 调用不在其中。 */
     const spokenTexts: string[] = [];
     let totalSayCount = 0;
+    /**
+     * 轮结束状态（群聊策略层审计用）：结算前任何异常都按 error；结算后由 roundStatusOf 按 settled 覆盖。
+     * 声明在 try 之外，finally 里的 onRoundFinished 才能读到（settled 本身是 try 块内作用域）。
+     */
+    let roundStatus: BotRoundEvent["status"] = "error";
     try {
       await absorbSecrets(conv);
 
@@ -616,6 +636,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 run = await runSubmission("input", activeSubmitContent, attempt === 1 && lastPlacedEntryId === undefined);
               }
               settled = run.result;
+              roundStatus = roundStatusOf(settled);
               if (settled.entry !== undefined) {
                 lastPlacedEntryId = settled.entry;
                 if (activeImageBlocks.length > 0) placedImageEntries.push(settled.entry);
@@ -629,7 +650,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               const reason = (settled as { reason?: string }).reason;
               if (reason === "model_error") {
                 const detail = (settled as { detail?: string }).detail ?? "";
-                const classification = classifyFallbackError(detail);
+                const classification = classifyFallbackError(detail, undefined, { aborted: submissionAborted(settled) });
                 lastClassification = classification;
                 if (classification.kind === "context_overflow" && !forcedCompactRan && totalSayCount === 0) {
                   forcedCompactRan = true;
@@ -708,6 +729,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                   run = await runSubmission("input", activeSubmitContent, lastPlacedEntryId === undefined);
                 }
                 settled = run.result;
+                roundStatus = roundStatusOf(settled);
                 if (settled.entry !== undefined) {
                   lastPlacedEntryId = settled.entry;
                   if (activeImageBlocks.length > 0) placedImageEntries.push(settled.entry);
@@ -724,7 +746,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 if (totalSayCount > 0) {
                   if (reason === "model_error") {
                     const detail = (settled as { detail?: string }).detail ?? "";
-                    modelCircuit.recordFailure(activeRef, classifyFallbackError(detail));
+                    modelCircuit.recordFailure(activeRef, classifyFallbackError(detail, undefined, { aborted: submissionAborted(settled) }));
                   }
                   break candidateLoop;
                 }
@@ -733,7 +755,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 }
 
                 const detail = (settled as { detail?: string }).detail ?? "";
-                const classification = classifyFallbackError(detail);
+                const classification = classifyFallbackError(detail, undefined, { aborted: submissionAborted(settled) });
                 if (classification.kind === "context_overflow" && !forcedCompactRan) {
                   forcedCompactRan = true;
                   const cleared = await compactWithGuard(conv, true, chatKey);
@@ -809,6 +831,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             console.log(`[鱼缸] ${chatKey} 零出口轮：模型没调 say_*，提醒补跑 1 次`);
             const nudgeRun = await runSubmission("input", submitContentOf(nudgeText, []), false);
             settled = nudgeRun.result;
+            roundStatus = roundStatusOf(settled);
             totalSayCount += nudgeRun.sayCount;
             if (settled.status === "done") {
               if (nudgeRun.sayCount === 0) console.log(`[鱼缸] ${chatKey} 零出口轮：提醒补跑后仍未调 say_*`);
@@ -874,6 +897,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             // 真正入队出站的次数（被拒调用不计）：零发言轮让策略层知道鱼这一拍没开口
             spokeCount: spokenTexts.length,
             spokenTexts,
+            // 轮结束状态：审计据此把「模型选择沉默」与「模型报错 / 轮前异常 / 被中止」分开，异常轮不计入 silent_allow
+            status: roundStatus,
             // 自由拍放行轮带上策略决策 beatId，审计日志靠它把 decision 与 outcome 关联起来
             ...(input.policyBeatId !== undefined ? { beatId: input.policyBeatId } : {}),
           });

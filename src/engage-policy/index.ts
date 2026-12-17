@@ -8,8 +8,9 @@
  *    无可用模型、候选链解析失败、调用失败、超时、未调工具、任何异常 → **安全降级为 guide 放行**
  *    （`mode: "guide_fallback"`），绝不阻塞群聊、绝不静默丢消息、绝不偷跑 main；
  *  - `evaluate` 自身永不抛错；每拍一行日志 `[fish] policy <chatKey> -> <action> (<mode>: <reason>)`；
- *  - 可选 `onAudit`（宿主接 `createPlannerAuditLogger`）：非空拍决策带唯一 `beatId` 落 `decision` 审计记录，放行拍轮回報带同一 `beatId`
- *    落 `outcome` 记录；人格名经 `personaNameOf` 懒读，读失败 / 审计抛错绝不影响决策与出站。
+ *  - 可选 `onAudit`（宿主接 `createPlannerAuditLogger`）：非空拍决策带唯一 `beatId` 落 `decision` 审计记录（含裁判 TTFT），
+ *    放行拍轮回報带同一 `beatId` 与轮结束 `status` 落 `outcome` 记录；人格名经 `personaNameOf` 懒读（500ms 超时护栏），
+ *    读失败 / 超时 / 审计抛错绝不影响决策与出站。
  */
 import type { EngagePolicyMode } from "../fish-config.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
@@ -53,18 +54,28 @@ export {
 export type { EngageDecisionValidation, EngagePlannerDecision, EngagePlannerBundle } from "./planner-agent.ts";
 export { classifyGuideMood, renderGuideGuidance, renderPlannerGuidance } from "./guidance.ts";
 export {
+  PLANNER_AUDIT_ITEMS_MAX,
+  PLANNER_AUDIT_RETENTION_DAYS,
   PLANNER_AUDIT_VERSION,
   buildPlannerDecisionRecord,
   buildPlannerOutcomeRecord,
   cleanPlannerAuditText,
   createPlannerAuditLogger,
   newPlannerBeatId,
+  sweepPlannerAuditLogs,
 } from "./audit-log.ts";
 export type {
   PlannerAuditRecord,
   PlannerDecisionRecord,
   PlannerOutcomeRecord,
+  PlannerRoundStatus,
 } from "./audit-log.ts";
+
+/**
+ * 审计落盘前读取当前群人格名的超时护栏（毫秒）：人格生效名来自会话快照（可能触发懒加载），超时按未知人格回退，
+ * 绝不卡住放行决策与同步写盘（C5）。
+ */
+export const PERSONA_NAME_TIMEOUT_MS = 500;
 
 export interface EngagePolicyDeps {
   /** 按群热读 engage.policy（含 byGroup 覆盖）。 */
@@ -73,6 +84,11 @@ export interface EngagePolicyDeps {
   readonly plannerCandidatesOf: (chatKey: string) => readonly SubagentModelRef[];
   /** 当前群生效人格文本（persona.md + 群聊补丁），只在 planner 模式读取；允许 async（人格生效名来自会话快照）。 */
   readonly personaTextOf: (chatKey: string) => string | Promise<string>;
+  /**
+   * 当前群生效人格的开口倾向（`personas/<名>/engage.md` 正文，只给裁判读）；只在 planner 模式读取，允许 async，
+   * 读失败按空串处理（裁判照常跑，只是少了开口倾向参考）。缺省空串（直接调用方零破坏）。
+   */
+  readonly personaEngageOf?: (chatKey: string) => string | Promise<string>;
   readonly models: SubagentModels;
   /** 合并后的 messages 视图（prompt/messages.md），`engage_policy_*` 模板唯一来源；宿主传 getter（鱼启动后才可读）。 */
   readonly messages: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
@@ -87,6 +103,8 @@ export interface EngagePolicyDeps {
   readonly agentsRoot?: string;
   /** 测试注入：覆盖 20s 缺省超时。 */
   readonly plannerTimeoutMs?: number;
+  /** 测试注入：覆盖审计落盘前读人格名的 500ms 缺省超时护栏。 */
+  readonly personaNameTimeoutMs?: number;
   readonly windowMs?: number;
   readonly now?: () => number;
 }
@@ -117,6 +135,26 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
     }
   }
 
+  /**
+   * 带超时护栏读取人格名：挂起超过 `personaNameTimeoutMs` 或抛错都按 `fallback` 回退，绝不阻塞决策与审计写盘。
+   * 正常返回时清掉定时器，不留下多余 handle。
+   */
+  async function personaNameWithTimeout(chatKey: string, fallback: string | undefined): Promise<string | undefined> {
+    if (deps.personaNameOf === undefined) return undefined;
+    const timeoutMs = Math.max(1, deps.personaNameTimeoutMs ?? PERSONA_NAME_TIMEOUT_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        safeReadAsync(() => deps.personaNameOf!(chatKey), fallback),
+        new Promise<string | undefined>((resolve) => {
+          timer = setTimeout(() => resolve(fallback), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   const guideFallback = (snapshot: SocialStateSnapshot, reason: string): EngagePolicyDecision => {
     let guidance: string | undefined;
     try {
@@ -139,7 +177,12 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
      */
     const finish = async (
       decision: EngagePolicyDecision,
-      ctx: { readonly snapshot: SocialStateSnapshot; readonly model?: string; readonly usage?: readonly SubagentUsageEntry[] },
+      ctx: {
+        readonly snapshot: SocialStateSnapshot;
+        readonly model?: string;
+        readonly usage?: readonly SubagentUsageEntry[];
+        readonly ttftMs?: number;
+      },
     ): Promise<EngagePolicyDecision> => {
       const elapsedMs = Math.max(0, Date.now() - startedAt);
       try {
@@ -148,14 +191,8 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
         // 日志失败不影响决策
       }
       if (audit === undefined || decision.beatId === undefined) return decision;
-      let persona: string | undefined;
-      if (deps.personaNameOf !== undefined) {
-        try {
-          persona = await deps.personaNameOf(input.chatKey);
-        } catch {
-          persona = undefined;
-        }
-      }
+      // 人格名懒读且带超时护栏：挂起 / 抛错按未知处理，审计照常同步落盘
+      const persona = await personaNameWithTimeout(input.chatKey, undefined);
       try {
         audit(buildPlannerDecisionRecord({
           beatId: decision.beatId,
@@ -170,6 +207,7 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
           elapsedMs,
           ...(ctx.model !== undefined ? { model: ctx.model } : {}),
           ...(ctx.usage !== undefined && ctx.usage.length > 0 ? { usage: ctx.usage } : {}),
+          ...(ctx.ttftMs !== undefined ? { ttftMs: ctx.ttftMs } : {}),
           snapshot: ctx.snapshot,
           recentCount: input.recent.length,
           items: input.items,
@@ -180,15 +218,16 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
       return decision;
     };
 
+    // 空拍没有可判断的内容：不跑裁判、不出附注、不写审计、不分配 beatId（任何模式同义；调用方正常不会传空 items，此处兜底）
+    if (input.items.length === 0) {
+      return finish({ action: "allow", mode, reason: "empty_beat" }, { snapshot: tracker.snapshot(input.chatKey, now) });
+    }
+
     if (mode === "off") {
       return finish(
         { action: "allow", mode: "off", reason: "policy_off", beatId: newPlannerBeatId() },
         { snapshot: tracker.snapshot(input.chatKey, now) },
       );
-    }
-    // 空拍没有可判断的内容：不跑裁判、不出附注、不写审计（调用方正常不会传空 items，此处兑底）
-    if (input.items.length === 0) {
-      return finish({ action: "allow", mode, reason: "empty_beat" }, { snapshot: tracker.snapshot(input.chatKey, now) });
     }
 
     const snapshot = tracker.snapshot(input.chatKey, now);
@@ -215,8 +254,11 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
 
     try {
       const persona = await safeReadAsync(() => deps.personaTextOf(input.chatKey), "");
+      // 人格开口倾向（engage.md）只给裁判读；未提供 / 读失败按空串处理
+      const personaEngage = deps.personaEngageOf !== undefined ? await safeReadAsync(() => deps.personaEngageOf!(input.chatKey), "") : "";
       const result = await runEngagePlanner({
         persona,
+        personaEngage,
         modelChain: chain,
         models: deps.models,
         ...(deps.circuit !== undefined ? { circuit: deps.circuit } : {}),
@@ -232,6 +274,7 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
         snapshot,
         ...(result.model !== undefined ? { model: result.model } : {}),
         ...(result.usage.length > 0 ? { usage: result.usage } : {}),
+        ...(result.ttftMs !== undefined ? { ttftMs: result.ttftMs } : {}),
       };
       if (result.usage.length > 0) {
         try {
@@ -295,6 +338,7 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
             chatKey,
             spokeCount: outcome.spokeCount,
             ...(outcome.spokenTexts !== undefined && outcome.spokenTexts.length > 0 ? { firstSpoken: outcome.spokenTexts[0] } : {}),
+            ...(outcome.status !== undefined ? { status: outcome.status } : {}),
           }));
         } catch {
           // 审计落盘失败绝不影响出站

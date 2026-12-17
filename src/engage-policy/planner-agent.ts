@@ -1,10 +1,12 @@
 /**
  * 轻量裁判 Agent（agents/engage-planner/ 的运行时半边，Spec §3.4.2）。
  *
- * 与 src/external/news-agent.ts 同源：独立 system prompt（`{{persona}}` 占位严格替换）+ 单工具
+ * 与 src/external/news-agent.ts 同源：独立 system prompt（`{{persona}}` 与 `{{engage}}` 占位严格替换）+ 单工具
  * `submit_engage_decision`，经 `runCleanSubagent`（`role: "planner"`、`maxSteps: 2`、`timeoutMs: 20_000`、
  * 共享进程级熔断器）执行；结构化决策在工具 `execute` 闭包内经 `validateEngageDecision` 严格校验后捕获为
  * `draft`，**绝不 `JSON.parse(outcome.summary)`**（summary 已被 `<untrusted_subagent_result>` 包边）。
+ * 校验通过即返回 `{ stop: true }` 终结早退：runner 先回填该条 toolResult 再截断同轮剩余调用，以 `status: "ok"` 收口，
+ * 不再发第 2 轮收尾 LLM（参数非法的 `isError` 不早退，仍保留一次自纠）。
  *
  * 安全不变量：
  *  - 候选链只来自 `resolvePlannerModelChain`（空链不调用本模块；本模块自身也不追加任何模型）；
@@ -65,8 +67,8 @@ export function loadEngagePlannerBundle(agentsRoot: string = AGENTS_ROOT): Engag
   return { systemPrompt: bundle.systemPrompt, tool: { name, description, parameters } };
 }
 
-/** system.md 的 `{{persona}}` 严格替换（缺变量直接抛错，与主鱼 prompt 同规则）。 */
-export function renderPlannerSystemPrompt(template: string, vars: { persona: string }): string {
+/** system.md 的 `{{persona}}` / `{{engage}}` 严格替换（缺变量直接抛错，与主鱼 prompt 同规则）。 */
+export function renderPlannerSystemPrompt(template: string, vars: { persona: string; engage: string }): string {
   return renderTemplate(template, vars);
 }
 
@@ -214,6 +216,8 @@ export function buildPlannerTask(input: {
 
 export interface EngagePlannerOptions {
   readonly persona: string;
+  /** 当前人格的开口倾向（`personas/<名>/engage.md` 正文，只给裁判读）；缺省空串（直接调用方零破坏），严格替换进 `{{engage}}`。 */
+  readonly personaEngage?: string;
   readonly modelChain: readonly SubagentModelRef[];
   readonly models: SubagentModels;
   readonly circuit?: ModelCircuitBreaker;
@@ -226,10 +230,10 @@ export interface EngagePlannerOptions {
   readonly botSpeaks: readonly BotSpeakRecord[];
 }
 
-/** 成功 / 降级两种结果都带 `model`（真实命中模型，可能缺省）与逐次 LLM 用量 `usage`。 */
+/** 成功 / 降级两种结果都带 `model`（真实命中模型，可能缺省）、逐次 LLM 用量 `usage` 与首个有效首包时延 `ttftMs`（取自 `outcome.ttftMs`，无时序观测时省略、绝不伪造 0）。 */
 export type EngagePlannerResult =
-  | { readonly ok: true; readonly decision: EngagePlannerDecision; readonly model?: string; readonly usage: readonly SubagentUsageEntry[]; readonly steps: number }
-  | { readonly ok: false; readonly reason: string; readonly model?: string; readonly usage: readonly SubagentUsageEntry[]; readonly steps: number };
+  | { readonly ok: true; readonly decision: EngagePlannerDecision; readonly model?: string; readonly usage: readonly SubagentUsageEntry[]; readonly steps: number; readonly ttftMs?: number }
+  | { readonly ok: false; readonly reason: string; readonly model?: string; readonly usage: readonly SubagentUsageEntry[]; readonly steps: number; readonly ttftMs?: number };
 
 /** 已知消息 id 集合：本拍 + 近期（含合集），`targetMsgId` 只能从中取。 */
 export function knownMessageIdsOf(items: readonly PolicyChatMessage[], recent: readonly PolicyChatMessage[]): Set<string> {
@@ -249,10 +253,14 @@ export function knownMessageIdsOf(items: readonly PolicyChatMessage[], recent: r
 export async function runEngagePlanner(options: EngagePlannerOptions): Promise<EngagePlannerResult> {
   let usage: readonly SubagentUsageEntry[] = [];
   let steps = 0;
+  let ttftMs: number | undefined;
+  /** 附加首个有效首包时延（无观测时省略，绝不伪造 0）。 */
+  const settle = <T extends { readonly model?: string; readonly usage: readonly SubagentUsageEntry[]; readonly steps: number }>(body: T): T =>
+    (typeof ttftMs === "number" && Number.isFinite(ttftMs) ? { ...body, ttftMs } : body);
   try {
     if (options.modelChain.length === 0) return { ok: false, reason: "planner_model_missing", usage, steps };
     const bundle = loadEngagePlannerBundle(options.agentsRoot);
-    const systemPrompt = renderPlannerSystemPrompt(bundle.systemPrompt, { persona: options.persona });
+    const systemPrompt = renderPlannerSystemPrompt(bundle.systemPrompt, { persona: options.persona, engage: options.personaEngage ?? "" });
     const knownMsgIds = knownMessageIdsOf(options.items, options.recent);
     let draft: EngagePlannerDecision | undefined;
     const tool: SubagentTool = {
@@ -263,7 +271,8 @@ export async function runEngagePlanner(options: EngagePlannerOptions): Promise<E
         const validated = validateEngageDecision(args, knownMsgIds);
         if (!validated.ok) return { text: validated.reason, isError: true };
         draft = validated.decision;
-        return { text: "ok" };
+        // 校验通过即终结：runner 回填本条 toolResult 后截断同轮剩余调用并以 status=ok 收口，不再发收尾轮
+        return { text: "ok", stop: true };
       },
     };
     const task = buildPlannerTask({
@@ -287,11 +296,12 @@ export async function runEngagePlanner(options: EngagePlannerOptions): Promise<E
     });
     usage = outcome.usage;
     steps = outcome.steps;
+    ttftMs = outcome.ttftMs;
     const model = modelOfUsage(usage);
-    if (draft !== undefined) return { ok: true, decision: draft, ...(model !== undefined ? { model } : {}), usage, steps };
-    if (outcome.status === "aborted") return { ok: false, reason: `planner_aborted:${outcome.error ?? "aborted"}`, ...(model !== undefined ? { model } : {}), usage, steps };
-    if (outcome.status === "failed") return { ok: false, reason: `planner_failed:${outcome.error ?? "unknown"}`, ...(model !== undefined ? { model } : {}), usage, steps };
-    return { ok: false, reason: "planner_no_decision: 裁判未调用 submit_engage_decision", ...(model !== undefined ? { model } : {}), usage, steps };
+    if (draft !== undefined) return settle({ ok: true, decision: draft, ...(model !== undefined ? { model } : {}), usage, steps });
+    if (outcome.status === "aborted") return settle({ ok: false, reason: `planner_aborted:${outcome.error ?? "aborted"}`, ...(model !== undefined ? { model } : {}), usage, steps });
+    if (outcome.status === "failed") return settle({ ok: false, reason: `planner_failed:${outcome.error ?? "unknown"}`, ...(model !== undefined ? { model } : {}), usage, steps });
+    return settle({ ok: false, reason: "planner_no_decision: 裁判未调用 submit_engage_decision", ...(model !== undefined ? { model } : {}), usage, steps });
   } catch (err) {
     const detail = sanitizeExternalText(err instanceof Error ? err.message : String(err), { maxLen: 160 }) || "unknown";
     const model = modelOfUsage(usage);
