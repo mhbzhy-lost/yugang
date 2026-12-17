@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createWeeklyModule } from "../src/records/weekly.ts";
+import { localDay } from "../src/records/usage.ts";
 
 test("createWeeklyModule 导入与构造无副作用，onStart/onStop 幂等且不泄漏定时器", async () => {
   const createdTimers: Array<{ ms: number; cleared: boolean }> = [];
@@ -34,4 +38,88 @@ test("createWeeklyModule 导入与构造无副作用，onStart/onStop 幂等且�
 
   // 重复 onStop 幂等不抛错
   await mod.onStop?.();
+});
+
+test("周报：done 标记先原子落盘再入队；落盘失败时本 tick 跳过不入队，下个 tick 重试且绝不重复入队", async () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "yg-weekly-done-"));
+  // 2026-12-20 是周日 21:05：满足「周日 21 点后」触发条件
+  const now = new Date(2026, 11, 20, 21, 5, 0).getTime();
+  const day = localDay(now);
+  mkdirSync(join(homeDir, "chatlog", day), { recursive: true });
+  writeFileSync(
+    join(homeDir, "chatlog", day, "qq_group_777.jsonl"),
+    [{ at: now, from: "u1", kind: "in" }, { at: now, from: "u2", kind: "in" }].map((e) => `${JSON.stringify(e)}\n`).join(""),
+  );
+
+  const enqueued: { key: string }[] = [];
+  let drains = 0;
+  // onStart 先注册周报定时器、再注册媒体清理定时器：只取第一个回调
+  const ticks: Array<() => void> = [];
+  const mod = createWeeklyModule({
+    homeDir,
+    mediaRoot: join(homeDir, "media"),
+    masters: { qq: "10001" },
+    getWeeklyGroupId: () => "777",
+    getFish: () =>
+      ({
+        group: async () => ({ id: "c-master" }),
+        enqueue: async (_conv: unknown, payload: { key: string }) => {
+          enqueued.push(payload);
+        },
+      }) as never,
+    drainLoop: async () => {
+      drains += 1;
+    },
+    now: () => now,
+    setIntervalFn: (fn) => {
+      ticks.push(fn as () => void);
+      return {} as unknown as ReturnType<typeof setInterval>;
+    },
+    clearIntervalFn: () => {},
+  });
+  await mod.onStart?.();
+  assert.equal(ticks.length, 2, "onStart 注册周报与媒体清理两个定时器");
+  const tick = ticks[0]!;
+
+  const errors: string[] = [];
+  const originalError = console.error;
+  const originalWarn = console.warn;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
+  console.warn = () => {};
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+  try {
+    // tick 1：weekly.json 被一个同名目录占住 → 原子写 rename 失败。旧实现先入队后写标记，此时周报已经发给主人一次
+    mkdirSync(join(homeDir, "weekly.json"));
+    tick();
+    await settle();
+    assert.equal(enqueued.length, 0, "done 标记落盘失败时本 tick 不得入队");
+    assert.equal(drains, 0);
+    assert.ok(errors.some((line) => line.includes("周报发送失败")), "失败仍记日志");
+
+    // tick 2：目录移走后重试 → 先写 done 再入队，之后 drain
+    rmSync(join(homeDir, "weekly.json"), { recursive: true, force: true });
+    tick();
+    await settle();
+    assert.ok(enqueued.length > 0, "重试成功：周报逐行入队");
+    assert.equal(drains, 1);
+    const done = JSON.parse(readFileSync(join(homeDir, "weekly.json"), "utf8")) as string[];
+    assert.deepEqual(done, ["qq:private:10001:2026-12-14"], "done 标记按 chatKey:周一日期落盘");
+
+    // tick 3：同一周已 done → 不再重复入队
+    tick();
+    await settle();
+    assert.equal(enqueued.filter((p) => p.key.startsWith("weekly:2026-12-14:")).length, enqueued.length);
+    const sent = enqueued.length;
+    tick();
+    await settle();
+    assert.equal(enqueued.length, sent, "同一周绝不重复入队");
+    assert.equal(drains, 1);
+  } finally {
+    console.error = originalError;
+    console.warn = originalWarn;
+    await mod.onStop?.();
+    rmSync(homeDir, { recursive: true, force: true });
+  }
 });

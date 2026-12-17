@@ -365,6 +365,59 @@ test("停机与取消：stop() 中止全部在途并清空排队、释放槽位�
   assert.throws(() => h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "browser", brief: "再来" }), /stopped|停机/, "停机后拒绝新任务");
 });
 
+test("看门狗：超时 / 取消 abort 后协程无视信号挂死，超过宽限仍未 settle 时强制释放槽位（slot_forced_release）；宽限内 settle 不触发", async () => {
+  const logs: string[] = [];
+  const slotBusy = (error: unknown) => error instanceof AsyncJobBusyError && error.reason === "slot_busy";
+  const h = makeHarness({ forceReleaseGraceMs: 20, defaultTimeoutMs: 10, log: (message) => logs.push(message) });
+  h.mapChat("qq:group:1", "c1");
+
+  // 1) 超时路径：硬超时 abort 后协程挂死不 settle → 宽限内槽位仍占用，宽限后强制释放
+  const stuck = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "挂死任务" });
+  assert.equal(h.coordinator.inflightCount(), 1);
+  await waitFor(() => stuck.signal.aborted, "硬超时 abort");
+  assert.throws(
+    () => h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "宽限内重派" }),
+    slotBusy,
+    "abort 后的宽限期内槽位仍占用（协程可能还在收尾）",
+  );
+  await waitFor(() => h.coordinator.inflightCount() === 0, "看门狗强制释放槽位", 2_000);
+  assert.ok(logs.some((line) => line.includes("slot_forced_release") && line.includes(stuck.jobId)), "必须打 slot_forced_release 告警并带 jobId");
+  assert.deepEqual(h.coordinator.listForChat("qq:group:1"), [], "强制释放后不再出现在在途列表");
+  const re = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "重派", timeoutMs: 10_000 });
+  assert.notEqual(re.jobId, stuck.jobId, "强制释放后同 kind 可重新受理");
+
+  // 迟到 settle：用量照常落账、不回注（信号已中止）、不得把新任务占着的槽位减掉
+  await stuck.settle(outcome("ok", "迟到结论", [], USAGE), "inject");
+  assert.equal(h.coordinator.inflightCount(), 1, "迟到 settle 不得重复释放（新任务 re 仍占 1 个槽）");
+  assert.equal(h.submitted.length, 0, "已中止的任务迟到 settle 不回注");
+  assert.equal(h.usage.filter((item) => item.label.includes(stuck.jobId)).length, 2, "迟到 settle 用量仍落账");
+  assert.throws(
+    () => h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "再撞" }),
+    slotBusy,
+    "re 的槽位没有被迟到 settle 误减",
+  );
+  await re.settle(outcome("ok", "re 结论"), "none");
+  assert.equal(h.coordinator.inflightCount(), 0);
+
+  // 2) 取消路径：cancel 只发信号，协程挂死不 settle 同样由看门狗兜底
+  const cancelled = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "eh_browse", brief: "被取消任务", timeoutMs: 10_000 });
+  assert.equal(h.coordinator.cancel("qq:group:1", cancelled.jobId), true);
+  await waitFor(() => h.coordinator.inflightCount() === 0, "取消后看门狗强制释放", 2_000);
+  assert.ok(logs.some((line) => line.includes("slot_forced_release") && line.includes(cancelled.jobId)));
+  await cancelled.settle(outcome("aborted", "迟到取消"), "inject");
+  assert.equal(h.coordinator.inflightCount(), 0);
+  assert.equal(h.submitted.length, 0);
+
+  // 3) 对照：宽限内正常 settle 不触发强制释放，也不留告警
+  logs.length = 0;
+  const quick = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "draw", brief: "及时收尾", timeoutMs: 10 });
+  await waitFor(() => quick.signal.aborted, "硬超时 abort（对照）");
+  await quick.settle(outcome("ok", "q 结论"), "none");
+  await tick(80);
+  assert.ok(!logs.some((line) => line.includes("slot_forced_release")), "宽限内 settle 不得打强制释放告警");
+  assert.equal(h.coordinator.inflightCount(), 0);
+});
+
 test("在途简述：formatInFlightHint 对 brief 做 sanitizeExternalText(maxLen 60) + 宿主标签中和，按群隔离，无在途返回空串", () => {
   const h = makeHarness();
   h.mapChat("qq:group:1", "c1");

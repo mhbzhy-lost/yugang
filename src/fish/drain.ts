@@ -17,6 +17,28 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
 
   /** 队首停在 sending 多久算「发送已中断」：超过 30 秒就丢弃，避免单次协议端超时把整个会话堵住 10 分钟。 */
   const STUCK_SENDING_MS = 30_000;
+  /** 新鲜 sending 队首的补冲定时器（按会话去重）：到期后再冲一次，让卡在队首后面的消息不至于等到 600s 过期。 */
+  const stuckTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; delayMs: number }>();
+
+  /** 调度一次去重补冲（2026-12-17 全仓审查 F-574c046aa063）：部署重启撞上「刚标 sending」的消息时，
+   *  队首在 STUCK_SENDING_MS 内一直被当作发送中而原地返回，安静群再没有任何 drain 来复查，排在后面的
+   *  queued 消息就只能等 600s 过期被丢。到期后 drain 会把该队首按「中断的发送」丢弃（仍不重发）并继续冲后面的。 */
+  function scheduleStuckRedrain(conversationId: ConversationId, delayMs: number): void {
+    const key = String(conversationId);
+    const delay = Math.max(0, delayMs);
+    const existing = stuckTimers.get(key);
+    // 去重：同一会话只留一个补冲定时器，且保留最早到期的那个（队首可能比上次判定时更接近 STUCK_SENDING_MS）
+    if (existing && existing.delayMs <= delay) return;
+    if (existing) clearTimeout(existing.timer);
+    const timer = setTimeout(() => {
+      stuckTimers.delete(key);
+      drainOne(conversationId).catch((error: unknown) => {
+        console.error(`[鱼缸] 补冲刷 ${key} 异常:`, error instanceof Error ? error.message : error);
+      });
+    }, delay);
+    timer.unref?.();
+    stuckTimers.set(key, { timer, delayMs: delay });
+  }
 
   async function drainConversation(conversationId: ConversationId): Promise<number> {
     let sent = 0;
@@ -30,7 +52,10 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
       // 当作已失效丢弃：仍不重发（不赌重复），只是不再堵住后面的消息。
       if (head.status === "sending") {
         const age = now() - head.at;
-        if (age <= STUCK_SENDING_MS) return sent;
+        if (age <= STUCK_SENDING_MS) {
+          scheduleStuckRedrain(conversationId, STUCK_SENDING_MS - age + 100);
+          return sent;
+        }
         await harness.commit(async (tx) => {
           const doc = await tx.doc(OutboxDoc, conversationId);
           const index = doc.queue.findIndex((item) => item.key === head.key);
@@ -102,6 +127,8 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
           `[鱼缸] ${String(conversationId)} 发送失败，保留 sending 不重试：` +
             `${error instanceof Error ? error.message : error}`,
         );
+        // 同一个坑：队首留在 sending，后面的 queued 消息没人再冲——到期后由补冲定时器丢队首、续发后面的
+        scheduleStuckRedrain(conversationId, STUCK_SENDING_MS - (now() - head.at) + 100);
         return sent;
       }
 
