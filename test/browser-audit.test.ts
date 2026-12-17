@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  buildBrowserAuditQuery,
   formatBrowserAudit,
   parseBrowserAuditCliArgs,
   queryBrowserAudit,
@@ -541,4 +542,80 @@ test("queryBrowserAudit 仅凭 entries 表（无 documents / document_revisions�
     ["run-g1000"],
   );
   assert.equal(queryBrowserAudit(dbPath, { chatKey: "10", now: NOW }).length, 0);
+});
+
+test("queryBrowserAudit 把时间窗与数量上限下推 SQL：buildBrowserAuditQuery 的 json_each 时间窗、行级 LIMIT 与 runId instr 预筛", () => {
+  const [y, m, d] = localDay(NOW).split("-").map(Number);
+  const since7 = new Date(y!, m! - 1, d! - 6).getTime();
+
+  // 无二次筛选（persona / chatKey / runId）：时间窗走 json_each 下推，行级 LIMIT 与 limit 同值（每行至少 1 条窗口内 browser 结果）
+  const plain = buildBrowserAuditQuery({ sinceMs: since7, limit: 7 });
+  assert.match(plain.sql, /json_each\(record, '\$\.model'\)/);
+  assert.match(plain.sql, /json_extract\(value, '\$\.timestamp'\) >= \?/, "时间窗必须下推到 SQL");
+  assert.match(plain.sql, /ORDER BY id DESC\s+LIMIT \?/, "数量上限必须下推到 SQL");
+  assert.deepEqual(plain.params, [since7, 7]);
+
+  // 不限窗口（runId 单独传时）：没有时间参数，LIMIT 仍与 limit 同值
+  const unwindowed = buildBrowserAuditQuery({ limit: 7 });
+  assert.doesNotMatch(unwindowed.sql, /timestamp/, "不限窗口时不带时间参数");
+  assert.deepEqual(unwindowed.params, [7]);
+
+  // 显式 runId：以 instr(record, runId) 做超集预筛；与时间窗并存时参数顺序 = [sinceMs, runId]
+  const byRun = buildBrowserAuditQuery({ limit: 7, runId: "run-old" });
+  assert.match(byRun.sql, /instr\(record, \?\) > 0/);
+  assert.doesNotMatch(byRun.sql, /LIMIT/, "runId 精确匹配在 JS 侧完成，行级 LIMIT 会把窗口外命中截掉");
+  assert.deepEqual(byRun.params, ["run-old"]);
+  assert.deepEqual(buildBrowserAuditQuery({ sinceMs: since7, limit: 7, runId: "run-old" }).params, [since7, "run-old"]);
+
+  // chatKey / persona 二次筛选：不加行级 LIMIT，否则最新 N 行里没有命中时会把更早的命中截掉
+  assert.doesNotMatch(buildBrowserAuditQuery({ sinceMs: since7, limit: 7, chatKey: "100" }).sql, /LIMIT/);
+  assert.doesNotMatch(buildBrowserAuditQuery({ sinceMs: since7, limit: 7, persona: "默认" }).sql, /LIMIT/);
+});
+
+test("queryBrowserAudit 二次筛选流式扫描不因行级 LIMIT 截断：命中全在最新 20 行之外也能查全；无二次筛选时按 limit 截断且倒序", () => {
+  const dir = join(WORK, "pushdown");
+  mkdirSync(dir, { recursive: true });
+  const dbPath = join(dir, "fish.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE entries (
+      id INTEGER PRIMARY KEY,
+      conversation_id INTEGER NOT NULL,
+      head INTEGER,
+      commit_seq INTEGER NOT NULL,
+      record TEXT NOT NULL CHECK (json_valid(record))
+    ) STRICT;
+  `);
+  const insert = db.prepare("INSERT INTO entries (id, conversation_id, head, commit_seq, record) VALUES (?, ?, NULL, ?, ?)");
+  const row = (i: number, chatKey: string) =>
+    JSON.stringify({
+      kind: "pi.tool-result",
+      model: [
+        {
+          role: "toolResult",
+          toolCallId: `tc-${i}`,
+          toolName: "browser",
+          content: [{ type: "text", text: "ok" }],
+          details: makeDetails({ runId: `run-${String(i).padStart(3, "0")}`, chatKey, persona: "默认" }),
+          isError: false,
+          timestamp: dayAt(0, 8, 0) + i * 1000,
+        },
+      ],
+    });
+  // 30 行全部在窗口内：id 1..20 属于 qq:group:200（更早），id 21..30 属于 qq:group:100（更新）
+  for (let i = 1; i <= 20; i++) insert.run(i, i, i, row(i, "qq:group:200"));
+  for (let i = 21; i <= 30; i++) insert.run(i, i, i, row(i, "qq:group:100"));
+  db.close();
+
+  const byChat = queryBrowserAudit(dbPath, { now: NOW, chatKey: "qq:group:200" });
+  assert.equal(byChat.length, 20, "命中行全部在最新 20 行之外，流式扫描必须全部返回");
+  assert.equal(byChat[0]?.runId, "run-020", "倒序：最新的命中在前");
+  assert.equal(byChat[19]?.runId, "run-001");
+
+  const top = queryBrowserAudit(dbPath, { now: NOW, limit: 5 });
+  assert.deepEqual(
+    top.map((e) => e.runId),
+    ["run-030", "run-029", "run-028", "run-027", "run-026"],
+  );
+  assert.equal(queryBrowserAudit(dbPath, { now: NOW, limit: 100 }).length, 30);
 });

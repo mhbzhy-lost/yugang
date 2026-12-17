@@ -341,18 +341,63 @@ export function validateVoice(rawPath: string, limits: EgressLimits): Rejection 
  * （`https://www.bilibili.com/video/BV…` 有 40+ 字符），这与「不许抄工具结果」直接冲突——
  * 线上出现过模型连改 6 次都被拒、最后只好只发 BV 号的事故。所以比对前先把两侧的 http(s)
  * 链接整体抹掉：链接是机械字段，不算抄写；正文措辞照旧要自己写。
+ *
+ * 预筛（2026-12-17 审查修复 F-b96873dcf67e）：DP 是 O(n·m)，模型上万字 say_words × 40 条 4,000 字
+ * secret 会同步阻塞主事件循环数秒。比对前先用 16 字 n-gram 哈希索引做一遍 O(n + m) 预筛：所有
+ * secret 的 16 字窗口（固定步长）建成一张表，正文逐位置查表；一条 secret 的任何窗口都没在正文里
+ * 出现 = 它与正文的最长公共子串必然短于 minOverlap，直接跳过 DP。只有命中候选的 secret 才进 DP 精判。
  */
 export function findProvenanceLeak(text: string, secrets: readonly string[], minOverlap = 24): number | null {
   const maskedText = maskUrls(text);
   if (maskedText.length < minOverlap) return null;
-  for (const secret of secrets) {
-    if (!secret) continue;
-    const masked = maskUrls(secret);
-    if (masked.length < minOverlap) continue;
+  for (const masked of prefilterSecretCandidates(maskedText, secrets, minOverlap)) {
     const n = longestCommonSubstring(maskedText, masked, minOverlap);
     if (n >= minOverlap) return n;
   }
   return null;
+}
+
+/** 预筛窗口长度：任何长度 ≥ minOverlap（缺省 24）的公共子串都包含一个完整窗口（见 stride 推导）。 */
+const PREFILTER_WINDOW = 16;
+
+/**
+ * O(n + m) 预筛：返回可能存在 ≥ minOverlap 公共子串的（已抹链接）secret，顺序与入参一致。
+ *
+ * 正确性：secret 按固定步长 stride 索引 window 字窗口，正文按步长 1 逐位置查表。设公共子串落在
+ * secret 的 [a, a+L)（L ≥ minOverlap）：下一个被索引的窗口起点 j 满足 a ≤ j ≤ a + stride − 1，
+ * 窗口完整落在公共子串内只需 j + window ≤ a + L，即 L ≥ stride + window − 1；取
+ * stride = minOverlap − window 得 L ≥ minOverlap − 1，恒成立。于是任何 ≥ minOverlap 的公共子串
+ * 必让对应 secret 成为候选；候选误报（窗口命中但重合不足 minOverlap）由随后的 DP 精判兜住。
+ * minOverlap ≤ window 时退化为步长 1 的全量 n-gram。
+ */
+function prefilterSecretCandidates(text: string, secrets: readonly string[], minOverlap: number): string[] {
+  const window = Math.max(1, Math.min(PREFILTER_WINDOW, minOverlap));
+  const stride = Math.max(1, minOverlap - window);
+  const masked: string[] = [];
+  const index = new Map<string, number[]>();
+  for (const secret of secrets) {
+    if (!secret) continue;
+    const m = maskUrls(secret);
+    if (m.length < minOverlap) continue;
+    const id = masked.push(m) - 1;
+    for (let j = 0; j + window <= m.length; j += stride) {
+      const gram = m.slice(j, j + window);
+      const bucket = index.get(gram);
+      if (bucket === undefined) index.set(gram, [id]);
+      // 同一 secret 内重复出现的窗口只记一次（secret 顺序处理，桶内 id 单调不降，只需比较末项）
+      else if (bucket[bucket.length - 1] !== id) bucket.push(id);
+    }
+  }
+  if (masked.length === 0) return [];
+  const hit = new Uint8Array(masked.length);
+  for (let i = 0; i + window <= text.length; i++) {
+    const bucket = index.get(text.slice(i, i + window));
+    if (bucket === undefined) continue;
+    for (const id of bucket) hit[id] = 1;
+  }
+  const out: string[] = [];
+  for (let id = 0; id < masked.length; id++) if (hit[id] === 1) out.push(masked[id]!);
+  return out;
 }
 
 /** 把 http(s) 链接替换成单个空格（保留其余文本的相对顺序）。 */

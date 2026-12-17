@@ -240,7 +240,7 @@ function makeHarness(): Harness {
   const submitted: SubmitRoundInput[] = [];
   const usageLog: Harness["usage"] = [];
   const busy = new Set<string>();
-  const convs = new Map<string, { id: string }>([["qq:group-1", { id: "conv-eh-1" }]]);
+  const convs = new Map<string, { id: string }>([["qq:group:1", { id: "conv-eh-1" }]]);
   const coordinator = createAsyncJobCoordinator({
     isConversationBusy: (key) => busy.has(key),
     conversationFor: async (chatKey) => {
@@ -319,7 +319,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     ehFetch,
     models: fake.models,
     triggerOf: (round: unknown) => (round === "round-1" ? trigger : undefined),
-    chatKeyOf: () => "qq:group-1",
+    chatKeyOf: () => "qq:group:1",
     ehChainOf: () => [EH_REF],
     asyncJobCoordinator: harness.coordinator,
     onEhJobSettled: (event: EhJobSettledEvent) => {
@@ -561,7 +561,7 @@ test("编排闭环：search → gallery（下封面）→ page 抓原图落 medi
 
   // 2) 回注轮：kind=subagent_result、userId 空、originMsgId 入 quoteIds、entryKind=fish.subagent_result、verifiedUrls 经 pendingSeenUrls 注入
   const round = fixture.harness.submitted[0]!;
-  assert.equal(round.chatKey, "qq:group-1");
+  assert.equal(round.chatKey, "qq:group:1");
   assert.equal(round.trigger.kind, "subagent_result");
   assert.equal(round.trigger.userId, undefined);
   assert.equal(round.trigger.mentionsBot, false);
@@ -761,11 +761,11 @@ test("热开关 / 模型链 / 并发槽 / 停机态：关闭回 eh_dispatch_disa
 
   // group_busy：别的 kind 占满单群总在途
   const busy = makeFixture({ replies: [textMsg("x")] });
-  for (let i = 0; i < 3; i += 1) busy.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: `other-${i}`, brief: "占位" });
+  for (let i = 0; i < 3; i += 1) busy.harness.coordinator.enqueue({ chatKey: "qq:group:1", kind: `other-${i}`, brief: "占位" });
   const busyTool = createDispatchEhTool(DISPATCH_MANIFEST, busy.deps)!;
   assert.equal(await rejection(() => busyTool.execute({ task: "找本子" } as never, apiFor(busy.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_group_busy"]);
   assert.throws(
-    () => busy.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: "eh", brief: "x" }),
+    () => busy.harness.coordinator.enqueue({ chatKey: "qq:group:1", kind: "eh", brief: "x" }),
     (error: unknown) => error instanceof AsyncJobBusyError && error.reason === "group_busy",
   );
 
@@ -788,3 +788,63 @@ function subagentInput(fixture: Fixture, overrides: Partial<EhSubagentInput> = {
     ...overrides,
   };
 }
+
+// =====================================================================================
+// 失败降级清空核验链接（F-9df25ff787b9）、工具声明完整性（F-de88056d56ce）、派单 chatKey fail-closed（F-f5fbd233b714）
+// =====================================================================================
+
+test("runEhSubagent 失败降级显式清空 verifiedUrls：search 成功登记核验链接后再超时 → failed 且 verifiedUrls 为空数组（回注零 pendingSeenUrls）", async () => {
+  const hanging = () =>
+    ({ signal }: { signal: AbortSignal | undefined }) =>
+      new Promise<AssistantMessage>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      });
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "search", site: "exhentai", query: "stockings" } }], usage(10, 1)),
+      hanging(),
+    ],
+  });
+  const timedOut = await runEhSubagent(subagentInput(fixture, { timeoutMs: 300, jobId: "job-eh-timeout-after-search" }));
+  // 前置条件：search 确实成功过（第二次 LLM 调用看到的是非错误观测），运行器此时已收集到核验链接
+  assert.equal(fixture.calls.length, 2, "search 之后进入第二次 LLM 调用才被硬超时掐断");
+  const observed = toolResultsOf(fixture.calls[1]!.context.messages);
+  assert.equal(observed[0]!.isError, false, observed[0]!.text);
+  assert.match(observed[0]!.text, /exhentai\.org\/g\/4404649\/5a3d4b93de\//, "search 观测里确有画廊链接（内核已登记 seen-links）");
+  assert.equal(timedOut.outcome.status, "failed");
+  assert.equal(timedOut.failure, RECEIPTS["eh_dispatch_timeout"]);
+  assert.deepEqual(timedOut.outcome.verifiedUrls, [], "失败降级不得把已核验的 EH 链接随回注登进主鱼 seen-links");
+  assert.match(timedOut.outcome.summary, /EH 管家跑超时了/);
+  assert.equal(seenLinksOf("job-eh-timeout-after-search").size, 0, "jobId 键的 seen-links 交接缓冲照常清空");
+});
+
+test("createEhSubagentTools：声明集必须与期望集完全相等——缺 eh_browse（空表 / 只有未知声明）同样抛错拒启，多出的未知声明照旧拒启", () => {
+  const fixture = makeFixture();
+  const base = { deps: fixture.deps, conversationId: fixture.conversationId, jobId: "job-eh-decl" } as const;
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  const alien = { name: "not_a_tool", description: "x", parameters: { type: "object" } };
+  assert.throws(() => createEhSubagentTools({ ...base, specs: [] }), /缺少工具声明：eh_browse/, "空 tools.json 不得静默零工具运行");
+  assert.throws(() => createEhSubagentTools({ ...base, specs: [alien] }), /缺少工具声明：eh_browse/, "只有未知声明同样算缺声明");
+  assert.throws(() => createEhSubagentTools({ ...base, specs: [...bundle.tools, alien] }), /未知工具：not_a_tool/, "多出的声明照旧拒启");
+  assert.deepEqual(createEhSubagentTools({ ...base, specs: bundle.tools }).tools.map((t) => t.name), [...EH_SUBAGENT_TOOL_NAMES]);
+});
+
+test("派单 chatKey fail-closed：chatKeyOf 未注入 / 返回空 / 吐回裸 conversationId / 非法键一律同步拒单，裸 conversationId 绝不进协调器", async () => {
+  const bads: Array<undefined | ((conversationId: string) => string | undefined)> = [undefined, () => undefined, (convKey) => convKey, () => "", () => "not a chat key"];
+  for (const chatKeyOf of bads) {
+    const fixture = makeFixture({ replies: [textMsg("x")] });
+    const tool = createDispatchEhTool(DISPATCH_MANIFEST, { ...fixture.deps, chatKeyOf } as never)!;
+    assert.equal(
+      await rejection(() => tool.execute({ task: "找 stockings 的本子" } as never, apiFor(fixture.conversationId), ctx() as never)),
+      "拿不到当前会话归属，暂时不能派 EH 任务",
+      `chatKeyOf=${String(chatKeyOf)}`,
+    );
+    assert.equal(fixture.harness.coordinator.inflightCount(), 0, "fail-closed 拒单不占槽");
+    assert.equal(fixture.harness.coordinator.listForChat(fixture.conversationId).length, 0, "裸 conversationId 绝不成为协调器 chatKey（幽灵群会话）");
+    assert.equal(fixture.calls.length, 0, "拒单不起 EH 管家");
+  }
+  // 合法三段式 chatKey 照常受理
+  const ok = makeFixture({ replies: [textMsg("x")] });
+  assert.equal(text(await createDispatchEhTool(DISPATCH_MANIFEST, ok.deps)!.execute({ task: "找 stockings 的本子" } as never, apiFor(ok.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_accepted"]);
+  await waitFor(() => ok.settled.length === 1, "合法 chatKey 任务收尾");
+});

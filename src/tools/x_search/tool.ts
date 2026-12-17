@@ -206,12 +206,12 @@ export async function execXSearchKernel({ args, scope, deps, proxyFetch, proxyUr
   const settle = (ok: boolean): void => {
     if (settled) return;
     settled = true;
-    if (X_SEARCHED.get(scope.conversationId) !== entry) return;
+    if (X_SEARCHED.get(scope.conversationId, scope.scopeKey) !== entry) return;
     entry.inFlight = Math.max(0, entry.inFlight - 1);
     if (ok) {
       entry.succeeded += 1;
     } else if (entry.inFlight === 0 && entry.succeeded === 0) {
-      X_SEARCHED.delete(scope.conversationId);
+      X_SEARCHED.delete(scope.conversationId, scope.scopeKey);
     }
   };
 

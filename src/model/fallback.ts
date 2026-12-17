@@ -6,8 +6,10 @@
  *   - 硬不可用（连接拒绝 / DNS / 首包超时 / 502-504 / 520-524 / 401-403 / 欠费）1 次即打开熔断；
  *   - 瞬态异常（429 / 1302 / 500 / 501 / 505 / overloaded / 流中中断 / 一般 model_error）连续失败达阈值打开熔断；
  *   - 内容审核与能力不匹配走当次兜底但不熔断健康服务；
+ *   - 模型在 provider / 网关侧下线（404）或不再接受该参数（422）视作能力失配：当轮切兜底并立即熔断，
+ *     而不是当轮 break 让全群每轮 model_error；
  *   - 冷却到期后通过单探针租约只放行 1 个请求试探主模型，租约在 finally 释放防死锁；
- *   - 全链熔断时按 openUntil 最早顺序降级尝试，绝不全部拒发。
+ *   - 全链熔断时按 openUntil 最早顺序降级尝试（正在探活的候选排末尾），绝不全部拒发。
  */
 import type { FallbackModelRole } from "./config.ts";
 
@@ -39,14 +41,24 @@ export interface SelectedCandidate<T> {
   readonly candidate: T;
   readonly isFallback: boolean;
   readonly isHalfOpenProbe: boolean;
+  /** 半开探针租约凭证：仅 isHalfOpenProbe 时存在，失败记账时回传才允许清 probing。 */
+  readonly probeToken?: symbol;
   readonly releaseProbe: () => void;
+}
+
+export interface RecordFailureOptions {
+  /**
+   * 调用方持有的半开探针租约。只有与当前租约匹配时才清 probing；
+   * 全链熔断降级路径上的并发失败没有租约，不得打断别人的探活。
+   */
+  probeToken?: symbol;
 }
 
 export interface ModelCircuitBreaker {
   selectCandidates<T extends FallbackModelRef>(chain: readonly T[]): SelectedCandidate<T>[];
   peekActive<T extends FallbackModelRef>(chain: readonly T[]): T | undefined;
   recordSuccess(ref: FallbackModelRef): void;
-  recordFailure(ref: FallbackModelRef, classification: FallbackErrorClassification, detail?: string): void;
+  recordFailure(ref: FallbackModelRef, classification: FallbackErrorClassification, opts?: RecordFailureOptions): void;
   snapshot(ref: FallbackModelRef): {
     state: "closed" | "open" | "half_open";
     failures: number;
@@ -80,7 +92,13 @@ interface CircuitEntry {
 
 const IMMEDIATE_STATUSES = new Set([401, 402, 403, 502, 503, 504, 520, 521, 522, 523, 524]);
 const TRANSIENT_UPSTREAM_STATUSES = new Set([500, 501, 505]);
-const NON_RETRYABLE_4XX_STATUSES = new Set([400, 404, 422]);
+/** 请求本身有问题（参数非法等）：换模型也无济于事，不切兜底、不熔断。 */
+const NON_RETRYABLE_4XX_STATUSES = new Set([400]);
+/**
+ * 模型在 provider / CLIProxyAPI 侧下线（404）或不再接受该模型的参数（422）：
+ * 对这条模型链而言等同硬不可用，必须当轮切兜底并计入熔断，否则主模型 ID 失效时全群每轮 model_error 直到人工改配置。
+ */
+const MODEL_UNAVAILABLE_STATUSES = new Set([404, 422]);
 
 function noop(): void {}
 
@@ -102,10 +120,13 @@ export function classifyFallbackError(
   opts?: { aborted?: boolean },
 ): FallbackErrorClassification {
   const timeout = isTimeoutMessage(detail);
-  if (opts?.aborted && !timeout) {
-    return { failover: false, tripWeight: "none", kind: "aborted" };
-  }
-  if (!timeout && /\b(?:aborted|AbortError)\b/i.test(detail)) {
+  const http = status ?? extractHttpStatus(detail);
+  // 已知的上游 5xx（显式 status 或正文可提取）是服务端失败，先于取消判定：
+  // 502/504 的网关正文常带 "upstream aborted" 字样，不能因此判成本地主动取消而漏切兜底、漏记账。
+  const known5xx = http !== undefined && http >= 500 && http <= 599;
+  const abortedByCaller = opts?.aborted === true;
+  const explicitAbortError = !known5xx && /\bAbortError\b/i.test(detail);
+  if (!timeout && (abortedByCaller || explicitAbortError)) {
     return { failover: false, tripWeight: "none", kind: "aborted" };
   }
 
@@ -116,8 +137,6 @@ export function classifyFallbackError(
   if (/takes no image input|image input not supported|does not support image|vision is not supported|unsupported image/i.test(detail)) {
     return { failover: true, tripWeight: "none", kind: "capability_mismatch" };
   }
-
-  const http = status ?? extractHttpStatus(detail);
 
   if (
     /"code"\s*:\s*"?1301"?/.test(detail)
@@ -149,6 +168,10 @@ export function classifyFallbackError(
     || /overloaded|SSE 流中断/i.test(detail)
   ) {
     return { failover: true, tripWeight: "normal", kind: "upstream" };
+  }
+
+  if (http !== undefined && MODEL_UNAVAILABLE_STATUSES.has(http)) {
+    return { failover: true, tripWeight: "immediate", kind: "capability_mismatch" };
   }
 
   if (http !== undefined && NON_RETRYABLE_4XX_STATUSES.has(http)) {
@@ -211,7 +234,7 @@ export function createModelCircuitBreaker(opts: {
       if (chain.length === 0) return [];
       const currentNow = now();
       const ready: SelectedCandidate<T>[] = [];
-      const openPool: Array<{ candidate: T; index: number; openUntil: number }> = [];
+      const openPool: Array<{ candidate: T; index: number; openUntil: number; probing: boolean }> = [];
 
       for (let i = 0; i < chain.length; i++) {
         const candidate = chain[i]!;
@@ -235,15 +258,18 @@ export function createModelCircuitBreaker(opts: {
               entry.probeToken = undefined;
             }
           };
-          ready.push({ candidate, isFallback, isHalfOpenProbe: true, releaseProbe });
+          ready.push({ candidate, isFallback, isHalfOpenProbe: true, probeToken: token, releaseProbe });
           continue;
         }
-        openPool.push({ candidate, index: i, openUntil: entry?.openUntil ?? currentNow });
+        // half_open 但租约已被占的候选也在 openPool 里：它随时可能因探针成功而恢复，不该抢在真正 open 的候选前被再次试探
+        openPool.push({ candidate, index: i, openUntil: entry?.openUntil ?? currentNow, probing: entry?.probing === true });
       }
 
       if (ready.length > 0) return ready;
 
-      openPool.sort((a, b) => (a.openUntil - b.openUntil) || (a.index - b.index));
+      openPool.sort(
+        (a, b) => (Number(a.probing) - Number(b.probing)) || (a.openUntil - b.openUntil) || (a.index - b.index),
+      );
       return openPool.map(({ candidate, index }) => ({
         candidate,
         isFallback: index > 0,
@@ -284,15 +310,20 @@ export function createModelCircuitBreaker(opts: {
       }
     },
 
-    recordFailure(ref: FallbackModelRef, classification: FallbackErrorClassification): void {
+    recordFailure(ref: FallbackModelRef, classification: FallbackErrorClassification, opts?: RecordFailureOptions): void {
       if (classification.tripWeight === "none") return;
       const key = modelKey(ref);
       const entry = getOrCreate(key);
       const currentNow = now();
       const prevState = stateOf(entry, currentNow);
 
-      entry.probing = false;
-      entry.probeToken = undefined;
+      // 只有持有探针租约的请求（probeToken 匹配）才能清 probing：
+      // 全链熔断降级路径上的并发失败没有租约，清掉会打断正在进行的探活并放出第二个探针。
+      const probeHolder = opts?.probeToken !== undefined && entry.probeToken === opts.probeToken;
+      if (probeHolder) {
+        entry.probing = false;
+        entry.probeToken = undefined;
+      }
 
       if (classification.tripWeight === "immediate") {
         entry.failures = Math.max(entry.failures + 1, failureThreshold);
@@ -306,7 +337,11 @@ export function createModelCircuitBreaker(opts: {
       if (prevState === "half_open") {
         entry.failures = Math.max(entry.failures + 1, failureThreshold);
         entry.openUntil = currentNow + cooldownMs;
-        log(`[鱼缸] 模型探活失败，重新熔断 ${key}（${classification.kind}，冷却 ${Math.round(cooldownMs / 1000)}s）`);
+        log(
+          probeHolder
+            ? `[鱼缸] 模型探活失败，重新熔断 ${key}（${classification.kind}，冷却 ${Math.round(cooldownMs / 1000)}s）`
+            : `[鱼缸] 模型半开期间再次失败，重新熔断 ${key}（${classification.kind}，冷却 ${Math.round(cooldownMs / 1000)}s）`,
+        );
         return;
       }
 
@@ -391,7 +426,7 @@ export async function runWithModelFallback<T, TRef extends FallbackModelRef>(
         const classification = options.classifyError
           ? options.classifyError(err)
           : defaultClassifyError(err, options.signal);
-        options.circuit?.recordFailure(item.candidate, classification);
+        options.circuit?.recordFailure(item.candidate, classification, item.probeToken ? { probeToken: item.probeToken } : undefined);
         const next = selected[i + 1];
         if (!classification.failover || !next || options.signal?.aborted) {
           throw err;

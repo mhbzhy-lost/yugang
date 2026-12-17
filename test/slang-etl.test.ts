@@ -469,7 +469,8 @@ test("ETL S3+C4: 批量 miss_log 闭环处理、语义合并（>=0.86）与无�
         volatility: "seasonal",
         firstSeen: "2020",
         confidence: 0.9,
-        sourceKind: "manual",
+        // 非特权词条才会接收自动来源的语义合并；seed / manual 词条的隔离见下方「特权隔离」用例
+        sourceKind: "hotlist",
       },
       vectors,
       "init",
@@ -636,6 +637,291 @@ test("ETL S3+C4: 批量 miss_log 闭环处理、语义合并（>=0.86）与无�
       0,
       "C4: embedder 失败更新文本后，旧 entry_vectors 必须被清除，searchVectors 不得返回旧漂移向量",
     );
+  } finally {
+    store.close();
+  }
+});
+
+test("特权隔离（F-cc20ccdef3d7）：web_feedback / hotlist 语义命中 seed / manual 词条时不并入别名与实体，只按独立低权条目入库；id 撞车拒收", async () => {
+  const nowMs = 1_800_000_000_000;
+  const store = new SlangStore(makeDbPath("etl-privileged"), { now: () => nowMs });
+  try {
+    // 三族两两余弦 < 0.86 的基准向量：A → seed 词条，B → manual 词条，C → 用于 id 撞车的 seed 词条
+    const baseA = l2Normalize([0.9, 0.2, 0.1, 0.0]);
+    const simA = l2Normalize([0.91, 0.18, 0.1, 0.0]);
+    const baseB = l2Normalize([0.0, 0.0, 0.95, 0.31]);
+    const simB = l2Normalize([0.0, 0.05, 0.94, 0.33]);
+    const baseC = l2Normalize([0.1, 0.95, 0.2, 0.0]);
+    const simC = l2Normalize([0.12, 0.93, 0.21, 0.0]);
+    const none = l2Normalize([0.0, 0.3, 0.3, 0.9]);
+    const withVectors = (v: Float32Array) => ({ entity_alias: v, association: v, meaning: v });
+
+    const seedEntry = {
+      id: "korea-sun",
+      canonicalName: "朝鲜太阳梗",
+      kind: "entity_trope" as const,
+      aliases: ["将军的恩情"],
+      entities: ["金正恩", "朝鲜"],
+      associations: ["太阳", "升温"],
+      meaning: "种子权威释义",
+      usageHint: "把相关新闻与天气图拼在一起调侃",
+      volatility: "evergreen" as const,
+      firstSeen: "2020",
+      confidence: 0.9,
+      sourceKind: "seed" as const,
+    };
+    const manualEntry = {
+      id: "lucky-manual",
+      canonicalName: "锦鲤好运梗",
+      kind: "slang" as const,
+      aliases: ["转运锦鲤"],
+      entities: [],
+      associations: ["好运", "转运"],
+      meaning: "人工核对的释义",
+      usageHint: "祝人好运时用",
+      volatility: "evergreen" as const,
+      firstSeen: "2018",
+      confidence: 0.95,
+      sourceKind: "manual" as const,
+    };
+    const collideSeed = {
+      id: "collide-seed",
+      canonicalName: "撞名基准梗",
+      kind: "slang" as const,
+      aliases: ["基准别名"],
+      entities: ["撞名"],
+      associations: ["基准", "线索"],
+      meaning: "用来验证 id 撞车的种子词条",
+      usageHint: "只在撞名时用",
+      volatility: "evergreen" as const,
+      firstSeen: "2019",
+      confidence: 0.9,
+      sourceKind: "seed" as const,
+    };
+    store.upsertEntry(seedEntry, withVectors(baseA), "init");
+    store.upsertEntry(manualEntry, withVectors(baseB), "init");
+    store.upsertEntry(collideSeed, withVectors(baseC), "init");
+
+    const miss1 = store.appendMissLog({
+      entities: ["金正恩"],
+      clues: ["高温"],
+      query: "金正恩 高温",
+      searchQueries: ["金正恩 高温 什么梗"],
+      snippets: ["网友调侃金正恩与天气高温太阳恩情有关"],
+    });
+    const miss2 = store.appendMissLog({
+      entities: ["撞名"],
+      clues: ["撞车"],
+      query: "撞名梗 撞车",
+      searchQueries: ["撞名梗 什么梗"],
+      snippets: ["撞名梗是网友的调侃说法"],
+    });
+
+    const embedder = makeFakeEmbedder((text) => {
+      if (/太阳|金正恩|升温|高温/.test(text)) return simA;
+      if (/锦鲤|好运/.test(text)) return simB;
+      if (/撞名/.test(text)) return simC;
+      return none;
+    });
+
+    const report = await runSlangSync({
+      store,
+      embedder,
+      promptTemplate: loadPromptTemplate(),
+      hotlistSources: ["weibo_hot"],
+      maxMissPerSync: 20,
+      api60sRoot: "http://sixty.local",
+      fetchImpl: async (input) =>
+        new Response(
+          JSON.stringify({
+            code: 200,
+            data: String(input).endsWith("/v2/weibo") ? [{ title: "为什么大家都在说锦鲤附体什么梗" }] : [],
+          }),
+          { status: 200 },
+        ),
+      now: () => nowMs,
+      extractJson: async (prompt) => {
+        // 模板对两种来源都写了规则，按「当前输入来源」区分批次而不是全文找 hotlist 字样
+        if (prompt.includes("当前输入来源为 `hotlist`")) {
+          return JSON.stringify({
+            entries: [
+              {
+                canonical_name: "锦鲤附体",
+                kind: "slang",
+                aliases: ["附体锦鲤"],
+                entities: [],
+                associations: ["好运", "暴富"],
+                meaning: "借锦鲤转发好运的说法调侃自己要转运",
+                usage_hint: "朋友要考试或面试时调侃他锦鲤附体",
+                volatility: "evergreen",
+                confidence: 0.88,
+              },
+            ],
+          });
+        }
+        return JSON.stringify({
+          entries: [
+            {
+              miss_id: miss1,
+              canonical_name: "太阳升温反讽梗",
+              kind: "entity_trope",
+              aliases: ["将军笑话"],
+              entities: ["金正恩"],
+              associations: ["高温", "放晴"],
+              meaning: "将金正恩与天气高温太阳意象联动玩梗",
+              usage_hint: "拼贴天气高温新闻调侃",
+              volatility: "evergreen",
+              confidence: 0.88,
+            },
+            // 模型自带 id 指向被跳过合并的 seed 词条：独立入库会覆盖它，必须拒收
+            {
+              miss_id: miss2,
+              id: "collide-seed",
+              canonical_name: "撞名新梗",
+              kind: "slang",
+              aliases: ["撞车新解"],
+              entities: ["撞名"],
+              associations: ["撞名", "新解"],
+              meaning: "想借语义相近覆盖种子词条的新梗",
+              usage_hint: "撞名时用",
+              volatility: "evergreen",
+              confidence: 0.9,
+            },
+          ],
+        });
+      },
+    });
+
+    assert.equal(report.merged, 0, "自动来源不得并入 seed / manual 词条");
+    assert.equal(report.ingested, 2, "跳过合并的候选按独立低权条目入库");
+    assert.equal(report.rejected, 1, "id 撞上被保护的词条时拒收而不是覆盖");
+    assert.equal(report.hotlistFetched, 1);
+
+    // 特权词条原样不动
+    for (const [entry, id] of [
+      [seedEntry, "korea-sun"],
+      [manualEntry, "lucky-manual"],
+      [collideSeed, "collide-seed"],
+    ] as const) {
+      const after = store.getEntry(id);
+      assert.ok(after);
+      assert.deepEqual(
+        {
+          canonicalName: after.canonicalName,
+          aliases: after.aliases,
+          entities: after.entities,
+          associations: after.associations,
+          meaning: after.meaning,
+          usageHint: after.usageHint,
+          volatility: after.volatility,
+          sourceKind: after.sourceKind,
+        },
+        {
+          canonicalName: entry.canonicalName,
+          aliases: entry.aliases,
+          entities: entry.entities,
+          associations: entry.associations,
+          meaning: entry.meaning,
+          usageHint: entry.usageHint,
+          volatility: entry.volatility,
+          sourceKind: entry.sourceKind,
+        },
+        `${id} 不得被自动来源改写`,
+      );
+    }
+    assert.equal(store.findByCanonicalName("撞名新梗"), undefined, "撞车候选不得入库");
+
+    // 独立条目：保留自动来源与强制 ephemeral（低权），别名 / 实体 / 关联词只属于自己的词条
+    const fromMiss = store.findByCanonicalName("太阳升温反讽梗");
+    assert.ok(fromMiss);
+    assert.equal(fromMiss.sourceKind, "web_feedback");
+    assert.equal(fromMiss.volatility, "ephemeral");
+    assert.deepEqual(fromMiss.aliases, ["将军笑话"]);
+    assert.deepEqual(fromMiss.entities, ["金正恩"]);
+    assert.deepEqual(fromMiss.associations, ["高温", "放晴"]);
+    const fromHotlist = store.findByCanonicalName("锦鲤附体");
+    assert.ok(fromHotlist);
+    assert.equal(fromHotlist.sourceKind, "hotlist");
+    assert.equal(fromHotlist.volatility, "ephemeral");
+    assert.deepEqual(fromHotlist.aliases, ["附体锦鲤"]);
+    assert.equal(store.stats().activeEntries, 5, "3 条特权词条 + 2 条独立低权条目");
+    // 本批 pending miss 全部流转：入库的 miss1 标 ingested，撞车拒收的 miss2 与其它被拒候选一样标 ignored
+    assert.equal(store.listPendingMisses(10).length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("撞 id 拒收不依赖语义命中（F-af4ffccf3087）：无 embedder 时 miss_log 候选自带 id 撞上未归档 manual 词条一律 rejected，词条原样不变", async () => {
+  const nowMs = 1_800_000_000_000;
+  const store = new SlangStore(makeDbPath("etl-collide-noembed"), { now: () => nowMs });
+  try {
+    const manualEntry = {
+      id: "lucky-manual",
+      canonicalName: "锦鲤好运梗",
+      kind: "slang" as const,
+      aliases: ["转运锦鲤"],
+      entities: [],
+      associations: ["好运", "转运"],
+      meaning: "人工核对的释义",
+      usageHint: "祝人好运时用",
+      volatility: "evergreen" as const,
+      firstSeen: "2018",
+      confidence: 0.95,
+      sourceKind: "manual" as const,
+    };
+    store.upsertEntry(manualEntry, undefined, "init");
+    const miss = store.appendMissLog({
+      entities: ["锦鲤"],
+      clues: ["好运"],
+      query: "锦鲤 好运",
+      searchQueries: ["锦鲤 好运 什么梗"],
+      snippets: ["网友说锦鲤附体好运连连"],
+    });
+
+    const report = await runSlangSync({
+      store,
+      // 故意不传 embedder：没有向量也没有语义命中，旧实现只在 semantic !== undefined 时才查撞 id
+      promptTemplate: loadPromptTemplate(),
+      hotlistSources: ["weibo_hot"],
+      maxMissPerSync: 20,
+      api60sRoot: "http://sixty.local",
+      fetchImpl: async () => new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 }),
+      now: () => nowMs,
+      extractJson: async (prompt) => {
+        if (!prompt.includes("当前输入来源为 `web_feedback`")) return JSON.stringify({ entries: [] });
+        // 模型自带的 rawId 直接指向已有 manual 词条：独立入库会整条覆盖它
+        return JSON.stringify({
+          entries: [
+            {
+              miss_id: miss,
+              id: "lucky-manual",
+              canonical_name: "锦鲤附体",
+              kind: "slang",
+              aliases: ["附体锦鲤"],
+              entities: ["锦鲤"],
+              associations: ["好运", "暴富"],
+              meaning: "借锦鲤转发好运的说法调侃自己要转运",
+              usage_hint: "朋友要考试或面试时调侃他锦鲤附体",
+              volatility: "evergreen",
+              confidence: 0.88,
+            },
+          ],
+        });
+      },
+    });
+
+    assert.equal(report.rejected, 1, "撞上未归档 manual 词条的候选必须拒收，而不是整条覆盖");
+    assert.equal(report.ingested, 0);
+    assert.equal(report.merged, 0);
+    const after = store.getEntry("lucky-manual");
+    assert.ok(after, "原词条必须仍在");
+    assert.equal(after.canonicalName, "锦鲤好运梗", "未被候选的 canonical_name 覆盖");
+    assert.equal(after.sourceKind, "manual", "特权来源标记未被改成 web_feedback");
+    assert.equal(after.meaning, "人工核对的释义", "释义未被覆盖");
+    assert.deepEqual(after.aliases, ["转运锦鲤"], "别名未被覆盖");
+    assert.equal(store.findByCanonicalName("锦鲤附体"), undefined, "撞车候选不得入库");
+    assert.equal(store.listPendingMisses(10).length, 0, "撞车拒收的 miss 与其它被拒候选一样标 ignored");
   } finally {
     store.close();
   }

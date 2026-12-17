@@ -68,7 +68,7 @@ export interface BrowserToolAuditDetails {
   }>;
 }
 
-/** 会话 → 当前 scopeKey（主鱼 = roundScopeKey(round)、子代理 = jobId）的轮内额度；按 deps 隔离（测试各自新建 deps）。 */
+/** 会话 → scopeKey（主鱼 = roundScopeKey(round)、子代理 = jobId）的轮内额度；按 deps 隔离（测试各自新建 deps）。 */
 type RoundSlotState = { scopeKey: string; inFlight: number; succeeded: number };
 const BROWSER_SLOTS_BY_DEPS = new WeakMap<ToolPackageDeps, ScopeStateTable<RoundSlotState>>();
 
@@ -117,12 +117,12 @@ function acquireBrowserRoundSlot(
     settle(ok: boolean) {
       if (settled) return;
       settled = true;
-      if (table.get(owner) !== entry) return;
+      if (table.get(owner, scopeKey) !== entry) return;
       entry.inFlight = Math.max(0, entry.inFlight - 1);
       if (ok) {
         entry.succeeded += 1;
       } else if (entry.inFlight === 0 && entry.succeeded === 0) {
-        table.delete(owner);
+        table.delete(owner, scopeKey);
       }
     },
   };

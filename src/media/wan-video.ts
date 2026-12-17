@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { readResponseBytes, REMOTE_JSON_MAX_BYTES } from "./gpt-image.ts";
+import { assertWanDownloadUrlAllowed, type WanDnsLookup } from "./wan-image.ts";
 import { readFileHead, sniffImageMagic } from "./image-ops.ts";
 import { createProxyFetch } from "./proxy-fetch.ts";
 import { spawnCapture } from "./spawn-capture.ts";
@@ -16,6 +17,10 @@ export interface WanGifRequest {
   ref?: { bytes: Buffer; ext: "png" | "jpg" | "jpeg" | "webp" };
   proxy?: string;
   signal?: AbortSignal;
+  /** 上层 / 测试注入的 fetch：提交、轮询与视频下载都走它。 */
+  fetchImpl?: typeof fetch;
+  /** 上游视频下载地址的 DNS 解析器（缺省 dns.promises.lookup）：非同源主机解析结果逐个过公网 IP 校验。零网单测注入用。 */
+  lookup?: WanDnsLookup;
 }
 
 const API_PATH = "/api/v1/services/aigc/video-generation/video-synthesis";
@@ -45,7 +50,7 @@ export async function generateWanGif(request: WanGifRequest): Promise<string> {
   const controller = new AbortController();
   const signal = request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal;
   const timeout = setTimeout(() => controller.abort(), WAN_VIDEO_TOTAL_TIMEOUT_MS);
-  const doFetch = (request.proxy ? createProxyFetch(request.proxy) : undefined) ?? fetch;
+  const doFetch = request.fetchImpl ?? (request.proxy ? createProxyFetch(request.proxy) : undefined) ?? fetch;
   let tempVideo: string | undefined;
   let output: string | undefined;
   let completed = false;
@@ -81,7 +86,19 @@ export async function generateWanGif(request: WanGifRequest): Promise<string> {
       if (["FAILED", "CANCELED", "UNKNOWN"].includes(out.task_status ?? "")) throw new Error(`wan_gif_task_${out.task_status}`);
     }
     if (!videoUrl) throw new Error("wan_gif_timeout");
-    const videoResponse = await doFetch(videoUrl, { signal });
+    // 上游给的 video_url 当不可信：私网 / 内网服务名 / 非 http(s) / DNS 解析到内网一律拒（同源的配置上游除外）
+    await assertWanDownloadUrlAllowed(videoUrl, {
+      baseUrl: base,
+      lookup: request.lookup,
+      errorCode: "wan_gif_download_url_blocked",
+      customTransport: request.fetchImpl !== undefined,
+    });
+    const videoResponse = await doFetch(videoUrl, { signal, redirect: "error" });
+    // redirect: "error" 下原生 fetch 不会交出 3xx；自定义传输层仍显式拒收，绝不跟随到别处
+    if (videoResponse.status >= 300 && videoResponse.status < 400) {
+      await videoResponse.body?.cancel?.().catch(() => {});
+      throw new Error("wan_gif_download_redirect");
+    }
     if (!videoResponse.ok) {
       await videoResponse.body?.cancel?.().catch(() => {});
       throw new Error(`wan_gif_download_${videoResponse.status}`);

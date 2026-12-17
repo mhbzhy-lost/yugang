@@ -18,13 +18,19 @@
  * topic 两层映射（collectForTopics）：sources 取数 → keywords 命中优先 →
  * 未命中兜底（防关键词太窄空供料）→ exclude 标题黑名单（命中即丢）→
  * 去重 → 截 perTopicInput。输出统一 {title,url,source,publishedAt}，
- * 全部字段过 sanitizeExternalText / sanitizeUrl（E1）。
+ * 全部字段过 sanitizeExternalForModel / sanitizeUrl（E1）。
+ *
+ * 重定向守卫：请求一律 `redirect: "manual"`，最多跟随 NEWS_MAX_REDIRECTS 跳，每一跳目标先过
+ * `validateBrowserUrl`（仅公网 http(s)、拒内网服务名 / 环回 / 保留地址字面量）再做 DNS 预检（防 rebinding），
+ * 源站 302 指向内网 sidecar 一律拒绝；初始端点来自运维配置（含 loopback 自建服务），不做公网校验。
  *
  * 时钟、超时、fetch 全部可注入；不透传原始 JSON、不使用 any。
  */
 import { XMLParser } from "fast-xml-parser";
+import { lookup as dnsLookup } from "node:dns/promises";
+import { isBlockedIp, validateBrowserUrl } from "../browser/ssrf.ts";
 import { readBytesCapped, ResponseTooLargeError } from "../lib/http.ts";
-import { sanitizeExternalText, sanitizeUrl } from "./sanitize.ts";
+import { sanitizeExternalForModel, sanitizeUrl } from "./sanitize.ts";
 import { DEFAULT_DAILYHOT_API_ROOT, DEFAULT_60S_API_ROOT, DAILYHOT_ROUTES, type DailyHotSourceId } from "./news-services.ts";
 
 // 服务根地址缺省与 DailyHotApi 路由的唯一定义在 news-services.ts（零第三方依赖，供部署脚本引用）；此处原地 re-export 保持对外 API 不变。
@@ -40,7 +46,7 @@ export const DEFAULT_NEWS_FEEDS: Readonly<Record<RssSourceId, string>> = {
   jiemian: "https://www.jiemian.com/rss/",
   huxiu: "https://rss.huxiu.com/",
   ithome: "https://www.ithome.com/rss/",
-  people: "http://www.people.com.cn/rss/politics.xml",
+  people: "https://www.people.com.cn/rss/politics.xml",
 };
 
 /** 单源请求超时（决策 13：10s）。 */
@@ -57,6 +63,12 @@ export const NEWS_MAX_ITEMS_PER_SOURCE = 60;
 
 /** 标题与 description 的清洗上限（description≤200 属决策 13 解析范围）。 */
 export const NEWS_TEXT_MAX = 200;
+
+/** 重定向最多跟随的跳数；超出即整源失败。 */
+export const NEWS_MAX_REDIRECTS = 3;
+
+/** 视为重定向的响应状态（300 多选项 / 304 未修改不算）。 */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
 const PINNED_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -186,6 +198,12 @@ const nodeTimers: NewsTimers = {
   setTimer: (callback, ms) => setTimeout(callback, ms).unref?.(),
   clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
 };
+
+/** `dns.lookup(hostname, { all: true })` 的窄签名；重定向目标的 DNS 预检用，测试可注入桩。 */
+export type NewsDnsLookup = (
+  hostname: string,
+  options: { all: true },
+) => Promise<readonly { address: string; family: number }[]>;
 
 export interface NewsClientOptions {
   /** 60s 服务根地址；缺省环境变量 SIXTY_BASE_URL，未设置/空值回退 loopback 4399。 */
@@ -350,6 +368,7 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
   const timeoutMs = Math.max(1, Math.floor(options.timeoutMs ?? NEWS_FETCH_TIMEOUT_MS));
   const maxBytes = Math.max(1, Math.floor(options.maxResponseBytes ?? NEWS_MAX_RESPONSE_BYTES));
   const doFetch = options.fetchImpl ?? fetch;
+  const lookup: NewsDnsLookup = options.lookup ?? dnsLookup;
   const now = options.now ?? (() => new Date());
   const timers = options.timers ?? nodeTimers;
   const log = (message: string): void => {
@@ -379,15 +398,56 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
     }
   }
 
+  /**
+   * 逐跳守卫：重定向目标必须是公网 http(s)——先 `validateBrowserUrl`（scheme / 内网服务名 / 环回与保留地址字面量），
+   * 再对主机做 DNS 预检（任一解析结果命中内网 / 保留地址即拒，防 rebinding）。
+   * 初始端点是运维配置（含 loopback 自建服务），不在此校验。
+   */
+  async function guardRedirectTarget(target: string): Promise<void> {
+    const checked = validateBrowserUrl(target);
+    if (!checked.ok) throw new Error(`重定向目标被拒(${checked.reason})`);
+    let resolved: readonly { address: string; family: number }[];
+    try {
+      resolved = await lookup(checked.hostname, { all: true });
+    } catch (error) {
+      throw new Error(`重定向目标 DNS 解析失败(${messageOf(error)})`);
+    }
+    if (resolved.length === 0) throw new Error("重定向目标 DNS 解析失败(无记录)");
+    const blocked = resolved.find((entry) => isBlockedIp(entry.address));
+    if (blocked) throw new Error(`重定向目标 DNS 解析到内网/保留地址(${blocked.address})`);
+  }
+
+  /** 绝不交给 fetch 自动跟随（`redirect: "follow"` 会让源站 302 直达内网 sidecar）：每一跳都先过守卫再请求。 */
+  async function fetchWithRedirectGuard(url: string, signal: AbortSignal): Promise<Response> {
+    let current = url;
+    for (let hop = 0; ; hop++) {
+      const res = await doFetch(current, {
+        headers: { "user-agent": PINNED_UA, accept: "application/rss+xml, application/xml;q=0.9, application/json;q=0.8, */*;q=0.8" },
+        signal,
+        redirect: "manual",
+      });
+      if (!REDIRECT_STATUSES.has(res.status)) return res;
+      const location = res.headers.get("location");
+      await Promise.resolve(res.body?.cancel()).catch(() => undefined);
+      // 3xx 无 Location：原样交给调用方按 HTTP 错误处理（与 redirect:"follow" 下的报错口径一致）
+      if (!location) return res;
+      if (hop >= NEWS_MAX_REDIRECTS) throw new Error(`重定向次数过多(>${NEWS_MAX_REDIRECTS})`);
+      let next: string;
+      try {
+        next = new URL(location, current).href;
+      } catch {
+        throw new Error("重定向目标被拒(invalid_url)");
+      }
+      await guardRedirectTarget(next);
+      current = next;
+    }
+  }
+
   async function requestText(url: string): Promise<string> {
     const ctrl = new AbortController();
     const timer = timers.setTimer(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await doFetch(url, {
-        headers: { "user-agent": PINNED_UA, accept: "application/rss+xml, application/xml;q=0.9, application/json;q=0.8, */*;q=0.8" },
-        signal: ctrl.signal,
-        redirect: "follow",
-      });
+      const res = await fetchWithRedirectGuard(url, ctrl.signal);
       if (!res.ok) {
         await Promise.resolve(res.body?.cancel()).catch(() => undefined);
         throw new Error(`HTTP ${res.status}`);
@@ -424,10 +484,10 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
     rawDate: unknown,
     rawDesc?: unknown,
   ): CollectedItem | undefined {
-    const title = sanitizeExternalText(strOf(rawTitle), { maxLen: NEWS_TEXT_MAX });
+    const title = sanitizeExternalForModel(strOf(rawTitle), { maxLen: NEWS_TEXT_MAX });
     const url = sanitizeUrl(strOf(rawUrl));
     if (title.length === 0 || url === undefined) return undefined;
-    const desc = sanitizeExternalText(stripTags(strOf(rawDesc)), { maxLen: NEWS_TEXT_MAX });
+    const desc = sanitizeExternalForModel(stripTags(strOf(rawDesc)), { maxLen: NEWS_TEXT_MAX });
     return {
       title,
       url,

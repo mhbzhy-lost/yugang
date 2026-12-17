@@ -33,6 +33,7 @@ import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-d
 import type { Context } from "@earendil-works/chord/context";
 import { loadAgentForkTemplate, renderTemplate } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
+import { parseChatAddress } from "../../channel/address.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
 import { checkMemeSource, MEME_EXT } from "../../media/meme-store.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
@@ -205,7 +206,10 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
       }
 
       // 7. 并发槽：同群同 kind 单飞；停机后拒绝
-      const chatKey = deps.chatKeyOf?.(convKey) ?? convKey;
+      // 7. 并发槽：同群同 kind 单飞；停机后拒绝。会话归属必须解析出合法三段式 chatKey（platform:kind:id）：解析不出
+      //    （未登记会话 / 宿主未注入 / 吐回裸 conversationId）复用「拿不到当前会话」回执 fail-closed 拒单，绝不回退裸 conversationId
+      const chatKey = deps.chatKeyOf?.(convKey);
+      if (typeof chatKey !== "string" || parseChatAddress(chatKey) === undefined) throw new Error(say("dispatch_meme_ingest_no_conv"));
       let handle: ReturnType<typeof coordinator.enqueue>;
       try {
         handle = coordinator.enqueue({

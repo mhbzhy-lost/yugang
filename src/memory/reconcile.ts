@@ -758,12 +758,13 @@ export async function reconcileExtractedPatch(
     const mergedKeys = mergeLoreKeys(loreTarget.keys, pair.candidate.lore.keys);
     claimedTargetIds.add(loreTarget.id);
     if (loreTarget.layer === "pending") {
+      // 原地更新只换 keys / text：分类沿用目标既有 kind，不采信候选 kind（避免 meme / rule 被改写成 word）
       pendingReplacements.push({
         entryId: loreTarget.entryId!,
         itemId: loreTarget.id,
         expectedFingerprint: loreTarget.expectedFingerprint!,
         patch: {
-          lore: [{ keys: mergedKeys, text: finalText, kind: pair.candidate.lore.kind }],
+          lore: [{ keys: mergedKeys, text: finalText, kind: loreTarget.kind }],
         },
       });
       stats.pendingReplaced += 1;

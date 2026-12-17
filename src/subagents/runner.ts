@@ -6,6 +6,9 @@
  *     与进程级共享 `modelCircuit` 熔断；每轮 LLM 用量逐条落 `usage`；工具显式返回的 `verifiedUrls` / `mediaPaths`
  *     去重聚合；最终文本经 `sanitizeSubagentSummary` 清洗（保留换行 + 脱敏 + 中和伪造宿主标签 + 不可信边界包裹）。
  *     超过 `maxSteps` 的工具轮不执行直接 `failed`；外部 abort / 超时一律 `aborted`。
+ * 通用终结早退：任一工具返回 `{ stop: true }`（且非 isError）即视为已自行交付——先回填该条 toolResult 再截断
+ * 同轮剩余调用，并以 `status: "ok"` 直接收口（`terminalSummary` 经清洗作 summary，缺省空串），不再发下一轮 LLM。
+ * 每步模型流的首包时延经 `getStreamTiming` 落进 `usage[i].ttftMs`，`outcome.ttftMs` 取首个有效值。
  *  2. Context-Fork（`runForkSubagent`）：严格以 `[...snapshot.trimmedMessages, taskUserMessage]` 直传 `streamSimple`
  *     以完整复用主鱼上一轮请求的 Prompt Cache 前缀——**绝不**再传 `systemPrompt` / `tools`（`normalizeContext` 会
  *     重复插一条 `SystemMessage` 直接打穿前缀缓存），也绝不走兜底链（换模型即换前缀）。模型若调用主鱼工具
@@ -23,6 +26,7 @@ import {
 } from "../model/fallback.ts";
 import { sanitizeExternalText, sanitizeSubagentSummary, sanitizeUrl } from "../external/sanitize.ts";
 import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
+import { getStreamTiming } from "../model/models.ts";
 import type {
   ForkContextSnapshot,
   SubagentModelRef,
@@ -47,7 +51,7 @@ const ERROR_TEXT_MAX = 300;
 
 export const FORK_TOOL_BLOCKED_TEXT = "fork_tool_blocked";
 
-export type SubagentRunnerErrorKind = "model_missing" | "aborted" | "max_steps" | "max_turns";
+export type SubagentRunnerErrorKind = "model_missing" | "aborted" | "max_steps" | "max_turns" | "upstream_error";
 
 export class SubagentRunnerError extends Error {
   readonly kind: SubagentRunnerErrorKind;
@@ -132,6 +136,7 @@ function usageEntryOf(ref: SubagentModelRef, message: AssistantMessage): Subagen
     const value = usage[key];
     return typeof value === "number" && Number.isFinite(value) ? value : 0;
   };
+  const ttftMs = getStreamTiming(message)?.ttftMs;
   return {
     provider: ref.provider,
     model: ref.modelId,
@@ -139,6 +144,7 @@ function usageEntryOf(ref: SubagentModelRef, message: AssistantMessage): Subagen
     output: num("output"),
     cacheRead: num("cacheRead"),
     cacheWrite: num("cacheWrite"),
+    ...(typeof ttftMs === "number" && Number.isFinite(ttftMs) ? { ttftMs } : {}),
   };
 }
 
@@ -196,7 +202,18 @@ async function executeTool(
   }
 }
 
-/** 执行一轮工具调用并回填 toolResult 消息；返回本轮实际执行的（白名单内）工具数。 */
+interface ToolTurnResult {
+  /** 本轮实际执行的（白名单内）工具数。 */
+  readonly executed: number;
+  /** 有工具发出终结信号（`stop: true` 且非 isError）：同轮剩余调用已被截断。 */
+  readonly stopped: boolean;
+  readonly terminalSummary?: string;
+}
+
+/**
+ * 执行一轮工具调用并回填 toolResult 消息。任一工具返回 `stop: true`（且非 isError）时，先完成证据收集并回填
+ * 该条 toolResult，再立即截断同轮剩余 toolCall（不再执行），由调用方直接收口。
+ */
 async function runToolTurn(
   calls: readonly ToolCall[],
   toolTable: ReadonlyMap<string, SubagentTool>,
@@ -207,7 +224,7 @@ async function runToolTurn(
   verifiedUrls: string[],
   mediaPaths: string[],
   blockedText: string,
-): Promise<number> {
+): Promise<ToolTurnResult> {
   let executed = 0;
   const ctx: SubagentToolContext = { signal, step };
   for (const call of calls) {
@@ -224,8 +241,11 @@ async function runToolTurn(
     const result = await executeTool(tool, isRecord(call.arguments) ? call.arguments : {}, ctx, run.secrets);
     collectEvidence(result, verifiedUrls, mediaPaths);
     messages.push(toolResultMessage(call, call.name, result.text, result.isError === true));
+    if (result.isError !== true && result.stop === true) {
+      return { executed, stopped: true, ...(typeof result.terminalSummary === "string" ? { terminalSummary: result.terminalSummary } : {}) };
+    }
   }
-  return executed;
+  return { executed, stopped: false };
 }
 
 function finish(
@@ -238,6 +258,7 @@ function finish(
   run: RunContext,
   error?: string,
 ): SubagentOutcome {
+  const ttftMs = usage.find((u) => u.ttftMs !== undefined)?.ttftMs;
   return {
     status,
     summary,
@@ -245,6 +266,7 @@ function finish(
     mediaPaths,
     usage,
     ...(error !== undefined ? { error } : {}),
+    ...(ttftMs !== undefined ? { ttftMs } : {}),
     steps,
     durationMs: Math.max(0, Date.now() - run.startedAt),
   };
@@ -285,13 +307,20 @@ export async function runCleanSubagent(options: CleanSubagentOptions): Promise<S
           if (!activeModel) {
             throw new SubagentRunnerError("model_missing", `model_missing: ${ref.provider}/${ref.modelId} 未挂载`);
           }
-          return await options.models
+          const msg = await options.models
             .streamSimple(
               activeModel as never,
               { systemPrompt: options.systemPrompt, messages: [...messages], tools: declarations } as never,
               { signal: runSignal, reasoning, ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}) } as never,
             )
             .result();
+          if (msg.stopReason === "error") {
+            // pi-ai 的 .result() 在 SSE 超时 / 上游 429 / 5xx 时会以 stopReason="error" 正常 resolve；
+            // 先记该次尝试的用量，再抛出让 runWithModelFallback 记熔断并切换后续兜底候选，而非误判为成功。
+            usage.push(usageEntryOf(ref, msg));
+            throw new SubagentRunnerError("upstream_error", msg.errorMessage ?? "upstream error");
+          }
+          return msg;
         },
       );
       message = res.value;
@@ -329,7 +358,11 @@ export async function runCleanSubagent(options: CleanSubagentOptions): Promise<S
     }
     steps += 1;
     messages.push(message);
-    await runToolTurn(calls, toolTable, messages, steps, run, runSignal, verifiedUrls, mediaPaths, "unknown_tool: 该工具不存在");
+    const turn = await runToolTurn(calls, toolTable, messages, steps, run, runSignal, verifiedUrls, mediaPaths, "unknown_tool: 该工具不存在");
+    if (turn.stopped) {
+      // 工具已自行交付：不再发总结轮 LLM；缺省 summary 为空串而非 empty_summary 失败
+      return finish("ok", turn.terminalSummary ? sanitizeSubagentSummary(turn.terminalSummary, { secrets: run.secrets }) : "", verifiedUrls, mediaPaths, usage, steps, run);
+    }
   }
 }
 
@@ -401,6 +434,9 @@ export async function runForkSubagent(options: ForkSubagentOptions): Promise<Sub
     steps += 1;
     messages.push(message);
     // 白名单（allowed）外的调用在 runToolTurn 里找不到工具 → 机械返回 fork_tool_blocked（零宿主触达）；白名单内的照常执行并聚合证据。
-    await runToolTurn(calls, allowed, messages, steps, run, runSignal, verifiedUrls, mediaPaths, FORK_TOOL_BLOCKED_TEXT);
+    const turn = await runToolTurn(calls, allowed, messages, steps, run, runSignal, verifiedUrls, mediaPaths, FORK_TOOL_BLOCKED_TEXT);
+    if (turn.stopped) {
+      return finish("ok", turn.terminalSummary ? sanitizeSubagentSummary(turn.terminalSummary, { secrets: run.secrets }) : "", verifiedUrls, mediaPaths, usage, steps, run);
+    }
   }
 }

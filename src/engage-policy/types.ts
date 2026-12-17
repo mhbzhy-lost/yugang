@@ -45,6 +45,11 @@ export interface BotRoundEvent {
   readonly spokenTexts?: readonly string[];
   /** 自由拍放行时由 `submitRound` 透传的策略决策 `beatId`（@ 轮 / 自主浏览轮等非策略放行轮不带），供审计日志关联「放行 → 是否开口」。 */
   readonly beatId?: string;
+  /**
+   * 轮结束状态：`done` 正常结束；`error` 模型报错 / 轮前异常 / 候选链全失败；`aborted` 提交被中止（pi-durable 以 `reason: "aborted"` 结算）。
+   * 审计据此把「模型选择沉默」与「报错」分开，异常轮不计入 silent_allow；缺省视为正常结束（旧调用方 / 旧日志兼容）。
+   */
+  readonly status?: "done" | "error" | "aborted";
 }
 
 /** 客观社交场感追踪器：按群隔离、滑窗统计，纯内存。 */

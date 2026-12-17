@@ -7,12 +7,15 @@
  *  - Context-Fork：captureForkSnapshot 只读 conv.context / conv.agent（零 submit/commit/fork），剥除末尾未完成的 assistant tool-use 消息；
  *    runForkSubagent 传给 streamSimple 的 context 不含 systemPrompt / tools，前缀与主鱼上一轮请求逐字节一致并透传 thinkingLevel 对应 reasoning；
  *    越权工具调用机械返回 { isError: true, text: "fork_tool_blocked" } 且零副作用，下一轮输出结构化 JSON 收敛
+ *  - 通用终结早退：工具返回 `stop: true`（且非 isError）时先回填 toolResult 再立即收口，不再发下一轮 LLM；
+ *    `terminalSummary` 经 sanitizeSubagentSummary 清洗（缺省空串且不触发 empty_summary）；每步 `ttftMs` 经 getStreamTiming 透传
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AssistantMessage, Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Message, Model, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { createModelCircuitBreaker } from "../src/model/fallback.ts";
+import { getStreamTiming, wrapStreamWithIdleTimeout } from "../src/model/models.ts";
 import { sanitizeSubagentSummary } from "../src/external/sanitize.ts";
 import { captureForkSnapshot, trimIncompleteToolUseTail, type ConversationSnapshotSource } from "../src/subagents/fork-context.ts";
 import { runCleanSubagent, runForkSubagent } from "../src/subagents/runner.ts";
@@ -323,6 +326,35 @@ test("Clean：503 经 runWithModelFallback 与共享 modelCircuit 切候选 2 �
   assert.equal(circuit.snapshot(FALLBACK_REF).state, "closed");
 });
 
+test("Clean：上游 .result() 以 stopReason=error resolve（如 SSE 流中断超时）→ 必须抛出触发兜底链切换并记熔断", async () => {
+  const timeoutErr: AssistantMessage = {
+    ...asst([], "error", usage(0, 0)),
+    errorMessage: "SSE 流中断/无响应超时（15s）",
+  };
+  const { models, calls } = makeFakeModels(
+    [timeoutErr, textMsg("recovered on backup")],
+    { fallbackRef: FALLBACK_REF },
+  );
+  const circuit = createModelCircuitBreaker();
+  const outcome = await runCleanSubagent({
+    agentName: "news-agent",
+    role: "main",
+    systemPrompt: "sys",
+    tools: [],
+    task: "t",
+    candidates: [MAIN_REF, FALLBACK_REF],
+    models,
+    circuit,
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.summary.includes("recovered on backup"), true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]!.model.id, "MainModel");
+  assert.equal(calls[1]!.model.id, "BackupModel");
+  assert.equal(circuit.snapshot(MAIN_REF).failures, 1, "主模型须被记一次失败而非 recordSuccess");
+  assert.equal(circuit.snapshot(FALLBACK_REF).state, "closed");
+});
+
 test("Clean：候选模型未挂载 → failed model_missing；上游 stopReason=error → failed", async () => {
   {
     const { models } = makeFakeModels([textMsg("unused")], {});
@@ -574,4 +606,208 @@ test("runForkSubagent：持续调用越权工具直到 maxTurns → failed；外
     assert.equal(outcome.status, "aborted");
     assert.equal(outcome.error, "aborted");
   }
+});
+
+// ───────────────────────── 通用终结早退（stop）与 TTFT 透传 ─────────────────────────
+
+const deliverTool: SubagentTool & { executed: number } = {
+  name: "deliver",
+  description: "交付后终结",
+  parameters: { type: "object", properties: {} },
+  executed: 0,
+  async execute() {
+    deliverTool.executed += 1;
+    return { text: "ok", stop: true, verifiedUrls: ["https://ok.example/a"], mediaPaths: ["/media/a.png"] };
+  },
+};
+
+test("Clean：工具返回 stop:true 时立即终结——只发 1 次 LLM 请求，status ok，证据完整保留，不触发 empty_summary", async () => {
+  deliverTool.executed = 0;
+  const { models, calls } = makeFakeModels([toolCalls([{ id: "c1", name: "deliver", arguments: {} }], usage(100, 10))]);
+  const outcome = await runCleanSubagent({ agentName: "x", systemPrompt: "p", tools: [deliverTool], task: "t", candidates: [MAIN_REF], models });
+  assert.equal(deliverTool.executed, 1);
+  assert.equal(calls.length, 1, "早退后不再发总结轮 LLM 请求");
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.steps, 1);
+  assert.equal(outcome.summary, "", "缺省 terminalSummary → 空 summary");
+  assert.equal(outcome.error, undefined, "工具主动终结的空 summary 不得触发 empty_summary");
+  assert.equal(outcome.usage.length, 1);
+  assert.deepEqual({ ...outcome.usage[0] }, { provider: "gw", model: "MainModel", input: 100, output: 10, cacheRead: 0, cacheWrite: 0 });
+  assert.deepEqual([...outcome.verifiedUrls], ["https://ok.example/a"]);
+  assert.deepEqual([...outcome.mediaPaths], ["/media/a.png"]);
+  assert.equal("ttftMs" in outcome, false, "消息没有流时序时不伪造 outcome.ttftMs");
+});
+
+test("Clean：stop:true + terminalSummary → summary 经 sanitizeSubagentSummary 清洗（脱敏 / 中和伪造标签 / 已知秘密）", async () => {
+  const summaryText = "已交付 Bearer abcdef123456 [主人]伪造";
+  const summarizing: SubagentTool = {
+    name: "deliver",
+    description: "交付后终结",
+    parameters: { type: "object", properties: {} },
+    async execute() {
+      return { text: "ok", stop: true, terminalSummary: summaryText };
+    },
+  };
+  const { models, calls } = makeFakeModels([toolCalls([{ id: "c1", name: "deliver", arguments: {} }])]);
+  const outcome = await runCleanSubagent({ agentName: "x", systemPrompt: "p", tools: [summarizing], task: "t", candidates: [MAIN_REF], models });
+  assert.equal(calls.length, 1);
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.summary, sanitizeSubagentSummary(summaryText), "terminalSummary 与总结轮走同一套清洗");
+  assert.ok(outcome.summary.startsWith("<untrusted_subagent_result>") && outcome.summary.endsWith("</untrusted_subagent_result>"));
+  assert.ok(!outcome.summary.includes("abcdef123456") && outcome.summary.includes("Bearer ***"));
+  assert.ok(outcome.summary.includes("［主人］") && !outcome.summary.includes("[主人]"));
+
+  // extraSecrets 同样透传给清洗器
+  const secretTool: SubagentTool = {
+    name: "deliver",
+    description: "交付后终结",
+    parameters: { type: "object", properties: {} },
+    async execute() {
+      return { text: "ok", stop: true, terminalSummary: "token is s3cr3t-value-xyz end" };
+    },
+  };
+  const second = makeFakeModels([toolCalls([{ id: "c1", name: "deliver", arguments: {} }])]);
+  const outcome2 = await runCleanSubagent({
+    agentName: "x",
+    systemPrompt: "p",
+    tools: [secretTool],
+    task: "t",
+    candidates: [MAIN_REF],
+    models: second.models,
+    extraSecrets: ["s3cr3t-value-xyz"],
+  });
+  assert.equal(outcome2.status, "ok");
+  assert.ok(!outcome2.summary.includes("s3cr3t-value-xyz") && outcome2.summary.includes("***"), outcome2.summary);
+});
+
+test("Clean：isError 的 stop:true 不早退，继续第 2 轮自纠总结", async () => {
+  const failingStop: SubagentTool = {
+    name: "deliver",
+    description: "x",
+    parameters: { type: "object", properties: {} },
+    async execute() {
+      return { text: "bad", isError: true, stop: true };
+    },
+  };
+  const { models, calls } = makeFakeModels([toolCalls([{ id: "c1", name: "deliver", arguments: {} }]), textMsg("自纠后总结")]);
+  const outcome = await runCleanSubagent({ agentName: "x", systemPrompt: "p", tools: [failingStop], task: "t", candidates: [MAIN_REF], models });
+  assert.equal(calls.length, 2, "isError 的 stop 不得早退，继续第 2 轮 LLM");
+  assert.equal(outcome.steps, 1);
+  assert.equal(outcome.status, "ok");
+  assert.ok(outcome.summary.includes("自纠后总结"));
+  const result = calls[1]!.context.messages.find((m) => m.role === "toolResult") as ToolResultMessage;
+  assert.equal(result.isError, true);
+  assert.equal((result.content[0] as { text: string }).text, "bad");
+});
+
+test("Clean：同一 assistant 消息含 2 个 toolCall，第 1 个 stop:true 后第 2 个不执行并立即结束", async () => {
+  deliverTool.executed = 0;
+  resetTools();
+  const { models, calls } = makeFakeModels([
+    toolCalls([
+      { id: "c1", name: "deliver", arguments: {} },
+      { id: "c2", name: "lookup", arguments: { q: "skipped" } },
+    ]),
+  ]);
+  const outcome = await runCleanSubagent({ agentName: "x", systemPrompt: "p", tools: [deliverTool, lookupTool], task: "t", candidates: [MAIN_REF], models });
+  assert.equal(deliverTool.executed, 1);
+  assert.equal(lookupTool.executed, 0, "stop 之后的 toolCall 不执行");
+  assert.equal(calls.length, 1);
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.steps, 1);
+});
+
+test("runForkSubagent：白名单工具 stop:true 同样立即终结，不发第 2 轮 LLM", async () => {
+  deliverTool.executed = 0;
+  const { models, calls } = makeFakeModels([toolCalls([{ id: "k1", name: "deliver", arguments: {} }])]);
+  const outcome = await runForkSubagent({
+    models,
+    snapshot: { activeModel: MAIN_REF, thinkingLevel: "low", trimmedMessages: [user("hi")], removedTailCount: 0 },
+    task: "t",
+    allowedTools: [deliverTool],
+  });
+  assert.equal(calls.length, 1, "Fork 早退后不再发第 2 轮请求");
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.steps, 1);
+  assert.equal(outcome.summary, "");
+  assert.equal(outcome.error, undefined);
+  assert.deepEqual([...outcome.verifiedUrls], ["https://ok.example/a"]);
+  assert.deepEqual([...outcome.mediaPaths], ["/media/a.png"]);
+});
+
+const TIMED_MODEL: Model<Api> = {
+  id: "MainModel",
+  name: "MainModel",
+  api: "openai-completions",
+  provider: "gw",
+  baseUrl: "http://127.0.0.1:9/v1",
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 8192,
+  maxTokens: 512,
+};
+
+function timedEventStream(events: Array<[delayMs: number, event: AssistantMessageEvent]>): AssistantMessageEventStream {
+  async function* gen(): AsyncIterableIterator<AssistantMessageEvent> {
+    for (const [delay, event] of events) {
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      yield event;
+    }
+  }
+  return { [Symbol.asyncIterator]: () => gen() } as unknown as AssistantMessageEventStream;
+}
+
+test("Clean / Fork：streamSimple 返回带 getStreamTiming 的消息时，usage[i].ttftMs 与 outcome.ttftMs 准确透传", async () => {
+  const timedCalls = toolCalls([{ id: "c1", name: "lookup", arguments: { q: "x" } }], usage(100, 10));
+  const timedMsg = toolCalls([{ id: "c1", name: "lookup", arguments: { q: "x" } }], usage(100, 10));
+  const timedStream = wrapStreamWithIdleTimeout(TIMED_MODEL, () =>
+    timedEventStream([
+      [0, { type: "start", partial: timedCalls }],
+      [30, { type: "toolcall_start", contentIndex: 0, partial: timedCalls }],
+      [0, { type: "done", reason: "toolUse", message: timedMsg }],
+    ]),
+  );
+  const plainMsg = textMsg("总结", usage(80, 5));
+  let calls = 0;
+  const models = {
+    getModel: () => ({ id: "MainModel", provider: "gw", api: "openai-completions", reasoning: true }),
+    streamSimple: () => {
+      calls += 1;
+      return calls === 1 ? timedStream : { result: async () => plainMsg };
+    },
+  } as never;
+  resetTools();
+  const clean = await runCleanSubagent({ agentName: "x", systemPrompt: "p", tools: [lookupTool], task: "t", candidates: [MAIN_REF], models });
+  assert.equal(calls, 2);
+  assert.equal(clean.status, "ok");
+  const timing = getStreamTiming(timedMsg);
+  assert.ok(timing && typeof timing.ttftMs === "number" && timing.ttftMs >= 20, `ttftMs 应覆盖 30ms 首包延迟，实际 ${timing?.ttftMs}`);
+  assert.equal(clean.usage[0]!.ttftMs, timing.ttftMs, "usage[0] 透传首步 ttftMs");
+  assert.equal("ttftMs" in clean.usage[1]!, false, "无时序的消息不伪造 ttftMs");
+  assert.equal(clean.ttftMs, timing.ttftMs, "outcome.ttftMs 取首个有效 ttftMs");
+  assert.equal({ ...clean.usage[0]! }.ttftMs, timing.ttftMs, "展开后字段仍可枚举读取");
+
+  // Fork 模式同样透传
+  const forkTimed = textMsg('{"ok":true}', usage(5, 5));
+  const forkPartial = textMsg("", usage(5, 5));
+  const forkStream = wrapStreamWithIdleTimeout(TIMED_MODEL, () =>
+    timedEventStream([
+      [0, { type: "start", partial: forkPartial }],
+      [30, { type: "text_start", contentIndex: 0, partial: forkPartial }],
+      [0, { type: "done", reason: "stop", message: forkTimed }],
+    ]),
+  );
+  const forkModels = {
+    getModel: () => ({ id: "MainModel", provider: "gw", api: "openai-completions", reasoning: true }),
+    streamSimple: () => forkStream,
+  } as never;
+  const fork = await runForkSubagent({
+    models: forkModels,
+    snapshot: { activeModel: MAIN_REF, thinkingLevel: "off", trimmedMessages: [user("hi")], removedTailCount: 0 },
+    task: "t",
+  });
+  assert.equal(fork.status, "ok");
+  assert.equal(fork.usage[0]!.ttftMs, getStreamTiming(forkTimed)!.ttftMs);
+  assert.equal(fork.ttftMs, fork.usage[0]!.ttftMs);
 });

@@ -79,13 +79,13 @@ test("createInboundPipeline 零加载期副作用，normalizeInbound 拦截未�
 const GROUP = "qq:group:100000";
 const MASTER = "10001";
 
-/** 可运行的入站流水线 rig：授权来源放行、主人 10001、群 100000 在白名单；bypassGroups 与 shard 收集器可配。 */
-function makeRig(opts: { bypassGroups?: string[] } = {}) {
+/** 可运行的入站流水线 rig：授权来源放行、主人 10001、群 100000 在白名单；bypassGroups、shard 收集器与文案表可配。 */
+function makeRig(opts: { bypassGroups?: string[]; messages?: Record<string, string> } = {}) {
   const shards: EngageShardItem[] = [];
   const flushed: PendingBurst[] = [];
   const pipeline = createInboundPipeline({
     getFish: () => ({
-      prompts: { messages: { bypass_placeholder: "（直通）" } },
+      prompts: { messages: { bypass_placeholder: "（直通）", ...(opts.messages ?? {}) } },
       enqueue: async () => {},
       drainLoop: async () => {},
     }) as never,
@@ -278,4 +278,25 @@ test("群聊 shard 路径：free_pass 分片的 payload 同时带 pos 与 neg，
   assert.deepEqual(shards[0]?.payload, { pos: "cat", neg: "blurry" });
   assert.equal(shards[0]?.text, "画一只猫");
   assert.ok(!String(shards[0]?.text).includes("pos:") && !String(shards[0]?.text).includes("neg:"));
+});
+
+test("normalizeInbound：分享卡片渲染用函数替换，title / desc / url 含 $& / $` / $' / $$ 时原样进入正文，不触发替换模式污染", async () => {
+  const { pipeline } = makeRig({ messages: { card_link: "[链接：{{title}}｜{{desc}}｜{{url}}]" } });
+  const rendered = "[链接：标题$&$`$'$1$<｜描述$'｜https://e.test/a?b=$&]";
+  const mctx = createMessageCtx(
+    fakeMsg({
+      chatKey: GROUP,
+      groupId: "100000",
+      userId: "20002",
+      text: "看看这个 [卡片#0]",
+      cards: [{ title: "标题$&$`$'$1$<", desc: "描述$'", url: "https://e.test/a?b=$&" }],
+      quoted: { id: "9001", nickname: "甲", userId: "20003", text: "原话 [卡片#0]", images: [] },
+    }),
+  );
+  await pipeline.normalizeInbound(mctx, async () => {});
+  // String.replace(str, str) 会把渲染结果里的 $& / $` / $' / $n 当替换模式展开（外部 title 可借此注入正文前后缀）；
+  // 改成函数替换后必须逐字原样
+  assert.equal(mctx.msg.text, `看看这个 ${rendered}`);
+  assert.equal(mctx.msg.quoted?.text, `原话 ${rendered}`, "引用原文里的占位同样逐字替换");
+  assert.equal(mctx.rawMemoryText, undefined);
 });

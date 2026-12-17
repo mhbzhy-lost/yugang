@@ -27,7 +27,8 @@
           },
           "selector": {
             "type": "string",
-            "description": "备选 CSS 选择器（仅无 ref 时使用）"
+            "pattern": "^[^\\s-]",
+            "description": "备选 CSS 选择器（仅无 ref 时使用）；首字符不得为空白或 -（会被当作 CLI flag 注入而拒绝）"
           }
         },
         "additionalProperties": false
@@ -45,11 +46,12 @@
           },
           "selector": {
             "type": "string",
-            "description": "备选 CSS 选择器（仅无 ref 时使用）"
+            "pattern": "^[^\\s-]",
+            "description": "备选 CSS 选择器（仅无 ref 时使用）；首字符不得为空白或 -（会被当作 CLI flag 注入而拒绝）"
           },
           "text": {
             "type": "string",
-            "description": "要填入输入框的文本；不传则为页面级纯按键"
+            "description": "要填入输入框的文本；不传则为页面级纯按键；不得以 - 开头（含前导空白，如 -100 会被拒绝，请改写为不含前导横线的说法）"
           },
           "key": {
             "type": "string",
@@ -90,7 +92,8 @@
         "properties": {
           "selector": {
             "type": "string",
-            "description": "等待出现的 CSS 选择器"
+            "pattern": "^[^\\s-]",
+            "description": "等待出现的 CSS 选择器；首字符不得为空白或 -（会被当作 CLI flag 注入而拒绝）"
           },
           "ms": {
             "type": "number",

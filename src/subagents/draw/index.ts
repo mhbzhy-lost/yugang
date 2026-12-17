@@ -3,8 +3,8 @@
  * `loadAgentBundle` 装配，内部工具表由 `./tools.ts` 收拢 5 个生图 / 词表工具，运行交给统一 `runCleanSubagent`。
  *
  * 双态交付（Review Focus #5）由这里的返回值决定，派单入口（`./dispatch-tool.ts`）只做机械分发：
- *  - 成功：工具内部已经 `deliverOutbound` 直发（fish.outbound + outbox），`failure` 为空 → 派单入口 `settle(outcome, "none")`
- *    零主鱼回注轮，用量照常入账；
+ *  - 成功：交付工具内部已经 `deliverOutbound` 直发（fish.outbound + outbox）并返回 `stop: true`，运行器回填观测后早退
+ *    （不再发收尾轮），`failure` 为空 → 派单入口 `settle(outcome, "none")` 零主鱼回注轮，用量照常入账；
  *  - 失败（非停机 / 非取消中止）：`failure` = 最近一次工具错误（或超时 / 无产出的机械文案），经 cleanUpstreamText
  *    脱敏清洗 ≤500 字，`outcome` 改写为 `status: "failed"` + `summary: failure` → 派单入口 `settle(outcome, "inject")`
  *    由 AsyncJobCoordinator 在会话空闲时回注主鱼开新轮；
@@ -47,7 +47,7 @@ export {
 
 /** 异步任务 kind（AsyncJobCoordinator 按 (chatKey, kind) 单飞：一群同时最多一张在画）。 */
 export const DRAW_SUBAGENT_KIND = "draw";
-/** 画师最多 4 个工具轮：tags → 生图 → （报错修正后）再生图一次 → 收尾。 */
+/** 画师最多 4 个工具轮：tags → 生图（交付成功即早退）→ （报错修正后）再生图一次 → 收尾（只在一件都没交付时才会跑到）。 */
 export const DRAW_SUBAGENT_MAX_STEPS = 4;
 /** 运行器硬超时：与 draw_remote 后台作业同款 660s；短于派单层的作业硬超时，超时才能按失败回注而非被当作停机中止。 */
 export const DRAW_SUBAGENT_TIMEOUT_MS = 660_000;
@@ -112,15 +112,16 @@ export function renderDrawTask(input: {
 
 /**
  * 失败回注摘要：成功直发（delivered 非空）与停机 / 取消中止一律不回注；其余按
- * 「最近一次工具错误 → 运行器超时 → 运行器错误 → 无产出」取第一条，脱敏清洗后截到 ≤500 字。
+ * 「运行器超时 → 最近一次工具错误 → 运行器错误 → 无产出」取第一条，脱敏清洗后截到 ≤500 字。
+ * 超时排在工具错误之前：硬超时才是任务没跑完的真因（此前某次报错后画师还在修正，被硬超时掐断），与 sandbox / eh 口径一致。
  */
 function failureSummaryOf(outcome: SubagentOutcome, tracker: { readonly delivered: readonly string[]; readonly lastError?: string }, messages: Readonly<Record<string, string>>): string | undefined {
   if (tracker.delivered.length > 0) return undefined;
   if (outcome.status === "aborted" && outcome.error !== RUNNER_TIMEOUT) return undefined;
   const noOutput = messages["draw_dispatch_no_output"] ?? "draw_dispatch_no_output";
   const raw =
-    tracker.lastError ??
     (outcome.status === "aborted" ? (messages["draw_dispatch_timeout"] ?? "draw_dispatch_timeout") : undefined) ??
+    tracker.lastError ??
     outcome.error ??
     noOutput;
   return cleanUpstreamText(raw, [], DRAW_SUBAGENT_FAILURE_MAX) || noOutput;

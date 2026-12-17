@@ -7,7 +7,9 @@
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
 import { join } from "node:path";
+import { isBlockedIp, validateBrowserUrl } from "../browser/ssrf.ts";
 import {
   extensionOf,
   readErrorText,
@@ -17,6 +19,50 @@ import {
 } from "./gpt-image.ts";
 import { sniffImageMagic } from "./image-ops.ts";
 import { createProxyFetch } from "./proxy-fetch.ts";
+
+/** DNS 解析器形状（与 dns.promises.lookup 的 `{ all: true }` 调用同形）。 */
+export type WanDnsLookup = (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family: number }>>;
+const defaultLookup: WanDnsLookup = (hostname, options) => dnsLookup(hostname, options);
+
+/**
+ * 上游下载地址守卫（F-b1d78cdf364a，wan-image / wan-video 共用）：上游响应里给的图片 / 视频 URL 一律当不可信——
+ * ① 与配置的 API baseUrl 同源的地址视为运营者已信任的上游（内网反代场景）放行；
+ * ② 其余地址仅限公网 http(s)：无凭据、端口非 0、非内网服务名 / 单段名 / 私网或环回 IP 字面量；
+ * ③ 再过 DNS：解析出的每个地址都必须是公网 IP，解析失败 fail-closed。
+ * 自定义 fetchImpl 且未注入 lookup 时跳过 ③（调用方自带传输层，解析由其负责；URL 层校验照常）。拒绝时抛 errorCode。
+ */
+export async function assertWanDownloadUrlAllowed(
+  rawUrl: string,
+  options: { baseUrl: string; lookup?: WanDnsLookup; errorCode: string; customTransport: boolean },
+): Promise<void> {
+  let parsed: URL;
+   try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(options.errorCode);
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+    throw new Error(options.errorCode);
+  }
+  let base: URL | undefined;
+  try {
+    base = new URL(options.baseUrl);
+  } catch {
+    base = undefined;
+  }
+  if (base && parsed.origin === base.origin) return;
+  const target = validateBrowserUrl(rawUrl);
+  if (!target.ok) throw new Error(options.errorCode);
+  if (options.customTransport && options.lookup === undefined) return;
+  let addresses: Awaited<ReturnType<WanDnsLookup>>;
+  try {
+    addresses = await (options.lookup ?? defaultLookup)(target.hostname, { all: true });
+  } catch {
+    throw new Error(options.errorCode);
+  }
+  if (!Array.isArray(addresses) || addresses.length === 0) throw new Error(options.errorCode);
+  if (addresses.some((item) => !item || isBlockedIp(item.address))) throw new Error(options.errorCode);
+}
 
 export interface WanImageRequest {
   apiKey: string;
@@ -37,6 +83,8 @@ export interface WanImageRequest {
   onStage?: (event: { stage: "post" | "parse" | "download"; ms: number; status?: number; urls?: number; bytes?: number }) => void;
   /** 上层 / 测试注入的 fetch：生成请求与图片下载都走它。 */
   fetchImpl?: typeof fetch;
+  /** 上游图片下载地址的 DNS 解析器（缺省 dns.promises.lookup）：非同源主机解析结果逐个过公网 IP 校验。零网单测注入用。 */
+  lookup?: WanDnsLookup;
   /**
    * 同步提交钩子：发起生成 POST 之前被调用一次（不等待返回值）。
    * 上层据此置 submitted / 发「稍等」；这里抛错 = 请求不发出。
@@ -94,7 +142,19 @@ export async function generateWanImage(request: WanImageRequest): Promise<string
     stage = "download";
     for (const url of urls) {
       stageStart = Date.now();
-      const image = await doFetch(url, { signal });
+      // 上游给的下载地址当不可信：私网 / 内网服务名 / 非 http(s) / DNS 解析到内网一律拒（同源的配置上游除外）
+      await assertWanDownloadUrlAllowed(url, {
+        baseUrl: request.baseUrl,
+        lookup: request.lookup,
+        errorCode: "wan_image_download_url_blocked",
+        customTransport: request.fetchImpl !== undefined,
+      });
+      const image = await doFetch(url, { signal, redirect: "error" });
+      // redirect: "error" 下原生 fetch 不会交出 3xx；自定义传输层仍显式拒收，绝不跟随到别处
+      if (image.status >= 300 && image.status < 400) {
+        await image.body?.cancel?.().catch(() => {});
+        throw new Error("wan_image_download_redirect");
+      }
       if (!image.ok) {
         await image.body?.cancel?.().catch(() => {});
         throw httpError(`wan_image_download_${image.status}`, image.status);

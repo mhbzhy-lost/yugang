@@ -23,6 +23,7 @@ import {
   splitPendingPatch,
   MEMORY_PENDING_CAP,
   type ExtractSignals,
+  type MemoryLore,
   type MemoryPatch,
   type MemoryState,
 } from "../memory/index.ts";
@@ -60,10 +61,12 @@ function mergePendingPatches(patches: readonly MemoryPatch[]): MemoryPatch {
 /**
  * 事务内 TOCTOU 重验：校验 autoPatch 中 supersede / loreUpdates / expire 目标在最新 state 中仍有效。
  * 目标已失效或被删的更新不直写正式库（防止已删记忆复活），剥离绑定后退回 fallbackAdds 进待审。
+ * snapshots 是换页前公共 / 私有层的只读快照，仅供退回待审的 lore 沿用原分类。
  */
 function filterValidAutoPatch(
   state: MemoryState,
   patch: MemoryPatch,
+  snapshots: readonly MemoryState[],
 ): { valid: MemoryPatch; fallbackAdds: MemoryPatch[] } {
   const fallbackAdds: MemoryPatch[] = [];
   const validSupersedeIds = new Set<string>();
@@ -99,7 +102,9 @@ function filterValidAutoPatch(
     if (state.lore.some((item) => item.id === upd.id)) {
       validLoreUpdates.push(upd);
     } else {
-      fallbackAdds.push({ lore: [{ keys: upd.keys, text: upd.text, kind: "word" }] });
+      // 目标 lore 已不在最新 state：退回待审当纯新 ADD，分类沿用快照里原 lore 的 kind（F-e2726c758ebb），
+      // 查不到才回退 "word"——不得把 meme / rule 改写成 word
+      fallbackAdds.push({ lore: [{ keys: upd.keys, text: upd.text, kind: originalLoreKind(snapshots, upd.id) }] });
     }
   }
 
@@ -114,6 +119,15 @@ function filterValidAutoPatch(
     ...(validExpire.length > 0 ? { expire: validExpire } : {}),
   };
   return { valid, fallbackAdds };
+}
+
+/** TOCTOU 退回待审的 lore 分类：按顺序在换页前快照里找原 lore 的 kind，都没有才回退 "word"。 */
+function originalLoreKind(snapshots: readonly MemoryState[], id: string): MemoryLore["kind"] {
+  for (const snapshot of snapshots) {
+    const kind = snapshot.lore.find((item) => item.id === id)?.kind;
+    if (kind !== undefined) return kind;
+  }
+  return "word";
 }
 
 /** 按最终进待审的 pendingAdd 重算 signals（只数已知人物命中，不虚报已自动消化的 conflict）。 */
@@ -278,7 +292,7 @@ export function installCompactor(
         // 3a. 私有层自动更新/淘汰
         if (privKey !== undefined && !isPatchEmpty(plan.autoPrivate)) {
           const privDoc = await tx.doc(MemoryPrivateDoc, privKey, privKey);
-          const checked = filterValidAutoPatch(privDoc, plan.autoPrivate);
+          const checked = filterValidAutoPatch(privDoc, plan.autoPrivate, [privSnap, pubSnap]);
           fallbackAdds.push(...checked.fallbackAdds);
           if (!isPatchEmpty(checked.valid)) {
             writeMemoryDraft(privDoc, applyPatch(privDoc, checked.valid, extractedAt, originChatKey));
@@ -288,7 +302,7 @@ export function installCompactor(
         // 3b. 公共层自动更新/淘汰 + 推进 lastExtractAt
         const pubDoc = await tx.doc(MemoryDoc, memoryKey, memoryKey);
         if (!isPatchEmpty(safeAutoPublic)) {
-          const checked = filterValidAutoPatch(pubDoc, safeAutoPublic);
+          const checked = filterValidAutoPatch(pubDoc, safeAutoPublic, [pubSnap, privSnap]);
           fallbackAdds.push(...checked.fallbackAdds);
           if (!isPatchEmpty(checked.valid)) {
             writeMemoryDraft(pubDoc, applyPatch(pubDoc, checked.valid, extractedAt, originChatKey));

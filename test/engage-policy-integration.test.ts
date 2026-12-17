@@ -331,6 +331,62 @@ test("submitRound：释放 activeSubmitRounds 与 inFlight 之后回调 onRoundF
   assert.deepEqual(h.finished[0]?.outcome.spokenTexts, []);
   assert.equal(h.finished[0]?.busyAtCallback, false, "回调发生在轮级登记全部释放之后");
   assert.equal(typeof h.finished[0]?.outcome.at, "number");
+  assert.equal(h.finished[0]?.outcome.status, "done", "正常结束的轮回报 status=done");
+});
+
+test("submitRound：轮结束回报透传 status——模型报错 / 轮前异常为 error，提交被中止为 aborted（审计据此区分「模型选择沉默」与「报错」）", async () => {
+  // 模型报错会经共享熔断器记账（HTTP 502 判硬不可用），用例结束后复位，避免污染后续用例的候选链
+  try {
+    // 模型报错：pi-durable 以 status=unanswered + reason=model_error 结算
+    let subSeq = 0;
+    const failing = {
+      id: CONV_ID,
+      context: async () => ({ entries: [], head: undefined }),
+      submit: async () => ({ id: `sub-${++subSeq}`, wait: async () => ({ status: "unanswered", reason: "model_error", detail: "HTTP 502 Bad Gateway" }) }),
+    } as unknown as Conversation;
+    const h1 = setupEngine(failing);
+    await h1.engine.submitRound({
+      chatKey: CHAT,
+      conv: h1.conv,
+      content: "在吗",
+      trigger: { mentionsBot: true, kind: "answer", messageId: 1 },
+      reply: false,
+    });
+    assert.equal(h1.finished.length, 1, "报错轮同样要回报");
+    assert.equal(h1.finished[0]?.outcome.status, "error");
+    assert.equal(h1.finished[0]?.outcome.spokeCount, 0);
+
+    // 提交被中止：status=unanswered + reason=aborted
+    const aborted = {
+      id: CONV_ID,
+      context: async () => ({ entries: [], head: undefined }),
+      submit: async () => ({ id: "s-abort", wait: async () => ({ status: "unanswered", reason: "aborted" }) }),
+    } as unknown as Conversation;
+    const h2 = setupEngine(aborted);
+    await h2.engine.submitRound({ chatKey: CHAT, conv: h2.conv, content: "在吗", trigger: { mentionsBot: true, kind: "answer", messageId: 1 }, reply: false });
+    assert.equal(h2.finished[0]?.outcome.status, "aborted");
+
+    // 轮前异常（提交本身抛错）：submitRound 向上抛，但轮回报仍落 status=error 而非被当成沉默
+    const broken = {
+      id: CONV_ID,
+      context: async () => ({ entries: [], head: undefined }),
+      submit: async () => {
+        throw new Error("db locked");
+      },
+    } as unknown as Conversation;
+    const h3 = setupEngine(broken);
+    await assert.rejects(
+      h3.engine.submitRound({ chatKey: CHAT, conv: h3.conv, content: "在吗", trigger: { mentionsBot: true, kind: "answer", messageId: 1 }, reply: false }),
+      /db locked/,
+    );
+    assert.equal(h3.finished.length, 1);
+    assert.equal(h3.finished[0]?.outcome.status, "error", "轮前异常归 error");
+    assert.equal(h3.finished[0]?.outcome.spokeCount, 0);
+    assert.equal(state.inFlight.isBusy(CONV_ID), false, "异常路径同样释放预登记");
+  } finally {
+    // 502 会把候选链上每个模型（main 与 m-text 兜底）都记成硬不可用，整体复位而非只清 main
+    state.modelCircuit.reset();
+  }
 });
 
 // ───────────────────────── say_* 出站摘要 ─────────────────────────

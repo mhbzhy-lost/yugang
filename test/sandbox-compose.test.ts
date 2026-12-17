@@ -36,9 +36,18 @@ test("compose.yaml 满足 sandbox 强隔离不变量（internal 网络、只读�
   assert.match(sandboxBlock, /no-new-privileges:true/, "sandbox 必须禁用提权");
   assert.match(sandboxBlock, /pids_limit:\s*\d+/, "sandbox 必须设置 pids_limit");
   assert.match(sandboxBlock, /mem_limit:\s*768m/, "sandbox 必须设置 mem_limit: 768m");
-  // /tmp tmpfs 扩到 256m：单会话工作区上限 32 MiB，需容纳多个并发会话的导入文件与绘图产物
-  assert.match(sandboxBlock, /\/tmp:rw,noexec,nosuid,nodev,size=256m/, "sandbox /tmp 必须为 noexec tmpfs（256m）");
-  assert.match(sandboxBlock, /\/run\/sandbox:rw,exec,nosuid,nodev,size=4m/, "sandbox /run/sandbox 必须为独立 tmpfs（exec 供白名单 wrapper 执行）");
+  // /tmp tmpfs 扩到 256m：单会话工作区上限 32 MiB，需容纳多个并发会话的导入文件与绘图产物；
+  // 显式 mode=0755：默认 1777 允许会话 UID 直接写 /tmp 根目录绕过工作区配额与 TTL（子进程 TMPDIR 已指向各自工作区）
+  assert.match(
+    sandboxBlock,
+    /^\s*-\s+\/tmp:rw,noexec,nosuid,nodev,size=256m,mode=0755\s*$/m,
+    "sandbox /tmp 必须为 noexec tmpfs（256m，mode=0755，选项不得增删）",
+  );
+  assert.match(
+    sandboxBlock,
+    /^\s*-\s+\/run\/sandbox:rw,exec,nosuid,nodev,size=4m,mode=0755\s*$/m,
+    "sandbox /run/sandbox 必须为独立 tmpfs（exec 供白名单 wrapper 执行，size=4m，mode=0755，选项不得增删）",
+  );
   assert.match(sandboxBlock, /\.\/config\/sandbox:\/etc\/sandbox:ro/, "仅只读挂载 ./config/sandbox");
   assert.match(sandboxBlock, /\.\/src\/sandbox:\/app\/src\/sandbox:ro/, "仅只读挂载 ./src/sandbox");
   assert.doesNotMatch(sandboxBlock, /ports:/, "sandbox 不得发布宿主机端口");

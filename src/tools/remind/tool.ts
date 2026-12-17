@@ -12,6 +12,7 @@
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
+import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { REMIND_CAP, REMIND_MAX_AHEAD_MS, REMIND_NOTE_MAX, RemindersDoc } from "./task.ts";
@@ -51,6 +52,9 @@ function formatAt(at: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** 回显 / 落库前的基础清洗：note / by / target 由模型按群聊写入，不是可信文本——剔 bidi / 零宽 / 控制字符、收敛空白。 */
+const cleanEcho = (text: string): string => sanitizeExternalText(text);
+
 export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
   // 宿主没装 fish.reminder 任务定义就不注册（factory 返回 undefined 的既定约定）
   const task = deps.reminderTask;
@@ -67,12 +71,13 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
       const convId = api.conversationId as number;
 
       if (args.action === "add") {
-        const note = (args.note ?? "").trim();
+        // 回执原样回显 note：先清洗再校验长度（remind 在 skipsSeenLinkHarvest 名单内，回显里的 URL 不进白名单，这里是不依赖装配层的第二道）
+        const note = cleanEcho(args.note ?? "");
         if (note.length === 0 || note.length > REMIND_NOTE_MAX) {
           throw new Error(messages["remind_note_bad"] ?? "remind_note_bad");
         }
-        const by = (args.by ?? "").trim().slice(0, 24);
-        const target = (args.target ?? "").trim().slice(0, 48);
+        const by = cleanEcho(args.by ?? "").slice(0, 24);
+        const target = cleanEcho(args.target ?? "").slice(0, 48);
         const repeat: "none" | "daily" | "weekly" = args.repeat ?? "none";
         // 时间语义只有两种，当前时间由宿主注入（deps.now），模型侧不存在「传当前时间」的入口：
         //   clock_time  钟面 HH:MM（今天，已过顺延明天）——「固定什么时候提醒」
@@ -123,7 +128,8 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
           const left = i.repeat === "none"
             ? `（还有 ${Math.max(1, Math.round((i.at - now) / 60_000))} 分钟）`
             : "";
-          const noteText = i.target ? `${i.note}（提醒对象：${i.target}）` : i.note;
+          // 存量条目也过一遍清洗（旧库里的 note 可能早于入口清洗）
+          const noteText = i.target ? `${cleanEcho(i.note)}（提醒对象：${cleanEcho(i.target)}）` : cleanEcho(i.note);
           return renderTemplate(messages["remind_list_item"] ?? "remind_list_item", { id: i.id, when, note: noteText, left });
         });
         return {

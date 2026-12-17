@@ -1,6 +1,6 @@
 /** 一轮消息的图片输入规划：真实生产拼装入口，供宿主与权威模板机械测试共用。 */
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { IncomingMessage } from "./onebot.ts";
 import type { BurstMessage } from "./debounce.ts";
 import { extractGifFramesAsync, GIF_FRAME_LONG_SIDE, type GifFramePlan } from "../media/gif-frames.ts";
@@ -102,6 +102,39 @@ async function mapConcurrent<T, R>(
   return results;
 }
 
+/** 允许 inline 读图的顶层目录（相对 mediaRoot）：`inbound` = 入站落盘图；`meme-inbox` = 主人待收表情目录
+ *  （dispatch_meme_ingest 的 fromInbox 路径复用本管线，AGENTS.md 规定它只扫 `<MEDIA_ROOT>/meme-inbox/` 的直系图片）。 */
+const INLINE_REF_ROOTS: ReadonlySet<string> = new Set(["inbound", "meme-inbox"]);
+
+/** 图片引用围栏（F-8d87735b4e85）：群友正文手打的 `[图片 inbound/../gen/x.png]` 也会经 planRoundImages 进到这里，
+ *  所以引用一律当不可信——① 必须是 `<root>/<path>` 且 root ∈ INLINE_REF_ROOTS；② 必须是 posix 规范形
+ *  （不含 `.` / `..` / 空段 / 反斜杠 / NUL）；③ realpath 后必须落在 `mediaRoot/<root>` 的 realpath 之内且是普通文件
+ *  （挡符号链接逃逸与目录）。返回可直接打开的真实路径；任何一步不满足返回 null（不读、不编号）。 */
+function resolveInlineImageRef(ref: string, mediaRoot: string): string | null {
+  if (!ref || ref.includes("\\") || ref.includes("\0")) return null;
+  const slash = ref.indexOf("/");
+  const root = slash > 0 ? ref.slice(0, slash) : "";
+  if (!INLINE_REF_ROOTS.has(root)) return null;
+  if (ref.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) return null;
+  if (posix.normalize(ref) !== ref) return null;
+  let rootReal: string;
+  let fileReal: string;
+  try {
+    rootReal = realpathSync(join(mediaRoot, root));
+    fileReal = realpathSync(join(mediaRoot, ref));
+  } catch {
+    return null;
+  }
+  const rel = relative(rootReal, fileReal);
+  if (rel.length === 0 || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  try {
+    if (!statSync(fileReal).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return fileReal;
+}
+
 export async function planInlineImages(
   refs: readonly string[],
   mediaRoot: string,
@@ -119,15 +152,20 @@ export async function planInlineImages(
   const maxImages = limits?.maxImages ?? INLINE_IMAGE_MAX;
   const maxGifFrames = limits?.maxGifFrames ?? GIF_MAX_FRAMES;
   const extractGif = gifFramesOf ?? ((file: string, maxFrames: number) => extractGifFramesAsync(file, maxFrames, { shrink }));
-  const eligible = refs.filter((ref) => ref && existsSync(join(mediaRoot, ref))).slice(0, maxImages);
+  // 围栏 + 限额：越界 / 非规范 / 符号链接 / 非文件的引用不读也不占编号名额
+  const eligible: Array<{ ref: string; file: string }> = [];
+  for (const ref of refs) {
+    if (eligible.length >= maxImages) break;
+    const file = ref ? resolveInlineImageRef(ref, mediaRoot) : null;
+    if (file !== null) eligible.push({ ref, file });
+  }
 
   type PlannedItem =
     | { kind: "gif"; ref: string; frames: string[] }
     | { kind: "image"; ref: string; buffer: Buffer; mimeType: string }
     | null;
 
-  const processed = await mapConcurrent(eligible, 2, async (ref): Promise<PlannedItem> => {
-    const full = join(mediaRoot, ref);
+  const processed = await mapConcurrent(eligible, 2, async ({ ref, file: full }): Promise<PlannedItem> => {
     if (ref.toLowerCase().endsWith(".gif")) {
       const plan = await extractGif(full, maxGifFrames);
       if (!plan || plan.frames.length === 0) return null;

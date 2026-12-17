@@ -10,17 +10,22 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AssistantMessage, Message, Usage } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Message, Model, Usage } from "@earendil-works/pi-ai";
 import {
   ENGAGE_PLANNER_TOOL_NAME,
+  PERSONA_NAME_TIMEOUT_MS,
   PLANNER_MAX_STEPS,
   PLANNER_TIMEOUT_MS,
+  classifyGuideMood,
   createEngagePolicyMiddleware,
   createSocialStateTracker,
   loadEngagePlannerBundle,
+  renderGuideGuidance,
   renderPlannerGuidance,
+  renderPlannerSystemPrompt,
   validateEngageDecision,
 } from "../src/engage-policy/index.ts";
+import { wrapStreamWithIdleTimeout } from "../src/model/models.ts";
 import { AGENTS_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import type { PolicyChatMessage } from "../src/engage-policy/index.ts";
@@ -254,17 +259,14 @@ test("EngagePolicyMiddleware：mode=planner 判 no_reply 返回 skip 并记录 q
   assert.equal(mw.snapshot(CHAT, NOW).consecutiveQuietBeats, 2, "静默 1 拍 + 跳过 1 拍");
 
   // 请求面：人格进 system prompt、恰好一个工具、任务含本拍 [m:id] 与客观场感，用量回调落账
-  assert.equal(noReply.calls.length, 2, "提交成功后只允许一句收尾文本（maxSteps=2）");
+  assert.equal(noReply.calls.length, 1, "submit_engage_decision 一次校验通过即终结早退（stop: true），不再发第 2 轮收尾 LLM");
   const call = noReply.calls[0]!.context;
   assert.match(String(call.systemPrompt), /测试人格/);
   assert.deepEqual((call.tools as Array<{ name: string }>).map((t) => t.name), [ENGAGE_PLANNER_TOOL_NAME]);
   const task = lastUserText(call.messages);
   assert.match(task, /\[m:101\] 群友101\(10101\): 今天天气不错/);
   assert.match(task, /\[客观场感\]/);
-  assert.deepEqual(usage, [
-    { provider: "faux", model: "faux-1", input: 10, output: 2, cacheRead: 0, cacheWrite: 0 },
-    { provider: "faux", model: "faux-1", input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  ]);
+  assert.deepEqual(usage, [{ provider: "faux", model: "faux-1", input: 10, output: 2, cacheRead: 0, cacheWrite: 0 }], "早退后用量只剩提交决策那一跳（fake 消息无流时序，不伪造 ttftMs）");
 
   // reply + targetMsgId + angle：allow 并带 [群聊旁听状态] 焦点附注
   const reply = makeFakeModels([
@@ -423,7 +425,7 @@ test("EngagePolicyMiddleware：mode=planner 无可用 planner 模型或调用失
   assert.equal(d6.action, "skip");
   assert.equal(d6.mode, "planner");
   assert.equal(d6.reason, "自纠成功");
-  assert.equal(fixed.calls.length, 3);
+  assert.equal(fixed.calls.length, 2, "非法参数（isError）不早退、第 2 跳自纠成功即 stop，不再有第 3 跳收尾");
   assert.equal(PLANNER_MAX_STEPS, 2);
   assert.equal(PLANNER_TIMEOUT_MS, 20_000);
 
@@ -513,10 +515,14 @@ test("engage-planner system.md：未 @ / 未引用但明显在对主鱼说话的
   assert.match(system, /不受[^。\n]{0,16}少抢话[^。\n]{0,8}压制/, "直接来回对话不受密度压制");
   assert.doesNotMatch(system, /这里只需判断普通旁听消息/, "不得与「未 @ 但实际在对你说话」字面矛盾");
   assert.doesNotMatch(system, /优先于|叠加生效|按当前场合规则|下方场合规则/, "不写层间优先级表述");
-  assert.deepEqual([...system.matchAll(/\{\{([^}]+)\}\}/g)].map((m) => m[1]), ["persona"], "不引入新变量（只允许 {{persona}}）");
+  // 通用原则：熟领域是加分项而非白名单（不加小群 / 单人格特判）
+  assert.match(system, /熟领域是优先加分项而非排他门槛/, "熟领域不得被写成 reply 的排他门槛");
+  assert.match(system, /避免把熟领域当白名单饿死人格/);
+  assert.doesNotMatch(system, /\d{5,}|群号|某群|这个群/, "不写小群或单人格特判");
+  assert.deepEqual([...system.matchAll(/\{\{([^}]+)\}\}/g)].map((m) => m[1]), ["persona", "engage"], "占位只有 {{persona}} 与 {{engage}}（人格开口策略）");
 });
 
-test("loadEngagePlannerBundle：agents/engage-planner 恰好一个 submit_engage_decision 工具，system.md 带 {{persona}} 占位", () => {
+test("loadEngagePlannerBundle：agents/engage-planner 恰好一个 submit_engage_decision 工具，system.md 带 {{persona}} 与 {{engage}} 占位且严格替换", () => {
   const bundle = loadEngagePlannerBundle(AGENTS_ROOT);
   assert.equal(bundle.tool.name, ENGAGE_PLANNER_TOOL_NAME);
   assert.deepEqual(Object.keys((bundle.tool.parameters as { properties: Record<string, unknown> }).properties).sort(), [
@@ -526,5 +532,189 @@ test("loadEngagePlannerBundle：agents/engage-planner 恰好一个 submit_engage
     "targetMsgId",
   ]);
   assert.match(bundle.systemPrompt, /\{\{persona\}\}/);
+  assert.match(bundle.systemPrompt, /\{\{engage\}\}/);
+  const rendered = renderPlannerSystemPrompt(bundle.systemPrompt, { persona: "人格甲", engage: "- 门槛低，有梗就接" });
+  assert.ok(rendered.includes("人格甲") && rendered.includes("- 门槛低，有梗就接"));
+  assert.doesNotMatch(rendered, /\{\{|\}\}/, "全部占位严格替换、不留花括号");
+  assert.throws(() => renderPlannerSystemPrompt(bundle.systemPrompt, { persona: "人格甲" } as never), /缺少变量：engage/, "缺 engage 变量直接抛错");
   assert.throws(() => loadEngagePlannerBundle(join(tmpdir(), "yg-engage-nope")), /缺少 agent 文件/);
+});
+
+// ───────────────────────── 早退 / 人格开口策略 / 审计治理（Task 5） ─────────────────────────
+
+test("renderPlannerGuidance：planner 判 reply 时 neutral 态不再追加「默认只看不说」（无 angle / targetMsgId 返回 undefined），dense 态只附密集提示；renderGuideGuidance 三态保持不变", () => {
+  // neutral：本进程尚无发言记录
+  const neutral = createSocialStateTracker().snapshot(CHAT, NOW);
+  assert.equal(classifyGuideMood(neutral), "neutral");
+  assert.equal(renderPlannerGuidance(neutral, {}, messages), undefined, "planner 明确判 reply 且无焦点时不得追加「默认只看不说」冲突尾注（S4）");
+  assert.equal(
+    renderPlannerGuidance(neutral, { angle: "从性能实测角度接一句" }, messages),
+    "[群聊旁听状态]\n建议切入：从性能实测角度接一句（可参考结合眼前群聊自然接话，不须强行逐条回）",
+    "只有切入角度行，不夹 neutral 客观行",
+  );
+  assert.equal(renderPlannerGuidance(neutral, { targetMsgId: "102" }, messages), "[群聊旁听状态]\n重点可接消息 [m:102]");
+  assert.doesNotMatch(renderPlannerGuidance(neutral, { angle: "a", targetMsgId: "1" }, messages)!, /只看不说/);
+  assert.doesNotMatch(renderPlannerGuidance(neutral, { angle: "a" }, messages)!, /插话 \d+ 次|安静看屏/);
+
+  // dense：reply 放行态唯一保留的客观场感（别刷屏的提醒与 reply 不冲突）
+  const denseTracker = createSocialStateTracker();
+  denseTracker.recordInbound(CHAT, { at: NOW - 2 * MIN });
+  denseTracker.recordInbound(CHAT, { at: NOW - 1 * MIN });
+  for (const m of [4, 3, 2]) denseTracker.recordBotRound(CHAT, { at: NOW - m * MIN, kind: "ambient", spokeCount: 1, spokenTexts: ["x"] });
+  const dense = denseTracker.snapshot(CHAT, NOW);
+  assert.equal(classifyGuideMood(dense), "dense");
+  assert.equal(
+    renderPlannerGuidance(dense, {}, messages),
+    "[群聊旁听状态]\n近 10 分钟你已插话 3 次（群友 2 条，你占 60%），这拍若无强话头可直接沉默不调 say_*，把屏幕留给群友。",
+    "dense 态仍附密集提示",
+  );
+  const denseWithAngle = renderPlannerGuidance(dense, { angle: "从功耗接" }, messages)!;
+  assert.deepEqual(denseWithAngle.split("\n"), [
+    "[群聊旁听状态]",
+    "建议切入：从功耗接（可参考结合眼前群聊自然接话，不须强行逐条回）",
+    "近 10 分钟你已插话 3 次（群友 2 条，你占 60%），这拍若无强话头可直接沉默不调 say_*，把屏幕留给群友。",
+  ]);
+
+  // quiet：reply 放行态同样不追加客观行（「可以继续不说话」与 reply 冲突）
+  const quietTracker = createSocialStateTracker();
+  quietTracker.recordBotRound(CHAT, { at: NOW - 35 * MIN, kind: "ambient", spokeCount: 1, spokenTexts: ["早"] });
+  for (const m of [30, 25, 20]) quietTracker.recordBotRound(CHAT, { at: NOW - m * MIN, kind: "ambient", spokeCount: 0 });
+  const quiet = quietTracker.snapshot(CHAT, NOW);
+  assert.equal(classifyGuideMood(quiet), "quiet");
+  assert.equal(renderPlannerGuidance(quiet, {}, messages), undefined, "quiet 态无焦点时同样返回 undefined");
+
+  // guide / guide_fallback：客观场感三态文案原样保留（「默认只看不说」只从 planner 放行态移除）
+  assert.equal(renderGuideGuidance(neutral, messages), "[群聊旁听状态]\n旁听常态：默认只看不说，仅在话头正好落在你熟领域、或你能给出别人给不了的增量时接一句。");
+  assert.match(renderGuideGuidance(dense, messages)!, /你已插话 3 次/);
+  assert.match(renderGuideGuidance(quiet, messages)!, /约 35 分钟/);
+  assert.match(renderGuideGuidance(quiet, messages)!, /略过 3 拍/);
+});
+
+test("EngagePolicyMiddleware：mode=off 空拍走 empty_beat 且无 beatId、不写审计；非空 off 拍精简省略 items", async () => {
+  const records: unknown[] = [];
+  const off = createEngagePolicyMiddleware(makeDeps({}, { modeOf: () => "off", onAudit: (r) => records.push(r) }));
+  const empty = await off.evaluate({ chatKey: CHAT, items: [], recent: [msg(1)], now: NOW });
+  assert.deepEqual(empty, { action: "allow", mode: "off", reason: "empty_beat" }, "off 空拍与 planner / guide 空拍同义：不分配 beatId、不写审计");
+  assert.equal(records.length, 0);
+
+  const beat = await off.evaluate({ chatKey: CHAT, items: [msg(2), msg(3)], recent: [msg(1)], now: NOW });
+  assert.ok(beat.beatId, "非空 off 拍仍带 beatId 供 outcome 关联");
+  assert.equal(records.length, 1);
+  const d = records[0] as Record<string, unknown>;
+  assert.equal(d["mode"], "off");
+  assert.ok(!("items" in d), "off 模式精简：不落本拍群友原话 items");
+  assert.equal(d["recentCount"], 1);
+});
+
+test("EngagePolicyMiddleware：personaNameOf 挂起超过超时护栏（默认 500ms）或抛错都不阻塞决策，优雅回退为未知人格并照常落审计", async () => {
+  assert.equal(PERSONA_NAME_TIMEOUT_MS, 500);
+  const records: Record<string, unknown>[] = [];
+  const hanging = createEngagePolicyMiddleware(makeDeps({}, {
+    modeOf: () => "off",
+    personaNameTimeoutMs: 40,
+    personaNameOf: () => new Promise<string>(() => {}),
+    onAudit: (r) => records.push(r as unknown as Record<string, unknown>),
+  }));
+  const started = Date.now();
+  const d = await hanging.evaluate({ chatKey: CHAT, items: [msg(1)], recent: [], now: NOW });
+  const elapsed = Date.now() - started;
+  assert.equal(d.action, "allow");
+  assert.equal(d.mode, "off");
+  assert.ok(elapsed < 2_000, `不得被挂起的人格名读取卡住主链路（实际 ${elapsed}ms）`);
+  assert.equal(records.length, 1, "超时回退后仍同步完成审计写盘");
+  assert.ok(!("persona" in records[0]!), "超时按未知人格处理，省略 persona");
+
+  const throwing = createEngagePolicyMiddleware(makeDeps({}, {
+    modeOf: () => "off",
+    personaNameOf: () => {
+      throw new Error("人格快照不可用");
+    },
+    onAudit: (r) => records.push(r as unknown as Record<string, unknown>),
+  }));
+  const d2 = await throwing.evaluate({ chatKey: CHAT, items: [msg(1)], recent: [], now: NOW });
+  assert.equal(d2.action, "allow");
+  assert.equal(records.length, 2);
+  assert.ok(!("persona" in records[1]!), "抛错同样按未知人格处理");
+
+  // 超时窗口内正常返回：人格名照常落审计（护栏不影响正常路径）
+  const slowButOk = createEngagePolicyMiddleware(makeDeps({}, {
+    modeOf: () => "off",
+    personaNameTimeoutMs: 500,
+    personaNameOf: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return "星野";
+    },
+    onAudit: (r) => records.push(r as unknown as Record<string, unknown>),
+  }));
+  await slowButOk.evaluate({ chatKey: CHAT, items: [msg(1)], recent: [], now: NOW });
+  assert.equal(records[2]!["persona"], "星野");
+});
+
+test("EngagePolicyMiddleware：planner system prompt 严格替换 {{persona}} 与 {{engage}}，当前人格 engage.md 经 personaEngageOf 注入裁判（未提供则为空串）", async () => {
+  const ENGAGE = "- 有能接的话头就接：有意思的话题、能接的梗\n- 沉默只在真没话头时";
+  const fake = makeFakeModels([toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "reply", reason: "玩梗可接" })]);
+  const mw = createEngagePolicyMiddleware(makeDeps(fake.models, { personaEngageOf: () => ENGAGE }));
+  const d = await mw.evaluate({ chatKey: CHAT, items: [msg(1, "有个梗")], recent: [], now: NOW });
+  assert.equal(d.action, "allow");
+  assert.equal(d.mode, "planner");
+  const system = String(fake.calls[0]!.context.systemPrompt);
+  assert.match(system, /测试人格/, "{{persona}} 已替换");
+  assert.ok(system.includes(ENGAGE), "{{engage}} 已替换为当前人格 engage.md 正文");
+  assert.doesNotMatch(system, /\{\{(?:persona|engage)\}\}/, "不留未替换占位");
+
+  // personaEngageOf 允许 async（人格生效名来自会话快照）且读失败按空串处理，裁判照常跑
+  const lazy = makeFakeModels([toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "no_reply", reason: "r" })]);
+  const mw2 = createEngagePolicyMiddleware(makeDeps(lazy.models, { personaEngageOf: async () => { throw new Error("engage.md 缺失"); } }));
+  const d2 = await mw2.evaluate({ chatKey: CHAT, items: [msg(1)], recent: [], now: NOW });
+  assert.equal(d2.mode, "planner");
+  assert.doesNotMatch(String(lazy.calls[0]!.context.systemPrompt), /\{\{engage\}\}/, "读失败按空串替换，不抛错");
+
+  // 未提供 personaEngageOf：engage 为空串，严格替换不抛错
+  const bare = makeFakeModels([toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "no_reply", reason: "r" })]);
+  await createEngagePolicyMiddleware(makeDeps(bare.models)).evaluate({ chatKey: CHAT, items: [msg(1)], recent: [], now: NOW });
+  assert.doesNotMatch(String(bare.calls[0]!.context.systemPrompt), /\{\{engage\}\}/);
+});
+
+const FAUX_MODEL = {
+  id: "faux-1", name: "faux-1", api: "openai-completions", provider: "faux", baseUrl: "http://127.0.0.1:9/v1",
+  reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 512,
+} as unknown as Model<Api>;
+
+/** 首包延迟 ttftMs 的工具调用流：经 wrapStreamWithIdleTimeout 产出带 getStreamTiming 的最终消息（与真实模型面同构）。 */
+function timedToolCallStream(message: AssistantMessage, ttftMs = 25): AssistantMessageEventStream {
+  return wrapStreamWithIdleTimeout(FAUX_MODEL, () => (async function* () {
+    yield { type: "start", partial: message } as AssistantMessageEvent;
+    await new Promise((resolve) => setTimeout(resolve, ttftMs));
+    yield { type: "toolcall_start", contentIndex: 0, partial: message } as AssistantMessageEvent;
+    yield { type: "done", reason: "toolUse", message } as AssistantMessageEvent;
+  })() as unknown as AssistantMessageEventStream);
+}
+
+test("EngagePolicyMiddleware：提交决策即 stop 早退（1 次 LLM 调用、单条 usage），模型流 TTFT 透传进用量回调与审计 decision 的 ttftMs", async () => {
+  const decisionMsg = toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "no_reply", reason: "闲聊无需介入" }, usageOf(10, 2));
+  const calls: StreamCall[] = [];
+  const models = {
+    getModel: (provider: string, modelId: string) =>
+      provider === REF.provider && modelId === REF.modelId ? { id: modelId, provider, api: "openai-completions", reasoning: true } : undefined,
+    streamSimple: (_model: { id: string; provider: string }, context: StreamCall) => {
+      calls.push(context);
+      return timedToolCallStream(decisionMsg);
+    },
+  };
+  const usage: Array<Record<string, unknown>> = [];
+  const records: Record<string, unknown>[] = [];
+  const mw = createEngagePolicyMiddleware(makeDeps(models, {
+    onUsage: (_chatKey, entries) => usage.push(...entries.map((e) => ({ ...e }))),
+    onAudit: (r) => records.push(r as unknown as Record<string, unknown>),
+  }));
+  const d = await mw.evaluate({ chatKey: CHAT, items: [msg(101, "今天天气不错")], recent: [], now: NOW });
+  assert.equal(d.action, "skip");
+  assert.equal(d.mode, "planner");
+  assert.equal(calls.length, 1, "决策校验通过即终结，不再发收尾轮");
+  assert.equal(usage.length, 1, "用量只剩提交决策那一跳");
+  const ttft = usage[0]!["ttftMs"];
+  assert.equal(typeof ttft, "number", "usage[0].ttftMs 来自模型流首包时延");
+  assert.ok(typeof ttft === "number" && ttft >= 20, `ttftMs 应覆盖 25ms 首包延迟，实际 ${String(ttft)}`);
+  assert.equal(records.length, 1);
+  assert.equal(records[0]!["ttftMs"], ttft, "审计 decision 记录透传裁判 TTFT");
 });

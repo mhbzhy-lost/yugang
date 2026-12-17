@@ -22,7 +22,6 @@ import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { VideoPoolDoc, type VideoPoolState } from "../src/external/video-pool.ts";
 import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
-import { extractLinks } from "../src/egress/seen-links.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { DISABLED_TOOL_PACKAGES, SUBAGENT_DISPATCH_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
 import { createAsyncJobCoordinator, AsyncJobBusyError } from "../src/app/async-jobs.ts";
@@ -318,7 +317,7 @@ function makeHarness(): Harness {
   const submitted: SubmitRoundInput[] = [];
   const usageLog: Harness["usage"] = [];
   const busy = new Set<string>();
-  const convs = new Map<string, { id: string }>([["qq:group-1", { id: "conv-research-1" }]]);
+  const convs = new Map<string, { id: string }>([["qq:group:1", { id: "conv-research-1" }]]);
   const coordinator = createAsyncJobCoordinator({
     isConversationBusy: (key) => busy.has(key),
     conversationFor: async (chatKey) => {
@@ -466,8 +465,8 @@ function makeFixture(options: {
     browserClient: browser.client,
     browserModel: BROWSER_REF,
     sandboxClient: sandbox.client,
-    sessionScopeOf: () => ({ chatKey: "qq:group-1", persona: "爱莉希雅" }),
-    chatKeyOf: () => "qq:group-1",
+    sessionScopeOf: () => ({ chatKey: "qq:group:1", persona: "爱莉希雅" }),
+    chatKeyOf: () => "qq:group:1",
     triggerOf: () => ({ messageId: 5001, mentionsBot: true, userId: 10001 }),
     slangEnabled: () => true,
     slangLookup: async () => ({ hits: [], matchLevel: "none", bridgeMatched: false, suggestedSearchQueries: [], degraded: false }),
@@ -489,11 +488,11 @@ function makeFixture(options: {
 }
 
 function snapshotOf(fixture: Fixture, round: unknown = "round-1"): ResearchRoundSnapshot {
-  return { round, persona: "爱莉希雅", chatKey: "qq:group-1" };
+  return { round, persona: "爱莉希雅", chatKey: "qq:group:1" };
 }
 
 /** 直接跑一次调研子代理（绕过派单层，聚焦编排与白名单）。 */
-async function runResearch(fixture: Fixture, options: { task?: string; urls?: string[]; jobId?: string; visibleTools?: readonly ResearchSubagentToolName[] } = {}) {
+async function runResearch(fixture: Fixture, options: { task?: string; urls?: string[]; jobId?: string; visibleTools?: readonly ResearchSubagentToolName[]; timeoutMs?: number } = {}) {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "research");
   const ctrl = new AbortController();
   const result = await runResearchSubagent({
@@ -510,6 +509,7 @@ async function runResearch(fixture: Fixture, options: { task?: string; urls?: st
     models: fixture.deps.models as never,
     kernelOptions: fixture.kernel,
     ...(options.visibleTools ? { visibleTools: options.visibleTools } : {}),
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   });
   return { result, ctrl };
 }
@@ -859,25 +859,22 @@ test("dispatch_research 围栏覆盖 task 正文（F-8ad6c6386e48）：urls 干�
   const tool = createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!;
   const run = (args: Record<string, unknown>) => rejection(() => tool.execute(args as never, apiFor(fixture.conversationId), ctx()));
   const EH_IN_TASK = "https://e-hentai.org/favorites.php";
+  const MODE_REQUIRED = (url: string): string => `起始网址 ${url} 是 EH 站点，不能走普通调研：要查 EH 请把 mode 改为 eh`;
 
-  // 1. 显式 general + task 里的 EH 链接（含方括号 / 中文标点包裹）→ 硬拒
-  for (const task of [`看 ${EH_IN_TASK} 有什么`, `先看看 [${EH_IN_TASK}]，再总结`, `翻一下 https://exhentai.org/g/12345/abcdef0123/ 的评论。`]) {
-    assert.equal(
-      await run({ task, mode: "general" }),
-      `起始网址 ${extractLinks(task).find((u) => u.includes("hentai"))} 是 EH 站点，不能走普通调研：要查 EH 请把 mode 改为 eh`,
-      `task=${task}`,
-    );
+  // 1. 显式 general + task 里的 EH 链接（含方括号 / 中文标点包裹）→ 硬拒；回执展示的是正文里按原文命到的链接（方括号不算链接的一部分）
+  for (const [task, shown] of [
+    [`看 ${EH_IN_TASK} 有什么`, EH_IN_TASK],
+    [`先看看 [${EH_IN_TASK}]，再总结`, EH_IN_TASK],
+    ["翻一下 https://exhentai.org/g/12345/abcdef0123/ 的评论。", "https://exhentai.org/g/12345/abcdef0123/"],
+  ] as const) {
+    assert.equal(await run({ task, mode: "general" }), MODE_REQUIRED(shown), `task=${task}`);
   }
   // 2. mode 缺省 + urls 干净（或没给 urls）+ task 里的 EH 链接 → 同样硬拒（不许普通调研偷偷绕道）
   for (const args of [
     { task: `看 ${EH_IN_TASK}` },
     { task: `看看 ${EH_IN_TASK} 和 https://example.com/ok`, urls: ["https://example.com/ok"] },
   ]) {
-    assert.equal(
-      await run(args),
-      `起始网址 ${EH_IN_TASK} 是 EH 站点，不能走普通调研：要查 EH 请把 mode 改为 eh`,
-      JSON.stringify(args),
-    );
+    assert.equal(await run(args), MODE_REQUIRED(EH_IN_TASK), JSON.stringify(args));
   }
   // 3. 普通 task（无 EH 域名）零影响：显式 general + 普通链接照常放行
   assert.equal(
@@ -1223,7 +1220,7 @@ test("派单闭环：受理秒回 → 后台调研（任务帧带 urls，urls �
   const usageLog = fixture.harness.usage.filter((e) => e.label.startsWith("subagent:research:"));
   assert.equal(usageLog.length, 4);
   assert.equal(usageLog.slice(0, 3).reduce((s, e) => s + e.entry.input, 0), 350);
-  assert.equal(usageLog[0]!.chatKey, "qq:group-1");
+  assert.equal(usageLog[0]!.chatKey, "qq:group:1");
   assert.deepEqual(fixture.settled, [{
     conversationId: fixture.conversationId,
     jobId: fixture.settled[0]!.jobId,
@@ -1330,12 +1327,12 @@ test("dispatch_research 槽满 / 群忙 / 停机同步回执不占槽；失败�
   const tool = createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!;
 
   // 同群同 kind 在途 → inflight；单群总在途满 → group_busy
-  const blocker = fixture.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: "research", brief: "占位" });
+  const blocker = fixture.harness.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "占位" });
   assert.equal(await rejection(() => tool.execute({ task: "查" } as never, apiFor(fixture.conversationId), ctx())), RECEIPTS["research_dispatch_inflight"]);
   await blocker.settle({ status: "aborted", summary: "", verifiedUrls: [], mediaPaths: [], usage: [], steps: 0, durationMs: 0 }, "none");
 
   // 单群总在途达上限（3）→ group_busy（其它 kind 占满，research 自身槽位其实空着）
-  const others = ["draw", "eh", "sandbox"].map((kind) => fixture.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind, brief: kind }));
+  const others = ["draw", "eh", "sandbox"].map((kind) => fixture.harness.coordinator.enqueue({ chatKey: "qq:group:1", kind, brief: kind }));
   assert.equal(await rejection(() => tool.execute({ task: "查" } as never, apiFor(fixture.conversationId), ctx())), RECEIPTS["research_dispatch_group_busy"]);
   for (const h of others) await h.settle({ status: "aborted", summary: "", verifiedUrls: [], mediaPaths: [], usage: [], steps: 0, durationMs: 0 }, "none");
   assert.equal(fixture.calls.length, 0);
@@ -1377,9 +1374,9 @@ test("dispatch_research 槽满 / 群忙 / 停机同步回执不占槽；失败�
 
 test("AsyncJobBusyError 槽满 reason 透传：slot_busy → research_dispatch_inflight（不混淆为 group_busy）", async () => {
   const fixture = makeFixture();
-  fixture.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: "research", brief: "占位" });
+  fixture.harness.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "占位" });
   assert.throws(
-    () => fixture.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: "research", brief: "第二个" }),
+    () => fixture.harness.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "第二个" }),
     (error: unknown) => error instanceof AsyncJobBusyError && error.reason === "slot_busy",
   );
 });
@@ -1401,7 +1398,7 @@ test("dispatch_research EH 分流：mode: eh 走 EH 路径（热闸 / ehChainOf 
   const result = await tool.execute({ task: "找 stockings 的本子", mode: "eh" } as never, apiFor(fixture.conversationId), ctx());
   assert.equal(text(result), EH_RECEIPTS["research_eh_accepted"]);
   assert.equal(fixture.harness.submitted.length, 0, "受理同步阶段不得回注");
-  assert.deepEqual(fixture.harness.coordinator.listForChat("qq:group-1").map((job) => job.kind), ["eh"], "以 kind=eh 入队，不占 research 槽");
+  assert.deepEqual(fixture.harness.coordinator.listForChat("qq:group:1").map((job) => job.kind), ["eh"], "以 kind=eh 入队，不占 research 槽");
   assert.equal(fixture.harness.coordinator.inflightCount(), 1);
 
   await waitFor(() => fixture.harness.submitted.length === 1 && fixture.ehSettled.length === 1, "EH 任务收尾");
@@ -1540,7 +1537,7 @@ test("dispatch_research EH 分支：task > 1000 字命中 research_eh_task_long�
   assert.equal(await run(noModelTool, { task: "找本子", mode: "eh" }, noModel), EH_RECEIPTS["research_eh_no_model"]);
 
   // EH 槽被占 → research_eh_inflight
-  fixture.harness.coordinator.enqueue({ chatKey: "qq:group-1", kind: "eh", brief: "占位" });
+  fixture.harness.coordinator.enqueue({ chatKey: "qq:group:1", kind: "eh", brief: "占位" });
   assert.equal(await run(tool, { task: "再找一本", mode: "eh" }), EH_RECEIPTS["research_eh_inflight"]);
 
   assert.equal(disabled.calls.length, 0, "热闸关闭时零模型调用");
@@ -1560,7 +1557,7 @@ test("dispatch_research 普通 task + urls 行为不变：仍走调研路径（k
   const tool = createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!;
   const result = await tool.execute({ task: "查新闻", urls: ["https://example.com"] } as never, apiFor(fixture.conversationId), ctx());
   assert.equal(text(result), RECEIPTS["research_dispatch_accepted"]);
-  assert.deepEqual(fixture.harness.coordinator.listForChat("qq:group-1").map((job) => job.kind), ["research"]);
+  assert.deepEqual(fixture.harness.coordinator.listForChat("qq:group:1").map((job) => job.kind), ["research"]);
   await waitFor(() => fixture.harness.submitted.length === 1 && fixture.settled.length === 1, "调研任务收尾");
   assert.equal(fixture.settled[0]!.status, "ok");
   assert.equal(fixture.ehSettled.length, 0, "普通调研不触发 onEhJobSettled");
@@ -1578,7 +1575,7 @@ test("dispatch_research 普通 task + urls 行为不变：仍走调研路径（k
     text(await generalTool.execute({ task: "查新闻", urls: ["https://example.com"], mode: "general" } as never, apiFor(general.conversationId), ctx())),
     RECEIPTS["research_dispatch_accepted"],
   );
-  assert.deepEqual(general.harness.coordinator.listForChat("qq:group-1").map((job) => job.kind), ["research"]);
+  assert.deepEqual(general.harness.coordinator.listForChat("qq:group:1").map((job) => job.kind), ["research"]);
   await waitFor(() => general.settled.length === 1, "显式 general 调研收尾");
   assert.equal(general.ehSettled.length, 0);
   assert.equal(general.calls.some((call) => call.agent === "eh"), false);
@@ -1622,4 +1619,157 @@ test("dispatch_eh 停用：11 键 eh_dispatch_* 全部映射到 research_eh_*，
   assert.equal(timedOut.failure, EH_RECEIPTS["research_eh_timeout"]);
   assert.notEqual(timedOut.failure, "eh_dispatch_timeout");
   assert.ok(timedOut.outcome.summary.includes(EH_RECEIPTS["research_eh_timeout"]!));
+});
+
+// =====================================================================================
+// 7. EH 分流检测自包含（S8）、嵌套浏览器域名围栏、失败摘要优先级、派单 chatKey fail-closed
+// =====================================================================================
+
+test("dispatch_research EH 分流检测自包含（S8，F-ac971e57a5a2）：task / urls 里的大写域名、无 scheme 裸域名同样拦下；前缀 / 后缀伪造与查询参数里的 EH 域名不误伤", async () => {
+  const fixture = makeFixture({ replies: { research: [researchText("ok")], eh: [ehText("ok")] } });
+  const tool = createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!;
+  const run = (args: Record<string, unknown>) => rejection(() => tool.execute(args as never, apiFor(fixture.conversationId), ctx()));
+  const MODE_REQUIRED = (url: string): string => `起始网址 ${url} 是 EH 站点，不能走普通调研：要查 EH 请把 mode 改为 eh`;
+
+  // 1. task 正文：大写 scheme + 域名 / 裸域名（含方括号包裹、句末标点）——general 与缺省 mode 均硬拒，回执展示按原文命到的片段
+  for (const [task, shown] of [
+    ["看看 EXHENTAI.ORG/g/1/a", "EXHENTAI.ORG/g/1/a"],
+    ["翻一下 HTTPS://E-Hentai.Org/g/12345/abcdef0123/ 的评论。", "HTTPS://E-Hentai.Org/g/12345/abcdef0123/"],
+    ["先看看 [e-hentai.org/g/12345/abcdef0123/]，再总结", "e-hentai.org/g/12345/abcdef0123/"],
+    ["对比 exhentai.org/s/abc123def0/4404649-1 和别的", "exhentai.org/s/abc123def0/4404649-1"],
+  ] as const) {
+    assert.equal(await run({ task, mode: "general" }), MODE_REQUIRED(shown), `task=${task}`);
+    assert.equal(await run({ task }), MODE_REQUIRED(shown), `缺省 mode 同样硬拒：task=${task}`);
+  }
+  // 2. urls：大写域名 / 裸域名同样识别为 EH——general 硬拒；缺省 mode 走 EH 分支并由起点链接白名单拒绝（裸域名不是合法起点）
+  assert.equal(await run({ task: "看看", urls: ["EXHENTAI.ORG/g/1/a"], mode: "general" }), MODE_REQUIRED("EXHENTAI.ORG/g/1/a"));
+  assert.equal(
+    await run({ task: "看看", urls: ["e-hentai.org/g/12345/abcdef0123/"] }),
+    "EH 起点链接 e-hentai.org/g/12345/abcdef0123/ 用不了：只能给 1 条 EH 画廊（/g/…）或阅读页（/s/…）链接，或不给链接按关键词搜",
+  );
+  assert.equal(fixture.harness.coordinator.inflightCount(), 0, "同步拒绝零占槽");
+  assert.equal(fixture.ehFetchOptions.length, 0, "同步阶段零网络");
+
+  // 3. 不误伤：前缀 / 后缀伪造域名、只在查询参数里出现 EH 域名的普通网址 → 普通调研照常受理
+  for (const args of [
+    { task: "看看 https://e-hentai.org.evil.com/x 与 not-e-hentai.org 的区别", mode: "general" },
+    { task: "看看", urls: ["https://example.com/?next=e-hentai.org"], mode: "general" },
+  ]) {
+    const fx = makeFixture({ replies: { research: [researchText("ok")] } });
+    assert.equal(
+      text(await createDispatchResearchTool(DISPATCH_MANIFEST, fx.deps)!.execute(args as never, apiFor(fx.conversationId), ctx())),
+      RECEIPTS["research_dispatch_accepted"],
+      JSON.stringify(args),
+    );
+    await waitFor(() => fx.settled.length === 1, `受理后收尾：${JSON.stringify(args)}`);
+  }
+});
+
+test("嵌套 browser 的 EH 域名围栏贯穿整个会话（F-6ea8e728d1ef）：后续 navigate 到 EH 在执行前被拒（零侧车动作）；click / 重定向落进 EH 就地阻断（页面不进沙盒、不核验、就地收口）", async () => {
+  const browserCallsOf = (fixture: Fixture) => fixture.calls.filter((c) => c.agent === "browser");
+
+  // A. navigate 到 EH（大写域名）：执行前拦下——不发给侧车、不计步；模型收到 url_blocked 错误观测后自行收尾
+  const nav = makeFixture({
+    replies: {
+      browser: [
+        browserToolCalls([{ id: "b1", name: "navigate", arguments: { url: "HTTPS://E-HENTAI.ORG/g/12345/abcdef0123/" } }]),
+        browserText("ok"),
+      ],
+    },
+  });
+  const r1 = await execTool(nav, "browser", { task: "打开那个站点看看" }, "job-eh-nav");
+  assert.equal(r1.isError, undefined, r1.text);
+  assert.deepEqual(nav.browser.actions, [], "EH 网址绝不发给侧车");
+  assert.equal(browserCallsOf(nav).length, 2, "模型拿到错误观测后照常收尾");
+  const navObserved = toolResultsOf(browserCallsOf(nav)[1]!.messages);
+  assert.deepEqual(navObserved.map((o) => [o.toolName, o.isError, o.text]), [["navigate", true, "url_blocked: 目标网址在禁止访问的域名名单内，已阻断"]]);
+  assert.match(r1.text, /url_blocked/);
+  assert.equal(r1.verifiedUrls, undefined);
+  assert.equal(isBrowserBusy(), false, "finally 必释放全局锁");
+
+  // B. click 落进 EH：动作已发给侧车（停在了 EH 页），就地阻断——该页不进沙盒、不进核验清单，嵌套代理就地收口
+  const click = makeFixture({
+    browser: {
+      action: (req) => ({
+        ok: true,
+        action: req.action,
+        finalUrl: req.action === "click" ? EH_GALLERY_URL : "https://example.com/landing/1",
+        title: req.action === "click" ? "EH PAGE" : "Landing",
+        contentKind: "markdown",
+        content: req.action === "click" ? "# EH PAGE SECRET" : "# Landing 1",
+      }),
+    },
+    replies: {
+      browser: [
+        browserToolCalls([{ id: "b1", name: "navigate", arguments: { url: "https://example.com/away" } }]),
+        browserToolCalls([{ id: "b2", name: "click", arguments: { selector: "#next" } }]),
+        browserText("ok"),
+      ],
+    },
+  });
+  const r2 = await execTool(click, "browser", { task: "点进去看看" }, "job-eh-click");
+  assert.equal(r2.isError, undefined, r2.text);
+  assert.deepEqual(click.browser.actions.map((a) => a.action), ["navigate", "click"], "click 落进 EH 后不再有任何后续侧车动作");
+  assert.equal(browserCallsOf(click).length, 2, "阻断后就地收口，不再发第 3 次浏览器 LLM");
+  assert.match(r2.text, /url_blocked/);
+  assert.match(r2.text, /\(已中止\/未完全结束\)/);
+  assert.deepEqual(r2.verifiedUrls, ["https://example.com/landing/1"], "只有阻断前那一步的停留网址被核验，EH 绝不进入");
+  const sandboxText = [...click.sandbox.files.values()].join("\n");
+  assert.match(sandboxText, /Landing 1/, "阻断前的页面照常落沙盒");
+  assert.doesNotMatch(sandboxText, /EH PAGE SECRET/, "落进 EH 的页面内容绝不进沙盒");
+  assert.equal(isBrowserBusy(), false, "finally 必释放全局锁");
+});
+
+test("runResearchSubagent 失败摘要优先级：同时存在最近一次工具错误与运行器超时时按 research_dispatch_timeout 回注（超时才是任务没跑完的真因）", async () => {
+  const hanging = () =>
+    ({ signal }: { signal: AbortSignal | undefined }) =>
+      new Promise<AssistantMessage>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      });
+  const fixture = makeFixture({
+    replies: {
+      research: [
+        researchToolCalls([{ id: "c1", name: "browser", arguments: { task: "打开", startUrl: "javascript:alert(1)" } }]),
+        hanging(),
+      ],
+    },
+  });
+  const { result } = await runResearch(fixture, { timeoutMs: 300, jobId: "job-research-timeout-after-error" });
+  assert.equal(result.outcome.status, "failed");
+  const observed = toolResultsOf(fixture.calls[1]!.messages);
+  assert.equal(observed[0]!.isError, true, "前置条件：第一次工具调用确实报错（tracker.lastError 已落账）");
+  assert.equal(result.failure, RECEIPTS["research_dispatch_timeout"], "超时优先于最近一次工具错误");
+  assert.match(result.outcome.summary, /调研超时/);
+});
+
+test("派单 chatKey fail-closed（F-f5fbd233b714）：sessionScopeOf / chatKeyOf 都给不出合法会话地址一律同步拒单（普通与 EH 分支同口径），裸 conversationId 绝不进协调器", async () => {
+  const bads: Array<{ sessionScopeOf?: unknown; chatKeyOf?: unknown }> = [
+    { sessionScopeOf: undefined, chatKeyOf: undefined },
+    { sessionScopeOf: () => undefined, chatKeyOf: () => undefined },
+    // 生产 boot.ts sessionScopeOf 的回退形态：拿不到 chatKey 就吐回裸 conversationId
+    { sessionScopeOf: () => ({ chatKey: "conv-research-1", persona: "爱莉希雅" }), chatKeyOf: undefined },
+    { sessionScopeOf: () => ({ chatKey: "", persona: "默认" }), chatKeyOf: () => "not a chat key" },
+  ];
+  for (const bad of bads) {
+    const fixture = makeFixture({ replies: { research: [researchText("ok")], eh: [ehText("ok")] } });
+    const tool = createDispatchResearchTool(DISPATCH_MANIFEST, { ...fixture.deps, ...bad } as never)!;
+    for (const [args, expected] of [
+      [{ task: "查一下" }, "拿不到当前会话归属，暂时不能派调研任务"],
+      [{ task: "找本子", mode: "eh" }, "拿不到当前会话归属，暂时不能派 EH 任务"],
+    ] as const) {
+      assert.equal(await rejection(() => tool.execute(args as never, apiFor(fixture.conversationId), ctx())), expected, JSON.stringify([bad, args]));
+    }
+    assert.equal(fixture.harness.coordinator.inflightCount(), 0, "fail-closed 拒单不占槽");
+    assert.equal(fixture.harness.coordinator.listForChat(fixture.conversationId).length, 0, "裸 conversationId 绝不成为协调器 chatKey（幽灵群会话）");
+    assert.equal(fixture.calls.length, 0, "拒单不起子代理");
+  }
+  // sessionScopeOf 给不出合法键时退而取 chatKeyOf 的合法键（两者取先合法者）
+  const fallback = makeFixture({ replies: { research: [researchText("ok")] } });
+  (fallback.deps as { sessionScopeOf?: unknown }).sessionScopeOf = () => ({ chatKey: "conv-research-1", persona: "爱莉希雅" });
+  assert.equal(
+    text(await createDispatchResearchTool(DISPATCH_MANIFEST, fallback.deps)!.execute({ task: "查一下" } as never, apiFor(fallback.conversationId), ctx())),
+    RECEIPTS["research_dispatch_accepted"],
+  );
+  assert.equal(fallback.harness.coordinator.listForChat("qq:group:1").length, 1, "协调器按 chatKeyOf 给出的合法键登记");
+  await waitFor(() => fallback.settled.length === 1, "收尾");
 });

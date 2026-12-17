@@ -26,6 +26,8 @@ const MAX_LLM_OBSERVATION_BYTES = 4096;
 const MAX_AUDIT_EXCERPT_BYTES = 2048;
 const MAX_AUDIT_PARAM_JSON_BYTES = 1024;
 const CLEANUP_TIMEOUT_MS = 5_000;
+/** 域名围栏命中时的机械错误文案（工具观测 / 审计步骤 / 终止原因共用）。 */
+const URL_BLOCKED_ERROR = "url_blocked: 目标网址在禁止访问的域名名单内，已阻断";
 
 export type BrowserSubagentErrorCode = "model_missing" | "invalid_schema";
 
@@ -71,6 +73,11 @@ export interface BrowserSubagentOptions {
   readonly extraSecrets?: readonly string[];
   readonly signal?: AbortSignal;
   readonly onStep?: (step: BrowserAuditStep, allSteps: readonly BrowserAuditStep[]) => Promise<void> | void;
+  /**
+   * 额外域名围栏（调用方按场景传入，如调研子代理传 isEhDomainUrl）：带 url 的动作（navigate）执行前与任意动作完成后的
+   * finalUrl 命中即阻断——目标网址不发给侧车；已落进围栏域名的页面不进沙盒、不进核验清单，嵌套代理记一步错误后就地收口。
+   */
+  readonly blockedUrl?: (url: string) => boolean;
 }
 
 export interface BrowserSubagentResult {
@@ -431,6 +438,21 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         continue;
       }
 
+      const params = isPlainRecord(call.arguments) ? call.arguments : {};
+      // 域名围栏（执行前）：带 url 的动作（navigate）目标命中即机械拒绝——不发给侧车、不计步，回 isError 观测让模型换站点
+      if (typeof params["url"] === "string" && opts.blockedUrl?.(params["url"]) === true) {
+        warnings.push(`${URL_BLOCKED_ERROR}（${call.name}）`);
+        messages.push({
+          role: "toolResult",
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: "text", text: URL_BLOCKED_ERROR }],
+          isError: true,
+          timestamp: Date.now(),
+        } as ToolResultMessage);
+        continue;
+      }
+
       if (steps.length >= maxSteps) {
         aborted = true;
         finalError = `已达到最大步数限制 (${maxSteps})`;
@@ -439,7 +461,6 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       }
 
       const stepNo = steps.length + 1;
-      const params = isPlainRecord(call.arguments) ? call.arguments : {};
       const startedAt = Date.now();
 
       let actionRes: BrowserActionResult;
@@ -465,6 +486,8 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       }
 
       const durationMs = Math.max(0, Date.now() - startedAt);
+      // 域名围栏（执行后）：任意动作（navigate / click / 重定向）落进被禁域名 → 页面不进沙盒、不进核验清单，记一步错误后就地收口
+      const blockedFinal = actionRes.finalUrl !== "about:blank" && opts.blockedUrl?.(actionRes.finalUrl) === true;
       const captureMeta: BrowserStepCaptureMeta = {
         action: call.name,
         ...(actionRes.requestUrl ? { requestUrl: actionRes.requestUrl } : {}),
@@ -473,24 +496,30 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         ...(actionRes.status !== undefined ? { status: actionRes.status } : {}),
       };
 
-      const sinkRes = await opts.sandboxSink.saveStepCapture(
-        stepNo,
-        captureMeta,
-        actionRes.ok ? actionRes.content : undefined,
-        actionRes.ok ? actionRes.contentKind : undefined,
-        AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
-      );
+      const sinkRes = blockedFinal
+        ? { files: [] as string[], warning: undefined }
+        : await opts.sandboxSink.saveStepCapture(
+            stepNo,
+            captureMeta,
+            actionRes.ok ? actionRes.content : undefined,
+            actionRes.ok ? actionRes.contentKind : undefined,
+            AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+          );
       if (sinkRes.warning) warnings.push(sinkRes.warning);
       if (sinkRes.files.length > 0) sandboxFiles.push(...sinkRes.files);
 
       if (actionRes.ok && actionRes.finalUrl && actionRes.finalUrl !== "about:blank") {
-        const urlCheck = validateBrowserUrl(actionRes.finalUrl);
-        if (
-          urlCheck.ok &&
-          !hasSensitiveUrlCredentials(urlCheck.url, extraSecrets) &&
-          !verifiedFinalUrls.includes(urlCheck.url)
-        ) {
-          verifiedFinalUrls.push(urlCheck.url);
+        if (blockedFinal) {
+          warnings.push(URL_BLOCKED_ERROR);
+        } else {
+          const urlCheck = validateBrowserUrl(actionRes.finalUrl);
+          if (
+            urlCheck.ok &&
+            !hasSensitiveUrlCredentials(urlCheck.url, extraSecrets) &&
+            !verifiedFinalUrls.includes(urlCheck.url)
+          ) {
+            verifiedFinalUrls.push(urlCheck.url);
+          }
         }
       }
 
@@ -498,7 +527,8 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       const safeRequestUrl = actionRes.requestUrl ? redactAuditUrl(actionRes.requestUrl, extraSecrets) : undefined;
       const safeFinalUrl = actionRes.finalUrl ? redactAuditUrl(actionRes.finalUrl, extraSecrets) : undefined;
       const safeTitle = actionRes.title ? sanitizeBrowserCaptureText(actionRes.title, 300, extraSecrets) : undefined;
-      const observationExcerpt = buildObservationExcerpt(actionRes, extraSecrets);
+      // 落进围栏的页面：审计摘录与模型观测都只有机械错误，不带任何页面内容
+      const observationExcerpt = blockedFinal ? undefined : buildObservationExcerpt(actionRes, extraSecrets);
       const safeStepError = !actionRes.ok ? sanitizeBrowserCaptureText(actionRes.error, 300, extraSecrets) : undefined;
 
       const auditStep: BrowserAuditStep = {
@@ -514,6 +544,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         ...(actionRes.ok && actionRes.contentKind ? { contentKind: actionRes.contentKind } : {}),
         durationMs,
         ...(safeStepError ? { error: safeStepError } : {}),
+        ...(blockedFinal ? { error: URL_BLOCKED_ERROR } : {}),
       };
 
       steps.push(auditStep);
@@ -526,15 +557,21 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         }
       }
 
-      const llmObs = formatLlmObservation(actionRes, sinkRes.files, extraSecrets, steps.length >= maxSteps);
+      const llmObs = blockedFinal ? URL_BLOCKED_ERROR : formatLlmObservation(actionRes, sinkRes.files, extraSecrets, steps.length >= maxSteps);
       messages.push({
         role: "toolResult",
         toolCallId: call.id,
         toolName: call.name,
         content: [{ type: "text", text: llmObs }],
-        isError: !actionRes.ok,
+        isError: blockedFinal || !actionRes.ok,
         timestamp: Date.now(),
       } as ToolResultMessage);
+      if (blockedFinal) {
+        aborted = true;
+        finalError = URL_BLOCKED_ERROR;
+        stopLoop = true;
+        break;
+      }
     }
 
     if (stopLoop) break;

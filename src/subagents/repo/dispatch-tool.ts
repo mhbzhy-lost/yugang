@@ -25,6 +25,7 @@ import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-d
 import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
+import { parseChatAddress } from "../../channel/address.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import { hasAnyMasterConfigured, isTriggeredByMaster } from "../../tools/fs-shared.ts";
@@ -42,6 +43,9 @@ export const REPO_DISPATCH_TASK_MAX = 4000;
 export const REPO_DISPATCH_JOB_TIMEOUT_MS = REPO_SUBAGENT_TIMEOUT_MS + 60_000;
 /** 在途简述截断上限（协调器登记时还会再清洗到 60 码点）。 */
 const BRIEF_MAX = 200;
+/** chatKey 解析不出合法会话地址时的同步回执 key（文案表暂无此键则回落内联文案，绝不裸吐 key 给模型）。 */
+const CHAT_UNKNOWN_KEY = "dispatch_repo_chat_unknown";
+const CHAT_UNKNOWN_TEXT = "拿不到当前会话归属，暂时不能派仓库任务";
 
 export interface RepoJobSettledEvent {
   readonly conversationId: string;
@@ -102,7 +106,13 @@ export function createDispatchRepoTool(manifest: ToolManifest, deps: DispatchRep
       if (candidates.length === 0 || !deps.models) throw new Error(say("dispatch_repo_no_model"));
 
       // 5. 并发槽：同群同 kind 单飞；停机后拒绝
-      const chatKey = deps.chatKeyOf?.(convKey) ?? convKey;
+      // 5. 并发槽：同群同 kind 单飞；停机后拒绝。会话归属必须解析出合法三段式 chatKey（platform:kind:id）：
+      //    未登记会话 / 宿主未注入 / 吐回裸 conversationId 一律 fail-closed 拒单，绝不回退裸 conversationId（回注会新建幽灵群会话）
+      const chatKey = deps.chatKeyOf?.(convKey);
+      if (typeof chatKey !== "string" || parseChatAddress(chatKey) === undefined) {
+        const text = say(CHAT_UNKNOWN_KEY);
+        throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
+      }
       let handle: ReturnType<typeof coordinator.enqueue>;
       try {
         handle = coordinator.enqueue({

@@ -55,7 +55,6 @@ import type { CompactResult } from "../compact.ts";
 import type { TtsConfig } from "../tts.ts";
 import { createChatlog } from "../records/chatlog.ts";
 import { createUsageLedger } from "../records/usage.ts";
-import { splitBypass } from "../qq/bypass.ts";
 import { createConfigLoader } from "../fish-config.ts";
 import { createInFlightTracker } from "../round-guard.ts";
 import { createCompactQueue, createSentStore } from "./runtime-helpers.ts";
@@ -65,11 +64,13 @@ import { createCompactQueue, createSentStore } from "./runtime-helpers.ts";
 // flush 时按 anchor 取回，消息对象丢弃后条目自动回收。
 export const rawMemoryText = new WeakMap<ChannelMessage, string>();
 
-/** 记忆用原始文本：去掉 [卡片#N] 占位与全部 pos: / neg: 直通段，只留普通群友原话。 */
-export function memoryTextOf(text: string): string {
-  const noCards = text.replace(/\[卡片#\d+\]/g, "");
-  return (splitBypass(noCards)?.clean ?? noCards).trim();
-}
+/**
+ * 记忆用原始文本：去掉 [卡片#N] 占位与全部 pos: / neg: 直通段，只留普通群友原话，再折叠单行、
+ * 清不可见字符并中和宿主标签（跨平台兜底，F-1ab1f4f36736）。实现收在 src/compact.ts，与读取侧
+ * renderMemoryTranscriptFromView 的旧库残留保底共用同一份纯函数；这里保留原导出路径，
+ * pipeline / rounds / runtime 的注入面不变。
+ */
+export { memoryTextOf } from "../compact.ts";
 
 // chatKey → 昵称 → QQ 号：memory scope 要把背景里最近发言的人映射成 subject。
 // 每条入站消息（含被闸挡掉的）都登记，登记得越全，映射越准。

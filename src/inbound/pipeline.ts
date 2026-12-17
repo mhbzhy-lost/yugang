@@ -218,8 +218,10 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
           url: card.url ?? "",
         }).trim();
         if (rendered) {
-          msg.text = msg.text.replace(`[卡片#${index}]`, rendered);
-          if (msg.quoted) msg.quoted.text = msg.quoted.text.replace(`[卡片#${index}]`, rendered);
+          // 必须用函数替换（2026-12-17 全仓审查 F-a917d145635e）：title / desc / url 是外部文本，渲染结果里的
+          // `$&` / `` $` `` / `$'` / `$n` 会被 String.replace(str, str) 当替换模式展开，借卡片往正文前后注入内容
+          msg.text = msg.text.replace(`[卡片#${index}]`, () => rendered);
+          if (msg.quoted) msg.quoted.text = msg.quoted.text.replace(`[卡片#${index}]`, () => rendered);
         }
       }
     }

@@ -90,6 +90,35 @@ export function normalizeRef(ref) {
   return `@${bare}`;
 }
 
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/;
+/** 表单文本允许 \t \n \r（多行文本），其余 C0 / DEL 仍硬拒（NUL 会让 execFile 直接抛 TypeError） */
+const TEXT_CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+
+/**
+ * 位置参数防注入。agent-browser 用 clap 风格解析 argv：任何（trim 后）以 `-` 开头的位置参数都会被
+ * `try_parse_flags` / `clean_args` 当作全局 flag 从 argv 任意位置剥离（`--proxy` / `--args` 等可覆盖前置安全参数），
+ * 所以 selector / text / key 一律不得以 `-` 开头（含前后空白）。控制字符同样硬拒：
+ *   • kind "selector"（默认）：CSS 选择器不应含任何 C0 / DEL；
+ *   • kind "text"：允许 \t \n \r，其余 C0 / DEL 仍拒。
+ * 返回原值（不裁剪），由调用方决定如何传递。
+ * @param {unknown} value
+ * @param {string} name
+ * @param {{ kind?: "selector" | "text" }} [options]
+ * @returns {string}
+ */
+export function assertSafePositional(value, name, options = {}) {
+  const kind = options?.kind ?? "selector";
+  if (kind !== "selector" && kind !== "text") throw new Error(`assertSafePositional: 非法 kind ${String(kind)}`);
+  if (typeof value !== "string") throw new Error(`${name} 必须是字符串`);
+  const trimmed = value.trim();
+  if (trimmed.startsWith("-")) {
+    throw new Error(`${name} 不得以 - 开头（含前后空白）：会被 agent-browser 当作 flag，覆盖 --proxy 等安全参数`);
+  }
+  const controlRe = kind === "text" ? TEXT_CONTROL_CHARS_RE : CONTROL_CHARS_RE;
+  if (controlRe.test(value)) throw new Error(`${name} 不得含控制字符`);
+  return value;
+}
+
 /**
  * 每一条 CLI 调用都必须携带的固定安全参数（顺序稳定，便于审计与测试）。
  * `executablePath` 不进参数：只经 env `AGENT_BROWSER_EXECUTABLE_PATH` 透传。
@@ -104,11 +133,18 @@ export function buildAgentBrowserArgs(opts) {
     throw new Error("buildAgentBrowserArgs: proxyUrl 必须是 http:// 形式的 guard proxy 地址");
   }
   const downloadDir = opts.downloadDir?.trim() || CHROMIUM_DOWNLOAD_DIR;
+  // 各条 flag 以逗号拼接后经 `--args` 传入，由 agent-browser 0.45.1 `split_launch_args` 切分：
+  // 它只在「换行」或「逗号后紧跟 --」处切分，flag 值内的逗号（如下方 EXCLUDE 子句）不会把一条 flag 拆散。
   const launchArgs = [
     "--no-sandbox",
     "--disable-gpu",
     "--disable-dev-shm-usage",
+    // 必须显式扣除隐式 <local> 旁路：Chromium 对无点号的单标签主机名（http://cliproxyapi/ 这类容器短名）
+    // 默认绕过代理直连，请求根本到不了 guard proxy。不能写成 <-local>——Chromium 会静默丢弃这条无效规则。
     "--proxy-bypass-list=<-loopback>",
+    // 纵深：Chromium 只应连 127.0.0.1 字面 IP 的 guard proxy，其余任何主机名解析一律 NOTFOUND，
+    // 即便某条代码路径绕开代理也解析不出内网地址；EXCLUDE 127.0.0.1 保住代理自身的环回连接。
+    "--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1",
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--disable-webrtc",
     "--disable-background-networking",
@@ -439,10 +475,18 @@ export function createAgentBrowserRunner(opts) {
     const signal = req.signal;
     /** @type {string | undefined} */
     let ref;
+    /** @type {string | undefined} */
+    let selector;
+    /** @type {string | undefined} */
+    let text;
+    /** @type {string | undefined} */
+    let key;
 
     // 请求前校验（不触碰 CLI）。这类拒绝不代表 daemon 已死，绝不能置 sessionAlive=false：
     // 否则下一动作会重跑 `state load`，而 0.45.1 的 `state load` 为注入 origins[].localStorage 会把活动标签页
     // 导航到登录站 origin 根路径，直接冲掉当前页（ref 失效、表单内容丢失）——2026-12-15 真实容器 E2E 实测。
+    // 位置参数（selector / text / key）的防注入校验也必须落在这一段：agent-browser 的 try_parse_flags / clean_args
+    // 会从 argv 任意位置剥离全局 flag，以 - 开头的位置参数会覆盖 --proxy 等安全参数（见 assertSafePositional）。
     try {
       if (action === "navigate") assertPublicHttpUrl(requireString(params, "url", "navigate"), "navigate url");
       if (action === "read" && params.url !== undefined) throw new Error("read 只读取当前活动标签页，不接受 url 参数");
@@ -458,6 +502,15 @@ export function createAgentBrowserRunner(opts) {
       }
       if (action === "type" && params.key !== undefined && (typeof params.key !== "string" || !KEY_PATTERN.test(params.key))) {
         throw new Error("type 需要合法 key");
+      }
+      if (action === "type" && params.key !== undefined) key = assertSafePositional(requireKey(params), "key");
+      if (action === "wait") {
+        if (typeof params.selector === "string" && params.selector.trim()) {
+          selector = assertSafePositional(params.selector, "selector").trim();
+        }
+      } else if (action === "click" || (action === "type" && params.text !== undefined)) {
+        selector = ref ?? assertSafePositional(params.selector, "selector").trim();
+        if (action === "type") text = assertSafePositional(params.text, "text", { kind: "text" });
       }
       if (action === "switch_tab" && (!Number.isInteger(params.index) || /** @type {number} */ (params.index) < 0)) {
         throw new Error("switch_tab 需要非负整数 index");
@@ -481,16 +534,18 @@ export function createAgentBrowserRunner(opts) {
         return { ...result, action, step: req.step, requestUrl: url };
       }
       if (action === "click") {
-        await cli(["click", ref ?? params.selector.trim()], { signal });
+        await cli(["click", selector], { signal });
         return { ...(await finishInteractive(undefined, signal)), action, step: req.step };
       }
       if (action === "type") {
-        if (params.text === undefined) {
-          await cli(["press", requireKey(params)], { signal });
+        if (text === undefined) {
+          await cli(["press", key], { signal });
         } else {
-          await cli(["fill", ref ?? params.selector.trim(), String(params.text)], { signal });
+          // text 恒置于 `--` 之后（纵深）：0.45.1 的 try_parse_flags / clean_args 均在首个 `--` 停止扫描，
+          // fill 解析器把其后全部 token 当字面文本。前导 `-` 的文本已在上方显式拒绝，两者叠加。
+          await cli(["fill", selector, "--", text], { signal });
           if (params.submit === true) await cli(["press", "Enter"], { signal });
-          else if (params.key !== undefined) await cli(["press", requireKey(params)], { signal });
+          else if (key !== undefined) await cli(["press", key], { signal });
         }
         return { ...(await finishInteractive(undefined, signal)), action, step: req.step };
       }
@@ -501,7 +556,6 @@ export function createAgentBrowserRunner(opts) {
         return { ...(await finishInteractive(undefined, signal)), action, step: req.step };
       }
       if (action === "wait") {
-        const selector = typeof params.selector === "string" && params.selector.trim() ? params.selector.trim() : undefined;
         if (selector) {
           await cli(["wait", selector, "--timeout", String(clampInteger(params.ms, 100, 20_000, 25_000))], { signal });
         } else if (params.ms !== undefined) {

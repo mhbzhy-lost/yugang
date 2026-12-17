@@ -419,12 +419,17 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
   };
   /**
    * 生图工具统一包装：在途计数 + 错误落账。工具失败不向上抛，而是机械落为 isError 观测（运行器与直调方同一契约），
-   * 错误文本记进 tracker.lastError 作失败回注的唯一文案来源。
+   * 错误文本记进 tracker.lastError 作失败回注的唯一文案来源。交付成功即终结早退：本次调用真的把作品发了出去
+   * （deliverOutbound 成功且记入 tracker.delivered）才带 `stop: true`，运行器回填观测后截断同轮剩余调用并以 ok 收口，
+   * 不再多发一轮收尾 LLM。
    */
   const tracked = async (kind: "remote" | "local", fn: () => Promise<SubagentToolResult>, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
     if (kind === "local") tracker.inflight += 1;
+    const deliveredBefore = tracker.delivered.length;
     try {
-      return await fn();
+      const res = await fn();
+      // 校验失败 / 内核报错走下面的 catch（isError 绝不早退，画师照常修正重试）；tags 等非交付工具不经过这里
+      return res.isError !== true && tracker.delivered.length > deliveredBefore ? { ...res, stop: true } : res;
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
       if (!(error instanceof DrawGuardError)) tracker.lastError = text;

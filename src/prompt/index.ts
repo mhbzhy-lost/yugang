@@ -17,7 +17,7 @@
  * 工具说明与参数 Schema 不在这里：它们唯一来自 src/tools/<name>/TOOL.md，
  * 由 src/tools/loader.ts 的 manifest loader 读取（PromptSet 只保留共享文案与人格）。
  */
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, statSync, type Stats } from "node:fs";
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { AGENTS_ROOT } from "../paths.ts";
@@ -67,6 +67,8 @@ export interface PersonaBook {
   scenes?: Partial<Record<ChatKind, string>>;
   /** 按需背景词条：同目录 lore.md，不进 system prompt，仅在当轮命中触发词时拼入 user 尾段。 */
   lore?: readonly PersonaLoreEntry[];
+  /** 开口策略：同目录 engage.md，只给群聊旁听裁判（engage-planner）读，绝不拼入主鱼任何 system section。 */
+  engage?: string;
 }
 
 export interface PromptSet {
@@ -129,10 +131,26 @@ export interface PromptSet {
   messages: Record<string, string>;
   /** 人格书：key 是人格名（prompt/personas/<名>/ 的目录名，不含「默认」）。仅默认人格时为空。 */
   personas: Record<string, PersonaBook>;
+  /**
+   * 人格开口策略（可选）：key 是人格名（默认人格在「默认」），value 是 prompt/personas/<名>/engage.md 正文。
+   * 只经 personaEngageOf() 给群聊旁听裁判读，绝不拼入主鱼任何 system section；可选字段是为了字面构造 PromptSet 的脚本零破坏。
+   */
+  readonly personaEngages?: Readonly<Record<string, string>>;
 }
 
 const DEFAULT_PERSONA_DIR = "默认";
-const ALLOWED_PERSONA_FILES = new Set(["persona.md", "group.md", "private.md", "lore.md"]);
+const ALLOWED_PERSONA_FILES = new Set(["persona.md", "group.md", "private.md", "lore.md", "engage.md"]);
+
+/**
+ * 人格开口策略：`prompts.personaEngages[name]`，未登记的人格名或未给名回退默认人格，都没有则空串。
+ * 调用方只有群聊旁听裁判（engage-planner）；主鱼的 system prompt 装配不得使用它。
+ */
+export function personaEngageOf(prompts: PromptSet, name?: string): string {
+  const table = prompts.personaEngages;
+  if (!table) return "";
+  if (name !== undefined && Object.hasOwn(table, name)) return table[name] ?? "";
+  return Object.hasOwn(table, DEFAULT_PERSONA_DIR) ? table[DEFAULT_PERSONA_DIR] ?? "" : "";
+}
 
 /**
  * 加载全部模型可见文案：主鱼从 `root`（prompt/），独立子 Agent 从 `agentsRoot`（agents/）。
@@ -141,12 +159,18 @@ const ALLOWED_PERSONA_FILES = new Set(["persona.md", "group.md", "private.md", "
  */
 export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): PromptSet {
   const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
+  const personaEngages: Record<string, string> = {};
+  if (defaultBook.engage) personaEngages[DEFAULT_PERSONA_DIR] = defaultBook.engage;
+  for (const [name, book] of Object.entries(personas)) {
+    if (book.engage) personaEngages[name] = book.engage;
+  }
   return {
     root,
     runtime: read(join(root, "runtime.md")),
     persona: defaultBook.body,
     personaScenes: defaultBook.scenes ?? {},
     ...(defaultBook.lore ? { personaLore: defaultBook.lore } : {}),
+    ...(Object.keys(personaEngages).length > 0 ? { personaEngages } : {}),
     scenes: {
       group: read(join(root, "scenes", "group.md")),
       private: read(join(root, "scenes", "private.md")),
@@ -272,11 +296,26 @@ function loadWordList(path: string): string[] {
 }
 
 /**
- * 一人格一目录：`prompt/personas/<名>/{persona.md, group.md?, private.md?, lore.md?}`。
+ * 人格目录条目的类型判定：跟软链（statSync 而不是 Dirent），软链进来的 `personas/<名>/` 目录与白名单文件照常加载；
+ * 条目在枚举后消失或软链断掉时视同不存在（与 existsSync 的口径一致），不让启动崩掉。
+ */
+function statEntry(fullPath: string): Stats | undefined {
+  try {
+    return statSync(fullPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/**
+ * 一人格一目录：`prompt/personas/<名>/{persona.md, group.md?, private.md?, lore.md?, engage.md?}`。
  * - `默认/` 必须存在且加载进 `persona` / `personaScenes` / `personaLore`，绝不放入 `personas` 字典；
  * - 根目录禁止平铺 `.md` / `.json` 文件（防旧结构残留静默失效）；
- * - 每个子目录名不得含 `#`，必须含非空 `persona.md`（防孤儿补丁目录），且只允许 `persona.md` / `group.md` / `private.md` / `lore.md`；
- * - 场合补丁 `group.md` / `private.md` 必须非空且不得带 `opener` frontmatter；`lore.md` 经 `parsePersonaLore` 强校验。
+ * - 每个子目录名不得含 `#`，必须含非空 `persona.md`（防孤儿补丁目录），且只允许 `persona.md` / `group.md` / `private.md` / `lore.md` / `engage.md`；
+ * - 场合补丁 `group.md` / `private.md` 必须非空且不得带 `opener` frontmatter；`lore.md` 经 `parsePersonaLore` 强校验；
+ *   `engage.md`（开口策略，只给旁听裁判读）必须非空且不得带 `opener`；
+ * - 目录与文件的类型判定走 statSync：软链进来的目录与文件和真实文件同一套规则，软链的未知文件同样拒启。
  */
 function loadAllPersonas(dir: string): { defaultBook: PersonaBook; personas: Record<string, PersonaBook> } {
   if (!existsSync(dir)) {
@@ -285,18 +324,19 @@ function loadAllPersonas(dir: string): { defaultBook: PersonaBook; personas: Rec
   const personas: Record<string, PersonaBook> = {};
   let defaultBook: PersonaBook | undefined;
 
-  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const name of readdirSync(dir).sort((a, b) => a.localeCompare(b))) {
+    const entry = statEntry(join(dir, name));
+    if (entry === undefined) continue;
     if (entry.isFile()) {
-      if (entry.name.endsWith(".md") || entry.name.endsWith(".json")) {
+      if (name.endsWith(".md") || name.endsWith(".json")) {
         throw new Error(
-          `personas/ 根目录不允许平铺文件「${entry.name}」，请改为 personas/<名>/{persona.md,group.md,private.md,lore.md}`,
+          `personas/ 根目录不允许平铺文件「${name}」，请改为 personas/<名>/{persona.md,group.md,private.md,lore.md,engage.md}`,
         );
       }
       continue;
     }
     if (!entry.isDirectory()) continue;
 
-    const name = entry.name;
     if (name.includes("#")) throw new Error(`人格名不能含 #：personas/${name}`);
     const book = loadPersonaDir(join(dir, name), name);
     if (name === DEFAULT_PERSONA_DIR) {
@@ -313,12 +353,12 @@ function loadAllPersonas(dir: string): { defaultBook: PersonaBook; personas: Rec
 }
 
 function loadPersonaDir(personaDir: string, name: string): PersonaBook {
-  const entries = readdirSync(personaDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-  for (const entry of entries) {
-    if (entry.isFile() && (entry.name.endsWith(".md") || entry.name.endsWith(".json"))) {
-      if (!ALLOWED_PERSONA_FILES.has(entry.name)) {
+  for (const file of readdirSync(personaDir).sort((a, b) => a.localeCompare(b))) {
+    const entry = statEntry(join(personaDir, file));
+    if (entry?.isFile && (file.endsWith(".md") || file.endsWith(".json"))) {
+      if (!ALLOWED_PERSONA_FILES.has(file)) {
         throw new Error(
-          `personas/${name}/ 包含未允许的文件「${entry.name}」，只允许 persona.md / group.md / private.md / lore.md`,
+          `personas/${name}/ 包含未允许的文件「${file}」，只允许 persona.md / group.md / private.md / lore.md / engage.md`,
         );
       }
     }
@@ -345,6 +385,14 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
   const lorePath = join(personaDir, "lore.md");
   if (existsSync(lorePath)) {
     book.lore = parsePersonaLore(read(lorePath), `personas/${name}/lore.md`);
+  }
+
+  const engagePath = join(personaDir, "engage.md");
+  if (existsSync(engagePath)) {
+    const engage = parsePersonaBook(read(engagePath));
+    if (!engage.body) throw new Error(`开口策略没有正文：personas/${name}/engage.md`);
+    if (engage.opener) throw new Error(`开口策略不能带 opener：personas/${name}/engage.md`);
+    book.engage = engage.body;
   }
   return book;
 }
@@ -467,17 +515,16 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
   const collectPersonaDir = (name: string): void => {
     const dir = join(personasDir, name);
     files.push(join("personas", name, "persona.md"));
-    for (const kind of ["group", "private"] as const) {
-      if (existsSync(join(dir, `${kind}.md`))) files.push(join("personas", name, `${kind}.md`));
+    for (const file of ["group.md", "private.md", "lore.md", "engage.md"]) {
+      if (existsSync(join(dir, file))) files.push(join("personas", name, file));
     }
-    if (existsSync(join(dir, "lore.md"))) files.push(join("personas", name, "lore.md"));
   };
   collectPersonaDir(DEFAULT_PERSONA_DIR);
   if (existsSync(personasDir)) {
-    const dirs = readdirSync(personasDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name !== DEFAULT_PERSONA_DIR)
-      .map((entry) => entry.name)
-      .sort();
+    // 软链进来的目录也算（statSync 跟软链）：与 loadAllPersonas 同一套判定，审查清单不漏人格
+    const dirs = readdirSync(personasDir)
+      .filter((name) => name !== DEFAULT_PERSONA_DIR && statEntry(join(personasDir, name))?.isDirectory() === true)
+      .sort((a, b) => a.localeCompare(b));
     for (const name of dirs) collectPersonaDir(name);
   }
   return auditFiles(root, files, "prompt");

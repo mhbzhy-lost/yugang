@@ -8,9 +8,11 @@
  *   音频 URL（或内联 base64），下载后修复流式 WAV 头再落盘，不需要本地切模锁。
  */
 import { writeFileSync, mkdirSync } from "node:fs";
+import { lookup as dnsLookup } from "node:dns/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readBytesCapped, ResponseTooLargeError } from "./lib/http.ts";
+import { isBlockedIp, validateBrowserUrl } from "./browser/ssrf.ts";
 
 export type TtsEngine = "gpt-sovits" | "qwen-tts";
 
@@ -53,13 +55,28 @@ export interface SynthResult {
   ref: string;
 }
 
+/** `dns.lookup(hostname, { all: true })` 的窄签名；测试可注入桩（缺省系统解析器，与 fetch 同源）。 */
+export type TtsDnsLookup = (hostname: string, options: { all: true }) => Promise<readonly { address: string; family: number }[]>;
+
+/** 合成过程的宿主注入项（全部可选，缺省值即生产行为）。 */
+export interface SynthesizeDeps {
+  /** qwen-tts 音频下载地址的 DNS 预检桩。 */
+  lookup?: TtsDnsLookup;
+  /** 时钟（gpt-sovits 模型缓存 TTL 用）。 */
+  now?: () => number;
+}
+
 type ServiceState = {
   tail: Promise<void>;
   loadedModel?: string;
+  /** loadedModel 的确认时刻；超过 MODEL_CACHE_TTL_MS 后不再信任缓存。 */
+  loadedAt?: number;
 };
 
 const services = new Map<string, ServiceState>();
 const MODEL_SWITCH_TIMEOUT_MS = 180_000;
+/** gpt-sovits 模型缓存有效期：服务端重启后会静默回到默认模型，本地缓存不能当永久事实。 */
+const MODEL_CACHE_TTL_MS = 5 * 60_000;
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 
 /** 封顶读音频字节；超限统一抛 errMsg（tts_audio_too_large），读流过程中的 abort/网络异常原样上抛；signal 让挂起的读流也能被超时 / 取消打断。 */
@@ -160,9 +177,11 @@ async function postControl(
   }
 }
 
-async function ensureModel(config: TtsConfig, state: ServiceState, signal?: AbortSignal): Promise<void> {
+async function ensureModel(config: TtsConfig, state: ServiceState, signal: AbortSignal | undefined, now: () => number): Promise<void> {
   const key = profileKey(config);
-  if (state.loadedModel === key) return;
+  // 缓存带 TTL（2026-12-17 全仓审查 F-41c2658c0ba7）：GPT-SoVITS 服务端重启后本地 loadedModel 仍指着旧 key，
+  // 后续 say_voice 会静默用服务端默认音色（串人格音色）。超过 TTL 一律重新 set_model，宁可多切一次。
+  if (state.loadedModel === key && state.loadedAt !== undefined && now() - state.loadedAt < MODEL_CACHE_TTL_MS) return;
   await postControl(
     config.url,
     "/set_model",
@@ -171,6 +190,7 @@ async function ensureModel(config: TtsConfig, state: ServiceState, signal?: Abor
     MODEL_SWITCH_TIMEOUT_MS,
   );
   state.loadedModel = key;
+  state.loadedAt = now();
 }
 
 async function setReference(config: TtsConfig, signal?: AbortSignal): Promise<void> {
@@ -187,8 +207,15 @@ async function setReference(config: TtsConfig, signal?: AbortSignal): Promise<vo
   );
 }
 
-async function synthesizeLocked(config: TtsConfig, text: string, mediaRoot: string, state: ServiceState, signal?: AbortSignal): Promise<SynthResult> {
-  await ensureModel(config, state, signal);
+async function synthesizeLocked(
+  config: TtsConfig,
+  text: string,
+  mediaRoot: string,
+  state: ServiceState,
+  signal: AbortSignal | undefined,
+  now: () => number,
+): Promise<SynthResult> {
+  await ensureModel(config, state, signal, now);
   // 每次都设置参考音频：服务端是单例，不能依赖上一次请求留下的全局 refer 状态。
   await setReference(config, signal);
 
@@ -287,7 +314,38 @@ export function fixWavHeader(raw: Buffer): Buffer {
   return Buffer.concat([riffHeader, fmtHeader, fmtChunk, dataHeader, pcm]);
 }
 
-async function synthesizeQwenTts(config: TtsConfig, text: string, mediaRoot: string, signal?: AbortSignal): Promise<SynthResult> {
+/**
+ * qwen-tts 下载地址守卫（2026-12-17 全仓审查 F-d6a118a5d97b）：`output.audio.url` 来自上游响应，是不可信数据。
+ * 必须是公网 https（复用 browser/ssrf 的 validateBrowserUrl：拒凭据 / 0 端口 / 回环 / 内网 / 容器服务名），
+ * 再做 DNS 预检（best-effort）：任一解析结果命中 isBlockedIp 即拒，解析失败 fail closed。
+ * 注意这**不是** DNS rebinding 防线：预检与随后的 fetch 是两次独立解析，第二次仍可能被解析到内网地址；
+ * 内网 SSRF 实际由强制 https + TLS 证书 / 主机名校验（内网地址拿不到该域名的有效证书）与 `redirect: "error"` 共同兜底，
+ * DNS 预检只是提前拒掉明显内网目标、省一次徒劳连接。
+ * `config.url` 是主人配置的 API 端点（可能是内网 sidecar），不经此守卫。
+ */
+export async function guardAudioDownloadUrl(rawUrl: string, lookup: TtsDnsLookup): Promise<string> {
+  const verdict = validateBrowserUrl(rawUrl);
+  if (!verdict.ok) throw new Error(`tts_download_blocked:${verdict.reason}`);
+  const parsed = new URL(verdict.url);
+  if (parsed.protocol !== "https:") throw new Error("tts_download_blocked:blocked_scheme");
+  let addresses: readonly { address: string; family: number }[];
+  try {
+    addresses = await lookup(verdict.hostname, { all: true });
+  } catch (error) {
+    throw new Error("tts_download_blocked:dns_lookup_failed", { cause: error });
+  }
+  if (addresses.length === 0) throw new Error("tts_download_blocked:dns_lookup_failed");
+  if (addresses.some((item) => isBlockedIp(item.address))) throw new Error("tts_download_blocked:dns_blocked");
+  return verdict.url;
+}
+
+async function synthesizeQwenTts(
+  config: TtsConfig,
+  text: string,
+  mediaRoot: string,
+  signal: AbortSignal | undefined,
+  lookup: TtsDnsLookup,
+): Promise<SynthResult> {
   const url = config.url.trim();
   const model = config.model?.trim();
   const voice = config.voice?.trim();
@@ -337,7 +395,18 @@ async function synthesizeQwenTts(config: TtsConfig, text: string, mediaRoot: str
       raw = Buffer.from(audio.data.trim(), "base64");
       if (raw.length > MAX_AUDIO_BYTES) throw new Error("tts_audio_too_large");
     } else if (typeof audio?.url === "string" && audio.url.trim()) {
-      const dl = await fetch(audio.url.trim(), { signal: mergedSignal });
+      const audioUrl = await guardAudioDownloadUrl(audio.url.trim(), lookup);
+      let dl: Response;
+      try {
+        // redirect: "error"：上游给 302 指向内网也绝不跟随
+        dl = await fetch(audioUrl, { signal: mergedSignal, redirect: "error" });
+      } catch (error) {
+        const cause = (error as { cause?: unknown } | null | undefined)?.cause;
+        if (cause instanceof Error && /redirect/i.test(cause.message)) {
+          throw new Error("tts_download_blocked:redirect", { cause: error });
+        }
+        throw error;
+      }
       if (!dl.ok) {
         await dl.body?.cancel().catch(() => {});
         throw new Error(`tts_download_http_${dl.status}`);
@@ -365,12 +434,19 @@ async function synthesizeQwenTts(config: TtsConfig, text: string, mediaRoot: str
   return { bytes, ref: `voice/${file}` };
 }
 
-/** 合成一段话，落盘到 <mediaRoot>/voice/，返回相对引用。 */
-export async function synthesizeToMedia(config: TtsConfig, text: string, mediaRoot: string, signal?: AbortSignal): Promise<SynthResult> {
+/** 合成一段话，落盘到 <mediaRoot>/voice/，返回相对引用。deps 为宿主注入项（DNS 预检桩 / 时钟），缺省即生产行为。 */
+export async function synthesizeToMedia(
+  config: TtsConfig,
+  text: string,
+  mediaRoot: string,
+  signal?: AbortSignal,
+  deps: SynthesizeDeps = {},
+): Promise<SynthResult> {
   if (!config.url) throw new Error("tts_not_configured");
   if (config.engine === "qwen-tts") {
-    return synthesizeQwenTts(config, text, mediaRoot, signal);
+    return synthesizeQwenTts(config, text, mediaRoot, signal, deps.lookup ?? dnsLookup);
   }
   const state = serviceState(config.url.trim().replace(/\/+$/, ""));
-  return withServiceLock(state, signal, () => synthesizeLocked(config, text, mediaRoot, state, signal));
+  const now = deps.now ?? (() => Date.now());
+  return withServiceLock(state, signal, () => synthesizeLocked(config, text, mediaRoot, state, signal, now));
 }

@@ -33,9 +33,11 @@ import {
 } from "./model/fallback.ts";
 import { renderMessageList, type ModelMessage } from "./channel/model-input.ts";
 import { parseChatAddress } from "./channel/address.ts";
+import { neutralizeSpoofedHostTags } from "./channel/prompt-guard.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
-import { MEMORY_ENGAGE_KIND, MEMORY_INBOUND_KIND, type MemoryInbound } from "./memory/index.ts";
+import { MEMORY_ENGAGE_KIND, MEMORY_INBOUND_KIND, stripInvisible, type MemoryInbound } from "./memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "./memory/render.ts";
+import { splitBypass } from "./qq/bypass.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -1028,6 +1030,26 @@ export interface MemoryTranscript {
 }
 
 /**
+ * 记忆用文本的单行归一（跨平台兜底）：记忆转录按「一行一条消息」解析说话人，多行入站若原样
+ * 进 fish.inbound，群友可用换行伪造「我: …」自述行或另起一行冒充他人。QQ 适配器已在入站折叠空白，
+ * 这里在记忆入口统一兜底：剥离 bidi / 零宽等不可见字符 → 全部空白折叠为单空格 → 中和伪造宿主
+ * 控制帧的字面标记（[主人] / <system> 等）。先折叠再中和，拆行的「[⏎主人]」也逃不掉。
+ * 写入侧 memoryTextOf 与读取侧 renderMemoryTranscriptFromView 共用。
+ */
+export function normalizeMemoryLine(text: string): string {
+  return neutralizeSpoofedHostTags(stripInvisible(text).replace(/\s+/g, " ")).trim();
+}
+
+/**
+ * 记忆用原始文本：去掉 [卡片#N] 占位与全部 pos: / neg: 直通段（在折叠之前剥离，直通段到文本末尾），
+ * 只留普通群友原话，再归一为单行。inbound pipeline 写 fish.inbound 时调用，src/app/state.ts 原路径重导出。
+ */
+export function memoryTextOf(text: string): string {
+  const noCards = text.replace(/\[卡片#\d+\]/g, "");
+  return normalizeMemoryLine(splitBypass(noCards)?.clean ?? noCards);
+}
+
+/**
  * 记忆抽取专用的原始转录：只读结构化原始 entry（fish.inbound 的 data 与
  * fish.outbound 的 items），带结构化说话人元数据；不读 pi.user / pi.system /
  * fish.gif_ingest / fish.engage_tick / 工具结果 / thinking，也不复用上面宿主拼装
@@ -1039,6 +1061,8 @@ export interface MemoryTranscript {
  * 不经抽取器。
  * 主体 id 按 data.chatKey 所在平台派生：wechat 固定 `wechat:<userId>`（不落 name: 兜底），
  * qq（及无会话键的旧 entry）保持既有数字 `qq:<号>` + `name:昵称` 兜底。
+ * 读取侧保底（F-1ab1f4f36736）：旧库残留的 fish.inbound / fish.outbound entry 可能带多行文本或多行昵称，
+ * 渲染前一律过 normalizeMemoryLine 折叠单行并中和宿主标签，不让换行伪造出「我: …」自述行或冒充他人。
  */
 export function renderMemoryTranscriptFromView(view: ContextView): MemoryTranscript {
   const lines: string[] = [];
@@ -1048,8 +1072,9 @@ export function renderMemoryTranscriptFromView(view: ContextView): MemoryTranscr
   for (const entry of view.entries) {
       if (entry.kind === MEMORY_INBOUND_KIND) {
         const data = entry.data as Partial<MemoryInbound> | undefined;
-        const text = typeof data?.text === "string" ? data.text.trim() : "";
-        const nickname = typeof data?.nickname === "string" && data.nickname.trim() ? data.nickname.trim() : String(data?.userId ?? "");
+        const text = typeof data?.text === "string" ? normalizeMemoryLine(data.text) : "";
+        const rawNickname = typeof data?.nickname === "string" ? normalizeMemoryLine(data.nickname) : "";
+        const nickname = rawNickname || String(data?.userId ?? "");
         const userId = typeof data?.userId === "string" ? data.userId.trim() : "";
         const platform = typeof data?.chatKey === "string" ? parseChatAddress(data.chatKey)?.platform : undefined;
         const subject = platform === "wechat" && userId
@@ -1065,8 +1090,9 @@ export function renderMemoryTranscriptFromView(view: ContextView): MemoryTranscr
       } else if (entry.kind === "fish.outbound") {
         const data = entry.data as { items?: string[]; at?: unknown } | undefined;
         const stamp = typeof data?.at === "number" ? dayStamp(data.at) : "";
-        for (const text of data?.items ?? []) {
-          if (text.trim()) lines.push(`${stamp ? `[${stamp}] ` : ""}我: ${text}`);
+        for (const raw of data?.items ?? []) {
+          const text = normalizeMemoryLine(raw);
+          if (text) lines.push(`${stamp ? `[${stamp}] ` : ""}我: ${text}`);
         }
       }
     }

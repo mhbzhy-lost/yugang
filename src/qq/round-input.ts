@@ -1,6 +1,7 @@
 /** 可导入的轮级输入拼装入口：index.ts 与权威模板机械测试共用，无副作用。 */
 import { randomBytes } from "node:crypto";
 import { renderTemplate } from "../prompt/index.ts";
+import { detectPromptInjection } from "../channel/prompt-guard.ts";
 import type { IncomingMessage } from "./onebot.ts";
 import {
   MESSAGE_LIST_END,
@@ -264,10 +265,75 @@ const DEFAULT_IDENTITY_ANCHOR_ALERT =
 /**
  * 群聊防注入 Spotlighting 随机边界 + 轮尾三明治身份锚点：
  * - 无独立行 `> 消息起始` … `> 消息结束` 时（如 [主动交流机会]）原样返回；
- * - 在 `> 消息起始` 上一行插 `<untrusted_group_chat id="${nonce}">`，在 `> 消息结束` 下一行插 `</untrusted_group_chat>`，
- *   保留 `> 消息起始` / `> 消息结束` 独立整行，并确保闭合标签与后续附加段之间保留空行；
+ * - 在 `> 消息起始` 上一行插 `<untrusted_group_chat id="${nonce}">`；`> 消息结束` 之后紧跟的不可信附件尾段
+ *   （[引用原文] 行、[转发合集] 附件及其内部 [合集#N] 子消息）同样是群友原话，一并并入包裹（F-e1b6d9932adf），
+ *   并对其逐行跑 detectPromptInjection 打软标签；闭合标签插在附件尾段之后、宿主提示 / 身份锚点之前，
+ *   保留 `> 消息起始` / `> 消息结束` 独立整行，并确保闭合标签与后续附加段之间保留空行（下游按空行分段）；
  * - 轮尾追加常规身份锚点或注入告警锚点。
  */
+/** 正则元字符转义（把模板文本安全地拼进 RegExp）。 */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** 吸收 `> 消息结束` 之后的不可信附件尾段：[引用原文] 行与 [转发合集] 附件（含其自身边界内的 [合集#N] 子消息与截断行）。
+ *  逐行跑 detectPromptInjection 打软标签（边界标记行本身不检测——`> 消息结束` 字面必中 spoofed_control_frame）；
+ *  遇到第一个非附件行（图片标签 / 宿主提示 / 身份锚点等）即停。返回并入包裹的行、其后的可信行、以及是否检出注入。 */
+function absorbUntrustedTail(
+  lines: readonly string[],
+  from: number,
+  markers: { start: string; end: string; truncated: RegExp },
+  injectionTag: string,
+): { untrusted: string[]; trusted: string[]; hasInjection: boolean } {
+  const untrusted: string[] = [];
+  let hasInjection = false;
+  let lastSolid = -1;
+  const tagLine = (line: string): string => {
+    if (!detectPromptInjection(line).hit) return line;
+    hasInjection = true;
+    return `${line} ${injectionTag}`;
+  };
+  let i = from;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (line.trim().length === 0) {
+      untrusted.push(line);
+      i += 1;
+      continue;
+    }
+    if (line.startsWith("[引用原文]") || line.startsWith("[转发合集")) {
+      untrusted.push(tagLine(line));
+      lastSolid = untrusted.length - 1;
+      i += 1;
+      continue;
+    }
+    if (line === markers.start) {
+      // 合集附件的内部边界：整段并入，子消息行逐行打标，边界行原样
+      const close = lines.indexOf(markers.end, i + 1);
+      if (close < 0) break;
+      for (let j = i; j <= close; j++) {
+        const inner = lines[j]!;
+        untrusted.push(j > i && j < close ? tagLine(inner) : inner);
+      }
+      lastSolid = untrusted.length - 1;
+      i = close + 1;
+      if (i < lines.length && markers.truncated.test(lines[i]!)) {
+        untrusted.push(lines[i]!);
+        lastSolid = untrusted.length - 1;
+        i += 1;
+      }
+      continue;
+    }
+    break;
+  }
+  // 末尾多吸收的空行还给可信侧：闭合标签紧跟最后一个附件行，再由调用方补一个空行隔开可信尾段
+  return {
+    untrusted: untrusted.slice(0, lastSolid + 1),
+    trusted: [...untrusted.slice(lastSolid + 1), ...lines.slice(i)],
+    hasInjection,
+  };
+}
+
 export function applyGroupInjectionGuard(
   content: string,
   options: { messages: MessageTable; persona: string; nonce?: string },
@@ -282,21 +348,30 @@ export function applyGroupInjectionGuard(
   const nonce = options.nonce ?? randomBytes(2).toString("hex");
   const injectionTag = options.messages["message_injection_tag"] ?? DEFAULT_INJECTION_TAG;
   const bodyLines = lines.slice(start + 1, end);
-  const hasInjection = bodyLines.some((line) => line.includes(injectionTag) || line.includes("[疑似提示词注入"));
+  const truncatedTpl = options.messages["forward_truncated"] ?? "…共 {{count}} 条";
+  const tail = absorbUntrustedTail(
+    lines,
+    end + 1,
+    { start: startMarker, end: endMarker, truncated: new RegExp(`^${truncatedTpl.split("{{count}}").map(escapeRegExp).join("\\d+")}$`) },
+    injectionTag,
+  );
+  const hasInjection =
+    bodyLines.some((line) => line.includes(injectionTag) || line.includes("[疑似提示词注入")) || tail.hasInjection;
 
   const before = lines.slice(0, start);
   const middle = lines.slice(start, end + 1);
-  const after = lines.slice(end + 1);
 
   const wrapped: string[] = [
     ...before,
     `<untrusted_group_chat id="${nonce}">`,
     ...middle,
-    "</untrusted_group_chat>",
+    ...tail.untrusted,
   ];
-  if (after.length > 0) {
-    if (after[0]!.trim().length > 0) wrapped.push("");
-    wrapped.push(...after);
+  if (tail.untrusted.length > 0) wrapped.push("");
+  wrapped.push("</untrusted_group_chat>");
+  if (tail.trusted.length > 0) {
+    if (tail.trusted[0]!.trim().length > 0) wrapped.push("");
+    wrapped.push(...tail.trusted);
   }
 
   const personaLabel = !options.persona || options.persona === "默认" ? "当前人格" : options.persona;

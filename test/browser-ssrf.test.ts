@@ -11,7 +11,7 @@ import {
   validateBrowserUrl,
   validateRunId,
 } from "../src/browser/ssrf.ts";
-import { startGuardProxy } from "../browser-server/guard-proxy.mjs";
+import { isSingleLabelHostname, startGuardProxy } from "../browser-server/guard-proxy.mjs";
 import { cleanupStaleSingletonLocks } from "../browser-server/server.mjs";
 
 function listenHttp(server: http.Server): Promise<number> {
@@ -60,7 +60,7 @@ function sendProxyHttpRequest(
 function sendProxyConnect(
   proxyPort: number,
   authority: string,
-): Promise<{ statusCode: number; head: string }> {
+): Promise<{ statusCode: number; head: string; statusLine: string }> {
   return new Promise((resolve, reject) => {
     const socket = net.connect(proxyPort, "127.0.0.1", () => {
       socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
@@ -76,7 +76,7 @@ function sendProxyConnect(
         const statusCode = match ? Number(match[1]) : 0;
         const head = buf.slice(idx + 4);
         socket.destroy();
-        resolve({ statusCode, head });
+        resolve({ statusCode, head, statusLine: firstLine });
       }
     });
     socket.on("error", reject);
@@ -515,8 +515,220 @@ test("startGuardProxy 上游代理模式兼容境内 DNS 污染（2001::1 / Fake
     assert.equal((await sendProxyConnect(guardPort, "198.18.0.5:443")).statusCode, 403);
     assert.equal((await sendProxyConnect(guardPort, "rebind.example.com:443")).statusCode, 403);
     assert.equal((await sendProxyConnect(guardPort, "host.docker.internal:7897")).statusCode, 403);
+    // 公网 IPv6 字面量不含点号，不得被「单标签主机名」误判；解析交给上游
+    const ipv6Literal = await sendProxyConnect(guardPort, "[2606:4700:4700::1111]:443");
+    assert.equal(ipv6Literal.statusCode, 200);
+    assert.equal(connectTargets.at(-1), "[2606:4700:4700::1111]:443");
   } finally {
     await guard.close();
     await new Promise<void>((r) => upstreamProxy.close(() => r()));
   }
+});
+
+/** 所有域名都解析失败的 lookup 桩：模拟容器 DNS 不可用 / NXDOMAIN。 */
+const failingLookup = ((_host: string, _opts: unknown, cb: (err: Error | null, res?: unknown) => void) => {
+  cb(new Error("ENOTFOUND"));
+}) as typeof import("node:dns").lookup;
+
+/** 所有域名都解析到同一公网 IPv4 的 lookup 桩（用于证明单标签主机名根本没走到 DNS）。 */
+const publicLookup = ((_host: string, _opts: unknown, cb: (err: Error | null, res?: unknown) => void) => {
+  cb(null, [{ address: "93.184.216.34", family: 4 }]);
+}) as typeof import("node:dns").lookup;
+
+/** 最小上游代理桩：HTTP 直接 200，CONNECT 回 200 后立即关连接。 */
+async function listenUpstreamStub(connectTargets: string[] = []): Promise<{ server: http.Server; port: number }> {
+  const server = http.createServer((_req, res) => res.end("ok"));
+  server.on("connect", (req, clientSocket) => {
+    connectTargets.push(String(req.url ?? ""));
+    clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    clientSocket.end();
+  });
+  return { server, port: await listenHttp(server) };
+}
+
+test("isSingleLabelHostname：无点号且非 IP 字面量的主机名才算单标签（IPv6 字面量与带 zone 的链路本地地址均排除）", () => {
+  for (const single of ["cliproxyapi", "sixty", "dailyhot", "browser", "sandbox", "fish", "localhost", "host"]) {
+    assert.equal(isSingleLabelHostname(single), true, `${single} 应判为单标签`);
+  }
+  for (const notSingle of [
+    "example.com",
+    "a.b",
+    "127.0.0.1",
+    "0.1.2.3",
+    "::1",
+    "2606:4700:4700::1111",
+    "::ffff:127.0.0.1",
+    "fe80::1%eth0",
+  ]) {
+    assert.equal(isSingleLabelHostname(notSingle), false, `${notSingle} 不得判为单标签`);
+  }
+});
+
+test("startGuardProxy 无上游代理模式：单标签内网服务名（cliproxyapi / sixty / dailyhot / browser）HTTP 与 CONNECT 一律 403，且绝不触发 DNS 解析", async () => {
+  const lookedUp: string[] = [];
+  const guard = await startGuardProxy({
+    lookup: ((host: string, opts: unknown, cb: (err: Error | null, res?: unknown) => void) => {
+      lookedUp.push(host);
+      (publicLookup as (h: string, o: unknown, c: (e: Error | null, r?: unknown) => void) => void)(host, opts, cb);
+    }) as typeof import("node:dns").lookup,
+  });
+  try {
+    const port = Number(new URL(guard.url).port);
+    for (const name of ["cliproxyapi", "sixty", "dailyhot", "browser", "sandbox", "host"]) {
+      const viaHttp = await sendProxyHttpRequest(port, `http://${name}:8317/`);
+      assert.equal(viaHttp.statusCode, 403, `${name} HTTP 必须 403`);
+      assert.equal(viaHttp.body, '{"ok":false,"error":"blocked_host"}');
+      const viaConnect = await sendProxyConnect(port, `${name}:8317`);
+      assert.equal(viaConnect.statusCode, 403, `${name} CONNECT 必须 403`);
+      assert.equal(viaConnect.statusLine, "HTTP/1.1 403 blocked_host");
+    }
+    // 大小写与尾点变体同样视作单标签（主机名先小写化并剥尾点）
+    assert.equal((await sendProxyConnect(port, "CliproxyAPI.:8317")).statusCode, 403);
+    assert.equal((await sendProxyConnect(port, "SIXTY:4399")).statusCode, 403);
+    // 无上游模式下任何公网域名都会触发真实直连，故这里只断言单标签分支：全程不得有一次 DNS 查询
+    assert.deepEqual(lookedUp, [], "单标签主机名必须在 DNS 解析之前就被拒绝（不泄露内网服务名到解析器）");
+  } finally {
+    await guard.close();
+  }
+});
+
+test("startGuardProxy 无上游代理模式 dns_lookup_failed 仍 502 fail-closed，且不再静默：输出结构化审计日志", async () => {
+  const events: Array<Record<string, unknown>> = [];
+  const guard = await startGuardProxy({ lookup: failingLookup, audit: (e) => events.push(e) });
+  try {
+    const port = Number(new URL(guard.url).port);
+    const res = await sendProxyHttpRequest(port, "http://nx.example.com/");
+    assert.equal(res.statusCode, 502);
+    assert.deepEqual(JSON.parse(res.body), { ok: false, error: "dns_lookup_failed" });
+    const connect = await sendProxyConnect(port, "nx.example.com:443");
+    assert.equal(connect.statusCode, 502);
+    assert.equal(connect.statusLine, "HTTP/1.1 502 dns_lookup_failed");
+    assert.equal(events.length, 2);
+    for (const e of events) {
+      assert.equal(e.event, "guard_proxy_dns_lookup_failed");
+      assert.equal(e.level, "warn");
+      assert.equal(e.mode, "direct");
+      assert.equal(e.host, "nx.example.com");
+      assert.equal(e.decision, "blocked");
+      assert.equal(typeof e.ts, "string");
+      assert.ok(Number.isFinite(Date.parse(String(e.ts))), "ts 必须是 ISO 时间戳");
+    }
+  } finally {
+    await guard.close();
+  }
+});
+
+test("startGuardProxy 上游代理模式 dns_lookup_failed：放行但计次并输出结构化审计日志，滑动窗口达到上限后 403 fail-closed，窗口滑过后恢复", async () => {
+  const connectTargets: string[] = [];
+  const upstream = await listenUpstreamStub(connectTargets);
+  const events: Array<Record<string, unknown>> = [];
+  let nowMs = 1_700_000_000_000;
+  const guard = await startGuardProxy({
+    upstreamProxyUrl: `http://127.0.0.1:${upstream.port}`,
+    lookup: failingLookup,
+    audit: (e) => events.push(e),
+    dnsFailureLimit: 5,
+    dnsFailureWindowMs: 60_000,
+    now: () => nowMs,
+  });
+  try {
+    const port = Number(new URL(guard.url).port);
+    for (let i = 1; i <= 4; i++) {
+      const res = await sendProxyConnect(port, `nx${i}.example.com:443`);
+      assert.equal(res.statusCode, 200, `窗口内第 ${i} 次解析失败应放行给上游`);
+      nowMs += 1_000;
+    }
+    // 第 5 次（= dnsFailureLimit）起 fail-closed 403，且不再把域名透传给上游
+    const fifth = await sendProxyConnect(port, "nx5.example.com:443");
+    assert.equal(fifth.statusCode, 403);
+    assert.equal(fifth.statusLine, "HTTP/1.1 403 dns_failure_rate_limited");
+    assert.equal((await sendProxyConnect(port, "nx6.example.com:443")).statusCode, 403);
+    assert.equal((await sendProxyHttpRequest(port, "http://nx7.example.com/")).statusCode, 403);
+    assert.deepEqual(connectTargets, ["nx1.example.com:443", "nx2.example.com:443", "nx3.example.com:443", "nx4.example.com:443"]);
+
+    // 整窗滑出后恢复放行（护栏是滑动窗口计数而非永久熔断）
+    nowMs += 60_001;
+    assert.equal((await sendProxyConnect(port, "nx8.example.com:443")).statusCode, 200);
+
+    assert.equal(events.length, 8);
+    assert.deepEqual(
+      events.map((e) => e.decision),
+      ["allowed", "allowed", "allowed", "allowed", "rate_limited", "rate_limited", "rate_limited", "allowed"],
+    );
+    assert.deepEqual(
+      events.map((e) => e.count),
+      [1, 2, 3, 4, 5, 6, 7, 1],
+    );
+    for (const e of events) {
+      assert.equal(e.event, "guard_proxy_dns_lookup_failed");
+      assert.equal(e.level, "warn");
+      assert.equal(e.mode, "upstream");
+      assert.equal(e.limit, 5);
+      assert.equal(e.windowMs, 60_000);
+      assert.equal(typeof e.host, "string");
+      assert.ok(Number.isFinite(Date.parse(String(e.ts))));
+      // 结构化：可 JSON 往返
+      assert.deepEqual(JSON.parse(JSON.stringify(e)), e);
+    }
+  } finally {
+    await guard.close();
+    await new Promise<void>((r) => upstream.server.close(() => r()));
+  }
+});
+
+test("startGuardProxy 上游代理模式严格模式（strictDnsFailure）：dns_lookup_failed 首次即 403 fail-closed，不透传上游", async () => {
+  const connectTargets: string[] = [];
+  const upstream = await listenUpstreamStub(connectTargets);
+  const events: Array<Record<string, unknown>> = [];
+  const guard = await startGuardProxy({
+    upstreamProxyUrl: `http://127.0.0.1:${upstream.port}`,
+    lookup: failingLookup,
+    audit: (e) => events.push(e),
+    strictDnsFailure: true,
+  });
+  try {
+    const port = Number(new URL(guard.url).port);
+    const res = await sendProxyConnect(port, "strict.example.com:443");
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.statusLine, "HTTP/1.1 403 dns_lookup_failed");
+    assert.equal((await sendProxyHttpRequest(port, "http://strict.example.com/")).statusCode, 403);
+    assert.deepEqual(connectTargets, [], "严格模式下解析失败的域名绝不能交给上游");
+    assert.deepEqual(
+      events.map((e) => e.decision),
+      ["strict", "strict"],
+    );
+  } finally {
+    await guard.close();
+    await new Promise<void>((r) => upstream.server.close(() => r()));
+  }
+});
+
+test("startGuardProxy 默认审计出口为 console.warn 单行 JSON（容器日志可 grep guard_proxy_dns_lookup_failed）", async () => {
+  const upstream = await listenUpstreamStub();
+  const warned: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...parts: unknown[]) => {
+    warned.push(parts.map((p) => String(p)).join(" "));
+  };
+  try {
+    const guard = await startGuardProxy({
+      upstreamProxyUrl: `http://127.0.0.1:${upstream.port}`,
+      lookup: failingLookup,
+    });
+    try {
+      const port = Number(new URL(guard.url).port);
+      assert.equal((await sendProxyConnect(port, "default-sink.example.com:443")).statusCode, 200);
+    } finally {
+      await guard.close();
+    }
+  } finally {
+    console.warn = originalWarn;
+    await new Promise<void>((r) => upstream.server.close(() => r()));
+  }
+  assert.equal(warned.length, 1);
+  const parsed = JSON.parse(warned[0]!) as Record<string, unknown>;
+  assert.equal(parsed.event, "guard_proxy_dns_lookup_failed");
+  assert.equal(parsed.mode, "upstream");
+  assert.equal(parsed.decision, "allowed");
+  assert.equal(parsed.host, "default-sink.example.com");
 });

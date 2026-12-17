@@ -6,14 +6,20 @@
  */
 
 import { basename } from "node:path";
+import { lookup as dnsLookup } from "node:dns/promises";
 import { InboundVideoStore, isVideoName, type VideoAttachment, type QqVideoSource } from "../media/inbound-video.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { DEFAULT_LIMITS } from "../egress/policy.ts";
-import { readBoundedFile, sniffImageMagic, toJpegViaWorkerAsync, usesSips } from "../media/image-ops.ts";
+import { sniffImageMagic, toJpegViaWorkerAsync, usesSips } from "../media/image-ops.ts";
+import { isBlockedIp, validateBrowserUrl } from "../browser/ssrf.ts";
 import { renderForwardAttachment, type ForwardAttachment, type ForwardChildMessage, type QuotedMessage } from "./model-input.ts";
 
 /** 入站图片下载超时（毫秒）：AbortSignal 覆盖连接与整个 body 读取，慢链接/挂死连接不会无限占用。 */
 const DOWNLOAD_TIMEOUT_MS = 30_000;
+
+/** DNS 解析器形状（与 dns.promises.lookup 的 `{ all: true }` 调用同形）：返回主机的全部地址，调用方逐个过公网校验。 */
+export type DnsLookup = (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family: number }>>;
+const defaultLookup: DnsLookup = (hostname, options) => dnsLookup(hostname, options);
 
 /**
  * OneBot v11 的纯类型（事件帧 / 消息段 / 入站消息 / 发送选项 / 发送失败）已抽到叶模块 ./types.ts，
@@ -45,6 +51,9 @@ export interface OneBotOptions {
   heartbeatTimeoutMs?: number;
   /** 断线重连成功后的回调。 */
   onReconnect?: () => void;
+  /** 入站图片直链的 DNS 解析器（缺省 dns.promises.lookup）：解析结果逐个过公网 IP 校验，任一命中环回 / 私网 /
+   *  链路本地或解析失败即拒下载。仅供零网单测注入公网地址。 */
+  lookup?: DnsLookup;
 }
 
 interface Pending {
@@ -81,18 +90,12 @@ function numericBusid(value: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-/** 把「已可直接取用」的地址数据变成 downloadImage 认得的段：http(s) 直链（url / file_url / 本身是直链的 file）
- *  或已存在的本地绝对路径（file，容忍 file:// 前缀）；都不是返回 null，由调用方走协议接口取链。 */
+/** 把「已可直接取用」的地址数据变成 downloadImage 认得的段：只认 http(s) 直链（url / file_url / 本身是直链的 file）。
+ *  协议侧给的 file:// / 容器绝对路径一律不取用（C11：协议端被控即可借本地路径读容器内任意文件），由调用方走协议接口取链。 */
 async function toDownloadableSegment(d: Record<string, unknown> | undefined): Promise<OneBotSegment | null> {
   if (!d) return null;
   for (const value of [d["url"], d["file_url"], d["file"]]) {
     if (typeof value === "string" && /^https?:\/\//.test(value)) return { type: "image", data: { url: value } };
-  }
-  const raw = String(d["file"] ?? "");
-  if (raw.startsWith("file://") || raw.startsWith("/")) {
-    const { existsSync } = await import("node:fs");
-    const p = raw.startsWith("file://") ? raw.slice("file://".length) : raw;
-    if (p.startsWith("/") && existsSync(p)) return { type: "image", data: { file: p } };
   }
   return null;
 }
@@ -125,10 +128,12 @@ export class OneBot {
   #pokeListeners = new Set<NonNullable<OneBotOptions["onPoke"]>>();
   /** 尚未执行的回戳定时器，优雅退出时取消，避免断开后再发协议请求。 */
   #pokeTimers = new Set<ReturnType<typeof setTimeout>>();
-  /** 会话键 → 上一条物理消息实际发送成功的时刻：配速按它算等待（内存态，重启归零，首条不等待）。 */
+  /** 会话键 → 最近一次物理消息的发送时刻槽（等待前预占、失败回滚，内存态，重启归零，首条不等待）：配速按它排队。 */
   #lastSentAt = new Map<string, number>();
 
   #shouldDownloadMedia?: (frame: OneBotEvent) => boolean;
+  /** 入站图片直链的 DNS 解析器（缺省 dns.promises.lookup）；解析结果逐个过公网 IP 校验。 */
+  #lookup: DnsLookup;
   #reconnect: boolean;
   #heartbeatTimeoutMs: number;
   #onReconnect?: () => void;
@@ -154,6 +159,7 @@ export class OneBot {
     this.#reconnect = options.reconnect ?? true;
     this.#heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 90_000;
     this.#onReconnect = options.onReconnect;
+    this.#lookup = options.lookup ?? defaultLookup;
   }
 
   get selfId(): number {
@@ -659,21 +665,42 @@ export class OneBot {
     });
   }
 
-  /** 配速发送（决策 23 的下沉实现）：每条物理消息实际发送前按会话键等待 sendPacingSeconds，
-   *  发送成功才记钟并触发 onSent；失败不记钟（间隔只数相邻两次「实际发送」）。
+  /** 配速发送（决策 23 的下沉实现）：每条物理消息实际发送前按会话键排队，相邻两次发送的间隔不小于 sendPacingSeconds；
+   *  发送成功才触发 onSent，失败不记钟（间隔只数相邻两次「实际发送」）。
+   *  时间槽在等待之前预占（F-c212bfa2581d）：同会话并发调用据已预占的槽依次排在其后，不再一起算出同一个 waitMs
+   *  同时睡醒同时发出；本次发送失败则回滚预占，后续发送不必为它多等一个配速。
    *  与 sendGroup 条间的抖动延迟叠加：先抖动后配速等待，二者语义独立（抖动拟人、配速防刷屏）。 */
   async #pacedSend<T>(chatKey: string, send: () => Promise<T>): Promise<T> {
     const pacing = typeof this.#pacingSeconds === "function" ? this.#pacingSeconds() : this.#pacingSeconds;
-    if (pacing !== undefined && Number.isFinite(pacing) && pacing > 0) {
-      const last = this.#lastSentAt.get(chatKey);
-      const waitMs = last === undefined ? 0 : last + pacing * 1000 - Date.now();
-      if (waitMs > 0) await sleep(waitMs);
+    if (pacing === undefined || !Number.isFinite(pacing) || pacing <= 0) {
+      const result = await send();
+      this.#lastSentAt.set(chatKey, Date.now());
+      this.#markSent(chatKey);
+      return result;
     }
-    const result = await send();
-    this.#lastSentAt.set(chatKey, Date.now());
+    const previous = this.#lastSentAt.get(chatKey);
+    const now = Date.now();
+    const slot = previous === undefined ? now : Math.max(now, previous + pacing * 1000);
+    this.#lastSentAt.set(chatKey, slot);
+    if (slot > now) await sleep(slot - now);
+    let result: T;
+    try {
+      result = await send();
+    } catch (error) {
+      // 失败回滚：仅当没人在我之后又预占过（否则更晚的槽已在，我的空槽不影响配速，保留即可）
+      if (this.#lastSentAt.get(chatKey) === slot) {
+        if (previous === undefined) this.#lastSentAt.delete(chatKey);
+        else this.#lastSentAt.set(chatKey, previous);
+      }
+      throw error;
+    }
+    this.#markSent(chatKey);
+    return result;
+  }
+
+  #markSent(chatKey: string): void {
     this.#onSent?.(chatKey);
     for (const handler of this.#sentListeners) handler(chatKey);
-    return result;
   }
 
   /** 发语音：内容走 base64://，绕开 QQ 沙盒对本地路径的限制（已实测）。语音也是一条物理消息，同样配速。 */
@@ -725,10 +752,13 @@ export class OneBot {
     return ids;
   }
 
-  /** 私聊不接收 mentions：私聊里没有「@谁」这回事，出口层已经拒绝带 @ 的私聊发送。每条文本同样配速。 */
+  /** 私聊不接收 mentions：私聊里没有「@谁」这回事，出口层已经拒绝带 @ 的私聊发送。每条文本同样配速。
+   *  文本走 text 段数组（与 sendGroup 同款）：裸字符串会被协议端当 CQ 码串解析，正文里的 [CQ:image,file=…] 即成注入（F-a5dbba6420ac）。 */
   async sendPrivate(userId: number, texts: readonly string[]): Promise<void> {
     for (const text of texts) {
-      await this.#pacedSend(`qq:private:${userId}`, () => this.call("send_private_msg", { user_id: userId, message: text }));
+      await this.#pacedSend(`qq:private:${userId}`, () =>
+        this.call("send_private_msg", { user_id: userId, message: [{ type: "text", data: { text } }] }),
+      );
     }
   }
 
@@ -1086,23 +1116,13 @@ export class OneBot {
   }
 
   /** 把图片落盘到 mediaRoot/inbound，返回相对引用。
-   *  入站机械边界：只认 http/https 直链或已存在的本地绝对路径；下载禁默认重定向、带
-   *  AbortSignal 超时、content-length 预检 + 流式累计字节上限；本地文件有界读取；
-   *  魔数认真实格式；任何异常/部分写入/转换失败都在 finally 里清掉半成品。 */
+   *  入站机械边界：只认 http(s) 直链（协议侧的 file:// / 容器绝对路径一律不读，C11）；下载经全局并发信号量、
+   *  DNS 公网守卫（环回 / 私网 / 链路本地 / 内网服务名 / 解析失败一律拒）、禁默认重定向、带 AbortSignal 超时、
+   *  content-length 预检 + 流式累计字节上限；魔数认真实格式；任何异常/部分写入/转换失败都在 finally 里清掉半成品。 */
   async downloadImage(segment: OneBotSegment, mediaRoot: string): Promise<IncomingImage | null> {
     const data = segment.data ?? {};
-    // 直链优先：NapCat 的 file 字段常是内部名（xxx.image）而不是可读路径；
-    // 只有剥掉 file:// 后确实是存在的本地路径才走本地读。
     const url = String(data["url"] ?? "");
-    let source = /^https?:\/\//.test(url) ? url : "";
-    let localPath = "";
-    if (!source) {
-      const { existsSync } = await import("node:fs");
-      const raw = String(data["file"] ?? "");
-      const p = raw.startsWith("file://") ? raw.slice("file://".length) : raw;
-      if (p.startsWith("/") && existsSync(p)) localPath = p;
-    }
-    if (!source && !localPath) return null;
+    if (!/^https?:\/\//.test(url)) return null;
     const maxBytes = DEFAULT_LIMITS.maxMediaBytes;
     try {
       const { mkdirSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
@@ -1110,7 +1130,7 @@ export class OneBot {
       const dir = join(mediaRoot, "inbound");
       mkdirSync(dir, { recursive: true });
 
-      const bytes = source ? await fetchBounded(source, maxBytes) : readBoundedFile(localPath, maxBytes);
+      const bytes = await fetchInbound(url, maxBytes, this.#lookup);
       if (!bytes || bytes.length === 0) return null;
 
       // 按魔数认真实格式，按真实扩展名落盘；伪装扩展名会让 look 按 MIME 表发错标数据。
@@ -1181,35 +1201,99 @@ export class OneBot {
   }
 }
 
-/** 入站图片下载（机械边界）：只允许 http/https；禁默认重定向（redirect: "error"，3xx 一律失败）；
- *  AbortSignal 超时覆盖连接与整个 body 读取；content-length 预检 + ReadableStream 实际累计
- *  字节上限（谎报长度/压缩传输/无限流都挡得住）。任何失败返回 null，不留半成品。 */
-async function fetchBounded(url: string, maxBytes: number): Promise<Uint8Array | null> {
-  let parsed: URL;
+/** 入站图片下载的全局并发信号量：进程内同时最多 4 个在途、最多 16 个排队，再多的直接拒（F-85bb3ad2c7d1：
+ *  每帧 void #onFrame 并发触发、下载又在闸门/防抖之前，白名单群连发原图可顶爆内存和连接）。 */
+const DOWNLOAD_CONCURRENCY = 4;
+const DOWNLOAD_QUEUE_MAX = 16;
+
+class BoundedSemaphore {
+  readonly #max: number;
+  readonly #maxQueued: number;
+  #active = 0;
+  #waiters: (() => void)[] = [];
+  constructor(max: number, maxQueued: number) {
+    this.#max = max;
+    this.#maxQueued = maxQueued;
+  }
+  /** 取一个槽（空闲则立即，否则排队）；排队已满时抛错，由调用方按失败处理。返回释放函数。 */
+  async acquire(): Promise<() => void> {
+    if (this.#active < this.#max) {
+      this.#active += 1;
+    } else {
+      if (this.#waiters.length >= this.#maxQueued) throw new Error("download_queue_full");
+      await new Promise<void>((resolve) => {
+        this.#waiters.push(resolve);
+      });
+    }
+    return this.#release;
+  }
+  /** 释放：有排队者则把槽直接交给最早的那个（在途数不变），否则在途数减一。 */
+  #release = (): void => {
+    const next = this.#waiters.shift();
+    if (next) next();
+    else this.#active -= 1;
+  };
+}
+
+const downloadSemaphore = new BoundedSemaphore(DOWNLOAD_CONCURRENCY, DOWNLOAD_QUEUE_MAX);
+
+/** 经全局并发信号量下载一张入站图：排队已满 / 守卫拒绝 / 超时 / 超限一律 null，不留半成品。 */
+async function fetchInbound(url: string, maxBytes: number, lookup: DnsLookup): Promise<Uint8Array | null> {
+  let release: () => void;
   try {
-    parsed = new URL(url);
+    release = await downloadSemaphore.acquire();
   } catch {
     return null;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
   try {
-    const res = await fetch(parsed, { redirect: "error", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    return await fetchBounded(url, maxBytes, lookup);
+  } finally {
+    release();
+  }
+}
+
+/** 入站图片下载（机械边界）：公网 HTTP(S) + DNS IP 守卫（F-5ce2bdecb8cc / F-ac4db4a9a09a；M4：放弃脆弱的域名白名单，
+ *  QQ 图片 CDN 域名多且常变）——① URL 层仅 http(s)、无凭据、端口非 0、主机名不是内网服务名 / 单段名 /
+ *  私网或环回 IP 字面量；② DNS 层解析出的每个地址都必须是公网 IP，解析失败 fail-closed（fetch 无法钉住 IP，
+ *  校验与连接之间的 rebinding 窗口为已知残余风险）。禁默认重定向（redirect: "error"，3xx 一律失败）；AbortSignal
+ *  超时覆盖连接与整个 body 读取；content-length 预检 + 单 Buffer 流式写入累计字节上限（已知长度按声明预分配，
+ *  未知按几何增长封顶 maxBytes，不再「chunks + 整包拷贝」双份占内存；谎报长度/压缩传输/无限流都挡得住）。
+ *  任何失败返回 null，不留半成品。 */
+async function fetchBounded(url: string, maxBytes: number, lookup: DnsLookup): Promise<Uint8Array | null> {
+  const target = validateBrowserUrl(url);
+  if (!target.ok) return null;
+  let addresses: Awaited<ReturnType<DnsLookup>>;
+  try {
+    addresses = await lookup(target.hostname, { all: true });
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(addresses) || addresses.length === 0) return null;
+  if (addresses.some((item) => !item || isBlockedIp(item.address))) return null;
+  try {
+    const res = await fetch(target.url, { redirect: "error", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
     if (!res.ok) return null;
     const declared = Number(res.headers.get("content-length") ?? "");
-    if (Number.isFinite(declared) && declared > maxBytes) return null;
+    const declaredLength = Number.isFinite(declared) && declared > 0 ? declared : 0;
+    if (declaredLength > maxBytes) return null;
     const body = res.body;
     if (!body) return null;
     const reader = body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
+    let out = Buffer.allocUnsafe(declaredLength > 0 ? declaredLength : Math.min(64 * 1024, maxBytes));
+    let off = 0;
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         if (!value || value.byteLength === 0) continue;
-        total += value.byteLength;
-        if (total > maxBytes) return null;
-        chunks.push(value);
+        if (off + value.byteLength > maxBytes) return null;
+        if (off + value.byteLength > out.length) {
+          const grown = Buffer.allocUnsafe(Math.min(Math.max(out.length * 2, off + value.byteLength), maxBytes));
+          out.copy(grown, 0, 0, off);
+          out = grown;
+        }
+        out.set(value, off);
+        off += value.byteLength;
       }
     } finally {
       // 超限/异常都要把流关掉，不让连接挂着继续收字节。
@@ -1219,13 +1303,7 @@ async function fetchBounded(url: string, maxBytes: number): Promise<Uint8Array |
         /* 已关则罢 */
       }
     }
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, off);
-      off += chunk.byteLength;
-    }
-    return out;
+    return off === out.length ? out : out.subarray(0, off);
   } catch {
     return null;
   }

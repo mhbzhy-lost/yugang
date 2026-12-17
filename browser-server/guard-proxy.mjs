@@ -64,10 +64,27 @@ function isUpstreamDnsNoiseIp(rawIp) {
   return false;
 }
 
+/**
+ * 单标签主机名判定：不含点号、且不是 IP 字面量。IPv6 字面量（如 2606:4700:4700::1111）同样不含点号，
+ * 必须排除后交给字面 IP 分支处理。用于「无点单标签主机名一律 403」的纵深防御：
+ * 上游代理模式下 guard 不再替 Clash 解析域名，容器短名（cliproxyapi / sixty / dailyhot / browser / sandbox）
+ * 若放行会由上游自行解析并直连内网；直接模式下则由 Docker DNS 直接解析到内网。
+ * @param {string} host
+ * @returns {boolean}
+ */
+export function isSingleLabelHostname(host) {
+  const h = String(host ?? "");
+  return h.length > 0 && !h.includes(".") && net.isIP(h.split("%")[0]) === 0;
+}
+
 async function resolveAndValidateTarget(rawHost, lookupFn, options = {}) {
   const hasUpstream = options.hasUpstream === true;
   const host = stripBrackets(String(rawHost || "").trim().toLowerCase()).replace(/\.+$/, "");
-  if (!host || isBlockedHost(host)) {
+  // ① 无点单标签主机名（容器短名 / 内部别名）无论有无上游代理一律 403，且不依赖 ssrf.mjs 的 BLOCKED 名单兜底
+  if (!host || isSingleLabelHostname(host)) {
+    return { allowed: false, status: 403, reason: "blocked_host" };
+  }
+  if (isBlockedHost(host)) {
     return { allowed: false, status: 403, reason: "blocked_host" };
   }
 
@@ -83,11 +100,18 @@ async function resolveAndValidateTarget(rawHost, lookupFn, options = {}) {
   try {
     records = await callLookupAll(lookupFn, host);
   } catch {
-    if (hasUpstream) {
-      // 上游代理负责远程 DNS 解析，容器本地 DNS 失败不阻断合法公网域名
+    // ② DNS 解析失败不再静默：经护栏计次并输出结构化审计日志后决策
+    const decision = typeof options.onDnsFailure === "function" ? options.onDnsFailure(host) : hasUpstream ? "allowed" : "blocked";
+    if (decision === "allowed") {
+      // 上游代理负责远程 DNS 解析（境内污染 / Fake-IP 场景），容器本地 DNS 失败不阻断合法公网域名；
+      // 但该域名已计入滑动窗口护栏，连续失败超限即 fail-closed
       return { allowed: true, addresses: [], isLiteralIp: false };
     }
-    return { allowed: false, status: 502, reason: "dns_lookup_failed" };
+    return {
+      allowed: false,
+      status: hasUpstream ? 403 : 502,
+      reason: decision === "rate_limited" ? "dns_failure_rate_limited" : "dns_lookup_failed",
+    };
   }
 
   const list = Array.isArray(records)
@@ -208,9 +232,60 @@ function sendHttpError(res, status, reason) {
   res.end(body);
 }
 
+/** 滑动窗口护栏缺省值：60 秒内第 5 次 dns_lookup_failed 起 403 fail-closed（单守卫实例 = 单浏览器 profile 会话）。 */
+export const DNS_FAILURE_WINDOW_MS = 60_000;
+export const DNS_FAILURE_LIMIT = 5;
+/** 置 1 / true 后上游代理模式下 dns_lookup_failed 首次即 403（严格模式）。 */
+export const STRICT_DNS_FAILURE_ENV = "BROWSER_GUARD_STRICT_DNS";
+
+function isTruthyEnv(raw) {
+  const v = String(raw ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+/**
+ * dns_lookup_failed 护栏：审计 + 滑动窗口计数。返回决策：
+ *   • direct 模式：恒 "blocked"（本就 502 fail-closed，这里补审计让它不再静默）；
+ *   • upstream 严格模式："strict" → 403；
+ *   • upstream 默认：窗口内失败次数达到 limit → "rate_limited"（403），否则 "allowed"（放行给上游远程解析）。
+ */
+function createDnsFailureGuard({ hasUpstream, strict, limit, windowMs, now, audit }) {
+  const timestamps = [];
+  return (host) => {
+    const ts = now();
+    timestamps.push(ts);
+    const cutoff = ts - windowMs;
+    while (timestamps.length > 0 && timestamps[0] < cutoff) timestamps.shift();
+    const count = timestamps.length;
+    const decision = !hasUpstream ? "blocked" : strict ? "strict" : count >= limit ? "rate_limited" : "allowed";
+    audit({
+      ts: new Date(ts).toISOString(),
+      level: "warn",
+      event: "guard_proxy_dns_lookup_failed",
+      mode: hasUpstream ? "upstream" : "direct",
+      host,
+      decision,
+      count,
+      limit,
+      windowMs,
+    });
+    return decision;
+  };
+}
+
 /**
  * 启动本地 SSRF 守卫代理。
- * @param {{ upstreamProxyUrl?: string; lookup?: typeof dns.lookup; listenHost?: string; listenPort?: number }} [opts]
+ * @param {{
+ *   upstreamProxyUrl?: string;
+ *   lookup?: typeof dns.lookup;
+ *   listenHost?: string;
+ *   listenPort?: number;
+ *   audit?: (event: Record<string, unknown>) => void;
+ *   dnsFailureLimit?: number;
+ *   dnsFailureWindowMs?: number;
+ *   strictDnsFailure?: boolean;
+ *   now?: () => number;
+ * }} [opts]
  * @returns {Promise<{ url: string; close(): Promise<void> }>}
  */
 export async function startGuardProxy(opts = {}) {
@@ -218,6 +293,17 @@ export async function startGuardProxy(opts = {}) {
   const listenHost = opts.listenHost ?? "127.0.0.1";
   const listenPort = opts.listenPort ?? 0;
   const upstream = buildUpstreamConfig(opts.upstreamProxyUrl);
+  const hasUpstream = Boolean(upstream);
+  // 默认审计出口：console.warn 单行 JSON，容器日志可直接 grep `guard_proxy_dns_lookup_failed`
+  const audit = opts.audit ?? ((event) => console.warn(JSON.stringify(event)));
+  const onDnsFailure = createDnsFailureGuard({
+    hasUpstream,
+    strict: opts.strictDnsFailure ?? isTruthyEnv(process.env[STRICT_DNS_FAILURE_ENV]),
+    limit: opts.dnsFailureLimit ?? DNS_FAILURE_LIMIT,
+    windowMs: opts.dnsFailureWindowMs ?? DNS_FAILURE_WINDOW_MS,
+    now: opts.now ?? (() => Date.now()),
+    audit,
+  });
   const activeSockets = new Set();
 
   function trackSocket(socket) {
@@ -259,7 +345,7 @@ export async function startGuardProxy(opts = {}) {
       return;
     }
 
-    const check = await resolveAndValidateTarget(validated.hostname, lookupFn, { hasUpstream: Boolean(upstream) });
+    const check = await resolveAndValidateTarget(validated.hostname, lookupFn, { hasUpstream, onDnsFailure });
     if (!check.allowed) {
       sendHttpError(res, check.status, check.reason);
       return;
@@ -316,7 +402,7 @@ export async function startGuardProxy(opts = {}) {
       return;
     }
 
-    const check = await resolveAndValidateTarget(authority.host, lookupFn, { hasUpstream: Boolean(upstream) });
+    const check = await resolveAndValidateTarget(authority.host, lookupFn, { hasUpstream, onDnsFailure });
     if (clientSocket.destroyed) return;
     if (!check.allowed) {
       writeSocketError(clientSocket, check.status, check.reason);
@@ -464,7 +550,7 @@ export async function startGuardProxy(opts = {}) {
       return;
     }
 
-    const check = await resolveAndValidateTarget(validated.hostname, lookupFn, { hasUpstream: Boolean(upstream) });
+    const check = await resolveAndValidateTarget(validated.hostname, lookupFn, { hasUpstream, onDnsFailure });
     if (clientSocket.destroyed) return;
     if (!check.allowed) {
       writeSocketError(clientSocket, check.status, check.reason);

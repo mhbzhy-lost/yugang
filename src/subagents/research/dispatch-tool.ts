@@ -39,11 +39,12 @@ import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-d
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
+import { parseChatAddress } from "../../channel/address.ts";
 import type { FishModelConfig } from "../../model/config.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { validateBrowserUrl } from "../../browser/ssrf.ts";
-import { extractLinks } from "../../egress/seen-links.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
+import { EH_HOST_RULES_HTML, isAllowedEhHost } from "../../tools/eh_browse/eh-http.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { BiliSearchPoolAccess } from "../../tools/bili_search/tool.ts";
 import { VideoPoolDoc, videoPoolKeyOf, type VideoPoolState } from "../../external/video-pool.ts";
@@ -78,6 +79,33 @@ const BRIEF_MAX = 200;
 const CRASH_TEXT_MAX = 200;
 /** 兜底失败回注的清洗上限（与 runResearchSubagent 的失败摘要同款）。 */
 const CRASH_SUMMARY_MAX = 500;
+/** chatKey 解析不出合法会话地址时的同步回执 key（文案表暂无此键则回落内联文案，绝不裸吐 key 给模型）。 */
+const CHAT_UNKNOWN_KEY = "research_dispatch_chat_unknown";
+const CHAT_UNKNOWN_TEXT = "拿不到当前会话归属，暂时不能派调研任务";
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/**
+ * 文本里的 EH 站点链接（文件内自包含，S8）：大小写不敏感、带不带 scheme 都认——`HTTPS://E-HENTAI.ORG/g/1/a`、
+ * `e-hentai.org/g/1/a`、`[ExHentai.org/s/x/1-1]` 一律命中，不依赖 extractLinks 的大小写与 scheme 口径。
+ * 主机边界由前后断言钉死（前缀 / 后缀伪造都不算），候选主机再交 eh-http 的 isAllowedEhHost 终审（主机表单一事实源）；
+ * 返回按原文命到的片段（含路径，供回执展示），没命中返回 undefined。
+ */
+const EH_LINK_RE = new RegExp(
+  String.raw`(?<![a-z0-9.-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)*(?:${EH_HOST_RULES_HTML.map(escapeRegExp).join("|")})(?![a-z0-9.-])(?:[/?#][^\s<>\[\]()"'，。；：]*)?`,
+  "gi",
+);
+function findEhLink(text: string): string | undefined {
+  for (const match of text.matchAll(EH_LINK_RE)) {
+    const host = match[0].replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#]/, 1)[0] ?? "";
+    if (isAllowedEhHost(host, "html")) return match[0];
+  }
+  return undefined;
+}
+/** urls 条目是否指向 EH：带 scheme 的直接按主机判定；裸域名（e-hentai.org/g/1/a，可带方括号）补 https 后同样只看主机。 */
+function isEhRef(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  return isEhDomainUrl(raw) || isEhDomainUrl(`https://${raw.trim()}`);
+}
 
 export interface ResearchJobSettledEvent {
   readonly conversationId: string;
@@ -203,11 +231,12 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
       //     task 正文里的 EH 链接与 urls 同等对待（子代理会把它当起始网址 / 搜索词用）：除 mode: eh 外一律硬拒。
       const ehMode =
         args.mode === "eh" ||
-        (args.mode !== "general" && Array.isArray(args.urls) && args.urls.some((raw) => isEhDomainUrl(raw)));
+        (args.mode !== "general" && Array.isArray(args.urls) && args.urls.some(isEhRef));
       const shownOf = (raw: unknown): string => String(typeof raw === "string" ? raw.trim() : raw);
-      const ehInTask = args.mode === "eh" ? undefined : extractLinks(task).find((u) => isEhDomainUrl(u));
+      // task 正文扫描用文件内自包含的 findEhLink（大小写不敏感 + 裸域名），不吃 extractLinks 的口径
+      const ehInTask = args.mode === "eh" ? undefined : findEhLink(task);
       if (args.mode === "general") {
-        const hit = (Array.isArray(args.urls) ? args.urls.find((raw) => isEhDomainUrl(raw)) : undefined) ?? ehInTask;
+        const hit = (Array.isArray(args.urls) ? args.urls.find(isEhRef) : undefined) ?? ehInTask;
         if (hit !== undefined) throw new Error(say("research_eh_mode_required", { url: shownOf(hit) }));
       } else if (!ehMode && ehInTask !== undefined) {
         // mode 缺省且 urls 没命中 EH：task 里的 EH 链接说明这是 EH 任务，必须显式 mode: "eh"（合法画廊 / 阅读页链接放进 urls），
@@ -258,11 +287,20 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
       if (candidates.length === 0 || !deps.models) throw new Error(say("research_dispatch_no_model"));
 
       // 5. 会话快照（原轮收尾后回调即清空，后台只认这份副本）
+      //    会话归属必须解析出合法三段式 chatKey（platform:kind:id）：sessionScope 与 chatKeyOf 都给不出
+      //    （未登记会话 / 宿主未注入 / 吐回裸 conversationId）一律 fail-closed 拒单，绝不回退裸 conversationId（回注会新建幽灵群会话）
       const scope = deps.sessionScopeOf?.(convKey);
+      const chatKey = [scope?.chatKey, deps.chatKeyOf?.(convKey)].find(
+        (raw): raw is string => typeof raw === "string" && parseChatAddress(raw) !== undefined,
+      );
+      if (chatKey === undefined) {
+        const text = say(CHAT_UNKNOWN_KEY);
+        throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
+      }
       const snapshot: ResearchRoundSnapshot = {
         round,
         persona: scope?.persona ?? "默认",
-        chatKey: scope?.chatKey ?? deps.chatKeyOf?.(convKey) ?? convKey,
+        chatKey,
       };
 
       // 5b. 本群视频池只读快照 → 任务期内存去重表（同群调研子代理的 bili_search 能看到本群已分享过的 BV 并标提示；

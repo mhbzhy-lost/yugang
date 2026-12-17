@@ -374,3 +374,19 @@ test("models.planner：全局可选 / fallbacks.planner 保序去重 / 全局与
 function resolvePlannerModelChainKeys(selection: Parameters<typeof modelConfig.resolvePlannerModelChain>[0], chatKey?: string): string[] {
   return modelConfig.resolvePlannerModelChain(selection, chatKey).map((c) => `${c.provider}/${c.modelId}`);
 }
+
+test("F-9c5ec08c8b72：全局 models.vision_fallback: null 等同省略，不与 fallbacks.vision 互斥拒启", (t) => {
+  const { modelsPath, credentialsPath } = createFixture(t, {
+    main: { provider: "p1", model: "m-main" },
+    vision: { provider: "p1", model: "m-vision" },
+    vision_fallback: null,
+    fallbacks: { vision: [{ provider: "p2", model: "fb-2" }, { provider: "p3", model: "claude-fb" }] },
+  });
+  const sel = modelConfig.loadFishModels({ modelsPath, credentialsPath });
+  assert.equal(sel.visionFallback?.modelId, "fb-2", "链首即兼容字段 visionFallback");
+  assert.deepEqual(
+    sel.fallbacks.vision.map((m) => `${m.providerId}/${m.modelId}`),
+    ["p2/fb-2", "p3/claude-fb"],
+    "fallbacks.vision 必须以整条有序链为准",
+  );
+});

@@ -213,6 +213,57 @@ function parseBrowserEntry(row: { id: number; conversation_id: number; record: s
   return out;
 }
 
+/** 审计查询 SQL 的构造输入（纯函数，便于单测核对时间窗 / LIMIT / 预筛参数）。 */
+export interface BrowserAuditSqlInput {
+  /** 时间窗起点（本地自然日）；未传 = 不限窗口。 */
+  sinceMs?: number;
+  /** 最多返回条数。 */
+  limit: number;
+  runId?: string;
+  persona?: string;
+  chatKey?: string;
+}
+
+/**
+ * 把时间窗与数量上限下推到 SQL（2026-12-17 全仓审查 F-969736bd0477）：原先对 entries 全表 json_extract 并 `.all()`
+ * 全量载入内存后才在 JS 侧做窗口与 limit 过滤。
+ *  - 行级只保留真正含 `browser` toolResult 的记录（json_each 展开 model 数组），时间窗直接在 SQL 里比较 timestamp；
+ *  - 无二次筛选（persona / chatKey / runId 都没传）时行级 `LIMIT` 与 limit 同值：每行至少 1 条窗口内 browser 结果，
+ *    最新 limit 行必然覆盖最新 limit 条；
+ *  - 有二次筛选时精确匹配只能在 JS 侧完成，不加行级 LIMIT，改为流式扫描 + 攒够 limit 条即停（内存仍有界）；
+ *  - runId 用 `instr(record, runId)` 做超集预筛（details.runId 与 outputText 兜底两种形态都含该字面量）。
+ */
+export function buildBrowserAuditQuery(input: BrowserAuditSqlInput): { sql: string; params: Array<number | string> } {
+  const params: Array<number | string> = [];
+  const secondary = input.runId !== undefined || input.persona !== undefined || input.chatKey !== undefined;
+  let sql = `SELECT id, conversation_id, record
+        FROM entries
+        WHERE (json_extract(record, '$.kind') = 'pi.tool-result'
+               OR json_extract(record, '$.type') = 'pi.tool-result')
+          AND EXISTS (SELECT 1 FROM json_each(record, '$.model')
+                      WHERE json_extract(value, '$.role') = 'toolResult'
+                        AND json_extract(value, '$.toolName') = 'browser'`;
+  if (input.sinceMs !== undefined) {
+    sql += `
+                        AND json_extract(value, '$.timestamp') >= ?`;
+    params.push(input.sinceMs);
+  }
+  sql += `)`;
+  if (input.runId !== undefined) {
+    sql += `
+          AND instr(record, ?) > 0`;
+    params.push(input.runId);
+  }
+  sql += `
+        ORDER BY id DESC`;
+  if (!secondary) {
+    sql += `
+        LIMIT ?`;
+    params.push(input.limit);
+  }
+  return { sql, params };
+}
+
 /**
  * 只读查询 fish.db 中全部 `browser` 工具执行审计记录，按时间倒序返回。
  */
@@ -241,17 +292,16 @@ export function queryBrowserAudit(dbPath: string, opts: BrowserAuditQueryOptions
       throw new Error(`fish.db 缺少 entries 表：${dbPath}`);
     }
 
-    const rows = db
-      .prepare(
-        `SELECT id, conversation_id, record
-         FROM entries
-         WHERE json_extract(record, '$.kind') = 'pi.tool-result'
-            OR json_extract(record, '$.type') = 'pi.tool-result'
-         ORDER BY id DESC`,
-      )
-      .all() as { id: number; conversation_id: number; record: string }[];
-
     const items: BrowserAuditEntry[] = [];
+    const { sql, params } = buildBrowserAuditQuery({
+      sinceMs,
+      limit,
+      runId: opts.runId,
+      persona: opts.persona,
+      chatKey: opts.chatKey,
+    });
+    // 流式按行读取（append-only 日志按 id 倒序 ≈ 按时间倒序）：二次筛选时攒够 limit 条即停，不再整表载入
+    const rows = db.prepare(sql).iterate(...params) as Iterable<{ id: number; conversation_id: number; record: string }>;
     for (const row of rows) {
       for (const entry of parseBrowserEntry(row)) {
         if (sinceMs !== undefined && entry.timestamp < sinceMs) continue;
@@ -260,6 +310,7 @@ export function queryBrowserAudit(dbPath: string, opts: BrowserAuditQueryOptions
         if (opts.chatKey !== undefined && !matchesChatFilter(entry.chatKey, opts.chatKey)) continue;
         items.push(entry);
       }
+      if (items.length >= limit) break;
     }
 
     items.sort((a, b) => b.timestamp - a.timestamp || b.entryId - a.entryId);

@@ -79,11 +79,14 @@ export function createWeeklyModule(deps: WeeklyModuleDeps): RuntimeModule {
             if (!stats) return;
             const fish = getFish();
             const conv = await fish.group(chatKey);
+            // 先原子落 done 标记再入队（2026-12-17 全仓审查 F-207098efc932）：原先先入队后写标记，写失败时下个 tick
+            // 会把整份周报再向主人私聊重发一遍。现在写失败则本 tick 什么都不发、下个 tick 原地重试；代价是
+            // 「标记已写但入队失败」会漏掉本周周报——周报宁可少发一次，也不重复刷屏。
+            done.add(`${chatKey}:${week}`);
+            writeJsonAtomic(weeklyPath, [...done].slice(-200));
             for (const line of renderWeekly(stats)) {
               await fish.enqueue(conv.id, { items: [line], at: ts, key: `weekly:${week}:${line.slice(0, 8)}` });
             }
-            done.add(`${chatKey}:${week}`);
-            writeJsonAtomic(weeklyPath, [...done].slice(-200));
             await drainLoop();
           } finally {
             weeklyInProgress = false;

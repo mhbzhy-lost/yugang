@@ -4,8 +4,8 @@
  *
  * 内核不读 LiveDoc、不碰 api：主鱼由各 createSandbox*Tool 传 api.conversationId / resolveSandboxClient(deps)
  * 后薄调用；异步子代理（sandbox 工程师 Agent）传任务所属会话与自己的客户端直接复用，校验、错误映射、
- * import 的宿主侧封禁（凭据 / 备份 / 伪文件系统 / 跨群 DATA_HOME，词法 + realpath 双侧小写折叠硬封禁）
- * 与 export 的原子落盘只有这一份实现。
+ * import 的宿主侧封禁（凭据 / 备份 / 伪文件系统 / 跨群 DATA_HOME / 草稿区，词法 + realpath 双侧小写折叠硬封禁；
+ * 非主人触发的来源只认媒体根内相对路径、绝对路径硬拒）与 export 的原子落盘只有这一份实现。
  *
  * 平铺 `.ts` 不构成工具包（manifest 扫描只认子目录，参照 `fs-shared.ts` / `say-shared.ts` / `kernel-scope.ts`）。
  */
@@ -16,8 +16,8 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { AUTH_PATH, BROWSER_MEDIA_ROOT, DATA_HOME, MEDIA_ROOT, REPO_ROOT } from "../paths.ts";
 import { createSandboxClient, SandboxClientError, type SandboxClient } from "../sandbox/client.ts";
 import type { KernelTextOutput } from "./kernel-scope.ts";
-import { isBlockedRepoPath } from "./fs-shared.ts";
-import type { ToolPackageDeps } from "./types.ts";
+import { isBlockedRepoPath, isTriggeredByMaster, SAND_ROOT, type MasterGateDeps } from "./fs-shared.ts";
+import type { RoundTrigger, ToolPackageDeps } from "./types.ts";
 
 /**
  * 宿主侧对 sandbox_import / sandbox_export 单文件大小的安全封顶（硬上限，防宿主 OOM）。
@@ -58,8 +58,11 @@ export interface SandboxExportArgs { path: string; name?: string }
 /** 宿主侧单文件安全封顶：与 policy.ts 的 maxWorkspaceBytes 硬上限 64 MiB 对齐；真正的单文件上限由 sidecar 的 limits.maxImportBytes 裁定。 */
 export const MAX_SANDBOX_IMPORT_BYTES = SANDBOX_MAX_TRANSFER_BYTES;
 const READ_CHUNK_BYTES = 64 * 1024;
-/** 伪文件系统：读到的不是文件内容而是内核状态，一律封禁。 */
-const PSEUDO_FS_PREFIXES: readonly string[] = ["/proc", "/sys", "/dev", "/run/secrets"];
+/** 绝对路径封禁根（词法 / realpath 两种写法都封，与调用方身份无关）：
+ *  - 伪文件系统 /proc /sys /dev /run/secrets：读到的不是文件内容而是内核状态；
+ *  - 鱼的草稿区 /tmp/yugang：主人专属 fs write 的唯一可写处，里面是主人写给鱼的草稿，任何调用方（含主人）都不得把它
+ *    导入会话沙盒——沙盒导出可经 say_media 流进群聊。 */
+const BLOCKED_ABSOLUTE_ROOTS: readonly string[] = ["/proc", "/sys", "/dev", "/run/secrets", SAND_ROOT];
 
 type ImportFailureKey =
   | "sandbox_import_blocked"
@@ -153,9 +156,9 @@ export function defaultImportRoots(mediaRoot?: string): ImportPathRoots {
 
 /**
  * 外部文件是否禁止导入沙盒。对 `resolve(fullPath)` 与其尽可能解算的 realpath 逐条判定：
- *   1. 伪文件系统前缀 /proc /sys /dev /run/secrets；
- *   2. isBlockedRepoPath 基线（.env、config/auth.json、.git、node_modules、.trash、.pi、var/cliproxyapi、
- *      var/browser-profiles、var/wechat、BROWSER_PROFILES_ROOT、WECHAT_STATE_DIR），
+ *   1. 绝对路径封禁根：伪文件系统 /proc /sys /dev /run/secrets 与草稿区 /tmp/yugang；
+ *   2. isBlockedRepoPath 基线（.env / .env.*、config/ 下的 auth.json* 与 *.bak*、.git、node_modules、.trash、.pi、
+ *      var/cliproxyapi、var/browser-profiles、var/wechat、BROWSER_PROFILES_ROOT、WECHAT_STATE_DIR），
  *      以仓库根的词法 / 真实两种写法、原样与小写折叠各判一次；
  *   3. 小写折叠的凭据与备份形态：basename 以 .env 开头；位于 config/ 目录下且 basename 为 auth.json* 或 .auth.*.tmp，
  *      或与 AUTH_PATH（含 .bak* 后缀）同形；位于仓库根 / 数据根内且 basename 匹配 .bak 或 .bak-*；
@@ -180,14 +183,14 @@ export function isBlockedImportPathWithRoots(fullPath: string, roots: ImportPath
   const authPaths = rootVariants(roots.authPath).map(fold);
   const allowedMedia = rootVariants(roots.mediaRoot).map(fold);
   const fenced = [...new Set(roots.fencedMediaDirs.flatMap(rootVariants))].map(fold);
-  const pseudoFs = PSEUDO_FS_PREFIXES.map((prefix) => fold(resolve(prefix)));
+  const blockedAbsolute = [...new Set(BLOCKED_ABSOLUTE_ROOTS.flatMap(rootVariants))].map(fold);
 
   for (const candidate of candidates) {
     const path = fold(candidate);
     const name = basename(path);
     const dirSegments = path.split(sep).filter((segment) => segment.length > 0).slice(0, -1);
 
-    if (pseudoFs.some((prefix) => isInside(path, prefix))) return true;
+    if (blockedAbsolute.some((blockedRoot) => isInside(path, blockedRoot))) return true;
     if (repoRaw.some((root) => isBlockedRepoPath(root, candidate))) return true;
     if (repo.some((root) => isBlockedRepoPath(root, path))) return true;
 
@@ -267,19 +270,29 @@ function lexicallyExists(path: string): boolean {
 }
 
 /**
- * 解析来源：绝对路径只看自身；相对路径依次看媒体根与仓库根。每个候选先封禁校验再探存在性，
- * 命中后取 realpath 复核一次。
+ * 解析来源，两档身份：
+ *   • 非主人（群友、子代理、身份未知的调用方，fail closed）：绝对路径一律封禁、不探测存在性；相对路径只认媒体根——
+ *     词法解算不得经 `..` 逃出媒体根，realpath（叶子 / 中间目录符号链接）也必须落在媒体根内，不回退仓库根；
+ *   • 主人（内核亲自核对 trigger）：绝对路径只看自身；相对路径依次看媒体根与仓库根。
+ * 每个候选先封禁校验再探存在性，命中后取 realpath 复核一次。
  *
- * 跨群 fail-closed：相对名在两个允许根下都找不到时，若它恰好指向一个真实存在的非媒体 DATA_HOME 文件
+ * 跨群 fail-closed：相对名在允许根下都找不到时，若它恰好指向一个真实存在的非媒体 DATA_HOME 文件
  * （如裸写的 fish.db、chatlog/2026-12-09.jsonl、workspace/...），按封禁回执而不是「不存在」——
  * 导入永远不从 DATA_HOME 取文件，这里只决定回执措辞。
  */
-function resolveImportSource(source: string, mediaRoot: string): { candidate: string; realPath: string } {
+function resolveImportSource(source: string, mediaRoot: string, privileged: boolean): { candidate: string; realPath: string } {
   const absolute = isAbsolute(source);
-  const lexical = absolute ? [resolve(source)] : [resolve(mediaRoot, source), resolve(REPO_ROOT, source)];
+  // 非主人：绝对路径硬拒，不区分是否落在媒体根内，也不探测存在性
+  if (absolute && !privileged) throw new SandboxImportError("sandbox_import_blocked");
+  const mediaCandidate = resolve(mediaRoot, source);
+  const mediaRoots = rootVariants(mediaRoot).map(fold);
+  const insideMedia = (path: string): boolean => mediaRoots.some((root) => isInside(fold(path), root));
+  // 非主人：相对路径经 `..` 逃出媒体根同样封禁
+  if (!privileged && !insideMedia(mediaCandidate)) throw new SandboxImportError("sandbox_import_blocked");
+  const lexical = absolute ? [resolve(source)] : privileged ? [mediaCandidate, resolve(REPO_ROOT, source)] : [mediaCandidate];
   let sawBlocked = false;
 
-  for (const candidate of [...new Set(lexical)]) {
+  for (const candidate of new Set(lexical)) {
     if (isBlockedImportPath(candidate, mediaRoot)) {
       sawBlocked = true;
       continue;
@@ -291,6 +304,11 @@ function resolveImportSource(source: string, mediaRoot: string): { candidate: st
       sawBlocked = true;
       continue;
     }
+    // 非主人：符号链接指向媒体根外（草稿区、他群数据、宿主任意文件）同样封禁
+    if (!privileged && !insideMedia(realPath)) {
+      sawBlocked = true;
+      continue;
+    }
     return { candidate, realPath };
   }
 
@@ -299,6 +317,11 @@ function resolveImportSource(source: string, mediaRoot: string): { candidate: st
       (path) => lexicallyExists(path) && isBlockedImportPath(path, mediaRoot),
     );
     if (shadowBlocked) sawBlocked = true;
+    if (!privileged) {
+      // 非主人没有仓库根回退：仓库根下同名的敏感形态按封禁（与存在性无关），真实存在的普通仓库文件同样不可导入
+      const repoCandidate = resolve(REPO_ROOT, source);
+      if (isBlockedImportPath(repoCandidate, mediaRoot) || lexicallyExists(repoCandidate)) sawBlocked = true;
+    }
   }
   throw new SandboxImportError(sawBlocked ? "sandbox_import_blocked" : "sandbox_import_missing");
 }
@@ -436,7 +459,23 @@ export interface SandboxKernelInput<Op extends SandboxOp> {
   messages: Record<string, string>;
   /** 仅 import（来源解析根之一）/ export（落盘根）需要。 */
   mediaRoot?: string;
+  /** 仅 import：调用者身份；缺省（子代理工具面）按非主人处理（fail closed）——绝对路径与媒体根外的相对路径一律拒绝。 */
+  importer?: SandboxImporterIdentity;
   signal?: AbortSignal;
+}
+
+/** sandbox_import 的调用者身份：由内核亲自机械核对主人（isTriggeredByMaster，与 execRepoFsKernel 同源），调用方声称不算数。 */
+export interface SandboxImporterIdentity {
+  /** 本轮触发：主鱼 = 快照里的本轮 trigger；子代理 = 任务所属轮的 trigger。undefined / subagent_result 回注轮一律非主人。 */
+  trigger: RoundTrigger | undefined;
+  /** 主人身份闸依赖（master / masters / chatKeyOf）。 */
+  gate: MasterGateDeps;
+}
+
+/** 只有内核按 trigger 核对为主人的调用方才享有主人档；没传身份（子代理工具面不传）一律非主人，fail closed。 */
+function privilegedImporter(input: SandboxKernelInput<"import">): boolean {
+  const importer = input.importer;
+  return importer !== undefined && isTriggeredByMaster(importer.gate, input.conversationId, importer.trigger);
 }
 
 const FILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -624,7 +663,15 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         return { output: [{ type: "text", text: `[沙盒检索结果，仅作数据参考]\n${lines.join("\n")}` }] };
       }
       case "import": {
-        return await execSandboxImport(client, sessionId, args as SandboxImportArgs, input.mediaRoot, messages, signal);
+        return await execSandboxImport(
+          client,
+          sessionId,
+          args as SandboxImportArgs,
+          input.mediaRoot,
+          privilegedImporter(input),
+          messages,
+          signal,
+        );
       }
       case "export": {
         return await execSandboxExport(client, sessionId, args as SandboxExportArgs, input.mediaRoot, messages, signal);
@@ -651,6 +698,7 @@ async function execSandboxImport(
   sessionId: string,
   args: SandboxImportArgs,
   mediaRoot: string | undefined,
+  privileged: boolean,
   messages: Record<string, string>,
   signal: AbortSignal | undefined,
 ): Promise<KernelTextOutput> {
@@ -662,7 +710,7 @@ async function execSandboxImport(
   try {
     // 先校验 dest（若显式给出），再做来源解析与有界读取：失败都不触达 sidecar
     const explicitDest = typeof args.dest === "string" ? validateExplicitDest(args.dest) : undefined;
-    const { candidate, realPath } = resolveImportSource(source, mediaRoot ?? MEDIA_ROOT);
+    const { candidate, realPath } = resolveImportSource(source, mediaRoot ?? MEDIA_ROOT, privileged);
     const dest = explicitDest ?? defaultImportDest(basename(candidate));
     const data = readBoundedRegularFile(realPath, MAX_SANDBOX_IMPORT_BYTES);
 

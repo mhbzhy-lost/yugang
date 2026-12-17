@@ -14,7 +14,8 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
-import { auditAgents, auditPrompts, loadPrompts, parseDrawModelGuides, parseMessageTable, renderTemplate } from "../src/prompt/index.ts";
+import { auditAgents, auditPrompts, loadPrompts, parseDrawModelGuides, parseMessageTable, personaEngageOf, renderTemplate } from "../src/prompt/index.ts";
+import type { PersonaBook, PromptSet } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
@@ -23,7 +24,7 @@ import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
 import { REJECTION_CODES } from "../src/egress/policy.ts";
 import { sceneTextOf } from "../src/fish/scene-text.ts";
 import { PERSONA_LORE_PREFIX, matchPersonaLore } from "../src/prompt/lore.ts";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -725,10 +726,111 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /日常反应示范/);
   assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /崩坏3、往世乐土/);
   assert.match(prompts.personas["鲸鱼娘"]!.scenes?.group ?? "", /AI、模型、DeepSeek、画图/);
-  assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /沉默是默认/);
+  // 凯尔希的「沉默是默认」是开口门槛，已迁入 personas/凯尔希/engage.md（只给旁听裁判读，主鱼拼不到）
+  assert.match(personaEngageOf(prompts, "凯尔希"), /沉默是默认/);
   assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /明日方舟、罗德岛、矿石病、泰拉、医疗健康、考古与历史/);
   assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /一句冷评/);
   assert.match(prompts.personas["长征机"]!.scenes?.group ?? "", /AI、军事、历史、游戏/);
+});
+
+test("人格开口策略 engage.md：9 份各自独立加载进 personaEngages，主鱼任何链路都拼不到它，也不再含开拍自判套话", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const names = ["默认", ...Object.keys(prompts.personas)];
+  assert.equal(names.length, 9);
+  // ① 9 个人格目录各有一份 engage.md：auditPrompts 逐份审查，personaEngageOf 逐个非空且无模板变量 / 越层引用
+  const audited = auditPrompts(PROMPTS).map((f) => f.file);
+  for (const name of names) {
+    const file = `personas/${name}/engage.md`;
+    assert.ok(existsSync(join(PROMPTS, file)), `${file} 缺失`);
+    assert.ok(audited.includes(file), `auditPrompts 未审查 ${file}`);
+    const engage = personaEngageOf(prompts, name);
+    assert.ok(engage.trim().length >= 40, `${file} 没有写实质内容`);
+    assert.doesNotMatch(engage, /\{\{|优先于|叠加生效|按当前场合规则|下方场合规则/, `${file} 不得残留模板变量或越层引用`);
+  }
+  // ② 回退：未登记的人格名 / 未给名 → 默认人格；没带 personaEngages 的 PromptSet 字面量 → 空串（既有脚本零破坏）
+  assert.equal(personaEngageOf(prompts, "不存在的人格"), personaEngageOf(prompts, "默认"));
+  assert.equal(personaEngageOf(prompts), personaEngageOf(prompts, "默认"));
+  assert.equal(personaEngageOf({} as PromptSet), "");
+  assert.equal(personaEngageOf({ personaEngages: {} } as PromptSet), "");
+  assert.equal(personaEngageOf({ personaEngages: { 凯尔希: "K" } } as PromptSet, "凯尔希"), "K");
+  // ③ 主鱼完整 system prompt（runtime → persona(+lore) → scene(人格补丁) → conduct，群聊 free / legacy 与私聊 × 9 人格）
+  //    绝不含 engage.md 任何一行，也不含开拍自判套话（精确枚举，不误伤「开口额度」「开口最有分量」等合法措辞）
+  const selfJudge = /沉默是默认|都不开口|默认只看不说|把握是否开口|可以不理/;
+  const books: [string, PersonaBook][] = [
+    ["默认", { body: prompts.persona, scenes: prompts.personaScenes, ...(prompts.personaLore ? { lore: prompts.personaLore } : {}) }],
+    ...Object.entries(prompts.personas),
+  ];
+  for (const [name, book] of books) {
+    const engageLines = personaEngageOf(prompts, name).split("\n").map((line) => line.trim()).filter((line) => line.length >= 4);
+    assert.ok(engageLines.length >= 3, `personas/${name}/engage.md 至少写三行`);
+    const layers = [prompts.runtime, prompts.ops, prompts.people, book.body, ...(book.lore ?? []).map((entry) => entry.body)];
+    const chains: [string, string][] = [
+      ["群聊/free", sceneTextOf(prompts.scenes.group, book.scenes?.group, "free")],
+      ["群聊/legacy", sceneTextOf(prompts.scenes.group, book.scenes?.group, "legacy")],
+      ["私聊", sceneTextOf(prompts.scenes.private, book.scenes?.private, "free")],
+    ];
+    for (const [chain, scene] of chains) {
+      const full = [...layers, scene, prompts.conduct.groupStandard, prompts.conduct.groupUncensored].join("\n\n");
+      for (const line of engageLines) {
+        assert.equal(full.includes(line), false, `${name}·${chain}：主鱼 system prompt 拼进了 engage.md 的一行「${line}」`);
+      }
+      assert.doesNotMatch(full, selfJudge, `${name}·${chain}：主鱼 system prompt 仍含开拍自判套话`);
+    }
+  }
+  // ④ 迁移证据：凯尔希的「沉默是默认」只住在 engage.md（F-0bbce4a9da40）；grok 爱主动毒舌接茬、纯无字刷图才跳过
+  assert.doesNotMatch(prompts.personas["凯尔希"]!.scenes?.group ?? "", /沉默是默认|都不开口/);
+  assert.match(personaEngageOf(prompts, "grok"), /无字/);
+});
+
+test("软链进来的 personas/<名>/ 目录与白名单文件照常加载并进 auditPrompts；软链的未知文件同样拒启，断链视同不存在（F-83c8312529f1）", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-persona-symlink-"));
+  const outside = mkdtempSync(join(tmpdir(), "yg-persona-symlink-outside-"));
+  try {
+    cpSync(PROMPTS, dir, { recursive: true });
+    // 仓库外的整个人格目录软链进 personas/：Dirent.isDirectory() 对软链为 false，修复前会被静默跳过
+    const linked = join(outside, "软链人格");
+    mkdirSync(linked);
+    writeFileSync(join(linked, "persona.md"), "你是软链进来的人格。");
+    writeFileSync(join(linked, "group.md"), "## 软链人格在群里\n- 一句\n\n## 攻防\n- 不主动攻击");
+    writeFileSync(join(linked, "engage.md"), "软链人格的开口策略：有话头就接。");
+    symlinkSync(linked, join(dir, "personas", "软链人格"), "dir");
+    let loaded = loadPrompts(dir);
+    assert.equal(loaded.personas["软链人格"]?.body, "你是软链进来的人格。");
+    assert.equal(loaded.personas["软链人格"]?.scenes?.group, "## 软链人格在群里\n- 一句\n\n## 攻防\n- 不主动攻击");
+    assert.equal(personaEngageOf(loaded, "软链人格"), "软链人格的开口策略：有话头就接。");
+    const audited = auditPrompts(dir).map((f) => f.file);
+    for (const file of ["personas/软链人格/persona.md", "personas/软链人格/group.md", "personas/软链人格/engage.md"]) {
+      assert.ok(audited.includes(file), `auditPrompts 漏了软链人格目录里的 ${file}`);
+    }
+    // 白名单文件本身是软链（多个人格共用一份 engage.md）也照常加载并进审查清单
+    const shared = join(outside, "shared-engage.md");
+    writeFileSync(shared, "共用的开口策略。");
+    rmSync(join(dir, "personas", "长征机", "engage.md"));
+    symlinkSync(shared, join(dir, "personas", "长征机", "engage.md"), "file");
+    loaded = loadPrompts(dir);
+    assert.equal(personaEngageOf(loaded, "长征机"), "共用的开口策略。");
+    assert.ok(auditPrompts(dir).some((f) => f.file === "personas/长征机/engage.md"));
+    // 软链进来的未知文件不再被静默放过：与真实文件同一套白名单
+    const rogue = join(outside, "notes.md");
+    writeFileSync(rogue, "未知");
+    const rogueLink = join(dir, "personas", "qwen", "notes.md");
+    symlinkSync(rogue, rogueLink, "file");
+    assert.throws(() => loadPrompts(dir), /personas\/qwen\/ 包含未允许的文件「notes.md」/);
+    rmSync(rogueLink);
+    loadPrompts(dir);
+    // personas/ 根下软链进来的平铺 .md 同样拒启
+    const flatLink = join(dir, "personas", "旧格式.group.md");
+    symlinkSync(rogue, flatLink, "file");
+    assert.throws(() => loadPrompts(dir), /personas\/ 根目录不允许平铺文件「旧格式\.group\.md」/);
+    rmSync(flatLink);
+    // 断链：stat 不到，视同不存在而不是崩掉启动
+    symlinkSync(join(outside, "不存在.md"), join(dir, "personas", "gemini", "private.md"), "file");
+    loaded = loadPrompts(dir);
+    assert.equal(loaded.personas["gemini"]?.scenes?.private, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
 });
 
 test("异步派单预告策略按被动轮 / 主动轮区分：runtime 协议、派单指南与子代理回注帧各自自洽", () => {

@@ -42,7 +42,7 @@ RUN set -eu; \
       --proxy http://127.0.0.1:9 \
       --download-path /run/no-downloads \
       --content-boundaries \
-      --args '--no-sandbox,--disable-gpu,--disable-dev-shm-usage,--proxy-bypass-list=<-loopback>,--force-webrtc-ip-handling-policy=disable_non_proxied_udp,--disable-webrtc,--disable-background-networking' \
+      --args '--no-sandbox,--disable-gpu,--disable-dev-shm-usage,--proxy-bypass-list=<-loopback>,--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1,--force-webrtc-ip-handling-policy=disable_non_proxied_udp,--disable-webrtc,--disable-background-networking' \
       --json close)"; \
     echo "$OUT" | grep -q '"success":true'; \
     rm -rf /tmp/build-smoke-profile
