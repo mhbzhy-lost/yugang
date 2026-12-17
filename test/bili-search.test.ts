@@ -679,3 +679,107 @@ test("createBiliClient：读体挂死超时释放全局 enqueue 锁、4MB 上限
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test("createBiliClient.playurlAudio：白名单端点走统一 send（buvid3 / 计入日预算 / 同端点间隔 / -412 熔断），只回传 dash.audio 清单与 timelength", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-bili-playurl-"));
+  try {
+    const seen: { url: string; cookie: string }[] = [];
+    let tripped = false;
+    const playurlBody = {
+      code: 0,
+      message: "0",
+      ttl: 1,
+      data: {
+        from: "local",
+        result: "suee",
+        quality: 64,
+        format: "flv",
+        timelength: 185_000,
+        dash: {
+          duration: 185,
+          video: [{ id: 32, baseUrl: "https://upos-sz-mirrorcos.bilivideo.com/v.m4s", backupUrl: [], bandwidth: 1_000_000, codecs: "avc1.640032" }],
+          audio: [
+            // B 站同时给 camelCase / snake_case 两种拼写（同一地址会重复出现）：合并去重后只留不重复的备份地址
+            { id: 30232, baseUrl: "https://upos-sz-mirrorcos.bilivideo.com/a-hi.m4s?og=audio", backupUrl: ["https://cn-zj.bilivideo.cn/a-hi.m4s"], backup_url: ["https://cn-zj.bilivideo.cn/a-hi.m4s", "https://upos-hz-mirrorakam.akamaized.net/a-hi.m4s"], bandwidth: 320_000, codecs: "mp4a.40.2", mimeType: "audio/mp4" },
+            { id: 30216, baseUrl: "https://upos-sz-mirrorcos.bilivideo.com/a-lo.m4s?og=audio", backupUrl: [], bandwidth: 64_000, codecs: "mp4a.40.2", mimeType: "audio/mp4" },
+            // 非法 baseUrl / 非正 bandwidth / 非字符串 backupUrl 项：剔除或忽略，不让脏数据穿透
+            { id: 1, baseUrl: "not-a-url", backupUrl: [], bandwidth: 1 },
+            { id: 2, baseUrl: "https://upos-sz-mirrorcos.bilivideo.com/x.m4s", backupUrl: [42, "https://i0.hdslb.com/x.m4s"], bandwidth: 0 },
+          ],
+        },
+      },
+    };
+    const client = createBiliClient({
+      varDir: join(dir, "pa"),
+      sameEndpointIntervalMs: 0,
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const cookie = new Headers(init?.headers).get("cookie") ?? "";
+        seen.push({ url, cookie });
+        if (url.includes("/finger/spi")) return new Response(JSON.stringify({ code: 0, data: { b_3: "buvid3-ok" } }), { status: 200 });
+        if (url.includes("/x/player/playurl?")) {
+          if (tripped) return new Response(JSON.stringify({ code: -412, message: "请求被拦截" }), { status: 200 });
+          return new Response(JSON.stringify(playurlBody), { status: 200 });
+        }
+        return new Response(JSON.stringify({ code: -404, message: "啥都木有" }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+
+    const res = await client.playurlAudio("BV1eqZJYaESc", "123456");
+    // 首次请求先经 finger/spi 取 buvid3，再打 playurl：URL 由 endpointUrl 白名单拼出（fnval=16 = DASH 清单）
+    assert.equal(seen.length, 2);
+    assert.ok(seen[0]!.url.endsWith("/x/frontend/finger/spi"));
+    assert.equal(seen[1]!.url, "https://api.bilibili.com/x/player/playurl?bvid=BV1eqZJYaESc&cid=123456&fnval=16");
+    assert.match(seen[1]!.cookie, /buvid3=buvid3-ok/, "playurl 请求必须带 buvid3 Cookie");
+    // 只回传 dash.audio 的合法音轨：baseUrl / backupUrls / bandwidth / mimeType / codec / id，视频轨不透出，原始 JSON 不出客户端
+    assert.deepEqual(res, {
+      tracks: [
+        {
+          baseUrl: "https://upos-sz-mirrorcos.bilivideo.com/a-hi.m4s?og=audio",
+          backupUrls: ["https://cn-zj.bilivideo.cn/a-hi.m4s", "https://upos-hz-mirrorakam.akamaized.net/a-hi.m4s"],
+          bandwidth: 320_000,
+          mimeType: "audio/mp4",
+          codec: "mp4a.40.2",
+          id: 30232,
+        },
+        {
+          baseUrl: "https://upos-sz-mirrorcos.bilivideo.com/a-lo.m4s?og=audio",
+          backupUrls: [],
+          bandwidth: 64_000,
+          mimeType: "audio/mp4",
+          codec: "mp4a.40.2",
+          id: 30216,
+        },
+      ],
+      timelengthMs: 185_000,
+    });
+    assert.equal(client.snapshot().used, 2, "spi 与 playurl 都计入每日预算");
+
+    // 参数校验：BV / cid 不合法直接拒绝，零请求
+    const before = seen.length;
+    await assert.rejects(client.playurlAudio("bad", "1"), /BV 号格式不对/);
+    await assert.rejects(client.playurlAudio("BV1eqZJYaESc", "abc"), /cid 格式不对/);
+    await assert.rejects(client.playurlAudio("BV1eqZJYaESc", ""), /cid 格式不对/);
+    assert.equal(seen.length, before);
+
+    // -412 风控：当日该端点熔断，后续调用直接抛可读错误且零请求（与 view / dm 同一套 assertLive）
+    tripped = true;
+    await assert.rejects(client.playurlAudio("BV1eqZJYaESc", "123456"), /触发风控（-412）/);
+    await assert.rejects(client.playurlAudio("BV1eqZJYaESc", "123456"), /今日已熔断/);
+    assert.equal(seen.length, before + 1, "熔断后的调用不再发请求");
+    assert.deepEqual(client.snapshot().tripped, ["playurl"]);
+
+    // 无 dash.audio（老 FLV 整包视频）：空清单，不抛错，调用方据此优雅跳过
+    const legacy = createBiliClient({
+      varDir: join(dir, "legacy"),
+      sameEndpointIntervalMs: 0,
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/finger/spi")) return new Response(JSON.stringify({ code: 0, data: { b_3: "b" } }), { status: 200 });
+        return new Response(JSON.stringify({ code: 0, data: { from: "local", durl: [{ order: 1, url: "https://xx.flv", length: 1 }], timelength: 0 } }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    assert.deepEqual(await legacy.playurlAudio("BV1eqZJYaESc", "7"), { tracks: [] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

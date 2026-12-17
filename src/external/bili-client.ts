@@ -2,7 +2,7 @@
  * B 站客户端：频控内核 + 白名单端点 + 缺省筛选配置（外部计划决策 5/6/7，Task E1）。
  *
  * 频控六条路径（内联验证覆盖）：
- *   1. 白名单端点——URL 只由 endpointUrl 用 7 个枚举端点拼出，没有任何自由 URL 入口；
+ *   1. 白名单端点——URL 只由 endpointUrl 用 8 个枚举端点拼出，没有任何自由 URL 入口；
  *   2. 全局串行锁——所有请求排一条队，任意时刻只有一个在途请求；
  *   3. 同端点间隔——同一端点相邻两次请求起发时刻 ≥ sameEndpointIntervalMs（缺省 2000）；
  *   4. 每日预算——总请求数按 localDay 记账，持久 var/bili-budget.json，跨重启接续、跨天清零；
@@ -24,7 +24,7 @@ import { localDay } from "../records/usage.ts";
 
 const BILI_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
-export type BiliEndpoint = "popular" | "ranking" | "related" | "view" | "dm" | "reply" | "card" | "spi";
+export type BiliEndpoint = "popular" | "ranking" | "related" | "view" | "dm" | "reply" | "card" | "spi" | "playurl";
 
 /** 生产 B 站 API 根地址；无覆盖时 endpointUrl 全部端点都从这里拼出，行为不变。 */
 const DEFAULT_BILI_API_ROOT = "https://api.bilibili.com";
@@ -73,6 +73,9 @@ export function endpointUrl(endpoint: BiliEndpoint, params: BiliEndpointParams =
       return `${API_ROOT}/x/web-interface/card?mid=${encodeURIComponent(String(params.mid ?? ""))}&photo=false`;
     case "spi":
       return `${API_ROOT}/x/frontend/finger/spi`;
+    case "playurl":
+      // DASH 清单（fnval=16）：视频音轨识别只消费 dash.audio，下载走 src/media/video-download.ts 的独立安全通道
+      return `${API_ROOT}/x/player/playurl?bvid=${encodeURIComponent(String(params.bvid ?? ""))}&cid=${encodeURIComponent(String(params.cid ?? ""))}&fnval=16`;
   }
 }
 
@@ -140,6 +143,23 @@ export interface BiliUpCard {
   officialDesc?: string;
 }
 
+/** DASH 清单里的一条独立音轨（playurl?fnval=16 的 dash.audio 项）：URL 自带签名，下载不携带 Cookie / Authorization。 */
+export interface BiliPlayurlAudioTrack {
+  baseUrl: string;
+  backupUrls: string[];
+  /** 码率（bps），调用方按升序选最低码率。 */
+  bandwidth: number;
+  mimeType?: string;
+  codec?: string;
+  id?: number;
+}
+
+/** playurlAudio 的返回：原始 JSON 不出客户端，只给音轨清单与可选的音轨总时长（毫秒）。 */
+export interface BiliPlayurlAudio {
+  tracks: BiliPlayurlAudioTrack[];
+  timelengthMs?: number;
+}
+
 export interface BiliClientSnapshot {
   /** 预算记账日（localDay）。 */
   day: string;
@@ -186,6 +206,11 @@ export interface BiliClient {
   hotReplies(oid: string | number, type?: number, signal?: AbortSignal): Promise<BiliReply[]>;
   /** UP 主卡片（粉丝/等级/认证，软筛评级用）。 */
   upCard(mid: string | number, signal?: AbortSignal): Promise<BiliUpCard>;
+  /**
+   * DASH 音轨清单（playurl?fnval=16，仅 dash.audio）：与其它端点同一套 send（计入每日预算、带 buvid3、同端点间隔、-412/-352 熔断）。
+   * 返回的 baseUrl / backupUrls 只是候选，下载必须再经 src/media/video-download.ts 的 B 站域名白名单 + DNS 固定校验。
+   */
+  playurlAudio(bvid: string, cid: string | number, signal?: AbortSignal): Promise<BiliPlayurlAudio>;
   /** 热更新每日预算（ammo.dailyBudget 配置读取/变更时由宿主灌入）；缺省 60。 */
   setDailyBudget(n: number): void;
   /** 观测口：预算/熔断/buvid 现状（审计与验证用）。 */
@@ -273,6 +298,33 @@ function mapUpCard(data: unknown): BiliUpCard {
     officialType: numOf(official["type"]),
     ...(typeof desc === "string" && desc ? { officialDesc: desc } : {}),
   };
+}
+
+/** playurlAudio 的形状映射：只收 http(s) URL 且 bandwidth > 0 的 dash.audio 项；B 站同时给 camelCase / snake_case 两种拼写，合并去重，非字符串项丢弃。 */
+export function mapPlayurlAudio(data: unknown): BiliPlayurlAudio {
+  const root = rec(data);
+  const audio = Array.isArray(rec(root["dash"])["audio"]) ? (rec(root["dash"])["audio"] as unknown[]) : [];
+  const tracks: BiliPlayurlAudioTrack[] = [];
+  for (const item of audio) {
+    const raw = rec(item);
+    const baseUrl = strOf(raw["baseUrl"]) || strOf(raw["base_url"]);
+    const bandwidth = numOf(raw["bandwidth"]);
+    if (!/^https?:\/\//i.test(baseUrl) || bandwidth <= 0) continue;
+    const track: BiliPlayurlAudioTrack = {
+      baseUrl,
+      backupUrls: [...new Set([...strArray(raw["backupUrl"]), ...strArray(raw["backup_url"])])],
+      bandwidth,
+    };
+    const mimeType = strOf(raw["mimeType"]);
+    const codec = strOf(raw["codecs"]);
+    const id = numOf(raw["id"]);
+    if (mimeType) track.mimeType = mimeType;
+    if (codec) track.codec = codec;
+    if (id > 0) track.id = id;
+    tracks.push(track);
+  }
+  const timelengthMs = numOf(root["timelength"]);
+  return { tracks, ...(timelengthMs > 0 ? { timelengthMs } : {}) };
 }
 
 /** 每日预算的落盘形态：localDay 一变即清零。 */
@@ -621,6 +673,12 @@ export function createBiliClient(options: BiliClientOptions = {}): BiliClient {
     },
     async upCard(mid: string | number, signal?: AbortSignal): Promise<BiliUpCard> {
       return mapUpCard(await send("card", { mid }, { signal }));
+    },
+    async playurlAudio(bvid: string, cid: string | number, signal?: AbortSignal): Promise<BiliPlayurlAudio> {
+      if (!isValidBvid(bvid)) throw new Error("BV 号格式不对");
+      const cidText = String(cid ?? "").trim();
+      if (!/^\d{1,16}$/.test(cidText)) throw new Error("cid 格式不对");
+      return mapPlayurlAudio(await send("playurl", { bvid, cid: cidText }, { signal }));
     },
     setDailyBudget(n: number): void {
       const next = Math.max(0, Math.floor(Number.isFinite(n) ? n : 60));
