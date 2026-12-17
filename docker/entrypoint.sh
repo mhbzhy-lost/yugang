@@ -46,8 +46,11 @@ fi
 # 这里在容器内把同一个 loopback 端口转发到宿主机的 SSH 隧道，不变量字面继续成立。
 if [ -n "${COMFYUI_URL:-}" ]; then
   comfy_port="${COMFYUI_URL##*:}"
+  comfy_port="${comfy_port%%/*}"
   case "$comfy_port" in
-    ''|*[!0-9]*) comfy_port=18190 ;;
+    ''|*[!0-9]*)
+      log "⚠ COMFYUI_URL 末尾端口「${COMFYUI_URL##*:}」非数字，回退 18190"
+      comfy_port=18190 ;;
   esac
   # 后台起；compose 的 init: true 负责收 socat fork 出的僵尸子进程。
   # 隧道没通时 socat 仍会监听，只是连接失败——draw 会以 tool 错误回报，不静默。

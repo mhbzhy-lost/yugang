@@ -3,7 +3,8 @@
  *
  * 零第三方依赖、零跨目录 import；所有路径均经 resolveWorkspacePath 校验，
  * 拒绝符号链接与二进制文件（文本端点），grep 内置嵌套量词 ReDoS 拦截与扫描时间预算；
- * 二进制端点以原始 Buffer 读写并受单文件 maxImportBytes 与工作区总配额双重封顶。
+ * 全部读取统一走 O_NOFOLLOW | O_NONBLOCK + fstat 复核 + 有界 readSync（最终分量软链不跟随、FIFO 不阻塞），
+ * 原子写逐级复核父目录并独占新建临时文件；二进制端点以原始 Buffer 读写并受单文件 maxImportBytes 与工作区总配额双重封顶。
  */
 import {
   closeSync,
@@ -13,13 +14,14 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
-  readFileSync,
   readSync,
+  realpathSync,
   renameSync,
   rmSync,
+  type Stats,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, posix, relative } from "node:path";
+import { dirname, join, posix, relative, sep } from "node:path";
 import type {
   SandboxEditResult,
   SandboxGrepMatch,
@@ -42,16 +44,21 @@ const MAX_GREP_LINE_LEN = 4096;
 const MAX_GREP_MATCH_TEXT_LEN = 300;
 const MAX_GREP_FILE_BYTES = 512 * 1024;
 const GREP_BUDGET_MS = 2000;
-const BINARY_READ_CHUNK_BYTES = 64 * 1024;
+const READ_CHUNK_BYTES = 64 * 1024;
 
 /** 单文件二进制导入/导出上限：策略未声明 maxImportBytes（存量 config.json / 旧夹具）时回退 min(maxWorkspaceBytes, 16 MiB)。 */
 export function resolveMaxImportBytes(limits: SandboxLimits): number {
   return limits.maxImportBytes ?? Math.min(limits.maxWorkspaceBytes, 16_777_216);
 }
 
+function errCodeOf(err: unknown): string | undefined {
+  const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+  return typeof code === "string" ? code : undefined;
+}
+
 /** tmpfs 写满（ENOSPC）或超出磁盘配额（EDQUOT）：属可预期配额错误，不得冒泡为 500。 */
 function isStorageExhaustedError(err: unknown): boolean {
-  const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+  const code = errCodeOf(err);
   return code === "ENOSPC" || code === "EDQUOT";
 }
 
@@ -121,15 +128,74 @@ function isBinaryBuffer(buf: Buffer): boolean {
   return false;
 }
 
-/** 原子写：临时文件 + rename；data 为最终字节内容（文本由调用方先转 Buffer）。 */
-function atomicWriteFile(ws: SessionWorkspace, absPath: string, data: Buffer, manager: WorkspaceManager): number {
+type DirCheck = { ok: true } | { ok: false; code: "not_found" | "symlink_blocked"; message: string };
+
+/**
+ * 复核目录仍是工作区内的真实目录（收窄路径围栏校验与落盘之间的 TOCTOU 窗口）：
+ *   • lstat 必须是目录且不是符号链接：会话 UID 可在围栏放行后把任一层目录换成软链；
+ *   • realpath 必须仍在 canonicalRoot 内：祖先目录被换成指向 /run/sandbox/bin 或他会话目录的软链时，
+ *     直接父目录自身的 lstat 仍是普通目录，只有 realpath 能识破。
+ */
+function checkRealDirInsideRoot(dirPath: string, canonicalRoot: string, displayPath: string): DirCheck {
+  let st: Stats;
+  try {
+    st = lstatSync(dirPath);
+  } catch {
+    return { ok: false, code: "not_found", message: `目录不存在：${displayPath}` };
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    return { ok: false, code: "symlink_blocked", message: `目录已被替换为符号链接或不再是目录，拒绝写入：${displayPath}` };
+  }
+  let realDir: string;
+  try {
+    realDir = realpathSync(dirPath);
+  } catch {
+    return { ok: false, code: "not_found", message: `目录不存在：${displayPath}` };
+  }
+  if (realDir !== canonicalRoot && !realDir.startsWith(canonicalRoot + sep)) {
+    return { ok: false, code: "symlink_blocked", message: `目录真实路径超出工作区范围，拒绝写入：${displayPath}` };
+  }
+  return { ok: true };
+}
+
+function assertRealDirInsideRoot(dirPath: string, canonicalRoot: string, displayPath: string): void {
+  const check = checkRealDirInsideRoot(dirPath, canonicalRoot, displayPath);
+  if (!check.ok) {
+    throw new SandboxFsError(check.code, check.message);
+  }
+}
+
+/** 临时文件只以 O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW 新建：路径上预先埋下的软链或残留文件一律不被跟随、不被覆盖。 */
+function writeTmpFileExclusive(tmpPath: string, data: Buffer): void {
+  const fd = openSync(tmpPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeFileSync(fd, data);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * 原子写：逐级建目录并复核 → 复核父目录 → 独占新建临时文件 → 再复核父目录 → rename；data 为最终字节内容。
+ * 失败时仅在父目录仍可信的前提下清理临时文件，绝不经被替换的软链误删外部文件。
+ */
+function atomicWriteFile(
+  ws: SessionWorkspace,
+  absPath: string,
+  relPath: string,
+  data: Buffer,
+  manager: WorkspaceManager,
+): number {
+  const canonicalRoot = realpathSync(ws.dir);
   const parent = dirname(absPath);
   // 逐级建目录并对新目录对齐归属；tmpfs 写满时建目录同样报 ENOSPC，须并入配额错误而非 500
-  const relParent = relative(ws.dir, parent);
-  if (relParent && relParent !== ".") {
-    let cur = ws.dir;
-    for (const seg of relParent.split(/[/\\]+/).filter(Boolean)) {
+  const parentRel = relative(canonicalRoot, parent);
+  if (parentRel && parentRel !== ".") {
+    let cur = canonicalRoot;
+    let curRel = "";
+    for (const seg of parentRel.split(/[/\\]+/).filter(Boolean)) {
       cur = join(cur, seg);
+      curRel = curRel ? `${curRel}/${seg}` : seg;
       let existed = true;
       try {
         lstatSync(cur);
@@ -137,35 +203,47 @@ function atomicWriteFile(ws: SessionWorkspace, absPath: string, data: Buffer, ma
         existed = false;
       }
       if (!existed) {
+        let created = false;
         try {
           mkdirSync(cur, { mode: 0o700 });
+          created = true;
         } catch (err) {
-          if (isStorageExhaustedError(err)) {
-            throw new SandboxFsError("quota_exceeded", "沙盒临时存储空间不足，写入失败");
+          // 并发抢先创建（EEXIST）交给随后的复核裁决是否为软链；其余错误原样映射
+          if (errCodeOf(err) !== "EEXIST") {
+            if (isStorageExhaustedError(err)) {
+              throw new SandboxFsError("quota_exceeded", "沙盒临时存储空间不足，写入失败");
+            }
+            throw err;
           }
-          throw err;
         }
-        manager.alignOwnership(ws, cur);
+        if (created) {
+          manager.alignOwnership(ws, cur);
+        }
       }
+      assertRealDirInsideRoot(cur, canonicalRoot, curRel);
     }
   }
 
-  const buf = data;
+  const parentDisplay = parentRel && parentRel !== "." ? parentRel : ".";
   const tmpPath = join(parent, `.sb-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`);
   try {
-    writeFileSync(tmpPath, buf, { mode: 0o600 });
+    assertRealDirInsideRoot(parent, canonicalRoot, parentDisplay);
+    writeTmpFileExclusive(tmpPath, data);
     manager.alignOwnership(ws, tmpPath);
+    assertRealDirInsideRoot(parent, canonicalRoot, parentDisplay);
     renameSync(tmpPath, absPath);
   } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {}
+    if (checkRealDirInsideRoot(parent, canonicalRoot, parentDisplay).ok) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {}
+    }
     if (isStorageExhaustedError(err)) {
       throw new SandboxFsError("quota_exceeded", "沙盒临时存储空间不足，写入失败");
     }
     throw err;
   }
-  return buf.byteLength;
+  return data.byteLength;
 }
 
 export function sandboxReadFile(
@@ -175,10 +253,7 @@ export function sandboxReadFile(
 ): SandboxReadResult {
   const { absPath, relPath } = resolveWorkspacePath(wsDir, req.path, { allowMissing: false, allowDir: false });
   const maxFileBytes = Math.max(limits.maxScriptBytes * 8, 512 * 1024);
-  if (lstatSync(absPath).size > maxFileBytes) {
-    throw new SandboxFsError("quota_exceeded", `文件过大，超出读取上限（${maxFileBytes} 字节）`);
-  }
-  const raw = readFileSync(absPath);
+  const raw = readRegularTextBounded(absPath, relPath, maxFileBytes);
   if (isBinaryBuffer(raw)) {
     throw new SandboxFsError("binary_file", `不支持读取二进制文件：${relPath}`);
   }
@@ -245,7 +320,7 @@ export function sandboxWriteFile(
   }
   const { absPath, relPath } = resolveWorkspacePath(ws.dir, req.path, { allowMissing: true, allowDir: false });
   manager.assertWriteQuota(ws.dir, absPath, nextBytes);
-  const bytes = atomicWriteFile(ws, absPath, Buffer.from(req.content, "utf8"), manager);
+  const bytes = atomicWriteFile(ws, absPath, relPath, Buffer.from(req.content, "utf8"), manager);
   return { path: relPath, bytes };
 }
 
@@ -271,7 +346,7 @@ export function sandboxWriteBinaryFile(
   }
   const { absPath, relPath } = resolveWorkspacePath(ws.dir, req.path, { allowMissing: true, allowDir: false });
   manager.assertWriteQuota(ws.dir, absPath, req.data.byteLength);
-  const bytes = atomicWriteFile(ws, absPath, req.data, manager);
+  const bytes = atomicWriteFile(ws, absPath, relPath, req.data, manager);
   return { path: relPath, bytes };
 }
 
@@ -286,17 +361,16 @@ function isNonRegularOnDisk(absPath: string): boolean {
 }
 
 /**
- * 以 O_NOFOLLOW | O_NONBLOCK 打开并分块有界读取普通文件：
+ * 以 O_RDONLY | O_NOFOLLOW | O_NONBLOCK 打开并返回普通文件 fd（调用方负责 close）：
  *   • O_NOFOLLOW：最终分量在逐级校验之后被换成符号链接时打开失败（ELOOP → symlink_blocked）；
  *   • O_NONBLOCK：FIFO 等非普通文件不会在 open 阶段阻塞等待对端，随后由 fstat 拒绝；
- *   • 有界读取：读取过程中文件继续增长也不会超出 maxImportBytes。
+ * open 阶段按 errno 映射为 SandboxFsError，特殊文件的无名错误按磁盘类型兜底，不冒泡 500。
  */
-function readRegularFileBounded(absPath: string, relPath: string, maxBytes: number): Buffer {
-  let fd: number;
+function openRegularFileNoFollow(absPath: string, relPath: string): number {
   try {
-    fd = openSync(absPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    return openSync(absPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (err) {
-    const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+    const code = errCodeOf(err);
     if (code === "ELOOP") {
       throw new SandboxFsError("symlink_blocked", `禁止访问符号链接：${relPath}`);
     }
@@ -322,23 +396,31 @@ function readRegularFileBounded(absPath: string, relPath: string, maxBytes: numb
     }
     throw err;
   }
+}
+
+/**
+ * 打开后由 fstat 复核为普通文件并分块有界读取：读取过程中文件继续增长也不会超出 maxBytes；
+ * 超限统一抛 quota_exceeded，文案由调用方按端点给出（tooLargeMessage）。
+ */
+function readRegularBounded(absPath: string, relPath: string, maxBytes: number, tooLargeMessage: string): Buffer {
+  const fd = openRegularFileNoFollow(absPath, relPath);
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) {
       throw new SandboxFsError("bad_path", `只支持读取普通文件：${relPath}`);
     }
     if (st.size > maxBytes) {
-      throw new SandboxFsError("quota_exceeded", `文件过大，超出二进制读取上限（${maxBytes} 字节）`);
+      throw new SandboxFsError("quota_exceeded", tooLargeMessage);
     }
     const chunks: Buffer[] = [];
     let total = 0;
-    const chunk = Buffer.allocUnsafe(BINARY_READ_CHUNK_BYTES);
+    const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
     for (;;) {
       const n = readSync(fd, chunk, 0, chunk.length, null);
       if (n <= 0) break;
       total += n;
       if (total > maxBytes) {
-        throw new SandboxFsError("quota_exceeded", `文件过大，超出二进制读取上限（${maxBytes} 字节）`);
+        throw new SandboxFsError("quota_exceeded", tooLargeMessage);
       }
       chunks.push(Buffer.from(chunk.subarray(0, n)));
     }
@@ -346,6 +428,19 @@ function readRegularFileBounded(absPath: string, relPath: string, maxBytes: numb
   } finally {
     closeSync(fd);
   }
+}
+
+/** 原生二进制端点的有界读取（上限 maxImportBytes）。 */
+function readRegularFileBounded(absPath: string, relPath: string, maxBytes: number): Buffer {
+  return readRegularBounded(absPath, relPath, maxBytes, `文件过大，超出二进制读取上限（${maxBytes} 字节）`);
+}
+
+/**
+ * 文本端点（read / edit / grep）共用的有界读取：与二进制端点同一 open 路径（O_NOFOLLOW | O_NONBLOCK）+ fstat 复核，
+ * 最终分量软链不跟随、FIFO / socket 不阻塞，超限抛 quota_exceeded；limitLabel 用于超限文案（读取 / 编辑）。
+ */
+export function readRegularTextBounded(absPath: string, relPath: string, maxBytes: number, limitLabel = "读取"): Buffer {
+  return readRegularBounded(absPath, relPath, maxBytes, `文件过大，超出${limitLabel}上限（${maxBytes} 字节）`);
 }
 
 /** 原生二进制读取：路径围栏 + 普通文件校验 + 单文件 maxImportBytes 封顶，返回原始字节。 */
@@ -372,10 +467,7 @@ export function sandboxEditFile(
     throw new SandboxFsError("bad_path", "newText 必须是字符串");
   }
   const { absPath, relPath } = resolveWorkspacePath(ws.dir, req.path, { allowMissing: false, allowDir: false });
-  if (lstatSync(absPath).size > limits.maxScriptBytes) {
-    throw new SandboxFsError("quota_exceeded", `文件过大，超出编辑上限（${limits.maxScriptBytes} 字节）`);
-  }
-  const raw = readFileSync(absPath);
+  const raw = readRegularTextBounded(absPath, relPath, limits.maxScriptBytes, "编辑");
   if (isBinaryBuffer(raw)) {
     throw new SandboxFsError("binary_file", `不支持编辑二进制文件：${relPath}`);
   }
@@ -395,7 +487,7 @@ export function sandboxEditFile(
     throw new SandboxFsError("quota_exceeded", `编辑后单文件大小超过上限（${limits.maxScriptBytes} 字节）`);
   }
   manager.assertWriteQuota(ws.dir, absPath, nextBytes);
-  const bytes = atomicWriteFile(ws, absPath, Buffer.from(updated, "utf8"), manager);
+  const bytes = atomicWriteFile(ws, absPath, relPath, Buffer.from(updated, "utf8"), manager);
   return { path: relPath, replacements: count, bytes };
 }
 
@@ -478,8 +570,9 @@ export function sandboxGrepFiles(
 
     let raw: Buffer;
     try {
-      raw = readFileSync(file.absPath);
+      raw = readRegularTextBounded(file.absPath, file.relPath, MAX_GREP_FILE_BYTES);
     } catch {
+      // 遍历后被换成软链 / 非普通文件、超限或读失败：一律跳过，不中断扫描
       continue;
     }
     if (isBinaryBuffer(raw)) continue;
