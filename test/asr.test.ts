@@ -1,0 +1,675 @@
+/**
+ * Task 3：统一 ASR 底座单测（src/asr.ts）。
+ *
+ * 全部注入 mock fetch / mock 探测与转码实现，不依赖本机 ffmpeg、不发真实外网请求：
+ *  - 魔数识别（wav / mp3 ID3 与 MPEG sync / ogg / flac / m4a / amr / silk）与纯 JS WAV 时长解析；
+ *  - 协议请求形状：<baseUrl>/chat/completions、Bearer 鉴权、仅单条 user input_audio 消息（绝无 system 消息）、
+ *    asr_options.enable_itn 严格取自 config.enableItn、language 入参覆盖配置；
+ *  - 输出清洗（零宽 / bidi / 控制字符、按码点截断）与空语音 empty 标记；
+ *  - 严格时长校验（无绕过、不静默截断）：超 12 MiB 拒绝、WAV / 探测时长超限拒绝、探测失败必落转码复核；
+ *  - ffmpeg / ffprobe 参数白名单（-protocol_whitelist file,pipe、-enable_drefs 0、-use_absolute_path 0、无 -t）
+ *    与临时目录在异常时必被清理；
+ *  - 错误与安全边界：no_key 零请求、silk 快速失败、HTTP 错误体脱敏、超限响应 bad_response、超时、网络异常、
+ *    AbortSignal 取消（排队中 / 进行中）原样抛 AbortError、并发信号量严格封顶。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AsrModelConfig } from "../src/model/config.ts";
+import {
+  AsrUnavailableError,
+  buildFfmpegToMp3Args,
+  buildFfmpegToWavArgs,
+  buildFfprobeArgs,
+  createAsrClient,
+  sniffAudioFormat,
+  wavDurationSeconds,
+  type AsrUsageEvent,
+} from "../src/asr.ts";
+
+const TEST_KEY = "sk-asr-secret-test-0123456789abcdef";
+const MIB = 1024 * 1024;
+
+function makeConfig(overrides: Partial<AsrModelConfig> = {}): AsrModelConfig {
+  return {
+    provider: "qwen-token-plan-cn",
+    modelId: "qwen-audio-3.0-asr-flash",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    apiKey: TEST_KEY,
+    enableItn: true,
+    ...overrides,
+  };
+}
+
+interface WavSpec {
+  sampleRate?: number;
+  channels?: number;
+  bits?: number;
+  seconds?: number;
+}
+
+/** 构造 44 字节标准头的 PCM WAV。 */
+function makeWav(spec: WavSpec = {}): Buffer {
+  const sampleRate = spec.sampleRate ?? 16000;
+  const channels = spec.channels ?? 1;
+  const bits = spec.bits ?? 16;
+  const bytesPerSecond = sampleRate * channels * (bits / 8);
+  const dataBytes = Math.ceil((spec.seconds ?? 3) * bytesPerSecond);
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + dataBytes, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(bytesPerSecond, 28);
+  header.writeUInt16LE((channels * bits) / 8, 32);
+  header.writeUInt16LE(bits, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(dataBytes, 40);
+  return Buffer.concat([header, Buffer.alloc(dataBytes)]);
+}
+
+function withMagic(magic: string | Uint8Array | readonly number[], fill = 64): Uint8Array {
+  const head =
+    typeof magic === "string" ? Uint8Array.from(magic, (c) => c.charCodeAt(0)) : Uint8Array.from(magic as ArrayLike<number>);
+  const out = new Uint8Array(head.byteLength + fill);
+  out.set(head, 0);
+  for (let i = head.byteLength; i < out.byteLength; i++) out[i] = (i * 7) & 0xff;
+  return out;
+}
+
+function makeTempRoot(): string {
+  return mkdtempSync(join(tmpdir(), "yg-asr-test-"));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface RecordedCall {
+  url: string;
+  method: string;
+  headers: Headers;
+  body: {
+    model: string;
+    messages: { role: string; content: unknown }[];
+    stream?: boolean;
+    asr_options?: Record<string, unknown>;
+  };
+  signal: AbortSignal | null | undefined;
+}
+
+function recordFetch(
+  responder: (call: RecordedCall) => Response | Promise<Response>,
+): { calls: RecordedCall[]; fetchImpl: typeof fetch } {
+  const calls: RecordedCall[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const call: RecordedCall = {
+      url: String(input),
+      method: init?.method ?? "GET",
+      headers: new Headers(init?.headers),
+      body: init?.body ? (JSON.parse(String(init.body)) as RecordedCall["body"]) : undefined!,
+      signal: init?.signal,
+    };
+    calls.push(call);
+    return await responder(call);
+  };
+  return { calls, fetchImpl };
+}
+
+function okResponse(content: unknown, usage?: Record<string, number>): Response {
+  return new Response(
+    JSON.stringify({ choices: [{ message: { role: "assistant", content } }], ...(usage ? { usage } : {}) }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
+function inputAudioOf(call: RecordedCall): { data: string; format: string } {
+  const message = call.body.messages[0]!;
+  assert.equal(message.role, "user");
+  assert.ok(Array.isArray(message.content));
+  const part = (message.content as { type: string; input_audio?: unknown }[])[0]!;
+  assert.equal(part.type, "input_audio");
+  return part.input_audio as { data: string; format: string };
+}
+
+async function assertUnavailable(promise: Promise<unknown>, reason: string): Promise<AsrUnavailableError> {
+  let captured: AsrUnavailableError | undefined;
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof AsrUnavailableError, `应为 AsrUnavailableError，实际 ${String(error)}`);
+    assert.equal(error.reason, reason);
+    captured = error;
+    return true;
+  });
+  return captured!;
+}
+
+test("sniffAudioFormat 按魔数识别常见音频容器，未知二进制返回 null", () => {
+  assert.equal(sniffAudioFormat(makeWav()), "wav");
+  assert.equal(sniffAudioFormat(withMagic("ID3\x04\x00\x00\x00\x00\x00\x00")), "mp3");
+  assert.equal(sniffAudioFormat(withMagic([0xff, 0xfb, 0x90, 0x64])), "mp3");
+  assert.equal(sniffAudioFormat(withMagic([0xff, 0xf1, 0x50, 0x80])), "aac", "ADTS AAC（layer 位为 00）与 MP3 帧头区分");
+  assert.equal(sniffAudioFormat(withMagic("OggS\x00\x02")), "ogg");
+  assert.equal(sniffAudioFormat(withMagic("fLaC")), "flac");
+  assert.equal(sniffAudioFormat(withMagic([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20])), "m4a");
+  assert.equal(sniffAudioFormat(withMagic("#!AMR\n")), "amr");
+  assert.equal(sniffAudioFormat(withMagic("#!SILK_V3")), "silk");
+  assert.equal(sniffAudioFormat(withMagic("\x02#!SILK_V3")), "silk");
+  assert.equal(sniffAudioFormat(withMagic("\x00\x00\x01\xba")), null);
+  assert.equal(sniffAudioFormat(new Uint8Array(0)), null);
+});
+
+test("sniffAudioFormat 魔数无法识别时才采纳格式提示，魔数优先于提示", () => {
+  const unknown = withMagic([0x01, 0x02, 0x03, 0x04]);
+  assert.equal(sniffAudioFormat(unknown, "mp3"), "mp3");
+  assert.equal(sniffAudioFormat(unknown, ".WAV"), "wav");
+  assert.equal(sniffAudioFormat(unknown, "audio/x-m4a"), "m4a");
+  assert.equal(sniffAudioFormat(unknown, "xyz"), null);
+  assert.equal(sniffAudioFormat(makeWav(), "mp3"), "wav", "魔数优先于提示");
+});
+
+test("wavDurationSeconds 精确解析 16kHz 单声道 16-bit PCM 时长，畸形 WAV 返回 undefined", () => {
+  assert.equal(wavDurationSeconds(makeWav({ seconds: 3 })), 3);
+  assert.equal(wavDurationSeconds(makeWav({ sampleRate: 48000, channels: 2, bits: 24, seconds: 2.5 })), 2.5);
+  assert.equal(wavDurationSeconds(makeWav({ seconds: 0 })), 0);
+
+  const truncated = makeWav({ seconds: 1 }).subarray(0, 100);
+  assert.equal(wavDurationSeconds(truncated), (100 - 44) / 32000, "data 块被截断时按实际字节计算");
+
+  assert.equal(wavDurationSeconds(withMagic("RIFX")), undefined);
+  assert.equal(wavDurationSeconds(withMagic("RIFF\x00\x00\x00\x00WAVE")), undefined, "缺 fmt / data 块");
+  assert.equal(wavDurationSeconds(new Uint8Array(0)), undefined);
+
+  const noData = Buffer.from(makeWav({ seconds: 1 }));
+  noData.write("junk", 36);
+  assert.equal(wavDurationSeconds(noData), undefined, "没有 data 块");
+});
+
+test("合法 WAV 零转码直传：URL、Bearer、单条 user input_audio、enable_itn 严格取自配置、解析 usage", async () => {
+  const wav = makeWav({ seconds: 2 });
+  const { calls, fetchImpl } = recordFetch(() =>
+    okResponse("你好，世界", { prompt_tokens: 120, completion_tokens: 7, total_tokens: 127 }),
+  );
+  const usage: AsrUsageEvent[] = [];
+  const client = createAsrClient(makeConfig({ baseUrl: "https://asr.example.com/v1/" }), {
+    fetchImpl,
+    onUsage: (event) => usage.push(event),
+  });
+
+  const result = await client.transcribeAudio({ bytes: wav });
+
+  assert.equal(result.text, "你好，世界");
+  assert.equal(result.empty, false);
+  assert.equal(result.format, "wav");
+  assert.equal(result.durationSeconds, 2);
+  assert.equal(result.promptTokens, 120);
+  assert.equal(result.completionTokens, 7);
+  assert.equal(result.totalTokens, 127);
+  assert.ok(result.latencyMs >= 0);
+
+  assert.equal(calls.length, 1);
+  const call = calls[0]!;
+  assert.equal(call.url, "https://asr.example.com/v1/chat/completions");
+  assert.equal(call.method, "POST");
+  assert.equal(call.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(call.headers.get("content-type"), "application/json");
+  assert.equal(call.body.model, "qwen-audio-3.0-asr-flash");
+  assert.equal(call.body.stream, false);
+  assert.deepEqual(call.body.messages.map((m) => m.role), ["user"], "只有一条 user 消息，绝无 system 消息");
+  const audio = inputAudioOf(call);
+  assert.equal(audio.format, "wav");
+  assert.ok(audio.data.startsWith("data:audio/wav;base64,"));
+  assert.equal(audio.data.slice("data:audio/wav;base64,".length), Buffer.from(wav).toString("base64"));
+
+  assert.deepEqual(call.body.asr_options, { enable_itn: true });
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0]!.provider, "qwen-token-plan-cn");
+  assert.equal(usage[0]!.modelId, "qwen-audio-3.0-asr-flash");
+  assert.equal(usage[0]!.format, "wav");
+  assert.equal(usage[0]!.durationSeconds, 2);
+  assert.equal(usage[0]!.totalTokens, 127);
+  assert.equal(usage[0]!.promptTokens, 120);
+  assert.equal(usage[0]!.completionTokens, 7);
+});
+
+test("baseUrl 已以 /chat/completions 结尾时不重复拼接", async () => {
+  const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+  const client = createAsrClient(makeConfig({ baseUrl: "https://asr.example.com/v1/chat/completions/" }), { fetchImpl });
+  await client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) });
+  assert.equal(calls[0]!.url, "https://asr.example.com/v1/chat/completions");
+});
+
+test("asr_options.enable_itn 严格反映 config.enableItn=false，language 入参覆盖配置", async () => {
+  const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+  const client = createAsrClient(makeConfig({ enableItn: false, language: "zh" }), { fetchImpl });
+  await client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) });
+  assert.deepEqual(calls[0]!.body.asr_options, { enable_itn: false, language: "zh" });
+
+  await client.transcribeAudio({ bytes: makeWav({ seconds: 1 }), language: "en" });
+  assert.deepEqual(calls[1]!.body.asr_options, { enable_itn: false, language: "en" }, "入参覆盖配置");
+
+  const noLang = createAsrClient(makeConfig({ enableItn: false }), { fetchImpl });
+  await noLang.transcribeAudio({ bytes: makeWav({ seconds: 1 }) });
+  assert.deepEqual(calls[2]!.body.asr_options, { enable_itn: false }, "无 language 时整个键省略");
+});
+
+test("响应 content 兼容 [{ type: text, text }] 数组形态，onUsage 抛错不影响主返回", async () => {
+  const { fetchImpl } = recordFetch(() =>
+    okResponse([{ type: "text", text: "数组形态" }, { type: "ignore" }], { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 }),
+  );
+  const client = createAsrClient(makeConfig(), {
+    fetchImpl,
+    onUsage: () => {
+      throw new Error("记账失败");
+    },
+  });
+  const result = await client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) });
+  assert.equal(result.text, "数组形态");
+  assert.equal(result.totalTokens, 4);
+  assert.equal(result.completionTokens, 1);
+});
+
+test("返回正文经 sanitizeExternalText 清洗并按 maxChars 码点截断，纯空白返回 empty", async () => {
+  const { fetchImpl } = recordFetch(() => okResponse("你\u200B好\u202E，\u2060世\x01\x02界"));
+  const client = createAsrClient(makeConfig(), { fetchImpl });
+  assert.equal((await client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) })).text, "你好，世 界");
+
+  const { fetchImpl: fetch2 } = recordFetch(() => okResponse("你\u200B好\u202E，世界"));
+  const client2 = createAsrClient(makeConfig(), { fetchImpl: fetch2 });
+  assert.equal((await client2.transcribeAudio({ bytes: makeWav({ seconds: 1 }), maxChars: 3 })).text, "你好，");
+
+  const { fetchImpl: fetch3 } = recordFetch(() => okResponse("  \u200B \n\x07 "));
+  const client3 = createAsrClient(makeConfig(), { fetchImpl: fetch3 });
+  const empty = await client3.transcribeAudio({ bytes: makeWav({ seconds: 1 }) });
+  assert.equal(empty.text, "");
+  assert.equal(empty.empty, true);
+});
+
+test("apiKey 为空直接抛 no_key 且不调 fetch；silk 魔数快速失败 unsupported_format", async () => {
+  const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+  const noKey = createAsrClient(makeConfig({ apiKey: "  " }), { fetchImpl });
+  await assertUnavailable(noKey.transcribeAudio({ bytes: makeWav({ seconds: 1 }) }), "no_key");
+
+  const silk = createAsrClient(makeConfig(), { fetchImpl });
+  await assertUnavailable(silk.transcribeAudio({ bytes: withMagic("\x02#!SILK_V3") }), "unsupported_format");
+  await assertUnavailable(silk.transcribeAudio({ bytes: withMagic("#!SILK_V3") }), "unsupported_format");
+  assert.equal(calls.length, 0);
+});
+
+test("原始字节超 12 MiB 抛 too_large；未知魔数抛 unsupported_format", async () => {
+  const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+  const client = createAsrClient(makeConfig(), { fetchImpl });
+  const huge = new Uint8Array(12 * MIB + 1);
+  huge.set([0x49, 0x44, 0x33], 0);
+  await assertUnavailable(client.transcribeAudio({ bytes: huge }), "too_large");
+  await assertUnavailable(client.transcribeAudio({ bytes: withMagic([0x01, 0x02, 0x03, 0x04]) }), "unsupported_format");
+  assert.equal(calls.length, 0);
+});
+
+test("WAV 时长超 maxSeconds 直接 too_long；提高上限后零转码透传", async () => {
+  const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+  const probeCalls: string[] = [];
+  const client = createAsrClient(makeConfig(), {
+    fetchImpl,
+    probeDurationImpl: async (path) => {
+      probeCalls.push(path);
+      return 999;
+    },
+  });
+  const longWav = makeWav({ seconds: 61 });
+  await assertUnavailable(client.transcribeAudio({ bytes: longWav }), "too_long");
+  assert.equal(probeCalls.length, 0, "WAV 时长可解时纯 JS 判定，不探测");
+  assert.equal(calls.length, 0);
+
+  const result = await client.transcribeAudio({ bytes: longWav, maxSeconds: 90 });
+  assert.equal(result.durationSeconds, 61);
+  assert.equal(inputAudioOf(calls[0]!).format, "wav");
+  assert.equal(probeCalls.length, 0);
+});
+
+test("MP3 经探测时长超限抛 too_long 且不转码；探测失败不绕过，转码 WAV 复核超限仍 too_long", async () => {
+  const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+  const mp3 = withMagic("ID3\x04\x00\x00\x00\x00\x00\x00");
+  let probed: number | undefined = 61;
+  let transcodeCalls = 0;
+  const client = createAsrClient(makeConfig(), {
+    fetchImpl,
+    probeDurationImpl: async () => probed,
+    transcodeImpl: async (_input, output) => {
+      transcodeCalls++;
+      writeFileSyncCompat(output, makeWav({ seconds: 61 }));
+    },
+  });
+
+  await assertUnavailable(client.transcribeAudio({ bytes: mp3 }), "too_long");
+  assert.equal(transcodeCalls, 0, "探测明确超限时直接拒绝，不转码");
+
+  probed = undefined;
+  await assertUnavailable(client.transcribeAudio({ bytes: mp3 }), "too_long");
+  assert.equal(transcodeCalls, 1, "探测失败必落转码以实测 WAV 时长复核");
+  assert.equal(calls.length, 0);
+});
+
+test("MP3 探测失败转码后输出合规 WAV，则按 WAV 发送请求", async () => {
+  const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+  const outWav = makeWav({ seconds: 4 });
+  const client = createAsrClient(makeConfig(), {
+    fetchImpl,
+    probeDurationImpl: async () => undefined,
+    transcodeImpl: async (_input, output) => writeFileSyncCompat(output, outWav),
+  });
+  const result = await client.transcribeAudio({ bytes: withMagic("ID3\x04\x00"), formatHint: "mp3" });
+  assert.equal(result.format, "wav");
+  assert.equal(result.durationSeconds, 4);
+  const audio = inputAudioOf(calls[0]!);
+  assert.equal(audio.format, "wav");
+  assert.ok(audio.data.startsWith("data:audio/wav;base64,"));
+  assert.equal(audio.data.slice("data:audio/wav;base64,".length), Buffer.from(outWav).toString("base64"));
+});
+
+test("amr / ogg 走 ffprobe + ffmpeg 转 WAV 再发请求；临时目录成功与异常后均被清理", async () => {
+  const tempRoot = makeTempRoot();
+  try {
+    const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+    const probed: string[] = [];
+    const transcoded: { input: string; output: string }[] = [];
+    const outWav = makeWav({ seconds: 5 });
+    const client = createAsrClient(makeConfig(), {
+      fetchImpl,
+      tempRoot,
+      probeDurationImpl: async (path) => {
+        probed.push(path);
+        return 5;
+      },
+      transcodeImpl: async (input, output) => {
+        transcoded.push({ input, output });
+        writeFileSyncCompat(output, outWav);
+      },
+    });
+
+    const ogg = withMagic("OggS\x00\x02");
+    const amr = withMagic("#!AMR\n");
+    const r1 = await client.transcribeAudio({ bytes: ogg });
+    const r2 = await client.transcribeAudio({ bytes: amr });
+    assert.equal(r1.format, "wav");
+    assert.equal(r1.durationSeconds, 5);
+    assert.equal(r2.format, "wav");
+    assert.equal(probed.length, 2);
+    assert.ok(probed[0]!.includes(join(tempRoot, "yg-asr-")), "输入落在独立 mkdtemp 目录");
+    assert.ok(probed[0]!.endsWith(".ogg"));
+    assert.ok(probed[1]!.endsWith(".amr"));
+    assert.equal(transcoded.length, 2);
+    assert.ok(transcoded[0]!.output.endsWith(".wav"));
+    assert.equal(inputAudioOf(calls[0]!).format, "wav");
+    assert.deepEqual(readdirSync(tempRoot), [], "成功路径临时目录已清理");
+
+    // 异常路径：转码实现抛错 → transcode_failed，目录仍被清理
+    const failing = createAsrClient(makeConfig(), {
+      fetchImpl,
+      tempRoot,
+      probeDurationImpl: async () => 3,
+      transcodeImpl: async () => {
+        throw new Error("ffmpeg boom");
+      },
+    });
+    await assertUnavailable(failing.transcribeAudio({ bytes: ogg }), "transcode_failed");
+    assert.deepEqual(readdirSync(tempRoot), [], "异常路径临时目录已清理");
+
+    // 转码输出不是合法 WAV → transcode_failed
+    const garbage = createAsrClient(makeConfig(), {
+      fetchImpl,
+      tempRoot,
+      probeDurationImpl: async () => 3,
+      transcodeImpl: async (_input, output) => writeFileSyncCompat(output, withMagic("junk")),
+    });
+    await assertUnavailable(garbage.transcribeAudio({ bytes: ogg }), "transcode_failed");
+    assert.deepEqual(readdirSync(tempRoot), []);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("其它格式探测明确超限直接 too_long 不转码", async () => {
+  const { fetchImpl } = recordFetch(() => okResponse("ok"));
+  let transcodeCalls = 0;
+  const client = createAsrClient(makeConfig(), {
+    fetchImpl,
+    probeDurationImpl: async () => 75,
+    transcodeImpl: async () => {
+      transcodeCalls++;
+    },
+  });
+  await assertUnavailable(client.transcribeAudio({ bytes: withMagic("OggS") }), "too_long");
+  assert.equal(transcodeCalls, 0);
+});
+
+test("超 7 MiB 的合规 WAV 先转码：输出 WAV 仍超 7 MiB 则压 64kbps MP3，MP3 仍超限抛 too_large", async () => {
+  const bigWav = makeWav({ sampleRate: 48000, channels: 2, seconds: 41 });
+  assert.ok(bigWav.byteLength > 7 * MIB);
+  const mp3Payload = withMagic("ID3\x04\x00");
+
+  const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+  const outputs: string[] = [];
+  const client = createAsrClient(makeConfig(), {
+    fetchImpl,
+    probeDurationImpl: async () => 41,
+    transcodeImpl: async (_input, output) => {
+      outputs.push(output);
+      writeFileSyncCompat(output, output.endsWith(".mp3") ? mp3Payload : bigWav);
+    },
+  });
+  const result = await client.transcribeAudio({ bytes: withMagic("OggS") });
+  assert.equal(result.format, "mp3");
+  assert.equal(result.durationSeconds, 41);
+  assert.deepEqual(outputs.map((p) => p.slice(-4)), [".wav", ".mp3"]);
+  const audio = inputAudioOf(calls[0]!);
+  assert.equal(audio.format, "mp3");
+  assert.ok(audio.data.startsWith("data:audio/mpeg;base64,"));
+  assert.equal(audio.data.slice("data:audio/mpeg;base64,".length), Buffer.from(mp3Payload).toString("base64"));
+
+  const stillBig = new Uint8Array(7 * MIB + 1);
+  stillBig.set([0x49, 0x44, 0x33], 0);
+  const { fetchImpl: fetch2 } = recordFetch(() => okResponse("ok"));
+  const client2 = createAsrClient(makeConfig(), {
+    fetchImpl: fetch2,
+    probeDurationImpl: async () => 41,
+    transcodeImpl: async (_input, output) => {
+      writeFileSyncCompat(output, output.endsWith(".mp3") ? stillBig : bigWav);
+    },
+  });
+  await assertUnavailable(client2.transcribeAudio({ bytes: withMagic("OggS") }), "too_large");
+  assert.equal(calls.length, 1);
+});
+
+test("畸形 WAV（算不出时长）落 ffprobe/转码校验", async () => {
+  const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
+  const probed: string[] = [];
+  const outWav = makeWav({ seconds: 2 });
+  const client = createAsrClient(makeConfig(), {
+    fetchImpl,
+    probeDurationImpl: async (path) => {
+      probed.push(path);
+      return 2;
+    },
+    transcodeImpl: async (_input, output) => writeFileSyncCompat(output, outWav),
+  });
+  const malformed = Buffer.from(makeWav({ seconds: 1 }));
+  malformed.write("junk", 36);
+  assert.equal(wavDurationSeconds(malformed), undefined);
+
+  const result = await client.transcribeAudio({ bytes: malformed });
+  assert.equal(probed.length, 1);
+  assert.equal(result.format, "wav");
+  assert.equal(result.durationSeconds, 2);
+  assert.equal(inputAudioOf(calls[0]!).format, "wav");
+});
+
+test("ffprobe / ffmpeg 参数强制安全白名单且不含 -t 静默截断", () => {
+  const probe = buildFfprobeArgs("/tmp/in.ogg");
+  assert.deepEqual(sliceFlag(probe, "-protocol_whitelist"), ["file,pipe"]);
+  assert.deepEqual(sliceFlag(probe, "-enable_drefs"), ["0"]);
+  assert.deepEqual(sliceFlag(probe, "-use_absolute_path"), ["0"]);
+  assert.equal(probe.includes("-t"), false);
+  assert.ok(probe.includes("-show_entries"));
+  assert.equal(probe.at(-1), "/tmp/in.ogg");
+
+  for (const args of [buildFfmpegToWavArgs("/tmp/in.amr", "/tmp/out.wav"), buildFfmpegToMp3Args("/tmp/out.wav", "/tmp/out.mp3")]) {
+    assert.deepEqual(sliceFlag(args, "-protocol_whitelist"), ["file,pipe"]);
+    assert.deepEqual(sliceFlag(args, "-enable_drefs"), ["0"]);
+    assert.deepEqual(sliceFlag(args, "-use_absolute_path"), ["0"]);
+    assert.equal(args.includes("-t"), false, "不传 -t，严禁静默截断");
+    assert.deepEqual(sliceFlag(args, "-fs"), ["20M"]);
+    assert.ok(args.includes("-nostdin"));
+    assert.ok(args.includes("-i"));
+  }
+  const toWav = buildFfmpegToWavArgs("/tmp/in.amr", "/tmp/out.wav");
+  assert.deepEqual(sliceFlag(toWav, "-ar"), ["16000"]);
+  assert.deepEqual(sliceFlag(toWav, "-ac"), ["1"]);
+  assert.deepEqual(sliceFlag(toWav, "-acodec"), ["pcm_s16le"]);
+  assert.equal(toWav.at(-1), "/tmp/out.wav");
+  const toMp3 = buildFfmpegToMp3Args("/tmp/out.wav", "/tmp/out.mp3");
+  assert.deepEqual(sliceFlag(toMp3, "-b:a"), ["64k"]);
+  assert.equal(toMp3.at(-1), "/tmp/out.mp3");
+});
+
+function sliceFlag(args: readonly string[], flag: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === flag) out.push(args[i + 1]!);
+  }
+  return out;
+}
+
+function writeFileSyncCompat(path: string, data: Uint8Array): void {
+  writeFileSync(path, data);
+}
+
+test("转码超时按 transcode_failed 处理；外部取消在转码阶段原样抛 AbortError", async () => {
+  const { fetchImpl } = recordFetch(() => okResponse("ok"));
+  const hanging: AsrTranscodeImplLike = async (_input, _output, signal) => {
+    await new Promise<void>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  };
+  const slow = createAsrClient(makeConfig(), {
+    fetchImpl,
+    probeDurationImpl: async () => 3,
+    transcodeImpl: hanging,
+    transcodeTimeoutMs: 20,
+  });
+  await assertUnavailable(slow.transcribeAudio({ bytes: withMagic("OggS") }), "transcode_failed");
+
+  const controller = new AbortController();
+  const abortable = createAsrClient(makeConfig(), {
+    fetchImpl,
+    probeDurationImpl: async () => 3,
+    transcodeImpl: hanging,
+  });
+  const pending = abortable.transcribeAudio({ bytes: withMagic("OggS") }, controller.signal);
+  await sleep(5);
+  controller.abort();
+  await assert.rejects(pending, (error: unknown) => (error as Error).name === "AbortError");
+});
+
+type AsrTranscodeImplLike = (inputPath: string, outputPath: string, signal: AbortSignal) => Promise<void>;
+
+test("上游 HTTP 500 回显 apiKey 时错误消息双遍脱敏，不含明文 key", async () => {
+  const { fetchImpl } = recordFetch(
+    () =>
+      new Response(
+        JSON.stringify({ error: { message: `bad key ${TEST_KEY}\u200B Authorization: Bearer ${TEST_KEY}` } }),
+        { status: 500, headers: { "content-type": "application/json" } },
+      ),
+  );
+  const client = createAsrClient(makeConfig(), { fetchImpl });
+  const err = await assertUnavailable(client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) }), "http_error");
+  assert.match(err.message, /HTTP 500/);
+  assert.equal(err.message.includes(TEST_KEY), false, "不含明文 key");
+  assert.equal(err.message.includes("\u200B"), false, "零宽字符被清洗");
+  assert.ok(err.message.includes("***"), "通用凭证形态也被掩码");
+});
+
+test("响应体超 2 MiB、非法 JSON、缺 choices 均 bad_response", async () => {
+  const big = recordFetch(() => new Response("x".repeat(2 * MIB + 1), { status: 200 }));
+  await assertUnavailable(createAsrClient(makeConfig(), { fetchImpl: big.fetchImpl }).transcribeAudio({ bytes: makeWav({ seconds: 1 }) }), "bad_response");
+
+  const notJson = recordFetch(() => new Response("<html>oops</html>", { status: 200 }));
+  await assertUnavailable(createAsrClient(makeConfig(), { fetchImpl: notJson.fetchImpl }).transcribeAudio({ bytes: makeWav({ seconds: 1 }) }), "bad_response");
+
+  const noChoices = recordFetch(() => new Response(JSON.stringify({ choices: [] }), { status: 200 }));
+  await assertUnavailable(createAsrClient(makeConfig(), { fetchImpl: noChoices.fetchImpl }).transcribeAudio({ bytes: makeWav({ seconds: 1 }) }), "bad_response");
+});
+
+test("请求超时抛 timeout；网络异常脱敏后抛 network", async () => {
+  const hanging: typeof fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+    });
+  await assertUnavailable(
+    createAsrClient(makeConfig(), { fetchImpl: hanging, timeoutMs: 20 }).transcribeAudio({ bytes: makeWav({ seconds: 1 }) }),
+    "timeout",
+  );
+
+  const { fetchImpl } = recordFetch(() => {
+    throw new Error(`ECONNREFUSED ${TEST_KEY}`);
+  });
+  const client = createAsrClient(makeConfig(), { fetchImpl });
+  await assert.rejects(client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) }), (error: unknown) => {
+    assert.ok(error instanceof AsrUnavailableError);
+    assert.equal(error.reason, "network");
+    assert.equal(error.message.includes(TEST_KEY), false);
+    return true;
+  });
+});
+
+test("外部 AbortSignal 取消：请求进行中与信号量排队中均原样抛 AbortError", async () => {
+  const hanging: typeof fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+    });
+  const client = createAsrClient(makeConfig(), { fetchImpl: hanging, maxConcurrency: 1, timeoutMs: 5_000 });
+
+  // 进行中
+  const inFlight = new AbortController();
+  const first = client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) }, inFlight.signal);
+  await sleep(5);
+  inFlight.abort();
+  await assert.rejects(first, (error: unknown) => error === inFlight.signal.reason);
+
+  // 排队中：第一条占住唯一名额并挂起，第二条排队后取消
+  const holder = new AbortController();
+  const holderCall = client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) }, holder.signal);
+  holderCall.catch(() => undefined);
+  await sleep(5);
+  const queued = new AbortController();
+  const second = client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) }, queued.signal);
+  await sleep(5);
+  queued.abort();
+  await assert.rejects(second, (error: unknown) => error === queued.signal.reason);
+  holder.abort();
+  await assert.rejects(holderCall, (error: unknown) => error === holder.signal.reason);
+});
+
+test("maxConcurrency: 2 下并发 4 个请求，同时在途数严格 <= 2 且全部成功", async () => {
+  let inFlight = 0;
+  let peak = 0;
+  const { fetchImpl } = recordFetch(async () => {
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    await sleep(15);
+    inFlight--;
+    return okResponse("ok");
+  });
+  const client = createAsrClient(makeConfig(), { fetchImpl, maxConcurrency: 2 });
+  const results = await Promise.all(
+    Array.from({ length: 4 }, () => client.transcribeAudio({ bytes: makeWav({ seconds: 1 }) })),
+  );
+  assert.equal(results.length, 4);
+  assert.ok(results.every((r) => r.text === "ok"));
+  assert.ok(peak <= 2, `峰值在途 ${peak} 应 <= 2`);
+});
