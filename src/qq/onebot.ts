@@ -13,9 +13,22 @@ import { DEFAULT_LIMITS } from "../egress/policy.ts";
 import { sniffImageMagic, toJpegViaWorkerAsync, usesSips } from "../media/image-ops.ts";
 import { isBlockedIp, validateBrowserUrl } from "../browser/ssrf.ts";
 import { renderForwardAttachment, type ForwardAttachment, type ForwardChildMessage, type QuotedMessage } from "./model-input.ts";
+import { downloadQqMediaBytes } from "../media/video-download.ts";
 
 /** 入站图片下载超时（毫秒）：AbortSignal 覆盖连接与整个 body 读取，慢链接/挂死连接不会无限占用。 */
 const DOWNLOAD_TIMEOUT_MS = 30_000;
+/** 入站语音端到端总预算：get_record（wav→mp3 两次）+ 直链下载 + 转码 + 上游 ASR 合计不得超出。 */
+const VOICE_TRANSCRIBE_BUDGET_MS = 15_000;
+/** 单次 get_record 上限：超时或失败且总预算未耗尽时再试下一种 out_format。 */
+const VOICE_GET_RECORD_STEP_MS = 6_000;
+/** 单条语音音频字节上限（与 src/asr.ts 的 MAX_RAW_AUDIO_BYTES 对齐）；base64 先按字符长度预检防 OOM。 */
+const VOICE_MAX_RECORD_BYTES = 12 * 1024 * 1024;
+const VOICE_TRANSCRIPT_CACHE_TTL_MS = 30 * 60_000;
+const VOICE_TRANSCRIPT_CACHE_MAX = 200;
+/** 主消息 / 合集子消息最多转写的前 N 条语音；引用回复只取首个 record 段。 */
+const VOICE_MAX_TRANSCRIBE_PER_MESSAGE = 2;
+/** 引用回复里转写文本的码点上限（与被引文本 200 字截断对齐）。 */
+const VOICE_QUOTED_TRANSCRIPT_MAX = 200;
 
 /** DNS 解析器形状（与 dns.promises.lookup 的 `{ all: true }` 调用同形）：返回主机的全部地址，调用方逐个过公网校验。 */
 export type DnsLookup = (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family: number }>>;
@@ -45,6 +58,18 @@ export interface OneBotOptions {
   onPoke?: (event: { groupId: number; userId: number }) => void | Promise<void>;
   /** 是否允许下载入站图片（未传兼容原行为：全部下载）。 */
   shouldDownloadMedia?: (frame: OneBotEvent) => boolean;
+  /** 入站语音转写（窄回调，不让本文件耦合 src/asr.ts）：拿到音频字节返回 ok:true；任何失败返回 ok:false，
+   *  调用方一律降级 [语音]。signal 是单条语音的端到端总预算，实现应透传给下载 / 转码 / 上游调用。 */
+  transcribeVoice?: (
+    audio: { bytes: Uint8Array; formatHint?: string },
+    signal?: AbortSignal,
+  ) => Promise<{ ok: true; text: string; empty: boolean } | { ok: false; reason: string }>;
+  /** 语音转写总开关（宿主按 fish.config.asr.enabled 与 models.asr 是否配 key 判定）；未注入或缺省 false = 零请求。 */
+  voiceAsrEnabled?: () => boolean;
+  /** 语音直链安全下载（默认 downloadQqMediaBytes：QQ 域名白名单 + DNS 固定 + 私网封禁 + 字节封顶）；返回 null = 拿不到。 */
+  downloadRecordUrl?: (url: string, maxBytes: number, signal?: AbortSignal) => Promise<Uint8Array | null>;
+  /** 单条语音端到端总预算（毫秒，默认 15_000），透传给 get_record、直链下载、转码与上游 ASR。 */
+  voiceBudgetMs?: number;
   /** 首次连上后断线是否自动按指数退避重连（默认 true）。 */
   reconnect?: boolean;
   /** 心跳/活跃超时（毫秒，默认 90_000）；超时后发 get_status 探测，失败即断链重连。 */
@@ -134,6 +159,16 @@ export class OneBot {
   #shouldDownloadMedia?: (frame: OneBotEvent) => boolean;
   /** 入站图片直链的 DNS 解析器（缺省 dns.promises.lookup）；解析结果逐个过公网 IP 校验。 */
   #lookup: DnsLookup;
+  #transcribeVoice?: OneBotOptions["transcribeVoice"];
+  #voiceAsrEnabled?: () => boolean;
+  #downloadRecordUrl: NonNullable<OneBotOptions["downloadRecordUrl"]>;
+  #voiceBudgetMs: number;
+  /** 已成功转写的非空文本：cacheKey（file || url）→ { text, at }；TTL 30 分钟，上限 200 条。 */
+  #voiceTranscriptCache = new Map<string, { text: string; at: number }>();
+  /** 同 cacheKey 的在途转写：并发引用合并为一次 get_record + 一次 ASR，完成后 finally 清理。 */
+  #voiceTranscriptInFlight = new Map<string, Promise<string | null>>();
+  /** 会话键 → 串行水合尾链：同一群 / 私聊内按 arrivalSeq 顺序水合并投递，不同会话互不阻塞。 */
+  #chatHydrationQueue = new Map<string, Promise<void>>();
   #reconnect: boolean;
   #heartbeatTimeoutMs: number;
   #onReconnect?: () => void;
@@ -156,6 +191,11 @@ export class OneBot {
     this.#onSent = options.onSent;
     this.#onPoke = options.onPoke;
     this.#shouldDownloadMedia = options.shouldDownloadMedia;
+    this.#transcribeVoice = options.transcribeVoice;
+    this.#voiceAsrEnabled = options.voiceAsrEnabled;
+    this.#downloadRecordUrl = options.downloadRecordUrl
+      ?? ((url, maxBytes, signal) => downloadQqMediaBytes(url, maxBytes, signal).catch(() => null));
+    this.#voiceBudgetMs = options.voiceBudgetMs && options.voiceBudgetMs > 0 ? options.voiceBudgetMs : VOICE_TRANSCRIBE_BUDGET_MS;
     this.#reconnect = options.reconnect ?? true;
     this.#heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 90_000;
     this.#onReconnect = options.onReconnect;
@@ -405,6 +445,30 @@ export class OneBot {
     if (!parsed) return;
     parsed.arrivalSeq = arrivalSeq;
 
+    // 同会话串行水合：慢语音等异步补充不得让后到的快消息插队（跨轮乱序）；不同会话互不阻塞。
+    await this.#enqueueChatHydration(parsed.chatKey, () => this.#hydrateAndEmit(frame, parsed, upload));
+  }
+
+  /** 同会话入站串行水合：同一 chatKey 的帧按 arrivalSeq 顺序排队，前一条完成（或超时降级）后才轮到下一条；
+   *  不同会话互不阻塞。单条异常只影响自己，空尾链在 finally 释放。 */
+  #enqueueChatHydration(chatKey: string, task: () => Promise<void>): Promise<void> {
+    const previous = this.#chatHydrationQueue.get(chatKey) ?? Promise.resolve();
+    const run = previous.then(task);
+    const tracked: Promise<void> = run
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.#chatHydrationQueue.get(chatKey) === tracked) this.#chatHydrationQueue.delete(chatKey);
+      });
+    this.#chatHydrationQueue.set(chatKey, tracked);
+    return run;
+  }
+
+  /** 异步水合与投递（由 #enqueueChatHydration 按会话串行调度）：@ 补名 → 合集展开 → 引用水合 → 语音转写 →
+   *  图片落盘 → 视频登记 → 投递。allowMedia 在最前面算一次，统一覆盖直发合集、引用、主消息图片与语音。 */
+  async #hydrateAndEmit(frame: OneBotEvent, parsed: IncomingMessage, upload: boolean): Promise<void> {
+    const allowMedia = this.#shouldDownloadMedia?.(frame) ?? true;
+    const allowVoice = allowMedia && this.#isVoiceAsrActive();
+
     // @ 别人的名字：段里往往只有 QQ 号，这里用群成员名单补成「昵称(QQ)」，
     // 让模型看得出这句话是对谁说的（进而知道不是在叫自己）。
     await completeAtNames(parsed, (qq) => this.#memberName(parsed.groupId ?? 0, qq));
@@ -422,7 +486,7 @@ export class OneBot {
         this.#recentForward.set(parsed.chatKey, { id: forwardId, at: Date.now() });
         continue;
       }
-      const expanded = await this.#expandForward(forwardId, parsed);
+      const expanded = await this.#expandForward(forwardId, parsed, allowVoice);
       // 直接合集的来源消息就是当前消息本身（decisions §5.9：[来自m:父消息id]）。
       parsed.forward = parsed.messageId !== undefined
         ? { ...expanded, sourceMessageId: parsed.messageId }
@@ -433,7 +497,6 @@ export class OneBot {
     // 回复引用：取回被引消息水合成结构化 quoted（引用原文不再拼进 parsed.text，
     // 附加段由装配方后置渲染）；被引消息若是合并转发：只有同时 @ 了鱼才结构化展开
     // （主人定案 2026-11-04：看合集得 @），引用原文与合集附件分开渲染、不重复展开。
-    const allowMedia = this.#shouldDownloadMedia?.(frame) ?? true;
     for (const replyId of parsed.replyIds ?? []) {
       if (!replyId) continue;
       try {
@@ -448,7 +511,7 @@ export class OneBot {
           const fwdId = String((fwd?.data as Record<string, unknown> | undefined)?.["id"] ?? "");
           if (fwd && fwdId && parsed.mentionsBot) {
             parsed.repliedForward = true;
-            const expanded = await this.#expandForward(fwdId, parsed);
+            const expanded = await this.#expandForward(fwdId, parsed, allowVoice);
             parsed.quoted = {
               id: replyId,
               nickname: senderName(quoted),
@@ -489,6 +552,15 @@ export class OneBot {
               .trim()
               .slice(0, 200)
           : "";
+        // 被引消息里的语音：只取首个 record 段，受同一门控与缓存转写；始终保留 [语音] 前缀，文本截断 ≤ 200 码点。
+        let quotedVoiceToken = "";
+        if (Array.isArray(quotedMessage) && !parsed.quoted?.forward) {
+          const recordSeg = quotedMessage.find((s: OneBotSegment) => s?.type === "record");
+          if (recordSeg) {
+            const transcript = allowVoice ? await this.#transcribeRecordSegment(recordSeg) : null;
+            quotedVoiceToken = transcript ? `[语音] ${truncateCodePoints(transcript, VOICE_QUOTED_TRANSCRIPT_MAX)}` : "[语音]";
+          }
+        }
         if (!parsed.quoted?.forward) {
           const savedList: string[] = [];
           if (allowMedia) {
@@ -507,7 +579,7 @@ export class OneBot {
             id: replyId,
             nickname: senderName(quoted),
             userId: senderId(quoted),
-            text: [cardToken, quotedText].filter(Boolean).join(" "),
+            text: [cardToken, quotedVoiceToken, quotedText].filter(Boolean).join(" "),
             images: savedList,
             ...(parsed.groupId && this.#videoGroupAllowed?.(parsed.groupId) ? { videos: this.#registerVideos(parsed.chatKey, Array.isArray(quotedMessage) ? quotedMessage : []) } : {}),
             ...(senderId(quoted) === String(this.#selfId) ? { fromSelf: true } : {}),
@@ -522,6 +594,23 @@ export class OneBot {
           images: [],
         };
       }
+    }
+    // 主消息语音：最多转写前 2 段，成功非空把 [语音#i] 换成 [语音] 文本并汇总进 voiceTranscript；其余与失败一律降级 [语音]。
+    // 单次正则替换，转写文本里的占位字面量不会被二次替换。
+    if (parsed.recordSegments?.length) {
+      const transcripts: (string | null)[] = [];
+      for (const [index, seg] of parsed.recordSegments.entries()) {
+        transcripts.push(
+          allowVoice && index < VOICE_MAX_TRANSCRIBE_PER_MESSAGE ? await this.#transcribeRecordSegment(seg) : null,
+        );
+      }
+      parsed.text = parsed.text.replace(/\[语音#(\d+)\]/g, (match, index: string) => {
+        const transcript = transcripts[Number(index)];
+        return transcript ? `[语音] ${transcript}` : "[语音]";
+      });
+      const spoken = transcripts.filter((text): text is string => Boolean(text));
+      if (spoken.length > 0) parsed.voiceTranscript = spoken.join(" ");
+      parsed.recordSegments = [];
     }
     // 直发图、合集子图和回复合集子图统一在结构化水合完成后落盘；引用正文仍不回写 parsed.text。
     if (parsed.imageSegments.length > 0 && this.#mediaRoot) {
@@ -560,6 +649,116 @@ export class OneBot {
     for (const h of this.#handlers) h(parsed);
   }
 
+  /** 语音转写是否开启：必须同时注入 transcribeVoice 与返回 true 的 voiceAsrEnabled（缺省关闭 = 零请求）。 */
+  #isVoiceAsrActive(): boolean {
+    return typeof this.#transcribeVoice === "function" && this.#voiceAsrEnabled?.() === true;
+  }
+
+  /** 语音段的缓存键：优先 file，其次 url；都没有时退回段数据序列化（仍可转写，只是不共享缓存）。 */
+  #voiceCacheKey(seg: OneBotSegment): string {
+    const d = seg.data ?? {};
+    return String(d["file"] ?? "").trim() || String(d["url"] ?? "").trim() || `raw:${JSON.stringify(d)}`;
+  }
+
+  /** 转写一个语音段（TTL 30 分钟 + in-flight 双缓存）：关闭时返回 null；成功非空文本入缓存，失败 / 静音 / 超时不入。 */
+  async #transcribeRecordSegment(seg: OneBotSegment): Promise<string | null> {
+    if (!this.#isVoiceAsrActive()) return null;
+    const cacheKey = this.#voiceCacheKey(seg);
+    const cached = this.#voiceTranscriptCache.get(cacheKey);
+    if (cached) {
+      if (Date.now() - cached.at <= VOICE_TRANSCRIPT_CACHE_TTL_MS) return cached.text;
+      this.#voiceTranscriptCache.delete(cacheKey);
+    }
+    let inFlight = this.#voiceTranscriptInFlight.get(cacheKey);
+    if (!inFlight) {
+      inFlight = this.#runVoiceTranscription(seg, cacheKey);
+      this.#voiceTranscriptInFlight.set(cacheKey, inFlight);
+    }
+    return await inFlight;
+  }
+
+  /** 单条语音的端到端预算：get_record（wav→mp3 回退）→ 安全拉取 → transcribeVoice；任何失败 / 超时返回 null（不缓存）。 */
+  #runVoiceTranscription(seg: OneBotSegment, cacheKey: string): Promise<string | null> {
+    const budget = AbortSignal.timeout(this.#voiceBudgetMs);
+    const transcribe = this.#transcribeVoice!;
+    return (async () => {
+      try {
+        const audio = await this.#fetchRecordAudio(seg, budget);
+        if (!audio || budget.aborted) return null;
+        // 注入的实现可能无视 signal：与预算竞速，到期立即放弃等待
+        const result = await withAbortRace(transcribe({ bytes: audio.bytes, formatHint: audio.formatHint }, budget), budget);
+        if (!result || budget.aborted || result.ok !== true || result.empty) return null;
+        const text = String(result.text ?? "").replace(/\s+/g, " ").trim();
+        if (!text) return null;
+        this.#rememberVoiceTranscript(cacheKey, text);
+        return text;
+      } catch {
+        return null;
+      } finally {
+        this.#voiceTranscriptInFlight.delete(cacheKey);
+      }
+    })();
+  }
+
+  #rememberVoiceTranscript(cacheKey: string, text: string): void {
+    if (this.#voiceTranscriptCache.size >= VOICE_TRANSCRIPT_CACHE_MAX) {
+      // Map 保持插入序：淘汰最早写入的一条
+      const oldest = this.#voiceTranscriptCache.keys().next().value;
+      if (oldest !== undefined) this.#voiceTranscriptCache.delete(oldest);
+    }
+    this.#voiceTranscriptCache.set(cacheKey, { text, at: Date.now() });
+  }
+
+  async #downloadVoiceUrl(url: string, budget: AbortSignal): Promise<Uint8Array | null> {
+    try {
+      const bytes = await withAbortRace(this.#downloadRecordUrl(url, VOICE_MAX_RECORD_BYTES, budget), budget);
+      return bytes && bytes.byteLength > 0 && bytes.byteLength <= VOICE_MAX_RECORD_BYTES ? bytes : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 拉取语音音频：get_record(wav) 失败回退 get_record(mp3)（各 6s 上限，且受总预算约束），base64 先按字符长度
+   *  预检防 OOM，否则 data.url 走安全下载；两次都没拿到再回退段内 data.url。
+   *  **严禁读取 data.file 本地路径**（协议层路径遍历）；任何一步拿不到都返回 null 由调用方降级 [语音]。 */
+  async #fetchRecordAudio(seg: OneBotSegment, budget: AbortSignal): Promise<{ bytes: Uint8Array; formatHint?: string } | null> {
+    const d = seg.data ?? {};
+    const file = typeof d["file"] === "string" ? d["file"].trim() : "";
+    const segmentUrl = httpUrlOf(d["url"]);
+
+    if (file) {
+      for (const outFormat of ["wav", "mp3"] as const) {
+        if (budget.aborted) return null;
+        const stepSignal = AbortSignal.any([budget, AbortSignal.timeout(VOICE_GET_RECORD_STEP_MS)]);
+        let response: unknown;
+        try {
+          response = await this.call("get_record", { file, out_format: outFormat }, stepSignal);
+        } catch {
+          continue;
+        }
+        if (budget.aborted) return null;
+        const payload = (response as { data?: unknown } | null)?.data ?? response;
+        const rec = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+        const base64 = typeof rec["base64"] === "string" ? rec["base64"] : "";
+        if (base64.length > 0) {
+          if (Math.ceil((base64.length * 3) / 4) > VOICE_MAX_RECORD_BYTES) return null;
+          const bytes = Buffer.from(base64, "base64");
+          return bytes.byteLength > 0 && bytes.byteLength <= VOICE_MAX_RECORD_BYTES ? { bytes: new Uint8Array(bytes), formatHint: outFormat } : null;
+        }
+        const url = httpUrlOf(rec["url"]);
+        if (url) {
+          const bytes = await this.#downloadVoiceUrl(url, budget);
+          if (bytes) return { bytes, formatHint: outFormat };
+        }
+      }
+    }
+    if (segmentUrl && !budget.aborted) {
+      const bytes = await this.#downloadVoiceUrl(segmentUrl, budget);
+      if (bytes) return { bytes };
+    }
+    return null;
+  }
+
   /** 戳一戳只走协议动作，不进入消息链、outbox 或模型；延迟 1 秒再回戳降低机械感。 */
   #schedulePokeReply(frame: OneBotEvent): void {
     const self = frame.self_id || this.#selfId;
@@ -596,9 +795,9 @@ export class OneBot {
   /** 结构化的最近合集展开入口；内容由后续模型输入接线统一放在附件区。 */
   /** 宿主补展开最近合集（@ 后问「上面那个能看吗」）：只读写 msg 的 chatKey / images / imageSegments，
    *  平台无关的 ChannelMessage 与 QQ 的 IncomingMessage 都满足。 */
-  async expandForwardAttachmentById(id: string, msg: Pick<IncomingMessage, "chatKey" | "images" | "imageSegments">): Promise<ForwardAttachment | null> {
+  async expandForwardAttachmentById(id: string, msg: Pick<IncomingMessage, "chatKey" | "images" | "imageSegments">, allowVoice: boolean = this.#isVoiceAsrActive()): Promise<ForwardAttachment | null> {
     try {
-      return await this.#expandForward(id, msg);
+      return await this.#expandForward(id, msg, allowVoice);
     } catch {
       return null;
     }
@@ -1008,14 +1207,15 @@ export class OneBot {
     }
   }
 
-  /** 把一个转发合集展开成结构化附件（前 10 条）；子图 ≤2 张沿用统一压缩图路径。 */
-  async #expandForward(id: string, msg: IncomingMessage): Promise<ForwardAttachment> {
+  /** 把一个转发合集展开成结构化附件（前 10 条）；子图 ≤2 张沿用统一压缩图路径；语音 ≤2 条经缓存转写，超出或关闭写 [语音]。 */
+  async #expandForward(id: string, msg: Pick<IncomingMessage, "images" | "imageSegments">, allowVoice: boolean): Promise<ForwardAttachment> {
     const subs = await this.getForwardMsg(id);
     if (!subs || subs.length === 0) {
       return { id, total: 0, children: [], truncated: false };
     }
     const children: ForwardChildMessage[] = [];
     let subImages = 0;
+    let subRecords = 0;
     for (const [index, sub] of subs.slice(0, 10).entries()) {
       let body = "";
       const images: string[] = [];
@@ -1035,6 +1235,14 @@ export class OneBot {
           } else {
             body += " [图片 未展开] ";
           }
+        } else if (seg.type === "record") {
+          // 语音：最多转写前 2 条（与子图对称）；超出或关闭时写 [语音]，不再退化为 [不支持的消息]
+          let transcript: string | null = null;
+          if (allowVoice && subRecords < VOICE_MAX_TRANSCRIBE_PER_MESSAGE) {
+            subRecords++;
+            transcript = await this.#transcribeRecordSegment(seg);
+          }
+          body += transcript ? ` [语音] ${transcript} ` : " [语音] ";
         } else if (seg.type === "forward") {
           // 嵌套转发不递归；同步阶段拿不到子消息数，占位不写 N。
           body += " [嵌套转发] ";
@@ -1585,6 +1793,43 @@ function mediaOnlyOf(text: string, imageSegments: readonly OneBotSegment[]): "gi
   return imageSegments.some(isGif) ? "gif" : "image";
 }
 
+/** 与 AbortSignal 竞速：信号先到返回 null（底层 Promise 继续跑但结果丢弃，其拒绝也被吞掉），否则透传结果 / 异常。 */
+function withAbortRace<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | null> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.resolve(null);
+  }
+  return new Promise<T | null>((resolve, reject) => {
+    const onAbort = (): void => {
+      cleanup();
+      resolve(null);
+    };
+    const cleanup = (): void => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
+/** 只认 http(s) 直链；其它（file:// / 相对路径 / 本地路径）一律空串。 */
+function httpUrlOf(value: unknown): string {
+  return typeof value === "string" && /^https?:\/\//i.test(value.trim()) ? value.trim() : "";
+}
+
+/** 按码点截断（不切断代理对）。 */
+function truncateCodePoints(text: string, max: number): string {
+  const points = Array.from(text);
+  return points.length > max ? points.slice(0, max).join("") : text;
+}
+
 export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage | null {
   const userId = frame.user_id ?? 0;
   if (!userId) return null;
@@ -1605,6 +1850,7 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
   const cards: ShareCard[] = [];
   const message = typeof frame.message === "string" ? parseCqSegments(frame.message) : frame.message;
   const videoSegments: OneBotSegment[] = [];
+  const recordSegments: OneBotSegment[] = [];
 
   if (Array.isArray(message)) {
     for (const seg of message) {
@@ -1621,6 +1867,9 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
       } else if (seg.type === "video" || (seg.type === "file" && isVideoName(String(seg.data?.["name"] ?? seg.data?.["file_name"] ?? seg.data?.["file"] ?? "")))) {
         text += ` [视频#${videoSegments.length}] `;
         videoSegments.push(seg);
+      } else if (seg.type === "record") {
+        text += ` [语音#${recordSegments.length}] `;
+        recordSegments.push(seg);
       } else if (seg.type === "reply") {
         replyIds.push(String(seg.data?.["id"] ?? ""));
       } else if (seg.type === "json") {
@@ -1649,7 +1898,7 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
 
   const nickname = frame.sender?.card || frame.sender?.nickname || String(userId);
   const mediaOnly = mediaOnlyOf(text, segments);
-  const base = { userId, nickname, text, mentionsBot, ...(mentions.length > 0 ? { mentions } : {}), ...(atOthers.length > 0 ? { atOthers, atOtherNames } : {}), messageId: frame.message_id, images, imageSegments: segments, ...(videoSegments.length ? { videoSegments } : {}), replyIds, forwardIds, ...(cards.length > 0 ? { cards } : {}), ...(mediaOnly ? { mediaOnly } : {}) };
+  const base = { userId, nickname, text, mentionsBot, ...(mentions.length > 0 ? { mentions } : {}), ...(atOthers.length > 0 ? { atOthers, atOtherNames } : {}), messageId: frame.message_id, images, imageSegments: segments, ...(videoSegments.length ? { videoSegments } : {}), ...(recordSegments.length ? { recordSegments } : {}), replyIds, forwardIds, ...(cards.length > 0 ? { cards } : {}), ...(mediaOnly ? { mediaOnly } : {}) };
 
   if (frame.message_type === "group" && frame.group_id) {
     return { ...base, chatKey: `qq:group:${frame.group_id}`, groupId: frame.group_id };

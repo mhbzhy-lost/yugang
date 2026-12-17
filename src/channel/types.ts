@@ -115,7 +115,7 @@ export interface ChannelMessage {
   cards?: ShareCard[];
   /** 纯媒体消息形态：正文只剩图片占位且带图。gif = 纯 GIF（交给静默收图轮），image = 纯图片无文字。 */
   mediaOnly?: "gif" | "image";
-  /** 语音转写（平台 ASR 给出时填入并合入可见正文；QQ 侧无此能力）。 */
+  /** 语音转写（QQ：入站水合时经统一 ASR 底座转写并合入可见正文 `[语音] <文本>`，关闭或不支持时只有占位；微信：平台 ASR）。 */
   voiceTranscript?: string;
 }
 

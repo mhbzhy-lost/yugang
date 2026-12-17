@@ -63,6 +63,8 @@ export type IncomingMessage = {
   /** 协议产生的附件引用，不能从普通正文反推。 */
   videos?: VideoAttachment[];
   videoSegments?: OneBotSegment[];
+  /** 收消息时临时保存的语音段（record）：异步水合转写后清空，同步阶段正文里留 [语音#N] 占位。 */
+  recordSegments?: OneBotSegment[];
   /** 收消息时临时用来下载的原始段，处理完就清空。 */
   imageSegments: OneBotSegment[];
   /** reply 段引用的消息 id；#onFrame 据此水合结构化 quoted（不再替换文本占位），
@@ -82,6 +84,8 @@ export type IncomingMessage = {
   /** 纯媒体消息形态（next 的积压/shard 过滤消费，legacy 不看）：正文只剩图片占位且带图。
  *  gif = 纯 GIF（交给静默收图轮），image = 纯图片无文字；解析层就能判，不依赖异步下载。 */
   mediaOnly?: "gif" | "image";
+  /** 主消息语音的转写文本（多段用空格拼接）：统一 ASR 底座在入站水合时填入，正文同步替换为 [语音] 文本。 */
+  voiceTranscript?: string;
 };
 
 export interface SendOptions {

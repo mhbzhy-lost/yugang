@@ -1305,3 +1305,575 @@ test("#pacedSend 预占发送槽位（F-c212bfa2581d）：同会话并发发送�
     bot.close();
   });
 });
+
+// ---- 入站语音自动转写（统一 ASR 底座接线：安全拉取 + TTL / in-flight 双缓存 + 同会话有序水合）----
+
+type BotOptions = ConstructorParameters<typeof OneBot>[3];
+type VoiceResult = Awaited<ReturnType<NonNullable<BotOptions["transcribeVoice"]>>>;
+type VoiceRpc = { action: string; params: Record<string, unknown> };
+
+/** 协议端 mock 的两种特殊回包：HANG = 不回包（挂到超时）；FAIL = retcode 非 0。 */
+const HANG = Symbol("hang");
+const FAIL = Symbol("fail");
+
+const RECORD: OneBotSegment = { type: "record", data: { file: "voice-a.amr" } };
+const RECORD_URL: OneBotSegment = { type: "record", data: { file: "voice-b.amr", url: "https://multimedia.nt.qq.com.cn/voice-b.amr" } };
+
+/** 44 字节头的最小合法 WAV。 */
+function wavBytes(seconds = 1): Uint8Array {
+  const dataBytes = 32000 * seconds;
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + dataBytes, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(16000, 24);
+  header.writeUInt32LE(32000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(dataBytes, 40);
+  return new Uint8Array(Buffer.concat([header, Buffer.alloc(dataBytes)]));
+}
+
+const okVoice = (text: string): VoiceResult => ({ ok: true, text, empty: false });
+
+function activeVoiceOptions(overrides: BotOptions = {}): BotOptions {
+  return { voiceAsrEnabled: () => true, transcribeVoice: async () => okVoice("晚上吃火锅"), ...overrides };
+}
+
+async function withVoiceBot<T>(
+  options: BotOptions,
+  respond: (req: VoiceRpc) => unknown,
+  fn: (ctx: { bot: OneBot; ws: MockWebSocket; rpcs: VoiceRpc[] }) => Promise<T>,
+): Promise<T> {
+  const rpcs: VoiceRpc[] = [];
+  return withMockWebSocket(async () => {
+    let ws!: MockWebSocket;
+    MockWebSocket.onCreate = (socket) => {
+      ws = socket;
+      socket.onSend = (raw) => {
+        const req = JSON.parse(raw) as VoiceRpc & { echo: string };
+        rpcs.push({ action: req.action, params: req.params });
+        const data = respond(req);
+        if (data === HANG) return;
+        queueMicrotask(() => {
+          ws.emit("message", {
+            data: JSON.stringify(data === FAIL ? { echo: req.echo, retcode: -1, message: "fail" } : { echo: req.echo, retcode: 0, data }),
+          });
+        });
+      };
+      queueMicrotask(() => socket.open());
+    };
+    const bot = new OneBot("ws://fake", undefined, undefined, options);
+    await bot.connect();
+    try {
+      return await fn({ bot, ws, rpcs });
+    } finally {
+      bot.close();
+    }
+  });
+}
+
+function groupFrame(groupId: number, messageId: number, message: OneBotEvent["message"]): string {
+  return JSON.stringify({
+    post_type: "message",
+    message_type: "group",
+    group_id: groupId,
+    user_id: 2000,
+    message_id: messageId,
+    self_id: SELF,
+    message,
+  });
+}
+
+function replyFrame(groupId: number, messageId: number, replyId: string, text: string): string {
+  return groupFrame(groupId, messageId, [{ type: "reply", data: { id: replyId } }, { type: "text", data: { text: ` ${text}` } }]);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+test("parseEvent 识别 record 段：纯语音不再丢弃、按序编号、不算纯图片、不预置 voiceTranscript", () => {
+  const pure = parseEvent(frame([RECORD]), SELF);
+  assert.ok(pure, "纯语音消息不能被当空消息丢弃");
+  assert.equal(pure.text, "[语音#0]");
+  assert.equal(pure.recordSegments?.length, 1);
+  assert.equal(pure.recordSegments?.[0], RECORD);
+  assert.equal(pure.mediaOnly, undefined, "语音不是图片 / GIF");
+  assert.equal(pure.voiceTranscript, undefined);
+  assert.equal(pure.videoSegments, undefined);
+
+  const ordered = parseEvent(
+    frame([{ type: "at", data: { qq: 2001, name: "李四" } }, RECORD, { type: "text", data: { text: " 看这个" } }, RECORD_URL]),
+    SELF,
+  );
+  assert.ok(ordered);
+  assert.equal(ordered.text, "@李四 [语音#0] 看这个 [语音#1]", "占位按段顺序保留");
+  assert.equal(ordered.recordSegments?.length, 2);
+
+  const atBot = parseEvent(frame([{ type: "at", data: { qq: SELF } }, RECORD]), SELF);
+  assert.ok(atBot);
+  assert.equal(atBot.mentionsBot, true);
+  assert.equal(atBot.text, "[语音#0]");
+});
+
+test("入站语音：get_record(wav) 的 base64 → transcribeVoice → 交付 [语音] 文本，voiceTranscript 入字段，recordSegments 清空", async () => {
+  const audio = wavBytes(2);
+  const seen: { bytes: Uint8Array; formatHint?: string; signal: AbortSignal | undefined }[] = [];
+  await withVoiceBot(
+    activeVoiceOptions({
+      transcribeVoice: async (input, signal) => {
+        seen.push({ ...input, signal });
+        return okVoice("晚上吃火锅");
+      },
+    }),
+    (req) => (req.action === "get_record" ? { base64: Buffer.from(audio).toString("base64") } : FAIL),
+    async ({ bot, ws, rpcs }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.text, "[语音] 晚上吃火锅");
+      assert.equal(msg.voiceTranscript, "晚上吃火锅");
+      assert.deepEqual(msg.recordSegments, [], "异步水合后临时段清空");
+      assert.equal(seen.length, 1);
+      assert.deepEqual([...seen[0]!.bytes], [...audio]);
+      assert.equal(seen[0]!.formatHint, "wav");
+      assert.ok(seen[0]!.signal instanceof AbortSignal, "预算 signal 透传给转写");
+      assert.deepEqual(rpcs, [{ action: "get_record", params: { file: "voice-a.amr", out_format: "wav" } }]);
+    },
+  );
+});
+
+test("文字 + 语音：只替换占位，正文原样保留；最多转写前 2 条，其余降级 [语音]", async () => {
+  await withVoiceBot(
+    activeVoiceOptions(),
+    (req) => (req.action === "get_record" ? { base64: "AAAA" } : FAIL),
+    async ({ bot, ws, rpcs }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      const third: OneBotSegment = { type: "record", data: { file: "voice-c.amr" } };
+      ws.emit("message", {
+        data: groupFrame(42, 7, [RECORD, { type: "text", data: { text: " 开会录音" } }, RECORD_URL, third]),
+      });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.text, "[语音] 晚上吃火锅 开会录音 [语音] 晚上吃火锅 [语音]");
+      assert.equal(msg.voiceTranscript, "晚上吃火锅 晚上吃火锅");
+      assert.equal(rpcs.filter((r) => r.action === "get_record").length, 2, "第 3 条不拉取");
+    },
+  );
+});
+
+test("get_record(wav) 失败自动回退 get_record(mp3)，transcribeVoice 收到 formatHint=mp3", async () => {
+  const seen: { formatHint?: string }[] = [];
+  await withVoiceBot(
+    activeVoiceOptions({
+      transcribeVoice: async (input) => {
+        seen.push(input);
+        return okVoice("晚上吃火锅");
+      },
+    }),
+    (req) => (req.params["out_format"] === "wav" ? FAIL : { base64: "SUQzAAAA" }),
+    async ({ bot, ws, rpcs }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.text, "[语音] 晚上吃火锅");
+      assert.deepEqual(rpcs.filter((r) => r.action === "get_record").map((r) => r.params["out_format"]), ["wav", "mp3"]);
+      assert.equal(seen[0]?.formatHint, "mp3");
+    },
+  );
+});
+
+test("get_record 只回 data.file 本地路径：绝不读文件，零下载零转写，降级 [语音]", async () => {
+  let transcribeCalls = 0;
+  let downloadCalls = 0;
+  await withVoiceBot(
+    activeVoiceOptions({
+      transcribeVoice: async () => {
+        transcribeCalls++;
+        return okVoice("x");
+      },
+      downloadRecordUrl: async () => {
+        downloadCalls++;
+        return new Uint8Array([1]);
+      },
+    }),
+    (req) => (req.action === "get_record" ? { file: "/etc/passwd" } : FAIL),
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.text, "[语音]");
+      assert.equal(msg.voiceTranscript, undefined);
+      assert.equal(transcribeCalls, 0);
+      assert.equal(downloadCalls, 0);
+    },
+  );
+});
+
+test("data.url 非白名单 / 内网地址被 downloadQqMediaBytes 拦截并降级 [语音]；data.base64 超 12 MiB 拒收", async () => {
+  let transcribeCalls = 0;
+  const counting = activeVoiceOptions({
+    transcribeVoice: async () => {
+      transcribeCalls++;
+      return okVoice("x");
+    },
+  });
+
+  // 内网地址：走默认 downloadQqMediaBytes，hostname 不在白名单 → 零网络直接拒绝
+  await withVoiceBot(counting, () => ({ url: "http://127.0.0.1:8317/v1/a.wav" }), async ({ bot, ws }) => {
+    const received: IncomingMessage[] = [];
+    bot.onMessage((msg) => received.push(msg));
+    ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+    const msg = await waitFor(() => received[0]);
+    assert.equal(msg.text, "[语音]");
+    assert.equal(msg.voiceTranscript, undefined);
+  });
+  assert.equal(transcribeCalls, 0);
+
+  // 注入下载实现看到非白名单 URL 并拒绝 → 降级；get_record 两次尝试都给了 url，两次都走安全下载
+  const urls: string[] = [];
+  await withVoiceBot(
+    { ...counting, downloadRecordUrl: async (url) => { urls.push(url); return null; } },
+    () => ({ url: "https://evil.example.com/a.wav" }),
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.text, "[语音]");
+      assert.equal(msg.voiceTranscript, undefined);
+    },
+  );
+  assert.deepEqual(urls, ["https://evil.example.com/a.wav", "https://evil.example.com/a.wav"]);
+  assert.equal(transcribeCalls, 0);
+
+  // get_record 两次都没拿到可用的 base64 / url → 回退段内 data.url，同样走安全下载
+  const fallbackUrls: string[] = [];
+  await withVoiceBot(
+    activeVoiceOptions({
+      transcribeVoice: async () => okVoice("回退成功"),
+      downloadRecordUrl: async (url) => {
+        fallbackUrls.push(url);
+        return wavBytes(1);
+      },
+    }),
+    () => ({ file: "/etc/passwd" }),
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: groupFrame(42, 7, [RECORD_URL]) });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.text, "[语音] 回退成功");
+    },
+  );
+  assert.deepEqual(fallbackUrls, ["https://multimedia.nt.qq.com.cn/voice-b.amr"]);
+
+  // 预检：base64 字符长度换算超 12 MiB → 拒收，不再解码、不再试 mp3
+  const huge = "A".repeat(Math.ceil(((12 * 1024 * 1024 + 1) * 4) / 3));
+  await withVoiceBot(counting, () => ({ base64: huge }), async ({ bot, ws, rpcs }) => {
+    const received: IncomingMessage[] = [];
+    bot.onMessage((msg) => received.push(msg));
+    ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+    const msg = await waitFor(() => received[0]);
+    assert.equal(msg.text, "[语音]");
+    assert.equal(rpcs.filter((r) => r.action === "get_record").length, 1);
+  });
+  assert.equal(transcribeCalls, 0);
+});
+
+test("端到端总预算：慢 get_record / 慢 transcribeVoice 在 voiceBudgetMs 后迅速降级 [语音] 不卡死", async () => {
+  // 慢 get_record：协议端不回包
+  await withVoiceBot(
+    activeVoiceOptions({ voiceBudgetMs: 50, transcribeVoice: async () => okVoice("x") }),
+    () => HANG,
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      const started = Date.now();
+      ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.text, "[语音]");
+      assert.equal(msg.voiceTranscript, undefined);
+      assert.ok(Date.now() - started < 1_500, "预算到期立即交付，不等协议端 20s 超时");
+    },
+  );
+
+  // 慢 transcribeVoice：实现忽略 signal 永不返回，仍要在预算内交付
+  await withVoiceBot(
+    activeVoiceOptions({ voiceBudgetMs: 50, transcribeVoice: () => new Promise<VoiceResult>(() => {}) }),
+    () => ({ base64: "AAAA" }),
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      const started = Date.now();
+      ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.text, "[语音]");
+      assert.equal(msg.voiceTranscript, undefined);
+      assert.ok(Date.now() - started < 1_500);
+    },
+  );
+
+  // 转写返回 ok:false / empty → 降级 [语音]，不进缓存
+  for (const outcome of [{ ok: false, reason: "http_error" } as VoiceResult, { ok: true, text: "   ", empty: true } as VoiceResult]) {
+    await withVoiceBot(
+      activeVoiceOptions({ transcribeVoice: async () => outcome }),
+      () => ({ base64: "AAAA" }),
+      async ({ bot, ws }) => {
+        const received: IncomingMessage[] = [];
+        bot.onMessage((msg) => received.push(msg));
+        ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+        const msg = await waitFor(() => received[0]);
+        assert.equal(msg.text, "[语音]");
+        assert.equal(msg.voiceTranscript, undefined);
+      },
+    );
+  }
+});
+
+test("门控：shouldDownloadMedia=false / voiceAsrEnabled=false / 未注入 transcribeVoice 或 voiceAsrEnabled → 零 get_record 零下载零转写", async () => {
+  let transcribeCalls = 0;
+  let downloadCalls = 0;
+  const transcribeVoice: NonNullable<BotOptions["transcribeVoice"]> = async () => {
+    transcribeCalls++;
+    return okVoice("x");
+  };
+  const downloadRecordUrl: NonNullable<BotOptions["downloadRecordUrl"]> = async () => {
+    downloadCalls++;
+    return new Uint8Array([1]);
+  };
+  const cases: BotOptions[] = [
+    { shouldDownloadMedia: () => false, voiceAsrEnabled: () => true, transcribeVoice, downloadRecordUrl },
+    { voiceAsrEnabled: () => false, transcribeVoice, downloadRecordUrl },
+    { voiceAsrEnabled: () => true, downloadRecordUrl },
+    { transcribeVoice, downloadRecordUrl },
+  ];
+  const rpcHits: string[] = [];
+  for (const [index, options] of cases.entries()) {
+    await withVoiceBot(
+      options,
+      (req) => {
+        rpcHits.push(req.action);
+        return req.action === "get_record" ? { base64: "AAAA", url: "https://multimedia.nt.qq.com.cn/a.wav" } : FAIL;
+      },
+      async ({ bot, ws }) => {
+        const received: IncomingMessage[] = [];
+        bot.onMessage((msg) => received.push(msg));
+        ws.emit("message", { data: groupFrame(42, 7, [RECORD_URL]) });
+        const msg = await waitFor(() => received[0]);
+        assert.equal(msg.text, "[语音]", `case ${index}`);
+        assert.equal(msg.voiceTranscript, undefined, `case ${index}`);
+      },
+    );
+  }
+  assert.equal(transcribeCalls, 0);
+  assert.equal(downloadCalls, 0);
+  assert.equal(rpcHits.filter((a) => a === "get_record").length, 0, "门控未过时零 get_record");
+});
+
+test("TTL + in-flight 双缓存：同 file 并发只调一次 get_record 与 transcribeVoice，两路均拿到结果；再引用命中 TTL 不重调", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let transcribeCalls = 0;
+  await withVoiceBot(
+    activeVoiceOptions({
+      transcribeVoice: async () => {
+        transcribeCalls++;
+        await gate;
+        return okVoice("晚上吃火锅");
+      },
+    }),
+    (req) => {
+      if (req.action === "get_record") return { base64: "AAAA" };
+      if (req.action === "get_msg") return { sender: { nickname: "张三", user_id: 2000 }, message: [RECORD] };
+      return FAIL;
+    },
+    async ({ bot, ws, rpcs }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      // 群 42 直发语音、群 43 引用同一语音：两会话并行水合，共享同一 cacheKey
+      ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+      ws.emit("message", { data: replyFrame(43, 8, "100", "这条") });
+      const getRecordCalls = () => rpcs.filter((r) => r.action === "get_record").length;
+      await waitFor(() => (transcribeCalls >= 1 ? true : undefined));
+      await sleep(30);
+      assert.equal(transcribeCalls, 1, "在途中合并为一次转写");
+      assert.equal(getRecordCalls(), 1, "在途中合并为一次拉取");
+      release();
+      await waitFor(() => (received.length >= 2 ? received : undefined));
+      assert.equal(received[0]!.voiceTranscript, "晚上吃火锅");
+      assert.equal(received[1]!.quoted?.text, "[语音] 晚上吃火锅");
+      // 再次引用：命中 TTL 缓存，不重拉不重转
+      ws.emit("message", { data: replyFrame(44, 9, "100", "再引用") });
+      await waitFor(() => (received.length >= 3 ? received : undefined));
+      assert.equal(received[2]!.quoted?.text, "[语音] 晚上吃火锅");
+      assert.equal(transcribeCalls, 1);
+      assert.equal(getRecordCalls(), 1);
+    },
+  );
+});
+
+test("引用回复组合截断：被引消息 = 分享卡片 + 250 字语音转写 + 250 字文本 → [卡片#0] [语音] ≤200码点 文本≤200字", async () => {
+  const longVoice = "火".repeat(250);
+  const longText = "锅".repeat(250);
+  await withVoiceBot(
+    activeVoiceOptions({ transcribeVoice: async () => okVoice(longVoice) }),
+    (req) => {
+      if (req.action === "get_record") return { base64: "AAAA" };
+      if (req.action === "get_msg") {
+        return {
+          sender: { nickname: "张三", user_id: 2000 },
+          message: [
+            { type: "json", data: { data: JSON.stringify({ title: "哔哩哔哩", desc: "视频", meta: { detail_1: { qqdocurl: "https://b23.tv/x" } } }) } },
+            RECORD,
+            { type: "text", data: { text: longText } },
+          ],
+        };
+      }
+      return FAIL;
+    },
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: replyFrame(42, 7, "100", "这条") });
+      const msg = await waitFor(() => received[0]);
+      const quotedText = msg.quoted?.text ?? "";
+      const [cardToken, voiceToken, ...rest] = quotedText.split(" ");
+      assert.equal(cardToken, "[卡片#0]", "卡片占位保留");
+      assert.ok(voiceToken === "[语音]", `语音段始终带 [语音] 前缀，实际：${quotedText.slice(0, 40)}`);
+      const transcript = rest.join(" ").slice(0, -200 - 1);
+      assert.equal([...transcript].length, 200, "转写截断 ≤ 200 码点");
+      assert.equal(quotedText.endsWith("锅".repeat(200)), true, "文本保持原有 200 字截断");
+      assert.equal(msg.voiceTranscript, undefined, "引用里的语音不进主消息 voiceTranscript");
+    },
+  );
+
+  // 转写关闭：被引语音仍标 [语音]，零拉取
+  await withVoiceBot(
+    { voiceAsrEnabled: () => false, transcribeVoice: async () => okVoice("x") },
+    (req) => {
+      if (req.action === "get_msg") return { sender: { nickname: "张三", user_id: 2000 }, message: [RECORD, { type: "text", data: { text: "原文" } }] };
+      return FAIL;
+    },
+    async ({ bot, ws, rpcs }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: replyFrame(42, 7, "100", "这条") });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.quoted?.text, "[语音] 原文");
+      assert.equal(rpcs.filter((r) => r.action === "get_record").length, 0);
+    },
+  );
+});
+
+test("合并转发三处调用点：直发 @鱼 / 引用 @鱼 / expandForwardAttachmentById 中的 record 均转写为 [语音] 文本；关闭时 [语音]", async () => {
+  let transcribeCalls = 0;
+  const forwardSubs = [
+    { sender: { nickname: "李四", user_id: 2001 }, message: [RECORD, { type: "text", data: { text: " 说的是" } }] },
+    { sender: { nickname: "王五", user_id: 2002 }, message: [RECORD_URL, RECORD, { type: "record", data: { file: "voice-d.amr" } }] },
+  ];
+  const respond = (req: VoiceRpc): unknown => {
+    if (req.action === "get_forward_msg") return { messages: forwardSubs };
+    if (req.action === "get_record") return { base64: "AAAA" };
+    if (req.action === "get_msg") return { sender: { nickname: "张三", user_id: 2000 }, message: [{ type: "forward", data: { id: "f1" } }] };
+    return FAIL;
+  };
+
+  // (1) 直发合集 + @鱼
+  await withVoiceBot(
+    activeVoiceOptions({ transcribeVoice: async () => { transcribeCalls++; return okVoice("晚上吃火锅"); } }),
+    respond,
+    async ({ bot, ws, rpcs }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: groupFrame(42, 7, [{ type: "at", data: { qq: SELF } }, { type: "forward", data: { id: "f1" } }]) });
+      const msg = await waitFor(() => received[0]);
+      assert.ok(msg.forward, "合集已展开");
+      assert.equal(msg.forward?.children[0]?.text, "[语音] 晚上吃火锅 说的是");
+      assert.equal(msg.forward?.children[1]?.text, "[语音] 晚上吃火锅 [语音] [语音]", "整个合集最多转写 2 条（与子图对称）：子消息 0 已用 1 条，子消息 1 只剩 1 条额度");
+      assert.equal(msg.forward?.children[1]?.text.includes("[不支持的消息]"), false);
+      assert.equal(transcribeCalls, 2, "整个合集最多 2 次转写（voice-a / voice-b 各一次，voice-d 不拉取）");
+      assert.deepEqual(rpcs.filter((r) => r.action === "get_record").map((r) => r.params["file"]), ["voice-a.amr", "voice-b.amr"]);
+
+      // (3) 宿主补展开入口：默认按 voiceAsrEnabled 判定；命中缓存零重调
+      const expanded = await bot.expandForwardAttachmentById("f1", { chatKey: "qq:group:42", images: [], imageSegments: [] });
+      assert.equal(expanded?.children[0]?.text, "[语音] 晚上吃火锅 说的是");
+      assert.equal(transcribeCalls, 2, "补展开命中 TTL 缓存，零重转写");
+      assert.equal(rpcs.filter((r) => r.action === "get_record").length, 2, "零重拉取");
+    },
+  );
+
+  // (2) 引用合集 + @鱼
+  await withVoiceBot(
+    activeVoiceOptions(),
+    respond,
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: groupFrame(42, 7, [{ type: "reply", data: { id: "100" } }, { type: "at", data: { qq: SELF } }, { type: "text", data: { text: " 看这个" } }]) });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.repliedForward, true);
+      assert.equal(msg.quoted?.forward?.children[0]?.text, "[语音] 晚上吃火锅 说的是");
+    },
+  );
+
+  // 关闭：record 段降级 [语音]（不再是 [不支持的消息]），零 get_record
+  await withVoiceBot(
+    { voiceAsrEnabled: () => false, transcribeVoice: async () => okVoice("x") },
+    respond,
+    async ({ bot, ws, rpcs }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: groupFrame(42, 7, [{ type: "at", data: { qq: SELF } }, { type: "forward", data: { id: "f1" } }]) });
+      const msg = await waitFor(() => received[0]);
+      assert.equal(msg.forward?.children[0]?.text, "[语音] 说的是");
+      assert.equal(msg.forward?.children[1]?.text, "[语音] [语音] [语音]");
+      const expanded = await bot.expandForwardAttachmentById("f1", { chatKey: "qq:group:42", images: [], imageSegments: [] });
+      assert.equal(expanded?.children[0]?.text, "[语音] 说的是");
+      assert.equal(rpcs.filter((r) => r.action === "get_record").length, 0);
+    },
+  );
+});
+
+test("同 chatKey 串行水合：慢语音先到、快文字后到按 arrivalSeq 顺序投递；另一群不被阻塞", async () => {
+  let transcribeCalls = 0;
+  await withVoiceBot(
+    activeVoiceOptions({
+      transcribeVoice: async () => {
+        transcribeCalls++;
+        await sleep(80);
+        return okVoice("晚上吃火锅");
+      },
+    }),
+    (req) => (req.action === "get_record" ? { base64: "AAAA" } : FAIL),
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      // 群 42：慢语音（message_id 7）先到，快文字（8）后到
+      ws.emit("message", { data: groupFrame(42, 7, [RECORD]) });
+      ws.emit("message", { data: groupFrame(42, 8, [{ type: "text", data: { text: "快文字" } }]) });
+      // 群 43：快文字，慢语音进行期间必须立刻交付
+      ws.emit("message", { data: groupFrame(43, 9, [{ type: "text", data: { text: "别的群" } }]) });
+      const other = await waitFor(() => received.find((m) => m.chatKey === "qq:group:43"));
+      assert.equal(other.text, "别的群");
+      assert.equal(received.length, 1, "慢语音尚未完成时，同群的快文字不能先交付");
+      await waitFor(() => (received.length >= 3 ? received : undefined));
+      assert.deepEqual(received.map((m) => m.chatKey), ["qq:group:43", "qq:group:42", "qq:group:42"]);
+      assert.equal(received[1]!.text, "[语音] 晚上吃火锅");
+      assert.equal(received[2]!.text, "快文字");
+      assert.ok(received[1]!.arrivalSeq! < received[2]!.arrivalSeq!, "同群严格按 arrivalSeq 顺序投递");
+      assert.equal(transcribeCalls, 1);
+    },
+  );
+});

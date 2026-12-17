@@ -196,7 +196,8 @@ test("toChannelMessage：逐字段无损转换，userId / groupId / messageId �
   assert.equal(channel.repliedForward, true);
   assert.deepEqual(channel.cards, msg.cards);
   assert.equal(channel.mediaOnly, "image");
-  assert.equal(channel.voiceTranscript, undefined, "QQ 无语音转写");
+  assert.equal(channel.voiceTranscript, undefined, "未转写时不带 voiceTranscript");
+  assert.equal(toChannelMessage(incoming({ voiceTranscript: "晚上吃啥" })).voiceTranscript, "晚上吃啥", "QQ 入站语音转写原样透传");
 
   const dm = toChannelMessage(incoming({ chatKey: "qq:private:2000", groupId: undefined, messageId: "9001" }));
   assert.equal(dm.kind, "private");
