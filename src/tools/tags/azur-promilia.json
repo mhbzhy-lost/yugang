@@ -1,0 +1,276 @@
+[
+  {
+    "key": "starborn",
+    "group": "azurpromilia",
+    "name": "星临者·女（蓝色星原 · 默认）",
+    "lora": "xiaoxingchen_anima_v2.safetensors",
+    "inject": "xiaoxingchen, blue hair, blue eyes, long hair, ponytail, ahoge, bangs, hair between eyes, hair intakes, black bow, hair bow",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2918639?modelVersionId=3392265",
+    "match": [
+      "starborn",
+      "xiaoxingchen",
+      "星临者",
+      "女星临者",
+      "蓝色星原女主"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "xiaoxingchen, blue hair, blue eyes, long hair, ponytail, ahoge, bangs, hair between eyes, hair intakes, black bow, hair bow"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "white coat, bare shoulders, dress, black fingerless gloves, black thighhighs"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "white footwear"
+      }
+    ]
+  },
+  {
+    "key": "starborn_maid",
+    "group": "azurpromilia",
+    "name": "星临者·女·女仆装（蓝色星原 · 二套）",
+    "lora": "xiaoxingchen_anima_v2.safetensors",
+    "inject": "xiaoxingchen, blue hair, blue eyes, long hair, ponytail, ahoge, bangs, hair between eyes, hair intakes, black bow, hair bow",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2918639?modelVersionId=3392265",
+    "match": [
+      "starborn maid",
+      "星临者女仆",
+      "星临者女仆装"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "xiaoxingchen, blue hair, blue eyes, long hair, ponytail, ahoge, bangs, hair between eyes, hair intakes, black bow, hair bow"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "maid",
+          "女仆装",
+          "default",
+          "默认"
+        ],
+        "tags": "maid, black dress, white apron, frilled apron, off shoulder, puffy short sleeves, wrist cuffs, neck ribbon, white pantyhose"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "black footwear, high heels"
+      }
+    ]
+  },
+  {
+    "key": "abby",
+    "group": "azurpromilia",
+    "name": "阿比（蓝色星原 · 默认）",
+    "lora": "abby.safetensors",
+    "inject": "abby /(azur promilia/), dragon girl, blue hair, horns, blue eyes, two side up, bangs, long hair, twintails, dragon tail",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.com/models/1930029?modelVersionId=3056724",
+    "match": [
+      "abby",
+      "阿比",
+      "abby (azur promilia)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "abby /(azur promilia/), dragon girl, blue hair, horns, blue eyes, two side up, bangs, long hair, twintails, dragon tail"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "flower, choker, white gloves, elbow gloves, blue dress, bandaged leg, white bodystocking, single thighhigh"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "blue footwear, shoes"
+      }
+    ]
+  },
+  {
+    "key": "misha",
+    "group": "azurpromilia",
+    "name": "米砂（蓝色星原 · 默认）",
+    "lora": "misha-v2.safetensors",
+    "inject": "misha, long hair, very long hair, braid, bangs, parted bangs, green eyes, pointy ears",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2991441?modelVersionId=3392209",
+    "match": [
+      "misha",
+      "misha (azur promilia)",
+      "米砂"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "misha, long hair, very long hair, braid, bangs, parted bangs, green eyes, pointy ears"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "mishaleg, white dress, bridal gauntlets"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "high heels, sandals"
+      }
+    ]
+  },
+  {
+    "key": "misha_dorm",
+    "group": "azurpromilia",
+    "name": "米砂·宿舍皮（蓝色星原 · 二套）",
+    "lora": "misha-v2.safetensors",
+    "inject": "misha, long hair, very long hair, braid, bangs, parted bangs, green eyes, pointy ears, mishablind, black nails",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2991441?modelVersionId=3392209",
+    "match": [
+      "misha dorm",
+      "米砂宿舍",
+      "米砂宿舍皮"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "misha, long hair, very long hair, braid, bangs, parted bangs, green eyes, pointy ears, mishablind, black nails"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "dorm",
+          "宿舍",
+          "宿舍皮",
+          "default",
+          "默认"
+        ],
+        "tags": "black dress, black thighhighs, bridal gauntlets"
+      }
+    ]
+  },
+  {
+    "key": "tushan_xiaoyu",
+    "group": "azurpromilia",
+    "name": "涂山小玉（蓝色星原 · 默认）",
+    "lora": "tushanxiaoyu-v6-xytui.safetensors",
+    "inject": "tushanxiaoyu, twintails, low twintails, long hair, very long hair, bangs",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2991417?modelVersionId=3392181",
+    "match": [
+      "tushan xiaoyu",
+      "tushanxiaoyu",
+      "涂山小玉"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "tushanxiaoyu, twintails, low twintails, long hair, very long hair, bangs"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "xytui, chinese clothes, mandarin collar, wide sleeves, detached collar, red sash, white skirt, tassel, hair ornament, hair bell, red ribbon, single thighhigh, white thighhighs, asymmetrical legwear, thigh ribbon, ankle ribbon, jingle bell, bare shoulders, cleavage"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "black footwear, heels"
+      }
+    ]
+  },
+  {
+    "key": "maple",
+    "group": "azurpromilia",
+    "name": "枫糖（蓝色星原 · 默认）",
+    "lora": "fengtang-v1.safetensors",
+    "inject": "fengtang, blonde hair, blue eyes, cat ears, cat tail, animal ear fluff, ahoge, double bun, long hair, small breasts",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.com/models/3040168?modelVersionId=3455428",
+    "match": [
+      "maple",
+      "fengtang",
+      "枫糖"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "fengtang, blonde hair, blue eyes, cat ears, cat tail, animal ear fluff, ahoge, double bun, long hair, small breasts"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "crop top, bare shoulders, detached sleeves, wide sleeves, fur trim, white shorts, white thighhighs, choker, neck bell, jingle bell"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "blue footwear"
+      }
+    ]
+  },
+  {
+    "key": "char",
+    "group": "azurpromilia",
+    "name": "夏尔（蓝色星原 · 默认）",
+    "lora": "xiaer-v1.safetensors",
+    "inject": "xiaer, blue hair, blue eyes, pointy ears, long hair, very long hair, twintails, low twintails, bangs, hair between eyes, horns, horn ornament",
+    "weight": 0.8,
+    "base": "Anima",
+    "source": "https://civitai.com/models/3000040?modelVersionId=3402947",
+    "match": [
+      "char",
+      "xiaer",
+      "夏尔",
+      "char (azur promilia)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "xiaer, blue hair, blue eyes, pointy ears, long hair, very long hair, twintails, low twintails, bangs, hair between eyes, horns, horn ornament"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "tiara, hair ornament, hair bow, dress, blue dress, frills, bare shoulders, elbow gloves, black gloves, black thighhighs, leg belt"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "high heels, white footwear"
+      }
+    ]
+  }
+]

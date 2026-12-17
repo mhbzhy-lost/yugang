@@ -3,7 +3,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DRAW_CARDS_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadAvailableCharacterCards } from "../src/tools/draw/character-cards.ts";
@@ -244,18 +244,22 @@ test("全量词表严格遵循「1 皮肤 = 1 条目」，且人物特征、服�
   const zzz = listCharacters("zzz");
   const h3 = listCharacters("honkai3rd");
   const ai = listCharacters("aigirls");
+  const genshin = listCharacters("genshin");
+  const azur = listCharacters("azurpromilia");
   assert.equal(ai.length, 9);
   assert.equal(h3.length, 48);
   assert.equal(ba.length, 36);
   assert.equal(ak.length, 32);
   assert.equal(zzz.length, 46);
+  assert.equal(genshin.length, 19);
+  assert.equal(azur.length, 8);
 
   const zzzStyle = styleBook("zzz_style");
   assert.equal(zzzStyle?.file, "zzz_style_anima.safetensors");
   assert.equal(zzzStyle?.weight, 0.8);
 
   const footwearRe = /\b(shoes?|boots?|heels?|sneakers?|sandals?|slippers?|footwear)\b/i;
-  for (const entry of [...ai, ...h3, ...ba, ...ak, ...zzz]) {
+  for (const entry of [...ai, ...h3, ...ba, ...ak, ...zzz, ...genshin, ...azur]) {
     const outfits = outfitSections(entry);
     const shoes = entry.sections.filter(isFootwearSection);
     assert.equal(outfits.length, 1, `${entry.key} 应恰有 1 套服装段`);
@@ -362,6 +366,170 @@ test("findCharacters / sameCharacterSkins：搜基础角色名返回全部皮肤
   assert.deepEqual(sameCharacterSkins(listCharacters("aigirls").find((e) => e.key === "deepseek")!).map((e) => e.key), ["deepseek", "deepseek_winter"]);
   assert.deepEqual(findCharacters("hsr").map((e) => e.key), ["hsr"]);
   assert.deepEqual(findCharacters("no_such_key"), []);
+});
+
+test("原神 / 蓝色星原新词表：字段严格对齐词表契约，统一 0.8 权重，人物段与 inject 逐字一致且不含 1girl / 1boy / solo", () => {
+  const allowedKeys = new Set(["key", "group", "name", "lora", "inject", "weight", "base", "source", "match", "sections"]);
+  const allowedSectionKeys = new Set(["title", "tags", "alias"]);
+  for (const [file, group, expected] of [["genshin.json", "genshin", 19], ["azur-promilia.json", "azurpromilia", 8]] as const) {
+    const rows = JSON.parse(readFileSync(join(REPO_ROOT, "src", "tools", "tags", file), "utf8")) as Record<string, unknown>[];
+    assert.equal(rows.length, expected, `${file} 应恰有 ${expected} 条`);
+    for (const row of rows) {
+      assert.equal(row["group"], group);
+      assert.deepEqual(
+        Object.keys(row).filter((k) => !allowedKeys.has(k)),
+        [],
+        `${file}/${String(row["key"])} 不得混入 notes / vid / mid / civitaiFileName 等非词表字段`,
+      );
+      for (const section of row["sections"] as Record<string, unknown>[]) {
+        assert.deepEqual(Object.keys(section).filter((k) => !allowedSectionKeys.has(k)), [], `${file}/${String(row["key"])} 段字段非法`);
+      }
+    }
+  }
+
+  const wanTarget = { backendId: "anima3.8b-wan", loraFamily: "anima" } as const;
+  for (const entry of [...listCharacters("genshin"), ...listCharacters("azurpromilia")]) {
+    assert.equal(entry.weight, 0.8, `${entry.key} 权重统一 0.8`);
+    assert.equal(entry.base, "Anima", `${entry.key} 底模为 Anima`);
+    const [look] = entry.sections;
+    assert.equal(look?.title, "触发词 / 人物特征", `${entry.key} 首段须为人物特征段`);
+    assert.equal(look?.tags, entry.inject, `${entry.key}.inject 必须与人物特征段逐字一致`);
+    for (const section of entry.sections) {
+      assert.doesNotMatch(section.tags, /\b(1girl|1boy|solo)\b/i, `${entry.key}/${section.title} 不得含 1girl / 1boy / solo`);
+    }
+    // 默认只注人物特征，并能挂上 anima 族 LoRA
+    const resolved = resolveCharacter(entry.key, wanTarget)!;
+    assert.ok(resolved.lora, `${entry.key} 应能挂上 LoRA`);
+    assert.equal(resolved.lora.file, entry.lora);
+    assert.equal(resolved.lora.weight, 0.8);
+    assert.equal(resolved.inject, entry.inject);
+  }
+});
+
+test("原神 / 蓝色星原关键条目按文件头核验值落盘：触发词原样、LoRA 文件名、服装与鞋拆段", () => {
+  const target = { backendId: "anima3.8b", loraFamily: "anima" } as const;
+  const genshin = listCharacters("genshin");
+  const azur = listCharacters("azurpromilia");
+  const pick = <T extends { readonly key: string }>(list: readonly T[], key: string): T => {
+    const entry = list.find((e) => e.key === key);
+    assert.ok(entry, `缺少条目 ${key}`);
+    return entry!;
+  };
+
+  // 星临者两套皮肤共用纯 ASCII 文件名，人物特征逐字一致；女仆装差异只在服装 / 鞋段
+  const starborn = pick(azur, "starborn");
+  const starbornMaid = pick(azur, "starborn_maid");
+  const starbornLook = "xiaoxingchen, blue hair, blue eyes, long hair, ponytail, ahoge, bangs, hair between eyes, hair intakes, black bow, hair bow";
+  assert.equal(starborn.lora, "xiaoxingchen_anima_v2.safetensors");
+  assert.equal(starbornMaid.lora, "xiaoxingchen_anima_v2.safetensors");
+  assert.equal(starborn.inject, starbornLook);
+  assert.equal(starbornMaid.inject, starbornLook);
+  assert.deepEqual(starborn.match, ["starborn", "xiaoxingchen", "星临者", "女星临者", "蓝色星原女主"]);
+  assert.deepEqual(starbornMaid.match, ["starborn maid", "星临者女仆", "星临者女仆装"]);
+  assert.equal(
+    resolveCharacter("starborn", target, { clothes: true, shoes: true })!.inject,
+    `${starbornLook}, white coat, bare shoulders, dress, black fingerless gloves, black thighhighs, white footwear`,
+  );
+  assert.equal(
+    resolveCharacter("starborn_maid", target, { clothes: true, shoes: true })!.inject,
+    `${starbornLook}, maid, black dress, white apron, frilled apron, off shoulder, puffy short sleeves, wrist cuffs, neck ribbon, white pantyhose, black footwear, high heels`,
+  );
+
+  // 阿比：首触发词按文件头与作者原文（斜杠括号），鞋段拼写 blue footwear
+  const abby = pick(azur, "abby");
+  assert.equal(abby.lora, "abby.safetensors");
+  assert.equal(abby.inject, "abby /(azur promilia/), dragon girl, blue hair, horns, blue eyes, two side up, bangs, long hair, twintails, dragon tail");
+  assert.equal(findShoeSection(abby)?.tags, "blue footwear, shoes");
+
+  // 涂山小玉：服装段以文件头专属词 xytui 起手；match 不放泛化的「小玉」
+  const xiaoyu = pick(azur, "tushan_xiaoyu");
+  assert.equal(xiaoyu.lora, "tushanxiaoyu-v6-xytui.safetensors");
+  assert.ok(defaultClothesSection(xiaoyu)?.tags.startsWith("xytui, chinese clothes, mandarin collar"));
+  assert.deepEqual(xiaoyu.match, ["tushan xiaoyu", "tushanxiaoyu", "涂山小玉"]);
+
+  // 米砂宿舍皮：赤足无鞋段，shoes: true 静默跳过
+  const mishaDorm = pick(azur, "misha_dorm");
+  assert.equal(mishaDorm.lora, "misha-v2.safetensors");
+  assert.ok(mishaDorm.inject.endsWith("mishablind, black nails"));
+  assert.equal(findShoeSection(mishaDorm), undefined);
+  assert.deepEqual(mishaDorm.match, ["misha dorm", "米砂宿舍", "米砂宿舍皮"]);
+  assert.equal(resolveCharacter("misha_dorm", target, { clothes: true, shoes: true })!.inject, `${mishaDorm.inject}, black dress, black thighhighs, bridal gauntlets`);
+
+  // 原神：达达利亚 / 阿罗夏 / 瓦列里 / 阿蕾奇诺 的触发词按文件头与 Civitai trainedWords 原样落盘
+  const tartaglia = pick(genshin, "tartaglia");
+  assert.equal(tartaglia.lora, "bdbe2e6c-b509-44ef-bfec-1f52181493fb.TA_trained (1).safetensors");
+  assert.equal(tartaglia.inject, "tartaglia, tartaglia \\(genshin impact\\), orange hair, short hair, hair between eyes, crossed bangs, ahoge, blue eyes, single earring");
+  assert.equal(defaultClothesSection(tartaglia)?.tags, "grey jacket, red scarf, mask on head, red mask, black gloves, grey pants, collared shirt");
+  assert.equal(findShoeSection(tartaglia), undefined);
+  assert.deepEqual(tartaglia.match, ["tartaglia", "tartaglia (genshin impact)", "childe", "达达利亚", "愚人众公子"]);
+
+  const alyosha = pick(genshin, "alyosha");
+  assert.equal(alyosha.lora, "aluoxia-000014.safetensors");
+  assert.equal(alyosha.inject, "aluoxia \\(genshin), green hair, yellow eyes, short hair, ahoge");
+  assert.equal(findShoeSection(alyosha)?.tags, "boots");
+  assert.deepEqual(alyosha.match, ["alyosha", "aluoxia", "aluoxia (genshin)", "阿罗夏", "阿廖沙"]);
+
+  const valeriy = pick(genshin, "valeriy");
+  assert.equal(valeriy.lora, "valeriy.safetensors");
+  assert.equal(valeriy.inject, "valeriy (genshin impact), short black hair, purple eyes, hair between eyes, ahoge");
+
+  const arlecchino = pick(genshin, "arlecchino");
+  assert.equal(arlecchino.lora, "genshin-arlecchino-ingame-anima-lora-nochekaiser.safetensors");
+  assert.ok(arlecchino.inject.startsWith("genshin arlecchino, arlecchino (genshin impact), short hair, black hair with white streaks"), arlecchino.inject);
+  assert.ok(arlecchino.inject.endsWith("mature female, large breasts"), arlecchino.inject);
+
+  // 关键查找：单译名 / 双译名 / 限定词别名均唯一命中目标条目
+  for (const [alias, key] of [
+    ["达达利亚", "tartaglia"], ["愚人众公子", "tartaglia"], ["阿蕾奇诺", "arlecchino"], ["愚人众仆人", "arlecchino"],
+    ["桑多涅", "sandrone"], ["愚人众木偶", "sandrone"], ["哥伦比娅", "columbina"], ["科伦比娜", "columbina"], ["月之少女", "columbina"],
+    ["冰神", "tsaritsa"], ["冰之女皇", "tsaritsa"], ["阿纳斯塔西娅", "tsaritsa"], ["安娜斯塔西亚", "tsaritsa"],
+    ["奥黛塔", "odette"], ["奥黛特", "odette"], ["薇斯纳", "vesna"], ["薇丝娜", "vesna"], ["达妮卡", "danica"], ["达尼察", "danica"],
+    ["莉奈娅", "linnea"], ["琳妮亚", "linnea"], ["原神妮可", "nicole_genshin"], ["妮可芮恩", "nicole_genshin"], ["爱丽丝原神", "alice_genshin"],
+    ["星临者女仆", "starborn_maid"], ["米砂宿舍皮", "misha_dorm"], ["阿比", "abby"], ["枫糖", "maple"], ["夏尔", "char"],
+  ] as const) {
+    assert.deepEqual(findCharacters(alias).map((e) => e.key), [key], `查「${alias}」应唯一命中 ${key}`);
+  }
+});
+
+test("原神 / 蓝色星原多皮肤联带与重名防线：同 LoRA 皮肤搜基础名返回全部、搜具体皮肤只返该条；泛词不自动召回", () => {
+  // 多皮肤（同组同 LoRA）：vodyanitsa / starborn / misha
+  assert.deepEqual(findCharacters("vodyanitsa").map((e) => e.key), ["vodyanitsa", "vodyanitsa_water_imp"]);
+  assert.deepEqual(findCharacters("沃雅妮莎").map((e) => e.key), ["vodyanitsa", "vodyanitsa_water_imp"]);
+  assert.deepEqual(findCharacters("vodyanitsa water imp").map((e) => e.key), ["vodyanitsa_water_imp"]);
+  assert.deepEqual(findCharacters("薇佳妮察水妖").map((e) => e.key), ["vodyanitsa_water_imp"]);
+  assert.deepEqual(findCharacters("星临者").map((e) => e.key), ["starborn", "starborn_maid"]);
+  assert.deepEqual(findCharacters("starborn maid").map((e) => e.key), ["starborn_maid"]);
+  assert.deepEqual(findCharacters("米砂").map((e) => e.key), ["misha", "misha_dorm"]);
+  assert.deepEqual(findCharacters("misha_dorm").map((e) => e.key), ["misha_dorm"]);
+  assert.deepEqual(
+    sameCharacterSkins(listCharacters("genshin").find((e) => e.key === "vodyanitsa_water_imp")!).map((e) => e.key),
+    ["vodyanitsa", "vodyanitsa_water_imp"],
+  );
+
+  // 重名防线：爱丽丝 / 妮可 以限定词 key 隔离，裸词绝不落到原神条目（爱丽丝仍归碧蓝档案 arisu；裸 alice 与 zzz 爱丽丝并列最高分，不猜）
+  assert.deepEqual(findCharacters("原神爱丽丝").map((e) => e.key), ["alice_genshin"]);
+  assert.deepEqual(findCharacters("alice genshin").map((e) => e.key), ["alice_genshin"]);
+  assert.equal(findCharacters("alice zzz")[0]?.key, "alice_zzz");
+  assert.equal(findCharacters("爱丽丝")[0]?.group, "bluearchive");
+  assert.deepEqual(findCharacters("alice"), []);
+  assert.ok(!listCharacters("genshin").some((e) => e.key === "alice" || e.match.includes("alice") || e.match.includes("爱丽丝")));
+  assert.ok(!listCharacters("genshin").some((e) => e.key === "nicole" || e.match.includes("nicole") || e.match.includes("妮可")));
+  assert.ok(!listCharacters("genshin").some((e) => e.match.includes("少女")));
+
+  // 自动召回（entryMatchesQuery）：裸「少女 / 小玉 / 妮可 / 公子 / 仆人 / 木偶」不命中任何原神 / 蓝色星原条目；char 按词边界不撞 character
+  const wanTarget = { backendId: "anima3.8b-wan", loraFamily: "anima" } as const;
+  const newGroupKeys = (list: readonly { readonly key: string; readonly group: string }[]) =>
+    list.filter((e) => e.group === "genshin" || e.group === "azurpromilia").map((e) => e.key);
+  for (const query of ["画一位少女站在花园里", "画一个小玉", "画一位妮可", "画一位公子", "画一位仆人", "画一个木偶", "draw a character standing in the rain"]) {
+    assert.deepEqual(newGroupKeys(recallCharactersForQuery(query, { loraTarget: wanTarget })), [], `「${query}」不得自动召回原神 / 蓝色星原条目`);
+  }
+  // 带限定词的别名照常召回，并按同角色多皮肤联带
+  assert.deepEqual(recallCharactersForQuery("画一张愚人众少女", { loraTarget: wanTarget }).map((e) => e.key), ["columbina"]);
+  assert.deepEqual(recallCharactersForQuery("画 char 站在花园里", { loraTarget: wanTarget }).map((e) => e.key), ["char"]);
+  assert.deepEqual(recallCharactersForQuery("画一张薇佳妮察水妖", { loraTarget: wanTarget }).map((e) => e.key), ["vodyanitsa", "vodyanitsa_water_imp"]);
+  // 「沃雅妮莎」同样召回（zzz 星见雅的单字别名「雅」是其子串，会一并带出 miyabi，故此处只断言原神侧）
+  assert.deepEqual(newGroupKeys(recallCharactersForQuery("画一张沃雅妮莎", { loraTarget: wanTarget })), ["vodyanitsa", "vodyanitsa_water_imp"]);
+  assert.deepEqual(recallCharactersForQuery("画一张薇佳妮察水妖", { loraTarget: { backendId: "krea2", loraFamily: "krea" } }), []);
 });
 
 test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规", () => {

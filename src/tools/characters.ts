@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 
-export type EntryGroup = "aigirls" | "honkai3rd" | "bluearchive" | "arknights" | "zzz" | "style";
+export type EntryGroup = "aigirls" | "honkai3rd" | "bluearchive" | "arknights" | "zzz" | "genshin" | "azurpromilia" | "style";
 
 export interface CharacterSection {
   readonly title: string;
@@ -73,7 +73,7 @@ export const DEFAULT_CARD_LORA_WEIGHT = 0.45;
 export const MIN_CARD_LORA_WEIGHT = 0.4;
 export const MAX_CARD_LORA_WEIGHT = 0.6;
 
-const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "zzz", "style"];
+const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "zzz", "genshin", "azurpromilia", "style"];
 const KEY_RE = /^[a-z][a-z0-9_]*$/;
 const LORA_KEY_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const LORA_FILE_RE = /^[\w .@()-]+\.safetensors$/;
@@ -86,6 +86,8 @@ const FILES = [
   "./tags/blue-archive.json",
   "./tags/arknights.json",
   "./tags/zzz.json",
+  "./tags/genshin.json",
+  "./tags/azur-promilia.json",
   "./tags/styles.json",
 ] as const;
 

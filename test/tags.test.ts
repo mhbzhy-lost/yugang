@@ -76,7 +76,7 @@ const escapeRe = (text: string): string => text.replace(/[.*+?^{}()|[\]\\]/g, "\
 /** Danbooru 词条四类合法标注（通用 / 画师 / 作品 / 角色）。 */
 const CATEGORY_LABEL = /（通用，热度|（画师，热度|（作品，热度|（角色，热度/;
 /** 批量回执里的段头（【词】独占一行）；速查手册标题行与组名标签行不算段头。 */
-const NON_HEAD = /^【(Anima 双人 \/ 遮挡构图速查|AI 娘|崩坏3rd|碧蓝档案|明日方舟 \/ 终末地|绝区零|风格)】$/;
+const NON_HEAD = /^【(Anima 双人 \/ 遮挡构图速查|AI 娘|崩坏3rd|碧蓝档案|明日方舟 \/ 终末地|绝区零|原神|蓝色星原|风格)】$/;
 const heads = (text: string): string[] =>
   text.split("\n").filter((line) => /^【.+?】$/.test(line) && !NON_HEAD.test(line)).map((line) => line.slice(1, -1));
 
@@ -321,6 +321,13 @@ test("tags：keywords 批量查词分段汇总（LoRA 角色 + 构图主题 + �
   assert.match(mixed, /【LoRA 总表】/);
   assert.match(mixed, /【绝区零】/);
   assert.match(mixed, /词表里没有「qqqq」/);
+  // 新增分组：组名查询按「组标签 + 组内总表」返回，组标签行不算段头
+  const groups = await t.exec({ keywords: ["genshin", "azurpromilia"] });
+  assert.deepEqual(heads(groups), ["genshin", "azurpromilia"]);
+  assert.match(groups, /【原神】\n【LoRA 总表】共 19 条/);
+  assert.match(groups, /【蓝色星原】\n【LoRA 总表】共 8 条/);
+  assert.match(groups, /columbina · /);
+  assert.match(groups, /starborn_maid · /);
 
   // 超过 10 项（含与 keyword 合并后超过）：tool 错误
   await assert.rejects(() => t.exec({ keywords: Array.from({ length: 11 }, (_, i) => `tag_${i}`) }), tooMany);

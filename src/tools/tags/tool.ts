@@ -65,7 +65,7 @@ interface TagsArgs {
 
 /** 总表触发词：模型想挑 LoRA 时不需要猜类别，直接查空或这些词。 */
 const LIST_WORDS = new Set(["", "lora", "lora表", "词表", "列表", "list"]);
-const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "zzz", "style"];
+const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "zzz", "genshin", "azurpromilia", "style"];
 const SIBLING_LIMIT = 4;
 const RELATED_LIMIT = 3;
 
@@ -216,7 +216,11 @@ function queryOne(
             ? (messages["tags_group_arknights"] ?? group)
             : group === "zzz"
               ? (messages["tags_group_zzz"] ?? group)
-              : (messages["tags_group_style"] ?? group);
+              : group === "genshin"
+                ? (messages["tags_group_genshin"] ?? group)
+                : group === "azurpromilia"
+                  ? (messages["tags_group_azurpromilia"] ?? group)
+                  : (messages["tags_group_style"] ?? group);
     return `${label}\n${renderList(deps, listCharacters(group))}`;
   }
 
