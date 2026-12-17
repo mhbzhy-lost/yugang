@@ -628,8 +628,7 @@ test("② 画师：成功直发 outbox + fish.outbound 且不唤醒主鱼；失�
   const delivered = outbounds.slice(outboundsBefore).find((entry) => entry.data.media?.startsWith("gen/"));
   assert.ok(delivered, "fish.outbound 里是 gen/ 作品");
   assert.deepEqual(delivered!.data.items, [], "直发只有图，不带文字");
-  const drawCall = modelCalls.filter((call) => call.model === "m-drawer").at(-1)!;
-  assert.ok(drawCall.results.some((r) => r.name === "draw_remote" && !r.isError && r.text.startsWith("gen/")), "画师真的跑了 draw_remote");
+  assert.equal(modelCalls.filter((call) => call.model === "m-drawer").length, 1, "成功路径画师恰一次出图模型调用：draw_remote 交付成功即终结早退，不再多跑收尾轮");
   assert.ok(fetchLog.some((url) => url.startsWith("http://127.0.0.1:9/v1/images/generations")), "gpt 通道真的 POST 了");
   assert.equal(submitLog.slice(submitsBefore).some((entry) => entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND), false, "成功直发不回注");
   assert.equal(mainCalls().filter((call) => call.text.includes("[子代理回执]") && call.text.includes("画")).length, 0, "成功直发不唤醒主鱼");
@@ -824,7 +823,7 @@ test("④ 新闻：独立 Agent 定时触发无冻结窗口、群聊不降级、
   assert.ok(!JSON.stringify(newsOutbound.data).includes("大模型推理成本降至十分之一"), "未入选候选标题同样不得出现");
   assert.equal((JSON.stringify(newsOutbound.data).match(/https:\/\/daily\.zhihu\.com\/story\//g) ?? []).length, 1, "播报只带入选那一条链接");
   assert.equal(mainCalls().filter((call) => call.text.includes("## AI")).length, 0, "群聊不降级：候选清单从不进主鱼");
-  assert.equal(modelCalls.filter((call) => call.model === "m-news").length, 2, "新闻 Agent 恰两步：submit_news_digest → 收尾");
+  assert.equal(modelCalls.filter((call) => call.model === "m-news").length, 1, "新闻 Agent 恰一步：submit_news_digest 校验通过即终结早退，不再多跑收尾轮");
   const newsUsage = readUsageLines().find((line) => String(line.conv) === "news");
   assert.ok(newsUsage, "新闻 Agent 用量入账");
   assert.equal(newsUsage.chat, NEWS_GROUP);

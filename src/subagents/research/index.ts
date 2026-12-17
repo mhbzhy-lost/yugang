@@ -113,7 +113,8 @@ export function renderResearchTask(input: { readonly task: string; readonly urls
 
 /**
  * 失败回注摘要：成功与停机 / 取消中止一律不回注；其余按
- * 「最近一次工具错误 → 运行器超时 → 运行器错误 → 无结论」取第一条，脱敏清洗后截到 ≤500 字。
+ * 「运行器超时 → 最近一次工具错误 → 运行器错误 → 无结论」取第一条，脱敏清洗后截到 ≤500 字。
+ * 超时排在工具错误之前：硬超时才是任务没跑完的真因（此前某次报错后调研还在继续，被硬超时掐断），与 sandbox / eh 口径一致。
  */
 function failureSummaryOf(
   outcome: SubagentOutcome,
@@ -124,8 +125,8 @@ function failureSummaryOf(
   if (outcome.status === "aborted" && outcome.error !== RUNNER_TIMEOUT) return undefined;
   const noOutput = messages["research_dispatch_no_output"] ?? "research_dispatch_no_output";
   const raw =
-    tracker.lastError ??
     (outcome.status === "aborted" ? (messages["research_dispatch_timeout"] ?? "research_dispatch_timeout") : undefined) ??
+    tracker.lastError ??
     outcome.error ??
     noOutput;
   return cleanUpstreamText(raw, [], RESEARCH_SUBAGENT_FAILURE_MAX) || noOutput;

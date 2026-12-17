@@ -16,7 +16,7 @@
  * 这里不放任何模型可见文案。
  */
 import { readBodyCapped, ResponseTooLargeError } from "../lib/http.ts";
-import { sanitizeExternalText, sanitizeUrl } from "./sanitize.ts";
+import { sanitizeExternalForModel, sanitizeUrl } from "./sanitize.ts";
 
 export const DEEPSEEK_SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search";
 export const SEARCH_RESPONSE_MAX_BYTES = 1 * 1024 * 1024;
@@ -55,8 +55,10 @@ export interface DeepSeekSearchOptions {
 
 /** 清洗外部文本，并移除标题/摘要里的 URL，避免出口侧把它们误登记为显式链接。 */
 export function cleanSearchText(value: unknown, maxLen: number): string {
-  const sanitized = sanitizeExternalText(typeof value === "string" ? value : "", { maxLen });
-  return sanitizeExternalText(sanitized.replace(EMBEDDED_URL_RE, " "), { maxLen });
+  // 面向模型的出口：两遍都走 sanitizeExternalForModel——B 站标题 / 推文 / 搜索摘要是陌生人的输入，
+  // 除基础清洗外还须中和伪造的宿主括号标签；抹掉 URL 后可能拼出新标签，所以第二遍同样不能省
+  const sanitized = sanitizeExternalForModel(typeof value === "string" ? value : "", { maxLen });
+  return sanitizeExternalForModel(sanitized.replace(EMBEDDED_URL_RE, " "), { maxLen });
 }
 
 export async function deepseekSearch(options: DeepSeekSearchOptions): Promise<DeepSeekSearchItem[]> {

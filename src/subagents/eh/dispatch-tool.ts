@@ -28,6 +28,7 @@ import { LiveDoc, defineTool, type ToolExecutionApi, type ToolRegistration } fro
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
+import { parseChatAddress } from "../../channel/address.ts";
 import { sanitizeSubagentSummary } from "../../external/sanitize.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { isAllowedEhHost } from "../../tools/eh_browse/eh-http.ts";
@@ -48,6 +49,9 @@ export const EH_DISPATCH_TASK_MAX = 1000;
 export const EH_DISPATCH_JOB_TIMEOUT_MS = EH_SUBAGENT_TIMEOUT_MS + 60_000;
 /** 在途简述截断上限（协调器登记时还会再清洗到 60 码点）。 */
 const BRIEF_MAX = 200;
+/** chatKey 解析不出合法会话地址时的同步回执 key（文案表暂无此键则回落内联文案，绝不裸吐 key 给模型）。 */
+const CHAT_UNKNOWN_KEY = "eh_dispatch_chat_unknown";
+const CHAT_UNKNOWN_TEXT = "拿不到当前会话归属，暂时不能派 EH 任务";
 
 export interface EhJobSettledEvent {
   readonly conversationId: string;
@@ -173,7 +177,13 @@ export async function executeEhDispatch(
   }
 
   // 5. 并发槽：同群同 kind 单飞；停机后拒绝
-  const chatKey = deps.chatKeyOf?.(convKey) ?? convKey;
+  //    会话归属必须解析出合法三段式 chatKey（platform:kind:id）：未登记会话 / 宿主未注入 / 吐回裸 conversationId
+  //    一律 fail-closed 拒单——回退裸 conversationId 进协调器，回注阶段会按它新建幽灵群会话
+  const chatKey = deps.chatKeyOf?.(convKey);
+  if (typeof chatKey !== "string" || parseChatAddress(chatKey) === undefined) {
+    const text = say(CHAT_UNKNOWN_KEY);
+    throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
+  }
   let handle: ReturnType<typeof coordinator.enqueue>;
   try {
     handle = coordinator.enqueue({

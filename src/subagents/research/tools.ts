@@ -477,6 +477,8 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
           sandboxSink,
           extraSecrets,
           signal: ctx.signal,
+          // EH 域名围栏贯穿整个嵌套会话：不只 startUrl，后续 navigate / click / 重定向落进 EH 同样就地阻断
+          blockedUrl: isEhDomainUrl,
         });
         // 用量在 abort / 超时分支同样归集：嵌套代理已消耗的 LLM 调用不能因取消而漏账；
         // provider / model 按实际命中模型（含兜底链接管）记录，而不是派单时的首选 modelRef

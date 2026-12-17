@@ -68,7 +68,13 @@ export function newsScheduledStartAt(date: string, slot: string, now: number): n
 
 export function createNewsJob(deps: NewsJobDeps) {
   const active = new Set<string>();
-  const timedOut = new Set<string>();
+  /**
+   * 每个作业的硬超时纪元（只增不清）：onTimeout 到点 +1，execute 在起点记下当时的纪元，之后任何检查点
+   * 发现纪元变化即收手。替代布尔 `timedOut`——它会被 finish 清空，硬超时落账失败时（账本仍 running），
+   * 尚未返回的取料一回来续跑就脱离了 15 分钟硬超时继续循环。
+   */
+  const timeoutEpochs = new Map<string, number>();
+  const timeoutEpochOf = (key: string): number => timeoutEpochs.get(key) ?? 0;
   const timers = new Map<string, unknown>();
   const backoffs = new Map<string, () => void>();
   const inflight = new Map<string, AbortController>();
@@ -76,8 +82,8 @@ export function createNewsJob(deps: NewsJobDeps) {
 
   const backoffDelayMs = (attempts: number): number => (attempts <= 1 ? 15_000 : 30_000);
 
-  const sleepBackoff = async (key: string, delayMs: number, epoch: number): Promise<void> => {
-    if (epoch !== stopEpoch || timedOut.has(key)) return;
+  const sleepBackoff = async (key: string, delayMs: number, epoch: number, expired: () => boolean): Promise<void> => {
+    if (epoch !== stopEpoch || expired()) return;
     await new Promise<void>((resolve) => {
       let settled = false;
       let timer: unknown;
@@ -106,7 +112,6 @@ export function createNewsJob(deps: NewsJobDeps) {
     inflight.get(key)?.abort();
     inflight.delete(key);
     active.delete(key);
-    timedOut.delete(key);
   };
 
   /** 成品入队 → 立即 drain；账本已先 CAS 落 done，这里失败只记日志不回滚（at-most-once）。 */
@@ -141,18 +146,18 @@ export function createNewsJob(deps: NewsJobDeps) {
 
   const onTimeout = async (run: NewsRunRecord): Promise<void> => {
     const key = newsRunKeyOf(run.localDay, run.targetGroup);
-    timedOut.add(key);
+    timeoutEpochs.set(key, timeoutEpochOf(key) + 1);
     backoffs.get(key)?.();
     inflight.get(key)?.abort();
     await failRun(run, "news_timeout");
     finish(key);
   };
 
-  const arm = (run: NewsRunRecord): void => {
+  /** 挂看门狗：到点走 onTimeout；`deadline` 是本次 execute 的绝对截止时间，同一作业多次 arm 共用。 */
+  const arm = (run: NewsRunRecord, deadline: number): void => {
     const key = newsRunKeyOf(run.localDay, run.targetGroup);
     clearTimer(key);
-    const left = Math.max(0, run.startedAt + NEWS_JOB_TIMEOUT_MS - deps.now());
-    timers.set(key, deps.setTimer(() => { void onTimeout(run); }, left));
+    timers.set(key, deps.setTimer(() => { void onTimeout(run); }, Math.max(0, deadline - deps.now())));
   };
 
   const execute = async (initial: NewsRunRecord, chatKey: string, recover: boolean): Promise<void> => {
@@ -163,15 +168,19 @@ export function createNewsJob(deps: NewsJobDeps) {
       return;
     }
     active.add(key);
-    timedOut.delete(key);
     // 恢复续跑拿全新的硬超时预算；崩溃前的 startedAt 不能让续跑一上来就超时。
-    arm(recover ? { ...initial, startedAt: deps.now() } : initial);
+    const run = recover ? { ...initial, startedAt: deps.now() } : initial;
+    const deadline = run.startedAt + NEWS_JOB_TIMEOUT_MS;
+    arm(run, deadline);
+    // 本次 execute 的硬超时纪元：超时只增不清，落账失败（finish 仍会跑）也抹不掉它
+    const timeoutEpoch = timeoutEpochOf(key);
+    const expired = (): boolean => timeoutEpochOf(key) !== timeoutEpoch;
 
     const epoch = stopEpoch;
     let cached: { feeds: NewsTopicFeed[]; input: NewsCandidateInput } | undefined;
     try {
       for (;;) {
-        if (epoch !== stopEpoch || timedOut.has(key)) return;
+        if (epoch !== stopEpoch || expired()) return;
         const current = await deps.store.read(initial.localDay, initial.targetGroup);
         if (epoch !== stopEpoch) return;
         if (!current || current.state !== "running") {
@@ -179,29 +188,31 @@ export function createNewsJob(deps: NewsJobDeps) {
           return;
         }
         const claimed = await deps.store.claim(initial.localDay, initial.targetGroup, deps.now());
-        if (epoch !== stopEpoch) return;
+        if (epoch !== stopEpoch || expired()) return;
         if (!isLiveNewsRun(claimed)) {
           const latest = await deps.store.read(initial.localDay, initial.targetGroup);
           await failRun(initial, (latest?.attempts ?? 0) >= NEWS_MAX_ATTEMPTS ? "attempts_exhausted" : "news_timeout");
           finish(key);
           return;
         }
+        // 每次 claim 重新 arm 看门狗（同一绝对截止时间）：无论哪条路径清掉了定时器，后续循环都不会脱离硬超时
+        arm(run, deadline);
         if (!cached) {
           let feeds: NewsTopicFeed[];
           try {
             feeds = await deps.collect();
           } catch (error) {
             deps.log(`新闻取料失败 ${key} ${errorText(error)}`);
-            if (epoch !== stopEpoch || timedOut.has(key)) return;
+            if (epoch !== stopEpoch || expired()) return;
             if (claimed.attempts! >= NEWS_MAX_ATTEMPTS) {
               await failRun(initial, "attempts_exhausted");
               finish(key);
               return;
             }
-            await sleepBackoff(key, backoffDelayMs(claimed.attempts!), epoch);
+            await sleepBackoff(key, backoffDelayMs(claimed.attempts!), epoch, expired);
             continue;
           }
-          if (epoch !== stopEpoch || timedOut.has(key)) return;
+          if (epoch !== stopEpoch || expired()) return;
           const present = feeds.filter((feed) => feed.items.length > 0);
           if (present.length === 0) {
             deps.log(`新闻取料为空 ${key} attempt=${claimed.attempts}`);
@@ -210,7 +221,7 @@ export function createNewsJob(deps: NewsJobDeps) {
               finish(key);
               return;
             }
-            await sleepBackoff(key, backoffDelayMs(claimed.attempts!), epoch);
+            await sleepBackoff(key, backoffDelayMs(claimed.attempts!), epoch, expired);
             continue;
           }
           cached = { feeds: present, input: deps.candidates(present) };
@@ -226,7 +237,7 @@ export function createNewsJob(deps: NewsJobDeps) {
         } finally {
           if (inflight.get(key) === controller) inflight.delete(key);
         }
-        if (epoch !== stopEpoch || timedOut.has(key)) return;
+        if (epoch !== stopEpoch || expired()) return;
         if (result.ok) {
           const status = await deps.store.complete({
             day: initial.localDay,
@@ -250,10 +261,10 @@ export function createNewsJob(deps: NewsJobDeps) {
           finish(key);
           return;
         }
-        await sleepBackoff(key, backoffDelayMs(claimed.attempts!), epoch);
+        await sleepBackoff(key, backoffDelayMs(claimed.attempts!), epoch, expired);
       }
     } catch (error) {
-      if (epoch !== stopEpoch || timedOut.has(key)) return;
+      if (epoch !== stopEpoch || expired()) return;
       const reason = errorText(error);
       const current = await deps.store.read(initial.localDay, initial.targetGroup).catch(() => undefined);
       if (current?.state === "running") await failRun(initial, reason);
@@ -396,7 +407,6 @@ export function createNewsJob(deps: NewsJobDeps) {
       for (const controller of inflight.values()) controller.abort();
       inflight.clear();
       active.clear();
-      timedOut.clear();
     },
   };
 }
