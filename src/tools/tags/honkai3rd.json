@@ -1216,7 +1216,7 @@
   {
     "key": "pearl",
     "group": "honkai3rd",
-    "name": "帕尔（崩铁）",
+    "name": "真珠（崩铁）",
     "lora": "pearl_anima_v2.safetensors",
     "inject": "pearl \\(honkai: star rail\\), headpiece, forehead jewel, x hair ornament, shell hair ornament",
     "weight": 0.8,
@@ -1224,7 +1224,8 @@
     "source": "https://civitai.com/models/2876019?modelVersionId=3440283",
     "match": [
       "pearl hsr",
-      "帕尔",
+      "真珠",
+      "珍珠",
       "パール",
       "pearl (honkai: star rail)",
       "pearlhsr"

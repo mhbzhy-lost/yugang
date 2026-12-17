@@ -698,7 +698,7 @@
     "group": "zzz",
     "name": "青衣（绝区零）",
     "lora": "zzz-qingyi-ingame-anima-lora-nochekaiser.safetensors",
-    "inject": "qingyi, qingyi (zenless zone zero), android, green eyes, green hair, long hair, twintails, very long hair, sphere hair ornament, small breasts",
+    "inject": "zzz qingyi, qingyi, qingyi (zenless zone zero), android, green eyes, green hair, long hair, twintails, very long hair, sphere hair ornament, small breasts",
     "weight": 0.8,
     "base": "Anima",
     "source": "https://civitai.red/models/2705629?modelVersionId=3038651",
@@ -711,7 +711,7 @@
     "sections": [
       {
         "title": "触发词 / 人物特征",
-        "tags": "qingyi, qingyi (zenless zone zero), android, green eyes, green hair, long hair, twintails, very long hair, sphere hair ornament, small breasts"
+        "tags": "zzz qingyi, qingyi, qingyi (zenless zone zero), android, green eyes, green hair, long hair, twintails, very long hair, sphere hair ornament, small breasts"
       },
       {
         "title": "默认服装",

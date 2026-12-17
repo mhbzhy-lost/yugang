@@ -702,4 +702,10 @@ test("recallCharactersForQuery：中文子串 + 英文词边界 + 同角色多�
   const again = recallCharactersForQuery("画一张伊甸的海边照", { excludeKeys: cardKeys, loraTarget: wanTarget });
   assert.deepEqual(again.map((e) => e.key), eden.map((e) => e.key));
   assert.equal(recallCharactersForQuery("一个没有任何角色的风景", { loraTarget: wanTarget }).length, 0);
+
+  // 真珠译名修正与青衣文件头主触发词回归断言
+  const pearl = findCharacters("真珠");
+  assert.deepEqual(pearl.map((e) => e.key), ["pearl"]);
+  assert.equal(pearl[0]!.name, "真珠（崩铁）");
+  assert.match(resolveCharacter("qingyi", animaTarget)!.inject, /^zzz qingyi, qingyi,/);
 });
