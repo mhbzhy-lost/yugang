@@ -316,11 +316,8 @@ export async function runCleanSubagent(options: CleanSubagentOptions): Promise<S
             .result();
           if (msg.stopReason === "error") {
             // pi-ai 的 .result() 在 SSE 超时 / 上游 429 / 5xx 时会以 stopReason="error" 正常 resolve；
-            // 必须在此抛出，runWithModelFallback 才能记熔断并切换后续兜底候选，而非误判为成功。
-            const u = msg.usage;
-            if ((u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) > 0) {
-              usage.push(usageEntryOf(ref, msg));
-            }
+            // 先记该次尝试的用量，再抛出让 runWithModelFallback 记熔断并切换后续兜底候选，而非误判为成功。
+            usage.push(usageEntryOf(ref, msg));
             throw new SubagentRunnerError("upstream_error", msg.errorMessage ?? "upstream error");
           }
           return msg;
