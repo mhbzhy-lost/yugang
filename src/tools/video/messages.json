@@ -30,5 +30,7 @@
   "video_qq_header_with_audio": "群视频《{{name}}》· 时长 {{duration}} · 画面抽样前 {{covered}} · 音轨转写（{{audioScope}}）",
   "video_audio_header": "音轨转写（{{scope}}）：",
   "video_audio_scope_full": "完整 {{covered}}",
-  "video_audio_scope_partial": "仅前 {{covered}}，共 {{duration}}"
+  "video_audio_scope_partial": "仅前 {{covered}}，共 {{duration}}",
+  "video_audio_scope_text_capped": "前 {{covered}}，正文已达长度上限",
+  "video_audio_scope_partial_text_capped": "仅前 {{covered}}，共 {{duration}}，正文已达长度上限"
 }

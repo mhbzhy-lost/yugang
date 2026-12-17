@@ -315,6 +315,35 @@ test("返回正文经 sanitizeExternalText 清洗并按 maxChars 码点截断，
   assert.equal(empty.empty, true);
 });
 
+test("转写正文超 maxChars 时 textTruncated=true（先按 maxChars+1 清洗判定再截到 maxChars，按码点不劈代理对）；未超时为 false（F-c89e44e0372a）", async () => {
+  const { fetchImpl } = recordFetch(() => okResponse("你好，世界"));
+  const client = createAsrClient(makeConfig(), { fetchImpl });
+  const exact = await client.transcribeAudio({ bytes: makeWav({ seconds: 1 }), maxChars: 5 });
+  assert.equal(exact.text, "你好，世界");
+  assert.equal(exact.textTruncated, false, "恰好等于上限（5 码点）不算截断");
+  const over = await client.transcribeAudio({ bytes: makeWav({ seconds: 1 }), maxChars: 4 });
+  assert.equal(over.text, "你好，世");
+  assert.equal(over.textTruncated, true, "超上限必须显式标注，不能让调用方误以为拿到了整段");
+  assert.equal(over.empty, false);
+
+  // 码点口径："a😀b" 是 3 个码点、4 个 UTF-16 单元；maxChars=2 时截成 "a😀"（不劈代理对）且标注截断
+  const { fetchImpl: fetch2 } = recordFetch(() => okResponse("a😀b"));
+  const client2 = createAsrClient(makeConfig(), { fetchImpl: fetch2 });
+  const emoji = await client2.transcribeAudio({ bytes: makeWav({ seconds: 1 }), maxChars: 2 });
+  assert.equal(emoji.text, "a😀");
+  assert.equal(emoji.textTruncated, true);
+  const emojiExact = await client2.transcribeAudio({ bytes: makeWav({ seconds: 1 }), maxChars: 3 });
+  assert.equal(emojiExact.text, "a😀b");
+  assert.equal(emojiExact.textTruncated, false);
+
+  // 清洗后再判定：原始正文带零宽 / bidi 字符，清洗后不超上限则不算截断
+  const { fetchImpl: fetch3 } = recordFetch(() => okResponse("你\u200B好\u202E"));
+  const client3 = createAsrClient(makeConfig(), { fetchImpl: fetch3 });
+  const cleaned = await client3.transcribeAudio({ bytes: makeWav({ seconds: 1 }), maxChars: 2 });
+  assert.equal(cleaned.text, "你好");
+  assert.equal(cleaned.textTruncated, false, "按清洗后的码点数判定，而不是原始串长度");
+});
+
 test("apiKey 为空直接抛 no_key 且不调 fetch；silk 魔数快速失败 unsupported_format", async () => {
   const { calls, fetchImpl } = recordFetch(() => okResponse("ok"));
   const noKey = createAsrClient(makeConfig({ apiKey: "  " }), { fetchImpl });

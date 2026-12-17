@@ -12,8 +12,10 @@
  *    覆盖范围与截断按 computeVideoAudioCoverage 显式回传，调用方照实标注「完整 / 仅前 M:SS，共 M:SS」；
  *  - B 站音轨：清单经回调 fetchPlayurlAudio 取（本模块零反向依赖 bili-client.ts），URL 先过
  *    isAllowedBiliAudioUrl（https + 443 + 白名单域名），下载走 video-download.ts 的 DNS 固定安全内核，
- *    长视频用 Range 前缀（416 / 206 解码失败回退整轨），每候选独立文件名且用后即删；
- *  - 转写文本再过一遍 sanitizeExternalText；任何提取 / 下载 / ASR 失败都降级为 VideoAudioResult，
+ *    长视频用 Range 前缀（416 / 206 本地前缀解码或提取失败才回退整轨一次；ASR / 网络 / 超时 / 配额 /
+ *    凭据类失败直接定局，绝不整轨重下、绝不二次调 ASR），每候选独立文件名且用后即删；
+ *  - 转写文本再过一遍 sanitizeExternalText，超过 VIDEO_AUDIO_MAX_CHARS 码点被截掉尾部时 textTruncated=true，
+ *    调用方改口「正文已达长度上限」而不是「完整」；任何提取 / 下载 / ASR 失败都降级为 VideoAudioResult，
  *    只有外部 AbortSignal 取消原样抛 AbortError。
  */
 import { closeSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
@@ -25,7 +27,7 @@ import { BILI_AUDIO_MAX_BYTES, downloadBiliAudioToFile, isAllowedBiliAudioUrl, t
 import { spawnCapture } from "./spawn-capture.ts";
 
 export type VideoAudioResult =
-  | { kind: "ok"; text: string; coveredSeconds: number; totalDurationSeconds?: number; truncated: boolean }
+  | { kind: "ok"; text: string; textTruncated: boolean; coveredSeconds: number; totalDurationSeconds?: number; truncated: boolean }
   | { kind: "no_audio" }
   | { kind: "empty" }
   | { kind: "failed"; reason: string };
@@ -314,6 +316,17 @@ function asrFailureReason(error: unknown): string {
   return typeof reason === "string" && /^[a-z_]{1,32}$/.test(reason) ? reason : "asr_failed";
 }
 
+/**
+ * 转写正文的二次防御清洗：合并 ASR 层的截断标注与本层按 `maxChars + 1` 码点清洗后是否仍超长，
+ * 超长才截到 maxChars（不劈代理对）。时长维度（truncated / 覆盖范围）与此无关，调用方据 textTruncated
+ * 改口「正文已达长度上限」而不是「完整」。
+ */
+export function clipVideoTranscript(raw: string, maxChars: number, flaggedByAsr = false): { text: string; textTruncated: boolean } {
+  const cleaned = sanitizeExternalText(raw, { maxLen: maxChars + 1 }).replace(/\s+/g, " ").trim();
+  const textTruncated = flaggedByAsr || [...cleaned].length > maxChars;
+  return { text: textTruncated ? [...cleaned].slice(0, maxChars).join("") : cleaned, textTruncated };
+}
+
 interface ExtractJob {
   inputPath: string;
   knownDurationSeconds?: number;
@@ -384,8 +397,8 @@ async function extractAndTranscribe(job: ExtractJob, deps: VideoAudioDeps, signa
     return { kind: "failed", reason: asrFailureReason(error) };
   }
   if (signal?.aborted) throw toAbortError(signal.reason);
-  const text = sanitizeExternalText(res.text, { maxLen: VIDEO_AUDIO_MAX_CHARS }).replace(/\s+/g, " ").trim();
-  if (res.empty || !text) return { kind: "empty" };
+  const transcript = clipVideoTranscript(res.text, VIDEO_AUDIO_MAX_CHARS, res.textTruncated === true);
+  if (res.empty || !transcript.text) return { kind: "empty" };
   const coverage = computeVideoAudioCoverage({
     extractSeconds,
     knownDurationSeconds: job.knownDurationSeconds,
@@ -394,7 +407,8 @@ async function extractAndTranscribe(job: ExtractJob, deps: VideoAudioDeps, signa
   });
   return {
     kind: "ok",
-    text,
+    text: transcript.text,
+    textTruncated: transcript.textTruncated,
     coveredSeconds: coverage.coveredSeconds,
     ...(coverage.totalDurationSeconds !== undefined ? { totalDurationSeconds: coverage.totalDurationSeconds } : {}),
     truncated: coverage.truncated,
@@ -449,6 +463,13 @@ function downloadFailureReason(error: unknown): string {
 const BAD_CONTENT_REASONS: ReadonlySet<string> = new Set(["unsupported_container", "unreadable_input", "invalid_path"]);
 
 /**
+ * 206 前缀下载成功后才允许回退整轨的失败白名单：只有「前缀字节本身不足以解码 / 提取」才值得整轨重来一次。
+ * ASR（http_error / timeout / no_key / too_long / bad_response …）、网络、配额、凭据类失败换整轨结果一样，
+ * 直接定局——绝不整轨重下、绝不二次调 ASR 重复计费。
+ */
+const PREFIX_DECODE_FAILURE_REASONS: ReadonlySet<string> = new Set(["probe_failed", "extract_failed", "extract_invalid_output"]);
+
+/**
  * 单个候选：需要前缀时先带 Range 下载（416 → 无 Range 重试一次；206 → 提取失败则无 Range 整轨再试一次），
  * 每次下载到独立文件名并在 finally 清理。返回 undefined 表示本候选彻底失败（reason 记在 lastFailure）。
  */
@@ -480,7 +501,7 @@ async function tryBiliCandidate(
     }
     if (signal?.aborted) throw toAbortError(signal.reason);
     const result = await extractAndTranscribe(local(job.sourceDurationSeconds), deps, signal);
-    if (withRange && downloaded.statusCode === 206 && result.kind === "failed" && !BAD_CONTENT_REASONS.has(result.reason)) return { fallback: true, failure: result.reason };
+    if (withRange && downloaded.statusCode === 206 && result.kind === "failed" && PREFIX_DECODE_FAILURE_REASONS.has(result.reason)) return { fallback: true, failure: result.reason };
     return { fallback: false, result, failure: result.kind === "failed" ? result.reason : "" };
   };
 

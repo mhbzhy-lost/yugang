@@ -733,7 +733,7 @@ test("video B 站 watch：音轨任务与弹幕/画面/热评全程并行，音�
     assert.equal(signal.aborted, false, "音轨任务启动时合并信号不应已取消");
     // fetchPlayurlAudio 回调接到的是同一个 client.playurlAudio（日预算 / buvid3 / 熔断都在客户端那一侧）
     await deps.fetchPlayurlAudio!(input.bvid, input.cid, signal);
-    return { kind: "ok", text: "口播：今天讲猫", coveredSeconds: 102, totalDurationSeconds: 102, truncated: false } satisfies VideoAudioResult;
+    return { kind: "ok", text: "口播：今天讲猫", textTruncated: false, coveredSeconds: 102, totalDurationSeconds: 102, truncated: false } satisfies VideoAudioResult;
   }) as typeof transcribeBiliVideoAudio;
   const tool = createVideoTool(manifests.get("video")!, {
     prompts,
@@ -771,6 +771,7 @@ test("video B 站 watch：长视频音轨显式标出截断范围（仅前 3:00�
   const transcribeBili = (async () => ({
     kind: "ok",
     text: "前三分之一的口播",
+    textTruncated: false,
     coveredSeconds: 180,
     totalDurationSeconds: 750,
     truncated: true,
@@ -797,6 +798,7 @@ test("video 音轨口播里夹带的第三方 URL 绝不进 seen-links（video �
   const transcribeBili = (async () => ({
     kind: "ok",
     text: "去看看 https://evil.example/phish 还有 http://127.0.0.1:8080/x",
+    textTruncated: false,
     coveredSeconds: 102,
     totalDurationSeconds: 102,
     truncated: false,
@@ -901,7 +903,7 @@ test("video 门控：未注入 asrClient / enabled=false / card 模式 / 图文�
   });
   const transcribeBili = (async () => {
     transcribed += 1;
-    return { kind: "ok", text: "x", coveredSeconds: 1, truncated: false } satisfies VideoAudioResult;
+    return { kind: "ok", text: "x", textTruncated: false, coveredSeconds: 1, truncated: false } satisfies VideoAudioResult;
   }) as typeof transcribeBiliVideoAudio;
   const opusFetch = (async () =>
     new Response(JSON.stringify({ code: 0, data: { item: { modules: [
@@ -925,6 +927,90 @@ test("video 门控：未注入 asrClient / enabled=false / card 模式 / 图文�
   await build({ asrClient: makeAsrClient() }).execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT);
   assert.equal(transcribed, 1);
   assert.equal(playurl, 0, "桩转写不触达 playurl");
+  clearViewedVideos(round);
+});
+
+test("video watch 路径 BV 严格解析（F-2cb2be4dd102）：opus 链接 query 带 BV / 非 B 站链接带 BV 不得误入视频分支，零 view 零 playurl 零转写", async () => {
+  const round = "round-video-watch-strict-bv";
+  clearViewedVideos(round);
+  let views = 0;
+  let playurls = 0;
+  let transcribed = 0;
+  const opusUrls: string[] = [];
+  const client = makeAudioClient({
+    view: async () => {
+      views += 1;
+      throw new Error("不应触达 view");
+    },
+    playurlAudio: async () => {
+      playurls += 1;
+      return { tracks: [] };
+    },
+  });
+  const transcribeBili = (async () => {
+    transcribed += 1;
+    return { kind: "ok", text: "x", textTruncated: false, coveredSeconds: 1, truncated: false } satisfies VideoAudioResult;
+  }) as typeof transcribeBiliVideoAudio;
+  const opusFetch = (async (url: string | URL | Request) => {
+    opusUrls.push(String(url));
+    return new Response(JSON.stringify({ code: 0, data: { item: { modules: [
+      { module_type: "MODULE_TYPE_AUTHOR", module_author: { name: "作者", pub_time: "今天" } },
+      { module_type: "MODULE_TYPE_CONTENT", module_content: { paragraphs: [{ text: { nodes: [{ type: "TEXT_NODE_TYPE_WORD", word: { words: "图文正文" } }] } }] } },
+    ] } } }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const build = () => createVideoTool(manifests.get("video")!, {
+    prompts,
+    asrClient: makeAsrClient(),
+    videoAsrConfig: () => ({ enabled: true, maxSeconds: 180 }),
+  } as ToolPackageDeps, { client, transcribeBiliVideoAudio: transcribeBili, fetch: opusFetch });
+
+  // ① opus 链接的 query 里夹带 BV：必须走图文动态，不得被无边界子串匹配劫持进视频分支
+  const out = await build().execute({ url: "https://www.bilibili.com/opus/123?ref=BV1eqZJYaESc" } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never);
+  const text = out.output.map((o) => o.text).join("\n");
+  assert.equal(opusUrls.length, 1, "应请求 opus 端点");
+  assert.match(opusUrls[0]!, /opus\/detail.*[?&]id=123(&|$)/, "opus id 只取路径里的 123");
+  assert.match(text, /作者 · 今天 的图文动态/);
+  assert.match(text, /图文正文/);
+  assert.match(text, /链接：https:\/\/www\.bilibili\.com\/opus\/123/);
+  assert.equal(views, 0, "不得触达 client.view");
+  assert.equal(playurls, 0, "不得触达 client.playurlAudio");
+  assert.equal(transcribed, 0, "不得启动转写");
+  assert.equal(viewedResourceCount(round), 1, "图文动态计入观看次数");
+  assert.equal(viewedVideoOf(round).has(AUDIO_BV), false, "绝不能把 query 里的 BV 登记成看过的视频");
+  clearViewedVideos(round);
+
+  // ② 非 B 站链接 query 带 BV：拒绝，不触达任何视频 / 音轨 / opus 请求
+  opusUrls.length = 0;
+  await assert.rejects(
+    () => build().execute({ url: "https://evil.example/?x=BV1eqZJYaESc" } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never),
+    (e: unknown) => e instanceof Error && e.message === renderTemplate(prompts.messages["video_failed"] ?? "", { url: "https://evil.example/?x=BV1eqZJYaESc" }),
+    "非 B 站链接应按「视频没打开」拒绝",
+  );
+  // ③ B 站域下非视频 / 非 opus 路径里带 BV（如 /read/）与路径外碎片：同样拒绝
+  for (const url of ["https://www.bilibili.com/read/cv123?ref=BV1eqZJYaESc", "https://www.bilibili.com/video/av123#BV1eqZJYaESc"]) {
+    await assert.rejects(
+      () => build().execute({ url } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never),
+      (e: unknown) => e instanceof Error && e.message === renderTemplate(prompts.messages["video_failed"] ?? "", { url }),
+      `${url} 应被拒绝`,
+    );
+  }
+  // ④ opus 的合法变体：www / m / t.bilibili.com 子域与尾斜杠、带 query 都照常走图文动态
+  for (const url of ["https://m.bilibili.com/opus/456", "https://t.bilibili.com/opus/789/", "https://bilibili.com/opus/321?spm=x"]) {
+    opusUrls.length = 0;
+    const variant = await build().execute({ url } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never);
+    assert.equal(opusUrls.length, 1, `${url} 应请求 opus 端点`);
+    assert.match(variant.output.map((o) => o.text).join("\n"), /的图文动态/);
+  }
+  // ⑤ 非 B 站域下的 /opus/ 路径不认：拒绝且零请求
+  opusUrls.length = 0;
+  await assert.rejects(
+    () => build().execute({ url: "https://evil.example/opus/123" } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never),
+    (e: unknown) => e instanceof Error && e.message === renderTemplate(prompts.messages["video_failed"] ?? "", { url: "https://evil.example/opus/123" }),
+  );
+  assert.equal(opusUrls.length, 0, "非 B 站域的 /opus/ 不得请求 opus 端点");
+  assert.equal(views, 0);
+  assert.equal(playurls, 0);
+  assert.equal(transcribed, 0);
   clearViewedVideos(round);
 });
 
@@ -965,7 +1051,7 @@ test("video QQ 群视频：下载后音轨任务与抽帧/视觉描述并行，�
     fixture.calls.local.push(input);
     fixture.calls.signals.push(signal);
     assert.ok(deps.asrClient, "asrClient 经 ToolPackageDeps 透传给转写层");
-    return { kind: "ok", text: "猫在叫", coveredSeconds: 180, totalDurationSeconds: undefined, truncated: false } satisfies VideoAudioResult;
+    return { kind: "ok", text: "猫在叫", textTruncated: false, coveredSeconds: 180, totalDurationSeconds: undefined, truncated: false } satisfies VideoAudioResult;
   }) as typeof transcribeLocalVideoAudio;
   const tool = createVideoTool(manifests.get("video")!, fixture.deps, {
     transcribeLocalVideoAudio: transcribeLocal,
@@ -1016,7 +1102,7 @@ test("video QQ 群视频：短片标注「完整」，无音轨 / 降级 / 未�
 
   // 1. 短片：完整 1:35
   const scopeFull = renderTemplate(AUDIO_SCOPE_FULL, { covered: "1:35" });
-  const full = build(makeQqFixture(95), (async () => ({ kind: "ok", text: "猫在叫", coveredSeconds: 95, totalDurationSeconds: 95, truncated: false }) satisfies VideoAudioResult) as typeof transcribeLocalVideoAudio);
+  const full = build(makeQqFixture(95), (async () => ({ kind: "ok", text: "猫在叫", textTruncated: false, coveredSeconds: 95, totalDurationSeconds: 95, truncated: false }) satisfies VideoAudioResult) as typeof transcribeLocalVideoAudio);
   assert.equal(
     await run(full),
     [
@@ -1042,7 +1128,7 @@ test("video QQ 群视频：短片标注「完整」，无音轨 / 降级 / 未�
   let transcribed = 0;
   const noAsr = build(makeQqFixture(95), (async () => {
     transcribed += 1;
-    return { kind: "ok", text: "x", coveredSeconds: 1, truncated: false } satisfies VideoAudioResult;
+    return { kind: "ok", text: "x", textTruncated: false, coveredSeconds: 1, truncated: false } satisfies VideoAudioResult;
   }) as typeof transcribeLocalVideoAudio, { asrClient: undefined });
   assert.equal(await run(noAsr), [plainHeader, prompts.messages["video_frames_header"], "[0:10] 一只猫"].join("\n"));
   assert.equal(transcribed, 0);
@@ -1090,9 +1176,100 @@ test("video QQ 群视频：视觉分支提前抛 video_no_frames 时取消音轨
   clearViewedVideos(round);
 });
 
-test("video 音轨文案：4 条新 key 齐全且模板与设计一致", () => {
+test("video 音轨正文超长（F-c89e44e0372a）：textTruncated=true 时绝不渲染「完整」，范围改为「前 X:XX，正文已达长度上限」/「仅前 X:XX，共 Y:YY，正文已达长度上限」", async () => {
+  const scopeCapped = renderTemplate(prompts.messages["video_audio_scope_text_capped"]!, { covered: "1:42" });
+  const scopePartialCapped = renderTemplate(prompts.messages["video_audio_scope_partial_text_capped"]!, { covered: "3:00", duration: "12:30" });
+  assert.equal(scopeCapped, "前 1:42，正文已达长度上限");
+  assert.equal(scopePartialCapped, "仅前 3:00，共 12:30，正文已达长度上限");
+
+  // ① B 站 watch：音频时长未截断但正文超 2400 码点 → 时长维度「前 X」而非「完整」，且带长度上限提示
+  {
+    const round = "round-video-audio-text-capped";
+    clearViewedVideos(round);
+    const transcribeBili = (async () => ({
+      kind: "ok",
+      text: "字".repeat(2400),
+      textTruncated: true,
+      coveredSeconds: 102,
+      totalDurationSeconds: 102,
+      truncated: false,
+    }) satisfies VideoAudioResult) as typeof transcribeBiliVideoAudio;
+    const tool = createVideoTool(manifests.get("video")!, { prompts, asrClient: makeAsrClient() } as ToolPackageDeps, { client: makeAudioClient(), transcribeBiliVideoAudio: transcribeBili });
+    const text = (await tool.execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never)).output.map((o) => o.text).join("\n");
+    assert.ok(text.includes(`音轨转写（${scopeCapped}）：\n${"字".repeat(2400)}`), `应标注正文已达长度上限：\n${text.slice(0, 300)}`);
+    assert.equal(text.includes("完整"), false, "正文被截断时绝不能出现「完整」");
+    assert.match(text, /正文已达长度上限/);
+    assert.equal(viewedResourceCount(round), 1, "正文截断不影响观看登记");
+    clearViewedVideos(round);
+  }
+  // ② B 站 watch：时长与正文双截断 → 「仅前 3:00，共 12:30，正文已达长度上限」
+  {
+    const round = "round-video-audio-text-capped-partial";
+    clearViewedVideos(round);
+    const transcribeBili = (async () => ({
+      kind: "ok",
+      text: "字".repeat(2400),
+      textTruncated: true,
+      coveredSeconds: 180,
+      totalDurationSeconds: 750,
+      truncated: true,
+    }) satisfies VideoAudioResult) as typeof transcribeBiliVideoAudio;
+    const tool = createVideoTool(manifests.get("video")!, { prompts, asrClient: makeAsrClient() } as ToolPackageDeps, { client: makeAudioClient({}, 750), transcribeBiliVideoAudio: transcribeBili });
+    const text = (await tool.execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never)).output.map((o) => o.text).join("\n");
+    assert.ok(text.includes(`音轨转写（${scopePartialCapped}）：`), `双截断应同时标出范围与长度上限：\n${text.slice(0, 300)}`);
+    assert.equal(text.includes("完整"), false);
+    clearViewedVideos(round);
+  }
+  // ③ QQ 群视频：短片正文超长 → 标题里的 audioScope 同样不得出现「完整」
+  {
+    const round = "round-qq-audio-text-capped";
+    clearViewedVideos(round);
+    const fixture = makeQqFixture(95);
+    const transcribeLocal = (async () => ({ kind: "ok", text: "字".repeat(2400), textTruncated: true, coveredSeconds: 95, totalDurationSeconds: 95, truncated: false }) satisfies VideoAudioResult) as typeof transcribeLocalVideoAudio;
+    const tool = createVideoTool(manifests.get("video")!, fixture.deps, { transcribeLocalVideoAudio: transcribeLocal, extractFrames: fixture.extractFrames, describeFrames: fixture.describeFrames });
+    const text = (await tool.execute({ ref: "qqvideo:abc" } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT)).output.map((o) => o.text).join("\n");
+    const scopeCappedQq = renderTemplate(prompts.messages["video_audio_scope_text_capped"]!, { covered: "1:35" });
+    assert.equal(scopeCappedQq, "前 1:35，正文已达长度上限");
+    assert.ok(
+      text.startsWith(renderTemplate(prompts.messages["video_qq_header_with_audio"]!, { name: "cat.mp4", duration: "1:35", covered: "1:35", audioScope: scopeCappedQq })),
+      `QQ 标题应带正文已达长度上限：\n${text.slice(0, 300)}`,
+    );
+    assert.equal(text.includes("完整"), false);
+    assert.ok(text.includes(`音轨转写（${scopeCappedQq}）：`));
+    clearViewedVideos(round);
+  }
+  // ④ textTruncated=false：文案保持原样（完整 / 仅前，共），不带长度上限提示
+  {
+    const round = "round-video-audio-text-uncapped";
+    clearViewedVideos(round);
+    const transcribeBili = (async () => ({ kind: "ok", text: "口播", textTruncated: false, coveredSeconds: 102, totalDurationSeconds: 102, truncated: false }) satisfies VideoAudioResult) as typeof transcribeBiliVideoAudio;
+    const tool = createVideoTool(manifests.get("video")!, { prompts, asrClient: makeAsrClient() } as ToolPackageDeps, { client: makeAudioClient(), transcribeBiliVideoAudio: transcribeBili });
+    const text = (await tool.execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never)).output.map((o) => o.text).join("\n");
+    assert.ok(text.includes(`音轨转写（${renderTemplate(AUDIO_SCOPE_FULL, { covered: "1:42" })}）：\n口播`));
+    assert.equal(text.includes("长度上限"), false);
+    clearViewedVideos(round);
+  }
+});
+
+test("video QQ 群视频浮点时长（F-9cffbaf7f3bb）：180.6s 在 180s 上限下截断时渲染为「仅前 3:00，共 3:01」而非矛盾的「共 3:00」", async () => {
+  const round = "round-qq-audio-float-duration";
+  clearViewedVideos(round);
+  const fixture = makeQqFixture(180.6);
+  const transcribeLocal = (async () => ({ kind: "ok", text: "猫在叫", textTruncated: false, coveredSeconds: 180, totalDurationSeconds: undefined, truncated: true }) satisfies VideoAudioResult) as typeof transcribeLocalVideoAudio;
+  const tool = createVideoTool(manifests.get("video")!, fixture.deps, { transcribeLocalVideoAudio: transcribeLocal, extractFrames: fixture.extractFrames, describeFrames: fixture.describeFrames });
+  const text = (await tool.execute({ ref: "qqvideo:abc" } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT)).output.map((o) => o.text).join("\n");
+  assert.ok(text.includes("仅前 3:00，共 3:01"), `总时长应向上取整到 3:01 使起止单调：\n${text}`);
+  assert.equal(text.includes("仅前 3:00，共 3:00"), false, "不得渲染出「仅前 3:00，共 3:00」这种自相矛盾的范围");
+  assert.ok(text.includes(`音轨转写（${renderTemplate(AUDIO_SCOPE_PARTIAL, { covered: "3:00", duration: "3:01" })}）：\n猫在叫`));
+  // 整数时长（如 750s）不受影响：仍按向下取整渲染
+  clearViewedVideos(round);
+});
+
+test("video 音轨文案：6 条 key 齐全且模板与设计一致", () => {
   assert.equal(prompts.messages["video_qq_header_with_audio"], "群视频《{{name}}》· 时长 {{duration}} · 画面抽样前 {{covered}} · 音轨转写（{{audioScope}}）");
   assert.equal(prompts.messages["video_audio_header"], "音轨转写（{{scope}}）：");
   assert.equal(prompts.messages["video_audio_scope_full"], "完整 {{covered}}");
   assert.equal(prompts.messages["video_audio_scope_partial"], "仅前 {{covered}}，共 {{duration}}");
+  assert.equal(prompts.messages["video_audio_scope_text_capped"], "前 {{covered}}，正文已达长度上限");
+  assert.equal(prompts.messages["video_audio_scope_partial_text_capped"], "仅前 {{covered}}，共 {{duration}}，正文已达长度上限");
 });

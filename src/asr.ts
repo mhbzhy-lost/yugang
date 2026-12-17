@@ -68,6 +68,8 @@ export interface AsrTranscribeInput {
 
 export interface AsrTranscribeResult {
   text: string;
+  /** 转写正文清洗后超出 maxChars 被截断时为 true：调用方不得再把它标成「完整」（视频音轨据此改口「正文已达长度上限」）。 */
+  textTruncated?: boolean;
   empty: boolean;
   format: AsrAudioFormat;
   durationSeconds?: number;
@@ -375,9 +377,15 @@ function cleanErrorDetail(raw: string, apiKey: string): string {
   return redactSecrets(sanitized, secrets);
 }
 
-/** 转写正文清洗：去 bidi / 零宽 / 控制字符并收敛空白，按码点截断到 maxChars。 */
-function cleanTranscript(raw: string, maxChars: number): string {
-  return sanitizeExternalText(raw, { maxLen: maxChars }).replace(/\s+/g, " ").trim();
+/**
+ * 转写正文清洗：去 bidi / 零宽 / 控制字符并收敛空白，按码点截断到 maxChars。
+ * 先按 `maxChars + 1` 清洗再判定：清洗后的码点数超过 maxChars 才算截断（而不是看原始串长度），
+ * 截断时显式回传 `textTruncated: true`，调用方不会再把被截掉尾部的正文标成「完整」。
+ */
+function cleanTranscript(raw: string, maxChars: number): { text: string; textTruncated: boolean } {
+  const cleaned = sanitizeExternalText(raw, { maxLen: maxChars + 1 }).replace(/\s+/g, " ").trim();
+  const textTruncated = [...cleaned].length > maxChars;
+  return { text: textTruncated ? [...cleaned].slice(0, maxChars).join("") : cleaned, textTruncated };
 }
 
 function isAbortOrTimeoutName(error: unknown): boolean {
@@ -794,7 +802,7 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
     language: string | undefined,
     externalSignal: AbortSignal | undefined,
     reqTimeoutMs: number,
-  ): Promise<ParsedTranscription & { text: string }> {
+  ): Promise<ParsedTranscription & { text: string; textTruncated: boolean }> {
     if (externalSignal?.aborted) throw toAbortError(externalSignal.reason);
 
     const timeoutController = new AbortController();
@@ -880,7 +888,7 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
 
       const bodyText = await readAsrBodyText(res, MAX_RESPONSE_BYTES, reqSignal);
       const parsed = parseTranscription(bodyText, dashScopeMultimodal);
-      return { ...parsed, text: cleanTranscript(parsed.rawText, maxChars) };
+      return { ...parsed, ...cleanTranscript(parsed.rawText, maxChars) };
     } catch (error) {
       if (externalSignal?.aborted) throw toAbortError(externalSignal.reason);
       if (error instanceof AsrUnavailableError) throw error;
@@ -925,6 +933,7 @@ export function createAsrClient(config: AsrModelConfig, options: AsrClientOption
       const latencyMs = Date.now() - startedAt;
       const result: AsrTranscribeResult = {
         text: parsed.text,
+        textTruncated: parsed.textTruncated,
         empty: parsed.text.length === 0,
         format: normalized.format,
         durationSeconds: normalized.durationSeconds,

@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AsrTranscribeInput, AsrTranscribeResult } from "../src/asr.ts";
+import { AsrUnavailableError, type AsrTranscribeInput, type AsrTranscribeResult } from "../src/asr.ts";
 import type { BiliClient } from "../src/external/bili-client.ts";
 import {
   VIDEO_AUDIO_BUDGET_MS,
@@ -385,6 +385,7 @@ test("transcribeLocalVideoAudio：成功链路——提取参数 / ASR 入参 / 
     assert.deepEqual(result, {
       kind: "ok",
       text: "大家好，今天 聊聊这个视频。 第二句",
+      textTruncated: false,
       coveredSeconds: 180,
       totalDurationSeconds: 182.4,
       truncated: true,
@@ -583,7 +584,7 @@ test("transcribeBiliVideoAudio：按码率升序、baseUrl+backupUrls 去重、�
       { bvid: BV, cid: "123", durationSeconds: 120, maxSeconds: 180, workDir: dir },
       { asrClient: asr.deps, ...media.deps, download: dl.deps, fetchPlayurlAudio: fetch },
     );
-    assert.deepEqual(result, { kind: "ok", text: OK_ASR.text, coveredSeconds: 120, totalDurationSeconds: 120, truncated: false });
+    assert.deepEqual(result, { kind: "ok", text: OK_ASR.text, textTruncated: false, coveredSeconds: 120, totalDurationSeconds: 120, truncated: false });
     assert.deepEqual(seen.map(({ bvid, cid }) => ({ bvid, cid })), [{ bvid: BV, cid: "123" }], "回调拿到 bvid / cid");
     assert.ok(seen[0]!.signal, "回调拿到 signal");
     assert.equal(dl.calls.length, 1, "首个候选成功即止");
@@ -641,7 +642,7 @@ test("transcribeBiliVideoAudio：长视频 Range 前缀——206 解码失败回
         return call.options.rangeEnd === undefined ? { statusCode: 200, bytesWritten: 32 } : { statusCode: 206, bytesWritten: 16 };
       });
       const r = await transcribeBiliVideoAudio(input, { asrClient: asr.deps, ...media.deps, download: dl.deps, fetchPlayurlAudio: fetch });
-      assert.deepEqual(r, { kind: "ok", text: OK_ASR.text, coveredSeconds: 180, totalDurationSeconds: 600, truncated: true }, "timelengthMs 优先作为源时长");
+      assert.deepEqual(r, { kind: "ok", text: OK_ASR.text, textTruncated: false, coveredSeconds: 180, totalDurationSeconds: 600, truncated: true }, "timelengthMs 优先作为源时长");
       assert.deepEqual(dl.calls.map((c) => [c.raw, c.options.rangeEnd, c.options.maxBytes]), [[hi, prefixEnd, BILI_AUDIO_MAX_BYTES], [hi, undefined, BILI_AUDIO_MAX_BYTES]], "先 Range 前缀再无 Range 整轨");
       assert.equal(media.extracts.length, 1, "只有整轨那次真正走到了 ffmpeg");
       assert.deepEqual(readdirSync(dir), []);
@@ -719,6 +720,88 @@ test("transcribeBiliVideoAudio：长视频 Range 前缀——206 解码失败回
       const r = await transcribeBiliVideoAudio(input, { asrClient: asr.deps, ...media.deps, download: dl.deps, fetchPlayurlAudio: fetch });
       assert.deepEqual(r, { kind: "failed", reason: "probe_failed" }, "回退整轨仍失败时以最后一次提取失败的原因为准");
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 审查修复 F-63bd82d926bd / F-c89e44e0372a：206 前缀回退白名单与转写正文截断标注
+// ─────────────────────────────────────────────────────────────────────────────
+
+test("transcribeBiliVideoAudio：206 前缀 probe / extract 成功但 ASR 失败（http_error / no_key / timeout / too_long / network）→ 直接定局 failed，不整轨重下、不二次调 ASR", async () => {
+  const dir = makeTempRoot();
+  try {
+    const hi = "https://upos-sz-mirrorcos.bilivideo.com/hi.m4s";
+    const manifest: BiliPlayurlAudio = { tracks: [track(hi, 320_000)], timelengthMs: 600_000 };
+    const input = { bvid: BV, cid: "9", durationSeconds: 600, maxSeconds: 180, workDir: dir };
+    const fmp4 = withBytes([0, 0, 0, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20], 32);
+    const prefixEnd = 13_124_288 - 1;
+    for (const reason of ["http_error", "no_key", "timeout", "too_long", "network", "bad_response"] as const) {
+      const asr = fakeAsr(async () => {
+        throw new AsrUnavailableError(reason, "mock");
+      });
+      const media = fakeMedia();
+      const dl = fakeDownload((call) => {
+        writeFileSync(call.file, fmp4);
+        return call.options.rangeEnd === undefined ? { statusCode: 200, bytesWritten: 32 } : { statusCode: 206, bytesWritten: 16 };
+      });
+      const r = await transcribeBiliVideoAudio(input, { asrClient: asr.deps, ...media.deps, download: dl.deps, fetchPlayurlAudio: fetchOf(manifest) });
+      assert.deepEqual(r, { kind: "failed", reason }, `${reason}：ASR 侧失败原样定局`);
+      assert.deepEqual(dl.calls.map((c) => c.options.rangeEnd), [prefixEnd], `${reason}：只下载 1 次 Range 前缀，绝不整轨重下`);
+      assert.equal(asr.calls.length, 1, `${reason}：只调一次 ASR，不重复计费`);
+      assert.equal(media.probes.length, 1, `${reason}：前缀本地提取只做一次`);
+      assert.deepEqual(readdirSync(dir), [], "临时文件用后即删");
+    }
+    // 白名单内的本地前缀提取失败（产物缺失 / 为空 / 超限）才允许回退整轨一次
+    let extractCount = 0;
+    const asr = fakeAsr(async () => ({ ...OK_ASR, durationSeconds: 180.05 }));
+    const media = fakeMedia({ extract: (call) => {
+      extractCount += 1;
+      if (extractCount === 1) return; // 前缀那次 ffmpeg 没落产物 → extract_invalid_output
+      writeFileSync(call.outputPath, fakeMp3());
+    } });
+    const dl = fakeDownload((call) => {
+      writeFileSync(call.file, fmp4);
+      return call.options.rangeEnd === undefined ? { statusCode: 200, bytesWritten: 32 } : { statusCode: 206, bytesWritten: 16 };
+    });
+    const r = await transcribeBiliVideoAudio(input, { asrClient: asr.deps, ...media.deps, download: dl.deps, fetchPlayurlAudio: fetchOf(manifest) });
+    assert.equal(r.kind, "ok", "extract_invalid_output 属本地前缀解码失败：整轨重下一次后成功");
+    assert.deepEqual(dl.calls.map((c) => c.options.rangeEnd), [prefixEnd, undefined]);
+    assert.equal(asr.calls.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("transcribeLocalVideoAudio：短音频未超时长上限但转写正文超 2400 码点 → textTruncated=true 且正文截到 2400 码点；未超时 false（F-c89e44e0372a）", async () => {
+  const dir = makeTempRoot();
+  try {
+    const file = join(dir, "v.mp4");
+    writeFileSync(file, withBytes([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x56, 0x20], 64));
+    const media = fakeMedia({ probe: () => ({ hasAudio: true, durationSeconds: 95 }) });
+    // ① ASR 层没截（未带 textTruncated）但正文 2401 码点：本层二次防御清洗必须截到 2400 并标注
+    const long = "字".repeat(VIDEO_AUDIO_MAX_CHARS + 1);
+    const asrLong = fakeAsr(async () => ({ ...OK_ASR, text: long, durationSeconds: 95 }));
+    const r1 = await transcribeLocalVideoAudio({ file, knownDurationSeconds: 95, maxSeconds: 180, workDir: dir }, { asrClient: asrLong.deps, ...media.deps });
+    assert.equal(r1.kind, "ok");
+    if (r1.kind !== "ok") return;
+    assert.equal(r1.text, "字".repeat(VIDEO_AUDIO_MAX_CHARS), "正文截到 2400 码点");
+    assert.equal(r1.textTruncated, true, "本层清洗发生了截断必须标注");
+    assert.equal(r1.truncated, false, "音频时长未超上限：时长维度仍是完整");
+    assert.equal(r1.coveredSeconds, 95);
+    // ② ASR 层已截（textTruncated=true）且本层不再截：合并后仍为 true
+    const asrFlagged = fakeAsr(async () => ({ ...OK_ASR, text: "字".repeat(VIDEO_AUDIO_MAX_CHARS), textTruncated: true, durationSeconds: 95 }));
+    const r2 = await transcribeLocalVideoAudio({ file, knownDurationSeconds: 95, maxSeconds: 180, workDir: dir }, { asrClient: asrFlagged.deps, ...media.deps });
+    assert.equal(r2.kind, "ok");
+    if (r2.kind !== "ok") return;
+    assert.equal(r2.textTruncated, true, "ASR 层的 textTruncated 原样合并");
+    assert.equal(r2.text, "字".repeat(VIDEO_AUDIO_MAX_CHARS));
+    // ③ 恰好 2400 码点：未截断
+    const asrExact = fakeAsr(async () => ({ ...OK_ASR, text: "字".repeat(VIDEO_AUDIO_MAX_CHARS), durationSeconds: 95 }));
+    const r3 = await transcribeLocalVideoAudio({ file, knownDurationSeconds: 95, maxSeconds: 180, workDir: dir }, { asrClient: asrExact.deps, ...media.deps });
+    assert.deepEqual(r3, { kind: "ok", text: "字".repeat(VIDEO_AUDIO_MAX_CHARS), textTruncated: false, coveredSeconds: 95, totalDurationSeconds: 95, truncated: false });
+    assert.deepEqual(readdirSync(dir), ["v.mp4"], "临时产物用后即删");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

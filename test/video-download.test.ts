@@ -6,7 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -30,10 +30,11 @@ interface FakeRequest {
   headers: Record<string, string> | undefined;
 }
 
-/** 注入 DNS 与 HTTP(S) 请求构造：每跳回给定状态 / 头 / 体，并记录连接固定到的地址与请求头。 */
+/** 注入 DNS 与 HTTP(S) 请求构造：每跳回给定状态 / 头 / 体，并记录连接固定到的地址与请求头；responses 留住每跳的响应流供断言 destroy。 */
 function fakeDeps(hops: FakeHop[], resolve: (host: string) => LookupAddress[] = () => PUBLIC_V4) {
   const requests: FakeRequest[] = [];
   const lookedUp: string[] = [];
+  const responses: IncomingMessage[] = [];
   const deps: QqMediaDeps = {
     lookup: ((host: string) => {
       lookedUp.push(host);
@@ -53,16 +54,26 @@ function fakeDeps(hops: FakeHop[], resolve: (host: string) => LookupAddress[] = 
           statusCode: hop.status,
           headers: hop.headers ?? {},
         });
+        responses.push(res as unknown as IncomingMessage);
         callback(res as unknown as IncomingMessage);
       });
       return { on: () => undefined, end: () => undefined };
     },
   };
-  return { deps, requests, lookedUp };
+  return { deps, requests, lookedUp, responses };
 }
 
 function familyOf(address: string): 4 | 6 {
   return address.includes(":") ? 6 : 4;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 在给定时间内收敛（无论成功失败）算 settled，否则 timeout：用来证明「取消后立即收口」而不是挂死。 */
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<"settled" | "timeout"> {
+  return Promise.race([promise.then(() => "settled" as const, () => "settled" as const), sleep(ms).then(() => "timeout" as const)]);
 }
 
 test("isAllowedQqVideoHost 只认 qq.com / qq.com.cn / qpic.cn / gtimg.com 及其子域", () => {
@@ -283,9 +294,13 @@ test("downloadBiliAudioToFile 正常 200：落盘字节一致、固定到已验�
     assert.equal(headers["range"], undefined, "不传 rangeEnd 时不发 Range");
     for (const key of Object.keys(headers)) assert.ok(!/cookie|authorization/i.test(key), `不得携带 ${key}`);
 
-    // mode 0o600 + 独占创建（wx）：同名文件已存在时直接 EEXIST 失败，不覆盖
-    await assert.rejects(downloadBiliAudioToFile(BILI, target, {}, undefined, fakeDeps([{ status: 200, body }]).deps), /EEXIST/);
+    // mode 0o600 + 独占创建（wx）：同名文件已存在时直接 EEXIST 失败，不覆盖；
+    // 认领目标文件失败时已拿到的响应流必须 destroy（审查修复 F-b139b437bad7：不能让 socket 滞留）
+    const existing = fakeDeps([{ status: 200, body }]);
+    await assert.rejects(downloadBiliAudioToFile(BILI, target, {}, undefined, existing.deps), /EEXIST/);
     assert.deepEqual([...readFileSync(target)], [...body], "已有文件不被覆盖");
+    assert.equal(existing.responses.length, 1, "EEXIST 发生在响应流已到手之后");
+    assert.equal(existing.responses[0]!.destroyed, true, "认领目标文件失败必须立刻 destroy 响应流");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -440,6 +455,61 @@ test("downloadBiliAudioToFile 外部取消：已取消零请求；传输中取�
     assert.equal(existsSync(target), false, "取消后清理半截文件");
     assert.equal(mid.requests.length, 1);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("DNS 解析挂起时外部取消立即生效（F-448c15fa7443）：三个入口均以 AbortError 收口、零 HTTP 请求、零目标文件，迟到的 lookup 失败不产生 unhandledRejection", { timeout: 10_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-vd-"));
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown) => {
+    unhandled.push(error);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    /** 每次调用造一个永不 resolve 的 lookup；测试在 abort 后手动让它迟到 reject，验证被静默吞掉。 */
+    const hangingDeps = (): { deps: QqMediaDeps; requests: () => number; rejectLate: (error: Error) => void } => {
+      let requests = 0;
+      let rejectLate: (error: Error) => void = () => undefined;
+      const deps: QqMediaDeps = {
+        lookup: (() => new Promise<LookupAddress[]>((_resolve, reject) => {
+          rejectLate = reject;
+        })) as unknown as QqMediaDeps["lookup"],
+        request: (() => {
+          requests += 1;
+          throw new Error("DNS 挂起期间绝不应发请求");
+        }) as unknown as QqMediaDeps["request"],
+      };
+      return { deps, requests: () => requests, rejectLate: (error) => rejectLate(error) };
+    };
+    const cases: { name: string; run: (signal: AbortSignal, deps: QqMediaDeps, file: string) => Promise<unknown>; writesFile: boolean }[] = [
+      { name: "downloadQqMediaBytes", writesFile: false, run: (signal, deps) => downloadQqMediaBytes("https://multimedia.nt.qq.com.cn/v.wav", 1024, signal, deps) },
+      { name: "downloadQqVideo", writesFile: true, run: (signal, deps, file) => downloadQqVideo("https://qq.com/v.mp4", file, 1024, signal, deps) },
+      { name: "downloadBiliAudioToFile", writesFile: true, run: (signal, deps, file) => downloadBiliAudioToFile(BILI, file, { rangeEnd: 63 }, signal, deps) },
+    ];
+    for (const { name, run, writesFile } of cases) {
+      const h = hangingDeps();
+      const ctrl = new AbortController();
+      const file = join(dir, `${name}.out`);
+      const pending = run(ctrl.signal, h.deps, file);
+      // 等 DNS 阶段真正进入（lookup 已被调用、尚未返回）再取消
+      await sleep(15);
+      assert.equal(h.requests(), 0, `${name}：DNS 挂起期间零请求`);
+      ctrl.abort(new Error("caller_cancel"));
+      assert.equal(await settlesWithin(pending, 2_000), "settled", `${name}：外部取消后应立即收口，而不是等 DNS 永久挂起`);
+      await assert.rejects(pending, (error: Error) => error.name === "AbortError" && error.message === "caller_cancel", `${name}：应以 signal.reason 包装的 AbortError 拒绝`);
+      assert.equal(h.requests(), 0, `${name}：取消后零 HTTP 请求`);
+      if (writesFile) assert.equal(existsSync(file), false, `${name}：零目标文件创建`);
+      // 迟到的 DNS 失败必须被静默吞掉，不得变成 unhandledRejection
+      h.rejectLate(new Error("late ENOTFOUND"));
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, [], "迟到的 lookup rejection 不得触发 unhandledRejection");
+    assert.deepEqual(readdirSync(dir), [], "三个入口都不落任何文件");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
     rmSync(dir, { recursive: true, force: true });
   }
 });

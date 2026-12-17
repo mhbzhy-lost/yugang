@@ -13,6 +13,7 @@ import { request as httpRequest } from "node:http";
 import type { IncomingMessage, RequestOptions } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
+import { toAbortError } from "../lib/abort.ts";
 import { createWriteStream, openSync, rmSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { Transform, Writable } from "node:stream";
@@ -36,6 +37,35 @@ const QQ_MEDIA_TIMEOUT_MS = 60_000;
 /** 重定向上限：首跳之外最多再跟 3 跳，每跳重新校验来源与 DNS。 */
 const QQ_MEDIA_MAX_REDIRECTS = 3;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * 与 AbortSignal race（供不认 signal 的 DNS 解析用）：signal 在底层 promise 收敛前中止，立刻以
+ * `toAbortError(signal.reason)` 拒绝并摘掉监听器，不等慢 / 挂起的解析；底层迟到的 rejection 由这里挂的
+ * handler 认领（否则无人接会触发 unhandledRejection），迟到的 resolve 直接丢弃。
+ */
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(toAbortError(signal.reason));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      signal.removeEventListener("abort", onAbort);
+      reject(toAbortError(signal.reason));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
 
 export function isAllowedQqVideoHost(host: string): boolean {
   const lower = host.toLowerCase();
@@ -110,7 +140,9 @@ async function resolvePinnedMediaHop(
   if (!policy.allowedProtocols.includes(url.protocol) || url.username || url.password
     || !standardPort || (url.port && url.port !== standardPort)
     || !policy.isAllowedHost(host)) throw new Error("video_source_invalid");
-  const addresses = await lookupImpl(host, { all: true });
+  // dns.promises.lookup 不认 signal：慢 / 挂起的解析必须被外部取消、60s 下载超时与 35s 音频预算打断，
+  // 否则会绕过所有预算永久 pending（审查修复 F-448c15fa7443）
+  const addresses = await raceWithAbort(lookupImpl(host, { all: true }), signal);
   signal.throwIfAborted();
   if (!addresses.length || addresses.some(({ address }) => !isIP(address) || address.toLowerCase().startsWith("::ffff:") || blocked.check(address, isIP(address) === 6 ? "ipv6" : "ipv4"))) throw new Error("video_source_invalid");
   const address = addresses.find((item) => item.family === 4) ?? addresses[0];
@@ -243,8 +275,15 @@ export async function downloadBiliAudioToFile(
     statusError: (status) => (rangeRequested && status === 416 ? new Error("bili_audio_range_not_satisfiable") : undefined),
   };
   const { res, signal } = await openPinnedMediaStream(raw, maxBytes, caller, deps, policy);
-  // 独占认领目标路径：已存在则 EEXIST 原样上抛（此时尚未创建任何文件，无需也不得清理）
-  const fd = openSync(file, "wx", 0o600);
+  // 独占认领目标路径：已存在则 EEXIST 原样上抛（此时尚未创建任何文件，无需也不得清理）；
+  // 认领失败（EEXIST / EPERM …）时已到手的响应流必须立刻 destroy，不能让流与 socket 滞留（审查修复 F-b139b437bad7）
+  let fd: number;
+  try {
+    fd = openSync(file, "wx", 0o600);
+  } catch (error) {
+    res.destroy();
+    throw error;
+  }
   try {
     const bound = boundedCounter(maxBytes);
     await pipeline(res, bound.stream, createWriteStream(file, { fd }), { signal });

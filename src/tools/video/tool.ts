@@ -51,6 +51,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { describeImage, type DescribeDeps } from "../../media/describe.ts";
 import { extractVideoFrames, describeVideoFrames, pickVideoTimestamps, videoTime, type VideoFrames } from "../../media/video.ts";
 import {
+  clipVideoTranscript,
   computeVideoAudioCoverage,
   transcribeBiliVideoAudio,
   transcribeLocalVideoAudio,
@@ -166,6 +167,24 @@ export function cardBvidOf(target: string): string | undefined {
   return biliVideoBvidOfUrl(trimmed);
 }
 
+/**
+ * 图文动态链接解析（审查修复 F-2cb2be4dd102）：只认 http(s) + bilibili.com（含 www / m / t 等子域）+
+ * 路径恰为 `/opus/<数字>`（可带尾斜杠 / query）；非 B 站域、/read/、av 号、query 或 fragment 里夹带的字样一律 undefined。
+ * watch 路径先过 cardBvidOf 再过这里：两者都严格解析 URL，绝不从 query / fragment / 非视频路径里提取 BV。
+ */
+export function opusIdOf(target: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(target.trim());
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "bilibili.com" && !host.endsWith(".bilibili.com")) return undefined;
+  return parsed.pathname.match(/^\/opus\/(\d+)\/?$/)?.[1];
+}
+
 /** createVideoTool 的注入点（缺省全是真实实现）：单测据此确定性地驱动 QQ 群视频并行路径与音轨分支。 */
 export interface VideoToolOptions {
   fetch?: typeof fetch;
@@ -192,15 +211,32 @@ function describeAudioError(error: unknown): string {
   return raw.replace(/https?:\/\/\S+/gi, "[url]").slice(0, 120);
 }
 
-/** 音轨段：范围文案按截断与否二选一（完整 M:SS / 仅前 M:SS，共 M:SS），正文再过一遍 sanitizeExternalText（双重清洗）。 */
+/**
+ * 音轨段：范围文案按时长截断与否二选一（完整 M:SS / 仅前 M:SS，共 M:SS），正文再过一遍 sanitizeExternalText（双重清洗）。
+ * 正文被截掉尾部（textTruncated）时绝不说「完整」：改用「前 X，正文已达长度上限」/「仅前 X，共 Y，正文已达长度上限」。
+ */
 function renderVideoAudio(audio: VideoAudioOk, messages: ToolPackageDeps["prompts"]["messages"]): { scope: string; header: string; text: string } {
-  const scope = audio.truncated && audio.totalDurationSeconds !== undefined
-    ? renderTemplate(messages["video_audio_scope_partial"] ?? "", { covered: videoTime(audio.coveredSeconds), duration: videoTime(audio.totalDurationSeconds) })
-    : renderTemplate(messages["video_audio_scope_full"] ?? "", { covered: videoTime(audio.coveredSeconds) });
+  const covered = videoTime(audio.coveredSeconds);
+  // 总时长：截断时与覆盖范围渲染成同一刻（浮点时长 180.6s 在 180s 上限下 floor 都是 3:00）就向上取整成 3:01，
+  // 起止严格单调，不得出现「仅前 3:00，共 3:00」这种自相矛盾的范围（审查修复 F-9cffbaf7f3bb）
+  const duration = audio.totalDurationSeconds === undefined
+    ? undefined
+    : audio.truncated && videoTime(audio.totalDurationSeconds) === covered
+      ? videoTime(Math.ceil(audio.totalDurationSeconds))
+      : videoTime(audio.totalDurationSeconds);
+  const partial = audio.truncated && duration !== undefined;
+  const transcript = clipVideoTranscript(audio.text, VIDEO_AUDIO_MAX_CHARS, audio.textTruncated === true);
+  const scope = transcript.textTruncated
+    ? (partial
+      ? renderTemplate(messages["video_audio_scope_partial_text_capped"] ?? "", { covered, duration })
+      : renderTemplate(messages["video_audio_scope_text_capped"] ?? "", { covered }))
+    : (partial
+      ? renderTemplate(messages["video_audio_scope_partial"] ?? "", { covered, duration })
+      : renderTemplate(messages["video_audio_scope_full"] ?? "", { covered }));
   return {
     scope,
     header: renderTemplate(messages["video_audio_header"] ?? "", { scope }),
-    text: sanitizeExternalText(audio.text, { maxLen: VIDEO_AUDIO_MAX_CHARS }),
+    text: transcript.text,
   };
 }
 
@@ -440,10 +476,12 @@ export function createVideoTool(
         }
         // 短链先展开（watch 路径）
         const target = /^https?:\/\/b23\.tv\//.test(raw) ? await expandShortLink(raw, signal) : raw;
-        const bv = target.match(/BV[0-9A-Za-z]{10}/)?.[0];
+        // 与 card 模式同一套严格解析（审查修复 F-2cb2be4dd102）：只认裸 BV 或 bilibili.com/video/BV…，
+        // 绝不从 query / fragment / 非视频路径 / 非 B 站域名里提取 BV——否则 opus 链接带 ?ref=BV… 会误入视频分支外发 view + playurl + ASR
+        const bv = cardBvidOf(target);
         if (!bv) {
           // 不是视频：图文动态（/opus/<id>）也支持——B 站分享卡片经常指向这里
-          const opusId = target.match(/\/opus\/(\d+)/)?.[1];
+          const opusId = opusIdOf(target);
           if (opusId) {
             const opus = await getJson(
               `https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/detail?timezone_offset=-480&id=${opusId}`,
