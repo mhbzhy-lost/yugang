@@ -1,37 +1,36 @@
 /**
- * `dispatch_meme_ingest` 派单入口（Spec §2.2 / §3.2，Plan Wave 4 Task 11）：主鱼同步受理 → Context-Fork 表情包入库子代理
- * （`./index.ts` 的 `runMemeIngestSubagent`）后台分批打标入库 → 入库汇总异步回注主鱼开新轮。
+ * `dispatch_meme_ingest` 派单入口（Plan 2026-12-17 Wave 1 Group A / Task 3）：主鱼同步受理 → Clean 多轮表情包管理子代理
+ * （`./index.ts` 的 `runMemeIngestSubagent`：9 个内部工具看图 / 查库 / 查梗 / 打标 / 入库 / 改标 / 删图）后台跑 →
+ * 结果异步回注主鱼开新轮。
  *
- * 注册闸（工厂期）：宿主没注入 AsyncJobCoordinator 不注册；既没配任何平台主人、`gifAutoCollect` 又关着也不注册
- * （两条入口路径都走不通，工具面里根本没有它）。
+ * 注册闸（工厂期）：宿主没注入 AsyncJobCoordinator 不注册；`loadAgentBundle(agentsRoot, "meme-ingest")` 缺文件 / 空文件
+ * 直接拒启（与 loadAgentBundle 同口径）。不再看主人 / gifAutoCollect：群友收本轮图与纯查库改标都走得通。
  *
  * 同步阶段（零网络、任何一步失败都不占槽、不起子代理）：
- *   1. 轮次：LiveDoc 快照取本轮 round，拿不到即拒（取不到 round 就拿不到 trigger 与本轮 GIF 凭据）；
- *   2. 换页避让：`isCompactingOf(conversationId)` 为真同步拒绝 `subagent_busy_compacting`（换页期间快照前缀即将失效）；
- *   3. 参数：task 去首尾空白后非空且 ≤2000 字（Spec §2.2 精确 Schema `{ task, refs?, fromInbox? }`）；
- *   4. **双态入口硬闸**：
- *      ① `fromInbox: true` 或任一 ref 非本轮 `inbound/*.gif` 形态 → 必须 `isTriggeredByMaster`（非主人 / 无 trigger /
- *         subagent_result 回注轮一律拒，不入队）；
- *      ② `gifAutoCollect` 开启且 refs 全部是本轮真实附过的 `inbound/*.gif`（`gifRefsOf(round)` 机械凭据）→ 允许非主人
- *         自动收录；开关关闭或 ref 不在本轮 → 拒；
- *   5. 显式 refs 围栏：只认 `inbound/<file>` 或 `meme-inbox/<file>` 单层图片（lstat / realpath / 大小 / 文件头），≤50 张；
- *   6. **完整前缀蹭缓存**：在当轮调用栈内同步 `captureForkSnapshot(roundConversationOf(round), context)`（已剥离未完成尾部），
- *      后台 Fork 严格以 `[...trimmedMessages, task]` 直传 `streamSimple`，不重传 `systemPrompt` / `tools`；
+ *   1. 轮次：LiveDoc 快照取本轮 round，拿不到即拒（取不到 round 就拿不到 trigger 与本轮媒体凭据）；
+ *   2. 参数：task 去首尾空白后非空且 ≤2000 字（Spec §2.2 精确 Schema `{ task, refs?, fromInbox? }`）；refs ≤50；
+ *   3. **权限矩阵**（trigger 同步冻结；原轮收尾后回调清空也只认这份副本）：
+ *      `fromInbox: true` 必须主人；非主人的每个 ref 必须是本轮真实附过的 `inbound/<file>`（`roundMediaRefsOf(round) ??
+ *      gifRefsOf(round)` 机械凭据，图片 / 动图都行，不受 gifAutoCollect 限制）；空 refs（纯查库改标）人人可派；
+ *   4. 显式 refs 围栏：只认 `inbound/<file>` 或 `meme-inbox/<file>` 单层图片（lstat / realpath / 大小 / 文件头）；
+ *   5. 会话归属必须解析出合法三段式 chatKey（platform:kind:id），解析不出复用「拿不到当前会话」回执 fail-closed 拒单；
+ *      模型面 / 候选链缺失也在这里拒（占槽之前，不留幽灵在途任务）；
+ *   6. 原话快照：`recentMessagesOf(chatKey, 15)` 在入队前同步拿（入队后原话簿可能已经翻页），只进子代理 user 任务帧；
  *   7. 并发槽：AsyncJobCoordinator.enqueue（(chatKey, "meme_ingest") 单飞）——槽满 / 停机同步回执，不占位。
  *
- * 受理后立即返回 dispatch_meme_ingest_accepted，由主鱼本轮自行 say_words 告知（不触发 onLongWork）。
- * 后台任务拥有独立生命周期（协调器的 signal + 硬超时，绝不绑定当轮 context.abortSignal）：
- *   - 成功 / 失败：settle(outcome, "inject") 由协调器在会话空闲时回注入库汇总；
+ * 受理后立即返回回执，由主鱼本轮自行 say_words 告知（不触发 onLongWork）。后台任务拥有独立生命周期（协调器的 signal +
+ * 硬超时，绝不绑定当轮 context.abortSignal）：
+ *   - 成功 / 失败：settle(outcome, "inject") 由协调器在会话空闲时回注结果；
  *   - 停机 / cancel：settle(outcome, "none")，不回注；
  *   - `finally` 统一 `clearMemeImportJob(jobId)`：清单绝不跨任务存活。
  *
- * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它）；Fork 模板唯一来自 `agents/meme-ingest/fork.md`
- * （`loadAgentForkTemplate`，工厂期读一次，缺文件 / 空文件直接拒启）；回执文案逐 key 字面取，缺 key 退化成 key 名。
+ * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它）；系统提示词与工具声明唯一来自
+ * `agents/meme-ingest/{system.md,tools.json}`；回执文案逐 key 字面取，缺 key 退化成 key 名。
  */
 import { extname, relative, resolve, sep } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { loadAgentForkTemplate, renderTemplate } from "../../prompt/index.ts";
+import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { parseChatAddress } from "../../channel/address.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
@@ -40,18 +39,23 @@ import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
-import { hasAnyMasterConfigured, isTriggeredByMaster } from "../../tools/fs-shared.ts";
+import { isTriggeredByMaster } from "../../tools/fs-shared.ts";
+import type { ConversationSnapshotSource } from "../fork-context.ts";
+import type { SubagentModelRef, SubagentOutcome } from "../types.ts";
+import type { describeImage } from "../../media/describe.ts";
 import { MEME_IMPORT_MAX, clearMemeImportJob, registerMemeImportJob } from "../../tools/meme_import/shared.ts";
-import { captureForkSnapshot, ForkContextError, type ConversationSnapshotSource } from "../fork-context.ts";
-import type { SubagentOutcome } from "../types.ts";
-import {
-  MEME_INGEST_SUBAGENT_KIND,
-  MEME_INGEST_TIMEOUT_MS,
+import { MEME_INGEST_AGENT_NAME, MEME_INGEST_RECENT_LINES, MEME_INGEST_SUBAGENT_KIND, MEME_INGEST_TIMEOUT_MS, runMemeIngestSubagent } from "./index.ts";
+import { normalizeMemeIngestRef } from "./tools.ts";
+
+export {
+  MEME_MANAGER_MASTER_ONLY_TOOLS,
+  MEME_MANAGER_TOOL_NAMES,
+  createMemeManagerTools,
   normalizeMemeIngestRef,
-  runMemeIngestSubagent,
-  type MemeIngestResult,
-  type MemeIngestPrepareBatch,
-} from "./index.ts";
+  type MemeManagerToolName,
+  type MemeManagerToolTracker,
+  type MemeManagerTools,
+} from "./tools.ts";
 
 /** args 静态类型：与 Spec §2.2 精确 Schema 一一对应（运行时 Schema 只有 manifest 这一份）。 */
 export interface DispatchMemeIngestArgs {
@@ -76,35 +80,38 @@ export interface MemeIngestJobSettledEvent {
   readonly status: "ok" | "failed" | "aborted";
   readonly added: readonly string[];
   readonly duplicates: readonly string[];
+  readonly updated: readonly string[];
+  readonly removed: readonly string[];
   readonly failed: readonly { readonly ref: string; readonly reason: string }[];
   /** 失败回注摘要（运行器级错误）；ok / aborted 时缺省。 */
   readonly failure?: string;
 }
 
-/** 派单入口比工具包依赖多出来的宿主能力（Task 12 接线时并入 ToolPackageDeps；这里全部可选，缺即机械拒绝或不注册）。 */
+/**
+ * 派单入口比工具包依赖多出来的宿主能力（并入 ToolPackageDeps；全部可选，缺即机械拒绝或不注册）。
+ * 带 deprecated 的三个是 Wave 0 Context-Fork 时代的字段：Clean 子代理不再使用，仅为 src/tools/types.ts 的类型索引保留，
+ * 待 Wave 2 随 ToolPackageDeps 一并清理。
+ */
 export interface DispatchMemeIngestExtraDeps {
   /** 异步任务协调器：硬前提，宿主没注入就不注册（与 job_control / 其它 dispatch_* 同款）。 */
   asyncJobCoordinator?: Pick<AsyncJobCoordinator, "enqueue">;
-  /** roundId → 正在跑这一轮的会话只读快照源（captureForkSnapshot 需要 context / agent 两个只读视图）。 */
+  /** @deprecated Clean 子代理不抓会话快照。 */
   roundConversationOf?: (roundId: unknown) => ConversationSnapshotSource | undefined;
-  /** 会话是否正在换页（compactQueue.isCompacting）：为真同步拒绝 subagent_busy_compacting。 */
+  /** @deprecated Clean 子代理不读会话前缀，换页不影响派单。 */
   isCompactingOf?: (conversationId: string) => boolean;
-  /** roundId → 本轮真实附过的 inbound GIF 引用（gifAutoCollect 非主人路径的「本轮」机械凭据）。 */
+  /** roundId → 本轮真实附过的 inbound GIF 引用（非主人路径「本轮」凭据的回落源；优先 roundMediaRefsOf）。 */
   gifRefsOf?: (roundId: unknown) => readonly string[] | undefined;
   /** 任务收尾观察回调（日志 / 测试），异常不影响收尾。 */
   onMemeIngestJobSettled?: (event: MemeIngestJobSettledEvent) => void;
   /** agents/ 根目录；缺省 AGENTS_ROOT（src/paths.ts）。 */
   agentsRoot?: string;
-  /** 取图 / 图注实现注入缝（测试与排障用）；缺省走 prepareMemeIngestBatch（inline 压缩 / vision 图注）。 */
-  prepareBatch?: MemeIngestPrepareBatch;
+  /** @deprecated 看图由子代理自己调 look；保留类型索引。 */
+  prepareBatch?: (refs: readonly string[], mode: "inline" | "caption", signal: AbortSignal, context: Record<string, unknown>) => Promise<unknown[]>;
+  /** 看图实现注入缝（测试 / 排障）；缺省子代理内走 describeImage。 */
+  memeDescribeImage?: typeof describeImage;
 }
 
 export type DispatchMemeIngestDeps = ToolPackageDeps & DispatchMemeIngestExtraDeps;
-
-/** `inbound/<file>.gif` 形态（大小写不敏感后缀）；只是形状判定，围栏与「本轮」核对在后面。 */
-export function isInboundGifRef(ref: string): boolean {
-  return ref.startsWith("inbound/") && !ref.slice("inbound/".length).includes("/") && ref.toLowerCase().endsWith(".gif");
-}
 
 /**
  * 显式 ref 围栏：媒体目录内 `inbound/<file>` 或 `meme-inbox/<file>` 的真实图片文件（单层、图片后缀、
@@ -123,25 +130,26 @@ export function fenceMemeIngestRef(root: string, rawRef: string, maxBytes: numbe
   return checkMemeSource(root, rel, maxBytes).ok ? rel : undefined;
 }
 
-/** 失败回注摘要：运行器级错误（子代理未产出任何可入库结果时）脱敏清洗 ≤500 字。 */
-function failureOf(outcome: SubagentOutcome, say: (key: string) => string): string | undefined {
-  if (outcome.status !== "failed") return undefined;
-  const noOutput = say("dispatch_meme_ingest_no_output");
-  return cleanUpstreamText(outcome.error ?? noOutput, [], MEME_INGEST_FAILURE_MAX) || noOutput;
+/** 本轮真实附过的 inbound 引用集合（规整后）：优先 roundMediaRefsOf（任意图片 / 动图），宿主没注入时回落 gifRefsOf。 */
+function roundMediaRefsOf(deps: DispatchMemeIngestDeps, round: unknown): Set<string> {
+  const refs = deps.roundMediaRefsOf?.(round) ?? deps.gifRefsOf?.(round) ?? [];
+  return new Set(refs.map(normalizeMemeIngestRef));
+}
+
+/** 失败兜底回注：子代理进程级异常（运行器内部全 catch，这里只是保险）脱敏清洗 ≤500 字。 */
+function crashFailureOf(error: unknown, say: (key: string, vars?: Record<string, string>) => string): string {
+  return cleanUpstreamText(error instanceof Error ? error.message : String(error), [], MEME_INGEST_FAILURE_MAX) || say("dispatch_meme_ingest_no_output");
 }
 
 export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: DispatchMemeIngestDeps): ToolRegistration | undefined {
   const coordinator = deps.asyncJobCoordinator;
   if (!coordinator) return undefined;
-  // 注册闸：两条入口路径（主人 / gifAutoCollect 非主人动图）都走不通就不该有这个工具
-  if (!hasAnyMasterConfigured(deps) && !(deps.gifAutoCollect?.() ?? false)) return undefined;
-  // Fork 模板在工厂期读一次（缺文件 / 空文件直接抛错拒启，与 loadAgentBundle 同口径）
-  const template = loadAgentForkTemplate(deps.agentsRoot ?? AGENTS_ROOT, "meme-ingest");
+  // 装配包在工厂期读一次（缺文件 / 空文件直接抛错拒启，与其它 Clean 子代理同口径）
+  const bundle = loadAgentBundle(deps.agentsRoot ?? AGENTS_ROOT, MEME_INGEST_AGENT_NAME);
   const root = resolve(deps.mediaRoot);
   const maxBytes = deps.limits?.maxMediaBytes ?? DEFAULT_LIMITS.maxMediaBytes;
-  const messages = deps.prompts.messages;
-  const say = (key: string, vars: Record<string, string> = {}): string =>
-    renderTemplate(manifest.messages[key] ?? messages[key] ?? key, vars);
+  const messages: Readonly<Record<string, string>> = { ...deps.prompts.messages, ...manifest.messages };
+  const say = (key: string, vars: Record<string, string> = {}): string => renderTemplate(messages[key] ?? key, vars);
 
   return defineTool({
     name: manifest.name,
@@ -151,15 +159,12 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
     execute: async (args, api, context) => {
       const convKey = String(api.conversationId);
 
-      // 1. 轮次：拿不到 round 就取不到本轮 trigger 与 GIF 凭据，不派单
+      // 1. 轮次：拿不到 round 就取不到本轮 trigger 与媒体凭据，不派单
       const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
       const round = live?.run?.inputs?.[0];
       if (round === undefined) throw new Error(say("dispatch_meme_ingest_round_missing"));
 
-      // 2. 换页避让：换页期间整页即将 reset，此刻抓的前缀马上作废，同步拒绝
-      if (deps.isCompactingOf?.(convKey) === true) throw new Error(say("subagent_busy_compacting"));
-
-      // 3. 参数
+      // 2. 参数
       const task = typeof args.task === "string" ? args.task.trim() : "";
       if (!task) throw new Error(say("dispatch_meme_ingest_task"));
       if (task.length > MEME_INGEST_DISPATCH_TASK_MAX) throw new Error(say("dispatch_meme_ingest_task_long"));
@@ -170,20 +175,19 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
         .filter((ref) => ref.length > 0);
       if (rawRefs.length > MEME_IMPORT_MAX) throw new Error(say("dispatch_meme_ingest_refs_many", { max: String(MEME_IMPORT_MAX) }));
 
-      // 4. 双态入口硬闸（trigger 同步冻结；原轮收尾后回调清空也只认这份副本）
+      // 3. 权限矩阵（trigger 同步冻结）
       const trigger = deps.triggerOf?.(round);
       const byMaster = isTriggeredByMaster(deps, convKey, trigger);
       if (!byMaster) {
-        const gifOnly = rawRefs.length > 0 && rawRefs.every(isInboundGifRef);
-        if (fromInbox || !gifOnly) throw new Error(say("dispatch_meme_ingest_master"));
-        if (!(deps.gifAutoCollect?.() ?? false)) throw new Error(say("dispatch_meme_ingest_master"));
-        const roundGifs = new Set(deps.gifRefsOf?.(round) ?? []);
-        const strangers = rawRefs.filter((ref) => !roundGifs.has(ref));
-        if (strangers.length > 0) throw new Error(say("dispatch_meme_ingest_not_this_round", { refs: strangers.join("、") }));
+        if (fromInbox) throw new Error(say("dispatch_meme_ingest_master"));
+        if (rawRefs.length > 0) {
+          const roundRefs = roundMediaRefsOf(deps, round);
+          const strangers = rawRefs.filter((ref) => !(ref.startsWith("inbound/") && roundRefs.has(ref)));
+          if (strangers.length > 0) throw new Error(say("dispatch_meme_ingest_not_this_round", { refs: strangers.join("、") }));
+        }
       }
-      if (!fromInbox && rawRefs.length === 0) throw new Error(say("dispatch_meme_ingest_refs"));
 
-      // 5. 显式 refs 围栏（fromInbox 的目录扫描在后台确定性完成）
+      // 4. 显式 refs 围栏（fromInbox 的目录扫描由子代理的 meme_inbox_scan 现扫现登记）
       const refs: string[] = [];
       for (const rawRef of rawRefs) {
         const ref = fenceMemeIngestRef(root, rawRef, maxBytes);
@@ -191,25 +195,19 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
         if (!refs.includes(ref)) refs.push(ref);
       }
 
-      // 6. 完整前缀快照：必须在当轮调用栈内同步抓（ctx 过期后不可再用）
-      const conv = deps.roundConversationOf?.(round);
-      if (!conv) throw new Error(say("dispatch_meme_ingest_no_conv"));
+      // 5. 会话归属：解析不出合法三段式 chatKey 一律 fail-closed，绝不回退裸 conversationId
+      const chatKey = deps.chatKeyOf?.(convKey);
+      if (typeof chatKey !== "string" || parseChatAddress(chatKey) === undefined) throw new Error(say("dispatch_meme_ingest_no_conv"));
       // 模型面缺失必须在占槽与登记清单之前同步拒绝：否则抛错后槽位与 jobId 清单已留下（幽灵在途任务）
       const models = deps.models;
       if (!models) throw new Error(say("dispatch_meme_ingest_no_model"));
-      let snapshot;
-      try {
-        snapshot = await captureForkSnapshot(conv, context as Context);
-      } catch (error) {
-        if (error instanceof ForkContextError) throw new Error(say("dispatch_meme_ingest_no_model"));
-        throw error;
-      }
+      const candidates: readonly SubagentModelRef[] = deps.memeChainOf?.(convKey) ?? deps.researchChainOf?.(convKey) ?? [];
+      if (candidates.length === 0) throw new Error(say("dispatch_meme_ingest_no_model"));
+
+      // 6. 原话快照：必须在入队前同步拿（入队后原话簿可能已经翻页），只进子代理 user 任务帧
+      const recentMessages = [...(deps.recentMessagesOf?.(chatKey, MEME_INGEST_RECENT_LINES) ?? [])];
 
       // 7. 并发槽：同群同 kind 单飞；停机后拒绝
-      // 7. 并发槽：同群同 kind 单飞；停机后拒绝。会话归属必须解析出合法三段式 chatKey（platform:kind:id）：解析不出
-      //    （未登记会话 / 宿主未注入 / 吐回裸 conversationId）复用「拿不到当前会话」回执 fail-closed 拒单，绝不回退裸 conversationId
-      const chatKey = deps.chatKeyOf?.(convKey);
-      if (typeof chatKey !== "string" || parseChatAddress(chatKey) === undefined) throw new Error(say("dispatch_meme_ingest_no_conv"));
       let handle: ReturnType<typeof coordinator.enqueue>;
       try {
         handle = coordinator.enqueue({
@@ -227,37 +225,42 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
         throw error;
       }
       const jobId = handle.jobId;
-      // 显式 refs 的 jobId 清单同步登记（后台校验模型输出的 ref 必须落在清单内）；fromInbox 由后台扫描后登记
+      // 显式 refs 的 jobId 清单同步登记（可观测：任务期宿主据此知道本批授权了哪些 ref）；fromInbox 由子代理扫描后登记
       if (refs.length > 0) registerMemeImportJob(jobId, refs);
 
       // 后台独立执行：不碰当前轮的 api / context，不触发 onLongWork；结算只走协调器 settle
       void (async () => {
-        let result: MemeIngestResult;
+        let result: Awaited<ReturnType<typeof runMemeIngestSubagent>>;
         try {
           result = await runMemeIngestSubagent({
             conversationId: convKey,
             jobId,
             task,
-            ...(fromInbox ? { fromInbox: true } : { refs }),
-            snapshot,
+            refs,
+            fromInbox,
+            isMaster: byMaster,
             signal: handle.signal,
             deps,
+            messages,
+            systemPrompt: bundle.systemPrompt,
+            specs: bundle.tools,
             models: models as never,
-            template,
-            // 兼容两种字段名：ToolPackageDeps.prepareMemeIngestBatch（宿主注入缝）与 DispatchMemeIngestDeps.prepareBatch（测试注入，优先）
-            ...(deps.prepareBatch || deps.prepareMemeIngestBatch ? { prepareBatch: deps.prepareBatch ?? deps.prepareMemeIngestBatch! } : {}),
+            ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
+            candidates,
+            recentMessages,
+            ...(deps.memeDescribeImage !== undefined ? { describe: deps.memeDescribeImage } : {}),
           });
         } catch (error) {
           // 运行器内部全 catch，这里是兜底：按失败回注，绝不静默吞掉
-          const failure = cleanUpstreamText(error instanceof Error ? error.message : String(error), [], MEME_INGEST_FAILURE_MAX) || say("dispatch_meme_ingest_no_output");
+          const failure = crashFailureOf(error, say);
           result = {
-            outcome: { status: "failed", summary: "", verifiedUrls: [], mediaPaths: [], usage: [], steps: 0, durationMs: 0, error: failure },
-            added: [], duplicates: [], failed: [], batches: 0,
+            outcome: { status: "failed", summary: failure, verifiedUrls: [], mediaPaths: [], usage: [], steps: 0, durationMs: 0, error: failure },
+            failure,
+            tracker: { added: [], updated: [], removed: [], duplicates: [], failed: [] },
           };
         }
-        // 失败时 summary 改写为清洗后的错误摘要（可直接交给协调器回注）；ok 的 summary 是宿主渲染的入库汇总
-        const failure = failureOf(result.outcome, say);
-        const outcome: SubagentOutcome = failure !== undefined ? { ...result.outcome, summary: failure } : result.outcome;
+        const { tracker, failure } = result;
+        const outcome: SubagentOutcome = result.outcome;
         try {
           await handle.settle(outcome, outcome.status === "aborted" ? "none" : "inject");
         } finally {
@@ -267,9 +270,11 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
               conversationId: convKey,
               jobId,
               status: outcome.status,
-              added: result.added,
-              duplicates: result.duplicates,
-              failed: result.failed,
+              added: tracker.added,
+              duplicates: tracker.duplicates,
+              updated: tracker.updated,
+              removed: tracker.removed,
+              failed: tracker.failed,
               ...(failure !== undefined ? { failure } : {}),
             });
           } catch {
@@ -284,9 +289,11 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
       return {
         output: [{
           type: "text",
-          text: say("dispatch_meme_ingest_accepted", {
-            count: fromInbox ? "…" : String(refs.length),
-          }),
+          text: fromInbox
+            ? say("dispatch_meme_ingest_accepted_inbox")
+            : refs.length > 0
+              ? say("dispatch_meme_ingest_accepted", { count: String(refs.length) })
+              : say("dispatch_meme_ingest_accepted_lookup"),
         }],
       };
     },

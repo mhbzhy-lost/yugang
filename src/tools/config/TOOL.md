@@ -40,7 +40,7 @@ fish.config.json 受控字段白名单（生效时机逐字段标注）：
 | sendPacingSeconds | 数值 | 热加载 | 0–60，出站配速：同会话相邻两条物理消息实际发送的最小间隔（秒），每条消息发送前生效，0 = 关闭 |
 | compact | 对象 | 热加载 | 换页只按 tokens：maxTokens 1000–1000000（缺省 100000）、byModel（provider 或 provider/model → 阈值，精确模型键优先；cliproxyapi-claude 缺省 90000）。完整轮次结束后才换页，不截断消息；旧 maxEntries/maxChars 已停用 |
 | memeCooldownMinutes | 数值 | 热加载 | 0–240，表情包跨轮冷却（分钟） |
-| gifAutoCollect | 布尔 | 热加载 | GIF 自动收录开关：缺省 false = 动图同静态图，ambient 轮不附收录标记、meme_add 只收主人点头轮的 inbound 动图；true 才恢复旧自动收行为 |
+| gifAutoCollect | 布尔 | 热加载 | 群内 GIF 自动打 [收图提示] 主动顺手收图的开关：缺省 false = 不主动提醒，直发动图同静态图；true 时 ambient 轮给直发动图附双边收录标记、meme_add 允许鱼自己判断收不收。只是提示开关，不是派单闸——谁能派 dispatch_meme_ingest 由主人身份与本轮凭据决定 |
 | drawEnabled | 布尔 | 热加载 | 本地画图总开关（资源闸）：缺省 true；false 时 draw 入口即拒、真正提交前再复核一次，热生效不重启，用来临时让出 GPU。COMFYUI_URL 仍只作连接地址 |
 | drawBackend | 字符串 | 热加载 | 仅用于 `/draw` 与 `/draw-direct` 的本地单轨底模后端，支持 anima3.8b / anima2.9b / miaomiao-2.9b / nova-2.9b / hooch-2.9b / anima2b / anima2b-v30 / anima3.8b-v30e25 / anima2b-v30e25 / krea2（10 个本地单轨底模），缺省 anima3.8b；改完下一次调用即生效，不用重启。同进程热切多套 ComfyUI 管线时可能出现显存驻留/it/s 漂移（ComfyUI dynamic VRAM 特性） |
 | drawMainBackend | 字符串 | 热加载 | 主鱼 `draw` 工具使用的 ComfyUI workflow 管线（11 个内置管线，与主模型完全解耦），支持 anima3.8b-wan / anima3.8b / anima2.9b / miaomiao-2.9b / nova-2.9b / hooch-2.9b / anima2b / anima2b-v30 / anima3.8b-v30e25 / anima2b-v30e25 / krea2，缺省 anima3.8b-wan；改完下一次调用即生效，不用重启 |

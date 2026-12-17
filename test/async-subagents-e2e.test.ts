@@ -10,8 +10,8 @@
  *     → 完成时遇忙排队、空闲后自动回注新轮（trigger.userId 空、带 originMsgId 引用、主人工具被拒、
  *     say_words 只放行 verifiedUrls、摘要里未核验 URL 拒发）→ 子代理用量写入账本。
  *  ② 画师双态：成功直发 outbox 并落 fish.outbound（不唤醒主鱼）；失败脱敏回注开新轮；/draw 机械命令照常。
- *  ③ 表情包：主人私聊 Context-Fork 入库（完整前缀零重复 system、越权工具被拦、零写主库、入库后清 jobId 清单）；
- *     gifAutoCollect 下非主人仅可收录本轮 inbound/*.gif。
+ *  ③ 表情包：主人派 Clean 多轮表情包管理员扫待收目录收图（独立 systemPrompt、任务帧只带 refs + 最近原话、越权工具被拦、
+ *     零写主库、收尾清 jobId 清单）；非主人只能收本轮真实附过的 inbound/*（任意图片 / 动图，gifAutoCollect 只是提示开关）。
  *  ④ 新闻：独立 Agent 定时触发无 10 分钟冻结窗口、群聊不降级（news 角色模型）、改写完立即 outbox 并记 fish.outbound。
  *  ⑤ 停机：stopAsyncJobs 先于 drainOnStop，在途任务全部中止且零回注。
  */
@@ -221,6 +221,10 @@ const toolMessages = (name: string): Record<string, string> => JSON.parse(readFi
 const RESEARCH_MSG = toolMessages("dispatch_research");
 const MEME_MSG = toolMessages("dispatch_meme_ingest");
 const { renderTemplate } = await import("../src/prompt/index.ts");
+/** 表情包管理员的装配包（agents/meme-ingest/）：systemPrompt 原文与工具面顺序。 */
+const MEME_MANAGER_SYSTEM = readFileSync(join(ROOT, "agents", "meme-ingest", "system.md"), "utf8").trim();
+const MEME_MANAGER_TOOL_NAMES = (JSON.parse(readFileSync(join(ROOT, "agents", "meme-ingest", "tools.json"), "utf8")) as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+const MEME_MANAGER_MASTER_ONLY = ["meme_inbox_scan", "meme_remove"];
 
 type RoundTrigger = import("../src/tools/types.ts").RoundTrigger;
 
@@ -237,14 +241,18 @@ after(async () => {
   rmSync(WORK, { recursive: true, force: true });
 });
 
-// ── 模型 mock：按 model.id 分流（主鱼 / 调研 / 画师 / 新闻），Fork 调用按 ctx 形态识别 ──────────────
+// ── 模型 mock：按 model.id 分流（主鱼 / 调研 / 画师 / 新闻），表情包管理员按工具面识别、视觉描述按 ctx 形态识别 ──────
 interface ToolResultView { name: string; text: string; isError: boolean }
 interface ModelCall {
   model: string;
-  /** Context-Fork 调用（任务帧以 [表情包入库] 开头）；pi-durable 把 system prompt / tools 编码进 messages 的 system 消息，ctx 本身只有 messages。 */
-  isFork: boolean;
+  /** 表情包管理子代理调用（Clean：独立 systemPrompt + 含 meme_add 的工具面）。 */
+  isManager: boolean;
+  /** 视觉描述调用（describeImage：ctx 只有 messages，带图块）。 */
+  isVision: boolean;
   ctxKeys: string[];
   systemCount: number;
+  systemPrompt: string;
+  toolNames: string[];
   text: string;
   results: ToolResultView[];
   messages: unknown[];
@@ -252,12 +260,11 @@ interface ModelCall {
   trigger: RoundTrigger | undefined;
   seen: string[];
 }
-
 const modelCalls: ModelCall[] = [];
 const submitLog: Array<{ convId: string; id: string; entry?: { kind: string }; content: unknown }> = [];
 const sends: Array<{ args: unknown[] }> = [];
 const gates = new Map<string, { promise: Promise<void>; resolve: () => void }>();
-const script = { forkTryToolOnce: false, nonMasterRef: "inbound/cat.gif", manifestDuringFork: undefined as readonly string[] | undefined };
+const script = { managerTryForbiddenOnce: false, nonMasterRef: "inbound/cat.gif", manifestDuringRun: undefined as readonly string[] | undefined };
 
 /** 给某个模型的下一次调用挂门：该调用停在模型处直到 release()。 */
 function armGate(modelId: string): { release: () => void } {
@@ -377,33 +384,76 @@ function newsReply(model: { provider: string; id: string }, call: ModelCall): As
   return assistantMsg(model, toolCall("submit_news_digest", { sections: [{ topic, items }], closing: "今天就这些" }));
 }
 
-/** Context-Fork（表情包入库）：沿用主鱼模型但 ctx 无 systemPrompt / tools。 */
-function forkReply(model: { provider: string; id: string }, call: ModelCall): AssistantMessage {
-  const last = call.messages[call.messages.length - 1] as { role?: string };
-  if (last?.role === "user" && script.forkTryToolOnce) {
-    script.forkTryToolOnce = false;
-    return assistantMsg(model, toolCall("say_words", { text: "我直接发出去" }));
+/** 视觉描述（describeImage）：ctx 只有 messages 且带图块，不传 systemPrompt / tools；图注是外部不可信文本。 */
+function visionReply(model: { provider: string; id: string }, call: ModelCall): AssistantMessage {
+  assert.equal(call.systemPrompt, "", "视觉描述不带 systemPrompt");
+  assert.deepEqual(call.toolNames, [], "视觉描述不带工具");
+  return assistantMsg(model, say(`图注：这是一张方块风格的小图 ${call.messages.length}`), "stop");
+}
+
+/**
+ * 表情包管理子代理（Clean 多轮）：按已到达的工具结果推进——扫待收目录（fromInbox 帧）→ 逐张 look → 逐张 meme_add → 总结。
+ * 非主人任务先试一次越权的 meme_remove（工具面里没有它，运行器机械拦下）；GIF 看不了（没 ffmpeg）就如实收尾。
+ */
+function memeManagerReply(model: { provider: string; id: string }, call: ModelCall): AssistantMessage {
+  const results = call.results;
+  const done = (name: string) => results.some((r) => r.name === name);
+  const lastText = (name: string) => results.filter((r) => r.name === name).at(-1)?.text ?? "";
+  if (results.length === 0 && script.managerTryForbiddenOnce) {
+    script.managerTryForbiddenOnce = false;
+    return assistantMsg(model, toolCall("meme_remove", { file: "nope.png" }), "toolUse");
   }
-  if (call.text.includes("meme-inbox/")) script.manifestDuringFork = memeImportJobRefs(latestMemeJobId());
-  const items = call.text.includes("meme-inbox/")
-    ? [
-        { ref: "meme-inbox/cat.png", caption: "蓝色方块猫：开心到发光", tags: ["开心", "猫", "方块"] },
-        { ref: "meme-inbox/dog.png", caption: "橙色方块狗：无语了", tags: ["无语", "狗"] },
-      ]
-    : [{ ref: "inbound/cat.gif", caption: "动图猫：无语摊手", tags: ["无语", "猫", "动图"] }];
-  return assistantMsg(model, say(JSON.stringify({ items })), "stop");
+  if (results.some((r) => r.text.includes("unknown_tool")) && results.length === 1) {
+    // 越权工具被拦下后回到正轨：按首轮处理
+    if (call.text.includes("meme_inbox_scan")) return assistantMsg(model, toolCall("meme_inbox_scan", {}), "toolUse");
+  }
+  if (call.text.includes("meme_inbox_scan") && !done("meme_inbox_scan")) return assistantMsg(model, toolCall("meme_inbox_scan", {}), "toolUse");
+  if (done("meme_inbox_scan") && !done("look")) {
+    script.manifestDuringRun = memeImportJobRefs(latestMemeJobId());
+    return assistantMsg(model, toolCall("look", { ref: "meme-inbox/cat.png" }), "toolUse");
+  }
+  if (done("meme_inbox_scan") && done("look") && lastText("look").includes("cat.png")) {
+    return assistantMsg(model, toolCall("look", { ref: "meme-inbox/dog.png" }), "toolUse");
+  }
+  const refs = call.text.includes("meme_inbox_scan")
+    ? ["meme-inbox/cat.png", "meme-inbox/dog.png"]
+    : [.../^本次可收的图：(.+)$/m.exec(call.text)?.[1]?.split("、") ?? []];
+  const looks = results.filter((r) => r.name === "look");
+  if (looks.length > 0 && looks.some((r) => r.isError)) {
+    return assistantMsg(model, say(`看不了：${looks.filter((r) => r.isError).map((r) => r.text).join("；")}`), "stop");
+  }
+  if (refs.length > 0 && !done("look")) return assistantMsg(model, toolCall("look", { ref: refs[0]! }), "toolUse");
+  const added = results.filter((r) => r.name === "meme_add");
+  if (added.length < refs.length) {
+    const ref = refs[added.length]!;
+    return assistantMsg(
+      model,
+      toolCall("meme_add", ref.endsWith("cat.png") ? { ref, caption: "蓝色方块猫：开心到发光", tags: ["开心", "猫", "方块"] } : ref.endsWith("dog.png") ? { ref, caption: "橙色方块狗：无语了", tags: ["无语", "狗"] } : { ref, caption: "动图猫：无语摊手", tags: ["无语", "猫", "动图"] }),
+      "toolUse",
+    );
+  }
+  return assistantMsg(model, say(`收好了：${added.map((r) => r.text).join("；")}`), "stop");
 }
 
 state.models.streamSimple = ((model: { provider: string; id: string }, streamCtx: unknown, opts?: unknown) => {
   const messages = (streamCtx as { messages?: unknown[] }).messages ?? [];
   const text = lastUserText(messages);
-  const isFork = text.includes("[表情包入库]");
+  const ctxKeys = Object.keys(streamCtx as object);
+  const toolNames = ((streamCtx as { tools?: Array<{ name: string }> }).tools ?? []).map((t) => t.name);
+  const isManager = toolNames.includes("meme_add");
+  // pi-durable 的主鱼调用 ctx 也只有消息（system / tools 编码进 messages），子代理走 runCleanSubagent（systemPrompt + tools），
+  // 视觉描述（describeImage）才是「无 systemPrompt / 无 tools / 零 system 消息」
+  const hasSystemMessage = messages.some((m) => (m as { role?: string })?.role === "system");
+  const isVision = !isManager && toolNames.length === 0 && !hasSystemMessage && String((streamCtx as { systemPrompt?: unknown }).systemPrompt ?? "") === "";
   const subId = submitLog.at(-1)?.id;
   const call: ModelCall = {
     model: model.id,
-    isFork,
-    ctxKeys: Object.keys(streamCtx as object),
+    isManager,
+    isVision,
+    ctxKeys,
     systemCount: (messages as Array<{ role?: string }>).filter((m) => m?.role === "system").length,
+    systemPrompt: String((streamCtx as { systemPrompt?: unknown }).systemPrompt ?? ""),
+    toolNames,
     text,
     results: toolResultsThisTurn(messages),
     messages,
@@ -419,7 +469,8 @@ state.models.streamSimple = ((model: { provider: string; id: string }, streamCtx
     void opts;
     if (gate) await gate.promise;
     let message: AssistantMessage;
-    if (isFork) message = forkReply(model, call);
+    if (isManager) message = memeManagerReply(model, call);
+    else if (isVision) message = visionReply(model, call);
     else if (model.id === "m-cloud") message = mainFishReply(model, call);
     else if (model.id === "m-research") message = researchReply(model, call);
     else if (model.id === "m-drawer") message = drawerReply(model, call);
@@ -475,8 +526,8 @@ async function outboundsOf(conv: Conversation): Promise<OutboundEntry[]> {
 }
 const sendsWithText = (needle: string): unknown[] => sends.filter((send) => JSON.stringify(send.args).includes(needle));
 const memeFiles = (): string[] => readdirSync(join(MEDIA_ROOT, "memes")).filter((f) => f !== "index.json");
-const forkCalls = (): ModelCall[] => modelCalls.filter((call) => call.isFork);
-const mainCalls = (): ModelCall[] => modelCalls.filter((call) => call.model === "m-cloud" && !call.isFork);
+const managerCalls = (): ModelCall[] => modelCalls.filter((call) => call.isManager);
+const mainCalls = (): ModelCall[] => modelCalls.filter((call) => call.model === "m-cloud" && !call.isManager && !call.isVision);
 
 await runtime.bootRuntime();
 
@@ -681,11 +732,11 @@ function redacted(text: string): boolean {
   return !["sk-codex-secret", "sk-search-secret", RT_HOME, RT_ROOT, MEDIA_ROOT, tmpdir()].some((secret) => text.includes(secret));
 }
 
-// ───────────────────────────────── ③ 表情包：Context-Fork 入库 + gifAutoCollect ─────────────────────────────────
-test("③ 表情包：主人群聊 Context-Fork 入库（dispatch_meme_ingest 群聊 / 私聊均可见；完整前缀 / 零 system / 越权工具被拦 / 零写主库 / 清 jobId）；非主人仅收本轮动图", async () => {
+// ───────────────────────────────── ③ 表情包：Clean 多轮表情包管理子代理 + 权限矩阵 ─────────────────────────────────
+test("③ 表情包：主人派 Clean 多轮管理员扫待收目录收图（独立 systemPrompt / 任务帧 / 越权工具被拦 / 零写主库 / 清 jobId）；非主人收本轮动图（gifAutoCollect 已是提示开关）", async () => {
   // 2026-12-16 工具面瘦身：入库场景在群聊由主人派单；2026-12-17 表情包管理改造 Wave 0 把 dispatch_meme_ingest 移出 GROUP_ONLY_TOOL_NAMES，
-  // 私聊建会话不再静态剔除它（私聊真派单与 Meme Manager 多轮闭环由 Group A 改造，这里只守「私聊可见 + 不派单的私聊轮零入队零回注」）；
-  // 先等上一场景（画师失败回注）的群聊轮次彻底收尾，下面的「零写主库」计数才只含本场景两轮
+  // Wave 1 Group A 把入库子代理改成 Clean 多轮管理员（不再 Context-Fork 转述整段会话前缀，任务帧只带本次 refs + 最近 15 条原话）；
+  // 先等上一场景（画师失败回注）的群聊轮次彻底收尾，下面的「零写主库」计数才只含本场景的轮次
   const priv = await runtime.conversationFor(PRIVATE);
   assert.ok((await priv.agent(ctx)).tools.some((t) => t.name === "dispatch_meme_ingest"), "私聊会话工具面含 dispatch_meme_ingest（Wave 0 开放，不再被静态剔除）");
   const privBefore = submitLog.length;
@@ -696,95 +747,111 @@ test("③ 表情包：主人群聊 Context-Fork 入库（dispatch_meme_ingest �
   const group = await runtime.conversationFor(GROUP);
   trackSubmits(group);
   await waitFor(() => runtime.asyncJobs.listForChat(GROUP).length === 0 && !runtime.isConversationBusy(group.id), "上一场景（画师失败回注）已收尾");
-  script.forkTryToolOnce = true;
   const before = submitLog.length;
   const entriesBefore = (await group.context(ctx)).entries.length;
   const indexFile = join(MEDIA_ROOT, "memes", "index.json");
   assert.equal(existsSync(indexFile), false, "前置：库里还没有表情包");
-  const forkBefore = forkCalls().length;
+  const managerBefore = managerCalls().length;
 
   await runtime.submitRound({ chatKey: GROUP, conv: group, content: roundText(20, "主人", "@鱼 把待收目录里的图收成表情"), trigger: masterTrigger(20), reply: false });
   await waitFor(() => sendsWithText("收着了").length >= 1, "派单当轮收尾");
-  await waitFor(() => submitLog.slice(before).some((entry) => entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND), "入库后回注");
+  await waitFor(() => submitLog.slice(before).some((entry) => entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND), "收图后回注");
   await waitFor(() => !runtime.isConversationBusy(group.id) && sendsWithText("收好了 ［20］").length >= 1, "回注轮收尾");
-  const turns = forkCalls().slice(forkBefore);
-  assert.ok(turns.length >= 2, "Fork 有多轮（越权工具被拦后继续）");
-  const blocked = turns.find((call) => call.results.some((r) => r.text.includes("fork_tool_blocked")));
-  assert.ok(blocked, "越权工具调用被机械拦下");
-  const firstFork = turns[0]!;
-  const dispatchCall = mainCalls().filter((call) => call.text.includes("把待收目录里的图收成表情")).at(-1)!;
-  assert.deepEqual(firstFork.ctxKeys, ["messages"], "Fork 直调只传 messages：不传 systemPrompt / tools，也不走兜底链");
-  const forkMessages = firstFork.messages as Array<{ role?: string; content?: unknown }>;
-  assert.equal(forkMessages[0]?.role, "system", "Fork 前缀沿用会话自己的 baseline system 消息");
-  assert.equal(firstFork.systemCount, dispatchCall.systemCount, "零重复 system：system 消息条数与派单轮完全一致");
-  assert.equal(forkMessages.at(-1)?.role, "user", "Fork 最后一条是任务 user 消息");
-  assert.ok(turns.every((call) => call.ctxKeys.join() === "messages"), "Fork 的每一轮都只传 messages");
-  assert.ok(forkMessages.some((m) => m.role === "user" && lastUserText([m]).includes("把待收目录里的图收成表情")), "完整前缀含派单轮原话");
-  const lastPrefix = forkMessages.slice(0, -1).at(-1);
-  const hasToolCall = Array.isArray(lastPrefix?.content) && (lastPrefix!.content as Array<{ type?: string }>).some((b) => b.type === "toolCall");
-  if (lastPrefix?.role === "assistant") assert.equal(hasToolCall, false, "未完成的 tool-use 尾巴已剥离");
-  const firstForkText = lastUserText(forkMessages);
-  assert.ok(firstForkText.includes("[表情包入库]") && firstForkText.includes("meme-inbox/cat.png") && firstForkText.includes("meme-inbox/dog.png"), "任务帧带 refs 清单");
-  assert.equal(script.forkTryToolOnce, false, "越权工具只试一次");
+  const turns = managerCalls().slice(managerBefore);
+  assert.ok(turns.length >= 5, "管理员多轮：扫目录 → 看 2 张 → 收 2 张 → 总结");
+  for (const call of turns) {
+    assert.deepEqual(call.ctxKeys, ["systemPrompt", "messages", "tools"], "Clean 子代理：独立 systemPrompt + 任务帧 + 极窄工具面，不借用任何会话前缀");
+    assert.equal(call.systemPrompt, MEME_MANAGER_SYSTEM, "systemPrompt 是 agents/meme-ingest/system.md 原文");
+    assert.equal(call.systemCount, 0, "messages 里没有 system 消息（system 只在 ctx.systemPrompt）");
+    assert.ok(!call.systemPrompt.includes("把待收目录里的图收成表情"), "任务数据绝不进 systemPrompt");
+    assert.ok(!call.text.includes("查一下最近大模型的新闻"), "任务帧不是会话前缀：不含前面场景的派单原话");
+  }
+  assert.deepEqual(turns[0]!.toolNames, MEME_MANAGER_TOOL_NAMES, "主人任务工具面 9 个全开");
+  assert.equal((turns[0]!.messages as unknown[]).length, 1, "首轮只有任务帧一条 user 消息");
+  const firstFrame = turns[0]!.text;
+  assert.match(firstFrame, /^表情包管理任务\n派单身份：主人/, "任务帧标明派单身份");
+  assert.ok(firstFrame.includes("把收件箱里的图收成表情"), "任务帧带主鱼转述的派单要求");
+  assert.ok(firstFrame.includes("meme_inbox_scan"), "fromInbox 帧提示先扫目录");
+  assert.ok(firstFrame.includes("一级情绪词"), "任务帧列出一级情绪词");
+  assert.ok(turns.every((call) => call.toolNames.length === 9 || call.toolNames.length === 9), "主人每一轮工具面一致");
 
-  // 入库结果：memes/index.json 两条、图片落 memes/、jobId 清单已清
+  // 入库结果：memes/index.json 两条、图片落 memes/、jobId 清单收尾清空
   assert.ok(existsSync(indexFile), "表情包索引已写入");
-  const index = JSON.parse(readFileSync(indexFile, "utf8")) as { memes?: unknown[] } | unknown[];
-  const indexed = Array.isArray(index) ? index.length : (index.memes?.length ?? 0);
-  assert.equal(indexed, 2, "两张图都入库");
+  const index = JSON.parse(readFileSync(indexFile, "utf8")) as Array<{ file: string; caption: string; tags: string[]; md5?: string }>;
+  assert.equal(index.length, 2, "两张图都入库");
+  assert.deepEqual(index.map((e) => e.caption).sort(), ["橙色方块狗：无语了", "蓝色方块猫：开心到发光"].sort(), "落库的是子代理写的描述");
+  assert.ok(index.every((e) => typeof e.md5 === "string" && e.md5.length === 32), "每条都带 md5");
   assert.equal(memeFiles().length, 2, "图片文件落 memes/");
-  await waitFor(() => runtime.asyncJobs.listForChat(GROUP).length === 0, "入库任务已收尾");
+  await waitFor(() => runtime.asyncJobs.listForChat(GROUP).length === 0, "收图任务已收尾");
   const reinjection = submitLog.slice(before).find((entry) => entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND)!;
-  assert.ok(contentText(reinjection.content).includes("2"), "回注带入库数");
-  // jobId 清单：任务期登记本批 refs（宿主据此校验模型输出的 ref），收尾后必须清空（没有残留 ref 可被下一轮伪造）
+  const reinjectionText = contentText(reinjection.content);
+  assert.ok(reinjectionText.includes("收好了：") && reinjectionText.includes("宿主核对") && reinjectionText.includes("入库 2 张"), "回注 = 模型总结 + 宿主核对的库变动清单");
+  assert.ok(!reinjectionText.includes("https://"), "回注里没有链接（子代理从不核验 URL）");
+  // jobId 清单：子代理 meme_inbox_scan 后登记扫出的 refs（宿主可观测），收尾后必须清空（没有残留 ref 可被下一轮伪造）
   const memeJob = jobLog.find((job) => job.kind === "meme_ingest" && job.chatKey === GROUP && job.originMsgId === 20)!;
-  assert.ok(memeJob, "入库任务经协调器入队（群聊）");
-  assert.equal(memeJob.originMsgId, 20, "入库任务带派单原消息 id");
-  assert.deepEqual(script.manifestDuringFork, ["meme-inbox/cat.png", "meme-inbox/dog.png"], "Fork 期间 jobId 清单已登记本批 refs");
+  assert.ok(memeJob, "收图任务经协调器入队（群聊）");
+  assert.equal(memeJob.originMsgId, 20, "收图任务带派单原消息 id");
+  assert.deepEqual(script.manifestDuringRun, ["meme-inbox/cat.png", "meme-inbox/dog.png"], "任务期 jobId 清单已登记扫出的 refs");
   assert.deepEqual(memeImportJobRefs(memeJob.jobId), [], "任务收尾后 jobId 清单已清");
 
-  // 零写主库：除两轮（派单轮 + 回注轮）自身的条目外，没有其它条目（Fork / addMeme 全程不写库）
+  // 零写主库：除两轮（派单轮 + 回注轮）自身的条目外，没有其它条目（子代理全程不写库）
   const entriesAfter = (await group.context(ctx)).entries;
   const added = entriesAfter.slice(entriesBefore);
   const kinds = added.map((e) => e.kind);
   assert.equal(kinds.filter((k) => k === "fish.outbound").length, 2, "只有两次 say_words 写了 fish.outbound");
-  assert.equal(kinds.some((k) => /meme|fork/i.test(k)), false, "没有表情包/Fork 自身的条目");
+  assert.equal(kinds.some((k) => /meme|subagent/i.test(k) && k !== "fish.subagent_result"), false, "没有表情包子代理自身的条目");
   assert.equal(kinds.filter((k) => /subagent/i.test(k)).length, 1, "除那一条回注外没有任何 subagent 条目");
   assert.equal(added.filter((e) => e.kind === "fish.subagent_result").length, 1, "恰一条回注");
 
-  // gifAutoCollect：非主人（群友 20002）仅可收录本轮 inbound/*.gif
+  // 权限矩阵：非主人（群友 20002）只能收本轮真实附过的 inbound/*（任意图片 / 动图，gifAutoCollect 不再是闸）
   const filesBefore = memeFiles().length;
   const reinjBefore = submitLog.filter((entry) => entry.convId === String(group.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND).length;
-  // 本轮 gifRefs 只有 cat.gif；模型拿 dog.gif 来 → not_this_round
+  // 本轮只有 cat.gif；模型拿 dog.gif 来 → not_this_round
   script.nonMasterRef = "inbound/dog.gif";
   await runtime.submitRound({ chatKey: GROUP, conv: group, content: roundText(30, "群友", "@鱼 收录这张动图"), trigger: friendTrigger(30), reply: false, gifRefs: ["inbound/cat.gif"] });
   let results = mainCalls().filter((call) => call.text.includes("收录这张动图")).at(-1)!.results;
   assert.ok(results.some((r) => r.name === "dispatch_meme_ingest" && r.isError && r.text.includes(renderTemplate(MEME_MSG["dispatch_meme_ingest_not_this_round"]!, { refs: "inbound/dog.gif" }))), "非本轮动图被拒");
-  // 非动图引用一律主人专属
-  script.nonMasterRef = "inbound/dog.png";
-  await runtime.submitRound({ chatKey: GROUP, conv: group, content: roundText(31, "群友", "@鱼 收录这张动图"), trigger: friendTrigger(31), reply: false, gifRefs: ["inbound/cat.gif"] });
-  results = mainCalls().filter((call) => call.text.includes("收录这张动图")).at(-1)!.results;
-  assert.ok(results.some((r) => r.name === "dispatch_meme_ingest" && r.isError && r.text.includes(MEME_MSG["dispatch_meme_ingest_master"]!)), "非动图引用被拒");
   assert.equal(runtime.asyncJobs.listForChat(GROUP).length, 0, "被拒的派单不入队");
-  assert.equal(memeFiles().length, filesBefore, "被拒的派单不入库");
-  // 本轮动图 → 受理（后台 Fork + 入库）
-  const forkBeforeGif = forkCalls().length;
+  // 本轮静态图（roundMediaRefsOf）→ 受理，不受 gifAutoCollect 限制（e2e 配置里 gifAutoCollect=true，但入口已不读它；单测覆盖 false）
+  script.nonMasterRef = "inbound/dog.png";
+  writeFileSync(join(MEDIA_ROOT, "inbound", "dog.png"), DRAWN_PNG); // 与待收目录里已入库的 dog.png 内容不同，才会真入库而不是撞 md5
+  const managerBeforeStatic = managerCalls().length;
+  await runtime.submitRound({ chatKey: GROUP, conv: group, content: roundText(31, "群友", "@鱼 收录这张动图"), trigger: friendTrigger(31), reply: false, gifRefs: ["inbound/cat.gif"], mediaRefs: ["inbound/cat.gif", "inbound/dog.png"] });
+  results = mainCalls().filter((call) => call.text.includes("收录这张动图")).at(-1)!.results;
+  assert.ok(results.some((r) => r.name === "dispatch_meme_ingest" && !r.isError && r.text.includes(renderTemplate(MEME_MSG["dispatch_meme_ingest_accepted"]!, { count: "1" }))), "本轮静态图受理（非主人、任意图片）");
+  await waitFor(() => submitLog.filter((entry) => entry.convId === String(group.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND).length === reinjBefore + 1, "静态图任务收尾后回注");
+  await waitFor(() => runtime.asyncJobs.listForChat(GROUP).length === 0, "静态图收图任务收尾");
+  const staticTurns = managerCalls().slice(managerBeforeStatic);
+  assert.ok(staticTurns.length >= 3, "非主人任务多轮跑完");
+  assert.deepEqual(staticTurns[0]!.toolNames, MEME_MANAGER_TOOL_NAMES.filter((name) => !MEME_MANAGER_MASTER_ONLY.includes(name)), "非主人工具面 7 个：没有 meme_remove / meme_inbox_scan");
+  assert.match(staticTurns[0]!.text, /派单身份：群友/, "任务帧标明群友身份");
+  assert.equal(memeFiles().length, filesBefore + 1, "本轮静态图入库");
+  const staticReinjection = submitLog.filter((entry) => entry.convId === String(group.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND).at(-1)!;
+  assert.ok(contentText(staticReinjection.content).includes("入库 1 张"), "非主人任务同样回注宿主核对清单");
+
+  // 非主人越权：子代理先试 meme_remove（工具面里没有）→ 运行器机械拦下 → 回到正轨；本轮动图 GIF 看不看得成取决于机器有没有 ffmpeg
+  const reinjBeforeGif = submitLog.filter((entry) => entry.convId === String(group.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND).length;
+  const managerBeforeGif = managerCalls().length;
+  const filesBeforeGif = memeFiles().length;
+  script.managerTryForbiddenOnce = true;
   script.nonMasterRef = "inbound/cat.gif";
   await runtime.submitRound({ chatKey: GROUP, conv: group, content: roundText(32, "群友", "@鱼 收录这张动图"), trigger: friendTrigger(32), reply: false, gifRefs: ["inbound/cat.gif"] });
   results = mainCalls().filter((call) => call.text.includes("收录这张动图")).at(-1)!.results;
   assert.ok(results.some((r) => r.name === "dispatch_meme_ingest" && !r.isError && r.text.includes(renderTemplate(MEME_MSG["dispatch_meme_ingest_accepted"]!, { count: "1" }))), "本轮动图受理");
-  await waitFor(() => submitLog.filter((entry) => entry.convId === String(group.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND).length === reinjBefore + 1, "动图任务收尾后回注");
-  await waitFor(() => runtime.asyncJobs.listForChat(GROUP).length === 0, "动图入库任务收尾");
+  await waitFor(() => submitLog.filter((entry) => entry.convId === String(group.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND).length === reinjBeforeGif + 1, "动图任务收尾后回注");
+  await waitFor(() => runtime.asyncJobs.listForChat(GROUP).length === 0, "动图收图任务收尾");
+  const gifTurns = managerCalls().slice(managerBeforeGif);
+  const blocked = gifTurns.find((call) => call.results.some((r) => r.text.includes("unknown_tool")));
+  assert.ok(blocked, "越权工具调用被机械拦下（非主人工具面里没有 meme_remove）");
+  assert.equal(script.managerTryForbiddenOnce, false, "越权工具只试一次");
   const gifReinjection = submitLog.filter((entry) => entry.convId === String(group.id) && entry.entry?.kind === MEMORY_SUBAGENT_RESULT_KIND).at(-1)!;
   const gifText = contentText(gifReinjection.content);
-  assert.ok(gifText.includes("inbound/cat.gif") || gifText.includes("cat.gif"), "回注围绕这张动图");
-  // 入库结果取决于机器上有没有 ffmpeg（GIF 抽帧依赖它）：有则真入库（Fork 跑过），没有则如实回注「看不了」——
-  // 两者都是入口放行后的正常收尾；入口闸本身（本轮 inbound/*.gif 人人可派）才是本场景的契约
-  const ingested = memeFiles().length === filesBefore + 1;
+  // 入库结果取决于机器上有没有 ffmpeg（GIF 抽帧依赖它）：有则真入库，没有则如实回注「看不了」——两者都是入口放行后的正常收尾
+  const ingested = memeFiles().length === filesBeforeGif + 1;
   if (ingested) {
-    assert.ok(forkCalls().length > forkBeforeGif, "有 ffmpeg：动图 Fork 跑了并入库");
+    assert.ok(gifText.includes("入库 1 张"), "有 ffmpeg：动图入库并回注宿主核对");
   } else {
-    assert.equal(memeFiles().length, filesBefore, "没 ffmpeg：不入库");
+    assert.equal(memeFiles().length, filesBeforeGif, "没 ffmpeg：不入库");
     assert.ok(gifText.includes("看不了"), "没 ffmpeg：如实回注看不了，而不是静默吞掉");
   }
 });
