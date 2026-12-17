@@ -10,7 +10,9 @@
  *  - 中间件调 `next()` 继续，直接 return 就是终点；
  *  - 中间件抛错会中止整条链，由调用方（onMessage 的最外层 catch）统一记日志；
  *  - `onFlush` 是第二条入口（debounce 攒满后的整组提交），不参与消息链；
- *  - `onStart` 正序、`onStop` 逆序；`start()` 幂等，重复调用不会重复起定时器。
+ *  - `onStart` 正序、`onStop` 逆序；`start()` 幂等，重复调用不会重复起定时器；
+ *  - `stop()` 不短路：任一退出钩子抛错也继续跑完后面的钩子（冲刷 / 关适配器 / 关库一个都不能被连坐跳过），
+ *    全部执行完再把错误聚合成 AggregateError 抛出；started 照常复位。
  *
  * 刻意不做的事：
  *  - 不做 `app.locals` 之类的杂物袋：上下文由调用方显式构造并传入 `dispatch(ctx)`；
@@ -42,7 +44,7 @@ export interface App<T, F> {
   flush(payload: F): Promise<void>;
   /** 执行全部启动钩子；幂等。 */
   start(): Promise<void>;
-  /** 执行全部退出钩子（逆序）；未 start 时是空操作。 */
+  /** 执行全部退出钩子（逆序）；未 start 时是空操作。任一钩子抛错不短路，全部跑完后聚合抛出。 */
   stop(): Promise<void>;
 }
 
@@ -93,8 +95,26 @@ export function createApp<T, F = void>(): App<T, F> {
     },
     async stop() {
       if (!started) return;
-      for (const hook of [...stops].reverse()) await hook();
-      started = false;
+      // 逐钩子隔离（2026-12-17 全仓审查 F-75ba7d459af4）：原来首个抛错就 return，后面的 drainOnStop /
+      // closeAdapters / closeFish 全被跳过，SIGTERM 处理又只打一行日志，结果是「静默丢消息 + 库没关 + 退出码 0」。
+      const errors: unknown[] = [];
+      try {
+        for (const hook of [...stops].reverse()) {
+          try {
+            await hook();
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+      } finally {
+        started = false;
+      }
+      if (errors.length > 0) {
+        const reasons = errors
+          .map((error) => (error instanceof Error ? error.message : String(error)))
+          .join("; ");
+        throw new AggregateError(errors, `app.stop() ${errors.length} 个退出钩子失败：${reasons}`);
+      }
     },
   };
   return app;

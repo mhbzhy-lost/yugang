@@ -73,8 +73,18 @@ export function createEmit(deps: EmitDeps): FishOptions["emit"] {
       }
     }
 
-    // 记账必须在真的发完之后，紧接着发送就记，不等下面的日志
-    sentStore.mark(payload.key);
+    // 记账必须在真的发完之后，紧接着发送就记，不等下面的日志。
+    // 记账落盘失败绝不能向 drain 抛出（2026-12-17 全仓审查 F-3b338c4764fb）：消息此刻已经真的发出去了，
+    // 抛出去会被 drain 当成「发送状态不确定」——队首保留 sending 堵 30s 后再被当成中断丢弃，后面的消息全部延迟。
+    // 记账只是幂等去重的辅助，失败最多让极端重放场景下同一个 key 多发一次，只告警。
+    try {
+      sentStore.mark(payload.key);
+    } catch (error) {
+      console.warn(
+        `[鱼缸] 出站记账失败（消息已发出，不影响本次发送）key=${payload.key}:`,
+        error instanceof Error ? error.message : error,
+      );
+    }
 
     for (const text of payload.items) {
       chatlog.append({ at: payload.at, chat: chatKey, from: "fish", text, kind: "out" });

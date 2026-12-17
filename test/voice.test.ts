@@ -27,7 +27,7 @@ import { mergeToolMessages } from "../src/tools/loader.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { personaOf, pickVoice } from "../src/qq/voice-route.ts";
-import { fixWavHeader, synthesizeToMedia, type TtsConfig } from "../src/tts.ts";
+import { fixWavHeader, synthesizeToMedia, type TtsConfig, type TtsDnsLookup } from "../src/tts.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -361,7 +361,9 @@ test("Qwen 云端 TTS：SpeechSynthesizer 合成、修复 WAV 头、透传参数
 
   try {
     // 1. 正常 URL 下载 + WAV 头修复 + 参数透传（无 instruction 时不发该字段）
-    const res = await synthesizeToMedia(baseCfg, "欸嘿，早安呀！", mediaRoot);
+    // 下载地址来自上游响应，必须过公网 HTTPS / DNS IP 守卫：这里注入公网解析桩（8.8.8.8），不打真 DNS
+    const lookup: TtsDnsLookup = async () => [{ address: "8.8.8.8", family: 4 }];
+    const res = await synthesizeToMedia(baseCfg, "欸嘿，早安呀！", mediaRoot, undefined, { lookup });
     assert.ok(existsSync(join(mediaRoot, res.ref)), "音频应落盘");
     assert.equal(res.bytes.readUInt32LE(4), 36 + 4096, "RIFF 长度应已修复");
     assert.equal(res.bytes.readUInt32LE(40), 4096, "data 长度应已修复");
@@ -379,7 +381,7 @@ test("Qwen 云端 TTS：SpeechSynthesizer 合成、修复 WAV 头、透传参数
     });
 
     // 2. 空音频自动重试一次（第 2 次 synth 返回 100B，第 3 次成功）
-    const retryRes = await synthesizeToMedia(baseCfg, "重试测试", mediaRoot);
+    const retryRes = await synthesizeToMedia(baseCfg, "重试测试", mediaRoot, undefined, { lookup });
     assert.equal(retryRes.bytes.length, 44 + 4096);
     assert.equal(synthAttempts, 3);
 
@@ -392,6 +394,94 @@ test("Qwen 云端 TTS：SpeechSynthesizer 合成、修复 WAV 头、透传参数
     await assert.rejects(() => synthesizeToMedia({ ...baseCfg, apiKey: "" }, "缺key", mediaRoot), /tts_api_key_missing/);
     await assert.rejects(() => synthesizeToMedia({ ...baseCfg, model: "" }, "缺model", mediaRoot), /tts_profile_incomplete/);
     await assert.rejects(() => synthesizeToMedia(baseCfg, "触发500", mediaRoot), /tts_http_500/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("qwen-tts 下载守卫：audio.url 指向回环 / 容器内网服务名 / 非 https / DNS 解析到内网 / 解析失败 / 302 重定向一律拒绝，绝不发起下载", async () => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-qwen-ssrf-"));
+  const originalFetch = globalThis.fetch;
+  const downloaded: { url: string; redirect?: RequestRedirect }[] = [];
+  let audioUrl = "";
+  const publicLookup: TtsDnsLookup = async () => [{ address: "8.8.8.8", family: 4 }];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/SpeechSynthesizer")) {
+      return new Response(JSON.stringify({ output: { audio: { url: audioUrl } } }), { status: 200 });
+    }
+    downloaded.push({ url, redirect: init?.redirect });
+    if (init?.redirect === "error") {
+      // 模拟 undici 在 redirect:"error" 下收到 3xx 的真实行为（TypeError: fetch failed，cause: unexpected redirect）
+      throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+    }
+    return new Response(makeStreamingWav(4096), { status: 200 });
+  }) as typeof fetch;
+  const cfg: TtsConfig = {
+    engine: "qwen-tts",
+    url: "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+    model: "qwen-audio-3.0-tts-plus",
+    voice: "elysia",
+    apiKey: "sk-sp-test-token",
+    language: "zh",
+  };
+  const cases: Array<{ name: string; url: string; lookup?: TtsDnsLookup; reason: string }> = [
+    { name: "回环地址（cliproxyapi 内网端口）", url: "http://127.0.0.1:8317/audio.wav", reason: "tts_download_blocked:blocked_host" },
+    { name: "容器内网服务名", url: "http://cliproxyapi:8317/audio.wav", reason: "tts_download_blocked:blocked_host" },
+    { name: "https 回环", url: "https://127.0.0.1/audio.wav", reason: "tts_download_blocked:blocked_host" },
+    { name: "公网域名解析到内网（DNS rebinding）", url: "https://audio.test/a.wav", lookup: async () => [{ address: "10.0.0.5", family: 4 }], reason: "tts_download_blocked:dns_blocked" },
+    { name: "DNS 解析失败 fail closed", url: "https://audio.test/a.wav", lookup: async () => { throw new Error("ENOTFOUND audio.test"); }, reason: "tts_download_blocked:dns_lookup_failed" },
+    { name: "非 https", url: "http://audio.test/a.wav", reason: "tts_download_blocked:blocked_scheme" },
+    { name: "302 重定向", url: "https://audio.test/a.wav", reason: "tts_download_blocked:redirect" },
+  ];
+  try {
+    for (const item of cases) {
+      audioUrl = item.url;
+      await assert.rejects(
+        () => synthesizeToMedia(cfg, "守卫", mediaRoot, undefined, { lookup: item.lookup ?? publicLookup }),
+        (error: unknown) => error instanceof Error && error.message.includes(item.reason),
+        `${item.name} 必须拒绝（期望 ${item.reason}）`,
+      );
+    }
+    // 只有过了守卫的公网 https 地址才真正发起下载（302 用例），且必须带 redirect: "error"
+    assert.equal(downloaded.length, 1, "被守卫拒绝的地址绝不发起下载");
+    assert.equal(downloaded[0]?.url, "https://audio.test/a.wav");
+    assert.equal(downloaded[0]?.redirect, "error", "下载必须 redirect: 'error'，拒绝跟随到内网");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("GPT-SoVITS loadedModel 缓存带 5 分钟 TTL：TTL 内复用不重切，超过 TTL 重新 set_model（服务端重启后不再静默串音色）", async () => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-tts-ttl-"));
+  const calls: string[] = [];
+  let clock = 1_000_000;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input) => {
+    const path = new URL(String(input)).pathname;
+    calls.push(path);
+    if (path === "/set_model" || path === "/change_refer") {
+      return new Response(JSON.stringify({ code: 0 }), { status: 200 });
+    }
+    return new Response(Buffer.alloc(4096, 1), { status: 200 });
+  }) as typeof fetch;
+  const cfg: TtsConfig = { url: "http://tts-ttl.test", gptModel: "/a.ckpt", sovitsModel: "/a.pth", referWav: "/a.wav", referText: "甲" };
+  const deps = { now: () => clock };
+  try {
+    await synthesizeToMedia(cfg, "第一句", mediaRoot, undefined, deps);
+    assert.deepEqual(calls, ["/set_model", "/change_refer", "/"]);
+
+    // TTL 内（+4 分钟）：复用已加载模型
+    calls.length = 0;
+    clock += 4 * 60_000;
+    await synthesizeToMedia(cfg, "第二句", mediaRoot, undefined, deps);
+    assert.deepEqual(calls, ["/change_refer", "/"], "TTL 内不重复 set_model");
+
+    // 超过 TTL（累计 5 分 1 秒）：服务端可能已重启回到默认模型，必须重新 set_model
+    calls.length = 0;
+    clock += 61_000;
+    await synthesizeToMedia(cfg, "第三句", mediaRoot, undefined, deps);
+    assert.deepEqual(calls, ["/set_model", "/change_refer", "/"], "超过 TTL 必须重新 set_model");
   } finally {
     globalThis.fetch = originalFetch;
   }

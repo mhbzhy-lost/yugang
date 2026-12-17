@@ -2,16 +2,18 @@
  * Planner 决策审计的只读统计与 case 抽样（`scripts/planner.ts` 的纯函数半边）。
  *
  * 职责：把 `<PLANNER_LOG_DIR>/<YYYY-MM-DD>.jsonl` 里的 `decision` / `outcome` 两类记录读出来，
- *  - `--report`：总览（模式分布 / planner 通过率 / 拒绝率 / 降级率 / 放行后开口率 / silent_allow / 裁判耗时 P50·P95 / token）
- *    + 按天明细 + 按群明细（主要人格、Top 拒绝 / 降级原因）；
- *  - `--cases <skip|allow|fallback|silent_allow|all>`：按时间倒序抽具体拍，展示判决、耗时、模型、客观场感、本拍群友原话、
- *    Planner reason / 焦点与关联的 outcome。
+ *  - `--report`：总览（模式分布 / planner 通过率 / 拒绝率 / 降级率 / 放行后开口率 / silent_allow / 异常轮 failed_round /
+ *    裁判耗时 P50·P95 / 首包时延 TTFT P50·P95 / token）+ 按天明细 + 按群明细（主要人格、Top 拒绝 / 降级原因）；
+ *  - `--cases <skip|allow|fallback|silent_allow|failed_round|all>`：按时间倒序抽具体拍，展示判决、耗时、模型、客观场感、本拍群友原话、
+ *    Planner reason / 焦点与关联的 outcome（异常轮单独成类，不混进 silent_allow）。
  * 跨午夜关联：outcome 按 `beatId` 在整个多天窗口内关联 decision（前一天 23:59 放行、次日 00:00 回报也能对上）。
  *
- * 红线：严格只读——只用 `readFileSync` / `existsSync`，不写任何文件、不碰 `fish.db`；目录不存在 / 坏行安全降级并附 `warnings`；
+ * 红线：严格只读——只用 `readFileSync` / `openSync`+`readSync` / `existsSync`，不写任何文件、不碰 `fish.db`；目录不存在 / 坏行安全降级并附 `warnings`；
+ * 日文件按固定大小分块流式按行解析（不整文件读入内存、不一次性 split 全量行）；
  * 切日统一走本地时区 `localDay()`（与 chatlog / usage / 审计写入一致）。输出是给宿主运维看的中文报表，不进模型 prompt。
  */
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { join } from "node:path";
 import { localDay } from "../records/usage.ts";
 import { formatPlannerAuditTime } from "./audit-log.ts";
@@ -22,13 +24,15 @@ export const PLANNER_REPORT_MAX_DAYS = 30;
 export const PLANNER_CASES_DEFAULT_DAYS = 3;
 export const PLANNER_CASES_DEFAULT_LIMIT = 20;
 export const PLANNER_CASES_MAX_LIMIT = 100;
-export const PLANNER_CASE_KINDS = ["skip", "allow", "fallback", "silent_allow", "all"] as const;
+export const PLANNER_CASE_KINDS = ["skip", "allow", "fallback", "silent_allow", "failed_round", "all"] as const;
 export type PlannerCaseKind = (typeof PLANNER_CASE_KINDS)[number];
 export const PLANNER_AUDIT_MODES: readonly PlannerAuditMode[] = ["planner", "guide", "guide_fallback", "off"];
 /** 按群明细里 Top 拒绝 / 降级原因的条数。 */
 export const PLANNER_TOP_REASONS = 3;
 /** 报表里原因列的展示截断（码点）。 */
 const REASON_DISPLAY_MAX = 40;
+/** 日文件流式读取的块大小（字节）：内存占用与文件大小无关，只保留当前未完结的半行。 */
+export const PLANNER_READ_CHUNK_BYTES = 64 * 1024;
 
 export interface PlannerAuditLoad {
   /** 窗口内全部记录（decision + outcome），按 ts 升序。 */
@@ -66,16 +70,20 @@ export interface PlannerAggregate {
   readonly allow: number;
   /** 放行拍中已关联到 outcome 的数量。 */
   readonly allowWithOutcome: number;
-  /** 放行后主鱼实际开口（outcome.spokeCount > 0）。 */
+  /** 放行后主鱼实际开口（正常结束的轮里 outcome.spokeCount > 0）。 */
   readonly spoke: number;
-  /** 放行却沉默（outcome.spokeCount === 0）。 */
+  /** 放行却沉默（正常结束的轮里 outcome.spokeCount === 0）；异常轮不计入。 */
   readonly silentAllow: number;
+  /** 异常轮：outcome.status 为 error（模型报错 / 轮前异常）或 aborted（被中止），不论是否开口；不计入 silent_allow 与开口率分母。 */
+  readonly failedRound: number;
   /** 放行后尚无 outcome 记录（在途 / 未落盘）。 */
   readonly pendingOutcome: number;
-  /** spoke / allowWithOutcome。 */
+  /** spoke / allowWithOutcome（分母只含正常结束的轮）。 */
   readonly speakRate: number | null;
   /** 裁判耗时（毫秒）：只统计触碰裁判的拍（planner + guide_fallback），nearest-rank 分位。 */
   readonly latency: PlannerLatency;
+  /** 裁判模型流首包时延 TTFT（毫秒）：只统计带 `ttftMs` 观测的拍，nearest-rank 分位。 */
+  readonly ttft: PlannerLatency;
   readonly tokens: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number };
   /** model → 拍数。 */
   readonly models: Readonly<Record<string, number>>;
@@ -143,11 +151,44 @@ function parseAuditRecord(line: string): PlannerAuditRecord | undefined {
     const action = parsed["action"];
     if (mode !== "planner" && mode !== "guide" && mode !== "guide_fallback" && mode !== "off") return undefined;
     if (action !== "allow" && action !== "skip") return undefined;
-    if (!isRecord(parsed["snapshot"]) || !Array.isArray(parsed["items"])) return undefined;
+    if (!isRecord(parsed["snapshot"])) return undefined;
+    // off 模式精简省略 items（旧日志 / 其它模式恒为数组）；给了却不是数组按坏行跳过
+    if (parsed["items"] !== undefined && !Array.isArray(parsed["items"])) return undefined;
+    if (parsed["ttftMs"] !== undefined && typeof parsed["ttftMs"] !== "number") return undefined;
     return parsed as unknown as PlannerDecisionRecord;
   }
   if (typeof parsed["spokeCount"] !== "number") return undefined;
+  const status = parsed["status"];
+  if (status !== undefined && status !== "done" && status !== "error" && status !== "aborted") return undefined;
   return parsed as unknown as PlannerOutcomeRecord;
+}
+
+/**
+ * 分块流式按行读 JSONL（严格只读）：固定 `PLANNER_READ_CHUNK_BYTES` 块 + `StringDecoder` 处理跨块的多字节字符，
+ * 只保留当前未完结的半行，内存占用与文件大小无关。读失败抛错由调用方降级为 warning。
+ */
+function forEachJsonlLine(file: string, onLine: (line: string) => void): void {
+  const fd = openSync(file, "r");
+  try {
+    const chunk = Buffer.allocUnsafe(PLANNER_READ_CHUNK_BYTES);
+    const decoder = new StringDecoder("utf8");
+    let pending = "";
+    for (;;) {
+      const bytes = readSync(fd, chunk, 0, chunk.length, null);
+      if (bytes <= 0) break;
+      pending += bytes === chunk.length ? decoder.write(chunk) : decoder.write(chunk.subarray(0, bytes));
+      let newline = pending.indexOf("\n");
+      while (newline >= 0) {
+        onLine(pending.slice(0, newline));
+        pending = pending.slice(newline + 1);
+        newline = pending.indexOf("\n");
+      }
+    }
+    pending += decoder.end();
+    if (pending.length > 0) onLine(pending);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** 读窗口内全部日文件（严格只读）：目录不存在 / 文件读失败 / 坏行一律安全降级并附 warnings。 */
@@ -163,25 +204,26 @@ export function loadPlannerAuditRecords(dir: string, options: { readonly days?: 
   for (const day of plannerWindowDays(now, days)) {
     const file = join(dir, `${day}.jsonl`);
     if (!existsSync(file)) continue;
-    let text: string;
+    let bad = 0;
+    const before = records.length;
     try {
-      text = readFileSync(file, "utf8");
+      forEachJsonlLine(file, (line) => {
+        const trimmed = line.trim();
+        if (trimmed.length === 0) return;
+        const record = parseAuditRecord(trimmed);
+        if (record === undefined) {
+          bad += 1;
+          return;
+        }
+        records.push(record);
+      });
     } catch (err) {
+      // 读到一半失败：丢弃本文件已入列的部分记录，按整文件读失败降级
+      records.length = before;
       warnings.push(`${day}.jsonl 读取失败：${err instanceof Error ? err.message : String(err)}`);
       continue;
     }
     files.push(day);
-    let bad = 0;
-    for (const line of text.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed.length === 0) continue;
-      const record = parseAuditRecord(trimmed);
-      if (record === undefined) {
-        bad += 1;
-        continue;
-      }
-      records.push(record);
-    }
     if (bad > 0) warnings.push(`${day}.jsonl 有 ${bad} 行无法解析，已跳过`);
   }
   records.sort((a, b) => a.ts - b.ts);
@@ -238,9 +280,11 @@ function emptyAggregate(): PlannerAggregate {
     allowWithOutcome: 0,
     spoke: 0,
     silentAllow: 0,
+    failedRound: 0,
     pendingOutcome: 0,
     speakRate: null,
     latency: { count: 0, p50: null, p95: null, max: null },
+    ttft: { count: 0, p50: null, p95: null, max: null },
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     models: {},
     skipReasons: {},
@@ -258,6 +302,7 @@ export function aggregatePlannerDecisions(
   const skipReasons: Record<string, number> = {};
   const fallbackReasons: Record<string, number> = {};
   const elapsed: number[] = [];
+  const ttft: number[] = [];
   let plannerBeats = 0;
   let plannerAllow = 0;
   let skip = 0;
@@ -266,6 +311,7 @@ export function aggregatePlannerDecisions(
   let allowWithOutcome = 0;
   let spoke = 0;
   let silentAllow = 0;
+  let failedRound = 0;
   let pendingOutcome = 0;
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
@@ -287,6 +333,7 @@ export function aggregatePlannerDecisions(
       allow += 1;
       const outcome = outcomeByBeat.get(d.beatId);
       if (outcome === undefined) pendingOutcome += 1;
+      else if (isFailedOutcome(outcome)) failedRound += 1;
       else {
         allowWithOutcome += 1;
         if (outcome.spokeCount > 0) spoke += 1;
@@ -294,6 +341,7 @@ export function aggregatePlannerDecisions(
       }
     }
     if (d.mode === "planner" || d.mode === "guide_fallback") elapsed.push(d.elapsedMs);
+    if (typeof d.ttftMs === "number" && Number.isFinite(d.ttftMs)) ttft.push(d.ttftMs);
     if (d.usage !== undefined) {
       tokens.input += d.usage.input;
       tokens.output += d.usage.output;
@@ -317,14 +365,21 @@ export function aggregatePlannerDecisions(
     allowWithOutcome,
     spoke,
     silentAllow,
+    failedRound,
     pendingOutcome,
     speakRate: pct(spoke, allowWithOutcome),
     latency: { count: elapsed.length, p50: percentile(elapsed, 50), p95: percentile(elapsed, 95), max: elapsed.length === 0 ? null : Math.max(...elapsed) },
+    ttft: { count: ttft.length, p50: percentile(ttft, 50), p95: percentile(ttft, 95), max: ttft.length === 0 ? null : Math.max(...ttft) },
     tokens,
     models,
     skipReasons,
     fallbackReasons,
   };
+}
+
+/** 异常轮判定：outcome 带非 `done` 的 `status`（模型报错 / 轮前异常 / 被中止）；缺省（旧日志）视为正常结束。 */
+export function isFailedOutcome(outcome: PlannerOutcomeRecord): boolean {
+  return outcome.status !== undefined && outcome.status !== "done";
 }
 
 /** outcome 按 beatId 建索引（同 beatId 多条时保最后一条）。 */
@@ -433,8 +488,9 @@ export function formatPlannerReport(report: PlannerReport): string {
   lines.push(`| planner 通过 | ${o.plannerAllow} / ${o.plannerBeats}（${fmtRate(o.plannerAllowRate)}） |`);
   lines.push(`| 拒绝 | ${o.skip} / ${o.beats}（${fmtRate(o.skipRate)}） |`);
   lines.push(`| 降级 | ${o.fallback}（guide_fallback / (planner + guide_fallback) = ${fmtRate(o.fallbackRate)}） |`);
-  lines.push(`| 放行后开口 | ${o.spoke} / ${o.allowWithOutcome} 已回报（${fmtRate(o.speakRate)}）；放行却沉默 silent_allow ${o.silentAllow}；未回报 ${o.pendingOutcome}（放行共 ${o.allow}） |`);
+  lines.push(`| 放行后开口 | ${o.spoke} / ${o.allowWithOutcome} 已回报（${fmtRate(o.speakRate)}）；放行却沉默 silent_allow ${o.silentAllow}；异常轮 failed_round ${o.failedRound}；未回报 ${o.pendingOutcome}（放行共 ${o.allow}） |`);
   lines.push(`| 裁判耗时 | P50 ${fmtMs(o.latency.p50)} / P95 ${fmtMs(o.latency.p95)} / 最大 ${fmtMs(o.latency.max)}（${o.latency.count} 拍） |`);
+  lines.push(`| TTFT | P50 ${fmtMs(o.ttft.p50)} / P95 ${fmtMs(o.ttft.p95)} / 最大 ${fmtMs(o.ttft.max)}（${o.ttft.count} 拍） |`);
   lines.push(`| token | ${fmtTokens(o.tokens)}（cacheWrite ${o.tokens.cacheWrite}） |`);
   lines.push(`| 模型 | ${fmtModels(o.models)} |`);
 
@@ -443,10 +499,10 @@ export function formatPlannerReport(report: PlannerReport): string {
   if (report.days.length === 0) {
     lines.push("（窗口内无记录）");
   } else {
-    lines.push("| 日期 | 拍数 | planner 通过 | 拒绝 | 降级 | guide | off | 开口 | silent_allow | 未回报 | P50 | P95 | in / out / cacheRead |");
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| 日期 | 拍数 | planner 通过 | 拒绝 | 降级 | guide | off | 开口 | silent_allow | failed_round | 未回报 | P50 | P95 | TTFT P50 / P95 | in / out / cacheRead |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const d of report.days) {
-      lines.push(`| ${d.day} | ${d.beats} | ${d.plannerAllow} / ${d.plannerBeats}（${fmtRate(d.plannerAllowRate)}） | ${d.skip}（${fmtRate(d.skipRate)}） | ${d.fallback}（${fmtRate(d.fallbackRate)}） | ${d.modes.guide} | ${d.modes.off} | ${d.spoke} / ${d.allowWithOutcome} | ${d.silentAllow} | ${d.pendingOutcome} | ${fmtMs(d.latency.p50)} | ${fmtMs(d.latency.p95)} | ${d.tokens.input} / ${d.tokens.output} / ${d.tokens.cacheRead} |`);
+      lines.push(`| ${d.day} | ${d.beats} | ${d.plannerAllow} / ${d.plannerBeats}（${fmtRate(d.plannerAllowRate)}） | ${d.skip}（${fmtRate(d.skipRate)}） | ${d.fallback}（${fmtRate(d.fallbackRate)}） | ${d.modes.guide} | ${d.modes.off} | ${d.spoke} / ${d.allowWithOutcome} | ${d.silentAllow} | ${d.failedRound} | ${d.pendingOutcome} | ${fmtMs(d.latency.p50)} | ${fmtMs(d.latency.p95)} | ${fmtMs(d.ttft.p50)} / ${fmtMs(d.ttft.p95)} | ${d.tokens.input} / ${d.tokens.output} / ${d.tokens.cacheRead} |`);
     }
   }
 
@@ -455,10 +511,10 @@ export function formatPlannerReport(report: PlannerReport): string {
   if (report.groups.length === 0) {
     lines.push("（窗口内无记录）");
   } else {
-    lines.push("| 群 | 主要人格 | 拍数 | planner 通过率 | 拒绝率 | 降级率 | 开口率 | silent_allow | 模式分布 | Top 拒绝原因 | Top 降级原因 |");
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| 群 | 主要人格 | 拍数 | planner 通过率 | 拒绝率 | 降级率 | 开口率 | silent_allow | failed_round | 模式分布 | Top 拒绝原因 | Top 降级原因 |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const g of report.groups) {
-      lines.push(`| ${g.chatKey} | ${g.persona} | ${g.beats} | ${fmtRate(g.plannerAllowRate)}（${g.plannerAllow}/${g.plannerBeats}） | ${fmtRate(g.skipRate)}（${g.skip}） | ${fmtRate(g.fallbackRate)}（${g.fallback}） | ${fmtRate(g.speakRate)}（${g.spoke}/${g.allowWithOutcome}） | ${g.silentAllow} | ${fmtModes(g.modes)} | ${topReasons(g.skipReasons)} | ${topReasons(g.fallbackReasons)} |`);
+      lines.push(`| ${g.chatKey} | ${g.persona} | ${g.beats} | ${fmtRate(g.plannerAllowRate)}（${g.plannerAllow}/${g.plannerBeats}） | ${fmtRate(g.skipRate)}（${g.skip}） | ${fmtRate(g.fallbackRate)}（${g.fallback}） | ${fmtRate(g.speakRate)}（${g.spoke}/${g.allowWithOutcome}） | ${g.silentAllow} | ${g.failedRound} | ${fmtModes(g.modes)} | ${topReasons(g.skipReasons)} | ${topReasons(g.fallbackReasons)} |`);
     }
   }
   return lines.join("\n");
@@ -475,7 +531,10 @@ function caseMatches(d: PlannerDecisionRecord, kind: Exclude<PlannerCaseKind, "a
     case "fallback":
       return d.mode === "guide_fallback";
     case "silent_allow":
-      return d.action === "allow" && outcome !== undefined && outcome.spokeCount === 0;
+      // 真正的「放行却沉默」：异常轮（报错 / 中止）单独成类，不混进来
+      return d.action === "allow" && outcome !== undefined && !isFailedOutcome(outcome) && outcome.spokeCount === 0;
+    case "failed_round":
+      return d.action === "allow" && outcome !== undefined && isFailedOutcome(outcome);
   }
 }
 
@@ -506,6 +565,9 @@ function oneLine(text: string): string {
 function fmtOutcome(outcome: PlannerOutcomeRecord | undefined, action: PlannerDecisionRecord["action"]): string {
   if (action === "skip") return "未触发(skip)";
   if (outcome === undefined) return "未回报（放行后尚无 outcome 记录：可能在途、零出口未回报或尚未落盘）";
+  if (isFailedOutcome(outcome)) {
+    return `异常轮(${outcome.status}，${outcome.spokeCount}次)${outcome.spokeCount > 0 && outcome.firstSpoken !== undefined ? `: ${oneLine(outcome.firstSpoken)}` : ""}（${formatPlannerAuditTime(outcome.ts)}）`;
+  }
   if (outcome.spokeCount === 0) return "主鱼沉默(0次)";
   return `主鱼已开口(${outcome.spokeCount}次)${outcome.firstSpoken !== undefined ? `: ${oneLine(outcome.firstSpoken)}` : ""}（${formatPlannerAuditTime(outcome.ts)}）`;
 }
@@ -518,17 +580,19 @@ export function formatPlannerCases(cases: readonly PlannerCase[], kind: PlannerC
     const s = d.snapshot;
     const since = s.msSinceLastBotSpeak === undefined ? "本进程尚无发言记录" : `${Math.round(s.msSinceLastBotSpeak / 60_000)} 分钟前`;
     const tokens = d.usage !== undefined ? ` | tokens in ${d.usage.input} / out ${d.usage.output} / cacheRead ${d.usage.cacheRead}` : "";
+    // off 模式精简省略 items（旧日志 / 其它模式恒为数组）
+    const items = d.items ?? [];
     lines.push("");
     lines.push(
-      `[${i + 1}] ${d.at} | ${d.chatKey}${d.persona !== undefined ? ` (人格: ${d.persona})` : ""} | 判决: ${d.action} [${d.mode}] | 耗时 ${d.elapsedMs}ms${d.model !== undefined ? ` | 模型=${d.model}` : " | 模型=—"}${tokens}`,
+      `[${i + 1}] ${d.at} | ${d.chatKey}${d.persona !== undefined ? ` (人格: ${d.persona})` : ""} | 判决: ${d.action} [${d.mode}] | 耗时 ${d.elapsedMs}ms${d.ttftMs !== undefined ? ` | TTFT ${d.ttftMs}ms` : ""}${d.model !== undefined ? ` | 模型=${d.model}` : " | 模型=—"}${tokens}`,
     );
     lines.push(
-      `  客观场感: 近10分钟 鱼${s.botSpeaksInWindow}/群友${s.peerMsgsInWindow} (占${s.botSharePercent}%) | 距上次发言: ${since} | 连续未开口 ${s.consecutiveQuietBeats} 拍 | 上次发言后群友 ${s.peerMsgsSinceLastBotSpeak} 条 | 本拍 ${d.items.length} 条 / 近期 ${d.recentCount} 条`,
+      `  客观场感: 近10分钟 鱼${s.botSpeaksInWindow}/群友${s.peerMsgsInWindow} (占${s.botSharePercent}%) | 距上次发言: ${since} | 连续未开口 ${s.consecutiveQuietBeats} 拍 | 上次发言后群友 ${s.peerMsgsSinceLastBotSpeak} 条 | 本拍 ${d.items !== undefined ? `${items.length} 条` : "(off 精简)"} / 近期 ${d.recentCount} 条`,
     );
-    if (d.items.length === 0) lines.push("  群友原话: (无)");
+    if (items.length === 0) lines.push("  群友原话: (无)");
     else {
       lines.push("  群友原话:");
-      for (const item of d.items) {
+      for (const item of items) {
         lines.push(`    ${item.messageId !== undefined ? `[m:${item.messageId}] ` : "- "}${item.nickname || item.userId}: ${oneLine(item.text)}`);
       }
     }

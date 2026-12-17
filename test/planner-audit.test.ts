@@ -203,13 +203,15 @@ test("createPlannerAuditLogger：按本地日切 JSONL 追加，记录脱敏 / �
 
 test("createPlannerAuditLogger：items 最多保留 50 条、空 persona 省略、写失败静默且只告警一次，绝不抛错", () => {
   const items = Array.from({ length: 80 }, (_, i) => msg(i + 1));
+  // 用 planner 模式测 items 上限（off 模式现在精简省略 items，见下方用例）
   const record = auditLog.buildPlannerDecisionRecord({
-    beatId: "beat-many", ts: NOW, chatKey: CHAT, persona: "  ", mode: "off", action: "allow", reason: "policy_off",
+    beatId: "beat-many", ts: NOW, chatKey: CHAT, persona: "  ", mode: "planner", action: "skip", reason: "r",
     elapsedMs: 0, snapshot: { botSpeaksInWindow: 0, peerMsgsInWindow: 0, botSharePercent: 0, msSinceLastBotSpeak: undefined, peerMsgsSinceLastBotSpeak: 0, consecutiveQuietBeats: 0 },
     recentCount: 0, items,
   });
   assert.equal(record.items.length, 50);
-  assert.equal(record.items[0]!.messageId, "1");
+  assert.equal(record.items[0]!.messageId, "31", "超出上限丢弃更早的，保留最新 50 条（31..80）");
+  assert.equal(record.items[49]!.messageId, "80");
   assert.ok(!("persona" in record), "空 persona 省略字段");
   assert.ok(!("msSinceLastBotSpeak" in record.snapshot), "undefined 的 msSinceLastBotSpeak 序列化时省略");
   assert.ok(!("model" in record) && !("usage" in record) && !("targetMsgId" in record) && !("angle" in record));
@@ -239,6 +241,68 @@ test("createPlannerAuditLogger：items 最多保留 50 条、空 persona 省略�
   const readonly = auditLog.createPlannerAuditLogger(join(ro, "planner-log"), { warn: (line) => warns3.push(line) });
   assert.doesNotThrow(() => readonly({ ...record, ts: NOW }));
   chmodSync(ro, 0o700);
+});
+
+test("createPlannerAuditLogger：运行期日志目录被删后下一次写入自动重建（ENOENT 自愈），不再一次性 mkdir 锁死永久静默", () => {
+  const dir = join(WORK, "audit-resurrect");
+  const record = auditLog.buildPlannerDecisionRecord({
+    beatId: "beat-r", ts: NOW, chatKey: CHAT, mode: "off", action: "allow", reason: "policy_off", elapsedMs: 0,
+    snapshot: { botSpeaksInWindow: 0, peerMsgsInWindow: 0, botSharePercent: 0, msSinceLastBotSpeak: undefined, peerMsgsSinceLastBotSpeak: 0, consecutiveQuietBeats: 0 },
+    recentCount: 0, items: [msg(1)],
+  });
+  const warns: string[] = [];
+  const log = auditLog.createPlannerAuditLogger(dir, { warn: (line) => warns.push(line) });
+  log(record);
+  assert.deepEqual(readdirSync(dir), [`${localDay(NOW)}.jsonl`], "首次写入懒建目录");
+  // 运行期整个目录被删（运维清理 / 挂载抖动）
+  rmSync(dir, { recursive: true, force: true });
+  log({ ...record, beatId: "beat-r2" });
+  assert.deepEqual(readdirSync(dir), [`${localDay(NOW)}.jsonl`], "下一次写入遇 ENOENT 自动 mkdir 重建，不静默丢日志");
+  assert.equal(readFileSync(join(dir, `${localDay(NOW)}.jsonl`), "utf8").split("\n").filter(Boolean).length, 1, "重建后是新文件，只含重建后的那条");
+  assert.equal(warns.length, 0, "自愈成功不告警");
+});
+
+test("createPlannerAuditLogger：按日保留期清理（默认 30 天）——首写与切日触发，超期 .jsonl 自动删除、窗口内与无关文件不动", () => {
+  assert.equal(auditLog.PLANNER_AUDIT_RETENTION_DAYS, 30);
+  const dir = join(WORK, "audit-retention");
+  mkdirSync(dir, { recursive: true });
+  const DAY_MS = 86_400_000;
+  const dayOf = (offsetDays: number) => localDay(NOW + offsetDays * DAY_MS);
+  const names = [-40, -31, -30, -29, -1, 0].map(dayOf);
+  for (const name of names) writeFileSync(join(dir, `${name}.jsonl`), "" );
+  writeFileSync(join(dir, "README.txt"), "keep me");
+  writeFileSync(join(dir, "not-a-day.jsonl"), "keep me too");
+  const snapshot = { botSpeaksInWindow: 0, peerMsgsInWindow: 0, botSharePercent: 0, msSinceLastBotSpeak: undefined, peerMsgsSinceLastBotSpeak: 0, consecutiveQuietBeats: 0 };
+  const record = (beatId: string, ts: number) => auditLog.buildPlannerDecisionRecord({
+    beatId, ts, chatKey: CHAT, mode: "off", action: "allow", reason: "policy_off", elapsedMs: 0, snapshot, recentCount: 0, items: [msg(1)],
+  });
+  const log = auditLog.createPlannerAuditLogger(dir, { warn: () => assert.fail("清理与写入均不得告警") });
+  // 启动后首写：触发一次清扫 → -40 / -31 天删除；-30 天（恰好等于保留期）及以内保留
+  log(record("b0", NOW));
+  assert.deepEqual(
+    readdirSync(dir).sort(),
+    [...new Set([dayOf(-30), dayOf(-29), dayOf(-1), dayOf(0)])].map((d) => `${d}.jsonl`).concat(["README.txt", "not-a-day.jsonl"]).sort(),
+    "只删超期日文件（-40 / -31 天），-30 天恰好等于保留期予以保留，非日文件不动",
+  );
+  // 同日再写：不重复清扫
+  writeFileSync(join(dir, `${dayOf(-45)}.jsonl`), "");
+  log(record("b1", NOW + 1_000));
+  assert.ok(readdirSync(dir).includes(`${dayOf(-45)}.jsonl`), "同一天内不重复清扫");
+  // 切日：再触发清扫，-45 天删除
+  log(record("b2", NOW + DAY_MS));
+  assert.ok(!readdirSync(dir).includes(`${dayOf(-45)}.jsonl`), "切日后超期文件被清理");
+  assert.ok(readdirSync(dir).includes(`${dayOf(-29)}.jsonl`), "窗口内文件保留");
+  // 可注入保留期（缺省 30 天）
+  const dir2 = join(WORK, "audit-retention-7");
+  mkdirSync(dir2, { recursive: true });
+  for (const name of [-10, -7, -6, 0].map(dayOf)) writeFileSync(join(dir2, `${name}.jsonl`), "");
+  const log7 = auditLog.createPlannerAuditLogger(dir2, { retentionDays: 7, warn: () => assert.fail("不得告警") });
+  log7(record("b7", NOW));
+  assert.deepEqual(readdirSync(dir2).sort(), [dayOf(-7), dayOf(-6), dayOf(0)].map((d) => `${d}.jsonl`).sort(), "保留期可注入：只删严格早于 7 天前的日文件");
+  // 目录不存在时清扫安全空转
+  const nowhere = auditLog.createPlannerAuditLogger(join(WORK, "retention-nope"), { warn: () => assert.fail("目录不存在不是错误") });
+  assert.doesNotThrow(() => nowhere(record("b8", NOW)));
+  assert.deepEqual(readdirSync(join(WORK, "retention-nope")), [`${localDay(NOW)}.jsonl`]);
 });
 
 // ───────────────────────── 中间件写 decision / outcome ─────────────────────────
@@ -321,7 +385,7 @@ test("中间件：planner 放行拍写 decision（beatId / model / usage / elaps
   assert.equal(d.targetMsgId, "1");
   assert.equal(d.angle, "从性能实测角度接一句");
   assert.equal(d.model, "faux/faux-1", "model 为真实命中的 provider/modelId");
-  assert.deepEqual(d.usage, { input: 200, output: 22, cacheRead: 64, cacheWrite: 16 });
+  assert.deepEqual(d.usage, { input: 120, output: 18, cacheRead: 64, cacheWrite: 0 }, "提交决策即 stop 早退：用量只剩第 1 跳（第 2 跳收尾文本不再发生）");
   assert.equal(typeof d.elapsedMs, "number");
   assert.ok(d.elapsedMs >= 0);
   assert.equal(d.ts, NOW);
@@ -339,12 +403,21 @@ test("中间件：planner 放行拍写 decision（beatId / model / usage / elaps
   const o = records[1] as PlannerOutcomeRecord;
   assert.deepEqual(o, { v: 1, kind: "outcome", beatId: decision.beatId, ts: NOW + 30_000, at: "2026-12-16 12:00:30", chatKey: CHAT, spokeCount: 2, firstSpoken: "我先说第一句" });
 
+  // 轮结束状态透传：done / error / aborted（模型报错、轮前异常、被中止的轮不再被当成「放行却沉默」）
+  middleware.onRoundFinished(CHAT, { at: NOW + 40_000, kind: "ambient", spokeCount: 0, beatId: "beat-err", status: "error" });
+  middleware.onRoundFinished(CHAT, { at: NOW + 50_000, kind: "ambient", spokeCount: 0, beatId: "beat-abort", status: "aborted" });
+  middleware.onRoundFinished(CHAT, { at: NOW + 55_000, kind: "ambient", spokeCount: 1, spokenTexts: ["说了半句"], beatId: "beat-done", status: "done" });
+  assert.equal((records[2] as PlannerOutcomeRecord).status, "error");
+  assert.equal((records[3] as PlannerOutcomeRecord).status, "aborted");
+  assert.equal((records[4] as PlannerOutcomeRecord).status, "done");
+  assert.equal(records[2]!.kind, "outcome");
+
   // 零发言轮：spokeCount 0 且无 firstSpoken
   middleware.onRoundFinished(OTHER, { at: NOW + 60_000, kind: "ambient", spokeCount: 0, beatId: "beat-silent" });
-  assert.deepEqual(records[2], { v: 1, kind: "outcome", beatId: "beat-silent", ts: NOW + 60_000, at: "2026-12-16 12:01:00", chatKey: OTHER, spokeCount: 0 });
+  assert.deepEqual(records[5], { v: 1, kind: "outcome", beatId: "beat-silent", ts: NOW + 60_000, at: "2026-12-16 12:01:00", chatKey: OTHER, spokeCount: 0 }, "未提供 status 时不伪造字段");
   // 不带 beatId 的轮（@ 轮 / 自主浏览轮）：不写 outcome
   middleware.onRoundFinished(OTHER, { at: NOW + 61_000, kind: "answer", spokeCount: 1, spokenTexts: ["x"] });
-  assert.equal(records.length, 3);
+  assert.equal(records.length, 6);
 });
 
 test("中间件：skip / off / guide / guide_fallback 各写一条 decision（空拍不写）；personaNameOf 或 onAudit 抛错不影响决策；未装 onAudit 零副作用", async () => {
@@ -370,7 +443,7 @@ test("中间件：skip / off / guide / guide_fallback 各写一条 decision（�
   assert.equal(d1.mode, "planner");
   assert.equal(d1.reason, "闲聊无需介入");
   assert.equal(d1.model, "faux/faux-1");
-  assert.deepEqual(d1.usage, { input: 120, output: 8, cacheRead: 0, cacheWrite: 0 });
+  assert.deepEqual(d1.usage, { input: 90, output: 6, cacheRead: 0, cacheWrite: 0 }, "skip 决策同样一次提交即 stop，用量只剩第 1 跳");
   assert.ok(!("persona" in d1), "人格名读取失败按未知处理，不阻塞决策");
 
   // 空拍：不写审计
@@ -380,6 +453,10 @@ test("中间件：skip / off / guide / guide_fallback 各写一条 decision（�
 
   // off
   const mwOff = createEngagePolicyMiddleware(makeDeps({}, { modeOf: () => "off", onAudit: (r: PlannerAuditRecord) => records.push(r) }));
+  // off 空拍：与 planner / guide 空拍同义，走 empty_beat、不分配 beatId、不写审计
+  const offEmpty = await mwOff.evaluate({ chatKey: CHAT, items: [], recent: [msg(99)], now: NOW });
+  assert.deepEqual(offEmpty, { action: "allow", mode: "off", reason: "empty_beat" }, "off 空拍无 beatId");
+  assert.equal(records.length, 1, "off 空拍不写审计");
   const off = await mwOff.evaluate({ chatKey: CHAT, items: [msg(3)], recent: [msg(2)], now: NOW });
   assert.ok(off.beatId);
   const d2 = records[1] as PlannerDecisionRecord;
@@ -387,7 +464,7 @@ test("中间件：skip / off / guide / guide_fallback 各写一条 decision（�
   assert.equal(d2.action, "allow");
   assert.equal(d2.reason, "policy_off");
   assert.equal(d2.recentCount, 1);
-  assert.equal(d2.items.length, 1);
+  assert.ok(!("items" in d2), "off 模式精简：不落本拍群友原话 items（S5）");
   assert.ok(!("model" in d2) && !("usage" in d2) && !("persona" in d2), "off 拍无模型无用量；未提供 personaNameOf 时省略 persona");
 
   // guide
@@ -727,6 +804,55 @@ test("selectPlannerCases：skip / allow / fallback / silent_allow / all 过滤�
   const text2 = report.formatPlannerCases(withItems);
   assert.match(text2, /\[m:5\] 阿强: 今天好冷/);
   assert.match(text2, /- 小美: 多穿点/);
+});
+
+test("buildPlannerReport：decision.ttftMs 聚合为 TTFT P50/P95；outcome.status !== done 的异常轮单独计 failedRound，不计入 silent_allow / 开口率分母", () => {
+  // 4 拍 planner 放行：t1 正常开口、t2 正常沉默、t3 模型报错（status=error，0 发言）、t4 被中止（status=aborted，说了半句）；另 1 拍带 ttft 的 skip
+  const decisions: PlannerDecisionRecord[] = [
+    decision({ beatId: "t1", ts: t(DAY, 1), at: at(t(DAY, 1)), action: "allow", reason: "r1", elapsedMs: 300, model: "m/a", ttftMs: 400, usage: usage(10, 1) }),
+    decision({ beatId: "t2", ts: t(DAY, 2), at: at(t(DAY, 2)), action: "allow", reason: "r2", elapsedMs: 200, model: "m/a", ttftMs: 900, usage: usage(10, 1) }),
+    decision({ beatId: "t3", ts: t(DAY, 3), at: at(t(DAY, 3)), action: "allow", reason: "r3", elapsedMs: 100, model: "m/a", ttftMs: 200, usage: usage(10, 1) }),
+    decision({ beatId: "t4", ts: t(DAY, 4), at: at(t(DAY, 4)), action: "allow", reason: "r4", elapsedMs: 500, model: "m/a", usage: usage(10, 1) }),
+    decision({ beatId: "t5", ts: t(DAY, 5), at: at(t(DAY, 5)), action: "skip", reason: "r5", elapsedMs: 700, model: "m/a", ttftMs: 600, usage: usage(10, 1) }),
+    decision({ beatId: "t6", ts: t(DAY, 6), at: at(t(DAY, 6)), mode: "off", action: "allow", reason: "policy_off", elapsedMs: 0 }),
+  ];
+  const outcomes: PlannerOutcomeRecord[] = [
+    outcomeOf("t1", { ts: t(DAY, 1, 1), at: at(t(DAY, 1, 1)), spokeCount: 1, status: "done" }),
+    outcomeOf("t2", { ts: t(DAY, 2, 1), at: at(t(DAY, 2, 1)), spokeCount: 0 }),
+    outcomeOf("t3", { ts: t(DAY, 3, 1), at: at(t(DAY, 3, 1)), spokeCount: 0, status: "error" }),
+    outcomeOf("t4", { ts: t(DAY, 4, 1), at: at(t(DAY, 4, 1)), spokeCount: 1, firstSpoken: "说了半句", status: "aborted" }),
+    outcomeOf("t6", { ts: t(DAY, 6, 1), at: at(t(DAY, 6, 1)), spokeCount: 1, status: "done" }),
+  ];
+  const r = report.buildPlannerReport({ records: [...decisions, ...outcomes], files: [DAY], warnings: [] }, { days: 1, now: NOW });
+  const o = r.overview;
+  assert.equal(o.allow, 5, "t1 / t2 / t3 / t4 / t6");
+  assert.equal(o.failedRound, 2, "t3（error）+ t4（aborted）单独统计，不污染 silent_allow");
+  assert.equal(o.silentAllow, 1, "只有 t2 是真正的「放行却沉默」");
+  assert.equal(o.spoke, 2, "t1 + t6（t4 虽开口但属异常轮，归 failedRound）");
+  assert.equal(o.allowWithOutcome, 3, "开口率分母 = 正常结束的放行拍（t1 / t2 / t6），异常轮不计");
+  assert.equal(o.pendingOutcome, 0);
+  assert.ok(Math.abs(o.speakRate! - (200 / 3)) < 1e-9, "开口率 = 2 / 3，不再被报错轮拉低");
+  assert.deepEqual({ count: o.ttft.count, p50: o.ttft.p50, p95: o.ttft.p95, max: o.ttft.max }, { count: 4, p50: 400, p95: 900, max: 900 }, "TTFT 只统计带 ttftMs 的拍（t1/t2/t3/t5：[200,400,600,900]）");
+  assert.deepEqual({ count: o.latency.count, p50: o.latency.p50 }, { count: 5, p50: 300 }, "裁判耗时口径不变（planner 拍：[100,200,300,500,700]）");
+  // 按天 / 按群同形
+  assert.equal(r.days[0]!.failedRound, 2);
+  assert.equal(r.days[0]!.ttft.p95, 900);
+  assert.equal(r.groups[0]!.failedRound, 2);
+  // 空：无 ttft 时为 null 而非 NaN
+  const empty = report.buildPlannerReport({ records: [decision({ beatId: "z" })], files: [], warnings: [] }, { days: 1, now: NOW });
+  assert.deepEqual(empty.overview.ttft, { count: 0, p50: null, p95: null, max: null });
+  assert.equal(empty.overview.failedRound, 0);
+  // 文本报表：TTFT 行与异常轮计数
+  const text = report.formatPlannerReport(r);
+  assert.match(text, /\| TTFT \| P50 400ms \/ P95 900ms \/ 最大 900ms（4 拍） \|/);
+  assert.match(text, /异常轮 failed_round 2/);
+  // silent_allow 抽样排除异常轮；新增 failed_round 类型可单独抽
+  const load = { records: [...decisions, ...outcomes] as PlannerAuditRecord[], files: [DAY] as string[], warnings: [] as string[] };
+  assert.deepEqual(report.selectPlannerCases(load, "silent_allow").map((c) => c.decision.beatId), ["t2"], "报错 / 中止轮不再被当成 silent_allow");
+  assert.deepEqual(report.selectPlannerCases(load, "failed_round").map((c) => c.decision.beatId), ["t4", "t3"], "异常轮按时间倒序");
+  const ct = report.formatPlannerCases(report.selectPlannerCases(load, "failed_round"));
+  assert.match(ct, /异常轮\(error，0次\)/);
+  assert.match(ct, /异常轮\(aborted，1次\): 说了半句/);
 });
 
 test("parsePlannerCliArgs：默认 report / 7 天，cases 默认 3 天 20 条（上限 100），days 限 1–30，report 与 cases 互斥，未知参数报错", () => {

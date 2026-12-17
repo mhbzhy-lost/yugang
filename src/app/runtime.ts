@@ -6,7 +6,8 @@
 import { PLANNER_LOG_DIR, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../paths.ts";
 import { formatChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
-import { createEngagePolicyMiddleware, createPlannerAuditLogger } from "../engage-policy/index.ts";
+import { createEngagePolicyMiddleware, createPlannerAuditLogger, sweepPlannerAuditLogs } from "../engage-policy/index.ts";
+import { personaEngageOf } from "../prompt/index.ts";
 import { createEngageNext } from "../channel/engage-next.ts";
 import { createInboundPipeline, createMessageCtx, gifIngestRetired, type MessageCtx } from "../inbound/pipeline.ts";
 import { getBiliClient } from "../external/bili-client.ts";
@@ -61,6 +62,8 @@ const engagePolicy = createEngagePolicyMiddleware({
   plannerCandidatesOf: (chatKey) => state.plannerChainForChat(chatKey),
   // 人格生效名的唯一事实源是会话快照（ChatsDoc.personas），不在 runtime 用映射键反查
   personaTextOf: async (chatKey) => personaTextOf((await sessions.personaOfChatKey(chatKey)).effective),
+  // 人格开口倾向（personas/<名>/engage.md）同样只经会话快照取生效名；只给旁听裁判读，绝不拼入主鱼 system section
+  personaEngageOf: async (chatKey) => personaEngageOf(state.getFish().prompts, (await sessions.personaOfChatKey(chatKey)).effective),
   // 决策审计：每拍 decision / 放行拍 outcome 追加写 <PLANNER_LOG_DIR>/<YYYY-MM-DD>.jsonl（写失败静默，绝不影响群聊）；
   // 人格名同源于会话快照，只在落审计时懒读
   personaNameOf: async (chatKey) => (await sessions.personaOfChatKey(chatKey)).effective,
@@ -323,6 +326,13 @@ export async function startEngage(): Promise<void> {
   await weeklyModule.onStart?.();
   engageNext.start();
   warnPlannerWithoutModel();
+  // planner-log 定期清理的启动触发：首拍前先把超期日文件清掉（此后由审计 logger 在切日时自清扫）；失败绝不影响启动
+  try {
+    const removed = sweepPlannerAuditLogs(PLANNER_LOG_DIR);
+    if (removed.length > 0) console.log(`[鱼缸] planner-log 保留期清理：删除 ${removed.length} 个超期日文件（${removed[0]} ~ ${removed[removed.length - 1]}）`);
+  } catch (error) {
+    console.warn("[鱼缸] planner-log 保留期清理失败", error instanceof Error ? error.message : String(error));
+  }
 }
 export async function stopEngage(): Promise<void> {
   await weeklyModule.onStop?.();

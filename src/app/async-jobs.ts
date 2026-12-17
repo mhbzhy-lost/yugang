@@ -11,6 +11,8 @@
  *     回注轮解析当前 chatKey 最新映射的会话（切人格后不往冷会话投递），trigger.userId 必空、kind=subagent_result。
  *  4. 在途轻感知：formatInFlightHint 渲染 `[在途任务]` 尾段（简述经 sanitizeExternalText maxLen 60 + 中和伪造宿主标签），
  *     由 rounds.ts 拼在当轮 user 尾部，绝不进 system prompt。
+ *  5. 槽位看门狗：硬超时 / cancel 只是 abort 信号，协程可能无视信号挂死；abort 后起宽限看门狗（缺省 30s），
+ *     到期仍未 settle 就强制释放并发槽并打 slot_forced_release 告警，迟到 settle 照常落账但不再回注。
  *
  * 安全红线：回注摘要一律经 sanitizeSubagentSummary（脱敏 + 中和宿主标签 + <untrusted_subagent_result> 边界）；
  * seen-links 只放行底层工具显式核验的 verifiedUrls（随轮登记 / 清理），绝不对摘要做通用链接收集；
@@ -36,6 +38,8 @@ export const ASYNC_DELIVERY_TTL_MS = 10 * 60_000;
 export const ASYNC_JOB_DEFAULT_TIMEOUT_MS = 600_000;
 /** stop() 等待在途任务收尾的上限：超时不再等（信号已发出，迟到的 settle 也不会回注）。 */
 const STOP_GRACE_MS = 3_000;
+/** 超时 / 取消 abort 后等待协程 settle 的宽限：超过即强制释放槽位（runner 无视信号挂死时槽位不会永久占用）。 */
+export const ASYNC_JOB_FORCE_RELEASE_GRACE_MS = 30_000;
 const INFLIGHT_HINT_MAX_LINES = 5;
 
 export type AsyncJobDelivery = "inject" | "none";
@@ -99,6 +103,8 @@ export interface AsyncJobCoordinatorDeps {
   maxPerChat?: number;
   deliveryTtlMs?: number;
   defaultTimeoutMs?: number;
+  /** abort 后仍未 settle 时强制释放槽位的宽限（缺省 ASYNC_JOB_FORCE_RELEASE_GRACE_MS；单测可注入）。 */
+  forceReleaseGraceMs?: number;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -126,6 +132,8 @@ interface Job {
   startedAt: number;
   status: AsyncJobInfo["status"];
   controller: AbortController;
+  /** abort 后的宽限看门狗；settle / 释放时清掉。 */
+  watchdog: ReturnType<typeof setTimeout> | undefined;
   released: boolean;
   settled: boolean;
 }
@@ -162,6 +170,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
   const maxPerChat = deps.maxPerChat ?? ASYNC_JOB_MAX_PER_CHAT;
   const ttlMs = deps.deliveryTtlMs ?? ASYNC_DELIVERY_TTL_MS;
   const defaultTimeoutMs = deps.defaultTimeoutMs ?? ASYNC_JOB_DEFAULT_TIMEOUT_MS;
+  const graceMs = deps.forceReleaseGraceMs ?? ASYNC_JOB_FORCE_RELEASE_GRACE_MS;
   const now = deps.now ?? (() => Date.now());
   const log = deps.log ?? ((message: string) => console.log(`[鱼缸] ${message}`));
 
@@ -185,9 +194,29 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
   function release(job: Job): void {
     if (job.released) return;
     job.released = true;
+    if (job.watchdog !== undefined) {
+      clearTimeout(job.watchdog);
+      job.watchdog = undefined;
+    }
     jobs.delete(job.jobId);
     dec(perKind, kindKeyOf(job.chatKey, job.kind));
     dec(perChat, job.chatKey);
+  }
+
+  /** abort（硬超时 / cancel）后起一次性宽限看门狗：协程到期仍未 settle 就强制释放槽位。 */
+  function armWatchdog(job: Job, reason: "timeout" | "cancel"): void {
+    if (job.settled || job.released || job.watchdog !== undefined) return;
+    job.watchdog = setTimeout(() => {
+      job.watchdog = undefined;
+      if (job.settled || job.released) return;
+      log(
+        `slot_forced_release ${job.jobId}（${job.chatKey}/${job.kind}）${reason} 后 ${graceMs}ms 仍未 settle，` +
+          "强制释放并发槽；协程迟到 settle 只落账不回注",
+      );
+      job.status = "aborted";
+      release(job);
+    }, graceMs);
+    job.watchdog.unref?.();
   }
 
   function enqueue(input: AsyncJobEnqueueInput): AsyncJobHandle {
@@ -206,6 +235,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
       startedAt: now(),
       status: "running",
       controller,
+      watchdog: undefined,
       released: false,
       settled: false,
     };
@@ -219,7 +249,9 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
       }),
     );
     const timer = setTimeout(() => {
-      if (!job.settled) controller.abort("timeout");
+      if (job.settled) return;
+      controller.abort("timeout");
+      armWatchdog(job, "timeout");
     }, input.timeoutMs ?? defaultTimeoutMs);
     timer.unref?.();
 
@@ -230,6 +262,10 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
         if (job.settled) return;
         job.settled = true;
         clearTimeout(timer);
+        if (job.watchdog !== undefined) {
+          clearTimeout(job.watchdog);
+          job.watchdog = undefined;
+        }
         const inject = (delivery ?? (outcome.status === "aborted" ? "none" : "inject")) === "inject";
         try {
           for (const [index, entry] of outcome.usage.entries()) {
@@ -291,7 +327,9 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
     job.controller.abort("cancel");
     job.status = "aborted";
     // 不在这里释放并发槽：后台协程收到 abort 后仍在收尾（可能还在写库 / 收尾回调），提前释槽会让取消后立即重派的
-    // 同 kind 协程与之重叠；槽位统一在协程真正 settle 时释放（settle 内已按 aborted 不回注），stop() 停机则同步全释。
+    // 同 kind 协程与之重叠；槽位统一在协程真正 settle 时释放（settle 内已按 aborted 不回注），stop() 停机则同步全释；
+    // 协程若无视信号挂死，由宽限看门狗在 forceReleaseGraceMs 后强制释放（slot_forced_release）。
+    armWatchdog(job, "cancel");
     log(`异步任务已取消 ${jobId}（${chatKey}/${job.kind}），等待协程收尾释放槽位`);
     return true;
   }
