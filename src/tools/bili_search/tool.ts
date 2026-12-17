@@ -337,9 +337,9 @@ export async function execBiliSearchKernel({ args, scope, deps, search: searchOp
   const release = (): void => {
     if (released) return;
     released = true;
-    if (BILI_SEARCHED.get(scope.conversationId) === held) {
+    if (BILI_SEARCHED.get(scope.conversationId, scope.scopeKey) === held) {
       held.count -= 1;
-      if (held.count <= 0) BILI_SEARCHED.delete(scope.conversationId);
+      if (held.count <= 0) BILI_SEARCHED.delete(scope.conversationId, scope.scopeKey);
     }
   };
 

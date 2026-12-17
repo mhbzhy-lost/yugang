@@ -4,6 +4,8 @@
  *  - loadAgentForkTemplate：`agents/<name>/fork.md`；
  *  - 内核纯函数：传入显式 scopeKey（不读 LiveDoc、不需要 api.snapshot）时行为与原工具一致，
  *    且 `draw_uncertain` 禁重 POST 机械锁按 scopeKey 独立隔离（主鱼 roundScopeKey(round)、子代理 jobId）。
+ *  - ScopeStateTable 双层隔离（owner → scopeKey → state）：同会话交错 scopeKey 互不重置守卫 / 额度，
+ *    会话级单飞跨 scopeKey 互斥，每 owner LRU 上限 32 且绝不淘汰 pending / submitted 态。
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -19,7 +21,7 @@ after(() => rmSync(WORK, { recursive: true, force: true }));
 const { loadAgentBundle, loadAgentForkTemplate, loadPrompts } = await import("../src/prompt/index.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
-const { roundScopeKey } = await import("../src/tools/kernel-scope.ts");
+const { roundScopeKey, ScopeStateTable } = await import("../src/tools/kernel-scope.ts");
 const { execSearchKernel, SEARCH_MAX_PER_ROUND } = await import("../src/tools/search/tool.ts");
 const { execXSearchKernel } = await import("../src/tools/x_search/tool.ts");
 const { execBiliSearchKernel, BILI_SEARCH_MAX_PER_ROUND } = await import("../src/tools/bili_search/tool.ts");
@@ -41,6 +43,14 @@ const messages = prompts.messages;
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
+}
+
+async function waitFor(cond: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error("waitFor 超时：条件在给定时间内未满足");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }
 
 function textOf(result: { output: { type: string; text?: string }[] }): string {
@@ -388,4 +398,162 @@ test("execQwenDrawKernel / execWanGifKernel：入口闸与校验不依赖快照"
     }),
     (err: unknown) => err instanceof Error && err.message === messages["wan_gif_prompt"],
   );
+});
+
+// =====================================================================================
+// ScopeStateTable 双层隔离（owner → scopeKey → state）
+// =====================================================================================
+
+type TableState = { scopeKey: string; pending?: boolean; submitted?: boolean; used?: boolean };
+
+test("ScopeStateTable：按 (owner, scopeKey) 独立存取，主鱼 submitted 守卫与计数不被同会话 jobId 清零", () => {
+  const table = new ScopeStateTable<TableState>();
+  const owner = "conv-scope-table";
+  const main = table.resolve(owner, "round-1", (scopeKey) => ({ scopeKey, pending: false, submitted: false, used: false }));
+  main.submitted = true;
+  const job = table.resolve(owner, "job-1", (scopeKey) => ({ scopeKey, pending: false, submitted: false, used: false }));
+  assert.notEqual(job, main, "不同 scopeKey 各自独立状态");
+  assert.equal(table.get(owner, "round-1"), main, "同 scopeKey 命中同一对象");
+  assert.equal(table.get(owner, "round-1")?.submitted, true, "主鱼 submitted 守卫（draw_uncertain）不被异步任务重置");
+  assert.equal(table.get(owner, "job-1"), job);
+  assert.equal(job.submitted, false, "异步任务不继承主鱼守卫");
+  assert.equal(table.resolve(owner, "job-1", () => { throw new Error("命中已有作用域不得调 create"); }), job);
+
+  // hasPending：owner 级跨 scopeKey 互斥（B 类单飞），默认谓词查 pending，可自定义
+  const job2 = table.resolve(owner, "job-2", (scopeKey) => ({ scopeKey, pending: true, submitted: false, used: true }));
+  assert.equal(table.hasPending(owner), true, "任一 scopeKey 在途即互斥");
+  assert.equal(table.hasPending(owner, (s) => s.used === true), true);
+  job2.pending = false;
+  assert.equal(table.hasPending(owner), false, "pending 复位后不再互斥");
+  assert.equal(table.hasPending("conv-other"), false, "未知 owner 无在途");
+
+  // set 按 state.scopeKey 写入并命中
+  const job3: TableState = { scopeKey: "job-3", pending: false, submitted: false, used: false };
+  table.set(owner, job3);
+  assert.equal(table.get(owner, "job-3"), job3);
+
+  // delete(owner, scopeKey) 只删自身作用域，不把并发中的另一 scopeKey 清零
+  table.delete(owner, "job-2");
+  assert.equal(table.get(owner, "job-2"), undefined);
+  assert.equal(table.get(owner, "round-1"), main);
+  assert.equal(table.get(owner, "job-3"), job3);
+  // 删到最后一个作用域才清理空 owner；不传 scopeKey 删整 owner
+  table.delete(owner, "round-1");
+  table.delete(owner, "job-1");
+  assert.equal(table.get(owner, "job-3"), job3, "仍有作用域时 owner 不被清理");
+  table.delete(owner);
+  assert.equal(table.get(owner, "job-3"), undefined);
+  assert.equal(table.get(owner), undefined);
+  assert.equal(table.hasPending(owner), false);
+});
+
+test("ScopeStateTable：每 owner LRU 上限 32，淘汰时绝不驱逐 pending / submitted 态；不同 owner 互不影响", () => {
+  const table = new ScopeStateTable<{ scopeKey: string; pending?: boolean; submitted?: boolean }>();
+    const owner = "conv-lru";
+    const submitted = table.resolve(owner, "main-submitted", (scopeKey) => ({ scopeKey, submitted: true }));
+    const pending = table.resolve(owner, "main-pending", (scopeKey) => ({ scopeKey, pending: true }));
+    table.resolve(owner, "main-stale", (scopeKey) => ({ scopeKey }));
+    // 主鱼长轮内插入 40 个不同 jobId
+  for (let i = 0; i < 40; i += 1) table.resolve(owner, `job-${i}`, (scopeKey) => ({ scopeKey }));
+  assert.equal(table.get(owner, "main-submitted"), submitted, "submitted 态受保护，不被 LRU 淘汰");
+  assert.equal(table.get(owner, "main-pending"), pending, "pending 态受保护，不被 LRU 淘汰");
+  assert.equal(table.get(owner, "main-stale"), undefined, "无保护标记的旧作用域被 LRU 淘汰");
+  assert.ok(table.get(owner, "job-39"), "最近访问的作用域保留");
+  // 另一 owner 独立计数，不受本 owner 淘汰影响
+  const other = table.resolve("conv-lru-other", "x", (scopeKey) => ({ scopeKey }));
+  assert.equal(table.get("conv-lru-other", "x"), other);
+  // 保护解除后可被淘汰：再插 40 个 jobId 把已无保护的旧作用域挤出
+  submitted.submitted = false;
+  pending.pending = false;
+  for (let i = 40; i < 80; i += 1) table.resolve(owner, `job-${i}`, (scopeKey) => ({ scopeKey }));
+  assert.equal(table.get(owner, "main-submitted"), undefined, "解除保护后按 LRU 正常淘汰");
+  assert.equal(table.get(owner, "main-pending"), undefined);
+  assert.ok(table.get(owner, "job-79"));
+});
+
+test("execLocalDrawKernel：会话级单飞跨 scopeKey 互斥；异步任务跑过后主鱼轮的 draw_uncertain 守卫仍在", async () => {
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  const { resolveDrawRequest } = await import("../src/tools/draw/prepare.ts");
+  const backends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
+  let execCount = 0;
+  let releaseExec: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { releaseExec = resolve; });
+  const deps = {
+    prompts,
+    mediaRoot: mkdtempSync(join(WORK, "draw-inflight-")),
+    comfyUrl: "http://127.0.0.1:18190/",
+    drawBackends: backends,
+    drawPlan: async (input: { sessionKey: string; store: { snapshot: (key: string) => { generation: number } } }) => {
+      const args = { prompt: "1girl, smile" };
+      const resolved = resolveDrawRequest(args, { messages: prompts.messages, drawBackend: () => "anima3.8b-wan", drawBackends: backends });
+      return { args, resolved, argsJson: JSON.stringify(args), generation: input.store.snapshot(input.sessionKey).generation };
+    },
+    drawExec: async (_url: string, _graph: never, opts: { onSubmitted: () => void }) => {
+      execCount += 1;
+      opts.onSubmitted();
+      await gate;
+      throw new ComfyExecutionFailed("execution failed");
+    },
+    onLongWork: () => {},
+    react: () => {},
+  } as never;
+  const owner = "conv-kernel-draw-inflight";
+  const mainRound = { id: "round-main" };
+  const mainKey = roundScopeKey(mainRound);
+  const run = (scopeKey: string, round: unknown = scopeKey) =>
+    execLocalDrawKernel({ args: { instruction: "画只猫" }, scope: { conversationId: owner, scopeKey, round }, deps, send: async () => {} });
+  const drawFailed = (err: unknown) => err instanceof Error && err.message === messages["draw_failed"];
+  const drawUncertain = (err: unknown) => err instanceof Error && err.message === messages["draw_uncertain"];
+
+  // 主鱼长轮在途：进入 execGraph 后挂起
+  const main = run(mainKey, mainRound);
+  await waitFor(() => execCount === 1);
+  // 同会话异步任务（不同 scopeKey）：会话级单飞跨 scopeKey 互斥 → draw_inflight，不触达 execGraph
+  await assert.rejects(() => run("job-x"), (err: unknown) => err instanceof Error && err.message === messages["draw_inflight"]);
+  assert.equal(execCount, 1, "在途期间不得并发进入 execGraph");
+  releaseExec();
+  await assert.rejects(() => main, drawFailed);
+
+  // 异步任务自己的作用域独立：正常进入执行并失败，submitted 留在它自己的作用域
+  await assert.rejects(() => run("job-x"), drawFailed);
+  assert.equal(execCount, 2);
+  // 关键：异步任务跑过后，主鱼轮的 draw_uncertain 守卫仍在（单层表会被 job-x 的新状态顶掉 → 二次 POST）
+  await assert.rejects(() => run(mainKey, mainRound), drawUncertain);
+  assert.equal(execCount, 2, "主鱼 submitted 守卫不得被异步任务重置，禁止二次 POST");
+  await assert.rejects(() => run("job-x"), drawUncertain, "异步任务自身作用域的守卫同样保留");
+});
+
+test("execSearchKernel：同会话交错 scopeKey 的额度账互不重置，并发中另一 scopeKey 的槽位不被误删、失败不泄漏 inFlight", async () => {
+  const fetchOk = (async () => jsonResponse({ results: [{ url: "https://example.com/a", title: "标题A", summary: "摘要A" }] })) as unknown as typeof fetch;
+  const fetchFail = (async () => {
+    throw new Error("ECONNRESET");
+  }) as unknown as typeof fetch;
+  const deps = { prompts, searchKey: "k" } as never;
+  const owner = "conv-kernel-search-interleave";
+  const run = (scopeKey: string, fetchImpl: typeof fetch = fetchOk) =>
+    execSearchKernel({ args: { query: "关键词", scope: "cn" }, scope: { conversationId: owner, scopeKey, round: scopeKey }, deps, fetch: fetchImpl });
+  const searchUsed = (err: unknown) => err instanceof Error && err.message === messages["search_used"];
+
+  // 主鱼轮搜 1 次 → 异步任务插入搜 1 次 → 主鱼轮再搜：主鱼的账必须延续到 3 次封顶
+  assert.match(textOf(await run("round-a")), /标题A/);
+  assert.match(textOf(await run("job-b")), /标题A/);
+  assert.match(textOf(await run("round-a")), /标题A/);
+  assert.match(textOf(await run("round-a")), /标题A/);
+  await assert.rejects(() => run("round-a"), searchUsed);
+  // job-b 的账独立：还剩 2 次
+  assert.match(textOf(await run("job-b")), /标题A/);
+  assert.match(textOf(await run("job-b")), /标题A/);
+  await assert.rejects(() => run("job-b"), searchUsed);
+
+  // 并发在途：失败的作用域与成功的作用域交错 3 次
+  for (let i = 0; i < SEARCH_MAX_PER_ROUND; i += 1) {
+    const failing = run("job-f", fetchFail);
+    const other = run("job-g");
+    await assert.rejects(() => failing, /ECONNRESET/);
+    assert.match(textOf(await other), /标题A/);
+  }
+  // job-g 的 3 次成功全部记账（不得被交错的 job-f 重置）；job-f 失败不占额、inFlight 全部归还 → 仍可用满 3 次
+  await assert.rejects(() => run("job-g"), searchUsed);
+  for (let i = 0; i < SEARCH_MAX_PER_ROUND; i += 1) assert.match(textOf(await run("job-f")), /标题A/);
+  await assert.rejects(() => run("job-f"), searchUsed);
 });

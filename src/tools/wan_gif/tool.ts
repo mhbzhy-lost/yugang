@@ -9,7 +9,7 @@ import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { enqueueOutbound, isQuoteForced, type OutboundPayload } from "../say-shared.ts";
 
 interface WanGifArgs { prompt: string; ref?: string }
-/** 单会话单状态：pending 跨 scopeKey 互斥，submitted / used 只在同一 scopeKey（轮 / 任务）内生效。 */
+/** 按会话 → scopeKey 独立状态：pending 跨 scopeKey 会话级单飞，submitted / used 只在同一 scopeKey（轮 / 任务）内生效。 */
 type RoundState = { scopeKey: string; pending: boolean; submitted: boolean; used: boolean };
 const scopes = new ScopeStateTable<RoundState>();
 
@@ -34,10 +34,11 @@ export async function execWanGifKernel({ args, scope, deps, send, signal }: WanG
   const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
   if (!prompt || prompt.length > 800) throw new Error(deps.prompts.messages["wan_gif_prompt"] ?? "wan_gif_prompt");
   if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
-  const previous = scopes.get(scope.conversationId);
-  if (previous?.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
-  if (previous?.scopeKey === scope.scopeKey && previous.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
-  if (previous?.scopeKey === scope.scopeKey && previous.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
+  // pending 跨 scopeKey 互斥（会话级单飞）；守卫只看当前 scopeKey 的状态，同会话其它任务的作用域顶不掉它
+  if (scopes.hasPending(scope.conversationId)) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
+  const current = scopes.get(scope.conversationId, scope.scopeKey);
+  if (current?.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
+  if (current?.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
   let ref;
   if (args.ref !== undefined) {
     if (typeof args.ref !== "string") throw new Error(deps.prompts.messages["wan_gif_ref_bad"] ?? "wan_gif_ref_bad");
@@ -48,7 +49,8 @@ export async function execWanGifKernel({ args, scope, deps, send, signal }: WanG
     }
   }
   signal?.throwIfAborted();
-  const state: RoundState = { scopeKey: scope.scopeKey, pending: true, submitted: false, used: false };
+  const state: RoundState = scopes.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, pending: false, submitted: false, used: false }));
+  state.pending = true;
   scopes.set(scope.conversationId, state);
   deps.onLongWork?.("wan_gif", round);
   try {
@@ -73,6 +75,8 @@ export async function execWanGifKernel({ args, scope, deps, send, signal }: WanG
     throw new Error(deps.prompts.messages["wan_gif_failed"] ?? "wan_gif_failed");
   } finally {
     state.pending = false;
+    // 释放：没有守卫价值的干净状态按 (owner, scopeKey) 精确清理；submitted / used 留作本轮守卫
+    if (!state.submitted && !state.used) scopes.delete(scope.conversationId, scope.scopeKey);
   }
 }
 

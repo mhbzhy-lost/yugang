@@ -20,7 +20,7 @@ interface QwenDrawToolArgs {
   seed?: number;
 }
 
-/** 单会话单状态：pending 跨 scopeKey 互斥，submitted / used 只在同一 scopeKey（轮 / 任务）内生效。 */
+/** 按会话 → scopeKey 独立状态：pending 跨 scopeKey 会话级单飞，submitted / used 只在同一 scopeKey（轮 / 任务）内生效。 */
 type RoundState = { scopeKey: string; pending: boolean; submitted: boolean; used: boolean };
 const scopes = new ScopeStateTable<RoundState>();
 const REF_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
@@ -78,12 +78,14 @@ export async function execQwenDrawKernel({ args, scope, deps, send, signal }: Qw
   if (args.seed !== undefined && (!Number.isInteger(args.seed) || args.seed < 0 || args.seed > 4294967295)) throw new Error(deps.prompts.messages["qwen_seed"] ?? "qwen_seed");
   if (args.ref !== undefined && typeof args.ref !== "string") throw new Error(renderTemplate(deps.prompts.messages["qwen_ref_type"] ?? "{{ref}}", { ref: String(args.ref) }));
   if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
-  const previous = scopes.get(scope.conversationId);
-  if (previous?.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
-  if (previous?.scopeKey === scope.scopeKey && previous.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
-  if (previous?.scopeKey === scope.scopeKey && previous.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
+  // pending 跨 scopeKey 互斥（会话级单飞）；守卫只看当前 scopeKey 的状态，同会话其它任务的作用域顶不掉它
+  if (scopes.hasPending(scope.conversationId)) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
+  const current = scopes.get(scope.conversationId, scope.scopeKey);
+  if (current?.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
+  if (current?.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
   const ref = args.ref !== undefined ? prepareRef(deps, root, realRoot, args.ref) : undefined;
-  const state: RoundState = { scopeKey: scope.scopeKey, pending: true, submitted: false, used: false };
+  const state: RoundState = scopes.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, pending: false, submitted: false, used: false }));
+  state.pending = true;
   scopes.set(scope.conversationId, state);
   // 提交前二次复核：execGraph 在真正 POST 前同步调 onSubmitted，关闭则抛、不置 submitted（可重试）。
   const onSubmitted = () => {
@@ -141,6 +143,8 @@ export async function execQwenDrawKernel({ args, scope, deps, send, signal }: Qw
     throw new Error(error instanceof ComfyBusy ? (deps.prompts.messages["draw_busy"] ?? "draw_busy") : (deps.prompts.messages["qwen_failed"] ?? "qwen_failed"));
   } finally {
     state.pending = false;
+    // 释放：没有守卫价值的干净状态按 (owner, scopeKey) 精确清理；submitted / used 留作本轮守卫
+    if (!state.submitted && !state.used) scopes.delete(scope.conversationId, scope.scopeKey);
   }
 }
 

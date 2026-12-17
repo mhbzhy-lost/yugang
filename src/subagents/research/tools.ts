@@ -271,12 +271,12 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
       settle: (ok) => {
         if (settled) return;
         settled = true;
-        if (BROWSER_SLOTS.get(owner) !== state) return;
+        if (BROWSER_SLOTS.get(owner, input.jobId) !== state) return;
         state.inFlight = Math.max(0, state.inFlight - 1);
         if (ok) {
           state.succeeded += 1;
         } else if (state.inFlight === 0 && state.succeeded === 0) {
-          BROWSER_SLOTS.delete(owner);
+          BROWSER_SLOTS.delete(owner, input.jobId);
         }
       },
     };

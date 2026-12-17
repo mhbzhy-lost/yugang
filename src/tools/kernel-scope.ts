@@ -9,8 +9,10 @@
  *    triggerOf / bypassOf / onLongWork / recordSeenLinks 等宿主回调；
  *  - 子代理：async-jobs 以 jobId 作 scopeKey（也作 round 透传）。
  *
- * 状态表仍按 owner（会话 conversationId）分组：`pending` 这类在途互斥跨 scopeKey 生效（与原「会话单状态」
- * 语义一致），`submitted` / `used` / 计数只在同一 scopeKey 内累计，换 scopeKey 即换新状态。
+ * 状态表按 owner（会话 conversationId）→ scopeKey 双层分组：`pending` 这类在途互斥跨 scopeKey 生效
+ *（`hasPending(owner)`，会话级单飞），`submitted` / `used` / 计数只在同一 scopeKey 内累计——同一会话里
+ * 主鱼长轮与异步子代理 jobId 交错时各占各的作用域，谁也顶不掉谁的 `draw_uncertain` 禁重 POST 守卫与配额账。
+ * 每个 owner 按 LRU 只保留最近 32 个作用域，淘汰时跳过 pending / submitted 态（单飞锁与禁重 POST 守卫绝不能丢）。
  * 内核函数本身不读 LiveDoc、不碰 api，所以单测与子代理都能直接调用。
  */
 
@@ -60,28 +62,109 @@ export interface ScopeState {
   scopeKey: string;
 }
 
-/** owner → 当前 scopeKey 的状态。 */
-export class ScopeStateTable<S extends ScopeState> {
-  private readonly byOwner = new Map<string, S>();
+/** 每个 owner 最多保留的作用域状态数（主鱼长轮内十几个异步 jobId 并发也远够用）。 */
+export const SCOPE_STATES_PER_OWNER = 32;
 
-  get(owner: string): S | undefined {
-    return this.byOwner.get(owner);
+/**
+ * 受保护状态：在途（`pending`）是画图单飞锁，已提交（`submitted`）是 `draw_uncertain` 禁重 POST 守卫，
+ * 两者在任何情况下都不得被 LRU 淘汰——宁可让 owner 超额，也不能让守卫消失后二次 POST / 并发画图。
+ */
+function isProtectedState(state: ScopeState): boolean {
+  const flags = state as { pending?: unknown; submitted?: unknown };
+  return flags.pending === true || flags.submitted === true;
+}
+
+export interface ScopeStateTableOptions {
+  /** 每 owner 的 LRU 上限，缺省 32。 */
+  readonly maxPerOwner?: number;
+}
+
+/** owner → scopeKey → 状态 的双层表（同一 owner 内 Map 插入序即 LRU 序，触碰即移到最新端）。 */
+export class ScopeStateTable<S extends ScopeState> {
+  private readonly byOwner = new Map<string, Map<string, S>>();
+  private readonly maxPerOwner: number;
+
+  constructor(options: ScopeStateTableOptions = {}) {
+    this.maxPerOwner = Math.max(1, Math.floor(options.maxPerOwner ?? SCOPE_STATES_PER_OWNER));
   }
 
-  /** 当前 owner 在 scopeKey 下的状态：scopeKey 相同复用（同轮 / 同任务累计），否则新建替换（新轮 / 新任务）。 */
-  resolve(owner: string, scopeKey: string, create: (scopeKey: string) => S): S {
-    const previous = this.byOwner.get(owner);
-    if (previous !== undefined && previous.scopeKey === scopeKey) return previous;
-    const state = create(scopeKey);
-    this.byOwner.set(owner, state);
+  /** 触碰 LRU：删掉重插即移到该 owner 的最新端。 */
+  private touch(scopes: Map<string, S>, scopeKey: string, state: S): S {
+    scopes.delete(scopeKey);
+    scopes.set(scopeKey, state);
     return state;
   }
 
-  set(owner: string, state: S): void {
-    this.byOwner.set(owner, state);
+  /** 淘汰最旧的未受保护作用域给新作用域腾位；全部受保护时允许超额（保护优先于上限）。 */
+  private evict(scopes: Map<string, S>): void {
+    if (scopes.size < this.maxPerOwner) return;
+    for (const [key, state] of scopes) {
+      if (scopes.size < this.maxPerOwner) break;
+      if (isProtectedState(state)) continue;
+      scopes.delete(key);
+    }
   }
 
-  delete(owner: string): void {
-    this.byOwner.delete(owner);
+  private scopesOf(owner: string): Map<string, S> {
+    let scopes = this.byOwner.get(owner);
+    if (!scopes) {
+      scopes = new Map();
+      this.byOwner.set(owner, scopes);
+    }
+    return scopes;
+  }
+
+  /**
+   * 传入 `scopeKey` 时精确返回该作用域态（并刷新 LRU）；
+   * 不传时兼容返回该 owner 最近访问的作用域态（没有则 undefined）。
+   */
+  get(owner: string, scopeKey?: string): S | undefined {
+    const scopes = this.byOwner.get(owner);
+    if (!scopes) return undefined;
+    if (scopeKey === undefined) {
+      let last: S | undefined;
+      for (const state of scopes.values()) last = state;
+      return last;
+    }
+    const state = scopes.get(scopeKey);
+    return state === undefined ? undefined : this.touch(scopes, scopeKey, state);
+  }
+
+  /** owner 级跨 scopeKey 在途互斥：任一作用域满足 `predicate`（缺省查 `pending === true`）即为真。 */
+  hasPending(owner: string, predicate: (state: S) => boolean = (state) => (state as { pending?: unknown }).pending === true): boolean {
+    const scopes = this.byOwner.get(owner);
+    if (!scopes) return false;
+    for (const state of scopes.values()) if (predicate(state)) return true;
+    return false;
+  }
+
+  /** owner 在 `(owner, scopeKey)` 下的状态：已存在则复用（同轮 / 同任务累计），否则新建（其它作用域原样保留）。 */
+  resolve(owner: string, scopeKey: string, create: (scopeKey: string) => S): S {
+    const scopes = this.scopesOf(owner);
+    const existing = scopes.get(scopeKey);
+    if (existing !== undefined) return this.touch(scopes, scopeKey, existing);
+    const state = create(scopeKey);
+    this.evict(scopes);
+    scopes.set(scopeKey, state);
+    return state;
+  }
+
+  /** 按 `state.scopeKey` 写入并刷新 LRU。 */
+  set(owner: string, state: S): void {
+    const scopes = this.scopesOf(owner);
+    if (!scopes.has(state.scopeKey)) this.evict(scopes);
+    scopes.set(state.scopeKey, state);
+  }
+
+  /** 传入 `scopeKey` 时仅删该作用域（删空后清理 owner）；不传时删整个 owner。 */
+  delete(owner: string, scopeKey?: string): void {
+    const scopes = this.byOwner.get(owner);
+    if (!scopes) return;
+    if (scopeKey === undefined) {
+      this.byOwner.delete(owner);
+      return;
+    }
+    scopes.delete(scopeKey);
+    if (scopes.size === 0) this.byOwner.delete(owner);
   }
 }

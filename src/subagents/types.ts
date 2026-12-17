@@ -17,6 +17,8 @@ export interface SubagentUsageEntry {
   readonly output: number;
   readonly cacheRead: number;
   readonly cacheWrite: number;
+  /** 该次模型流的首包时延（`getStreamTiming(message).ttftMs`）；消息没有时序观测时省略，绝不伪造 0。 */
+  readonly ttftMs?: number;
 }
 
 /** 子代理内部工具的 JSON Schema 声明（与 pi-ai `Tool` 的 name / description / parameters 对齐）。 */
@@ -36,6 +38,16 @@ export interface SubagentToolResult {
   /** 回给子代理模型的观测文本。 */
   readonly text: string;
   readonly isError?: boolean;
+  /**
+   * 终结信号：工具已自行完成交付（且本次结果不是 `isError`）时，运行器先回填本条 toolResult，
+   * 再立即截断同一轮剩余 toolCall 并以 `status: "ok"` 收口，不再发下一轮 LLM 总结。
+   */
+  readonly stop?: boolean;
+  /**
+   * 终结时的收口摘要：Clean 与 Fork 模式都经 `sanitizeSubagentSummary` 清洗后作为 `outcome.summary`
+   *（带 `<untrusted_subagent_result>` 边界，调用方按不可信文本处理，不得当结构化 JSON 解析）；缺省为空串。
+   */
+  readonly terminalSummary?: string;
   /** 工具**显式**核验通过的 URL（宿主只从这里收集，绝不从文本正则提取）。 */
   readonly verifiedUrls?: readonly string[];
   /** 工具产出的媒体引用：相对 mediaRoot 的路径（如 `sandbox/<安全名>`、`eh/<文件>`），供 `say_media` / `look` 直接使用；绝不吐绝对路径。 */
@@ -54,6 +66,7 @@ export interface SubagentTool extends SubagentToolSpec {
  *   Fork 模式为模型的**原始文本**（调用方需先按自身 Schema 校验 / 解析 JSON，再决定如何渲染，不得直接回注）；
  * - `verifiedUrls` / `mediaPaths`：仅收工具显式返回的条目（去重、http(s) 守卫）；
  * - `usage`：逐次 LLM 调用落账；`steps`：实际执行过工具的轮数；`durationMs`：总耗时。
+ * - `ttftMs`：首个带时序观测的模型步的首包时延（见 `SubagentUsageEntry.ttftMs`）；没有任何观测时省略。
  */
 export interface SubagentOutcome {
   readonly status: SubagentStatus;
@@ -64,6 +77,7 @@ export interface SubagentOutcome {
   readonly error?: string;
   readonly steps: number;
   readonly durationMs: number;
+  readonly ttftMs?: number;
 }
 
 /** pi-ai `ModelRef` 子集：provider + modelId，经 `models.getModel()` 解析成带凭据与代理的 `Model`。 */

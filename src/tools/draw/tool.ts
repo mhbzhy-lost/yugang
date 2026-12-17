@@ -79,15 +79,12 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal }: D
         if (explicitRef === undefined) throw new Error(renderTemplate(deps.prompts.messages["draw_ref_outside"] ?? "{{ref}}", { ref: String(args.ref) }));
       }
 
-  // 2. 轮 / 任务状态检查（scopeKey 相同才沿用上一状态；pending 跨 scopeKey 互斥）
+  // 2. 轮 / 任务状态检查（submitted / used / planFailures 只在同一 scopeKey 内累计；pending 跨 scopeKey 会话级单飞）
   if (round === undefined) throw new Error(deps.prompts.messages["draw_round_missing"] ?? "draw_round_missing");
-  const previous = scopes.get(scope.conversationId);
-  // pending 跨 scopeKey 互斥：在途 pending 必须在换 scopeKey 的新状态覆盖它之前拦下，否则另一轮会把在途状态顶掉、
-  // 两个画图并发跑且在途状态的 finally 释放不到新对象（后续该会话永远 draw_inflight）
-  if (previous?.pending) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
-  const state: RoundState = previous?.scopeKey === scope.scopeKey
-    ? previous
-    : { scopeKey: scope.scopeKey, pending: false, submitted: false, used: false, planFailures: 0 };
+  // pending 跨 scopeKey 互斥（会话级单飞）：任一作用域在途即拒，两个画图绝不并发跑
+  if (scopes.hasPending(scope.conversationId)) throw new Error(deps.prompts.messages["draw_inflight"] ?? "draw_inflight");
+  // 守卫只读当前 scopeKey 的状态：同会话异步任务的 jobId 作用域顶不掉主鱼轮的 draw_uncertain / draw_used
+  const state: RoundState = scopes.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, pending: false, submitted: false, used: false, planFailures: 0 }));
   if (state.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
   if (state.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
   if (state.planFailures >= MAX_PLAN_FAILURES_PER_ROUND) throw new Error(deps.prompts.messages["draw_plan_limit"] ?? "draw_plan_limit");
@@ -265,6 +262,8 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal }: D
     }
   } finally {
     state.pending = false;
+    // 释放：没有守卫价值的干净状态按 (owner, scopeKey) 精确清理；submitted / used / planFailures 留作本轮守卫
+    if (!state.submitted && !state.used && state.planFailures === 0) scopes.delete(scope.conversationId, scope.scopeKey);
   }
 }
 

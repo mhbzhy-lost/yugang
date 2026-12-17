@@ -91,12 +91,12 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
   const settle = (ok: boolean): void => {
     if (settled) return;
     settled = true;
-    if (SEARCHED.get(scope.conversationId) !== entry) return;
+    if (SEARCHED.get(scope.conversationId, scope.scopeKey) !== entry) return;
     entry.inFlight = Math.max(0, entry.inFlight - 1);
     if (ok) {
       entry.succeeded += 1;
     } else if (entry.inFlight === 0 && entry.succeeded === 0) {
-      SEARCHED.delete(scope.conversationId);
+      SEARCHED.delete(scope.conversationId, scope.scopeKey);
     }
   };
 
