@@ -4,7 +4,7 @@
  * 全部经注入的 execCli stub 断言真实 CLI 调用序列与参数，不依赖 Chrome 与网络。
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -17,6 +17,7 @@ import {
   CLI_TIMEOUT_MS,
   CLOSE_TIMEOUT_MS,
   MAX_CAPTURE_BYTES,
+  assertSafePositional,
   buildAgentBrowserArgs,
   buildAgentBrowserEnv,
   createAgentBrowserRunner,
@@ -56,6 +57,36 @@ const BASE = [
 function commandOf(args: string[]): string[] {
   const i = args.indexOf("--json");
   return i >= 0 ? args.slice(i + 1) : args;
+}
+
+/**
+ * 行为级复刻 agent-browser 0.45.1 `cli/src/flags.rs:163-192` 的 `split_launch_args` + `push_launch_arg`：
+ *   • `\n` / `\r` 无条件结束当前参数；
+ *   • `,` 仅在其后（可跟空格 / 制表符）紧跟 `--` 时才结束当前参数，否则逗号属于参数值本身；
+ *   • 每个参数首尾的 `,` 与空白被裁掉，空参数丢弃。
+ * `--args` 的值只有经这套规则切分后才逐个送入 Chromium argv，所以「一条 flag = 一个 argv」必须按它断言。
+ */
+function splitLaunchArgs(input: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  const push = () => {
+    const arg = current.replace(/^[,\s]+|[,\s]+$/gu, "");
+    if (arg.length > 0) args.push(arg);
+    current = "";
+  };
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    let endsArg = ch === "\n" || ch === "\r";
+    if (ch === ",") {
+      let j = i + 1;
+      while (input[j] === " " || input[j] === "\t") j++;
+      endsArg = input[j] === "-" && input[j + 1] === "-";
+    }
+    if (endsArg) push();
+    else current += ch;
+  }
+  push();
+  return args;
 }
 
 function makeCliStub(
@@ -138,18 +169,78 @@ test("buildAgentBrowserArgs 强制包含代理 / profile / 禁下载目录 / 内
   assert.equal(value("--proxy"), "http://127.0.0.1:8899");
   assert.equal(value("--download-path"), "/run/no-downloads");
   assert.ok(args.includes("--content-boundaries"));
-  const launch = value("--args");
+  // 不能用 launch.split(",") 断言：`--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1` 自身含逗号，
+  // 必须按 agent-browser 真实切分规则（splitLaunchArgs）验证每条 flag 各为单个完整 argv
+  const launchArgs = splitLaunchArgs(value("--args"));
   for (const required of [
     "--no-sandbox",
     "--disable-gpu",
+    "--disable-dev-shm-usage",
     "--proxy-bypass-list=<-loopback>",
+    "--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1",
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--disable-webrtc",
+    "--disable-background-networking",
   ]) {
-    assert.ok(launch.split(",").includes(required), `--args 必须包含 ${required}`);
+    assert.ok(launchArgs.includes(required), `--args 切分后必须含单个完整 argv：${required}`);
   }
+  assert.ok(!value("--args").includes("<-local>"), "不得加入 Chromium 会静默丢弃的无效 <-local>");
   assert.ok(!args.includes("--executable-path"), "executablePath 只经 env 透传");
   assert.ok(!args.includes("--allowed-domains"), "不得使用与 profile/state 互斥的 --allowed-domains");
+});
+
+test("splitLaunchArgs 行为复刻自检：仅在换行处、或逗号后（可跟空白）紧跟 -- 处切分，值内逗号保留为同一 argv", () => {
+  assert.deepEqual(splitLaunchArgs("--a,--b"), ["--a", "--b"]);
+  assert.deepEqual(splitLaunchArgs("--a, --b"), ["--a", "--b"]);
+  assert.deepEqual(splitLaunchArgs("--a,\t  --b"), ["--a", "--b"]);
+  assert.deepEqual(splitLaunchArgs("--a\n--b\r\n--c"), ["--a", "--b", "--c"]);
+  assert.deepEqual(splitLaunchArgs("  ,  --a  ,  "), ["--a"]);
+  assert.deepEqual(splitLaunchArgs(""), []);
+  // 逗号后不是 `--` → 逗号属于参数值：这是 `EXCLUDE 127.0.0.1` 不被拆散的前提
+  assert.deepEqual(splitLaunchArgs("--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1"), [
+    "--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1",
+  ]);
+  assert.deepEqual(splitLaunchArgs("--proxy-bypass-list=<-loopback>,--x=1"), ["--proxy-bypass-list=<-loopback>", "--x=1"]);
+  // 单个 `-` 不触发切分；`---` 也以 `--` 开头故切分
+  assert.deepEqual(splitLaunchArgs("-x,-y"), ["-x,-y"]);
+  assert.deepEqual(splitLaunchArgs("--a,---b"), ["--a", "---b"]);
+  assert.deepEqual(splitLaunchArgs("--a,--"), ["--a", "--"]);
+  // 与 runner 实际 launchArgs 交叉验证：两条纵深 flag 各为单个 argv，且 `--proxy-bypass-list=<-loopback>` 不被改写
+  const launch = buildAgentBrowserArgs({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1" });
+  const argv = splitLaunchArgs(launch[launch.indexOf("--args") + 1]!);
+  assert.equal(argv.filter((a) => a.startsWith("--host-resolver-rules=")).length, 1);
+  assert.equal(argv.filter((a) => a.startsWith("--proxy-bypass-list=")).length, 1);
+  assert.ok(argv.includes("--proxy-bypass-list=<-loopback>"));
+  assert.ok(!argv.some((a) => a.includes("<-local>")));
+});
+
+test("docker/Dockerfile.browser 构建期冒烟 --args 与 buildAgentBrowserArgs 的 launchArgs 逐字节一致（S7 同步）", () => {
+  const dockerfile = readFileSync(new URL("../docker/Dockerfile.browser", import.meta.url), "utf8");
+  const m = /--args\s+'([^']+)'/u.exec(dockerfile);
+  assert.ok(m, "Dockerfile.browser 冒烟必须含 --args '<launchArgs>'");
+  const args = buildAgentBrowserArgs({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1" });
+  assert.equal(m[1], args[args.indexOf("--args") + 1]);
+  assert.ok(!dockerfile.includes("<-local>"), "冒烟串不得含无效 <-local>");
+});
+
+test("assertSafePositional：trim 后以 - 开头（含前后空白）或含控制字符一律拒绝，合法选择器与文本原样返回", () => {
+  assert.equal(assertSafePositional("#q", "selector"), "#q");
+  assert.equal(assertSafePositional("  #q  ", "selector"), "  #q  ");
+  assert.equal(assertSafePositional("input[name=q] > span", "selector"), "input[name=q] > span");
+  assert.equal(assertSafePositional("hello world", "text"), "hello world");
+  assert.equal(assertSafePositional("line1\nline2\ttab\rcr", "text", { kind: "text" }), "line1\nline2\ttab\rcr");
+  for (const bad of ["-x", "--proxy=http://127.0.0.1:8080", "  -x", "\t--args=foo", "-- ", " -", "-\n", "-100"]) {
+    assert.throws(() => assertSafePositional(bad, "selector"), /selector.*-/u, `应拒绝 ${JSON.stringify(bad)}`);
+    assert.throws(() => assertSafePositional(bad, "text", { kind: "text" }), /text.*-/u, `text 也应拒绝 ${JSON.stringify(bad)}`);
+  }
+  for (const bad of ["#q\u0000", "#q\n", "#\u001b[31m", "#\u007f", "#q\u000b"]) {
+    assert.throws(() => assertSafePositional(bad, "selector"), /selector.*控制字符/u, `应拒绝 ${JSON.stringify(bad)}`);
+  }
+  for (const bad of ["ok\u0000", "ok\u001b[31m", "ok\u007f"]) {
+    assert.throws(() => assertSafePositional(bad, "text", { kind: "text" }), /text.*控制字符/u, `text 也应拒绝 ${JSON.stringify(bad)}`);
+  }
+  assert.throws(() => assertSafePositional(42, "selector"), /selector.*字符串/u);
+  assert.throws(() => assertSafePositional("#q\n", "selector", { kind: "unknown" }), /kind/u);
 });
 
 test("buildAgentBrowserArgs 缺 profileDir / proxyUrl 直接抛错（fail closed）", () => {
@@ -221,10 +312,88 @@ test("click / type 的 ref 经 normalizeRef 补 @；type 无 text 仅传 key 走
   await runner.executeAction({ runId: "run-aaaa", action: "type", step: 2, params: { selector: "#q", text: "world", key: "Escape" } });
   await runner.executeAction({ runId: "run-aaaa", action: "type", step: 3, params: { key: "PageDown" } });
   const cmds = stub.commands().filter((c) => !/^(get (url|title)|snapshot)/.test(c));
-  assert.deepEqual(cmds, ["click @e1", "fill @e2 hello", "press Enter", "fill #q world", "press Escape", "press PageDown"]);
+  // fill 的 text 恒置于 `--` 之后：0.45.1 的 try_parse_flags / clean_args 均在首个 `--` 停止扫描全局 flag
+  assert.deepEqual(cmds, ["click @e1", "fill @e2 -- hello", "press Enter", "fill #q -- world", "press Escape", "press PageDown"]);
   const res = await runner.executeAction({ runId: "run-aaaa", action: "type", step: 4, params: { ref: "e2" } });
   assert.equal(res.ok, false);
   assert.match(res.error ?? "", /text|key/);
+});
+
+test("click / type / wait 的 selector、text、key（含前后空白）以 - 开头或含控制字符均在触碰 CLI 前硬拒；合法 fill 的 text 恒为 `--` 之后的单个 argv", async () => {
+  const stub = makeCliStub((cmd) => {
+    if (cmd[0] === "fill") return { filled: true };
+    if (cmd[0] === "press") return { pressed: true };
+    if (cmd[0] === "click") return { clicked: true };
+    if (cmd[0] === "wait") return { state: "load" };
+    if (cmd[0] === "get" && cmd[1] === "url") return { url: "https://example.com/" };
+    if (cmd[0] === "get" && cmd[1] === "title") return { title: "Example Domain" };
+    if (cmd[0] === "snapshot") return SNAPSHOT_PAGE;
+    throw new Error(`unexpected ${cmd.join(" ")}`);
+  });
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+  const step = (action: string, params: Record<string, unknown>) =>
+    runner.executeAction({ runId: "run-aaaa", action, step: 0, params });
+
+  // 参数注入：agent-browser 的 try_parse_flags / clean_args 会从 argv 任意位置剥离 --proxy / --args 等全局 flag，
+  // 位置参数一旦以 - 开头就会被当作 flag 覆盖前置安全参数，因此一律在请求前校验阶段拒绝
+  const rejected: Array<[string, Record<string, unknown>, RegExp]> = [
+    ["click", { selector: "--proxy=http://127.0.0.1:8080" }, /selector/],
+    ["click", { selector: "  -x" }, /selector/],
+    ["click", { selector: "\t--args=--no-sandbox" }, /selector/],
+    ["click", { selector: "#q\u0000" }, /selector/],
+    ["click", { selector: "--" }, /selector/],
+    ["type", { selector: "--proxy=socks5://evil:1080", text: "hi" }, /selector/],
+    ["type", { selector: " -x", text: "hi" }, /selector/],
+    ["type", { ref: "e1", text: "--args=foo" }, /text/],
+    ["type", { ref: "e1", text: "  -x" }, /text/],
+    ["type", { ref: "e1", text: "-100" }, /text/],
+    ["type", { ref: "e1", text: "ok\u0000" }, /text/],
+    ["type", { key: "--proxy" }, /key/],
+    ["type", { key: "-x" }, /key/],
+    ["type", { ref: "e1", text: "ok", key: "--args" }, /key/],
+    ["wait", { selector: "--load", ms: 1000 }, /selector/],
+    ["wait", { selector: " -f" }, /selector/],
+    ["wait", { selector: "--timeout=1" }, /selector/],
+  ];
+  for (const [action, params, pattern] of rejected) {
+    const res = await step(action, params);
+    assert.equal(res.ok, false, `${action} ${JSON.stringify(params)} 应被拒绝`);
+    assert.match(res.error ?? "", pattern);
+  }
+  // 前导 `-` 的普通文本（如 -100）采用显式拒绝约定：模型改写后重试；`--` 分隔是纵深，保证即便日后放宽也不会成为 flag
+  assert.match((await step("type", { ref: "e1", text: "-100" })).error ?? "", /text.*-/u);
+  assert.equal(stub.calls.length, 0, "参数注入必须在触碰 CLI 之前拒绝");
+
+  // 合法请求照常执行
+  assert.equal((await step("type", { ref: "e2", text: "hello world" })).ok, true);
+  assert.equal((await step("type", { selector: "#q", text: "a,b --not-a-flag", submit: true })).ok, true);
+  assert.equal((await step("type", { selector: "#q", text: "line1\nline2" })).ok, true);
+  assert.equal((await step("type", { selector: "  #q  ", text: "trimmed selector" })).ok, true);
+  assert.equal((await step("type", { key: "PageDown" })).ok, true);
+  assert.equal((await step("wait", { selector: "#ok", ms: 1500 })).ok, true);
+  assert.equal((await step("click", { selector: "#btn" })).ok, true);
+  const cmds = stub.commands().filter((c) => !/^(get (url|title)|snapshot)/.test(c));
+  assert.deepEqual(cmds, [
+    "fill @e2 -- hello world",
+    "fill #q -- a,b --not-a-flag",
+    "press Enter",
+    "fill #q -- line1\nline2",
+    "fill #q -- trimmed selector",
+    "press PageDown",
+    "wait #ok --timeout 1500",
+    "click #btn",
+  ]);
+  // argv 层：`--` 紧跟 selector 之后，text 是 `--` 之后的单个 argv（不经 shell，不存在再切分）
+  const fills = stub.calls.map((c) => commandOf(c.args)).filter((c) => c[0] === "fill");
+  assert.deepEqual(
+    fills.map((c) => c.slice(1)),
+    [
+      ["@e2", "--", "hello world"],
+      ["#q", "--", "a,b --not-a-flag"],
+      ["#q", "--", "line1\nline2"],
+      ["#q", "--", "trimmed selector"],
+    ],
+  );
 });
 
 test("白名单外动作一律拒绝且不触碰 CLI", async () => {
