@@ -122,6 +122,9 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.comfyUrl === undefined ? {} : { comfyUrl: options.comfyUrl }),
     ...(options.triggerOf ? { triggerOf: options.triggerOf } : {}),
     ...(options.downloadVideo ? { downloadVideo: options.downloadVideo } : {}),
+    // 视频音轨转写（2026-12 Phase 2）：ASR 客户端单例 + 热配置门控，缺省不注入即整段跳过
+    ...(options.asrClient ? { asrClient: options.asrClient } : {}),
+    ...(options.videoAsrConfig ? { videoAsrConfig: options.videoAsrConfig } : {}),
     ...(options.bypassOf ? { bypassOf: options.bypassOf } : {}),
     // 末条自言禁言（决策 24）：宿主事实回调，say_* 的 ambient/injection 轮素材分享校验消费
     ...(options.ttsOf ? { ttsOf: options.ttsOf } : {}),

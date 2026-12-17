@@ -12,6 +12,7 @@ import type { PromptSet } from "../prompt/index.ts";
 import type { MasterMap } from "../channel/address.ts";
 import type { AdapterCapabilities } from "../channel/types.ts";
 import type { DrawRemoteConfig } from "../fish-config.ts";
+import type { AsrClient } from "../asr.ts";
 import type { runDrawRemote } from "../media/draw-remote/index.ts";
 import type { SlangLookupResult, SlangQueryInput } from "../slang/types.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
@@ -238,6 +239,10 @@ export interface ToolPackageDeps {
   triggerOf?: (roundId: unknown) => RoundTrigger | undefined;
   /** QQ 视频只经宿主校验当前会话/轮次的已见附件后下载；不接受任意 URL 或路径。 */
   downloadVideo?: (conversationId: string, roundId: string, ref: string, directory: string, signal?: AbortSignal) => Promise<{ file: string; name: string }>;
+  /** 统一 ASR 客户端（models.asr 全局独占角色，state.ts 单例）；video 音轨转写消费，缺省 = 音轨分支整体跳过（零 playurl / 零下载 / 零 ASR 请求）。 */
+  asrClient?: AsrClient;
+  /** 视频音轨转写热配置（fish.config.json 的 asr.enabled × video.audioEnabled / video.audioMaxSeconds，热加载）：传函数每次现取；缺省按开启 + 180s。 */
+  videoAsrConfig?: () => { enabled: boolean; maxSeconds: number };
   /** submissionId → 本轮触发消息自带的 pos: / neg: 直通段；仅 draw 在单飞锁内经 buildDrawGraph 注入，绝不进入画师写的 layout_prompt / prompt。 */
   bypassOf?: (roundId: unknown) => BypassPayload | undefined;
   /** 贴表情实现；已停用的 react 包曾必需（缺省时 factory 返回 undefined），现仅保留给内核复用。 */

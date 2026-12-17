@@ -17,6 +17,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import type { EgressLimits } from "../egress/policy.ts";
 import type { EngagementMode, DrawRemoteConfig } from "../fish-config.ts";
+import type { AsrClient } from "../asr.ts";
 import type { PromptSet } from "../prompt/index.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
 import type { RoundTrigger, ToolPackageDeps } from "../tools/types.ts";
@@ -89,6 +90,10 @@ export interface FishOptions {
    * draw_remote 在入口与提交前各读一次。模型与通道不再从 models.json 的 models.image 选。
    */
   drawRemote?: () => DrawRemoteConfig;
+  /** 统一 ASR 客户端（models.asr 全局独占角色，state.ts 单例）；video 音轨转写消费，缺省 = 音轨分支整体跳过（零 playurl / 零下载 / 零 ASR 请求）。 */
+  asrClient?: AsrClient;
+  /** 视频音轨转写热配置（fish.config.json 的 asr.enabled × video.audioEnabled / video.audioMaxSeconds，热加载）：传函数每次现取；缺省按开启 + 180s。 */
+  videoAsrConfig?: () => { enabled: boolean; maxSeconds: number };
   /** 远程生图适配器（gpt / wan / qwen / gemini 四通道）；缺省用 runDrawRemote 本体，测试注入桩。 */
   drawRemoteRun?: typeof runDrawRemote;
   /** 远程生图异步完成后的宿主投递回调：逐条写入 fish.outbound + outbox 并立即冲刷。 */

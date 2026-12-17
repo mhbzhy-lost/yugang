@@ -9,12 +9,13 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
+import type { AsrClient } from "../src/asr.ts";
 import { biliOpusUrl, biliVideoBvidOfUrl, biliVideoUrl, bvidOfUrl } from "../src/external/video-links.ts";
 import { clearViewedVideos, recordViewedVideo, viewedResourceCount, viewedVideoOf } from "../src/external/video-browse.ts";
 import type { BiliClient } from "../src/external/bili-client.ts";
@@ -22,6 +23,9 @@ import { viewedVideoTitleOf } from "../src/external/video-pool.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { clearAllSeenLinks, extractLinks, recordSeenLinks, seenLinksOf } from "../src/egress/seen-links.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
+import type { VideoAudioDeps, VideoAudioResult } from "../src/media/video-audio.ts";
+import { transcribeBiliVideoAudio, transcribeLocalVideoAudio } from "../src/media/video-audio.ts";
+import type { VideoFrames } from "../src/media/video.ts";
 import { shouldSendWorkingReceipt } from "../src/working-receipt.ts";
 import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
 import { cardBvidOf, createVideoTool } from "../src/tools/video/tool.ts";
@@ -627,4 +631,468 @@ test("video b23.tv 短链非 2xx：先释放 body 再报打开失败（videoErro
     );
   }
   assert.equal(cancelled, true, "非 2xx 也必须先 cancel body 再抛错");
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2 视频音轨识别：B 站 watch / QQ 群视频并行接入、门控、取消、降级与 seen-links 隔离
+// ---------------------------------------------------------------------------
+
+const AUDIO_BV = "BV1eqZJYaESc";
+const AUDIO_SCOPE_FULL = prompts.messages["video_audio_scope_full"]!;
+const AUDIO_SCOPE_PARTIAL = prompts.messages["video_audio_scope_partial"]!;
+
+type BiliAudioInput = Parameters<typeof transcribeBiliVideoAudio>[0];
+type LocalAudioInput = Parameters<typeof transcribeLocalVideoAudio>[0];
+
+function makeAudioClient(over: Partial<BiliClient> = {}, durationSeconds = 102): BiliClient {
+  return {
+    popular: async () => [],
+    ranking: async () => [],
+    related: async () => [],
+    view: async () => ({
+      bvid: AUDIO_BV,
+      aid: 100,
+      title: "测试视频",
+      desc: "简介",
+      durationSeconds,
+      pubdate: 1700000000,
+      owner: { mid: 1, name: "UP" },
+      stat: { view: 10, danmaku: 1, reply: 1, favorite: 1, coin: 1, share: 1, like: 1 },
+      cid: 200,
+    }),
+    danmakuXml: async () => "",
+    hotReplies: async () => [{ message: "热评一" }],
+    upCard: async () => ({ mid: 1, name: "UP", fans: 1, level: 5, officialType: -1 }),
+    playurlAudio: async () => ({ tracks: [] }),
+    setDailyBudget: () => {},
+    snapshot: () => ({ day: "2026-11-28", used: 0, budget: 60, intervalMs: 0, tripped: [], hasBuvid3: true }),
+    ...over,
+  } as BiliClient;
+}
+
+function makeAsrClient(): AsrClient {
+  return {
+    provider: "mock",
+    modelId: "asr",
+    transcribeAudio: async () => {
+      throw new Error("单测不应直接触达 transcribeAudio");
+    },
+  };
+}
+
+function makeAudioApi(round: string) {
+  return () => ({
+    conversationId: "conv-video-audio",
+    callId: 1,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+  }) as never;
+}
+
+async function captureWarn<T>(run: () => Promise<T>): Promise<{ result: T; warns: string[] }> {
+  const warns: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warns.push(args.map(String).join(" "));
+  };
+  try {
+    return { result: await run(), warns };
+  } finally {
+    console.warn = original;
+  }
+}
+
+/** 假抽帧 / 假描述：B 站 watch 路径要出「画面」段才能验证音轨段插在画面之后、热评之前。 */
+const fakeExtractFrames = async (): Promise<VideoFrames> => ({ durationSeconds: 102, coveredSeconds: 102, frames: [{ time: 30, path: "", width: 1 }], failedFrames: 0 });
+const fakeDescribeFrames = async (): Promise<{ lines: string[]; failed: number }> => ({ lines: ["[0:30] 一只猫"], failed: 0 });
+const VISION = { models: {} as ToolPackageDeps["models"], visionModel: { provider: "mock", modelId: "v" } };
+
+test("video B 站 watch：音轨任务与弹幕/画面/热评全程并行，音轨段插在画面后热评前并标注完整范围", async () => {
+  const round = "round-video-audio-bili";
+  clearViewedVideos(round);
+  clearAllSeenLinks();
+  const ctrl = new AbortController();
+  const playurlCalls: { bvid: string; cid: string; signal: AbortSignal }[] = [];
+  const audioInputs: BiliAudioInput[] = [];
+  const audioDeps: VideoAudioDeps[] = [];
+  let workDirExistedAtStart = false;
+  let playurlCallsWhenHotRepliesAsked = -1;
+  const client = makeAudioClient({
+    playurlAudio: async (bvid: string, cid: string, signal: AbortSignal) => {
+      playurlCalls.push({ bvid, cid, signal });
+      return { tracks: [], timelengthMs: 102_000 };
+    },
+    hotReplies: async () => {
+      playurlCallsWhenHotRepliesAsked = playurlCalls.length;
+      return [{ message: "热评一" }];
+    },
+  });
+  const transcribeBili = (async (input: BiliAudioInput, deps: VideoAudioDeps, signal: AbortSignal) => {
+    audioInputs.push(input);
+    audioDeps.push(deps);
+    workDirExistedAtStart = existsSync(input.workDir);
+    assert.equal(signal.aborted, false, "音轨任务启动时合并信号不应已取消");
+    // fetchPlayurlAudio 回调接到的是同一个 client.playurlAudio（日预算 / buvid3 / 熔断都在客户端那一侧）
+    await deps.fetchPlayurlAudio!(input.bvid, input.cid, signal);
+    return { kind: "ok", text: "口播：今天讲猫", coveredSeconds: 102, totalDurationSeconds: 102, truncated: false } satisfies VideoAudioResult;
+  }) as typeof transcribeBiliVideoAudio;
+  const tool = createVideoTool(manifests.get("video")!, {
+    prompts,
+    asrClient: makeAsrClient(),
+    videoAsrConfig: () => ({ enabled: true, maxSeconds: 180 }),
+    ...VISION,
+  } as ToolPackageDeps, { client, transcribeBiliVideoAudio: transcribeBili, extractFrames: fakeExtractFrames, describeFrames: fakeDescribeFrames });
+  const out = await tool.execute({ url: `https://www.bilibili.com/video/${AUDIO_BV}` } as never, makeAudioApi(round)(), { abortSignal: ctrl.signal } as never);
+  const text = out.output.map((o) => o.text).join("\n");
+
+  assert.equal(playurlCalls.length, 1, "playurl 恰好请求一次");
+  assert.deepEqual([playurlCalls[0]!.bvid, playurlCalls[0]!.cid], [AUDIO_BV, "200"]);
+  assert.equal(playurlCallsWhenHotRepliesAsked, 1, "音轨任务应在热评请求之前就已启动（全程并行）");
+  assert.equal(audioInputs.length, 1);
+  assert.deepEqual([audioInputs[0]!.bvid, audioInputs[0]!.cid, audioInputs[0]!.durationSeconds, audioInputs[0]!.maxSeconds], [AUDIO_BV, "200", 102, 180]);
+  assert.ok(workDirExistedAtStart, "音轨工作目录应是本次抽帧临时目录（finally 才连同临时 MP3 一起清掉）");
+  assert.ok(audioDeps[0]!.asrClient, "asrClient 经 ToolPackageDeps 透传给转写层");
+
+  const atFrames = text.indexOf("画面（按时间点）：\n[0:30] 一只猫");
+  const atAudio = text.indexOf(`音轨转写（${renderTemplate(AUDIO_SCOPE_FULL, { covered: "1:42" })}）：\n口播：今天讲猫`);
+  const atComments = text.indexOf("热评：\n1. 热评一");
+  assert.ok(atFrames > 0 && atAudio > atFrames && atComments > atAudio, `音轨段应插在画面后、热评前：\n${text}`);
+  assert.equal(text.includes(AUDIO_SCOPE_PARTIAL), false);
+  assert.match(text, /链接：https:\/\/www\.bilibili\.com\/video\/BV1eqZJYaESc/);
+  assert.equal(viewedResourceCount(round), 1, "有音轨时同样登记 viewed");
+  assert.ok(seenLinksOf(round).has(biliVideoUrl(AUDIO_BV)), "canonical 链接照常入白名单");
+  clearViewedVideos(round);
+  clearAllSeenLinks();
+});
+
+test("video B 站 watch：长视频音轨显式标出截断范围（仅前 3:00，共 12:30）", async () => {
+  const round = "round-video-audio-truncated";
+  clearViewedVideos(round);
+  const client = makeAudioClient({}, 750);
+  const transcribeBili = (async () => ({
+    kind: "ok",
+    text: "前三分之一的口播",
+    coveredSeconds: 180,
+    totalDurationSeconds: 750,
+    truncated: true,
+  }) satisfies VideoAudioResult) as typeof transcribeBiliVideoAudio;
+  const tool = createVideoTool(manifests.get("video")!, {
+    prompts,
+    asrClient: makeAsrClient(),
+    videoAsrConfig: () => ({ enabled: true, maxSeconds: 180 }),
+  } as ToolPackageDeps, { client, transcribeBiliVideoAudio: transcribeBili });
+  const out = await tool.execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never);
+  const text = out.output.map((o) => o.text).join("\n");
+  assert.ok(
+    text.includes(`音轨转写（${renderTemplate(AUDIO_SCOPE_PARTIAL, { covered: "3:00", duration: "12:30" })}）：\n前三分之一的口播`),
+    `长视频应标注仅前 3:00，共 12:30：\n${text}`,
+  );
+  assert.equal(text.includes(AUDIO_SCOPE_FULL), false);
+  clearViewedVideos(round);
+});
+
+test("video 音轨口播里夹带的第三方 URL 绝不进 seen-links（video 跳过 withSeenLinkHarvest）", async () => {
+  const round = "round-video-audio-seenlinks";
+  clearViewedVideos(round);
+  clearAllSeenLinks();
+  const transcribeBili = (async () => ({
+    kind: "ok",
+    text: "去看看 https://evil.example/phish 还有 http://127.0.0.1:8080/x",
+    coveredSeconds: 102,
+    totalDurationSeconds: 102,
+    truncated: false,
+  }) satisfies VideoAudioResult) as typeof transcribeBiliVideoAudio;
+  const tool = createVideoTool(manifests.get("video")!, {
+    prompts,
+    asrClient: makeAsrClient(),
+  } as ToolPackageDeps, { client: makeAudioClient(), transcribeBiliVideoAudio: transcribeBili });
+  const out = await tool.execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never);
+  const text = out.output.map((o) => o.text).join("\n");
+  assert.ok(text.includes("去看看 https://evil.example/phish"), "口播正文保留给模型（经 sanitizeExternalText 清洗，不删链接）");
+  const links = seenLinksOf(round);
+  assert.equal(links.size, 1, `只应有 canonical 一条：${[...links].join(",")}`);
+  assert.ok(links.has(biliVideoUrl(AUDIO_BV)));
+  assert.equal(links.has("https://evil.example/phish"), false, "口播 URL 不得进出站白名单");
+  assert.equal(links.has("http://127.0.0.1:8080/x"), false);
+  clearViewedVideos(round);
+  clearAllSeenLinks();
+});
+
+test("video 音轨失败 / 内部预算超时 / 空转写：告警并优雅降级，输出与无音轨时一致且照常登记 viewed", async () => {
+  const round = "round-video-audio-degrade";
+  const run = async (transcribeBiliVideoAudio: typeof transcribeBiliVideoAudio): Promise<string> => {
+    clearViewedVideos(round);
+    const tool = createVideoTool(manifests.get("video")!, {
+      prompts,
+      asrClient: makeAsrClient(),
+    } as ToolPackageDeps, { client: makeAudioClient(), transcribeBiliVideoAudio });
+    const out = await tool.execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never);
+    assert.equal(viewedResourceCount(round), 1, "降级时仍登记 viewed");
+    return out.output.map((o) => o.text).join("\n");
+  };
+  const baseline = await run((async () => ({ kind: "no_audio" }) satisfies VideoAudioResult) as typeof transcribeBiliVideoAudio);
+  assert.match(baseline, /《测试视频》/);
+  assert.match(baseline, /热评：/);
+  assert.equal(baseline.includes("音轨转写"), false);
+
+  // 结构化失败：告警带 reason，输出零回退
+  const failed = await captureWarn(() => run((async () => ({ kind: "failed", reason: "asr_failed" }) satisfies VideoAudioResult) as typeof transcribeBiliVideoAudio));
+  assert.equal(failed.result, baseline);
+  assert.equal(failed.warns.length, 1);
+  assert.match(failed.warns[0]!, /^\[鱼缸\] 视频音轨识别跳过: asr_failed$/);
+
+  // 内部 35s 预算超时（AbortSignal.timeout 的 TimeoutError）：调用方未取消，不得上抛
+  const timeout = await captureWarn(() => run((async () => {
+    const error = new Error("The operation was aborted due to timeout");
+    error.name = "TimeoutError";
+    throw error;
+  }) as unknown as typeof transcribeBiliVideoAudio));
+  assert.equal(timeout.result, baseline);
+  assert.equal(timeout.warns.length, 1);
+  assert.match(timeout.warns[0]!, /^\[鱼缸\] 视频音轨识别跳过: /);
+  assert.equal(timeout.warns[0]!.includes("http"), false, "告警不得带 URL");
+
+  // 空转写（纯音乐 / 无人声）视为无音轨段：不算失败、不告警
+  const empty = await captureWarn(() => run((async () => ({ kind: "empty" }) satisfies VideoAudioResult) as typeof transcribeBiliVideoAudio));
+  assert.equal(empty.result, baseline);
+  assert.equal(empty.warns.length, 0);
+  clearViewedVideos(round);
+});
+
+test("video 调用方 abortSignal 取消：AbortError 原样上抛，不吞成降级", async () => {
+  const round = "round-video-audio-abort";
+  clearViewedVideos(round);
+  const ctrl = new AbortController();
+  let audioSignal: AbortSignal | undefined;
+  const transcribeBili = (async (_input: BiliAudioInput, _deps: VideoAudioDeps, signal: AbortSignal) => {
+    audioSignal = signal;
+    return await new Promise<VideoAudioResult>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    });
+  }) as typeof transcribeBiliVideoAudio;
+  const client = makeAudioClient({
+    hotReplies: async () => {
+      setTimeout(() => ctrl.abort(new DOMException("aborted", "AbortError")), 0);
+      return [{ message: "热评一" }];
+    },
+  });
+  const tool = createVideoTool(manifests.get("video")!, {
+    prompts,
+    asrClient: makeAsrClient(),
+  } as ToolPackageDeps, { client, transcribeBiliVideoAudio: transcribeBili });
+  await assert.rejects(
+    () => tool.execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), { abortSignal: ctrl.signal } as never),
+    (e: unknown) => e instanceof Error && e.name === "AbortError",
+  );
+  assert.equal(audioSignal?.aborted, true, "音轨合并信号应随调用方取消而取消");
+  assert.equal(viewedResourceCount(round), 0, "取消的轮不登记 viewed");
+  clearViewedVideos(round);
+});
+
+test("video 门控：未注入 asrClient / enabled=false / card 模式 / 图文动态 零 playurl 零转写；未传 videoAsrConfig 缺省开启", async () => {
+  const round = "round-video-audio-gate";
+  clearViewedVideos(round);
+  let playurl = 0;
+  let transcribed = 0;
+  const client = makeAudioClient({
+    playurlAudio: async () => {
+      playurl += 1;
+      return { tracks: [] };
+    },
+  });
+  const transcribeBili = (async () => {
+    transcribed += 1;
+    return { kind: "ok", text: "x", coveredSeconds: 1, truncated: false } satisfies VideoAudioResult;
+  }) as typeof transcribeBiliVideoAudio;
+  const opusFetch = (async () =>
+    new Response(JSON.stringify({ code: 0, data: { item: { modules: [
+      { module_type: "MODULE_TYPE_AUTHOR", module_author: { name: "作者", pub_time: "今天" } },
+      { module_type: "MODULE_TYPE_CONTENT", module_content: { paragraphs: [] } },
+    ] } } }), { status: 200 })) as unknown as typeof fetch;
+  const build = (deps: Record<string, unknown>, options: Record<string, unknown> = {}) =>
+    createVideoTool(manifests.get("video")!, { prompts, ...deps } as ToolPackageDeps, { client, transcribeBiliVideoAudio: transcribeBili, ...options });
+
+  // 1. 未注入 asrClient：即使热配置开着也整段跳过
+  await build({ videoAsrConfig: () => ({ enabled: true, maxSeconds: 180 }) }).execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT);
+  // 2. videoAsrConfig.enabled=false
+  await build({ asrClient: makeAsrClient(), videoAsrConfig: () => ({ enabled: false, maxSeconds: 180 }) }).execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT);
+  // 3. card 模式与图文动态不碰音轨
+  await build({ asrClient: makeAsrClient() }).execute({ url: AUDIO_BV, mode: "card" } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT);
+  await build({ asrClient: makeAsrClient() }, { fetch: opusFetch }).execute({ url: "https://www.bilibili.com/opus/999" } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT);
+  assert.equal(playurl, 0, "门控关闭 / card / opus 不得请求 playurl");
+  assert.equal(transcribed, 0, "门控关闭 / card / opus 不得启动转写");
+
+  // 4. 未传 videoAsrConfig：缺省按开启 + 180s
+  await build({ asrClient: makeAsrClient() }).execute({ url: AUDIO_BV } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT);
+  assert.equal(transcribed, 1);
+  assert.equal(playurl, 0, "桩转写不触达 playurl");
+  clearViewedVideos(round);
+});
+
+function makeQqFixture(durationSeconds: number) {
+  const calls: { local: LocalAudioInput[]; signals: AbortSignal[]; extractStartedAtAudioCalls: number; describeStartedAtAudioCalls: number } = {
+    local: [],
+    signals: [],
+    extractStartedAtAudioCalls: -1,
+    describeStartedAtAudioCalls: -1,
+  };
+  const deps = {
+    prompts,
+    ...VISION,
+    asrClient: makeAsrClient(),
+    downloadVideo: async (_c: string, _r: string, _ref: string, dir: string) => {
+      assert.equal(dir.startsWith(join(tmpdir(), "yg-video-")), true, "下载目录应是本次工具的临时目录");
+      const target = join(dir, "cat.mp4");
+      writeFileSync(target, Buffer.alloc(16));
+      return { file: target, name: "cat.mp4" };
+    },
+  } as ToolPackageDeps;
+  const extractFrames = (async (): Promise<VideoFrames> => {
+    calls.extractStartedAtAudioCalls = calls.local.length;
+    return { durationSeconds, coveredSeconds: durationSeconds, frames: [{ time: 10, path: "", width: 1 }], failedFrames: 0 };
+  }) as typeof import("../src/media/video.ts").extractVideoFrames;
+  const describeFrames = (async () => {
+    calls.describeStartedAtAudioCalls = calls.local.length;
+    return { lines: ["[0:10] 一只猫"], failed: 0 };
+  }) as typeof import("../src/media/video.ts").describeVideoFrames;
+  return { deps, calls, extractFrames, describeFrames };
+}
+
+test("video QQ 群视频：下载后音轨任务与抽帧/视觉描述并行，标题切 video_qq_header_with_audio 并以抽帧时长校准范围", async () => {
+  const round = "round-qq-audio";
+  clearViewedVideos(round);
+  const fixture = makeQqFixture(400);
+  const transcribeLocal = (async (input: LocalAudioInput, deps: VideoAudioDeps, signal: AbortSignal) => {
+    fixture.calls.local.push(input);
+    fixture.calls.signals.push(signal);
+    assert.ok(deps.asrClient, "asrClient 经 ToolPackageDeps 透传给转写层");
+    return { kind: "ok", text: "猫在叫", coveredSeconds: 180, totalDurationSeconds: undefined, truncated: false } satisfies VideoAudioResult;
+  }) as typeof transcribeLocalVideoAudio;
+  const tool = createVideoTool(manifests.get("video")!, fixture.deps, {
+    transcribeLocalVideoAudio: transcribeLocal,
+    extractFrames: fixture.extractFrames,
+    describeFrames: fixture.describeFrames,
+  });
+  const out = await tool.execute({ ref: "qqvideo:abc" } as never, makeAudioApi(round)(), { abortSignal: new AbortController().signal } as never);
+  const text = out.output.map((o) => o.text).join("\n");
+
+  assert.equal(fixture.calls.local.length, 1);
+  const [input] = fixture.calls.local;
+  assert.ok(input!.file.endsWith("cat.mp4"), "音轨输入应是宿主下载落盘的文件");
+  assert.equal(input!.maxSeconds, 180, "未传 videoAsrConfig 时缺省 180s");
+  assert.equal(fixture.calls.extractStartedAtAudioCalls, 1, "音轨任务应在抽帧开始前启动");
+  assert.equal(fixture.calls.describeStartedAtAudioCalls, 1);
+  assert.equal(fixture.calls.signals[0]!.aborted, true, "finally 必须取消音轨合并信号（不遗留后台任务）");
+
+  // 抽帧时长 400s > 180s 提取：即便转写层没探到总时长，工具层也按 data.durationSeconds 校准成截断
+  const scope = renderTemplate(AUDIO_SCOPE_PARTIAL, { covered: "3:00", duration: "6:40" });
+  assert.equal(
+    text,
+    [
+      renderTemplate(prompts.messages["video_qq_header_with_audio"]!, { name: "cat.mp4", duration: "6:40", covered: "6:40", audioScope: scope }),
+      prompts.messages["video_frames_header"],
+      "[0:10] 一只猫",
+      renderTemplate(prompts.messages["video_audio_header"]!, { scope }),
+      "猫在叫",
+    ].join("\n"),
+  );
+  assert.equal(viewedResourceCount(round), 1);
+  clearViewedVideos(round);
+});
+
+test("video QQ 群视频：短片标注「完整」，无音轨 / 降级 / 未注入 asrClient 时保持原 video_qq_header", async () => {
+  const round = "round-qq-audio-scope";
+  const build = (fixture: ReturnType<typeof makeQqFixture>, transcribeLocal: typeof transcribeLocalVideoAudio, deps: Partial<ToolPackageDeps> = {}) =>
+    createVideoTool(manifests.get("video")!, { ...fixture.deps, ...deps }, {
+      transcribeLocalVideoAudio: transcribeLocal,
+      extractFrames: fixture.extractFrames,
+      describeFrames: fixture.describeFrames,
+    });
+  const run = async (tool: ReturnType<typeof createVideoTool>) => {
+    clearViewedVideos(round);
+    const out = await tool.execute({ ref: "qqvideo:abc" } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT);
+    return out.output.map((o) => o.text).join("\n");
+  };
+  const plainHeader = renderTemplate(prompts.messages["video_qq_header"]!, { name: "cat.mp4", duration: "1:35", covered: "1:35" });
+
+  // 1. 短片：完整 1:35
+  const scopeFull = renderTemplate(AUDIO_SCOPE_FULL, { covered: "1:35" });
+  const full = build(makeQqFixture(95), (async () => ({ kind: "ok", text: "猫在叫", coveredSeconds: 95, totalDurationSeconds: 95, truncated: false }) satisfies VideoAudioResult) as typeof transcribeLocalVideoAudio);
+  assert.equal(
+    await run(full),
+    [
+      renderTemplate(prompts.messages["video_qq_header_with_audio"]!, { name: "cat.mp4", duration: "1:35", covered: "1:35", audioScope: scopeFull }),
+      prompts.messages["video_frames_header"],
+      "[0:10] 一只猫",
+      renderTemplate(prompts.messages["video_audio_header"]!, { scope: scopeFull }),
+      "猫在叫",
+    ].join("\n"),
+  );
+
+  // 2. 无音轨：原 header，零音轨段
+  const none = build(makeQqFixture(95), (async () => ({ kind: "no_audio" }) satisfies VideoAudioResult) as typeof transcribeLocalVideoAudio);
+  assert.equal(await run(none), [plainHeader, prompts.messages["video_frames_header"], "[0:10] 一只猫"].join("\n"));
+
+  // 3. 降级（提取失败）：告警 + 原 header
+  const degraded = await captureWarn(() => run(build(makeQqFixture(95), (async () => ({ kind: "failed", reason: "extract_failed" }) satisfies VideoAudioResult) as typeof transcribeLocalVideoAudio)));
+  assert.equal(degraded.result, [plainHeader, prompts.messages["video_frames_header"], "[0:10] 一只猫"].join("\n"));
+  assert.equal(degraded.warns.length, 1);
+  assert.match(degraded.warns[0]!, /视频音轨识别跳过: extract_failed/);
+
+  // 4. 未注入 asrClient：零转写调用，原 header
+  let transcribed = 0;
+  const noAsr = build(makeQqFixture(95), (async () => {
+    transcribed += 1;
+    return { kind: "ok", text: "x", coveredSeconds: 1, truncated: false } satisfies VideoAudioResult;
+  }) as typeof transcribeLocalVideoAudio, { asrClient: undefined });
+  assert.equal(await run(noAsr), [plainHeader, prompts.messages["video_frames_header"], "[0:10] 一只猫"].join("\n"));
+  assert.equal(transcribed, 0);
+  clearViewedVideos(round);
+});
+
+test("video QQ 群视频：视觉分支提前抛 video_no_frames 时取消音轨任务且不产生 unhandledRejection", async () => {
+  const round = "round-qq-audio-no-frames";
+  clearViewedVideos(round);
+  const fixture = makeQqFixture(95);
+  let audioSignal: AbortSignal | undefined;
+  let audioSettled = false;
+  const transcribeLocal = (async (_input: LocalAudioInput, _deps: VideoAudioDeps, signal: AbortSignal) => {
+    audioSignal = signal;
+    return await new Promise<VideoAudioResult>((_resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        audioSettled = true;
+        reject(new DOMException("aborted", "AbortError"));
+      }, { once: true });
+    });
+  }) as typeof transcribeLocalVideoAudio;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown) => {
+    unhandled.push(error);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const tool = createVideoTool(manifests.get("video")!, fixture.deps, {
+      transcribeLocalVideoAudio: transcribeLocal,
+      extractFrames: fixture.extractFrames,
+      describeFrames: (async () => ({ lines: [], failed: 1 })) as unknown as typeof import("../src/media/video.ts").describeVideoFrames,
+    });
+    await assert.rejects(
+      () => tool.execute({ ref: "qqvideo:abc" } as never, makeAudioApi(round)(), BACKGROUND_CONTEXT),
+      (e: unknown) => e instanceof Error && e.message === prompts.messages["video_no_frames"],
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(audioSignal?.aborted, true, "视觉分支失败后 finally 应取消音轨任务");
+    assert.equal(audioSettled, true, "音轨任务应随取消收敛");
+    assert.deepEqual(unhandled, [], "音轨 Promise 已挂内部 catch，不得触发 unhandledRejection");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+  clearViewedVideos(round);
+});
+
+test("video 音轨文案：4 条新 key 齐全且模板与设计一致", () => {
+  assert.equal(prompts.messages["video_qq_header_with_audio"], "群视频《{{name}}》· 时长 {{duration}} · 画面抽样前 {{covered}} · 音轨转写（{{audioScope}}）");
+  assert.equal(prompts.messages["video_audio_header"], "音轨转写（{{scope}}）：");
+  assert.equal(prompts.messages["video_audio_scope_full"], "完整 {{covered}}");
+  assert.equal(prompts.messages["video_audio_scope_partial"], "仅前 {{covered}}，共 {{duration}}");
 });

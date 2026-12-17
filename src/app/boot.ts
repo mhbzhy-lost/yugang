@@ -39,6 +39,7 @@ import {
   chatlog,
   config,
   conversationDrainable,
+  asrClient,
   ctx,
   drainLoop,
   drawRemoteAbort,
@@ -231,6 +232,13 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       drawEnabled: () => fishConfig().config.drawEnabled,
       drawBackend: () => fishConfig().config.drawBackend,
       drawMainBackend: () => fishConfig().config.drawMainBackend,
+      // 视频音轨转写（2026-12 Phase 2）：ASR 客户端单例（models.asr 缺角色则不注入 = 整段跳过）+ 热配置门控
+      //（models.asr 凭据 × asr.enabled × video.audioEnabled 每次现读，audioMaxSeconds 由 fish-config 校验为 15–300 整数）
+      ...(asrClient ? { asrClient } : {}),
+      videoAsrConfig: () => ({
+        enabled: Boolean(modelSelection.asr?.apiKey) && fishConfig().config.asr.enabled && fishConfig().config.video.audioEnabled,
+        maxSeconds: fishConfig().config.video.audioMaxSeconds,
+      }),
       uncensoredModels: () => uncensoredModelsAtBoot,
       ttsOf: (conversationId) => {
         const chatKey = chatKeyFor(conversationId);

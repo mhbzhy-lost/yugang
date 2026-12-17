@@ -49,7 +49,18 @@ import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { loadFishConfig } from "../../fish-config.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { describeImage, type DescribeDeps } from "../../media/describe.ts";
-import { extractVideoFrames, describeVideoFrames, pickVideoTimestamps, videoTime } from "../../media/video.ts";
+import { extractVideoFrames, describeVideoFrames, pickVideoTimestamps, videoTime, type VideoFrames } from "../../media/video.ts";
+import {
+  computeVideoAudioCoverage,
+  transcribeBiliVideoAudio,
+  transcribeLocalVideoAudio,
+  videoAudioExtractSeconds,
+  VIDEO_AUDIO_BUDGET_MS,
+  VIDEO_AUDIO_DEFAULT_MAX_SECONDS,
+  VIDEO_AUDIO_MAX_CHARS,
+  type VideoAudioDeps,
+  type VideoAudioResult,
+} from "../../media/video-audio.ts";
 import { buildBiliVideoReport } from "../bili_video/tool.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
@@ -155,12 +166,56 @@ export function cardBvidOf(target: string): string | undefined {
   return biliVideoBvidOfUrl(trimmed);
 }
 
+/** createVideoTool 的注入点（缺省全是真实实现）：单测据此确定性地驱动 QQ 群视频并行路径与音轨分支。 */
+export interface VideoToolOptions {
+  fetch?: typeof fetch;
+  client?: BiliClient;
+  /** 视频音轨转写实现（src/media/video-audio.ts 本体）。 */
+  transcribeLocalVideoAudio?: typeof transcribeLocalVideoAudio;
+  transcribeBiliVideoAudio?: typeof transcribeBiliVideoAudio;
+  /** 抽帧 / 逐帧描述实现（src/media/video.ts 本体）。 */
+  extractFrames?: typeof extractVideoFrames;
+  describeFrames?: typeof describeVideoFrames;
+}
+
+/** 音轨分支句柄：promise 永不 reject（视觉分支提前抛错也不会 unhandledRejection）；cancel 由 finally 调用。 */
+interface VideoAudioTask {
+  promise: Promise<VideoAudioResult | undefined>;
+  cancel: () => void;
+}
+
+type VideoAudioOk = Extract<VideoAudioResult, { kind: "ok" }>;
+
+/** 告警只留短语：绝不带 URL（playurl 音轨地址是 B 站 CDN 签名链接）或凭据。 */
+function describeAudioError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.replace(/https?:\/\/\S+/gi, "[url]").slice(0, 120);
+}
+
+/** 音轨段：范围文案按截断与否二选一（完整 M:SS / 仅前 M:SS，共 M:SS），正文再过一遍 sanitizeExternalText（双重清洗）。 */
+function renderVideoAudio(audio: VideoAudioOk, messages: ToolPackageDeps["prompts"]["messages"]): { scope: string; header: string; text: string } {
+  const scope = audio.truncated && audio.totalDurationSeconds !== undefined
+    ? renderTemplate(messages["video_audio_scope_partial"] ?? "", { covered: videoTime(audio.coveredSeconds), duration: videoTime(audio.totalDurationSeconds) })
+    : renderTemplate(messages["video_audio_scope_full"] ?? "", { covered: videoTime(audio.coveredSeconds) });
+  return {
+    scope,
+    header: renderTemplate(messages["video_audio_header"] ?? "", { scope }),
+    text: sanitizeExternalText(audio.text, { maxLen: VIDEO_AUDIO_MAX_CHARS }),
+  };
+}
+
 export function createVideoTool(
   manifest: ToolManifest,
   deps: ToolPackageDeps,
-  options: { fetch?: typeof fetch; client?: BiliClient } = {},
+  options: VideoToolOptions = {},
 ): ToolRegistration {
   const doFetch = options.fetch ?? fetch;
+  const transcribeLocalVideoAudioImpl = options.transcribeLocalVideoAudio ?? transcribeLocalVideoAudio;
+  const transcribeBiliVideoAudioImpl = options.transcribeBiliVideoAudio ?? transcribeBiliVideoAudio;
+  const extractFramesImpl = options.extractFrames ?? extractVideoFrames;
+  const describeFramesImpl = options.describeFrames ?? describeVideoFrames;
+  /** 热配置每次现读：fish.config.json 的 video.audioMaxSeconds（宿主校验为 15–300 整数），缺省 180s。 */
+  const audioMaxSeconds = (): number => deps.videoAsrConfig?.().maxSeconds ?? VIDEO_AUDIO_DEFAULT_MAX_SECONDS;
   const timeoutMs = 20_000;
   const maxMinutes = 30;
   const qqErrors: Record<string, string> = {
@@ -178,6 +233,38 @@ export function createVideoTool(
   const mergedSignal = (signal?: AbortSignal): AbortSignal => {
     const timeout = AbortSignal.timeout(timeoutMs);
     return signal ? AbortSignal.any([timeout, signal]) : timeout;
+  };
+
+  /**
+   * 音轨分支（2026-12 Phase 2）：与画面 / 弹幕 / 热评并行。门控 = 宿主注入了 asrClient 且 videoAsrConfig().enabled
+   *（asr.enabled × video.audioEnabled，宿主侧判定）。返回的 promise 永不 reject：视觉分支提前抛错时不会 unhandledRejection；
+   * 调用方取消由主流程自己的 throwIfAborted 检查点原样抛 AbortError，音频内部 35s 预算超时或下载 / 提取 / 转写失败
+   * 只打一行脱敏告警并降级为省略音轨段，绝不拖垮画面 / 元信息。
+   */
+  const startVideoAudioTask = (
+    callerSignal: AbortSignal | undefined,
+    run: (audioDeps: VideoAudioDeps, signal: AbortSignal) => Promise<VideoAudioResult>,
+    client: BiliClient,
+  ): VideoAudioTask => {
+    const asrClient = deps.asrClient;
+    if (!asrClient || deps.videoAsrConfig?.().enabled === false) return { promise: Promise.resolve(undefined), cancel: () => {} };
+    const audioAbort = new AbortController();
+    const audioSignal = AbortSignal.any([audioAbort.signal, AbortSignal.timeout(VIDEO_AUDIO_BUDGET_MS), ...(callerSignal ? [callerSignal] : [])]);
+    // playurl 清单经同一个 client.playurlAudio：计 video 日预算、带 buvid3、同端点冷却与 -412/-352 熔断一条不少
+    const audioDeps: VideoAudioDeps = { asrClient, fetchPlayurlAudio: (bvid, cid, signal) => client.playurlAudio(bvid, cid, signal) };
+    const promise = run(audioDeps, audioSignal).then(
+      (result) => {
+        if (result.kind === "ok" && result.text.trim().length > 0) return result;
+        if (result.kind === "failed") console.warn("[鱼缸] 视频音轨识别跳过:", result.reason);
+        return undefined;
+      },
+      (error: unknown) => {
+        // 调用方已取消：主流程会在自己的检查点原样抛 AbortError，这里只需保证不遗留未处理的 rejection
+        if (!callerSignal?.aborted) console.warn("[鱼缸] 视频音轨识别跳过:", describeAudioError(error));
+        return undefined;
+      },
+    );
+    return { promise, cancel: () => audioAbort.abort() };
   };
 
   async function getJson(url: string, signal?: AbortSignal): Promise<any> {
@@ -314,16 +401,38 @@ export function createVideoTool(
       const client = options.client ?? getBiliClient();
       const tmp = mkdtempSync(join(tmpdir(), "yg-video-"));
       activeVideoTemps.add(tmp);
+      let audioTask: VideoAudioTask | undefined;
       try {
         if (args.ref !== undefined) {
           const source = await deps.downloadVideo!(String(api.conversationId), String(round), raw, tmp, signal);
-          const data = await extractVideoFrames({ kind: "local", file: source.file }, tmp, signal);
-          const described = await describeVideoFrames(vision, data, signal);
+          // 音轨与抽帧 / 视觉描述并行（2026-12 Phase 2）：下载落盘后立刻启动，finally 统一取消，绝不遗留孤儿 ffmpeg 或后台请求
+          audioTask = startVideoAudioTask(
+            signal,
+            (audioDeps, audioSignal) => transcribeLocalVideoAudioImpl({ file: source.file, maxSeconds: audioMaxSeconds(), workDir: tmp }, audioDeps, audioSignal),
+            client,
+          );
+          const data = await extractFramesImpl({ kind: "local", file: source.file }, tmp, signal);
+          const described = await describeFramesImpl(vision, data, signal);
           if (!described.lines.length) throw new Error("video_no_frames");
-          const head = renderTemplate(deps.prompts.messages["video_qq_header"], { name: source.name, duration: videoTime(data.durationSeconds), covered: videoTime(data.coveredSeconds) });
+          const audio = await audioTask.promise;
+          const duration = videoTime(data.durationSeconds);
+          const covered = videoTime(data.coveredSeconds);
+          let head = renderTemplate(deps.prompts.messages["video_qq_header"], { name: source.name, duration, covered });
+          let audioLines: string[] = [];
+          if (audio) {
+            // 总时长与 truncated 以抽帧结果（data.durationSeconds）统一口径：转写层没探到总时长时也能标出「仅前 X，共 Y」
+            const { extractSeconds } = videoAudioExtractSeconds(audioMaxSeconds());
+            const rendered = renderVideoAudio(
+              { ...audio, ...computeVideoAudioCoverage({ extractSeconds, knownDurationSeconds: data.durationSeconds, asrDurationSeconds: audio.coveredSeconds }) },
+              deps.prompts.messages,
+            );
+            head = renderTemplate(deps.prompts.messages["video_qq_header_with_audio"], { name: source.name, duration, covered, audioScope: rendered.scope });
+            audioLines = [rendered.header, rendered.text];
+          }
           const text = [head, deps.prompts.messages["video_frames_header"], ...described.lines,
             ...(described.failed ? [deps.prompts.messages["video_partial"]] : []),
             ...(data.durationSeconds > data.coveredSeconds ? [renderTemplate(deps.prompts.messages["video_truncated"], { minutes: String(maxMinutes) })] : []),
+            ...audioLines,
           ].join("\n");
           signal?.throwIfAborted();
           recordVideoResource(round, `qq:${raw}`);
@@ -410,6 +519,14 @@ export function createVideoTool(
         const cid = d.cid !== undefined ? String(d.cid) : "";
         const capSeconds = Math.min(duration, maxMinutes * 60);
         const truncated = duration > capSeconds + 5;
+        // 音轨与弹幕 / 画面 / 热评全程并行（2026-12 Phase 2）：拿到 cid 即启动，finally 统一取消
+        if (cid) {
+          audioTask = startVideoAudioTask(
+            signal,
+            (audioDeps, audioSignal) => transcribeBiliVideoAudioImpl({ bvid: bv, cid, durationSeconds: duration, maxSeconds: audioMaxSeconds(), workDir: tmp }, audioDeps, audioSignal),
+            client,
+          );
+        }
 
         const head = [
           `《${sanitizeExternalText(d.title, { maxLen: 60 })}》`,
@@ -445,8 +562,8 @@ export function createVideoTool(
         let framesText = "";
         if (vision.models && vision.visionModel && cid) {
           try {
-            const data = await extractVideoFrames({ kind: "bilibili", bvid: bv, cid, timestamps: pickVideoTimestamps(danmaku, capSeconds) }, tmp, signal);
-            const described = await describeVideoFrames(vision, data, signal);
+            const data = await extractFramesImpl({ kind: "bilibili", bvid: bv, cid, timestamps: pickVideoTimestamps(danmaku, capSeconds) }, tmp, signal);
+            const described = await describeFramesImpl(vision, data, signal);
             if (described.lines.length > 0) framesText = "\n" + deps.prompts.messages["video_frames_header"] + "\n" + described.lines.join("\n");
           } catch (error) {
             if (isAbortOrCancelled(error, signal)) throw error;
@@ -470,7 +587,14 @@ export function createVideoTool(
           // 评论区拿不到不影响
         }
 
-        const text = [head.join("\n"), danmakuText, framesText, comments].filter((s) => s.length > 0).join("\n");
+        // 音轨段（有则插在画面后、热评前；无则输出与改动前完全一致）
+        let audioText = "";
+        const audio = await audioTask?.promise;
+        if (audio) {
+          const rendered = renderVideoAudio(audio, deps.prompts.messages);
+          audioText = `\n${rendered.header}\n${rendered.text}`;
+        }
+        const text = [head.join("\n"), danmakuText, framesText, audioText, comments].filter((s) => s.length > 0).join("\n");
         // 实际成功观看后才登记：viewed 绑定当前轮（宿主 settle 时整份清掉），
         // 清洗后的标题进轮内缓存供 say_words 分享事务写池；失败路径（上面 catch）不登记，
         // opus 图文动态没有 BV 同样不登记
@@ -493,6 +617,7 @@ export function createVideoTool(
         }
         throw new Error(videoErrorText(raw, error, deps.prompts.messages));
       } finally {
+        audioTask?.cancel();
         activeVideoTemps.delete(tmp);
         try {
           rmSync(tmp, { recursive: true, force: true });
