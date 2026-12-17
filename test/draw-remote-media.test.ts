@@ -14,14 +14,16 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
+import { LiveDoc } from "@earendil-works/pi-durable";
 import { createProxyFetch } from "../src/media/proxy-fetch.ts";
 import { generateGptImages } from "../src/media/gpt-image.ts";
 import { generateWanImage } from "../src/media/wan-image.ts";
@@ -33,11 +35,17 @@ import {
   generateGeminiImage,
   preflightDrawRemote,
   runDrawRemote,
+  validateDrawRemoteInput,
   type DrawRemoteAspectRatio,
   type DrawRemoteRunRequest,
   type DrawRemoteStageEvent,
   type GeminiImageRequest,
 } from "../src/media/draw-remote/index.ts";
+import { DRAW_REMOTE_DEFAULTS } from "../src/fish-config.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import { createDrawRemoteTool } from "../src/tools/draw_remote/tool.ts";
 
 // ---------- 样本字节 ----------
 
@@ -1869,4 +1877,69 @@ test("加固：gpt-image / wan-image / gemini 第 2 张失败时回滚删除第 
     }),
   );
   assert.equal(gemCancelled, true);
+});
+
+// ---------- 工具层参考图围栏（src/tools/draw_remote/tool.ts） ----------
+
+test("draw_remote 工具层参考图围栏对齐 draw / qwen_draw：相对路径只认 inbound/ 与 gen/，browser/ / meme-inbox/ / sandbox/ 等一律 bad_ref 且不进后台（F-5f844a750980）", async (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-draw-remote-fence-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  for (const dir of ["inbound", "gen", "browser", "meme-inbox", "sandbox", "memes", "inbound-old"]) {
+    mkdirSync(join(mediaRoot, dir), { recursive: true });
+    writeFileSync(join(mediaRoot, dir, "ok.png"), PNG);
+  }
+  const prompts = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url)));
+  const manifests = loadToolManifests(fileURLToPath(new URL("../src/tools/", import.meta.url)), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+
+  const calls: DrawRemoteRunRequest[] = [];
+  const settled: unknown[] = [];
+  const tool = createDrawRemoteTool(manifests.get("draw_remote")!, {
+    prompts,
+    mediaRoot,
+    drawRemote: () => DRAW_REMOTE_DEFAULTS,
+    drawRemotePreflight: (req) => validateDrawRemoteInput(req.provider, req.prompt, req.imagesCount),
+    drawRemoteRun: async (request) => {
+      calls.push(request);
+      request.onSubmitted?.();
+      return { provider: request.provider, model: request.model, files: ["1-fence.png"] };
+    },
+    deliverDrawRemote: async () => {},
+    modelsPath: join(mediaRoot, "models.json"),
+    onDrawRemoteSettled: (event) => {
+      settled.push(event);
+    },
+  });
+  const api = (conversationId: string) => ({
+    conversationId,
+    callId: `call-${conversationId}`,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [1] } } : undefined),
+    commit: async () => {
+      throw new Error("测试桩：异步 draw_remote 不得复用工具 api.commit");
+    },
+  }) as never;
+  const text = (result: unknown) => ((result as { output?: Array<{ text: string }> })?.output ?? []).map((item) => item.text).join("");
+  const badRef = (ref: string) => (error: unknown) =>
+    error instanceof Error && /用不了/.test(error.message) && error.message.includes(ref.replace(/^\[|\]$/g, ""));
+
+  // browser/ 截屏、meme-inbox/ 待收图、sandbox/ 导出件、memes/ 库图、近似前缀、目录本身、解算后落在白名单外的穿越路径
+  const bad = [
+    "browser/ok.png", "[browser/ok.png]", "meme-inbox/ok.png", "sandbox/ok.png", "memes/ok.png", "inbound-old/ok.png",
+    "inbound", "gen", "./browser/ok.png", "inbound/../browser/ok.png", "gen/../sandbox/ok.png",
+  ];
+  for (const ref of bad) {
+    await assert.rejects(() => tool.execute({ prompt: "改这张", images: [ref] } as never, api("conv-bad"), {} as never), badRef(ref), ref);
+  }
+  assert.equal(calls.length, 0, "任何一张白名单外都不进后台、不发请求");
+
+  // inbound/ 与 gen/ 放行：原字节交给适配器（不同会话各提交一次，避开群单飞 / 同轮防重）
+  const good = ["inbound/ok.png", "gen/ok.png", "[inbound/ok.png]", "./gen/ok.png"];
+  for (const [i, ref] of good.entries()) {
+    assert.match(text(await tool.execute({ prompt: "改这张", images: [ref] } as never, api(`conv-ok-${i}`), {} as never)), /已交给在线画师/, ref);
+  }
+  assert.equal(calls.length, good.length);
+  for (const call of calls) assert.equal(call.images?.[0]?.bytes.equals(PNG), true, "参考图原字节透传");
+  // 等后台收尾（deliverDrawRemote 桩）再退出，避免晚到的 settled 落到别的用例
+  for (let i = 0; i < 100 && settled.length < good.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(settled.length, good.length);
 });
