@@ -24,6 +24,48 @@ const DEFAULT_CLIENT_VERSION = (0 << 16) | (3 << 8) | 0;
 const DEFAULT_API_TIMEOUT_MS = 20_000;
 /** 服务端长轮询 hold 35s，客户端留 5s 余量。 */
 const DEFAULT_LONG_POLL_TIMEOUT_MS = 40_000;
+/** API JSON 响应体上限（缺 content-length 时靠流式累计兑底）：各接口回的是消息 / 凭据 / 配置，远不到这个量级。 */
+export const ILINK_JSON_MAX_BYTES = 4 * 1024 * 1024;
+/** 媒体下载未显式传 maxBytes 时的硬上限（与 QQ 入站媒体同量级 32 MiB）。 */
+const ILINK_MEDIA_MAX_BYTES = 32 * 1024 * 1024;
+
+/** 流式有界读响应体（F-1797fc0aec14）：content-length 预检 + 逐块累计，超限立刻 reader.cancel() 并抛错——
+ *  不再先 arrayBuffer() / text() 整包读入再判大小，缺 content-length 的无限流在读取阶段即被中止。
+ *  单 Buffer 写入：已知长度按声明预分配，未知按几何增长封顶 maxBytes。 */
+async function readBodyBounded(res: Response, maxBytes: number, label: string): Promise<Buffer> {
+  const declared = Number(res.headers.get("content-length") ?? "");
+  const declaredLength = Number.isFinite(declared) && declared > 0 ? declared : 0;
+  if (declaredLength > maxBytes) throw new Error(`${label} 超过大小上限 ${maxBytes} 字节`);
+  const body = res.body;
+  if (!body) return Buffer.alloc(0);
+  const reader = body.getReader();
+  let out = Buffer.allocUnsafe(Math.min(declaredLength > 0 ? declaredLength : 64 * 1024, maxBytes));
+  let off = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (off + value.byteLength > maxBytes) throw new Error(`${label} 超过大小上限 ${maxBytes} 字节`);
+      if (off + value.byteLength > out.length) {
+        const grown = Buffer.allocUnsafe(Math.min(Math.max(out.length * 2, off + value.byteLength), maxBytes));
+        out.copy(grown, 0, 0, off);
+        out = grown;
+      }
+      out.set(value, off);
+      off += value.byteLength;
+    }
+  } catch (error) {
+    // 超限 / 读失败都要把流关掉，不让连接挂着继续收字节
+    try {
+      await reader.cancel();
+    } catch {
+      /* 已关则罢 */
+    }
+    throw error;
+  }
+  return off === out.length ? out : out.subarray(0, off);
+}
 
 export class IlinkTokenInvalidError extends Error {
   readonly errcode = ILINK_STALE_TOKEN_ERRCODE;
@@ -440,7 +482,7 @@ export class IlinkClient {
       label: options.label,
       read: async (res) => {
         if (!res.ok) throw new IlinkApiError(options.label, res.status);
-        return res.text();
+        return (await readBodyBounded(res, ILINK_JSON_MAX_BYTES, options.label)).toString("utf8");
       },
     });
     return (options.lossless ? parseLosslessJson(text) : JSON.parse(text)) as T;
@@ -485,7 +527,7 @@ export class IlinkClient {
       label: "get_qrcode_status",
       read: async (res) => {
         if (!res.ok) throw new IlinkApiError("get_qrcode_status", res.status);
-        return JSON.parse(await res.text()) as Raw;
+        return JSON.parse((await readBodyBounded(res, ILINK_JSON_MAX_BYTES, "get_qrcode_status")).toString("utf8")) as Raw;
       },
     });
     return {
@@ -604,14 +646,14 @@ export class IlinkClient {
         const param = res.headers.get("x-encrypted-param") ?? "";
         if (!param) throw new Error("cdn upload 响应缺少 x-encrypted-param");
         // 读尽响应体再拆计时器（连接复用与中止语义都要求体不半开）
-        await res.arrayBuffer();
+        await readBodyBounded(res, ILINK_JSON_MAX_BYTES, "cdn upload");
         return param;
       },
     });
   }
 
   /** 下载并 AES-128-ECB 解密；`fullUrl` 优先，否则按 `cdnBase/download?encrypted_query_param=` 拼接。
-   *  `maxBytes` 为密文字节上限（content-length 预检 + 实际字节数复核），超限直接抛错。 */
+   *  `maxBytes` 为密文字节上限（content-length 预检 + 流式累计，超限立刻 cancel 并抛错），缺省 32 MiB。 */
   async downloadMedia(encryptedQueryParam: string, aesKey: string, fullUrl?: string, signal?: AbortSignal, maxBytes?: number): Promise<Uint8Array> {
     const url = fullUrl || `${this.cdnBase}/download?encrypted_query_param=${encodeURIComponent(encryptedQueryParam)}`;
     const encrypted = await this.request({
@@ -623,13 +665,7 @@ export class IlinkClient {
       label: "cdn download",
       read: async (res) => {
         if (!res.ok) throw new IlinkApiError("cdn download", res.status);
-        if (maxBytes !== undefined) {
-          const declared = Number(res.headers.get("content-length") ?? "");
-          if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`cdn download 超过大小上限 ${maxBytes} 字节`);
-        }
-        const bytes = Buffer.from(await res.arrayBuffer());
-        if (maxBytes !== undefined && bytes.length > maxBytes) throw new Error(`cdn download 超过大小上限 ${maxBytes} 字节`);
-        return bytes;
+        return await readBodyBounded(res, maxBytes ?? ILINK_MEDIA_MAX_BYTES, "cdn download");
       },
     });
     return decryptAesEcb(encrypted, decodeIlinkAesKey(aesKey));
