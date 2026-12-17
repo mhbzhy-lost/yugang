@@ -3,8 +3,10 @@
  *
  * 零 `Conversation` 依赖：不借用目标群主鱼会话，不冻结群聊，不调 `say_*`；
  * 模型只能调 `submit_news_digest`，宿主在工具内用 `validateNewsDigest` 严格校验，
- * 首次结构错误以 isError 回执让模型同轮自纠。提示词与 Schema 只来自 `agents/news/`。
+ * 首次结构错误以 isError 回执让模型同轮自纠；校验通过即 `stop: true` 终结早退（不再多跑一轮收尾文本）。
+ * 提示词与 Schema 只来自 `agents/news/`。
  */
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { AGENTS_ROOT } from "../paths.ts";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
@@ -99,7 +101,8 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
       const checked = validateNewsDigest(args, feeds, candidates, perTopicOutput);
       if (!checked.ok) return { text: checked.reason, isError: true };
       draft = checked.digest;
-      return { text: "ok" };
+      // 校验通过即终结：运行器先回填本条 toolResult 再截断同轮剩余调用，并以 ok 直接收口，不再发下一轮 LLM
+      return { text: "ok", stop: true };
     },
   };
 
@@ -108,7 +111,8 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
     role: NEWS_AGENT_NAME,
     systemPrompt: renderNewsAgentSystemPrompt(bundle.systemPrompt, { persona, max: perTopicOutput }),
     tools: [submit],
-    task: buildNewsAgentTask(candidates),
+    // 面向模型的出口：候选标题虽已在 news-client 清洗，这里按其它子代理的 task 同口径再中和一遍伪造宿主标签
+    task: neutralizeSpoofedHostTags(buildNewsAgentTask(candidates)),
     candidates: modelChain,
     models,
     ...(options.circuit ? { circuit: options.circuit } : {}),
@@ -117,9 +121,10 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const base = { usage: outcome.usage, steps: outcome.steps };
+  // 有通过校验的 draft 就按交付成功处理（早退后 status 必为 ok；只认 draft，不认收尾文本）
+  if (draft) return { ok: true, digest: draft, ...base };
   if (outcome.status !== "ok") {
     return { ok: false, reason: outcome.error ?? outcome.status, ...base };
   }
-  if (!draft) return { ok: false, reason: "no_digest: 子代理未提交结构化选材", ...base };
-  return { ok: true, digest: draft, ...base };
+  return { ok: false, reason: "no_digest: 子代理未提交结构化选材", ...base };
 }

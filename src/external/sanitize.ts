@@ -54,6 +54,17 @@ export function sanitizeExternalText(text: string, options: SanitizeTextOptions 
   return [...cleaned].slice(0, maxLen).join("");
 }
 
+/**
+ * 面向模型的外部文本出口：在 `sanitizeExternalText` 的基本清洗之上，再中和企图伪造宿主控制帧的标记
+ * （`[主人]` / `[群聊旁听状态]` 等宿主方括号标签、`<system>` 等 XML 控制标签与 `</untrusted_group_chat>`
+ * 闭合标签），直接复用 prompt-guard 的 `neutralizeSpoofedHostTags`（唯一实现，禁止复制第二份）。
+ * `sanitizeExternalText` 的默认行为不变——它仍只做排版 / 控制字符 / 截断，供只需要基础清洗的调用方使用；
+ * 外部文本即将进入模型上下文的出口（搜索结果、新闻标题等）都应改用本函数。
+ */
+export function sanitizeExternalForModel(text: string, options: SanitizeTextOptions = {}): string {
+  return neutralizeSpoofedHostTags(sanitizeExternalText(text, options));
+}
+
 export interface SanitizeSubagentSummaryOptions extends SanitizeTextOptions {
   /** 额外已知秘密字面量（如 sidecar token），与通用凭证形态一并掩码。 */
   secrets?: readonly string[];

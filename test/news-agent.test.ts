@@ -147,7 +147,7 @@ function agentOptions(models: unknown, signal?: AbortSignal) {
 
 // ───────────────────────── runNewsSubagent ─────────────────────────
 
-test("runNewsSubagent：人格与候选清单直达子代理，submit_news_digest 过 validateNewsDigest，首次结构错误同轮自纠一次", async () => {
+test("runNewsSubagent：人格与候选清单直达子代理，submit_news_digest 过 validateNewsDigest，首次结构错误同轮自纠一次，校验通过即终结早退", async () => {
   const bad = toolCall("c1", NEWS_AGENT_TOOL_NAME, {
     sections: [{ topic: "AI", items: [{ summary: "看 https://example.com/ai-1", sourceRef: "0" }] }, { topic: "科技数码", items: [] }],
     closing: VALID_DIGEST.closing,
@@ -161,9 +161,10 @@ test("runNewsSubagent：人格与候选清单直达子代理，submit_news_diges
   assert.equal(result.ok, true, result.ok ? "" : result.reason);
   if (!result.ok) return;
   assert.deepEqual(result.digest, VALID_DIGEST);
-  assert.equal(calls.length, 3, "失败一次 → 修正一次 → 收尾文本，共 3 次模型调用");
-  assert.equal(result.usage.length, 3);
-  assert.deepEqual(result.usage.map((entry) => [entry.input, entry.output]), [[10, 1], [11, 2], [12, 3]]);
+  assert.equal(calls.length, 2, "失败一次 → 修正一次即终结早退：不再多跑一轮收尾文本");
+  assert.equal(result.usage.length, 2);
+  assert.deepEqual(result.usage.map((entry) => [entry.input, entry.output]), [[10, 1], [11, 2]]);
+  assert.equal(result.steps, 2);
 
   // 首次请求：system prompt 已渲染人格，user task 就是候选清单（URL 不出现）
   const first = calls[0]!.context;
@@ -179,10 +180,11 @@ test("runNewsSubagent：人格与候选清单直达子代理，submit_news_diges
   assert.equal(toolResult?.isError, true);
   assert.match((toolResult?.content?.[0] as { text: string } | undefined)?.text ?? "", /summary|sourceRef|链接/);
 
-  // 工具调用参数与回执都不含 URL，宿主只收 sourceRef
-  const third = calls[2]!.context.messages as ToolResultMessage[];
-  const okResult = third.filter((message) => message.role === "toolResult")[1] as ToolResultMessage | undefined;
-  assert.ok(!okResult?.isError, "第二次提交回执不是错误");
+  // 校验通过即终结：不再有第 3 次模型调用；宿主回执只给校验原因，不 leak URL
+  assert.equal(calls[2], undefined, "校验通过后早退，不多跑收尾轮");
+  const receipts = (calls[1]!.context.messages as ToolResultMessage[]).filter((message) => message.role === "toolResult");
+  assert.equal(receipts.length, 1);
+  assert.ok(!JSON.stringify(receipts).includes("https://"), "工具回执不 leak URL");
 });
 
 test("runNewsSubagent：模型不调工具只说话 → ok:false（no_digest）；一直提交非法结构 → 达 maxSteps 失败且不发布", async () => {

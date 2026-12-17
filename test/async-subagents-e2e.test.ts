@@ -824,7 +824,7 @@ test("④ 新闻：独立 Agent 定时触发无冻结窗口、群聊不降级、
   assert.ok(!JSON.stringify(newsOutbound.data).includes("大模型推理成本降至十分之一"), "未入选候选标题同样不得出现");
   assert.equal((JSON.stringify(newsOutbound.data).match(/https:\/\/daily\.zhihu\.com\/story\//g) ?? []).length, 1, "播报只带入选那一条链接");
   assert.equal(mainCalls().filter((call) => call.text.includes("## AI")).length, 0, "群聊不降级：候选清单从不进主鱼");
-  assert.equal(modelCalls.filter((call) => call.model === "m-news").length, 2, "新闻 Agent 恰两步：submit_news_digest → 收尾");
+  assert.equal(modelCalls.filter((call) => call.model === "m-news").length, 1, "新闻 Agent 恰一步：submit_news_digest 校验通过即终结早退，不再多跑收尾轮");
   const newsUsage = readUsageLines().find((line) => String(line.conv) === "news");
   assert.ok(newsUsage, "新闻 Agent 用量入账");
   assert.equal(newsUsage.chat, NEWS_GROUP);
