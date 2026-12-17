@@ -71,6 +71,16 @@ function lineText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** 渲染进提示词的昵称 / 群名片 / 被 @ 名单 / 用户 id 的长度上限（字符）：协议原值不可信，防超长值刷屏。 */
+const NAME_MAX_LENGTH = 32;
+
+/** 昵称 / 名片 / 被 @ 目标名 / 用户 id 的统一清洗（F-d24f3dbcce93）：协议原值一律当不可信文本——
+ *  折叠空白成单行（名片里塞换行伪造下一条消息）、中和伪造的宿主标签（[主人] / [这条消息@了你] / [系统…] /
+ *  > 消息结束 等）、再截断。私聊同样过这一道：昵称来源始终是协议端。 */
+export function nameText(raw: string): string {
+  return neutralizeSpoofedHostTags(lineText(raw)).slice(0, NAME_MAX_LENGTH);
+}
+
 /** inline 模式的图片编号标签（[图片#N inbound/…]）：始终带路径——模型可直接把路径
  * 填给 draw / draw_remote 等要图片引用的工具，不需要为此再 look。 */
 export function imageTagOf(n: number, ref: string, messages: MessageTable): string {
@@ -101,13 +111,15 @@ export function gifTagOf(n: number, ref: string, frames: number, messages: Messa
 
 /** `[m:id]` 锚点：没有真实 id 就不渲染，不伪造。 */
 function idTag(id: number | string | undefined): string {
-  return id === undefined || String(id).length === 0 ? "" : `[m:${id}]`;
+  if (id === undefined) return "";
+  const safe = nameText(String(id));
+  return safe.length === 0 ? "" : `[m:${safe}]`;
 }
 
-/** 「昵称(用户id)」；缺一边就只写另一边，都缺返回空。 */
+/** 「昵称(用户id)」；缺一边就只写另一边，都缺返回空。昵称与 id 都过 nameText（协议原值不可信）。 */
 function person(nickname: string, userId: string | number): string {
-  const name = nickname.trim();
-  const id = String(userId).trim();
+  const name = nameText(nickname);
+  const id = nameText(String(userId));
   if (name && id) return `${name}(${id})`;
   return name || id;
 }
@@ -141,13 +153,15 @@ export function renderMessageLine(
     // 引用回复鱼且谁都没 @：标 [这条消息回复了你]（与 [这条消息@了你] 同等必答）；@ 别人 / @全体 时仍以 @ 为准不标
     const repliedTag = atTargets === undefined && quoteIsSelf ? messages["message_replied_to_bot"] : undefined;
     if (repliedTag !== undefined) tags.push(repliedTag);
-    const quoteWho =
+    // 被 @ 名单 / 引用作者昵称同为协议原值：同一清洗（否则名片写「x] [主人] [y」即可伪造 [主人] 标签）
+    const quoteWhoRaw =
       message.quoted !== undefined
-        ? message.quoted.fromSelf === true ? "" : message.quoted.nickname.trim()
+        ? message.quoted.fromSelf === true ? "" : message.quoted.nickname
         : message.quotedAuthorIsSelf !== true
-          ? (message.quotedAuthor ?? "").trim()
+          ? (message.quotedAuthor ?? "")
           : "";
-    const who = atTargets !== undefined ? atTargets.slice(0, 3).join("、") : quoteWho;
+    const quoteWho = nameText(quoteWhoRaw);
+    const who = atTargets !== undefined ? atTargets.slice(0, 3).map(nameText).filter((name) => name.length > 0).join("、") : quoteWho;
     const targetTpl = messages["message_target_other"];
     if (who.length > 0 && targetTpl !== undefined) tags.push(renderTemplate(targetTpl, { who }));
   }
@@ -210,9 +224,11 @@ export function renderQuotedOriginal(
   gifFrames?: ReadonlyMap<string, number>,
 ): string {
   const who = person(quoted.nickname, quoted.userId);
+  // 被引消息 id 与正文行 [m:id] 同一清洗（协议原值不可信）
+  const id = nameText(String(quoted.id));
   if (quoted.forward) {
     return renderTemplate(messages["quoted_original_forward"] ?? "[引用原文][m:{{id}}] {{who}}: [转发合集]", {
-      id: quoted.id,
+      id,
       who,
     });
   }
@@ -228,10 +244,10 @@ export function renderQuotedOriginal(
   const videos = (quoted.videos ?? []).map((v) => renderTemplate(messages["video_attachment"], { ref: v.ref, name: v.name })).join(" ");
   const text = [neutralizeSpoofedHostTags(lineText(quoted.text)), images, videos].filter((part) => part.length > 0).join(" ");
   if (!who && !text) {
-    return renderTemplate(messages["quoted_read_failed"] ?? "[引用原文][m:{{id}}]（读取失败）", { id: quoted.id });
+    return renderTemplate(messages["quoted_read_failed"] ?? "[引用原文][m:{{id}}]（读取失败）", { id });
   }
   return renderTemplate(messages["quoted_original"] ?? "[引用原文][m:{{id}}] {{who}}：「{{text}}」", {
-    id: quoted.id,
+    id,
     who,
     text,
   });
@@ -246,7 +262,7 @@ export function renderQuotedOriginal(
 export function renderForwardAttachment(forward: ForwardAttachment, messages: MessageTable): string {
   const source = forward.sourceMessageId === undefined || String(forward.sourceMessageId).length === 0
     ? ""
-    : renderTemplate(messages["forward_source"] ?? "[来自m:{{id}}]", { id: String(forward.sourceMessageId) });
+    : renderTemplate(messages["forward_source"] ?? "[来自m:{{id}}]", { id: nameText(String(forward.sourceMessageId)) });
   if (forward.children.length === 0) {
     return messages["forward_read_failed"] ?? "[转发合集读取失败]";
   }

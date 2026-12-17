@@ -24,6 +24,7 @@ import {
 } from "../src/adapters/wechat/ilink-crypto.ts";
 import { CONTEXT_TOKEN_MAX, IlinkStateStore, type IlinkAuthRecord } from "../src/adapters/wechat/ilink-state.ts";
 import {
+  ILINK_JSON_MAX_BYTES,
   IlinkApiError,
   IlinkClient,
   IlinkTimeoutError,
@@ -513,4 +514,75 @@ test("响应体读取期间仍受外部 AbortSignal 约束：停机 / 取消能�
   controller.abort();
   const outcome = await Promise.race([pending, new Promise((resolve) => setTimeout(() => resolve("hung"), 1_000))]);
   assert.notEqual(outcome, "hung");
+});
+
+// ───────────────────────── 响应体流式字节上限（F-1797fc0aec14）─────────────────────────
+
+/** 无 content-length 的流式响应体：`chunks` 送完后关闭；`endless` 为 true 则按块无限产字节。
+ * 记录 cancel 是否被调用与实际送出的块数（证明超限后在流式阶段就停，而不是整包读完再判）。 */
+function streamingFetch(chunk: Uint8Array, options: { endless?: boolean; chunks?: Uint8Array[] }) {
+  let cancelled = false;
+  let delivered = 0;
+  const impl = ((_input: unknown) => {
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!options.endless && delivered >= (options.chunks?.length ?? Infinity)) {
+          controller.close();
+          return;
+        }
+        delivered += 1;
+        controller.enqueue(options.chunks ? options.chunks[delivered - 1]! : chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "application/json" } }));
+  }) as typeof fetch;
+  return { fetch: impl, cancelled: () => cancelled, delivered: () => delivered };
+}
+
+test("downloadMedia 缺 content-length 而实际超 maxBytes：流式读取阶段即 cancel 并抛错，不先整包读入", async () => {
+  const key = randomBytes(16);
+  const chunk = new Uint8Array(64 * 1024).fill(0x11);
+  const body = streamingFetch(chunk, { endless: true });
+  const client = new IlinkClient({ apiBase: API_BASE, cdnBase: CDN_BASE, botToken: TOKEN, fetch: body.fetch });
+  await assert.rejects(client.downloadMedia("DQP", key.toString("hex"), undefined, undefined, 1024), /超过大小上限 1024 字节/);
+  assert.equal(body.cancelled(), true, "超限必须立刻 cancel 底层流（连接不能挂着继续收字节）");
+  assert.ok(body.delivered() <= 4, `超限后不该继续读（实际读了 ${body.delivered()} 块）`);
+  assert.ok(body.delivered() >= 2, "前置：确实进入了流式读取");
+});
+
+test("downloadMedia 缺 content-length 但体积合规：流式读完整并照常解密；未传 maxBytes 也有硬上限", async () => {
+  const key = randomBytes(16);
+  const plain = randomBytes(5000);
+  const cipher = encryptAesEcb(plain, key);
+  // 密文切成 3 个不等长的块，且不给 content-length
+  const cuts = [1000, 3000];
+  const chunks = [cipher.subarray(0, cuts[0]!), cipher.subarray(cuts[0]!, cuts[1]!), cipher.subarray(cuts[1]!)];
+  const body = streamingFetch(new Uint8Array(0), { chunks });
+  const client = new IlinkClient({ apiBase: API_BASE, cdnBase: CDN_BASE, botToken: TOKEN, fetch: body.fetch });
+  const bytes = await client.downloadMedia("DQP", key.toString("hex"), undefined, undefined, 16 * 1024);
+  assert.deepEqual(Buffer.from(bytes), plain);
+  assert.equal(body.cancelled(), false, "合规响应体读完后正常关闭，不该 cancel");
+});
+
+test("postJson 响应体缺 content-length 超 JSON 上限：流式中止抛错并 cancel；合规的 chunked JSON 照常解析", async () => {
+  const chunk = new Uint8Array(256 * 1024).fill(0x20);
+  const body = streamingFetch(chunk, { endless: true });
+  const client = new IlinkClient({ apiBase: API_BASE, botToken: TOKEN, fetch: body.fetch });
+  await assert.rejects(client.getUpdates("buf"), new RegExp(`超过大小上限 ${ILINK_JSON_MAX_BYTES} 字节`));
+  assert.equal(body.cancelled(), true, "超限必须立刻 cancel 底层流");
+  const maxChunks = Math.ceil(ILINK_JSON_MAX_BYTES / chunk.byteLength) + 1;
+  // ReadableStream 会预取一块，实际送出数允许比「刚好超限」多 1
+  assert.ok(body.delivered() <= maxChunks + 1, `超限后不该继续读（实际 ${body.delivered()} 块，上限 ${maxChunks + 1}）`);
+
+  // 合规：无 content-length、分两块送达的 getupdates 响应照常解析
+  const json = new TextEncoder().encode('{"ret":0,"msgs":[],"get_updates_buf":"next-buf"}');
+  const ok = streamingFetch(new Uint8Array(0), { chunks: [json.subarray(0, 17), json.subarray(17)] });
+  const okClient = new IlinkClient({ apiBase: API_BASE, botToken: TOKEN, fetch: ok.fetch });
+  const updates = await okClient.getUpdates("buf");
+  assert.equal(updates.getUpdatesBuf, "next-buf");
+  assert.deepEqual(updates.msgs, []);
+  assert.equal(ok.cancelled(), false);
 });

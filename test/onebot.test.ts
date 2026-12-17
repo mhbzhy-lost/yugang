@@ -17,7 +17,9 @@ import {
   buildGroupTextSegments,
   buildGroupImageSegments,
   type IncomingMessage,
+  type OneBotOptions,
   type OneBotEvent,
+  type OneBotSegment,
 } from "../src/qq/onebot.ts";
 
 const SELF = 1000;
@@ -640,7 +642,7 @@ async function withReplyBot<T>(
       };
       queueMicrotask(() => socket.open());
     };
-    const bot = new OneBot("ws://fake", undefined, mediaRoot);
+    const bot = new OneBot("ws://fake", undefined, mediaRoot, { lookup: publicLookup() });
     await bot.connect();
     try {
       return await fn({ bot, ws, rpcs });
@@ -1070,6 +1072,236 @@ test("OneBot 入站实时匹配退化文本 @：纯引用不带 @ 不算，改�
     assert.equal(received[5]!.text, "在吗");
     assert.equal(memberInfoCalls, 4);
 
+    bot.close();
+  });
+});
+
+// ---- 入站图片下载围栏：DNS 公网守卫 / 本地路径禁用 / 并发信号量 / CQ 注入 / 配速预占 ----
+
+/** 测试用 DNS 解析器：任何主机都解析到给定地址（缺省公网 IP 93.184.216.34）。 */
+function publicLookup(address = "93.184.216.34"): NonNullable<OneBotOptions["lookup"]> {
+  return async () => [{ address, family: address.includes(":") ? 6 : 4 }];
+}
+
+test("入站图片下载 SSRF 守卫：直链解析到环回 / 私网 / 链路本地 / 解析失败一律拒下（零 fetch）；主机名层面拦截不查 DNS；公网地址照常落盘", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ob-ssrf-"));
+  const fetchMock = mockFetchBytes(PNG_BYTES);
+  try {
+    const cases: Array<{ address: string; label: string }> = [
+      { address: "127.0.0.1", label: "环回" },
+      { address: "10.1.2.3", label: "私网 10/8" },
+      { address: "192.168.1.1", label: "私网 192.168/16" },
+      { address: "172.16.0.9", label: "私网 172.16/12" },
+      { address: "169.254.169.254", label: "链路本地 / 云元数据" },
+      { address: "::1", label: "IPv6 回环" },
+      { address: "::ffff:127.0.0.1", label: "IPv4 映射 IPv6" },
+      { address: "", label: "解析失败" },
+    ];
+    for (const c of cases) {
+      const lookup: OneBotOptions["lookup"] = c.address
+        ? publicLookup(c.address)
+        : async () => {
+          throw Object.assign(new Error("getaddrinfo ENOTFOUND img.test"), { code: "ENOTFOUND" });
+        };
+      const bot = new OneBot("ws://fake", undefined, dir, { lookup });
+      const saved = await bot.downloadImage({ type: "image", data: { url: `https://img.test/${c.label}.png` } }, dir);
+      assert.equal(saved, null, `${c.label} 解析结果必须拒下载`);
+    }
+    assert.deepEqual(fetchMock.calls, [], "被拒的直链一个 fetch 都不能发");
+
+    // 主机名层面：内网服务名 / 单段主机名 / 私网 IP 字面量 / 非 http(s) / 带凭据 / 端口 0——不查 DNS 直接拒
+    const looked: string[] = [];
+    const bot = new OneBot("ws://fake", undefined, dir, {
+      lookup: async (host) => {
+        looked.push(host);
+        return [{ address: "93.184.216.34", family: 4 }];
+      },
+    });
+    const rejected = [
+      "http://cliproxyapi:8317/x.png",
+      "http://sandbox/tmp/x.png",
+      "http://host.docker.internal/x.png",
+      "http://localhost/x.png",
+      "http://127.0.0.1/x.png",
+      "http://192.168.0.2/x.png",
+      "http://[::1]/x.png",
+      "ftp://img.test/x.png",
+      "file:///etc/passwd",
+      "https://user:pw@img.test/x.png",
+      "http://img.test:0/x.png",
+    ];
+    for (const url of rejected) {
+      assert.equal(await bot.downloadImage({ type: "image", data: { url } }, dir), null, `${url} 必须拒下载`);
+    }
+    assert.deepEqual(looked, [], "主机名层面被拒的 URL 不该走到 DNS");
+    assert.deepEqual(fetchMock.calls, [], "主机名层面被拒的 URL 一个 fetch 都不能发");
+
+    // 公网地址：照常下载落盘
+    const ok = await bot.downloadImage({ type: "image", data: { url: "https://img.test/ok.png" } }, dir);
+    assert.match(ok?.ref ?? "", INBOUND_REF);
+    assert.deepEqual(fetchMock.calls, ["https://img.test/ok.png"]);
+    assert.deepEqual(looked, ["img.test"], "每个直链解析一次");
+  } finally {
+    fetchMock.restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("入站图片不再读取协议侧本地路径（C11）：file:// 与容器绝对路径（哪怕是真实存在的 PNG）在 downloadImage 与 toDownloadableSegment 两处都拒读", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ob-nolocal-"));
+  const outside = mkdtempSync(join(tmpdir(), "yg-ob-outside-"));
+  const absPng = join(outside, "secret.png");
+  writeFileSync(absPng, PNG_BYTES);
+  const fetchMock = mockFetchBytes(PNG_BYTES);
+  try {
+    const bot = new OneBot("ws://fake", undefined, dir);
+    const segments: OneBotSegment[] = [
+      { type: "image", data: { url: "file:///etc/passwd" } },
+      { type: "image", data: { file: absPng } },
+      { type: "image", data: { file: `file://${absPng}` } },
+      { type: "image", data: { file: "/etc/passwd" } },
+      { type: "image", data: { file: "file:///etc/passwd" } },
+      { type: "image", data: { url: absPng } },
+    ];
+    for (const segment of segments) {
+      assert.equal(await bot.downloadImage(segment, dir), null, `${JSON.stringify(segment.data)} 不得读取本地路径`);
+    }
+    assert.deepEqual(readdirSync(dir), [], "本地路径一个字节都不能落进 mediaRoot");
+
+    // toDownloadableSegment（引用文件段取链路径）：协议端回绝对路径 / file:// 时不取用，只丢这一张
+    await withReplyBot(
+      dir,
+      [{ type: "file", data: { file: absPng, file_name: "secret.png" } }],
+      () => undefined,
+      async ({ bot, ws, rpcs }) => {
+        const received: IncomingMessage[] = [];
+        bot.onMessage((m) => received.push(m));
+        emitReply(ws, "group", "/meta");
+        const msg = await waitFor(() => received[0]);
+        assert.deepEqual(rpcs.map((r) => r.action), ["get_msg", "get_file"], "没有直链就只剩协议接口取链一条路");
+        assert.deepEqual(msg.quoted?.images, [], "本地路径不入图");
+        assert.deepEqual(readdirSync(dir), []);
+      },
+    );
+    assert.deepEqual(fetchMock.calls, [], "全程不下载");
+  } finally {
+    fetchMock.restore();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("入站图片下载全局并发信号量（F-85bb3ad2c7d1）：同时在途 ≤ 4，排队 ≤ 16，第 21 个起直接返回 null", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ob-sem-"));
+  const original = globalThis.fetch;
+  let inFlight = 0;
+  let peak = 0;
+  let started = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  globalThis.fetch = (async () => {
+    started += 1;
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    await gate;
+    inFlight -= 1;
+    return new Response(PNG_BYTES, { status: 200 });
+  }) as typeof fetch;
+  try {
+    const bot = new OneBot("ws://fake", undefined, dir, { lookup: publicLookup() });
+    const pending = Array.from({ length: 24 }, (_, i) => bot.downloadImage({ type: "image", data: { url: `https://img.test/${i}.png` } }, dir));
+    await waitFor(() => (started >= 4 ? true : undefined));
+    await new Promise((r) => setTimeout(r, 20));
+    const early = await Promise.all(pending.map((p) => Promise.race([p, Promise.resolve("pending" as const)])));
+    assert.equal(early.filter((v) => v === null).length, 4, "4 在途 + 16 排队之外的 4 个下载立即 null");
+    assert.equal(early.filter((v) => v === "pending").length, 20);
+    assert.ok(peak <= 4, `同时在途 ${peak} 应 ≤ 4`);
+    release();
+    const results = await Promise.all(pending);
+    assert.equal(results.filter((r) => r !== null).length, 20, "排队的 16 个随后全部落盘");
+    assert.ok(peak <= 4, `放行后在途峰值 ${peak} 仍应 ≤ 4`);
+    assert.equal(readdirSync(join(dir, "inbound")).length, 20);
+  } finally {
+    release();
+    globalThis.fetch = original;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sendPrivate 以 text 段数组发送：正文含 [CQ:…] 字面量也不会被协议端当作 CQ 码（F-a5dbba6420ac）", async () => {
+  await withMockWebSocket(async () => {
+    const sent: Array<{ action: string; params: { user_id?: number; message: unknown } }> = [];
+    MockWebSocket.onCreate = (ws) => {
+      ws.onSend = (raw) => {
+        const req = JSON.parse(raw) as { action: string; params: { user_id?: number; message: unknown }; echo: string };
+        sent.push({ action: req.action, params: req.params });
+        queueMicrotask(() => ws.emit("message", { data: JSON.stringify({ echo: req.echo, retcode: 0, data: { message_id: 1 } }) }));
+      };
+      queueMicrotask(() => ws.open());
+    };
+    const bot = new OneBot("ws://fake");
+    await bot.connect();
+    await bot.sendPrivate(2000, ["你好 [CQ:image,file=http://evil.test/x.png]", "[CQ:at,qq=all] 第二条"]);
+    assert.deepEqual(sent.map((s) => s.action), ["send_private_msg", "send_private_msg"]);
+    assert.deepEqual(sent[0]!.params, {
+      user_id: 2000,
+      message: [{ type: "text", data: { text: "你好 [CQ:image,file=http://evil.test/x.png]" } }],
+    });
+    assert.deepEqual(sent[1]!.params.message, [{ type: "text", data: { text: "[CQ:at,qq=all] 第二条" } }]);
+    bot.close();
+  });
+});
+
+test("#pacedSend 预占发送槽位（F-c212bfa2581d）：同会话并发发送按 sendPacingSeconds 顺序错开；发送失败回滚不占槽", async () => {
+  await withMockWebSocket(async () => {
+    const stamps: Array<{ text: string; at: number }> = [];
+    MockWebSocket.onCreate = (ws) => {
+      ws.onSend = (raw) => {
+        const req = JSON.parse(raw) as { action: string; params: { message: unknown }; echo: string };
+        if (req.action !== "send_private_msg") return;
+        // 兼容裸字符串（修复前）与 text 段数组两种形态，让断言落在配速本身
+        const text = typeof req.params.message === "string"
+          ? req.params.message
+          : (req.params.message as Array<{ data: { text: string } }>)[0]!.data.text;
+        stamps.push({ text, at: Date.now() });
+        const retcode = text === "boom" ? 1400 : 0;
+        queueMicrotask(() => ws.emit("message", { data: JSON.stringify({ echo: req.echo, retcode, data: retcode === 0 ? { message_id: 1 } : undefined }) }));
+      };
+      queueMicrotask(() => ws.open());
+    };
+    const bot = new OneBot("ws://fake", undefined, undefined, { pacingSeconds: 0.05 });
+    await bot.connect();
+
+    // 1) 三条并发：槽位预占后依次落在 t0 / t0+50 / t0+100（修复前三条同时算出 waitMs=0 同时发出）
+    await Promise.all([bot.sendPrivate(1, ["a"]), bot.sendPrivate(1, ["b"]), bot.sendPrivate(1, ["c"])]);
+    assert.deepEqual(stamps.map((s) => s.text), ["a", "b", "c"]);
+    for (let i = 1; i < stamps.length; i++) {
+      const gap = stamps[i]!.at - stamps[i - 1]!.at;
+      assert.ok(gap >= 45, `第 ${i + 1} 条与上一条间隔 ${gap}ms，不足配速 50ms`);
+    }
+
+    // 2) 失败回滚：一条发送失败（retcode 1400）后，它预占的槽位被释放，下一条不必为它多等一个配速
+    const before = stamps.length;
+    const failed = bot.sendPrivate(1, ["boom"]).then(() => "resolved", (error: unknown) => `rejected:${String(error)}`);
+    assert.match((await failed) as string, /^rejected:Error: OneBot 返回 1400/);
+    await bot.sendPrivate(1, ["d"]);
+    const [boom, d] = stamps.slice(before);
+    assert.equal(boom!.text, "boom");
+    assert.equal(d!.text, "d");
+    const gap = d!.at - stamps[before - 1]!.at;
+    assert.ok(gap >= 45 && gap <= 85, `失败的那次不占槽：d 距上一条成功发送应约 50ms（实际 ${gap}ms）`);
+
+    // 3) 失败发送之后已有更晚的预占时不回滚（否则会丢掉后来者的槽位、破坏间隔）：全部成功发送两两间隔仍满足配速
+    const p1 = bot.sendPrivate(1, ["boom"]).then(() => "resolved", (error: unknown) => `rejected:${String(error)}`);
+    const p2 = bot.sendPrivate(1, ["e"]);
+    await Promise.all([p1, p2]);
+    assert.match(await p1, /^rejected:Error: OneBot 返回 1400/);
+    const okStamps = stamps.filter((s) => s.text !== "boom").map((s) => s.at);
+    for (let i = 1; i < okStamps.length; i++) {
+      assert.ok(okStamps[i]! - okStamps[i - 1]! >= 45, `成功发送两两间隔不得小于配速（第 ${i + 1} 条与上一条 ${okStamps[i]! - okStamps[i - 1]!}ms）`);
+    }
     bot.close();
   });
 });
