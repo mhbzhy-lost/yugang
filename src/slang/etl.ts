@@ -155,11 +155,11 @@ async function upsertWithDedupe(
   }
 
   // 跳过合并的候选若与现有词条撞 id（如模型自带 id 指向被保护的词条），独立入库会覆盖它：宁可拒收；
-  // 撞上的若是同 id 的已归档旧条目则放行（再次翻红的重激活语义与无语义命中时一致）
-  if (semantic !== undefined) {
-    const taken = store.getEntry(candidate.id);
-    if (taken !== undefined && !taken.archived) return "rejected";
-  }
+  // 撞上的若是同 id 的已归档旧条目则放行（再次翻红的重激活语义与无语义命中时一致）。
+  // 撞 id 检查对未命中 exact 的自动来源候选无条件执行（F-af4ffccf3087）：无 embedder 或无语义命中时
+  // 模型自带的 rawId 同样会整条覆盖已有的未归档 seed / manual 词条，不能只在有语义命中时才查
+  const taken = store.getEntry(candidate.id);
+  if (taken !== undefined && !taken.archived) return "rejected";
   store.upsertEntry(candidate, initialVectors, reason);
   if (embedder && initialVectors) {
     store.setMeta("embedding_model", embedder.modelId);

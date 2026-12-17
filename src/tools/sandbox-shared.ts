@@ -459,7 +459,7 @@ export interface SandboxKernelInput<Op extends SandboxOp> {
   messages: Record<string, string>;
   /** 仅 import（来源解析根之一）/ export（落盘根）需要。 */
   mediaRoot?: string;
-  /** 仅 import：调用者身份；缺省按非主人处理（fail closed）——绝对路径与媒体根外的相对路径一律拒绝。 */
+  /** 仅 import：调用者身份；缺省（子代理工具面）按非主人处理（fail closed）——绝对路径与媒体根外的相对路径一律拒绝。 */
   importer?: SandboxImporterIdentity;
   signal?: AbortSignal;
 }
@@ -472,7 +472,7 @@ export interface SandboxImporterIdentity {
   gate: MasterGateDeps;
 }
 
-/** 只有内核按 trigger 核对为主人的调用方才享有主人档；没传身份（主鱼工具面与子代理当前都不传）一律非主人，fail closed。 */
+/** 只有内核按 trigger 核对为主人的调用方才享有主人档；没传身份（子代理工具面不传）一律非主人，fail closed。 */
 function privilegedImporter(input: SandboxKernelInput<"import">): boolean {
   const importer = input.importer;
   return importer !== undefined && isTriggeredByMaster(importer.gate, input.conversationId, importer.trigger);

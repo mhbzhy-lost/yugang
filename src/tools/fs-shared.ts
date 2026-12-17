@@ -57,11 +57,13 @@ export function ensureSandRoot(): void {
   mkdirSync(SAND_ROOT, { recursive: true });
 }
 
-/** 仓库内凭据与备份的相对形态（root 相对、区分大小写，与 .git 等目录规则一致）：任意层级的 `.env` / `.env.*`；
+/** 仓库内凭据与备份的相对形态（root 相对、小写折叠后判定——macOS 宿主 APFS 大小写不敏感经 bind mount 进容器后，
+ *  `.ENV` / `CONFIG/AUTH.JSON` 与 `.env` / `config/auth.json` 是同一个文件，必须按折叠口径一并封禁，与 sandbox-shared.ts 的 fold 对齐）：
+ *  任意层级的 `.env` / `.env.*`；
  *  `config/` 下（含子目录）的 `auth.json*`（如 auth.json.bak-20261114、auth.json.tmp）与任意 `*.bak*` 备份
  *  （如 models.json.bak、fish.config.bak-3）——只精确匹配 .env 与 auth.json 会漏掉编辑器 / 脚本留下的备份副本。 */
 function isSecretRepoRelPath(rel: string): boolean {
-  const segments = rel.split(sep);
+  const segments = rel.toLowerCase().split(sep);
   const name = segments[segments.length - 1]!;
   if (name === ".env" || name.startsWith(".env.")) return true;
   if (!segments.slice(0, -1).includes("config")) return false;

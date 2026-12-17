@@ -12,6 +12,50 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app/app.ts";
 import { createEmit } from "../src/app/emit.ts";
+import { runGracefulShutdown } from "../src/app/shutdown.ts";
+
+test("SIGTERM 停机（F-9606eb455300）：stop() 抛 AggregateError 时逐条落错误日志并以退出码 1 退出；正常 stop() 退出码 0 且无错误日志", async () => {
+  const exitCodes: number[] = [];
+  const logs: string[] = [];
+  const hooks = {
+    exit: (code: number) => {
+      exitCodes.push(code);
+    },
+    logError: (...args: unknown[]) => {
+      logs.push(args.map((item) => (item instanceof Error ? item.message : String(item))).join(" | "));
+    },
+  };
+  const boom = new Error("closeFish 失败");
+
+  // app.stop() 聚合抛出的 AggregateError：绝不能像旧实现那样空 catch 后仍 exit(0)
+  const failed = await runGracefulShutdown(async () => {
+    throw new AggregateError([boom, "plain-string"], "全部停机钩子已执行");
+  }, hooks);
+  assert.equal(failed, 1, "停机钩子失败必须以非零码退出");
+  assert.deepEqual(exitCodes, [1]);
+  assert.equal(logs.length, 1, "必须落一条错误日志，而不是静默吞掉");
+  assert.match(logs[0]!, /\[鱼缸\] 停机钩子失败/);
+  assert.match(logs[0]!, /closeFish 失败/, "聚合里的每个错误都要出现在日志里");
+  assert.match(logs[0]!, /plain-string/, "非 Error 值同样要落日志");
+
+  // 单个非聚合错误也走同一条出口：退出码 1 + 落日志
+  const single = await runGracefulShutdown(async () => {
+    throw boom;
+  }, hooks);
+  assert.equal(single, 1);
+  assert.equal(logs.length, 2);
+  assert.match(logs[1]!, /closeFish 失败/);
+
+  // 正常停机：退出码 0、不落错误日志
+  let stopped = 0;
+  const ok = await runGracefulShutdown(async () => {
+    stopped += 1;
+  }, hooks);
+  assert.equal(ok, 0);
+  assert.equal(stopped, 1, "stop() 必须真的被调用");
+  assert.deepEqual(exitCodes, [1, 1, 0]);
+  assert.equal(logs.length, 2, "正常停机不得落错误日志");
+});
 
 test("app.stop()：首个执行的退出钩子抛错时后续钩子仍全部执行，全部跑完后聚合抛出 AggregateError", async () => {
   const app = createApp<void, void>();

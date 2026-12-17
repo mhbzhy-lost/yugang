@@ -107,6 +107,7 @@ export function createSandboxSubagentTools(input: SandboxSubagentToolsInput): { 
             client,
             messages,
             mediaRoot,
+            // 不传 importer：子代理没有本轮 trigger、模型输出不可信，sandbox_import 永远按非主人档（只认媒体根内相对路径）
             signal: ctx.signal,
           });
           const body = sanitizeSandboxToolText(out.output.map((item) => item.text).join("\n"));

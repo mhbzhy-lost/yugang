@@ -317,7 +317,10 @@ export function fixWavHeader(raw: Buffer): Buffer {
 /**
  * qwen-tts 下载地址守卫（2026-12-17 全仓审查 F-d6a118a5d97b）：`output.audio.url` 来自上游响应，是不可信数据。
  * 必须是公网 https（复用 browser/ssrf 的 validateBrowserUrl：拒凭据 / 0 端口 / 回环 / 内网 / 容器服务名），
- * 再做 DNS 预检：任一解析结果命中 isBlockedIp 即拒（防 DNS rebinding），解析失败 fail closed。
+ * 再做 DNS 预检（best-effort）：任一解析结果命中 isBlockedIp 即拒，解析失败 fail closed。
+ * 注意这**不是** DNS rebinding 防线：预检与随后的 fetch 是两次独立解析，第二次仍可能被解析到内网地址；
+ * 内网 SSRF 实际由强制 https + TLS 证书 / 主机名校验（内网地址拿不到该域名的有效证书）与 `redirect: "error"` 共同兜底，
+ * DNS 预检只是提前拒掉明显内网目标、省一次徒劳连接。
  * `config.url` 是主人配置的 API 端点（可能是内网 sidecar），不经此守卫。
  */
 export async function guardAudioDownloadUrl(rawUrl: string, lookup: TtsDnsLookup): Promise<string> {

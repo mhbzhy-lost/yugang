@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +25,7 @@ import {
   sandboxReadFile,
   sandboxWriteBinaryFile,
   sandboxWriteFile,
+  writeTmpFileExclusive,
 } from "../src/sandbox/fs-ops.ts";
 
 const TEST_LIMITS: SandboxLimits = {
@@ -263,6 +267,57 @@ test("atomicWriteFile：临时文件落盘后、rename 前父目录被替换为�
   assert.equal(swapped, true, "钩子必须真的触发（否则用例未覆盖 rename 前复核）");
   assert.deepEqual(readdirSync(victimDir), []);
   assert.deepEqual(listTmpFiles(victimDir), []);
+});
+
+test("writeTmpFileExclusive：独占新建后、写入前复核父目录——父目录已是软链时一个字节都不写入（F-e20ac6280987）", (t) => {
+  const { workRoot, outside } = tmpRoots(t);
+  const victimDir = join(outside, "victim");
+  mkdirSync(victimDir);
+  const manager = new WorkspaceManager({ workRoot, limits: TEST_LIMITS, isolateUid: false });
+  const ws = manager.ensureSession(SID_A);
+  const subDir = join(ws.dir, "sub");
+  symlinkSync(victimDir, subDir);
+  const tmpPath = join(subDir, "pwned.txt");
+  let created = false;
+
+  assert.throws(
+    () =>
+      writeTmpFileExclusive(tmpPath, Buffer.from(SECRET), realpathSync(ws.dir), subDir, "sub", () => {
+        created = true;
+      }),
+    isFsError("symlink_blocked"),
+  );
+  assert.equal(created, true, "openSync 已成功独占新建（否则用例未覆盖写入前复核）");
+  // 空文件经软链建在了外部目录，但内容一个字节都没落
+  assert.deepEqual(readdirSync(victimDir), ["pwned.txt"]);
+  assert.equal(statSync(join(victimDir, "pwned.txt")).size, 0, "写入前拦截：外部文件必须仍为空");
+  rmSync(join(victimDir, "pwned.txt"));
+});
+
+test("atomicWriteFile：围栏复核之后、独占新建之前父目录被替换为软链时拒绝写入并无条件清理，外部目录零残留（F-e20ac6280987）", (t) => {
+  const { workRoot, outside } = tmpRoots(t);
+  const victimDir = join(outside, "victim");
+  mkdirSync(victimDir);
+  const manager = new WorkspaceManager({ workRoot, limits: TEST_LIMITS, isolateUid: false });
+  const ws = manager.ensureSession(SID_A);
+  const subDir = join(ws.dir, "sub");
+  mkdirSync(subDir);
+
+  // 随机名在「父目录复核之后、openSync 之前」生成：借 Math.random 的这一次调用模拟会话 UID 抢先把 sub 换成软链，
+  // 使 openSync 经软链在外部目录建出临时文件——此后只能靠写入前复核拦住内容、靠无条件清理抹掉临时文件
+  const realRandom = Math.random;
+  t.mock.method(Math, "random", () => {
+    if (!lstatSync(subDir).isSymbolicLink()) {
+      rmSync(subDir, { recursive: true, force: true });
+      symlinkSync(victimDir, subDir);
+    }
+    return realRandom();
+  });
+
+  assert.throws(() => sandboxWriteFile(ws, { path: "sub/a.txt", content: "pwned" }, TEST_LIMITS, manager), isFsError("symlink_blocked"));
+  assert.ok(lstatSync(subDir).isSymbolicLink(), "钩子必须真的把 sub 换成软链（否则用例未覆盖写入前复核）");
+  // 外部目录：没有带内容的 a.txt，也没有残留的临时文件（旧实现因父目录不可信跳过清理，会留下带内容的 .sb-tmp-*）
+  assert.deepEqual(readdirSync(victimDir), []);
 });
 
 test("回归：文本 read / edit / grep 经有界读取后行为与错误码保持不变", (t) => {

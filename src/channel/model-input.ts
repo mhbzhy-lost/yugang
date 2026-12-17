@@ -241,7 +241,9 @@ export function renderQuotedOriginal(
       return frames !== undefined ? gifTagOf(n, ref, frames, messages) : imageTagOf(n, ref, messages);
     })
     .join(" ");
-  const videos = (quoted.videos ?? []).map((v) => renderTemplate(messages["video_attachment"], { ref: v.ref, name: v.name })).join(" ");
+  const videos = (quoted.videos ?? [])
+    .map((v) => renderTemplate(messages["video_attachment"], { ref: v.ref, name: neutralizeSpoofedHostTags(lineText(v.name)) }))
+    .join(" ");
   const text = [neutralizeSpoofedHostTags(lineText(quoted.text)), images, videos].filter((part) => part.length > 0).join(" ");
   if (!who && !text) {
     return renderTemplate(messages["quoted_read_failed"] ?? "[引用原文][m:{{id}}]（读取失败）", { id });

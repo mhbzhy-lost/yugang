@@ -709,6 +709,59 @@ test("sandbox_import 主人档由内核亲自核对 trigger：核对为主人才
   );
 });
 
+test("sandbox_import 主人档经工具面接线（F-437c31b38024）：主人轮经 createSandboxImportTool 可导入绝对路径与仓库根相对路径，群友轮仍硬拒且不触达 sidecar", async (t) => {
+  const writes: SandboxWriteBinaryRequest[] = [];
+  const stub = makeStubClient({
+    writeBinary: async (req) => {
+      writes.push(req);
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+  });
+  const absFile = join(tmpdir(), `yg-imp-wired-abs-${process.pid}.png`);
+  writeFileSync(absFile, PNG);
+  t.after(() => rmSync(absFile, { force: true }));
+
+  // 主人轮：triggerOf 给出的 userId === master（10001），工具面把本轮 trigger 交给内核核对后放行主人档
+  const master = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 10001 });
+  const masterResults = (
+    await runToolTurn(master.fishPromise, master.faux, master.model, [
+      fauxToolCall("sandbox_import", { source: absFile }),
+      fauxToolCall("sandbox_import", { source: "package.json" }),
+      // 凭据硬封禁对主人同样生效（判定先于存在性，与本机是否有 .env 无关）
+      fauxToolCall("sandbox_import", { source: ".env" }),
+    ])
+  ).toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(masterResults.length, 3);
+  assert.equal(masterResults[0]!.isError, false, `主人轮绝对路径应成功：${masterResults[0]!.text}`);
+  assert.match(masterResults[0]!.text, /已将外部文件导入沙盒：\S+（16 字节）/);
+  assert.ok(!masterResults[0]!.text.includes(tmpdir()), "回执不得泄露宿主路径");
+  assert.equal(masterResults[1]!.isError, false, `主人轮仓库根回退应成功：${masterResults[1]!.text}`);
+  assert.match(masterResults[1]!.text, /已将外部文件导入沙盒：package\.json（\d+ 字节）/);
+  assert.equal(masterResults[2]!.isError, true, "凭据硬封禁对主人同样生效");
+  assert.match(masterResults[2]!.text, /不允许导入/);
+  assert.deepEqual(writes.map((w) => w.path), [basename(absFile), "package.json"]);
+
+  // 群友轮（triggerUserId 99999 ≠ master）：同样的两个来源一律硬拒，不探测存在性、不触达 writeBinary
+  const member = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const memberResults = (
+    await runToolTurn(member.fishPromise, member.faux, member.model, [
+      fauxToolCall("sandbox_import", { source: absFile }),
+      fauxToolCall("sandbox_import", { source: "package.json" }),
+      // 媒体根内相对路径仍走非主人档：文件不存在报 missing 而非 blocked，证明身份闸没有误伤普通相对路径
+      fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
+    ])
+  ).toolResults.filter((r) => r.toolName === "sandbox_import");
+  assert.equal(memberResults.length, 3);
+  for (const [i, r] of memberResults.slice(0, 2).entries()) {
+    assert.equal(r.isError, true, `群友轮 ${i === 0 ? "绝对路径" : "仓库根回退"}必须被拒`);
+    assert.match(r.text, /不允许导入/);
+    assert.ok(!r.text.includes(tmpdir()) && !r.text.includes(basename(absFile)), "拒绝回执不得回显宿主路径");
+  }
+  assert.equal(memberResults[2]!.isError, true);
+  assert.ok(!/不允许导入/.test(memberResults[2]!.text), `群友轮媒体根内相对路径不应被身份闸拒绝：${memberResults[2]!.text}`);
+  assert.deepEqual(writes.map((w) => w.path), [basename(absFile), "package.json"], "群友轮绝不触达 writeBinary");
+});
+
 test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号链接绕过，且绝不触达 writeBinary", async (t) => {
   let writes = 0;
   const stub = makeStubClient({

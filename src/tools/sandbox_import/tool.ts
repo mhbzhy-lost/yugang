@@ -13,6 +13,7 @@
 
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
+import { snapshotTrigger } from "../fs-shared.ts";
 import { execSandboxOpKernel, resolveSandboxClient, type SandboxImportArgs } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
@@ -26,7 +27,11 @@ export {
   type ImportPathRoots,
 } from "../sandbox-shared.ts";
 
-/** 薄包装：解析客户端后交给纯内核 execSandboxOpKernel（校验 / 错误映射 / 封禁只在内核一份）。 */
+/**
+ * 薄包装：解析客户端后交给纯内核 execSandboxOpKernel（校验 / 错误映射 / 封禁只在内核一份）。
+ * 主人档（F-437c31b38024）：主鱼工具面把本轮 trigger 交给内核亲自核对（isTriggeredByMaster，与 config / watch 同源），
+ * 核对为主人才放行绝对路径与仓库根回退；群友轮 / subagent_result 回注轮 / 拿不到轮标识一律按非主人 fail closed。
+ */
 export function createSandboxImportTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   return defineTool({
     name: manifest.name,
@@ -40,6 +45,7 @@ export function createSandboxImportTool(manifest: ToolManifest, deps: ToolPackag
         client: resolveSandboxClient(deps),
         messages: deps.prompts.messages,
         mediaRoot: deps.mediaRoot,
+        importer: { trigger: await snapshotTrigger(deps, api as never, context), gate: deps },
         signal: context?.abortSignal,
       }),
   });

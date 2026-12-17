@@ -81,6 +81,27 @@ test("isBlockedRepoPath：凭据与备份按前缀 / 通配封禁（.env / .env.
   assert.equal(isBlockedRepoPath(REPO_ROOT, REPO_ROOT), false);
 });
 
+test("isBlockedRepoPath：凭据与备份按小写折叠封禁（F-02f50bcde128）——大小写不敏感卷上 .ENV / CONFIG/AUTH.JSON 不得绕过", () => {
+  // macOS 宿主 APFS 大小写不敏感，经 bind mount 进容器后 .ENV 与 .env 是同一个文件：判定必须按折叠口径
+  const blocked = [
+    ".ENV",
+    ".Env.Local",
+    "DOCKER/.ENV.PRODUCTION",
+    "CONFIG/AUTH.JSON",
+    "Config/Auth.JSON.BAK-20261114",
+    "Config/models.BAK",
+    "config/MODELS.JSON.BAK",
+  ];
+  for (const rel of blocked) {
+    assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, rel)), true, `应封禁：${rel}`);
+    assert.equal(isBlockedRepoPath(SAND_ROOT, join(SAND_ROOT, rel)), true, `草稿区同样封禁：${rel}`);
+  }
+  // 折叠只用于判定：不含凭据关键字的普通文件（即便大小写撞上 config / environment 字样）照常放行
+  for (const rel of ["src/Environment.md", "CONFIG/README.md", "config/sandbox/CONFIG.JSON", "Config/models.example.json"]) {
+    assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, rel)), false, `应放行：${rel}`);
+  }
+});
+
 test("isUnsafeRegexPattern：嵌套量词与「含交替的分组被量词修饰」一律拒绝", () => {
   const unsafe = [
     // 嵌套量词（原有）

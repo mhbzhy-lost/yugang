@@ -852,6 +852,81 @@ test("特权隔离（F-cc20ccdef3d7）：web_feedback / hotlist 语义命中 see
   }
 });
 
+test("撞 id 拒收不依赖语义命中（F-af4ffccf3087）：无 embedder 时 miss_log 候选自带 id 撞上未归档 manual 词条一律 rejected，词条原样不变", async () => {
+  const nowMs = 1_800_000_000_000;
+  const store = new SlangStore(makeDbPath("etl-collide-noembed"), { now: () => nowMs });
+  try {
+    const manualEntry = {
+      id: "lucky-manual",
+      canonicalName: "锦鲤好运梗",
+      kind: "slang" as const,
+      aliases: ["转运锦鲤"],
+      entities: [],
+      associations: ["好运", "转运"],
+      meaning: "人工核对的释义",
+      usageHint: "祝人好运时用",
+      volatility: "evergreen" as const,
+      firstSeen: "2018",
+      confidence: 0.95,
+      sourceKind: "manual" as const,
+    };
+    store.upsertEntry(manualEntry, undefined, "init");
+    const miss = store.appendMissLog({
+      entities: ["锦鲤"],
+      clues: ["好运"],
+      query: "锦鲤 好运",
+      searchQueries: ["锦鲤 好运 什么梗"],
+      snippets: ["网友说锦鲤附体好运连连"],
+    });
+
+    const report = await runSlangSync({
+      store,
+      // 故意不传 embedder：没有向量也没有语义命中，旧实现只在 semantic !== undefined 时才查撞 id
+      promptTemplate: loadPromptTemplate(),
+      hotlistSources: ["weibo_hot"],
+      maxMissPerSync: 20,
+      api60sRoot: "http://sixty.local",
+      fetchImpl: async () => new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 }),
+      now: () => nowMs,
+      extractJson: async (prompt) => {
+        if (!prompt.includes("当前输入来源为 `web_feedback`")) return JSON.stringify({ entries: [] });
+        // 模型自带的 rawId 直接指向已有 manual 词条：独立入库会整条覆盖它
+        return JSON.stringify({
+          entries: [
+            {
+              miss_id: miss,
+              id: "lucky-manual",
+              canonical_name: "锦鲤附体",
+              kind: "slang",
+              aliases: ["附体锦鲤"],
+              entities: ["锦鲤"],
+              associations: ["好运", "暴富"],
+              meaning: "借锦鲤转发好运的说法调侃自己要转运",
+              usage_hint: "朋友要考试或面试时调侃他锦鲤附体",
+              volatility: "evergreen",
+              confidence: 0.88,
+            },
+          ],
+        });
+      },
+    });
+
+    assert.equal(report.rejected, 1, "撞上未归档 manual 词条的候选必须拒收，而不是整条覆盖");
+    assert.equal(report.ingested, 0);
+    assert.equal(report.merged, 0);
+    const after = store.getEntry("lucky-manual");
+    assert.ok(after, "原词条必须仍在");
+    assert.equal(after.canonicalName, "锦鲤好运梗", "未被候选的 canonical_name 覆盖");
+    assert.equal(after.sourceKind, "manual", "特权来源标记未被改成 web_feedback");
+    assert.equal(after.meaning, "人工核对的释义", "释义未被覆盖");
+    assert.deepEqual(after.aliases, ["转运锦鲤"], "别名未被覆盖");
+    assert.equal(store.findByCanonicalName("锦鲤附体"), undefined, "撞车候选不得入库");
+    assert.equal(store.listPendingMisses(10).length, 0, "撞车拒收的 miss 与其它被拒候选一样标 ignored");
+  } finally {
+    store.close();
+  }
+});
+
 test("ETL 端到端: hotlist 拉取 -> 筛梗提取 -> 防污染准入强制 ephemeral -> 入库", async () => {
   const nowMs = 1_800_000_000_000;
   const store = new SlangStore(makeDbPath("etl-hotlist"), { now: () => nowMs });

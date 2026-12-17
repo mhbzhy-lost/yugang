@@ -12,6 +12,7 @@ import { baseChatKey, hasAnyMaster, type MasterMap, type PlatformId } from "../c
 import type { AdapterRegistry } from "../channel/registry.ts";
 import type { createConfigLoader } from "../fish-config.ts";
 import { ChatsDoc } from "../store.ts";
+import { runGracefulShutdown } from "./shutdown.ts";
 import { modelSelection } from "./state.ts";
 
 export interface LifecycleDeps {
@@ -209,22 +210,15 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     }
   }
 
-  /** 优雅退出：SIGTERM 后跑 app.stop()，15 秒兜底强制退出。 */
+  /** 优雅退出：SIGTERM 后跑 app.stop()（钩子失败以退出码 1 退出），15 秒兜底按停机超时强制退出（退出码 1）。 */
   function installSignals(stop: () => Promise<void>): void {
     let closing = false;
     process.on("SIGTERM", () => {
       if (closing) return;
       closing = true;
       console.log("[鱼缸] SIGTERM，冲刷后退出");
-      void (async () => {
-        try {
-          await stop();
-        } catch {
-          // 收尾失败也继续退出
-        }
-        process.exit(0);
-      })();
-      setTimeout(() => process.exit(0), 15_000).unref?.();
+      void runGracefulShutdown(stop);
+      setTimeout(() => process.exit(1), 15_000).unref?.();
     });
   }
 

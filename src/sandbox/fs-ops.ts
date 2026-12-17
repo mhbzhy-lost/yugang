@@ -9,6 +9,7 @@
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -165,19 +166,51 @@ function assertRealDirInsideRoot(dirPath: string, canonicalRoot: string, display
   }
 }
 
-/** 临时文件只以 O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW 新建：路径上预先埋下的软链或残留文件一律不被跟随、不被覆盖。 */
-function writeTmpFileExclusive(tmpPath: string, data: Buffer): void {
+/**
+ * 临时文件独占新建 + 写入前复核（F-e20ac6280987）：只以 O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW 新建（路径上预先埋下的
+ * 软链或残留文件一律不被跟随、不被覆盖），先建出空文件拿到 fd，再复核父目录仍是工作区内的真实目录，并在 Linux 生产容器
+ * 经 /proc/self/fd/<fd> 核对已打开文件的 realpath 落在 canonicalRoot 内——全部通过才写入内容；任一不通过则关闭 fd 直接抛出，
+ * 绝不写入一个字节。onCreated 在 openSync 成功后立刻回调：自此 tmpPath 必是本次独占新建的随机名文件，调用方在任何后续
+ * 失败里都必须无条件清理它。导出仅供单测直调验证「写入前拦截」。
+ */
+export function writeTmpFileExclusive(
+  tmpPath: string,
+  data: Buffer,
+  canonicalRoot: string,
+  parent: string,
+  parentDisplay: string,
+  onCreated: () => void,
+): void {
   const fd = openSync(tmpPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  onCreated();
   try {
+    assertRealDirInsideRoot(parent, canonicalRoot, parentDisplay);
+    assertOpenFileInsideRoot(fd, canonicalRoot, parentDisplay);
     writeFileSync(fd, data);
   } finally {
     closeSync(fd);
   }
 }
 
+/** 经 /proc/self/fd/<fd> 核对已打开文件的真实路径：接口不存在（非 Linux）时跳过，由父目录复核兜底。 */
+function assertOpenFileInsideRoot(fd: number, canonicalRoot: string, displayPath: string): void {
+  const fdPath = `/proc/self/fd/${fd}`;
+  if (!existsSync(fdPath)) return;
+  let realFile: string;
+  try {
+    realFile = realpathSync(fdPath);
+  } catch {
+    return;
+  }
+  if (realFile !== canonicalRoot && !realFile.startsWith(canonicalRoot + sep)) {
+    throw new SandboxFsError("symlink_blocked", `临时文件真实路径超出工作区范围，拒绝写入：${displayPath}`);
+  }
+}
+
 /**
- * 原子写：逐级建目录并复核 → 复核父目录 → 独占新建临时文件 → 再复核父目录 → rename；data 为最终字节内容。
- * 失败时仅在父目录仍可信的前提下清理临时文件，绝不经被替换的软链误删外部文件。
+ * 原子写：逐级建目录并复核 → 复核父目录 → 独占新建临时文件（写入前复核父目录与 fd 真实路径）→ 再复核父目录 → rename；
+ * data 为最终字节内容。只要 O_EXCL 独占新建成功，失败时无条件清理该随机名临时文件（它是本次自己建的，
+ * 绝不会误删外部既有文件），绝不把带内容的临时文件留在可能已被软链替换到的工作区之外。
  */
 function atomicWriteFile(
   ws: SessionWorkspace,
@@ -225,15 +258,21 @@ function atomicWriteFile(
   }
 
   const parentDisplay = parentRel && parentRel !== "." ? parentRel : ".";
+  // 先复核父目录（此时尚未创建任何文件，失败无需清理）；随机名在复核之后、独占新建之前才生成（唯一性以最接近 openSync 的时刻为准）
+  assertRealDirInsideRoot(parent, canonicalRoot, parentDisplay);
   const tmpPath = join(parent, `.sb-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`);
+  let tmpCreated = false;
   try {
-    assertRealDirInsideRoot(parent, canonicalRoot, parentDisplay);
-    writeTmpFileExclusive(tmpPath, data);
+    writeTmpFileExclusive(tmpPath, data, canonicalRoot, parent, parentDisplay, () => {
+      tmpCreated = true;
+    });
     manager.alignOwnership(ws, tmpPath);
     assertRealDirInsideRoot(parent, canonicalRoot, parentDisplay);
     renameSync(tmpPath, absPath);
   } catch (err) {
-    if (checkRealDirInsideRoot(parent, canonicalRoot, parentDisplay).ok) {
+    // 只要 O_EXCL 独占新建成功，tmpPath 就必是本次自己建的随机名文件：不论父目录此刻是否仍可信都无条件清理
+    // （旧实现在父目录被换成软链时跳过清理，会把带内容的临时文件留在工作区之外）；force 跳过 ENOENT，其余清理失败忽略
+    if (tmpCreated) {
       try {
         rmSync(tmpPath, { force: true });
       } catch {}
