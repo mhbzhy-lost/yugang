@@ -304,6 +304,14 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
           <div id="draw-preset-notes" class="draw-preset-notes hidden"></div>
         </div>
         <select id="unet" class="input" aria-label="底模"></select>
+        <div class="field" id="q35-field">
+          <div class="label-row">
+            <label for="q35-mode">Qwen 3.5 4B 编码链路（Q35 V3）</label>
+            <button type="button" class="mini-btn" id="btn-q35-preset" title="填入 DeltaMix 3.8 1.1 V6 + Q35 V3 推荐调参基线（不改提示词与 Seed）">⚡ 套用 V6 起手</button>
+          </div>
+          <select id="q35-mode" class="input" aria-label="Q35 V3 编码模式"></select>
+          <div id="q35-hint" class="hint hidden"></div>
+        </div>
         <label class="toggle"><input type="checkbox" id="sage"><span>PatchSageAttention 加速<small>切换到 SageAttention INT8，约 19% 提速；需要节点与依赖已安装</small></span></label>
       </section>
 
@@ -454,10 +462,38 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
   const K = { draft: 'comfy_tuner_draft', presets: 'comfy_tuner_presets', lastSeed: 'comfy_tuner_last_seed' };
   const TERMINAL = ['done', 'failed', 'interrupted'];
   const DEFAULTS = {
-    unet_name: 'oneObsessionAnima_v30.safetensors', positive: '', negative: '',
+    unet_name: 'oneObsessionAnima_v30.safetensors', q35_mode: '', positive: '', negative: '',
     sampler_name: 'er_sde', scheduler: 'beta', steps: 35, cfg: 4, shift: '',
     width: 1056, height: 1408, seed: -1, sage_attention: false,
     upscaler: 'none', upscale_factor: 1.2, upscale_steps: 24, upscale_denoise: 0.38,
+  };
+  const Q35_MODES = [
+    'Native 0.6 + q4b strong',
+    'Native 0.6 + q4b base',
+    'Native q4b + connector',
+    'Native q4b',
+    'Native only 0.6',
+  ];
+  const Q35_MODE_LABELS = {
+    '': '关闭（标准单编码器 CLIP）',
+    'Native 0.6 + q4b strong': 'Native 0.6 + q4b strong（0.6B + 4B 强注入 · 推荐）',
+    'Native 0.6 + q4b base': 'Native 0.6 + q4b base（0.6B + 4B Connector）',
+    'Native q4b + connector': 'Native q4b + connector（4B 原生 + Sidecar）',
+    'Native q4b': 'Native q4b（纯 4B 实验）',
+    'Native only 0.6': 'Native only 0.6（仅 0.6B 对照）',
+  };
+  const Q35_V6_STARTER = {
+    unet_name: 'DeltaMix 3.8 1.1 V6.safetensors',
+    q35_mode: 'Native 0.6 + q4b strong',
+    sampler_name: 'euler_ancestral',
+    scheduler: 'simple',
+    steps: 40,
+    cfg: 5,
+    shift: '',
+    width: 1040,
+    height: 1520,
+    sage_attention: false,
+    upscaler: 'none',
   };
   const NEG_PRESETS = [
     { name: '日系通用负向', text: 'lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry' },
@@ -547,6 +583,7 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     const shiftText = $('#shift').value.trim();
     return {
       unet_name: $('#unet').value || DEFAULTS.unet_name,
+      q35_mode: $('#q35-mode').value || '',
       positive: $('#positive').value,
       negative: $('#negative').value,
       sampler_name: $('#sampler').value || DEFAULTS.sampler_name,
@@ -613,13 +650,18 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     const o = state.options;
     const remoteReady = !!(o && o._remote);
     fillSelect($('#unet'), o ? o.unet_names : [state.params.unet_name], 'unet_name', labelModel, remoteReady);
+    const q35List = [''].concat((o && Array.isArray(o.q35_modes) && o.q35_modes.length) ? o.q35_modes : Q35_MODES);
+    fillSelect($('#q35-mode'), q35List, 'q35_mode', labelQ35Mode, false);
     fillSelect($('#sampler'), o ? o.samplers : [state.params.sampler_name], 'sampler_name', null, false);
     fillSelect($('#scheduler'), o ? o.schedulers : [state.params.scheduler], 'scheduler', null, false);
     fillSelect($('#upscaler'), o ? ['none', 'lanczos'].concat(o.upscalers) : ['none', 'lanczos'], 'upscaler', labelUpscaler, remoteReady);
   }
+  function labelQ35Mode(v) {
+    return [Q35_MODE_LABELS[v] || v, null];
+  }
   function labelModel(v) {
     const lower = v.toLowerCase();
-    if (/anima/.test(lower)) return [v, '常用 Anima'];
+    if (/anima|deltamix/.test(lower)) return [v, '常用 Anima'];
     if (/krea2|qwen_image/.test(lower)) return [v, 'Krea2 / Qwen'];
     return [v, '其他模型'];
   }
@@ -650,6 +692,25 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     const uf = $('#upscale-factor').value;
     $$('[data-uf]').forEach((c) => c.classList.toggle('active', Number(c.dataset.uf) === Number(uf)));
     $('#upscale-panel').classList.toggle('hidden', $('#upscaler').value === 'none');
+    const q35Mode = $('#q35-mode').value || '';
+    const unetName = ($('#unet').value || '').toLowerCase();
+    const q35Hint = $('#q35-hint');
+    const remoteReady = !!(state.options && state.options._remote);
+    const remoteHasQ35 = remoteReady && Array.isArray(state.options.q35_modes) && state.options.q35_modes.length > 0;
+    if (q35Mode) {
+      if (remoteReady && !remoteHasQ35) {
+        q35Hint.textContent = '⚠ 远端 ComfyUI 未检测到 AnimaQ35V3ClipLoader 节点，提交会报错';
+      } else {
+        q35Hint.textContent = '走 AnimaQ35V3ClipLoader (qwen35_4b + 0.6B) → AnimaQ35V3Attach → AnimaQ35V3Prompt 链路';
+      }
+      q35Hint.classList.remove('hidden');
+    } else if (/deltamix.*1\.1|3\.8.*1\.1/.test(unetName)) {
+      q35Hint.textContent = '提示：当前底模支持 Qwen 3.5 4B 编码链路，可切到 Native 0.6 + q4b strong 或点右上角「套用 V6 起手」';
+      q35Hint.classList.remove('hidden');
+    } else {
+      q35Hint.textContent = '';
+      q35Hint.classList.add('hidden');
+    }
     autoGrow($('#positive')); autoGrow($('#negative'));
   }
   function autoGrow(ta) { ta.style.height = 'auto'; ta.style.height = `${Math.max(ta.scrollHeight, 96)}px`; }
@@ -809,7 +870,9 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
   function renderBadges(job) {
     const p = job.params || {}; const items = [];
     if (job.status === 'done') { items.push(`${fmtTime(job.elapsed_s)}`, `${job.width}×${job.height}`, `seed ${job.seed}`); }
-    items.push(shortModel(p.unet_name), `${p.sampler_name} · ${p.scheduler}`, `${p.steps} steps · cfg ${p.cfg}`);
+    items.push(shortModel(p.unet_name));
+    if (p.q35_mode) items.push(`Q35: ${p.q35_mode}`);
+    items.push(`${p.sampler_name} · ${p.scheduler}`, `${p.steps} steps · cfg ${p.cfg}`);
     items.push(p.shift == null ? 'shift 原生' : `shift ${p.shift}`);
     if (p.upscaler && p.upscaler !== 'none') items.push(p.upscaler === 'lanczos' ? `Lanczos ${p.upscale_factor}×` : `${shortModel(p.upscaler)} ${p.upscale_factor}×`);
     if (p.sage_attention) items.push('Sage');
@@ -911,7 +974,7 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
   function savePresets(list) { storeSet(K.presets, JSON.stringify(list)); }
   function describe(p) {
     const up = !p.upscaler || p.upscaler === 'none' ? '直出' : `${p.upscaler === 'lanczos' ? 'Lanczos' : shortModel(p.upscaler)} ${p.upscale_factor}×`;
-    return [shortModel(p.unet_name), p.sampler_name, `${p.steps} 步`, `cfg ${p.cfg}`, p.shift == null ? '原生 shift' : `shift ${p.shift}`, `${p.width}×${p.height}`, up].filter(Boolean).join(' · ');
+    return [shortModel(p.unet_name), p.q35_mode ? `Q35(${p.q35_mode})` : '', p.sampler_name, `${p.steps} 步`, `cfg ${p.cfg}`, p.shift == null ? '原生 shift' : `shift ${p.shift}`, `${p.width}×${p.height}`, up].filter(Boolean).join(' · ');
   }
   function renderPresets() {
     const list = loadPresets(); const wrap = $('#preset-list'); wrap.innerHTML = '';
@@ -1203,6 +1266,7 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     const keepSeed = numValue('#seed', -1);
     applyParams({
       unet_name: spec.unet_name,
+      q35_mode: '',
       positive: keepPositive,
       negative: spec.negative || '',
       sampler_name: spec.sampler_name,
@@ -1311,8 +1375,14 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     ['#positive', '#negative', '#shift', '#seed', '#width', '#height', '#steps', '#cfg', '#upscale-factor', '#upscale-steps', '#upscale-denoise'].forEach((sel) => {
       const node = $(sel); node.addEventListener('input', changed); node.addEventListener('change', changed);
     });
-    ['#unet', '#sampler', '#scheduler', '#upscaler'].forEach((sel) => $(sel).addEventListener('change', changed));
+    ['#unet', '#q35-mode', '#sampler', '#scheduler', '#upscaler'].forEach((sel) => $(sel).addEventListener('change', changed));
     $('#sage').addEventListener('change', changed);
+    $('#btn-q35-preset').addEventListener('click', () => {
+      const keep = collectParams();
+      applyParams(Object.assign({}, keep, Q35_V6_STARTER));
+      saveDraft();
+      toast('已套用 DeltaMix 3.8 1.1 V6 (Q35 V3) 推荐起手参数');
+    });
 
     $('#lightbox-close').addEventListener('click', closeLightbox);
     $('#lightbox-body').addEventListener('click', (e) => { if (e.target === $('#lightbox-body')) closeLightbox(); });

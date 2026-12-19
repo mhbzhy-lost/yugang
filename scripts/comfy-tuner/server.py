@@ -101,6 +101,7 @@ CSP = (
 # 参数默认值（与 index.html 的 DEFAULTS 保持一致）
 DEFAULT_PARAMS = {
     "unet_name": "oneObsessionAnima_v30.safetensors",
+    "q35_mode": "",
     "positive": "",
     "negative": "",
     "sampler_name": "er_sde",
@@ -118,6 +119,18 @@ DEFAULT_PARAMS = {
     "upscale_denoise": 0.38,
 }
 
+# DeltaMix 3.8B Qwen 3.5 (Q35 V3) 双编码器链路允许的模式与默认权重
+Q35_MODES = (
+    "Native 0.6 + q4b strong",
+    "Native 0.6 + q4b base",
+    "Native q4b + connector",
+    "Native q4b",
+    "Native only 0.6",
+)
+Q35_DEFAULT_QWEN35_MODEL = "qwen35_4b.safetensors"
+Q35_DEFAULT_NATIVE_MODEL = "qwen_3_06b_base.safetensors"
+Q35_DEFAULT_CONNECTOR = "anima_connector_only.safetensors"
+
 # CLIP / VAE 自动匹配表（按 unet_name 子串，不区分大小写；顺序即优先级）
 CLIP_VAE_FAMILIES = (
     ("qwen_image", {"clip": "qwen3vl_8b_int8_convrot.safetensors", "type": "qwen_image", "vae": "qwen_image_2.1_vae_bf16.safetensors"}),
@@ -126,7 +139,7 @@ CLIP_VAE_FAMILIES = (
 DEFAULT_CLIP_VAE = {"clip": "qwen_3_06b_base.safetensors", "type": "stable_diffusion", "vae": "qwen_image_vae.safetensors"}
 
 # 下拉列表置顶项（存在才置顶，不存在不影响）
-PINNED_UNETS = ("oneObsessionAnima_v30.safetensors", "oneObsessionAnima_v40.safetensors")
+PINNED_UNETS = ("oneObsessionAnima_v30.safetensors", "oneObsessionAnima_v40.safetensors", "DeltaMix 3.8 1.1 V6.safetensors")
 PINNED_SAMPLERS = (
     "er_sde", "res_2s", "euler", "euler_ancestral", "dpmpp_2m", "dpmpp_2m_sde",
     "dpmpp_3m_sde", "deis", "ddim", "lcm", "uni_pc", "uni_pc_bh2",
@@ -139,7 +152,7 @@ PINNED_UPSCALERS = (
 
 # ComfyUI 节点 → 中文阶段名
 STAGE_LABELS = {
-    "1": "加载模型", "901": "挂载 SageAttention", "98": "应用 Shift",
+    "1": "加载模型", "4": "挂载 Q35 Connector", "901": "挂载 SageAttention", "98": "应用 Shift",
     "2": "加载文本编码器", "3": "加载 VAE", "7": "编码正向提示词", "8": "编码负向提示词", "10": "创建潜空间",
     "11": "采样中", "14": "解码图像",
     "21": "加载放大器", "22": "模型放大", "23": "缩放", "24": "编码潜空间", "27": "二次采样", "28": "解码图像",
@@ -341,6 +354,19 @@ def normalize_params(params: t.Mapping[str, t.Any]) -> t.Dict[str, t.Any]:
         raise WorkflowError("params 必须是 JSON 对象")
     p: t.Dict[str, t.Any] = {}
     p["unet_name"] = _as_name(params, "unet_name", str(DEFAULT_PARAMS["unet_name"]), 256)
+    raw_q35 = params.get("q35_mode", "")
+    if raw_q35 is None:
+        p["q35_mode"] = ""
+    elif not isinstance(raw_q35, str):
+        raise WorkflowError("q35_mode 必须是字符串")
+    else:
+        q35_text = raw_q35.strip()
+        if q35_text.lower() in ("", "none", "off", "disabled"):
+            p["q35_mode"] = ""
+        elif q35_text in Q35_MODES:
+            p["q35_mode"] = q35_text
+        else:
+            raise WorkflowError(f"q35_mode 不支持：{q35_text!r}")
     p["positive"] = _as_text(params, "positive", 8000)
     p["negative"] = _as_text(params, "negative", 8000)
     p["sampler_name"] = _as_name(params, "sampler_name", str(DEFAULT_PARAMS["sampler_name"]), 64)
@@ -391,21 +417,54 @@ def normalize_params(params: t.Mapping[str, t.Any]) -> t.Dict[str, t.Any]:
 def build_workflow(params: t.Mapping[str, t.Any]) -> t.Tuple[t.Dict[str, t.Dict[str, t.Any]], t.Dict[str, t.Any]]:
     """构建 ComfyUI API 格式工作流。返回 ``(workflow, normalized_params)``。
 
-    链路：``1 UNETLoader`` → 可选 ``901 PatchSageAttention`` → 可选 ``98 ModelSamplingAuraFlow``
+    标准链路：``1 UNETLoader`` → 可选 ``901 PatchSageAttention`` → 可选 ``98 ModelSamplingAuraFlow``
     → ``11 KSampler(denoise=1)`` → ``14 VAEDecode`` → 可选放大 + ``27 KSampler`` 二次采样 → ``38 SaveImage``。
+    当 ``q35_mode`` 非空时，切换为 DeltaMix 3.8B Qwen 3.5 (Q35 V3) 编码与挂载链路：
+    ``1 UNETLoader`` → ``4 AnimaQ35V3Attach``（绑定 ``2 AnimaQ35V3ClipLoader``），正负提示词改走 ``7/8 AnimaQ35V3Prompt``。
     """
     p = normalize_params(params)
     clip = clip_vae_for(p["unet_name"])
     wf: t.Dict[str, t.Dict[str, t.Any]] = {}
 
     wf["1"] = {"class_type": "UNETLoader", "inputs": {"unet_name": p["unet_name"], "weight_dtype": "default"}}
-    wf["2"] = {"class_type": "CLIPLoader", "inputs": {"clip_name": clip["clip"], "type": clip["type"], "device": "default"}}
-    wf["3"] = {"class_type": "VAELoader", "inputs": {"vae_name": clip["vae"]}}
-    wf["7"] = {"class_type": "CLIPTextEncode", "inputs": {"text": p["positive"], "clip": ["2", 0]}}
-    wf["8"] = {"class_type": "CLIPTextEncode", "inputs": {"text": p["negative"], "clip": ["2", 0]}}
+    if p["q35_mode"]:
+        wf["2"] = {
+            "class_type": "AnimaQ35V3ClipLoader",
+            "inputs": {
+                "qwen35_model": Q35_DEFAULT_QWEN35_MODEL,
+                "clip_format": p["q35_mode"],
+                "native_model": Q35_DEFAULT_NATIVE_MODEL,
+            },
+        }
+        wf["3"] = {"class_type": "VAELoader", "inputs": {"vae_name": DEFAULT_CLIP_VAE["vae"]}}
+        wf["4"] = {
+            "class_type": "AnimaQ35V3Attach",
+            "inputs": {
+                "model": ["1", 0],
+                "connector": Q35_DEFAULT_CONNECTOR,
+                "mode_clip": ["2", 0],
+                "sidecar_file": "",
+                "bridge_file": "",
+                "raw_emit": False,
+            },
+        }
+        wf["7"] = {
+            "class_type": "AnimaQ35V3Prompt",
+            "inputs": {"model": ["4", 0], "native_clip": ["2", 0], "qwen35_clip": ["2", 1], "prompt": p["positive"]},
+        }
+        wf["8"] = {
+            "class_type": "AnimaQ35V3Prompt",
+            "inputs": {"model": ["4", 0], "native_clip": ["2", 0], "qwen35_clip": ["2", 1], "prompt": p["negative"]},
+        }
+        model_source = "4"
+    else:
+        wf["2"] = {"class_type": "CLIPLoader", "inputs": {"clip_name": clip["clip"], "type": clip["type"], "device": "default"}}
+        wf["3"] = {"class_type": "VAELoader", "inputs": {"vae_name": clip["vae"]}}
+        wf["7"] = {"class_type": "CLIPTextEncode", "inputs": {"text": p["positive"], "clip": ["2", 0]}}
+        wf["8"] = {"class_type": "CLIPTextEncode", "inputs": {"text": p["negative"], "clip": ["2", 0]}}
+        model_source = "1"
     wf["10"] = {"class_type": "EmptySD3LatentImage", "inputs": {"width": p["width"], "height": p["height"], "batch_size": 1}}
 
-    model_source = "1"
     if p["sage_attention"]:
         wf["901"] = {"class_type": "PatchSageAttention", "inputs": {"model": [model_source, 0], "backend": "sage"}}
         model_source = "901"
@@ -901,7 +960,7 @@ def _sort_pinned(values: t.Sequence[str], pinned: t.Sequence[str], family_key: t
 
 def _unet_family(name: str) -> int:
     lowered = name.lower()
-    if "anima" in lowered:
+    if "anima" in lowered or "deltamix" in lowered:
         return 0
     if "krea2" in lowered:
         return 1
@@ -922,11 +981,17 @@ def fetch_options(comfy: ComfyClient) -> t.Dict[str, t.Any]:
     samplers = _combo_options(_required_input(ksampler, "KSampler", "sampler_name"))
     schedulers = _combo_options(_required_input(ksampler, "KSampler", "scheduler"))
     upscalers = _combo_options(_required_input(comfy.object_info("UpscaleModelLoader"), "UpscaleModelLoader", "model_name"))
+    try:
+        q35_raw = _combo_options(_required_input(comfy.object_info("AnimaQ35V3ClipLoader"), "AnimaQ35V3ClipLoader", "clip_format"))
+    except ComfyError:
+        q35_raw = []
+    q35_modes = [m for m in Q35_MODES if m in q35_raw]
     return {
         "unet_names": _sort_pinned(unets, PINNED_UNETS, _unet_family),
         "samplers": _sort_pinned(samplers, PINNED_SAMPLERS),
         "schedulers": _sort_pinned(schedulers, PINNED_SCHEDULERS),
         "upscalers": _sort_pinned(upscalers, PINNED_UPSCALERS),
+        "q35_modes": q35_modes,
         "queue": queue_counts(comfy.queue()),
         "defaults": dict(DEFAULT_PARAMS),
     }

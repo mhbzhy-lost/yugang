@@ -231,6 +231,11 @@ class MockComfy(http.server.ThreadingHTTPServer):
             }}, "output": ["LATENT"]}}
         if class_name == "UpscaleModelLoader":
             return {"UpscaleModelLoader": {"input": {"required": {"model_name": ["zz_up.pth", "4x_foolhardy_Remacri.safetensors"]}}}}
+        if class_name == "AnimaQ35V3ClipLoader":
+            return {"AnimaQ35V3ClipLoader": {"input": {"required": {
+                "qwen35_model": [["qwen35_4b.safetensors"]],
+                "clip_format": [list(srv.Q35_MODES), {"default": "Native 0.6 + q4b base"}],
+            }}}}
         return {}
 
 
@@ -372,7 +377,10 @@ class BuildWorkflowTest(unittest.TestCase):
             for name, value in node["inputs"].items():
                 if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str) and isinstance(value[1], int):
                     self.assertIn(value[0], workflow, f"节点 {node_id}.{name} 指向不存在的节点 {value[0]}")
-                    self.assertEqual(value[1], 0)
+                    if workflow[value[0]]["class_type"] == "AnimaQ35V3ClipLoader":
+                        self.assertIn(value[1], (0, 1))
+                    else:
+                        self.assertEqual(value[1], 0)
         self.assertEqual(json.loads(json.dumps(workflow)), workflow, "工作流必须可 JSON 往返")
 
     @staticmethod
@@ -404,8 +412,82 @@ class BuildWorkflowTest(unittest.TestCase):
         self.assertEqual(workflow["38"]["inputs"], {"images": ["14", 0], "filename_prefix": "comfy-tuner/out"})
         self.assertEqual(p["positive"], "")
         self.assertEqual(p["negative"], "")
+        self.assertEqual(p["q35_mode"], "")
         self.assertFalse(p["sage_attention"])
         self.assertEqual(p["upscaler"], "none")
+
+    def test_q35_v3_pipeline_single_and_upscale(self):
+        for mode in srv.Q35_MODES:
+            workflow, p = build_workflow({
+                "unet_name": "DeltaMix 3.8 1.1 V6.safetensors",
+                "q35_mode": mode,
+                "positive": "1girl, solo",
+                "negative": "lowres",
+                "sampler_name": "euler_ancestral",
+                "scheduler": "simple",
+                "steps": 40,
+                "cfg": 5.0,
+                "width": 1040,
+                "height": 1520,
+                "seed": 42,
+            })
+            self.assertEqual(p["q35_mode"], mode)
+            self.assertEqual(set(workflow), {"1", "2", "3", "4", "7", "8", "10", "11", "14", "38"})
+            self.assert_links_valid(workflow)
+            self.assertEqual(self.model_chain(workflow), ["1", "4", "11"])
+            self.assertEqual(workflow["2"], {
+                "class_type": "AnimaQ35V3ClipLoader",
+                "inputs": {
+                    "qwen35_model": srv.Q35_DEFAULT_QWEN35_MODEL,
+                    "clip_format": mode,
+                    "native_model": srv.Q35_DEFAULT_NATIVE_MODEL,
+                },
+            })
+            self.assertEqual(workflow["4"], {
+                "class_type": "AnimaQ35V3Attach",
+                "inputs": {
+                    "model": ["1", 0],
+                    "connector": srv.Q35_DEFAULT_CONNECTOR,
+                    "mode_clip": ["2", 0],
+                    "sidecar_file": "",
+                    "bridge_file": "",
+                    "raw_emit": False,
+                },
+            })
+            self.assertEqual(workflow["7"], {
+                "class_type": "AnimaQ35V3Prompt",
+                "inputs": {"model": ["4", 0], "native_clip": ["2", 0], "qwen35_clip": ["2", 1], "prompt": "1girl, solo"},
+            })
+            self.assertEqual(workflow["8"], {
+                "class_type": "AnimaQ35V3Prompt",
+                "inputs": {"model": ["4", 0], "native_clip": ["2", 0], "qwen35_clip": ["2", 1], "prompt": "lowres"},
+            })
+            self.assertEqual(workflow["11"]["inputs"]["model"], ["4", 0])
+            self.assertEqual(workflow["11"]["inputs"]["positive"], ["7", 0])
+            self.assertEqual(workflow["11"]["inputs"]["negative"], ["8", 0])
+
+        # Q35 + Sage + Shift + 二次采样：901/98 必须挂在 4 之后，二次采样复用 7/8 与最终 model_source
+        workflow, _ = build_workflow({
+            "unet_name": "DeltaMix 3.8 1.1 V6.safetensors",
+            "q35_mode": "Native 0.6 + q4b strong",
+            "sage_attention": True,
+            "shift": 3.0,
+            "upscaler": "4x-AnimeSharp.safetensors",
+            "upscale_factor": 1.4,
+            "seed": 99,
+        })
+        self.assert_links_valid(workflow)
+        self.assertEqual(self.model_chain(workflow), ["1", "4", "901", "98", "11"])
+        self.assertEqual(workflow["27"]["inputs"]["model"], ["98", 0])
+        self.assertEqual((workflow["27"]["inputs"]["positive"], workflow["27"]["inputs"]["negative"]), (["7", 0], ["8", 0]))
+        self.assertEqual(srv.stage_for_node("4"), "挂载 Q35 Connector")
+
+        # 空值/关闭别名归回标准链路
+        for off_val in ("", "  ", None, "none", "off", "disabled"):
+            workflow, p = build_workflow({"q35_mode": off_val})
+            self.assertEqual(p["q35_mode"], "")
+            self.assertNotIn("4", workflow)
+            self.assertEqual(workflow["2"]["class_type"], "CLIPLoader")
 
     def test_seed_resolution_and_alignment(self):
         _, p = build_workflow({"seed": 123, "width": 1057, "height": 1409})
@@ -519,6 +601,7 @@ class BuildWorkflowTest(unittest.TestCase):
             {"upscale_factor": 0.9}, {"upscale_factor": 2.6},
             {"upscale_steps": 3}, {"upscale_steps": 61},
             {"upscale_denoise": 0.01}, {"upscale_denoise": 0.71},
+            {"q35_mode": "invalid_mode"}, {"q35_mode": 123},
         ]
         for params in cases:
             with self.assertRaises(WorkflowError, msg=f"应当拒绝：{params}") as ctx:
