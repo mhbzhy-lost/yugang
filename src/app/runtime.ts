@@ -3,7 +3,8 @@
  * 接线核心引擎（sessions / rounds / boot / inbound / lifecycle / engageNext），
  * 保持向 src/index.ts 与既有测试/脚本的导出面不变。
  */
-import { MEDIA_ROOT, PLANNER_LOG_DIR, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../paths.ts";
+import { MEDIA_ROOT, PLANNER_LOG_DIR, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
+import { createSnapshotModule } from "./snapshot-module.ts";
 import { formatChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
 import { createEngagePolicyMiddleware, createPlannerAuditLogger, sweepPlannerAuditLogs } from "../engage-policy/index.ts";
@@ -178,6 +179,15 @@ const weeklyModule = createWeeklyModule({
 });
 runtimeRegistry.register(weeklyModule);
 
+// 群数据采集（Phase 1）：每日 04:30 后对白名单群低频拍快照（成员全量 / 精华 / 相册），串行 + 群间 ≥ 3s，当天幂等
+const snapshotModule = createSnapshotModule({
+  snapshotRoot: SNAPSHOTS_DIR,
+  groups: () => [...state.config.groups],
+  source: state.onebot,
+  log: (message) => console.log(`[鱼缸] ${message}`),
+});
+runtimeRegistry.register(snapshotModule);
+
 const roundEngine = createRoundEngine({
   conversationFor: sessions.conversationFor,
   sendBusyReplies: sessions.sendBusyReplies,
@@ -338,6 +348,7 @@ export const {
 
 export async function startEngage(): Promise<void> {
   await weeklyModule.onStart?.();
+  await snapshotModule.onStart?.();
   engageNext.start();
   warnPlannerWithoutModel();
   // planner-log 定期清理的启动触发：首拍前先把超期日文件清掉（此后由审计 logger 在切日时自清扫）；失败绝不影响启动
@@ -349,6 +360,7 @@ export async function startEngage(): Promise<void> {
   }
 }
 export async function stopEngage(): Promise<void> {
+  await snapshotModule.onStop?.();
   await weeklyModule.onStop?.();
   engageNext.stop();
 }

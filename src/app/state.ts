@@ -8,7 +8,8 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
-import { AUTH_PATH, DATA_HOME, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, WORKSPACE_ROOT } from "../paths.ts";
+import { AUTH_PATH, DATA_HOME, EVENTS_DIR, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, WORKSPACE_ROOT } from "../paths.ts";
+import { createEventLog } from "../records/events.ts";
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import {
   FALLBACK_ROLES,
@@ -471,8 +472,15 @@ export function isAuthorizedChatSource(chatKey: string, userId: number | string,
 
 /** QQ 协议客户端：协议侧专属的宿主职责（入站图片下载许可、视频登记簿、合集缓存、配速、重连补发）
  *  仍由宿主直接持有；跨平台的收发一律经下方 registry（src/app/adapters.ts）路由，不再直调 onebot.send*。 */
+/** 群 notice 事件流水（群数据采集 Phase 1）：白名单非空才过滤；写入失败只记日志，绝不影响入站链路。 */
+const eventLog = createEventLog(EVENTS_DIR, config.groups.length > 0 ? new Set(config.groups) : undefined);
+
 export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.mediaRoot, {
   videoGroupAllowed: (groupId) => qqGroupAllowed(groupId),
+  // 群数据采集（Phase 1）：12 类群 notice 先于既有链路落流水（旁路：回调抛错只记日志，不阻断视频转消息与回戳）
+  onGroupNotice: (event) => {
+    eventLog.append(event);
+  },
   // 入站图片只在安全域内下载（与 isAuthorizedChatSource 同口径，但这是协议帧层：只认 QQ 的群 / 主人）
   shouldDownloadMedia: (frame) => {
     if (frame.message_type === "group") return qqGroupAllowed(frame.group_id ?? "");

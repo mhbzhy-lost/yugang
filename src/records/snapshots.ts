@@ -57,8 +57,8 @@ function errorText(error: unknown): string {
   }
 }
 
-/** 默认步间 sleep：可中止，abort 立即退出，不等满时长。 */
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+/** 默认步间 sleep：可中止，abort 立即退出，不等满时长（snapshot-module 的群间等待同用这一个）。 */
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason ?? new Error("已中止"));
