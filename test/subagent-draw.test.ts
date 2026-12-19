@@ -1415,3 +1415,29 @@ test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块、dr
   // 不给 conversationId / deps（纯渲染）：不拼任何附注
   assert.equal(renderDrawTask({ prompt: "一只猫", mode: "auto", refs: [] }), "画图任务\n模式：auto\n要求：\n一只猫");
 });
+
+test("自主轮（injection / ambient）画图直发成品后回注主鱼补一句话；被动点名（answer）直发后零回注", async () => {
+  for (const [kind, expectInject] of [["injection", true], ["ambient", true], ["answer", false]] as const) {
+    const fixture = makeFixture({
+      replies: [toolCalls([{ id: "c1", name: "draw_remote", arguments: { prompt: "流萤上树掏鸟窝" } }], usage(20, 5))],
+    });
+    fixture.setRemoteImpl(async () => ({ files: ["firefly.png"] }));
+    (fixture.deps as { triggerOf?: unknown }).triggerOf = () => ({ mentionsBot: kind === "answer", kind });
+    const tool = createDispatchDrawTool(DISPATCH_MANIFEST, fixture.deps)!;
+    const out = await tool.execute({ prompt: "流萤上树掏鸟窝", mode: "remote" } as never, apiFor(fixture.conversationId), ctx());
+    assert.match(out.output[0]!.text, /已交给画师后台绘制/);
+    await waitFor(() => fixture.settled.length === 1, `${kind} settled`);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(fixture.delivered.length, 1, `${kind} 成品直发一次`);
+    if (expectInject) {
+      assert.equal(fixture.harness.submitted.length, 1, `${kind} 自主画图完成后必须回注一轮让主鱼补一句交代`);
+      const content = String(fixture.harness.submitted[0]!.content);
+      assert.match(content, /^\[子代理回执\]/);
+      assert.match(content, /你刚才自主起意画的那张图「流萤上树掏鸟窝」已经画好并由宿主直接发到群里了/);
+      assert.match(content, /不要再重复调 say_media 发图/);
+      assert.match(content, /gen\/firefly\.png/);
+    } else {
+      assert.equal(fixture.harness.submitted.length, 0, "answer 点名画图当轮已预告，成品直发后不再回注");
+    }
+  }
+});

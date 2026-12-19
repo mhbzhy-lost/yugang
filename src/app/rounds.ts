@@ -438,7 +438,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const timedContent = prependRoundTimeHint(input.content, fish.prompts.messages);
       const hintedContent = appendConditionalRoundHints(timedContent, {
         messages: fish.prompts.messages,
-        hasInlineImages: (input.imageBlocks?.length ?? 0) > 0,
+        hasInlineImages: (input.imageBlocks?.length ?? 0) > 0 && roundKind !== "subagent_result",
         hasVideoAttachments: (input.videoRefs?.length ?? 0) > 0,
         hasGifAutoCollect: input.hasGifAutoCollect === true,
       });

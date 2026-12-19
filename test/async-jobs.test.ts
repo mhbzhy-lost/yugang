@@ -80,7 +80,7 @@ process.env.MASTER_QQ = "10001";
 const ctx = BACKGROUND_CONTEXT;
 const state = await import("../src/app/state.ts");
 const runtime = await import("../src/app/runtime.ts");
-const { createAsyncJobCoordinator, AsyncJobBusyError, renderSubagentResultFrame } = await import("../src/app/async-jobs.ts");
+const { createAsyncJobCoordinator, AsyncJobBusyError, loadDeliveredDrawImageBlocks, renderSubagentResultFrame } = await import("../src/app/async-jobs.ts");
 const { MEMORY_SUBAGENT_RESULT_KIND, stripHostRecallTail, renderMemoryTranscriptFromView } = await import("../src/compact.ts");
 const { neutralizeSpoofedHostTags, detectPromptInjection } = await import("../src/channel/prompt-guard.ts");
 const { isTriggeredByMaster } = await import("../src/tools/fs-shared.ts");
@@ -445,7 +445,64 @@ test("回注帧渲染：缺文案直接抛错；brief/summary 严格替换", () 
   const failed = renderSubagentResultFrame({ status: "failed", brief: "任务 B", summary: "出错了" }, prompts.messages);
   assert.match(failed, /^\[子代理回执\]/);
   assert.ok(failed.includes("出错了"));
+  const drawDelivered = renderSubagentResultFrame({ status: "ok", kind: "draw", brief: "流萤上树", summary: "gen/a.png" }, prompts.messages);
+  assert.match(drawDelivered, /^\[子代理回执\]/);
+  assert.match(drawDelivered, /不要再重复调 say_media 发图/);
+  assert.match(drawDelivered, /用 say_words/);
+  assert.ok(drawDelivered.includes("流萤上树") && drawDelivered.includes("gen/a.png"));
   assert.throws(() => renderSubagentResultFrame({ status: "ok", brief: "x", summary: "y" }, {}), /subagent_result_frame/);
+  assert.throws(() => renderSubagentResultFrame({ status: "ok", kind: "draw", brief: "x", summary: "y" }, {}), /subagent_draw_delivered_frame/);
+});
+
+test("自主画图回注附成品缩略图：loadDeliveredDrawImageBlocks 严格围栏 gen/ 并透传 imageBlocks 给 submitRound（失败静默降级纯文本）", async () => {
+  const mediaDir = mkdtempSync(join(tmpdir(), "yg-draw-preview-"));
+  try {
+    mkdirSync(join(mediaDir, "gen"), { recursive: true });
+    mkdirSync(join(mediaDir, "inbound"), { recursive: true });
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    writeFileSync(join(mediaDir, "gen", "ok.png"), pngBytes);
+    writeFileSync(join(mediaDir, "inbound", "secret.png"), pngBytes);
+
+    const fakeShrink = ({ file }: { file: string }) => ({ ok: true as const, buffer: readFileSync(file), mimeType: "image/jpeg" });
+    const blocks = await loadDeliveredDrawImageBlocks(
+      ["inbound/secret.png", "gen/../inbound/secret.png", "gen/missing.png", "gen/ok.png"],
+      mediaDir,
+      fakeShrink,
+    );
+    assert.equal(blocks.length, 1, "只放行 gen/ 下的真实存在文件，越界与 inbound 引用一律拒读");
+    assert.equal(blocks[0]!.type, "image");
+    assert.equal(blocks[0]!.mimeType, "image/jpeg");
+    assert.equal(blocks[0]!.data, pngBytes.toString("base64"));
+
+    // 经协调器回注 draw ok 任务时把 imageBlocks 一并传入 submitRound
+    const submitted: SubmitRoundInput[] = [];
+    const coord = createAsyncJobCoordinator({
+      isConversationBusy: () => false,
+      conversationFor: async () => ({ id: "c1" } as unknown as Conversation),
+      submitRound: async (input) => {
+        submitted.push(input);
+        return "completed";
+      },
+      recordUsage: () => {},
+      messages: () => prompts.messages,
+      loadDrawImageBlocks: (paths) => loadDeliveredDrawImageBlocks(paths, mediaDir, fakeShrink),
+      log: () => {},
+    });
+    const handle = coord.enqueue({ chatKey: "qq:group:1", kind: "draw", brief: "流萤上树" });
+    await handle.settle(
+      { status: "ok", summary: "gen/ok.png", verifiedUrls: [], mediaPaths: ["gen/ok.png"], usage: [], steps: 1, durationMs: 10 },
+      "inject",
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(submitted.length, 1);
+    assert.equal(submitted[0]!.imageBlocks?.length, 1, "回注轮应附带成品缩略图 imageBlocks");
+    assert.match(submitted[0]!.content, /成品缩略图已附在消息末尾/);
+  } finally {
+    rmSync(mediaDir, { recursive: true, force: true });
+  }
 });
 
 test("防伪造与摘要隔离：prompt-guard 中和 [在途任务] / [子代理回执]；stripHostRecallTail 剥离；renderMemoryTranscriptFromView 排除 fish.subagent_result", () => {

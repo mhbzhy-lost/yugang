@@ -18,6 +18,8 @@
  * seen-links 只放行底层工具显式核验的 verifiedUrls（随轮登记 / 清理），绝不对摘要做通用链接收集；
  * 停机或 cancel 中止的任务记 aborted，释放槽位与 jobId，**不**回注。
  */
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { Conversation } from "@earendil-works/pi-durable";
 import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts";
 import type { AsyncJobControl, AsyncJobInfo } from "../tools/types.ts";
@@ -25,6 +27,8 @@ import type { SubmitRoundInput } from "./rounds.ts";
 import { MEMORY_SUBAGENT_RESULT_KIND } from "../compact.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { sanitizeExternalText, sanitizeSubagentSummary } from "../external/sanitize.ts";
+import { extractGifFramesAsync } from "../media/gif-frames.ts";
+import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import { renderTemplate } from "../prompt/index.ts";
 
 /** 在途简述上限（码点）；与 prompt/messages.md 的 inflight_jobs_line 配套。 */
@@ -99,6 +103,8 @@ export interface AsyncJobCoordinatorDeps {
   recordUsage: (chatKey: string, entry: SubagentUsageEntry, label: string) => void;
   /** 合并后的文案表（中心 prompt/messages.md）；回注帧与在途尾段的唯一文案来源。 */
   messages: () => Readonly<Record<string, string>>;
+  /** 可选：把自主画图已直发成品（`gen/…`）压缩成 inline image block 随回注轮附给主鱼看一眼；缺省或失败时静默降级纯文本回注。 */
+  loadDrawImageBlocks?: (mediaPaths: readonly string[]) => Promise<readonly { type: "image"; data: string; mimeType: string }[]>;
   maxPerKind?: number;
   maxPerChat?: number;
   deliveryTtlMs?: number;
@@ -141,21 +147,94 @@ interface Job {
 interface PendingDelivery {
   chatKey: string;
   jobId: string;
+  kind: string;
   brief: string;
   originMsgId: number | string | undefined;
   status: SubagentOutcome["status"];
   summary: string;
   verifiedUrls: readonly string[];
+  mediaPaths: readonly string[];
   enqueuedAt: number;
 }
 
-/** 回注帧：prompt/messages.md 的 subagent_result_frame / subagent_result_failed_frame，缺文案直接抛错。 */
+const DRAW_DELIVERED_IMAGE_MAX = 2;
+const DRAW_DELIVERED_GIF_MAX_FRAMES = 2;
+
+/** 仅允许读取 `<mediaRoot>/gen/` 下的普通文件（防路径穿越与符号链接逃逸）。 */
+function resolveDeliveredGenRef(ref: string, mediaRoot: string): string | null {
+  if (!ref || ref.includes("\\") || ref.includes("\0")) return null;
+  if (!ref.startsWith("gen/")) return null;
+  if (ref.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) return null;
+  if (posix.normalize(ref) !== ref) return null;
+  let rootReal: string;
+  let fileReal: string;
+  try {
+    rootReal = realpathSync(join(mediaRoot, "gen"));
+    fileReal = realpathSync(join(mediaRoot, ref));
+  } catch {
+    return null;
+  }
+  const rel = relative(rootReal, fileReal);
+  if (rel.length === 0 || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  try {
+    if (!statSync(fileReal).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return fileReal;
+}
+
+/**
+ * 把自主画图已直发的成品（`gen/…`）压缩成 inline image block 附给主鱼回注轮看一眼；
+ * 严格围栏在 `<mediaRoot>/gen/` 内，单次最多 2 张，任何读取或压缩失败静默跳过（回退纯文本回注，绝不阻塞主鱼开口）。
+ */
+export async function loadDeliveredDrawImageBlocks(
+  mediaPaths: readonly string[],
+  mediaRoot: string,
+  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
+): Promise<readonly { type: "image"; data: string; mimeType: string }[]> {
+  const blocks: Array<{ type: "image"; data: string; mimeType: string }> = [];
+  let loaded = 0;
+  for (const ref of mediaPaths) {
+    if (loaded >= DRAW_DELIVERED_IMAGE_MAX) break;
+    const file = resolveDeliveredGenRef(ref, mediaRoot);
+    if (file === null) continue;
+    try {
+      if (ref.toLowerCase().endsWith(".gif")) {
+        const plan = await extractGifFramesAsync(file, DRAW_DELIVERED_GIF_MAX_FRAMES, { shrink });
+        if (!plan || plan.frames.length === 0) continue;
+        for (const frame of plan.frames) blocks.push({ type: "image", data: frame, mimeType: "image/jpeg" });
+        loaded++;
+      } else {
+        const image = await inlineImageOfAsync(file, shrink);
+        if (!image.ok) continue;
+        blocks.push({ type: "image", data: image.buffer.toString("base64"), mimeType: image.mimeType });
+        loaded++;
+      }
+    } catch {
+      // 缩略图失败静默降级纯文本，不影响回注轮
+    }
+  }
+  return blocks;
+}
+
+/** 回注帧：prompt/messages.md 的 subagent_result_frame / subagent_result_failed_frame / subagent_draw_delivered_frame，缺文案直接抛错。 */
 export function renderSubagentResultFrame(
-  input: { status: SubagentOutcome["status"]; brief: string; summary: string },
+  input: { status: SubagentOutcome["status"]; brief: string; summary: string; kind?: string },
   messages: Readonly<Record<string, string>>,
 ): string {
-  const missing = input.status === "ok" ? "subagent_result_frame" : "subagent_result_failed_frame";
-  const template = input.status === "ok" ? messages["subagent_result_frame"] : messages["subagent_result_failed_frame"];
+  const template =
+    input.status !== "ok"
+      ? messages["subagent_result_failed_frame"]
+      : input.kind === "draw"
+        ? messages["subagent_draw_delivered_frame"]
+        : messages["subagent_result_frame"];
+  const missing =
+    input.status !== "ok"
+      ? "subagent_result_failed_frame"
+      : input.kind === "draw"
+        ? "subagent_draw_delivered_frame"
+        : "subagent_result_frame";
   if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
   return renderTemplate(template, { brief: input.brief, summary: input.summary }).replaceAll("\\n", "\n");
 }
@@ -286,11 +365,13 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
               queue.push({
                 chatKey: job.chatKey,
                 jobId,
+                kind: job.kind,
                 brief: job.brief,
                 originMsgId: job.originMsgId,
                 status: outcome.status,
                 summary,
                 verifiedUrls: [...new Set(outcome.verifiedUrls)],
+                mediaPaths: [...new Set(outcome.mediaPaths)],
                 enqueuedAt: now(),
               });
               pending.set(job.chatKey, queue);
@@ -375,10 +456,14 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
       }
       if (shutdown) return;
       try {
+        const imageBlocks =
+          item.kind === "draw" && item.status === "ok" && item.mediaPaths.length > 0 && deps.loadDrawImageBlocks
+            ? await deps.loadDrawImageBlocks(item.mediaPaths).catch(() => [])
+            : [];
         await deps.submitRound({
           chatKey,
           conv,
-          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary }, deps.messages()),
+          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary, kind: item.kind }, deps.messages()),
           trigger: {
             ...(item.originMsgId !== undefined ? { messageId: item.originMsgId } : {}),
             mentionsBot: false,
@@ -388,6 +473,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
           entryKind: MEMORY_SUBAGENT_RESULT_KIND,
           ...(item.originMsgId !== undefined ? { quoteIds: new Set([String(item.originMsgId)]) } : {}),
           ...(item.verifiedUrls.length > 0 ? { pendingSeenUrls: item.verifiedUrls } : {}),
+          ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
           registerInFlight: true,
         });
       } catch (error) {

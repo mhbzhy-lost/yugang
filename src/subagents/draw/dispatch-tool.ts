@@ -268,9 +268,28 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
           };
         }
         const failure = result.failure !== undefined && result.delivered.length === 0 ? result.failure : undefined;
+        // 无人点名 / 自主轮派出的画图在派单当轮不提前预告，成品直发后回注主鱼补一句交代或分享；
+        // 有人 @ / 点名（answer）的画图当轮已预告，成品直发后不再多开一轮。
+        const isAutonomousDraw =
+          snapshot.trigger?.kind === "injection" ||
+          snapshot.trigger?.kind === "ambient" ||
+          snapshot.trigger?.kind === "subagent_result";
         try {
-          if (failure !== undefined) await handle.settle(result.outcome, "inject");
-          else await handle.settle(result.outcome, "none");
+          if (failure !== undefined) {
+            await handle.settle(result.outcome, "inject");
+          } else if (result.delivered.length > 0 && isAutonomousDraw) {
+            await handle.settle(
+              {
+                ...result.outcome,
+                status: "ok",
+                summary: result.delivered.join("、"),
+                mediaPaths: result.delivered,
+              },
+              "inject",
+            );
+          } else {
+            await handle.settle(result.outcome, "none");
+          }
         } finally {
           try {
             deps.onDrawJobSettled?.({

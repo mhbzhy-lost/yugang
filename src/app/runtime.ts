@@ -3,7 +3,7 @@
  * 接线核心引擎（sessions / rounds / boot / inbound / lifecycle / engageNext），
  * 保持向 src/index.ts 与既有测试/脚本的导出面不变。
  */
-import { PLANNER_LOG_DIR, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../paths.ts";
+import { MEDIA_ROOT, PLANNER_LOG_DIR, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../paths.ts";
 import { formatChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
 import { createEngagePolicyMiddleware, createPlannerAuditLogger, sweepPlannerAuditLogs } from "../engage-policy/index.ts";
@@ -23,7 +23,7 @@ import { createLifecycle } from "./lifecycle.ts";
 import { createRuntimeRegistry } from "./module.ts";
 import { createRoundEngine } from "./rounds.ts";
 import { createSessionResolver } from "./sessions.ts";
-import { createAsyncJobCoordinator, type AsyncJobCoordinator } from "./async-jobs.ts";
+import { createAsyncJobCoordinator, loadDeliveredDrawImageBlocks, type AsyncJobCoordinator } from "./async-jobs.ts";
 import { resolveDeepSeekSearchKey } from "./boot.ts";
 import { DEFAULT_PERSONA_NAME } from "../qq/voice-route.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
@@ -210,6 +210,7 @@ const asyncJobsModule: AsyncJobCoordinator = createAsyncJobCoordinator({
   submitRound: roundEngine.submitRound,
   recordUsage: recordSubagentUsage,
   messages: () => state.getFish().prompts.messages,
+  loadDrawImageBlocks: (mediaPaths) => loadDeliveredDrawImageBlocks(mediaPaths, MEDIA_ROOT),
   log: (message) => console.log(`[鱼缸] ${message}`),
 });
 export const asyncJobs: AsyncJobCoordinator = asyncJobsModule;
