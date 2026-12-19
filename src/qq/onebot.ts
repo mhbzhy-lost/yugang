@@ -2216,12 +2216,15 @@ export function parseGroupNotice(frame: Record<string, unknown>, now: number = D
   if (!isRecord(frame)) return null;
   if (frame["post_type"] !== undefined && frame["post_type"] !== "notice") return null;
   const noticeType = strOf(frame["notice_type"]);
-  const byType = GROUP_NOTICE_KIND_BY_TYPE[noticeType];
+  // 自有键判定：普通对象查表会被 constructor / toString 等原型链键误命中，产出 kind 为函数的脏事件
+  const byType = Object.hasOwn(GROUP_NOTICE_KIND_BY_TYPE, noticeType) ? GROUP_NOTICE_KIND_BY_TYPE[noticeType] : undefined;
   if (byType === undefined) return null;
   const groupId = strOf(frame["group_id"]);
   if (!/^\d+$/.test(groupId)) return null;
   const rawSubType = strOf(frame["sub_type"]);
-  const kind = noticeType === "notify" ? GROUP_NOTICE_KIND_BY_NOTIFY_SUB_TYPE[rawSubType] : byType;
+  const kind = noticeType === "notify"
+    ? (Object.hasOwn(GROUP_NOTICE_KIND_BY_NOTIFY_SUB_TYPE, rawSubType) ? GROUP_NOTICE_KIND_BY_NOTIFY_SUB_TYPE[rawSubType] : undefined)
+    : byType;
   if (kind === undefined) return null;
   const userId = strOf(frame["user_id"] ?? frame["sender_id"]);
   const operatorId = strOf(frame["operator_id"]);

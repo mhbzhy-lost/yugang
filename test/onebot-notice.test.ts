@@ -84,10 +84,14 @@ test("parseGroupNotice：非群通知、未知 notice_type / sub_type、非 noti
   assert.equal(parseGroupNotice(notice("group_recall", { group_id: "abc" }), NOW), null);
   assert.equal(parseGroupNotice(notice("group_recall", { group_id: null }), NOW), null);
   assert.equal(parseGroupNotice(notice("group_recall", { group_id: -1 }), NOW), null);
-  // 未知 notice_type 与未知 notify 子类型
+  // 未知 notice_type 与未知 notify 子类型（含原型链键：普通对象查表会被 constructor / toString 等键误命中）
   assert.equal(parseGroupNotice(notice("hive_get", {}), NOW), null);
   assert.equal(parseGroupNotice(notice("notify", { sub_type: "profile_like", user_id: 1 }), NOW), null);
   assert.equal(parseGroupNotice(notice("notify", { user_id: 1 }), NOW), null);
+  for (const protoKey of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"]) {
+    assert.equal(parseGroupNotice(notice(protoKey, {}), NOW), null, `notice_type=${protoKey} 必须拒绝`);
+    assert.equal(parseGroupNotice(notice("notify", { sub_type: protoKey, user_id: 1 }), NOW), null, `sub_type=${protoKey} 必须拒绝`);
+  }
   // post_type 不是 notice（消息帧恰好带 notice_type 也拒）
   assert.equal(parseGroupNotice(notice("group_ban", { post_type: "message", sub_type: "ban" }), NOW), null);
   // 畸形帧：null / 数组 / 标量 / 字段类型错乱，都不得抛错
