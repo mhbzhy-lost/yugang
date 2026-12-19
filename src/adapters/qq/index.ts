@@ -82,6 +82,8 @@ export interface QqOneBotClient {
 export function toChannelMessage(msg: IncomingMessage): ChannelMessage {
   const address = parseChatAddress(msg.chatKey);
   if (address === undefined || address.platform !== "qq") throw new Error(`QQ 入站会话键非法：${msg.chatKey}`);
+  // 除三个转 string 的 id 外全部经 ...rest 无损透传——含群数据采集（Phase 1）的 senderRole / senderCard / senderNickname /
+  // messageSeq / eventTime / hasVoice / faces / mfaces；这里不要改成逐字段显式构造，否则新字段会静默丢失。
   const { groupId, userId, messageId, ...rest } = msg;
   return {
     ...rest,

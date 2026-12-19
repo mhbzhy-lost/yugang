@@ -38,6 +38,7 @@ import { createGate, type GateDecision, type GroupsByPlatform } from "../channel
 import { mentionTargetsOf } from "../channel/model-input.ts";
 import type { AdapterRegistry } from "../channel/registry.ts";
 import { orderByArrival, type ChannelMessage } from "../channel/types.ts";
+import type { ChatlogEntry } from "../records/chatlog.ts";
 
 /**
  * 一条入站消息在中间件链里携带的上下文（相当于 Express 的 req）。
@@ -98,7 +99,7 @@ export interface InboundPipelineDeps {
   rememberBySender: (chatKey: string, userId: number | string, line: RecentChatMessage) => void;
   scrubRecentMessage: (chatKey: string, userId: number | string, messageId?: string | number, arrivalSeq?: number) => void;
   nameToQq: Map<string, Map<string, string>>;
-  chatlog: { append: (entry: { at: number; chat: string; from: string; text: string; kind: "in" | "out" }) => void };
+  chatlog: { append: (entry: ChatlogEntry) => void };
   fishConfig: ReturnType<typeof createConfigLoader>;
   drawRemoteAbort: AbortController;
   workingTextOf: (tool: string) => string;
@@ -267,7 +268,43 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       nameToQq.set(msg.chatKey, names);
     }
 
-    chatlog.append({ at: Date.now(), chat: msg.chatKey, from: msg.nickname, text: msg.text, kind: "in" });
+    // 原话簿 v2：元数据有值才写；hasVoice 读 parseEvent 阶段的标志（recordSegments 已在水合里清空，不能看它）；
+    // images 只收下载成功的非空 ref；at 仍为宿主写入时钟（v1 口径），协议时间另记 eventAt。
+    // 旧 fixture / 外部构造可能不带 images / replyIds（类型上必填但运行时缺省），这里一律宽容。
+    const imageRefs = (msg.images ?? []).map((img) => img.ref).filter((ref) => ref !== "");
+    const videoRefs = (msg.videos ?? []).map((video) => video.ref).filter((ref) => ref !== "");
+    const cards = msg.cards?.map((card) => ({ title: card.title ?? "", ...(card.url ? { url: card.url } : {}) }));
+    const quotedMsgId = msg.quoted?.id ?? msg.replyIds?.[0];
+    const mentionIds = (msg.mentions ?? []).map((mention) => mention.qq).filter((qq) => qq !== "");
+    chatlog.append({
+      at: Date.now(),
+      chat: msg.chatKey,
+      from: msg.nickname,
+      text: msg.text,
+      kind: "in",
+      ...(msg.messageId !== undefined ? { msgId: msg.messageId } : {}),
+      ...(msg.messageSeq !== undefined ? { msgSeq: msg.messageSeq } : {}),
+      ...(msg.eventTime !== undefined ? { eventAt: msg.eventTime } : {}),
+      ...(msg.userId ? { userId: msg.userId } : {}),
+      ...(msg.senderNickname ? { nickname: msg.senderNickname } : {}),
+      ...(msg.senderCard ? { card: msg.senderCard } : {}),
+      ...(msg.senderRole ? { role: msg.senderRole } : {}),
+      ...(quotedMsgId !== undefined ? { quotedMsgId } : {}),
+      ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
+      ...(msg.faces && msg.faces.length > 0 ? { faces: msg.faces } : {}),
+      ...(msg.mfaces && msg.mfaces.length > 0 ? { mfaces: msg.mfaces } : {}),
+      ...(imageRefs.length > 0 || videoRefs.length > 0 || msg.hasVoice !== undefined || msg.voiceTranscript || cards
+        ? {
+            attachments: {
+              ...(imageRefs.length > 0 ? { images: imageRefs } : {}),
+              ...(videoRefs.length > 0 ? { videos: videoRefs } : {}),
+              ...(msg.hasVoice !== undefined ? { hasVoice: msg.hasVoice } : {}),
+              ...(msg.voiceTranscript ? { voiceTranscript: msg.voiceTranscript } : {}),
+              ...(cards ? { cards } : {}),
+            },
+          }
+        : {}),
+    });
 
     // 主人的 /draw-direct 命令体自带 pos: / neg:（完整提示词，由 commandsStage 的解析器独占）：不做全局直通段剥离，
     // 否则 pos: 段会被提前剥走、/draw-direct 退化为 usage；非主人 /draw-direct 不被命令层受理，照常剥离

@@ -30,6 +30,9 @@ export function createEmit(deps: EmitDeps): FishOptions["emit"] {
     if (!adapter) throw createSendFailure(`会话 ${chatKey} 没有对应的平台适配器`, { notSent: true });
 
     const sentIds: string[] = [];
+    // 出站原话簿 v2：文本消息 id 与图片 id 分开保存——sendText 返回的 textSentIds 与 payload.items 逐条对应，
+    // 后面 sendImage 的 imageId 绝不混进来按索引错位读取。
+    let textSentIds: readonly string[] = [];
     const bail = (error: unknown): never => {
       // 整条 payload 的成功条 = 本函数已记的 + 适配器在这次调用里报的；只记成功条
       if (sentIds.length > 0 && error instanceof Error) {
@@ -48,7 +51,8 @@ export function createEmit(deps: EmitDeps): FishOptions["emit"] {
 
     if (payload.items.length > 0) {
       try {
-        sentIds.push(...await adapter.sendText(chatKey, payload.items, options));
+        textSentIds = await adapter.sendText(chatKey, payload.items, options);
+        sentIds.push(...textSentIds);
       } catch (error) {
         bail(error);
       }
@@ -86,8 +90,20 @@ export function createEmit(deps: EmitDeps): FishOptions["emit"] {
       );
     }
 
-    for (const text of payload.items) {
-      chatlog.append({ at: payload.at, chat: chatKey, from: "fish", text, kind: "out" });
+    // 原话簿 v2：第 i 条文本只映射 textSentIds[i]；quote 与 mentions 只挂第 0 条（QQ 协议只给首条附引用与 @）；
+    // 纯图无文本（items 为空）维持现有行为，不拼伪文本行。
+    for (const [index, text] of payload.items.entries()) {
+      const msgId = textSentIds[index];
+      chatlog.append({
+        at: payload.at,
+        chat: chatKey,
+        from: "fish",
+        text,
+        kind: "out",
+        ...(msgId !== undefined ? { msgId } : {}),
+        ...(index === 0 && quote !== undefined ? { quotedMsgId: quote } : {}),
+        ...(index === 0 && mentions ? { mentions: [...mentions] } : {}),
+      });
     }
     return sentIds;
   };

@@ -44,6 +44,20 @@ export interface ShareCard {
   preview?: string;
 }
 
+/** QQ 小表情（face 段）的结构化引用；与 src/qq/types.ts 的 FaceSegmentRef 结构对齐（本模块零 ../qq/ 导入）。 */
+export interface ChannelFaceRef {
+  id: string;
+  resultId?: string;
+  chainCount?: number;
+}
+
+/** 商城大表情（mface 段）的结构化引用；与 src/qq/types.ts 的 MfaceSegmentRef 结构对齐。 */
+export interface ChannelMfaceRef {
+  emojiId: string;
+  emojiPackageId?: string;
+  summary?: string;
+}
+
 /** 合集里的一条子消息：只有 API 真实返回了 ID / 用户 id 才有对应字段，缺失不伪造。 */
 export interface ForwardChildMessage {
   position: number;
@@ -117,6 +131,23 @@ export interface ChannelMessage {
   mediaOnly?: "gif" | "image";
   /** 语音转写（QQ：入站水合时经统一 ASR 底座转写并合入可见正文 `[语音] <文本>`，关闭或不支持时只有占位；微信：平台 ASR）。 */
   voiceTranscript?: string;
+  /** 群数据采集（Phase 1）：以下元数据只采集不消费，由 QQ 适配器 toChannelMessage 的 ...rest 透传，均只在协议帧给出且有值时出现。 */
+  /** 发送者在群里的身份（owner / admin / member）。 */
+  senderRole?: "owner" | "admin" | "member";
+  /** 发送者的群名片原文（与展示名 nickname 的「card 优先」口径分开）。 */
+  senderCard?: string;
+  /** 发送者的 QQ 昵称原文。 */
+  senderNickname?: string;
+  /** 协议端消息序号（message_seq）。 */
+  messageSeq?: number;
+  /** 协议端消息时间（frame.time * 1000，毫秒）。 */
+  eventTime?: number;
+  /** 这条消息含语音段：parseEvent 阶段即写入，水合清空 recordSegments 后仍可据此落盘。 */
+  hasVoice?: boolean;
+  /** QQ 小表情（face 段）的结构化引用。 */
+  faces?: ChannelFaceRef[];
+  /** 商城大表情（mface 段）的结构化引用。 */
+  mfaces?: ChannelMfaceRef[];
 }
 
 /**
