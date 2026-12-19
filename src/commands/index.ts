@@ -4,12 +4,14 @@
  * 拦截顺序本身就是权限闸（Review Focus #3），不得调换：
  *   ① 非 `/` 且非 /meta、非带 [图片 ...] 占位符前缀的 /draw → 放行给闸前链路；
  *   ② /draw → 主人或 DRAW_GROUPS 白名单群放行（命中即同步剔除 recent，再取回执会话，防敏感描述泄入云端）；非白名单非主人 null；
+ *   ②b /截图（别名 /screenshot）→ 仅 QQ 群聊：主人或 SCREENSHOT_GROUPS 白名单群放行（同槽位同步剔除 recent）；
+ *      私聊 / 微信 / 非白名单群静默 null；
  *   ③ 非主人其余一律静默 null（不剔除 recent）；
  *   ④ 先取回执落点会话（切换人格前定落点）；
  *   ⑤ 主人 /draw-direct；⑥ 主人 /meta；
  *   ⑦ 主人 /记忆、管理命令与未知 `/xxx`。
  * 全部回执经 fish.enqueue 入 outbox（唯一出口），幂等键前缀：cmd-draw（-work / -stage）/
- * cmd-draw-direct（-work / -stage）/ cmd-meta / cmd / opener。宿主 runtime 只做懒取值依赖装配。
+ * cmd-draw-direct（-work / -stage）/ cmd-screenshot（-note）/ cmd-meta / cmd / opener。宿主 runtime 只做懒取值依赖装配。
  */
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -38,6 +40,9 @@ import {
 import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
 import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, type AdminCommandDeps } from "./admin.ts";
+import { parseScreenshotCommand, runScreenshotCommand, screenshotCommandAllowed, type ScreenshotCooldown } from "./screenshot.ts";
+import type { RenderQqScreenshot } from "../screenshot/index.ts";
+import type { ScreenshotConfig } from "../fish-config.ts";
 import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 
@@ -72,7 +77,20 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps 
   /** 测试注入：替换真实出图管线（缺省走 runLocalDrawCommand / runLocalDrawDirectCommand）。 */
   runLocalDraw?: typeof runLocalDrawCommand;
   runLocalDrawDirect?: typeof runLocalDrawDirectCommand;
+  /** SCREENSHOT_GROUPS 白名单群号：非主人仅在这些群可用 /截图（缺省空集 = 任意 QQ 群）。 */
+  screenshotGroups?: ReadonlySet<string>;
+  /** 懒取值 `screenshot` 热配置（enabled / maxMessages / cooldownSeconds / defaultTheme）。 */
+  screenshotConfig?: () => ScreenshotConfig;
+  /** 消息截图服务（RENDERER_URL 未配置时为空：命令回未配置提示，不崩）。 */
+  renderQqScreenshot?: RenderQqScreenshot;
+  /** 顶栏群名（可选；缺省由取材层从消息 group_name 补）。 */
+  groupNameOf?: (chatKey: string) => string | undefined;
+  /** 测试注入：替换进程级默认冷却表。 */
+  screenshotCooldown?: ScreenshotCooldown;
 }
+
+/** /截图 白名单缺省值：未注入即任意 QQ 群（主人判定仍在 screenshotCommandAllowed 内）。 */
+const EMPTY_GROUPS: ReadonlySet<string> = new Set<string>();
 
 export type CommandHandler = (msg: ChannelMessage, bypass?: CommandBypass) => Promise<string | null>;
 
@@ -194,6 +212,28 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
         },
       );
       return sendDrawResult(deps, conv, msg, drawResult, "cmd-draw");
+    }
+
+    // ②b /截图 机械命令（仅 QQ 群聊：主人或 SCREENSHOT_GROUPS 白名单群）：与 /draw 同槽位——命中即同步剔除 recent
+    //   （命令原文不进云端），再取回执会话；私聊 / 微信 / 非白名单群一律静默 null（不 scrub、不回执）。
+    const screenshotArgs = parseScreenshotCommand(msg.text);
+    if (screenshotArgs) {
+      if (!screenshotCommandAllowed(msg, deps.screenshotGroups ?? EMPTY_GROUPS, deps.master)) return null;
+      deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+      const conv = await deps.conversationFor(msg.chatKey);
+      return runScreenshotCommand(
+        { msg, conv, args: screenshotArgs, cmdKey: String(msg.messageId ?? Date.now()) },
+        {
+          getFish: () => fish,
+          master: deps.master,
+          screenshotGroups: deps.screenshotGroups ?? EMPTY_GROUPS,
+          ...(deps.screenshotConfig ? { config: deps.screenshotConfig } : {}),
+          ...(deps.renderQqScreenshot ? { render: deps.renderQqScreenshot } : {}),
+          ...(deps.groupNameOf ? { groupNameOf: deps.groupNameOf } : {}),
+          drainLoop: deps.drainLoop,
+          ...(deps.screenshotCooldown ? { cooldown: deps.screenshotCooldown } : {}),
+        },
+      );
     }
 
     // ③ 非主人其余一律静默（不剔除 recent、不写任何状态）
