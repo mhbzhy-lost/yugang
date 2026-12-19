@@ -190,7 +190,11 @@ async function requireGraphLoras(base: string, graph: Graph, signal?: AbortSigna
       for (const [k, v] of Object.entries(node.inputs)) {
         if (/^character\d+_lora$/.test(k) && typeof v === "string" && v !== "None") needed.add(v);
       }
-    } else if (node.class_type === "LoraLoader" || node.class_type === "LoraLoaderModelOnly") {
+    } else if (
+      node.class_type === "LoraLoader" ||
+      node.class_type === "LoraLoaderModelOnly" ||
+      node.class_type === "DeltaMixQ35LoraLoader"
+    ) {
       const v = node.inputs.lora_name;
       if (typeof v === "string" && v !== "None") needed.add(v);
     }
@@ -237,11 +241,14 @@ async function requireGraphModelFiles(
   if (!needed.size) return;
   const missing: string[] = [];
   for (const [classType, byField] of needed) {
-    const info = await (await request(`${base}/object_info/${encodeURIComponent(classType)}`, {}, 10_000, signal)).json() as Record<string, { input?: { required?: Record<string, unknown> } }>;
+    const info = await (await request(`${base}/object_info/${encodeURIComponent(classType)}`, {}, 10_000, signal)).json() as Record<
+      string,
+      { input?: { required?: Record<string, unknown>; optional?: Record<string, unknown> } }
+    >;
     const nodeInfo = info && typeof info === "object" ? info[classType] : undefined;
     if (!nodeInfo) throw new Error(`ComfyUI node not registered: ${classType}`);
     for (const [field, files] of byField) {
-      const names = inventoryList(nodeInfo.input?.required?.[field]);
+      const names = inventoryList(nodeInfo.input?.required?.[field] ?? nodeInfo.input?.optional?.[field]);
       if (!names) throw new Error("invalid ComfyUI model inventory");
       for (const f of files) {
         if (!names.includes(f)) missing.push(`${classType} ${f}`);

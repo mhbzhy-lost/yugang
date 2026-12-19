@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Graph } from "../src/tools/draw/engine.ts";
+import { createServer } from "node:http";
+import { execGraph, type Graph } from "../src/tools/draw/engine.ts";
 import { calcRemoteFaceMaxArea, fitFastBaseSize } from "../src/tools/draw/backends/anima-primitives.ts";
 import { ANIMA38B_RATIO_SIZES } from "../src/tools/draw/backends/anima3.8b/index.ts";
 import {
@@ -491,4 +492,136 @@ test("反向：multi / style 明确 throw；模板篡改（挂 902 / 101 / 98 / 
   const hdSage = structuredClone(anima38bQ35Backend.buildGraph({ ...base, mode: "single", fast: false, hd: true }).graph);
   hdSage["901"] = { class_type: "PatchSageAttention", inputs: { model: ["4", 0], backend: "sage" } };
   assert.throws(() => validateAnimaQ35RuntimeInvariants(hdSage, HD), /node 901 PatchSageAttention must be removed/);
+});
+
+test("engine 模型与 LoRA 清单预检：兼容 AnimaQ35V3ClipLoader.input.optional.native_model 与 DeltaMixQ35LoraLoader", async () => {
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  let nativeModels = ["qwen_3_06b_base.safetensors", "qwen35_4b.safetensors"];
+  let loras = ["claude_girl_anima_lora_clean.safetensors"];
+  let submitted = 0;
+
+  const objectInfo: Record<string, unknown> = {
+    UNETLoader: { input: { required: { unet_name: [[Q35_UNET]] } } },
+    VAELoader: { input: { required: { vae_name: [["qwen_image_vae.safetensors"]] } } },
+    UpscaleModelLoader: { input: { required: { model_name: ["COMBO", { options: ["4x-AnimeSharp.safetensors"] }] } } },
+    AnimaQ35V3Attach: { input: { required: { connector: [["anima_connector_only.safetensors"]] } } },
+    UltralyticsDetectorProvider: { input: { required: { model_name: [["bbox/face_yolov8m.pt"]] } } },
+  };
+
+  const srv = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/queue") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ queue_running: [], queue_pending: [] }));
+      return;
+    }
+    if (url.pathname === "/object_info/AnimaQ35V3ClipLoader") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        AnimaQ35V3ClipLoader: {
+          input: {
+            required: { qwen35_model: [["qwen35_4b.safetensors", "qwen_3_06b_base.safetensors"]] },
+            optional: { native_model: [nativeModels] },
+          },
+        },
+      }));
+      return;
+    }
+    if (url.pathname === "/object_info/LoraLoader") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ LoraLoader: { input: { required: { lora_name: [loras] } } } }));
+      return;
+    }
+    if (url.pathname.startsWith("/object_info/")) {
+      const cls = decodeURIComponent(url.pathname.slice("/object_info/".length));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ [cls]: objectInfo[cls] }));
+      return;
+    }
+    if (url.pathname === "/prompt" && req.method === "POST") {
+      submitted++;
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { prompt_id?: string };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ prompt_id: body.prompt_id ?? `p-${submitted}` }));
+      });
+      return;
+    }
+    if (url.pathname.startsWith("/history/")) {
+      const pid = url.pathname.slice("/history/".length);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        [pid]: {
+          status: { status_str: "success", completed: true },
+          outputs: { "9": { images: [{ filename: "out.png", subfolder: "", type: "temp" }] } },
+        },
+      }));
+      return;
+    }
+    if (url.pathname === "/view") {
+      res.writeHead(200, { "content-type": "image/png", "content-length": String(PNG.length) });
+      res.end(PNG);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const port = (srv.address() as { port: number }).port;
+  try {
+    const built = anima38bQ35Backend.buildGraph({
+      mode: "fast", fast: true, hd: false, prompt: "smile", width: 1200, height: 1600, role: ROLE,
+    });
+    const out = await execGraph(`http://127.0.0.1:${port}`, built.graph, {
+      deadline: 5000,
+      outputNode: built.outputNode,
+      outputType: built.outputType,
+      extraModelFileFields: anima38bQ35Backend.extraModelFileFields,
+      onSubmitted: () => {},
+      noWsWake: true,
+      pollIntervalMs: 10,
+    });
+    assert.ok(out.equals(PNG), "optional.native_model 存在时应顺利通过清单校验并出图");
+    assert.equal(submitted, 1);
+
+    // optional.native_model 缺目标文件时应报 missing 而非 invalid inventory
+    nativeModels = ["qwen35_4b.safetensors"];
+    await assert.rejects(
+      () => execGraph(`http://127.0.0.1:${port}`, built.graph, {
+        deadline: 5000,
+        outputNode: built.outputNode,
+        outputType: built.outputType,
+        extraModelFileFields: anima38bQ35Backend.extraModelFileFields,
+        onSubmitted: () => {},
+        noWsWake: true,
+        pollIntervalMs: 10,
+      }),
+      /ComfyUI model files missing:.*AnimaQ35V3ClipLoader qwen_3_06b_base\.safetensors/,
+    );
+    assert.equal(submitted, 1, "缺模型应在提交前拒绝");
+
+    // DeltaMixQ35LoraLoader 缺 LoRA 文件时同样在提交前拒绝
+    nativeModels = ["qwen_3_06b_base.safetensors", "qwen35_4b.safetensors"];
+    loras = [];
+    await assert.rejects(
+      () => execGraph(`http://127.0.0.1:${port}`, built.graph, {
+        deadline: 5000,
+        outputNode: built.outputNode,
+        outputType: built.outputType,
+        extraModelFileFields: anima38bQ35Backend.extraModelFileFields,
+        onSubmitted: () => {},
+        noWsWake: true,
+        pollIntervalMs: 10,
+      }),
+      /ComfyUI LoRA files missing:.*claude_girl_anima_lora_clean\.safetensors/,
+    );
+    assert.equal(submitted, 1, "缺 LoRA 应在提交前拒绝");
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
 });
