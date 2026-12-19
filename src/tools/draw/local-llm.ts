@@ -7,6 +7,7 @@ import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
 import { entryMatchesQuery, listCharacters, normalizeKey } from "../characters.ts";
 import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
 import { formatPngMetadata, readLookImage } from "../look/tool.ts";
+import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
@@ -147,11 +148,21 @@ export function buildAnimaCatalogVars(
   drawBackends?: ReadonlyMap<string, DrawBackend>,
   queryText?: string,
   modelGuides?: Readonly<Record<string, string>>,
+  defaultBackendId?: string,
 ): {
   models: string;
   characters: string;
   styles: string;
+  defaultModel: string;
 } {
+  const effectiveDefaultBackend = defaultBackendId ?? DEFAULT_DRAW_BACKEND;
+  let defaultModel = "DeltaMix 3.8B V8";
+  for (const spec of DRAW_MODELS.values()) {
+    if (spec.backendId === effectiveDefaultBackend) {
+      defaultModel = spec.key;
+      break;
+    }
+  }
   const modelLines: string[] = [];
   for (const spec of DRAW_MODELS.values()) {
     const backend = getDrawBackend(spec.backendId, drawBackends);
@@ -161,6 +172,7 @@ export function buildAnimaCatalogVars(
     if (backend.capabilities.hd) caps.push("支持高清");
     if (backend.capabilities.modes.fast) caps.push("支持快速");
     if (isTagOnlyDrawBackend(spec.backendId)) caps.unshift("纯 Danbooru tag");
+    if (spec.key === defaultModel) caps.push("当前默认");
     const aliases = DRAW_MODEL_ALIASES[spec.key];
     const aliasPart = aliases?.length ? `别名：${aliases.join(" / ")}；` : "";
     modelLines.push(`- ${spec.key}（${aliasPart}${caps.join("、")}）`);
@@ -201,11 +213,12 @@ export function buildAnimaCatalogVars(
   }
 
   return {
-    models: modelLines.join("\n") || "- DeltaMix 3.8B V8（默认）",
+    models: modelLines.join("\n") || `- ${defaultModel}（当前默认）`,
     characters:
       charLines.join("\n") ||
       (filterByQuery ? "（本次未点名内置角色，直接用英文外貌 tag 描述人物，不要填 character）" : "（无）"),
     styles: styleLines.join("\n") || "（无）",
+    defaultModel,
   };
 }
 
@@ -645,7 +658,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
   const recallQuery = [input.userText, ...snap.turns.flatMap((t) => [t.user, t.argsJson])].join(" ");
   const systemPrompt = renderTemplate(
     input.prompts.drawLlm,
-    buildAnimaCatalogVars(input.drawBackends, recallQuery, input.prompts.drawModelGuides),
+    buildAnimaCatalogVars(input.drawBackends, recallQuery, input.prompts.drawModelGuides, input.drawBackend?.()),
   );
 
   // look：本轮附图 / 引用图（只认安全 inbound/）+ 本会话历史出图 genRef（最近一张在前）；三者齐备才挂 look
@@ -890,7 +903,10 @@ export async function planLocalDrawDirect(
   const baseUrl = localDrawLlmUrl(input.llmUrl);
   const fetchImpl = input.fetchImpl ?? fetch;
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const systemPrompt = renderTemplate(input.prompts.drawDirectLlm, buildAnimaCatalogVars(input.drawBackends, header));
+  const systemPrompt = renderTemplate(
+    input.prompts.drawDirectLlm,
+    buildAnimaCatalogVars(input.drawBackends, header, undefined, input.drawBackend?.()),
+  );
   let messages: ChatMsg[] = [{ role: "system", content: systemPrompt }, { role: "user", content: header }];
 
   let lastError = "";
