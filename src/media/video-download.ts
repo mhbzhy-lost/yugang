@@ -22,6 +22,15 @@ for (const [ip, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], [
 for (const [ip, bits] of [["::", 96], ["64:ff9b::", 96], ["100::", 64], ["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const) blocked.addSubnet(ip, bits, "ipv6");
 
 const ALLOWED_QQ_VIDEO_DOMAINS = ["qq.com", "qq.com.cn", "qpic.cn", "gtimg.com"] as const;
+/**
+ * QQ 头像域名白名单（截图专用，2026-12-19 Phase 2）：**仅** `q1.qlogo.cn` 精确匹配，不接受子域 / 后缀匹配。
+ * 与视频白名单刻意不共享：头像下载只认 https + 443，走独立策略，收紧面更小。
+ */
+export const ALLOWED_QQ_AVATAR_DOMAINS = ["q1.qlogo.cn"] as const;
+/** 头像单文件绝对封顶（512 KiB）：QQ 头像 s=100 / s=140 实际 ≤ 20 KiB，留足余量即止。 */
+export const QQ_AVATAR_MAX_BYTES = 512 * 1024;
+/** 头像下载总超时（含重定向各跳与 body）：头像小且非关键路径，超过即放弃改用首字占位。 */
+const QQ_AVATAR_TIMEOUT_MS = 4_000;
 /** B 站媒体 CDN 域名白名单（DASH 音轨 baseUrl / backupUrl 落在这些域下）：精确匹配或 `.domain` 后缀，裸 IP 永不匹配。 */
 export const ALLOWED_BILI_AUDIO_DOMAINS = ["bilivideo.com", "bilivideo.cn", "bilivideo.net", "akamaized.net", "hdslb.com"] as const;
 /** B 站音轨单文件绝对封顶（16 MiB：64kbps AAC 约 32 分钟，覆盖 extractSeconds ≤ 300s 的任意前缀；超过即安全失败）。 */
@@ -70,6 +79,11 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
 export function isAllowedQqVideoHost(host: string): boolean {
   const lower = host.toLowerCase();
   return ALLOWED_QQ_VIDEO_DOMAINS.some((domain) => lower === domain || lower.endsWith(`.${domain}`));
+}
+
+/** QQ 头像域名：仅精确匹配 q1.qlogo.cn（不做后缀匹配，防 `q1.qlogo.cn.evil.com` 绕过）。 */
+export function isAllowedQqAvatarHost(host: string): boolean {
+  return ALLOWED_QQ_AVATAR_DOMAINS.includes(host.toLowerCase() as (typeof ALLOWED_QQ_AVATAR_DOMAINS)[number]);
 }
 
 export function isAllowedBiliAudioHost(host: string): boolean {
@@ -127,6 +141,13 @@ const QQ_MEDIA_POLICY: MediaStreamPolicy = {
   acceptStatus: (status) => status === 200,
 };
 
+/** QQ 头像策略：仅 https（443）、仅 q1.qlogo.cn、不带任何自定义头（零 Cookie / Authorization / Referer）。 */
+const QQ_AVATAR_POLICY: MediaStreamPolicy = {
+  allowedProtocols: ["https:"],
+  isAllowedHost: isAllowedQqAvatarHost,
+  acceptStatus: (status) => status === 200,
+};
+
 /** 单跳校验：协议 / 凭据 / 端口 / 域名白名单 / DNS 全量公网校验，返回连接要固定到的地址（IPv4 优先）。 */
 async function resolvePinnedMediaHop(
   url: URL,
@@ -159,8 +180,9 @@ async function openPinnedMediaStream(
   caller: AbortSignal | undefined,
   deps: QqMediaDeps,
   policy: MediaStreamPolicy,
+  timeoutMs: number = QQ_MEDIA_TIMEOUT_MS,
 ): Promise<{ res: IncomingMessage; signal: AbortSignal }> {
-  const signal = AbortSignal.any([AbortSignal.timeout(QQ_MEDIA_TIMEOUT_MS), ...(caller ? [caller] : [])]);
+  const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(caller ? [caller] : [])]);
   const lookupImpl = deps.lookup ?? lookup;
   const request = deps.request ?? defaultRequest;
   let url: URL;
@@ -228,6 +250,35 @@ export async function downloadQqMediaBytes(raw: string, maxBytes: number, caller
   const chunks: Buffer[] = [];
   const bound = boundedCounter(maxBytes, (chunk) => { chunks.push(chunk); });
   await pipeline(res, bound.stream, new Writable({ write(_chunk, _encoding, callback) { callback(); } }), { signal });
+  if (!bound.total()) throw new Error("video_download_failed");
+  return new Uint8Array(Buffer.concat(chunks, bound.total()));
+}
+
+/** 头像下载的可注入依赖（与 QQ 媒体下载同款 lookup / request 注入点）。 */
+export interface QqAvatarDownloadOptions extends QqMediaDeps {
+  /** 总超时（含重定向与 body），缺省 4s。 */
+  timeoutMs?: number;
+  /** 调用方取消。 */
+  signal?: AbortSignal;
+}
+
+/**
+ * QQ 头像有界内存下载（截图专用，2026-12-19 Phase 2）：复用同一套 SSRF 内核——
+ * 来源校验先于 DNS（仅 https、无凭据、端口空或 443、精确 q1.qlogo.cn）、DNS 全量公网校验并固定连接
+ * （autoSelectFamily=false，防 DNS 重绑定）、≤3 跳每跳重验、Content-Length 预检 + 流式累计双重 ≤ maxBytes 封顶。
+ * 不带任何自定义请求头。空响应 / 超限 / 来源非法一律抛错（video_source_invalid / video_too_large / video_download_failed），
+ * 由调用方降级为首字占位头像。
+ */
+export async function downloadQqAvatarBytes(
+  raw: string,
+  maxBytes: number = QQ_AVATAR_MAX_BYTES,
+  opts: QqAvatarDownloadOptions = {},
+): Promise<Uint8Array> {
+  const { timeoutMs, signal, ...deps } = opts;
+  const { res, signal: streamSignal } = await openPinnedMediaStream(raw, maxBytes, signal, deps, QQ_AVATAR_POLICY, timeoutMs ?? QQ_AVATAR_TIMEOUT_MS);
+  const chunks: Buffer[] = [];
+  const bound = boundedCounter(maxBytes, (chunk) => { chunks.push(chunk); });
+  await pipeline(res, bound.stream, new Writable({ write(_chunk, _encoding, callback) { callback(); } }), { signal: streamSignal });
   if (!bound.total()) throw new Error("video_download_failed");
   return new Uint8Array(Buffer.concat(chunks, bound.total()));
 }

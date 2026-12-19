@@ -74,6 +74,7 @@ const OBJECT_CONFIG_FIELDS = new Set([
   "drawRemote",
   "slang",
   "asr",
+  "screenshot",
 ]);
 
 /** 值的回执显示：字符串裸显，其余 JSON 化。 */

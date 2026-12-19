@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { IncomingMessage } from "node:http";
 import type { LookupAddress } from "node:dns";
-import { downloadBiliAudioToFile, downloadQqMediaBytes, downloadQqVideo, isAllowedBiliAudioHost, isAllowedBiliAudioUrl, isAllowedQqVideoHost, type QqMediaDeps } from "../src/media/video-download.ts";
+import { ALLOWED_QQ_AVATAR_DOMAINS, downloadBiliAudioToFile, downloadQqAvatarBytes, downloadQqMediaBytes, downloadQqVideo, isAllowedBiliAudioHost, isAllowedBiliAudioUrl, isAllowedQqVideoHost, QQ_AVATAR_MAX_BYTES, type QqMediaDeps } from "../src/media/video-download.ts";
 
 const PUBLIC_V4: LookupAddress[] = [{ address: "8.8.8.8", family: 4 }];
 
@@ -512,4 +512,122 @@ test("DNS 解析挂起时外部取消立即生效（F-448c15fa7443）：三个�
     process.off("unhandledRejection", onUnhandled);
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/* ───────────── QQ 头像白名单下载（截图专用，Review Focus #2） ───────────── */
+
+test("ALLOWED_QQ_AVATAR_DOMAINS 仅含 q1.qlogo.cn，且与 QQ 视频白名单互不混用", () => {
+  assert.deepEqual([...ALLOWED_QQ_AVATAR_DOMAINS], ["q1.qlogo.cn"]);
+  assert.equal(QQ_AVATAR_MAX_BYTES, 512 * 1024, "头像封顶 512 KiB");
+  // 头像域名不在视频白名单内，视频域名也不在头像白名单内（两套策略隔离）
+  assert.equal(isAllowedQqVideoHost("q1.qlogo.cn"), false);
+});
+
+test("downloadQqAvatarBytes 放行 https://q1.qlogo.cn 标准端口直链，连接固定到已验证公网地址并返回原始字节", async () => {
+  const body = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const { deps, requests, lookedUp } = fakeDeps([{ status: 200, headers: { "content-length": String(body.byteLength) }, body }], () => [
+    { address: "2400:3200::1", family: 6 },
+    { address: "8.8.8.8", family: 4 },
+  ]);
+  const bytes = await downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=10001&s=100", undefined, { lookup: deps.lookup, request: deps.request });
+  assert.deepEqual([...bytes], [...body]);
+  assert.equal(lookedUp.length, 1);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.url, "https://q1.qlogo.cn/g?b=qq&nk=10001&s=100");
+  assert.equal(requests[0]!.pinned, "8.8.8.8", "IPv4 优先且连接固定到已验证地址");
+  assert.equal(requests[0]!.family, 4);
+  assert.equal(requests[0]!.autoSelectFamily, false, "禁 autoSelectFamily（防 DNS 重绑定）");
+  assert.equal(requests[0]!.headers, undefined, "头像请求不带任何自定义头（零 Cookie / Authorization）");
+
+  // 端口留空或显式 443 等价
+  const explicit = fakeDeps([{ status: 200, body }], () => PUBLIC_V4);
+  await downloadQqAvatarBytes("https://q1.qlogo.cn:443/g?b=qq&nk=10001", undefined, { lookup: explicit.deps.lookup, request: explicit.deps.request });
+  assert.equal(explicit.requests.length, 1);
+});
+
+test("downloadQqAvatarBytes 拒绝 http、外域、qpic.cn、非 443 端口、带凭据、IP 直连与本机协议：零 DNS、零请求", async () => {
+  for (const raw of [
+    "http://q1.qlogo.cn/g?b=qq&nk=10001&s=100",
+    "https://evil.example/a.jpg",
+    "https://qpic.cn/head/abc.jpg",
+    "https://q1.qlogo.cn.evil.example/g?b=qq&nk=1",
+    "https://q1.qlogo.cn:8443/g?b=qq&nk=10001",
+    "https://q1.qlogo.cn:80/g?b=qq&nk=10001",
+    "https://user:pw@q1.qlogo.cn/g?b=qq&nk=10001",
+    "https://8.8.8.8/g?b=qq&nk=10001",
+    "file:///etc/passwd",
+    "ftp://q1.qlogo.cn/a.jpg",
+    "not a url",
+    "",
+  ]) {
+    const { deps, requests, lookedUp } = fakeDeps([{ status: 200, body: new Uint8Array([1]) }]);
+    await assert.rejects(downloadQqAvatarBytes(raw, undefined, { lookup: deps.lookup, request: deps.request }), /video_source_invalid/, raw);
+    assert.equal(lookedUp.length, 0, `${raw} 不应解析 DNS`);
+    assert.equal(requests.length, 0, `${raw} 不应发请求`);
+  }
+});
+
+test("downloadQqAvatarBytes：白名单域名解析到私网 / 环回 / 保留地址一律拒绝，零请求（防 DNS 重绑定）", async () => {
+  for (const address of ["127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "::ffff:10.0.0.1", "fd00::1", "::1", "100.64.0.1", "0.0.0.0"]) {
+    const { deps, requests } = fakeDeps([{ status: 200, body: new Uint8Array([1]) }], () => [{ address, family: familyOf(address) }]);
+    await assert.rejects(downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=10001", undefined, { lookup: deps.lookup, request: deps.request }), /video_source_invalid/, address);
+    assert.equal(requests.length, 0, address);
+  }
+  // 多条记录任一私网即拒
+  const mixed = fakeDeps([{ status: 200 }], () => [{ address: "8.8.8.8", family: 4 }, { address: "127.0.0.1", family: 4 }]);
+  await assert.rejects(downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=10001", undefined, { lookup: mixed.deps.lookup, request: mixed.deps.request }), /video_source_invalid/);
+  assert.equal(mixed.requests.length, 0);
+});
+
+test("downloadQqAvatarBytes：超过 512 KiB（Content-Length 预检与流式累计双重封顶）、空响应、非 200 一律失败", async () => {
+  // Content-Length 预检
+  const declared = fakeDeps([{ status: 200, headers: { "content-length": String(QQ_AVATAR_MAX_BYTES + 1) }, body: new Uint8Array([1]) }]);
+  await assert.rejects(downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=1", undefined, { lookup: declared.deps.lookup, request: declared.deps.request }), /video_too_large/);
+  assert.equal(declared.responses.length, 1);
+  assert.equal(declared.responses[0]!.destroyed, true, "预检拒绝后响应流必须 destroy");
+
+  // 流式累计超限（无 Content-Length）
+  const big = new Uint8Array(QQ_AVATAR_MAX_BYTES + 1);
+  const streamed = fakeDeps([{ status: 200, body: big }]);
+  await assert.rejects(downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=1", undefined, { lookup: streamed.deps.lookup, request: streamed.deps.request }), /video_too_large/);
+
+  // 恰好 512 KiB 放行
+  const edge = new Uint8Array(QQ_AVATAR_MAX_BYTES);
+  const okDeps = fakeDeps([{ status: 200, body: edge }]);
+  const got = await downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=1", undefined, { lookup: okDeps.deps.lookup, request: okDeps.deps.request });
+  assert.equal(got.byteLength, QQ_AVATAR_MAX_BYTES);
+
+  // 调用方可传更小的 maxBytes
+  const small = fakeDeps([{ status: 200, body: new Uint8Array(2048) }]);
+  await assert.rejects(downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=1", 1024, { lookup: small.deps.lookup, request: small.deps.request }), /video_too_large/);
+
+  // 空响应
+  const empty = fakeDeps([{ status: 200, body: new Uint8Array(0) }]);
+  await assert.rejects(downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=1", undefined, { lookup: empty.deps.lookup, request: empty.deps.request }), /video_download_failed/);
+
+  // 非 200（404 / 5xx）
+  for (const status of [301, 404, 500, 503]) {
+    const bad = fakeDeps([{ status, headers: status === 301 ? { location: "https://q1.qlogo.cn/other" } : {}, body: new Uint8Array([1]) }]);
+    // 301 会跟随一跳；第二跳给 404 → 最终 video_download_failed
+    await assert.rejects(downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=1", undefined, { lookup: bad.deps.lookup, request: bad.deps.request }), /video_download_failed/, String(status));
+  }
+});
+
+test("downloadQqAvatarBytes：重定向每跳重验（跳到外域即拒，不泄漏请求）", async () => {
+  const { deps, requests } = fakeDeps([
+    { status: 302, headers: { location: "https://evil.example/steal.jpg" } },
+  ]);
+  await assert.rejects(downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=1", undefined, { lookup: deps.lookup, request: deps.request }), /video_source_invalid/);
+  assert.equal(requests.length, 1, "只有首跳发出请求；外域重定向在 DNS 前被拒");
+});
+
+test("downloadQqAvatarBytes：signal 已中止时立即以 abort 错误收口，不发请求", async () => {
+  const { deps, requests } = fakeDeps([{ status: 200, body: new Uint8Array([1]) }]);
+  const controller = new AbortController();
+  controller.abort(new Error("caller cancelled"));
+  await assert.rejects(
+    downloadQqAvatarBytes("https://q1.qlogo.cn/g?b=qq&nk=1", undefined, { signal: controller.signal, lookup: deps.lookup, request: deps.request }),
+    /caller cancelled/,
+  );
+  assert.equal(requests.length, 0);
 });

@@ -310,6 +310,36 @@ export const ASR_MAX_SECONDS_MAX = 300;
 
 export const ASR_DEFAULTS: AsrConfig = Object.freeze<AsrConfig>({ enabled: true, maxSeconds: 60 });
 
+/**
+ * QQ 消息截图热配置（2026-12-19 Phase 2）：`/截图` 命令与 `screenshot_messages` 工具共用。
+ * enabled 是总开关（false 时双入口均 fail-closed 拒绝）；maxMessages 限制单张图最多渲染多少条消息；
+ * cooldownSeconds 为同一群两次截图之间的最短间隔（防刷屏）；defaultTheme 为未指定时的主题。
+ * 端点与鉴权不在这里（RENDERER_URL / RENDERER_TOKEN 只读 .env，鱼无权改），写进来整块拒绝。
+ */
+export interface ScreenshotConfig {
+  /** 总开关：false 时 `/截图` 与 `screenshot_messages` 一律拒绝，热生效。 */
+  enabled: boolean;
+  /** 单张截图最多渲染的消息条数（整数 1–15，缺省 12）。 */
+  maxMessages: number;
+  /** 同群两次截图最短间隔秒数（整数 0–600，缺省 30；0 = 不限）。 */
+  cooldownSeconds: number;
+  /** 缺省主题：light / dark（缺省 light）。 */
+  defaultTheme: "light" | "dark";
+}
+
+export const SCREENSHOT_THEMES = ["light", "dark"] as const;
+export const SCREENSHOT_MAX_MESSAGES_MIN = 1;
+export const SCREENSHOT_MAX_MESSAGES_MAX = 15;
+export const SCREENSHOT_COOLDOWN_MIN = 0;
+export const SCREENSHOT_COOLDOWN_MAX = 600;
+
+export const SCREENSHOT_DEFAULTS: ScreenshotConfig = Object.freeze<ScreenshotConfig>({
+  enabled: true,
+  maxMessages: 12,
+  cooldownSeconds: 30,
+  defaultTheme: "light",
+});
+
 export interface FishConfig {
   /** next 搭话开窗参数：closed/open 节拍、积压与背景上限、nudge 阈值。 */
   engage: EngageConfig;
@@ -369,6 +399,8 @@ export interface FishConfig {
   slang: SlangConfig;
   /** 语音转写（ASR）热配置：总开关与单条语音最大秒数；模型在 config/models.json 的 models.asr，凭据只读 config/auth.json。 */
   asr: AsrConfig;
+  /** QQ 消息截图热配置：总开关、单张条数上限、同群冷却与缺省主题；渲染端点与令牌只读 .env。 */
+  screenshot: ScreenshotConfig;
   /** 隔离浏览器子代理总开关（2026-12-08 新增，热生效）：缺省 false；true 时允许 browser 工具调度 sidecar。 */
   browserEnabled: boolean;
   /** 浏览器子代理单次调用最大动作步数（1–30 的整数，缺省 12，热生效）。 */
@@ -977,6 +1009,43 @@ export const checkAsrBlock: (raw: unknown) => FieldCheck<AsrConfig> = checkSoftO
   scanCredentials: true,
 });
 
+function mergeScreenshot(override: Partial<ScreenshotConfig>): ScreenshotConfig {
+  return Object.freeze<ScreenshotConfig>({
+    enabled: override.enabled ?? SCREENSHOT_DEFAULTS.enabled,
+    maxMessages: override.maxMessages ?? SCREENSHOT_DEFAULTS.maxMessages,
+    cooldownSeconds: override.cooldownSeconds ?? SCREENSHOT_DEFAULTS.cooldownSeconds,
+    defaultTheme: override.defaultTheme ?? SCREENSHOT_DEFAULTS.defaultTheme,
+  });
+}
+
+/**
+ * screenshot 块（QQ 消息截图热配置）：enabled 布尔 strict，maxMessages 整数 1–15，cooldownSeconds 整数 0–600
+ * （均为安全闸，小数视为非法回默认而非悄悄取整），defaultTheme 枚举 light / dark；未知键告警忽略，全部非法才整块拒绝。
+ * RENDERER_URL / RENDERER_TOKEN 只读 .env，块内任何一层出现凭据样键名整块拒绝。
+ * 导出只为能单独测试；运行时消费方（config 工具 / parseFile）一律经 FISH_CONFIG_FIELDS 取用。
+ */
+export const checkScreenshotBlock: (raw: unknown) => FieldCheck<ScreenshotConfig> = checkSoftObjectBlock<ScreenshotConfig, ScreenshotConfig>("screenshot", {
+  enabled: { schema: bool(), reason: "screenshot.enabled 必须是 true/false" },
+  maxMessages: {
+    schema: int({ minimum: SCREENSHOT_MAX_MESSAGES_MIN, maximum: SCREENSHOT_MAX_MESSAGES_MAX }),
+    reason: `screenshot.maxMessages 必须是 ${SCREENSHOT_MAX_MESSAGES_MIN}–${SCREENSHOT_MAX_MESSAGES_MAX} 的整数，已回默认`,
+    preprocess: coerceNumericInput,
+  },
+  cooldownSeconds: {
+    schema: int({ minimum: SCREENSHOT_COOLDOWN_MIN, maximum: SCREENSHOT_COOLDOWN_MAX }),
+    reason: `screenshot.cooldownSeconds 必须是 ${SCREENSHOT_COOLDOWN_MIN}–${SCREENSHOT_COOLDOWN_MAX} 的整数，已回默认`,
+    preprocess: coerceNumericInput,
+  },
+  defaultTheme: { schema: oneOf(SCREENSHOT_THEMES), reason: "screenshot.defaultTheme 仅支持 light / dark，已回默认" },
+}, {
+  finalize: mergeScreenshot,
+  requireAtLeastOne: {
+    emptyReason: "screenshot 至少要有一个合法字段（enabled / maxMessages / cooldownSeconds / defaultTheme）",
+    withProblemsPrefix: "screenshot 至少要有一个合法字段",
+  },
+  scanCredentials: true,
+});
+
 /**
  * 受控字段白名单（config 工具与 parseFile 的唯一来源）。
  * 逐字段的说明文案在 src/tools/config/TOOL.md 的字段表，两边必须同步改。
@@ -1007,6 +1076,8 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "slang", effect: "hot", check: checkSlangBlock },
   // asr：enabled 同时管控 QQ 入站语音与视频音轨转写（video.audioEnabled 为视频侧独立开关），热生效
   { name: "asr", effect: "hot", check: checkAsrBlock },
+  // screenshot：QQ 消息截图（/截图 与 screenshot_messages）总开关、单张条数、同群冷却与缺省主题，热生效
+  { name: "screenshot", effect: "hot", check: checkScreenshotBlock },
   { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
   { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
   { name: "browserMaxPerRound", effect: "hot", check: integerCheck("browserMaxPerRound", 1, 5) },
@@ -1076,6 +1147,7 @@ const DEFAULTS: FishConfig = {
   drawRemote: DRAW_REMOTE_DEFAULTS,
   slang: SLANG_DEFAULTS,
   asr: ASR_DEFAULTS,
+  screenshot: SCREENSHOT_DEFAULTS,
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,
@@ -1109,6 +1181,7 @@ export function loadFishConfig(options: { path?: string } = {}): ConfigLoadResul
     // drawRemote：块内没写的子字段与没写的通道回落默认（models 浅合并）；整块缺席时就是共享默认对象
     drawRemote: mergeDrawRemote(fromFile.drawRemote),
     slang: fromFile.slang ?? SLANG_DEFAULTS,
+    screenshot: fromFile.screenshot ?? SCREENSHOT_DEFAULTS,
   };
 
   // 旧 ammo.dailyBudget 回退（2026-11-04 模型输入计划 T3）：文件里没给新的 video.dailyBudget

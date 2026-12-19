@@ -53,6 +53,12 @@ export const BROWSER_PROFILES_ROOT = resolve(process.env.BROWSER_PROFILES_ROOT ?
 /** 浏览器 sidecar 截图媒体目录。 */
 export const BROWSER_MEDIA_ROOT = resolve(process.env.BROWSER_MEDIA_ROOT ?? join(MEDIA_ROOT, "browser"));
 
+/** QQ 消息截图（/截图 与 screenshot_messages 工具）产出目录；与 browser/ 严格分离，后者为禁发区。 */
+export const SCREENSHOTS_MEDIA_ROOT = resolve(process.env.SCREENSHOTS_MEDIA_ROOT ?? join(MEDIA_ROOT, "screenshots"));
+
+/** QQ 头像磁盘缓存目录（24h TTL，文件名 = QQ 号，内容按真实 MIME 落盘）。 */
+export const AVATARS_MEDIA_ROOT = resolve(process.env.AVATARS_MEDIA_ROOT ?? join(MEDIA_ROOT, "avatars"));
+
 /** 每个（群 × 人格）一个工作目录。 */
 export const WORKSPACE_ROOT = resolve(process.env.WORKSPACE_ROOT ?? join(DATA_HOME, "workspace"));
 

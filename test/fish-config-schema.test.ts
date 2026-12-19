@@ -31,6 +31,7 @@ const {
   ENGAGE_POLICY_MODES,
   FISH_CONFIG_FIELDS,
   NEWS_DEFAULTS,
+  SCREENSHOT_DEFAULTS,
   VIDEO_AUDIO_MAX_SECONDS_MAX,
   VIDEO_AUDIO_MAX_SECONDS_MIN,
   VIDEO_DEFAULTS,
@@ -797,4 +798,107 @@ test("源码守卫：fish-config.ts 走 fish-config-schema 底座，手写范围
   assert.doesNotMatch(src, /function (numberIn|intIn)\(/, "手写数值范围校验必须被 pi-schema 底座取代");
   assert.match(src, /draw\/backends\/ids\.ts/);
   assert.doesNotMatch(src, /draw\/backends\/registry\.ts/);
+});
+
+/* ───────────── screenshot 热配置（QQ 消息截图，2026-12-19 Phase 2 Task 2） ───────────── */
+
+test("screenshot 热配置：SCREENSHOT_DEFAULTS 为 enabled=true / maxMessages=12 / cooldownSeconds=30 / defaultTheme=light，且已登记为 hot 字段", () => {
+  assert.deepEqual(SCREENSHOT_DEFAULTS, { enabled: true, maxMessages: 12, cooldownSeconds: 30, defaultTheme: "light" });
+  const field = spec("screenshot");
+  assert.ok(field, "screenshot 必须登记在 FISH_CONFIG_FIELDS");
+  assert.equal(field.effect, "hot", "screenshot 必须热生效");
+  // 未建档时整块回落默认
+  rmSync(CONFIG_PATH, { force: true });
+  assert.deepEqual(loadFishConfig().config.screenshot, SCREENSHOT_DEFAULTS);
+});
+
+test("screenshot 热配置：合法值整块落盘 + 点路径局部更新保留同块其它字段，均热生效", async () => {
+  rmSync(CONFIG_PATH, { force: true });
+  const tool = makeConfigTool();
+  const out = await runSet(tool, "screenshot", '{"enabled":true,"maxMessages":8,"cooldownSeconds":10,"defaultTheme":"dark"}');
+  assert.match(out, /已把 screenshot 改成/);
+  assert.match(out, /热加载/);
+  assert.doesNotMatch(out, /需重启/);
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")), {
+    screenshot: { enabled: true, maxMessages: 8, cooldownSeconds: 10, defaultTheme: "dark" },
+  });
+  assert.deepEqual(loadFishConfig().config.screenshot, { enabled: true, maxMessages: 8, cooldownSeconds: 10, defaultTheme: "dark" });
+
+  // 点路径：只改目标键，其余保留
+  const partial = await runSet(tool, "screenshot.maxMessages", 15);
+  assert.match(partial, /热加载/);
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).screenshot, { enabled: true, maxMessages: 15, cooldownSeconds: 10, defaultTheme: "dark" });
+  assert.match(await runSet(tool, "screenshot.enabled", false), /热加载/);
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).screenshot, { enabled: false, maxMessages: 15, cooldownSeconds: 10, defaultTheme: "dark" });
+  assert.deepEqual(loadFishConfig().config.screenshot.enabled, false);
+
+  // 区间端点合法：maxMessages 1..15、cooldownSeconds 0..600
+  rmSync(CONFIG_PATH, { force: true });
+  assert.match(await runSet(tool, "screenshot.maxMessages", 1), /热加载/);
+  assert.match(await runSet(tool, "screenshot.maxMessages", 15), /热加载/);
+  assert.match(await runSet(tool, "screenshot.cooldownSeconds", 0), /热加载/);
+  assert.match(await runSet(tool, "screenshot.cooldownSeconds", 600), /热加载/);
+  assert.match(await runSet(tool, "screenshot.defaultTheme", "light"), /热加载/);
+  assert.deepEqual(loadFishConfig().config.screenshot, { enabled: true, maxMessages: 15, cooldownSeconds: 600, defaultTheme: "light" });
+  rmSync(CONFIG_PATH, { force: true });
+});
+
+test("screenshot 热配置：非法值（0 / 16 / 3.5 / -1 / 601 / blue / yes）点路径精准命中拒盘不落盘", async () => {
+  rmSync(CONFIG_PATH, { force: true });
+  const tool = makeConfigTool();
+  assert.match(await runSet(tool, "screenshot.enabled", true), /热加载/);
+  const before = readFileSync(CONFIG_PATH, "utf8");
+  assert.equal(await setRejection(tool, "screenshot.maxMessages", 0), "screenshot.maxMessages 的值不合法：screenshot.maxMessages 必须是 1–15 的整数，已回默认");
+  assert.equal(await setRejection(tool, "screenshot.maxMessages", 16), "screenshot.maxMessages 的值不合法：screenshot.maxMessages 必须是 1–15 的整数，已回默认");
+  assert.equal(await setRejection(tool, "screenshot.maxMessages", 3.5), "screenshot.maxMessages 的值不合法：screenshot.maxMessages 必须是 1–15 的整数，已回默认");
+  assert.equal(await setRejection(tool, "screenshot.cooldownSeconds", -1), "screenshot.cooldownSeconds 的值不合法：screenshot.cooldownSeconds 必须是 0–600 的整数，已回默认");
+  assert.equal(await setRejection(tool, "screenshot.cooldownSeconds", 601), "screenshot.cooldownSeconds 的值不合法：screenshot.cooldownSeconds 必须是 0–600 的整数，已回默认");
+  assert.equal(await setRejection(tool, "screenshot.defaultTheme", "blue"), "screenshot.defaultTheme 的值不合法：screenshot.defaultTheme 仅支持 light / dark，已回默认");
+  assert.equal(await setRejection(tool, "screenshot.enabled", "yes"), "screenshot.enabled 的值不合法：screenshot.enabled 必须是 true/false");
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法值被拒后文件不得改动");
+  rmSync(CONFIG_PATH, { force: true });
+});
+
+test("screenshot 热配置：文件内非法子值告警并回默认（合法子值照用），凭据键整块拒绝，全部非法整块回默认", () => {
+  rmSync(CONFIG_PATH, { force: true });
+  // 部分非法：合法的照用，非法的回默认并逐字段告警
+  writeFileSync(CONFIG_PATH, JSON.stringify({ screenshot: { maxMessages: 16, cooldownSeconds: 45, defaultTheme: "blue" } }));
+  const partial = loadFishConfig();
+  assert.deepEqual(partial.config.screenshot, { enabled: true, maxMessages: 12, cooldownSeconds: 45, defaultTheme: "light" });
+  assert.ok(partial.problems.some((p) => p.includes("screenshot.maxMessages 必须是 1–15 的整数，已回默认")), partial.problems.join("；"));
+  assert.ok(partial.problems.some((p) => p.includes("screenshot.defaultTheme 仅支持 light / dark，已回默认")), partial.problems.join("；"));
+
+  // 全部非法：整块回默认 + 「至少一个合法字段」告警，不拒启
+  writeFileSync(CONFIG_PATH, JSON.stringify({ screenshot: { maxMessages: 0, cooldownSeconds: -1 } }));
+  const allBad = loadFishConfig();
+  assert.deepEqual(allBad.config.screenshot, SCREENSHOT_DEFAULTS);
+  assert.ok(allBad.problems.some((p) => p.includes("screenshot 至少要有一个合法字段")), allBad.problems.join("；"));
+
+  // 凭据红线：块内任何位置出现凭据样键名整块拒绝
+  writeFileSync(CONFIG_PATH, JSON.stringify({ screenshot: { enabled: true, apiKey: "sk-xxx" } }));
+  const cred = loadFishConfig();
+  assert.deepEqual(cred.config.screenshot, SCREENSHOT_DEFAULTS, "含凭据键时整块回默认");
+  assert.ok(cred.problems.some((p) => p.includes("screenshot") && /凭据|apiKey|credential/i.test(p)), cred.problems.join("；"));
+
+  // 非对象
+  writeFileSync(CONFIG_PATH, JSON.stringify({ screenshot: "yes" }));
+  const notObj = loadFishConfig();
+  assert.deepEqual(notObj.config.screenshot, SCREENSHOT_DEFAULTS);
+  assert.ok(notObj.problems.some((p) => p.includes("screenshot")), "非对象必须有告警");
+  rmSync(CONFIG_PATH, { force: true });
+});
+
+test("screenshot 热配置四处同步：fish.config.example 与 config TOOL.md 白名单表均已登记", () => {
+  const example = readFileSync(join(ROOT, "fish.config.example"), "utf8");
+  assert.match(example, /"screenshot":\s*\{/);
+  assert.match(example, /"maxMessages":\s*12/);
+  assert.match(example, /"cooldownSeconds":\s*30/);
+  assert.match(example, /"defaultTheme":\s*"light"/);
+  assert.match(example, /"_screenshot":\s*"/, "必须有 _screenshot 注释键");
+
+  const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
+  assert.match(toolMd, /^\| screenshot \| 对象 \| 热加载 \|/m, "TOOL.md 白名单表必须有 screenshot 行");
+  for (const key of ["enabled", "maxMessages", "cooldownSeconds", "defaultTheme"]) {
+    assert.ok(toolMd.includes(key), `TOOL.md screenshot 行必须说明 ${key}`);
+  }
 });
