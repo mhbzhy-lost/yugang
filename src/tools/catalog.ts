@@ -6,6 +6,7 @@
  *  - `GROUP_ONLY_TOOL_NAMES`：仅群聊可见的工具（2026-12-16 工具面瘦身 §2.5）——私聊建会话时静态剔除
  *    （`{ remove: [...groupOnlyRegs] }`），私聊只留 10 个共用工具 + config = 11 个
  *    （2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给主人私聊，移出本集合）。
+ *    screenshot_messages（2026-12-19 Phase 2 消息截图）按宿主是否注入渲染服务按需注册，注册时群聊 15 个。
  *
  * 主鱼工具面是全静态 eager（无 deferred / tool_search / tool_catalog）：每个会话能看到的工具
  * 完全由建会话时落盘的 `AgentDoc.tools` 决定，启动对齐与私聊 `/new` 也都复用同一口径。
@@ -32,9 +33,10 @@ export const MASTER_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
 export const PRIVATE_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(["config"]);
 
 /**
- * 仅群聊可见的工具（4 个）：私聊建会话时按注册对象静态剔除。
+ * 仅群聊可见的工具（5 个）：私聊建会话时按注册对象静态剔除。
  *  - remind / watch：主人在群里点名 / 关注群友，私聊没有对象；
  *  - dispatch_research（含 EH 薄分流）/ dispatch_sandbox：重活派单面向群聊场景；
+ *  - screenshot_messages：只能截当前 QQ 群的聊天记录，私聊没有对象（按需注册，未注入渲染服务时不在注册面）；
  *  - dispatch_meme_ingest 不在此列（2026-12-17 表情包管理改造 Wave 0）：主人私聊可派表情入库（Meme Manager），
  *    群聊非主人仍由入口双态硬闸（gifAutoCollect + 本轮围栏凭据）管控；私聊留 10 个共用工具 + config = 11 个。
  */
@@ -43,6 +45,7 @@ export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "watch",
   "dispatch_research",
   "dispatch_sandbox",
+  "screenshot_messages",
 ]);
 
 /**

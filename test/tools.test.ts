@@ -84,7 +84,7 @@ async function surface(asyncJobs?: NonNullable<FishOptions["asyncJobs"]>, extra:
   return { ...parts, prompts, mediaRoot, faux };
 }
 
-function boot() {
+function boot(extra: Partial<FishOptions> = {}) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -110,6 +110,7 @@ function boot() {
     asyncJobs: { listForChat: () => [], cancel: () => false },
     // 异步任务协调器：6 个 dispatch_* 派单入口的注册前提（这里只验注册面，真派单由 test/subagent-*.test.ts 覆盖）
     asyncJobCoordinator: COORDINATOR_STUB,
+    ...extra,
   });
   return { faux, mediaRoot, outbox, fish };
 }
@@ -260,6 +261,8 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
     // deferred 归零：ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo / react 已进 loader 的
     // DISABLED_TOOL_PACKAGES，24 个旧重工具已下沉为子代理内核（SUBAGENT_INTERNAL_TOOL_PACKAGES，经 dispatch_* 间接触达）：两类都不进工具面。
     assert.deepEqual(agent.deferred, [], "主鱼工具面全静态 eager，不得有任何 deferred 工具");
+    // 未注入 renderQqScreenshot（宿主未配 RENDERER_URL）：screenshot_messages 不注册，工具面零回归
+    assert.ok(!names.includes("screenshot_messages"), "未注入截图服务时 screenshot_messages 不得注册");
     for (const name of [...SUBAGENT_INTERNAL_TOOL_PACKAGES, ...DISABLED_TOOL_PACKAGES]) {
       assert.ok(!names.includes(name), `${name} 已停用或是子代理内核，不得回到主鱼工具面`);
     }
@@ -291,8 +294,33 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个下沉包四件套完整性照旧�
   // 停用包不再持有 tool-messages（restart_done / react_no_target 已迁入中心 prompt/messages.md）
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + 8, "内部 24 + 主鱼 15 + 停用 8 = 47 包");
+  // screenshot_messages（2026-12-19 Phase 2）按宿主是否注入 renderQqScreenshot 取舍：未注入时不进 names，但四件套仍被扫描
+  const optionalScreenshot = names.includes("screenshot_messages") ? 0 : 1;
+  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + 8 + optionalScreenshot, "内部 24 + 主鱼 15/16 + 停用 8 + 可选 screenshot_messages = 48 包");
   mergeToolMessages(manifests, prompts.messages);
+});
+
+test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（16 个），全静态 eager；manifests 仍 48 包且文案零撞车", async () => {
+  const { fish } = boot({
+    renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
+  });
+  const open = await fish;
+  try {
+    const agent = await (await open.harness.root(ctx)).agent(ctx);
+    const names = agent.tools.map((t) => t.name);
+    assert.ok(names.includes("screenshot_messages"), "注入截图服务后 screenshot_messages 必须注册");
+    assert.equal(names.length, 16, "Root Host 15 + screenshot_messages = 16");
+    assert.deepEqual(agent.deferred, []);
+  } finally {
+    await open.close();
+  }
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  assert.equal(manifests.size, 48, "内部 24 + 主鱼 16 + 停用 8 = 48 包");
+  mergeToolMessages(manifests, prompts.messages);
+  for (const key of Object.keys(manifests.get("screenshot_messages")!.messages)) {
+    assert.ok(/^[a-z][a-z0-9_]*$/.test(key), `screenshot_messages 文案 key 非法：${key}`);
+  }
 });
 
 test("4 个 dispatch_* 的参数 Schema 逐字对齐 Spec §2.2（防跨波次漂移）", () => {
@@ -381,7 +409,7 @@ test("dispatch_* 与 job_control 跳过通用 withSeenLinkHarvest：回执里原
   // 其余主鱼直通工具不豁免
   const dispatchNames = parts.tools.map((t) => t.name).filter((name) => name.startsWith("dispatch_"));
   assert.equal(dispatchNames.length, 4);
-  for (const name of [...dispatchNames, "job_control", "video", "look", "remind", "meme"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
+  for (const name of [...dispatchNames, "job_control", "video", "look", "remind", "meme", "screenshot_messages"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
   for (const name of ["say_words", "config"]) {
     assert.equal(skipsSeenLinkHarvest(name), false, `${name} 是主鱼直通工具，必须保留通用登记`);
   }

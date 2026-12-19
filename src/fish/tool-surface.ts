@@ -29,6 +29,8 @@ import type { SubagentModelRef } from "../subagents/types.ts";
  *  - look / meme（2026-12-17 审查修复 F-493e7a68ff93）：视觉描述与表情包 caption 都可能夹带图里 OCR 出的第三方 URL，
  *    各自 tool.ts 内过 sanitizeExternalText 基础清洗，但不做链接登记；
  *  - remind（F-8d79c1cd6b27）：回执原样回显模型写入的 note / by / target（源头是群聊），其中的 URL 不得洗进白名单。
+ *  - screenshot_messages（2026-12-19 Phase 2）：回执只含 ref 与条数，错误码文案来自工具自己的 messages.json；
+ *    渲染服务 / 取材层的任何错误文本都不得洗进白名单（与 dispatch_* 同款结构化豁免）。
  * 返回文本里出现的 URL 一律不进本轮 say_* 出站白名单。
  */
 export function skipsSeenLinkHarvest(name: string): boolean {
@@ -41,7 +43,8 @@ export function skipsSeenLinkHarvest(name: string): boolean {
     name === "video" ||
     name === "look" ||
     name === "remind" ||
-    name === "meme"
+    name === "meme" ||
+    name === "screenshot_messages"
   );
 }
 
@@ -182,6 +185,10 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     // 2026-12-17 表情包管理改造 Wave 0：围栏后的本轮媒体凭据与最近原话只读视图（Meme Manager）
     ...(options.roundMediaRefsOf ? { roundMediaRefsOf: options.roundMediaRefsOf } : {}),
     ...(options.recentMessagesOf ? { recentMessagesOf: options.recentMessagesOf } : {}),
+    // 消息截图（2026-12-19 Phase 2）：宿主按 RENDERER_URL 构造的服务、热配置懒取值与群名解析；缺省不注入即不注册
+    ...(options.renderQqScreenshot ? { renderQqScreenshot: options.renderQqScreenshot } : {}),
+    ...(options.screenshotConfig ? { screenshotConfig: options.screenshotConfig } : {}),
+    ...(options.groupNameOf ? { groupNameOf: options.groupNameOf } : {}),
     ...(options.onDrawJobSettled ? { onDrawJobSettled: options.onDrawJobSettled } : {}),
     ...(options.onResearchJobSettled ? { onResearchJobSettled: options.onResearchJobSettled } : {}),
     ...(options.onEhJobSettled ? { onEhJobSettled: options.onEhJobSettled } : {}),

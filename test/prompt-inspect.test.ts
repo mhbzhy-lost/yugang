@@ -278,10 +278,11 @@ test("withPersonaLore：按需召回仅拼入 userMessage，不污染 system pro
   }
 });
 
-test("双向静态隔离：私聊剔除 4 个群聊专属工具后 deferred 归零、零 P0；群聊专属工具泄进私聊路由判 P0；dispatch_meme_ingest 对私聊开放", async () => {
+test("双向静态隔离：私聊剔除 5 个群聊专属工具后 deferred 归零、零 P0；群聊专属工具泄进私聊路由判 P0；dispatch_meme_ingest 对私聊开放", async () => {
   const priv = await inspectInitialSessionPrompt({ kind: "private", includeRemind: false });
   const names = priv.tools.eager.map((t) => t.name);
-  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), ["dispatch_research", "dispatch_sandbox", "remind", "watch"]);
+  // 2026-12-19 Phase 2：screenshot_messages（按需注册的群聊专属直通工具）加入集合
+  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), ["dispatch_research", "dispatch_sandbox", "remind", "screenshot_messages", "watch"]);
   for (const name of GROUP_ONLY_TOOL_NAMES) {
     assert.ok(!names.includes(name), `私聊工具面不得含群聊专属工具 ${name}，实际：${names.join(",")}`);
   }

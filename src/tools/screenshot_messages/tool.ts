@@ -1,0 +1,105 @@
+/**
+ * screenshot_messages —— 群聊消息截图直通工具（Phase 2 · Task 5）。
+ *
+ * 把 `ScreenshotRequest` 交给宿主注入的 `renderQqScreenshot`（`src/screenshot/index.ts` 的 createQqScreenshotService，
+ * 与机械 `/截图` 命令共用同一实例与群级单飞锁），回执给出相对 MEDIA_ROOT 的 `ref`，由主鱼用 say_media 发出。
+ * 入口三重 fail-closed：
+ *  - 未注入 renderQqScreenshot（宿主未配 RENDERER_URL）→ factory 返回 undefined，工具不注册；
+ *  - `screenshot.enabled === false` → 明确提示，不触达渲染服务；
+ *  - 会话 chatKey 非 QQ 群聊（私聊 / 微信 / worker / 未知）→ 拒绝（静态隔离已让私聊看不到本工具，这里是第二道）。
+ * 锚点只认本轮 `[m:…]` 注入窗口（trigger.quoteIds）：窗口外的消息 id 一律拒绝，杜绝越权引用任意消息；
+ * 工具 `context.abortSignal` 原样透传到渲染服务（工具超时 / 宿主停机可取消在途渲染）。
+ */
+import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import { isGroupChatKey, parseChatAddress, platformOfChatKey } from "../../channel/address.ts";
+import { renderTemplate } from "../../prompt/index.ts";
+import { manifestParameters, toolFullDescription } from "../manifest.ts";
+import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { ScreenshotInFlightError } from "../../screenshot/index.ts";
+import { ScreenshotFetchError } from "../../screenshot/fetch-messages.ts";
+import { ScreenshotRenderError } from "../../screenshot/client.ts";
+
+interface ScreenshotMessagesArgs {
+  count?: number;
+  theme?: "light" | "dark";
+  anchor_message_id?: string;
+}
+
+/** 不带 count 时默认截最近几条（与机械 /截图 命令无引用时一致）。 */
+export const SCREENSHOT_TOOL_DEFAULT_COUNT = 5;
+export const SCREENSHOT_TOOL_COUNT_HARD_MAX = 15;
+
+const DEFAULT_CONFIG = { enabled: true, maxMessages: 12, cooldownSeconds: 30, defaultTheme: "light" as const };
+
+/** `[m:123]` / `123` → `123`；其它形态原样返回（由窗口校验拒绝）。 */
+function anchorIdOf(raw: string): string {
+  return raw.trim().replace(/^\[m:/, "").replace(/\]$/, "").trim();
+}
+
+function errorCodeOf(err: unknown): string {
+  if (err instanceof ScreenshotFetchError) return err.message;
+  if (err instanceof ScreenshotRenderError) return err.code;
+  return "screenshot_failed";
+}
+
+export function createScreenshotMessagesTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
+  // 宿主没配渲染服务就不注册（factory 返回 undefined 的既定约定）
+  const render = deps.renderQqScreenshot;
+  if (!render) return undefined;
+  const messages = deps.prompts.messages;
+
+  return defineTool({
+    name: manifest.name,
+    description: toolFullDescription(manifest),
+    callers: ["model"],
+    parameters: manifestParameters<ScreenshotMessagesArgs>(manifest),
+    execute: async (args, api, context) => {
+      const config = deps.screenshotConfig?.() ?? DEFAULT_CONFIG;
+      if (!config.enabled) throw new Error(messages["screenshot_messages_disabled"]);
+
+      // 入口二次核验：只认 QQ 群聊（静态隔离之外的第二道闸）；chatKeyOf 缺失 / 未知一律 fail closed
+      const chatKey = deps.chatKeyOf?.(String(api.conversationId));
+      const platform = chatKey === undefined ? undefined : platformOfChatKey(chatKey);
+      const address = chatKey === undefined ? undefined : parseChatAddress(chatKey);
+      if (chatKey === undefined || platform !== "qq" || !isGroupChatKey(chatKey) || !address) {
+        throw new Error(messages["screenshot_messages_group_only"]);
+      }
+
+      // 锚点只认本轮 [m:…] 注入窗口（trigger.quoteIds）：窗口外的消息 id 一律拒绝
+      let anchorMessageId: string | undefined;
+      if (args.anchor_message_id !== undefined && args.anchor_message_id.trim() !== "") {
+        const id = anchorIdOf(args.anchor_message_id);
+        const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
+        const round = live?.run?.inputs?.[0];
+        const trigger = round !== undefined ? deps.triggerOf?.(round) : undefined;
+        if (!id || !trigger?.quoteIds?.has(id)) {
+          throw new Error(renderTemplate(messages["screenshot_messages_anchor_not_in_window"], { id }));
+        }
+        anchorMessageId = id;
+      }
+
+      const fallbackTheme = config.defaultTheme === "dark" ? "dark" : "light";
+      const theme = args.theme === "dark" ? "dark" : args.theme === "light" ? "light" : fallbackTheme;
+      const requested = Math.floor(Number(args.count ?? SCREENSHOT_TOOL_DEFAULT_COUNT));
+      const count = Math.min(config.maxMessages, SCREENSHOT_TOOL_COUNT_HARD_MAX, Number.isFinite(requested) && requested >= 1 ? requested : 1);
+
+      let result;
+      try {
+        result = await render({
+          groupId: address.id,
+          ...(anchorMessageId ? { anchorMessageId } : {}),
+          count,
+          theme,
+          ...(deps.groupNameOf ? { groupName: deps.groupNameOf(chatKey) } : {}),
+        }, context.abortSignal);
+      } catch (err) {
+        if (err instanceof ScreenshotInFlightError) throw new Error(messages["screenshot_messages_in_flight"]);
+        throw new Error(renderTemplate(messages["screenshot_messages_failed"], { code: errorCodeOf(err) }));
+      }
+
+      const done = renderTemplate(messages["screenshot_messages_done"], { count: String(result.messageCount), ref: result.mediaRef });
+      const text = result.truncated ? `${done}\n${messages["screenshot_messages_truncated"]}` : done;
+      return { output: [{ type: "text", text }] };
+    },
+  });
+}

@@ -462,6 +462,8 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
     reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
     // 异步任务控制面（宿主没传 job_control 就不注册；这里给个空实现让它进工具面）
     asyncJobs: { listForChat: () => [], cancel: () => false },
+    // 消息截图服务（宿主没配 RENDERER_URL 就不注册 screenshot_messages；审查要看到完整工具面，只验注册不渲染）
+    renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
     // 异步任务协调器（宿主没传 6 个 dispatch_* 就不注册；审查要看到完整工具面，只验注册不派单）
     asyncJobCoordinator: { enqueue: () => {
       throw new Error("test: 文案审查不派单");

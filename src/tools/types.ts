@@ -385,6 +385,12 @@ export interface ToolPackageDeps {
    * 逐行过 `sanitizeExternalText({ maxLen: 300 })`；群聊 / 私聊通用，零 DB 读取）：Meme Manager 判断「梗的用法」的只读语境。
    */
   recentMessagesOf?: (chatKey: string, limit?: number) => readonly string[];
+  /** 消息截图服务（2026-12-19 Phase 2）：screenshot_messages 的注册前提，缺省不注册；与机械 /截图 共用同一实例（群级单飞锁）。 */
+  renderQqScreenshot?: (req: import("../screenshot/index.ts").ScreenshotRequest, signal?: AbortSignal) => Promise<import("../screenshot/index.ts").ScreenshotResult>;
+  /** 懒取值 `screenshot` 热配置（enabled / maxMessages / cooldownSeconds / defaultTheme）。 */
+  screenshotConfig?: () => import("../fish-config.ts").ScreenshotConfig;
+  /** 会话 → 顶栏群名（可选）。 */
+  groupNameOf?: (chatKey: string) => string | undefined;
   /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
   onDrawJobSettled?: DispatchDrawExtraDeps["onDrawJobSettled"];
   onResearchJobSettled?: DispatchResearchExtraDeps["onResearchJobSettled"];

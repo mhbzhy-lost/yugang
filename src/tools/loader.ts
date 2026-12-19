@@ -72,6 +72,7 @@ import { createSandboxGrepTool } from "./sandbox_grep/tool.ts";
 import { createSandboxImportTool } from "./sandbox_import/tool.ts";
 import { createSandboxReadTool } from "./sandbox_read/tool.ts";
 import { createSandboxWriteTool } from "./sandbox_write/tool.ts";
+import { createScreenshotMessagesTool } from "./screenshot_messages/tool.ts";
 import { createSayMediaTool } from "./say_media/tool.ts";
 import { createSayMemeTool } from "./say_meme/tool.ts";
 import { createSayVoiceTool } from "./say_voice/tool.ts";
@@ -86,7 +87,8 @@ import { createWriteTool } from "./write/tool.ts";
 import { createWanGifTool } from "./wan_gif/tool.ts";
 import { createXSearchTool } from "./x_search/tool.ts";
 
-/** 全部工具包的 Node factory（主鱼 15 + 子代理内部 24 + 停用 8 = 47）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。 */
+/** 全部工具包的 Node factory（主鱼 15 + 按需 1 + 子代理内部 24 + 停用 8 = 48）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。
+ *  screenshot_messages 按宿主是否注入 renderQqScreenshot 取舍（未注入时 factory 返回 undefined，不进工具面）。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   ammo_list: createAmmoListTool,
   ammo_submit: createAmmoSubmitTool,
@@ -122,6 +124,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   sandbox_import: createSandboxImportTool,
   sandbox_read: createSandboxReadTool,
   sandbox_write: createSandboxWriteTool,
+  screenshot_messages: createScreenshotMessagesTool,
   say_media: createSayMediaTool,
   say_meme: createSayMemeTool,
   say_voice: createSayVoiceTool,

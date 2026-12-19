@@ -216,6 +216,12 @@ export interface FishOptions {
   roundMediaRefsOf?: ToolPackageDeps["roundMediaRefsOf"];
   /** chatKey → 末尾 limit 条最近原话（按 baseChatKey 取桶，已清洗；零 DB 读取）。 */
   recentMessagesOf?: ToolPackageDeps["recentMessagesOf"];
+  /** 消息截图服务（2026-12-19 Phase 2）：宿主按 RENDERER_URL 构造 createQqScreenshotService 注入；缺省 screenshot_messages 不注册。 */
+  renderQqScreenshot?: ToolPackageDeps["renderQqScreenshot"];
+  /** 懒取值 `screenshot` 热配置（fish.config.json）。 */
+  screenshotConfig?: ToolPackageDeps["screenshotConfig"];
+  /** 会话 → 顶栏群名（可选，截图顶栏）。 */
+  groupNameOf?: ToolPackageDeps["groupNameOf"];
   /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
   onDrawJobSettled?: ToolPackageDeps["onDrawJobSettled"];
   onResearchJobSettled?: ToolPackageDeps["onResearchJobSettled"];
