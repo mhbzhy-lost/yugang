@@ -42,6 +42,7 @@ services:
       - cliproxyapi
       - sandbox
       - browser
+      - renderer
     networks:
       - default
       - sandbox-net
@@ -59,13 +60,16 @@ services:
       SANDBOX_URL: http://sandbox:8090
       BROWSER_SERVER_URL: http://browser:9333
       BROWSER_SERVER_TOKEN: ${BROWSER_SERVER_TOKEN:-}
+      # 无网渲染 sidecar（QQ 消息截图）。与 sandbox 同网段（sandbox-net），NO_PROXY 必须含 renderer 才能直连。
+      RENDERER_URL: http://renderer:9340
+      RENDERER_TOKEN: ${RENDERER_TOKEN:-}
       VIDEO_PYTHON: /opt/video-venv/bin/python
       # 代理：.env 里是宿主 loopback，容器内必须改指宿主（否则 npm ci / 模型请求
       # / 外部 HTTP 全部 ECONNREFUSED）。NO_PROXY 补上内网服务名与宿主别名，
       # 让 napcat/sixty/dailyhot/cliproxyapi/sandbox/browser/socat 转发走直连，不绕代理。
       HTTP_PROXY: http://host.docker.internal:7897
       HTTPS_PROXY: http://host.docker.internal:7897
-      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
+      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
       # COMFYUI_URL 故意不覆盖：保持 .env 里的 http://127.0.0.1:18190，
       # 由 entrypoint 的 socat 转发到宿主机隧道（安全不变量不放宽）。
       # fish.config.json 用仓库根默认路径（仓库整目录挂载，原子写可用），
@@ -171,6 +175,44 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  renderer:
+    # 无网渲染 sidecar `yugang-renderer`（QQ 单/多消息高保真截图，原生 Chromium CDP，零 npm 依赖，rootfs 只读）。
+    # 仅接入 internal: true 的 sandbox-net（彻底断外网），绝不接入 default，零宿主卷、零 named volume、不发布端口。
+    # init: true 负责回收 Chromium 子进程（cdp.mjs 以独立进程组启动并 kill(-pid) 双保险）。
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.renderer
+    image: yugang-renderer:latest
+    container_name: yugang-renderer
+    restart: unless-stopped
+    init: true
+    user: "501:501"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 1g
+    shm_size: "512m"
+    networks:
+      - sandbox-net
+    environment:
+      TZ: Asia/Shanghai
+      LANG: C.UTF-8
+      HOME: /tmp
+      RENDERER_PORT: "9340"
+      RENDERER_TOKEN: ${RENDERER_TOKEN:-}
+      CHROMIUM_EXECUTABLE_PATH: /usr/bin/chromium
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m,mode=1777
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9340/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   browser:
     # 隔离浏览器 sidecar（agent-browser + 原生 Chromium，单 profile + 双层 SSRF 守卫代理，rootfs 只读）。

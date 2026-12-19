@@ -1,0 +1,497 @@
+/**
+ * QQ 群聊消息 → 静态 HTML 模板（无网渲染 sidecar `yugang-renderer` 专用）。
+ *
+ * 安全契约（2026-12-19 Phase 2 设计 §1/§3.3）：
+ *   • 只接受强 Schema 校验的结构化 payload，**绝不接受原始 HTML/JS**；
+ *   • 所有文本严格 `escapeHtml`（& < > " '），零 `<script>`、零内联事件、零外链；
+ *   • 图片 / 头像只允许 `data:image/(png|jpeg|webp|gif);base64,...`（SVG 一律拒绝）；
+ *   • 内置严格 CSP：`default-src 'none'; img-src data:; style-src 'unsafe-inline'`。
+ *
+ * 零第三方依赖：仅 Node 26 内置。
+ */
+
+export const CSP_DIRECTIVES = Object.freeze(["default-src 'none'", "img-src data:", "style-src 'unsafe-inline'"]);
+export const CSP_HEADER = CSP_DIRECTIVES.join("; ");
+
+/** 逻辑宽 440 CSS px；2× DPR 由 CDP 侧负责，模板只按逻辑像素排版。 */
+export const TEMPLATE_WIDTH_CSS = 440;
+
+export const THEMES = Object.freeze(["light", "dark"]);
+export const MAX_MESSAGES = 15;
+/** 单条消息内嵌图片上限。 */
+export const MAX_IMAGES_PER_MESSAGE = 2;
+
+/** 仅允许的 dataURL 形态（严格 base64 字符集，杜绝 `data:` 载荷注入）。 */
+export const DATA_URL_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+const SEGMENT_TYPES = new Set([
+  "text",
+  "at",
+  "face",
+  "mface",
+  "image",
+  "reply",
+  "record",
+  "video",
+  "json",
+  "file",
+  "node",
+]);
+const SENDER_ROLES = new Set(["owner", "admin", "member"]);
+
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+/**
+ * QQ 小表情 id → 名称精简表（NapCat `face` 段 `id` 即 QQ 表情 ID）。
+ * 只收录群聊高频的少量条目；未收录的 id 回退为 `[表情#id]`。
+ */
+export const QQ_FACE_LABELS = Object.freeze({
+  "4": "得意",
+  "5": "流泪",
+  "8": "睡",
+  "9": "大哭",
+  "10": "尴尬",
+  "11": "发怒",
+  "12": "调皮",
+  "13": "呲牙",
+  "14": "微笑",
+  "15": "难过",
+  "16": "酷",
+  "18": "抓狂",
+  "20": "偷笑",
+  "21": "可爱",
+  "25": "困",
+  "26": "惊恐",
+  "27": "流汗",
+  "28": "憨笑",
+  "30": "奋斗",
+  "32": "疑问",
+  "34": "晕",
+  "36": "衰",
+  "38": "敲打",
+  "49": "拥抱",
+  "53": "蛋糕",
+  "60": "咖啡",
+  "63": "玫瑰",
+  "66": "爱心",
+  "76": "赞",
+  "77": "踩",
+  "78": "握手",
+  "79": "胜利",
+  "85": "飞吻",
+  "89": "西瓜",
+  "96": "冷汗",
+  "97": "擦汗",
+  "99": "鼓掌",
+  "100": "糗大了",
+  "101": "坏笑",
+  "104": "哈欠",
+  "105": "鄙视",
+  "106": "委屈",
+  "109": "快哭了",
+  "111": "阴险",
+  "118": "抱拳",
+  "121": "差劲",
+  "122": "爱你",
+  "123": "NO",
+  "124": "OK",
+  "181": "笑哭",
+  "182": "哦",
+  "183": "嘘",
+  "187": "幽灵",
+  "201": "点赞",
+  "262": "脑阔疼",
+  "264": "捂脸",
+  "265": "辣眼睛",
+  "268": "哦哟",
+  "269": "小纠结",
+  "270": "喷血",
+  "271": "暗观察",
+  "272": "小红脸",
+  "275": "邪恶",
+  "276": "笑不出",
+  "277": "狗头",
+  "278": "蝴蝶结",
+  "281": "无眼看",
+  "282": "6",
+  "285": "舔屏",
+  "287": "叹气",
+  "289": "崩溃",
+  "290": "幽魂",
+  "299": "让我看看",
+  "305": "敬礼",
+  "307": "摸鱼",
+  "311": "牛啊",
+  "312": "拜托",
+  "314": "仔细分析",
+  "315": "加我",
+});
+
+export function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+class PayloadError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "PayloadError";
+  }
+}
+
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requireString(value, field, { max = 500, allowEmpty = true } = {}) {
+  if (typeof value !== "string") throw new PayloadError(`${field} 必须是字符串`);
+  if (!allowEmpty && value.length === 0) throw new PayloadError(`${field} 不能为空`);
+  if (value.length > max) throw new PayloadError(`${field} 超长（>${max}）`);
+  return value;
+}
+
+function optionalString(value, field, opts) {
+  if (value === undefined || value === null) return undefined;
+  return requireString(value, field, opts);
+}
+
+function requireDataUrl(value, field) {
+  if (typeof value !== "string" || !DATA_URL_RE.test(value)) {
+    throw new PayloadError(`${field} 必须是 data:image/(png|jpeg|webp|gif);base64 形态的 dataUrl`);
+  }
+  return value;
+}
+
+function normalizeSegment(raw, idx) {
+  if (!isPlainObject(raw)) throw new PayloadError(`segments[${idx}] 必须是对象`);
+  const type = raw["type"];
+  if (typeof type !== "string" || !SEGMENT_TYPES.has(type)) {
+    throw new PayloadError(`segments[${idx}].type 非法：${String(type)}`);
+  }
+  switch (type) {
+    case "text":
+      return { type, text: requireString(raw["text"], `segments[${idx}].text`, { max: 4000 }) };
+    case "at":
+      return {
+        type,
+        qq: requireString(raw["qq"], `segments[${idx}].qq`, { max: 32 }),
+        name: optionalString(raw["name"], `segments[${idx}].name`, { max: 128 }) ?? "",
+      };
+    case "face":
+      return { type, id: requireString(raw["id"], `segments[${idx}].id`, { max: 32 }), label: optionalString(raw["label"], `segments[${idx}].label`, { max: 32 }) };
+    case "mface":
+      return {
+        type,
+        label: optionalString(raw["label"], `segments[${idx}].label`, { max: 32 }) ?? "[商城表情]",
+        url: optionalString(raw["url"], `segments[${idx}].url`, { max: 32 }),
+      };
+    case "image":
+      return {
+        type,
+        dataUrl: requireDataUrl(raw["dataUrl"], `segments[${idx}].dataUrl`),
+        summary: optionalString(raw["summary"], `segments[${idx}].summary`, { max: 64 }),
+      };
+    case "reply":
+      return {
+        type,
+        text: requireString(raw["text"], `segments[${idx}].text`, { max: 500 }),
+        senderName: optionalString(raw["senderName"], `segments[${idx}].senderName`, { max: 128 }),
+      };
+    case "record":
+      return { type, duration: requireNonNegativeNumber(raw["duration"], `segments[${idx}].duration`, 3600) };
+    case "video":
+    case "json":
+    case "file":
+      return { type, summary: optionalString(raw["summary"], `segments[${idx}].summary`, { max: 64 }) };
+    case "node":
+      return { type, summary: optionalString(raw["summary"], `segments[${idx}].summary`, { max: 64 }) };
+    default:
+      throw new PayloadError(`segments[${idx}].type 不支持：${type}`);
+  }
+}
+
+function requireNonNegativeNumber(value, field, max) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > max) {
+    throw new PayloadError(`${field} 必须是 0..${max} 的数字`);
+  }
+  return value;
+}
+
+function normalizeMessage(raw, idx) {
+  if (!isPlainObject(raw)) throw new PayloadError(`messages[${idx}] 必须是对象`);
+  const messageId = requireString(raw["messageId"], `messages[${idx}].messageId`, { max: 64, allowEmpty: false });
+  const userId = requireString(raw["userId"], `messages[${idx}].userId`, { max: 32, allowEmpty: false });
+  const senderName = requireString(raw["senderName"], `messages[${idx}].senderName`, { max: 128, allowEmpty: false });
+  const time = requireNonNegativeNumber(raw["time"], `messages[${idx}].time`, Number.MAX_SAFE_INTEGER);
+  const rawSegments = raw["segments"];
+  if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+    throw new PayloadError(`messages[${idx}].segments 必须是非空数组`);
+  }
+  const segments = rawSegments.slice(0, 64).map(normalizeSegment);
+  const imageCount = segments.filter((s) => s.type === "image").length;
+  if (imageCount > MAX_IMAGES_PER_MESSAGE) {
+    throw new PayloadError(`messages[${idx}] 内嵌图片超过 ${MAX_IMAGES_PER_MESSAGE} 张`);
+  }
+
+  const senderRole = raw["senderRole"] === undefined || raw["senderRole"] === null ? "member" : raw["senderRole"];
+  if (typeof senderRole !== "string" || !SENDER_ROLES.has(senderRole)) {
+    throw new PayloadError(`messages[${idx}].senderRole 非法：${String(senderRole)}`);
+  }
+
+  let senderLevel;
+  if (raw["senderLevel"] !== undefined && raw["senderLevel"] !== null) {
+    senderLevel = requireNonNegativeNumber(raw["senderLevel"], `messages[${idx}].senderLevel`, 100);
+  }
+
+  let senderTitleColor;
+  if (raw["senderTitleColor"] !== undefined && raw["senderTitleColor"] !== null) {
+    if (typeof raw["senderTitleColor"] !== "string" || !COLOR_RE.test(raw["senderTitleColor"])) {
+      throw new PayloadError(`messages[${idx}].senderTitleColor 必须是 #rrggbb`);
+    }
+    senderTitleColor = raw["senderTitleColor"];
+  }
+
+  let emojiLikes;
+  if (raw["emojiLikes"] !== undefined && raw["emojiLikes"] !== null) {
+    if (!Array.isArray(raw["emojiLikes"])) throw new PayloadError(`messages[${idx}].emojiLikes 必须是数组`);
+    emojiLikes = raw["emojiLikes"].slice(0, 12).map((like, likeIdx) => {
+      if (!isPlainObject(like)) throw new PayloadError(`messages[${idx}].emojiLikes[${likeIdx}] 必须是对象`);
+      return {
+        emojiId: requireString(like["emojiId"], `messages[${idx}].emojiLikes[${likeIdx}].emojiId`, { max: 32, allowEmpty: false }),
+        count: requireNonNegativeNumber(like["count"], `messages[${idx}].emojiLikes[${likeIdx}].count`, 10_000),
+      };
+    });
+  }
+
+  let avatarDataUrl;
+  if (raw["avatarDataUrl"] !== undefined && raw["avatarDataUrl"] !== null) {
+    avatarDataUrl = requireDataUrl(raw["avatarDataUrl"], `messages[${idx}].avatarDataUrl`);
+  }
+
+  const senderCard = optionalString(raw["senderCard"], `messages[${idx}].senderCard`, { max: 128 });
+  const senderTitle = optionalString(raw["senderTitle"], `messages[${idx}].senderTitle`, { max: 64 });
+
+  return {
+    messageId,
+    userId,
+    senderName,
+    senderCard,
+    senderTitle,
+    senderTitleColor,
+    senderRole,
+    senderLevel,
+    time,
+    avatarDataUrl,
+    segments,
+    emojiLikes,
+  };
+}
+
+/**
+ * 强校验并归一化 payload。任何非法字段抛 `PayloadError`（服务端映射为 400）。
+ * @param {unknown} input
+ */
+export function validateRenderPayload(input) {
+  if (!isPlainObject(input)) throw new PayloadError("payload 必须是 JSON 对象");
+  const theme = input["theme"];
+  if (typeof theme !== "string" || !THEMES.includes(theme)) {
+    throw new PayloadError("theme 仅支持 light | dark");
+  }
+  const rawMessages = input["messages"];
+  if (!Array.isArray(rawMessages) || rawMessages.length < 1 || rawMessages.length > MAX_MESSAGES) {
+    throw new PayloadError(`messages 长度必须为 1..${MAX_MESSAGES}`);
+  }
+  const messages = rawMessages.map(normalizeMessage);
+  return {
+    theme,
+    groupName: optionalString(input["groupName"], "groupName", { max: 128 }),
+    dateLabel: optionalString(input["dateLabel"], "dateLabel", { max: 64 }),
+    messages,
+  };
+}
+
+/* ───────────── 渲染 ───────────── */
+
+function formatClock(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** 由 userId 哈希派生稳定的占位底色（无头像时用）。 */
+function fallbackHue(userId) {
+  let h = 0;
+  for (let i = 0; i < userId.length; i += 1) h = (h * 31 + userId.charCodeAt(i)) >>> 0;
+  return h % 360;
+}
+
+function firstGlyph(name) {
+  // 取首个非空白字符（兼容 emoji 代理对）
+  const ch = String(name).trim().charAt(0);
+  return ch || "?";
+}
+
+function renderAvatar(msg) {
+  if (msg.avatarDataUrl) {
+    return `<div class="avatar"><img src="${msg.avatarDataUrl}" alt=""></div>`;
+  }
+  return `<div class="avatar avatar-fallback" style="background:hsl(${fallbackHue(msg.userId)},45%,55%)">${escapeHtml(firstGlyph(msg.senderName))}</div>`;
+}
+
+function renderBadges(msg) {
+  const out = [];
+  if (msg.senderRole === "owner") out.push(`<span class="badge badge-owner">群主</span>`);
+  if (msg.senderRole === "admin") out.push(`<span class="badge badge-admin">管理员</span>`);
+  if (msg.senderTitle) {
+    const style = msg.senderTitleColor ? ` style="color:${msg.senderTitleColor}"` : "";
+    out.push(`<span class="badge badge-title"${style}>${escapeHtml(msg.senderTitle)}</span>`);
+  }
+  if (msg.senderLevel !== undefined) out.push(`<span class="badge badge-level">Lv.${msg.senderLevel}</span>`);
+  return out.join("");
+}
+
+function renderSegment(seg) {
+  switch (seg.type) {
+    case "text":
+      return escapeHtml(seg.text);
+    case "at":
+      return `<span class="at">@${escapeHtml(seg.name || seg.qq)}</span>`;
+    case "face": {
+      const label = seg.label ?? (QQ_FACE_LABELS[seg.id] ? `[${QQ_FACE_LABELS[seg.id]}]` : `[表情#${seg.id}]`);
+      return `<span class="face" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
+    }
+    case "mface":
+      return `<span class="mface">${escapeHtml(seg.label ?? "[商城表情]")}</span>`;
+    case "image":
+      return `<span class="bubble-image"><img src="${seg.dataUrl}" alt="${escapeHtml(seg.summary ?? "图片")}"></span>`;
+    case "reply":
+      return `<div class="quote"><span class="quote-name">${escapeHtml(seg.senderName ?? "")}</span>：${escapeHtml(seg.text)}</div>`;
+    case "record":
+      return `<span class="bubble-record"><span class="record-icon"></span>语音 ${Math.round(seg.duration)}"</span>`;
+    case "video":
+      return `<span class="bubble-card">[视频]${seg.summary ? ` ${escapeHtml(seg.summary)}` : ""}</span>`;
+    case "json":
+      return `<span class="bubble-card">[卡片]${seg.summary ? ` ${escapeHtml(seg.summary)}` : ""}</span>`;
+    case "file":
+      return `<span class="bubble-card">[文件]${seg.summary ? ` ${escapeHtml(seg.summary)}` : ""}</span>`;
+    case "node":
+      return `<span class="bubble-card">[转发]${seg.summary ? ` ${escapeHtml(seg.summary)}` : ""}</span>`;
+    default:
+      return "";
+  }
+}
+
+function renderBubble(msg) {
+  const body = msg.segments.map(renderSegment).join("");
+  const quoteCount = msg.segments.filter((s) => s.type === "reply").length;
+  const images = msg.segments.filter((s) => s.type === "image").length;
+  const classes = ["bubble"];
+  if (quoteCount > 0) classes.push("has-quote");
+  if (images > 0) classes.push("has-image");
+  return `<div class="${classes.join(" ")}">${body}</div>`;
+}
+
+function renderLikes(msg) {
+  if (!msg.emojiLikes || msg.emojiLikes.length === 0) return "";
+  const pills = msg.emojiLikes
+    .map((like) => `<span class="like-pill"><span class="like-emoji">${escapeHtml(like.emojiId)}</span><span class="like-count">${like.count}</span></span>`)
+    .join("");
+  return `<div class="likes">${pills}</div>`;
+}
+
+function renderMessage(msg) {
+  const name = msg.senderCard || msg.senderName;
+  return `<div class="msg">
+  ${renderAvatar(msg)}
+  <div class="msg-body">
+    <div class="msg-head"><span class="name">${escapeHtml(name)}</span>${renderBadges(msg)}<span class="time">${escapeHtml(formatClock(msg.time))}</span></div>
+    ${renderBubble(msg)}
+    ${renderLikes(msg)}
+  </div>
+</div>`;
+}
+
+function renderHeader(payload) {
+  if (!payload.groupName && !payload.dateLabel) return "";
+  return `<div class="header"><div class="header-group">${escapeHtml(payload.groupName ?? "")}</div><div class="header-date">${escapeHtml(payload.dateLabel ?? "")}</div></div>`;
+}
+
+const STYLE = `
+:root{--bg:#F2F2F2;--panel:#FFFFFF;--bubble:#FFFFFF;--text:#1A1A1A;--sub:#8A8A8A;--at:#0099FF;--quote:#7A7A7A;--quote-bg:rgba(0,0,0,0.05);--divider:#E6E6E6;--owner:#FF8C00;--admin:#2E8BFF;--title:#8E44AD;--level:#27AE60;--card:#F5F5F5;--pill:#FFFFFF;--pill-border:#E0E0E0}
+[data-theme="dark"]{--bg:#111111;--panel:#1B1B1B;--bubble:#262626;--text:#EDEDED;--sub:#8A8A8A;--at:#4DA3FF;--quote:#9A9A9A;--quote-bg:rgba(255,255,255,0.08);--divider:#2A2A2A;--owner:#FF9F1A;--admin:#4C9AFF;--title:#B07CE8;--level:#3DDC84;--card:#303030;--pill:#2E2E2E;--pill-border:#3A3A3A}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg);color:var(--text);font-family:"Noto Sans CJK SC","Noto Sans SC","PingFang SC","Microsoft YaHei","Noto Color Emoji","Apple Color Emoji",sans-serif;font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+body{width:${TEMPLATE_WIDTH_CSS}px;padding:12px 14px 16px;word-break:break-word;overflow-wrap:anywhere}
+.header{display:flex;align-items:baseline;justify-content:space-between;padding:2px 4px 10px;border-bottom:1px solid var(--divider);margin-bottom:12px}
+.header-group{font-size:14px;font-weight:600;color:var(--sub)}
+.header-date{font-size:12px;color:var(--sub)}
+.msg{display:flex;align-items:flex-start;gap:9px;margin:0 0 14px}
+.avatar{width:38px;height:38px;border-radius:6px;overflow:hidden;flex:0 0 38px;background:var(--card)}
+.avatar-fallback{display:flex;align-items:center;justify-content:center;color:#fff;font-size:16px;font-weight:600}
+.avatar img{width:100%;height:100%;display:block;object-fit:cover}
+.msg-body{flex:1 1 auto;min-width:0;max-width:346px}
+.msg-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:0 0 4px 2px;min-height:18px}
+.name{font-size:12px;color:var(--sub);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.time{font-size:11px;color:var(--sub);margin-left:auto}
+.badge{display:inline-block;font-size:10px;line-height:14px;padding:0 5px;border-radius:3px;color:#fff;white-space:nowrap}
+.badge-owner{background:var(--owner)}
+.badge-admin{background:var(--admin)}
+.badge-title{background:transparent;color:var(--title);border:1px solid var(--title);line-height:12px}
+.badge-level{background:var(--level)}
+.bubble{position:relative;display:inline-block;max-width:100%;padding:8px 11px;border-radius:8px;background:var(--bubble);font-size:15px;line-height:1.5;white-space:pre-wrap;vertical-align:top}
+.has-quote .bubble, .bubble.has-quote{padding-top:6px}
+.quote{font-size:12px;color:var(--quote);background:var(--quote-bg);border-left:2px solid var(--quote);padding:3px 6px;border-radius:3px;margin:0 0 5px;white-space:pre-wrap;max-height:3.2em;overflow:hidden}
+.quote-name{color:var(--at)}
+.at{color:var(--at)}
+.face{font-size:13px;color:var(--sub)}
+.mface{font-size:13px;color:var(--sub)}
+.bubble-image{display:block;margin:4px 0 0}
+.bubble-image img{display:block;max-width:280px;max-height:280px;border-radius:6px}
+.bubble-record{display:inline-flex;align-items:center;gap:6px;min-width:96px;color:var(--text)}
+.record-icon{width:14px;height:14px;border-radius:50%;background:var(--at);display:inline-block}
+.bubble-card{display:inline-block;background:var(--card);border-radius:6px;padding:8px 10px;font-size:13px;max-width:240px}
+.likes{margin-top:5px;display:flex;flex-wrap:wrap;gap:6px}
+.like-pill{display:inline-flex;align-items:center;gap:3px;background:var(--pill);border:1px solid var(--pill-border);border-radius:999px;padding:1px 7px;font-size:12px;line-height:16px}
+.like-emoji{font-size:12px}
+.truncated-tip{margin-top:6px;padding:7px 10px;border-radius:6px;background:var(--card);color:var(--sub);font-size:12px;text-align:center}
+`;
+
+/**
+ * 把已校验 payload 渲染为完整 HTML 文档。
+ * @param {ReturnType<typeof validateRenderPayload>} payload
+ * @param {{ truncated?: boolean }} [opts]
+ */
+export function renderQqMessagesHtml(payload, opts = {}) {
+  if (!payload || typeof payload !== "object" || !Array.isArray(payload.messages)) {
+    throw new PayloadError("renderQqMessagesHtml 需要已校验的 payload");
+  }
+  const theme = THEMES.includes(payload.theme) ? payload.theme : "light";
+  const body = payload.messages.map(renderMessage).join("\n");
+  const tip = opts.truncated ? `<div class="truncated-tip">内容过长，已截断显示</div>` : "";
+  return `<!DOCTYPE html>
+<html lang="zh-CN" data-theme="${theme}">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${CSP_HEADER}">
+<meta name="viewport" content="width=${TEMPLATE_WIDTH_CSS}">
+<title>QQ 消息截图</title>
+<style>${STYLE}</style>
+</head>
+<body>
+${renderHeader(payload)}
+${body}
+${tip}
+</body>
+</html>
+`;
+}
+
+/** PayloadError 的判定辅助（服务端用于区分 400 与 5xx）。 */
+export function isPayloadError(err) {
+  return err instanceof PayloadError;
+}
