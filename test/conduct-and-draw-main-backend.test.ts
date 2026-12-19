@@ -59,10 +59,10 @@ test("checkUncensoredModels：空数组合法、去重保序、部分非法剔�
   assert.equal(spec?.effect, "restart");
 });
 
-test("checkDrawMainBackend：全部 11 个内置后端均合法，非法值拒收", () => {
+test("checkDrawMainBackend：全部 14 个内置后端均合法，非法值拒收", () => {
   const loaded = loadFishConfig("/nonexistent/fish.config.json");
   assert.equal(loaded.config.drawMainBackend, "anima3.8b-wan");
-  assert.equal(DRAW_BACKEND_IDS.length, 11);
+  assert.equal(DRAW_BACKEND_IDS.length, 14);
 
   for (const id of DRAW_BACKEND_IDS) {
     assert.deepEqual(checkDrawMainBackend(id), { ok: true, value: id });

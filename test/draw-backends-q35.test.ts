@@ -1,0 +1,494 @@
+/** anima3.8b-q35（DeltaMix 3.8 1.1 V6 + Qwen 3.5 4B Q35 V3 链路）独立后端守卫：三档模板契约、fast 与 single 差异、Sage 挂载策略、禁挂节点、ref / hd / role LoRA 运行时构图。 */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Graph } from "../src/tools/draw/engine.ts";
+import { calcRemoteFaceMaxArea, fitFastBaseSize } from "../src/tools/draw/backends/anima-primitives.ts";
+import { ANIMA38B_RATIO_SIZES } from "../src/tools/draw/backends/anima3.8b/index.ts";
+import {
+  Q35_NEGATIVE_BASELINE,
+  Q35_POSITIVE_TEMPLATE,
+  RATIO_SIZES,
+  anima38bQ35Backend,
+  validateAnimaQ35RuntimeInvariants,
+  validateAnimaQ35Template,
+  validateAnimaQ35Templates,
+} from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
+import type { AnimaQ35Variant } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
+import { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
+import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
+import { DRAW_MODEL_KEYS, resolveDrawModel, resolveDrawModelByFile } from "../src/tools/draw/models.ts";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const DIR = join(ROOT, "src", "tools", "draw", "backends", "anima3.8b-q35");
+const Q35_UNET = "DeltaMix 3.8 1.1 V6.safetensors";
+const REF = `yugang-ref-${"c".repeat(36)}.png`;
+const ROLE = { inject: "claude_girl, orange hair, 1girl", lora: { file: "claude_girl_anima_lora_clean.safetensors", weight: 0.8 } } as const;
+const POS_HEAD = "masterpiece, best quality, absurdres, detailed, delicated, illustration, official art";
+const BANNED_TYPES = [
+  "AnimaFirstBlockCache",
+  "HaDeSAnimaAttentionGuidance",
+  "ModelSamplingAuraFlow",
+  "LoraLoader",
+  "AnimaLoRARemapTagLoader",
+  "DeltaMixQ35LoraLoader",
+  "CLIPTextEncode",
+  "CLIPLoader",
+];
+
+const FAST: AnimaQ35Variant = { fast: true, hd: false };
+const SINGLE: AnimaQ35Variant = { fast: false, hd: false };
+const HD: AnimaQ35Variant = { fast: false, hd: true };
+
+function load(file: string): Graph {
+  return JSON.parse(readFileSync(join(DIR, file), "utf8")) as Graph;
+}
+
+function classTypes(g: Graph): string[] {
+  return Object.values(g).map((n) => n.class_type);
+}
+
+function samplerModels(g: Graph): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [id, node] of Object.entries(g)) {
+    if (node.class_type === "KSampler" || node.class_type === "FaceDetailer") out[id] = node.inputs.model;
+  }
+  return out;
+}
+
+function findBrokenLinks(g: Graph): string[] {
+  const broken: string[] = [];
+  for (const [id, node] of Object.entries(g)) {
+    for (const [key, value] of Object.entries(node.inputs)) {
+      if (Array.isArray(value) && typeof value[0] === "string" && g[value[0]] === undefined) broken.push(`${id}.${key} -> ${value[0]}`);
+    }
+  }
+  return broken;
+}
+
+test("登记：anima3.8b-q35 进入 DRAW_BACKEND_IDS / CONFIGURABLE / registry / DRAW_MODELS（14 后端 / 13 可配 / 14 模型），画幅表与 V8 完全一致", () => {
+  assert.equal(DRAW_BACKEND_IDS.length, 14);
+  assert.equal(CONFIGURABLE_DRAW_BACKEND_IDS.length, 13);
+  assert.equal(DRAW_MODEL_KEYS.length, 14);
+  assert.ok((DRAW_BACKEND_IDS as readonly string[]).includes("anima3.8b-q35"));
+  assert.ok((CONFIGURABLE_DRAW_BACKEND_IDS as readonly string[]).includes("anima3.8b-q35"));
+  assert.equal(DRAW_BACKENDS.get("anima3.8b-q35"), anima38bQ35Backend);
+  assert.equal(anima38bQ35Backend.id, "anima3.8b-q35");
+  assert.equal(anima38bQ35Backend.loraFamily, "anima");
+  assert.equal(anima38bQ35Backend.roleLoraFamily, undefined);
+  assert.equal(anima38bQ35Backend.defaultModelFile, Q35_UNET);
+  assert.deepEqual(anima38bQ35Backend.capabilities, {
+    modes: { single: true, fast: true, ref: true, multi: false },
+    hd: true,
+    styleModes: [],
+    framing: false,
+    spacing: false,
+    layout: false,
+    placement: false,
+  });
+  assert.deepEqual(anima38bQ35Backend.extraModelFileFields, {
+    AnimaQ35V3ClipLoader: ["qwen35_model", "native_model"],
+    AnimaQ35V3Attach: ["connector"],
+    UltralyticsDetectorProvider: ["model_name"],
+  });
+  assert.deepEqual(RATIO_SIZES, ANIMA38B_RATIO_SIZES);
+  assert.deepEqual(RATIO_SIZES["3:4"], [1200, 1600]);
+  for (const [ratio, [w, h]] of Object.entries(RATIO_SIZES)) {
+    assert.equal(w % 16, 0, `${ratio} width must be multiple of 16`);
+    assert.equal(h % 16, 0, `${ratio} height must be multiple of 16`);
+  }
+  assert.deepEqual(resolveDrawModel("DeltaMix 3.8B Q35 V6"), {
+    key: "DeltaMix 3.8B Q35 V6",
+    backendId: "anima3.8b-q35",
+    file: Q35_UNET,
+    label: "DeltaMix 3.8B Qwen 3.5 V6",
+  });
+  assert.equal(resolveDrawModelByFile(Q35_UNET)?.key, "DeltaMix 3.8B Q35 V6");
+  assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.key, "DeltaMix 3.8B V8", "V8 文件反查保持不变");
+  assert.doesNotThrow(() => anima38bQ35Backend.validateStartup());
+});
+
+test("静态三份 JSON 契约：编码链 / 正负词三档一致（inputs.prompt）；fast 912×1216 + 32/12 步 + 1.2× 无修脸；single 1200×1600 + 40/20 步 + 1.4× + 修脸；hd 追加 95–97 且不挂 Sage", () => {
+  assert.deepEqual(readdirSync(DIR).filter((f) => f.endsWith(".json")).sort(), ["single-fast.json", "single-hd.json", "single.json"]);
+  assert.doesNotThrow(() => validateAnimaQ35Templates());
+  const fast = load("single-fast.json");
+  const single = load("single.json");
+  const hd = load("single-hd.json");
+
+  for (const [g, variant] of [[fast, FAST], [single, SINGLE], [hd, HD]] as const) {
+    const label = variant.fast ? "fast" : variant.hd ? "hd" : "single";
+    assert.doesNotThrow(() => validateAnimaQ35Template(g, variant), `${label} 模板契约`);
+    assert.deepEqual(findBrokenLinks(g), [], `${label} 零断链`);
+    // 三档编码链完全一致
+    assert.deepEqual(g["1"], { class_type: "UNETLoader", inputs: { unet_name: Q35_UNET, weight_dtype: "default" } });
+    assert.deepEqual(g["2"], {
+      class_type: "AnimaQ35V3ClipLoader",
+      inputs: { qwen35_model: "qwen35_4b.safetensors", clip_format: "Native 0.6 + q4b strong", native_model: "qwen_3_06b_base.safetensors" },
+    });
+    assert.deepEqual(g["3"], { class_type: "VAELoader", inputs: { vae_name: "qwen_image_vae.safetensors" } });
+    assert.deepEqual(g["4"], {
+      class_type: "AnimaQ35V3Attach",
+      inputs: {
+        model: ["1", 0],
+        connector: "anima_connector_only.safetensors",
+        mode_clip: ["2", 0],
+        sidecar_file: "",
+        bridge_file: "",
+        raw_emit: false,
+      },
+    });
+    for (const [id, prompt] of [["7", Q35_POSITIVE_TEMPLATE], ["8", Q35_NEGATIVE_BASELINE]] as const) {
+      assert.deepEqual(g[id], {
+        class_type: "AnimaQ35V3Prompt",
+        inputs: { model: ["4", 0], native_clip: ["2", 0], qwen35_clip: ["2", 1], prompt },
+      }, `${label} 节点 ${id}`);
+      assert.equal(g[id]?.inputs.text, undefined, `${label} 节点 ${id} AnimaQ35V3Prompt 文本键必须是 inputs.prompt`);
+    }
+    assert.equal(Q35_POSITIVE_TEMPLATE, `${POS_HEAD}, {{PROMPT}}`);
+    assert.equal(
+      Q35_NEGATIVE_BASELINE,
+      "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair, shiny skin, lips, mature female, adult female",
+    );
+    // 采样：Stage 1 / Stage 2a 共用 7 / 8 条件；model 源 hd 直连 4，其余经 901 Sage
+    const modelSrc = variant.hd ? ["4", 0] : ["901", 0];
+    assert.deepEqual(g["11"]!.inputs, {
+      model: modelSrc, positive: ["7", 0], negative: ["8", 0], latent_image: ["10", 0], seed: 1234567,
+      steps: variant.fast ? 32 : 40, cfg: 4.5, sampler_name: "er_sde", scheduler: "beta", denoise: 1,
+    });
+    assert.deepEqual(g["27"]!.inputs, {
+      model: modelSrc, positive: ["7", 0], negative: ["8", 0], latent_image: ["24", 0], seed: 1234568,
+      steps: variant.fast ? 12 : 20, cfg: variant.fast ? 4.5 : 3, sampler_name: "er_sde", scheduler: "beta", denoise: variant.fast ? 0.35 : 0.32,
+    });
+    assert.deepEqual(g["14"], { class_type: "VAEDecode", inputs: { samples: ["11", 0], vae: ["3", 0] } });
+    assert.deepEqual(g["21"], { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } });
+    assert.deepEqual(g["22"], { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["21", 0], image: ["14", 0] } });
+    assert.deepEqual(g["23"], {
+      class_type: "ImageScaleBy",
+      inputs: { image: ["22", 0], upscale_method: "lanczos", scale_by: variant.fast ? 0.3 : 0.35 },
+    });
+    assert.deepEqual(g["24"], { class_type: "VAEEncode", inputs: { pixels: ["23", 0], vae: ["3", 0] } });
+    assert.deepEqual(g["28"], { class_type: "VAEDecode", inputs: { samples: ["27", 0], vae: ["3", 0] } });
+    for (const banned of BANNED_TYPES) assert.ok(!classTypes(g).includes(banned), `${label} 不得含 ${banned}`);
+    for (const id of ["902", "101", "98", "25", "26", "212", "12", "301", "302"]) assert.equal(g[id], undefined, `${label} 节点 ${id} 必须缺席`);
+    assert.equal(Object.values(g).filter((n) => n.class_type === "KSampler").length, 2, `${label} 恰好两个 KSampler`);
+  }
+
+  // Sage 挂载策略：fast / single 挂 901 接 4；hd 不挂，采样器直连 4
+  assert.deepEqual(fast["901"], { class_type: "PatchSageAttention", inputs: { model: ["4", 0], backend: "sage" } });
+  assert.deepEqual(single["901"], fast["901"]);
+  assert.equal(hd["901"], undefined, "single-hd 不挂 PatchSageAttention");
+  assert.deepEqual(samplerModels(fast), { "11": ["901", 0], "27": ["901", 0] });
+  assert.deepEqual(samplerModels(single), { "11": ["901", 0], "27": ["901", 0], "213": ["901", 0] });
+  assert.deepEqual(samplerModels(hd), { "11": ["4", 0], "27": ["4", 0], "213": ["4", 0] });
+
+  // single-fast：912×1216、无修脸、PreviewImage
+  assert.equal(912 * 1216, 1108992);
+  assert.deepEqual(fast["10"], { class_type: "EmptySD3LatentImage", inputs: { width: 912, height: 1216, batch_size: 1 } });
+  assert.deepEqual(fast["9"], { class_type: "PreviewImage", inputs: { images: ["28", 0] } });
+  for (const id of ["210", "211", "213", "38", "95", "96", "97"]) assert.equal(fast[id], undefined, `single-fast 不得含 ${id}`);
+
+  // single：1200×1600、条件式修脸、SaveImage
+  assert.deepEqual(single["10"], { class_type: "EmptySD3LatentImage", inputs: { width: 1200, height: 1600, batch_size: 1 } });
+  assert.equal(single["9"], undefined);
+  assert.deepEqual(single["210"], { class_type: "UltralyticsDetectorProvider", inputs: { model_name: "bbox/face_yolov8m.pt" } });
+  assert.deepEqual(single["211"], {
+    class_type: "SEGSRangeFilterDetailerHookProvider",
+    inputs: { target: "area(=w*h)", mode: true, min_value: 0, max_value: 602112 },
+  });
+  assert.equal(single["211"]!.inputs.max_value, calcRemoteFaceMaxArea(1680, 2240), "默认 max_value = 1200×1600 @1.4× 的 4% 面积 × crop 2²");
+  assert.deepEqual(single["213"]!.inputs, {
+    image: ["28", 0], model: ["901", 0], clip: ["2", 0], vae: ["3", 0],
+    guide_size: 512, guide_size_for: true, max_size: 768, seed: 1234569, steps: 18, cfg: 3, sampler_name: "er_sde", scheduler: "beta",
+    positive: ["7", 0], negative: ["8", 0], denoise: 0.34, feather: 32, noise_mask: true, force_inpaint: true,
+    bbox_threshold: 0.5, bbox_dilation: 10, bbox_crop_factor: 2, sam_detection_hint: "center-1", sam_dilation: 0, sam_threshold: 0.93,
+    sam_bbox_expansion: 0, sam_mask_hint_threshold: 0.7, sam_mask_hint_use_negative: "False", drop_size: 16,
+    bbox_detector: ["210", 0], detailer_hook: ["211", 0], wildcard: "", cycle: 1, noise_mask_feather: 20,
+  });
+  assert.deepEqual(single["38"], { class_type: "SaveImage", inputs: { images: ["213", 0], filename_prefix: "interaction/single-haystack/final" } });
+  for (const id of ["95", "96", "97"]) assert.equal(single[id], undefined, `single 不得含 ${id}`);
+
+  // single-hd：single + 95/96/97（1.5×），无 901
+  assert.deepEqual(hd["10"], single["10"]);
+  assert.deepEqual(hd["213"]!.inputs, { ...single["213"]!.inputs, model: ["4", 0] });
+  assert.deepEqual(hd["27"]!.inputs, { ...single["27"]!.inputs, model: ["4", 0] });
+  assert.deepEqual(hd["95"], { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } });
+  assert.deepEqual(hd["96"], { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["95", 0], image: ["213", 0] } });
+  assert.deepEqual(hd["97"], { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 } });
+  assert.deepEqual(hd["38"], { class_type: "SaveImage", inputs: { images: ["97", 0], filename_prefix: "interaction/single-haystack/final" } });
+  assert.equal(hd["9"], undefined);
+});
+
+test("运行时 fast：画布按 912×1216 面积等比压缩（fitFastBaseSize）、Stage 2a 固定 1.2×、temp 预览、无修脸、Sage 在场", () => {
+  const built = anima38bQ35Backend.buildGraph({ mode: "fast", fast: true, hd: false, prompt: "1girl, solo, smile", width: 1200, height: 1600, seed: 42 });
+  assert.equal(built.outputNode, "9");
+  assert.equal(built.outputType, "temp");
+  assert.equal(built.workingVariant, "draw_fast");
+  const g = built.graph;
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(g, FAST));
+  assert.deepEqual([g["10"]!.inputs.width, g["10"]!.inputs.height], [912, 1216]);
+  assert.deepEqual([g["10"]!.inputs.width, g["10"]!.inputs.height], fitFastBaseSize(1200, 1600, 912 * 1216));
+  assert.equal(g["23"]!.inputs.scale_by, 0.3);
+  assert.equal(g["11"]!.inputs.steps, 32);
+  assert.equal(g["11"]!.inputs.cfg, 4.5);
+  assert.equal(g["11"]!.inputs.denoise, 1);
+  assert.equal(g["11"]!.inputs.seed, 42);
+  assert.deepEqual(g["11"]!.inputs.model, ["901", 0]);
+  assert.equal(g["27"]!.inputs.steps, 12);
+  assert.equal(g["27"]!.inputs.cfg, 4.5);
+  assert.equal(g["27"]!.inputs.denoise, 0.35);
+  assert.deepEqual(g["27"]!.inputs.model, ["901", 0]);
+  assert.deepEqual(g["901"], { class_type: "PatchSageAttention", inputs: { model: ["4", 0], backend: "sage" } });
+  for (const id of ["213", "211", "210", "902", "38", "95", "96", "97", "310"]) assert.equal(g[id], undefined, `fast 不得含 ${id}`);
+  assert.deepEqual(g["9"], { class_type: "PreviewImage", inputs: { images: ["28", 0] } });
+  assert.equal(g["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile`);
+  assert.equal(g["8"]!.inputs.prompt, Q35_NEGATIVE_BASELINE);
+  // 其余画幅同样按 912×1216 面积等比 16 对齐压缩（只缩不放）
+  for (const [ratio, [w, h]] of Object.entries(RATIO_SIZES)) {
+    const r = anima38bQ35Backend.buildGraph({ mode: "fast", fast: true, hd: false, prompt: "1girl", width: w, height: h, seed: 1 }).graph;
+    const fw = r["10"]!.inputs.width as number;
+    const fh = r["10"]!.inputs.height as number;
+    assert.equal(fw % 16, 0, `${ratio} fast width 16 对齐`);
+    assert.equal(fh % 16, 0, `${ratio} fast height 16 对齐`);
+    assert.ok(fw * fh <= w * h, `${ratio} fast 只缩不放`);
+    assert.ok(Math.abs((fw * fh) / 1108992 - 1) < 0.05, `${ratio} fast ${fw}x${fh} 偏离 912×1216 面积`);
+    assert.equal(r["23"]!.inputs.scale_by, 0.3, `${ratio} fast Stage 2a 固定 1.2×`);
+    assert.equal(r["11"]!.inputs.steps, 32);
+  }
+});
+
+test("运行时 single / hd：V8 1200×1600 原分辨率、Stage 2a 按 V8 动态 1.4×（0.35）、40+20 步、修脸 max_value 随面积、hd 追加 95–97 且无 Sage", () => {
+  const single = anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "smile", width: 1200, height: 1600, seed: 42 });
+  assert.equal(single.outputNode, "38");
+  assert.equal(single.outputType, "output");
+  assert.equal(single.workingVariant, "draw_interaction");
+  assert.deepEqual(single.stageMap, { sketch: ["14", "22"], refine: ["22", "27"], detail: ["213"] });
+  const g = single.graph;
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(g, SINGLE));
+  assert.deepEqual([g["10"]!.inputs.width, g["10"]!.inputs.height], [1200, 1600]);
+  assert.equal(g["23"]!.inputs.scale_by, 0.35);
+  assert.equal(g["11"]!.inputs.steps, 40);
+  assert.equal(g["11"]!.inputs.cfg, 4.5);
+  assert.equal(g["11"]!.inputs.seed, 42);
+  assert.equal(g["27"]!.inputs.steps, 20);
+  assert.equal(g["27"]!.inputs.cfg, 3);
+  assert.equal(g["27"]!.inputs.denoise, 0.32);
+  assert.deepEqual(g["213"]!.inputs.model, ["901", 0]);
+  assert.equal(g["213"]!.inputs.steps, 18);
+  assert.equal(g["213"]!.inputs.denoise, 0.34);
+  assert.equal(g["211"]!.inputs.max_value, 602112);
+  assert.deepEqual(g["38"]!.inputs.images, ["213", 0]);
+  assert.equal(g["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile`);
+  for (const id of ["9", "95", "96", "97", "902", "310"]) assert.equal(g[id], undefined, `single 不得含 ${id}`);
+
+  // 长边超限的画幅按 V8 同一 pickStage2aScaleByLongEdge 降到 1.3× / 1.2×，修脸面积同步换算
+  const wide = anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl", width: 1840, height: 1040 }).graph;
+  assert.equal(wide["23"]!.inputs.scale_by, 0.325);
+  assert.equal(wide["211"]!.inputs.max_value, calcRemoteFaceMaxArea(Math.round(1840 * 1.3), Math.round(1040 * 1.3)));
+  const tall = anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl", width: 944, height: 2048 }).graph;
+  assert.equal(tall["23"]!.inputs.scale_by, 0.3);
+  assert.equal(tall["211"]!.inputs.max_value, calcRemoteFaceMaxArea(Math.round(944 * 1.2), Math.round(2048 * 1.2)));
+
+  const hd = anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: true, prompt: "smile", width: 1200, height: 1600, seed: 42 });
+  assert.equal(hd.outputNode, "38");
+  assert.equal(hd.outputType, "output");
+  assert.deepEqual(hd.stageMap, { sketch: ["14", "22"], refine: ["22", "27"], detail: ["213", "96"] });
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(hd.graph, HD));
+  assert.equal(hd.graph["901"], undefined, "hd 不挂 PatchSageAttention");
+  assert.deepEqual(samplerModels(hd.graph), { "11": ["4", 0], "27": ["4", 0], "213": ["4", 0] });
+  assert.deepEqual(hd.graph["96"]!.inputs, { upscale_model: ["95", 0], image: ["213", 0] });
+  assert.equal(hd.graph["97"]!.inputs.scale_by, 0.375);
+  assert.deepEqual(hd.graph["38"]!.inputs.images, ["97", 0]);
+  assert.equal(hd.graph["23"]!.inputs.scale_by, 0.35);
+  assert.equal(hd.graph["27"]!.inputs.steps, 20);
+  assert.deepEqual(hd.graph["7"]!.inputs.model, ["4", 0]);
+});
+
+test("运行时 ref：LoadImage → ImageScale(目标画布) → VAEEncode 替换空 latent、denoise = refStrength、temp 预览；ref+hd 追加 95–97 且无 Sage；ref+fast 走 fast 模板不缩画布", () => {
+  const ref = anima38bQ35Backend.buildGraph({ mode: "ref", fast: false, hd: false, prompt: "red dress", width: 1200, height: 1600, seed: 42, refInputName: REF });
+  assert.equal(ref.outputNode, "9");
+  assert.equal(ref.outputType, "temp");
+  assert.equal(ref.workingVariant, "draw");
+  assert.deepEqual(ref.stageMap, { sketch: ["14", "22"], refine: ["22", "27"], detail: ["213"] });
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(ref.graph, SINGLE));
+  assert.deepEqual(ref.graph["19"], { class_type: "LoadImage", inputs: { image: REF } });
+  assert.deepEqual(ref.graph["29"], {
+    class_type: "ImageScale",
+    inputs: { image: ["19", 0], upscale_method: "lanczos", width: 1200, height: 1600, crop: "center" },
+  });
+  assert.deepEqual(ref.graph["20"], { class_type: "VAEEncode", inputs: { pixels: ["29", 0], vae: ["3", 0] } });
+  assert.equal(ref.graph["10"], undefined);
+  assert.equal(ref.graph["38"], undefined);
+  assert.deepEqual(ref.graph["11"]!.inputs.latent_image, ["20", 0]);
+  assert.equal(ref.graph["11"]!.inputs.denoise, 0.45);
+  assert.equal(ref.graph["11"]!.inputs.steps, 40);
+  assert.deepEqual(ref.graph["9"], { class_type: "PreviewImage", inputs: { images: ["213", 0] } });
+  assert.equal(ref.graph["7"]!.inputs.prompt, `${POS_HEAD}, red dress`, "ref 不自动补 1girl, solo");
+  const strong = anima38bQ35Backend.buildGraph({ mode: "ref", fast: false, hd: false, prompt: "red dress", width: 1200, height: 1600, refInputName: REF, refStrength: 0.75 });
+  assert.equal(strong.graph["11"]!.inputs.denoise, 0.75);
+  assert.throws(
+    () => anima38bQ35Backend.buildGraph({ mode: "ref", fast: false, hd: false, prompt: "red dress", width: 1200, height: 1600, refInputName: "inbound/abc.png" }),
+    /invalid draw input name/,
+  );
+
+  // ref + hd：single-hd 基线（无 901），最终 97 → 9
+  const refHd = anima38bQ35Backend.buildGraph({ mode: "ref", fast: false, hd: true, prompt: "red dress", width: 1200, height: 1600, refInputName: REF });
+  assert.equal(refHd.outputNode, "9");
+  assert.deepEqual(refHd.stageMap, { sketch: ["14", "22"], refine: ["22", "27"], detail: ["213", "96"] });
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(refHd.graph, HD));
+  assert.equal(refHd.graph["901"], undefined);
+  assert.deepEqual(refHd.graph["96"]!.inputs.image, ["213", 0]);
+  assert.deepEqual(refHd.graph["9"]!.inputs.images, ["97", 0]);
+  assert.deepEqual(refHd.graph["29"]!.inputs, { image: ["19", 0], upscale_method: "lanczos", width: 1200, height: 1600, crop: "center" });
+
+  // ref + fast：single-fast 基线（固定 1.2×、无修脸、有 901），画布不压缩
+  const refFast = anima38bQ35Backend.buildGraph({ mode: "ref", fast: true, hd: false, prompt: "red dress", width: 1200, height: 1600, refInputName: REF });
+  assert.equal(refFast.outputNode, "9");
+  assert.equal(refFast.outputType, "temp");
+  assert.equal(refFast.workingVariant, "draw_fast");
+  assert.equal(refFast.stageMap, undefined);
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(refFast.graph, FAST));
+  assert.deepEqual(refFast.graph["29"]!.inputs, { image: ["19", 0], upscale_method: "lanczos", width: 1200, height: 1600, crop: "center" });
+  assert.equal(refFast.graph["23"]!.inputs.scale_by, 0.3);
+  assert.equal(refFast.graph["11"]!.inputs.steps, 32);
+  assert.equal(refFast.graph["27"]!.inputs.steps, 12);
+  for (const id of ["213", "10", "38", "902"]) assert.equal(refFast.graph[id], undefined);
+  assert.deepEqual(refFast.graph["9"]!.inputs.images, ["28", 0]);
+  assert.deepEqual(samplerModels(refFast.graph), { "11": ["901", 0], "27": ["901", 0] });
+});
+
+test("运行时 role LoRA：1 → 310 DeltaMixQ35LoraLoader → 4 Attach →（fast / single）901 Sage → 采样器；7/8 恒接 4；inject 文本并入正向", () => {
+  const base = { mode: "single" as const, fast: false, prompt: "smile", width: 1200, height: 1600, seed: 1 };
+  const single = anima38bQ35Backend.buildGraph({ ...base, hd: false, role: ROLE }).graph;
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(single, SINGLE));
+  assert.deepEqual(single["310"], {
+    class_type: "DeltaMixQ35LoraLoader",
+    inputs: {
+      model: ["1", 0],
+      lora_name: "claude_girl_anima_lora_clean.safetensors",
+      strength_model: 0.8,
+      strength_clip: 0,
+      skip_gen2: true,
+      skip_watch: true,
+    },
+  });
+  assert.deepEqual(single["4"]!.inputs.model, ["310", 0]);
+  assert.deepEqual(single["901"]!.inputs.model, ["4", 0]);
+  assert.deepEqual(single["7"]!.inputs.model, ["4", 0]);
+  assert.deepEqual(single["8"]!.inputs.model, ["4", 0]);
+  assert.deepEqual(samplerModels(single), { "11": ["901", 0], "27": ["901", 0], "213": ["901", 0] });
+  assert.equal(single["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile, claude_girl, orange hair`, "inject 中的 1girl 被剥离");
+
+  // hd 带 LoRA：310 → 4 → 采样器直连 4，仍无 901
+  const hd = anima38bQ35Backend.buildGraph({ ...base, hd: true, role: ROLE }).graph;
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(hd, HD));
+  assert.deepEqual(hd["4"]!.inputs.model, ["310", 0]);
+  assert.equal(hd["901"], undefined);
+  assert.deepEqual(samplerModels(hd), { "11": ["4", 0], "27": ["4", 0], "213": ["4", 0] });
+
+  // fast 带 LoRA：310 → 4 → 901 → 11 / 27
+  const fast = anima38bQ35Backend.buildGraph({ ...base, mode: "fast", fast: true, hd: false, role: ROLE }).graph;
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(fast, FAST));
+  assert.deepEqual(fast["4"]!.inputs.model, ["310", 0]);
+  assert.deepEqual(samplerModels(fast), { "11": ["901", 0], "27": ["901", 0] });
+
+  // 仅 inject 无 LoRA：零 LoRA 节点，4 直连 1
+  const injectOnly = anima38bQ35Backend.buildGraph({ ...base, hd: false, role: { inject: "claude_girl, orange hair" } }).graph;
+  assert.equal(injectOnly["310"], undefined);
+  assert.deepEqual(injectOnly["4"]!.inputs.model, ["1", 0]);
+  assert.ok(String(injectOnly["7"]!.inputs.prompt).endsWith("claude_girl, orange hair"));
+
+  // 多主体：roleInject 插在人数词之后
+  const multi = anima38bQ35Backend.buildGraph({ ...base, hd: false, prompt: "2girls, smile", role: ROLE }).graph;
+  assert.equal(multi["7"]!.inputs.prompt, `${POS_HEAD}, 2girls, claude_girl, orange hair, smile`);
+
+  // 非法 LoRA（文件名 / 权重）直接拒绝
+  assert.throws(() => anima38bQ35Backend.buildGraph({ ...base, hd: false, role: { inject: "x", lora: { file: "bad", weight: 0.8 } } }), /invalid single role/);
+  assert.throws(() => anima38bQ35Backend.buildGraph({ ...base, hd: false, role: { inject: "x", lora: { file: "a.safetensors", weight: 2 } } }), /invalid single role/);
+});
+
+test("正负向槽位：pos 追加在正向末尾、neg 追加在负向基线之后、promptProfile 覆盖前缀 / 负向基线 / 剥 score_*；非整数画布拒绝", () => {
+  const g = anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, smile", width: 1200, height: 1600, pos: "sunset", neg: "extra_bad" }).graph;
+  assert.equal(g["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, smile, sunset`);
+  assert.equal(g["8"]!.inputs.prompt, `${Q35_NEGATIVE_BASELINE}, extra_bad`);
+  const p = anima38bQ35Backend.buildGraph({
+    mode: "fast", fast: true, hd: false, prompt: "1girl, score_8, smile", width: 1200, height: 1600,
+    promptProfile: { qualityPrefix: "masterpiece", styleSuffix: "anime", negativeBaseline: "custom_neg, score_4", stripScoreTags: true },
+  }).graph;
+  assert.equal(p["7"]!.inputs.prompt, "masterpiece, 1girl, smile, anime");
+  assert.equal(p["8"]!.inputs.prompt, "custom_neg");
+  assert.throws(
+    () => anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl", width: 1200, height: 1601 }),
+    /invalid single canvas/,
+  );
+});
+
+test("反向：multi / style 明确 throw；模板篡改（挂 902 / 101 / 98 / LoRA、hd 挂 Sage、fast 挂修脸、改步数 / 倍率 / 分辨率 / 正负词 / 文本键 / model 链）即契约失败", () => {
+  const base = { prompt: "1girl", width: 1200, height: 1600 } as const;
+  assert.throws(
+    () => anima38bQ35Backend.buildGraph({ ...base, mode: "multi", fast: false, hd: false, parts: [{ text: "a" }, { text: "b" }] }),
+    /unsupported draw mode: multi/,
+  );
+  assert.throws(
+    () => anima38bQ35Backend.buildGraph({ ...base, mode: "single", fast: false, hd: false, style: { file: "HSR Anima.safetensors", weight: 0.7 } }),
+    /unsupported draw option: style/,
+  );
+
+  const fast = load("single-fast.json");
+  const single = load("single.json");
+  const hd = load("single-hd.json");
+  const tamper = (source: Graph, variant: AnimaQ35Variant, mutate: (c: Graph) => void, re: RegExp, label: string): void => {
+    const c = structuredClone(source);
+    mutate(c);
+    assert.throws(() => validateAnimaQ35Template(c, variant), re, label);
+  };
+  for (const [id, cls] of [["902", "AnimaFirstBlockCache"], ["101", "HaDeSAnimaAttentionGuidance"], ["98", "ModelSamplingAuraFlow"]] as const) {
+    tamper(single, SINGLE, (c) => { c[id] = { class_type: cls, inputs: { model: ["4", 0] } }; }, new RegExp(`node ${id} .*must be removed`), `single 挂 ${cls}`);
+    tamper(fast, FAST, (c) => { c[id] = { class_type: cls, inputs: { model: ["4", 0] } }; }, new RegExp(`node ${id} .*must be removed`), `fast 挂 ${cls}`);
+    tamper(hd, HD, (c) => { c[id] = { class_type: cls, inputs: { model: ["4", 0] } }; }, new RegExp(`node ${id} .*must be removed`), `hd 挂 ${cls}`);
+  }
+  tamper(hd, HD, (c) => { c["901"] = { class_type: "PatchSageAttention", inputs: { model: ["4", 0], backend: "sage" } }; }, /node 901 PatchSageAttention must be removed/, "hd 挂 Sage");
+  tamper(single, SINGLE, (c) => { delete c["901"]; }, /node 901 != PatchSageAttention/, "single 缺 Sage");
+  tamper(single, SINGLE, (c) => { c["901"]!.inputs.backend = "sage3"; }, /node 901 must be PatchSageAttention/, "Sage backend 漂移");
+  tamper(single, SINGLE, (c) => { c["901"]!.inputs.model = ["1", 0]; }, /node 901 must be PatchSageAttention/, "Sage 必须接 4");
+  tamper(fast, FAST, (c) => { c["213"] = { class_type: "FaceDetailer", inputs: { model: ["901", 0] } }; }, /node 213 must be removed \(single-fast\)/, "fast 挂修脸");
+  tamper(single, SINGLE, (c) => { c["11"]!.inputs.steps = 32; }, /node 11\.steps must be 40/, "single Stage 1 步数");
+  tamper(fast, FAST, (c) => { c["11"]!.inputs.steps = 40; }, /node 11\.steps must be 32/, "fast Stage 1 步数");
+  tamper(single, SINGLE, (c) => { c["27"]!.inputs.cfg = 4.5; }, /node 27\.cfg must be 3/, "single Stage 2a cfg");
+  tamper(fast, FAST, (c) => { c["27"]!.inputs.steps = 20; }, /node 27\.steps must be 12/, "fast Stage 2a 步数");
+  tamper(single, SINGLE, (c) => { c["23"]!.inputs.scale_by = 0.3; }, /node 23\.scale_by must be 0\.35/, "single Stage 2a 倍率");
+  tamper(fast, FAST, (c) => { c["23"]!.inputs.scale_by = 0.35; }, /node 23\.scale_by must be 0\.3/, "fast Stage 2a 倍率");
+  tamper(fast, FAST, (c) => { c["10"]!.inputs.width = 832; c["10"]!.inputs.height = 1104; }, /node 10\.width must be 912/, "fast 分辨率不得回退 832×1104");
+  tamper(single, SINGLE, (c) => { c["10"]!.inputs.width = 912; c["10"]!.inputs.height = 1216; }, /node 10\.width must be 1200/, "single 必须是 V8 1200×1600");
+  tamper(single, SINGLE, (c) => { c["7"]!.inputs.prompt = "masterpiece, {{PROMPT}}"; }, /node 7\.prompt must be/, "single 正向模板漂移");
+  tamper(single, SINGLE, (c) => { c["7"]!.inputs.text = c["7"]!.inputs.prompt; delete c["7"]!.inputs.prompt; }, /node 7\.prompt must be/, "文本键必须是 inputs.prompt");
+  tamper(fast, FAST, (c) => { c["8"]!.inputs.prompt = "low quality"; }, /node 8\.prompt must be/, "fast 负向基线漂移");
+  tamper(single, SINGLE, (c) => { c["213"]!.inputs.model = ["4", 0]; }, /node 213\.model must be/, "single 修脸必须接 901");
+  tamper(single, SINGLE, (c) => { c["213"]!.inputs.denoise = 0.5; }, /node 213\.denoise must be 0\.34/, "修脸 denoise 红线");
+  tamper(single, SINGLE, (c) => { c["27"]!.inputs.denoise = 0.45; }, /node 27\.denoise must be 0\.32/, "Stage 2a denoise 红线");
+  tamper(hd, HD, (c) => { c["11"]!.inputs.model = ["901", 0]; }, /node 11\.model must be/, "hd 采样器必须直连 4");
+  tamper(single, SINGLE, (c) => { c["7"]!.inputs.model = ["901", 0]; }, /node 7\.model must be/, "7 必须接 4");
+  tamper(single, SINGLE, (c) => { c["1"]!.inputs.weight_dtype = "fp8_e4m3fn"; }, /node 1\.weight_dtype must be "default"/, "UNET 必须 BF16");
+  tamper(single, SINGLE, (c) => { c["1"]!.inputs.unet_name = "DeltaMix 3.8B V8.safetensors"; }, /node 1\.unet_name must be/, "底模漂移");
+  tamper(single, SINGLE, (c) => { c["310"] = { class_type: "DeltaMixQ35LoraLoader", inputs: { model: ["1", 0] } }; }, /node 310 DeltaMixQ35LoraLoader must be removed/, "静态 0-LoRA");
+  tamper(single, SINGLE, (c) => { c["95"] = { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } }; }, /node 95 must be removed \(non-hd\)/, "single 挂 HD");
+  tamper(hd, HD, (c) => { c["97"]!.inputs.scale_by = 0.3; }, /node 97\.scale_by must be 0\.375/, "HD 1.5×");
+  tamper(single, SINGLE, (c) => { c["9"] = { class_type: "PreviewImage", inputs: { images: ["213", 0] } }; }, /node 9 PreviewImage must be removed/, "single 不得含预览节点");
+  tamper(single, SINGLE, (c) => { c["72"] = { class_type: "KSampler", inputs: { ...c["27"]!.inputs, denoise: 0.3 } }; }, /exactly two KSamplers/, "第三个 KSampler");
+  tamper(single, SINGLE, (c) => { c["213"]!.inputs.positive = ["999", 0]; }, /node 213\.positive must be/, "断链");
+
+  // 运行时不变量同样拦截漂移
+  const drifted = structuredClone(anima38bQ35Backend.buildGraph({ ...base, mode: "single", fast: false, hd: false }).graph);
+  drifted["902"] = { class_type: "AnimaFirstBlockCache", inputs: { model: ["901", 0] } };
+  assert.throws(() => validateAnimaQ35RuntimeInvariants(drifted, SINGLE), /node 902 must be removed/);
+  const bypass = structuredClone(anima38bQ35Backend.buildGraph({ ...base, mode: "single", fast: false, hd: false }).graph);
+  bypass["11"]!.inputs.model = ["4", 0];
+  assert.throws(() => validateAnimaQ35RuntimeInvariants(bypass, SINGLE), /node 11 KSampler\.model must take 901 output/);
+  const leaked = structuredClone(anima38bQ35Backend.buildGraph({ ...base, mode: "single", fast: false, hd: false }).graph);
+  leaked["7"]!.inputs.prompt = "masterpiece, {{PROMPT}}";
+  assert.throws(() => validateAnimaQ35RuntimeInvariants(leaked, SINGLE), /node 7 leaks prompt slot/);
+  const hdSage = structuredClone(anima38bQ35Backend.buildGraph({ ...base, mode: "single", fast: false, hd: true }).graph);
+  hdSage["901"] = { class_type: "PatchSageAttention", inputs: { model: ["4", 0], backend: "sage" } };
+  assert.throws(() => validateAnimaQ35RuntimeInvariants(hdSage, HD), /node 901 PatchSageAttention must be removed/);
+});

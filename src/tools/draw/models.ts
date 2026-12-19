@@ -11,6 +11,9 @@ export const DRAW_MODEL_KEYS = [
   "Anima-3.8B v30e25",
   "Anima-Aesthetic v30e25",
   "Krea 2 Anime-tuned",
+  "Glossline_Anima_3.8B",
+  "NovaReOrangeAMV10",
+  "DeltaMix 3.8B Q35 V6",
   "Wan + DeltaMix 3.8B V8",
 ] as const;
 
@@ -84,6 +87,24 @@ const SPECS: readonly DrawModelSpec[] = [
     backendId: "krea2",
     file: "krea2_anime_tuned_turbo_fp8_scaled.safetensors",
     label: "Krea 2 Anime-tuned",
+  },
+  {
+    key: "Glossline_Anima_3.8B",
+    backendId: "glossline-3.8b",
+    file: "Glossline_Anima_3.8B.safetensors",
+    label: "Glossline Anima 3.8B",
+  },
+  {
+    key: "NovaReOrangeAMV10",
+    backendId: "nova-reorange-2.9b",
+    file: "NovaReOrangeAMV10.safetensors",
+    label: "Nova ReOrange AM v1.0 (2.9B)",
+  },
+  {
+    key: "DeltaMix 3.8B Q35 V6",
+    backendId: "anima3.8b-q35",
+    file: "DeltaMix 3.8 1.1 V6.safetensors",
+    label: "DeltaMix 3.8B Qwen 3.5 V6",
   },
   {
     key: "Wan + DeltaMix 3.8B V8",

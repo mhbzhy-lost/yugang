@@ -10,9 +10,12 @@ import { anima2bV30Backend } from "./anima2b-v30/index.ts";
 import { anima38bV30e25Backend } from "./anima3.8b-v30e25/index.ts";
 import { anima2bV30e25Backend } from "./anima2b-v30e25/index.ts";
 import { krea2Backend } from "./krea2/index.ts";
+import { glossline38bBackend } from "./glossline-3.8b/index.ts";
+import { novaReorange29bBackend } from "./nova-reorange-2.9b/index.ts";
+import { anima38bQ35Backend } from "./anima3.8b-q35/index.ts";
 import { anima38bWanBackend } from "./anima3.8b-wan/index.ts";
 
-/** 一模型一独立管线：11 个后端各自自包含，互不 import 构图逻辑。 */
+/** 一模型一独立管线：14 个后端各自自包含，互不 import 构图逻辑。 */
 export const DRAW_BACKENDS: ReadonlyMap<string, DrawBackend> = new Map<string, DrawBackend>([
   [anima38bBackend.id, anima38bBackend],
   [anima29bBackend.id, anima29bBackend],
@@ -24,6 +27,9 @@ export const DRAW_BACKENDS: ReadonlyMap<string, DrawBackend> = new Map<string, D
   [anima38bV30e25Backend.id, anima38bV30e25Backend],
   [anima2bV30e25Backend.id, anima2bV30e25Backend],
   [krea2Backend.id, krea2Backend],
+  [glossline38bBackend.id, glossline38bBackend],
+  [novaReorange29bBackend.id, novaReorange29bBackend],
+  [anima38bQ35Backend.id, anima38bQ35Backend],
   [anima38bWanBackend.id, anima38bWanBackend],
 ]);
 

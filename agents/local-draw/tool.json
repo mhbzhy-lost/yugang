@@ -18,9 +18,12 @@
           "oneObsessionAnima_v40",
           "oneObsessionAnima_v30",
           "Anima-3.8B v30e25",
-          "Anima-Aesthetic v30e25"
+          "Anima-Aesthetic v30e25",
+          "Glossline_Anima_3.8B",
+          "NovaReOrangeAMV10",
+          "DeltaMix 3.8B Q35 V6"
         ],
-        "description": "可选：指定 Anima 族底模，不填走默认 DeltaMix 3.8B V8；oneObsessionAnima_v40 / oneObsessionAnima_v30 不支持双人；Anima-3.8B v30e25 / Anima-Aesthetic v30e25 为 v30 LoKR e25 合并版，支持双人"
+        "description": "可选：指定 Anima 族底模，不填走默认 DeltaMix 3.8B V8；oneObsessionAnima_v40 / oneObsessionAnima_v30 不支持双人；Anima-3.8B v30e25 / Anima-Aesthetic v30e25 为 v30 LoKR e25 合并版，支持双人；Glossline_Anima_3.8B / NovaReOrangeAMV10 支持双人；DeltaMix 3.8B Q35 V6（Qwen 3.5 编码链路）不支持双人"
       },
       "style": {
         "type": "string",

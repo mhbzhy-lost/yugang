@@ -1,4 +1,4 @@
-/** Anima 独立管线后端测试（anima3.8b / anima2.9b / anima2b / anima2b-v30 / anima3.8b-v30e25 / anima2b-v30e25 及 2.9B 族专属后端 miaomiao / nova / hooch）。 */
+/** Anima 独立管线后端测试（anima3.8b / anima2.9b / anima2b / anima2b-v30 / anima3.8b-v30e25 / anima2b-v30e25 及 2.9B 族专属后端 miaomiao / nova / hooch / nova-reorange，另含 glossline-3.8b 启动自检）。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -17,6 +17,9 @@ import { anima2bV30e25Backend, validateAnima2bV30e25AccelInvariants } from "../s
 import { miaomiao29bBackend } from "../src/tools/draw/backends/miaomiao-2.9b/index.ts";
 import { nova29bBackend } from "../src/tools/draw/backends/nova-2.9b/index.ts";
 import { hooch29bBackend } from "../src/tools/draw/backends/hooch-2.9b/index.ts";
+import { glossline38bBackend } from "../src/tools/draw/backends/glossline-3.8b/index.ts";
+import { novaReorange29bBackend } from "../src/tools/draw/backends/nova-reorange-2.9b/index.ts";
+import { anima38bQ35Backend } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import { DRAW_BACKENDS, validateAllDrawBackends } from "../src/tools/draw/backends/registry.ts";
 
 const ROLE = {
@@ -558,7 +561,7 @@ test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_
   anima38bBackend.validateStartup();
 });
 
-test("全部 10 个后端均通过 validateStartup（各自目录模板契约 + 专属底模名），且 execGraph 会拒绝缺失的覆盖 unet_name", async () => {
+test("全部 14 个后端均通过 validateStartup（各自目录模板契约 + 专属底模名），且 execGraph 会拒绝缺失的覆盖 unet_name", async () => {
   validateAllDrawBackends();
   anima38bBackend.validateStartup();
   anima29bBackend.validateStartup();
@@ -566,6 +569,9 @@ test("全部 10 个后端均通过 validateStartup（各自目录模板契约 + 
   anima2bV30Backend.validateStartup();
   anima38bV30e25Backend.validateStartup();
   anima2bV30e25Backend.validateStartup();
+  glossline38bBackend.validateStartup();
+  novaReorange29bBackend.validateStartup();
+  anima38bQ35Backend.validateStartup();
 
   const srv = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
@@ -655,6 +661,7 @@ test("2.9B 族专属后端 miaomiao / nova / hooch：各自默认底模、remap 
     [miaomiao29bBackend, "miaomiao-2.9b", "MiaoMiao_Anima_LH3D2.9B_1.0.safetensors"],
     [nova29bBackend, "nova-2.9b", "NovaAnimeAMV70.safetensors"],
     [hooch29bBackend, "hooch-2.9b", "HoocH_Hentai_v20.safetensors"],
+    [novaReorange29bBackend, "nova-reorange-2.9b", "NovaReOrangeAMV10.safetensors"],
   ] as const;
   for (const [backend, id, file] of family) {
     assert.equal(backend.id, id);

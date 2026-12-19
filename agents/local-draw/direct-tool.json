@@ -35,7 +35,10 @@
           "oneObsessionAnima_v40",
           "oneObsessionAnima_v30",
           "Anima-3.8B v30e25",
-          "Anima-Aesthetic v30e25"
+          "Anima-Aesthetic v30e25",
+          "Glossline_Anima_3.8B",
+          "NovaReOrangeAMV10",
+          "DeltaMix 3.8B Q35 V6"
         ],
         "description": "可选：Anima 族底模，主人未指定时省略（默认 DeltaMix 3.8B V8）"
       },

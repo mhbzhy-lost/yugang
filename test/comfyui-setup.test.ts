@@ -160,7 +160,7 @@ function collectRuntimeGraphs(): Graph[] {
     }
   }
 
-  // 同时纳入全部 54 份显式静态工作流 JSON（single-fast/single/single-hd + multi-fast/multi/multi-hd + anima3.8b-wan card/card-hd；anima2b-v30 仅 single.json）
+  // 同时纳入全部 69 份显式静态工作流 JSON（single-fast/single/single-hd + multi-fast/multi/multi-hd + anima3.8b-wan card/card-hd；anima2b-v30 仅 single.json）
   const backendsDir = join(REPO_ROOT, "src", "tools", "draw", "backends");
   let staticWorkflowCount = 0;
   for (const file of walkFiles(backendsDir)) {
@@ -170,7 +170,7 @@ function collectRuntimeGraphs(): Graph[] {
       graphs.push(JSON.parse(readFileSync(file, "utf8")) as Graph);
     }
   }
-  assert.equal(staticWorkflowCount, 54, `显式静态工作流 JSON 总数必须为 54，实际 ${staticWorkflowCount}`);
+  assert.equal(staticWorkflowCount, 69, `显式静态工作流 JSON 总数必须为 69，实际 ${staticWorkflowCount}`);
 
   // Qwen-Image-2.1：质量档 + 快速档 + 参考图模式
   graphs.push(makeQwenGraph({ prompt: "a cat", ratio: "1:1", resolution: 1024, fast: false, seed: 1 }));
@@ -221,7 +221,7 @@ test("manifest.json 锁定精确 40 位 SHA、cu130 无损启动参数与必需�
   }
 });
 
-test("manifest.json 全覆盖 11 个 draw 后端（含 52 份显式 JSON）与 qwen_draw 真实生成的全部节点、模型与枚举", () => {
+test("manifest.json 全覆盖 14 个 draw 后端（含 69 份显式 JSON）与 qwen_draw 真实生成的全部节点、模型与枚举", () => {
   const m = loadManifest();
   const graphs = collectRuntimeGraphs();
 
@@ -312,17 +312,34 @@ test("manifest.json 登记私有仓推理加速节点 yugang_inference_patch；�
       const dtype = g[id]?.inputs?.weight_dtype;
       assert.ok(dtype === undefined || dtype === "default", `UNETLoader ${id} must keep weight_dtype default (BF16), got ${dtype}`);
     }
-    // PatchSageAttention 一律 backend "sage" 且消费 UNETLoader 输出；其它任何节点不得绕过它直接消费 UNETLoader
-    for (const [id, n] of nodes) {
+    // PatchSageAttention 一律 backend "sage"：常规 Anima 链路直接消费 UNETLoader 输出；Q35 V3 链路（anima3.8b-q35）为
+    // UNETLoader →（可选 310 DeltaMixQ35LoraLoader）→ 4 AnimaQ35V3Attach → 901 PatchSageAttention，Sage 挂在 Attach 之后（hd 不挂）。
+    // 其它任何节点不得绕过它直接消费 UNETLoader / Sage 之前的模型链节点；仅 AnimaQ35V3Prompt 编码节点按实机链路接 Attach 输出。
+    const preSageIds = new Set(unetIds);
+    for (const [sageId, n] of nodes) {
+      if (n.class_type !== "PatchSageAttention") continue;
       const inp = n.inputs ?? {};
-      if (n.class_type === "PatchSageAttention") {
-        assert.equal(inp.backend, "sage", `PatchSageAttention ${id} must use backend "sage"`);
-        assert.ok(Array.isArray(inp.model) && unetIds.has(String(inp.model[0])), `PatchSageAttention ${id} must consume UNETLoader output`);
-        continue;
+      assert.equal(inp.backend, "sage", `PatchSageAttention ${sageId} must use backend "sage"`);
+      const chain: string[] = [];
+      let cur: string | undefined = Array.isArray(inp.model) && typeof inp.model[0] === "string" ? inp.model[0] : undefined;
+      while (cur !== undefined && !unetIds.has(cur) && g[cur] !== undefined && !chain.includes(cur)) {
+        chain.push(cur);
+        const next = g[cur]?.inputs?.model;
+        cur = Array.isArray(next) && typeof next[0] === "string" ? next[0] : undefined;
       }
+      assert.ok(cur !== undefined && unetIds.has(cur), `PatchSageAttention ${sageId} model chain must start at UNETLoader, got [${chain.join(" -> ")}]`);
+      for (const chainId of chain) preSageIds.add(chainId);
+    }
+    for (const [id, n] of nodes) {
+      if (n.class_type === "PatchSageAttention") continue;
+      const inp = n.inputs ?? {};
       for (const [field, value] of Object.entries(inp)) {
-        if (Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && unetIds.has(value[0])) {
-          assert.fail(`node ${id} (${n.class_type}.${field}) bypasses PatchSageAttention: consumes UNETLoader ${value[0]} directly`);
+        if (Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && preSageIds.has(value[0])) {
+          const inChain = preSageIds.has(id) && field === "model";
+          const promptFromAttach = n.class_type === "AnimaQ35V3Prompt" && g[String(value[0])]?.class_type === "AnimaQ35V3Attach";
+          if (!inChain && !promptFromAttach) {
+            assert.fail(`node ${id} (${n.class_type}.${field}) bypasses PatchSageAttention: consumes ${value[0]} directly`);
+          }
         }
       }
     }

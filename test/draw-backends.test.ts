@@ -84,11 +84,11 @@ test("零 IO ids.ts 与分层红线：不含 fs / fish-config 依赖", async () 
   assert.equal(ids.DEFAULT_DRAW_BACKEND, "anima3.8b");
   assert.deepEqual(ids.DRAW_BACKEND_IDS, [
     "anima3.8b", "anima2.9b", "miaomiao-2.9b", "nova-2.9b", "hooch-2.9b", "anima2b", "anima2b-v30",
-    "anima3.8b-v30e25", "anima2b-v30e25", "krea2", "anima3.8b-wan",
+    "anima3.8b-v30e25", "anima2b-v30e25", "krea2", "glossline-3.8b", "nova-reorange-2.9b", "anima3.8b-q35", "anima3.8b-wan",
   ]);
   assert.deepEqual(ids.CONFIGURABLE_DRAW_BACKEND_IDS, [
     "anima3.8b", "anima2.9b", "miaomiao-2.9b", "nova-2.9b", "hooch-2.9b", "anima2b", "anima2b-v30",
-    "anima3.8b-v30e25", "anima2b-v30e25", "krea2",
+    "anima3.8b-v30e25", "anima2b-v30e25", "krea2", "glossline-3.8b", "nova-reorange-2.9b", "anima3.8b-q35",
   ]);
 
   const idsSource = readFileSync(join(ROOT, "src/tools/draw/backends/ids.ts"), "utf8");
@@ -118,6 +118,11 @@ test("零 IO ids.ts 与分层红线：不含 fs / fish-config 依赖", async () 
     "src/tools/draw/backends/anima2b-v30e25/index.ts",
     "src/tools/draw/backends/anima2b-v30e25/regional-multi.ts",
     "src/tools/draw/backends/krea2/index.ts",
+    "src/tools/draw/backends/glossline-3.8b/index.ts",
+    "src/tools/draw/backends/glossline-3.8b/regional-multi.ts",
+    "src/tools/draw/backends/nova-reorange-2.9b/index.ts",
+    "src/tools/draw/backends/nova-reorange-2.9b/regional-multi.ts",
+    "src/tools/draw/backends/anima3.8b-q35/index.ts",
     "src/tools/draw/backends/anima3.8b-wan/index.ts",
   ]) {
     const src = readFileSync(join(ROOT, rel), "utf8");

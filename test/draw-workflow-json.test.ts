@@ -1,10 +1,10 @@
-/** 显式工作流 JSON 模板槽位渲染与全仓 52 份 JSON 防漂移守卫测试。 */
+/** 显式工作流 JSON 模板槽位渲染与全仓 69 份 JSON 防漂移守卫测试。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Graph } from "../src/tools/draw/engine.ts";
+import type { Graph, Node } from "../src/tools/draw/engine.ts";
 import {
   extractPromptSlotParts,
   LAYOUT_PROMPT_SLOT,
@@ -63,6 +63,11 @@ function findBrokenLinks(g: Graph): string[] {
 
 function loadJson(backendId: string, filename: string): Graph {
   return JSON.parse(readFileSync(join(BACKENDS_DIR, backendId, filename), "utf8")) as Graph;
+}
+
+/** 正文槽位文本：CLIPTextEncode 用 inputs.text，anima3.8b-q35 的 AnimaQ35V3Prompt 用 inputs.prompt。 */
+function promptTextOf(node: Node | undefined): unknown {
+  return node?.inputs.text ?? node?.inputs.prompt;
 }
 
 test("extractPromptSlotParts：精确拆分四类 {{PROMPT}} 模板形态", () => {
@@ -139,7 +144,7 @@ test("renderNegativeTemplate：默认保留 JSON 基线追加 neg 直通词、�
   );
 });
 
-test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确文件集、0-LoRA 静态基线、零断链、红线与同模型跨档位防漂移", () => {
+test("69 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确文件集、0-LoRA 静态基线、零断链、红线与同模型跨档位防漂移", () => {
   let totalJsonFiles = 0;
 
   for (const [id, backend] of DRAW_BACKENDS) {
@@ -201,7 +206,7 @@ test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
         assert.ok(Number(g["213"]?.inputs.denoise) <= 0.38, `${id}/${file} FaceDetailer denoise 超 0.38 红线`);
       }
 
-      if (id === "anima3.8b" || id === "anima3.8b-wan" || id === "anima2b" || id === "anima3.8b-v30e25" || id === "anima2b-v30e25") {
+      if (id === "anima3.8b" || id === "anima3.8b-wan" || id === "anima2b" || id === "anima3.8b-v30e25" || id === "anima2b-v30e25" || id === "glossline-3.8b" || id === "anima3.8b-q35") {
         for (const node of Object.values(g)) {
           assert.notEqual(node.class_type, "ModelSamplingAuraFlow", `${id}/${file} 不得残留 ModelSamplingAuraFlow`);
         }
@@ -210,7 +215,7 @@ test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
         assert.equal(g["50"]?.class_type, "YugangDashScopeImage", `${id}/${file} 缺节点 50 YugangDashScopeImage`);
         assert.ok(String(g["50"]?.inputs.prompt).includes(LAYOUT_PROMPT_SLOT), `${id}/${file} 节点 50 缺 ${LAYOUT_PROMPT_SLOT}`);
       }
-      if (id === "anima2b" || id === "anima2b-v30" || id === "anima2b-v30e25" || isMulti) {
+      if (id === "anima2b" || id === "anima2b-v30" || id === "anima2b-v30e25" || id === "anima3.8b-q35" || isMulti) {
         for (const node of Object.values(g)) {
           assert.notEqual(node.class_type, "HaDeSAnimaAttentionGuidance", `${id}/${file} 不得残留 HaDeS`);
         }
@@ -228,17 +233,17 @@ test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
       // 同模型跨 JSON 负向与正向前缀一致性（排除 212 FaceDetailer 与 301 分角色节点；单阶段直出后端只有 7 / 8 两个编码节点）
       if (id !== "krea2") {
         const negNodes = file === "single-fast.json"
-          ? [g["5"]?.inputs.text]
+          ? [promptTextOf(g["5"]), promptTextOf(g["8"])]
           : isMulti
-            ? [g["11"]?.inputs.negative_prompt, g["26"]?.inputs.text]
-            : [g["8"]?.inputs.text, g["26"]?.inputs.text];
+            ? [g["11"]?.inputs.negative_prompt, promptTextOf(g["26"])]
+            : [promptTextOf(g["8"]), promptTextOf(g["26"])];
         for (const n of negNodes) if (n !== undefined) negatives.add(String(n));
 
         const posNodes = file === "single-fast.json"
-          ? [g["4"]?.inputs.text, g["71"]?.inputs.text]
+          ? [promptTextOf(g["4"]), promptTextOf(g["71"]), promptTextOf(g["7"])]
           : isMulti
-            ? [g["11"]?.inputs.prompt, g["25"]?.inputs.text]
-            : [g["7"]?.inputs.text, g["25"]?.inputs.text];
+            ? [g["11"]?.inputs.prompt, promptTextOf(g["25"])]
+            : [promptTextOf(g["7"]), promptTextOf(g["25"])];
         for (const p of posNodes) {
           if (p === undefined) continue;
           assert.ok(String(p).includes(PROMPT_SLOT), `${id}/${file} 主正向节点缺少 ${PROMPT_SLOT} 槽位`);
@@ -253,10 +258,10 @@ test("52 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
     }
   }
 
-  assert.equal(totalJsonFiles, 54, `全仓显式工作流 JSON 总数必须为 54，实际 ${totalJsonFiles}`);
+  assert.equal(totalJsonFiles, 69, `全仓显式工作流 JSON 总数必须为 69，实际 ${totalJsonFiles}`);
 });
 
-test("2.9B 四后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 24 份两两一致）", () => {
+test("2.9B 五后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 30 份两两一致）", () => {
   const maskUnet = (g: Graph): Graph => {
     const out = structuredClone(g);
     if (out["1"]?.inputs.unet_name) out["1"].inputs.unet_name = "<UNET>";
@@ -264,7 +269,7 @@ test("2.9B 四后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 24 
   };
   for (const file of ALL_SIX_FILES) {
     const base = maskUnet(loadJson("anima2.9b", file));
-    for (const peer of ["miaomiao-2.9b", "nova-2.9b", "hooch-2.9b"]) {
+    for (const peer of ["miaomiao-2.9b", "nova-2.9b", "hooch-2.9b", "nova-reorange-2.9b"]) {
       assert.deepEqual(maskUnet(loadJson(peer, file)), base, `${peer}/${file} 与 anima2.9b/${file} 发生漂移`);
     }
   }
@@ -300,7 +305,7 @@ function runtimeCases(backend: DrawBackend, refInputName: string, twoParts: read
   return cases;
 }
 
-test("全 11 后端运行时无 {{PROMPT}} / {{LAYOUT_PROMPT}} 泄漏、零断链、0-LoRA 请求零 LoRA 节点", () => {
+test("全 14 后端运行时无 {{PROMPT}} / {{LAYOUT_PROMPT}} 泄漏、零断链、0-LoRA 请求零 LoRA 节点", () => {
   const refInputName = `yugang-ref-${"c".repeat(36)}.png`;
   const twoParts = [{ text: "left girl" }, { text: "right girl" }];
   for (const [id, backend] of DRAW_BACKENDS) {

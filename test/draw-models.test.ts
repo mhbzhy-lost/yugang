@@ -18,7 +18,7 @@ import {
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-test("内置 11 个底模全部可解析且精确映射到各自专属后端与模型文件", () => {
+test("内置 14 个底模全部可解析且精确映射到各自专属后端与模型文件", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
   assert.deepEqual([...DRAW_MODEL_KEYS], [
     "DeltaMix 3.8B V8",
@@ -31,6 +31,9 @@ test("内置 11 个底模全部可解析且精确映射到各自专属后端与�
     "Anima-3.8B v30e25",
     "Anima-Aesthetic v30e25",
     "Krea 2 Anime-tuned",
+    "Glossline_Anima_3.8B",
+    "NovaReOrangeAMV10",
+    "DeltaMix 3.8B Q35 V6",
     "Wan + DeltaMix 3.8B V8",
   ]);
   assert.equal(DRAW_MODELS.size, DRAW_MODEL_KEYS.length);
@@ -214,12 +217,12 @@ test("底模专属指南：传入 drawModelGuides 时 Anima 目录把指南缩�
   assert.deepEqual(renderDrawModelGuideLines("x"), []);
 });
 
-test("架构守卫：11 个模型与 11 个后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {
+test("架构守卫：14 个模型与 14 个后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {
   const { DRAW_BACKEND_IDS } = await import("../src/tools/draw/backends/ids.ts");
   const { DRAW_BACKENDS } = await import("../src/tools/draw/backends/registry.ts");
-  assert.equal(DRAW_MODELS.size, 11, "内置底模数必须为 11");
-  assert.equal(DRAW_BACKEND_IDS.length, 11, "后端 ID 数必须为 11");
-  assert.equal(DRAW_BACKENDS.size, 11, "后端注册数必须为 11");
+  assert.equal(DRAW_MODELS.size, 14, "内置底模数必须为 14");
+  assert.equal(DRAW_BACKEND_IDS.length, 14, "后端 ID 数必须为 14");
+  assert.equal(DRAW_BACKENDS.size, 14, "后端注册数必须为 14");
   const byBackend = new Map<string, string[]>();
   for (const spec of DRAW_MODELS.values()) {
     const owners = byBackend.get(spec.backendId) ?? [];
@@ -242,12 +245,12 @@ test("架构守卫：后端目录之间零互相 import，仅允许引用公共�
   const dirNames = readdirSync(backendsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => d.name);
-  assert.equal(dirNames.length, 11, `后端目录数必须为 11，实际：${dirNames.join(", ")}`);
+  assert.equal(dirNames.length, 14, `后端目录数必须为 14，实际：${dirNames.join(", ")}`);
   assert.deepEqual(
     [...dirNames].sort(),
     [
-      "anima2.9b", "anima2b", "anima2b-v30", "anima2b-v30e25", "anima3.8b", "anima3.8b-v30e25",
-      "anima3.8b-wan", "hooch-2.9b", "krea2", "miaomiao-2.9b", "nova-2.9b",
+      "anima2.9b", "anima2b", "anima2b-v30", "anima2b-v30e25", "anima3.8b", "anima3.8b-q35", "anima3.8b-v30e25",
+      "anima3.8b-wan", "glossline-3.8b", "hooch-2.9b", "krea2", "miaomiao-2.9b", "nova-2.9b", "nova-reorange-2.9b",
     ],
   );
   const importPattern = /(?:from\s+|import\s*\()(["'])([^"']+)\1/g;
