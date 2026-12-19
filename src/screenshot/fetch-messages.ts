@@ -1,0 +1,689 @@
+/**
+ * 消息截图取材与段转换（Phase 2 · Task 3）：把 Phase 1 的 OneBot 只读接口（get_msg / get_group_msg_history /
+ * get_group_member_list）拼成渲染端 `POST /render/qq-messages` 所需的结构化 payload。
+ *
+ * 安全不变量：
+ *  - 跨群 fail-closed：`get_msg` 取回的锚点若 `group_id` 缺失或不等于当前群一律拒绝（严禁把缺失当同群）；
+ *    单条模式最多水合 1 层同群引用预览，被引用消息跨群 / 缺 group_id 只留占位、绝不泄露内容；
+ *    历史消息里明确属于其它群的剔除。
+ *  - 一切群友文本只做机械搬运（截断、face 映射），HTML 转义与 CSP 全在渲染端；这里不拼任何链接。
+ *  - 头像与附图是仅有的两处出网：头像走独立白名单 `loadAvatar`（avatar-cache → downloadQqAvatarBytes），
+ *    附图走 QQ 媒体白名单 `downloadQqMediaBytes`（≤ 6 MiB）再经 `shrinkImage` 缩成 ≤640px JPEG dataURL；
+ *    单条 ≤ 2 张、整图 ≤ 6 张，并发 ≤ 3，共享宿主预取预算（默认 8s，透传 caller signal），任何失败降级为 `[图片]` / 占位头像。
+ *  - 群成员元数据按群 10 分钟内存缓存；成员接口失败不阻断截图（按 sender 自带信息降级）。
+ */
+import type { GroupMemberRecord, OneBotSegment, RawOneBotMessage } from "../qq/types.ts";
+import { parseCqSegments } from "../qq/onebot.ts";
+import { downloadQqMediaBytes } from "../media/video-download.ts";
+import { formatEmojiLike, formatQqFace } from "./faces.ts";
+
+export const RENDER_THEMES = ["light", "dark"] as const;
+export type RenderTheme = (typeof RENDER_THEMES)[number];
+
+/** 渲染端 messages 硬上限（与 renderer-server/template.mjs 的 MAX_MESSAGES 一致）。 */
+export const RENDER_MAX_MESSAGES = 15;
+export const QQ_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
+export const IMAGE_THUMB_MAX_WIDTH = 640;
+export const IMAGE_THUMB_QUALITY = 82;
+/** 内嵌图片：单条上限 / 整图上限。 */
+export const MAX_IMAGES_PER_MESSAGE = 2;
+export const MAX_IMAGES_TOTAL = 6;
+/** 头像 + 附图共享的宿主预取总预算与并发上限。 */
+export const PREFETCH_BUDGET_MS = 8_000;
+export const PREFETCH_CONCURRENCY = 3;
+export const MEMBER_META_TTL_MS = 10 * 60 * 1000;
+/** 无锚点时先拉最近多少条用于定位 / 剔除命令自身。 */
+export const RECENT_WINDOW = 50;
+export const REPLY_PREVIEW_MAX_CHARS = 500;
+export const TEXT_MAX_CHARS = 4000;
+export const EMOJI_LIKES_MAX = 12;
+
+export type RenderSegment =
+  | { type: "text"; text: string }
+  | { type: "at"; qq: string; name: string }
+  | { type: "face"; id: string; label: string }
+  | { type: "mface"; label: string }
+  | { type: "image"; dataUrl: string }
+  | { type: "reply"; text: string; senderName?: string }
+  | { type: "record"; duration: number }
+  | { type: "video" | "json" | "file" | "node"; summary?: string };
+
+export interface RenderMessage {
+  messageId: string;
+  userId: string;
+  senderName: string;
+  senderCard?: string;
+  senderTitle?: string;
+  senderRole: "owner" | "admin" | "member";
+  senderLevel?: number;
+  /** 毫秒时间戳（OneBot 给秒，渲染端 formatClock 吃毫秒）。 */
+  time: number;
+  avatarDataUrl?: string;
+  segments: RenderSegment[];
+  emojiLikes?: { emojiId: string; count: number }[];
+}
+
+export interface RenderPayload {
+  theme: RenderTheme;
+  groupName?: string;
+  dateLabel?: string;
+  messages: RenderMessage[];
+}
+
+/** 截图取材所需的三个只读 OneBot 接口（`OneBot` 实例结构上直接满足）。 */
+export interface ScreenshotOneBot {
+  getMessage(messageId: string | number, signal?: AbortSignal): Promise<RawOneBotMessage | null>;
+  groupMsgHistory(
+    groupId: number,
+    opts?: { messageSeq?: number; count?: number; reverseOrder?: boolean; signal?: AbortSignal },
+  ): Promise<RawOneBotMessage[]>;
+  groupMembersFull(groupId: number, signal?: AbortSignal): Promise<GroupMemberRecord[]>;
+}
+
+export type MemberMetaSource = (groupId: string, signal?: AbortSignal) => Promise<Map<string, GroupMemberRecord>>;
+export type AvatarLoader = (userId: string, signal?: AbortSignal) => Promise<string | undefined>;
+export type MediaDownloader = (url: string, maxBytes: number, signal?: AbortSignal) => Promise<Uint8Array>;
+export type ImageShrinker = (bytes: Uint8Array, signal?: AbortSignal) => Promise<Uint8Array | null>;
+
+export interface FetchMessagesDeps {
+  onebot: ScreenshotOneBot;
+  members: MemberMetaSource;
+  loadAvatar: AvatarLoader;
+  downloadMedia?: MediaDownloader;
+  shrinkImage?: ImageShrinker;
+  now?: () => number;
+  prefetchBudgetMs?: number;
+}
+
+export interface FetchMessagesRequest {
+  groupId: string;
+  anchorMessageId?: string;
+  excludeMessageId?: string;
+  count: number;
+  theme: RenderTheme;
+  groupName?: string;
+}
+
+export class ScreenshotFetchError extends Error {
+  constructor(code: string) {
+    super(code);
+    this.name = "ScreenshotFetchError";
+  }
+}
+
+/** QQ 群号只认纯数字；非法直接拒绝（绝不进 OneBot 参数）。 */
+export function requireGroupId(groupId: string): string {
+  const id = String(groupId ?? "").trim();
+  if (!/^\d{1,20}$/.test(id)) throw new ScreenshotFetchError("screenshot_group_invalid");
+  return id;
+}
+
+/** count 夹紧到 1..max（NaN / 负数 / 小数一律归 1 或向下取整）。 */
+export function clampCount(count: number, max: number): number {
+  const n = Math.floor(Number(count));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(max, n);
+}
+
+/** 群成员元数据按群缓存（10 分钟）；接口失败返回空 Map 且不缓存，下次重试。 */
+export function createMemberMetaCache(
+  onebot: Pick<ScreenshotOneBot, "groupMembersFull">,
+  ttlMs: number = MEMBER_META_TTL_MS,
+  now: () => number = Date.now,
+): MemberMetaSource {
+  const cache = new Map<string, { at: number; byUserId: Map<string, GroupMemberRecord> }>();
+  return async (groupId, signal) => {
+    const hit = cache.get(groupId);
+    if (hit && now() - hit.at < ttlMs) return hit.byUserId;
+    let list: GroupMemberRecord[];
+    try {
+      list = await onebot.groupMembersFull(Number(groupId), signal);
+    } catch {
+      return new Map();
+    }
+    const byUserId = new Map<string, GroupMemberRecord>();
+    for (const m of list) if (m.userId) byUserId.set(m.userId, m);
+    cache.set(groupId, { at: now(), byUserId });
+    return byUserId;
+  };
+}
+
+/** 默认缩图内核：sharp 解码 → EXIF 转正 → 宽 ≤640（不放大）→ 去透明 → JPEG q82。解码失败返回 null。 */
+export function createDefaultShrinkImage(): ImageShrinker {
+  return async (bytes) => {
+    try {
+      const { default: sharp } = await import("sharp");
+      const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const make = () => sharp(buf, { limitInputPixels: 64_000_000 }).rotate();
+      const meta = await make().metadata();
+      let pipeline = make();
+      if ((meta.width ?? 0) > IMAGE_THUMB_MAX_WIDTH) {
+        pipeline = pipeline.resize({ width: IMAGE_THUMB_MAX_WIDTH, withoutEnlargement: true });
+      }
+      return await pipeline.flatten({ background: "#FFFFFF" }).jpeg({ quality: IMAGE_THUMB_QUALITY }).toBuffer();
+    } catch {
+      return null;
+    }
+  };
+}
+
+interface MessagePlan {
+  msg: RawOneBotMessage;
+  segments: Array<RenderSegment | ImageSlot>;
+}
+
+interface ImageSlot {
+  type: "image";
+  url: string;
+}
+
+interface PlanContext {
+  members: Map<string, GroupMemberRecord>;
+  hydrateReply: boolean;
+  replies: Map<string, RenderSegment>;
+}
+
+/**
+ * 组装渲染 payload：定位切片 → 成员档案 → 干转换收集素材需求 → 并发 ≤3 预取头像 / 附图（共享预算）→ 湿转换。
+ * 切片为空抛 `screenshot_no_messages`；锚点问题抛 `screenshot_anchor_*`；群号非法抛 `screenshot_group_invalid`。
+ */
+export async function buildScreenshotPayload(
+  req: FetchMessagesRequest,
+  deps: FetchMessagesDeps,
+  signal?: AbortSignal,
+): Promise<RenderPayload> {
+  const groupId = requireGroupId(req.groupId);
+  const count = clampCount(req.count, RENDER_MAX_MESSAGES);
+  const theme: RenderTheme = req.theme === "dark" ? "dark" : "light";
+
+  const selected = await selectMessages(deps.onebot, groupId, {
+    anchorMessageId: req.anchorMessageId,
+    excludeMessageId: req.excludeMessageId,
+    count,
+  }, signal);
+  if (selected.length === 0) throw new ScreenshotFetchError("screenshot_no_messages");
+
+  const members = await deps.members(groupId, signal);
+  const budget = AbortSignal.timeout(deps.prefetchBudgetMs ?? PREFETCH_BUDGET_MS);
+  const prefetch = signal ? AbortSignal.any([signal, budget]) : budget;
+
+  // 阶段 1：干转换。引用水合只在单条锚点模式做（OneBot 调用，不吃预取预算）。
+  const plans = new Array<MessagePlan>(selected.length);
+  for (let i = 0; i < selected.length; i += 1) {
+    const msg = selected[i]!;
+    const ctx: PlanContext = { members, hydrateReply: count === 1 && req.anchorMessageId !== undefined, replies: new Map() };
+    if (ctx.hydrateReply) {
+      for (const seg of segmentsOf(msg)) {
+        if (seg.type !== "reply") continue;
+        const id = strOf(seg.data?.["id"]);
+        if (!id || ctx.replies.has(id)) continue;
+        ctx.replies.set(id, await hydrateReply(deps.onebot, id, groupId, members, signal));
+      }
+    }
+    plans[i] = { msg, segments: planSegments(msg, ctx) };
+  }
+
+  // 整图附图配额：按消息顺序分配，超出整图上限的槽位降级 [图片]
+  let imageBudget = MAX_IMAGES_TOTAL;
+  for (const plan of plans) {
+    plan.segments = plan.segments.map((seg) => {
+      if (seg.type !== "image" || !("url" in seg)) return seg;
+      if (imageBudget <= 0) return IMAGE_PLACEHOLDER;
+      imageBudget -= 1;
+      return seg;
+    });
+  }
+
+  // 阶段 2：收集去重后的素材需求，并发 ≤3 预取
+  const avatarIds = new Set<string>();
+  const imageUrls = new Set<string>();
+  for (const plan of plans) {
+    avatarIds.add(userIdOf(plan.msg));
+    for (const seg of plan.segments) if (seg.type === "image" && "url" in seg) imageUrls.add(seg.url);
+  }
+  const tasks: Array<{ kind: "avatar"; key: string } | { kind: "image"; key: string }> = [
+    ...[...avatarIds].map((key) => ({ kind: "avatar" as const, key })),
+    ...[...imageUrls].map((key) => ({ kind: "image" as const, key })),
+  ];
+  const downloadMedia = deps.downloadMedia ?? ((url, maxBytes, s) => downloadQqMediaBytes(url, maxBytes, s));
+  const shrinkImage = deps.shrinkImage ?? createDefaultShrinkImage();
+  const avatars = new Map<string, string | undefined>();
+  const images = new Map<string, string | null>();
+  await mapWithConcurrency(tasks, PREFETCH_CONCURRENCY, async (task) => {
+    if (task.kind === "avatar") {
+      avatars.set(task.key, await deps.loadAvatar(task.key, prefetch).catch(() => undefined));
+      return;
+    }
+    images.set(task.key, await prefetchImage(task.key, downloadMedia, shrinkImage, prefetch));
+  });
+
+  // 阶段 3：湿转换
+  const messages = plans.map((plan) => assembleMessage(plan, {
+    members,
+    avatar: avatars.get(userIdOf(plan.msg)),
+    images,
+  }));
+  return {
+    theme,
+    ...(req.groupName ? { groupName: clip(req.groupName, 128) } : {}),
+    ...(dateLabelOf(selected) ? { dateLabel: dateLabelOf(selected) } : {}),
+    messages,
+  };
+}
+
+// ─── 切片 ───
+
+interface SelectOptions {
+  anchorMessageId?: string;
+  excludeMessageId?: string;
+  count: number;
+}
+
+async function selectMessages(
+  onebot: ScreenshotOneBot,
+  groupId: string,
+  o: SelectOptions,
+  signal?: AbortSignal,
+): Promise<RawOneBotMessage[]> {
+  const anchorId = o.anchorMessageId?.trim();
+  if (!anchorId) {
+    const recent = await onebot.groupMsgHistory(Number(groupId), { count: Math.min(RECENT_WINDOW, o.count + 5), signal });
+    const pool = recent.filter((m) => sameGroupOrUnspecified(m, groupId) && m.message_id !== o.excludeMessageId);
+    return pool.slice(-o.count);
+  }
+
+  const anchor = await onebot.getMessage(anchorId, signal);
+  if (!anchor) throw new ScreenshotFetchError("screenshot_anchor_not_found");
+  if (!isSameGroup(anchor, groupId)) throw new ScreenshotFetchError("screenshot_anchor_group_mismatch");
+  if (o.count === 1) return [anchor];
+
+  const recent = (await onebot.groupMsgHistory(Number(groupId), { count: RECENT_WINDOW, signal }))
+    .filter((m) => sameGroupOrUnspecified(m, groupId));
+  const idx = recent.findIndex((m) => m.message_id === anchor.message_id);
+  if (idx >= 0) return windowAround(recent, idx, o.count);
+
+  const seq = anchor.message_seq;
+  if (seq === undefined || !Number.isFinite(seq)) return [anchor];
+  const history = (await onebot.groupMsgHistory(Number(groupId), { messageSeq: seq, count: o.count, signal }))
+    .filter((m) => sameGroupOrUnspecified(m, groupId));
+  const merged = mergeDedup(history, anchor);
+  return windowAround(merged, merged.findIndex((m) => m.message_id === anchor.message_id), o.count);
+}
+
+/** 以 index 处为起点向后取 count 条；向后不足时向前补齐（起点必在内）。 */
+function windowAround(list: RawOneBotMessage[], idx: number, count: number): RawOneBotMessage[] {
+  const start = Math.max(0, idx);
+  const after = list.slice(start, start + count);
+  if (after.length >= count) return after;
+  const need = count - after.length;
+  return [...list.slice(Math.max(0, start - need), start), ...after];
+}
+
+/** 锚点严格同群：`group_id` 缺失 / 空 / 不等一律 false。 */
+function isSameGroup(msg: RawOneBotMessage, groupId: string): boolean {
+  const gid = msg.group_id;
+  return gid !== undefined && gid !== null && String(gid) !== "" && String(gid) === groupId;
+}
+
+/** 历史消息：接口按群拉取，`group_id` 缺失时信任请求参数，但明确不等于当前群的剔除。 */
+function sameGroupOrUnspecified(msg: RawOneBotMessage, groupId: string): boolean {
+  const gid = msg.group_id;
+  return gid === undefined || gid === null || String(gid) === "" || String(gid) === groupId;
+}
+
+/** 按 message_id 去重（优先者胜）后按 (message_seq ?? time) 升序。 */
+function mergeDedup(history: RawOneBotMessage[], anchor: RawOneBotMessage): RawOneBotMessage[] {
+  const byId = new Map<string, RawOneBotMessage>();
+  byId.set(anchor.message_id, anchor);
+  for (const m of history) if (!byId.has(m.message_id)) byId.set(m.message_id, m);
+  return [...byId.values()].sort((a, b) => seqKey(a) - seqKey(b));
+}
+
+function seqKey(m: RawOneBotMessage): number {
+  return m.message_seq ?? m.time ?? 0;
+}
+
+// ─── 引用水合（最多 1 层，仅单条锚点模式） ───
+
+async function hydrateReply(
+  onebot: ScreenshotOneBot,
+  replyId: string,
+  groupId: string,
+  members: Map<string, GroupMemberRecord>,
+  signal?: AbortSignal,
+): Promise<RenderSegment> {
+  let quoted: RawOneBotMessage | null = null;
+  try {
+    quoted = await onebot.getMessage(replyId, signal);
+  } catch {
+    return REPLY_PLACEHOLDER;
+  }
+  // 被引用消息同样严格同群：缺 group_id 或跨群绝不把内容带进本群截图
+  if (!quoted || !isSameGroup(quoted, groupId)) return REPLY_PLACEHOLDER;
+  const text = previewOf(quoted);
+  const senderName = displayCardOf(quoted, members);
+  return { type: "reply", text, ...(senderName ? { senderName } : {}) };
+}
+
+/** 被引用消息的单行预览：纯文本拼接；无文本则按首个非 reply 段类型给占位。 */
+function previewOf(msg: RawOneBotMessage): string {
+  const segs = segmentsOf(msg);
+  const text = segs.filter((s) => s.type === "text").map((s) => strOf(s.data?.["text"])).join("").replace(/\s+/g, " ").trim();
+  if (text) return clip(text, REPLY_PREVIEW_MAX_CHARS);
+  const first = segs.find((s) => s.type !== "reply");
+  if (!first) return "[消息]";
+  if (first.type === "face") return clip(formatQqFace(strOf(first.data?.["id"])), REPLY_PREVIEW_MAX_CHARS);
+  return PLACEHOLDER_BY_TYPE[first.type] ?? "[消息]";
+}
+
+const PLACEHOLDER_BY_TYPE: Readonly<Record<string, string>> = Object.freeze({
+  image: "[图片]",
+  record: "[语音]",
+  video: "[视频]",
+  json: "[卡片]",
+  file: "[文件]",
+  forward: "[转发]",
+  node: "[转发]",
+  mface: "[商城表情]",
+});
+
+const IMAGE_PLACEHOLDER: RenderSegment = Object.freeze({ type: "text", text: "[图片]" }) as RenderSegment;
+const REPLY_PLACEHOLDER: RenderSegment = Object.freeze({ type: "reply", text: "[引用消息]" }) as RenderSegment;
+
+// ─── 段转换 ───
+
+function segmentsOf(msg: RawOneBotMessage): OneBotSegment[] {
+  if (typeof msg.message === "string") return parseCqSegments(msg.message);
+  if (Array.isArray(msg.message)) {
+    return msg.message.filter((s) => Boolean(s) && typeof s === "object" && typeof s.type === "string");
+  }
+  return [];
+}
+
+function planSegments(msg: RawOneBotMessage, ctx: PlanContext): Array<RenderSegment | ImageSlot> {
+  const out: Array<RenderSegment | ImageSlot> = [];
+  let imageCount = 0;
+  // 文本段两端去空白（多行 / 卡片间残留的孤立空格对截图无信息量，但会撑出缩进）；全空白段直接跳过；
+  // 相邻原始文本段合并，但图片占位 [图片] 独立成段，不与后续正文粘成一句。
+  const pushText = (raw: string): void => {
+    const text = clip(raw.trim(), TEXT_MAX_CHARS);
+    if (text === "") return;
+    const last = out.at(-1);
+    if (last && last.type === "text" && last !== IMAGE_PLACEHOLDER) {
+      const merged = `${last.text}${text}`;
+      if (merged.length <= TEXT_MAX_CHARS) {
+        out[out.length - 1] = { type: "text", text: merged };
+        return;
+      }
+    }
+    out.push({ type: "text", text });
+  };
+
+  for (const seg of segmentsOf(msg)) {
+    const data = seg.data ?? {};
+    switch (seg.type) {
+      case "text":
+        pushText(strOf(data["text"]));
+        break;
+      case "at": {
+        const qq = clip(strOf(data["qq"]).trim(), 32);
+        if (!qq) break;
+        out.push({ type: "at", qq, name: atNameOf(qq, data, ctx.members) });
+        break;
+      }
+      case "face": {
+        const id = clip(strOf(data["id"]).trim(), 20);
+        if (!id) break;
+        out.push({ type: "face", id, label: clip(formatQqFace(id), 32) });
+        break;
+      }
+      case "mface":
+        out.push({ type: "mface", label: clip(strOf(data["summary"]).trim() || "[商城表情]", 32) });
+        break;
+      case "image": {
+        const url = imageUrlOf(data);
+        if (url && imageCount < MAX_IMAGES_PER_MESSAGE) {
+          imageCount += 1;
+          out.push({ type: "image", url });
+        } else {
+          out.push(IMAGE_PLACEHOLDER);
+        }
+        break;
+      }
+      case "reply": {
+        // 部分协议端在 reply 段自带被引用文本（text / name），优先直接用，免去一次 get_msg
+        const inlineText = strOf(data["text"]).trim();
+        if (inlineText) {
+          const name = clip(strOf(data["name"] ?? data["senderNick"]).trim(), 128);
+          out.push({ type: "reply", text: clip(inlineText, REPLY_PREVIEW_MAX_CHARS), ...(name ? { senderName: name } : {}) });
+          break;
+        }
+        const id = strOf(data["id"]);
+        out.push((id && ctx.replies.get(id)) || REPLY_PLACEHOLDER);
+        break;
+      }
+      case "record": {
+        // 语音消息的 duration 在 OneBot 消息顶层（不在 record 段内）；RawOneBotMessage 对未知字段只透传不声明
+        const rawDuration = data["duration"] ?? (msg as unknown as Record<string, unknown>)["duration"];
+        out.push({ type: "record", duration: clampNonNegative(numOf(rawDuration), 3600) });
+        break;
+      }
+      case "video": {
+        const summary = clip(strOf(data["summary"] ?? data["name"]).trim(), 64);
+        out.push({ type: "video", ...(summary ? { summary } : {}) });
+        break;
+      }
+      case "json": {
+        const summary = clip(jsonSummaryOf(data), 64);
+        out.push({ type: "json", ...(summary ? { summary } : {}) });
+        break;
+      }
+      case "file": {
+        const summary = clip(strOf(data["name"]).trim(), 64);
+        out.push({ type: "file", ...(summary ? { summary } : {}) });
+        break;
+      }
+      case "forward":
+      case "node": {
+        const summary = clip(strOf(data["name"]).trim(), 64);
+        out.push({ type: "node", ...(summary ? { summary } : {}) });
+        break;
+      }
+      case "location":
+        pushText("[位置]");
+        break;
+      case "music":
+      case "music_custom":
+        pushText("[音乐分享]");
+        break;
+      case "contact":
+        pushText("[联系人]");
+        break;
+      case "share":
+        pushText("[链接]");
+        break;
+      default:
+        break;
+    }
+  }
+  if (out.length === 0) out.push({ type: "text", text: "[空消息]" });
+  return out;
+}
+
+function atNameOf(qq: string, data: Record<string, unknown>, members: Map<string, GroupMemberRecord>): string {
+  if (qq === "all") return "全体成员";
+  const inline = strOf(data["name"] ?? data["text"]).replace(/^@+/, "").trim();
+  if (inline) return clip(inline, 128);
+  const member = members.get(qq);
+  return clip(member?.card || member?.nickname || qq, 128);
+}
+
+/** 附图直链：只认 http(s) 绝对 URL（白名单与 SSRF 校验在下载内核）；file:// / base64 / 相对路径一律不下载。 */
+function imageUrlOf(data: Record<string, unknown>): string | undefined {
+  const url = strOf(data["url"]).trim();
+  return /^https?:\/\/\S+$/i.test(url) ? url : undefined;
+}
+
+/** 小程序 / 卡片 json 段的一行标题：只取几个已知标题字段，解析失败返回空串。 */
+function jsonSummaryOf(data: Record<string, unknown>): string {
+  const raw = data["data"];
+  if (typeof raw !== "string" || raw.length > 64 * 1024) return "";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return "";
+  }
+  if (!parsed || typeof parsed !== "object") return "";
+  const root = parsed as Record<string, unknown>;
+  const meta = root["meta"];
+  const detail = meta && typeof meta === "object" ? (meta as Record<string, unknown>)["detail_1"] : undefined;
+  if (detail && typeof detail === "object") {
+    const d = detail as Record<string, unknown>;
+    const news = d["news"];
+    if (news && typeof news === "object") {
+      const text = (news as Record<string, unknown>)["text"];
+      if (Array.isArray(text) && typeof text[0] === "string" && text[0]) return text[0];
+    }
+    const desc = d["desc"];
+    if (typeof desc === "string" && desc.trim()) return desc.trim();
+    const title = d["title"];
+    if (typeof title === "string" && title.trim()) return title.trim();
+  }
+  for (const key of ["prompt", "title", "news"]) {
+    const v = root[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "";
+}
+
+// ─── 组装 ───
+
+interface AssembleContext {
+  members: Map<string, GroupMemberRecord>;
+  avatar: string | undefined;
+  images: Map<string, string | null>;
+}
+
+function assembleMessage(plan: MessagePlan, ctx: AssembleContext): RenderMessage {
+  const { msg } = plan;
+  const userId = userIdOf(msg);
+  const member = ctx.members.get(userId);
+  const sender = msg.sender;
+  const card = strOf(sender?.card).trim() || member?.card || "";
+  const title = member?.title ?? "";
+  const level = Number.parseInt(member?.level ?? "", 10);
+  const segments = plan.segments.map((seg): RenderSegment => {
+    if (seg.type !== "image" || !("url" in seg)) return seg;
+    const dataUrl = ctx.images.get(seg.url);
+    return dataUrl ? { type: "image", dataUrl } : IMAGE_PLACEHOLDER;
+  });
+  const likes = Array.isArray(msg.emoji_likes_list) ? msg.emoji_likes_list : [];
+  const emojiLikes = likes.slice(0, EMOJI_LIKES_MAX).map((like) => ({
+    emojiId: clip(formatEmojiLike(like.emoji_id, like.emoji_type), 32),
+    count: clampNonNegative(numOf(like.count), 10_000),
+  }));
+  const avatarDataUrl = ctx.avatar && DATA_URL_OK.test(ctx.avatar) ? ctx.avatar : undefined;
+  return {
+    messageId: clip(msg.message_id, 64) || "0",
+    userId: clip(userId, 32) || "0",
+    senderName: clip(strOf(sender?.nickname).trim() || member?.nickname || userId, 128) || "0",
+    ...(card ? { senderCard: clip(card, 128) } : {}),
+    ...(title ? { senderTitle: clip(title, 64) } : {}),
+    senderRole: senderRoleOf(sender?.role) ?? senderRoleOf(member?.role) ?? "member",
+    ...(Number.isFinite(level) ? { senderLevel: Math.min(100, Math.max(0, level)) } : {}),
+    time: Math.max(0, Math.floor(numOf(msg.time) * 1000)),
+    ...(avatarDataUrl ? { avatarDataUrl } : {}),
+    segments,
+    ...(emojiLikes.length > 0 ? { emojiLikes } : {}),
+  };
+}
+
+const DATA_URL_OK = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+function senderRoleOf(role: unknown): "owner" | "admin" | "member" | undefined {
+  return role === "owner" || role === "admin" || role === "member" ? role : undefined;
+}
+
+function userIdOf(msg: RawOneBotMessage): string {
+  return strOf(msg.user_id).trim() || strOf(msg.sender?.user_id).trim();
+}
+
+function displayCardOf(msg: RawOneBotMessage, members: Map<string, GroupMemberRecord>): string {
+  const userId = userIdOf(msg);
+  const member = members.get(userId);
+  return clip(strOf(msg.sender?.card).trim() || member?.card || msg.sender?.nickname || member?.nickname || userId, 128);
+}
+
+function dateLabelOf(list: RawOneBotMessage[]): string {
+  const stamps = list.map((m) => numOf(m.time) * 1000).filter((t) => t > 0);
+  if (stamps.length === 0) return "";
+  const fmt = (ms: number): string => {
+    const d = new Date(ms);
+    const pad = (n: number): string => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  const first = fmt(Math.min(...stamps));
+  const last = fmt(Math.max(...stamps));
+  return first === last ? first : `${first} ~ ${last}`;
+}
+
+// ─── 预取 ───
+
+async function prefetchImage(
+  url: string,
+  downloadMedia: MediaDownloader,
+  shrinkImage: ImageShrinker,
+  signal: AbortSignal,
+): Promise<string | null> {
+  try {
+    const raw = await downloadMedia(url, QQ_IMAGE_MAX_BYTES, signal);
+    if (raw.byteLength === 0) return null;
+    const shrunk = await shrinkImage(raw, signal);
+    if (!shrunk || shrunk.byteLength === 0) return null;
+    return `data:image/jpeg;base64,${Buffer.from(shrunk.buffer, shrunk.byteOffset, shrunk.byteLength).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const i = next;
+      next += 1;
+      results[i] = await fn(items[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return results;
+}
+
+// ─── 小工具 ───
+
+function strOf(v: unknown): string {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "bigint") return String(v);
+  return "";
+}
+
+function numOf(v: unknown): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max) : text;
+}
+
+function clampNonNegative(n: number, max: number): number {
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(max, Math.round(n));
+}

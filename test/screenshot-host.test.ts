@@ -1,0 +1,882 @@
+/**
+ * 宿主消息截图编排层（Phase 2 · Task 3）：`src/screenshot/{faces,avatar-cache,fetch-messages,client,index}.ts`。
+ *
+ * 锁定 Review Focus #2 / #3：
+ *  - 跨群 fail-closed：`get_msg` 锚点缺 `group_id` 或不等于当前群一律拒绝（严禁把缺失当同群）；兼容 `message` 为 CQ 字符串；
+ *  - 切片：无锚点剔除命令自身 `excludeMessageId`；锚点在最近 50 条内从锚点向后取；锚点更早则回退按 `messageSeq` 拉取并保留锚点；
+ *    单条模式保留 `emoji_likes_list` 与 1 层同群引用预览；附图单条 ≤ 2、整图 ≤ 6，失败降级 `[图片]`，并发 ≤ 3；
+ *  - 磁盘：头像按真实魔数原子写盘缓存 24h；截图校验 PNG 魔数后原子落盘、失败零残留，按 7 天 / 200 张清理；
+ *  - 双入口共享群级单飞锁：同群并发第二次立即抛 `ScreenshotInFlightError`，不同群互不阻塞。
+ * 全程不依赖网络、Docker 与 Chromium（渲染客户端打本地 http 桩）。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { GroupMemberRecord, OneBotSegment, RawOneBotMessage } from "../src/qq/types.ts";
+import { AVATAR_CACHE_TTL_MS, AVATAR_MIME_BY_EXT, QQ_AVATAR_URL, loadAvatarDataUrl } from "../src/screenshot/avatar-cache.ts";
+import { QQ_FACE_NAMES, formatEmojiLike, formatQqFace } from "../src/screenshot/faces.ts";
+import {
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_IMAGES_TOTAL,
+  MEMBER_META_TTL_MS,
+  PREFETCH_CONCURRENCY,
+  ScreenshotFetchError,
+  buildScreenshotPayload,
+  createDefaultShrinkImage,
+  createMemberMetaCache,
+  type ScreenshotOneBot,
+} from "../src/screenshot/fetch-messages.ts";
+import {
+  SCREENSHOT_FILE_RE,
+  SCREENSHOT_MAX_FILES,
+  SCREENSHOT_RETENTION_MS,
+  ScreenshotRenderError,
+  cleanupScreenshots,
+  renderQqMessagesPng,
+} from "../src/screenshot/client.ts";
+import {
+  ScreenshotInFlightError,
+  createQqScreenshotService,
+  resetScreenshotInFlightForTest,
+  type QqScreenshotServiceDeps,
+  type ScreenshotRequest,
+} from "../src/screenshot/index.ts";
+/** 1×1 透明 PNG 的真实字节（魔数校验用）。 */
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+/** 只带 JPEG 魔数的字节（sniffImageMagic 只看文件头）。 */
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+/** RIFF....WEBP 魔数。 */
+const WEBP_MAGIC = Buffer.concat([Buffer.from("RIFF"), Buffer.from([0x10, 0x00, 0x00, 0x00]), Buffer.from("WEBP")]);
+const PNG_DATA_URL = `data:image/png;base64,${PNG_1X1.toString("base64")}`;
+
+function tmpDir(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), `yugang-${prefix}-`));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function range(from: number, count: number): number[] {
+  return Array.from({ length: Math.max(0, count) }, (_, i) => from + i);
+}
+
+/** 当前群（groupId 缺省 100）的一条原始消息：message_seq = Number(id)，time 单调；extra 允许任意 OneBot 顶层字段（如语音 duration）。 */
+function rawMsg(id: string, extra: Partial<RawOneBotMessage> & { groupId?: string } & Record<string, unknown> = {}): RawOneBotMessage {
+  const { groupId, ...rest } = extra;
+  return {
+    message_id: id,
+    message_seq: Number(id),
+    time: 1_700_000_000 + Number(id),
+    group_id: groupId ?? "100",
+    user_id: "2000",
+    sender: { user_id: "2000", nickname: "张三", role: "member" },
+    message: [{ type: "text", data: { text: `消息${id}` } }],
+    ...rest,
+  };
+}
+
+function member(userId: string, patch: Partial<GroupMemberRecord> = {}): GroupMemberRecord {
+  return {
+    groupId: "100",
+    userId,
+    nickname: `成员${userId}`,
+    card: "",
+    role: "member",
+    title: "",
+    level: "1",
+    qqLevel: 20,
+    sex: "male",
+    age: 18,
+    area: "",
+    joinTime: 0,
+    lastSentTime: 0,
+    titleExpireTime: 0,
+    shutUpTimestamp: 0,
+    unfriendly: false,
+    cardChangeable: true,
+    isRobot: false,
+    ...patch,
+  };
+}
+
+interface FakeHistoryOpts {
+  count: number;
+  messageSeq?: number;
+}
+
+/** 把 OneBot 三个只读接口打成可编程桩：记录每次调用（含参数），按 handler 回包（桩内抛错即模拟底层报错）。 */
+function fakeOneBot(opts: {
+  getMessage?: (id: string) => RawOneBotMessage | null;
+  history?: (groupId: string, o: FakeHistoryOpts) => RawOneBotMessage[];
+  members?: GroupMemberRecord[];
+} = {}) {
+  const calls: string[] = [];
+  const getMessageCalls: string[] = [];
+  const historyCalls: Array<{ groupId: string } & FakeHistoryOpts> = [];
+  let memberCalls = 0;
+  let failMembers = false;
+  const onebot: ScreenshotOneBot = {
+    getMessage: async (id) => {
+      const key = String(id);
+      getMessageCalls.push(key);
+      calls.push(`get_msg:${key}`);
+      return opts.getMessage ? opts.getMessage(key) : null;
+    },
+    groupMsgHistory: async (groupId, o = {}) => {
+      const groupIdText = String(groupId);
+      const req = { count: o.count ?? 20, ...(o.messageSeq !== undefined ? { messageSeq: o.messageSeq } : {}) };
+      historyCalls.push({ groupId: groupIdText, ...req });
+      calls.push(`history:${groupIdText}:count=${req.count}${req.messageSeq !== undefined ? `:seq=${req.messageSeq}` : ""}`);
+      const list = opts.history ? opts.history(groupIdText, req) : range(1, req.count).map((n) => rawMsg(String(n), { groupId: groupIdText }));
+      return [...list].sort((a, b) => (a.message_seq ?? a.time ?? 0) - (b.message_seq ?? b.time ?? 0));
+    },
+    groupMembersFull: async () => {
+      memberCalls += 1;
+      calls.push("members");
+      if (failMembers) throw new Error("get_group_member_list 超时");
+      return opts.members ?? [];
+    },
+  };
+  const deps = {
+    onebot,
+    members: createMemberMetaCache(onebot),
+    loadAvatar: async () => undefined,
+  };
+  return { onebot, deps, calls, getMessageCalls, historyCalls, get memberCalls() { return memberCalls; }, set failMembers(v: boolean) { failMembers = v; } };
+}
+
+// ─── faces ───
+
+test("faces：常用 QQ 小表情 id 映射为 [名]，未命中回退 [表情#id]；贴表情 emojiId 为 Unicode 码点时还原为真实字符", () => {
+  assert.ok(Object.keys(QQ_FACE_NAMES).length >= 90, "常用表情表应覆盖 ~100 条");
+  assert.equal(formatQqFace("277"), "[狗头]");
+  assert.equal(formatQqFace("14"), "[微笑]");
+  assert.equal(formatQqFace(66), "[爱心]");
+  assert.equal(formatQqFace("999999"), "[表情#999999]");
+  assert.equal(formatQqFace(""), "[表情#]");
+  assert.equal(formatQqFace(undefined), "[表情#]");
+  assert.equal(formatEmojiLike(String(0x1f60d)), "😍", "QQ 贴表情的 emoji_id 是 UTF-32 码点十进制（😍 = U+1F60D）");
+  assert.equal(formatEmojiLike(String(0x2764)), "❤", "BMP 内的 Unicode 表情同样还原");
+  assert.equal(formatEmojiLike("66"), "[爱心]", "QQ 小表情 id 走表情表");
+  assert.equal(formatEmojiLike("999"), "[表情#999]", "< 1000 一律按 QQ 小表情（未收录回退），不会被当成码点变怪字符");
+  assert.equal(formatEmojiLike("66", "1"), "[爱心]");
+  assert.equal(formatEmojiLike("999", "1"), "[表情#999]");
+  assert.equal(formatEmojiLike("128525", "2"), "😍");
+  assert.equal(formatEmojiLike(String(0xd800)), "[55296]", "代理区不是合法标量值，回退 [id]");
+  assert.equal(formatEmojiLike("abc"), "abc", "非数字原样透传（渲染端仍 escapeHtml）");
+});
+
+// ─── avatar-cache ───
+
+test("avatar-cache：合法 userId 经 downloadQqAvatarBytes 拉取 q1.qlogo.cn，按魔数保留真实 MIME 原子写盘，24h 内命中缓存零请求，过期重拉", async () => {
+  const avatarRoot = join(tmpDir("avatar"), "avatars");
+  const urls: string[] = [];
+  let downloads = 0;
+  const deps = {
+    avatarRoot,
+    download: async (url: string) => {
+      urls.push(url);
+      downloads += 1;
+      return new Uint8Array(JPEG_MAGIC);
+    },
+  };
+  const dataUrl = await loadAvatarDataUrl("12345", deps);
+  assert.deepEqual(urls, [QQ_AVATAR_URL("12345")]);
+  assert.equal(urls[0], "https://q1.qlogo.cn/g?b=qq&nk=12345&s=100");
+  assert.ok(dataUrl?.startsWith("data:image/jpeg;base64,"), "MIME 取真实魔数（JPEG）");
+  assert.equal(existsSync(join(avatarRoot, "12345.jpg")), true, "扩展名取真实魔数而非 URL");
+  assert.deepEqual(readdirSync(avatarRoot).filter((f) => f.includes(".tmp")), [], "原子写盘后无 .tmp 残留");
+
+  // TTL 以文件 mtime 计：刚写入的在 24h 内命中缓存，零下载
+  const again = await loadAvatarDataUrl("12345", deps);
+  assert.equal(again, dataUrl, "24h 内复用缓存");
+  assert.equal(downloads, 1, "命中缓存零下载");
+
+  // 把缓存文件 mtime 拨回 25 小时前 → 过期重新下载
+  const cachedFile = join(avatarRoot, "12345.jpg");
+  const staleAt = (Date.now() - AVATAR_CACHE_TTL_MS - 60 * 60 * 1000) / 1000;
+  utimesSync(cachedFile, staleAt, staleAt);
+  const refreshed = await loadAvatarDataUrl("12345", deps);
+  assert.ok(refreshed?.startsWith("data:image/jpeg;base64,"));
+  assert.equal(downloads, 2, "超过 TTL 重新下载");
+});
+
+test("avatar-cache：PNG / WebP 魔数各按真实 MIME 落盘为 .png / .webp", async () => {
+  const cases: Array<[Buffer, string, string]> = [
+    [PNG_1X1, "png", "image/png"],
+    [WEBP_MAGIC, "webp", "image/webp"],
+  ];
+  for (const [bytes, ext, mime] of cases) {
+    const avatarRoot = join(tmpDir("avatar"), "avatars");
+    const out = await loadAvatarDataUrl("1", { avatarRoot, download: async () => new Uint8Array(bytes) });
+    assert.equal(out?.startsWith(`data:${mime};base64,`), true, ext);
+    assert.equal(existsSync(join(avatarRoot, `1.${ext}`)), true, ext);
+    assert.equal(AVATAR_MIME_BY_EXT[ext], mime);
+  }
+});
+
+test("avatar-cache：非法 userId 零请求零写盘；下载失败、空响应、非图片或未支持魔数静默返回 undefined 且无残留", async () => {
+  const avatarRoot = join(tmpDir("avatar"), "avatars");
+  let requests = 0;
+  const download = async () => {
+    requests += 1;
+    return new Uint8Array(PNG_1X1);
+  };
+  for (const bad of ["", "abc", "12 34", "../etc", "123&x=1", "１２３", "123?y=2"]) {
+    assert.equal(await loadAvatarDataUrl(bad, { avatarRoot, download }), undefined, bad);
+  }
+  assert.equal(requests, 0, "非法 userId 不得发请求");
+  assert.equal(existsSync(avatarRoot), false, "非法 userId 不得创建目录");
+
+  assert.equal(await loadAvatarDataUrl("9", { avatarRoot, download: async () => { throw new Error("video_download_failed"); } }), undefined);
+  assert.equal(await loadAvatarDataUrl("9", { avatarRoot, download: async () => new Uint8Array(0) }), undefined, "空响应");
+  assert.equal(await loadAvatarDataUrl("9", { avatarRoot, download: async () => new Uint8Array(Buffer.from("<html>not an image</html>")) }), undefined);
+  assert.equal(await loadAvatarDataUrl("9", { avatarRoot, download: async () => new Uint8Array(Buffer.from("BM....")) }), undefined, "bmp 不在支持列表（无转码）");
+  assert.deepEqual(existsSync(avatarRoot) ? readdirSync(avatarRoot) : [], [], "失败不留任何文件（含 .tmp）");
+});
+
+// ─── fetch-messages：跨群 fail-closed + CQ 字符串 ───
+
+test("fetch-messages：锚点属于其它群或缺 group_id 一律拒绝（fail-closed），锚点不存在拒绝；均不拉历史、不拉成员", async () => {
+  const req: Omit<ScreenshotRequest, "groupId" | "count"> & { count: number } = { anchorMessageId: "7", count: 1, theme: "light" };
+  const other = fakeOneBot({ getMessage: (id) => rawMsg(id, { groupId: "200" }) });
+  await assert.rejects(
+    buildScreenshotPayload({ ...req, groupId: "100" }, other.deps),
+    (err: unknown) => err instanceof ScreenshotFetchError && err.message === "screenshot_anchor_group_mismatch",
+  );
+  const missing = fakeOneBot({
+    getMessage: (id) => {
+      const m = rawMsg(id);
+      delete m.group_id;
+      return m;
+    },
+  });
+  await assert.rejects(
+    buildScreenshotPayload({ ...req, groupId: "100" }, missing.deps),
+    (err: unknown) => err instanceof ScreenshotFetchError && err.message === "screenshot_anchor_group_mismatch",
+  );
+  const gone = fakeOneBot({ getMessage: () => null });
+  await assert.rejects(
+    buildScreenshotPayload({ ...req, groupId: "100" }, gone.deps),
+    (err: unknown) => err instanceof ScreenshotFetchError && err.message === "screenshot_anchor_not_found",
+  );
+  for (const f of [other, missing, gone]) {
+    assert.equal(f.historyCalls.length, 0);
+    assert.equal(f.memberCalls, 0);
+  }
+
+  const invalid = fakeOneBot({});
+  await assert.rejects(
+    buildScreenshotPayload({ count: 3, theme: "light", groupId: "1;drop" }, invalid.deps),
+    (err: unknown) => err instanceof ScreenshotFetchError && err.message === "screenshot_group_invalid",
+  );
+  assert.deepEqual(invalid.calls, [], "非法 groupId 零 OneBot 调用");
+});
+
+test("fetch-messages：message 为 CQ 字符串时经 parseCqSegments 解析出 face / at 与正文，主题原样透传", async () => {
+  const f = fakeOneBot({ getMessage: (id) => rawMsg(id, { message: "[CQ:face,id=277] 哈哈[CQ:at,qq=all] " }) });
+  const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 1, theme: "dark" }, f.deps);
+  assert.equal(payload.theme, "dark");
+  assert.equal(payload.messages.length, 1);
+  assert.deepEqual(payload.messages[0]!.segments, [
+    { type: "face", id: "277", label: "[狗头]" },
+    { type: "text", text: "哈哈" },
+    { type: "at", qq: "all", name: "全体成员" },
+  ]);
+});
+
+// ─── fetch-messages：单条模式 ───
+
+test("fetch-messages：单条模式保留 emoji_likes_list，并最多水合 1 层同群引用预览；跨群 / 缺 group_id 的被引用消息不水合不泄露", async () => {
+  const anchor = rawMsg("7", {
+    message: [{ type: "reply", data: { id: "3" } }, { type: "text", data: { text: "回复内容" } }],
+    emoji_likes_list: [{ emoji_id: "128516", count: 2 }, { emoji_id: "66", count: 5 }],
+  });
+  const quoted = rawMsg("3", {
+    user_id: "3000",
+    sender: { user_id: "3000", nickname: "老王" },
+    message: [{ type: "text", data: { text: "原文" } }],
+  });
+  const f = fakeOneBot({ getMessage: (id) => (id === "7" ? anchor : id === "3" ? quoted : null) });
+  const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 1, theme: "light" }, f.deps);
+  assert.equal(payload.messages.length, 1);
+  assert.deepEqual(payload.messages[0]!.segments, [
+    { type: "reply", text: "原文", senderName: "老王" },
+    { type: "text", text: "回复内容" },
+  ]);
+  assert.deepEqual(payload.messages[0]!.emojiLikes, [{ emojiId: "😄", count: 2 }, { emojiId: "[爱心]", count: 5 }]);
+  assert.deepEqual(f.getMessageCalls, ["7", "3"], "只水合 1 层");
+  assert.equal(f.historyCalls.length, 0, "单条模式不拉历史");
+
+  const secret = { type: "text", data: { text: "别群的秘密" } } as OneBotSegment;
+  const crossGroup = rawMsg("3", { groupId: "200", message: [secret] });
+  const noGroup = (() => {
+    const m = rawMsg("3", { message: [secret] });
+    delete m.group_id;
+    return m;
+  })();
+  for (const bad of [crossGroup, noGroup]) {
+    const g = fakeOneBot({ getMessage: (id) => (id === "7" ? anchor : bad) });
+    const p = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 1, theme: "light" }, g.deps);
+    assert.deepEqual(p.messages[0]!.segments, [{ type: "reply", text: "[引用消息]" }, { type: "text", text: "回复内容" }]);
+  }
+});
+
+test("fetch-messages：多条模式不水合引用；成员档案补齐名片 / 角色 / 头衔 / 等级，头像经 loadAvatar 注入，时间秒 → 毫秒", async () => {
+  const f = fakeOneBot({
+    history: (_g, o) => range(1, o.count).map((n) => rawMsg(String(n), {
+      message: [{ type: "reply", data: { id: "99" } }, { type: "text", data: { text: "接上文" } }],
+      sender: { nickname: "张三" },
+    })),
+    members: [member("2000", { nickname: "真名", card: "名片甲", role: "admin", title: "管理员", level: "12" })],
+  });
+  const avatarCalls: string[] = [];
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light", groupName: "鱼塘" }, {
+    ...f.deps,
+    loadAvatar: async (userId) => { avatarCalls.push(userId); return PNG_DATA_URL; },
+  });
+  assert.deepEqual(avatarCalls, ["2000"]);
+  const m = payload.messages[0]!;
+  assert.equal(m.avatarDataUrl, PNG_DATA_URL);
+  assert.equal(m.senderName, "张三", "sender 自带昵称优先");
+  assert.equal(m.senderCard, "名片甲");
+  assert.equal(m.senderRole, "admin");
+  assert.equal(m.senderTitle, "管理员");
+  assert.equal(m.senderLevel, 12);
+  assert.equal(m.time, (1_700_000_000 + 6) * 1000, "秒 → 毫秒（无锚点取末尾 1 条 = id 6）");
+  assert.deepEqual(m.segments, [{ type: "reply", text: "[引用消息]" }, { type: "text", text: "接上文" }], "多条模式不水合");
+  assert.equal(payload.groupName, "鱼塘");
+  assert.match(payload.dateLabel ?? "", /^\d{4}-\d{2}-\d{2}( ~ \d{4}-\d{2}-\d{2})?$/);
+  assert.equal(f.getMessageCalls.length, 0);
+});
+
+// ─── fetch-messages：切片 ───
+
+test("fetch-messages：无锚点拉 min(50, count+5) 条，剔除命令自身 excludeMessageId 后取末尾 count 条", async () => {
+  const f = fakeOneBot();
+  const payload = await buildScreenshotPayload({ groupId: "100", excludeMessageId: "8", count: 3, theme: "light" }, f.deps);
+  assert.deepEqual(f.historyCalls, [{ groupId: "100", count: 8 }]);
+  assert.deepEqual(payload.messages.map((m) => m.messageId), ["5", "6", "7"]);
+});
+
+test("fetch-messages：count 夹紧到 1..15 且历史请求不超 50", async () => {
+  const f = fakeOneBot();
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 99, theme: "light" }, f.deps);
+  assert.equal(f.historyCalls[0]!.count, 20, "count 已夹到 15 → min(50, 15+5) = 20");
+  assert.equal(payload.messages.length, 15, "渲染端 messages 上限 15");
+});
+
+test("fetch-messages：锚点在最近 50 条内时从锚点向后连续取 count 条", async () => {
+  const f = fakeOneBot({ getMessage: (id) => rawMsg(id), history: () => range(1, 10).map((n) => rawMsg(String(n))) });
+  const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "4", count: 3, theme: "light" }, f.deps);
+  assert.deepEqual(f.getMessageCalls, ["4"], "锚点先经 get_msg 校验同群");
+  assert.deepEqual(f.historyCalls, [{ groupId: "100", count: 50 }]);
+  assert.deepEqual(payload.messages.map((m) => m.messageId), ["4", "5", "6"]);
+});
+
+test("fetch-messages：锚点位于最近 50 条末尾时向后不足 count 条则向前补齐（锚点必在内）", async () => {
+  const f = fakeOneBot({ getMessage: (id) => rawMsg(id), history: () => range(1, 10).map((n) => rawMsg(String(n))) });
+  const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "9", count: 3, theme: "light" }, f.deps);
+  assert.deepEqual(payload.messages.map((m) => m.messageId), ["8", "9", "10"]);
+  const edge = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "10", count: 3, theme: "light" }, fakeOneBot({ getMessage: (id) => rawMsg(id), history: () => range(1, 10).map((n) => rawMsg(String(n))) }).deps);
+  assert.deepEqual(edge.messages.map((m) => m.messageId), ["8", "9", "10"]);
+});
+
+test("fetch-messages：锚点早于最近 50 条时回退按 messageSeq 拉取并保留锚点（按 message_id 去重，锚点以已校验的那份为准）", async () => {
+  const anchor = rawMsg("7", { message_seq: 707, message: [{ type: "text", data: { text: "锚点原文" } }] });
+  const f = fakeOneBot({
+    getMessage: () => anchor,
+    history: (_g, o) => (o.messageSeq === undefined
+      ? range(51, 10).map((n) => rawMsg(String(n)))
+      : [5, 6, 7].map((n) => rawMsg(String(n), { message_seq: 700 + n, message: [{ type: "text", data: { text: `历史${n}` } }] }))),
+  });
+  const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 3, theme: "light" }, f.deps);
+  assert.deepEqual(f.historyCalls, [{ groupId: "100", count: 50 }, { groupId: "100", count: 3, messageSeq: 707 }]);
+  assert.deepEqual(payload.messages.map((m) => m.messageId), ["5", "6", "7"], "锚点必在内");
+  assert.equal(payload.messages[2]!.segments[0]!.type, "text");
+  assert.equal((payload.messages[2]!.segments[0] as { text: string }).text, "锚点原文", "去重保留已校验同群的锚点那份");
+
+  // 锚点缺 message_seq：无法按 seq 回退，退化为仅锚点一条
+  const noSeqAnchor = rawMsg("7");
+  delete noSeqAnchor.message_seq;
+  const noSeq = fakeOneBot({ getMessage: () => noSeqAnchor, history: () => range(51, 10).map((n) => rawMsg(String(n))) });
+  const p2 = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 3, theme: "light" }, noSeq.deps);
+  assert.deepEqual(p2.messages.map((m) => m.messageId), ["7"]);
+});
+
+test("fetch-messages：切片为空（剔除后无剩余）拒绝 screenshot_no_messages；历史里明确属于其它群的消息被剔除", async () => {
+  const f = fakeOneBot({ history: (g) => [rawMsg("9", { groupId: g })] });
+  await assert.rejects(
+    buildScreenshotPayload({ groupId: "100", excludeMessageId: "9", count: 3, theme: "light" }, f.deps),
+    (err: unknown) => err instanceof ScreenshotFetchError && err.message === "screenshot_no_messages",
+  );
+  const mixed = fakeOneBot({ history: (g) => [rawMsg("1", { groupId: g }), rawMsg("2", { groupId: "200" }), rawMsg("3", { groupId: g })] });
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 5, theme: "light" }, mixed.deps);
+  assert.deepEqual(payload.messages.map((m) => m.messageId), ["1", "3"]);
+});
+
+// ─── fetch-messages：附图上限与降级 ───
+
+test("fetch-messages：附图单条 ≤2、整图 ≤6，缩图后转 data:image/jpeg；下载并发 ≤3", async () => {
+  const msgs = ["1", "2", "3"].map((id) => rawMsg(id, {
+    message: [1, 2, 3].map((n) => ({ type: "image", data: { url: `https://gchat.qpic.cn/${id}-${n}` } }) as OneBotSegment),
+  }));
+  const f = fakeOneBot({ history: () => msgs });
+  const downloaded: string[] = [];
+  let active = 0;
+  let peak = 0;
+  const downloadMedia = async (url: string) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    try {
+      await sleep(5);
+      downloaded.push(url);
+      return new Uint8Array(PNG_1X1);
+    } finally {
+      active -= 1;
+    }
+  };
+  const shrinkCalls: number[] = [];
+  const shrinkImage = async (bytes: Uint8Array) => {
+    shrinkCalls.push(bytes.byteLength);
+    return new Uint8Array(JPEG_MAGIC);
+  };
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 3, theme: "light" }, { ...f.deps, downloadMedia, shrinkImage });
+  assert.equal(downloaded.length, MAX_IMAGES_TOTAL, "整图硬上限 6 张（3 条 × 2）");
+  assert.ok(peak <= PREFETCH_CONCURRENCY, `下载并发峰值 ${peak} 应 ≤ ${PREFETCH_CONCURRENCY}`);
+  assert.deepEqual(shrinkCalls, Array(MAX_IMAGES_TOTAL).fill(PNG_1X1.length));
+  for (const m of payload.messages) {
+    const images = m.segments.filter((s) => s.type === "image");
+    assert.equal(images.length, MAX_IMAGES_PER_MESSAGE, `消息 ${m.messageId} 仅内嵌 2 张`);
+    for (const s of images) assert.match((s as { dataUrl: string }).dataUrl, /^data:image\/jpeg;base64,/);
+    assert.ok(m.segments.some((s) => s.type === "text" && (s as { text: string }).text === "[图片]"), "第 3 张降级 [图片]");
+  }
+  const first = payload.messages[0]!.segments;
+  assert.equal(first[0]!.type, "image");
+  assert.equal(first[1]!.type, "image");
+  assert.deepEqual(first[2], { type: "text", text: "[图片]" }, "超出单条上限的那张就位降级，不占后续消息配额");
+});
+
+test("fetch-messages：下载失败 / 缩图失败 / 非 http(s) 或缺 url 的附图优雅降级 [图片]，未占用的配额留给后面的消息", async () => {
+  const history = () => [
+    rawMsg("1", { message: [{ type: "image", data: { url: "https://gchat.qpic.cn/deny" } }, { type: "image", data: { file: "file:///etc/passwd" } }, { type: "text", data: { text: "第一段" } }] }),
+    rawMsg("2", { message: [{ type: "image", data: { url: "http://multimedia.nt.qq.com.cn/broken" } }, { type: "image", data: { url: "https://gchat.qpic.cn/ok" } }] }),
+  ];
+  const f = fakeOneBot({ history });
+  const urls: string[] = [];
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 2, theme: "light" }, {
+    ...f.deps,
+    downloadMedia: async (url) => {
+      urls.push(url);
+      if (url.endsWith("/deny")) throw new Error("video_source_invalid");
+      return new Uint8Array(PNG_1X1);
+    },
+    shrinkImage: async (bytes) => (bytes.byteLength === PNG_1X1.length && urls.at(-1)?.endsWith("/broken") ? null : new Uint8Array(JPEG_MAGIC)),
+  });
+  assert.deepEqual(urls, ["https://gchat.qpic.cn/deny", "http://multimedia.nt.qq.com.cn/broken", "https://gchat.qpic.cn/ok"], "file:// 不发请求");
+  assert.deepEqual(payload.messages[0]!.segments, [{ type: "text", text: "[图片]" }, { type: "text", text: "[图片]" }, { type: "text", text: "第一段" }]);
+  const second = payload.messages[1]!.segments;
+  assert.equal(second.length, 2);
+  assert.equal(second[0]!.type, "text");
+  assert.equal((second[0] as { text: string }).text, "[图片]", "缩图失败降级");
+  assert.equal(second[1]!.type, "image");
+});
+
+test("fetch-messages：语音 / 视频 / 卡片 / 文件 / 转发 / 商城表情 / 未知段各有精简形态，空消息补占位，超长文本截到 4000 字", async () => {
+  const long = "x".repeat(5000);
+  const f = fakeOneBot({
+    history: () => [
+      rawMsg("1", {
+        duration: 7,
+        message: [
+          { type: "record", data: { file: "a.amr", url: "https://multimedia.nt.qq.com.cn/a.amr" } },
+          { type: "video", data: { file: "v.mp4", name: "猫猫.mp4" } },
+          { type: "json", data: { data: JSON.stringify({ app: "com.tencent.miniapp_01", meta: { detail_1: { news: { jumpUrl: "", text: ["小程序标题"] } } } }) } },
+          { type: "file", data: { name: "报表.xlsx", file: "报表.xlsx" } },
+          { type: "forward", data: { id: "f1", unescape: true } },
+          { type: "mface", data: { summary: "[动画表情]", emoji_id: "a1", url: "https://gxh.vip.qq.com/xyz" } },
+          { type: "text", data: { text: long } },
+          { type: "mface", data: { emoji_id: "a2" } },
+        ],
+      }),
+      rawMsg("2", { message: [{ type: "location", data: { lat: 1, lng: 2 } }, { type: "whatever-new", data: {} }] }),
+    ],
+  });
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 2, theme: "light" }, f.deps);
+  assert.deepEqual(payload.messages[0]!.segments, [
+    { type: "record", duration: 7 },
+    { type: "video", summary: "猫猫.mp4" },
+    { type: "json", summary: "小程序标题" },
+    { type: "file", summary: "报表.xlsx" },
+    { type: "node" },
+    { type: "mface", label: "[动画表情]" },
+    { type: "text", text: "x".repeat(4000) },
+    { type: "mface", label: "[商城表情]" },
+  ]);
+  assert.deepEqual(payload.messages[1]!.segments, [{ type: "text", text: "[位置]" }], "未知段忽略");
+  const empty = await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, fakeOneBot({ history: () => [rawMsg("3", { message: [] })] }).deps);
+  assert.deepEqual(empty.messages[0]!.segments, [{ type: "text", text: "[空消息]" }], "渲染端要求 segments 非空");
+});
+
+test("fetch-messages：真实 sharp 缩图内核把宽图缩到 ≤640px 并转 JPEG（本机无 sharp 则跳过）", async (t) => {
+  let sharp: typeof import("sharp").default;
+  try {
+    sharp = (await import("sharp")).default;
+  } catch {
+    t.skip("本机未安装 sharp");
+    return;
+  }
+  const wide = await sharp({ create: { width: 1600, height: 800, channels: 3, background: "#336699" } }).png().toBuffer();
+  const out = await createDefaultShrinkImage()(new Uint8Array(wide));
+  assert.ok(out, "缩图成功");
+  const meta = await sharp(Buffer.from(out!)).metadata();
+  assert.equal(meta.format, "jpeg");
+  assert.equal(meta.width, 640);
+  assert.equal(meta.height, 320);
+  const small = await sharp({ create: { width: 200, height: 100, channels: 3, background: "#fff" } }).png().toBuffer();
+  const kept = await createDefaultShrinkImage()(new Uint8Array(small));
+  assert.equal((await sharp(Buffer.from(kept!)).metadata()).width, 200, "小图不放大");
+  assert.equal(await createDefaultShrinkImage()(new Uint8Array(Buffer.from("junk"))), null, "解码失败返回 null 由调用方降级");
+});
+
+// ─── fetch-messages：成员缓存 ───
+
+test("fetch-messages：群成员元数据按群缓存 10 分钟（失败不缓存、不阻断截图），不同群各自缓存", async () => {
+  const clock = { t: 1_700_000_000_000 };
+  const f = fakeOneBot({ members: [member("2000", { card: "名片甲" })] });
+  const source = createMemberMetaCache(f.onebot, MEMBER_META_TTL_MS, () => clock.t);
+  const deps = { ...f.deps, members: source };
+  assert.equal((await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, deps)).messages[0]!.senderCard, "名片甲");
+  await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, deps);
+  assert.equal(f.memberCalls, 1, "10 分钟内命中缓存");
+  await buildScreenshotPayload({ groupId: "200", count: 1, theme: "light" }, deps);
+  assert.equal(f.memberCalls, 2, "不同群各自拉取");
+  clock.t += MEMBER_META_TTL_MS;
+  await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, deps);
+  assert.equal(f.memberCalls, 3, "过期后重拉");
+
+  const broken = fakeOneBot();
+  broken.failMembers = true;
+  const p = await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, { ...broken.deps, members: createMemberMetaCache(broken.onebot) });
+  assert.equal(p.messages[0]!.senderRole, "member", "成员接口失败时按 sender 自带信息降级");
+  assert.equal(p.messages[0]!.senderCard, undefined);
+  await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, { ...broken.deps, members: createMemberMetaCache(broken.onebot) });
+  assert.equal(broken.memberCalls, 2, "失败不缓存，下次重试");
+});
+
+// ─── 与渲染端 Schema 的契约 ───
+
+test("契约：宿主产出的 payload（含头像 / 附图 / 表情 / 引用 / 贴表情 / 卡片）能被 renderer-server/template.mjs 的强 Schema 接受并渲染", async () => {
+  const anchor = rawMsg("7", {
+    message: [
+      { type: "reply", data: { id: "3" } },
+      { type: "at", data: { qq: "3000" } },
+      { type: "face", data: { id: 277 } },
+      { type: "image", data: { url: "https://gchat.qpic.cn/a" } },
+      { type: "text", data: { text: "看这个 [狗头]<script>alert(1)</script>" } },
+      { type: "record" },
+    ],
+    emoji_likes_list: [{ emoji_id: "128525", emoji_type: "2", count: 3 }, { emoji_id: "999", count: 1 }],
+    duration: 12,
+  });
+  const f = fakeOneBot({
+    getMessage: (id) => (id === "7" ? anchor : rawMsg(id, { user_id: "3000", sender: { user_id: "3000", nickname: "老王" }, message: [{ type: "text", data: { text: "原文" } }] })),
+    members: [member("2000", { card: "名片甲", role: "owner", title: "群主大人", level: "102" })],
+  });
+  const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 1, theme: "dark", groupName: "鱼塘" }, {
+    ...f.deps,
+    loadAvatar: async () => PNG_DATA_URL,
+    downloadMedia: async () => new Uint8Array(PNG_1X1),
+    shrinkImage: async () => new Uint8Array(JPEG_MAGIC),
+  });
+  // 纯 JS 渲染端（零 npm 依赖，无 .d.ts）：这里只锁契约，类型由 template.mjs 自身单测覆盖
+  // @ts-expect-error 无类型声明的纯 JS 模块
+  const template: { validateRenderPayload: (input: unknown) => unknown; renderQqMessagesHtml: (payload: unknown) => string } = await import("../renderer-server/template.mjs");
+  const validated = template.validateRenderPayload(JSON.parse(JSON.stringify(payload))) as { theme: string; messages: Array<{ senderLevel?: number }> };
+  assert.equal(validated.theme, "dark");
+  assert.equal(validated.messages.length, 1);
+  assert.equal(validated.messages[0]!.senderLevel, 100, "等级超过 100 被宿主夹到 100（渲染端上限）");
+  const html = template.renderQqMessagesHtml(validated);
+  assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "群友文本在渲染端被转义");
+  assert.equal(html.includes("<script>"), false);
+  assert.ok(html.includes("data:image/jpeg;base64,"), "附图 dataURL 进入 HTML");
+  assert.ok(html.includes(PNG_DATA_URL), "头像 dataURL 进入 HTML");
+  assert.ok(html.includes("[狗头]"));
+  assert.ok(html.includes("😍"), "Unicode 贴表情进入胶囊");
+  assert.ok(html.includes("[表情#999]"), "未知 QQ 小表情回退 [表情#id]");
+  assert.ok(html.includes("群主大人"));
+  assert.ok(html.includes("语音 12\""), "语音条时长来自消息顶层 duration");
+});
+
+// ─── client ───
+
+interface RecordedRequest {
+  method: string | undefined;
+  url: string;
+  headers: IncomingHttpHeaders;
+  body: string;
+}
+
+async function startServer(handler: (req: RecordedRequest, res: ServerResponse) => void): Promise<{ url: string; requests: RecordedRequest[]; close(): void }> {
+  const requests: RecordedRequest[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      const record: RecordedRequest = { method: req.method, url: req.url ?? "", headers: req.headers, body: Buffer.concat(chunks).toString("utf8") };
+      requests.push(record);
+      handler(record, res);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    requests,
+    close: () => {
+      server.closeAllConnections?.();
+      server.close();
+    },
+  };
+}
+
+function basePayload() {
+  return {
+    theme: "light" as const,
+    groupName: "测试群",
+    dateLabel: "2026-12-19",
+    messages: [{ messageId: "m-1", userId: "10001", senderName: "群友甲", senderRole: "member" as const, time: 1_700_000_000_000, segments: [{ type: "text" as const, text: "你好 世界" }] }],
+  };
+}
+
+test("client：POST /render/qq-messages 带 Bearer 与 JSON，校验 PNG 魔数后原子落盘 <ts>-<rand>.png，透传截断标记，目录无 .tmp 残留", async () => {
+  const root = join(tmpDir("shots"), "screenshots");
+  const srv = await startServer((_req, res) => {
+    res.writeHead(200, { "content-type": "image/png", "x-yugang-truncated": "1" });
+    res.end(PNG_1X1);
+  });
+  try {
+    const out = await renderQqMessagesPng(basePayload(), { rendererUrl: srv.url, rendererToken: "secret-token", screenshotsRoot: root, now: () => 1_700_000_000_000 });
+    assert.equal(srv.requests.length, 1);
+    const r = srv.requests[0]!;
+    assert.equal(r.method, "POST");
+    assert.equal(r.url, "/render/qq-messages");
+    assert.equal(r.headers["authorization"], "Bearer secret-token");
+    assert.match(String(r.headers["content-type"]), /^application\/json/);
+    assert.deepEqual(JSON.parse(r.body), JSON.parse(JSON.stringify(basePayload())));
+    assert.equal(out.fileName, `1700000000000-${out.fileName.split("-")[1]}`);
+    assert.match(out.fileName, /^\d{13}-[0-9a-f]{8}\.png$/);
+    assert.equal(out.absPath, join(root, out.fileName));
+    assert.equal(out.truncated, true);
+    assert.deepEqual(readFileSync(out.absPath), PNG_1X1);
+    assert.deepEqual(readdirSync(root), [out.fileName], "目录内只有成品，无 .tmp 残留");
+  } finally {
+    srv.close();
+  }
+});
+
+test("client：rendererUrl 末尾斜杠归一；无 token 不带 Authorization", async () => {
+  const srv = await startServer((_req, res) => { res.writeHead(200, { "content-type": "image/png" }); res.end(PNG_1X1); });
+  try {
+    await renderQqMessagesPng(basePayload(), { rendererUrl: `${srv.url}/`, screenshotsRoot: join(tmpDir("shots"), "screenshots") });
+    assert.equal(srv.requests[0]!.url, "/render/qq-messages");
+    assert.equal(srv.requests[0]!.headers["authorization"], undefined);
+  } finally {
+    srv.close();
+  }
+});
+
+test("client：非 PNG 响应 / 错误 Content-Type 拒写盘且无残留；401 / 429 / 504 / 5xx / 超限各有稳定错误码", async () => {
+  const root = join(tmpDir("shots"), "screenshots");
+  const cases: Array<{ status: number; headers: Record<string, string>; body: Buffer; code: string }> = [
+    { status: 200, headers: { "content-type": "image/jpeg" }, body: JPEG_MAGIC, code: "screenshot_renderer_bad_content_type" },
+    { status: 200, headers: { "content-type": "image/png" }, body: Buffer.from("<html>oops</html>"), code: "screenshot_renderer_not_png" },
+    { status: 200, headers: { "content-type": "application/json" }, body: PNG_1X1, code: "screenshot_renderer_bad_content_type" },
+    { status: 401, headers: {}, body: Buffer.from("unauthorized"), code: "screenshot_renderer_unauthorized" },
+    { status: 429, headers: {}, body: Buffer.from("busy"), code: "screenshot_renderer_busy" },
+    { status: 504, headers: {}, body: Buffer.from("timeout"), code: "screenshot_renderer_timeout" },
+    { status: 500, headers: {}, body: Buffer.from("boom"), code: "screenshot_renderer_failed" },
+  ];
+  for (const c of cases) {
+    const srv = await startServer((_req, res) => { res.writeHead(c.status, c.headers); res.end(c.body); });
+    try {
+      await assert.rejects(
+        renderQqMessagesPng(basePayload(), { rendererUrl: srv.url, rendererToken: "t", screenshotsRoot: root }),
+        (err: unknown) => err instanceof ScreenshotRenderError && err.code === c.code,
+        c.code,
+      );
+    } finally {
+      srv.close();
+    }
+  }
+  const big = await startServer((_req, res) => {
+    res.writeHead(200, { "content-type": "image/png", "content-length": String(10 * 1024 * 1024 + 1) });
+    res.end(PNG_1X1);
+  });
+  try {
+    await assert.rejects(
+      renderQqMessagesPng(basePayload(), { rendererUrl: big.url, rendererToken: "t", screenshotsRoot: root }),
+      (err: unknown) => err instanceof ScreenshotRenderError && err.code === "screenshot_renderer_too_large",
+    );
+  } finally {
+    big.close();
+  }
+  assert.deepEqual(existsSync(root) ? readdirSync(root) : [], [], "任何失败都不得落盘或留 .tmp");
+});
+
+test("client：超时映射 screenshot_renderer_timeout，外部取消映射 screenshot_renderer_aborted，连接失败映射 screenshot_renderer_unreachable", async () => {
+  const root = join(tmpDir("shots"), "screenshots");
+  const slow = await startServer(() => undefined);
+  try {
+    await assert.rejects(
+      renderQqMessagesPng(basePayload(), { rendererUrl: slow.url, screenshotsRoot: root, timeoutMs: 30 }),
+      (err: unknown) => err instanceof ScreenshotRenderError && err.code === "screenshot_renderer_timeout",
+    );
+    const ac = new AbortController();
+    const pending = renderQqMessagesPng(basePayload(), { rendererUrl: slow.url, screenshotsRoot: root, timeoutMs: 5_000 }, ac.signal);
+    ac.abort();
+    await assert.rejects(pending, (err: unknown) => err instanceof ScreenshotRenderError && err.code === "screenshot_renderer_aborted");
+  } finally {
+    slow.close();
+  }
+  await assert.rejects(
+    renderQqMessagesPng(basePayload(), { rendererUrl: "http://127.0.0.1:9", screenshotsRoot: root, timeoutMs: 2_000 }),
+    (err: unknown) => err instanceof ScreenshotRenderError && err.code === "screenshot_renderer_unreachable",
+  );
+  assert.deepEqual(existsSync(root) ? readdirSync(root) : [], []);
+});
+
+test("client：落盘后清理超过 7 天或超出最新 200 张的旧截图，不动非截图文件", () => {
+  const root = join(tmpDir("shots"), "screenshots");
+  mkdirSync(root, { recursive: true });
+  const now = 1_700_000_000_000;
+  const names: string[] = [];
+  range(0, 205).forEach((i) => {
+    const stamp = now - (205 - i) * 60_000;
+    const name = `${stamp}-${i.toString(16).padStart(8, "0")}.png`;
+    writeFileSync(join(root, name), PNG_1X1);
+    utimesSync(join(root, name), stamp / 1000, stamp / 1000);
+    names.push(name);
+  });
+  const stale = `${now - SCREENSHOT_RETENTION_MS - 60_000}-ffffffff.png`;
+  writeFileSync(join(root, stale), PNG_1X1);
+  utimesSync(join(root, stale), (now - SCREENSHOT_RETENTION_MS) / 1000, (now - SCREENSHOT_RETENTION_MS) / 1000);
+  writeFileSync(join(root, "notes.txt"), "x");
+  writeFileSync(join(root, "not-a-screenshot.png"), "x");
+  mkdirSync(join(root, "subdir"));
+
+  const removed = cleanupScreenshots(root, now);
+  assert.equal(removed, 6, "1 个过期 + 超出最新 200 张的 5 个");
+  const left = readdirSync(root).sort();
+  const pngs = left.filter((n) => SCREENSHOT_FILE_RE.test(n));
+  assert.equal(pngs.length, SCREENSHOT_MAX_FILES, "只保留最新 200 张截图");
+  assert.equal(left.includes(stale), false);
+  assert.ok(left.includes("notes.txt") && left.includes("not-a-screenshot.png") && left.includes("subdir"), "非截图文件不动");
+  assert.equal(existsSync(join(root, names[4]!)), false, "第 206 旧的被清");
+  assert.equal(existsSync(join(root, names[5]!)), true, "第 200 新的保留");
+  assert.equal(existsSync(join(root, names[204]!)), true);
+  assert.equal(cleanupScreenshots(join(root, "missing"), now), 0, "目录不存在安全返回");
+});
+
+// ─── index：群级单飞锁 ───
+
+test("index：同群并发第二次立即抛 ScreenshotInFlightError，不同群互不阻塞；完成后释放", async () => {
+  resetScreenshotInFlightForTest();
+  const root = join(tmpDir("shots"), "screenshots");
+  const f = fakeOneBot();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    calls += 1;
+    if (calls === 1) await gate;
+    return new Response(PNG_1X1, { status: 200, headers: { "content-type": "image/png" } });
+  };
+  const deps: QqScreenshotServiceDeps = {
+    onebot: f.onebot,
+    rendererUrl: "http://renderer:9340",
+    rendererToken: "t",
+    screenshotsRoot: root,
+    avatarsRoot: join(tmpDir("avatar"), "avatars"),
+    loadAvatar: async () => undefined,
+    fetch: fetchImpl,
+    maxMessages: 12,
+  };
+  const render = createQqScreenshotService(deps);
+  const first = render({ groupId: "100", count: 3, theme: "light" });
+  await assert.rejects(render({ groupId: "100", count: 3, theme: "light" }), ScreenshotInFlightError);
+  const other = await render({ groupId: "200", count: 3, theme: "light" });
+  assert.equal(other.messageCount, 3);
+  assert.match(other.mediaRef, /^screenshots\/\d{13}-[0-9a-f]{8}\.png$/);
+  assert.ok(other.absPath.startsWith(root));
+  assert.equal(existsSync(other.absPath), true);
+  assert.equal(other.truncated, false);
+  release();
+  const r = await first;
+  assert.equal(r.messageCount, 3);
+  assert.ok(r.absPath.startsWith(root));
+  const again = await render({ groupId: "100", count: 3, theme: "light" });
+  assert.equal(again.messageCount, 3, "完成后同群可再次调用");
+  assert.equal(f.historyCalls.filter((h) => h.groupId === "100").length, 2, "被单飞锁拒绝的那次不触发任何取材");
+});
+
+test("index：失败（渲染端 500）同样释放单飞锁；count 夹紧到 1..maxMessages；非法 groupId 拒绝；非法 theme 回退 light", async () => {
+  resetScreenshotInFlightForTest();
+  const f = fakeOneBot();
+  let fail = true;
+  const bodies: Array<{ theme: string; messages: unknown[] }> = [];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body ?? "null")));
+    if (fail) return new Response("boom", { status: 500 });
+    return new Response(PNG_1X1, { status: 200, headers: { "content-type": "image/png" } });
+  };
+  const render = createQqScreenshotService({
+    onebot: f.onebot,
+    rendererUrl: "http://renderer:9340",
+    rendererToken: "t",
+    screenshotsRoot: join(tmpDir("shots"), "screenshots"),
+    loadAvatar: async () => undefined,
+    fetch: fetchImpl,
+    maxMessages: 12,
+  });
+  await assert.rejects(render({ groupId: "100", count: 99, theme: "light" }), (err: unknown) => err instanceof ScreenshotRenderError && err.code === "screenshot_renderer_failed");
+  fail = false;
+  const r = await render({ groupId: "100", count: 99, theme: "light" });
+  assert.equal(r.messageCount, 12, "count 夹紧到 maxMessages");
+  assert.equal(bodies.at(-1)!.messages.length, 12);
+  assert.equal((await render({ groupId: "100", count: 0, theme: "light" })).messageCount, 1);
+  assert.equal((await render({ groupId: "100", count: Number.NaN, theme: "blue" as never })).messageCount, 1, "NaN 夹到 1");
+  assert.equal(bodies.at(-1)!.theme, "light", "非法 theme 回退 light");
+  await assert.rejects(render({ groupId: "abc", count: 1, theme: "light" }), (err: unknown) => err instanceof ScreenshotFetchError && err.message === "screenshot_group_invalid");
+});
+
+test("index：默认依赖不触网即可构造（截图根目录回退 paths 常量）；未注入 fetch 时走全局 fetch", async () => {
+  resetScreenshotInFlightForTest();
+  const root = join(tmpDir("shots"), "screenshots");
+  const f = fakeOneBot({ history: () => [rawMsg("1"), rawMsg("2")] });
+  const bodies: unknown[] = [];
+  // 用真实 http 桩 + 全局 fetch 走一遍生产路径（头像注入桩，保证零外网）
+  const srv = await startServer((_req, res) => { res.writeHead(200, { "content-type": "image/png" }); res.end(PNG_1X1); });
+  try {
+    const render = createQqScreenshotService({ onebot: f.onebot, rendererUrl: srv.url, screenshotsRoot: root, loadAvatar: async () => undefined, downloadMedia: async () => new Uint8Array(PNG_1X1) });
+    const r = await render({ groupId: "100", count: 2, theme: "dark" });
+    assert.equal(r.messageCount, 2);
+    assert.equal(r.mediaRef.startsWith("screenshots/"), true);
+    assert.equal(srv.requests.length, 1, "走全局 fetch 打到本地桩");
+    const sent = JSON.parse(srv.requests[0]!.body) as { theme: string };
+    assert.equal(sent.theme, "dark");
+    assert.equal(existsSync(r.absPath), true);
+  } finally {
+    srv.close();
+  }
+  const unused = createQqScreenshotService({ onebot: f.onebot, rendererUrl: "http://renderer:9340" });
+  assert.equal(typeof unused, "function");
+  rmSync(root, { recursive: true, force: true });
+});

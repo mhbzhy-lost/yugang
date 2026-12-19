@@ -1755,11 +1755,10 @@ function parseCqParams(raw: string): Record<string, string> {
 }
 
 /**
- * CQ 字符串形态的消息：只机械解析 at（message_format=string 时 @ 只在这里），
- * 其它 CQ 码原样留在正文里（与旧行为一致），普通文本做规范要求的反转义。
+ * CQ 字符串 → 段数组（与数组消息共用段结构）：逐个 CQ 码解析为 `{ type, data }`（保留 face / image / reply / video 等全部类型的参数），
+ * 普通文本做规范要求的反转义。入站（message_format=string）与 Phase 2 消息截图（get_msg 返回字符串形态）共用。
  */
-/** CQ 字符串与数组消息共用段解析，保留视频和引用字段。 */
-function parseCqSegments(raw: string): OneBotSegment[] {
+export function parseCqSegments(raw: string): OneBotSegment[] {
   const out: OneBotSegment[] = [];
   let cursor = 0;
   for (const hit of raw.matchAll(/\[CQ:([a-z_]+)((?:,[^\]]*)?)\]/g)) {
