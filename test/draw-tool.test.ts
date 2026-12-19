@@ -43,6 +43,7 @@ import type { AvailableCardCatalog } from "../src/tools/draw/character-cards.ts"
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../src/tools/draw/backends/types.ts";
 import type { BypassPayload } from "../src/qq/bypass.ts";
 import { ComfyExecutionFailed, evictStaticRefImages, uploadStaticRefImage, type ExecOpts, type Graph } from "../src/tools/draw/engine.ts";
+import { renderPromptTemplate } from "../src/tools/draw/backends/anima-primitives.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 import { OutboundEntry, type OutboundPayload } from "../src/tools/say-shared.ts";
 import { OutboxDoc } from "../src/store.ts";
@@ -1484,7 +1485,7 @@ test("主鱼 draw 双槽端到端：description 随 11 键参数进入内核—�
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
   const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
-  const { anima38bQ35Backend } = await import("../src/tools/draw/backends/anima3.8b-q35/index.ts");
+  const { anima38bQ35Backend, Q35_POSITIVE_TEMPLATE } = await import("../src/tools/draw/backends/anima3.8b-q35/index.ts");
   const { anima2bV30Backend } = await import("../src/tools/draw/backends/anima2b-v30/index.ts");
   const capturedGraphs: Graph[] = [];
   const conv = "conv-description-e2e";
@@ -1547,9 +1548,10 @@ test("主鱼 draw 双槽端到端：description 随 11 键参数进入内核—�
   assert.match(q35.output[0]!.text, /^gen\/.*\.png/);
   const gq = capturedGraphs[1]!;
   assert.equal(gq["1"]?.inputs.unet_name, "DeltaMix 3.8 1.1 V6.safetensors");
+  // 节点 7 = single.json 自身正向模板渲染 <tag 区>, Description: <description>（期望值由导出模板经渲染内核推导，不写死任何画质词）
   assert.equal(
     gq["7"]?.inputs.prompt,
-    "masterpiece, best quality, absurdres, 1girl, solo, beach, Description: Waves roll in.",
+    renderPromptTemplate(Q35_POSITIVE_TEMPLATE, ["1girl, solo, beach, Description: Waves roll in."]),
   );
 
   // 3. 热切纯 tag 底模（oneObsessionAnima_v30）：description 被硬闸拒收并给英文自纠，不计 submitted、不出图

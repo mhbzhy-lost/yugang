@@ -37,7 +37,7 @@
       "model": ["4", 0],
       "native_clip": ["2", 0],
       "qwen35_clip": ["2", 1],
-      "prompt": "masterpiece, best quality, absurdres, {{PROMPT}}"
+      "prompt": "{{PROMPT}}"
     }
   },
   "8": {

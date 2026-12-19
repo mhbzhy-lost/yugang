@@ -6,7 +6,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 import { execGraph, type Graph } from "../src/tools/draw/engine.ts";
-import { calcRemoteFaceMaxArea, fitFastBaseSize } from "../src/tools/draw/backends/anima-primitives.ts";
+import {
+  extractPromptSlotParts,
+  PROMPT_SLOT,
+  calcRemoteFaceMaxArea,
+  fitFastBaseSize,
+  renderNegativeTemplate,
+  renderPromptTemplate,
+} from "../src/tools/draw/backends/anima-primitives.ts";
 import { ANIMA38B_RATIO_SIZES } from "../src/tools/draw/backends/anima3.8b/index.ts";
 import {
   Q35_NEGATIVE_BASELINE,
@@ -28,7 +35,27 @@ const DIR = join(ROOT, "src", "tools", "draw", "backends", "anima3.8b-q35");
 const Q35_UNET = "DeltaMix 3.8 1.1 V6.safetensors";
 const REF = `yugang-ref-${"c".repeat(36)}.png`;
 const ROLE = { inject: "claude_girl, orange hair, 1girl", lora: { file: "claude_girl_anima_lora_clean.safetensors", weight: 0.8 } } as const;
-const POS_HEAD = "masterpiece, best quality, absurdres";
+/**
+ * 正负词唯一事实源 = 各档工作流 JSON 的节点 7 / 8 `inputs.prompt`（三档互不要求一致）：期望值一律由该档 JSON 文本经渲染内核推导，
+ * 本文件不写死任何画质词 / 负向词——以后调任意一档或三档的正负词只改对应 single*.json，零 TS / 零测试改动。
+ */
+const TEMPLATES = { fast: load("single-fast.json"), single: load("single.json"), hd: load("single-hd.json") } as const;
+const posOf = (tier: keyof typeof TEMPLATES, body: string): string => renderPromptTemplate(String(TEMPLATES[tier]["7"]!.inputs.prompt), [body]);
+const negOf = (tier: keyof typeof TEMPLATES, extra?: string): string => renderNegativeTemplate(String(TEMPLATES[tier]["8"]!.inputs.prompt), { neg: extra });
+/** 缺省档 = single（single 与非 fast 非 hd 的 ref 都克隆 single.json）；fast / hd 各以其自身 JSON 为准。 */
+const pos = (body: string): string => posOf("single", body);
+const neg = (extra?: string): string => negOf("single", extra);
+const posFast = (body: string): string => posOf("fast", body);
+const posHd = (body: string): string => posOf("hd", body);
+const negFast = (): string => negOf("fast");
+/** 从已渲染文本剥掉该档模板的前缀 / 后缀得到纯 tag 区（双槽断言复用；模板无前后缀时原样返回）。 */
+const tagBodyOf = (tier: keyof typeof TEMPLATES, rendered: string): string => {
+  const { prefix, suffix } = extractPromptSlotParts(String(TEMPLATES[tier]["7"]!.inputs.prompt));
+  let body = rendered;
+  if (prefix && body.startsWith(`${prefix}, `)) body = body.slice(prefix.length + 2);
+  if (suffix && body.endsWith(`, ${suffix}`)) body = body.slice(0, -(suffix.length + 2));
+  return body;
+};
 const BANNED_TYPES = [
   "AnimaFirstBlockCache",
   "HaDeSAnimaAttentionGuidance",
@@ -112,7 +139,7 @@ test("登记：anima3.8b-q35 进入 DRAW_BACKEND_IDS / CONFIGURABLE / registry /
   assert.doesNotThrow(() => anima38bQ35Backend.validateStartup());
 });
 
-test("静态三份 JSON 契约：编码链 / 正负词三档一致（inputs.prompt）；fast 912×1216 + 32/12 步 + 1.2× 无修脸；single 1200×1600 + 40/20 步 + 1.4× + 修脸；hd 追加 95–97 且不挂 Sage", () => {
+test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.prompt，正负词以各档 JSON 为准、三档互不要求一致）；fast 912×1216 + 32/12 步 + 1.2× 无修脸；single 1200×1600 + 40/20 步 + 1.4× + 修脸；hd 追加 95–97 且不挂 Sage", () => {
   assert.deepEqual(readdirSync(DIR).filter((f) => f.endsWith(".json")).sort(), ["single-fast.json", "single-hd.json", "single.json"]);
   assert.doesNotThrow(() => validateAnimaQ35Templates());
   const fast = load("single-fast.json");
@@ -141,23 +168,20 @@ test("静态三份 JSON 契约：编码链 / 正负词三档一致（inputs.prom
         raw_emit: false,
       },
     });
-    for (const [id, prompt] of [["7", Q35_POSITIVE_TEMPLATE], ["8", Q35_NEGATIVE_BASELINE]] as const) {
+    // 正负词以该档 JSON 为唯一事实源：这里只守连线与文本键契约，不比对任何字面量
+    for (const id of ["7", "8"]) {
       assert.deepEqual(g[id], {
         class_type: "AnimaQ35V3Prompt",
-        inputs: { model: ["4", 0], native_clip: ["2", 0], qwen35_clip: ["2", 1], prompt },
+        inputs: { model: ["4", 0], native_clip: ["2", 0], qwen35_clip: ["2", 1], prompt: g[id]?.inputs.prompt },
       }, `${label} 节点 ${id}`);
       assert.equal(g[id]?.inputs.text, undefined, `${label} 节点 ${id} AnimaQ35V3Prompt 文本键必须是 inputs.prompt`);
+      assert.equal(typeof g[id]?.inputs.prompt, "string", `${label} 节点 ${id} inputs.prompt 必须是字符串`);
     }
-    assert.equal(Q35_POSITIVE_TEMPLATE, `${POS_HEAD}, {{PROMPT}}`);
-    assert.equal(
-      Q35_NEGATIVE_BASELINE,
-      "worst quality, low quality, score_1, score_2, score_3, pubic hair",
-    );
-    // 极简提示词基线：正向去掉 `detailed, delicated, illustration, official art`，负向去掉 `shiny skin, lips, 3d, mature female, adult female, monochrome`，
-    // 细节留给底模自由发挥；三档正负词保持一致
-    assert.doesNotMatch(Q35_POSITIVE_TEMPLATE, /detailed|delicated|illustration|official art/);
-    assert.doesNotMatch(Q35_NEGATIVE_BASELINE, /shiny skin|lips|3d|mature female|adult female|monochrome/);
-    assert.ok(Q35_NEGATIVE_BASELINE.endsWith("score_3, pubic hair"));
+    assert.ok(String(g["7"]!.inputs.prompt).includes(PROMPT_SLOT), `${label} 节点 7 正向必须含 ${PROMPT_SLOT} 槽位`);
+    assert.ok(!String(g["8"]!.inputs.prompt).includes(PROMPT_SLOT), `${label} 节点 8 负向不得含 ${PROMPT_SLOT}`);
+    // 导出常量直接派生自 single.json（零 TS 字面量）；fast / hd 各以其自身 JSON 为准
+    assert.equal(Q35_POSITIVE_TEMPLATE, String(load("single.json")["7"]!.inputs.prompt));
+    assert.equal(Q35_NEGATIVE_BASELINE, String(load("single.json")["8"]!.inputs.prompt));
     // 采样：Stage 1 / Stage 2a 共用 7 / 8 条件；model 源 hd 直连 4，其余经 901 Sage
     const modelSrc = variant.hd ? ["4", 0] : ["901", 0];
     assert.deepEqual(g["11"]!.inputs, {
@@ -249,8 +273,8 @@ test("运行时 fast：画布按 912×1216 面积等比压缩（fitFastBaseSize�
   assert.deepEqual(g["901"], { class_type: "PatchSageAttention", inputs: { model: ["4", 0], backend: "sage" } });
   for (const id of ["213", "211", "210", "902", "38", "95", "96", "97", "310"]) assert.equal(g[id], undefined, `fast 不得含 ${id}`);
   assert.deepEqual(g["9"], { class_type: "PreviewImage", inputs: { images: ["28", 0] } });
-  assert.equal(g["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile`);
-  assert.equal(g["8"]!.inputs.prompt, Q35_NEGATIVE_BASELINE);
+  assert.equal(g["7"]!.inputs.prompt, posFast("1girl, solo, smile"), "fast 以 single-fast.json 自身模板渲染");
+  assert.equal(g["8"]!.inputs.prompt, negFast(), "fast 负向以 single-fast.json 自身基线为准");
   // 其余画幅同样按 912×1216 面积等比 16 对齐压缩（只缩不放）
   for (const [ratio, [w, h]] of Object.entries(RATIO_SIZES)) {
     const r = anima38bQ35Backend.buildGraph({ mode: "fast", fast: true, hd: false, prompt: "1girl", width: w, height: h, seed: 1 }).graph;
@@ -286,7 +310,7 @@ test("运行时 single / hd：V8 1200×1600 原分辨率、Stage 2a 按 V8 动�
   assert.equal(g["213"]!.inputs.denoise, 0.34);
   assert.equal(g["211"]!.inputs.max_value, 602112);
   assert.deepEqual(g["38"]!.inputs.images, ["213", 0]);
-  assert.equal(g["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile`);
+  assert.equal(g["7"]!.inputs.prompt, pos("1girl, solo, smile"));
   for (const id of ["9", "95", "96", "97", "902", "310"]) assert.equal(g[id], undefined, `single 不得含 ${id}`);
 
   // 长边超限的画幅按 V8 同一 pickStage2aScaleByLongEdge 降到 1.3× / 1.2×，修脸面积同步换算
@@ -331,7 +355,7 @@ test("运行时 ref：LoadImage → ImageScale(目标画布) → VAEEncode 替�
   assert.equal(ref.graph["11"]!.inputs.denoise, 0.45);
   assert.equal(ref.graph["11"]!.inputs.steps, 40);
   assert.deepEqual(ref.graph["9"], { class_type: "PreviewImage", inputs: { images: ["213", 0] } });
-  assert.equal(ref.graph["7"]!.inputs.prompt, `${POS_HEAD}, red dress`, "ref 不自动补 1girl, solo");
+  assert.equal(ref.graph["7"]!.inputs.prompt, pos("red dress"), "ref 不自动补 1girl, solo");
   const strong = anima38bQ35Backend.buildGraph({ mode: "ref", fast: false, hd: false, prompt: "red dress", width: 1200, height: 1600, refInputName: REF, refStrength: 0.75 });
   assert.equal(strong.graph["11"]!.inputs.denoise, 0.75);
   assert.throws(
@@ -385,7 +409,7 @@ test("运行时 role LoRA：1 → 310 DeltaMixQ35LoraLoader → 4 Attach →（f
   assert.deepEqual(single["7"]!.inputs.model, ["4", 0]);
   assert.deepEqual(single["8"]!.inputs.model, ["4", 0]);
   assert.deepEqual(samplerModels(single), { "11": ["901", 0], "27": ["901", 0], "213": ["901", 0] });
-  assert.equal(single["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile, claude_girl, orange hair`, "inject 中的 1girl 被剥离");
+  assert.equal(single["7"]!.inputs.prompt, pos("1girl, solo, smile, claude_girl, orange hair"), "inject 中的 1girl 被剥离");
 
   // hd 带 LoRA：310 → 4 → 采样器直连 4，仍无 901
   const hd = anima38bQ35Backend.buildGraph({ ...base, hd: true, role: ROLE }).graph;
@@ -404,11 +428,11 @@ test("运行时 role LoRA：1 → 310 DeltaMixQ35LoraLoader → 4 Attach →（f
   const injectOnly = anima38bQ35Backend.buildGraph({ ...base, hd: false, role: { inject: "claude_girl, orange hair" } }).graph;
   assert.equal(injectOnly["310"], undefined);
   assert.deepEqual(injectOnly["4"]!.inputs.model, ["1", 0]);
-  assert.ok(String(injectOnly["7"]!.inputs.prompt).endsWith("claude_girl, orange hair"));
+  assert.equal(injectOnly["7"]!.inputs.prompt, pos("1girl, solo, smile, claude_girl, orange hair"), "无 LoRA 的 role 只注入 inject 词、紧跟主体计数词");
 
   // 多主体：roleInject 插在人数词之后
   const multi = anima38bQ35Backend.buildGraph({ ...base, hd: false, prompt: "2girls, smile", role: ROLE }).graph;
-  assert.equal(multi["7"]!.inputs.prompt, `${POS_HEAD}, 2girls, claude_girl, orange hair, smile`);
+  assert.equal(multi["7"]!.inputs.prompt, pos("2girls, claude_girl, orange hair, smile"));
 
   // 非法 LoRA（文件名 / 权重）直接拒绝
   assert.throws(() => anima38bQ35Backend.buildGraph({ ...base, hd: false, role: { inject: "x", lora: { file: "bad", weight: 0.8 } } }), /invalid single role/);
@@ -417,8 +441,8 @@ test("运行时 role LoRA：1 → 310 DeltaMixQ35LoraLoader → 4 Attach →（f
 
 test("正负向槽位：pos 追加在正向末尾、neg 追加在负向基线之后、promptProfile 覆盖前缀 / 负向基线 / 剥 score_*；非整数画布拒绝", () => {
   const g = anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, smile", width: 1200, height: 1600, pos: "sunset", neg: "extra_bad" }).graph;
-  assert.equal(g["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, smile, sunset`);
-  assert.equal(g["8"]!.inputs.prompt, `${Q35_NEGATIVE_BASELINE}, extra_bad`);
+  assert.equal(g["7"]!.inputs.prompt, pos("1girl, smile, sunset"), "pos 直通词追加在正向末尾");
+  assert.equal(g["8"]!.inputs.prompt, neg("extra_bad"), "neg 直通词追加在该档负向基线之后");
   const p = anima38bQ35Backend.buildGraph({
     mode: "fast", fast: true, hd: false, prompt: "1girl, score_8, smile", width: 1200, height: 1600,
     promptProfile: { qualityPrefix: "masterpiece", styleSuffix: "anime", negativeBaseline: "custom_neg, score_4", stripScoreTags: true },
@@ -443,7 +467,7 @@ test("双槽登记：anima3.8b-q35 是唯一以字面 `, Description: ` 分隔 t
   assert.equal(resolveDrawModel("DeltaMix 3.8B Q35 V6")?.backendId, DESCRIPTION_SEPARATOR_BACKEND_IDS[0]);
 });
 
-test("双槽（prompt + description）：buildDrawGraph 把 description 独立透传给 anima3.8b-q35，节点 7 精确为 <质量词>, <tag 区>, Description: <description>；single / fast / hd / ref 一致", () => {
+test("双槽（prompt + description）：buildDrawGraph 把 description 独立透传给 anima3.8b-q35，节点 7 精确为 <该档 JSON 正向模板>(<tag 区>, Description: <description>)；single / fast / hd / ref 各以其自身模板渲染", () => {
   // single：prompt 纯 tag + description → 两槽各就各位（description 不经句号拼进 prompt）
   const resolved = resolveDrawRequest({ prompt: "1girl, solo, beach", description: Q35_DESC, model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS);
   assert.equal(resolved.backend.id, "anima3.8b-q35");
@@ -451,38 +475,38 @@ test("双槽（prompt + description）：buildDrawGraph 把 description 独立�
   assert.equal(resolved.description, Q35_DESC, "resolved.description 原样保留，由 buildDrawGraph 透传给后端");
   const single = buildDrawGraph(resolved).graph;
   assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(single, SINGLE));
-  assert.equal(single["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: ${Q35_DESC}`);
-  assert.equal(single["8"]!.inputs.prompt, Q35_NEGATIVE_BASELINE, "负向词不受双槽影响");
+  assert.equal(single["7"]!.inputs.prompt, pos(`1girl, solo, beach, Description: ${Q35_DESC}`));
+  assert.equal(single["8"]!.inputs.prompt, neg(), "负向词不受双槽影响");
   // fast / hd：同一拼接
   const fast = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach", description: "Waves roll in.", model: "DeltaMix 3.8B Q35 V6", fast: true }, PREPARE_OPTS)).graph;
   assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(fast, FAST));
-  assert.equal(fast["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
+  assert.equal(fast["7"]!.inputs.prompt, posFast("1girl, solo, beach, Description: Waves roll in."));
   const hd = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach", description: "Waves roll in.", model: "DeltaMix 3.8B Q35 V6", hd: true }, PREPARE_OPTS)).graph;
   assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(hd, HD));
-  assert.equal(hd["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
+  assert.equal(hd["7"]!.inputs.prompt, posHd("1girl, solo, beach, Description: Waves roll in."));
   // ref：refInputName 只在锁内注入，这里直调后端
   const ref = anima38bQ35Backend.buildGraph({ mode: "ref", fast: false, hd: false, prompt: "1girl, solo, beach", description: "Waves roll in.", width: 1200, height: 1600, refInputName: REF }).graph;
   assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(ref, SINGLE));
-  assert.equal(ref["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
+  assert.equal(ref["7"]!.inputs.prompt, pos("1girl, solo, beach, Description: Waves roll in."));
   // 无人数词：`1girl, solo` 自动前缀只补进 tag 区，绝不污染 description
   const noCount = buildDrawGraph(resolveDrawRequest({ prompt: "beach, sunset", description: "Waves roll in.", model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS)).graph;
-  assert.equal(noCount["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, sunset, Description: Waves roll in.`);
+  assert.equal(noCount["7"]!.inputs.prompt, pos("1girl, solo, beach, sunset, Description: Waves roll in."));
   // tag 区末尾多余的 . / , 清掉再衔接
   const messy = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach.,", description: "Waves roll in.", model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS)).graph;
-  assert.equal(messy["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
+  assert.equal(messy["7"]!.inputs.prompt, pos("1girl, solo, beach, Description: Waves roll in."));
 });
 
 test("双槽 + role LoRA：inject 始终落在 Description: 之前的 tag 区（单人 / 多主体 / fast / hd / 真实角色 key 全链路），绝不拼到自然语言段落之后", () => {
   const base = { mode: "single" as const, fast: false, hd: false, width: 1200, height: 1600, description: Q35_DESC };
   const single = anima38bQ35Backend.buildGraph({ ...base, prompt: "1girl, solo, smile", role: ROLE }).graph;
-  assert.equal(single["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile, claude_girl, orange hair, Description: ${Q35_DESC}`);
+  assert.equal(single["7"]!.inputs.prompt, pos(`1girl, solo, smile, claude_girl, orange hair, Description: ${Q35_DESC}`));
   // 多主体：roleInject 插在人数词之后，仍远在 Description: 之前
   const multi = anima38bQ35Backend.buildGraph({ ...base, prompt: "2girls, smile", role: ROLE }).graph;
-  assert.equal(multi["7"]!.inputs.prompt, `${POS_HEAD}, 2girls, claude_girl, orange hair, smile, Description: ${Q35_DESC}`);
+  assert.equal(multi["7"]!.inputs.prompt, pos(`2girls, claude_girl, orange hair, smile, Description: ${Q35_DESC}`));
   const fast = anima38bQ35Backend.buildGraph({ ...base, mode: "fast", fast: true, prompt: "1girl, solo, smile", role: ROLE }).graph;
-  assert.equal(fast["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile, claude_girl, orange hair, Description: ${Q35_DESC}`);
+  assert.equal(fast["7"]!.inputs.prompt, posFast(`1girl, solo, smile, claude_girl, orange hair, Description: ${Q35_DESC}`));
   const hd = anima38bQ35Backend.buildGraph({ ...base, hd: true, prompt: "1girl, solo, smile", role: ROLE }).graph;
-  assert.equal(hd["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile, claude_girl, orange hair, Description: ${Q35_DESC}`);
+  assert.equal(hd["7"]!.inputs.prompt, posHd(`1girl, solo, smile, claude_girl, orange hair, Description: ${Q35_DESC}`));
   for (const g of [single, multi, fast, hd]) {
     const text = String(g["7"]!.inputs.prompt);
     assert.ok(text.indexOf("claude_girl, orange hair") < text.indexOf("Description:"), `role.inject 必须在 Description: 之前：${text}`);
@@ -492,8 +516,12 @@ test("双槽 + role LoRA：inject 始终落在 Description: 之前的 tag 区（
   const withDesc = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, smile", description: Q35_DESC, model: "DeltaMix 3.8B Q35 V6", character: "yuuka_gym", clothes: true }, PREPARE_OPTS)).graph;
   const withoutDesc = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, smile", model: "DeltaMix 3.8B Q35 V6", character: "yuuka_gym", clothes: true }, PREPARE_OPTS)).graph;
   const tagArea = String(withoutDesc["7"]!.inputs.prompt);
-  assert.ok(tagArea.startsWith(`${POS_HEAD}, 1girl, solo, smile, black halo, mechanical halo`), `角色 inject 应紧跟在 tag 区：${tagArea}`);
-  assert.equal(String(withDesc["7"]!.inputs.prompt), `${tagArea}, Description: ${Q35_DESC}`);
+  assert.ok(tagBodyOf("single", tagArea).startsWith("1girl, solo, smile, black halo, mechanical halo"), `角色 inject 应紧跟在 tag 区：${tagArea}`);
+  assert.equal(
+    String(withDesc["7"]!.inputs.prompt),
+    pos(`${tagBodyOf("single", tagArea)}, Description: ${Q35_DESC}`),
+    "有 description 时 Description: 紧跟含 role.inject（真实角色展开）的 tag 区",
+  );
   // 角色触发词确实在 tag 区内（而非被挤到 Description 之后）
   assert.doesNotMatch(tagArea, /Description:/);
   assert.equal(String(withDesc["7"]!.inputs.prompt).indexOf("mechanical halo") < String(withDesc["7"]!.inputs.prompt).indexOf("Description:"), true);
@@ -504,48 +532,48 @@ test("双槽去重与清理：description 误写 Description: 前缀不出现双
   const direct = anima38bQ35Backend.buildGraph({
  mode: "single", fast: false, hd: false, prompt: "1girl, solo, beach.,", description: "Description: On a sunlit beach.", width: 1200, height: 1600, pos: "sunset",
   }).graph;
-  assert.equal(direct["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, sunset, Description: On a sunlit beach.`);
+  assert.equal(direct["7"]!.inputs.prompt, pos("1girl, solo, beach, sunset, Description: On a sunlit beach."));
   // prepare 层：大小写 / 冒号两侧空白的前缀同样剥掉
   for (const prefix of ["Description: ", "description: ", "DESCRIPTION : ", "Description:Description: "]) {
     const resolved = resolveDrawRequest({ prompt: "1girl, solo, beach", description: `${prefix}On a sunlit beach.`, model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS);
     const text = String(buildDrawGraph(resolved).graph["7"]!.inputs.prompt);
-    assert.equal(text, `${POS_HEAD}, 1girl, solo, beach, Description: On a sunlit beach.`, `前缀 ${JSON.stringify(prefix)} 应去重`);
+    assert.equal(text, pos("1girl, solo, beach, Description: On a sunlit beach."), `前缀 ${JSON.stringify(prefix)} 应去重`);
   }
   // 只写了个前缀的 description 视为没传：保持单槽、pos 仍追加在末尾
   const blank = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach", description: "Description:", model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS)).graph;
-  assert.equal(blank["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach`);
+  assert.equal(blank["7"]!.inputs.prompt, pos("1girl, solo, beach"));
   const blankPos = anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, solo, beach", description: "Description: ", width: 1200, height: 1600, pos: "sunset" }).graph;
-  assert.equal(blankPos["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, sunset`);
+  assert.equal(blankPos["7"]!.inputs.prompt, pos("1girl, solo, beach, sunset"));
 });
 
 test("单字段兜底：prompt 自带 `<tag>. <英文句子>` 时机械改写为 `<tag>, Description: <句子>`；纯 tag / 小数 / 省略号 / 已含 Description: 不误切", () => {
   const p7 = (prompt: string, extra: Record<string, unknown> = {}): string =>
     String(buildDrawGraph(resolveDrawRequest({ prompt, model: "DeltaMix 3.8B Q35 V6", ...extra }, PREPARE_OPTS)).graph["7"]!.inputs.prompt);
   // 旧单字段写法（句号切入自然语言）→ 机械改写为字面 Description: 槽
-  assert.equal(p7("1girl, solo, beach. On a sunlit beach, a girl smiles."), `${POS_HEAD}, 1girl, solo, beach, Description: On a sunlit beach, a girl smiles.`);
+  assert.equal(p7("1girl, solo, beach. On a sunlit beach, a girl smiles."), pos("1girl, solo, beach, Description: On a sunlit beach, a girl smiles."));
   assert.equal(
     p7("1girl, solo, looking back, falling petals, sunlight, backlighting. A girl with long black hair stands under a cherry tree."),
-    `${POS_HEAD}, 1girl, solo, looking back, falling petals, sunlight, backlighting, Description: A girl with long black hair stands under a cherry tree.`,
+    pos("1girl, solo, looking back, falling petals, sunlight, backlighting, Description: A girl with long black hair stands under a cherry tree."),
   );
   // 只改写首个句号：自然语言段落内部其余句号原样保留
-  assert.equal(p7("1girl, solo, beach. Waves roll in. The girl smiles."), `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in. The girl smiles.`);
+  assert.equal(p7("1girl, solo, beach. Waves roll in. The girl smiles."), pos("1girl, solo, beach, Description: Waves roll in. The girl smiles."));
   // 纯 tag：原样
-  assert.equal(p7("1girl, solo, beach"), `${POS_HEAD}, 1girl, solo, beach`);
+  assert.equal(p7("1girl, solo, beach"), pos("1girl, solo, beach"));
   // 小数（1.5 / 权重 :0.5 / 版本号 v1.2）与省略号不误切
-  assert.equal(p7("1girl, solo, 1.5, beach..."), `${POS_HEAD}, 1girl, solo, 1.5, beach...`);
-  assert.equal(p7("1girl, (flat colors:0.5), v1.2, beach"), `${POS_HEAD}, 1girl, (flat colors:0.5), v1.2, beach`);
-  assert.equal(p7("1girl, solo..."), `${POS_HEAD}, 1girl, solo...`);
+  assert.equal(p7("1girl, solo, 1.5, beach..."), pos("1girl, solo, 1.5, beach..."));
+  assert.equal(p7("1girl, (flat colors:0.5), v1.2, beach"), pos("1girl, (flat colors:0.5), v1.2, beach"));
+  assert.equal(p7("1girl, solo..."), pos("1girl, solo..."));
   // 句号后不是「空白 + 英文字母」不算句子边界（域名 / 无空格缩写）
-  assert.equal(p7("1girl, solo, foo.bar, beach"), `${POS_HEAD}, 1girl, solo, foo.bar, beach`);
+  assert.equal(p7("1girl, solo, foo.bar, beach"), pos("1girl, solo, foo.bar, beach"));
   // 已自带 Description: → 保持原样，不再改写
-  assert.equal(p7("1girl, solo, beach, Description: On a sunlit beach."), `${POS_HEAD}, 1girl, solo, beach, Description: On a sunlit beach.`);
+  assert.equal(p7("1girl, solo, beach, Description: On a sunlit beach."), pos("1girl, solo, beach, Description: On a sunlit beach."));
   // 兜底与显式 description 同一条链路：显式优先，prompt 里的旧句号写法不再二次拆分（仅末尾标点清掉再衔接）
-  assert.equal(p7("1girl, solo, beach. Waves roll in.", { description: Q35_DESC }), `${POS_HEAD}, 1girl, solo, beach. Waves roll in, Description: ${Q35_DESC}`);
+  assert.equal(p7("1girl, solo, beach. Waves roll in.", { description: Q35_DESC }), pos(`1girl, solo, beach. Waves roll in, Description: ${Q35_DESC}`));
   // fast 档同样兜底
-  assert.equal(p7("1girl, solo, beach. Waves roll in.", { fast: true }), `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
+  assert.equal(p7("1girl, solo, beach. Waves roll in.", { fast: true }), posFast("1girl, solo, beach, Description: Waves roll in."));
 });
 
-test("反向：multi / style 明确 throw；模板篡改（挂 902 / 101 / 98 / LoRA、hd 挂 Sage、fast 挂修脸、改步数 / 倍率 / 分辨率 / 正负词 / 文本键 / model 链）即契约失败", () => {
+test("反向：multi / style 明确 throw；模板篡改（挂 902 / 101 / 98 / LoRA、hd 挂 Sage、fast 挂修脸、改步数 / 倍率 / 分辨率 / 节点 7 / 8 占位符契约 / 文本键 / model 链）即契约失败，而任意改词不触发契约", () => {
   const base = { prompt: "1girl", width: 1200, height: 1600 } as const;
   assert.throws(
     () => anima38bQ35Backend.buildGraph({ ...base, mode: "multi", fast: false, hd: false, parts: [{ text: "a" }, { text: "b" }] }),
@@ -582,9 +610,12 @@ test("反向：multi / style 明确 throw；模板篡改（挂 902 / 101 / 98 / 
   tamper(fast, FAST, (c) => { c["23"]!.inputs.scale_by = 0.35; }, /node 23\.scale_by must be 0\.3/, "fast Stage 2a 倍率");
   tamper(fast, FAST, (c) => { c["10"]!.inputs.width = 832; c["10"]!.inputs.height = 1104; }, /node 10\.width must be 912/, "fast 分辨率不得回退 832×1104");
   tamper(single, SINGLE, (c) => { c["10"]!.inputs.width = 912; c["10"]!.inputs.height = 1216; }, /node 10\.width must be 1200/, "single 必须是 V8 1200×1600");
-  tamper(single, SINGLE, (c) => { c["7"]!.inputs.prompt = "masterpiece, {{PROMPT}}"; }, /node 7\.prompt must be/, "single 正向模板漂移");
-  tamper(single, SINGLE, (c) => { c["7"]!.inputs.text = c["7"]!.inputs.prompt; delete c["7"]!.inputs.prompt; }, /node 7\.prompt must be/, "文本键必须是 inputs.prompt");
-  tamper(fast, FAST, (c) => { c["8"]!.inputs.prompt = "low quality"; }, /node 8\.prompt must be/, "fast 负向基线漂移");
+  tamper(single, SINGLE, (c) => { c["7"]!.inputs.prompt = "no slot"; }, /node 7\.prompt must be a non-empty string containing/, "节点 7 正向缺 {{PROMPT}} 槽位");
+  tamper(single, SINGLE, (c) => { c["7"]!.inputs.prompt = ""; }, /node 7\.prompt must be a non-empty string containing/, "节点 7 正向不得为空");
+  tamper(single, SINGLE, (c) => { c["7"]!.inputs.prompt = "{{PROMPT}}, {{LAYOUT_PROMPT}}"; }, /node 7\.prompt must not contain/, "节点 7 正向不得含 {{LAYOUT_PROMPT}}");
+  tamper(single, SINGLE, (c) => { c["7"]!.inputs.text = c["7"]!.inputs.prompt; delete c["7"]!.inputs.prompt; }, /node 7 text key must be inputs\.prompt/, "文本键必须是 inputs.prompt");
+  tamper(fast, FAST, (c) => { c["8"]!.inputs.prompt = `x ${PROMPT_SLOT}`; }, /node 8\.prompt must not contain/, "节点 8 负向不得含 {{PROMPT}}");
+  tamper(fast, FAST, (c) => { c["8"]!.inputs.prompt = 5; }, /node 8\.prompt must be a string/, "节点 8 负向必须是字符串");
   tamper(single, SINGLE, (c) => { c["213"]!.inputs.model = ["4", 0]; }, /node 213\.model must be/, "single 修脸必须接 901");
   tamper(single, SINGLE, (c) => { c["213"]!.inputs.denoise = 0.5; }, /node 213\.denoise must be 0\.34/, "修脸 denoise 红线");
   tamper(single, SINGLE, (c) => { c["27"]!.inputs.denoise = 0.45; }, /node 27\.denoise must be 0\.32/, "Stage 2a denoise 红线");
@@ -599,6 +630,16 @@ test("反向：multi / style 明确 throw；模板篡改（挂 902 / 101 / 98 / 
   tamper(single, SINGLE, (c) => { c["72"] = { class_type: "KSampler", inputs: { ...c["27"]!.inputs, denoise: 0.3 } }; }, /exactly two KSamplers/, "第三个 KSampler");
   tamper(single, SINGLE, (c) => { c["213"]!.inputs.positive = ["999", 0]; }, /node 213\.positive must be/, "断链");
 
+  // 调词不触发契约：任意一档改成任意合法正负词（含前缀 / 后缀 / 空负向）只改该档 JSON，校验只看结构、零 TS / 零测试改动
+  for (const [file, variant] of [["single-fast.json", FAST], ["single.json", SINGLE], ["single-hd.json", HD]] as const) {
+    for (const [positive, negative] of [["head, {{PROMPT}}, tail", "neg a, neg b"], ["{{PROMPT}}", ""], ["{{PROMPT}}, ", "neg"]] as const) {
+      const retuned = load(file);
+      retuned["7"]!.inputs.prompt = positive;
+      retuned["8"]!.inputs.prompt = negative;
+      assert.doesNotThrow(() => validateAnimaQ35Template(retuned, variant), `${file} 调词 ${JSON.stringify([positive, negative])} 不得触发契约失败`);
+    }
+  }
+
   // 运行时不变量同样拦截漂移
   const drifted = structuredClone(anima38bQ35Backend.buildGraph({ ...base, mode: "single", fast: false, hd: false }).graph);
   drifted["902"] = { class_type: "AnimaFirstBlockCache", inputs: { model: ["901", 0] } };
@@ -607,7 +648,7 @@ test("反向：multi / style 明确 throw；模板篡改（挂 902 / 101 / 98 / 
   bypass["11"]!.inputs.model = ["4", 0];
   assert.throws(() => validateAnimaQ35RuntimeInvariants(bypass, SINGLE), /node 11 KSampler\.model must take 901 output/);
   const leaked = structuredClone(anima38bQ35Backend.buildGraph({ ...base, mode: "single", fast: false, hd: false }).graph);
-  leaked["7"]!.inputs.prompt = "masterpiece, {{PROMPT}}";
+  leaked["7"]!.inputs.prompt = `leaked, ${PROMPT_SLOT}`;
   assert.throws(() => validateAnimaQ35RuntimeInvariants(leaked, SINGLE), /node 7 leaks prompt slot/);
   const hdSage = structuredClone(anima38bQ35Backend.buildGraph({ ...base, mode: "single", fast: false, hd: true }).graph);
   hdSage["901"] = { class_type: "PatchSageAttention", inputs: { model: ["4", 0], backend: "sage" } };

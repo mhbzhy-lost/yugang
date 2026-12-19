@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { buildDrawGraph, resolveDrawRequest } from "../src/tools/draw/prepare.ts";
+import { renderPromptTemplate } from "../src/tools/draw/backends/anima-primitives.ts";
+import { Q35_POSITIVE_TEMPLATE } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import { listCharacters } from "../src/tools/characters.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
@@ -747,7 +749,7 @@ test("planLocalDraw 双槽：oneObsessionAnima_v30 传 description 首轮被硬�
   assert.equal(retryMsg.role, "user");
   assert.match(retryMsg.content, /Model "oneObsessionAnima_v30" only accepts pure comma-separated Danbooru tags\. Omit "description" and put only concise Danbooru tags in "prompt"\./);
 
-  // 2. DeltaMix 3.8B Q35 V6：description 一次通过（零自纠），节点 7 = <质量词>, <tag 区>, Description: <description>
+  // 2. DeltaMix 3.8B Q35 V6：description 一次通过（零自纠），节点 7 = single.json 自身正向模板渲染 <tag 区>, Description: <description>（不写死画质词）
   let q35Calls = 0;
   const rQ35 = await planLocalDraw({
     chatKey: "dual-q35",
@@ -766,7 +768,7 @@ test("planLocalDraw 双槽：oneObsessionAnima_v30 传 description 首轮被硬�
   assert.equal(rQ35.resolved.description, DESC);
   assert.equal(
     buildDrawGraph(rQ35.resolved).graph["7"]!.inputs.prompt,
-    `masterpiece, best quality, absurdres, 1girl, solo, beach, looking back, Description: ${DESC}`,
+    renderPromptTemplate(Q35_POSITIVE_TEMPLATE, [`1girl, solo, beach, looking back, Description: ${DESC}`]),
   );
 
   // 3. DeltaMix 3.8B V8 等自然语言底模：description 以 `. ` 并入 prompt（节点 7 inputs.text）

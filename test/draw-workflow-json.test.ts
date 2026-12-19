@@ -252,7 +252,8 @@ test("69 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
       }
     }
 
-    if (id !== "krea2") {
+    // anima3.8b-q35 允许按档位独立调正负词（每档 JSON 自身即完整事实源）：节点仍照常收齐做槽位守卫，但不做跨档正负词一致性断言
+    if (id !== "krea2" && id !== "anima3.8b-q35") {
       assert.equal(negatives.size, 1, `${id} 跨 JSON 负向基线发生漂移：${JSON.stringify([...negatives])}`);
       assert.equal(positivePrefixes.size, 1, `${id} 跨 JSON 正向质量前缀发生漂移：${JSON.stringify([...positivePrefixes])}`);
     }

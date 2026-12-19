@@ -13,9 +13,9 @@
  * 三档编码链完全一致（与用户 Web 调参输出逐字段一致）：1 UNETLoader（BF16）→ 2 AnimaQ35V3ClipLoader（qwen35_4b + Native 0.6 + q4b strong
  * + qwen_3_06b_base）→ 3 VAELoader（qwen_image_vae）→ 4 AnimaQ35V3Attach（anima_connector_only）→ 7 / 8 AnimaQ35V3Prompt（文本键为 `inputs.prompt`，
  * model 恒接 4）；fast / single 在 4 之后挂 901 PatchSageAttention（sage）供 11 / 27 / 213 采样；hd 直连 4。全档不挂 902 AnimaFirstBlockCache、
- * 不挂 101 HaDeS、不挂 ModelSamplingAuraFlow。三档正负词完全一致（极简提示词基线：正向只留 3 个质量词，负向不带画风 / 年龄拐杖 / 单色限制，
- * 细节留给底模自由发挥）：正向 `masterpiece, best quality, absurdres, {{PROMPT}}`，负向
- * `worst quality, low quality, score_1, score_2, score_3, pubic hair`。
+ * 不挂 101 HaDeS、不挂 ModelSamplingAuraFlow。正负向词同样以各档工作流 JSON 的节点 7 / 8 `inputs.prompt` 为唯一事实源（完整 WYSIWYG、可直接执行）：
+ * 本文件零字面量，`validateAnimaQ35Template` 只守结构契约（7 连线正确且非空含 `{{PROMPT}}`、不含 `{{LAYOUT_PROMPT}}`；8 连线正确且为不含
+ * `{{PROMPT}}` 的任意字符串），三档互不要求一致，调任意一档或三档的正负词只改对应 `single*.json`，零 TS / 零测试改动（改完重启生效）。
  *
  * 静态采样参数、加速节点与默认正负向槽位均以 JSON 为唯一事实源；本文件仅填充运行时变量（prompt / description 双槽 / seed / 尺寸 / LoRA / ref / pos / neg 直通词），
  * 严禁 import 其它后端目录。
@@ -61,10 +61,6 @@ const SINGLE_TEMPLATE = JSON.parse(readFileSync(new URL("./single.json", import.
 const SINGLE_HD_TEMPLATE = JSON.parse(readFileSync(new URL("./single-hd.json", import.meta.url)).toString("utf8")) as Graph;
 
 export const Q35_UNET_FILE = "DeltaMix 3.8 1.1 V6.safetensors";
-/** 三档通用正向模板（极简基线：只留 3 个质量词，不再前置 `detailed, delicated, illustration, official art`；JSON 节点 7 `inputs.prompt` 为唯一事实源，此处仅供契约校验）。 */
-export const Q35_POSITIVE_TEMPLATE = "masterpiece, best quality, absurdres, {{PROMPT}}";
-/** 三档通用负向基线（极简基线：不含 `3d, mature female, adult female, monochrome`；JSON 节点 8 `inputs.prompt` 为唯一事实源，此处仅供契约校验）。 */
-export const Q35_NEGATIVE_BASELINE = "worst quality, low quality, score_1, score_2, score_3, pubic hair";
 
 const UNET_NODE_ID = "1";
 const CLIP_NODE_ID = "2";
@@ -92,6 +88,13 @@ const FACE_RANGE_NODE_ID = "211";
 const FACE_DETAILER_NODE_ID = "213";
 const ROLE_LORA_NODE_ID = "310";
 const SAGE_ATTENTION_NODE_ID = "901";
+
+/**
+ * single.json 的正向模板 / 负向基线，直接派生自该工作流 JSON（仅供外部与单测引用；fast / hd 各以其自身 JSON 为准）。
+ * 本文件严禁出现任何具体画质词 / 负向词字面量：调词只改 JSON，零 TS 改动。
+ */
+export const Q35_POSITIVE_TEMPLATE = String(SINGLE_TEMPLATE[POSITIVE_NODE_ID]?.inputs.prompt);
+export const Q35_NEGATIVE_BASELINE = String(SINGLE_TEMPLATE[NEGATIVE_NODE_ID]?.inputs.prompt);
 
 const FAST_WIDTH = 912;
 const FAST_HEIGHT = 1216;
@@ -271,13 +274,24 @@ export function validateAnimaQ35Template(g: Graph, variant: AnimaQ35Variant, exp
     bridge_file: "",
     raw_emit: false,
   });
-  for (const [id, prompt] of [[POSITIVE_NODE_ID, Q35_POSITIVE_TEMPLATE], [NEGATIVE_NODE_ID, Q35_NEGATIVE_BASELINE]] as const) {
+  // 7 / 8 AnimaQ35V3Prompt 只守结构契约（具体正负词以各档 JSON 为唯一事实源，这里不比对任何字面量）：
+  // 连线恒为 model → 4、native_clip → 2[0]、qwen35_clip → 2[1]，文本键必须是 inputs.prompt；
+  // 正向（7）为非空字符串且含 {{PROMPT}}、不含 {{LAYOUT_PROMPT}}；负向（8）为任意字符串（允许空串）且不含 {{PROMPT}}
+  for (const [id, positive] of [[POSITIVE_NODE_ID, true], [NEGATIVE_NODE_ID, false]] as const) {
     expectInputs(g, name, id, "AnimaQ35V3Prompt", {
       model: [ATTACH_NODE_ID, 0],
       native_clip: [CLIP_NODE_ID, 0],
       qwen35_clip: [CLIP_NODE_ID, 1],
-      prompt,
     });
+    const prompt = g[id]!.inputs.prompt;
+    if (g[id]!.inputs.text !== undefined) throw mismatch(name, `node ${id} text key must be inputs.prompt`);
+    if (typeof prompt !== "string") throw mismatch(name, `node ${id}.prompt must be a string, got ${JSON.stringify(prompt)}`);
+    if (positive) {
+      if (prompt.length === 0 || !prompt.includes(PROMPT_SLOT)) throw mismatch(name, `node ${id}.prompt must be a non-empty string containing ${PROMPT_SLOT}`);
+      if (prompt.includes(LAYOUT_PROMPT_SLOT)) throw mismatch(name, `node ${id}.prompt must not contain ${LAYOUT_PROMPT_SLOT}`);
+    } else if (prompt.includes(PROMPT_SLOT)) {
+      throw mismatch(name, `node ${id}.prompt must not contain ${PROMPT_SLOT}`);
+    }
   }
 
   // 画布与采样
@@ -463,7 +477,7 @@ function descriptionTextOf(request: DrawBuildRequest): string {
 }
 
 /**
- * 正负向槽位渲染（`inputs.prompt`）：沿用 JSON 原模板（7 质量词 + {{PROMPT}}，8 固定负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。
+ * 正负向槽位渲染（`inputs.prompt`）：沿用当前克隆图里该档 JSON 自己的模板（7 含 {{PROMPT}} 的正向模板，8 负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。
  * 双槽：`request.description` 非空时 `Description: <description>` 是正文最后一段（`, ` 衔接，tag 区含 role.inject 在它之前），pos 直通词先并入 tag 区。
  */
 function renderTextSlots(g: Graph, request: DrawBuildRequest, body: readonly (string | undefined)[]): void {
