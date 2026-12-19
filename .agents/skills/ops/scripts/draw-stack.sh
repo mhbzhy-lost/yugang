@@ -21,6 +21,7 @@ find_connect() {
 
 CONNECT="$(find_connect)" || { echo "找不到 home-connect 的 connect.sh（可设置 HOME_CONNECT）" >&2; exit 1; }
 MAGNITUDE_MODEL="${DRAW_STACK_MAGNITUDE_MODEL:-local:export-q4_k_m:6ed055872c16}"
+MAGNITUDE_VRAM_MAX="${DRAW_STACK_MAGNITUDE_VRAM_MAX:-15GiB}"
 WARMUP_UNET="${DRAW_STACK_WARMUP_UNET:-DeltaMix 3.8B V8.safetensors}"
 
 run_linux() {
@@ -39,8 +40,10 @@ case "$CMD" in
       echo ""
       echo "=== MAGNITUDE ==="
       ~/.magnitude/bin/magnitude status 2>&1 | head -n 7 || echo "magnitude=down"
+      ~/.magnitude/bin/magnitude memory show 2>&1 || true
       echo "=== SHIM (8895) ==="
       systemctl is-active magnitude-openai-shim.service 2>/dev/null || echo "shim=inactive"
+      grep -E "^DEFAULT_MODEL" ~/magnitude_openai_shim.py 2>/dev/null || true
     '
     ;;
 
@@ -126,7 +129,7 @@ while True:
 PYEOF
       nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader
 
-      echo '[3/3] Ensuring Magnitude serve + shim (8895) and loading $MAGNITUDE_MODEL...'
+      echo '[3/3] Ensuring Magnitude serve, setting VRAM cap ($MAGNITUDE_VRAM_MAX), syncing shim (8895) & loading Q4 ($MAGNITUDE_MODEL)...'
       if ! ~/.magnitude/bin/magnitude status 2>&1 | grep -qE 'Runtime[[:space:]]+Ready'; then
         nohup env http_proxy=http://127.0.0.1:7897 https_proxy=http://127.0.0.1:7897 ~/.magnitude/bin/magnitude serve > /tmp/magnitude_serve.log 2>&1 < /dev/null &
         for i in \$(seq 1 20); do
@@ -137,7 +140,21 @@ PYEOF
           sleep 1
         done
       fi
-      sudo systemctl start magnitude-openai-shim.service 2>/dev/null || true
+      ~/.magnitude/bin/magnitude memory set --vram-max '$MAGNITUDE_VRAM_MAX'
+      SHIM_MODEL='$MAGNITUDE_MODEL' python3 - << 'PYSHIM'
+import os, pathlib, re
+p = pathlib.Path.home() / 'magnitude_openai_shim.py'
+if p.exists():
+    q = chr(34)
+    txt = p.read_text(encoding='utf-8')
+    pat = r'^DEFAULT_MODEL\s*=\s*' + q + r'[^' + q + r']*' + q
+    rep = 'DEFAULT_MODEL = ' + q + os.environ['SHIM_MODEL'] + q
+    new_txt, n = re.subn(pat, rep, txt, count=1, flags=re.M)
+    if n == 1 and new_txt != txt:
+        p.write_text(new_txt, encoding='utf-8')
+        print('Synced shim DEFAULT_MODEL -> ' + os.environ['SHIM_MODEL'])
+PYSHIM
+      sudo systemctl restart magnitude-openai-shim.service 2>/dev/null || true
       ~/.magnitude/bin/magnitude models load '$MAGNITUDE_MODEL' 2>&1 || true
       echo 'Done (Magnitude loads asynchronously; run draw-stack.sh status in ~20s to confirm Ready).'
     "
@@ -146,7 +163,7 @@ PYEOF
   help|--help|-h)
     cat <<'EOF'
 用法：draw-stack.sh <start|status|stop>
-  start   清场占显存进程 → 启动并 1 步全分辨率预热 ComfyUI (NORMAL_VRAM, 16 GiB 私有显存底线) → 再加载 Magnitude (Export Q4_K_M, 64K)
+  start   清场占显存进程 → 启动并 1 步全分辨率预热 ComfyUI (NORMAL_VRAM, 16 GiB 私有显存底线) → 设 Magnitude 显存上限 15GiB、同步 8895 shim 并加载 Q4 (Export Q4_K_M, 64K)
   status  查看 ubuntu-5090d 显存分布、ComfyUI、Magnitude 与 8895 shim 状态
   stop    卸载 Magnitude 模型并停止 ComfyUI，释放整卡显存
 EOF
