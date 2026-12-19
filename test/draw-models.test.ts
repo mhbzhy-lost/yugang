@@ -197,14 +197,20 @@ test("底模专属指南：传入 drawModelGuides 时 Anima 目录把指南缩�
   assert.doesNotMatch(buildAnimaCatalogVars(undefined, undefined, guides).models, /Krea 专属说明/);
 
   const prompts = loadPrompts(join(ROOT, "prompt"));
-  assert.deepEqual(Object.keys(prompts.drawModelGuides), ["oneObsessionAnima_v30"]);
+  assert.deepEqual(Object.keys(prompts.drawModelGuides), ["oneObsessionAnima_v30", "DeltaMix 3.8B Q35 V6"]);
   {
     const lines = buildAnimaCatalogVars(undefined, undefined, prompts.drawModelGuides).models.split("\n");
     const idx = lines.findIndex((l) => l.startsWith("- oneObsessionAnima_v30（"));
     assert.match(lines[idx + 1]!, /^ {2}- 严格只写纯英文逗号分隔的 Danbooru tag/);
     assert.match(lines[idx + 2]!, /^ {2}- 禁止自行添加色彩、光照、氛围/);
     assert.match(lines[idx + 3]!, /^- Anima-3\.8B v30e25（/);
-    for (const key of DRAW_MODEL_KEYS.filter((k) => k !== "oneObsessionAnima_v30")) {
+    const q35Idx = lines.findIndex((l) => l.startsWith("- DeltaMix 3.8B Q35 V6（"));
+    assert.ok(q35Idx >= 0, "目录应包含 DeltaMix 3.8B Q35 V6");
+    assert.match(lines[q35Idx + 1]!, /^ {2}- 推荐用「核心短 tag \+ `Description:` \+ 英文自然语言完整句子」混写/);
+    assert.match(lines[q35Idx + 2]!, /^ {2}- 复杂构图与多人场景/);
+    assert.match(lines[q35Idx + 3]!, /^ {2}- 避免 `\(tag:1\.3\)`/);
+    const guided = new Set(["oneObsessionAnima_v30", "DeltaMix 3.8B Q35 V6"]);
+    for (const key of DRAW_MODEL_KEYS.filter((k) => !guided.has(k))) {
       const i = lines.findIndex((l) => l.startsWith(`- ${key}（`));
       if (i < 0) continue;
       assert.match(lines[i + 1] ?? "", /^- |^$/, `${key} 在仓库指南里没有条目，目录应保持单行`);

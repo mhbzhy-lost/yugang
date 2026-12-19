@@ -237,6 +237,12 @@ test("底模专属指南 agents/draw-model-guides.md：已加载、key 全部是
     assert.ok(guide.includes(word), `oneObsessionAnima_v30 指南应点名禁用词 ${word}`);
   }
   assert.match(guide, /除非用户明确要求/);
+  assert.ok(keys.includes("DeltaMix 3.8B Q35 V6"), "缺 DeltaMix 3.8B Q35 V6 的专属指南");
+  const q35Guide = guides["DeltaMix 3.8B Q35 V6"]!;
+  assert.match(q35Guide, /`Description:`/);
+  assert.match(q35Guide, /空间方位/);
+  assert.match(q35Guide, /严禁使用模糊代词/);
+  assert.match(q35Guide, /512 token/);
   // 解析器：跳过开头一级标题与说明段；重复底模名与空正文直接报错；只认二级标题，三级子标题留在正文内
   assert.deepEqual(parseDrawModelGuides("# 标题\n\n说明段不是底模。\n\n## A\n\n正文一\n\n### 子标题\n- 条目\n\n## B\n正文二\n"), {
     A: "正文一\n\n### 子标题\n- 条目",
