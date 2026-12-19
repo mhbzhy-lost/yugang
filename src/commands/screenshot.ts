@@ -3,7 +3,7 @@
  *
  * 权限闸与平台 fail-closed（Review Focus #4）：
  *  - 仅 QQ 群聊（`platformOfChatKey(chatKey) === "qq" && isGroupChatKey(chatKey)`），私聊 / 微信 / 未知会话一律不放行；
- *  - 主人任意 QQ 群可用；非主人仅 SCREENSHOT_GROUPS 白名单群（集合为空 = 任意 QQ 群）；
+ *  - 主人任意 QQ 群可用；非主人仅 GROUPS 白名单群（宿主注入；集合为空 = 任意 QQ 群）；
  *  - 非主人受群级冷却 `screenshot.cooldownSeconds`，主人豁免；同群在途由共享单飞锁拒绝（回进行中提示）。
  * 语法：/截图 [条数] [浅色|深色|暗色|light|dark]（别名 /screenshot）。引用回复时以被引消息为锚点（缺省 1 条），否则截最近若干条
  * （缺省 5 条）并剔除命令自身。命中后路由器同步 scrub recent（在 await conversationFor 之前，命令原文不进云端），本模块只负责

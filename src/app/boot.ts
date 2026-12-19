@@ -58,7 +58,9 @@ import {
   models,
   modelSelection,
   modelsForChat,
+  groupNameOf,
   onebot,
+  qqScreenshotService,
   recent,
   registry,
   sentStore,
@@ -211,7 +213,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       toolTimeoutSeconds: fishConfig().config.toolTimeoutSeconds,
       // sandbox_import / sandbox_export 走原生二进制流（HTTP 超时 45s），给到 60s 以容纳读盘与传输
       // 单次工具超时覆盖（秒）：draw / qwen_draw / wan_gif / browser / eh_browse / sandbox_import / sandbox_export 已下沉为
-      // 子代理内核（主鱼面不再经 withToolTimeout 包装它们），条目仅为测试开关暴露内部包时保留
+      // 子代理内核（主鱼面不再经 withToolTimeout 包装它们），条目仅为测试开关暴露内部包时保留；
+      // screenshot_messages 取材预取（≤8s）+ 渲染（≤20s）+ 余量 = 45s（缺省 toolTimeoutSeconds 不够一次慢渲染）
       toolTimeoutOverrides: {
         say_voice: 250,
         video: 90,
@@ -222,6 +225,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         eh_browse: 90,
         sandbox_import: 60,
         sandbox_export: 60,
+        screenshot_messages: 45,
       },
       memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
       ...(memeEmbedder ? { memeEmbedder } : {}),
@@ -235,6 +239,11 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       // 视频音轨转写（2026-12 Phase 2）：ASR 客户端单例（models.asr 缺角色则不注入 = 整段跳过）+ 热配置门控
       //（models.asr 凭据 × asr.enabled × video.audioEnabled 每次现读，audioMaxSeconds 由 fish-config 校验为 15–300 整数）
       ...(asrClient ? { asrClient } : {}),
+      // ── QQ 消息截图（2026-12-19 Phase 2）：宿主按 RENDERER_URL 构造的服务（未配置即不注入 → screenshot_messages 不注册）、
+      // 热配置懒取值与顶栏群名解析；与机械 /截图 共用同一实例与群级单飞锁 ──
+      ...(qqScreenshotService ? { renderQqScreenshot: qqScreenshotService } : {}),
+      screenshotConfig: () => fishConfig().config.screenshot,
+      groupNameOf,
       videoAsrConfig: () => ({
         enabled: Boolean(modelSelection.asr?.apiKey) && fishConfig().config.asr.enabled && fishConfig().config.video.audioEnabled,
         maxSeconds: fishConfig().config.video.audioMaxSeconds,

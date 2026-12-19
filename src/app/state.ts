@@ -8,7 +8,17 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
-import { AUTH_PATH, DATA_HOME, EVENTS_DIR, MEDIA_ROOT, PROMPT_ROOT, REPO_ROOT, WORKSPACE_ROOT } from "../paths.ts";
+import {
+  AVATARS_MEDIA_ROOT,
+  AUTH_PATH,
+  DATA_HOME,
+  EVENTS_DIR,
+  MEDIA_ROOT,
+  PROMPT_ROOT,
+  REPO_ROOT,
+  SCREENSHOTS_MEDIA_ROOT,
+  WORKSPACE_ROOT,
+} from "../paths.ts";
 import { createEventLog } from "../records/events.ts";
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import {
@@ -31,6 +41,7 @@ import { OneBot } from "../qq/onebot.ts";
 import {
   baseChatKey,
   formatChatKey,
+  isGroupChatKey,
   isMasterPrivateChat,
   isMasterUser,
   isMasterUserOn,
@@ -57,6 +68,9 @@ import type { TtsConfig } from "../tts.ts";
 import { createChatlog } from "../records/chatlog.ts";
 import { createUsageLedger } from "../records/usage.ts";
 import { createConfigLoader } from "../fish-config.ts";
+import { sanitizeExternalText } from "../external/sanitize.ts";
+import type { RenderQqScreenshot } from "../screenshot/index.ts";
+import { createScreenshotServiceFromEnv } from "./screenshot-wiring.ts";
 import { AsrUnavailableError, createAsrClient, type AsrClient } from "../asr.ts";
 import { createInFlightTracker } from "../round-guard.ts";
 import { createCompactQueue, createSentStore } from "./runtime-helpers.ts";
@@ -509,6 +523,17 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
     : undefined,
 });
 
+// ── QQ 消息截图（2026-12-19 Phase 2）：无网渲染 sidecar（yugang-renderer）客户端 ──
+// 按 .env 的 RENDERER_URL / RENDERER_TOKEN 构造；未配置 URL 即 undefined（/截图 回未配置提示、screenshot_messages 不注册，
+// 绝不半配置启动）。同一个实例同时注入机械 /截图（pipeline → createCommandHandler）与主鱼 screenshot_messages（openFish），
+// 群级单飞锁在 src/screenshot 模块级共享；maxMessages 每次截图现读热配置（/截图 的条数封顶就靠它）。
+export const qqScreenshotService: RenderQqScreenshot | undefined = createScreenshotServiceFromEnv(process.env, {
+  onebot,
+  screenshotsRoot: SCREENSHOTS_MEDIA_ROOT,
+  avatarsRoot: AVATARS_MEDIA_ROOT,
+  maxMessages: () => fishConfig().config.screenshot.maxMessages,
+});
+
 // ── 多平台适配器注册表（src/app/adapters.ts 装配）：入站汇流、出站按会话键路由，QQ 只是其中一个平台 ──
 /** 微信登录态与适配器装配：botToken 只在 auth.json → 内存，这里绝不打印；未登录 / 未启用时返回 undefined（该平台不注册，其他平台照常）。 */
 function buildWeChatAdapter(): ReturnType<typeof createWeChatAdapter> | undefined {
@@ -538,6 +563,27 @@ export const registry: AdapterRegistry = buildAdapterRegistry({
   ...(config.qqEnabled ? { qq: { client: onebot } } : {}),
   ...(config.wechatEnabled ? { wechatTransportFactory: () => buildWeChatAdapter() } : {}),
 });
+
+/** 截图顶栏群名（可选）：按群懒取一次 `get_group_info` 并进程内缓存；同步签名只能返回已缓存值——首次未命中返回 undefined
+ *  （顶栏省略群名）并后台补齐，失败静默。群名是平台外部文本：先过 sanitizeExternalText（≤64 字），只进严格转义的渲染模板，
+ *  绝不进模型上下文（与 sessions.profileFor 不采信群名的口径不冲突——那是进模型的群档案）。 */
+const screenshotGroupNames = new Map<string, string>();
+
+export function groupNameOf(chatKey: string): string | undefined {
+  if (!isGroupChatKey(chatKey)) return undefined;
+  const cached = screenshotGroupNames.get(chatKey);
+  if (cached !== undefined) return cached;
+  const adapter = registry.forChatKey(chatKey);
+  if (!adapter?.groupInfo) return undefined;
+  void adapter
+    .groupInfo(chatKey)
+    .then((info) => {
+      const name = sanitizeExternalText(info?.name ?? "", { maxLen: 64 });
+      if (name) screenshotGroupNames.set(chatKey, name);
+    })
+    .catch(() => {});
+  return undefined;
+}
 
 export function platformConnected(platform: PlatformId): boolean {
   return registry.get(platform)?.isConnected() ?? false;

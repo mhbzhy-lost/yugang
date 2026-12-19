@@ -4,7 +4,7 @@
  * 拦截顺序本身就是权限闸（Review Focus #3），不得调换：
  *   ① 非 `/` 且非 /meta、非带 [图片 ...] 占位符前缀的 /draw → 放行给闸前链路；
  *   ② /draw → 主人或 DRAW_GROUPS 白名单群放行（命中即同步剔除 recent，再取回执会话，防敏感描述泄入云端）；非白名单非主人 null；
- *   ②b /截图（别名 /screenshot）→ 仅 QQ 群聊：主人或 SCREENSHOT_GROUPS 白名单群放行（同槽位同步剔除 recent）；
+ *   ②b /截图（别名 /screenshot）→ 仅 QQ 群聊：主人或 GROUPS 白名单群放行（同槽位同步剔除 recent）；
  *      私聊 / 微信 / 非白名单群静默 null；
  *   ③ 非主人其余一律静默 null（不剔除 recent）；
  *   ④ 先取回执落点会话（切换人格前定落点）；
@@ -77,7 +77,7 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps 
   /** 测试注入：替换真实出图管线（缺省走 runLocalDrawCommand / runLocalDrawDirectCommand）。 */
   runLocalDraw?: typeof runLocalDrawCommand;
   runLocalDrawDirect?: typeof runLocalDrawDirectCommand;
-  /** SCREENSHOT_GROUPS 白名单群号：非主人仅在这些群可用 /截图（缺省空集 = 任意 QQ 群）。 */
+  /** 非主人可用 `/截图` 的 QQ 群号白名单（宿主注入 `.env GROUPS`；缺省空集 = 任意 QQ 群）。 */
   screenshotGroups?: ReadonlySet<string>;
   /** 懒取值 `screenshot` 热配置（enabled / maxMessages / cooldownSeconds / defaultTheme）。 */
   screenshotConfig?: () => ScreenshotConfig;
@@ -214,7 +214,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       return sendDrawResult(deps, conv, msg, drawResult, "cmd-draw");
     }
 
-    // ②b /截图 机械命令（仅 QQ 群聊：主人或 SCREENSHOT_GROUPS 白名单群）：与 /draw 同槽位——命中即同步剔除 recent
+    // ②b /截图 机械命令（仅 QQ 群聊：主人或 GROUPS 白名单群）：与 /draw 同槽位——命中即同步剔除 recent
     //   （命令原文不进云端），再取回执会话；私聊 / 微信 / 非白名单群一律静默 null（不 scrub、不回执）。
     const screenshotArgs = parseScreenshotCommand(msg.text);
     if (screenshotArgs) {

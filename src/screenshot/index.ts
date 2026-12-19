@@ -63,8 +63,8 @@ export interface QqScreenshotServiceDeps {
   rendererToken?: string;
   screenshotsRoot?: string;
   avatarsRoot?: string;
-  /** `screenshot.maxMessages`（缺省 12）。 */
-  maxMessages?: number;
+  /** `screenshot.maxMessages`（缺省 12）；宿主传懒取值以跟随热配置（每次截图现读）。 */
+  maxMessages?: number | (() => number);
   fetch?: typeof fetch;
   now?: () => number;
   loadAvatar?: FetchMessagesDeps["loadAvatar"];
@@ -94,7 +94,9 @@ export function screenshotInFlightGroups(): readonly string[] {
 
 export function createQqScreenshotService(deps: QqScreenshotServiceDeps): RenderQqScreenshot {
   const now = deps.now ?? Date.now;
-  const maxMessages = clampCount(deps.maxMessages ?? SCREENSHOT_DEFAULT_MAX_MESSAGES, 50);
+  const maxMessagesDep = deps.maxMessages;
+  const maxMessagesOf: () => number =
+    typeof maxMessagesDep === "function" ? maxMessagesDep : () => maxMessagesDep ?? SCREENSHOT_DEFAULT_MAX_MESSAGES;
   const screenshotsRoot = deps.screenshotsRoot ?? SCREENSHOTS_MEDIA_ROOT;
   const avatarsRoot = deps.avatarsRoot ?? AVATARS_MEDIA_ROOT;
   const loadAvatar: FetchMessagesDeps["loadAvatar"] = deps.loadAvatar
@@ -116,6 +118,8 @@ export function createQqScreenshotService(deps: QqScreenshotServiceDeps): Render
     inFlightByGroup.add(groupId);
     try {
       const theme: RenderTheme = req.theme === "dark" ? "dark" : "light";
+      // 条数上限每次现读：宿主注入懒取值时，/截图 的封顶随 screenshot.maxMessages 热配置走
+      const maxMessages = clampCount(maxMessagesOf(), 50);
       const payload = await buildScreenshotPayload({
         groupId,
         ...(req.anchorMessageId ? { anchorMessageId: req.anchorMessageId } : {}),

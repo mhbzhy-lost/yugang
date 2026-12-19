@@ -9,13 +9,14 @@ import type { Fish } from "../harness.ts";
 import type { Middleware } from "../app/app.ts";
 import type { SubmitRoundInput } from "../app/rounds.ts";
 import type { CompactResult } from "../compact.ts";
-import type { createConfigLoader } from "../fish-config.ts";
+import type { createConfigLoader, ScreenshotConfig } from "../fish-config.ts";
 import { buildSemanticRecallQuery, type MemoryApprovalPreparation, type MemoryInbound } from "../memory/index.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts";
 import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
+import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import { isDrawDirectCommandText } from "../commands/draw.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
 import { setLookDisabled } from "../tools/look/tool.ts";
@@ -121,6 +122,14 @@ export interface InboundPipelineDeps {
   onFlushBurst: (burst: PendingBurst) => Promise<void>;
   /** 群聊发言策略的入站观测（仅群聊会话回调；统计失败不影响入站）：at 为入站时刻，repliedToBot 为「引用鱼且未 @ 别人」。 */
   onPolicyInbound?: (chatKey: string, event: { at: number; repliedToBot?: boolean }) => void;
+  /** 非主人可用 `/截图` 的 QQ 群号白名单（宿主注入 `.env GROUPS`）；缺省空集 = 任意 QQ 群（主人判定仍在命令内）。 */
+  screenshotGroups?: ReadonlySet<string>;
+  /** 懒取值 `screenshot` 热配置（enabled / maxMessages / cooldownSeconds / defaultTheme）。 */
+  screenshotConfig?: () => ScreenshotConfig;
+  /** 消息截图服务（`RENDERER_URL` 未配置时不注入：`/截图` 回未配置提示，不崩）。 */
+  renderQqScreenshot?: RenderQqScreenshot;
+  /** 截图顶栏群名（可选；缺省由取材层省略）。 */
+  groupNameOf?: (chatKey: string) => string | undefined;
 }
 
 export interface InboundPipeline {
@@ -174,6 +183,10 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     inlineVisionOn,
     submitRound,
     onFlushBurst,
+    screenshotGroups,
+    screenshotConfig,
+    renderQqScreenshot,
+    groupNameOf,
   } = deps;
 
   const gate = createGate({
@@ -346,6 +359,11 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       setLookDisabled,
       conversationBusy,
       compactWithGuard,
+      // `/截图`（Phase 2 · Task 6）：白名单 / 热配置 / 渲染服务 / 群名四件透传，缺省不注入即回未配置提示
+      ...(screenshotGroups ? { screenshotGroups } : {}),
+      ...(screenshotConfig ? { screenshotConfig } : {}),
+      ...(renderQqScreenshot ? { renderQqScreenshot } : {}),
+      ...(groupNameOf ? { groupNameOf } : {}),
     });
     return commandHandler(msg, bypass);
   }
