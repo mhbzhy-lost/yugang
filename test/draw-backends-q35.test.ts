@@ -28,7 +28,7 @@ const DIR = join(ROOT, "src", "tools", "draw", "backends", "anima3.8b-q35");
 const Q35_UNET = "DeltaMix 3.8 1.1 V6.safetensors";
 const REF = `yugang-ref-${"c".repeat(36)}.png`;
 const ROLE = { inject: "claude_girl, orange hair, 1girl", lora: { file: "claude_girl_anima_lora_clean.safetensors", weight: 0.8 } } as const;
-const POS_HEAD = "masterpiece, best quality, absurdres, detailed, delicated, illustration, official art";
+const POS_HEAD = "masterpiece, best quality, absurdres";
 const BANNED_TYPES = [
   "AnimaFirstBlockCache",
   "HaDeSAnimaAttentionGuidance",
@@ -151,11 +151,13 @@ test("静态三份 JSON 契约：编码链 / 正负词三档一致（inputs.prom
     assert.equal(Q35_POSITIVE_TEMPLATE, `${POS_HEAD}, {{PROMPT}}`);
     assert.equal(
       Q35_NEGATIVE_BASELINE,
-      "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair, 3d, mature female, adult female",
+      "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair",
     );
-    // 2026-12-19 随用户 Web 调参同步：去掉 `shiny skin, lips`、新增 `3d`，三档负向词保持一致
-    assert.doesNotMatch(Q35_NEGATIVE_BASELINE, /shiny skin|lips/);
-    assert.match(Q35_NEGATIVE_BASELINE, /pubic hair, 3d, mature female/);
+    // 极简提示词基线：正向去掉 `detailed, delicated, illustration, official art`，负向去掉 `shiny skin, lips, 3d, mature female, adult female`，
+    // 细节留给底模自由发挥；三档正负词保持一致
+    assert.doesNotMatch(Q35_POSITIVE_TEMPLATE, /detailed|delicated|illustration|official art/);
+    assert.doesNotMatch(Q35_NEGATIVE_BASELINE, /shiny skin|lips|3d|mature female|adult female/);
+    assert.ok(Q35_NEGATIVE_BASELINE.endsWith("monochrome, pubic hair"));
     // 采样：Stage 1 / Stage 2a 共用 7 / 8 条件；model 源 hd 直连 4，其余经 901 Sage
     const modelSrc = variant.hd ? ["4", 0] : ["901", 0];
     assert.deepEqual(g["11"]!.inputs, {

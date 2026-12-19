@@ -1549,7 +1549,7 @@ test("主鱼 draw 双槽端到端：description 随 11 键参数进入内核—�
   assert.equal(gq["1"]?.inputs.unet_name, "DeltaMix 3.8 1.1 V6.safetensors");
   assert.equal(
     gq["7"]?.inputs.prompt,
-    "masterpiece, best quality, absurdres, detailed, delicated, illustration, official art, 1girl, solo, beach, Description: Waves roll in.",
+    "masterpiece, best quality, absurdres, 1girl, solo, beach, Description: Waves roll in.",
   );
 
   // 3. 热切纯 tag 底模（oneObsessionAnima_v30）：description 被硬闸拒收并给英文自纠，不计 submitted、不出图

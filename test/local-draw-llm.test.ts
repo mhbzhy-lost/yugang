@@ -766,7 +766,7 @@ test("planLocalDraw 双槽：oneObsessionAnima_v30 传 description 首轮被硬�
   assert.equal(rQ35.resolved.description, DESC);
   assert.equal(
     buildDrawGraph(rQ35.resolved).graph["7"]!.inputs.prompt,
-    `masterpiece, best quality, absurdres, detailed, delicated, illustration, official art, 1girl, solo, beach, looking back, Description: ${DESC}`,
+    `masterpiece, best quality, absurdres, 1girl, solo, beach, looking back, Description: ${DESC}`,
   );
 
   // 3. DeltaMix 3.8B V8 等自然语言底模：description 以 `. ` 并入 prompt（节点 7 inputs.text）
