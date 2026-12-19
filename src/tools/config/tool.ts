@@ -8,6 +8,10 @@
  *      + 可选群聊策略裁判 planner）与 models.byGroup 按会话覆盖
  *      （群键 = QQ 裸群号 / <platform>:<id>；私聊统一用 "private"，所有平台的主人私聊共用）：
  *      写盘后由 action=restart 生效，对话角色必须能在所选 provider 清单里查到，wan_image / image 为透传通道不校验模型名；
+ *      角色级有序兜底链（全局 models.fallbacks[role] / 按会话 byGroup[g].fallbacks[role]）由 models_fallbacks_set 整条改写、
+ *      models_fallbacks_clear 清除：只支持 FALLBACK_ROLES 的 11 个角色，每项 {provider, model} 须在 providers 清单里，
+ *      [] = 清空全局链或在指定会话显式禁用（不回落全局）；同作用域 vision_fallback 与 fallbacks.vision 互斥（口径与 loadFishModels 一致：
+ *      全局 vision_fallback: null 等同省略，按会话则只要键在就算冲突），清空后逐级裁掉空容器，绝不留下重启拒启的空对象；
  *   ③ 读现状：read / models_list 一次看清两份配置的当前生效值（含逐字段生效时机）；
  *   ④ restart：重启自己让代码、配置、人格书的改动生效（2026-12-16 由独立 restart 工具并入，实现在 ./restart.ts）。
  *
@@ -28,7 +32,8 @@ import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
 import { loadFishConfig, FISH_CONFIG_FIELDS, type FieldCheck, type FishConfigFieldSpec } from "../../fish-config.ts";
 import { getBiliClient } from "../../external/bili-client.ts";
-import { assertGroupKey, GROUP_ROLES, PRIVATE_OVERRIDE_KEY, type GroupModelRole, type ModelsFile } from "../../model/config.ts";
+import { assertGroupKey, GROUP_ROLES, PRIVATE_OVERRIDE_KEY, type FallbacksFile, type GroupModelRole, type ModelsFile } from "../../model/config.ts";
+import { FALLBACK_ROLES, type FallbackModelRole, type RoleRef } from "../../model/config-schema.ts";
 import { probeFishModel } from "../../model/probe.ts";
 import { writeJsonAtomic } from "../../lib/fs.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
@@ -39,13 +44,16 @@ import { scheduleMasterRestart } from "./restart.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
 interface ConfigArgs {
-  action: "read" | "set" | "models_list" | "models_probe" | "models_switch" | "models_clear" | "models_disable" | "restart";
+  action: "read" | "set" | "models_list" | "models_probe" | "models_switch" | "models_clear" | "models_disable"
+    | "models_fallbacks_set" | "models_fallbacks_clear" | "restart";
   field?: string;
   value?: unknown;
   role?: string;
   group?: string;
   provider?: string;
   model?: string;
+  /** models_fallbacks_set 必填：有序候选数组（或其 JSON 字符串）；运行时只当 unknown，由 parseFallbacksArg 逐项校验。 */
+  fallbacks?: unknown;
 }
 
 const ROLES: readonly GroupModelRole[] = GROUP_ROLES;
@@ -293,6 +301,204 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     throw new Error(renderTemplate(p.messages["models_bad_bygroup_shape"] ?? "{{target}}", { target }));
   }
 
+  /** 兜底链角色白名单：只认 FALLBACK_ROLES（vision_fallback / wan_image / image / embedding / asr 等不支持兜底链的角色一律拒绝）。 */
+  function assertFallbackRole(role: string): FallbackModelRole {
+    if (!(FALLBACK_ROLES as readonly string[]).includes(role)) {
+      throw new Error(renderTemplate(p.messages["models_fallbacks_bad_role"] ?? "{{roles}}", { roles: FALLBACK_ROLES.join(" / ") }));
+    }
+    return role as FallbackModelRole;
+  }
+
+  /**
+   * fallbacks 参数解析：支持数组或其 JSON 字符串；每项必须是 { provider, model } 成对非空串（trim），
+   * provider 须在 providers 里、model 须在该 provider 的 models 清单里（复用 models_switch 的错误文案）；
+   * 按 provider\0model 保序去重。空数组合法（清空全局链 / 指定会话显式禁用）。
+   */
+  function parseFallbacksArg(file: ModelsFile, raw: unknown): RoleRef[] {
+    let list: unknown = raw;
+    if (typeof list === "string") {
+      try {
+        list = JSON.parse(list.trim());
+      } catch (error) {
+        throw new Error(renderTemplate(p.messages["models_fallbacks_bad_json"] ?? "{{error}}", {
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      }
+    }
+    if (!Array.isArray(list)) {
+      throw new Error(renderTemplate(p.messages["models_fallbacks_bad_type"] ?? "{{type}}", {
+        type: list === null ? "null" : typeof list,
+      }));
+    }
+    const chain: RoleRef[] = [];
+    const seen = new Set<string>();
+    list.forEach((item, index) => {
+      const provider = isPlainObject(item) && typeof item["provider"] === "string" ? item["provider"].trim() : "";
+      const model = isPlainObject(item) && typeof item["model"] === "string" ? item["model"].trim() : "";
+      if (!provider || !model) {
+        throw new Error(renderTemplate(p.messages["models_fallbacks_bad_item"] ?? "{{index}}", {
+          index: String(index),
+          value: JSON.stringify(item) ?? String(item),
+        }));
+      }
+      const key = `${provider}\0${model}`;
+      if (seen.has(key)) return;
+      const entry = file.providers?.[provider];
+      if (!entry) {
+        throw new Error(renderTemplate(p.messages["models_unknown_provider"] ?? "{{providers}}", {
+          provider,
+          providers: Object.keys(file.providers ?? {}).join(", "),
+        }));
+      }
+      if (!(entry.models ?? []).some((m) => m.id === model)) {
+        throw new Error(renderTemplate(p.messages["models_unknown_model"] ?? "{{models}}", {
+          provider,
+          model,
+          models: (entry.models ?? []).map((m) => m.id).join(", ") || "(空)",
+        }));
+      }
+      seen.add(key);
+      chain.push({ provider, model });
+    });
+    return chain;
+  }
+
+  /** 兜底链回执里的链文本：p1/m -> p2/m；空链显示 []。 */
+  function fallbacksChainText(chain: readonly RoleRef[]): string {
+    return chain.length === 0 ? "[]" : chain.map((ref) => `${ref.provider}/${ref.model}`).join(" -> ");
+  }
+
+  /** 读写 byGroup[g] 前的形状守卫：byGroup 与条目都不是对象就拒绝修改（与 models_switch / models_clear 同口径）。 */
+  function groupEntryOf(file: ModelsFile, group: string): { byGroup: Record<string, Record<string, unknown>>; entry: Record<string, unknown> | undefined } {
+    const rawByGroup = file.models?.byGroup as unknown;
+    if (rawByGroup !== undefined && !isPlainObject(rawByGroup)) badByGroupShape("models.byGroup");
+    const byGroup = (rawByGroup ?? {}) as Record<string, Record<string, unknown>>;
+    const rawEntry = Object.hasOwn(byGroup, group) ? byGroup[group] : undefined;
+    if (rawEntry !== undefined && !isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
+    return { byGroup, entry: rawEntry };
+  }
+
+  /**
+   * models_fallbacks_set 落盘：整条改写 role 的兜底链——省略 group 写全局 models.fallbacks[role]，
+   * 传 group 写 byGroup[group].fallbacks[role]（覆盖全局；[] = 该会话显式禁用，不回落全局）。
+   * vision 角色与同作用域旧写法 vision_fallback 互斥（口径与 loadFishModels 一致，否则写出重启即拒启的文件）；tmp + rename 原子写。
+   */
+  function writeModelFallbacks(role: FallbackModelRole, raw: unknown, group?: string): RoleRef[] {
+    if (group) assertGroupKey(group);
+    const file = readModelsFile();
+    const chain = parseFallbacksArg(file, raw);
+    file.models = file.models ?? {};
+    const chainText = fallbacksChainText(chain);
+    if (group) {
+      const { byGroup, entry: rawEntry } = groupEntryOf(file, group);
+      const groupEntry = rawEntry ?? {};
+      if (role === "vision" && Object.hasOwn(groupEntry, "vision_fallback")) {
+        throw new Error(renderTemplate(p.messages["models_fallbacks_conflict_group"] ?? "{{group}}", { group }));
+      }
+      const rawFallbacks = groupEntry["fallbacks"];
+      if (rawFallbacks !== undefined && !isPlainObject(rawFallbacks)) badByGroupShape(`models.byGroup["${group}"].fallbacks`);
+      const fallbacks = (rawFallbacks ?? {}) as Record<string, unknown>;
+      fallbacks[role] = chain;
+      groupEntry["fallbacks"] = fallbacks;
+      byGroup[group] = groupEntry;
+      file.models.byGroup = byGroup as ModelsFile["models"] extends { byGroup?: infer T } ? T : never;
+      saveModelsFile(file);
+      console.log(`[鱼缸] config models fallbacks set byGroup[${group}].${role} -> ${chainText}`);
+      return chain;
+    }
+    // 全局：vision_fallback: null 等同省略，不算冲突（与 loadFishModels 的 `!= null` 同口径）
+    if (role === "vision" && file.models.vision_fallback != null) {
+      throw new Error(p.messages["models_fallbacks_conflict_global"] ?? "models_fallbacks_conflict_global");
+    }
+    const rawFallbacks = file.models.fallbacks as unknown;
+    if (rawFallbacks !== undefined && !isPlainObject(rawFallbacks)) badByGroupShape("models.fallbacks");
+    const fallbacks = (rawFallbacks ?? {}) as Record<string, unknown>;
+    fallbacks[role] = chain;
+    file.models.fallbacks = fallbacks as FallbacksFile;
+    saveModelsFile(file);
+    console.log(`[鱼缸] config models fallbacks set ${role} -> ${chainText}`);
+    return chain;
+  }
+
+  /** 裁掉空容器：会话条目空了删群键，byGroup 空了删 byGroup 键（loadByGroup 对空对象一律拒启）。就地删，不重排其它键。 */
+  function pruneByGroup(file: ModelsFile, byGroup: Record<string, unknown>, group: string): void {
+    const entry = byGroup[group];
+    if (entry && Object.keys(entry).length === 0) delete byGroup[group];
+    if (Object.keys(byGroup).length === 0 && file.models) delete file.models.byGroup;
+  }
+
+  function fallbacksClearNoop(target: string): { output: [{ type: "text"; text: string }] } {
+    return { output: [{ type: "text", text: renderTemplate(p.messages["models_clear_noop"] ?? "{{target}}", { target }) }] };
+  }
+
+  /** models_fallbacks_clear（group + role）：删该会话单角色兜底链，该角色回落全局兜底链；fallbacks 空了删键，再逐级裁剪空会话 / 空 byGroup。 */
+  function clearGroupRoleFallbacks(group: string, role: FallbackModelRole): { output: [{ type: "text"; text: string }] } {
+    const file = readModelsFile();
+    const target = `byGroup[${group}].fallbacks.${role}`;
+    const rawByGroup = file.models?.byGroup as unknown;
+    if (rawByGroup === undefined) return fallbacksClearNoop(target);
+    if (!isPlainObject(rawByGroup)) badByGroupShape("models.byGroup");
+    const rawEntry = Object.hasOwn(rawByGroup, group) ? rawByGroup[group] : undefined;
+    if (rawEntry === undefined) return fallbacksClearNoop(target);
+    if (!isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
+    const rawFallbacks = rawEntry["fallbacks"];
+    if (rawFallbacks === undefined) return fallbacksClearNoop(target);
+    if (!isPlainObject(rawFallbacks)) badByGroupShape(`models.byGroup["${group}"].fallbacks`);
+    if (!Object.hasOwn(rawFallbacks, role)) return fallbacksClearNoop(target);
+    delete rawFallbacks[role];
+    if (Object.keys(rawFallbacks).length === 0) delete rawEntry["fallbacks"];
+    pruneByGroup(file, rawByGroup, group);
+    saveModelsFile(file);
+    console.log(`[鱼缸] config models fallbacks clear byGroup[${group}].${role}`);
+    return {
+      output: [{
+        type: "text",
+        text: group === PRIVATE_OVERRIDE_KEY
+          ? renderTemplate(p.messages["models_fallbacks_clear_private_role_done"] ?? "{{role}}", { role })
+          : renderTemplate(p.messages["models_fallbacks_clear_group_role_done"] ?? "{{group}}.{{role}}", { group, role }),
+      }],
+    };
+  }
+
+  /** models_fallbacks_clear（只传 group）：删该会话整块 fallbacks（全部角色回落全局）；会话条目空了删群键，byGroup 空了删键。 */
+  function clearGroupFallbacks(group: string): { output: [{ type: "text"; text: string }] } {
+    const file = readModelsFile();
+    const target = `byGroup[${group}].fallbacks`;
+    const rawByGroup = file.models?.byGroup as unknown;
+    if (rawByGroup === undefined) return fallbacksClearNoop(target);
+    if (!isPlainObject(rawByGroup)) badByGroupShape("models.byGroup");
+    const rawEntry = Object.hasOwn(rawByGroup, group) ? rawByGroup[group] : undefined;
+    if (rawEntry === undefined) return fallbacksClearNoop(target);
+    if (!isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
+    if (!Object.hasOwn(rawEntry, "fallbacks")) return fallbacksClearNoop(target);
+    delete rawEntry["fallbacks"];
+    pruneByGroup(file, rawByGroup, group);
+    saveModelsFile(file);
+    console.log(`[鱼缸] config models fallbacks clear byGroup[${group}].fallbacks`);
+    return {
+      output: [{
+        type: "text",
+        text: group === PRIVATE_OVERRIDE_KEY
+          ? renderTemplate(p.messages["models_fallbacks_clear_private_all_done"] ?? "", {})
+          : renderTemplate(p.messages["models_fallbacks_clear_group_all_done"] ?? "{{group}}", { group }),
+      }],
+    };
+  }
+
+  /** models_fallbacks_clear（只传 role）：删全局 models.fallbacks[role]；fallbacks 空了删键（全局空对象虽不拒启，但 models_list 会把它报成隐患）。 */
+  function clearGlobalFallbacks(role: FallbackModelRole): { output: [{ type: "text"; text: string }] } {
+    const file = readModelsFile();
+    const rawFallbacks = file.models?.fallbacks as unknown;
+    if (rawFallbacks === undefined) return fallbacksClearNoop(`fallbacks.${role}`);
+    if (!isPlainObject(rawFallbacks)) badByGroupShape("models.fallbacks");
+    if (!Object.hasOwn(rawFallbacks, role)) return fallbacksClearNoop(`fallbacks.${role}`);
+    delete rawFallbacks[role];
+    if (Object.keys(rawFallbacks).length === 0 && file.models) delete file.models.fallbacks;
+    saveModelsFile(file);
+    console.log(`[鱼缸] config models fallbacks clear ${role}`);
+    return { output: [{ type: "text", text: renderTemplate(p.messages["models_fallbacks_clear_global_done"] ?? "{{role}}", { role }) }] };
+  }
+
   /** models 角色表写回：对话角色必须能在所选 provider 清单里查到，wan_image / image 是透传通道不校验；支持按群覆盖（byGroup）；tmp + rename 原子写。 */
   function writeModelRole(role: GroupModelRole, provider: string, model: string, group?: string): void {
     if (group) assertGroupKey(group);
@@ -320,7 +526,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       if (rawEntry !== undefined && !isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
       const groupEntry = (rawEntry ?? {}) as Record<string, unknown>;
       if (role === "vision_fallback" && isPlainObject(groupEntry["fallbacks"]) && Object.hasOwn(groupEntry["fallbacks"], "vision")) {
-        throw new Error(`models.byGroup["${group}"].fallbacks.vision 已存在，不能同时写入 vision_fallback（请先手动清理 config/models.json）`);
+        throw new Error(renderTemplate(p.messages["models_fallbacks_conflict_switch_group"] ?? "{{group}}", { group }));
       }
       groupEntry[role] = { provider, model };
       byGroup[group] = groupEntry;
@@ -330,7 +536,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       return;
     }
     if (role === "vision_fallback" && isPlainObject((file.models as { fallbacks?: unknown }).fallbacks) && Object.hasOwn((file.models as { fallbacks: Record<string, unknown> }).fallbacks, "vision")) {
-      throw new Error("models.fallbacks.vision 已存在，不能同时写入 vision_fallback（请先手动清理 config/models.json）");
+      throw new Error(p.messages["models_fallbacks_conflict_switch_global"] ?? "models_fallbacks_conflict_switch_global");
     }
     file.models[role] = { provider, model };
     saveModelsFile(file);
@@ -346,7 +552,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       // 双重身份闸：主人触发 + 主人私聊会话（群内轮 tool error 拒绝）
       await assertMasterPrivateRound(api as never, context);
 
-      // 重启：双闸已过；必须单独调用——除 action 外任一属性（field / value / role / group / provider / model）有值直接拒绝，
+      // 重启：双闸已过；必须单独调用——除 action 外任一属性（field / value / role / group / provider / model / fallbacks）有值直接拒绝，
       // 绝不静默丢掉混带的改配参数再重启（审查修复 F-33f14c686544）
       if (args.action === "restart") {
         const mixed = Object.keys(args).filter((key) => key !== "action" && (args as Record<string, unknown>)[key] !== undefined);
@@ -529,7 +735,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
         if (rawEntry !== undefined && !isPlainObject(rawEntry)) badByGroupShape(`models.byGroup["${group}"]`);
         const groupEntry = (rawEntry ?? {}) as Record<string, unknown>;
         if (role === "vision_fallback" && isPlainObject(groupEntry["fallbacks"]) && Object.hasOwn(groupEntry["fallbacks"], "vision")) {
-          throw new Error(`models.byGroup["${group}"].fallbacks.vision 已存在，不能同时写入 vision_fallback（请改为在 fallbacks.vision 设 [] 或 null）`);
+          throw new Error(renderTemplate(p.messages["models_fallbacks_conflict_switch_group"] ?? "{{group}}", { group }));
         }
         groupEntry[role] = null;
         byGroup[group] = groupEntry;
@@ -544,6 +750,35 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
               : renderTemplate(p.messages["models_disable_done"] ?? "{{group}}.{{role}}", { group, role }),
           }],
         };
+      }
+
+      // 兜底链整条改写：role + fallbacks 必填，group 可选（省略 = 全局；"private" = 全部平台的主人私聊共用）
+      if (args.action === "models_fallbacks_set") {
+        const role = args.role?.trim();
+        const group = args.group?.trim();
+        const raw = args.fallbacks;
+        if (!role || raw === undefined || raw === null) throw new Error(p.messages["models_fallbacks_set_missing"] ?? "models_fallbacks_set_missing");
+        const chain = writeModelFallbacks(assertFallbackRole(role), raw, group || undefined);
+        const empty = chain.length === 0;
+        const vars = { role, group: group ?? "", chain: fallbacksChainText(chain) };
+        const text = !group
+          ? renderTemplate(empty ? p.messages["models_fallbacks_set_global_off"] ?? "{{role}}" : p.messages["models_fallbacks_set_global_done"] ?? "{{role}}", vars)
+          : group === PRIVATE_OVERRIDE_KEY
+            ? renderTemplate(empty ? p.messages["models_fallbacks_set_private_off"] ?? "{{role}}" : p.messages["models_fallbacks_set_private_done"] ?? "{{role}}", vars)
+            : renderTemplate(empty ? p.messages["models_fallbacks_set_group_off"] ?? "{{group}}" : p.messages["models_fallbacks_set_group_done"] ?? "{{group}}", vars);
+        return { output: [{ type: "text", text }] };
+      }
+
+      // 兜底链清除：role 与 group 至少填一个（都不填会误清全站兜底链，拒绝）；三种语义见 TOOL.md
+      if (args.action === "models_fallbacks_clear") {
+        const role = args.role?.trim();
+        const group = args.group?.trim();
+        if (!role && !group) throw new Error(p.messages["models_fallbacks_clear_missing"] ?? "models_fallbacks_clear_missing");
+        const fallbackRole = role ? assertFallbackRole(role) : undefined;
+        if (group) assertGroupKey(group);
+        if (group && fallbackRole) return clearGroupRoleFallbacks(group, fallbackRole);
+        if (group) return clearGroupFallbacks(group);
+        return clearGlobalFallbacks(fallbackRole!);
       }
 
       // set：白名单外的字段与不合法的值都以 tool 错误拒绝，不落盘

@@ -250,14 +250,14 @@ test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触�
   });
   assert.equal(repoNoticeBefore, false, "前置：仓库 var/restart.notice.json 不存在（存在说明别的测试污染了仓库）");
 
-  // schema：action 枚举含 restart，且 0 新增属性（仍是 action / field / value / role / group / provider / model）
+  // schema：action 枚举含 restart，且除 2026-12-19 新增的兜底链参数 fallbacks 外无其它新增属性（仍是 action / field / value / role / group / provider / model + fallbacks）
   const schema = manifests.get("config")!.parameters as { properties?: Record<string, unknown> };
   const action = schema.properties?.["action"] as { enum?: string[] };
   assert.ok(action.enum?.includes("restart"), "config 的 action 枚举必须含 restart");
   assert.deepEqual(
     Object.keys(schema.properties ?? {}).sort(),
-    ["action", "field", "group", "model", "provider", "role", "value"],
-    "并入 restart 不得新增任何属性",
+    ["action", "fallbacks", "field", "group", "model", "provider", "role", "value"],
+    "并入 restart 不得新增任何属性（fallbacks 是 models_fallbacks_set 的专用参数，不专属于 restart）",
   );
 
   const longWork: string[] = [];
@@ -357,7 +357,7 @@ test("config(action=restart) 拒绝混带改配参数（F-33f14c686544）：任�
   const fishConfigPath = fileURLToPath(new URL("../fish.config.json", import.meta.url));
   const fishConfigBefore = existsSync(fishConfigPath) ? readFileSync(fishConfigPath, "utf8") : undefined;
 
-  // schema 里除 action 外的每一个属性（field / value / role / group / provider / model）单独或组合混带都拒
+  // schema 里除 action 外的每一个属性（field / value / role / group / provider / model / fallbacks）单独或组合混带都拒
   for (const args of [
     { action: "restart", field: "engage.freeSeconds", value: 120 },
     { action: "restart", value: 120 },
@@ -367,6 +367,9 @@ test("config(action=restart) 拒绝混带改配参数（F-33f14c686544）：任�
     { action: "restart", model: "b" },
     { action: "restart", group: "qq:group:1" },
     { action: "restart", group: "qq:group:1", role: "vision", provider: "a", model: "b" },
+    { action: "restart", fallbacks: [] },
+    { action: "restart", fallbacks: [{ provider: "a", model: "m1" }] },
+    { action: "restart", role: "main", fallbacks: "[]" },
   ]) {
     await assert.rejects(
       () => config.execute(args as never, api, ctx),
