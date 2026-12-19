@@ -91,6 +91,33 @@ export function stripTrailingComma(text: string): string {
   return text.trim().replace(/,\s*$/, "");
 }
 
+/** 双槽正向词的自然语言画面描述区字面标记（AnimaQ35V3Prompt 等编码节点按它从 tag 语义切到自然语言语义）。 */
+export const DESCRIPTION_LABEL = "Description:";
+
+/** 去掉模型可能手多写的 `Description:` / `description :` 前缀（大小写不敏感，重复前缀一并剥光）并 trim；幂等。 */
+export function stripDescriptionPrefix(text: string): string {
+  return text.trim().replace(/^(?:description\s*:\s*)+/i, "").trim();
+}
+
+/** 去掉 tag 区末尾多余的 `,` / `;` / `.` / `...`（不碰内部的小数、权重与括号）。 */
+export function stripTrailingTagPunct(text: string): string {
+  return text.trim().replace(/[\s,;]+$/, "").replace(/\.+[\s,;]*$/, "").trim();
+}
+
+/**
+ * 双槽机械拼接：`description` 非空（去掉误写的 `Description:` 前缀后仍有内容）时，tag 区各段末尾标点清干净后，
+ * 把 `Description: <description>` 作为正文最后一段追加（由 joinPromptSegments 以 `, ` 衔接）；为空时原样返回。
+ * 角色注入词必须在传入的 tag 区段内，因而永远落在 `Description:` 之前。
+ */
+export function appendDescriptionSegment(
+  body: ReadonlyArray<string | undefined>,
+  description: string | undefined,
+): (string | undefined)[] {
+  const desc = typeof description === "string" ? stripDescriptionPrefix(description) : "";
+  if (!desc) return [...body];
+  return [...body.map((seg) => (seg === undefined ? undefined : stripTrailingTagPunct(seg))), `${DESCRIPTION_LABEL} ${desc}`];
+}
+
 /** 显式工作流 JSON 中正文槽位占位符。 */
 export const PROMPT_SLOT = "{{PROMPT}}";
 

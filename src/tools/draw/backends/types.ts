@@ -50,6 +50,12 @@ export interface DrawBuildRequest {
   /** 是否开启快速步数档：mode==="fast" 时为 true；mode==="ref" 且用户传了 fast:true 时亦为 true（保 ref+fast 叠加能力） */
   readonly fast: boolean;
   readonly prompt: string;
+  /**
+   * 可选：英文自然语言画面描述区（双槽第二槽，已去掉模型可能误写的 `Description:` 前缀）。
+   * 仅双槽分隔底模（anima3.8b-q35）消费：作为正文最后一段以 `, Description: ` 衔接，角色注入词留在它之前的 tag 区；
+   * 其余自然语言底模由 buildDrawGraph 预先以 `. ` 并入 `prompt`，不会收到本字段。
+   */
+  readonly description?: string;
   readonly layoutPrompt?: string;
   readonly width: number;
   readonly height: number;

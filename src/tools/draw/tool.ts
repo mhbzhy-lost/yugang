@@ -1,5 +1,5 @@
 /**
- * 本地画图工具面（画师子代理内核）：画师（agents/draw）自己写出 10 键双轨画图参数（`layout_prompt` / `prompt` / `ratio` /
+ * 本地画图工具面（画师子代理内核）：画师（agents/draw）自己写出 11 键双轨画图参数（`layout_prompt` / `prompt` / `description` / `ratio` /
  * `ref` / `hd` / `fast` / `characters` / `character` / `clothes` / `shoes`）+ 可选 `reset`，本内核用 `prepareCloudDrawArgs`
  * 做零 LLM 的确定性校验（ref 白名单硬绑定、双轨必填、纯英文闸、角色卡互斥与自纠提示），再做 ref 安全围栏 +
  * 单飞锁内 ComfyUI 执行；出图经 outbox 机械直发。bypass 只在锁内经 buildDrawGraph 注入，不进校验输入。
@@ -27,12 +27,14 @@ import { buildDrawGraph, type DrawArgs } from "./prepare.ts";
 export type { DrawArgs };
 
 /**
- * 画师 `draw` 的入参：10 键双轨画图参数 + 可选 `reset`。绝不暴露 `model` / `style`（底模由热配置 drawMainBackend 决定）。
- * `characters` 为角色卡 key 列表（映射到 DrawArgs.cardCharacters，与 RS 双人 DrawArgs.characters 严格分开）。
+ * 画师 `draw` 的入参：11 键双轨画图参数 + 可选 `reset`。绝不暴露 `model` / `style`（底模由热配置 drawMainBackend 决定）。
+ * `characters` 为角色卡 key 列表（映射到 DrawArgs.cardCharacters，与 RS 双人 DrawArgs.characters 严格分开）；
+ * `description` 为可选的英文自然语言画面描述区（双槽第二槽，由 buildDrawGraph 按底模机械拼接到 `prompt`，纯 tag 底模禁传）。
  */
 export interface DrawToolArgs {
   layout_prompt?: string;
   prompt: string;
+  description?: string;
   ratio?: string;
   ref?: string;
   hd?: boolean;
@@ -266,7 +268,7 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal, all
   }
 }
 
-/** 画师入参 → 10 键白名单挑拣前的预处理：`reset` 不进画图参数（其余由 prepareCloudDrawArgs 内的 pickCloudDrawArgs 挑拣）。 */
+/** 画师入参 → 11 键白名单挑拣前的预处理：`reset` 不进画图参数（其余由 prepareCloudDrawArgs 内的 pickCloudDrawArgs 挑拣）。 */
 function pickDrawToolArgs(args: DrawToolArgs): Record<string, unknown> {
   const { reset: _reset, ...rest } = args;
   return rest;

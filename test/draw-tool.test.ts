@@ -372,11 +372,12 @@ const WAN_ARGS = { layout_prompt: "A black-haired girl standing under sakura tre
 
 // ───────────────────────── cloud-args：纯函数层 ─────────────────────────
 
-test("pickCloudDrawArgs：只认 10 键，model / style / RS 双人键一律丢弃，characters → cardCharacters，非对象拒绝", () => {
+test("pickCloudDrawArgs：只认 11 键（含可选 description），model / style / RS 双人键一律丢弃，characters → cardCharacters，非对象拒绝", () => {
   const messages = mergedMessages();
   const picked = pickCloudDrawArgs({
     layout_prompt: "a girl",
     prompt: "1girl, smile",
+    description: "Soft warm light on a smiling girl",
     ratio: "16:9",
     ref: "inbound/a.png",
     hd: true,
@@ -393,6 +394,7 @@ test("pickCloudDrawArgs：只认 10 键，model / style / RS 双人键一律丢�
   assert.deepEqual(picked, {
     layout_prompt: "a girl",
     prompt: "1girl, smile",
+    description: "Soft warm light on a smiling girl",
     ratio: "16:9",
     ref: "inbound/a.png",
     hd: true,
@@ -412,6 +414,7 @@ test("pickCloudDrawArgs：只认 10 键，model / style / RS 双人键一律丢�
   assert.deepEqual(pickCloudDrawArgs({ prompt: "a", characters: [], character: null }, messages), { prompt: "a" });
   // 可选字段的 null 同样归一为省略（OpenAI 兼容模型常吐 null，不该白耗画师的 argFailures）
   assert.deepEqual(pickCloudDrawArgs({ prompt: "a", layout_prompt: null, ratio: null, ref: null, hd: null, fast: null, clothes: null, shoes: null }, messages), { prompt: "a" });
+  assert.deepEqual(pickCloudDrawArgs({ prompt: "a", description: null }, messages), { prompt: "a" }, "description 的 null 归一为省略");
   assert.equal(normalizeRefInput("  [inbound/a.png]  "), "inbound/a.png");
   assert.equal(normalizeRefInput(""), undefined);
   assert.equal(normalizeRefInput(undefined), undefined);
@@ -514,6 +517,23 @@ test("prepareCloudDrawArgs：tag-only 底模再过 Danbooru 纯 tag 闸；已落
   const tagOnly = new Map<string, DrawBackend>([...backends, ["anima2b-v30", { ...backends.get("fake_anima2b")!, id: "anima2b-v30" }]]);
   const okTags = prepareCloudDrawArgs({ args: { prompt: "1girl, solo, smile" }, messages, backendId: "anima2b-v30", drawBackends: tagOnly });
   assert.equal(okTags.resolved.backend.id, "anima2b-v30");
+  // 双槽：纯 tag 底模收到 description 一律拒收（英文自纠），即使 prompt 本身是纯 tag；空白 description 视为未传
+  assert.throws(
+    () => prepareCloudDrawArgs({ args: { prompt: "1girl, solo, smile", description: "A girl smiles under the warm sunlight." }, messages, backendId: "anima2b-v30", drawBackends: tagOnly }),
+    (e: unknown) => e instanceof Error &&
+      e.message === 'Model "oneObsessionAnima_v30" only accepts pure comma-separated Danbooru tags. Omit "description" and put only concise Danbooru tags in "prompt".',
+  );
+  const blankDesc = prepareCloudDrawArgs({ args: { prompt: "1girl, solo, smile", description: "   " }, messages, backendId: "anima2b-v30", drawBackends: tagOnly });
+  assert.equal(blankDesc.resolved.description, undefined);
+  // description 与 prompt 同过纯英文闸；非字符串直接拒
+  assert.throws(
+    () => prepareCloudDrawArgs({ args: { ...WAN_ARGS, prompt: "1girl", description: "阳光下的海滩" }, messages, backendId: "fake_sdxl", drawBackends: backends }),
+    (e: unknown) => e instanceof Error && /description contains Chinese characters/.test(e.message),
+  );
+  assert.throws(
+    () => prepareCloudDrawArgs({ args: { ...WAN_ARGS, prompt: "1girl", description: 42 }, messages, backendId: "fake_sdxl", drawBackends: backends }),
+    (e: unknown) => e instanceof Error && e.message === messages["draw_description_type"],
+  );
   assert.throws(
     () => prepareCloudDrawArgs({ args: { prompt: "1girl standing under the warm sunlight with a gentle smile" }, messages, backendId: "anima2b-v30", drawBackends: tagOnly }),
     (e: unknown) => e instanceof Error && e.message.length > 0 && /Danbooru|tag|自然语言/.test(e.message),
@@ -821,10 +841,10 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
   const uncertain = await hAbort.expectReject({ prompt: "1girl" }, "conv-abort", "r1");
   assert.equal(uncertain, hAbort.prompts.messages["draw_uncertain"]);
 
-  // 4. draw manifest 收敛为 11 键（10 键画图参数 + reset；无 model / style）；messages.json 清理
+  // 4. draw manifest 收敛为 12 键（11 键画图参数含可选 description + reset；无 model / style）；messages.json 清理
   const drawManifest = hOk.manifests.get("draw")!;
   const props = (drawManifest.parameters as { properties: Record<string, unknown> }).properties;
-  assert.deepEqual(Object.keys(props).sort(), ["character", "characters", "clothes", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
+  assert.deepEqual(Object.keys(props).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
   assert.deepEqual((drawManifest.parameters as { required?: string[] }).required, ["prompt"]);
   assert.equal((drawManifest.parameters as { additionalProperties?: unknown }).additionalProperties, false);
   assert.equal(existsSync(join(ROOT, "src", "tools", "draw", "interaction-presets.json")), false);
@@ -1457,4 +1477,92 @@ test("无卡角色 LoRA 兜底端到端：character + clothes 解析 role.lora �
   assert.match(history, /【历史上下文】/);
   assert.match(history, /"character":"eden"/);
   assert.match(history, /出图路径 gen\//);
+});
+
+test("主鱼 draw 双槽端到端：description 随 11 键参数进入内核——Wan 双轨底模以 `. ` 并入 V8 精修 prompt（layout_prompt 不动、角色 inject 仍在最前）；热切 anima3.8b-q35 时以 `, Description: ` 落到节点 7；热切纯 tag 底模拒收；历史 argsJson 保留 description", async () => {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  const { anima38bQ35Backend } = await import("../src/tools/draw/backends/anima3.8b-q35/index.ts");
+  const { anima2bV30Backend } = await import("../src/tools/draw/backends/anima2b-v30/index.ts");
+  const capturedGraphs: Graph[] = [];
+  const conv = "conv-description-e2e";
+  let active = "anima3.8b-wan";
+  const backends = new Map<string, DrawBackend>([
+    ["anima3.8b-wan", anima38bWanBackend],
+    ["anima3.8b-q35", anima38bQ35Backend],
+    ["anima2b-v30", anima2bV30Backend],
+  ]);
+  const tool = createDrawTool(manifests.get("draw")!, {
+    prompts,
+    mediaRoot: mkdtempSync(join(WORK, "media-description-")),
+    comfyUrl: "http://127.0.0.1:18190/",
+    drawBackends: backends,
+    drawMainBackend: () => active,
+    drawExec: async (_url, graph, opts) => {
+      capturedGraphs.push(graph);
+      opts.onSubmitted();
+      return PNG;
+    },
+    react: () => {},
+  } as never);
+  const api = (r: string) => ({
+    conversationId: conv,
+    callId: r,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [r] } } : undefined),
+    commit: async () => {},
+  }) as never;
+
+  // 1. Wan 双轨：description 以 `. ` 并入 V8 精修 prompt（节点 25 = 7）；角色 inject 留在 tag 区最前；Wan 2.7 打底词不受影响
+  const LAYOUT = "A girl with long black hair standing on a sunlit beach, wide shot";
+  const DESC = "Waves roll in as the girl turns back over her shoulder with a gentle smile.";
+  const wan = (await tool.execute({
+    layout_prompt: LAYOUT,
+    prompt: "1girl, solo, long black hair, beach, wide shot",
+    description: DESC,
+    ratio: "3:4",
+    character: "eden",
+    clothes: true,
+  } as never, api("r1"), {} as never)) as { output: Array<{ type: string; text: string }> };
+  assert.match(wan.output[0]!.text, /^gen\/.*\.png/);
+  const gw = capturedGraphs[0]!;
+  const v8 = String(gw["25"]?.inputs.text);
+  assert.ok(v8.startsWith("1girl, EdenHi3, Edn_1,"), `角色触发词仍在 V8 正向词最前：${v8}`);
+  const descIdx = v8.indexOf(". Waves roll in as the girl turns back over her shoulder with a gentle smile.");
+  assert.ok(descIdx > 0, `description 应以 \`. \` 并入 V8 精修 prompt：${v8}`);
+  assert.ok(v8.indexOf("EdenHi3") < descIdx, "角色 inject 必须在 description 之前");
+  assert.doesNotMatch(v8, /Description:/, "非 Q35 底模不用字面 Description: 槽");
+  assert.equal(String(gw["7"]?.inputs.text), v8);
+  assert.equal(
+    String(gw["50"]?.inputs.prompt),
+    `${LAYOUT}, flat cel-shaded anime illustration, clean outlines, no text, no calligraphy, no watermark`,
+    "Wan 2.7 打底词不吃 description",
+  );
+  assert.match(snapshotDrawSession(conv).turns[0]!.argsJson, /"description":"Waves roll in as the girl turns back/, "历史 argsJson 保留 description");
+
+  // 2. 热切 anima3.8b-q35：非 Wan 底模剥离 layout_prompt，description 以 `, Description: ` 落到节点 7
+  active = "anima3.8b-q35";
+  const q35 = (await tool.execute({ prompt: "1girl, solo, beach", description: "Waves roll in.", ratio: "3:4" } as never, api("r2"), {} as never)) as { output: Array<{ type: string; text: string }> };
+  assert.match(q35.output[0]!.text, /^gen\/.*\.png/);
+  const gq = capturedGraphs[1]!;
+  assert.equal(gq["1"]?.inputs.unet_name, "DeltaMix 3.8 1.1 V6.safetensors");
+  assert.equal(
+    gq["7"]?.inputs.prompt,
+    "masterpiece, best quality, absurdres, detailed, delicated, illustration, official art, 1girl, solo, beach, Description: Waves roll in.",
+  );
+
+  // 3. 热切纯 tag 底模（oneObsessionAnima_v30）：description 被硬闸拒收并给英文自纠，不计 submitted、不出图
+  active = "anima2b-v30";
+  await assert.rejects(
+    tool.execute({ prompt: "1girl, solo, beach", description: "Waves roll in.", ratio: "3:4" } as never, api("r3"), {} as never),
+    (err: unknown) => err instanceof Error &&
+      err.message === 'Model "oneObsessionAnima_v30" only accepts pure comma-separated Danbooru tags. Omit "description" and put only concise Danbooru tags in "prompt".',
+  );
+  assert.equal(capturedGraphs.length, 2, "被拒的请求不得提交 ComfyUI");
+  // 去掉 description 后同一轮可通过
+  const v30 = (await tool.execute({ prompt: "1girl, solo, beach", ratio: "3:4" } as never, api("r3"), {} as never)) as { output: Array<{ type: string; text: string }> };
+  assert.match(v30.output[0]!.text, /^gen\/.*\.png/);
+  assert.equal(capturedGraphs.length, 3);
+  assert.doesNotMatch(String(capturedGraphs[2]!["7"]?.inputs.text ?? ""), /Description:/);
 });

@@ -1,13 +1,13 @@
 /**
- * 云端画师（agents/draw）直出 10 键画图参数的确定性校验层（纯函数，零 LLM 调用）。
+ * 云端画师（agents/draw）直出 11 键画图参数的确定性校验层（纯函数，零 LLM 调用）。
  *
  * 二级云端规划器拍平后，`draw` 的参数由画师子代理自己写；本模块只做机械校验与绑定：
- *  - 只认 10 个白名单键（双轨 + ratio / ref / hd / fast + 角色卡 characters + 无卡角色 LoRA 兜底 character / clothes / shoes），
+ *  - 只认 11 个白名单键（双轨 + 可选 description 自然语言区 + ratio / ref / hd / fast + 角色卡 characters + 无卡角色 LoRA 兜底 character / clothes / shoes），
  *    绝不收 `model` / `style`（底模由热配置 drawMainBackend 决定，画师不得覆盖）；
  *  - `ref` 硬绑定白名单 `[...allowedExplicitRefs, ...sessionGenRefs]`（宿主核验过的参考图 + 本会话历史出图），杜绝路径编造；
  *  - 默认双轨底模 anima3.8b-wan 强校验 layout_prompt 必填 ≤2000；其它底模一律剥离 layout_prompt、只走单轨 prompt
  *    （layout_prompt 不过英文 / tag 闸，若保留会被 backends/anima3.8b 的 `layoutPrompt ?? prompt` 回落拿去覆盖画师的英文 prompt）；
- *  - 所有底模 `prompt` 纯英文硬闸，tag-only 底模再过 Danbooru 纯 tag 闸；
+ *  - 所有底模 `prompt` / `description` 纯英文硬闸，tag-only 底模再过 Danbooru 纯 tag 闸（description 非空直接拒）；
  *  - 已落盘角色卡的角色传 `character` 时抛 draw_card_prefer_characters（提示改走 characters），由画师自纠。
  *
  * 同文件收拢画师任务帧的两段纯文本附注：无卡角色 LoRA 按需召回块与历史上下文块，只拼入 user 消息、不进 systemPrompt。
@@ -33,8 +33,8 @@ export function drawModelKeyOfBackend(backendId: string): string | undefined {
   return undefined;
 }
 
-/** 画师 `draw` 允许输出的顶层键（10 键）；`model` / `style` / RS 双人键一律剔除。 */
-export const CLOUD_DRAW_ARG_KEYS = ["layout_prompt", "prompt", "ratio", "ref", "hd", "fast", "characters", "character", "clothes", "shoes"] as const;
+/** 画师 `draw` 允许输出的顶层键（11 键）；`model` / `style` / RS 双人键一律剔除。 */
+export const CLOUD_DRAW_ARG_KEYS = ["layout_prompt", "prompt", "description", "ratio", "ref", "hd", "fast", "characters", "character", "clothes", "shoes"] as const;
 export type CloudDrawArgKey = (typeof CLOUD_DRAW_ARG_KEYS)[number];
 
 /** `ref` 入参归一化：trim、去首尾方括号；空值归一为 undefined。 */
@@ -44,7 +44,7 @@ export function normalizeRefInput(raw: string | undefined): string | undefined {
 }
 
 /**
- * 只保留 10 个白名单键；`characters` 仅允许 string[] 并映射到 DrawArgs.cardCharacters（与 RS 双人 `DrawArgs.characters` 严格分开）；
+ * 只保留 11 个白名单键；`characters` 仅允许 string[] 并映射到 DrawArgs.cardCharacters（与 RS 双人 `DrawArgs.characters` 严格分开）；
  * `character` 归一为非空字符串；可选字段的 `null` 一律归一为省略（OpenAI 兼容模型常把「没填」吐成 null，不该白耗画师的 argFailures）；
  * `model` / `style` 等一律静默丢弃；非对象一律拒绝。
  */
@@ -79,7 +79,7 @@ export function pickCloudDrawArgs(raw: unknown, messages: Record<string, string>
 }
 
 export interface PrepareCloudDrawArgsInput {
-  /** 画师直出的 10 键参数（`characters` 为 string[]；`model` / `style` 等一律在内部剔除）。 */
+  /** 画师直出的 11 键参数（`characters` 为 string[]；`model` / `style` 等一律在内部剔除）。 */
   readonly args: Readonly<Record<string, unknown>>;
   readonly messages: Record<string, string>;
   /** 当前底模（热配置 drawMainBackend；缺省 anima3.8b-wan）。 */
@@ -102,7 +102,7 @@ export interface PreparedCloudDrawArgs {
 }
 
 /**
- * 确定性校验画师直出的 10 键参数并解析成可执行请求（零 LLM 调用）。任何一步失败都抛带具体原因的 Error，
+ * 确定性校验画师直出的 11 键参数并解析成可执行请求（零 LLM 调用）。任何一步失败都抛带具体原因的 Error，
  * 调用方原样作为工具错误返回给画师自纠。
  */
 export function prepareCloudDrawArgs(input: PrepareCloudDrawArgsInput): PreparedCloudDrawArgs {
@@ -111,7 +111,7 @@ export function prepareCloudDrawArgs(input: PrepareCloudDrawArgsInput): Prepared
   const backend = getDrawBackend(backendId, input.drawBackends);
   if (!backend) throw new Error(messages["draw_backend_unknown"] ?? "draw_backend_unknown");
 
-  // 0. 10 键白名单挑拣（model / style 等丢弃；characters → cardCharacters）
+  // 0. 11 键白名单挑拣（model / style 等丢弃；characters → cardCharacters）
   // 1. ref 白名单硬绑定：只能引用宿主核验过的参考图或本会话历史出图；编造路径直接拒
   let args = bindRefWhitelist(pickCloudDrawArgs(input.args, messages), input.allowedExplicitRefs ?? [], input.sessionGenRefs ?? [], messages);
   // 2. 双轨：默认底模 layout_prompt 必填 ≤2000；其它底模无条件剥离 layout_prompt（不论是否为空）——它不过英文 / tag 闸，
@@ -129,9 +129,9 @@ export function prepareCloudDrawArgs(input: PrepareCloudDrawArgsInput): Prepared
   if (typeof args.prompt !== "string" || !args.prompt.trim()) {
     throw new Error(messages["draw_prompt"] ?? "draw_prompt");
   }
-  // 3. prompt 纯英文硬闸（所有底模）；tag-only 底模再过 Danbooru 纯 tag 闸
+  // 3. prompt / description 纯英文硬闸（所有底模）；tag-only 底模再过 Danbooru 纯 tag 闸（description 非空直接拒）
   assertPureEnglishTags(args);
-  if (isTagOnlyDrawBackend(backendId)) assertPureDanbooruTags(args);
+  if (isTagOnlyDrawBackend(backendId)) assertPureDanbooruTags(args, backendId);
   // 4. 已落盘角色卡的角色不得误降级为无卡 LoRA 兜底（d=0.75）：提示改走 characters（角色卡 d=0.40 更还原）
   const cardCatalog = input.cardCatalog;
   const cardKey = args.character !== undefined ? normalizeKey(args.character).replace(/ /g, "_") : undefined;

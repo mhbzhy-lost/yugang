@@ -82,7 +82,11 @@
           },
           "prompt": {
             "type": "string",
-            "description": "必填（≤2000 字）：给 DeltaMix 3.8B V8 的纯英文画面与光影质感描述（无中文、无负向词、无多余画质词），推荐格式：[核心视觉 tag]. [英文自然语言光影/质感/氛围描述]。必须与 layout_prompt 的人物发色、衣色和左右/前后空间位置保持一致；不要写与 V8 冲突的平涂词（如 flat colors）"
+            "description": "必填（≤2000 字）：给 DeltaMix 3.8B V8 的纯英文核心视觉 tag（无中文、无负向词、无多余画质词），只写人数、角色、景别与关键动作 / 场景词；光影 / 质感 / 氛围的自然语言描述拆到 description（不传 description 时仍可按 [核心视觉 tag]. [英文自然语言光影/质感/氛围描述] 单字段写）。必须与 layout_prompt 的人物发色、衣色和左右/前后空间位置保持一致；不要写与 V8 冲突的平涂词（如 flat colors）"
+          },
+          "description": {
+            "type": "string",
+            "description": "可选（≤2000 字）：英文自然语言画面描述（无中文、无负向词、无画质词），写清主体外貌、动作、空间方位、光影、镜头与背景；多人时先一句总览定人数与各角色身份，再分角色独立起句并明确空间方位，严禁 she/he/they/her/his 等模糊代词。宿主按当前底模自动拼接（DeltaMix 3.8B Q35 V6 自动加 \", Description: \"，其余自然语言底模自动用 \". \"），不要在 prompt 里手写 Description: 前缀或用句号接句子；纯 Danbooru tag 底模（如 oneObsessionAnima_v30）不要传此字段"
           },
           "ratio": {
             "type": "string",

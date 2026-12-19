@@ -1,6 +1,7 @@
 /** 共享的画图参数校验、模型/词表解析与 ComfyUI 图装配（供 draw 工具与 /draw 机械命令共用）。 */
 import { renderTemplate } from "../../prompt/index.ts";
 import { resolveCharacterParts, resolveStyle, type CharacterPartsOptions, type LoraTarget } from "../characters.ts";
+import { appendDescriptionSegment, joinPromptSegments, stripDescriptionPrefix, stripTrailingTagPunct } from "./backends/anima-primitives.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type {
@@ -15,10 +16,12 @@ import type {
   DrawRatio,
   DrawRoleInput,
 } from "./backends/types.ts";
-import { resolveDrawModel } from "./models.ts";
+import { DRAW_MODELS, isTagOnlyDrawBackend, resolveDrawModel } from "./models.ts";
 
 export interface DrawArgs {
   prompt: string;
+  /** 可选：英文自然语言画面描述区（双槽第二槽）；由宿主按底模机械拼接，纯 tag 底模禁传。 */
+  description?: string;
   layout_prompt?: string;
   model?: string;
   style?: string;
@@ -66,6 +69,8 @@ export interface ResolvedDrawRequest {
   readonly mode: DrawMode;
   readonly isFast: boolean;
   readonly positive: string;
+  /** 已 trim 的英文自然语言画面描述（空串视为未传）；拼接方式由 buildDrawGraph 按底模决定。 */
+  readonly description?: string;
   readonly layoutPrompt?: string;
   readonly width: number;
   readonly height: number;
@@ -98,16 +103,88 @@ const MODE_LABELS: Readonly<Record<DrawMode, string>> = {
   multi: "双人同框",
 };
 
+/** 以字面 `Description:` 分隔 tag 区与自然语言区的底模（AnimaQ35V3Prompt 链路）；其余自然语言底模机械用 `. ` 衔接。 */
+export const DESCRIPTION_SEPARATOR_BACKEND_IDS: readonly string[] = ["anima3.8b-q35"];
+
+export function usesDescriptionSeparator(backendId: string): boolean {
+  return DESCRIPTION_SEPARATOR_BACKEND_IDS.includes(backendId);
+}
+
+/**
+ * 纯 tag 底模收到非空 description 的英文自纠错：planLocalDraw / prepareCloudDrawArgs 的硬闸、resolveDrawRequest 与
+ * assembleDrawPrompt 共用同一文案，让模型去掉 description、把画面改写成简洁 Danbooru tag 填进 prompt。
+ */
+export function tagOnlyDescriptionError(backendId?: string): Error {
+  const key = backendId === undefined
+    ? undefined
+    : [...DRAW_MODELS.values()].find((spec) => spec.backendId === backendId)?.key ?? backendId;
+  const subject = key ? `Model "${key}"` : "This model";
+  return new Error(`${subject} only accepts pure comma-separated Danbooru tags. Omit "description" and put only concise Danbooru tags in "prompt".`);
+}
+
+/** description 槽校验：非字符串拒绝；null / trim 后空串视为未传；长度上限缺省 2000（超长复用 draw_prompt 文案）。 */
+function validateDescription(description: unknown, messages: Record<string, string>, maxPromptLength?: number): string | undefined {
+  if (description === undefined || description === null) return undefined;
+  if (typeof description !== "string") throw new Error(messages["draw_description_type"] ?? "draw_description_type");
+  const trimmed = description.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > (maxPromptLength ?? 2000)) throw new Error(messages["draw_prompt"] ?? "draw_prompt");
+  return trimmed;
+}
+
+/** 单字段兜底改写点：句号前不是数字 / 句号（避开 `1.5` 小数与 `...` 省略号），句号后是空白 + 英文字母开头的句子。 */
+const SENTENCE_BOUNDARY_RE = /(?<![0-9.])\.(?!\.)(?=\s+[A-Za-z])/;
+const HAS_DESCRIPTION_LABEL_RE = /\bdescription\s*:/i;
+
+/**
+ * 双槽解析（纯函数）：显式 `description` 非空时直接采用（去掉误写的 `Description:` 前缀），`prompt` 整体作 tag 区；
+ * 否则对单字段 `prompt` 做兜底——尚无 `Description:` 且含 `<tag 区>. <英文句子>` 时，把首个可改写的句号拆成两槽；
+ * 纯 tag、自带 `Description:`、只有小数 / 省略号的 prompt 原样保持单槽。
+ */
+export function resolveDescriptionSlots(
+  prompt: string,
+  description?: string,
+): { readonly tags: string; readonly description?: string } {
+  const tags = prompt.trim();
+  const explicit = typeof description === "string" ? stripDescriptionPrefix(description) : "";
+  if (explicit) return { tags, description: explicit };
+  if (!tags || HAS_DESCRIPTION_LABEL_RE.test(tags)) return { tags };
+  const boundary = SENTENCE_BOUNDARY_RE.exec(tags);
+  if (!boundary) return { tags };
+  const head = stripTrailingTagPunct(tags.slice(0, boundary.index));
+  const tail = tags.slice(boundary.index + 1).trim();
+  return head && tail ? { tags: head, description: tail } : { tags };
+}
+
+/**
+ * 机械分槽拼接（纯函数）：按底模把「核心 tag 区」与「英文自然语言画面描述区」拼成最终正向提示词正文。
+ *  - 双槽分隔底模（anima3.8b-q35）：`<tags>, Description: <description>`；未传 description 时走单字段兜底改写；
+ *  - 其它自然语言底模：`<tags>. <description>`；description 为空时原样返回 prompt（100% 不变）；
+ *  - 纯 tag 底模传了 description：抛英文自纠错（与 planLocalDraw / prepareCloudDrawArgs 的硬闸同一文案）。
+ */
+export function assembleDrawPrompt(backendId: string, prompt: string, description?: string): string {
+  const tags = prompt.trim();
+  if (usesDescriptionSeparator(backendId)) {
+    const slots = resolveDescriptionSlots(tags, description);
+    return slots.description ? joinPromptSegments(appendDescriptionSegment([slots.tags], slots.description)) : slots.tags;
+  }
+  const desc = typeof description === "string" ? stripDescriptionPrefix(description) : "";
+  if (!desc) return prompt;
+  if (isTagOnlyDrawBackend(backendId)) throw tagOnlyDescriptionError(backendId);
+  return `${stripTrailingTagPunct(tags)}. ${desc}`;
+}
+
 /** 基础参数形态与互斥校验（纯函数，无副作用）。 */
 export function validateDrawArgs(
   args: DrawArgs,
   messages: Record<string, string>,
   opts: ValidateDrawArgsOptions = {},
-): { positive: string; layoutPrompt?: string } {
+): { positive: string; layoutPrompt?: string; description?: string } {
   const positive = typeof args.prompt === "string" ? args.prompt.trim() : "";
   if (typeof args.prompt !== "string" || positive.length > (opts.maxPromptLength ?? 1000)) {
     throw new Error(messages["draw_prompt"] ?? "draw_prompt");
   }
+  const description = validateDescription(args.description, messages, opts.maxPromptLength);
   const maxLayoutLength = opts.maxPromptLength ?? 2000;
   let layoutPrompt: string | undefined;
   if (args.layout_prompt !== undefined) {
@@ -191,7 +268,7 @@ export function validateDrawArgs(
       if (part.description.length > 800) throw new Error(messages["draw_multi_length"] ?? "draw_multi_length");
     }
   }
-  return { positive, ...(layoutPrompt !== undefined ? { layoutPrompt } : {}) };
+  return { positive, ...(layoutPrompt !== undefined ? { layoutPrompt } : {}), ...(description !== undefined ? { description } : {}) };
 }
 
 /**
@@ -225,7 +302,7 @@ export function roleLoraTargetOf(backend: Pick<DrawBackend, "id" | "loraFamily" 
 /** 完整解析并校验画图请求（模型/后端/能力/比例/角色/画风），不执行网络与锁操作。 */
 export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): ResolvedDrawRequest {
   const { messages } = opts;
-  const { positive, layoutPrompt } = validateDrawArgs(args, messages, { allowRef: opts.allowRef, maxPromptLength: opts.maxPromptLength });
+  const { positive, layoutPrompt, description } = validateDrawArgs(args, messages, { allowRef: opts.allowRef, maxPromptLength: opts.maxPromptLength });
 
   let backendId: string;
   let modelFile: string | undefined;
@@ -251,6 +328,8 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   if (opts.animaOnly && backend.loraFamily !== "anima") {
     throw new Error(renderTemplate(messages["draw_model_unknown"] ?? "{{key}}", { key: args.model ?? backendId }));
   }
+  // 纯 tag 底模没有自然语言槽：description 非空一律拒收（英文自纠；/draw-direct 直通词不带 description，不受影响）
+  if (description && isTagOnlyDrawBackend(backend.id)) throw tagOnlyDescriptionError(backend.id);
 
   const resolvedModelFile = modelFile ?? backend.defaultModelFile;
 
@@ -325,6 +404,7 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
     mode,
     isFast,
     positive,
+    ...(description !== undefined ? { description } : {}),
     ...(layoutPrompt !== undefined ? { layoutPrompt } : {}),
     width,
     height,
@@ -341,12 +421,26 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
   };
 }
 
-/** 根据已解析的画图请求与锁内运行时参数装配 ComfyUI 工作流图。 */
+/** 根据已解析的画图请求与锁内运行时参数装配 ComfyUI 工作流图（双槽由这里按底模机械拼接）。 */
 export function buildDrawGraph(resolved: ResolvedDrawRequest, runtime: BuildDrawGraphRuntime = {}): DrawBuiltGraph {
+  const backendId = resolved.backend.id;
+  let prompt = resolved.positive;
+  let description: string | undefined;
+  if (usesDescriptionSeparator(backendId)) {
+    // 双槽分隔底模（anima3.8b-q35）：description 独立透传，后端把 role.inject 插进 tag 区后才在末尾接 `, Description: `；
+    // 单字段兜底：prompt 自带 `<tag 区>. <英文句子>` 时在此机械拆成两槽
+    const slots = resolveDescriptionSlots(prompt, resolved.description);
+    prompt = slots.tags;
+    description = slots.description;
+  } else if (resolved.description) {
+    // 其余自然语言底模：机械以 `. ` 并入 prompt（纯 tag 底模在 resolveDrawRequest 已被硬闸拒绝）
+    prompt = assembleDrawPrompt(backendId, prompt, resolved.description);
+  }
   return resolved.backend.buildGraph({
     mode: resolved.mode,
     fast: resolved.isFast,
-    prompt: resolved.positive,
+    prompt,
+    ...(description !== undefined ? { description } : {}),
     ...(resolved.layoutPrompt !== undefined ? { layoutPrompt: resolved.layoutPrompt } : {}),
     width: resolved.width,
     height: resolved.height,

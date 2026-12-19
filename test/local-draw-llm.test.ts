@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
-import { resolveDrawRequest } from "../src/tools/draw/prepare.ts";
+import { buildDrawGraph, resolveDrawRequest } from "../src/tools/draw/prepare.ts";
 import { listCharacters } from "../src/tools/characters.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
@@ -13,6 +13,7 @@ import {
   LocalDrawLlmError,
   LocalDrawSessionStore,
   assertPureDanbooruTags,
+  assertPureEnglishTags,
   buildAnimaCatalogVars,
   localDrawLlmUrl,
   lookLocalDrawImage,
@@ -692,6 +693,100 @@ test("assertPureDanbooruTags：拦截英文自然语言长句，放行权重数�
       characters: [{ description: "white sweater, gentle smile, long black hair" }, { description: "black jacket, looking at partner, short hair" }],
     }),
   );
+});
+
+test("assertPureDanbooruTags / assertPureEnglishTags 双槽：纯 tag 底模收到 description 直接拒收并给英文自纠（即使 prompt 是纯 tag）；description 同样过纯英文闸", () => {
+  const SELF_CORRECT = /^Model "oneObsessionAnima_v30" only accepts pure comma-separated Danbooru tags\. Omit "description" and put only concise Danbooru tags in "prompt"\.$/;
+  // 1. description 非空 → 拒（prompt 本身是纯 tag 也不行：该底模没有自然语言槽）
+  assert.throws(
+    () => assertPureDanbooruTags({ prompt: "1girl, solo, smile", description: "A girl smiles under a cherry tree." }, "anima2b-v30"),
+    (err: unknown) => err instanceof Error && SELF_CORRECT.test(err.message),
+  );
+  // 未传 backendId 时泛称 This model（既有单参调用方式保持可用）
+  assert.throws(
+    () => assertPureDanbooruTags({ prompt: "1girl, solo", description: "x" }),
+    (err: unknown) => err instanceof Error && /^This model only accepts pure comma-separated Danbooru tags\. Omit "description"/.test(err.message),
+  );
+  // 2. 空白 / 未传 description → 放行；prompt 的长句护栏不受影响
+  assert.doesNotThrow(() => assertPureDanbooruTags({ prompt: "1girl, solo, smile", description: "   " }, "anima2b-v30"));
+  assert.doesNotThrow(() => assertPureDanbooruTags({ prompt: "1girl, solo, smile" }, "anima2b-v30"));
+  assert.throws(() => assertPureDanbooruTags({ prompt: "1girl, solo. She smiles.", description: "   " }, "anima2b-v30"), /rewrite prompt using concise Danbooru tags/);
+  // 3. 纯英文闸：description 含中文 / 没有英文词 → 拒（报错点名字段）；正常英文或空白 → 放行
+  assert.throws(() => assertPureEnglishTags({ prompt: "1girl, solo", description: "阳光下的海滩，女孩回头微笑" }), /description contains Chinese characters/);
+  assert.throws(() => assertPureEnglishTags({ prompt: "1girl, solo", description: "..." }), /description must contain complete English sentences/);
+  assert.doesNotThrow(() => assertPureEnglishTags({ prompt: "1girl, solo", description: "On a sunlit beach, the girl smiles." }));
+  assert.doesNotThrow(() => assertPureEnglishTags({ prompt: "1girl, solo", description: "   " }));
+  assert.doesNotThrow(() => assertPureEnglishTags({ prompt: "1girl, solo" }));
+});
+
+test("planLocalDraw 双槽：oneObsessionAnima_v30 传 description 首轮被硬闸拒（英文自纠）、二轮去掉 description 通过；Q35 的 description 经 buildDrawGraph 以 `, Description: ` 落到节点 7；V8 等以 `. ` 并入 prompt", async () => {
+  const store = new LocalDrawSessionStore();
+  const DESC = "On a sunlit beach, the girl turns back over her shoulder with a gentle smile as waves roll in.";
+
+  // 1. 纯 tag 底模 + description：首轮拒 → 带英文报错自纠 → 二轮去掉 description 通过；本地模型吐的 null description 视为未传
+  let v30Calls = 0;
+  const v30Bodies: Array<{ messages: Array<{ role: string; content: string }> }> = [];
+  const rV30 = await planLocalDraw({
+    chatKey: "dual-tag-only",
+    userText: "黑发少女樱花树下回头",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async (_url, init) => {
+      v30Calls += 1;
+      v30Bodies.push(JSON.parse(String(init?.body)));
+      return okToolResponse(v30Calls === 1
+        ? { prompt: "1girl, solo, smile", description: "A girl smiles under a cherry tree.", model: "oneObsessionAnima_v30" }
+        : { prompt: "1girl, solo, smile, cherry blossoms", description: null, model: "oneObsessionAnima_v30" });
+    },
+  });
+  assert.equal(v30Calls, 2);
+  assert.equal(rV30.resolved.backend.id, "anima2b-v30");
+  assert.equal(rV30.resolved.description, undefined);
+  const retryMsg = v30Bodies[1].messages.at(-1)!;
+  assert.equal(retryMsg.role, "user");
+  assert.match(retryMsg.content, /Model "oneObsessionAnima_v30" only accepts pure comma-separated Danbooru tags\. Omit "description" and put only concise Danbooru tags in "prompt"\./);
+
+  // 2. DeltaMix 3.8B Q35 V6：description 一次通过（零自纠），节点 7 = <质量词>, <tag 区>, Description: <description>
+  let q35Calls = 0;
+  const rQ35 = await planLocalDraw({
+    chatKey: "dual-q35",
+    userText: "海边少女回头微笑",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async () => {
+      q35Calls += 1;
+      return okToolResponse({ prompt: "1girl, solo, beach, looking back", description: DESC, model: "DeltaMix 3.8B Q35 V6" });
+    },
+  });
+  assert.equal(q35Calls, 1, "Q35 的双槽写法不得触发自纠");
+  assert.equal(rQ35.resolved.backend.id, "anima3.8b-q35");
+  assert.equal(rQ35.resolved.positive, "1girl, solo, beach, looking back");
+  assert.equal(rQ35.resolved.description, DESC);
+  assert.equal(
+    buildDrawGraph(rQ35.resolved).graph["7"]!.inputs.prompt,
+    `masterpiece, best quality, absurdres, detailed, delicated, illustration, official art, 1girl, solo, beach, looking back, Description: ${DESC}`,
+  );
+
+  // 3. DeltaMix 3.8B V8 等自然语言底模：description 以 `. ` 并入 prompt（节点 7 inputs.text）
+  let v8Calls = 0;
+  const rV8 = await planLocalDraw({
+    chatKey: "dual-v8",
+    userText: "海边少女",
+    llmUrl: "http://127.0.0.1:8895",
+    prompts: PROMPTS,
+    store,
+    fetchImpl: async () => {
+      v8Calls += 1;
+      return okToolResponse({ prompt: "1girl, solo, beach", description: "Waves roll in", model: "DeltaMix 3.8B V8" });
+    },
+  });
+  assert.equal(v8Calls, 1);
+  assert.ok(
+    String(buildDrawGraph(rV8.resolved).graph["7"]!.inputs.text).startsWith("1girl, solo, beach. Waves roll in"),
+  );
+  assert.equal(JSON.parse(rV8.argsJson).description, "Waves roll in", "argsJson 原样保留模型的双槽参数，供历史轮次沿用");
 });
 
 test("planLocalDraw：仅 oneObsessionAnima_v30 首轮自然语言长句触发自纠、二轮纯 Danbooru tag 通过；Anima-Aesthetic v30e25 / oneObsessionAnima_v40 / DeltaMix 3.8B V8 等自然语言正常放行", async () => {

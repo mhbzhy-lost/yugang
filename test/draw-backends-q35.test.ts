@@ -21,6 +21,7 @@ import type { AnimaQ35Variant } from "../src/tools/draw/backends/anima3.8b-q35/i
 import { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
 import { DRAW_MODEL_KEYS, resolveDrawModel, resolveDrawModelByFile } from "../src/tools/draw/models.ts";
+import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator } from "../src/tools/draw/prepare.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DIR = join(ROOT, "src", "tools", "draw", "backends", "anima3.8b-q35");
@@ -150,8 +151,11 @@ test("静态三份 JSON 契约：编码链 / 正负词三档一致（inputs.prom
     assert.equal(Q35_POSITIVE_TEMPLATE, `${POS_HEAD}, {{PROMPT}}`);
     assert.equal(
       Q35_NEGATIVE_BASELINE,
-      "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair, shiny skin, lips, mature female, adult female",
+      "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair, 3d, mature female, adult female",
     );
+    // 2026-12-19 随用户 Web 调参同步：去掉 `shiny skin, lips`、新增 `3d`，三档负向词保持一致
+    assert.doesNotMatch(Q35_NEGATIVE_BASELINE, /shiny skin|lips/);
+    assert.match(Q35_NEGATIVE_BASELINE, /pubic hair, 3d, mature female/);
     // 采样：Stage 1 / Stage 2a 共用 7 / 8 条件；model 源 hd 直连 4，其余经 901 Sage
     const modelSrc = variant.hd ? ["4", 0] : ["901", 0];
     assert.deepEqual(g["11"]!.inputs, {
@@ -423,6 +427,120 @@ test("正负向槽位：pos 追加在正向末尾、neg 追加在负向基线之
     () => anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl", width: 1200, height: 1601 }),
     /invalid single canvas/,
   );
+});
+
+const PREPARE_OPTS = { messages: {}, animaOnly: true, allowRef: false } as const;
+const Q35_DESC = "On a sunlit beach, the girl turns back over her shoulder with a gentle smile as waves roll in.";
+
+test("双槽登记：anima3.8b-q35 是唯一以字面 `, Description: ` 分隔 tag 区与自然语言区的底模，且已登记在 DRAW_BACKEND_IDS / DRAW_MODELS", () => {
+  assert.deepEqual([...DESCRIPTION_SEPARATOR_BACKEND_IDS], ["anima3.8b-q35"]);
+  for (const id of DRAW_BACKEND_IDS) {
+    assert.equal(usesDescriptionSeparator(id), id === "anima3.8b-q35", `底模 ${id} 的双槽分隔判定错误`);
+  }
+  assert.equal(usesDescriptionSeparator("nope"), false);
+  assert.equal(resolveDrawModel("DeltaMix 3.8B Q35 V6")?.backendId, DESCRIPTION_SEPARATOR_BACKEND_IDS[0]);
+});
+
+test("双槽（prompt + description）：buildDrawGraph 把 description 独立透传给 anima3.8b-q35，节点 7 精确为 <质量词>, <tag 区>, Description: <description>；single / fast / hd / ref 一致", () => {
+  // single：prompt 纯 tag + description → 两槽各就各位（description 不经句号拼进 prompt）
+  const resolved = resolveDrawRequest({ prompt: "1girl, solo, beach", description: Q35_DESC, model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS);
+  assert.equal(resolved.backend.id, "anima3.8b-q35");
+  assert.equal(resolved.positive, "1girl, solo, beach");
+  assert.equal(resolved.description, Q35_DESC, "resolved.description 原样保留，由 buildDrawGraph 透传给后端");
+  const single = buildDrawGraph(resolved).graph;
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(single, SINGLE));
+  assert.equal(single["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: ${Q35_DESC}`);
+  assert.equal(single["8"]!.inputs.prompt, Q35_NEGATIVE_BASELINE, "负向词不受双槽影响");
+  // fast / hd：同一拼接
+  const fast = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach", description: "Waves roll in.", model: "DeltaMix 3.8B Q35 V6", fast: true }, PREPARE_OPTS)).graph;
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(fast, FAST));
+  assert.equal(fast["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
+  const hd = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach", description: "Waves roll in.", model: "DeltaMix 3.8B Q35 V6", hd: true }, PREPARE_OPTS)).graph;
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(hd, HD));
+  assert.equal(hd["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
+  // ref：refInputName 只在锁内注入，这里直调后端
+  const ref = anima38bQ35Backend.buildGraph({ mode: "ref", fast: false, hd: false, prompt: "1girl, solo, beach", description: "Waves roll in.", width: 1200, height: 1600, refInputName: REF }).graph;
+  assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(ref, SINGLE));
+  assert.equal(ref["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
+  // 无人数词：`1girl, solo` 自动前缀只补进 tag 区，绝不污染 description
+  const noCount = buildDrawGraph(resolveDrawRequest({ prompt: "beach, sunset", description: "Waves roll in.", model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS)).graph;
+  assert.equal(noCount["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, sunset, Description: Waves roll in.`);
+  // tag 区末尾多余的 . / , 清掉再衔接
+  const messy = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach.,", description: "Waves roll in.", model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS)).graph;
+  assert.equal(messy["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
+});
+
+test("双槽 + role LoRA：inject 始终落在 Description: 之前的 tag 区（单人 / 多主体 / fast / hd / 真实角色 key 全链路），绝不拼到自然语言段落之后", () => {
+  const base = { mode: "single" as const, fast: false, hd: false, width: 1200, height: 1600, description: Q35_DESC };
+  const single = anima38bQ35Backend.buildGraph({ ...base, prompt: "1girl, solo, smile", role: ROLE }).graph;
+  assert.equal(single["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile, claude_girl, orange hair, Description: ${Q35_DESC}`);
+  // 多主体：roleInject 插在人数词之后，仍远在 Description: 之前
+  const multi = anima38bQ35Backend.buildGraph({ ...base, prompt: "2girls, smile", role: ROLE }).graph;
+  assert.equal(multi["7"]!.inputs.prompt, `${POS_HEAD}, 2girls, claude_girl, orange hair, smile, Description: ${Q35_DESC}`);
+  const fast = anima38bQ35Backend.buildGraph({ ...base, mode: "fast", fast: true, prompt: "1girl, solo, smile", role: ROLE }).graph;
+  assert.equal(fast["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile, claude_girl, orange hair, Description: ${Q35_DESC}`);
+  const hd = anima38bQ35Backend.buildGraph({ ...base, hd: true, prompt: "1girl, solo, smile", role: ROLE }).graph;
+  assert.equal(hd["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, smile, claude_girl, orange hair, Description: ${Q35_DESC}`);
+  for (const g of [single, multi, fast, hd]) {
+    const text = String(g["7"]!.inputs.prompt);
+    assert.ok(text.indexOf("claude_girl, orange hair") < text.indexOf("Description:"), `role.inject 必须在 Description: 之前：${text}`);
+    assert.equal(text.match(/Description:/g)?.length, 1, "Description: 只出现一次");
+  }
+  // 真实角色 key 经 prepare 全链路：带 description 渲染的 tag 区与不带时逐字节一致，description 只是多出来的最后一段
+  const withDesc = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, smile", description: Q35_DESC, model: "DeltaMix 3.8B Q35 V6", character: "yuuka_gym", clothes: true }, PREPARE_OPTS)).graph;
+  const withoutDesc = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, smile", model: "DeltaMix 3.8B Q35 V6", character: "yuuka_gym", clothes: true }, PREPARE_OPTS)).graph;
+  const tagArea = String(withoutDesc["7"]!.inputs.prompt);
+  assert.ok(tagArea.startsWith(`${POS_HEAD}, 1girl, solo, smile, black halo, mechanical halo`), `角色 inject 应紧跟在 tag 区：${tagArea}`);
+  assert.equal(String(withDesc["7"]!.inputs.prompt), `${tagArea}, Description: ${Q35_DESC}`);
+  // 角色触发词确实在 tag 区内（而非被挤到 Description 之后）
+  assert.doesNotMatch(tagArea, /Description:/);
+  assert.equal(String(withDesc["7"]!.inputs.prompt).indexOf("mechanical halo") < String(withDesc["7"]!.inputs.prompt).indexOf("Description:"), true);
+});
+
+test("双槽去重与清理：description 误写 Description: 前缀不出现双重 Description:；有 description 时 pos 直通词留在 tag 区", () => {
+  // 后端直调：description 自带 `Description:` 前缀 → 去重；tag 区末尾 `.,` 清掉；pos 并入 tag 区（Description 仍是最后一段）
+  const direct = anima38bQ35Backend.buildGraph({
+ mode: "single", fast: false, hd: false, prompt: "1girl, solo, beach.,", description: "Description: On a sunlit beach.", width: 1200, height: 1600, pos: "sunset",
+  }).graph;
+  assert.equal(direct["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, sunset, Description: On a sunlit beach.`);
+  // prepare 层：大小写 / 冒号两侧空白的前缀同样剥掉
+  for (const prefix of ["Description: ", "description: ", "DESCRIPTION : ", "Description:Description: "]) {
+    const resolved = resolveDrawRequest({ prompt: "1girl, solo, beach", description: `${prefix}On a sunlit beach.`, model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS);
+    const text = String(buildDrawGraph(resolved).graph["7"]!.inputs.prompt);
+    assert.equal(text, `${POS_HEAD}, 1girl, solo, beach, Description: On a sunlit beach.`, `前缀 ${JSON.stringify(prefix)} 应去重`);
+  }
+  // 只写了个前缀的 description 视为没传：保持单槽、pos 仍追加在末尾
+  const blank = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach", description: "Description:", model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS)).graph;
+  assert.equal(blank["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach`);
+  const blankPos = anima38bQ35Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, solo, beach", description: "Description: ", width: 1200, height: 1600, pos: "sunset" }).graph;
+  assert.equal(blankPos["7"]!.inputs.prompt, `${POS_HEAD}, 1girl, solo, beach, sunset`);
+});
+
+test("单字段兜底：prompt 自带 `<tag>. <英文句子>` 时机械改写为 `<tag>, Description: <句子>`；纯 tag / 小数 / 省略号 / 已含 Description: 不误切", () => {
+  const p7 = (prompt: string, extra: Record<string, unknown> = {}): string =>
+    String(buildDrawGraph(resolveDrawRequest({ prompt, model: "DeltaMix 3.8B Q35 V6", ...extra }, PREPARE_OPTS)).graph["7"]!.inputs.prompt);
+  // 旧单字段写法（句号切入自然语言）→ 机械改写为字面 Description: 槽
+  assert.equal(p7("1girl, solo, beach. On a sunlit beach, a girl smiles."), `${POS_HEAD}, 1girl, solo, beach, Description: On a sunlit beach, a girl smiles.`);
+  assert.equal(
+    p7("1girl, solo, looking back, falling petals, sunlight, backlighting. A girl with long black hair stands under a cherry tree."),
+    `${POS_HEAD}, 1girl, solo, looking back, falling petals, sunlight, backlighting, Description: A girl with long black hair stands under a cherry tree.`,
+  );
+  // 只改写首个句号：自然语言段落内部其余句号原样保留
+  assert.equal(p7("1girl, solo, beach. Waves roll in. The girl smiles."), `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in. The girl smiles.`);
+  // 纯 tag：原样
+  assert.equal(p7("1girl, solo, beach"), `${POS_HEAD}, 1girl, solo, beach`);
+  // 小数（1.5 / 权重 :0.5 / 版本号 v1.2）与省略号不误切
+  assert.equal(p7("1girl, solo, 1.5, beach..."), `${POS_HEAD}, 1girl, solo, 1.5, beach...`);
+  assert.equal(p7("1girl, (flat colors:0.5), v1.2, beach"), `${POS_HEAD}, 1girl, (flat colors:0.5), v1.2, beach`);
+  assert.equal(p7("1girl, solo..."), `${POS_HEAD}, 1girl, solo...`);
+  // 句号后不是「空白 + 英文字母」不算句子边界（域名 / 无空格缩写）
+  assert.equal(p7("1girl, solo, foo.bar, beach"), `${POS_HEAD}, 1girl, solo, foo.bar, beach`);
+  // 已自带 Description: → 保持原样，不再改写
+  assert.equal(p7("1girl, solo, beach, Description: On a sunlit beach."), `${POS_HEAD}, 1girl, solo, beach, Description: On a sunlit beach.`);
+  // 兜底与显式 description 同一条链路：显式优先，prompt 里的旧句号写法不再二次拆分（仅末尾标点清掉再衔接）
+  assert.equal(p7("1girl, solo, beach. Waves roll in.", { description: Q35_DESC }), `${POS_HEAD}, 1girl, solo, beach. Waves roll in, Description: ${Q35_DESC}`);
+  // fast 档同样兜底
+  assert.equal(p7("1girl, solo, beach. Waves roll in.", { fast: true }), `${POS_HEAD}, 1girl, solo, beach, Description: Waves roll in.`);
 });
 
 test("反向：multi / style 明确 throw；模板篡改（挂 902 / 101 / 98 / LoRA、hd 挂 Sage、fast 挂修脸、改步数 / 倍率 / 分辨率 / 正负词 / 文本键 / model 链）即契约失败", () => {

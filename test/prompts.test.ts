@@ -320,7 +320,7 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   assert.match(prompts.messages["cmd_draw_direct_usage"], /pos:/);
 });
 
-test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 10 键直传（含角色卡 characters 与无卡角色 LoRA 兜底 character / clothes / shoes）+ 前置 tags / look / search；旧二级规划器、Context-Fork 入库模板与 PromptSet.drawer 已退役", () => {
+test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 11 键直传（含可选 description、角色卡 characters 与无卡角色 LoRA 兜底 character / clothes / shoes）+ 前置 tags / look / search；旧二级规划器、Context-Fork 入库模板与 PromptSet.drawer 已退役", () => {
   const prompts = loadPrompts(PROMPTS);
   // 旧二级规划器退役：PromptSet 不再有 drawer 具名字段，旧规划器提示词目录已删除；meme-ingest 不再有 Context-Fork 模板
   for (const key of ["drawer", "drawerRetry", "drawerToolSchema"]) assert.equal(Object.hasOwn(prompts, key), false, `PromptSet.${key} 应已随旧规划器退役移除`);
@@ -345,8 +345,8 @@ test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 10 键
   };
   assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
   assert.ok(schema.parameters && schema.parameters.properties);
-  // 10 键 + reset：拍平后画师自己写双轨参数；prompt 必填，默认双轨底模下 layout_prompt 由内核校验必填
-  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
+  // 11 键 + reset：拍平后画师自己写双轨参数；prompt 必填，默认双轨底模下 layout_prompt 由内核校验必填；description 为可选自然语言区
+  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
   assert.deepEqual(schema.parameters.required, ["prompt"]);
   assert.equal(schema.parameters.additionalProperties, false);
   assert.equal(Object.hasOwn(schema.parameters.properties, "model"), false);
@@ -360,6 +360,13 @@ test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 10 键
   assert.equal(schema.parameters.properties.characters?.maxItems, 3);
   assert.equal(schema.parameters.properties.layout_prompt?.type, "string");
   assert.equal(schema.parameters.properties.prompt?.type, "string");
+  assert.equal(schema.parameters.properties.description?.type, "string");
+  assert.match(String(schema.parameters.properties.description?.description), /纯 Danbooru tag 底模（如 oneObsessionAnima_v30）不要传/);
+  // 云端画师提示词：双轨写法拆出 description 槽（prompt 只写核心 tag，不手写 Description: 前缀），正例改为双字段
+  assert.match(bundle.systemPrompt, /\*\*`description`（可选，英文自然语言画面描述）\*\*/);
+  assert.match(bundle.systemPrompt, /`prompt` 里不要手写 `Description:` 前缀或用句号接句子/);
+  assert.match(bundle.systemPrompt, /纯 tag 底模传了 `description`/);
+  assert.match(bundle.systemPrompt, /"description":"Soft warm afternoon light filters through the pink blossoms/);
   assert.deepEqual(schema.parameters.properties.ratio?.enum, ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:19.5"]);
   assert.equal(schema.parameters.properties.hd?.type, "boolean");
   assert.equal(schema.parameters.properties.fast?.type, "boolean");
@@ -400,6 +407,34 @@ test("本地画图轻量模型提示词与工具 Schema 符合 Anima 专属约�
   assert.match(prompts.drawLlm, /底模专属指南优先/);
   assert.doesNotMatch(prompts.drawLlm, /2B 底模/, "2B 纯 tag 规则已迁到 agents/draw-model-guides.md 的底模专属指南");
   assert.match(String(schema.parameters.properties.prompt?.description), /专属指南/);
+
+  // 双槽：prompt 紧跟可选 description（英文自然语言画面描述区），Schema 与提示词同步拆成两个字段
+  const props = schema.parameters?.properties ?? {};
+  assert.deepEqual(Object.keys(props).slice(0, 2), ["prompt", "description"], "description 必须紧跟 prompt");
+  assert.equal(props.description?.type, "string");
+  assert.equal((schema.parameters as { required?: string[] }).required?.includes("description"), false, "description 可选，不进 required");
+  assert.match(String(props.prompt?.description), /纯英文 Danbooru 核心视觉 tag/);
+  assert.match(String(props.prompt?.description), /自然语言画面描述请填到 description 字段/);
+  assert.match(String(props.description?.description), /由宿主按底模自动拼接/);
+  assert.match(String(props.description?.description), /oneObsessionAnima_v30/);
+  assert.match(String(props.model?.description ?? ""), /不填走系统提示标注的当前默认底模/);
+  assert.doesNotMatch(String(props.model?.description ?? ""), /不填走默认 DeltaMix 3\.8B V8/);
+  assert.match(prompts.drawLlm, /`prompt` = `\[分级\(可选\)\], \[人数\], \[角色名\], \[作品名\], \[@画师名\], \[核心视觉 tag\]`；`description` = `\[英文自然语言画面描述\]`/);
+  assert.match(prompts.drawLlm, /两个字段由宿主按底模机械拼接/);
+  assert.match(prompts.drawLlm, /不要在 `prompt` 里手写 `Description:` 前缀/);
+  assert.doesNotMatch(prompts.drawLlm, /\[核心视觉 tag\]\. \[英文自然语言画面描述\]/, "单字段句号写法不再是默认示范");
+  // 正例：5 条单管线正例全部改为双字段 JSON（prompt 纯 tag + description 自然语言），多人正例显式称呼不用模糊代词
+  const examples = [...prompts.drawLlm.matchAll(/调用 `draw`：`(\{[^\n]+\})`/g)].map((m) => JSON.parse(m[1]!) as Record<string, unknown>);
+  assert.equal(examples.length, 6, "正例参考应有 6 条");
+  for (const example of examples.slice(0, 5)) {
+    assert.equal(typeof example.prompt, "string");
+    assert.equal(typeof example.description, "string", "单管线正例必须带 description");
+    assert.doesNotMatch(String(example.prompt), /[.!?]\s+[A-Z]/, `正例 prompt 只写 tag，不得用句号接句子：${example.prompt}`);
+    assert.doesNotMatch(String(example.description), /^description\s*:/i);
+  }
+  assert.equal(examples[5]!.characters !== undefined, true, "双人 characters 正例保留");
+  assert.equal(examples[5]!.description, undefined, "双人 characters 正例不传顶层 description");
+  assert.doesNotMatch(String(examples[4]!.description), /\b(she|he|they|her|his)\b/i, "单管线多人正例不得用模糊代词");
 
   const expectedAnimaModels = [...DRAW_MODELS.values()]
     .filter((spec) => getDrawBackend(spec.backendId)?.loraFamily === "anima")

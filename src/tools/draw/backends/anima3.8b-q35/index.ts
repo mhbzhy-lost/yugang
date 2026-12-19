@@ -15,9 +15,9 @@
  * model 恒接 4）；fast / single 在 4 之后挂 901 PatchSageAttention（sage）供 11 / 27 / 213 采样；hd 直连 4。全档不挂 902 AnimaFirstBlockCache、
  * 不挂 101 HaDeS、不挂 ModelSamplingAuraFlow。三档正负词完全一致：正向
  * `masterpiece, best quality, absurdres, detailed, delicated, illustration, official art, {{PROMPT}}`，负向
- * `worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair, shiny skin, lips, mature female, adult female`。
+ * `worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair, 3d, mature female, adult female`。
  *
- * 静态采样参数、加速节点与默认正负向槽位均以 JSON 为唯一事实源；本文件仅填充运行时变量（prompt / seed / 尺寸 / LoRA / ref / pos / neg 直通词），
+ * 静态采样参数、加速节点与默认正负向槽位均以 JSON 为唯一事实源；本文件仅填充运行时变量（prompt / description 双槽 / seed / 尺寸 / LoRA / ref / pos / neg 直通词），
  * 严禁 import 其它后端目录。
  */
 import { randomBytes } from "node:crypto";
@@ -26,6 +26,7 @@ import type { Graph } from "../../engine.ts";
 import {
   LAYOUT_PROMPT_SLOT,
   PROMPT_SLOT,
+  appendDescriptionSegment,
   assertValidAnimaLora,
   calcRemoteFaceMaxArea,
   escapeInjected,
@@ -38,6 +39,7 @@ import {
   pickStage2aScaleByLongEdge,
   renderNegativeTemplate,
   renderPromptTemplate,
+  stripDescriptionPrefix,
   stripRoleSubjectTags,
 } from "../anima-primitives.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../types.ts";
@@ -62,7 +64,7 @@ export const Q35_UNET_FILE = "DeltaMix 3.8 1.1 V6.safetensors";
 /** 三档通用正向模板（JSON 节点 7 `inputs.prompt` 为唯一事实源，此处仅供契约校验）。 */
 export const Q35_POSITIVE_TEMPLATE = "masterpiece, best quality, absurdres, detailed, delicated, illustration, official art, {{PROMPT}}";
 /** 三档通用负向基线（JSON 节点 8 `inputs.prompt` 为唯一事实源，此处仅供契约校验）。 */
-export const Q35_NEGATIVE_BASELINE = "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair, shiny skin, lips, mature female, adult female";
+export const Q35_NEGATIVE_BASELINE = "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair, 3d, mature female, adult female";
 
 const UNET_NODE_ID = "1";
 const CLIP_NODE_ID = "2";
@@ -455,15 +457,28 @@ function roleInjectOf(request: DrawBuildRequest): string {
   return request.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(request.role.inject))) : "";
 }
 
-/** 正负向槽位渲染（`inputs.prompt`）：沿用 JSON 原模板（7 质量词 + {{PROMPT}}，8 固定负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。 */
+/** 双槽第二槽归一：`request.description` 去掉可能误写的 `Description:` 前缀后仍非空才视为有自然语言区。 */
+function descriptionTextOf(request: DrawBuildRequest): string {
+  return typeof request.description === "string" ? stripDescriptionPrefix(request.description) : "";
+}
+
+/**
+ * 正负向槽位渲染（`inputs.prompt`）：沿用 JSON 原模板（7 质量词 + {{PROMPT}}，8 固定负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。
+ * 双槽：`request.description` 非空时 `Description: <description>` 是正文最后一段（`, ` 衔接，tag 区含 role.inject 在它之前），pos 直通词先并入 tag 区。
+ */
 function renderTextSlots(g: Graph, request: DrawBuildRequest, body: readonly (string | undefined)[]): void {
   const stripScoreTags = request.promptProfile?.stripScoreTags;
-  g[POSITIVE_NODE_ID].inputs.prompt = renderPromptTemplate(String(g[POSITIVE_NODE_ID].inputs.prompt), body, {
-    stripScoreTags,
-    prefixOverride: request.promptProfile?.qualityPrefix,
-    suffixOverride: request.promptProfile?.styleSuffix,
-    afterSuffix: [request.pos],
-  });
+  const description = descriptionTextOf(request);
+  g[POSITIVE_NODE_ID].inputs.prompt = renderPromptTemplate(
+    String(g[POSITIVE_NODE_ID].inputs.prompt),
+    description ? appendDescriptionSegment([...body, request.pos], description) : body,
+    {
+      stripScoreTags,
+      prefixOverride: request.promptProfile?.qualityPrefix,
+      suffixOverride: request.promptProfile?.styleSuffix,
+      afterSuffix: description ? [] : [request.pos],
+    },
+  );
   g[NEGATIVE_NODE_ID].inputs.prompt = renderNegativeTemplate(String(g[NEGATIVE_NODE_ID].inputs.prompt), {
     overrideBase: request.promptProfile?.negativeBaseline,
     neg: request.neg,

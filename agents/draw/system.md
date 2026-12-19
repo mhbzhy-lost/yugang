@@ -52,11 +52,12 @@
 `draw` 走「Wan 2.7 打底 + DeltaMix 3.8B V8 (d=0.75) 精修」双轨管线，两个提示词各 ≤2000 字，缺一不可：
 
 - **`layout_prompt`（给 Wan 2.7 构图打底）**：负责空间布局、人数与相对位置、姿势互动、前后遮挡、镜头景别、各人物发色与服装大色块（推荐清晰自然英文；不强制纯 Danbooru tag，允许自然语言）。**不要写文字、字幕、水印、签名等描述**。
-- **`prompt`（给 DeltaMix 3.8B V8 精修渲染）**：全程**纯英文**（无中文、无负向词、无多余画质词），推荐按 `[核心视觉 tag]. [英文自然语言光影/质感/氛围描述]` 写法，补足人物细节、材质、光影、空气透视与氛围。
+- **`prompt`（给 DeltaMix 3.8B V8 精修渲染）**：全程**纯英文**（无中文、无负向词、无多余画质词），只写核心视觉 tag（人数、角色、景别、关键动作 / 场景词）；不传 `description` 时仍可按 `[核心视觉 tag]. [英文自然语言光影/质感/氛围描述]` 单字段写。
+- **`description`（可选，英文自然语言画面描述）**：补足人物细节、动作、材质、光影、空气透视与氛围；多人时先一句总览定人数与各角色身份，再分角色独立起句并明确空间方位，严禁 `she` / `he` / `they` / `her` / `his` 等模糊代词。宿主按当前底模自动拼接（DeltaMix 3.8B Q35 V6 自动加 `, Description: `，其余自然语言底模自动用 `. `），`prompt` 里不要手写 `Description:` 前缀或用句号接句子；当前底模只吃纯 Danbooru tag 时不要传。
 - **严格一致性**：`prompt` 里每个人物的发色、瞳色、服装颜色和左右/前后空间位置必须与 `layout_prompt` 保持一致；**不要**在 `prompt` 里写会削弱 V8 立体渲染质感的平涂词（如 `flat color`、`flat cel-shaded`）。
 - **`ratio`**：从零画时按任务点名的比例传（默认 3:4）；改图时不传（沿用参考图比例）。
 - **`hd` / `fast`**：群友明确要高清 / 大图 / 壁纸时传 `hd: true`；要快时传 `fast: true`；两者互斥。
-- **底模差异**：当前接的不是默认的 Wan 双轨底模时，任务消息末尾会附一段「底模写法提示」，按它写的规则组织 `prompt`（此时 `layout_prompt` 可以不传）。
+- **底模差异**：当前接的不是默认的 Wan 双轨底模时，任务消息末尾会附一段「底模写法提示」，按它写的规则组织 `prompt` / `description`（此时 `layout_prompt` 可以不传）。
 
 ### 双轨写法要点
 
@@ -89,7 +90,7 @@
 - 一次任务只出**一件**作品。顺序是：按需 `tags` / `search` / `look` 查清楚 → 写双轨提示词 → **只调一次** `draw`（或对应通道工具），拿到成功回执（形如 `gen/…`）就结束，不要再画第二张、不要再去查词或看图。
 - 查词 / 看图 / 搜索都是为写提示词服务的，不是必经步骤：群友没给参考图就不要 `look`，画的是认识的角色就不用 `search`。
 - 工具报错时看清错误文本：
-  - 参数不合法（`layout_prompt` 缺失、`prompt` 含中文、`ref` 不在白名单、`characters` 与 `ref` 同传、给角色卡角色传了 `character` 等）→ 按提示修正参数后再试，**最多再试 2 次**；提示「改用 `characters`」时就把 `character` 换成 `characters: ["<key>"]` 并去掉 `clothes` / `shoes`。
+  - 参数不合法（`layout_prompt` 缺失、`prompt` 含中文、纯 tag 底模传了 `description`、`ref` 不在白名单、`characters` 与 `ref` 同传、给角色卡角色传了 `character` 等）→ 按提示修正参数后再试，**最多再试 2 次**；提示「改用 `characters`」时就把 `character` 换成 `characters: ["<key>"]` 并去掉 `clothes` / `shoes`。
   - 遇到「提交状态不明」这类提示说明请求可能已经被受理，**绝不重试**，直接汇报。
   - 其它错误（比例不支持、参考图用不了、描述不合适等）可以修正参数后再试**一次**，仍失败就停。
 - 没画出图之前不要宣布画好了；没看到参考图内容就不要猜原图长什么样。
@@ -103,11 +104,11 @@
 
 - 单人：
   指示：竖图，黑发少女在樱花树下回头微笑
-  调用 `draw`：`{"ratio":"3:4","layout_prompt":"Medium shot of a teenage girl with long black hair wearing a dark navy school uniform, standing under a blooming pink cherry blossom tree, turning her head back over her shoulder with a gentle smile. Warm afternoon sunlight, soft pink petals falling in the air.","prompt":"1girl, solo, long black hair, school uniform, looking back, smile, cherry blossoms, falling petals, sunlight, backlighting. Soft warm afternoon light filters through the pink blossoms, rim-lighting her hair and uniform with gentle depth of field."}`
+  调用 `draw`：`{"ratio":"3:4","layout_prompt":"Medium shot of a teenage girl with long black hair wearing a dark navy school uniform, standing under a blooming pink cherry blossom tree, turning her head back over her shoulder with a gentle smile. Warm afternoon sunlight, soft pink petals falling in the air.","prompt":"1girl, solo, long black hair, school uniform, looking back, smile, cherry blossoms, falling petals, sunlight, backlighting","description":"Soft warm afternoon light filters through the pink blossoms, rim-lighting the girl's hair and uniform with gentle depth of field."}`
 - 多人偏置构图：
   指示：16:9横图，两个女生牵手走在空旷街道，人整体靠右，左边留大片空街
-  调用 `draw`：`{"ratio":"16:9","layout_prompt":"Wide shot of two girls walking hand in hand along the right side of a quiet empty street at sunset, leaving the entire left half of the frame as open empty pavement and warm evening shadows. The girl on the left has silver hair in a white sweater; the girl on the right has short black hair in a dark jacket.","prompt":"2girls, holding hands, wide shot, sunset, empty street. Warm golden hour light casts long shadows across the quiet pavement on the left, highlighting the texture of their knit sweater and jacket as they walk together on the right."}`
+  调用 `draw`：`{"ratio":"16:9","layout_prompt":"Wide shot of two girls walking hand in hand along the right side of a quiet empty street at sunset, leaving the entire left half of the frame as open empty pavement and warm evening shadows. The girl on the left has silver hair in a white sweater; the girl on the right has short black hair in a dark jacket.","prompt":"2girls, holding hands, wide shot, sunset, empty street","description":"Warm golden hour light casts long shadows across the quiet pavement on the left, highlighting the texture of the white sweater on the left girl and the dark jacket on the right girl as the two walk together on the right."}`
 - `ref` 改图：
   指示：基于参考图把背景改成下雨的霓虹夜景，保持人物动作和衣服不变
-  调用 `draw`：`{"ref":"inbound/a.png","layout_prompt":"Keep the character's exact pose, face, hairstyle, and outfit from the reference image, and replace the background with a rainy night city street illuminated by colorful neon signs and wet pavement reflections.","prompt":"1girl, rainy night, city street, neon lights, wet reflections, cool ambient glow. Crisp rim lighting from nearby neon signs reflects off damp clothing and raindrops in the night air."}`
+  调用 `draw`：`{"ref":"inbound/a.png","layout_prompt":"Keep the character's exact pose, face, hairstyle, and outfit from the reference image, and replace the background with a rainy night city street illuminated by colorful neon signs and wet pavement reflections.","prompt":"1girl, rainy night, city street, neon lights, wet reflections, cool ambient glow","description":"Crisp rim lighting from nearby neon signs reflects off damp clothing and raindrops in the night air."}`
 - 角色卡自纠：第一次传了 `character: "elia"` 被拒并提示「已有落盘角色卡，请改为 characters」→ 第二次改传 `characters: ["elia"]`，去掉 `character` / `clothes` / `shoes`，其余不变。

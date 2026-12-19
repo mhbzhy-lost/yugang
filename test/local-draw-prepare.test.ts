@@ -1,7 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildDrawGraph, resolveDrawRequest, validateDrawArgs } from "../src/tools/draw/prepare.ts";
+import {
+  DESCRIPTION_SEPARATOR_BACKEND_IDS,
+  assembleDrawPrompt,
+  buildDrawGraph,
+  resolveDescriptionSlots,
+  resolveDrawRequest,
+  tagOnlyDescriptionError,
+  usesDescriptionSeparator,
+  validateDrawArgs,
+} from "../src/tools/draw/prepare.ts";
 import { listCharacters } from "../src/tools/characters.ts";
+import { resolveDrawModel } from "../src/tools/draw/models.ts";
 
 const MESSAGES: Record<string, string> = {
   draw_prompt: "prompt 不合法",
@@ -36,6 +46,7 @@ const MESSAGES: Record<string, string> = {
   draw_variant: "角色 {{key}} 没有这个变体：{{variant}}；可用变体：{{list}}",
   draw_style: "未知画风：{{key}}",
   draw_style_backend_unsupported: "该底模不支持画风：{{key}}",
+  draw_description_type: "description 必须是字符串",
 };
 
 test("resolveDrawRequest + buildDrawGraph：单人与双人合法参数正常装配", () => {
@@ -261,4 +272,119 @@ test("V8 默认无头部锚点、末尾追加二次元锚点与质量词", () =>
   const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
   const t = String(buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8" }, opts)).graph["7"]?.inputs.text);
   assert.equal(t, `1girl, solo${V8_TAIL}`, `无头部锚点、末尾追加默认二次元与质量词：${t}`);
+});
+
+test("description 槽校验：非字符串拒绝（draw_description_type）、null / 空白视为未传、trim 后回填、超长复用 draw_prompt；纯 tag 底模拒收 description", () => {
+  const opts = { messages: MESSAGES, animaOnly: true, allowRef: false };
+  // 形态：trim 回填；空白 / null / 未传 → undefined
+  assert.equal(validateDrawArgs({ prompt: "1girl", description: "  On a sunlit beach.  " }, MESSAGES).description, "On a sunlit beach.");
+  assert.equal(validateDrawArgs({ prompt: "1girl", description: "   " }, MESSAGES).description, undefined);
+  assert.equal(validateDrawArgs({ prompt: "1girl", description: null }, MESSAGES).description, undefined, "null 视为未传（OpenAI 兼容模型常把没填吐成 null）");
+  assert.equal(validateDrawArgs({ prompt: "1girl" }, MESSAGES).description, undefined);
+  for (const bad of [123, true, [], {}, ["a"]]) {
+    assert.throws(() => validateDrawArgs({ prompt: "1girl", description: bad } as never, MESSAGES), /description 必须是字符串/, JSON.stringify(bad));
+    assert.throws(() => resolveDrawRequest({ prompt: "1girl", description: bad } as never, opts), /description 必须是字符串/, JSON.stringify(bad));
+  }
+  // 长度：缺省 2000（/draw 路径不传 maxPromptLength）；传了 maxPromptLength 则与之同限；超长复用 draw_prompt 文案
+  assert.throws(() => validateDrawArgs({ prompt: "1girl", description: `A${"b".repeat(2000)}` }, MESSAGES), /prompt 不合法/);
+  assert.doesNotThrow(() => validateDrawArgs({ prompt: "1girl", description: "a".repeat(2000) }, MESSAGES));
+  assert.throws(() => validateDrawArgs({ prompt: "1girl", description: "a".repeat(501) }, MESSAGES, { maxPromptLength: 500 }), /prompt 不合法/);
+  assert.doesNotThrow(() => validateDrawArgs({ prompt: "1girl", description: "a".repeat(500) }, MESSAGES, { maxPromptLength: 500 }));
+  // 纯 tag 底模（oneObsessionAnima_v30）：description 非空直接拒（英文自纠），即使 prompt 本身是纯 tag；空白放行
+  const expected = tagOnlyDescriptionError("anima2b-v30").message;
+  assert.match(expected, /^Model "oneObsessionAnima_v30" only accepts pure comma-separated Danbooru tags\. Omit "description" and put only concise Danbooru tags in "prompt"\.$/);
+  assert.throws(() => resolveDrawRequest({ prompt: "1girl, solo, smile", description: "On a sunlit beach.", model: "oneObsessionAnima_v30" }, opts), (e: unknown) => e instanceof Error && e.message === expected);
+  // 宿主 drawBackend 指到纯 tag 底模、LLM 未传 model 时同样拒
+  assert.throws(() => resolveDrawRequest({ prompt: "1girl, solo", description: "On a sunlit beach." }, { ...opts, drawBackend: () => "anima2b-v30" }), /Omit "description"/);
+  assert.doesNotThrow(() => resolveDrawRequest({ prompt: "1girl, solo", description: "   " }, { ...opts, drawBackend: () => "anima2b-v30" }));
+  assert.equal(tagOnlyDescriptionError().message, 'This model only accepts pure comma-separated Danbooru tags. Omit "description" and put only concise Danbooru tags in "prompt".');
+  assert.ok(tagOnlyDescriptionError("unknown-backend").message.startsWith('Model "unknown-backend" only accepts'));
+});
+
+test("双槽机械拼接：非 Q35 自然语言底模把 description 以 `. ` 并入 prompt（V8 节点 7 / 25 与 Wan 双轨 V8 精修段）；无 description 时 prompt 100% 原样；RS 双人不被破坏", () => {
+  const opts = { messages: MESSAGES, animaOnly: true, allowRef: false };
+  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
+  // V8 尾部锚点由 joinPromptSegments 衔接：正文以句号收尾时用空格（不产生 `.,`），否则用 `, `
+  const V8_TAIL_AFTER_PERIOD = ` ${V8_TAIL.slice(2)}`;
+  // DeltaMix 3.8B V8（anima3.8b）：tag 区末尾标点清掉、description 误写的前缀去重后以 `. ` 衔接
+  const v8 = resolveDrawRequest({ prompt: "1girl, solo, beach.,", description: "Description: On a sunlit beach.", model: "DeltaMix 3.8B V8" }, opts);
+  assert.equal(v8.positive, "1girl, solo, beach.,", "resolved.positive 仍是模型原话，拼接只发生在 buildDrawGraph");
+  assert.equal(v8.description, "Description: On a sunlit beach.");
+  const v8Graph = buildDrawGraph(v8).graph;
+  assert.equal(v8Graph["7"]!.inputs.text, `1girl, solo, beach. On a sunlit beach.${V8_TAIL_AFTER_PERIOD}`);
+  assert.equal(v8Graph["25"]!.inputs.text, v8Graph["7"]!.inputs.text);
+  // 无 description：prompt 原样（句号 / 逗号一个不动）
+  const plain = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach. On a sunlit beach.", model: "DeltaMix 3.8B V8" }, opts)).graph;
+  assert.equal(plain["7"]!.inputs.text, `1girl, solo, beach. On a sunlit beach.${V8_TAIL_AFTER_PERIOD}`);
+  // description 不以句号收尾时与 V8 尾部锚点照常用 `, ` 衔接
+  const undotted = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach", description: "Waves roll in", model: "DeltaMix 3.8B V8" }, opts)).graph;
+  assert.equal(undotted["7"]!.inputs.text, `1girl, solo, beach. Waves roll in${V8_TAIL}`);
+  // 其余自然语言底模同样 `. `（2.9B / krea2 / 2B e25 等），只有 Q35 走 `, Description: `
+  for (const model of ["Anima DeltaMix 2.9B V8", "Krea 2 Anime-tuned", "Anima-Aesthetic v30e25", "Glossline_Anima_3.8B"]) {
+    assert.equal(assembleDrawPrompt(resolveDrawModel(model)!.backendId, "1girl, solo, beach", "Waves roll in."), "1girl, solo, beach. Waves roll in.", model);
+  }
+  // Wan 双轨主底模（anima3.8b-wan）：description 只进 V8 精修段（节点 25 / 7），Wan 2.7 打底 layout_prompt 原样
+  const wan = buildDrawGraph(
+    resolveDrawRequest(
+      { prompt: "1girl, solo, beach", layout_prompt: "A girl on a sunlit beach", description: "Waves roll in.", model: "Wan + DeltaMix 3.8B V8" },
+      { ...opts, animaOnly: false },
+    ),
+  ).graph;
+  assert.ok(String(wan["25"]!.inputs.text).startsWith("1girl, solo, beach. Waves roll in."), String(wan["25"]!.inputs.text));
+  assert.equal(wan["7"]!.inputs.text, wan["25"]!.inputs.text);
+  assert.equal(
+    wan["50"]!.inputs.prompt,
+    "A girl on a sunlit beach, flat cel-shaded anime illustration, clean outlines, no text, no calligraphy, no watermark",
+    "Wan 2.7 打底词不吃 description",
+  );
+  // RS 双人 + description：并入公共 prompt，双人模式原样保留（Q35 不支持双人，到不了这里）
+  const multi = resolveDrawRequest(
+    {
+      prompt: "2girls, holding hands",
+      description: "Two girls walk hand in hand.",
+      model: "DeltaMix 3.8B V8",
+      layout: "left_right",
+      characters: [{ description: "white sweater" }, { description: "black jacket" }],
+    },
+    opts,
+  );
+  assert.equal(multi.mode, "multi");
+  assert.equal(multi.parts?.length, 2);
+  assert.equal(multi.description, "Two girls walk hand in hand.");
+  assert.ok(Object.keys(buildDrawGraph(multi).graph).length > 5);
+});
+
+test("assembleDrawPrompt / resolveDescriptionSlots 纯函数：Q35 `, Description: ` + 单字段兜底；其它底模 `. `；无 description 原样；纯 tag 底模抛英文自纠错", () => {
+  // Q35：显式 description / 误写前缀 / 单字段兜底 / 纯 tag / 小数省略号 / 已含 Description:
+  assert.equal(assembleDrawPrompt("anima3.8b-q35", "1girl, solo, beach", "On a sunlit beach."), "1girl, solo, beach, Description: On a sunlit beach.");
+  assert.equal(assembleDrawPrompt("anima3.8b-q35", "1girl, solo, beach.,", "Description: On a sunlit beach."), "1girl, solo, beach, Description: On a sunlit beach.");
+  assert.equal(assembleDrawPrompt("anima3.8b-q35", "1girl, solo, beach. On a sunlit beach."), "1girl, solo, beach, Description: On a sunlit beach.");
+  assert.equal(assembleDrawPrompt("anima3.8b-q35", "1girl, solo, beach"), "1girl, solo, beach");
+  assert.equal(assembleDrawPrompt("anima3.8b-q35", "1girl, solo, 1.5, beach..."), "1girl, solo, 1.5, beach...");
+  assert.equal(assembleDrawPrompt("anima3.8b-q35", "1girl, solo, beach, Description: On a sunlit beach."), "1girl, solo, beach, Description: On a sunlit beach.");
+  assert.equal(assembleDrawPrompt("anima3.8b-q35", "  1girl, solo, beach  "), "1girl, solo, beach");
+  // 其它自然语言底模：`. ` 衔接；无 description 原样返回（连首尾空白都不动）；空白 description 等同没传
+  assert.equal(assembleDrawPrompt("anima3.8b", "1girl, solo, beach", "On a sunlit beach."), "1girl, solo, beach. On a sunlit beach.");
+  assert.equal(assembleDrawPrompt("anima3.8b", "1girl, solo, beach.,", "description : On a sunlit beach."), "1girl, solo, beach. On a sunlit beach.");
+  assert.equal(assembleDrawPrompt("anima3.8b", " 1girl, solo, beach. On a sunlit beach. ", undefined), " 1girl, solo, beach. On a sunlit beach. ");
+  assert.equal(assembleDrawPrompt("anima3.8b", "1girl, solo, beach", "   "), "1girl, solo, beach");
+  assert.equal(assembleDrawPrompt("anima3.8b-wan", "1girl, solo, beach", "On a sunlit beach."), "1girl, solo, beach. On a sunlit beach.");
+  assert.equal(assembleDrawPrompt("anima2b-v30e25", "1girl, solo, beach", "On a sunlit beach."), "1girl, solo, beach. On a sunlit beach.");
+  // 纯 tag 底模：传了 description 抛自纠错；没传则原样
+  assert.throws(
+    () => assembleDrawPrompt("anima2b-v30", "1girl, solo", "On a sunlit beach."),
+    /Model "oneObsessionAnima_v30" only accepts pure comma-separated Danbooru tags\. Omit "description"/,
+  );
+  assert.equal(assembleDrawPrompt("anima2b-v30", "1girl, solo"), "1girl, solo");
+  // resolveDescriptionSlots：显式优先；兜底只拆首个句号；无边界 / 已含 Description: / 空白 description 保持单槽
+  assert.deepEqual(resolveDescriptionSlots("1girl, solo, beach", "On a sunlit beach."), { tags: "1girl, solo, beach", description: "On a sunlit beach." });
+  assert.deepEqual(resolveDescriptionSlots("1girl, solo, beach", "Description: On a sunlit beach."), { tags: "1girl, solo, beach", description: "On a sunlit beach." });
+  assert.deepEqual(resolveDescriptionSlots("1girl, solo, beach. On a sunlit beach. Waves roll in."), { tags: "1girl, solo, beach", description: "On a sunlit beach. Waves roll in." });
+  assert.deepEqual(resolveDescriptionSlots("1girl, solo, beach"), { tags: "1girl, solo, beach" });
+  assert.deepEqual(resolveDescriptionSlots("1girl, solo, beach", "   "), { tags: "1girl, solo, beach" });
+  assert.deepEqual(resolveDescriptionSlots("1girl, solo, beach, Description: On a sunlit beach."), { tags: "1girl, solo, beach, Description: On a sunlit beach." });
+  // 登记：唯一分隔底模
+  assert.deepEqual([...DESCRIPTION_SEPARATOR_BACKEND_IDS], ["anima3.8b-q35"]);
+  assert.equal(usesDescriptionSeparator("anima3.8b-q35"), true);
+  assert.equal(usesDescriptionSeparator("anima3.8b"), false);
 });

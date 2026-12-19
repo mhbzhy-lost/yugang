@@ -11,7 +11,7 @@ import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
 import type { DrawBackend } from "./backends/types.ts";
 import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
-import { resolveDrawRequest, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
+import { resolveDrawRequest, tagOnlyDescriptionError, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
 export type LocalDrawErrorCode = "unreachable" | "timeout" | "invalid_args" | "http_error" | "aborted";
 
@@ -436,6 +436,16 @@ export function assertPureEnglishTags(args: DrawArgs): void {
       throw new Error("prompt must contain complete English Danbooru tags (not empty or '...' placeholder); translate the full scene and characters into English");
     }
   }
+  // 双槽第二槽：英文自然语言画面描述同样过纯英文闸（空白视为未传）
+  const description = typeof args.description === "string" ? args.description.trim() : "";
+  if (description) {
+    if (HAN_RE.test(description)) {
+      throw new Error("description contains Chinese characters; write the natural-language scene description in pure English");
+    }
+    if (!HAS_ENGLISH_WORD_RE.test(description)) {
+      throw new Error("description must contain complete English sentences (not empty or '...' placeholder); write the scene description in English or omit it");
+    }
+  }
   if (Array.isArray(args.characters)) {
     for (const part of args.characters) {
       if (part && typeof part.description === "string") {
@@ -452,6 +462,7 @@ export function assertPureEnglishTags(args: DrawArgs): void {
 
 /**
  * 严格纯 tag 底模（仅 oneObsessionAnima_v30，见 models.ts 的 isTagOnlyDrawBackend）自纠护栏（纯函数）：
+ * 顶层 description 槽本身就是自然语言，非空一律拒收（英文自纠：去掉 description、画面改写进 prompt）；
  * prompt 与 characters[].description 不得混入英文自然语言长句。
  * 只在 planLocalDraw / prepareCloudDrawArgs 解析出纯 tag 底模后调用；/draw-direct 主人直通词（planLocalDrawDirect）绝不经过这里。
  * 判定两条：① 句末标点 `.` `!` `?` 后接空白或行尾（前面是数字的 `:0.5` / `1.2` 与省略号 `...` 放行）；
@@ -474,7 +485,8 @@ function findNaturalLanguageSentence(text: string): string | undefined {
   return undefined;
 }
 
-export function assertPureDanbooruTags(args: DrawArgs): void {
+export function assertPureDanbooruTags(args: DrawArgs, backendId?: string): void {
+  if (typeof args.description === "string" && args.description.trim()) throw tagOnlyDescriptionError(backendId);
   const assertTagOnly = (text: string, field: string): void => {
     const offender = findNaturalLanguageSentence(text);
     if (offender !== undefined) {
@@ -803,7 +815,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
           animaOnly: true,
           allowRef: false,
         });
-        if (isTagOnlyDrawBackend(resolved.backend.id)) assertPureDanbooruTags(normalizedArgs);
+        if (isTagOnlyDrawBackend(resolved.backend.id)) assertPureDanbooruTags(normalizedArgs, resolved.backend.id);
         const normalizedJson = JSON.stringify(normalizedArgs);
         return {
           args: normalizedArgs,
