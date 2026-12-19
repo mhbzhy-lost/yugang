@@ -13,9 +13,9 @@
  * 三档编码链完全一致（与用户 Web 调参输出逐字段一致）：1 UNETLoader（BF16）→ 2 AnimaQ35V3ClipLoader（qwen35_4b + Native 0.6 + q4b strong
  * + qwen_3_06b_base）→ 3 VAELoader（qwen_image_vae）→ 4 AnimaQ35V3Attach（anima_connector_only）→ 7 / 8 AnimaQ35V3Prompt（文本键为 `inputs.prompt`，
  * model 恒接 4）；fast / single 在 4 之后挂 901 PatchSageAttention（sage）供 11 / 27 / 213 采样；hd 直连 4。全档不挂 902 AnimaFirstBlockCache、
- * 不挂 101 HaDeS、不挂 ModelSamplingAuraFlow。三档正负词完全一致（极简提示词基线：正向只留 3 个质量词，负向不带画风 / 年龄拐杖，
+ * 不挂 101 HaDeS、不挂 ModelSamplingAuraFlow。三档正负词完全一致（极简提示词基线：正向只留 3 个质量词，负向不带画风 / 年龄拐杖 / 单色限制，
  * 细节留给底模自由发挥）：正向 `masterpiece, best quality, absurdres, {{PROMPT}}`，负向
- * `worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair`。
+ * `worst quality, low quality, score_1, score_2, score_3, pubic hair`。
  *
  * 静态采样参数、加速节点与默认正负向槽位均以 JSON 为唯一事实源；本文件仅填充运行时变量（prompt / description 双槽 / seed / 尺寸 / LoRA / ref / pos / neg 直通词），
  * 严禁 import 其它后端目录。
@@ -63,8 +63,8 @@ const SINGLE_HD_TEMPLATE = JSON.parse(readFileSync(new URL("./single-hd.json", i
 export const Q35_UNET_FILE = "DeltaMix 3.8 1.1 V6.safetensors";
 /** 三档通用正向模板（极简基线：只留 3 个质量词，不再前置 `detailed, delicated, illustration, official art`；JSON 节点 7 `inputs.prompt` 为唯一事实源，此处仅供契约校验）。 */
 export const Q35_POSITIVE_TEMPLATE = "masterpiece, best quality, absurdres, {{PROMPT}}";
-/** 三档通用负向基线（极简基线：不含 `3d, mature female, adult female`；JSON 节点 8 `inputs.prompt` 为唯一事实源，此处仅供契约校验）。 */
-export const Q35_NEGATIVE_BASELINE = "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair";
+/** 三档通用负向基线（极简基线：不含 `3d, mature female, adult female, monochrome`；JSON 节点 8 `inputs.prompt` 为唯一事实源，此处仅供契约校验）。 */
+export const Q35_NEGATIVE_BASELINE = "worst quality, low quality, score_1, score_2, score_3, pubic hair";
 
 const UNET_NODE_ID = "1";
 const CLIP_NODE_ID = "2";

@@ -46,7 +46,7 @@
       "model": ["4", 0],
       "native_clip": ["2", 0],
       "qwen35_clip": ["2", 1],
-      "prompt": "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair"
+      "prompt": "worst quality, low quality, score_1, score_2, score_3, pubic hair"
     }
   },
   "9": {

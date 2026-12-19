@@ -151,13 +151,13 @@ test("静态三份 JSON 契约：编码链 / 正负词三档一致（inputs.prom
     assert.equal(Q35_POSITIVE_TEMPLATE, `${POS_HEAD}, {{PROMPT}}`);
     assert.equal(
       Q35_NEGATIVE_BASELINE,
-      "worst quality, low quality, score_1, score_2, score_3, monochrome, pubic hair",
+      "worst quality, low quality, score_1, score_2, score_3, pubic hair",
     );
-    // 极简提示词基线：正向去掉 `detailed, delicated, illustration, official art`，负向去掉 `shiny skin, lips, 3d, mature female, adult female`，
+    // 极简提示词基线：正向去掉 `detailed, delicated, illustration, official art`，负向去掉 `shiny skin, lips, 3d, mature female, adult female, monochrome`，
     // 细节留给底模自由发挥；三档正负词保持一致
     assert.doesNotMatch(Q35_POSITIVE_TEMPLATE, /detailed|delicated|illustration|official art/);
-    assert.doesNotMatch(Q35_NEGATIVE_BASELINE, /shiny skin|lips|3d|mature female|adult female/);
-    assert.ok(Q35_NEGATIVE_BASELINE.endsWith("monochrome, pubic hair"));
+    assert.doesNotMatch(Q35_NEGATIVE_BASELINE, /shiny skin|lips|3d|mature female|adult female|monochrome/);
+    assert.ok(Q35_NEGATIVE_BASELINE.endsWith("score_3, pubic hair"));
     // 采样：Stage 1 / Stage 2a 共用 7 / 8 条件；model 源 hd 直连 4，其余经 901 Sage
     const modelSrc = variant.hd ? ["4", 0] : ["901", 0];
     assert.deepEqual(g["11"]!.inputs, {
