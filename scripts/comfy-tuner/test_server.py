@@ -11,6 +11,9 @@
 - 认证（未配置 fail-closed 503、登录成功与错误、防爆破 429、Cookie 篡改拒认、退出登录、热加载）；
 - 端到端 HTTP API（内置 mock ComfyUI：/api/options V3 COMBO 解析、/api/generate → /api/jobs/<id> →
   /api/images/<id>.png → /api/history → DELETE /api/history/<id> → /api/interrupt、路径穿越拦截）；
+- 从 ComfyUI 图导入参数（extract_params_from_comfy_graph：Q35 single-fast / single、无二阶段、标准 CLIPTextEncode、
+  SamplerCustomAdvanced、纯 ImageScaleBy、同分辨率精修、越界截断、非法输入拒收；POST /api/parse-graph、
+  GET /api/comfy-history、GET /api/comfy-view 的鉴权、路径穿越拦截与前端 index.html 导入契约）；
 - JobStore 历史保留策略与 set_password.py。
 """
 from __future__ import annotations
@@ -164,6 +167,7 @@ class MockComfy(http.server.ThreadingHTTPServer):
         self.interrupts = 0
         self.rejected = 0
         self.view_hits = 0
+        self.view_queries = []   # 收到的 /view 查询参数
         self.ws_enabled = ws_enabled
         self.exec_delay = exec_delay
         self.behavior = behavior
@@ -209,7 +213,7 @@ class MockComfy(http.server.ThreadingHTTPServer):
                     "messages": [["execution_start", {}], ["execution_interrupted", {"node_id": "11", "prompt_id": prompt_id}]],
                 }}
             else:
-                entry = {"prompt": [0, prompt_id, {}, {}, []], "outputs": {"38": {"images": [
+                entry = {"prompt": [len(self.prompts), prompt_id, self.prompts.get(prompt_id, {}), {}, []], "outputs": {"38": {"images": [
                     {"filename": "out_00001_.png", "subfolder": "comfy-tuner", "type": "output"},
                 ]}}, "status": {"status_str": "success", "completed": True,
                                 "messages": [["execution_start", {}], ["execution_cached", {"nodes": []}], ["execution_success", {}]]}}
@@ -276,10 +280,18 @@ class MockComfyHandler(http.server.BaseHTTPRequestHandler):
             with mock.lock:
                 entry = mock.history.get(prompt_id)
             return self._json(200, {prompt_id: entry} if entry else {})
+        if path == "/history":
+            max_items = int(query.get("max_items", ["0"])[0] or 0)
+            with mock.lock:
+                entries = list(mock.history.items())
+            return self._json(200, dict(entries[-max_items:] if max_items > 0 else entries))
         if path == "/view":
             mock.view_hits += 1
-            if query.get("type", ["output"])[0] != "output" or not query.get("filename"):
+            mock.view_queries.append({key: list(values) for key, values in query.items()})
+            if query.get("type", ["output"])[0] not in ("output", "temp") or not query.get("filename"):
                 return self._json(400, {"error": "bad view"})
+            if query["filename"][0] == "missing.png":
+                return self._json(404, {"error": "not found"})
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(MOCK_PNG)))
@@ -624,6 +636,403 @@ class BuildWorkflowTest(unittest.TestCase):
         _, p = build_workflow({"positive": "x" * 8000, "negative": "y" * 8000})
         self.assertEqual((len(p["positive"]), len(p["negative"])), (8000, 8000))
         self.assertIs(type(p["steps"]), int)
+
+
+# ---------------------------------------------------------------------------
+# ComfyUI 图夹具（导入图片参数）
+# ---------------------------------------------------------------------------
+def q35_single_fast_graph() -> dict:
+    """鱼缸 /draw anima3.8b-q35 single-fast：912×1216 + 4x-AnimeSharp ×0.3 = 1.2× + Sage，输出走 PreviewImage（temp）。"""
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "DeltaMix 3.8 1.1 V6.safetensors", "weight_dtype": "default"}},
+        "2": {"class_type": "AnimaQ35V3ClipLoader", "inputs": {"qwen35_model": "qwen35_4b.safetensors", "clip_format": "Native 0.6 + q4b strong", "native_model": "qwen_3_06b_base.safetensors"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": "qwen_image_vae.safetensors"}},
+        "4": {"class_type": "AnimaQ35V3Attach", "inputs": {"model": ["1", 0], "connector": "anima_connector_only.safetensors", "mode_clip": ["2", 0], "sidecar_file": "", "bridge_file": "", "raw_emit": False}},
+        "7": {"class_type": "AnimaQ35V3Prompt", "inputs": {"model": ["4", 0], "native_clip": ["2", 0], "qwen35_clip": ["2", 1], "prompt": "1girl, solo, silver hair"}},
+        "8": {"class_type": "AnimaQ35V3Prompt", "inputs": {"model": ["4", 0], "native_clip": ["2", 0], "qwen35_clip": ["2", 1], "prompt": "worst quality, low quality"}},
+        "9": {"class_type": "PreviewImage", "inputs": {"images": ["28", 0]}},
+        "10": {"class_type": "EmptySD3LatentImage", "inputs": {"width": 912, "height": 1216, "batch_size": 1}},
+        "11": {"class_type": "KSampler", "inputs": {"model": ["901", 0], "positive": ["7", 0], "negative": ["8", 0], "latent_image": ["10", 0], "seed": 1234567, "steps": 32, "cfg": 4.5, "sampler_name": "er_sde", "scheduler": "beta", "denoise": 1}},
+        "14": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}},
+        "21": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "4x-AnimeSharp.safetensors"}},
+        "22": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["21", 0], "image": ["14", 0]}},
+        "23": {"class_type": "ImageScaleBy", "inputs": {"image": ["22", 0], "upscale_method": "lanczos", "scale_by": 0.3}},
+        "24": {"class_type": "VAEEncode", "inputs": {"pixels": ["23", 0], "vae": ["3", 0]}},
+        "27": {"class_type": "KSampler", "inputs": {"model": ["901", 0], "positive": ["7", 0], "negative": ["8", 0], "latent_image": ["24", 0], "seed": 1234568, "steps": 12, "cfg": 4.5, "sampler_name": "er_sde", "scheduler": "beta", "denoise": 0.35}},
+        "28": {"class_type": "VAEDecode", "inputs": {"samples": ["27", 0], "vae": ["3", 0]}},
+        "901": {"class_type": "PatchSageAttention", "inputs": {"model": ["4", 0], "backend": "sage"}},
+    }
+
+
+def q35_single_graph() -> dict:
+    """Q35 single：1200×1600 + 4x-AnimeSharp ×0.35 = 1.4× + 310 DeltaMixQ35LoraLoader + FaceDetailer，二阶段 cfg 与一阶段不同。"""
+    g = q35_single_fast_graph()
+    g.pop("9")
+    g["10"]["inputs"].update(width=1200, height=1600)
+    g["11"]["inputs"]["steps"] = 40
+    g["23"]["inputs"]["scale_by"] = 0.35
+    g["27"]["inputs"].update(steps=20, cfg=3, denoise=0.32)
+    g["310"] = {"class_type": "DeltaMixQ35LoraLoader", "inputs": {"model": ["1", 0], "clip": ["2", 0], "lora_name": "anima_q35_role.safetensors", "strength_model": 0.8, "strength_clip": 0.8}}
+    g["4"]["inputs"]["model"] = ["310", 0]
+    g["210"] = {"class_type": "UltralyticsDetectorProvider", "inputs": {"model_name": "bbox/face_yolov8m.pt"}}
+    g["211"] = {"class_type": "SEGSRangeFilterDetailerHookProvider", "inputs": {"target": "area(=w*h)", "mode": True, "min_value": 0, "max_value": 602112}}
+    g["213"] = {"class_type": "FaceDetailer", "inputs": {"image": ["28", 0], "model": ["901", 0], "clip": ["2", 0], "vae": ["3", 0], "positive": ["7", 0], "negative": ["8", 0], "seed": 1234569, "steps": 18, "cfg": 3, "sampler_name": "er_sde", "scheduler": "beta", "denoise": 0.34, "bbox_detector": ["210", 0], "detailer_hook": ["211", 0]}}
+    g["38"] = {"class_type": "SaveImage", "inputs": {"images": ["213", 0], "filename_prefix": "interaction/single-haystack/final"}}
+    return g
+
+
+def standard_clip_graph() -> dict:
+    """anima2b-v30 形态：CLIPLoader + CLIPTextEncode + ModelSamplingAuraFlow(shift 3.5) + 纯 ImageScaleBy 1.2× 二阶段。"""
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "oneObsessionAnima_v30.safetensors", "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_06b_base.safetensors", "type": "stable_diffusion", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": "qwen_image_vae.safetensors"}},
+        "98": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["1", 0], "shift": 3.5}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "1girl, solo", "clip": ["2", 0]}},
+        "8": {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres", "clip": ["2", 0]}},
+        "10": {"class_type": "EmptySD3LatentImage", "inputs": {"width": 1056, "height": 1408, "batch_size": 1}},
+        "11": {"class_type": "KSampler", "inputs": {"model": ["98", 0], "positive": ["7", 0], "negative": ["8", 0], "latent_image": ["10", 0], "seed": 99, "steps": 40, "cfg": 4.5, "sampler_name": "er_sde", "scheduler": "beta", "denoise": 1}},
+        "14": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}},
+        "23": {"class_type": "ImageScaleBy", "inputs": {"image": ["14", 0], "upscale_method": "lanczos", "scale_by": 1.2}},
+        "24": {"class_type": "VAEEncode", "inputs": {"pixels": ["23", 0], "vae": ["3", 0]}},
+        "25": {"class_type": "CLIPTextEncode", "inputs": {"text": "1girl, solo", "clip": ["2", 0]}},
+        "26": {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres", "clip": ["2", 0]}},
+        "27": {"class_type": "KSampler", "inputs": {"model": ["98", 0], "positive": ["25", 0], "negative": ["26", 0], "latent_image": ["24", 0], "seed": 100, "steps": 8, "cfg": 4.5, "sampler_name": "er_sde", "scheduler": "beta", "denoise": 0.3}},
+        "28": {"class_type": "VAEDecode", "inputs": {"samples": ["27", 0], "vae": ["3", 0]}},
+        "38": {"class_type": "SaveImage", "inputs": {"images": ["28", 0], "filename_prefix": "interaction/single-haystack/final"}},
+    }
+
+
+def single_stage_graph() -> dict:
+    """无二阶段裸图（调参台自身的输出路径）。"""
+    g = standard_clip_graph()
+    for key in ("23", "24", "25", "26", "27", "28"):
+        g.pop(key)
+    g["38"]["inputs"].update(images=["14", 0], filename_prefix="comfy-tuner/out")
+    return g
+
+
+def sampler_custom_advanced_graph() -> dict:
+    """作者 V6 示例形态：SamplerCustomAdvanced + CFGGuider + KSamplerSelect + BasicScheduler + RandomNoise。"""
+    g = q35_single_fast_graph()
+    for key in ("9", "21", "22", "23", "24", "27", "28", "901"):
+        g.pop(key)
+    g["2"]["inputs"]["clip_format"] = "Native q4b + connector"
+    g["10"]["inputs"].update(width=1040, height=1520)
+    g["11"] = {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["25", 0], "guider": ["28", 0], "sampler": ["26", 0], "sigmas": ["27", 0], "latent_image": ["10", 0]}}
+    g["25"] = {"class_type": "RandomNoise", "inputs": {"noise_seed": 777}}
+    g["26"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler_ancestral"}}
+    g["27"] = {"class_type": "BasicScheduler", "inputs": {"model": ["4", 0], "scheduler": "simple", "steps": 30, "denoise": 1}}
+    g["28"] = {"class_type": "CFGGuider", "inputs": {"model": ["4", 0], "positive": ["7", 0], "negative": ["8", 0], "cfg": 5}}
+    g["38"] = {"class_type": "SaveImage", "inputs": {"images": ["14", 0], "filename_prefix": "ComfyUI"}}
+    return g
+
+
+def fast_pipeline_graph() -> dict:
+    """anima3.8b single-fast 形态：一阶段 → 解码再编码（同分辨率）→ 二阶段精修 → 末尾纯放大（无三次采样），输出走 PreviewImage。"""
+    g = standard_clip_graph()
+    g.pop("98")
+    for key in ("23", "24", "25", "26", "27", "28", "38"):
+        g.pop(key)
+    g["11"]["inputs"].update(model=["901", 0], steps=28)
+    g["70"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["14", 0], "vae": ["3", 0]}}
+    g["71"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "1girl, solo", "clip": ["2", 0]}}
+    g["72"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres", "clip": ["2", 0]}}
+    g["73"] = {"class_type": "KSampler", "inputs": {"model": ["901", 0], "positive": ["71", 0], "negative": ["72", 0], "latent_image": ["70", 0], "seed": 100, "steps": 10, "cfg": 4.5, "sampler_name": "er_sde", "scheduler": "beta", "denoise": 0.35}}
+    g["74"] = {"class_type": "VAEDecode", "inputs": {"samples": ["73", 0], "vae": ["3", 0]}}
+    g["9"] = {"class_type": "PreviewImage", "inputs": {"images": ["74", 0]}}
+    g["90"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "4x-AnimeSharp.safetensors"}}
+    g["91"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["90", 0], "image": ["74", 0]}}
+    g["92"] = {"class_type": "ImageScaleBy", "inputs": {"image": ["91", 0], "upscale_method": "lanczos", "scale_by": 0.3}}
+    g["901"] = {"class_type": "PatchSageAttention", "inputs": {"model": ["1", 0], "backend": "sage"}}
+    return g
+
+
+def wan_pipeline_graph() -> dict:
+    """主鱼 Wan 管线形态：一阶段 latent 来自 VAEEncode(YugangDashScopeImage)，输出存 output/yugang/wan-v8。"""
+    g = single_stage_graph()
+    g["1"]["inputs"]["unet_name"] = "Wan + DeltaMix 3.8B V8.safetensors"
+    g["38"]["inputs"]["filename_prefix"] = "yugang/wan-v8/final"
+    g["50"] = {"class_type": "YugangDashScopeImage", "inputs": {"model": "wan2.7-image", "prompt": "layout", "width": 1200, "height": 1600, "seed": 1, "base_url": "internal"}}
+    g["51"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["50", 0], "vae": ["3", 0]}}
+    g["11"]["inputs"]["latent_image"] = ["51", 0]
+    return g
+
+
+def history_entry(number: int, prompt_id: str, graph, images, node_id: str = "38") -> dict:
+    return {"prompt": [number, prompt_id, graph, {}, []], "outputs": {node_id: {"images": images}},
+            "status": {"status_str": "success", "completed": True}}
+
+
+class GraphExtractTest(unittest.TestCase):
+    def extract(self, graph):
+        return srv.extract_params_from_comfy_graph(graph)
+
+    def test_q35_single_fast(self):
+        r = self.extract(q35_single_fast_graph())
+        p = r["params"]
+        self.assertEqual(set(p), set(srv.DEFAULT_PARAMS), "params 键集必须与表单一致")
+        self.assertEqual(p["unet_name"], "DeltaMix 3.8 1.1 V6.safetensors")
+        self.assertEqual(p["q35_mode"], "Native 0.6 + q4b strong")
+        self.assertEqual((p["width"], p["height"]), (912, 1216))
+        self.assertEqual((p["steps"], p["cfg"], p["sampler_name"], p["scheduler"], p["seed"]), (32, 4.5, "er_sde", "beta", 1234567))
+        self.assertEqual((p["positive"], p["negative"]), ("1girl, solo, silver hair", "worst quality, low quality"))
+        self.assertTrue(p["sage_attention"])
+        self.assertIsNone(p["shift"])
+        self.assertEqual((p["upscaler"], p["upscale_factor"], p["upscale_steps"], p["upscale_denoise"]), ("4x-AnimeSharp.safetensors", 1.2, 12, 0.35))
+        self.assertEqual(r["warnings"], [])
+        self.assertEqual(r["summary"]["positive"], "1girl, solo, silver hair")
+        self.assertEqual((r["summary"]["width"], r["summary"]["steps"], r["summary"]["cfg"], r["summary"]["unet_name"]), (912, 32, 4.5, "DeltaMix 3.8 1.1 V6.safetensors"))
+        # 导入结果必须能直接喂给 build_workflow（seed 不被随机化、Q35 与超分链路保持）
+        wf, normalized = build_workflow(p)
+        self.assertEqual(normalized["seed"], 1234567)
+        self.assertEqual(wf["2"]["class_type"], "AnimaQ35V3ClipLoader")
+        self.assertEqual(wf["21"]["inputs"]["model_name"], "4x-AnimeSharp.safetensors")
+        self.assertAlmostEqual(wf["23"]["inputs"]["scale_by"], 0.3, places=3)
+
+    def test_q35_single_with_lora_and_facedetailer(self):
+        r = self.extract(q35_single_graph())
+        p, w = r["params"], r["warnings"]
+        self.assertEqual((p["width"], p["height"]), (1200, 1600))
+        self.assertEqual(p["steps"], 40)
+        self.assertEqual((p["upscaler"], p["upscale_factor"], p["upscale_steps"], p["upscale_denoise"]), ("4x-AnimeSharp.safetensors", 1.4, 20, 0.32))
+        self.assertEqual(p["cfg"], 4.5, "一阶段 cfg 为主")
+        self.assertTrue(any("DeltaMixQ35LoraLoader" in s and "anima_q35_role.safetensors" in s for s in w), w)
+        self.assertTrue(any("FaceDetailer" in s and "面部修复" in s for s in w), w)
+        self.assertTrue(any("二阶段 cfg=3" in s and "4.5" in s for s in w), w)
+        self.assertFalse(any("其他未映射" in s for s in w), "FaceDetailer 配套的检测器节点不再重复提示")
+
+    def test_hd_extra_upscale_after_stage_two_is_reported(self):
+        g = q35_single_graph()
+        g["95"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "4x-AnimeSharp.safetensors"}}
+        g["96"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["95", 0], "image": ["28", 0]}}
+        g["97"] = {"class_type": "ImageScaleBy", "inputs": {"image": ["96", 0], "upscale_method": "lanczos", "scale_by": 0.5}}
+        g["213"]["inputs"]["image"] = ["97", 0]
+        r = self.extract(g)
+        self.assertEqual(r["params"]["upscaler"], "4x-AnimeSharp.safetensors", "只取二阶段前的那一级")
+        self.assertEqual(r["params"]["upscale_factor"], 1.4)
+        self.assertTrue(any("位于二阶段之后" in s and "4x-AnimeSharp" in s for s in r["warnings"]), r["warnings"])
+
+    def test_single_stage_without_upscale(self):
+        r = self.extract(single_stage_graph())
+        p = r["params"]
+        self.assertEqual(p["upscaler"], "none")
+        self.assertEqual((p["upscale_factor"], p["upscale_steps"], p["upscale_denoise"]),
+                         (srv.DEFAULT_PARAMS["upscale_factor"], srv.DEFAULT_PARAMS["upscale_steps"], srv.DEFAULT_PARAMS["upscale_denoise"]))
+        self.assertEqual((p["steps"], p["cfg"], p["shift"], p["sage_attention"], p["q35_mode"], p["seed"]), (40, 4.5, 3.5, False, "", 99))
+        self.assertEqual((p["unet_name"], p["positive"], p["negative"]), ("oneObsessionAnima_v30.safetensors", "1girl, solo", "lowres"))
+        self.assertEqual(r["warnings"], [])
+
+    def test_standard_clip_text_encode_with_lanczos_second_pass(self):
+        r = self.extract(standard_clip_graph())
+        p = r["params"]
+        self.assertEqual(p["q35_mode"], "")
+        self.assertEqual(p["shift"], 3.5)
+        self.assertFalse(p["sage_attention"])
+        self.assertEqual((p["upscaler"], p["upscale_factor"], p["upscale_steps"], p["upscale_denoise"]), ("lanczos", 1.2, 8, 0.3))
+        self.assertEqual((p["steps"], p["cfg"], p["seed"]), (40, 4.5, 99))
+        self.assertEqual(r["warnings"], [])
+
+    def test_sampler_custom_advanced_cfgguider(self):
+        r = self.extract(sampler_custom_advanced_graph())
+        p = r["params"]
+        self.assertEqual((p["steps"], p["cfg"], p["sampler_name"], p["scheduler"], p["seed"]), (30, 5, "euler_ancestral", "simple", 777))
+        self.assertEqual((p["width"], p["height"]), (1040, 1520))
+        self.assertEqual(p["q35_mode"], "Native q4b + connector")
+        self.assertEqual(p["upscaler"], "none")
+        self.assertFalse(p["sage_attention"])
+        self.assertEqual((p["positive"], p["negative"]), ("1girl, solo, silver hair", "worst quality, low quality"))
+        self.assertEqual(r["warnings"], [])
+
+    def test_kadvanced_uses_noise_seed_and_reports_split_schedule(self):
+        """krea2 形态：两个 KSamplerAdvanced 按步数区间拆分同一次生成（0-2 / 2-8），seed 在 noise_seed。"""
+        g = single_stage_graph()
+        g["7"] = {"class_type": "KSamplerAdvanced", "inputs": {"model": ["98", 0], "add_noise": "enable", "noise_seed": 1234567, "steps": 8, "cfg": 2.5, "sampler_name": "euler", "scheduler": "simple", "positive": ["7x", 0], "negative": ["8x", 0], "latent_image": ["10", 0], "start_at_step": 0, "end_at_step": 2, "return_with_leftover_noise": "enable"}}
+        g["7x"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "1girl, solo", "clip": ["2", 0]}}
+        g["8x"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres", "clip": ["2", 0]}}
+        g["13"] = {"class_type": "KSamplerAdvanced", "inputs": {"model": ["98", 0], "add_noise": "disable", "noise_seed": 1234567, "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["7x", 0], "negative": ["8x", 0], "latent_image": ["7", 0], "start_at_step": 2, "end_at_step": 10000, "return_with_leftover_noise": "disable"}}
+        g.pop("11")
+        g["14"]["inputs"]["samples"] = ["13", 0]
+        r = self.extract(g)
+        p, w = r["params"], r["warnings"]
+        self.assertEqual((p["seed"], p["steps"], p["cfg"], p["sampler_name"], p["scheduler"]), (1234567, 8, 2.5, "euler", "simple"))
+        self.assertEqual(p["upscaler"], "none")
+        self.assertTrue(any("不属于一 / 二阶段" in s and "13" in s for s in w), w)
+        self.assertFalse(any("seed 缺失" in s for s in w), w)
+
+    def test_image_scale_by_only_maps_to_lanczos(self):
+        g = standard_clip_graph()
+        g["23"]["inputs"].update(upscale_method="bilinear", scale_by=1.5)
+        r = self.extract(g)
+        self.assertEqual((r["params"]["upscaler"], r["params"]["upscale_factor"]), ("lanczos", 1.5))
+        self.assertTrue(any("bilinear" in s and "lanczos" in s for s in r["warnings"]), r["warnings"])
+
+    def test_fast_pipeline_same_resolution_refine(self):
+        r = self.extract(fast_pipeline_graph())
+        p = r["params"]
+        self.assertEqual((p["upscaler"], p["upscale_factor"], p["upscale_steps"], p["upscale_denoise"]), ("lanczos", 1.0, 10, 0.35))
+        self.assertTrue(p["sage_attention"])
+        self.assertIsNone(p["shift"])
+        self.assertEqual((p["steps"], p["seed"]), (28, 99), "一阶段参数来自首个 KSampler")
+        self.assertTrue(any("同分辨率" in s for s in r["warnings"]), r["warnings"])
+        self.assertTrue(any("位于二阶段之后" in s and "4x-AnimeSharp" in s for s in r["warnings"]), r["warnings"])
+
+    def test_upscale_model_multiplier(self):
+        g = standard_clip_graph()
+        g["21"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "2x-MonoEdge.pth"}}
+        g["22"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["21", 0], "image": ["14", 0]}}
+        g["23"]["inputs"].update(image=["22", 0], scale_by=0.6)
+        r = self.extract(g)
+        self.assertEqual((r["params"]["upscaler"], r["params"]["upscale_factor"]), ("2x-MonoEdge.pth", 1.2), "2x 模型 × 0.6")
+        self.assertFalse(any("倍率" in s for s in r["warnings"]))
+        g["21"]["inputs"]["model_name"] = "RealESRGAN_x4plus.pth"
+        r = self.extract(g)
+        self.assertEqual(r["params"]["upscale_factor"], 2.4, "无法判断倍率时按 4x 估算")
+        self.assertTrue(any("无法从超分模型名判断倍率" in s and "RealESRGAN_x4plus.pth" in s for s in r["warnings"]), r["warnings"])
+        g["23"]["inputs"]["scale_by"] = 0.8
+        r = self.extract(g)
+        self.assertEqual(r["params"]["upscale_factor"], 2.5, "超过调参台上限 2.5× 时截断")
+        self.assertTrue(any("超出调参台上限" in s for s in r["warnings"]))
+
+    def test_out_of_range_values_are_clamped_with_warnings(self):
+        g = single_stage_graph()
+        g["11"]["inputs"].update(steps=100, cfg=20, seed=-5)
+        g["10"]["inputs"].update(width=3000, height=100)
+        g["98"] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["1", 0], "shift": 20}}
+        g["11"]["inputs"]["model"] = ["98", 0]
+        r = self.extract(g)
+        p, w = r["params"], r["warnings"]
+        self.assertEqual((p["steps"], p["cfg"], p["shift"]), (80, 15.0, 12.0))
+        self.assertEqual((p["width"], p["height"]), (2560, 256))
+        self.assertEqual(p["seed"], -1, "非法 seed 回退为随机")
+        for fragment in ("steps=100", "cfg=20", "width=3000", "height=100", "shift=20", "seed 缺失或非法"):
+            self.assertTrue(any(fragment in s for s in w), f"缺少提示：{fragment}")
+
+    def test_wan_pipeline_reads_size_from_img2img_origin(self):
+        r = self.extract(wan_pipeline_graph())
+        p, w = r["params"], r["warnings"]
+        self.assertEqual((p["width"], p["height"]), (1200, 1600))
+        self.assertEqual(p["unet_name"], "Wan + DeltaMix 3.8B V8.safetensors")
+        self.assertEqual(p["upscaler"], "none")
+        self.assertTrue(any("YugangDashScopeImage" in s and "图生图" in s for s in w), w)
+        self.assertTrue(any("图生图输入节点" in s for s in w), w)
+        self.assertFalse(any("internal" in s for s in w), "节点里的 base_url 等无关参数绝不外泄到提示")
+
+    def test_unsupported_nodes_are_all_reported(self):
+        g = single_stage_graph()
+        g["40"] = {"class_type": "LoraLoader", "inputs": {"model": ["1", 0], "clip": ["2", 0], "lora_name": "style_lora.safetensors"}}
+        g["41"] = {"class_type": "AnimaLoRARemapTagLoader", "inputs": {"model": ["40", 0], "clip": ["2", 0], "text": "<lora:anima_role.safetensors:0.8>"}}
+        g["42"] = {"class_type": "LoadImage", "inputs": {"image": "ref.png"}}
+        g["43"] = {"class_type": "IPAdapterAdvanced", "inputs": {"model": ["1", 0], "image": ["42", 0]}}
+        g["44"] = {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": "x.safetensors"}}
+        g["45"] = {"class_type": "ControlNetApplyAdvanced", "inputs": {"positive": ["7", 0], "negative": ["8", 0], "control_net": ["46", 0]}}
+        g["46"] = {"class_type": "ControlNetLoader", "inputs": {"control_net_name": "cn.safetensors"}}
+        g["47"] = {"class_type": "FooCustomNode", "inputs": {"x": 1}}
+        g["11"]["inputs"]["model"] = ["41", 0]
+        w = self.extract(g)["warnings"]
+        self.assertTrue(any("含 LoRA" in s and "style_lora.safetensors（LoraLoader）" in s and "anima_role.safetensors（AnimaLoRARemapTagLoader）" in s for s in w), w)
+        self.assertTrue(any("LoadImage" in s and "ref.png" in s for s in w), w)
+        self.assertTrue(any("IPAdapter / CLIPVision" in s for s in w), w)
+        self.assertTrue(any("ControlNet" in s for s in w), w)
+        self.assertTrue(any("其他未映射节点" in s and "FooCustomNode" in s and "ControlNetLoader" not in s for s in w), w)
+
+    def test_invalid_graphs_rejected(self):
+        for bad in (None, [], "text", 42, {}, {"1": "x"}, {"nodes": [], "links": []}, {"1": {"class_type": "Note", "inputs": {}}}):
+            with self.assertRaises(srv.GraphError, msg=repr(bad)):
+                srv.extract_params_from_comfy_graph(bad)
+        big = single_stage_graph()
+        big["pad"] = {"class_type": "Note", "inputs": {"text": "x" * (256 * 1024)}}
+        with self.assertRaises(srv.GraphError):
+            srv.extract_params_from_comfy_graph(big)
+
+    def test_broken_nodes_are_skipped_with_warning(self):
+        g = single_stage_graph()
+        g["junk"] = "not a node"
+        g["x"] = {"class_type": "Note"}
+        r = self.extract(g)
+        self.assertEqual(r["params"]["seed"], 99)
+        self.assertTrue(r["warnings"][0].startswith("忽略 1 个缺损节点：junk"), r["warnings"])
+
+    def test_checkpoint_loader_falls_back_to_default_unet(self):
+        g = single_stage_graph()
+        g.pop("1")
+        g["0"] = {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "animagine.safetensors"}}
+        g["11"]["inputs"]["model"] = ["0", 0]
+        r = self.extract(g)
+        self.assertEqual(r["params"]["unet_name"], srv.DEFAULT_PARAMS["unet_name"])
+        self.assertTrue(any("CheckpointLoaderSimple" in s and "animagine.safetensors" in s for s in r["warnings"]), r["warnings"])
+
+    def test_infer_source_labels(self):
+        self.assertEqual(srv.infer_graph_source(single_stage_graph(), "comfy-tuner", "output"), "tuner")
+        self.assertEqual(srv.infer_graph_source(q35_single_fast_graph(), "", "temp"), "draw-fast")
+        self.assertEqual(srv.infer_graph_source(fast_pipeline_graph(), "", "temp"), "draw-fast")
+        self.assertEqual(srv.infer_graph_source(q35_single_graph(), "interaction/single-haystack", "output"), "draw-single-hd")
+        self.assertEqual(srv.infer_graph_source(standard_clip_graph(), "interaction/single-haystack", "output"), "draw-single")
+        self.assertEqual(srv.infer_graph_source(wan_pipeline_graph(), "yugang/wan-v8", "output"), "draw-wan")
+        fast_wan = wan_pipeline_graph()
+        fast_wan.pop("38")
+        self.assertEqual(srv.infer_graph_source(fast_wan, "", "temp"), "draw-wan-fast")
+        self.assertEqual(srv.infer_graph_source({}, "", "temp"), "temp")
+        self.assertEqual(srv.infer_graph_source(None, "x", "output"), "comfy")
+
+    def test_safe_view_target(self):
+        self.assertEqual(srv.safe_view_target("a.png", "comfy-tuner/sub dir", "temp"), ("a.png", "comfy-tuner/sub dir", "temp"))
+        self.assertEqual(srv.safe_view_target("a.PNG", None, "output"), ("a.PNG", "", "output"))
+        bad = [
+            ("a.png", "", "input"), ("a.txt", "", "output"), ("../a.png", "", "output"), ("a.png", "../x", "output"),
+            ("a.png", "/x", "output"), ("a.png", "a\\b", "output"), (".a.png", "", "output"), ("a.png", "", "OUTPUT"),
+            ("a.png", "", "output/.."), ("", "", "output"), (None, "", "output"), ("a.png", "a//b", "output"),
+            ("a.png", "a/../b", "output"), ("a.png", "a/b/c/d/e/f/g/h/i", "output"), ("a\x00.png", "", "output"),
+            ("a.png", "a\nb", "output"), ("a.png", " a", "output"), ("a;png", "", "output"), ("a\"png", "", "output"),
+            ("x" * 300 + ".png", "", "output"),
+        ]
+        for target in bad:
+            with self.assertRaises(srv.ViewTargetError, msg=repr(target)):
+                srv.safe_view_target(*target)
+
+    def test_recent_images_from_history_filters_and_sorts(self):
+        history = {
+            "p3": history_entry(3, "p3", single_stage_graph(), [{"filename": "out_00001_.png", "subfolder": "comfy-tuner", "type": "output"}]),
+            "p5": history_entry(5, "p5", q35_single_fast_graph(), [
+                {"filename": "ComfyUI_temp_a_.png", "subfolder": "", "type": "temp"},
+                {"filename": "../evil.png", "subfolder": "", "type": "output"},
+                {"filename": "notes.txt", "subfolder": "", "type": "output"},
+                {"filename": "c.png", "subfolder": "", "type": "input"},
+            ]),
+            "p4": history_entry(4, "p4", q35_single_graph(), [{"filename": "final_00003_.png", "subfolder": "interaction/single-haystack", "type": "output"}]),
+            "p8": {"prompt": [8, "p8", None, {}, []], "outputs": {"38": {"images": [{"filename": "b.png", "subfolder": "", "type": "output"}]}}},
+            "p9": {"prompt": [9, "p9", {}, {}, []], "outputs": {}},
+            "junk": "nope",
+        }
+        items = srv.recent_images_from_history(history)
+        self.assertEqual([(item["number"], item["source"]) for item in items], [(8, "comfy"), (5, "draw-fast"), (4, "draw-single-hd"), (3, "tuner")])
+        self.assertIsNone(items[0]["params"])
+        self.assertIn("不含工作流参数", items[0]["warnings"][0])
+        self.assertEqual(items[1]["preview_url"], "/api/comfy-view?filename=ComfyUI_temp_a_.png&subfolder=&type=temp")
+        self.assertEqual((items[1]["type"], items[1]["subfolder"]), ("temp", ""))
+        self.assertEqual(items[1]["params"]["upscale_factor"], 1.2)
+        self.assertEqual(items[2]["preview_url"], "/api/comfy-view?filename=final_00003_.png&subfolder=interaction%2Fsingle-haystack&type=output")
+        self.assertTrue(any("FaceDetailer" in s for s in items[2]["warnings"]))
+        self.assertEqual((items[3]["params"]["seed"], items[3]["prompt_id"]), (99, "p3"))
+        self.assertEqual(srv.recent_images_from_history(None), [])
+        self.assertEqual(srv.recent_images_from_history([]), [])
+
+
+def _http_history_fixture() -> dict:
+    return {
+        "tuner-1": history_entry(3, "tuner-1", single_stage_graph(), [{"filename": "out_00007_.png", "subfolder": "comfy-tuner", "type": "output"}]),
+        "fast-1": history_entry(5, "fast-1", q35_single_fast_graph(), [{"filename": "ComfyUI_temp_xyz_00001_.png", "subfolder": "", "type": "temp"}], node_id="9"),
+        "single-1": history_entry(4, "single-1", q35_single_graph(), [{"filename": "final_00003_.png", "subfolder": "interaction/single-haystack", "type": "output"}]),
+        "wan-1": history_entry(6, "wan-1", wan_pipeline_graph(), [{"filename": "final_00001_.png", "subfolder": "yugang/wan-v8", "type": "output"}]),
+        "mixed-1": history_entry(7, "mixed-1", {}, [
+            {"filename": "ok_00001_.png", "subfolder": "", "type": "output"},
+            {"filename": "../secret.png", "subfolder": "", "type": "output"},
+            {"filename": "notes.txt", "subfolder": "", "type": "output"},
+            {"filename": "a.png", "subfolder": "", "type": "input"},
+            {"filename": "b.png", "subfolder": "/abs", "type": "output"},
+        ]),
+        "nograph-1": {"prompt": [8, "nograph-1", None, {}, []], "outputs": {"38": {"images": [{"filename": "b.png", "subfolder": "", "type": "output"}]}}},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1120,6 +1529,116 @@ class HttpApiTest(unittest.TestCase):
         # 数据目录外不得出现任何新文件（只允许 setUpClass / 其它用例创建的已知条目）
         self.assertTrue(set(os.listdir(self.tmp)) <= {"auth.json", "data", "data-fallback", "data-unreach"}, os.listdir(self.tmp))
 
+    # ---- 导入参数 ----
+    def test_parse_graph_endpoint(self):
+        status, _, body = http_request(self.base, "POST", "/api/parse-graph", {"graph": q35_single_fast_graph()})
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"], "unauthorized")
+        graph = q35_single_fast_graph()
+        for payload in ({"graph": graph}, {"prompt": json.dumps(graph)}, {"graph_json": json.dumps(graph)}):
+            status, _, body = http_request(self.base, "POST", "/api/parse-graph", payload, cookie=self.cookie)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["params"]["upscale_factor"], 1.2)
+            self.assertEqual(body["params"]["q35_mode"], "Native 0.6 + q4b strong")
+            self.assertEqual(body["warnings"], [])
+            self.assertEqual((body["summary"]["width"], body["summary"]["steps"]), (912, 32))
+        status, _, body = http_request(self.base, "POST", "/api/parse-graph", {"graph": q35_single_graph()}, cookie=self.cookie)
+        self.assertEqual(status, 200)
+        self.assertTrue(any("FaceDetailer" in w for w in body["warnings"]))
+        for payload, code in (({}, "invalid_request"), ({"graph_json": "{bad"}, "invalid_graph"), ({"graph": []}, "invalid_graph"),
+                              ({"graph": {}}, "invalid_graph"), ({"graph": {"nodes": [], "links": []}}, "invalid_graph"),
+                              ({"graph": "not json"}, "invalid_graph"),
+                              ({"prompt": json.dumps({"1": {"class_type": "Note", "inputs": {}}})}, "invalid_graph")):
+            status, _, body = http_request(self.base, "POST", "/api/parse-graph", payload, cookie=self.cookie)
+            self.assertEqual(status, 400, (payload, body))
+            self.assertEqual(body["error"], code)
+        status, _, body = http_request(self.base, "POST", "/api/parse-graph", {"prompt": "x" * (256 * 1024)}, cookie=self.cookie)
+        self.assertEqual(status, 413)
+        self.assertEqual(body["error"], "payload_too_large")
+        status, _, body = http_request(self.base, "POST", "/api/parse-graph", b"[]", cookie=self.cookie)
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "bad_json")
+
+    def test_comfy_history_and_comfy_view(self):
+        for path in ("/api/comfy-history", "/api/comfy-view?filename=a.png"):
+            status, _, body = http_request(self.base, "GET", path)
+            self.assertEqual(status, 401)
+            self.assertEqual(body["error"], "unauthorized")
+        saved = dict(self.comfy.history)
+        try:
+            self.comfy.history = _http_history_fixture()
+            status, _, body = self.get("/api/comfy-history")
+            self.assertEqual(status, 200, body)
+            items = body["items"]
+            self.assertEqual([(i["number"], i["source"]) for i in items],
+                             [(8, "comfy"), (7, "comfy"), (6, "draw-wan"), (5, "draw-fast"), (4, "draw-single-hd"), (3, "tuner")])
+            self.assertEqual([i["filename"] for i in items],
+                             ["b.png", "ok_00001_.png", "final_00001_.png", "ComfyUI_temp_xyz_00001_.png", "final_00003_.png", "out_00007_.png"])
+            by_number = {i["number"]: i for i in items}
+            self.assertIsNone(by_number[8]["params"])
+            self.assertIn("不含工作流参数", by_number[8]["warnings"][0])
+            self.assertIsNone(by_number[7]["params"])
+            self.assertTrue(by_number[7]["warnings"][0].startswith("工作流无法解析"))
+            self.assertEqual((by_number[6]["params"]["width"], by_number[6]["params"]["height"], by_number[6]["subfolder"]), (1200, 1600, "yugang/wan-v8"))
+            fast = by_number[5]
+            self.assertEqual((fast["type"], fast["subfolder"], fast["node_id"]), ("temp", "", "9"))
+            self.assertEqual(fast["preview_url"], "/api/comfy-view?filename=ComfyUI_temp_xyz_00001_.png&subfolder=&type=temp")
+            self.assertEqual((fast["params"]["upscaler"], fast["params"]["upscale_factor"], fast["params"]["q35_mode"]),
+                             ("4x-AnimeSharp.safetensors", 1.2, "Native 0.6 + q4b strong"))
+            self.assertEqual(fast["summary"]["positive"], "1girl, solo, silver hair")
+            self.assertTrue(any("FaceDetailer" in w for w in by_number[4]["warnings"]))
+            self.assertEqual(by_number[4]["preview_url"], "/api/comfy-view?filename=final_00003_.png&subfolder=interaction%2Fsingle-haystack&type=output")
+            self.assertEqual(by_number[3]["params"]["seed"], 99)
+            for item in items:
+                self.assertEqual(set(item), {"prompt_id", "number", "node_id", "source", "filename", "subfolder", "type", "preview_url", "params", "warnings", "summary"})
+                self.assertIn(item["type"], ("output", "temp"))
+
+            # /api/comfy-view：透传 ComfyUI /view，查询参数经 URL 编码原样送达
+            self.comfy.view_queries.clear()
+            status, headers, data = http_request(self.base, "GET", by_number[3]["preview_url"], cookie=self.cookie)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["content-type"], "image/png")
+            self.assertEqual(headers["cache-control"], "private, max-age=3600")
+            self.assertEqual(headers["x-content-type-options"], "nosniff")
+            self.assertIn("default-src 'self'", headers["content-security-policy"])
+            self.assertEqual(data, MOCK_PNG)
+            self.assertEqual(self.comfy.view_queries[-1], {"filename": ["out_00007_.png"], "subfolder": ["comfy-tuner"], "type": ["output"]})
+            status, _, data = http_request(self.base, "GET", "/api/comfy-view?filename=ComfyUI_temp_x_.png&type=temp", cookie=self.cookie)
+            self.assertEqual((status, data), (200, MOCK_PNG))
+            self.assertEqual(self.comfy.view_queries[-1]["type"], ["temp"])
+            status, _, body = http_request(self.base, "GET", "/api/comfy-view?filename=missing.png", cookie=self.cookie)
+            self.assertEqual(status, 404)
+            self.assertEqual(body["error"], "not_found")
+            for path in (
+                "/api/comfy-view", "/api/comfy-view?type=output",
+                "/api/comfy-view?filename=..%2Fauth.json", "/api/comfy-view?filename=..%2F..%2Fetc%2Fpasswd.png",
+                "/api/comfy-view?filename=x.png&subfolder=..%2F..%2Fetc", "/api/comfy-view?filename=x.png&subfolder=%2Fetc",
+                "/api/comfy-view?filename=x.png&subfolder=a%5Cb", "/api/comfy-view?filename=x.png&type=input",
+                "/api/comfy-view?filename=x.png&type=output%2F..%2F..", "/api/comfy-view?filename=x.txt",
+                "/api/comfy-view?filename=x.png&subfolder=comfy-tuner%2F%2Fsub", "/api/comfy-view?filename=.hidden.png",
+                "/api/comfy-view?filename=a%2Fb.png", "/api/comfy-view?filename=a%00.png",
+            ):
+                status, _, body = http_request(self.base, "GET", path, cookie=self.cookie)
+                self.assertEqual(status, 400, f"{path} 应被拦截，实际 {status} {body}")
+                self.assertEqual(body["error"], "invalid_request")
+            # 被拦截的请求在服务端就拒绝，从未真正到达 ComfyUI（只有 2 次合法 + 1 次 missing.png）
+            self.assertEqual(len(self.comfy.view_queries), 3)
+        finally:
+            self.comfy.history = saved
+
+    def test_index_html_import_contracts(self):
+        status, _, body = http_request(self.base, "GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        for hook in ("id=\"btn-import-png\"", "id=\"btn-import-history\"", "id=\"import-file\"", "id=\"import-notice\"",
+                     "id=\"recent-import\"", "id=\"recent-grid\"", "id=\"btn-recent-close\"", "id=\"btn-recent-refresh\"",
+                     "/api/parse-graph", "/api/comfy-history", "DecompressionStream", "未检测到 ComfyUI 参数元数据"):
+            self.assertIn(hook, text, hook)
+        self.assertNotIn("eval(", text)
+        self.assertNotIn("new Function", text)
+        self.assertNotRegex(text, r"\son[a-z]+=")  # 不用内联事件属性，事件统一在 bindEvents 里绑
+        self.assertIn("img-src 'self' data: blob:", srv.CSP)
+
     def test_history_store_persisted_and_reloadable(self):
         status, _, body = self.get("/api/history")
         self.assertEqual(status, 200)
@@ -1143,6 +1662,14 @@ class HttpApiTest(unittest.TestCase):
             self.assertEqual(body["error"], "comfy_unreachable")
             status, _, body = http_request(base, "POST", "/api/interrupt", {}, cookie=cookie)
             self.assertEqual(status, 502)
+            status, _, body = http_request(base, "GET", "/api/comfy-history", cookie=cookie)
+            self.assertEqual(status, 502)
+            self.assertEqual(body["error"], "comfy_unreachable")
+            status, _, body = http_request(base, "GET", "/api/comfy-view?filename=a.png", cookie=cookie)
+            self.assertEqual(status, 502)
+            self.assertEqual(body["error"], "comfy_unreachable")
+            status, _, body = http_request(base, "POST", "/api/parse-graph", {"graph": single_stage_graph()}, cookie=cookie)
+            self.assertEqual(status, 200, "解析图不依赖 ComfyUI，必须照常可用")
             status, _, body = http_request(base, "GET", "/api/health")
             self.assertEqual((status, body), (200, {"ok": True}))
             status, _, body = http_request(base, "GET", "/api/history", cookie=cookie)

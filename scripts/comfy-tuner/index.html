@@ -226,12 +226,46 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
 .lightbox-body { min-height: 0; display: grid; place-items: center; padding: 8px; }
 .lightbox-body img { max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: var(--shadow); border-radius: 6px; }
 
+/* ---- 导入参数 ---- */
+.import-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.import-btn { display: flex; align-items: center; gap: 10px; text-align: left; border: 1px solid rgba(122,162,247,.35); background: rgba(122,162,247,.1); color: var(--text); border-radius: var(--radius-sm); padding: 8px 10px; min-height: 46px; min-width: 0; }
+.import-btn:hover { background: rgba(122,162,247,.18); border-color: var(--accent); }
+.import-icon { font-size: 18px; flex: none; }
+.import-text { display: grid; gap: 1px; min-width: 0; }
+.import-text strong { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.import-text small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.import-notice { margin: 0 0 12px; padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid rgba(224,175,104,.45); background: rgba(224,175,104,.08); font-size: 12px; line-height: 1.5; color: var(--warn); display: grid; gap: 6px; }
+.import-notice.ok { border-color: rgba(79,209,139,.4); background: rgba(79,209,139,.08); color: var(--ok); }
+.import-notice ul { margin: 0; padding-left: 18px; }
+.import-notice .notice-close { justify-self: start; }
+body.drag-over::after { content: '松开以导入 PNG 参数'; position: fixed; inset: 12px; z-index: 80; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: var(--radius); background: rgba(11,13,18,.85); color: var(--accent); font-size: 16px; font-weight: 600; pointer-events: none; }
+
+/* ---- 最近出图导入 ---- */
+.sheet { position: fixed; inset: 0; z-index: 60; background: rgba(5, 6, 9, .95); display: grid; grid-template-rows: auto 1fr; animation: fade .18s ease; }
+.sheet-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; padding-top: calc(10px + env(safe-area-inset-top)); }
+.sheet-top .row-flex { flex: none; }
+#recent-import-title { font: 600 14px var(--font); color: var(--text); min-width: 0; }
+#recent-import-title small { display: block; margin-top: 2px; font: 12px var(--font); color: var(--muted); }
+.recent-body { min-height: 0; overflow: auto; padding: 4px 12px calc(16px + env(safe-area-inset-bottom)); -webkit-overflow-scrolling: touch; }
+.recent-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.recent-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: grid; grid-template-rows: auto auto auto; cursor: pointer; text-align: left; padding: 0; color: var(--text); min-width: 0; }
+.recent-card:hover:not(:disabled) { border-color: var(--accent); }
+.recent-card.disabled { cursor: default; }
+.recent-card-img { aspect-ratio: 1 / 1; background: var(--panel-3); display: grid; place-items: center; overflow: hidden; position: relative; }
+.recent-card-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.recent-card-img .badge { position: absolute; left: 6px; top: 6px; background: rgba(11,13,18,.78); color: var(--text); }
+.recent-card-meta { padding: 6px 8px 0; font: 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recent-card-text { padding: 2px 8px 8px; font-size: 11px; line-height: 1.4; color: var(--dim); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 33px; word-break: break-word; }
+
 /* ---- Toast ---- */
 .toast { position: fixed; left: 50%; bottom: calc(var(--actionbar-h) + 16px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 70; max-width: min(92vw, 560px); padding: 10px 16px; border-radius: 12px; background: var(--panel-3); border: 1px solid var(--border-strong); color: var(--text); font-size: 14px; box-shadow: var(--shadow); animation: fade .18s ease; }
 .toast-error { border-color: rgba(247,118,142,.5); color: #ffd5dc; }
 .toast-info { border-color: rgba(122,162,247,.5); }
 
 /* ---- 响应式 ---- */
+@media (min-width: 768px) {
+  .recent-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 @media (min-width: 1024px) {
   .app { grid-template-columns: minmax(380px, 460px) minmax(0, 1fr); align-items: start; }
   .col-preview { position: sticky; top: 64px; }
@@ -283,6 +317,16 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     <section class="col col-params">
       <section class="card" id="card-model">
         <h2>模型</h2>
+        <div class="import-grid">
+          <button type="button" class="import-btn" id="btn-import-png" title="读取 PNG 内嵌的 ComfyUI 参数（只上传几 KB 元数据，不上传图片本体）；也可把 PNG 拖进页面或直接 Ctrl/⌘+V 粘贴">
+            <span class="import-icon" aria-hidden="true">🖼️</span><span class="import-text"><strong>导入图片参数</strong><small>选图 / 拖拽 / 粘贴 PNG</small></span>
+          </button>
+          <button type="button" class="import-btn" id="btn-import-history" title="从 ComfyUI 最近出图（/draw、主鱼画图、调参台）直接导入全部参数">
+            <span class="import-icon" aria-hidden="true">🕒</span><span class="import-text"><strong>最近出图导入</strong><small>ComfyUI 最近 20 张</small></span>
+          </button>
+        </div>
+        <input type="file" id="import-file" class="hidden" accept="image/png,image/*" aria-label="选择要导入参数的 PNG 图片">
+        <div id="import-notice" class="import-notice hidden" role="status" aria-live="polite"></div>
         <div id="draw-preset-box" class="draw-preset-box hidden">
           <div class="draw-preset-head">
             <span>鱼缸 /draw 管线预设</span>
@@ -453,6 +497,21 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
 
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
+<!-- ================= 最近出图导入 ================= -->
+<div id="recent-import" class="sheet hidden" role="dialog" aria-modal="true" aria-label="从 ComfyUI 最近出图导入参数">
+  <div class="sheet-top">
+    <div id="recent-import-title">ComfyUI 最近出图<small>点击卡片导入该图的全部参数（含 /draw、主鱼画图与调参台自己的出图）</small></div>
+    <div class="row-flex">
+      <button type="button" class="icon-btn" id="btn-recent-refresh" title="刷新列表">⟳ 刷新</button>
+      <button type="button" class="icon-btn" id="btn-recent-close">✕ 关闭</button>
+    </div>
+  </div>
+  <div class="recent-body" id="recent-body">
+    <div class="placeholder hidden" id="recent-empty">没有可导入的出图<small>ComfyUI 的 output / temp 目录里还没有图</small></div>
+    <div class="recent-grid" id="recent-grid"></div>
+  </div>
+</div>
+
 <script>
 (() => {
   'use strict';
@@ -514,6 +573,7 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     params: null, options: null, drawPresets: [], drawPresetId: null, drawPresetMode: 'single', drawRatio: '3:4',
     job: null, lastDone: null, history: [],
     pollTimer: null, statusTimer: null, busy: false, lightbox: null, lastSeed: null, shownDoneId: null,
+    importing: false, recent: { items: [], loading: false, loadedAt: 0 },
   };
 
   // ---------------------------------------------------------------- 工具
@@ -969,6 +1029,168 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     document.body.classList.remove('no-scroll');
   }
 
+  // ---------------------------------------------------------------- 导入参数（PNG 元数据 / ComfyUI 最近出图）
+  const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const LATIN1 = new TextDecoder('latin1');
+  const UTF8 = new TextDecoder('utf-8');
+  const SOURCE_LABELS = { tuner: '调参台', 'draw-fast': '/draw fast', temp: '临时图', comfy: 'ComfyUI' };
+  function sourceLabel(code) {
+    if (SOURCE_LABELS[code]) return SOURCE_LABELS[code];
+    if (code.startsWith('draw-single')) return '/draw single';
+    if (code.startsWith('draw-multi')) return '/draw multi';
+    if (code.startsWith('draw-wan')) return '主鱼 draw';
+    return code || 'ComfyUI';
+  }
+  function findNul(bytes, from) { for (let i = from; i < bytes.length; i++) if (bytes[i] === 0) return i; return -1; }
+  async function inflate(bytes) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('当前浏览器不支持 zTXt 解压（需要 Chrome 80+ / Safari 16.4+ / Firefox 113+）');
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  async function readPngTextChunks(buffer) {
+    const bytes = new Uint8Array(buffer);
+    if (bytes.length < 8 || !PNG_SIG.every((b, i) => bytes[i] === b)) throw new Error('不是 PNG 图片（ComfyUI 只把参数元数据写进 PNG）');
+    const view = new DataView(buffer); const out = {}; let offset = 8;
+    while (offset + 12 <= bytes.length) {
+      const length = view.getUint32(offset);
+      const type = LATIN1.decode(bytes.subarray(offset + 4, offset + 8));
+      const start = offset + 8; const end = start + length;
+      if (end + 4 > bytes.length) break;
+      offset = end + 4;
+      const data = bytes.subarray(start, end);
+      const nul = findNul(data, 0);
+      if (type === 'tEXt' && nul > 0) {
+        out[LATIN1.decode(data.subarray(0, nul))] = LATIN1.decode(data.subarray(nul + 1));
+      } else if (type === 'zTXt' && nul > 0) {
+        try { out[LATIN1.decode(data.subarray(0, nul))] = UTF8.decode(await inflate(data.subarray(nul + 2))); } catch (_) { /* 坏 chunk 跳过 */ }
+      } else if (type === 'iTXt' && nul > 0) {
+        const key = LATIN1.decode(data.subarray(0, nul));
+        const compressed = data[nul + 1] === 1;
+        const langEnd = findNul(data, nul + 3);
+        const transEnd = langEnd < 0 ? -1 : findNul(data, langEnd + 1);
+        if (transEnd >= 0) {
+          const payload = data.subarray(transEnd + 1);
+          try { out[key] = UTF8.decode(compressed ? await inflate(payload) : payload); } catch (_) { /* 坏 chunk 跳过 */ }
+        }
+      } else if (type === 'IEND') break;
+    }
+    return out;
+  }
+  function graphFromPngChunks(chunks) {
+    const raw = chunks.prompt;
+    if (typeof raw !== 'string' || !raw.trim()) {
+      if (typeof chunks.workflow === 'string') throw new Error('这张图只带 ComfyUI 界面 workflow 元数据，没有 API prompt 参数，无法导入');
+      throw new Error('未检测到 ComfyUI 参数元数据（QQ 保存的图片会剥离元数据，可点「最近出图导入」直接拿刚画的图）');
+    }
+    let graph;
+    try { graph = JSON.parse(raw); } catch (_) { throw new Error('图片里的 prompt 元数据不是合法 JSON'); }
+    if (!graph || typeof graph !== 'object' || Array.isArray(graph)) throw new Error('图片里的 prompt 元数据不是 ComfyUI API 格式（node_id → {class_type, inputs}）');
+    return graph;
+  }
+  function missingOptionNotes(p) {
+    const o = state.options; const notes = [];
+    if (!o || !o._remote || !p) return notes;
+    if (!(o.unet_names || []).includes(p.unet_name)) notes.push(`底模「${p.unet_name}」未在远端 ComfyUI 枚举到，已作为临时项保留，提交前请确认`);
+    if (p.upscaler !== 'none' && p.upscaler !== 'lanczos' && !(o.upscalers || []).includes(p.upscaler)) notes.push(`超分模型「${p.upscaler}」未在远端枚举到，已作为临时项保留`);
+    if (p.q35_mode && !((o.q35_modes || []).length ? o.q35_modes : Q35_MODES).includes(p.q35_mode)) notes.push(`Q35 模式「${p.q35_mode}」未在远端 AnimaQ35V3ClipLoader 枚举到`);
+    if (!(o.samplers || []).includes(p.sampler_name)) notes.push(`采样器「${p.sampler_name}」未在远端枚举到，已作为临时项保留`);
+    if (!(o.schedulers || []).includes(p.scheduler)) notes.push(`调度器「${p.scheduler}」未在远端枚举到，已作为临时项保留`);
+    return notes;
+  }
+  let importNoticeTimer = null;
+  function showImportNotice(head, notes, ok) {
+    const box = $('#import-notice'); box.innerHTML = '';
+    box.classList.toggle('ok', !!ok && !notes.length);
+    const title = document.createElement('div'); title.textContent = head; box.appendChild(title);
+    if (notes.length) {
+      const ul = document.createElement('ul');
+      notes.forEach((n) => { const li = document.createElement('li'); li.textContent = n; ul.appendChild(li); });
+      box.appendChild(ul);
+    }
+    const close = document.createElement('button'); close.type = 'button'; close.className = 'mini-btn notice-close'; close.textContent = '知道了'; close.addEventListener('click', hideImportNotice); box.appendChild(close);
+    box.classList.remove('hidden');
+    clearTimeout(importNoticeTimer);
+    importNoticeTimer = setTimeout(hideImportNotice, notes.length ? 30000 : 8000);
+  }
+  function hideImportNotice() { clearTimeout(importNoticeTimer); $('#import-notice').classList.add('hidden'); }
+  function afterImport(res, origin) {
+    const p = res.params || {}; const s = res.summary || {};
+    const notes = (res.warnings || []).slice().concat(missingOptionNotes(p));
+    const up = p.upscaler === 'none' ? '单阶段' : p.upscaler === 'lanczos' ? `Lanczos ${p.upscale_factor}×` : `${shortModel(p.upscaler)} ${p.upscale_factor}×`;
+    const head = `已导入 ${origin}：${s.width}×${s.height} · ${s.steps} 步 · cfg ${s.cfg} · seed ${p.seed}${p.q35_mode ? ' · Q35' : ''} · ${up}`;
+    showImportNotice(head, notes, true);
+    toast(notes.length ? `参数已导入，另有 ${notes.length} 条提示请留意` : '参数已导入，可直接微调后生成');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  async function importGraph(graph, origin) {
+    const res = await api('/api/parse-graph', { method: 'POST', body: JSON.stringify({ graph }) });
+    applyParams(res.params); saveDraft();
+    afterImport(res, origin);
+  }
+  async function handleImportFile(file) {
+    if (!file || state.importing) return;
+    const isPng = /^image\/png$/i.test(file.type || '') || /\.png$/i.test(file.name || '');
+    if (!isPng) { toast('目前只支持 PNG：ComfyUI 只把参数元数据写进 PNG', 'error'); return; }
+    if (file.size > 128 * 1024 * 1024) { toast('图片超过 128 MB，无法读取', 'error'); return; }
+    state.importing = true; $('#btn-import-png').disabled = true;
+    try {
+      const graph = graphFromPngChunks(await readPngTextChunks(await file.arrayBuffer()));
+      await importGraph(graph, '图片参数');
+    } catch (e) {
+      if (e.status !== 401) toast(e.status ? `导入失败：${e.message}` : e.message, 'error');
+    } finally {
+      state.importing = false; $('#btn-import-png').disabled = false;
+    }
+  }
+  function openRecent() {
+    $('#recent-import').classList.remove('hidden');
+    document.body.classList.add('no-scroll');
+    if (!state.recent.items.length || Date.now() - state.recent.loadedAt > 60000) loadRecent();
+  }
+  function closeRecent() {
+    $('#recent-import').classList.add('hidden');
+    document.body.classList.remove('no-scroll');
+  }
+  async function loadRecent() {
+    if (state.recent.loading) return;
+    state.recent.loading = true; $('#btn-recent-refresh').disabled = true;
+    try {
+      const res = await api('/api/comfy-history');
+      state.recent.items = res && Array.isArray(res.items) ? res.items : [];
+      state.recent.loadedAt = Date.now();
+    } catch (e) {
+      if (e.status !== 401) toast(`读取 ComfyUI 最近出图失败：${e.message}`, 'error');
+    } finally {
+      state.recent.loading = false; $('#btn-recent-refresh').disabled = false;
+      renderRecent();
+    }
+  }
+  function renderRecent() {
+    const grid = $('#recent-grid'); grid.innerHTML = '';
+    const items = state.recent.items;
+    $('#recent-empty').classList.toggle('hidden', items.length > 0);
+    $('#recent-empty').querySelector('small').textContent = state.recent.loadedAt ? 'ComfyUI 的 output / temp 目录里还没有图' : '读取失败：请确认 ComfyUI 可达后点「刷新」';
+    for (const item of items) grid.appendChild(renderRecentCard(item));
+  }
+  function renderRecentCard(item) {
+    const p = item.params; const s = item.summary || {}; const warnings = item.warnings || [];
+    const card = document.createElement('button'); card.type = 'button'; card.className = 'recent-card' + (p ? '' : ' disabled'); card.disabled = !p;
+    card.title = p ? '点击把这张图的全部参数回填到表单' : (warnings[0] || '没有可导入的参数');
+    const box = document.createElement('div'); box.className = 'recent-card-img';
+    const img = document.createElement('img'); img.loading = 'lazy'; img.decoding = 'async'; img.alt = ''; img.src = item.preview_url;
+    img.addEventListener('error', () => { img.remove(); box.classList.add('thumb-blank'); box.textContent = '无预览'; });
+    box.appendChild(img);
+    const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = sourceLabel(item.source); box.appendChild(badge);
+    const meta = document.createElement('div'); meta.className = 'recent-card-meta';
+    meta.textContent = s.width ? `${s.width}×${s.height} · ${s.steps} 步 · cfg ${s.cfg}` : `#${item.number} · ${item.filename}`;
+    meta.title = `#${item.number} · ${item.subfolder ? `${item.subfolder}/` : ''}${item.filename}`;
+    const text = document.createElement('div'); text.className = 'recent-card-text';
+    text.textContent = p ? `${(s.positive || '').trim() || '（空正向词）'}${warnings.length ? `  ⚠ ${warnings.length} 条提示` : ''}` : (warnings[0] || '无可导入参数');
+    if (p) card.addEventListener('click', () => { applyParams(p); saveDraft(); closeRecent(); afterImport({ params: p, warnings, summary: s }, `${sourceLabel(item.source)} 出图`); });
+    card.append(box, meta, text);
+    return card;
+  }
+
   // ---------------------------------------------------------------- 预设
   function loadPresets() { try { const v = JSON.parse(storeGet(K.presets) || '[]'); return Array.isArray(v) ? v : []; } catch (_) { return []; } }
   function savePresets(list) { storeSet(K.presets, JSON.stringify(list)); }
@@ -1307,6 +1529,7 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
     $('#login-setup').classList.toggle('hidden', !!configured);
     hideLoginError();
     closeLightbox();
+    closeRecent();
     const pw = $('#login-password'); if (pw) pw.focus();
   }
   function showLoginError(text) { const node = $('#login-error'); node.textContent = text; node.classList.remove('hidden'); }
@@ -1391,8 +1614,37 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
       $('#seed').value = String(job.seed); changed(); toast(`已锁定 Seed：${job.seed}`); closeLightbox();
     });
 
+    // 导入参数：选图 / 拖拽 / 粘贴 PNG，以及 ComfyUI 最近出图抽屉
+    $('#btn-import-png').addEventListener('click', () => { const input = $('#import-file'); input.value = ''; input.click(); });
+    $('#import-file').addEventListener('change', (e) => { handleImportFile(e.target.files && e.target.files[0]); });
+    $('#btn-import-history').addEventListener('click', openRecent);
+    $('#btn-recent-close').addEventListener('click', closeRecent);
+    $('#btn-recent-refresh').addEventListener('click', loadRecent);
+    let dragDepth = 0;
+    const hasFiles = (e) => { const types = e.dataTransfer && e.dataTransfer.types; return !!types && Array.from(types).includes('Files'); };
+    document.addEventListener('dragenter', (e) => { if ($('#view-app').classList.contains('hidden') || !hasFiles(e)) return; dragDepth += 1; document.body.classList.add('drag-over'); });
+    document.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+    document.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) document.body.classList.remove('drag-over'); });
+    document.addEventListener('drop', (e) => {
+      dragDepth = 0; document.body.classList.remove('drag-over');
+      if ($('#view-app').classList.contains('hidden')) return;
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) { e.preventDefault(); handleImportFile(file); }
+    });
+    document.addEventListener('paste', (e) => {
+      if ($('#view-app').classList.contains('hidden')) return;
+      const items = (e.clipboardData && e.clipboardData.items) || [];
+      for (const item of items) {
+        if (item.kind === 'file' && /^image\//i.test(item.type)) {
+          const file = item.getAsFile();
+          if (file) { e.preventDefault(); handleImportFile(file); }
+          return;
+        }
+      }
+    });
+
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { closeLightbox(); return; }
+      if (e.key === 'Escape') { closeLightbox(); closeRecent(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         if (!$('#view-login').classList.contains('hidden')) $('#login-form').requestSubmit ? $('#login-form').requestSubmit() : $('#login-form').dispatchEvent(new Event('submit', { cancelable: true }));

@@ -5,9 +5,9 @@
 
 ```
 scripts/comfy-tuner/
-├── server.py            # HTTP 服务 + 工作流构建 + 认证 + 任务追踪（含纯 stdlib WebSocket 客户端）
+├── server.py            # HTTP 服务 + 工作流构建 + 认证 + 任务追踪 + ComfyUI 图解析器（含纯 stdlib WebSocket 客户端）
 ├── set_password.py      # 生成 / 重置登录口令（PBKDF2-HMAC-SHA256，原子写 auth.json，0600）
-├── index.html           # 单文件前端（原生 HTML/CSS/JS，暗色工作室风格，移动端优先）
+├── index.html           # 单文件前端（原生 HTML/CSS/JS，暗色工作室风格，移动端优先；含 PNG 元数据解析与「最近出图导入」）
 ├── presets.json         # 鱼缸 /draw 本地底模管线预设（由 export-presets.ts 导出，运行时只读）
 ├── export-presets.ts    # 从 src/tools/draw/ 确定性导出 presets.json（仅开发/更新时在仓库内运行）
 ├── test_server.py       # unittest：工作流全组合 + 预设契约 + 认证 + 端到端（内置 mock ComfyUI）
@@ -93,6 +93,24 @@ sudo journalctl -u comfy-tuner -f
 | `GET /api/history` | 是 | 最近历史（倒序，最多 60 条） |
 | `DELETE /api/history/<job_id>` | 是 | 删除记录与本地缓存图 |
 | `GET /api/images/<job_id>.png` | 是 | PNG，`Cache-Control: private, max-age=86400`；`?download=1` 以下载附件返回 |
+| `POST /api/parse-graph` | 是 | `{"graph": {...}}`（或 `{"prompt": "<json>"}` / `{"graph_json": "<json>"}`）→ `{params, warnings, summary}`；`400 invalid_graph` / `400 invalid_request` / `413` |
+| `GET /api/comfy-history` | 是 | ComfyUI `/history?max_items=20` → `{"items": [{prompt_id, number, source, filename, subfolder, type, preview_url, params, warnings, summary}]}`（按执行编号倒序，只含 output / temp 下扩展名合法的图） |
+| `GET /api/comfy-view?filename=&subfolder=&type=` | 是 | 代理 ComfyUI `/view`：`type` 仅 `output` / `temp`，`filename` 单段且仅 png / jpg / jpeg / webp，`subfolder` 仅安全相对子目录；`Cache-Control: private, max-age=3600` |
+
+### 导入图片参数
+
+两个入口共用后端单一权威解析器 `extract_params_from_comfy_graph(graph)`（`server.py`）：
+
+- **导入图片参数**：浏览器本地解析 PNG 的 `tEXt` / `iTXt` / `zTXt` chunk（`DecompressionStream` 解 zTXt），只把几 KB 的 `prompt` JSON 发到
+  `POST /api/parse-graph`，零大图上传；支持选图、拖拽 PNG 到页面、Ctrl/⌘+V 粘贴。QQ 保存的图会剥离元数据，此时提示改走「最近出图导入」。
+- **最近出图导入**：`GET /api/comfy-history` 列出 ComfyUI 最近 20 条有图历史（涵盖 `/draw` 的 temp 图、主鱼画图与调参台自己的 output 图），
+  `source` 标签推断为 `tuner` / `draw-fast` / `draw-single(-hd)` / `draw-multi(-hd)` / `draw-wan(-fast)` / `temp` / `comfy`；点卡片即回填全部参数。
+- 解析范围：`UNETLoader.unet_name`、Q35 双编码链（`AnimaQ35V3ClipLoader.clip_format` → `q35_mode`）、主采样器（`KSampler` /
+  `KSamplerAdvanced` / `SamplerCustomAdvanced` + `CFGGuider` + `KSamplerSelect` + `BasicScheduler` + `RandomNoise`）的
+  steps / cfg / sampler / scheduler / seed、`CLIPTextEncode.text` / `AnimaQ35V3Prompt.prompt` 正负向、`EmptySD3LatentImage` 尺寸、
+  `PatchSageAttention` → `sage_attention`、`ModelSamplingAuraFlow` / `ModelSamplingFlux` → `shift`、二阶段 `ImageUpscaleWithModel` +
+  `ImageScaleBy`（4x 模型 × 4、2x × 2）或纯 `ImageScaleBy` → `lanczos`、`upscale_steps` / `upscale_denoise`。
+  越界值截断到调参台范围；LoRA / FaceDetailer / 参考图 / 二阶段后多余放大等未映射节点逐条写入 `warnings`，绝不静默。
 
 `/api/generate` 参数：`unet_name`、`positive`、`negative`（≤ 8000 字）、`sampler_name`（`er_sde`）、`scheduler`（`beta`）、
 `steps`（1–80，35）、`cfg`（1–15，4）、`shift`（空 = 底模原生；0.5–12 时挂 `ModelSamplingAuraFlow`）、
@@ -111,6 +129,8 @@ CLIP / VAE 按 `unet_name` 自动匹配：默认 Anima 族（`qwen_3_06b_base` +
 
 ## 已知限制
 
-- 历史缩略图直接复用原图（纯标准库无法高效缩放 PNG），依赖浏览器懒加载与 `max-age=86400` 缓存。
+- 历史缩略图直接复用原图（纯标准库无法高效缩放 PNG），依赖浏览器懒加载与 `max-age=86400` 缓存；「最近出图」预览同理（`max-age=3600`，卡片懒加载）。
+- 调参台二阶段沿用一阶段 cfg；导入时若原图二阶段 cfg 不同只在提示里说明，不改变 `/api/generate` 契约。
+- `GET /api/comfy-history` 依赖 ComfyUI `/history?max_items=N`；旧版 ComfyUI 忽略该参数返回全量时由服务端截取前 20 条。
 - 限流按直连 IP 计数；若前置反向代理，请让代理只监听本机或自行在代理层限流。
 - 服务重启后在跑的任务无法续接，重启后统一标记为 `interrupted`（ComfyUI 侧仍会跑完，可在 ComfyUI 输出目录找到）。

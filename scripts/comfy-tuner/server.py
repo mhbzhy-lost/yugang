@@ -12,6 +12,8 @@
 - ``auth.json`` 按 mtime 热加载：改口令无需重启服务；旧 Cookie 因签名密钥更换而立刻失效。
 - 会话为 HMAC-SHA256 签名 Cookie（HttpOnly / SameSite=Lax / 30 天），服务端不存会话表。
 - 登录按来源 IP 做滑动窗口防爆破限流（5 分钟内失败 10 次即拒绝）。
+- 「导入图片参数」只把 PNG 内嵌的几 KB ``prompt`` JSON 发到 ``POST /api/parse-graph``，零大图上传；「最近出图导入」经
+  ``GET /api/comfy-history`` / ``GET /api/comfy-view`` 代理读取 ComfyUI，``filename`` / ``subfolder`` / ``type`` 走白名单校验（防路径穿越 / SSRF）。
 
 运行：
     python3 server.py --host 0.0.0.0 --port 8189 \
@@ -91,6 +93,13 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_BODY_BYTES = 256 * 1024
 MAX_PASSWORD_CHARS = 1024
 TERMINAL_STATUSES = ("done", "failed", "interrupted")
+
+GRAPH_MAX_BYTES = MAX_BODY_BYTES  # 导入图 JSON 的体积上限（HTTP 层已由 _read_json 按 Content-Length 兜底）
+COMFY_HISTORY_ITEMS = 20  # 「最近出图」拉取的 ComfyUI 历史条数
+COMFY_HISTORY_IMAGES_MAX = 60  # 这些历史条目最多展示多少张图
+COMFY_VIEW_MAX_BYTES = 48 * 1024 * 1024  # 预览代理单图上限
+VIEW_TYPES = ("output", "temp")
+VIEW_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
 CSP = (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
@@ -526,6 +535,654 @@ def stage_for_node(node: t.Any) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 从 ComfyUI 图还原调参参数（「导入图片参数」与「最近出图导入」共用的单一权威解析器）
+# ---------------------------------------------------------------------------
+class GraphError(ValueError):
+    """ComfyUI 图无法解析为调参参数。API 层映射为 400 invalid_graph。"""
+
+
+class ViewTargetError(ValueError):
+    """``/api/comfy-view`` 的 filename / subfolder / type 不合法。API 层映射为 400 invalid_request。"""
+
+
+SAMPLER_TYPES = ("KSampler", "KSamplerAdvanced", "SamplerCustomAdvanced")
+Q35_TYPES = ("AnimaQ35V3ClipLoader", "AnimaQ35V3Attach", "AnimaQ35V3Prompt")
+LORA_TYPES = ("LoraLoader", "LoraLoaderModelOnly", "DeltaMixQ35LoraLoader", "AnimaLoRARemapTagLoader")
+DETAILER_TYPES = ("FaceDetailer", "FaceDetailerPipe", "DetailerForEach", "DetailerForEachDebug", "DetailerPipe")
+SCALE_TYPES = ("ImageUpscaleWithModel", "ImageScaleBy", "ImageScale")  # 二阶段前决定放大倍率的节点
+# 解析器认识（已映射或对参数无影响）的节点类；其余归入「其他未映射节点」提示
+BENIGN_TYPES = frozenset(
+    SAMPLER_TYPES + Q35_TYPES + LORA_TYPES + DETAILER_TYPES + (
+        "UNETLoader", "CheckpointLoaderSimple", "CLIPLoader", "DualCLIPLoader", "VAELoader", "CLIPTextEncode",
+        "CLIPTextEncodeSDXL", "CLIPTextEncodeSDXLRefiner", "TextEncodeQwenImageEdit", "CFGGuider", "BasicGuider",
+        "KSamplerSelect", "BasicScheduler", "RandomNoise", "VAEDecode", "VAEDecodeTiled", "VAEEncode", "VAEEncodeTiled",
+        "PatchSageAttention", "ModelSamplingAuraFlow", "ModelSamplingFlux", "ModelSamplingSD3", "UpscaleModelLoader",
+        "ImageUpscaleWithModel", "ImageScaleBy", "ImageScale", "EmptySD3LatentImage", "EmptyLatentImage", "SaveImage",
+        "PreviewImage", "Reroute", "Note", "MarkdownNote", "PrimitiveNode",
+        "UltralyticsDetectorProvider", "SEGSRangeFilterDetailerHookProvider",  # FaceDetailer 配套，随 FaceDetailer 一并提示
+    )
+)
+
+
+def _class_of(node: t.Any) -> str:
+    return str(node.get("class_type") or "") if isinstance(node, dict) else ""
+
+
+def _inputs_of(node: t.Any) -> t.Dict[str, t.Any]:
+    inputs = node.get("inputs") if isinstance(node, dict) else None
+    return inputs if isinstance(inputs, dict) else {}
+
+
+def _link_node(graph: t.Dict[str, t.Any], ref: t.Any) -> t.Optional[t.Dict[str, t.Any]]:
+    """把 ComfyUI 连线 ``[node_id, slot]`` 解析为目标节点；非连线或目标缺失返回 None。"""
+    if isinstance(ref, (list, tuple)) and len(ref) == 2 and isinstance(ref[0], (str, int)) and not isinstance(ref[0], bool):
+        node = graph.get(str(ref[0]))
+        return node if isinstance(node, dict) else None
+    return None
+
+
+def _scalar(graph: t.Dict[str, t.Any], value: t.Any) -> t.Any:
+    """连线则追溯到 PrimitiveNode / Reroute 的 ``value``，否则原样返回。"""
+    if _link_node(graph, value) is None:
+        return value
+    node = value
+    for _ in range(8):
+        node = _link_node(graph, node)
+        if node is None:
+            return None
+        if _class_of(node) == "Reroute":
+            node = _inputs_of(node).get("source")
+            continue
+        inputs = _inputs_of(node)
+        return inputs.get("value") if "value" in inputs else None
+    return None
+
+
+def _num(value: t.Any, default: t.Optional[float] = None) -> t.Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return float(value)
+
+
+def _text(value: t.Any, limit: int = 200) -> str:
+    """节点里的字符串（文件名 / 模型名）：剔除控制字符并截断，用于提示文案。"""
+    if not isinstance(value, str):
+        return ""
+    cleaned = "".join(ch for ch in value if ord(ch) >= 32)
+    return cleaned[:limit]
+
+
+def _clip(text: str, limit: int) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def _node_order(key: str) -> t.Tuple[int, t.Any]:
+    try:
+        return (0, int(key))
+    except ValueError:
+        return (1, key)
+
+
+def _sorted_nodes(graph: t.Dict[str, t.Any]) -> t.List[t.Tuple[str, t.Dict[str, t.Any]]]:
+    return sorted(graph.items(), key=lambda item: _node_order(item[0]))
+
+
+def _walk(graph: t.Dict[str, t.Any], start: t.Any, input_name: str, limit: int = 32) -> t.List[t.Dict[str, t.Any]]:
+    """沿 ``input_name`` 连线向上游遍历（Reroute 透传），返回途经节点列表（离起点最近者在前）。"""
+    nodes: t.List[t.Dict[str, t.Any]] = []
+    node = _link_node(graph, start)
+    while node is not None and len(nodes) < limit and not any(node is seen for seen in nodes):
+        nodes.append(node)
+        node = _link_node(graph, _inputs_of(node).get("source" if _class_of(node) == "Reroute" else input_name))
+    return nodes
+
+
+def _is_empty_latent(cls: str) -> bool:
+    return cls in ("EmptySD3LatentImage", "EmptyLatentImage") or (cls.startswith("Empty") and cls.endswith("LatentImage"))
+
+
+def _clamp_int(value: t.Any, low: int, high: int, default: int, label: str, warnings: t.List[str]) -> int:
+    number = _num(value)
+    if number is None:
+        warnings.append(f"{label} 缺失或非法，按默认 {default} 导入")
+        return default
+    result = int(round(number))
+    if not low <= result <= high:
+        warnings.append(f"{label}={result} 超出调参台范围 {low}..{high}，已截断")
+        result = min(max(result, low), high)
+    return result
+
+
+def _clamp_float(value: t.Any, low: float, high: float, default: float, label: str, warnings: t.List[str]) -> float:
+    number = _num(value)
+    if number is None:
+        warnings.append(f"{label} 缺失或非法，按默认 {default:g} 导入")
+        return default
+    result = round(number, 2)
+    if not low <= result <= high:
+        warnings.append(f"{label}={result:g} 超出调参台范围 {low:g}..{high:g}，已截断")
+        result = min(max(result, low), high)
+    return result
+
+
+def _sampler_spec(graph: t.Dict[str, t.Any], node_id: str, node: t.Dict[str, t.Any]) -> t.Dict[str, t.Any]:
+    """把三种采样器形态归一成同一张表：KSampler / KSamplerAdvanced / SamplerCustomAdvanced(+CFGGuider 等)。"""
+    cls = _class_of(node)
+    inputs = _inputs_of(node)
+    spec: t.Dict[str, t.Any] = {"id": node_id, "node": node, "class_type": cls, "warnings": []}
+    positive = negative = model = latent = None
+    if cls == "SamplerCustomAdvanced":
+        guider = _link_node(graph, inputs.get("guider"))
+        guider_cls, guider_inputs = _class_of(guider), _inputs_of(guider)
+        if guider_cls == "CFGGuider":
+            spec["cfg"] = _num(_scalar(graph, guider_inputs.get("cfg")))
+            positive, negative, model = guider_inputs.get("positive"), guider_inputs.get("negative"), guider_inputs.get("model")
+        elif guider_cls == "BasicGuider":
+            spec["cfg"] = 1.0
+            positive, model = guider_inputs.get("conditioning"), guider_inputs.get("model")
+            spec["warnings"].append("使用 BasicGuider（无 CFG），cfg 按 1.0 导入、负向词留空")
+        else:
+            spec["cfg"] = 1.0
+            spec["warnings"].append(f"未知的 guider 节点「{guider_cls or '缺失'}」，cfg 按 1.0 导入")
+        pick = _link_node(graph, inputs.get("sampler"))
+        spec["sampler_name"] = str(_scalar(graph, _inputs_of(pick).get("sampler_name")) or "") if _class_of(pick) == "KSamplerSelect" else ""
+        sched = _link_node(graph, inputs.get("sigmas"))
+        if _class_of(sched) == "BasicScheduler":
+            sched_inputs = _inputs_of(sched)
+            spec["scheduler"] = str(_scalar(graph, sched_inputs.get("scheduler")) or "")
+            spec["steps"] = _num(_scalar(graph, sched_inputs.get("steps")))
+            spec["denoise"] = _num(_scalar(graph, sched_inputs.get("denoise")), 1.0)
+        else:
+            spec["scheduler"], spec["steps"], spec["denoise"] = "", None, 1.0
+            spec["warnings"].append(f"未知的 sigmas 节点「{_class_of(sched) or '缺失'}」，按 denoise=1 处理")
+        noise = _link_node(graph, inputs.get("noise"))
+        spec["seed"] = _scalar(graph, _inputs_of(noise).get("noise_seed")) if noise is not None else None
+        latent = inputs.get("latent_image")
+    else:
+        spec["cfg"] = _num(_scalar(graph, inputs.get("cfg")))
+        positive, negative, model, latent = inputs.get("positive"), inputs.get("negative"), inputs.get("model"), inputs.get("latent_image")
+        spec["sampler_name"] = str(_scalar(graph, inputs.get("sampler_name")) or "")
+        spec["scheduler"] = str(_scalar(graph, inputs.get("scheduler")) or "")
+        spec["steps"] = _num(_scalar(graph, inputs.get("steps")))
+        seed_ref = inputs.get("noise_seed") if "noise_seed" in inputs else inputs.get("seed")  # KSamplerAdvanced 用 noise_seed
+        spec["seed"] = _scalar(graph, seed_ref)
+        if cls == "KSamplerAdvanced":
+            steps = spec["steps"] or 0.0
+            start = _num(_scalar(graph, inputs.get("start_at_step")), 0.0) or 0.0
+            end = min(_num(_scalar(graph, inputs.get("end_at_step")), steps) or 0.0, steps)  # end_at_step=10000 表示直到末尾
+            spec["denoise"] = (end - start) / steps if steps else 1.0
+        else:
+            spec["denoise"] = _num(_scalar(graph, inputs.get("denoise")), 1.0)
+    spec.update(positive=positive, negative=negative, model=model, latent=latent)
+    return spec
+
+
+def _latent_chain(graph: t.Dict[str, t.Any], spec: t.Dict[str, t.Any]) -> t.Dict[str, t.Any]:
+    """从采样器 ``latent_image`` 向上游追踪：空 latent（尺寸）或 VAEEncode ← 图像链 ← VAEDecode ← 上一采样器（二阶段）。"""
+    info: t.Dict[str, t.Any] = {"empty": None, "origin": None, "encode": None, "decode": None, "prev": None, "image": []}
+    node = _link_node(graph, spec["latent"])
+    for _ in range(48):
+        if node is None:
+            return info
+        cls, inputs = _class_of(node), _inputs_of(node)
+        if cls == "Reroute":
+            node = _link_node(graph, inputs.get("source"))
+            continue
+        if _is_empty_latent(cls):
+            info["empty"] = info["origin"] = node
+            return info
+        if cls in ("VAEEncode", "VAEEncodeTiled"):
+            info["encode"] = node
+            node = _link_node(graph, inputs.get("pixels"))
+            continue
+        if cls in ("VAEDecode", "VAEDecodeTiled"):
+            info["decode"] = node
+            prev = _link_node(graph, inputs.get("samples"))
+            if _class_of(prev) in SAMPLER_TYPES:
+                info["prev"] = prev
+            return info
+        nxt = next((inputs[key] for key in ("image", "images", "destination") if _link_node(graph, inputs.get(key)) is not None), None)
+        if nxt is None:
+            info["origin"] = node
+            return info
+        if cls in SCALE_TYPES:
+            info["image"].append(node)
+        node = _link_node(graph, nxt)
+    return info
+
+
+def _prompt_text(graph: t.Dict[str, t.Any], ref: t.Any) -> t.Optional[str]:
+    """沿 positive / negative 连线取文本：CLIPTextEncode.text / AnimaQ35V3Prompt.prompt；经 Reroute / 条件拼接节点继续向上游找。"""
+    node = _link_node(graph, ref)
+    for _ in range(8):
+        if node is None:
+            return None
+        inputs = _inputs_of(node)
+        for key in ("text", "prompt"):
+            if isinstance(inputs.get(key), str):
+                return inputs[key]
+        if _class_of(node) == "Reroute":
+            node = _link_node(graph, inputs.get("source"))
+            continue
+        nxt = next((inputs[key] for key in ("conditioning", "positive", "negative") if _link_node(graph, inputs.get(key)) is not None), None)
+        node = _link_node(graph, nxt)
+    return None
+
+
+def _upscale_model_mult(name: str) -> t.Optional[int]:
+    """从超分模型名推断倍率：``4x-*`` / ``4x_*`` → 4，``2x-*`` → 2。"""
+    match = re.search(r"(?:^|[^0-9])([1248])x(?:[-_ ]|$)", name.lower())
+    return int(match.group(1)) if match else None
+
+
+def extract_params_from_comfy_graph(graph: t.Any) -> t.Dict[str, t.Any]:
+    """从 ComfyUI API prompt JSON（``node_id → {class_type, inputs}``）尽可能还原调参台表单参数。
+
+    返回 ``{"params": {...}, "warnings": [...], "summary": {...}}``，``params`` 键集与 ``DEFAULT_PARAMS`` 一致，
+    所有取值都落在调参台合法范围内（越界截断并提示）。图无法解析（非对象、体积超限、没有采样器）抛 ``GraphError``；
+    能解析但含未映射节点（LoRA / FaceDetailer / 参考图等）时只在 ``warnings`` 里逐条说明，绝不静默。
+    """
+    if not isinstance(graph, dict):
+        raise GraphError("graph 必须是 ComfyUI API 格式的 JSON 对象（node_id → {class_type, inputs}）")
+    if not graph:
+        raise GraphError("graph 为空，没有可解析的节点")
+    if isinstance(graph.get("nodes"), list) and isinstance(graph.get("links"), list):
+        raise GraphError("这是 ComfyUI 界面 workflow 格式（含 nodes / links），需要 API prompt 格式")
+    try:
+        size = len(json.dumps(graph, ensure_ascii=False, default=str))
+    except (TypeError, ValueError) as e:
+        raise GraphError(f"graph 无法序列化：{e.__class__.__name__}")
+    if size > GRAPH_MAX_BYTES:
+        raise GraphError(f"graph 体积超过上限（{GRAPH_MAX_BYTES // 1024} KiB）")
+
+    g = {str(key): node for key, node in graph.items() if isinstance(node, dict)}
+    warnings: t.List[str] = []
+    broken = [str(key) for key, node in graph.items() if not isinstance(node, dict)]
+    if broken:
+        warnings.append(f"忽略 {len(broken)} 个缺损节点：{'、'.join(sorted(broken, key=_node_order)[:5])}")
+
+    samplers = [(nid, node) for nid, node in _sorted_nodes(g) if _class_of(node) in SAMPLER_TYPES]
+    if not samplers:
+        raise GraphError("未找到采样器节点（KSampler / KSamplerAdvanced / SamplerCustomAdvanced）")
+    specs = [(nid, _sampler_spec(g, nid, node)) for nid, node in samplers]
+
+    # ---- 一阶段：latent 来自空 latent 或 denoise ≥ 0.99 的第一个采样器 ----
+    stage1 = None
+    for nid, spec in specs:
+        chain = _latent_chain(g, spec)
+        if chain["empty"] is not None or (spec["denoise"] or 0.0) >= 0.99:
+            stage1 = (nid, spec, chain)
+            break
+    if stage1 is None:
+        nid, spec = specs[0]
+        stage1 = (nid, spec, _latent_chain(g, spec))
+        warnings.append(f"未识别到 denoise=1 的首阶段采样器，按节点 {nid} 作为主采样器")
+    s1_id, s1, c1 = stage1
+    p: t.Dict[str, t.Any] = dict(DEFAULT_PARAMS)
+
+    # ---- 底模与编码链 ----
+    model_chain = _walk(g, s1["model"], "model")
+    unet = next((n for n in model_chain if _class_of(n) == "UNETLoader"), None)
+    if unet is None:
+        unet = next((n for _, n in _sorted_nodes(g) if _class_of(n) == "UNETLoader"), None)
+    unet_name = _scalar(g, _inputs_of(unet).get("unet_name")) if unet is not None else None
+    if isinstance(unet_name, str) and unet_name.strip():
+        p["unet_name"] = unet_name.strip()
+    else:
+        ckpt = next((n for _, n in _sorted_nodes(g) if _class_of(n) == "CheckpointLoaderSimple"), None)
+        if ckpt is not None:
+            warnings.append(f"底模来自 CheckpointLoaderSimple（{_text(_scalar(g, _inputs_of(ckpt).get('ckpt_name')), 120)}），调参台只支持 UNETLoader 底模，unet_name 保持默认")
+        else:
+            warnings.append("未找到 UNETLoader，unet_name 保持默认")
+    if any(_class_of(n) in Q35_TYPES for n in g.values()):
+        loader = next((n for _, n in _sorted_nodes(g) if _class_of(n) == "AnimaQ35V3ClipLoader"), None)
+        if loader is None:
+            warnings.append("检测到 AnimaQ35V3Attach / AnimaQ35V3Prompt 但没有 AnimaQ35V3ClipLoader，无法确定 clip_format，请手动选择 Q35 模式")
+        else:
+            fmt = _scalar(g, _inputs_of(loader).get("clip_format"))
+            if isinstance(fmt, str) and fmt.strip():
+                p["q35_mode"] = fmt.strip()
+                if p["q35_mode"] not in Q35_MODES:
+                    warnings.append(f"Q35 clip_format「{p['q35_mode']}」不在调参台已知模式内，已原样保留（提交前请确认远端支持）")
+            else:
+                warnings.append("AnimaQ35V3ClipLoader 缺少 clip_format，q35_mode 置空，请手动选择 Q35 模式")
+            for key, default in (("qwen35_model", Q35_DEFAULT_QWEN35_MODEL), ("native_model", Q35_DEFAULT_NATIVE_MODEL)):
+                value = _scalar(g, _inputs_of(loader).get(key))
+                if isinstance(value, str) and value and value != default:
+                    warnings.append(f"Q35 编码器 {key} 为「{_text(value, 120)}」，与调参台默认「{default}」不同，出图会有差异")
+
+    # ---- 主采样器 ----
+    p["steps"] = _clamp_int(s1["steps"], 1, 80, 35, "steps", warnings)
+    p["cfg"] = _clamp_float(s1["cfg"], 1.0, 15.0, 4.0, "cfg", warnings)
+    for key, default in (("sampler_name", DEFAULT_PARAMS["sampler_name"]), ("scheduler", DEFAULT_PARAMS["scheduler"])):
+        value = s1[key]
+        if isinstance(value, str) and value.strip():
+            p[key] = value.strip()
+        else:
+            warnings.append(f"{key} 缺失，按默认 {default} 导入")
+    seed = _num(_scalar(g, s1["seed"]))
+    if seed is not None and 0 <= seed < (1 << 32) and seed.is_integer():
+        p["seed"] = int(seed)
+    else:
+        warnings.append("seed 缺失或非法，保持 -1（随机）")
+
+    # ---- 正负向提示词 ----
+    for key, ref in (("positive", s1["positive"]), ("negative", s1["negative"])):
+        text = _prompt_text(g, ref)
+        if text is None:
+            text = ""
+            if not any("BasicGuider" in w for w in s1["warnings"]) or key == "positive":
+                warnings.append(f"未能从 {key} 连线追溯到文本（可能来自条件拼接 / IPAdapter 等节点），{key} 留空")
+        text = text.replace("\x00", "")
+        if len(text) > 8000:
+            warnings.append(f"{key} 超过 8000 字（{len(text)} 字），已截断")
+            text = text[:8000]
+        p[key] = text
+
+    # ---- 画布尺寸 ----
+    width = height = None
+    if c1["empty"] is not None:
+        empty_inputs = _inputs_of(c1["empty"])
+        width = _num(_scalar(g, empty_inputs.get("width")))
+        height = _num(_scalar(g, empty_inputs.get("height")))
+        batch = _num(_scalar(g, empty_inputs.get("batch_size")), 1.0) or 1.0
+        if batch > 1:
+            warnings.append(f"原图 batch_size={int(batch)}，调参台固定为 1")
+    elif c1["origin"] is not None and _class_of(c1["origin"]) not in ("", "VAELoader"):
+        origin_inputs = _inputs_of(c1["origin"])
+        width = _num(_scalar(g, origin_inputs.get("width")))
+        height = _num(_scalar(g, origin_inputs.get("height")))
+        if width and height:
+            warnings.append(f"latent 来自图生图输入节点 {_class_of(c1['origin'])}，尺寸按其参数读取；调参台为纯文生图，不含该输入")
+    if width and height:
+        p["width"] = _clamp_int(width, 256, 2560, DEFAULT_PARAMS["width"], "width", warnings) // 8 * 8
+        p["height"] = _clamp_int(height, 256, 2560, DEFAULT_PARAMS["height"], "height", warnings) // 8 * 8
+    else:
+        warnings.append("未找到 EmptySD3LatentImage / EmptyLatentImage，尺寸保持默认")
+
+    # ---- 加速与 shift（沿一阶段 model 链）----
+    p["sage_attention"] = any(_class_of(n) == "PatchSageAttention" for n in model_chain)
+    shift = next((_num(_scalar(g, _inputs_of(n).get("shift"))) for n in model_chain
+                  if _class_of(n).startswith("ModelSampling") and _num(_scalar(g, _inputs_of(n).get("shift"))) is not None), None)
+    if shift is not None:
+        p["shift"] = _clamp_float(shift, 0.5, 12.0, 3.0, "shift", warnings)
+
+    # ---- 二阶段超分 ----
+    stage2 = None
+    for nid, spec in specs:
+        if nid == s1_id:
+            continue
+        chain = _latent_chain(g, spec)
+        if chain["encode"] is not None and chain["prev"] is s1["node"]:
+            stage2 = (nid, spec, chain)
+            break
+    if stage2 is None:
+        p["upscaler"] = "none"
+    else:
+        s2_id, s2, c2 = stage2
+        model_name = scale_by = method = explicit = None
+        for node in c2["image"]:
+            cls, inputs = _class_of(node), _inputs_of(node)
+            if cls == "ImageUpscaleWithModel" and model_name is None:
+                loader = _link_node(graph, inputs.get("upscale_model"))
+                name = _scalar(g, _inputs_of(loader).get("model_name")) if _class_of(loader) == "UpscaleModelLoader" else None
+                if isinstance(name, str) and name.strip():
+                    model_name = name.strip()
+                else:
+                    warnings.append("ImageUpscaleWithModel 的超分模型无法识别，按 lanczos 导入")
+            elif cls == "ImageScaleBy" and scale_by is None:
+                scale_by = _num(_scalar(g, inputs.get("scale_by")))
+                method = _scalar(g, inputs.get("upscale_method"))
+            elif cls == "ImageScale" and explicit is None:
+                explicit = (_num(_scalar(g, inputs.get("width"))), _num(_scalar(g, inputs.get("height"))), _scalar(g, inputs.get("upscale_method")))
+        factor = None
+        if model_name is not None:
+            mult = _upscale_model_mult(model_name)
+            if mult is None:
+                warnings.append(f"无法从超分模型名判断倍率，按 4x 估算：{_text(model_name, 120)}")
+                mult = 4
+            factor = round((scale_by if scale_by is not None else 1.0) * mult, 2)
+            p["upscaler"] = model_name
+        elif scale_by is not None:
+            factor = round(scale_by, 2)
+            p["upscaler"] = "lanczos"
+            if isinstance(method, str) and method and method.lower() != "lanczos":
+                warnings.append(f"原图放大插值为 {method}，调参台仅支持 lanczos，已映射为 lanczos")
+        elif explicit is not None and explicit[0] and explicit[1] and p["width"]:
+            factor = round(explicit[0] / p["width"], 2)
+            p["upscaler"] = "lanczos"
+            warnings.append(f"原图用 ImageScale 显式放大到 {int(explicit[0])}×{int(explicit[1])}，已换算为 {factor:g}×")
+            if isinstance(explicit[2], str) and explicit[2] and explicit[2] != "lanczos":
+                warnings.append(f"原图放大插值为 {explicit[2]}，调参台仅支持 lanczos，已映射为 lanczos")
+        else:
+            factor = 1.0
+            p["upscaler"] = "lanczos"
+            warnings.append("二阶段采样前没有放大（同分辨率二次精修，/draw fast 形态），调参台已按 lanczos 1.0× 近似")
+        if factor < 1.0:
+            warnings.append(f"二阶段为缩小（{factor:g}×），已按 1.0× 导入")
+            factor = 1.0
+        if factor > 2.5:
+            warnings.append(f"放大倍率 {factor:g}× 超出调参台上限 2.5×，已截到 2.5×")
+            factor = 2.5
+        p["upscale_factor"] = factor
+        p["upscale_steps"] = _clamp_int(s2["steps"], 4, 60, 24, "upscale_steps", warnings)
+        p["upscale_denoise"] = _clamp_float(s2["denoise"], 0.05, 0.70, 0.38, "upscale_denoise", warnings)
+        if (s2["cfg"] or 0.0) != p["cfg"]:
+            warnings.append(f"二阶段 cfg={s2['cfg'] if s2['cfg'] is not None else '缺失'} 与一阶段 cfg={p['cfg']:g} 不同，调参台二阶段沿用一阶段 cfg")
+        if s2["sampler_name"] != p["sampler_name"] or s2["scheduler"] != p["scheduler"]:
+            warnings.append(f"二阶段采样器 / 调度器（{s2['sampler_name'] or '缺失'} / {s2['scheduler'] or '缺失'}）与一阶段不同，调参台二阶段沿用一阶段")
+        used = {id(n) for n in c2["image"] if _class_of(n) == "ImageUpscaleWithModel"}
+        extra = [n for n in g.values() if _class_of(n) == "ImageUpscaleWithModel" and id(n) not in used]
+        if extra:
+            names = []
+            for node in extra:
+                loader = _link_node(g, _inputs_of(node).get("upscale_model"))
+                name = _scalar(g, _inputs_of(loader).get("model_name"))
+                names.append(_text(name, 80) if isinstance(name, str) else "?")
+            warnings.append(f"另有 {len(extra)} 级放大（{'、'.join(names)}）位于二阶段之后且无二次采样（如 FaceDetailer 前），调参台不支持，未导入")
+    rest = [nid for nid, _ in specs if nid not in (s1_id, stage2[0] if stage2 else None)]
+    if rest:
+        warnings.append(f"另有 {len(rest)} 个采样器节点（{', '.join(rest[:5])}）不属于一 / 二阶段，未导入")
+
+    # ---- 未映射节点提示（绝不静默）----
+    lora_names: t.List[str] = []
+    detailers: t.List[str] = []
+    load_images: t.List[str] = []
+    flags: t.List[str] = []
+    others: t.List[str] = []
+    for _, node in _sorted_nodes(g):
+        cls, inputs = _class_of(node), _inputs_of(node)
+        if cls in LORA_TYPES:
+            name = None
+            if cls == "AnimaLoRARemapTagLoader":
+                text_value = _scalar(g, inputs.get("text"))
+                match = re.search(r"<lora:([^:>]+)", text_value) if isinstance(text_value, str) else None
+                name = match.group(1) if match else None
+            if name is None:
+                name = next((v for v in (_scalar(g, inputs.get(k)) for k in ("lora_name", "lora", "model_name")) if isinstance(v, str) and v), None)
+            lora_names.append(f"{_text(name, 120) if name else '?'}（{cls}）")
+        elif cls in DETAILER_TYPES:
+            detailers.append(cls)
+        elif cls in ("LoadImage", "LoadImageMask"):
+            load_images.append(_text(_scalar(g, inputs.get("image")), 120) or "?")
+        elif cls.startswith("IPAdapter") or cls.startswith("CLIPVision"):
+            if "IPAdapter / CLIPVision 参考" not in flags:
+                flags.append("IPAdapter / CLIPVision 参考")
+        elif cls.startswith("ControlNet"):
+            if "ControlNet" not in flags:
+                flags.append("ControlNet")
+        elif cls == "YugangDashScopeImage":
+            if "YugangDashScopeImage（主鱼 Wan 管线的 DashScope 文生图布局输入 → 图生图）" not in flags:
+                flags.append("YugangDashScopeImage（主鱼 Wan 管线的 DashScope 文生图布局输入 → 图生图）")
+        elif cls and cls not in BENIGN_TYPES:
+            if cls not in others:
+                others.append(cls)
+    if lora_names:
+        warnings.append(f"含 LoRA：{'、'.join(lora_names)}，调参台不支持 LoRA，已忽略")
+    if detailers:
+        warnings.append(f"含 {'、'.join(sorted(set(detailers)))} 面部修复，调参台不支持，已忽略")
+    if load_images:
+        warnings.append(f"含参考图 LoadImage：{'、'.join(load_images)}，调参台为纯文生图，已忽略")
+    warnings.extend(f"含 {flag}，调参台不支持，已忽略" for flag in flags)
+    if others:
+        warnings.append(f"其他未映射节点（不影响已导入参数，出图可能有差异）：{'、'.join(others)}")
+
+    summary = {key: p[key] for key in (
+        "unet_name", "q35_mode", "sampler_name", "scheduler", "steps", "cfg", "shift", "width", "height", "seed",
+        "sage_attention", "upscaler", "upscale_factor", "upscale_steps", "upscale_denoise",
+    )}
+    summary["positive"] = _clip(p["positive"], 80)
+    summary["negative"] = _clip(p["negative"], 60)
+    return {"params": p, "warnings": warnings, "summary": summary}
+
+
+def infer_graph_source(graph: t.Any, subfolder: str, kind: str) -> str:
+    """推断出图来源标签：``tuner`` / ``draw-fast`` / ``draw-single(-hd)`` / ``draw-multi(-hd)`` / ``draw-wan(-fast)`` / ``temp`` / ``comfy``。"""
+    sub = (subfolder or "").replace("\\", "/").lower()
+    if sub == "comfy-tuner" or sub.startswith("comfy-tuner/"):
+        return "tuner"
+    classes = [_class_of(n) for n in graph.values() if isinstance(n, dict)] if isinstance(graph, dict) else []
+    prefix = None
+    for node in (graph.values() if isinstance(graph, dict) else []):
+        if _class_of(node) != "SaveImage":
+            continue
+        fp = _scalar(graph, _inputs_of(node).get("filename_prefix")) if isinstance(graph, dict) else None
+        if not isinstance(fp, str):
+            continue
+        if "sit-haystack" in fp:
+            prefix = "draw-multi"
+        elif "single-haystack" in fp:
+            prefix = "draw-single"
+        elif fp.lower().startswith("yugang/wan-v8"):
+            prefix = "draw-wan"
+        if prefix:
+            break
+    if prefix is None and "YugangDashScopeImage" in classes:
+        prefix = "draw-wan"
+    if prefix is None:
+        if kind == "temp" and "UNETLoader" in classes:
+            return "draw-fast"
+        return "temp" if kind == "temp" else "comfy"
+    if kind == "temp" and "SaveImage" not in classes:
+        return prefix + "-fast"
+    if any(c in DETAILER_TYPES for c in classes):
+        return prefix + "-hd"
+    return prefix
+
+
+def _parse_graph_lenient(graph: t.Optional[t.Dict[str, t.Any]]) -> t.Tuple[t.Optional[t.Dict[str, t.Any]], t.List[str], t.Dict[str, t.Any]]:
+    if graph is None:
+        return None, ["历史记录不含工作流参数（无法导入）"], {}
+    try:
+        parsed = extract_params_from_comfy_graph(graph)
+    except GraphError as e:
+        return None, [f"工作流无法解析：{e}"], {}
+    return parsed["params"], list(parsed["warnings"]), dict(parsed["summary"])
+
+
+def recent_images_from_history(history: t.Any) -> t.List[t.Dict[str, t.Any]]:
+    """把 ComfyUI ``/history`` 响应整理成「最近出图」列表：按执行编号倒序，只保留 output / temp 下文件名与扩展名合法的图片。"""
+    items: t.List[t.Dict[str, t.Any]] = []
+    if not isinstance(history, dict):
+        return items
+    entries: t.List[t.Tuple[int, str, t.Dict[str, t.Any]]] = []
+    for prompt_id, entry in history.items():
+        if not isinstance(entry, dict):
+            continue
+        meta = entry.get("prompt")
+        number = meta[0] if isinstance(meta, (list, tuple)) and meta and isinstance(meta[0], int) and not isinstance(meta[0], bool) else 0
+        entries.append((number, str(prompt_id), entry))
+    entries.sort(key=lambda item: item[0], reverse=True)
+    for number, prompt_id, entry in entries[:COMFY_HISTORY_ITEMS]:
+        meta = entry.get("prompt")
+        graph = meta[2] if isinstance(meta, (list, tuple)) and len(meta) > 2 and isinstance(meta[2], dict) else None
+        params, warns, summary = _parse_graph_lenient(graph)
+        outputs = entry.get("outputs") if isinstance(entry.get("outputs"), dict) else {}
+        for node_id, out in sorted(outputs.items(), key=lambda kv: _node_order(str(kv[0]))):
+            if not isinstance(out, dict):
+                continue
+            media = [m for m in ((out.get("images") if isinstance(out.get("images"), list) else [])
+                               + (out.get("gifs") if isinstance(out.get("gifs"), list) else [])) if isinstance(m, dict)]
+            for image in media:
+                try:
+                    filename, subfolder, kind = safe_view_target(image.get("filename"), image.get("subfolder") or "", image.get("type") or "")
+                except ViewTargetError:
+                    continue
+                items.append({
+                    "prompt_id": prompt_id, "number": number, "node_id": str(node_id),
+                    "source": infer_graph_source(graph, subfolder, kind),
+                    "filename": filename, "subfolder": subfolder, "type": kind,
+                    "preview_url": "/api/comfy-view?" + urllib.parse.urlencode({"filename": filename, "subfolder": subfolder, "type": kind}),
+                    "params": params, "warnings": warns, "summary": summary,
+                })
+                if len(items) >= COMFY_HISTORY_IMAGES_MAX:
+                    return items
+    return items
+
+
+def _safe_name_part(value: t.Any, max_len: int, label: str) -> str:
+    if not isinstance(value, str) or not value or len(value) > max_len:
+        raise ViewTargetError(f"{label} 非法")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value) or "\\" in value or ".." in value or value.startswith("."):
+        raise ViewTargetError(f"{label} 非法")
+    if value != value.strip() or any(ch in value for ch in '/";'):
+        raise ViewTargetError(f"{label} 非法")
+    return value
+
+
+def safe_view_target(filename: t.Any, subfolder: t.Any, kind: t.Any) -> t.Tuple[str, str, str]:
+    """校验代理读取 ComfyUI /view 的三元组：type 白名单、filename 单段 + 图片扩展名、subfolder 仅安全相对子目录。"""
+    name = _safe_name_part(filename, 255, "filename")
+    if os.path.splitext(name)[1].lower() not in VIEW_IMAGE_EXTS:
+        raise ViewTargetError("filename 非法（仅允许 png / jpg / jpeg / webp）")
+    sub = subfolder if isinstance(subfolder, str) else ""
+    if sub:
+        parts = sub.split("/")
+        if not 1 <= len(parts) <= 8:
+            raise ViewTargetError("subfolder 非法")
+        for part in parts:
+            _safe_name_part(part, 64, "subfolder")
+    if kind not in VIEW_TYPES:
+        raise ViewTargetError("type 非法（仅允许 output / temp）")
+    return name, sub, kind
+
+
+def image_content_type(data: bytes, filename: str) -> str:
+    """按魔数识别图片类型，退回扩展名，再退回 octet-stream（响应已带 nosniff）。"""
+    if data.startswith(PNG_SIGNATURE):
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(os.path.splitext(filename)[1].lower(), "application/octet-stream")
+
+
+def graph_from_request(body: t.Dict[str, t.Any]) -> t.Dict[str, t.Any]:
+    """``POST /api/parse-graph`` 请求体：``graph``（对象）或 ``graph_json`` / ``prompt``（JSON 字符串）。"""
+    raw = body.get("graph")
+    if raw is None:
+        raw = body.get("graph_json")
+    if raw is None:
+        raw = body.get("prompt")
+    if raw is None:
+        raise ApiError(400, "invalid_request", "缺少 graph 字段（可为 graph 对象，或 graph_json / prompt JSON 字符串）")
+    if isinstance(raw, str):
+        if len(raw) > GRAPH_MAX_BYTES:
+            raise ApiError(413, "payload_too_large", f"graph 超过上限（{GRAPH_MAX_BYTES // 1024} KiB）")
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raise ApiError(400, "invalid_graph", "graph_json / prompt 不是合法 JSON")
+    if not isinstance(raw, dict):
+        raise ApiError(400, "invalid_graph", "graph 必须是 ComfyUI API 格式的 JSON 对象（node_id → {class_type, inputs}）")
+    return raw
+
+
+# ---------------------------------------------------------------------------
 # 认证
 # ---------------------------------------------------------------------------
 class AuthFileError(ValueError):
@@ -896,6 +1553,10 @@ class ComfyClient:
 
     def history(self, prompt_id: str) -> t.Dict[str, t.Any]:
         return self.request("GET", "/history/" + urllib.parse.quote(prompt_id), timeout=10.0)
+
+    def history_list(self, max_items: int) -> t.Dict[str, t.Any]:
+        """最近若干条历史（旧版 ComfyUI 忽略 max_items 时返回全量，由调用方截取）。"""
+        return self.request("GET", "/history?" + urllib.parse.urlencode({"max_items": int(max_items)}), timeout=15.0)
 
     def view(self, filename: str, subfolder: str = "", kind: str = "output") -> bytes:
         query = urllib.parse.urlencode({"filename": filename, "subfolder": subfolder or "", "type": kind or "output"})
@@ -1634,6 +2295,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "queue": queue_counts(srv.comfy.queue())})
             except ComfyError as e:
                 return self._comfy_error(e)
+        if method == "POST" and path == "/api/parse-graph":
+            return self._parse_graph(srv)
+        if method == "GET" and path == "/api/comfy-history":
+            return self._comfy_history(srv)
+        if method == "GET" and path == "/api/comfy-view":
+            return self._comfy_view(srv, urllib.parse.parse_qs(parsed.query, keep_blank_values=True))
         if method == "POST" and path == "/api/generate":
             return self._generate(srv)
         if method == "POST" and path == "/api/interrupt":
@@ -1767,6 +2434,40 @@ class Handler(BaseHTTPRequestHandler):
         if query.get("download"):
             extra["Content-Disposition"] = f'attachment; filename="{job_id}.png"'
         self._send_bytes(200, body, "image/png", "private, max-age=86400", extra)
+
+    # -- 导入参数（PNG 元数据 / ComfyUI 最近出图）--
+    def _parse_graph(self, srv: TunerServer) -> None:
+        graph = graph_from_request(self._read_json())
+        try:
+            return self._json(200, extract_params_from_comfy_graph(graph))
+        except GraphError as e:
+            raise ApiError(400, "invalid_graph", str(e))
+
+    def _comfy_history(self, srv: TunerServer) -> None:
+        try:
+            history = srv.comfy.history_list(COMFY_HISTORY_ITEMS)
+        except ComfyError as e:
+            return self._comfy_error(e)
+        return self._json(200, {"items": recent_images_from_history(history)})
+
+    def _comfy_view(self, srv: TunerServer, query: t.Dict[str, t.List[str]]) -> None:
+        def single(name: str) -> t.Optional[str]:
+            values = query.get(name)
+            return values[0] if isinstance(values, list) and values and isinstance(values[0], str) else None
+
+        try:
+            filename, subfolder, kind = safe_view_target(single("filename"), single("subfolder") or "", single("type") or "output")
+        except ViewTargetError as e:
+            raise ApiError(400, "invalid_request", str(e))
+        try:
+            data = srv.comfy.view(filename, subfolder, kind)
+        except ComfyError as e:
+            if e.status == 404:
+                raise ApiError(404, "not_found", "图片不存在（可能已被 ComfyUI 清理）")
+            return self._comfy_error(e)
+        if len(data) > COMFY_VIEW_MAX_BYTES:
+            raise ApiError(413, "payload_too_large", "图片超过预览代理上限")
+        self._send_bytes(200, data, image_content_type(data, filename), "private, max-age=3600")
 
 
 # ---------------------------------------------------------------------------
