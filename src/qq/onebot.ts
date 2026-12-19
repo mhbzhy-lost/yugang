@@ -78,6 +78,9 @@ export interface OneBotOptions {
   onSent?: (chatKey: string) => void;
   /** 戳一戳鱼的群事件回调；客户端会在回调前延迟 1 秒，宿主负责校验群域并执行回戳。 */
   onPoke?: (event: { groupId: number; userId: number }) => void | Promise<void>;
+  /** 群数据采集（Phase 1）：每条可解析的群 notice（12 类）先于既有链路回调一次；回调抛错只记日志，绝不阻断同帧的
+   *  group_upload 视频转消息与 poke 回戳。宿主负责白名单过滤与落盘（src/records/events.ts）。 */
+  onGroupNotice?: (event: GroupNoticeEvent) => void | Promise<void>;
   /** 是否允许下载入站图片（未传兼容原行为：全部下载）。 */
   shouldDownloadMedia?: (frame: OneBotEvent) => boolean;
   /** 入站语音转写（窄回调，不让本文件耦合 src/asr.ts）：拿到音频字节返回 ok:true；任何失败返回 ok:false，
@@ -170,6 +173,8 @@ export class OneBot {
   #onSent?: (chatKey: string) => void;
   /** 戳一戳事件回调；缺省无。 */
   #onPoke?: OneBotOptions["onPoke"];
+  /** 群 notice 采集回调；缺省无（采集是旁路）。 */
+  #onGroupNotice?: OneBotOptions["onGroupNotice"];
   /** 适配器层订阅（src/adapters/qq）：与构造期回调并行触发，返回退订函数。 */
   #sentListeners = new Set<(chatKey: string) => void>();
   #pokeListeners = new Set<NonNullable<OneBotOptions["onPoke"]>>();
@@ -212,6 +217,7 @@ export class OneBot {
     this.#pacingSeconds = options.pacingSeconds;
     this.#onSent = options.onSent;
     this.#onPoke = options.onPoke;
+    this.#onGroupNotice = options.onGroupNotice;
     this.#shouldDownloadMedia = options.shouldDownloadMedia;
     this.#transcribeVoice = options.transcribeVoice;
     this.#voiceAsrEnabled = options.voiceAsrEnabled;
@@ -445,6 +451,18 @@ export class OneBot {
     }
     const upload = frame.post_type === "notice" && frame.notice_type === "group_upload";
     if (frame.post_type === "notice") {
+      // 群数据采集（Phase 1）：12 类群 notice 先于既有链路回调；解析 / 回调的任何失败只记日志，
+      // 绝不阻断同帧的 group_upload 视频转消息与 poke 回戳（采集是旁路，不能成为入站链路的单点）。
+      try {
+        const event = parseGroupNotice(frame as unknown as Record<string, unknown>);
+        if (event && this.#onGroupNotice) {
+          void Promise.resolve(this.#onGroupNotice(event)).catch((error: unknown) => {
+            console.error("[鱼缸] 群通知采集失败", error instanceof Error ? error.message : error);
+          });
+        }
+      } catch (error) {
+        console.error("[鱼缸] 群通知采集失败", error instanceof Error ? error.message : error);
+      }
       if (!upload || !frame.group_id || !frame.user_id || frame.user_id === (frame.self_id || this.#selfId) || !frame.file?.id || !this.#videoGroupAllowed?.(frame.group_id)) {
         this.#schedulePokeReply(frame);
         return;
@@ -2140,6 +2158,102 @@ function albumPagingOf(res: unknown): { hasMore: boolean; attachInfo?: string } 
   return {
     hasMore: boolOf(body["has_more"] ?? envelope["has_more"]),
     ...(attachInfo ? { attachInfo } : {}),
+  };
+}
+
+// ─── 群 notice 解析（Phase 1）：12 类群通知 → GroupNoticeEvent；纯函数、绝不抛错、巨型载荷机械截断 ───
+
+/** 名称类字段（title / cardOld / cardNew / nameNew / fileName）的码点上限。 */
+const NOTICE_NAME_MAX = 500;
+/** notify/poke 的 NapCat 扩展 raw_info 的码点上限（可能是整段 JSON）。 */
+const NOTICE_RAW_INFO_MAX = 2000;
+/** group_msg_emoji_like 的 likes 上限。 */
+const NOTICE_LIKES_MAX = 50;
+
+/** notice_type → kind；notify 族（戳一戳 / 头衔 / 群名）再按 sub_type 细分。 */
+const GROUP_NOTICE_KIND_BY_TYPE: Readonly<Record<string, GroupNoticeKind | "notify">> = {
+  group_recall: "group_recall",
+  group_msg_emoji_like: "group_msg_emoji_like",
+  essence: "essence",
+  group_increase: "group_increase",
+  group_decrease: "group_decrease",
+  group_card: "group_card",
+  group_ban: "group_ban",
+  group_admin: "group_admin",
+  group_upload: "group_upload",
+  notify: "notify",
+};
+const GROUP_NOTICE_KIND_BY_NOTIFY_SUB_TYPE: Readonly<Record<string, GroupNoticeKind>> = {
+  poke: "poke",
+  title: "title",
+  group_name: "group_name",
+};
+
+/** 非空字符串才截断落字段（按码点，不切断代理对）。 */
+function nameField(value: unknown, max: number): string | undefined {
+  const text = strOf(value);
+  return text ? truncateCodePoints(text, max) : undefined;
+}
+
+/** 表情回应列表里的一位：userId / emojiId / emojiType 只在有值时带上。 */
+function parseEmojiLike(like: Record<string, unknown>): GroupEmojiLike {
+  const userId = strOf(like["user_id"]);
+  const emojiId = strOf(like["emoji_id"]);
+  const emojiType = strOf(like["emoji_type"]);
+  return {
+    ...(userId ? { userId } : {}),
+    ...(emojiId ? { emojiId } : {}),
+    ...(emojiType ? { emojiType } : {}),
+  };
+}
+
+/**
+ * 群 notice 帧 → GroupNoticeEvent。只认 12 类群通知：非群通知（缺 / 非法 group_id）、未知 notice_type、
+ * 未知 notify 子类型、post_type 不是 notice 的帧一律 null；畸形帧（null / 数组 / 字段类型错乱）同样 null，绝不抛错。
+ * userId 统一取事件主体（user_id，精华 / 表情回应取消息原作者 sender_id）；operatorId 与 userId 相同或缺失时省略。
+ */
+export function parseGroupNotice(frame: Record<string, unknown>, now: number = Date.now()): GroupNoticeEvent | null {
+  if (!isRecord(frame)) return null;
+  if (frame["post_type"] !== undefined && frame["post_type"] !== "notice") return null;
+  const noticeType = strOf(frame["notice_type"]);
+  const byType = GROUP_NOTICE_KIND_BY_TYPE[noticeType];
+  if (byType === undefined) return null;
+  const groupId = strOf(frame["group_id"]);
+  if (!/^\d+$/.test(groupId)) return null;
+  const rawSubType = strOf(frame["sub_type"]);
+  const kind = noticeType === "notify" ? GROUP_NOTICE_KIND_BY_NOTIFY_SUB_TYPE[rawSubType] : byType;
+  if (kind === undefined) return null;
+  const userId = strOf(frame["user_id"] ?? frame["sender_id"]);
+  const operatorId = strOf(frame["operator_id"]);
+  const targetId = strOf(frame["target_id"]);
+  const messageId = strOf(frame["message_id"]);
+  const durationSeconds = hasValue(frame["duration"]) ? numOf(frame["duration"], Number.NaN) : 0;
+  const likes = Array.isArray(frame["likes"]) ? frame["likes"] : undefined;
+  const file = isRecord(frame["file"]) ? frame["file"] : undefined;
+  const cardOld = nameField(frame["card_old"], NOTICE_NAME_MAX);
+  const cardNew = nameField(frame["card_new"], NOTICE_NAME_MAX);
+  const nameNew = nameField(frame["name_new"], NOTICE_NAME_MAX);
+  const title = nameField(frame["title"], NOTICE_NAME_MAX);
+  const fileName = nameField(file?.["name"] ?? file?.["file_name"], NOTICE_NAME_MAX);
+  const rawInfo = nameField(frame["raw_info"], NOTICE_RAW_INFO_MAX);
+  return {
+    at: now,
+    kind,
+    groupId,
+    ...(userId ? { userId } : {}),
+    ...(targetId ? { targetId } : {}),
+    ...(operatorId && operatorId !== userId ? { operatorId } : {}),
+    ...(messageId ? { messageId } : {}),
+    // notify 族的 sub_type 就是 kind 本身，不重复落
+    ...(noticeType !== "notify" && rawSubType ? { subType: rawSubType } : {}),
+    ...(Number.isFinite(durationSeconds) && durationSeconds > 0 ? { durationMs: durationSeconds * 1000 } : {}),
+    ...(cardOld !== undefined ? { cardOld } : {}),
+    ...(cardNew !== undefined ? { cardNew } : {}),
+    ...(nameNew !== undefined ? { nameNew } : {}),
+    ...(title !== undefined ? { title } : {}),
+    ...(fileName !== undefined ? { fileName } : {}),
+    ...(likes ? { likes: likes.filter(isRecord).slice(0, NOTICE_LIKES_MAX).map(parseEmojiLike) } : {}),
+    ...(rawInfo !== undefined ? { rawInfo } : {}),
   };
 }
 
