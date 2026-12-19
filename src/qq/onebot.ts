@@ -41,6 +41,28 @@ const defaultLookup: DnsLookup = (hostname, options) => dnsLookup(hostname, opti
  */
 import type { IncomingImage, IncomingMention, IncomingMessage, OneBotEvent, OneBotSegment, OneBotSendFailure, SendOptions, ShareCard } from "./types.ts";
 export type { IncomingImage, IncomingMention, IncomingMessage, OneBotEvent, OneBotSegment, OneBotSendFailure, SendOptions, ShareCard } from "./types.ts";
+import type {
+  EssenceMessageRecord,
+  FaceSegmentRef,
+  GroupAlbumRecord,
+  GroupEmojiLike,
+  GroupMemberRecord,
+  GroupNoticeEvent,
+  GroupNoticeKind,
+  MfaceSegmentRef,
+  RawOneBotMessage,
+} from "./types.ts";
+export type {
+  EssenceMessageRecord,
+  FaceSegmentRef,
+  GroupAlbumRecord,
+  GroupEmojiLike,
+  GroupMemberRecord,
+  GroupNoticeEvent,
+  GroupNoticeKind,
+  MfaceSegmentRef,
+  RawOneBotMessage,
+} from "./types.ts";
 
 /** OneBot 客户端选项：出站配速与逐条发送回调（宿主在构造时接线）。 */
 export interface OneBotOptions {
@@ -1179,6 +1201,81 @@ export class OneBot {
     }
   }
 
+  // ─── 群数据采集（Phase 1）：5 个严格只读查询。与上面的 groupMembers（吞错返回 []）语义分开——
+  //    这里底层 call() 报错 / 超时 / 非 0 retcode / 非对象响应一律向上抛出，让快照能区分「接口失败」与「合法空列表」。
+  //    连接状态判定复用既有 isConnected()，不另起实现。 ───
+
+  /** 取单条消息（get_msg）：完整保留 message_id / message_seq / time / group_id / group_name / user_id / sender / message /
+   *  emoji_likes_list（未知字段一并透传，id 类字段归一为字符串）；仅消息不存在（空 data）返回 null，其余失败一律抛出。 */
+  async getMessage(messageId: string | number, signal?: AbortSignal): Promise<RawOneBotMessage | null> {
+    const payload = unwrapData(await this.call("get_msg", { message_id: messageId }, signal));
+    return isRecord(payload) ? normalizeRawMessage(payload) : null;
+  }
+
+  /** 群历史消息（get_group_msg_history）：count 夹紧 1..50（缺省 20）；兼容 `{ messages: [...] }` 与纯数组响应，
+   *  统一按 `(message_seq ?? time ?? 0)` 升序（从旧到新）归一化输出，屏蔽不同 NapCat 版本 reverse_order 的顺序差异。 */
+  async groupMsgHistory(
+    groupId: number,
+    opts: { messageSeq?: number; count?: number; reverseOrder?: boolean; signal?: AbortSignal } = {},
+  ): Promise<RawOneBotMessage[]> {
+    const count = Math.min(50, Math.max(1, Math.floor(numOf(opts.count, 20))));
+    const payload = unwrapData(await this.call("get_group_msg_history", {
+      group_id: groupId,
+      count,
+      ...(opts.messageSeq !== undefined ? { message_seq: opts.messageSeq } : {}),
+      ...(opts.reverseOrder !== undefined ? { reverse_order: opts.reverseOrder } : {}),
+    }, opts.signal));
+    const list = Array.isArray(payload) ? payload : isRecord(payload) ? payload["messages"] : undefined;
+    if (!Array.isArray(list)) throw new Error("get_group_msg_history 响应非消息列表");
+    return list
+      .filter(isRecord)
+      .map(normalizeRawMessage)
+      .sort((a, b) => (a.message_seq ?? a.time ?? 0) - (b.message_seq ?? b.time ?? 0));
+  }
+
+  /** 群成员全量档案（get_group_member_list, no_cache）：逐项归一化为 18 字段 GroupMemberRecord，全数返回不截断；
+   *  旧 groupMembers(groupId, limit = 30) 的签名与行为保持不变。 */
+  async groupMembersFull(groupId: number, signal?: AbortSignal): Promise<GroupMemberRecord[]> {
+    const list = unwrapData(await this.call("get_group_member_list", { group_id: groupId, no_cache: true }, signal));
+    if (!Array.isArray(list)) throw new Error("get_group_member_list 响应非成员列表");
+    return list.filter(isRecord).map((m) => parseGroupMemberRecord(m, groupId));
+  }
+
+  /** 群精华列表（get_essence_msg_list）：content 段机械压平为 ≤ 300 字单行 preview，不调模型。 */
+  async groupEssenceList(groupId: number, signal?: AbortSignal): Promise<EssenceMessageRecord[]> {
+    const list = unwrapData(await this.call("get_essence_msg_list", { group_id: groupId }, signal));
+    if (!Array.isArray(list)) throw new Error("get_essence_msg_list 响应非列表");
+    return list.filter(isRecord).map(parseEssenceRecord);
+  }
+
+  /** 群相册列表（get_qun_album_list）：沿 `has_more && attach_info` 翻页，硬上限 10 页 + 按 albumId 去重防死循环
+   *  （整页全是已见项或 attach_info 不再前进即视为无进展，停止翻页），兼容纯数组响应；
+   *  任一页失败整次抛出，不交付半截结果。 */
+  async groupAlbumList(groupId: number, signal?: AbortSignal): Promise<GroupAlbumRecord[]> {
+    const out: GroupAlbumRecord[] = [];
+    const seen = new Set<string>();
+    let attachInfo: string | undefined;
+    for (let page = 0; page < ALBUM_MAX_PAGES; page++) {
+      const res: unknown = await this.call("get_qun_album_list", { group_id: groupId, ...(attachInfo !== undefined ? { attach_info: attachInfo } : {}) }, signal);
+      const list = albumListPageOf(res);
+      if (!Array.isArray(list)) throw new Error("get_qun_album_list 响应非相册列表");
+      let progressed = false;
+      for (const item of list) {
+        if (!isRecord(item)) continue;
+        const albumId = strOf(item["album_id"] ?? item["id"]);
+        if (seen.has(albumId)) continue;
+        seen.add(albumId);
+        out.push({ ...item, albumId });
+        progressed = true;
+      }
+      const next = albumPagingOf(res);
+      if (!next.hasMore || !next.attachInfo) break;
+      if (!progressed || next.attachInfo === attachInfo) break;
+      attachInfo = next.attachInfo;
+    }
+    return out;
+  }
+
   /** 拉一条合并转发的子消息列表；超时 5s、连接断开等一切失败一律返回 null，由调用方保留失败占位。 */
   async getForwardMsg(id: string): Promise<{
     messageId?: number | string;
@@ -1839,6 +1936,213 @@ function truncateCodePoints(text: string, max: number): string {
   return points.length > max ? points.slice(0, max).join("") : text;
 }
 
+// ─── 群数据采集（Phase 1）：值归一化与记录解析的纯函数助手（零副作用，不触网） ───
+
+/** 群相册分页硬上限（防服务端 has_more 恒真时死循环）。 */
+const ALBUM_MAX_PAGES = 10;
+/** 群精华 preview 的码点上限。 */
+const ESSENCE_PREVIEW_MAX = 300;
+
+/** 宽松取字符串：string 原样，有限 number 转串；null / undefined / 对象给空串。 */
+function strOf(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
+}
+
+/** 宽松取有限数：number 直通，非空数字串转数，其余给 fallback。 */
+function numOf(value: unknown, fallback = 0): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : fallback;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  return fallback;
+}
+
+/** 宽松取布尔：只认 true / 1 / "1" / "true"（避免 "0" 被 Boolean() 当成真）。 */
+function boolOf(value: unknown): boolean {
+  return value === true || value === 1 || value === "1" || value === "true";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 协议帧给出且非 null / undefined 才算有值（空串、0 都算有值，由各字段自行决定要不要省略）。 */
+function hasValue(value: unknown): boolean {
+  return value !== undefined && value !== null;
+}
+
+/** 取 OneBot 响应的 data：带 data 键的信封取 data（含 null），没有信封的裸响应取本身。 */
+function unwrapData(res: unknown): unknown {
+  return isRecord(res) && "data" in res ? res["data"] : res;
+}
+
+/** face 段 → 结构化引用；resultId / chainCount 仅在协议端给出时带上。 */
+function faceRefOf(data: Record<string, unknown> | undefined): FaceSegmentRef {
+  const ref: FaceSegmentRef = { id: strOf(data?.["id"]) };
+  const resultId = strOf(data?.["resultId"] ?? data?.["result_id"]);
+  if (resultId) ref.resultId = resultId;
+  if (hasValue(data?.["chainCount"] ?? data?.["chain_count"]) && strOf(data?.["chainCount"] ?? data?.["chain_count"]) !== "") {
+    const chainCount = numOf(data?.["chainCount"] ?? data?.["chain_count"], Number.NaN);
+    if (Number.isFinite(chainCount)) ref.chainCount = chainCount;
+  }
+  return ref;
+}
+
+/** mface 段 → 结构化引用（emojiId ← emoji_id，emojiPackageId ← emoji_package_id，summary 原样）。 */
+function mfaceRefOf(data: Record<string, unknown> | undefined): MfaceSegmentRef {
+  const ref: MfaceSegmentRef = { emojiId: strOf(data?.["emoji_id"] ?? data?.["emojiId"]) };
+  const emojiPackageId = strOf(data?.["emoji_package_id"] ?? data?.["emojiPackageId"]);
+  if (emojiPackageId) ref.emojiPackageId = emojiPackageId;
+  const summary = strOf(data?.["summary"]);
+  if (summary) ref.summary = summary;
+  return ref;
+}
+
+/** 发送者角色 / 群名片 / 昵称分列与 message_seq / time（eventTime = time * 1000）：只收协议帧给出且有值的项。 */
+function collectSenderMeta(frame: OneBotEvent): Pick<IncomingMessage, "senderRole" | "senderCard" | "senderNickname" | "messageSeq" | "eventTime"> {
+  const role = frame.sender?.role;
+  const card = frame.sender?.card;
+  const nickname = frame.sender?.nickname;
+  const messageSeq = hasValue(frame.message_seq) && strOf(frame.message_seq) !== "" ? numOf(frame.message_seq, Number.NaN) : Number.NaN;
+  const eventTime = typeof frame.time === "number" && Number.isFinite(frame.time) && frame.time > 0 ? frame.time * 1000 : Number.NaN;
+  return {
+    ...(role === "owner" || role === "admin" || role === "member" ? { senderRole: role } : {}),
+    ...(card ? { senderCard: card } : {}),
+    ...(nickname ? { senderNickname: nickname } : {}),
+    ...(Number.isFinite(messageSeq) ? { messageSeq } : {}),
+    ...(Number.isFinite(eventTime) ? { eventTime } : {}),
+  };
+}
+
+/** get_msg / get_group_msg_history 的单条消息：未知字段原样透传，只把 id 类字段归一为字符串、message 归一为段数组或原字符串。 */
+function normalizeRawMessage(raw: Record<string, unknown>): RawOneBotMessage {
+  const sender = isRecord(raw["sender"]) ? raw["sender"] : undefined;
+  const role = sender?.["role"];
+  const likes = Array.isArray(raw["emoji_likes_list"]) ? raw["emoji_likes_list"] : undefined;
+  const message = raw["message"];
+  return {
+    ...raw,
+    message_id: strOf(raw["message_id"]),
+    ...(hasValue(raw["message_seq"]) ? { message_seq: numOf(raw["message_seq"]) } : {}),
+    ...(hasValue(raw["time"]) ? { time: numOf(raw["time"]) } : {}),
+    ...(hasValue(raw["group_id"]) ? { group_id: strOf(raw["group_id"]) } : {}),
+    ...(typeof raw["group_name"] === "string" ? { group_name: raw["group_name"] } : {}),
+    ...(hasValue(raw["user_id"]) ? { user_id: strOf(raw["user_id"]) } : {}),
+    ...(sender
+      ? {
+          sender: {
+            ...sender,
+            ...(hasValue(sender["user_id"]) ? { user_id: strOf(sender["user_id"]) } : {}),
+            ...(hasValue(sender["nickname"]) ? { nickname: strOf(sender["nickname"]) } : {}),
+            ...(hasValue(sender["card"]) ? { card: strOf(sender["card"]) } : {}),
+            ...(role === "owner" || role === "admin" || role === "member" ? { role } : {}),
+          },
+        }
+      : {}),
+    message: (Array.isArray(message) ? message : typeof message === "string" ? message : []) as OneBotSegment[],
+    ...(typeof raw["raw_message"] === "string" ? { raw_message: raw["raw_message"] } : {}),
+    ...(likes
+      ? {
+          emoji_likes_list: likes
+            .filter(isRecord)
+            .map((like) => ({
+              emoji_id: strOf(like["emoji_id"]),
+              ...(hasValue(like["emoji_type"]) ? { emoji_type: strOf(like["emoji_type"]) } : {}),
+              count: numOf(like["count"]),
+            })),
+        }
+      : {}),
+  };
+}
+
+/** get_group_member_list 单项 → 18 字段 GroupMemberRecord（缺省值兜底；role 只认 owner / admin，其余归 member）。 */
+function parseGroupMemberRecord(m: Record<string, unknown>, groupId: number): GroupMemberRecord {
+  const role = m["role"];
+  return {
+    groupId: strOf(m["group_id"] ?? groupId),
+    userId: strOf(m["user_id"]),
+    nickname: strOf(m["nickname"]),
+    card: strOf(m["card"]),
+    role: role === "owner" || role === "admin" ? role : "member",
+    title: strOf(m["title"]),
+    level: strOf(m["level"]),
+    qqLevel: numOf(m["qq_level"]),
+    sex: strOf(m["sex"]),
+    age: numOf(m["age"]),
+    area: strOf(m["area"]),
+    joinTime: numOf(m["join_time"]),
+    lastSentTime: numOf(m["last_sent_time"]),
+    titleExpireTime: numOf(m["title_expire_time"]),
+    shutUpTimestamp: numOf(m["shut_up_timestamp"]),
+    unfriendly: boolOf(m["unfriendly"]),
+    cardChangeable: boolOf(m["card_changeable"]),
+    isRobot: boolOf(m["is_robot"]),
+  };
+}
+
+/** get_essence_msg_list 单项 → EssenceMessageRecord。 */
+function parseEssenceRecord(e: Record<string, unknown>): EssenceMessageRecord {
+  return {
+    messageId: strOf(e["message_id"]),
+    senderId: strOf(e["sender_id"]),
+    senderNickname: strOf(e["sender_nick"] ?? e["sender_nickname"]),
+    senderTime: numOf(e["sender_time"]),
+    operatorId: strOf(e["operator_id"]),
+    operatorNickname: strOf(e["operator_nick"] ?? e["operator_nickname"]),
+    operatorTime: numOf(e["operator_time"]),
+    preview: flattenEssenceContent(e["content"]),
+  };
+}
+
+/** 精华 content（段数组或纯字符串）机械压平：文本直取、其余段换占位、空白折叠成单行、截 ≤ 300 码点。 */
+function flattenEssenceContent(content: unknown): string {
+  let text = "";
+  if (typeof content === "string") {
+    text = content;
+  } else if (Array.isArray(content)) {
+    for (const seg of content) {
+      if (!isRecord(seg)) continue;
+      const type = strOf(seg["type"]);
+      const data = isRecord(seg["data"]) ? seg["data"] : {};
+      if (type === "text") text += ` ${strOf(data["text"])} `;
+      else if (type === "at") text += ` @${strOf(data["qq"])} `;
+      else if (type === "image") text += " [图片] ";
+      else if (type === "face") text += " [表情] ";
+      else if (type === "mface") text += " [动画表情] ";
+      else if (type === "record") text += " [语音] ";
+      else if (type === "video") text += " [视频] ";
+      else if (type === "file") text += " [文件] ";
+      else if (type === "json") text += " [卡片] ";
+      else if (type === "reply" || type === "forward" || type === "") continue;
+      else text += ` [${type}] `;
+    }
+  }
+  return truncateCodePoints(text.replace(/\s+/g, " ").trim(), ESSENCE_PREVIEW_MAX);
+}
+
+/** 相册页的列表：兼容 `{ data: { album_list | list | albums | items: [...] } }` 与纯数组响应。 */
+function albumListPageOf(res: unknown): unknown {
+  const payload = unwrapData(res);
+  if (Array.isArray(payload)) return payload;
+  if (isRecord(payload)) return payload["album_list"] ?? payload["list"] ?? payload["albums"] ?? payload["items"];
+  return undefined;
+}
+
+/** 相册页的分页游标：has_more / attach_info 优先取 data 体，纯数组响应时退回信封层。 */
+function albumPagingOf(res: unknown): { hasMore: boolean; attachInfo?: string } {
+  const payload = unwrapData(res);
+  const body = isRecord(payload) ? payload : {};
+  const envelope = isRecord(res) ? res : {};
+  const attachInfo = strOf(body["attach_info"] ?? envelope["attach_info"]);
+  return {
+    hasMore: boolOf(body["has_more"] ?? envelope["has_more"]),
+    ...(attachInfo ? { attachInfo } : {}),
+  };
+}
+
 export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage | null {
   const userId = frame.user_id ?? 0;
   if (!userId) return null;
@@ -1860,6 +2164,10 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
   const message = typeof frame.message === "string" ? parseCqSegments(frame.message) : frame.message;
   const videoSegments: OneBotSegment[] = [];
   const recordSegments: OneBotSegment[] = [];
+  // 群数据采集（Phase 1）：face / mface 只结构化留档，不往 text 里拼任何字符——
+  // 既有「非 @ 且无引用/合集的纯表情消息」空文本门闸因此保持原样（下方过滤条件一字不改）。
+  const faces: FaceSegmentRef[] = [];
+  const mfaces: MfaceSegmentRef[] = [];
 
   if (Array.isArray(message)) {
     for (const seg of message) {
@@ -1891,6 +2199,10 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
         }
       } else if (seg.type === "forward") {
         forwardIds.push(String(seg.data?.["id"] ?? ""));
+      } else if (seg.type === "face") {
+        faces.push(faceRefOf(seg.data));
+      } else if (seg.type === "mface") {
+        mfaces.push(mfaceRefOf(seg.data));
       }
     }
   }
@@ -1908,12 +2220,20 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
   const nickname = frame.sender?.card || frame.sender?.nickname || String(userId);
   const mediaOnly = mediaOnlyOf(text, segments);
   const base = { userId, nickname, text, mentionsBot, ...(mentions.length > 0 ? { mentions } : {}), ...(atOthers.length > 0 ? { atOthers, atOtherNames } : {}), messageId: frame.message_id, images, imageSegments: segments, ...(videoSegments.length ? { videoSegments } : {}), ...(recordSegments.length ? { recordSegments } : {}), replyIds, forwardIds, ...(cards.length > 0 ? { cards } : {}), ...(mediaOnly ? { mediaOnly } : {}) };
+  // 采集字段：只在协议帧给出且有值时写入（hasVoice 在 recordSegments 被水合清空之前就定下）
+  const collection = collectSenderMeta(frame);
+  const collected = {
+    ...collection,
+    ...(recordSegments.length > 0 ? { hasVoice: true } : {}),
+    ...(faces.length > 0 ? { faces } : {}),
+    ...(mfaces.length > 0 ? { mfaces } : {}),
+  };
 
   if (frame.message_type === "group" && frame.group_id) {
-    return { ...base, chatKey: `qq:group:${frame.group_id}`, groupId: frame.group_id };
+    return { ...base, ...collected, chatKey: `qq:group:${frame.group_id}`, groupId: frame.group_id };
   }
   if (frame.message_type === "private") {
-    return { ...base, chatKey: `qq:private:${userId}`, mentionsBot: true };
+    return { ...base, ...collected, chatKey: `qq:private:${userId}`, mentionsBot: true };
   }
   return null;
 }

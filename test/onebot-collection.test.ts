@@ -1,0 +1,456 @@
+/**
+ * 群数据采集底座（Phase 1 · Task 1）：OneBot 入站字段扩展与 5 个只读查询接口。
+ *
+ * 锁定三件事：
+ *  - parseEvent 提取 face / mface / 发送者角色与名片 / message_seq / time / hasVoice，但纯 face / mface
+ *    （未 @、无引用无合集）仍被既有空文本门闸过滤 → null，msg.text 不被表情段污染；
+ *  - 5 个只读 RPC 在底层 call() 报错时一律向上抛出（快照要能区分「接口失败」与「合法空列表」）；
+ *  - groupMsgHistory 升序归一化、groupMembersFull 全量 18 字段、groupAlbumList 分页去重上限 10 页。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { OneBot, parseEvent, type OneBotEvent, type OneBotSegment } from "../src/qq/onebot.ts";
+import { EVENTS_DIR, SNAPSHOTS_DIR, DATA_HOME } from "../src/paths.ts";
+
+const SELF = 1000;
+
+function frame(message: OneBotEvent["message"], extra: Partial<OneBotEvent> = {}): OneBotEvent {
+  return {
+    post_type: "message",
+    message_type: "group",
+    group_id: 42,
+    user_id: 2000,
+    message_id: 7,
+    sender: { nickname: "张三" },
+    message,
+    ...extra,
+  };
+}
+
+/** 把 OneBot.call 打成可编程桩：记录每次 action / params，按 handler 回包（桩内抛错即模拟底层报错）。 */
+function stubCall(
+  bot: OneBot,
+  handler: (action: string, params: Record<string, unknown>) => unknown,
+): { action: string; params: Record<string, unknown> }[] {
+  const calls: { action: string; params: Record<string, unknown> }[] = [];
+  (bot as unknown as { call: (action: string, params?: Record<string, unknown>) => Promise<unknown> }).call = async (action, params = {}) => {
+    calls.push({ action, params });
+    return handler(action, params);
+  };
+  return calls;
+}
+
+// ─── paths：事件流水与快照目录唯一派生自 DATA_HOME ───
+
+test("paths：EVENTS_DIR / SNAPSHOTS_DIR 派生自 DATA_HOME", () => {
+  assert.equal(EVENTS_DIR, `${DATA_HOME}/events`);
+  assert.equal(SNAPSHOTS_DIR, `${DATA_HOME}/snapshots`);
+});
+
+// ─── parseEvent：结构化字段提取 + 纯表情过滤零回归 ───
+
+test("parseEvent：带文本的 face / mface 消息提取 faces / mfaces 与发送者元数据，text 不被表情段污染", () => {
+  const parsed = parseEvent(
+    frame(
+      [
+        { type: "text", data: { text: "你好" } },
+        { type: "face", data: { id: "14" } },
+        { type: "text", data: { text: "呀" } },
+        { type: "mface", data: { summary: "[动画表情]", emoji_id: "a1", emoji_package_id: "p1", key: "k" } },
+      ],
+      {
+        message_id: 7,
+        message_seq: 12345,
+        time: 1_700_000_000,
+        sender: { nickname: "张三", card: "老张", role: "admin" },
+      },
+    ),
+    SELF,
+  );
+  assert.ok(parsed);
+  assert.equal(parsed.text, "你好呀", "face / mface 段不得往 text 里塞任何字符");
+  assert.deepEqual(parsed.faces, [{ id: "14" }]);
+  assert.deepEqual(parsed.mfaces, [{ emojiId: "a1", emojiPackageId: "p1", summary: "[动画表情]" }]);
+  assert.equal(parsed.senderRole, "admin");
+  assert.equal(parsed.senderCard, "老张");
+  assert.equal(parsed.senderNickname, "张三");
+  assert.equal(parsed.messageSeq, 12345);
+  assert.equal(parsed.eventTime, 1_700_000_000_000, "eventTime = frame.time * 1000");
+  assert.equal(parsed.nickname, "老张", "既有展示名口径（card 优先）不变");
+  assert.equal(parsed.hasVoice, undefined, "无语音段时不写 hasVoice");
+  assert.equal(parsed.messageId, 7);
+});
+
+test("parseEvent：face 带 resultId / chainCount 时保留；无名片 / 无角色 / 无 seq / 无 time 时对应字段省略", () => {
+  const parsed = parseEvent(
+    frame([{ type: "text", data: { text: "哈" } }, { type: "face", data: { id: "36", resultId: "r-1", chainCount: 3 } }], {
+      sender: { nickname: "李四", card: "" },
+    }),
+    SELF,
+  );
+  assert.ok(parsed);
+  assert.deepEqual(parsed.faces, [{ id: "36", resultId: "r-1", chainCount: 3 }]);
+  assert.equal(parsed.senderCard, undefined, "空名片省略");
+  assert.equal(parsed.senderNickname, "李四");
+  assert.equal(parsed.senderRole, undefined);
+  assert.equal(parsed.messageSeq, undefined);
+  assert.equal(parsed.eventTime, undefined);
+});
+
+test("parseEvent：含 record 段时写入 hasVoice: true（供水合清空 recordSegments 后仍可判定）", () => {
+  const parsed = parseEvent(
+    frame([{ type: "record", data: { file: "a.mp3", url: "https://x/a.mp3" } }, { type: "text", data: { text: "听这个" } }]),
+    SELF,
+  );
+  assert.ok(parsed);
+  assert.equal(parsed.hasVoice, true);
+  assert.equal(parsed.recordSegments?.length, 1, "既有 recordSegments 行为不变（仍交给水合）");
+  assert.match(parsed.text, /\[语音#0\]/);
+});
+
+test("parseEvent：非 @、无引用无合集的纯 face / 纯 mface 消息仍返回 null（既有空文本门闸零回归）", () => {
+  assert.equal(parseEvent(frame([{ type: "face", data: { id: "14" } }]), SELF), null);
+  assert.equal(parseEvent(frame([{ type: "mface", data: { emoji_id: "a1", emoji_package_id: "p1" } }]), SELF), null);
+  assert.equal(parseEvent(frame([{ type: "face", data: { id: "14" } }, { type: "face", data: { id: "5" } }]), SELF), null);
+  // @ 了鱼的纯表情仍按既有「裸 @」占位放行，并且表情照常结构化采集
+  const atFace = parseEvent(frame([{ type: "at", data: { qq: SELF } }, { type: "face", data: { id: "14" } }]), SELF);
+  assert.ok(atFace);
+  assert.equal(atFace.mentionsBot, true);
+  assert.deepEqual(atFace.faces, [{ id: "14" }]);
+});
+
+// ─── getMessage ───
+
+test("getMessage：完整保留 emoji_likes_list / sender / group_id / message，id 归一为字符串；空 data 返回 null；底层报错向上抛", async () => {
+  const bot = new OneBot("ws://fake");
+  stubCall(bot, () => ({
+    status: "ok",
+    retcode: 0,
+    data: {
+      message_id: 7,
+      message_seq: 12345,
+      time: 1_700_000_000,
+      group_id: 42,
+      group_name: "鱼塘",
+      user_id: 2000,
+      sender: { user_id: 2000, nickname: "张三", card: "老张", role: "admin" },
+      message: [{ type: "text", data: { text: "原文" } }] as OneBotSegment[],
+      raw_message: "原文",
+      emoji_likes_list: [{ emoji_id: "66", emoji_type: "1", count: 3 }],
+    },
+  }));
+  const msg = await bot.getMessage(7);
+  assert.ok(msg);
+  assert.equal(msg.message_id, "7");
+  assert.equal(msg.message_seq, 12345);
+  assert.equal(msg.time, 1_700_000_000);
+  assert.equal(msg.group_id, "42");
+  assert.equal(msg.group_name, "鱼塘");
+  assert.equal(msg.user_id, "2000");
+  assert.deepEqual(msg.sender, { user_id: "2000", nickname: "张三", card: "老张", role: "admin" });
+  assert.deepEqual(msg.message, [{ type: "text", data: { text: "原文" } }]);
+  assert.deepEqual(msg.emoji_likes_list, [{ emoji_id: "66", emoji_type: "1", count: 3 }]);
+
+  // 空 data → null（消息不存在），不算失败
+  stubCall(bot, () => ({ status: "ok", retcode: 0, data: null }));
+  assert.equal(await bot.getMessage("gone"), null);
+
+  // 底层 call() 报错 → 原样向上抛，不吞成 null
+  stubCall(bot, () => {
+    throw new Error("OneBot 未连接");
+  });
+  await assert.rejects(bot.getMessage(7), /OneBot 未连接/);
+});
+
+// ─── groupMsgHistory ───
+
+test("groupMsgHistory：count 夹紧 1..50（0→1、999→50、缺省 20），倒序 / 乱序响应统一按 (message_seq ?? time ?? 0) 升序", async () => {
+  const bot = new OneBot("ws://fake");
+  const calls = stubCall(bot, () => ({ data: { messages: [] } }));
+  await bot.groupMsgHistory(42, { count: 0 });
+  await bot.groupMsgHistory(42, { count: 999 });
+  await bot.groupMsgHistory(42);
+  await bot.groupMsgHistory(42, { count: 5, messageSeq: 100, reverseOrder: true });
+  assert.deepEqual(
+    calls.map((c) => c.params),
+    [
+      { group_id: 42, count: 1 },
+      { group_id: 42, count: 50 },
+      { group_id: 42, count: 20 },
+      { group_id: 42, count: 5, message_seq: 100, reverse_order: true },
+    ],
+  );
+
+  stubCall(bot, () => ({
+    data: {
+      messages: [
+        { message_id: 3, message_seq: 303, time: 1700000003, message: [] },
+        { message_id: 1, message_seq: 301, time: 1700000001, message: [] },
+      ],
+    },
+  }));
+  const history = await bot.groupMsgHistory(42);
+  assert.deepEqual(
+    history.map((m) => [m.message_id, m.message_seq, m.time]),
+    [
+      ["1", 301, 1700000001],
+      ["3", 303, 1700000003],
+    ],
+    "按 message_seq 升序（从旧到新），屏蔽 reverse_order 差异",
+  );
+  // 整批都没有 message_seq（旧实现）：退回按 time 升序；两者都缺的按 0 排最前
+  stubCall(bot, () => ({
+    data: {
+      messages: [
+        { message_id: 9, time: 1700000009, message: [] },
+        { message_id: 0, message: [] },
+        { message_id: 8, time: 1700000008, message: [] },
+      ],
+    },
+  }));
+  assert.deepEqual(
+    (await bot.groupMsgHistory(42)).map((m) => m.message_id),
+    ["0", "8", "9"],
+  );
+
+  // 兼容纯数组响应
+  stubCall(bot, () => [{ message_id: 9, message_seq: 1, message: [] }]);
+  assert.deepEqual((await bot.groupMsgHistory(42)).map((m) => m.message_id), ["9"]);
+
+  // 非数组响应 → 抛错（不能当成合法空列表）
+  stubCall(bot, () => ({ data: { messages: "oops" } }));
+  await assert.rejects(bot.groupMsgHistory(42), /get_group_msg_history/);
+
+  // 底层报错向上抛
+  stubCall(bot, () => {
+    throw new Error("get_group_msg_history 超时");
+  });
+  await assert.rejects(bot.groupMsgHistory(42), /超时/);
+});
+
+// ─── groupMembersFull ───
+
+function rawMember(index: number): Record<string, unknown> {
+  return {
+    group_id: 42,
+    user_id: 10000 + index,
+    nickname: `成员${index}`,
+    card: index % 2 === 0 ? `名片${index}` : "",
+    role: index === 0 ? "owner" : index === 1 ? "admin" : "member",
+    title: index === 1 ? "管理员" : "",
+    level: String((index % 5) + 1),
+    qq_level: 20 + index,
+    sex: index % 2 === 0 ? "male" : "female",
+    age: 18 + index,
+    area: index === 0 ? "上海" : "",
+    join_time: 1_600_000_000 + index,
+    last_sent_time: 1_700_000_000 + index,
+    title_expire_time: index === 1 ? 1_800_000_000 : 0,
+    shut_up_timestamp: 0,
+    unfriendly: false,
+    card_changeable: true,
+    is_robot: index === 3,
+  };
+}
+
+test("groupMembersFull：解析完整 18 字段（含 groupId）且 35 人全数返回不截断；底层报错向上抛；groupMembers 仍默认 30 条", async () => {
+  const bot = new OneBot("ws://fake");
+  const calls = stubCall(bot, () => ({ data: Array.from({ length: 35 }, (_, i) => rawMember(i)) }));
+  const members = await bot.groupMembersFull(42);
+  assert.equal(members.length, 35, "全量返回，不受旧 30 条上限影响");
+  assert.deepEqual(calls, [{ action: "get_group_member_list", params: { group_id: 42, no_cache: true } }]);
+  assert.deepEqual(members[0], {
+    groupId: "42",
+    userId: "10000",
+    nickname: "成员0",
+    card: "名片0",
+    role: "owner",
+    title: "",
+    level: "1",
+    qqLevel: 20,
+    sex: "male",
+    age: 18,
+    area: "上海",
+    joinTime: 1_600_000_000,
+    lastSentTime: 1_700_000_000,
+    titleExpireTime: 0,
+    shutUpTimestamp: 0,
+    unfriendly: false,
+    cardChangeable: true,
+    isRobot: false,
+  });
+  assert.equal(Object.keys(members[0]!).length, 18, "恰好 18 个字段");
+  assert.deepEqual(members[1], {
+    groupId: "42",
+    userId: "10001",
+    nickname: "成员1",
+    card: "",
+    role: "admin",
+    title: "管理员",
+    level: "2",
+    qqLevel: 21,
+    sex: "female",
+    age: 19,
+    area: "",
+    joinTime: 1_600_000_001,
+    lastSentTime: 1_700_000_001,
+    titleExpireTime: 1_800_000_000,
+    shutUpTimestamp: 0,
+    unfriendly: false,
+    cardChangeable: true,
+    isRobot: false,
+  });
+  assert.equal(members[3]!.isRobot, true);
+  assert.equal(members[2]!.role, "member");
+
+  // 底层报错向上抛（快照据此区分「失败」与「合法空列表」）
+  stubCall(bot, () => {
+    throw new Error("OneBot 返回 1400");
+  });
+  await assert.rejects(bot.groupMembersFull(42), /1400/);
+  // 非数组响应也抛，不当成空列表
+  stubCall(bot, () => ({ data: { list: [] } }));
+  await assert.rejects(bot.groupMembersFull(42), /get_group_member_list/);
+
+  // 旧 groupMembers(groupId) 签名与默认 30 条行为零回归
+  stubCall(bot, () => ({ data: Array.from({ length: 35 }, (_, i) => rawMember(i)) }));
+  const legacy = await bot.groupMembers(42);
+  assert.equal(legacy.length, 30);
+  assert.deepEqual(legacy[0], { nickname: "名片0", userId: "10000" });
+  assert.deepEqual(legacy[1], { nickname: "成员1", userId: "10001" });
+  assert.equal((await bot.groupMembers(42, 5)).length, 5);
+  // 旧 groupMembers 吞错返回 [] 的行为也保持不变（与新的 groupMembersFull 语义分开）
+  stubCall(bot, () => {
+    throw new Error("boom");
+  });
+  assert.deepEqual(await bot.groupMembers(42), []);
+});
+
+// ─── groupEssenceList ───
+
+test("groupEssenceList：content 段压平为 ≤300 字单行 preview，保留发送者 / 操作者元数据；底层报错向上抛", async () => {
+  const bot = new OneBot("ws://fake");
+  const longText = "长".repeat(400);
+  stubCall(bot, () => ({
+    data: [
+      {
+        message_id: 7,
+        sender_id: 2000,
+        sender_nick: "张三",
+        sender_time: 1_700_000_000,
+        operator_id: 1000,
+        operator_nick: "群主",
+        operator_time: 1_700_000_100,
+        content: [
+          { type: "text", data: { text: "第一行\n第二行  " } },
+          { type: "face", data: { id: "14" } },
+          { type: "at", data: { qq: "3000" } },
+          { type: "image", data: { file: "x.jpg" } },
+          { type: "text", data: { text: longText } },
+        ],
+      },
+    ],
+  }));
+  const list = await bot.groupEssenceList(42);
+  assert.equal(list.length, 1);
+  const essence = list[0]!;
+  assert.equal(essence.messageId, "7");
+  assert.equal(essence.senderId, "2000");
+  assert.equal(essence.senderNickname, "张三");
+  assert.equal(essence.senderTime, 1_700_000_000);
+  assert.equal(essence.operatorId, "1000");
+  assert.equal(essence.operatorNickname, "群主");
+  assert.equal(essence.operatorTime, 1_700_000_100);
+  assert.ok(essence.preview.length <= 300, `preview 必须 ≤ 300 字，实际 ${essence.preview.length}`);
+  assert.ok(!essence.preview.includes("\n"), "preview 必须是单行");
+  assert.match(essence.preview, /^第一行 第二行 \[表情\] @3000 \[图片\] 长/);
+
+  // 字符串 content 直接用
+  stubCall(bot, () => ({ data: [{ message_id: 8, sender_id: 2001, content: "  纯文本\n内容  " }] }));
+  const flat = await bot.groupEssenceList(42);
+  assert.equal(flat[0]!.preview, "纯文本 内容");
+
+  // 合法空列表
+  stubCall(bot, () => ({ data: [] }));
+  assert.deepEqual(await bot.groupEssenceList(42), []);
+
+  // 底层报错向上抛
+  stubCall(bot, () => {
+    throw new Error("get_essence_msg_list 超时");
+  });
+  await assert.rejects(bot.groupEssenceList(42), /超时/);
+});
+
+// ─── groupAlbumList ───
+
+test("groupAlbumList：沿 has_more + attach_info 翻页并按 albumId 去重，硬上限 10 页；兼容纯数组响应；底层报错向上抛", async () => {
+  const bot = new OneBot("ws://fake");
+  // 3 页：第 2 页与第 1 页有一项重叠（同 album_id），第 3 页 has_more=false 收尾
+  const pages: Array<{ list: Array<{ album_id: string; name: string }>; more: boolean }> = [
+    { list: [{ album_id: "a1", name: "一" }, { album_id: "a2", name: "二" }], more: true },
+    { list: [{ album_id: "a2", name: "二" }, { album_id: "a3", name: "三" }], more: true },
+    { list: [{ album_id: "a4", name: "四" }], more: false },
+  ];
+  const calls = stubCall(bot, (_action, params) => {
+    const page = pages[params["attach_info"] === undefined ? 0 : Number(params["attach_info"])];
+    return {
+      data: {
+        album_list: page!.list,
+        has_more: page!.more,
+        ...(page!.more ? { attach_info: String(pages.indexOf(page!) + 1) } : {}),
+      },
+    };
+  });
+  const albums = await bot.groupAlbumList(42);
+  assert.deepEqual(
+    albums.map((a) => a.albumId),
+    ["a1", "a2", "a3", "a4"],
+    "翻页合并后按 albumId 去重，保持首次出现顺序",
+  );
+  assert.equal(albums[0]!.name, "一", "协议返回的原始字段原样保留");
+  assert.deepEqual(calls.map((c) => c.params), [
+    { group_id: 42 },
+    { group_id: 42, attach_info: "1" },
+    { group_id: 42, attach_info: "2" },
+  ]);
+
+  // 服务端永远 has_more=true：硬上限 10 页即停，不死循环
+  calls.length = 0;
+  let page = 0;
+  const endlessCalls = stubCall(bot, () => {
+    page += 1;
+    return { data: { album_list: [{ album_id: `x${page}` }], has_more: true, attach_info: String(page) } };
+  });
+  const capped = await bot.groupAlbumList(42);
+  assert.equal(capped.length, 10, "最多翻 10 页");
+  assert.equal(page, 10);
+  assert.equal(endlessCalls.length, 10);
+
+  // has_more=true 但服务端恒回同一页（attach_info 不变、内容全是已见项）：第 2 次请求发现零进展立即停止，不空转
+  const samePageCalls = stubCall(bot, () => ({ data: { album_list: [{ album_id: "same" }], has_more: true, attach_info: "p" } }));
+  assert.deepEqual((await bot.groupAlbumList(42)).map((a) => a.albumId), ["same"]);
+  assert.equal(samePageCalls.length, 2, "首次无法预知重复；带 attach_info 再请求一次后发现零进展即停");
+
+  // attach_info 一直在变但整页都是已见 albumId：同样视为无进展，停止翻页
+  const dupPageCalls = stubCall(bot, (_action, params) => ({
+    data: { album_list: [{ album_id: "dup" }], has_more: true, attach_info: `p${params["attach_info"] === undefined ? 0 : 1}` },
+  }));
+  assert.deepEqual((await bot.groupAlbumList(42)).map((a) => a.albumId), ["dup"]);
+  assert.equal(dupPageCalls.length, 2, "整页都是已见 albumId 时视为无进展，停止翻页");
+
+  // 兼容纯数组响应（无分页）
+  stubCall(bot, () => ({ data: [{ album_id: "solo", name: "独" }] }));
+  const arr = await bot.groupAlbumList(42);
+  assert.deepEqual(arr.map((a) => a.albumId), ["solo"]);
+  assert.equal(arr[0]!.name, "独");
+
+  // 合法空列表
+  stubCall(bot, () => ({ data: { album_list: [], has_more: false } }));
+  assert.deepEqual(await bot.groupAlbumList(42), []);
+
+  // 底层报错向上抛
+  stubCall(bot, () => {
+    throw new Error("get_qun_album_list 超时");
+  });
+  await assert.rejects(bot.groupAlbumList(42), /超时/);
+});

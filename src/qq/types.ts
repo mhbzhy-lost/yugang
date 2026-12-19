@@ -25,6 +25,78 @@ export interface OneBotSegment {
   data?: Record<string, unknown>;
 }
 
+/** QQ 小表情（face 段）的结构化引用：id 为表情 id；resultId / chainCount 仅在协议端给出时带上（超级表情 / 连击）。 */
+export interface FaceSegmentRef {
+  id: string;
+  resultId?: string;
+  chainCount?: number;
+}
+
+/** 商城大表情（mface 段）的结构化引用（emojiId ← emoji_id，emojiPackageId ← emoji_package_id）。 */
+export interface MfaceSegmentRef {
+  emojiId: string;
+  emojiPackageId?: string;
+  summary?: string;
+}
+
+/** 群消息表情回应里的一位回应者（emojiId / emojiType 为 NapCat 扩展，缺省省略）。 */
+export interface GroupEmojiLike {
+  userId?: string;
+  emojiId?: string;
+  emojiType?: string;
+}
+
+/** 落盘的 12 类群通知：recall / 表情回应 / 精华 / 成员增减 / 群名片 / 禁言 / 管理员 / 戳一戳 / 头衔 / 群名 / 群文件上传。 */
+export type GroupNoticeKind =
+  | "group_recall"
+  | "group_msg_emoji_like"
+  | "essence"
+  | "group_increase"
+  | "group_decrease"
+  | "group_card"
+  | "group_ban"
+  | "group_admin"
+  | "poke"
+  | "title"
+  | "group_name"
+  | "group_upload";
+
+/**
+ * 群 notice 事件的结构化形态（src/records/events.ts 按行写入 var/events/<day>/qq_group_<groupId>.jsonl）。
+ * 所有可选字段只在协议帧给出且非空时写入；名称类字段（title / cardOld / cardNew / nameNew / fileName）≤ 500 字符，
+ * rawInfo ≤ 2000 字符，likes ≤ 50 项——畸形巨型载荷由 parseGroupNotice 机械截断，绝不原样落盘。
+ */
+export interface GroupNoticeEvent {
+  /** 宿主收到该帧的本地时钟（毫秒）；流水按 localDay(at) 切日。 */
+  at: number;
+  kind: GroupNoticeKind;
+  /** 纯数字群号；非纯数字的帧在解析层直接丢弃。 */
+  groupId: string;
+  /** 事件主体（被撤回者 / 新成员 / 离群者 / 改名片者 / 被禁言者 / 被任免者 / 戳人者 / 上传者 / 消息原作者）的 QQ 号。 */
+  userId?: string;
+  /** 被作用对象（被戳者）的 QQ 号。 */
+  targetId?: string;
+  /** 操作者（撤回者 / 邀请人 / 踢人者 / 禁言者 / 设精华者）的 QQ 号；与 userId 相同或缺失时省略。 */
+  operatorId?: string;
+  messageId?: string;
+  /** 协议子类型：approve / invite；leave / kick / kick_me；ban / lift_ban；set / unset；add / delete。 */
+  subType?: string;
+  /** 禁言时长（毫秒；协议给的 duration 秒 × 1000）。 */
+  durationMs?: number;
+  cardOld?: string;
+  cardNew?: string;
+  /** notify/group_name 的新群名。 */
+  nameNew?: string;
+  /** notify/title 的新头衔。 */
+  title?: string;
+  /** group_upload 的文件名。 */
+  fileName?: string;
+  /** group_msg_emoji_like 的回应列表（≤ 50 项）。 */
+  likes?: GroupEmojiLike[];
+  /** notify/poke 的 NapCat 扩展 raw_info（≤ 2000 字符）。 */
+  rawInfo?: string;
+}
+
 /** OneBot v11 上行事件帧（消息 / 戳一戳 / 文件上传等 notice）。 */
 export interface OneBotEvent {
   post_type?: string;
@@ -33,10 +105,21 @@ export interface OneBotEvent {
   message_type?: "group" | "private";
   self_id?: number;
   user_id?: number;
+  sender_id?: number;
+  operator_id?: number;
   group_id?: number;
+  message_seq?: number | string;
+  time?: number;
   target_id?: number;
   file?: { id?: string; name?: string; size?: number; busid?: number };
   message_id?: number | string;
+  card_old?: string;
+  card_new?: string;
+  name_new?: string;
+  title?: string;
+  duration?: number;
+  likes?: unknown;
+  raw_info?: unknown;
   raw_message?: string;
   message?: string | OneBotSegment[];
   sender?: { nickname?: string; card?: string; role?: string };
@@ -86,6 +169,23 @@ export type IncomingMessage = {
   mediaOnly?: "gif" | "image";
   /** 主消息语音的转写文本（多段用空格拼接）：统一 ASR 底座在入站水合时填入，正文同步替换为 [语音] 文本。 */
   voiceTranscript?: string;
+  /** 群数据采集（Phase 1）：以下字段只采集不消费，均只在协议帧给出且有值时写入。 */
+  /** 发送者在群里的身份（owner / admin / member）。 */
+  senderRole?: "owner" | "admin" | "member";
+  /** 发送者的群名片原文（与展示名 nickname 的「card 优先」口径分开，改名片即断链的问题由此解决）。 */
+  senderCard?: string;
+  /** 发送者的 QQ 昵称原文。 */
+  senderNickname?: string;
+  /** 协议端消息序号（message_seq）。 */
+  messageSeq?: number;
+  /** 协议端消息时间（frame.time * 1000，毫秒）。 */
+  eventTime?: number;
+  /** 这条消息含语音段：parseEvent 阶段即写入，水合清空 recordSegments 后仍可据此落盘。 */
+  hasVoice?: boolean;
+  /** QQ 小表情（face 段）的结构化引用。 */
+  faces?: FaceSegmentRef[];
+  /** 商城大表情（mface 段）的结构化引用。 */
+  mfaces?: MfaceSegmentRef[];
 };
 
 export interface SendOptions {
@@ -102,4 +202,69 @@ export interface SendOptions {
 /** 发送中途失败：已成功发出的 QQ 消息 id 挂在 sentIds 上（部分失败只记成功条，/评 定位链路消费）。 */
 export interface OneBotSendFailure extends Error {
   sentIds?: (number | string)[];
+}
+
+/**
+ * get_msg / get_group_msg_history 的单条消息（snake_case 原样保留，未知字段一并透传；只把 id 类字段归一为字符串）。
+ * 供 Phase 2 消息截图与群数据采集复用，不进入主鱼上下文。
+ */
+export interface RawOneBotMessage {
+  message_id: string;
+  message_seq?: number;
+  time?: number;
+  group_id?: string;
+  group_name?: string;
+  user_id?: string;
+  message_type?: string;
+  sender?: {
+    user_id?: string;
+    nickname?: string;
+    card?: string;
+    role?: "owner" | "admin" | "member";
+  };
+  message: OneBotSegment[] | string;
+  raw_message?: string;
+  emoji_likes_list?: { emoji_id: string; emoji_type?: string; count: number }[];
+}
+
+/** 群成员全量档案（get_group_member_list 逐项归一化，线上实测的 18 字段；不做逐人拉取）。 */
+export interface GroupMemberRecord {
+  groupId: string;
+  userId: string;
+  nickname: string;
+  card: string;
+  role: "owner" | "admin" | "member";
+  title: string;
+  level: string;
+  qqLevel: number;
+  sex: string;
+  age: number;
+  area: string;
+  joinTime: number;
+  lastSentTime: number;
+  titleExpireTime: number;
+  shutUpTimestamp: number;
+  unfriendly: boolean;
+  cardChangeable: boolean;
+  isRobot: boolean;
+}
+
+/** 群精华消息元信息（get_essence_msg_list 逐项归一化；content 段压平为 ≤ 300 字单行 preview）。 */
+export interface EssenceMessageRecord {
+  messageId: string;
+  senderId: string;
+  senderNickname: string;
+  senderTime: number;
+  operatorId: string;
+  operatorNickname: string;
+  operatorTime: number;
+  preview: string;
+}
+
+/**
+ * 群相册单项：协议返回的原始字段原样保留（snake_case，键名随 NapCat 版本浮动，不臆造归一字段），
+ * 只补归一化的 albumId（album_id ?? id）供分页去重与下游引用。
+ */
+export interface GroupAlbumRecord extends Record<string, unknown> {
+  albumId: string;
 }

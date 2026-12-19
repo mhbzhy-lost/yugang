@@ -29,6 +29,12 @@ export const SLANG_SYNC_LOG_PATH = resolve(process.env.SLANG_SYNC_LOG_PATH ?? jo
 /** 群聊发言策略（Planner）决策审计日志目录：按本地日一文件 `<YYYY-MM-DD>.jsonl`（decision / outcome 两类记录），只追加。 */
 export const PLANNER_LOG_DIR = resolve(process.env.PLANNER_LOG_DIR ?? join(DATA_HOME, "planner-log"));
 
+/** 群 notice 事件流水（按本地日一目录 `<day>/qq_group_<groupId>.jsonl`，只追加；仅纯数字群号、仅白名单群）。 */
+export const EVENTS_DIR = join(DATA_HOME, "events");
+
+/** 每日低频群快照（按本地日一目录 `<day>/<groupId>.json`，原子写；成员 / 精华 / 相册三项只读采集）。 */
+export const SNAPSHOTS_DIR = join(DATA_HOME, "snapshots");
+
 /** 长期记忆语义向量缓存（与 fish.db 物理隔离，按内容哈希增量维护）。 */
 export const MEMORY_VECTORS_PATH = join(DATA_HOME, "memory-vectors.json");
 
