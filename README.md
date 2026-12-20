@@ -28,8 +28,8 @@
 群聊与私聊双向静态隔离：`config` 仅私聊可见；`remind` / `watch` / `dispatch_research` / `dispatch_sandbox` / `dispatch_meme_ingest` 仅群聊可见。
 原 `search` / `x_search` / `bili_search` / `browser` / `slang_lookup` / `eh_browse` / `draw` / `qwen_draw` / `draw_remote` / `wan_gif` / `tags` /
 `sandbox_*` / `read` / `grep` / `tree` / `write` / `meme_add` / `meme_import` 共 24 个已下沉为子代理内部包（只经 `dispatch_*` 间接触达）；
-`bili_video` / `dispatch_eh` / `restart` 已并入上位工具，`react` / `dispatch_repo` / `ammo_*` / `now` 停用（目录保留、不进任何工具面）。
-完整清单就是 `src/tools/loader.ts` 里那份 factory 名单与 `DISABLED_TOOL_PACKAGES` / `SUBAGENT_INTERNAL_TOOL_PACKAGES`。
+`bili_video` / `dispatch_eh` / `restart` 已并入上位工具，`react` / `dispatch_repo` / `ammo_*` / `now` 与 `repo` 子代理内核、bundle 已于 2026-12-21 整目录删除（loader 全仓共 40 包）。
+完整清单就是 `src/tools/loader.ts` 里那份 factory 名单与 `SUBAGENT_INTERNAL_TOOL_PACKAGES`。
 
 ## 为什么出口是一个 tool
 
@@ -83,7 +83,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 };
 ```
 
-主鱼工具面全静态：所有已启用工具一律 eager，没有 `deferred`、没有 `tool_search`（`ammo_list` / `ammo_submit` 在 `DISABLED_TOOL_PACKAGES`，只做完整性校验、不进任何工具面）。
+主鱼工具面全静态：所有已启用工具一律 eager，没有 `deferred`、没有 `tool_search`（子代理内部包只做完整性校验、不进任何工具面；也没有测试开关能把它们挂回主鱼面）。
 主人专属工具在没配 `MASTER_QQ` 时 factory 返回 `undefined`，不进任何工具面；
 私聊专属工具（目前只有 `config`）由 `catalog.ts` 的 `sessionToolChangeFor` 按会话落盘 `AgentChange.tools`：群聊 / `chatKey` 未知为 `{ remove: [...] }`，私聊为 `null`（全量）。
 每个工具的说明与参数 Schema 唯一来自它的四件套：`TOOL.md` frontmatter 摘要 + 正文指南、`schema.json`、可选 `messages.json`；

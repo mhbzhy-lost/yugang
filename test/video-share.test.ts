@@ -29,9 +29,9 @@ import type { VideoFrames } from "../src/media/video.ts";
 import { shouldSendWorkingReceipt } from "../src/working-receipt.ts";
 import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
 import { cardBvidOf, createVideoTool } from "../src/tools/video/tool.ts";
-import { buildBiliVideoReport, createBiliVideoTool } from "../src/tools/bili_video/tool.ts";
+import { buildBiliVideoReport } from "../src/tools/video/bili-card.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
-import { DISABLED_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 
@@ -237,7 +237,7 @@ test("video：校验失败不触发 onLongWork、b23.tv 展开释放 body、opus
   }
 });
 
-test("bili_video：透传 signal 到 BiliClient", async () => {
+test("video card 模式内核（buildBiliVideoReport）：透传 signal 到 BiliClient", async () => {
   const seenSignals: (AbortSignal | undefined)[] = [];
   const ctrl = new AbortController();
   const mockClient: BiliClient = {
@@ -280,10 +280,9 @@ test("bili_video：透传 signal 到 BiliClient", async () => {
     ctrl.signal,
   );
   assert.deepEqual(seenSignals, [ctrl.signal, ctrl.signal, ctrl.signal, ctrl.signal]);
-  void createBiliVideoTool;
 });
 
-test("video card 核实模式：卡片不登记 viewed / 不计观看额度，ref / watch+选项 / 非 BV 链接明确报错，bili_video 停用", async () => {
+test("video card 核实模式：卡片不登记 viewed / 不计观看额度，ref / watch+选项 / 非 BV 链接明确报错；独立 bili_video 工具包已删除", async () => {
   const round = "round-video-card";
   clearViewedVideos(round);
   let longWorkCalls = 0;
@@ -430,8 +429,8 @@ test("video card 核实模式：卡片不登记 viewed / 不计观看额度，re
       e.message === renderTemplate(prompts.messages["video_unavailable"] ?? "", { reason: "B站接口返回 -412" }),
   );
 
-  // 7. bili_video 退出主鱼工具面（目录与内核保留，card 模式复用 buildBiliVideoReport）
-  assert.equal(DISABLED_TOOL_PACKAGES.has("bili_video"), true);
+  // 7. 独立 bili_video 工具包已整目录删除（2026-12-21）：卡片内核迁至 src/tools/video/bili-card.ts，仅由 card 模式复用
+  assert.equal(manifests.has("bili_video"), false, "bili_video 工具包已删除，manifest 扫描不得再出现");
   assert.equal(manifests.get("video")!.parameters.properties?.mode?.enum?.join(","), "watch,card");
 });
 

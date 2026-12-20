@@ -23,7 +23,7 @@ import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-wor
 import { VideoPoolDoc, type VideoPoolState } from "../src/external/video-pool.ts";
 import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
-import { DISABLED_TOOL_PACKAGES, SUBAGENT_DISPATCH_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
 import { createAsyncJobCoordinator, AsyncJobBusyError } from "../src/app/async-jobs.ts";
 import type { SubmitRoundInput } from "../src/app/rounds.ts";
 import { resolveSubagentModelChain } from "../src/model/config.ts";
@@ -1581,10 +1581,8 @@ test("dispatch_research 普通 task + urls 行为不变：仍走调研路径（k
   assert.equal(general.calls.some((call) => call.agent === "eh"), false);
 });
 
-test("dispatch_eh 停用：11 键 eh_dispatch_* 全部映射到 research_eh_*，EH 子代理运行期硬超时回注 research_eh_timeout 而不是裸 key", async () => {
-  assert.equal(DISABLED_TOOL_PACKAGES.has("dispatch_eh"), true);
-  assert.equal(SUBAGENT_DISPATCH_TOOL_PACKAGES.has("dispatch_eh"), false);
-  assert.ok(manifests.has("dispatch_eh"), "目录与四件套保留（停用包完整性校验照跑）");
+test("dispatch_eh 工具包已删除：EH 分流经 ehDispatchDepsOf 把 11 键 eh_dispatch_* 全部映射到 research_eh_*，EH 子代理运行期硬超时回注 research_eh_timeout 而不是裸 key", async () => {
+  assert.equal(manifests.has("dispatch_eh"), false, "dispatch_eh 工具包已整目录删除（2026-12-21），EH 派单只走 dispatch_research 的 mode: eh");
 
   const fixture = makeFixture({
     replies: {

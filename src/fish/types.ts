@@ -227,10 +227,7 @@ export interface FishOptions {
   onResearchJobSettled?: ToolPackageDeps["onResearchJobSettled"];
   onEhJobSettled?: ToolPackageDeps["onEhJobSettled"];
   onSandboxJobSettled?: ToolPackageDeps["onSandboxJobSettled"];
-  onRepoJobSettled?: ToolPackageDeps["onRepoJobSettled"];
   onMemeIngestJobSettled?: ToolPackageDeps["onMemeIngestJobSettled"];
-  /** 测试专用：把 24 个子代理内部包也注册进主鱼工具面（生产永不设置；见 ToolPackageDeps 同名字段）。 */
-  exposeSubagentInternalTools?: ToolPackageDeps["exposeSubagentInternalTools"];
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。
    *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（极简出站摘要，单条截断 120 字），宿主只记摘要不再计数。 */
   onSayCall?: (roundId: unknown, summary?: string) => void;

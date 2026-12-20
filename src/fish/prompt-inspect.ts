@@ -57,7 +57,7 @@ import {
   type ChatsState,
   type WatchedPerson,
 } from "../store.ts";
-import { DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../tools/loader.ts";
+import { SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../tools/loader.ts";
 import { GROUP_ONLY_TOOL_NAMES, PRIVATE_ONLY_TOOL_NAMES } from "../tools/catalog.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
@@ -185,7 +185,6 @@ export interface PromptInspectReport {
     privateOnlyTools: string[];
     /** 送模工具面里实际出现的群聊专属工具（remind / watch / dispatch_research / dispatch_sandbox / dispatch_meme_ingest）：私聊路由必须为空。 */
     groupOnlyTools: string[];
-    disabledPackages: string[];
     /** 已下沉为子代理内核、不进主鱼工具面的旧工具包（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES）。 */
     subagentInternalPackages: string[];
   };
@@ -1093,7 +1092,6 @@ export async function inspectInitialSessionPrompt(
         eagerTotalChars,
         privateOnlyTools,
         groupOnlyTools,
-        disabledPackages: [...DISABLED_TOOL_PACKAGES].sort(),
         subagentInternalPackages: [...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(),
       },
       userMessage: {

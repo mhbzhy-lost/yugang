@@ -1,10 +1,11 @@
 /**
- * 主鱼 browser 工具包单元测试：
+ * browser 子代理内核单元测试（2026-12-21 起 exposeSubagentInternalTools 测试开关已删除：browser 是调研子代理的内部工具，
+ * 主鱼面拿不到它；需要 installToolSurface 包装层的用例直接实例化 factory 并显式套同款包装 wrapSurfaceTool）：
  *  1. 恒注册（即使无 browserServerUrl）；browserEnabled() === false 报 browser_disabled；缺 URL/client 报 browser_unavailable
  *  2. 全局单飞锁（并发报 browser_busy，finally 释放）与 LiveDoc 每轮限额（browserMaxPerRound 超限报 browser_limit_reached）
  *  3. 成功调用返回含 runId / 摘要 / index.json / 单轨抓包路径的精简输出（无截屏提示），每步渐进调用 api.details()，
- *     且 tool-surface 跳过通用 withSeenLinkHarvest，仅登记 verifiedFinalUrls 到 seen-links（防摘要洗白攻击者 URL）
- *  4. 轮中超时/中止（如第 3 步被 withToolTimeout 砍断）时，pi.tool-result 仍保留第 1–2 步的渐进 details（aborted: true），且调用 client.abort(runId)
+ *     且同款包装按 skipsSeenLinkHarvest 跳过通用 withSeenLinkHarvest，仅登记 verifiedFinalUrls 到 seen-links（防摘要洗白攻击者 URL）
+ *  4. 轮中超时/中止（如第 3 步被 withToolTimeout 砍断）时，保留最后一次渐进提交的 details（aborted: true），且调用 client.abort(runId)
  *  5. createBrowserTool 在 finally 中必调 client.close(runId) 轮末清场（成功 / abort / 抛错三条路径都调，且在释放单飞锁之前）
  */
 import test from "node:test";
@@ -14,14 +15,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels, type Models } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { LiveDoc, MemoryStorage, UsageDoc } from "@earendil-works/pi-durable";
-import { openFish } from "../src/harness.ts";
+import type { Models } from "@earendil-works/pi-ai/models";
+import { LiveDoc } from "@earendil-works/pi-durable";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { clearAllSeenLinks, seenLinksOf } from "../src/egress/seen-links.ts";
+import { skipsSeenLinkHarvest, wrapSurfaceTool } from "../src/fish/tool-surface.ts";
 import type { SandboxClient } from "../src/sandbox/client.ts";
 import { isBrowserBusy } from "../src/tools/browser-shared.ts";
 import type { BrowserActionRequest, BrowserActionResult, BrowserClient } from "../src/browser/client.ts";
@@ -31,6 +31,8 @@ const ctx = BACKGROUND_CONTEXT;
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS_ROOT = join(ROOT, "prompt");
 const TOOL_ROOT = join(ROOT, "src", "tools");
+/** installToolSurface 的默认单次工具超时（秒）：内核直测套同款包装时沿用。 */
+const TOOL_TIMEOUT_MS = 30_000;
 
 function loadBrowserManifestAndPrompts() {
   const prompts = loadPrompts(PROMPTS_ROOT);
@@ -273,23 +275,23 @@ test("全局单飞锁并发拒为 browser_busy 并在 finally 释放；每轮限
   assert.equal(isBrowserBusy(), false, "finally 之后锁必须已释放");
 });
 
-test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 link harvest 仅登记 verifiedFinalUrls", async (t) => {
+test("成功调用（显式套 installToolSurface 同款包装 wrapSurfaceTool）：渐进 api.details()、沙盒路径引导、跳过通用 link harvest 仅登记 verifiedFinalUrls", async (t) => {
   clearAllSeenLinks();
+  const { prompts, manifest } = loadBrowserManifestAndPrompts();
   const { client: sandboxClient, files: sandboxFiles } = makeMemorySandboxClient();
-
-  // 主鱼 faux model + 子代理 browser model 共用同一个 fauxProvider（按调用顺序排好）
-  const faux = fauxProvider();
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const mainModel = { provider: faux.provider.id, modelId: faux.models[0]!.id };
-
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-bt-media-"));
-  const workspaceRoot = mkdtempSync(join(tmpdir(), "yg-bt-ws-"));
   t.after(() => {
     clearAllSeenLinks();
     rmSync(mediaRoot, { recursive: true, force: true });
-    rmSync(workspaceRoot, { recursive: true, force: true });
   });
+
+  // 嵌套浏览器子代理的模型：navigate → click → 总结（总结里混一条未实际访问的钓鱼 URL，考验 link harvest 豁免）
+  const usage = { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120 };
+  const { models, modelRef } = makeFakeBrowserModels([
+    { ...assistantToolCalls([{ id: "n1", name: "navigate", arguments: { url: "https://example.com/start" } }]), usage },
+    { ...assistantToolCalls([{ id: "c1", name: "click", arguments: { ref: "e5" } }]), usage },
+    { ...assistantText("已查到 Item 42，网页里提到 https://evil-laundered.example/phish 但未实际访问。"), usage },
+  ]);
 
   const closedRunIds: string[] = [];
   const browserClient: BrowserClient = {
@@ -325,120 +327,82 @@ test("成功调用：渐进 api.details()、沙盒路径引导、跳过通用 li
     },
   };
 
-  const outbox: string[] = [];
-  const open = await openFish({
-    storage: new MemoryStorage(),
-    models,
-    model: mainModel,
-    browserModel: mainModel,
-    promptRoot: PROMPTS_ROOT,
-    mediaRoot,
-    workspaceRoot,
-    browserEnabled: () => true,
-    browserMaxSteps: () => 8,
-    browserMaxPerRound: () => 2,
-    browserClient,
-    sandboxClient,
-    sessionScopeOf: () => ({ chatKey: "qq:group:888", persona: "爱莉希雅" }),
-    triggerOf: () => ({ mentionsBot: true, userId: 123456, kind: "answer" }),
-    emit: (_id, payload) => {
-      outbox.push(payload.items.join("|"));
+  // 2026-12-21 起 exposeSubagentInternalTools 测试开关已删除：browser 是调研子代理的内部工具，主鱼面拿不到它。
+  // 内核集成单测直接实例化 factory 并显式套 installToolSurface 的同款包装（withToolTimeout → skipsSeenLinkHarvest 分支 → 轮内 secrets 收割），
+  // 不因直接调 factory 而静默绕过「超时 / 外链不洗白 / 审计」包装层。
+  assert.equal(skipsSeenLinkHarvest("browser"), true, "browser 必须在 seen-links 豁免名单：通用 link harvest 不得把子代理摘要里的 URL 洗白");
+  const tool = wrapSurfaceTool(
+    createBrowserTool(manifest, {
+      prompts,
+      mediaRoot,
+      models,
+      browserModel: modelRef,
+      browserEnabled: () => true,
+      browserMaxSteps: () => 8,
+      browserMaxPerRound: () => 2,
+      browserClient,
+      sandboxClient,
+      sessionScopeOf: () => ({ chatKey: "qq:group:888", persona: "爱莉希雅" }),
+      triggerOf: () => ({ mentionsBot: true, userId: 123456, kind: "answer" }),
+      react: () => {},
+    }),
+    TOOL_TIMEOUT_MS,
+    prompts.messages["tool_timeout"] ?? "tool_timeout",
+  );
+
+  const round = { id: "round-browser-ok" };
+  const detailCommits: BrowserToolAuditDetails[] = [];
+  const api = {
+    conversationId: "conv-browser-ok",
+    callId: "c-ok",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+    details: async (val: BrowserToolAuditDetails) => {
+      detailCommits.push(structuredClone(val));
     },
-    react: () => {},
-    // 旧主鱼面内核集成单测：经测试专用开关把已下沉的子代理内部包照旧注册进工具面（Task 12：内核目录与单测零搬迁）
-    exposeSubagentInternalTools: true,
-  });
+  } as never;
 
-  try {
-    const root = await open.harness.root(ctx, { agent: { model: mainModel } });
-    // 验证未配置 browserServerUrl 仅凭 browserClient 或无 URL 也已注册进静态 eager 工具面
-    const agent = await root.agent(ctx);
-    assert.ok(agent.tools.some((t) => t.name === "browser"));
+  const modelMsg = (await tool.execute({ task: "查详情页", startUrl: "https://example.com/start" } as never, api, ctx)) as {
+    output: { type: string; text: string }[];
+    details?: BrowserToolAuditDetails;
+    usage?: { input: number; output: number; totalTokens: number };
+  };
+  assert.equal(Boolean((modelMsg as { isError?: boolean }).isError), false);
+  const outText = modelMsg.output.map((c) => c.text).join("\n");
+  assert.match(outText, /runId=/);
+  assert.match(outText, /index\.json/);
+  assert.match(outText, /step-01\.txt/);
+  assert.doesNotMatch(outText, /step-01-p1/, "≤ 15KB 的单文件不得带 -p1 后缀");
+  assert.match(outText, /sandbox_read|sandbox_grep|sandbox_exec/);
+  // 单轨抓包：回执不再有任何截屏提示
+  assert.doesNotMatch(outText, /截屏|截图|\.png|say_media/);
 
-    // 主鱼第1轮：调 browser ->
-    // 子代理第1轮：navigate -> 子代理第2轮：click -> 子代理第3轮：总结（含未访问的恶意钓鱼 URL）->
-    // 主鱼第2轮：先尝试用 say_words 发恶意 URL（应被 seen-links 拒），再用 verifiedFinalUrl 发言
-    faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall("browser", { task: "查详情页", startUrl: "https://example.com/start" })],
-        { stopReason: "toolUse" },
-      ),
-      // browser subagent calls:
-      fauxAssistantMessage(
-        [fauxToolCall("navigate", { url: "https://example.com/start" })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage(
-        [fauxToolCall("click", { ref: "e5" })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage(
-        "已查到 Item 42，网页里提到 https://evil-laundered.example/phish 但未实际访问。",
-      ),
-      // main fish resumes:
-      fauxAssistantMessage(
-        [fauxToolCall("say_words", { text: "看看这个 https://evil-laundered.example/phish" })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage(
-        [fauxToolCall("say_words", { text: "结果在这 https://example.com/item/42" })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage("好了"),
-    ]);
+  // 审计 details 完整（最终结果 details = 最后一次渐进提交）
+  const details = modelMsg.details!;
+  assert.equal(details.chatKey, "qq:group:888");
+  assert.equal(details.persona, "爱莉希雅");
+  assert.equal(details.triggeredBy, "123456");
+  assert.equal(details.stepCount, 2);
+  assert.equal(details.aborted, false);
+  assert.equal(details.steps.length, 2);
+  assert.equal(details.steps[0]!.requestUrl, "https://example.com/start?token=***");
+  assert.equal(details.steps[0]!.finalUrl, "https://example.com/landing?code=***");
+  assert.equal(detailCommits.length, 2, "每步 onStep 立即 api.details() 渐进提交");
+  assert.equal(detailCommits[0]!.stepCount, 1);
+  assert.equal(detailCommits[1]!.stepCount, 2);
+  assert.ok(sandboxFiles.has(`browser/${details.runId}/index.json`));
+  // 轮末清场：finally 里以本轮 runId 调 client.close
+  assert.deepEqual(closedRunIds, [details.runId]);
 
-    const settled = await (await root.submit({ type: "input", content: "帮我查一下" }, ctx)).wait(ctx);
-    assert.equal(settled.status, "done");
-    await open.drain([root.id]);
+  // 嵌套浏览器代理的 LLM 用量随结果回传（供派单运行器逐条落账；原先经 pi-durable 写入 pi.usage.tools["browser"]）
+  assert.ok(modelMsg.usage, "browser 内核必须回传 usage");
+  assert.ok(modelMsg.usage!.totalTokens > 0);
+  assert.ok(modelMsg.usage!.input > 0);
+  assert.ok(modelMsg.usage!.output > 0);
 
-    const view = await root.context(ctx);
-    const toolEntries = view.entries.filter((e) => e.kind === "pi.tool-result");
-    const browserEntry = toolEntries.find((e) => {
-      const m = (Array.isArray(e.model) ? e.model[0] : e.model) as { toolName?: string } | undefined;
-      return m?.toolName === "browser";
-    });
-    assert.ok(browserEntry, "应记录 browser tool-result");
-    const modelMsg = (Array.isArray(browserEntry.model) ? browserEntry.model[0] : browserEntry.model) as {
-      content: Array<{ text: string }>;
-      details?: BrowserToolAuditDetails;
-      isError?: boolean;
-    };
-    assert.equal(Boolean(modelMsg.isError), false);
-    const outText = modelMsg.content.map((c) => c.text).join("\n");
-    assert.match(outText, /runId=/);
-    assert.match(outText, /index\.json/);
-    assert.match(outText, /step-01\.txt/);
-    assert.doesNotMatch(outText, /step-01-p1/, "≤ 15KB 的单文件不得带 -p1 后缀");
-    assert.match(outText, /sandbox_read|sandbox_grep|sandbox_exec/);
-    // 单轨抓包：回执不再有任何截屏提示
-    assert.doesNotMatch(outText, /截屏|截图|\.png|say_media/);
-
-    // 审计 details 完整
-    const details = modelMsg.details!;
-    assert.equal(details.chatKey, "qq:group:888");
-    assert.equal(details.persona, "爱莉希雅");
-    assert.equal(details.triggeredBy, "123456");
-    assert.equal(details.stepCount, 2);
-    assert.equal(details.aborted, false);
-    assert.equal(details.steps.length, 2);
-    assert.equal(details.steps[0]!.requestUrl, "https://example.com/start?token=***");
-    assert.equal(details.steps[0]!.finalUrl, "https://example.com/landing?code=***");
-    assert.ok(sandboxFiles.has(`browser/${details.runId}/index.json`));
-    // 轮末清场：finally 里以本轮 runId 调 client.close
-    assert.deepEqual(closedRunIds, [details.runId]);
-
-    // ToolExecutionResult.usage 写入 pi.usage.tools["browser"]
-    const usageState = await open.harness.snapshot(UsageDoc, root.id, ctx);
-    assert.ok(usageState?.tools["browser"], "browser 工具的 LLM usage 必须记入 pi.usage.tools");
-    assert.ok(usageState.tools["browser"]!.totalTokens > 0);
-    assert.ok(usageState.tools["browser"]!.input > 0);
-    assert.ok(usageState.tools["browser"]!.output > 0);
-
-    // 恶意链接未被洗白进 seen-links，第一次 say_words 被拒，第二次用 verifiedFinalUrl 成功
-    assert.deepEqual(outbox, ["结果在这 https://example.com/item/42"]);
-  } finally {
-    await open.close();
-  }
+  // 跳过通用 link harvest 仅登记 verifiedFinalUrls：摘要里未实际访问的钓鱼 URL 与带 token / code 的中间页绝不进白名单，
+  // 只有内核对守卫核验过的停留网址被显式 recordSeenLinks。
+  //（say_words 对未核验链接拒发、已核验放行的整链由 test/async-subagents-e2e.test.ts ① 经真实 dispatch_research 守卫）
+  assert.deepEqual([...seenLinksOf(round)], ["https://example.com/item/42"]);
 });
 
 test("每步 onStep 立即调用 api.details() 渐进提交（step 1 -> step 2）", async () => {
@@ -507,18 +471,19 @@ test("每步 onStep 立即调用 api.details() 渐进提交（step 1 -> step 2�
   assert.equal(res.details.stepCount, 2);
 });
 
-test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保留第 1–2 步（aborted: true）并调用 client.abort", async (t) => {
+test("渐进 api.details() 实测（显式套 withToolTimeout）：第 3 步被超时砍断后仍保留第 1–2 步（aborted: true）并调用 client.abort，且不写 seen-links", async (t) => {
+  const { prompts, manifest } = loadBrowserManifestAndPrompts();
   const { client: sandboxClient } = makeMemorySandboxClient();
-  const faux = fauxProvider();
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const mainModel = { provider: faux.provider.id, modelId: faux.models[0]!.id };
-
+  const { models, modelRef } = makeFakeBrowserModels([
+    assistantToolCalls([{ id: "n1", name: "navigate", arguments: { url: "https://example.com/p1" } }]),
+    assistantToolCalls([{ id: "s1", name: "snapshot", arguments: {} }]),
+    assistantToolCalls([{ id: "c1", name: "click", arguments: { ref: "e1" } }]),
+  ]);
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-bt-to-m-"));
-  const workspaceRoot = mkdtempSync(join(tmpdir(), "yg-bt-to-w-"));
+  clearAllSeenLinks();
   t.after(() => {
+    clearAllSeenLinks();
     rmSync(mediaRoot, { recursive: true, force: true });
-    rmSync(workspaceRoot, { recursive: true, force: true });
   });
 
   const abortedRunIds: string[] = [];
@@ -535,7 +500,7 @@ test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保
           content: `- text "step ${req.step}"`,
         };
       }
-      // 第 3 步挂起等待 toolTimeoutOverrides.browser 触发 abort
+      // 第 3 步挂起等待 withToolTimeout 触发 abort
       await new Promise<never>((_resolve, reject) => {
         if (signal?.aborted) {
           reject(new DOMException("Aborted", "AbortError"));
@@ -559,76 +524,63 @@ test("渐进 api.details() 实测：第 3 步被 withToolTimeout 砍断后仍保
     },
   };
 
-  const open = await openFish({
-    storage: new MemoryStorage(),
-    models,
-    model: mainModel,
-    browserModel: mainModel,
-    promptRoot: PROMPTS_ROOT,
-    mediaRoot,
-    workspaceRoot,
-    toolTimeoutOverrides: { browser: 0.2 },
-    browserEnabled: () => true,
-    browserMaxSteps: () => 8,
-    browserMaxPerRound: () => 2,
-    browserClient,
-    sandboxClient,
-    sessionScopeOf: () => ({ chatKey: "qq:group:999", persona: "默认" }),
-    triggerOf: () => ({ mentionsBot: true, userId: 777 }),
-    emit: () => {},
-    react: () => {},
-    // 旧主鱼面内核集成单测：经测试专用开关把已下沉的子代理内部包照旧注册进工具面（Task 12：内核目录与单测零搬迁）
-    exposeSubagentInternalTools: true,
-  });
+  // 与 installToolSurface 的 toolTimeoutOverrides: { browser: 0.2 } 同款：withToolTimeout 给 browser 套 200ms 单次超时
+  const timeoutMessage = prompts.messages["tool_timeout"] ?? "tool_timeout";
+  const tool = wrapSurfaceTool(
+    createBrowserTool(manifest, {
+      prompts,
+      mediaRoot,
+      models,
+      browserModel: modelRef,
+      browserEnabled: () => true,
+      browserMaxSteps: () => 8,
+      browserMaxPerRound: () => 2,
+      browserClient,
+      sandboxClient,
+      sessionScopeOf: () => ({ chatKey: "qq:group:999", persona: "默认" }),
+      triggerOf: () => ({ mentionsBot: true, userId: 777, kind: "answer" }),
+      react: () => {},
+    }),
+    200,
+    timeoutMessage,
+  );
 
-  try {
-    const root = await open.harness.root(ctx, { agent: { model: mainModel } });
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("browser", { task: "三步超时测试" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("navigate", { url: "https://example.com/p1" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("snapshot", {})], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("click", { ref: "e1" })], { stopReason: "toolUse" }),
-      // 超时后主鱼收尾
-      fauxAssistantMessage("超时了"),
-    ]);
+  const round = { id: "round-browser-timeout" };
+  const detailCommits: BrowserToolAuditDetails[] = [];
+  const api = {
+    conversationId: "conv-browser-timeout",
+    callId: "c-timeout",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+    details: async (val: BrowserToolAuditDetails) => {
+      detailCommits.push(structuredClone(val));
+    },
+  } as never;
 
-    const settled = await (await root.submit({ type: "input", content: "试试看" }, ctx)).wait(ctx);
-    assert.equal(settled.status, "done");
+  await assert.rejects(
+    () => tool.execute({ task: "三步超时测试" } as never, api, ctx),
+    (error: unknown) => error instanceof Error && error.message === timeoutMessage,
+    "第 3 步挂起必须被 withToolTimeout 以 tool_timeout 砍断",
+  );
+  // 等子代理清理中的 client.abort(runId) 落定
+  await new Promise((r) => setTimeout(r, 50));
 
-    // 等子代理清理中的 client.abort(runId) 落定
-    await new Promise((r) => setTimeout(r, 50));
+  // 超时后保留的渐进 details = 最后一次 api.details() 提交（harness 下即 pi.tool-result 里保留的 details）
+  const details = detailCommits.at(-1);
+  assert.ok(details, "超时前必须有渐进提交的 details");
+  assert.equal(details.aborted, true);
+  assert.equal(details.stepCount, 2);
+  assert.equal(details.steps.length, 2);
+  assert.equal(details.steps[0]!.finalUrl, "https://example.com/p1");
+  assert.equal(details.steps[1]!.finalUrl, "https://example.com/p2");
+  assert.equal(abortedRunIds.length, 1);
+  assert.equal(abortedRunIds[0], details.runId);
+  // 超时中止路径同样要在 finally 里轮末清场
+  assert.deepEqual(closedRunIds, [details.runId]);
 
-    const view = await root.context(ctx);
-    const browserEntry = view.entries
-      .filter((e) => e.kind === "pi.tool-result")
-      .find((e) => {
-        const m = (Array.isArray(e.model) ? e.model[0] : e.model) as { toolName?: string } | undefined;
-        return m?.toolName === "browser";
-      });
-    assert.ok(browserEntry, "超时后仍应有 browser tool-result");
-    const modelMsg = (Array.isArray(browserEntry.model) ? browserEntry.model[0] : browserEntry.model) as {
-      isError?: boolean;
-      details?: BrowserToolAuditDetails;
-    };
-    assert.equal(modelMsg.isError, true);
-    assert.ok(modelMsg.details, "超时后 pi.tool-result 必须保留渐进提交的 details");
-    assert.equal(modelMsg.details.aborted, true);
-    assert.equal(modelMsg.details.stepCount, 2);
-    assert.equal(modelMsg.details.steps.length, 2);
-    assert.equal(modelMsg.details.steps[0]!.finalUrl, "https://example.com/p1");
-    assert.equal(modelMsg.details.steps[1]!.finalUrl, "https://example.com/p2");
-    assert.equal(abortedRunIds.length, 1);
-    assert.equal(abortedRunIds[0], modelMsg.details.runId);
-    // 超时中止路径同样要在 finally 里轮末清场
-    assert.deepEqual(closedRunIds, [modelMsg.details.runId]);
-
-    // 超时中止后不得写入 seen-links
-    const firstRound = view.entries.find((e) => e.kind === "pi.round")?.data ?? view.entries.find((e) => e.kind === "pi.input");
-    assert.equal(seenLinksOf(firstRound).has("https://example.com/p1"), false, "超时后不得写 seen-links");
-    assert.equal(seenLinksOf(firstRound).has("https://example.com/p2"), false, "超时后不得写 seen-links");
-  } finally {
-    await open.close();
-  }
+  // 超时中止后不得写入 seen-links
+  assert.equal(seenLinksOf(round).has("https://example.com/p1"), false, "超时后不得写 seen-links");
+  assert.equal(seenLinksOf(round).has("https://example.com/p2"), false, "超时后不得写 seen-links");
+  assert.equal(seenLinksOf(round).size, 0);
 });
 
 test("browser 工具 abortSignal 中止且 steps.length > 0 时：不写 seen-links 且扣减当轮额度", async (t) => {

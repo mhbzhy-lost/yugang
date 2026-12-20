@@ -714,7 +714,7 @@ test("4. 能力降级：微信与 QQ 会话内模型误调已停用的 react 均
     stack.wechat.pushInbound([wxInbound(WX_MARKER)]);
     await until(() => stack.wechat.sentMessages().length >= 1 && (stack.qq.calls["sendGroup"]?.length ?? 0) >= 1);
 
-    // 两平台：react 已进 DISABLED_TOOL_PACKAGES（2026-12-16 工具面瘦身），模型误调以工具错误返回，轮次照常结束并改口 say_words
+    // 两平台：react 工具包已删除（2026-12-16 工具面瘦身下线、2026-12-21 清理），模型误调以工具错误返回，轮次照常结束并改口 say_words
     for (const [label, chatKey] of [["微信", WX_PRIVATE], ["QQ", QQ_GROUP]] as const) {
       const conv = await stack.conversation(chatKey);
       const view = await conv.context(ctx);

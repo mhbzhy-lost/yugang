@@ -7,6 +7,7 @@
  *    （`{ remove: [...groupOnlyRegs] }`），私聊只留 10 个共用工具 + config = 11 个
  *    （2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给主人私聊，移出本集合）。
  *    screenshot_messages（2026-12-19 Phase 2 消息截图）按宿主是否注入渲染服务按需注册，注册时群聊 15 个。
+ *    （2026-12-21 清理：dispatch_repo 工具包与 repo 子代理内核已整目录删除，不再是「停用包」。）
  *
  * 主鱼工具面是全静态 eager（无 deferred / tool_search / tool_catalog）：每个会话能看到的工具
  * 完全由建会话时落盘的 `AgentDoc.tools` 决定，启动对齐与私聊 `/new` 也都复用同一口径。
@@ -17,9 +18,9 @@ import { isPrivateChatKey } from "../channel/address.ts";
 /**
  * 主人专属工具集合：配有主人才注册，入口同步核 isTriggeredByMaster。
  *  - restart 已并入 config（action=restart），随 config 走「主人 + 私聊」双闸；
- *  - dispatch_repo 已停用（loader 的 DISABLED_TOOL_PACKAGES）；
  *  - dispatch_meme_ingest 不在此列：配了主人或 gifAutoCollect 开启时全员可见，由入口双态硬闸（fromInbox / 非本轮动图必须主人）管控。
- * 旧 read / grep / write / tree / meme_add / meme_import 已下沉为子代理内核（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES），不再是主鱼工具。
+ * 旧 read / grep / write / tree / meme_add / meme_import 已下沉为子代理内核（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES），不再是主鱼工具；
+ * react / restart / dispatch_repo 等历史停用包已于 2026-12-21 删除（主人贴表情由宿主协议层直接调用 FishOptions.react）。
  */
 export const MASTER_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "config",

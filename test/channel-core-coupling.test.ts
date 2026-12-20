@@ -17,10 +17,8 @@ import { fileURLToPath } from "node:url";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { buildShardRecallScope } from "../src/memory/scope.ts";
 import { renderMemoryTranscriptFromView } from "../src/compact.ts";
-import { createReactTool } from "../src/tools/react/tool.ts";
 import { createConfigTool } from "../src/tools/config/tool.ts";
 import { createWriteTool } from "../src/tools/write/tool.ts";
-import { createRestartTool } from "../src/tools/restart/tool.ts";
 import { createReadTool } from "../src/tools/read/tool.ts";
 import { createGrepTool } from "../src/tools/grep/tool.ts";
 import { createTreeTool } from "../src/tools/tree/tool.ts";
@@ -33,27 +31,15 @@ import { drawCommandAllowed } from "../src/commands/draw.ts";
 import { InboundVideoStore } from "../src/media/inbound-video.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
-import { DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
-import type { AdapterCapabilities } from "../src/channel/types.ts";
+import { SUBAGENT_INTERNAL_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
 
 const ctx = { span: () => ({}) } as never;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
-const WECHAT_CAPABILITIES: AdapterCapabilities = {
-  groupChat: false,
-  privateChat: true,
-  react: false,
-  quote: false,
-  mention: false,
-  image: true,
-  voice: true,
-  video: false,
-  groupMembers: false,
-  poke: false,
-  forward: false,
-};
+/** 2026-12-21 整目录删除的 8 个历史停用包（restart 已并入 config(action=restart)，react 由宿主协议层直接调用）。 */
+const DELETED_TOOL_PACKAGES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "react", "restart"];
 
 function loadMergedManifests() {
   const prompts = loadPrompts(PROMPTS);
@@ -105,45 +91,6 @@ test("记忆主体对齐：shard 召回与抽取按平台派生主体 id", () =>
   assert.deepEqual(qqNameFallback.subjects, [{ subject: "name:游客", name: "游客" }], "QQ 非数字 id 保留 name: 兜底");
 });
 
-test("能力显式拒绝：react 在 capabilities.react=false 时返回 platform_unsupported_react 且不调用宿主 react", async () => {
-  const { prompts, manifests } = loadMergedManifests();
-  let reactCalls = 0;
-  const deps = {
-    prompts,
-    mediaRoot: mkdtempSync(join(tmpdir(), "yg-react-")),
-    masters: { wechat: "wx_master" } as const,
-    triggerOf: () => ({ mentionsBot: true, messageId: "1", quoteIds: new Set(["1"]), userId: "wx_master" }),
-    capabilitiesOf: () => WECHAT_CAPABILITIES,
-    react: () => {
-      reactCalls += 1;
-    },
-  };
-  const react = createReactTool(manifests.get("react")!, deps as never);
-  assert.ok(react, "react 工具本身照常注册");
-  const unsupported = prompts.messages["platform_unsupported_react"] ?? "";
-  assert.ok(unsupported.length > 0, "文案键必须定义在 prompt/messages.md");
-  await assert.rejects(
-    () => react.execute({ emoji: "124" } as never, masterApi("conv-wechat"), ctx),
-    (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.equal(error.message, unsupported, "错误文案 = messages[\"platform_unsupported_react\"]");
-      return true;
-    },
-  );
-  assert.equal(reactCalls, 0, "能力为 false 时绝不调用宿主 react");
-
-  // 能力为 true（或未声明）时照常委托
-  const enabled = createReactTool(manifests.get("react")!, {
-    ...deps,
-    capabilitiesOf: () => ({ ...WECHAT_CAPABILITIES, react: true }),
-  } as never)!;
-  await enabled.execute({ emoji: "124" } as never, masterApi("conv-qq"), ctx);
-  assert.equal(reactCalls, 1);
-  const undeclared = createReactTool(manifests.get("react")!, { ...deps, capabilitiesOf: undefined } as never)!;
-  await undeclared.execute({ emoji: "125" } as never, masterApi("conv-qq"), ctx);
-  assert.equal(reactCalls, 2, "未声明能力的会话保持既有行为");
-});
-
 test("多平台主人闸：只配微信主人时全部主人工具照常注册", () => {
   const { prompts, manifests } = loadMergedManifests();
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-master-"));
@@ -160,7 +107,6 @@ test("多平台主人闸：只配微信主人时全部主人工具照常注册",
     ["tree", createTreeTool],
     ["config", createConfigTool],
     ["grep", createGrepTool],
-    ["restart", createRestartTool],
     ["read", createReadTool],
     ["meme_import", createMemeImportTool],
     ["meme_add", createMemeAddTool],
@@ -174,7 +120,7 @@ test("多平台主人闸：只配微信主人时全部主人工具照常注册",
   assert.equal(createWatchTool(manifests.get("watch")!, none as never), undefined);
 });
 
-test("多平台主人闸：config / write / restart 对微信主人私聊放行，跨平台冒用与非主人拒绝", async () => {
+test("多平台主人闸：config / write 对微信主人私聊放行，跨平台冒用与非主人拒绝（restart 的双闸由下方 config(action=restart) 用例覆盖）", async () => {
   const { prompts, manifests } = loadMergedManifests();
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-gate-"));
   const modelsPath = join(mediaRoot, "models.json");
@@ -209,7 +155,6 @@ test("多平台主人闸：config / write / restart 对微信主人私聊放行�
   for (const [create, manifest, action] of [
     [createConfigTool, "config", { action: "read" }],
     [createWriteTool, "write", { path: "x.txt", content: "x" }],
-    [createRestartTool, "restart", {}],
     [createReadTool, "read", { path: "package.json" }],
     [createWatchTool, "watch", { action: "list" }],
   ] as const) {
@@ -217,13 +162,11 @@ test("多平台主人闸：config / write / restart 对微信主人私聊放行�
     await assert.rejects(() => tool.execute(action as never, masterApi("conv-impersonate"), ctx), locked, `${manifest} 拒绝 QQ 主人号冒用微信会话`);
   }
 
-  // 拒绝：微信群聊——config 连主人也拒（只认主人私聊）；write / restart / watch 对非主人触发拒绝
+  // 拒绝：微信群聊——config 连主人也拒（只认主人私聊）；write / watch 对非主人触发拒绝
   const configGroup = createConfigTool(manifests.get("config")!, depsFor("wechat:group:room_1", "wx_master") as never)!;
   await assert.rejects(() => configGroup.execute({ action: "read" } as never, masterApi("conv-wx-group"), ctx), locked);
   const writeStranger = createWriteTool(manifests.get("write")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
   await assert.rejects(() => writeStranger.execute({ path: "x.txt", content: "x" } as never, masterApi("conv-wx-group"), ctx), locked);
-  const restartStranger = createRestartTool(manifests.get("restart")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
-  await assert.rejects(() => restartStranger.execute({} as never, masterApi("conv-wx-group"), ctx), locked);
   const watchStranger = createWatchTool(manifests.get("watch")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
   await assert.rejects(() => watchStranger.execute({ action: "list" } as never, masterApi("conv-wx-group"), ctx), locked);
 });
@@ -303,19 +246,17 @@ test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触�
   assert.equal(exits, 1, "延迟退出恰好经过一次 onRestartExit(0)");
   assert.equal(existsSync(repoNotice), false, "延迟退出后仓库 var/ 仍干净");
 
-  // 宿主重启回执 restart_done 迁入中心 prompt/messages.md 且不退化；restart 包不再持有 messages.json（避免 47 包全量合并撞车）
+  // 宿主重启回执 restart_done 迁入中心 prompt/messages.md 且不退化；独立 restart 工具包已整目录删除（2026-12-21）
   assert.equal(prompts.messages["restart_done"], "重启完成，配置已生效。");
-  assert.equal(existsSync(join(TOOL_ROOT, "restart", "messages.json")), false);
-  assert.equal(manifests.get("restart")!.messages["restart_done"], undefined);
+  assert.equal(existsSync(join(TOOL_ROOT, "restart")), false, "src/tools/restart/ 已删除");
+  assert.equal(manifests.has("restart"), false, "manifest 扫描不得再出现 restart");
 
-  // 停用 / 内部包集合口径
-  assert.equal(DISABLED_TOOL_PACKAGES.has("restart"), true);
-  assert.equal(DISABLED_TOOL_PACKAGES.has("dispatch_repo"), true);
-  assert.equal(DISABLED_TOOL_PACKAGES.has("react"), true);
+  // 内部包集合口径 + 历史停用包已删除
   assert.equal(SUBAGENT_INTERNAL_TOOL_PACKAGES.has("slang_lookup"), true);
-  // 停用的 restart 旧包只剩薄委托：仍按主人闸拒绝非主人
-  const legacy = createRestartTool(manifests.get("restart")!, depsFor("wechat:private:wx_master", "wx_other") as never)!;
-  await assert.rejects(() => legacy.execute({} as never, masterApi("conv-wx"), ctx), locked, "restart 旧包薄委托仍核主人");
+  for (const name of DELETED_TOOL_PACKAGES) {
+    assert.equal(existsSync(join(TOOL_ROOT, name)), false, `src/tools/${name}/ 已整目录删除`);
+    assert.equal(manifests.has(name), false, `${name} 不得再出现在 manifest 扫描里`);
+  }
 });
 
 test("config(action=restart) 拒绝混带改配参数（F-33f14c686544）：任一其它属性有值 → config_restart_alone，绝不静默丢弃并重启", async (t) => {

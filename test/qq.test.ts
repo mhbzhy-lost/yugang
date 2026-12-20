@@ -135,7 +135,7 @@ test("react 已停用：主鱼工具面不挂载 react，模型误调只得到�
       agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
     });
     const agent = await root.agent(ctx);
-    assert.ok(!agent.tools.some((t) => t.name === "react"), "react 已进 DISABLED_TOOL_PACKAGES，不得出现在主鱼工具面");
+    assert.ok(!agent.tools.some((t) => t.name === "react"), "react 工具包已删除（2026-12-21），不得出现在主鱼工具面");
     assert.ok(!agent.deferred.some((t) => t.name === "react"), "也不得在 deferred 中");
 
     faux.setResponses([

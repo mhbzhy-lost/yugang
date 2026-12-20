@@ -53,6 +53,8 @@ const PRIVATE_TOOL_NAMES = [
 ];
 /** 群聊专属 5 个（集合事实源）：私聊建会话时按已注册对象静态剔除（dispatch_meme_ingest 已于 2026-12-17 Wave 0 移出，私聊可见）。 */
 const GROUP_ONLY_TOOL_NAME_LIST = ["dispatch_research", "dispatch_sandbox", "remind", "screenshot_messages", "watch"];
+/** 2026-12-21 整目录删除的 8 个历史停用包：任何会话的工具面都不得再出现。 */
+const DELETED_TOOL_NAMES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "react", "restart"];
 /** 未注入 renderQqScreenshot 时 screenshot_messages 未注册，私聊实际落盘的 remove 只有这 4 个。 */
 const PRIVATE_REMOVE_DEFAULT = ["dispatch_research", "dispatch_sandbox", "remind", "watch"];
 
@@ -118,14 +120,14 @@ async function deferredNamesOf(conversation: Conversation): Promise<string[]> {
 
 function assertGroupToolNames(names: readonly string[], label: string) {
   assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES, `${label}：群聊工具面必须恰好是 14 个（10 共用 + 4 群聊专属）`);
-  for (const name of ["config", "react", "restart", "slang_lookup", "bili_video", "dispatch_eh", "dispatch_repo", "tool_search"]) {
+  for (const name of ["config", "slang_lookup", "tool_search", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：群聊工具面不得含 ${name}`);
   }
 }
 
 function assertGroupToolNamesWithScreenshot(names: readonly string[], label: string) {
   assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES_WITH_SCREENSHOT, `${label}：注入截图服务后群聊工具面必须恰好是 15 个（14 + screenshot_messages）`);
-  for (const name of ["config", "react", "restart", "slang_lookup", "bili_video", "dispatch_eh", "dispatch_repo", "tool_search"]) {
+  for (const name of ["config", "slang_lookup", "tool_search", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：群聊工具面不得含 ${name}`);
   }
 }
@@ -133,7 +135,7 @@ function assertGroupToolNamesWithScreenshot(names: readonly string[], label: str
 function assertPrivateToolNames(names: readonly string[], label: string) {
   assert.deepEqual([...names].sort(), PRIVATE_TOOL_NAMES, `${label}：私聊工具面必须恰好是 11 个（10 共用 + config）`);
   assert.ok(names.includes("dispatch_meme_ingest"), `${label}：dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放`);
-  for (const name of [...GROUP_ONLY_TOOL_NAME_LIST, "react", "restart", "slang_lookup", "bili_video", "dispatch_eh", "dispatch_repo"]) {
+  for (const name of [...GROUP_ONLY_TOOL_NAME_LIST, "slang_lookup", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：私聊工具面不得含 ${name}`);
   }
 }

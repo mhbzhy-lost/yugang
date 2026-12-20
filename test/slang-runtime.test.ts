@@ -11,6 +11,9 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { LiveDoc, MemoryStorage } from "@earendil-works/pi-durable";
+import type { FishBase } from "../src/fish/base.ts";
+import type { SlangLookupResult, SlangQueryInput } from "../src/slang/types.ts";
+import type { ToolPackageDeps } from "../src/tools/types.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = join(ROOT, "prompt");
@@ -72,6 +75,10 @@ const { loadPrompts } = await import("../src/prompt/index.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
 const { createConfigTool } = await import("../src/tools/config/tool.ts");
+const { installToolSurface } = await import("../src/fish/tool-surface.ts");
+const { createSlangLookupTool } = await import("../src/tools/slang_lookup/tool.ts");
+const { createSearchTool } = await import("../src/tools/search/tool.ts");
+const { DEFAULT_LIMITS } = await import("../src/egress/policy.ts");
 const { SlangStore } = await import("../src/slang/store.ts");
 const { retrieveSlang } = await import("../src/slang/retrieve.ts");
 const { createSlangFeedbackTracker } = await import("../src/slang/feedback.ts");
@@ -135,42 +142,69 @@ class FakeClock {
   }
 }
 
-test("1. openFish 透传 slang 回调与开关，且 system prompt 不含动态 slang section", async () => {
+/** 子代理视图文案：中心 + 全部工具包 tool-messages（slang_lookup / search 的专属回执只住在各自 messages.json）。 */
+function loadMergedPrompts() {
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  return { prompts, manifests };
+}
+
+/** 直测内核用的最小 api：LiveDoc 快照给出本轮轮标识（slang_lookup 的同会话同轮配额与缺口归一都按它）。 */
+function makeKernelApi(conversationId: string, round: unknown) {
+  return {
+    conversationId,
+    callId: `call-${Math.random().toString(36).slice(2, 8)}`,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+  } as never;
+}
+
+test("1. FishOptions → ToolPackageDeps 透传 slang 回调与开关（调研子代理内核据此装配），主鱼面零 slang 且 system prompt 不含动态 slang section", async () => {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
 
-  const lookupCalls: unknown[] = [];
+  const lookupCalls: SlangQueryInput[] = [];
   const gapEvents: unknown[] = [];
   const searchEvents: unknown[] = [];
   let enabledFlag = true;
-
-  const fish = await openFish({
+  const slangEnabled = (): boolean => enabledFlag;
+  const slangLookup = async (input: SlangQueryInput): Promise<SlangLookupResult> => {
+    lookupCalls.push(input);
+    return {
+      hits: [],
+      matchLevel: "none",
+      bridgeMatched: false,
+      suggestedSearchQueries: ["测试 什么梗"],
+      degraded: false,
+    };
+  };
+  const onSlangLookupGap = (event: unknown): void => {
+    gapEvents.push(event);
+  };
+  const onSearchSuccess = (event: unknown): void => {
+    searchEvents.push(event);
+  };
+  const mediaRoot = mkdtempSync(join(WORK, "m1-"));
+  const workspaceRoot = mkdtempSync(join(WORK, "w1-"));
+  const options = {
     storage: new MemoryStorage(),
     models,
     model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
     promptRoot: PROMPTS,
-    mediaRoot: mkdtempSync(join(WORK, "m1-")),
-    workspaceRoot: mkdtempSync(join(WORK, "w1-")),
+    mediaRoot,
+    workspaceRoot,
     emit: () => {},
     react: () => {},
-    slangEnabled: () => enabledFlag,
-    slangLookup: async (input) => {
-      lookupCalls.push(input);
-      return {
-        hits: [],
-        matchLevel: "none",
-        bridgeMatched: false,
-        suggestedSearchQueries: ["测试 什么梗"],
-        degraded: false,
-      };
-    },
-    onSlangLookupGap: (event) => gapEvents.push(event),
-    onSearchSuccess: (event) => searchEvents.push(event),
-    // slang_lookup 已下沉为子代理内部包：本用例直测其行为，走测试开关把它挂进子代理视图
-    exposeSubagentInternalTools: true,
-  });
+    slangEnabled,
+    slangLookup,
+    onSlangLookupGap,
+    onSearchSuccess,
+  };
 
+  // 真实 openFish：slang_lookup 已下沉为子代理内部包（2026-12-21 起 exposeSubagentInternalTools 测试开关已删除），
+  // 主鱼工具面零 slang、全静态 eager，system prompt 也不得注入动态 slang section
+  const fish = await openFish(options);
   try {
     const root = await fish.harness.root(ctx);
     const agent = await root.agent(ctx);
@@ -179,32 +213,49 @@ test("1. openFish 透传 slang 回调与开关，且 system prompt 不含动态 
       !sectionKeys.some((k) => k.toLowerCase().includes("slang")),
       `system prompt 不得注入动态 slang section，实际 sections: ${JSON.stringify(sectionKeys)}`,
     );
-    const slangTool = agent.tools.find((t) => t.name === "slang_lookup");
-    assert.ok(slangTool, "子代理视图中 slang_lookup 必须静态注册（主鱼工具面已不挂载）");
+    assert.ok(!agent.tools.some((t) => t.name === "slang_lookup"), "slang_lookup 是子代理内核，不得回到主鱼工具面（也没有测试开关能挂回去）");
     assert.deepEqual(agent.deferred, [], "全静态 eager：不得有任何 deferred 工具");
-
-    const api = {
-      conversationId: root.id,
-      callId: "call-1",
-      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ r: 1 }] } } : undefined),
-    } as never;
-
-    await slangTool.execute({ query: "测试梗" } as never, api, ctx);
-    assert.equal(lookupCalls.length, 1);
-    assert.equal(gapEvents.length, 1);
-
-    enabledFlag = false;
-    await assert.rejects(
-      () => slangTool.execute({ query: "测试梗" } as never, api, ctx),
-      (err: unknown) => err instanceof Error && err.message === fish.prompts.messages["slang_disabled"],
-    );
-    assert.equal(searchEvents.length, 0);
   } finally {
     await fish.close();
   }
+
+  // 透传链路：FishOptions.slang* → installToolSurface 的 ToolPackageDeps（dispatch_research 的调研子代理内核从这份 deps 现读）
+  const prompts = loadPrompts(PROMPTS);
+  const { deps } = await installToolSurface({
+    options,
+    models,
+    now: () => 0,
+    mediaRoot,
+    workspaceRoot,
+    limits: { ...DEFAULT_LIMITS, mediaRoot },
+    prompts,
+    ctx,
+    memoryKeyByConversation: new Map(),
+    personaByConversation: new Map(),
+  } as FishBase);
+  assert.equal(deps.slangEnabled, slangEnabled, "slangEnabled 必须原样透传");
+  assert.equal(deps.slangLookup, slangLookup, "slangLookup 必须原样透传");
+  assert.equal(deps.onSlangLookupGap, onSlangLookupGap, "onSlangLookupGap 必须原样透传");
+  assert.equal(deps.onSearchSuccess, onSearchSuccess, "onSearchSuccess 必须原样透传");
+
+  // 内核直测（factory 实例化 + 子代理视图文案）：回调与开关经 deps 接进 slang_lookup 内核
+  const merged = loadMergedPrompts();
+  const slangTool = createSlangLookupTool(merged.manifests.get("slang_lookup")!, { ...deps, prompts: merged.prompts } as ToolPackageDeps);
+  const api = makeKernelApi("conv-slang-1", { r: 1 });
+
+  await slangTool.execute({ query: "测试梗" } as never, api, ctx);
+  assert.equal(lookupCalls.length, 1);
+  assert.equal(gapEvents.length, 1);
+
+  enabledFlag = false;
+  await assert.rejects(
+    () => slangTool.execute({ query: "测试梗" } as never, api, ctx),
+    (err: unknown) => err instanceof Error && err.message === merged.prompts.messages["slang_disabled"],
+  );
+  assert.equal(searchEvents.length, 0);
 });
 
-test("2. C5 坏库容错：tryOpenSlangStore 遇损坏文件打告警返回 undefined，openFish 降级照常启动且执行期报 slang_unavailable", async () => {
+test("2. C5 坏库容错：tryOpenSlangStore 遇损坏文件打告警返回 undefined，openFish 降级照常启动且 slang_lookup 内核执行期报 slang_unavailable", async () => {
   const corruptDb = join(WORK, "corrupt-slang.db");
   writeFileSync(corruptDb, Buffer.from("not-a-valid-sqlite-database-random-garbage-bytes-0123456789"));
 
@@ -218,6 +269,7 @@ test("2. C5 坏库容错：tryOpenSlangStore 遇损坏文件打告警返回 unde
   const models = createModels();
   models.setProvider(faux.provider);
 
+  // store 为 undefined 时不传 slangLookup / onSlangLookupGap / onSearchSuccess：鱼照常启动，主鱼工具面零 slang
   const fish = await openFish({
     storage: new MemoryStorage(),
     models,
@@ -228,22 +280,19 @@ test("2. C5 坏库容错：tryOpenSlangStore 遇损坏文件打告警返回 unde
     emit: () => {},
     react: () => {},
     slangEnabled: () => true,
-    exposeSubagentInternalTools: true,
-    // store 为 undefined 时不传 slangLookup / onSlangLookupGap / onSearchSuccess
   });
-
   try {
     const root = await fish.harness.root(ctx);
     const agent = await root.agent(ctx);
-    const slangTool = agent.tools.find((t) => t.name === "slang_lookup");
-    assert.ok(slangTool, "降级态子代理视图仍静态注册 slang_lookup");
+    assert.ok(!agent.tools.some((t) => t.name === "slang_lookup"), "slang_lookup 是子代理内核，降级态也不得回到主鱼工具面");
 
-    const api = {
-      conversationId: root.id,
-      callId: "call-degraded",
-      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ r: 1 }] } } : undefined),
-    } as never;
-
+    // 降级态内核直测（factory 实例化 + 子代理视图文案）：缺 slangLookup 时执行期回中心视图的中文 slang_unavailable
+    const merged = loadMergedPrompts();
+    const slangTool = createSlangLookupTool(merged.manifests.get("slang_lookup")!, {
+      ...merged,
+      slangEnabled: () => true,
+    } as ToolPackageDeps);
+    const api = makeKernelApi("conv-degraded", { r: 1 });
     await assert.rejects(
       () => slangTool.execute({ query: "哈基米" } as never, api, ctx),
       (err: unknown) => err instanceof Error && err.message === fish.prompts.messages["slang_unavailable"],
@@ -253,11 +302,11 @@ test("2. C5 坏库容错：tryOpenSlangStore 遇损坏文件打告警返回 unde
   }
 });
 
-test("2b. 生产态 slang_unavailable 文案（F-7a56249313d7）：不传 exposeSubagentInternalTools 时中心视图也拿得到中文文案，不退化为裸 key", async () => {
+test("2b. 生产态 slang_unavailable 文案（F-7a56249313d7）：中心视图拿得到中文文案，不退化为裸 key", async () => {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
-  // 生产配置：零 exposeSubagentInternalTools（内部包的 tool-messages 不并入中心视图）
+  // 生产配置：内部包的 tool-messages 不并入中心视图（没有任何测试开关能把内部包挂回主鱼面）
   const fish = await openFish({
     storage: new MemoryStorage(),
     models,
@@ -274,11 +323,11 @@ test("2b. 生产态 slang_unavailable 文案（F-7a56249313d7）：不传 expose
     assert.equal(typeof text, "string", "生产态中心视图必须定义 slang_unavailable");
     assert.ok((text ?? "").length > 0 && text !== "slang_unavailable", `不得退化为裸 key：${text}`);
     assert.match(text!, /热梗百科/);
-    // 中心 prompt/messages.md 是唯一来源：内部包 messages.json 不得再定义同名 key（否则 47 包 mergeToolMessages 撞车拒启）
+    // 中心 prompt/messages.md 是唯一来源：内部包 messages.json 不得再定义同名 key（否则 40 包 mergeToolMessages 撞车拒启）
     const manifests = loadToolManifests(join(TOOL_ROOT), { memeTags: fish.prompts.memeTags });
     assert.equal("slang_unavailable" in (manifests.get("slang_lookup")!.messages as Record<string, string>), false, "slang_lookup/messages.json 不得再定义 slang_unavailable");
     const merged: Record<string, string> = {};
-    assert.doesNotThrow(() => mergeToolMessages(manifests, merged), "47 包全量 mergeToolMessages 零冲突");
+    assert.doesNotThrow(() => mergeToolMessages(manifests, merged), "40 包全量 mergeToolMessages 零冲突");
     assert.equal(merged["slang_unavailable"], undefined, "工具包视图里没有 slang_unavailable（它住中心）");
     // 生产态 slang_lookup 内核缺 deps.slangLookup 时，经中心视图现读的也是中文文案
     const { createSlangLookupTool } = await import("../src/tools/slang_lookup/tool.ts");
@@ -463,16 +512,24 @@ test("4. S4 config 工具对 embedding 只读展示且禁止 models_switch 覆�
   assert.equal(readFileSync(modelsPath, "utf8"), before, "models_switch 拒绝 embedding 后磁盘配置必须逐字节不变");
 });
 
-test("5. 端到端闭环：slang_lookup 未命中 → search 查证 → miss_log 落库 → runSlangSync 入库 → 再次 slang_lookup 命中 high", async () => {
+test("5. 端到端闭环（内核直测）：slang_lookup 未命中 → search 查证 → miss_log 落库 → runSlangSync 入库 → 再次 slang_lookup 命中 high", async () => {
   const dbPath = join(WORK, "e2e-slang.db");
   const store = new SlangStore(dbPath);
   const feedback = createSlangFeedbackTracker(store);
-  const faux = fauxProvider();
-  const models = createModels();
-  models.setProvider(faux.provider);
-
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = (async () =>
+  // 子代理视图文案 + 内核 factory 直测：slang_lookup / search 都是调研子代理的内部工具（2026-12-21 起没有测试开关能把它们挂回主鱼面），
+  // 这里按 dispatch_research 内部的同一组 deps 接线，同一 mock api = 同会话同轮（缺口事件与 search 成功按它归一）
+  const { prompts, manifests } = loadMergedPrompts();
+  const deps: ToolPackageDeps = {
+    prompts,
+    mediaRoot: WORK,
+    react: () => {},
+    searchKey: "test-deepseek-key",
+    slangEnabled: () => true,
+    slangLookup: (input, signal) => retrieveSlang(store, undefined, input, { signal }),
+    onSlangLookupGap: (event) => feedback.recordLookupGap(event),
+    onSearchSuccess: (event) => feedback.onSearchSuccess(event),
+  };
+  const searchFetch = (async () =>
     new Response(
       JSON.stringify({
         results: [
@@ -486,40 +543,15 @@ test("5. 端到端闭环：slang_lookup 未命中 → search 查证 → miss_log
       }),
       { status: 200, headers: { "content-type": "application/json" } },
     )) as typeof fetch;
-
-  const fish = await openFish({
-    storage: new MemoryStorage(),
-    models,
-    model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
-    promptRoot: PROMPTS,
-    mediaRoot: mkdtempSync(join(WORK, "m5-")),
-    workspaceRoot: mkdtempSync(join(WORK, "w5-")),
-    searchKey: "test-deepseek-key",
-    emit: () => {},
-    react: () => {},
-    slangEnabled: () => true,
-    slangLookup: (input, signal) => retrieveSlang(store, undefined, input, { signal }),
-    onSlangLookupGap: (event) => feedback.recordLookupGap(event),
-    onSearchSuccess: (event) => feedback.onSearchSuccess(event),
-    // 旧主鱼面内核集成单测：经测试专用开关把已下沉的子代理内部包照旧注册进工具面（Task 12：内核目录与单测零搬迁）
-    exposeSubagentInternalTools: true,
-  });
+  const slangTool = createSlangLookupTool(manifests.get("slang_lookup")!, deps);
+  const searchTool = createSearchTool(manifests.get("search")!, deps, { fetch: searchFetch });
 
   try {
-    const conv = await fish.group("qq:group:999");
-
-    // Round 1: slang_lookup 与 search 都是静态 eager 工具（测试开关 exposeSubagentInternalTools），先查 slang_lookup 未命中，再调 search
-    faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall("slang_lookup", { entities: ["金正恩"], clues: ["升温"], query: "金正恩 升温" })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage([fauxToolCall("search", { query: "金正恩 升温 什么梗" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("查到了，原来是太阳梗"),
-    ]);
-
-    const r1 = await (await conv.submit({ type: "input", content: "金正恩访华 华北普遍升温 啥意思" }, ctx)).wait(ctx);
-    assert.equal(r1.status, "done");
+    // Round 1: slang_lookup 与 search 都是静态 eager 内核（同一轮标识），先查 slang_lookup 未命中，再调 search
+    const api1 = makeKernelApi("qq:group:999", { id: "e2e-r1" });
+    const miss = await slangTool.execute({ entities: ["金正恩"], clues: ["升温"], query: "金正恩 升温" } as never, api1, ctx);
+    assert.doesNotMatch(JSON.stringify(miss), /置信度：high/, "首轮本地百科尚未收录");
+    await searchTool.execute({ query: "金正恩 升温 什么梗" } as never, api1, ctx);
 
     const pending = store.listPendingMisses(10);
     assert.equal(pending.length, 1, "同会话同轮 gap + search 成功应写入 1 条 pending miss_log");
@@ -545,7 +577,7 @@ test("5. 端到端闭环：slang_lookup 未命中 → search 查证 → miss_log
             },
           ],
         }),
-      promptTemplate: fish.prompts.slangExtract,
+      promptTemplate: prompts.slangExtract,
       hotlistSources: [],
       maxMissPerSync: 20,
     });
@@ -553,25 +585,12 @@ test("5. 端到端闭环：slang_lookup 未命中 → search 查证 → miss_log
     assert.equal(store.listPendingMisses(10).length, 0);
 
     // Round 2: 再次调用 slang_lookup，应直接本地 high 命中
-    faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall("slang_lookup", { entities: ["金正恩"], clues: ["升温"], query: "金正恩 升温" })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage("现在本地百科直接能接住了"),
-    ]);
-
-    const r2 = await (await conv.submit({ type: "input", content: "又看到金正恩和华北升温拼图" }, ctx)).wait(ctx);
-    assert.equal(r2.status, "done");
-
-    const view = await conv.context(ctx);
-    const toolResults = view.entries.filter((e) => e.kind === "pi.tool-result");
-    const lastToolResultText = JSON.stringify(toolResults.at(-1)?.model ?? "");
-    assert.match(lastToolResultText, /置信度：high/);
-    assert.match(lastToolResultText, /朝鲜太阳梗/);
+    const api2 = makeKernelApi("qq:group:999", { id: "e2e-r2" });
+    const hit = await slangTool.execute({ entities: ["金正恩"], clues: ["升温"], query: "金正恩 升温" } as never, api2, ctx);
+    const hitText = (hit as { output: { type: string; text?: string }[] }).output.map((item) => item.text ?? "").join("\n");
+    assert.match(hitText, /置信度：high/);
+    assert.match(hitText, /朝鲜太阳梗/);
   } finally {
-    globalThis.fetch = origFetch;
-    await fish.close();
     store.close();
   }
 });

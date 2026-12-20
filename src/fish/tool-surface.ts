@@ -176,7 +176,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
           researchChainOf: chainRefsOf(options.subagentChainOf, "research"),
           ehChainOf: chainRefsOf(options.subagentChainOf, "eh"),
           sandboxChainOf: chainRefsOf(options.subagentChainOf, "sandbox"),
-          repoChainOf: chainRefsOf(options.subagentChainOf, "repo"),
           // Meme Manager（表情入库）走通用 worker 角色链：与 main 完全解耦，绝不以 main 作隐式回退
           memeChainOf: chainRefsOf(options.subagentChainOf, "worker"),
         }
@@ -193,11 +192,8 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.onResearchJobSettled ? { onResearchJobSettled: options.onResearchJobSettled } : {}),
     ...(options.onEhJobSettled ? { onEhJobSettled: options.onEhJobSettled } : {}),
     ...(options.onSandboxJobSettled ? { onSandboxJobSettled: options.onSandboxJobSettled } : {}),
-    ...(options.onRepoJobSettled ? { onRepoJobSettled: options.onRepoJobSettled } : {}),
     ...(options.onMemeIngestJobSettled ? { onMemeIngestJobSettled: options.onMemeIngestJobSettled } : {}),
-    // 测试专用：旧主鱼面内核集成单测要求内部包也进工具面（生产永不设置）
-    ...(options.exposeSubagentInternalTools ? { exposeSubagentInternalTools: true } : {}),
-    // 宿主侧 react 回调保留给停用的 react 包与协议层直接调用（主鱼已不挂载 react，2026-12-16 工具面瘦身）
+    // 宿主侧 react 回调只给协议层直接调用（主鱼已不挂载 react 工具，2026-12-16 工具面瘦身；工具包已于 2026-12-21 删除）
     react: options.react,
   };
   const surface = await loadToolSurface(packageDeps);
@@ -251,20 +247,30 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const toolTimeoutMessage = prompts.messages["tool_timeout"] ?? "tool_timeout";
   const tools: readonly ToolRegistration[] = surface.tools.map((tool) => {
     const override = options.toolTimeoutOverrides?.[tool.name];
-    const wrapped = withToolTimeout(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
-    // 安全红线（skipsSeenLinkHarvest）：dispatch_* / job_control / sandbox_* / browser / eh_browse / video / look / remind / meme 的返回文本不进 seen-links 出站白名单；
-    // 其余工具返回后把文本里的 URL 登记进本轮白名单（say_words 出口校验消费）。
-    const linkHarvested = skipsSeenLinkHarvest(tool.name)
-      ? wrapped
-      : withSeenLinkHarvest(wrapped, async (api, context) => {
-          const live = (await (api as { snapshot: (doc: unknown, id: string, c: unknown) => Promise<unknown>; conversationId: string })
-            .snapshot(LiveDoc, (api as { conversationId: string }).conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
-          return live?.run?.inputs?.[0];
-        });
-    return withTurnSecretHarvest(linkHarvested);
+    return wrapSurfaceTool(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
   });
 
   return { surface, registered, tools, deps: packageDeps };
+}
+
+/**
+ * installToolSurface 的单工具包装管线（唯一事实源）：withToolTimeout → 按 skipsSeenLinkHarvest 决定是否套
+ * withSeenLinkHarvest → withTurnSecretHarvest。导出给子代理内核的集成单测（test/browser-tool / test/sandbox-tool）：
+ * 这些内核已不进主鱼工具面（也没有任何测试开关能把它们挂回去），单测直接实例化 factory 后显式套这一层，
+ * 回归「超时砍断 / 外链不洗白 / 轮内 secrets 收割」等宿主行为。
+ */
+export function wrapSurfaceTool<T extends ToolRegistration>(tool: T, timeoutMs: number, timeoutMessage: string): T {
+  const wrapped = withToolTimeout(tool, timeoutMs, timeoutMessage);
+  // 安全红线（skipsSeenLinkHarvest）：dispatch_* / job_control / sandbox_* / browser / eh_browse / video / look / remind / meme 的返回文本不进 seen-links 出站白名单；
+  // 其余工具返回后把文本里的 URL 登记进本轮白名单（say_words 出口校验消费）。
+  const linkHarvested = skipsSeenLinkHarvest(tool.name)
+    ? wrapped
+    : withSeenLinkHarvest(wrapped, async (api, context) => {
+        const live = (await (api as { snapshot: (doc: unknown, id: string, c: unknown) => Promise<unknown>; conversationId: string })
+          .snapshot(LiveDoc, (api as { conversationId: string }).conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
+        return live?.run?.inputs?.[0];
+      });
+  return withTurnSecretHarvest(linkHarvested);
 }
 
 /** 增量把工具返回文本写入当轮 secrets，零额外 SQLite 读取即可防同轮抄写泄漏。 */
@@ -296,7 +302,7 @@ function withTurnSecretHarvest<T extends ToolRegistration>(tool: T): T {
 }
 
 /**
- * FishOptions.subagentChainOf → 某个角色（drawer / research / eh / sandbox / repo / worker）的派单候选链解析器：
+ * FishOptions.subagentChainOf → 某个角色（drawer / research / eh / sandbox / worker）的派单候选链解析器：
  * 每次派单现读该会话当前生效的 FishModelConfig 链，压成运行器要的 { provider, modelId }（保序去重，
  * research/dispatch-tool.ts 导出的通用适配器）。切人格 / 热改模型后下一次派单即生效，不在装配期冻结。
  */

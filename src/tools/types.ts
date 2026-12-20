@@ -21,7 +21,6 @@ import type { DispatchDrawExtraDeps } from "../subagents/draw/dispatch-tool.ts";
 import type { DispatchResearchExtraDeps } from "../subagents/research/dispatch-tool.ts";
 import type { DispatchEhExtraDeps } from "../subagents/eh/dispatch-tool.ts";
 import type { DispatchSandboxExtraDeps } from "../subagents/sandbox/dispatch-tool.ts";
-import type { DispatchRepoExtraDeps } from "../subagents/repo/dispatch-tool.ts";
 import type { DispatchMemeIngestExtraDeps } from "../subagents/meme-ingest/dispatch-tool.ts";
 import type { SubagentModelRef } from "../subagents/types.ts";
 
@@ -364,7 +363,6 @@ export interface ToolPackageDeps {
   researchChainOf?: DispatchResearchExtraDeps["researchChainOf"];
   ehChainOf?: DispatchEhExtraDeps["ehChainOf"];
   sandboxChainOf?: DispatchSandboxExtraDeps["sandboxChainOf"];
-  repoChainOf?: DispatchRepoExtraDeps["repoChainOf"];
   /** 调研子代理的任务期内核选项（代理 / 本群视频去重表读写口等）。 */
   researchKernelOptions?: DispatchResearchExtraDeps["researchKernelOptions"];
   /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）。 */
@@ -398,16 +396,9 @@ export interface ToolPackageDeps {
   onResearchJobSettled?: DispatchResearchExtraDeps["onResearchJobSettled"];
   onEhJobSettled?: DispatchEhExtraDeps["onEhJobSettled"];
   onSandboxJobSettled?: DispatchSandboxExtraDeps["onSandboxJobSettled"];
-  onRepoJobSettled?: DispatchRepoExtraDeps["onRepoJobSettled"];
   onMemeIngestJobSettled?: DispatchMemeIngestExtraDeps["onMemeIngestJobSettled"];
   /** agents/ 根目录（派单内核装配子代理 bundle 用）；缺省 AGENTS_ROOT（src/paths.ts）。 */
   agentsRoot?: string;
-  /**
-   * 测试专用开关（生产永不设置）：把 SUBAGENT_INTERNAL_TOOL_PACKAGES 也注册进主鱼工具面并并入中心视图，
-   * 让旧主鱼面的内核集成单测（test/sandbox-tool / browser-tool / slang-runtime 等）继续走同一条装配链回归
-   * 超时包装、seen-links 豁免、主人闸与轮内限额等宿主行为——内核目录、单测零搬迁。
-   */
-  exposeSubagentInternalTools?: boolean;
 }
 
 /** 工具包工厂：manifest + 依赖 → 注册对象；依赖不齐时返回 undefined，由 loader 跳过。 */

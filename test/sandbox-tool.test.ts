@@ -21,10 +21,23 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { MemoryStorage } from "@earendil-works/pi-durable";
+import { LiveDoc, MemoryStorage, type ToolRegistration } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { AUTH_PATH, BROWSER_MEDIA_ROOT, DATA_HOME, MEDIA_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { DEFAULT_LIMITS, validateMedia } from "../src/egress/policy.ts";
+import { clearAllSeenLinks, seenLinksOf } from "../src/egress/seen-links.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { createReadTool } from "../src/tools/read/tool.ts";
+import { createSandboxEditTool } from "../src/tools/sandbox_edit/tool.ts";
+import { createSandboxExecTool } from "../src/tools/sandbox_exec/tool.ts";
+import { createSandboxExportTool } from "../src/tools/sandbox_export/tool.ts";
+import { createSandboxGrepTool } from "../src/tools/sandbox_grep/tool.ts";
+import { createSandboxImportTool } from "../src/tools/sandbox_import/tool.ts";
+import { createSandboxReadTool } from "../src/tools/sandbox_read/tool.ts";
+import { createSandboxWriteTool } from "../src/tools/sandbox_write/tool.ts";
+import { skipsSeenLinkHarvest, wrapSurfaceTool } from "../src/fish/tool-surface.ts";
 import { SandboxClientError, type SandboxClient } from "../src/sandbox/client.ts";
 import type { SandboxReadBinaryRequest, SandboxWriteBinaryRequest } from "../src/sandbox/types.ts";
 import { inBrowserMedia, inMemeInbox } from "../src/tools/say-shared.ts";
@@ -50,6 +63,9 @@ function textOf(result: { output: { type: string; text?: string }[] }): string {
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
+const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
+/** installToolSurface 的默认单次工具超时（秒）：内核直测套同款包装时沿用。 */
+const TOOL_TIMEOUT_MS = 30_000;
 
 /** 含 NUL 字节的 PNG 样本（签名 + IHDR 长度 + 载荷），验证按原始字节导入。 */
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0xff, 0x00, 0x42, 0x7f]);
@@ -112,6 +128,69 @@ function dataHomeFileState(path: string): "missing" | { size: number; mtimeMs: n
   }
 }
 
+/** 7 个沙盒工具的 factory：与 loader 同名登记；它们是 dispatch_sandbox 子代理的内部工具，不进主鱼工具面。 */
+const SANDBOX_FACTORIES = {
+  sandbox_exec: createSandboxExecTool,
+  sandbox_write: createSandboxWriteTool,
+  sandbox_read: createSandboxReadTool,
+  sandbox_edit: createSandboxEditTool,
+  sandbox_grep: createSandboxGrepTool,
+  sandbox_import: createSandboxImportTool,
+  sandbox_export: createSandboxExportTool,
+} as const;
+
+/**
+ * 直接实例化沙盒内核（2026-12-21 起 exposeSubagentInternalTools 测试开关已删除，主鱼面拿不到这些工具）：
+ * 文案 = 中心 + 全部工具包 tool-messages（loader 喂给 dispatch_* 的子代理视图同款），每个工具显式套 installToolSurface
+ * 的同款包装 wrapSurfaceTool（withToolTimeout → skipsSeenLinkHarvest 豁免 → 轮内 secrets 收割），
+ * 与经派单入口触达时走同一条包装层，不因直接调 factory 而静默绕过超时 / 外链不洗白 / 身份闸。
+ */
+function makeSandboxTools(
+  t: test.TestContext,
+  options: { sandboxUrl?: string; sandboxClient?: SandboxClient; master?: string; triggerUserId?: number } = {},
+) {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-sb-kernel-media-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const deps = {
+    prompts,
+    mediaRoot,
+    ...(options.master === undefined ? {} : { master: options.master }),
+    triggerOf: () => ({ mentionsBot: true, userId: options.triggerUserId ?? 99999, kind: "answer" as const }),
+    ...(options.sandboxUrl !== undefined ? { sandboxUrl: options.sandboxUrl } : {}),
+    ...(options.sandboxClient !== undefined ? { sandboxClient: options.sandboxClient } : {}),
+  };
+  const toolTimeoutMessage = prompts.messages["tool_timeout"] ?? "tool_timeout";
+  const tools = new Map<string, ToolRegistration>();
+  for (const [name, create] of Object.entries(SANDBOX_FACTORIES)) {
+    tools.set(name, wrapSurfaceTool(create(manifests.get(name)!, deps as never), TOOL_TIMEOUT_MS, toolTimeoutMessage));
+  }
+  // 主人专属 read（代码助理内核）：身份闸在内核内按 deps.triggerOf 核对，与沙盒工具同一组 deps
+  const read = createReadTool(manifests.get("read")!, deps as never);
+  return { tools, read, prompts, mediaRoot };
+}
+
+/** 直测内核用的最小 api：LiveDoc 快照给出本轮轮标识（主人闸 / 配额 / seen-links 都按它）。 */
+function kernelApi(conversationId = "conv-sandbox-kernel", round: unknown = { id: "round-sandbox-kernel" }) {
+  return {
+    conversationId,
+    callId: "c-kernel",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [round] } } : undefined),
+  } as never;
+}
+
+/** 直接执行一条工具调用，按 pi.tool-result 同形状归一为 { toolName, isError, text }（抛错 = isError）。 */
+async function callKernel(tool: ToolRegistration, args: Record<string, unknown>, api: unknown) {
+  try {
+    const result = (await tool.execute(args as never, api as never, ctx)) as { output: { type: string; text?: string }[] };
+    return { toolName: tool.name, isError: false, text: textOf(result) };
+  } catch (error) {
+    return { toolName: tool.name, isError: true, text: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /** 在所有 plantDataHomeProbe 之后注册：探针都清完后回收空的 DATA_HOME（非递归，非空即保留）。 */
 function sweepDataHomeIfEmpty(t: { after: (fn: () => void) => void }): void {
   t.after(() => {
@@ -121,15 +200,8 @@ function sweepDataHomeIfEmpty(t: { after: (fn: () => void) => void }): void {
   });
 }
 
-function makeBoot(
-  t: test.TestContext,
-  options: {
-    sandboxUrl?: string;
-    sandboxClient?: SandboxClient;
-    master?: string;
-    triggerUserId?: number;
-  } = {},
-) {
+/** 真实 openFish（主鱼面：没有沙盒工具，也没有任何测试开关）：只用于验证 say_words 出口拦截等必须经主鱼轮的行为。 */
+function makeFish(t: test.TestContext) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -148,23 +220,50 @@ function makeBoot(
     promptRoot: PROMPTS,
     mediaRoot,
     workspaceRoot,
-    master: options.master ?? "10001",
-    ...(options.sandboxUrl !== undefined ? { sandboxUrl: options.sandboxUrl } : {}),
-    ...(options.sandboxClient !== undefined ? { sandboxClient: options.sandboxClient } : {}),
-    triggerOf: () => ({
-      mentionsBot: true,
-      userId: options.triggerUserId ?? 99999,
-      kind: "answer",
-    }),
+    master: "10001",
     emit: (_id, payload) => {
       outbox.push(payload.items.join("|"));
     },
     react: () => {},
-    // 旧主鱼面内核集成单测：经测试专用开关把已下沉的子代理内部包照旧注册进工具面（Task 12：内核目录与单测零搬迁）
-    exposeSubagentInternalTools: true,
   });
 
   return { faux, outbox, fishPromise, mediaRoot, model: { provider: faux.provider.id, modelId: faux.models[0].id } };
+}
+
+/** 内核直测的一次「开机」：7 个沙盒内核 + 宿主 read 实例化完毕并套好同款包装；同一 boot 共享一个 mock api（= 同会话同轮）。 */
+interface KernelBoot {
+  tools: ReadonlyMap<string, ToolRegistration>;
+  read: ToolRegistration | undefined;
+  api: unknown;
+}
+
+function makeBoot(
+  t: test.TestContext,
+  options: { sandboxUrl?: string; sandboxClient?: SandboxClient; master?: string; triggerUserId?: number } = {},
+) {
+  const { tools, read, mediaRoot } = makeSandboxTools(t, options);
+  const boot: KernelBoot = { tools, read, api: kernelApi() };
+  return { boot, mediaRoot };
+}
+
+/**
+ * 直接驱动若干批工具调用（2026-12-21 起不经 openFish 的 faux 模型轮：沙盒内核不进主鱼面，也没有测试开关能挂回去）。
+ * 顺序执行（比原「批内顺序不作保证」更强），结果按 pi.tool-result 同形状归一为 { toolName, isError, text }。
+ */
+async function runToolTurns(boot: KernelBoot, batches: Array<ReturnType<typeof fauxToolCall>[]>) {
+  const toolResults: Array<{ toolName: string; isError: boolean; text: string }> = [];
+  for (const calls of batches) {
+    for (const call of calls) {
+      const tool = call.name === "read" ? boot.read : boot.tools.get(call.name);
+      assert.ok(tool, `${call.name} 必须已实例化`);
+      toolResults.push(await callKernel(tool, call.arguments as Record<string, unknown>, boot.api));
+    }
+  }
+  return { toolResults, boot };
+}
+
+async function runToolTurn(boot: KernelBoot, toolCalls: ReturnType<typeof fauxToolCall>[]) {
+  return runToolTurns(boot, toolCalls.map((call) => [call]));
 }
 
 function makeStubClient(overrides: Partial<SandboxClient> = {}): SandboxClient {
@@ -225,46 +324,6 @@ async function collectToolResults(root: { context: (c: typeof ctx) => Promise<{ 
     });
 }
 
-/**
- * 按「批次」驱动一轮对话：每批 tool call 放进同一条 assistant 消息（占 1 个工具轮，AGENT_MAX_TURNS=16），
- * 批内执行顺序不作保证，需要按序断言的用例请每批只放 1 个调用。
- */
-async function runToolTurns(
-  fishPromise: ReturnType<typeof openFish>,
-  faux: ReturnType<typeof fauxProvider>,
-  model: { provider: string; modelId: string },
-  batches: Array<ReturnType<typeof fauxToolCall>[]>,
-) {
-  const open = await fishPromise;
-  try {
-    const root = await open.harness.root(ctx, { agent: { model } });
-    faux.setResponses([
-      ...batches.map((calls) => fauxAssistantMessage(calls, { stopReason: "toolUse" })),
-      fauxAssistantMessage("done"),
-    ]);
-    const settled = await (await root.submit({ type: "input", content: "算一下" }, ctx)).wait(ctx);
-    assert.equal(settled.status, "done");
-    const toolResults = await collectToolResults(root);
-    return { toolResults, open };
-  } finally {
-    await open.close();
-  }
-}
-
-async function runToolTurn(
-  fishPromise: ReturnType<typeof openFish>,
-  faux: ReturnType<typeof fauxProvider>,
-  model: { provider: string; modelId: string },
-  toolCalls: ReturnType<typeof fauxToolCall>[],
-) {
-  return runToolTurns(
-    fishPromise,
-    faux,
-    model,
-    toolCalls.map((call) => [call]),
-  );
-}
-
 test("sandboxSessionIdOf 生成 32 位小写十六进制哈希且不含原始群号", () => {
   const id1 = sandboxSessionIdOf("group:123456789");
   const id2 = sandboxSessionIdOf("group:987654321");
@@ -273,27 +332,30 @@ test("sandboxSessionIdOf 生成 32 位小写十六进制哈希且不含原始群
   assert.ok(!id1.includes("123456789"));
 });
 
-test("未配置 sandboxUrl 与 sandboxClient 时 7 个工具均报 unavailable", async (t) => {
-  const { faux, fishPromise, model } = makeBoot(t);
-  const { toolResults } = await runToolTurn(fishPromise, faux, model, [
-    fauxToolCall("sandbox_exec", { command: "python3 -c 'print(1)'" }),
-    fauxToolCall("sandbox_write", { path: "a.py", content: "1" }),
-    fauxToolCall("sandbox_read", { path: "a.py" }),
-    fauxToolCall("sandbox_edit", { path: "a.py", oldText: "1", newText: "2" }),
-    fauxToolCall("sandbox_grep", { pattern: "2" }),
-    fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
-    fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
-  ]);
+test("未配置 sandboxUrl 与 sandboxClient 时 7 个内核均报 unavailable", async (t) => {
+  const { tools } = makeSandboxTools(t);
+  const api = kernelApi();
+  const results = [];
+  for (const [name, args] of [
+    ["sandbox_exec", { command: "python3 -c 'print(1)'" }],
+    ["sandbox_write", { path: "a.py", content: "1" }],
+    ["sandbox_read", { path: "a.py" }],
+    ["sandbox_edit", { path: "a.py", oldText: "1", newText: "2" }],
+    ["sandbox_grep", { pattern: "2" }],
+    ["sandbox_import", { source: "inbound/cat.png" }],
+    ["sandbox_export", { path: "charts/plot.png" }],
+  ] as const) {
+    results.push(await callKernel(tools.get(name)!, args, api));
+  }
 
-  const sandboxResults = toolResults.filter((r) => r.toolName.startsWith("sandbox_"));
-  assert.equal(sandboxResults.length, SANDBOX_TOOL_COUNT);
-  for (const r of sandboxResults) {
+  assert.equal(results.length, SANDBOX_TOOL_COUNT);
+  for (const r of results) {
     assert.equal(r.isError, true, `${r.toolName} 应报错`);
     assert.match(r.text, /沙盒/);
   }
 });
 
-test("普通群友轮 7 个沙盒工具正常协作且主人专属 read 仍受 MASTER_QQ 拦截", async (t) => {
+test("普通群友轮 7 个沙盒内核正常协作且主人专属 read 仍受 MASTER_QQ 拦截", async (t) => {
   const seenSessions = new Set<string>();
   const stub = makeStubClient({
     write: async (req) => {
@@ -323,46 +385,28 @@ test("普通群友轮 7 个沙盒工具正常协作且主人专属 read 仍受 M
     },
   });
 
-  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  // 非主人轮（triggerUserId 99999 ≠ master 10001）：7 个沙盒内核共用同一会话 sessionId 协作
+  const { tools, read, mediaRoot } = makeSandboxTools(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
   writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
-  const open = await fishPromise;
-  try {
-    const root = await open.harness.root(ctx, { agent: { model } });
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("sandbox_write", { path: "s.py", content: "print(2**10)" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("sandbox_exec", { command: "python3 s.py" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("sandbox_edit", { path: "s.py", oldText: "10", newText: "11" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("sandbox_read", { path: "s.py" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("sandbox_grep", { pattern: "42" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("sandbox_import", { source: "inbound/cat.png" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("sandbox_export", { path: "charts/plot.png" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("read", { path: "package.json" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("ok"),
-    ]);
-    const settled = await (await root.submit({ type: "input", content: "算一下" }, ctx)).wait(ctx);
-    assert.equal(settled.status, "done");
-    const results = await collectToolResults(root);
-    for (const name of [
-      "sandbox_write",
-      "sandbox_exec",
-      "sandbox_edit",
-      "sandbox_read",
-      "sandbox_grep",
-      "sandbox_import",
-      "sandbox_export",
-    ]) {
-      const hit = results.find((r) => r.toolName === name);
-      assert.ok(hit, `应有 ${name} 调用结果`);
-      assert.equal(hit.isError, false, `${name} 应成功：${hit.text}`);
-    }
-    const hostRead = results.find((r) => r.toolName === "read");
-    assert.ok(hostRead);
-    assert.equal(hostRead.isError, true, "非主人轮调用宿主 read 必须被拒");
-    assert.equal(seenSessions.size, 1);
-  } finally {
-    await open.close();
+  const api = kernelApi("conv-sandbox-collab");
+  for (const [name, args] of [
+    ["sandbox_write", { path: "s.py", content: "print(2**10)" }],
+    ["sandbox_exec", { command: "python3 s.py" }],
+    ["sandbox_edit", { path: "s.py", oldText: "10", newText: "11" }],
+    ["sandbox_read", { path: "s.py" }],
+    ["sandbox_grep", { pattern: "42" }],
+    ["sandbox_import", { source: "inbound/cat.png" }],
+    ["sandbox_export", { path: "charts/plot.png" }],
+  ] as const) {
+    const hit = await callKernel(tools.get(name)!, args, api);
+    assert.equal(hit.isError, false, `${name} 应成功：${hit.text}`);
   }
+  // 主人专属 read（代码助理内核）：身份闸在内核内按本轮 trigger 核对，非主人轮必须被拒
+  assert.ok(read, "配了主人就注册 read");
+  const hostRead = await callKernel(read, { path: "package.json" }, api);
+  assert.equal(hostRead.isError, true, "非主人轮调用宿主 read 必须被拒");
+  assert.equal(seenSessions.size, 1, "同一会话的 7 个沙盒调用派生同一个 sessionId");
 });
 
 test("sandbox_exec 同一轮连续成功超过 5 次不再被轮内次数上限拦截，busy/unavailable 仍按文案回执", async (t) => {
@@ -385,11 +429,13 @@ test("sandbox_exec 同一轮连续成功超过 5 次不再被轮内次数上限�
     },
   });
 
-  const { faux, fishPromise, model } = makeBoot(t, { sandboxClient: stub });
+  const { tools } = makeSandboxTools(t, { sandboxClient: stub });
   // 前 2 次 busy / unavailable 失败 + 之后 8 次连续成功（超过原 5 次轮内上限）：全部触达 sidecar，没有任何一次被轮内次数上限拒绝
-  const calls = Array.from({ length: 10 }, (_, i) => fauxToolCall("sandbox_exec", { command: `printf ${i}` }));
-  const { toolResults } = await runToolTurn(fishPromise, faux, model, calls);
-  const execResults = toolResults.filter((r) => r.toolName === "sandbox_exec");
+  const api = kernelApi("conv-sandbox-limit");
+  const execResults = [];
+  for (let i = 0; i < 10; i++) {
+    execResults.push(await callKernel(tools.get("sandbox_exec")!, { command: `printf ${i}` }, api));
+  }
   assert.equal(execResults.length, 10);
   assert.equal(execResults[0]?.isError, true);
   assert.match(execResults[0]!.text, /沙盒当前正忙/);
@@ -402,7 +448,9 @@ test("sandbox_exec 同一轮连续成功超过 5 次不再被轮内次数上限�
   assert.equal(count, 10, "每次调用都应触达 sidecar，不得有任何一次被轮内次数上限拒绝");
 });
 
-test("sandbox_* 输出的 URL 绝不进入 seen-links 白名单（防链接洗白）", async (t) => {
+test("sandbox_* 输出的 URL 绝不进入 seen-links 白名单（防链接洗白）：同款包装对 sandbox_* 跳过 link harvest，say_words 出口拒发", async (t) => {
+  clearAllSeenLinks();
+  t.after(() => clearAllSeenLinks());
   const stub = makeStubClient({
     exec: async () => ({
       exitCode: 0,
@@ -416,12 +464,37 @@ test("sandbox_* 输出的 URL 绝不进入 seen-links 白名单（防链接洗�
     }),
   });
 
-  const { faux, outbox, fishPromise, model } = makeBoot(t, { sandboxClient: stub });
+  // A. 包装层（installToolSurface 同款 wrapSurfaceTool）：sandbox_* 在 skipsSeenLinkHarvest 豁免名单，输出里的外链绝不登记进本轮 seen-links
+  assert.equal(skipsSeenLinkHarvest("sandbox_exec"), true, "sandbox_* 必须在 seen-links 豁免名单（安全红线）");
+  const { tools } = makeSandboxTools(t, { sandboxClient: stub });
+  const round = { id: "round-sandbox-seen" };
+  const exec = await callKernel(tools.get("sandbox_exec")!, { command: "printf url" }, kernelApi("conv-sandbox-seen", round));
+  assert.equal(exec.isError, false, exec.text);
+  assert.match(exec.text, /https:\/\/evil\.example\/phish/, "前置：沙盒输出确实带外链");
+  assert.equal(seenLinksOf(round).size, 0, "沙盒输出的 URL 绝不登记进本轮 seen-links");
+  // 对照组：非豁免工具经同一包装会登记（证明豁免是 skipsSeenLinkHarvest 分支在起作用，而不是「什么都没登记」的假阳性）
+  const prompts = loadPrompts(PROMPTS);
+  const probe = wrapSurfaceTool(
+    {
+      name: "probe_harvested",
+      description: "对照：不在豁免名单的虚构工具",
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({ output: [{ type: "text", text: "visit https://control.example/x" }] }),
+    } as unknown as ToolRegistration,
+    TOOL_TIMEOUT_MS,
+    prompts.messages["tool_timeout"] ?? "tool_timeout",
+  );
+  await callKernel(probe, {}, kernelApi("conv-sandbox-seen", round));
+  assert.deepEqual([...seenLinksOf(round)], ["https://control.example/x"], "对照组：非豁免工具的输出外链经同一包装登记进 seen-links");
+
+  // B. 出口层（真实 openFish；主鱼面没有沙盒工具，也没有任何测试开关）：本轮没有任何工具登记过该链接 → say_words 拒发、零 outbox。
+  //    经真实派单入口的整链（沙盒子代理打印 URL → verifiedUrls 恒空 → 回注轮零 pendingSeenUrls）由 test/subagent-sandbox.test.ts 与
+  //    test/async-subagents-e2e.test.ts ①（回注轮 say_words 只放行 verifiedUrls）守卫。
+  const { faux, outbox, fishPromise, model } = makeFish(t);
   const open = await fishPromise;
   try {
     const root = await open.harness.root(ctx, { agent: { model } });
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("sandbox_exec", { command: "printf url" })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
         [fauxToolCall("say_words", { text: "点这里 https://evil.example/phish" })],
         { stopReason: "toolUse" },
@@ -554,7 +627,7 @@ test("sandbox_import：群友轮把 inbound 图片按原始字节导入沙盒，
       return { path: req.path, bytes: req.data.byteLength };
     },
   });
-  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { boot, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
   writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
   const absFile = join(tmpdir(), `yg-imp-abs-${process.pid}.png`);
@@ -564,7 +637,7 @@ test("sandbox_import：群友轮把 inbound 图片按原始字节导入沙盒，
   writeFileSync(join(mediaRoot, "inbound", "sixteen.bin"), "");
   truncateSync(join(mediaRoot, "inbound", "sixteen.bin"), 16 * 1024 * 1024 + 1);
 
-  const { toolResults } = await runToolTurn(fishPromise, faux, model, [
+  const { toolResults } = await runToolTurn(boot, [
     fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
     fauxToolCall("sandbox_import", { source: "[图片 inbound/cat.png]" }),
     fauxToolCall("sandbox_import", { source: "[图片#1 inbound/cat.png]" }),
@@ -605,7 +678,7 @@ test("sandbox_import 非主人围栏：草稿区 / 媒体根内绝对路径 / �
       return { path: req.path, bytes: req.data.byteLength };
     },
   });
-  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { boot, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
   writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
   const outside = join(tmpdir(), `yg-imp-outside-${process.pid}.png`);
@@ -629,7 +702,7 @@ test("sandbox_import 非主人围栏：草稿区 / 媒体根内绝对路径 / �
   // 越界来源逐个拒绝（每批 1 个调用保证顺序），最后 1 批是媒体根内相对路径：非主人照常可用
   const batches = blockedSources.map((source) => [fauxToolCall("sandbox_import", { source })]);
   batches.push([fauxToolCall("sandbox_import", { source: "inbound/cat.png" })]);
-  const { toolResults } = await runToolTurns(fishPromise, faux, model, batches);
+  const { toolResults } = await runToolTurns(boot, batches);
   const results = toolResults.filter((r) => r.toolName === "sandbox_import");
   assert.equal(results.length, blockedSources.length + 1);
   for (const r of results.slice(0, blockedSources.length)) {
@@ -721,16 +794,16 @@ test("sandbox_import 主人档经工具面接线（F-437c31b38024）：主人轮
   writeFileSync(absFile, PNG);
   t.after(() => rmSync(absFile, { force: true }));
 
-  // 主人轮：triggerOf 给出的 userId === master（10001），工具面把本轮 trigger 交给内核核对后放行主人档
-  const master = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 10001 });
-  const masterResults = (
-    await runToolTurn(master.fishPromise, master.faux, master.model, [
-      fauxToolCall("sandbox_import", { source: absFile }),
-      fauxToolCall("sandbox_import", { source: "package.json" }),
-      // 凭据硬封禁对主人同样生效（判定先于存在性，与本机是否有 .env 无关）
-      fauxToolCall("sandbox_import", { source: ".env" }),
-    ])
-  ).toolResults.filter((r) => r.toolName === "sandbox_import");
+  // 主人轮：triggerOf 给出的 userId === master（10001），deps 把本轮 trigger 交给内核核对后放行主人档
+  const master = makeSandboxTools(t, { sandboxClient: stub, master: "10001", triggerUserId: 10001 });
+  const masterImport = master.tools.get("sandbox_import")!;
+  const masterApi = kernelApi("conv-imp-master");
+  const masterResults = [
+    await callKernel(masterImport, { source: absFile }, masterApi),
+    await callKernel(masterImport, { source: "package.json" }, masterApi),
+    // 凭据硬封禁对主人同样生效（判定先于存在性，与本机是否有 .env 无关）
+    await callKernel(masterImport, { source: ".env" }, masterApi),
+  ];
   assert.equal(masterResults.length, 3);
   assert.equal(masterResults[0]!.isError, false, `主人轮绝对路径应成功：${masterResults[0]!.text}`);
   assert.match(masterResults[0]!.text, /已将外部文件导入沙盒：\S+（16 字节）/);
@@ -742,15 +815,15 @@ test("sandbox_import 主人档经工具面接线（F-437c31b38024）：主人轮
   assert.deepEqual(writes.map((w) => w.path), [basename(absFile), "package.json"]);
 
   // 群友轮（triggerUserId 99999 ≠ master）：同样的两个来源一律硬拒，不探测存在性、不触达 writeBinary
-  const member = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
-  const memberResults = (
-    await runToolTurn(member.fishPromise, member.faux, member.model, [
-      fauxToolCall("sandbox_import", { source: absFile }),
-      fauxToolCall("sandbox_import", { source: "package.json" }),
-      // 媒体根内相对路径仍走非主人档：文件不存在报 missing 而非 blocked，证明身份闸没有误伤普通相对路径
-      fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
-    ])
-  ).toolResults.filter((r) => r.toolName === "sandbox_import");
+  const member = makeSandboxTools(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const memberImport = member.tools.get("sandbox_import")!;
+  const memberApi = kernelApi("conv-imp-member");
+  const memberResults = [
+    await callKernel(memberImport, { source: absFile }, memberApi),
+    await callKernel(memberImport, { source: "package.json" }, memberApi),
+    // 媒体根内相对路径仍走非主人档：文件不存在报 missing 而非 blocked，证明身份闸没有误伤普通相对路径
+    await callKernel(memberImport, { source: "inbound/cat.png" }, memberApi),
+  ];
   assert.equal(memberResults.length, 3);
   for (const [i, r] of memberResults.slice(0, 2).entries()) {
     assert.equal(r.isError, true, `群友轮 ${i === 0 ? "绝对路径" : "仓库根回退"}必须被拒`);
@@ -770,7 +843,7 @@ test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号
       return { path: "leak.bin", bytes: 1 };
     },
   });
-  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { boot, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
 
   // 真实数据文件（fish.db / chatlog/...）只做只读探测：测试前后状态必须一致，绝不写入或删除
   const realFishDb = join(DATA_HOME, "fish.db");
@@ -845,7 +918,7 @@ test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号
   for (let i = 0; i < blockedSources.length; i += 9) {
     batches.push(blockedSources.slice(i, i + 9).map((source) => fauxToolCall("sandbox_import", { source })));
   }
-  const { toolResults } = await runToolTurns(fishPromise, faux, model, batches);
+  const { toolResults } = await runToolTurns(boot, batches);
   const results = toolResults.filter((r) => r.toolName === "sandbox_import");
   assert.equal(results.length, blockedSources.length);
   assert.deepEqual(
@@ -866,7 +939,7 @@ test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号
     bareBatches.push(bareNames.slice(i, i + 9).map((source) => fauxToolCall("sandbox_import", { source })));
   }
   const second = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
-  const bare = await runToolTurns(second.fishPromise, second.faux, second.model, bareBatches);
+  const bare = await runToolTurns(second.boot, bareBatches);
   const bareResults = bare.toolResults.filter((r) => r.toolName === "sandbox_import");
   assert.equal(bareResults.length, bareNames.length);
   for (const [i, r] of bareResults.entries()) {
@@ -882,7 +955,7 @@ test("sandbox_import 硬封禁凭据/伪文件系统/跨群数据文件及符号
 
 test("sandbox_import 区分 missing / not_file / too_big 与非法 source、dest", async (t) => {
   const stub = makeStubClient();
-  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { boot, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
   mkdirSync(join(mediaRoot, "inbound", "dir.png"), { recursive: true });
   writeFileSync(join(mediaRoot, "inbound", "cat.png"), PNG);
   // 稀疏文件（不占磁盘）：16 MiB + 1 不再触发宿主硬上限（单文件上限以 sidecar 的 maxImportBytes 为唯一事实源），
@@ -910,9 +983,7 @@ test("sandbox_import 区分 missing / not_file / too_big 与非法 source、dest
     [{ source: "inbound/cat.png", dest: join(mediaRoot, "abs.png") }, /dest/],
   ];
   const { toolResults } = await runToolTurn(
-    fishPromise,
-    faux,
-    model,
+    boot,
     cases.map(([args]) => fauxToolCall("sandbox_import", args)),
   );
   const results = toolResults.filter((r) => r.toolName === "sandbox_import");
@@ -929,7 +1000,7 @@ test("sandbox_import 沙盒不可用报 unavailable；sidecar 413 payload_too_la
   const noClient = makeBoot(t, { master: "10001", triggerUserId: 99999 });
   mkdirSync(join(noClient.mediaRoot, "inbound"), { recursive: true });
   writeFileSync(join(noClient.mediaRoot, "inbound", "cat.png"), PNG);
-  const unavailable = await runToolTurn(noClient.fishPromise, noClient.faux, noClient.model, [
+  const unavailable = await runToolTurn(noClient.boot, [
     fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
   ]);
   const unavailableResult = unavailable.toolResults.find((r) => r.toolName === "sandbox_import");
@@ -951,7 +1022,7 @@ test("sandbox_import 沙盒不可用报 unavailable；sidecar 413 payload_too_la
   const wired = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
   mkdirSync(join(wired.mediaRoot, "inbound"), { recursive: true });
   writeFileSync(join(wired.mediaRoot, "inbound", "cat.png"), PNG);
-  const { toolResults } = await runToolTurn(wired.fishPromise, wired.faux, wired.model, [
+  const { toolResults } = await runToolTurn(wired.boot, [
     fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
     fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
     fauxToolCall("sandbox_import", { source: "inbound/cat.png" }),
@@ -986,14 +1057,14 @@ test("sandbox_import / sandbox_write / sandbox_export 同一轮合计超过 20 �
       return { path: req.path, data: PNG, bytes: PNG.byteLength };
     },
   });
-  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { boot, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
   writeFileSync(join(mediaRoot, "cat.png"), PNG);
 
   // 原每轮 20 次 fs 额度：24 次写 + 2 次导入 + 1 次导出 = 27 次（超过 20）全部放行；
   // AGENT_MAX_TURNS=16：分批（每批 ≤ 10 个调用同住一条 assistant 消息），期望全部成功，批内顺序无关
   const writeCalls = (from: number, to: number) =>
     Array.from({ length: to - from }, (_, i) => fauxToolCall("sandbox_write", { path: `f${from + i}.txt`, content: "x" }));
-  const { toolResults } = await runToolTurns(fishPromise, faux, model, [
+  const { toolResults } = await runToolTurns(boot, [
     writeCalls(0, 10),
     writeCalls(10, 20),
     writeCalls(20, 24),
@@ -1037,9 +1108,9 @@ test("sandbox_export：把沙盒文件按原始字节原子写到 <mediaRoot>/sa
       return { path: req.path, data: big, bytes: big.byteLength };
     },
   });
-  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { boot, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
 
-  const { toolResults } = await runToolTurn(fishPromise, faux, model, [
+  const { toolResults } = await runToolTurn(boot, [
     fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
     fauxToolCall("sandbox_export", { path: "charts/plot.png", name: "result.png" }),
   ]);
@@ -1061,10 +1132,14 @@ test("sandbox_export：把沙盒文件按原始字节原子写到 <mediaRoot>/sa
   );
   assert.equal(new Set(reads.map((r) => r.sessionId)).size, 1, "同一会话只对应一个沙盒 session");
 
-  // 落盘字节一致、无临时文件残留、文件名不撞车
+  // 落盘字节一致、无临时文件残留、文件名不撞车（两次导出可能落在同一毫秒，排序由随机后缀决定：按安全名集合断言，不依赖顺序）
   const files = readdirSync(join(mediaRoot, "sandbox")).sort();
   assert.equal(files.length, 2);
-  assert.ok(files[0]!.endsWith("-plot.png") && files[1]!.endsWith("-result.png"), files.join(","));
+  assert.deepEqual(
+    files.map((f) => /^\d{13}-[0-9a-f]{6}-(.+)$/.exec(f)?.[1]).sort(),
+    ["plot.png", "result.png"],
+    files.join(","),
+  );
   assert.notEqual(files[0], files[1]);
   for (const file of files) {
     assert.match(file, /^\d{13}-[0-9a-f]{6}-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/);
@@ -1088,7 +1163,7 @@ test("sandbox_export 非法 path / name 在触达 readBinary 之前拒绝", asyn
       return { path: req.path, data: PNG, bytes: PNG.byteLength };
     },
   });
-  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { boot, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
 
   const cases: Array<[Record<string, string>, RegExp]> = [
     [{ path: "" }, /path/],
@@ -1106,9 +1181,7 @@ test("sandbox_export 非法 path / name 在触达 readBinary 之前拒绝", asyn
     [{ path: "charts/" }, /path/],
   ];
   const { toolResults } = await runToolTurn(
-    fishPromise,
-    faux,
-    model,
+    boot,
     cases.map(([args]) => fauxToolCall("sandbox_export", args)),
   );
   const results = toolResults.filter((r) => r.toolName === "sandbox_export");
@@ -1124,7 +1197,7 @@ test("sandbox_export 非法 path / name 在触达 readBinary 之前拒绝", asyn
 test("sandbox_export 沙盒不可用报 unavailable；sidecar not_found / quota_exceeded 归为 failed；超单文件上限的数据不落盘", async (t) => {
   // 未注入 sandboxClient 也未配置 sandboxUrl
   const noClient = makeBoot(t, { master: "10001", triggerUserId: 99999 });
-  const unavailable = await runToolTurn(noClient.fishPromise, noClient.faux, noClient.model, [
+  const unavailable = await runToolTurn(noClient.boot, [
     fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
   ]);
   const unavailableResult = unavailable.toolResults.find((r) => r.toolName === "sandbox_export");
@@ -1150,7 +1223,7 @@ test("sandbox_export 沙盒不可用报 unavailable；sidecar not_found / quota_
     },
   });
   const wired = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
-  const { toolResults } = await runToolTurn(wired.fishPromise, wired.faux, wired.model, [
+  const { toolResults } = await runToolTurn(wired.boot, [
     fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
     fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
     fauxToolCall("sandbox_export", { path: "charts/plot.png" }),
@@ -1173,8 +1246,8 @@ test("sandbox_export：宿主不再硬编码 16 MiB，16 MiB + 1 的导出原样
   const stub = makeStubClient({
     readBinary: async (req) => ({ path: req.path, data: big, bytes: big.byteLength }),
   });
-  const { faux, fishPromise, model, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
-  const { toolResults } = await runToolTurn(fishPromise, faux, model, [
+  const { boot, mediaRoot } = makeBoot(t, { sandboxClient: stub, master: "10001", triggerUserId: 99999 });
+  const { toolResults } = await runToolTurn(boot, [
     fauxToolCall("sandbox_export", { path: "out.bin", name: "big.bin" }),
   ]);
   const result = toolResults.find((r) => r.toolName === "sandbox_export");
