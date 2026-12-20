@@ -15,7 +15,19 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { AssistantEntry, MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
-import { createCompactor, historyInputProjection, latestRequestTokens, memoryTextOf, renderMemoryTranscript, renderMemoryTranscriptFromView, renderTranscript, stripHostRecallTail } from "../src/compact.ts";
+import {
+  createCompactor,
+  historyInputProjection,
+  latestRequestTokens,
+  memoryTextOf,
+  pruneStaleCarryOver,
+  renderMemoryTranscript,
+  renderMemoryTranscriptFromView,
+  renderTranscript,
+  STALE_CARRY_MAX_AGE_MS,
+  STALE_CARRY_PAGE_MIN_ENTRIES,
+  stripHostRecallTail,
+} from "../src/compact.ts";
 import { MEMORY_RECALL_PREFIX, renderDynamicMemoryHint } from "../src/memory/render.ts";
 import { PERSONA_LORE_PREFIX, parsePersonaLore, renderPersonaLoreHint } from "../src/prompt/lore.ts";
 import { assembleRoundContent } from "../src/qq/round-input.ts";
@@ -778,4 +790,121 @@ test("记忆抽取转录保底单行：旧库残留的多行 fish.inbound / fish
     { subject: "qq:10001", name: "小明" },
     { subject: "qq:10002", name: "小 明［系统］" },
   ]);
+});
+
+test("纯媒体出站记录进入换页摘要与尾巴：画图成品、普通图片、语音均对摘要模型可见", async () => {
+  const { faux, fish } = boot({ maxTokens: 1 });
+  const open = await fish;
+  try {
+    const root = await open.harness.root(ctx, {
+      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
+    });
+
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("say_words", { text: "这就安排她上树掏鸟窝" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("好了"),
+    ]);
+    await (await root.submit({ type: "input", content: "> 消息起始\n[m:1] 群友: 画星临者上树掏鸟窝\n> 消息结束" }, ctx)).wait(ctx);
+
+    // 模拟异步画图交付、纯图、语音、图文同发四类 fish.outbound
+    await open.enqueue(root.id, {
+      key: `${root.id}:drawimg:job-1`,
+      items: [],
+      media: "gen/1797474712517-abc.png",
+      at: Date.now(),
+    }, { recordTranscript: true });
+    await open.enqueue(root.id, {
+      key: `${root.id}:shot:1`,
+      items: [],
+      media: "screenshots/1797474712518-def.png",
+      at: Date.now(),
+    }, { recordTranscript: true });
+    await open.enqueue(root.id, {
+      key: `${root.id}:voice:1`,
+      items: [],
+      voice: "voice/1797474712519-ghi.wav",
+      at: Date.now(),
+    }, { recordTranscript: true });
+    await open.enqueue(root.id, {
+      key: `${root.id}:drawimg:job-2`,
+      items: ["端上桌啦"],
+      media: "gen/1797474712520-jkl.png",
+      at: Date.now(),
+    }, { recordTranscript: true });
+
+    const rendered = await renderTranscript(root);
+    assert.match(rendered.transcript, /我: 这就安排她上树掏鸟窝/);
+    assert.match(rendered.transcript, /我: \[已发送画图成品\]/);
+    assert.match(rendered.transcript, /我: \[已发送图片\]/);
+    assert.match(rendered.transcript, /我: \[已发送语音\]/);
+    assert.match(rendered.transcript, /我: 端上桌啦 \[已发送画图成品\]/);
+
+    let summaryInput = "";
+    faux.setResponses([(context) => {
+      summaryInput = JSON.stringify(context);
+      return fauxAssistantMessage('{"threads":[],"promises":[{"quote":"这就安排她上树掏鸟窝","status":"done"}],"mood":"出图成功"}');
+    }]);
+    const done = await open.compact(root, true);
+    assert.equal(done.compacted, true);
+    assert.match(summaryInput, /\[已发送画图成品\]/, "剖面摘要输入必须看到画图交付");
+    assert.match(summaryInput, /\[已发送图片\]/, "剖面摘要输入必须看到纯图发送");
+    assert.match(summaryInput, /\[已发送语音\]/, "剖面摘要输入必须看到语音发送");
+
+    const view = await root.context(ctx);
+    const reset = view.entries.find((e) => e.kind === "pi.reset");
+    const resetText = JSON.stringify(reset?.model ?? "");
+    assert.match(resetText, /「这就安排她上树掏鸟窝」（已兑现）/);
+    assert.match(resetText, /\[已发送画图成品\]/, "换页机械尾巴也应保留画图成品回执");
+  } finally {
+    await open.close();
+  }
+});
+
+test("pruneStaleCarryOver：淘汰跨页未再提及的僵尸 open 承诺与话头，保留 done 与短临时换页续带", () => {
+  const now = 1_800_000_000_000;
+  const previous = {
+    text: "你的未完话头与承诺：\n- 「上树掏鸟窝」（未兑现）",
+    at: now - 30 * 60_000, // 30 分钟前
+  };
+  const rawProfile = {
+    threads: [
+      { quote: "旧梗没再提", status: "open" as const },
+      { quote: "本页在聊的新梗", status: "open" as const },
+      { quote: "本页完结的旧梗", status: "done" as const },
+    ],
+    promises: [
+      { quote: "上树掏鸟窝", status: "open" as const },
+      { quote: "待会儿查下日志", status: "open" as const },
+      { quote: "画好发群里", status: "done" as const },
+    ],
+    mood: "日常闲聊",
+  };
+  const transcript = "群友: 本页在聊的新梗\n我: 待会儿查下日志";
+
+  // 1. 正常整页（≥ 15 条）：本页 transcript 零命中的 open 条目一律淘汰，done 与本页命中条目保留
+  const prunedNormal = pruneStaleCarryOver(rawProfile, transcript, previous, STALE_CARRY_PAGE_MIN_ENTRIES, now);
+  assert.deepEqual(prunedNormal.threads, [
+    { quote: "本页在聊的新梗", status: "open" },
+    { quote: "本页完结的旧梗", status: "done" },
+  ]);
+  assert.deepEqual(prunedNormal.promises, [
+    { quote: "待会儿查下日志", status: "open" },
+    { quote: "画好发群里", status: "done" },
+  ]);
+
+  // 2. 短临时换页（< 15 条 且 < 6h）：允许续带一次
+  const keptShort = pruneStaleCarryOver(rawProfile, transcript, previous, 3, now);
+  assert.deepEqual(keptShort, rawProfile);
+
+  // 3. 即使 < 15 条，只要距上一页 ≥ 6 小时或无时间戳，仍机械淘汰零命中 open 条目
+  const oldPrev = { text: previous.text, at: now - STALE_CARRY_MAX_AGE_MS };
+  const prunedOld = pruneStaleCarryOver(rawProfile, transcript, oldPrev, 3, now);
+  assert.deepEqual(prunedOld.promises.map((p) => p.quote), ["待会儿查下日志", "画好发群里"]);
+
+  const noTsPrev = { text: previous.text };
+  const prunedNoTs = pruneStaleCarryOver(rawProfile, transcript, noTsPrev, 3, now);
+  assert.deepEqual(prunedNoTs.promises.map((p) => p.quote), ["待会儿查下日志", "画好发群里"]);
+
+  // 4. 首换页（无 previous）：原样放行
+  assert.deepEqual(pruneStaleCarryOver(rawProfile, transcript, undefined, 20, now), rawProfile);
 });

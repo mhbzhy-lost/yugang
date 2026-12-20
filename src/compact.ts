@@ -171,7 +171,7 @@ export function createCompactor(options: CompactorOptions): Compactor {
       }
 
       const self = options.selfOf?.(conversation.id) ?? { nickname: "Elysia", userId: "" };
-      const counted = renderCountedEntriesFromView(view, self);
+      const counted = renderCountedEntriesFromView(view, self, options.prompts.messages);
       const transcript = counted.flatMap((e) => e.lines).join("\n");
       if (counted.length === 0) return { compacted: false, reason: "empty" };
 
@@ -197,13 +197,14 @@ export function createCompactor(options: CompactorOptions): Compactor {
         // T12 正常路径：剖面卡片（严格字段化 + 逐字校验），不再生成自由叙事摘要。
         // 上一页剖面从 pi.reset head 提取作字段级合并的输入；提取失败按无旧剖面处理（首换页语义）。
         const previous = extractPreviousProfileFromView(view);
-        const profile = await profileBounded(
+        const rawProfile = await profileBounded(
           options,
           conversation.id,
           options.modelOf?.(conversation.id) ?? options.model,
           transcript,
           previous,
         );
+        const profile = pruneStaleCarryOver(rawProfile, transcript, previous, counted.length, Date.now());
         const handoff = buildProfileHandoff(profile, counted, options.prompts.messages);
 
         // 记忆抽取（T11 抽取评价机制）：在剖面生成成功之后、reset 之前（抽取行为零变化，
@@ -595,6 +596,36 @@ export function buildProfileHandoff(profile: PageProfile, counted: CountedEntry[
   return [...renderProfileCard(profile, counted, messages), "", ...mechanicalTail(counted, FALLBACK_TAIL_ENTRIES, messages).lines].join("\n");
 }
 
+/**
+ * 机械防僵尸续命护栏：只在本页 transcript 中零命中的上一页遗留 `open` 条目，仅允许在「短小临时换页」（如部署
+ * compact-all 仅数条新消息且距上一页落页 < 6 小时）续带一次；一旦经过一整页正常对话（≥ 15 条）或超过 6 小时仍无人再提，
+ * 即使摘要模型原样抄回也机械淘汰，彻底杜绝旧承诺跨十几页永生不灭。`status === "done"`（本页刚完结）照常保留。
+ */
+export const STALE_CARRY_PAGE_MIN_ENTRIES = 15;
+export const STALE_CARRY_MAX_AGE_MS = 6 * 3_600_000;
+
+export function pruneStaleCarryOver(
+  profile: PageProfile,
+  transcript: string,
+  previous: PreviousProfile | undefined,
+  countedCount: number,
+  now: number,
+): PageProfile {
+  if (!previous) return profile;
+  const allowCarry =
+    countedCount < STALE_CARRY_PAGE_MIN_ENTRIES
+    && previous.at !== undefined
+    && now - previous.at >= 0
+    && now - previous.at < STALE_CARRY_MAX_AGE_MS;
+  if (allowCarry) return profile;
+  const keep = (item: ProfileItem): boolean => item.status === "done" || transcript.includes(item.quote);
+  return {
+    threads: profile.threads.filter(keep),
+    promises: profile.promises.filter(keep),
+    mood: profile.mood,
+  };
+}
+
 /** 剖面卡片的机械渲染：时间头（整页口径）+ 成员 + 话头 + 承诺 + 氛围，总长 ≤ PROFILE_CARD_CHARS。 */
 function renderProfileCard(profile: PageProfile, counted: CountedEntry[], messages: Record<string, string>): string[] {
   const stamps = counted.map((e) => e.at).filter((at): at is number => typeof at === "number");
@@ -934,7 +965,11 @@ export async function latestRequestTokens(conversation: Conversation): Promise<n
   return latestRequestTokensFromView(await conversation.context(ctx));
 }
 
-function renderCountedEntriesFromView(view: ContextView, self: { nickname: string; userId: string } = { nickname: "Elysia", userId: "" }): CountedEntry[] {
+function renderCountedEntriesFromView(
+  view: ContextView,
+  self: { nickname: string; userId: string } = { nickname: "Elysia", userId: "" },
+  messages: Record<string, string> = {},
+): CountedEntry[] {
   const counted: CountedEntry[] = [];
 
   for (const entry of view.entries) {
@@ -969,9 +1004,21 @@ function renderCountedEntriesFromView(view: ContextView, self: { nickname: strin
           tailAttachments: projection.attachments,
         });
       } else if (entry.kind === "fish.outbound") {
-        const data = entry.data as { items?: string[]; at?: unknown; messageId?: number | string } | undefined;
-        const lines = (data?.items ?? []).map((text) => `我: ${text}`);
-        const tailMessages: ModelMessage[] = (data?.items ?? []).map((text, index) => ({
+        const data = entry.data as { items?: string[]; media?: string; voice?: string; key?: string; at?: unknown; messageId?: number | string } | undefined;
+        const rawItems = (data?.items ?? []).filter((text): text is string => typeof text === "string" && text.trim().length > 0);
+        const media = typeof data?.media === "string" ? data.media.trim() : "";
+        const voice = typeof data?.voice === "string" ? data.voice.trim() : "";
+        const isDraw = media.length > 0 && ((typeof data?.key === "string" && data.key.includes(":drawimg:")) || media.startsWith("gen/"));
+        const mediaTag = media.length > 0
+          ? (isDraw ? (messages["compact_outbound_draw"] ?? "[已发送画图成品]") : (messages["compact_outbound_image"] ?? "[已发送图片]"))
+          : voice.length > 0
+            ? (messages["compact_outbound_voice"] ?? "[已发送语音]")
+            : undefined;
+        const texts = rawItems.length > 0
+          ? (mediaTag ? [...rawItems.slice(0, -1), `${rawItems[rawItems.length - 1]} ${mediaTag}`] : rawItems)
+          : (mediaTag ? [mediaTag] : []);
+        const lines = texts.map((text) => `我: ${text}`);
+        const tailMessages: ModelMessage[] = texts.map((text, index) => ({
           ...(index === 0 && data?.messageId !== undefined ? { messageId: data.messageId } : {}),
           userId: self.userId,
           nickname: self.nickname,

@@ -252,6 +252,9 @@ compact_profile_threads_header: 进行中的话头/梗：
 compact_profile_promises_header: 你的未完话头与承诺：
 compact_profile_line: - 「{{quote}}」{{anchor}}（{{status}}）
 compact_profile_mood: 氛围：{{mood}}
+compact_outbound_draw: [已发送画图成品]
+compact_outbound_image: [已发送图片]
+compact_outbound_voice: [已发送语音]
 
 # 换页降级告警（compact.ts 降级换页成功后由 index.ts 打）：宿主日志文案，不打印内容。
 compact_fallback_log: 换页摘要失败，降级机械换页 {{chatKey}} {{reason}}
