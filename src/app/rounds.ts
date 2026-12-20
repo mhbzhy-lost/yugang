@@ -645,25 +645,91 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       let lastPlacedEntryId: EntryId | undefined;
       let forcedCompactRan = false;
       try {
-        if (candidates.length === 1) {
-          const onlyCand = candidates[0]!;
-          if (!wasBusyOnEntry) {
+        // ── 候选环：单候选与多候选共用同一循环；两模式的刻意差异全部写成显式策略，不得静默抹平 ──────
+        const isSingleCandidate = candidates.length === 1;
+        /** 跨候选累计的提交次数（首个候选的第 1 次提交 = 1）；单候选下与轮内尝试序号 attempt 同值。 */
+        let totalSubmits = 0;
+        /** 多候选：末级候选遇 normal 权重瞬态错误只同模型重试一次；切到新候选时重置。 */
+        let sameModelRetried = false;
+        /** 单候选：末次尝试前是否预置强制换页的判定依据（上一次 model_error 的分类）。 */
+        let lastClassification: FallbackErrorClassification | undefined;
+        /**
+         * 单次提交（两模式共用的执行体）：
+         *  - 非首次提交先查原 entry 是否仍在活跃页（canContinueOnEntry），在则 continue 不重复落盘；
+         *  - continue 的 nothing_to_answer / ConversationBusy 回退 input；
+         *  - input 的 recordEntry：单候选仅首次尝试且尚无落盘 entry 才记（attempt === 1），多候选只要没有落盘 entry 就重记。
+         */
+        const submitOnce = async (): Promise<void> => {
+          const stillOnPage = totalSubmits > 1 && await canContinueOnEntry(conv, lastPlacedEntryId, ctx);
+          const mode = totalSubmits === 1 ? "input" : retrySubmissionMode(stillOnPage);
+          let run: Awaited<ReturnType<typeof runSubmission>>;
+          if (mode === "continue") {
+            try {
+              run = await runSubmission("continue", activeSubmitContent, false);
+              if (shouldFallbackContinueToInput(run.result)) {
+                run = await runSubmission("input", activeSubmitContent, false);
+              }
+            } catch (err) {
+              if (err instanceof ConversationBusy) {
+                run = await runSubmission("input", activeSubmitContent, false);
+              } else {
+                throw err;
+              }
+            }
+          } else {
+            run = await runSubmission(
+              "input",
+              activeSubmitContent,
+              isSingleCandidate ? totalSubmits === 1 && lastPlacedEntryId === undefined : lastPlacedEntryId === undefined,
+            );
+          }
+          settled = run.result;
+          roundStatus = roundStatusOf(settled);
+          if (settled.entry !== undefined) {
+            lastPlacedEntryId = settled.entry;
+            if (activeImageBlocks.length > 0) placedImageEntries.push(settled.entry);
+          }
+          totalSayCount += run.sayCount;
+          lastWorkingTools = run.workingTools;
+        };
+
+        candidateLoop: for (let idx = 0; idx < candidates.length; idx++) {
+          const cand = candidates[idx]!;
+          // 切模权限：忙态入场的轮沿用在用的候选；只有本会话已无其它在途轮且不在换页时才允许切到下一候选
+          const canSwitchNow = !compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1;
+          const canConfigureModel = !wasBusyOnEntry || (idx > 0 && canSwitchNow);
+          if (idx > 0 && !canConfigureModel) {
+            // 仍有并发轮在途，无法安全改写 AgentDoc.model：中止切换，绝不拿旧模型结果污染兜底模型熔断器
+            break candidateLoop;
+          }
+          if (canConfigureModel) {
             await fish.setConversationModel(conv.id, {
-              model: { provider: onlyCand.candidate.provider, modelId: onlyCand.candidate.modelId },
-              thinkingLevel: resolveThinking(fishConfig().config.thinking, onlyCand.candidate.config),
+              model: { provider: cand.candidate.provider, modelId: cand.candidate.modelId },
+              thinkingLevel: resolveThinking(fishConfig().config.thinking, cand.candidate.config),
             });
           }
-          const activeCfg = wasBusyOnEntry ? effectiveMainForChat(chatKey) : onlyCand.candidate.config;
+          if (roundActiveToken !== undefined) {
+            popActiveMainForChat(chatKey, roundActiveToken);
+          }
+          const activeCfg = (idx === 0 && wasBusyOnEntry) ? effectiveMainForChat(chatKey) : cand.candidate.config;
+          const activeRef = { provider: activeCfg.providerId, modelId: activeCfg.modelId };
           roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
-          // 首选即纯文本（如多模态主模型熔断后兜底顶上）：滞留旧图会直接进它的上下文，开跑前先安全剥离；失败只告警（跟踪保留，结算时再试）
+          // 候选是纯文本模型（首选即纯文本，如多模态主模型熔断后兜底顶上）：滞留旧图会直接进它的上下文，开跑前先安全剥离；
+          // 失败只告警（跟踪保留，结算时再试）；failover 切换来的候选在切换前已剥过，这里幂等
           if (!modelSupportsImage(activeCfg)) {
             imageFallbackStripped = true;
             await stripRetainedImagesForTextModel("纯文本候选开跑前剥离滞留历史图片");
           }
-          let lastClassification: FallbackErrorClassification | undefined;
+          // 熔断器记账对象：单候选记候选本身（含忙态沿用 active 的情形，与合并前的单候选实现一致），多候选记当前生效模型
+          const circuitRef = isSingleCandidate ? cand.candidate : activeRef;
+
           try {
-            for (let attempt = 1; ; attempt++) {
-              if (attempt === MAX_MODEL_ATTEMPTS && MAX_MODEL_ATTEMPTS > 1 && lastClassification?.tripWeight !== "immediate" && !forcedCompactRan) {
+            for (;;) {
+              totalSubmits += 1;
+              /** 单候选的轮内尝试序号：单候选下每次提交即一次尝试，与 totalSubmits 同值（多候选不使用）。 */
+              const attempt = totalSubmits;
+              // 单候选：末次尝试前预置一次强制换页（硬不可用类不换页；只清 lastPlacedEntryId，不动 placedImageEntries）
+              if (isSingleCandidate && attempt === MAX_MODEL_ATTEMPTS && MAX_MODEL_ATTEMPTS > 1 && lastClassification?.tripWeight !== "immediate" && !forcedCompactRan) {
                 forcedCompactRan = true;
                 const cleared = await compactWithGuard(conv, true, chatKey);
                 if (cleared.compacted) {
@@ -671,207 +737,101 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                   console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
                 }
               }
-              const stillOnPage = attempt > 1 && await canContinueOnEntry(conv, lastPlacedEntryId, ctx);
-              const mode = attempt === 1 ? "input" : retrySubmissionMode(stillOnPage);
-              let run: { result: SettledSubmissionRecord; sayCount: number; workingTools: ReadonlySet<string> };
-              if (mode === "continue") {
-                try {
-                  run = await runSubmission("continue", activeSubmitContent, false);
-                  if (shouldFallbackContinueToInput(run.result)) {
-                    run = await runSubmission("input", activeSubmitContent, false);
-                  }
-                } catch (err) {
-                  if (err instanceof ConversationBusy) {
-                    run = await runSubmission("input", activeSubmitContent, false);
-                  } else {
-                    throw err;
-                  }
-                }
-              } else {
-                run = await runSubmission("input", activeSubmitContent, attempt === 1 && lastPlacedEntryId === undefined);
-              }
-              settled = run.result;
-              roundStatus = roundStatusOf(settled);
-              if (settled.entry !== undefined) {
-                lastPlacedEntryId = settled.entry;
-                if (activeImageBlocks.length > 0) placedImageEntries.push(settled.entry);
-              }
-              totalSayCount += run.sayCount;
-              lastWorkingTools = run.workingTools;
+              await submitOnce();
               if (settled.status === "done") {
-                modelCircuit.recordSuccess(onlyCand.candidate);
-                break;
+                modelCircuit.recordSuccess(circuitRef);
+                break candidateLoop;
               }
+
               const reason = (settled as { reason?: string }).reason;
-              if (reason === "model_error") {
-                const detail = (settled as { detail?: string }).detail ?? "";
-                const classification = classifyFallbackError(detail, undefined, { aborted: submissionAborted(settled) });
-                lastClassification = classification;
-                if (classification.kind === "context_overflow" && !forcedCompactRan && totalSayCount === 0) {
-                  forcedCompactRan = true;
-                  const cleared = await compactWithGuard(conv, true, chatKey);
-                  if (cleared.compacted) {
-                    lastPlacedEntryId = undefined;
-                    // 旧页的带图 entry 已离开活跃页：不再计入本轮待结算 / 待登记
-                    placedImageEntries.length = 0;
-                    console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
-                  }
-                  if (attempt < MAX_MODEL_ATTEMPTS) continue;
+              const detail = (settled as { detail?: string }).detail ?? "";
+              const aborted = submissionAborted(settled);
+              // 多候选：本轮已开口后收尾异常只记失败、绝不切下一候选也不重试；非 model_error 直接中止候选环
+              if (!isSingleCandidate && totalSayCount > 0) {
+                if (reason === "model_error") {
+                  modelCircuit.recordFailure(circuitRef, classifyFallbackError(detail, undefined, { aborted }));
                 }
-                modelCircuit.recordFailure(onlyCand.candidate, classification);
+                break candidateLoop;
+              }
+              if (reason !== "model_error") {
+                // 单候选：是否重试交给 shouldRetryRoundAttempt 裁定（多候选已在上方中止）
+                if (!isSingleCandidate || !shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
+                  break candidateLoop;
+                }
+                continue;
+              }
+
+              const classification = classifyFallbackError(detail, undefined, { aborted });
+              lastClassification = classification;
+              // context_overflow：还没强制换页过就先换页再由同候选重试（单候选要求本轮尚未开口，且仅非末次尝试才继续）
+              if (classification.kind === "context_overflow" && !forcedCompactRan && (!isSingleCandidate || totalSayCount === 0)) {
+                forcedCompactRan = true;
+                const cleared = await compactWithGuard(conv, true, chatKey);
+                if (cleared.compacted) {
+                  lastPlacedEntryId = undefined;
+                  // 旧页的带图 entry 已离开活跃页：不再计入本轮待结算 / 待登记
+                  placedImageEntries.length = 0;
+                  console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
+                }
+                if (!isSingleCandidate || attempt < MAX_MODEL_ATTEMPTS) continue;
+              }
+              modelCircuit.recordFailure(circuitRef, classification);
+              if (isSingleCandidate) {
                 if (!shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
-                  break;
+                  break candidateLoop;
                 }
                 console.log(`[鱼缸] ${chatKey} 模型错误，轮内重试 ${attempt}/${MAX_MODEL_ATTEMPTS - 1}`);
                 continue;
               }
-              if (!shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
+
+              // 多候选：按分类切下一候选 / 末级同模型重试一次 / 中止
+              const next = candidates[idx + 1];
+              const canSwitchToNext = !wasBusyOnEntry
+                || (!compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1);
+              if (classification.failover && next && canSwitchToNext) {
+                // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块，
+                // 并把宿主 [图片提示] 改写为 look 提示，避免兜底纯文本模型被「勿用 look 重读」误导。
+                if (!modelSupportsImage(next.candidate.config)) {
+                  // 旧轮滞留在 Planner 窗口内的 image block 同样会进入纯文本候选的上下文：无论本轮有没有新图都先安全剥离并确认出队，
+                  // 失败 / 未确认则中止切换（跟踪保留）
+                  if (!(await stripRetainedImagesForTextModel("降级纯文本兜底前剥离滞留历史图片"))) break candidateLoop;
+                  imageFallbackStripped = true;
+                  if (activeImageBlocks.length > 0) {
+                    const replaceText = (text: string): string =>
+                      rewriteInlineHintToLookFallback(text, fish.prompts.messages);
+                    if (placedImageEntries.length > 0) {
+                      try {
+                        await stripRoundImages(conv, placedImageEntries, ctx, { replaceText });
+                        placedImageEntries.length = 0;
+                      } catch (stripErr) {
+                        console.warn(
+                          "[鱼缸] 降级纯文本兜底前剥离本轮图片失败，中止切换",
+                          chatKey,
+                          stripErr instanceof Error ? stripErr.message : stripErr,
+                        );
+                        break candidateLoop;
+                      }
+                    }
+                    content = replaceText(content);
+                    activeImageBlocks = [];
+                    activeSubmitContent = submitContentOf(content, []);
+                  }
+                }
+                console.warn(
+                  `[鱼缸] ${chatKey} 模型降级 ${modelKey(activeRef)} -> ${modelKey(next.candidate)}（${classification.kind}）`,
+                );
+                sameModelRetried = false;
                 break;
               }
-            }
-          } finally {
-            onlyCand.releaseProbe();
-          }
-        } else {
-          let totalSubmits = 0;
-          let sameModelRetried = false;
-          candidateLoop: for (let idx = 0; idx < candidates.length; idx++) {
-            const cand = candidates[idx]!;
-            const canSwitchNow = !compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1;
-            const canConfigureModel = !wasBusyOnEntry || (idx > 0 && canSwitchNow);
-            if (idx > 0 && !canConfigureModel) {
-              // 仍有并发轮在途，无法安全改写 AgentDoc.model：中止切换，绝不拿旧模型结果污染兜底模型熔断器
+              if (!next && classification.tripWeight === "normal" && !sameModelRetried) {
+                sameModelRetried = true;
+                console.log(`[鱼缸] ${chatKey} 末级模型瞬态错误，轮内重试 1/1`);
+                continue;
+              }
               break candidateLoop;
             }
-            if (canConfigureModel) {
-              await fish.setConversationModel(conv.id, {
-                model: { provider: cand.candidate.provider, modelId: cand.candidate.modelId },
-                thinkingLevel: resolveThinking(fishConfig().config.thinking, cand.candidate.config),
-              });
-            }
-            if (roundActiveToken !== undefined) {
-              popActiveMainForChat(chatKey, roundActiveToken);
-            }
-            const activeCfg = (idx === 0 && wasBusyOnEntry) ? effectiveMainForChat(chatKey) : cand.candidate.config;
-            const activeRef = { provider: activeCfg.providerId, modelId: activeCfg.modelId };
-            roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
-            // 候选是纯文本模型：滞留旧图会直接进它的上下文，开跑前先安全剥离（failover 切换来的候选在切换前已剥过，这里幂等）
-            if (!modelSupportsImage(activeCfg)) {
-              imageFallbackStripped = true;
-              await stripRetainedImagesForTextModel("纯文本候选开跑前剥离滞留历史图片");
-            }
-
-            try {
-              for (;;) {
-                totalSubmits += 1;
-                const stillOnPage = totalSubmits > 1 && await canContinueOnEntry(conv, lastPlacedEntryId, ctx);
-                const mode = totalSubmits === 1 ? "input" : retrySubmissionMode(stillOnPage);
-                let run: { result: SettledSubmissionRecord; sayCount: number; workingTools: ReadonlySet<string> };
-                if (mode === "continue") {
-                  try {
-                    run = await runSubmission("continue", activeSubmitContent, false);
-                    if (shouldFallbackContinueToInput(run.result)) {
-                      run = await runSubmission("input", activeSubmitContent, false);
-                    }
-                  } catch (err) {
-                    if (err instanceof ConversationBusy) {
-                      run = await runSubmission("input", activeSubmitContent, false);
-                    } else {
-                      throw err;
-                    }
-                  }
-                } else {
-                  run = await runSubmission("input", activeSubmitContent, lastPlacedEntryId === undefined);
-                }
-                settled = run.result;
-                roundStatus = roundStatusOf(settled);
-                if (settled.entry !== undefined) {
-                  lastPlacedEntryId = settled.entry;
-                  if (activeImageBlocks.length > 0) placedImageEntries.push(settled.entry);
-                }
-                totalSayCount += run.sayCount;
-                lastWorkingTools = run.workingTools;
-
-                if (settled.status === "done") {
-                  modelCircuit.recordSuccess(activeRef);
-                  break candidateLoop;
-                }
-
-                const reason = (settled as { reason?: string }).reason;
-                if (totalSayCount > 0) {
-                  if (reason === "model_error") {
-                    const detail = (settled as { detail?: string }).detail ?? "";
-                    modelCircuit.recordFailure(activeRef, classifyFallbackError(detail, undefined, { aborted: submissionAborted(settled) }));
-                  }
-                  break candidateLoop;
-                }
-                if (reason !== "model_error") {
-                  break candidateLoop;
-                }
-
-                const detail = (settled as { detail?: string }).detail ?? "";
-                const classification = classifyFallbackError(detail, undefined, { aborted: submissionAborted(settled) });
-                if (classification.kind === "context_overflow" && !forcedCompactRan) {
-                  forcedCompactRan = true;
-                  const cleared = await compactWithGuard(conv, true, chatKey);
-                  if (cleared.compacted) {
-                    lastPlacedEntryId = undefined;
-                    // 旧页的带图 entry 已离开活跃页：不再计入本轮待结算 / 待登记
-                    placedImageEntries.length = 0;
-                    console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
-                  }
-                  continue;
-                }
-
-                modelCircuit.recordFailure(activeRef, classification);
-                const next = candidates[idx + 1];
-                const canSwitchToNext = !wasBusyOnEntry
-                  || (!compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1);
-                if (classification.failover && next && canSwitchToNext) {
-                  // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块，
-                  // 并把宿主 [图片提示] 改写为 look 提示，避免兜底纯文本模型被「勿用 look 重读」误导。
-                  if (!modelSupportsImage(next.candidate.config)) {
-                    // 旧轮滞留在 Planner 窗口内的 image block 同样会进入纯文本候选的上下文：无论本轮有没有新图都先安全剥离并确认出队，
-                    // 失败 / 未确认则中止切换（跟踪保留）
-                    if (!(await stripRetainedImagesForTextModel("降级纯文本兜底前剥离滞留历史图片"))) break candidateLoop;
-                    imageFallbackStripped = true;
-                    if (activeImageBlocks.length > 0) {
-                      const replaceText = (text: string): string =>
-                        rewriteInlineHintToLookFallback(text, fish.prompts.messages);
-                      if (placedImageEntries.length > 0) {
-                        try {
-                          await stripRoundImages(conv, placedImageEntries, ctx, { replaceText });
-                          placedImageEntries.length = 0;
-                        } catch (stripErr) {
-                          console.warn(
-                            "[鱼缸] 降级纯文本兜底前剥离本轮图片失败，中止切换",
-                            chatKey,
-                            stripErr instanceof Error ? stripErr.message : stripErr,
-                          );
-                          break candidateLoop;
-                        }
-                      }
-                      content = replaceText(content);
-                      activeImageBlocks = [];
-                      activeSubmitContent = submitContentOf(content, []);
-                    }
-                  }
-                  console.warn(
-                    `[鱼缸] ${chatKey} 模型降级 ${modelKey(activeRef)} -> ${modelKey(next.candidate)}（${classification.kind}）`,
-                  );
-                  sameModelRetried = false;
-                  break;
-                }
-                if (!next && classification.tripWeight === "normal" && !sameModelRetried) {
-                  sameModelRetried = true;
-                  console.log(`[鱼缸] ${chatKey} 末级模型瞬态错误，轮内重试 1/1`);
-                  continue;
-                }
-                break candidateLoop;
-              }
-            } finally {
-              cand.releaseProbe();
-            }
+          } finally {
+            cand.releaseProbe();
           }
         }
         if (shouldNudgeZeroEgress({
