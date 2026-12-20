@@ -4,7 +4,7 @@
  * 这里锁的是几个真出过事的点：
  *  - 整组按「收到顺序」（arrivalSeq）排，锚点取最后收到的那条，不是最后处理完的那条
  *  - recent 只有 30 条，锚点可能已经被挤掉；背景只能取锚点之前的，不能把后来的话当背景
- *  - 有 id / 序号时不能拿「同人同话」去删背景（同一个人说两次同一句是两件事）
+ *  - 绝不拿「同人同话」删背景：整组自身只按 messageId / arrivalSeq 精确剔除，缺 id / 序号的行宁可保留（同一个人说两次同一句是两件事）
  *  - pos: / neg: 直通段可能落在整组中间（甚至分在多条上），flush 时整组同类合并而不是只看最后一条
  *  - 会话 / 人格在首次 push 时绑住，10 秒内切人格不能把待定组送进新人格
  */
@@ -153,7 +153,8 @@ test("背景只取锚点之前，且整组自己不出现在背景里", () => {
   assert.deepEqual(capped.map((line) => line.text), ["t9", "t10", "t11", "t12", "t13", "t14", "t15", "t16", "t17", "t18"]);
 });
 
-test("有 id/序号时不拿「同人同话」误删背景；旧流水没有 id 才回退", () => {
+test("整组自身只按 messageId / arrivalSeq 精确剔除；缺 seq/id 的背景行绝不按「同人同话」误删，锚点定位不到时整段保留", () => {
+  // 1. 有 id / 序号：同一个人隔一会儿再说一次同一句「好」是两件事——seq 2 那条是真背景，不能被文本匹配删掉
   const anchor = msg({ userId: 7, text: "好", messageId: 3, arrivalSeq: 3 });
   const burst: BurstMessage[] = [
     { userId: 7, nickname: "A", text: "好", at: 0, mentionsBot: false, replyIds: [], messageId: 1, arrivalSeq: 1 },
@@ -161,13 +162,24 @@ test("有 id/序号时不拿「同人同话」误删背景；旧流水没有 id 
   ];
   const bucket = [
     { arrivalSeq: 1, messageId: 1, userId: 7, nickname: "A", text: "好", at: 0 },
-    // 同一句「好」但是另一条消息（seq 2）：它是真背景，不能被 loose 匹配删掉
     { arrivalSeq: 2, messageId: 2, userId: 7, nickname: "A", text: "好", at: 0 },
     { arrivalSeq: 3, messageId: 3, userId: 7, nickname: "A", text: "好", at: 0 },
   ];
   assert.deepEqual(backgroundFor(anchor, bucket, burst).map((line) => line.messageId), [2]);
+  // 只带 id 或只带序号的行同样精确命中：只有整组里真有的那一条才剔，同一人的另一条保留
+  assert.deepEqual(
+    backgroundFor(anchor, bucket.map(({ arrivalSeq: _seq, ...rest }) => rest), burst).map((line) => line.messageId),
+    [2],
+    "只带 messageId 的行按 id 精确剔除",
+  );
+  assert.deepEqual(
+    backgroundFor(anchor, bucket.map(({ messageId: _id, ...rest }) => rest), burst).map((line) => line.arrivalSeq),
+    [2],
+    "只带 arrivalSeq 的行按序号精确剔除",
+  );
 
-  // 旧流水：没有 seq / id，只能按「同人同话」回退（与改版前一致）
+  // 2. 无序号旧流水（fixture / 外部构造）：背景与整组都是同一人的同一句「好」，谁也证明不了
+  //    「背景里那条就是整组里那一条」——宁可整条保留（至多多注入一句重复的话），绝不按文本误删真背景
   const legacyBucket = [
     { userId: 7, nickname: "A", text: "好", at: 0 },
     { userId: 8, nickname: "B", text: "插话", at: 0 },
@@ -178,7 +190,31 @@ test("有 id/序号时不拿「同人同话」误删背景；旧流水没有 id 
     { userId: 7, nickname: "A", text: "好", at: 0, mentionsBot: false, replyIds: [] },
   ];
   const legacyAnchor = msg({ userId: 7, text: "好" });
-  assert.deepEqual(backgroundFor(legacyAnchor, legacyBucket, legacyBurst).map((line) => line.text), ["插话"]);
+  assert.deepEqual(
+    backgroundFor(legacyAnchor, legacyBucket, legacyBurst).map((line) => line.text),
+    ["好", "插话", "好"],
+    "缺 seq/id 的背景行绝不按同人同话误删",
+  );
+  // 发送者历史补读走同一套匹配：同样不按文本剔
+  assert.deepEqual(
+    senderHistoryFor(legacyAnchor, legacyBucket, legacyBurst, 5).map((line) => line.text),
+    ["好", "好"],
+    "发送者历史同样不按同人同话误删",
+  );
+
+  // 3. 锚点在流水里定位不到（无序号、id 也不在）：不再按「同一个人的最后一条」猜位置——
+  //    猜错会把锚点之后的话当背景或把真背景切掉；整段流水都当锚点之前的候选，交给 seenSeq / backgroundLimit 收口
+  const lostAnchor = msg({ userId: 7, text: "好", messageId: 99 });
+  const mixed = [
+    { userId: 8, nickname: "B", text: "插话", at: 0 },
+    { userId: 7, nickname: "A", text: "好", at: 0 },
+    { userId: 8, nickname: "B", text: "又一句", at: 0 },
+  ];
+  assert.deepEqual(
+    backgroundFor(lostAnchor, mixed, []).map((line) => line.text),
+    ["插话", "好", "又一句"],
+    "锚点定位不到时不按同人猜位置",
+  );
 });
 
 test("bypass 直通段整组合并：指令落在中间不丢、pos 与 neg 同时保留、多条同类逗号拼接", () => {

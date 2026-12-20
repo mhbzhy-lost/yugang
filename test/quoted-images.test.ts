@@ -72,6 +72,8 @@ function anchor(partial: Partial<IncomingMessage> = {}): IncomingMessage {
     chatKey: GROUP,
     groupId: 659976571,
     messageId: 844685635,
+    // 与 burstLine 同序号：背景匹配只认 arrivalSeq / messageId，不再有同人同话兜底
+    arrivalSeq: 2,
     userId: 2928390812,
     nickname: "遐蝶小姐的狗",
     text: "收图",

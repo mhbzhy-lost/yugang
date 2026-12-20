@@ -116,6 +116,9 @@ function incoming(partial: Omit<Partial<IncomingMessage>, "chatKey" | "userId" |
   messageId: number;
 }): IncomingMessage {
   return {
+    // 锚点缺省与单条整组（burstLine(1, …)）同序号：背景匹配只认 arrivalSeq / messageId，不再有同人同话兜底；
+    // 显式传了 arrivalSeq 的用例经下面的展开覆盖
+    arrivalSeq: 1,
     mentionsBot: false,
     mentions: [],
     images: [],

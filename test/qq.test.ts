@@ -199,9 +199,9 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
   } as const;
 
   // 群轮的真实形状（src/index.ts flushBurst）：anchor + 整组 burst（当前消息就在组里），
-  // 背景流水为空。
+  // 背景流水为空。锚点与整组那条同序号：背景匹配只认 arrivalSeq / messageId，不再有同人同话兜底。
   const groupRound = (anchor: IncomingMessage): string =>
-    withContext(anchor, [], [{ ...anchor, arrivalSeq: 1, at: 0, replyIds: [] }], {
+    withContext({ ...anchor, arrivalSeq: 1 }, [], [{ ...anchor, arrivalSeq: 1, at: 0, replyIds: [] }], {
       master: "1000",
       messages,
     }).content;

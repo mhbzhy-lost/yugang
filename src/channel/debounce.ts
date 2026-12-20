@@ -55,7 +55,7 @@ export interface DebounceMessage {
 
 /** 最近流水里的一条（背景栏与 burst 共用同一套字段）。 */
 export interface RecentChatMessage {
-  /** 收到这一帧时分配的单调序号；旧流水可能没有，此时按 bucket 顺序。 */
+  /** 收到这一帧时分配的单调序号（生产入站一律带）。没有序号的旧流水无法被定位与去重：背景匹配一律保守保留。 */
   arrivalSeq?: number;
   messageId?: number | string;
   userId: string | number;
@@ -274,7 +274,7 @@ function isLaterArrival(candidate: DebounceMessage, current: DebounceMessage): b
   return true;
 }
 
-/** 锚点在流水里的位置：优先到达序号，其次消息 id，最后同人同名的最后一条。 */
+/** 锚点在流水里的位置：到达序号优先，其次消息 id；都定位不到就当「整段流水都在锚点之前」。 */
 function anchorIndex(anchor: DebounceMessage, bucket: readonly RecentChatMessage[]): number {
   if (anchor.arrivalSeq !== undefined) {
     const bySeq = bucket.findIndex((m) => m.arrivalSeq === anchor.arrivalSeq);
@@ -285,34 +285,25 @@ function anchorIndex(anchor: DebounceMessage, bucket: readonly RecentChatMessage
     const byId = bucket.findIndex((m) => m.messageId !== undefined && String(m.messageId) === id);
     if (byId >= 0) return byId;
   }
-  // 旧流水没有序号也没有 id：沿用 bucket 顺序，取这个人最后一条的位置
-  const anchorUserId = String(anchor.userId);
-  for (let index = bucket.length - 1; index >= 0; index -= 1) {
-    if (String(bucket[index]!.userId) === anchorUserId) return index;
-  }
+  // 不按「同一个人的最后一条」猜位置：猜错会把锚点之后的话当背景、或把真背景切掉；
+  // 定位不到就保守保留整段流水，交给 seenSeq / backgroundLimit 收口。
   return bucket.length;
 }
 
-/** 判断一条流水是不是已经在这组连续发言里：有 id/序号就精确，都没有才按「同人同话」。 */
+/** 判断一条流水是不是已经在这组连续发言里：只认 messageId / arrivalSeq 精确命中，两者都没有就不是。 */
 function burstMatcher(burst: readonly BurstMessage[]): (line: RecentChatMessage) => boolean {
   const ids = new Set<string>();
   const seqs = new Set<number>();
-  const loose = new Set<string>();
   for (const message of burst) {
     if (message.messageId !== undefined) ids.add(String(message.messageId));
     if (message.arrivalSeq !== undefined) seqs.add(message.arrivalSeq);
-    loose.add(`${message.userId}\u0000${message.text}`);
   }
-  // 旧流水（fixture / 外部构造）既没 id 也没序号，只能按「同人同话」回退；
-  // 有 id 或序号时绝不能走这条路：同一个人在不同时刻说同一句话是两件事，loose 会把真背景误删。
-  const legacyOnly = ids.size === 0 && seqs.size === 0;
+  // 既没 id 也没序号的行绝不按「同人同话」剔除：同一个人隔一会儿再说一次同一句话是两件事，
+  // 按文本删会把真背景误删（丢上下文）；证明不了「就是整组里那一条」就保留。
   return (line) => {
-    if (line.messageId !== undefined) {
-      if (ids.has(String(line.messageId))) return true;
-      return false;
-    }
+    if (line.messageId !== undefined) return ids.has(String(line.messageId));
     if (line.arrivalSeq !== undefined) return seqs.has(line.arrivalSeq);
-    return legacyOnly && loose.has(`${line.userId}\u0000${line.text}`);
+    return false;
   };
 }
 
@@ -321,7 +312,7 @@ function burstMatcher(burst: readonly BurstMessage[]): (line: RecentChatMessage)
  *
  * 背景优先按「收到序号小于锚点」取，而不是先在 recent 里找到锚点再切：锚点可能已经被
  * 30 条 recent 裁掉（群里刷屏），那时不能拿整张流水当背景——那全是锚点之后的话，
- * 模型会把后续对话当成「刚才说的」。只有旧流水没有序号时才按 bucket 位置回退。
+ * 模型会把后续对话当成「刚才说的」。只有旧流水没有序号时才退到按消息 id 定位锚点，再定位不到就整段保留。
  */
 export function backgroundFor(
   anchor: DebounceMessage,
