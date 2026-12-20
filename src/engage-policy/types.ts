@@ -44,6 +44,8 @@ export interface BotRoundEvent {
   readonly at: number;
   /** 本轮首次 `say_*` 真正入队时刻（缺省回退 `at`）：避免轮收尾晚于群友抢答导致 P→B→P 错序为 P→P→B。 */
   readonly firstSpeakAt?: number;
+  /** 本轮首次 `say_*` 入队时分配的单调序号（与 `recordInbound` 共享计数）：解决同毫秒抢答排序错位。 */
+  readonly firstSpeakSeq?: number;
   readonly kind: EngageRoundKind;
   /** 本轮真正入队出站的 say_* 调用次数（被拒调用不计）。 */
   readonly spokeCount: number;
@@ -62,6 +64,8 @@ export interface BotRoundEvent {
 export interface SocialStateTracker {
   /** 滑窗长度（毫秒），缺省 10 分钟。 */
   readonly windowMs: number;
+  /** 分配单调交互序号（供首次 `say_*` 入队时记录，与 `recordInbound` 同源消除同毫秒乱序）。 */
+  allocateSpeakSeq?(): number;
   recordInbound(chatKey: string, event: { at: number; repliedToBot?: boolean; userId?: string }): void;
   recordBotRound(chatKey: string, event: BotRoundEvent): void;
   recordPolicySkip(chatKey: string, at: number): void;
@@ -96,6 +100,8 @@ export interface EngagePolicyDecision {
 
 /** 群聊发言策略中间件：自由拍前的「要不要开口」闸。 */
 export interface EngagePolicyMiddleware {
+  /** 分配单调交互序号（供 `rounds.ts` 首次 `say_*` 入队时记录，消除同毫秒抢答错序）。 */
+  allocateSpeakSeq?(): number;
   evaluate(input: EngagePolicyEvaluateInput): Promise<EngagePolicyDecision>;
   onInbound(chatKey: string, event: { at: number; repliedToBot?: boolean; userId?: string }): void;
   onRoundFinished(chatKey: string, outcome: BotRoundEvent): void;

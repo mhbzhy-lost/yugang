@@ -366,6 +366,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const roundSpokenTexts = new Map<string, string[]>();
   /** 轮级首次成功入队时刻（与 roundSpokenTexts 同源）：传给策略层防轮收尾晚于群友抢答导致 P→B→P 错序。 */
   const roundFirstSpeakAt = new Map<string, number>();
+  /** 轮级首次成功入队序号（与 tracker.recordInbound 同源）：解决同毫秒抢答排序错位。 */
+  const roundFirstSpeakSeq = new Map<string, number>();
   const roundConv = new Map<string, Conversation>();
   const roundGifRefs = new Map<string, readonly string[]>();
   const roundMediaRefs = new Map<string, readonly string[]>();
@@ -385,7 +387,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (count === undefined) return;
       if (summary !== undefined) {
         // 带 summary = 已成功入队的出站摘要：只记摘要，不重复计数（计数在进入 execute 时已记）
-        if (!roundFirstSpeakAt.has(roundId)) roundFirstSpeakAt.set(roundId, Date.now());
+        if (!roundFirstSpeakAt.has(roundId)) {
+          roundFirstSpeakAt.set(roundId, Date.now());
+          const seq = engagePolicy?.allocateSpeakSeq?.();
+          if (seq !== undefined) roundFirstSpeakSeq.set(roundId, seq);
+        }
         const texts = roundSpokenTexts.get(roundId);
         if (texts !== undefined) texts.push(summary);
         else roundSpokenTexts.set(roundId, [summary]);
@@ -435,6 +441,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     /** 本轮真正入队的出站摘要（按出站顺序）：轮结束回报策略层；被拒 / 取消的 say_* 调用不在其中。 */
     const spokenTexts: string[] = [];
     let firstSpeakAt: number | undefined;
+    let firstSpeakSeq: number | undefined;
     let totalSayCount = 0;
     /**
      * 轮结束状态（群聊策略层审计用）：结算前任何异常都按 error；结算后由 roundStatusOf 按 settled 覆盖。
@@ -519,10 +526,19 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             roundSpokenTexts.delete(subId);
           }
           const firstAt = roundFirstSpeakAt.get(subId);
+          const firstSeq = roundFirstSpeakSeq.get(subId);
           if (firstAt !== undefined) {
-            if (firstSpeakAt === undefined || firstAt < firstSpeakAt) firstSpeakAt = firstAt;
+            const earlier =
+              firstSpeakAt === undefined
+              || firstAt < firstSpeakAt
+              || (firstAt === firstSpeakAt && firstSeq !== undefined && (firstSpeakSeq === undefined || firstSeq < firstSpeakSeq));
+            if (earlier) {
+              firstSpeakAt = firstAt;
+              firstSpeakSeq = firstSeq;
+            }
             roundFirstSpeakAt.delete(subId);
           }
+          roundFirstSpeakSeq.delete(subId);
           triggerOf.delete(subId);
           onebot.videos?.clear(subId);
           clearViewedVideos(subId);
@@ -918,6 +934,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           engagePolicy.onRoundFinished(chatKey, {
             at: Date.now(),
             ...(firstSpeakAt !== undefined ? { firstSpeakAt } : {}),
+            ...(firstSpeakSeq !== undefined ? { firstSpeakSeq } : {}),
             kind: guardKind,
             // 真正入队出站的次数（被拒调用不计）：零发言轮让策略层知道鱼这一拍没开口
             spokeCount: spokenTexts.length,

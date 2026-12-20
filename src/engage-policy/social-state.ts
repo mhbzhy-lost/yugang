@@ -16,12 +16,13 @@ import type {
 export const SOCIAL_WINDOW_MS = 10 * 60_000;
 export const BOT_SPEAK_KEEP = 5;
 export const BOT_SPEAK_TEXT_MAX = 120;
-export const TURN_KEEP = 60;
+/** 极端 DoS 防御上限：常规 10 分钟滑窗内绝不截断真实 1v1 长对话（70+ 轮）。 */
+export const TURN_MAX_KEEP = 2000;
 
 type InteractionTurn =
-  | { readonly kind: "peer"; readonly userId: string; readonly at: number }
-  | { readonly kind: "anon"; readonly at: number }
-  | { readonly kind: "bot"; readonly at: number };
+  | { readonly kind: "peer"; readonly userId: string; readonly at: number; readonly seq?: number }
+  | { readonly kind: "anon"; readonly at: number; readonly seq?: number }
+  | { readonly kind: "bot"; readonly at: number; readonly seq?: number };
 
 interface ChatState {
   peerMsgAts: number[];
@@ -56,6 +57,8 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
   const windowMs = options.windowMs ?? SOCIAL_WINDOW_MS;
   if (!Number.isFinite(windowMs) || windowMs <= 0) throw new Error(`SocialStateTracker windowMs 非法：${windowMs}`);
   const states = new Map<string, ChatState>();
+  // 与 recordInbound 共享的单调序号：仅在同毫秒且两侧均带 seq 时精确还原先后，未传 seq 时保留既有 <= 语义。
+  let turnSeq = 0;
 
   const stateOf = (chatKey: string): ChatState => {
     let state = states.get(chatKey);
@@ -78,8 +81,8 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
     if (state.turns.length > 0 && state.turns[0]!.at <= cutoff) {
       state.turns = state.turns.filter((turn) => turn.at > cutoff);
     }
-    if (state.turns.length > TURN_KEEP) {
-      state.turns = state.turns.slice(-TURN_KEEP);
+    if (state.turns.length > TURN_MAX_KEEP) {
+      state.turns = state.turns.slice(-TURN_MAX_KEEP);
     }
   };
 
@@ -89,10 +92,16 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
     else list.splice(list.findIndex((x) => x > at), 0, at);
   };
 
+  const compareTurn = (a: InteractionTurn, b: InteractionTurn): number => {
+    if (a.at !== b.at) return a.at - b.at;
+    if (a.seq !== undefined && b.seq !== undefined) return a.seq - b.seq;
+    return 0;
+  };
+
   const pushTurnSorted = (list: InteractionTurn[], turn: InteractionTurn): void => {
-    if (list.length === 0 || list[list.length - 1]!.at <= turn.at) list.push(turn);
-    else list.splice(list.findIndex((x) => x.at > turn.at), 0, turn);
-    if (list.length > TURN_KEEP) list.splice(0, list.length - TURN_KEEP);
+    if (list.length === 0 || compareTurn(list[list.length - 1]!, turn) <= 0) list.push(turn);
+    else list.splice(list.findIndex((x) => compareTurn(x, turn) > 0), 0, turn);
+    if (list.length > TURN_MAX_KEEP) list.splice(0, list.length - TURN_MAX_KEEP);
   };
 
   /**
@@ -135,11 +144,19 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
   return {
     windowMs,
 
+    allocateSpeakSeq() {
+      return ++turnSeq;
+    },
+
     recordInbound(chatKey, event) {
       const state = stateOf(chatKey);
       pushSorted(state.peerMsgAts, event.at);
       const userId = typeof event.userId === "string" ? event.userId.trim() : "";
-      pushTurnSorted(state.turns, userId.length > 0 ? { kind: "peer", userId, at: event.at } : { kind: "anon", at: event.at });
+      const seq = ++turnSeq;
+      pushTurnSorted(
+        state.turns,
+        userId.length > 0 ? { kind: "peer", userId, at: event.at, seq } : { kind: "anon", at: event.at, seq },
+      );
       trim(state, event.at);
       if (state.lastBotSpeakAt === undefined || event.at > state.lastBotSpeakAt) {
         state.peerMsgsSinceLastBotSpeak += 1;
@@ -150,10 +167,14 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
       const state = stateOf(chatKey);
       trim(state, event.at);
       if (event.spokeCount > 0) {
-        // 1v1 交替流白名单：仅 answer / ambient 真实开口轮按 firstSpeakAt ?? at 记恰好 1 次；
+        // 1v1 交替流白名单：仅 answer / ambient 真实开口轮按 (firstSpeakAt ?? at, firstSpeakSeq) 记恰好 1 次；
         // 沉默轮、news、injection 均不写入 B、不制造假交替也不打断 1v1。
         if (event.kind === "answer" || event.kind === "ambient") {
-          pushTurnSorted(state.turns, { kind: "bot", at: event.firstSpeakAt ?? event.at });
+          pushTurnSorted(state.turns, {
+            kind: "bot",
+            at: event.firstSpeakAt ?? event.at,
+            ...(event.firstSpeakSeq !== undefined ? { seq: event.firstSpeakSeq } : {}),
+          });
           trim(state, event.at);
         }
         pushSorted(state.botRoundAts, event.at);

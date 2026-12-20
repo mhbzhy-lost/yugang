@@ -852,3 +852,48 @@ test("EngagePolicyMiddleware：无硬轮数上限（soloExchangeTurns === 10 仍
   assert.match(plannerOut, /3 轮/);
   assert.match(plannerOut, /不必再主动抛新话头续聊/);
 });
+
+test("SocialStateTracker：滑窗内 70 轮连续 1v1 不被旧 60 条硬上限截断，第三人插话或超窗仍归零", () => {
+  const t = createSocialStateTracker({ windowMs: 10 * MIN });
+  let ts = NOW - 5 * MIN;
+  for (let i = 0; i < 70; i++) {
+    t.recordInbound(CHAT, { at: ts++, userId: "A" });
+    t.recordBotRound(CHAT, { at: ts++, kind: "answer", spokeCount: 1 });
+  }
+  assert.equal(t.snapshot(CHAT, NOW).soloExchangeTurns, 70);
+  assert.equal(t.snapshot(CHAT, NOW).soloExchangePeerId, "A");
+
+  // 超窗归零
+  assert.equal(t.snapshot(CHAT, NOW + 11 * MIN).soloExchangeTurns, 0);
+
+  // 第三人插话立即归零
+  const t2 = createSocialStateTracker({ windowMs: 10 * MIN });
+  let ts2 = NOW - 5 * MIN;
+  for (let i = 0; i < 70; i++) {
+    t2.recordInbound(CHAT, { at: ts2++, userId: "A" });
+    t2.recordBotRound(CHAT, { at: ts2++, kind: "answer", spokeCount: 1 });
+  }
+  assert.equal(t2.snapshot(CHAT, NOW).soloExchangeTurns, 70);
+  t2.recordInbound(CHAT, { at: ts2++, userId: "B" });
+  assert.equal(t2.snapshot(CHAT, NOW).soloExchangeTurns, 0);
+});
+
+test("SocialStateTracker：同毫秒抢答按 (at, seq) 精确还原真实先后（正反两向）", () => {
+  // 正向：bot 先于同毫秒 peer 开口但晚结算 → P(90) → B(100,先) → P(100,后) → B(110) === 2 轮
+  const t1 = createSocialStateTracker({ windowMs: 10 * MIN });
+  t1.recordInbound(CHAT, { at: NOW + 90, userId: "A" });
+  const b1Seq = t1.allocateSpeakSeq?.();
+  assert.equal(typeof b1Seq, "number", "SocialStateTracker 需暴露 allocateSpeakSeq");
+  t1.recordInbound(CHAT, { at: NOW + 100, userId: "A" });
+  t1.recordBotRound(CHAT, { at: NOW + 120, firstSpeakAt: NOW + 100, firstSpeakSeq: b1Seq, kind: "answer", spokeCount: 1 });
+  t1.recordBotRound(CHAT, { at: NOW + 130, firstSpeakAt: NOW + 110, kind: "answer", spokeCount: 1 });
+  assert.equal(t1.snapshot(CHAT, NOW + 130).soloExchangeTurns, 2);
+
+  // 反向：同毫秒 peer 先到达、bot 后开口 → P(90) → P(100,先) → B(100,后) === 1 轮（不虚增）
+  const t2 = createSocialStateTracker({ windowMs: 10 * MIN });
+  t2.recordInbound(CHAT, { at: NOW + 90, userId: "A" });
+  t2.recordInbound(CHAT, { at: NOW + 100, userId: "A" });
+  const b2Seq = t2.allocateSpeakSeq?.();
+  t2.recordBotRound(CHAT, { at: NOW + 120, firstSpeakAt: NOW + 100, firstSpeakSeq: b2Seq, kind: "answer", spokeCount: 1 });
+  assert.equal(t2.snapshot(CHAT, NOW + 120).soloExchangeTurns, 1);
+});

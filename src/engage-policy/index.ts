@@ -315,6 +315,7 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
   };
 
   return {
+    ...(tracker.allocateSpeakSeq ? { allocateSpeakSeq: () => tracker.allocateSpeakSeq!() } : {}),
     evaluate,
     onInbound(chatKey, event) {
       try {
