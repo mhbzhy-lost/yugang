@@ -30,6 +30,57 @@ import {
   listDbConversations,
   readDbInspectFixtures,
 } from "../src/fish/prompt-inspect.ts";
+import * as promptInspect from "../src/fish/prompt-inspect.ts";
+import type {
+  CalibrationSectionDiff,
+  CollapsedSectionInfo,
+  DbConversationListResult,
+  DbConversationSummary,
+  DbInspectFixtures,
+  DiagnosticSeverity,
+  DurablePromptExtractResult,
+  DurablePromptSectionInfo,
+  DurablePromptToolInfo,
+  DurablePromptView,
+  InspectChatKind,
+  InspectRoundKind,
+  InspectStage,
+  PromptCalibrationOptions,
+  PromptCalibrationReport,
+  PromptInspectDiagnostic,
+  PromptInspectOptions,
+  PromptInspectReport,
+  PromptMatrixRow,
+  RawMessageSummary,
+  RatioEntry,
+} from "../src/fish/prompt-inspect.ts";
+
+/**
+ * barrel 类型面编译期锁：20 个对外 type / interface 必须全部可经原路径解析（任一缺失即 TS2305）。
+ * 纯类型别名在运行时被 strip，零开销；运行时导出面由下方「barrel 导出清单锁」用例锁定。
+ */
+type BarrelTypeSurface =
+  | CalibrationSectionDiff
+  | CollapsedSectionInfo
+  | DbConversationListResult
+  | DbConversationSummary
+  | DbInspectFixtures
+  | DiagnosticSeverity
+  | DurablePromptExtractResult
+  | DurablePromptSectionInfo
+  | DurablePromptToolInfo
+  | DurablePromptView
+  | InspectChatKind
+  | InspectRoundKind
+  | InspectStage
+  | PromptCalibrationOptions
+  | PromptCalibrationReport
+  | PromptInspectDiagnostic
+  | PromptInspectOptions
+  | PromptInspectReport
+  | PromptMatrixRow
+  | RawMessageSummary
+  | RatioEntry;
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -707,4 +758,27 @@ test("DB 只读校准：边界容错（不存在 DB / 空库 / 不存在 chatKey
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("barrel 导出清单锁：原路径零破坏重导全部既有符号，子模块内部 helper 不外泄", () => {
+  const functions = [
+    "buildDiagnostics",
+    "calibratePromptFromDb",
+    "defaultGroupProfileFixture",
+    "defaultMemoryFixture",
+    "defaultWatchedFixture",
+    "estimateApproxTokens",
+    "extractDurablePromptFromDb",
+    "inspectInitialSessionPrompt",
+    "inspectPromptMatrix",
+    "listDbConversations",
+    "readDbInspectFixtures",
+  ];
+  const constants = ["GROUP_ONLY_TOOL_NAMES", "PRIVATE_ONLY_TOOL_NAMES"];
+  const surface = promptInspect as Record<string, unknown>;
+
+  // 既不能少（外部调用方零改 import），也不能多（pct / textFromContent / sha256Short / 四个常量等内部符号不得经 barrel 泄出）
+  assert.deepEqual(Object.keys(promptInspect).sort(), [...functions, ...constants].sort());
+  for (const name of functions) assert.equal(typeof surface[name], "function", `${name} 应为函数导出`);
+  for (const name of constants) assert.ok(surface[name] instanceof Set, `${name} 应为 Set 导出`);
 });
