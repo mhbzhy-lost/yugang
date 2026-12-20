@@ -263,7 +263,7 @@ export interface EssenceMessageRecord {
 
 /**
  * 群相册单项：协议返回的原始字段原样保留（snake_case，键名随 NapCat 版本浮动，不臆造归一字段），
- * 只补归一化的 albumId（album_id ?? id）供分页去重与下游引用。
+ * 只补归一化的 albumId（album_id ?? qun_album_id ?? albumId ?? id，都拿不到为空串）供分页去重与下游引用。
  */
 export interface GroupAlbumRecord extends Record<string, unknown> {
   albumId: string;

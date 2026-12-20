@@ -454,3 +454,44 @@ test("groupAlbumList：沿 has_more + attach_info 翻页并按 albumId 去重，
   });
   await assert.rejects(bot.groupAlbumList(42), /超时/);
 });
+
+test("groupAlbumList：albumId 兼容 album_id / qun_album_id / albumId / id 四种字段；空 id 不以空串误合并不同相册，改按内容指纹防死循环", async () => {
+  const bot = new OneBot("ws://fake");
+  // 四种字段名各自被识别（优先级：album_id > qun_album_id > albumId > id）
+  stubCall(bot, () => ({
+    data: {
+      album_list: [
+        { album_id: "a", qun_album_id: "ignored", albumId: "ignored", id: "ignored", name: "一" },
+        { qun_album_id: "b", albumId: "ignored", id: "ignored", name: "二" },
+        { albumId: "c", id: "ignored", name: "三" },
+        { id: 4, name: "四" },
+        { id: 5, name: "五" },
+      ],
+      has_more: false,
+    },
+  }));
+  const mixed = await bot.groupAlbumList(42);
+  assert.deepEqual(mixed.map((a) => a.albumId), ["a", "b", "c", "4", "5"], "按字段优先级取 id；数字 id 归一为字符串");
+  assert.equal(mixed[0]!.name, "一");
+  assert.equal(Object.hasOwn(mixed[0]!, "albumId"), true);
+  assert.equal((mixed[0] as { albumId: string }).albumId, "a", "协议给的 albumId 字段被归一值覆盖");
+
+  // 整页都没有任何 id 字段（albumId 为空串）：不同相册不得因空串被当成「已见」而丢失
+  stubCall(bot, () => ({ data: { album_list: [{ name: "甲", cover: "x" }, { name: "乙", cover: "y" }, { name: "丙", cover: "z" }], has_more: true, attach_info: "p2" } }));
+  const noId = await bot.groupAlbumList(42);
+  assert.deepEqual(noId.map((a) => a.albumId), ["", "", ""], "空 id 原样为空串");
+  assert.deepEqual(noId.map((a) => a.name), ["甲", "乙", "丙"], "三个不同相册全部保留，不被空串误合并");
+
+  // 空 id 但服务端恒回同一页：按内容指纹识别「零进展」，第 2 次请求后即停，不死循环
+  const sameCalls = stubCall(bot, () => ({ data: { album_list: [{ name: "重复", cover: "k" }], has_more: true, attach_info: "same" } }));
+  const same = await bot.groupAlbumList(42);
+  assert.deepEqual(same.map((a) => a.name), ["重复"]);
+  assert.equal(sameCalls.length, 2, "首次无法预知重复；带 attach_info 再请求一次后发现零进展即停");
+
+  // 有 id 的相册跨页重复仍按 albumId 去重（既有行为不回归）
+  const idPages = stubCall(bot, (_action, params) => ({
+    data: { album_list: params["attach_info"] === undefined ? [{ qun_album_id: "x" }, { id: "y" }] : [{ albumId: "x" }, { id: "z" }], has_more: params["attach_info"] === undefined, attach_info: "2" },
+  }));
+  assert.deepEqual((await bot.groupAlbumList(42)).map((a) => a.albumId), ["x", "y", "z"]);
+  assert.equal(idPages.length, 2);
+});

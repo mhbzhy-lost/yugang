@@ -1268,6 +1268,8 @@ export class OneBot {
 
   /** 群相册列表（get_qun_album_list）：沿 `has_more && attach_info` 翻页，硬上限 10 页 + 按 albumId 去重防死循环
    *  （整页全是已见项或 attach_info 不再前进即视为无进展，停止翻页），兼容纯数组响应；
+   *  albumId 兼容 `album_id ?? qun_album_id ?? albumId ?? id`（键名随 NapCat 版本浮动）；拿不到 id 的条目 albumId 为空串，
+   *  此时按内容指纹去重——空串不得把不同相册误合并丢弃；
    *  任一页失败整次抛出，不交付半截结果。 */
   async groupAlbumList(groupId: number, signal?: AbortSignal): Promise<GroupAlbumRecord[]> {
     const out: GroupAlbumRecord[] = [];
@@ -1280,9 +1282,11 @@ export class OneBot {
       let progressed = false;
       for (const item of list) {
         if (!isRecord(item)) continue;
-        const albumId = strOf(item["album_id"] ?? item["id"]);
-        if (seen.has(albumId)) continue;
-        seen.add(albumId);
+        const albumId = strOf(item["album_id"] ?? item["qun_album_id"] ?? item["albumId"] ?? item["id"]);
+        // 有 id 按 id 去重；无 id（空串）按内容指纹，避免空串把不同相册误判为「已见」
+        const fingerprint = albumId !== "" ? `id:${albumId}` : `content:${JSON.stringify(item)}`;
+        if (seen.has(fingerprint)) continue;
+        seen.add(fingerprint);
         out.push({ ...item, albumId });
         progressed = true;
       }
