@@ -20,6 +20,9 @@ import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
+import { ledgerOf } from "../egress/ledger.ts";
+import { detectStyleHint, renderStyleHint } from "../egress/style-hint.ts";
+import { appendGuidanceLine } from "../engage-policy/guidance.ts";
 import { sumUsage } from "../records/usage.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import {
@@ -1070,7 +1073,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           texts: burst.messages.flatMap((m) => [m.text, m.quoted?.text]),
         }),
       ]);
-      const content = assembleRoundContent(roundContext.content, {
+      const baseContent = assembleRoundContent(roundContext.content, {
         ...(recentForward ? { recentForward } : {}),
         tags: plan.tags,
         ...(enrichHints.length > 0 ? { slangHint: enrichHints.join("\n\n") } : {}),
@@ -1078,6 +1081,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(personaLoreHint ? { personaLoreHint } : {}),
         lookHint: plan.lookHint,
       }, fish.prompts.messages);
+      const styleHint = isGroupChatKey(anchor.chatKey)
+        ? detectStyleHint(ledgerOf(String(conv.id)).recent, Date.now())
+        : null;
+      const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
+      const styleTail = appendGuidanceLine(undefined, styleLine, fish.prompts.messages);
+      const content = styleTail ? `${baseContent}\n\n${styleTail}` : baseContent;
 
       await submitRound({
         chatKey: anchor.chatKey,
@@ -1247,8 +1256,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (!inline && imagePlan.numbers.size < refs.length) {
         sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       }
-      // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪
-      if (policyGuidance !== undefined && policyGuidance.length > 0) sections.push(policyGuidance);
+      // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪；
+      // 事前动态风格尾注同段追加（无空行、0 额外 LLM 往返）。
+      const styleHint = isGroupChatKey(chatKey)
+        ? detectStyleHint(ledgerOf(String(conv.id)).recent, Date.now())
+        : null;
+      const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
+      const mergedGuidance = appendGuidanceLine(policyGuidance, styleLine, fish.prompts.messages);
+      if (mergedGuidance !== undefined && mergedGuidance.length > 0) sections.push(mergedGuidance);
       const content = sections.filter((s) => s.length > 0).join("\n\n");
       // 整拍多条分片各自带的 pos: / neg: 段同类逗号合并（只取最后一条会丢掉前面分片的直通词）
       const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));

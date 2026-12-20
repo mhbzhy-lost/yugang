@@ -89,6 +89,29 @@ export function joinGuidance(lines: readonly (string | undefined)[], messages: G
   return [header, ...body].join("\n");
 }
 
+/**
+ * 往既有 `[群聊旁听状态]` 尾注追加单行（无空行，确保 compact 的 HOST_TAIL_STRIP_PREFIXES 整段剥离）；
+ * 当轮尚无尾注（如 @ 轮或 policy: off）时自动包一层 `engage_policy_header`。
+ */
+export function appendGuidanceLine(
+  existingGuidance: string | undefined,
+  extraLine: string | undefined,
+  messages: GuidanceMessages,
+): string | undefined {
+  const cleanExtra = typeof extraLine === "string"
+    ? extraLine.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0).join(" ")
+    : "";
+  if (!cleanExtra) return existingGuidance;
+  const header = messages["engage_policy_header"];
+  if (!header) return existingGuidance;
+  if (typeof existingGuidance === "string" && existingGuidance.trim().length > 0) {
+    const lines = existingGuidance.trim().split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+    if (lines[0] === header) return [...lines, cleanExtra].join("\n");
+    return [header, ...lines, cleanExtra].join("\n");
+  }
+  return joinGuidance([cleanExtra], messages);
+}
+
 /** guide 模式（含 planner 降级）：只按客观场感出附注（dense / quiet / neutral 三态原样）。 */
 export function renderGuideGuidance(snapshot: SocialStateSnapshot, messages: GuidanceMessages): string | undefined {
   try {
