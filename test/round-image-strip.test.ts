@@ -637,15 +637,21 @@ test("runtime.ts 接线契约：两阶段非破坏剥离、纯文本候选无条
   assert.match(failoverBlock, /if \(!modelSupportsImage\(next\.candidate\.config\)\) \{/, "只要下一候选是纯文本就进入前置剥离");
   assert.match(failoverBlock, /stripRetainedImagesForTextModel\([^)]*\)\)\) break candidateLoop;/, "滞留旧图剥离失败 / 未确认必须中止切换");
   assert.match(failoverBlock, /if \(activeImageBlocks\.length > 0\) \{/, "仅本轮有新图才剥本轮 entry 与改写提示");
-  // 首选即纯文本（单候选分支与候选环）：开跑前先安全剥离滞留旧图
-  assert.ok(/if \(!modelSupportsImage\(activeCfg\)\) \{\s*imageFallbackStripped = true;\s*await stripRetainedImagesForTextModel\(/.test(submitBody), "单候选分支开跑前剥离");
-  assert.ok((submitBody.match(/await stripRetainedImagesForTextModel\(/g) ?? []).length >= 3, "单候选分支 + 候选环 + failover 三处都要走安全剥离");
-  // 强制换页成功：旧页的 placedImageEntries 同步清空（不再按 entry 记账）
+  // 首选即纯文本（单候选与多候选共用同一候选环）：开跑前先安全剥离滞留旧图
+  assert.ok(/if \(!modelSupportsImage\(activeCfg\)\) \{\s*imageFallbackStripped = true;\s*await stripRetainedImagesForTextModel\(/.test(submitBody), "候选环（含单候选）开跑前剥离");
+  assert.ok((submitBody.match(/await stripRetainedImagesForTextModel\(/g) ?? []).length >= 2, "候选环开跑 + failover 两处都要走安全剥离（单候选与多候选共用同一候选环）");
+  // 强制换页成功：旧页的 placedImageEntries 同步清空（不再按 entry 记账）——单候选与多候选共用同一处 context_overflow 换页
   assert.equal(
     (submitBody.match(/cleared\.compacted\) \{\s*lastPlacedEntryId = undefined;\s*(?:\/\/[^\n]*\n\s*)?placedImageEntries\.length = 0;/g) ?? []).length,
-    2,
-    "两处强制换页成功都要清空 placedImageEntries",
+    1,
+    "context_overflow 强制换页成功要清空 placedImageEntries",
   );
+  // 单候选末次尝试前的预置换页是另一处：成功时只清 lastPlacedEntryId、不动 placedImageEntries（两处语义刻意不同，合并循环时不得抹平）
+  const forcedCompactBlocks = [...submitBody.matchAll(/if \(cleared\.compacted\) \{([\s\S]*?)\n\s*\}/g)].map((m) => m[1]!);
+  assert.equal(forcedCompactBlocks.length, 2, "预置换页（单候选）+ context_overflow 换页两处");
+  assert.equal(forcedCompactBlocks.filter((block) => block.includes("placedImageEntries.length = 0;")).length, 1, "仅 context_overflow 换页成功清空 placedImageEntries");
+  const presetCompact = forcedCompactBlocks.find((block) => !block.includes("placedImageEntries")) ?? "";
+  assert.match(presetCompact, /lastPlacedEntryId = undefined;/, "单候选预置换页成功只清 lastPlacedEntryId、不清 placedImageEntries");
   // 窗口下界在 submitRound 的结算闭包里读当前 recent（flushBurst / submitShardRound 在 await submitRound 之后不得读 recent）
   assert.match(submitBody, /recent\.get\(chatKey\)[^;]*\.slice\(-PLANNER_RECENT_WINDOW\)/, "窗口下界应取当前 recent 末尾 PLANNER_RECENT_WINDOW 条");
   // finally 顺序契约：结算（剥离）必须在释放在途登记之前

@@ -1,4 +1,4 @@
-import test, { after } from "node:test";
+import test, { after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -701,4 +701,219 @@ test("F-763db3d87a10 & F-5cab52925ca1：submitRound 提前成功/setConversation
   assert.equal(s3, "done");
   assert.equal(r2Attempted, 1, "并发无法切模时轮 2 不得拿着旧模型重复尝试兜底循环");
   assert.equal(state.modelCircuit.snapshot({ provider: "p-text", modelId: "m-text" }).state, "closed", "未切模时不得把旧模型失败误记入兜底模型 p-text/m-text 熔断器");
+});
+
+// ── 单候选 / 多候选提交循环合并为同一 candidateLoop 后的细微语义回归 ─────────────────────
+// 四条分别锁定：末次尝试前的预置强制换页、runSubmission 的 recordEntry 差异、已开口轮的候选环早退与记账、
+// 末级候选的同模型重试（sameModelRetried）。两分支的这些差异是刻意的，合并时不得被静默抹平。
+
+type RoundConv = Awaited<ReturnType<typeof runtime.conversationFor>>;
+type SubmitSeen = { type: string; entry: unknown };
+
+/** 识别换页摘要请求：与上方 Review Focus #5 用例同判据（首条提示含 threads / 交接 / 对话记录）。 */
+function isCompactPrompt(messages: Array<{ content?: unknown }>): boolean {
+  const first = typeof messages[0]?.content === "string" ? messages[0].content : "";
+  return first.includes("threads") || first.includes("交接") || first.includes("对话记录");
+}
+
+const COMPACT_SUMMARY = '{"threads":[],"promises":[],"mood":"平和"}';
+
+/** 换页内部会连发剖面 / 记忆抽取多次请求：把连续的 compact 标记折叠成一个（换页是不可分割的单元）。 */
+function collapseCompactions(events: string[]): string[] {
+  const out: string[] = [];
+  for (const event of events) {
+    if (event !== "compact" || out[out.length - 1] !== "compact") out.push(event);
+  }
+  return out;
+}
+
+/** 记录每次 conv.submit 的形态（type 与 input 的 entry：null = 未记 entry），不改变行为。 */
+function spySubmits(t: TestContext, conv: RoundConv): SubmitSeen[] {
+  const seen: SubmitSeen[] = [];
+  const origSubmit = conv.submit.bind(conv);
+  conv.submit = (async (...args: Parameters<typeof conv.submit>) => {
+    const [draft] = args;
+    seen.push({ type: draft.type, entry: draft.type === "input" ? (draft.entry ?? null) : null });
+    return origSubmit(...args);
+  }) as typeof conv.submit;
+  t.after(() => {
+    conv.submit = origSubmit;
+  });
+  return seen;
+}
+
+test("候选循环合并回归 #1：单候选末次尝试前的预置强制换页——非 immediate 类恰好一次且在第 3 次提交之前；immediate 类与单次尝试均不预置换页", async (t) => {
+  const conv = await runtime.conversationFor("qq:group:999");
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+
+  const run = async (detail: string, messageId: string, modelAttempts?: number): Promise<string[]> => {
+    state.modelCircuit.reset();
+    const events: string[] = [];
+    state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
+      if (isCompactPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
+        events.push("compact");
+        return makeStream(assistantMsg(model, [{ type: "text", text: COMPACT_SUMMARY }], "stop"));
+      }
+      events.push(`${model.provider}/${model.id}`);
+      return makeStream(assistantMsg(model, [], "error", detail));
+    }) as unknown as typeof state.models.streamSimple;
+    const status = await runtime.submitRound({
+      chatKey: "qq:group:999",
+      conv,
+      content: `> 消息起始\n[m:${messageId}] 群友: 预置换页\n> 消息结束`,
+      trigger: { messageId, mentionsBot: true, userId: 1001, kind: "answer" },
+      reply: true,
+      ...(modelAttempts !== undefined ? { modelAttempts } : {}),
+    });
+    assert.equal(status, "unanswered");
+    return collapseCompactions(events);
+  };
+
+  // A) 普通权重错误（upstream / normal）：第 3 次（末次）尝试之前恰好预置换页一次，随后仍打满 3 次
+  assert.deepEqual(
+    await run("model_error", "60"),
+    ["p-cloud/m-cloud", "p-cloud/m-cloud", "compact", "p-cloud/m-cloud"],
+  );
+  // B) 硬不可用（unavailable / immediate）：不预置换页，3 次尝试全部打向同一候选
+  assert.deepEqual(
+    await run("SSE 首包无响应超时（25s）", "61"),
+    ["p-cloud/m-cloud", "p-cloud/m-cloud", "p-cloud/m-cloud"],
+  );
+  // C) 只允许 1 次尝试：没有「末次尝试前」可言（MAX_MODEL_ATTEMPTS > 1 不成立），不预置换页
+  assert.deepEqual(await run("model_error", "64", 1), ["p-cloud/m-cloud"]);
+});
+
+test("候选循环合并回归 #2：context_overflow 强制换页后的重投——单候选仅首次尝试记 entry，多候选无落盘 entry 即重记 entry", async (t) => {
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+
+  const run = async (chatKey: string, messageId: string): Promise<{ status: string; inputs: SubmitSeen[]; calls: string[] }> => {
+    state.modelCircuit.reset();
+    const conv = await runtime.conversationFor(chatKey);
+    const seen = spySubmits(t, conv);
+    const calls: string[] = [];
+    state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
+      const key = `${model.provider}/${model.id}`;
+      if (isCompactPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
+        calls.push("compact");
+        return makeStream(assistantMsg(model, [{ type: "text", text: COMPACT_SUMMARY }], "stop"));
+      }
+      calls.push(key);
+      const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
+      // 首次尝试上下文溢出 → 强制换页；换页后的重投正常回话
+      if (!hadToolResult && calls.filter((c) => c === key).length === 1) {
+        return makeStream(assistantMsg(model, [], "error", "context_length_exceeded"));
+      }
+      if (!hadToolResult) {
+        return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "换页后收到" } }], "toolUse"));
+      }
+      return makeStream(assistantMsg(model, [{ type: "text", text: "ok" }], "stop"));
+    }) as unknown as typeof state.models.streamSimple;
+    const status = await runtime.submitRound({
+      chatKey,
+      conv,
+      content: `> 消息起始\n[m:${messageId}] 群友: 溢出\n> 消息结束`,
+      trigger: { messageId, mentionsBot: true, userId: 1001, kind: "answer" },
+      reply: true,
+    });
+    return { status, inputs: seen.filter((s) => s.type === "input"), calls: collapseCompactions(calls) };
+  };
+
+  // A) 单候选（无兜底群 999）：第 2 次尝试的 input 不重记 entry（recordEntry 仅 attempt === 1 为 true）
+  const single = await run("qq:group:999", "62");
+  assert.equal(single.status, "done");
+  assert.deepEqual(single.calls, ["p-cloud/m-cloud", "compact", "p-cloud/m-cloud", "p-cloud/m-cloud"]);
+  assert.equal(single.inputs.length, 2, "换页前后各一次 input 提交");
+  assert.notEqual(single.inputs[0]!.entry, null, "首次尝试记 entry");
+  assert.equal(single.inputs[1]!.entry, null, "单候选第 2 次尝试即便 lastPlacedEntryId 已被换页清掉也不重记 entry");
+
+  // B) 多候选（222：m-cloud → fb1 → text）：context_overflow 不切候选；换页后的重投没有落盘 entry 就重记 entry
+  const multi = await run("qq:group:222", "63");
+  assert.equal(multi.status, "done");
+  assert.deepEqual(multi.calls, ["p-cloud/m-cloud", "compact", "p-cloud/m-cloud", "p-cloud/m-cloud"], "context_overflow 不得切下一候选");
+  assert.equal(multi.inputs.length, 2);
+  assert.notEqual(multi.inputs[0]!.entry, null);
+  assert.notEqual(multi.inputs[1]!.entry, null, "多候选 lastPlacedEntryId === undefined 时重投必须重记 entry");
+});
+
+test("候选循环合并回归 #3：多候选已开口轮收尾 model_error 只记失败并立即中止候选环——不切下一候选、不同模型重试", async (t) => {
+  state.modelCircuit.reset();
+  const conv = await runtime.conversationFor("qq:group:222");
+  const calls: string[] = [];
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+  state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
+    calls.push(`${model.provider}/${model.id}`);
+    if (!hasToolResultThisTurn(ctxArg.messages)) {
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "我已经说话了" } }], "toolUse"));
+    }
+    // 尾流报普通权重错误（upstream / normal，failover=true）：若没有「已开口」早退，这里会切下一候选
+    return makeStream(assistantMsg(model, [], "error", "model_error"));
+  }) as unknown as typeof state.models.streamSimple;
+
+  const status = await runtime.submitRound({
+    chatKey: "qq:group:222",
+    conv,
+    content: "> 消息起始\n[m:65] 群友: 在吗\n> 消息结束",
+    trigger: { messageId: "65", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  assert.equal(status, "unanswered");
+  assert.deepEqual(calls, ["p-cloud/m-cloud", "p-cloud/m-cloud"], "已开口后只允许收尾那一次失败，不得再打向任何候选");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-cloud", modelId: "m-cloud" }).failures, 1, "收尾 model_error 必须记到当前候选的熔断器");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-fb1", modelId: "m-fb1" }).failures, 0, "未切到的候选不得被记账");
+  assert.equal(state.modelCircuit.snapshot({ provider: "p-text", modelId: "m-text" }).failures, 0);
+});
+
+test("候选循环合并回归 #4：多候选末级候选遇 normal 权重错误仅同模型再试一次（sameModelRetried），immediate 权重不重试", async (t) => {
+  const conv = await runtime.conversationFor("qq:group:222");
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+
+  const run = async (detail: string, messageId: string, lastCandidateRecovers = false): Promise<{ status: string; calls: string[] }> => {
+    state.modelCircuit.reset();
+    const calls: string[] = [];
+    state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
+      const key = `${model.provider}/${model.id}`;
+      calls.push(key);
+      const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
+      if (hadToolResult) {
+        return makeStream(assistantMsg(model, [{ type: "text", text: "ok" }], "stop"));
+      }
+      if (lastCandidateRecovers && key === "p-text/m-text" && calls.filter((c) => c === key).length === 2) {
+        return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "末级重试成功" } }], "toolUse"));
+      }
+      return makeStream(assistantMsg(model, [], "error", detail));
+    }) as unknown as typeof state.models.streamSimple;
+    const status = await runtime.submitRound({
+      chatKey: "qq:group:222",
+      conv,
+      content: `> 消息起始\n[m:${messageId}] 群友: 全链失败\n> 消息结束`,
+      trigger: { messageId, mentionsBot: true, userId: 1001, kind: "answer" },
+      reply: true,
+    });
+    return { status, calls };
+  };
+
+  // A) 普通权重错误：主 → fb1 → 末级 text 失败后同模型再试一次，仍失败即中止（不会第 3 次打向 text）
+  const a = await run("model_error", "70");
+  assert.equal(a.status, "unanswered");
+  assert.deepEqual(a.calls, ["p-cloud/m-cloud", "p-fb1/m-fb1", "p-text/m-text", "p-text/m-text"]);
+  // B) 硬不可用（immediate）：末级候选不重试
+  const b = await run("SSE 首包无响应超时（25s）", "71");
+  assert.equal(b.status, "unanswered");
+  assert.deepEqual(b.calls, ["p-cloud/m-cloud", "p-fb1/m-fb1", "p-text/m-text"]);
+  // C) 末级候选的同模型重试是一次真实重投：成功即正常收尾
+  const c = await run("model_error", "72", true);
+  assert.equal(c.status, "done");
+  assert.deepEqual(c.calls, ["p-cloud/m-cloud", "p-fb1/m-fb1", "p-text/m-text", "p-text/m-text", "p-text/m-text"]);
 });
