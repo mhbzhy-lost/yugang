@@ -15,6 +15,7 @@ import {
   escapeHtml,
   firstGlyph,
   QQ_FACE_LABELS,
+  TIME_DIVIDER_GAP_MS,
 } from "../renderer-server/template.mjs";
 import {
   buildClampHeightExpression,
@@ -24,6 +25,7 @@ import {
   buildChromiumArgs,
   MAX_RENDER_HEIGHT,
   MIN_RENDER_HEIGHT,
+  PROBE_HEIGHT_CSS,
   RENDER_WIDTH_CSS,
   DEVICE_SCALE_FACTOR,
   USER_DATA_DIR_PREFIX,
@@ -407,7 +409,7 @@ test("template: 合法 light / dark 主题渲染群名、角色徽章、引用�
   assert.match(html, /class="badge badge-owner"/, "群主橙徽章");
   assert.match(html, /class="badge badge-admin"/, "管理员蓝徽章");
   assert.match(html, /class="badge badge-title"/, "专属头衔紫徽章");
-  assert.match(html, /class="badge badge-level"/, "群等级绿徽章");
+  assert.doesNotMatch(html, /badge-level|Lv\.\d/, "不再渲染刺眼的绿色 Lv.xx 等级胶囊（senderLevel 仍按契约校验）");
   assert.match(html, /class="quote"/, "引用块");
   assert.match(html, /被引用的原话/);
   assert.match(html, /class="at"/, "蓝色 @ 高亮");
@@ -421,16 +423,140 @@ test("template: 合法 light / dark 主题渲染群名、角色徽章、引用�
 
   const light = renderQqMessagesHtml(validateRenderPayload(basePayload({ theme: "light" })));
   assert.match(light, /data-theme="light"/);
-  assert.match(light, /--bg:\s*#F2F2F2/i, "浅色背景");
+  assert.match(light, /--bg:\s*#F2F3F5/i, "浅色背景");
   assert.match(html, /--bg:\s*#111111/i, "深色背景");
+  assert.match(light, /--header-bg:\s*#FFFFFF/i, "浅色通栏纯白顶栏");
+  assert.match(html, /--header-bg:\s*#1C1C1E/i, "深色顶栏");
 
   // 无头像 → 首字占位
   const noAvatar = renderQqMessagesHtml(validateRenderPayload(basePayload()));
   assert.match(noAvatar, /class="avatar avatar-fallback"/);
   assert.match(noAvatar, />群</, "首字占位");
-  // 可选顶栏关闭
-  const noHeader = renderQqMessagesHtml(validateRenderPayload(basePayload({ groupName: undefined, dateLabel: undefined })));
-  assert.doesNotMatch(noHeader, /class="header"/);
+  // 通栏顶栏始终渲染（手机 NTQQ 顶部栏）：返回箭头 + 留空群名 / 日期
+  const bare = renderQqMessagesHtml(validateRenderPayload(basePayload({ groupName: undefined, dateLabel: undefined })));
+  assert.match(bare, /<div class="header"><span class="header-back" aria-hidden="true">‹<\/span><div class="header-group"><\/div><div class="header-date"><\/div><\/div>/);
+  assert.match(html, /<div class="header"><span class="header-back" aria-hidden="true">‹<\/span><div class="header-group">鱼缸测试群<\/div><div class="header-date">2026-12-19 周五<\/div><\/div>/);
+  // body 零外边距，消息流包在 .chat 内
+  assert.match(html, /body\{width:440px;padding:0;margin:0;/);
+  assert.match(html, /<div class="chat">\n<div class="(?:time-divider|msg)">/);
+});
+
+test("template: 居中时间分隔条——首条带合法 time 的消息前必有；间隔 <5 分钟合并、≥5 分钟新插；无 time 不插；右上角 .time 已移除", () => {
+  const T = 1_700_000_000_000;
+  const at = (id: string, time: number) => baseMessage({ senderName: id, time });
+  const html = renderQqMessagesHtml(
+    validateRenderPayload(
+      basePayload({
+        messages: [
+          at("a", 0), // 无 time：不触发也不推进水位
+          at("b", T), // 首条合法 time → 插
+          at("c", T + TIME_DIVIDER_GAP_MS - 1), // 距上一分隔条 <5 分钟 → 合并
+          at("d", T + TIME_DIVIDER_GAP_MS), // 距上一分隔条 ≥5 分钟 → 新插
+          at("e", T + TIME_DIVIDER_GAP_MS + 60_000), // 距上一分隔条 <5 分钟 → 合并
+        ],
+      }),
+    ),
+  );
+  const dividers = [...html.matchAll(/<div class="time-divider">(\d{2}:\d{2})<\/div>/g)].map((m) => ({ at: m.index!, clock: m[1]! }));
+  assert.equal(dividers.length, 2, "恰好两条分隔条");
+  const pos = (id: string): number => html.indexOf(`<span class="name">${id}</span>`);
+  assert.ok(pos("a") >= 0 && pos("a") < dividers[0]!.at, "无 time 的消息前不得插分隔条");
+  assert.ok(dividers[0]!.at < pos("b") && pos("b") < pos("c") && pos("c") < dividers[1]!.at, "首条合法 time 前插一条，<5 分钟的下一条不插");
+  assert.ok(dividers[1]!.at < pos("d") && pos("d") < pos("e"), "≥5 分钟再插一条，其后 <5 分钟不插");
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  const clock = (ms: number): string => {
+    const d = new Date(ms);
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  assert.deepEqual(dividers.map((d) => d.clock), [clock(T), clock(T + TIME_DIVIDER_GAP_MS)], "分隔条文案与消息本地时分一致");
+  assert.doesNotMatch(html, /class="time"/, "每条消息右上角的 .time 已移除");
+  assert.match(html, /\.time-divider\{font-size:11\.5px;color:var\(--sub\);text-align:center;margin:4px 0 12px;line-height:16px\}/);
+});
+
+test("template: 纯图片消息不套白底气泡（bubble-media-only 裸圆角图）；图文混排仍白底气泡包裹；头像正圆", () => {
+  const pure = renderQqMessagesHtml(
+    validateRenderPayload(
+      basePayload({ messages: [baseMessage({ segments: [{ type: "image", dataUrl: JPEG_DATA_URL }, { type: "image", dataUrl: PNG_DATA_URL }] })] }),
+    ),
+  );
+  assert.match(pure, /class="bubble has-image bubble-media-only"/);
+  assert.match(pure, /\.bubble-media-only\{background:transparent;padding:0;border-radius:0\}/);
+  assert.match(pure, /\.bubble-media-only \.bubble-image:first-child\{margin-top:0\}/);
+  assert.match(pure, /\.bubble-media-only \.bubble-image img\{max-width:240px;max-height:300px;border-radius:10px\}/);
+  const mixed = renderQqMessagesHtml(
+    validateRenderPayload(basePayload({ messages: [baseMessage({ segments: [{ type: "text", text: "看图" }, { type: "image", dataUrl: JPEG_DATA_URL }] })] })),
+  );
+  assert.match(mixed, /class="bubble has-image">/, "图文混排不带 bubble-media-only");
+  assert.doesNotMatch(mixed, /class="[^"]*bubble-media-only/, "图文混排不得套裸图样式");
+  assert.match(mixed, /\.bubble-image img\{display:block;max-width:240px;max-height:260px;border-radius:6px\}/);
+  assert.match(pure, /\.avatar\{width:36px;height:36px;border-radius:50%;overflow:hidden;flex:0 0 36px;/);
+  assert.match(pure, /\.msg\{display:flex;align-items:flex-start;gap:10px;margin:0 0 12px\}/);
+  assert.match(pure, /\.msg-body\{flex:1 1 auto;min-width:0;max-width:316px\}/);
+  assert.match(pure, /\.bubble\{position:relative;display:inline-block;max-width:100%;padding:9px 12px;border-radius:10px;background:var\(--bubble\);font-size:15px;line-height:1\.48;/);
+});
+
+test("template: 徽章在昵称左侧（[管理员] 昵称），不渲染 Lv.；默认头衔柔和紫实底白字、自定义头衔色作描边前景", () => {
+  const custom = renderQqMessagesHtml(
+    validateRenderPayload(
+      basePayload({ messages: [baseMessage({ senderRole: "admin", senderTitle: "龙王", senderLevel: 12, senderTitleColor: "#7C4DFF", senderCard: "小张" })] }),
+    ),
+  );
+  assert.match(
+    custom,
+    /<div class="msg-head"><span class="badge badge-admin">管理员<\/span><span class="badge badge-title badge-title-custom" style="color:#7C4DFF">龙王<\/span><span class="name">小张<\/span><\/div>/,
+  );
+  assert.doesNotMatch(custom, /badge-level|Lv\./);
+  const plain = renderQqMessagesHtml(validateRenderPayload(basePayload({ messages: [baseMessage({ senderTitle: "龙王", senderLevel: 3 })] })));
+  assert.match(plain, /<div class="msg-head"><span class="badge badge-title">龙王<\/span><span class="name">群友甲<\/span><\/div>/);
+  assert.match(plain, /\.badge\{[^}]*font-size:10px;[^}]*border-radius:4px;[^}]*font-weight:500;color:#fff;/);
+  assert.match(plain, /\.badge-owner\{background:var\(--owner\)\}/);
+  assert.match(plain, /\.badge-title-custom\{background:transparent;border:1px solid currentColor;/);
+  assert.match(plain, /--owner:#F5B247;--admin:#5AC8B8;--title:#B589E8/, "light 徽章配色");
+  assert.match(plain, /--owner:#E59F32;--admin:#3CA89A;--title:#9B6FD6/, "dark 徽章配色");
+});
+
+test("template: NTQQ 引用卡——发信人 + 时间 + ↑ 顶行、可选缩略图、已有缩略图不再输出 [图片] 占位；time 非负、imageDataUrl 拒绝外链 / SVG", () => {
+  const reply = (extra: Record<string, unknown>) => ({ type: "reply", text: "原话", senderName: "群友乙", time: 1_700_000_000_000, ...extra });
+  const render = (seg: Record<string, unknown>): string =>
+    renderQqMessagesHtml(validateRenderPayload(basePayload({ messages: [baseMessage({ segments: [seg] })] })));
+
+  const full = render(reply({ imageDataUrl: JPEG_DATA_URL }));
+  assert.match(
+    full,
+    /<div class="quote"><div class="quote-head"><span class="quote-name">群友乙<\/span><span class="quote-time">\d{2}:\d{2}<\/span><span class="quote-jump" aria-hidden="true">↑<\/span><\/div><div class="quote-img"><img src="data:image\/jpeg;base64,[A-Za-z0-9+\/=]+" alt=""><\/div><div class="quote-text">原话<\/div><\/div>/,
+  );
+  assert.match(full, /\.quote\{background:var\(--quote-bg\);border-radius:7px;padding:7px 10px;margin:0 0 8px;font-size:12\.5px;line-height:1\.4;color:var\(--quote\)\}/);
+  assert.doesNotMatch(full, /\.quote\{[^}]*border-left/, "无左竖线");
+  assert.match(full, /\.quote-name\{color:var\(--quote\)/, "发信人用中性灰而非 @ 蓝");
+  assert.match(full, /\.quote-jump\{[^}]*margin-left:auto/);
+  assert.match(full, /\.quote-text\{[^}]*-webkit-line-clamp:2/);
+
+  // 纯图引用：已有缩略图时 [图片] 占位不再重复输出；没有缩略图时占位照常输出
+  const imgOnly = render(reply({ text: "[图片]", imageDataUrl: JPEG_DATA_URL }));
+  assert.match(imgOnly, /<div class="quote-img"><img src="data:image\/jpeg;base64,[A-Za-z0-9+\/=]+" alt=""><\/div><\/div>/, "缩略图直接收尾，不再输出文本行");
+  assert.doesNotMatch(imgOnly, /class="quote-text"/);
+  const placeholderOnly = render(reply({ text: "[图片]" }));
+  assert.doesNotMatch(placeholderOnly, /class="quote-img"/);
+  assert.match(placeholderOnly, /<div class="quote-text">\[图片\]<\/div>/);
+
+  // 只有 time 没有 senderName：仍输出顶行但不带空名字标签
+  const timeOnly = render(reply({ senderName: undefined }));
+  assert.match(timeOnly, /<div class="quote-head"><span class="quote-time">\d{2}:\d{2}<\/span><span class="quote-jump" aria-hidden="true">↑<\/span><\/div>/);
+  assert.doesNotMatch(timeOnly, /class="quote-name"/, "无名时不输出空名字标签");
+
+  // 校验：time 必须是非负有限数；imageDataUrl 与 image.dataUrl 同一 dataUrl 白名单
+  assert.throws(() => validateRenderPayload(basePayload({ messages: [baseMessage({ segments: [{ type: "reply", text: "x", time: -1 }] })] })), /time/i);
+  assert.throws(() => validateRenderPayload(basePayload({ messages: [baseMessage({ segments: [{ type: "reply", text: "x", time: "1700000000000" }] })] })), /time/i);
+  assert.throws(
+    () => validateRenderPayload(basePayload({ messages: [baseMessage({ segments: [{ type: "reply", text: "x", imageDataUrl: "http://evil.com/a.png" }] })] })),
+    /imageDataUrl/i,
+    "引用缩略图拒绝外链",
+  );
+  assert.throws(
+    () => validateRenderPayload(basePayload({ messages: [baseMessage({ segments: [{ type: "reply", text: "x", imageDataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" }] })] })),
+    /imageDataUrl/i,
+    "引用缩略图拒绝 SVG",
+  );
 });
 
 test("cdp: 常量与 Chromium 参数（440 宽、2x DPR、测高夹紧 80..8000）", () => {
@@ -438,6 +564,7 @@ test("cdp: 常量与 Chromium 参数（440 宽、2x DPR、测高夹紧 80..8000�
   assert.equal(DEVICE_SCALE_FACTOR, 2);
   assert.equal(MIN_RENDER_HEIGHT, 80);
   assert.equal(MAX_RENDER_HEIGHT, 8000);
+  assert.equal(PROBE_HEIGHT_CSS, 80, "首屏探针视口与下限同源（不再 900：短图不得被撑出 900px 留白）");
 
   const args = buildChromiumArgs({ userDataDir: "/tmp/yugang-cdp-abc", proxyBypass: undefined });
   const joined = args.join(" ");
@@ -468,11 +595,11 @@ test("template: 无头像首字占位按完整字素簇取（Emoji / ZWJ 组合�
   );
   assert.match(emojiName, /avatar-fallback"[^>]*>🍅<\/div>/, "占位头像渲染出完整 Emoji，而非 U+FFFD");
 
-  // reply：有 senderName 才带「名字：」
+  // reply：NTQQ 引用卡顶行（名字 + ↑）+ 文本行
   const named = renderQqMessagesHtml(
     validateRenderPayload(basePayload({ messages: [baseMessage({ segments: [{ type: "reply", text: "原话", senderName: "群友乙" }] })] })),
   );
-  assert.match(named, /<div class="quote"><span class="quote-name">群友乙<\/span>：原话<\/div>/);
+  assert.match(named, /<div class="quote"><div class="quote-head"><span class="quote-name">群友乙<\/span><span class="quote-jump" aria-hidden="true">↑<\/span><\/div><div class="quote-text">原话<\/div><\/div>/);
   const anonymous = renderQqMessagesHtml(
     validateRenderPayload(
       basePayload({
@@ -484,10 +611,11 @@ test("template: 无头像首字占位按完整字素簇取（Emoji / ZWJ 组合�
       }),
     ),
   );
-  assert.match(anonymous, /<div class="quote">\[引用消息\]<\/div>/, "无 senderName 的占位引用直接输出文本");
+  assert.match(anonymous, /<div class="quote"><div class="quote-text">\[引用消息\]<\/div><\/div>/, "无 senderName / time 的占位引用直接输出文本");
   assert.doesNotMatch(anonymous, /<div class="quote">：/, "不得出现悬空前导冒号");
-  assert.doesNotMatch(anonymous, /quote-name"><\/span>：/, "空名字不输出 quote-name 空标签");
-  assert.match(anonymous, /<div class="quote">原话<\/div>/, "空 / 全空白 senderName 视同无名");
+  assert.doesNotMatch(anonymous, /class="quote-name"/, "空名字不输出 quote-name 空标签");
+  assert.doesNotMatch(anonymous, /class="quote-head"/, "无名无时不输出空顶行");
+  assert.match(anonymous, /<div class="quote"><div class="quote-text">原话<\/div><\/div>/, "空 / 全空白 senderName 视同无名");
 
   // 截断提示条：fixed 贴在可见底边（8000 封顶时叠在底边内而不是被裁掉）
   const truncated = renderQqMessagesHtml(validateRenderPayload(basePayload()), { truncated: true });
@@ -503,16 +631,18 @@ test("template: 无头像首字占位按完整字素簇取（Emoji / ZWJ 组合�
   assert.equal(QQ_FACE_LABELS["124"], "OK");
 });
 
-test("cdp: 测高表达式先等 document.fonts.ready 与全部 <img>.decode()，再返回 scrollHeight；夹紧 80..8000", () => {
+test("cdp: 测高表达式先等 document.fonts.ready 与全部 <img>.decode()，再返回 body 高度（短图紧贴内容底边）；夹紧 80..8000", () => {
   const waitExpr = buildWaitExpression();
   assert.match(waitExpr, /document\.fonts\.ready/);
   assert.match(waitExpr, /decode\(\)/);
   assert.match(waitExpr, /Promise\.all/);
+  assert.match(waitExpr, /Math\.ceil\(Math\.max\(document\.body\.getBoundingClientRect\(\)\.height, document\.body\.scrollHeight\)\)/, "测 body 而非 documentElement（后者至少等于视口高）");
+  assert.doesNotMatch(waitExpr, /documentElement/, "不得读 documentElement.scrollHeight");
   assert.match(waitExpr, /scrollHeight/);
   assert.match(waitExpr, /Math\.ceil/);
   // 等待必须先于测高（在 async 函数体内顺序执行）
-  assert.ok(waitExpr.indexOf("document.fonts.ready") < waitExpr.indexOf("scrollHeight"), "必须先等字体再测高");
-  assert.ok(waitExpr.indexOf("decode()") < waitExpr.indexOf("scrollHeight"), "必须先等图片 decode 再测高");
+  assert.ok(waitExpr.indexOf("document.fonts.ready") < waitExpr.indexOf("document.body.getBoundingClientRect()"), "必须先等字体再测高");
+  assert.ok(waitExpr.indexOf("decode()") < waitExpr.indexOf("document.body.getBoundingClientRect()"), "必须先等图片 decode 再测高");
 
   const clampExpr = buildClampHeightExpression();
   assert.match(clampExpr, /8000/);
@@ -534,8 +664,9 @@ test("cdp: buildCdpCommand 序列构造（供 server 单测核对调用顺序）
     "Runtime.evaluate",
     "Page.captureScreenshot",
   ]);
-  // 第一次设视口只固定宽度（高度探针值），第二次带夹紧后的高度
-  assert.deepEqual(plan[0]!.params, { width: 440, height: 900, deviceScaleFactor: 2, mobile: false });
+  // 第一次设视口只固定宽度（高度探针值 = 下限 80），第二次带夹紧后的高度
+  assert.deepEqual(plan[0]!.params, { width: 440, height: PROBE_HEIGHT_CSS, deviceScaleFactor: 2, mobile: false });
+  assert.equal(plan[0]!.params.height, 80);
   assert.equal(plan[4]!.heightFromMeasure, true);
   // 截断时才执行的夹紧 + 叠加提示条步骤
   assert.equal(plan[5]!.whenTruncated, true);

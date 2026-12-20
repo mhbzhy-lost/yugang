@@ -17,6 +17,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GroupMemberRecord, OneBotSegment, RawOneBotMessage } from "../src/qq/types.ts";
+import { compareMessageChronology } from "../src/qq/onebot.ts";
 import { AVATAR_CACHE_TTL_MS, AVATAR_MIME_BY_EXT, QQ_AVATAR_URL, loadAvatarDataUrl } from "../src/screenshot/avatar-cache.ts";
 import { QQ_FACE_NAMES, formatEmojiLike, formatQqFace } from "../src/screenshot/faces.ts";
 import { QQ_FACE_LABELS } from "../renderer-server/template.mjs";
@@ -144,7 +145,7 @@ function fakeOneBot(opts: {
       historyCalls.push({ groupId: groupIdText, ...req });
       calls.push(`history:${groupIdText}:count=${req.count}${req.messageSeq !== undefined ? `:seq=${req.messageSeq}` : ""}${req.reverseOrder ? ":rev" : ""}`);
       const list = opts.history ? opts.history(groupIdText, req) : range(1, req.count).map((n) => rawMsg(String(n), { groupId: groupIdText }));
-      return [...list].sort((a, b) => (a.message_seq ?? a.time ?? 0) - (b.message_seq ?? b.time ?? 0));
+      return [...list].sort(compareMessageChronology);
     },
     groupMembersFull: async () => {
       memberCalls += 1;
@@ -452,9 +453,9 @@ test("fetch-messages：多条模式零额外 RPC，从本次消息池本地水�
   ];
   const f = fakeOneBot({ history: () => msgs, members: [member("3000", { card: "王哥" })] });
   const payload = await buildScreenshotPayload({ groupId: "100", count: 4, theme: "light" }, f.deps);
-  assert.deepEqual(payload.messages[1]!.segments[0], { type: "reply", text: "原文内容", senderName: "王哥" }, "引用预览与被引用者名片由池内消息本地水合");
+  assert.deepEqual(payload.messages[1]!.segments[0], { type: "reply", text: "原文内容", senderName: "王哥", time: (1_700_000_000 + 1) * 1000 }, "引用预览、被引用者名片与时间由池内消息本地水合");
   assert.deepEqual(payload.messages[2]!.segments[0], { type: "reply", text: "[引用消息]" }, "池外引用保持占位，不额外发 get_msg");
-  assert.deepEqual(payload.messages[3]!.segments, [{ type: "reply", text: "原文内容", senderName: "王哥" }], "只引用不带正文的消息同样水合");
+  assert.deepEqual(payload.messages[3]!.segments, [{ type: "reply", text: "原文内容", senderName: "王哥", time: (1_700_000_000 + 1) * 1000 }], "只引用不带正文的消息同样水合");
   assert.deepEqual(f.getMessageCalls, [], "零额外 RPC");
   assert.doesNotThrow(() => validateRenderPayload(payload));
   // 明确属于其它群的池内消息（理论上已被过滤）绝不被当作引用源
@@ -516,7 +517,7 @@ test("fetch-messages：单条模式保留 emoji_likes_list，并最多水合 1 �
   const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 1, theme: "light" }, f.deps);
   assert.equal(payload.messages.length, 1);
   assert.deepEqual(payload.messages[0]!.segments, [
-    { type: "reply", text: "原文", senderName: "老王" },
+    { type: "reply", text: "原文", senderName: "老王", time: (1_700_000_000 + 3) * 1000 },
     { type: "text", text: "回复内容" },
   ]);
   assert.deepEqual(payload.messages[0]!.emojiLikes, [{ emojiId: "😄", count: 2 }, { emojiId: "[爱心]", count: 5 }]);
@@ -815,6 +816,66 @@ test("fetch-messages：群成员元数据按群缓存 10 分钟（失败不缓�
   assert.equal(p.messages[0]!.senderCard, undefined);
   await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, { ...broken.deps, members: createMemberMetaCache(broken.onebot) });
   assert.equal(broken.memberCalls, 2, "失败不缓存，下次重试");
+});
+
+test("fetch-messages：历史消息部分缺 message_seq 仅带 10 位 time 时仍严格按时间升序，不被 (message_seq ?? time) 混比甩到末尾", async () => {
+  const T = 1_700_000_000;
+  const anchor = rawMsg("7", { message_seq: 400_307, time: T + 170 });
+  const noSeq = (id: string, time: number): RawOneBotMessage => {
+    const m = rawMsg(id, { time });
+    delete m.message_seq;
+    return m;
+  };
+  const early = noSeq("5", T + 120);
+  const late = rawMsg("8", { message_seq: 400_308, time: T + 180 });
+  // 锚点不在最近 50 条内 → 走 messageSeq 回退拉取，mergeDedup 必须自行按时间排好序
+  const f = fakeOneBot({ getMessage: () => anchor, history: (_g, o) => (o.messageSeq === undefined ? [] : [late, anchor, early]) });
+  const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 3, theme: "light" }, f.deps);
+  assert.deepEqual(payload.messages.map((m) => m.messageId), ["5", "7", "8"], "最早发的无 seq 消息不得被甩到末尾");
+  assert.deepEqual(payload.messages.map((m) => m.time), [(T + 120) * 1000, (T + 170) * 1000, (T + 180) * 1000], "严格按时间升序");
+});
+
+test("fetch-messages：同窗引用自动带 time 与已预取的引用缩略图（零额外 RPC）；单条锚点引用外窗图片只带 time、不额外下载", async () => {
+  const img = (n: number) => ({ type: "image", data: { url: `https://gchat.qpic.cn/q${n}` } } as OneBotSegment);
+  const msgs = [
+    rawMsg("1", { user_id: "3000", sender: { user_id: "3000", nickname: "老王" }, message: [img(1), { type: "text", data: { text: "原图说明" } } as OneBotSegment] }),
+    rawMsg("2", { message: [{ type: "reply", data: { id: "1" } } as OneBotSegment, { type: "text", data: { text: "回复" } } as OneBotSegment] }),
+  ];
+  const f = fakeOneBot({ history: () => msgs });
+  const downloaded: string[] = [];
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 2, theme: "light" }, {
+    ...f.deps,
+    downloadMedia: async (url) => {
+      downloaded.push(url);
+      return new Uint8Array(PNG_1X1);
+    },
+    shrinkImage: async () => new Uint8Array(JPEG_MAGIC),
+  });
+  const thumb = `data:image/jpeg;base64,${JPEG_MAGIC.toString("base64")}`;
+  assert.deepEqual(payload.messages[0]!.segments, [{ type: "image", dataUrl: thumb }, { type: "text", text: "原图说明" }]);
+  assert.deepEqual(
+    payload.messages[1]!.segments[0],
+    { type: "reply", text: "原图说明", senderName: "老王", time: (1_700_000_000 + 1) * 1000, imageDataUrl: thumb },
+    "同窗引用复用已预取的首图作缩略图并带被引用消息时间",
+  );
+  assert.deepEqual(downloaded, ["https://gchat.qpic.cn/q1"], "只下载同窗附图一次，引用缩略图零额外请求");
+  assert.deepEqual(f.getMessageCalls, []);
+  assert.doesNotThrow(() => validateRenderPayload(payload), "带 time / imageDataUrl 的 reply 段必须过渲染端强校验");
+
+  // 单条锚点：被引用消息在窗外，其图片未预取 → 只有 time、无 imageDataUrl，且不额外下载
+  const anchor = rawMsg("7", { message: [{ type: "reply", data: { id: "3" } } as OneBotSegment, { type: "text", data: { text: "回复内容" } } as OneBotSegment] });
+  const quotedImg = rawMsg("3", { user_id: "3000", sender: { user_id: "3000", nickname: "老王" }, message: [img(3)] });
+  const single = fakeOneBot({ getMessage: (id) => (id === "7" ? anchor : id === "3" ? quotedImg : null) });
+  const dl2: string[] = [];
+  const p2 = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 1, theme: "light" }, {
+    ...single.deps,
+    downloadMedia: async (url) => {
+      dl2.push(url);
+      return new Uint8Array(PNG_1X1);
+    },
+  });
+  assert.deepEqual(p2.messages[0]!.segments[0], { type: "reply", text: "[图片]", senderName: "老王", time: (1_700_000_000 + 3) * 1000 }, "窗外图片不预取：无 imageDataUrl");
+  assert.deepEqual(dl2, [], "不为引用缩略图额外下载");
 });
 
 // ─── 与渲染端 Schema 的契约 ───

@@ -164,7 +164,7 @@ test("getMessage：完整保留 emoji_likes_list / sender / group_id / message�
 
 // ─── groupMsgHistory ───
 
-test("groupMsgHistory：count 夹紧 1..50（0→1、999→50、缺省 20），倒序 / 乱序响应统一按 (message_seq ?? time ?? 0) 升序", async () => {
+test("groupMsgHistory：count 夹紧 1..50（0→1、999→50、缺省 20），倒序 / 乱序响应统一按 compareMessageChronology 升序（time 优先、同秒按 message_seq）", async () => {
   const bot = new OneBot("ws://fake");
   const calls = stubCall(bot, () => ({ data: { messages: [] } }));
   await bot.groupMsgHistory(42, { count: 0 });
@@ -211,6 +211,39 @@ test("groupMsgHistory：count 夹紧 1..50（0→1、999→50、缺省 20），�
   assert.deepEqual(
     (await bot.groupMsgHistory(42)).map((m) => m.message_id),
     ["0", "8", "9"],
+  );
+
+  // 回归：部分消息缺 message_seq 仅带 10 位 time——旧实现 (message_seq ?? time ?? 0) 把 6 位 seq 与 10 位 time 混比，
+  // 早发的无 seq 消息被甩到末尾；现在仍严格按时间升序
+  stubCall(bot, () => ({
+    data: {
+      messages: [
+        { message_id: 13, message_seq: 400_303, time: 1700000183, message: [] },
+        { message_id: 2, time: 1700000120, message: [] },
+        { message_id: 8, message_seq: 400_302, time: 1700000170, message: [] },
+      ],
+    },
+  }));
+  assert.deepEqual(
+    (await bot.groupMsgHistory(42)).map((m) => m.message_id),
+    ["2", "8", "13"],
+    "缺 message_seq 的早发消息排在最前，绝不与 6 位 seq 混比",
+  );
+  // 同秒按 message_seq 升序（6 在 5 前）；两边都没有 time 但都有 seq 按 seq（8 最前）；
+  // 一边缺 time 但同 seq（6 与 7）比较器判等，稳定排序保持输入相对顺序
+  stubCall(bot, () => ({
+    data: {
+      messages: [
+        { message_id: 5, message_seq: 2, time: 1700000200, message: [] },
+        { message_id: 6, message_seq: 1, time: 1700000200, message: [] },
+        { message_id: 7, message_seq: 1, message: [] },
+        { message_id: 8, message_seq: 0, message: [] },
+      ],
+    },
+  }));
+  assert.deepEqual(
+    (await bot.groupMsgHistory(42)).map((m) => m.message_id),
+    ["8", "6", "7", "5"],
   );
 
   // 兼容纯数组响应

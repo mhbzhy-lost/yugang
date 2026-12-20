@@ -6,7 +6,8 @@
  *   2. **先设** 440px 逻辑宽视口（`Emulation.setDeviceMetricsOverride`）；
  *   3. `Page.setDocumentContent` 注入模板 HTML；
  *   4. `Runtime.evaluate(awaitPromise)` 等待 `document.fonts.ready` 与全部 `<img>.decode()`；
- *   5. 在最终排版下精确测 `scrollHeight`，夹紧 `80..8000`（超 8000 标注 truncated）；
+ *   5. 在最终排版下精确测 body 高度（`getBoundingClientRect().height` 与 `scrollHeight` 取大），夹紧 `80..8000`（超 8000 标注 truncated）；
+ *      首屏探针视口与下限同源（80），短图不会被视口撑出大段留白；
  *   6. 再设最终视口高度；超长时把 body 夹到封顶高度并叠一条 fixed 贴底的截断提示；
  *   7. `Page.captureScreenshot({ captureBeyondViewport: true, clip: 440 × height, scale: 1 })` 得 2× DPR PNG——显式 clip
  *      让 8000 封顶真实生效，提示条不再被裁掉；
@@ -21,10 +22,13 @@ import { join } from "node:path";
 
 export const RENDER_WIDTH_CSS = 440;
 export const DEVICE_SCALE_FACTOR = 2;
-/** 首次设视口用的高度探针值（测高前的占位）。 */
-export const PROBE_HEIGHT_CSS = 900;
 export const MIN_RENDER_HEIGHT = 80;
 export const MAX_RENDER_HEIGHT = 8000;
+/**
+ * 首次设视口用的高度探针值（测高前的占位）：与下限同源。`documentElement.scrollHeight` 至少等于视口高，
+ * 旧值 900 会把 1 条消息的短图也撑到 900px 留白；现在测高改读 body，探针只需覆盖下限。
+ */
+export const PROBE_HEIGHT_CSS = MIN_RENDER_HEIGHT;
 
 const KILL_GRACE_MS = 2000;
 /** SIGKILL 后再等进程组退出的上限（SIGKILL 不可被忽略，正常情况下毫秒级退出）。 */
@@ -80,7 +84,7 @@ function raceAbort(promise, signal) {
   });
 }
 
-/** 测高前等待字体与图片（async IIFE，`awaitPromise` 驱动）。 */
+/** 测高前等待字体与图片（async IIFE，`awaitPromise` 驱动）；测 body 而非 documentElement，短图紧贴内容底边。 */
 export function buildWaitExpression() {
   return `(async () => {
   const ready = [];
@@ -90,7 +94,7 @@ export function buildWaitExpression() {
     ready.push(img.decode().catch(() => undefined));
   }
   await Promise.all(ready);
-  return Math.ceil(document.documentElement.scrollHeight);
+  return Math.ceil(Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight));
 })()`;
 }
 

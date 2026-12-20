@@ -16,7 +16,7 @@
  *  - 文本段不做无条件 trim：@ 两侧空格、换行与缩进原样保留，只修气泡首尾的空白。
  */
 import type { GroupMemberRecord, OneBotSegment, RawOneBotMessage } from "../qq/types.ts";
-import { parseCqSegments } from "../qq/onebot.ts";
+import { compareMessageChronology, parseCqSegments } from "../qq/onebot.ts";
 import { downloadQqMediaBytes } from "../media/video-download.ts";
 import { formatEmojiLike, formatQqFace } from "./faces.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
@@ -51,7 +51,8 @@ export type RenderSegment =
   | { type: "face"; id: string; label: string }
   | { type: "mface"; label: string }
   | { type: "image"; dataUrl: string }
-  | { type: "reply"; text: string; senderName?: string }
+  /** 引用预览：`time` 为被引用消息毫秒时间戳，`imageDataUrl` 仅在同窗已预取到该图时复用（零额外 RPC）。 */
+  | { type: "reply"; text: string; senderName?: string; time?: number; imageDataUrl?: string }
   | { type: "record"; duration: number }
   | { type: "video" | "json" | "file" | "node"; summary?: string };
 
@@ -176,7 +177,7 @@ export function createDefaultShrinkImage(): ImageShrinker {
 
 interface MessagePlan {
   msg: RawOneBotMessage;
-  segments: Array<RenderSegment | ImageSlot>;
+  segments: PlannedSegment[];
 }
 
 interface ImageSlot {
@@ -184,10 +185,14 @@ interface ImageSlot {
   url: string;
 }
 
+/** 干转换阶段的 reply 段：比渲染端契约多一个 `quotedImageUrl`（被引用消息首图直链），湿转换时若该图已在同窗预取成功则复用为 `imageDataUrl`，随后剔除。 */
+type ReplyPlan = Extract<RenderSegment, { type: "reply" }> & { quotedImageUrl?: string };
+type PlannedSegment = Exclude<RenderSegment, { type: "reply" }> | ImageSlot | ReplyPlan;
+
 interface PlanContext {
   members: Map<string, GroupMemberRecord>;
   hydrateReply: boolean;
-  replies: Map<string, RenderSegment>;
+  replies: Map<string, ReplyPlan>;
   /** 本次成图的消息池（message_id → 原始消息）：多条模式下引用预览优先从这里本地水合，零额外 RPC。 */
   pool: Map<string, RawOneBotMessage>;
   groupId: string;
@@ -365,16 +370,12 @@ function sameGroupOrUnspecified(msg: RawOneBotMessage, groupId: string): boolean
   return gid === undefined || gid === null || String(gid) === "" || String(gid) === groupId;
 }
 
-/** 按 message_id 去重（优先者胜）后按 (message_seq ?? time) 升序。 */
+/** 按 message_id 去重（优先者胜）后按 `compareMessageChronology` 升序（与 OneBot.groupMsgHistory 同一比较器）。 */
 function mergeDedup(history: RawOneBotMessage[], anchor: RawOneBotMessage): RawOneBotMessage[] {
   const byId = new Map<string, RawOneBotMessage>();
   byId.set(anchor.message_id, anchor);
   for (const m of history) if (!byId.has(m.message_id)) byId.set(m.message_id, m);
-  return [...byId.values()].sort((a, b) => seqKey(a) - seqKey(b));
-}
-
-function seqKey(m: RawOneBotMessage): number {
-  return m.message_seq ?? m.time ?? 0;
+  return [...byId.values()].sort(compareMessageChronology);
 }
 
 // ─── 引用水合（最多 1 层，仅单条锚点模式） ───
@@ -385,7 +386,7 @@ async function hydrateReply(
   groupId: string,
   members: Map<string, GroupMemberRecord>,
   signal?: AbortSignal,
-): Promise<RenderSegment> {
+): Promise<ReplyPlan> {
   let quoted: RawOneBotMessage | null = null;
   try {
     quoted = await onebot.getMessage(replyId, signal);
@@ -394,9 +395,22 @@ async function hydrateReply(
   }
   // 被引用消息同样严格同群：缺 group_id 或跨群绝不把内容带进本群截图
   if (!quoted || !isSameGroup(quoted, groupId)) return REPLY_PLACEHOLDER;
+  return replyPlanOf(quoted, members);
+}
+
+/** 引用预览：文本 + 被引用者名片 + 时间（毫秒）+ 首图直链（只记录，不触发额外下载）。 */
+function replyPlanOf(quoted: RawOneBotMessage, members: Map<string, GroupMemberRecord>): ReplyPlan {
   const text = previewOf(quoted);
   const senderName = displayCardOf(quoted, members);
-  return { type: "reply", text, ...(senderName ? { senderName } : {}) };
+  const time = Math.floor(numOf(quoted.time) * 1000);
+  const quotedImageUrl = firstImageUrlOf(quoted);
+  return {
+    type: "reply",
+    text,
+    ...(senderName ? { senderName } : {}),
+    ...(time > 0 ? { time } : {}),
+    ...(quotedImageUrl ? { quotedImageUrl } : {}),
+  };
 }
 
 /** 被引用消息的单行预览：纯文本拼接；无文本则按首个非 reply 段类型给占位。 */
@@ -422,7 +436,7 @@ const PLACEHOLDER_BY_TYPE: Readonly<Record<string, string>> = Object.freeze({
 });
 
 const IMAGE_PLACEHOLDER: RenderSegment = Object.freeze({ type: "text", text: "[图片]" }) as RenderSegment;
-const REPLY_PLACEHOLDER: RenderSegment = Object.freeze({ type: "reply", text: "[引用消息]" }) as RenderSegment;
+const REPLY_PLACEHOLDER: ReplyPlan = Object.freeze({ type: "reply", text: "[引用消息]" });
 
 // ─── 段转换 ───
 
@@ -434,8 +448,8 @@ function segmentsOf(msg: RawOneBotMessage): OneBotSegment[] {
   return [];
 }
 
-function planSegments(msg: RawOneBotMessage, ctx: PlanContext): Array<RenderSegment | ImageSlot> {
-  const out: Array<RenderSegment | ImageSlot> = [];
+function planSegments(msg: RawOneBotMessage, ctx: PlanContext): PlannedSegment[] {
+  const out: PlannedSegment[] = [];
   let imageCount = 0;
   // 文本段不做无条件 trim（@ 两侧空格、换行与代码块缩进对截图有信息量）：空串直接跳过，相邻原始文本段合并，
   // 但图片占位 [图片] 独立成段，不与后续正文粘成一句；整条消息没有任何非文本段且全是空白时在收尾判空。
@@ -552,11 +566,20 @@ function planSegments(msg: RawOneBotMessage, ctx: PlanContext): Array<RenderSegm
 }
 
 /** 从本次消息池本地水合引用预览（被引用消息必须同群或未声明群号；明确属于其它群的绝不外泄）。 */
-function hydrateReplyFromPool(id: string, ctx: PlanContext): RenderSegment | undefined {
+function hydrateReplyFromPool(id: string, ctx: PlanContext): ReplyPlan | undefined {
   const quoted = ctx.pool.get(id);
   if (!quoted || !sameGroupOrUnspecified(quoted, ctx.groupId)) return undefined;
-  const senderName = displayCardOf(quoted, ctx.members);
-  return { type: "reply", text: previewOf(quoted), ...(senderName ? { senderName } : {}) };
+  return replyPlanOf(quoted, ctx.members);
+}
+
+/** 被引用消息的首个可下载附图直链（只认 http(s) 绝对 URL，与附图段同一口径）。 */
+function firstImageUrlOf(msg: RawOneBotMessage): string | undefined {
+  for (const seg of segmentsOf(msg)) {
+    if (seg.type !== "image") continue;
+    const url = imageUrlOf(seg.data ?? {});
+    if (url) return url;
+  }
+  return undefined;
 }
 
 function atNameOf(qq: string, data: Record<string, unknown>, members: Map<string, GroupMemberRecord>): string {
@@ -623,6 +646,7 @@ function assembleMessage(plan: MessagePlan, ctx: AssembleContext): RenderMessage
   const title = member?.title ?? "";
   const level = Number.parseInt(member?.level ?? "", 10);
   const segments = plan.segments.map((seg): RenderSegment => {
+    if (seg.type === "reply") return assembleReply(seg, ctx.images);
     if (seg.type !== "image" || !("url" in seg)) return seg;
     const dataUrl = ctx.images.get(seg.url);
     return dataUrl ? { type: "image", dataUrl } : IMAGE_PLACEHOLDER;
@@ -653,6 +677,18 @@ function assembleMessage(plan: MessagePlan, ctx: AssembleContext): RenderMessage
 }
 
 const DATA_URL_OK = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+/** 湿转换 reply 段：首图已在同窗预取成功则复用为缩略图；内部 `quotedImageUrl` 不进 payload。 */
+function assembleReply(seg: ReplyPlan, images: Map<string, string | null>): Extract<RenderSegment, { type: "reply" }> {
+  const imageDataUrl = seg.quotedImageUrl ? images.get(seg.quotedImageUrl) ?? undefined : undefined;
+  return {
+    type: "reply",
+    text: seg.text,
+    ...(seg.senderName !== undefined ? { senderName: seg.senderName } : {}),
+    ...(seg.time !== undefined ? { time: seg.time } : {}),
+    ...(imageDataUrl ? { imageDataUrl } : {}),
+  };
+}
 
 function senderRoleOf(role: unknown): "owner" | "admin" | "member" | undefined {
   return role === "owner" || role === "admin" || role === "member" ? role : undefined;

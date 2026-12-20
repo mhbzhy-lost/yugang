@@ -1231,7 +1231,7 @@ export class OneBot {
   }
 
   /** 群历史消息（get_group_msg_history）：count 夹紧 1..50（缺省 20）；兼容 `{ messages: [...] }` 与纯数组响应，
-   *  统一按 `(message_seq ?? time ?? 0)` 升序（从旧到新）归一化输出，屏蔽不同 NapCat 版本 reverse_order 的顺序差异。 */
+   *  统一按 `compareMessageChronology` 升序（从旧到新：time 优先、同秒按 message_seq）归一化输出，屏蔽不同 NapCat 版本 reverse_order 的顺序差异。 */
   async groupMsgHistory(
     groupId: number,
     opts: { messageSeq?: number; count?: number; reverseOrder?: boolean; signal?: AbortSignal } = {},
@@ -1248,7 +1248,7 @@ export class OneBot {
     return list
       .filter(isRecord)
       .map(normalizeRawMessage)
-      .sort((a, b) => (a.message_seq ?? a.time ?? 0) - (b.message_seq ?? b.time ?? 0));
+      .sort(compareMessageChronology);
   }
 
   /** 群成员全量档案（get_group_member_list, no_cache）：逐项归一化为 18 字段 GroupMemberRecord，全数返回不截断；
@@ -1979,6 +1979,33 @@ function numOf(value: unknown, fallback = 0): number {
     return Number.isFinite(n) ? n : fallback;
   }
   return fallback;
+}
+
+/** 有效 time：协议端给的正有限秒级 Unix 时间；0 / 负 / NaN / 缺失视为无效。 */
+function chronologyTimeOf(m: RawOneBotMessage): number | undefined {
+  const t = m.time;
+  return typeof t === "number" && Number.isFinite(t) && t > 0 ? t : undefined;
+}
+
+function hasMessageSeq(m: RawOneBotMessage): boolean {
+  return typeof m.message_seq === "number" && Number.isFinite(m.message_seq);
+}
+
+/**
+ * 消息时序比较器（从旧到新；`groupMsgHistory` 与截图取材 `mergeDedup` 共用同一严格弱序）：
+ *  - 两边都有有效 `time`：按 time 升序，同秒再按 `message_seq`（缺失按 0）；
+ *  - 至少一边缺 `time` 但两边都有 `message_seq`：按 `message_seq` 升序；
+ *  - 其余：按 time 升序（缺失按 0 排最前）。
+ * 绝不把 10 位 `time` 与 6 位 `message_seq` 直接相减——旧实现 `(message_seq ?? time ?? 0)` 会让缺 `message_seq` 的早发消息被甩到末尾。
+ */
+export function compareMessageChronology(a: RawOneBotMessage, b: RawOneBotMessage): number {
+  const ta = chronologyTimeOf(a);
+  const tb = chronologyTimeOf(b);
+  if (ta !== undefined && tb !== undefined) {
+    return ta !== tb ? ta - tb : (a.message_seq ?? 0) - (b.message_seq ?? 0);
+  }
+  if (hasMessageSeq(a) && hasMessageSeq(b)) return (a.message_seq ?? 0) - (b.message_seq ?? 0);
+  return (ta ?? 0) - (tb ?? 0);
 }
 
 /** 宽松取布尔：只认 true / 1 / "1" / "true"（避免 "0" 被 Boolean() 当成真）。 */

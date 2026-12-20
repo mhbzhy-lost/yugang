@@ -20,6 +20,8 @@ export const THEMES = Object.freeze(["light", "dark"]);
 export const MAX_MESSAGES = 15;
 /** 单条消息内嵌图片上限。 */
 export const MAX_IMAGES_PER_MESSAGE = 2;
+/** 居中时间分隔条：相邻两条消息（距上一条分隔条）相差 ≥ 5 分钟才新插一条（手机 NTQQ 口径）。 */
+export const TIME_DIVIDER_GAP_MS = 300_000;
 
 /** 仅允许的 dataURL 形态（严格 base64 字符集，杜绝 `data:` 载荷注入）。 */
 export const DATA_URL_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
@@ -201,6 +203,11 @@ function normalizeSegment(raw, idx) {
         type,
         text: requireString(raw["text"], `segments[${idx}].text`, { max: 500 }),
         senderName: optionalString(raw["senderName"], `segments[${idx}].senderName`, { max: 128 }),
+        time: optionalNonNegativeNumber(raw["time"], `segments[${idx}].time`, Number.MAX_SAFE_INTEGER),
+        imageDataUrl:
+          raw["imageDataUrl"] === undefined || raw["imageDataUrl"] === null
+            ? undefined
+            : requireDataUrl(raw["imageDataUrl"], `segments[${idx}].imageDataUrl`),
       };
     case "record":
       return { type, duration: requireNonNegativeNumber(raw["duration"], `segments[${idx}].duration`, 3600) };
@@ -220,6 +227,11 @@ function requireNonNegativeNumber(value, field, max) {
     throw new PayloadError(`${field} 必须是 0..${max} 的数字`);
   }
   return value;
+}
+
+function optionalNonNegativeNumber(value, field, max) {
+  if (value === undefined || value === null) return undefined;
+  return requireNonNegativeNumber(value, field, max);
 }
 
 function normalizeMessage(raw, idx) {
@@ -358,11 +370,36 @@ function renderBadges(msg) {
   if (msg.senderRole === "owner") out.push(`<span class="badge badge-owner">群主</span>`);
   if (msg.senderRole === "admin") out.push(`<span class="badge badge-admin">管理员</span>`);
   if (msg.senderTitle) {
-    const style = msg.senderTitleColor ? ` style="color:${msg.senderTitleColor}"` : "";
-    out.push(`<span class="badge badge-title"${style}>${escapeHtml(msg.senderTitle)}</span>`);
+    // 自定义头衔色只作浅色描边 / 前景（实底 + 任意底色对比度不可控）；默认柔和紫实底白字
+    const attrs = msg.senderTitleColor
+      ? ` class="badge badge-title badge-title-custom" style="color:${msg.senderTitleColor}"`
+      : ` class="badge badge-title"`;
+    out.push(`<span${attrs}>${escapeHtml(msg.senderTitle)}</span>`);
   }
-  if (msg.senderLevel !== undefined) out.push(`<span class="badge badge-level">Lv.${msg.senderLevel}</span>`);
+  // senderLevel 仍按契约校验（宿主会传），但手机 NTQQ 不显示刺眼的绿色 Lv.xx 胶囊，这里不再渲染
   return out.join("");
+}
+
+/** 被引用消息缩略图已渲染时不再重复输出的纯占位文本。 */
+const REPLY_IMAGE_PLACEHOLDER_TEXT = "[图片]";
+
+/**
+ * NTQQ 风格引用卡：无左竖线的浅灰圆角卡；顶行「发信人 + 时间 + ↑」，可选缩略图，正文 2 行截断。
+ * 只有 senderName 或 time 至少一个非空才输出顶行（占位 [引用消息] 不带空名字标签）；已有缩略图时纯 [图片] 占位不再输出文本行。
+ */
+function renderQuote(seg) {
+  const senderName = String(seg.senderName ?? "").trim();
+  const timeText = formatClock(seg.time);
+  const head =
+    senderName || timeText
+      ? `<div class="quote-head">${senderName ? `<span class="quote-name">${escapeHtml(senderName)}</span>` : ""}${timeText ? `<span class="quote-time">${escapeHtml(timeText)}</span>` : ""}<span class="quote-jump" aria-hidden="true">↑</span></div>`
+      : "";
+  const image = seg.imageDataUrl ? `<div class="quote-img"><img src="${seg.imageDataUrl}" alt=""></div>` : "";
+  const text =
+    seg.text && !(seg.imageDataUrl && seg.text.trim() === REPLY_IMAGE_PLACEHOLDER_TEXT)
+      ? `<div class="quote-text">${escapeHtml(seg.text)}</div>`
+      : "";
+  return `<div class="quote">${head}${image}${text}</div>`;
 }
 
 function renderSegment(seg) {
@@ -379,13 +416,8 @@ function renderSegment(seg) {
       return `<span class="mface">${escapeHtml(seg.label ?? "[商城表情]")}</span>`;
     case "image":
       return `<span class="bubble-image"><img src="${seg.dataUrl}" alt="${escapeHtml(seg.summary ?? "图片")}"></span>`;
-    case "reply": {
-      // 只有拿到被引用者名字才输出「名字：」，否则直接给引用文本（占位 [引用消息] 不带悬空前导冒号）
-      const senderName = String(seg.senderName ?? "").trim();
-      return senderName
-        ? `<div class="quote"><span class="quote-name">${escapeHtml(senderName)}</span>：${escapeHtml(seg.text)}</div>`
-        : `<div class="quote">${escapeHtml(seg.text)}</div>`;
-    }
+    case "reply":
+      return renderQuote(seg);
     case "record":
       return `<span class="bubble-record"><span class="record-icon"></span>语音 ${Math.round(seg.duration)}"</span>`;
     case "video":
@@ -408,6 +440,8 @@ function renderBubble(msg) {
   const classes = ["bubble"];
   if (quoteCount > 0) classes.push("has-quote");
   if (images > 0) classes.push("has-image");
+  // 纯图片消息（没有任何文字 / @ / 表情 / 引用段）：裸圆角图，不套白底气泡（对齐手机 NTQQ）
+  if (images > 0 && msg.segments.every((s) => s.type === "image")) classes.push("bubble-media-only");
   return `<div class="${classes.join(" ")}">${body}</div>`;
 }
 
@@ -424,49 +458,77 @@ function renderMessage(msg) {
   return `<div class="msg">
   ${renderAvatar(msg)}
   <div class="msg-body">
-    <div class="msg-head"><span class="name">${escapeHtml(name)}</span>${renderBadges(msg)}<span class="time">${escapeHtml(formatClock(msg.time))}</span></div>
+    <div class="msg-head">${renderBadges(msg)}<span class="name">${escapeHtml(name)}</span></div>
     ${renderBubble(msg)}
     ${renderLikes(msg)}
   </div>
 </div>`;
 }
 
+/**
+ * 消息流：按需在消息间插入居中时间分隔条——首条带合法 time 的消息前必有，此后与上一条分隔条相差 ≥ TIME_DIVIDER_GAP_MS 再插；
+ * 无 time（0 / 非法）的消息既不触发也不推进水位。
+ */
+function renderChat(messages) {
+  let lastDividerTime = 0;
+  const out = [];
+  for (const msg of messages) {
+    const t = msg.time;
+    if (Number.isFinite(t) && t > 0 && (lastDividerTime === 0 || t - lastDividerTime >= TIME_DIVIDER_GAP_MS)) {
+      out.push(`<div class="time-divider">${escapeHtml(formatClock(t))}</div>`);
+      lastDividerTime = t;
+    }
+    out.push(renderMessage(msg));
+  }
+  return out.join("\n");
+}
+
+/** 通栏纯白顶栏（手机 NTQQ 顶部栏）：返回箭头 + 加粗群名 + 淡灰日期；群名 / 日期缺省留空，顶栏始终渲染。 */
 function renderHeader(payload) {
-  if (!payload.groupName && !payload.dateLabel) return "";
-  return `<div class="header"><div class="header-group">${escapeHtml(payload.groupName ?? "")}</div><div class="header-date">${escapeHtml(payload.dateLabel ?? "")}</div></div>`;
+  return `<div class="header"><span class="header-back" aria-hidden="true">‹</span><div class="header-group">${escapeHtml(payload.groupName ?? "")}</div><div class="header-date">${escapeHtml(payload.dateLabel ?? "")}</div></div>`;
 }
 
 const STYLE = `
-:root{--bg:#F2F2F2;--panel:#FFFFFF;--bubble:#FFFFFF;--text:#1A1A1A;--sub:#8A8A8A;--at:#0099FF;--quote:#7A7A7A;--quote-bg:rgba(0,0,0,0.05);--divider:#E6E6E6;--owner:#FF8C00;--admin:#2E8BFF;--title:#8E44AD;--level:#27AE60;--card:#F5F5F5;--pill:#FFFFFF;--pill-border:#E0E0E0}
-[data-theme="dark"]{--bg:#111111;--panel:#1B1B1B;--bubble:#262626;--text:#EDEDED;--sub:#8A8A8A;--at:#4DA3FF;--quote:#9A9A9A;--quote-bg:rgba(255,255,255,0.08);--divider:#2A2A2A;--owner:#FF9F1A;--admin:#4C9AFF;--title:#B07CE8;--level:#3DDC84;--card:#303030;--pill:#2E2E2E;--pill-border:#3A3A3A}
+:root{--bg:#F2F3F5;--header-bg:#FFFFFF;--bubble:#FFFFFF;--text:#191919;--sub:#8C8C8C;--at:#1E6FD9;--quote:#6E6E6E;--quote-bg:#F2F3F5;--divider:#EAECEF;--owner:#F5B247;--admin:#5AC8B8;--title:#B589E8;--card:#F2F3F5;--pill:#FFFFFF;--pill-border:#E5E6EB}
+[data-theme="dark"]{--bg:#111111;--header-bg:#1C1C1E;--bubble:#262626;--text:#EDEDED;--sub:#8E8E93;--at:#5FA3FF;--quote:#A0A0A5;--quote-bg:rgba(255,255,255,0.08);--divider:#2A2A2A;--owner:#E59F32;--admin:#3CA89A;--title:#9B6FD6;--card:#2C2C2E;--pill:#2E2E2E;--pill-border:#3A3A3A}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:var(--bg);color:var(--text);font-family:"Noto Sans CJK SC","Noto Sans SC","PingFang SC","Microsoft YaHei","Noto Color Emoji","Apple Color Emoji",sans-serif;font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
-body{width:${TEMPLATE_WIDTH_CSS}px;padding:12px 14px 16px;word-break:break-word;overflow-wrap:anywhere}
-.header{display:flex;align-items:baseline;justify-content:space-between;padding:2px 4px 10px;border-bottom:1px solid var(--divider);margin-bottom:12px}
-.header-group{font-size:14px;font-weight:600;color:var(--sub)}
-.header-date{font-size:12px;color:var(--sub)}
-.msg{display:flex;align-items:flex-start;gap:9px;margin:0 0 14px}
-.avatar{width:38px;height:38px;border-radius:6px;overflow:hidden;flex:0 0 38px;background:var(--card)}
+body{width:${TEMPLATE_WIDTH_CSS}px;padding:0;margin:0;word-break:break-word;overflow-wrap:anywhere}
+.header{display:flex;align-items:center;gap:6px;height:44px;padding:0 14px;background:var(--header-bg);border-bottom:1px solid var(--divider)}
+.header-back{flex:0 0 auto;font-size:26px;line-height:1;font-weight:300;color:var(--text);transform:translateY(-1px)}
+.header-group{flex:1 1 auto;min-width:0;font-size:16px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.header-date{flex:0 0 auto;font-size:12px;color:var(--sub)}
+.chat{padding:10px 14px 16px}
+.time-divider{font-size:11.5px;color:var(--sub);text-align:center;margin:4px 0 12px;line-height:16px}
+.msg{display:flex;align-items:flex-start;gap:10px;margin:0 0 12px}
+.avatar{width:36px;height:36px;border-radius:50%;overflow:hidden;flex:0 0 36px;background:var(--card)}
 .avatar-fallback{display:flex;align-items:center;justify-content:center;color:#fff;font-size:16px;font-weight:600}
 .avatar img{width:100%;height:100%;display:block;object-fit:cover}
-.msg-body{flex:1 1 auto;min-width:0;max-width:346px}
+.msg-body{flex:1 1 auto;min-width:0;max-width:316px}
 .msg-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:0 0 4px 2px;min-height:18px}
-.name{font-size:12px;color:var(--sub);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.time{font-size:11px;color:var(--sub);margin-left:auto}
-.badge{display:inline-block;font-size:10px;line-height:14px;padding:0 5px;border-radius:3px;color:#fff;white-space:nowrap}
+.name{font-size:12px;color:var(--sub);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{display:inline-block;font-size:10px;line-height:14px;padding:1px 5px;border-radius:4px;font-weight:500;color:#fff;white-space:nowrap}
 .badge-owner{background:var(--owner)}
 .badge-admin{background:var(--admin)}
-.badge-title{background:transparent;color:var(--title);border:1px solid var(--title);line-height:12px}
-.badge-level{background:var(--level)}
-.bubble{position:relative;display:inline-block;max-width:100%;padding:8px 11px;border-radius:8px;background:var(--bubble);font-size:15px;line-height:1.5;white-space:pre-wrap;vertical-align:top}
-.has-quote .bubble, .bubble.has-quote{padding-top:6px}
-.quote{font-size:12px;color:var(--quote);background:var(--quote-bg);border-left:2px solid var(--quote);padding:3px 6px;border-radius:3px;margin:0 0 5px;white-space:pre-wrap;max-height:3.2em;overflow:hidden}
-.quote-name{color:var(--at)}
+.badge-title{background:var(--title)}
+.badge-title-custom{background:transparent;border:1px solid currentColor;line-height:12px;padding:0 5px}
+.bubble{position:relative;display:inline-block;max-width:100%;padding:9px 12px;border-radius:10px;background:var(--bubble);font-size:15px;line-height:1.48;white-space:pre-wrap;vertical-align:top}
+.bubble.has-quote{padding-top:8px}
+.quote{background:var(--quote-bg);border-radius:7px;padding:7px 10px;margin:0 0 8px;font-size:12.5px;line-height:1.4;color:var(--quote)}
+.quote-head{display:flex;align-items:center;gap:6px;min-width:0}
+.quote-name{color:var(--quote);max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.quote-time{flex:0 0 auto;color:var(--sub);font-size:11px}
+.quote-jump{flex:0 0 auto;margin-left:auto;color:var(--sub);font-size:11px}
+.quote-img img{display:block;max-width:110px;max-height:110px;border-radius:4px;margin:4px 0 2px;object-fit:cover}
+.quote-text{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:pre-wrap}
 .at{color:var(--at)}
 .face{font-size:13px;color:var(--sub)}
 .mface{font-size:13px;color:var(--sub)}
-.bubble-image{display:block;margin:4px 0 0}
-.bubble-image img{display:block;max-width:280px;max-height:280px;border-radius:6px}
+.bubble-image{display:block;margin:6px 0 0}
+.bubble-image img{display:block;max-width:240px;max-height:260px;border-radius:6px}
+.bubble-media-only{background:transparent;padding:0;border-radius:0}
+.bubble-media-only .bubble-image:first-child{margin-top:0}
+.bubble-media-only .bubble-image img{max-width:240px;max-height:300px;border-radius:10px}
 .bubble-record{display:inline-flex;align-items:center;gap:6px;min-width:96px;color:var(--text)}
 .record-icon{width:14px;height:14px;border-radius:50%;background:var(--at);display:inline-block}
 .bubble-card{display:inline-block;background:var(--card);border-radius:6px;padding:8px 10px;font-size:13px;max-width:240px}
@@ -486,7 +548,7 @@ export function renderQqMessagesHtml(payload, opts = {}) {
     throw new PayloadError("renderQqMessagesHtml 需要已校验的 payload");
   }
   const theme = THEMES.includes(payload.theme) ? payload.theme : "light";
-  const body = payload.messages.map(renderMessage).join("\n");
+  const chat = renderChat(payload.messages);
   const tip = opts.truncated ? `<div class="truncated-tip">内容过长，已截断显示</div>` : "";
   return `<!DOCTYPE html>
 <html lang="zh-CN" data-theme="${theme}">
@@ -499,7 +561,9 @@ export function renderQqMessagesHtml(payload, opts = {}) {
 </head>
 <body>
 ${renderHeader(payload)}
-${body}
+<div class="chat">
+${chat}
+</div>
 ${tip}
 </body>
 </html>
