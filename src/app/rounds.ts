@@ -364,6 +364,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const sayCalled = new Map<string, number>();
   /** 轮级出站摘要（say_* 真正入队后经 onSayCall(round, summary) 回写）：轮结束交给策略层做「鱼刚说了什么」，随 sayCalled 一起清理。 */
   const roundSpokenTexts = new Map<string, string[]>();
+  /** 轮级首次成功入队时刻（与 roundSpokenTexts 同源）：传给策略层防轮收尾晚于群友抢答导致 P→B→P 错序。 */
+  const roundFirstSpeakAt = new Map<string, number>();
   const roundConv = new Map<string, Conversation>();
   const roundGifRefs = new Map<string, readonly string[]>();
   const roundMediaRefs = new Map<string, readonly string[]>();
@@ -383,6 +385,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (count === undefined) return;
       if (summary !== undefined) {
         // 带 summary = 已成功入队的出站摘要：只记摘要，不重复计数（计数在进入 execute 时已记）
+        if (!roundFirstSpeakAt.has(roundId)) roundFirstSpeakAt.set(roundId, Date.now());
         const texts = roundSpokenTexts.get(roundId);
         if (texts !== undefined) texts.push(summary);
         else roundSpokenTexts.set(roundId, [summary]);
@@ -431,6 +434,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     let roundActiveToken: symbol | undefined;
     /** 本轮真正入队的出站摘要（按出站顺序）：轮结束回报策略层；被拒 / 取消的 say_* 调用不在其中。 */
     const spokenTexts: string[] = [];
+    let firstSpeakAt: number | undefined;
     let totalSayCount = 0;
     /**
      * 轮结束状态（群聊策略层审计用）：结算前任何异常都按 error；结算后由 roundStatusOf 按 settled 覆盖。
@@ -513,6 +517,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           if (spoken !== undefined) {
             spokenTexts.push(...spoken);
             roundSpokenTexts.delete(subId);
+          }
+          const firstAt = roundFirstSpeakAt.get(subId);
+          if (firstAt !== undefined) {
+            if (firstSpeakAt === undefined || firstAt < firstSpeakAt) firstSpeakAt = firstAt;
+            roundFirstSpeakAt.delete(subId);
           }
           triggerOf.delete(subId);
           onebot.videos?.clear(subId);
@@ -908,6 +917,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         try {
           engagePolicy.onRoundFinished(chatKey, {
             at: Date.now(),
+            ...(firstSpeakAt !== undefined ? { firstSpeakAt } : {}),
             kind: guardKind,
             // 真正入队出站的次数（被拒调用不计）：零发言轮让策略层知道鱼这一拍没开口
             spokeCount: spokenTexts.length,

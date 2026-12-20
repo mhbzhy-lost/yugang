@@ -25,6 +25,10 @@ export interface SocialStateSnapshot {
   readonly peerMsgsSinceLastBotSpeak: number;
   /** 连续静默拍（ambient 轮零发言）+ 连续跳过拍（policy skip）之和；鱼一发言清零。 */
   readonly consecutiveQuietBeats: number;
+  /** 滑窗内与同一群友连续 1v1 交替来回轮数（第三人插话 / anon / 无交替时为 0）。 */
+  readonly soloExchangeTurns: number;
+  /** 仅 `soloExchangeTurns > 0` 时存在：当前 1v1 对话群友 ID。 */
+  readonly soloExchangePeerId?: string;
 }
 
 /** 鱼出站摘要（供裁判近期上下文穿插；单条截断）。 */
@@ -38,6 +42,8 @@ export type EngageRoundKind = "answer" | "ambient" | "injection" | "news";
 
 export interface BotRoundEvent {
   readonly at: number;
+  /** 本轮首次 `say_*` 真正入队时刻（缺省回退 `at`）：避免轮收尾晚于群友抢答导致 P→B→P 错序为 P→P→B。 */
+  readonly firstSpeakAt?: number;
   readonly kind: EngageRoundKind;
   /** 本轮真正入队出站的 say_* 调用次数（被拒调用不计）。 */
   readonly spokeCount: number;
@@ -56,7 +62,7 @@ export interface BotRoundEvent {
 export interface SocialStateTracker {
   /** 滑窗长度（毫秒），缺省 10 分钟。 */
   readonly windowMs: number;
-  recordInbound(chatKey: string, event: { at: number; repliedToBot?: boolean }): void;
+  recordInbound(chatKey: string, event: { at: number; repliedToBot?: boolean; userId?: string }): void;
   recordBotRound(chatKey: string, event: BotRoundEvent): void;
   recordPolicySkip(chatKey: string, at: number): void;
   snapshot(chatKey: string, now?: number): SocialStateSnapshot;
@@ -91,7 +97,7 @@ export interface EngagePolicyDecision {
 /** 群聊发言策略中间件：自由拍前的「要不要开口」闸。 */
 export interface EngagePolicyMiddleware {
   evaluate(input: EngagePolicyEvaluateInput): Promise<EngagePolicyDecision>;
-  onInbound(chatKey: string, event: { at: number; repliedToBot?: boolean }): void;
+  onInbound(chatKey: string, event: { at: number; repliedToBot?: boolean; userId?: string }): void;
   onRoundFinished(chatKey: string, outcome: BotRoundEvent): void;
   snapshot(chatKey: string, now?: number): SocialStateSnapshot;
 }

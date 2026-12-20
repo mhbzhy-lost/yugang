@@ -82,7 +82,12 @@ const MASTER = "10001";
 type ChatlogEntry = { at: number; chat: string; from: string; text: string; kind: string };
 
 /** 可运行的入站流水线 rig：授权来源放行、主人 10001、群 100000 在白名单；bypassGroups、shard 收集器、文案表与原话簿可配。 */
-function makeRig(opts: { bypassGroups?: string[]; messages?: Record<string, string>; chatlog?: { append: (entry: ChatlogEntry) => void } } = {}) {
+function makeRig(opts: {
+  bypassGroups?: string[];
+  messages?: Record<string, string>;
+  chatlog?: { append: (entry: ChatlogEntry) => void };
+  onPolicyInbound?: (chatKey: string, event: { at: number; userId?: string; repliedToBot?: boolean }) => void;
+} = {}) {
   const shards: EngageShardItem[] = [];
   const flushed: PendingBurst[] = [];
   const recent = new Map<string, ReturnType<typeof orderByArrival>>();
@@ -131,6 +136,7 @@ function makeRig(opts: { bypassGroups?: string[]; messages?: Record<string, stri
     onFlushBurst: async (burst) => {
       flushed.push(burst);
     },
+    ...(opts.onPolicyInbound ? { onPolicyInbound: opts.onPolicyInbound } : {}),
   });
   return { pipeline, shards, flushed, recent, rawMemoryText };
 }
@@ -389,4 +395,27 @@ test("主人私聊纯语音正常进入私聊轮次：原话簿、背景流水�
   await pipeline.gateStage(gated, async () => {});
   assert.equal(gated.decision?.enter, true);
   assert.equal(gated.decision?.reason, "private");
+});
+
+test("onPolicyInbound：传递 userId 且排除合集父消息（repliedForward / forwardIds / forward）", async () => {
+  const seen: Array<{ chatKey: string; event: { at: number; repliedToBot?: boolean; userId?: string } }> = [];
+  const { pipeline } = makeRig({
+    onPolicyInbound: (chatKey, event) => {
+      seen.push({ chatKey, event });
+    },
+  });
+  await pipeline.normalizeInbound(
+    createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20002", text: "普通话" })),
+    async () => {},
+  );
+  await pipeline.normalizeInbound(
+    createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20003", repliedForward: true, text: "引用合集" })),
+    async () => {},
+  );
+  await pipeline.normalizeInbound(
+    createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "20004", forwardIds: ["f1"], text: "自带合集" })),
+    async () => {},
+  );
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.event.userId, "20002");
 });

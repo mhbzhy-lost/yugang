@@ -586,8 +586,9 @@ export function formatPlannerCases(cases: readonly PlannerCase[], kind: PlannerC
     lines.push(
       `[${i + 1}] ${d.at} | ${d.chatKey}${d.persona !== undefined ? ` (人格: ${d.persona})` : ""} | 判决: ${d.action} [${d.mode}] | 耗时 ${d.elapsedMs}ms${d.ttftMs !== undefined ? ` | TTFT ${d.ttftMs}ms` : ""}${d.model !== undefined ? ` | 模型=${d.model}` : " | 模型=—"}${tokens}`,
     );
+    const soloTag = (s.soloExchangeTurns ?? 0) > 0 ? ` | 1v1:${s.soloExchangeTurns}轮` : "";
     lines.push(
-      `  客观场感: 近10分钟 鱼${s.botSpeaksInWindow}/群友${s.peerMsgsInWindow} (占${s.botSharePercent}%) | 距上次发言: ${since} | 连续未开口 ${s.consecutiveQuietBeats} 拍 | 上次发言后群友 ${s.peerMsgsSinceLastBotSpeak} 条 | 本拍 ${d.items !== undefined ? `${items.length} 条` : "(off 精简)"} / 近期 ${d.recentCount} 条`,
+      `  客观场感: 近10分钟 鱼${s.botSpeaksInWindow}/群友${s.peerMsgsInWindow} (占${s.botSharePercent}%) | 距上次发言: ${since} | 连续未开口 ${s.consecutiveQuietBeats} 拍 | 上次发言后群友 ${s.peerMsgsSinceLastBotSpeak} 条${soloTag} | 本拍 ${d.items !== undefined ? `${items.length} 条` : "(off 精简)"} / 近期 ${d.recentCount} 条`,
     );
     if (items.length === 0) lines.push("  群友原话: (无)");
     else {

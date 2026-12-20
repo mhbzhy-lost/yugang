@@ -16,10 +16,17 @@ import type {
 export const SOCIAL_WINDOW_MS = 10 * 60_000;
 export const BOT_SPEAK_KEEP = 5;
 export const BOT_SPEAK_TEXT_MAX = 120;
+export const TURN_KEEP = 60;
+
+type InteractionTurn =
+  | { readonly kind: "peer"; readonly userId: string; readonly at: number }
+  | { readonly kind: "anon"; readonly at: number }
+  | { readonly kind: "bot"; readonly at: number };
 
 interface ChatState {
   peerMsgAts: number[];
   botRoundAts: number[];
+  turns: InteractionTurn[];
   lastBotSpeakAt: number | undefined;
   peerMsgsSinceLastBotSpeak: number;
   consecutiveSilentBeats: number;
@@ -31,6 +38,7 @@ function freshState(): ChatState {
   return {
     peerMsgAts: [],
     botRoundAts: [],
+    turns: [],
     lastBotSpeakAt: undefined,
     peerMsgsSinceLastBotSpeak: 0,
     consecutiveSilentBeats: 0,
@@ -67,6 +75,12 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
     if (state.botRoundAts.length > 0 && state.botRoundAts[0]! <= cutoff) {
       state.botRoundAts = state.botRoundAts.filter((at) => at > cutoff);
     }
+    if (state.turns.length > 0 && state.turns[0]!.at <= cutoff) {
+      state.turns = state.turns.filter((turn) => turn.at > cutoff);
+    }
+    if (state.turns.length > TURN_KEEP) {
+      state.turns = state.turns.slice(-TURN_KEEP);
+    }
   };
 
   const pushSorted = (list: number[], at: number): void => {
@@ -75,12 +89,57 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
     else list.splice(list.findIndex((x) => x > at), 0, at);
   };
 
+  const pushTurnSorted = (list: InteractionTurn[], turn: InteractionTurn): void => {
+    if (list.length === 0 || list[list.length - 1]!.at <= turn.at) list.push(turn);
+    else list.splice(list.findIndex((x) => x.at > turn.at), 0, turn);
+    if (list.length > TURN_KEEP) list.splice(0, list.length - TURN_KEEP);
+  };
+
+  /**
+   * 倒扫交互流计算滑窗内与同一群友连续 1v1 来回轮数：
+   *  - 找最近一条非 bot 事件，缺失或 anon 直接归零；
+   *  - 往回收集纯 { peerId, bot } 后缀，遇第三人 / anon / 相邻间隔 > windowMs 即停；
+   *  - 相邻同侧折叠为交替序列，统计前面紧挨着 P 的 B 的数量（无硬上限）。
+   */
+  const computeSoloExchange = (turns: readonly InteractionTurn[]): { soloExchangeTurns: number; soloExchangePeerId?: string } => {
+    let peerId: string | undefined;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const e = turns[i]!;
+      if (e.kind === "bot") continue;
+      if (e.kind === "anon") return { soloExchangeTurns: 0 };
+      peerId = e.userId;
+      break;
+    }
+    if (peerId === undefined) return { soloExchangeTurns: 0 };
+    const sidesReversed: ("P" | "B")[] = [];
+    let laterAt: number | undefined;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const e = turns[i]!;
+      if (e.kind === "anon" || (e.kind === "peer" && e.userId !== peerId)) break;
+      if (laterAt !== undefined && laterAt - e.at > windowMs) break;
+      sidesReversed.push(e.kind === "bot" ? "B" : "P");
+      laterAt = e.at;
+    }
+    const collapsed: ("P" | "B")[] = [];
+    for (let i = sidesReversed.length - 1; i >= 0; i--) {
+      const side = sidesReversed[i]!;
+      if (collapsed.length === 0 || collapsed[collapsed.length - 1] !== side) collapsed.push(side);
+    }
+    let count = 0;
+    for (let i = 1; i < collapsed.length; i++) {
+      if (collapsed[i] === "B" && collapsed[i - 1] === "P") count += 1;
+    }
+    return count > 0 ? { soloExchangeTurns: count, soloExchangePeerId: peerId } : { soloExchangeTurns: 0 };
+  };
+
   return {
     windowMs,
 
     recordInbound(chatKey, event) {
       const state = stateOf(chatKey);
       pushSorted(state.peerMsgAts, event.at);
+      const userId = typeof event.userId === "string" ? event.userId.trim() : "";
+      pushTurnSorted(state.turns, userId.length > 0 ? { kind: "peer", userId, at: event.at } : { kind: "anon", at: event.at });
       trim(state, event.at);
       if (state.lastBotSpeakAt === undefined || event.at > state.lastBotSpeakAt) {
         state.peerMsgsSinceLastBotSpeak += 1;
@@ -91,6 +150,12 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
       const state = stateOf(chatKey);
       trim(state, event.at);
       if (event.spokeCount > 0) {
+        // 1v1 交替流白名单：仅 answer / ambient 真实开口轮按 firstSpeakAt ?? at 记恰好 1 次；
+        // 沉默轮、news、injection 均不写入 B、不制造假交替也不打断 1v1。
+        if (event.kind === "answer" || event.kind === "ambient") {
+          pushTurnSorted(state.turns, { kind: "bot", at: event.firstSpeakAt ?? event.at });
+          trim(state, event.at);
+        }
         pushSorted(state.botRoundAts, event.at);
         state.lastBotSpeakAt = event.at;
         state.consecutiveSilentBeats = 0;
@@ -118,6 +183,7 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
       const botSpeaksInWindow = state.botRoundAts.length;
       const peerMsgsInWindow = state.peerMsgAts.length;
       const total = botSpeaksInWindow + peerMsgsInWindow;
+      const solo = computeSoloExchange(state.turns);
       const snapshot: SocialStateSnapshot = {
         botSpeaksInWindow,
         peerMsgsInWindow,
@@ -125,6 +191,8 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
         msSinceLastBotSpeak: state.lastBotSpeakAt === undefined ? undefined : Math.max(0, now - state.lastBotSpeakAt),
         peerMsgsSinceLastBotSpeak: state.peerMsgsSinceLastBotSpeak,
         consecutiveQuietBeats: state.consecutiveSilentBeats + state.consecutiveSkippedBeats,
+        soloExchangeTurns: solo.soloExchangeTurns,
+        ...(solo.soloExchangePeerId !== undefined ? { soloExchangePeerId: solo.soloExchangePeerId } : {}),
       };
       return snapshot;
     },

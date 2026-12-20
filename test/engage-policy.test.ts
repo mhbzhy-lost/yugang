@@ -16,11 +16,13 @@ import {
   PERSONA_NAME_TIMEOUT_MS,
   PLANNER_MAX_STEPS,
   PLANNER_TIMEOUT_MS,
+  buildPlannerTask,
   classifyGuideMood,
   createEngagePolicyMiddleware,
   createSocialStateTracker,
   loadEngagePlannerBundle,
   renderGuideGuidance,
+  renderObjectiveState,
   renderPlannerGuidance,
   renderPlannerSystemPrompt,
   validateEngageDecision,
@@ -130,6 +132,7 @@ test("SocialStateTracker：按 10 分钟滑窗统计占屏比、距上次发言�
     msSinceLastBotSpeak: 5 * MIN,
     peerMsgsSinceLastBotSpeak: 2,
     consecutiveQuietBeats: 2,
+    soloExchangeTurns: 0,
   });
 
   // 鱼一发言：静默 / 跳过计数与「上次发言后」计数清零
@@ -159,6 +162,7 @@ test("SocialStateTracker：按 10 分钟滑窗统计占屏比、距上次发言�
     msSinceLastBotSpeak: undefined,
     peerMsgsSinceLastBotSpeak: 0,
     consecutiveQuietBeats: 0,
+    soloExchangeTurns: 0,
   });
 
   // 最近出站摘要：最多保留 5 条、按时间序、单条截断 120 字
@@ -507,13 +511,16 @@ test("Planner angle / reason 双层清洗：换行压成单行、伪宿主标签
   assert.ok(lines.some((line) => /^重点可接消息 \[m:1\]$/.test(line)), "targetMsgId 渲染时同样单行清洗，不夹带换行伪造帧");
 });
 
-test("engage-planner system.md：未 @ / 未引用但明显在对主鱼说话的消息优先判 reply（不受「刚聊得很密就少抢话」压制），且与「@ / 引用消息不经过你」不矛盾", () => {
+test("engage-planner system.md：明确只有 @ 绕过裁判、带 [回复了你] 来到裁判，且 1v1 软退场不设硬轮数上限", () => {
   const system = readFileSync(join(AGENTS_ROOT, "engage-planner", "system.md"), "utf8");
+  assert.match(system, /\[回复了你\]/, "需说明 [回复了你] 标记");
   assert.match(system, /名字\s*[/或]\s*昵称/, "点名 / 叫昵称要明确列为 reply 依据");
   assert.match(system, /\(你\)/, "顺着近期旁听里主鱼刚说的话被追问 / 调侃 / 递话要明确列为 reply 依据");
   assert.match(system, /优先判 `reply`/);
-  assert.match(system, /不受[^。\n]{0,16}少抢话[^。\n]{0,8}压制/, "直接来回对话不受密度压制");
+  assert.match(system, /不设硬轮数上限/, "必须明确不设硬轮数上限");
+  assert.match(system, /no_reply/, "空转 1v1 须允许判 no_reply 自然收场");
   assert.doesNotMatch(system, /这里只需判断普通旁听消息/, "不得与「未 @ 但实际在对你说话」字面矛盾");
+  assert.doesNotMatch(system, /不受[^。\n]{0,16}少抢话[^。\n]{0,8}压制/, "旧无限豁免已废除");
   assert.doesNotMatch(system, /优先于|叠加生效|按当前场合规则|下方场合规则/, "不写层间优先级表述");
   // 通用原则：熟领域是加分项而非白名单（不加小群 / 单人格特判）
   assert.match(system, /熟领域是优先加分项而非排他门槛/, "熟领域不得被写成 reply 的排他门槛");
@@ -717,4 +724,131 @@ test("EngagePolicyMiddleware：提交决策即 stop 早退（1 次 LLM 调用、
   assert.ok(typeof ttft === "number" && ttft >= 20, `ttftMs 应覆盖 25ms 首包延迟，实际 ${String(ttft)}`);
   assert.equal(records.length, 1);
   assert.equal(records[0]!["ttftMs"], ttft, "审计 decision 记录透传裁判 TTFT");
+});
+
+test("SocialStateTracker：精确统计 1v1 连续来回（折叠同侧、轮型白名单、firstSpeakAt 防乱序、第三人/滑窗/anon 清零）", () => {
+  const t = createSocialStateTracker({ windowMs: 10 * MIN });
+  const T0 = NOW;
+
+  // 全空 / 全 B → 0
+  assert.equal(t.snapshot(CHAT, T0).soloExchangeTurns, 0);
+  assert.equal(t.snapshot(CHAT, T0).soloExchangePeerId, undefined);
+  t.recordBotRound(CHAT, { at: T0 + 1_000, kind: "answer", spokeCount: 1 });
+  assert.equal(t.snapshot(CHAT, T0 + 1_000).soloExchangeTurns, 0);
+
+  // P(A) -> P(A) -> B(spokeCount=2) -> P(A) => 1 轮
+  t.recordInbound(CHAT, { at: T0 + 2_000, userId: "A" });
+  t.recordInbound(CHAT, { at: T0 + 3_000, userId: "A" });
+  t.recordBotRound(CHAT, { at: T0 + 4_000, kind: "answer", spokeCount: 2 });
+  assert.equal(t.snapshot(CHAT, T0 + 4_000).soloExchangeTurns, 1);
+  assert.equal(t.snapshot(CHAT, T0 + 4_000).soloExchangePeerId, "A");
+
+  // 沉默轮 / news / injection 均不写入 B、不制造假交替也不打断 1v1
+  t.recordBotRound(CHAT, { at: T0 + 4_500, kind: "ambient", spokeCount: 0 });
+  t.recordBotRound(CHAT, { at: T0 + 4_600, kind: "news", spokeCount: 1 });
+  t.recordBotRound(CHAT, { at: T0 + 4_700, kind: "injection", spokeCount: 1 });
+  t.recordInbound(CHAT, { at: T0 + 5_000, userId: "A" });
+  assert.equal(t.snapshot(CHAT, T0 + 5_000).soloExchangeTurns, 1);
+
+  // 尾部 B 自洽：P(A) -> B -> P(A) -> B => 2 轮；再加 P(A) 仍 2 轮
+  t.recordBotRound(CHAT, { at: T0 + 6_000, kind: "ambient", spokeCount: 1 });
+  assert.equal(t.snapshot(CHAT, T0 + 6_000).soloExchangeTurns, 2);
+  t.recordInbound(CHAT, { at: T0 + 7_000, userId: "A" });
+  assert.equal(t.snapshot(CHAT, T0 + 7_000).soloExchangeTurns, 2);
+
+  // 时间错位防线：bot 在 8_000 首次发言，群友在 9_000 抢答，轮在 10_000 结算
+  t.recordInbound(CHAT, { at: T0 + 9_000, userId: "A" });
+  t.recordBotRound(CHAT, { at: T0 + 10_000, firstSpeakAt: T0 + 8_000, kind: "answer", spokeCount: 1 });
+  assert.equal(t.snapshot(CHAT, T0 + 10_000).soloExchangeTurns, 3);
+  assert.equal(t.snapshot(CHAT, T0 + 10_000).soloExchangePeerId, "A");
+
+  // 第三人插话立即清零
+  t.recordInbound(CHAT, { at: T0 + 11_000, userId: "B" });
+  assert.equal(t.snapshot(CHAT, T0 + 11_000).soloExchangeTurns, 0);
+  assert.equal(t.snapshot(CHAT, T0 + 11_000).soloExchangePeerId, undefined);
+
+  // anon（缺 userId）视为未知发言人，末尾 anon 清零
+  t.recordBotRound(CHAT, { at: T0 + 12_000, kind: "answer", spokeCount: 1 });
+  t.recordInbound(CHAT, { at: T0 + 13_000 });
+  assert.equal(t.snapshot(CHAT, T0 + 13_000).soloExchangeTurns, 0);
+
+  // 超滑窗归零
+  const t2 = createSocialStateTracker({ windowMs: 10 * MIN });
+  t2.recordInbound(CHAT, { at: T0, userId: "A" });
+  t2.recordBotRound(CHAT, { at: T0 + 1_000, kind: "answer", spokeCount: 1 });
+  t2.recordInbound(CHAT, { at: T0 + 2_000, userId: "A" });
+  t2.recordBotRound(CHAT, { at: T0 + 3_000, kind: "answer", spokeCount: 1 });
+  assert.equal(t2.snapshot(CHAT, T0 + 4_000).soloExchangeTurns, 2);
+  assert.equal(t2.snapshot(CHAT, T0 + 10 * MIN + 5_000).soloExchangeTurns, 0);
+});
+
+test("buildPlannerTask：[回复了你] 兼容 fresh quoted.fromSelf 与 recent quotedAuthorIsSelf；1v1 >= 2 时渲染客观场感", () => {
+  const freshReply: PolicyChatMessage = {
+    messageId: 10,
+    userId: "A",
+    nickname: "小明",
+    text: "真的吗",
+    at: NOW,
+    quoted: { id: "9", userId: "bot", nickname: "鱼", text: "上句", images: [], fromSelf: true },
+  };
+  const recentReply: PolicyChatMessage = {
+    messageId: 8,
+    userId: "A",
+    nickname: "小明",
+    text: "上条回复你",
+    at: NOW - 5_000,
+    quotedAuthor: "鱼",
+    quotedAuthorIsSelf: true,
+  };
+  const replyWithOtherAt: PolicyChatMessage = {
+    messageId: 11,
+    userId: "A",
+    nickname: "小明",
+    text: "你看呢",
+    at: NOW + 1_000,
+    mentionTargets: ["小红"],
+    quoted: { id: "9", userId: "bot", nickname: "鱼", text: "上句", images: [], fromSelf: true },
+  };
+  const snap0 = createSocialStateTracker().snapshot(CHAT, NOW);
+  const task0 = buildPlannerTask({ items: [freshReply, replyWithOtherAt], recent: [recentReply], snapshot: snap0, botSpeaks: [] });
+  assert.match(task0, /\[m:10\] 小明\(A\): \[回复了你\] 真的吗/);
+  assert.match(task0, /\[m:8\] 小明\(A\): \[回复了你\] 上条回复你/);
+  assert.doesNotMatch(task0, /\[m:11\] 小明\(A\): \[回复了你\]/);
+  assert.doesNotMatch(task0, /连续 1v1 来回/);
+
+  const snap2 = { ...snap0, soloExchangeTurns: 2, soloExchangePeerId: "A" };
+  assert.match(renderObjectiveState(snap2), /当前正与同一群友连续 1v1 来回 2 轮（期间无其他人发言）/);
+});
+
+test("EngagePolicyMiddleware：无硬轮数上限（soloExchangeTurns === 10 仍正常调用裁判）与 guide/planner 1v1 尾注拆分", async () => {
+  const spy = makeFakeModels([toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "reply", reason: "仍在认真讨论", targetMsgId: "100" })]);
+  const mw = createEngagePolicyMiddleware(makeDeps(spy.models));
+  // 构造 10 轮 1v1 连续交替
+  let ts = NOW - 60_000;
+  for (let i = 0; i < 10; i++) {
+    mw.onInbound(CHAT, { at: ts++, userId: "A" });
+    mw.onRoundFinished(CHAT, { at: ts++, kind: "answer", spokeCount: 1 });
+  }
+  mw.onInbound(CHAT, { at: ts++, userId: "A" });
+  assert.equal(mw.snapshot(CHAT, NOW).soloExchangeTurns, 10);
+
+  const d = await mw.evaluate({ chatKey: CHAT, items: [msg(100, "还有个新问题")], recent: [], now: NOW });
+  assert.equal(spy.calls.length, 1, "严禁硬轮数上限短路 skip，必须交由裁判判断");
+  assert.equal(d.action, "allow");
+  assert.equal(d.mode, "planner");
+  assert.match(d.guidance ?? "", /10 轮/);
+  assert.match(d.guidance ?? "", /围绕新信息简短回应/);
+
+  // guide 模式（turns >= 2）使用独立的 guide 软退场文案
+  const snap2 = { ...createSocialStateTracker().snapshot(CHAT, NOW), soloExchangeTurns: 2, soloExchangePeerId: "A" };
+  const guideOut = renderGuideGuidance(snap2, messages) ?? "";
+  assert.match(guideOut, /2 轮/);
+  assert.match(guideOut, /聊尽了自然收尾就好/);
+
+  // planner 模式（turns === 2）不加 solo 尾注；>= 3 才加
+  assert.equal(renderPlannerGuidance(snap2, {}, messages), undefined);
+  const snap3 = { ...snap2, soloExchangeTurns: 3 };
+  const plannerOut = renderPlannerGuidance(snap3, {}, messages) ?? "";
+  assert.match(plannerOut, /3 轮/);
+  assert.match(plannerOut, /不必再主动抛新话头续聊/);
 });

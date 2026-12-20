@@ -65,6 +65,8 @@ export interface PlannerAuditSnapshot {
   readonly msSinceLastBotSpeak?: number;
   readonly consecutiveQuietBeats: number;
   readonly peerMsgsSinceLastBotSpeak: number;
+  /** 滑窗内与同一群友连续 1v1 交替来回轮数（仅 > 0 时写入，兼容旧日志）。 */
+  readonly soloExchangeTurns?: number;
 }
 
 export interface PlannerAuditItem {
@@ -198,6 +200,7 @@ export function buildPlannerDecisionRecord(input: PlannerDecisionRecordInput): P
     ...(input.snapshot.msSinceLastBotSpeak !== undefined ? { msSinceLastBotSpeak: input.snapshot.msSinceLastBotSpeak } : {}),
     consecutiveQuietBeats: input.snapshot.consecutiveQuietBeats,
     peerMsgsSinceLastBotSpeak: input.snapshot.peerMsgsSinceLastBotSpeak,
+    ...(input.snapshot.soloExchangeTurns > 0 ? { soloExchangeTurns: input.snapshot.soloExchangeTurns } : {}),
   };
   const persona = input.persona !== undefined ? cleanPlannerAuditText(input.persona, PLANNER_AUDIT_NICKNAME_MAX) : "";
   const targetMsgId = input.targetMsgId !== undefined ? cleanPlannerAuditText(input.targetMsgId, PLANNER_AUDIT_ANGLE_MAX) : "";

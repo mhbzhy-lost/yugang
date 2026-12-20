@@ -157,7 +157,11 @@ function peerLine(m: PolicyChatMessage): string {
   const id = messageIdOf(m);
   const nickname = cleanPeerText(m.nickname, 40) || String(m.userId);
   const head = `${nickname}(${String(m.userId)}): `;
-  return id === undefined ? head + cleanPeerText(m.text) : `[m:${id}] ${head}${cleanPeerText(m.text)}`;
+  // 同时兼容本拍 fresh shard（quoted.fromSelf）与近期 recent（quotedAuthorIsSelf），且 @ 别人时不标
+  const repliedToBot = (m.quoted?.fromSelf === true || m.quotedAuthorIsSelf === true) && m.mentionTargets === undefined;
+  const replyTag = repliedToBot ? "[回复了你] " : "";
+  const body = `${replyTag}${cleanPeerText(m.text)}`;
+  return id === undefined ? head + body : `[m:${id}] ${head}${body}`;
 }
 
 function botLine(record: BotSpeakRecord): string {
@@ -170,12 +174,16 @@ export function renderObjectiveState(snapshot: SocialStateSnapshot): string {
     ? undefined
     : Math.round(snapshot.msSinceLastBotSpeak / 60_000);
   const since = minutes === undefined ? "本进程尚无发言记录" : `${minutes} 分钟前`;
-  return [
+  const parts = [
     `近 10 分钟：你发言 ${snapshot.botSpeaksInWindow} 次 / 群友 ${snapshot.peerMsgsInWindow} 条（你占 ${snapshot.botSharePercent}%）`,
     `距上次发言：${since}`,
     `连续未开口：${snapshot.consecutiveQuietBeats} 拍`,
     `上次发言后群友新消息：${snapshot.peerMsgsSinceLastBotSpeak} 条`,
-  ].join("；");
+  ];
+  if (snapshot.soloExchangeTurns >= 2) {
+    parts.push(`当前正与同一群友连续 1v1 来回 ${snapshot.soloExchangeTurns} 轮（期间无其他人发言）`);
+  }
+  return parts.join("；");
 }
 
 /**

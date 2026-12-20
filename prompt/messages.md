@@ -50,6 +50,8 @@ engage_policy_planner_target: 重点可接消息 [m:{{id}}]
 engage_policy_guide_dense: 近 10 分钟你已插话 {{speaks}} 次（群友 {{peers}} 条，你占 {{share}}%），这拍若无强话头可直接沉默不调 say_*，把屏幕留给群友。
 engage_policy_guide_quiet: 你已安静看屏约 {{minutes}} 分钟（连续略过 {{beats}} 拍），若本拍没有真正值得接的话头可以继续不说话，但别彻底消失：有自然话头就接一句。
 engage_policy_guide_neutral: 旁听常态：默认只看不说，仅在话头正好落在你熟领域、或你能给出别人给不了的增量时接一句。
+engage_policy_guide_solo: 你已和同一位群友连续 1v1 来回 {{turns}} 轮且期间没有其他人发言；有新内容就顺势聊，聊尽了自然收尾就好。
+engage_policy_planner_solo: 你已和同一位群友连续 1v1 来回 {{turns}} 轮且期间没有其他人发言；围绕新信息简短回应，收口利落，不必再主动抛新话头续聊。
 # 群聊事前动态风格尾注（src/egress/style-hint.ts 消费）：复用 [群聊旁听状态] 尾段注入，零额外 LLM 往返。
 style_hint_closer: 最近两句都带「{{token}}」收尾，这句换种干脆收口。
 style_hint_opener: 最近两句都以「{{token}}」起头，这句换个自然起手直接聊。

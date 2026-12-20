@@ -112,10 +112,15 @@ export function appendGuidanceLine(
   return joinGuidance([cleanExtra], messages);
 }
 
-/** guide 模式（含 planner 降级）：只按客观场感出附注（dense / quiet / neutral 三态原样）。 */
+/** guide 模式（含 planner 降级）：按客观场感出附注（dense / quiet / neutral 三态原样），1v1 >= 2 轮附软退场提示。 */
 export function renderGuideGuidance(snapshot: SocialStateSnapshot, messages: GuidanceMessages): string | undefined {
   try {
-    return joinGuidance([objectiveLine(snapshot, messages, { includeObjective: true })], messages);
+    const lines: (string | undefined)[] = [objectiveLine(snapshot, messages, { includeObjective: true })];
+    if (snapshot.soloExchangeTurns >= 2) {
+      const tpl = messages["engage_policy_guide_solo"];
+      if (tpl) lines.push(renderTemplate(tpl, { turns: String(snapshot.soloExchangeTurns) }));
+    }
+    return joinGuidance(lines, messages);
   } catch {
     return undefined;
   }
@@ -144,6 +149,10 @@ export function renderPlannerGuidance(
       lines.push(template ? renderTemplate(template, { id: targetMsgId }) : undefined);
     }
     lines.push(objectiveLine(snapshot, messages, { includeObjective: false }));
+    if (snapshot.soloExchangeTurns >= 3) {
+      const tpl = messages["engage_policy_planner_solo"];
+      if (tpl) lines.push(renderTemplate(tpl, { turns: String(snapshot.soloExchangeTurns) }));
+    }
     return joinGuidance(lines, messages);
   } catch {
     return undefined;

@@ -120,8 +120,8 @@ export interface InboundPipelineDeps {
   inlineVisionOn: (chatKey?: string) => boolean;
   submitRound: (input: SubmitRoundInput) => Promise<SettledSubmissionRecord["status"]>;
   onFlushBurst: (burst: PendingBurst) => Promise<void>;
-  /** 群聊发言策略的入站观测（仅群聊会话回调；统计失败不影响入站）：at 为入站时刻，repliedToBot 为「引用鱼且未 @ 别人」。 */
-  onPolicyInbound?: (chatKey: string, event: { at: number; repliedToBot?: boolean }) => void;
+  /** 群聊发言策略的入站观测（仅群聊会话回调，排除合集父消息；统计失败不影响入站）：at 为入站时刻，userId 为发言人，repliedToBot 为「引用鱼且未 @ 别人」。 */
+  onPolicyInbound?: (chatKey: string, event: { at: number; userId?: string; repliedToBot?: boolean }) => void;
   /** 非主人可用 `/截图` 的 QQ 群号白名单（宿主注入 `.env GROUPS`）；缺省空集 = 任意 QQ 群（主人判定仍在命令内）。 */
   screenshotGroups?: ReadonlySet<string>;
   /** 懒取值 `screenshot` 热配置（enabled / maxMessages / cooldownSeconds / defaultTheme）。 */
@@ -256,9 +256,10 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
       ...(msg.repliedForward === true || (msg.forwardIds?.length ?? 0) > 0 ? { hasForward: true } : {}),
     };
-    if (isGroupChatKey(msg.chatKey)) {
+    if (isGroupChatKey(msg.chatKey) && recentEntry.hasForward !== true && msg.forward === undefined) {
       deps.onPolicyInbound?.(msg.chatKey, {
         at: Date.now(),
+        userId: String(msg.userId),
         repliedToBot: msg.quoted?.fromSelf === true && mentionTargetsOf(msg.mentions) === undefined,
       });
     }
