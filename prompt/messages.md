@@ -279,7 +279,7 @@ cmd_draw_invalid_args: 本地画图模型未能生成合法的 Anima 画图参�
 cmd_draw_comfy_failed: 本地 ComfyUI 出图失败，请查看鱼日志排查。
 cmd_draw_direct_usage: 用法：/draw-direct [角色/服装/画风/比例/底模/快速/高清 等中文参数，可选] pos: <英文正向提示词> [neg: <英文负向提示词>]；提示词由你直给、本地模型只挑参数，pos: 必填，neg: 可选，支持中英文冒号与多行。
 # 机械 /截图 命令回执（src/commands/screenshot.ts 消费；仅 QQ 群聊，经无网渲染 sidecar 出图）：
-cmd_screenshot_usage: 用法：/截图 [条数 1-50] [浅色|深色]（或 /screenshot）。引用回复某条消息时从那条开始截，不带条数截 1 条；不引用则截最近几条，不带条数截 5 条。
+cmd_screenshot_usage: 用法：/截图 [条数 1-15] [浅色|深色]（或 /screenshot）。引用回复某条消息时从那条开始截，不带条数截 1 条；不引用则截最近几条，不带条数截 5 条。
 cmd_screenshot_disabled: 消息截图功能已关闭，暂不可用。
 cmd_screenshot_unconfigured: 未配置截图渲染服务（需在 .env 配置 RENDERER_URL 与 RENDERER_TOKEN）。
 cmd_screenshot_cooldown: 截图太频繁了，{{seconds}} 秒后再试。

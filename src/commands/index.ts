@@ -222,7 +222,8 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
       const conv = await deps.conversationFor(msg.chatKey);
       return runScreenshotCommand(
-        { msg, conv, args: screenshotArgs, cmdKey: String(msg.messageId ?? Date.now()) },
+        // 停机中止信号与 /draw 同源（drawRemoteAbort）：已中止 / 中途被中止时命令回 [screenshot-aborted]，零入队
+        { msg, conv, args: screenshotArgs, cmdKey: String(msg.messageId ?? Date.now()), signal: deps.drawRemoteAbort().signal },
         {
           getFish: () => fish,
           master: deps.master,

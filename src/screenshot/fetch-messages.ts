@@ -7,21 +7,28 @@
  *    单条模式最多水合 1 层同群引用预览，被引用消息跨群 / 缺 group_id 只留占位、绝不泄露内容；
  *    历史消息里明确属于其它群的剔除。
  *  - 一切群友文本只做机械搬运（截断、face 映射），HTML 转义与 CSP 全在渲染端；这里不拼任何链接。
+ *  - 切片各分支一律剔除 `excludeMessageId`（`/截图 <N>` 命令自身不得截入成图）；锚点早于最近 50 条时按 `messageSeq` +
+ *    `reverseOrder` 从锚点起向后拉取；多条模式的引用预览优先从本次消息池本地水合（零额外 RPC）。
  *  - 头像与附图是仅有的两处出网：头像走独立白名单 `loadAvatar`（avatar-cache → downloadQqAvatarBytes），
  *    附图走 QQ 媒体白名单 `downloadQqMediaBytes`（≤ 6 MiB）再经 `shrinkImage` 缩成 ≤640px JPEG dataURL；
  *    单条 ≤ 2 张、整图 ≤ 6 张，并发 ≤ 3，共享宿主预取预算（默认 8s，透传 caller signal），任何失败降级为 `[图片]` / 占位头像。
  *  - 群成员元数据按群 10 分钟内存缓存；成员接口失败不阻断截图（按 sender 自带信息降级）。
+ *  - 文本段不做无条件 trim：@ 两侧空格、换行与缩进原样保留，只修气泡首尾的空白。
  */
 import type { GroupMemberRecord, OneBotSegment, RawOneBotMessage } from "../qq/types.ts";
 import { parseCqSegments } from "../qq/onebot.ts";
 import { downloadQqMediaBytes } from "../media/video-download.ts";
 import { formatEmojiLike, formatQqFace } from "./faces.ts";
+import { sanitizeExternalText } from "../external/sanitize.ts";
+import { SCREENSHOT_GROUP_NAME_MAX } from "./group-name.ts";
 
 export const RENDER_THEMES = ["light", "dark"] as const;
 export type RenderTheme = (typeof RENDER_THEMES)[number];
 
 /** 渲染端 messages 硬上限（与 renderer-server/template.mjs 的 MAX_MESSAGES 一致）。 */
 export const RENDER_MAX_MESSAGES = 15;
+/** 渲染端硬上限：服务层 maxMessages 热配置再高也不得超过它。 */
+export const SCREENSHOT_HARD_MAX_MESSAGES = RENDER_MAX_MESSAGES;
 export const QQ_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
 export const IMAGE_THUMB_MAX_WIDTH = 640;
 export const IMAGE_THUMB_QUALITY = 82;
@@ -181,6 +188,9 @@ interface PlanContext {
   members: Map<string, GroupMemberRecord>;
   hydrateReply: boolean;
   replies: Map<string, RenderSegment>;
+  /** 本次成图的消息池（message_id → 原始消息）：多条模式下引用预览优先从这里本地水合，零额外 RPC。 */
+  pool: Map<string, RawOneBotMessage>;
+  groupId: string;
 }
 
 /**
@@ -202,16 +212,24 @@ export async function buildScreenshotPayload(
     count,
   }, signal);
   if (selected.length === 0) throw new ScreenshotFetchError("screenshot_no_messages");
+  const pool = new Map<string, RawOneBotMessage>();
+  for (const m of selected) pool.set(m.message_id, m);
 
   const members = await deps.members(groupId, signal);
   const budget = AbortSignal.timeout(deps.prefetchBudgetMs ?? PREFETCH_BUDGET_MS);
   const prefetch = signal ? AbortSignal.any([signal, budget]) : budget;
 
-  // 阶段 1：干转换。引用水合只在单条锚点模式做（OneBot 调用，不吃预取预算）。
+  // 阶段 1：干转换。单条锚点模式额外做 OneBot 引用水合（不吃预取预算）；多条模式只从消息池本地水合。
   const plans = new Array<MessagePlan>(selected.length);
   for (let i = 0; i < selected.length; i += 1) {
     const msg = selected[i]!;
-    const ctx: PlanContext = { members, hydrateReply: count === 1 && req.anchorMessageId !== undefined, replies: new Map() };
+    const ctx: PlanContext = {
+      members,
+      hydrateReply: count === 1 && req.anchorMessageId !== undefined,
+      replies: new Map(),
+      pool,
+      groupId,
+    };
     if (ctx.hydrateReply) {
       for (const seg of segmentsOf(msg)) {
         if (seg.type !== "reply") continue;
@@ -263,12 +281,24 @@ export async function buildScreenshotPayload(
     avatar: avatars.get(userIdOf(plan.msg)),
     images,
   }));
+  // 顶栏群名：宿主显式传入优先；否则回退取本次成图消息自带的非空 group_name（get_msg / 历史接口可能带）
+  const groupName = resolveGroupName(req.groupName, selected);
   return {
     theme,
-    ...(req.groupName ? { groupName: clip(req.groupName, 128) } : {}),
+    ...(groupName ? { groupName } : {}),
     ...(dateLabelOf(selected) ? { dateLabel: dateLabelOf(selected) } : {}),
     messages,
   };
+}
+
+/** 群名是平台外部文本：清洗（空白收敛 / 零宽剔除）并按码点截断 ≤ 64；空串不写。 */
+function resolveGroupName(explicit: string | undefined, selected: RawOneBotMessage[]): string | undefined {
+  const candidates = explicit !== undefined && explicit.trim() !== "" ? [explicit] : selected.map((m) => strOf(m.group_name).trim()).filter((n) => n !== "");
+  for (const raw of candidates) {
+    const name = sanitizeExternalText(raw, { maxLen: SCREENSHOT_GROUP_NAME_MAX });
+    if (name) return name;
+  }
+  return undefined;
 }
 
 // ─── 切片 ───
@@ -296,16 +326,20 @@ async function selectMessages(
   if (!anchor) throw new ScreenshotFetchError("screenshot_anchor_not_found");
   if (!isSameGroup(anchor, groupId)) throw new ScreenshotFetchError("screenshot_anchor_group_mismatch");
   if (o.count === 1) return [anchor];
+  // 有锚点的各分支同样剔除命令自身（excludeMessageId），锚点自身豁免（引用 /截图 命令本身回复的极端情形仍以锚点为准）
+  const keep = (m: RawOneBotMessage): boolean =>
+    sameGroupOrUnspecified(m, groupId)
+    && (o.excludeMessageId === undefined || m.message_id !== o.excludeMessageId || m.message_id === anchor.message_id);
 
-  const recent = (await onebot.groupMsgHistory(Number(groupId), { count: RECENT_WINDOW, signal }))
-    .filter((m) => sameGroupOrUnspecified(m, groupId));
+  const recent = (await onebot.groupMsgHistory(Number(groupId), { count: RECENT_WINDOW, signal })).filter(keep);
   const idx = recent.findIndex((m) => m.message_id === anchor.message_id);
   if (idx >= 0) return windowAround(recent, idx, o.count);
 
   const seq = anchor.message_seq;
   if (seq === undefined || !Number.isFinite(seq)) return [anchor];
-  const history = (await onebot.groupMsgHistory(Number(groupId), { messageSeq: seq, count: o.count, signal }))
-    .filter((m) => sameGroupOrUnspecified(m, groupId));
+  // 协议端默认按 message_seq 往回（更早）拉取；reverseOrder: true 才是从锚点起向后连续取 count 条。
+  // 返回不足或协议端不认该参数时，mergeDedup 仍保底包含已校验同群的锚点，windowAround 安全切片。
+  const history = (await onebot.groupMsgHistory(Number(groupId), { messageSeq: seq, count: o.count, reverseOrder: true, signal })).filter(keep);
   const merged = mergeDedup(history, anchor);
   return windowAround(merged, merged.findIndex((m) => m.message_id === anchor.message_id), o.count);
 }
@@ -403,11 +437,11 @@ function segmentsOf(msg: RawOneBotMessage): OneBotSegment[] {
 function planSegments(msg: RawOneBotMessage, ctx: PlanContext): Array<RenderSegment | ImageSlot> {
   const out: Array<RenderSegment | ImageSlot> = [];
   let imageCount = 0;
-  // 文本段两端去空白（多行 / 卡片间残留的孤立空格对截图无信息量，但会撑出缩进）；全空白段直接跳过；
-  // 相邻原始文本段合并，但图片占位 [图片] 独立成段，不与后续正文粘成一句。
+  // 文本段不做无条件 trim（@ 两侧空格、换行与代码块缩进对截图有信息量）：空串直接跳过，相邻原始文本段合并，
+  // 但图片占位 [图片] 独立成段，不与后续正文粘成一句；整条消息没有任何非文本段且全是空白时在收尾判空。
   const pushText = (raw: string): void => {
-    const text = clip(raw.trim(), TEXT_MAX_CHARS);
-    if (text === "") return;
+    if (raw.length === 0) return;
+    const text = clip(raw, TEXT_MAX_CHARS);
     const last = out.at(-1);
     if (last && last.type === "text" && last !== IMAGE_PLACEHOLDER) {
       const merged = `${last.text}${text}`;
@@ -459,7 +493,8 @@ function planSegments(msg: RawOneBotMessage, ctx: PlanContext): Array<RenderSegm
           break;
         }
         const id = strOf(data["id"]);
-        out.push((id && ctx.replies.get(id)) || REPLY_PLACEHOLDER);
+        // 单条锚点模式：OneBot 已水合的引用优先；其余从本次消息池本地水合（零额外 RPC），池外 / 跨群回占位
+        out.push((id && ctx.replies.get(id)) || (id ? hydrateReplyFromPool(id, ctx) : undefined) || REPLY_PLACEHOLDER);
         break;
       }
       case "record": {
@@ -506,8 +541,22 @@ function planSegments(msg: RawOneBotMessage, ctx: PlanContext): Array<RenderSegm
         break;
     }
   }
-  if (out.length === 0) out.push({ type: "text", text: "[空消息]" });
+  // 判空：整条消息没有任何非文本段且所有文本段都是空白 → [空消息]（渲染端要求 segments 非空）
+  const hasNonText = out.some((seg) => seg.type !== "text" || seg === IMAGE_PLACEHOLDER);
+  const blankTextOnly = !hasNonText && out.every((seg) => seg.type === "text" && seg.text.trim() === "");
+  if (out.length === 0 || blankTextOnly) {
+    out.length = 0;
+    out.push({ type: "text", text: "[空消息]" });
+  }
   return out;
+}
+
+/** 从本次消息池本地水合引用预览（被引用消息必须同群或未声明群号；明确属于其它群的绝不外泄）。 */
+function hydrateReplyFromPool(id: string, ctx: PlanContext): RenderSegment | undefined {
+  const quoted = ctx.pool.get(id);
+  if (!quoted || !sameGroupOrUnspecified(quoted, ctx.groupId)) return undefined;
+  const senderName = displayCardOf(quoted, ctx.members);
+  return { type: "reply", text: previewOf(quoted), ...(senderName ? { senderName } : {}) };
 }
 
 function atNameOf(qq: string, data: Record<string, unknown>, members: Map<string, GroupMemberRecord>): string {
@@ -579,10 +628,14 @@ function assembleMessage(plan: MessagePlan, ctx: AssembleContext): RenderMessage
     return dataUrl ? { type: "image", dataUrl } : IMAGE_PLACEHOLDER;
   });
   const likes = Array.isArray(msg.emoji_likes_list) ? msg.emoji_likes_list : [];
-  const emojiLikes = likes.slice(0, EMOJI_LIKES_MAX).map((like) => ({
-    emojiId: clip(formatEmojiLike(like.emoji_id, like.emoji_type), 32),
-    count: clampNonNegative(numOf(like.count), 10_000),
-  }));
+  // 先过滤再截断：空表情（渲染端 requireString 非空，混入即整包 400）与 count ≤ 0 的无效条目不得占用名额
+  const emojiLikes = likes
+    .map((like) => ({
+      emojiId: clip(formatEmojiLike(like.emoji_id, like.emoji_type), 32),
+      count: clampNonNegative(numOf(like.count), 10_000),
+    }))
+    .filter((like) => like.emojiId !== "" && like.count > 0)
+    .slice(0, EMOJI_LIKES_MAX);
   const avatarDataUrl = ctx.avatar && DATA_URL_OK.test(ctx.avatar) ? ctx.avatar : undefined;
   return {
     messageId: clip(msg.message_id, 64) || "0",
@@ -679,8 +732,21 @@ function numOf(v: unknown): number {
   return 0;
 }
 
+/**
+ * 按 Unicode 码点安全截断（绝不切断代理对：Emoji / 生僻字不会被劈成半个），同时保证 UTF-16 长度 ≤ max——
+ * 渲染端 `requireString` 按 `.length` 校验，只按码点数放行会让全 Emoji 文本超限而整包 400。
+ */
 function clip(text: string, max: number): string {
-  return text.length > max ? text.slice(0, max) : text;
+  if (text.length <= max) return text;
+  let out = "";
+  let units = 0;
+  for (const ch of text) {
+    const len = ch.length;
+    if (units + len > max) break;
+    out += ch;
+    units += len;
+  }
+  return out;
 }
 
 function clampNonNegative(n: number, max: number): number {

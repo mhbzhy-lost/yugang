@@ -21,6 +21,7 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { createCommandHandler, type CommandHandlerDeps } from "../src/commands/index.ts";
 import {
   SCREENSHOT_COMMAND_DEFAULT_COUNT,
+  SCREENSHOT_COUNT_MAX,
   createScreenshotCooldown,
   parseScreenshotCommand,
   runScreenshotCommand,
@@ -31,7 +32,9 @@ import type { OutboundPayload } from "../src/tools/say-shared.ts";
 import type { Fish } from "../src/harness.ts";
 import { ScreenshotInFlightError, type RenderQqScreenshot, type ScreenshotRequest, type ScreenshotResult } from "../src/screenshot/index.ts";
 import { ScreenshotFetchError } from "../src/screenshot/fetch-messages.ts";
+import { RENDER_MAX_MESSAGES } from "../src/screenshot/fetch-messages.ts";
 import { ScreenshotRenderError } from "../src/screenshot/client.ts";
+import { SCREENSHOT_MAX_MESSAGES_MAX } from "../src/fish-config.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const messages = loadPrompts(join(ROOT, "prompt")).messages;
@@ -72,6 +75,8 @@ interface RigOptions {
   now?: () => number;
   groupNameOf?: (chatKey: string) => string | undefined;
   cooldown?: ReturnType<typeof createScreenshotCooldown>;
+  /** 固定的停机中止控制器（验证路由器把它透传给 /截图）；缺省每次调用新建。 */
+  abort?: AbortController;
 }
 
 /** 最小 fake Fish / 会话：只记录调用顺序与 outbox 入队，不触碰任何真实存储。 */
@@ -116,7 +121,7 @@ function makeRig(options: RigOptions = {}) {
     drawBackend: () => "anima",
     comfyUrl: () => undefined,
     localDrawLlmUrl: () => undefined,
-    drawRemoteAbort: () => new AbortController(),
+    drawRemoteAbort: () => options.abort ?? new AbortController(),
     workingTextOf: () => "",
     drawStageTextOf: () => "",
     mediaRoot,
@@ -371,6 +376,58 @@ test("runScreenshotCommand：直接调用也严格按 OutboundPayload.media 字�
   assert.equal(enqueued.length, 1, "未截断不补提示");
 });
 
+test("路由器：/截图 透传 drawRemoteAbort().signal；停机中止后 render 成功 / 失败 / 尚未开始都回 [screenshot-aborted] 且零入队、不占冷却", async () => {
+  const abort = new AbortController();
+  const seen: Array<AbortSignal | undefined> = [];
+  const rig = makeRig({ screenshotGroups: ["100"], abort, render: async (_req, signal) => { seen.push(signal); return okResult(); } });
+  assert.equal(await rig.handler(makeMsg("/截图 2", { messageId: "100" })), "[screenshot]");
+  assert.equal(seen[0], abort.signal, "路由器必须把停机中止信号透传给 /截图（与 /draw 同源）");
+
+  // 停机发生在渲染成功之后：不入队成图、不补截断提示、不 drain
+  const late = new AbortController();
+  const rig2 = makeRig({ screenshotGroups: ["100"], abort: late, render: async () => { late.abort(); return okResult({ truncated: true }); } });
+  const before = rig2.enqueued.length;
+  assert.equal(await rig2.handler(makeMsg("/截图", { messageId: "101" })), "[screenshot-aborted]");
+  assert.equal(rig2.enqueued.length, before, "中止后绝不向 outbox 入队成图 / 截断提示");
+  assert.equal(rig2.events.includes("drain"), false, "中止后不 drain");
+  // 停机发生在渲染失败时：不回失败回执
+  const fail = new AbortController();
+  const rig3 = makeRig({ screenshotGroups: ["100"], abort: fail, render: async () => { fail.abort(); throw new ScreenshotFetchError("screenshot_anchor_not_found"); } });
+  assert.equal(await rig3.handler(makeMsg("/截图", { messageId: "102" })), "[screenshot-aborted]");
+  assert.equal(rig3.enqueued.length, 0, "中止后不回失败提示");
+  // 停机发生在命令开始前（用法 / 未配置等回执也不发）
+  const early = new AbortController();
+  early.abort();
+  const rig4 = makeRig({ abort: early, render: async () => okResult() });
+  assert.equal(await rig4.handler(makeMsg("/截图 蓝色", { messageId: "103" })), "[screenshot-aborted]");
+  assert.equal(await rig4.handler(makeMsg("/截图", { messageId: "104" })), "[screenshot-aborted]");
+  assert.equal(rig4.enqueued.length, 0, "已停机时任何回执都不入队");
+  // 被中止的调用不 mark 冷却：群友的冷却窗口不被停机中止的调用占用
+  let now = 1_700_000_000_000;
+  const cd = createScreenshotCooldown(() => now);
+  const abortedUpfront = new AbortController();
+  abortedUpfront.abort();
+  const abortedRig = makeRig({ screenshotGroups: ["100"], abort: abortedUpfront, cooldown: cd, now: () => now, render: async () => okResult() });
+  assert.equal(await abortedRig.handler(makeMsg("/截图", { messageId: "105" })), "[screenshot-aborted]");
+  const rig6 = makeRig({ screenshotGroups: ["100"], cooldown: cd, now: () => now, render: async () => okResult() });
+  assert.equal(await rig6.handler(makeMsg("/截图", { messageId: "106" })), "[screenshot]", "被中止的调用不占用群友的冷却窗口");
+  now += 1_000;
+  assert.equal(await rig6.handler(makeMsg("/截图", { messageId: "107" })), messages["cmd_screenshot_cooldown"].replace("{{seconds}}", "29"), "正常成功路径仍 mark 冷却");
+});
+
+test("条数上限统一收口为 15：SCREENSHOT_COUNT_MAX = RENDER_MAX_MESSAGES = SCREENSHOT_MAX_MESSAGES_MAX；/截图 16 回用法，/截图 15 放行；用法文案写 1-15", () => {
+  assert.equal(SCREENSHOT_COUNT_MAX, 15);
+  assert.equal(RENDER_MAX_MESSAGES, 15);
+  assert.equal(SCREENSHOT_MAX_MESSAGES_MAX, 15);
+  assert.deepEqual(parseScreenshotCommand("/截图 15"), { count: 15 });
+  assert.deepEqual(parseScreenshotCommand("/截图 16"), { invalid: "16" });
+  assert.deepEqual(parseScreenshotCommand("/截图 50"), { invalid: "50" }, "旧的 50 上限已废除");
+  assert.match(messages["cmd_screenshot_usage"], /条数 1-15/);
+  assert.doesNotMatch(messages["cmd_screenshot_usage"], /1-50/);
+  const src = readFileSync(join(ROOT, "src/screenshot/index.ts"), "utf8");
+  assert.doesNotMatch(src, /clampCount\(maxMessagesOf\(\),\s*50\)/, "服务层不得再以 50 封顶 maxMessages");
+});
+
 test("接线守卫：/截图 在 /draw 之后、非主人静默闸之前经 screenshotCommandAllowed 校验并同步 scrub；runtime.ts 不内联命令逻辑", () => {
   const src = readFileSync(join(ROOT, "src/commands/index.ts"), "utf8");
   const drawIdx = src.indexOf("parseDrawCommand(msg.text)");
@@ -384,6 +441,7 @@ test("接线守卫：/截图 在 /draw 之后、非主人静默闸之前经 scre
   const convIdx = block.indexOf("await deps.conversationFor(msg.chatKey)");
   assert.ok(scrubIdx > 0 && convIdx > scrubIdx, "命中 /截图 后必须同步 scrub 再 await conversationFor");
   assert.match(block, /return runScreenshotCommand\(/, "命令逻辑必须在 src/commands/screenshot.ts");
+  assert.match(block, /signal:\s*deps\.drawRemoteAbort\(\)\.signal/, "路由器必须把停机中止信号透传给 runScreenshotCommand");
   const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
   assert.doesNotMatch(runtimeSrc, /\/截图|parseScreenshotCommand/, "runtime.ts 只做依赖装配，不得内联 /截图 解析");
 });

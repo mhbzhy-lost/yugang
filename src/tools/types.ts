@@ -391,6 +391,8 @@ export interface ToolPackageDeps {
   screenshotConfig?: () => import("../fish-config.ts").ScreenshotConfig;
   /** 会话 → 顶栏群名（可选）。 */
   groupNameOf?: (chatKey: string) => string | undefined;
+  /** 测试注入：替换 `screenshot_messages` 与机械 `/截图` 共享的群级冷却表（缺省模块级共享实例，src/screenshot/cooldown.ts）。 */
+  screenshotCooldown?: import("../screenshot/cooldown.ts").ScreenshotCooldown;
   /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
   onDrawJobSettled?: DispatchDrawExtraDeps["onDrawJobSettled"];
   onResearchJobSettled?: DispatchResearchExtraDeps["onResearchJobSettled"];

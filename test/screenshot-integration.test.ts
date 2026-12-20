@@ -321,6 +321,7 @@ test("B. 主鱼在 QQ 群调用 screenshot_messages 拿到 ref，随后 say_medi
     asyncJobCoordinator: COORDINATOR_STUB,
     chatKeyOf: () => GROUP,
     triggerOf: () => ({ mentionsBot: true, reply: true, messageId: "900", quoteIds: new Set<string>() }),
+    screenshotCooldown: { remainingSeconds: () => 0, mark: () => {} }, // 本文件只验证接线，冷却语义在 screenshot-tool.test.ts
     renderQqScreenshot: rig.render,
     screenshotConfig: () => ({ enabled: true, maxMessages: 12, cooldownSeconds: 30, defaultTheme: "light" }),
     groupNameOf: (chatKey) => (chatKey === GROUP ? "鱼塘" : undefined),
@@ -373,6 +374,9 @@ test("C. createScreenshotServiceFromEnv：RENDERER_URL 或 RENDERER_TOKEN 任一
   limit = 5;
   const second = await wired!({ groupId: "100", count: 99, theme: "light" });
   assert.equal(second.messageCount, 5, "maxMessages 是懒取值：改配置下一次截图即生效");
+  // 热配置被改成超过渲染端硬上限：服务层仍按 15 封顶（与 /截图 的 SCREENSHOT_COUNT_MAX 同口径）
+  const capped = await createScreenshotServiceFromEnv({ RENDERER_URL: rig.url, RENDERER_TOKEN: TOKEN }, rig.hostDeps(() => 50))!({ groupId: "100", count: 99, theme: "light" });
+  assert.equal(capped.messageCount, 15, "maxMessages=50 不得超过 RENDER_MAX_MESSAGES=15");
   assert.notEqual(first.mediaRef, second.mediaRef, "两次截图各落各的文件");
   assertPngOnDisk(rig.mediaRoot, first.mediaRef);
   assertPngOnDisk(rig.mediaRoot, second.mediaRef);
@@ -415,4 +419,9 @@ test("D. pipeline.ts 把四个 screenshot 字段透传给 createCommandHandler�
   const state = read("src/app/state.ts");
   assert.match(state, /createScreenshotServiceFromEnv\(process\.env,/);
   assert.match(state, /maxMessages:\s*\(\)\s*=>\s*fishConfig\(\)\.config\.screenshot\.maxMessages/);
+  // 顶栏群名缓存：按 baseChatKey 归一（createScreenshotGroupNameCache）、兜底假群名不缓存、group_name 变更事件即时刷新
+  assert.match(state, /createScreenshotGroupNameCache\(\)/);
+  assert.match(state, /if \(event\.kind === "group_name"\) \{[\s\S]{0,500}screenshotGroupNames\.remember\(/, "onGroupNotice 收到 group_name 必须刷新缓存");
+  assert.match(state, /screenshotGroupNames\.invalidate\(/, "空名 / 假名变更必须让缓存失效");
+  assert.doesNotMatch(state, /screenshotGroupNames\.set\(/, "缓存写入统一经 group-name 模块（归一 + 假群名过滤），不得旁路 Map.set");
 });

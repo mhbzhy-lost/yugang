@@ -19,6 +19,9 @@ import { join } from "node:path";
 import type { GroupMemberRecord, OneBotSegment, RawOneBotMessage } from "../src/qq/types.ts";
 import { AVATAR_CACHE_TTL_MS, AVATAR_MIME_BY_EXT, QQ_AVATAR_URL, loadAvatarDataUrl } from "../src/screenshot/avatar-cache.ts";
 import { QQ_FACE_NAMES, formatEmojiLike, formatQqFace } from "../src/screenshot/faces.ts";
+import { QQ_FACE_LABELS } from "../renderer-server/template.mjs";
+import { validateRenderPayload } from "../renderer-server/template.mjs";
+import { createScreenshotGroupNameCache, isPlaceholderGroupName } from "../src/screenshot/group-name.ts";
 import {
   MAX_IMAGES_PER_MESSAGE,
   MAX_IMAGES_TOTAL,
@@ -110,6 +113,7 @@ function member(userId: string, patch: Partial<GroupMemberRecord> = {}): GroupMe
 interface FakeHistoryOpts {
   count: number;
   messageSeq?: number;
+  reverseOrder?: boolean;
 }
 
 /** 把 OneBot 三个只读接口打成可编程桩：记录每次调用（含参数），按 handler 回包（桩内抛错即模拟底层报错）。 */
@@ -132,9 +136,13 @@ function fakeOneBot(opts: {
     },
     groupMsgHistory: async (groupId, o = {}) => {
       const groupIdText = String(groupId);
-      const req = { count: o.count ?? 20, ...(o.messageSeq !== undefined ? { messageSeq: o.messageSeq } : {}) };
+      const req = {
+        count: o.count ?? 20,
+        ...(o.messageSeq !== undefined ? { messageSeq: o.messageSeq } : {}),
+        ...(o.reverseOrder !== undefined ? { reverseOrder: o.reverseOrder } : {}),
+      };
       historyCalls.push({ groupId: groupIdText, ...req });
-      calls.push(`history:${groupIdText}:count=${req.count}${req.messageSeq !== undefined ? `:seq=${req.messageSeq}` : ""}`);
+      calls.push(`history:${groupIdText}:count=${req.count}${req.messageSeq !== undefined ? `:seq=${req.messageSeq}` : ""}${req.reverseOrder ? ":rev" : ""}`);
       const list = opts.history ? opts.history(groupIdText, req) : range(1, req.count).map((n) => rawMsg(String(n), { groupId: groupIdText }));
       return [...list].sort((a, b) => (a.message_seq ?? a.time ?? 0) - (b.message_seq ?? b.time ?? 0));
     },
@@ -172,6 +180,100 @@ test("faces：常用 QQ 小表情 id 映射为 [名]，未命中回退 [表情#i
   assert.equal(formatEmojiLike("128525", "2"), "😍");
   assert.equal(formatEmojiLike(String(0xd800)), "[55296]", "代理区不是合法标量值，回退 [id]");
   assert.equal(formatEmojiLike("abc"), "abc", "非数字原样透传（渲染端仍 escapeHtml）");
+});
+
+test("faces：错位 ID 校对（60 咖啡 / 63 玫瑰 / 107 快哭了 / 109 左亲亲 / 111 可怜 / 123 NO / 124 OK 等），合并 181..315 新表情，并与渲染端精简表逐条一致", () => {
+  // 审查台账 F-39c3305d94a1 点名的错位 ID（腾讯官方机器人 Emoji 表 + 跨端实测表）
+  const expected: Record<string, string> = {
+    "60": "咖啡",
+    "61": "饭",
+    "63": "玫瑰",
+    "64": "凋谢",
+    "66": "爱心",
+    "67": "心碎",
+    "69": "礼物",
+    "107": "快哭了",
+    "108": "阴险",
+    "109": "左亲亲",
+    "110": "吓",
+    "111": "可怜",
+    "112": "菜刀",
+    "116": "示爱",
+    "118": "抱拳",
+    "121": "差劲",
+    "122": "爱你",
+    "123": "NO",
+    "124": "OK",
+    "125": "转圈",
+    "98": "抠鼻",
+    "59": "便便",
+    "113": "啤酒",
+    "114": "篮球",
+    "115": "乒乓",
+    "117": "瓢虫",
+    "119": "勾引",
+    "120": "拳头",
+    "126": "磕头",
+    "127": "回头",
+    "128": "跳绳",
+    "129": "挥手",
+    "133": "左太极",
+    "134": "右太极",
+  };
+  for (const [id, name] of Object.entries(expected)) assert.equal(QQ_FACE_NAMES[id], name, `face ${id} 应为 ${name}`);
+  assert.equal(formatQqFace("60"), "[咖啡]");
+  assert.equal(formatQqFace("63"), "[玫瑰]");
+  assert.equal(formatQqFace("109"), "[左亲亲]");
+  assert.equal(formatQqFace("111"), "[可怜]");
+  assert.equal(formatQqFace("123"), "[NO]");
+  assert.equal(formatQqFace("124"), "[OK]");
+  assert.equal(formatEmojiLike("109", "1"), "[左亲亲]", "贴表情回应同样受益于校对");
+  // 旧错位残留不得保留：58 / 65 不再冒充便便 / 嘴唇，「没有 / 手枪 / 票票 / 爱」等臆造名一律消失
+  for (const bad of ["58", "65"]) {
+    assert.equal(QQ_FACE_NAMES[bad], undefined, `face ${bad} 未核实，宁可回退 [表情#id]`);
+  }
+  for (const id of Object.keys(QQ_FACE_NAMES)) assert.ok(!["没有", "手枪", "票票", "爱", "嘴唇", "枯萎"].includes(QQ_FACE_NAMES[id]!), `${id}=${QQ_FACE_NAMES[id]}`);
+  // 合并渲染端 181..315 高频新表情（狗头 277 / 笑哭 181 / 点赞 201 / 脑阔疼 262 / 摸鱼 307 / 牛啊 311 / 仔细分析 314 …）
+  for (const id of Object.keys(QQ_FACE_LABELS).filter((k) => Number(k) >= 181)) {
+    assert.ok(QQ_FACE_NAMES[id], `渲染端精简表收录的新表情 ${id}=${QQ_FACE_LABELS[id]} 必须同步进宿主表`);
+  }
+  for (const id of ["181", "201", "262", "264", "265", "277", "282", "285", "299", "305", "307", "311", "314", "315"]) {
+    assert.ok(QQ_FACE_NAMES[id], `高频新表情 ${id} 必须收录`);
+  }
+  // 两表一致（双向）：渲染端精简表是宿主表的子集且逐条同名；宿主表内无重复错位
+  for (const [id, name] of Object.entries(QQ_FACE_LABELS)) {
+    assert.equal(QQ_FACE_NAMES[id], name, `两表不一致：id=${id} 宿主=${QQ_FACE_NAMES[id]} 渲染端=${name}`);
+  }
+  assert.ok(Object.keys(QQ_FACE_NAMES).length >= 130, "合并后覆盖 ~135 条（经典 ~105 + 新表情 ~29）");
+});
+
+test("group-name：截图顶栏群名缓存按 baseChatKey 归一；`群${groupId}` 兜底假群名与空名不缓存；remember / invalidate 生效", () => {
+  assert.equal(isPlaceholderGroupName("", "100"), true);
+  assert.equal(isPlaceholderGroupName("群100", "100"), true, "onebot.groupInfo 在 get_group_info 缺 group_name 时给的兜底假群名");
+  assert.equal(isPlaceholderGroupName("群100", "200"), false, "另一群真叫「群100」不算假名");
+  assert.equal(isPlaceholderGroupName("群100", undefined), false);
+  assert.equal(isPlaceholderGroupName("鱼塘", "100"), false);
+  const cache = createScreenshotGroupNameCache();
+  assert.equal(cache.get("qq:group:100"), undefined);
+  assert.equal(cache.get("qq:private:10001"), undefined, "非群聊会话不缓存");
+  assert.equal(cache.get("garbage"), undefined, "非法 chatKey fail-closed");
+  // remember：清洗（空白收敛 / 零宽剔除）并按码点截断 ≤ 64
+  const long = "鱼".repeat(70) + "\u200b";
+  assert.equal(cache.remember("qq:group:100", long), "鱼".repeat(64));
+  assert.equal(cache.get("qq:group:100#傲娇"), "鱼".repeat(64), "带人格后缀的会话键按 baseChatKey 命中同一缓存");
+  assert.equal(cache.remember("qq:group:200", "  鱼   塘  "), "鱼 塘");
+  assert.equal(cache.get("qq:group:200#默认"), "鱼 塘");
+  // 假群名 / 空名：不缓存且返回 undefined
+  assert.equal(cache.remember("qq:group:300", "群300"), undefined);
+  assert.equal(cache.get("qq:group:300"), undefined);
+  assert.equal(cache.remember("qq:group:300", ""), undefined);
+  assert.equal(cache.remember("qq:group:300", "   "), undefined);
+  assert.equal(cache.remember("qq:private:10001", "私聊"), undefined, "私聊不缓存");
+  // invalidate：群名变更事件带空名时清掉旧缓存，下次重新懒取
+  assert.equal(cache.remember("qq:group:100", "新名字"), "新名字");
+  assert.equal(cache.get("qq:group:100"), "新名字");
+  cache.invalidate("qq:group:100#傲娇");
+  assert.equal(cache.get("qq:group:100"), undefined);
 });
 
 // ─── avatar-cache ───
@@ -288,9 +390,114 @@ test("fetch-messages：message 为 CQ 字符串时经 parseCqSegments 解析出 
   assert.equal(payload.messages.length, 1);
   assert.deepEqual(payload.messages[0]!.segments, [
     { type: "face", id: "277", label: "[狗头]" },
-    { type: "text", text: "哈哈" },
+    { type: "text", text: " 哈哈" },
     { type: "at", qq: "all", name: "全体成员" },
-  ]);
+    { type: "text", text: " " },
+  ], "face 与正文之间的空格、末尾的空格都保留（段内不再无条件 trim）");
+});
+
+test("fetch-messages：text 段不再无条件 trim——保留 @ 两侧空格、换行与缩进；只丢弃空串；纯空白文本消息仍判空", async () => {
+  const text = (t: string): OneBotSegment => ({ type: "text", data: { text: t } });
+  const at = (qq: string, name: string): OneBotSegment => ({ type: "at", data: { qq, name } });
+  const face = (id: string): OneBotSegment => ({ type: "face", data: { id } });
+  const list = [
+    rawMsg("1", { message: [at("2000", "张三"), text(" 看这个 "), at("2001", "李四"), text("\n```py\n    print(1)\n```"), text("")] }),
+    rawMsg("2", { message: [text("  \n "), at("all", ""), text("  请注意  "), text("   ")] }),
+    rawMsg("3", { message: [text("   \n ")] }),
+    rawMsg("4", { message: [face("14"), text(" "), face("277")] }),
+    rawMsg("5", { message: [text("   ")] }),
+    rawMsg("6", { message: [text("    缩进开头\n结尾    ")] }),
+  ];
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 6, theme: "light" }, fakeOneBot({ history: () => list }).deps);
+  assert.deepEqual(payload.messages[0]!.segments, [
+    { type: "at", qq: "2000", name: "张三" },
+    { type: "text", text: " 看这个 " },
+    { type: "at", qq: "2001", name: "李四" },
+    { type: "text", text: "\n```py\n    print(1)\n```" },
+  ], "@ 两侧空格、换行与代码块缩进原样保留；空串段直接丢弃");
+  assert.deepEqual(payload.messages[1]!.segments, [
+    { type: "text", text: "  \n " },
+    { type: "at", qq: "all", name: "全体成员" },
+    { type: "text", text: "  请注意     " },
+  ], "@ 两侧的空白段原样保留；相邻原始文本段合并（尾部两段合成一段）");
+  assert.deepEqual(payload.messages[2]!.segments, [{ type: "text", text: "[空消息]" }], "纯空白文本消息整条判空");
+  assert.deepEqual(payload.messages[3]!.segments, [
+    { type: "face", id: "14", label: "[微笑]" },
+    { type: "text", text: " " },
+    { type: "face", id: "277", label: "[狗头]" },
+  ], "两个非文本段之间的纯空白段保留");
+  assert.deepEqual(payload.messages[4]!.segments, [{ type: "text", text: "[空消息]" }]);
+  assert.deepEqual(payload.messages[5]!.segments, [{ type: "text", text: "    缩进开头\n结尾    " }], "开头缩进、段内换行与末尾空白全部保留");
+});
+
+test("fetch-messages：clip 按码点安全切分且 UTF-16 长度不超上限（不切断代理对，渲染端 requireString 按 .length 校验）", async () => {
+  const f = fakeOneBot({ history: () => [rawMsg("1", { message: [{ type: "text", data: { text: "😀".repeat(5000) } }] })] });
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, f.deps);
+  const out = (payload.messages[0]!.segments[0] as { text: string }).text;
+  assert.equal(out.length, 4000, "UTF-16 长度恰好到上限，不会因只按码点数放行而超限");
+  assert.equal(Array.from(out).length, 2000);
+  assert.ok(out.endsWith("😀"), "不得以半个代理对结尾");
+  assert.doesNotThrow(() => validateRenderPayload(payload), "渲染端强校验必须通过（超限会 400）");
+  // 上限以内（含代理对）原样透传
+  const ok = fakeOneBot({ history: () => [rawMsg("2", { message: [{ type: "text", data: { text: "🍅番茄" } }] })] });
+  assert.deepEqual((await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, ok.deps)).messages[0]!.segments, [{ type: "text", text: "🍅番茄" }]);
+});
+
+test("fetch-messages：多条模式零额外 RPC，从本次消息池本地水合引用预览与 senderName；池外引用仍回占位", async () => {
+  const msgs = [
+    rawMsg("1", { user_id: "3000", sender: { user_id: "3000", nickname: "老王", card: "王哥" }, message: [{ type: "text", data: { text: "原文内容" } }] }),
+    rawMsg("2", { message: [{ type: "reply", data: { id: "1" } }, { type: "text", data: { text: "回复" } }] }),
+    rawMsg("3", { message: [{ type: "reply", data: { id: "999" } }, { type: "text", data: { text: "回复池外" } }] }),
+    rawMsg("4", { message: [{ type: "reply", data: { id: "1" } }] }),
+  ];
+  const f = fakeOneBot({ history: () => msgs, members: [member("3000", { card: "王哥" })] });
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 4, theme: "light" }, f.deps);
+  assert.deepEqual(payload.messages[1]!.segments[0], { type: "reply", text: "原文内容", senderName: "王哥" }, "引用预览与被引用者名片由池内消息本地水合");
+  assert.deepEqual(payload.messages[2]!.segments[0], { type: "reply", text: "[引用消息]" }, "池外引用保持占位，不额外发 get_msg");
+  assert.deepEqual(payload.messages[3]!.segments, [{ type: "reply", text: "原文内容", senderName: "王哥" }], "只引用不带正文的消息同样水合");
+  assert.deepEqual(f.getMessageCalls, [], "零额外 RPC");
+  assert.doesNotThrow(() => validateRenderPayload(payload));
+  // 明确属于其它群的池内消息（理论上已被过滤）绝不被当作引用源
+  const cross = [
+    rawMsg("1", { groupId: "200", message: [{ type: "text", data: { text: "别群的秘密" } }] }),
+    rawMsg("2", { message: [{ type: "reply", data: { id: "1" } }, { type: "text", data: { text: "回复" } }] }),
+  ];
+  const p2 = await buildScreenshotPayload({ groupId: "100", count: 2, theme: "light" }, fakeOneBot({ history: () => cross }).deps);
+  assert.deepEqual(p2.messages[0]!.segments[0], { type: "reply", text: "[引用消息]" }, "跨群消息不在池内，引用回占位");
+});
+
+test("fetch-messages：emojiLikes 过滤空表情与 count ≤ 0 的条目后再截断（空 emojiId 会让渲染端整包 400）", async () => {
+  const likes = [
+    { emoji_id: "", count: 3 },
+    { emoji_id: "128516", count: 0 },
+    { emoji_id: "128077", count: -1 },
+    ...Array.from({ length: 15 }, (_, i) => ({ emoji_id: String(0x1f600 + i), count: i + 1 })),
+  ];
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, fakeOneBot({ history: () => [rawMsg("1", { emoji_likes_list: likes })] }).deps);
+  const likes2 = payload.messages[0]!.emojiLikes!;
+  assert.equal(likes2.length, 12, "先过滤再按 EMOJI_LIKES_MAX 截断");
+  assert.ok(likes2.every((l) => l.emojiId !== "" && l.count > 0), "无效条目不得混入");
+  assert.equal(likes2[0]!.emojiId, "😀");
+  assert.equal(likes2[0]!.count, 1);
+  assert.doesNotThrow(() => validateRenderPayload(payload), "渲染端强校验必须通过（空 emojiId 会 400）");
+  const allBad = await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, fakeOneBot({ history: () => [rawMsg("2", { emoji_likes_list: [{ emoji_id: "", count: 1 }, { emoji_id: "x", count: 0 }] })] }).deps);
+  assert.equal(allBad.messages[0]!.emojiLikes, undefined, "全部无效时不带 emojiLikes 字段");
+});
+
+test("fetch-messages：req.groupName 为空时回退取 selected 消息自带的非空 group_name（外部文本清洗 ≤ 64 码点）", async () => {
+  const list = [
+    rawMsg("1", {}),
+    rawMsg("2", { group_name: "  鱼塘\u200b\u200b测试群   " }),
+    rawMsg("3", { group_name: "   " }),
+  ];
+  const payload = await buildScreenshotPayload({ groupId: "100", count: 3, theme: "light" }, fakeOneBot({ history: () => list }).deps);
+  assert.equal(payload.groupName, "鱼塘测试群", "空白收敛、零宽剔除；全空白的 group_name 跳过");
+  assert.equal("groupName" in (await buildScreenshotPayload({ groupId: "100", count: 3, theme: "light" }, fakeOneBot({ history: () => [rawMsg("1"), rawMsg("3", { group_name: "" })] }).deps)), false, "没有任何非空 group_name 时省略字段");
+  const long = await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light" }, fakeOneBot({ history: () => [rawMsg("1", { group_name: "群".repeat(80) })] }).deps);
+  assert.equal(Array.from(long.groupName!).length, 64);
+  // 显式传入的 groupName 优先
+  const explicit = await buildScreenshotPayload({ groupId: "100", count: 1, theme: "light", groupName: "顶栏" }, fakeOneBot({ history: () => [rawMsg("1", { group_name: "消息里的" })] }).deps);
+  assert.equal(explicit.groupName, "顶栏");
 });
 
 // ─── fetch-messages：单条模式 ───
@@ -390,19 +597,36 @@ test("fetch-messages：锚点位于最近 50 条末尾时向后不足 count 条�
   assert.deepEqual(edge.messages.map((m) => m.messageId), ["8", "9", "10"]);
 });
 
-test("fetch-messages：锚点早于最近 50 条时回退按 messageSeq 拉取并保留锚点（按 message_id 去重，锚点以已校验的那份为准）", async () => {
+test("fetch-messages：锚点早于最近 50 条时回退按 messageSeq + reverseOrder 从锚点起向后拉取 count 条并保留锚点（按 message_id 去重，锚点以已校验的那份为准）", async () => {
   const anchor = rawMsg("7", { message_seq: 707, message: [{ type: "text", data: { text: "锚点原文" } }] });
   const f = fakeOneBot({
     getMessage: () => anchor,
     history: (_g, o) => (o.messageSeq === undefined
       ? range(51, 10).map((n) => rawMsg(String(n)))
-      : [5, 6, 7].map((n) => rawMsg(String(n), { message_seq: 700 + n, message: [{ type: "text", data: { text: `历史${n}` } }] }))),
+      // reverseOrder=true：协议端从锚点起向后（更新方向）返回 count 条
+      : [7, 8, 9].map((n) => rawMsg(String(n), { message_seq: 700 + n, message: [{ type: "text", data: { text: `历史${n}` } }] }))),
   });
   const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 3, theme: "light" }, f.deps);
-  assert.deepEqual(f.historyCalls, [{ groupId: "100", count: 50 }, { groupId: "100", count: 3, messageSeq: 707 }]);
-  assert.deepEqual(payload.messages.map((m) => m.messageId), ["5", "6", "7"], "锚点必在内");
-  assert.equal(payload.messages[2]!.segments[0]!.type, "text");
-  assert.equal((payload.messages[2]!.segments[0] as { text: string }).text, "锚点原文", "去重保留已校验同群的锚点那份");
+  assert.deepEqual(f.historyCalls, [{ groupId: "100", count: 50 }, { groupId: "100", count: 3, messageSeq: 707, reverseOrder: true }], "回退拉取必须带 reverseOrder: true（默认拉的是锚点之前的消息）");
+  assert.deepEqual(payload.messages.map((m) => m.messageId), ["7", "8", "9"], "从锚点起向后连续取 count 条");
+  assert.equal(payload.messages[0]!.segments[0]!.type, "text");
+  assert.equal((payload.messages[0]!.segments[0] as { text: string }).text, "锚点原文", "去重保留已校验同群的锚点那份");
+
+  // 协议端不认 reverseOrder 仍回了锚点之前的消息：保底包含锚点并安全切片，不抛错不丢锚点
+  const legacy = fakeOneBot({
+    getMessage: () => anchor,
+    history: (_g, o) => (o.messageSeq === undefined
+      ? range(51, 10).map((n) => rawMsg(String(n)))
+      : [5, 6, 7].map((n) => rawMsg(String(n), { message_seq: 700 + n }))),
+  });
+  const p1 = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 3, theme: "light" }, legacy.deps);
+  assert.deepEqual(p1.messages.map((m) => m.messageId), ["5", "6", "7"], "锚点必在成图内");
+  // 返回不足 count 条（锚点已是最后一条）：只有锚点
+  const tail = fakeOneBot({
+    getMessage: () => anchor,
+    history: (_g, o) => (o.messageSeq === undefined ? range(51, 10).map((n) => rawMsg(String(n))) : []),
+  });
+  assert.deepEqual((await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 3, theme: "light" }, tail.deps)).messages.map((m) => m.messageId), ["7"]);
 
   // 锚点缺 message_seq：无法按 seq 回退，退化为仅锚点一条
   const noSeqAnchor = rawMsg("7");
@@ -410,6 +634,27 @@ test("fetch-messages：锚点早于最近 50 条时回退按 messageSeq 拉取�
   const noSeq = fakeOneBot({ getMessage: () => noSeqAnchor, history: () => range(51, 10).map((n) => rawMsg(String(n))) });
   const p2 = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", count: 3, theme: "light" }, noSeq.deps);
   assert.deepEqual(p2.messages.map((m) => m.messageId), ["7"]);
+});
+
+test("fetch-messages：有锚点的 recent / history 分支同样剔除 /截图 命令自身（excludeMessageId），锚点自身豁免", async () => {
+  // recent 分支：锚点 4，命令自身 5 夹在窗口里 → 跳过 5 从后面补齐
+  const f = fakeOneBot({ getMessage: (id) => rawMsg(id), history: () => range(1, 10).map((n) => rawMsg(String(n))) });
+  const payload = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "4", excludeMessageId: "5", count: 3, theme: "light" }, f.deps);
+  assert.deepEqual(payload.messages.map((m) => m.messageId), ["4", "6", "7"], "命令自身不得截入成图");
+  // history 回退分支：命令自身 8 在按 seq 拉回的窗口里 → 同样剔除
+  const anchor = rawMsg("7", { message_seq: 707 });
+  const h = fakeOneBot({
+    getMessage: () => anchor,
+    history: (_g, o) => (o.messageSeq === undefined
+      ? range(51, 10).map((n) => rawMsg(String(n)))
+      : [7, 8, 9].map((n) => rawMsg(String(n), { message_seq: 700 + n }))),
+  });
+  const p2 = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "7", excludeMessageId: "8", count: 3, theme: "light" }, h.deps);
+  assert.deepEqual(p2.messages.map((m) => m.messageId), ["7", "9"]);
+  // 锚点就是被剔除的那条（引用 /截图 命令本身回复）：锚点豁免，仍以锚点为准
+  const self = fakeOneBot({ getMessage: (id) => rawMsg(id), history: () => range(1, 10).map((n) => rawMsg(String(n))) });
+  const p3 = await buildScreenshotPayload({ groupId: "100", anchorMessageId: "4", excludeMessageId: "4", count: 2, theme: "light" }, self.deps);
+  assert.deepEqual(p3.messages.map((m) => m.messageId), ["4", "5"]);
 });
 
 test("fetch-messages：切片为空（剔除后无剩余）拒绝 screenshot_no_messages；历史里明确属于其它群的消息被剔除", async () => {

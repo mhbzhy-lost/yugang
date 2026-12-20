@@ -68,8 +68,8 @@ import type { TtsConfig } from "../tts.ts";
 import { createChatlog } from "../records/chatlog.ts";
 import { createUsageLedger } from "../records/usage.ts";
 import { createConfigLoader } from "../fish-config.ts";
-import { sanitizeExternalText } from "../external/sanitize.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
+import { createScreenshotGroupNameCache } from "../screenshot/group-name.ts";
 import { createScreenshotServiceFromEnv } from "./screenshot-wiring.ts";
 import { AsrUnavailableError, createAsrClient, type AsrClient } from "../asr.ts";
 import { createInFlightTracker } from "../round-guard.ts";
@@ -494,6 +494,11 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
   // 群数据采集（Phase 1）：12 类群 notice 先于既有链路落流水（旁路：回调抛错只记日志，不阻断视频转消息与回戳）
   onGroupNotice: (event) => {
     eventLog.append(event);
+    // 群名变更即时刷新截图顶栏群名缓存：新名经清洗才写，空名 / 兜底假名让缓存失效（下次截图重新懒取）
+    if (event.kind === "group_name") {
+      const chatKey = formatChatKey("qq", "group", event.groupId);
+      if (!screenshotGroupNames.remember(chatKey, event.nameNew)) screenshotGroupNames.invalidate(chatKey);
+    }
   },
   // 入站图片只在安全域内下载（与 isAuthorizedChatSource 同口径，但这是协议帧层：只认 QQ 的群 / 主人）
   shouldDownloadMedia: (frame) => {
@@ -564,22 +569,22 @@ export const registry: AdapterRegistry = buildAdapterRegistry({
   ...(config.wechatEnabled ? { wechatTransportFactory: () => buildWeChatAdapter() } : {}),
 });
 
-/** 截图顶栏群名（可选）：按群懒取一次 `get_group_info` 并进程内缓存；同步签名只能返回已缓存值——首次未命中返回 undefined
- *  （顶栏省略群名）并后台补齐，失败静默。群名是平台外部文本：先过 sanitizeExternalText（≤64 字），只进严格转义的渲染模板，
+/** 截图顶栏群名（可选）：按群懒取一次 `get_group_info` 并进程内缓存（缓存逻辑在 src/screenshot/group-name.ts：按 baseChatKey 归一，
+ *  `群${groupId}` 兜底假群名与空名不缓存）；同步签名只能返回已缓存值——首次未命中返回 undefined（顶栏省略群名或由取材层从消息
+ *  自带的 group_name 补）并后台补齐，失败静默。群名是平台外部文本：先过 sanitizeExternalText（≤64 字），只进严格转义的渲染模板，
  *  绝不进模型上下文（与 sessions.profileFor 不采信群名的口径不冲突——那是进模型的群档案）。 */
-const screenshotGroupNames = new Map<string, string>();
+const screenshotGroupNames = createScreenshotGroupNameCache();
 
 export function groupNameOf(chatKey: string): string | undefined {
-  if (!isGroupChatKey(chatKey)) return undefined;
   const cached = screenshotGroupNames.get(chatKey);
   if (cached !== undefined) return cached;
+  if (!isGroupChatKey(chatKey)) return undefined;
   const adapter = registry.forChatKey(chatKey);
   if (!adapter?.groupInfo) return undefined;
   void adapter
     .groupInfo(chatKey)
     .then((info) => {
-      const name = sanitizeExternalText(info?.name ?? "", { maxLen: 64 });
-      if (name) screenshotGroupNames.set(chatKey, name);
+      screenshotGroupNames.remember(chatKey, info?.name);
     })
     .catch(() => {});
   return undefined;

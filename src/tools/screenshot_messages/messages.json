@@ -3,6 +3,7 @@
   "screenshot_messages_group_only": "只能截当前 QQ 群的聊天记录，这里没有可截的群。",
   "screenshot_messages_anchor_not_in_window": "anchor_message_id 只能填本轮 [m:…] 锚点里出现过的消息 id（{{id}} 不在窗口内）。",
   "screenshot_messages_in_flight": "这个群的截图正在进行中，等它发完再试。",
+  "screenshot_messages_cooldown": "这个群的截图刚发过，{{seconds}} 秒后才能再截；先用文字转述，别重复截图。",
   "screenshot_messages_failed": "截图失败（{{code}}），稍后再试或先用文字转述。",
   "screenshot_messages_done": "截图已生成（{{count}} 条消息）：ref={{ref}}。请用 say_media 带上这个 ref 发出去。",
   "screenshot_messages_truncated": "注意：内容过长，截图底部已被截断。"

@@ -4,10 +4,12 @@
  * 权限闸与平台 fail-closed（Review Focus #4）：
  *  - 仅 QQ 群聊（`platformOfChatKey(chatKey) === "qq" && isGroupChatKey(chatKey)`），私聊 / 微信 / 未知会话一律不放行；
  *  - 主人任意 QQ 群可用；非主人仅 GROUPS 白名单群（宿主注入；集合为空 = 任意 QQ 群）；
- *  - 非主人受群级冷却 `screenshot.cooldownSeconds`，主人豁免；同群在途由共享单飞锁拒绝（回进行中提示）。
+ *  - 非主人受群级冷却 `screenshot.cooldownSeconds`，主人豁免；冷却表与 `screenshot_messages` 工具共享同一模块级实例；
+ *    同群在途由共享单飞锁拒绝（回进行中提示）。
  * 语法：/截图 [条数] [浅色|深色|暗色|light|dark]（别名 /screenshot）。引用回复时以被引消息为锚点（缺省 1 条），否则截最近若干条
  * （缺省 5 条）并剔除命令自身。命中后路由器同步 scrub recent（在 await conversationFor 之前，命令原文不进云端），本模块只负责
  * 校验参数 → 渲染 → 严格按 `OutboundPayload.media: string` 入 outbox → drainLoop；所有回执经 fish.enqueue，绝不直接 emit。
+ * 停机中止信号（`ctx.signal`）透传到渲染：已中止 / 中途被中止时返回 `[screenshot-aborted]`，绝不向 outbox 入队任何成图或回执。
  */
 import type { Conversation } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../prompt/index.ts";
@@ -17,12 +19,18 @@ import type { Fish } from "../harness.ts";
 import type { ScreenshotConfig } from "../fish-config.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
 import { ScreenshotInFlightError, type RenderQqScreenshot, type ScreenshotRequest } from "../screenshot/index.ts";
+import { RENDER_MAX_MESSAGES } from "../screenshot/fetch-messages.ts";
 import { ScreenshotFetchError } from "../screenshot/fetch-messages.ts";
 import { ScreenshotRenderError } from "../screenshot/client.ts";
+import { sharedScreenshotCooldown } from "../screenshot/cooldown.ts";
+
+export { createScreenshotCooldown, type ScreenshotCooldown } from "../screenshot/cooldown.ts";
+import type { ScreenshotCooldown } from "../screenshot/cooldown.ts";
 
 /** 不带条数且无引用锚点时默认截最近几条。 */
 export const SCREENSHOT_COMMAND_DEFAULT_COUNT = 5;
-export const SCREENSHOT_COUNT_MAX = 50;
+/** 条数上限：与渲染端硬上限 `RENDER_MAX_MESSAGES` / 热配置 `SCREENSHOT_MAX_MESSAGES_MAX` 统一收口为 15。 */
+export const SCREENSHOT_COUNT_MAX = RENDER_MAX_MESSAGES;
 
 const COMMAND_RE = /^\/(?:截图|screenshot)(?=$|[\s\u3000])/i;
 const THEME_WORDS: Readonly<Record<string, "light" | "dark">> = Object.freeze({
@@ -43,7 +51,7 @@ export interface ScreenshotCommandArgs {
 /**
  * 解析 /截图（别名 /screenshot，大小写不敏感，命令名后须为空白或结束）：
  * `/截图` | `/截图 <N>` | `/截图 <N> <主题>` | `/截图 <主题>`；主题词：浅色 / light、深色 / 暗色 / dark。
- * N 须为 1..50 的整数（超出上限或非数字回 invalid，由服务端再按 maxMessages 夹紧）。非本命令返回 null。
+ * N 须为 1..15 的整数（超出上限或非数字回 invalid，由服务端再按 maxMessages 夹紧）。非本命令返回 null。
  */
 export function parseScreenshotCommand(text: string): ScreenshotCommandArgs | null {
   const match = COMMAND_RE.exec(text);
@@ -87,29 +95,6 @@ export function screenshotCommandAllowed(
   return allowedGroups.size === 0 || allowedGroups.has(gid);
 }
 
-/** 群级冷却表（非主人；主人不经此表）。 */
-export interface ScreenshotCooldown {
-  /** 距解冻还剩多少秒（向上取整，≥1）；0 表示可发。 */
-  remainingSeconds: (groupId: string, cooldownSeconds: number) => number;
-  mark: (groupId: string) => void;
-}
-
-export function createScreenshotCooldown(now: () => number = Date.now): ScreenshotCooldown {
-  const lastAt = new Map<string, number>();
-  return {
-    remainingSeconds: (groupId, cooldownSeconds) => {
-      if (!(cooldownSeconds > 0)) return 0;
-      const last = lastAt.get(groupId);
-      if (last === undefined) return 0;
-      const remain = last + cooldownSeconds * 1000 - now();
-      return remain > 0 ? Math.ceil(remain / 1000) : 0;
-    },
-    mark: (groupId) => {
-      lastAt.set(groupId, now());
-    },
-  };
-}
-
 export interface ScreenshotCommandDeps {
   getFish: () => Fish;
   master: string | MasterMap;
@@ -149,6 +134,8 @@ function errorCodeOf(err: unknown): string {
  */
 export async function runScreenshotCommand(ctx: ScreenshotCommandContext, deps: ScreenshotCommandDeps): Promise<string> {
   const { msg, conv, args, cmdKey } = ctx;
+  // 停机中止：任何阶段都直接返回标记，绝不向 outbox 入队回执或成图
+  if (ctx.signal?.aborted) return "[screenshot-aborted]";
   const fish = deps.getFish();
   const messages = fish.prompts.messages;
   const now = deps.now ?? Date.now;
@@ -175,7 +162,7 @@ export async function runScreenshotCommand(ctx: ScreenshotCommandContext, deps: 
   // 冷却只限非主人（主人豁免，也不占用群友的冷却窗口）
   const isMaster = isMasterUserOn(deps.master, platformOfChatKey(msg.chatKey), msg.userId);
   const groupId = String(msg.groupId ?? "");
-  const cooldown = deps.cooldown ?? defaultCooldown;
+  const cooldown = deps.cooldown ?? sharedScreenshotCooldown();
   if (!isMaster) {
     const remain = cooldown.remainingSeconds(groupId, config.cooldownSeconds);
     if (remain > 0) {
@@ -197,9 +184,12 @@ export async function runScreenshotCommand(ctx: ScreenshotCommandContext, deps: 
   try {
     result = await render(request, ctx.signal);
   } catch (err) {
+    if (ctx.signal?.aborted) return "[screenshot-aborted]";
     if (err instanceof ScreenshotInFlightError) return reply(messages["cmd_screenshot_busy"], `cmd-screenshot:${cmdKey}`);
     return reply(renderTemplate(messages["cmd_screenshot_failed"], { code: errorCodeOf(err) }), `cmd-screenshot:${cmdKey}`);
   }
+  // 渲染期间停机：成图与截断提示都不入队，也不占用群友的冷却窗口
+  if (ctx.signal?.aborted) return "[screenshot-aborted]";
   if (!isMaster) cooldown.mark(groupId);
 
   const payload: OutboundPayload = {
@@ -218,5 +208,3 @@ export async function runScreenshotCommand(ctx: ScreenshotCommandContext, deps: 
   return "[screenshot]";
 }
 
-// 进程级默认冷却表：/截图 是无状态函数式命令，冷却必须跨调用保持
-const defaultCooldown = createScreenshotCooldown();

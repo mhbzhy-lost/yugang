@@ -27,10 +27,16 @@ import { skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 import { ScreenshotInFlightError, type RenderQqScreenshot, type ScreenshotRequest, type ScreenshotResult } from "../src/screenshot/index.ts";
 import { ScreenshotRenderError } from "../src/screenshot/client.ts";
+import { createScreenshotCooldown } from "../src/commands/screenshot.ts";
+import { resetSharedScreenshotCooldownForTest, sharedScreenshotCooldown, type ScreenshotCooldown } from "../src/screenshot/cooldown.ts";
 
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
+const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const GROUP = "qq:group:100";
+
+/** 永不拦截的冷却表（既有用例不验证冷却语义时用）。 */
+const NO_COOLDOWN: ScreenshotCooldown = { remainingSeconds: () => 0, mark: () => {} };
 
 const COORDINATOR_STUB = { enqueue: () => { throw new Error("test: 截图工具测试不派单"); } } as unknown as NonNullable<ToolPackageDeps["asyncJobCoordinator"]>;
 
@@ -53,6 +59,8 @@ async function surface(render: RenderQqScreenshot | undefined, extra: Partial<To
     asyncJobCoordinator: COORDINATOR_STUB,
     chatKeyOf: () => GROUP,
     triggerOf: () => ({ mentionsBot: true, reply: true, messageId: "100", quoteIds: new Set(["88", "89"]) }),
+    // 既有用例不关心冷却：注入永不拦截的冷却表，避免进程级共享表在测试间泄漏（冷却语义由下面的专门测试验证）
+    screenshotCooldown: NO_COOLDOWN,
     ...(render ? { renderQqScreenshot: render } : {}),
     ...extra,
   } as ToolPackageDeps;
@@ -215,6 +223,58 @@ test("screenshot_messages 归入 GROUP_ONLY_TOOL_NAMES（5 个）且在 skipsSee
   assert.ok(GROUP_ONLY_TOOL_NAMES.has("screenshot_messages"));
   assert.equal(GROUP_ONLY_TOOL_NAMES.size, 5);
   assert.equal(skipsSeenLinkHarvest("screenshot_messages"), true, "回执里的 URL 绝不进本轮 seen-links 白名单");
+});
+
+test("screenshot_messages 与 /截图 共用群级冷却：非主人触发轮在 cooldownSeconds 内被拒（回冷却提示、不渲染）、主人触发轮豁免；冷却表跨入口共享", async (t) => {
+  let now = 1_700_000_000_000;
+  resetSharedScreenshotCooldownForTest(() => now);
+  t.after(() => resetSharedScreenshotCooldownForTest());
+  const cfg = () => ({ enabled: true, maxMessages: 12, cooldownSeconds: 30, defaultTheme: "light" as const });
+  let rendered = 0;
+  const render: RenderQqScreenshot = async () => { rendered += 1; return okResult(); };
+  // 本测试显式用共享表（普通 rig 缺省各自独立表）
+  const sharedCooldown = sharedScreenshotCooldown();
+  const triggerOf = (userId: string): NonNullable<ToolPackageDeps["triggerOf"]> => () => ({ mentionsBot: true, messageId: "100", userId, quoteIds: new Set<string>() });
+  const memberRig = await surface(render, { screenshotConfig: cfg, master: "1", triggerOf: triggerOf("20002"), screenshotCooldown: sharedCooldown });
+  t.after(() => rmSync(memberRig.mediaRoot, { recursive: true, force: true }));
+  const tool = toolNamed(memberRig.surface.tools, "screenshot_messages");
+  const cooldownMsg = (seconds: string): string => memberRig.prompts.messages["screenshot_messages_cooldown"].replace("{{seconds}}", seconds);
+  // 第一次放行并 mark
+  assert.match(textOf(await tool.execute({ count: 3 }, makeApi(), freshCtx())), /截图已生成/);
+  assert.equal(rendered, 1);
+  // 10s 后同一群友再触发：冷却拒绝，不触达渲染器
+  now += 10_000;
+  await assert.rejects(tool.execute({ count: 3 }, makeApi(), freshCtx()), new RegExp(escapeRe(cooldownMsg("20"))));
+  assert.equal(rendered, 1, "冷却拒绝不渲染");
+  // 触发者身份未知（trigger 缺 userId）：fail-closed 按非主人处理，同样受限
+  const unknownRig = await surface(render, { screenshotConfig: cfg, master: "1", triggerOf: () => ({ mentionsBot: true }), screenshotCooldown: sharedCooldown });
+  t.after(() => rmSync(unknownRig.mediaRoot, { recursive: true, force: true }));
+  await assert.rejects(toolNamed(unknownRig.surface.tools, "screenshot_messages").execute({ count: 3 }, makeApi(), freshCtx()), new RegExp(escapeRe(cooldownMsg("20"))));
+  // 主人触发轮：豁免冷却（不占用也不受限于群友的冷却窗口）
+  const masterRig = await surface(render, { screenshotConfig: cfg, master: "1", triggerOf: triggerOf("1"), screenshotCooldown: sharedCooldown });
+  t.after(() => rmSync(masterRig.mediaRoot, { recursive: true, force: true }));
+  assert.match(textOf(await toolNamed(masterRig.surface.tools, "screenshot_messages").execute({ count: 3 }, makeApi(), freshCtx())), /截图已生成/);
+  assert.equal(rendered, 2, "主人豁免");
+  // 冷却表跨入口共享：机械 /截图 刚在群里发过（经共享表 mark），主鱼工具随后在冷却内被拒
+  now += 5_000;
+  sharedScreenshotCooldown().mark("100");
+  now += 5_000;
+  await assert.rejects(tool.execute({ count: 3 }, makeApi(), freshCtx()), new RegExp(escapeRe(cooldownMsg("25"))), "/截图 刚发过，工具必须被同一张冷却表拒绝");
+  assert.equal(rendered, 2);
+  // 冷却过后放行；cooldownSeconds=0 不限
+  now += 31_000;
+  assert.match(textOf(await tool.execute({ count: 3 }, makeApi(), freshCtx())), /截图已生成/);
+  const freeRig = await surface(render, { screenshotConfig: () => ({ ...cfg(), cooldownSeconds: 0 }), master: "1", triggerOf: triggerOf("20002"), screenshotCooldown: sharedCooldown });
+  t.after(() => rmSync(freeRig.mediaRoot, { recursive: true, force: true }));
+  const freeTool = toolNamed(freeRig.surface.tools, "screenshot_messages");
+  assert.match(textOf(await freeTool.execute({ count: 3 }, makeApi(), freshCtx())), /截图已生成/);
+  assert.match(textOf(await freeTool.execute({ count: 3 }, makeApi(), freshCtx())), /截图已生成/, "cooldownSeconds=0 不限频");
+  // 进程级共享表与 /截图 命令缺省表是同一个实例（命令不注入 cooldown 时用它）
+  const cmdSrc = readFileSync(join(ROOT_DIR, "src/commands/screenshot.ts"), "utf8");
+  assert.match(cmdSrc, /deps\.cooldown\s*\?\?\s*sharedScreenshotCooldown\(\)/, "/截图 缺省必须用共享冷却表");
+  const toolSrc = readFileSync(join(ROOT_DIR, "src/tools/screenshot_messages/tool.ts"), "utf8");
+  assert.match(toolSrc, /sharedScreenshotCooldown\(\)/, "screenshot_messages 必须用共享冷却表");
+  assert.equal(typeof createScreenshotCooldown, "function");
 });
 
 test("四件套：schema.json 无顶层 oneOf / allOf / anyOf，TOOL.md 描述提到群聊与 say_media 发图", () => {

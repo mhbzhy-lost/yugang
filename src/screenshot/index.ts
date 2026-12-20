@@ -13,6 +13,7 @@ import { loadAvatarDataUrl } from "./avatar-cache.ts";
 import { SCREENSHOT_MEDIA_REF_DIR, renderQqMessagesPng } from "./client.ts";
 import {
   MEMBER_META_TTL_MS,
+  SCREENSHOT_HARD_MAX_MESSAGES,
   ScreenshotFetchError,
   buildScreenshotPayload,
   clampCount,
@@ -118,8 +119,9 @@ export function createQqScreenshotService(deps: QqScreenshotServiceDeps): Render
     inFlightByGroup.add(groupId);
     try {
       const theme: RenderTheme = req.theme === "dark" ? "dark" : "light";
-      // 条数上限每次现读：宿主注入懒取值时，/截图 的封顶随 screenshot.maxMessages 热配置走
-      const maxMessages = clampCount(maxMessagesOf(), 50);
+      // 条数上限每次现读：宿主注入懒取值时，/截图 的封顶随 screenshot.maxMessages 热配置走；
+      // 热配置再高也不得超过渲染端硬上限 15（与 /截图 的 SCREENSHOT_COUNT_MAX 同口径）
+      const maxMessages = clampCount(maxMessagesOf(), SCREENSHOT_HARD_MAX_MESSAGES);
       const payload = await buildScreenshotPayload({
         groupId,
         ...(req.anchorMessageId ? { anchorMessageId: req.anchorMessageId } : {}),

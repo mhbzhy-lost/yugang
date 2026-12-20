@@ -9,13 +9,16 @@
  *  - 会话 chatKey 非 QQ 群聊（私聊 / 微信 / worker / 未知）→ 拒绝（静态隔离已让私聊看不到本工具，这里是第二道）。
  * 锚点只认本轮 `[m:…]` 注入窗口（trigger.quoteIds）：窗口外的消息 id 一律拒绝，杜绝越权引用任意消息；
  * 工具 `context.abortSignal` 原样透传到渲染服务（工具超时 / 宿主停机可取消在途渲染）。
+ * 群级冷却 `screenshot.cooldownSeconds` 与机械 `/截图` 共用同一张模块级冷却表（src/screenshot/cooldown.ts）：非主人触发轮
+ * 在冷却内直接回冷却提示、不触达渲染器；主人触发轮豁免（trigger.userId 对 config.master）。
  */
 import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
-import { isGroupChatKey, parseChatAddress, platformOfChatKey } from "../../channel/address.ts";
+import { isGroupChatKey, isMasterUserOn, parseChatAddress, platformOfChatKey } from "../../channel/address.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { ScreenshotInFlightError } from "../../screenshot/index.ts";
+import { sharedScreenshotCooldown } from "../../screenshot/cooldown.ts";
 import { ScreenshotFetchError } from "../../screenshot/fetch-messages.ts";
 import { ScreenshotRenderError } from "../../screenshot/client.ts";
 
@@ -47,6 +50,7 @@ export function createScreenshotMessagesTool(manifest: ToolManifest, deps: ToolP
   const render = deps.renderQqScreenshot;
   if (!render) return undefined;
   const messages = deps.prompts.messages;
+  const cooldown = deps.screenshotCooldown ?? sharedScreenshotCooldown();
 
   return defineTool({
     name: manifest.name,
@@ -64,18 +68,25 @@ export function createScreenshotMessagesTool(manifest: ToolManifest, deps: ToolP
       if (chatKey === undefined || platform !== "qq" || !isGroupChatKey(chatKey) || !address) {
         throw new Error(messages["screenshot_messages_group_only"]);
       }
+      // 本轮触发者（锚点窗口校验与冷却豁免共用）：触发者身份未知按非主人处理（fail closed）
+      const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
+      const round = live?.run?.inputs?.[0];
+      const trigger = round !== undefined ? deps.triggerOf?.(round) : undefined;
 
       // 锚点只认本轮 [m:…] 注入窗口（trigger.quoteIds）：窗口外的消息 id 一律拒绝
       let anchorMessageId: string | undefined;
       if (args.anchor_message_id !== undefined && args.anchor_message_id.trim() !== "") {
         const id = anchorIdOf(args.anchor_message_id);
-        const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
-        const round = live?.run?.inputs?.[0];
-        const trigger = round !== undefined ? deps.triggerOf?.(round) : undefined;
         if (!id || !trigger?.quoteIds?.has(id)) {
           throw new Error(renderTemplate(messages["screenshot_messages_anchor_not_in_window"], { id }));
         }
         anchorMessageId = id;
+      }
+      // 群级冷却（与 /截图 共享同一张表）：主人触发轮豁免，且不占用群友的冷却窗口
+      const isMaster = trigger?.userId !== undefined && isMasterUserOn(deps.master, "qq", trigger.userId);
+      const remaining = isMaster ? 0 : cooldown.remainingSeconds(address.id, config.cooldownSeconds);
+      if (remaining > 0) {
+        throw new Error(renderTemplate(messages["screenshot_messages_cooldown"], { seconds: String(remaining) }));
       }
 
       const fallbackTheme = config.defaultTheme === "dark" ? "dark" : "light";
@@ -96,6 +107,7 @@ export function createScreenshotMessagesTool(manifest: ToolManifest, deps: ToolP
         if (err instanceof ScreenshotInFlightError) throw new Error(messages["screenshot_messages_in_flight"]);
         throw new Error(renderTemplate(messages["screenshot_messages_failed"], { code: errorCodeOf(err) }));
       }
+      if (!isMaster) cooldown.mark(address.id);
 
       const done = renderTemplate(messages["screenshot_messages_done"], { count: String(result.messageCount), ref: result.mediaRef });
       const text = result.truncated ? `${done}\n${messages["screenshot_messages_truncated"]}` : done;
