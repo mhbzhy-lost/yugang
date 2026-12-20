@@ -36,7 +36,6 @@ export {
   onebot,
   recent,
   recentBySender,
-  runtimeFish,
   senderHistoryKey,
 } from "./state.ts";
 export { createMessageCtx, gifIngestRetired, tryOpenSlangStore, type MessageCtx };
