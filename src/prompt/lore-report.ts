@@ -4,16 +4,17 @@
  * 背景：轮内 `[人设参考]` 尾段是宿主按 `fish.recallPersonaLoreHint` 的结果拼进 user 消息的，
  * 哪些词条被召回、多久召一次、哪些词条从没触发过，散落在 fish.db 的 transcript 里，人工翻库
  * 既慢又容易手滑写库。这里把聚合抽成纯读取函数，供 `scripts/lore.ts --report` 与单测复用：
- * - fish.db 一律 `new DatabaseSync(path, { readOnly: true })` 打开，向量缓存只 `readFileSync`，
+ * - fish.db 一律经 `openFishDbReadOnly`（`readOnly: true`）打开，向量缓存只 `readFileSync`，
  *   库 / 缓存不存在或损坏都安全降级并附 `warnings`，绝不创建 / 写入 / 改 WAL；
  * - 切日统一走本地时区 `localDay()`，`days` 覆盖从今天往前共 N 个自然日（含今天）；
  * - 输出是给宿主运维看的中文报表（同 slang/report.ts 先例），不进模型 prompt。
  */
 import { existsSync, readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { listDbConversations } from "../fish/prompt-inspect.ts";
 import { DEFAULT_PERSONA } from "../fish/types.ts";
 import { textContentKey } from "../memory/vectors.ts";
+import { dbHasTables, openFishDbReadOnly, queryWindowEntries } from "../records/fish-db-readonly.ts";
 import { localDay } from "../records/usage.ts";
 import { loadPrompts } from "./index.ts";
 import { PERSONA_LORE_PREFIX, buildPersonaLoreEmbedText, type PersonaLoreEntry } from "./lore.ts";
@@ -463,13 +464,6 @@ function buildConversationMeta(dbPath: string, warnings: string[]): Map<number, 
   return meta;
 }
 
-function hasTable(db: DatabaseSync, table: string): boolean {
-  const row = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as
-    | { name: string }
-    | undefined;
-  return row !== undefined;
-}
-
 function entryStatKey(persona: string, entryId: string): string {
   return `${persona}${ENTRY_STAT_KEY_SEP}${entryId}`;
 }
@@ -488,14 +482,11 @@ interface CollectContext {
 }
 
 function collectFish(db: DatabaseSync, ctx: CollectContext): void {
-  // JSON path 用参数绑定传入，避免 SQLite 把双引号字符串当标识符的语法坑（同 slang/report.ts）。
-  const rows = db
-    .prepare("SELECT id, conversation_id, record FROM entries WHERE json_extract(record, ?) >= ? ORDER BY id ASC")
-    .all("$.model[0].timestamp", ctx.sinceMs) as { id: number; conversation_id: number; record: string }[];
+  const rows = queryWindowEntries(db, ctx.sinceMs);
 
   const UNMAPPED: ConversationMeta = { kind: "unknown", persona: LORE_REPORT_UNKNOWN_PERSONA };
   for (const row of rows) {
-    const meta = ctx.convMeta.get(row.conversation_id) ?? UNMAPPED;
+    const meta = ctx.convMeta.get(row.conversationId) ?? UNMAPPED;
     if (meta.kind === "worker") continue;
     if (ctx.personaFilter !== undefined && meta.persona !== ctx.personaFilter) continue;
 
@@ -561,7 +552,7 @@ function collectFish(db: DatabaseSync, ctx: CollectContext): void {
         day,
         persona: meta.persona,
         kind,
-        conversationId: row.conversation_id,
+        conversationId: row.conversationId,
         entryIds,
         sample,
       });
@@ -616,9 +607,9 @@ export function buildPersonaLoreReport(options: LoreReportOptions): PersonaLoreR
     warnings.push(`找不到数据库文件：${options.fishDbPath}（报表严格只读，不会创建库）`);
   } else {
     const convMeta = buildConversationMeta(options.fishDbPath, warnings);
-    const db = new DatabaseSync(options.fishDbPath, { readOnly: true });
+    const db = openFishDbReadOnly(options.fishDbPath);
     try {
-      if (!hasTable(db, "entries")) {
+      if (!dbHasTables(db, ["entries"])) {
         warnings.push(`数据库缺少 entries 表：${options.fishDbPath}，按空窗口处理`);
       } else {
         collectFish(db, {

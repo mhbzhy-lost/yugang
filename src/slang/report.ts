@@ -4,12 +4,13 @@
  * 背景：预匹配 / slang_lookup / miss_log 反哺这条召回链路的效果散落在 fish.db 的
  * transcript 与 slang.db 的词库里，人工翻库既慢又容易手滑写库。这里把核心聚合抽成
  * 纯读取函数，供 `scripts/slang.ts --report` 与单测复用：
- * - 两库一律 `new DatabaseSync(path, { readOnly: true })` 打开，绝不创建 / 写入 / 改 WAL；
+ * - 两库一律以 `readOnly: true` 打开（fish.db 经 `openFishDbReadOnly`），绝不创建 / 写入 / 改 WAL；
  * - 切日统一走本地时区 `localDay()`，`days` 覆盖从今天往前共 N 个自然日（含今天）；
  * - 输出是给宿主运维看的中文报表（同 sync-log.ts 先例），不进模型 prompt。
  */
 import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { dbHasTables, openFishDbReadOnly, queryWindowEntries } from "../records/fish-db-readonly.ts";
 import { localDay } from "../records/usage.ts";
 import { formatSyncLogLine, type SlangSyncLogRecord } from "./sync-log.ts";
 
@@ -213,10 +214,7 @@ function readRecentSyncLogs(logPath: string | undefined, limit: number): SlangSy
 }
 
 function collectLibrary(db: DatabaseSync): SlangLibraryStats {
-  const hasEntries = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'entries'")
-    .get();
-  if (!hasEntries) {
+  if (!dbHasTables(db, ["entries"])) {
     throw new Error("slang.db 缺少 entries 表（不是有效的热梗百科库）");
   }
   const counts = db
@@ -305,12 +303,7 @@ function collectFish(
     }
   };
 
-  // JSON path 用参数绑定传入，避免 SQLite 把双引号字符串当标识符的语法坑。
-  const rows = db
-    .prepare(
-      "SELECT id, conversation_id, record FROM entries WHERE json_extract(record, ?) >= ? ORDER BY id ASC",
-    )
-    .all("$.model[0].timestamp", sinceMs) as { id: number; conversation_id: number; record: string }[];
+  const rows = queryWindowEntries(db, sinceMs);
 
   for (const row of rows) {
     let model: unknown;
@@ -336,8 +329,8 @@ function collectFish(
       if (!stat) continue;
 
       if (m.role === "user") {
-        flushRound(pendingRounds.get(row.conversation_id));
-        pendingRounds.delete(row.conversation_id);
+        flushRound(pendingRounds.get(row.conversationId));
+        pendingRounds.delete(row.conversationId);
         stat.userRounds += 1;
         const text = extractText(m.content);
         const hintIdx = text.indexOf(PREMATCH_MARKER);
@@ -373,17 +366,17 @@ function collectFish(
           if (b.name === "slang_lookup") {
             stat.lookupCalls += 1;
             if (typeof b.id === "string") lookupArgs.set(b.id, b.arguments ?? null);
-            const pending = pendingRounds.get(row.conversation_id) ?? { count: 0, lastDay: day };
+            const pending = pendingRounds.get(row.conversationId) ?? { count: 0, lastDay: day };
             pending.count += 1;
             pending.lastDay = day;
-            pendingRounds.set(row.conversation_id, pending);
+            pendingRounds.set(row.conversationId, pending);
           } else if (b.name === "search") {
             stat.searchCalls += 1;
             const args = (b.arguments ?? {}) as { query?: unknown };
             searches.push({
               at,
               day,
-              conversationId: row.conversation_id,
+              conversationId: row.conversationId,
               query: typeof args.query === "string" ? args.query : "",
             });
           }
@@ -413,7 +406,7 @@ function collectFish(
         lookups.push({
           at,
           day,
-          conversationId: row.conversation_id,
+          conversationId: row.conversationId,
           toolCallId: typeof m.toolCallId === "string" ? m.toolCallId : "",
           args: typeof m.toolCallId === "string" ? (lookupArgs.get(m.toolCallId) ?? null) : null,
           header: flatten(lines[0] ?? ""),
@@ -459,7 +452,7 @@ export function buildSlangReport(options: SlangReportOptions): SlangReport {
   const dayStats = new Map<string, SlangReportDayStats>();
   for (const day of dayList) dayStats.set(day, emptyDay(day));
 
-  const fishDb = new DatabaseSync(options.fishDbPath, { readOnly: true });
+  const fishDb = openFishDbReadOnly(options.fishDbPath);
   let slangDb: DatabaseSync | undefined;
   try {
     slangDb = new DatabaseSync(options.slangDbPath, { readOnly: true });
