@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,15 +13,20 @@ import {
   DATA_URL_RE,
   CSP_DIRECTIVES,
   escapeHtml,
+  firstGlyph,
+  QQ_FACE_LABELS,
 } from "../renderer-server/template.mjs";
 import {
   buildClampHeightExpression,
+  buildCaptureScreenshotParams,
+  buildTruncateOverlayExpression,
   buildWaitExpression,
   buildChromiumArgs,
   MAX_RENDER_HEIGHT,
   MIN_RENDER_HEIGHT,
   RENDER_WIDTH_CSS,
   DEVICE_SCALE_FACTOR,
+  USER_DATA_DIR_PREFIX,
 } from "../renderer-server/cdp.mjs";
 import {
   createRendererServer, timingSafeEqualString,
@@ -29,6 +36,116 @@ import {
 function closeServer(server: ReturnType<typeof createServer>) {
   server.closeAllConnections?.();
   server.close();
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 轮询直到条件成立（超时返回 false）。 */
+async function until(cond: () => boolean, timeoutMs = 4_000, stepMs = 20): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (cond()) return true;
+    await sleep(stepMs);
+  }
+  return cond();
+}
+
+/** 给 Promise 套硬超时：验证「立即 settle」时用。 */
+function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([p, new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error(`超过 ${ms}ms 未 settle`)), ms))]);
+}
+
+/**
+ * 假 DevTools 端点（零依赖）：`/json/list` 回一个 page target；`upgrade` 只完成 WebSocket 握手后挂着不回任何 CDP 响应——
+ * 本机无 Chromium 时复现「CDP 已连上、命令一直挂起」的在途渲染形态，用来验证 abort 能立即打断。
+ */
+function createFakeDevtools(opts: { delayListMs?: number } = {}) {
+  const state = { port: 0, upgraded: 0, sockets: [] as import("node:net").Socket[] };
+  const server = createServer((req, res) => {
+    if (req.url === "/json/list") {
+      const reply = () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify([{ type: "page", webSocketDebuggerUrl: `ws://127.0.0.1:${state.port}/devtools/page/1` }]));
+      };
+      if (opts.delayListMs) setTimeout(reply, opts.delayListMs);
+      else reply();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.on("upgrade", (req, socket) => {
+    const key = String(req.headers["sec-websocket-key"] ?? "");
+    const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    state.upgraded += 1;
+    state.sockets.push(socket);
+  });
+  return { server, state };
+}
+
+async function listenRaw(server: ReturnType<typeof createServer>): Promise<number> {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  return (server.address() as AddressInfo).port;
+}
+
+/**
+ * 生成可执行的假 Chromium（sh 包一层 node 脚本）：stderr 打出 DevTools 行（silent 则不打）、把自己的 pid 落盘后常驻；
+ * ignoreSigterm 时无视 SIGTERM（验证 SIGKILL 升级）。
+ */
+function writeFakeChromium(
+  dir: string,
+  opts: { devtoolsPort: number; silent?: boolean; ignoreSigterm?: boolean },
+): { executablePath: string; pidFile: string } {
+  const pidFile = join(dir, `fake-chromium-${opts.devtoolsPort}-${opts.silent ? "s" : "v"}-${opts.ignoreSigterm ? "k" : "t"}.pid`);
+  const script = `${pidFile}.mjs`;
+  writeFileSync(
+    script,
+    [
+      `import { writeFileSync } from "node:fs";`,
+      `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      opts.silent || opts.devtoolsPort <= 0
+        ? ``
+        : `process.stderr.write("DevTools listening on ws://127.0.0.1:${opts.devtoolsPort}/devtools/browser/fake\\n");`,
+      opts.ignoreSigterm ? `process.on("SIGTERM", () => {});` : `process.on("SIGTERM", () => process.exit(0));`,
+      `setInterval(() => {}, 60_000);`,
+    ].join("\n"),
+  );
+  const wrapper = `${pidFile}.sh`;
+  writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+  chmodSync(wrapper, 0o755);
+  return { executablePath: wrapper, pidFile };
+}
+
+/** 等假 Chromium 落盘 pid 并读出。 */
+async function readPid(pidFile: string): Promise<number> {
+  assert.ok(await until(() => existsSync(pidFile)), `假 Chromium 未落盘 pid：${pidFile}`);
+  return Number(readFileSync(pidFile, "utf8").trim());
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 等子进程 stdout 打出 ready（信号处理器已装好）。 */
+function readyLine(child: ReturnType<typeof spawn>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    child.stdout?.once("data", () => resolve());
+    child.once("exit", () => reject(new Error("子进程未就绪即退出")));
+  });
+}
+
+/** 当前 tmpdir() 下本进程创建的 `yugang-cdp-*` 目录名集合。 */
+function cdpDirs(): Set<string> {
+  return new Set(readdirSync(tmpdir()).filter((n) => n.startsWith(USER_DATA_DIR_PREFIX)));
 }
 
 /** 1×1 透明 PNG 的真实字节（魔数校验用）。 */
@@ -337,6 +454,55 @@ test("cdp: 常量与 Chromium 参数（440 宽、2x DPR、测高夹紧 80..8000�
   assert.doesNotMatch(joined, /--disable-web-security/);
 });
 
+test("template: 无头像首字占位按完整字素簇取（Emoji / ZWJ 组合不被切成半个代理对）；reply 无 senderName 不得输出悬空前导冒号", () => {
+  // firstGlyph：Intl.Segmenter 字素簇
+  assert.equal(firstGlyph("张三"), "张");
+  assert.equal(firstGlyph("  群友甲"), "群");
+  assert.equal(firstGlyph("🍅西红柿"), "🍅", "单个 Emoji 代理对不得被 charAt(0) 切成半个");
+  assert.equal(firstGlyph("👨‍👩‍👧一家"), "👨‍👩‍👧", "ZWJ 组合 Emoji 整体算一个字素");
+  assert.equal(firstGlyph("🇨🇳群友"), "🇨🇳", "区域指示符组合");
+  assert.equal(firstGlyph(""), "?");
+  assert.equal(firstGlyph("   "), "?");
+  const emojiName = renderQqMessagesHtml(
+    validateRenderPayload(basePayload({ messages: [baseMessage({ senderName: "🍅番茄", userId: "9" })] })),
+  );
+  assert.match(emojiName, /avatar-fallback"[^>]*>🍅<\/div>/, "占位头像渲染出完整 Emoji，而非 U+FFFD");
+
+  // reply：有 senderName 才带「名字：」
+  const named = renderQqMessagesHtml(
+    validateRenderPayload(basePayload({ messages: [baseMessage({ segments: [{ type: "reply", text: "原话", senderName: "群友乙" }] })] })),
+  );
+  assert.match(named, /<div class="quote"><span class="quote-name">群友乙<\/span>：原话<\/div>/);
+  const anonymous = renderQqMessagesHtml(
+    validateRenderPayload(
+      basePayload({
+        messages: [
+          baseMessage({ segments: [{ type: "reply", text: "[引用消息]" }, { type: "text", text: "回复" }] }),
+          baseMessage({ messageId: "m-2", segments: [{ type: "reply", text: "原话", senderName: "" }, { type: "text", text: "回复" }] }),
+          baseMessage({ messageId: "m-3", segments: [{ type: "reply", text: "原话", senderName: "   " }, { type: "text", text: "回复" }] }),
+        ],
+      }),
+    ),
+  );
+  assert.match(anonymous, /<div class="quote">\[引用消息\]<\/div>/, "无 senderName 的占位引用直接输出文本");
+  assert.doesNotMatch(anonymous, /<div class="quote">：/, "不得出现悬空前导冒号");
+  assert.doesNotMatch(anonymous, /quote-name"><\/span>：/, "空名字不输出 quote-name 空标签");
+  assert.match(anonymous, /<div class="quote">原话<\/div>/, "空 / 全空白 senderName 视同无名");
+
+  // 截断提示条：fixed 贴在可见底边（8000 封顶时叠在底边内而不是被裁掉）
+  const truncated = renderQqMessagesHtml(validateRenderPayload(basePayload()), { truncated: true });
+  assert.match(truncated, /<div class="truncated-tip">内容过长，已截断显示<\/div>/);
+  assert.match(truncated, /\.truncated-tip\{[^}]*position:fixed[^}]*left:0[^}]*right:0[^}]*bottom:0[^}]*z-index:999/);
+  assert.doesNotMatch(renderQqMessagesHtml(validateRenderPayload(basePayload())), /<div class="truncated-tip">/, "未截断不渲染提示条");
+  // 表一致性：模板内精简表只允许收录 faces.ts 已核对过的同名单条目（守卫在 screenshot-host.test.ts 做双向比对，这里锁定模板自身无重复名错位）
+  assert.equal(QQ_FACE_LABELS["60"], "咖啡");
+  assert.equal(QQ_FACE_LABELS["63"], "玫瑰");
+  assert.equal(QQ_FACE_LABELS["109"], "左亲亲");
+  assert.equal(QQ_FACE_LABELS["111"], "可怜");
+  assert.equal(QQ_FACE_LABELS["123"], "NO");
+  assert.equal(QQ_FACE_LABELS["124"], "OK");
+});
+
 test("cdp: 测高表达式先等 document.fonts.ready 与全部 <img>.decode()，再返回 scrollHeight；夹紧 80..8000", () => {
   const waitExpr = buildWaitExpression();
   assert.match(waitExpr, /document\.fonts\.ready/);
@@ -365,12 +531,40 @@ test("cdp: buildCdpCommand 序列构造（供 server 单测核对调用顺序）
     "Page.setDocumentContent",
     "Runtime.evaluate",
     "Emulation.setDeviceMetricsOverride",
+    "Runtime.evaluate",
     "Page.captureScreenshot",
   ]);
   // 第一次设视口只固定宽度（高度探针值），第二次带夹紧后的高度
   assert.deepEqual(plan[0]!.params, { width: 440, height: 900, deviceScaleFactor: 2, mobile: false });
   assert.equal(plan[4]!.heightFromMeasure, true);
-  assert.deepEqual(plan[5]!.params, { format: "png", captureBeyondViewport: true });
+  // 截断时才执行的夹紧 + 叠加提示条步骤
+  assert.equal(plan[5]!.whenTruncated, true);
+  // 截图必须显式 clip 到 440 × 夹紧后高度（与 captureBeyondViewport 配合，8000 封顶才真实生效）
+  assert.deepEqual(plan[6]!.params, {
+    format: "png",
+    captureBeyondViewport: true,
+    clip: { x: 0, y: 0, width: RENDER_WIDTH_CSS, scale: 1, heightFromMeasure: true },
+  });
+  assert.deepEqual(buildCaptureScreenshotParams(8000), {
+    format: "png",
+    captureBeyondViewport: true,
+    clip: { x: 0, y: 0, width: 440, height: 8000, scale: 1 },
+  });
+  assert.deepEqual(buildCaptureScreenshotParams(1234).clip, { x: 0, y: 0, width: 440, height: 1234, scale: 1 });
+  assert.equal(buildCaptureScreenshotParams(37).clip.height, 80, "防御性夹到下限（正常路径的 height 已由 clampRenderHeight 夹过）");
+  assert.equal(buildCaptureScreenshotParams(Number.NaN).clip.height, 80);
+
+  // 截断叠加：body 夹到封顶高度并隐藏溢出，提示条 fixed 贴在可见底边内（不再被裁掉）
+  const overlay = buildTruncateOverlayExpression(8000);
+  assert.match(overlay, /maxHeight\s*=\s*'8000px'/);
+  assert.match(overlay, /overflow\s*=\s*'hidden'/);
+  assert.match(overlay, /className\s*=\s*'truncated-tip'/);
+  assert.match(overlay, /position\s*=\s*'fixed'/);
+  assert.match(overlay, /bottom\s*=\s*'0'/);
+  assert.match(overlay, /zIndex\s*=\s*'999'/);
+  assert.match(overlay, /内容过长，已截断显示/);
+  assert.match(buildTruncateOverlayExpression(20_000), /'8000px'/, "高度在表达式内再夹一次");
+  assert.match(buildTruncateOverlayExpression(-5), /'80px'/);
 });
 
 test("server: 常量时间比较 Bearer token（长度不同也只返回 false）", () => {
@@ -381,10 +575,27 @@ test("server: 常量时间比较 Bearer token（长度不同也只返回 false�
   assert.equal(timingSafeEqualString("a", "A"), false);
 });
 
-test("server: 默认 fail-closed——未配 token 且未显式 allowNoAuthForTest 时拒绝启动", () => {
-  assert.throws(() => createRendererServer({ renderHtmlToPng: async () => ({ png: PNG_1X1, truncated: false }) }), /RENDERER_TOKEN/);
-  assert.throws(() => createRendererServer({ token: "", renderHtmlToPng: async () => ({ png: PNG_1X1, truncated: false }) }), /RENDERER_TOKEN/);
-  // allowNoAuthForTest 才允许空 token
+test("server: 缺 RENDERER_TOKEN 不再拒绝启动（否则 restart: unless-stopped 崩溃循环）——/health 正常、authConfigured:false；POST 始终 401 且不触达渲染器", async () => {
+  let rendered = 0;
+  const server = createRendererServer({ renderHtmlToPng: async () => { rendered += 1; return { png: PNG_1X1, truncated: false }; } });
+  assert.ok(server, "未配 token 也必须能构造并监听");
+  const base = await listen(server);
+  try {
+    const health = await fetch(`${base}/health`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { ok: true, engine: "chromium-cdp", authConfigured: false });
+    const noAuth = await postJson(`${base}/render/qq-messages`, basePayload());
+    assert.equal(noAuth.status, 401, "缺令牌时渲染入口始终 fail-closed");
+    const anyToken = await postJson(`${base}/render/qq-messages`, basePayload(), { authorization: "Bearer anything" });
+    assert.equal(anyToken.status, 401, "缺令牌时任何 Bearer 都不放行");
+    assert.equal(rendered, 0, "401 绝不触达渲染器");
+  } finally {
+    closeServer(server);
+  }
+  // 显式空 token 同样不抛
+  const empty = createRendererServer({ token: "", renderHtmlToPng: async () => ({ png: PNG_1X1, truncated: false }) });
+  closeServer(empty);
+  // allowNoAuthForTest 仍免鉴权供单测
   const noAuth = createRendererServer({
     allowNoAuthForTest: true,
     renderHtmlToPng: async () => ({ png: PNG_1X1, truncated: false }),
@@ -402,7 +613,7 @@ test("server: GET /health 免鉴权返回 200；错 Bearer / 缺 Bearer 一律 4
   try {
     const health = await fetch(`${base}/health`);
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { ok: true, engine: "chromium-cdp" });
+    assert.deepEqual(await health.json(), { ok: true, engine: "chromium-cdp", authConfigured: true });
 
     const noAuth = await postJson(`${base}/render/qq-messages`, basePayload());
     assert.equal(noAuth.status, 401);
@@ -419,9 +630,10 @@ test("server: GET /health 免鉴权返回 200；错 Bearer / 缺 Bearer 一律 4
 
 test("server: 正常 Bearer 返回 200 + image/png；truncated 时附 X-Yugang-Truncated: 1；payload 经校验后再渲染", async () => {
   let receivedHtml = "";
-  let receivedOpts: { width: number; maxHeight: number; signal?: AbortSignal } | undefined;
+  let receivedOpts: { width: number; maxHeight: number; signal?: AbortSignal; maxTimeoutMs?: number } | undefined;
   const server = createRendererServer({
     token: "secret-tok",
+    renderTimeoutMs: 1_234,
     renderHtmlToPng: async (html, opts) => {
       receivedHtml = html;
       receivedOpts = opts;
@@ -443,6 +655,7 @@ test("server: 正常 Bearer 返回 200 + image/png；truncated 时附 X-Yugang-T
     assert.equal(receivedOpts?.width, 440);
     assert.equal(receivedOpts?.maxHeight, 8000);
     assert.ok(receivedOpts?.signal instanceof AbortSignal, "必须透传超时 signal");
+    assert.equal(receivedOpts?.maxTimeoutMs, 1_234, "硬超时必须与 renderTimeoutMs 同源，交由 CDP 侧全生命周期兜底");
 
     // 非法 payload → 400，不触达渲染器
     const bad = await postJson(
@@ -584,43 +797,310 @@ test("server: 渲染超时触发 AbortSignal 并返回 504", async () => {
   }
 });
 
-test("cdp: 临时目录与进程组清理辅助函数可导入（真机渲染需 Chromium，单测不启动）", async () => {
+test("cdp: 临时目录与进程组清理辅助函数可导入；cleanupUserDataDir 递归删除、带重试且对不存在目录不抛错", async () => {
   const cdp = await import("../renderer-server/cdp.mjs");
   assert.equal(typeof cdp.renderHtmlToPngViaCdp, "function");
   assert.equal(typeof cdp.makeUserDataDir, "function");
   assert.equal(typeof cdp.extractDevtoolsWsUrl, "function");
+  assert.equal(typeof cdp.killProcessGroup, "function");
+  assert.equal(typeof cdp.sweepStaleUserDataDirs, "function");
   assert.equal(cdp.extractDevtoolsWsUrl("noise\nDevTools listening on ws://127.0.0.1:9222/devtools/browser/abc-def\nmore"), "ws://127.0.0.1:9222/devtools/browser/abc-def");
   assert.equal(cdp.extractDevtoolsWsUrl("nothing here"), null);
 
   // 临时目录生成在 os.tmpdir() 下且带前缀；清理函数递归删除
   const dir = cdp.makeUserDataDir();
-  assert.ok(dir.startsWith(join(tmpdir(), "yugang-cdp-")), dir);
-  const { mkdirSync, writeFileSync, existsSync } = await import("node:fs");
+  assert.ok(dir.startsWith(join(tmpdir(), USER_DATA_DIR_PREFIX)), dir);
   mkdirSync(join(dir, "sub"), { recursive: true });
   writeFileSync(join(dir, "sub", "f.txt"), "x");
   assert.ok(existsSync(dir));
-  cdp.cleanupUserDataDir(dir);
+  assert.equal(await cdp.cleanupUserDataDir(dir), true);
   assert.equal(existsSync(dir), false);
-  cdp.cleanupUserDataDir(join(tmpdir(), "yugang-cdp-does-not-exist"), "不存在的目录不得抛错");
+  assert.equal(await cdp.cleanupUserDataDir(join(tmpdir(), "yugang-cdp-does-not-exist")), true, "不存在的目录不得抛错");
+  assert.equal(await cdp.cleanupUserDataDir(""), true, "空目录路径直接成功");
+
+  // 带重试：前两次删除失败（模拟进程未退干净时的 EBUSY / ENOTEMPTY），第三次成功 → 共 3 次调用、返回 true
+  const flaky = mkdtempSync(join(tmpdir(), "yugang-cdp-retry-"));
+  let attempts = 0;
+  const ok = await cdp.cleanupUserDataDir(flaky, {
+    maxRetries: 3,
+    retryDelayMs: 1,
+    remove: (d: string) => {
+      attempts += 1;
+      if (attempts < 3) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      rmSync(d, { recursive: true, force: true });
+    },
+  });
+  assert.equal(ok, true);
+  assert.equal(attempts, 3);
+  assert.equal(existsSync(flaky), false);
+  // 重试耗尽：返回 false 而不抛错（只读 rootfs / 权限问题不得拖垮渲染）
+  const stubborn = mkdtempSync(join(tmpdir(), USER_DATA_DIR_PREFIX));
+  let stubbornAttempts = 0;
+  assert.equal(
+    await cdp.cleanupUserDataDir(stubborn, { maxRetries: 2, retryDelayMs: 1, remove: () => { stubbornAttempts += 1; throw new Error("EPERM"); } }),
+    false,
+  );
+  assert.equal(stubbornAttempts, 3, "maxRetries=2 → 首次 + 2 次重试");
+  rmSync(stubborn, { recursive: true, force: true });
 
   // 可执行文件缺失时给出明确错误而非启动垃圾进程
+  const before = cdpDirs();
   await assert.rejects(
     () => cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: join(tmpdir(), "definitely-missing-chromium") }),
     /chromium|CHROMIUM_EXECUTABLE_PATH|ENOENT/i,
   );
+  assert.deepEqual([...cdpDirs()].filter((d) => !before.has(d)), [], "缺可执行文件时也不留临时目录");
 });
 
-test("cdp: 进程组终止辅助函数对不存在的 pid 不抛错", async () => {
+test("cdp: killProcessGroup 为 async：SIGTERM 后等到子进程彻底退出才 resolve，宽限期内未退则升级 SIGKILL；对不存在 / 非法的 pid 不抛错", async () => {
   const cdp = await import("../renderer-server/cdp.mjs");
   assert.equal(typeof cdp.killProcessGroup, "function");
-  // 负数 pid 形态的进程组不存在 → ESRCH，必须被吞掉
-  cdp.killProcessGroup({ pid: -999_999 } as never, 0);
+  // 负数 / 零 pid 形态的进程组不存在 → 直接成功，绝不抛错
+  assert.equal(await cdp.killProcessGroup({ pid: -999_999 } as never, 0), true);
+  assert.equal(await cdp.killProcessGroup(undefined, 0), true);
+  assert.equal(await cdp.killProcessGroup({ pid: 0 } as never, 0), true);
   assert.equal(cdp.extractDevtoolsWsUrl(""), null);
+  // 已退出的子进程：立即成功，不白等宽限期
+  const exited = spawn(process.execPath, ["-e", "process.exit(0)"]);
+  await new Promise<void>((resolve) => exited.once("exit", () => resolve()));
+  assert.equal(await cdp.killProcessGroup(exited, 5_000), true);
 
-  const tmp = mkdtempSync(join(tmpdir(), "renderer-test-"));
+  // 真实独立进程组：SIGTERM 即退 → resolve 时进程确实已不在（等子进程打出 ready 再杀，确保处理器已装好）
+  const cooperative = spawn(
+    process.execPath,
+    ["-e", "process.on('SIGTERM', () => process.exit(0)); process.stdout.write('ready\\n'); setInterval(() => {}, 60000)"],
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const coopPid = cooperative.pid!;
+  await readyLine(cooperative);
+  const t0 = Date.now();
+  assert.equal(await cdp.killProcessGroup(cooperative, 2_000), true);
+  assert.ok(Date.now() - t0 < 1_500, "子进程配合 SIGTERM 时应远早于宽限期 resolve");
+  assert.equal(pidAlive(coopPid), false, "resolve 时整个进程组必须已退出");
+  assert.ok(cooperative.exitCode !== null || cooperative.signalCode !== null);
+
+  // 无视 SIGTERM 的子进程：宽限期到后升级 SIGKILL，仍能等到退出
+  const stubborn = spawn(
+    process.execPath,
+    ["-e", "process.on('SIGTERM', () => {}); process.stdout.write('ready\\n'); setInterval(() => {}, 60000)"],
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const stubbornPid = stubborn.pid!;
+  await readyLine(stubborn);
+  assert.equal(await cdp.killProcessGroup(stubborn, 150), true);
+  assert.equal(pidAlive(stubbornPid), false, "SIGKILL 升级后必须彻底退出");
+  assert.equal(stubborn.signalCode, "SIGKILL");
+});
+
+test("cdp: sweepStaleUserDataDirs 只清扫 yugang-cdp-* 残留目录，其它目录不碰", async () => {
+  const cdp = await import("../renderer-server/cdp.mjs");
+  const root = mkdtempSync(join(tmpdir(), "renderer-sweep-"));
   try {
-    assert.ok(tmp);
+    const staleA = join(root, `${USER_DATA_DIR_PREFIX}aaaa`);
+    const staleB = join(root, `${USER_DATA_DIR_PREFIX}bbbb`);
+    const keeper = join(root, "unrelated-dir");
+    for (const d of [staleA, staleB, keeper]) {
+      mkdirSync(join(d, "Default"), { recursive: true });
+      writeFileSync(join(d, "Default", "lock"), "x");
+    }
+    assert.equal(await cdp.sweepStaleUserDataDirs(root), 2);
+    assert.equal(existsSync(staleA), false);
+    assert.equal(existsSync(staleB), false);
+    assert.equal(existsSync(keeper), true, "非本服务创建的目录不得动");
+    assert.equal(await cdp.sweepStaleUserDataDirs(join(root, "does-not-exist")), 0, "目录不存在不抛错");
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ─── abort 全生命周期绑定（本机无 Chromium：假 DevTools + 假 Chromium 复现「CDP 已连上、命令挂起」） ───
+
+test("cdp: 渲染中 abort 立即 reject（不等命令回包），关 WS、杀整个进程组并清临时目录", async () => {
+  const cdp = await import("../renderer-server/cdp.mjs");
+  const fake = createFakeDevtools();
+  fake.state.port = await listenRaw(fake.server);
+  const dir = mkdtempSync(join(tmpdir(), "renderer-abort-"));
+  try {
+    const bin = writeFakeChromium(dir, { devtoolsPort: fake.state.port });
+    const before = cdpDirs();
+    const controller = new AbortController();
+    const pending = cdp.renderHtmlToPngViaCdp("<html><body>x</body></html>", { executablePath: bin.executablePath, signal: controller.signal });
+    // 等到 CDP WebSocket 握手完成（此时 runCdpRenderSteps 的首条命令正挂着等回包）
+    assert.ok(await until(() => fake.state.upgraded >= 1), "假 DevTools 必须完成握手");
+    const pid = await readPid(bin.pidFile);
+    controller.abort();
+    await assert.rejects(within(pending, 1_500), /中止/, "abort 后必须立即以「已中止」拒绝，而不是等命令超时");
+    assert.ok(await until(() => !pidAlive(pid), 4_000), "整个进程组必须被回收");
+    assert.ok(await until(() => [...cdpDirs()].every((d) => before.has(d)), 4_000), "进程彻底退出后临时目录必须被清理");
+  } finally {
+    for (const s of fake.state.sockets) s.destroy();
+    fake.server.closeAllConnections?.();
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cdp: 启动阶段（等 DevTools 就绪）/ 取 /json/list 阶段 abort 同样立即 reject；无视 SIGTERM 的进程经 SIGKILL 升级收掉", async () => {
+  const cdp = await import("../renderer-server/cdp.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "renderer-abort-"));
+  try {
+    // 1) 假 Chromium 永不打 DevTools 行：启动等待中 abort
+    const silent = writeFakeChromium(dir, { devtoolsPort: 0, silent: true });
+    const c1 = new AbortController();
+    const p1 = cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: silent.executablePath, signal: c1.signal });
+    const pid1 = await readPid(silent.pidFile);
+    c1.abort();
+    await assert.rejects(within(p1, 1_500), /中止/);
+    assert.ok(await until(() => !pidAlive(pid1), 4_000), "启动中 abort 也必须回收进程组");
+    // 传入时已 abort 的 signal：不启动任何进程直接拒绝
+    const already = new AbortController();
+    already.abort();
+    await assert.rejects(cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: silent.executablePath, signal: already.signal }), /中止/);
+
+    // 2) /json/list 迟迟不回：取 WS 地址阶段 abort
+    const slow = createFakeDevtools({ delayListMs: 10_000 });
+    slow.state.port = await listenRaw(slow.server);
+    try {
+      const noisy = writeFakeChromium(dir, { devtoolsPort: slow.state.port });
+      const c2 = new AbortController();
+      const p2 = cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: noisy.executablePath, signal: c2.signal });
+      const pid2 = await readPid(noisy.pidFile);
+      await sleep(50);
+      c2.abort();
+      await assert.rejects(within(p2, 1_500), /中止/, "取 /json/list 阻塞中 abort 也必须立即拒绝");
+      assert.ok(await until(() => !pidAlive(pid2), 4_000));
+    } finally {
+      slow.server.closeAllConnections?.();
+      slow.server.close();
+    }
+
+    // 3) 无视 SIGTERM 的假 Chromium：拒绝不被宽限期拖慢，宽限期后 SIGKILL 升级仍不残留
+    const fake = createFakeDevtools();
+    fake.state.port = await listenRaw(fake.server);
+    try {
+      const stubborn = writeFakeChromium(dir, { devtoolsPort: fake.state.port, ignoreSigterm: true });
+      const c3 = new AbortController();
+      const p3 = cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: stubborn.executablePath, signal: c3.signal });
+      assert.ok(await until(() => fake.state.upgraded >= 1));
+      const pid3 = await readPid(stubborn.pidFile);
+      c3.abort();
+      await assert.rejects(within(p3, 1_500), /中止/, "拒绝不被 SIGKILL 宽限期拖慢");
+      assert.ok(await until(() => !pidAlive(pid3), 6_000), "宽限期后 SIGKILL 必须收掉顽固进程");
+    } finally {
+      for (const s of fake.state.sockets) s.destroy();
+      fake.server.closeAllConnections?.();
+      fake.server.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cdp: maxTimeoutMs 到点关 WS 使挂起的 CDP 命令失败（硬超时不依赖调用方 signal）", async () => {
+  const cdp = await import("../renderer-server/cdp.mjs");
+  const fake = createFakeDevtools();
+  fake.state.port = await listenRaw(fake.server);
+  const dir = mkdtempSync(join(tmpdir(), "renderer-timeout-"));
+  try {
+    const bin = writeFakeChromium(dir, { devtoolsPort: fake.state.port });
+    const pending = cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: bin.executablePath, maxTimeoutMs: 200 });
+    assert.ok(await until(() => fake.state.upgraded >= 1));
+    const pid = await readPid(bin.pidFile);
+    await assert.rejects(within(pending, 3_000), /CDP 连接已关闭|中止/, "maxTimeoutMs 到点必须让挂起命令失败");
+    assert.ok(await until(() => !pidAlive(pid), 4_000));
+  } finally {
+    for (const s of fake.state.sockets) s.destroy();
+    fake.server.closeAllConnections?.();
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ─── 客户端断开：排队中出队跳过、运行中 abort 在途 Chromium，绝不拉起空跑 ───
+
+test("server: 排队中的请求客户端断开 → 出队跳过；槽位释放后不拉起渲染，后续请求照常（槽位不泄漏）", async () => {
+  let rendered = 0;
+  let release: (() => void) | undefined;
+  let enteredFirst: (() => void) | undefined;
+  const firstEntered = new Promise<void>((resolve) => { enteredFirst = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const server = createRendererServer({
+    token: "secret-tok",
+    maxQueue: 2,
+    renderHtmlToPng: async () => {
+      rendered += 1;
+      enteredFirst?.();
+      await gate;
+      return { png: PNG_1X1, truncated: false };
+    },
+  });
+  const base = await listen(server);
+  try {
+    const headers = { authorization: "Bearer secret-tok" };
+    const p1 = postJson(`${base}/render/qq-messages`, basePayload(), headers);
+    await firstEntered;
+    // p2 进入排队后客户端立刻断开（fetch abort → socket destroy → 服务端 res 'close' 且未 writableEnded）
+    const c2 = new AbortController();
+    const p2 = fetch(`${base}/render/qq-messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(basePayload()),
+      signal: c2.signal,
+    }).catch((err: Error) => err);
+    await sleep(40);
+    c2.abort();
+    await p2;
+    await sleep(40);
+    release!();
+    const r1 = await p1;
+    assert.equal(r1.status, 200);
+    await sleep(80);
+    assert.equal(rendered, 1, "排队中断开的请求不得在槽位释放后拉起渲染");
+    // 槽位未被泄漏：新请求立即得到渲染
+    const p3 = await postJson(`${base}/render/qq-messages`, basePayload(), headers);
+    assert.equal(p3.status, 200);
+    assert.equal(rendered, 2);
+  } finally {
+    release?.();
+    closeServer(server);
+  }
+});
+
+test("server: 运行中客户端断开 → 立即 abort 在途渲染的 signal（不等超时），渲染器收到 abort 后退出", async () => {
+  let seenSignal: AbortSignal | undefined;
+  let started: (() => void) | undefined;
+  const startedP = new Promise<void>((resolve) => { started = resolve; });
+  let settled = 0;
+  const server = createRendererServer({
+    token: "secret-tok",
+    renderTimeoutMs: 60_000,
+    renderHtmlToPng: (_html, opts) =>
+      new Promise((_resolve, reject) => {
+        seenSignal = opts.signal;
+        started?.();
+        opts.signal?.addEventListener("abort", () => { settled += 1; reject(new Error("aborted by client disconnect")); });
+      }),
+  });
+  const base = await listen(server);
+  try {
+    // 裸 http 请求：渲染开始后 destroy socket，复现客户端中途断连
+    const ac = new AbortController();
+    const req = request(`${base}/render/qq-messages`, { method: "POST", headers: { authorization: "Bearer secret-tok", "content-type": "application/json" }, signal: ac.signal });
+    const done = new Promise<void>((resolve) => {
+      req.on("error", () => resolve());
+      req.on("response", () => resolve());
+      req.on("close", () => resolve());
+    });
+    req.end(JSON.stringify(basePayload()));
+    await startedP;
+    assert.ok(seenSignal && !seenSignal.aborted, "渲染开始时 signal 尚未 abort");
+    ac.abort();
+    req.destroy();
+    await done;
+    assert.ok(await until(() => seenSignal?.aborted === true, 2_000), "客户端断开必须立即 abort 在途渲染，而不是等 60s 超时");
+    await until(() => settled === 1, 1_000);
+    assert.equal(settled, 1, "渲染器观察到 abort 并退出");
+  } finally {
+    closeServer(server);
   }
 });

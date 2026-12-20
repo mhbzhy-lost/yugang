@@ -31,7 +31,6 @@ import { loadToolSurface } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 import { createQqScreenshotService, resetScreenshotInFlightForTest, type RenderQqScreenshot, type ScreenshotOneBot } from "../src/screenshot/index.ts";
-import { ScreenshotRenderError } from "../src/screenshot/client.ts";
 import { createScreenshotServiceFromEnv, type ScreenshotServiceHostDeps } from "../src/app/screenshot-wiring.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -351,22 +350,18 @@ test("B. 主鱼在 QQ 群调用 screenshot_messages 拿到 ref，随后 say_medi
 
 // ─── C. 宿主按 RENDERER_URL 构造服务（fail-closed） ───
 
-test("C. createScreenshotServiceFromEnv：RENDERER_URL 未配置 / 空白即 undefined；URL 与 token 去空白透传（缺 token 被 401 拒绝）；maxMessages 懒取值热配置", async (t) => {
+test("C. createScreenshotServiceFromEnv：RENDERER_URL 或 RENDERER_TOKEN 任一未配置即 undefined（缺令牌按未配置收敛，绝不半配置启动）；URL 与 token 去空白透传；maxMessages 懒取值热配置", async (t) => {
   const rig = await makeRig(t);
   const deps = rig.hostDeps(() => 12);
 
   assert.equal(createScreenshotServiceFromEnv({}, deps), undefined);
   assert.equal(createScreenshotServiceFromEnv({ RENDERER_URL: "" }, deps), undefined);
   assert.equal(createScreenshotServiceFromEnv({ RENDERER_URL: "   \t ", RENDERER_TOKEN: "x" }, deps), undefined, "有 token 没 URL 同样不构造");
-
-  // 缺 token：渲染端 fail-closed 401 → 稳定错误码（不外泄上游正文）
-  const noToken = createScreenshotServiceFromEnv({ RENDERER_URL: rig.url }, deps);
-  assert.equal(typeof noToken, "function");
-  await assert.rejects(
-    noToken!({ groupId: "100", count: 2, theme: "light" }),
-    (err: unknown) => err instanceof ScreenshotRenderError && err.code === "screenshot_renderer_unauthorized",
-  );
-  assert.equal(rig.rendered.length, 0, "401 在渲染之前，Chromium 桩不得被调用");
+  // 缺 token：按未配置收敛——不构造服务（screenshot_messages 不注册、/截图 回 cmd_screenshot_unconfigured），而不是构造后每次 401
+  assert.equal(createScreenshotServiceFromEnv({ RENDERER_URL: rig.url }, deps), undefined, "有 URL 没 token 不构造");
+  assert.equal(createScreenshotServiceFromEnv({ RENDERER_URL: rig.url, RENDERER_TOKEN: "   " }, deps), undefined, "token 全空白视同未配置");
+  assert.equal(rig.rendered.length, 0, "未构造服务自然零渲染");
+  assert.match(read("src/app/screenshot-wiring.ts"), /if\s*\(!rendererUrl\s*\|\|\s*!rendererToken\)\s*return undefined/, "缺 URL 或缺 token 必须统一返回 undefined");
 
   // URL / token 去空白后透传：Bearer 鉴权通过；maxMessages 每次现读（热配置）
   let limit = 3;

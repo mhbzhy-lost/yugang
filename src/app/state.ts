@@ -524,8 +524,8 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
 });
 
 // ── QQ 消息截图（2026-12-19 Phase 2）：无网渲染 sidecar（yugang-renderer）客户端 ──
-// 按 .env 的 RENDERER_URL / RENDERER_TOKEN 构造；未配置 URL 即 undefined（/截图 回未配置提示、screenshot_messages 不注册，
-// 绝不半配置启动）。同一个实例同时注入机械 /截图（pipeline → createCommandHandler）与主鱼 screenshot_messages（openFish），
+// 按 .env 的 RENDERER_URL / RENDERER_TOKEN 构造；URL 或 TOKEN 任一未配置即 undefined（/截图 回未配置提示、screenshot_messages 不注册，
+// 绝不半配置启动；渲染端缺令牌时只健康检查、渲染请求一律 401，宿主不得在缺令牌时构造服务白跑）。同一个实例同时注入机械 /截图（pipeline → createCommandHandler）与主鱼 screenshot_messages（openFish），
 // 群级单飞锁在 src/screenshot 模块级共享；maxMessages 每次截图现读热配置（/截图 的条数封顶就靠它）。
 export const qqScreenshotService: RenderQqScreenshot | undefined = createScreenshotServiceFromEnv(process.env, {
   onebot,

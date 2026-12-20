@@ -42,8 +42,9 @@ const SENDER_ROLES = new Set(["owner", "admin", "member"]);
 const COLOR_RE = /^#[0-9a-f]{6}$/i;
 
 /**
- * QQ 小表情 id → 名称精简表（NapCat `face` 段 `id` 即 QQ 表情 ID）。
- * 只收录群聊高频的少量条目；未收录的 id 回退为 `[表情#id]`。
+ * QQ 小表情 id → 名称精简表（NapCat `face` 段 `id` 即 QQ 表情 ID；与宿主 `src/screenshot/faces.ts` 的 QQ_FACE_NAMES 逐条一致，
+ * 由 test/screenshot-host.test.ts 双向守卫）。只收录群聊高频的少量条目；未收录的 id 回退为 `[表情#id]`。
+ * 已按腾讯官方机器人 Emoji 表与跨端实测表校对：60 咖啡 / 63 玫瑰 / 109 左亲亲 / 111 可怜 / 123 NO / 124 OK。
  */
 export const QQ_FACE_LABELS = Object.freeze({
   "4": "得意",
@@ -88,8 +89,8 @@ export const QQ_FACE_LABELS = Object.freeze({
   "104": "哈欠",
   "105": "鄙视",
   "106": "委屈",
-  "109": "快哭了",
-  "111": "阴险",
+  "109": "左亲亲",
+  "111": "可怜",
   "118": "抱拳",
   "121": "差劲",
   "122": "爱你",
@@ -330,10 +331,19 @@ function fallbackHue(userId) {
   return h % 360;
 }
 
-function firstGlyph(name) {
-  // 取首个非空白字符（兼容 emoji 代理对）
-  const ch = String(name).trim().charAt(0);
-  return ch || "?";
+const graphemeSegmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh", { granularity: "grapheme" }) : undefined;
+
+/**
+ * 首个完整字素簇（头像占位用）：Emoji 代理对、ZWJ 组合、区域指示符等都不被切成半个码点；无 Intl.Segmenter 时退回首个码点。
+ * 全空白 / 空串给 `?`。
+ */
+export function firstGlyph(name) {
+  const trimmed = String(name ?? "").trim();
+  if (!trimmed) return "?";
+  if (graphemeSegmenter) {
+    for (const { segment } of graphemeSegmenter.segment(trimmed)) return segment || "?";
+  }
+  return Array.from(trimmed)[0] ?? "?";
 }
 
 function renderAvatar(msg) {
@@ -369,8 +379,13 @@ function renderSegment(seg) {
       return `<span class="mface">${escapeHtml(seg.label ?? "[商城表情]")}</span>`;
     case "image":
       return `<span class="bubble-image"><img src="${seg.dataUrl}" alt="${escapeHtml(seg.summary ?? "图片")}"></span>`;
-    case "reply":
-      return `<div class="quote"><span class="quote-name">${escapeHtml(seg.senderName ?? "")}</span>：${escapeHtml(seg.text)}</div>`;
+    case "reply": {
+      // 只有拿到被引用者名字才输出「名字：」，否则直接给引用文本（占位 [引用消息] 不带悬空前导冒号）
+      const senderName = String(seg.senderName ?? "").trim();
+      return senderName
+        ? `<div class="quote"><span class="quote-name">${escapeHtml(senderName)}</span>：${escapeHtml(seg.text)}</div>`
+        : `<div class="quote">${escapeHtml(seg.text)}</div>`;
+    }
     case "record":
       return `<span class="bubble-record"><span class="record-icon"></span>语音 ${Math.round(seg.duration)}"</span>`;
     case "video":
@@ -458,7 +473,7 @@ body{width:${TEMPLATE_WIDTH_CSS}px;padding:12px 14px 16px;word-break:break-word;
 .likes{margin-top:5px;display:flex;flex-wrap:wrap;gap:6px}
 .like-pill{display:inline-flex;align-items:center;gap:3px;background:var(--pill);border:1px solid var(--pill-border);border-radius:999px;padding:1px 7px;font-size:12px;line-height:16px}
 .like-emoji{font-size:12px}
-.truncated-tip{margin-top:6px;padding:7px 10px;border-radius:6px;background:var(--card);color:var(--sub);font-size:12px;text-align:center}
+.truncated-tip{position:fixed;left:0;right:0;bottom:0;z-index:999;margin:0 14px 10px;padding:7px 10px;border-radius:6px;background:var(--card);color:var(--sub);font-size:12px;text-align:center}
 `;
 
 /**

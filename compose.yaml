@@ -179,7 +179,9 @@ services:
   renderer:
     # 无网渲染 sidecar `yugang-renderer`（QQ 单/多消息高保真截图，原生 Chromium CDP，零 npm 依赖，rootfs 只读）。
     # 仅接入 internal: true 的 sandbox-net（彻底断外网），绝不接入 default，零宿主卷、零 named volume、不发布端口。
-    # init: true 负责回收 Chromium 子进程（cdp.mjs 以独立进程组启动并 kill(-pid) 双保险）。
+    # init: true 负责回收 Chromium 子进程（cdp.mjs 以独立进程组启动，SIGTERM → 宽限 → SIGKILL 整组回收双保险）。
+    # 未配 RENDERER_TOKEN 时渲染器照常监听并通过 healthcheck（/health 回 authConfigured:false），渲染请求一律 401；
+    # 鱼侧按「未配置」收敛（不构造截图服务），不会再因缺令牌进入重启循环。
     build:
       context: .
       dockerfile: docker/Dockerfile.renderer
