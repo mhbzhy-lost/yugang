@@ -35,11 +35,10 @@
  * 起始网址交给普通 browser（或用 search 搜到 EH 页）——所以 task 里的 EH 域名链接（extractLinks 抽取）与 urls 同等对待：
  * 显式 general 或未自动识别到 EH 模式时一律 research_eh_mode_required，要求显式 mode: "eh" 且把合法画廊 / 阅读页链接放进 urls。
  */
-import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
-import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
-import { parseChatAddress } from "../../channel/address.ts";
+import type { AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import type { FishModelConfig } from "../../model/config.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { validateBrowserUrl } from "../../browser/ssrf.ts";
@@ -49,6 +48,7 @@ import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { BiliSearchPoolAccess } from "../../tools/bili_search/tool.ts";
 import { VideoPoolDoc, videoPoolKeyOf, type VideoPoolState } from "../../external/video-pool.ts";
 import type { SubagentModelRef } from "../types.ts";
+import { enqueueOrMapError, loadDispatchBoilerplate, logSubagentCrash, readCurrentRound, resolveDispatchChatKey } from "../dispatch-common.ts";
 import {
   EH_DISPATCH_TASK_MAX,
   canonicalEhUrl,
@@ -76,7 +76,6 @@ export const RESEARCH_DISPATCH_URLS_MAX = 5;
 export const RESEARCH_DISPATCH_JOB_TIMEOUT_MS = RESEARCH_SUBAGENT_TIMEOUT_MS + 60_000;
 /** 在途简述截断上限（协调器登记时还会再清洗到 60 码点）。 */
 const BRIEF_MAX = 200;
-const CRASH_TEXT_MAX = 200;
 /** 兜底失败回注的清洗上限（与 runResearchSubagent 的失败摘要同款）。 */
 const CRASH_SUMMARY_MAX = 500;
 /** chatKey 解析不出合法会话地址时的同步回执 key（文案表暂无此键则回落内联文案，绝不裸吐 key 给模型）。 */
@@ -203,16 +202,12 @@ export async function snapshotBiliPoolOf(read: () => Promise<unknown>): Promise<
 }
 
 export function createDispatchResearchTool(manifest: ToolManifest, deps: DispatchResearchDeps): ToolRegistration | undefined {
-  const coordinator = deps.asyncJobCoordinator;
-  if (!coordinator) return undefined;
-  // 装配包在工厂期读一次（缺文件 / 空文件 / Schema 不合法直接抛错拒启，与 loadPrompts 同口径）；
+  // 协调器缺失不注册；装配包在工厂期读一次（缺文件 / 空文件 / Schema 不合法直接抛错拒启，与 loadPrompts 同口径）
+  const boilerplate = loadDispatchBoilerplate(manifest, deps, RESEARCH_SUBAGENT_KIND);
+  if (!boilerplate) return undefined;
+  const { coordinator, bundle, say } = boilerplate;
   // EH 装配包同样工厂期加载并就绪（agents/eh 缺文件同样拒启，不能等模型用到才发现）
-  const agentsRoot = deps.agentsRoot ?? AGENTS_ROOT;
-  const bundle = loadAgentBundle(agentsRoot, RESEARCH_SUBAGENT_KIND);
-  const ehBundle: AgentBundle = loadAgentBundle(agentsRoot, "eh");
-  const messages = deps.prompts.messages;
-  const say = (key: string, vars: Record<string, string> = {}): string =>
-    renderTemplate(manifest.messages[key] ?? messages[key] ?? key, vars);
+  const ehBundle: AgentBundle = loadAgentBundle(deps.agentsRoot ?? AGENTS_ROOT, "eh");
   const eh = ehDispatchDepsOf(deps, manifest);
 
   return defineTool({
@@ -273,8 +268,7 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
       }
 
       // 2. 轮次：拿不到 round 就无法引用原请求回注，不派单
-      const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
-      const round = live?.run?.inputs?.[0];
+      const round = await readCurrentRound(api, api.conversationId, context);
       if (round === undefined) throw new Error(say("research_dispatch_round_missing"));
 
       // 3. 通道：至少一条调研腿可用（slang_lookup 只读热梗百科也是一条腿：无搜索凭据、无浏览器时仍能受理派单，审查修复 F-ce074d511a1d）
@@ -290,9 +284,7 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
       //    会话归属必须解析出合法三段式 chatKey（platform:kind:id）：sessionScope 与 chatKeyOf 都给不出
       //    （未登记会话 / 宿主未注入 / 吐回裸 conversationId）一律 fail-closed 拒单，绝不回退裸 conversationId（回注会新建幽灵群会话）
       const scope = deps.sessionScopeOf?.(convKey);
-      const chatKey = [scope?.chatKey, deps.chatKeyOf?.(convKey)].find(
-        (raw): raw is string => typeof raw === "string" && parseChatAddress(raw) !== undefined,
-      );
+      const chatKey = resolveDispatchChatKey(deps, convKey, { preferScope: true });
       if (chatKey === undefined) {
         const text = say(CHAT_UNKNOWN_KEY);
         throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
@@ -316,22 +308,17 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
 
       // 6. 并发槽：同群同 kind 单飞；停机后拒绝
       const trigger = deps.triggerOf?.(round);
-      let handle: ReturnType<typeof coordinator.enqueue>;
-      try {
-        handle = coordinator.enqueue({
-          chatKey: snapshot.chatKey,
-          kind: RESEARCH_SUBAGENT_KIND,
-          brief: task.slice(0, BRIEF_MAX),
-          ...(trigger?.messageId !== undefined ? { originMsgId: trigger.messageId } : {}),
-          timeoutMs: RESEARCH_DISPATCH_JOB_TIMEOUT_MS,
-        });
-      } catch (error) {
-        if (error instanceof AsyncJobBusyError) {
-          throw new Error(say(error.reason === "slot_busy" ? "research_dispatch_inflight" : "research_dispatch_group_busy"));
-        }
-        if (error instanceof AsyncJobsStoppedError) throw new Error(say("research_dispatch_stopped"));
-        throw error;
-      }
+      const handle = enqueueOrMapError(coordinator, {
+        chatKey: snapshot.chatKey,
+        kind: RESEARCH_SUBAGENT_KIND,
+        brief: task.slice(0, BRIEF_MAX),
+        ...(trigger?.messageId !== undefined ? { originMsgId: trigger.messageId } : {}),
+        timeoutMs: RESEARCH_DISPATCH_JOB_TIMEOUT_MS,
+      }, {
+        inflight: () => say("research_dispatch_inflight"),
+        groupBusy: () => say("research_dispatch_group_busy"),
+        stopped: () => say("research_dispatch_stopped"),
+      });
       const jobId = handle.jobId;
       const models = deps.models;
       const circuit = deps.modelCircuit;
@@ -383,7 +370,7 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
           }
         }
       })().catch((error: unknown) => {
-        console.error(`[fish] research subagent job crashed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], CRASH_TEXT_MAX)}`);
+        logSubagentCrash("research", error);
       });
 
       return { output: [{ type: "text", text: say("research_dispatch_accepted") }] };
