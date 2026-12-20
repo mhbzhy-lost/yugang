@@ -211,11 +211,17 @@ export function createRendererServer(opts = {}) {
       };
       res.on("close", onClientClose);
       await slot.promise;
-      // 被取消（排队中断开 / 服务关闭）或客户端已不在：绝不拉起 Chromium 空跑；此时尚未持有槽位，无需归还。
+      // 排队期间被取消（客户端断开 / 服务关闭）：从未持有槽位，绝不归还也绝不拉起 Chromium。
+      if (slot.cancelled()) {
+        res.off("close", onClientClose);
+        return;
+      }
+      // 已拿到槽位（同步获取或被 releaseSlot 授予），但客户端在唤醒窗口内断开：必须立即归还槽位再退出，防单飞死锁。
       // 注意不用 req.destroyed 判定：IncomingMessage 在 body 读完（'end'）后即 autoDestroy → destroyed 恒为 true，与客户端是否在线无关；
       // 客户端断开由 res 'close'（排队中 cancel）与 res.destroyed（运行中）可靠反映。
-      if (slot.cancelled() || res.destroyed || res.writableEnded) {
+      if (res.destroyed || res.writableEnded) {
         res.off("close", onClientClose);
+        releaseSlot();
         return;
       }
       // 渲染期间继续监听：客户端中途断开立即 abort 在途 Chromium（finally 里统一摘监听）
