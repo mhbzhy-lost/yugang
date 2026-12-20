@@ -11,7 +11,6 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
@@ -40,6 +39,13 @@ import {
   renderOpenQuotedText,
   type OpenMessage,
 } from "../qq/round-input.ts";
+import {
+  dbHasTables,
+  openFishDbReadOnly,
+  queryAllConversationDocs,
+  queryConversationDoc,
+  querySessionDocs,
+} from "../records/fish-db-readonly.ts";
 import {
   ChatsDoc,
   GroupProfileDoc,
@@ -1109,38 +1115,6 @@ function sha256Short(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
 }
 
-function dbHasTables(db: DatabaseSync, tableNames: readonly string[]): boolean {
-  const rows = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-    .all() as { name: string }[];
-  const existing = new Set(rows.map((r) => r.name));
-  return tableNames.every((t) => existing.has(t));
-}
-
-function querySessionDocsFromDb(
-  db: DatabaseSync,
-  kind: string,
-  family: number,
-): { key: string | null; value: unknown }[] {
-  const rows = db
-    .prepare(
-      `SELECT d.key_value AS key_value, r.content AS content
-       FROM documents d
-       JOIN document_revisions r
-         ON r.document_id = d.id AND r.kind = 'base'
-         AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
-                      WHERE r2.document_id = d.id AND r2.kind = 'base')
-       WHERE d.kind = ? AND d.scope_kind = 'session' AND d.owner_id = 0
-         AND d.family = ? AND d.retired_at IS NULL
-       ORDER BY d.id`,
-    )
-    .all(JSON.stringify(kind), family) as { key_value: string | null; content: string }[];
-  return rows.map((row) => ({
-    key: row.key_value === null ? null : (JSON.parse(row.key_value) as string),
-    value: JSON.parse(row.content),
-  }));
-}
-
 function reverseChatsMapping(
   chats: ChatsState | undefined,
 ): Map<number, { mappingKey: string; chatKey: string; persona: string }> {
@@ -1183,7 +1157,7 @@ export function readDbInspectFixtures(
     };
   }
 
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = openFishDbReadOnly(dbPath);
   try {
     if (!dbHasTables(db, ["documents", "document_revisions"])) {
       warnings.push(`数据库缺少 pi-durable 文档表：${dbPath}`);
@@ -1197,7 +1171,7 @@ export function readDbInspectFixtures(
       };
     }
 
-    const chatsRows = querySessionDocsFromDb(db, "fish.chats", 0);
+    const chatsRows = querySessionDocs(db, "fish.chats", 0);
     const chats = chatsRows[0]?.value as ChatsState | undefined;
     const persona = personaOverride ?? (chatKey ? chats?.personas?.[chatKey] : undefined) ?? DEFAULT_PERSONA;
     const mappingKey = chatKey
@@ -1212,10 +1186,10 @@ export function readDbInspectFixtures(
           ? chats?.chats?.[mappingKey]
           : undefined;
 
-    const pubRows = querySessionDocsFromDb(db, "fish.memory", 1);
+    const pubRows = querySessionDocs(db, "fish.memory", 1);
     const memoryPublic = pubRows.find((r) => r.key === persona)?.value as MemoryState | undefined;
 
-    const privRows = querySessionDocsFromDb(db, "fish.memory.private", 1);
+    const privRows = querySessionDocs(db, "fish.memory.private", 1);
     const privKey = chatKey ? privateMemoryKeyOf(persona, chatKey) : "";
     const memoryPrivate = privKey
       ? (privRows.find((r) => r.key === privKey)?.value as MemoryState | undefined)
@@ -1228,66 +1202,46 @@ export function readDbInspectFixtures(
     let agentExtensions: string[] | undefined;
 
     if (typeof conversationId === "number") {
-      const convDocStmt = db.prepare(
-        `SELECT r.content AS content
-         FROM documents d
-         JOIN document_revisions r
-           ON r.document_id = d.id AND r.kind = 'base'
-           AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
-                        WHERE r2.document_id = d.id AND r2.kind = 'base')
-         WHERE d.kind = ? AND d.scope_kind = 'conversation' AND d.owner_id = ?
-           AND d.family = 0 AND d.retired_at IS NULL
-         ORDER BY d.id DESC
-         LIMIT 1`,
-      );
-      const watchRow = convDocStmt.get(JSON.stringify("fish.watch"), conversationId) as
-        | { content: string }
-        | undefined;
-      if (watchRow) {
-        const parsed = JSON.parse(watchRow.content) as { people?: WatchedPerson[] };
-        watched = parsed.people ?? [];
+      const watchDoc = queryConversationDoc(db, "fish.watch", conversationId) as { people?: WatchedPerson[] } | undefined;
+      if (watchDoc) {
+        watched = watchDoc.people ?? [];
       }
-      const profileRow = convDocStmt.get(JSON.stringify("fish.group.profile"), conversationId) as
-        | { content: string }
+      const profileDoc = queryConversationDoc(db, "fish.group.profile", conversationId) as
+        | { text?: string }
         | undefined;
-      if (profileRow) {
-        const parsed = JSON.parse(profileRow.content) as { text?: string };
-        if (parsed.text) groupProfileText = parsed.text;
-      }
-      const snapRow = convDocStmt.get(JSON.stringify("fish.memory.snapshot"), conversationId) as
-        | { content: string }
+      if (profileDoc?.text) groupProfileText = profileDoc.text;
+      const snapDoc = queryConversationDoc(db, "fish.memory.snapshot", conversationId) as
+        | {
+            schema?: unknown;
+            text?: unknown;
+            sourceUpdatedAt?: unknown;
+            refreshedAt?: unknown;
+          }
         | undefined;
-      if (snapRow) {
-        const parsed = JSON.parse(snapRow.content) as {
-          schema?: unknown;
-          text?: unknown;
-          sourceUpdatedAt?: unknown;
-          refreshedAt?: unknown;
-        };
+      if (snapDoc) {
         memorySnapshot = {
-          schema: typeof parsed.schema === "number" ? parsed.schema : 0,
-          text: typeof parsed.text === "string" ? parsed.text : "",
-          ...(typeof parsed.sourceUpdatedAt === "number" ? { sourceUpdatedAt: parsed.sourceUpdatedAt } : {}),
-          ...(typeof parsed.refreshedAt === "number" ? { refreshedAt: parsed.refreshedAt } : {}),
+          schema: typeof snapDoc.schema === "number" ? snapDoc.schema : 0,
+          text: typeof snapDoc.text === "string" ? snapDoc.text : "",
+          ...(typeof snapDoc.sourceUpdatedAt === "number" ? { sourceUpdatedAt: snapDoc.sourceUpdatedAt } : {}),
+          ...(typeof snapDoc.refreshedAt === "number" ? { refreshedAt: snapDoc.refreshedAt } : {}),
         };
       }
-      const agentRow = convDocStmt.get(JSON.stringify("pi.agent"), conversationId) as
-        | { content: string }
+      const agentDoc = queryConversationDoc(db, "pi.agent", conversationId) as
+        | {
+            model?: { provider?: unknown; modelId?: unknown };
+            extensions?: unknown;
+          }
         | undefined;
-      if (agentRow) {
-        const parsed = JSON.parse(agentRow.content) as {
-          model?: { provider?: unknown; modelId?: unknown };
-          extensions?: unknown;
-        };
+      if (agentDoc) {
         if (
-          parsed.model &&
-          typeof parsed.model.provider === "string" &&
-          typeof parsed.model.modelId === "string"
+          agentDoc.model &&
+          typeof agentDoc.model.provider === "string" &&
+          typeof agentDoc.model.modelId === "string"
         ) {
-          agentModel = { provider: parsed.model.provider, modelId: parsed.model.modelId };
+          agentModel = { provider: agentDoc.model.provider, modelId: agentDoc.model.modelId };
         }
-        if (Array.isArray(parsed.extensions)) {
-          agentExtensions = parsed.extensions.filter((x): x is string => typeof x === "string");
+        if (Array.isArray(agentDoc.extensions)) {
+          agentExtensions = agentDoc.extensions.filter((x): x is string => typeof x === "string");
         }
       }
     } else if (mappingKey) {
@@ -1325,14 +1279,14 @@ export function listDbConversations(dbPath: string): DbConversationListResult {
     return { found: false, dbPath, conversations: [], warnings };
   }
 
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = openFishDbReadOnly(dbPath);
   try {
     if (!dbHasTables(db, ["conversations", "entries", "documents", "document_revisions"])) {
       warnings.push(`数据库缺少 pi-durable 核心表：${dbPath}`);
       return { found: true, dbPath, conversations: [], warnings };
     }
 
-    const chatsRows = querySessionDocsFromDb(db, "fish.chats", 0);
+    const chatsRows = querySessionDocs(db, "fish.chats", 0);
     const chats = chatsRows[0]?.value as ChatsState | undefined;
     const chatByConvId = reverseChatsMapping(chats);
 
@@ -1376,29 +1330,17 @@ export function listDbConversations(dbPath: string): DbConversationListResult {
       });
     }
 
-    const agentRows = db
-      .prepare(
-        `SELECT d.owner_id AS owner_id, r.content AS content
-         FROM documents d
-         JOIN document_revisions r
-           ON r.document_id = d.id AND r.kind = 'base'
-           AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
-                        WHERE r2.document_id = d.id AND r2.kind = 'base')
-         WHERE d.kind = ? AND d.scope_kind = 'conversation'
-           AND d.family = 0 AND d.retired_at IS NULL
-         ORDER BY d.id ASC`,
-      )
-      .all(JSON.stringify("pi.agent")) as { owner_id: number; content: string }[];
+    const agentRows = queryAllConversationDocs(db, "pi.agent");
 
     const agentModelByConvId = new Map<number, { provider: string; modelId: string }>();
     for (const row of agentRows) {
-      const parsed = JSON.parse(row.content) as { model?: { provider?: unknown; modelId?: unknown } };
+      const parsed = row.value as { model?: { provider?: unknown; modelId?: unknown } };
       if (
         parsed.model &&
         typeof parsed.model.provider === "string" &&
         typeof parsed.model.modelId === "string"
       ) {
-        agentModelByConvId.set(row.owner_id, {
+        agentModelByConvId.set(row.ownerId, {
           provider: parsed.model.provider,
           modelId: parsed.model.modelId,
         });
@@ -1617,7 +1559,7 @@ export function extractDurablePromptFromDb(
     };
   }
 
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = openFishDbReadOnly(dbPath);
   try {
     if (!dbHasTables(db, ["conversations", "entries", "documents", "document_revisions"])) {
       warnings.push(`数据库缺少 pi-durable 核心表：${dbPath}`);
@@ -1632,7 +1574,7 @@ export function extractDurablePromptFromDb(
       };
     }
 
-    const chatsRows = querySessionDocsFromDb(db, "fish.chats", 0);
+    const chatsRows = querySessionDocs(db, "fish.chats", 0);
     const chats = chatsRows[0]?.value as ChatsState | undefined;
     const chatByConvId = reverseChatsMapping(chats);
 

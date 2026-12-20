@@ -39,13 +39,14 @@ import { DATA_HOME as HOME, MEMORY_VECTORS_PATH, PROMPT_ROOT } from "../src/path
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession, type Session } from "@earendil-works/pi-durable";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { loadFishModels } from "../src/model/config.ts";
 import { createFishModels } from "../src/model/models.ts";
+import { encodeIndexedText, openFishDbReadOnly, querySessionDocs } from "../src/records/fish-db-readonly.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { isPrivateChatKey } from "../src/channel/address.ts";
 import { DEFAULT_PERSONA_KEY, memoryKeyOf, privateMemoryKeyOf } from "../src/memory/scope.ts";
@@ -196,29 +197,16 @@ if (writeMode) {
 
 /** 只读查看：审批写操作之外的一切都走这条通道。 */
 function readDb(): DatabaseSync {
-  return new DatabaseSync(DB_PATH, { readOnly: true });
+  return openFishDbReadOnly(DB_PATH);
 }
 
 /**
- * session 级文档的当前值：documents 表的最新 incarnation join 最新 base 版本。
- * kind / key_value 都是 JSON 编码存储（encodeIndexedString），session 的 owner 是 0；
- * checkpointWhen 恒真，最新 base 就是完整值，不需要回放 delta。
+ * session 级文档的当前值：复用共享只读层 `querySessionDocs`（最新 incarnation 的最新 base 版本；
+ * pi-durable 的 kind / key_value 都是 JSON 编码的索引字符串，session 的 owner 是 0）。
+ * 本脚本的 key 都是人格名 / chatKey，`NULL` 键（手工库形态）按空串处理。
  */
 function sessionDocs(db: DatabaseSync, kind: string, family: number): { key: string; value: unknown }[] {
-  const rows = db
-    .prepare(
-      `SELECT d.key_value AS key_value, r.content AS content
-       FROM documents d
-       JOIN document_revisions r
-         ON r.document_id = d.id AND r.kind = 'base'
-         AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
-                      WHERE r2.document_id = d.id AND r2.kind = 'base')
-       WHERE d.kind = ? AND d.scope_kind = 'session' AND d.owner_id = 0
-         AND d.family = ? AND d.retired_at IS NULL
-       ORDER BY d.id`,
-    )
-    .all(JSON.stringify(kind), family) as { key_value: string; content: string }[];
-  return rows.map((row) => ({ key: JSON.parse(row.key_value) as string, value: JSON.parse(row.content) }));
+  return querySessionDocs(db, kind, family).map((doc) => ({ key: doc.key ?? "", value: doc.value }));
 }
 
 /** chatKey 形状（scheme:… 前缀）：用来识别旧 chatKey 级 memory key 与剥离映射键后缀。 */
@@ -462,7 +450,7 @@ if (rawDeleteId !== undefined) {
   const legacyKeys = publicMemories.filter((m) => CHAT_KEY_RE.test(m.persona));
   const legacyConversation = db
     .prepare(`SELECT COUNT(*) AS n FROM documents WHERE kind = ? AND scope_kind = 'conversation' AND retired_at IS NULL`)
-    .get(JSON.stringify("fish.memory")) as { n: number };
+    .get(encodeIndexedText("fish.memory")) as { n: number };
   if (legacyKeys.length > 0 || legacyConversation.n > 0) {
     const parts = [
       ...(legacyKeys.length > 0 ? [`${legacyKeys.length} 个 chatKey 级 fish.memory（${legacyKeys.map((m) => m.persona).slice(0, 3).join("、")}${legacyKeys.length > 3 ? " 等" : ""}）`] : []),
