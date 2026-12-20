@@ -751,8 +751,9 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   // 通用场景：开头只留角色定位，不再写「不必等点名 / 没话接就安静看着」的自判引导
   assert.match(group, /^群聊场合：你真实接入在一个 QQ 群里，是普通群友的一员，不是在演舞台剧：顺着当前话题与人格自然接话。\n\n/);
   assert.doesNotMatch(group, /不必等点名才说话|没话接就安静看着|实在没话接就保持沉默/, "scenes/group.md 仍含开拍自判引导（开口与否已由策略中间件把关）");
-  // @ 与身份：引用回复鱼与 @ 同等必答
-  assert.match(group, /@ 与身份：[^\n]*\[这条消息@了你\][^\n]*\[这条消息回复了你\][^\n]*同等必答/);
+  // @ 与身份：@ 必答；[这条消息回复了你] 只陈述事实，不再写「同等必答」
+  assert.match(group, /@ 与身份：[^\n]*\[这条消息@了你\]`? 必须回复[^\n]*\[这条消息回复了你\]/);
+  assert.doesNotMatch(group, /同等必答/, "scenes/group.md 不再把引用回复标为同等必答");
   // 自由活动群：段首锚 + [主动交流机会] + [群聊旁听状态] 提示并存，且不泄露宿主内部概念
   const freeSection = group.split("\n\n").find((p) => p.startsWith("自由活动群：")) ?? "";
   assert.match(freeSection, /1–2 个/);
@@ -774,7 +775,8 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   assert.match(prompts.personas["gemini"]!.scenes?.group ?? "", /压成一两句利落口语/);
   assert.match(prompts.personas["grok"]!.scenes?.group ?? "", /短促口语/);
   assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /大小姐的体面与锋利/);
-  assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /日常反应示范/);
+  assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /利落爽快/);
+  assert.doesNotMatch(prompts.personas["qwen"]!.scenes?.group ?? "", /日常反应示范|三杯下去晚上该数羊了/);
   assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /崩坏3、往世乐土/);
   assert.match(prompts.personas["鲸鱼娘"]!.scenes?.group ?? "", /AI、模型、DeepSeek、画图/);
   // 凯尔希的「沉默是默认」是开口门槛，已迁入 personas/凯尔希/engage.md（只给旁听裁判读，主鱼拼不到）

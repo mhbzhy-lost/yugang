@@ -94,7 +94,7 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 - `scenes/group.md` 的「自由活动群…」段是稳定锚：free 搭话群保留、其余群裁掉（决策 18；原在 runtime，2026-12-13 随拆分迁入）
 - 群聊场景与人格补丁不写「不必每条都回 / 刚说过话就收一收 / 没话接就安静看着 / 沉默是默认 / 琐碎日常可以不理」这类开拍自判套话：开不开口由 `engage.policy`
   中间件在拍前判定，`allow` 时以 `[群聊旁听状态]` 宿主附注拼在当轮 user 尾部（不进 system prompt，compact 剥离、prompt-guard 防伪）；
-  补丁只写口吻篇幅、熟领域、被 `@` 应答风格与攻防底线，`[这条消息回复了你]` 与 `[这条消息@了你]` 同等必答（`test/prompts.test.ts` 守卫）
+  补丁只写口吻篇幅、熟领域、被 `@` 应答风格与攻防底线，`[这条消息@了你]` 必答、`[这条消息回复了你]` 只作事实标签（`test/prompts.test.ts` 守卫）
 - 开口门槛、沉默偏好与熟领域接茬偏置只写在 `personas/<名>/engage.md`（人格独立开口策略，给旁听裁判读，是通用解而不是在裁判那儿堆小群特判）：
   `src/prompt/index.ts` 把它单独加载进 `PromptSet.personaEngages`，只经 `personaEngageOf(prompts, name?)` 读取（未登记人格回退「默认」，
   没有任何 `engage.md` 时为空串）；主鱼任何 system section、开场白与 `prompt:inspect` 渲染结果都不得出现 `engage.md` 的内容——
