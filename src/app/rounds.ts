@@ -184,7 +184,7 @@ export interface RoundEngine {
   compactWithGuard(conv: Conversation, force?: boolean, chatKey?: string): Promise<CompactResult>;
   flushBurst(burst: PendingBurst): Promise<void>;
   submitBrowseOpportunity(chatKey: string, gate: { windowId: string; topic: string }): Promise<void>;
-  submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<void>;
+  submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<"skipped" | void>;
   readonly roundView: BootRoundView;
   /** 统一忙态访问器：本引擎在途提交 > 0 || 换页中 || round-guard 有在途轮（覆盖群聊、非 engage 群与私聊）。 */
   isConversationBusy(convKey: string | number): boolean;
@@ -1190,16 +1190,16 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     return fresh.length === 0 ? undefined : { fresh, policyGuidance: decision.guidance, policyBeatId: decision.beatId };
   }
 
-  async function submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<void> {
+  async function submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<"skipped" | void> {
     const fish = getFish();
-    if (items.length === 0) return;
+    if (items.length === 0) return "skipped";
     const conv = await conversationFor(chatKey);
     const convKey = String(conv.id);
     if (conversationBusy(conv.id)) {
       const held = items.every((item) => collectShard(chatKey, item));
       if (held) console.log(`[鱼缸] ${chatKey} shard 在途退避，并入下一拍`);
       else console.log(`[鱼缸] ${chatKey} shard 退避失败（已关窗），丢弃`);
-      return;
+      return "skipped";
     }
     const preTrack = engageNextOf(chatKey);
     let preRegistered = false;
@@ -1210,11 +1210,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       const seenSeq = seenSeqOf(conv.id);
       const incoming = items.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > seenSeq);
-      if (incoming.length === 0) return;
+      if (incoming.length === 0) return "skipped";
       // 近期快照在 await 前冻结：策略评估与未读补齐只读这一份，之后绝不再读 recent
       const recentSnapshot = (recent.get(chatKey) ?? []).slice();
       const gated = await gateShardBeat(chatKey, convKey, incoming, seenSeq, recentSnapshot);
-      if (gated === undefined) return;
+      if (gated === undefined) return "skipped";
       const { fresh, policyGuidance, policyBeatId } = gated;
       const inline = inlineVisionOn(chatKey);
       const refs: string[] = [];

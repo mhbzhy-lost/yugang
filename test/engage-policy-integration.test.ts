@@ -249,7 +249,8 @@ test("submitShardRound：策略判 skip 不调 submitRound、不推进 seenSeq�
   // 第 1 拍：策略 skip → 不惊动主鱼，seenSeq 不推进，round-guard 预登记照常释放
   h.decisions.push({ action: "skip", mode: "planner", reason: "topic_not_for_me" });
   state.recent.set(CHAT, [recentEntry(1, "甲：周末有人去爬山吗")]);
-  await h.engine.submitShardRound(CHAT, [shardItem(1, "甲：周末有人去爬山吗")]);
+  const firstOutcome = await h.engine.submitShardRound(CHAT, [shardItem(1, "甲：周末有人去爬山吗")]);
+  assert.equal(firstOutcome, "skipped", "策略 skip 必须返回 skipped，供 engage-next 保留静默自主计时");
   assert.equal(h.submissions.length, 0, "skip 拍绝不能调 submitRound");
   assert.equal(h.evaluated.length, 1, "每拍恰好评估一次");
   assert.equal(h.evaluated[0]?.items[0]?.arrivalSeq, 1, "评估入参是本拍增量（已过滤已读水位）");
@@ -272,7 +273,8 @@ test("submitShardRound：策略判 skip 不调 submitRound、不推进 seenSeq�
     h.engine.roundView.onSayCall(subId);
     h.engine.roundView.onSayCall(subId, "周末可以啊，我也去");
   });
-  await h.engine.submitShardRound(CHAT, [shardItem(2, "乙：我也想去，有人一起吗")]);
+  const secondOutcome = await h.engine.submitShardRound(CHAT, [shardItem(2, "乙：我也想去，有人一起吗")]);
+  assert.equal(secondOutcome, undefined, "策略 allow 放行返回 undefined（非 skipped）");
   assert.equal(h.submissions.length, 1, "allow 拍恰好提交一次");
   const content = h.contentOf(0);
   assert.ok(content.includes("周末有人去爬山吗"), "跳拍未读必须补齐进本轮");

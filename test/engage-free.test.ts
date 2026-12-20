@@ -465,13 +465,13 @@ test("高频防连发（无追债）：持续忙 50 分钟后转安静，首次�
   r.stop();
 });
 
-test("顺手重置：非 @ 群消息入队即清零静默计时，该拍提交后再静默满 15 分钟才触发", () => {
+test("顺手重置：非 @ 群消息被放行（onShard 非 skipped）后清零静默计时，该拍提交后再静默满 15 分钟才触发", () => {
   const r = rig({ config: IDLE_4_PER_HOUR, random: () => 0.5 });
   phase(r);
   r.clock.advance(14 * 60_000);
   assert.equal(r.idles.length, 0);
-  r.engage.collectShard(GROUP, shardItem(1)); // 安静 14 分钟时来消息 → 清零
-  r.clock.advance(60_000); // 该拍提交（60s 拍长）
+  r.engage.collectShard(GROUP, shardItem(1)); // 安静 14 分钟时来消息 → 缓冲期暂停累计
+  r.clock.advance(60_000); // 该拍提交（60s 拍长），默认 onShard 返回 void（非 skipped）→ 清零
   assert.equal(r.submits.length, 1, "消息应随下一拍提交");
   assert.equal(r.idles.length, 0);
   r.clock.advance(14 * 60_000); // 提交后再安静 14 分钟
@@ -479,6 +479,93 @@ test("顺手重置：非 @ 群消息入队即清零静默计时，该拍提交�
   r.clock.advance(60_000 + 1_000);
   assert.equal(r.idles.length, 1, "重置后满 15 分钟才触发");
   r.stop();
+});
+
+test("策略 skip 不清零静默计时：同步 / 异步返回 skipped 均保留原累计，评估与缓冲期仅暂停不误触发", async () => {
+  // 1. 同步返回 "skipped"：静默 14 分钟时来消息，缓冲 1 分钟暂停、拍返回 skipped 后只差最后 1 分钟即开门
+  const syncClock = fakeClock(localAt(10));
+  let syncSubmits = 0;
+  let syncIdles = 0;
+  const syncEngage = createEngageNext({
+    groups: () => [GROUP],
+    busy: () => false,
+    onShard: () => {
+      syncSubmits += 1;
+      return "skipped";
+    },
+    onFreeIdle: () => {
+      syncIdles += 1;
+    },
+    config: () => IDLE_4_PER_HOUR,
+    now: syncClock.now,
+    setTimer: syncClock.setTimer,
+    clearTimer: syncClock.clearTimer,
+    tickMs: 1_000,
+    random: () => 0.5,
+  });
+  syncEngage.start();
+  syncClock.advance(1_000); // 建相位（dt=0）
+  syncClock.advance(14 * 60_000); // 已静默 14 分钟（目标 15 分钟）
+  assert.equal(syncIdles, 0);
+  syncEngage.collectShard(GROUP, shardItem(1));
+  syncClock.advance(59_000); // 缓冲期内暂停累计，不得在未读消息待判时误开自主门
+  assert.equal(syncSubmits, 0);
+  assert.equal(syncIdles, 0, "有未读 shard 缓冲时不得提前开自主门");
+  syncClock.advance(1_000); // 60s 拍到期，onShard 返回 "skipped"
+  assert.equal(syncSubmits, 1);
+  assert.equal(syncIdles, 0);
+  syncClock.advance(59_000); // 续计到 14 分 59 秒仍未满 15 分钟
+  assert.equal(syncIdles, 0);
+  syncClock.advance(1_000); // 恰好补足剩下的 1 分钟（总静默 15 分钟）触发
+  assert.equal(syncIdles, 1, "skip 后应从原 14 分钟续计，补满剩余 1 分钟即开自主门");
+  syncEngage.stop();
+
+  // 2. 异步返回 Promise<"skipped">：评估挂起期间暂停累计，resolve("skipped") 后无缝续计；resolve(undefined) 则清零
+  const asyncClock = fakeClock(localAt(10));
+  let asyncIdles = 0;
+  let resolveShard: ((v: "skipped" | void) => void) | undefined;
+  const asyncEngage = createEngageNext({
+    groups: () => [GROUP],
+    busy: () => false,
+    onShard: () => new Promise<"skipped" | void>((resolve) => {
+      resolveShard = resolve;
+    }),
+    onFreeIdle: () => {
+      asyncIdles += 1;
+    },
+    config: () => IDLE_4_PER_HOUR,
+    now: asyncClock.now,
+    setTimer: asyncClock.setTimer,
+    clearTimer: asyncClock.clearTimer,
+    tickMs: 1_000,
+    random: () => 0.5,
+  });
+  asyncEngage.start();
+  asyncClock.advance(1_000); // 建相位
+  asyncClock.advance(14 * 60_000);
+  asyncEngage.collectShard(GROUP, shardItem(1));
+  asyncClock.advance(60_000); // 触发 onShard（Promise 挂起）
+  assert.ok(resolveShard, "onShard 应已触发");
+  asyncClock.advance(5 * 60_000); // 评估未决期间暂停，不得误触发
+  assert.equal(asyncIdles, 0, "异步 onShard 评估期间必须暂停静默计时");
+  resolveShard!("skipped");
+  await Promise.resolve();
+  asyncClock.advance(60_000); // 仅需补齐剩余 1 分钟即开门
+  assert.equal(asyncIdles, 1, "异步 skipped 后应无缝续计触发自主门");
+
+  // 再次攒到 14 分钟，这次 onShard 异步放行（resolve(undefined)）→ 必须清零静默计时
+  asyncClock.advance(14 * 60_000);
+  resolveShard = undefined;
+  asyncEngage.collectShard(GROUP, shardItem(2));
+  asyncClock.advance(60_000);
+  assert.ok(resolveShard);
+  resolveShard!(undefined);
+  await Promise.resolve();
+  asyncClock.advance(14 * 60_000);
+  assert.equal(asyncIdles, 1, "异步放行后应清零，14 分钟内不得触发");
+  asyncClock.advance(60_000 + 1_000);
+  assert.equal(asyncIdles, 2, "异步放行清零后满 15 分钟才再次触发");
+  asyncEngage.stop();
 });
 
 test("顺手重置：yieldTo 为 true 的 tick 清零静默计时", () => {

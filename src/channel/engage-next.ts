@@ -18,10 +18,12 @@
  * 非禁言状态下每小时期望自主开口次数，基准间隔 M = 3_600_000 / rate，每次采样目标间隔
  * T = M · (1 + (2r − 1) · FREE_BROWSE_JITTER) ∈ [0.7M, 1.3M]（±30% 均匀抖动，长期期望频率
  * 严格等于 rate）。静默累计到 T 即开门并回调 onFreeIdle（宿主提交「主动交流机会」轮），
- * 开门瞬间立即清空计时器（无余数结转、无欠账），下一 tick 重新采样。群聊活跃——非 @ 消息
- * 入队、消息拍提交、yieldTo 让行、宿主经 noteActivity 报告的 @ 轮 / ambient 轮等一切非自主
- * 浏览轮——顺手清零静默计时并作废浏览门；会话忙与禁言时段（本地 00:00–08:00 / 12:00–14:00 /
- * 18:00–19:00）只暂停不重置（不欠账也不补发）；单次 tick 的 dt 封顶 10 秒，休眠跳跃 /
+ * 开门瞬间立即清空计时器（无余数结转、无欠账），下一 tick 重新采样。群聊活跃——自由拍放行
+ * （onShard 非 "skipped"）、yieldTo 让行、宿主经 noteActivity 报告的 @ 轮 / ambient 轮等一切
+ * 非自主浏览轮——顺手清零静默计时并作废浏览门；非 @ 消息在 shard 缓冲等待拍到期及 onShard
+ * 评估期间只暂停静默计时不重置，若策略判 skip（onShard 返回 "skipped"）则保留已累计静默继续
+ * 计时，不被零星跳拍消息反复打断。会话忙与禁言时段（本地 00:00–08:00 / 12:00–14:00 /
+ * 18:00–19:00）同样只暂停不重置（不欠账也不补发）；单次 tick 的 dt 封顶 10 秒，休眠跳跃 /
  * 解忙首 tick 不会一次性累满。windowId 用 free- 前缀（chatKey+时刻 sha256 派生），语义只是
  * 「此刻的浏览授权」，下一次群聊活跃即作废；宿主与工具侧经 videoBrowseGateOf 查询（纯观测，
  * fail closed）。
@@ -110,8 +112,9 @@ export interface EngageNextDeps {
   /** 会话忙（在途轮 / 换页 / 收图）：忙时本拍作废（消息留到下一拍）；静默计时暂停不累计、不到点。 */
   busy(chatKey: string): boolean;
   /** 拍到期回调：把这拍收集的全部 free_pass 消息合成一轮 ambient 提交（宿主实现）。
+   *  返回 "skipped" 表示本拍被策略层跳过（未送主鱼），保留静默自主计时不重置；其余返回视为已受理，顺手清零静默计时与浏览门。
    *  提供了 shard 机制才生效；不提供时 collectShard 恒 false（宿主丢弃并留日志）。 */
-  onShard?(chatKey: string, messages: readonly EngageShardItem[]): void | Promise<void>;
+  onShard?(chatKey: string, messages: readonly EngageShardItem[]): void | "skipped" | Promise<void | "skipped">;
   /** 静默计时到点时的回调：宿主提交「主动交流机会」轮（browseWindow/browseTopic 用传进来的 gate）。
    *  门只在纯安静累计到采样间隔时开；忙 / 让行 / 禁言 / 有未读消息时计时不会走到点，不回调。 */
   onFreeIdle?(chatKey: string, gate: FreeBrowseGate): void | Promise<void>;
@@ -141,7 +144,7 @@ export interface EngageNext {
   stop(): void;
   /**
    * 往收集器里塞一条 free_pass 消息（宿主路由）；相位懒建并总是收（启动首秒也认）。
-   * 未接 onShard 时返回 false（宿主丢弃并留日志）。入队即视为群聊活跃：顺手清零静默计时并作废浏览门。
+   * 未接 onShard 时返回 false（宿主丢弃并留日志）。入队期间只暂停静默计时不重置，待拍到期由 onShard 结果决定是否清零。
    */
   collectShard(chatKey: string, message: EngageShardItem): boolean;
   /**
@@ -169,6 +172,8 @@ interface GroupPhase {
   videoBrowseOpen?: true;
   /** 上一次 tick 时刻（毫秒）：静默计时 dt 的基准；ensureState 不初始化——首 tick dt=0 只建相位，不提前采样。 */
   lastTickAt?: number;
+  /** 在途异步 onShard 评估计数：评估期间暂停静默计时，避免未决拍与自主门并发。 */
+  pendingShards?: number;
   /** 纯安静静默累计（毫秒）/ 本次采样目标（毫秒）/ 目标对应的速率（热改检测：idleRate !== rate 即清零重抽）。 */
   idleElapsedMs?: number;
   idleTargetMs?: number;
@@ -232,13 +237,19 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
 
   /** 拍到期：会话忙就不提交（消息累积并入下一拍，背压）。
    *  提交成功才算数：onShard 同步抛错或 Promise reject（onError 路径）时，整拍消息原子放回
-   *  收集器队首（保持到达序）并入下一拍，绝不丢。 */
+   *  收集器队首（保持到达序）并入下一拍，绝不丢；onShard 返回 "skipped" 表示策略跳过，保留静默计时不重置，
+   *  其余返回视为本拍已被受理，顺手清零静默计时与浏览门。 */
   const flushShard = (chatKey: string, state: GroupPhase): void => {
     const shard = state.shard;
     if (!shard || shard.messages.length === 0) return;
     if (deps.busy(chatKey)) return;
     const messages = shard.messages;
     shard.messages = [];
+    const onAccepted = (): void => {
+      if (phases.get(chatKey) !== state) return;
+      resetIdle(state);
+      clearBrowseGate(state);
+    };
     /** 提交失败的原子回收：整拍消息放回收集器队首，下一拍先提交它们（新到的照旧排在后面）。
      *  先恢复再上报：上报出口抛错时也不能把这一拍弄丢。 */
     const recycle = (error: unknown): void => {
@@ -249,7 +260,21 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     };
     try {
       const result = deps.onShard?.(chatKey, messages);
-      if (result instanceof Promise) result.then(() => {}, recycle);
+      if (result instanceof Promise) {
+        state.pendingShards = (state.pendingShards ?? 0) + 1;
+        result.then(
+          (outcome) => {
+            state.pendingShards = Math.max(0, (state.pendingShards ?? 1) - 1);
+            if (outcome !== "skipped") onAccepted();
+          },
+          (error) => {
+            state.pendingShards = Math.max(0, (state.pendingShards ?? 1) - 1);
+            recycle(error);
+          },
+        );
+      } else if (result !== "skipped") {
+        onAccepted();
+      }
     } catch (error) {
       recycle(error);
     }
@@ -288,8 +313,6 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     // 禁言时段（宵禁/午休/晚饭）：不主动起 ambient 轮、不自起话题；@ 必答与 pending 组合并不受影响
     if (isCurfewAt(at)) return false;
     if ((state.shard?.messages.length ?? 0) === 0) return false;
-    clearBrowseGate(state);
-    resetIdle(state);
     const dropped = state.droppedSinceBeat ?? 0;
     const size = state.shard?.messages.length ?? 0;
     deps.log?.(`自由拍 ${chatKey} 提交 ${size} 条`);
@@ -301,9 +324,9 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
 
   /** 静默自主计时（每 tick 在消息拍之后推进；dt 已在 tick 顶层算好并推进 lastTickAt）：
    *  - 速率 ≤ 0 / 非有限数 → 恒关：清空计时与浏览门（videoBrowseGateOf 返回 undefined）；
-   *  - 群里有未读消息 / 正在攒的 @ 组 → 群聊活跃，顺手清零计时与浏览门；
-   *  - 会话忙 / 禁言时段 → 暂停（不加 dt、不采样、不到点；先前的累计保留，只有不经消息到达的
-   *    busy——如换页 / 收图——才会走到这里，正常群聊忙期已由 collectShard / noteActivity 重置）；
+   *  - 正在攒的 @ 组（yieldTo）→ 群聊活跃，顺手清零计时与浏览门；
+   *  - 群里有未读 shard 消息 / 在途 shard 评估 / 会话忙 / 禁言时段 → 暂停（不加 dt、不采样、不到点，也不清零先前的累计：
+   *    策略 skip 后无缝续计；放行时由 flushShard / noteActivity 清零）；
    *  - dt ≤ 0（首 tick 建相位）→ 只登记时刻，不提前采样；
    *  - 未采样或速率热改（idleRate !== rate）→ 清零并按当前速率重抽目标；
    *  - 累计到点 → 开门、立即清空计时（无余数结转、无欠账）、异步容错回调 onFreeIdle。 */
@@ -314,12 +337,12 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
       clearBrowseGate(state);
       return;
     }
-    if ((state.shard?.messages.length ?? 0) > 0 || deps.yieldTo?.(chatKey) === true) {
+    if (deps.yieldTo?.(chatKey) === true) {
       resetIdle(state);
       clearBrowseGate(state);
       return;
     }
-    if (deps.busy(chatKey) || isCurfewAt(at)) return;
+    if ((state.shard?.messages.length ?? 0) > 0 || (state.pendingShards ?? 0) > 0 || deps.busy(chatKey) || isCurfewAt(at)) return;
     if (dt <= 0) return;
     if (state.idleTargetMs === undefined || state.idleRate !== rate) {
       state.idleRate = rate;
@@ -387,9 +410,6 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     collectShard(chatKey, message) {
       if (!shardEnabled) return false;
       const state = ensureState(chatKey, now());
-      // 非 @ 群消息入队即群聊活跃：顺手清零静默计时并作废浏览门（拍提交时会再清一次）
-      resetIdle(state);
-      clearBrowseGate(state);
       const shard = (state.shard ??= { messages: [] });
       shard.messages.push(message);
       // 拍有界：超出上限丢最旧并计数（flush 时留一行日志）——唯一的有损点
