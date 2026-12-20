@@ -40,6 +40,16 @@ test("shouldNudgeZeroEgress：仅在 answer 轮正常结束且零出口时补跑
     shouldNudgeZeroEgress({ roundKind: "answer", status: "unanswered", sayCount: 0, alreadyNudged: false }),
     false,
   );
+
+  // 同发送者 pending 窗混入非 @ 引用鱼消息：mustAnswer=false 时绝不补跑；缺省或 true 保持补跑
+  assert.equal(
+    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, mustAnswer: false }),
+    false,
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, mustAnswer: true }),
+    true,
+  );
 });
 
 test("shouldNudgeZeroEgress：直发画图与重启工具豁免，需回复类工具（video / draw_remote）仍补跑", () => {
@@ -110,5 +120,6 @@ test("zero_egress_nudge 文案已在 messages.md 定义并接入 runtime.ts", ()
 
   const rounds = readFileSync(join(ROOT, "src/app/rounds.ts"), "utf8");
   assert.ok(rounds.includes("shouldNudgeZeroEgress("));
+  assert.ok(rounds.includes("mustAnswer: burst.mustAnswer"));
   assert.ok(rounds.includes('messages["zero_egress_nudge"]'));
 });

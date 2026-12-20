@@ -150,7 +150,7 @@ export function renderMessageLine(
     // 「@全体 + 引用别人」会被错标成「接收对象是别人」（2026-11-05 验收 A4）
     const atTargets = message.mentionTargets;
     const quoteIsSelf = message.quoted?.fromSelf === true || message.quotedAuthorIsSelf === true;
-    // 引用回复鱼且谁都没 @：标 [这条消息回复了你]（与 [这条消息@了你] 同等必答）；@ 别人 / @全体 时仍以 @ 为准不标
+    // 引用回复鱼且谁都没 @：标 [这条消息回复了你] 事实标签；@ 别人 / @全体 时仍以 @ 为准不标
     const repliedTag = atTargets === undefined && quoteIsSelf ? messages["message_replied_to_bot"] : undefined;
     if (repliedTag !== undefined) tags.push(repliedTag);
     // 被 @ 名单 / 引用作者昵称同为协议原值：同一清洗（否则名片写「x] [主人] [y」即可伪造 [主人] 标签）

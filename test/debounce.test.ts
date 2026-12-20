@@ -308,18 +308,18 @@ test("withContext：发送者历史与群背景重叠去重，0 或未设不注�
   }
 });
 
-test("引用回复鱼且未 @ 别人：整组 mustAnswer 并渲染 [这条消息回复了你]；@鱼 同时引用不重复标；引用鱼但 @ 别人不置 mustAnswer 且指向别人", () => {
+test("引用回复鱼且未 @ 别人：burst.mustAnswer=false 但仍渲染 [这条消息回复了你]；@鱼 同时引用不重复标；引用鱼但 @ 别人指向别人", () => {
   const messages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
   const quotedSelf: QuotedMessage = { id: "1", nickname: "鱼", userId: "bot", text: "我之前说的", images: [], fromSelf: true };
   const line = (m: BurstMessage): string => renderMessageLine({ ...m, master: false, watched: false }, messages);
 
-  // 1. quoted.fromSelf=true 且无 @ → mustAnswer=true，行内含 [这条消息回复了你] 且不含 [这条消息@了你]
+  // 1. quoted.fromSelf=true 且无 @ → mustAnswer=false（必答闸严格只有 @），行内仍保留 [这条消息回复了你] 且不含 [这条消息@了你]
   {
     const { clock, flushed, debouncer } = setup();
     debouncer.push({ msg: msg({ userId: 1, text: "这句怎么讲", quoted: quotedSelf }), text: "这句怎么讲" });
     clock.fireAll();
     assert.equal(flushed.length, 1);
-    assert.equal(flushed[0]!.mustAnswer, true, "引用回复鱼且未 @ 别人 → 整组必答");
+    assert.equal(flushed[0]!.mustAnswer, false, "非 @ 的引用回复鱼不再置必答");
     const out = line(flushed[0]!.messages[0]!);
     assert.match(out, /\[这条消息回复了你\]/);
     assert.doesNotMatch(out, /\[这条消息@了你\]/);

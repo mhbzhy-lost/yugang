@@ -156,6 +156,8 @@ export interface SubmitRoundInput {
   registerInFlight?: boolean;
   /** 自由拍策略闸的决策 beatId（gateShardBeat 透传）：轮结束时随 onRoundFinished 回报，供审计关联「放行 → 是否开口」。 */
   policyBeatId?: string;
+  /** 是否为必答轮（控制零出口补跑）：私聊为 true，群聊 flushBurst 严格传 burst.mustAnswer（只有真 @ 才补跑）。 */
+  mustAnswer?: boolean;
 }
 
 export interface RoundEngineDeps {
@@ -837,6 +839,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           sayCount: totalSayCount,
           workingTools: lastWorkingTools,
           alreadyNudged: false,
+          mustAnswer: input.mustAnswer ?? (isGroupChatKey(chatKey) ? trigger.mentionsBot : true),
         })) {
           const nudgeText = fish.prompts.messages["zero_egress_nudge"];
           if (nudgeText) {
@@ -1093,6 +1096,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         conv,
         content,
         trigger: { messageId: anchor.messageId, mentionsBot: burst.mustAnswer, userId: anchor.userId, kind: "answer" },
+        mustAnswer: burst.mustAnswer,
         reply: burst.quoteFromReply,
         quoteIds: quoteIdsOf(roundContext.seen),
         videoRefs: roundContext.seen.flatMap((line) => line.videoRefs ?? []),

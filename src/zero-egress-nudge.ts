@@ -24,11 +24,14 @@ export interface ZeroEgressNudgeInput {
   sayCount: number;
   workingTools?: ReadonlySet<string>;
   alreadyNudged: boolean;
+  /** 显式 false 时绝不补跑（用于群聊同发送者 pending 窗混入非 @ 消息）；缺省按 true 兼容单测与私聊。 */
+  mustAnswer?: boolean;
 }
 
 /** 判定本轮结束后是否应向模型追加一次零出口补跑提醒。 */
 export function shouldNudgeZeroEgress(input: ZeroEgressNudgeInput): boolean {
   if (input.alreadyNudged) return false;
+  if (input.mustAnswer === false) return false;
   if (input.roundKind !== "answer") return false;
   if (input.status !== "done") return false;
   if (input.sayCount > 0) return false;
