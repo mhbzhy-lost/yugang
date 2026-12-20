@@ -8,12 +8,14 @@
  *    注册面 16、群聊投影 15（2026-12-19 Phase 2 消息截图）；
  *  - 私聊 / 私聊 /new：`AgentDoc.tools` 落盘 `{ remove: [...4 个群聊专属] }`（注入截图服务时 5 个），投影 = 共用 10 + config = 11 个
  *    （2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给私聊，移出 GROUP_ONLY_TOOL_NAMES）；
- *  - 旧库重启对齐：存量群聊自动剔除 config、存量私聊自动剔除已注册的群聊专属工具、deferred 归零、旧 modelTools.add 残留清空。
+ *  - 旧库重启对齐：存量群聊自动剔除 config、存量私聊自动剔除已注册的群聊专属工具、deferred 归零、旧 modelTools.add 残留清空；
+ *  - 启动迁移条件化：存量会话与目标全字段一致时跳过 configure，无漂移重启不再写 AgentDoc revision（Review Focus #2）。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -439,6 +441,77 @@ test("旧库重启对齐：存量群聊剔除 config、存量私聊剔除 4 个�
       await fish2.close();
       await storage2.close(ctx);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * 同一 SQLite 库上启动一次鱼（openFish 即跑 installStartupMigrations），用完关闭；返回 fish 供用例建会话 / 读文档。
+ * AgentDoc 的 checkpointWhen 恒真：每次 create / 变更都落一行 base revision，故 revision 行数即 AgentDoc 写入次数。
+ */
+async function bootOnDb(dbPath: string, mediaRoot: string, workspaceRoot: string, use?: (fish: Fish) => Promise<void>): Promise<void> {
+  const storage = await openNodeSqliteStorage(dbPath);
+  const fish = await openFish(bootOptions(storage, mediaRoot, workspaceRoot));
+  try {
+    await use?.(fish);
+  } finally {
+    await fish.close();
+    await storage.close(ctx);
+  }
+}
+
+/** var/fish.db 中全部 pi.agent 文档的 revision 行数（只读打开，绝不写库；`documents.kind` 列存的是 JSON 编码的字符串）。 */
+function agentDocRevisions(dbPath: string): number {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = db
+      .prepare("SELECT COUNT(*) AS n FROM document_revisions r JOIN documents d ON d.id = r.document_id WHERE d.kind = ?")
+      .get(JSON.stringify("pi.agent")) as { n: number };
+    return Number(row.n);
+  } finally {
+    db.close();
+  }
+}
+
+test("启动迁移幂等：无漂移重启不写 AgentDoc revision，只有漂移会话才被重写", async () => {
+  const { dir, mediaRoot, workspaceRoot } = dirs();
+  const dbPath = join(dir, "fish.db");
+  try {
+    // 第一次启动：建群聊 + 私聊会话（建会话即落盘目标形态）
+    await bootOnDb(dbPath, mediaRoot, workspaceRoot, async (fish) => {
+      await fish.group(GROUP);
+      await fish.group(PRIVATE);
+    });
+    const created = agentDocRevisions(dbPath);
+
+    // 第二次启动：存量会话与目标全字段一致 → 跳过 configure，revision 数不变
+    await bootOnDb(dbPath, mediaRoot, workspaceRoot);
+    const afterAlignedRestart = agentDocRevisions(dbPath);
+    assert.equal(afterAlignedRestart, created, "无漂移重启不得重复写入 AgentDoc revision");
+
+    // 注入旧库漂移（tools 全量 + tool_search 时代的 modelTools.add）：必须真的落 revision，否则下方的计数断言没有分辨力
+    await bootOnDb(dbPath, mediaRoot, workspaceRoot, async (fish) => {
+      const group = await fish.group(GROUP);
+      await fish.harness.commit(async (tx) => {
+        await configure(tx, group.id, { tools: null, modelTools: { add: [{ name: "look" } as ToolRegistration] } });
+      }, ctx);
+    });
+    const afterDrift = agentDocRevisions(dbPath);
+    assert.ok(afterDrift > afterAlignedRestart, "前置：注入漂移必须落 revision");
+
+    // 第三次启动：漂移会话被重写 → revision 增加；文档回到目标形态
+    await bootOnDb(dbPath, mediaRoot, workspaceRoot);
+    const afterRealigned = agentDocRevisions(dbPath);
+    assert.ok(afterRealigned > afterDrift, "漂移会话必须被 configure 重写");
+    await bootOnDb(dbPath, mediaRoot, workspaceRoot, async (fish) => {
+      const group = await fish.group(GROUP);
+      const doc = await agentDocOf(fish, group.id);
+      assert.deepEqual(doc?.tools, { remove: ["config"] }, "漂移会话重启后回到 { remove: [\"config\"] }");
+      assert.equal(doc?.modelTools, undefined, "modelTools.add 残留被清空");
+    });
+    // 第四次启动（上面校验文档的那次）：对齐后再重启 revision 数不变
+    assert.equal(agentDocRevisions(dbPath), afterRealigned, "对齐后的再次重启不得再写 AgentDoc revision");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
