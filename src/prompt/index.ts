@@ -23,8 +23,19 @@ import { createHash } from "node:crypto";
 import { AGENTS_ROOT } from "../paths.ts";
 import type { ChatKind } from "../channel/address.ts";
 import { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
+import { parseEngageDoc, type PersonaStyleProfile } from "./engage-profile.ts";
 
 export { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
+export {
+  ENGAGE_PROFILE_KEYS,
+  LONG_MSG_THRESHOLD_CHARS,
+  SIGNATURE_TOKENS_MAX,
+  normalizeSignatureText,
+  parseEngageDoc,
+  type ParsedEngageDoc,
+  type PersonaMoveTargets,
+  type PersonaStyleProfile,
+} from "./engage-profile.ts";
 
 /** 独立子 Agent 的全部文件（相对 agentsRoot）：10 个子目录（本地画图 Agent、浏览器、新闻、群聊旁听裁判与 6 个异步子代理），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
@@ -68,6 +79,11 @@ export interface PersonaBook {
   lore?: readonly PersonaLoreEntry[];
   /** 开口策略：同目录 engage.md，只给群聊旁听裁判（engage-planner）读，绝不拼入主鱼任何 system section。 */
   engage?: string;
+  /**
+   * 量化风格资产：同目录 engage.md 顶部 frontmatter（剥离后绝不进 `engage` 正文）；只给滑窗偏差闭环 / 事前风格尾注 /
+   * 离线评测消费，绝不拼入主鱼任何 system section。engage.md 没写 frontmatter 时缺省（向后兼容）。
+   */
+  styleProfile?: PersonaStyleProfile;
 }
 
 export interface PromptSet {
@@ -131,6 +147,12 @@ export interface PromptSet {
    * 只经 personaEngageOf() 给群聊旁听裁判读，绝不拼入主鱼任何 system section；可选字段是为了字面构造 PromptSet 的脚本零破坏。
    */
   readonly personaEngages?: Readonly<Record<string, string>>;
+  /**
+   * 人格量化风格资产（可选）：key 是人格名（默认人格在「默认」），value 是 prompt/personas/<名>/engage.md 的 frontmatter。
+   * 只经 personaStyleProfileOf() 给偏差闭环 / 风格尾注 / 离线评测读，绝不拼入主鱼任何 system section；
+   * 可选字段是为了字面构造 PromptSet 的脚本零破坏。
+   */
+  readonly personaStyleProfiles?: Readonly<Record<string, PersonaStyleProfile>>;
 }
 
 const DEFAULT_PERSONA_DIR = "默认";
@@ -148,6 +170,17 @@ export function personaEngageOf(prompts: PromptSet, name?: string): string {
 }
 
 /**
+ * 人格量化风格资产：`prompts.personaStyleProfiles[name]`，未登记的人格名或未给名回退默认人格，都没有则 undefined
+ * （该人格 engage.md 没写 frontmatter）。调用方是滑窗偏差闭环 / 事前风格尾注 / 离线评测；主鱼的 system prompt 装配不得使用它。
+ */
+export function personaStyleProfileOf(prompts: PromptSet, name?: string): PersonaStyleProfile | undefined {
+  const table = prompts.personaStyleProfiles;
+  if (!table) return undefined;
+  if (name !== undefined && Object.hasOwn(table, name)) return table[name];
+  return Object.hasOwn(table, DEFAULT_PERSONA_DIR) ? table[DEFAULT_PERSONA_DIR] : undefined;
+}
+
+/**
  * 加载全部模型可见文案：主鱼从 `root`（prompt/），独立子 Agent 从 `agentsRoot`（agents/）。
  * `agentsRoot` 缺省回落到 paths.ts 的 AGENTS_ROOT —— 只覆盖 promptRoot（测试/脚本把 prompt/ 拷到临时目录）时
  * 不会盲拼 `root/../agents`，也就不会因临时目录旁没有 agents/ 而报缺文件。
@@ -155,9 +188,12 @@ export function personaEngageOf(prompts: PromptSet, name?: string): string {
 export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): PromptSet {
   const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
   const personaEngages: Record<string, string> = {};
+  const personaStyleProfiles: Record<string, PersonaStyleProfile> = {};
   if (defaultBook.engage) personaEngages[DEFAULT_PERSONA_DIR] = defaultBook.engage;
+  if (defaultBook.styleProfile) personaStyleProfiles[DEFAULT_PERSONA_DIR] = defaultBook.styleProfile;
   for (const [name, book] of Object.entries(personas)) {
     if (book.engage) personaEngages[name] = book.engage;
+    if (book.styleProfile) personaStyleProfiles[name] = book.styleProfile;
   }
   return {
     root,
@@ -166,6 +202,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     personaScenes: defaultBook.scenes ?? {},
     ...(defaultBook.lore ? { personaLore: defaultBook.lore } : {}),
     ...(Object.keys(personaEngages).length > 0 ? { personaEngages } : {}),
+    ...(Object.keys(personaStyleProfiles).length > 0 ? { personaStyleProfiles } : {}),
     scenes: {
       group: read(join(root, "scenes", "group.md")),
       private: read(join(root, "scenes", "private.md")),
@@ -310,7 +347,8 @@ function statEntry(fullPath: string): Stats | undefined {
  * - 根目录禁止平铺 `.md` / `.json` 文件（防旧结构残留静默失效）；
  * - 每个子目录名不得含 `#`，必须含非空 `persona.md`（防孤儿补丁目录），且只允许 `persona.md` / `group.md` / `private.md` / `lore.md` / `engage.md`；
  * - 场合补丁 `group.md` / `private.md` 必须非空且不得带 `opener` frontmatter；`lore.md` 经 `parsePersonaLore` 强校验；
- *   `engage.md`（开口策略，只给旁听裁判读）必须非空且不得带 `opener`；
+ *   `engage.md`（开口策略，只给旁听裁判读）必须非空；顶部 frontmatter 经 `parseEngageDoc` 严格解析成量化风格资产
+ *   （9 键白名单、越界 / 和不为 1 拒启），剥离后正文给裁判、数字绝不进 `{{engage}}`；没写 frontmatter 向后兼容；
  * - 目录与文件的类型判定走 statSync：软链进来的目录与文件和真实文件同一套规则，软链的未知文件同样拒启。
  */
 function loadAllPersonas(dir: string): { defaultBook: PersonaBook; personas: Record<string, PersonaBook> } {
@@ -385,10 +423,9 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
 
   const engagePath = join(personaDir, "engage.md");
   if (existsSync(engagePath)) {
-    const engage = parsePersonaBook(read(engagePath));
-    if (!engage.body) throw new Error(`开口策略没有正文：personas/${name}/engage.md`);
-    if (engage.opener) throw new Error(`开口策略不能带 opener：personas/${name}/engage.md`);
+    const engage = parseEngageDoc(read(engagePath), `personas/${name}/engage.md`);
     book.engage = engage.body;
+    if (engage.profile) book.styleProfile = engage.profile;
   }
   return book;
 }

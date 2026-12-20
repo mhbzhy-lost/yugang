@@ -7,9 +7,17 @@
  */
 import type { RecentChatMessage } from "../channel/debounce.ts";
 import type { EngagePolicyMode } from "../fish-config.ts";
+import type { PersonaStyleProfile } from "../prompt/engage-profile.ts";
 
 /** 策略层可见的一条群聊消息：`RecentChatMessage` + 合集标记（合集父消息不进裁判的近期旁白）。 */
 export type PolicyChatMessage = RecentChatMessage & { readonly hasForward?: boolean };
+
+/**
+ * Planner 放行时给主鱼的「说话动作倾向」五选一（`react` 直觉反应 / `ask` 随口追问 / `chime` 大白话附和 /
+ * `riff` 接梗吐槽 / `answer` 正经回答或温柔展开）：只经 `[群聊旁听状态]` 尾段传给主鱼，零额外 LLM 调用、不碰 system prompt。
+ */
+export const ENGAGE_REPLY_MOVES = ["react", "ask", "chime", "riff", "answer"] as const;
+export type EngageReplyMove = (typeof ENGAGE_REPLY_MOVES)[number];
 
 /** 客观社交场感快照（纯统计，渲染只读、不写库）。 */
 export interface SocialStateSnapshot {
@@ -29,6 +37,8 @@ export interface SocialStateSnapshot {
   readonly soloExchangeTurns: number;
   /** 仅 `soloExchangeTurns > 0` 时存在：当前 1v1 对话群友 ID。 */
   readonly soloExchangePeerId?: string;
+  /** 最近几拍 Planner 放行时用过的 `move`（旧 → 新，最多 `RECENT_MOVES_KEEP` 条）；为空时省略（既有快照兼容）。 */
+  readonly recentMoves?: readonly EngageReplyMove[];
 }
 
 /** 鱼出站摘要（供裁判近期上下文穿插；单条截断）。 */
@@ -39,6 +49,19 @@ export interface BotSpeakRecord {
 
 /** 自由拍轮次类型（与 rounds.ts 的 roundKind 对齐）。 */
 export type EngageRoundKind = "answer" | "ambient" | "injection" | "news";
+
+/**
+ * 滑窗风格样本（供偏差闭环 `computeStyleDrift` 对照人格量化资产）：只收常规闲聊出站的单行首句
+ * （ambient 轮、非 answer、单行、无链接、码点 ≤ 180），按群保最新 `STYLE_WINDOW_KEEP` 条，不随时间出窗。
+ */
+export interface StyleSample {
+  readonly at: number;
+  /** 码点数。 */
+  readonly chars: number;
+  /** 该轮 Planner 放行时的说话动作倾向（@ 轮 / guide 放行 / 裁判未给时缺省）。 */
+  readonly move?: EngageReplyMove;
+  readonly text: string;
+}
 
 export interface BotRoundEvent {
   readonly at: number;
@@ -51,6 +74,8 @@ export interface BotRoundEvent {
   readonly spokeCount: number;
   /** 本轮真正入队出站的极简摘要（顺序即出站顺序）。 */
   readonly spokenTexts?: readonly string[];
+  /** 该轮 Planner 放行时的说话动作倾向（中间件按 beatId 回填后透传给 tracker，供滑窗风格样本记录）。 */
+  readonly move?: EngageReplyMove;
   /** 自由拍放行时由 `submitRound` 透传的策略决策 `beatId`（@ 轮 / 自主浏览轮等非策略放行轮不带），供审计日志关联「放行 → 是否开口」。 */
   readonly beatId?: string;
   /**
@@ -69,6 +94,10 @@ export interface SocialStateTracker {
   recordInbound(chatKey: string, event: { at: number; repliedToBot?: boolean; userId?: string }): void;
   recordBotRound(chatKey: string, event: BotRoundEvent): void;
   recordPolicySkip(chatKey: string, at: number): void;
+  /** 记录本拍 Planner 放行用的说话动作倾向（可选：旧宿主 / 测试桩不实现时中间件跳过）。 */
+  recordPlannerMove?(chatKey: string, move: EngageReplyMove): void;
+  /** 最近若干条常规闲聊风格样本（旧 → 新，最多 `STYLE_WINDOW_KEEP` 条；可选：旧 tracker / 测试桩不实现时偏差闭环按冷启动处理）。 */
+  recentStyleSamples?(chatKey: string): readonly StyleSample[];
   snapshot(chatKey: string, now?: number): SocialStateSnapshot;
   /** 最近出站摘要（时间升序，最多 `limit` 条、保最新）。 */
   recentBotSpeaks(chatKey: string, limit?: number): readonly BotSpeakRecord[];
@@ -94,6 +123,8 @@ export interface EngagePolicyDecision {
   readonly guidance?: string;
   readonly targetMsgId?: string;
   readonly angle?: string;
+  /** Planner 放行时给出的说话动作倾向（裁判未给 / 非 planner 放行时省略）。 */
+  readonly move?: EngageReplyMove;
   /** 本拍唯一 ID（空拍 `empty_beat` 不分配）：决策审计 `decision` 记录与放行后轮回报 `outcome` 记录靠它关联。 */
   readonly beatId?: string;
 }
@@ -106,4 +137,9 @@ export interface EngagePolicyMiddleware {
   onInbound(chatKey: string, event: { at: number; repliedToBot?: boolean; userId?: string }): void;
   onRoundFinished(chatKey: string, outcome: BotRoundEvent): void;
   snapshot(chatKey: string, now?: number): SocialStateSnapshot;
+  /**
+   * 事前风格尾注的招牌词白名单：`profile.signatureTokens` 非空且当前滑窗未判招牌词超标时返回它，否则空数组
+   * （超标时交还 style-hint 的连句撞车提醒）。可选：旧宿主 / 测试桩不实现时 rounds.ts 按空数组处理。
+   */
+  allowedSignatureTokens?(chatKey: string, profile?: PersonaStyleProfile): readonly string[];
 }

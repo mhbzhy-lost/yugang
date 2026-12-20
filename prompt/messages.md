@@ -52,6 +52,17 @@ engage_policy_guide_quiet: 你已安静看屏约 {{minutes}} 分钟（连续略�
 engage_policy_guide_neutral: 旁听常态：默认只看不说，仅在话头正好落在你熟领域、或你能给出别人给不了的增量时接一句。
 engage_policy_guide_solo: 你已和同一位群友连续 1v1 来回 {{turns}} 轮且期间没有其他人发言；有新内容就顺势聊，聊尽了自然收尾就好。
 engage_policy_planner_solo: 你已和同一位群友连续 1v1 来回 {{turns}} 轮且期间没有其他人发言；围绕新信息简短回应，收口利落，不必再主动抛新话头续聊。
+# planner 判 reply 时按裁判给的说话动作倾向 move 五选一渲染一行（src/engage-policy/guidance.ts，排在切入角度之前）：
+# 打破每拍「看图 / 读文复述 + 锐评微段子」的单一 AI 味；只给倾向不替主鱼写台词，各人格口吻照旧。
+engage_policy_move_react: 说话方式倾向：按你平时的口吻直接给个简短直觉反应，顺口接一句就收；真有两句独立短话再拆成两条发。
+engage_policy_move_ask: 说话方式倾向：直接对眼前图或话里的一个具体小细节随口追问一句，按你平时的口吻短促发问就行。
+engage_policy_move_chime: 说话方式倾向：用大白话顺口接一句、附和或说说自己的念头，保持你原本的语气和招牌口吻，平淡自然聊就好。
+engage_policy_move_riff: 说话方式倾向：这次确实有好梗可接，按你的口吻抛一句干脆的吐槽或接梗，点到为止；需要补刀时再发第二条短消息。
+engage_policy_move_answer: 说话方式倾向：这次需要把话说清楚、认真回应或好好接住对方情绪，按你的口吻自然展开即可。
+# 滑窗偏差闭环（src/engage-policy/style-drift.ts 消费）：按人格 engage.md frontmatter 的量化目标对照最近 10 条常规出站，
+# 超标才追加一行（追加在 move / angle / target 之后，同样无空行）；篇幅提示绝不对 answer 触发，招牌词提示只在最新一条也命中时出。
+engage_policy_drift_length: 近期常规闲聊偏长，这次控制在 {{targetP50}} 字上下顺口说完，独立短想法可拆成新消息或只留最核心一句。
+engage_policy_drift_signature: 最近招牌口吻「{{tokens}}」出现偏密，这句先自然换个说法。
 # 群聊事前动态风格尾注（src/egress/style-hint.ts 消费）：复用 [群聊旁听状态] 尾段注入，零额外 LLM 往返。
 style_hint_closer: 最近两句都带「{{token}}」收尾，这句换种干脆收口。
 style_hint_opener: 最近两句都以「{{token}}」起头，这句换个自然起手直接聊。

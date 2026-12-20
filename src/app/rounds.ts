@@ -23,6 +23,7 @@ import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { ledgerOf } from "../egress/ledger.ts";
 import { detectStyleHint, renderStyleHint } from "../egress/style-hint.ts";
 import { appendGuidanceLine } from "../engage-policy/guidance.ts";
+import { personaStyleProfileOf } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import {
@@ -301,7 +302,7 @@ function roundStatusOf(record: SettledSubmissionRecord | undefined): BotRoundEve
 }
 
 export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
-  const {
+  const { 
     conversationFor,
     sendBusyReplies,
     collectShard,
@@ -311,6 +312,21 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     noteActivity,
     engagePolicy,
   } = deps;
+
+  /**
+   * 事前风格尾注的人格招牌词白名单：从当前生效人格的量化资产取 signature_tokens，经策略中间件确认当前滑窗未超标
+   * （超标时收回白名单，交还连句撞车提醒）。私聊 / 拿不到人格 / 任何异常一律空数组 = 与接入前完全一致。
+   */
+  function signatureAllowlistOf(chatKey: string, conv: Conversation): readonly string[] {
+    try {
+      if (!isGroupChatKey(chatKey)) return [];
+      const fish = getFish();
+      const profile = personaStyleProfileOf(fish.prompts, personaOf(mappingKeys.get(String(conv.id)) ?? chatKey));
+      return engagePolicy?.allowedSignatureTokens?.(chatKey, profile) ?? [];
+    } catch {
+      return [];
+    }
+  }
 
   // ── 已读标记（决策 20）─────────────────────────────────────────────
   const lastSeenByModel = new Map<string, number>();
@@ -1112,7 +1128,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         lookHint: plan.lookHint,
       }, fish.prompts.messages);
       const styleHint = isGroupChatKey(anchor.chatKey)
-        ? detectStyleHint(ledgerOf(String(conv.id)).recent, Date.now())
+        ? detectStyleHint(ledgerOf(String(conv.id)).recent, Date.now(), { allowSignatureTokens: signatureAllowlistOf(anchor.chatKey, conv) })
         : null;
       const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
       const styleTail = appendGuidanceLine(undefined, styleLine, fish.prompts.messages);
@@ -1290,7 +1306,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪；
       // 事前动态风格尾注同段追加（无空行、0 额外 LLM 往返）。
       const styleHint = isGroupChatKey(chatKey)
-        ? detectStyleHint(ledgerOf(String(conv.id)).recent, Date.now())
+        ? detectStyleHint(ledgerOf(String(conv.id)).recent, Date.now(), { allowSignatureTokens: signatureAllowlistOf(chatKey, conv) })
         : null;
       const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
       const mergedGuidance = appendGuidanceLine(policyGuidance, styleLine, fish.prompts.messages);

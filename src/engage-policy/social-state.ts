@@ -3,14 +3,19 @@
  *  - 近 windowMs（缺省 10 分钟）滑窗：群友消息条数、鱼发言轮数 → 占屏比；
  *  - 距上次鱼发言时长、鱼上次发言后群友新消息数；
  *  - 连续静默拍（ambient 轮零发言）与连续跳过拍（policy skip）合并为 consecutiveQuietBeats，鱼一发言清零；
- *  - 最近 5 条鱼出站摘要（单条截断 120 字）供裁判近期上下文穿插。
+ *  - 最近 5 条鱼出站摘要（单条截断 120 字）供裁判近期上下文穿插；
+ *  - 最近 5 条 Planner 放行用过的说话动作倾向（`recentMoves`，按条数裁剪不随滑窗出窗），供裁判观测「近期说话方式」避免连拍同一种；
+ *  - 最近 10 条常规闲聊风格样本（`recentStyleSamples`：ambient 轮非 answer 的单行首句，按条数裁剪不随滑窗出窗），
+ *    供偏差闭环对照人格量化资产（篇幅 / riff 占比 / 招牌词占比）。
  * 只统计、不写库、不进 prompt；调用方传入时间戳，便于测试与批量回放。
  */
 import type {
   BotRoundEvent,
   BotSpeakRecord,
+  EngageReplyMove,
   SocialStateSnapshot,
   SocialStateTracker,
+  StyleSample,
 } from "./types.ts";
 
 export const SOCIAL_WINDOW_MS = 10 * 60_000;
@@ -18,6 +23,14 @@ export const BOT_SPEAK_KEEP = 5;
 export const BOT_SPEAK_TEXT_MAX = 120;
 /** 极端 DoS 防御上限：常规 10 分钟滑窗内绝不截断真实 1v1 长对话（70+ 轮）。 */
 export const TURN_MAX_KEEP = 2000;
+/** 每群最多保留多少条最近 Planner 放行用过的说话动作倾向（按条数裁剪，不随滑窗出窗）。 */
+export const RECENT_MOVES_KEEP = 5;
+/** 每群最多保留多少条常规闲聊风格样本（按条数裁剪，不随滑窗出窗），供偏差闭环对照人格量化资产。 */
+export const STYLE_WINDOW_KEEP = 10;
+/** 风格样本单条上限（码点）：超出视为播报 / 长文，不参与常规闲聊统计（与 style-hint 同口径）。 */
+export const STYLE_SAMPLE_MAX_CODEPOINTS = 180;
+
+const STYLE_SAMPLE_URL_RE = /https?:\/\//i;
 
 type InteractionTurn =
   | { readonly kind: "peer"; readonly userId: string; readonly at: number; readonly seq?: number }
@@ -33,6 +46,10 @@ interface ChatState {
   consecutiveSilentBeats: number;
   consecutiveSkippedBeats: number;
   outbound: BotSpeakRecord[];
+  /** 最近几拍 Planner 放行用的说话动作倾向（旧 → 新，最多 RECENT_MOVES_KEEP 条）。 */
+  recentMoves: EngageReplyMove[];
+  /** 最近若干条常规闲聊风格样本（旧 → 新，最多 STYLE_WINDOW_KEEP 条）。 */
+  styleSamples: StyleSample[];
 }
 
 function freshState(): ChatState {
@@ -45,12 +62,26 @@ function freshState(): ChatState {
     consecutiveSilentBeats: 0,
     consecutiveSkippedBeats: 0,
     outbound: [],
+    recentMoves: [],
+    styleSamples: [],
   };
 }
 
 function truncate(text: string, max: number): string {
   const chars = [...text.trim()];
   return chars.length <= max ? chars.join("") : chars.slice(0, max).join("");
+}
+
+/** 是否是可进滑窗的常规闲聊样本：ambient 轮、真实开口、非 answer、首句非空且单行、无链接、码点 ≤ 180。 */
+function styleSampleOf(event: BotRoundEvent): StyleSample | undefined {
+  if (event.kind !== "ambient" || event.spokeCount <= 0 || event.move === "answer") return undefined;
+  const first = (event.spokenTexts ?? []).find((text) => typeof text === "string" && text.trim().length > 0);
+  if (first === undefined) return undefined;
+  const text = first.trim();
+  if (text.includes("\n") || text.includes("\r") || STYLE_SAMPLE_URL_RE.test(text)) return undefined;
+  const chars = [...text].length;
+  if (chars === 0 || chars > STYLE_SAMPLE_MAX_CODEPOINTS) return undefined;
+  return { at: event.at, chars, ...(event.move !== undefined ? { move: event.move } : {}), text };
 }
 
 export function createSocialStateTracker(options: { windowMs?: number } = {}): SocialStateTracker {
@@ -187,6 +218,12 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
           state.outbound.push({ at: event.at, text: truncate(text, BOT_SPEAK_TEXT_MAX) });
         }
         if (state.outbound.length > BOT_SPEAK_KEEP) state.outbound = state.outbound.slice(-BOT_SPEAK_KEEP);
+        // 滑窗风格样本：只收常规闲聊（ambient 非 answer）的单行首句，供偏差闭环对照人格量化资产
+        const sample = styleSampleOf(event);
+        if (sample !== undefined) {
+          state.styleSamples.push(sample);
+          if (state.styleSamples.length > STYLE_WINDOW_KEEP) state.styleSamples = state.styleSamples.slice(-STYLE_WINDOW_KEEP);
+        }
       } else if (event.kind === "ambient") {
         state.consecutiveSilentBeats += 1;
       }
@@ -196,6 +233,18 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
       const state = stateOf(chatKey);
       trim(state, at);
       state.consecutiveSkippedBeats += 1;
+    },
+
+    recordPlannerMove(chatKey, move) {
+      const state = stateOf(chatKey);
+      state.recentMoves.push(move);
+      if (state.recentMoves.length > RECENT_MOVES_KEEP) state.recentMoves = state.recentMoves.slice(-RECENT_MOVES_KEEP);
+    },
+
+    recentStyleSamples(chatKey) {
+      const state = states.get(chatKey);
+      if (!state) return [];
+      return state.styleSamples.map((sample) => ({ ...sample }));
     },
 
     snapshot(chatKey, now = Date.now()) {
@@ -214,6 +263,8 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
         consecutiveQuietBeats: state.consecutiveSilentBeats + state.consecutiveSkippedBeats,
         soloExchangeTurns: solo.soloExchangeTurns,
         ...(solo.soloExchangePeerId !== undefined ? { soloExchangePeerId: solo.soloExchangePeerId } : {}),
+        // 为空时省略（既有快照形状兼容）；拷贝一份，调用方改不到内部状态
+        ...(state.recentMoves.length > 0 ? { recentMoves: [...state.recentMoves] } : {}),
       };
       return snapshot;
     },

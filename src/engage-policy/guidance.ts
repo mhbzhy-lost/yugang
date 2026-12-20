@@ -1,7 +1,7 @@
 /**
  * 宿主附注渲染（Spec §3.4.3）：全部文案经 prompt/messages.md 的 `engage_policy_*` 模板渲染，src/ 不内嵌模型可见文案。
  *  - guide 模式（含 planner 降级）按客观场感三选一：dense / quiet / neutral；
- *  - planner 判 reply 时给切入角度与重点消息（`[m:id]` 已在捕获时核验为真实 id），客观场感只在 dense 态附密集提示
+ *  - planner 判 reply 时给说话动作倾向（`move` 五选一，可选）+ 切入角度与重点消息（`[m:id]` 已在捕获时核验为真实 id），客观场感只在 dense 态附密集提示
  *    （`includeObjective: false`：neutral 的「默认只看不说」与 quiet 的「可以继续不说话」会和裁判明确的 reply 判决自相矛盾，
  *    不再追加；dense 的「别刷屏」提醒与 reply 不冲突，予以保留）；
  *  - 整段以 `[群聊旁听状态]` 开头、内部不得有空行（compact 剥离按段落识别，prompt-guard 按标签防伪）。
@@ -9,7 +9,7 @@
  */
 import { renderTemplate } from "../prompt/index.ts";
 import { cleanPlannerLine, PLANNER_ANGLE_MAX } from "./planner-agent.ts";
-import type { SocialStateSnapshot } from "./types.ts";
+import type { EngageReplyMove, SocialStateSnapshot } from "./types.ts";
 
 export type GuideMood = "dense" | "quiet" | "neutral";
 
@@ -76,6 +76,9 @@ function objectiveLine(snapshot: SocialStateSnapshot, messages: GuidanceMessages
   return template;
 }
 
+/** planner 放行附注里宿主追加单行（滑窗偏差行）的清洗上限（码点）。 */
+export const PLANNER_EXTRA_LINE_MAX = 120;
+
 /** 把若干行拼成一段附注：`[群聊旁听状态]` 开头，行间单换行，空行剔除。 */
 export function joinGuidance(lines: readonly (string | undefined)[], messages: GuidanceMessages): string | undefined {
   const header = messages["engage_policy_header"];
@@ -127,17 +130,41 @@ export function renderGuideGuidance(snapshot: SocialStateSnapshot, messages: Gui
 }
 
 /**
- * planner 判 reply：切入角度 + 重点消息（+ dense 态的密集提示）；角度与重点都缺且非 dense 时返回 undefined（正常放行、不加冲突尾注）。
+ * 说话动作倾向一行（逐字面量引用 messages key，供死文案守卫识别）：`move` 缺省或模板缺失返回 undefined（不渲染、不报错）。
+ * 只按枚举选模板、绝不把裁判给的原始字符串拼进附注，枚举外的值自然落到 undefined。
+ */
+function moveLine(move: EngageReplyMove | undefined, messages: GuidanceMessages): string | undefined {
+  switch (move) {
+    case "react":
+      return messages["engage_policy_move_react"];
+    case "ask":
+      return messages["engage_policy_move_ask"];
+    case "chime":
+      return messages["engage_policy_move_chime"];
+    case "riff":
+      return messages["engage_policy_move_riff"];
+    case "answer":
+      return messages["engage_policy_move_answer"];
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * planner 判 reply：说话动作倾向 + 切入角度 + 重点消息 + 滑窗偏差行（`extraLines`，内部同样无空行、单行压平）
+ * + dense 态的密集提示；角度、重点、动作都缺且非 dense 时返回 undefined（正常放行、不加冲突尾注）。
+ * `move` 行排在 `angle` 之前（先说「怎么接」再说「接哪个点」），`extraLines` 排在 `target` 之后，整段无空行。
  * 纵深防御第二层：即使调用方绕过 validateEngageDecision 直接渲染，angle 也绝不多出一行、绝不带未中和的宿主控制帧标签，
- * targetMsgId 只保留 id 字符（不夹带换行 / 标签）。
+ * targetMsgId 只保留 id 字符（不夹带换行 / 标签），move 只按枚举选模板。
  */
 export function renderPlannerGuidance(
   snapshot: SocialStateSnapshot,
-  focus: { readonly angle?: string; readonly targetMsgId?: string },
+  focus: { readonly angle?: string; readonly targetMsgId?: string; readonly move?: EngageReplyMove; readonly extraLines?: readonly string[] },
   messages: GuidanceMessages,
 ): string | undefined {
   try {
     const lines: (string | undefined)[] = [];
+    lines.push(moveLine(focus.move, messages));
     const angle = focus.angle !== undefined ? cleanPlannerLine(focus.angle, PLANNER_ANGLE_MAX) : "";
     if (angle) {
       const template = messages["engage_policy_planner_line"];
@@ -147,6 +174,10 @@ export function renderPlannerGuidance(
     if (targetMsgId) {
       const template = messages["engage_policy_planner_target"];
       lines.push(template ? renderTemplate(template, { id: targetMsgId }) : undefined);
+    }
+    for (const extra of focus.extraLines ?? []) {
+      const line = cleanPlannerLine(extra, PLANNER_EXTRA_LINE_MAX);
+      if (line) lines.push(line);
     }
     lines.push(objectiveLine(snapshot, messages, { includeObjective: false }));
     if (snapshot.soloExchangeTurns >= 3) {

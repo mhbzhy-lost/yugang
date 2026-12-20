@@ -1,0 +1,169 @@
+/**
+ * 人格量化资产：`prompt/personas/<名>/engage.md` 顶部 frontmatter（单行 `key: value`）→ `PersonaStyleProfile`。
+ *
+ * 契约（2026-12-20「半描述 + 半量化人格资产」）：
+ *  - frontmatter 只有 9 个合法键：`length_p50` / `long_ratio` / `react_ratio` / `ask_ratio` / `chime_ratio` / `riff_ratio` /
+ *    `answer_ratio` / `signature_ratio` / `signature_tokens`。未知键、缺键、坏格式、越界、五个 move ratio 之和偏离 1、
+ *    缺闭合 `---` 一律抛错拒启（错误带 `sourceLabel`），绝不静默忽略；
+ *  - 没有 frontmatter 的 engage.md 向后兼容：正文原样返回、不带 profile（人格差异零硬编码进 src/，全由各人格 frontmatter 驱动）；
+ *  - frontmatter 绝不进主鱼 system prompt，也不把原始数字拼进裁判的 `{{engage}}`：剥离后只剩正文给旁听裁判读，
+ *    数字只经 `personaStyleProfileOf()` 给滑窗偏差闭环（src/engage-policy/style-drift.ts）、事前风格尾注
+ *    （src/egress/style-hint.ts 的招牌词白名单）与离线评测（scripts/style-eval.ts / scripts/style-replay.ts）消费。
+ *
+ * 本模块零副作用、零文件 IO：只解析字符串，路径与读取由 src/prompt/index.ts 负责。
+ */
+import { ENGAGE_REPLY_MOVES, type EngageReplyMove } from "../engage-policy/types.ts";
+
+/** 常规闲聊「偏长」阈值（Unicode 码点）：超出即计入 long_ratio 分子。 */
+export const LONG_MSG_THRESHOLD_CHARS = 28;
+
+/** 五种说话动作倾向的目标占比（与 EngageReplyMove 一一对应，和为 1）。 */
+export type PersonaMoveTargets = Readonly<Record<EngageReplyMove, number>>;
+
+/** 一人格的量化风格资产（engage.md frontmatter 解析结果，全部只读）。 */
+export interface PersonaStyleProfile {
+  /** 常规闲聊字数中位数目标（码点，5..120）。 */
+  readonly lengthP50: number;
+  /** 超过 `LONG_MSG_THRESHOLD_CHARS` 的常规消息占比目标。 */
+  readonly longRatio: number;
+  /** 五种 move 的目标占比。 */
+  readonly moves: PersonaMoveTargets;
+  /** 带招牌口吻的消息占比目标。 */
+  readonly signatureRatio: number;
+  /** 招牌口吻词（中英文逗号切分、trim、去空、按 `~`/`～` 归一去重；可为空）。 */
+  readonly signatureTokens: readonly string[];
+}
+
+/** engage.md 解析结果：`profile` 仅在带合法 frontmatter 时存在。 */
+export interface ParsedEngageDoc {
+  readonly body: string;
+  readonly profile?: PersonaStyleProfile;
+}
+
+/** 五个 move ratio 的键（与 ENGAGE_REPLY_MOVES 同序）。 */
+const MOVE_RATIO_KEYS: Readonly<Record<EngageReplyMove, string>> = {
+  react: "react_ratio",
+  ask: "ask_ratio",
+  chime: "chime_ratio",
+  riff: "riff_ratio",
+  answer: "answer_ratio",
+};
+
+/** 合法键白名单（顺序即报错提示顺序）。 */
+export const ENGAGE_PROFILE_KEYS: readonly string[] = [
+  "length_p50",
+  "long_ratio",
+  ...ENGAGE_REPLY_MOVES.map((move) => MOVE_RATIO_KEYS[move]),
+  "signature_ratio",
+  "signature_tokens",
+];
+
+const ALLOWED_KEYS = new Set<string>(ENGAGE_PROFILE_KEYS);
+/** 五个 move ratio 之和的容差（两侧对称）。 */
+const MOVE_RATIO_SUM_TOLERANCE = 0.011;
+const LENGTH_P50_MIN = 5;
+const LENGTH_P50_MAX = 120;
+export const SIGNATURE_TOKENS_MAX = 12;
+
+/** 非负有限小数（允许前导 0，不允许 `.5` / 负号 / 科学计数 / 十六进制等歧义写法）。 */
+const DECIMAL_RE = /^\d+(?:\.\d+)?$/;
+const KEY_VALUE_RE = /^([A-Za-z0-9_]+):\s*(.*)$/;
+const TOKEN_SPLIT_RE = /[,，]/;
+
+/** 招牌词匹配归一：全角波浪号归半角、英文不区分大小写（文本与 token 两侧同一规则）。 */
+export function normalizeSignatureText(text: string): string {
+  return text.replace(/～/g, "~").toLowerCase();
+}
+
+function parseLengthP50(raw: string, sourceLabel: string): number {
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isInteger(value) || value < LENGTH_P50_MIN || value > LENGTH_P50_MAX) {
+    throw new Error(`${sourceLabel} frontmatter 的 length_p50 必须是 ${LENGTH_P50_MIN}..${LENGTH_P50_MAX} 的整数，收到「${raw}」`);
+  }
+  return value;
+}
+
+function parseRatio(key: string, raw: string, sourceLabel: string): number {
+  const value = Number(raw);
+  if (!DECIMAL_RE.test(raw) || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(`${sourceLabel} frontmatter 的 ${key} 必须在 [0, 1]，收到「${raw}」`);
+  }
+  return value;
+}
+
+function parseSignatureTokens(raw: string, sourceLabel: string): readonly string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  for (const piece of raw.split(TOKEN_SPLIT_RE)) {
+    const token = piece.trim();
+    if (token.length === 0) continue;
+    const key = normalizeSignatureText(token);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tokens.push(token);
+  }
+  if (tokens.length > SIGNATURE_TOKENS_MAX) {
+    throw new Error(`${sourceLabel} frontmatter 的 signature_tokens 最多 ${SIGNATURE_TOKENS_MAX} 个，收到 ${tokens.length} 个`);
+  }
+  return tokens;
+}
+
+/** 解析 frontmatter 行（已去掉首尾 `---`）：逐行 `key: value`，忽略空行与 `#` 注释，返回完整的 9 键 profile。 */
+function parseProfileFrontmatter(lines: readonly string[], firstLineIndex: number, sourceLabel: string): PersonaStyleProfile {
+  const raws = new Map<string, string>();
+  for (const [offset, line] of lines.entries()) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
+    const kv = KEY_VALUE_RE.exec(trimmed);
+    if (!kv) {
+      throw new Error(`${sourceLabel} frontmatter 第 ${firstLineIndex + offset + 1} 行不是单行 key: value：「${trimmed}」`);
+    }
+    const [, key, value] = kv as unknown as [string, string, string];
+    if (!ALLOWED_KEYS.has(key)) {
+      throw new Error(`${sourceLabel} frontmatter 不认识的键「${key}」（只允许：${ENGAGE_PROFILE_KEYS.join(" / ")}）`);
+    }
+    if (raws.has(key)) throw new Error(`${sourceLabel} frontmatter 键重复：「${key}」`);
+    raws.set(key, value.trim());
+  }
+  const missing = ENGAGE_PROFILE_KEYS.filter((key) => !raws.has(key));
+  if (missing.length > 0) throw new Error(`${sourceLabel} frontmatter 缺少键：${missing.join(" / ")}`);
+
+  const moves = {} as { [K in EngageReplyMove]: number };
+  let moveSum = 0;
+  for (const move of ENGAGE_REPLY_MOVES) {
+    const key = MOVE_RATIO_KEYS[move];
+    moves[move] = parseRatio(key, raws.get(key)!, sourceLabel);
+    moveSum += moves[move];
+  }
+  if (moveSum < 1 - MOVE_RATIO_SUM_TOLERANCE || moveSum > 1 + MOVE_RATIO_SUM_TOLERANCE) {
+    throw new Error(
+      `${sourceLabel} frontmatter 的五个 *_ratio 之和必须约为 1（容差 ±${MOVE_RATIO_SUM_TOLERANCE}），收到 ${moveSum.toFixed(3)}`,
+    );
+  }
+  return {
+    lengthP50: parseLengthP50(raws.get("length_p50")!, sourceLabel),
+    longRatio: parseRatio("long_ratio", raws.get("long_ratio")!, sourceLabel),
+    moves,
+    signatureRatio: parseRatio("signature_ratio", raws.get("signature_ratio")!, sourceLabel),
+    signatureTokens: parseSignatureTokens(raws.get("signature_tokens")!, sourceLabel),
+  };
+}
+
+/**
+ * 解析一份 engage.md：
+ *  - 无顶部 `---` frontmatter → `{ body: raw.trim() }`（正文为空抛错）；
+ *  - 有顶部 frontmatter → 严格解析 9 键 profile，剥离后正文为空抛错。
+ */
+export function parseEngageDoc(raw: string, sourceLabel: string): ParsedEngageDoc {
+  const text = raw.replace(/^\uFEFF/, "").trim();
+  if (text.length === 0) throw new Error(`${sourceLabel} 没有正文`);
+  const lines = text.split(/\r?\n/);
+  if (lines[0]!.trim() !== "---") return { body: text };
+
+  const closeIdx = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
+  if (closeIdx === -1) throw new Error(`${sourceLabel} frontmatter 缺少闭合 ---`);
+  const body = lines.slice(closeIdx + 1).join("\n").trim();
+  if (body.length === 0) throw new Error(`${sourceLabel} 剥离 frontmatter 后没有正文`);
+  const profile = parseProfileFrontmatter(lines.slice(1, closeIdx), 1, sourceLabel);
+  return { body, profile };
+}

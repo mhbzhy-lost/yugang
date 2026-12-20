@@ -4,7 +4,12 @@
  *  - `modeOf(chatKey)` 热读 engage.policy（off / guide / planner）；`plannerCandidatesOf(chatKey)` 热读
  *    `plannerChainForChat`（models.planner + fallbacks.planner，**绝不隐式回退 main**）；
  *  - off → 直接放行无附注；guide → 按客观场感出附注放行；
- *  - planner → 跑轻量裁判：no_reply 判 skip（不推进已读水位，下一拍补齐未读）；reply 判 allow 并带焦点附注；
+ *  - planner → 跑轻量裁判：no_reply 判 skip（不推进已读水位，下一拍补齐未读）；reply 判 allow 并带焦点附注，
+ *    裁判可选给出的说话动作倾向 `move`（五选一）经同一 `[群聊旁听状态]` 尾段传给主鱼（零额外 LLM 调用、不碰 system prompt），
+ *    并记进 `tracker.recentMoves` 供下一拍裁判观测「近期说话方式」；放行拍按 beatId 登记 move，轮回报时回填进滑窗风格样本；
+ *  - 滑窗偏差闭环（`style-drift.ts`，纯统计零 LLM）：planner 模式懒读当前人格量化资产（`personaStyleProfileOf`）对照最近 10 条
+ *    常规闲聊样本，riff / 篇幅超标给裁判 `[客观场感]` 追加客观事实，篇幅 / 招牌词超标给主鱼追加一行提示；
+ *    `allowedSignatureTokens` 把人格招牌词从事前风格尾注的连句撞车提醒里放行（招牌词超标时收回）；
  *    无可用模型、候选链解析失败、调用失败、超时、未调工具、任何异常 → **安全降级为 guide 放行**
  *    （`mode: "guide_fallback"`），绝不阻塞群聊、绝不静默丢消息、绝不偷跑 main；
  *  - `evaluate` 自身永不抛错；每拍一行日志 `[fish] policy <chatKey> -> <action> (<mode>: <reason>)`；
@@ -14,15 +19,18 @@
  */
 import type { EngagePolicyMode } from "../fish-config.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import type { PersonaStyleProfile } from "../prompt/engage-profile.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import { buildPlannerDecisionRecord, buildPlannerOutcomeRecord, newPlannerBeatId } from "./audit-log.ts";
 import { classifyGuideMood, renderGuideGuidance, renderPlannerGuidance } from "./guidance.ts";
+import { computeStyleDrift, renderFishDriftLines, renderPlannerDriftNotes, type StyleDriftReport } from "./style-drift.ts";
 import { runEngagePlanner } from "./planner-agent.ts";
 import { BOT_SPEAK_KEEP, createSocialStateTracker } from "./social-state.ts";
 import type {
   EngagePolicyDecision,
   EngagePolicyEvaluateInput,
   EngagePolicyMiddleware,
+  EngageReplyMove,
   SocialStateSnapshot,
 } from "./types.ts";
 import type { PlannerAuditRecord } from "./audit-log.ts";
@@ -33,12 +41,15 @@ export type {
   EngagePolicyDecision,
   EngagePolicyEvaluateInput,
   EngagePolicyMiddleware,
+  EngageReplyMove,
   EngageRoundKind,
   PolicyChatMessage,
   SocialStateSnapshot,
   SocialStateTracker,
+  StyleSample,
 } from "./types.ts";
-export { createSocialStateTracker, SOCIAL_WINDOW_MS } from "./social-state.ts";
+export { ENGAGE_REPLY_MOVES } from "./types.ts";
+export { createSocialStateTracker, RECENT_MOVES_KEEP, SOCIAL_WINDOW_MS } from "./social-state.ts";
 export {
   ENGAGE_PLANNER_AGENT_NAME,
   ENGAGE_PLANNER_TOOL_NAME,
@@ -53,6 +64,20 @@ export {
 } from "./planner-agent.ts";
 export type { EngageDecisionValidation, EngagePlannerDecision, EngagePlannerBundle } from "./planner-agent.ts";
 export { classifyGuideMood, renderGuideGuidance, renderPlannerGuidance } from "./guidance.ts";
+export {
+  STYLE_DRIFT_LENGTH_FACTOR,
+  STYLE_DRIFT_LONG_MARGIN,
+  STYLE_DRIFT_MIN_SAMPLES,
+  STYLE_DRIFT_MOVE_MARGIN,
+  STYLE_DRIFT_SIGNATURE_MARGIN,
+  computeStyleDrift,
+  hitSignatureTokens,
+  lengthDriftAppliesTo,
+  renderFishDriftLines,
+  renderPlannerDriftNotes,
+} from "./style-drift.ts";
+export type { StyleDriftReport } from "./style-drift.ts";
+export { STYLE_SAMPLE_MAX_CODEPOINTS, STYLE_WINDOW_KEEP } from "./social-state.ts";
 export {
   PLANNER_AUDIT_ITEMS_MAX,
   PLANNER_AUDIT_RETENTION_DAYS,
@@ -77,6 +102,9 @@ export type {
  */
 export const PERSONA_NAME_TIMEOUT_MS = 500;
 
+/** 放行拍 beatId → move 的 FIFO 上限（放行后尚未回报的轮绝不会有这么多，纯防极端泄漏）。 */
+export const BEAT_MOVES_KEEP = 64;
+
 export interface EngagePolicyDeps {
   /** 按群热读 engage.policy（含 byGroup 覆盖）。 */
   readonly modeOf: (chatKey: string) => EngagePolicyMode;
@@ -89,6 +117,11 @@ export interface EngagePolicyDeps {
    * 读失败按空串处理（裁判照常跑，只是少了开口倾向参考）。缺省空串（直接调用方零破坏）。
    */
   readonly personaEngageOf?: (chatKey: string) => string | Promise<string>;
+  /**
+   * 当前群生效人格的量化风格资产（`personas/<名>/engage.md` frontmatter）；只在 planner 模式读取，允许 async，
+   * 读失败 / 未提供 / 该人格没写 frontmatter 按 undefined 处理（偏差闭环与招牌词白名单按冷启动不触发）。缺省不读。
+   */
+  readonly personaStyleProfileOf?: (chatKey: string) => PersonaStyleProfile | undefined | Promise<PersonaStyleProfile | undefined>;
   readonly models: SubagentModels;
   /** 合并后的 messages 视图（prompt/messages.md），`engage_policy_*` 模板唯一来源；宿主传 getter（鱼启动后才可读）。 */
   readonly messages: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
@@ -113,6 +146,17 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
   const tracker = createSocialStateTracker(deps.windowMs !== undefined ? { windowMs: deps.windowMs } : {});
   const nowOf = deps.now ?? Date.now;
   const log = deps.log ?? ((line: string) => console.log(line));
+  /** 放行拍 beatId → move（FIFO 上限 BEAT_MOVES_KEEP）：轮回报时按 beatId 取回补进滑窗风格样本。 */
+  const beatMoveByBeatId = new Map<string, EngageReplyMove>();
+  const rememberBeatMove = (beatId: string, move: EngageReplyMove): void => {
+    beatMoveByBeatId.delete(beatId);
+    beatMoveByBeatId.set(beatId, move);
+    while (beatMoveByBeatId.size > BEAT_MOVES_KEEP) {
+      const oldest = beatMoveByBeatId.keys().next().value;
+      if (oldest === undefined) break;
+      beatMoveByBeatId.delete(oldest);
+    }
+  };
   /** 文案视图每拍现取（宿主传 getter 时鱼启动后才有对象）；读取失败按空表处理，附注为 undefined。 */
   const messagesOf = (): Readonly<Record<string, string | undefined>> =>
     typeof deps.messages === "function" ? deps.messages() : deps.messages;
@@ -165,6 +209,15 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
     return { action: "allow", mode: "guide_fallback", reason, ...(guidance !== undefined ? { guidance } : {}) };
   };
 
+  /** 滑窗偏差（纯统计）：tracker 未实现 recentStyleSamples / 统计抛错一律按冷启动处理，绝不影响决策。 */
+  const driftOf = (chatKey: string, profile: PersonaStyleProfile | undefined): StyleDriftReport => {
+    try {
+      return computeStyleDrift(tracker.recentStyleSamples?.(chatKey) ?? [], profile);
+    } catch {
+      return { active: false };
+    }
+  };
+
   const evaluate = async (input: EngagePolicyEvaluateInput): Promise<EngagePolicyDecision> => {
     const startedAt = Date.now();
     const now = input.now ?? nowOf();
@@ -204,6 +257,7 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
           reason: decision.reason,
           ...(decision.targetMsgId !== undefined ? { targetMsgId: decision.targetMsgId } : {}),
           ...(decision.angle !== undefined ? { angle: decision.angle } : {}),
+          ...(decision.move !== undefined ? { move: decision.move } : {}),
           elapsedMs,
           ...(ctx.model !== undefined ? { model: ctx.model } : {}),
           ...(ctx.usage !== undefined && ctx.usage.length > 0 ? { usage: ctx.usage } : {}),
@@ -256,9 +310,15 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
       const persona = await safeReadAsync(() => deps.personaTextOf(input.chatKey), "");
       // 人格开口倾向（engage.md）只给裁判读；未提供 / 读失败按空串处理
       const personaEngage = deps.personaEngageOf !== undefined ? await safeReadAsync(() => deps.personaEngageOf!(input.chatKey), "") : "";
+      // 滑窗偏差闭环：人格量化资产（engage.md frontmatter）对照最近常规闲聊样本，纯统计、零 LLM；读失败按冷启动不触发
+      const profile = deps.personaStyleProfileOf !== undefined
+        ? await safeReadAsync<PersonaStyleProfile | undefined>(() => deps.personaStyleProfileOf!(input.chatKey), undefined)
+        : undefined;
+      const drift = driftOf(input.chatKey, profile);
       const result = await runEngagePlanner({
         persona,
         personaEngage,
+        driftNotes: renderPlannerDriftNotes(drift, profile),
         modelChain: chain,
         models: deps.models,
         ...(deps.circuit !== undefined ? { circuit: deps.circuit } : {}),
@@ -291,9 +351,27 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
         tracker.recordPolicySkip(input.chatKey, now);
         return finish({ action: "skip", mode: "planner", reason: decision.reason, beatId: newPlannerBeatId() }, plannerCtx);
       }
+      // 说话动作倾向记进近期列表（供下一拍裁判看「近期说话方式」）：旧 tracker / 测试桩没实现时跳过，失败也不影响放行
+      if (decision.move !== undefined) {
+        try {
+          tracker.recordPlannerMove?.(input.chatKey, decision.move);
+        } catch {
+          // 统计失败不影响决策
+        }
+      }
+      const beatId = newPlannerBeatId();
+      // 放行拍登记 move：轮回报（onRoundFinished）按 beatId 取回补进滑窗风格样本，供偏差闭环按动作分组统计
+      if (decision.move !== undefined) rememberBeatMove(beatId, decision.move);
+      // 给主鱼的偏差提示行（只经 messages 模板渲染）：渲染异常只丢提示，绝不影响放行
+      let driftLines: readonly string[] = [];
+      try {
+        driftLines = renderFishDriftLines(drift, profile, decision.move, messagesOf());
+      } catch {
+        driftLines = [];
+      }
       const guidance = renderPlannerGuidance(
         snapshot,
-        { angle: decision.angle, targetMsgId: decision.targetMsgId },
+        { angle: decision.angle, targetMsgId: decision.targetMsgId, move: decision.move, extraLines: driftLines },
         messagesOf(),
       );
       return finish(
@@ -304,7 +382,8 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
           ...(guidance !== undefined ? { guidance } : {}),
           ...(decision.targetMsgId !== undefined ? { targetMsgId: decision.targetMsgId } : {}),
           ...(decision.angle !== undefined ? { angle: decision.angle } : {}),
-          beatId: newPlannerBeatId(),
+          ...(decision.move !== undefined ? { move: decision.move } : {}),
+          beatId,
         },
         plannerCtx,
       );
@@ -326,7 +405,9 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
     },
     onRoundFinished(chatKey, outcome) {
       try {
-        tracker.recordBotRound(chatKey, outcome);
+        // 放行拍回填 Planner 给的 move（调用方已带 move 时以其为准），滑窗风格样本才能按动作分组统计 riff 占比
+        const move = outcome.beatId !== undefined ? beatMoveByBeatId.get(outcome.beatId) : undefined;
+        tracker.recordBotRound(chatKey, move !== undefined && outcome.move === undefined ? { ...outcome, move } : outcome);
       } catch {
         // 统计失败不影响出站
       }
@@ -348,6 +429,13 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
     },
     snapshot(chatKey, now) {
       return tracker.snapshot(chatKey, now ?? nowOf());
+    },
+
+    allowedSignatureTokens(chatKey, profile) {
+      if (profile === undefined || profile.signatureTokens.length === 0) return [];
+      // 招牌词当前窗口已超标：收回白名单，交还 style-hint 的连句撞车提醒（与主鱼收到的 drift_signature 提示同拍口径）
+      if (driftOf(chatKey, profile).signatureOver === true) return [];
+      return [...profile.signatureTokens];
     },
   };
 }

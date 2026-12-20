@@ -22,7 +22,7 @@ import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { runCleanSubagent } from "../subagents/runner.ts";
 import type { SubagentModelRef, SubagentModels, SubagentTool, SubagentToolContext, SubagentToolResult, SubagentUsageEntry } from "../subagents/types.ts";
 import { BOT_SPEAK_KEEP, BOT_SPEAK_TEXT_MAX } from "./social-state.ts";
-import type { BotSpeakRecord, PolicyChatMessage, SocialStateSnapshot } from "./types.ts";
+import { ENGAGE_REPLY_MOVES, type BotSpeakRecord, type EngageReplyMove, type PolicyChatMessage, type SocialStateSnapshot } from "./types.ts";
 
 /**
  * 本次裁判实际命中的模型 `provider/modelId`（取最后一次成功落账的用量条目：兜底成功后候选会粘住，后续步骤不再回头试探，
@@ -45,7 +45,9 @@ const PLANNER_LINE_TEXT_MAX = 300;
 const PLANNER_REASON_MAX = 120;
 /** angle 上限（原始 trim 长度校验 + 清洗后截断，两层渲染共用）。 */
 export const PLANNER_ANGLE_MAX = 60;
-const DECISION_KEYS = new Set(["action", "reason", "targetMsgId", "angle"]);
+const DECISION_KEYS = new Set(["action", "reason", "targetMsgId", "angle", "move"]);
+/** `move` 非法时的校验失败原因（与 ENGAGE_REPLY_MOVES 同源，不另写一份字面量）。 */
+export const PLANNER_MOVE_INVALID_REASON = `move 只能是 ${ENGAGE_REPLY_MOVES.join(" / ")}`;
 
 export interface SubagentToolSpecLike {
   readonly name: string;
@@ -79,17 +81,24 @@ export interface EngagePlannerDecision {
   readonly reason: string;
   readonly targetMsgId?: string;
   readonly angle?: string;
+  /** 说话动作倾向（五选一，可选）：仅 `reply` 时保留，缺省兼容弱模型不填。 */
+  readonly move?: EngageReplyMove;
 }
 
 export type EngageDecisionValidation =
   | { readonly ok: true; readonly decision: EngagePlannerDecision }
   | { readonly ok: false; readonly reason: string };
 
+export function isEngageReplyMove(value: unknown): value is EngageReplyMove {
+  return typeof value === "string" && (ENGAGE_REPLY_MOVES as readonly string[]).includes(value);
+}
+
 /**
  * 严格校验 `submit_engage_decision` 的参数：
- *  - 必须是对象，字段集 ⊆ {action, reason, targetMsgId, angle}，action / reason 必填；
+ *  - 必须是对象，字段集 ⊆ {action, reason, targetMsgId, angle, move}，action / reason 必填；
  *  - action ∈ {reply, no_reply}；reason 去首尾空白后 1–120 字；angle ≤ 60 字；targetMsgId 必须是字符串；
- *  - targetMsgId 不在 `knownMsgIds` 中 → 忽略该字段（不报错，防幻觉锚点）；no_reply 一律丢弃 targetMsgId / angle。
+ *  - move 给了就必须是 ENGAGE_REPLY_MOVES 之一（非法值拒绝以保留一次自纠），缺省兼容；
+ *  - targetMsgId 不在 `knownMsgIds` 中 → 忽略该字段（不报错，防幻觉锚点）；no_reply 一律丢弃 targetMsgId / angle / move。
  */
 export function validateEngageDecision(args: unknown, knownMsgIds: ReadonlySet<string>): EngageDecisionValidation {
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
@@ -109,7 +118,13 @@ export function validateEngageDecision(args: unknown, knownMsgIds: ReadonlySet<s
   if (rawReasonTrimmed.length > PLANNER_REASON_MAX) return { ok: false, reason: `reason 超过 ${PLANNER_REASON_MAX} 字` };
   const reason = cleanPlannerLine(rawReasonTrimmed, PLANNER_REASON_MAX);
   if (reason.length === 0) return { ok: false, reason: "reason 清洗后为空" };
-  const decision: { action: EngagePlannerDecision["action"]; reason: string; targetMsgId?: string; angle?: string } = { action, reason };
+  const decision: {
+    action: EngagePlannerDecision["action"];
+    reason: string;
+    targetMsgId?: string;
+    angle?: string;
+    move?: EngageReplyMove;
+  } = { action, reason };
   if (record.targetMsgId !== undefined) {
     // 允许整数 id 以 number 形式给出（QQ 消息 id 本就是数字串），其余类型拒绝
     const numeric = typeof record.targetMsgId === "number" && Number.isFinite(record.targetMsgId);
@@ -126,6 +141,11 @@ export function validateEngageDecision(args: unknown, knownMsgIds: ReadonlySet<s
     if (rawAngle.length > PLANNER_ANGLE_MAX) return { ok: false, reason: `angle 超过 ${PLANNER_ANGLE_MAX} 字` };
     const angle = cleanPlannerLine(rawAngle, PLANNER_ANGLE_MAX);
     if (action === "reply" && angle.length > 0) decision.angle = angle;
+  }
+  if (record.move !== undefined) {
+    // move 会原样进入主鱼受信任的 [群聊旁听状态] 尾段（只用于选模板、不拼文本）：枚举外的值一律拒绝，不给注入留口
+    if (!isEngageReplyMove(record.move)) return { ok: false, reason: PLANNER_MOVE_INVALID_REASON };
+    if (action === "reply") decision.move = record.move;
   }
   return { ok: true, decision };
 }
@@ -183,11 +203,16 @@ export function renderObjectiveState(snapshot: SocialStateSnapshot): string {
   if (snapshot.soloExchangeTurns >= 2) {
     parts.push(`当前正与同一群友连续 1v1 来回 ${snapshot.soloExchangeTurns} 轮（期间无其他人发言）`);
   }
+  // 最近几拍放行用过的说话动作倾向：让裁判看见自己刚连用过什么（如连拍 riff），下一拍换一种
+  if (snapshot.recentMoves !== undefined && snapshot.recentMoves.length > 0) {
+    parts.push(`近期说话方式：${snapshot.recentMoves.join(" → ")}`);
+  }
   return parts.join("；");
 }
 
 /**
- * 裁判任务（user 消息）：近期旁白（最近 10 条群友消息 + 时间序穿插最近 3 条鱼出站）+ 本拍新消息 + 客观场感。
+ * 裁判任务（user 消息）：近期旁白（最近 10 条群友消息 + 时间序穿插最近 3 条鱼出站）+ 本拍新消息 + 客观场感
+ * （`driftNotes` 非空时以「；」接在客观场感末尾，最多 2 条滑窗偏差客观事实）。
  * 分段标签在 agents/engage-planner/system.md 中说明，群友手打的同名字面已在清洗时中和为全角。
  */
 export function buildPlannerTask(input: {
@@ -195,6 +220,8 @@ export function buildPlannerTask(input: {
   readonly recent: readonly PolicyChatMessage[];
   readonly snapshot: SocialStateSnapshot;
   readonly botSpeaks: readonly BotSpeakRecord[];
+  /** 滑窗偏差闭环给裁判的客观事实（renderPlannerDriftNotes 产出，宿主可信文本；缺省不追加）。 */
+  readonly driftNotes?: readonly string[];
 }): string {
   const itemIds = new Set<string>(input.items.flatMap((m) => {
     const id = messageIdOf(m);
@@ -212,10 +239,12 @@ export function buildPlannerTask(input: {
     ...recentPeers.map((m) => ({ at: m.at, line: peerLine(m) })),
     ...input.botSpeaks.slice(-PLANNER_BOT_CONTEXT_MAX).map((record) => ({ at: record.at, line: botLine(record) })),
   ].sort((a, b) => a.at - b.at);
+  const objective = renderObjectiveState(input.snapshot);
+  const driftNotes = (input.driftNotes ?? []).flatMap((note) => cleanPlannerLine(note, PLANNER_LINE_TEXT_MAX)).filter((note) => note.length > 0);
   const sections = [
     `[近期旁听]${timeline.length > 0 ? `\n${timeline.map((x) => x.line).join("\n")}` : "\n（暂无）"}`,
     `[本拍新消息]\n${input.items.map((m) => peerLine(m)).join("\n")}`,
-    `[客观场感]\n${renderObjectiveState(input.snapshot)}`,
+    `[客观场感]\n${driftNotes.length > 0 ? `${objective}；${driftNotes.join("；")}` : objective}`,
   ];
   return sections.join("\n\n");
 }
@@ -236,6 +265,8 @@ export interface EngagePlannerOptions {
   readonly recent: readonly PolicyChatMessage[];
   readonly snapshot: SocialStateSnapshot;
   readonly botSpeaks: readonly BotSpeakRecord[];
+  /** 滑窗偏差闭环给裁判的客观事实（缺省不追加）。 */
+  readonly driftNotes?: readonly string[];
 }
 
 /** 成功 / 降级两种结果都带 `model`（真实命中模型，可能缺省）、逐次 LLM 用量 `usage` 与首个有效首包时延 `ttftMs`（取自 `outcome.ttftMs`，无时序观测时省略、绝不伪造 0）。 */
@@ -288,6 +319,7 @@ export async function runEngagePlanner(options: EngagePlannerOptions): Promise<E
       recent: options.recent,
       snapshot: options.snapshot,
       botSpeaks: options.botSpeaks.slice(-BOT_SPEAK_KEEP),
+      ...(options.driftNotes !== undefined && options.driftNotes.length > 0 ? { driftNotes: options.driftNotes } : {}),
     });
     const outcome = await runCleanSubagent({
       agentName: ENGAGE_PLANNER_AGENT_NAME,

@@ -3,8 +3,11 @@
  * 扫描当前会话最近 2 小时内的出站账本（ledger.recent），过滤掉多行/超长/含链接的播报型消息，
  * 若最近连续 2 条常规短聊天撞上相同尾缀、相同开头引子或破折号「——」，给出一条最显著提醒 code + token，
  * 由宿主拼入当轮 `[群聊旁听状态]` 尾段（0 额外 LLM 往返、护前缀缓存、换页自动剥离）。
+ * 人格招牌词白名单（`allowSignatureTokens`，来自 engage.md frontmatter 的 signature_tokens）：撞车的 token 命中白名单时
+ * 不报警（那是人格本色，占比是否超标由滑窗偏差闭环按人格目标接管），继续检查下一个优先级。
  */
 import { renderTemplate } from "../prompt/index.ts";
+import { hitSignatureTokens } from "../engage-policy/style-drift.ts";
 import type { LedgerEntry } from "./ledger.ts";
 
 export type StyleHintCode = "style_hint_closer" | "style_hint_opener" | "style_hint_dash";
@@ -15,6 +18,14 @@ export interface StyleHint {
 }
 
 export type StyleHintMessages = Readonly<Record<string, string | undefined>>;
+
+export interface StyleHintOptions {
+  /**
+   * 人格招牌词白名单：closer / opener 命中任一 token（`~` / `～` 归一、英文不区分大小写）时不报警、继续下一优先级。
+   * 缺省空数组 = 行为与接入前完全一致。
+   */
+  readonly allowSignatureTokens?: readonly string[];
+}
 
 /** 仅统计最近 2 小时内的常规出站，隔半天新开话题不误触发。 */
 export const STYLE_HINT_WINDOW_MS = 2 * 3600_000;
@@ -75,9 +86,9 @@ function isEligibleEntry(entry: LedgerEntry, now: number): boolean {
 
 /**
  * 检测最近连续 2 条常规短出站是否已撞车：按优先级 closer > opener > dash 返回至多 1 条提醒。
- * 不足 2 条或未连续撞车返回 null（fail-open）。
+ * 不足 2 条或未连续撞车返回 null（fail-open）。closer / opener 命中人格招牌词白名单时跳过该项继续下一优先级。
  */
-export function detectStyleHint(recent: readonly LedgerEntry[], now: number): StyleHint | null {
+export function detectStyleHint(recent: readonly LedgerEntry[], now: number, options: StyleHintOptions = {}): StyleHint | null {
   const eligible: LedgerEntry[] = [];
   for (let i = recent.length - 1; i >= 0 && eligible.length < 2; i--) {
     const entry = recent[i]!;
@@ -88,13 +99,13 @@ export function detectStyleHint(recent: readonly LedgerEntry[], now: number): St
 
   const closerNew = extractCloserToken(newest.text);
   const closerPrev = extractCloserToken(prev.text);
-  if (closerNew !== undefined && closerNew === closerPrev) {
+  if (closerNew !== undefined && closerNew === closerPrev && !hitSignatureTokens(closerNew, options.allowSignatureTokens ?? [])) {
     return { code: "style_hint_closer", token: closerNew };
   }
 
   const openerNew = extractOpenerToken(newest.text);
   const openerPrev = extractOpenerToken(prev.text);
-  if (openerNew !== undefined && openerNew === openerPrev) {
+  if (openerNew !== undefined && openerNew === openerPrev && !hitSignatureTokens(openerNew, options.allowSignatureTokens ?? [])) {
     return { code: "style_hint_opener", token: openerNew };
   }
 

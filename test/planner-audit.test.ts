@@ -420,6 +420,59 @@ test("中间件：planner 放行拍写 decision（beatId / model / usage / elaps
   assert.equal(records.length, 6);
 });
 
+test("中间件 + 审计日志：planner 返回 move 时透传到 decision.move / guidance / PlannerDecisionRecord.move 并落盘，recentMoves 供下一拍裁判观测；无 move 的旧记录照常兼容", async () => {
+  const dir = join(WORK, "audit-move");
+  const log = auditLog.createPlannerAuditLogger(dir, { warn: () => assert.fail("正常写入不得告警") });
+  const records: PlannerAuditRecord[] = [];
+  const fake = makeFakeModels([
+    toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "reply", reason: "有梗可接", move: "riff", targetMsgId: "100", angle: "接这个梗" }, usageOf(100, 10)),
+    toolCall("c2", ENGAGE_PLANNER_TOOL_NAME, { action: "reply", reason: "顺着问一句", move: "ask", targetMsgId: "101" }, usageOf(100, 8)),
+  ]);
+  const middleware = createEngagePolicyMiddleware(makeDeps(fake.models, {
+    personaNameOf: async () => "grok",
+    onAudit: (record: PlannerAuditRecord) => { records.push(record); log(record); },
+  }));
+  const first = await middleware.evaluate({ chatKey: CHAT, items: [msg(100, "有个梗")], recent: [], now: NOW });
+  assert.equal(first.action, "allow");
+  assert.equal(first.mode, "planner");
+  assert.equal(first.move, "riff", "decision.move 透传");
+  assert.equal(first.guidance, [
+    messages["engage_policy_header"],
+    messages["engage_policy_move_riff"],
+    messages["engage_policy_planner_line"]!.replace("{{angle}}", "接这个梗"),
+    messages["engage_policy_planner_target"]!.replace("{{id}}", "100"),
+  ].join("\n"), "move 行排在 angle / target 之前，整段无空行");
+  const d1 = records[0] as PlannerDecisionRecord;
+  assert.equal(d1.kind, "decision");
+  assert.equal(d1.move, "riff", "审计 decision 记录带 move");
+  assert.equal(d1.targetMsgId, "100");
+  assert.equal(d1.angle, "接这个梗");
+  assert.equal(d1.persona, "grok");
+  assert.deepEqual(middleware.snapshot(CHAT, NOW).recentMoves, ["riff"], "放行后写入 recentMoves");
+
+  // 第二拍：裁判在 [客观场感] 里看到「近期说话方式：riff」
+  const second = await middleware.evaluate({ chatKey: CHAT, items: [msg(101, "还有个问题")], recent: [], now: NOW + 5_000 });
+  assert.equal(second.action, "allow");
+  assert.equal(second.move, "ask");
+  const lastUser = [...fake.calls[1]!.context.messages].reverse().find((m) => m.role === "user");
+  const task2 = typeof lastUser!.content === "string" ? lastUser!.content : lastUser!.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n");
+  assert.match(task2, /\[客观场感\]\n[^\n]*近期说话方式：riff/, "下一拍裁判看到上一拍用过的 move");
+  assert.equal((records[1] as PlannerDecisionRecord).move, "ask");
+  assert.deepEqual(middleware.snapshot(CHAT, NOW).recentMoves, ["riff", "ask"]);
+
+  // 落盘：两条 decision 都带 move；未给 move 的旧形态记录照常可写、字段省略（旧日志兼容）
+  const legacy = auditLog.buildPlannerDecisionRecord({
+    beatId: "beat-legacy", ts: NOW, chatKey: CHAT, mode: "planner", action: "allow", reason: "r", elapsedMs: 1,
+    snapshot: { botSpeaksInWindow: 0, peerMsgsInWindow: 0, botSharePercent: 0, msSinceLastBotSpeak: undefined, peerMsgsSinceLastBotSpeak: 0, consecutiveQuietBeats: 0, soloExchangeTurns: 0 },
+    recentCount: 0, items: [],
+  });
+  assert.ok(!("move" in legacy), "未给 move 时省略字段");
+  log(legacy);
+  const lines = readFileSync(join(dir, `${localDay(NOW)}.jsonl`), "utf8").split("\n").filter(Boolean);
+  assert.equal(lines.length, 3);
+  assert.deepEqual(lines.map((l) => (JSON.parse(l) as PlannerDecisionRecord).move), ["riff", "ask", undefined]);
+});
+
 test("中间件：skip / off / guide / guide_fallback 各写一条 decision（空拍不写）；personaNameOf 或 onAudit 抛错不影响决策；未装 onAudit 零副作用", async () => {
   const records: PlannerAuditRecord[] = [];
   // skip

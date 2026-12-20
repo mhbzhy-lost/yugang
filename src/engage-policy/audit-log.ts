@@ -26,7 +26,7 @@ import { sanitizeExternalText } from "../external/sanitize.ts";
 import { redactSecretsTwice } from "../lib/redact.ts";
 import { localDay } from "../records/usage.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
-import type { PolicyChatMessage, SocialStateSnapshot } from "./types.ts";
+import type { EngageReplyMove, PolicyChatMessage, SocialStateSnapshot } from "./types.ts";
 
 export const PLANNER_AUDIT_VERSION = 1 as const;
 /** reason 清洗后上限（码点）。 */
@@ -94,6 +94,8 @@ export interface PlannerDecisionRecord {
   readonly targetMsgId?: string;
   /** 清洗脱敏后 ≤ 80 字。 */
   readonly angle?: string;
+  /** Planner 放行时给出的说话动作倾向（裁判未给 / 非 planner 放行 / 旧日志省略）。 */
+  readonly move?: EngageReplyMove;
   /** 本拍评估耗时（毫秒）。 */
   readonly elapsedMs: number;
   /** 真实命中的 `provider/modelId`（未触碰模型面则省略）。 */
@@ -156,6 +158,7 @@ export interface PlannerDecisionRecordInput {
   readonly reason: string;
   readonly targetMsgId?: string;
   readonly angle?: string;
+  readonly move?: EngageReplyMove;
   readonly elapsedMs: number;
   readonly model?: string;
   /** 逐次 LLM 用量（`SubagentOutcome.usage` 原样），在此汇总为一条。 */
@@ -220,6 +223,7 @@ export function buildPlannerDecisionRecord(input: PlannerDecisionRecordInput): P
     reason: cleanPlannerAuditText(input.reason, PLANNER_AUDIT_REASON_MAX),
     ...(targetMsgId.length > 0 ? { targetMsgId } : {}),
     ...(angle.length > 0 ? { angle } : {}),
+    ...(input.move !== undefined ? { move: input.move } : {}),
     elapsedMs: Math.max(0, Math.trunc(input.elapsedMs) || 0),
     ...(model.length > 0 ? { model } : {}),
     ...(input.usage !== undefined && input.usage.length > 0 ? { usage: sumPlannerUsage(input.usage) } : {}),

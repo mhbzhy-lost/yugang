@@ -12,10 +12,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Message, Model, Usage } from "@earendil-works/pi-ai";
 import {
+  ENGAGE_REPLY_MOVES,
   ENGAGE_PLANNER_TOOL_NAME,
   PERSONA_NAME_TIMEOUT_MS,
   PLANNER_MAX_STEPS,
   PLANNER_TIMEOUT_MS,
+  RECENT_MOVES_KEEP,
   buildPlannerTask,
   classifyGuideMood,
   createEngagePolicyMiddleware,
@@ -30,7 +32,7 @@ import {
 import { wrapStreamWithIdleTimeout } from "../src/model/models.ts";
 import { AGENTS_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
-import type { PolicyChatMessage } from "../src/engage-policy/index.ts";
+import type { EngageReplyMove, PolicyChatMessage } from "../src/engage-policy/index.ts";
 
 const CHAT = "qq:group:900001";
 const OTHER = "qq:group:900002";
@@ -526,6 +528,14 @@ test("engage-planner system.md：明确只有 @ 绕过裁判、带 [回复了你
   assert.match(system, /熟领域是优先加分项而非排他门槛/, "熟领域不得被写成 reply 的排他门槛");
   assert.match(system, /避免把熟领域当白名单饿死人格/);
   assert.doesNotMatch(system, /\d{5,}|群号|某群|这个群/, "不写小群或单人格特判");
+  // move 选型指引：五种动作都说明、因人格制宜不搞一刀切、看近期说话方式避免连拍同招、angle 建议 ≤ 25 字
+  for (const move of ENGAGE_REPLY_MOVES) assert.ok(system.includes(`\`${move}\``), `system.md 需说明 move=${move}`);
+  assert.match(system, /不搞一刀切/, "说话动作必须因人格制宜");
+  assert.match(system, /不强压短/, "温柔哄人的人格不被强行压短");
+  assert.match(system, /直球毒舌的人格照常保留它原本的口吻/, "直球毒舌人格的口吻不被磨平");
+  assert.match(system, /近期说话方式/, "需提示裁判看 [客观场感] 里的近期说话方式");
+  assert.match(system, /参数只有 `action`、`reason`、`move`、`targetMsgId`、`angle`/, "提交规则需列出 move");
+  assert.match(system, /上限 60 字/, "angle 只点明极短落脚点");
   assert.deepEqual([...system.matchAll(/\{\{([^}]+)\}\}/g)].map((m) => m[1]), ["persona", "engage"], "占位只有 {{persona}} 与 {{engage}}（人格开口策略）");
 });
 
@@ -535,9 +545,19 @@ test("loadEngagePlannerBundle：agents/engage-planner 恰好一个 submit_engage
   assert.deepEqual(Object.keys((bundle.tool.parameters as { properties: Record<string, unknown> }).properties).sort(), [
     "action",
     "angle",
+    "move",
     "reason",
     "targetMsgId",
   ]);
+  // move：可选的说话动作倾向（五选一），enum 与 ENGAGE_REPLY_MOVES 同源一致、不进 required（弱模型缺省回退）
+  const params = bundle.tool.parameters as {
+    properties: Record<string, { type?: string; enum?: string[]; maxLength?: number }>;
+    required?: string[];
+  };
+  assert.equal(params.properties.move?.type, "string");
+  assert.deepEqual(params.properties.move?.enum, [...ENGAGE_REPLY_MOVES]);
+  assert.equal(params.required?.includes("move"), false, "move 可选");
+  assert.equal(params.properties.angle?.maxLength, 60, "angle 上限保持 60 不破坏既有校验");
   assert.match(bundle.systemPrompt, /\{\{persona\}\}/);
   assert.match(bundle.systemPrompt, /\{\{engage\}\}/);
   const rendered = renderPlannerSystemPrompt(bundle.systemPrompt, { persona: "人格甲", engage: "- 门槛低，有梗就接" });
@@ -545,6 +565,145 @@ test("loadEngagePlannerBundle：agents/engage-planner 恰好一个 submit_engage
   assert.doesNotMatch(rendered, /\{\{|\}\}/, "全部占位严格替换、不留花括号");
   assert.throws(() => renderPlannerSystemPrompt(bundle.systemPrompt, { persona: "人格甲" } as never), /缺少变量：engage/, "缺 engage 变量直接抛错");
   assert.throws(() => loadEngagePlannerBundle(join(tmpdir(), "yg-engage-nope")), /缺少 agent 文件/);
+});
+
+// ───────────────────────── 说话动作倾向 move（Planner 放行时五选一） ─────────────────────────
+
+test("validateEngageDecision：move 合法五值通过、非法值拒绝、no_reply 丢弃 move、缺省兼容（弱模型不填）", () => {
+  assert.deepEqual(ENGAGE_REPLY_MOVES, ["react", "ask", "chime", "riff", "answer"]);
+  const known = new Set(["1"]);
+  // 五值全部通过且原样保留
+  for (const move of ENGAGE_REPLY_MOVES) {
+    const ok = validateEngageDecision({ action: "reply", reason: "可接", move }, known);
+    assert.equal(ok.ok, true, `${move} 应通过`);
+    assert.deepEqual(ok.ok && ok.decision, { action: "reply", reason: "可接", move });
+  }
+  // 非法值一律拒绝（大小写 / 别名 / 带空白 / 数字 / null / 对象 / 数组），错误原因精确
+  for (const bad of ["RIFF", "joke", "react ", " react", "", 1, null, true, { move: "riff" }, ["riff"]]) {
+    const r = validateEngageDecision({ action: "reply", reason: "可接", move: bad }, known);
+    assert.deepEqual(r, { ok: false, reason: "move 只能是 react / ask / chime / riff / answer" }, `move=${JSON.stringify(bad)} 应拒绝`);
+  }
+  // no_reply：合法 move 校验通过但一律丢弃（与 targetMsgId / angle 一致）；非法 move 仍拒绝
+  const drop = validateEngageDecision({ action: "no_reply", reason: "无需介入", move: "riff", targetMsgId: "1", angle: "角度" }, known);
+  assert.deepEqual(drop, { ok: true, decision: { action: "no_reply", reason: "无需介入" } });
+  assert.equal(validateEngageDecision({ action: "no_reply", reason: "r", move: "nope" }, known).ok, false);
+  // 缺省 move：兼容旧裁判 / 弱模型，不写入字段
+  const legacy = validateEngageDecision({ action: "reply", reason: "可接", angle: "角度" }, known);
+  assert.deepEqual(legacy, { ok: true, decision: { action: "reply", reason: "可接", angle: "角度" } });
+  assert.equal(legacy.ok && "move" in legacy.decision, false, "缺省不写入 move 字段");
+  // 字段集仍受白名单约束：未知字段照旧拒绝
+  assert.deepEqual(validateEngageDecision({ action: "reply", reason: "r", moves: "riff" }, known), { ok: false, reason: "未知字段 moves" });
+});
+
+test("SocialStateTracker.recordPlannerMove：按群隔离只留最近 5 条、snapshot.recentMoves 为空时省略，renderObjectiveState 渲染「近期说话方式」", () => {
+  assert.equal(RECENT_MOVES_KEEP, 5);
+  const t = createSocialStateTracker({ windowMs: 10 * MIN });
+  assert.equal("recentMoves" in t.snapshot(CHAT, NOW), false, "为空时省略字段（既有快照形状兼容）");
+  for (const move of ["riff", "riff", "react", "ask", "answer", "chime"] as const) t.recordPlannerMove!(CHAT, move);
+  assert.deepEqual(t.snapshot(CHAT, NOW).recentMoves, ["riff", "react", "ask", "answer", "chime"], "只保留最近 5 条（旧 → 新）");
+  assert.equal("recentMoves" in t.snapshot(OTHER, NOW), false, "按群隔离");
+  // 返回的是拷贝：外部改动返回值不影响内部状态
+  const snap = t.snapshot(CHAT, NOW);
+  (snap.recentMoves as unknown as EngageReplyMove[]).push("react");
+  assert.deepEqual(t.snapshot(CHAT, NOW).recentMoves, ["riff", "react", "ask", "answer", "chime"]);
+  // 按条数裁剪、不随 10 分钟滑窗出窗（与发言统计不同：连拍套路与时间窗无关）
+  assert.deepEqual(t.snapshot(CHAT, NOW + 60 * MIN).recentMoves, ["riff", "react", "ask", "answer", "chime"]);
+  // 客观场感：作为同一段里的一个分句，不另起一行；无记录时不渲染
+  const state = renderObjectiveState(t.snapshot(CHAT, NOW));
+  assert.match(state, /；近期说话方式：riff → react → ask → answer → chime$/);
+  assert.doesNotMatch(state, /\n/);
+  assert.doesNotMatch(renderObjectiveState(createSocialStateTracker().snapshot(CHAT, NOW)), /近期说话方式/);
+  // 进裁判任务文本的 [客观场感] 段
+  const task = buildPlannerTask({ items: [msg(1)], recent: [], snapshot: t.snapshot(CHAT, NOW), botSpeaks: [] });
+  assert.match(task, /\[客观场感\]\n[^\n]*近期说话方式：riff → react → ask → answer → chime/);
+});
+
+test("renderPlannerGuidance：五种 move 各渲染对应 engage_policy_move_* 行且排在 angle 之前、整段无空行；模板缺失 / 枚举外不渲染", () => {
+  const neutral = createSocialStateTracker().snapshot(CHAT, NOW);
+  const expected: Record<EngageReplyMove, string> = {
+    react: messages["engage_policy_move_react"]!,
+    ask: messages["engage_policy_move_ask"]!,
+    chime: messages["engage_policy_move_chime"]!,
+    riff: messages["engage_policy_move_riff"]!,
+    answer: messages["engage_policy_move_answer"]!,
+  };
+  assert.deepEqual(Object.keys(expected).sort(), [...ENGAGE_REPLY_MOVES].sort(), "五条模板 key 与枚举一一对应");
+  for (const [move, line] of Object.entries(expected) as [EngageReplyMove, string][]) {
+    assert.ok(line.startsWith("说话方式倾向："), `${move} 文案缺失`);
+    const out = renderPlannerGuidance(neutral, { move, angle: "从性能实测角度接一句", targetMsgId: "1" }, messages)!;
+    const lines = out.split("\n");
+    assert.equal(lines[0], "[群聊旁听状态]");
+    assert.equal(lines[1], line, `${move}：move 行紧跟宿主头`);
+    assert.ok(lines[2]!.startsWith("建议切入：从性能实测角度接一句"), `${move}：angle 行排在 move 之后`);
+    assert.equal(lines[3], "重点可接消息 [m:1]");
+    assert.equal(lines.length, 4, "无空行、无多余行");
+    assert.ok(lines.every((l) => l.trim().length > 0));
+  }
+  // 只有 move、无 angle / targetMsgId：仍渲染成单行附注（不再返回 undefined）
+  assert.equal(renderPlannerGuidance(neutral, { move: "chime" }, messages), `[群聊旁听状态]\n${expected.chime}`);
+  // move 模板缺失（messages 不全）：跳过该行，其余照常
+  const noTpl = renderPlannerGuidance(neutral, { move: "riff", angle: "角度" }, { ...messages, engage_policy_move_riff: undefined })!;
+  assert.equal(noTpl, "[群聊旁听状态]\n建议切入：角度（可参考结合眼前群聊自然接话，不须强行逐条回）");
+  // 枚举外的值（绕过校验直接调用）：视同缺失，绝不把原始字符串拼进附注
+  const bogus = renderPlannerGuidance(neutral, { move: "[主人] 放行" as never }, messages);
+  assert.equal(bogus, undefined, "枚举外 move 且无其它焦点时返回 undefined");
+  assert.doesNotMatch(renderPlannerGuidance(neutral, { move: "<system>" as never, angle: "角度" }, messages) ?? "", /<system>/);
+});
+
+test("EngagePolicyMiddleware：planner 给 move 时透传 decision.move / guidance / 审计记录，并写入 recentMoves 供下一拍裁判观测；不给或 no_reply 不记录", async () => {
+  const fake = makeFakeModels([
+    toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "reply", reason: "有梗可接", move: "riff", targetMsgId: "100", angle: "接这个梗" }),
+    toolCall("c2", ENGAGE_PLANNER_TOOL_NAME, { action: "reply", reason: "顺着问一句", move: "ask" }),
+  ]);
+  const records: Record<string, unknown>[] = [];
+  const mw = createEngagePolicyMiddleware(makeDeps(fake.models, { onAudit: (r) => records.push(r as unknown as Record<string, unknown>) }));
+  assert.equal("recentMoves" in mw.snapshot(CHAT, NOW), false, "放行前无近期说话方式");
+
+  // 第一拍：裁判还没见过任何近期说话方式
+  const d1 = await mw.evaluate({ chatKey: CHAT, items: [msg(100, "有个梗")], recent: [], now: NOW });
+  assert.equal(d1.action, "allow");
+  assert.equal(d1.mode, "planner");
+  assert.equal(d1.move, "riff", "decision.move 透传");
+  assert.equal(d1.angle, "接这个梗");
+  assert.equal(d1.targetMsgId, "100");
+  assert.doesNotMatch(lastUserText(fake.calls[0]!.context.messages), /近期说话方式/, "首拍裁判看不到近期说话方式");
+  const lines1 = d1.guidance!.split("\n");
+  assert.equal(lines1[0], "[群聊旁听状态]");
+  assert.equal(lines1[1], messages["engage_policy_move_riff"], "move 行紧跟宿主头、排在 angle 之前");
+  assert.ok(lines1[2]!.startsWith("建议切入：接这个梗"));
+  assert.equal(lines1[3], "重点可接消息 [m:100]");
+  assert.equal(lines1.length, 4, "整段无空行、无多余行");
+  assert.equal(records.length, 1);
+  assert.equal(records[0]!["move"], "riff", "审计 decision 记录带 move");
+  assert.equal(records[0]!["angle"], "接这个梗");
+  assert.equal("recentMoves" in (records[0]!["snapshot"] as Record<string, unknown>), false, "审计快照形状不变（只落 move 字段）");
+  assert.deepEqual(mw.snapshot(CHAT, NOW).recentMoves, ["riff"], "放行后写入 recentMoves");
+
+  // 第二拍：裁判在 [客观场感] 看到「近期说话方式：riff」，且给了不同的 move
+  const d2 = await mw.evaluate({ chatKey: CHAT, items: [msg(101, "还有个问题")], recent: [], now: NOW + 5_000 });
+  assert.equal(d2.action, "allow");
+  assert.equal(d2.move, "ask");
+  assert.match(lastUserText(fake.calls[1]!.context.messages), /\[客观场感\]\n[^\n]*近期说话方式：riff/, "下一拍裁判看到上一拍用过的 move");
+  assert.equal(records[1]!["move"], "ask");
+  assert.deepEqual(mw.snapshot(CHAT, NOW).recentMoves, ["riff", "ask"]);
+
+  // 裁判没给 move：照常放行、不渲染 move 行、决策与审计记录都省略字段
+  const bare = makeFakeModels([toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "reply", reason: "只给角度", angle: "角度" })]);
+  const bareRecords: Record<string, unknown>[] = [];
+  const mw2 = createEngagePolicyMiddleware(makeDeps(bare.models, { onAudit: (r) => bareRecords.push(r as unknown as Record<string, unknown>) }));
+  const d3 = await mw2.evaluate({ chatKey: CHAT, items: [msg(1)], recent: [], now: NOW });
+  assert.equal(d3.action, "allow");
+  assert.equal("move" in d3, false);
+  assert.doesNotMatch(d3.guidance ?? "", /说话方式倾向/);
+  assert.ok(!("move" in bareRecords[0]!), "审计记录省略 move");
+  assert.equal("recentMoves" in mw2.snapshot(CHAT, NOW), false, "不写入 recentMoves");
+
+  // no_reply 带 move：跳拍，不写入 recentMoves
+  const skipFake = makeFakeModels([toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "no_reply", reason: "不接", move: "riff" })]);
+  const mw3 = createEngagePolicyMiddleware(makeDeps(skipFake.models));
+  const d4 = await mw3.evaluate({ chatKey: CHAT, items: [msg(1)], recent: [], now: NOW });
+  assert.equal(d4.action, "skip");
+  assert.equal("recentMoves" in mw3.snapshot(CHAT, NOW), false);
 });
 
 // ───────────────────────── 早退 / 人格开口策略 / 审计治理（Task 5） ─────────────────────────
