@@ -77,7 +77,7 @@ test("compose.yaml renderer 服务满足无网 sidecar 强隔离不变量（init
   assert.match(block, /read_only:\s*true/, "必须 rootfs 只读");
   assert.match(block, /cap_drop:\s*\n\s+-\s+ALL/, "必须 cap_drop ALL");
   assert.match(block, /no-new-privileges:true/, "必须禁用提权");
-  assert.match(block, /pids_limit:\s*128/, "必须 pids_limit 128");
+  assert.match(block, /pids_limit:\s*256/, "必须 pids_limit 256（匹配 Chromium 156 线程池峰值）");
   assert.match(block, /mem_limit:\s*1g/, "必须 mem_limit 1g");
   assert.match(block, /shm_size:\s*["']?512m["']?/, "必须 shm_size 512m");
   assert.match(block, /\/tmp:rw,.*size=256m,mode=1777/, "必须挂 /tmp tmpfs（256m，mode 1777）");
