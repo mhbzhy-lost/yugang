@@ -29,7 +29,7 @@ import type { ToolPackageDeps } from "../../tools/types.ts";
 import { ehEquivalentUrls } from "../../tools/eh_browse/tool.ts";
 import { runCleanSubagent } from "../runner.ts";
 import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
-import { createEhSubagentTools, releaseEhSeenLinks, type EhEvidenceTracker } from "./tools.ts";
+import { createEhSubagentTools, releaseEhSeenLinks, type EhEvidenceTracker, type EhKernelOptions } from "./tools.ts";
 
 export { EH_SUBAGENT_TOOL_NAMES, extractEhMediaPaths, type EhEvidenceTracker, type EhSubagentToolName } from "./tools.ts";
 
@@ -83,6 +83,8 @@ export interface EhSubagentInput {
   readonly candidates: readonly SubagentModelRef[];
   readonly timeoutMs?: number;
   readonly maxSteps?: number;
+  /** 内核级测试桩（search 的 fetch / 代理）；线上不传。 */
+  readonly kernelOptions?: EhKernelOptions;
 }
 
 export interface EhSubagentResult {
@@ -168,6 +170,7 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
     specs: input.specs,
     conversationId: input.conversationId,
     jobId: input.jobId,
+    ...(input.kernelOptions ? { kernelOptions: input.kernelOptions } : {}),
   });
   let outcome: SubagentOutcome;
   try {

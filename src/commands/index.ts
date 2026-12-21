@@ -72,6 +72,7 @@ import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../su
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { ScreenshotConfig } from "../fish-config.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
+import type { GeminiSearchConfig } from "../external/x-search.ts";
 import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 
@@ -144,6 +145,10 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps 
   /** `/eh` 子代理的受控沙盒（`${conversationId}#eh` 命名空间，按群复用）：与主鱼 sandbox_* 同源取 SANDBOX_URL；测试注入 sandboxClient 桩。 */
   sandboxUrl?: string;
   sandboxClient?: SandboxClient;
+  /** `/eh` 子代理辅助联网搜索 `search`（反查中文译名 → EH tag）：与主鱼 search 工具 / 新闻模块同源取凭据，未配置时不出现该键。 */
+  searchKey?: string;
+  geminiSearch?: GeminiSearchConfig;
+  xSearchProxy?: string;
 }
 
 /** /截图 白名单缺省值：未注入即任意 QQ 群（主人判定仍在 screenshotCommandAllowed 内）。 */
@@ -320,6 +325,9 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
           ...(deps.recordEhUsage ? { recordUsage: deps.recordEhUsage } : {}),
           ...(deps.sandboxUrl !== undefined ? { sandboxUrl: deps.sandboxUrl } : {}),
           ...(deps.sandboxClient ? { sandboxClient: deps.sandboxClient } : {}),
+          ...(deps.searchKey !== undefined ? { searchKey: deps.searchKey } : {}),
+          ...(deps.geminiSearch ? { geminiSearch: deps.geminiSearch } : {}),
+          ...(deps.xSearchProxy !== undefined ? { xSearchProxy: deps.xSearchProxy } : {}),
         },
       );
     }

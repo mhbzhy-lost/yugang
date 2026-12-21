@@ -339,6 +339,9 @@ const inbound = createInboundPipeline({
   recordEhUsage: (chatKey, entries, label) => { for (const entry of entries) recordSubagentUsage(chatKey, entry, label); },
   // /eh 子代理的受控沙盒（打包 zip 等）：与主鱼 sandbox_* 同源取 SANDBOX_URL，子代理内部按 `${conversationId}#eh` 隔离命名空间
   sandboxUrl: sandboxUrlOf(),
+  // /eh 子代理辅助联网搜索（反查中文译名 → EH tag）：凭据与主鱼 search 工具 / 新闻模块同源取 auth.json / models.json，未配置即无搜索能力
+  searchKey: resolveDeepSeekSearchKey(state.modelSelection.main.credentialsPath),
+  geminiSearch: resolveGeminiSearchConfig(state.modelSelection.main.configSource, state.modelSelection.main.credentialsPath),
 });
 export const {
   debouncer,

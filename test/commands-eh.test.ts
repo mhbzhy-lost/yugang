@@ -28,6 +28,7 @@ import {
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { Fish } from "../src/harness.ts";
 import type { SandboxClient } from "../src/sandbox/client.ts";
+import type { GeminiSearchConfig } from "../src/external/x-search.ts";
 
 const prompts = loadPrompts(PROMPT_ROOT);
 const messages = prompts.messages;
@@ -76,6 +77,10 @@ function makeCommandRig(options: {
   inFlight?: Set<string>;
   sandboxUrl?: string;
   sandboxClient?: SandboxClient;
+  /** `/eh` 子代理辅助联网搜索凭据（有则透传，未配置时键不存在）。 */
+  searchKey?: string;
+  geminiSearch?: GeminiSearchConfig;
+  xSearchProxy?: string;
 } = {}) {
   const events: string[] = [];
   const enqueued: Array<{ convId: string; payload: Record<string, unknown> }> = [];
@@ -135,6 +140,9 @@ function makeCommandRig(options: {
     models: {} as never,
     ...(options.sandboxUrl !== undefined ? { sandboxUrl: options.sandboxUrl } : {}),
     ...(options.sandboxClient ? { sandboxClient: options.sandboxClient } : {}),
+    ...(options.searchKey !== undefined ? { searchKey: options.searchKey } : {}),
+    ...(options.geminiSearch ? { geminiSearch: options.geminiSearch } : {}),
+    ...(options.xSearchProxy !== undefined ? { xSearchProxy: options.xSearchProxy } : {}),
     recordEhUsage: (chatKey, entries, label) => {
       recordedUsage.push({ chatKey, entries, label });
     },
@@ -575,6 +583,44 @@ test("/eh 引用前一次结果：被引原文（含多本画廊与链接）不�
     assert.equal("sandboxUrl" in bare.capturedInputs[0]!.deps, false);
     assert.equal("sandboxClient" in bare.capturedInputs[0]!.deps, false);
     assert.equal(bare.capturedInputs[0]!.quotedContext, undefined);
+  } finally {
+    bare.cleanup();
+  }
+});
+
+test("/eh 辅助联网搜索凭据透传：searchKey / geminiSearch / xSearchProxy 有则原样透传到 runEhSubagent 的 deps，未配置时键不存在", async () => {
+  const geminiSearch: GeminiSearchConfig = { baseUrl: "https://gemini.example/v1beta", apiKey: "g-key-never-print", model: "gemini-2.5-flash" };
+  const rig = makeCommandRig({ ehGroups: ["659"], searchKey: "ds-key-never-print", geminiSearch, xSearchProxy: "http://127.0.0.1:7897" });
+  try {
+    await rig.handler(makeMsg("/eh 找毛玉牛乳的本子"));
+    const deps = rig.capturedInputs[0]!.deps as Record<string, unknown>;
+    assert.equal(deps.searchKey, "ds-key-never-print", "DeepSeek Search key 原样透传（供 search(scope=cn) 反查译名）");
+    assert.equal(deps.geminiSearch, geminiSearch, "Gemini 外网 Google 通道配置原样透传（供 search(scope=global)）");
+    assert.equal(deps.xSearchProxy, "http://127.0.0.1:7897", "search 内核代理原样透传");
+  } finally {
+    rig.cleanup();
+  }
+
+  // 只配了一部分：只透传已配置的键
+  const partial = makeCommandRig({ ehGroups: ["659"], searchKey: "ds-key-never-print" });
+  try {
+    await partial.handler(makeMsg("/eh 找本子"));
+    const deps = partial.capturedInputs[0]!.deps as Record<string, unknown>;
+    assert.equal(deps.searchKey, "ds-key-never-print");
+    assert.equal("geminiSearch" in deps, false, "未配 Gemini 通道时不出现该键");
+    assert.equal("xSearchProxy" in deps, false, "未配代理时不出现该键");
+  } finally {
+    partial.cleanup();
+  }
+
+  // 一个都没配：三个键都不存在（不透传 undefined 字段）
+  const bare = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    await bare.handler(makeMsg("/eh 找本子"));
+    const deps = bare.capturedInputs[0]!.deps as Record<string, unknown>;
+    assert.equal("searchKey" in deps, false);
+    assert.equal("geminiSearch" in deps, false);
+    assert.equal("xSearchProxy" in deps, false);
   } finally {
     bare.cleanup();
   }

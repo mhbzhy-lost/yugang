@@ -10,6 +10,9 @@
  *  - 派单同步闸：Spec §2.2 精确 Schema { task, url? }、任务长度、起点链接白名单与规范化、热开关、模型链、并发槽、停机态，
  *    全部同步拒绝且不占槽、不起 EH 管家；
  *  - 失败路径：全部工具调用失败按 failed 回注模型说明；运行器硬超时按 eh_dispatch_timeout 回注；cancel / 停机中止不回注。
+ *  - 辅助联网搜索 `search`（2026-12-21）：紧跟 eh_browse 之后声明，参数与 src/tools/search/schema.json / agents/research/tools.json 同形；
+ *    它是「反查中文译名 → EH tag」的资料腿，**绝不返回 verifiedUrls、绝不登记 seen-links**——搜索摘要里的站外链接与未经 eh_browse
+ *    核验的 EH 链接对模型可见但不进成果；每任务最多成功 3 次，失败按 isError 回脱敏文本并记 lastError。
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -388,12 +391,50 @@ function visibleText(call: { context: StreamCall }): string {
 /** agents/eh/tools.json 里的 5 个受控沙盒工具：Schema 必须与 agents/sandbox/tools.json 逐字相同（同一内核 execSandboxOpKernel）。 */
 const EH_SANDBOX_TOOL_NAMES = ["sandbox_import", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_export"] as const;
 
-test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核 schema 同形）+ 5 个受控沙盒工具（与 agents/sandbox/tools.json 逐字相同），派单 Schema 精确等于 Spec §2.2 { task, url? }", () => {
+test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核 schema 同形）+ search（与主鱼 / 调研子代理 search 声明同形）+ 5 个受控沙盒工具（与 agents/sandbox/tools.json 逐字相同），派单 Schema 精确等于 Spec §2.2 { task, url? }", () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
   assert.ok(bundle.systemPrompt.length > 0);
   assert.match(bundle.systemPrompt, /eh_browse/);
   assert.deepEqual(bundle.tools.map((tool) => tool.name), [...EH_SUBAGENT_TOOL_NAMES]);
-  assert.deepEqual([...EH_SUBAGENT_TOOL_NAMES], ["eh_browse", ...EH_SANDBOX_TOOL_NAMES]);
+  assert.deepEqual([...EH_SUBAGENT_TOOL_NAMES], ["eh_browse", "search", ...EH_SANDBOX_TOOL_NAMES], "search 紧跟 eh_browse，tools[0] 仍是 eh_browse");
+  assert.equal(bundle.tools[0]!.name, "eh_browse");
+  // search 的参数 Schema 与主鱼 search 工具 / 调研子代理完全一致（query 必填、scope enum cn|global、additionalProperties false），描述贴合反查 EH tag
+  const search = bundle.tools.find((tool) => tool.name === "search");
+  assert.ok(search, "缺少 search 声明");
+  type ParamsShape = { type: string; required: string[] | undefined; additionalProperties: boolean | undefined; properties: Record<string, Record<string, unknown>> };
+  const stripDesc = (node: Record<string, unknown>): Record<string, unknown> => {
+    const { description: _d, ...rest } = node;
+    return rest;
+  };
+  const shapeOf = (schema: ParamsShape): ParamsShape => ({
+    type: schema.type,
+    required: schema.required,
+    additionalProperties: schema.additionalProperties,
+    properties: Object.fromEntries(Object.entries(schema.properties).map(([k, v]) => [k, stripDesc(v)])),
+  });
+  const kernelSearch = JSON.parse(readFileSync(join(ROOT, "src", "tools", "search", "schema.json"), "utf8")).parameters as ParamsShape;
+  // 与主鱼内核 schema 同形（去掉 description 后逐字相同；EH 版按子代理声明惯例显式收口 additionalProperties: false），描述文案贴合反查 EH tag 场景
+  assert.deepEqual(shapeOf(search!.parameters as ParamsShape), { ...shapeOf(kernelSearch), additionalProperties: false }, "EH 子代理 search 的参数面与 src/tools/search/schema.json 同形");
+  const researchBundle = loadAgentBundle(join(ROOT, "agents"), "research");
+  const { additionalProperties: kernelAp, ...kernelRest } = shapeOf(kernelSearch);
+  const { additionalProperties: researchAp, ...researchRest } = shapeOf(researchBundle.tools.find((tool) => tool.name === "search")!.parameters as ParamsShape);
+  const { additionalProperties: ehAp, ...ehRest } = shapeOf(search!.parameters as ParamsShape);
+  assert.deepEqual(ehRest, kernelRest, "与 src/tools/search/schema.json 同形（字段集 / 类型 / enum / required 逐字相同）");
+  assert.deepEqual(ehRest, researchRest, "与 agents/research/tools.json 的 search 参数面同形");
+  assert.equal(kernelAp, undefined, "前置：主鱼内核 schema 不显式收口 additionalProperties");
+  assert.equal(researchAp, undefined, "前置：调研子代理声明同样不显式收口");
+  assert.equal(ehAp, false, "EH 子代理声明按子代理惯例显式 additionalProperties: false");
+  assert.deepEqual(search!.parameters.required, ["query"], "query 必填");
+  assert.deepEqual(search!.parameters.properties!.scope!.enum, ["cn", "global"], "scope 只认 cn | global");
+  assert.equal(search!.parameters.additionalProperties, false);
+  assert.match(search!.description, /反查|EH 标签/);
+  assert.match(search!.description, /最多成功 3 次/);
+  assert.match(search!.description, /不是核验链接/);
+  // system.md 讲清 search 的角色与红线：先反查再站内搜、站外链接不是核验链接
+  assert.match(bundle.systemPrompt, /辅助联网搜索 `search`/);
+  assert.match(bundle.systemPrompt, /kedama milk/);
+  assert.match(bundle.systemPrompt, /不是核验链接/);
+  assert.match(bundle.systemPrompt, /最多成功 3 次/);
   // 沙盒 5 件与沙盒工程师子代理的声明逐字相同（description + parameters），不另起一份 Schema
   const sandboxBundle = loadAgentBundle(join(ROOT, "agents"), "sandbox");
   for (const name of EH_SANDBOX_TOOL_NAMES) {
@@ -420,18 +461,7 @@ test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核
   assert.deepEqual(tool.parameters.required, ["action"]);
   assert.equal(tool.parameters.additionalProperties, false);
   // 与 src/tools/eh_browse/schema.json 同形（去掉 description 后逐字相同）：子代理拿到的参数面就是内核的参数面
-  type ParamsShape = { type: string; required: string[] | undefined; additionalProperties: boolean | undefined; properties: Record<string, Record<string, unknown>> };
   const kernel = JSON.parse(readFileSync(join(ROOT, "src", "tools", "eh_browse", "schema.json"), "utf8")).parameters as ParamsShape;
-  const strip = (node: Record<string, unknown>): Record<string, unknown> => {
-    const { description: _d, ...rest } = node;
-    return rest;
-  };
-  const shapeOf = (schema: ParamsShape): ParamsShape => ({
-    type: schema.type,
-    required: schema.required,
-    additionalProperties: schema.additionalProperties,
-    properties: Object.fromEntries(Object.entries(schema.properties).map(([k, v]) => [k, strip(v)])),
-  });
   assert.deepEqual(shapeOf(tool.parameters as ParamsShape), shapeOf(kernel));
   // 人格书 / 任务书不写场合规则，不转指别的层
   assert.doesNotMatch(bundle.systemPrompt, /优先于|叠加生效|system prompt|personas\/|scenes\//);
@@ -597,6 +627,250 @@ test("createEhSubagentTools：不认识的 action / 内核报错按 isError 回�
 // =====================================================================================
 // 1. 编排闭环 + 回注主鱼 + seen-links 严格白名单 + Cookie 零泄露
 // =====================================================================================
+
+// ───────────────────────── 辅助联网搜索 search（反查译名 → EH tag）：资料腿，绝不洗白链接 ─────────────────────────
+
+/** 站外搜索结果里混着的杂链：萌娘百科 / Pixiv / 贴吧（纯 ASCII 地址，与 sanitizeUrl 口径一致），以及一条未经 eh_browse 核验的 EH 画廊链接。 */
+const SEARCH_OUTSIDE_URLS = ["https://zh.moegirl.org.cn/wiki/KedamaMilk", "https://www.pixiv.net/users/12345", "https://tieba.baidu.com/p/9876543210"] as const;
+const SEARCH_UNVERIFIED_EH_URL = "https://e-hentai.org/g/1111111/aaaaaaaaaa/";
+const GEMINI_CONFIG = { baseUrl: "https://gemini.example/v1beta", apiKey: "g-key-never-print", model: "gemini-2.5-flash" } as const;
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
+}
+
+/** 注入搜索凭据的 EH 宿主 deps（cn 走 DeepSeek 桩，global 走 Gemini 桩）；ehFetch 照旧走 makeFixture 的 EH 站内桩。 */
+function withSearchDeps(fixture: Fixture, over: Partial<{ searchKey: string; geminiSearch: typeof GEMINI_CONFIG }> = {}): DispatchEhDeps {
+  return {
+    ...fixture.deps,
+    ...(over.searchKey === undefined && !("searchKey" in over) ? { searchKey: "ds-key-never-print" } : {}),
+    ...(over.searchKey !== undefined ? { searchKey: over.searchKey } : {}),
+    ...(over.geminiSearch === undefined && !("geminiSearch" in over) ? { geminiSearch: GEMINI_CONFIG } : {}),
+    ...(over.geminiSearch !== undefined ? { geminiSearch: over.geminiSearch } : {}),
+  } as DispatchEhDeps;
+}
+
+/** DeepSeek Search 桩：返回站外百科 / Pixiv / 贴吧 + 一条未核验 EH 链接，顺带记录请求体里的 query。 */
+function makeDeepSeekStub(queries: string[], status = 200) {
+  return (async (_input: string | URL | Request, init?: RequestInit) => {
+    if (status !== 200) return new Response("upstream exploded api_key=sk-leak123456", { status });
+    const body = JSON.parse(String(init?.body ?? "{}")) as { query?: string };
+    queries.push(String(body.query));
+    return jsonResponse({
+      results: [
+        { url: SEARCH_OUTSIDE_URLS[0], title: "毛玉牛乳 - 萌娘百科", summary: "日本画师，罗马音 kedama milk，也写作 tamano kedama", snippet: "画师" },
+        { url: SEARCH_OUTSIDE_URLS[1], title: "毛玉牛乳的 Pixiv", summary: "pixiv id=12345", snippet: "片段" },
+        { url: SEARCH_UNVERIFIED_EH_URL, title: "某本子", summary: "摘要", snippet: "片段" },
+        { url: SEARCH_OUTSIDE_URLS[2], title: "贴吧讨论帖", summary: "叫法来源", snippet: "片段" },
+        { url: "javascript:alert(1)", title: "非法地址条目（超出 count 之外，本就不取）", summary: "x", snippet: "x" },
+      ],
+    });
+  }) as never as typeof fetch;
+}
+
+test("createEhSubagentTools：search 反查译名——cn / global 成功回清洗后的搜索文本且 okCalls 递增，站外链接与未核验 EH 链接绝不进 verifiedUrls / seen-links", async () => {
+  const fixture = makeFixture();
+  const jobId = "job-eh-search-ok";
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  const queries: string[] = [];
+  const geminiBodies: string[] = [];
+  const { tools, tracker } = createEhSubagentTools({
+    deps: withSearchDeps(fixture),
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId,
+    kernelOptions: {
+      searchFetch: makeDeepSeekStub(queries),
+      searchRedirectFetch: (async () => {
+        throw new Error("cn 分支不该走重定向 fetch");
+      }) as never as typeof fetch,
+    },
+  });
+  const search = tools.find((t) => t.name === "search")!;
+  assert.ok(search, "工具面必须含 search");
+  assert.equal(tools[0]!.name, "eh_browse", "search 紧跟 eh_browse 之后，tools[0] 仍是 eh_browse");
+
+  // 1) cn（缺省 scope）：DeepSeek 桩 → 回搜索文本，凭据只在请求头里、绝不回显
+  const cn = await search.execute({ query: "毛玉牛乳 画师 罗马音" }, ctx());
+  assert.equal(cn.isError, undefined);
+  assert.match(cn.text, /kedama milk/);
+  assert.match(cn.text, /tamano kedama/);
+  assert.deepEqual(queries, ["毛玉牛乳 画师 罗马音"]);
+  assert.equal(cn.text.includes("ds-key-never-print"), false, "DeepSeek key 绝不回显");
+  assert.equal(cn.text.includes("javascript:"), false, "非法地址条目被内核丢弃");
+  // 外链安全红线：站外链接与未核验 EH 链接对模型可见（只是资料），但 verifiedUrls 缺省、seen-links 零登记
+  for (const outside of SEARCH_OUTSIDE_URLS) assert.equal(cn.text.includes(outside), true, `站外链接 ${outside} 对模型可见（资料）`);
+  assert.equal(cn.verifiedUrls, undefined, "search 绝不返回 verifiedUrls");
+  assert.equal(cn.mediaPaths, undefined);
+  assert.equal(seenLinksOf(jobId).size, 0, "search 绝不登记 seen-links");
+  assert.equal(tracker.okCalls, 1);
+  assert.equal(tracker.calls, 1);
+
+  // 2) global：Gemini 桩 → 回摘要 + 来源清单；global 走注入的 geminiSearch 配置，key 绝不回显
+  const geminiFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    geminiBodies.push(String(init?.body ?? ""));
+    return jsonResponse({
+      candidates: [{
+        content: { parts: [{ text: "毛玉牛乳（けだま みるく）在 EH 的画师 tag 是 kedama milk，详见 https://e-hentai.org/uploader/kedama" }], role: "model" },
+        groundingMetadata: { groundingChunks: [{ web: { title: "Danbooru artist wiki", uri: "https://danbooru.donmai.us/wiki_pages/1234" } }] },
+      }],
+    });
+  }) as never as typeof fetch;
+  const globalTools = createEhSubagentTools({
+    deps: withSearchDeps(fixture),
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId,
+    kernelOptions: { searchFetch: geminiFetch },
+  });
+  const global = await globalTools.tools.find((t) => t.name === "search")!.execute({ query: "kedama milk e-hentai artist tag", scope: "global" }, ctx());
+  assert.equal(global.isError, undefined);
+  assert.match(global.text, /kedama milk/);
+  assert.match(global.text, /danbooru\.donmai\.us\/wiki_pages\/1234/);
+  assert.equal(global.text.includes("g-key-never-print"), false, "Gemini key 绝不回显");
+  assert.equal(geminiBodies.length, 1, "global 走 Gemini 通道");
+  assert.equal(global.verifiedUrls, undefined);
+  assert.equal(seenLinksOf(jobId).size, 0, "global 同样不登记 seen-links");
+  assert.equal(globalTools.tracker.okCalls, 1);
+  // 两份工具面各自有 tracker，但共用同一 jobId 的内核配额池（scopeKey = jobId）：此时已成功 2 次（cn 1 + global 1）
+
+  // 3) 再在同一 jobId 上成功第 3 次后，第 4 次报 search_used（isError），且不计 okCalls
+  const third = await search.execute({ query: "毛玉牛乳 同人", scope: "cn" }, ctx());
+  assert.equal(third.isError, undefined);
+  const fourth = await search.execute({ query: "毛玉牛乳 本子", scope: "cn" }, ctx());
+  assert.equal(fourth.isError, true);
+  assert.equal(fourth.text, MESSAGES["search_used"], "每任务最多成功 3 次，第 4 次按 isError 回 search_used");
+  assert.equal(fourth.verifiedUrls, undefined);
+  assert.equal(tracker.lastError, MESSAGES["search_used"]);
+  assert.equal(tracker.okCalls, 2, "本工具面：cn 首搜 + 第 3 次共 2 次成功（global 那 1 次记在另一份 tracker）");
+  assert.equal(tracker.calls, 3, "被配额拒绝的那次不算成功");
+  assert.equal(globalTools.tracker.okCalls + tracker.okCalls, 3, "同一 jobId 配额池共成功 3 次");
+  assert.equal(seenLinksOf(jobId).size, 0);
+  // 全程零 EH 站内请求：search 不经 ehFetch
+  assert.equal(fixture.fetchOptions.length, 0);
+});
+
+test("createEhSubagentTools：search 未配置凭据（缺 searchKey / geminiSearch）或上游报错 → isError 回脱敏文本并写 lastError，不上报任何链接", async () => {
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  // 1) 缺 searchKey：cn 分支在内核同步拒绝，连网都不出
+  const noKey = makeFixture();
+  const noKeyTools = createEhSubagentTools({
+    deps: { ...noKey.deps, searchKey: undefined, geminiSearch: GEMINI_CONFIG } as DispatchEhDeps,
+    specs: bundle.tools,
+    conversationId: noKey.conversationId,
+    jobId: "job-eh-search-nokey",
+    kernelOptions: {
+      searchFetch: (async () => {
+        throw new Error("缺凭据不该出网");
+      }) as never as typeof fetch,
+    },
+  });
+  const cnNoKey = await noKeyTools.tools.find((t) => t.name === "search")!.execute({ query: "毛玉牛乳" }, ctx());
+  assert.equal(cnNoKey.isError, true);
+  assert.equal(cnNoKey.text, MESSAGES["search_nokey"]);
+  assert.equal(cnNoKey.verifiedUrls, undefined);
+  assert.equal(noKeyTools.tracker.okCalls, 0);
+  assert.equal(noKeyTools.tracker.calls, 1);
+  assert.equal(noKeyTools.tracker.lastError, MESSAGES["search_nokey"]);
+  // 缺 geminiSearch：global 分支同样拒绝（哪怕补上 searchKey 也不行），连网都不出
+  const noGeminiTools = createEhSubagentTools({
+    deps: { ...noKey.deps, searchKey: "ds-key-never-print", geminiSearch: undefined } as DispatchEhDeps,
+    specs: bundle.tools,
+    conversationId: noKey.conversationId,
+    jobId: "job-eh-search-nogemini",
+    kernelOptions: {
+      searchFetch: (async () => {
+        throw new Error("缺 geminiSearch 不该出网");
+      }) as never as typeof fetch,
+    },
+  });
+  const noGemini = await noGeminiTools.tools.find((t) => t.name === "search")!.execute({ query: "kedama milk", scope: "global" }, ctx());
+  assert.equal(noGemini.isError, true);
+  assert.equal(noGemini.text, MESSAGES["search_global_noconfig"]);
+  assert.equal(noGemini.verifiedUrls, undefined);
+  assert.equal(noGeminiTools.tracker.okCalls, 0);
+  assert.equal(noGeminiTools.tracker.lastError, MESSAGES["search_global_noconfig"]);
+  assert.equal(seenLinksOf("job-eh-search-nokey").size, 0);
+  assert.equal(seenLinksOf("job-eh-search-nogemini").size, 0);
+
+  // 2) 上游 5xx：内核按 search_failed 文案回（上游错误正文里的密钥绝不透出），仍按 isError 回子代理并记 lastError
+  const upstream = makeFixture();
+  const upstreamTools = createEhSubagentTools({
+    deps: withSearchDeps(upstream),
+    specs: bundle.tools,
+    conversationId: upstream.conversationId,
+    jobId: "job-eh-search-upstream",
+    kernelOptions: { searchFetch: makeDeepSeekStub([], 500) },
+  });
+  const failed = await upstreamTools.tools.find((t) => t.name === "search")!.execute({ query: "毛玉牛乳" }, ctx());
+  assert.equal(failed.isError, true);
+  assert.equal(failed.text, MESSAGES["search_failed"]);
+  assert.equal(failed.text.includes("sk-leak123456"), false, "上游错误正文里的密钥必须脱敏");
+  assert.equal(failed.verifiedUrls, undefined);
+  assert.equal(upstreamTools.tracker.okCalls, 0);
+  assert.equal(upstreamTools.tracker.lastError, failed.text);
+  assert.equal(seenLinksOf("job-eh-search-upstream").size, 0);
+  // 2b) fetch 直接抛异常（网络层）：错误文案经 cleanUpstreamText 脱敏截断后回子代理，api_key 绝不泄露
+  const thrown = makeFixture();
+  const thrownTools = createEhSubagentTools({
+    deps: withSearchDeps(thrown),
+    specs: bundle.tools,
+    conversationId: thrown.conversationId,
+    jobId: "job-eh-search-thrown",
+    kernelOptions: {
+      searchFetch: (async () => {
+        throw new Error(`ECONNRESET api_key=sk-leak123456 ${"z".repeat(500)}`);
+      }) as never as typeof fetch,
+    },
+  });
+  const netFail = await thrownTools.tools.find((t) => t.name === "search")!.execute({ query: "毛玉牛乳" }, ctx());
+  assert.equal(netFail.isError, true);
+  assert.match(netFail.text, /ECONNRESET/);
+  assert.equal(netFail.text.includes("sk-leak123456"), false, "网络异常文案里的密钥必须脱敏");
+  assert.equal(netFail.text.length <= 300, true, "错误文案按 300 字截断");
+  assert.equal(netFail.verifiedUrls, undefined);
+  assert.equal(thrownTools.tracker.okCalls, 0);
+  assert.equal(thrownTools.tracker.lastError, netFail.text);
+  assert.equal(seenLinksOf("job-eh-search-thrown").size, 0);
+  // 参数不合法（query 为空）同样 isError，不算成功
+  const emptyQuery = await upstreamTools.tools.find((t) => t.name === "search")!.execute({ query: "   " }, ctx());
+  assert.equal(emptyQuery.isError, true);
+  assert.equal(emptyQuery.text, MESSAGES["search_query"]);
+  assert.equal(upstreamTools.tracker.okCalls, 0);
+});
+
+test("编排闭环：search 反查译名（站外百科链接 + 英文 tag）→ eh_browse search 拿到真正 EH 画廊；verifiedUrls 只含 eh_browse 核验项，search 的站外链接与未核验 EH 链接一条不进", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "search", arguments: { query: "毛玉牛乳 画师 EH tag", scope: "cn" } }], usage(10, 1)),
+      toolCalls([{ id: "c2", name: "eh_browse", arguments: { action: "search", site: "exhentai", query: "artist:kedama milk" } }], usage(20, 2)),
+      textMsg(`毛玉牛乳的 EH 画师 tag 是 kedama milk，找到 [Artist] Sample Title（${GALLERY_URL}）。资料页 ${SEARCH_OUTSIDE_URLS[0]}，顺带编一个 ${SEARCH_UNVERIFIED_EH_URL}`, usage(30, 3)),
+    ],
+  });
+  const queries: string[] = [];
+  const res = await runEhSubagent({
+    ...subagentInput(fixture, { jobId: "job-eh-search-then-browse" }),
+    deps: withSearchDeps(fixture),
+    kernelOptions: { searchFetch: makeDeepSeekStub(queries) },
+  });
+  assert.equal(res.outcome.status, "ok");
+  assert.deepEqual(queries, ["毛玉牛乳 画师 EH tag"], "search 先反查");
+  assert.equal(fixture.fetchOptions.length >= 1 && fixture.fetchOptions.some((r) => String(r.url).includes("f_search=artist%3Akedama+milk")), true, "eh_browse 用反查到的准确 tag 站内检索");
+  // verifiedUrls 恰为 eh_browse 核验的 EH 链接：finalUrl + 双站画廊规范链接；search 的站外链接与未核验 EH 链接一条都不在
+  assert.deepEqual([...res.outcome.verifiedUrls], ["https://exhentai.org/?f_search=artist%3Akedama+milk", GALLERY_URL, E_HENTAI_GALLERY_URL]);
+  for (const bad of [...SEARCH_OUTSIDE_URLS, SEARCH_UNVERIFIED_EH_URL]) {
+    assert.equal(res.outcome.verifiedUrls.includes(bad), false, `search 返回的 ${bad} 未经 eh_browse 核验，绝不进 verifiedUrls`);
+    assert.equal(seenLinksOf("job-eh-search-then-browse").has(bad), false);
+  }
+  // search 的观测对模型可见（含站外链接，只是资料），eh_browse 的观测里才有真画廊
+  const first = toolResultsOf(fixture.calls[2]!.context.messages);
+  assert.deepEqual(first.map((r) => r.toolName), ["search", "eh_browse"]);
+  assert.equal(first[0]!.isError, false);
+  assert.match(first[0]!.text, /kedama milk/);
+  assert.equal(first[0]!.text.includes(SEARCH_OUTSIDE_URLS[0]), true);
+  assert.equal(fixture.calls[0]!.context.tools?.map((t) => t.name)[1], "search", "子代理工具面里 search 紧跟 eh_browse");
+  assert.equal(fixture.fetchOptions.every((r) => Object.keys(r).sort().join() === "mode,signal,timeoutMs,url"), true, "ehFetch 选项照旧只有 url / mode / timeoutMs / signal");
+});
 
 test("编排闭环：search → gallery（下封面）→ page 抓原图落 mediaRoot/eh，回注主鱼开新轮（verifiedUrls 只含内核核验项，落盘图路径进摘要，Cookie 全程零可见）", async () => {
   const fixture = makeFixture({
@@ -910,6 +1184,7 @@ test("createEhSubagentTools：声明集必须与期望集完全相等——缺 e
   const alien = { name: "not_a_tool", description: "x", parameters: { type: "object" } };
   assert.throws(() => createEhSubagentTools({ ...base, specs: [] }), /缺少工具声明：eh_browse/, "空 tools.json 不得静默零工具运行");
   assert.throws(() => createEhSubagentTools({ ...base, specs: [alien] }), /缺少工具声明：eh_browse/, "只有未知声明同样算缺声明");
+  assert.throws(() => createEhSubagentTools({ ...base, specs: bundle.tools.filter((t) => t.name !== "search") }), /缺少工具声明：search/, "缺 search 声明同样拒启，不得静默少一个工具运行");
   assert.throws(() => createEhSubagentTools({ ...base, specs: [...bundle.tools, alien] }), /未知工具：not_a_tool/, "多出的声明照旧拒启");
   assert.deepEqual(createEhSubagentTools({ ...base, specs: bundle.tools }).tools.map((t) => t.name), [...EH_SUBAGENT_TOOL_NAMES]);
 });

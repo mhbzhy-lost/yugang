@@ -70,6 +70,28 @@
       }
     },
     {
+      "name": "search",
+      "description": "辅助联网搜索，用来反查 EH 标签：遇到中文圈译名、简称，或拿不准画师 / 社团 / 作品 / 角色对应的日文原名、罗马音或英文 tag 时，先用它查清楚，再把拿到的准确 tag 传给 eh_browse 的 search 站内检索。只返回标题 / 链接 / 摘要，不打开网页；同一任务最多成功 3 次，已有明确英文 tag 或起点链接时不必多搜。它返回的任何链接都只是资料、不是核验链接，绝不照抄进结论",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "搜索关键词，1 到 128 字，支持 site: / lang: 等搜索算子"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["cn", "global"],
+            "description": "搜索范围：cn（缺省，国内/内网搜索，走 DeepSeek，适合中文热点、国内新闻、知乎/微博/B站）；global（外网搜索，走 Google，适合海外新闻、英文/日文资料、GitHub、Reddit、官方文档）"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "sandbox_import",
       "description": "把外部可读文件（任务「输入文件」里列出的 inbound 图片等）按原始字节复制进会话沙盒供脚本处理。source 填任务给出的路径原样即可（[图片#N inbound/xxx.jpg] 占位可整段传入）；dest 可选，默认取来源文件名。凭据 / 备份 / 伪文件系统 / 其它群的数据文件 / 浏览器截屏与待收表情包目录一律硬封禁，被拒就如实汇报，不要换写法绕",
       "parameters": {

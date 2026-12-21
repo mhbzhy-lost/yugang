@@ -36,6 +36,7 @@ import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import type { ChannelMessage, QuotedMessage } from "../channel/types.ts";
 import { DEFAULT_LIMITS, validateFile } from "../egress/policy.ts";
 import { normalizeSeenUrl } from "../egress/seen-links.ts";
+import type { GeminiSearchConfig } from "../external/x-search.ts";
 import { stripSubagentSummaryWrapper } from "../external/sanitize.ts";
 import { BIDI_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
 import { cleanUpstreamText } from "../media/draw-remote/redact.ts";
@@ -298,6 +299,12 @@ export interface EhCommandDeps {
   readonly sandboxUrl?: string;
   /** 测试桩：替代按 sandboxUrl 现建的 HTTP 客户端。 */
   readonly sandboxClient?: SandboxClient;
+  /** 辅助联网搜索 `search`（反查中文译名 → EH tag）：DeepSeek Search 凭据，与主鱼 search 工具 / 新闻模块同源取 auth.json；缺省即无搜索能力。 */
+  readonly searchKey?: string;
+  /** `search(scope="global")` 的外网 Google 通道（Gemini）；缺省时外网搜索按 isError 回子代理。 */
+  readonly geminiSearch?: GeminiSearchConfig;
+  /** `search` 内核的境外请求代理；缺省由内核按配置走直连。 */
+  readonly xSearchProxy?: string;
 }
 
 /**
@@ -391,6 +398,9 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
         ...(deps.ehFetch ? { ehFetch: deps.ehFetch } : {}),
         ...(deps.sandboxUrl !== undefined ? { sandboxUrl: deps.sandboxUrl } : {}),
         ...(deps.sandboxClient ? { sandboxClient: deps.sandboxClient } : {}),
+        ...(deps.searchKey !== undefined ? { searchKey: deps.searchKey } : {}),
+        ...(deps.geminiSearch ? { geminiSearch: deps.geminiSearch } : {}),
+        ...(deps.xSearchProxy !== undefined ? { xSearchProxy: deps.xSearchProxy } : {}),
         react: () => {},
       },
       systemPrompt: bundle.systemPrompt,

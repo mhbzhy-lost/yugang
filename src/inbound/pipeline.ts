@@ -18,6 +18,7 @@ import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
+import type { GeminiSearchConfig } from "../external/x-search.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import { isDrawDirectCommandText } from "../commands/draw.ts";
@@ -147,6 +148,10 @@ export interface InboundPipelineDeps {
   /** `/eh` 子代理受控沙盒（`${conversationId}#eh` 命名空间，按群复用）：与主鱼 sandbox_* 同源取 SANDBOX_URL；测试注入 sandboxClient 桩。 */
   sandboxUrl?: string;
   sandboxClient?: SandboxClient;
+  /** `/eh` 子代理辅助联网搜索 `search`（反查中文译名 → EH tag）：与主鱼 search 工具 / 新闻模块同源取凭据，未配置时不出现该键。 */
+  searchKey?: string;
+  geminiSearch?: GeminiSearchConfig;
+  xSearchProxy?: string;
 }
 
 export interface InboundPipeline {
@@ -214,6 +219,9 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     recordEhUsage,
     sandboxUrl,
     sandboxClient,
+    searchKey,
+    geminiSearch,
+    xSearchProxy,
   } = deps;
 
   const gate = createGate({
@@ -403,6 +411,10 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(recordEhUsage ? { recordEhUsage } : {}),
       ...(sandboxUrl !== undefined ? { sandboxUrl } : {}),
       ...(sandboxClient ? { sandboxClient } : {}),
+      // `/eh` 子代理辅助联网搜索（反查中文译名 → EH tag）：凭据与主鱼 search 工具 / 新闻模块同源，未配置时不出现该键
+      ...(searchKey !== undefined ? { searchKey } : {}),
+      ...(geminiSearch ? { geminiSearch } : {}),
+      ...(xSearchProxy !== undefined ? { xSearchProxy } : {}),
     });
     return commandHandler(msg, bypass);
   }

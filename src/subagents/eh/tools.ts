@@ -23,23 +23,41 @@
  *     由 `/eh` 命令经 outbox `file` 直发；后缀既非图片也不在白名单的导出件不记（出口也发不出，不占位）。
  *   - 内核抛错（含总开关关闭、509 限流、链接不合法、沙盒不可用）：按 isError 回子代理，不上报任何核验结果，`tracker.lastError` 记最近一次错误。
  *
- * 参数 Schema 与说明文字唯一来自 `agents/eh/tools.json`（`loadAgentBundle` 装配，这里原样透传；沙盒 5 件与 `agents/sandbox/tools.json` 严格对齐）。
+ * 2026-12-21 增补辅助联网搜索 `search`（紧跟 `eh_browse`，`tools[0]` 仍是 eh_browse）：直接复用主鱼 / 调研子代理同一份纯内核
+ * `execSearchKernel`（scopeKey = jobId，每任务最多成功 3 次），专门用来把中文圈译名、画师 / 社团 / 角色别名反查成准确的日文 /
+ * 罗马音 / 英文 EH tag，再交给 `eh_browse` 站内检索。**外链安全红线**：`search` 分支与沙盒工具同款——**绝不返回 `verifiedUrls`、
+ * 绝不登记 seen-links**（只回 `{ text }`）。搜索摘要里的萌娘百科 / Pixiv / 贴吧等站外杂链，以及未经 `eh_browse` 打开核验的 EH 链接，
+ * 对模型可见但只是资料；`/eh` 出口的 `filterDirectEhLinks` 只放行真正经 `eh_browse` 核验过的 EH 链接，所以站外链接与未核验 EH 链接
+ * 一个都洗不进成果。失败按 isError 回脱敏截断文本并记 `tracker.lastError`（与调研子代理同口径）。
+ *
+ * 参数 Schema 与说明文字唯一来自 `agents/eh/tools.json`（`loadAgentBundle` 装配，这里原样透传；沙盒 5 件与 `agents/sandbox/tools.json` 严格对齐，
+ * `search` 的参数与 `src/tools/search/schema.json` / `agents/research/tools.json` 同形）。
  */
 import { existsSync } from "node:fs";
 import { extname, join } from "node:path";
 import { FILE_EXT } from "../../egress/policy.ts";
 import { clearSeenLinks, seenLinksOf } from "../../egress/seen-links.ts";
+import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { SandboxClient } from "../../sandbox/client.ts";
 import { execEhBrowseKernel, type EhBrowseKernelInput } from "../../tools/eh_browse/tool.ts";
 import { execSandboxOpKernel, resolveSandboxClient, type SandboxOp } from "../../tools/sandbox-shared.ts";
+import { execSearchKernel } from "../../tools/search/tool.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import { exportedMediaRefOf, sanitizeSandboxToolText } from "../sandbox/tools.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult } from "../types.ts";
 
-/** agents/eh/tools.json 的工具名（声明集必须与它严格相等）：eh_browse + 5 个受控沙盒操作（无 edit / grep，打包用不上）。 */
+/** 内核级测试注入口（与调研子代理 `ResearchKernelOptions` 同风格）：`search` 的 fetch / 重定向 fetch / 代理；线上缺省由内核按配置走直连或 `deps.xSearchProxy`。 */
+export interface EhKernelOptions {
+  readonly searchFetch?: typeof fetch;
+  readonly searchRedirectFetch?: typeof fetch;
+  readonly searchProxyUrl?: string;
+}
+
+/** agents/eh/tools.json 的工具名（声明集必须与它严格相等）：eh_browse + search + 5 个受控沙盒操作（无 edit / grep，打包用不上）。 */
 export const EH_SUBAGENT_TOOL_NAMES = [
   "eh_browse",
+  "search",
   "sandbox_import",
   "sandbox_exec",
   "sandbox_read",
@@ -90,6 +108,8 @@ export interface EhSubagentToolsInput {
   readonly jobId: string;
   /** 缺省 resolveSandboxClient(deps)（注入桩 sandboxClient → sandboxUrl 现建 → undefined 即不可用，执行期按 isError 回子代理）。 */
   readonly client?: SandboxClient | undefined;
+  /** 内核级测试桩（search 的 fetch / 代理）；线上不传。 */
+  readonly kernelOptions?: EhKernelOptions;
 }
 
 /** 从内核观测文本里识别落盘图（固定文件名格式 + 文件必须真实存在于 mediaRoot 下），按出现顺序去重。 */
@@ -118,6 +138,8 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
   const jobId = input.jobId;
   const client = input.client === undefined ? resolveSandboxClient(input.deps) : input.client;
   const messages = input.deps.prompts.messages;
+  // search 的代理回退读 deps.xSearchProxy（与主鱼 search 工具、调研子代理同口径）；内核级桩只给测试用
+  const searchProxyUrl = input.kernelOptions?.searchProxyUrl ?? input.deps.xSearchProxy;
   // 沙盒命名空间严格与主鱼隔离：`${conversationId}#eh`，sidecar 据此派生另一套 sessionId / UID / 工作目录
   const sandboxConversationId = ehSandboxConversationIdOf(input.conversationId);
   // 声明集必须与期望集完全相等：多出的声明在下面逐条拒启；缺声明（tools.json 为空 / 漏写任一工具）同样拒启，
@@ -166,6 +188,27 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
             return { text: body };
           } catch (error) {
             const body = sanitizeSandboxToolText(error instanceof Error ? error.message : String(error)) || "unknown error";
+            tracker.lastError = body;
+            return { text: body, isError: true };
+          }
+        }
+        if (name === "search") {
+          // 辅助联网搜索：只把清洗后的搜索文本回给子代理，绝不返回 verifiedUrls、绝不登记 seen-links——
+          // 搜索摘要里的站外链接与未经 eh_browse 核验的 EH 链接都只是资料，不得洗白进成果（/eh 出口 filterDirectEhLinks 只放行 eh_browse 核验项）
+          try {
+            const output = await execSearchKernel({
+              args: args as never,
+              scope: { conversationId: input.conversationId, scopeKey: jobId, round: jobId },
+              deps: input.deps,
+              ...(input.kernelOptions?.searchFetch !== undefined ? { fetch: input.kernelOptions.searchFetch } : {}),
+              ...(input.kernelOptions?.searchRedirectFetch !== undefined ? { redirectFetch: input.kernelOptions.searchRedirectFetch } : {}),
+              ...(searchProxyUrl !== undefined ? { proxyUrl: searchProxyUrl } : {}),
+              signal: toolCtx.signal,
+            });
+            tracker.okCalls += 1;
+            return { text: output.output.map((item) => item.text).join("\n") };
+          } catch (error) {
+            const body = cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 300) || "unknown error";
             tracker.lastError = body;
             return { text: body, isError: true };
           }
