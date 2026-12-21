@@ -13,7 +13,8 @@
     "head": "/usr/bin/head",
     "tail": "/usr/bin/tail",
     "cat": "/bin/cat",
-    "printf": "/usr/bin/printf"
+    "printf": "/usr/bin/printf",
+    "ls": "/bin/ls"
   },
   "limits": {
     "defaultTimeoutMs": 10000,
@@ -26,7 +27,7 @@
     "maxImportBytes": 16777216,
     "maxWorkspaceFiles": 128,
     "workspaceTtlMs": 3600000,
-    "maxSessions": 16,
+    "maxSessions": 64,
     "maxReadBytes": 32768
   }
 }

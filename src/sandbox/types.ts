@@ -132,3 +132,14 @@ export interface SandboxGrepResult {
   readonly matches: readonly SandboxGrepMatch[];
   readonly truncated: boolean;
 }
+
+/** 显式销毁会话：空闲会话连同工作区目录与 UID 槽位一并回收；运行中会话拒绝（session_busy）。 */
+export interface SandboxDestroyRequest {
+  readonly sessionId: string;
+}
+
+export interface SandboxDestroyResult {
+  readonly sessionId: string;
+  /** false 表示该 sessionId 当前不存在（从未创建或已销毁），幂等。 */
+  readonly destroyed: boolean;
+}

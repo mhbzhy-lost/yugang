@@ -1,8 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SandboxClientError, createSandboxClient, sanitizeSandboxOutput } from "../src/sandbox/client.ts";
+import { buildWhitelistBinDir, parseSandboxPolicy } from "../src/sandbox/policy.ts";
+import { createSandboxServer } from "../src/sandbox/server.ts";
+import type { SandboxLimits } from "../src/sandbox/types.ts";
+import { SandboxFsError, WorkspaceManager } from "../src/sandbox/workspace.ts";
 
 const SID = "aaaaaaaaaaaaaaaa";
+const SID_B = "bbbbbbbbbbbbbbbb";
 
 test("sanitizeSandboxOutput 保留换行与制表符，剔除 bidi/零宽/控制字符并按码点截断", () => {
   const input = "line1\tcol2\n\u202Eevil\u200Btext\u0007ok";
@@ -379,6 +389,186 @@ test("readBinary 分块读取：累计超封顶立即 cancel 读取器并判 inv
   assert.equal(ok.data.toString("hex"), "010203040506");
   assert.equal(ok.bytes, 6);
   void deliveredChunks;
+});
+
+const DESTROY_TEST_LIMITS: SandboxLimits = {
+  defaultTimeoutMs: 5000,
+  maxTimeoutMs: 10_000,
+  maxOutputBytes: 4096,
+  maxScriptBytes: 16_384,
+  maxFiles: 8,
+  maxConcurrent: 2,
+  maxWorkspaceBytes: 1_048_576,
+  maxImportBytes: 262_144,
+  maxWorkspaceFiles: 32,
+  workspaceTtlMs: 60_000,
+  maxSessions: 8,
+  maxReadBytes: 8192,
+};
+
+function findBin(name: string): string | undefined {
+  try {
+    const out = execFileSync("/usr/bin/which", [name], { encoding: "utf8" }).trim();
+    return out || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 启动一个允许本机回环来源的真实 sidecar，专供 /session/destroy 端到端用例。 */
+async function startDestroyTestServer(t: test.TestContext): Promise<{
+  baseUrl: string;
+  workRoot: string;
+  instance: ReturnType<typeof createSandboxServer>;
+}> {
+  const root = mkdtempSync(join(tmpdir(), "yg-sb-destroy-"));
+  const binParent = join(root, "bin-parent");
+  const workRoot = join(root, "ws");
+  t.after(() => {
+    try {
+      chmodSync(join(binParent, "bin"), 0o755);
+    } catch {}
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const tools: Record<string, string> = { printf: findBin("printf") ?? "/usr/bin/printf", sleep: findBin("sleep") ?? "/bin/sleep" };
+  const policy = parseSandboxPolicy({ tools, limits: DESTROY_TEST_LIMITS });
+  const binDir = buildWhitelistBinDir(policy, binParent);
+  const instance = createSandboxServer({
+    policy,
+    binDir,
+    workRoot,
+    isolateUid: false,
+    allowLocalOrigin: true,
+  });
+  await new Promise<void>((resolve) => instance.server.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => instance.close());
+  const port = (instance.server.address() as AddressInfo).port;
+  return { baseUrl: `http://127.0.0.1:${port}`, workRoot, instance };
+}
+
+test("WorkspaceManager.destroySession：空闲会话先杀进程再删目录并归还 UID 槽位，活跃会话抛 session_busy，未知会话幂等 false", (t) => {
+  const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-destroy-ws-"));
+  t.after(() => rmSync(workRoot, { recursive: true, force: true }));
+  const manager = new WorkspaceManager({
+    workRoot,
+    limits: { ...DESTROY_TEST_LIMITS, maxSessions: 1 },
+    isolateUid: false,
+    assignUidForTest: true,
+  });
+  const isFsError =
+    (code: string) =>
+    (err: unknown): boolean =>
+      err instanceof SandboxFsError && err.code === code;
+
+  const ws = manager.ensureSession(SID);
+  assert.equal(ws.uid, 60_000, "maxSessions=1 时唯一槽位应为 uidBase");
+  writeFileSync(join(ws.dir, "a.txt"), "hi");
+  assert.ok(existsSync(ws.dir));
+
+  // 运行中的会话：拒绝销毁且目录不得被误删
+  manager.markActive(SID);
+  assert.throws(() => manager.destroySession(SID), isFsError("session_busy"));
+  assert.ok(existsSync(ws.dir), "活跃会话目录不得被误删");
+  assert.ok(existsSync(join(ws.dir, "a.txt")));
+  manager.markIdle(SID);
+
+  // 未知 sessionId 幂等返回 false，不抛错
+  assert.equal(manager.destroySession(SID_B), false);
+
+  // 空闲会话：目录物理删除、返回 true；再次销毁幂等 false
+  assert.equal(manager.destroySession(SID), true);
+  assert.equal(existsSync(ws.dir), false);
+  assert.equal(manager.destroySession(SID), false);
+
+  // UID 槽位已归还：maxSessions=1 下新会话立即拿到同一 UID
+  const ws2 = manager.ensureSession(SID_B);
+  assert.equal(ws2.uid, 60_000);
+
+  // 非法 sessionId 直接拒绝
+  assert.throws(() => manager.destroySession("bad"), /sessionId/);
+});
+
+test("POST /session/destroy 端到端：运行中会话 409 session_busy 不误删，空闲会话销毁成功，未知会话幂等 destroyed:false", async (t) => {
+  const { baseUrl, workRoot } = await startDestroyTestServer(t);
+  const client = createSandboxClient({ baseUrl });
+  assert.equal(typeof client.destroy, "function", "createSandboxClient 必须实现 destroy");
+  const destroy = (sessionId: string, signal?: AbortSignal) => client.destroy!({ sessionId }, signal);
+
+  await client.write({ sessionId: SID, path: "a.txt", content: "hi" });
+  assert.ok(existsSync(join(workRoot, SID)), "write 后工作区目录应存在");
+
+  // 运行中：exec 未结束前 destroy 必须 409 session_busy，且目录原样保留
+  const running = client.exec({ sessionId: SID, command: "sleep 2" });
+  await new Promise((r) => setTimeout(r, 300));
+  await assert.rejects(
+    () => destroy(SID),
+    (err: unknown) =>
+      err instanceof SandboxClientError && err.status === 409 && err.remoteCode === "session_busy",
+  );
+  assert.ok(existsSync(join(workRoot, SID)), "运行中会话目录不得被误删");
+  assert.ok(existsSync(join(workRoot, SID, "a.txt")));
+  await running;
+
+  // 空闲：200 { destroyed: true }，目录物理删除
+  assert.deepEqual(await destroy(SID), { sessionId: SID, destroyed: true });
+  assert.equal(existsSync(join(workRoot, SID)), false);
+
+  // 已销毁 / 未知会话幂等：{ destroyed: false }
+  assert.deepEqual(await destroy(SID), { sessionId: SID, destroyed: false });
+  assert.deepEqual(await destroy(SID_B), { sessionId: SID_B, destroyed: false });
+
+  // 非 POST 一律 405；非法 sessionId 400
+  assert.equal((await fetch(`${baseUrl}/session/destroy`)).status, 405);
+  const bad = await fetch(`${baseUrl}/session/destroy`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: "bad" }),
+  });
+  assert.equal(bad.status, 400);
+  assert.equal(((await bad.json()) as { error: string }).error, "bad_request");
+  const missing = await fetch(`${baseUrl}/session/destroy`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(missing.status, 400);
+
+  // 销毁后旧文件不可再读（not_found），新会话可重建
+  await assert.rejects(
+    () => client.read({ sessionId: SID, path: "a.txt" }),
+    (err: unknown) => err instanceof SandboxClientError && err.remoteCode === "not_found",
+  );
+});
+
+test("SandboxClient.destroy 走 POST /session/destroy 并映射 409 session_busy 与畸形响应", async () => {
+  const calls: Array<{ url: string; body: unknown }> = [];
+  let nextStatus = 200;
+  let nextBody: unknown = { sessionId: SID, destroyed: true };
+  const fakeFetch: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? "{}")) });
+    return new Response(JSON.stringify(nextBody), { status: nextStatus });
+  };
+  const client = createSandboxClient({ baseUrl: "http://sandbox:8090/", fetch: fakeFetch });
+
+  assert.deepEqual(await client.destroy!({ sessionId: SID }), { sessionId: SID, destroyed: true });
+  assert.equal(calls[0]?.url, "http://sandbox:8090/session/destroy");
+  assert.deepEqual(calls[0]?.body, { sessionId: SID });
+
+  nextStatus = 409;
+  nextBody = { error: "session_busy", message: "会话仍有运行中的命令，暂不可销毁" };
+  await assert.rejects(
+    () => client.destroy!({ sessionId: SID }),
+    (err: unknown) =>
+      err instanceof SandboxClientError && err.status === 409 && err.remoteCode === "session_busy" && !/sk-/.test(err.message),
+  );
+
+  nextStatus = 200;
+  nextBody = { destroyed: true };
+  await assert.rejects(
+    () => client.destroy!({ sessionId: SID }),
+    (err: unknown) => err instanceof SandboxClientError && err.kind === "invalid_response",
+  );
 });
 
 test("非 2xx 响应里的 sidecar 错误消息先清洗脱敏再进 SandboxClientError", async () => {

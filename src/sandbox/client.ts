@@ -8,6 +8,8 @@ import { isAbortError } from "../lib/abort.ts";
 import { readBytesCapped, ResponseTooLargeError } from "../lib/http.ts";
 import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
 import type {
+  SandboxDestroyRequest,
+  SandboxDestroyResult,
   SandboxEditRequest,
   SandboxEditResult,
   SandboxExecRequest,
@@ -64,6 +66,11 @@ export interface SandboxClient {
    * 响应封顶 16 MiB + 余量（服务端 x-sandbox-bytes 声明更大时以声明为准，但绝不超过 64 MiB + 余量）。
    */
   readBinary(req: SandboxReadBinaryRequest, signal?: AbortSignal): Promise<SandboxReadBinaryResult>;
+  /**
+   * 显式销毁会话（POST /session/destroy）：空闲会话回收目录与 UID 槽位；运行中会话 sidecar 回 409（remoteCode
+   * 为 session_busy，调用方退避后重试）；未知会话幂等 destroyed:false。可选声明以兼容存量测试手写 mock 桩。
+   */
+  destroy?(req: SandboxDestroyRequest, signal?: AbortSignal): Promise<SandboxDestroyResult>;
 }
 
 export interface CreateSandboxClientOptions {
@@ -394,6 +401,14 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
         throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
       }
       return { path: decodePathHeader(res.headers.get("x-sandbox-path"), req.path), data, bytes: data.byteLength };
+    },
+
+    async destroy(req, signal) {
+      const data = await postJson("/session/destroy", req, 10_000, signal, false);
+      if (typeof data["sessionId"] !== "string") {
+        throw new SandboxClientError("invalid_response", "destroy 响应格式无效");
+      }
+      return { sessionId: data["sessionId"], destroyed: Boolean(data["destroyed"]) };
     },
   };
 }

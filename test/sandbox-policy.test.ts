@@ -20,11 +20,12 @@ test("parseSandboxPolicy 接受 config/sandbox/config.example.json 合法模板"
   const raw = JSON.parse(readFileSync(EXAMPLE_CONFIG, "utf8")) as unknown;
   const policy = parseSandboxPolicy(raw, { checkExecutable: () => true });
   assert.equal(policy.tools["python3"], "/opt/sandbox-venv/bin/python3");
+  assert.equal(policy.tools["ls"], "/bin/ls", "模板必须把 /bin/ls 纳入白名单（标准 bash 五件套的目录列举）");
   assert.equal(policy.limits.defaultTimeoutMs, 10_000);
   assert.equal(policy.limits.maxTimeoutMs, 20_000);
   assert.equal(policy.limits.maxWorkspaceBytes, 33_554_432);
   assert.equal(policy.limits.maxImportBytes, 16_777_216);
-  assert.equal(policy.limits.maxSessions, 16);
+  assert.equal(policy.limits.maxSessions, 64);
 });
 
 test("parseSandboxPolicy 的 maxImportBytes 可选：缺省取 min(maxWorkspaceBytes, 16 MiB)，显式值须落在 1024..maxWorkspaceBytes", () => {

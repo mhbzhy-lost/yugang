@@ -273,7 +273,8 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
           pathname === "/fs/edit" ||
           pathname === "/fs/grep" ||
           pathname === "/fs/write-binary" ||
-          pathname === "/fs/read-binary"
+          pathname === "/fs/read-binary" ||
+          pathname === "/session/destroy"
         ) {
           sendJson(res, 405, { error: "method_not_allowed" });
         } else {
@@ -425,12 +426,15 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
           return;
         }
         inFlightBinary += 1;
+        // 读写区间内标记活跃：在途二进制流传输期间并发 destroy 一律 409，防止目录被中途误删
+        manager.markActive(sessionId);
         try {
           const data = await readBinaryBody(req, maxImportBytes);
           const ws = manager.ensureSession(sessionId);
           const result = sandboxWriteBinaryFile(ws, { path, data }, policy.limits, manager);
           sendJson(res, 200, result);
         } finally {
+          manager.markIdle(sessionId);
           inFlightBinary = Math.max(0, inFlightBinary - 1);
         }
         return;
@@ -449,6 +453,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
           return;
         }
         inFlightBinary += 1;
+        manager.markActive(sessionId);
         try {
           const ws = manager.ensureSession(sessionId);
           const result = sandboxReadBinaryFile(ws.dir, { path: body["path"] }, policy.limits);
@@ -460,8 +465,18 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
           });
           res.end(result.data);
         } finally {
+          manager.markIdle(sessionId);
           inFlightBinary = Math.max(0, inFlightBinary - 1);
         }
+        return;
+      }
+
+      // 显式销毁会话：空闲会话回收目录与 UID 槽位；运行中 409 session_busy；未知会话幂等 destroyed:false
+      if (pathname === "/session/destroy") {
+        const body = await readJsonBody(req, maxBodyBytes);
+        const sessionId = validateSessionId(body["sessionId"]);
+        const destroyed = manager.destroySession(sessionId);
+        sendJson(res, 200, { sessionId, destroyed });
         return;
       }
 
@@ -476,6 +491,10 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
       }
       if (err instanceof BadJsonError) {
         sendJson(res, 400, { error: "bad_json", message: err.message });
+        return;
+      }
+      if (err instanceof SandboxFsError && err.code === "session_busy") {
+        sendJson(res, 409, { error: "session_busy", message: err.message });
         return;
       }
       if (err instanceof SandboxFsError) {

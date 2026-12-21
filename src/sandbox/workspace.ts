@@ -27,7 +27,8 @@ export type SandboxFsErrorCode =
   | "quota_exceeded"
   | "edit_not_found"
   | "edit_ambiguous"
-  | "invalid_regex";
+  | "invalid_regex"
+  | "session_busy";
 
 export class SandboxFsError extends Error {
   readonly code: SandboxFsErrorCode;
@@ -356,6 +357,21 @@ export class WorkspaceManager {
       }
     }
     return removed;
+  }
+
+  /**
+   * 显式销毁会话：仅接受空闲会话（activeCount === 0），先杀尽该 UID 残留进程、再删除目录、最后归还 UID 槽位。
+   * 运行中的会话一律抛 session_busy（调用方映射 409，退避后重试）；未知 sessionId 幂等返回 false。
+   */
+  destroySession(sessionId: string): boolean {
+    const id = validateSessionId(sessionId);
+    const entry = this.sessions.get(id);
+    if (!entry) return false;
+    if (entry.activeCount > 0) {
+      throw new SandboxFsError("session_busy", "会话仍有运行中的命令或文件传输，暂不可销毁");
+    }
+    this.deleteSession(id, entry);
+    return true;
   }
 
   private evictOldestIdle(): boolean {
