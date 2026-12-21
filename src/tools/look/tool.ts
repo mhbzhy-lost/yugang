@@ -245,6 +245,9 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         data,
         outMime,
         context.abortSignal,
+        // 主鱼聊天看图：先标图片类型（表情包 / 截图 / 照片插画）再描述，帮主鱼判断该不该顺着情绪接话；
+        // draw 子代理 look 与 video 抽帧走同一 describeImage 内核但不传 override，仍用 look_describe
+        deps.prompts.messages["look_describe_chat"],
       );
       throwIfSayCancelled(context);
       if (isDescribeFiltered(described)) {

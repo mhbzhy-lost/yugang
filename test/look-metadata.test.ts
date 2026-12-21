@@ -1,8 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { LiveDoc } from "@earendil-works/pi-durable";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
+import { describeImage } from "../src/media/describe.ts";
+import { createLookTool } from "../src/tools/look/tool.ts";
 import { extractNegativePrompt, extractPositivePrompt, formatPngMetadata } from "../src/tools/look/tool.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -163,4 +170,62 @@ test("/meta 接线守卫：路由器中的分派位于 isMaster 之后并发 cmd
   assert.equal(inboundSrc.includes("extractMetaReplyItems("), false, "/meta 提取不得回流 inbound.ts");
   assert.equal(runtimeSrc.includes("if (isMetaCmd)"), false, "/meta 分派不得回流 runtime.ts");
   assert.equal(runtimeSrc.includes("extractMetaReplyItems("), false, "/meta 提取不得回流 runtime.ts");
+});
+
+test("look 看图提示按调用方分流（Review Focus #5）：主鱼 look 工具用 look_describe_chat（先标图片类型），无 override 的 describeImage 仍用 look_describe（draw / video 抽帧不受影响）", async (t) => {
+  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const chatHint = prompts.messages["look_describe_chat"];
+  const plainHint = prompts.messages["look_describe"];
+  assert.ok(chatHint, "look/messages.json 需定义 look_describe_chat");
+  assert.match(chatHint!, /表情包\/梗图/, "look_describe_chat 需先标图片类型（含【表情包/梗图】）");
+  assert.match(chatHint!, /聊天或网页截图|照片\/插画/, "look_describe_chat 需列出其它图片类型");
+  assert.ok(plainHint && !plainHint.includes("表情包/梗图"), "look_describe 必须原样保留，不得混入图片类型分类");
+
+  // 捕获视觉模型实际收到的提示文本
+  const seenPrompts: string[] = [];
+  const models = {
+    getModel: () => ({ id: "v-1", provider: "mock" }),
+    streamSimple: (_model: unknown, req: { messages: Array<{ content: Array<{ type: string; text?: string }> }> }) => {
+      for (const block of req.messages[0]!.content) if (block.type === "text" && block.text) seenPrompts.push(block.text);
+      return { result: async () => ({ content: [{ type: "text", text: "【表情包/梗图】一只猫" }], stopReason: "stop" }) };
+    },
+  } as never;
+
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-look-prompt-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "cat.png"), makePngWithText([]));
+
+  // ① 主鱼 look 工具（view 分支）：必须把 look_describe_chat 交给视觉模型
+  const look = createLookTool(manifests.get("look")!, {
+    prompts,
+    mediaRoot,
+    models,
+    visionModel: { provider: "mock", modelId: "v-1" },
+    react: () => {},
+  });
+  const api = {
+    conversationId: "conv-look",
+    callId: "c1",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
+  } as never;
+  const res = (await look.execute({ ref: "inbound/cat.png" } as never, api, { abortSignal: new AbortController().signal } as never)) as {
+    output: Array<{ text: string }>;
+  };
+  assert.equal(res.output[0]?.text, "【表情包/梗图】一只猫");
+  assert.deepEqual(seenPrompts, [chatHint], "主鱼 look 工具必须把 look_describe_chat 作为视觉提示");
+
+  // ② 无 override 的 describeImage（draw 子代理 look / video 抽帧共用内核）：仍用 look_describe
+  const result = await describeImage({ models, prompts, visionModel: { provider: "mock", modelId: "v-1" } }, "AAAA", "image/png");
+  assert.deepEqual(result, { ok: true, text: "【表情包/梗图】一只猫" });
+  assert.equal(seenPrompts.length, 2);
+  assert.equal(seenPrompts[1], plainHint, "无 override 的 describeImage 必须沿用 look_describe");
+  assert.notEqual(seenPrompts[1], chatHint, "draw / video 抽帧路径绝不能拿到 look_describe_chat");
+  assert.ok(!seenPrompts[1]!.includes("表情包/梗图"), "look_describe 不得含图片类型分类");
+
+  // ③ 显式 override 优先于一切（供后续其它调用方按场景定制）
+  await describeImage({ models, prompts, visionModel: { provider: "mock", modelId: "v-1" } }, "AAAA", "image/png", undefined, "自定义提示");
+  assert.equal(seenPrompts[2], "自定义提示");
 });

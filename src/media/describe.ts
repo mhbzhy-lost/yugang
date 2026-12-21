@@ -62,9 +62,16 @@ const MAX_ATTEMPTS = 3;
 
 function noop(): void {}
 
-export async function describeImage(deps: DescribeDeps, base64: string, mimeType: string, signal?: AbortSignal): Promise<DescribeResult> {
+export async function describeImage(
+  deps: DescribeDeps,
+  base64: string,
+  mimeType: string,
+  signal?: AbortSignal,
+  promptTextOverride?: string,
+): Promise<DescribeResult> {
   if (!deps.models || !deps.visionModel) return { ok: false, reason: "failed" };
-  const promptText = deps.prompts.messages["look_describe"] ?? "描述这张图";
+  // 提示词按调用方分流：主鱼聊天 look 传 look_describe_chat（先标图片类型）；draw 子代理 look 与 video 抽帧不传，沿用 look_describe
+  const promptText = promptTextOverride ?? deps.prompts.messages["look_describe"] ?? "描述这张图";
   const fallbacks = deps.visionFallbacks ?? (deps.visionFallbackModel ? [deps.visionFallbackModel] : []);
   const chain = buildCandidateChain(deps.visionModel, fallbacks);
   const selected = deps.circuit

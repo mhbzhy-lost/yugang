@@ -567,6 +567,32 @@ test("loadEngagePlannerBundle：agents/engage-planner 恰好一个 submit_engage
   assert.throws(() => loadEngagePlannerBundle(join(tmpdir(), "yg-engage-nope")), /缺少 agent 文件/);
 });
 
+test("engage-planner system.md：裁判媒体盲视约束——看不到图片 / 视频 / 外链正文，禁止把无引用配文的 [图片 …] 归成答案图、禁止凭链接标题脑补、视频 / 链接 + 评论时 angle 只写开放切入", () => {
+  const system = readFileSync(join(AGENTS_ROOT, "engage-planner", "system.md"), "utf8");
+  assert.match(system, /看不到图片、视频与外部链接正文/, "需明确声明裁判看不到图片 / 视频 / 外链正文");
+  assert.match(system, /严禁替内容脑补/, "需明令禁止替内容脑补");
+  assert.match(system, /不要凭占位符猜图里画了什么/, "需禁止凭 [图片 …] 占位符猜画面");
+  assert.match(system, /无引用、无配文随手发的 `\[图片 …\]` 硬归成上文话题的「答案图/, "需禁止把无引用无配文的 [图片 …] 硬归成上文话题的答案图");
+  assert.match(system, /很可能是无关表情包或随手贴图/, "需提示这类图很可能是无关表情包或随手贴图");
+  assert.match(system, /不要只凭外部链接标题脑补具体剧情或正文写进 `angle`/, "需禁止凭外链标题脑补剧情写进 angle");
+  assert.match(system, /紧跟一句评论\/吐槽时/, "需覆盖「视频 / 链接 + 紧跟评论」的语境");
+  assert.match(system, /`angle` 只写开放切入/, "该语境下 angle 只写开放切入");
+  assert.match(system, /先看内容再结合对方那句接话/, "开放切入的示例写法");
+  assert.match(system, /把判断留给主鱼实看后决定/, "判断留给主鱼实看后决定");
+  // 约束写在「判断原则」段内（提交规则之前），且渲染后的 Planner system prompt 原样带上
+  const bundle = loadEngagePlannerBundle(AGENTS_ROOT);
+  const rendered = renderPlannerSystemPrompt(bundle.systemPrompt, { persona: "人格甲", engage: "" });
+  const principlesIdx = rendered.indexOf("## 判断原则");
+  const blindIdx = rendered.indexOf("看不到图片、视频与外部链接正文");
+  const submitIdx = rendered.indexOf("## 提交规则");
+  assert.ok(principlesIdx >= 0 && blindIdx > principlesIdx, "媒体盲视约束应写在「判断原则」段");
+  assert.ok(blindIdx < submitIdx, "媒体盲视约束不得跑到「提交规则」之后");
+  // 约束本身不得夹带小群 / 单人格特判或层间优先级表述（与上一条 system.md 守卫同口径）
+  const bullet = rendered.slice(rendered.lastIndexOf("\n- ", blindIdx), rendered.indexOf("\n- ", blindIdx));
+  assert.doesNotMatch(bullet, /\d{5,}|群号|某群|这个群/, "约束不写小群或单人格特判");
+  assert.doesNotMatch(bullet, /优先于|叠加生效|按当前场合规则|下方场合规则/, "约束不写层间优先级表述");
+});
+
 // ───────────────────────── 说话动作倾向 move（Planner 放行时五选一） ─────────────────────────
 
 test("validateEngageDecision：move 合法五值通过、非法值拒绝、no_reply 丢弃 move、缺省兼容（弱模型不填）", () => {
