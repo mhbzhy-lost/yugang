@@ -125,6 +125,8 @@ news_closing: ——{{closing}}
 # 分行由 \n 转义在渲染后展开；到点必答。
 reminder_due: [定时任务到点]\n到点了——{{by}}让你在这个时间提醒：{{note}}\n[本轮要求] 必须用 say_words 把提醒说出来，用你自己的口吻，一两句话说清楚该做的事。
 reminder_due_targeted: [定时任务到点]\n到点了——{{by}}让你在这个时间提醒：{{note}}\n[本轮要求] 必须用 say_words 把提醒说出来，用你自己的口吻，一两句话说清楚该做的事。本提醒指向「{{target}}」，发送时请用 mentions @ 对应的人。
+reminder_due_cross: [定时任务到点]\n到点了——这是之前在群里的「{{persona}}」定下的提醒（{{by}}提的）：{{note}}\n[本轮要求] 现在由你接手提醒：必须用 say_words 把这件事说出来，用你自己的口吻自然交代（可以顺嘴提一句是 {{persona}} 留下的活），一两句话说清楚。
+reminder_due_cross_targeted: [定时任务到点]\n到点了——这是之前在群里的「{{persona}}」定下的提醒（{{by}}提的）：{{note}}\n[本轮要求] 现在由你接手提醒：必须用 say_words 把这件事说出来，用你自己的口吻自然交代（可以顺嘴提一句是 {{persona}} 留下的活），一两句话说清楚。本提醒指向「{{target}}」，发送时请用 mentions @ 对应的人。
 tool_timeout: 这个工具卡住超过半分钟了，先别重试，换个办法或者说句话
 
 # 重耗时工具执行中的宿主机械提示（工具 execute 入口经 outbox 发出，不是模型发言）：

@@ -124,8 +124,8 @@ export interface BootRoundView {
 export interface BootRuntimeDeps {
   runtimeRegistry: RuntimeRegistry;
   chatKeyFor: (conversationId: string | number) => string | undefined;
-  /** chatKey → 当前活跃会话（画师直发时现解析成品落哪个会话）；生产传 sessions.conversationFor。 */
-  conversationFor?: (chatKey: string) => Promise<{ id: ConversationId }>;
+  /** chatKey → 当前活跃会话（画师直发与提醒跨人格唤醒时现解析落哪个会话）；生产传 sessions.conversationFor。 */
+  conversationFor?: (chatKey: string) => Promise<Pick<Conversation, "id"> & Partial<Pick<Conversation, "submit">>>;
   roundView: BootRoundView;
   /**
    * 异步任务协调器（完整 AsyncJobCoordinator，不只控制面）：既是 job_control 的查/取消面，也是 4 个 dispatch_*
@@ -336,6 +336,28 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
           await drainLoop();
         },
         log: (message) => console.log(message),
+        ...(deps.conversationFor
+          ? {
+              resolveTarget: async (originConversationId) => {
+                const chatKey = chatKeyFor(originConversationId);
+                if (!chatKey) return undefined;
+                const targetConv = await deps.conversationFor!(chatKey);
+                if (!targetConv || typeof targetConv.submit !== "function") return undefined;
+                const originPersona = personaOf(mappingKeys.get(String(originConversationId)) ?? chatKey);
+                const activePersona = personaOf(mappingKeys.get(String(targetConv.id)) ?? chatKey);
+                return {
+                  conversation: targetConv as {
+                    submit: (
+                      input: { type: "input"; content: string; entry: { kind: string } },
+                      context: unknown,
+                    ) => Promise<{ wait: (context: unknown) => Promise<{ status: string }> }>;
+                  },
+                  originPersona,
+                  activePersona,
+                };
+              },
+            }
+          : {}),
       }),
       inlineVisionOn: (chatKey) => inlineVisionOn(chatKey),
       triggerOf: (roundId) => roundView.triggerOf(String(roundId)),
