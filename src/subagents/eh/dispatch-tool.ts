@@ -61,6 +61,8 @@ export interface EhJobSettledEvent {
   readonly mediaPaths: readonly string[];
   /** 内核显式核验的画廊 / 阅读页链接（去重）。 */
   readonly verifiedUrls: readonly string[];
+  /** 已落盘的可出站文件（基座收获的 `sandbox/*.zip` 与 `eh_browse(action="pack")` 打出的单卷合并去重），不静默丢弃。 */
+  readonly filePaths: readonly string[];
   /** 失败回注文案（已脱敏清洗）；ok / aborted 时缺省。 */
   readonly failure?: string;
 }
@@ -230,7 +232,11 @@ export async function executeEhDispatch(
     }
     const status = result.outcome.status;
     try {
-      await handle.settle(result.outcome, status === "aborted" ? "none" : "inject");
+      // 文件清单一并交给协调器：回注帧附宿主文件清单（主鱼工具面没有发文件的能力，但至少知道产出了什么）
+      await handle.settle(
+        result.filePaths.length > 0 ? { ...result.outcome, filePaths: result.filePaths } : result.outcome,
+        status === "aborted" ? "none" : "inject",
+      );
     } finally {
       try {
         deps.onEhJobSettled?.({
@@ -239,6 +245,7 @@ export async function executeEhDispatch(
           status,
           mediaPaths: result.outcome.mediaPaths,
           verifiedUrls: result.outcome.verifiedUrls,
+          filePaths: result.filePaths,
           ...(result.failure !== undefined ? { failure: result.failure } : {}),
         });
       } catch {

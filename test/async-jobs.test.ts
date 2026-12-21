@@ -83,6 +83,7 @@ const runtime = await import("../src/app/runtime.ts");
 const { createAsyncJobCoordinator, AsyncJobBusyError, loadDeliveredDrawImageBlocks, renderSubagentResultFrame } = await import("../src/app/async-jobs.ts");
 const { MEMORY_SUBAGENT_RESULT_KIND, stripHostRecallTail, renderMemoryTranscriptFromView } = await import("../src/compact.ts");
 const { neutralizeSpoofedHostTags, detectPromptInjection } = await import("../src/channel/prompt-guard.ts");
+const { SUBAGENT_RESULT_OPEN_TAG } = await import("../src/external/sanitize.ts");
 const { isTriggeredByMaster } = await import("../src/tools/fs-shared.ts");
 const { createJobControlTool } = await import("../src/tools/job_control/tool.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
@@ -452,6 +453,45 @@ test("回注帧渲染：缺文案直接抛错；brief/summary 严格替换", () 
   assert.ok(drawDelivered.includes("流萤上树") && drawDelivered.includes("gen/a.png"));
   assert.throws(() => renderSubagentResultFrame({ status: "ok", brief: "x", summary: "y" }, {}), /subagent_result_frame/);
   assert.throws(() => renderSubagentResultFrame({ status: "ok", kind: "draw", brief: "x", summary: "y" }, {}), /subagent_draw_delivered_frame/);
+});
+
+test("回注帧透传 outcome.filePaths：成功帧尾部附宿主文件清单提示（在 untrusted 边界之外、去重），失败帧 / 自主画图帧不附，缺文案直接抛错", () => {
+  const summary = "<untrusted_subagent_result>\n结论\n</untrusted_subagent_result>";
+  const frame = renderSubagentResultFrame({ status: "ok", brief: "任务 A", summary, filePaths: ["sandbox/1700000000000-abcdef-pack.zip", "sandbox/1700000000000-abcdef-pack.zip"] }, prompts.messages);
+  const close = frame.indexOf("</untrusted_subagent_result>");
+  const listed = frame.indexOf("sandbox/1700000000000-abcdef-pack.zip");
+  assert.ok(close > 0 && listed > close, "文件清单附在 untrusted 边界之外（宿主附注，不是子代理文本）");
+  assert.equal(frame.split("sandbox/1700000000000-abcdef-pack.zip").length - 1, 1, "清单去重");
+  assert.equal(frame.split(SUBAGENT_RESULT_OPEN_TAG).length - 1, 1, "不叠层");
+  const failed = renderSubagentResultFrame({ status: "failed", brief: "任务 B", summary: "出错了", filePaths: ["sandbox/1700000000000-abcdef-pack.zip"] }, prompts.messages);
+  assert.equal(failed.includes("sandbox/1700000000000-abcdef-pack.zip"), false, "失败帧不附文件清单");
+  const draw = renderSubagentResultFrame({ status: "ok", kind: "draw", brief: "流萤上树", summary: "gen/a.png", filePaths: ["sandbox/1700000000000-abcdef-pack.zip"] }, prompts.messages);
+  assert.equal(draw.includes("sandbox/1700000000000-abcdef-pack.zip"), false, "自主画图帧不附文件清单");
+  const plain = renderSubagentResultFrame({ status: "ok", brief: "任务 C", summary, filePaths: [] }, prompts.messages);
+  assert.equal(plain.includes("pack.zip"), false, "没有文件时不附提示");
+  assert.throws(
+    () => renderSubagentResultFrame({ status: "ok", brief: "x", summary: "y", filePaths: ["sandbox/1-abcdef-pack.zip"] }, { subagent_result_frame: "{{brief}} {{summary}}" }),
+    /subagent_result_files_hint/,
+  );
+});
+
+test("协调器 settle 保留 outcome.filePaths 进回注投递并透传到回注帧（不静默丢弃）；没有文件的结局不附清单", async () => {
+  const h = makeHarness();
+  h.mapChat("qq:group:1", "c1");
+  const a = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "eh_browse", brief: "打包", originMsgId: 33 });
+  await a.settle(
+    { ...outcome("ok", "打好了"), filePaths: ["sandbox/1700000000000-abcdef-pack.zip", "sandbox/1700000000-abcdef-pack.zip"] },
+    "inject",
+  );
+  await waitFor(() => h.submitted.length === 1, "回注轮提交");
+  const round = h.submitted[0]!;
+  const content = String(round.content);
+  assert.match(content, /\[子代理回执\]/);
+  assert.equal(content.split("sandbox/1700000000000-abcdef-pack.zip").length - 1, 1, "回注帧带上去重后的文件清单");
+  const b = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "eh_browse", brief: "纯看", originMsgId: 44 });
+  await b.settle(outcome("ok", "看完了"), "inject");
+  await waitFor(() => h.submitted.length === 2, "第二个回注轮提交");
+  assert.equal(String(h.submitted[1]!.content).includes("pack.zip"), false, "没有文件的结局不附清单");
 });
 
 test("自主画图回注附成品缩略图：loadDeliveredDrawImageBlocks 严格围栏 gen/ 并透传 imageBlocks 给 submitRound（失败静默降级纯文本）", async () => {

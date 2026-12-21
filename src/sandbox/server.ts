@@ -425,16 +425,17 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
           sendJson(res, 429, { error: "sandbox_busy" });
           return;
         }
+        // 先登记会话并标记活跃，再读请求体：对未知会话 markActive 是空操作，若等到 body 读完才 ensureSession，
+        // 上传在途期间并发的 /session/destroy 会穿透（目录被删、上传落空）
+        const ws = manager.ensureSession(sessionId);
         inFlightBinary += 1;
-        // 读写区间内标记活跃：在途二进制流传输期间并发 destroy 一律 409，防止目录被中途误删
-        manager.markActive(sessionId);
+        manager.markActive(ws.sessionId);
         try {
           const data = await readBinaryBody(req, maxImportBytes);
-          const ws = manager.ensureSession(sessionId);
           const result = sandboxWriteBinaryFile(ws, { path, data }, policy.limits, manager);
           sendJson(res, 200, result);
         } finally {
-          manager.markIdle(sessionId);
+          manager.markIdle(ws.sessionId);
           inFlightBinary = Math.max(0, inFlightBinary - 1);
         }
         return;

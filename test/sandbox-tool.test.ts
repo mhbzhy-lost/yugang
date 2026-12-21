@@ -45,6 +45,7 @@ import {
   normalizeImportSource,
   resetStagedMediaCacheForTest,
   sandboxSessionIdOf,
+  setStagedMediaClockForTest,
   subagentSandboxScopeOf,
   type ImportPathRoots,
 } from "../src/tools/sandbox-shared.ts";
@@ -308,6 +309,37 @@ test("透明入站媒体懒同步：同一引用每会话只 writeBinary 一次�
   assert.equal(binaryWrites.length, 3, "read / grep 不触发同步");
 });
 
+test("execSandboxOpKernel：write / edit 的透明懒同步下沉进内核（mediaRoot + mediaRefs），主鱼与子代理共用同一份同步，不再依赖薄包装各自调用", async (t) => {
+  resetStagedMediaCacheForTest();
+  const binaryWrites: string[] = [];
+  const stub = makeStubClient({
+    writeBinary: async (req) => {
+      binaryWrites.push(req.path);
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+  });
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-sb-kernel-stage-media-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "k.jpg"), PNG);
+  writeFileSync(join(mediaRoot, "inbound", "m.png"), Buffer.from("mmmm"));
+  const messages = { write_path: "path 不能为空", write_content: "content 必须是字符串", edit_path: "path 不能为空", edit_args: "参数不合法" };
+  const base = { conversationId: "conv-kernel-stage", client: stub, messages, mediaRoot };
+
+  // write：content 正文引用 + mediaRefs 一并同步
+  await execSandboxOpKernel("write", { ...base, args: { path: "s.py", content: "open('inbound/k.jpg')" }, mediaRefs: ["inbound/m.png"] });
+  assert.deepEqual(binaryWrites, ["inbound/m.png", "inbound/k.jpg"]);
+  // edit：newText 引用；同会话同引用命中缓存不重传
+  await execSandboxOpKernel("edit", { ...base, args: { path: "s.py", oldText: "k.jpg", newText: "inbound/k.jpg" } });
+  assert.deepEqual(binaryWrites, ["inbound/m.png", "inbound/k.jpg"]);
+  // 参数校验失败：不触达 sidecar、不同步
+  await assert.rejects(() => execSandboxOpKernel("write", { ...base, args: { path: "", content: "inbound/m.png" } }), /path 不能为空/);
+  assert.deepEqual(binaryWrites, ["inbound/m.png", "inbound/k.jpg"]);
+  // 不传 mediaRoot：不同步（存量调用方零破坏）
+  await execSandboxOpKernel("write", { ...base, mediaRoot: undefined, args: { path: "t.py", content: "inbound/zzz.png" } });
+  assert.deepEqual(binaryWrites, ["inbound/m.png", "inbound/k.jpg"]);
+});
+
 test("透明入站媒体懒同步：封禁路径零 writeBinary、不抛宿主路径错误、bash 正常继续执行", async (t) => {
   resetStagedMediaCacheForTest();
   const binaryWrites: string[] = [];
@@ -510,6 +542,14 @@ test("exportSandboxFileToMedia：合法文件原子落到 sandbox/<ts>-<rand6>-<
   assert.equal(await exportSandboxFileToMedia({ client, scopeKey, sandboxPath: "missing.png", mediaRoot }), undefined);
   assert.equal(await exportSandboxFileToMedia({ client, scopeKey, sandboxPath: "dir", mediaRoot }), undefined);
   assert.deepEqual(readReqs, ["charts/plot.png", "charts/plot.png", "missing.png", "dir"]);
+  // 合法沙盒文件名里的空格 / 括号等无辜字符规范化为 _（不再因此被拒）；sidecar 仍按原路径读取
+  const spaced = await exportSandboxFileToMedia({ client, scopeKey, sandboxPath: "charts/my plot (1).png", mediaRoot });
+  assert.ok(spaced, "空格文件名不得被拒");
+  assert.match(spaced!.relMediaPath, /^sandbox\/\d{13}-[0-9a-f]{6}-my_plot_1_\.png$/);
+  assert.equal(readReqs.at(-1), "charts/my plot (1).png");
+  assert.equal(existsSync(join(mediaRoot, spaced!.relMediaPath)), true);
+  // 规范化后首字符仍非字母数字（如纯符号名）→ 拒绝
+  assert.equal(await exportSandboxFileToMedia({ client, scopeKey, sandboxPath: "charts/ ().png", mediaRoot }), undefined);
   // 无客户端：undefined；超封顶：抛错且不落盘
   assert.equal(await exportSandboxFileToMedia({ client: undefined, scopeKey, sandboxPath: "x.png", mediaRoot }), undefined);
   const big = makeStubClient({ readBinary: async () => ({ path: "big.bin", data: Buffer.alloc(0), bytes: SANDBOX_MAX_TRANSFER_BYTES + 1 }) });
@@ -519,6 +559,73 @@ test("exportSandboxFileToMedia：合法文件原子落到 sandbox/<ts>-<rand6>-<
   );
   assert.equal(readdirSync(join(mediaRoot, "sandbox")).some((n) => n.startsWith(".") || n.includes("big")), false);
   assert.equal(sessionId.length, 32);
+});
+
+test("stagedBySession 缓存失效：destroySandboxScope 同步清除；记录超 5 分钟 TTL 自动重传；read 报 not_found / bash 报 No such file 时清除该会话缓存以便重试自动补传", async (t) => {
+  resetStagedMediaCacheForTest();
+  let now = 1_700_000_000_000;
+  setStagedMediaClockForTest(() => now);
+  t.after(() => resetStagedMediaCacheForTest());
+  const binaryWrites: string[] = [];
+  let failNextExecWithEnoent = false;
+  const stub = makeStubClient({
+    writeBinary: async (req) => {
+      binaryWrites.push(req.path);
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+    exec: async (req) => {
+      if (failNextExecWithEnoent) {
+        failNextExecWithEnoent = false;
+        return { exitCode: 2, signal: null, timedOut: false, stdout: "", stderr: "python3: can't open file '/ws/inbound/a.jpg': [Errno 2] No such file or directory", truncated: false, durationMs: 1, allowedTools: ["python3"] };
+      }
+      return { exitCode: 0, signal: null, timedOut: false, stdout: "ok\n", stderr: "", truncated: false, durationMs: 1, allowedTools: ["python3"] };
+    },
+    read: async (req) => {
+      throw new SandboxClientError("http_error", `沙盒 HTTP 404: ${req.path}`, { status: 404, remoteCode: "not_found" });
+    },
+  });
+  const { tools, mediaRoot } = makeSandboxTools(t, { sandboxClient: stub });
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "a.jpg"), PNG);
+  const api = kernelApi("conv-evict");
+  const scopeKey = mainSandboxScopeOf("conv-evict");
+  const bash = (n: number) => callKernel(tools.get("bash")!, { command: `python3 -c 'print(${n})' # inbound/a.jpg` }, api);
+
+  // 首次同步；TTL 内命中缓存
+  assert.equal((await bash(1)).isError, false);
+  assert.deepEqual(binaryWrites, ["inbound/a.jpg"]);
+  await bash(2);
+  assert.equal(binaryWrites.length, 1, "TTL 内同引用命中缓存零 writeBinary");
+
+  // (b) 超 5 分钟 TTL：自动重传，重传后刷新时间戳
+  now += 5 * 60_000 - 1;
+  await bash(3);
+  assert.equal(binaryWrites.length, 1, "未满 5 分钟仍命中缓存");
+  now += 2;
+  await bash(4);
+  assert.equal(binaryWrites.length, 2, "超 5 分钟 TTL 自动重传");
+  await bash(5);
+  assert.equal(binaryWrites.length, 2, "重传刷新时间戳");
+
+  // (c) read 报 not_found：清该会话缓存；read 本身不同步，下一次 bash 自动补传
+  assert.equal((await callKernel(tools.get("read")!, { path: "inbound/a.jpg" }, api)).isError, true);
+  assert.equal(binaryWrites.length, 2, "read 不触发同步");
+  await bash(6);
+  assert.equal(binaryWrites.length, 3, "read not_found 后缓存被清，重试自动补传");
+
+  // (c) bash 报 No such file：清该会话缓存，下一次 bash 自动补传
+  failNextExecWithEnoent = true;
+  const failed = await bash(7);
+  assert.equal(failed.isError, false, "非零退出仍正常回执");
+  assert.equal(binaryWrites.length, 3);
+  await bash(8);
+  assert.equal(binaryWrites.length, 4, "bash 报 No such file 后缓存被清，重试自动补传");
+
+  // (a) destroySandboxScope 同步清缓存：新会话首次 bash 重新补传
+  await destroySandboxScope({ ...stub, destroy: async (req) => ({ sessionId: req.sessionId, destroyed: true }) }, scopeKey);
+  await bash(9);
+  assert.equal(binaryWrites.length, 5, "销毁后缓存同步清除，新会话重新补传");
+  assert.ok(binaryWrites.every((path) => path === "inbound/a.jpg"));
 });
 
 test("destroySandboxScope：成功 true、409 退避重试 1 次后成功、持续 busy / 不可用 / 无 destroy 均 false 且绝不抛错", async () => {

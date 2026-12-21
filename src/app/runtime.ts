@@ -336,9 +336,10 @@ const inbound = createInboundPipeline({
     apply: (chatKey, people) => state.applyWatched(chatKey, people),
   }),
   // 私聊 /new 重置后销毁该会话绑定的主鱼沙盒工作区 conv:<id>：新会话不继承旧文件；
-  // newsSandboxClient() 每次现取实例（未配 SANDBOX_URL 即 undefined → 不销毁只返回 false），失败只告警不阻断回执
-  onConversationReset: (convId) => {
-    void destroySandboxScope(newsSandboxClient(), mainSandboxScopeOf(convId));
+  // newsSandboxClient() 每次现取实例（未配 SANDBOX_URL 即 undefined → 不销毁只返回 false），失败只告警不阻断回执。
+  // 必须 await 销毁落地再放行 /new 回执：void 丢弃 Promise 会让销毁滞后于新会话的首次写入，与之竞争同一工作区
+  onConversationReset: async (convId) => {
+    await destroySandboxScope(newsSandboxClient(), mainSandboxScopeOf(convId));
   },
   // `/eh` 闸前直通命令接线：白名单 / 热开关 / eh 模型链 / 运行器 / 熔断器 / 用量记账
   ehGroups: state.config.ehGroups,

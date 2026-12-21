@@ -132,24 +132,31 @@ export function extractReferencedMediaPaths(text: string): string[] {
 const MAX_STAGED_PER_SESSION = 16;
 /** 全进程最多记住多少个会话的同步记录（LRU 淘汰）。 */
 const MAX_STAGED_SESSIONS = 256;
-const stagedBySession = new Map<string, Set<string>>();
+/**
+ * 单条同步记录的有效期：sidecar 会按 workspaceTtlMs / LRU 回收工作区，宿主缓存不能「永不过期」——
+ * 超过 TTL 的记录下次引用自动重传（幂等覆盖，代价只是一次 writeBinary）。
+ */
+const STAGED_TTL_MS = 5 * 60_000;
+/** 每会话的同步记录：引用 → 同步时刻（ms）；过期判定用 stagedClock（测试可注入）。 */
+const stagedBySession = new Map<string, Map<string, number>>();
+let stagedClock: () => number = Date.now;
 
 export interface StageMediaOptions {
   readonly client: SandboxClient | undefined;
   readonly scopeKey: string;
   readonly mediaRoot: string;
-  /** 可能含媒体引用的文本（bash 的 command）。 */
+  /** 可能含媒体引用的文本（bash 的 command / write 的 content / edit 的 newText）。 */
   readonly texts?: readonly string[];
   /** 本轮附图（roundMediaRefsOf 围栏后的媒体根相对路径），与文本抽取结果合并。 */
   readonly extraRefs?: readonly string[];
-  /** 显式传入的已同步集合（子代理任务级）；缺省用模块级每会话缓存。 */
-  readonly staged?: Set<string>;
+  /** 显式传入的已同步记录（引用 → 同步时刻）；缺省用模块级每会话缓存。 */
+  readonly staged?: Map<string, number>;
   readonly signal?: AbortSignal;
 }
 
 /**
  * 透明入站媒体懒同步：把文本 / 本轮附图里出现的媒体根相对引用按原始字节写进作用域工作区（路径与媒体根内一致）。
- *  - 同一引用每会话只同步一次（命中缓存零 writeBinary）；
+ *  - 同一引用每会话在 TTL 内只同步一次（命中缓存零 writeBinary；超 TTL 自动重传）；
  *  - 任何 SandboxStageError（文件不存在 / 封禁路径）静默跳过，不中断主流程；sidecar 不可用时提前结束；
  *  - 没有 client 时直接返回空（主操作的 unavailable 回执由内核统一给出）。
  * 返回本次真正同步成功的引用列表。
@@ -159,6 +166,7 @@ export async function autoStageMediaForSandbox(options: StageMediaOptions): Prom
   if (!client) return [];
   const sessionId = sandboxSessionIdOf(scopeKey);
   const done = options.staged ?? stagedSetOf(sessionId);
+  const now = stagedClock();
   const candidates = new Set<string>();
   for (const ref of options.extraRefs ?? []) {
     const normalized = normalizeImportSource(ref);
@@ -171,7 +179,8 @@ export async function autoStageMediaForSandbox(options: StageMediaOptions): Prom
   const stagedNow: string[] = [];
   for (const ref of candidates) {
     if (signal?.aborted) break;
-    if (done.has(ref)) continue;
+    const stagedAt = done.get(ref);
+    if (stagedAt !== undefined && now - stagedAt < STAGED_TTL_MS) continue;
     try {
       // fail closed：只认媒体根内相对路径，绝对路径与 `..` 逃逸在触达 sidecar 之前就被封禁
       const { realPath } = resolveImportSource(ref, mediaRoot);
@@ -187,16 +196,16 @@ export async function autoStageMediaForSandbox(options: StageMediaOptions): Prom
       throw err;
     }
     if (done.size >= MAX_STAGED_PER_SESSION) {
-      const oldest = done.values().next().value;
+      const oldest = done.keys().next().value;
       if (oldest !== undefined) done.delete(oldest);
     }
-    done.add(ref);
+    done.set(ref, now);
     stagedNow.push(ref);
   }
   return stagedNow;
 }
 
-function stagedSetOf(sessionId: string): Set<string> {
+function stagedSetOf(sessionId: string): Map<string, number> {
   let set = stagedBySession.get(sessionId);
   if (set === undefined) {
     while (stagedBySession.size >= MAX_STAGED_SESSIONS) {
@@ -204,7 +213,7 @@ function stagedSetOf(sessionId: string): Set<string> {
       if (oldest === undefined) break;
       stagedBySession.delete(oldest);
     }
-    set = new Set<string>();
+    set = new Map<string, number>();
     stagedBySession.set(sessionId, set);
   } else {
     // 刷新 LRU 顺序
@@ -214,9 +223,26 @@ function stagedSetOf(sessionId: string): Set<string> {
   return set;
 }
 
-/** 测试用：清空模块级同步缓存。 */
+/**
+ * 丢弃一个会话的全部同步记录：工作区疑似丢失（read 报 not_found / bash 报 No such file）时调用，
+ * 让下一次引用自动补传，而不是被「已同步」缓存骗过去。
+ */
+function forgetStagedMedia(sessionId: string): void {
+  stagedBySession.delete(sessionId);
+}
+
+/** 工作区文件丢失的信号：sidecar 对不存在的文件 / 目录的回执，以及 shell 里 Python / cp 等的 ENOENT 原话。 */
+const MISSING_WORKSPACE_FILE_RE = /No such file or directory|\bENOENT\b/;
+
+/** 测试用：清空模块级同步缓存并还原真实时钟。 */
 export function resetStagedMediaCacheForTest(): void {
   stagedBySession.clear();
+  stagedClock = Date.now;
+}
+
+/** 测试用：注入同步缓存的时钟（TTL 判定）。 */
+export function setStagedMediaClockForTest(clock: () => number = Date.now): void {
+  stagedClock = clock;
 }
 
 // =====================================================================================
@@ -237,7 +263,7 @@ export interface SandboxExportToMediaOptions {
  * 以下情形返回 undefined（不是可导出的文件，调用方按普通媒体引用继续处理）：
  *  - 路径结构非法（绝对路径 / `..` / 反斜杠 / 以 / 结尾）；
  *  - 首段为 browser / meme-inbox（出口围栏目录，防经沙盒洗白）；
- *  - basename 不符合 SAFE_EXPORT_NAME_RE；
+ *  - basename 规范化（空格 / 括号等非法字符折叠为单个 `_`）后仍不符合 SAFE_EXPORT_NAME_RE（隐藏文件、`-` 开头等照旧拒绝）；
  *  - sidecar 报 not_found / bad_path（文件不存在或是目录）。
  * 宿主侧仍按 MAX_SANDBOX_EXPORT_BYTES 兜底一次，超限抛错且不落盘。
  */
@@ -256,8 +282,8 @@ export async function exportSandboxFileToMedia(
   }
   const firstSegment = path.split("/")[0] ?? "";
   if (firstSegment === "browser" || firstSegment === "meme-inbox") return undefined;
-  const safeName = basename(path);
-  if (!SAFE_EXPORT_NAME_RE.test(safeName)) return undefined;
+  const safeName = safeExportNameOf(basename(path));
+  if (safeName === undefined) return undefined;
 
   let res: { readonly data: Buffer; readonly bytes: number };
   try {
@@ -591,6 +617,14 @@ function resolveImportSource(source: string, mediaRoot: string): { candidate: st
 export const MAX_SANDBOX_EXPORT_BYTES = SANDBOX_MAX_TRANSFER_BYTES;
 /** 导出文件名：字母或数字开头，仅字母数字与 `._-`，最长 96 字符（不含随机前缀）。 */
 export const SAFE_EXPORT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/;
+/**
+ * 沙盒 basename → 安全导出名：空格 / 括号 / 非 ASCII 等无辜字符折叠为单个 `_` 后再按 SAFE_EXPORT_NAME_RE 核验；
+ * 前导字符不改动（隐藏文件、`-` / `_` 开头等照旧拒绝），规范化后仍不合法返回 undefined。sidecar 仍按原路径读取，只有落盘名被规范化。
+ */
+export function safeExportNameOf(raw: string): string | undefined {
+  const base = raw.replace(/[^A-Za-z0-9._-]+/g, "_");
+  return SAFE_EXPORT_NAME_RE.test(base) ? base : undefined;
+}
 /** 媒体根下的导出目录（相对媒体根），回执给出的就是 `sandbox/<文件名>`。 */
 const EXPORT_DIR = "sandbox";
 
@@ -650,9 +684,9 @@ export interface SandboxKernelInput<Op extends SandboxOp> {
   client: SandboxClient | undefined;
   /** 工具回执文案（deps.prompts.messages，已并入 TOOL.md 的 messages.json）。 */
   messages: Record<string, string>;
-  /** 仅 bash（透明入站媒体懒同步的媒体根）需要。 */
+  /** 透明入站媒体懒同步的媒体根：bash / write / edit 需要（缺省则不同步）。 */
   mediaRoot?: string;
-  /** 仅 bash：本轮附图（roundMediaRefsOf 围栏后的媒体根相对路径），与 command 文本里的引用一并懒同步。 */
+  /** 本轮附图（roundMediaRefsOf 围栏后的媒体根相对路径），与 bash / write / edit 文本里的引用一并懒同步。 */
   mediaRefs?: readonly string[];
   signal?: AbortSignal;
 }
@@ -684,8 +718,9 @@ function failedMessage(op: SandboxOp, messages: Record<string, string>): string 
 }
 
 /**
- * 沙盒纯内核：参数校验（失败不触达 sidecar）→（bash：透明入站媒体懒同步）→ 调 sidecar → 错误映射与回执渲染，不读 LiveDoc。
+ * 沙盒纯内核：参数校验（失败不触达 sidecar）→（bash / write / edit：透明入站媒体懒同步）→ 调 sidecar → 错误映射与回执渲染，不读 LiveDoc。
  * 主鱼与异步子代理共用这一份实现；回执一律标注「仅作数据参考」，由包装层 skipsSeenLinkHarvest 豁免外链登记（防洗白）。
+ * read 报 not_found / bash 报 No such file 时丢弃该会话的同步缓存（工作区可能已被 sidecar 回收），下次引用自动补传。
  */
 export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: SandboxKernelInput<Op>): Promise<KernelTextOutput> {
   const { args, conversationId, messages, signal } = input;
@@ -730,6 +765,10 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         if (typeof a.content !== "string") {
           throw new Error(messages["write_content"] ?? "content 必须是字符串");
         }
+        // 透明入站媒体懒同步：content 正文引用与本轮附图先按原始字节进工作区（失败静默，不中断写入）
+        if (input.mediaRoot !== undefined) {
+          await autoStageMediaForSandbox({ client, scopeKey: String(conversationId), mediaRoot: input.mediaRoot, texts: [a.content], extraRefs: input.mediaRefs, signal });
+        }
         const res = await client.write({ sessionId, path, content: a.content }, signal);
         return { output: [{ type: "text", text: `已写入沙盒文件 ${res.path}（${res.bytes} 字节）` }] };
       }
@@ -741,6 +780,10 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         }
         if (typeof a.oldText !== "string" || a.oldText.length === 0 || typeof a.newText !== "string") {
           throw new Error(messages["edit_args"] ?? "oldText/newText 参数不合法");
+        }
+        // 透明入站媒体懒同步：newText 正文引用与本轮附图先按原始字节进工作区（失败静默，不中断编辑）
+        if (input.mediaRoot !== undefined) {
+          await autoStageMediaForSandbox({ client, scopeKey: String(conversationId), mediaRoot: input.mediaRoot, texts: [a.newText], extraRefs: input.mediaRefs, signal });
         }
         const res = await client.edit(
           {
@@ -778,17 +821,12 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
 
         // 透明入站媒体懒同步：command 文本与本轮附图里出现的媒体根相对引用先按原始字节进工作区（失败静默，不中断执行）
         if (input.mediaRoot !== undefined) {
-          await autoStageMediaForSandbox({
-            client,
-            scopeKey: String(conversationId),
-            mediaRoot: input.mediaRoot,
-            texts: [command],
-            extraRefs: input.mediaRefs,
-            signal,
-          });
+          await autoStageMediaForSandbox({ client, scopeKey: String(conversationId), mediaRoot: input.mediaRoot, texts: [command], extraRefs: input.mediaRefs, signal });
         }
 
         const res = await client.exec({ sessionId, command, timeoutMs }, signal);
+        // 命令因文件不存在而失败：工作区可能已被 sidecar 回收，丢弃同步缓存让下次引用自动补传
+        if ((res.exitCode ?? 0) !== 0 && MISSING_WORKSPACE_FILE_RE.test(`${res.stdout}\n${res.stderr}`)) forgetStagedMedia(sessionId);
 
         const header = [
           `exitCode=${res.exitCode ?? "null"}`,
@@ -832,6 +870,8 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
       if (err.kind === "unavailable") {
         throw new Error(unavailableMessage(op, messages) ?? "隔离工作区当前不可用");
       }
+      // 读不到工作区文件：工作区可能已被 sidecar 回收，丢弃同步缓存让下次引用自动补传
+      if (op === "read" && (err.remoteCode === "not_found" || MISSING_WORKSPACE_FILE_RE.test(err.message))) forgetStagedMedia(sessionId);
       if (op === "bash" && err.kind === "busy") {
         throw new Error(messages["bash_busy"] ?? "隔离工作区正忙");
       }

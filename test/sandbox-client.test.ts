@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { request as httpRequest } from "node:http";
+import type { ClientRequest } from "node:http";
 import { SandboxClientError, createSandboxClient, sanitizeSandboxOutput } from "../src/sandbox/client.ts";
 import { buildWhitelistBinDir, parseSandboxPolicy } from "../src/sandbox/policy.ts";
 import { createSandboxServer } from "../src/sandbox/server.ts";
@@ -539,6 +541,68 @@ test("POST /session/destroy 端到端：运行中会话 409 session_busy 不误�
     () => client.read({ sessionId: SID, path: "a.txt" }),
     (err: unknown) => err instanceof SandboxClientError && err.remoteCode === "not_found",
   );
+});
+
+test("/fs/write-binary：请求体在途期间并发 /session/destroy 必须 409 session_busy（会话登记与 markActive 前移到读 body 之前，未知会话不再穿透）", async (t) => {
+  const { baseUrl, workRoot } = await startDestroyTestServer(t);
+  const client = createSandboxClient({ baseUrl });
+  const sessionId = "cccccccccccccccc";
+  const first = Buffer.from("hello ");
+  const second = Buffer.from("slow world");
+  const body = Buffer.concat([first, second]);
+  const port = Number(new URL(baseUrl).port);
+
+  // 手写慢速上传：先发一半 body 并保持连接，模拟大文件在途
+  let finishUpload: () => void = () => {
+    throw new Error("upload not started");
+  };
+  let reqRef: ClientRequest | undefined;
+  const upload = new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        method: "POST",
+        path: `/fs/write-binary?sessionId=${sessionId}&path=slow.bin`,
+        headers: { "content-type": "application/octet-stream", "content-length": String(body.byteLength) },
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          text += chunk;
+        });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text }));
+      },
+    );
+    req.on("error", reject);
+    req.write(first);
+    finishUpload = () => req.end(second);
+    reqRef = req;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  try {
+    assert.ok(existsSync(join(workRoot, sessionId)), "读 body 期间会话目录必须已登记存在");
+    await assert.rejects(
+      () => client.destroy!({ sessionId }),
+      (err: unknown) => err instanceof SandboxClientError && err.status === 409 && err.remoteCode === "session_busy",
+      "上传在途的会话不得被销毁",
+    );
+    assert.ok(existsSync(join(workRoot, sessionId)), "在途会话目录不得被误删");
+  } catch (err) {
+    // 断言失败也收尾上传，不让在途连接拖住 server.close()
+    finishUpload();
+    reqRef?.destroy();
+    throw err;
+  }
+
+  // 补齐 body：上传 200 落盘；会话回到 idle 后 destroy 成功
+  finishUpload();
+  const res = await upload;
+  assert.equal(res.status, 200, res.body);
+  assert.equal(readFileSync(join(workRoot, sessionId, "slow.bin"), "utf8"), body.toString("utf8"), "按原始字节落盘");
+  assert.deepEqual(await client.destroy!({ sessionId }), { sessionId, destroyed: true });
+  assert.equal(existsSync(join(workRoot, sessionId)), false);
 });
 
 test("SandboxClient.destroy 走 POST /session/destroy 并映射 409 session_busy 与畸形响应", async () => {

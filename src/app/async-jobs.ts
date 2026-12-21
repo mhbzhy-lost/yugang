@@ -154,6 +154,8 @@ interface PendingDelivery {
   summary: string;
   verifiedUrls: readonly string[];
   mediaPaths: readonly string[];
+  /** 子代理产出的可出站文件（`sandbox/<ts>-<hex>-pack.zip` 等，相对 mediaRoot）：回注帧附清单，不静默丢弃。 */
+  filePaths: readonly string[];
   enqueuedAt: number;
 }
 
@@ -218,9 +220,22 @@ export async function loadDeliveredDrawImageBlocks(
   return blocks;
 }
 
-/** 回注帧：prompt/messages.md 的 subagent_result_frame / subagent_result_failed_frame / subagent_draw_delivered_frame，缺文案直接抛错。 */
+/**
+ * 成功回注帧尾部的文件清单附注：prompt/messages.md 的 subagent_result_files_hint（`{{files}}` 为逐行 `- <路径>`），
+ * 拼在 untrusted 边界之外（宿主确定性生成，不是子代理文本），缺文案直接抛错。
+ */
+function renderResultFilesHint(filePaths: readonly string[], messages: Readonly<Record<string, string>>): string {
+  const template = messages["subagent_result_files_hint"];
+  if (!template) throw new Error("prompt/messages.md 缺少文案：subagent_result_files_hint");
+  return renderTemplate(template, { files: [...new Set(filePaths)].map((ref) => `- ${ref}`).join("\n") }).replaceAll("\\n", "\n");
+}
+
+/**
+ * 回注帧：prompt/messages.md 的 subagent_result_frame / subagent_result_failed_frame / subagent_draw_delivered_frame，缺文案直接抛错。
+ * 成功帧（非自主画图）带 `filePaths` 时在尾部附宿主文件清单（失败帧 / 自主画图帧不附）。
+ */
 export function renderSubagentResultFrame(
-  input: { status: SubagentOutcome["status"]; brief: string; summary: string; kind?: string },
+  input: { status: SubagentOutcome["status"]; brief: string; summary: string; kind?: string; filePaths?: readonly string[] },
   messages: Readonly<Record<string, string>>,
 ): string {
   const template =
@@ -236,7 +251,11 @@ export function renderSubagentResultFrame(
         ? "subagent_draw_delivered_frame"
         : "subagent_result_frame";
   if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
-  return renderTemplate(template, { brief: input.brief, summary: input.summary }).replaceAll("\\n", "\n");
+  const frame = renderTemplate(template, { brief: input.brief, summary: input.summary }).replaceAll("\\n", "\n");
+  if (input.status === "ok" && input.kind !== "draw" && input.filePaths !== undefined && input.filePaths.length > 0) {
+    return frame + renderResultFilesHint(input.filePaths, messages);
+  }
+  return frame;
 }
 
 /** 简述清洗：外部文本清洗截断（60 码点）+ 中和伪造的宿主方括号 / XML 标签。 */
@@ -372,6 +391,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
                 summary,
                 verifiedUrls: [...new Set(outcome.verifiedUrls)],
                 mediaPaths: [...new Set(outcome.mediaPaths)],
+                filePaths: [...new Set(outcome.filePaths ?? [])],
                 enqueuedAt: now(),
               });
               pending.set(job.chatKey, queue);
@@ -463,7 +483,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
         await deps.submitRound({
           chatKey,
           conv,
-          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary, kind: item.kind }, deps.messages()),
+          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary, kind: item.kind, filePaths: item.filePaths }, deps.messages()),
           trigger: {
             ...(item.originMsgId !== undefined ? { messageId: item.originMsgId } : {}),
             mentionsBot: false,

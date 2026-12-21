@@ -179,6 +179,8 @@ export interface SandboxHarvestResult {
   readonly mediaPaths: string[];
   /** 后缀在出口 FILE_EXT 白名单内的非图片文件（zip / cbz / pdf / txt 等）。 */
   readonly filePaths: string[];
+  /** 导出失败 / 魔数不符 / 后缀不在白名单的候选（原样裸文件名）：总结里已就地标记为不可用，不再指向已销毁的沙盒。 */
+  readonly unavailable: string[];
 }
 
 /** 候选相对文件名：以词边界起止、可带目录，后缀限于图片或 FILE_EXT 白名单；URL 路径段（前有 `/` 或 `:`）不算。 */
@@ -206,9 +208,15 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** 把总结里的裸沙盒路径 token 替换为导出后的媒体根相对路径（同一词边界口径，不误伤更长文件名）。 */
+/** 导出失败候选在总结里的就地标记（纯文本，不用方括号标签形态，避免与宿主控制帧混淆）。 */
+const UNAVAILABLE_ARTIFACT_MARK = "（沙盒产物导出失败，已随沙盒销毁，不可用）";
+
+/**
+ * 把总结里的裸沙盒路径 token 替换为导出后的媒体根相对路径（同一词边界口径，不误伤更长文件名）。
+ * 候选在提取时剥掉了前导 `./`，这里同样允许可选的 `(?:\.\/)*` 前缀，让 `./out/plot.png` 与 `out/plot.png` 整体替换。
+ */
 function replaceArtifactToken(summary: string, candidate: string, relMediaPath: string): string {
-  return summary.replace(new RegExp(`(?<![A-Za-z0-9_.\\-/:\\\\])${escapeRegExp(candidate)}(?![A-Za-z0-9_.-])`, "g"), relMediaPath);
+  return summary.replace(new RegExp(`(?<![A-Za-z0-9_.\\-/:\\\\])(?:\\./)*${escapeRegExp(candidate)}(?![A-Za-z0-9_.-])`, "g"), relMediaPath);
 }
 
 /** 有界读取文件头 `bytes` 字节（魔数核验用，不整读大文件）。 */
@@ -227,7 +235,8 @@ function readHead(path: string, bytes: number): Buffer {
  * 从总结里提取候选相对文件名 → 逐个经 `exportSandboxFileToMedia` 按原始字节落盘 `<mediaRoot>/sandbox/`：图片后缀必须
  * `sniffImageMagic` 核验魔数匹配后缀才入 `mediaPaths`（不匹配立刻 rmSync），其余匹配出口 FILE_EXT 的入 `filePaths`，
  * 并把总结里的裸沙盒路径替换成导出后的 `sandbox/<outName>`（宿主回注主鱼或 `/eh` 清洗逻辑无缝衔接）。
- * 单个候选的任何失败只跳过该候选（best-effort），绝不影响任务结局。
+ * 单个候选的任何失败只跳过该候选（best-effort），绝不影响任务结局；失败候选在返回的 `unavailable` 里显式记录，
+ * 并在总结里就地标记为不可用（沙盒随后即销毁，裸路径留给主鱼只会误导它去读 / 发一个已不存在的文件）。
  */
 export async function harvestSubagentSandboxArtifacts(options: {
   readonly client: SandboxClient;
@@ -237,15 +246,24 @@ export async function harvestSubagentSandboxArtifacts(options: {
 }): Promise<SandboxHarvestResult> {
   const mediaPaths: string[] = [];
   const filePaths: string[] = [];
+  const unavailable: string[] = [];
   let summary = options.summary;
+  const markUnavailable = (candidate: string): void => {
+    unavailable.push(candidate);
+    summary = replaceArtifactToken(summary, candidate, `${candidate}${UNAVAILABLE_ARTIFACT_MARK}`);
+  };
   for (const candidate of extractSandboxArtifactCandidates(options.summary)) {
     let relMediaPath: string | undefined;
     try {
       relMediaPath = (await exportSandboxFileToMedia({ client: options.client, scopeKey: options.scopeKey, sandboxPath: candidate, mediaRoot: options.mediaRoot }))?.relMediaPath;
     } catch {
+      markUnavailable(candidate);
       continue;
     }
-    if (relMediaPath === undefined) continue;
+    if (relMediaPath === undefined) {
+      markUnavailable(candidate);
+      continue;
+    }
     const ext = extname(relMediaPath).toLowerCase();
     if (IMAGE_EXT.has(ext)) {
       let sniff: ReturnType<typeof sniffImageMagic> = null;
@@ -256,6 +274,7 @@ export async function harvestSubagentSandboxArtifacts(options: {
       }
       if (!sniff || sniff.convert || sniff.ext !== SNIFF_EXT[ext]) {
         rmSync(join(options.mediaRoot, relMediaPath), { force: true });
+        markUnavailable(candidate);
         continue;
       }
       if (!mediaPaths.includes(relMediaPath)) mediaPaths.push(relMediaPath);
@@ -263,9 +282,10 @@ export async function harvestSubagentSandboxArtifacts(options: {
       if (!filePaths.includes(relMediaPath)) filePaths.push(relMediaPath);
     } else {
       rmSync(join(options.mediaRoot, relMediaPath), { force: true });
+      markUnavailable(candidate);
       continue;
     }
     summary = replaceArtifactToken(summary, candidate, relMediaPath);
   }
-  return { summary, mediaPaths, filePaths };
+  return { summary, mediaPaths, filePaths, unavailable };
 }

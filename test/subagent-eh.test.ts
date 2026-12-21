@@ -1522,6 +1522,40 @@ test("EH 基座五件套：注入 sandboxClient 时完整挂载 3 + 5 = 8 个工
   for (const mark of SECRET_MARKS) assert.equal(modelSaw.includes(mark), false, `子代理上下文不得出现 ${mark}`);
 });
 
+test("EH 派单收尾透传 filePaths：eh_browse 落盘的原图在 write(pack.py) 当步就懒同步进任务沙盒（不等 bash），bash 打出的 pack.zip 收获后进 settle outcome 与 onEhJobSettled，回注帧附文件清单", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "page", url: GALLERY_URL, page: 1 } }], usage(10, 1)),
+      () => {
+        // 第二轮按真实落盘文件名写 pack.py（正文引用 eh 原图 → 内核在 write 当步同步）
+        const observed = toolResultsOf(fixture.calls.at(-1)!.context.messages).map((r) => r.text).join("\n");
+        const ref = observed.match(/eh\/\d{13}-[0-9a-f]{8}\.png/)?.[0];
+        assert.ok(ref, `eh_browse 观测里必须给出落盘图路径：${observed}`);
+        return toolCalls([{ id: "c2", name: "write", arguments: { path: "pack.py", content: `import shutil\nshutil.copy("${ref}", "cover.png")\n` } }], usage(10, 2));
+      },
+      toolCalls([{ id: "c3", name: "bash", arguments: { command: "python3 pack.py" } }], usage(10, 3)),
+      textMsg("已打包：pack.zip", usage(5, 4)),
+    ],
+  });
+  const stub = makeEhSandboxStub();
+  const tool = createDispatchEhTool(DISPATCH_MANIFEST, { ...fixture.deps, sandboxClient: stub.client } as unknown as DispatchEhDeps)!;
+  await tool.execute({ task: "把第一页打包" } as never, apiFor(fixture.conversationId), ctx() as never);
+  await waitFor(() => fixture.settled.length === 1 && fixture.harness.submitted.length === 1, "EH 任务收尾并回注");
+
+  // 1) 收尾事件：filePaths 不丢（pack.zip 已收获落盘）
+  const event = fixture.settled[0]!;
+  assert.equal(event.status, "ok", event.failure);
+  assert.equal(event.filePaths.length, 1, `收尾事件必须带 filePaths：${JSON.stringify(event.filePaths)}`);
+  const zipRel = event.filePaths[0]!;
+  assert.match(zipRel, /^sandbox\/\d+-[0-9a-f]{6}-pack\.zip$/);
+  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true);
+  // 2) write 当步同步：bash 的 command 与 pack.py 正文都不含引用，若 write 不同步则 stub 因工作区无 png 打包失败
+  assert.deepEqual(stub.execPngs.length, 1);
+  assert.ok(stub.execPngs[0]!.some((n) => /^eh\/\d{13}-[0-9a-f]{8}\.png$/.test(n)), `bash 执行时 eh 原图已在任务沙盒：${JSON.stringify(stub.execPngs)}`);
+  // 3) 回注帧附文件清单
+  assert.ok(String(fixture.harness.submitted[0]!.content).includes(zipRel), "回注帧必须带上文件清单");
+});
+
 test("EH 基座五件套：伪造魔数的图片成品不收获并清理；任务失败（步数耗尽）时不收获但同样销毁沙盒（Review Focus #2 / #3）", async () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
   // ① 伪造魔数：沙盒里的 fake.png 是纯文本 → 导出后 sniff 不过 → rmSync；chart.png 进 mediaPaths；sandbox/ 零残留

@@ -433,13 +433,73 @@ test("私聊 /new：reset 与工具面落库后触发 onConversationReset 销毁
   assert.deepEqual(events, ["reset", "commit", "sessionToolChangeFor"]);
 });
 
-test("runtime 装配：/new 的 onConversationReset 调 newsSandboxClient() 取实例（而非传工厂）并销毁 mainSandboxScopeOf(convId)，且经入站管线透传到命令路由", () => {
+test("/new 的 onConversationReset 必须等销毁真正完成才返回：destroy 在途时回执不得先落地（否则滞后销毁会与重置后的新会话写入竞争）", async () => {
+  const { prompts } = loadSurface();
+  const events: string[] = [];
+  const conv = { id: "c-await-destroy", reset: async () => {
+    events.push("reset");
+  } } as unknown as Conversation;
+  const tx = { doc: async () => ({}) };
+  const fish = {
+    prompts: { messages: prompts.messages },
+    personas: ["默认"],
+    openers: {},
+    sessionToolChangeFor: () => null,
+    harness: {
+      commit: async (fn: (t: typeof tx) => Promise<void>) => {
+        events.push("commit");
+        await fn(tx);
+      },
+    },
+  } as unknown as Fish;
+  const sandbox = makeFakeSandbox();
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  sandbox.setDestroyImpl(async (sessionId) => {
+    events.push("destroy:start");
+    await gate;
+    events.push("destroy:done");
+    return { sessionId, destroyed: true };
+  });
+  const deps: AdminCommandDeps = {
+    getFish: () => fish,
+    ctx: {} as Context,
+    mediaRoot: join(tmpdir(), "yg-new-unused-media"),
+    setLookDisabled: () => {},
+    conversationBusy: () => false,
+    compactWithGuard: async () => ({ compacted: false, entries: 0, chars: 0 }),
+    // 与 runtime.ts 同款：await 销毁完成（而不是 void 丢弃 Promise）
+    onConversationReset: async (convId) => {
+      await destroySandboxScope(sandbox.client, mainSandboxScopeOf(convId));
+    },
+  };
+  const msg = { chatKey: "qq:private:10001", text: "/new", messageId: "501" } as ChannelMessage;
+
+  let settled = false;
+  const pending = runAdminCommand(deps, conv, msg).then((res) => {
+    settled = true;
+    return res;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(settled, false, "destroy 在途时 /new 回执不得先落地");
+  assert.deepEqual(events, ["reset", "commit", "destroy:start"], "重置与工具面落库先于销毁，但回执必须等销毁");
+  release();
+  const res = await pending;
+  assert.equal(res.text, prompts.messages["cmd_new_ok"]);
+  assert.deepEqual(events, ["reset", "commit", "destroy:start", "destroy:done"]);
+  assert.deepEqual(sandbox.destroyCalls, [sandboxSessionIdOf("conv:c-await-destroy")]);
+});
+
+test("runtime 装配：/new 的 onConversationReset 调 newsSandboxClient() 取实例（而非传工厂）并销毁 mainSandboxScopeOf(convId)，await 销毁完成后才返回，且经入站管线透传到命令路由", () => {
   const src = readFileSync(join(ROOT, "src", "app", "runtime.ts"), "utf8");
   assert.match(
     src,
-    /onConversationReset:\s*\((\w+)\)\s*=>\s*\{\s*void destroySandboxScope\(\s*newsSandboxClient\(\)\s*,\s*mainSandboxScopeOf\(\1\)\s*\);\s*\}/,
-    "runtime.ts 必须以 newsSandboxClient() 的返回值（实例）调 destroySandboxScope",
+    /onConversationReset:\s*async\s*\((\w+)\)\s*=>\s*\{\s*await destroySandboxScope\(\s*newsSandboxClient\(\)\s*,\s*mainSandboxScopeOf\(\1\)\s*\);\s*\}/,
+    "runtime.ts 必须以 newsSandboxClient() 的返回值（实例）调 destroySandboxScope，并 await 其完成",
   );
+  assert.doesNotMatch(src, /void destroySandboxScope\(/, "onConversationReset 不得 void 丢弃销毁的 Promise：/new 回执会先于销毁落地，与新会话写入竞争");
   // createInboundPipeline 是 runtime → createCommandHandler 的唯一桥：钩子必须声明、解构并透传，否则 /new 的销毁会被静默丢掉
   const pipeline = readFileSync(join(ROOT, "src", "inbound", "pipeline.ts"), "utf8");
   assert.match(pipeline, /onConversationReset\?:\s*\(convId: ConversationId\)\s*=>\s*Promise<void>\s*\|\s*void/, "InboundPipelineDeps 必须声明 onConversationReset");
