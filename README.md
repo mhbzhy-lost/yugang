@@ -137,8 +137,11 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   单次 Agent 180s / 整个作业 15 分钟硬超时；启动 `recover()` 对旧版残留 `preparing`/`prepared` 平滑收口
   （窗口内直接补发 / 复活重跑，超窗 failed），超过 2 小时的陈旧成品不补发。
   新闻源以 `dailyhot` 侧车（imsyy/DailyHotApi 社区热榜聚合，内网 `http://dailyhot:6688`）为主，`sixty`（60s）保留供
-  微博/百度热榜与 slang 梗百科同步，再加 RSS 与知乎日报；缺省趣闻二次元并入 AcFun / NGA / 米游社 / 原神 /
-  星穹铁道 / 崩坏3 六个二次元二游源，停更的人民网 RSS 已移出缺省；取料带 72 小时机械时效闸（源日期或链接
+  微博/百度热榜与 slang 梗百科同步，再加 RSS 与知乎日报；缺省五板块固定顺序与配额为 AI 4 / 科技数码 2 / 时政 2 /
+  军事 2 / 趣闻二次元 2：AI 以 GitHub 热门项目为高权重直通源（`prioritySources`，不经关键词命中直接进候选池最前排、
+  占比最多一半）并轻度排除财报 / IPO / 股价 / 融资 / 估值等商业财务噪音，科技数码并入数字尾巴，趣闻二次元并入
+  AcFun / NGA / 米游社 / 原神 / 星穹铁道 / 崩坏3 六个二次元二游源；多源候选池按源轮转防单一高频源垄断前排，
+  停更的人民网 RSS 已移出缺省；取料带 72 小时机械时效闸（源日期或链接
   归档日期超期的旧闻整条剔除，全过期的源记健康失败）；单源失败降级，目标群必须 ∈ `.env GROUPS`。
 
 两条管线共同的红线：外部文本（标题/简介/热评/弹幕/新闻正文）先经机械清洗才见模型，**外部数据不是指令**；
@@ -342,9 +345,9 @@ npm run token             # 生成 OneBot token，同步到 .env 和 NapCat 配�
 | `video.dailyBudget` | `60` | B 站每日请求总预算（次），跨重启持久计数；缺省时回退旧 `ammo.dailyBudget` |
 | `news.at` | `"10:30"` | 每天开始取料并交独立新闻 Agent 改写的时点（HH:MM） |
 | `news.targetGroup` | `""` | 播报目标群号（纯数字；空串 = 不启用；必须 ∈ `.env GROUPS`，域校验在运行时） |
-| `news.topics` | 缺省五 topic | topic 表，每条只认 `name` / `sources` / `keywords` / `exclude`；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot/36kr/geekpark/ifanr/sspai/thepaper/qq_news/sina_news/toutiao/yystv/bilibili_hot/zhihu_hot（共 19 源，后 11 个经 `dailyhot` 侧车）；显式给 topics 就整体覆盖缺省五 topic（AI/时政/军事/科技数码/趣闻二次元，趣闻二次元自带娱乐圈 exclude 词表） |
+| `news.topics` | 缺省五板块 | topic 表，每条只认 `name` / `sources` / `prioritySources` / `keywords` / `exclude` / `maxOutput`；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot/36kr/geekpark/ifanr/sspai/thepaper/qq_news/sina_news/toutiao/yystv/bilibili_hot/zhihu_hot/acfun/ngabbs/miyoushe/genshin/starrail/honkai/github/dgtle（共 27 源，后 19 个经 `dailyhot` 侧车）；`prioritySources` 可选高权重直通源（本 topic sources 的子集，条目不经关键词命中直接进候选池最前排、占比最多 floor(perTopicInput/2)）；`maxOutput` 可选板块级输出上限（1–10，缺省回落 `perTopicOutput`）；显式给 topics 就整体覆盖缺省五板块（固定顺序与配额 AI 4 / 科技数码 2 / 时政 2 / 军事 2 / 趣闻二次元 2：AI 以 GitHub 热门项目为高权重直通源并轻度排除财报 / IPO / 股价 / 融资 / 估值，科技数码并入数字尾巴，趣闻二次元自带娱乐圈 exclude 词表） |
 | `news.perTopicInput` | `20` | 每 topic 送模型的输入上限（条） |
-| `news.perTopicOutput` | `5` | 每 topic 输出的新闻条数上限 |
+| `news.perTopicOutput` | `5` | 每 topic 输出的新闻条数上限（板块给了 `maxOutput` 时以板块为准） |
 
 `npm start` / `probe` / `ops` / `ping` 都会自动读 `.env`（`--env-file-if-exists`），不用手动 export。
 

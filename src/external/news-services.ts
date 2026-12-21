@@ -14,7 +14,8 @@ export const DEFAULT_DAILYHOT_API_ROOT = "http://127.0.0.1:6688";
 
 /**
  * DailyHotApi 社区聚合源（技术/科技媒体 + 综合门户 + 热榜 + 二次元/二游社区），路由见 DAILYHOT_ROUTES。
- * 末 6 个为 2026-12-17 接入的二次元/二游源（生产 `yugang-dailyhot:6688` 实测各路由可取数）。
+ * 中间 6 个为 2026-12-17 接入的二次元/二游源（生产 `yugang-dailyhot:6688` 实测各路由可取数）；
+ * 末 2 个为 2026-12-21 新闻板块演进接入的 GitHub 热门项目（AI 板块高权重直通源）与数字尾巴（科技数码）。
  */
 export type DailyHotSourceId =
   | "36kr"
@@ -33,7 +34,9 @@ export type DailyHotSourceId =
   | "miyoushe"
   | "genshin"
   | "starrail"
-  | "honkai";
+  | "honkai"
+  | "github"
+  | "dgtle";
 
 /** DailyHotApi 各源路由（挂在 dailyhotRoot 下）。 */
 export const DAILYHOT_ROUTES: Readonly<Record<DailyHotSourceId, string>> = {
@@ -54,4 +57,6 @@ export const DAILYHOT_ROUTES: Readonly<Record<DailyHotSourceId, string>> = {
   genshin: "/genshin",
   starrail: "/starrail",
   honkai: "/honkai",
+  github: "/github",
+  dgtle: "/dgtle",
 };

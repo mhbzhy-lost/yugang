@@ -220,3 +220,132 @@ test("extractUrlArchiveDateMs：识别 /YYYY/MMDD/、/YYYY/MM/DD/、/YYYY-MM-DD/
   assert.equal(extractUrlArchiveDateMs("https://www.36kr.com/p/2025"), undefined);
   assert.equal(extractUrlArchiveDateMs(""), undefined);
 });
+
+// ===== prioritySources 高权重直通源与跨源轮转（2026-12-21 新闻板块演进）=====
+
+interface StubItem {
+  title: string;
+  url: string;
+  desc?: string;
+}
+
+/**
+ * DailyHotApi 桩：按路由返回 `{code: 200, data}`，值为函数时直接出 Response（模拟 5xx 等故障）；未登记路由一律 404。
+ */
+function dailyhotStub(routes: Readonly<Record<string, readonly StubItem[] | (() => Response)>>) {
+  const fetchImpl = (async (target: string | URL) => {
+    const route = String(target).replace("http://dailyhot.test:6688", "");
+    const hit = routes[route];
+    if (hit === undefined) return new Response("not found", { status: 404 });
+    if (typeof hit === "function") return hit();
+    return new Response(JSON.stringify({ code: 200, data: hit }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  return createNewsClient({ dailyhotRoot: "http://dailyhot.test:6688", fetchImpl, now: () => FIXED_NOW, log: () => undefined });
+}
+
+const AI_QUERY = { name: "AI", sources: ["github", "36kr"], keywords: ["AI", "人工智能", "大模型"], exclude: [] as string[] };
+/** GitHub 热门项目：标题 + 简介全是英文，不含任何中文关键词——只能靠 prioritySources 直通。 */
+const GITHUB_DS4: StubItem = { title: "antirez/ds4", desc: "DeepSeek 4 Flash and PRO local inference engine for Metal, CUDA and ROCm", url: "https://github.com/antirez/ds4" };
+const repoItems = (count: number, prefix = "owner/repo-"): StubItem[] =>
+  Array.from({ length: count }, (_, i) => ({ title: `${prefix}${i + 1}`, desc: "LLM inference engine", url: `https://github.com/${prefix}${i + 1}` }));
+/** 36kr 快讯：标题带「AI」命中关键词。 */
+const krItems = (count: number): StubItem[] =>
+  Array.from({ length: count }, (_, i) => ({ title: `36kr AI 快讯 ${i + 1}`, url: `https://www.36kr.com/p/${1000 + i}` }));
+
+test("prioritySources 直通候选池最前排：GitHub 热门项目不含中文关键词也稳定入选，其后才是普通源", async () => {
+  const client = dailyhotStub({
+    "/github": [GITHUB_DS4, { title: "ggml-org/llama.cpp", desc: "LLM inference in C/C++", url: "https://github.com/ggml-org/llama.cpp" }],
+    "/36kr": krItems(10),
+  });
+  const [feed] = await client.collectForTopics([{ ...AI_QUERY, prioritySources: ["github"] }], { perTopicInput: 5 });
+  assert.deepEqual(feed!.items.map((item) => item.source), ["github", "github", "36kr", "36kr", "36kr"]);
+  assert.equal(feed!.items[0]!.title, GITHUB_DS4.title);
+  assert.equal(feed!.items[0]!.url, GITHUB_DS4.url);
+  assert.equal(feed!.items[0]!.summary, GITHUB_DS4.desc);
+  assert.equal(feed!.items[2]!.title, "36kr AI 快讯 1", "普通源保持原有关键词优先顺序");
+  // 未声明 prioritySources 的 topic：GitHub 条目因不命中关键词只能排到 36kr 之后（与旧行为一致）
+  const plain = dailyhotStub({ "/github": [GITHUB_DS4], "/36kr": krItems(2) });
+  const [plainFeed] = await plain.collectForTopics([AI_QUERY], { perTopicInput: 3 });
+  assert.deepEqual(plainFeed!.items.map((item) => item.source), ["36kr", "36kr", "github"]);
+});
+
+test("prioritySources 占比上限 floor(cap/2)：内联 20 / 沙盒 60 两组边界下高权重源最多占一半，普通源不足时回填", async () => {
+  const sourcesOf = async (perTopicInput: number, github: readonly StubItem[], kr: readonly StubItem[]) => {
+    const client = dailyhotStub({ "/github": [...github], "/36kr": [...kr] });
+    const [feed] = await client.collectForTopics([{ ...AI_QUERY, prioritySources: ["github"] }], { perTopicInput });
+    return feed!.items.map((item) => item.source);
+  };
+  // 内联模式 cap=20：上限 10 条 GitHub，其余 10 条留给普通源
+  assert.deepEqual(
+    await sourcesOf(20, repoItems(25), krItems(15)),
+    [...Array<string>(10).fill("github"), ...Array<string>(10).fill("36kr")],
+  );
+  // 普通源只有 4 条：先装满 4 条再用 GitHub 回填到 20，不浪费名额
+  assert.deepEqual(
+    await sourcesOf(20, repoItems(25), krItems(4)),
+    [...Array<string>(10).fill("github"), ...Array<string>(4).fill("36kr"), ...Array<string>(6).fill("github")],
+  );
+  // 沙盒模式 cap=60：上限 30 条 GitHub，其余 30 条留给普通源
+  assert.deepEqual(
+    await sourcesOf(60, repoItems(40), krItems(40)),
+    [...Array<string>(30).fill("github"), ...Array<string>(30).fill("36kr")],
+  );
+  // cap=1 / 2 时下限 max(1, floor(cap/2)) = 1：高权重源至少占 1 条
+  assert.deepEqual(await sourcesOf(1, repoItems(5), krItems(5)), ["github"]);
+  assert.deepEqual(await sourcesOf(2, repoItems(5), krItems(5)), ["github", "36kr"]);
+  // cap=3：floor(3/2) = 1，高权重源 1 条 + 普通源 2 条
+  assert.deepEqual(await sourcesOf(3, repoItems(5), krItems(5)), ["github", "36kr", "36kr"]);
+  // 高权重源自己不足配额（只有 2 条）时不报错、照常补满普通源
+  assert.deepEqual(await sourcesOf(6, repoItems(2), krItems(10)), ["github", "github", ...Array<string>(4).fill("36kr")]);
+});
+
+test("prioritySources 仍遵守 exclude 黑名单，高权重源宕机时平滑降级不阻断其它源", async () => {
+  // 1. exclude 命中即丢：GitHub 条目标题含「财报」也在直通前被剔除
+  const filtered = dailyhotStub({
+    "/github": [{ title: "某厂 AI 财报发布", url: "https://github.com/owner/earnings" }, ...repoItems(2)],
+    "/36kr": krItems(2),
+  });
+  const [filteredFeed] = await filtered.collectForTopics([{ ...AI_QUERY, prioritySources: ["github"], exclude: ["财报"] }], { perTopicInput: 10 });
+  assert.ok(!filteredFeed!.items.some((item) => item.title.includes("财报")), "exclude 对高权重源同样生效");
+  assert.equal(filteredFeed!.items.length, 4, "其余 GitHub 2 条 + 36kr 2 条");
+
+  // 2. GitHub 5xx：单源降级，36kr 照常供料且不抛错
+  const downed = dailyhotStub({
+    "/github": () => new Response("bad gateway", { status: 502 }),
+    "/36kr": krItems(3),
+  });
+  const [downedFeed] = await downed.collectForTopics([{ ...AI_QUERY, prioritySources: ["github"] }], { perTopicInput: 5 });
+  assert.deepEqual(downedFeed!.items.map((item) => item.source), ["36kr", "36kr", "36kr"]);
+  assert.equal(downed.health().github.ok, false);
+
+  // 3. prioritySources 不在本 topic sources 内：运行时静默忽略，按普通 topic 供料
+  const stray = dailyhotStub({ "/36kr": krItems(2) });
+  const [strayFeed] = await stray.collectForTopics([{ ...AI_QUERY, sources: ["36kr"], prioritySources: ["github"] }], { perTopicInput: 5 });
+  assert.deepEqual(strayFeed!.items.map((item) => item.source), ["36kr", "36kr"]);
+});
+
+test("多普通源命中词按源轮转（interleaveBySource）：高频源不得垄断候选池前排", async () => {
+  const client = dailyhotStub({
+    "/36kr": krItems(5),
+    "/geekpark": Array.from({ length: 5 }, (_, i) => ({ title: `极客公园 AI 观察 ${i + 1}`, url: `https://www.geekpark.com/news/${i + 1}` })),
+  });
+  const [feed] = await client.collectForTopics(
+    [{ ...AI_QUERY, sources: ["36kr", "geekpark"], keywords: ["AI"] }],
+    { perTopicInput: 4 },
+  );
+  assert.deepEqual(
+    feed!.items.map((item) => item.source),
+    ["36kr", "geekpark", "36kr", "geekpark"],
+    "跨源轮流取一条：两源各占一半，而不是 36kr 的 5 条先占满",
+  );
+  // 命中层内部与兜底层内部各自轮转：某源只有 1 条命中时，命中层取完后继续轮转兜底层
+  const mixed = dailyhotStub({
+    "/36kr": [{ title: "36kr AI 快讯 1", url: "https://www.36kr.com/p/2001" }, { title: "36kr 融资消息", url: "https://www.36kr.com/p/2002" }],
+    "/geekpark": [{ title: "极客公园 AI 观察 1", url: "https://www.geekpark.com/news/2001" }, { title: "极客公园 出行周报", url: "https://www.geekpark.com/news/2002" }],
+  });
+  const [mixedFeed] = await mixed.collectForTopics([{ ...AI_QUERY, sources: ["36kr", "geekpark"], keywords: ["AI"] }], { perTopicInput: 4 });
+  assert.deepEqual(
+    mixedFeed!.items.map((item) => item.title),
+    ["36kr AI 快讯 1", "极客公园 AI 观察 1", "36kr 融资消息", "极客公园 出行周报"],
+  );
+});
