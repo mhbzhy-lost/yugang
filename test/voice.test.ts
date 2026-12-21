@@ -27,7 +27,7 @@ import { mergeToolMessages } from "../src/tools/loader.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { personaOf, pickVoice } from "../src/qq/voice-route.ts";
-import { fixWavHeader, synthesizeToMedia, type TtsConfig, type TtsDnsLookup } from "../src/tts.ts";
+import { fixWavHeader, guardAudioDownloadUrl, synthesizeToMedia, type TtsConfig, type TtsDnsLookup } from "../src/tts.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -447,6 +447,87 @@ test("qwen-tts 下载守卫：audio.url 指向回环 / 容器内网服务名 / �
     assert.equal(downloaded.length, 1, "被守卫拒绝的地址绝不发起下载");
     assert.equal(downloaded[0]?.url, "https://audio.test/a.wav");
     assert.equal(downloaded[0]?.redirect, "error", "下载必须 redirect: 'error'，拒绝跟随到内网");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("qwen-tts 下载守卫：阿里云百炼公网 OSS http 链接安全升级为 https 下载，内网域名/伪造域名/带端口/带凭据/解析到内网仍拒绝", async () => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-qwen-oss-upgrade-"));
+  const originalFetch = globalThis.fetch;
+  const downloaded: { url: string; redirect?: RequestRedirect }[] = [];
+  const publicLookup: TtsDnsLookup = async () => [{ address: "47.95.10.20", family: 4 }];
+  const ossHttpUrl = "http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/prod/a.wav?Expires=1&Signature=abc";
+  const ossHttpsUrl = "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/prod/a.wav?Expires=1&Signature=abc";
+  let upstreamUrl = "http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/prod/a.wav";
+
+  // 1. 直接验证 guardAudioDownloadUrl 升级行为
+  assert.equal(await guardAudioDownloadUrl(ossHttpUrl, publicLookup), ossHttpsUrl);
+
+  // 2. 端到端通过 synthesizeToMedia 验证升级下载并修复 WAV 头
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/SpeechSynthesizer")) {
+      return new Response(JSON.stringify({ output: { audio: { url: upstreamUrl } } }), { status: 200 });
+    }
+    downloaded.push({ url, redirect: init?.redirect });
+    return new Response(makeStreamingWav(4096), { status: 200 });
+  }) as typeof fetch;
+
+  const cfg: TtsConfig = {
+    engine: "qwen-tts",
+    url: "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+    model: "qwen-audio-3.0-tts-plus",
+    voice: "elysia",
+    apiKey: "sk-sp-test-token",
+    language: "zh",
+  };
+  try {
+    const ok = await synthesizeToMedia(cfg, "升级下载", mediaRoot, undefined, { lookup: publicLookup });
+    assert.equal(ok.bytes.length, 44 + 4096);
+    assert.equal(ok.bytes.readUInt32LE(4), 36 + 4096);
+    assert.equal(downloaded.length, 1);
+    assert.equal(downloaded[0]?.url, "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/prod/a.wav");
+    assert.equal(downloaded[0]?.redirect, "error");
+
+    // 3. 边界用例全部拒绝且不发起任何下载
+    const blockedCases: Array<{ name: string; url: string; lookup?: TtsDnsLookup; reason: string }> = [
+      {
+        name: "非默认端口",
+        url: "http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com:8080/a.wav",
+        reason: "tts_download_blocked:blocked_scheme",
+      },
+      {
+        name: "阿里云内网 OSS 域名",
+        url: "http://dashscope-result-bj.oss-cn-beijing-internal.aliyuncs.com/a.wav",
+        reason: "tts_download_blocked:blocked_scheme",
+      },
+      {
+        name: "伪造后缀域名",
+        url: "http://evil-aliyuncs.com/a.wav",
+        reason: "tts_download_blocked:blocked_scheme",
+      },
+      {
+        name: "OSS 域名解析到内网 IP",
+        url: "http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.wav",
+        lookup: async () => [{ address: "10.0.0.5", family: 4 }],
+        reason: "tts_download_blocked:dns_blocked",
+      },
+      {
+        name: "带用户凭据",
+        url: "http://user:pass@dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.wav",
+        reason: "tts_download_blocked:blocked_credentials",
+      },
+    ];
+    for (const item of blockedCases) {
+      upstreamUrl = item.url;
+      await assert.rejects(
+        () => synthesizeToMedia(cfg, "拒绝", mediaRoot, undefined, { lookup: item.lookup ?? publicLookup }),
+        (error: unknown) => error instanceof Error && error.message === item.reason,
+        `${item.name} 必须精确拒绝（期望 ${item.reason}）`,
+      );
+    }
+    assert.equal(downloaded.length, 1, "被拒绝的边界用例绝不发起任何下载");
   } finally {
     globalThis.fetch = originalFetch;
   }

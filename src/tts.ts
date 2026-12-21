@@ -314,9 +314,14 @@ export function fixWavHeader(raw: Buffer): Buffer {
   return Buffer.concat([riffHeader, fmtHeader, fmtChunk, dataHeader, pcm]);
 }
 
+const ALIYUN_PUBLIC_OSS_HOST_RE = /^[a-z0-9-]+\.oss-(?![a-z0-9-]*-internal\.aliyuncs\.com$)[a-z0-9-]+\.aliyuncs\.com$/i;
+
 /**
  * qwen-tts 下载地址守卫（2026-12-17 全仓审查 F-d6a118a5d97b）：`output.audio.url` 来自上游响应，是不可信数据。
- * 必须是公网 https（复用 browser/ssrf 的 validateBrowserUrl：拒凭据 / 0 端口 / 回环 / 内网 / 容器服务名），
+ * 必须是公网 https（复用 browser/ssrf 的 validateBrowserUrl：拒凭据 / 0 端口 / 回环 / 内网 / 容器服务名）。
+ * 阿里云百炼 `qwen-tts` 上游常返回公网 OSS 的默认端口 `http://` 临时链接：仅对无显式非默认端口（WHATWG URL 将 `:80` 规范化为空）
+ * 且主机名匹配公网阿里云 OSS 域（排除 `-internal` 内网后缀）的 `http://` 地址安全升级为 `https://`，继续走完整 TLS 与 DNS 校验；
+ * 其余非 `https:` URL 一律拒绝。
  * 再做 DNS 预检（best-effort）：任一解析结果命中 isBlockedIp 即拒，解析失败 fail closed。
  * 注意这**不是** DNS rebinding 防线：预检与随后的 fetch 是两次独立解析，第二次仍可能被解析到内网地址；
  * 内网 SSRF 实际由强制 https + TLS 证书 / 主机名校验（内网地址拿不到该域名的有效证书）与 `redirect: "error"` 共同兜底，
@@ -327,6 +332,9 @@ export async function guardAudioDownloadUrl(rawUrl: string, lookup: TtsDnsLookup
   const verdict = validateBrowserUrl(rawUrl);
   if (!verdict.ok) throw new Error(`tts_download_blocked:${verdict.reason}`);
   const parsed = new URL(verdict.url);
+  if (parsed.protocol === "http:" && parsed.port === "" && ALIYUN_PUBLIC_OSS_HOST_RE.test(parsed.hostname)) {
+    parsed.protocol = "https:";
+  }
   if (parsed.protocol !== "https:") throw new Error("tts_download_blocked:blocked_scheme");
   let addresses: readonly { address: string; family: number }[];
   try {
@@ -336,7 +344,7 @@ export async function guardAudioDownloadUrl(rawUrl: string, lookup: TtsDnsLookup
   }
   if (addresses.length === 0) throw new Error("tts_download_blocked:dns_lookup_failed");
   if (addresses.some((item) => isBlockedIp(item.address))) throw new Error("tts_download_blocked:dns_blocked");
-  return verdict.url;
+  return parsed.toString();
 }
 
 async function synthesizeQwenTts(
