@@ -320,6 +320,8 @@ const inbound = createInboundPipeline({
   onFlushBurst: roundEngine.flushBurst,
   // 群聊入站观测（社交场感统计）：仅群聊会话回调，失败不影响入站
   onPolicyInbound: (chatKey, event) => engagePolicy.onInbound(chatKey, event),
+  // 群内身份 / 专属头衔补齐（Task 5）：热命中同步、冷缓存单飞 await；缓存层绝不抛错
+  resolveGroupSenderMeta: (chatKey, userId) => state.groupMemberMeta.resolve(chatKey, userId),
   // 消息截图机械命令（2026-12-19 Phase 2，解析与权限判定都在 src/commands）：非主人白名单 = .env GROUPS；热配置懒取值；
   // 渲染服务按 RENDERER_URL 构造（未配置即 undefined → 回未配置提示）；顶栏群名懒取缓存
   screenshotGroups: new Set(state.config.groups),
@@ -391,6 +393,8 @@ export async function startEngage(): Promise<void> {
   await snapshotModule.onStart?.();
   engageNext.start();
   warnPlannerWithoutModel();
+  // 群成员角色 / 专属头衔缓存预热（Task 5）：串行预热白名单群，任何失败由缓存层吞掉；非阻塞，绝不拖慢启动
+  void state.groupMemberMeta.prewarm(state.config.groups);
   // planner-log 定期清理的启动触发：首拍前先把超期日文件清掉（此后由审计 logger 在切日时自清扫）；失败绝不影响启动
   try {
     const removed = sweepPlannerAuditLogs(PLANNER_LOG_DIR);

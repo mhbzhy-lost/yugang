@@ -22,7 +22,7 @@ import type { UserMessage } from "@earendil-works/pi-ai";
 import { AGENTS_ROOT } from "../paths.ts";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
-import { gifTagOf, imageTagOf } from "../channel/model-input.ts";
+import { gifTagOf, groupTitleText, imageTagOf } from "../channel/model-input.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
 import { isInboundImageRef, sanitizeImageDigest } from "../media/image-digest-cache.ts";
 import { shrinkForModelAsync } from "../media/shrink-image.ts";
@@ -318,8 +318,14 @@ function renderQuotedOriginal(m: PolicyChatMessage, renderRef: ImageRefRenderer)
 function peerLine(m: PolicyChatMessage, renderRef: ImageRefRenderer, isWatched?: (userId: string | number) => boolean): string {
   const id = messageIdOf(m);
   const nickname = cleanPeerText(m.nickname, 40) || String(m.userId);
-  const watchedTag = isWatched?.(m.userId) === true ? "[特别关注] " : "";
-  const head = `${watchedTag}${nickname}(${String(m.userId)}): `;
+  // 行头标签（三组正交并列）：[特别关注] → [群主]/[管理员]（互斥，member 无标签）→ [头衔:…]（清洗后非空才打，方括号全角化防越狱）
+  const safeTitle = m.senderTitle !== undefined ? groupTitleText(m.senderTitle) : "";
+  const speakerTags = [
+    ...(isWatched?.(m.userId) === true ? ["[特别关注]"] : []),
+    ...(m.senderRole === "owner" ? ["[群主]"] : m.senderRole === "admin" ? ["[管理员]"] : []),
+    ...(safeTitle ? [`[头衔:${safeTitle}]`] : []),
+  ];
+  const head = `${speakerTags.length > 0 ? `${speakerTags.join("")} ` : ""}${nickname}(${String(m.userId)}): `;
   // 同时兼容本拍 fresh shard（quoted.fromSelf）与近期 recent（quotedAuthorIsSelf），且 @ 别人时不标
   const repliedToBot = (m.quoted?.fromSelf === true || m.quotedAuthorIsSelf === true) && m.mentionTargets === undefined;
   const replyTag = repliedToBot ? "[回复了你] " : "";

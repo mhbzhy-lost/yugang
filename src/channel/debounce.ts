@@ -51,6 +51,9 @@ export interface DebounceMessage {
   forward?: ForwardAttachment;
   mentionTargets?: readonly string[];
   mentions?: readonly { name: string; kind: "bot" | "other" | "all" }[];
+  /** 发送者在群里的身份 / 专属头衔（入站管线补齐后透传；渲染 `[群主]` / `[管理员]` / `[头衔:…]`）。 */
+  senderRole?: "owner" | "admin" | "member";
+  senderTitle?: string;
 }
 
 /** 最近流水里的一条（背景栏与 burst 共用同一套字段）。 */
@@ -72,6 +75,9 @@ export interface RecentChatMessage {
   /** 指向性标签专用：引用作者昵称与「是不是鱼自己」（不携带完整 quoted）。 */
   quotedAuthor?: string;
   quotedAuthorIsSelf?: boolean;
+  /** 发送者在群里的身份 / 专属头衔（背景行与 burst 行共用，渲染 `[群主]` / `[管理员]` / `[头衔:…]`）。 */
+  senderRole?: "owner" | "admin" | "member";
+  senderTitle?: string;
   /** 这条消息自带合并转发合集（引用了合集或带 forward 段）：策略层补齐跳拍未读时整条跳过，不进裁判旁白。 */
   hasForward?: boolean;
   at: number;
@@ -201,6 +207,8 @@ export function createDebouncer<M extends DebounceMessage = ChannelMessage>(opti
         ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
         ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
         mentionTargets: mentionTargetsOf(msg.mentions),
+        ...(msg.senderRole !== undefined ? { senderRole: msg.senderRole } : {}),
+        ...(msg.senderTitle !== undefined ? { senderTitle: msg.senderTitle } : {}),
         ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
         ...((quoted ?? msg.quoted) !== undefined ? { quoted: quoted ?? msg.quoted } : {}),
         ...((forward ?? msg.forward) !== undefined ? { forward: forward ?? msg.forward } : {}),
@@ -563,6 +571,8 @@ export function withContext(
         replyIds: [],
         master: masterOf(line.userId),
         watched: watchedOf(line.userId),
+        ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
+        ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
         // 背景行同样要能看出「这条在 @ 谁 / 在回谁」：只喂指向性标签，
         // 不带完整 quoted（否则引用原文附加段会跟着膨胀，5.9 的附加段只给锚点）
         ...(line.mentionTargets !== undefined ? { mentionTargets: line.mentionTargets } : {}),
@@ -584,6 +594,8 @@ export function withContext(
         replyIds: [...line.replyIds],
         master: masterOf(line.userId),
         watched: watchedOf(line.userId),
+        ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
+        ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
         ...(line.mentionTargets !== undefined ? { mentionTargets: line.mentionTargets } : {}),
         ...(line.quoted ? { quoted: line.quoted } : {}),
         ...(line.forward ? { forward: line.forward } : {}),

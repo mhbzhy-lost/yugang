@@ -94,6 +94,9 @@ export interface EngageShardItem {
   videoRefs?: readonly string[];
   /** 这条 @ 的其他人（不含 @鱼/@全体）：批内渲染「接收对象是…，不是你」。 */
   mentionTargets?: readonly string[];
+  /** 发言人在本群的管理身份 / 专属头衔（入站管线补齐后透传；渲染 `[群主]` / `[管理员]` / `[头衔:…]`）。 */
+  senderRole?: "owner" | "admin" | "member";
+  senderTitle?: string;
 }
 
 /** 每 tick 现读的拍参数（宿主从 fishConfig().config 现取）。 */
