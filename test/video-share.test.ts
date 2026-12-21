@@ -146,6 +146,74 @@ test("hasOtherExternalHttpLink 只认严格 http(s):// 外链；B 站视频链�
   }
 });
 
+test("URL 边界（F-1f5d8db78d96）：链接紧贴中文 / 省略号 / 全角符号时在首个非 ASCII 字符处截断，不把「笑死」「…」「～」「（快看）」吞进 URL；opus 图文动态不算不支持外链（F-090a3b28dfac）", () => {
+  // 紧贴中文：URL 在「笑」处截断 → 仍是 B 站链接，且不因路径被污染而误判成外链
+  assert.equal(hasBiliVideoLink("https://b23.tv/z16YfC3笑死"), true, "紧贴中文仍认成 B 站链接");
+  assert.equal(hasOtherExternalHttpLink("https://b23.tv/z16YfC3笑死"), false, "紧贴中文不得误判成外链");
+  for (const text of [
+    "https://b23.tv/z16YfC3…",
+    "https://b23.tv/z16YfC3～",
+    "https://www.bilibili.com/video/BV1u6URz5Em4（快看）",
+    "【标题】https://b23.tv/z16YfC3，笑死",
+    "https://b23.tv/z16YfC3。"
+  ]) {
+    assert.equal(hasBiliVideoLink(text), true, `${text} 应被认成 B 站链接`);
+    assert.equal(hasOtherExternalHttpLink(text), false, `${text} 不得被误判成外链`);
+  }
+  // 外链同样在非 ASCII 处截断：抖音链接后紧跟中文仍是外链
+  assert.equal(hasOtherExternalHttpLink("https://v.douyin.com/abc123/笑死"), true, "外链紧贴中文仍认成外链");
+  assert.equal(hasOtherExternalHttpLink("https://youtu.be/dQw4w9WgXcQ。"), true);
+  // 末尾 ASCII 标点仍剥离
+  assert.equal(hasBiliVideoLink("https://b23.tv/z16YfC3!"), true);
+  assert.equal(hasOtherExternalHttpLink("https://example.com/post."), true);
+  // opus 图文动态：video 工具原生支持（图文分支），不应被标成「不支持的外链」；但也不是视频链接
+  for (const text of ["https://www.bilibili.com/opus/123456789", "https://m.bilibili.com/opus/123456789/", "HTTPS://WWW.BILIBILI.COM/opus/123456789"]) {
+    assert.equal(hasBiliVideoLink(text), false, `${text} 不是视频链接`);
+    assert.equal(hasOtherExternalHttpLink(text), false, `${text} 是 video 工具支持的图文动态，不得标成外链`);
+  }
+  // 专栏 / 非数字 opus / 路径大小写与工具口径不一致（opusIdOf 对 /opus/ 大小写敏感）/ 伪造域仍算外链
+  for (const text of [
+    "https://www.bilibili.com/read/cv12345",
+    "https://www.bilibili.com/opus/abc",
+    "HTTPS://WWW.BILIBILI.COM/OPUS/123456789",
+    "https://evil.example/opus/123456789",
+  ]) {
+    assert.equal(hasOtherExternalHttpLink(text), true, `${text} 仍算外链`);
+  }
+  // opus 与视频链接并存时：不是外链、也不是视频链接（两者都不是 → 不提示）
+  assert.equal(hasOtherExternalHttpLink("https://www.bilibili.com/opus/123456789 https://b23.tv/z16YfC3"), false);
+});
+
+test("video 工具 b23.tv 短链展开大小写不敏感（F-961a80240f19）：HTTPS://B23.TV/… 在 card 与 watch 路径都进入短链展开，不直接报 video_card_invalid / 非 B 站", async () => {
+  let fetchCalls = 0;
+  const fetch503 = (async (input: string | URL) => {
+    fetchCalls++;
+    const res = new Response(new ReadableStream({ start() {}, cancel() {} }), { status: 503 });
+    Object.defineProperty(res, "url", { value: String(input) });
+    return res;
+  }) as unknown as typeof fetch;
+  const tool = (createVideoTool as (m: unknown, d: unknown, o?: unknown) => ReturnType<typeof createVideoTool>)(
+    manifests.get("video")!,
+    { prompts } as ToolPackageDeps,
+    { fetch: fetch503, client: { view: async () => { throw new Error("不应触达"); } } as BiliClient },
+  );
+  const api = () => ({
+    conversationId: "conv-video-b23-upper",
+    callId: 1,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r-b23-upper"] } } : undefined),
+  }) as never;
+  for (const args of [{ url: "HTTPS://B23.TV/broken", mode: "card" }, { url: "HTTPS://B23.TV/broken" }]) {
+    fetchCalls = 0;
+    await assert.rejects(
+      () => tool.execute(args as never, api(), { abortSignal: new AbortController().signal } as never),
+      (e: unknown) =>
+        e instanceof Error && e.message === renderTemplate(prompts.messages["video_unavailable"] ?? "", { reason: "B站短链展开失败：HTTP 503" }),
+      `${JSON.stringify(args)} 大写短链必须进入短链展开（按「没能打开」分诊），而不是跳过展开直接判非法`,
+    );
+    assert.equal(fetchCalls, 1, `${JSON.stringify(args)} 恰好发起一次短链展开请求`);
+  }
+});
+
 test("机械回执只在有人等的 answer 轮发", () => {
   assert.equal(shouldSendWorkingReceipt(undefined, "video"), true, "缺省轮类型按 answer");
   assert.equal(shouldSendWorkingReceipt("answer", "video"), true);

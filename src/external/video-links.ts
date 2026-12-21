@@ -46,16 +46,20 @@ export function biliVideoBvidOfUrl(url: string): string | undefined {
   return parsed.pathname.match(/^\/video\/(BV[0-9A-Za-z]{10})(?:\/|$)/)?.[1];
 }
 
+/** URL 字符边界：ASCII 可打印、非空白，且排除会截断链接的 `<> " ' ) ]`；任何非 ASCII 字符（中文 / 全角标点 / 省略号 / emoji）都终止匹配。 */
+const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"')\]\u0080-\uFFFF]+/gi;
+
 /**
- * 从一段不可信正文里抽出全部严格 http(s) URL（已剥离末尾中英文标点、经 URL 解析归一 scheme / host 大小写）。
+ * 从一段不可信正文里抽出全部严格 http(s) URL（在首个非 ASCII 字符处截断、再剥离末尾 ASCII 标点、经 URL 解析归一 scheme / host 大小写）。
  *
- * 为什么先剥标点再解析：群友贴链接时常带句号 / 逗号 / 全角标点收尾（`https://b23.tv/abc。`、`…BV1u6URz5Em4，`），
- * 直接丢给 new URL 会把标点算进 pathname 而认不出。裸域名（无 scheme）不匹配，不猜 scheme。
+ * 为什么以 ASCII 为界：群友贴链接常紧贴中文评论或全角标点（`https://b23.tv/abc笑死`、`…BV1u6URz5Em4（快看）`、`…/abc。`、`…/abc…`），
+ * 这些都不是链接的一部分；若吞进去会污染 pathname（BV 链接认不出、误判成外链），评论也会被当成链接吞掉（F-1f5d8db78d96）。
+ * 裸域名（无 scheme）不匹配，不猜 scheme。
  */
 function extractHttpUrls(text: string): URL[] {
   const out: URL[] = [];
-  for (const match of text.matchAll(/https?:\/\/[^\s<>"')\]）】]+/gi)) {
-    const raw = match[0].replace(/[.,;:!?，。！？；：、”’"'》」』]+$/u, "");
+  for (const match of text.matchAll(URL_IN_TEXT_RE)) {
+    const raw = match[0].replace(/[.,;:!?~]+$/u, "");
     let parsed: URL;
     try {
       parsed = new URL(raw);
@@ -77,15 +81,26 @@ function isBiliVideoUrl(parsed: URL): boolean {
   return biliVideoBvidOfUrl(parsed.href) !== undefined;
 }
 
-/** 正文是否含 B 站视频链接（b23.tv 短链或 bilibili.com/video/BV…；大小写不敏感、先剥离末尾中英文标点）。 */
+/**
+ * `*.bilibili.com/opus/<digits>` 图文动态：不是视频链接（hasBiliVideoLink 不认），但 video 工具 watch 路径原生支持
+ * （图文分支，见 src/tools/video/tool.ts 的 opusIdOf），所以也不该被标成「video 工具不直接支持」的外链（F-090a3b28dfac / F-807de00671df）。
+ * 口径与 opusIdOf 一致：host 经 URL 解析已小写（大小写不敏感），路径 `/opus/` 与工具同样大小写敏感。
+ */
+function isBiliOpusUrl(parsed: URL): boolean {
+  const host = parsed.hostname;
+  if (host !== "bilibili.com" && !host.endsWith(".bilibili.com")) return false;
+  return /^\/opus\/\d+(?:\/|$)/.test(parsed.pathname);
+}
+
+/** 正文是否含 B 站视频链接（b23.tv 短链或 bilibili.com/video/BV…；大小写不敏感、在首个非 ASCII 字符处截断）。 */
 export function hasBiliVideoLink(text: string): boolean {
   return extractHttpUrls(text).some(isBiliVideoUrl);
 }
 
 /**
- * 正文是否含「非 B 站视频」的严格 http(s) 外链（抖音 / YouTube / av 号 / 专栏等）。
- * B 站视频链接（hasBiliVideoLink 认可的那种）不算外链；无 scheme 的裸域名不算。
+ * 正文是否含「video 工具不直接支持」的严格 http(s) 外链（抖音 / YouTube / av 号 / 专栏等）。
+ * B 站视频链接（hasBiliVideoLink 认可的那种）与 B 站图文动态（/opus/<id>，video 工具原生支持）都不算外链；无 scheme 的裸域名不算。
  */
 export function hasOtherExternalHttpLink(text: string): boolean {
-  return extractHttpUrls(text).some((url) => !isBiliVideoUrl(url));
+  return extractHttpUrls(text).some((url) => !(isBiliVideoUrl(url) || isBiliOpusUrl(url)));
 }

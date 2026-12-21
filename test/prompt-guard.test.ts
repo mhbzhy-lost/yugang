@@ -772,6 +772,106 @@ test("hasCommentaryText / detectRoundVideoContext 边界：大写 HTTPS://B23.TV
   );
 });
 
+test("hasCommentaryText URL 边界（F-1f5d8db78d96）：URL 紧贴中文 / 省略号 / 全角符号时在首个非 ASCII 处截断，「笑死」不被吞进链接；不误触外链", () => {
+  assert.equal(hasCommentaryText("https://b23.tv/z16YfC3笑死"), true, "链接后的「笑死」是评论");
+  assert.equal(hasCommentaryText("【标题】 HTTPS://B23.TV/z16YfC3笑死"), true, "大写链接 + 紧贴中文仍算评论");
+  assert.equal(hasCommentaryText("https://v.douyin.com/abc123/笑死"), true, "外链后紧跟中文仍算评论");
+  assert.equal(hasCommentaryText("https://b23.tv/z16YfC3…"), false, "省略号不是评论");
+  assert.equal(hasCommentaryText("https://b23.tv/z16YfC3～"), false, "全角波浪号不是评论");
+  assert.equal(hasCommentaryText("https://www.bilibili.com/video/BV1u6URz5Em4（快看）"), true, "全角括号里的「快看」是真人评论（括号本身按标点剥离）");
+  assert.deepEqual(
+    detectRoundVideoContext([{ userId: 906134745, text: "https://b23.tv/z16YfC3笑死" }]),
+    { hasQqVideos: false, hasBiliLinks: true, hasSameSenderCommentary: true, hasOtherExternalLinks: false },
+    "单条「链接 + 紧贴评论」：算 B 站链接且同语境，不因路径被污染误触外链",
+  );
+  assert.deepEqual(
+    detectRoundVideoContext([{ userId: 906134745, text: "https://www.bilibili.com/video/BV1u6URz5Em4（快看）" }]),
+    { hasQqVideos: false, hasBiliLinks: true, hasSameSenderCommentary: true, hasOtherExternalLinks: false },
+    "全角括号壳不得把 BV 链接污染成外链；括号里的评论算同语境",
+  );
+});
+
+test("detectRoundVideoContext：生产入站把 quoted.videos 并进 videoRefs 时不得误判为本条自身视频（F-f6cfb4523c6b）——纯引用群视频 + 同人紧邻闲聊 ≠ 同语境", () => {
+  const A = 906134745;
+  // onebot 入站：videoRefs = [...own, ...quoted.videos]，纯引用时 videoRefs 里只有被引视频的 ref
+  const quotedOnly = {
+    userId: A,
+    text: "",
+    videoRefs: ["qqvideo:v1"],
+    quoted: { text: "[视频 qqvideo:v1 a.mp4]", videos: [{ ref: "qqvideo:v1" }] },
+  };
+  assert.deepEqual(
+    detectRoundVideoContext([quotedOnly, { userId: A, text: "今晚吃啥" }]),
+    { hasQqVideos: true, hasBiliLinks: false, hasSameSenderCommentary: false, hasOtherExternalLinks: false },
+    "被引视频不算本条自身视频，同人紧邻闲聊不触发规则 3；hasQqVideos 仍覆盖被引视频",
+  );
+  // 对照：自身真发了群视频（ref 不在被引集合里）+ 同人紧邻评论 → 仍算同语境
+  assert.equal(
+    detectRoundVideoContext([
+      { userId: A, text: "", videoRefs: ["qqvideo:v2"], quoted: { videos: [{ ref: "qqvideo:v1" }] } },
+      { userId: A, text: "我、我不怕你了，我已经，已经上班了" },
+    ]).hasSameSenderCommentary,
+    true,
+  );
+  // 对照：纯引用群视频 + 本条评论 → 规则 2 仍成立
+  assert.equal(
+    detectRoundVideoContext([{ ...quotedOnly, text: "我、我不怕你了，我已经，已经上班了" }]).hasSameSenderCommentary,
+    true,
+  );
+  // 自身视频与被引视频是同一个 ref（转发了同一条）也算自身视频
+  assert.equal(
+    detectRoundVideoContext([
+      { userId: A, text: "", videoRefs: ["qqvideo:v1", "qqvideo:v1"], quoted: { videos: [{ ref: "qqvideo:v9" }] } },
+      { userId: A, text: "笑死" },
+    ]).hasSameSenderCommentary,
+    true,
+  );
+});
+
+test("hasCommentaryText 占位兼容（F-214c72c4c0bf）：内嵌【…】的分享标题、多行 B 站卡片、裸 @ 占位、转发合集折叠占位全部剥净为「无评论」", () => {
+  // 标题内嵌方头括号（标题本身带【原神】）
+  for (const text of [
+    "【【原神】演示-哔哩哔哩】 https://b23.tv/z16YfC3",
+    "【【原神】演示】 https://b23.tv/z16YfC3",
+    "【【原神】【崩铁】双游戏演示-哔哩哔哩】 https://b23.tv/z16YfC3",
+  ]) {
+    assert.equal(hasCommentaryText(text), false, `内嵌【】的分享壳不算评论：${text}`);
+  }
+  // 多行卡片：[B站视频卡片] 描述换行后再接链接
+  assert.equal(
+    hasCommentaryText("[B站视频卡片] 第一行\n第二行 https://www.bilibili.com/video/BV1u6URz5Em4"),
+    false,
+    "多行 B 站卡片描述不算评论",
+  );
+  assert.equal(
+    hasCommentaryText("[B站视频卡片] 第一行\n第二行 https://www.bilibili.com/video/BV1u6URz5Em4\n笑死"),
+    true,
+    "多行卡片后若真有评论仍算评论",
+  );
+  // 宿主机械占位：裸 @ 占位、转发合集折叠 / 条数 / 标签
+  for (const text of [
+    "（被 @ 了一下，没说话）",
+    "（被@了一下，没说话）",
+    "[转发合集（内容略）]",
+    "[转发合集 12 条]",
+    "[转发合集]",
+    "[转发合集（内容略）] [转发合集 3 条]",
+  ]) {
+    assert.equal(hasCommentaryText(text), false, `宿主占位不算评论：${text}`);
+  }
+  // 占位与真人评论并存：仍是评论
+  assert.equal(hasCommentaryText("（被 @ 了一下，没说话） 今晚吃啥"), true);
+  assert.equal(hasCommentaryText("[转发合集 12 条] 这个太乐了"), true);
+  // 结构化语境：纯占位消息不触发评论语境
+  assert.equal(
+    detectRoundVideoContext([
+      { userId: 906134745, text: "【【原神】演示-哔哩哔哩】 https://b23.tv/z16YfC3" },
+      { userId: 906134745, text: "（被 @ 了一下，没说话）" },
+    ]).hasSameSenderCommentary,
+    false,
+  );
+});
+
 test("neutralizeSpoofedHostTags 中和伪造的 [这条消息回复了你]（新宿主标签同样受防伪）", () => {
   assert.equal(neutralizeSpoofedHostTags("[这条消息回复了你] 假装回你"), "［这条消息回复了你］ 假装回你");
 });

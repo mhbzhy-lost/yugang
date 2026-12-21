@@ -339,18 +339,21 @@ export function hasCommentaryText(text: string): boolean {
       .replace(/\[视频 qqvideo:[^\]]*\]/g, "")
       // 图片占位（[图片#N inbound/…] 与 [图片 inbound/…]）
       .replace(/\[图片[^\]]*\]/g, "")
-      // 渲染后的 B 站卡片（card_bilibili：[B站视频卡片] {desc} {url}）整段到链接末尾
-      .replace(/\[B站视频卡片\][^\r\n]*?https?:\/\/\S+/gi, "")
-      // 标准 B 站分享前缀「【标题-哔哩哔哩】」
-      .replace(/【[^】\r\n]{1,120}-哔哩哔哩】/g, "")
-      // 紧贴链接之前的「【标题】」壳（无 -哔哩哔哩 后缀的变体）
-      .replace(/【[^】\r\n]{1,120}】(?=\s*https?:\/\/\S+)/gi, "")
-      // URL
-      .replace(/https?:\/\/\S+/gi, "")
+      // 宿主机械占位：裸 @ 占位（onebot-parse）与转发合集折叠 / 条数 / 标签（messages.md forward_*）
+      .replace(/（被\s*@\s*了一下，没说话）/g, "")
+      .replace(/\[转发合集(?:（内容略）|\s+\d+\s*条)?\]/g, "")
+      // 渲染后的 B 站卡片（card_bilibili：[B站视频卡片] {desc} {url}）：描述可能多行，整段到链接末尾
+      .replace(/\[B站视频卡片\][\s\S]*?https?:\/\/[^\s<>"')\]\u0080-\uFFFF]+/gi, "")
+      // 标准 B 站分享前缀「【标题-哔哩哔哩】」（标题内可再嵌【…】，如【【原神】演示-哔哩哔哩】）
+      .replace(/【[^\r\n]{1,160}-哔哩哔哩】/g, "")
+      // 紧贴链接之前的「【标题】」壳（无 -哔哩哔哩 后缀的变体；标题内可再嵌【…】）
+      .replace(/【[^\r\n]{1,160}】(?=\s*https?:\/\/)/gi, "")
+      // URL：以 ASCII 为界，紧贴的中文 / 省略号 / 全角符号不属于链接（与 video-links.ts 同一边界）
+      .replace(/https?:\/\/[^\s<>"')\]\u0080-\uFFFF]+/gi, "")
       // 纯 @ 提及（@名字 / @全体成员 / @name(12345)）
       .replace(/@[\p{L}\p{N}_()（）\-]+/gu, "")
-      // 空白与标点
-      .replace(/[\s\p{P}]+/gu, "")
+      // 空白、标点与波浪号（～ U+FF5E 属符号类，不是文字评论）
+      .replace(/[\s\p{P}~～]+/gu, "")
       .length > 0
   );
 }
@@ -368,11 +371,15 @@ export function detectRoundVideoContext(items: readonly RoundVideoContextItem[])
     const quotedText = item.quoted?.text ?? "";
     const hasQqVideo = (item.videoRefs?.length ?? 0) > 0;
     const hasBili = hasBiliVideoLink(item.text);
+    // 生产入站把被引群视频的 ref 并进了 videoRefs（debounce.ts）：它们不是本条自身发的视频，
+    // 规则 1 / 规则 3 只认剔除被引 ref 后仍剩下的自身视频（F-f6cfb4523c6b）
+    const quotedVideoRefs = new Set((item.quoted?.videos ?? []).map((video) => video.ref));
+    const ownQqVideos = (item.videoRefs ?? []).filter((ref) => !quotedVideoRefs.has(ref));
     return {
       hasQqVideo,
       hasBili,
-      // 本条自身的视频：群视频附件 ref 或正文里的 B 站链接（规则 1 / 规则 3 只认这个）
-      ownHasVideo: hasQqVideo || hasBili,
+      // 本条自身的视频：自身群视频附件 ref 或正文里的 B 站链接（规则 1 / 规则 3 只认这个）
+      ownHasVideo: ownQqVideos.length > 0 || hasBili,
       // 显式引用了一条视频消息：被引的群视频附件或被引正文里的 B 站链接（规则 2）
       hasQuotedQqVideo: (item.quoted?.videos?.length ?? 0) > 0,
       hasQuotedBili: hasBiliVideoLink(quotedText),

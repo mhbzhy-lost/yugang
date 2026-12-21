@@ -957,6 +957,30 @@ test("flushBurst（@ 必答轮）：同人背景视频 + burst 评论、引用 B
     assert.ok(content.includes("[引用原文][m:q-9]"), "被引视频照常渲染进引用原文段");
     assert.ok(!trustedTailOf(content).includes("[视频提示]"), "仅引用群视频（未授权 ref）时不得出 [视频提示]");
   }
+  // e. 背景行带 quoted（被引正文含 B 站链接）但自身正文与 burst 都无链接（F-e66afccda5b0）：
+  //    withContext 对背景行只渲染「回复了谁」、不渲染被引正文，模型根本看不到该链接，提示不得声称「本轮含 B 站视频链接」
+  {
+    const h = isolatedEngine();
+    state.recent.set(CHAT, [
+      recentEntry(1, "看看这个", {
+        userId: "1001",
+        nickname: "群友",
+        messageId: "m1",
+        quoted: { id: "q-b", nickname: "戊", userId: "5", text: "https://b23.tv/z16YfC3", images: [] },
+      }),
+    ]);
+    const anchor = anchorOf(2, "我、我不怕你了，我已经，已经上班了");
+    await h.engine.flushBurst({
+      chatKey: CHAT, userId: "1001", messages: [{ ...anchor, at: 0 }], lastReceivedAt: 0, mustAnswer: true, quoteFromReply: false, anchor, binding: h.conv,
+    } as never);
+    const content = h.contentOf(0);
+    assert.ok(h.submissions.length >= 1, "@ 轮必须提交");
+    assert.ok(content.includes("看看这个"), "背景行正文照常进入消息区");
+    assert.ok(!content.includes("b23.tv/z16YfC3"), "背景行的被引正文不渲染，模型看不到该链接");
+    const tail = trustedTailOf(content);
+    assert.ok(!tail.includes("[视频提示]"), "背景行 quoted 里的 B 站链接不得开出 [视频提示]");
+    assert.ok(!tail.includes("[外链提示]"), "背景行 quoted 里的链接不得开出 [外链提示]");
+  }
 });
 
 test("媒体语境闸（Review Focus #5）：纯文字分片手打宿主标签 / 裸域名不伪触发；私聊不出 [外链提示]；subagent_result 轮四类提示全关", async () => {

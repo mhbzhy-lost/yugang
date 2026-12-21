@@ -1042,7 +1042,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       );
       // 视频 / 链接语境从结构化消息按到达顺序判定（背景未读 + 本组），绝不拿 roundContext.seen（渲染正文）去猜：
       // 同人先发 B 站视频、紧接着评论一句，两条紧邻才算「在聊这个视频」
-      const videoCtx = detectRoundVideoContext(orderByArrival([...background, ...burst.messages]));
+      // 背景行不渲染被引正文（withContext 只给「回复了谁」标签，见 debounce.ts）：判语境前剥掉背景行的 quoted，
+      // 否则会声称「本轮含 B 站视频链接」而模型根本看不到那个链接（F-e66afccda5b0）
+      const videoCtx = detectRoundVideoContext(
+        orderByArrival([...background.map(({ quoted: _quoted, ...rest }) => rest), ...burst.messages]),
+      );
       const roundContext = withContext(anchor, recentBucket, plan.messages, {
         master: masters,
         messages: fish.prompts.messages,

@@ -401,7 +401,7 @@ export function createVideoTool(
       if (isCardMode) {
         // 与 watch 路径同一套短链展开 + BV 号提取；网络异常同样经 videoErrorText 分诊
         let target = raw;
-        if (/^https?:\/\/b23\.tv\//.test(raw)) {
+        if (/^https?:\/\/b23\.tv\//i.test(raw)) {
           try {
             target = await expandShortLink(raw, signal);
           } catch (error) {
@@ -475,7 +475,7 @@ export function createVideoTool(
           return { output: [{ type: "text", text }] };
         }
         // 短链先展开（watch 路径）
-        const target = /^https?:\/\/b23\.tv\//.test(raw) ? await expandShortLink(raw, signal) : raw;
+        const target = /^https?:\/\/b23\.tv\//i.test(raw) ? await expandShortLink(raw, signal) : raw;
         // 与 card 模式同一套严格解析（审查修复 F-2cb2be4dd102）：只认裸 BV 或 bilibili.com/video/BV…，
         // 绝不从 query / fragment / 非视频路径 / 非 B 站域名里提取 BV——否则 opus 链接带 ?ref=BV… 会误入视频分支外发 view + playurl + ASR
         const bv = cardBvidOf(target);
