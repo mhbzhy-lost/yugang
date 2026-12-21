@@ -16,7 +16,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # 数学与科学计算 venv：构建期自检 import sympy, numpy, PIL, matplotlib，保证容器启动即可用
-# （pillow 供沙盒内处理 sandbox_import 导入的图片；matplotlib 供绘图后经 sandbox_export 导出）
+# （pillow 供沙盒内处理透明同步进来的图片；matplotlib 供绘图后经 say_media / look 无感导出）
 RUN python3 -m venv /opt/sandbox-venv \
  && /opt/sandbox-venv/bin/pip install --no-cache-dir sympy numpy pillow matplotlib \
  && /opt/sandbox-venv/bin/python3 -c "import sympy, numpy, PIL, matplotlib; print('sandbox-venv ok:', sympy.__version__, numpy.__version__, PIL.__version__, matplotlib.__version__)"

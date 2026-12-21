@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -54,14 +54,12 @@ const AGENT_FILES = [
   "research/tools.json",
   "eh/system.md",
   "eh/tools.json",
-  "sandbox/system.md",
-  "sandbox/tools.json",
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
 ];
-/** agents/ 下的全部子 Agent 目录（Spec §2：本地画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、沙盒、Clean 多轮表情包管理；代码助理 repo 已于 2026-12-21 删除）。 */
+/** agents/ 下的全部子 Agent 目录（Spec §2：本地画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、Clean 多轮表情包管理；代码助理 repo 与独立沙盒 sandbox 已于 2026-12-21 删除）。 */
 const AGENT_DIRS = [
-  "browser", "draw", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "research", "sandbox",
+  "browser", "draw", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "research",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
@@ -206,10 +204,24 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
   const agents = auditAgents(AGENTS_ROOT);
   assert.deepEqual(agents.map((f) => f.file).sort(), [...AGENT_FILES].sort());
   for (const file of agents) assert.ok(file.bytes > 0, `${file.file} 是空的`);
-  // agents/ 下只允许这 9 个子目录（每个异步子代理一个，Spec §2）；多出的目录必须同步登记进 AGENT_FILES
+  // agents/ 下只允许这 8 个子目录（每个异步子代理一个，Spec §2）；多出的目录必须同步登记进 AGENT_FILES
   const dirs = readdirSync(AGENTS_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   assert.deepEqual(dirs, AGENT_DIRS);
   const prompts = auditPrompts(PROMPTS).map((f) => f.file);
+  // 2026-12-21 统一沙盒基座：dispatch_sandbox 子代理、7 个 sandbox_* 包与宿主磁盘包（tree 及旧 read / write / grep）已整目录删除，
+  // 五件套 read / write / edit / grep / bash 回到主鱼工具面并 100% 经 HTTP 发往 sidecar——任何模型可见文案（prompt/、agents/、工具四件套）不得再残留旧工具名
+  const LEGACY_SANDBOX_TOOL_RE = /\b(?:dispatch_sandbox|sandbox_(?:read|write|edit|grep|exec|import|export))\b/;
+  const modelVisibleFiles = [
+    ...prompts.map((file) => join(PROMPTS, file)),
+    ...agents.map((agent) => join(AGENTS_ROOT, agent.file)),
+    ...readdirSync(TOOL_ROOT, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .flatMap((entry) => ["TOOL.md", "messages.json"].map((name) => join(TOOL_ROOT, entry.name, name))),
+  ];
+  for (const file of modelVisibleFiles) {
+    if (!existsSync(file)) continue;
+    assert.doesNotMatch(readFileSync(file, "utf8"), LEGACY_SANDBOX_TOOL_RE, `${relative(ROOT, file)} 残留已删除的沙盒工具名`);
+  }
   for (const file of MIGRATED_PROMPT_FILES) {
     assert.equal(existsSync(join(PROMPTS, file)), false, `prompt/${file} 应已迁出到 agents/`);
     assert.equal(prompts.includes(file), false, `auditPrompts 仍包含已迁出的 ${file}`);
@@ -894,8 +906,8 @@ test("异步派单预告策略按被动轮 / 主动轮区分：runtime 协议、
   assert.match(prompts.runtime, /`job_control` 可以查或取消本会话的在途任务/);
   // 不得回退成「派完单不分谁起的头一律立刻预告」的一刀切
   assert.doesNotMatch(prompts.runtime, /派给后台去做。派单成功只表示已受理，要立刻/, "runtime.md 仍是不分被动 / 主动轮的一刀切预告规则");
-  // 四个派单工具指南都不得再写无条件的「本轮要自己 say_words」（主动轮不预告）
-  for (const name of ["dispatch_draw", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"]) {
+  // 三个派单工具指南都不得再写无条件的「本轮要自己 say_words」（主动轮不预告）
+  for (const name of ["dispatch_draw", "dispatch_research", "dispatch_meme_ingest"]) {
     const toolMd = readFileSync(join(TOOL_ROOT, name, "TOOL.md"), "utf8");
     assert.doesNotMatch(toolMd, /派单成功只是「已受理」：本轮要自己 say_words/, `${name}/TOOL.md 仍是无条件预告`);
   }

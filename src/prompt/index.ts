@@ -39,7 +39,7 @@ export {
   type PersonaStyleProfile,
 } from "./engage-profile.ts";
 
-/** 独立子 Agent 的全部文件（相对 agentsRoot）：9 个子目录（本地画图 Agent、浏览器、新闻、群聊旁听裁判与 5 个异步子代理），审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（相对 agentsRoot）：8 个子目录（本地画图 Agent、浏览器、新闻、群聊旁听裁判与 4 个异步子代理；独立沙盒 sandbox 已于 2026-12-21 随统一沙盒基座删除），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "local-draw/system.md",
@@ -61,8 +61,6 @@ const AGENT_FILES = [
   "research/tools.json",
   "eh/system.md",
   "eh/tools.json",
-  "sandbox/system.md",
-  "sandbox/tools.json",
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
 ];

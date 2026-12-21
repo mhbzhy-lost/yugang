@@ -14,7 +14,7 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 |---|---|---|
 | 鱼 `yugang-fish` | 容器，源码 bind mount `.:/app` | 改代码只需 `git pull` + `restart fish`，不重建镜像；鱼的 `restart` 工具 = 退出交给 restart 策略拉起 |
 | 新闻聚合主源 `yugang-dailyhot`（imsyy/DailyHotApi 社区热榜）/ 新闻源 `yugang-60s`（微博/百度热榜 + slang）/ 订阅网关 `yugang-cliproxyapi` | 同栈容器 | 仅内网 `http://dailyhot:6688` / `http://sixty:4399` / `http://cliproxyapi:8317`，不发布宿主端口 |
-| 受限沙盒 `yugang-sandbox` | 同栈无网容器（`internal: true`） | 仅内网 `http://sandbox:8090`，只读根文件系统、按会话独立 UID 隔离，承接 `sandbox_*` 工具组 |
+| 受限沙盒 `yugang-sandbox` | 同栈无网容器（`internal: true`） | 仅内网 `http://sandbox:8090`，只读根文件系统、按会话独立 UID 隔离，承接主鱼与 Clean 子代理共用的五件套 `read` / `write` / `edit` / `grep` / `bash` |
 | 隔离浏览器 `yugang-browser` | 同栈有网 agent-browser + 原生 Chromium 容器 | 仅内网 `http://browser:9333`，双层 SSRF 守卫代理，rootfs 只读、仅挂 `var/browser-profiles`（单 profile `default/`，登录态 `storage-state.json` 恒 0600），承接 `browser` 子代理；无截屏，页面内容经 Markdown / ARIA 快照落沙盒 |
 | 协议端 QQ + NapCat | **宿主 native**，LaunchAgent `com.yugang.qq-native` | OneBot 正向 WS `127.0.0.1:3001`（容器经 `host.docker.internal` 连）；`com.yugang.qq-restart` 每日 05:00 触发、44h 冷却闸 ⇒ 每 48h 自动重启 QQ |
 | 数据 | 宿主 `~/yugang/var/`（`./var:/data`，零 named volume） | `fish.db` / `chatlog/` / `usage/<day>/` / `media/` / `sent.json` / `cliproxyapi/` / `planner-log/<day>.jsonl`（Planner 决策审计） |

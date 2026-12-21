@@ -616,11 +616,12 @@ test("TOOL.md 与 prompt/runtime.md 文案契约检查", () => {
   assert.doesNotMatch(runtimeMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "runtime.md 不得点名群聊专属工具");
   assert.match(runtimeMd, /联网调研类后台工具/, "runtime 用通用协议表述覆盖「有则派、无则直说不知道」");
   assert.match(groupMd, /dispatch_research[^。]*热梗百科/, "热梗派单指引住在群聊场合层");
-  assert.match(groupMd, /dispatch_sandbox/, "沙盒派单指引住在群聊场合层");
+  // 2026-12-21 统一沙盒基座：沙盒活改由主鱼在会话自带的隔离工作区里直接用五件套完成（群聊 / 私聊同样可用），派单 dispatch_sandbox 已删除
+  assert.doesNotMatch(groupMd, /dispatch_sandbox/, "群聊场合层不得再指引已删除的 dispatch_sandbox");
   assert.match(groupMd, /dispatch_meme_ingest/, "表情包入库派单指引住在群聊场合层");
   const privateMd = readFileSync(join(PROMPTS, "scenes", "private.md"), "utf8");
-  // 2026-12-17 Wave 0：GROUP_ONLY_TOOL_NAMES 只剩 4 个（remind / watch / dispatch_research / dispatch_sandbox），私聊场合层仍不得指引它们；
+  // 2026-12-17 Wave 0：GROUP_ONLY_TOOL_NAMES 只剩 4 个（remind / watch / dispatch_research / screenshot_messages），私聊场合层仍不得指引它们；
   // dispatch_meme_ingest 已开放给主人私聊，这里不再禁止它出现（是否写进 private.md 由 Group A 决定）
   assert.doesNotMatch(privateMd, /dispatch_research|dispatch_sandbox|\bremind\b|\bwatch\b/, "私聊场合层不得指引剩余 4 个群聊专属工具");
-  assert.deepEqual(["remind", "watch", "dispatch_research", "dispatch_sandbox"].filter((n) => !GROUP_ONLY_TOOL_NAMES.has(n)), [], "私聊场合层守卫的 4 个工具名与 GROUP_ONLY_TOOL_NAMES 对齐");
+  assert.deepEqual(["remind", "watch", "dispatch_research"].filter((n) => !GROUP_ONLY_TOOL_NAMES.has(n)), [], "私聊场合层守卫的 3 个工具名与 GROUP_ONLY_TOOL_NAMES 对齐");
 });

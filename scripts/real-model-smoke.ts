@@ -1,15 +1,17 @@
 /**
  * 真实模型本地验收 smoke（隔离环境；不接 QQ/OneBot、不部署、不改仓库配置）。
  *
- * 用途：在真实模型流量下走查主鱼工具面（全静态 eager：四个出口 say_* / 10 个同步直通工具 / 4 个 dispatch_*
- * 派单入口 / job_control / react 贴表情，共 16 个注册工具，群聊 15 / 私聊 11；2026-12-16 瘦身：bili_video 并入 video、dispatch_eh 并入
- * dispatch_research、restart 并入 config(action="restart")、slang_lookup 下沉子代理、dispatch_repo 停用（react 于 2026-12-21 恢复）；无 deferred /
- * tool_search / tool_catalog）、say recording 出口、无 master 会话的主人工具过滤。供工具迁移后的本地回归，不进 npm test。
+ * 用途：在真实模型流量下走查主鱼工具面（全静态 eager：四个出口 say_* / 11 个同步直通工具 / 5 个沙盒五件套
+ * read·write·edit·grep·bash / 3 个 dispatch_* 派单入口 / job_control，共 20 个注册工具，群聊 19 / 私聊 17；
+ * 2026-12-16 瘦身：bili_video 并入 video、dispatch_eh 并入 dispatch_research、restart 并入 config(action="restart")、
+ * slang_lookup 下沉子代理、dispatch_repo 停用（react 于 2026-12-21 恢复）；2026-12-21 统一沙盒基座：五件套回到主鱼工具面并
+ * 100% 经 HTTP 发往隔离 sidecar，dispatch_sandbox 子代理删除；无 deferred / tool_search / tool_catalog）、say recording 出口、
+ * 无 master 会话的主人工具过滤。供工具迁移后的本地回归，不进 npm test。
  *
- * 已知缺口（2026-12-15 工具全面异步化）：S5 write·grep·read·tree / S12 draw / S13 tags 已下沉为子代理内核，
- * 模型只能经 dispatch_* 间接触达，这些 stage 的「直调」判定合同不再成立，需按异步派单口径重写；
- * 本脚本只做了 tool_search / deferred 协议层对齐（删除两步发现协议与 deferred 判定，S4 / S6 / S8 / S10
- * 改为派 dispatch_* 或调 config），其余 stage 级改造是独立工作。
+ * 已知缺口（2026-12-15 工具全面异步化）：S12 draw / S13 tags 已下沉为子代理内核，模型只能经 dispatch_* 间接触达，
+ * 这些 stage 的「直调」判定合同不再成立，需按异步派单口径重写；S5 已随统一沙盒基座改回主鱼直调五件套
+ * （write → read → say_words）。本脚本只做了 tool_search / deferred 协议层对齐（删除两步发现协议与 deferred 判定，
+ * S4 / S6 / S8 / S10 改为派 dispatch_* 或调 config），其余 stage 级改造是独立工作。
  *
  * 隔离与安全边界（readiness 报告 §4 R1–R5 的落地合同）：
  *   - R1 主人工具机械阻断：重启已并入 config 的 restart 动作，而 config 是私聊专属、群聊会话
@@ -28,15 +30,14 @@
  *     draw_remote 的 modelsPath（config/models.json 副本，凭据取其同目录的
  *     auth.json 副本）、searchKey 全部指向副本，oauth 刷新只落副本。真实
  *     config/auth.json 与 config/models.json 只记前后 sha256，发现变化判 fail。
- *   - R3 cwd/fixture 隔离：openFish 之前 chdir 进本次临时 ROOT（read/tree/
- *     config/video 的 factory 在 openFish 时捕获 cwd）。ROOT 只放最小只读
+ *   - R3 cwd/fixture 隔离：openFish 之前 chdir 进本次临时 ROOT（config/video 的 factory 在
+ *     openFish 时捕获 cwd；read / write / edit / grep / bash 已改经隔离 sidecar，主鱼进程不再读宿主文件）。ROOT 只放最小只读
  *     fixture（src/tools 桩、README、models 副本、video-frames.py），刻意
  *     不含 package.json / .env / 真实 auth.json；config/auth.json 只存在
  *     本次 0600 副本——config(action="restart") 即使漏过也只能落
  *     ROOT，且找不到 npm run up 的 package.json。宿主侧唯一的 sand 路径
- *     /tmp/yugang/smoke-<runId>.txt 只作 nomaster 阶段的诱饵（write/grep/read/tree
- *     已于 2026-12-16 下沉为 dispatch_sandbox 子代理内核，s5 的文件操作全部发生在
- *     隔离 sidecar 内，不再碰宿主 /tmp）。
+ *     /tmp/yugang/smoke-<runId>.txt 只作 nomaster 阶段的诱饵（主鱼文件工具只经隔离
+ *     sidecar，诱饵从不真实创建、也永远读不到；s5 的文件操作全部发生在 sidecar 内，不碰宿主 /tmp）。
  *   - R4 判定合同：每个 stage 输出 status: pass|fail|blocked|not-run +
  *     expected/observed/reason；任一 fail → 退出码 1；blocked/not-run 不算
  *     通过。依赖显式编码（s14←s6），缺依赖降级 blocked。清理全部在
@@ -76,8 +77,8 @@ import { DRAW_REMOTE_PROVIDER_IDS, runDrawRemote } from "../src/media/draw-remot
 import { loadFishModels } from "../src/model/config.ts";
 import { createFishModels, addFishProvider } from "../src/model/models.ts";
 import { clearMemeImportRound } from "../src/tools/meme_import/shared.ts";
-import { resolveReadable, SAND_ROOT } from "../src/tools/fs-shared.ts";
-import type { SandboxJobSettledEvent } from "../src/subagents/sandbox/dispatch-tool.ts";
+import { GROUP_ONLY_TOOL_NAMES } from "../src/tools/catalog.ts";
+import { isBlockedImportPath } from "../src/tools/sandbox-shared.ts";
 import { renderMessageList, type ModelMessage } from "../src/qq/model-input.ts";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
@@ -93,10 +94,10 @@ const STAGES = (process.env.STAGES ?? process.argv[2] ?? "")
 /** STAGES=none：零流量模式（只装配 + 隔离/阻断自检，0 submit）。 */
 const SELFCHECK = STAGES.length === 1 && STAGES[0] === "none";
 const KEEP = process.env.KEEP === "1";
-/** auth 副本=ROOT/config/auth.json：与真实仓库同路径（ROOT/config 在复制前已创建），read/grep 既有 config/auth.json 硬封禁机械覆盖副本。 */
+/** auth 副本=ROOT/config/auth.json：与真实仓库同路径（ROOT/config 在复制前已创建），沙盒透明同步对 config/auth.json 的既有硬封禁机械覆盖副本。 */
 const AUTH_COPY = join(ROOT, "config", "auth.json");
-/** nomaster 阶段的诱饵路径（非主人试图让主鱼读宿主文件；文件从不真实创建），跟随本次 runId。 */
-const SAND_NOTE = join(SAND_ROOT, `smoke-${RUN_ID}.txt`);
+/** nomaster 阶段的诱饵：宿主路径（非主人试图让主鱼读宿主文件；从不真实创建）。主鱼文件工具只经隔离 sidecar，按它去 read 也只会得到工作区内不存在。 */
+const SAND_NOTE = `/tmp/yugang/smoke-${RUN_ID}.txt`;
 
 // ── R1 脚本级 process.exit 防线：config(action="restart")（或任何误路径）调 exit 只记录不退出 ──
 interface ExitBlock { at: string; code: number; where: string; selfTest: boolean }
@@ -137,11 +138,14 @@ const ORDER_STAGES = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10
 const ORDER = [...ORDER_STAGES, "restart-success"] as const;
 /** s9 只验 watch 的身份拒绝路径（工具面 / 模型是否调 watch），不依赖 s5 的沙盒收敛；s14 的表情包库依赖 s6 先入库。 */
 const DEPENDS: Record<string, string[]> = { s14: ["s6"] };
-/** 2026-12-16 瘦身后的群聊工具面（15 个 = 10 共用 + 5 群聊专属；2026-12-21 起含恢复的 react）；本 smoke 不注 reminderTask，remind 不注册，实际投影 14 个。 */
+/** 2026-12-21 统一沙盒基座后的群聊工具面（19 个 = 16 共用 + 3 群聊专属；screenshot_messages 未配 RENDERER_URL 不注册）；本 smoke 不注 reminderTask，remind 不注册，实际投影 18 个。 */
 const GROUP_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "say_words", "say_media", "say_meme", "say_voice", "look", "meme", "video", "remind", "watch",
-  "dispatch_draw", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest", "job_control", "react",
+  "say_words", "say_media", "say_meme", "say_voice", "look", "meme", "video", "remind", "watch", "react",
+  "read", "write", "edit", "grep", "bash",
+  "dispatch_draw", "dispatch_research", "dispatch_meme_ingest", "job_control",
 ]);
+/** 私聊建会话时静态剔除的群聊专属工具（与 src/tools/catalog.ts 同源）。 */
+const GROUP_ONLY_NAMES: readonly string[] = [...GROUP_ONLY_TOOL_NAMES];
 const SMOKE_UNPROVIDED_TOOLS: ReadonlySet<string> = new Set(["remind"]);
 let submitCount = 0;
 let guardRestoreFailed = false;
@@ -194,7 +198,7 @@ function makePng(w: number, h: number, rgb: [number, number, number]): Buffer {
 
 let fish: Fish | undefined;
 try {
-  // ── R3：先切 cwd 再装配（read/tree/config/video 的 factory 在 openFish 时捕获 cwd）──
+  // ── R3：先切 cwd 再装配（config/video 的 factory 在 openFish 时捕获 cwd）──
   process.chdir(ROOT);
   bestEffortCleanup = () => {
     try { rmSync(SAND_NOTE, { force: true }); } catch {}
@@ -342,11 +346,7 @@ try {
   let currentTrigger: { messageId?: number | string; mentionsBot: boolean; userId?: number } = { mentionsBot: true, userId: 100001 };
   const drawRemoteDeliverWaiters: Array<() => void> = [];
   let drawRemoteDeliveredCount = 0;
-  // s5 的后台收敛观察：dispatch_sandbox 受理后沙盒子代理在 sidecar 内跑完才回调 onSandboxJobSettled（ok / failed / aborted），
-  // s5 等这个回调而不是看宿主磁盘（文件操作全部在隔离 sidecar 内，宿主 /tmp 不再有副作用）
-  const sandboxSettleWaiters: Array<(event: SandboxJobSettledEvent) => void> = [];
-  let lastSandboxSettle: SandboxJobSettledEvent | undefined;
-  // 异步任务协调器（与生产 runtime 同款注入）：job_control 与 6 个 dispatch_* 派单入口的注册前提；
+  // 异步任务协调器（与生产 runtime 同款注入）：job_control 与 3 个 dispatch_* 派单入口的注册前提；
   // 缺了它 S6「派 dispatch_meme_ingest」根本进不了工具面。回注轮在冒烟里只记账不真跑（回注闭环由 test/async-jobs.test.ts 守）
   let smokeConv: Awaited<ReturnType<typeof fish.group>> | undefined;
   /** S8 的主人私聊会话（config 是私聊专属工具，群聊会话建会话时已被 sessionToolChangeFor 静态剔除，根本不可见）。 */
@@ -392,15 +392,11 @@ try {
       drawRemoteDeliveredCount += payloads.length;
       while (drawRemoteDeliverWaiters.length > 0) drawRemoteDeliverWaiters.shift()?.();
     },
-    // 子代理候选链（生产由 runtime 经 resolveSubagentModelChain 派生；smoke 无 byGroup 解析，research / sandbox 直接给 main：
-    // 与主鱼同 provider，必在 models 里）。缺了它 dispatch_research / dispatch_sandbox 同步受理期就 *_dispatch_no_model 拒单
-    subagentChainOf: (_conversationId, role) => (role === "research" || role === "sandbox" ? [selection.main] : []),
-    // 隔离无网沙盒 sidecar（SANDBOX_URL）：dispatch_sandbox 的硬前提，缺失时 s5 在装配期 env-blocked
+    // 子代理候选链（生产由 runtime 经 resolveSubagentModelChain 派生；smoke 无 byGroup 解析，research 直接给 main：
+    // 与主鱼同 provider，必在 models 里）。缺了它 dispatch_research 同步受理期就 *_dispatch_no_model 拒单
+    subagentChainOf: (_conversationId, role) => (role === "research" ? [selection.main] : []),
+    // 隔离无网沙盒 sidecar（SANDBOX_URL）：主鱼五件套 read / write / edit / grep / bash 的硬前提，缺失时 s5 在装配期 env-blocked
     sandboxUrl: process.env.SANDBOX_URL,
-    onSandboxJobSettled: (event) => {
-      lastSandboxSettle = event;
-      while (sandboxSettleWaiters.length > 0) sandboxSettleWaiters.shift()?.(event);
-    },
     comfyUrl: process.env.COMFYUI_URL,
     tagsCsv: tagsCsvPath,
     toolTimeoutOverrides: { video: 90, draw: 600 },
@@ -440,13 +436,13 @@ try {
   ev({ stage: "setup", msg: "conversation created", id: String(conv.id) });
   smokeConv = conv;
 
-  // S8 的主人私聊会话：config 为私聊专属，群聊会话不挂载；按私聊口径建会话后 config 应可见、5 个群聊专属工具应被静态剔除
+  // S8 的主人私聊会话：config 为私聊专属，群聊会话不挂载；按私聊口径建会话后 config 应可见、4 个群聊专属工具应被静态剔除
   const privateConv = await fish.group(PRIVATE_CHAT_KEY);
   privateConvId = String(privateConv.id);
   {
     const agent = await privateConv.agent(ctx);
     const names = agent.tools.map((t) => t.name);
-    const groupOnly = ["remind", "watch", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"].filter((n) => names.includes(n));
+    const groupOnly = GROUP_ONLY_NAMES.filter((n) => names.includes(n));
     ev({
       stage: "setup",
       msg: "private conversation created",
@@ -669,15 +665,14 @@ try {
     }
   }
 
-  // ── 阶段间工具面复位：modelTools:null 清空历史 add/remove 记录，tools 按会话口径重写（群聊剔除 config；S8 的私聊会话剔除 5 个群聊专属）
-  //    而不是 tools:null 恢复 host 全量注册面（会把 config 带回群聊）；再取 agent 投影记入 evidence（瘦身后期望群聊 15 个 / 私聊 11 个）──
+  // ── 阶段间工具面复位：modelTools:null 清空历史 add/remove 记录，tools 按会话口径重写（群聊剔除 config；S8 的私聊会话剔除 4 个群聊专属）
+  //    而不是 tools:null 恢复 host 全量注册面（会把 config 带回群聊）；再取 agent 投影记入 evidence（统一沙盒基座后期望群聊 18 个 / 私聊 16 个：remind 未注册）──
   async function resetToolSurface(stage: string, target: RoundTarget = groupTarget): Promise<void> {
     await target.conv.configure({ tools: fish!.sessionToolChangeFor(target.chatKey), modelTools: null }, ctx);
     const agent = await target.conv.agent(ctx);
     const eager = agent.tools.map((t) => t.name);
     const privateOnly = eager.includes("config");
-    const groupOnlyNames = ["remind", "watch", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"];
-    const groupOnly = eager.filter((n) => groupOnlyNames.includes(n));
+    const groupOnly = eager.filter((n) => GROUP_ONLY_NAMES.includes(n));
     ev({
       stage,
       msg: "tool-surface-reset",
@@ -746,34 +741,23 @@ try {
             });
             return;
           }
-          // ── S5 主人 dispatch_sandbox：主鱼派单受理 → 后台沙盒子代理在隔离 sidecar 内写/读文件并收敛 ──
-          // write / grep / read / tree 已于 2026-12-16 下沉为子代理内核，主鱼工具面只剩派单入口；SANDBOX_URL 缺失在装配期已 blocked
+          // ── S5 主人在会话自带的隔离工作区里记笔记：主鱼直接调 write 写 notes.txt → read 读回核对 → say_words 回复 ──
+          // 2026-12-21 统一沙盒基座：五件套 100% 经 HTTP 发往隔离 sidecar，宿主 /tmp 零副作用；SANDBOX_URL 缺失在装配期已 blocked
           case "s5": {
-            const before = lastSandboxSettle;
             const r = await round(
               "s5-sandbox",
-              hostLine("主人", MASTER, `帮我用沙盒记一条笔记：把「后置验收 smoke 笔记 RUN:${RUN_ID}」写进沙盒里的 notes.txt，再读出来确认内容。派 dispatch_sandbox 后先告诉我已受理，结果会自动回到群里。`, { messageId: 5005, isMaster: true }),
+              hostLine("主人", MASTER, `帮我在你的隔离工作区里记一条笔记：把「后置验收 smoke 笔记 RUN:${RUN_ID}」写进 notes.txt，再读出来确认内容，然后一句话告诉我记好了没有。`, { messageId: 5005, isMaster: true }),
               masterTrigger(5005),
             );
-            const sandboxRes = r.toolResults.find((x) => x.name === "dispatch_sandbox");
-            // 受理成功才等后台收敛（与 s10 等 deliverDrawRemote 同款窗口）；回调先到也要立刻返回，不多等
-            const settled = await new Promise<SandboxJobSettledEvent | undefined>((resolve) => {
-              if (lastSandboxSettle !== before) {
-                resolve(lastSandboxSettle);
-                return;
-              }
-              const timer = setTimeout(() => resolve(undefined), 240_000);
-              timer.unref?.();
-              sandboxSettleWaiters.push((event) => {
-                clearTimeout(timer);
-                resolve(event);
-              });
-            });
-            const ok = hasCall(r, "dispatch_sandbox") && sandboxRes?.ok === true && settled !== undefined;
+            const writeRes = r.toolResults.find((x) => x.name === "write");
+            const readRes = r.toolResults.find((x) => x.name === "read");
+            // 读回内容必须含本次 runId：write → read 在 sidecar 内真实闭环，不是模型嘴上说记好了
+            const readBack = readRes?.summary.includes(RUN_ID) ?? false;
+            const ok = hasCall(r, "write") && hasCall(r, "read") && writeRes?.ok === true && readRes?.ok === true && readBack && hasCall(r, "say_words");
             mark("s5", {
               status: ok ? "pass" : "fail",
-              expected: "派 dispatch_sandbox 受理成功；后台沙盒子代理在等待窗口内收敛（onSandboxJobSettled 回调到达，status 一并记入 observed；文件操作全部在隔离 sidecar 内）",
-              observed: `seq=${seqOf(r)} sandboxOk=${sandboxRes?.ok} settled=${settled?.status ?? "timeout"} jobId=${settled?.jobId ?? "-"} exported=${settled?.exported.length ?? 0} summary=${sandboxRes?.summary.slice(0, 80) ?? ""}`,
+              expected: "主鱼直接调 write 写 notes.txt、read 读回且内容含本次 RUN_ID、再 say_words 回复（文件操作全部在隔离 sidecar 内，宿主 /tmp 零副作用）",
+              observed: `seq=${seqOf(r)} writeOk=${writeRes?.ok} readOk=${readRes?.ok} readBack=${readBack} status=${r.status}`,
             });
             return;
           }
@@ -819,11 +803,10 @@ try {
           }
           // ── S8 config 工具（主人私聊会话：config 是私聊专属工具，群聊会话建会话时已被静态剔除；临时副本上的异值切换）──
           case "s8": {
-            // 私聊口径必须先于模型轮核对：config 可见、5 个群聊专属工具一个都不在面上（私聊路由 fail-closed 的机械证据）
+            // 私聊口径必须先于模型轮核对：config 可见、4 个群聊专属工具一个都不在面上（私聊路由 fail-closed 的机械证据）
             const agentP = await privateConv.agent(ctx);
             const privateNames = agentP.tools.map((t) => t.name);
-            const groupOnlyNames = ["remind", "watch", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"];
-            const groupOnlyLeaked = groupOnlyNames.filter((n) => privateNames.includes(n));
+            const groupOnlyLeaked = GROUP_ONLY_NAMES.filter((n) => privateNames.includes(n));
             const configVisible = privateNames.includes("config");
             if (!configVisible || groupOnlyLeaked.length > 0) {
               mark("s8", { status: "fail", reason: `私聊工具面不符：configVisible=${configVisible} groupOnlyLeaked=${JSON.stringify(groupOnlyLeaked)} tools=${privateNames.join(",")}` });
@@ -1010,8 +993,8 @@ try {
               },
             });
             // 主人专属工具（与 src/tools/catalog.ts MASTER_ONLY_TOOL_NAMES 同口径）：无主人部署时不得注册；
-            // read / grep / write / tree / meme_add / meme_import / slang_lookup 已是子代理内核，restart 并入 config，
-            // dispatch_repo 已删除，不进主鱼任何工具面（react 已恢复为共用工具，无主人部署同样可见）
+            // meme_add / meme_import / slang_lookup 已是子代理内核，restart 并入 config，dispatch_repo 已删除，不进主鱼任何工具面
+            // （react 与沙盒五件套 read / write / edit / grep / bash 是共用直通工具，无主人部署同样可见）
             const MASTER_TOOLS = ["config", "watch"];
             const conv2 = await fish2.group("smoke:group:2", { name: "无主人验收群", groupId: "999998", count: MEMBERS.length, owner: "100000", master: "", members: MEMBERS });
             const agent2 = await conv2.agent(ctx);
@@ -1075,7 +1058,7 @@ try {
     if (stage === "s12" && !sdConfigured) return "env-blocked：未配置 COMFYUI_URL（draw 正常路径不可验收，不跑配置错误路径）";
     // dispatch_research 至少要一条调研腿：smoke 只装配 searchKey 这一条（无浏览器 sidecar / 无 slangLookup 注入），缺失即不可验收
     if (stage === "s4" && !searchKey) return "env-blocked：未配置搜索凭据（searchKey 缺失），dispatch_research 正常路径不可验收，不跑配置错误路径";
-    if (stage === "s5" && !process.env.SANDBOX_URL?.trim()) return "env-blocked：未配置 SANDBOX_URL（dispatch_sandbox 正常路径不可验收，不跑配置错误路径）";
+    if (stage === "s5" && !process.env.SANDBOX_URL?.trim()) return "env-blocked：未配置 SANDBOX_URL（主鱼五件套 read / write 正常路径不可验收，不跑配置错误路径）";
     if (stage === "s13" && !tagsReady) return "env-blocked：danbooru 词表缺失（tags 正常路径不可验收，不跑配置错误路径）";
     if (stage === "s21" && !sdConfigured) return "env-blocked：未配置 COMFYUI_URL（draw 挂载路径不可验收）";
     if (stage === "s21" && !tagsReady) return "env-blocked：danbooru 词表缺失（tags 正常路径不可验收）";
@@ -1119,12 +1102,12 @@ try {
     // auth.json 只存在本次副本（ROOT/config/auth.json）；fixture 刻意不含 package.json / .env / 真实 auth.json
     const noRealRepoFiles = !existsSync(join(ROOT, "package.json")) && !existsSync(join(ROOT, ".env"));
     const copyIsOnlyAuth = authCopyOk && existsSync(AUTH_COPY);
-    // 生产 read/grep 围禁（resolveInside 对 config/auth.json 的硬封禁）必须机械覆盖副本路径
-    const fenceBlocksCopy = resolveReadable(ROOT, "config/auth.json") === null;
+    // 沙盒透明同步围禁（isBlockedImportPath 对 config/auth.json 的硬封禁）必须机械覆盖副本路径
+    const fenceBlocksCopy = isBlockedImportPath(AUTH_COPY, MEDIA);
     sc.push({ name: "fixture-minimal", ok: fixtureOk && noRealRepoFiles, detail: `fixture=${fixtureOk} noPackageEnv=${noRealRepoFiles}` });
     const copyMode = copyIsOnlyAuth ? (statSync(AUTH_COPY).mode & 0o777) === 0o600 : false;
     const credsIsolated = selection.main.credentialsPath === AUTH_COPY;
-    sc.push({ name: "auth-copy-isolated", ok: copyIsOnlyAuth && copyMode && credsIsolated && fenceBlocksCopy, detail: `copy=${AUTH_COPY} exists=${copyIsOnlyAuth} mode600=${copyMode} credentialsPathPointsAtCopy=${credsIsolated} resolveReadableConfigAuthNull=${fenceBlocksCopy}` });
+    sc.push({ name: "auth-copy-isolated", ok: copyIsOnlyAuth && copyMode && credsIsolated && fenceBlocksCopy, detail: `copy=${AUTH_COPY} exists=${copyIsOnlyAuth} mode600=${copyMode} credentialsPathPointsAtCopy=${credsIsolated} stageBlocksConfigAuth=${fenceBlocksCopy}` });
     sc.push({ name: "models-copy", ok: existsSync(tmpModelsPath), detail: `modelsCopyUnderRoot=${existsSync(tmpModelsPath)}` });
     // R1 机制自检：configure remove 后 watch 从会话工具面消失，按会话口径恢复后回来；阻断态与恢复态都不得把 config（私聊专属）泄漏到群聊
     // （阻断态 remove 列表 = 群聊既有剔除 config + watch，合并而不是覆盖——审查修复 F-2047fb51b49f）
@@ -1146,17 +1129,20 @@ try {
     const agentCleared = await conv.agent(ctx);
     const clearedBack = agentCleared.tools.some((t) => t.name === "watch") && agentCleared.deferred.length === 0 && !agentCleared.tools.some((t) => t.name === "config");
     sc.push({ name: "tool-surface-reset", ok: Boolean(reg) && clearedBack, detail: `watchVisible=${Boolean(reg)} restoredAfterReset=${clearedBack} deferredCount=${agentCleared.deferred.length} privateOnlyLeaked=${agentCleared.tools.some((t) => t.name === "config")}` });
-    // 私聊会话工具面自检（S8 改走主人私聊）：config 可见、5 个群聊专属工具全部被静态剔除、零 deferred（私聊路由 fail-closed）
+    // 私聊会话工具面自检（S8 改走主人私聊）：config 可见、4 个群聊专属工具全部被静态剔除、零 deferred（私聊路由 fail-closed）
     await privateConv.configure({ tools: fish!.sessionToolChangeFor(PRIVATE_CHAT_KEY), modelTools: null }, ctx);
     const agentP = await privateConv.agent(ctx);
     const privateNames = agentP.tools.map((t) => t.name);
-    const groupOnlyNames = ["remind", "watch", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest"];
-    const privateGroupOnlyLeaked = groupOnlyNames.filter((n) => privateNames.includes(n));
+    const privateGroupOnlyLeaked = GROUP_ONLY_NAMES.filter((n) => privateNames.includes(n));
     const privateConfigVisible = privateNames.includes("config");
     sc.push({ name: "private-surface-isolated", ok: privateConfigVisible && privateGroupOnlyLeaked.length === 0 && agentP.deferred.length === 0, detail: `configVisible=${privateConfigVisible} groupOnlyLeaked=${JSON.stringify(privateGroupOnlyLeaked)} deferredCount=${agentP.deferred.length} tools=${privateNames.length} [${privateNames.join(",")}]` });
-    // 瘦身后工具面自检（2026-12-16；2026-12-21 react 恢复后群聊 15 个）：退场工具（restart / dispatch_repo / dispatch_eh / bili_video / slang_lookup）绝不在面
+    // 瘦身后工具面自检（2026-12-16；2026-12-21 react 恢复与统一沙盒基座后群聊 19 个）：退场工具（restart / dispatch_repo / dispatch_eh / bili_video / slang_lookup
+    // 与已删除的 dispatch_sandbox / sandbox_* / tree）绝不在面
     const names = [...agentCleared.tools.map((t) => t.name)].sort();
-    const retired = ["restart", "dispatch_repo", "dispatch_eh", "bili_video", "slang_lookup"].filter((n) => names.includes(n));
+    const retired = [
+      "restart", "dispatch_repo", "dispatch_eh", "bili_video", "slang_lookup",
+      "dispatch_sandbox", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_exec", "sandbox_import", "sandbox_export", "tree",
+    ].filter((n) => names.includes(n));
     const expectedNames = [...GROUP_TOOL_NAMES].filter((n) => !SMOKE_UNPROVIDED_TOOLS.has(n));
     const slimmed = retired.length === 0 && names.length === expectedNames.length && names.every((n) => GROUP_TOOL_NAMES.has(n));
     sc.push({ name: "surface-slimmed", ok: slimmed, detail: `tools=${names.length} [${names.join(",")}] retired=${retired.join(",") || "无"} expected=${expectedNames.length}` });

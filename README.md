@@ -20,15 +20,19 @@
   say_voice   语音（按人格音色合成，单条 ≤200 字）
 ```
 
-主鱼工具面全静态 eager，2026-12-16 瘦身后共 16 个注册工具（群聊 15 / 私聊 12）= 11 直通 + 4 派单 + 1 控制
-（2026-12-17 起群聊专属只剩 `remind` / `watch` / `dispatch_research` / `dispatch_sandbox` 4 个，`dispatch_meme_ingest` 对主人私聊开放）：
+主鱼工具面全静态 eager，2026-12-21 统一沙盒基座后共 20 个注册工具（群聊 19 / 私聊 17）= 11 直通 + 5 沙盒五件套 + 3 派单 + 1 控制
+（群聊专属为 `remind` / `watch` / `dispatch_research` / `screenshot_messages` 4 个，后者仅在配了 `RENDERER_URL` 时注册；`dispatch_meme_ingest` 对主人私聊开放）：
   直通  say_* ×4 / look / meme / video（`mode: "card"` 并入原 bili_video 核实）/ remind / react（贴表情，表情名经 `src/screenshot/faces.ts` 真源解析）/ config（含 `action: "restart"`）/ watch
-  派单  dispatch_draw / dispatch_research（`mode: "eh"` 并入原 dispatch_eh；内部先查梗百科再联网）/ dispatch_sandbox / dispatch_meme_ingest
+  沙盒  read / write / edit / grep / bash（五件套 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar，主鱼作用域 `conv:<会话 id>`；精确计算 / 数据处理 / 统计图表 / 裁图 / 临时草稿都在会话自带的隔离工作区里直接做，产物经 `say_media` / `look` 无感导出）
+  派单  dispatch_draw / dispatch_research（`mode: "eh"` 并入原 dispatch_eh；内部先查梗百科再联网）/ dispatch_meme_ingest
   控制  job_control
-群聊与私聊双向静态隔离：`config` 仅私聊可见；`remind` / `watch` / `dispatch_research` / `dispatch_sandbox` / `dispatch_meme_ingest` 仅群聊可见。
+群聊与私聊双向静态隔离：`config` 仅私聊可见；`remind` / `watch` / `dispatch_research` / `screenshot_messages` 仅群聊可见。
 原 `search` / `x_search` / `bili_search` / `browser` / `slang_lookup` / `eh_browse` / `draw` / `qwen_draw` / `draw_remote` / `wan_gif` / `tags` /
-`sandbox_*` / `read` / `grep` / `tree` / `write` / `meme_add` / `meme_import` 共 24 个已下沉为子代理内部包（只经 `dispatch_*` 间接触达）；
-`bili_video` / `dispatch_eh` / `restart` 已并入上位工具，`dispatch_repo` / `ammo_*` / `now` 与 `repo` 子代理内核、bundle 已于 2026-12-21 整目录删除；`react` 贴表情工具于同日恢复（表情表按腾讯 NTQQ 实机 `face_config.json` 全量 297 条校对，QQ 入站的 face / mface 也据此还原成 `[斜眼笑]` / `[动画表情：xxx]` 让鱼看懂表情；loader 全仓共 41 包）。
+`meme_add` / `meme_import` 共 13 个已下沉为子代理内部包（只经 `dispatch_*` 间接触达）；
+`bili_video` / `dispatch_eh` / `restart` 已并入上位工具，`dispatch_repo` / `ammo_*` / `now` 与 `repo` 子代理内核、bundle 已于 2026-12-21 整目录删除；
+`dispatch_sandbox` 子代理、7 个 `sandbox_*` 包与宿主磁盘包 `tree` 及旧 `read` / `write` / `grep` 同日随统一沙盒基座退役（五个 Clean 子代理 `research` / `eh` / `draw` / `meme-ingest` / `news`
+改经 `src/subagents/sandbox-base.ts` 共用五件套，作用域 `job:<agent>:<id>`，跑完提取产物并销毁）；`react` 贴表情工具于同日恢复（表情表按腾讯 NTQQ 实机 `face_config.json`
+全量 297 条校对，QQ 入站的 face / mface 也据此还原成 `[斜眼笑]` / `[动画表情：xxx]` 让鱼看懂表情；loader 全仓共 34 包 = 主鱼 20 + 按需 1 + 子代理内部 13）。
 完整清单就是 `src/tools/loader.ts` 里那份 factory 名单与 `SUBAGENT_INTERNAL_TOOL_PACKAGES`。
 
 ## 为什么出口是一个 tool
@@ -58,8 +62,9 @@
   没有 shell，没有脚本解释器，没有 MCP server。
 - **每个工具是一个狭窄的函数**：确定的入参、确定的路径、确定的副作用。想让它危险，
   得有人显式写一行危险的代码，而不是模型自己拼一条命令。
-- **`read` / `grep` / `write` / `tree` 已下沉为子代理内核**，不再挂在主鱼工具面：`.env`、`config/auth.json`、`.git`、`node_modules`、`.trash` 硬封禁，
-  `write` 只能写 `/tmp/yugang`；改行为参数与模型配置用 `config` 管理工具，需重启类改动用 `config` 的 `restart` 动作生效。
+- **沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar**：主鱼进程内没有任何仓库 / 磁盘读写工具，
+  每个会话自带隔离工作区（主鱼 `conv:<会话 id>`，Clean 子代理 `job:<agent>:<id>`），外部文件只在正文引用时按原始字节透明同步（凭据 / 备份 / 跨群 `DATA_HOME`
+  在词法路径与 realpath 双侧硬封禁），产物经 `say_media` / `look` 无感导出，会话销毁走 `POST /session/destroy`；改行为参数与模型配置用 `config` 管理工具，需重启类改动用 `config` 的 `restart` 动作生效。
 - **工具说明全在 `src/tools/<name>/TOOL.md` + `schema.json`**：加一个工具 = 一个四件套目录 + loader 名单一行，没有第三种位置。
 
 **唯一能读媒体图片的是 `look`**，它只能读 `MEDIA_ROOT` 里的图片，**普通一轮最多 2 张**。
@@ -130,7 +135,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   严格校验、结构错误同轮自纠、校验通过即早退）。不借用主鱼会话、不冻结群聊，没有 10 分钟准备窗口；
   编辑是沙盒自主翻阅模式：配了 `SANDBOX_URL` 时按 topic 分文件的原始源料落进本次独占的沙盒 `news/` 目录
   （`[编号] (来源 · 日期) 标题 — 简介`，绝不写 URL；候选池同步放宽到 60 条/topic），user 任务只给播报日期、
-  板块与上限、`news/index.md` 入口，编辑自己 `sandbox_grep` / `sandbox_read` 翻阅筛选、`search` 联网核实
+  板块与上限、`news/index.md` 入口，编辑自己在本次独占的隔离工作区里用 `grep` / `read` 翻阅筛选、`search` 联网核实
   （每期最多 4 次，不进群聊 seen-links），最多 12 轮工具；沙盒不可用或落盘失败打一行告警并降级为内联清单。
   成品按 sourceRef 渲染 canonical 链接，无总长截断：每个非空板块一条独立消息（首条带日期头、末条带收尾语，
   每条摘要 ≤60 字，板块间固定 3 秒间隔发送），`fish.news_runs` CAS 落 done 后

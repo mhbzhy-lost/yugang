@@ -329,17 +329,30 @@ test("withPersonaLore：按需召回仅拼入 userMessage，不污染 system pro
   }
 });
 
-test("双向静态隔离：私聊剔除 5 个群聊专属工具后 deferred 归零、零 P0；群聊专属工具泄进私聊路由判 P0；dispatch_meme_ingest 对私聊开放", async () => {
+test("双向静态隔离：私聊剔除 4 个群聊专属工具后 deferred 归零、零 P0；群聊专属工具泄进私聊路由判 P0；dispatch_meme_ingest 对私聊开放", async () => {
   const priv = await inspectInitialSessionPrompt({ kind: "private", includeRemind: false });
   const names = priv.tools.eager.map((t) => t.name);
-  // 2026-12-19 Phase 2：screenshot_messages（按需注册的群聊专属直通工具）加入集合
-  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), ["dispatch_research", "dispatch_sandbox", "remind", "screenshot_messages", "watch"]);
+  // 2026-12-19 Phase 2：screenshot_messages（按需注册的群聊专属直通工具）加入集合；2026-12-21 统一沙盒基座：dispatch_sandbox 删除
+  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), ["dispatch_research", "remind", "screenshot_messages", "watch"]);
   for (const name of GROUP_ONLY_TOOL_NAMES) {
     assert.ok(!names.includes(name), `私聊工具面不得含群聊专属工具 ${name}，实际：${names.join(",")}`);
   }
-  assert.equal(names.length, 12, `私聊工具面必须恰好 12 个（11 共用 + config；2026-12-21 起含 react），实际：${names.join(",")}`);
+  assert.equal(names.length, 17, `私聊工具面必须恰好 17 个（16 共用 + config；2026-12-21 起含 react 与沙盒五件套），实际：${names.join(",")}`);
   assert.ok(names.includes("react"), "react 贴表情对私聊开放（2026-12-21 恢复）");
   assert.ok(names.includes("dispatch_meme_ingest"), "dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放（主人私聊可派表情入库）");
+  // 2026-12-21 统一沙盒基座：沙盒五件套是群聊 / 私聊共用的直通工具，派单 dispatch_sandbox 已删除
+  for (const name of ["read", "write", "edit", "grep", "bash"]) {
+    assert.ok(names.includes(name), `私聊工具面必须含沙盒五件套 ${name}，实际：${names.join(",")}`);
+  }
+  assert.ok(!names.includes("dispatch_sandbox"), "dispatch_sandbox 已随统一沙盒基座删除，不得回到私聊工具面");
+  const grp = await inspectInitialSessionPrompt({ kind: "group" });
+  const groupNames = grp.tools.eager.map((t) => t.name);
+  assert.equal(groupNames.length, 19, `群聊工具面必须恰好 19 个（未配 RENDERER_URL 时 screenshot_messages 不注册），实际：${groupNames.join(",")}`);
+  for (const name of ["read", "write", "edit", "grep", "bash"]) {
+    assert.ok(groupNames.includes(name), `群聊工具面必须含沙盒五件套 ${name}，实际：${groupNames.join(",")}`);
+  }
+  assert.ok(!groupNames.includes("dispatch_sandbox") && !groupNames.includes("config"), "群聊工具面不得含 dispatch_sandbox 与私聊专属 config");
+  assert.equal(grp.diagnostics.filter((d) => d.severity === "P0").length, 0, `群聊路由 P0 应清零：${JSON.stringify(grp.diagnostics)}`);
   assert.deepEqual([...priv.tools.privateOnlyTools], ["config"]);
   assert.deepEqual([...priv.tools.groupOnlyTools], [], "私聊送模工具面里不得出现群聊专属工具");
   assert.deepEqual(priv.tools.deferred, [], "群聊专属工具是会话级静态剔除，不得被计为 deferred 残留");

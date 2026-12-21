@@ -200,7 +200,7 @@ fallback 视觉模型路径：
 `buildNewsCandidateInput` 产出的候选清单（每条 `[sourceRef] (来源 · 日期) 标题 — 简介`，URL 只在宿主
 索引里）。不再借用主鱼会话，没有 10 分钟准备窗口与群聊冻结。
 2026-12-17 起编辑升级为沙盒自主翻阅：配了沙盒时原始源料按 topic 落进沙盒 `news/` 目录，user 任务只给
-播报日期、板块与上限、文件入口，模型按需 `sandbox_grep` / `sandbox_read` 翻阅、`search` 联网核实，最后调
+播报日期、板块与上限、文件入口，模型按需在本次独占的隔离工作区里 `grep` / `read` 翻阅、`search` 联网核实，最后调
 终结工具 `submit_news_digest` 交稿；无沙盒时降级为下列内联清单（顶部另标一行 `播报日期：YYYY-MM-DD`）。
 权威 user 输入（无沙盒的内联清单）为：
 
