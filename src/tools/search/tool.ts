@@ -56,8 +56,12 @@ export interface SearchKernelInput {
   maxCalls?: number;
 }
 
-/** search 纯内核：参数校验、每轮 3 次额度锁、cn / global 两条通道与回执渲染，全靠显式 scopeKey，不读 LiveDoc。 */
-export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch, proxyUrl, signal, maxCalls }: SearchKernelInput): Promise<KernelTextOutput> {
+/**
+ * search 纯内核：参数校验、每轮 3 次额度锁、cn / global 两条通道与回执渲染，全靠显式 scopeKey，不读 LiveDoc。
+ * 额外显式返回 `verifiedUrls`（与渲染给模型的链接逐条一致、保序去重）：`/coding` 直通运行器只从工具显式返回值收集
+ * 可出站链接，绝不从文本正则提取；主鱼出口工具仍走通用 `withSeenLinkHarvest`，该字段对其无影响。
+ */
+export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch, proxyUrl, signal, maxCalls }: SearchKernelInput): Promise<KernelTextOutput & { readonly verifiedUrls: readonly string[] }> {
   const count = 4;
   const timeoutMs = 20_000;
   const conversationId = scope.conversationId as ConversationId;
@@ -118,7 +122,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
       const sources = searched.sources.slice(0, 5);
       if (searched.summary.length === 0 && sources.length === 0) {
         settle(false);
-        return { output: [{ type: "text", text: "没搜到相关结果" }] };
+        return { output: [{ type: "text", text: "没搜到相关结果" }], verifiedUrls: [] };
       }
       settle(true);
       try {
@@ -136,7 +140,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
       if (sources.length > 0) {
         parts.push(sources.map((s, i) => `${i + 1}. ${s.title}\n${s.url}`).join("\n\n"));
       }
-      return { output: [{ type: "text", text: parts.join("\n\n") }] };
+      return { output: [{ type: "text", text: parts.join("\n\n") }], verifiedUrls: [...new Set(sources.map((s) => s.url))] };
     }
 
     const results = await deepseekSearch({
@@ -154,7 +158,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     }));
     if (list.length === 0) {
       settle(false);
-      return { output: [{ type: "text", text: "没搜到相关结果" }] };
+      return { output: [{ type: "text", text: "没搜到相关结果" }], verifiedUrls: [] };
     }
     settle(true);
     try {
@@ -170,7 +174,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     const text = list
       .map((r, i) => `${i + 1}. ${r.title}\n${r.url}\n${r.brief}`)
       .join("\n\n");
-    return { output: [{ type: "text", text }] };
+    return { output: [{ type: "text", text }], verifiedUrls: [...new Set(list.map((r) => r.url))] };
   } catch (error) {
     settle(false);
     // search_used 在请求前抛出；AbortError 与网络异常也必须原样透出，不能伪装成 search_failed。

@@ -8,6 +8,7 @@
  * `maxMessages` 由调用方以懒取值注入（每次截图现读，`/截图` 的条数封顶就靠它）。
  */
 import { createQqScreenshotService, type QqScreenshotServiceDeps, type RenderQqScreenshot } from "../screenshot/index.ts";
+import { renderMarkdownPng, type MarkdownRenderPayload } from "../screenshot/markdown-client.ts";
 
 /** 宿主侧依赖：除端点与令牌外的全部服务依赖（单测可注入头像 / 附图 / fetch 桩，保证零外网）。 */
 export type ScreenshotServiceHostDeps = Omit<QqScreenshotServiceDeps, "rendererUrl" | "rendererToken"> & {
@@ -30,4 +31,21 @@ export function createScreenshotServiceFromEnv(env: NodeJS.ProcessEnv, deps: Scr
     rendererUrl,
     rendererToken,
   });
+}
+
+/** `/coding` Markdown 卡片渲染（宿主侧形状）：渲染 + 落盘截图目录，返回 outbox 用的媒体相对路径 `screenshots/<file>`。 */
+export type MarkdownCardRenderer = (payload: MarkdownRenderPayload, signal?: AbortSignal) => Promise<{ mediaRef: string }>;
+
+/**
+ * 仅在 `RENDERER_URL` 与 `RENDERER_TOKEN` 均非空时构造 Markdown 卡片渲染器；任一缺失返回 undefined——
+ * `/coding` 据此降级为纯文本出站（绝不半配置启动、不白跑 401）。与消息截图服务同一套端点与令牌，产物同落 `screenshotsRoot`。
+ */
+export function createMarkdownCardRendererFromEnv(env: NodeJS.ProcessEnv, deps: { screenshotsRoot: string }): MarkdownCardRenderer | undefined {
+  const rendererUrl = rendererUrlOf(env);
+  const rendererToken = env.RENDERER_TOKEN?.trim() ?? "";
+  if (!rendererUrl || !rendererToken) return undefined;
+  return async (payload, signal) => {
+    const png = await renderMarkdownPng(payload, { rendererUrl, rendererToken, screenshotsRoot: deps.screenshotsRoot }, signal);
+    return { mediaRef: `screenshots/${png.fileName}` };
+  };
 }

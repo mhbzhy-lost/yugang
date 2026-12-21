@@ -130,6 +130,13 @@
     "defaultTheme": "light"
   },
   "_screenshot": "注释：QQ 消息截图热配置（/截图 命令与 screenshot_messages 工具共用），改完下一次截图即生效不重启。enabled=总开关（true 缺省；false 时群聊 /截图 与 screenshot_messages 一律拒绝）；maxMessages=单张截图最多渲染的消息条数（1–15 的整数，缺省 12）；cooldownSeconds=同一群两次截图最短间隔秒数（0–600 的整数，缺省 30，0 = 不限）；defaultTheme=缺省主题（light / dark，缺省 light）。渲染端点与令牌（RENDERER_URL / RENDERER_TOKEN）只读 .env，严禁把 apiKey / key / token / access / refresh / secret 之类的凭据键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝",
+  "coding": {
+    "enabled": true,
+    "cooldownSeconds": 30,
+    "idleResetMinutes": 30,
+    "defaultTheme": "dark"
+  },
+  "_coding": "注释：/coding 直通助手热配置（编程问答：回答直通、不进主鱼上下文与长期记忆），改完下一条 /coding 即生效不重启。enabled=总开关（true 缺省；false 时 /coding 一律回未开启提示）；cooldownSeconds=非主人两次 /coding 最短间隔秒数（0–600 的整数，缺省 30，0 = 不限；主人豁免）；idleResetMinutes=会话闲置多少分钟后自动开新帖并销毁旧沙盒（5–240 的整数，缺省 30）；defaultTheme=Markdown 卡片缺省主题（light / dark，缺省 dark）。权限不在这里（主人任意会话可用，非主人仅 .env GROUPS 白名单 QQ 群可用）。模型在 config/models.json 的 models.coding（可选，缺省回退 main），凭据只读 config/auth.json，严禁把 apiKey / key / token / access / refresh / secret 之类的键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝",
   "browserEnabled": false,
   "browserMaxSteps": 12,
   "browserMaxPerRound": 2,

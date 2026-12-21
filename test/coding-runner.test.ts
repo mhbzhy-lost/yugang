@@ -1,0 +1,746 @@
+/**
+ * Task 4：`/coding` 核心推理运行器（7 工具装配、原生视觉 / 动态 look 桥接、流式首段早发、沙盒产图内嵌）。
+ *
+ *  - 工具面精确性：视觉模型 7 个（read / write / edit / grep / bash / search / browser）+ 附图直传 ImageContent；
+ *    纯文本模型补挂第 8 个 look，user 帧附【可看图片】清单，look 读沙盒图产生的临时文件在 finally 清理；
+ *  - Review Focus #2：extractInlineSandboxImages 拦截越界 / 禁区前缀 / 伪造魔数，不合法一律静默丢弃；
+ *  - Review Focus #3：首段早发不切代码块、单次最多 1 次、早发文本经 verifiedUrls 白名单过滤；
+ *  - browser 抓包写入当前 scopeKey 的沙盒会话，verifiedFinalUrls 合入结果；多轮 appendedMessages 完整；
+ *  - runWithModelFallback：工具已执行后禁止 failover；异构兜底每次 attempt 重建 tools 与 UserMessage.content。
+ */
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type ImageContent,
+  type Message,
+  type ToolCall,
+  type ToolResultMessage,
+  type Usage,
+} from "@earendil-works/pi-ai";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const WORK = mkdtempSync(join(tmpdir(), "yg-coding-runner-"));
+after(() => rmSync(WORK, { recursive: true, force: true }));
+const MEDIA_ROOT = join(WORK, "media");
+mkdirSync(join(MEDIA_ROOT, "inbound"), { recursive: true });
+
+/** 真实 1×1 PNG（魔数合法，sips / worker 都能读）。 */
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+const INBOUND_PNG = "inbound/a.png";
+writeFileSync(join(MEDIA_ROOT, INBOUND_PNG), PNG_1X1);
+const QUOTED_PNG = "inbound/b.png";
+writeFileSync(join(MEDIA_ROOT, QUOTED_PNG), PNG_1X1);
+
+const { loadPrompts } = await import("../src/prompt/index.ts");
+const { AGENTS_ROOT } = await import("../src/paths.ts");
+const { loadToolManifests } = await import("../src/tools/manifest.ts");
+const { mergeToolMessages } = await import("../src/tools/loader.ts");
+const { sandboxSessionIdOf } = await import("../src/tools/sandbox-shared.ts");
+const { execSearchKernel } = await import("../src/tools/search/tool.ts");
+const runner = await import("../src/coding/runner.ts");
+
+const prompts = loadPrompts(join(ROOT, "prompt"));
+mergeToolMessages(loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags }), prompts.messages);
+
+/* ───────────── 假模型池 ───────────── */
+
+interface ScriptedCall {
+  readonly name: string;
+  readonly args: Record<string, unknown>;
+}
+interface TurnScript {
+  readonly text?: string;
+  readonly toolCalls?: readonly ScriptedCall[];
+  /** stopReason=error 的上游错误正文。 */
+  readonly error?: string;
+  /** 文本按此步长切块推送 text_delta（缺省 6）。 */
+  readonly chunkSize?: number;
+  /** 先输出一段文本再调工具（测「文字 + toolCall」不被早发误伤）。 */
+  readonly preface?: string;
+}
+interface ModelSpec {
+  readonly vision: boolean;
+  readonly turns: TurnScript[];
+}
+
+const ZERO_USAGE: Usage = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+const keyOf = (ref: { provider: string; modelId: string }): string => `${ref.provider}/${ref.modelId}`;
+
+interface SeenCall {
+  readonly model: string;
+  readonly isBrowser: boolean;
+  readonly isDescribe: boolean;
+  readonly systemPrompt: string | undefined;
+  readonly toolNames: string[];
+  readonly userContent: unknown;
+  readonly messages: readonly Message[];
+}
+
+class FakeModels {
+  readonly specs = new Map<string, ModelSpec>();
+  readonly calls: SeenCall[] = [];
+  readonly browserTurns: TurnScript[] = [];
+  describeText = "描述：一张正弦波曲线图，横轴 x、纵轴 sin(x)。";
+  private describeCount = 0;
+
+  getModel(provider: string, modelId: string): Record<string, unknown> {
+    const spec = this.specs.get(keyOf({ provider, modelId }));
+    return {
+      id: modelId,
+      provider,
+      name: modelId,
+      api: "openai-completions",
+      input: spec?.vision ? ["text", "image"] : ["text"],
+      reasoning: true,
+      contextWindow: 200_000,
+      maxTokens: 8_192,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+  }
+
+  supportsImage(ref: { provider: string; modelId: string }): boolean {
+    return this.specs.get(keyOf(ref))?.vision ?? false;
+  }
+
+  streamSimple(model: { provider: string; id?: string; modelId?: string }, ctx: { systemPrompt?: string; messages: Message[]; tools?: unknown[] }): ReturnType<typeof createAssistantMessageEventStream> {
+    const stream = createAssistantMessageEventStream();
+    const messages = ctx.messages;
+    const lastUser = [...messages].reverse().find((m) => m.role === "user");
+    const lastUserContent = lastUser?.content;
+    const hasImage = Array.isArray(lastUserContent) && lastUserContent.some((part) => part.type === "image");
+    const isBrowser = ctx.systemPrompt === prompts.browserAgent;
+    const isDescribe = !isBrowser && hasImage && (ctx.tools ?? []).length === 0;
+    const modelId = String(model.id ?? model.modelId ?? "");
+    this.calls.push({
+      model: `${model.provider}/${modelId}`,
+      isBrowser,
+      isDescribe,
+      systemPrompt: ctx.systemPrompt,
+      toolNames: (ctx.tools ?? []).map((tool) => String((tool as { name?: unknown }).name)),
+      userContent: lastUserContent,
+      messages,
+    });
+
+    const content: AssistantMessage["content"] = [];
+    let stopReason: AssistantMessage["stopReason"] = "stop";
+    let errorMessage: string | undefined;
+    let chunkSize = 6;
+    if (isDescribe) {
+      this.describeCount += 1;
+      content.push({ type: "text", text: this.describeText });
+    } else if (isBrowser) {
+      const turn = this.browserTurns.shift() ?? { text: "页面已读取" };
+      if (turn.text) content.push({ type: "text", text: turn.text });
+      for (const call of turn.toolCalls ?? []) content.push({ type: "toolCall", id: `bc-${call.name}`, name: call.name, arguments: call.args });
+      if (content.some((part) => part.type === "toolCall")) stopReason = "toolUse";
+    } else {
+      const spec = this.specs.get(`${model.provider}/${modelId}`);
+      const turn = spec?.turns.shift();
+      if (!turn) {
+        stopReason = "error";
+        errorMessage = "test: 没有剩余脚本";
+      } else {
+        chunkSize = turn.chunkSize ?? 6;
+        if (turn.error !== undefined) {
+          stopReason = "error";
+          errorMessage = turn.error;
+        } else {
+          if (turn.preface) content.push({ type: "text", text: turn.preface });
+          if (turn.text) content.push({ type: "text", text: turn.text });
+          let index = 0;
+          for (const call of turn.toolCalls ?? []) {
+            content.push({ type: "toolCall", id: `call-${this.calls.length}-${index}`, name: call.name, arguments: call.args });
+            index += 1;
+          }
+          if (content.some((part) => part.type === "toolCall")) stopReason = "toolUse";
+        }
+      }
+    }
+
+    const msg: AssistantMessage = {
+      role: "assistant",
+      content,
+      api: "openai-completions",
+      provider: model.provider,
+      model: modelId,
+      usage: { ...ZERO_USAGE, input: 11, output: 7, totalTokens: 18 },
+      stopReason,
+      timestamp: 0,
+      ...(errorMessage !== undefined ? { errorMessage } : {}),
+    };
+    void (async () => {
+      stream.push({ type: "start", partial: { ...msg, content: [] } });
+      let contentIndex = 0;
+      for (const part of content) {
+        if (part.type === "text") {
+          stream.push({ type: "text_start", contentIndex, partial: msg });
+          for (let offset = 0; offset < part.text.length; offset += chunkSize) {
+            stream.push({ type: "text_delta", contentIndex, delta: part.text.slice(offset, offset + chunkSize), partial: msg });
+          }
+          stream.push({ type: "text_end", contentIndex, partial: msg });
+        } else if (part.type === "toolCall") {
+          stream.push({ type: "toolcall_start", contentIndex, partial: msg });
+          stream.push({ type: "toolcall_end", contentIndex, toolCall: part as ToolCall, partial: msg });
+        }
+        contentIndex += 1;
+      }
+      if (stopReason === "error") {
+        stream.push({ type: "error", reason: "error", error: msg });
+      }
+      stream.push({ type: "done", reason: stopReason, message: msg });
+      stream.end(msg);
+    })();
+    return stream;
+  }
+}
+
+/* ───────────── 假沙盒 ───────────── */
+
+interface SandboxCall {
+  readonly op: string;
+  readonly sessionId: string;
+  readonly path: string;
+}
+
+function makeSandboxClient(files: ReadonlyMap<string, Buffer>): { client: Record<string, unknown>; calls: SandboxCall[] } {
+  const calls: SandboxCall[] = [];
+  const record = (op: string, req: { sessionId: string; path?: string }): void => {
+    calls.push({ op, sessionId: req.sessionId, path: req.path ?? "" });
+  };
+  const client = {
+    exec: async (req: { sessionId: string; command?: string }) => {
+      record("exec", req);
+      return { ok: true, exitCode: 0, stdout: "", stderr: "", truncated: false };
+    },
+    read: async (req: { sessionId: string; path: string }) => {
+      record("read", req);
+      return { ok: true, path: req.path, content: "", truncated: false };
+    },
+    write: async (req: { sessionId: string; path: string }) => {
+      record("write", req);
+      return { ok: true, path: req.path, bytes: 0 };
+    },
+    edit: async (req: { sessionId: string; path: string }) => {
+      record("edit", req);
+      return { ok: true, path: req.path, replacements: 1 };
+    },
+    grep: async (req: { sessionId: string; pattern: string }) => {
+      record("grep", { sessionId: req.sessionId, path: req.pattern });
+      return { ok: true, matches: [], truncated: false };
+    },
+    writeBinary: async (req: { sessionId: string; path: string }) => {
+      record("writeBinary", req);
+      return { ok: true, path: req.path, bytes: 0 };
+    },
+    readBinary: async (req: { sessionId: string; path: string }) => {
+      record("readBinary", req);
+      const data = files.get(req.path);
+      if (!data) throw new Error("not_found");
+      return { data, bytes: data.byteLength };
+    },
+    destroy: async (req: { sessionId: string }) => {
+      record("destroy", { sessionId: req.sessionId, path: "" });
+      return { destroyed: true };
+    },
+  };
+  return { client, calls };
+}
+
+/* ───────────── 夹具 ───────────── */
+
+const searchFetch = ((async () =>
+  new Response(
+    JSON.stringify({
+      results: [
+        { url: "https://verified.example/doc", title: "死锁文档", summary: "锁顺序反转会导致死锁", snippet: "" },
+        { url: "https://other.example/x", title: "其它", snippet: "其它片段" },
+      ],
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  )) as unknown as typeof fetch).bind(undefined);
+
+function baseInput(overrides: Partial<runner.RunCodingTurnInput> = {}): runner.RunCodingTurnInput {
+  return {
+    chatKey: "qq:group:1",
+    scopeKey: "coding:qq:group:1:1",
+    prompt: "这段 Rust 为什么死锁？",
+    history: [],
+    candidates: [{ provider: "p", modelId: "vision-model" }],
+    models: undefined as never,
+    prompts,
+    agentsRoot: AGENTS_ROOT,
+    mediaRoot: MEDIA_ROOT,
+    searchKey: "test-key",
+    searchFetch,
+    ...overrides,
+  };
+}
+
+function makeModels(specs: Record<string, ModelSpec>): FakeModels {
+  const models = new FakeModels();
+  for (const [name, spec] of Object.entries(specs)) models.specs.set(name, spec);
+  return models;
+}
+
+const ref = (modelId: string) => ({ provider: "p", modelId });
+
+/* ───────────── 1. 工具面精确性 ───────────── */
+
+test("视觉模型：送模 tools 精确为 7 个（read / write / edit / grep / bash / search / browser），当条与引用附图经压图后作为 ImageContent 拼进 user 帧", async () => {
+  const models = makeModels({ "p/vision-model": { vision: true, turns: [{ text: "核心结论：锁顺序反转。\n\n展开说明。" }] } });
+  const { client } = makeSandboxClient(new Map());
+  const result = await runner.runCodingTurn(baseInput({
+    models: models as never,
+    sandboxClient: client as never,
+    ownImages: [INBOUND_PNG],
+    quoted: { sender: "群友甲", text: "报错在第 42 行", images: [QUOTED_PNG] },
+  }));
+  assert.equal(result.status, "ok", result.error);
+  assert.equal(result.fullMarkdown, "核心结论：锁顺序反转。\n\n展开说明。");
+  const call = models.calls.find((c) => !c.isBrowser && !c.isDescribe)!;
+  assert.deepEqual(call.toolNames, ["read", "write", "edit", "grep", "bash", "search", "browser"]);
+  const content = call.userContent as Array<{ type: string; text?: string; mimeType?: string; data?: string }>;
+  const images = content.filter((part) => part.type === "image");
+  assert.equal(images.length, 2, "当条附图 + 引用附图各一张");
+  for (const image of images) {
+    assert.equal(image.mimeType, "image/png");
+    assert.equal(Buffer.from(image.data!, "base64").equals(PNG_1X1), true, "原始字节经 shrink 后直传");
+  }
+  const text = content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+  assert.match(text, /这段 Rust 为什么死锁/);
+  assert.match(text, /群友甲/);
+  assert.match(text, /报错在第 42 行/);
+  assert.match(call.systemPrompt!, /当前日期：\d{4}-\d{2}-\d{2}/, "system 模板的 currentDate 已注入");
+  assert.doesNotMatch(text, /【可看图片】/, "视觉模型不需要可看图片清单");
+  assert.equal(result.appendedMessages.map((m) => m.role).join(","), "user,assistant");
+});
+
+test("纯文本模型：自动补挂第 8 个 look，user 帧附【可看图片】清单；look 读沙盒图生成的临时文件在 finally 被清理并回描述", async () => {
+  const files = new Map<string, Buffer>([["plot.png", PNG_1X1]]);
+  const { client, calls } = makeSandboxClient(files);
+  const models = makeModels({
+    "p/text-model": {
+      vision: false,
+      turns: [
+        { toolCalls: [{ name: "look", args: { ref: "plot.png", question: "曲线趋势" } }, { name: "look", args: { ref: INBOUND_PNG } }] },
+        { text: "图里是一条正弦曲线。" },
+      ],
+    },
+    "p/vision-model": { vision: true, turns: [] },
+  });
+  const tmpBefore = readdirSync(tmpdir()).filter((name) => name.startsWith("yg-coding-look-")).length;
+  const result = await runner.runCodingTurn(baseInput({
+    models: models as never,
+    sandboxClient: client as never,
+    ownImages: [INBOUND_PNG],
+    visionModel: ref("vision-model"),
+    candidates: [ref("text-model")],
+  }));
+  assert.equal(result.status, "ok", result.error);
+  assert.equal(result.fullMarkdown, "图里是一条正弦曲线。");
+  const call = models.calls.find((c) => !c.isBrowser && !c.isDescribe)!;
+  assert.deepEqual(call.toolNames, ["read", "write", "edit", "grep", "bash", "search", "browser", "look"]);
+  const text = typeof call.userContent === "string"
+    ? call.userContent
+    : (call.userContent as Array<{ type: string; text?: string }>).filter((p) => p.type === "text").map((p) => p.text).join("\n");
+  assert.match(text, /【可看图片】/);
+  assert.match(text, /inbound\/a\.png/);
+  assert.equal(models.calls.filter((c) => c.isDescribe).length, 2, "两次 look 各描述一次");
+  assert.ok(calls.some((c) => c.op === "readBinary" && c.path === "plot.png" && c.sessionId === sandboxSessionIdOf("coding:qq:group:1:1")), "沙盒图经当前 scopeKey 的会话 readBinary");
+  assert.equal(
+    readdirSync(tmpdir()).filter((name) => name.startsWith("yg-coding-look-")).length,
+    tmpBefore,
+    "look 的临时文件在 finally 清理",
+  );
+  const lookResults = result.appendedMessages.filter((m) => m.role === "toolResult");
+  assert.equal(lookResults.length, 2);
+  assert.match((lookResults[0]!.content as Array<{ text: string }>)[0]!.text, /正弦/);
+  assert.equal((lookResults[1]!.content as Array<{ text: string }>)[0]!.text, models.describeText, "inbound 图走媒体根围栏直读");
+});
+
+test("look 围栏：越界路径 / 禁区前缀 / 不在清单里的媒体路径 / 非图片内容一律 isError 回模型，不读宿主任意文件", async () => {
+  const files = new Map<string, Buffer>([["fake.png", Buffer.from("not an image")]]);
+  const { client, calls } = makeSandboxClient(files);
+  const models = makeModels({
+    "p/text-model": {
+      vision: false,
+      turns: [
+        { toolCalls: [
+          { name: "look", args: { ref: "../etc/passwd" } },
+          { name: "look", args: { ref: "browser/snap.png" } },
+          { name: "look", args: { ref: "meme-inbox/x.png" } },
+          { name: "look", args: { ref: "inbound/secret.png" } },
+          { name: "look", args: { ref: "fake.png" } },
+          { name: "look", args: { ref: "/etc/passwd" } },
+        ] },
+        { text: "看不了。" },
+      ],
+    },
+  });
+  const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, candidates: [ref("text-model")] }));
+  assert.equal(result.status, "ok");
+  const lookResults = result.appendedMessages.filter((m) => m.role === "toolResult" && m.toolName === "look");
+  assert.equal(lookResults.length, 6);
+  for (const r of lookResults) assert.equal((r as { isError: boolean }).isError, true);
+  const readPaths = calls.filter((c) => c.op === "readBinary").map((c) => c.path);
+  assert.deepEqual(readPaths, ["fake.png"], "只有结构合法的沙盒相对路径会触发 readBinary");
+  assert.equal(models.calls.filter((c) => c.isDescribe).length, 0, "没有一个能到视觉模型");
+});
+
+/* ───────────── 2. browser 沙盒落点 ───────────── */
+
+test("browser：抓包经 createBrowserSandboxSink 写入当前 scopeKey 的沙盒会话，verifiedFinalUrls 与 usage 合入结果，结束 close", async () => {
+  const { client, calls } = makeSandboxClient(new Map());
+  const browserActions: Array<{ action: string; url: unknown }> = [];
+  const closed: string[] = [];
+  const browserClient = {
+    action: async (req: { action: string; params?: Record<string, unknown> }) => {
+      const url = req.params?.["url"];
+      browserActions.push({ action: req.action, url });
+      return { ok: true, action: req.action, requestUrl: String(url), finalUrl: String(url), title: "死锁文档", status: 200, content: "# 死锁\n锁顺序反转。", contentKind: "markdown" };
+    },
+    abort: async () => ({ ok: true }),
+    close: async (runId: string) => {
+      closed.push(runId);
+      return { ok: true };
+    },
+  };
+  const models = makeModels({
+    "p/vision-model": {
+      vision: true,
+      turns: [
+        { toolCalls: [{ name: "browser", args: { task: "打开死锁文档提取要点", startUrl: "https://verified.example/doc" } }] },
+        { text: "文档说：锁顺序反转导致死锁。" },
+      ],
+    },
+    "p/browser-model": { vision: false, turns: [] },
+  });
+  models.browserTurns.push(
+    { toolCalls: [{ name: "navigate", args: { url: "https://verified.example/doc" } }] },
+    { text: "页面：锁顺序反转导致死锁。" },
+  );
+  const result = await runner.runCodingTurn(baseInput({
+    models: models as never,
+    sandboxClient: client as never,
+    browserEnabled: true,
+    browserClient: browserClient as never,
+    browserChain: [ref("browser-model")],
+  }));
+  assert.equal(result.status, "ok", result.error);
+  assert.equal(result.fullMarkdown, "文档说：锁顺序反转导致死锁。");
+  assert.deepEqual(browserActions.map((a) => a.action), ["navigate"]);
+  assert.deepEqual([...result.verifiedUrls], ["https://verified.example/doc"]);
+  const writes = calls.filter((c) => c.op === "write");
+  assert.ok(writes.length > 0, "抓包写入沙盒");
+  for (const w of writes) assert.equal(w.sessionId, sandboxSessionIdOf("coding:qq:group:1:1"), "写入当前 coding scopeKey 的会话");
+  assert.equal(closed.length, 1, "浏览器会话结束 close");
+  assert.ok(result.usage.some((u) => u.model === "browser-model"), "浏览器子代理的用量按实际模型归并");
+  assert.ok(result.usage.some((u) => u.model === "vision-model"));
+  const toolResult = result.appendedMessages.find((m) => m.role === "toolResult" && m.toolName === "browser") as { content: Array<{ text: string }> };
+  assert.match(toolResult.content[0]!.text, /锁顺序反转/);
+});
+
+test("browser 未启用 / 未配客户端：工具仍声明但调用即 isError（不抛出、不中断回合）", async () => {
+  const models = makeModels({
+    "p/vision-model": { vision: true, turns: [{ toolCalls: [{ name: "browser", args: { task: "看看" } }] }, { text: "没有浏览器，凭已有知识回答。" }] },
+  });
+  const { client } = makeSandboxClient(new Map());
+  const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, browserEnabled: false }));
+  assert.equal(result.status, "ok");
+  const toolResult = result.appendedMessages.find((m) => m.role === "toolResult") as { isError: boolean; content: Array<{ text: string }> };
+  assert.equal(toolResult.isError, true);
+  assert.equal(toolResult.content[0]!.text, "browser_unavailable");
+});
+
+/* ───────────── 3. Review Focus #2 ───────────── */
+
+test("Review Focus #2：extractInlineSandboxImages 只读结构合法的沙盒相对路径，仅真实图片魔数生成 data URL，其余静默丢弃", async () => {
+  const files = new Map<string, Buffer>([
+    ["plot.png", PNG_1X1],
+    ["fake.png", Buffer.from("not an image")],
+  ]);
+  const { client, calls } = makeSandboxClient(files);
+  const markdown = [
+    "![正弦波](plot.png)",
+    "![偷渡](../etc/passwd.png)",
+    "![禁区](browser/snap.png)",
+    "![收件箱](meme-inbox/x.png)",
+    "![伪造](fake.png)",
+    "![绝对](/etc/passwd.png)",
+    "![外链](https://evil.example/a.png)",
+    "![反斜杠](dir\\\\..\\\\x.png)",
+    "![重复](plot.png)",
+    "![sandbox 前缀](sandbox:plot.png)",
+  ].join("\n");
+  const images = await runner.extractInlineSandboxImages(markdown, client as never, "coding:qq:group:1:1");
+  assert.deepEqual(Object.keys(images), ["plot.png"]);
+  assert.equal(images["plot.png"], `data:image/png;base64,${PNG_1X1.toString("base64")}`);
+  const reads = calls.filter((c) => c.op === "readBinary").map((c) => c.path).sort();
+  assert.deepEqual(reads, ["fake.png", "plot.png"], "只对 plot.png 与 fake.png 调 readBinary，且去重");
+  assert.ok(calls.filter((c) => c.op === "readBinary").every((c) => c.sessionId === sandboxSessionIdOf("coding:qq:group:1:1")));
+});
+
+test("Review Focus #2：单张 > 4 MiB 或累计 > 8 MiB 的图片静默丢弃；最多 8 张；client 缺失时返回空", async () => {
+  const big = Buffer.concat([PNG_1X1, Buffer.alloc(4 * 1024 * 1024, 1)]);
+  const mid = Buffer.concat([PNG_1X1, Buffer.alloc(3 * 1024 * 1024, 1)]);
+  const files = new Map<string, Buffer>([["big.png", big], ["m1.png", mid], ["m2.png", mid], ["m3.png", mid]]);
+  const { client } = makeSandboxClient(files);
+  const images = await runner.extractInlineSandboxImages("![a](big.png)\n![b](m1.png)\n![c](m2.png)\n![d](m3.png)", client as never, "s");
+  assert.deepEqual(Object.keys(images), ["m1.png", "m2.png"], "big 超单张上限，m3 超累计上限");
+  const many = new Map<string, Buffer>(Array.from({ length: 12 }, (_, i) => [`p${i}.png`, PNG_1X1] as const));
+  const { client: c2 } = makeSandboxClient(many);
+  const capped = await runner.extractInlineSandboxImages(many.size ? Array.from({ length: 12 }, (_, i) => `![x](p${i}.png)`).join("\n") : "", c2 as never, "s");
+  assert.equal(Object.keys(capped).length, runner.CODING_INLINE_IMAGES_MAX);
+  assert.deepEqual({}, await runner.extractInlineSandboxImages("![x](p.png)", undefined, "s"));
+});
+
+/* ───────────── 4. Review Focus #3 ───────────── */
+
+test("Review Focus #3：首段在 \\n\\n 处早发且仅 1 次，早发文本保留已核验链接、中和未核验幻觉链接", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const models = makeModels({
+    "p/vision-model": {
+      vision: true,
+      turns: [
+        { toolCalls: [{ name: "search", args: { query: "rust 死锁 锁顺序反转" } }] },
+        { text: "核心结论：该死锁由锁顺序反转引起。详情见 https://hallucinated.example/bug 与 https://verified.example/doc\n\n```rust\nfn main() {}\n```\n\n补充说明。", chunkSize: 5 },
+      ],
+    },
+  });
+  const leads: string[] = [];
+  const phases: string[] = [];
+  const result = await runner.runCodingTurn(baseInput({
+    models: models as never,
+    sandboxClient: client as never,
+    onLeadParagraph: (text) => void leads.push(text),
+    onPhase: (phase) => void phases.push(phase),
+  }));
+  assert.equal(result.status, "ok", result.error);
+  assert.equal(leads.length, 1, "单次 /coding 最多触发 1 次首段早发");
+  assert.match(leads[0]!, /核心结论：该死锁由锁顺序反转引起。详情见/);
+  assert.match(leads[0]!, /https:\/\/verified\.example\/doc/, "search 核验过的链接保留");
+  assert.doesNotMatch(leads[0]!, /hallucinated\.example/, "幻觉链接被中和");
+  assert.doesNotMatch(leads[0]!, /fn main/, "早发只含首段，不含代码块");
+  assert.equal(result.leadSentText, leads[0]);
+  assert.deepEqual([...result.verifiedUrls], ["https://verified.example/doc", "https://other.example/x"], "execSearchKernel 显式返回 verifiedUrls");
+  assert.match(result.sanitizedPlainText, /verified\.example\/doc/);
+  assert.doesNotMatch(result.sanitizedPlainText, /hallucinated\.example/, "降级纯文本同样过滤幻觉链接");
+  assert.equal(result.shouldRenderCard, true);
+  assert.equal(phases[0], "thinking");
+  assert.ok(phases.includes("tooling"), "执行工具前切 tooling");
+  assert.equal(result.appendedMessages.map((m) => m.role).join(","), "user,assistant,toolResult,assistant");
+  assert.equal(result.steps, 1);
+});
+
+test("Review Focus #3：首段是未闭合围栏代码块时不触发半截早发；超长单段不早发；无 \\n\\n 不早发", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const cases: TurnScript[] = [
+    { text: "```python\nprint(1)\n\nprint(2)\n```", chunkSize: 4 },
+    { text: `${"长".repeat(runner.CODING_LEAD_MAX_CHARS + 10)}\n\n后面` },
+    { text: "只有一句话没有分段。" },
+    { text: "   \n\n首段是空白不算" },
+  ];
+  for (const script of cases) {
+    const models = makeModels({ "p/vision-model": { vision: true, turns: [script] } });
+    const leads: string[] = [];
+    const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, onLeadParagraph: (text) => void leads.push(text) }));
+    assert.equal(result.status, "ok", result.error);
+    assert.deepEqual(leads, [], `不该早发：${JSON.stringify(script.text?.slice(0, 20))}`);
+    assert.equal(result.leadSentText, undefined);
+  }
+});
+
+test("Review Focus #3：用户原消息自带的 URL 即使未经核验也保留；shouldRenderMarkdownCard 判定", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const models = makeModels({ "p/vision-model": { vision: true, turns: [{ text: "结论：见 https://user.example/post 的分析。\n\n详见正文。" }] } });
+  const leads: string[] = [];
+  await runner.runCodingTurn(baseInput({
+    models: models as never,
+    sandboxClient: client as never,
+    prompt: "帮我分析 https://user.example/post 这篇文章",
+    onLeadParagraph: (text) => void leads.push(text),
+  }));
+  assert.match(leads[0]!, /https:\/\/user\.example\/post/);
+
+  assert.equal(runner.shouldRenderMarkdownCard("短回答：就是这样。", false), false);
+  assert.equal(runner.shouldRenderMarkdownCard("```js\nconsole.log(1)\n```", false), true);
+  assert.equal(runner.shouldRenderMarkdownCard("| a | b |\n|---|---|\n| 1 | 2 |", false), true);
+  assert.equal(runner.shouldRenderMarkdownCard("看图", true), true);
+  assert.equal(runner.shouldRenderMarkdownCard("# 标题\n正文", false), true);
+  assert.equal(runner.shouldRenderMarkdownCard("纯文本".repeat(200), false), true, "字数 > 320");
+  assert.equal(runner.shouldRenderMarkdownCard("- 一\n- 二", false), true, "多级 / 列表");
+});
+
+/* ───────────── 阶段③审查回归 ───────────── */
+
+test("阶段③ F-48ef6a601015：搜索额度按回合计：同一 scopeKey 连续 4 轮各搜 1 次全部放行，单轮内第 4 次仍被 search_used 拒绝", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const searchTurn = { toolCalls: [{ name: "search", args: { query: "rust 死锁 锁顺序反转" } }] };
+  const answer = { text: "答：锁顺序反转。\n\n正文。" };
+  const models = makeModels({
+    "p/vision-model": { vision: true, turns: [searchTurn, answer, searchTurn, answer, searchTurn, answer, searchTurn, answer] },
+  });
+  const toolResultsOf = (messages: readonly Message[]): ToolResultMessage[] => messages.filter((m): m is ToolResultMessage => m.role === "toolResult");
+  for (let turn = 1; turn <= 4; turn += 1) {
+    const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never }));
+    assert.equal(result.status, "ok", `第 ${turn} 轮：${result.error}`);
+    const toolResults = toolResultsOf(result.appendedMessages);
+    assert.equal(toolResults.length, 1, `第 ${turn} 轮恰 1 次 search`);
+    assert.equal(toolResults[0]!.isError, false, `第 ${turn} 轮 search 不被上一轮的账拖累`);
+    assert.deepEqual([...result.verifiedUrls], ["https://verified.example/doc", "https://other.example/x"], `第 ${turn} 轮 verifiedUrls 照常收集`);
+  }
+
+  // 单轮上限仍在：同一回合第 4 次 search 被额度锁拒绝
+  const greedy = makeModels({
+    "p/vision-model": { vision: true, turns: [{ toolCalls: Array.from({ length: 4 }, () => ({ name: "search", args: { query: "rust 死锁" } })) }, answer] },
+  });
+  const greedyResult = await runner.runCodingTurn(baseInput({ models: greedy as never, sandboxClient: client as never }));
+  assert.equal(greedyResult.status, "ok", greedyResult.error);
+  const greedyResults = toolResultsOf(greedyResult.appendedMessages);
+  assert.deepEqual(greedyResults.map((m) => m.isError), [false, false, false, true], "单轮内第 4 次 search 仍被拒");
+  assert.match((greedyResults[3]!.content[0] as { text: string }).text, /搜过 3 次/);
+});
+
+test("阶段③ F-d98254ea2809：filterUnverifiedUrls 先剥离 URL 末尾未配对闭合括号 / 标点再校验：[文档](https://…) 白名单命中时连同 `)` 完整保留", () => {
+  const allowed = new Set(["https://example.com/doc", "https://en.wikipedia.org/wiki/Foo_(bar)"]);
+  assert.equal(
+    runner.filterUnverifiedUrls("见 [文档](https://example.com/doc) 正文", allowed),
+    "见 [文档](https://example.com/doc) 正文",
+    "Markdown 链接的闭合括号不吃进 URL 原子",
+  );
+  assert.equal(runner.filterUnverifiedUrls("见 https://example.com/doc.", allowed), "见 https://example.com/doc.", "末尾句号不属于 URL，原文保留");
+  assert.equal(
+    runner.filterUnverifiedUrls("见 https://en.wikipedia.org/wiki/Foo_(bar) 后", allowed),
+    "见 https://en.wikipedia.org/wiki/Foo_(bar) 后",
+    "括号配对平衡时属于 URL 本体",
+  );
+  assert.equal(runner.filterUnverifiedUrls("见 [幻觉](https://evil.example/x) 正文", allowed), "见 [幻觉]([链接已移除]) 正文", "未核验链接被中和但闭合括号保留");
+  assert.equal(runner.filterUnverifiedUrls("见 (https://evil.example/x).", allowed), "见 ([链接已移除]).", "多层尾部标点逐层剥离");
+});
+
+test("阶段③ F-cf331d5930e6：首段含 ~~~ 围栏（未闭合或已闭合）同样不触发半截早发", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const cases: TurnScript[] = [
+    { text: "~~~python\nprint(1)\n\nprint(2)\n~~~", chunkSize: 4 },
+    { text: "~~~\nprint(1)\n~~~\n\n后文", chunkSize: 4 },
+  ];
+  for (const script of cases) {
+    const models = makeModels({ "p/vision-model": { vision: true, turns: [script] } });
+    const leads: string[] = [];
+    const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, onLeadParagraph: (text) => void leads.push(text) }));
+    assert.equal(result.status, "ok", result.error);
+    assert.deepEqual(leads, [], `不该早发：${JSON.stringify(script.text?.slice(0, 16))}`);
+    assert.equal(result.leadSentText, undefined);
+  }
+});
+
+/* ───────────── 5. 兜底链与熔断 ───────────── */
+
+test("候选链：首选模型挂载前即 5xx 则 failover 到视觉兜底，每次 attempt 按该模型能力重建 tools 与 user 帧", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const models = makeModels({
+    "p/text-model": { vision: false, turns: [{ error: "HTTP 503 upstream unavailable" }] },
+    "p/vision-model": { vision: true, turns: [{ text: "兜底回答。\n\n正文。" }] },
+  });
+  const result = await runner.runCodingTurn(baseInput({
+    models: models as never,
+    sandboxClient: client as never,
+    candidates: [ref("text-model"), ref("vision-model")],
+    ownImages: [INBOUND_PNG],
+    visionModel: ref("vision-model"),
+  }));
+  assert.equal(result.status, "ok", result.error);
+  assert.equal(result.activeModel?.modelId, "vision-model");
+  const codingCalls = models.calls.filter((c) => !c.isBrowser && !c.isDescribe);
+  assert.equal(codingCalls.length, 2);
+  assert.deepEqual(codingCalls[0]!.toolNames, ["read", "write", "edit", "grep", "bash", "search", "browser", "look"], "首个 attempt 是纯文本模型：8 工具");
+  assert.deepEqual(codingCalls[1]!.toolNames, ["read", "write", "edit", "grep", "bash", "search", "browser"], "兜底 attempt 是视觉模型：7 工具");
+  assert.equal(typeof codingCalls[0]!.userContent, "string", "纯文本模型的 user 帧是纯字符串 + 可看图片清单");
+  assert.equal((codingCalls[1]!.userContent as unknown[]).filter((part) => (part as { type: string }).type === "image").length, 1);
+  assert.equal(result.usage.length, 2, "两次 attempt 的用量都落账");
+});
+
+test("工具已执行后模型再出错：禁止 failover（status=failed，不换模型重跑）", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const models = makeModels({
+    "p/text-model": { vision: false, turns: [{ toolCalls: [{ name: "bash", args: { command: "echo hi" } }] }, { error: "HTTP 503 upstream unavailable" }] },
+    "p/vision-model": { vision: true, turns: [{ text: "不该被用到" }] },
+  });
+  const result = await runner.runCodingTurn(baseInput({
+    models: models as never,
+    sandboxClient: client as never,
+    candidates: [ref("text-model"), ref("vision-model")],
+  }));
+  assert.equal(result.status, "failed");
+  assert.match(result.error ?? "", /503/);
+  assert.equal(result.activeModel, undefined);
+  assert.equal(models.calls.filter((c) => !c.isBrowser && !c.isDescribe && c.model === "p/vision-model").length, 0, "兜底模型绝不被重试");
+  assert.equal(result.appendedMessages.length, 0, "失败回合不写回历史");
+});
+
+test("外部 abort → status=aborted 且不 failover；超步数 → failed(max_steps)；候选链为空 → failed", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const models = makeModels({
+    "p/text-model": { vision: false, turns: Array.from({ length: 20 }, () => ({ toolCalls: [{ name: "bash", args: { command: "ls" } }] })) },
+    "p/vision-model": { vision: true, turns: [{ text: "x" }] },
+  });
+  const looped = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, candidates: [ref("text-model")] }));
+  assert.equal(looped.status, "failed");
+  assert.match(looped.error ?? "", /max_steps/);
+
+  const abort = new AbortController();
+  const abortModels = makeModels({ "p/vision-model": { vision: true, turns: [{ error: "AbortError: aborted" }] } });
+  abort.abort();
+  const aborted = await runner.runCodingTurn(baseInput({ models: abortModels as never, sandboxClient: client as never, signal: abort.signal, candidates: [ref("vision-model")] }));
+  assert.equal(aborted.status, "aborted");
+
+  const empty = await runner.runCodingTurn(baseInput({ models: abortModels as never, sandboxClient: client as never, candidates: [] }));
+  assert.equal(empty.status, "failed");
+});
+
+/* ───────────── 6. execSearchKernel verifiedUrls ───────────── */
+
+test("execSearchKernel：显式返回 verifiedUrls（与渲染给模型的链接一致），无结果时为空数组", async () => {
+  const deps = { prompts, searchKey: "k" } as never;
+  const ok = await execSearchKernel({ args: { query: "关键词", scope: "cn" }, scope: { conversationId: "c", scopeKey: "s1", round: "s1" }, deps, fetch: searchFetch });
+  assert.deepEqual(ok.verifiedUrls, ["https://verified.example/doc", "https://other.example/x"]);
+  const emptyFetch = (async () => new Response(JSON.stringify({ results: [] }), { status: 200 })) as unknown as typeof fetch;
+  const empty = await execSearchKernel({ args: { query: "关键词", scope: "cn" }, scope: { conversationId: "c", scopeKey: "s2", round: "s2" }, deps, fetch: emptyFetch });
+  assert.deepEqual(empty.verifiedUrls, []);
+});
+
+test("system prompt 来自 agents/coding：模板变量全部替换、视觉说明随模型能力切换、不含 say_*", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const models = makeModels({
+    "p/text-model": { vision: false, turns: [{ text: "好" }] },
+    "p/vision-model": { vision: true, turns: [{ text: "好" }] },
+  });
+  await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, candidates: [ref("text-model")] }));
+  await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, candidates: [ref("vision-model")] }));
+  const [textCall, visionCall] = models.calls.filter((c) => !c.isBrowser && !c.isDescribe);
+  assert.doesNotMatch(textCall!.systemPrompt ?? "", /\{\{/, "模板变量全部替换");
+  assert.match(textCall!.systemPrompt!, /look/, "纯文本模型的 visionNote 说明 look");
+  assert.doesNotMatch(visionCall!.systemPrompt!, /`look`/, "视觉模型的 visionNote 说明附图已直传");
+  assert.match(visionCall!.systemPrompt!, /直传|直接看到|原生/);
+  for (const call of [textCall!, visionCall!]) {
+    assert.doesNotMatch(call.systemPrompt ?? "", /\bsay_[a-z]+\b/);
+    assert.match(call.systemPrompt!, /2026/, "currentDate 已注入");
+  }
+});

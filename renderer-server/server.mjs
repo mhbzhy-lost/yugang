@@ -6,6 +6,8 @@
  *     但**不拒绝启动**——`GET /health` 照常监听并回报 `authConfigured`，避免 `restart: unless-stopped` 崩溃循环；
  *   • `POST /render/qq-messages`：Bearer token **常量时间比较**，body ≤ 12 MiB，payload 强校验后渲染，
  *     返回 `image/png`；超 8000px 截断附 `X-Yugang-Truncated: 1`；
+ *   • `POST /render/markdown`（`/coding` 直通助手的 Markdown 代码卡片）：与 `/render/qq-messages` **共用**同一套 Bearer 鉴权、
+ *     body ≤ 12 MiB 与同一个单飞有界队列，渲染宽 680 / 封顶 10000（`markdown-template.mjs`），超 10000px 同样附截断头；
  *   • 单飞 + 最大排队 4（在途 1 + 排队满时第 6 个请求得 429）；客户端中途断开：排队中即出队跳过、运行中立即 abort 在途 Chromium，
  *     唤醒后绝不拉起渲染空跑；
  *   • 渲染错误 → 503（不泄露内部错误正文），超时 → 504；
@@ -16,7 +18,38 @@
 import { createServer as createHttpServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { renderQqMessagesHtml, validateRenderPayload, isPayloadError } from "./template.mjs";
+import {
+  renderMarkdownCardHtml,
+  validateMarkdownPayload,
+  isPayloadError as isMarkdownPayloadError,
+  MARKDOWN_RENDER_WIDTH_CSS,
+  MARKDOWN_MAX_RENDER_HEIGHT,
+} from "./markdown-template.mjs";
 import { renderHtmlToPngViaCdp, RENDER_WIDTH_CSS, MAX_RENDER_HEIGHT, sweepStaleUserDataDirs } from "./cdp.mjs";
+
+export const RENDER_QQ_MESSAGES_PATH = "/render/qq-messages";
+export const RENDER_MARKDOWN_PATH = "/render/markdown";
+
+/**
+ * 渲染路由表：每个路由声明自己的 payload 校验器、模板与视口参数（宽 / 封顶高），鉴权、body 上限与单飞队列则全路由共用。
+ * 新增渲染入口只需在此登记一行，不得再在请求处理器里手写路由分支。
+ */
+export const RENDER_ROUTES = Object.freeze({
+  [RENDER_QQ_MESSAGES_PATH]: Object.freeze({
+    validate: validateRenderPayload,
+    render: renderQqMessagesHtml,
+    isPayloadError: (err) => isPayloadError(err),
+    width: RENDER_WIDTH_CSS,
+    maxHeight: MAX_RENDER_HEIGHT,
+  }),
+  [RENDER_MARKDOWN_PATH]: Object.freeze({
+    validate: validateMarkdownPayload,
+    render: renderMarkdownCardHtml,
+    isPayloadError: (err) => isMarkdownPayloadError(err) || isPayloadError(err),
+    width: MARKDOWN_RENDER_WIDTH_CSS,
+    maxHeight: MARKDOWN_MAX_RENDER_HEIGHT,
+  }),
+});
 
 export const DEFAULT_MAX_BODY_BYTES = 12 * 1024 * 1024;
 export const DEFAULT_MAX_QUEUE = 4;
@@ -111,7 +144,12 @@ export function createRendererServer(opts = {}) {
   const renderHtmlToPng =
     opts.renderHtmlToPng ??
     (async (html, renderOpts) => {
-      const r = await renderHtmlToPngViaCdp(html, { signal: renderOpts.signal, maxTimeoutMs: renderOpts.maxTimeoutMs });
+      const r = await renderHtmlToPngViaCdp(html, {
+        width: renderOpts.width,
+        maxHeight: renderOpts.maxHeight,
+        signal: renderOpts.signal,
+        maxTimeoutMs: renderOpts.maxTimeoutMs,
+      });
       return { png: r.png, truncated: r.truncated, height: r.height };
     });
 
@@ -167,7 +205,8 @@ export function createRendererServer(opts = {}) {
         sendJson(res, 200, { ok: true, engine: "chromium-cdp", authConfigured: Boolean(token) });
         return;
       }
-      if (url.pathname !== "/render/qq-messages" || req.method !== "POST") {
+      const route = Object.prototype.hasOwnProperty.call(RENDER_ROUTES, url.pathname) ? RENDER_ROUTES[url.pathname] : undefined;
+      if (!route || req.method !== "POST") {
         sendJson(res, 404, { error: "not found" });
         return;
       }
@@ -188,14 +227,14 @@ export function createRendererServer(opts = {}) {
       }
       let payload;
       try {
-        payload = validateRenderPayload(JSON.parse(body.toString("utf8")));
+        payload = route.validate(JSON.parse(body.toString("utf8")));
       } catch (err) {
-        sendJson(res, 400, { error: isPayloadError(err) ? err.message : "invalid payload" });
+        sendJson(res, 400, { error: route.isPayloadError(err) ? err.message : "invalid payload" });
         return;
       }
-      const html = renderQqMessagesHtml(payload);
+      const html = route.render(payload);
 
-      // 单飞 + 有界排队：队列满立即 429；否则入队等待前一个渲染完成
+      // 单飞 + 有界排队（全路由共用同一个队列）：队列满立即 429；否则入队等待前一个渲染完成
       const slot = acquireSlot();
       if (slot === null) {
         sendJson(res, 429, { error: "renderer busy" });
@@ -228,8 +267,8 @@ export function createRendererServer(opts = {}) {
       timer = setTimeout(() => controller.abort(), renderTimeoutMs);
       try {
         const result = await renderHtmlToPng(html, {
-          width: RENDER_WIDTH_CSS,
-          maxHeight: MAX_RENDER_HEIGHT,
+          width: route.width,
+          maxHeight: route.maxHeight,
           signal: controller.signal,
           maxTimeoutMs: renderTimeoutMs,
         });
@@ -291,4 +330,4 @@ if (isMain) {
   });
 }
 
-export { RENDER_WIDTH_CSS, MAX_RENDER_HEIGHT };
+export { RENDER_WIDTH_CSS, MAX_RENDER_HEIGHT, MARKDOWN_RENDER_WIDTH_CSS, MARKDOWN_MAX_RENDER_HEIGHT };

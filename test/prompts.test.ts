@@ -18,6 +18,7 @@ import { auditAgents, auditPrompts, loadAgentBundle, loadPrompts, parseDrawModel
 import type { PersonaBook, PromptSet } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
+import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
@@ -32,7 +33,7 @@ const PROMPTS = join(ROOT, "prompt");
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const ctx = BACKGROUND_CONTEXT;
 
-/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）：10 个子目录，审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）：9 个子目录，审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "local-draw/system.md",
@@ -56,11 +57,18 @@ const AGENT_FILES = [
   "eh/tools.json",
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
+  "coding/system.md",
+  "coding/tools.json",
 ];
-/** agents/ 下的全部子 Agent 目录（Spec §2：本地画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、Clean 多轮表情包管理；代码助理 repo 与独立沙盒 sandbox 已于 2026-12-21 删除）。 */
+/** agents/ 下的全部子 Agent 目录（Spec §2：本地画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、Clean 多轮表情包管理、`/coding` 直通助手；代码助理 repo 与独立沙盒 sandbox 已于 2026-12-21 删除）。 */
 const AGENT_DIRS = [
-  "browser", "draw", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "research",
+  "browser", "coding", "draw", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "research",
 ];
+
+/** `/coding` 直通命令的全部机械回执键（prompt/messages.md 唯一来源，src/ 不得硬编码）。 */
+const CODING_MESSAGE_KEYS = [
+  "coding_disabled", "coding_usage_hint", "coding_in_flight", "coding_cooldown", "coding_reset_done", "coding_failed", "coding_empty",
+] as const;
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
 const MIGRATED_PROMPT_FILES = [
@@ -204,7 +212,7 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
   const agents = auditAgents(AGENTS_ROOT);
   assert.deepEqual(agents.map((f) => f.file).sort(), [...AGENT_FILES].sort());
   for (const file of agents) assert.ok(file.bytes > 0, `${file.file} 是空的`);
-  // agents/ 下只允许这 8 个子目录（每个异步子代理一个，Spec §2）；多出的目录必须同步登记进 AGENT_FILES
+  // agents/ 下只允许这 9 个子目录（每个异步子代理一个，Spec §2）；多出的目录必须同步登记进 AGENT_FILES
   const dirs = readdirSync(AGENTS_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   assert.deepEqual(dirs, AGENT_DIRS);
   const prompts = auditPrompts(PROMPTS).map((f) => f.file);
@@ -226,6 +234,41 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
     assert.equal(existsSync(join(PROMPTS, file)), false, `prompt/${file} 应已迁出到 agents/`);
     assert.equal(prompts.includes(file), false, `auditPrompts 仍包含已迁出的 ${file}`);
   }
+});
+
+test("agents/coding 极简提示词包：loadAgentBundle 装配 search / browser / look 三个非基座工具，system.md 模板变量齐全且不含主鱼 say_* 与旧 sandbox_* 工具名；messages.md 含全部 7 个 coding_* 回执", () => {
+  const bundle = loadAgentBundle(AGENTS_ROOT, "coding");
+  assert.deepEqual(bundle.tools.map((tool) => tool.name), ["search", "browser", "look"], "五件套由 createBaseSandboxTools 单一真源注入，tools.json 只声明 3 个非基座工具");
+  for (const tool of bundle.tools) {
+    assert.equal((tool.parameters as { type?: string }).type, "object", `${tool.name} 的 parameters 必须是 JSON Schema 对象`);
+    assert.ok(tool.description.length > 0);
+  }
+  assert.ok(!bundle.tools.some((tool) => BASE_SANDBOX_TOOL_NAMES.includes(tool.name as never)), "tools.json 不得重复抄写五件套");
+
+  const system = readFileSync(join(AGENTS_ROOT, "coding", "system.md"), "utf8");
+  const vars = [...new Set([...system.matchAll(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi)].map((match) => match[1]))].sort();
+  assert.deepEqual(vars, ["currentDate", "modelLabel", "visionNote"], "模板变量恰好三个");
+  assert.doesNotMatch(system, /\bsay_[a-z]+\b/, "不得出现主鱼出口工具名");
+  assert.doesNotMatch(system, /\b(?:dispatch_[a-z_]+|sandbox_[a-z]+|tool_search|tool_catalog)\b/, "不得出现旧沙盒 / 派单工具名");
+  assert.ok(system.trim().split("\n").length <= 40, `极简 system prompt（实际 ${system.trim().split("\n").length} 行）`);
+  assert.match(system, /!\[[^\]]*\]\(plot\.png\)/, "沙盒产图用相对路径写进 Markdown");
+  assert.match(system, /`search`/);
+  assert.match(system, /`browser`/);
+  // look 是纯文本模型动态补挂的第 8 工具：说明只在「## 视觉说明」节的 vision:look 块里，视觉模型送模时不会看到
+  const visionSection = system.slice(system.indexOf("## 视觉说明"));
+  assert.match(visionSection, /<!-- vision:native -->[\s\S]*<!-- \/vision:native -->/);
+  assert.match(visionSection, /<!-- vision:look -->[\s\S]*`look`[\s\S]*<!-- \/vision:look -->/);
+  assert.doesNotMatch(system.slice(0, system.indexOf("## 视觉说明")), /`look`/, "固定正文不含 look 说明");
+  assert.doesNotMatch(renderTemplate(system, { modelLabel: "M", currentDate: "2026-12-21", visionNote: "" }), /\{\{/, "全变量替换后不得残留占位符");
+
+  const prompts = loadPrompts(PROMPTS);
+  for (const key of CODING_MESSAGE_KEYS) {
+    assert.ok(prompts.messages[key], `messages.md 缺 ${key}`);
+  }
+  assert.match(prompts.messages["coding_cooldown"]!, /\{\{seconds\}\}/);
+  assert.match(prompts.messages["coding_failed"]!, /\{\{reason\}\}/);
+  assert.doesNotMatch(prompts.messages["coding_usage_hint"]!, /stop/, "不设 /coding stop，只支持 new / reset");
+  assert.match(prompts.messages["coding_usage_hint"]!, /new/);
 });
 
 test("底模专属指南 agents/draw-model-guides.md：已加载、key 全部是已登记底模，oneObsessionAnima_v30 要求纯 Danbooru tag 且禁自行加色彩光照", () => {

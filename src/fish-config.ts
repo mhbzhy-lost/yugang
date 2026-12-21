@@ -340,6 +340,38 @@ export const SCREENSHOT_DEFAULTS: ScreenshotConfig = Object.freeze<ScreenshotCon
   defaultTheme: "light",
 });
 
+/**
+ * `/coding` 直通助手热配置（2026-12-21）：`/coding` 机械命令（回答直通、不进主鱼上下文与长期记忆）。
+ * enabled 是总开关；cooldownSeconds 为非主人两次 `/coding` 之间的最短间隔（主人豁免）；
+ * idleResetMinutes 为会话闲置多久后自动开新帖（换新沙盒 scopeKey）；defaultTheme 为 Markdown 卡片缺省主题。
+ * 权限不在这里：主人任意会话可用，非主人仅 .env GROUPS 白名单 QQ 群可用。
+ * 单次会话硬超时与内嵌图上限是代码常量（CODING_TIMEOUT_MS / MARKDOWN_MAX_IMAGES）。
+ * 模型在 config/models.json 的 models.coding，凭据不在这里，块内出现凭据样键名整块拒绝。
+ */
+export interface CodingConfig {
+  /** 总开关：false 时 `/coding` 一律回未开启提示，热生效。 */
+  enabled: boolean;
+  /** 非主人两次 `/coding` 最短间隔秒数（整数 0–600，缺省 30；0 = 不限，主人豁免）。 */
+  cooldownSeconds: number;
+  /** 会话闲置多少分钟后自动开新帖并销毁旧沙盒（整数 5–240，缺省 30）。 */
+  idleResetMinutes: number;
+  /** Markdown 卡片缺省主题：light / dark（缺省 dark）。 */
+  defaultTheme: "light" | "dark";
+}
+
+export const CODING_COOLDOWN_MIN = 0;
+export const CODING_COOLDOWN_MAX = 600;
+export const CODING_IDLE_RESET_MIN = 5;
+export const CODING_IDLE_RESET_MAX = 240;
+export const CODING_THEMES = ["light", "dark"] as const;
+
+export const DEFAULT_CODING_CONFIG: CodingConfig = Object.freeze<CodingConfig>({
+  enabled: true,
+  cooldownSeconds: 30,
+  idleResetMinutes: 30,
+  defaultTheme: "dark",
+});
+
 export interface FishConfig {
   /** next 搭话开窗参数：closed/open 节拍、积压与背景上限、nudge 阈值。 */
   engage: EngageConfig;
@@ -401,6 +433,8 @@ export interface FishConfig {
   asr: AsrConfig;
   /** QQ 消息截图热配置：总开关、单张条数上限、同群冷却与缺省主题；渲染端点与令牌只读 .env。 */
   screenshot: ScreenshotConfig;
+  /** `/coding` 直通助手热配置：总开关、非主人冷却、闲置自动开新帖与卡片缺省主题；模型在 models.coding，凭据不在这里。 */
+  coding: CodingConfig;
   /** 隔离浏览器子代理总开关（2026-12-08 新增，热生效）：缺省 false；true 时允许 browser 工具调度 sidecar。 */
   browserEnabled: boolean;
   /** 浏览器子代理单次调用最大动作步数（1–30 的整数，缺省 12，热生效）。 */
@@ -1054,6 +1088,43 @@ export const checkScreenshotBlock: (raw: unknown) => FieldCheck<ScreenshotConfig
   scanCredentials: true,
 });
 
+function mergeCoding(override: Partial<CodingConfig>): CodingConfig {
+  return Object.freeze<CodingConfig>({
+    enabled: override.enabled ?? DEFAULT_CODING_CONFIG.enabled,
+    cooldownSeconds: override.cooldownSeconds ?? DEFAULT_CODING_CONFIG.cooldownSeconds,
+    idleResetMinutes: override.idleResetMinutes ?? DEFAULT_CODING_CONFIG.idleResetMinutes,
+    defaultTheme: override.defaultTheme ?? DEFAULT_CODING_CONFIG.defaultTheme,
+  });
+}
+
+/**
+ * coding 块（`/coding` 直通助手热配置）：enabled 布尔 strict，cooldownSeconds 整数 0–600，idleResetMinutes 整数 5–240
+ * （均为安全闸，小数视为非法回默认而非悄悄取整），defaultTheme 枚举 light / dark；未知键告警忽略，全部非法才整块拒绝。
+ * 模型与凭据不在这里（models.coding 读 config/models.json，key 读 config/auth.json），块内任何一层出现凭据样键名整块拒绝。
+ * 导出只为能单独测试；运行时消费方（config 工具 / parseFile）一律经 FISH_CONFIG_FIELDS 取用。
+ */
+export const checkCodingBlock: (raw: unknown) => FieldCheck<CodingConfig> = checkSoftObjectBlock<CodingConfig, CodingConfig>("coding", {
+  enabled: { schema: bool(), reason: "coding.enabled 必须是 true/false" },
+  cooldownSeconds: {
+    schema: int({ minimum: CODING_COOLDOWN_MIN, maximum: CODING_COOLDOWN_MAX }),
+    reason: `coding.cooldownSeconds 必须是 ${CODING_COOLDOWN_MIN}–${CODING_COOLDOWN_MAX} 的整数，已回默认`,
+    preprocess: coerceNumericInput,
+  },
+  idleResetMinutes: {
+    schema: int({ minimum: CODING_IDLE_RESET_MIN, maximum: CODING_IDLE_RESET_MAX }),
+    reason: `coding.idleResetMinutes 必须是 ${CODING_IDLE_RESET_MIN}–${CODING_IDLE_RESET_MAX} 的整数，已回默认`,
+    preprocess: coerceNumericInput,
+  },
+  defaultTheme: { schema: oneOf(CODING_THEMES), reason: "coding.defaultTheme 仅支持 light / dark，已回默认" },
+}, {
+  finalize: mergeCoding,
+  requireAtLeastOne: {
+    emptyReason: "coding 至少要有一个合法字段（enabled / cooldownSeconds / idleResetMinutes / defaultTheme）",
+    withProblemsPrefix: "coding 至少要有一个合法字段",
+  },
+  scanCredentials: true,
+});
+
 /**
  * 受控字段白名单（config 工具与 parseFile 的唯一来源）。
  * 逐字段的说明文案在 src/tools/config/TOOL.md 的字段表，两边必须同步改。
@@ -1086,6 +1157,8 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "asr", effect: "hot", check: checkAsrBlock },
   // screenshot：QQ 消息截图（/截图 与 screenshot_messages）总开关、单张条数、同群冷却与缺省主题，热生效
   { name: "screenshot", effect: "hot", check: checkScreenshotBlock },
+  // coding：/coding 直通助手总开关、非主人冷却、闲置自动开新帖与卡片缺省主题，热生效
+  { name: "coding", effect: "hot", check: checkCodingBlock },
   { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
   { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
   { name: "browserMaxPerRound", effect: "hot", check: integerCheck("browserMaxPerRound", 1, 5) },
@@ -1156,6 +1229,7 @@ const DEFAULTS: FishConfig = {
   slang: SLANG_DEFAULTS,
   asr: ASR_DEFAULTS,
   screenshot: SCREENSHOT_DEFAULTS,
+  coding: DEFAULT_CODING_CONFIG,
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,
@@ -1190,6 +1264,7 @@ export function loadFishConfig(options: { path?: string } = {}): ConfigLoadResul
     drawRemote: mergeDrawRemote(fromFile.drawRemote),
     slang: fromFile.slang ?? SLANG_DEFAULTS,
     screenshot: fromFile.screenshot ?? SCREENSHOT_DEFAULTS,
+    coding: fromFile.coding ?? DEFAULT_CODING_CONFIG,
   };
 
   // 旧 ammo.dailyBudget 回退（2026-11-04 模型输入计划 T3）：文件里没给新的 video.dailyBudget

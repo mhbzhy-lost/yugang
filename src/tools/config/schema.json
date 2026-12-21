@@ -39,11 +39,12 @@
           "eh",
           "sandbox",
           "repo",
+          "coding",
           "planner",
           "wan_image",
           "image"
         ],
-        "description": "models_switch / models_disable 必填，models_clear / models_fallbacks_clear 可选，models_fallbacks_set 必填：main 主对话 / vision 看图看视频 / vision_fallback 视觉兜底（旧写法，不支持兜底链）/ drawer 本地 draw 工具的云端画图专职模型 / browser 隔离浏览器子代理模型 / worker 通用子代理缺省模型 / news 独立新闻 Agent / research 调研与浏览 Agent / eh EH 专职 Agent / sandbox 沙盒工程师 Agent / repo 主人代码助理 Agent / planner 群聊发言策略裁判（可选轻量模型，不配时策略中间件自动降级 guide，绝不回退 main） / wan_image 百炼 Wan 图生视频通道（供 wan_gif，不支持兜底链）/ image 兼容保留的旧图片透传通道（不支持兜底链）。兜底链只支持 main / vision / drawer / browser / worker / news / research / eh / sandbox / repo / planner 这 11 个角色；同作用域的 vision_fallback 与 fallbacks.vision 互斥，不能同时配置"
+        "description": "models_switch / models_disable 必填，models_clear / models_fallbacks_clear 可选，models_fallbacks_set 必填：main 主对话 / vision 看图看视频 / vision_fallback 视觉兜底（旧写法，不支持兜底链）/ drawer 本地 draw 工具的云端画图专职模型 / browser 隔离浏览器子代理模型 / worker 通用子代理缺省模型 / news 独立新闻 Agent / research 调研与浏览 Agent / eh EH 专职 Agent / sandbox 沙盒工程师 Agent / repo 主人代码助理 Agent / coding /coding 直通助手（群聊编程问答，缺省回退 main）/ planner 群聊发言策略裁判（可选轻量模型，不配时策略中间件自动降级 guide，绝不回退 main） / wan_image 百炼 Wan 图生视频通道（供 wan_gif，不支持兜底链）/ image 兼容保留的旧图片透传通道（不支持兜底链）。兜底链只支持 main / vision / drawer / browser / worker / news / research / eh / sandbox / repo / coding / planner 这 12 个角色；同作用域的 vision_fallback 与 fallbacks.vision 互斥，不能同时配置"
       },
       "group": {
         "type": "string",

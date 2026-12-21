@@ -94,6 +94,17 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 每个工具的说明与参数 Schema 唯一来自它的四件套：`TOOL.md` frontmatter 摘要 + 正文指南、`schema.json`、可选 `messages.json`；
 唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
 
+## `/coding`：闸前直通的编程助手
+
+`/coding <问题>` 不走主鱼人格、不进主鱼上下文与长期记忆：路由器在非主人静默闸之前拦截（主人任意会话可用；非主人仅 `.env GROUPS` 白名单 QQ 群可用、受 `coding.cooldownSeconds` 冷却），
+同步剔除命令原文后交给独立运行器（`src/coding/`，system prompt 与工具 Schema 在 `agents/coding/`）：固定 7 工具 = 沙盒五件套 + `search` + `browser`
+（纯文本模型自动补挂 `look` 识图；视觉模型直接看图），推理固定 `reasoning: "low"`，单回合 ≤ 12 步 / 180 秒。
+流式输出时首个完整段落（1~3 句结论）会先以纯文本发出；完整回答若含代码块 / 表格 / 标题 / 列表 / 沙盒产图或超过 320 字，
+经 `yugang-renderer` 的 `POST /render/markdown` 渲成 680px 卡片图发出（未配 `RENDERER_URL` 时降级为保留换行的纯文本）。
+回答里 `![说明](plot.png)` 引用的沙盒产图会从当前会话沙盒读取、核验真实图片魔数后内嵌进卡片（最多 8 张）。
+同一会话多轮连续（闲置 30 分钟自动开新帖），`/coding new`（或 `/coding reset`）手动重置；出站纯文本里的链接只放行 `search` / `browser` 核验过的或你原消息自带的 URL。
+执行期间会依次给命令消息贴 托腮 → 闪电 → 茶 → OK（失败晕）表情作状态灯。
+
 ## 什么时候开口
 
 门外三道机械规则，零模型调用：
@@ -211,7 +222,8 @@ src/
   index.ts          只做注册：app.use / onFlush / onStart / onStop 与启动调用
   harness.ts        只做装配：.install(...) 链式调用，能力放 src/fish/
   app/              runtime.ts 懒取值依赖装配 + 中间件链（闸 / 窗口 / 私聊）+ 启动横幅
-  commands/         机械 / 指令路由器 createCommandHandler（draw / eval / memory / meta / admin）
+  commands/         机械 / 指令路由器 createCommandHandler（draw / screenshot / eh / avscan / coding / memory / meta / admin）
+  coding/           /coding 闸前直通运行器：runner.ts（7 工具推理循环 / 流式首段早发 / 产图内嵌）tools.ts session-store.ts messages.ts
   fish/             openFish()：storage + models + registry(persona + tools) + 每群一个 conversation
                     drain.ts（outbox 两阶段发送与自愈）compactor.ts（换页 + 记忆对账）memory-snapshot.ts
   compact.ts        换页：摊平对话 → 写备忘 → conversation.reset()
@@ -241,7 +253,7 @@ src/
                     （say_* 是唯一出口，也住这里；draw 内含 engine.ts 与 backends/<id>/ 插件后端）
   fish-config.ts   fish.config.json 受控字段白名单、校验与热加载
   paths.ts          全部运行时 / 配置路径的唯一派生点（REPO_ROOT / DATA_HOME / PROMPT_ROOT / AGENTS_ROOT）
-agents/            独立子 Agent（draw 云端画师 / local-draw 本地画图 / browser / engage-planner / 各 dispatch_* 子代理）的提示词 md 与工具 Schema json，经 AGENTS_ROOT 加载；draw-model-guides.md 为底模专属使用指南（`## <底模 key>` 一节一个底模，注入两个画图 Agent 的底模目录）
+agents/            独立子 Agent（draw 云端画师 / local-draw 本地画图 / browser / engage-planner / coding 直通助手 / 各 dispatch_* 子代理）的提示词 md 与工具 Schema json，经 AGENTS_ROOT 加载；draw-model-guides.md 为底模专属使用指南（`## <底模 key>` 一节一个底模，注入两个画图 Agent 的底模目录）
 prompt/            模型能看到的一切文字（见 prompt/README.md）
 scripts/           ops / ping / quota / creds / memory / memes / doctor 等 CLI，与 qq-restart.sh
 test/               node --test，全量单测不依赖网络和真实 key
@@ -293,6 +305,7 @@ config/auth.example.json   模板，说明格式                                
 | `vision` | `look` / `video` 的识图模型 | 与 `main` 完全相同 |
 | `vision_fallback` | 识图兜底：主视觉失败或被内容审核拒时用它再试一轮 | 无兜底（不隐式兜底） |
 | `drawer` | 云端画师子代理（`dispatch_draw` 派单的 `agents/draw/`，单层 Clean 多轮：前置 `tags` / `look` / `search` 后自己写 `layout_prompt` + `prompt` 双轨 10 键参数，含 `ref` 改图、角色卡 `characters` 与无卡角色 LoRA 兜底 `character` / `clothes` / `shoes`；旧二级云端规划器已退役），出图仍走本地 ComfyUI，`/draw` 机械命令不用它（走本地模型 `agents/local-draw/`）。写法同上：`"drawer": { "provider": "...", "model": "..." }`，改完需重启 | 与 `main` 完全相同 |
+| `coding` | `/coding` 闸前直通编程助手（`agents/coding/`，不经主鱼人格）：可选对话角色，支持 `models.fallbacks.coding` 与 `byGroup[g].coding`；视觉模型直收附图，纯文本模型自动补挂 `look` | 回落该会话 `main` + `fallbacks.main` |
 | `image` | 远程生图角色，**兼容保留**：自 2026-11-25 起运行时不再消费（画图模型改由 `fish.config.json` 的 `drawRemote` 选，见下） | 无影响 |
 
 远程生图（`draw_remote`）不在这里选模型：通道（gpt / wan / qwen / gemini）、各通道模型与总开关在 `fish.config.json` 的
@@ -342,7 +355,7 @@ npm run token             # 生成 OneBot token，同步到 .env 和 NapCat 配�
 
 其余行为参数不在 `.env` 里，在 `fish.config.json`（模板 `fish.config.example`，mtime 热加载；受控字段白名单在 `src/fish-config.ts`，字段语义在 `src/tools/config/TOOL.md`）：
 `engage` / `thinking` / `compact` / `memeCooldownMinutes` / `drawEnabled` / `drawBackend` / `drawRemote` / `slang` /
-`toolTimeoutSeconds` / `voices` / `video` / `news`。**旧的 `AMBIENT_CHANCE` / `COOLDOWN_MS` / `DAILY_QUOTA` / `QUIET_HOURS` / `KEYWORDS`
+`toolTimeoutSeconds` / `voices` / `video` / `news` / `coding`（`/coding` 直通助手：`enabled` 总开关、`cooldownSeconds` 非主人冷却 0–600 缺省 30、`idleResetMinutes` 闲置自动开新帖 5–240 缺省 30、`defaultTheme` 卡片主题缺省 dark）。**旧的 `AMBIENT_CHANCE` / `COOLDOWN_MS` / `DAILY_QUOTA` / `QUIET_HOURS` / `KEYWORDS`
 已经下线，写进 `.env` 也不会生效**（旧 `AMBIENT_MIN_INTERVAL_SECONDS` / `WATCH_AMBIENT_CHANCE` 也已删除；搭话频率改 `fish.config.json` 的 `engage.freeSeconds`）。**建议第一次先设 `GROUPS` 只放一个测试群。**
 
 外部两管线的行为参数（与 `src/tools/config/TOOL.md` 字段表同源；逐字段校验，非法值告警保留缺省，热生效）：

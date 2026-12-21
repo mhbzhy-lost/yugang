@@ -629,7 +629,8 @@ export function safeExportNameOf(raw: string): string | undefined {
 const EXPORT_DIR = "sandbox";
 
 /** path 结构校验：非空、相对、不含 `..`/`.` 分段、反斜杠、NUL，且以文件名结尾（真正的围栏在 sidecar）。 */
-function validateExportPath(raw: string): string {
+/** 沙盒相对路径的结构校验（导出 / 产物内嵌共用）：绝对路径、`..`、`.`、反斜杠、NUL、空段一律拒绝。 */
+export function validateExportPath(raw: string): string {
   const path = typeof raw === "string" ? raw.trim() : "";
   const segments = path.split("/").filter((segment) => segment.length > 0);
   if (

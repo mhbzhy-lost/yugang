@@ -64,19 +64,19 @@ export type ModelRole =
   | "planner"
   | "asr";
 
-/** 子代理细粒度对话角色（models.json 可选键；全部缺省回退 main，支持 fallbacks.* 与 byGroup[g].* 覆盖）。 */
-export type SubagentDialogueRole = "worker" | "news" | "research" | "eh" | "sandbox" | "repo";
+/** 子代理细粒度对话角色（models.json 可选键；全部缺省回退 main，支持 fallbacks.* 与 byGroup[g].* 覆盖）。coding 为 `/coding` 直通助手专用。 */
+export type SubagentDialogueRole = "worker" | "news" | "research" | "eh" | "sandbox" | "repo" | "coding";
 
-export const SUBAGENT_DIALOGUE_ROLE_IDS: readonly SubagentDialogueRole[] = Object.freeze(["worker", "news", "research", "eh", "sandbox", "repo"]);
+export const SUBAGENT_DIALOGUE_ROLE_IDS: readonly SubagentDialogueRole[] = Object.freeze(["worker", "news", "research", "eh", "sandbox", "repo", "coding"]);
 
-/** 子代理运行器可请求的模型角色：既有 drawer + 6 个新角色；main / browser 只作回落跳板不单独派发。 */
-export type SubagentModelRole = "worker" | "news" | "drawer" | "research" | "eh" | "sandbox" | "repo";
+/** 子代理运行器可请求的模型角色：既有 drawer + 7 个细粒度角色；main / browser 只作回落跳板不单独派发。 */
+export type SubagentModelRole = "worker" | "news" | "drawer" | "research" | "eh" | "sandbox" | "repo" | "coding";
 
-export const SUBAGENT_MODEL_ROLES: readonly SubagentModelRole[] = Object.freeze(["worker", "news", "drawer", "research", "eh", "sandbox", "repo"]);
+export const SUBAGENT_MODEL_ROLES: readonly SubagentModelRole[] = Object.freeze(["worker", "news", "drawer", "research", "eh", "sandbox", "repo", "coding"]);
 
 /**
  * Spec §3.1 缺省回落链（不含角色自身；自身模型在前，未配置时跳过直接下探，main 恒为终点）：
- *   news → 目标群 main；research → browser → worker → main；eh / sandbox / repo / worker / drawer → worker/main。
+ *   news / coding → 目标群 main；research → browser → worker → main；eh / sandbox / repo / worker / drawer → worker/main。
  */
 /** 缺省回落跳板角色：main / browser / worker 等对话角色，planner 绝不作跳板。 */
 type FallbackHopRole = Exclude<FallbackModelRole, "planner">;
@@ -91,6 +91,7 @@ export const SUBAGENT_ROLE_FALLBACK_CHAIN: Readonly<Record<SubagentModelRole, re
   eh: fallbackHops("worker", "main"),
   sandbox: fallbackHops("worker", "main"),
   repo: fallbackHops("worker", "main"),
+  coding: fallbackHops("main"),
 });
 
 export type FallbacksFile = Partial<Record<FallbackModelRole, RoleRef[]>>;
@@ -280,6 +281,8 @@ export interface FishModelsSelection {
   eh: FishModelConfig;
   sandbox: FishModelConfig;
   repo: FishModelConfig;
+  /** `/coding` 直通助手（models.coding，可选）：省略时与 main 完全相同。 */
+  coding: FishModelConfig;
   /** 群聊策略裁判（models.planner，可选）：省略或全局 null 时为 undefined，绝不走回退 main 的通用循环。 */
   planner?: FishModelConfig;
   /** 角色级有序兜底链（已按顺序去重并剔除与各自当前主角色相同的项）。 */
@@ -314,6 +317,7 @@ export interface GroupModelsOverride {
   eh?: FishModelConfig;
   sandbox?: FishModelConfig;
   repo?: FishModelConfig;
+  coding?: FishModelConfig;
   /** undefined = 未覆盖（回落全局）；null = 该群显式禁用裁判。 */
   planner?: FishModelConfig | null;
   /** undefined = 未覆盖（回落全局）；null 或 [] = 显式禁用该会话对应角色的兜底。 */
@@ -337,6 +341,7 @@ export interface ResolvedGroupModels {
   eh: FishModelConfig;
   sandbox: FishModelConfig;
   repo: FishModelConfig;
+  coding: FishModelConfig;
   /** 群聊策略裁判：会话覆盖命中优先，否则全局；两者皆缺席（含显式 null）即 undefined。 */
   planner?: FishModelConfig;
   fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]>;
@@ -461,7 +466,7 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
           ? drawer
           : shared("models.browser", browserRef);
 
-  // 子代理细粒度角色（worker / news / research / eh / sandbox / repo）：可选，缺省回退 main；
+  // 子代理细粒度角色（worker / news / research / eh / sandbox / repo / coding）：可选，缺省回退 main；
   // shared() 按 {provider, model} 复用同一对象，所以与 main / drawer / browser 同款的配置天然共享实例
   const subagentRoles = {} as Record<SubagentDialogueRole, FishModelConfig>;
   for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
@@ -873,6 +878,8 @@ export function resolveSubagentModelChain(resolved: ResolvedGroupModels, role: S
   for (const hop of [role, ...SUBAGENT_ROLE_FALLBACK_CHAIN[role]] as const) {
     // resolved.fallbacks.<hop> 是剔除自身后的显式兜底项，所以该跳自身模型要自己前置
     const own = resolved[hop];
+    // 旧形状的 resolved（缺该角色键）整跳跳过，不得把 undefined 顶进链
+    if (own === undefined) continue;
     // 未配置的中间跳（与 main 同一对象）整跳跳过；main 作为终点永远收尾
     if (hop !== "main" && own === resolved.main) continue;
     push(own);
