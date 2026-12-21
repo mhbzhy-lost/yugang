@@ -6,6 +6,8 @@
  *   ② /draw → 主人或 DRAW_GROUPS 白名单群放行（命中即同步剔除 recent，再取回执会话，防敏感描述泄入云端）；非白名单非主人 null；
  *   ②b /截图（别名 /screenshot）→ 仅 QQ 群聊：主人或 GROUPS 白名单群放行（同槽位同步剔除 recent）；
  *      私聊 / 微信 / 非白名单群静默 null；
+ *   ②c /eh → 主人或 EH_GROUPS 白名单群放行（同步剔除 recent，直调本地 EH 子代理，绕开主鱼审查）；
+ *      非白名单非主人静默 null；
  *   ③ 非主人其余一律静默 null（不剔除 recent）；
  *   ④ 先取回执落点会话（切换人格前定落点）；
  *   ⑤ 主人 /draw-direct；⑥ 主人 /meta；
@@ -41,6 +43,10 @@ import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
 import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, type AdminCommandDeps } from "./admin.ts";
 import { parseScreenshotCommand, runScreenshotCommand, screenshotCommandAllowed, type ScreenshotCooldown } from "./screenshot.ts";
+import { ehCommandAllowed, parseEhCommand, runEhCommand as defaultRunEhCommand, type EhCommandDeps, type EhCommandInput } from "./eh.ts";
+import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import type { EhHttpFetch } from "../tools/eh_browse/eh-http.ts";
+import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { ScreenshotConfig } from "../fish-config.ts";
 import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
@@ -87,6 +93,20 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps 
   groupNameOf?: (chatKey: string) => string | undefined;
   /** 测试注入：替换进程级默认冷却表。 */
   screenshotCooldown?: ScreenshotCooldown;
+  /** EH_GROUPS 白名单群号：非主人仅在这些群可用 /eh（缺省空集 = 仅主人可用）。 */
+  ehGroups?: ReadonlySet<string>;
+  /** 测试注入：替换默认 runEhCommand。 */
+  runEhCommand?: (input: EhCommandInput, deps: EhCommandDeps) => Promise<string>;
+  /** chatKey → eh 角色候选链。 */
+  ehChainOf?: (chatKey: string) => readonly SubagentModelRef[];
+  /** EH 浏览热开关。 */
+  browserEnabled?: () => boolean;
+  /** 运行器模型池与共享熔断器。 */
+  models?: SubagentModels;
+  modelCircuit?: ModelCircuitBreaker;
+  agentsRoot?: string;
+  ehFetch?: EhHttpFetch;
+  recordEhUsage?: (chatKey: string, entries: readonly SubagentUsageEntry[], label: string) => void;
 }
 
 /** /截图 白名单缺省值：未注入即任意 QQ 群（主人判定仍在 screenshotCommandAllowed 内）。 */
@@ -233,6 +253,30 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
           ...(deps.groupNameOf ? { groupNameOf: deps.groupNameOf } : {}),
           drainLoop: deps.drainLoop,
           ...(deps.screenshotCooldown ? { cooldown: deps.screenshotCooldown } : {}),
+        },
+      );
+    }
+
+    // ②c /eh 机械直通命令（主人或 EH_GROUPS 白名单群）：命中且放行时在 await conversationFor 前同步 scrub，
+    //   直调本地 EH 子代理经 outbox 直发，绕开云端主鱼审查；非白名单非主人静默 null（不 scrub、不入队）。
+    const ehCommand = parseEhCommand(msg.text);
+    if (ehCommand) {
+      if (!ehCommandAllowed(msg.userId, msg.groupId, deps.master, deps.ehGroups ?? EMPTY_GROUPS, platformOfChatKey(msg.chatKey))) return null;
+      deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+      const conv = await deps.conversationFor(msg.chatKey);
+      return (deps.runEhCommand ?? defaultRunEhCommand)(
+        { msg, conv, command: ehCommand, signal: deps.drawRemoteAbort().signal },
+        {
+          getFish: () => fish,
+          drainLoop: deps.drainLoop,
+          mediaRoot: deps.mediaRoot,
+          ...(deps.agentsRoot ? { agentsRoot: deps.agentsRoot } : {}),
+          ...(deps.browserEnabled ? { browserEnabled: deps.browserEnabled } : {}),
+          ...(deps.ehChainOf ? { ehChainOf: deps.ehChainOf } : {}),
+          ...(deps.models ? { models: deps.models } : {}),
+          ...(deps.modelCircuit ? { modelCircuit: deps.modelCircuit } : {}),
+          ...(deps.ehFetch ? { ehFetch: deps.ehFetch } : {}),
+          ...(deps.recordEhUsage ? { recordUsage: deps.recordEhUsage } : {}),
         },
       );
     }
