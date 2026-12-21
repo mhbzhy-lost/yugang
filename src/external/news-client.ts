@@ -893,11 +893,14 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
       const hits = kept.filter((item) => query.keywords.some((word) => item.matchText.includes(word)));
       const hitSet = new Set(hits);
       const fallback = kept.filter((item) => !hitSet.has(item));
-      // 命中层与兜底层各自去重后跨源轮转，再拼接、施加高权重直通源占比闸并截 perTopicInput
-      const items = [
+      // 命中层与兜底层各自去重后跨源轮转，拼接后再做一次全局去重（F-fed91115ecb0 / F-377adb99abcc）：
+      // 层内去重管不住跨层——同 url+title 的条目一条简介命中关键词进 hits、另一条不命中进 fallback（或同源不同简介），
+      // 会跨层各占 1 个名额白白挤掉 perTopicInput 里的其余唯一候选；全局去重保留 hits 优先顺序，
+      // 再施加高权重直通源占比闸并截 perTopicInput
+      const items = dedupeByKey([
         ...interleaveBySource(dedupeByKey(hits), query.sources),
         ...interleaveBySource(dedupeByKey(fallback), query.sources),
-      ];
+      ]);
       return { topic: query.name, items: applyPriorityCap(items, query.prioritySources, cap) };
     });
   }

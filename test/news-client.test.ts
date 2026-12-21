@@ -349,3 +349,42 @@ test("多普通源命中词按源轮转（interleaveBySource）：高频源不�
     ["36kr AI 快讯 1", "极客公园 AI 观察 1", "36kr 融资消息", "极客公园 出行周报"],
   );
 });
+
+// ===== 跨层全局去重（F-fed91115ecb0 / F-377adb99abcc）=====
+
+test("跨源同 url+title 只留 1 条：一条简介命中关键词进 hits、另一条不命中进 fallback，拼接后不得跨层重复占位挤掉其余唯一候选", async () => {
+  const dup: StubItem = { title: "开源大模型推理引擎发布", url: "https://example.com/dup", desc: "AI 推理提速三倍" };
+  const client = dailyhotStub({
+    // 36kr 版简介含「AI」→ 命中层
+    "/36kr": [dup, { title: "36kr AI 快讯 1", url: "https://www.36kr.com/p/3001" }],
+    // 极客公园版同 url+title 但无简介、标题不含关键词 → 兜底层
+    "/geekpark": [{ title: dup.title, url: dup.url }, { title: "极客公园 周报", url: "https://www.geekpark.com/news/3002" }],
+  });
+  const [feed] = await client.collectForTopics([{ ...AI_QUERY, sources: ["36kr", "geekpark"], keywords: ["AI"] }], { perTopicInput: 3 });
+  assert.deepEqual(
+    feed!.items.map((item) => item.title),
+    ["开源大模型推理引擎发布", "36kr AI 快讯 1", "极客公园 周报"],
+    "同一 url+title 跨 hits / fallback 只占 1 个名额，perTopicInput 其余名额留给唯一候选",
+  );
+  // 保留的是命中层那条（带简介的 36kr 版），兜底层的同键条目被丢弃
+  assert.equal(feed!.items[0]!.source, "36kr");
+  assert.equal(feed!.items[0]!.summary, "AI 推理提速三倍");
+});
+
+test("同源同 url+title 不同简介跨层只留 1 条：命中层与兜底层各自去重后仍需在拼接序列上全局去重", async () => {
+  const client = dailyhotStub({
+    "/36kr": [
+      { title: "开源大模型推理引擎发布", url: "https://example.com/dup", desc: "AI 推理提速三倍" }, // 命中层
+      { title: "开源大模型推理引擎发布", url: "https://example.com/dup", desc: "支持 Metal 与 CUDA 部署" }, // 兜底层
+      { title: "36kr AI 快讯 1", url: "https://www.36kr.com/p/3001" },
+      { title: "36kr 融资消息", url: "https://www.36kr.com/p/3002" },
+    ],
+  });
+  const [feed] = await client.collectForTopics([{ ...AI_QUERY, sources: ["36kr"], keywords: ["AI"] }], { perTopicInput: 3 });
+  assert.deepEqual(
+    feed!.items.map((item) => item.title),
+    ["开源大模型推理引擎发布", "36kr AI 快讯 1", "36kr 融资消息"],
+    "同源不同简介的同键条目跨层只占 1 个名额",
+  );
+  assert.equal(feed!.items[0]!.summary, "AI 推理提速三倍");
+});

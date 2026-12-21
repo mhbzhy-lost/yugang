@@ -85,7 +85,7 @@ import {
 import { createNewsPublisher } from "../src/external/news-runtime.ts";
 import { AGENTS_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
-import { NEWS_DEFAULTS } from "../src/news-config.ts";
+import { NEWS_DEFAULTS, NEWS_TOPIC_OUTPUT_MAX } from "../src/news-config.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { OutboxDoc } from "../src/store.ts";
 import { openFish } from "../src/harness.ts";
@@ -1208,4 +1208,46 @@ test("候选行格式：来源 · 日期（+08:00）· 标题 — 简介，URL �
   );
   assert.equal(newsDateLabelOf({ title: "x", url: "https://e.com/", source: "honkai", publishedAt: "not-a-date" }), "日期未知");
   assert.equal(NEWS_SANDBOX_PER_TOPIC_INPUT, 60);
+});
+
+// ───────────────────────── 提交 Schema 上限对齐 NEWS_TOPIC_OUTPUT_MAX（F-9200d6acc0b1） ─────────────────────────
+
+/** AI 6 条 + 科技数码 1 条：覆盖 maxOutput 6 的板块交满 6 条。 */
+const SIX_FEEDS: NewsTopicFeed[] = [
+  {
+    topic: "AI",
+    items: Array.from({ length: 6 }, (_, i) => ({
+      title: `虚构 AI 条目 ${i + 1}`,
+      url: `https://example.com/six-${i + 1}`,
+      source: "60s",
+      publishedAt: "2026-12-15T00:00:00Z",
+    })),
+  },
+  {
+    topic: "科技数码",
+    items: [{ title: "虚构手机发布", url: "https://example.com/gadget-1", source: "ithome", publishedAt: "2026-12-15T00:02:00Z" }],
+  },
+];
+
+/** 取 submit_news_digest 参数 Schema 里 sections[].items.maxItems（模型实际看到的逐板块条数上限）。 */
+function submitMaxItemsOf(tools: unknown): unknown {
+  const submit = (tools as Array<{ name: string; parameters?: unknown }>).find((tool) => tool.name === NEWS_AGENT_TOOL_NAME);
+  assert.ok(submit, "缺少 submit_news_digest 工具");
+  const parameters = submit.parameters as { properties?: { sections?: { items?: { properties?: { items?: { maxItems?: unknown } } } } } };
+  return parameters.properties?.sections?.items?.properties?.items?.maxItems;
+}
+
+test("submit_news_digest Schema 的 sections[].items.maxItems 对齐 NEWS_TOPIC_OUTPUT_MAX：maxOutput 6 的板块可顺利交稿 6 条", async () => {
+  // Schema 层：逐板块条数上限曾硬编码 5，而配置允许 maxOutput 1..NEWS_TOPIC_OUTPUT_MAX，模型看到的上限必须与配置上限一致
+  assert.ok(NEWS_TOPIC_OUTPUT_MAX >= 6, "夹具前提：NEWS_TOPIC_OUTPUT_MAX 允许 maxOutput 6");
+  assert.equal(submitMaxItemsOf(loadNewsAgentBundle().tools), NEWS_TOPIC_OUTPUT_MAX, "agents/news/tools.json 的 sections[].items.maxItems 须等于 NEWS_TOPIC_OUTPUT_MAX");
+
+  // 端到端：AI 板块配置 maxOutput 6，交 6 条一次通过（逐板块精确上限仍由 validateNewsDigest 按 topicLimits 校验）
+  const sixDigest = { sections: [sectionOf("AI", ["0", "1", "2", "3", "4", "5"]), sectionOf("科技数码", ["6"])], closing: "今天就聊到这" };
+  const { models, calls } = makeFakeModels([toolCall("c1", NEWS_AGENT_TOOL_NAME, sixDigest, usageOf(1, 1))]);
+  const result = await runNewsSubagent({ ...agentOptions(models), feeds: SIX_FEEDS, topicLimits: new Map([["AI", 6]]) });
+  assert.equal(result.ok, true, result.ok ? "" : result.reason);
+  assert.deepEqual(result.digest, sixDigest);
+  assert.equal(calls.length, 1, "6 条交稿无需自纠，首次即早退交付");
+  assert.equal(submitMaxItemsOf(calls[0]!.context.tools), NEWS_TOPIC_OUTPUT_MAX, "模型本轮实际看到的 Schema 上限同样对齐");
 });

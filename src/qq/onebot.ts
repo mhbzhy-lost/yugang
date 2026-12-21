@@ -219,6 +219,8 @@ export class OneBot {
   #pokeTimers = new Set<ReturnType<typeof setTimeout>>();
   /** 会话键 → 最近一次物理消息的发送时刻槽（等待前预占、失败回滚，内存态，重启归零，首条不等待）：配速按它排队。 */
   #lastSentAt = new Map<string, number>();
+  /** 会话键 → 在途整批（带 itemIntervalMs 的 #pacedSendBatch）的收尾 Promise：同会话的普通发送与后续整批一律等它结束（F-d4e9798d3993 / F-8b23d96a7110）。 */
+  readonly #activeBatches = new Map<string, Promise<void>>();
 
   #shouldDownloadMedia?: (frame: OneBotEvent) => boolean;
   /** 入站图片直链的 DNS 解析器（缺省 dns.promises.lookup）；解析结果逐个过公网 IP 校验。 */
@@ -956,6 +958,9 @@ export class OneBot {
    *  同时睡醒同时发出；本次发送失败则回滚预占，后续发送不必为它多等一个配速。
    *  与 sendGroup 条间的抖动延迟叠加：先抖动后配速等待，二者语义独立（抖动拟人、配速防刷屏）。 */
   async #pacedSend<T>(chatKey: string, send: () => Promise<T>): Promise<T> {
+    // 活跃批次互斥（F-d4e9798d3993）：该会话有整批播报在途时先等它收尾，必须置于配速早退分支之前——
+    // 否则 sendPacingSeconds = 0 时普通消息会绕过 #lastSentAt 直接插进板块之间；用循环而非单次 await 接住收尾瞬间排进来的下一批
+    while (this.#activeBatches.has(chatKey)) await this.#activeBatches.get(chatKey);
     const pacing = typeof this.#pacingSeconds === "function" ? this.#pacingSeconds() : this.#pacingSeconds;
     if (pacing === undefined || !Number.isFinite(pacing) || pacing <= 0) {
       const result = await send();
@@ -984,39 +989,51 @@ export class OneBot {
   }
 
   /** 整批原子排槽（新闻多板块播报）：带 itemIntervalMs 的一批文本一次性预占全批时间槽——首条仍守全局配速
- *  （slot_0 = max(now, prev + pacing)），其后每条按固定间隔落在 slot_0 + k × intervalMs（不被全局配速拉长、不叠抖动），
- *  并同步把 #lastSentAt 写成末槽：任何并发普通发送都排在整批之后，绝不插队进板块之间。
- *  中途失败：若无人后继预占，则把 #lastSentAt 回滚到上一成功槽（第 0 条失败回滚到 previous），再原样抛出（sendGroup 附 sentIds）。 */
+ *  （slot_0 = max(now, prev + pacing)），其后每条按固定间隔落在 slot_0 + k × intervalMs（不被全局配速拉长、不叠抖动）。
+ *  活跃批次互斥（F-d4e9798d3993 / F-8b23d96a7110）：本批在途期间把收尾 Promise 登记进 #activeBatches，同会话的普通发送
+ *  （#pacedSend，含配速 0 的早退分支）与后续整批一律等它结束，绝不插队进板块之间——不再靠「提前把 #lastSentAt 写成预估末槽」
+ *  挡并发：某条 RPC 超出预估末槽时那种挡法会让后继消息按过时的末槽醒来插队。
+ *  #lastSentAt 只在整批退出时按实际发送进度落定：全部发完写到整批真实完成时刻（慢 RPC 超出末槽时后继消息仍从真实完成
+ *  时刻起守全局配速）；中途失败回到最后一条实际发出的时刻（第 0 条失败即 previous），失败条不占槽；再原样抛出（sendGroup 附 sentIds）。 */
   async #pacedSendBatch<T>(chatKey: string, count: number, intervalMs: number, sendAt: (index: number) => Promise<T>): Promise<T[]> {
+    while (this.#activeBatches.has(chatKey)) await this.#activeBatches.get(chatKey);
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    // 登记必须紧随循环退出同步完成（中间不跨 await），否则别的等待者会趁隙插进板块之间
+    this.#activeBatches.set(chatKey, done);
     const pacing = typeof this.#pacingSeconds === "function" ? this.#pacingSeconds() : this.#pacingSeconds;
     const pacingMs = typeof pacing === "number" && Number.isFinite(pacing) && pacing > 0 ? pacing * 1000 : 0;
     const previous = this.#lastSentAt.get(chatKey);
     const now = Date.now();
     const slot0 = previous === undefined || pacingMs <= 0 ? now : Math.max(now, previous + pacingMs);
     const slots = Array.from({ length: count }, (_, k) => slot0 + k * intervalMs);
-    const lastSlot = slots[count - 1]!;
-    this.#lastSentAt.set(chatKey, lastSlot);
     const results: T[] = [];
-    for (let k = 0; k < count; k++) {
-      const wait = slots[k]! - Date.now();
-      if (wait > 0) await sleep(wait);
-      try {
+    // 最后一条实际发出（RPC 成功返回）的时刻：中途失败时 #lastSentAt 回到它；第 0 条就失败则仍是 previous
+    let lastSentAt = previous;
+    try {
+      for (let k = 0; k < count; k++) {
+        const wait = slots[k]! - Date.now();
+        if (wait > 0) await sleep(wait);
         results.push(await sendAt(k));
-      } catch (error) {
-        // 失败回滚：仅当没人在我之后又预占过（否则更晚的槽已在，我的空槽不影响配速，保留即可）
-        if (this.#lastSentAt.get(chatKey) === lastSlot) {
-          if (k === 0) {
-            if (previous === undefined) this.#lastSentAt.delete(chatKey);
-            else this.#lastSentAt.set(chatKey, previous);
-          } else {
-            this.#lastSentAt.set(chatKey, slots[k - 1]!);
-          }
-        }
-        throw error;
+        lastSentAt = Date.now();
+        this.#markSent(chatKey);
       }
-      this.#markSent(chatKey);
+      // 全部发完：从整批真实完成时刻起算全局配速（慢 RPC 时它晚于预估末槽）；只往后推，不覆盖可能更晚的预占
+      this.#lastSentAt.set(chatKey, Math.max(this.#lastSentAt.get(chatKey) ?? 0, Date.now()));
+      return results;
+    } catch (error) {
+      // 失败条不占槽：回到最后一条实际发出的时刻（一条都没发出就回到 previous / 不建键）
+      if (lastSentAt === undefined) this.#lastSentAt.delete(chatKey);
+      else this.#lastSentAt.set(chatKey, lastSentAt);
+      throw error;
+    } finally {
+      if (this.#activeBatches.get(chatKey) === done) {
+        this.#activeBatches.delete(chatKey);
+        resolveDone();
+      }
     }
-    return results;
   }
 
   #markSent(chatKey: string): void {
