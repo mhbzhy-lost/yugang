@@ -1,6 +1,0 @@
-{
-  "sandbox_edit_unavailable": "沙盒服务当前不可用，暂时不能编辑沙盒文件",
-  "sandbox_edit_path": "path 必须是沙盒工作区内的非空相对路径",
-  "sandbox_edit_args": "oldText 必须是非空字符串且 newText 必须是字符串",
-  "sandbox_edit_failed": "编辑沙盒文件失败"
-}

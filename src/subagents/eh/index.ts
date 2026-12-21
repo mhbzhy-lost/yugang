@@ -60,7 +60,7 @@ export interface EhQuotedContext {
   readonly text?: string;
   /** 从被引原文抽出的合法 EH 画廊 / 阅读页规范链接（去重保序，有上限）；只是候选，子代理仍须 eh_browse 核验，绝不进 verifiedUrls。 */
   readonly urls?: readonly string[];
-  /** 被引消息的附图（安全形状的 `inbound/*` 媒体根相对路径，有上限），供子代理需要时 sandbox_import。 */
+  /** 被引消息的附图（安全形状的 `inbound/*` 媒体根相对路径，有上限），供子代理需要时按原路径直接读取（透明同步进任务沙盒）。 */
   readonly images?: readonly string[];
   /** 被引的是不是鱼自己发的消息（入站解析按 self id 机械判定）。 */
   readonly fromSelf?: boolean;

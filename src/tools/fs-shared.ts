@@ -5,7 +5,7 @@
  *
  * 本文件只保留仍被 look / config / watch / meme_* / draw_remote / egress / subagents 复用的部分：
  *  - isBlockedRepoPath / fenceReadablePath：媒体与仓库读路径的敏感目录封禁与符号链接围栏（封禁基线不变）；
- *  - SAND_ROOT：鱼的草稿区 /tmp/yugang，sandbox_import 永久封禁的绝对根之一；
+ *  - SAND_ROOT：鱼的草稿区 /tmp/yugang，透明同步进沙盒时永久封禁的绝对根之一；
  *  - 主人身份闸：mastersOf / isTriggeredByMaster / assertTriggeredByMaster / isMasterPrivateConversation / hasAnyMasterConfigured。
  * 这里不暴露任何模型可调的工具。
  */

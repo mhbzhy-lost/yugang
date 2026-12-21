@@ -372,7 +372,7 @@ test("成功调用（显式套 installToolSurface 同款包装 wrapSurfaceTool�
   assert.match(outText, /index\.json/);
   assert.match(outText, /step-01\.txt/);
   assert.doesNotMatch(outText, /step-01-p1/, "≤ 15KB 的单文件不得带 -p1 后缀");
-  assert.match(outText, /sandbox_read|sandbox_grep|sandbox_exec/);
+  assert.match(outText, /grep \/ read \/ bash/, "深读提示必须指向五件套而非已裁撤的 sandbox_*");
   // 单轨抓包：回执不再有任何截屏提示
   assert.doesNotMatch(outText, /截屏|截图|\.png|say_media/);
 

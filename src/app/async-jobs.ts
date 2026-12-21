@@ -50,7 +50,7 @@ export type AsyncJobDelivery = "inject" | "none";
 
 export interface AsyncJobEnqueueInput {
   chatKey: string;
-  /** 任务类型（browser / draw / research / eh_browse / sandbox / repo / meme_ingest …），自由字符串，按 (chatKey, kind) 单飞。 */
+  /** 任务类型（browser / draw / research / eh_browse / meme_ingest …），自由字符串，按 (chatKey, kind) 单飞。 */
   kind: string;
   /** 任务简述（外部文本）：登记时即清洗截断，用于 [在途任务] 尾段、job_control 列表与回注帧。 */
   brief: string;

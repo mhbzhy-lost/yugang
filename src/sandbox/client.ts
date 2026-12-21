@@ -81,7 +81,7 @@ export interface CreateSandboxClientOptions {
 }
 
 const MAX_RESPONSE_TEXT_BYTES = 256 * 1024;
-/** 二进制传输 HTTP 超时：需低于宿主 sandbox_import / sandbox_export 的 60s 工具超时。 */
+/** 二进制传输 HTTP 超时：需低于宿主透明同步 / 成品提取所经工具（bash / say_media / look）的工具超时。 */
 const BINARY_HTTP_TIMEOUT_MS = 45_000;
 /** 二进制响应封顶：缺省 16 MiB + 1 MiB 余量；服务端 x-sandbox-bytes 声明更大时以声明值为准，但绝不超过策略硬上限 64 MiB + 余量。 */
 const DEFAULT_MAX_BINARY_BYTES = 17 * 1024 * 1024;

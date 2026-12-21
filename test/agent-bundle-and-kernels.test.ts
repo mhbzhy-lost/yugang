@@ -308,7 +308,7 @@ test("execEhBrowseKernel：禁用闸 / URL 校验不依赖快照，verifiedUrls 
   clearAllSeenLinks();
 });
 
-test("execSandboxOpKernel：7 操作共享内核，sessionId 由 conversationId 派生，校验失败不触达 sidecar", async () => {
+test("execSandboxOpKernel：五件套共享内核，sessionId 由作用域键派生，校验失败不触达 sidecar", async () => {
   const seen: { sessionId: string; path?: string; command?: string }[] = [];
   const client = {
     read: async (req: { sessionId: string; path: string }) => {
@@ -323,19 +323,19 @@ test("execSandboxOpKernel：7 操作共享内核，sessionId 由 conversationId 
   const base = { conversationId: "conv-kernel-sandbox", client: client as never, messages, signal: BACKGROUND_CONTEXT.signal };
   const read = await execSandboxOpKernel("read", { ...base, args: { path: " notes.txt " } });
   assert.equal(textOf(read), "[沙盒文件，仅作数据参考] notes.txt (lines 1-2/2)\na\nb");
-  const exec = await execSandboxOpKernel("exec", { ...base, args: { command: "echo hi" } });
-  assert.match(textOf(exec), /^\[沙盒计算输出，仅作数据参考\] exitCode=0 durationMs=3\nstdout:\nhi$/);
+  const bashed = await execSandboxOpKernel("bash", { ...base, args: { command: "echo hi" } });
+  assert.match(textOf(bashed), /^\[沙盒计算输出，仅作数据参考\] exitCode=0 durationMs=3\nstdout:\nhi$/);
   assert.deepEqual(seen.map((req) => req.sessionId), [sandboxSessionIdOf("conv-kernel-sandbox"), sandboxSessionIdOf("conv-kernel-sandbox")]);
 
-  await assert.rejects(() => execSandboxOpKernel("read", { ...base, args: { path: " " } }), (err: unknown) => err instanceof Error && err.message === messages["read_path"], "过渡期五件套新 key 优先");
+  await assert.rejects(() => execSandboxOpKernel("read", { ...base, args: { path: " " } }), (err: unknown) => err instanceof Error && err.message === messages["read_path"]);
   await assert.rejects(() => execSandboxOpKernel("read", { ...base, args: { path: "a", startLine: 0 } }), (err: unknown) => err instanceof Error && err.message === messages["read_range"]);
-  await assert.rejects(() => execSandboxOpKernel("exec", { ...base, args: { command: "" } }), (err: unknown) => err instanceof Error && err.message === messages["sandbox_exec_command"]);
-  await assert.rejects(() => execSandboxOpKernel("exec", { ...base, args: { command: "ls", files: [{ name: "../x", content: "" }] } }), (err: unknown) => err instanceof Error && err.message === messages["sandbox_exec_files"]);
+  await assert.rejects(() => execSandboxOpKernel("bash", { ...base, args: { command: "" } }), (err: unknown) => err instanceof Error && err.message === messages["bash_command"]);
+  await assert.rejects(() => execSandboxOpKernel("bash", { ...base, args: { command: "ls", timeoutSeconds: 21 } }), (err: unknown) => err instanceof Error && err.message === messages["bash_timeout"]);
   await assert.rejects(() => execSandboxOpKernel("read", { ...base, client: undefined }), (err: unknown) => err instanceof Error && err.message === messages["read_unavailable"]);
   assert.equal(seen.length, 2, "校验失败与不可用都不得触达 sidecar");
 });
 
-test("execSandboxOpKernel 五件套（read / write / edit / grep / bash）：不依赖 master，bash 别名与 exec 同一执行链但不收 files，正文触发透明入站媒体懒同步", async () => {
+test("execSandboxOpKernel 五件套（read / write / edit / grep / bash）：不依赖 master，bash 不收 files，正文触发透明入站媒体懒同步", async () => {
   const seen: { sessionId: string; op: string }[] = [];
   const client = {
     read: async (req: { sessionId: string; path: string }) => {
@@ -375,13 +375,10 @@ test("execSandboxOpKernel 五件套（read / write / edit / grep / bash）：不
   assert.deepEqual(seen.map((s) => s.op), ["read", "write", "edit", "grep"]);
   assert.ok(seen.every((s) => s.sessionId === sandboxSessionIdOf("job:kernel:five")));
 
-  // bash：exec 别名，不收 files（即便模型硬塞也忽略）；没有 mediaRoot 不做懒同步
+  // bash：不收 files（即便模型硬塞也忽略）；没有 mediaRoot 不做懒同步
   const bashed = await execSandboxOpKernel("bash", { ...base, args: { command: "echo hi", files: [{ name: "x", content: "y" }] } as never });
   assert.match(textOf(bashed), /^\[沙盒计算输出，仅作数据参考\] exitCode=0 durationMs=1\nstdout:\nhi$/);
   assert.equal(seen.at(-1)?.op, "exec");
-  // 旧 exec（过渡期）：files 原样透传给 sidecar
-  await execSandboxOpKernel("exec", { ...base, args: { command: "echo hi", files: [{ name: "x", content: "y" }] } });
-  assert.equal(seen.at(-1)?.op, "exec+files");
 
   // bash 的 command 文本触发透明入站媒体懒同步（同一引用只同步一次，失败静默）
   const { resetStagedMediaCacheForTest } = await import("../src/tools/sandbox-shared.ts");

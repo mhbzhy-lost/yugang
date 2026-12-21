@@ -1,5 +1,0 @@
-{
-  "sandbox_grep_unavailable": "沙盒服务当前不可用，暂时不能检索沙盒文件",
-  "sandbox_grep_pattern": "pattern 长度必须在 1 到 200 字之间",
-  "sandbox_grep_failed": "检索沙盒文件失败"
-}

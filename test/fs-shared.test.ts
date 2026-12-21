@@ -1,7 +1,7 @@
 /**
  * fs-shared 共享层与五件套隔离工作区内核的安全围栏单测（2026-12-21 统一 Agent 沙盒基座）：
  *   • isBlockedRepoPath：凭据与备份按前缀 / 通配 / 小写折叠封禁（.env / .env.*、config/auth.json*、config/*.bak*）——
- *     封禁基线不变，仍是媒体读路径（look / draw_remote / egress）与 sandbox_import 的唯一事实源；
+ *     封禁基线不变，仍是媒体读路径（look / draw_remote / egress）与沙盒透明同步的唯一事实源；
  *   • 旧宿主 read / write / grep / tree 内核（execRepoFsKernel）已整体退役：read / write / edit / grep / bash 五件套
  *     100% 经 HTTP 发往无网 sidecar，同一 Conversation 共享同一 sessionId、不同 Conversation 隔离，宿主零磁盘读写。
  */
@@ -164,7 +164,7 @@ test("五件套内核：同一 Conversation 共享同一 sessionId、不同 Conv
   for (const name of BASE_SANDBOX_TOOL_NAMES) {
     await assert.rejects(
       () => execSandboxOpKernel(name, { args: { path: "a", content: "a", oldText: "a", newText: "b", pattern: "a", command: "ls" }, conversationId: convA, client: undefined, messages } as never),
-      /沙盒服务当前不可用/,
+      /隔离工作区当前不可用/,
     );
   }
   assert.equal(calls.length, 6, "校验失败与 unavailable 都不触达 sidecar");

@@ -177,7 +177,7 @@ export interface FishOptions {
   onSlangLookupGap?: ToolPackageDeps["onSlangLookupGap"];
   /** search 成功返回非空结果后的通用只读观察回调（异常隔离）。 */
   onSearchSuccess?: ToolPackageDeps["onSearchSuccess"];
-  /** 独立无网受限沙盒 sidecar 服务地址（SANDBOX_URL）；缺省时 sandbox_* 执行期报 unavailable。 */
+  /** 独立无网受限沙盒 sidecar 服务地址（SANDBOX_URL）；缺省时五件套 read / write / edit / grep / bash 执行期报 unavailable。 */
   sandboxUrl?: string;
   /** 测试注入用：替代默认 HTTP SandboxClient。 */
   sandboxClient?: ToolPackageDeps["sandboxClient"];
@@ -231,7 +231,6 @@ export interface FishOptions {
   onDrawJobSettled?: ToolPackageDeps["onDrawJobSettled"];
   onResearchJobSettled?: ToolPackageDeps["onResearchJobSettled"];
   onEhJobSettled?: ToolPackageDeps["onEhJobSettled"];
-  onSandboxJobSettled?: ToolPackageDeps["onSandboxJobSettled"];
   onMemeIngestJobSettled?: ToolPackageDeps["onMemeIngestJobSettled"];
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。
    *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（极简出站摘要，单条截断 120 字），宿主只记摘要不再计数。 */

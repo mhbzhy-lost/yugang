@@ -347,7 +347,7 @@ export function validateVoice(rawPath: string, limits: EgressLimits): Rejection 
 
 /** 可发文件的后缀白名单：压缩包 / 漫画包 / 归档 / 文档 / 数据（可执行、脚本、安装包与媒体一律不在此列）。 */
 export const FILE_EXT = new Set([".zip", ".cbz", ".tar", ".gz", ".tgz", ".txt", ".md", ".json", ".csv", ".pdf"]);
-/** 媒体根内只进不出的禁区（相对首段）：浏览器截屏与待收表情包目录，与 sandbox_import 的硬封禁同口径。 */
+/** 媒体根内只进不出的禁区（相对首段）：浏览器截屏与待收表情包目录，与沙盒透明同步 / 成品提取的硬封禁同口径。 */
 const FILE_FORBIDDEN_DIRS: ReadonlySet<string> = new Set(["browser", "meme-inbox"]);
 
 /** `full` 是否落在 `root` 下的禁区首段内（root 之外一律 false，交给越界判定）；小写折叠——macOS / OrbStack 默认大小写不敏感，`BROWSER/x` 与 `browser/x` 是同一个文件。 */

@@ -214,8 +214,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       },
       toolTimeoutSeconds: fishConfig().config.toolTimeoutSeconds,
       // 单次工具超时覆盖（秒）：只列主鱼工具面真实注册的工具（按 tool.name 匹配，经 installToolSurface 的 wrapSurfaceTool 生效）；
-      // draw / qwen_draw / wan_gif / browser / eh_browse / sandbox_import / sandbox_export 已下沉为子代理内核，主鱼面不再经
-      // withToolTimeout 包装它们（也没有任何测试开关能把它们挂回主鱼面），不得在此保留死条目。
+      // draw / qwen_draw / wan_gif / browser / eh_browse 已下沉为子代理内核，主鱼面不再经 withToolTimeout 包装它们
+      // （也没有任何测试开关能把它们挂回主鱼面），不得在此保留死条目。
       // say_voice：TTS 合成慢；video：卡片取材 / 下载；screenshot_messages：取材预取（≤8s）+ 渲染（≤20s）+ 余量 = 45s（缺省不够一次慢渲染）
       toolTimeoutOverrides: {
         say_voice: 250,
@@ -290,7 +290,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       onDrawJobSettled: (event) => console.log(`[鱼缸] 画师后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onResearchJobSettled: (event) => console.log(`[鱼缸] 调研后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onEhJobSettled: (event) => console.log(`[鱼缸] EH后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
-      onSandboxJobSettled: (event) => console.log(`[鱼缸] 沙盒后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onMemeIngestJobSettled: (event) => console.log(`[鱼缸] 表情入库后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       modelCircuit,
       ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),

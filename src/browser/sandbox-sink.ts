@@ -4,7 +4,7 @@
  * 职责：
  * 1. 使用保留换行的 `sanitizeSandboxOutput` + 双遍 `redactSecrets` 清洗抓包文本（绝不用 200 字单行折叠的 `sanitizeExternalText`）；
  * 2. 剥离审计 URL 中的敏感 query/hash 参数与 userinfo 密码；
- * 3. 将每步抓包按 UTF-8 字节上限（默认 15KB，对齐 `sandbox_read` 单次 16K 限制）切分写入沙盒：
+ * 3. 将每步抓包按 UTF-8 字节上限（默认 15KB，对齐 `read` 单次 16K 限制）切分写入沙盒：
  *    - 清洗后 ≤15KB：单文件 `browser/<runId>/step-NN.md`（markdown）/ `step-NN.txt`（snapshot），无 `-p1` 后缀；
  *    - >15KB：按需切分 `step-NN-p1.<ext>`、`p2.<ext>`…，每片不超限且不劈开多字节字符；
  *    - 并写入 `browser/<runId>/index.json`（含每步实际文件 `chunks`）；

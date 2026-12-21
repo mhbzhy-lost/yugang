@@ -307,7 +307,7 @@ test("isBlockedRepoPath：对任意 root 都封 var/wechat（含归一化穿越�
     assert.equal(isBlockedRepoPath(root, join(root, "var", "wechat-other")), false, "只封 var/wechat 本身与子路径");
     assert.equal(isBlockedRepoPath(root, join(root, "src", "index.ts")), false);
     assert.equal(isBlockedRepoPath(root, root), false, "根自身不封");
-    // 旧宿主 read / write / grep / tree 已退役（五件套只经 sidecar）：封禁基线保留给媒体读路径与 sandbox_import
+    // 旧宿主 read / write / grep / tree 已退役（五件套只经 sidecar）：封禁基线保留给媒体读路径与沙盒透明同步
     assert.equal(isBlockedRepoPath(root, join(root, "var", "x", "..", "wechat")), true, "目录本身同样封");
   } finally {
     rm(root);

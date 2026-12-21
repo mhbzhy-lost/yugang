@@ -11,11 +11,8 @@
  *  - 纯内核 execSandboxOpKernel：参数校验（失败不触达 sidecar）→ 调 sidecar → 错误映射与回执渲染，不读 LiveDoc、不碰 api。
  *
  * 内核不读 LiveDoc、不碰 api：主鱼由各 create*Tool 传作用域键 / resolveSandboxClient(deps) 后薄调用；异步子代理
- * 传自己的作用域键与客户端直接复用，校验、错误映射、import 的宿主侧封禁（凭据 / 备份 / 伪文件系统 / 跨群 DATA_HOME /
- * 草稿区，词法 + realpath 双侧小写折叠硬封禁；非主人触发的来源只认媒体根内相对路径、绝对路径硬拒）与 export 的
- * 原子落盘只有这一份实现。
- *
- * 过渡期（Task 5 删除旧 sandbox_* 包前）：`"import"` / `"export"` / `"exec"` 旧分支与 `sandbox_*` 回执 key 兜底仍保留。
+ * 传自己的作用域键与客户端直接复用；透明同步的宿主侧封禁（凭据 / 备份 / 伪文件系统 / 跨群 DATA_HOME / 草稿区，
+ * 词法 + realpath 双侧小写折叠硬封禁；来源只认媒体根内相对路径、绝对路径硬拒）与成品提取的原子落盘只有这一份实现。
  *
  * 平铺 `.ts` 不构成工具包（manifest 扫描只认子目录，参照 `fs-shared.ts` / `say-shared.ts` / `kernel-scope.ts`）。
  */
@@ -27,11 +24,11 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 import { AUTH_PATH, BROWSER_MEDIA_ROOT, DATA_HOME, MEDIA_ROOT, REPO_ROOT } from "../paths.ts";
 import { createSandboxClient, SandboxClientError, type SandboxClient } from "../sandbox/client.ts";
 import type { KernelTextOutput } from "./kernel-scope.ts";
-import { isBlockedRepoPath, isTriggeredByMaster, SAND_ROOT, type MasterGateDeps } from "./fs-shared.ts";
+import { isBlockedRepoPath, SAND_ROOT } from "./fs-shared.ts";
 import type { RoundTrigger, ToolPackageDeps } from "./types.ts";
 
 /**
- * 宿主侧对 sandbox_import / sandbox_export 单文件大小的安全封顶（硬上限，防宿主 OOM）。
+ * 宿主侧对透明同步（入站）/ 成品提取（出站）单文件大小的安全封顶（硬上限，防宿主 OOM）。
  * 与 src/sandbox/policy.ts 的 maxWorkspaceBytes 硬上限 64 MiB 对齐：单文件上限的事实源是 sidecar 的
  * `limits.maxImportBytes`（缺省 16 MiB，可配到 64 MiB），宿主不再重复硬编码一个更小的值。
  */
@@ -141,7 +138,7 @@ export interface StageMediaOptions {
   readonly client: SandboxClient | undefined;
   readonly scopeKey: string;
   readonly mediaRoot: string;
-  /** 可能含媒体引用的文本（write 的 content / edit 的 newText / bash 的 command）。 */
+  /** 可能含媒体引用的文本（bash 的 command）。 */
   readonly texts?: readonly string[];
   /** 本轮附图（roundMediaRefsOf 围栏后的媒体根相对路径），与文本抽取结果合并。 */
   readonly extraRefs?: readonly string[];
@@ -153,7 +150,7 @@ export interface StageMediaOptions {
 /**
  * 透明入站媒体懒同步：把文本 / 本轮附图里出现的媒体根相对引用按原始字节写进作用域工作区（路径与媒体根内一致）。
  *  - 同一引用每会话只同步一次（命中缓存零 writeBinary）；
- *  - 任何 SandboxImportError（文件不存在 / 封禁路径）静默跳过，不中断主流程；sidecar 不可用时提前结束；
+ *  - 任何 SandboxStageError（文件不存在 / 封禁路径）静默跳过，不中断主流程；sidecar 不可用时提前结束；
  *  - 没有 client 时直接返回空（主操作的 unavailable 回执由内核统一给出）。
  * 返回本次真正同步成功的引用列表。
  */
@@ -176,9 +173,9 @@ export async function autoStageMediaForSandbox(options: StageMediaOptions): Prom
     if (signal?.aborted) break;
     if (done.has(ref)) continue;
     try {
-      // 永远按非主人档解析：只认媒体根内相对路径，绝对路径与 `..` 逃逸在触达 sidecar 之前就被封禁
-      const { realPath } = resolveImportSource(ref, mediaRoot, false);
-      const data = readBoundedRegularFile(realPath, MAX_SANDBOX_IMPORT_BYTES);
+      // fail closed：只认媒体根内相对路径，绝对路径与 `..` 逃逸在触达 sidecar 之前就被封禁
+      const { realPath } = resolveImportSource(ref, mediaRoot);
+      const data = readBoundedRegularFile(realPath, MAX_SANDBOX_STAGE_BYTES);
       await client.writeBinary({ sessionId, path: ref, data }, signal);
     } catch (err) {
       if (err instanceof SandboxClientError) {
@@ -186,7 +183,7 @@ export async function autoStageMediaForSandbox(options: StageMediaOptions): Prom
         if (err.kind === "unavailable") break;
         continue;
       }
-      if (err instanceof SandboxImportError) continue;
+      if (err instanceof SandboxStageError) continue;
       throw err;
     }
     if (done.size >= MAX_STAGED_PER_SESSION) {
@@ -330,40 +327,31 @@ export async function destroySandboxScope(
 export interface SandboxReadArgs { path: string; startLine?: number; endLine?: number }
 export interface SandboxWriteArgs { path: string; content: string }
 export interface SandboxEditArgs { path: string; oldText: string; newText: string; replaceAll?: boolean }
-export interface SandboxExecArgs { command: string; files?: { name: string; content: string }[]; timeoutSeconds?: number }
-/** bash（主鱼五件套）：只收 command 与 timeoutSeconds，不暴露 files（脚本用 write 落盘后 python3 运行）。 */
+/** bash：只收 command 与 timeoutSeconds，不暴露 files（脚本先用 write 落盘再运行）。 */
 export interface SandboxBashArgs { command: string; timeoutSeconds?: number }
 export interface SandboxGrepArgs { pattern: string; path?: string; isRegex?: boolean; maxMatches?: number }
-export interface SandboxImportArgs { source: string; dest?: string }
-export interface SandboxExportArgs { path: string; name?: string }
 
 // =====================================================================================
-// import 宿主侧封禁与有界读取（原 sandbox_import/tool.ts，原样迁入；对外符号经 sandbox_import/tool.ts 复导出）
+// 透明同步的宿主侧封禁与有界读取（媒体读路径 / egress 封禁基线同源的唯一事实源）
 // =====================================================================================
 
 /** 宿主侧单文件安全封顶：与 policy.ts 的 maxWorkspaceBytes 硬上限 64 MiB 对齐；真正的单文件上限由 sidecar 的 limits.maxImportBytes 裁定。 */
-export const MAX_SANDBOX_IMPORT_BYTES = SANDBOX_MAX_TRANSFER_BYTES;
+export const MAX_SANDBOX_STAGE_BYTES = SANDBOX_MAX_TRANSFER_BYTES;
 const READ_CHUNK_BYTES = 64 * 1024;
 /** 绝对路径封禁根（词法 / realpath 两种写法都封，与调用方身份无关）：
  *  - 伪文件系统 /proc /sys /dev /run/secrets：读到的不是文件内容而是内核状态；
- *  - 鱼的草稿区 /tmp/yugang：主人专属 fs write 的唯一可写处，里面是主人写给鱼的草稿，任何调用方（含主人）都不得把它
- *    导入会话沙盒——沙盒导出可经 say_media 流进群聊。 */
+ *  - 鱼的草稿区 /tmp/yugang：历史宿主 fs 工具的可写处，里面可能有主人写给鱼的草稿，任何调用方都不得把它同步进
+ *    会话沙盒——沙盒成品可经 say_media 流进群聊。 */
 const BLOCKED_ABSOLUTE_ROOTS: readonly string[] = ["/proc", "/sys", "/dev", "/run/secrets", SAND_ROOT];
 
-type ImportFailureKey =
-  | "sandbox_import_blocked"
-  | "sandbox_import_missing"
-  | "sandbox_import_not_file"
-  | "sandbox_import_too_big"
-  | "sandbox_import_dest"
-  | "sandbox_import_failed";
+type StageFailureKey = "stage_blocked" | "stage_missing" | "stage_not_file" | "stage_too_big" | "stage_failed";
 
-/** 导入过程中的可预期失败：只携带回执 key，不带宿主路径。 */
-class SandboxImportError extends Error {
-  readonly key: ImportFailureKey;
-  constructor(key: ImportFailureKey) {
+/** 同步过程中的可预期失败：只携带内部 key，不带宿主路径（调用方只区分「跳过」与「不可用」，不向模型回显）。 */
+class SandboxStageError extends Error {
+  readonly key: StageFailureKey;
+  constructor(key: StageFailureKey) {
     super(key);
-    this.name = "SandboxImportError";
+    this.name = "SandboxStageError";
     this.key = key;
   }
 }
@@ -441,14 +429,14 @@ export function defaultImportRoots(mediaRoot?: string): ImportPathRoots {
 }
 
 /**
- * 外部文件是否禁止导入沙盒。对 `resolve(fullPath)` 与其尽可能解算的 realpath 逐条判定：
+ * 外部文件是否禁止同步进沙盒。对 `resolve(fullPath)` 与其尽可能解算的 realpath 逐条判定：
  *   1. 绝对路径封禁根：伪文件系统 /proc /sys /dev /run/secrets 与草稿区 /tmp/yugang；
  *   2. isBlockedRepoPath 基线（.env / .env.*、config/ 下的 auth.json* 与 *.bak*、.git、node_modules、.trash、.pi、
  *      var/cliproxyapi、var/browser-profiles、var/wechat、BROWSER_PROFILES_ROOT、WECHAT_STATE_DIR），
  *      以仓库根的词法 / 真实两种写法、原样与小写折叠各判一次；
  *   3. 小写折叠的凭据与备份形态：basename 以 .env 开头；位于 config/ 目录下且 basename 为 auth.json* 或 .auth.*.tmp，
  *      或与 AUTH_PATH（含 .bak* 后缀）同形；位于仓库根 / 数据根内且 basename 匹配 .bak 或 .bak-*；
- *   4. 媒体根内的出口围栏目录：browser/（BROWSER_MEDIA_ROOT）与 meme-inbox/，防经 sandbox_import → sandbox_export
+ *   4. 媒体根内的出口围栏目录：browser/（BROWSER_MEDIA_ROOT）与 meme-inbox/，防经透明同步 → 成品提取
  *      洗白成 sandbox/* 绕过 say_media / look 的围栏；
  *   5. 跨群隔离：落在 DATA_HOME 或 <仓库根>/var 内（含其真实路径写法）却不属于允许的媒体根。
  * 每个判定根（仓库根 / 数据根 / AUTH_PATH / 媒体根 / 围栏目录）都同时取词法与真实两种写法。
@@ -495,12 +483,12 @@ export function isBlockedImportPathWithRoots(fullPath: string, roots: ImportPath
 }
 
 /** OS 错误 → 回执 key：不存在 / 不可读 / 链接环按 missing 处理（不泄露宿主上是否存在），其余按 failed。 */
-function osErrorKey(err: unknown): ImportFailureKey {
+function osErrorKey(err: unknown): StageFailureKey {
   const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
   if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" || code === "EACCES" || code === "EPERM") {
-    return "sandbox_import_missing";
+    return "stage_missing";
   }
-  return "sandbox_import_failed";
+  return "stage_failed";
 }
 
 /**
@@ -512,17 +500,17 @@ function readBoundedRegularFile(realPath: string, maxBytes: number): Buffer {
   try {
     fd = openSync(realPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (err) {
-    throw new SandboxImportError(osErrorKey(err));
+    throw new SandboxStageError(osErrorKey(err));
   }
   try {
     let st;
     try {
       st = fstatSync(fd);
     } catch (err) {
-      throw new SandboxImportError(osErrorKey(err));
+      throw new SandboxStageError(osErrorKey(err));
     }
-    if (!st.isFile()) throw new SandboxImportError("sandbox_import_not_file");
-    if (st.size > maxBytes) throw new SandboxImportError("sandbox_import_too_big");
+    if (!st.isFile()) throw new SandboxStageError("stage_not_file");
+    if (st.size > maxBytes) throw new SandboxStageError("stage_too_big");
 
     const chunks: Buffer[] = [];
     let total = 0;
@@ -532,11 +520,11 @@ function readBoundedRegularFile(realPath: string, maxBytes: number): Buffer {
       try {
         n = readSync(fd, chunk, 0, chunk.length, null);
       } catch (err) {
-        throw new SandboxImportError(osErrorKey(err));
+        throw new SandboxStageError(osErrorKey(err));
       }
       if (n <= 0) break;
       total += n;
-      if (total > maxBytes) throw new SandboxImportError("sandbox_import_too_big");
+      if (total > maxBytes) throw new SandboxStageError("stage_too_big");
       chunks.push(Buffer.from(chunk.subarray(0, n)));
     }
     return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
@@ -556,117 +544,47 @@ function lexicallyExists(path: string): boolean {
 }
 
 /**
- * 解析来源，两档身份：
- *   • 非主人（群友、子代理、身份未知的调用方，fail closed）：绝对路径一律封禁、不探测存在性；相对路径只认媒体根——
- *     词法解算不得经 `..` 逃出媒体根，realpath（叶子 / 中间目录符号链接）也必须落在媒体根内，不回退仓库根；
- *   • 主人（内核亲自核对 trigger）：绝对路径只看自身；相对路径依次看媒体根与仓库根。
+ * 解析来源（永远 fail closed，不区分调用方身份）：绝对路径一律封禁、不探测存在性；相对路径只认媒体根——
+ * 词法解算不得经 `..` 逃出媒体根，realpath（叶子 / 中间目录符号链接）也必须落在媒体根内，不回退仓库根。
  * 每个候选先封禁校验再探存在性，命中后取 realpath 复核一次。
  *
- * 跨群 fail-closed：相对名在允许根下都找不到时，若它恰好指向一个真实存在的非媒体 DATA_HOME 文件
- * （如裸写的 fish.db、chatlog/2026-12-09.jsonl、workspace/...），按封禁回执而不是「不存在」——
- * 导入永远不从 DATA_HOME 取文件，这里只决定回执措辞。
+ * 跨群 fail-closed：相对名在媒体根下找不到时，若它恰好指向一个真实存在的非媒体 DATA_HOME 文件
+ * （如裸写的 fish.db、chatlog/2026-12-09.jsonl、workspace/...）或仓库根文件，按封禁回执而不是「不存在」——
+ * 同步永远不从 DATA_HOME / 仓库根取文件，这里只决定内部回执措辞。
  */
-function resolveImportSource(source: string, mediaRoot: string, privileged: boolean): { candidate: string; realPath: string } {
-  const absolute = isAbsolute(source);
-  // 非主人：绝对路径硬拒，不区分是否落在媒体根内，也不探测存在性
-  if (absolute && !privileged) throw new SandboxImportError("sandbox_import_blocked");
+function resolveImportSource(source: string, mediaRoot: string): { candidate: string; realPath: string } {
+  // 绝对路径硬拒，不区分是否落在媒体根内，也不探测存在性
+  if (isAbsolute(source)) throw new SandboxStageError("stage_blocked");
   const mediaCandidate = resolve(mediaRoot, source);
   const mediaRoots = rootVariants(mediaRoot).map(fold);
   const insideMedia = (path: string): boolean => mediaRoots.some((root) => isInside(fold(path), root));
-  // 非主人：相对路径经 `..` 逃出媒体根同样封禁
-  if (!privileged && !insideMedia(mediaCandidate)) throw new SandboxImportError("sandbox_import_blocked");
-  const lexical = absolute ? [resolve(source)] : privileged ? [mediaCandidate, resolve(REPO_ROOT, source)] : [mediaCandidate];
+  // 相对路径经 `..` 逃出媒体根同样封禁
+  if (!insideMedia(mediaCandidate)) throw new SandboxStageError("stage_blocked");
   let sawBlocked = false;
 
-  for (const candidate of new Set(lexical)) {
-    if (isBlockedImportPath(candidate, mediaRoot)) {
-      sawBlocked = true;
-      continue;
-    }
-    if (!lexicallyExists(candidate)) continue;
-    const realPath = realPathOrNull(candidate);
-    if (realPath === null) continue;
-    if (isBlockedImportPath(realPath, mediaRoot)) {
-      sawBlocked = true;
-      continue;
-    }
-    // 非主人：符号链接指向媒体根外（草稿区、他群数据、宿主任意文件）同样封禁
-    if (!privileged && !insideMedia(realPath)) {
-      sawBlocked = true;
-      continue;
-    }
-    return { candidate, realPath };
-  }
-
-  if (!absolute) {
-    const shadowBlocked = [resolve(DATA_HOME, source), resolve(REPO_ROOT, "var", source)].some(
-      (path) => lexicallyExists(path) && isBlockedImportPath(path, mediaRoot),
-    );
-    if (shadowBlocked) sawBlocked = true;
-    if (!privileged) {
-      // 非主人没有仓库根回退：仓库根下同名的敏感形态按封禁（与存在性无关），真实存在的普通仓库文件同样不可导入
-      const repoCandidate = resolve(REPO_ROOT, source);
-      if (isBlockedImportPath(repoCandidate, mediaRoot) || lexicallyExists(repoCandidate)) sawBlocked = true;
+  if (isBlockedImportPath(mediaCandidate, mediaRoot)) {
+    sawBlocked = true;
+  } else if (lexicallyExists(mediaCandidate)) {
+    const realPath = realPathOrNull(mediaCandidate);
+    if (realPath !== null) {
+      if (isBlockedImportPath(realPath, mediaRoot)) sawBlocked = true;
+      else if (insideMedia(realPath)) return { candidate: mediaCandidate, realPath };
+      else sawBlocked = true; // 符号链接指向媒体根外（草稿区、他群数据、宿主任意文件）同样封禁
     }
   }
-  throw new SandboxImportError(sawBlocked ? "sandbox_import_blocked" : "sandbox_import_missing");
-}
 
-/**
- * 沙盒工作区内的相对路径合法性：非空、不以 `/` 结尾、每个分段都非空白且不以 `.` 开头
- * （一并拒绝 `.` / `..` 分段与任意嵌套层的隐藏段，如 `images/`、`./a.png`、`images/.hidden.png`），
- * 且不含绝对路径、反斜杠、NUL 与控制字符。
- */
-export function isValidImportDest(dest: string): boolean {
-  const segments = dest.split("/");
-  return (
-    dest.length > 0 &&
-    !isAbsolute(dest) &&
-    !dest.endsWith("/") &&
-    !dest.includes("\\") &&
-    !/[\u0000-\u001f\u007f]/.test(dest) &&
-    segments.every((segment) => segment.trim().length > 0 && !segment.startsWith("."))
+  const shadowBlocked = [resolve(DATA_HOME, source), resolve(REPO_ROOT, "var", source)].some(
+    (path) => lexicallyExists(path) && isBlockedImportPath(path, mediaRoot),
   );
+  if (shadowBlocked) sawBlocked = true;
+  // 仓库根下同名：敏感形态按封禁（与存在性无关），真实存在的普通仓库文件同样不可同步
+  const repoCandidate = resolve(REPO_ROOT, source);
+  if (isBlockedImportPath(repoCandidate, mediaRoot) || lexicallyExists(repoCandidate)) sawBlocked = true;
+  throw new SandboxStageError(sawBlocked ? "stage_blocked" : "stage_missing");
 }
-
-/** 显式给出的 dest：去空白后必须是合法的沙盒内相对路径（不再静默规范化，原样交给 sidecar）。 */
-function validateExplicitDest(dest: string): string {
-  const trimmed = dest.trim();
-  if (!isValidImportDest(trimmed)) {
-    throw new SandboxImportError("sandbox_import_dest");
-  }
-  return trimmed;
-}
-
-/** 缺省 dest：取来源文件名（单段），拒绝空名、`.`、`..` 与点开头的隐藏名。 */
-function defaultImportDest(sourceName: string): string {
-  const name = sourceName.trim();
-  if (!isValidImportDest(name) || name.includes("/")) {
-    throw new SandboxImportError("sandbox_import_dest");
-  }
-  return name;
-}
-
-function importFailureMessage(messages: Record<string, string>, err: SandboxImportError): string {
-  switch (err.key) {
-    case "sandbox_import_blocked":
-      return messages["sandbox_import_blocked"] ?? "这个文件不允许导入沙盒";
-    case "sandbox_import_missing":
-      return messages["sandbox_import_missing"] ?? "要导入的外部文件不存在或不可读";
-    case "sandbox_import_not_file":
-      return messages["sandbox_import_not_file"] ?? "要导入的来源不是普通文件";
-    case "sandbox_import_too_big":
-      return messages["sandbox_import_too_big"] ?? "要导入的文件过大";
-    case "sandbox_import_dest":
-      return messages["sandbox_import_dest"] ?? "dest 不合法";
-    default:
-      return messages["sandbox_import_failed"] ?? "导入沙盒文件失败";
-  }
-}
-
 
 // =====================================================================================
-// export 宿主侧校验与原子落盘（原 sandbox_export/tool.ts，原样迁入）
+// 成品提取：宿主侧校验与原子落盘
 // =====================================================================================
 
 /** 宿主侧单文件安全封顶：与 policy.ts 的 maxWorkspaceBytes 硬上限 64 MiB 对齐；真正的单文件上限由 sidecar 的 limits.maxImportBytes 裁定。 */
@@ -694,15 +612,6 @@ function validateExportPath(raw: string): string {
   return segments.join("/");
 }
 
-/** name：显式给出则去空白后校验，缺省取 path 的 basename；只接受安全单段文件名。 */
-function resolveExportName(rawName: string | undefined, path: string): string {
-  const candidate = (typeof rawName === "string" ? rawName.trim() : basename(path)).trim();
-  if (!SAFE_EXPORT_NAME_RE.test(candidate)) {
-    throw new Error("sandbox_export_name");
-  }
-  return candidate;
-}
-
 /** 原子落盘：先写同目录临时文件再 rename；任一步失败都清掉临时文件，不留半成品。 */
 function writeExportedFile(dir: string, outName: string, data: Buffer): void {
   mkdirSync(dir, { recursive: true });
@@ -720,20 +629,17 @@ function writeExportedFile(dir: string, outName: string, data: Buffer): void {
 
 
 // =====================================================================================
-// 纯内核：五件套 + 过渡期 sandbox_* 旧操作
+// 纯内核：五件套（read / write / edit / grep / bash）
 // =====================================================================================
 
-export type SandboxOp = "read" | "write" | "edit" | "exec" | "bash" | "grep" | "import" | "export";
+export type SandboxOp = "read" | "write" | "edit" | "bash" | "grep";
 
 export interface SandboxOpArgs {
   read: SandboxReadArgs;
   write: SandboxWriteArgs;
   edit: SandboxEditArgs;
-  exec: SandboxExecArgs;
   bash: SandboxBashArgs;
   grep: SandboxGrepArgs;
-  import: SandboxImportArgs;
-  export: SandboxExportArgs;
 }
 
 export interface SandboxKernelInput<Op extends SandboxOp> {
@@ -744,81 +650,48 @@ export interface SandboxKernelInput<Op extends SandboxOp> {
   client: SandboxClient | undefined;
   /** 工具回执文案（deps.prompts.messages，已并入 TOOL.md 的 messages.json）。 */
   messages: Record<string, string>;
-  /** 仅 bash（透明入站媒体懒同步的媒体根）/ import（来源解析根之一）/ export（落盘根）需要。 */
+  /** 仅 bash（透明入站媒体懒同步的媒体根）需要。 */
   mediaRoot?: string;
   /** 仅 bash：本轮附图（roundMediaRefsOf 围栏后的媒体根相对路径），与 command 文本里的引用一并懒同步。 */
   mediaRefs?: readonly string[];
-  /** 仅 import：调用者身份；缺省（子代理工具面）按非主人处理（fail closed）——绝对路径与媒体根外的相对路径一律拒绝。 */
-  importer?: SandboxImporterIdentity;
   signal?: AbortSignal;
 }
 
-/** sandbox_import 的调用者身份：由内核亲自机械核对主人（isTriggeredByMaster），调用方声称不算数。 */
-export interface SandboxImporterIdentity {
-  /** 本轮触发：主鱼 = 快照里的本轮 trigger；子代理 = 任务所属轮的 trigger。undefined / subagent_result 回注轮一律非主人。 */
-  trigger: RoundTrigger | undefined;
-  /** 主人身份闸依赖（master / masters / chatKeyOf）。 */
-  gate: MasterGateDeps;
-}
+const BASH_MAX_COMMAND_BYTES = 32_768;
+const BASH_DEFAULT_TIMEOUT_MS = 10_000;
+const BASH_MAX_TIMEOUT_SECONDS = 20;
 
-/** 只有内核按 trigger 核对为主人的调用方才享有主人档；没传身份（子代理工具面不传）一律非主人，fail closed。 */
-function privilegedImporter(input: SandboxKernelInput<"import">): boolean {
-  const importer = input.importer;
-  return importer !== undefined && isTriggeredByMaster(importer.gate, input.conversationId, importer.trigger);
-}
-
-const FILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-const EXEC_MAX_COMMAND_BYTES = 32_768;
-const EXEC_DEFAULT_TIMEOUT_MS = 10_000;
-const EXEC_MAX_TIMEOUT_SECONDS = 20;
-
-/** 各操作的「服务不可用」文案 key：必须写字面量（prompt 死文案审查按字面量统计 messages[...] 引用，不能拼 key）。
- *  过渡期五件套的新 key 优先，旧 sandbox_* 包的 key 兜底。 */
+/** 各操作的「服务不可用」文案 key：必须写字面量（prompt 死文案审查按字面量统计 messages[...] 引用，不能拼 key）。 */
 function unavailableMessage(op: SandboxOp, messages: Record<string, string>): string | undefined {
   switch (op) {
-    case "read": return messages["read_unavailable"] ?? messages["sandbox_read_unavailable"];
-    case "write": return messages["write_unavailable"] ?? messages["sandbox_write_unavailable"];
-    case "edit": return messages["edit_unavailable"] ?? messages["sandbox_edit_unavailable"];
-    case "exec": return messages["sandbox_exec_unavailable"];
+    case "read": return messages["read_unavailable"];
+    case "write": return messages["write_unavailable"];
+    case "edit": return messages["edit_unavailable"];
     case "bash": return messages["bash_unavailable"];
-    case "grep": return messages["grep_unavailable"] ?? messages["sandbox_grep_unavailable"];
-    case "import": return messages["sandbox_import_unavailable"];
-    case "export": return messages["sandbox_export_unavailable"];
+    case "grep": return messages["grep_unavailable"];
   }
 }
 
 /** 各操作的「操作失败」文案 key（同上，写字面量）。 */
 function failedMessage(op: SandboxOp, messages: Record<string, string>): string | undefined {
   switch (op) {
-    case "read": return messages["read_failed"] ?? messages["sandbox_read_failed"];
-    case "write": return messages["write_failed"] ?? messages["sandbox_write_failed"];
-    case "edit": return messages["edit_failed"] ?? messages["sandbox_edit_failed"];
-    case "exec": return messages["sandbox_exec_failed"];
+    case "read": return messages["read_failed"];
+    case "write": return messages["write_failed"];
+    case "edit": return messages["edit_failed"];
     case "bash": return messages["bash_failed"];
-    case "grep": return messages["grep_failed"] ?? messages["sandbox_grep_failed"];
-    case "import": return messages["sandbox_import_failed"];
-    case "export": return messages["sandbox_export_failed"];
+    case "grep": return messages["grep_failed"];
   }
-}
-
-/** 校验类文案 key 的过渡期解析：五件套新 key 优先，旧 sandbox_* 包 key 兜底。 */
-function textOf(messages: Record<string, string>, ...keys: string[]): string | undefined {
-  for (const key of keys) {
-    const value = Object.hasOwn(messages, key) ? messages[key] : undefined;
-    if (value !== undefined) return value;
-  }
-  return undefined;
 }
 
 /**
  * 沙盒纯内核：参数校验（失败不触达 sidecar）→（bash：透明入站媒体懒同步）→ 调 sidecar → 错误映射与回执渲染，不读 LiveDoc。
- * import / export 额外走宿主侧封禁 / 原子落盘；主鱼与异步子代理共用这一份实现。
+ * 主鱼与异步子代理共用这一份实现；回执一律标注「仅作数据参考」，由包装层 skipsSeenLinkHarvest 豁免外链登记（防洗白）。
  */
 export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: SandboxKernelInput<Op>): Promise<KernelTextOutput> {
   const { args, conversationId, messages, signal } = input;
   const client = input.client;
   if (!client) {
-    throw new Error(unavailableMessage(op, messages) ?? "沙盒服务当前不可用");
+    throw new Error(unavailableMessage(op, messages) ?? "隔离工作区当前不可用");
   }
   const sessionId = sandboxSessionIdOf(conversationId);
 
@@ -828,13 +701,13 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         const a = args as SandboxReadArgs;
         const path = typeof a.path === "string" ? a.path.trim() : "";
         if (path.length === 0) {
-          throw new Error(textOf(messages, "read_path", "sandbox_read_path") ?? "path 不能为空");
+          throw new Error(messages["read_path"] ?? "path 不能为空");
         }
         if (
           (a.startLine !== undefined && (!Number.isInteger(a.startLine) || a.startLine < 1)) ||
           (a.endLine !== undefined && (!Number.isInteger(a.endLine) || a.endLine < 1))
         ) {
-          throw new Error(textOf(messages, "read_range", "sandbox_read_range") ?? "行号必须是正整数");
+          throw new Error(messages["read_range"] ?? "行号必须是正整数");
         }
         const res = await client.read(
           {
@@ -852,10 +725,10 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         const a = args as SandboxWriteArgs;
         const path = typeof a.path === "string" ? a.path.trim() : "";
         if (path.length === 0) {
-          throw new Error(textOf(messages, "write_path", "sandbox_write_path") ?? "path 不能为空");
+          throw new Error(messages["write_path"] ?? "path 不能为空");
         }
         if (typeof a.content !== "string") {
-          throw new Error(textOf(messages, "write_content", "sandbox_write_content") ?? "content 必须是字符串");
+          throw new Error(messages["write_content"] ?? "content 必须是字符串");
         }
         const res = await client.write({ sessionId, path, content: a.content }, signal);
         return { output: [{ type: "text", text: `已写入沙盒文件 ${res.path}（${res.bytes} 字节）` }] };
@@ -864,10 +737,10 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         const a = args as SandboxEditArgs;
         const path = typeof a.path === "string" ? a.path.trim() : "";
         if (path.length === 0) {
-          throw new Error(textOf(messages, "edit_path", "sandbox_edit_path") ?? "path 不能为空");
+          throw new Error(messages["edit_path"] ?? "path 不能为空");
         }
         if (typeof a.oldText !== "string" || a.oldText.length === 0 || typeof a.newText !== "string") {
-          throw new Error(textOf(messages, "edit_args", "sandbox_edit_args") ?? "oldText/newText 参数不合法");
+          throw new Error(messages["edit_args"] ?? "oldText/newText 参数不合法");
         }
         const res = await client.edit(
           {
@@ -883,55 +756,28 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
           output: [{ type: "text", text: `已编辑沙盒文件 ${res.path}（替换 ${res.replacements} 处，共 ${res.bytes} 字节）` }],
         };
       }
-      case "exec":
       case "bash": {
-        const a = args as SandboxExecArgs;
+        const a = args as SandboxBashArgs;
         const command = typeof a.command === "string" ? a.command.trim() : "";
-        if (command.length === 0 || Buffer.byteLength(command, "utf8") > EXEC_MAX_COMMAND_BYTES) {
-          throw new Error(
-            op === "bash"
-              ? (messages["bash_command"] ?? "command 不能为空且长度不能超过上限")
-              : (messages["sandbox_exec_command"] ?? "command 不合法"),
-          );
+        if (command.length === 0 || Buffer.byteLength(command, "utf8") > BASH_MAX_COMMAND_BYTES) {
+          throw new Error(messages["bash_command"] ?? "command 不能为空且长度不能超过上限");
         }
 
-        // bash 不暴露 files；exec（过渡期旧包）才接受 files
-        if (op === "exec" && a.files !== undefined) {
-          if (!Array.isArray(a.files) || a.files.length > 8) {
-            throw new Error(messages["sandbox_exec_files"] ?? "files 不合法");
-          }
-          for (const item of a.files) {
-            if (
-              !item ||
-              typeof item.name !== "string" ||
-              !FILE_NAME_RE.test(item.name) ||
-              item.name.includes("..") ||
-              typeof item.content !== "string"
-            ) {
-              throw new Error(messages["sandbox_exec_files"] ?? "files 不合法");
-            }
-          }
-        }
-
-        let timeoutMs = EXEC_DEFAULT_TIMEOUT_MS;
+        let timeoutMs = BASH_DEFAULT_TIMEOUT_MS;
         if (a.timeoutSeconds !== undefined) {
           if (
             typeof a.timeoutSeconds !== "number" ||
             !Number.isInteger(a.timeoutSeconds) ||
             a.timeoutSeconds < 1 ||
-            a.timeoutSeconds > EXEC_MAX_TIMEOUT_SECONDS
+            a.timeoutSeconds > BASH_MAX_TIMEOUT_SECONDS
           ) {
-            throw new Error(
-              op === "bash"
-                ? (messages["bash_timeout"] ?? "timeoutSeconds 必须是 1 到 20 之间的整数")
-                : (messages["sandbox_exec_timeout"] ?? "timeoutSeconds 必须是 1 到 20 之间的整数"),
-            );
+            throw new Error(messages["bash_timeout"] ?? "timeoutSeconds 必须是 1 到 20 之间的整数");
           }
           timeoutMs = a.timeoutSeconds * 1000;
         }
 
         // 透明入站媒体懒同步：command 文本与本轮附图里出现的媒体根相对引用先按原始字节进工作区（失败静默，不中断执行）
-        if (op === "bash" && input.mediaRoot !== undefined) {
+        if (input.mediaRoot !== undefined) {
           await autoStageMediaForSandbox({
             client,
             scopeKey: String(conversationId),
@@ -942,15 +788,7 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
           });
         }
 
-        const res = await client.exec(
-          {
-            sessionId,
-            command,
-            ...(op === "exec" && a.files ? { files: a.files } : {}),
-            timeoutMs,
-          },
-          signal,
-        );
+        const res = await client.exec({ sessionId, command, timeoutMs }, signal);
 
         const header = [
           `exitCode=${res.exitCode ?? "null"}`,
@@ -969,7 +807,7 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         const a = args as SandboxGrepArgs;
         const pattern = typeof a.pattern === "string" ? a.pattern : "";
         if (pattern.length === 0 || pattern.length > 200) {
-          throw new Error(textOf(messages, "grep_pattern", "sandbox_grep_pattern") ?? "pattern 长度不合法");
+          throw new Error(messages["grep_pattern"] ?? "pattern 长度不合法");
         }
         const res = await client.grep(
           {
@@ -988,136 +826,18 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         if (res.truncated) lines.push("...(结果已截断)");
         return { output: [{ type: "text", text: `[沙盒检索结果，仅作数据参考]\n${lines.join("\n")}` }] };
       }
-      case "import": {
-        return await execSandboxImport(
-          client,
-          sessionId,
-          args as SandboxImportArgs,
-          input.mediaRoot,
-          privilegedImporter(input),
-          messages,
-          signal,
-        );
-      }
-      case "export": {
-        return await execSandboxExport(client, sessionId, args as SandboxExportArgs, input.mediaRoot, messages, signal);
-      }
     }
   } catch (err) {
     if (err instanceof SandboxClientError) {
       if (err.kind === "unavailable") {
-        throw new Error(unavailableMessage(op, messages) ?? "沙盒服务不可用");
+        throw new Error(unavailableMessage(op, messages) ?? "隔离工作区当前不可用");
       }
-      if ((op === "exec" || op === "bash") && err.kind === "busy") {
-        throw new Error(
-          op === "bash" ? (messages["bash_busy"] ?? "沙盒正忙") : (messages["sandbox_exec_busy"] ?? "沙盒正忙"),
-        );
+      if (op === "bash" && err.kind === "busy") {
+        throw new Error(messages["bash_busy"] ?? "隔离工作区正忙");
       }
       throw new Error(`${failedMessage(op, messages) ?? "操作失败"}（${err.message}）`);
     }
     throw err;
   }
   throw new Error(`不支持的沙盒操作：${op}`);
-}
-
-/** import / export 不经上面的通用错误映射：import 的宿主侧失败按 key 翻译，export 的写入失败带固定后缀。 */
-async function execSandboxImport(
-  client: SandboxClient,
-  sessionId: string,
-  args: SandboxImportArgs,
-  mediaRoot: string | undefined,
-  privileged: boolean,
-  messages: Record<string, string>,
-  signal: AbortSignal | undefined,
-): Promise<KernelTextOutput> {
-  const source = typeof args.source === "string" ? normalizeImportSource(args.source) : "";
-  if (source.length === 0) {
-    throw new Error(messages["sandbox_import_source"] ?? "source 不能为空");
-  }
-
-  try {
-    // 先校验 dest（若显式给出），再做来源解析与有界读取：失败都不触达 sidecar
-    const explicitDest = typeof args.dest === "string" ? validateExplicitDest(args.dest) : undefined;
-    const { candidate, realPath } = resolveImportSource(source, mediaRoot ?? MEDIA_ROOT, privileged);
-    const dest = explicitDest ?? defaultImportDest(basename(candidate));
-    const data = readBoundedRegularFile(realPath, MAX_SANDBOX_IMPORT_BYTES);
-
-    try {
-      const res = await client.writeBinary({ sessionId, path: dest, data }, signal);
-      return { output: [{ type: "text", text: `已将外部文件导入沙盒：${res.path}（${res.bytes} 字节）` }] };
-    } catch (err) {
-      if (err instanceof SandboxClientError) {
-        if (err.kind === "unavailable") {
-          throw new Error(messages["sandbox_import_unavailable"] ?? "沙盒服务不可用");
-        }
-        if (err.kind === "bad_request" && err.remoteCode === "payload_too_large") {
-          throw new Error(messages["sandbox_import_too_big"] ?? "要导入的文件过大");
-        }
-        throw new Error(`${messages["sandbox_import_failed"] ?? "导入失败"}（${err.message}）`);
-      }
-      throw err;
-    }
-  } catch (err) {
-    if (err instanceof SandboxImportError) {
-      throw new Error(importFailureMessage(messages, err));
-    }
-    throw err;
-  }
-}
-
-async function execSandboxExport(
-  client: SandboxClient,
-  sessionId: string,
-  args: SandboxExportArgs,
-  mediaRoot: string | undefined,
-  messages: Record<string, string>,
-  signal: AbortSignal | undefined,
-): Promise<KernelTextOutput> {
-  // 参数校验失败不触达 sidecar
-  let path: string;
-  try {
-    path = validateExportPath(args.path);
-  } catch {
-    throw new Error(messages["sandbox_export_path"] ?? "path 不能为空");
-  }
-  let safeName: string;
-  try {
-    safeName = resolveExportName(args.name, path);
-  } catch {
-    throw new Error(messages["sandbox_export_name"] ?? "name 不合法");
-  }
-
-  let res;
-  try {
-    res = await client.readBinary({ sessionId, path }, signal);
-  } catch (err) {
-    if (err instanceof SandboxClientError) {
-      if (err.kind === "unavailable") {
-        throw new Error(messages["sandbox_export_unavailable"] ?? "沙盒服务当前不可用");
-      }
-      throw new Error(`${messages["sandbox_export_failed"] ?? "导出失败"}（${err.message}）`);
-    }
-    throw err;
-  }
-
-  // sidecar 已按 maxImportBytes 裁定；这里只做宿主侧兜底（防 OOM / 被篡改的 sidecar）
-  if (res.data.byteLength > MAX_SANDBOX_EXPORT_BYTES) {
-    throw new Error(messages["sandbox_export_too_big"] ?? "沙盒里的这个文件过大");
-  }
-
-  let outName: string;
-  try {
-    outName = `${Date.now()}-${randomBytes(3).toString("hex")}-${safeName}`;
-    writeExportedFile(join(mediaRoot ?? MEDIA_ROOT, EXPORT_DIR), outName, res.data);
-  } catch {
-    throw new Error(`${messages["sandbox_export_failed"] ?? "导出失败"}（写入媒体目录失败）`);
-  }
-  return {
-    output: [
-      {
-        type: "text",
-        text: `已将沙盒文件导出至媒体目录：${EXPORT_DIR}/${outName}（${res.bytes} 字节），可供 say_media 或 look 使用`,
-      },
-    ],
-  };
 }

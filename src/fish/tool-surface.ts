@@ -8,6 +8,7 @@ import { LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import { recordTurnSecret } from "../egress/absorb.ts";
 import { REJECTION_CODES } from "../egress/policy.ts";
 import { researchRefsOfChain as subagentRefsOfChain } from "../subagents/research/dispatch-tool.ts";
+import { BASE_SANDBOX_TOOL_NAMES } from "../tools/sandbox-shared.ts";
 import { loadToolSurface, type ToolSurface } from "../tools/loader.ts";
 import { withSeenLinkHarvest, withToolTimeout } from "../tools/timeout.ts";
 import { baseChatKey } from "../channel/address.ts";
@@ -20,11 +21,12 @@ import type { SubagentModelRef } from "../subagents/types.ts";
 
 /**
  * 跳过通用 withSeenLinkHarvest 的工具（安全红线，防外链洗白）：
- *  - sandbox_* / browser / eh_browse 产出的文本可能来自网页 / 群友输入 / 脚本打印，仅各自 tool.ts 内对校验通过的网址显式 recordSeenLinks；
+ *  - 隔离工作区五件套（read / write / edit / grep / bash）/ browser / eh_browse 产出的文本可能来自网页 / 群友输入 / 脚本打印，
+ *    仅各自 tool.ts 内对校验通过的网址显式 recordSeenLinks；
  *  - video（2026-12-16 审查修复 F-7c3aa87ad91c）：返回文本里的简介 / 热评 / 动态正文 / 图文描述都可能夹带第三方 URL，
  *    card 核实模式还会吐出未真正观看的 BV 信息——只有 watch 模式真正看完的视频 / 图文动态才由 tool.ts 显式登记
  *    canonical 链接，否则「分享前必须真正看过」的硬闸可被一张卡片绕过；
- *  - dispatch_*（四个异步派单入口）同步只回「已受理 / 被拒」短回执，子代理结论走回注轮，其 seen-links 只认协调器显式登记的 verifiedUrls；
+ *  - dispatch_*（三个异步派单入口）同步只回「已受理 / 被拒」短回执，子代理结论走回注轮，其 seen-links 只认协调器显式登记的 verifiedUrls；
  *  - job_control 只回内存里的任务简述（外部文本清洗过），不做链接收集。
  *  - look / meme（2026-12-17 审查修复 F-493e7a68ff93）：视觉描述与表情包 caption 都可能夹带图里 OCR 出的第三方 URL，
  *    各自 tool.ts 内过 sanitizeExternalText 基础清洗，但不做链接登记；
@@ -37,7 +39,7 @@ import type { SubagentModelRef } from "../subagents/types.ts";
  */
 export function skipsSeenLinkHarvest(name: string): boolean {
   return (
-    name.startsWith("sandbox_") ||
+    (BASE_SANDBOX_TOOL_NAMES as readonly string[]).includes(name) ||
     name.startsWith("dispatch_") ||
     name === "browser" ||
     name === "eh_browse" ||
@@ -179,7 +181,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
           drawerChainOf: chainRefsOf(options.subagentChainOf, "drawer"),
           researchChainOf: chainRefsOf(options.subagentChainOf, "research"),
           ehChainOf: chainRefsOf(options.subagentChainOf, "eh"),
-          sandboxChainOf: chainRefsOf(options.subagentChainOf, "sandbox"),
           // Meme Manager（表情入库）走通用 worker 角色链：与 main 完全解耦，绝不以 main 作隐式回退
           memeChainOf: chainRefsOf(options.subagentChainOf, "worker"),
         }
@@ -195,7 +196,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.onDrawJobSettled ? { onDrawJobSettled: options.onDrawJobSettled } : {}),
     ...(options.onResearchJobSettled ? { onResearchJobSettled: options.onResearchJobSettled } : {}),
     ...(options.onEhJobSettled ? { onEhJobSettled: options.onEhJobSettled } : {}),
-    ...(options.onSandboxJobSettled ? { onSandboxJobSettled: options.onSandboxJobSettled } : {}),
     ...(options.onMemeIngestJobSettled ? { onMemeIngestJobSettled: options.onMemeIngestJobSettled } : {}),
     // 宿主侧贴表情实现：react 工具（2026-12-21 恢复）与 src/app/emit.ts 的宿主协议层共用，未注入时 createReactTool 返回 undefined
     react: options.react,
@@ -259,13 +259,13 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
 
 /**
  * installToolSurface 的单工具包装管线（唯一事实源）：withToolTimeout → 按 skipsSeenLinkHarvest 决定是否套
- * withSeenLinkHarvest → withTurnSecretHarvest。导出给子代理内核的集成单测（test/browser-tool / test/sandbox-tool）：
- * 这些内核已不进主鱼工具面（也没有任何测试开关能把它们挂回去），单测直接实例化 factory 后显式套这一层，
- * 回归「超时砍断 / 外链不洗白 / 轮内 secrets 收割」等宿主行为。
+ * withSeenLinkHarvest → withTurnSecretHarvest。导出给内核集成单测（test/browser-tool / test/sandbox-tool）：
+ * 单测直接实例化 factory 后显式套这一层（与经主鱼面触达时走同一条包装层），回归「超时砍断 / 外链不洗白 /
+ * 轮内 secrets 收割」等宿主行为。
  */
 export function wrapSurfaceTool<T extends ToolRegistration>(tool: T, timeoutMs: number, timeoutMessage: string): T {
   const wrapped = withToolTimeout(tool, timeoutMs, timeoutMessage);
-  // 安全红线（skipsSeenLinkHarvest）：dispatch_* / job_control / sandbox_* / browser / eh_browse / video / look / remind / meme / react / screenshot_messages 的返回文本不进 seen-links 出站白名单；
+  // 安全红线（skipsSeenLinkHarvest）：五件套 / dispatch_* / job_control / browser / eh_browse / video / look / remind / meme / react / screenshot_messages 的返回文本不进 seen-links 出站白名单；
   // 其余工具返回后把文本里的 URL 登记进本轮白名单（say_words 出口校验消费）。
   const linkHarvested = skipsSeenLinkHarvest(tool.name)
     ? wrapped

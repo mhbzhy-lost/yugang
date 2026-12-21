@@ -25,7 +25,7 @@ import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import { roundScopeKey, ScopeStateTable } from "../kernel-scope.ts";
 import { isBrowserBusy, tryAcquireBrowserLock } from "../browser-shared.ts";
-import { resolveSandboxClient } from "../sandbox-shared.ts";
+import { mainSandboxScopeOf, resolveSandboxClient } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
 const MAX_TASK_CHARS = 2000;
@@ -151,7 +151,7 @@ function formatBrowserToolOutput(
   }
   if (result.indexFile || result.sandboxFiles.length > 0) {
     lines.push(
-      "提示：如需核对完整网页正文、表格或长列表，请用 sandbox_grep / sandbox_read / sandbox_exec（可用 python3 解析 index.json 与 step-NN.md / step-NN.txt / step-NN-pK.* 分片）读取上述沙盒文件。",
+      "提示：如需核对完整网页正文、表格或长列表，请用 grep / read / bash（可用 python3 解析 index.json 与 step-NN.md / step-NN.txt / step-NN-pK.* 分片）读取上述沙盒文件。",
     );
   }
   const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
@@ -263,7 +263,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         const sandboxClient = resolveSandboxClient(deps);
         const sandboxSink = createBrowserSandboxSink({
           runId,
-          conversationId: api.conversationId,
+          conversationId: mainSandboxScopeOf(api.conversationId),
           sandboxClient,
           extraSecrets,
         });

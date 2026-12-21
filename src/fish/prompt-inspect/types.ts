@@ -128,7 +128,7 @@ export interface PromptInspectReport {
     eagerTotalChars: number;
     /** 送模工具面里实际出现的私聊专属工具（config）：群聊 / worker / root 路由必须为空。 */
     privateOnlyTools: string[];
-    /** 送模工具面里实际出现的群聊专属工具（remind / watch / dispatch_research / dispatch_sandbox / dispatch_meme_ingest）：私聊路由必须为空。 */
+    /** 送模工具面里实际出现的群聊专属工具（remind / watch / dispatch_research / screenshot_messages）：私聊路由必须为空。 */
     groupOnlyTools: string[];
     /** 已下沉为子代理内核、不进主鱼工具面的旧工具包（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES）。 */
     subagentInternalPackages: string[];

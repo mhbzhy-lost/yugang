@@ -2,7 +2,7 @@
  * browserScreenshotSend 退役（浏览器截屏功能随 agent-browser 迁移下线）：
  *  ① 存量 fish.config.json 里的旧键只告警不拒启、不进受控配置；
  *  ② config 工具白名单拒绝 set；
- *  ③ say_media 对 browser/ 无条件硬拒绝（不再有按群放行开关），sandbox_import 仍封禁 browser/ 导入。
+ *  ③ say_media 对 browser/ 无条件硬拒绝（不再有按群放行开关），沙盒透明同步仍封禁 browser/ 导入。
  *
  * 参照 test/slang-config.test.ts：首次 import 业务模块前把 YUGANG_FISH_CONFIG 指到临时目录，绝不碰仓库根配置。
  */
@@ -26,7 +26,7 @@ const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
 const { createConfigTool } = await import("../src/tools/config/tool.ts");
 const { createSayMediaTool } = await import("../src/tools/say_media/tool.ts");
-const { isBlockedImportPath } = await import("../src/tools/sandbox_import/tool.ts");
+const { isBlockedImportPath } = await import("../src/tools/sandbox-shared.ts");
 const { DEFAULT_LIMITS } = await import("../src/egress/policy.ts");
 delete process.env.YUGANG_FISH_CONFIG;
 
@@ -103,7 +103,7 @@ test("config 工具 set browserScreenshotSend（顶层与点路径）被白名�
   assert.doesNotMatch(read.output.map((o) => o.text).join("\n"), new RegExp(RETIRED_KEY));
 });
 
-test("say_media 对 browser/ 截屏无条件硬拒绝（群聊也不例外），且 sandbox_import 仍封禁 browser/ 导入", async () => {
+test("say_media 对 browser/ 截屏无条件硬拒绝（群聊也不例外），且沙盒透明同步仍封禁 browser/ 导入", async () => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-bsd-media-"));
   try {
     mkdirSync(join(mediaRoot, "browser", "run1"), { recursive: true });
@@ -148,9 +148,9 @@ test("say_media 对 browser/ 截屏无条件硬拒绝（群聊也不例外），
     await sayMedia.execute({ media: "inbound/a.png" } as never, sayApi as never, {} as never);
     assert.equal(outbox.length, 1, "inbound/ 正常图片应照常放行");
 
-    // sandbox_import 静态围栏保留：媒体根内的 browser/ 不得导入沙盒洗白
+    // 透明同步静态围栏保留：媒体根内的 browser/ 不得同步进沙盒洗白
     for (const ref of ["browser/run1/step-01.png", "Browser/run1/step-01.png", "BROWSER/run1/step-01.png"]) {
-      assert.equal(isBlockedImportPath(join(mediaRoot, ref), mediaRoot), true, `sandbox_import 应封禁 ${ref}`);
+      assert.equal(isBlockedImportPath(join(mediaRoot, ref), mediaRoot), true, `沙盒透明同步应封禁 ${ref}`);
     }
     assert.equal(isBlockedImportPath(join(mediaRoot, "inbound", "a.png"), mediaRoot), false, "inbound/ 不受围栏影响");
   } finally {

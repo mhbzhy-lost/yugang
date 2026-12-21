@@ -20,7 +20,6 @@ import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { DispatchDrawExtraDeps } from "../subagents/draw/dispatch-tool.ts";
 import type { DispatchResearchExtraDeps } from "../subagents/research/dispatch-tool.ts";
 import type { DispatchEhExtraDeps } from "../subagents/eh/dispatch-tool.ts";
-import type { DispatchSandboxExtraDeps } from "../subagents/sandbox/dispatch-tool.ts";
 import type { DispatchMemeIngestExtraDeps } from "../subagents/meme-ingest/dispatch-tool.ts";
 import type { SubagentModelRef } from "../subagents/types.ts";
 
@@ -364,7 +363,6 @@ export interface ToolPackageDeps {
   drawerChainOf?: DispatchDrawExtraDeps["drawerChainOf"];
   researchChainOf?: DispatchResearchExtraDeps["researchChainOf"];
   ehChainOf?: DispatchEhExtraDeps["ehChainOf"];
-  sandboxChainOf?: DispatchSandboxExtraDeps["sandboxChainOf"];
   /** 调研子代理的任务期内核选项（代理 / 本群视频去重表读写口等）。 */
   researchKernelOptions?: DispatchResearchExtraDeps["researchKernelOptions"];
   /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）。 */
@@ -397,7 +395,6 @@ export interface ToolPackageDeps {
   onDrawJobSettled?: DispatchDrawExtraDeps["onDrawJobSettled"];
   onResearchJobSettled?: DispatchResearchExtraDeps["onResearchJobSettled"];
   onEhJobSettled?: DispatchEhExtraDeps["onEhJobSettled"];
-  onSandboxJobSettled?: DispatchSandboxExtraDeps["onSandboxJobSettled"];
   onMemeIngestJobSettled?: DispatchMemeIngestExtraDeps["onMemeIngestJobSettled"];
   /** agents/ 根目录（派单内核装配子代理 bundle 用）；缺省 AGENTS_ROOT（src/paths.ts）。 */
   agentsRoot?: string;

@@ -1,9 +1,9 @@
 /**
- * 活跃派单壳（dispatch_research / dispatch_sandbox / dispatch_meme_ingest）的公共骨架（2026-12-21 瘦身计划 Task 8）。
+ * 活跃派单壳（dispatch_research / dispatch_meme_ingest）的公共骨架（2026-12-21 瘦身计划 Task 8）。
  * 只收五段在三份 dispatch-tool.ts 里逐字重复的机械逻辑：工厂期样板、读本轮 round、解析会话 chatKey、并发槽入队的错误映射、
  * 后台协程崩溃日志。各入口的既有差异一律由调用点以参数表达，这里不做任何策略：
- *   - 读 LiveDoc：sandbox 吞快照异常按「无 round」放行（引用锚点只是锦上添花），research / meme-ingest 缺 round 硬拒；
- *   - 会话归属：research / sandbox 以 sessionScopeOf 优先、其次 chatKeyOf；meme-ingest 只认 chatKeyOf；
+ *   - 读 LiveDoc：research / meme-ingest 缺 round 硬拒（引用锚点只是锦上添花，吞异常按「无 round」处理的分支已随 dispatch_sandbox 删除）；
+ *   - 会话归属：research 以 sessionScopeOf 优先、其次 chatKeyOf；meme-ingest 只认 chatKeyOf；
  *   - 文案视图：meme-ingest 把 manifest 文案并入 messages 整份交给子代理（mergeManifestMessages），其余只用来取回执；
  *   - settle 策略、收尾观察回调、meme-ingest 的 jobId 清单清理各入口自管。
  *
@@ -78,7 +78,7 @@ export type DispatchToolApi = Pick<ToolExecutionApi, "conversationId" | "snapsho
 export type LiveRound = unknown;
 
 /**
- * 读 LiveDoc 快照取本轮 round。swallowError 时快照异常按「无 round」处理（sandbox：引用锚点只是锦上添花，拿不到不阻止派单）；
+ * 读 LiveDoc 快照取本轮 round。swallowError 时快照异常按「无 round」处理（引用锚点只是锦上添花，拿不到不阻止派单）；
  * 缺省异常原样上抛、缺 round 也只返回 undefined，是否拒单由调用方决定（research / meme-ingest 缺 round 硬拒）。
  */
 export async function readCurrentRound(
