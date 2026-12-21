@@ -70,6 +70,7 @@ import { createUsageLedger } from "../records/usage.ts";
 import { createConfigLoader } from "../fish-config.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import { createScreenshotGroupNameCache } from "../screenshot/group-name.ts";
+import { createImageDigestCache } from "../media/image-digest-cache.ts";
 import { createScreenshotServiceFromEnv } from "./screenshot-wiring.ts";
 import { AsrUnavailableError, createAsrClient, type AsrClient } from "../asr.ts";
 import { createInFlightTracker } from "../round-guard.ts";
@@ -641,6 +642,13 @@ export function waitAmbientClear(id: string | number, timeoutMs: number): Promis
 
 export const conversations = new Map<string, Conversation>();
 export const conversationLoading = new Map<string, Promise<Conversation>>();
+
+/**
+ * 看图摘要进程级 LRU（2026-12-21 群聊裁判视觉直读）：主鱼 look 看成的 `inbound/*` 群图摘要回写于此
+ * （boot.ts 的 FishOptions.onImageDescribed → record），旁听裁判按 ref 展开（runtime.ts 的 imageDigestOf → get）。
+ * 纯内存、零落盘、有界 500 条，重启即空。
+ */
+export const imageDigestCache = createImageDigestCache();
 
 // 群内存流水（inbound 写、rounds 读，集中于此切断双向耦合）
 export const recent = new Map<string, RecentChatMessage[]>();

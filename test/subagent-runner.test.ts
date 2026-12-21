@@ -74,15 +74,18 @@ type Reply =
   | AssistantMessage
   | ((call: { index: number; model: { id: string; provider: string }; context: StreamCall; signal?: AbortSignal }) => Promise<AssistantMessage> | AssistantMessage);
 
-function makeFakeModels(replies: Reply[], options: { fallbackRef?: { provider: string; modelId: string } } = {}) {
+function makeFakeModels(
+  replies: Reply[],
+  options: { fallbackRef?: { provider: string; modelId: string }; mainInput?: string[]; fallbackInput?: string[] } = {},
+) {
   const calls: Array<{ model: { id: string; provider: string }; context: StreamCall; options: Record<string, unknown> | undefined }> = [];
   const models = {
     getModel: (provider: string, modelId: string) => {
       if (provider === MAIN_REF.provider && modelId === MAIN_REF.modelId) {
-        return { id: modelId, provider, api: "openai-completions", reasoning: true };
+        return { id: modelId, provider, api: "openai-completions", reasoning: true, ...(options.mainInput ? { input: options.mainInput } : {}) };
       }
       if (options.fallbackRef && provider === options.fallbackRef.provider && modelId === options.fallbackRef.modelId) {
-        return { id: modelId, provider, api: "openai-completions", reasoning: true };
+        return { id: modelId, provider, api: "openai-completions", reasoning: true, ...(options.fallbackInput ? { input: options.fallbackInput } : {}) };
       }
       return undefined;
     },
@@ -381,6 +384,150 @@ test("Clean：候选模型未挂载 → failed model_missing；上游 stopReason
     });
     assert.equal(outcome.status, "failed");
     assert.equal(typeof outcome.error, "string");
+  }
+});
+
+// ───────────────────────── 多模态 task 与纯文本兜底剥图 ─────────────────────────
+
+const IMAGE_BLOCK = { type: "image", data: "AAAA", mimeType: "image/png" } as const;
+
+function multimodalTask(text = "看这张图"): UserMessage {
+  return { role: "user", timestamp: 1, content: [{ type: "text", text }, IMAGE_BLOCK] } as unknown as UserMessage;
+}
+
+function blockTypes(message: Message | undefined): string[] {
+  const content = message?.content as unknown;
+  if (Array.isArray(content)) return content.map((block) => String((block as { type?: unknown }).type));
+  return [typeof content];
+}
+
+function textBlockOf(message: Message | undefined): string {
+  const content = message?.content as Array<{ type: string; text?: string }>;
+  return String(content.find((block) => block.type === "text")?.text);
+}
+
+test("Clean：task 接受多模态 UserMessage，主候选 input 含 image 时完整透传 image block", async () => {
+  const { models, calls } = makeFakeModels([textMsg("ok")], { mainInput: ["text", "image"] });
+  const outcome = await runCleanSubagent({
+    agentName: "x",
+    systemPrompt: "p",
+    tools: [],
+    task: multimodalTask(),
+    candidates: [MAIN_REF],
+    models,
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.context.messages.length, 1);
+  assert.deepEqual(blockTypes(calls[0]!.context.messages[0]), ["text", "image"], "识图候选收到完整 image block");
+  assert.equal(textBlockOf(calls[0]!.context.messages[0]), "看这张图");
+  // 传入的 task 对象本身不被改写
+  assert.deepEqual(multimodalTask().content, [{ type: "text", text: "看这张图" }, IMAGE_BLOCK]);
+});
+
+test("Clean：主候选 503 兜底到纯文本候选（input 仅 text 或省略 input）时自动剥离 image block 仅保留 text 并成功收敛", async () => {
+  for (const fallbackInput of [["text"], undefined] as const) {
+    const circuit = createModelCircuitBreaker({ log: () => {} });
+    const { models, calls } = makeFakeModels(
+      [
+        () => {
+          throw new Error("HTTP 503 Service Unavailable");
+        },
+        textMsg("ok from backup", usage(10, 2)),
+      ],
+      { fallbackRef: FALLBACK_REF, mainInput: ["text", "image"], ...(fallbackInput ? { fallbackInput } : {}) },
+    );
+    const outcome = await runCleanSubagent({
+      agentName: "x",
+      systemPrompt: "p",
+      tools: [],
+      task: multimodalTask(),
+      candidates: [MAIN_REF, FALLBACK_REF],
+      models,
+      circuit,
+    });
+    assert.equal(outcome.status, "ok", `fallbackInput=${JSON.stringify(fallbackInput)}`);
+    assert.ok(outcome.summary.includes("ok from backup"));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0]!.model.id, "MainModel");
+    assert.equal(calls[1]!.model.id, "BackupModel");
+    // 主候选仍多模态：收到原图
+    assert.deepEqual(blockTypes(calls[0]!.context.messages[0]), ["text", "image"]);
+    // 纯文本兜底：只收到 text block，内容原样
+    assert.deepEqual(blockTypes(calls[1]!.context.messages[0]), ["text"], "纯文本兜底候选不得收到 image block");
+    assert.equal(textBlockOf(calls[1]!.context.messages[0]), "看这张图");
+    assert.equal(circuit.snapshot(MAIN_REF).state, "open");
+  }
+});
+
+test("Clean：多步自纠降级——第 1 步多模态主候选返回非法工具调用（isError），第 2 步主候选 503 切纯文本兜底时整条历史（含 messages[0]）的 image block 全部剥离并成功收敛", async () => {
+  const circuit = createModelCircuitBreaker({ log: () => {} });
+  const { models, calls } = makeFakeModels(
+    [
+      toolCalls([{ id: "c1", name: "ghost", arguments: { bad: true } }], usage(50, 5)),
+      () => {
+        throw new Error("HTTP 503 Service Unavailable");
+      },
+      textMsg("收敛于兜底", usage(20, 8)),
+    ],
+    { fallbackRef: FALLBACK_REF, mainInput: ["text", "image"], fallbackInput: ["text"] },
+  );
+  const outcome = await runCleanSubagent({
+    agentName: "x",
+    systemPrompt: "p",
+    tools: [lookupTool],
+    task: multimodalTask(),
+    candidates: [MAIN_REF, FALLBACK_REF],
+    models,
+    circuit,
+    maxSteps: 4,
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.steps, 1);
+  assert.ok(outcome.summary.includes("收敛于兜底"));
+  assert.equal(calls.length, 3, "自纠 1 轮 + 主候选 503 + 兜底收敛");
+
+  // 第 1 步：多模态主候选收到原图
+  assert.equal(calls[0]!.model.id, "MainModel");
+  assert.deepEqual(blockTypes(calls[0]!.context.messages[0]), ["text", "image"]);
+
+  // 第 2 步主候选重试（仍多模态）：历史 = 原图 + assistant toolCall + isError toolResult
+  const second = calls[1]!.context.messages;
+  assert.equal(calls[1]!.model.id, "MainModel");
+  assert.deepEqual(second.map((m) => m.role), ["user", "assistant", "toolResult"]);
+  assert.equal((second[2] as ToolResultMessage).isError, true);
+  assert.match((second[2] as ToolResultMessage).content[0]!.text, /unknown_tool/);
+  assert.deepEqual(blockTypes(second[0]), ["text", "image"]);
+
+  // 切到纯文本兜底：整条历史零 image block（含 messages[0]），text block 与 isError 结果原样保留
+  const third = calls[2]!.context.messages;
+  assert.equal(calls[2]!.model.id, "BackupModel");
+  assert.equal(third.length, 3);
+  assert.deepEqual(third.map((m) => m.role), ["user", "assistant", "toolResult"]);
+  for (const message of third) {
+    assert.ok(!blockTypes(message).includes("image"), "纯文本兜底候选不得收到任何 image block");
+  }
+  assert.deepEqual(blockTypes(third[0]), ["text"]);
+  assert.equal(textBlockOf(third[0]), "看这张图");
+  assert.equal((third[2] as ToolResultMessage).isError, true);
+  assert.equal(circuit.snapshot(MAIN_REF).state, "open", "主候选 503 熔断");
+  assert.equal(circuit.snapshot(FALLBACK_REF).state, "closed");
+});
+
+test("Clean：主候选 api 非受支持协议或 input 不是数组时视为纯文本，task 字符串路径不受影响", async () => {
+  // api 合法但 input 缺失 → 纯文本（剥图）
+  {
+    const { models, calls } = makeFakeModels([textMsg("ok")]);
+    const outcome = await runCleanSubagent({ agentName: "x", systemPrompt: "p", tools: [], task: multimodalTask(), candidates: [MAIN_REF], models });
+    assert.equal(outcome.status, "ok");
+    assert.deepEqual(blockTypes(calls[0]!.context.messages[0]), ["text"]);
+  }
+  // 字符串 task 照旧
+  {
+    const { models, calls } = makeFakeModels([textMsg("ok")], { mainInput: ["text", "image"] });
+    const outcome = await runCleanSubagent({ agentName: "x", systemPrompt: "p", tools: [], task: "纯文本任务", candidates: [MAIN_REF], models });
+    assert.equal(outcome.status, "ok");
+    assert.equal(calls[0]!.context.messages[0]!.content, "纯文本任务");
   }
 });
 

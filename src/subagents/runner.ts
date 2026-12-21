@@ -16,7 +16,7 @@
  *     促使其直接输出结构化结果；`summary` 保留模型原始文本由调用方校验 / 解析。
  */
 import type { AssistantMessage, Message, Tool, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import type { FallbackModelRole } from "../model/config.ts";
+import { isSupportedProviderApi, type FallbackModelRole } from "../model/config.ts";
 import {
   classifyFallbackError,
   runWithModelFallback,
@@ -27,6 +27,7 @@ import {
 import { sanitizeExternalText, sanitizeSubagentSummary, sanitizeUrl } from "../external/sanitize.ts";
 import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
 import { getStreamTiming } from "../model/models.ts";
+import { stripImagesFromMessages } from "../round-image-strip.ts";
 import type {
   ForkContextSnapshot,
   SubagentModelRef,
@@ -69,7 +70,12 @@ export interface CleanSubagentOptions {
   readonly role?: FallbackModelRole;
   readonly systemPrompt: string;
   readonly tools: readonly SubagentTool[];
-  readonly task: string;
+  /**
+   * 用户任务：字符串自动包成 `UserMessage`；也可直接传完整 `UserMessage`（含 `text` + `image` 多模态块，
+   * 2026-12-21 群聊裁判视觉直读）。多模态任务只在候选链里识图模型（`input` 含 `image`）上原样透传，
+   * 切到纯文本兜底候选时自动剥离历史里的 image block（见 `activeModelSupportsImage`）。
+   */
+  readonly task: string | UserMessage;
   /** 有序候选链（自身 → fallbacks → 下一跳 → main），已由 `resolveSubagentModelChain` 去重。 */
   readonly candidates: readonly SubagentModelRef[];
   readonly models: SubagentModels;
@@ -104,6 +110,14 @@ interface RunContext {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 候选模型是否识图：`api` 必须是受支持的标准协议、`input` 是数组且含 `"image"`。
+ * `input` 缺失 / 非数组 / 协议不受支持一律按纯文本处理（fail-closed：宁可剥图也不把 base64 图发给收不了的通道）。
+ */
+function activeModelSupportsImage(model: unknown): boolean {
+  return isRecord(model) && isSupportedProviderApi(model.api) && Array.isArray(model.input) && model.input.includes("image");
 }
 
 function truncateChars(text: string, maxChars: number): string {
@@ -283,7 +297,9 @@ export async function runCleanSubagent(options: CleanSubagentOptions): Promise<S
   const verifiedUrls: string[] = [];
   const mediaPaths: string[] = [];
   const usage: SubagentUsageEntry[] = [];
-  const messages: Message[] = [{ role: "user", content: options.task, timestamp: Date.now() } as UserMessage];
+  const taskUserMessage: UserMessage =
+    typeof options.task === "string" ? { role: "user", content: options.task, timestamp: Date.now() } : options.task;
+  const messages: Message[] = [taskUserMessage];
   const declarations = buildToolDeclarations(options.tools);
   const reasoning = options.reasoning ?? "low";
   let candidates = [...options.candidates];
@@ -307,10 +323,16 @@ export async function runCleanSubagent(options: CleanSubagentOptions): Promise<S
           if (!activeModel) {
             throw new SubagentRunnerError("model_missing", `model_missing: ${ref.provider}/${ref.modelId} 未挂载`);
           }
+          // 多模态能力按候选模型实时判定（2026-12-21 群聊裁判视觉直读）：识图候选原样透传含 image block 的历史；
+          // 切到纯文本兜底候选（input 无 image / 省略 input / 协议不受支持）时整条历史（含 messages[0] 的任务帧）
+          // 剥离 image block 只留 text。只剥发给本次 streamSimple 的视图，循环内 `messages` 原样保留（不改写历史）。
+          const outboundMessages: Message[] = activeModelSupportsImage(activeModel)
+            ? [...messages]
+            : stripImagesFromMessages(messages).messages;
           const msg = await options.models
             .streamSimple(
               activeModel as never,
-              { systemPrompt: options.systemPrompt, messages: [...messages], tools: declarations } as never,
+              { systemPrompt: options.systemPrompt, messages: outboundMessages, tools: declarations } as never,
               { signal: runSignal, reasoning, ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}) } as never,
             )
             .result();
