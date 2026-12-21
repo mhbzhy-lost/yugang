@@ -684,7 +684,7 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.match(group, /平时一两句/);
   assert.match(group, /主人的话.*同一套标准/);
   assert.doesNotMatch(group, /^攻防：/m, "攻防是人格自己的分寸，应住在各人格的群聊补丁里");
-  assert.match(prompts.personaScenes.group ?? "", /收场即封账/, "默认人格的攻防应在 personas/默认/group.md");
+  assert.match(prompts.personaScenes.group ?? "", /收场即翻篇/, "默认人格的攻防应在 personas/默认/group.md");
   assert.doesNotMatch(group, /群聊道德边界/);
   assert.match(prompts.conduct.groupStandard, /群聊道德边界/);
   const freeGroup = sceneTextOf(group, undefined, "free");

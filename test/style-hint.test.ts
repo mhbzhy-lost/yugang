@@ -1,23 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
+  LATEST_BURST_SPAN_MS,
   STYLE_HINT_WINDOW_MS,
   detectStyleHint,
+  extractAiCliche,
   extractCloserToken,
   extractOpenerToken,
   renderStyleHint,
 } from "../src/egress/style-hint.ts";
 import { appendGuidanceLine } from "../src/engage-policy/guidance.ts";
 import { stripHostRecallTail } from "../src/compact.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
 
 const MESSAGES = {
   engage_policy_header: "[群聊旁听状态]",
   style_hint_closer: "最近两句都带「{{token}}」收尾，这句换种干脆收口。",
   style_hint_opener: "最近两句都以「{{token}}」起头，这句换个自然起手直接聊。",
   style_hint_dash: "最近两句都用了「——」，这句直接用简短口语顺着聊。",
+  style_hint_cliche: "刚才用到了偏套路的常见 AI 口癖「{{token}}」，接下来直接用大白话顺着眼前聊，避开这类记账、表态、甩锅或点评套话。",
 } as const;
 
 const NOW = 1_700_000_000_000;
+/** 一条出站：agoMs = 距 NOW 多少毫秒之前发出。 */
+const entry = (text: string, agoMs: number) => ({ text, at: NOW - agoMs });
 
 test("extractCloserToken: 覆盖语气尾字、特殊符号归一与外层标点剥离", () => {
   assert.equal(extractCloserToken("真拿你没办法哼"), "哼");
@@ -204,7 +211,295 @@ test("renderStyleHint: 使用模板渲染且不硬编码文案", () => {
     renderStyleHint({ code: "style_hint_dash", token: "——" }, MESSAGES),
     "最近两句都用了「——」，这句直接用简短口语顺着聊。",
   );
+  assert.equal(
+    renderStyleHint({ code: "style_hint_cliche", token: "我认" }, MESSAGES),
+    "刚才用到了偏套路的常见 AI 口癖「我认」，接下来直接用大白话顺着眼前聊，避开这类记账、表态、甩锅或点评套话。",
+  );
   assert.equal(renderStyleHint({ code: "style_hint_closer", token: "哼" }, {}), undefined);
+  assert.equal(renderStyleHint({ code: "style_hint_cliche", token: "我认" }, {}), undefined);
+});
+
+test("renderStyleHint: 真实 prompt/messages.md 的四条 style_hint_* 模板齐全且带 {{token}}", () => {
+  const messages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  for (const code of ["style_hint_closer", "style_hint_opener", "style_hint_dash", "style_hint_cliche"] as const) {
+    const out = renderStyleHint({ code, token: "我认" }, messages);
+    assert.ok(out && out.length > 0, `${code} 缺模板`);
+  }
+  assert.match(renderStyleHint({ code: "style_hint_cliche", token: "记在账上" }, messages) ?? "", /「记在账上」/);
+});
+
+test("extractAiCliche: 强套话逐类命中并报规则 token（表态认栽 / 赛博记账 / 甩锅背锅 / 辩证评委腔 / 交底过渡词）", () => {
+  const expectStrong = (cases: readonly (readonly [string, string])[]) => {
+    for (const [text, token] of cases) assert.deepEqual(extractAiCliche(text), { token, strength: "strong" }, text);
+  };
+  // 表态认栽：只认句末 / 标点前的裸「我认（了）」
+  expectStrong([
+    ["行，我认", "我认"],
+    ["这份执着我认了", "我认"],
+    ["这份执着我认了~脸颊递过去哦", "我认"],
+    ["我认了啦", "我认"],
+    ["我认了哼", "我认"],
+    ["这波我认捏", "我认"],
+    ["这回我认？", "我认"],
+    ["被你拿捏了，认栽", "认栽"],
+    ["好好好，认账", "认账"],
+    ["算你狠", "算你狠"],
+    ["算你赢", "算你赢"],
+    ["先说好，我只讲大实话", "先说好"],
+    ["丑话说前头", "丑话说前头"],
+    ["丑话说在前头", "丑话说在前头"],
+    ["话先放这", "话先放这"],
+    ["话放这儿", "话放这"],
+  ]);
+  // 赛博记账
+  expectStrong([
+    ["这笔记在账上", "记在账上"],
+    ["先记账上", "记账上"],
+    ["又给我记账呢", "记账"],
+    ["记小本本啦", "小本本"],
+    ["先记下", "先记下"],
+    ["记下啦", "记下啦"],
+    ["先欠着", "先欠着"],
+    ["概不赊账", "概不赊账"],
+    ["这顿算我头上", "算我头上"],
+    ["算你头上", "算你头上"],
+    ["纠个小账", "纠个小账"],
+    ["前朝的账", "前朝的账"],
+    ["又翻旧账", "翻旧账"],
+  ]);
+  // 甩锅背锅
+  expectStrong([
+    ["这锅不背", "这锅不背"],
+    ["我不背这锅", "不背这锅"],
+    ["抢着背锅", "抢着背锅"],
+    ["又开始甩锅了", "甩锅"],
+    ["让我背锅", "背锅"],
+    ["这锅谁的", "这锅谁"],
+  ]);
+  // 辩证 / 评委腔
+  expectStrong([
+    ["不是我不想去而是真没空", "不是……而是"],
+    ["与其纠结不如开干", "与其……不如"],
+    ["一码归一码", "一码归一码"],
+    ["归根结底", "归根结底"],
+    ["总而言之", "总而言之"],
+    ["综上所述", "综上所述"],
+    ["从某种意义上说", "从某种意义"],
+    ["严格来说", "严格来说"],
+    ["本质上来说", "本质上来说"],
+    ["平心而论", "平心而论"],
+    ["不得不说", "不得不说"],
+    ["值得一提的是", "值得一提的是"],
+    ["换句话说", "换句话说"],
+  ]);
+  // 交底过渡词：讲真只认句末 / 标点前的裸词
+  expectStrong([
+    ["说白了就是懒", "说白了"],
+    ["有一说一，挺好", "有一说一"],
+    ["实话实说", "实话实说"],
+    ["不瞒你说", "不瞒你说"],
+    ["说实话", "说实话"],
+    ["老实说", "老实说"],
+    ["讲真，", "讲真"],
+    ["讲真的，绝了", "讲真"],
+  ]);
+  // 同一条消息命中多条：按规则顺序只报第一条（强套话永远压过弱网感词）
+  assert.deepEqual(extractAiCliche("这波拉满，说白了就是我认"), { token: "我认", strength: "strong" });
+  assert.deepEqual(extractAiCliche("好家伙，不是我不想而是没空"), { token: "不是……而是", strength: "strong" });
+  assert.equal(extractAiCliche("今天天气不错"), undefined);
+  assert.equal(extractAiCliche(""), undefined);
+});
+
+test("extractAiCliche: 强套话防误伤（我认识 / 我认真 / 账号 / 转账 / 火锅 / 讲真话 等日常词均不命中）", () => {
+  for (const text of [
+    "我认识他",
+    "我认真看了",
+    "我认出这是谁",
+    "我认得这几个字",
+    "我认错人了",
+    "我认同这个说法",
+    "我认为不行",
+    "我认的错我自己改",
+    "账号密码",
+    "转账记录",
+    "结账了吗",
+    "对账对不上",
+    "报账单",
+    "吃火锅",
+    "电饭锅",
+    "铁锅炖大鹅",
+    "锅里还有",
+    "讲真话",
+    "讲真心话",
+  ]) {
+    assert.equal(extractAiCliche(text), undefined, text);
+  }
+});
+
+test("extractAiCliche: 弱网感词命中报 soft，含X量报实际命中词", () => {
+  for (const [text, token] of [
+    ["气氛拉满", "拉满"],
+    ["这含金量还在上升", "含金量"],
+    ["含妈量过高", "含妈量"],
+    ["浓度超标", "浓度超标"],
+    ["仪式感", "仪式感"],
+    ["宿命感", "宿命感"],
+    ["松弛感", "松弛感"],
+    ["氛围感", "氛围感"],
+    ["破碎感", "破碎感"],
+    ["既视感", "既视感"],
+    ["好家伙", "好家伙"],
+    ["这波不亏", "这波"],
+    ["属实离谱", "属实"],
+    ["实属", "实属"],
+    ["压压惊", "压压惊"],
+    ["领先版本", "领先版本"],
+    ["敬你是条汉子", "敬你是条汉子"],
+    ["盖章认证", "盖章"],
+    ["极其管够", "管够"],
+    ["翘尾巴了", "翘尾巴"],
+    ["尾巴都要翘上天", "尾巴都要翘"],
+    ["见好就收", "见好就收"],
+    ["浅尝辄止", "浅尝辄止"],
+    ["话糙理不糙", "话糙理不糙"],
+  ] as const) {
+    assert.deepEqual(extractAiCliche(text), { token, strength: "soft" }, text);
+  }
+});
+
+test("detectStyleHint: 强套话只要最新一小波命中即触发 style_hint_cliche（单条也触发），干净发言不触发", () => {
+  assert.deepEqual(detectStyleHint([entry("行，我认", 1_000)], NOW), { code: "style_hint_cliche", token: "我认" });
+  assert.deepEqual(
+    detectStyleHint([entry("今天天气不错", 60_000), entry("这笔先记在账上", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "记在账上" },
+  );
+  assert.deepEqual(
+    detectStyleHint([entry("哈哈哈", 60_000), entry("小本本记好了", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "小本本" },
+  );
+  assert.deepEqual(
+    detectStyleHint([entry("哈哈哈", 60_000), entry("这锅不背", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "这锅不背" },
+  );
+  assert.deepEqual(
+    detectStyleHint([entry("哈哈哈", 60_000), entry("说白了就是懒", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "说白了" },
+  );
+  assert.deepEqual(
+    detectStyleHint([entry("哈哈哈", 60_000), entry("不是我不想去而是没空", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "不是……而是" },
+  );
+  assert.equal(detectStyleHint([entry("今天天气不错", 60_000), entry("晚上吃啥", 1_000)], NOW), null);
+  // 日常词不误伤：整段只有「我认识」「火锅」时静默
+  assert.equal(detectStyleHint([entry("我认识他", 60_000), entry("晚上吃火锅", 1_000)], NOW), null);
+});
+
+test("detectStyleHint: 既有 closer / opener / dash 优先级保持兼容，不被 cliché 抢占；被白名单放过后 cliché 仍能在下一优先级触发", () => {
+  assert.deepEqual(
+    detectStyleHint([entry("这才像话哼", 60_000), entry("行，我认哼", 1_000)], NOW),
+    { code: "style_hint_closer", token: "哼" },
+  );
+  assert.deepEqual(
+    detectStyleHint([entry("卧槽，记在账上", 60_000), entry("卧槽，这锅不背", 1_000)], NOW),
+    { code: "style_hint_opener", token: "卧槽" },
+  );
+  assert.deepEqual(
+    detectStyleHint([entry("我觉得——我认", 60_000), entry("说到底——记在账上", 1_000)], NOW),
+    { code: "style_hint_dash", token: "——" },
+  );
+  assert.deepEqual(
+    detectStyleHint([entry("真拿你没办法哼", 60_000), entry("我认了哼", 1_000)], NOW, { allowSignatureTokens: ["哼"] }),
+    { code: "style_hint_cliche", token: "我认" },
+  );
+});
+
+test("detectStyleHint: 同轮拆条兼容——第一条含强口癖、第二条正常短句（相隔 ≤ 15s）仍命中；15s 外的旧口癖不再提醒", () => {
+  assert.equal(LATEST_BURST_SPAN_MS, 15_000);
+  assert.deepEqual(
+    detectStyleHint([entry("行，这波我认", 3_000), entry("下次一定", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "我认" },
+  );
+  // 同一轮两条 at 完全相同（recordSent 以同一 now 入账）
+  assert.deepEqual(
+    detectStyleHint([entry("好，我认了", 2_000), entry("极其大度", 2_000)], NOW),
+    { code: "style_hint_cliche", token: "我认" },
+  );
+  // 口癖落在最新一小波之外：下一次干净发言后立即停止提醒
+  assert.equal(detectStyleHint([entry("行，这波我认", 20_000), entry("下次一定", 1_000)], NOW), null);
+  // 恰好 15s：算同一小波
+  assert.deepEqual(
+    detectStyleHint([entry("记在账上了", 15_000), entry("嘿嘿", 0)], NOW),
+    { code: "style_hint_cliche", token: "记在账上" },
+  );
+  // 同轮拆条不改变 closer / opener / dash 的「最近 2 条」判定
+  assert.deepEqual(
+    detectStyleHint([entry("行，我认", 3_000), entry("下次一定哼", 1_000), entry("知道啦哼", 0)], NOW),
+    { code: "style_hint_closer", token: "哼" },
+  );
+});
+
+test("detectStyleHint: 弱网感词单条不触发；近 6 条累计 ≥ 2 条且最新一小波命中才触发（报最新命中的词）", () => {
+  // 单次出现：正常玩梗，不误报
+  assert.equal(detectStyleHint([entry("哈哈哈", 60_000), entry("气氛拉满", 1_000)], NOW), null);
+  // 隔几条再来一次，且最新一条命中 → 触发
+  assert.deepEqual(
+    detectStyleHint([entry("气氛拉满", 120_000), entry("吃了吗", 90_000), entry("哈哈哈", 60_000), entry("好家伙", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "好家伙" },
+  );
+  // 连着两条同一弱词
+  assert.deepEqual(
+    detectStyleHint([entry("这波不亏", 5_000), entry("这波血赚", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "这波" },
+  );
+  // 累计够 2 条，但最新一小波干净 → 不提醒
+  assert.equal(
+    detectStyleHint([entry("气氛拉满", 120_000), entry("哈哈哈", 90_000), entry("好家伙", 60_000), entry("吃了吗", 1_000)], NOW),
+    null,
+  );
+  // 同轮拆条：弱词在第一条、第二条干净，窗口内另一条弱词凑够 2 → 仍触发并报第一条的词
+  assert.deepEqual(
+    detectStyleHint([entry("气氛拉满", 60_000), entry("哈哈哈", 30_000), entry("极其管够", 3_000), entry("嘿嘿", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "管够" },
+  );
+  // 窗口只看近 6 条：第 7 条的弱词不计
+  assert.equal(
+    detectStyleHint(
+      [entry("气氛拉满", 70_000), entry("a", 60_000), entry("b", 50_000), entry("c", 40_000), entry("d", 30_000), entry("e", 20_000), entry("好家伙", 1_000)],
+      NOW,
+    ),
+    null,
+  );
+  // 强套话永远优先于弱网感词
+  assert.deepEqual(
+    detectStyleHint([entry("气氛拉满", 60_000), entry("好家伙", 5_000), entry("记在账上", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "记在账上" },
+  );
+});
+
+test("detectStyleHint: 白名单内招牌起手词连续 2 条豁免，连续 3 条都以它起头时触发 style_hint_opener", () => {
+  const wow2 = [entry("卧槽，这都行", 5_000), entry("卧槽，离谱", 1_000)];
+  assert.equal(detectStyleHint(wow2, NOW, { allowSignatureTokens: ["卧槽"] }), null, "白名单挡得住两句");
+  const wow3 = [entry("卧槽，又是这题", 9_000), entry("卧槽，这都行", 5_000), entry("卧槽，离谱", 1_000)];
+  assert.deepEqual(detectStyleHint(wow3, NOW, { allowSignatureTokens: ["卧槽"] }), { code: "style_hint_opener", token: "卧槽" }, "挡不住刷屏");
+  // 第 3 条换了起手 → 仍按白名单豁免
+  assert.equal(
+    detectStyleHint([entry("妈的，又是这题", 9_000), entry("卧槽，这都行", 5_000), entry("卧槽，离谱", 1_000)], NOW, { allowSignatureTokens: ["卧槽", "妈的"] }),
+    null,
+  );
+  // 非白名单 opener 连续 2 条照常提醒（既有行为）
+  assert.deepEqual(detectStyleHint(wow2, NOW), { code: "style_hint_opener", token: "卧槽" });
+});
+
+test("detectStyleHint: 口癖按 token 过人格招牌词白名单（不是按整条消息）", () => {
+  assert.equal(detectStyleHint([entry("行，我认", 1_000)], NOW, { allowSignatureTokens: ["我认"] }), null);
+  assert.deepEqual(
+    detectStyleHint([entry("卧槽，我认了", 1_000)], NOW, { allowSignatureTokens: ["卧槽"] }),
+    { code: "style_hint_cliche", token: "我认" },
+  );
+  assert.equal(
+    detectStyleHint([entry("气氛拉满", 60_000), entry("拉满", 1_000)], NOW, { allowSignatureTokens: ["拉满"] }),
+    null,
+  );
 });
 
 test("appendGuidanceLine: 复用 [群聊旁听状态] 单段且可被 stripHostRecallTail 整段剥离", () => {

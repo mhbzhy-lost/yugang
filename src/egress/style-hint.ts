@@ -4,13 +4,21 @@
  * 若最近连续 2 条常规短聊天撞上相同尾缀、相同开头引子或破折号「——」，给出一条最显著提醒 code + token，
  * 由宿主拼入当轮 `[群聊旁听状态]` 尾段（0 额外 LLM 往返、护前缀缓存、换页自动剥离）。
  * 人格招牌词白名单（`allowSignatureTokens`，来自 engage.md frontmatter 的 signature_tokens）：撞车的 token 命中白名单时
- * 不报警（那是人格本色，占比是否超标由滑窗偏差闭环按人格目标接管），继续检查下一个优先级。
+ * 不报警（那是人格本色，占比是否超标由滑窗偏差闭环按人格目标接管），继续检查下一个优先级；唯一例外是招牌起手词——
+ * 最近连续 3 条都以它起头时照常提醒 opener（白名单挡得住两句，挡不住刷屏）。
+ *
+ * AI 口癖（`extractAiCliche`，优先级 4，排在 closer / opener / dash 之后）：针对性抵消主流聊天机器人的套路话。
+ *  - 强套话（表态认栽 / 赛博记账 / 甩锅背锅 / 辩证评委腔 / 交底过渡词）：最新一小波（与最新一条相隔 ≤ LATEST_BURST_SPAN_MS
+ *    的紧邻常规短出站，含同轮拆条的另一条）任一条命中即提醒，下一次干净发言后自动停；
+ *  - 弱网感词（拉满 / 含X量 / 这波 这类泛滥热词）：近 STYLE_HINT_SAMPLE_MAX 条累计 ≥ SOFT_CLICHE_MIN_HITS 条命中、
+ *    且最新一小波里也有命中才提醒（单次出现是正常玩梗，不误报）。
+ *  两类都按 token 过人格招牌词白名单。
  */
 import { renderTemplate } from "../prompt/index.ts";
 import { hitSignatureTokens } from "../engage-policy/style-drift.ts";
 import type { LedgerEntry } from "./ledger.ts";
 
-export type StyleHintCode = "style_hint_closer" | "style_hint_opener" | "style_hint_dash";
+export type StyleHintCode = "style_hint_closer" | "style_hint_opener" | "style_hint_dash" | "style_hint_cliche";
 
 export interface StyleHint {
   readonly code: StyleHintCode;
@@ -31,6 +39,12 @@ export interface StyleHintOptions {
 export const STYLE_HINT_WINDOW_MS = 2 * 3600_000;
 /** 单条消息超过此 Unicode 码点长度视为播报/长文，不参与口吻统计。 */
 export const STYLE_HINT_MAX_CODEPOINTS = 180;
+/** 口癖统计最多回看的常规短出站条数（弱网感词的累计窗口）。 */
+export const STYLE_HINT_SAMPLE_MAX = 6;
+/** 「最新一小波」：同轮拆条连发的两条短消息 at 相隔在此以内，视为同一波表达。 */
+export const LATEST_BURST_SPAN_MS = 15_000;
+/** 弱网感词的触发阈值：窗口内累计命中的条数（单次出现不误报）。 */
+export const SOFT_CLICHE_MIN_HITS = 2;
 
 const URL_RE = /https?:\/\//i;
 const TRAILING_PUNCT_RE = /[！!？?。.,，…]+$/u;
@@ -74,6 +88,139 @@ export function extractOpenerToken(text: string): string | undefined {
   return undefined;
 }
 
+/** AI 口癖强度：强套话单条命中即提醒；弱网感词要窗口内累计。 */
+export type AiClicheStrength = "strong" | "soft";
+
+export interface AiClicheHit {
+  readonly token: string;
+  readonly strength: AiClicheStrength;
+}
+
+interface ClicheRule {
+  readonly token: string;
+  readonly strength: AiClicheStrength;
+  readonly re: RegExp;
+  /** 为真时报实际命中文本（如「含金量」），否则报规则名。 */
+  readonly reportMatch?: true;
+}
+
+/** 词条后面必须是句末 / 标点 / 语气波浪号 / 空白：防「我认识」「讲真话」这类延伸词误伤。 */
+const TOKEN_BOUNDARY = "(?=$|[，。！？!?…、,.；;：:）)」』”~～♪\\s])";
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** 字面量词条：这些词本身不会被更长的日常词包含（账号 / 转账 / 火锅 等均不含）。 */
+function lit(token: string, strength: AiClicheStrength): ClicheRule {
+  return { token, strength, re: new RegExp(escapeRegExp(token), "u") };
+}
+
+/** 带右边界的强套话：只认句末 / 标点前的裸词。 */
+function bounded(token: string, source: string): ClicheRule {
+  return { token, strength: "strong", re: new RegExp(`${source}${TOKEN_BOUNDARY}`, "u") };
+}
+
+/** 人格语气尾字（与 closer 同源）：「我认」后面允许跟 0..n 个尾字再接句末 / 标点，不会与「认识 / 认真」等延伸词混淆。 */
+const TAIL_PARTICLES = [...CLOSER_PARTICLES].join("");
+
+/**
+ * 主流 AI 聊天机器人的套路话。数组顺序即匹配优先级：强套话在前（表态认栽 → 赛博记账 → 甩锅背锅 → 辩证评委腔 → 交底过渡词），
+ * 弱网感词在后；同一条消息命中多条时只报第一条。
+ */
+const AI_CLICHE_RULES: readonly ClicheRule[] = [
+  // 表态认栽
+  bounded("我认", `我认(?:了)?[${TAIL_PARTICLES}~～]*`),
+  lit("认栽", "strong"),
+  lit("认账", "strong"),
+  lit("算你狠", "strong"),
+  lit("算你赢", "strong"),
+  lit("先说好", "strong"),
+  lit("丑话说前头", "strong"),
+  lit("丑话说在前头", "strong"),
+  lit("话先放这", "strong"),
+  lit("话放这", "strong"),
+  // 赛博记账
+  lit("记在账上", "strong"),
+  lit("记账上", "strong"),
+  lit("记账", "strong"),
+  lit("小本本", "strong"),
+  lit("先记下", "strong"),
+  lit("记下啦", "strong"),
+  lit("先欠着", "strong"),
+  lit("概不赊账", "strong"),
+  lit("算我头上", "strong"),
+  lit("算你头上", "strong"),
+  lit("纠个小账", "strong"),
+  lit("前朝的账", "strong"),
+  lit("翻旧账", "strong"),
+  // 甩锅背锅
+  lit("这锅不背", "strong"),
+  lit("不背这锅", "strong"),
+  lit("抢着背锅", "strong"),
+  lit("甩锅", "strong"),
+  lit("背锅", "strong"),
+  lit("这锅谁", "strong"),
+  // 辩证 / 评委腔
+  { token: "不是……而是", strength: "strong", re: /不是[^，。！？\n]{1,12}而是/u },
+  { token: "与其……不如", strength: "strong", re: /与其[^，。！？\n]{1,12}不如/u },
+  lit("一码归一码", "strong"),
+  lit("归根结底", "strong"),
+  lit("总而言之", "strong"),
+  lit("综上所述", "strong"),
+  lit("从某种意义", "strong"),
+  lit("严格来说", "strong"),
+  lit("本质上来说", "strong"),
+  lit("平心而论", "strong"),
+  lit("不得不说", "strong"),
+  lit("值得一提的是", "strong"),
+  lit("换句话说", "strong"),
+  // 交底过渡词
+  lit("说白了", "strong"),
+  lit("有一说一", "strong"),
+  lit("实话实说", "strong"),
+  lit("不瞒你说", "strong"),
+  lit("说实话", "strong"),
+  lit("老实说", "strong"),
+  bounded("讲真", "讲真(?:的)?"),
+  // 弱：泛滥网感词
+  lit("拉满", "soft"),
+  { token: "含X量", strength: "soft", re: /含[\u4e00-\u9fff]{1,2}量/u, reportMatch: true },
+  lit("浓度超标", "soft"),
+  lit("仪式感", "soft"),
+  lit("宿命感", "soft"),
+  lit("松弛感", "soft"),
+  lit("氛围感", "soft"),
+  lit("破碎感", "soft"),
+  lit("既视感", "soft"),
+  lit("好家伙", "soft"),
+  lit("这波", "soft"),
+  lit("属实", "soft"),
+  lit("实属", "soft"),
+  lit("压压惊", "soft"),
+  lit("领先版本", "soft"),
+  lit("敬你是条汉子", "soft"),
+  lit("盖章", "soft"),
+  lit("管够", "soft"),
+  lit("翘尾巴", "soft"),
+  lit("尾巴都要翘", "soft"),
+  lit("见好就收", "soft"),
+  lit("浅尝辄止", "soft"),
+  lit("话糙理不糙", "soft"),
+];
+
+/**
+ * 从一条出站文本里提取 AI 口癖（纯函数）：按规则顺序报第一条命中，强套话永远压过弱网感词；没有命中返回 undefined。
+ */
+export function extractAiCliche(text: string): AiClicheHit | undefined {
+  for (const rule of AI_CLICHE_RULES) {
+    const match = rule.re.exec(text);
+    if (match === null) continue;
+    return { token: rule.reportMatch === true ? match[0] : rule.token, strength: rule.strength };
+  }
+  return undefined;
+}
+
 /** 过滤出适合做口吻统计的常规短聊天消息（窗口内、单行、码点 ≤ 180、不含 URL）。 */
 function isEligibleEntry(entry: LedgerEntry, now: number): boolean {
   if (now - entry.at > STYLE_HINT_WINDOW_MS) return false;
@@ -84,36 +231,85 @@ function isEligibleEntry(entry: LedgerEntry, now: number): boolean {
   return codePointsOf(trimmed).length <= STYLE_HINT_MAX_CODEPOINTS;
 }
 
+/** 最新一小波：从最新一条往前取与它相隔 ≤ LATEST_BURST_SPAN_MS 的紧邻常规短出站（同轮拆条的另一条落在这里）。 */
+function latestBurstOf(eligible: readonly LedgerEntry[]): LedgerEntry[] {
+  const newestAt = eligible[0]!.at;
+  const burst: LedgerEntry[] = [];
+  for (const entry of eligible) {
+    if (newestAt - entry.at > LATEST_BURST_SPAN_MS) break;
+    burst.push(entry);
+  }
+  return burst;
+}
+
+/** 一条出站的口癖命中（按 token 过人格招牌词白名单）。 */
+function clicheHitOf(entry: LedgerEntry, allow: readonly string[]): AiClicheHit | undefined {
+  const hit = extractAiCliche(entry.text);
+  return hit !== undefined && !hitSignatureTokens(hit.token, allow) ? hit : undefined;
+}
+
 /**
- * 检测最近连续 2 条常规短出站是否已撞车：按优先级 closer > opener > dash 返回至多 1 条提醒。
- * 不足 2 条或未连续撞车返回 null（fail-open）。closer / opener 命中人格招牌词白名单时跳过该项继续下一优先级。
+ * 在最近若干条常规短出站（新 → 旧）里挑出口癖 token：
+ * 强套话——最新一小波任一条命中即报；弱网感词——全窗口累计 ≥ SOFT_CLICHE_MIN_HITS 条且最新一小波里也有命中才报（报最新那条的词）。
+ */
+export function pickAiCliche(eligible: readonly LedgerEntry[], allowSignatureTokens: readonly string[] = []): string | undefined {
+  if (eligible.length === 0) return undefined;
+  const burst = latestBurstOf(eligible);
+  for (const entry of burst) {
+    const hit = clicheHitOf(entry, allowSignatureTokens);
+    if (hit?.strength === "strong") return hit.token;
+  }
+  const softTokens = eligible.map((entry) => {
+    const hit = clicheHitOf(entry, allowSignatureTokens);
+    return hit?.strength === "soft" ? hit.token : undefined;
+  });
+  if (softTokens.filter((token) => token !== undefined).length < SOFT_CLICHE_MIN_HITS) return undefined;
+  for (let index = 0; index < burst.length; index++) {
+    const token = softTokens[index];
+    if (token !== undefined) return token;
+  }
+  return undefined;
+}
+
+/**
+ * 检测最近连续 2 条常规短出站是否已撞车：按优先级 closer > opener > dash > cliche 返回至多 1 条提醒。
+ * closer / opener 命中人格招牌词白名单时跳过该项继续下一优先级；opener 的白名单例外是连续 3 条同起手（刷屏）照常提醒。
+ * 不足 2 条时只看 cliche（强套话单条即算）；都不命中返回 null（fail-open）。
  */
 export function detectStyleHint(recent: readonly LedgerEntry[], now: number, options: StyleHintOptions = {}): StyleHint | null {
+  const allow = options.allowSignatureTokens ?? [];
   const eligible: LedgerEntry[] = [];
-  for (let i = recent.length - 1; i >= 0 && eligible.length < 2; i--) {
+  for (let i = recent.length - 1; i >= 0 && eligible.length < STYLE_HINT_SAMPLE_MAX; i--) {
     const entry = recent[i]!;
     if (isEligibleEntry(entry, now)) eligible.push(entry);
   }
-  if (eligible.length < 2) return null;
-  const [newest, prev] = eligible as [LedgerEntry, LedgerEntry];
+  if (eligible.length === 0) return null;
+  const newest = eligible[0]!;
+  const prev = eligible[1];
 
-  const closerNew = extractCloserToken(newest.text);
-  const closerPrev = extractCloserToken(prev.text);
-  if (closerNew !== undefined && closerNew === closerPrev && !hitSignatureTokens(closerNew, options.allowSignatureTokens ?? [])) {
-    return { code: "style_hint_closer", token: closerNew };
+  if (prev !== undefined) {
+    const closerNew = extractCloserToken(newest.text);
+    const closerPrev = extractCloserToken(prev.text);
+    if (closerNew !== undefined && closerNew === closerPrev && !hitSignatureTokens(closerNew, allow)) {
+      return { code: "style_hint_closer", token: closerNew };
+    }
+
+    const openerNew = extractOpenerToken(newest.text);
+    if (openerNew !== undefined && openerNew === extractOpenerToken(prev.text)) {
+      const third = eligible[2];
+      const spammed = third !== undefined && extractOpenerToken(third.text) === openerNew;
+      if (spammed || !hitSignatureTokens(openerNew, allow)) {
+        return { code: "style_hint_opener", token: openerNew };
+      }
+    }
+
+    if (newest.text.includes("——") && prev.text.includes("——")) {
+      return { code: "style_hint_dash", token: "——" };
+    }
   }
 
-  const openerNew = extractOpenerToken(newest.text);
-  const openerPrev = extractOpenerToken(prev.text);
-  if (openerNew !== undefined && openerNew === openerPrev && !hitSignatureTokens(openerNew, options.allowSignatureTokens ?? [])) {
-    return { code: "style_hint_opener", token: openerNew };
-  }
-
-  if (newest.text.includes("——") && prev.text.includes("——")) {
-    return { code: "style_hint_dash", token: "——" };
-  }
-
-  return null;
+  const token = pickAiCliche(eligible, allow);
+  return token === undefined ? null : { code: "style_hint_cliche", token };
 }
 
 /** 按字面量 key 查表渲染（供死文案守卫识别），缺模板返回 undefined。 */
@@ -125,6 +321,10 @@ export function renderStyleHint(hint: StyleHint, messages: StyleHintMessages): s
     }
     case "style_hint_opener": {
       const tpl = messages["style_hint_opener"];
+      return tpl ? renderTemplate(tpl, { token: hint.token }) : undefined;
+    }
+    case "style_hint_cliche": {
+      const tpl = messages["style_hint_cliche"];
       return tpl ? renderTemplate(tpl, { token: hint.token }) : undefined;
     }
     case "style_hint_dash":

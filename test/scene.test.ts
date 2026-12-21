@@ -87,7 +87,7 @@ test("默认人格：群聊拼 group 规则，私聊拼 private 规则，runtime
     assert.match(groupScene ?? "", /^群聊场合：/);
     // 默认人格的群聊补丁（personas/默认/group.md）接在通用规则之后；私聊没写补丁就只有通用规则
     assert.ok(groupScene?.endsWith(prompts.personaScenes.group ?? "\u0000"), "personas/默认/group.md 没拼进默认人格的群聊");
-    assert.match(groupScene ?? "", /收场即封账/);
+    assert.match(groupScene ?? "", /收场即翻篇/);
     assert.doesNotMatch(groupScene ?? "", /私聊场合/);
     // openFish 默认没有 engagementOf → legacy：自由活动段（含主动交流机会）完整裁掉
     assert.doesNotMatch(groupScene ?? "", new RegExp(`^${FREE_SECTION_PREFIX}：`, "m"));
