@@ -8,6 +8,8 @@
  *      私聊 / 微信 / 非白名单群静默 null；
  *   ②c /eh → 主人或 EH_GROUPS 白名单群放行（同步剔除 recent，直调本地 EH 子代理，绕开主鱼审查）；
  *      非白名单非主人静默 null；
+ *   ②d /avscan → 主人任意会话、非主人仅 GROUPS 白名单群放行（同步剔除 recent，压图后直调 avscan.cc 截图搜番，
+ *      经 outbox 回纯文字 + 链接）；私聊 / 非白名单群非主人静默 null；
  *   ③ 非主人其余一律静默 null（不剔除 recent）；
  *   ④ 先取回执落点会话（切换人格前定落点）；
  *   ⑤ 主人 /draw-direct；⑥ 主人 /meta；
@@ -44,6 +46,18 @@ import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, type AdminCommandDeps } from "./admin.ts";
 import { parseScreenshotCommand, runScreenshotCommand, screenshotCommandAllowed, type ScreenshotCooldown } from "./screenshot.ts";
 import { ehCommandAllowed, parseEhCommand, runEhCommand as defaultRunEhCommand, type EhCommandDeps, type EhCommandInput } from "./eh.ts";
+import {
+  AVSCAN_DEFAULT_COOLDOWN_SECONDS,
+  avscanCommandAllowed,
+  isAvscanCommandText,
+  parseAvscanCommand,
+  runAvscanCommand as defaultRunAvscanCommand,
+  type AvscanCommandInput,
+  type AvscanCommandDeps,
+  type AvscanCooldown,
+  type AvscanSearchFn,
+  type AvscanShrinkFn,
+} from "./avscan.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { EhHttpFetch } from "../tools/eh_browse/eh-http.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
@@ -95,6 +109,17 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps 
   screenshotCooldown?: ScreenshotCooldown;
   /** EH_GROUPS 白名单群号：非主人仅在这些群可用 /eh（缺省空集 = 仅主人可用）。 */
   ehGroups?: ReadonlySet<string>;
+  /** GROUPS 白名单群号：非主人仅在这些 QQ 群可用 /avscan（缺省空集 = 任意 QQ 群；私聊 / 微信非主人一律不放行）。 */
+  avscanGroups?: ReadonlySet<string>;
+  /** 测试注入：替换 /avscan 进程级默认冷却表 / 秒数 / 时钟。 */
+  avscanCooldown?: AvscanCooldown;
+  avscanCooldownSeconds?: number;
+  avscanNow?: () => number;
+  /** 测试注入：替换 /avscan 的上游搜索与压图。 */
+  avscanSearch?: AvscanSearchFn;
+  shrinkAvscanImage?: AvscanShrinkFn;
+  /** 测试注入：替换默认 runAvscanCommand。 */
+  runAvscanCommand?: (input: AvscanCommandInput, deps: AvscanCommandDeps) => Promise<string>;
   /** 测试注入：替换默认 runEhCommand。 */
   runEhCommand?: (input: EhCommandInput, deps: EhCommandDeps) => Promise<string>;
   /** chatKey → eh 角色候选链。 */
@@ -202,11 +227,12 @@ async function sendDrawResult(
 /** 统一机械命令入口（平台无关消息）：返回回执文本表示已拦截（不再进闸前链路），返回 null 表示放行。 */
 export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
   return async function handleCommand(msg: ChannelMessage, bypass?: CommandBypass): Promise<string | null> {
-    // ① 非 `/` 且非 /meta（/meta 可带 [图片 ...] 占位符前缀）、非带占位符前缀的 /draw：放行。
+    // ① 非 `/` 且非 /meta（/meta 可带 [图片 ...] 占位符前缀）、非带占位符前缀的 /draw、非带占位符前缀的 /avscan：放行。
     //   /draw-direct 保持 ^ 锚定不剥占位符，带图前缀的 /draw-direct 不在此被拦。
     const isMetaCmd = isMetaCommand(msg.text);
     const isDrawCmd = isDrawCommandText(msg.text);
-    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd) return null;
+    const isAvscanCmd = isAvscanCommandText(msg.text, msg.quoted?.userId);
+    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd && !isAvscanCmd) return null;
     // 主人判定按消息所在平台取号（isMasterUserOn）：平台无法判定时只在恰好配了一个平台的主人时回退比对
     const isMaster = isMasterUserOn(deps.master, platformOfChatKey(msg.chatKey), msg.userId);
     const fish = deps.getFish();
@@ -277,6 +303,29 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
           ...(deps.modelCircuit ? { modelCircuit: deps.modelCircuit } : {}),
           ...(deps.ehFetch ? { ehFetch: deps.ehFetch } : {}),
           ...(deps.recordEhUsage ? { recordUsage: deps.recordEhUsage } : {}),
+        },
+      );
+    }
+
+    // ②d /avscan 机械命令（截图搜番）：主人任意会话、非主人仅 GROUPS 白名单群放行；命中且放行时在 await conversationFor 前
+    //   同步 scrub（命令原文与图片占位符不进云端），压图后直调 avscan.cc，经 outbox 回纯文字 + 链接；私聊 / 非白名单群非主人静默 null。
+    const avscanCommand = parseAvscanCommand(msg.text, msg.quoted?.userId);
+    if (avscanCommand) {
+      if (!avscanCommandAllowed(msg, deps.avscanGroups ?? EMPTY_GROUPS, deps.master)) return null;
+      deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+      const conv = await deps.conversationFor(msg.chatKey);
+      return (deps.runAvscanCommand ?? defaultRunAvscanCommand)(
+        { msg, conv, command: avscanCommand, signal: deps.drawRemoteAbort().signal },
+        {
+          getFish: () => fish,
+          drainLoop: deps.drainLoop,
+          mediaRoot: deps.mediaRoot,
+          master: deps.master,
+          ...(deps.avscanCooldown ? { cooldown: deps.avscanCooldown } : {}),
+          ...(deps.avscanCooldownSeconds !== undefined ? { cooldownSeconds: deps.avscanCooldownSeconds } : {}),
+          ...(deps.avscanNow ? { now: deps.avscanNow } : {}),
+          ...(deps.avscanSearch ? { search: deps.avscanSearch } : {}),
+          ...(deps.shrinkAvscanImage ? { shrink: deps.shrinkAvscanImage } : {}),
         },
       );
     }
@@ -361,4 +410,4 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
 }
 
 export { isMetaCommand };
-export type { MemoryCommandDeps, AdminCommandDeps };
+export type { AvscanCommandDeps, MemoryCommandDeps, AdminCommandDeps };

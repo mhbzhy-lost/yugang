@@ -136,6 +136,8 @@ export interface InboundPipelineDeps {
   onPersonaSwitched?: (chatKey: string, persona: string) => Promise<void>;
   /** `/eh` 闸前直通命令：白名单群 / 热开关 / 模型链 / 运行器 / 熔断器 / 用量回调。 */
   ehGroups?: ReadonlySet<string>;
+  /** 非主人可用 `/avscan` 的 QQ 群号白名单（宿主注入 `.env GROUPS`，与 screenshotGroups 同口径）；缺省空集 = 任意 QQ 群（私聊非主人一律不放行）。 */
+  avscanGroups?: ReadonlySet<string>;
   browserEnabled?: () => boolean;
   ehChainOf?: (chatKey: string) => readonly SubagentModelRef[];
   models?: SubagentModels;
@@ -200,6 +202,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     groupNameOf,
     onPersonaSwitched,
     ehGroups,
+    avscanGroups,
     browserEnabled,
     ehChainOf,
     models,
@@ -385,6 +388,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(groupNameOf ? { groupNameOf } : {}),
       ...(onPersonaSwitched ? { onPersonaSwitched } : {}),
       ...(ehGroups ? { ehGroups } : {}),
+      // `/avscan` 截图搜番机械命令：非主人白名单 = .env GROUPS（与 /截图 同口径透传）
+      ...(avscanGroups ? { avscanGroups } : {}),
       ...(browserEnabled ? { browserEnabled } : {}),
       ...(ehChainOf ? { ehChainOf } : {}),
       ...(models ? { models } : {}),

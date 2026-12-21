@@ -15,12 +15,17 @@
  *
  * 输出字节不可能与 sips 逐字节相同（编码器不同），保证的是语义等价：
  * 格式正确、尺寸边界正确、质量档位正确、失败形状正确。
+ *
+ * `/avscan` 上传图预处理（shrinkForAvscanAsync）同样双后端：Linux 走 worker 的 `avscan` op（sharp），
+ * macOS 走 `sips -Z 1024 -s format jpeg -s formatOptions 85`，规格常量同样只在本文件定义。
  */
 import { closeSync, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { Worker } from "node:worker_threads";
 import { join } from "node:path";
 import type { WorkerOp, WorkerRequestMessage, WorkerResponseMessage } from "./image-worker.ts";
+import { spawnCapture } from "./spawn-capture.ts";
 
 /** 与 shrink-image.ts、image-worker.ts 共用同一套规格常量，两个后端不许各写一份。 */
 export const IMAGE_SPEC = {
@@ -49,7 +54,14 @@ export const IMAGE_SPEC = {
   /** draw ref 初图归一化常量（保持不变）。 */
   initMaxSide: 1216,
   initPixelBudget: 832 * 1216,
+  /** `/avscan` 截图搜番上传图：最长边上限（px，fit inside、严禁放大），与 avscan.cc 前端同款。 */
+  avscanMaxSide: 1024,
+  /** `/avscan` 上传图 JPEG 画质（avscan.cc 前端同款 85）。 */
+  avscanQuality: 85,
 } as const;
+
+/** `/avscan` 上传图输出上限：8MB，超限视为异常（1024px q85 JPEG 正常远到不了），明确失败而不上传。 */
+export const AVSCAN_OUTPUT_MAX_BYTES = 8 * 1024 * 1024;
 
 export type StaticImageMimeType = "image/jpeg" | "image/png" | "image/webp";
 
@@ -424,6 +436,86 @@ export async function normalizeInitViaWorkerAsync(file: string, signal?: AbortSi
 export async function toJpegViaWorkerAsync(file: string, signal?: AbortSignal): Promise<Buffer | null> {
   const r = await runWorkerRawAsync("jpeg", file, signal);
   return r.ok ? r.buffer : null;
+}
+
+/** `/avscan` 压图结果：成功只给 JPEG 字节（MIME 恒为 image/jpeg），失败给稳定机器码（aborted / too_large / probe / sips / output_too_large / worker…）。 */
+export type AvscanShrinkResult =
+  | { ok: true; buffer: Buffer }
+  | { ok: false; reason: string };
+
+/** macOS sips 后端：读像素尺寸（sips -g pixelWidth / pixelHeight），用于输入防炸弹校验。 */
+async function sipsProbeDimensionsAsync(file: string, signal?: AbortSignal): Promise<{ w: number; h: number } | null> {
+  const res = await spawnCapture("sips", ["-g", "pixelWidth", "-g", "pixelHeight", file], { timeoutMs: 10_000, signal });
+  if (res.status !== 0) return null;
+  const out = res.stdout.toString();
+  const w = Number(/pixelWidth:\s*(\d+)/.exec(out)?.[1]);
+  const h = Number(/pixelHeight:\s*(\d+)/.exec(out)?.[1]);
+  return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? { w, h } : null;
+}
+
+/**
+ * macOS sips 后端：`sips -Z 1024 -s format jpeg -s formatOptions 85`。
+ * 注意 sips 的 `-Z` 会把小图放大到 1024（与 sharp 的 withoutEnlargement 不同），所以最长边已 ≤1024 时不传 `-Z`，只换格式；
+ * 输出必须是 JPEG 魔数，否则按 sips 失败处理；EXIF 方向标记由 sips 原样保留在输出里（容器路径的 sharp 则物理转正）。
+ */
+async function sipsAvscanJpegAsync(file: string, maxSide: number, signal?: AbortSignal): Promise<Buffer | null> {
+  if (signal?.aborted) return null;
+  const dir = mkdtempSync(join(tmpdir(), "yugang-avscan-"));
+  const out = join(dir, "o.jpg");
+  const resizeArgs = maxSide > IMAGE_SPEC.avscanMaxSide ? ["-Z", String(IMAGE_SPEC.avscanMaxSide)] : [];
+  try {
+    const res = await spawnCapture(
+      "sips",
+      [
+        ...resizeArgs,
+        "-s",
+        "format",
+        "jpeg",
+        "-s",
+        "formatOptions",
+        String(IMAGE_SPEC.avscanQuality),
+        file,
+        "--out",
+        out,
+      ],
+      { timeoutMs: 30_000, signal },
+    );
+    if (res.status !== 0) return null;
+    const buf = await readFile(out);
+    if (buf.length < 3 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) return null;
+    return buf;
+  } catch {
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * `/avscan` 上传图预处理（avscan.cc 前端同款规格）：最长边 ≤1024（fit inside、不放大）、EXIF 自动转正、
+ * GIF / 多页取首帧、JPEG q85；保留 limitInputPixels / isInputTooLarge 防像素炸弹；输出 ≤8MB 否则明确失败。
+ * Linux 走 sharp worker（`avscan` op），macOS 走 sips，两路语义等价（格式 / 尺寸边界 / 质量档位 / 失败形状一致）。
+ */
+export async function shrinkForAvscanAsync(file: string, signal?: AbortSignal): Promise<AvscanShrinkResult> {
+  if (signal?.aborted) return { ok: false, reason: "aborted" };
+  let buffer: Buffer;
+  if (usesSips()) {
+    const size = await sipsProbeDimensionsAsync(file, signal);
+    if (signal?.aborted) return { ok: false, reason: "aborted" };
+    if (!size) return { ok: false, reason: "probe" };
+    if (isInputTooLarge(size.w, size.h)) return { ok: false, reason: "too_large" };
+    const encoded = await sipsAvscanJpegAsync(file, Math.max(size.w, size.h), signal);
+    if (signal?.aborted) return { ok: false, reason: "aborted" };
+    if (!encoded) return { ok: false, reason: "sips" };
+    buffer = encoded;
+  } else {
+    const r = await runWorkerRawAsync("avscan", file, signal);
+    if (!r.ok) return { ok: false, reason: r.reason };
+    buffer = r.buffer;
+  }
+  if (buffer.length === 0) return { ok: false, reason: "empty" };
+  if (buffer.length > AVSCAN_OUTPUT_MAX_BYTES) return { ok: false, reason: "output_too_large" };
+  return { ok: true, buffer };
 }
 
 /** 只读文件前 bytes 字节（魔数嗅探专用，避免为看 16B 头把 32MB 大图整份读入内存）。 */

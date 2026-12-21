@@ -315,6 +315,8 @@ const inbound = createInboundPipeline({
   // 消息截图机械命令（2026-12-19 Phase 2，解析与权限判定都在 src/commands）：非主人白名单 = .env GROUPS；热配置懒取值；
   // 渲染服务按 RENDERER_URL 构造（未配置即 undefined → 回未配置提示）；顶栏群名懒取缓存
   screenshotGroups: new Set(state.config.groups),
+  // `/avscan` 截图搜番机械命令：非主人白名单与消息截图命令同口径 = .env GROUPS（解析、权限判定、压图与回执都在 src/commands）
+  avscanGroups: new Set(state.config.groups),
   screenshotConfig: () => state.fishConfig().config.screenshot,
   renderQqScreenshot: state.qqScreenshotService,
   groupNameOf: state.groupNameOf,

@@ -29,7 +29,7 @@ import { spawnCapture } from "./spawn-capture.ts";
 // 群聊图片基本只处理一次，关闭 libvips 缓存避免常驻线程内存无谓膨胀。
 sharp.cache(false);
 
-export type WorkerOp = "shrink" | "init" | "jpeg";
+export type WorkerOp = "shrink" | "init" | "jpeg" | "avscan";
 
 export type WorkerRequestMessage =
   | { type: "run"; id: number; op: WorkerOp; file: string; tempDir?: string }
@@ -197,6 +197,35 @@ async function opJpeg(file: string, signal?: AbortSignal): Promise<OpOut> {
 }
 
 /**
+ * `/avscan` 截图搜番上传图（avscan.cc 前端同款）：最长边 ≤1024（fit inside、不放大）、EXIF 转正、
+ * GIF / 多页取首帧、JPEG q85；输入先按 isInputTooLarge（单边 / 总像素上限）与 limitInputPixels 双重防炸弹（超限回 too_large）。
+ */
+async function opAvscan(file: string, signal?: AbortSignal): Promise<OpOut> {
+  if (signal?.aborted) return fail("aborted");
+  let sz: { w: number; h: number; orientation: number } | null;
+  try {
+    sz = await size(file);
+  } catch (err) {
+    if (isPixelLimitError(err)) return fail("too_large");
+    return fail("probe");
+  }
+  if (signal?.aborted) return fail("aborted");
+  if (!sz) return fail("probe");
+  if (isInputTooLarge(sz.w, sz.h)) return fail("too_large");
+  try {
+    const buf = await sharp(file, { pages: 1, limitInputPixels: S.maxInputPixels })
+      .rotate()
+      .resize({ width: S.avscanMaxSide, height: S.avscanMaxSide, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: S.avscanQuality })
+      .toBuffer();
+    return done(buf, "image/jpeg");
+  } catch (err) {
+    if (isPixelLimitError(err)) return fail("too_large");
+    throw err;
+  }
+}
+
+/**
  * 复制到独立 ArrayBuffer 再经 transferList 零拷贝回传：
  * 绝不直接 transfer Node Buffer 的底层池化 buffer（否则会 detach 共享池）。
  */
@@ -222,6 +251,7 @@ if (parentPort) {
         case "shrink": out = await opShrink(prepared.path, controller.signal); break;
         case "init": out = await opInit(prepared.path, controller.signal); break;
         case "jpeg": out = await opJpeg(prepared.path, controller.signal); break;
+        case "avscan": out = await opAvscan(prepared.path, controller.signal); break;
         default: out = fail("op");
       }
     } catch (err) {
