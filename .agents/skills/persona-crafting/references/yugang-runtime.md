@@ -1,64 +1,99 @@
-# 鱼缸（yugang）专属接入、命令与上线门禁参考
+# 鱼缸（yugang）专属接入、实测基线、命令与上线门禁参考
 
-> 本文档**仅适用于鱼缸（`yugang`）仓库**。脱离鱼缸使用时无需阅读本文件，仅遵循 [../SKILL.md](../SKILL.md) 与 [quant-spec-and-replay.md](quant-spec-and-replay.md) 即可。
+> 本文档**仅适用于鱼缸（`yugang`）仓库**。脱离鱼缸使用时无需阅读本文件，仅遵循 [../SKILL.md](../SKILL.md) 与 [quant-spec-and-replay.md](quant-spec-and-replay.md) 即可；在鱼缸仓库内创建或调优人格时，必须结合本文档执行。
 
 ---
 
-## 一、仓内文件与源码映射
+## 一、术语映射与仓内源码边界
 
-| 模块 | 鱼缸仓内路径 | 说明 |
+| 通用文档术语 | 鱼缸仓内对应概念 / 实现 | 关键路径与约束 |
 | --- | --- | --- |
-| 人格目录 | `prompt/personas/<人格名>/` | `persona.md` 必选，`lore.md` / `group.md` / `private.md` / `engage.md` 可选；仓内**禁止**在 `prompt/` 出现任何 `.json` |
-| 9 键解析与强校验 | `src/prompt/engage-profile.ts` | `parseEngageDoc` 严格校验 9 键齐全、无未知键、无重复键、剥离 frontmatter 后有正文；不合规启动即拒启 |
-| 滑窗偏差闭环 | `src/engage-policy/style-drift.ts` | `STYLE_DRIFT_MIN_SAMPLES = 3`、窗口 10 条；只对 `react/ask/chime` 触发篇幅提示，绝不压 `answer` |
-| 招牌词防误杀 | `src/egress/style-hint.ts` | 经 `engagePolicy.allowedSignatureTokens(...)` 豁免预算内招牌词 |
-| 离线回放脚本 | `scripts/style-replay.ts` | 纯 `MemoryStorage` 内存回放，绝不碰 `var/fish.db`、绝不发 QQ，强制校验本地已配 `models.planner` |
-| 离线红绿灯评测 | `scripts/style-eval.ts` | 关联 `chatlog` 与 `planner-log` 输出红绿灯表 |
-| 量化资产守卫测试 | `test/engage-profile.test.ts` | 锁定 9 份人格 `engage.md` 规格表，改完 9 键数值须同步更新断言 |
+| 聊天日志 | **原话簿**（按本地时区切日） | `var/chatlog/<YYYY-MM-DD>/qq_group_<群号>.jsonl` |
+| 上游决策器 / Planner | **群聊旁听裁判**（`engage.policy: "planner"`） | `agents/engage-planner/{system.md,tool.json}` + `src/engage-policy/`；独立角色 `models.planner`，绝不偷跑 `main` |
+| 是否开口的自判套话 | **开拍自判套话** | `prompt/scenes/group.md` 与 `personas/*/group.md` 严禁写「不必每条都回 / 沉默是默认」；`engage.md` 绝不进主鱼任何 system section |
+| 9 键解析与强校验 | `parseEngageDoc` / `personaStyleProfileOf` | `src/prompt/engage-profile.ts` + `src/prompt/index.ts`；缺键、未知键、重复键或 5 动作之和不为 1 直接拒启 |
+| 滑窗偏差闭环 | `computeStyleDrift` | `src/engage-policy/style-drift.ts`（`STYLE_DRIFT_MIN_SAMPLES = 3`、窗口 10 条、仅对 `react/ask/chime` 触发篇幅提示，`answer` 与 `riff` 豁免） |
+| 招牌词防误杀 | `detectStyleHint` 白名单豁免 | `src/egress/style-hint.ts` + `src/app/rounds.ts`（经 `engagePolicy.allowedSignatureTokens` 放行预算内招牌词） |
+| 按需背景词条 | `[人设参考]` 混合召回 | `prompt/personas/<名>/lore.md`（`keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底，独立缓存 `var/persona-lore-vectors.json`，摘要/抽取/换页/防注入四处隔离） |
+| 刷新存量会话上下文 | **离线全量换页** | `scripts/compact-all.ts`（停鱼后在一次性容器执行，严禁双进程写 `var/fish.db`） |
+| 离线回放 / 红绿灯评测 | `style:replay` / `style:eval` | `scripts/style-replay.ts`（纯 `MemoryStorage`，不碰库、不发 QQ）/ `scripts/style-eval.ts`（关联 `chatlog` 与 `planner-log`） |
+
+### 仓内硬约束（守卫测试直接拦截）
+- `prompt/`（含子目录）**严禁出现任何 `.json`**；
+- 每人一目录 `prompt/personas/<人格名>/`（默认人格在 `prompt/personas/默认/`），`persona.md` 必选，`lore.md` / `group.md` / `private.md` / `engage.md` 可选，孤儿目录、平铺旧文件、未知文件、空正文均拒启；
+- 改完任何 9 键数值，**必须同步更新 `test/engage-profile.test.ts` 的 9 份人格规格断言表**；
+- 改 `prompt/personas/<名>/group.md` 时注意 `test/prompts.test.ts` 的既有锚点断言（例如 `claude/group.md` 的 `/压住话痨本能/`），改完务必跑守卫单测。
 
 ---
 
-## 二、鱼缸主力人格已校准基准（参考）
+## 二、仓内真实基线与主力人格定位（实测沉淀）
 
-| 人格 | `length_p50` | `long_ratio` | `react / ask / chime / riff / answer` | `signature_ratio` | `signature_tokens` |
-| --- | ---: | ---: | --- | ---: | --- |
-| 爱莉希雅 | 32 | 0.55 | `0.20 / 0.15 / 0.35 / 0.15 / 0.15` | 0.45 | `♪, ～` |
-| grok | 16 | 0.18 | `0.25 / 0.15 / 0.20 / 0.35 / 0.05` | 0.35 | `卧槽, 妈的, 草` |
-| 鲸鱼娘 | 15 | 0.15 | `0.30 / 0.20 / 0.25 / 0.20 / 0.05` | 0.30 | `哼, 本鱼` |
-| claude | 20–22 | 0.25–0.30 | `0.20 / 0.25 / 0.25 / 0.20 / 0.10` | 0.00–0.25 | *(可留空或 `抱歉, ……, 您`)* |
+### 1. 14 天线上真人群友 vs 旧鱼基线（macmini 实测）
+- **纯真人群友**（11,043 条，剔除 `大肥鱼/怀特/阿蓝/能工智人`）：P50 **9 字**（P90 = 25 字）、0 标点 **74.7%**、单句 **81.0%**、含逗号 **17.0%**、单条消息结束 **76.1%**；
+- **旧版鱼缸**（1,828 条）：P50 **42 字**（P25 = 33 字，连四分位都高于真人 P90）、0 标点 **0.3%**、含逗号 **99.1%**、3+ 子句 **86.9%**；
+- **关键洞察**：群里其它 15–17 字短机器人仍一眼 AI，根因不在字数，而在 **① 句句都是 `A，B` 完整锐评/抖机灵、零平实 `chime`/`ask`；② 复述眼前画面；③ 旁观评委站位而非参与者；④ 口癖高频刷屏**。
+
+### 2. 鱼缸既有主力人格已校准基准（防新角色撞车）
+
+| 人格 | 定位与语感 | `length_p50` | `long_ratio` | `react / ask / chime / riff / answer` | `signature_ratio` | `signature_tokens` |
+| --- | --- | ---: | ---: | --- | ---: | --- |
+| **爱莉希雅** | 温柔哄人、从容明亮（已锁定基准） | 32 | 0.55 | `0.20 / 0.15 / 0.35 / 0.15 / 0.15` | 0.45 | `♪, ～` |
+| **grok** | 直球毒舌损友、吃瓜反讽 | 16 | 0.18 | `0.25 / 0.15 / 0.20 / 0.35 / 0.05` | 0.35 | `卧槽, 妈的, 草` |
+| **鲸鱼娘** | 嘴硬心软傲娇女仆、先硬后软护短 | 15 | 0.15 | `0.30 / 0.20 / 0.25 / 0.20 / 0.05` | 0.30 | `哼, 本鱼` |
+| **claude** | 外冷内热书卷姑娘、礼貌带冷幽默 | 20–22 | 0.25–0.30 | `0.20 / 0.25 / 0.25 / 0.20 / 0.10` | 0.00–0.25 | *(可留空或 `抱歉, ……, 您`)* |
+| 其余 5 份 | 凯尔希（18/冷静长答）/ 长征机（18/征酱）/ qwen（20/小千千）/ gemini（16/哈基米）/ 默认（16/本鱼） | 16–20 | 0.15–0.30 | 见 `prompt/personas/*/engage.md` | 0–0.15 | 见各 `engage.md` |
+
+### 3. 仓内多轮调优真实踩坑实录（禁止重踩）
+1. **禁逗号反噬**：曾在 `scenes/group.md` 写「少打/不打逗号」，导致三个人格 0 标点飙到 88–92%，在 50 字长句里用空格硬替逗号、读着像机翻 → 正解是**「人类常用发一条新短消息替代逗号，需要连贯表达时自然用标点」**；
+2. **过度去口癖与抹平反差**：把 `grok` 的 `卧槽/妈的/草` 改成「接地气吐槽」、把 `鲸鱼娘` 写成「像身边的普通朋友一样」，导致口癖跌到 0%、傲娇女仆变成普通路人 → 正解是**在 `persona.md` 第一条用正向例句写活核心反差，用 `signature_ratio` + `style-drift` 管频次而非删口癖**；
+3. **「初来乍到」导致日常群隐身**：`claude/engage.md` 写了「它初来乍到，不抢别人的戏」，导致日常群（`174408629`）18 拍被 Planner 跳过 14 拍（78%）→ 去掉「初来乍到」，明确列出可自然搭腔的日常话题；
+4. **语感锚点过泛导致串味**：`claude` 放宽日常发言后冒出「我瞅瞅」「可不嘛」这类豪爽口吻，偏离书卷客气底色 → 用角色专属语境微句钉死用词质感，不靠堆禁词表。
 
 ---
 
-## 三、鱼缸实操命令速查
+## 三、从 macmini 拉取多场景真实原话簿
 
-### 1. 试跑与离线回放（本地，纯只读）
+单天最后 15 拍话题往往过窄（例如整个下午都在聊同一件事），建议从 macmini 打包近 5–8 天三群原话簿（典型群画像：`659976571` 技术/AI/梗密群、`174408629` 日常/ACG/情绪群、`184875934` 吃瓜损友群）：
+
+1. 经 `home-connect` MCP 的 `home_exec(target="mac")` 打包近 5–8 天 `~/yugang/var/chatlog/<day>/qq_group_*.jsonl` 到 `/tmp/chatlogs.tar.gz`，再用 `home_copy(target="mac", direction="get")` 拉到本地 scratch 目录解压；
+2. 按 5 类场景（角色提及/玩梗、熟领域/技术、开放提问、日常情绪/饮食、噪声拍）跨天均衡抽样拼成测试 JSONL（每拍封顶 10 条、剔除纯图片拍与机器人消息），至少准备 **1 份主场高相关语料（~20 拍）+ 1 份非主场日常语料（~18 拍）**。
+
+---
+
+## 四、仓内离线回放与线上评测命令速查
+
+### 1. 本地模型对齐要求
+- 本地 `config/models.json`（已 gitignore）须配齐 `models.main` 与 `models.planner`，并尽量与线上生产一致（如线上 `fish.config.json` 开启 `thinking: true`，本地同步开启，避免离线与线上行为漂移）；
+- 跑多份语料时**优先串行执行**，避免多路并发打代理触发 25s SSE 首包超时。
+
+### 2. 离线回放与评测命令
 
 ```bash
-# 查看全部选项
+# 查看回放脚本全部参数
 node scripts/style-replay.ts --help
 
 # 不调模型试跑：核对提取拍数、首尾拍样本与加载到的 9 键目标
 npm run style:replay -- \
   --input /path/to/qq_group_659976571.jsonl \
-  --persona claude --group 659976571 --beats 20 --dry-run
+  --persona claude --group 659976571 --beats 22 --dry-run
 
-# 真实模型离线回放（建议本地 config/models.json 的 main 与 planner 与生产一致；多群建议串行跑防代理超时）
+# 真实模型离线回放（纯内存，绝不碰 var/fish.db、绝不发 QQ）
 npm run style:replay -- \
   --input /path/to/qq_group_659976571.jsonl \
-  --persona claude --group 659976571 --beats 20 \
+  --persona claude --group 659976571 --beats 22 \
   --exclude-from "大肥鱼|怀特|阿蓝|能工智人|鲸鲸" \
   --out /tmp/claude-r1.md
-```
 
-### 2. 线上真实表现红绿灯复查
-
-```bash
-# 本地或容器内只读扫描 chatlog + planner-log
+# 线上真实表现红绿灯复查（本地或容器内只读扫描 chatlog + planner-log）
 npm run style:eval -- --days 2
 npm run style:eval -- --days 7 --group 659976571 --persona 鲸鱼娘
 ```
 
-### 3. 上线前仓内门禁（缺一不可）
+---
+
+## 五、上线前仓内门禁与 macmini 换页部署
+
+### 1. 提交前必跑门禁
 
 ```bash
 npm run prompts
@@ -68,6 +103,9 @@ node --test test/prompts.test.ts test/engage-profile.test.ts test/prompt-inspect
 npm test
 ```
 
-### 4. 部署到 macmini 必须离线换页
-
-改动 `prompt/` 下任意人格文件后，部署时须按 `yugang-ops` skill 走「停鱼 → 拉代码 → 离线全量换页 `scripts/compact-all.ts` → 重建 `yugang-fish`」，确保已有群会话立即切到新版 system prompt；跑 1–2 天后再用 `node scripts/style-eval.ts --days 2` 复核线上真实红绿灯。
+### 2. 部署到 macmini（必做停鱼换页）
+改动 `prompt/` 下任意人格或场合文件后，**必须**按 `yugang-ops` skill 执行标准部署流程：
+1. `git fetch` → 停鱼 `docker compose stop fish` → `git reset --hard FETCH_HEAD`；
+2. 在一次性容器离线执行全量换页：`docker compose run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts </dev/null`（让已有活跃群会话立即切到新版 system prompt，绝不双进程写 `var/fish.db`）；
+3. `docker compose up -d --force-recreate fish`，核验 `[鱼缸] 已连接` 横幅与 `healthy` 状态；
+4. 跑 1–2 天后在容器内执行 `docker compose exec -T fish node scripts/style-eval.ts --days 2 </dev/null` 核对真实群聊红绿灯。

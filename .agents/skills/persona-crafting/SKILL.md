@@ -151,4 +151,4 @@ description: Use when creating a new conversational persona from scratch, refact
 
 ---
 
-> *(可选附录，仅限鱼缸仓库内部使用；外部读者可直接忽略)* 仓内强校验实现、既有角色基线与 CLI 命令见 `references/yugang-runtime.md`。
+> **仓库内使用提示**：若你在鱼缸（`yugang`）仓库内创建或调优人格，执行前请同时阅读 [references/yugang-runtime.md](references/yugang-runtime.md)（含仓内术语映射、真人群聊实测基线、主力人格基准与踩坑实录、macmini 原话簿抽样、离线回放 CLI 与停鱼换页门禁）；脱离鱼缸环境的外部读者可直接忽略该附录。
