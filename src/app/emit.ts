@@ -48,10 +48,12 @@ export function createEmit(deps: EmitDeps): FishOptions["emit"] {
     const quote = (payload.quote || payload.quoteForce === true) ? quoteId : undefined;
     const mentions = payload.mentions && payload.mentions.length > 0 ? payload.mentions : undefined;
     const options = { ...(quote !== undefined ? { quote } : {}), ...(mentions ? { mentions } : {}) };
+    // 多板块固定间隔只属于文本条（新闻播报拆成的多条）：随 sendText 透传；图片 / 语音不是多板块文本，不碰
+    const textOptions = { ...options, ...(payload.itemIntervalMs !== undefined ? { itemIntervalMs: payload.itemIntervalMs } : {}) };
 
     if (payload.items.length > 0) {
       try {
-        textSentIds = await adapter.sendText(chatKey, payload.items, options);
+        textSentIds = await adapter.sendText(chatKey, payload.items, textOptions);
         sentIds.push(...textSentIds);
       } catch (error) {
         bail(error);

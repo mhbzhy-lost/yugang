@@ -11,8 +11,8 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { checkNewsTopics, NEWS_DEFAULTS, NEWS_SOURCES, type NewsConfig, type NewsTopicConfig } from "./news-config.ts";
-export { NEWS_DEFAULTS, NEWS_SOURCES, type NewsConfig, type NewsTopicConfig };
+import { checkNewsTopics, NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig } from "./news-config.ts";
+export { NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig };
 
 import { FISH_CONFIG_PATH } from "./paths.ts";
 import { parseChatAddress } from "./channel/address.ts";
@@ -887,7 +887,15 @@ const checkVideoBlock: (raw: unknown) => FieldCheck<VideoConfig> = checkSoftObje
   requireAtLeastOne: { emptyReason: "video 至少要有一个合法参数", withProblemsPrefix: "video 至少要有一个合法参数" },
 });
 
-const NEWS_TOPIC_SCHEMA = arr(obj({ name: str(), sources: arr(str()), keywords: arr(str()), exclude: arr(str()) }, { open: true }));
+// 板块级可选键 maxOutput / prioritySources 的实际区间与剔除规则由 checkNewsTopics 钩子把关，这里的声明只作文档同步
+const NEWS_TOPIC_SCHEMA = arr(obj({
+  name: str(),
+  sources: arr(str()),
+  prioritySources: opt(arr(str())),
+  keywords: arr(str()),
+  exclude: arr(str()),
+  maxOutput: opt(int({ minimum: 1, maximum: NEWS_TOPIC_OUTPUT_MAX })),
+}, { open: true }));
 
 /**
  * news 块的校验（config 工具 set 与 parseFile 共用这一份，区间以此处为准）：

@@ -31,7 +31,10 @@ import { execSearchKernel } from "../tools/search/tool.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import type { NewsTopicFeed } from "./news-client.ts";
 import {
+  NEWS_DAY_HEADER_PREFIX,
   buildNewsCandidateInput,
+  newsPriorityHintOf,
+  topicOutputLimitOf,
   validateNewsDigest,
   withNewsDayHeader,
   type NewsCandidateInput,
@@ -74,9 +77,43 @@ export function loadNewsAgentBundle(agentsRoot: string = AGENTS_ROOT): NewsAgent
   return { systemPrompt: bundle.systemPrompt, tools: bundle.tools };
 }
 
-/** 内联模式（无沙盒）的 user 任务：就是候选清单本身（来源 / 日期 / 标题 / 简介 + sourceRef，URL 只在宿主索引里）。 */
-export function buildNewsAgentTask(candidates: NewsCandidateInput): string {
-  return candidates.prompt;
+export interface NewsAgentTaskOptions {
+  /** 板块顺序（feeds 顺序即提交 sections 的顺序）。 */
+  readonly feeds: readonly NewsTopicFeed[];
+  /** 未单独标注上限的板块的缺省上限（`news.perTopicOutput`）。 */
+  readonly perTopicOutput: number;
+  /** 各板块独立输出上限（`news.topics[].maxOutput`）；未登记的板块回落 perTopicOutput。 */
+  readonly topicLimits?: ReadonlyMap<string, number>;
+  /** 各板块重点来源（`news.topics[].prioritySources`）。 */
+  readonly prioritySourcesByTopic?: ReadonlyMap<string, readonly string[]>;
+}
+
+/**
+ * 内联模式（无沙盒）的 user 任务：候选清单本身（来源 / 日期 / 标题 / 简介 + sourceRef，URL 只在宿主索引里）。
+ * 不传 `options` 时原样返回（向后兼容）；传入分板块配额时在播报日期头之后、清单之前插一段导览
+ * （`板块配额：AI（最多 4 条）、…` + `重点来源：…`），保证无沙盒与沙盒降级两条内联路径都看得到各自上限——
+ * 哪怕调用方预先构建了 `candidates`。
+ */
+export function buildNewsAgentTask(candidates: NewsCandidateInput, options?: NewsAgentTaskOptions): string {
+  if (!options || (options.topicLimits === undefined && options.prioritySourcesByTopic === undefined)) return candidates.prompt;
+  const quotas = options.feeds.map((feed) => `${feed.topic}（最多 ${topicOutputLimitOf(feed.topic, options.perTopicOutput, options.topicLimits)} 条）`);
+  const hints = options.feeds.flatMap((feed) => {
+    const sources = options.prioritySourcesByTopic?.get(feed.topic);
+    return sources && sources.length > 0 ? [newsPriorityHintOf(feed.topic, sources)] : [];
+  });
+  const guide = [
+    quotas.length > 0 ? `板块配额：${quotas.join("、")}。` : "",
+    hints.length > 0 ? `重点来源：${hints.join("；")}。` : "",
+  ].filter(Boolean).join("\n");
+  if (guide.length === 0) return candidates.prompt;
+  // 清单已自带播报日期头时导览插在日期头之后，绝不把日期头挤到导览下面
+  if (candidates.prompt.startsWith(NEWS_DAY_HEADER_PREFIX)) {
+    const headEnd = candidates.prompt.indexOf("\n\n");
+    const head = headEnd === -1 ? candidates.prompt : candidates.prompt.slice(0, headEnd);
+    const rest = headEnd === -1 ? "" : candidates.prompt.slice(headEnd + 2);
+    return rest.length > 0 ? `${head}\n\n${guide}\n\n${rest}` : `${head}\n\n${guide}`;
+  }
+  return `${guide}\n\n${candidates.prompt}`;
 }
 
 export function renderNewsAgentSystemPrompt(
@@ -92,6 +129,10 @@ export interface NewsSubagentOptions {
   readonly feeds: readonly NewsTopicFeed[];
   /** 每个 topic 的输出条数上限（`news.perTopicOutput`）。 */
   readonly perTopicOutput: number;
+  /** 各板块独立输出上限（`news.topics[].maxOutput`）：索引 / 任务逐板块标注，submit 校验按它执行；未登记的板块回落 perTopicOutput。 */
+  readonly topicLimits?: ReadonlyMap<string, number>;
+  /** 各板块重点来源（`news.topics[].prioritySources`）：索引 / 任务里提示编辑优先翻看（候选池里已置顶）。 */
+  readonly prioritySourcesByTopic?: ReadonlyMap<string, readonly string[]>;
   /** 缺省由 feeds 现算；调用方持有同一份索引时传入以免二次构建。 */
   readonly candidates?: NewsCandidateInput;
   /** 播报日期（YYYY-MM-DD）：内联清单顶部与沙盒索引 / 任务各标一行，供编辑对照剔除旧闻。 */
@@ -142,6 +183,8 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
       layout = await writeNewsCandidatesToSandbox(options.sandboxClient, newsSessionId, candidates, {
         ...(options.localDay !== undefined ? { localDay: options.localDay } : {}),
         perTopicOutput,
+        ...(options.topicLimits ? { topicLimits: options.topicLimits } : {}),
+        ...(options.prioritySourcesByTopic ? { prioritySourcesByTopic: options.prioritySourcesByTopic } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
       });
     } catch (error) {
@@ -213,7 +256,7 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
     parameters: submit.parameters,
     async execute(args: Record<string, unknown>, ctx: SubagentToolContext): Promise<SubagentToolResult> {
       if (ctx.signal.aborted) return { text: "aborted", isError: true };
-      const checked = validateNewsDigest(args, feeds, candidates, perTopicOutput);
+      const checked = validateNewsDigest(args, feeds, candidates, perTopicOutput, options.topicLimits);
       if (!checked.ok) return { text: checked.reason, isError: true };
       draft = checked.digest;
       // 校验通过即终结：运行器先回填本条 toolResult 再截断同轮剩余调用，并以 ok 直接收口，不再发下一轮 LLM
@@ -221,9 +264,20 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
     },
   });
 
+  // 分板块配额导览：沙盒路径由 buildNewsSandboxTask 逐板块标注；内联（含沙盒降级）路径由 buildNewsAgentTask 插导览，
+  // 两条路径都看得到各自上限与重点来源。调用方没给任何配额时内联任务保持逐字不变（向后兼容）。
+  const quota = options.topicLimits === undefined && options.prioritySourcesByTopic === undefined
+    ? undefined
+    : { feeds, perTopicOutput, topicLimits: options.topicLimits, prioritySourcesByTopic: options.prioritySourcesByTopic };
   // 面向模型的出口：候选文本虽已在 news-client 清洗，这里按其它子代理的 task 同口径再中和一遍伪造宿主标签
   const task = neutralizeSpoofedHostTags(
-    layout ? buildNewsSandboxTask(layout, { perTopicOutput }) : withNewsDayHeader(buildNewsAgentTask(candidates), options.localDay),
+    layout
+      ? buildNewsSandboxTask(layout, {
+        perTopicOutput,
+        ...(options.topicLimits ? { topicLimits: options.topicLimits } : {}),
+        ...(options.prioritySourcesByTopic ? { prioritySourcesByTopic: options.prioritySourcesByTopic } : {}),
+      })
+      : withNewsDayHeader(buildNewsAgentTask(candidates, quota), options.localDay),
   );
   const outcome = await runCleanSubagent({
     agentName: NEWS_AGENT_NAME,

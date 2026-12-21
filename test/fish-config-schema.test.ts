@@ -57,6 +57,7 @@ after(() => rmSync(WORK, { recursive: true, force: true }));
 
 type FieldCheck<T = unknown> = import("../src/fish-config.ts").FieldCheck<T>;
 type EngageConfig = import("../src/fish-config.ts").EngageConfig;
+type NewsConfig = import("../src/fish-config.ts").NewsConfig;
 
 function spec(name: string) {
   const found = FISH_CONFIG_FIELDS.find((field) => field.name === name);
@@ -900,5 +901,72 @@ test("screenshot 热配置四处同步：fish.config.example 与 config TOOL.md 
   assert.match(toolMd, /^\| screenshot \| 对象 \| 热加载 \|/m, "TOOL.md 白名单表必须有 screenshot 行");
   for (const key of ["enabled", "maxMessages", "cooldownSeconds", "defaultTheme"]) {
     assert.ok(toolMd.includes(key), `TOOL.md screenshot 行必须说明 ${key}`);
+  }
+});
+
+test("news.topics 板块级 maxOutput / prioritySources：合法值原样保留（prioritySources 过滤到本 topic sources 内并去重），缺省不挂键", () => {
+  const ok = spec("news").check({
+    topics: [
+      { name: "AI", sources: ["github", "36kr", "36kr"], keywords: [], exclude: [], maxOutput: 4, prioritySources: ["github", "github", "36kr", "weibo_hot"] },
+      { name: "时政", sources: ["thepaper"], keywords: [], exclude: [], maxOutput: 1, prioritySources: [] },
+      { name: "军事", sources: ["thepaper"], keywords: [], exclude: [], maxOutput: 10 },
+    ],
+  });
+  assert.equal(ok.ok, true);
+  const value = okValue(ok) as NewsConfig;
+  assert.deepEqual(value.topics[0], { name: "AI", sources: ["github", "36kr"], keywords: [], exclude: [], maxOutput: 4, prioritySources: ["github", "36kr"] });
+  assert.deepEqual(value.topics[1], { name: "时政", sources: ["thepaper"], keywords: [], exclude: [], maxOutput: 1 }, "空 prioritySources 不挂键");
+  assert.deepEqual(value.topics[2], { name: "军事", sources: ["thepaper"], keywords: [], exclude: [], maxOutput: 10 });
+  // 越界的 weibo_hot 被剔除并告警，但重复项与合法项照常保留，不剔整条 topic
+  assert.deepEqual(ok.problems, ["news.topics[0].prioritySources 有来源不在本 topic 的 sources 内，已剔除"]);
+  // 全部合法时零告警
+  const clean = spec("news").check({ topics: [{ name: "AI", sources: ["github", "36kr"], keywords: [], exclude: [], maxOutput: 4, prioritySources: ["github"] }] });
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.problems ?? [], [], "零告警时不带 problems 键");
+});
+
+test("news.topics 板块级 maxOutput / prioritySources：非法值告警并忽略该字段（不剔整条 topic），全部非法项剔除后不挂键", () => {
+  const result = spec("news").check({
+    topics: [
+      { name: "AI", sources: ["36kr"], keywords: [], exclude: [], maxOutput: 0, prioritySources: "github" },
+      { name: "科技数码", sources: ["36kr"], keywords: [], exclude: [], maxOutput: 11, prioritySources: [1, "36kr"] },
+      { name: "时政", sources: ["thepaper"], keywords: [], exclude: [], maxOutput: 1.5, prioritySources: ["github", "weibo_hot"] },
+      { name: "军事", sources: ["thepaper"], keywords: [], exclude: [], maxOutput: "4" },
+      { name: "趣闻二次元", sources: ["bilibili_hot"], keywords: [], exclude: [], maxOutput: -1 },
+    ],
+  });
+  assert.equal(result.ok, true, "板块级字段非法不剔整条 topic");
+  const value = okValue(result) as NewsConfig;
+  assert.deepEqual(value.topics.map((t) => t.name), ["AI", "科技数码", "时政", "军事", "趣闻二次元"]);
+  for (const topic of value.topics) {
+    assert.equal("maxOutput" in topic, false, `${topic.name} 非法 maxOutput 不得挂键`);
+    assert.equal("prioritySources" in topic, false, `${topic.name} 非法 / 全剔除的 prioritySources 不得挂键`);
+  }
+  assert.deepEqual(result.problems, [
+    "news.topics[0].maxOutput 必须是 1–10 的整数，已忽略",
+    "news.topics[0].prioritySources 必须是字符串数组，已忽略",
+    "news.topics[1].maxOutput 必须是 1–10 的整数，已忽略",
+    "news.topics[1].prioritySources 必须是字符串数组，已忽略",
+    "news.topics[2].maxOutput 必须是 1–10 的整数，已忽略",
+    "news.topics[2].prioritySources 有来源不在本 topic 的 sources 内，已剔除",
+    "news.topics[3].maxOutput 必须是 1–10 的整数，已忽略",
+    "news.topics[4].maxOutput 必须是 1–10 的整数，已忽略",
+  ]);
+});
+
+test("news 四处同步：fish.config.example 的 news.topics 与 NEWS_DEFAULTS 逐字一致，_news 注释与 TOOL.md 已登记 maxOutput / prioritySources 与 github / dgtle 源", () => {
+  const example = JSON.parse(readFileSync(join(ROOT, "fish.config.example"), "utf8")) as { news: { topics: unknown } };
+  assert.deepEqual(example.news.topics, NEWS_DEFAULTS.topics);
+
+  const exampleText = readFileSync(join(ROOT, "fish.config.example"), "utf8");
+  assert.match(exampleText, /"_news":\s*"[^"]*maxOutput/, "_news 注释必须说明 maxOutput");
+  assert.match(exampleText, /"_news":\s*"[^"]*prioritySources/, "_news 注释必须说明 prioritySources");
+  assert.match(exampleText, /"_news":\s*"[^"]*github\/dgtle/, "_news 注释的 sources 枚举必须含 github/dgtle");
+
+  const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
+  const newsRow = toolMd.split("\n").find((line) => line.startsWith("| news |"));
+  assert.ok(newsRow, "TOOL.md 白名单表必须有 news 行");
+  for (const key of ["maxOutput", "prioritySources", "github/dgtle", "AI 4", "科技数码 2"]) {
+    assert.ok(newsRow.includes(key), `TOOL.md news 行必须说明 ${key}`);
   }
 });

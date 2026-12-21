@@ -94,6 +94,9 @@ export interface FishOptions {
   asrClient?: AsrClient;
   /** 视频音轨转写热配置（fish.config.json 的 asr.enabled × video.audioEnabled / video.audioMaxSeconds，热加载）：传函数每次现取；缺省按开启 + 180s。 */
   videoAsrConfig?: () => { enabled: boolean; maxSeconds: number };
+  /** 出站配速热配置（fish.config.json 的 sendPacingSeconds，热加载）：传函数每次现取；drain 据此放宽 sending 队首的中断判定窗口
+ *  （首条全局配速 + 板块间跨度 + 15s 余量），避免本该慢发的多板块播报在发送途中被误当中断丢弃。缺省按 0。 */
+  sendPacingSeconds?: () => number;
   /** 远程生图适配器（gpt / wan / qwen / gemini 四通道）；缺省用 runDrawRemote 本体，测试注入桩。 */
   drawRemoteRun?: typeof runDrawRemote;
   /** 远程生图异步完成后的宿主投递回调：逐条写入 fish.outbound + outbox 并立即冲刷。 */

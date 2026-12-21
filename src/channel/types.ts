@@ -199,6 +199,8 @@ export interface AdapterCapabilities {
 export interface OutboundSendOptions {
   quote?: string;
   mentions?: readonly string[];
+  /** 同一条 payload 拆出的多条文本之间的固定间隔（毫秒）：新闻多板块播报用，只作用于 sendText（整批原子排槽、不叠抖动）。 */
+  itemIntervalMs?: number;
 }
 
 /**

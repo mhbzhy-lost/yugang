@@ -197,6 +197,9 @@ export interface SendOptions {
   mentions?: readonly string[];
   /** 每条之间的抖动延迟，由宿主决定，模型管不着。 */
   delayMs?: () => number;
+  /** 多条文本之间的固定间隔（毫秒）：有限非负数即整批原子排槽（首条守全局配速、其后按固定间隔、不叠 delayMs 抖动），
+ *  并发普通发送一律排在整批之后；新闻多板块播报用。 */
+  itemIntervalMs?: number;
 }
 
 /** 发送中途失败：已成功发出的 QQ 消息 id 挂在 sentIds 上（部分失败只记成功条，/评 定位链路消费）。 */

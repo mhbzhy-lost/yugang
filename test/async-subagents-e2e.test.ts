@@ -874,7 +874,9 @@ test("④ 新闻：独立 Agent 定时触发无冻结窗口、群聊不降级、
   assert.equal((modelCalls.find((call) => call.model === "m-news")!.messages as unknown[]).length, 1, "任务就是候选清单本身，不借用任何会话");
   // 候选行带来源与日期（+08:00）供编辑剔除旧闻；顶部标播报日期
   assert.ok(newsFirst.text.includes("## AI") && /\[0\] \(知乎日报 · \d{4}-\d{2}-\d{2}\) AI 大模型再突破/.test(newsFirst.text), "候选清单是任务本体");
-  assert.match(newsFirst.text, /^播报日期：\d{4}-\d{2}-\d{2}\n\n## AI/, "内联清单顶部标播报日期");
+  // 顶部标播报日期；其后标各板块独立配额（与可选的重点来源），再接清单本体
+  assert.match(newsFirst.text, /^播报日期：\d{4}-\d{2}-\d{2}\n\n(?:板块配额：[^\n]+\n\n)?(?:重点来源：[^\n]+\n\n)?## AI/, "内联清单顶部标播报日期");
+  assert.match(newsFirst.text, /板块配额：AI（最多 2 条）/, "内联任务帧标出各板块独立配额，编辑不必再猜");
   assert.ok(!newsFirst.text.includes("https://"), "URL 只在宿主索引里，不进任务正文");
   assert.ok(fetchLog.some((url) => url.startsWith("https://news-at.zhihu.com/api/4/news/latest")), "新闻客户端真的取数了（fetch mock）");
 

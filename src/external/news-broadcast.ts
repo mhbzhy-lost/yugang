@@ -1,71 +1,103 @@
 /** 新闻成品与任务输入渲染：宿主和权威模板机械测试共用的无副作用入口。 */
+import type { NewsTopicConfig } from "../news-config.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import type { MessageTable } from "../qq/model-input.ts";
 import type { NewsItem, NewsTopicFeed } from "./news-client.ts";
 import { newsSourceLabelOf } from "./news-client.ts";
 import { sanitizeExternalText } from "./sanitize.ts";
 
-export const NEWS_BROADCAST_MAX_CHARS = 1200;
+/** 单条摘要硬上限（按码点）：validateNewsDigest 与 agents/news/system.md 的提示词同口径。 */
+export const NEWS_ITEM_SUMMARY_MAX_CHARS = 60;
+/** 多板块独立消息之间的固定发送间隔：发布器以此给整批出站排槽（OneBot `itemIntervalMs`），不被全局配速拉长。 */
+export const NEWS_SECTION_INTERVAL_MS = 3_000;
 
 export interface NewsDigestItem { summary: string; sourceRef: string }
 export interface NewsDigestSection { topic: string; items: NewsDigestItem[] }
 export interface NewsDigest { sections: NewsDigestSection[]; closing: string }
 
-/** 按 topic 顺序裁剪到预算内，链接只从宿主 sourceRef 索引渲染；单条放不下只跳过该条。 */
+/** 某板块的输出上限：topicLimits 里登记的正整数优先，否则回落全局 perTopicOutput（非法值一律回落）。 */
+export function topicOutputLimitOf(topic: string, fallback: number, topicLimits?: ReadonlyMap<string, number>): number {
+  const limit = topicLimits?.get(topic);
+  return typeof limit === "number" && Number.isInteger(limit) && limit >= 1 ? limit : fallback;
+}
+
+/** 从 news.topics 抽出「板块名 → 独立输出上限」（`maxOutput`）；未配的板块不挂键，运行时回落 perTopicOutput。 */
+export function topicLimitsOf(topics: readonly Pick<NewsTopicConfig, "name" | "maxOutput">[]): Map<string, number> {
+  const limits = new Map<string, number>();
+  for (const topic of topics) {
+    if (topic.maxOutput !== undefined) limits.set(topic.name, topic.maxOutput);
+  }
+  return limits;
+}
+
+/** 从 news.topics 抽出「板块名 → 重点来源」（`prioritySources`）；未配或空数组的板块不挂键。 */
+export function prioritySourcesByTopicOf(
+  topics: readonly Pick<NewsTopicConfig, "name" | "prioritySources">[],
+): Map<string, readonly string[]> {
+  const byTopic = new Map<string, readonly string[]>();
+  for (const topic of topics) {
+    if (topic.prioritySources && topic.prioritySources.length > 0) byTopic.set(topic.name, [...topic.prioritySources]);
+  }
+  return byTopic;
+}
+
+/** 重点来源导览片段（内联清单与沙盒任务共用）：如 `AI 优先看 GitHub 的条目（已置顶）`。 */
+export function newsPriorityHintOf(topic: string, sources: readonly string[]): string {
+  return `${topic} 优先看 ${sources.map(newsSourceLabelOf).join(" / ")} 的条目（已置顶）`;
+}
+
+export interface NewsBroadcastRender {
+  /** 全文：各板块消息以空行相连（账本 / 摘要与旧消费方使用）。 */
+  text: string;
+  /** 每个非空板块一条独立消息：首板块顶部带日期头，末板块底部带收尾语（无总篇幅硬截断）。 */
+  messages: string[];
+  links: string[];
+}
+
+const emptyBroadcast = (): NewsBroadcastRender => ({ text: "", messages: [], links: [] });
+
+/**
+ * 按非空板块逐块组装独立消息，链接只从宿主 sourceRef 索引渲染；没有总篇幅截断，
+ * sourceRef 失效只跳过该条，一条有效条目都没有的板块整个跳过（不留孤立板块标题）。
+ */
 export function renderNewsBroadcast(
   day: string,
   digest: NewsDigest,
   index: ReadonlyMap<string, NewsItem>,
   messages: MessageTable,
-  budgetChars = NEWS_BROADCAST_MAX_CHARS,
-): { text: string; links: string[] } {
+): NewsBroadcastRender {
   const headerTpl = messages["news_header"] ?? "";
   const topicTpl = messages["news_topic"] ?? "";
   const itemTpl = messages["news_item"] ?? "";
   const closingTpl = messages["news_closing"] ?? "";
-  if (headerTpl.length === 0 || topicTpl.length === 0 || itemTpl.length === 0) return { text: "", links: [] };
-  const closingLine = digest.closing.length > 0 && closingTpl.length > 0 ? renderTemplate(closingTpl, { closing: digest.closing }) : "";
-  const lines: string[] = [];
-  const links: string[] = [];
-  let used = 0;
-  const add = (line: string, limit: number): boolean => {
-    if (line.length === 0) return false;
-    const sep = lines.length > 0 ? 1 : 0;
-    if (used + sep + line.length > limit) return false;
-    lines.push(line);
-    used += sep + line.length;
-    return true;
-  };
-  if (!add(renderTemplate(headerTpl, { date: day }), budgetChars)) return { text: "", links: [] };
-  const reserved = closingLine.length > 0 && used + 1 + closingLine.length <= budgetChars ? closingLine.length + 1 : 0;
-  const itemBudget = budgetChars - reserved;
+  if (headerTpl.length === 0 || topicTpl.length === 0 || itemTpl.length === 0) return emptyBroadcast();
+  const sections: Array<{ topicLine: string; entryLines: string[]; urls: string[] }> = [];
   for (const section of digest.sections) {
-    const entries = section.items.flatMap((item) => {
+    const entryLines: string[] = [];
+    const urls: string[] = [];
+    for (const item of section.items) {
       const news = index.get(item.sourceRef);
-      return news ? [{ line: renderTemplate(itemTpl, { summary: item.summary, source: newsSourceLabelOf(news.source), url: news.url }), url: news.url }] : [];
-    });
-    if (entries.length === 0) continue;
-    const topicLine = renderTemplate(topicTpl, { topic: section.topic });
-    let topicAdded = false;
-    for (const entry of entries) {
-      if (!topicAdded) {
-        // 板块标题与首条一起占预算；放不下就换下一条试，绝不连坐砍掉后续板块。
-        const sep = lines.length > 0 ? 1 : 0;
-        if (used + sep + topicLine.length + 1 + entry.line.length > itemBudget) continue;
-        add(topicLine, itemBudget);
-        topicAdded = true;
-        add(entry.line, itemBudget);
-        links.push(entry.url);
-        continue;
-      }
-      if (!add(entry.line, itemBudget)) continue;
-      links.push(entry.url);
+      if (!news) continue;
+      entryLines.push(renderTemplate(itemTpl, { summary: item.summary, source: newsSourceLabelOf(news.source), url: news.url }));
+      urls.push(news.url);
     }
+    // 一条有效条目都没有的板块整个跳过，不留孤立的板块标题
+    if (entryLines.length === 0) continue;
+    sections.push({ topicLine: renderTemplate(topicTpl, { topic: section.topic }), entryLines, urls });
   }
-  // 一条也放不下就不发只有头部和收尾的空早报。
-  if (links.length === 0) return { text: "", links: [] };
-  add(closingLine, budgetChars);
-  return { text: lines.join("\n"), links };
+  // 一条有效内容都没有就不发只有头部和收尾的空早报。
+  if (sections.length === 0) return emptyBroadcast();
+  const headerLine = renderTemplate(headerTpl, { date: day });
+  if (headerLine.length === 0) return emptyBroadcast();
+  const closingLine = digest.closing.length > 0 && closingTpl.length > 0 ? renderTemplate(closingTpl, { closing: digest.closing }) : "";
+  const last = sections.length - 1;
+  const sectionMessages = sections.map((section, position) => [
+    ...(position === 0 ? [headerLine] : []),
+    section.topicLine,
+    ...section.entryLines,
+    ...(position === last && closingLine.length > 0 ? [closingLine] : []),
+  ].join("\n"));
+  return { text: sectionMessages.join("\n\n"), messages: sectionMessages, links: sections.flatMap((section) => section.urls) };
 }
 
 export interface NewsCandidateEntry {
@@ -172,6 +204,7 @@ export function validateNewsDigest(
   feeds: readonly NewsTopicFeed[],
   candidates: NewsCandidateInput,
   perTopicOutput: number,
+  topicLimits?: ReadonlyMap<string, number>,
 ): NewsDigestValidation {
   const root = objectOf(raw);
   if (!root || !exactKeys(root, ["sections", "closing"]) || !Array.isArray(root["sections"])) {
@@ -191,8 +224,10 @@ export function validateNewsDigest(
     if (!candidates.refsByTopic.has(topic) || byTopic.has(topic)) {
       return { ok: false, reason: `未知或重复板块「${topic}」` };
     }
-    if (section["items"].length > perTopicOutput) {
-      return { ok: false, reason: `板块「${topic}」条数超过上限 ${perTopicOutput}` };
+    // 各板块独立上限（news.topics[].maxOutput）优先，未登记的板块回落全局 perTopicOutput
+    const limit = topicOutputLimitOf(topic, perTopicOutput, topicLimits);
+    if (section["items"].length > limit) {
+      return { ok: false, reason: `板块「${topic}」条数超过上限 ${limit}` };
     }
     const items: NewsDigestItem[] = [];
     for (let idx = 0; idx < section["items"].length; idx++) {
@@ -201,9 +236,9 @@ export function validateNewsDigest(
         return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条须为仅含 summary 与 sourceRef 的对象` };
       }
       const sourceRef = typeof item["sourceRef"] === "string" ? item["sourceRef"].trim() : "";
-      const summary = cleanText(item["summary"], 60);
+      const summary = cleanText(item["summary"], NEWS_ITEM_SUMMARY_MAX_CHARS);
       if (!summary) {
-        return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条 summary 须为 1–60 字且不含链接` };
+        return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条 summary 须为 1–${NEWS_ITEM_SUMMARY_MAX_CHARS} 字且不含链接` };
       }
       // 允许把候选清单里任意条目归入任意板块；只禁全篇重复引用（同 sourceRef 与同篇两种口径）。
       const news = candidates.index.get(sourceRef);

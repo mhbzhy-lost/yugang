@@ -14,7 +14,10 @@ export const NEWS_MAX_ATTEMPTS = 4;
 export const NEWS_RECOVERY_WINDOW_MS = 2 * 60 * 60_000;
 
 export interface NewsBroadcast {
+  /** 全文：各板块消息以空行相连（账本 / 摘要与旧消费方使用）。 */
   text: string;
+  /** 2026-12-21 起每个非空板块一条独立消息；旧账本没有这个字段，发布时回退 `[text]`。 */
+  messages?: string[];
   links: string[];
 }
 

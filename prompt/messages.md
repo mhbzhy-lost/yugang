@@ -110,7 +110,8 @@ watch_is_master: 你是我的主人，不入特别关注名单——名单只收
 forward_collapsed: [转发合集（内容略）]
 
 # 新闻机械播报成品模板：独立新闻 Agent（agents/news/）只负责选材改写，不调用 say_*；宿主按 sourceRef
-# 渲染 canonical 链接，整份 ≤1200 字，超限按 topic 顺序裁剪；行首保持出口策略接受的符号。
+# 渲染 canonical 链接，无总篇幅截断——每个非空板块渲染成一条独立消息（首条带日期头、末条带收尾语，板块间
+# 固定 3 秒间隔发送），每条摘要 ≤60 字；行首保持出口策略接受的符号。
 news_header: 「{{date}} 新闻速递」
 news_topic: ▸ {{topic}}
 news_item: · {{summary}}（{{source}}）{{url}}

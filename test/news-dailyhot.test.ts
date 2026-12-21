@@ -34,12 +34,16 @@ const DAILYHOT_SOURCE_IDS = [
   "genshin",
   "starrail",
   "honkai",
+  "github",
+  "dgtle",
 ] as const satisfies readonly NewsSourceId[];
 
 /** 2026-12-17 接入的 6 个二次元 / 二游源（生产 yugang-dailyhot:6688 实测）。 */
 const ACG_SOURCE_IDS = ["acfun", "ngabbs", "miyoushe", "genshin", "starrail", "honkai"] as const satisfies readonly NewsSourceId[];
+/** 2026-12-21 新闻板块演进接入的 2 个源：GitHub 热门项目（AI 板块高权重直通源）与数字尾巴（科技数码）。 */
+const NEWS_EVOLUTION_SOURCE_IDS = ["github", "dgtle"] as const satisfies readonly NewsSourceId[];
 
-test("news-client：登记 17 个 DailyHotApi 源（含 6 个二次元/二游源）、路由与中文显示名，默认 topic 换用社区源", () => {
+test("news-client：登记 19 个 DailyHotApi 源（含 6 个二次元/二游源与 github / dgtle）、路由与中文显示名，默认 topic 换用社区源", () => {
   assert.equal(DEFAULT_DAILYHOT_API_ROOT, "http://127.0.0.1:6688");
   assert.deepEqual(DAILYHOT_ROUTES, {
     "36kr": "/36kr",
@@ -59,8 +63,10 @@ test("news-client：登记 17 个 DailyHotApi 源（含 6 个二次元/二游源
     genshin: "/genshin",
     starrail: "/starrail",
     honkai: "/honkai",
+    github: "/github",
+    dgtle: "/dgtle",
   });
-  assert.equal(Object.keys(DAILYHOT_ROUTES).length, 17);
+  assert.equal(Object.keys(DAILYHOT_ROUTES).length, 19);
   assert.deepEqual(
     [...NEWS_SOURCES].sort(),
     [...NEWS_SOURCE_IDS].sort(),
@@ -79,13 +85,41 @@ test("news-client：登记 17 个 DailyHotApi 源（含 6 个二次元/二游源
     assert.ok(defaultSources.has(id), `默认 topics 缺 ${id}`);
   }
   for (const id of ACG_SOURCE_IDS) assert.ok(defaultSources.has(id), `默认趣闻二次元缺二次元/二游源 ${id}`);
+  for (const id of NEWS_EVOLUTION_SOURCE_IDS) {
+    assert.ok(NEWS_SOURCES.includes(id), `NEWS_SOURCES 缺 ${id}`);
+    assert.ok(NEWS_SOURCE_LABELS[id], `缺 ${id} 显示名`);
+    assert.ok(defaultSources.has(id), `默认 topics 缺 ${id}`);
+  }
+  assert.equal(NEWS_SOURCE_IDS.length, 27, "NEWS_SOURCE_IDS 共 27 源");
+  assert.equal(newsSourceLabelOf("github"), "GitHub");
+  assert.equal(newsSourceLabelOf("dgtle"), "数字尾巴");
+
+  // 缺省五板块固定顺序与差异化配额：AI 4 / 科技数码 2 / 时政 2 / 军事 2 / 趣闻二次元 2（共 12 条）
+  assert.deepEqual(
+    NEWS_DEFAULTS.topics.map((t) => [t.name, t.maxOutput]),
+    [["AI", 4], ["科技数码", 2], ["时政", 2], ["军事", 2], ["趣闻二次元", 2]],
+  );
+  const ai = NEWS_DEFAULTS.topics.find((t) => t.name === "AI")!;
+  assert.equal(ai.sources[0], "github", "AI 板块 github 列首位");
+  assert.deepEqual(ai.prioritySources, ["github"], "AI 板块以 github 为高权重直通源");
+  assert.deepEqual(ai.sources, ["github", "36kr", "ithome", "sspai", "geekpark"]);
+  // AI 板块轻度排除纯财报 / IPO / 股价 / 融资 / 估值等商业财务噪音，但不得误伤「上市」这类技术/产品词
+  for (const word of ["财报", "IPO", "股价", "融资", "估值"]) assert.ok(ai.exclude.includes(word), `AI 板块 exclude 缺 ${word}`);
+  assert.ok(!ai.exclude.includes("上市"), "AI 板块 exclude 不得含「上市」");
+  const tech = NEWS_DEFAULTS.topics.find((t) => t.name === "科技数码")!;
+  assert.ok(tech.sources.includes("dgtle"), "科技数码板块并入数字尾巴");
+  assert.deepEqual(tech.sources, ["dgtle", "ifanr", "ithome", "sspai", "geekpark", "36kr"]);
+  assert.equal(tech.prioritySources, undefined, "科技数码无高权重直通源");
+  assert.deepEqual(NEWS_DEFAULTS.topics.find((t) => t.name === "时政")!.sources, ["thepaper", "qq_news", "sina_news"]);
+  assert.deepEqual(NEWS_DEFAULTS.topics.find((t) => t.name === "军事")!.sources, ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"]);
   const acg = NEWS_DEFAULTS.topics.find((t) => t.name === "趣闻二次元")!;
   assert.ok(acg.sources.includes("weibo_hot"), "保留微博热搜兼顾漫展 / cos（同时维持 sixty + dailyhot 双服务探测契约）");
   for (const keyword of ["cos", "cosplay", "漫展", "手办", "二游", "原神", "星穹铁道", "崩坏", "明日方舟", "终末地", "绝区零", "鸣潮", "碧蓝档案", "蔚蓝档案"]) {
     assert.ok(acg.keywords.includes(keyword), `趣闻二次元关键词缺 ${keyword}`);
   }
   assert.deepEqual(acg.exclude, ["明星", "综艺", "出轨", "官宣恋情", "红毯", "颁奖礼", "八卦", "热搜第一"]);
-  assert.deepEqual(NEWS_DEFAULTS.topics.find((t) => t.name === "时政")!.sources, ["thepaper", "qq_news", "sina_news"]);
+  assert.equal(acg.keywords.length, 23, "趣闻二次元保留既有 23 个关键词");
+  assert.equal(acg.sources.length, 9, "趣闻二次元保留既有 9 源");
   assert.equal(newsSourceLabelOf("36kr"), "36氪");
   assert.equal(newsSourceLabelOf("thepaper"), "澎湃");
   assert.equal(newsSourceLabelOf("yystv"), "游研社");

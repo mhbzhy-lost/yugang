@@ -16,8 +16,9 @@
  * 状态翻转才落日志（一次性）；一次收集的全部源都失败才抛 NewsAllSourcesDownError。
  *
  * topic 两层映射（collectForTopics）：sources 取数 → keywords 命中优先 →
- * 未命中兜底（防关键词太窄空供料）→ exclude 标题黑名单（命中即丢）→
- * 去重 → 截 perTopicInput。输出统一 {title,url,source,publishedAt}，
+ * 未命中兜底（防关键词太窄空供料；命中层与兜底层各自按源轮转，防单一高频源垄断前排）→
+ * exclude 标题黑名单（命中即丢）→ 去重 → prioritySources 高权重直通源整体提到最前排
+ * （占比最多 floor(perTopicInput/2)、下限 1，普通源不足时回填）→ 截 perTopicInput。输出统一 {title,url,source,publishedAt}，
  * 全部字段过 sanitizeExternalForModel / sanitizeUrl（E1）。
  *
  * 重定向守卫：请求一律 `redirect: "manual"`，最多跟随 NEWS_MAX_REDIRECTS 跳，每一跳目标先过
@@ -120,6 +121,8 @@ export const NEWS_SOURCE_IDS: readonly NewsSourceId[] = [
   "genshin",
   "starrail",
   "honkai",
+  "github",
+  "dgtle",
 ];
 
 type RssSourceId = "jiemian" | "huxiu" | "ithome" | "people";
@@ -154,6 +157,8 @@ export const NEWS_SOURCE_LABELS: Readonly<Record<NewsSourceId, string>> = {
   genshin: "原神",
   starrail: "星穹铁道",
   honkai: "崩坏3",
+  github: "GitHub",
+  dgtle: "数字尾巴",
 };
 
 /** 来源显示名：未知枚举原样回退（旧配置/新增源的兼容路径），不抛错。 */
@@ -196,6 +201,8 @@ export interface SourceHealth {
 export interface NewsTopicQuery {
   name: string;
   sources: readonly string[];
+  /** 高权重直通源（可选）：必须是 sources 的子集，其它静默忽略；条目不经关键词命中直接进候选池最前排。 */
+  prioritySources?: readonly string[];
   keywords: readonly string[];
   exclude: readonly string[];
 }
@@ -224,6 +231,51 @@ const nodeTimers: NewsTimers = {
   setTimer: (callback, ms) => setTimeout(callback, ms).unref?.(),
   clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
 };
+
+/** 按 url+title 联合键去重并保留首次出现（60s 全天共用一篇 canonical 链接，纯 url 会把一天的十几条误杀成一条）。 */
+function dedupeByKey(items: readonly CollectedItem[]): CollectedItem[] {
+  const seen = new Set<string>();
+  const out: CollectedItem[] = [];
+  for (const item of items) {
+    const key = `${item.url}\n${item.title}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * 跨源轮转（round-robin）：按 sources 顺序每源各取一条、再取第二条……某源取空即跳过，
+ * 防单一高频源垄断候选池前排；不在 sources 内的源（理论上不会出现）按出现顺序排在末尾，保证不丢条目。
+ */
+function interleaveBySource(items: readonly CollectedItem[], sources: readonly NewsSourceId[]): CollectedItem[] {
+  const buckets = new Map<NewsSourceId, CollectedItem[]>();
+  for (const item of items) {
+    const bucket = buckets.get(item.source);
+    if (bucket !== undefined) bucket.push(item);
+    else buckets.set(item.source, [item]);
+  }
+  const order = [
+    ...sources.filter((source) => buckets.has(source)),
+    ...[...buckets.keys()].filter((source) => !sources.includes(source)),
+  ];
+  const out: CollectedItem[] = [];
+  while (buckets.size > 0) {
+    for (const source of order) {
+      const bucket = buckets.get(source);
+      if (bucket === undefined) continue;
+      const item = bucket.shift();
+      if (item === undefined) {
+        buckets.delete(source);
+        continue;
+      }
+      out.push(item);
+      if (bucket.length === 0) buckets.delete(source);
+    }
+  }
+  return out;
+}
 
 /** `dns.lookup(hostname, { all: true })` 的窄签名；重定向目标的 DNS 预检用，测试可注入桩。 */
 export type NewsDnsLookup = (
@@ -775,6 +827,19 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
 
   const warnedUnknown = new Set<string>();
 
+  /**
+   * 高权重直通源占比闸：prioritySources 的条目整体提到最前排，但最多占 floor(cap/2)（下限 1），
+   * 其余名额留给普通源；普通源不足时用直通源回填，不浪费名额。
+   */
+  function applyPriorityCap(items: readonly CollectedItem[], prioritySources: ReadonlySet<NewsSourceId>, cap: number): NewsItem[] {
+    if (prioritySources.size === 0) return items.slice(0, cap).map(toPublic);
+    const priority: CollectedItem[] = [];
+    const regular: CollectedItem[] = [];
+    for (const item of items) (prioritySources.has(item.source) ? priority : regular).push(item);
+    const priorityCap = Math.min(priority.length, Math.max(1, Math.floor(cap / 2)));
+    return [...priority.slice(0, priorityCap), ...regular, ...priority.slice(priorityCap)].slice(0, cap).map(toPublic);
+  }
+
   async function collectForTopics(
     topics: readonly NewsTopicQuery[],
     limits: { perTopicInput: number },
@@ -791,9 +856,16 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
           log(`未知新闻源，已忽略：${id}`);
         }
       }
+      // 高权重直通源只认本 topic sources 内的合法源；其余静默忽略（配置侧已告警，运行时不重复刷日志）
+      const prioritySources = new Set<NewsSourceId>();
+      for (const raw of topic.prioritySources ?? []) {
+        const id = String(raw);
+        if (isNewsSourceId(id) && sources.includes(id)) prioritySources.add(id);
+      }
       return {
         name: strOf(topic.name),
         sources,
+        prioritySources,
         keywords: topic.keywords.map((k) => String(k).toLowerCase().trim()).filter((k) => k.length > 0),
         exclude: topic.exclude.map((k) => String(k).toLowerCase().trim()).filter((k) => k.length > 0),
       };
@@ -817,22 +889,19 @@ export function createNewsClient(options: NewsClientOptions = {}): NewsClient {
       const pool = query.sources.flatMap((source) => loaded.get(source) ?? []);
       // exclude 黑名单：标题命中即丢（简介不参与，误伤面更小）
       const kept = pool.filter((item) => !query.exclude.some((word) => item.title.toLowerCase().includes(word)));
-      // 第一层：keywords 命中（标题+简介）优先；第二层：未命中按源顺序兜底
+      // 第一层：keywords 命中（标题+简介）优先；第二层：未命中按源轮转兜底
       const hits = kept.filter((item) => query.keywords.some((word) => item.matchText.includes(word)));
       const hitSet = new Set(hits);
       const fallback = kept.filter((item) => !hitSet.has(item));
-      // 去重：url+title 联合键（60s 全天共用一篇 canonical 链接，纯 url 会把
-      // 一天的十几条误杀成一条）
-      const seen = new Set<string>();
-      const items: NewsItem[] = [];
-      for (const item of [...hits, ...fallback]) {
-        const key = `${item.url}\n${item.title}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        items.push(toPublic(item));
-        if (items.length >= cap) break;
-      }
-      return { topic: query.name, items };
+      // 命中层与兜底层各自去重后跨源轮转，拼接后再做一次全局去重（F-fed91115ecb0 / F-377adb99abcc）：
+      // 层内去重管不住跨层——同 url+title 的条目一条简介命中关键词进 hits、另一条不命中进 fallback（或同源不同简介），
+      // 会跨层各占 1 个名额白白挤掉 perTopicInput 里的其余唯一候选；全局去重保留 hits 优先顺序，
+      // 再施加高权重直通源占比闸并截 perTopicInput
+      const items = dedupeByKey([
+        ...interleaveBySource(dedupeByKey(hits), query.sources),
+        ...interleaveBySource(dedupeByKey(fallback), query.sources),
+      ]);
+      return { topic: query.name, items: applyPriorityCap(items, query.prioritySources, cap) };
     });
   }
 

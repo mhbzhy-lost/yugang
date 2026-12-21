@@ -21,7 +21,10 @@ import type { NewsTopicFeed } from "./news-client.ts";
 import { createNewsClient } from "./news-client.ts";
 import {
   buildNewsCandidateInput,
+  NEWS_SECTION_INTERVAL_MS,
+  prioritySourcesByTopicOf,
   renderNewsBroadcast,
+  topicLimitsOf,
   type NewsCandidateInput,
 } from "./news-broadcast.ts";
 import { createNewsJob, NEWS_JOB_TIMEOUT_MS, type NewsJob } from "./news-job.ts";
@@ -78,9 +81,18 @@ export function createNewsPublisher(deps: {
 }): NewsPublisher {
   return {
     async enqueue({ conversationId, key, broadcast }) {
+      // 多板块成品按非空板块拆成多条独立消息；旧账本只有 text 时回退单条
+      const items = broadcast.messages && broadcast.messages.length > 0 ? [...broadcast.messages] : [broadcast.text];
       await deps.getFish().enqueue(
         Number(conversationId),
-        { items: [broadcast.text], quote: false, at: Date.now(), key },
+        {
+          items,
+          quote: false,
+          at: Date.now(),
+          key,
+          // 多板块独立消息之间固定 3 秒：整批原子排槽，不被全局配速拉长也不被并发消息插队；单条不附
+          ...(items.length > 1 ? { itemIntervalMs: NEWS_SECTION_INTERVAL_MS } : {}),
+        },
         { recordTranscript: true },
       );
     },
@@ -187,10 +199,14 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
       agent: async ({ run, chatKey, feeds, candidates, signal }) => {
         const sandboxClient = deps.sandboxClient?.();
         const search = deps.searchDeps?.() ?? {};
+        // 分板块配额：各板块独立上限（maxOutput）与重点来源（prioritySources）透传给编辑，沙盒 / 内联 / 降级三条路径都看得到
+        const news = getNewsConfig();
         const result = await runNewsSubagent({
           persona: personaBody(run.effectivePersona),
           feeds,
-          perTopicOutput: getNewsConfig().perTopicOutput,
+          perTopicOutput: news.perTopicOutput,
+          topicLimits: topicLimitsOf(news.topics),
+          prioritySourcesByTopic: prioritySourcesByTopicOf(news.topics),
           candidates,
           // 播报日期随账本透传：内联清单 / 沙盒索引与任务各标一行，编辑据此剔除旧闻
           localDay: run.localDay,
@@ -205,6 +221,7 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
         });
         recordUsage(chatKey, result.usage, NEWS_AGENT_NAME);
         if (!result.ok) return { ok: false, reason: result.reason };
+        // 无总长截断：每个非空板块一条独立消息，发布器按 messages 入队
         const broadcast = renderNewsBroadcast(run.localDay, result.digest, candidates.index, getFish().prompts.messages);
         if (!broadcast.text || broadcast.links.length === 0) return { ok: false, reason: "render_empty" };
         return { ok: true, broadcast };

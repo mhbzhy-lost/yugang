@@ -24,6 +24,9 @@ import type { RoundTrigger, ToolPackageDeps } from "./types.ts";
 export interface OutboundPayload {
   /** 按顺序发出的几条文本。 */
   items: string[];
+  /** 多条文本之间的固定间隔（毫秒）：新闻多板块播报拆成多条独立消息时置位（3s），出口整批原子排槽——首条守全局配速、
+ *  其后按固定间隔、不叠抖动，并发普通发送一律排在整批之后；未置位走逐条配速 + 抖动。 */
+  itemIntervalMs?: number;
   media?: string;
   /** 语音文件（相对 mediaRoot），与 media 互斥。 */
   voice?: string;
