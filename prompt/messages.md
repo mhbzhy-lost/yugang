@@ -91,9 +91,7 @@ say_link_not_allowed: 这个链接不是你这轮工具结果里出现过的（{
 busy_reply: 正在忙，稍等一下再叫我
 
 # 平台能力显式拒绝（多平台）：会话所在平台没有该能力时以工具错误返回，不静默降级、不拖出 TypeError
-# react 工具 2026-12-16 已停用（主鱼不再挂载），宿主贴表情回调 src/app/emit.ts 仍现读 react_no_target，故收在中心文件
 platform_unsupported_react: 这个平台不支持贴表情回应，这次没贴，也不要再试
-react_no_target: 这一轮没有可贴表情的目标消息，没贴上
 platform_unsupported_voice: 这个平台不支持发语音，这次没发也不占开口额度；想说的改用文字说，不要再试语音
 
 # fs 工具共用（read / grep / tree / write）的拒绝文案

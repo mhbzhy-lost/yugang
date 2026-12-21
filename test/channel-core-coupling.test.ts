@@ -26,6 +26,8 @@ import { createWatchTool } from "../src/tools/watch/tool.ts";
 import { createLookTool } from "../src/tools/look/tool.ts";
 import { createMemeImportTool } from "../src/tools/meme_import/tool.ts";
 import { createMemeAddTool } from "../src/tools/meme_add/tool.ts";
+import { createReactTool } from "../src/tools/react/tool.ts";
+import { WECHAT_ILINK_CAPABILITIES } from "../src/adapters/wechat/index.ts";
 import { resolveReadable, SAND_ROOT } from "../src/tools/fs-shared.ts";
 import { drawCommandAllowed } from "../src/commands/draw.ts";
 import { InboundVideoStore } from "../src/media/inbound-video.ts";
@@ -38,8 +40,8 @@ const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
-/** 2026-12-21 整目录删除的 8 个历史停用包（restart 已并入 config(action=restart)，react 由宿主协议层直接调用）。 */
-const DELETED_TOOL_PACKAGES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "react", "restart"];
+/** 2026-12-21 整目录删除的 7 个历史停用包（restart 已并入 config(action=restart)；react 于同日恢复，不在此列）。 */
+const DELETED_TOOL_PACKAGES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "restart"];
 
 function loadMergedManifests() {
   const prompts = loadPrompts(PROMPTS);
@@ -257,6 +259,45 @@ test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触�
     assert.equal(existsSync(join(TOOL_ROOT, name)), false, `src/tools/${name}/ 已整目录删除`);
     assert.equal(manifests.has(name), false, `${name} 不得再出现在 manifest 扫描里`);
   }
+});
+
+test("能力显式拒绝：react 在 capabilities.react=false 的微信会话返回 platform_unsupported_react 且不调用宿主 react；QQ 会话按 faces.ts 真源解析后委托", async () => {
+  const { prompts, manifests } = loadMergedManifests();
+  let reactCalls = 0;
+  const deps = {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-react-")),
+    triggerOf: () => ({ mentionsBot: true, messageId: "1", quoteIds: new Set(["1"]), userId: "wx_master" }),
+    capabilitiesOf: () => WECHAT_ILINK_CAPABILITIES,
+    react: () => {
+      reactCalls += 1;
+    },
+  };
+  const react = createReactTool(manifests.get("react")!, deps as never);
+  assert.ok(react, "react 工具本身照常注册");
+  const unsupported = prompts.messages["platform_unsupported_react"] ?? "";
+  assert.ok(unsupported.length > 0, "文案键必须定义在 prompt/messages.md");
+  await assert.rejects(
+    () => react.execute({ emoji: "赞" } as never, masterApi("conv-wechat"), ctx),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, unsupported, "错误文案 = messages[\"platform_unsupported_react\"]");
+      return true;
+    },
+  );
+  assert.equal(reactCalls, 0, "能力为 false 时绝不调用宿主 react");
+
+  // 能力为 true（或未声明）时照常委托，宿主收到的是解析后的标准 id（赞 → 76）
+  const enabled = createReactTool(manifests.get("react")!, {
+    ...deps,
+    capabilitiesOf: () => ({ ...WECHAT_ILINK_CAPABILITIES, react: true }),
+  } as never)!;
+  const ok = (await enabled.execute({ emoji: "赞" } as never, masterApi("conv-qq"), ctx)) as { output: { text: string }[] };
+  assert.equal(ok.output[0]!.text, "已贴上 [赞]（#76）", "回执带真实表情名");
+  assert.equal(reactCalls, 1);
+  const undeclared = createReactTool(manifests.get("react")!, { ...deps, capabilitiesOf: undefined } as never)!;
+  await undeclared.execute({ emoji: "124" } as never, masterApi("conv-qq"), ctx);
+  assert.equal(reactCalls, 2, "未声明能力的会话保持既有行为");
 });
 
 test("config(action=restart) 拒绝混带改配参数（F-33f14c686544）：任一其它属性有值 → config_restart_alone，绝不静默丢弃并重启", async (t) => {

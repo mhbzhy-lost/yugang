@@ -381,7 +381,7 @@ test("template: 合法 light / dark 主题渲染群名、角色徽章、引用�
             { type: "text", text: "看这里 " },
             { type: "at", qq: "10002", name: "群友乙" },
             { type: "text", text: " " },
-            { type: "face", id: "277" },
+            { type: "face", id: "179" },
             { type: "text", text: " 结束" },
             { type: "image", dataUrl: JPEG_DATA_URL, summary: "图" },
           ],
@@ -414,7 +414,7 @@ test("template: 合法 light / dark 主题渲染群名、角色徽章、引用�
   assert.match(html, /被引用的原话/);
   assert.match(html, /class="at"/, "蓝色 @ 高亮");
   assert.match(html, /@群友乙/);
-  assert.match(html, /\[狗头\]/, "QQ 小表情徽章（face 277）");
+  assert.match(html, /\[doge\]/, "QQ 小表情徽章（face 179 doge，按腾讯 NTQQ face_config.json 校对）");
   assert.match(html, /\[商城表情\]/, "商城表情标签");
   assert.match(html, /class="bubble-image"/, "内嵌图片");
   assert.match(html, /class="like-pill"/, "贴表情胶囊");
@@ -622,13 +622,30 @@ test("template: 无头像首字占位按完整字素簇取（Emoji / ZWJ 组合�
   assert.match(truncated, /<div class="truncated-tip">内容过长，已截断显示<\/div>/);
   assert.match(truncated, /\.truncated-tip\{[^}]*position:fixed[^}]*left:0[^}]*right:0[^}]*bottom:0[^}]*z-index:999/);
   assert.doesNotMatch(renderQqMessagesHtml(validateRenderPayload(basePayload())), /<div class="truncated-tip">/, "未截断不渲染提示条");
-  // 表一致性：模板内精简表只允许收录 faces.ts 已核对过的同名单条目（守卫在 screenshot-host.test.ts 做双向比对，这里锁定模板自身无重复名错位）
+  // 表一致性：模板内表与 faces.ts 键集同名（守卫在 screenshot-host.test.ts 做双向比对，这里锁定模板自身的校对结果）
   assert.equal(QQ_FACE_LABELS["60"], "咖啡");
   assert.equal(QQ_FACE_LABELS["63"], "玫瑰");
   assert.equal(QQ_FACE_LABELS["109"], "左亲亲");
   assert.equal(QQ_FACE_LABELS["111"], "可怜");
   assert.equal(QQ_FACE_LABELS["123"], "NO");
   assert.equal(QQ_FACE_LABELS["124"], "OK");
+  // 现代段按腾讯 NTQQ 实机 face_config.json 校对（旧表整段错位：181 笑哭 / 277 狗头 / 307 摸鱼 / 311 牛啊 …）
+  assert.equal(QQ_FACE_LABELS["178"], "斜眼笑");
+  assert.equal(QQ_FACE_LABELS["179"], "doge");
+  assert.equal(QQ_FACE_LABELS["181"], "戳一戳");
+  assert.equal(QQ_FACE_LABELS["182"], "笑哭");
+  assert.equal(QQ_FACE_LABELS["277"], "汪汪");
+  assert.equal(QQ_FACE_LABELS["307"], "喵喵");
+  assert.equal(QQ_FACE_LABELS["311"], "打call");
+  assert.equal(QQ_FACE_LABELS["319"], "比心");
+  assert.equal(QQ_FACE_LABELS["275"], undefined, "臆造条目 275 邪恶 已删");
+  // 2026-12-21 全量并入：282 条官方 sysface（含扩展段）+ 15 条老经典兼容条目，整表镜像
+  assert.equal(Object.keys(QQ_FACE_LABELS).length, 297);
+  assert.equal(QQ_FACE_LABELS["382"], "emo");
+  assert.equal(QQ_FACE_LABELS["384"], "晚安");
+  assert.equal(QQ_FACE_LABELS["410"], "么么哒");
+  assert.equal(QQ_FACE_LABELS["417"], "大龙舟");
+  assert.equal(QQ_FACE_LABELS["54"], "闪电");
 });
 
 test("cdp: 测高表达式先等 document.fonts.ready 与全部 <img>.decode()，再返回 body 高度（短图紧贴内容底边）；夹紧 80..8000", () => {

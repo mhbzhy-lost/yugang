@@ -1,0 +1,18 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "emoji": {
+        "type": "string",
+        "description": "QQ 表情中文名（常用：赞、比心、笑哭、滑稽、狗头、吃瓜、捂脸、贴贴；也支持其他 QQ 表情中文名或官方编号 / Unicode 码点）"
+      },
+      "quoteMsgId": {
+        "type": "string",
+        "description": "可选：要给哪条消息贴表情，填那行消息开头 [m:…] 里的数字（填裸数字或整个 [m:123] 都行）；自由拍一轮有多条消息时必须传，只能填本轮上下文里出现过的消息"
+      }
+    },
+    "required": [
+      "emoji"
+    ]
+  }
+}

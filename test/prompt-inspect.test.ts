@@ -337,7 +337,8 @@ test("双向静态隔离：私聊剔除 5 个群聊专属工具后 deferred 归�
   for (const name of GROUP_ONLY_TOOL_NAMES) {
     assert.ok(!names.includes(name), `私聊工具面不得含群聊专属工具 ${name}，实际：${names.join(",")}`);
   }
-  assert.equal(names.length, 11, `私聊工具面必须恰好 11 个（10 共用 + config），实际：${names.join(",")}`);
+  assert.equal(names.length, 12, `私聊工具面必须恰好 12 个（11 共用 + config；2026-12-21 起含 react），实际：${names.join(",")}`);
+  assert.ok(names.includes("react"), "react 贴表情对私聊开放（2026-12-21 恢复）");
   assert.ok(names.includes("dispatch_meme_ingest"), "dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放（主人私聊可派表情入库）");
   assert.deepEqual([...priv.tools.privateOnlyTools], ["config"]);
   assert.deepEqual([...priv.tools.groupOnlyTools], [], "私聊送模工具面里不得出现群聊专属工具");

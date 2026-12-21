@@ -4,9 +4,9 @@
  * 2026-12-16 工具面瘦身 §2.5）：
  *  - 主鱼全部启用工具静态 eager：无 deferred、无 tool_search、无 tool_catalog section；
  *  - 群聊 / 切人格群聊 / worker / 未知键 fail-closed：`AgentDoc.tools` 落盘 `{ remove: [configReg] }`，
- *    会话投影 = 注册面 15 − config = 14 个；宿主注入 `renderQqScreenshot` 时 `screenshot_messages` 按需注册，
- *    注册面 16、群聊投影 15（2026-12-19 Phase 2 消息截图）；
- *  - 私聊 / 私聊 /new：`AgentDoc.tools` 落盘 `{ remove: [...4 个群聊专属] }`（注入截图服务时 5 个），投影 = 共用 10 + config = 11 个
+ *    会话投影 = 注册面 16 − config = 15 个；宿主注入 `renderQqScreenshot` 时 `screenshot_messages` 按需注册，
+ *    注册面 17、群聊投影 16（2026-12-19 Phase 2 消息截图；2026-12-21 恢复 react 后各 +1）；
+ *  - 私聊 / 私聊 /new：`AgentDoc.tools` 落盘 `{ remove: [...4 个群聊专属] }`（注入截图服务时 5 个），投影 = 共用 11 + config = 12 个
  *    （2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给私聊，移出 GROUP_ONLY_TOOL_NAMES）；
  *  - 旧库重启对齐：存量群聊自动剔除 config、存量私聊自动剔除已注册的群聊专属工具、deferred 归零、旧 modelTools.add 残留清空；
  *  - 启动迁移条件化：存量会话与目标全字段一致时跳过 configure，无漂移重启不再写 AgentDoc revision（Review Focus #2）。
@@ -40,21 +40,21 @@ const GROUP = "qq:group:10001";
 const PRIVATE = "qq:private:1";
 const MASTER = "1";
 
-/** 群聊可见 14 = 注册面 15 − config（10 共用 + 4 群聊专属），按名排序。 */
+/** 群聊可见 15 = 注册面 16 − config（11 共用 + 4 群聊专属），按名排序。 */
 const GROUP_TOOL_NAMES = [
-  "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "dispatch_sandbox", "job_control", "look", "meme", "remind",
+  "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "dispatch_sandbox", "job_control", "look", "meme", "react", "remind",
   "say_media", "say_meme", "say_voice", "say_words", "video", "watch",
 ];
-/** 注入 renderQqScreenshot 后群聊可见 15 = 14 + screenshot_messages（按需注册的群聊专属直通工具）。 */
+/** 注入 renderQqScreenshot 后群聊可见 16 = 15 + screenshot_messages（按需注册的群聊专属直通工具）。 */
 const GROUP_TOOL_NAMES_WITH_SCREENSHOT = [...GROUP_TOOL_NAMES, "screenshot_messages"].sort();
-/** 主人私聊可见 11 = 10 共用 + config，按名排序（2026-12-17 Wave 0 起含 dispatch_meme_ingest）。 */
+/** 主人私聊可见 12 = 11 共用 + config，按名排序（2026-12-17 Wave 0 起含 dispatch_meme_ingest；2026-12-21 起含 react）。 */
 const PRIVATE_TOOL_NAMES = [
-  "config", "dispatch_draw", "dispatch_meme_ingest", "job_control", "look", "meme", "say_media", "say_meme", "say_voice", "say_words", "video",
+  "config", "dispatch_draw", "dispatch_meme_ingest", "job_control", "look", "meme", "react", "say_media", "say_meme", "say_voice", "say_words", "video",
 ];
 /** 群聊专属 5 个（集合事实源）：私聊建会话时按已注册对象静态剔除（dispatch_meme_ingest 已于 2026-12-17 Wave 0 移出，私聊可见）。 */
 const GROUP_ONLY_TOOL_NAME_LIST = ["dispatch_research", "dispatch_sandbox", "remind", "screenshot_messages", "watch"];
-/** 2026-12-21 整目录删除的 8 个历史停用包：任何会话的工具面都不得再出现。 */
-const DELETED_TOOL_NAMES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "react", "restart"];
+/** 2026-12-21 整目录删除的 7 个历史停用包：任何会话的工具面都不得再出现（react 于同日恢复为共用工具）。 */
+const DELETED_TOOL_NAMES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "restart"];
 /** 未注入 renderQqScreenshot 时 screenshot_messages 未注册，私聊实际落盘的 remove 只有这 4 个。 */
 const PRIVATE_REMOVE_DEFAULT = ["dispatch_research", "dispatch_sandbox", "remind", "watch"];
 
@@ -119,22 +119,23 @@ async function deferredNamesOf(conversation: Conversation): Promise<string[]> {
 }
 
 function assertGroupToolNames(names: readonly string[], label: string) {
-  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES, `${label}：群聊工具面必须恰好是 14 个（10 共用 + 4 群聊专属）`);
+  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES, `${label}：群聊工具面必须恰好是 15 个（11 共用 + 4 群聊专属）`);
   for (const name of ["config", "slang_lookup", "tool_search", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：群聊工具面不得含 ${name}`);
   }
 }
 
 function assertGroupToolNamesWithScreenshot(names: readonly string[], label: string) {
-  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES_WITH_SCREENSHOT, `${label}：注入截图服务后群聊工具面必须恰好是 15 个（14 + screenshot_messages）`);
+  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES_WITH_SCREENSHOT, `${label}：注入截图服务后群聊工具面必须恰好是 16 个（15 + screenshot_messages）`);
   for (const name of ["config", "slang_lookup", "tool_search", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：群聊工具面不得含 ${name}`);
   }
 }
 
 function assertPrivateToolNames(names: readonly string[], label: string) {
-  assert.deepEqual([...names].sort(), PRIVATE_TOOL_NAMES, `${label}：私聊工具面必须恰好是 11 个（10 共用 + config）`);
+  assert.deepEqual([...names].sort(), PRIVATE_TOOL_NAMES, `${label}：私聊工具面必须恰好是 12 个（11 共用 + config）`);
   assert.ok(names.includes("dispatch_meme_ingest"), `${label}：dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放`);
+  assert.ok(names.includes("react"), `${label}：react 贴表情对私聊开放（2026-12-21 恢复）`);
   for (const name of [...GROUP_ONLY_TOOL_NAME_LIST, "slang_lookup", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：私聊工具面不得含 ${name}`);
   }
@@ -168,7 +169,7 @@ test("全量静态 Eager：无 deferred、无 tool_search、无 tool_catalog sec
     // screenshot_messages 按需注册：未注入 renderQqScreenshot 时不在注册面（注入态由下方专门用例覆盖）
     if (name !== "screenshot_messages") assert.ok(surface.tools.some((tool) => tool.name === name), `群聊专属工具 ${name} 必须仍在注册面`);
   }
-  assert.deepEqual(surface.tools.map((tool) => tool.name), [...GROUP_TOOL_NAMES, "config"].sort(), "注册面 15 = 群聊 14 + config");
+  assert.deepEqual(surface.tools.map((tool) => tool.name), [...GROUP_TOOL_NAMES, "config"].sort(), "注册面 16 = 群聊 15 + config");
   // 重新 loadPrompts：上一次 loadToolSurface 已把工具文案就地并入 prompts.messages，复用会报 key 冲突
   const withShot = await loadToolSurface({
     prompts: loadPrompts(PROMPTS),
@@ -537,7 +538,7 @@ test("注入 renderQqScreenshot：群聊可见 15（含 screenshot_messages，�
 
       const root = await fish.harness.root(ctx);
       const rootNames = (await root.agent(ctx)).tools.map((tool) => tool.name).sort();
-      assert.deepEqual(rootNames, [...GROUP_TOOL_NAMES_WITH_SCREENSHOT, "config"].sort(), "Root Host 不经会话隔离：16 个全量");
+      assert.deepEqual(rootNames, [...GROUP_TOOL_NAMES_WITH_SCREENSHOT, "config"].sort(), "Root Host 不经会话隔离：17 个全量");
     } finally {
       await fish.close();
     }

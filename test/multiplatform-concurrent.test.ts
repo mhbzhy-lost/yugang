@@ -5,7 +5,8 @@
  * 注入 mock fetch）+ AdapterRegistry（src/app/adapters.ts 与生产共用的装配缝）+ openFish（faux provider 按请求内容
  * 路由应答；零网络、零真实 key）。宿主接线与 src/app/runtime.ts 同口径：入站先过 isAuthorizedChatSource（runtime 导出的
  * 真实安全域判定，对隔离环境里装配的真实注册表求值）→ gate 判决留痕 → 会话提交；outbox → fish.drain → emit →
- * registry.forChatKey 路由到所属平台适配器；react 已停用（2026-12-16 工具面瘦身，主鱼工具面不挂载，宿主回调仅作协议层保底）。runtime.ts 本体是模块装载即建 OneBot 与注册表的单例
+ * registry.forChatKey 路由到所属平台适配器；react 贴表情工具已于 2026-12-21 恢复（表情输入经 src/screenshot/faces.ts 单一真源解析，
+ * 微信等无表情回应能力的平台由 capabilitiesOf 显式拒绝）。runtime.ts 本体是模块装载即建 OneBot 与注册表的单例
  * 装配，无法注入 mock 协议端，其接线以源码断言钉住（同 test/round-guard.test.ts 先例）。
  */
 import test from "node:test";
@@ -696,12 +697,12 @@ test("3. 单平台故障隔离：微信 -14 冷却后 notSent 被 drain 丢弃�
   }
 });
 
-test("4. 能力降级：微信与 QQ 会话内模型误调已停用的 react 均以工具错误返回（无未捕获异常）后改 say_words 正常回复；宿主 react 回调零触达", async () => {
+test("4. 能力降级：微信会话内模型调 react 以 platform_unsupported_react 工具错误返回（无未捕获异常）后改 say_words 正常回复、微信宿主 react 零触达；QQ 群会话内 react 把「比心」解析为标准 id 贴到 quoteMsgId 指定的消息", async () => {
   const QQ_MARKER = "@鱼 看到没";
   const WX_MARKER = "看到没";
   const scripts = new Map<string, RoundScript>([
-    [QQ_MARKER, { steps: [react("124", "6001"), sayWords("看到了")] }],
-    [WX_MARKER, { steps: [react("124"), sayWords("看到了")] }],
+    [QQ_MARKER, { steps: [react("比心", "6001"), sayWords("看到了")] }],
+    [WX_MARKER, { steps: [react("比心"), sayWords("看到了")] }],
   ]);
   const stack = await boot(scripts);
   const uncaught: unknown[] = [];
@@ -714,18 +715,26 @@ test("4. 能力降级：微信与 QQ 会话内模型误调已停用的 react 均
     stack.wechat.pushInbound([wxInbound(WX_MARKER)]);
     await until(() => stack.wechat.sentMessages().length >= 1 && (stack.qq.calls["sendGroup"]?.length ?? 0) >= 1);
 
-    // 两平台：react 工具包已删除（2026-12-16 工具面瘦身下线、2026-12-21 清理），模型误调以工具错误返回，轮次照常结束并改口 say_words
-    for (const [label, chatKey] of [["微信", WX_PRIVATE], ["QQ", QQ_GROUP]] as const) {
-      const conv = await stack.conversation(chatKey);
+    // 微信：无表情回应能力 → platform_unsupported_react 工具错误，轮次照常结束并改口 say_words
+    {
+      const conv = await stack.conversation(WX_PRIVATE);
       const view = await conv.context(ctx);
       const results = view.entries.filter((entry) => entry.kind === "pi.tool-result").map((entry) => JSON.stringify(entry.model ?? ""));
-      assert.ok(results.some((text) => text.includes("react")), `${label}：react 误调必须以工具错误返回模型（实际 ${JSON.stringify(results)}）`);
-      assert.equal((await stack.fish.harness.snapshot(OutboxDoc, conv.id, ctx))?.queue.length, 0, `${label}：outbox 冲空`);
+      assert.ok(results.some((text) => text.includes("这个平台不支持贴表情回应")), `微信：react 必须以 platform_unsupported_react 工具错误返回（实际 ${JSON.stringify(results)}）`);
+      assert.equal((await stack.fish.harness.snapshot(OutboxDoc, conv.id, ctx))?.queue.length, 0, "微信：outbox 冲空");
+    }
+    // QQ：react 把「比心」解析为标准 id 319，经 quoteMsgId 6001 贴到触发消息，回执带真实表情名
+    {
+      const conv = await stack.conversation(QQ_GROUP);
+      const view = await conv.context(ctx);
+      const results = view.entries.filter((entry) => entry.kind === "pi.tool-result").map((entry) => JSON.stringify(entry.model ?? ""));
+      assert.ok(results.some((text) => text.includes("已贴上 [比心]（#319）")), `QQ：react 成功回执必须带真实表情名（实际 ${JSON.stringify(results)}）`);
+      assert.equal((await stack.fish.harness.snapshot(OutboxDoc, conv.id, ctx))?.queue.length, 0, "QQ：outbox 冲空");
     }
     assert.equal(stack.wechat.sentMessages().length, 1);
     assert.deepEqual(stack.wechat.sentMessages()[0]!.item_list, [{ type: 1, text_item: { text: "看到了" } }]);
     assert.deepEqual(stack.qq.calls["sendGroup"], [[42, ["看到了"]]]);
-    assert.equal(stack.qq.calls["react"], undefined, "QQ 适配器的 react 不得被触达（模型路径已无 react）");
+    assert.deepEqual(stack.qq.calls["react"], [[6001, "319"]], "QQ 适配器收到解析后的标准 id 319 与 quoteMsgId 6001");
     assert.deepEqual(uncaught, [], "不得出现未捕获异常（如适配器缺 react 时的 TypeError）");
   } finally {
     process.off("uncaughtException", onUncaught);

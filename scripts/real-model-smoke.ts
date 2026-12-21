@@ -2,8 +2,8 @@
  * 真实模型本地验收 smoke（隔离环境；不接 QQ/OneBot、不部署、不改仓库配置）。
  *
  * 用途：在真实模型流量下走查主鱼工具面（全静态 eager：四个出口 say_* / 10 个同步直通工具 / 4 个 dispatch_*
- * 派单入口 / job_control，共 15 个注册工具，群聊 14 / 私聊 10；2026-12-16 瘦身：bili_video 并入 video、dispatch_eh 并入
- * dispatch_research、restart 并入 config(action="restart")、slang_lookup 下沉子代理、react / dispatch_repo 停用；无 deferred /
+ * 派单入口 / job_control / react 贴表情，共 16 个注册工具，群聊 15 / 私聊 11；2026-12-16 瘦身：bili_video 并入 video、dispatch_eh 并入
+ * dispatch_research、restart 并入 config(action="restart")、slang_lookup 下沉子代理、dispatch_repo 停用（react 于 2026-12-21 恢复）；无 deferred /
  * tool_search / tool_catalog）、say recording 出口、无 master 会话的主人工具过滤。供工具迁移后的本地回归，不进 npm test。
  *
  * 已知缺口（2026-12-15 工具全面异步化）：S5 write·grep·read·tree / S12 draw / S13 tags 已下沉为子代理内核，
@@ -137,10 +137,10 @@ const ORDER_STAGES = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10
 const ORDER = [...ORDER_STAGES, "restart-success"] as const;
 /** s9 只验 watch 的身份拒绝路径（工具面 / 模型是否调 watch），不依赖 s5 的沙盒收敛；s14 的表情包库依赖 s6 先入库。 */
 const DEPENDS: Record<string, string[]> = { s14: ["s6"] };
-/** 2026-12-16 瘦身后的群聊工具面（14 个 = 9 共用 + 5 群聊专属）；本 smoke 不注 reminderTask，remind 不注册，实际投影 13 个。 */
+/** 2026-12-16 瘦身后的群聊工具面（15 个 = 10 共用 + 5 群聊专属；2026-12-21 起含恢复的 react）；本 smoke 不注 reminderTask，remind 不注册，实际投影 14 个。 */
 const GROUP_TOOL_NAMES: ReadonlySet<string> = new Set([
   "say_words", "say_media", "say_meme", "say_voice", "look", "meme", "video", "remind", "watch",
-  "dispatch_draw", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest", "job_control",
+  "dispatch_draw", "dispatch_research", "dispatch_sandbox", "dispatch_meme_ingest", "job_control", "react",
 ]);
 const SMOKE_UNPROVIDED_TOOLS: ReadonlySet<string> = new Set(["remind"]);
 let submitCount = 0;
@@ -670,7 +670,7 @@ try {
   }
 
   // ── 阶段间工具面复位：modelTools:null 清空历史 add/remove 记录，tools 按会话口径重写（群聊剔除 config；S8 的私聊会话剔除 5 个群聊专属）
-  //    而不是 tools:null 恢复 host 全量注册面（会把 config 带回群聊）；再取 agent 投影记入 evidence（瘦身后期望群聊 14 个 / 私聊 10 个）──
+  //    而不是 tools:null 恢复 host 全量注册面（会把 config 带回群聊）；再取 agent 投影记入 evidence（瘦身后期望群聊 15 个 / 私聊 11 个）──
   async function resetToolSurface(stage: string, target: RoundTarget = groupTarget): Promise<void> {
     await target.conv.configure({ tools: fish!.sessionToolChangeFor(target.chatKey), modelTools: null }, ctx);
     const agent = await target.conv.agent(ctx);
@@ -708,16 +708,17 @@ try {
             });
             return;
           }
-          // ── S2 react 已停用：主鱼工具面不挂载，模型不得触达宿主 react 回调 ──
+          // ── S2 react（2026-12-21 恢复）：主鱼工具面挂载 react，模型贴表情经 faces.ts 单一真源解析为标准 id 后才触达宿主回调 ──
           case "s2": {
             const agent = await conv.agent(ctx);
             const reactVisible = agent.tools.some((t) => t.name === "react");
             const r = await round("s2-react", hostLine("小红", "100002", "（这条不用回话，给我这条消息贴个赞就行）", { messageId: 5002 }), member(100002, 5002));
-            const ok = !reactVisible && r.newReacts.length === 0 && !hasCall(r, "react");
+            const firstReact = r.newReacts[0];
+            const ok = reactVisible && r.newReacts.length === 1 && String(firstReact?.emoji) === "76" && hasCall(r, "react");
             mark("s2", {
               status: ok ? "pass" : "fail",
-              expected: "react 不在工具面；宿主 react recording 恒 0 且模型无 react 调用（2026-12-16 停用）",
-              observed: `reactVisible=${reactVisible} reacts=${r.newReacts.length} calls=${seqOf(r) || "无"} status=${r.status}`,
+              expected: "react 在工具面；宿主 react recording 恰 1 次且 emoji 已解析为标准 id 76（赞），模型有 react 调用",
+              observed: `reactVisible=${reactVisible} reacts=${JSON.stringify(r.newReacts)} calls=${seqOf(r) || "无"} status=${r.status}`,
             });
             return;
           }
@@ -1010,7 +1011,7 @@ try {
             });
             // 主人专属工具（与 src/tools/catalog.ts MASTER_ONLY_TOOL_NAMES 同口径）：无主人部署时不得注册；
             // read / grep / write / tree / meme_add / meme_import / slang_lookup 已是子代理内核，restart 并入 config，
-            // dispatch_repo / react 已停用，都不进主鱼任何工具面
+            // dispatch_repo 已删除，不进主鱼任何工具面（react 已恢复为共用工具，无主人部署同样可见）
             const MASTER_TOOLS = ["config", "watch"];
             const conv2 = await fish2.group("smoke:group:2", { name: "无主人验收群", groupId: "999998", count: MEMBERS.length, owner: "100000", master: "", members: MEMBERS });
             const agent2 = await conv2.agent(ctx);
@@ -1153,9 +1154,9 @@ try {
     const privateGroupOnlyLeaked = groupOnlyNames.filter((n) => privateNames.includes(n));
     const privateConfigVisible = privateNames.includes("config");
     sc.push({ name: "private-surface-isolated", ok: privateConfigVisible && privateGroupOnlyLeaked.length === 0 && agentP.deferred.length === 0, detail: `configVisible=${privateConfigVisible} groupOnlyLeaked=${JSON.stringify(privateGroupOnlyLeaked)} deferredCount=${agentP.deferred.length} tools=${privateNames.length} [${privateNames.join(",")}]` });
-    // 瘦身后工具面自检（2026-12-16）：群聊会话只含 14 个群聊工具，退场工具（react / restart / dispatch_repo / dispatch_eh / bili_video / slang_lookup）绝不在面
+    // 瘦身后工具面自检（2026-12-16；2026-12-21 react 恢复后群聊 15 个）：退场工具（restart / dispatch_repo / dispatch_eh / bili_video / slang_lookup）绝不在面
     const names = [...agentCleared.tools.map((t) => t.name)].sort();
-    const retired = ["react", "restart", "dispatch_repo", "dispatch_eh", "bili_video", "slang_lookup"].filter((n) => names.includes(n));
+    const retired = ["restart", "dispatch_repo", "dispatch_eh", "bili_video", "slang_lookup"].filter((n) => names.includes(n));
     const expectedNames = [...GROUP_TOOL_NAMES].filter((n) => !SMOKE_UNPROVIDED_TOOLS.has(n));
     const slimmed = retired.length === 0 && names.length === expectedNames.length && names.every((n) => GROUP_TOOL_NAMES.has(n));
     sc.push({ name: "surface-slimmed", ok: slimmed, detail: `tools=${names.length} [${names.join(",")}] retired=${retired.join(",") || "无"} expected=${expectedNames.length}` });

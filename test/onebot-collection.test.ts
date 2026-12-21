@@ -2,8 +2,9 @@
  * 群数据采集底座（Phase 1 · Task 1）：OneBot 入站字段扩展与 5 个只读查询接口。
  *
  * 锁定三件事：
- *  - parseEvent 提取 face / mface / 发送者角色与名片 / message_seq / time / hasVoice，但纯 face / mface
- *    （未 @、无引用无合集）仍被既有空文本门闸过滤 → null，msg.text 不被表情段污染；
+ *  - parseEvent 提取 face / mface / 发送者角色与名片 / message_seq / time / hasVoice；face / mface 另按表情真源表原位拼进
+ *    msg.text（[微笑] / [动画表情：xxx]，让鱼看懂表情），但纯 face / mface（未 @、无引用无合集）仍被既有空文本门闸过滤 → null
+ *    （门闸与 mediaOnly 按不含表情占位的 gate 判定，零回归）；
  *  - 5 个只读 RPC 在底层 call() 报错时一律向上抛出（快照要能区分「接口失败」与「合法空列表」）；
  *  - groupMsgHistory 升序归一化、groupMembersFull 全量 18 字段、groupAlbumList 分页去重上限 10 页。
  */
@@ -49,7 +50,7 @@ test("paths：EVENTS_DIR / SNAPSHOTS_DIR 派生自 DATA_HOME", () => {
 
 // ─── parseEvent：结构化字段提取 + 纯表情过滤零回归 ───
 
-test("parseEvent：带文本的 face / mface 消息提取 faces / mfaces 与发送者元数据，text 不被表情段污染", () => {
+test("parseEvent：带文本的 face / mface 消息提取 faces / mfaces 与发送者元数据，text 原位带上 [微笑] / [动画表情]", () => {
   const parsed = parseEvent(
     frame(
       [
@@ -68,7 +69,7 @@ test("parseEvent：带文本的 face / mface 消息提取 faces / mfaces 与发�
     SELF,
   );
   assert.ok(parsed);
-  assert.equal(parsed.text, "你好呀", "face / mface 段不得往 text 里塞任何字符");
+  assert.equal(parsed.text, "你好 [微笑] 呀 [动画表情]", "face / mface 按段序原位拼进 text（mface 通用 summary 只给 [动画表情]）");
   assert.deepEqual(parsed.faces, [{ id: "14" }]);
   assert.deepEqual(parsed.mfaces, [{ emojiId: "a1", emojiPackageId: "p1", summary: "[动画表情]" }]);
   assert.equal(parsed.senderRole, "admin");
@@ -112,11 +113,53 @@ test("parseEvent：非 @、无引用无合集的纯 face / 纯 mface 消息仍�
   assert.equal(parseEvent(frame([{ type: "face", data: { id: "14" } }]), SELF), null);
   assert.equal(parseEvent(frame([{ type: "mface", data: { emoji_id: "a1", emoji_package_id: "p1" } }]), SELF), null);
   assert.equal(parseEvent(frame([{ type: "face", data: { id: "14" } }, { type: "face", data: { id: "5" } }]), SELF), null);
-  // @ 了鱼的纯表情仍按既有「裸 @」占位放行，并且表情照常结构化采集
+  // @ 了鱼的纯表情放行且 text 里直接是表情（不再被「被 @ 了一下」占位覆写），表情照常结构化采集
   const atFace = parseEvent(frame([{ type: "at", data: { qq: SELF } }, { type: "face", data: { id: "14" } }]), SELF);
   assert.ok(atFace);
   assert.equal(atFace.mentionsBot, true);
+  assert.equal(atFace.text, "[微笑]", "模型看到的是「@ 她发了个微笑」");
   assert.deepEqual(atFace.faces, [{ id: "14" }]);
+  const atDoge = parseEvent(frame([{ type: "at", data: { qq: SELF } }, { type: "face", data: { id: "179" } }, { type: "mface", data: { summary: "[滑稽]" } }]), SELF);
+  assert.equal(atDoge?.text, "[doge] [动画表情：滑稽]");
+  // 裸 @（真的什么都没发）仍走既有占位
+  assert.equal(parseEvent(frame([{ type: "at", data: { qq: SELF } }]), SELF)?.text, "（被 @ 了一下，没说话）");
+});
+
+test("parseEvent：face / mface 经表情真源表原位拼进 text 让鱼看懂表情；门闸与 mediaOnly 仍按不含表情占位的文本判定（2026-12-21）", () => {
+  // 带文字：全量官方名（含扩展段 382 emo / 384 晚安）、未收录 id 回退 [表情#id]、mface 三种形态
+  const rich = parseEvent(
+    frame([
+      { type: "text", data: { text: "看这个" } },
+      { type: "face", data: { id: "178" } },
+      { type: "text", data: { text: "哈\n哈" } },
+      { type: "face", data: { id: "382" } },
+      { type: "face", data: { id: "9999" } },
+      { type: "mface", data: { summary: "[滑稽]", emoji_id: "a" } },
+      { type: "mface", data: { summary: "[动画表情]" } },
+      { type: "mface", data: {} },
+    ]),
+    SELF,
+  );
+  assert.ok(rich);
+  assert.equal(rich.text, "看这个 [斜眼笑] 哈 哈 [emo] [表情#9999] [动画表情：滑稽] [动画表情] [动画表情]", "空白折叠后原位保留");
+  assert.deepEqual(rich.faces, [{ id: "178" }, { id: "382" }, { id: "9999" }], "结构化留档不受影响");
+  assert.equal(rich.mfaces?.length, 3);
+  assert.equal(rich.mediaOnly, undefined, "带字消息不算纯媒体");
+
+  // 纯表情门闸零回归：非 @ 且无引用 / 合集的纯 face / 纯 mface / 混合 仍返回 null；纯符号 + 表情同样丢弃
+  assert.equal(parseEvent(frame([{ type: "face", data: { id: "178" } }, { type: "mface", data: { summary: "[滑稽]" } }]), SELF), null);
+  assert.equal(parseEvent(frame([{ type: "text", data: { text: "？？？" } }, { type: "face", data: { id: "14" } }]), SELF), null);
+  // 带回复 / 合集的纯表情消息照旧放行（正文可能全在引用 / 合集里），且 text 里就是表情
+  const replied = parseEvent(frame([{ type: "reply", data: { id: "100" } }, { type: "face", data: { id: "182" } }]), SELF);
+  assert.ok(replied);
+  assert.equal(replied.text, "[笑哭]");
+  // 图 + 表情：text 带表情，但 mediaOnly 判定不含表情占位 → 仍是纯图（gif 自动收图等既有行为不变）
+  const imageOnly = parseEvent(frame([{ type: "image", data: { file: "a.jpg", url: "https://x/a.jpg" } }, { type: "face", data: { id: "5" } }]), SELF);
+  assert.equal(imageOnly?.text, "[图片#0] [流泪]");
+  assert.equal(imageOnly?.mediaOnly, "image");
+  const gifOnly = parseEvent(frame([{ type: "image", data: { file: "b.gif", url: "https://x/b.gif" } }, { type: "mface", data: { summary: "[滑稽]" } }]), SELF);
+  assert.equal(gifOnly?.mediaOnly, "gif");
+  assert.equal(parseEvent(frame([{ type: "image", data: { file: "a.jpg", url: "https://x/a.jpg" } }, { type: "text", data: { text: "看" } }]), SELF)?.mediaOnly, undefined, "带字仍不算纯图");
 });
 
 // ─── getMessage ───
@@ -377,6 +420,7 @@ test("groupEssenceList：content 段压平为 ≤300 字单行 preview，保留�
         content: [
           { type: "text", data: { text: "第一行\n第二行  " } },
           { type: "face", data: { id: "14" } },
+          { type: "mface", data: { summary: "[滑稽]" } },
           { type: "at", data: { qq: "3000" } },
           { type: "image", data: { file: "x.jpg" } },
           { type: "text", data: { text: longText } },
@@ -396,7 +440,7 @@ test("groupEssenceList：content 段压平为 ≤300 字单行 preview，保留�
   assert.equal(essence.operatorTime, 1_700_000_100);
   assert.ok(essence.preview.length <= 300, `preview 必须 ≤ 300 字，实际 ${essence.preview.length}`);
   assert.ok(!essence.preview.includes("\n"), "preview 必须是单行");
-  assert.match(essence.preview, /^第一行 第二行 \[表情\] @3000 \[图片\] 长/);
+  assert.match(essence.preview, /^第一行 第二行 \[微笑\] \[动画表情：滑稽\] @3000 \[图片\] 长/, "face / mface 经表情真源表还原（2026-12-21）");
 
   // 字符串 content 直接用
   stubCall(bot, () => ({ data: [{ message_id: 8, sender_id: 2001, content: "  纯文本\n内容  " }] }));

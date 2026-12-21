@@ -196,7 +196,7 @@ export interface ToolPackageDeps {
   master?: string;
   /** 各平台主人账号（多平台形态）：执行期按会话平台取主人号（isMasterUser），QQ 主人号在微信会话不算主人。 */
   masters?: MasterMap;
-  /** 会话的平台能力声明（经 registry 的 capabilitiesOf 透传）：能力为 false 的会话显式拒绝，不调宿主实现（react 工具已停用，字段保留给内核复用）。 */
+  /** 会话的平台能力声明（经 registry 的 capabilitiesOf 透传）：能力为 false 的会话显式拒绝，不调宿主实现（如微信会话内的 react 贴表情）。 */
   capabilitiesOf?: (conversationId: string) => AdapterCapabilities | undefined;
   /** config/models.json 路径；config 工具写回 models 角色表时用。 */
   modelsPath?: string;
@@ -244,7 +244,7 @@ export interface ToolPackageDeps {
   videoAsrConfig?: () => { enabled: boolean; maxSeconds: number };
   /** submissionId → 本轮触发消息自带的 pos: / neg: 直通段；仅 draw 在单飞锁内经 buildDrawGraph 注入，绝不进入画师写的 layout_prompt / prompt。 */
   bypassOf?: (roundId: unknown) => BypassPayload | undefined;
-  /** 贴表情实现；已停用的 react 包曾必需（缺省时 factory 返回 undefined），现仅保留给内核复用。 */
+  /** 贴表情实现（src/app/emit.ts 的 createReact）：react 工具包必需，缺省时 createReactTool 返回 undefined、工具面不注册。 */
   react?: (conversationId: ConversationId, emoji: string, messageId?: number | string) => void | Promise<void>;
   /** 出口工具主动 @ 用的群成员名单（宿主从当前群现拉）；与 watch 的 groupMembersOf 同源，字段名保持原样。 */
   membersOf?: (conversationId: string) => Promise<{ nickname: string; userId: string }[]>;

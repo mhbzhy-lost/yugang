@@ -759,6 +759,49 @@ test("引用文件形式的图片（私聊 .PNG file 段）：无群上下文直
   }
 });
 
+test("引用消息里的 face / mface 按段序经表情真源表还原进 quoted.text（[笑哭] / [动画表情：滑稽]），空白折叠后截 ≤ 200 码点", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ob-quote-face-"));
+  try {
+    await withReplyBot(
+      dir,
+      [
+        { type: "text", data: { text: "看这个" } },
+        { type: "face", data: { id: "182" } },
+        { type: "mface", data: { summary: "[滑稽]" } },
+        { type: "text", data: { text: "  哈\n哈  " } },
+        { type: "face", data: { id: "9999" } },
+        { type: "mface", data: { emoji_id: "a" } },
+      ],
+      () => undefined,
+      async ({ bot, ws, rpcs }) => {
+        const received: IncomingMessage[] = [];
+        bot.onMessage((m) => received.push(m));
+        emitReply(ws, "group", "收到");
+        const msg = await waitFor(() => received[0]);
+        assert.deepEqual(rpcs.map((r) => r.action), ["get_msg"], "表情不取链、不下载");
+        assert.equal(msg.quoted?.text, "看这个 [笑哭] [动画表情：滑稽] 哈 哈 [表情#9999] [动画表情]", "按段序原位还原，未收录 id 回退 [表情#id]");
+        assert.deepEqual(readdirSync(dir), [], "表情不落盘");
+      },
+    );
+    // 截断：被引正文超过 200 码点时按码点安全截断（不切断代理对），表情同样受 200 上限约束，截后不留悬空空白
+    await withReplyBot(
+      dir,
+      [{ type: "text", data: { text: "锅".repeat(199) } }, { type: "face", data: { id: "182" } }, { type: "text", data: { text: "尾" } }],
+      () => undefined,
+      async ({ bot, ws }) => {
+        const received: IncomingMessage[] = [];
+        bot.onMessage((m) => received.push(m));
+        emitReply(ws, "group", "收到");
+        const msg = await waitFor(() => received[0]);
+        assert.equal([...(msg.quoted?.text ?? "")].length, 199, "199 字 + 空格 + [笑哭] 共 204 码点 → 截 200 后 trim 回 199 字");
+        assert.equal(msg.quoted?.text, "锅".repeat(199));
+      },
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("引用非图片文件（.mp4 / .pdf / .zip 的 file 段）不会被当成图片：不取链、不下载，引用正文照常水合", async () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-ob-quote-file-"));
   const fetchMock = mockFetchBytes(PNG_BYTES);
@@ -1778,6 +1821,33 @@ test("引用回复组合截断：被引消息 = 分享卡片 + 250 字语音转�
       const msg = await waitFor(() => received[0]);
       assert.equal(msg.quoted?.text, "[语音] 原文");
       assert.equal(rpcs.filter((r) => r.action === "get_record").length, 0);
+    },
+  );
+});
+
+test("合并转发子消息里的 face / mface 经表情真源表还原（[斜眼笑] / [动画表情：滑稽] / [晚安]），不再落进 [不支持的消息]", async () => {
+  const forwardSubs = [
+    {
+      sender: { nickname: "李四", user_id: 2001 },
+      message: [{ type: "text", data: { text: "哈哈" } }, { type: "face", data: { id: "178" } }, { type: "mface", data: { summary: "[滑稽]" } }],
+    },
+    { sender: { nickname: "王五", user_id: 2002 }, message: [{ type: "mface", data: { summary: "[动画表情]" } }, { type: "face", data: { id: "384" } }] },
+  ];
+  await withVoiceBot(
+    { voiceAsrEnabled: () => false, transcribeVoice: async () => okVoice("x") },
+    (req) => {
+      if (req.action === "get_forward_msg") return { messages: forwardSubs };
+      return FAIL;
+    },
+    async ({ bot, ws }) => {
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+      ws.emit("message", { data: groupFrame(42, 7, [{ type: "at", data: { qq: SELF } }, { type: "forward", data: { id: "f1" } }]) });
+      const msg = await waitFor(() => received[0]);
+      assert.ok(msg.forward, "合集已展开");
+      assert.equal(msg.forward?.children[0]?.text, "哈哈 [斜眼笑] [动画表情：滑稽]");
+      assert.equal(msg.forward?.children[1]?.text, "[动画表情] [晚安]", "通用 summary 只给 [动画表情]；扩展段官方名照常还原");
+      for (const child of msg.forward?.children ?? []) assert.equal(child.text.includes("[不支持的消息]"), false, "face / mface 不再是不支持的消息");
     },
   );
 });

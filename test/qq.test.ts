@@ -127,27 +127,29 @@ test("look 能看图，越界和不存在都被拦", async () => {
   }
 });
 
-test("react 已停用：主鱼工具面不挂载 react，模型误调只得到工具错误且绝不触达宿主 react 回调", async () => {
-  const { faux, reacts, fish } = boot();
+test("react 已恢复：主鱼工具面挂载 react，模型传中文名经 faces.ts 真源解析为标准 id 触达宿主 react 回调、回执带真实表情名；不认识的表情以工具错误返回", async () => {
+  const { faux, reactCalls, fish } = boot({ triggerOf: () => ({ messageId: 7, mentionsBot: true }) });
   const open = await fish;
   try {
     const root = await open.harness.root(ctx, {
       agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
     });
     const agent = await root.agent(ctx);
-    assert.ok(!agent.tools.some((t) => t.name === "react"), "react 工具包已删除（2026-12-21），不得出现在主鱼工具面");
+    assert.ok(agent.tools.some((t) => t.name === "react"), "react 工具包已恢复（2026-12-21），必须回到主鱼工具面（静态 eager）");
     assert.ok(!agent.deferred.some((t) => t.name === "react"), "也不得在 deferred 中");
 
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("react", { emoji: "124" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { text: "看到了" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("react", { emoji: "滑稽" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("react", { emoji: "😀" })], { stopReason: "toolUse" }),
       fauxAssistantMessage("完事"),
     ]);
     await (await root.submit({ type: "input", content: "在吗" }, ctx)).wait(ctx);
-    assert.deepEqual(reacts, [], "模型路径不得触达宿主 react 回调");
+    assert.deepEqual(reactCalls, [{ emoji: "178", messageId: 7 }], "宿主收到解析后的标准 id 178（斜眼笑）与触发消息 id；被拒的那次绝不触达");
     const view = await root.context(ctx);
     const results = view.entries.filter((e) => e.kind === "pi.tool-result").map((e) => JSON.stringify((e as { model?: unknown }).model));
-    assert.ok(results.length === 2 && results[0]!.includes("react"), `react 误调应以工具错误返回模型：${JSON.stringify(results)}`);
+    assert.equal(results.length, 2, JSON.stringify(results));
+    assert.ok(results[0]!.includes("已贴上 [斜眼笑]（#178）"), `成功回执带真实表情名：${results[0]}`);
+    assert.ok(results[1]!.includes("不认识的表情「😀」"), `别名表外的 emoji 以工具错误返回：${results[1]}`);
   } finally {
     await open.close();
   }

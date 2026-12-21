@@ -6,6 +6,7 @@
  */
 
 import { isVideoName } from "../media/inbound-video.ts";
+import { formatQqFace, formatQqMface } from "../screenshot/faces.ts";
 import type {
   EssenceMessageRecord,
   FaceSegmentRef,
@@ -490,7 +491,7 @@ export function parseEssenceRecord(e: Record<string, unknown>): EssenceMessageRe
   };
 }
 
-/** 精华 content（段数组或纯字符串）机械压平：文本直取、其余段换占位、空白折叠成单行、截 ≤ 300 码点。 */
+/** 精华 content（段数组或纯字符串）机械压平：文本直取、face / mface 按表情真源表还原成 [微笑] / [动画表情：xxx]、其余段换占位、空白折叠成单行、截 ≤ 300 码点。 */
 function flattenEssenceContent(content: unknown): string {
   let text = "";
   if (typeof content === "string") {
@@ -503,8 +504,8 @@ function flattenEssenceContent(content: unknown): string {
       if (type === "text") text += ` ${strOf(data["text"])} `;
       else if (type === "at") text += ` @${strOf(data["qq"])} `;
       else if (type === "image") text += " [图片] ";
-      else if (type === "face") text += " [表情] ";
-      else if (type === "mface") text += " [动画表情] ";
+      else if (type === "face") text += ` ${formatQqFace(data["id"])} `;
+      else if (type === "mface") text += ` ${formatQqMface(strOf(data["summary"]))} `;
       else if (type === "record") text += " [语音] ";
       else if (type === "video") text += " [视频] ";
       else if (type === "file") text += " [文件] ";
@@ -642,6 +643,9 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
   const self = frame.self_id || selfId;
 
   let text = "";
+  // 门闸文本：不含 face / mface 占位。既有「非 @ 且无引用/合集的纯表情消息」空文本门闸与 mediaOnly 判定都只看它——
+  // 表情只负责让模型看懂（原位拼进 text），绝不改变一条消息是否值得起轮的判定。
+  let gateText = "";
   let mentionsBot = false;
   const mentions: IncomingMention[] = [];
   const atOthers: string[] = [];
@@ -656,61 +660,70 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
   const message = typeof frame.message === "string" ? parseCqSegments(frame.message) : frame.message;
   const videoSegments: OneBotSegment[] = [];
   const recordSegments: OneBotSegment[] = [];
-  // 群数据采集（Phase 1）：face / mface 只结构化留档，不往 text 里拼任何字符——
-  // 既有「非 @ 且无引用/合集的纯表情消息」空文本门闸因此保持原样（下方过滤条件一字不改）。
+  // 群数据采集（Phase 1）：face / mface 结构化留档照旧；另外按表情真源表（src/screenshot/faces.ts）把 [斜眼笑] / [doge] /
+  // [动画表情：xxx] 原位拼进 text，让模型看懂群友发的表情（2026-12-21）。
   const faces: FaceSegmentRef[] = [];
   const mfaces: MfaceSegmentRef[] = [];
+  const both = (piece: string): void => {
+    text += piece;
+    gateText += piece;
+  };
 
   if (Array.isArray(message)) {
     for (const seg of message) {
       if (!seg || typeof seg !== "object") continue;
-      if (seg.type === "text") text += String(seg.data?.["text"] ?? "");
+      if (seg.type === "text") both(String(seg.data?.["text"] ?? ""));
       else if (seg.type === "at") {
         const applied = applyMention(String(seg.data?.["qq"] ?? ""), String(seg.data?.["name"] ?? ""), self, atTargets);
         if (applied.kind === "bot") mentionsBot = true;
-        text += applied.text;
+        both(applied.text);
       } else if (seg.type === "image") {
-        text += ` [图片#${images.length}] `;
+        both(` [图片#${images.length}] `);
         segments.push(seg);
         images.push({ ref: "" });
       } else if (seg.type === "video" || (seg.type === "file" && isVideoName(String(seg.data?.["name"] ?? seg.data?.["file_name"] ?? seg.data?.["file"] ?? "")))) {
-        text += ` [视频#${videoSegments.length}] `;
+        both(` [视频#${videoSegments.length}] `);
         videoSegments.push(seg);
       } else if (seg.type === "record") {
-        text += ` [语音#${recordSegments.length}] `;
+        both(` [语音#${recordSegments.length}] `);
         recordSegments.push(seg);
       } else if (seg.type === "reply") {
         replyIds.push(String(seg.data?.["id"] ?? ""));
       } else if (seg.type === "json") {
         const card = parseShareCard(seg.data?.["data"]);
         if (card) {
-          text += ` [卡片#${cards.length}] `;
+          both(` [卡片#${cards.length}] `);
           cards.push(card);
         } else {
-          text += " [卡片] ";
+          both(" [卡片] ");
         }
       } else if (seg.type === "forward") {
         forwardIds.push(String(seg.data?.["id"] ?? ""));
       } else if (seg.type === "face") {
         faces.push(faceRefOf(seg.data));
+        text += ` ${formatQqFace(seg.data?.["id"])} `;
       } else if (seg.type === "mface") {
         mfaces.push(mfaceRefOf(seg.data));
+        text += ` ${formatQqMface(seg.data?.["summary"])} `;
       }
     }
   }
   text = text.replace(/\s+/g, " ").trim();
+  const gate = gateText.replace(/\s+/g, " ").trim();
   // 裸 @（只 @ 不带字）不丢弃：以最小占位文本继续走闸和链路，
   // 否则 chatlog 无痕，用户观感是鱼不理人。非 @ 的空文本维持丢弃。
-  if (!text && mentionsBot) text = "（被 @ 了一下，没说话）";
+  // 门闸文本为空才算「没说话」：被 @ 且只发了表情时 text 里已有 [doge]，不被占位覆写，模型看得懂「@ 她发了个 doge」。
+  if (!gate && mentionsBot && !text) text = "（被 @ 了一下，没说话）";
   // 抠掉 @ 标记后只剩标点/空白/符号（含 emoji）的，也算没内容：这类消息不值得占一次抽签。
   // @ 了鱼（mentionsBot）不受此限——被点名就算只发个问号也要答；带回复/合集段的也不受此限——
   // 它们的正文可能全在引用/合集里（水合在 #onFrame），同步阶段不能丢。
+  // 两条门闸都按不含表情占位的 gate 判定：纯 face / mface（非 @、无引用 / 合集）依旧返回 null。
   if (!mentionsBot && replyIds.length === 0 && forwardIds.length === 0
-    && text.replace(/@\S+/g, " ").replace(/[\p{P}\p{S}\p{Z}\s]/gu, "") === "") return null;
-  if (!text && replyIds.length === 0 && forwardIds.length === 0) return null;
+    && gate.replace(/@\S+/g, " ").replace(/[\p{P}\p{S}\p{Z}\s]/gu, "") === "") return null;
+  if (!gate && !mentionsBot && replyIds.length === 0 && forwardIds.length === 0) return null;
 
   const nickname = frame.sender?.card || frame.sender?.nickname || String(userId);
-  const mediaOnly = mediaOnlyOf(text, segments);
+  const mediaOnly = mediaOnlyOf(gate, segments);
   const base = { userId, nickname, text, mentionsBot, ...(mentions.length > 0 ? { mentions } : {}), ...(atOthers.length > 0 ? { atOthers, atOtherNames } : {}), messageId: frame.message_id, images, imageSegments: segments, ...(videoSegments.length ? { videoSegments } : {}), ...(recordSegments.length ? { recordSegments } : {}), replyIds, forwardIds, ...(cards.length > 0 ? { cards } : {}), ...(mediaOnly ? { mediaOnly } : {}) };
   // 采集字段：只在协议帧给出且有值时写入（hasVoice 在 recordSegments 被水合清空之前就定下）
   const collection = collectSenderMeta(frame);

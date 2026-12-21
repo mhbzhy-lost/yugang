@@ -29,6 +29,8 @@ import type { SubagentModelRef } from "../subagents/types.ts";
  *  - look / meme（2026-12-17 审查修复 F-493e7a68ff93）：视觉描述与表情包 caption 都可能夹带图里 OCR 出的第三方 URL，
  *    各自 tool.ts 内过 sanitizeExternalText 基础清洗，但不做链接登记；
  *  - remind（F-8d79c1cd6b27）：回执原样回显模型写入的 note / by / target（源头是群聊），其中的 URL 不得洗进白名单。
+  *  - react（2026-12-21 恢复）：回执只含表情 label 与标准 id（faces.ts 真源表），错误码文案来自工具自己的 messages.json；
+  *    同样没有任何可登记的 URL，跳过无意义的快照扫描。
  *  - screenshot_messages（2026-12-19 Phase 2）：回执只含 ref 与条数，错误码文案来自工具自己的 messages.json；
  *    渲染服务 / 取材层的任何错误文本都不得洗进白名单（与 dispatch_* 同款结构化豁免）。
  * 返回文本里出现的 URL 一律不进本轮 say_* 出站白名单。
@@ -44,6 +46,7 @@ export function skipsSeenLinkHarvest(name: string): boolean {
     name === "look" ||
     name === "remind" ||
     name === "meme" ||
+    name === "react" ||
     name === "screenshot_messages"
   );
 }
@@ -193,7 +196,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.onEhJobSettled ? { onEhJobSettled: options.onEhJobSettled } : {}),
     ...(options.onSandboxJobSettled ? { onSandboxJobSettled: options.onSandboxJobSettled } : {}),
     ...(options.onMemeIngestJobSettled ? { onMemeIngestJobSettled: options.onMemeIngestJobSettled } : {}),
-    // 宿主侧 react 回调只给协议层直接调用（主鱼已不挂载 react 工具，2026-12-16 工具面瘦身；工具包已于 2026-12-21 删除）
+    // 宿主侧贴表情实现：react 工具（2026-12-21 恢复）与 src/app/emit.ts 的宿主协议层共用，未注入时 createReactTool 返回 undefined
     react: options.react,
   };
   const surface = await loadToolSurface(packageDeps);
@@ -227,7 +230,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   }
 
   const registered = new Map(surface.tools.map((tool) => [tool.name, tool]));
-  // 四个出口是硬前提（2026-12-16 工具面瘦身：react 已停用，不再是核心工具）
+  // 四个出口是硬前提（react 按宿主是否注入 FishOptions.react 取舍，不算核心工具）
   for (const name of ["say_words", "say_media", "say_meme", "say_voice"]) {
     if (!registered.has(name)) throw new Error(`核心工具未注册：${name}`);
   }
@@ -261,7 +264,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
  */
 export function wrapSurfaceTool<T extends ToolRegistration>(tool: T, timeoutMs: number, timeoutMessage: string): T {
   const wrapped = withToolTimeout(tool, timeoutMs, timeoutMessage);
-  // 安全红线（skipsSeenLinkHarvest）：dispatch_* / job_control / sandbox_* / browser / eh_browse / video / look / remind / meme 的返回文本不进 seen-links 出站白名单；
+  // 安全红线（skipsSeenLinkHarvest）：dispatch_* / job_control / sandbox_* / browser / eh_browse / video / look / remind / meme / react / screenshot_messages 的返回文本不进 seen-links 出站白名单；
   // 其余工具返回后把文本里的 URL 登记进本轮白名单（say_words 出口校验消费）。
   const linkHarvested = skipsSeenLinkHarvest(tool.name)
     ? wrapped

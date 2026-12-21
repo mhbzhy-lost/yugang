@@ -14,6 +14,7 @@ import { sniffImageMagic, toJpegViaWorkerAsync, usesSips } from "../media/image-
 import { renderForwardAttachment, type ForwardAttachment, type ForwardChildMessage, type QuotedMessage } from "./model-input.ts";
 import { downloadQqMediaBytes } from "../media/video-download.ts";
 import { defaultLookup, fetchInbound, type DnsLookup } from "./inbound-media.ts";
+import { formatQqFace, formatQqMface } from "../screenshot/faces.ts";
 import {
   ALBUM_MAX_PAGES,
   albumListPageOf,
@@ -630,13 +631,22 @@ export class OneBot {
         const imageSegs = Array.isArray(quotedMessage)
           ? quotedMessage.filter((s: OneBotSegment) => s?.type === "image" || isImageFileSegment(s)).slice(0, 2)
           : [];
-        // 被引消息的文本：纯文本被引也要把原文带上，否则鱼答非所问（旧版只管图）
+        // 被引消息的文本：纯文本被引也要把原文带上，否则鱼答非所问（旧版只管图）；face / mface 按段序经表情真源表
+        // 还原成 [斜眼笑] / [动画表情：xxx]（2026-12-21，让鱼看懂被引消息里的表情），空白折叠后截 ≤ 200 码点。
         const quotedText = Array.isArray(quotedMessage)
-          ? quotedMessage.filter((s: OneBotSegment) => s?.type === "text")
-              .map((s: OneBotSegment) => String((s.data as Record<string, unknown> | undefined)?.["text"] ?? ""))
-              .join("")
-              .trim()
-              .slice(0, 200)
+          ? truncateCodePoints(
+              quotedMessage
+                .map((s: OneBotSegment) => {
+                  if (s?.type === "text") return String((s.data as Record<string, unknown> | undefined)?.["text"] ?? "");
+                  if (s?.type === "face") return ` ${formatQqFace(s.data?.["id"])} `;
+                  if (s?.type === "mface") return ` ${formatQqMface(s.data?.["summary"])} `;
+                  return "";
+                })
+                .join("")
+                .replace(/\s+/g, " ")
+                .trim(),
+              200,
+            ).trim()
           : "";
         // 被引消息里的语音：只取首个 record 段，受同一门控与缓存转写；始终保留 [语音] 前缀，文本截断 ≤ 200 码点。
         let quotedVoiceToken = "";
@@ -1417,7 +1427,11 @@ export class OneBot {
           const title = raw.match(/"title"\s*:\s*"([^"]{1,60})"/)?.[1] ?? "";
           body += title ? ` [分享卡片：${title}] ` : " [分享卡片] ";
         } else if (seg.type === "face") {
-          body += " [表情] ";
+          // QQ 小表情按表情真源表还原（[斜眼笑] / [doge]），让鱼看懂子消息里的表情
+          body += ` ${formatQqFace(seg.data?.["id"])} `;
+        } else if (seg.type === "mface") {
+          // 商城 / 动画表情：不再落进 [不支持的消息]
+          body += ` ${formatQqMface(seg.data?.["summary"])} `;
         } else if (seg.type !== "reply" && seg.type !== "at") {
           body += " [不支持的消息] ";
         }

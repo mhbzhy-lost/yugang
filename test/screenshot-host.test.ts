@@ -19,7 +19,7 @@ import { join } from "node:path";
 import type { GroupMemberRecord, OneBotSegment, RawOneBotMessage } from "../src/qq/types.ts";
 import { compareMessageChronology } from "../src/qq/onebot.ts";
 import { AVATAR_CACHE_TTL_MS, AVATAR_MIME_BY_EXT, QQ_AVATAR_URL, loadAvatarDataUrl } from "../src/screenshot/avatar-cache.ts";
-import { QQ_FACE_NAMES, formatEmojiLike, formatQqFace } from "../src/screenshot/faces.ts";
+import { QQ_EMOJI_ALIASES, QQ_FACE_NAMES, formatEmojiLike, formatQqFace, formatQqMface, qqFaceName, resolveQqEmojiInput } from "../src/screenshot/faces.ts";
 import { QQ_FACE_LABELS } from "../renderer-server/template.mjs";
 import { validateRenderPayload } from "../renderer-server/template.mjs";
 import { createScreenshotGroupNameCache, isPlaceholderGroupName } from "../src/screenshot/group-name.ts";
@@ -166,12 +166,18 @@ function fakeOneBot(opts: {
 
 test("faces：常用 QQ 小表情 id 映射为 [名]，未命中回退 [表情#id]；贴表情 emojiId 为 Unicode 码点时还原为真实字符", () => {
   assert.ok(Object.keys(QQ_FACE_NAMES).length >= 90, "常用表情表应覆盖 ~100 条");
-  assert.equal(formatQqFace("277"), "[狗头]");
+  assert.equal(formatQqFace("277"), "[汪汪]", "277 按腾讯 NTQQ face_config.json 是汪汪（旧表错标狗头；狗头 = 179 doge）");
+  assert.equal(formatQqFace("179"), "[doge]");
+  assert.equal(formatQqFace(178), "[斜眼笑]");
+  assert.equal(formatQqFace("182"), "[笑哭]");
+  assert.equal(formatQqFace("319"), "[比心]");
   assert.equal(formatQqFace("14"), "[微笑]");
   assert.equal(formatQqFace(66), "[爱心]");
   assert.equal(formatQqFace("999999"), "[表情#999999]");
   assert.equal(formatQqFace(""), "[表情#]");
   assert.equal(formatQqFace(undefined), "[表情#]");
+  assert.equal(formatQqFace("constructor"), "[表情#constructor]", "原型链键不得冒充表情名");
+  assert.equal(qqFaceName("__proto__"), undefined);
   assert.equal(formatEmojiLike(String(0x1f60d)), "😍", "QQ 贴表情的 emoji_id 是 UTF-32 码点十进制（😍 = U+1F60D）");
   assert.equal(formatEmojiLike(String(0x2764)), "❤", "BMP 内的 Unicode 表情同样还原");
   assert.equal(formatEmojiLike("66"), "[爱心]", "QQ 小表情 id 走表情表");
@@ -183,7 +189,40 @@ test("faces：常用 QQ 小表情 id 映射为 [名]，未命中回退 [表情#i
   assert.equal(formatEmojiLike("abc"), "abc", "非数字原样透传（渲染端仍 escapeHtml）");
 });
 
-test("faces：错位 ID 校对（60 咖啡 / 63 玫瑰 / 107 快哭了 / 109 左亲亲 / 111 可怜 / 123 NO / 124 OK 等），合并 181..315 新表情，并与渲染端精简表逐条一致", () => {
+/** macmini QQ 客户端实机 `face_config.json` 导出的 282 条官方 sysface（id → 官方中文名，2026-12-21）；宿主表情表的真源夹具。 */
+const NTQQ_OFFICIAL_SYSFACE: Record<string, string> = {
+  "0": "惊讶", "1": "撇嘴", "2": "色", "3": "发呆", "4": "得意", "5": "流泪", "6": "害羞", "7": "闭嘴", "8": "睡", "9": "大哭", "10": "尴尬", "11": "发怒",
+  "12": "调皮", "13": "呲牙", "14": "微笑", "15": "难过", "16": "酷", "18": "抓狂", "19": "吐", "20": "偷笑", "21": "可爱", "22": "白眼", "23": "傲慢", "24": "饥饿",
+  "25": "困", "26": "惊恐", "27": "流汗", "28": "憨笑", "29": "悠闲", "30": "奋斗", "31": "咒骂", "32": "疑问", "33": "嘘", "34": "晕", "35": "折磨", "36": "衰",
+  "37": "骷髅", "38": "敲打", "39": "再见", "41": "发抖", "42": "爱情", "43": "跳跳", "46": "猪头", "49": "拥抱", "53": "蛋糕", "55": "炸弹", "56": "刀", "59": "便便",
+  "60": "咖啡", "63": "玫瑰", "64": "凋谢", "66": "爱心", "67": "心碎", "74": "太阳", "75": "月亮", "76": "赞", "77": "踩", "78": "握手", "79": "胜利", "85": "飞吻",
+  "86": "怄火", "89": "西瓜", "96": "冷汗", "97": "擦汗", "98": "抠鼻", "99": "鼓掌", "100": "糗大了", "101": "坏笑", "102": "左哼哼", "103": "右哼哼", "104": "哈欠", "105": "鄙视",
+  "106": "委屈", "107": "快哭了", "108": "阴险", "109": "左亲亲", "110": "吓", "111": "可怜", "112": "菜刀", "114": "篮球", "116": "示爱", "118": "抱拳", "119": "勾引", "120": "拳头",
+  "121": "差劲", "122": "爱你", "123": "NO", "124": "OK", "125": "转圈", "129": "挥手", "137": "鞭炮", "144": "喝彩", "146": "爆筋", "147": "棒棒糖", "148": "喝奶", "169": "手枪",
+  "171": "茶", "172": "眨眼睛", "173": "泪奔", "174": "无奈", "175": "卖萌", "176": "小纠结", "177": "喷血", "178": "斜眼笑", "179": "doge", "180": "惊喜", "181": "戳一戳", "182": "笑哭",
+  "183": "我最美", "185": "羊驼", "187": "幽灵", "193": "大笑", "194": "不开心", "198": "呃", "200": "求求", "201": "点赞", "202": "无聊", "203": "托脸", "204": "吃", "206": "害怕",
+  "210": "飙泪", "211": "我不看", "212": "托腮", "214": "啵啵", "215": "糊脸", "216": "拍头", "217": "扯一扯", "218": "舔一舔", "219": "蹭一蹭", "221": "顶呱呱", "222": "抱抱", "223": "暴击",
+  "224": "开枪", "225": "撩一撩", "226": "拍桌", "227": "拍手", "229": "干杯", "230": "嘲讽", "231": "哼", "232": "佛系", "233": "掐一掐", "235": "颤抖", "237": "偷看", "238": "扇脸",
+  "239": "原谅", "240": "喷脸", "241": "生日快乐", "243": "甩头", "244": "扔狗", "262": "脑阔疼", "263": "沧桑", "264": "捂脸", "265": "辣眼睛", "266": "哦哟", "267": "头秃", "268": "问号脸",
+  "269": "暗中观察", "270": "emm", "271": "吃瓜", "272": "呵呵哒", "273": "我酸了", "277": "汪汪", "278": "汗", "281": "无眼笑", "282": "敬礼", "283": "狂笑", "284": "面无表情", "285": "摸鱼",
+  "286": "魔鬼笑", "287": "哦", "288": "请", "289": "睁眼", "290": "敲开心", "292": "让我康康", "293": "摸锦鲤", "294": "期待", "295": "拿到红包", "297": "拜谢", "298": "元宝", "299": "牛啊",
+  "300": "胖三斤", "301": "好闪", "302": "左拜年", "303": "右拜年", "305": "右亲亲", "306": "牛气冲天", "307": "喵喵", "311": "打call", "312": "变形", "314": "仔细分析", "317": "菜汪", "318": "崇拜",
+  "319": "比心", "320": "庆祝", "322": "拒绝", "323": "嫌弃", "324": "吃糖", "325": "惊吓", "326": "生气", "332": "举牌牌", "333": "烟花", "334": "虎虎生威", "336": "豹富", "337": "花朵脸",
+  "338": "我想开了", "339": "舔屏", "341": "打招呼", "342": "酸Q", "343": "我方了", "344": "大怨种", "345": "红包多多", "346": "你真棒棒", "347": "大展宏兔", "348": "福萝卜", "349": "坚强", "350": "贴贴",
+  "351": "敲敲", "352": "咦", "353": "拜托", "354": "尊嘟假嘟", "355": "耶", "356": "666", "357": "裂开", "358": "骰子", "359": "包剪锤", "360": "亲亲", "361": "狗狗笑哭", "362": "好兄弟",
+  "363": "狗狗可怜", "364": "超级赞", "365": "狗狗生气", "366": "芒狗", "367": "狗狗疑问", "368": "奥特笑哭", "369": "彩虹", "370": "祝贺", "371": "冒泡", "372": "气呼呼", "373": "忙", "374": "波波流泪",
+  "375": "超级鼓掌", "376": "跺脚", "377": "嗨", "378": "企鹅笑哭", "379": "企鹅流泪", "380": "真棒", "381": "路过", "382": "emo", "383": "企鹅爱心", "384": "晚安", "385": "太气了", "386": "呜呜呜",
+  "387": "太好笑", "388": "太头疼", "389": "太赞了", "390": "太头秃", "391": "太沧桑", "392": "龙年快乐", "393": "新年中龙", "394": "新年大龙", "395": "略略略", "396": "狼狗", "397": "抛媚眼", "398": "超级ok",
+  "399": "tui", "400": "快乐", "401": "超级转圈", "402": "别说话", "403": "出去玩", "404": "闪亮登场", "405": "好运来", "406": "姐是女王", "407": "我听听", "408": "臭美", "409": "送你花花", "410": "么么哒",
+  "411": "一起嗨", "412": "开心", "413": "摇起来", "415": "划龙舟", "416": "中龙舟", "417": "大龙舟",
+};
+/** 老经典兼容条目（官方表未收录，跨端实测一致）：历史截图 / 贴表情一直在用，保留。 */
+const LEGACY_COMPAT_SYSFACE: Record<string, string> = {
+  "54": "闪电", "57": "足球", "61": "饭", "69": "礼物", "113": "啤酒", "115": "乒乓", "117": "瓢虫", "126": "磕头", "127": "回头",
+  "128": "跳绳", "130": "激动", "131": "街舞", "132": "献吻", "133": "左太极", "134": "右太极",
+};
+
+test("faces：全量 282 条腾讯 NTQQ 官方 sysface + 15 条老经典兼容条目逐条对齐（共 297），旧错位 / 臆造条目清零，并与渲染端 QQ_FACE_LABELS 键集与名称逐条一致", () => {
   // 审查台账 F-39c3305d94a1 点名的错位 ID（腾讯官方机器人 Emoji 表 + 跨端实测表）
   const expected: Record<string, string> = {
     "60": "咖啡",
@@ -229,23 +268,94 @@ test("faces：错位 ID 校对（60 咖啡 / 63 玫瑰 / 107 快哭了 / 109 左
   assert.equal(formatQqFace("123"), "[NO]");
   assert.equal(formatQqFace("124"), "[OK]");
   assert.equal(formatEmojiLike("109", "1"), "[左亲亲]", "贴表情回应同样受益于校对");
-  // 旧错位残留不得保留：58 / 65 不再冒充便便 / 嘴唇，「没有 / 手枪 / 票票 / 爱」等臆造名一律消失
-  for (const bad of ["58", "65"]) {
+  // 全量官方 sysface：逐条同名；键集恰好 = 官方 282 ∪ 兼容 15，按 id 升序（resolveQqEmojiInput 的「较低 id 优先」确定性依赖此序）
+  assert.equal(Object.keys(NTQQ_OFFICIAL_SYSFACE).length, 282);
+  for (const [id, name] of Object.entries(NTQQ_OFFICIAL_SYSFACE)) assert.equal(QQ_FACE_NAMES[id], name, `face ${id} 应为官方名 ${name}`);
+  for (const [id, name] of Object.entries(LEGACY_COMPAT_SYSFACE)) assert.equal(QQ_FACE_NAMES[id], name, `兼容条目 face ${id} 应为 ${name}`);
+  assert.deepEqual(
+    Object.keys(QQ_FACE_NAMES),
+    [...Object.keys(NTQQ_OFFICIAL_SYSFACE), ...Object.keys(LEGACY_COMPAT_SYSFACE)].map(Number).sort((x, y) => x - y).map(String),
+    "键集必须恰好是官方 282 + 兼容 15，不多不少",
+  );
+  assert.equal(Object.keys(QQ_FACE_NAMES).length, 297);
+  // 本轮全量并入的扩展段抽样：382 emo / 384 晚安 / 410 么么哒 / 417 大龙舟；经典段里官方表自带的 169 手枪；兼容条目 54 闪电
+  assert.equal(formatQqFace("382"), "[emo]");
+  assert.equal(formatQqFace("384"), "[晚安]");
+  assert.equal(formatQqFace("410"), "[么么哒]");
+  assert.equal(formatQqFace("417"), "[大龙舟]");
+  assert.equal(formatQqFace("169"), "[手枪]", "169 手枪 在官方 face_config.json 里（不再是臆造名）");
+  assert.equal(formatQqFace("54"), "[闪电]");
+  // 旧表臆造 / 未核实条目不得保留：58 / 65 不再冒充便便 / 嘴唇，275 邪恶 / 276 笑不出 / 315 加我 不在官方表
+  for (const bad of ["58", "65", "275", "276", "315"]) {
     assert.equal(QQ_FACE_NAMES[bad], undefined, `face ${bad} 未核实，宁可回退 [表情#id]`);
   }
-  for (const id of Object.keys(QQ_FACE_NAMES)) assert.ok(!["没有", "手枪", "票票", "爱", "嘴唇", "枯萎"].includes(QQ_FACE_NAMES[id]!), `${id}=${QQ_FACE_NAMES[id]}`);
-  // 合并渲染端 181..315 高频新表情（狗头 277 / 笑哭 181 / 点赞 201 / 脑阔疼 262 / 摸鱼 307 / 牛啊 311 / 仔细分析 314 …）
-  for (const id of Object.keys(QQ_FACE_LABELS).filter((k) => Number(k) >= 181)) {
-    assert.ok(QQ_FACE_NAMES[id], `渲染端精简表收录的新表情 ${id}=${QQ_FACE_LABELS[id]} 必须同步进宿主表`);
+  for (const id of Object.keys(QQ_FACE_NAMES)) assert.ok(!["没有", "票票", "爱", "嘴唇", "枯萎"].includes(QQ_FACE_NAMES[id]!), `${id}=${QQ_FACE_NAMES[id]}`);
+  // 旧表整段错位（181 笑哭 / 277 狗头 / 282 6 / 285 舔屏 / 307 摸鱼 / 311 牛啊 …）一律以官方真源为准
+  for (const [id, stale] of [["181", "笑哭"], ["182", "哦"], ["277", "狗头"], ["281", "无眼看"], ["282", "6"], ["285", "舔屏"], ["287", "叹气"], ["289", "崩溃"], ["290", "幽魂"], ["299", "让我看看"], ["305", "敬礼"], ["307", "摸鱼"], ["311", "牛啊"], ["312", "拜托"]] as const) {
+    assert.notEqual(QQ_FACE_NAMES[id], stale, `face ${id} 的旧错位名「${stale}」不得保留`);
   }
-  for (const id of ["181", "201", "262", "264", "265", "277", "282", "285", "299", "305", "307", "311", "314", "315"]) {
-    assert.ok(QQ_FACE_NAMES[id], `高频新表情 ${id} 必须收录`);
-  }
-  // 两表一致（双向）：渲染端精简表是宿主表的子集且逐条同名；宿主表内无重复错位
+  // 两表一致（双向）：渲染端表与宿主表键集相同且逐条同名；宿主表内无重名（resolveQqEmojiInput 的名称匹配才有唯一解）
+  assert.deepEqual(Object.keys(QQ_FACE_LABELS), Object.keys(QQ_FACE_NAMES), "渲染端 QQ_FACE_LABELS 与宿主 QQ_FACE_NAMES 的键集必须一致");
   for (const [id, name] of Object.entries(QQ_FACE_LABELS)) {
     assert.equal(QQ_FACE_NAMES[id], name, `两表不一致：id=${id} 宿主=${QQ_FACE_NAMES[id]} 渲染端=${name}`);
   }
-  assert.ok(Object.keys(QQ_FACE_NAMES).length >= 130, "合并后覆盖 ~135 条（经典 ~105 + 新表情 ~29）");
+  const names = Object.values(QQ_FACE_NAMES);
+  assert.equal(new Set(names.map((name) => name.toLowerCase())).size, names.length, "宿主表内不得有重名");
+});
+
+test("resolveQqEmojiInput：中文名 / 口语别名 / 官方编号 / Unicode 码点统一解析为标准 id + 真实 label（滑稽 ≠ 比心 ≠ 笑哭 ≠ 狗头）；其它输入返回 undefined", () => {
+  const cases: [string, string, string][] = [
+    // 别名（大小写不敏感；自动去空白 / 前导 / / 外围 []）
+    ["滑稽", "178", "[斜眼笑]"], ["斜眼", "178", "[斜眼笑]"], ["狗头", "179", "[doge]"], ["doge", "179", "[doge]"], ["Doge", "179", "[doge]"], ["/doge", "179", "[doge]"],
+    ["问号", "268", "[问号脸]"], ["点赞", "201", "[点赞]"], ["赞", "76", "[赞]"], ["大拇指", "76", "[赞]"], ["👍", "76", "[赞]"],
+    ["比心", "319", "[比心]"], ["笔芯", "319", "[比心]"], ["爱心", "66", "[爱心]"], ["心", "66", "[爱心]"], ["❤", "66", "[爱心]"], ["❤️", "66", "[爱心]"],
+    ["笑哭", "182", "[笑哭]"], ["😂", "182", "[笑哭]"], ["吃瓜", "271", "[吃瓜]"], ["捂脸", "264", "[捂脸]"], ["暗中观察", "269", "[暗中观察]"], ["暗观察", "269", "[暗中观察]"],
+    ["鼓掌", "99", "[鼓掌]"], ["ok", "124", "[OK]"], ["OK", "124", "[OK]"], ["no", "123", "[NO]"], ["NO", "123", "[NO]"],
+    ["打call", "311", "[打call]"], ["打 call", "311", "[打call]"], ["[打call]", "311", "[打call]"],
+    ["喵", "307", "[喵喵]"], ["喵喵", "307", "[喵喵]"], ["贴贴", "350", "[贴贴]"], ["666", "356", "[666]"], ["裂开", "357", "[裂开]"], ["尊嘟假嘟", "354", "[尊嘟假嘟]"],
+    ["敬礼", "282", "[敬礼]"], ["摸鱼", "285", "[摸鱼]"], ["牛啊", "299", "[牛啊]"], ["庆祝", "320", "[庆祝]"], ["崇拜", "318", "[崇拜]"],
+    // 精确中文名（表内任意条目，含本轮全量并入的扩展段与兼容条目）
+    ["斜眼笑", "178", "[斜眼笑]"], ["微笑", "14", "[微笑]"], [" 微笑 ", "14", "[微笑]"], ["EMM", "270", "[emm]"],
+    ["晚安", "384", "[晚安]"], ["emo", "382", "[emo]"], ["么么哒", "410", "[么么哒]"], ["大龙舟", "417", "[大龙舟]"], ["手枪", "169", "[手枪]"], ["闪电", "54", "[闪电]"],
+    ["超级ok", "398", "[超级ok]"], ["TUI", "399", "[tui]"],
+    // 纯数字编号：QQ 表情 id（去前导零）或 Unicode 码点，label 经 formatEmojiLike
+    ["124", "124", "[OK]"], ["076", "76", "[赞]"], ["382", "382", "[emo]"], ["417", "417", "[大龙舟]"], ["128077", "128077", "👍"], ["128514", "128514", "😂"], ["999", "999", "[表情#999]"],
+  ];
+  for (const [raw, id, label] of cases) assert.deepEqual(resolveQqEmojiInput(raw), { id, label }, `resolveQqEmojiInput(${JSON.stringify(raw)})`);
+  // 全量 297 条官方名称零 prompt 成本覆盖：每一条都能按名解析回自己的 id（工具侧只暴露 8 个常用名）
+  for (const [id, name] of Object.entries(QQ_FACE_NAMES)) {
+    assert.deepEqual(resolveQqEmojiInput(name), { id, label: `[${name}]` }, `官方名「${name}」必须解析为 #${id}`);
+  }
+  // 四个最易混淆的表情各归其位：滑稽 / 狗头 / 比心 / 笑哭 两两不同
+  assert.deepEqual(["滑稽", "狗头", "比心", "笑哭"].map((key) => resolveQqEmojiInput(key)!.id), ["178", "179", "319", "182"]);
+  // 别名表的目标 id 必须都是真源表已收录的 id
+  for (const [alias, id] of Object.entries(QQ_EMOJI_ALIASES)) {
+    assert.ok(QQ_FACE_NAMES[id], `别名 ${alias} → ${id} 必须是 QQ_FACE_NAMES 已收录的 id`);
+    assert.equal(resolveQqEmojiInput(alias)!.id, id);
+  }
+  // 拒绝：空串 / 纯空白 / 不在别名表的 emoji 字符与复合 emoji（QQ 不认，不猜码点）/ 7 位以上数字 / 非数字杂串 / 原型链键 / 非字符串
+  for (const bad of ["", "   ", "/", "[]", "😀", "🎉", "👨‍👩‍👧", "1234567", "abc", "0x1f600", "__proto__", "constructor"]) {
+    assert.equal(resolveQqEmojiInput(bad), undefined, `resolveQqEmojiInput(${JSON.stringify(bad)}) 必须返回 undefined`);
+  }
+  assert.equal(resolveQqEmojiInput(319 as never), undefined, "非字符串直接拒绝（工具层负责先字符串化）");
+});
+
+test("formatQqMface：summary 去首尾空白 / 控制字符 / 外围 []，有名字给 [动画表情：xxx]（≤ 40 码点），没给或只剩通用标记给 [动画表情]", () => {
+  assert.equal(formatQqMface("[滑稽]"), "[动画表情：滑稽]");
+  assert.equal(formatQqMface(" 滑稽 "), "[动画表情：滑稽]");
+  assert.equal(formatQqMface("[[滑稽]]"), "[动画表情：滑稽]", "多层括号一并剥掉");
+  assert.equal(formatQqMface("滑稽\u0000\u200b"), "[动画表情：滑稽]", "控制字符与零宽字符剔除");
+  assert.equal(formatQqMface(""), "[动画表情]");
+  assert.equal(formatQqMface("   "), "[动画表情]");
+  assert.equal(formatQqMface("[]"), "[动画表情]");
+  assert.equal(formatQqMface(undefined), "[动画表情]");
+  assert.equal(formatQqMface(null), "[动画表情]");
+  assert.equal(formatQqMface("[动画表情]"), "[动画表情]", "NapCat 最常见的通用标记没有信息量，不重复成 [动画表情：动画表情]");
+  assert.equal(formatQqMface("[商城表情]"), "[动画表情]");
+  assert.equal(formatQqMface("Sticker"), "[动画表情]");
+  const long = formatQqMface(`[${"长".repeat(60)}]`);
+  assert.equal(Array.from(long).length, "[动画表情：]".length + 40, "名字截 40 码点");
+  assert.ok(long.endsWith("]"), "截断后仍闭合");
 });
 
 test("group-name：截图顶栏群名缓存按 baseChatKey 归一；`群${groupId}` 兜底假群名与空名不缓存；remember / invalidate 生效", () => {
@@ -390,7 +500,7 @@ test("fetch-messages：message 为 CQ 字符串时经 parseCqSegments 解析出 
   assert.equal(payload.theme, "dark");
   assert.equal(payload.messages.length, 1);
   assert.deepEqual(payload.messages[0]!.segments, [
-    { type: "face", id: "277", label: "[狗头]" },
+    { type: "face", id: "277", label: "[汪汪]" },
     { type: "text", text: " 哈哈" },
     { type: "at", qq: "all", name: "全体成员" },
     { type: "text", text: " " },
@@ -425,7 +535,7 @@ test("fetch-messages：text 段不再无条件 trim——保留 @ 两侧空格�
   assert.deepEqual(payload.messages[3]!.segments, [
     { type: "face", id: "14", label: "[微笑]" },
     { type: "text", text: " " },
-    { type: "face", id: "277", label: "[狗头]" },
+    { type: "face", id: "277", label: "[汪汪]" },
   ], "两个非文本段之间的纯空白段保留");
   assert.deepEqual(payload.messages[4]!.segments, [{ type: "text", text: "[空消息]" }]);
   assert.deepEqual(payload.messages[5]!.segments, [{ type: "text", text: "    缩进开头\n结尾    " }], "开头缩进、段内换行与末尾空白全部保留");
@@ -885,7 +995,7 @@ test("契约：宿主产出的 payload（含头像 / 附图 / 表情 / 引用 / 
     message: [
       { type: "reply", data: { id: "3" } },
       { type: "at", data: { qq: "3000" } },
-      { type: "face", data: { id: 277 } },
+      { type: "face", data: { id: 179 } },
       { type: "image", data: { url: "https://gchat.qpic.cn/a" } },
       { type: "text", data: { text: "看这个 [狗头]<script>alert(1)</script>" } },
       { type: "record" },
@@ -915,7 +1025,8 @@ test("契约：宿主产出的 payload（含头像 / 附图 / 表情 / 引用 / 
   assert.equal(html.includes("<script>"), false);
   assert.ok(html.includes("data:image/jpeg;base64,"), "附图 dataURL 进入 HTML");
   assert.ok(html.includes(PNG_DATA_URL), "头像 dataURL 进入 HTML");
-  assert.ok(html.includes("[狗头]"));
+  assert.ok(html.includes("[doge]"), "face 179 的表情徽章按 NTQQ face_config.json 渲染为 [doge]");
+  assert.ok(html.includes("[狗头]"), "群友正文里的 [狗头] 文本照常保留");
   assert.ok(html.includes("😍"), "Unicode 贴表情进入胶囊");
   assert.ok(html.includes("[表情#999]"), "未知 QQ 小表情回退 [表情#id]");
   assert.ok(html.includes("群主大人"));

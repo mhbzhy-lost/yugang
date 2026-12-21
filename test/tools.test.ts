@@ -1,8 +1,8 @@
 /**
  * 工具即扩展：
- *  - 初始工具面 = 四个出口 say_* + 4 个异步派单入口 dispatch_* + job_control + 8 个同步直通工具（共 15 个，群聊 14 / 私聊 11），全部静态 eager
+ *  - 初始工具面 = 四个出口 say_* + 4 个异步派单入口 dispatch_* + job_control + 9 个同步直通工具（共 16 个，群聊 15 / 私聊 12；2026-12-21 恢复 react），全部静态 eager
  *    （无 deferred / tool_search / tool_catalog；会话级可见面由 sessionToolChangeFor 在建会话时双向静态隔离）；
- *  - 24 个已下沉为子代理内核的旧工具包（SUBAGENT_INTERNAL_TOOL_PACKAGES）不进主鱼任何工具面；8 个历史停用包已整目录删除（loader 共 40 包）；
+ *  - 24 个已下沉为子代理内核的旧工具包（SUBAGENT_INTERNAL_TOOL_PACKAGES）不进主鱼任何工具面；7 个历史停用包已整目录删除（loader 共 41 包）；
  *  - 每个工具的说明逐字来自 src/tools/<name>/TOOL.md
  */
 import test from "node:test";
@@ -23,8 +23,11 @@ import { VideoPoolDoc } from "../src/external/video-pool.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
+import { createReactTool } from "../src/tools/react/tool.ts";
 import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
 import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
+import { WECHAT_ILINK_CAPABILITIES } from "../src/adapters/wechat/index.ts";
+import { QQ_CAPABILITIES } from "../src/adapters/qq/index.ts";
 import { isFreeSpeakRound } from "../src/tools/say-shared.ts";
 import type { FishOptions } from "../src/fish/types.ts";
 import type { FishBase } from "../src/fish/base.ts";
@@ -38,8 +41,8 @@ import { makeReminderTask, RemindersDoc } from "../src/tools/remind/task.ts";
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
-/** 2026-12-21 整目录删除的 8 个历史停用包：目录不存在、loader 不再登记、主鱼任何工具面都不得出现。 */
-const DELETED_TOOL_PACKAGES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "react", "restart"];
+/** 2026-12-21 整目录删除的 7 个历史停用包：目录不存在、loader 不再登记、主鱼任何工具面都不得出现（react 于同日恢复，不在此列）。 */
+const DELETED_TOOL_PACKAGES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "restart"];
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
 
 /** 协调器桩：只满足 6 个 dispatch_* 的注册前提；真派单 / 结算闭环由 test/subagent-*.test.ts 与 test/async-jobs.test.ts 覆盖。 */
@@ -250,18 +253,18 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
     const root = await open.harness.root(ctx);
     const agent = await root.agent(ctx);
     const names = agent.tools.map((t) => t.name);
-    // 全静态 eager 工具面（2026-12-16 瘦身后 Root Host 15 个 = 10 直通 + 4 派单 + 1 控制）：四个出口 say_*、
-    // 4 个异步派单入口 dispatch_*、在途任务控制 job_control，加 8 个同步直通工具（root 是 host 默认面：配了主人就有 config / watch；
+    // 全静态 eager 工具面（2026-12-16 瘦身后 + 2026-12-21 恢复 react，Root Host 16 个 = 11 直通 + 4 派单 + 1 控制）：四个出口 say_*、
+    // 4 个异步派单入口 dispatch_*、在途任务控制 job_control，加 9 个同步直通工具（root 是 host 默认面：配了主人就有 config / watch；
     // 群聊会话经 sessionToolChangeFor 剔除 config，私聊会话剔除 4 个群聊专属工具；dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放）
     assert.deepEqual(names, [
-      "config", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "dispatch_sandbox", "job_control", "look", "meme", "remind",
+      "config", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "dispatch_sandbox", "job_control", "look", "meme", "react", "remind",
       "say_media", "say_meme", "say_voice", "say_words", "video", "watch",
     ]);
     assert.ok(!names.includes("bash"), "bash 必须不存在");
     assert.ok(!names.includes("shell"), "shell 必须不存在");
     assert.ok(!names.includes("tool_search"), "tool_search 已移除");
     // deferred 归零：24 个旧重工具已下沉为子代理内核（SUBAGENT_INTERNAL_TOOL_PACKAGES，经 dispatch_* 间接触达），不进工具面；
-    // 8 个历史停用包（ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo / react）已整目录删除。
+    // 7 个历史停用包（ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo）已整目录删除。
     assert.deepEqual(agent.deferred, [], "主鱼工具面全静态 eager，不得有任何 deferred 工具");
     // 未注入 renderQqScreenshot（宿主未配 RENDERER_URL）：screenshot_messages 不注册，工具面零回归
     assert.ok(!names.includes("screenshot_messages"), "未注入截图服务时 screenshot_messages 不得注册");
@@ -277,7 +280,7 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
   }
 });
 
-test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个下沉包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 40 包", async () => {
+test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个下沉包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 41 包", async () => {
   assert.deepEqual([...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(), [
     "bili_search", "browser", "draw", "draw_remote", "eh_browse", "grep", "meme_add", "meme_import", "qwen_draw",
     "read", "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write",
@@ -290,26 +293,26 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个下沉包四件套完整性照旧�
   }
   const parts = await surface();
   const names = parts.surface.tools.map((t) => t.name);
-  assert.equal(names.length, 10 + 4 + 1, "10 直通 + 4 dispatch_* + job_control，全部静态 eager");
+  assert.equal(names.length, 11 + 4 + 1, "11 直通 + 4 dispatch_* + job_control，全部静态 eager");
   assert.deepEqual(parts.surface.manifests.map((m) => m.name), [...names].sort());
   for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
     assert.ok(!names.includes(name), `${name} 不得出现在 loader 产出里`);
     assert.ok(!parts.surface.manifests.some((m) => m.name === name), `${name} 不得出现在 manifests 里`);
   }
-  // 全量合并（含 24 个内部包，共 40 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义；
-  // 历史停用包的宿主回执 restart_done / react_no_target 住在中心 prompt/messages.md
+  // 全量合并（含 24 个内部包，共 41 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义；
+  // 历史停用包 restart 的宿主回执 restart_done 住在中心 prompt/messages.md；react_no_target 已迁回 src/tools/react/messages.json
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
   // screenshot_messages（2026-12-19 Phase 2）按宿主是否注入 renderQqScreenshot 取舍：未注入时不进 names，但四件套仍被扫描
   const optionalScreenshot = names.includes("screenshot_messages") ? 0 : 1;
-  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + optionalScreenshot, "内部 24 + 主鱼 15/16 + 可选 screenshot_messages = 40 包");
+  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + optionalScreenshot, "内部 24 + 主鱼 16 + 按需 screenshot_messages = 41 包");
   for (const name of DELETED_TOOL_PACKAGES) {
     assert.equal(manifests.has(name), false, `${name} 已删除，manifest 扫描不得再出现`);
   }
   mergeToolMessages(manifests, prompts.messages);
 });
 
-test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（16 个），全静态 eager；manifests 仍 40 包且文案零撞车", async () => {
+test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（17 个），全静态 eager；manifests 仍 41 包且文案零撞车", async () => {
   const { fish } = boot({
     renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
   });
@@ -318,14 +321,14 @@ test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（
     const agent = await (await open.harness.root(ctx)).agent(ctx);
     const names = agent.tools.map((t) => t.name);
     assert.ok(names.includes("screenshot_messages"), "注入截图服务后 screenshot_messages 必须注册");
-    assert.equal(names.length, 16, "Root Host 15 + screenshot_messages = 16");
+    assert.equal(names.length, 17, "Root Host 16 + screenshot_messages = 17");
     assert.deepEqual(agent.deferred, []);
   } finally {
     await open.close();
   }
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, 40, "内部 24 + 主鱼 16 = 40 包");
+  assert.equal(manifests.size, 41, "内部 24 + 主鱼 17 = 41 包");
   mergeToolMessages(manifests, prompts.messages);
   for (const key of Object.keys(manifests.get("screenshot_messages")!.messages)) {
     assert.ok(/^[a-z][a-z0-9_]*$/.test(key), `screenshot_messages 文案 key 非法：${key}`);
@@ -418,10 +421,175 @@ test("dispatch_* 与 job_control 跳过通用 withSeenLinkHarvest：回执里原
   // 其余主鱼直通工具不豁免
   const dispatchNames = parts.tools.map((t) => t.name).filter((name) => name.startsWith("dispatch_"));
   assert.equal(dispatchNames.length, 4);
-  for (const name of [...dispatchNames, "job_control", "video", "look", "remind", "meme", "screenshot_messages"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
+  for (const name of [...dispatchNames, "job_control", "video", "look", "remind", "meme", "react", "screenshot_messages"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
   for (const name of ["say_words", "config"]) {
     assert.equal(skipsSeenLinkHarvest(name), false, `${name} 是主鱼直通工具，必须保留通用登记`);
   }
+});
+
+/** react 专项：loader 扫描 + 中心文案合并（与 installToolSurface 同口径），拿到 manifest 与合并后的 messages 视图。 */
+function loadReactParts() {
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  mergeToolMessages(manifests, prompts.messages);
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-react-"));
+  return { prompts, manifests, mediaRoot };
+}
+
+test("react（2026-12-21 恢复）：工具侧只暴露 8 个常用表情名，全量 297 条官方名 / 别名 / 编号经 faces.ts 真源零成本解析为标准 id 与真实 label；冷却按标准 id 判定（比心 ≡ 319 ≡ 笔芯）", async (t) => {
+  const { prompts, manifests, mediaRoot } = loadReactParts();
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  const msgs = prompts.messages;
+  const manifest = manifests.get("react")!;
+  assert.ok(manifest, "react 四件套必须被 loader 扫描到并登记 factory");
+  assert.equal(manifest.description, "给某条消息贴一个 QQ 表情回应，不发文字。");
+  assert.match(manifest.guide, /直接填 QQ 表情中文名/, "正文必须建议优先传表情名而不是编号");
+  assert.doesNotMatch(manifest.guide, /冷场|互相聊|沉默是默认|可以不理/, "正文不得写开拍自判套话");
+  assert.ok(manifest.guide.trim().split("\n").length <= 4, "正文极简（≤ 4 行），护住主鱼注意力");
+  const schema = JSON.stringify(manifest.parameters);
+  assert.match(schema, /QQ 表情中文名（常用：赞、比心、笑哭、滑稽、狗头、吃瓜、捂脸、贴贴；也支持其他 QQ 表情中文名或官方编号 \/ Unicode 码点）/, "emoji 描述只列 8 个常用名");
+  assert.doesNotMatch(schema, /\(\d+\)/, "不再把 22 个表情 + 括号编号写进 schema（全量名靠 faces.ts 零 prompt 成本覆盖）");
+  assert.doesNotMatch(schema, /晚安|么么哒|大龙舟/, "297 条全量名绝不进 schema");
+  assert.doesNotMatch(schema, /178（笑哭）|182（比心）|124（赞）、178/, "旧版错位示例（124 赞 / 178 笑哭 / 182 比心）不得复活");
+  assert.match(schema, /只能填本轮上下文里出现过的消息/, "quoteMsgId 参数与原校验逻辑保持一致");
+  assert.deepEqual(Object.keys(manifest.messages).sort(), ["react_bad", "react_cooling", "react_msg_invalid", "react_need_msg_id", "react_no_target", "react_ok"]);
+  assert.equal(msgs["react_ok"], "已贴上 {{label}}（#{{id}}）");
+  assert.equal(msgs["react_no_target"], "这一轮没有可贴表情的目标消息，没贴上", "react_no_target 已从中心 prompt/messages.md 迁回工具包");
+  assert.equal(loadPrompts(PROMPTS).messages["react_no_target"], undefined, "中心文件不得再保留 react_no_target（否则 key 撞车拒启）");
+  assert.equal(typeof msgs["platform_unsupported_react"], "string", "platform_unsupported_react 仍留在中心文件");
+
+  let clock = 1_000_000;
+  const calls: { conv: string; emoji: string; target: number | string | undefined }[] = [];
+  const deps = {
+    prompts,
+    mediaRoot,
+    now: () => clock,
+    triggerOf: () => ({ mentionsBot: false, quoteIds: new Set(["6001", "6002"]) }),
+    react: (conv: string, emoji: string, target?: number | string) => {
+      calls.push({ conv, emoji, target });
+    },
+  };
+  const react = createReactTool(manifest, deps as never)!;
+  assert.ok(react, "注入 FishOptions.react 时 react 必须注册");
+  assert.equal(createReactTool(manifest, { ...deps, react: undefined } as never), undefined, "未注入 react 依赖时返回 undefined（优雅跳过，兼容未注入的调用方）");
+  assert.deepEqual((react as { callers?: string[] }).callers, ["model"]);
+  const api = (conversationId: string) =>
+    ({ conversationId, callId: "c1", snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined) }) as never;
+  const run = async (args: Record<string, unknown>, conversationId = "conv-react"): Promise<string> => {
+    const result = (await react.execute(args as never, api(conversationId), ctx)) as { output: { type: string; text: string }[] };
+    return result.output.map((block) => block.text).join("\n");
+  };
+  // 中文名 / 别名 / 编号 / Unicode 码点都解析成标准 id；回执带真实表情名；宿主收到解析后的 id 与 quoteMsgId 白名单内的目标
+  assert.equal(await run({ emoji: "滑稽", quoteMsgId: "6001" }), "已贴上 [斜眼笑]（#178）");
+  assert.equal(await run({ emoji: "狗头", quoteMsgId: "[m:6002]" }), "已贴上 [doge]（#179）");
+  assert.equal(await run({ emoji: "笑哭", quoteMsgId: "6001" }), "已贴上 [笑哭]（#182）");
+  assert.equal(await run({ emoji: "128077", quoteMsgId: "6001" }), "已贴上 👍（#128077）");
+  assert.equal(await run({ emoji: "319", quoteMsgId: "6001" }), "已贴上 [比心]（#319）");
+  assert.deepEqual(calls.map((c) => [c.conv, c.emoji, c.target]), [
+    ["conv-react", "178", "6001"], ["conv-react", "179", "6002"], ["conv-react", "182", "6001"], ["conv-react", "128077", "6001"], ["conv-react", "319", "6001"],
+  ]);
+  // 60 秒同表情冷却按解析后的标准 id 判定：刚贴过 319，再传 比心 / 笔芯 / 319 一律 cooling 且绝不触达宿主
+  const cooling = (error: unknown): boolean => error instanceof Error && error.message === msgs["react_cooling"];
+  for (const emoji of ["比心", "笔芯", "319"]) {
+    await assert.rejects(() => run({ emoji, quoteMsgId: "6001" }), cooling, `${emoji} 与 319 是同一个表情，必须 cooling`);
+  }
+  assert.equal(calls.length, 5, "被拒的调用绝不触达宿主 react");
+  assert.equal(await run({ emoji: "赞", quoteMsgId: "6001" }), "已贴上 [赞]（#76）", "换别的表情照常");
+  assert.equal(await run({ emoji: "赞", quoteMsgId: "6001" }, "conv-react-other"), "已贴上 [赞]（#76）", "冷却按会话隔离");
+  // 60 秒边界：59.999 秒仍 cooling，满 60 秒放行（编号「76」与中文名「赞」同一冷却键）
+  clock += 59_999;
+  await assert.rejects(() => run({ emoji: "76", quoteMsgId: "6001" }), cooling);
+  clock += 1;
+  assert.equal(await run({ emoji: "76", quoteMsgId: "6001" }), "已贴上 [赞]（#76）");
+  assert.equal(calls.length, 8, "5 次解析成功 + 换表情 + 另一会话 + 满 60 秒 = 8 次触达宿主");
+  // 全量官方名（schema 里没列的）同样按名解析：扩展段 382 emo / 384 晚安 / 410 么么哒
+  assert.equal(await run({ emoji: "晚安", quoteMsgId: "6001" }, "conv-react-full"), "已贴上 [晚安]（#384）");
+  assert.equal(await run({ emoji: "emo", quoteMsgId: "6001" }, "conv-react-full"), "已贴上 [emo]（#382）");
+  assert.equal(await run({ emoji: "么么哒", quoteMsgId: "6001" }, "conv-react-full"), "已贴上 [么么哒]（#410）");
+});
+
+test("react：非法表情名 / 多条消息缺 quoteMsgId / quoteMsgId 不在本轮 / 无目标消息 / 微信能力缺失 均以工具错误拒绝且绝不触达宿主 react", async (t) => {
+  const { prompts, manifests, mediaRoot } = loadReactParts();
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  const msgs = prompts.messages;
+  const manifest = manifests.get("react")!;
+  const calls: { emoji: string; target: number | string | undefined }[] = [];
+  let trigger: RoundTrigger | undefined = { mentionsBot: false, quoteIds: new Set(["6001", "6002"]) };
+  const react = createReactTool(manifest, {
+    prompts,
+    mediaRoot,
+    now: () => 0,
+    triggerOf: () => trigger,
+    react: (_conv: string, emoji: string, target?: number | string) => {
+      calls.push({ emoji, target });
+    },
+  } as never)!;
+  const api = (conversationId: string) =>
+    ({ conversationId, callId: "c1", snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined) }) as never;
+  const run = async (args: Record<string, unknown>, conversationId = "conv-react-err", tool = react): Promise<string> => {
+    const result = (await tool.execute(args as never, api(conversationId), ctx)) as { output: { type: string; text: string }[] };
+    return result.output.map((block) => block.text).join("\n");
+  };
+  const expectError = async (args: Record<string, unknown>, expected: string, label: string): Promise<void> => {
+    await assert.rejects(
+      () => run(args),
+      (error: unknown) => {
+        assert.ok(error instanceof Error, label);
+        assert.equal(error.message, expected, label);
+        return true;
+      },
+    );
+  };
+  // 非法表情名：别名表外的 emoji 字符 / 臆造名 → react_bad，回显原始输入并引导填中文名（不猜码点、不静默丢）
+  await expectError({ emoji: "😀" }, renderTemplate(msgs["react_bad"], { raw: "😀" }), "别名表外的 emoji 字符不猜码点");
+  await expectError({ emoji: " 笑哭哭 " }, renderTemplate(msgs["react_bad"], { raw: "笑哭哭" }), "原始输入 trim 后回显");
+  assert.match(msgs["react_bad"], /赞、比心、笑哭、滑稽、狗头、吃瓜、捂脸、贴贴/);
+  // 自由拍一轮多条消息：不传 quoteMsgId 明确报错
+  await expectError({ emoji: "赞" }, msgs["react_need_msg_id"]!, "多条消息必须指明 quoteMsgId");
+  // quoteMsgId 不在本轮白名单（即使形态合法）
+  await expectError({ emoji: "赞", quoteMsgId: "9999" }, msgs["react_msg_invalid"]!, "quoteMsgId 必须是本轮 [m:…] 里的数字");
+  await expectError({ emoji: "赞", quoteMsgId: "[m:6001]x" }, msgs["react_msg_invalid"]!, "畸形 [m:…] 包装不得混过");
+  // 无目标消息（注入 triggerOf 但本轮没有任何消息）：明确报错
+  trigger = undefined;
+  await expectError({ emoji: "赞" }, msgs["react_no_target"]!, "无目标消息不得静默假成功");
+  trigger = { mentionsBot: false };
+  await expectError({ emoji: "赞" }, msgs["react_no_target"]!, "quoteIds 为空同样是无目标");
+  assert.deepEqual(calls, [], "以上拒绝路径绝不触达宿主 react");
+  // 单条消息：不传 quoteMsgId 直接选它；@ 必答轮：trigger.messageId 优先
+  trigger = { mentionsBot: false, quoteIds: new Set(["6005"]) };
+  assert.equal(await run({ emoji: "赞" }), "已贴上 [赞]（#76）");
+  trigger = { mentionsBot: true, messageId: 7, quoteIds: new Set(["7"]) };
+  assert.equal(await run({ emoji: "ok" }), "已贴上 [OK]（#124）");
+  assert.deepEqual(calls, [{ emoji: "76", target: "6005" }, { emoji: "124", target: 7 }]);
+  // 未注入 triggerOf 的宿主：沿用旧行为由宿主决定目标（target undefined）
+  const legacy = createReactTool(manifest, { prompts, mediaRoot, now: () => 0, react: (_c: string, emoji: string, target?: number | string) => { calls.push({ emoji, target }); } } as never)!;
+  assert.equal(await run({ emoji: "贴贴" }, "conv-react-legacy", legacy), "已贴上 [贴贴]（#350）");
+  assert.deepEqual(calls.at(-1), { emoji: "350", target: undefined });
+  // 微信：capabilitiesOf(conversationId).react === false → platform_unsupported_react，且能力闸先于表情解析与冷却；QQ 会话照常
+  const wechatCalls: string[] = [];
+  const multi = createReactTool(manifest, {
+    prompts,
+    mediaRoot,
+    now: () => 0,
+    capabilitiesOf: (conversationId: string) => (conversationId === "conv-wechat" ? WECHAT_ILINK_CAPABILITIES : QQ_CAPABILITIES),
+    triggerOf: () => ({ mentionsBot: true, messageId: 1 }),
+    react: () => {
+      wechatCalls.push("x");
+    },
+  } as never)!;
+  assert.equal(WECHAT_ILINK_CAPABILITIES.react, false);
+  assert.equal(QQ_CAPABILITIES.react, true);
+  const unsupported = msgs["platform_unsupported_react"]!;
+  assert.ok(unsupported.length > 0, "文案键定义在 prompt/messages.md");
+  const wechatRefused = (error: unknown): boolean => error instanceof Error && error.message === unsupported;
+  await assert.rejects(() => run({ emoji: "赞" }, "conv-wechat", multi), wechatRefused, "微信会话拒绝贴表情");
+  await assert.rejects(
+    () => run({ emoji: "😀" }, "conv-wechat", multi),
+    wechatRefused,
+    "能力闸先于表情解析（错误文案不是 react_bad）",
+  );
+  assert.equal(await run({ emoji: "点赞" }, "conv-qq", multi), "已贴上 [点赞]（#201）", "同一工具实例在 QQ 会话照常贴");
+  assert.deepEqual(wechatCalls, ["x"], "微信会话绝不触达宿主 react");
 });
 
 test("say_* 每轮硬上限 3 次调用：四工具任意组合第 4 次拒，下一轮恢复", async () => {

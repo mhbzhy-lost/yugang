@@ -17,9 +17,10 @@
  * （src/tools/catalog.ts 的 sessionToolChangeFor）。依赖不满足时 factory 返回 undefined，
  * 该工具直接跳过：不进 agent.tools、不进 manifests。
  *
- * 历史上停用的 8 个工具包（ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo / react）
+ * 历史上停用的 7 个工具包（ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo）
  * 已于 2026-12-21 整目录删除：活跃内核各归其位（bili_video 卡片内核 → src/tools/video/bili-card.ts、restart →
- * src/tools/config/restart.ts、EH 派单 → dispatch_research 的 mode: "eh"），不再保留 DISABLED_TOOL_PACKAGES 名单。
+ * src/tools/config/restart.ts、EH 派单 → dispatch_research 的 mode: "eh"），不再保留 DISABLED_TOOL_PACKAGES 名单；
+ * react 贴表情工具包已于 2026-12-21 恢复（表情输入经 src/screenshot/faces.ts 的 resolveQqEmojiInput 单一真源解析）。
  *
  * 子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES，2026-12-15 工具全面异步化 Spec §2.4）：24 个已下沉为
  * 异步子代理内核的旧主鱼工具包（draw / search / browser / sandbox_* / read / meme_import / slang_lookup …）：
@@ -27,9 +28,9 @@
  * 内核与单测仍是 /draw 命令、画图工作流 JSON 与各子代理 bundle 的事实源，且 tool-messages 经下面单独构造的
  * 「子代理视图」只喂给 4 个 dispatch_* 派单内核（它们转调的内核从 deps.prompts.messages 现读回执）。
  *
- * 全部已启用工具一律 eager：四个出口 say_*、4 个 dispatch_*、job_control 与 6 个同步直通工具（look / meme / video /
- * remind / watch / config）在每个会话里都静态可见（factory 本体不写 deferred，loader 也不加）；群聊 / 私聊的可见差异
- * 由 sessionToolChangeFor 在建会话时静态落盘（2026-12-16 工具面瘦身：群聊 14 / 私聊 10）。
+ * 全部已启用工具一律 eager：四个出口 say_*、4 个 dispatch_*、job_control 与 7 个同步直通工具（look / meme / video /
+ * remind / react / watch / config）在每个会话里都静态可见（factory 本体不写 deferred，loader 也不加）；群聊 / 私聊的可见差异
+ * 由 sessionToolChangeFor 在建会话时静态落盘（群聊 15 / 私聊 12，react 对群聊与私聊共用）。
  */
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -54,6 +55,7 @@ import { createLookTool } from "./look/tool.ts";
 import { createMemeTool } from "./meme/tool.ts";
 import { createMemeAddTool } from "./meme_add/tool.ts";
 import { createMemeImportTool } from "./meme_import/tool.ts";
+import { createReactTool } from "./react/tool.ts";
 import { createReadTool } from "./read/tool.ts";
 import { createRemindTool } from "./remind/tool.ts";
 import { createSandboxEditTool } from "./sandbox_edit/tool.ts";
@@ -78,7 +80,7 @@ import { createWriteTool } from "./write/tool.ts";
 import { createWanGifTool } from "./wan_gif/tool.ts";
 import { createXSearchTool } from "./x_search/tool.ts";
 
-/** 全部工具包的 Node factory（主鱼 15 + 按需 1 + 子代理内部 24 = 40）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。
+/** 全部工具包的 Node factory（主鱼 16 + 按需 1 + 子代理内部 24 = 41）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。
  *  screenshot_messages 按宿主是否注入 renderQqScreenshot 取舍（未注入时 factory 返回 undefined，不进工具面）。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   bili_search: createBiliSearchTool,
@@ -98,6 +100,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   meme_add: createMemeAddTool,
   meme_import: createMemeImportTool,
   qwen_draw: createQwenDrawTool,
+  react: createReactTool,
   read: createReadTool,
   remind: createRemindTool,
   sandbox_edit: createSandboxEditTool,
