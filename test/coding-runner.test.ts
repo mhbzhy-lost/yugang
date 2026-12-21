@@ -20,6 +20,7 @@ import {
   type ImageContent,
   type Message,
   type ToolCall,
+  type ToolResultMessage,
   type Usage,
 } from "@earendil-works/pi-ai";
 
@@ -585,6 +586,69 @@ test("Review Focus #3：用户原消息自带的 URL 即使未经核验也保留
   assert.equal(runner.shouldRenderMarkdownCard("# 标题\n正文", false), true);
   assert.equal(runner.shouldRenderMarkdownCard("纯文本".repeat(200), false), true, "字数 > 320");
   assert.equal(runner.shouldRenderMarkdownCard("- 一\n- 二", false), true, "多级 / 列表");
+});
+
+/* ───────────── 阶段③审查回归 ───────────── */
+
+test("阶段③ F-48ef6a601015：搜索额度按回合计：同一 scopeKey 连续 4 轮各搜 1 次全部放行，单轮内第 4 次仍被 search_used 拒绝", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const searchTurn = { toolCalls: [{ name: "search", args: { query: "rust 死锁 锁顺序反转" } }] };
+  const answer = { text: "答：锁顺序反转。\n\n正文。" };
+  const models = makeModels({
+    "p/vision-model": { vision: true, turns: [searchTurn, answer, searchTurn, answer, searchTurn, answer, searchTurn, answer] },
+  });
+  const toolResultsOf = (messages: readonly Message[]): ToolResultMessage[] => messages.filter((m): m is ToolResultMessage => m.role === "toolResult");
+  for (let turn = 1; turn <= 4; turn += 1) {
+    const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never }));
+    assert.equal(result.status, "ok", `第 ${turn} 轮：${result.error}`);
+    const toolResults = toolResultsOf(result.appendedMessages);
+    assert.equal(toolResults.length, 1, `第 ${turn} 轮恰 1 次 search`);
+    assert.equal(toolResults[0]!.isError, false, `第 ${turn} 轮 search 不被上一轮的账拖累`);
+    assert.deepEqual([...result.verifiedUrls], ["https://verified.example/doc", "https://other.example/x"], `第 ${turn} 轮 verifiedUrls 照常收集`);
+  }
+
+  // 单轮上限仍在：同一回合第 4 次 search 被额度锁拒绝
+  const greedy = makeModels({
+    "p/vision-model": { vision: true, turns: [{ toolCalls: Array.from({ length: 4 }, () => ({ name: "search", args: { query: "rust 死锁" } })) }, answer] },
+  });
+  const greedyResult = await runner.runCodingTurn(baseInput({ models: greedy as never, sandboxClient: client as never }));
+  assert.equal(greedyResult.status, "ok", greedyResult.error);
+  const greedyResults = toolResultsOf(greedyResult.appendedMessages);
+  assert.deepEqual(greedyResults.map((m) => m.isError), [false, false, false, true], "单轮内第 4 次 search 仍被拒");
+  assert.match((greedyResults[3]!.content[0] as { text: string }).text, /搜过 3 次/);
+});
+
+test("阶段③ F-d98254ea2809：filterUnverifiedUrls 先剥离 URL 末尾未配对闭合括号 / 标点再校验：[文档](https://…) 白名单命中时连同 `)` 完整保留", () => {
+  const allowed = new Set(["https://example.com/doc", "https://en.wikipedia.org/wiki/Foo_(bar)"]);
+  assert.equal(
+    runner.filterUnverifiedUrls("见 [文档](https://example.com/doc) 正文", allowed),
+    "见 [文档](https://example.com/doc) 正文",
+    "Markdown 链接的闭合括号不吃进 URL 原子",
+  );
+  assert.equal(runner.filterUnverifiedUrls("见 https://example.com/doc.", allowed), "见 https://example.com/doc.", "末尾句号不属于 URL，原文保留");
+  assert.equal(
+    runner.filterUnverifiedUrls("见 https://en.wikipedia.org/wiki/Foo_(bar) 后", allowed),
+    "见 https://en.wikipedia.org/wiki/Foo_(bar) 后",
+    "括号配对平衡时属于 URL 本体",
+  );
+  assert.equal(runner.filterUnverifiedUrls("见 [幻觉](https://evil.example/x) 正文", allowed), "见 [幻觉]([链接已移除]) 正文", "未核验链接被中和但闭合括号保留");
+  assert.equal(runner.filterUnverifiedUrls("见 (https://evil.example/x).", allowed), "见 ([链接已移除]).", "多层尾部标点逐层剥离");
+});
+
+test("阶段③ F-cf331d5930e6：首段含 ~~~ 围栏（未闭合或已闭合）同样不触发半截早发", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const cases: TurnScript[] = [
+    { text: "~~~python\nprint(1)\n\nprint(2)\n~~~", chunkSize: 4 },
+    { text: "~~~\nprint(1)\n~~~\n\n后文", chunkSize: 4 },
+  ];
+  for (const script of cases) {
+    const models = makeModels({ "p/vision-model": { vision: true, turns: [script] } });
+    const leads: string[] = [];
+    const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, onLeadParagraph: (text) => void leads.push(text) }));
+    assert.equal(result.status, "ok", result.error);
+    assert.deepEqual(leads, [], `不该早发：${JSON.stringify(script.text?.slice(0, 16))}`);
+    assert.equal(result.leadSentText, undefined);
+  }
 });
 
 /* ───────────── 5. 兜底链与熔断 ───────────── */

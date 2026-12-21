@@ -9,7 +9,8 @@
  * 与原子 `tryAcquireCodingLock(chatKey)`；在途第二条（含 `/coding new`）经 outbox 回 `coding_in_flight`，绝不碰在途会话历史；`finally` 释放。
  *
  * 回合：`CodingSessionStore.prepareTurn`（闲置到期自动开新帖并销毁旧沙盒）→ `runCodingTurn`（状态灯 thinking / tooling 由运行器回调驱动，
- * 首段早发以 `-lead` 键入 outbox）→ 成功写回历史；卡片（`shouldRenderCard` 且渲染器可用）经 `renderMarkdownCard` 落 `screenshots/` 以
+ * 首段早发以 `-lead` 键入 outbox）→ 成功写回历史；卡片（`shouldRenderCard` 且渲染器可用，入参 Markdown 先经 `verifiedUrls` 白名单过滤、
+ * 与降级纯文本同一道闸）经 `renderMarkdownCard` 落 `screenshots/` 以
  * `-card` 键入队；渲染器未配置或抛任何 `ScreenshotRenderError`（除外部 abort）优雅降级为保留换行缩进的清洗纯文本（`-text`，
  * 首段已发只补发剩余正文）。所有出站经 `fish.enqueue` + `drainLoop`，**绝不传 `recordTranscript: true`**。
  *
@@ -29,7 +30,7 @@ import type { BrowserClient } from "../browser/client.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import { codingReceipt, type CodingMessageVars, type CodingReasonKey } from "../coding/messages.ts";
-import { runCodingTurn as defaultRunCodingTurn, type CodingPhase, type RunCodingTurnInput, type RunCodingTurnResult } from "../coding/runner.ts";
+import { codingAllowedUrlSet, filterUnverifiedUrls, runCodingTurn as defaultRunCodingTurn, type CodingPhase, type RunCodingTurnInput, type RunCodingTurnResult } from "../coding/runner.ts";
 import type { CodingSessionStore } from "../coding/session-store.ts";
 import type { MarkdownCardRenderer } from "../app/screenshot-wiring.ts";
 import { IMAGE_PLACEHOLDER_RE, stripQuotedAuthorAt } from "./avscan.ts";
@@ -369,8 +370,10 @@ export async function runCodingCommand(input: CodingCommandInput, deps: CodingCo
     if (result.shouldRenderCard && deps.renderMarkdownCard) {
       await setLight("rendering");
       try {
+        // 卡片与降级纯文本同一道链接白名单：未核验的第三方 URL 不进渲染端（沙盒产图相对路径与代码块结构不受影响）
+        const cardMarkdown = filterUnverifiedUrls(result.fullMarkdown, codingAllowedUrlSet([prompt, quotedText].join("\n"), result.verifiedUrls));
         const rendered = await deps.renderMarkdownCard(
-          { markdown: result.fullMarkdown, theme: config.defaultTheme, images: result.inlineImages },
+          { markdown: cardMarkdown, theme: config.defaultTheme, images: result.inlineImages },
           signal,
         );
         if (signal?.aborted) return "[coding-aborted]";

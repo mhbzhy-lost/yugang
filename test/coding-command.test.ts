@@ -25,6 +25,7 @@ import {
   resetSharedCodingInFlightForTest,
   runCodingCommand,
   sharedCodingCooldown,
+  sharedCodingInFlight,
   type CodingHostDeps,
 } from "../src/commands/coding.ts";
 import type { CodingPhase, RunCodingTurnInput, RunCodingTurnResult } from "../src/coding/runner.ts";
@@ -79,6 +80,8 @@ interface RigOptions {
   now?: () => number;
   /** 让 conversationFor 悬而未决（deferred），用于单飞顺序验证。 */
   deferConversationFor?: boolean;
+  /** 让首次 conversationFor 抛异常（之后恢复正常），用于验证单飞锁不因取会话失败而泄漏。 */
+  rejectConversationFor?: boolean;
 }
 
 function makeRig(options: RigOptions = {}) {
@@ -175,6 +178,7 @@ function makeRig(options: RigOptions = {}) {
     conversationFor: async (chatKey: string) => {
       events.push(`conversationFor:${chatKey}`);
       conversationForCalls += 1;
+      if (options.rejectConversationFor && conversationForCalls === 1) throw new Error("conversation_for_failed");
       // 只悬住第一条（在途的首任务）：后续调用立即返回，模拟判忙路径「await conversationFor 后回执」
       if (gate && conversationForCalls === 1) await gate;
       return conv;
@@ -409,6 +413,21 @@ test("非主人受 coding.cooldownSeconds 冷却（主人豁免）；执行失�
   assert.equal(sharedCodingCooldown().remainingSeconds("123", 30), 0);
 });
 
+test("阶段③ F-1ad9e1ef6350：conversationFor 抛异常时单飞锁立即释放（try/finally 覆盖取会话），同 chatKey 下一条 /coding 不再被判忙", async () => {
+  resetSharedCodingInFlightForTest();
+  const rig = makeRig({ rejectConversationFor: true });
+  await assert.rejects(rig.handler(makeMsg("/coding 第一问", { messageId: "m1" })), /conversation_for_failed/, "异常原样透出，不被吞成静默");
+  assert.equal(sharedCodingInFlight().has(GROUP), false, "取会话失败也必须释放锁，不泄漏");
+  assert.equal(rig.turnInputs.length, 0, "异常发生在取会话：运行器没跑");
+  assert.deepEqual(rig.enqueued, [], "异常路径零入队");
+  assert.deepEqual(rig.reacts, [], "异常路径不贴状态灯");
+
+  const out = await rig.handler(makeMsg("/coding 第二问", { messageId: "m2" }));
+  assert.notEqual(out, messages["coding_in_flight"], "同 chatKey 的下一条不再判忙");
+  assert.equal(rig.turnInputs.length, 1, "第二条正常进入运行器");
+  assert.equal(sharedCodingInFlight().has(GROUP), false, "正常收口后锁同样释放");
+});
+
 /* ───────────── 双段出站与降级 ───────────── */
 
 test("长代码块回答：状态灯依次 托腮 → 闪电 → 茶 → OK，首段以 -lead 早发，完整 Markdown 渲染后以 media=screenshots/... 的 -card 入队", async () => {
@@ -439,6 +458,30 @@ test("长代码块回答：状态灯依次 托腮 → 闪电 → 茶 → OK，�
   assert.equal(rig.usageCalls[0]!.label, "coding");
   assert.equal(rig.store.prepareTurn(GROUP, 60_000).turnCount, 1, "成功回合写回历史");
   assert.ok(rig.events.indexOf("react:212") < rig.events.indexOf("runCodingTurn") || rig.events.indexOf("react:212") >= 0);
+});
+
+test("阶段③ F-0cfc5b00efc9：渲染卡片入参 Markdown 先过 verifiedUrls 白名单：幻觉 URL 不进渲染端，沙盒产图相对路径 / 代码块 / 已核验 Markdown 链接完整保留", async () => {
+  const fullMarkdown = [
+    "结论：锁顺序反转。",
+    "",
+    "[文档](https://verified.example/doc) 与 [幻觉](https://hallucinated.example/bug)",
+    "",
+    "![图](plot.png)",
+    "",
+    "```rust",
+    "fn main() {}",
+    "```",
+  ].join("\n");
+  const rig = makeRig({ script: { result: { fullMarkdown, verifiedUrls: ["https://verified.example/doc"] }, phases: ["thinking"] } });
+  const out = await rig.handler(makeMsg("/coding 为什么死锁", { messageId: "m1" }));
+  assert.equal(out, "[coding]");
+  assert.equal(rig.renderCalls.length, 1);
+  const payload = (rig.renderCalls[0] as { payload: { markdown: string; images: unknown } }).payload;
+  assert.doesNotMatch(payload.markdown, /hallucinated\.example/, "未核验的第三方 URL 不进渲染端");
+  assert.match(payload.markdown, /\[文档\]\(https:\/\/verified\.example\/doc\)/, "已核验链接的 Markdown 链接完整保留（含闭合括号）");
+  assert.match(payload.markdown, /!\[图\]\(plot\.png\)/, "沙盒产图相对路径原样保留");
+  assert.match(payload.markdown, /```rust\nfn main\(\) \{\}\n```/, "代码块结构原样保留");
+  assert.deepEqual(payload.images, {});
 });
 
 test("简短纯文本回答（shouldRenderCard=false）：首段未早发则直接发 -text；首段已覆盖全文则不重复发第二条，零渲染请求", async () => {

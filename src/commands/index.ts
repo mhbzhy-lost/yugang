@@ -385,16 +385,17 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
 
     // ②e /coding 闸前直通命令（主人任意会话、非主人仅 QQ 平台 GROUPS 白名单群）：命中且放行时在首个 await 前同步依次
     //   scrub（命令原文与图片占位符不进云端）与原子抢占 chatKey 单飞锁；抢不到锁时取回执会话后回 coding_in_flight，
-    //   绝不碰在途会话历史；抢到则取回执会话直通 Coding 运行器，finally 释放锁。微信群同 ID / 私聊非主人静默 null。
+    //   绝不碰在途会话历史；抢到则取回执会话直通 Coding 运行器。取会话本身也在锁的 try/finally 内（取会话失败同样释放），
+    //   只有抢到锁的那条才释放。微信群同 ID / 私聊非主人静默 null。
     const codingCommand = parseCodingCommand(msg.text, msg.quoted?.userId, msg.mentionsBot);
     if (codingCommand) {
       if (!codingCommandAllowed(msg, deps.master, deps.codingGroups ?? EMPTY_GROUPS)) return null;
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
       const inFlight = deps.codingInFlight ?? sharedCodingInFlight();
       const locked = tryAcquireCodingLock(msg.chatKey, inFlight);
-      const conv = await deps.conversationFor(msg.chatKey);
-      if (!locked) return replyCodingInFlight({ msg, conv, command: codingCommand, signal: deps.drawRemoteAbort().signal }, { getFish: () => fish, drainLoop: deps.drainLoop });
       try {
+        const conv = await deps.conversationFor(msg.chatKey);
+        if (!locked) return replyCodingInFlight({ msg, conv, command: codingCommand, signal: deps.drawRemoteAbort().signal }, { getFish: () => fish, drainLoop: deps.drainLoop });
         const host = deps.coding;
         if (!host) return null;
         return await (deps.runCodingCommand ?? defaultRunCodingCommand)(
@@ -402,7 +403,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
           { ...host, getFish: () => fish, drainLoop: deps.drainLoop, master: deps.master },
         );
       } finally {
-        releaseCodingLock(msg.chatKey, inFlight);
+        if (locked) releaseCodingLock(msg.chatKey, inFlight);
       }
     }
 

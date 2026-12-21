@@ -2,7 +2,8 @@
  * `/coding` 直通运行器的工具面装配（Task 4）。
  *
  *  - 固定 7 工具：共享五件套 `read` / `write` / `edit` / `grep` / `bash`（`createBaseSandboxTools` 单一真源，作用域
- *    `coding:<chatKey>:<epoch>`，本轮附图在首次 bash 时透明懒同步进沙盒）+ `search`（`execSearchKernel`，额度锁按 scopeKey）
+ *    `coding:<chatKey>:<epoch>`，本轮附图在首次 bash 时透明懒同步进沙盒）+ `search`（`execSearchKernel`，额度锁按运行器每回合
+ *    生成的 `searchRoundKey` 计，沙盒作用域仍是 scopeKey）
  *    + `browser`（`runBrowserSubagent` 嵌套隔离浏览器子代理，抓包经 `createBrowserSandboxSink` 写进**当前 scopeKey** 的沙盒会话）；
  *  - 纯文本模型动态补挂第 8 个 `look`：清单内媒体路径走媒体根围栏直读，沙盒相对路径经当前 scopeKey `readBinary` 落临时文件，
  *    两者都过 `shrinkForModelAsync` 压图后交 `describeImage`，描述文本经 `sanitizeExternalText(text, { maxLen: 2000 })` 清洗、
@@ -33,6 +34,7 @@ import { createBaseSandboxTools } from "../subagents/sandbox-base.ts";
 import type { SubagentModelRef, SubagentModels, SubagentTool, SubagentToolContext, SubagentToolResult, SubagentToolSpec, SubagentUsageEntry } from "../subagents/types.ts";
 import { tryAcquireBrowserLock } from "../tools/browser-shared.ts";
 import { fenceReadablePath } from "../tools/fs-shared.ts";
+import { scopeOf } from "../tools/kernel-scope.ts";
 import { execSearchKernel } from "../tools/search/tool.ts";
 import { sandboxSessionIdOf, validateExportPath } from "../tools/sandbox-shared.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
@@ -89,6 +91,8 @@ export interface CodingToolsOptions {
   readonly specs: readonly SubagentToolSpec[];
   readonly chatKey: string;
   readonly scopeKey: string;
+  /** search 额度锁的回合键（运行器每次 runCodingTurn 生成、同回合各 attempt 共享）；缺省回落 scopeKey。 */
+  readonly searchRoundKey?: string;
   readonly mediaRoot: string;
   readonly sandboxClient?: SandboxClient;
   /** 本轮附图与引用图的媒体相对路径：首次 bash 时透明懒同步进 coding 沙盒。 */
@@ -156,7 +160,9 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
     ...(options.geminiSearch !== undefined ? { geminiSearch: options.geminiSearch } : {}),
     ...(options.xSearchProxy !== undefined ? { xSearchProxy: options.xSearchProxy } : {}),
   };
-  const scope = { conversationId: options.chatKey, scopeKey: options.scopeKey, round: options.scopeKey };
+  // 搜索额度按「回合」计：scopeKey 跨多轮不变（同一帖），直接当额度键会让同一会话累计 3 次后所有新回合都被判 search_used；
+  // 沙盒 / 浏览器抓包仍绑定 scopeKey，只有 search 的额度作用域换成 searchRoundKey
+  const scope = scopeOf(options.chatKey, options.searchRoundKey ?? options.scopeKey);
 
   const base = createBaseSandboxTools({
     client: options.sandboxClient ?? unavailableSandboxClient(),

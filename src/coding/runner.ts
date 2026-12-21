@@ -13,6 +13,7 @@
  *    核验真实图片魔数后转 `data:image/...;base64` 内嵌（去重 ≤ 8 张、单张 ≤ 4 MiB、累计 ≤ 8 MiB），宿主磁盘零残留。
  */
 import type { AssistantMessage, ImageContent, Message, Tool, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { BrowserClient } from "../browser/client.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
@@ -110,7 +111,7 @@ export interface RunCodingTurnInput {
 
 export interface RunCodingTurnResult {
   readonly status: "ok" | "failed" | "aborted";
-  /** 模型最终回答的完整 GFM Markdown（未清洗，供渲染端严格转义后出卡片）。 */
+  /** 模型最终回答的完整 GFM Markdown（未清洗；命令侧出卡片前须经 `filterUnverifiedUrls` 白名单过滤，渲染端再严格转义）。 */
   readonly fullMarkdown: string;
   /** 无渲染器降级用的纯文本：保留换行与缩进的清洗 + 链接白名单过滤。 */
   readonly sanitizedPlainText: string;
@@ -183,16 +184,48 @@ function truncateChars(text: string, maxChars: number): string {
   return [...text].slice(0, maxChars).join("");
 }
 
-/** 链接白名单：只放行 allowed 里的 URL（归一化比较），其余链接原子整体替换为中和标记。 */
+function countChar(text: string, ch: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i += 1) if (text[i] === ch) n += 1;
+  return n;
+}
+
+/**
+ * 剥离 URL 原子末尾不属于链接的字符：标点 `. , ; : ! ?` 与**未配对**的闭合括号 `)` / `]`
+ *（Markdown `[文档](https://…)` 的 `)` 或 `(https://…)` 的外层 `)` 会被 URL 原子正则吃进来；
+ * 括号配对平衡时属于 URL 本体，如 `wiki/Foo_(bar)`）。
+ */
+function splitTrailingUrlDelimiters(atom: string): { core: string; trailing: string } {
+  let core = atom;
+  let trailing = "";
+  for (;;) {
+    const last = core[core.length - 1];
+    if (last === undefined) break;
+    const unbalancedClose =
+      (last === ")" && countChar(core, ")") > countChar(core, "(")) || (last === "]" && countChar(core, "]") > countChar(core, "["));
+    if (!unbalancedClose && !/[.,;:!?]/.test(last)) break;
+    trailing = last + trailing;
+    core = core.slice(0, -1);
+  }
+  return { core, trailing };
+}
+
+/**
+ * 链接白名单：只放行 allowed 里的 URL（归一化比较），其余链接原子替换为中和标记。
+ * 校验前先剥离原子末尾的标点与未配对闭合括号（不属于链接），这些尾随字符在放行 / 中和两种结果里都原样保留。
+ */
 export function filterUnverifiedUrls(text: string, allowed: ReadonlySet<string>): string {
   return text.replace(URL_ATOM_RE, (atom) => {
-    const url = normalizeSeenUrl(atom.replace(/[.,;:!?]+$/, ""));
-    return allowed.has(url) ? atom : UNVERIFIED_LINK_MARK;
+    const { core, trailing } = splitTrailingUrlDelimiters(atom);
+    return allowed.has(normalizeSeenUrl(core)) ? atom : `${UNVERIFIED_LINK_MARK}${trailing}`;
   });
 }
 
-function allowedUrlSet(input: RunCodingTurnInput, verifiedUrls: readonly string[]): Set<string> {
-  const userText = [input.prompt, input.quoted?.text ?? ""].join("\n");
+/**
+ * 可出站链接白名单：用户原消息（问题 + 引用原文）自带的 URL ∪ 本回合工具显式核验返回的 `verifiedUrls`（均 scheme 归一化）。
+ * 运行器的早发 / 降级纯文本与命令侧的渲染卡片共用同一道闸。
+ */
+export function codingAllowedUrlSet(userText: string, verifiedUrls: readonly string[]): Set<string> {
   const allowed = new Set(extractLinks(userText));
   for (const url of verifiedUrls) {
     const normalized = normalizeSeenUrl(url);
@@ -201,7 +234,16 @@ function allowedUrlSet(input: RunCodingTurnInput, verifiedUrls: readonly string[
   return allowed;
 }
 
+function allowedUrlSet(input: RunCodingTurnInput, verifiedUrls: readonly string[]): Set<string> {
+  return codingAllowedUrlSet([input.prompt, input.quoted?.text ?? ""].join("\n"), verifiedUrls);
+}
+
 /* ───────────── 首段早发 ───────────── */
+
+/** 围栏代码块标记：``` 与 ~~~ 都算；首段一旦含围栏（无论是否闭合）就不切半截早发。 */
+function hasCodeFence(text: string): boolean {
+  return text.includes("```") || text.includes("~~~");
+}
 
 /**
  * 流式首段探测：累计当前文本块的 delta，遇到第一个 `\n\n` 即判定首段——
@@ -229,7 +271,7 @@ class LeadDetector {
       this.text = this.text.slice(index + 2);
       if (!lead) continue;
       this.settled = true;
-      if (lead.includes("```") || [...lead].length > CODING_LEAD_MAX_CHARS || this.shouldSuppress()) return;
+      if (hasCodeFence(lead) || [...lead].length > CODING_LEAD_MAX_CHARS || this.shouldSuppress()) return;
       void this.emit(lead);
       return;
     }
@@ -387,7 +429,7 @@ async function runAttempt(
   pack: PromptPack,
   ref: SubagentModelRef,
   tracker: ReturnType<typeof createCodingToolTracker>,
-  shared: { leadSent: boolean; usage: SubagentUsageEntry[]; steps: number; toolsExecuted: number; signal: AbortSignal; now: () => number },
+  shared: { leadSent: boolean; usage: SubagentUsageEntry[]; steps: number; toolsExecuted: number; signal: AbortSignal; now: () => number; searchRoundKey: string },
   emitLead: (lead: string) => Promise<void>,
 ): Promise<{ fullMarkdown: string; appended: Message[] }> {
   const model = input.models.getModel(ref.provider, ref.modelId);
@@ -404,6 +446,7 @@ async function runAttempt(
     specs: pack.bundle.tools,
     chatKey: input.chatKey,
     scopeKey: input.scopeKey,
+    searchRoundKey: shared.searchRoundKey,
     mediaRoot: input.mediaRoot,
     ...(input.sandboxClient ? { sandboxClient: input.sandboxClient } : {}),
     initialMediaRefs: viewableRefs,
@@ -521,7 +564,8 @@ export async function runCodingTurn(input: RunCodingTurnInput): Promise<RunCodin
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
   const pack = loadCodingPromptPack(input.agentsRoot ?? AGENTS_ROOT);
   const tracker = createCodingToolTracker();
-  const shared = { leadSent: false, usage: [] as SubagentUsageEntry[], steps: 0, toolsExecuted: 0, signal, now };
+  // search 额度按回合计：scopeKey 跨多轮不变，每回合另生成唯一回合键作额度作用域（沙盒仍用 scopeKey）
+  const shared = { leadSent: false, usage: [] as SubagentUsageEntry[], steps: 0, toolsExecuted: 0, signal, now, searchRoundKey: `${input.scopeKey}:turn:${randomUUID()}` };
   let leadSentText: string | undefined;
 
   const emitLead = async (lead: string): Promise<void> => {
