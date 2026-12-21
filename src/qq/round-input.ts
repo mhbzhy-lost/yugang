@@ -144,17 +144,17 @@ export function prependRoundTimeHint(
 }
 
 const DEFAULT_INLINE_IMAGE_HINT =
-  "[图片提示] 本轮带 [图片#N inbound/…] 标签的压缩图已直接附在消息末尾，直接看即可，勿用 look 重读；需要改图时直接传 inbound 路径。若图只是群友随手发的表情包/梗图且没人让你识图，顺着情绪接话或无视即可，绝不复述画面细节、也不要照念图上文字。";
-const DEFAULT_VIDEO_ATTACHMENT_HINT =
-  "[视频提示] 本轮含群视频附件 [视频 qqvideo:…]，对方要求看时再加载 video 工具填 ref（抽关键帧看画面，有人声且开启转写时会附音轨转写）。";
+  "[图片提示] 本轮带 [图片#N inbound/…] 标签的压缩图已直接附在消息末尾，直接看即可，勿用 look 重读；需要改图时直接传 inbound 路径。若图只是群友随手发的表情包/梗图且没人让你识图，顺着情绪轻接或无视即可，绝不复述画面细节、不照念图上文字，也不要强行往无关旧话题上扯；只以亲眼看到的画面为准，不受先入为主的猜测误导。";
 const DEFAULT_LOOK_IMAGE_HINT =
-  "[图片提示] 本轮带 [图片#N inbound/…] 标签的图是群友发的图，主模型不能直接看，要看时用 look 工具填对应 inbound 路径；没人让你识图就别主动看。若图只是群友随手发的表情包/梗图，顺着情绪接话或无视即可，绝不复述画面细节、也不要照念图上文字。";
+  "[图片提示] 用 look 看完图片后，若图只是群友随手发的表情包/梗图且没人让你识图，顺着情绪轻接或无视即可，绝不复述画面细节、不照念图上文字，也不要强行往无关旧话题上扯；只以亲眼看到的画面为准，不受先入为主的猜测误导。";
+const DEFAULT_VIDEO_ATTACHMENT_HINT =
+  "[视频提示] 本轮含群视频附件 [视频 qqvideo:…]；若要接视频话题或对方要求看时，先调用 video 工具填 ref 查看关键画面（有人声且开启转写时会附音轨转写），不要只凭文件名脑补，只以实际看到的内容为准。";
 const DEFAULT_VIDEO_LINK_HINT =
-  "[视频提示] 本轮含 B 站视频链接：video 工具可直接打开 b23.tv 短链与 bilibili.com/video/BV… 链接（仅画面与弹幕，无音轨）；没人问起就别主动看。";
+  "[视频提示] 本轮含 B 站视频链接；若要接视频话题，先调用 video 工具填 url 查看画面、弹幕与音轨转写，不要只凭标题脑补，只以实际看到的内容为准。";
 const DEFAULT_VIDEO_COMMENTARY_HINT =
-  "[视频提示] 本轮含 B 站视频链接，且群友就在链接旁附了评论/吐槽：看视频前先读评论、优先接住群友的话；要了解画面时用 video 工具直接打开链接（仅画面与弹幕，无音轨）。";
+  "[视频提示] 本轮有群友发了视频或 B 站链接并配了紧邻文字评论，两者属于同一语境；若你决定接这个话头，必须先调用 video 工具（群视频填 ref，B 站填 url）查看画面与音轨，再把实际内容和对方的话结合着回应，不要脱离视频单接字面意思或凭标题脑补。";
 const DEFAULT_EXTERNAL_LINK_HINT =
-  "[外链提示] 本轮含非 B 站外部链接（video 工具不直接支持）：需要了解内容时用 dispatch_research 派单查看，绝不用 look / video 打开非 B 站视频链接，也绝不用 sandbox/browser 工具打开；没人问起就别主动打开。";
+  "[外链提示] 本轮含非 B 站外部链接（video 工具不直接支持）；若想了解页面内容再接话，可按需选择用 dispatch_research（带浏览器/沙盒能力）去尝试查看，看到实际内容再自然回复；结果没回来前或没看到内容时绝不凭标题硬圆。";
 const DEFAULT_FORWARD_ATTACHMENT_HINT =
   "[合集提示] 列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。";
 const DEFAULT_GIF_COLLECT_HINT =
@@ -223,13 +223,13 @@ export function appendConditionalRoundHints(
   const hasVideoCommentary = options.hasVideoCommentary === true;
   // 群视频附件 / B 站链接 / 带评论的 B 站链接共用同一个 [视频提示] 槽位，三者同时成立也只出一份
   if ((hasVideo || hasBiliVideoLinks) && !tail.includes("[视频提示]")) {
-    // 评论版优先：链接旁有同语境真人评论时引导先读评论再按需看视频；其次附件版；最后裸链接版
+    // 评论版 > 链接版 > 附件版：链接旁有同语境真人评论时引导先看视频再结合对方的话；否则 B 站链接版；仅群视频附件才附件版
     const hint =
       hasVideoCommentary
         ? options.messages["round_video_commentary_hint"] ?? DEFAULT_VIDEO_COMMENTARY_HINT
-        : hasVideo
-          ? options.messages["round_video_attachment_hint"] ?? DEFAULT_VIDEO_ATTACHMENT_HINT
-          : options.messages["round_video_link_hint"] ?? DEFAULT_VIDEO_LINK_HINT;
+        : hasBiliVideoLinks
+          ? options.messages["round_video_link_hint"] ?? DEFAULT_VIDEO_LINK_HINT
+          : options.messages["round_video_attachment_hint"] ?? DEFAULT_VIDEO_ATTACHMENT_HINT;
     if (hint) hints.push(hint);
   }
 
@@ -304,25 +304,28 @@ export function rewriteInlineHintToLookFallback(content: string, messages: Messa
 
 /** detectRoundVideoContext 的输入条目：宿主从结构化消息抽出的最小事实（不解析渲染后的正文）。 */
 export interface RoundVideoContextItem {
-  /** 发送者 id：QQ 为 number、跨平台为 string，按 String() 比较；缺省视为匿名（不参与同人判定）。 */
-  userId?: string | number;
+  /** 发送者 id：QQ 为 number、跨平台为 string，按 String() 比较。 */
+  readonly userId: string | number;
   /** 渲染进列表的正文（含 [视频 qqvideo:…] / [图片#N …] 占位与 B 站分享文案）。 */
-  text: string;
+  readonly text: string;
   /** 已授权的群视频附件 ref；非空即视为视频。 */
-  videoRefs?: readonly string[];
-  /** 被引消息原文（被引正文里的 B 站链接同样计入，引用视频 + 评论算同语境）。 */
-  quoted?: { text: string };
+  readonly videoRefs?: readonly string[];
+  /** 被引消息：正文里的 B 站链接与被引的群视频附件都计入（引用视频 + 本条评论算同语境）。 */
+  readonly quoted?: {
+    readonly text?: string;
+    readonly videos?: readonly { readonly ref: string }[];
+  };
 }
 
 export interface RoundVideoContext {
-  /** 本轮含 QQ 群视频附件。 */
-  hasQqVideos: boolean;
+  /** 本轮含 QQ 群视频附件（含被引消息里的群视频）。 */
+  readonly hasQqVideos: boolean;
   /** 本轮含 B 站视频链接（b23.tv 短链 / BV 链接，含被引正文）。 */
-  hasBiliLinks: boolean;
+  readonly hasBiliLinks: boolean;
   /** 视频旁有群友评论/吐槽：单条含评论、紧邻同人或显式引用视频 + 评论。 */
-  hasSameSenderCommentary: boolean;
+  readonly hasSameSenderCommentary: boolean;
   /** 本轮含非 B 站视频的严格 http(s) 外链。 */
-  hasOtherExternalLinks: boolean;
+  readonly hasOtherExternalLinks: boolean;
 }
 
 /**
@@ -337,13 +340,13 @@ export function hasCommentaryText(text: string): boolean {
       // 图片占位（[图片#N inbound/…] 与 [图片 inbound/…]）
       .replace(/\[图片[^\]]*\]/g, "")
       // 渲染后的 B 站卡片（card_bilibili：[B站视频卡片] {desc} {url}）整段到链接末尾
-      .replace(/\[B站视频卡片\][^\r\n]*?https?:\/\/\S+/g, "")
+      .replace(/\[B站视频卡片\][^\r\n]*?https?:\/\/\S+/gi, "")
       // 标准 B 站分享前缀「【标题-哔哩哔哩】」
       .replace(/【[^】\r\n]{1,120}-哔哩哔哩】/g, "")
       // 紧贴链接之前的「【标题】」壳（无 -哔哩哔哩 后缀的变体）
-      .replace(/【[^】\r\n]{1,120}】(?=\s*https?:\/\/\S+)/g, "")
+      .replace(/【[^】\r\n]{1,120}】(?=\s*https?:\/\/\S+)/gi, "")
       // URL
-      .replace(/https?:\/\/\S+/g, "")
+      .replace(/https?:\/\/\S+/gi, "")
       // 纯 @ 提及（@名字 / @全体成员 / @name(12345)）
       .replace(/@[\p{L}\p{N}_()（）\-]+/gu, "")
       // 空白与标点
@@ -362,41 +365,44 @@ export function hasCommentaryText(text: string): boolean {
  */
 export function detectRoundVideoContext(items: readonly RoundVideoContextItem[]): RoundVideoContext {
   const parsed = items.map((item) => {
-    const text = item.text ?? "";
     const quotedText = item.quoted?.text ?? "";
+    const hasQqVideo = (item.videoRefs?.length ?? 0) > 0;
+    const hasBili = hasBiliVideoLink(item.text);
     return {
-      hasQqVideo: (item.videoRefs?.length ?? 0) > 0,
-      hasBili: hasBiliVideoLink(text) || hasBiliVideoLink(quotedText),
-      hasQuotedVideo: hasBiliVideoLink(quotedText),
-      hasText: hasCommentaryText(text),
-      hasExternal: hasOtherExternalHttpLink(text) || hasOtherExternalHttpLink(quotedText),
-      userId: item.userId !== undefined ? String(item.userId) : undefined,
+      hasQqVideo,
+      hasBili,
+      // 本条自身的视频：群视频附件 ref 或正文里的 B 站链接（规则 1 / 规则 3 只认这个）
+      ownHasVideo: hasQqVideo || hasBili,
+      // 显式引用了一条视频消息：被引的群视频附件或被引正文里的 B 站链接（规则 2）
+      hasQuotedQqVideo: (item.quoted?.videos?.length ?? 0) > 0,
+      hasQuotedBili: hasBiliVideoLink(quotedText),
+      hasText: hasCommentaryText(item.text),
+      hasExternal: hasOtherExternalHttpLink(item.text) || hasOtherExternalHttpLink(quotedText),
+      userId: String(item.userId),
     };
   });
   let hasSameSenderCommentary = false;
   for (let index = 0; index < parsed.length && !hasSameSenderCommentary; index += 1) {
     const item = parsed[index]!;
-    // 规则 1：单条消息里既有视频/链接又有评论
-    if ((item.hasQqVideo || item.hasBili) && item.hasText) hasSameSenderCommentary = true;
+    // 规则 1：单条消息里既有自身视频/链接又有评论
+    if (item.ownHasVideo && item.hasText) hasSameSenderCommentary = true;
     // 规则 2：显式引用了一条视频消息 + 本条有评论（引用即语境，不必同人）
-    else if (item.hasQuotedVideo && item.hasText) hasSameSenderCommentary = true;
+    else if ((item.hasQuotedQqVideo || item.hasQuotedBili) && item.hasText) hasSameSenderCommentary = true;
     else {
-      // 规则 3：紧邻同人：两条合起来既有视频/链接又有评论
+      // 规则 3：紧邻两条同人，一条是自身视频/链接、另一条是评论（正反序皆可）
       const next = parsed[index + 1];
       if (
         next !== undefined &&
-        item.userId !== undefined &&
         item.userId === next.userId &&
-        (item.hasQqVideo || item.hasBili || next.hasQqVideo || next.hasBili) &&
-        (item.hasText || next.hasText)
+        ((item.ownHasVideo && next.hasText) || (next.ownHasVideo && item.hasText))
       ) {
         hasSameSenderCommentary = true;
       }
     }
   }
   return {
-    hasQqVideos: parsed.some((item) => item.hasQqVideo),
-    hasBiliLinks: parsed.some((item) => item.hasBili),
+    hasQqVideos: parsed.some((item) => item.hasQqVideo || item.hasQuotedQqVideo),
+    hasBiliLinks: parsed.some((item) => item.hasBili || item.hasQuotedBili),
     hasSameSenderCommentary,
     hasOtherExternalLinks: parsed.some((item) => item.hasExternal),
   };

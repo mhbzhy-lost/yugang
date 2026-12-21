@@ -874,6 +874,12 @@ test("submitShardRound 媒体语境：非内联静态图补 look 提示 + round_
     assert.ok(!content.includes(MSG["round_video_link_hint"]!), "有评论时不得出裸链接版");
     assert.ok(content.indexOf(MSG["round_video_commentary_hint"]!) < content.indexOf("[身份锚点"), "[视频提示] 应在 [身份锚点] 之前");
     assert.equal(trustedTailOf(content).split("[视频提示]").length - 1, 1, "只允许一个 [视频提示] 块");
+    // 文案语义：先调 video 看画面与音轨，再把实际内容与对方的话结合（不得反过来「先读评论」，不得误写「无音轨」）
+    const tail = trustedTailOf(content);
+    assert.ok(tail.includes("必须先调用 video 工具"), "评论版必须要求先调用 video 工具");
+    assert.ok(tail.includes("再把实际内容和对方的话结合着回应"));
+    assert.ok(!tail.includes("无音轨"), "B 站 watch 含音轨转写，不得误写「无音轨」");
+    assert.ok(!tail.includes("先读评论"));
   }
   // 4. 裸分享壳 → 链接版，无评论版
   {
@@ -890,6 +896,11 @@ test("submitShardRound 媒体语境：非内联静态图补 look 提示 + round_
     const content = h.contentOf(0);
     assert.ok(trustedTailOf(content).includes(MSG["round_external_link_hint"]!), "群聊非 B 站外链必须出 [外链提示]");
     assert.ok(!trustedTailOf(content).includes("[视频提示]"), "外链不是 B 站视频链接，不得出 [视频提示]");
+    // 文案语义：按需派 dispatch_research（带浏览器/沙盒能力）去查，没看到内容绝不凭标题硬圆；不得禁止 sandbox/browser
+    const tail = trustedTailOf(content);
+    assert.ok(tail.includes("dispatch_research"));
+    assert.ok(tail.includes("绝不凭标题硬圆"));
+    assert.ok(!tail.includes("绝不用 sandbox/browser"), "不得与用户意图相反地禁止 sandbox/browser");
   }
 });
 
@@ -932,6 +943,19 @@ test("flushBurst（@ 必答轮）：同人背景视频 + burst 评论、引用 B
     } as never);
     const tail = trustedTailOf(h.contentOf(0));
     assert.ok(!tail.includes("[图片提示]") && !tail.includes("[视频提示]") && !tail.includes("[外链提示]"), "裸 @ 轮零条件提示");
+  }
+  // d. 仅引用一条群视频消息（quoted.videos，无自身 videoRefs / 无 B 站链接）+ 本条评论：语境判定为真（见 prompt-guard 单测），
+  //    但被引视频未授权给本轮 video（rounds.ts 只用各条自身 videoRefs 绑定可下载 ref，填了也会 video_ref_denied），
+  //    故 [视频提示] 槽位不开——提示只在模型真能调 video 时出现，不得引导它去调一个必然被拒的 ref
+  {
+    const h = isolatedEngine();
+    const anchor = anchorOf(1, COMMENT, { quoted: { id: "q-9", nickname: "戊", userId: "5", text: "", images: [], videos: [{ ref: "qqvideo:v9", name: "clip.mp4" }] } });
+    await h.engine.flushBurst({
+      chatKey: CHAT, userId: "1001", messages: [{ ...anchor, at: 0 }], lastReceivedAt: 0, mustAnswer: true, quoteFromReply: false, anchor, binding: h.conv,
+    } as never);
+    const content = h.contentOf(0);
+    assert.ok(content.includes("[引用原文][m:q-9]"), "被引视频照常渲染进引用原文段");
+    assert.ok(!trustedTailOf(content).includes("[视频提示]"), "仅引用群视频（未授权 ref）时不得出 [视频提示]");
   }
 });
 

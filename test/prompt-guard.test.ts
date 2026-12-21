@@ -18,6 +18,7 @@ import {
   appendConditionalRoundHints,
   applyGroupInjectionGuard,
   detectRoundVideoContext,
+  hasCommentaryText,
   prependRoundTimeHint,
   rewriteInlineHintToLookFallback,
 } from "../src/qq/round-input.ts";
@@ -666,6 +667,109 @@ test("appendConditionalRoundHints：非内联 look 看图 / B 站链接 / 视频
   assert.ok(appendConditionalRoundHints(plain, { messages: {}, hasLookImages: true }).includes("[图片提示]"));
   assert.ok(appendConditionalRoundHints(plain, { messages: {}, hasBiliVideoLinks: true }).includes("[视频提示]"));
   assert.ok(appendConditionalRoundHints(plain, { messages: {}, hasOtherExternalLinks: true }).includes("[外链提示]"));
+});
+
+test("媒体条件提示文案与实施计划逐字一致：视频提示先调 video 再结合对方的话（不误写「无音轨」），外链提示按需派 dispatch_research（不写「绝不用 sandbox/browser」），DEFAULT_* 兜底与 messages.md 逐字一致", () => {
+  // 视频三版：都要求先调用 video 工具、以实际看到的内容为准；B 站链接版与评论版都含音轨转写（B 站 watch 同样转写音轨，不得误写「无音轨」）
+  for (const key of ["round_video_attachment_hint", "round_video_link_hint", "round_video_commentary_hint"] as const) {
+    const hint = messages[key]!;
+    assert.ok(hint.startsWith("[视频提示] "), `${key} 以 [视频提示] 开头`);
+    assert.ok(hint.includes("先调用 video 工具"), `${key} 必须要求先调用 video 工具`);
+    assert.ok(!hint.includes("无音轨"), `${key} 不得误写「无音轨」`);
+  }
+  assert.ok(messages["round_video_attachment_hint"]!.includes("填 ref 查看关键画面"));
+  assert.ok(messages["round_video_attachment_hint"]!.includes("不要只凭文件名脑补"));
+  assert.ok(messages["round_video_link_hint"]!.includes("填 url 查看画面、弹幕与音轨转写"));
+  assert.ok(messages["round_video_link_hint"]!.includes("不要只凭标题脑补"));
+  const commentary = messages["round_video_commentary_hint"]!;
+  assert.ok(commentary.includes("必须先调用 video 工具"), "评论版必须要求先看视频");
+  assert.ok(commentary.includes("群视频填 ref，B 站填 url"));
+  assert.ok(commentary.includes("两者属于同一语境"));
+  assert.ok(commentary.includes("再把实际内容和对方的话结合着回应"), "先看视频再把实际内容与对方的话结合，而非反过来");
+  assert.ok(!commentary.includes("先读评论"), "评论版不得写成「先读评论、优先接住群友的话」");
+  assert.ok(!commentary.includes("优先接住群友的话"));
+  // 外链：按需用 dispatch_research（带浏览器/沙盒能力）尝试查看，没看到内容绝不凭标题硬圆；不得禁止 sandbox/browser
+  const external = messages["round_external_link_hint"]!;
+  assert.ok(external.startsWith("[外链提示] "));
+  assert.ok(external.includes("video 工具不直接支持"));
+  assert.ok(external.includes("dispatch_research"));
+  assert.ok(external.includes("绝不凭标题硬圆"));
+  assert.ok(!external.includes("绝不用 sandbox/browser"), "不得与用户意图相反地禁止 sandbox/browser");
+  assert.ok(!external.includes("绝不用 look / video"));
+  assert.ok(!external.includes("别主动打开"), "外链是「按需」而非「别主动」");
+  // 图片两版：表情包/梗图顺着情绪轻接或无视，不强行往无关旧话题上扯，只以亲眼看到的画面为准
+  for (const key of ["round_inline_image_hint", "round_look_image_hint"] as const) {
+    const hint = messages[key]!;
+    assert.ok(hint.startsWith("[图片提示] "), `${key} 以 [图片提示] 开头`);
+    assert.ok(hint.includes("顺着情绪轻接或无视即可"), `${key}`);
+    assert.ok(hint.includes("不要强行往无关旧话题上扯"), `${key}`);
+    assert.ok(hint.includes("只以亲眼看到的画面为准"), `${key}`);
+    assert.ok(hint.includes("不受先入为主的猜测误导"), `${key}`);
+  }
+  assert.ok(messages["round_inline_image_hint"]!.includes("勿用 look 重读"), "内联版保留「勿用 look 重读」");
+  assert.ok(messages["round_look_image_hint"]!.includes("用 look 看完图片后"), "look 版从「用 look 看完图片后」起句");
+  assert.ok(!messages["round_look_image_hint"]!.includes("[图片#N"), "look 版不写内联才有的 [图片#N 标签");
+  assert.ok(!messages["round_look_image_hint"]!.includes("别主动看"), "look 版不写「没人让你识图就别主动看」");
+
+  // 逐字一致：messages 缺失时的 DEFAULT_* 兜底必须与 messages.md 完全相同（改一处必须同步另一处）
+  const plain = "群里有新消息啦。\n> 消息起始\n[m:1] 张三(10001): 晚上吃啥\n> 消息结束";
+  const tailOf = (content: string): string => content.slice(plain.length).trim();
+  assert.equal(tailOf(appendConditionalRoundHints(plain, { messages: {}, hasInlineImages: true })), messages["round_inline_image_hint"]);
+  assert.equal(tailOf(appendConditionalRoundHints(plain, { messages: {}, hasLookImages: true })), messages["round_look_image_hint"]);
+  assert.equal(tailOf(appendConditionalRoundHints(plain, { messages: {}, hasVideoAttachments: true })), messages["round_video_attachment_hint"]);
+  assert.equal(tailOf(appendConditionalRoundHints(plain, { messages: {}, hasBiliVideoLinks: true })), messages["round_video_link_hint"]);
+  assert.equal(
+    tailOf(appendConditionalRoundHints(plain, { messages: {}, hasBiliVideoLinks: true, hasVideoCommentary: true })),
+    messages["round_video_commentary_hint"],
+  );
+  assert.equal(tailOf(appendConditionalRoundHints(plain, { messages: {}, hasOtherExternalLinks: true })), messages["round_external_link_hint"]);
+
+  // 选版顺序：评论版 > 链接版 > 附件版（群视频附件与 B 站链接同时有且无评论 → 链接版）
+  const both = appendConditionalRoundHints(plain, { messages, hasVideoAttachments: true, hasBiliVideoLinks: true, hasVideoCommentary: false });
+  assert.ok(both.includes(messages["round_video_link_hint"]!), "附件 + 链接且无评论 → 链接版");
+  assert.ok(!both.includes(messages["round_video_attachment_hint"]!));
+  const attachmentOnly = appendConditionalRoundHints(plain, { messages, hasVideoAttachments: true, hasBiliVideoLinks: false, hasVideoCommentary: false });
+  assert.ok(attachmentOnly.includes(messages["round_video_attachment_hint"]!), "仅附件 → 附件版");
+  assert.ok(!attachmentOnly.includes(messages["round_video_link_hint"]!));
+});
+
+test("hasCommentaryText / detectRoundVideoContext 边界：大写 HTTPS://B23.TV 分享壳不算评论；quoted.videos 引用视频 + 评论算同语境并计入 hasQqVideos", () => {
+  // URL 正则大小写不敏感：大写 scheme / host 的分享壳剥完为空 → 不算评论
+  assert.equal(hasCommentaryText("【你以为的老师压迫感-哔哩哔哩】 HTTPS://B23.TV/z16YfC3"), false, "大写 B23 分享壳不算评论");
+  assert.equal(hasCommentaryText("HTTPS://B23.TV/z16YfC3"), false, "纯大写链接不算评论");
+  assert.equal(hasCommentaryText("[B站视频卡片] 你以为的老师压迫感 HTTPS://WWW.BILIBILI.COM/VIDEO/BV1u6URz5Em4"), false, "大写卡片不算评论");
+  assert.equal(hasCommentaryText("【标题】 HTTPS://B23.TV/z16YfC3"), false, "大写链接前的【标题】壳同样剥离");
+  assert.equal(hasCommentaryText("HTTPS://B23.TV/z16YfC3 笑死我了"), true, "大写链接 + 评论仍算评论");
+  assert.deepEqual(
+    detectRoundVideoContext([{ userId: 906134745, text: "【你以为的老师压迫感-哔哩哔哩】 HTTPS://B23.TV/z16YfC3" }]),
+    { hasQqVideos: false, hasBiliLinks: true, hasSameSenderCommentary: false, hasOtherExternalLinks: false },
+    "纯大写分享壳：hasBiliLinks 为真、无评论",
+  );
+
+  // quoted.videos：显式引用一条群视频消息 + 本条评论 → 同语境；无评论 → 仅计入 hasQqVideos
+  assert.deepEqual(
+    detectRoundVideoContext([{ userId: 20002, text: "我、我不怕你了，我已经，已经上班了", quoted: { videos: [{ ref: "qqvideo:v9" }] } }]),
+    { hasQqVideos: true, hasBiliLinks: false, hasSameSenderCommentary: true, hasOtherExternalLinks: false },
+    "引用群视频 + 评论算同语境，且 hasQqVideos 覆盖被引视频",
+  );
+  assert.deepEqual(
+    detectRoundVideoContext([{ userId: 20002, text: "", quoted: { videos: [{ ref: "qqvideo:v9" }] } }]),
+    { hasQqVideos: true, hasBiliLinks: false, hasSameSenderCommentary: false, hasOtherExternalLinks: false },
+    "引用群视频但本条无评论 → 不算同语境",
+  );
+  // 引用视频（本条无评论）+ 紧邻评论：规则 3 只看本条自身视频，引用不算 → 无论对方是否同人都不同语境
+  const quotedOnly = { userId: 20002, text: "", quoted: { videos: [{ ref: "qqvideo:v9" }] } };
+  assert.equal(detectRoundVideoContext([quotedOnly, { userId: 30003, text: "笑死" }]).hasSameSenderCommentary, false, "异人紧邻不算");
+  assert.equal(detectRoundVideoContext([quotedOnly, { userId: 20002, text: "笑死" }]).hasSameSenderCommentary, false, "同人紧邻也不算（引用视频不是本条自身视频）");
+  // quoted.text 为空串 / 缺省 / 与 quoted.videos 并存都能安全判定
+  assert.deepEqual(
+    detectRoundVideoContext([{ userId: 1, text: "hello", quoted: { text: "" } }]),
+    { hasQqVideos: false, hasBiliLinks: false, hasSameSenderCommentary: false, hasOtherExternalLinks: false },
+  );
+  assert.deepEqual(
+    detectRoundVideoContext([{ userId: 1, text: "我、我不怕你了", quoted: { videos: [{ ref: "qqvideo:v9" }], text: "https://b23.tv/z16YfC3" } }]),
+    { hasQqVideos: true, hasBiliLinks: true, hasSameSenderCommentary: true, hasOtherExternalLinks: false },
+  );
 });
 
 test("neutralizeSpoofedHostTags 中和伪造的 [这条消息回复了你]（新宿主标签同样受防伪）", () => {
