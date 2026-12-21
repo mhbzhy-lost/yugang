@@ -983,6 +983,42 @@ export class OneBot {
     return result;
   }
 
+  /** 整批原子排槽（新闻多板块播报）：带 itemIntervalMs 的一批文本一次性预占全批时间槽——首条仍守全局配速
+ *  （slot_0 = max(now, prev + pacing)），其后每条按固定间隔落在 slot_0 + k × intervalMs（不被全局配速拉长、不叠抖动），
+ *  并同步把 #lastSentAt 写成末槽：任何并发普通发送都排在整批之后，绝不插队进板块之间。
+ *  中途失败：若无人后继预占，则把 #lastSentAt 回滚到上一成功槽（第 0 条失败回滚到 previous），再原样抛出（sendGroup 附 sentIds）。 */
+  async #pacedSendBatch<T>(chatKey: string, count: number, intervalMs: number, sendAt: (index: number) => Promise<T>): Promise<T[]> {
+    const pacing = typeof this.#pacingSeconds === "function" ? this.#pacingSeconds() : this.#pacingSeconds;
+    const pacingMs = typeof pacing === "number" && Number.isFinite(pacing) && pacing > 0 ? pacing * 1000 : 0;
+    const previous = this.#lastSentAt.get(chatKey);
+    const now = Date.now();
+    const slot0 = previous === undefined || pacingMs <= 0 ? now : Math.max(now, previous + pacingMs);
+    const slots = Array.from({ length: count }, (_, k) => slot0 + k * intervalMs);
+    const lastSlot = slots[count - 1]!;
+    this.#lastSentAt.set(chatKey, lastSlot);
+    const results: T[] = [];
+    for (let k = 0; k < count; k++) {
+      const wait = slots[k]! - Date.now();
+      if (wait > 0) await sleep(wait);
+      try {
+        results.push(await sendAt(k));
+      } catch (error) {
+        // 失败回滚：仅当没人在我之后又预占过（否则更晚的槽已在，我的空槽不影响配速，保留即可）
+        if (this.#lastSentAt.get(chatKey) === lastSlot) {
+          if (k === 0) {
+            if (previous === undefined) this.#lastSentAt.delete(chatKey);
+            else this.#lastSentAt.set(chatKey, previous);
+          } else {
+            this.#lastSentAt.set(chatKey, slots[k - 1]!);
+          }
+        }
+        throw error;
+      }
+      this.#markSent(chatKey);
+    }
+    return results;
+  }
+
   #markSent(chatKey: string): void {
     this.#onSent?.(chatKey);
     for (const handler of this.#sentListeners) handler(chatKey);
@@ -1009,30 +1045,37 @@ export class OneBot {
 
   /** 按顺序发几条文本，中间加抖动；第一句可以引用触发消息。逐条返回实际 message_id
    *  （OneBot v11 send_group_msg 响应；中途失败时已成功条目挂在错误的 sentIds 上）。
-   *  每条文本都是一条物理消息：发送前按会话配速等待，成功即触发 onSent（逐条置位）。 */
+   *  每条文本都是一条物理消息：发送前按会话配速等待，成功即触发 onSent（逐条置位）。
+   *  带 itemIntervalMs（新闻多板块播报）时改走整批原子排槽：条间固定间隔、不叠抖动、并发普通发送不插队。 */
   async sendGroup(groupId: number, texts: readonly string[], options: SendOptions = {}): Promise<(number | string)[]> {
     const delay = options.delayMs ?? (() => 700 + Math.floor(Math.random() * 1200));
+    const chatKey = `qq:group:${groupId}`;
     const ids: (number | string)[] = [];
-    for (const [index, text] of texts.entries()) {
+    const sendAt = async (index: number): Promise<void> => {
       // 段顺序固定：quote → at → text。@ 只挂在第一条：连说几句时每句都带一遍 @ 会刷屏
-      const segments = buildGroupTextSegments(text, index === 0 ? { quote: options.quote, mentions: options.mentions } : {});
-      try {
-        const id = messageIdOf(
-          await this.#pacedSend(`qq:group:${groupId}`, () =>
-            this.call("send_group_msg", { group_id: groupId, message: segments }),
-          ),
-        );
-        if (id !== undefined) ids.push(id);
-      } catch (error) {
-        // 部分失败：已成功条目随错误上抛（/评 定位链路只记成功条，见 fish.sentmap）；
-        // 已有部分发出时清除 notSent，避免外层把它误当成「整条完全未发出」而丢弃。
-        if (ids.length > 0 && error instanceof Error) {
-          (error as OneBotSendFailure).sentIds = ids;
-          delete (error as { notSent?: boolean }).notSent;
+      const segments = buildGroupTextSegments(texts[index]!, index === 0 ? { quote: options.quote, mentions: options.mentions } : {});
+      const id = messageIdOf(await this.call("send_group_msg", { group_id: groupId, message: segments }));
+      if (id !== undefined) ids.push(id);
+    };
+    const interval = options.itemIntervalMs;
+    const batch = typeof interval === "number" && Number.isFinite(interval) && interval >= 0 && texts.length > 0;
+    try {
+      if (batch) {
+        await this.#pacedSendBatch(chatKey, texts.length, interval, sendAt);
+      } else {
+        for (const index of texts.keys()) {
+          await this.#pacedSend(chatKey, () => sendAt(index));
+          if (index < texts.length - 1) await sleep(delay());
         }
-        throw error;
       }
-      if (index < texts.length - 1) await sleep(delay());
+    } catch (error) {
+      // 部分失败：已成功条目随错误上抛（/评 定位链路只记成功条，见 fish.sentmap）；
+      // 已有部分发出时清除 notSent，避免外层把它误当成「整条完全未发出」而丢弃。
+      if (ids.length > 0 && error instanceof Error) {
+        (error as OneBotSendFailure).sentIds = ids;
+        delete (error as { notSent?: boolean }).notSent;
+      }
+      throw error;
     }
     return ids;
   }

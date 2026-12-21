@@ -4,7 +4,7 @@
  * 发送语义不变：队首卡在 sending 就不动、过期条丢弃、绝不重试/跳过队首。
  */
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
-import { ChatsDoc, OutboxDoc } from "../store.ts";
+import { ChatsDoc, OutboxDoc, type OutboxRecord } from "../store.ts";
 import type { FishBase } from "./base.ts";
 
 export interface DrainParts {
@@ -15,10 +15,23 @@ export interface DrainParts {
 export function installDrain(state: FishBase & { harness: Harness }): DrainParts {
   const { harness, options, ctx, now } = state;
 
-  /** 队首停在 sending 多久算「发送已中断」：超过 30 秒就丢弃，避免单次协议端超时把整个会话堵住 10 分钟。 */
+  /** 队首停在 sending 多久算「发送已中断」的基础窗口：超过 30 秒就丢弃，避免单次协议端超时把整个会话堵住 10 分钟。
+ *  带出站配速 / 多板块固定间隔的队首按 stuckMsOf 放宽。 */
   const STUCK_SENDING_MS = 30_000;
   /** 新鲜 sending 队首的补冲定时器（按会话去重）：到期后再冲一次，让卡在队首后面的消息不至于等到 600s 过期。 */
   const stuckTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; delayMs: number }>();
+
+  /** sending 队首的中断判定窗口：多板块播报的等待窗口随之下挪进发送段（标 sending 之后才开始等首条全局配速 + 板块间跨度），
+ *  固定 30 秒会把一条本该慢发的播报在正常发送途中误当中断丢弃（丢的是队首，后面的消息也会跟着提前）。
+ *  取「基础窗口」与「首条全局配速 + 板块间跨度 + 15s 余量」的较大者。 */
+  function stuckMsOf(head: Pick<OutboxRecord, "items" | "itemIntervalMs">): number {
+    const rawPacing = options.sendPacingSeconds?.() ?? 0;
+    const firstPacingMs = Number.isFinite(rawPacing) && rawPacing > 0 ? rawPacing * 1000 : 0;
+    const interval = head.itemIntervalMs;
+    const extraSpanMs =
+      typeof interval === "number" && Number.isFinite(interval) && interval > 0 && head.items.length > 1 ? interval * (head.items.length - 1) : 0;
+    return Math.max(STUCK_SENDING_MS, firstPacingMs + extraSpanMs + 15_000);
+  }
 
   /** 调度一次去重补冲（2026-12-17 全仓审查 F-574c046aa063）：部署重启撞上「刚标 sending」的消息时，
    *  队首在 STUCK_SENDING_MS 内一直被当作发送中而原地返回，安静群再没有任何 drain 来复查，排在后面的
@@ -52,8 +65,9 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
       // 当作已失效丢弃：仍不重发（不赌重复），只是不再堵住后面的消息。
       if (head.status === "sending") {
         const age = now() - head.at;
-        if (age <= STUCK_SENDING_MS) {
-          scheduleStuckRedrain(conversationId, STUCK_SENDING_MS - age + 100);
+        const stuckMs = stuckMsOf(head);
+        if (age <= stuckMs) {
+          scheduleStuckRedrain(conversationId, stuckMs - age + 100);
           return sent;
         }
         await harness.commit(async (tx) => {
@@ -103,6 +117,8 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
           // 回退删除后 @ 场景全部裸发——不传，引用的真实修复在这里
           ...(head.quoteId !== undefined ? { quoteId: head.quoteId } : {}),
           ...(head.quoteForce !== undefined ? { quoteForce: head.quoteForce } : {}),
+          // 多板块固定间隔随队首透传：漏了就退回逐条配速 + 抖动，3 秒一板块的播报会被拖成十几秒一板块
+          ...(head.itemIntervalMs !== undefined ? { itemIntervalMs: head.itemIntervalMs } : {}),
           at: head.at,
           key: head.key,
         });
@@ -128,7 +144,7 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
             `${error instanceof Error ? error.message : error}`,
         );
         // 同一个坑：队首留在 sending，后面的 queued 消息没人再冲——到期后由补冲定时器丢队首、续发后面的
-        scheduleStuckRedrain(conversationId, STUCK_SENDING_MS - (now() - head.at) + 100);
+        scheduleStuckRedrain(conversationId, stuckMsOf(head) - (now() - head.at) + 100);
         return sent;
       }
 

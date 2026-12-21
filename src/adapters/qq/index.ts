@@ -127,7 +127,14 @@ export function createQqAdapter(client: QqOneBotClient, options: QqAdapterOption
   const assertConnected = (): void => {
     if (!client.isConnected()) throw createSendFailure("QQ 未连接", { notSent: true });
   };
-  const sendOptionsOf = (options?: OutboundSendOptions): { quote?: number | string; mentions?: readonly string[] } => ({
+  /** 文本条的出站附加项：quote / mentions / itemIntervalMs（新闻多板块固定间隔，整批原子排槽）。 */
+  const textSendOptionsOf = (options?: OutboundSendOptions): SendOptions => ({
+    ...(options?.quote !== undefined ? { quote: options.quote } : {}),
+    ...(options?.mentions !== undefined ? { mentions: options.mentions } : {}),
+    ...(options?.itemIntervalMs !== undefined ? { itemIntervalMs: options.itemIntervalMs } : {}),
+  });
+  /** 图片的出站附加项只有 quote / mentions：itemIntervalMs 是多条文本之间的间隔，图片消息绝不透传。 */
+  const imageSendOptionsOf = (options?: OutboundSendOptions): { quote?: number | string; mentions?: readonly string[] } => ({
     ...(options?.quote !== undefined ? { quote: options.quote } : {}),
     ...(options?.mentions !== undefined ? { mentions: options.mentions } : {}),
   });
@@ -183,7 +190,7 @@ export function createQqAdapter(client: QqOneBotClient, options: QqAdapterOption
       assertConnected();
       try {
         if (address.kind === "group") {
-          const ids = await client.sendGroup(qqNumberOf(address.id, "群号"), texts, sendOptionsOf(options));
+          const ids = await client.sendGroup(qqNumberOf(address.id, "群号"), texts, textSendOptionsOf(options));
           return ids.map(String);
         }
         await client.sendPrivate(qqNumberOf(address.id, "账号"), texts);
@@ -203,7 +210,7 @@ export function createQqAdapter(client: QqOneBotClient, options: QqAdapterOption
             await client.sendFileGroup(groupId, filePath);
             return undefined;
           }
-          const id = await client.sendImageGroup(groupId, filePath, sendOptionsOf(options));
+          const id = await client.sendImageGroup(groupId, filePath, imageSendOptionsOf(options));
           return id === undefined ? undefined : String(id);
         }
         const userId = qqNumberOf(address.id, "账号");

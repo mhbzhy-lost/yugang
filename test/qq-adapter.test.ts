@@ -293,6 +293,28 @@ test("createQqAdapter：sendImage 体积 ≤ 阈值走图片消息；> 阈值仅
   }
 });
 
+test("createQqAdapter：sendText 精确透传 itemIntervalMs（未传则不含该键）；sendImage 绝不透传 itemIntervalMs", async () => {
+  const mock = mockOnebot();
+  const adapter = createQqAdapter(mock.client);
+
+  await adapter.sendText("qq:group:42", ["板块1", "板块2"], { quote: "4241", mentions: ["2001"], itemIntervalMs: 3000 });
+  assert.deepEqual(
+    mock.calls["sendGroup"],
+    [[42, ["板块1", "板块2"], { quote: "4241", mentions: ["2001"], itemIntervalMs: 3000 }]],
+    "多板块固定间隔 itemIntervalMs 随 quote / mentions 精确透传给 sendGroup",
+  );
+
+  await adapter.sendText("qq:group:42", ["普通"]);
+  assert.deepEqual(mock.calls["sendGroup"]?.at(-1), [42, ["普通"], {}], "未传 itemIntervalMs 时 options 不含该键");
+
+  await adapter.sendImage("qq:group:42", SMALL_IMAGE, { quote: "4241", itemIntervalMs: 3000 });
+  assert.deepEqual(
+    mock.calls["sendImageGroup"],
+    [[42, SMALL_IMAGE, { quote: "4241" }]],
+    "图片不是多板块文本：sendImage 即使收到 itemIntervalMs 也绝不透传给 sendImageGroup",
+  );
+});
+
 test("createQqAdapter：onMessage 转成 ChannelMessage 汇流，退订后不再收到；onPoke 填 chatKey / userId / targetId", () => {
   const mock = mockOnebot();
   const adapter = createQqAdapter(mock.client);

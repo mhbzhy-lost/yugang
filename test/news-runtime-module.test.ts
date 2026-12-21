@@ -52,12 +52,14 @@ test("createNewsModule 导入与构造无副作用：无 freezes / assertAdmissi
   await mod.onStop?.();
 });
 
-test("createNewsPublisher：enqueue 走 recordTranscript，drain 只冲目标会话，outbox 缺省 absent", async () => {
+test("createNewsPublisher：enqueue 走 recordTranscript，多板块附 itemIntervalMs=3000、单条 / 旧账本不附，drain 只冲目标会话，outbox 缺省 absent", async () => {
   const calls: string[] = [];
+  const payloads: { key: string; items: string[]; itemIntervalMs?: number }[] = [];
   let drained: number[] = [];
   const fish = {
-    enqueue: async (conversationId: number, payload: { key: string; items: string[] }, options?: { recordTranscript?: boolean }) => {
+    enqueue: async (conversationId: number, payload: { key: string; items: string[]; itemIntervalMs?: number }, options?: { recordTranscript?: boolean }) => {
       calls.push(`enqueue:${conversationId}:${payload.key}:${payload.items.join("|")}:${options?.recordTranscript === true}`);
+      payloads.push(payload);
     },
     drain: async (ids?: readonly number[]) => { drained = [...(ids ?? [])]; return ids?.length ?? 0; },
     harness: { snapshot: async () => undefined },
@@ -65,16 +67,21 @@ test("createNewsPublisher：enqueue 走 recordTranscript，drain 只冲目标会
   const publisher = createNewsPublisher({ ctx: {} as never, getFish: () => fish, conversationDrainable: () => true });
   await publisher.enqueue({ conversationId: "7", key: "news:2026-12-15:100", broadcast: { text: "早报", links: ["https://example.com/a"] } });
   assert.deepEqual(calls, ["enqueue:7:news:2026-12-15:100:早报:true"], "旧账本只有 text + links 时回退单条");
+  assert.equal(payloads.at(-1)?.itemIntervalMs, undefined, "单条（旧账本回退）不附 itemIntervalMs");
   // 多板块成品：messages 原样作为多条 items 入队
+  const messages = ["「速递」", "▸ 趣闻"];
   await publisher.enqueue({
     conversationId: "7",
     key: "news:2026-12-16:100",
-    broadcast: { text: "「速递」\n\n▸ 趣闻", messages: ["「速递」", "▸ 趣闻"], links: ["https://example.com/a"] },
+    broadcast: { text: "「速递」\n\n▸ 趣闻", messages, links: ["https://example.com/a"] },
   });
   assert.equal(calls.at(-1), "enqueue:7:news:2026-12-16:100:「速递」|▸ 趣闻:true");
+  assert.deepEqual(payloads.at(-1)?.items, messages, "多板块成品：messages 原样作为多条 items 入队");
+  assert.equal(payloads.at(-1)?.itemIntervalMs, 3000, "多板块附 3 秒固定间隔（NEWS_SECTION_INTERVAL_MS）");
   // 空 messages 视同未提供，回退 text
   await publisher.enqueue({ conversationId: "7", key: "news:2026-12-17:100", broadcast: { text: "空消息回退", messages: [], links: [] } });
   assert.equal(calls.at(-1), "enqueue:7:news:2026-12-17:100:空消息回退:true");
+  assert.equal(payloads.at(-1)?.itemIntervalMs, undefined, "回退单条不附 itemIntervalMs");
   assert.equal(await publisher.drain("7"), 1);
   assert.deepEqual(drained, [7]);
   assert.equal(await publisher.outbox("7", "news:2026-12-15:100"), "absent");

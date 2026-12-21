@@ -21,6 +21,7 @@ import type { NewsTopicFeed } from "./news-client.ts";
 import { createNewsClient } from "./news-client.ts";
 import {
   buildNewsCandidateInput,
+  NEWS_SECTION_INTERVAL_MS,
   prioritySourcesByTopicOf,
   renderNewsBroadcast,
   topicLimitsOf,
@@ -84,7 +85,14 @@ export function createNewsPublisher(deps: {
       const items = broadcast.messages && broadcast.messages.length > 0 ? [...broadcast.messages] : [broadcast.text];
       await deps.getFish().enqueue(
         Number(conversationId),
-        { items, quote: false, at: Date.now(), key },
+        {
+          items,
+          quote: false,
+          at: Date.now(),
+          key,
+          // 多板块独立消息之间固定 3 秒：整批原子排槽，不被全局配速拉长也不被并发消息插队；单条不附
+          ...(items.length > 1 ? { itemIntervalMs: NEWS_SECTION_INTERVAL_MS } : {}),
+        },
         { recordTranscript: true },
       );
     },

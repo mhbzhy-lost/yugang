@@ -222,6 +222,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         screenshot_messages: 45,
       },
       memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
+      sendPacingSeconds: () => fishConfig().config.sendPacingSeconds,
       ...(memeEmbedder ? { memeEmbedder } : {}),
       ...(memoryEmbedder ? { memoryEmbedder } : {}),
       memoryVectorsPath: MEMORY_VECTORS_PATH,
